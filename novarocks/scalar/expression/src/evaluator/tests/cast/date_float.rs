@@ -26,6 +26,7 @@ fn date_cannot_cast_to_floating_types() {
         let (source, target) = (DataType::Date32, float);
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let result = cast_fixture_in_mode(
+                crate::test_catalogue::numeric(),
                 FunctionValueType::new(source.clone(), true),
                 FunctionValueType::new(target.clone(), true),
                 Source::Column,

@@ -15,6 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
+pub mod preimage;
+
 use std::fmt;
 
 use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection, FailureReason};
@@ -28,8 +30,7 @@ use novarocks_scalar_types::{
 use crate::datetime_value::date32_to_gregorian;
 use crate::temporal_arithmetic::Value;
 use crate::temporal_value::{
-    gregorian_epoch_day, round_time, round_timestamp, shift_gregorian_month_millis,
-    start_of_gregorian_month_millis,
+    gregorian_month_start, round_time, round_timestamp, shift_gregorian_month_millis,
 };
 use crate::temporal_zone_rules::{TemporalZoneSource, joda_local_to_utc, utc_to_local};
 
@@ -312,28 +313,32 @@ fn truncate_time(picos: i64, unit: Unit) -> Result<i64, ShiftError> {
 }
 
 fn truncate_millis(millis: i64, unit: Unit) -> Option<i64> {
-    let step = match unit {
-        Unit::Month => return start_of_gregorian_month_millis(millis),
-        Unit::Week | Unit::Quarter | Unit::Year => {
-            let day = millis.div_euclid(MILLIS_PER_DAY);
-            if unit == Unit::Week {
-                // Epoch Thursday is three days after the start of its ISO week.
-                return day
-                    .checked_sub((day + 3).rem_euclid(7))?
-                    .checked_mul(MILLIS_PER_DAY);
-            }
-            let (year, month, _) = date32_to_gregorian(i32::try_from(day).ok()?);
-            let start = match unit {
-                Unit::Quarter => (month - 1) / 3 * 3 + 1,
-                _ => 1,
-            };
-            return gregorian_epoch_day(i64::from(year), i64::from(start), 1)
-                .ok()?
-                .checked_mul(MILLIS_PER_DAY);
-        }
-        _ => unit.millis()?,
+    period_start_millis(millis, unit, false)
+}
+
+// Compute either start directly from a representable value. Near the DATE
+// limit, the first day of the current month may itself be outside Date32.
+fn period_start_millis(millis: i64, unit: Unit, next: bool) -> Option<i64> {
+    if let Some(step) = unit.millis() {
+        // Epoch Thursday is three days after the start of its ISO week.
+        let offset = if unit == Unit::Week {
+            3 * MILLIS_PER_DAY
+        } else {
+            0
+        };
+        let elapsed = (millis.rem_euclid(step) + offset).rem_euclid(step);
+        return millis.checked_add(if next { step - elapsed } else { -elapsed });
+    }
+    let stride = match unit {
+        Unit::Month => 1,
+        Unit::Quarter => 3,
+        Unit::Year => 12,
+        _ => return None,
     };
-    millis.checked_sub(millis.rem_euclid(step))
+    let day = i32::try_from(millis.div_euclid(MILLIS_PER_DAY)).ok()?;
+    let (year, month, _) = date32_to_gregorian(day);
+    let period = (i64::from(month) - 1) / stride + i64::from(next);
+    gregorian_month_start(i64::from(year) * 12 + period * stride)?.checked_mul(MILLIS_PER_DAY)
 }
 
 pub fn difference(unit: Unit, first: Value, second: Value) -> Result<i64, ShiftError> {

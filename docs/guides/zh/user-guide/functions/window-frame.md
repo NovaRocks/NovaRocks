@@ -1,0 +1,210 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 窗口边界、相邻行与分布
+
+[函数分类](README.md) · [完整签名](index.md) · [表达式与类型](../sql-language/README.md)
+
+[窗口函数入门](window.md)介绍分区、累计与并列排名。下面把同一组输入按编号排序，观察窗口中的哪些行参与计算。
+
+## 比较相邻两行
+
+`lag` 取之前的行，`lead` 取之后的行。第二个参数是偏移量，第三个参数处理目标位置超出分区的情况。
+
+```sql
+SELECT id, x,
+       lag(x) OVER (ORDER BY id) AS prev_x,
+       lead(x, 1, 0) OVER (ORDER BY id) AS next_x
+FROM (VALUES (1,10),(2,30),(3,20)) t(id,x)
+ORDER BY id;
+```
+
+第一行没有前项，prev_x 为 NULL。第二行两侧是 10 和 20。最后一行没有后项，next_x 为 0。第三个参数不会替换目标行本身的空值。
+
+## 当前帧与整个分区
+
+`first_value` 和 `last_value` 返回窗口帧内的首尾值。[nth_value](window.md#nth_value) 从帧首数到指定位置。`ROWS` 的边界按排序后的行位置计算。多个调用可以用 `OVER w` 共用同一个 `WINDOW w AS (...)` 定义。
+
+```sql
+SELECT id,
+       first_value(x) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS first_x,
+       last_value(x) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS so_far,
+       last_value(x) OVER (ORDER BY id ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS final_x
+FROM (VALUES (1,10),(2,30),(3,20)) t(id,x)
+ORDER BY id;
+```
+
+第一列窗口结果恒为 10。以当前行为止时，尾值随行变化为 10、30、20。把终点延伸到分区末尾后，每行都能看到最后的 20。
+
+## 分桶、相对排名和累计占比
+
+`ntile` 按排序位置把行分成若干组。`percent_rank` 按名次计算相对位置。`cume_dist` 计入与当前值并列的全部行。
+
+```sql
+SELECT id, x, ntile(2) OVER (ORDER BY x,id) AS bucket,
+       percent_rank() OVER (ORDER BY x) AS pct,
+       cume_dist() OVER (ORDER BY x) AS cumulative
+FROM (VALUES (1,10),(2,10),(3,20),(4,30)) t(id,x)
+ORDER BY x,id;
+```
+
+两个 10 都在第一桶。它们的相对名次是 0，累计占比已经是 2/4。20 的相对名次为 (3−1)/(4−1)，累计占比是 3/4。最后一行两项都为 1。只在分桶时用 id 来决定并列值的先后，否则并列关系也会改变。
+
+## 同一天的订单为何累计值相同
+
+沿用[五笔订单](collections.md#一张订单应当展开几行)。按数量与单价成对展开后有九行。给 3 和 5 标记地区 B，其余为 A。只有订单 10 在第二天。先核地区日汇总，再按订单做窗口。
+
+### 明细、日汇总和小计
+
+```sql
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7])),
+lines AS (SELECT id, n, p, n*p AS amount,
+                 IF(id IN (3,5),'B','A') AS region,
+                 IF(id=10,2,1) AS day_no
+          FROM orders LEFT JOIN UNNEST(qty,price) u(n,p) ON TRUE)
+SELECT region,day_no,count(*),count(DISTINCT id),count(amount),sum(amount),
+       array_agg(id ORDER BY id) FILTER (WHERE amount IS NOT NULL)
+FROM lines GROUP BY GROUPING SETS ((region,day_no),(region),())
+ORDER BY region NULLS LAST,day_no NULLS LAST;
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7])),
+lines AS (SELECT id, n, p, n*p AS amount,
+                 IF(id IN (3,5),'B','A') AS region,
+                 IF(id=10,2,1) AS day_no
+          FROM orders LEFT JOIN UNNEST(qty,price) u(n,p) ON TRUE)
+SELECT region,day_no,count(*),count(DISTINCT id),sum(amount)
+FROM lines WHERE p IS NOT NULL GROUP BY region,day_no ORDER BY region,day_no;
+```
+
+| 范围 | 展开行 | 不同订单 | 有金额的行 | 已知金额 | 按 ID 排好的有效明细 |
+|---|---:|---:|---:|---:|---|
+| A 第一天 | 5 | 2 | 3 | 45 | [1,1,9] |
+| A 第二天 | 2 | 1 | 2 | 21 | [10,10] |
+| A 小计 | 7 | 3 | 5 | 66 | [1,1,9,10,10] |
+| B 第一天 | 2 | 2 | 0 | NULL | NULL |
+| B 小计 | 2 | 2 | 0 | NULL | NULL |
+| 总计 | 9 | 5 | 5 | 66 | [1,1,9,10,10] |
+
+GROUPING SETS 同时计算日、地区和全局三层。这里源键非空，输出的空键来自小计层。外层 NULLS LAST 将小计排在明细后，聚合内 ORDER BY 决定数组元素顺序。订单 1 的两行均有效，DISTINCT 只应用于订单计数。重复并不意味着重复收费。去掉聚合内顺序时按成员与重复次数核对。
+
+FILTER 只影响该项聚合。第二句用 WHERE 提前去掉未知价格，A 第一天只剩三行，B 也消失了。A 仍有 66，不能由金额相同推出分母相同。B 有两笔订单却都没有可加的金额，不能当成零销售。以下空输入不分组时得到 (0,NULL)，按 g 分组时没有结果行。
+
+```sql
+SELECT count(*),sum(a) FROM (VALUES 1) t(a) WHERE false;
+SELECT g,sum(a) FROM (VALUES ('X',1)) t(g,a) WHERE false GROUP BY g;
+```
+
+### 按天累计和按单累计
+
+```sql
+WITH orders(id,qty,price) AS (VALUES
+ (1,ARRAY[2,3],ARRAY[10,5]),
+ (3,CAST(NULL AS ARRAY(INTEGER)),CAST(NULL AS ARRAY(INTEGER))),
+ (5,ARRAY[],ARRAY[]),
+ (9,ARRAY[1,2,3],ARRAY[10,NULL]),
+ (10,ARRAY[2,1],ARRAY[7,7])),
+lines AS (SELECT id, n, p, n*p AS amount,
+                 IF(id IN (3,5),'B','A') AS region,
+                 IF(id=10,2,1) AS day_no
+          FROM orders LEFT JOIN UNNEST(qty,price) u(n,p) ON TRUE), per_order AS (
+ SELECT region,day_no,id,sum(amount) AS paid,count(p) AS known
+ FROM lines GROUP BY region,day_no,id)
+SELECT region,day_no,id,paid,known,
+       sum(paid) OVER(PARTITION BY region ORDER BY day_no) AS peers,
+       sum(paid) OVER(PARTITION BY region ORDER BY day_no,id ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS running,
+       rank() OVER(PARTITION BY region ORDER BY known DESC) AS r,
+       dense_rank() OVER(PARTITION BY region ORDER BY known DESC) AS dr,
+       row_number() OVER(PARTITION BY region ORDER BY known DESC,id) AS seq
+FROM per_order ORDER BY region,day_no,id;
+```
+
+| 地区 | 日 | 订单 | 已知金额 | 已知价格数 | 默认帧 | 按日和订单的 ROWS | rank | dense_rank | row_number |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|---:|
+| A | 1 | 1 | 35 | 2 | 45 | 35 | 1 | 1 | 1 |
+| A | 1 | 9 | 10 | 1 | 45 | 45 | 3 | 2 | 3 |
+| A | 2 | 10 | 21 | 2 | 66 | 66 | 1 | 1 | 2 |
+| B | 1 | 3 | NULL | 0 | NULL | NULL | 1 | 1 | 1 |
+| B | 1 | 5 | NULL | 0 | NULL | NULL | 1 | 1 | 2 |
+
+只按日排序时，默认帧包含同日并列行，第一天两行都看到 35+10。加订单号并按 ROWS 截到当前行，才有明确的第一笔 35。排名按已知价格数计算。A 区保留所有第一名选 1 和 10，只取一笔用确定的 seq=1 选 1。若给 rank 也补唯一键就会拆散并列。先在子查询算排名，再在外层筛选。B 是否参与排名需由报表决定。
+
+### 按行、同伴组或键值划定帧
+
+同一分区内，按所有窗口排序键比较相等的行称为同伴。没有排序键时，整个分区都是同伴。下例中前两笔订单同一天，第三笔与它们相隔三天。
+
+```sql
+SELECT id,
+       sum(amount) OVER (ORDER BY d,id ROWS 1 PRECEDING) AS two_orders,
+       sum(amount) OVER (ORDER BY d GROUPS 1 PRECEDING) AS two_trading_days,
+       sum(amount) OVER (ORDER BY d RANGE INTERVAL '1' DAY PRECEDING) AS two_calendar_days
+FROM (VALUES (1,DATE '2024-03-01',10), (2,DATE '2024-03-01',20),
+             (3,DATE '2024-03-04',40)) t(id,d,amount)
+ORDER BY id;
+```
+
+| id | 最近两笔 | 最近两个有订单的日期 | 当天和前一天 |
+|---|---|---|---|
+| 1 | 10 | 30 | 30 |
+| 2 | 30 | 30 | 30 |
+| 3 | 60 | 70 | 40 |
+
+省略终点时，帧到 CURRENT ROW 为止。ROWS 按行数移动，GROUPS 按同伴组数移动。两者都可以用当前行的整数或小数位数为零的 DECIMAL 列作偏移。GROUPS 带偏移时必须排序。RANGE 带偏移时只能有一个排序键，数值键使用数值偏移，日期时间键使用相容的 INTERVAL。降序时 PRECEDING 指向较大的键值。排序键为 NULL 时，有界的 RANGE 端点落在 NULL 同伴组的边界。偏移为负数或 NULL 会报 INVALID_WINDOW_FRAME。
+
+### 从帧中排除行
+
+用 `(id,k)=(1,1),(2,1),(3,2)`，按 k 排序。下面的窗口覆盖整个分区。前两行互为同伴，第三行只有自己。
+
+```sql
+SELECT id,
+       count(*) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE GROUP) AS outside_group,
+       count(*) OVER (ORDER BY k RANGE BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE TIES) AS keep_self
+FROM (VALUES (1,1),(2,1),(3,2)) t(id,k)
+ORDER BY id;
+```
+
+EXCLUDE GROUP 删除当前同伴组，计数为 1、1、2。EXCLUDE TIES 在组内保留当前行，计数为 2、2、3。当前行原本就在帧外时不会加回。EXCLUDE CURRENT ROW 只删除当前行，本例计数均为 2。默认的 EXCLUDE NO OTHERS 保留整个帧。首尾值和第 N 项在排除后的行中取值。
+
+### 比较分组与逐行求和
+
+第一句按组计算，得到 2、2、4。第二句的 COUNT(DISTINCT ...) OVER 仍预期 NOT_SUPPORTED。后三句在同一输入上比较。
+
+```sql
+SELECT n,sum(n) OVER (ORDER BY n GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW)
+FROM (VALUES 1,1,2) t(n) ORDER BY n;
+SELECT id,count(DISTINCT id) OVER () FROM (VALUES 1,1,2) t(id) ORDER BY id;
+WITH src(id) AS (VALUES 1,1,2), totals AS (SELECT count(DISTINCT id) AS c FROM src)
+SELECT id,c FROM src CROSS JOIN totals ORDER BY id;
+WITH src(n) AS (VALUES 1,1,2), grouped AS (
+ SELECT n,sum(n) AS s FROM src GROUP BY n),
+w AS (SELECT n,sum(s) OVER(ORDER BY n ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS v FROM grouped)
+SELECT src.n,v FROM src JOIN w ON src.n=w.n ORDER BY src.n;
+SELECT n,sum(n) OVER (ORDER BY n ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)
+FROM (VALUES 1,1,2) t(n) ORDER BY 1,2;
+```
+
+对于整个输入范围，单独求不同 ID 数再连回明细，三行都得到 2。按组滑动求和时，先把两个 1 汇成 2，下一组 2 加前组 2 得 4，连回得到 (1,2)、(1,2)、(2,4)。直接改成逐行窗口则是 (1,1)、(1,2)、(2,3)。该改写依赖分组键非空、每组汇总唯一且求和可分解。带分区时要保留分区键，不能把全局计数分发给各区。

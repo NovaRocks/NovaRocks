@@ -16,13 +16,13 @@
 // under the License.
 
 //! Closed first-party original-result check and retention projection.
-//! No allowance, provider credential, wire identity, or measurement is created.
+//! No allowance, connector credential, wire identity, or measurement is created.
 
 use super::{ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard};
 use std::{error::Error, fmt, sync::Arc, time::Instant};
 
 /// Implemented by the caller that already owns the original result binding.
-/// Providers cannot obtain an admitted result window from this interface.
+/// Connectors cannot obtain an admitted result window from this interface.
 pub trait ConnectorOriginalResultScopeCheck: Send + Sync + 'static {
     fn original_deadline(&self) -> Instant;
     /// Original control and Work checks only. Never authorizes allocation.

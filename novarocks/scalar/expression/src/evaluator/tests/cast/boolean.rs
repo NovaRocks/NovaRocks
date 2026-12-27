@@ -41,6 +41,7 @@ fn root_context(program: &CompiledFixture) -> (ExpressionUseId, ExpressionEffect
 fn actual_compiled_bool_cast_required_children_remain_terminal_through_real_control_owners() {
     for wrap in [Wrap::Bare, Wrap::Coalesce, Wrap::IsNull, Wrap::If] {
         let program = compiled(
+            crate::test_catalogue::numeric(),
             FunctionValueType::new(DataType::Int64, true),
             FunctionValueType::new(DataType::Boolean, true),
             Source::Add,
@@ -108,7 +109,11 @@ fn actual_compiled_bool_cast_required_children_remain_terminal_through_real_cont
         }
     }
     for allow in [false, true] {
-        let program = inherited_round_fixture_with_target(allow, DataType::Boolean);
+        let program = inherited_round_fixture_with_target(
+            crate::test_catalogue::numeric(),
+            allow,
+            DataType::Boolean,
+        );
         let max38 = 10_i128.pow(38) - 1;
         let batch = RecordBatch::try_new(
             program.input_schema().clone(),

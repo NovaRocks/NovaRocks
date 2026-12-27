@@ -17,13 +17,13 @@
 
 use uuid::Uuid;
 
-/// A monotonically generated, provider-private epoch for one logical connector
-/// binding. UUID v7 prevents a delayed provider effect from being confused
+/// A monotonically generated, connector-private epoch for one logical connector
+/// binding. UUID v7 prevents a delayed connector effect from being confused
 /// with a newer binding epoch.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub struct ProviderBindingEpoch(Uuid);
+pub struct LocalConnectorBindingEpoch(Uuid);
 
-impl ProviderBindingEpoch {
+impl LocalConnectorBindingEpoch {
     pub fn from_bytes(bytes: [u8; 16]) -> Self {
         Self(Uuid::from_bytes(bytes))
     }
@@ -35,11 +35,11 @@ impl ProviderBindingEpoch {
 
 #[cfg(test)]
 mod tests {
-    use super::ProviderBindingEpoch;
+    use super::LocalConnectorBindingEpoch;
 
     #[test]
     fn epoch_round_trips_exact_bytes() {
-        let epoch = ProviderBindingEpoch::from_bytes([9; 16]);
+        let epoch = LocalConnectorBindingEpoch::from_bytes([9; 16]);
         assert_eq!(epoch.to_bytes(), [9; 16]);
     }
 }

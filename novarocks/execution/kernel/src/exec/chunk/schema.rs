@@ -1891,58 +1891,6 @@ impl ChunkSchema {
         self.schema_metadata_origin.as_ref()
     }
 
-    /// Inspect only this immutable ChunkSchema's own scaffolds. Field/schema
-    /// owners and their genuine metadata receipts are inspected separately.
-    pub(super) fn inspect_root_scaffolds(
-        &self,
-        inspection: &mut super::root_schema_backing::RootSchemaInspection,
-    ) -> Result<(), super::root_schema_backing::RootSchemaBackingError> {
-        use super::root_schema_backing::RootSchemaBackingError;
-        use std::alloc::Layout;
-        use std::mem::{align_of, size_of};
-
-        inspection.charge_arc(self)?;
-        for (capacity, width) in [
-            (self.slots.capacity(), size_of::<ChunkSlotSchema>()),
-            (self.slot_ids.capacity(), size_of::<SlotId>()),
-        ] {
-            inspection.charge(
-                capacity
-                    .checked_mul(width)
-                    .ok_or(RootSchemaBackingError::CapacityExceeded)?,
-            )?;
-        }
-        // Private build creates this map fresh with capacity for all slots,
-        // inserts each key once, and exposes no mutation/removal API. Its
-        // never-deleted table history is known; no arbitrary map is accepted.
-        if self.index_by_slot.capacity() != 0 {
-            let buckets = self
-                .index_by_slot
-                .capacity()
-                .checked_add(1)
-                .and_then(usize::checked_next_power_of_two)
-                .ok_or(RootSchemaBackingError::CapacityExceeded)?;
-            let payload = buckets
-                .checked_mul(size_of::<(SlotId, usize)>())
-                .ok_or(RootSchemaBackingError::CapacityExceeded)?;
-            let alignment = align_of::<(SlotId, usize)>().max(16);
-            let aligned = payload
-                .checked_add(alignment - 1)
-                .ok_or(RootSchemaBackingError::CapacityExceeded)?
-                & !(alignment - 1);
-            let bytes = aligned
-                .checked_add(buckets)
-                .and_then(|b| b.checked_add(16))
-                .ok_or(RootSchemaBackingError::CapacityExceeded)?;
-            Layout::from_size_align(bytes, alignment)
-                .map_err(|_| RootSchemaBackingError::CapacityExceeded)?;
-            inspection.charge(bytes)?;
-        }
-        // Immutable semantic nodes carry their own creation storage lifetime.
-        // Per-chunk scaffolds retain handles; they do not recount that backing.
-        Ok(())
-    }
-
     /// Positive original metadata construction loans, never a MEM grant.
     pub(crate) fn metadata_materializations(&self) -> Option<&SchemaMetadataMaterializations> {
         self.metadata_materializations.as_ref()
@@ -2358,8 +2306,8 @@ mod tests {
     use std::sync::Arc;
 
     use arrow::array::{
-        Array, ArrayRef, BinaryArray, Decimal128Array, Int8Array, Int32Array, Int64Array, MapArray,
-        StringArray, StructArray, TimestampMicrosecondArray,
+        Array, ArrayRef, Decimal128Array, Int8Array, Int32Array, Int64Array, MapArray, StringArray,
+        StructArray, TimestampMicrosecondArray,
     };
     use arrow::buffer::OffsetBuffer;
     use arrow::datatypes::{DataType, Field, Fields, Schema, TimeUnit};
@@ -2597,8 +2545,6 @@ mod tests {
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Variant, DataType::LargeBinary),
             (ValueLogicalType::Json, DataType::LargeBinary),
-            (ValueLogicalType::Hll, DataType::Binary),
-            (ValueLogicalType::Bitmap, DataType::Binary),
             (ValueLogicalType::Object, DataType::Binary),
             (ValueLogicalType::Percentile, DataType::Binary),
         ] {
@@ -2705,7 +2651,7 @@ mod tests {
         let declared = crate::exec::chunk::typed_fixture::layout(schema.clone(), slots, &types);
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("actual static thaw"),
+            crate::runtime::layout_probe::LayoutProbe::new("actual static thaw"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap();
@@ -3029,26 +2975,6 @@ mod tests {
     }
 
     #[test]
-    fn strict_rejects_duplicate_slot_id() {
-        let err = ChunkSchema::try_new(vec![
-            ChunkSlotSchema::new_with_field(
-                SlotId::new(1),
-                Field::new("a", DataType::Int32, true),
-                None,
-                None,
-            ),
-            ChunkSlotSchema::new_with_field(
-                SlotId::new(1),
-                Field::new("b", DataType::Int32, true),
-                None,
-                None,
-            ),
-        ])
-        .expect_err("duplicate slot ids should fail");
-        assert!(err.to_string().contains("duplicate slot id"), "err={}", err);
-    }
-
-    #[test]
     fn schema_and_field_metadata_survive_slot_binding() {
         let schema = Schema::new_with_metadata(
             vec![
@@ -3060,43 +2986,6 @@ mod tests {
         let chunk = ChunkSchema::try_ref_from_schema_and_slot_ids(&schema, &[SlotId::new(7)])
             .expect("bind schema");
         assert_eq!(chunk.arrow_schema_ref().as_ref(), &schema);
-    }
-
-    #[test]
-    fn chunk_schema_recovers_logical_metadata_and_unique_id() {
-        let hll_field =
-            field_with_logical_type(Field::new("a", DataType::Binary, true), LogicalType::Hll);
-        let schema = Arc::new(Schema::new(vec![hll_field.clone()]));
-        let batch = RecordBatch::try_new(
-            schema,
-            vec![Arc::new(BinaryArray::from(vec![Some(b"x".as_slice())]))],
-        )
-        .expect("record batch");
-        let chunk = Chunk::try_new_with_chunk_schema(
-            batch,
-            Arc::new(
-                ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                    SlotId::new(7),
-                    hll_field,
-                    None,
-                    Some(77),
-                )])
-                .expect("chunk schema"),
-            ),
-        )
-        .expect("chunk");
-        let slot = chunk
-            .chunk_schema()
-            .slot(SlotId::new(7))
-            .expect("slot schema");
-        assert_eq!(slot.data_type(), &DataType::Binary);
-        assert_eq!(
-            slot.field_schema().logical_type(),
-            Some(ValueLogicalType::Hll)
-        );
-        assert_eq!(logical_type_of_field(slot.field()), Some(LogicalType::Hll));
-        assert_eq!(slot.name(), "a");
-        assert_eq!(slot.unique_id(), Some(77));
     }
 
     #[test]
@@ -3138,7 +3027,7 @@ mod tests {
     fn reconcile_chunk_field_to_data_type_preserves_logical_metadata_when_widening_nullable() {
         let expected = field_with_logical_type(
             Field::new("payload", DataType::Binary, false),
-            LogicalType::Hll,
+            LogicalType::Object,
         );
 
         let reconciled =
@@ -3148,7 +3037,7 @@ mod tests {
         assert!(reconciled.is_nullable());
         assert_eq!(
             logical_type_of_field(reconciled.as_ref()),
-            Some(LogicalType::Hll)
+            Some(LogicalType::Object)
         );
     }
 
@@ -3274,48 +3163,6 @@ mod tests {
             novarocks_failure_types::FailureProjection::failure_fact(&error).class(),
             novarocks_failure_types::FailureClass::Invariant,
         );
-    }
-
-    #[test]
-    fn align_chunk_schema_to_columns_rejects_utf8_binary_type_drift() {
-        let schema = ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-            SlotId::new(9),
-            Field::new("payload", DataType::Binary, true),
-            None,
-            None,
-        )])
-        .expect("chunk schema");
-        let column = Arc::new(arrow::array::StringArray::from(vec![Some("abc")])) as ArrayRef;
-
-        let err = super::align_chunk_schema_to_columns(&[column], &schema)
-            .expect_err("runtime schema must reject Utf8/Binary descriptor drift");
-        assert!(
-            err.to_string().contains("chunk schema type mismatch"),
-            "err={err}"
-        );
-        assert!(err.to_string().contains("slot 9 (payload)"), "err={err}");
-    }
-
-    #[test]
-    fn try_new_with_columns_rejects_utf8_binary_type_drift() {
-        let chunk_schema = Arc::new(
-            ChunkSchema::try_new(vec![ChunkSlotSchema::new_with_field(
-                SlotId::new(9),
-                Field::new("payload", DataType::Binary, true),
-                None,
-                None,
-            )])
-            .expect("chunk schema"),
-        );
-        let column = Arc::new(StringArray::from(vec![Some("abc"), Some("xyz")])) as ArrayRef;
-
-        let err = Chunk::try_new_with_columns(chunk_schema, vec![column])
-            .expect_err("runtime schema must reject Utf8/Binary descriptor drift");
-        assert!(
-            err.to_string().contains("chunk schema type mismatch"),
-            "err={err}"
-        );
-        assert!(err.to_string().contains("slot 9 (payload)"), "err={err}");
     }
 
     #[test]

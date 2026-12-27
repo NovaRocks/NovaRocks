@@ -34,6 +34,25 @@ import io.trino.jdbc.TrinoStatement;
 
 public final class JdbcProbe {
     public static void main(String[] args) throws Exception {
+        try {
+            run(args);
+        } catch (Mismatch failure) {
+            // A failed resource close must not be treated as a pure mismatch.
+            if (failure.getSuppressed().length != 0) {
+                throw failure;
+            }
+            failure.printStackTrace();
+            System.exit(42);
+        }
+    }
+
+    private static final class Mismatch extends AssertionError {
+        Mismatch(String purpose) {
+            super(purpose);
+        }
+    }
+
+    private static void run(String[] args) throws Exception {
         boolean queued = args.length == 4 && args[2].equals("--queued-timeout");
         if (!queued && args.length != 5) {
             throw new IllegalArgumentException("Expected NovaRocks URL, user, qualified write table, catalog and schema");
@@ -52,7 +71,7 @@ public final class JdbcProbe {
             TrinoConnection trino = connection.unwrap(TrinoConnection.class);
             Optional<String> version = trino.getServerVersion();
             if (version.isEmpty() || version.get().isEmpty()) {
-                throw new AssertionError("JDBC /v1/info returned no original server version");
+                throw new Mismatch("JDBC /v1/info returned no original server version");
             }
             System.out.println("JDBC_DRIVER version=" + connection.getMetaData().getDriverVersion());
             check(!properties.containsKey("explicitPrepare") && trino.useExplicitPrepare(),
@@ -204,7 +223,7 @@ public final class JdbcProbe {
             try (ResultSet rows = statement.executeQuery(
                     "SELECT SLEEP(0) AS cfg3e_queued_jdbc FROM TABLE(sequence(1, 1))")) {
                 check(!rows.next(), "queued JDBC query returned a row");
-                throw new AssertionError("queued JDBC query completed without the server error");
+                throw new Mismatch("queued JDBC query completed without the server error");
             }
             catch (SQLException error) {
                 String id = queryId.get();
@@ -555,7 +574,7 @@ public final class JdbcProbe {
 
     private static void check(boolean condition, String purpose) {
         if (!condition) {
-            throw new AssertionError(purpose);
+            throw new Mismatch(purpose);
         }
     }
 }

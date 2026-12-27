@@ -1,0 +1,14 @@
+-- query 4
+-- types	bigint	varchar	varchar	bigint	varchar
+id	original	parsed	n	last_item
+1	1e+0099	1.0E99	0	1e+0099
+2	-0	0	0	-0
+3	x	x	0	{"a":["x"]}
+4	NULL	NULL	NULL	NULL
+5	true	true	0	true
+6	NULL	NULL	0	NULL
+
+-- query 5
+-- types	varchar(3)	varchar	varchar	varchar
+extracted	exponent	negative_zero	nested
+7	1e+0099	-0	x

@@ -623,3 +623,8 @@ fn grouping_scalar_subquery_uses_its_expression_parentheses() {
     parameters.visit_query(&query);
     assert_eq!(parameters.0, [0, 1, 2]);
 }
+
+#[test]
+fn parser_rejects_an_unquoted_branch_with_a_metadata_suffix() {
+    assert!(parser::parse_query("SELECT * FROM orders.branch_dev$snapshots").is_err());
+}

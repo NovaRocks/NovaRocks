@@ -20,7 +20,7 @@ use crate::{
     exec::{
         chunk::Chunk,
         pipeline::{
-            driver::PipelineDriver,
+            driver::Driver,
             driver_step::DriverStep,
             global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
             input::{AcceptedInput, RawInput},
@@ -72,7 +72,7 @@ impl BranchProbe {
     fn new(reason: WaitReason, deadline: Option<DriverBlockDeadline>) -> Arc<Self> {
         Arc::new(Self {
             ready: AtomicBool::new(false),
-            event: Arc::new(Observable::try_bounded(1).unwrap()),
+            event: Arc::new(Observable::new()),
             pushes: AtomicUsize::new(0),
             consumed: AtomicUsize::new(0),
             reason,
@@ -142,7 +142,7 @@ impl StepOperator for WaitingBranch {
             };
         }
         assert!(self.accepted.is_none());
-        self.accepted = Some(input.accept(None));
+        self.accepted = Some(input.accept());
         let next = if ready {
             NextStep::Runnable
         } else {
@@ -264,7 +264,7 @@ fn fanout_keeps_the_memory_reason_and_an_independent_siblings_deadline() {
                 1
             }
         );
-        let _released = memory.event.try_subscribe(Arc::new(|| {})).unwrap();
+        assert_eq!(memory.event.live_registrations(), 0);
         input.release();
         assert!(wait.is_ready());
         let wait = assert_branch_wait(
@@ -328,7 +328,7 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
         None,
     );
     prepare_on(&mut fanout, &state);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(SinglePage {
@@ -346,21 +346,14 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
     assert_eq!(recheck, Some(deadline));
     let schedule = driver.schedule_state();
     let completion = DriverGroupCompletion::new(1, state.error_state());
-    let context = Arc::new(TaskContext::new(
-        None,
-        state.clone(),
-        Some(key),
-        None,
-        None,
-        None,
-    ));
+    let context = Arc::new(TaskContext::new(None, state.clone(), Some(key), None, None));
     let executor = GlobalDriverExecutor::new(1);
-    assert!(executor.submit(vec![DriverRunner::new(
+    executor.submit_all(vec![DriverRunner::new(
         driver,
         completion.clone(),
         context,
-        TURN
-    )]));
+        TURN,
+    )]);
     wait_until(|| schedule.is_in_blocked());
     assert!(Instant::now() < deadline.at());
     wait_until(|| timed.consumed.load(Ordering::Acquire) == 1);
@@ -372,4 +365,113 @@ fn fanout_sibling_deadline_wakes_a_memory_park_in_the_executor() {
         .set_error(TaskCancelDetail::new("end timer fixture"));
     wait_until(|| completion.stopped_fact().is_some());
     executor.shutdown().unwrap();
+}
+
+#[test]
+fn only_the_recovered_task_wakes_when_the_pool_remains_full() {
+    use super::parking::{MIB, PostingSource, PressureTask};
+    use crate::exec::pipeline::{
+        driver::DriverState, global_driver_executor::ExecutorShared, operator::BlockedReason,
+        schedule::event_scheduler::EventDispatcher,
+    };
+    use novarocks_memory::{MemoryConsumer, attribution::AttributingAllocator};
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    for transfer in [false, true] {
+        let fixture = PressureTask::new(8 * MIB);
+        let node = fixture.runtime.node_memory();
+        let pool = fixture.task.query().pool();
+        pool.publish_capacity_bytes(MIB);
+        let mut base = fixture.task.growth();
+        base.set_bytes(MIB / 2).unwrap();
+        let child = fixture.task.open_child("Aggregation").unwrap();
+        let layout = Layout::from_size_align(MIB as usize / 2 - 8, 8).unwrap();
+        let allocator = AttributingAllocator::new(System);
+        // SAFETY: the fixture owns the live child block until the matching
+        // release, either on the open route or after transfer to residual.
+        let block = child.run(|| unsafe { allocator.alloc(layout) }).unwrap();
+        assert!(!block.is_null());
+        let peer = fixture.task.open_peer(MemoryConsumer::Stage(1)).unwrap();
+        let mut other = peer.growth();
+        other.set_bytes(5 * MIB / 4).unwrap();
+        let buffer = node.watch_pool_decrease().unwrap();
+        let shared_signal = buffer.notification();
+        let callbacks = Arc::new(AtomicUsize::new(0));
+        let mut observers = Vec::new();
+        let mut polls = Vec::new();
+        let mut schedules = Vec::new();
+        let shared = Arc::new(ExecutorShared::new());
+        let dispatcher = EventDispatcher::new();
+        let context = fixture.context();
+        let scheduler = context.event_scheduler();
+        scheduler.attach_executor(shared.clone(), &dispatcher);
+        let completion = DriverGroupCompletion::new(2, fixture.state.error_state());
+        for id in [1, 2] {
+            let source = PostingSource::new(&fixture.task, MIB / 8);
+            polls.push(source.polls.clone());
+            let mut driver = fixture.driver(id, source);
+            let (endpoint, _, _) = super::fixtures::memory_park(&mut driver);
+            observers.push(endpoint.subscribe(Arc::new({
+                let callbacks = callbacks.clone();
+                move || {
+                    callbacks.fetch_add(1, Ordering::AcqRel);
+                }
+            })));
+            schedules.push(driver.schedule_state());
+            let runner = DriverRunner::new(driver, completion.clone(), context.clone(), TURN);
+            assert!(scheduler.add_blocked(runner, BlockedReason::Memory).is_ok());
+        }
+        assert_eq!(fixture.task.accounted_bytes(), 5 * MIB as i64 / 4);
+        let original = node.waits();
+        assert_eq!(original.len(), 2);
+        for refund in [64 * 1024, MIB / 2] {
+            for _ in 0..4 {
+                let version = pool.decrease_version();
+                other.set_bytes(5 * MIB / 4 - refund).unwrap();
+                assert!(pool.decrease_version() > version);
+                fixture.pump.dispatch();
+                assert!(pool.is_full());
+                assert_eq!(callbacks.load(Ordering::Acquire), 0);
+                assert!(schedules.iter().all(|schedule| schedule.is_in_blocked()));
+                assert_eq!(node.waits(), original);
+                assert!(!shared_signal.is_ready());
+                other.set_bytes(5 * MIB / 4).unwrap();
+            }
+        }
+        let before = pool.accounted_bytes();
+        if transfer {
+            drop(child);
+            assert_eq!(pool.accounted_bytes(), before);
+            assert_eq!(pool.residual_bytes(), MIB as i64 / 2);
+        } else {
+            unsafe { allocator.dealloc(block, layout) };
+            assert_eq!(pool.accounted_bytes(), before - MIB as i64 / 2);
+        }
+        assert_eq!(fixture.task.accounted_bytes(), 3 * MIB as i64 / 4);
+        assert!(pool.is_full());
+        fixture.pump.dispatch();
+        assert_eq!(callbacks.load(Ordering::Acquire), 2);
+        assert!(!shared_signal.is_ready());
+        wait_until(|| shared.queue.lock().unwrap().len() == 2);
+        for _ in 0..2 {
+            let mut ready = shared.queue.lock().unwrap().pop_front().unwrap();
+            assert_eq!(ready.process_for_test(TURN), DriverState::Finished);
+            assert!(
+                ready
+                    .exit_step(&mut std::task::Context::from_waker(std::task::Waker::noop()))
+                    .is_ready()
+            );
+        }
+        assert_eq!(completion.conclusion(), Some(Ok(())));
+        assert!(polls.iter().all(|seen| seen.load(Ordering::Acquire) == 2));
+        assert!(node.waits().is_empty());
+        assert!(dispatcher.close_and_drain().is_empty());
+        if transfer {
+            unsafe { allocator.dealloc(block, layout) };
+            assert_eq!(pool.residual_bytes(), 0);
+        }
+        drop((base, other));
+        assert_eq!(pool.accounted_bytes(), 0);
+        fixture.runtime.shutdown_driver_execution().unwrap();
+    }
 }

@@ -25,7 +25,7 @@ use novarocks_coordinator::{
     prepare_coordinator_application_for_server, serve_ready_coordinator_session_factory,
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
-use novarocks_native_adapter::role_stop::RoleStop;
+use novarocks_node_management::role_stop::RoleStop;
 use tokio::runtime::Handle;
 
 #[derive(Clone)]
@@ -60,11 +60,22 @@ impl CoordinatorRoleOwner {
 
 /// Runs the same installed Coordinator aggregate. Dropping this borrower cannot
 /// drop an opening Source, late instance receiver, or physical receipt.
-pub async fn run_until_shutdown(
+pub(crate) async fn run_until_shutdown(
     owner: &mut CoordinatorRoleOwner,
     shutdown: &RoleStop,
+    events: &crate::supervisor::RoleEvents,
 ) -> Result<(), CoordinatorApplicationError> {
+    let mut role = shutdown.clone();
+    events.observe_coordinator(&mut role, owner.host.termination().clone());
+    let shutdown = &role;
     let cleanup_timeout = owner.config.serving.coordinator_cleanup_timeout;
+    let cleanup = |host: &mut CoordinatorApplicationHost, failed: bool| {
+        host.begin_final_stop(
+            shutdown,
+            std::time::Instant::now() + cleanup_timeout,
+            failed,
+        )
+    };
     let startup = {
         let bootstrap = owner.host.open_prepared();
         tokio::pin!(bootstrap);
@@ -77,24 +88,49 @@ pub async fn run_until_shutdown(
     match startup {
         Some(Ok(())) => {}
         Some(Err(error)) => {
-            let cleanup =
-                shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout)
-                    .await;
+            let cleanup = {
+                let deadline = cleanup(&mut owner.host, true);
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+            }
+            .await;
             return combine(Err(error), cleanup);
         }
         None => {
-            return shutdown_coordinator_application_to_convergence(
-                &mut owner.host,
-                cleanup_timeout,
-            )
+            return {
+                let deadline = cleanup(&mut owner.host, false);
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+            }
             .await;
         }
     }
     // Preserve a ready bootstrap result, then observe an already requested
     // process stop before constructing serving products.
     if shutdown.requested_at().is_some() {
-        return shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout)
-            .await;
+        return {
+            let deadline = cleanup(&mut owner.host, false);
+            shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+        }
+        .await;
+    }
+    match owner
+        .config
+        .management
+        .primary_http
+        .initialize_authentication(shutdown)
+        .await
+    {
+        Ok(true) => {}
+        result => {
+            let deadline = cleanup(&mut owner.host, result.is_err());
+            let stopped =
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline).await;
+            return combine(
+                result
+                    .map(|_| ())
+                    .map_err(CoordinatorApplicationError::server),
+                stopped,
+            );
+        }
     }
     owner.management = match start_coordinator_management_server(
         &owner.config.management,
@@ -105,9 +141,11 @@ pub async fn run_until_shutdown(
     ) {
         Ok(server) => Some(server),
         Err(error) => {
-            let cleanup =
-                shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout)
-                    .await;
+            let cleanup = {
+                let deadline = cleanup(&mut owner.host, true);
+                shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+            }
+            .await;
             return combine(Err(error), cleanup);
         }
     };
@@ -117,8 +155,11 @@ pub async fn run_until_shutdown(
             shutdown,
             cleanup_timeout,
         );
-        let application_shutdown =
-            shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout).await;
+        let application_shutdown = {
+            let deadline = cleanup(&mut owner.host, true);
+            shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+        }
+        .await;
         let cleanup = owner
             .management
             .take()
@@ -127,6 +168,11 @@ pub async fn run_until_shutdown(
             .map_err(CoordinatorApplicationError::server);
         return combine(Err(error), combine(application_shutdown, cleanup));
     }
+    owner
+        .management
+        .as_mut()
+        .unwrap()
+        .start_refresh(&owner.host);
     let serving = serve_ready_coordinator_session_factory(
         owner.config.serving.clone(),
         &mut owner.host,
@@ -140,8 +186,25 @@ pub async fn run_until_shutdown(
         .as_ref()
         .unwrap()
         .begin_final_cleanup(&owner.host, shutdown, cleanup_timeout);
-    let application_shutdown =
-        shutdown_coordinator_application_to_convergence(&mut owner.host, cleanup_timeout).await;
+    let deadline = shutdown
+        .final_deadline()
+        .expect("final cleanup established the deadline");
+    let refresh = tokio::time::timeout_at(
+        deadline.into(),
+        owner.management.as_mut().unwrap().stop_refresh(),
+    )
+    .await
+    .unwrap_or_else(|_| {
+        Err(CoordinatorApplicationError::server(
+            "coordinator authentication refresh did not stop before the cleanup deadline",
+        ))
+    });
+    let serving = combine(serving, refresh);
+    let application_shutdown = {
+        let deadline = cleanup(&mut owner.host, serving.is_err());
+        shutdown_coordinator_application_to_convergence(&mut owner.host, deadline)
+    }
+    .await;
     let cleanup = owner
         .management
         .take()

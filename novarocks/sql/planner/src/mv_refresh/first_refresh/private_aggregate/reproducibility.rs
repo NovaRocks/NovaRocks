@@ -22,7 +22,7 @@ use crate::planner::payload::AggregateCall;
 use novarocks_functions::{AggregateReproducibility, ResolvedFunctionBinding};
 
 pub(super) fn is_proof_bound_bigint_average(call: &SqlMvAggregateStateCall) -> bool {
-    call.ordinary.function.as_str() == "builtin.aggregate/avg/v1"
+    call.contract.semantics() == AggregateSemantics::Average
         && call.contract.admission()
             == AggregateMaintenanceAdmission::RequiresReproducibility(
                 AggregateReproducibility::FloatingAverageOrder,
@@ -76,8 +76,7 @@ pub(super) fn prove_bigint_average(
     let magnitude = scalar(absolute, "abs", magnitude, overflow)?;
     let count = reduction(
         installed,
-        "count",
-        "builtin.aggregate/count/v1",
+        MvReduction::Count,
         argument,
         factory,
         overflow,
@@ -85,8 +84,7 @@ pub(super) fn prove_bigint_average(
     )?;
     let total = reduction(
         installed,
-        "sum",
-        "builtin.aggregate/sum/v1",
+        MvReduction::Sum,
         magnitude,
         factory,
         overflow,
@@ -142,15 +140,15 @@ fn resolve(
 
 fn reduction(
     installed: &PureEngineFunctionCatalog,
-    name: &'static str,
-    id: &'static str,
+    reduction: MvReduction,
     argument: TypedExpr,
     factory: &mut ColumnRefFactory,
     overflow: DecimalOverflowPolicy,
     control: &dyn PureCompileControl,
 ) -> Result<(AggregateCall, OutputColumn), SqlCompileError> {
     let arguments = vec![argument];
-    let resolved = resolve(installed, id, FunctionKind::Aggregate, &arguments, control)?;
+    let name = reduction.name();
+    let resolved = reduction.bind(installed.metadata(), &kernel_args(&arguments), control)?;
     let value_type = function_result(&resolved)?;
     let output = OutputColumn {
         column_id: factory.create(None, name.to_owned(), value_type.clone()),

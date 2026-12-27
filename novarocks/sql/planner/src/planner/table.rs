@@ -42,7 +42,7 @@ pub enum SqlMvReadSelection {
     Tag,
 }
 
-/// SQL-level metadata table identity.  Provider-specific metadata APIs are
+/// SQL-level metadata table identity.  Connector-specific metadata APIs are
 /// deliberately not represented in the compiler vocabulary.
 ///
 /// This is a closed set. Six of the seven variants are the wire's worker set
@@ -72,7 +72,7 @@ pub enum SqlMetadataTableKind {
 impl SqlMetadataTableKind {
     /// The physical metadata source read for this SQL relation.
     /// Partitions is computed from the same pinned Files source.
-    pub(crate) const fn provider_kind(self) -> Self {
+    pub(crate) const fn connector_kind(self) -> Self {
         match self {
             Self::Partitions => Self::Files,
             kind => kind,
@@ -324,7 +324,6 @@ pub struct SqlScanSource {
     mv_read_selection: SqlMvReadSelection,
     mv_read_selection_key: Option<crate::planning::catalog::SqlTimeTravelSelection>,
     ukfk_facts: SqlUkFkTableFacts,
-    pub(crate) retired_read_fields: Vec<novarocks_connector_types::ConnectorRetiredReadField>,
 }
 
 impl SqlScanSource {
@@ -342,7 +341,6 @@ impl SqlScanSource {
             mv_read_selection: SqlMvReadSelection::Current,
             mv_read_selection_key: None,
             ukfk_facts: SqlUkFkTableFacts::default(),
-            retired_read_fields: Vec::new(),
         }
     }
 
@@ -488,7 +486,7 @@ pub(crate) fn sql_mv_target_state_scan(source: &ScanSource) -> Option<&SqlMvTarg
 /// SQL scan carrier.  Every compiler artifact carries a tokenized SQL source;
 /// concrete provider materialization belongs exclusively to the paired
 /// application `QueryTableBindingStore`.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum ScanSource {
     Sql(SqlScanSource),
 }
@@ -516,7 +514,7 @@ pub(crate) fn test_sql_scan_source(kind: SqlScanKind) -> ScanSource {
     ))
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct TableDef {
     pub name: String,
     pub columns: Vec<ColumnDef>,
@@ -530,362 +528,18 @@ pub struct TableDef {
     pub source: ScanSource,
 }
 
-impl TableDef {
-    /// Returns a conservative structural bound for the memory retained by one
-    /// catalog completion fact. Accounting lives with the private table shape
-    /// so adding a scan-source field cannot silently bypass the completion
-    /// budget.
-    pub(crate) fn completion_retained_bytes(&self) -> Option<u64> {
-        let mut bytes = TableCompletionRetainedBytes::default();
-        bytes.add(std::mem::size_of::<Self>());
-        bytes.add_string(&self.name);
-        bytes.add_columns(&self.columns);
-        bytes.add_columns(&self.iceberg_row_lineage_metadata_columns);
-        bytes.add_scan_source(&self.source);
-        bytes.finish()
-    }
-}
-
-#[derive(Default)]
-struct TableCompletionRetainedBytes {
-    bytes: u64,
-    overflowed: bool,
-}
-
-impl TableCompletionRetainedBytes {
-    fn add(&mut self, bytes: usize) {
-        if self.overflowed {
-            return;
-        }
-        let Some(bytes) = u64::try_from(bytes).ok() else {
-            self.overflowed = true;
-            return;
-        };
-        let Some(total) = self.bytes.checked_add(bytes) else {
-            self.overflowed = true;
-            return;
-        };
-        self.bytes = total;
-    }
-
-    fn add_allocation<T>(&mut self, count: usize) {
-        match count.checked_mul(std::mem::size_of::<T>()) {
-            Some(bytes) => self.add(bytes),
-            None => self.overflowed = true,
-        }
-    }
-
-    fn add_string(&mut self, value: &String) {
-        self.add(value.capacity());
-    }
-
-    fn add_string_vec(&mut self, values: &Vec<String>) {
-        self.add_allocation::<String>(values.capacity());
-        for value in values {
-            self.add_string(value);
-        }
-    }
-
-    fn add_columns(&mut self, columns: &Vec<ColumnDef>) {
-        self.add_allocation::<ColumnDef>(columns.capacity());
-        for column in columns {
-            self.add_string(&column.name);
-            self.add_data_type(&column.data_type);
-            if let Some(default) = &column.write_default {
-                self.add_column_default(default);
-            }
-            if let Some(logical_type) = &column.logical_type {
-                self.add_sql_type(logical_type);
-            }
-        }
-    }
-
-    fn add_scan_source(&mut self, source: &ScanSource) {
-        let ScanSource::Sql(source) = source;
-        self.add_string(&source.table.catalog);
-        self.add_string(&source.table.namespace);
-        self.add_string(&source.table.table);
-        self.add_scan_kind(&source.kind);
-        if let Some(view) = &source.mv_view {
-            let ordinals = &view.storage_ordinals;
-            self.add_allocation::<usize>(ordinals.len());
-        }
-        self.add_allocation::<novarocks_connector_types::ConnectorRetiredReadField>(
-            source.retired_read_fields.capacity(),
-        );
-        for field in &source.retired_read_fields {
-            self.add_string_vec(&field.field_path);
-        }
-        self.add_allocation::<Vec<String>>(source.ukfk_facts.unique_constraints.capacity());
-        for constraint in &source.ukfk_facts.unique_constraints {
-            self.add_string_vec(constraint);
-        }
-        self.add_allocation::<SqlUkFkForeignKey>(
-            source.ukfk_facts.foreign_key_constraints.capacity(),
-        );
-        for foreign_key in &source.ukfk_facts.foreign_key_constraints {
-            self.add_string_vec(&foreign_key.local_columns);
-            self.add_string(&foreign_key.referenced_table);
-            self.add_string_vec(&foreign_key.referenced_columns);
-        }
-    }
-
-    fn add_scan_kind(&mut self, kind: &SqlScanKind) {
-        match kind {
-            SqlScanKind::MvContentTarget {
-                target_table_uuid, ..
-            } => {
-                self.add_string(target_table_uuid);
-            }
-            SqlScanKind::MvTargetState { facts } => {
-                self.add_string(&facts.target_table_uuid);
-                self.add_columns(&facts.columns);
-                self.add_string_vec(&facts.group_key_names);
-                self.add_string_vec(&facts.aggregate_state_names);
-                self.add_string_vec(&facts.physical_column_names);
-                self.add_string(&facts.row_id_column_name);
-                match &facts.row_filter {
-                    SqlMvTargetStateRowFilter::DeltaInputRowIds {
-                        row_id_column_name,
-                        branch_scope,
-                    } => {
-                        self.add_string(row_id_column_name);
-                        if let Some(scope) = branch_scope {
-                            self.add_string(&scope.branch_id_column_name);
-                        }
-                    }
-                }
-            }
-            SqlScanKind::ConnectorRead
-            | SqlScanKind::PinnedFileSet
-            | SqlScanKind::Data { .. }
-            | SqlScanKind::FrozenInputSet { .. }
-            | SqlScanKind::Metadata { .. }
-            | SqlScanKind::Delta { .. }
-            | SqlScanKind::TableChanges { .. } => {}
-        }
-    }
-
-    fn add_data_type(&mut self, data_type: &arrow::datatypes::DataType) {
-        use arrow::datatypes::DataType;
-        match data_type {
-            DataType::Timestamp(_, Some(timezone)) => self.add(timezone.len()),
-            DataType::List(field)
-            | DataType::LargeList(field)
-            | DataType::ListView(field)
-            | DataType::LargeListView(field)
-            | DataType::FixedSizeList(field, _)
-            | DataType::Map(field, _) => self.add_field(field),
-            DataType::Struct(fields) => {
-                self.add_allocation::<arrow::datatypes::FieldRef>(fields.len());
-                for field in fields {
-                    self.add_field(field);
-                }
-            }
-            DataType::Union(fields, _) => {
-                // UnionFields retains one Arc pair slice, including its header.
-                let backing =
-                    std::alloc::Layout::array::<(i8, arrow::datatypes::FieldRef)>(fields.len())
-                        .ok()
-                        .and_then(|payload| {
-                            novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
-                                .ok()
-                        });
-                match backing {
-                    Some(layout) => self.add(layout.size()),
-                    None => self.overflowed = true,
-                }
-                for (_, field) in fields.iter() {
-                    self.add_field(field);
-                }
-            }
-            DataType::Dictionary(key, value) => {
-                self.add_allocation::<DataType>(2);
-                self.add_data_type(key);
-                self.add_data_type(value);
-            }
-            DataType::RunEndEncoded(run_ends, values) => {
-                self.add_field(run_ends);
-                self.add_field(values);
-            }
-            _ => {}
-        }
-    }
-
-    fn add_field(&mut self, field: &arrow::datatypes::Field) {
-        self.add(std::mem::size_of::<arrow::datatypes::Field>());
-        self.add(field.name().len());
-        match novarocks_scalar_types::owned_resources::arrow_metadata::retained_backing_upper_bound(
-            field.metadata().len(),
-        ) {
-            Ok(backing) => self.add(backing),
-            Err(_) => self.overflowed = true,
-        }
-        for (key, value) in field.metadata() {
-            self.add(key.capacity());
-            self.add(value.capacity());
-        }
-        self.add_data_type(field.data_type());
-    }
-
-    fn add_column_default(&mut self, value: &novarocks_catalog_types::schema::ColumnDefault) {
-        use novarocks_catalog_types::schema::ColumnDefault;
-        match value {
-            ColumnDefault::String(value) => self.add_string(value),
-            ColumnDefault::Binary(value) | ColumnDefault::Fixed { bytes: value, .. } => {
-                self.add(value.capacity());
-            }
-            ColumnDefault::Struct(fields) => {
-                self.add_allocation::<(String, ColumnDefault)>(fields.capacity());
-                for (name, value) in fields {
-                    self.add_string(name);
-                    self.add_column_default(value);
-                }
-            }
-            ColumnDefault::Array(values) => {
-                self.add_allocation::<ColumnDefault>(values.capacity());
-                for value in values {
-                    self.add_column_default(value);
-                }
-            }
-            ColumnDefault::Map(entries) => {
-                self.add_allocation::<(ColumnDefault, ColumnDefault)>(entries.capacity());
-                for (key, value) in entries {
-                    self.add_column_default(key);
-                    self.add_column_default(value);
-                }
-            }
-            ColumnDefault::Null
-            | ColumnDefault::Boolean(_)
-            | ColumnDefault::Int32(_)
-            | ColumnDefault::Int64(_)
-            | ColumnDefault::Float32 { .. }
-            | ColumnDefault::Float64 { .. }
-            | ColumnDefault::Decimal { .. }
-            | ColumnDefault::Date { .. }
-            | ColumnDefault::TimeMicros { .. }
-            | ColumnDefault::TimestampMicros { .. }
-            | ColumnDefault::TimestamptzMicros { .. }
-            | ColumnDefault::TimestampNanos { .. }
-            | ColumnDefault::TimestamptzNanos { .. }
-            | ColumnDefault::Uuid(_) => {}
-        }
-    }
-
-    fn add_sql_type(&mut self, value: &novarocks_catalog_types::schema::SqlType) {
-        use novarocks_catalog_types::schema::SqlType;
-        match value {
-            SqlType::Array(element) => {
-                self.add(std::mem::size_of::<SqlType>());
-                self.add_sql_type(element);
-            }
-            SqlType::Map(key, value) => {
-                self.add_allocation::<SqlType>(2);
-                self.add_sql_type(key);
-                self.add_sql_type(value);
-            }
-            SqlType::Struct(fields) => {
-                self.add_allocation::<(String, SqlType)>(fields.capacity());
-                for (name, value) in fields {
-                    self.add_string(name);
-                    self.add_sql_type(value);
-                }
-            }
-            SqlType::TinyInt
-            | SqlType::SmallInt
-            | SqlType::Int
-            | SqlType::BigInt
-            | SqlType::LargeInt
-            | SqlType::Float
-            | SqlType::Double
-            | SqlType::Decimal { .. }
-            | SqlType::String
-            | SqlType::BoundedCharacter(_)
-            | SqlType::Json
-            | SqlType::Binary
-            | SqlType::Bitmap
-            | SqlType::Hll
-            | SqlType::Object
-            | SqlType::Percentile
-            | SqlType::Boolean
-            | SqlType::Date
-            | SqlType::DateTime
-            | SqlType::DateTimeNs
-            | SqlType::Time
-            | SqlType::Temporal(_)
-            | SqlType::Variant
-            | SqlType::Uuid
-            | SqlType::Number => {}
-        }
-    }
-
-    fn finish(self) -> Option<u64> {
-        (!self.overflowed).then_some(self.bytes)
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use std::num::{NonZeroU32, NonZeroU64};
     use std::sync::Arc;
-    use std::time::{Duration, Instant};
 
     use arrow::datatypes::{DataType, Field};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+        CatalogName, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
         ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
     };
 
     use super::*;
-
-    #[test]
-    fn completion_field_metadata_preserves_owned_text_capacity_and_empty_backing() {
-        let empty = Field::new("x", DataType::Int32, false);
-        let mut bytes = TableCompletionRetainedBytes::default();
-        bytes.add_field(&empty);
-        assert_eq!(
-            bytes.finish(),
-            Some((std::mem::size_of::<Field>() + 1) as u64)
-        );
-        let mut key = String::with_capacity(64);
-        key.push('k');
-        let mut value = String::with_capacity(96);
-        value.push('v');
-        let texts = key.capacity() + value.capacity();
-        let map = std::collections::HashMap::from([(key, value)]);
-        let field = empty.with_metadata(map);
-        let mut bytes = TableCompletionRetainedBytes::default();
-        bytes.add_field(&field);
-        // A nonempty retained BTree/Arc backing must exceed the two String
-        // headers alone; the original owned text capacities remain charged.
-        assert!(
-            bytes.finish().unwrap()
-                > (std::mem::size_of::<Field>()
-                    + 1
-                    + texts
-                    + std::mem::size_of::<(String, String)>()) as u64
-        );
-    }
-
-    #[test]
-    fn completion_union_retains_one_aligned_pair_arc_even_when_empty() {
-        use arrow::datatypes::{UnionFields, UnionMode};
-        let empty = DataType::Union(UnionFields::empty(), UnionMode::Sparse);
-        let mut bytes = TableCompletionRetainedBytes::default();
-        bytes.add_data_type(&empty);
-        assert_eq!(bytes.finish(), Some(16));
-        let fields: UnionFields = [(3, Arc::new(Field::new("x", DataType::Int32, false)))]
-            .into_iter()
-            .collect();
-        let mut bytes = TableCompletionRetainedBytes::default();
-        bytes.add_data_type(&DataType::Union(fields, UnionMode::Sparse));
-        // Locked 64-bit Arc header 16 + padded pair 16 + one Field/name.
-        assert_eq!(
-            bytes.finish(),
-            Some((32 + std::mem::size_of::<Field>() + 1) as u64)
-        );
-    }
 
     #[test]
     fn metadata_table_kind_parses_the_seven_relation_suffixes() {
@@ -958,14 +612,6 @@ mod tests {
             Field::new("id", DataType::Int64, false),
             Field::new("customer_id", DataType::Int64, false),
         ]));
-        let context = ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
-            4_096,
-            4_096,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("valid connector context");
         let facts = ConnectorTablePlanningFacts::try_new(
             &schema,
             vec![],
@@ -973,14 +619,13 @@ mod tests {
             vec![ConnectorTableForeignKeyConstraint::new(
                 vec![1],
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse("iceberg").expect("valid instance ID"),
+                    catalog_name: CatalogName::parse("iceberg").expect("valid catalog name"),
                     namespace: Arc::from("sales"),
                     table: Arc::from("dim_customer"),
                 },
                 vec![Arc::from("id")],
             )],
             vec![],
-            context.max_total_payload_bytes(),
         )
         .expect("valid typed planning facts");
         SqlUkFkTableFacts::from_connector_planning_facts(&schema, &facts)

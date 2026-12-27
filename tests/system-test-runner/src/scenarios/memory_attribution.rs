@@ -19,15 +19,24 @@
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
-use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
+use crate::scenarios::sql_execution_controls::{
+    MemorySchedule, SelectedStatement, SqlIntentOwner, StatementSpec,
+};
 use crate::scenarios::{query_lifecycle, task_evidence};
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{QueryExecutionResourceSnapshot, TestClusterOwner};
-use novarocks_observation_markers::{
-    ObservationAction, REGEXP_SEARCH_PROGRESS, REGEXP_SEARCH_STOPPED, TASK_PREPARED_DOP,
-    TASK_TERMINAL_RETAINED,
+use novarocks_dev_controls::{
+    QueryLifecycleFaultKind,
+    memory::{MemoryPoint, TaskHold},
 };
-use novarocks_test_trino_client::{CancelHandle, PendingStatement};
+use novarocks_functions::{MAX_UNOBSERVED_KERNEL_WORK, RegexpPhase};
+use novarocks_observation_markers::{
+    ObservationAction, REGEXP_BACKTRACK_BEFORE_FLUSH, REGEXP_BACKTRACK_FLUSH_REFUSED,
+    REGEXP_BACKTRACK_STOPPED, REGEXP_COMPILE_BEFORE_FLUSH, REGEXP_COMPILE_FLUSH_REFUSED,
+    REGEXP_COMPILE_STOPPED, REGEXP_SEARCH_BEFORE_FLUSH, REGEXP_SEARCH_FLUSH_REFUSED,
+    REGEXP_SEARCH_STOPPED, TASK_PREPARED_DOP, TASK_TERMINAL_RETAINED,
+};
+use novarocks_test_trino_client::{CancelHandle, PendingStatement, StatementDetailView};
 use std::{
     collections::BTreeSet,
     fs,
@@ -41,11 +50,101 @@ const OBSERVATION_QUERIES: [&str; 2] = [
     "SELECT v FROM (SELECT 1 AS v UNION ALL SELECT 2) t ORDER BY v",
     "SELECT SUM(i) FROM TABLE(sequence(1, 1000)) AS t(i)",
 ];
-const CANCELLATION_QUERY: &str =
-    "SELECT v FROM (SELECT sleep(10) AS v UNION ALL SELECT sleep(10)) t ORDER BY v";
-// Keep an individual search active across the marker poll and Trino DELETE.
-// More short rows increase batch size without widening that cancellation window.
+const CANCELLATION_QUERY: &str = "SELECT v FROM (SELECT 17 AS v UNION ALL SELECT 19) t ORDER BY v";
+const HOLD: &str = QueryLifecycleFaultKind::TaskMemoryHold.as_str();
+// Hold an actual search boundary before the ordinary cooperative checkpoint.
 const REGEXP_CANCELLATION_QUERY: &str = "SELECT sum(regexp_count(rpad('', 262144, CASE WHEN i <= BIGINT '64' THEN 'a' ELSE 'b' END), 'a+a+a+a+a+a+z')) FROM TABLE(sequence(1, 128)) AS t(i)";
+
+#[derive(Clone, Copy)]
+struct RegexpCase {
+    name: &'static str,
+    sql: &'static str,
+    phase: RegexpPhase,
+    start: usize,
+}
+
+// Each like/split query uses one sequence row to keep the pattern dynamic
+// and the batch memo cold.
+// A search that reaches the long tail of the split has already emitted its
+// first field into the open row. No other row can reach the client.
+const REGEXP_CASES: [RegexpCase; 9] = [
+    RegexpCase {
+        name: "regexp",
+        sql: REGEXP_CANCELLATION_QUERY,
+        phase: RegexpPhase::Search,
+        start: 0,
+    },
+    RegexpCase {
+        name: "like-compile",
+        sql: "SELECT regexp_like(CAST(i AS varchar), rpad('', 1024, CAST(i AS varchar))) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Compile,
+        start: 0,
+    },
+    RegexpCase {
+        name: "like-search",
+        sql: "SELECT regexp_like(rpad('', 4096, CAST(i AS varchar)), CASE WHEN i = 1 THEN 'z' ELSE 'y' END) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Search,
+        start: 0,
+    },
+    RegexpCase {
+        name: "split-compile",
+        sql: "SELECT regexp_split(CAST(i AS varchar), rpad('', 1024, CAST(i AS varchar))) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Compile,
+        start: 0,
+    },
+    RegexpCase {
+        name: "split-search",
+        sql: "SELECT regexp_split(rpad('first-long-field,', 4096, CAST(i AS varchar)), CASE WHEN i = 1 THEN ',' ELSE ';' END) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Search,
+        start: "first-long-field,".len(),
+    },
+    // A lookahead forces the extended compiler. The counted alternatives
+    // produce bounded failures even if the test hold is not installed.
+    RegexpCase {
+        name: "like-joni-compile",
+        sql: "SELECT regexp_like(CAST(i AS varchar), rpad('(?=1)', 1024, CAST(i AS varchar))) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Compile,
+        start: 0,
+    },
+    RegexpCase {
+        name: "split-joni-compile",
+        sql: "SELECT regexp_split(CAST(i AS varchar), rpad('(?=1)', 1024, CAST(i AS varchar))) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Compile,
+        start: 0,
+    },
+    RegexpCase {
+        name: "like-backtrack",
+        sql: "SELECT regexp_like(rpad('', 16, CAST(i AS varchar)), CASE WHEN i = 1 THEN '(?:1|11){1,16}z' ELSE 'z' END) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Backtrack,
+        start: 0,
+    },
+    RegexpCase {
+        name: "split-backtrack",
+        sql: "SELECT regexp_split(rpad('first-long-field,', 33, CAST(i AS varchar)), CASE WHEN i = 1 THEN ',|(?:1|11){1,16}z' ELSE 'z' END) FROM TABLE(sequence(1, 1)) AS t(i)",
+        phase: RegexpPhase::Backtrack,
+        start: 0,
+    },
+];
+
+fn regexp_markers(phase: RegexpPhase) -> (&'static str, &'static str, &'static str) {
+    match phase {
+        RegexpPhase::Compile => (
+            REGEXP_COMPILE_BEFORE_FLUSH,
+            REGEXP_COMPILE_FLUSH_REFUSED,
+            REGEXP_COMPILE_STOPPED,
+        ),
+        RegexpPhase::Search => (
+            REGEXP_SEARCH_BEFORE_FLUSH,
+            REGEXP_SEARCH_FLUSH_REFUSED,
+            REGEXP_SEARCH_STOPPED,
+        ),
+        RegexpPhase::Backtrack => (
+            REGEXP_BACKTRACK_BEFORE_FLUSH,
+            REGEXP_BACKTRACK_FLUSH_REFUSED,
+            REGEXP_BACKTRACK_STOPPED,
+        ),
+    }
+}
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![Box::new(ObservationFamilies::default())]
@@ -55,6 +154,11 @@ struct ObservationFamilies {
     intent: SqlIntentOwner,
 }
 impl Scenario for ObservationFamilies {
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        // These queries run serially. The original count batch is the
+        // largest input, including the single-row compile and search cases.
+        Ok(vec![("regexp input", 128 * 262144)])
+    }
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("query.memory")
     }
@@ -78,7 +182,8 @@ impl Scenario for ObservationFamilies {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let statements = OBSERVATION_QUERIES
             .into_iter()
-            .chain([REGEXP_CANCELLATION_QUERY])
+            .chain([CANCELLATION_QUERY])
+            .chain(REGEXP_CASES.map(|case| case.sql))
             .map(|sql| StatementSpec {
                 sql: sql.into(),
                 faults: vec![],
@@ -93,9 +198,29 @@ impl Scenario for ObservationFamilies {
                     .collect(),
             })
             .collect();
-        Ok(Some(self.intent.freeze(
+        let mut schedule = MemorySchedule::default();
+        let regexp_points = REGEXP_CASES.map(|case| match case.phase {
+            RegexpPhase::Compile => MemoryPoint::BeforeCompileFlush,
+            RegexpPhase::Search | RegexpPhase::Backtrack => MemoryPoint::BeforeSearchFlush,
+        });
+        for (index, point) in std::iter::once(MemoryPoint::AcceptedRoot)
+            .chain(regexp_points)
+            .enumerate()
+        {
+            for backend in 0..cluster_size {
+                schedule.tasks.insert(
+                    (OBSERVATION_QUERIES.len() + index, backend),
+                    TaskHold {
+                        point,
+                        reserve_bytes: 0,
+                    },
+                );
+            }
+        }
+        Ok(Some(self.intent.freeze_memory(
             statements,
-            &[],
+            &schedule,
+            None,
             cluster_size,
             deadline,
         )?))
@@ -111,6 +236,12 @@ impl Scenario for ObservationFamilies {
             "backend observation must come from three independent processes"
         );
         let baseline = query_lifecycle::resource_snapshot(context)?;
+        crate::scenarios::warm_memory(
+            context,
+            "TABLE(sequence(1, 1000))",
+            "sequential_number",
+            1000,
+        )?;
         let pool_baseline = memory_pools(context)?;
         let mut session =
             SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
@@ -162,83 +293,36 @@ impl Scenario for ObservationFamilies {
         }
         query_lifecycle::await_resource_convergence(context, &baseline)?;
         let pool_after_queries = await_pool_idle(context, &pool_baseline)?;
-        let mut actor = CancellationQuery::start(session, context.deadline())?;
-        let activity = (|| -> Result<(QueryExecutionResourceSnapshot, Vec<MemoryPoolReading>)> {
-            loop {
-                let snapshot = query_lifecycle::resource_snapshot(context)?;
-                let pools = memory_pools(context)?;
-                let query_context_is_open = pools
-                    .iter()
-                    .zip(&pool_baseline)
-                    .any(|(now, before)| now.query_contexts > before.query_contexts);
-                if snapshot != baseline && query_context_is_open && !actor.is_finished() {
-                    return Ok((snapshot, pools));
-                }
-                ensure!(
-                    !actor.is_finished(),
-                    "cancellation workload finished before active backend resources were observed"
-                );
-                thread::sleep(
-                    context
-                        .remaining("observe active cancellation workload")?
-                        .min(Duration::from_millis(50)),
-                );
-            }
-        })();
-        // DELETE belongs to this original continuation, including when the
-        // reader has already exited with a nonterminal transport failure.
-        let early = actor.is_finished().then(|| actor.join());
-        let actual_terminal = matches!(&early, Some(Ok(Ok(_) | Err(StatementFailure::Trino(_)))));
-        let cancel_requested = !actual_terminal;
-        let cancelled = if cancel_requested {
-            actor
-                .cancel
-                .delete(context.deadline())
-                .map_err(anyhow::Error::from)
-        } else {
-            Ok(())
-        };
-        let shutdown = if cancelled.is_err() {
-            context.shutdown()
-        } else {
-            Ok(())
-        };
-        let joined = match early {
-            Some(actual) => actual,
-            None => actor.join(),
-        };
-        let query = match joined {
-            Ok(Err(actual)) if activity.is_ok() && cancel_requested => {
-                let expected = sql::expect_error(&actual, 3, "USER_CANCELED").and_then(|wire| {
-                    ensure!(
-                        wire.error_type == "USER_ERROR",
-                        "cancellation returned an unexpected error type: {}",
-                        wire.error_type
-                    );
-                    Ok(())
-                });
-                match expected {
-                    Ok(()) => Ok(()),
-                    Err(mismatch) => Err(anyhow::Error::from(actual).context(mismatch)),
-                }
-            }
-            Ok(Err(actual)) => Err(actual.into()),
-            Ok(Ok(actual)) => Err(anyhow::anyhow!(
-                "active cancellation workload unexpectedly succeeded: {actual:?}"
-            )),
-            Err(actual) => Err(actual),
-        };
-        let cleanup = combine(combine(cancelled, shutdown), query);
-        let result = combine(activity, cleanup);
-        // Resource convergence remains an independent original backend oracle.
-        let convergence = query_lifecycle::await_resource_convergence(context, &baseline);
-        let (during, pool_during) = combine(result, convergence)?;
-        let after = query_lifecycle::resource_snapshot(context)?;
-        let regexp = cancel_during_regexp(
+        let ordinary = cancel_active(
             context,
             &self.intent.take(OBSERVATION_QUERIES.len())?,
             &baseline,
+            &pool_baseline,
+            None,
         )?;
+        let pool_after_ordinary = await_pool_idle(context, &pool_baseline)?;
+        let mut regexp = serde_json::Map::new();
+        for (index, case) in REGEXP_CASES.into_iter().enumerate() {
+            let mut record = cancel_active(
+                context,
+                &self.intent.take(OBSERVATION_QUERIES.len() + 1 + index)?,
+                &baseline,
+                &pool_baseline,
+                Some(case),
+            )
+            .with_context(|| format!("cancel {}", case.name))?;
+            record["pools_after_exit"] =
+                serde_json::to_value(await_pool_idle(context, &pool_baseline)?)?;
+            let health = session.execute(OBSERVATION_QUERIES[1])?;
+            ensure!(
+                sql::single_integer(&health)? == 500500,
+                "unhealthy cluster after {}",
+                case.name
+            );
+            query_lifecycle::await_resource_convergence(context, &baseline)?;
+            record["health_query"] = health.query_id.into();
+            regexp.insert(case.name.to_owned(), record);
+        }
         let pool_after = await_pool_idle(context, &pool_baseline)?;
         let transport_bytes = (0..context.handle().be_count())
             .map(|backend| {
@@ -267,17 +351,19 @@ impl Scenario for ObservationFamilies {
         fs::write(
             context.scenario_root().join("memory-attribution.json"),
             serde_json::to_vec_pretty(&serde_json::json!({
-                "schema_version": 7,
+                "schema_version": 9,
                 "worker_process_ids": ids.backends,
                 "functional_native_observation": true,
                 "active_cancellation_observed": true,
                 "reader_joined": true,
-                "during_query": resource_record(&during),
-                "after_cancel": resource_record(&after),
+                "during_query": ordinary["during_query"],
+                "after_cancel": ordinary["after_cancel"],
                 "regexp_cancellation": regexp,
                 "pools_before_queries": pool_baseline,
                 "pools_after_queries": pool_after_queries,
-                "pools_during_cancellation": pool_during,
+                "pools_during_cancellation": ordinary["pools_during_cancellation"],
+                "ordinary_cancellation": ordinary,
+                "pools_after_ordinary_cancel": pool_after_ordinary,
                 "pools_after_exit": pool_after,
                 "native_transport_tagged_bytes_after_exit": transport_bytes,
             }))?,
@@ -335,82 +421,188 @@ fn await_pool_idle(
     }
 }
 
-fn cancel_during_regexp(
+struct Arrival {
+    backend: usize,
+    worker_process_id: String,
+    execution: String,
+    regexp: Option<(RegexpPhase, String, usize)>,
+}
+
+fn cancel_active(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     baseline: &QueryExecutionResourceSnapshot,
+    pool_baseline: &[MemoryPoolReading],
+    regexp: Option<RegexpCase>,
 ) -> Result<serde_json::Value> {
     let deadline = context.deadline();
     let session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
-    let pending = session.submit(REGEXP_CANCELLATION_QUERY)?;
-    let (pending, observation) =
-        selected.arm_pending(context, pending, REGEXP_CANCELLATION_QUERY)?;
-    let started = CancellationQuery::start_pending(session, pending, deadline);
+    let pending = session.submit(&selected.sql)?;
+    let detail = pending.submission_observation().detail.cloned();
+    let (pending, observation) = selected.arm_pending(context, pending, &selected.sql)?;
     let result = (|| -> Result<_> {
-        let mut actor = started?;
-        let progress = await_regexp_search(context, selected, &actor).and_then(|progress| {
+        let mut actor = CancellationQuery::start_pending(pending, deadline)?;
+        let activity = (|| -> Result<_> {
+            let arrival = await_arrival(context, selected, &actor, regexp)?;
             let during = query_lifecycle::resource_snapshot(context)?;
+            let pools = memory_pools(context)?;
+            let backend = arrival.backend;
             ensure!(
-                during != *baseline,
-                "observed regexp search has no active resource delta"
+                during != *baseline
+                    && pools[backend].query_contexts > pool_baseline[backend].query_contexts
+                    && !actor.is_finished(),
+                "selected Task lacks a live memory context and reader"
             );
-            Ok((progress, during))
-        });
-        let cancelled = actor.cancel.delete(deadline).map_err(anyhow::Error::from);
-        let shutdown = if cancelled.is_err() {
+            context.paired_work(regexp.map_or("cancel", |case| case.name), || {
+                ensure!(
+                    !actor.is_finished(),
+                    "cancellation target finished before paired release"
+                );
+                Ok(())
+            })?;
+            Ok((arrival, during, pools))
+        })();
+        // Only the original continuation's DELETE can release the live hold here.
+        let early = actor.is_finished().then(|| actor.join());
+        let actual_terminal = matches!(
+            &early,
+            Some(Ok(ReaderOutcome {
+                result: Ok(_) | Err(StatementFailure::Trino(_)),
+                ..
+            }))
+        );
+        let cancelled = if actual_terminal {
+            Err(anyhow::anyhow!(
+                "reader reached a terminal before cancellation"
+            ))
+        } else {
+            actor.cancel.delete(deadline).map_err(anyhow::Error::from)
+        };
+        let shutdown = if !actual_terminal && cancelled.is_err() {
             context.shutdown()
         } else {
             Ok(())
         };
-        let joined = actor.join();
-        let read = match joined {
-            Ok(Err(error)) => sql::expect_error(&error, 3, "USER_CANCELED")
-                .map(|_| ())
-                .with_context(|| format!("original regexp reader outcome: {error:?}")),
-            Ok(Ok(rows)) => Err(anyhow::anyhow!(
-                "active regexp cancellation unexpectedly returned rows: {rows:?}"
+        let reader = early.unwrap_or_else(|| actor.join());
+        let rows_before_error = reader.as_ref().ok().map(|outcome| outcome.rows);
+        let read = match reader {
+            Ok(ReaderOutcome {
+                result: Err(error),
+                rows,
+            }) => sql::expect_error(&error, 3, "USER_CANCELED")
+                .and_then(|wire| {
+                    ensure!(
+                        regexp.is_none() || rows == 0,
+                        "cancelled regexp published {rows} rows"
+                    );
+                    ensure!(
+                        wire.error_type == "USER_ERROR",
+                        "unexpected cancellation type: {}",
+                        wire.error_type
+                    );
+                    Ok(())
+                })
+                .with_context(|| format!("original reader outcome: {error:?}")),
+            Ok(ReaderOutcome {
+                result: Ok(rows), ..
+            }) => Err(anyhow::anyhow!(
+                "active cancellation unexpectedly returned rows: {rows:?}"
             )),
             Err(error) => Err(error),
         };
-        let ((backend, execution, task_key, offset), during) =
-            combine(progress, combine(combine(cancelled, shutdown), read))?;
-        query_lifecycle::await_resource_convergence(context, baseline)?;
+        let primary = combine(activity, combine(combine(cancelled, shutdown), read));
+        let (arrival, during, pools) = combine(
+            primary,
+            query_lifecycle::await_resource_convergence(context, baseline),
+        )?;
         let terminal = context
             .handle()
             .await_query_lifecycle_statement_observation(&observation, false, deadline)?;
         ensure!(
-            terminal.execution_id.as_deref() == Some(&execution)
-                && terminal.worker_participations_converged,
-            "regexp cancellation did not converge on the observed Execution: {terminal:?}"
+            terminal.execution_id.as_deref() == Some(arrival.execution.as_str())
+                && terminal.worker_node_executions_converged,
+            "cancellation did not converge on the observed Execution: {terminal:?}"
         );
-        let (stage, task, stop_offset) =
-            await_regexp_exit(context, backend, &execution, &task_key)?;
-        let after = query_lifecycle::resource_snapshot(context)?;
-        Ok(serde_json::json!({
-            "backend": backend,
-            "execution_id": execution,
-            "task_key": task_key,
-            "stage": stage,
-            "task": task,
-            "search_offset": offset,
-            "stop_offset": stop_offset,
+        let mut record = serde_json::json!({
+            "backend": arrival.backend, "execution_id": arrival.execution,
+            "worker_process_id": arrival.worker_process_id,
+            "rows_before_error": rows_before_error,
             "during_query": resource_record(&during),
-            "after_cancel": resource_record(&after),
-        }))
+            "pools_during_cancellation": pools,
+            "after_cancel": resource_record(&query_lifecycle::resource_snapshot(context)?),
+        });
+        if let Some((phase, task_key, offset)) = arrival.regexp {
+            let detail = detail.context("missing original regexp query infoUri")?;
+            let bytes = detail
+                .get(StatementDetailView::Full, deadline)
+                .map_err(|error| anyhow::anyhow!("read regexp permit details: {error:?}"))?;
+            let info: serde_json::Value = serde_json::from_slice(&bytes)?;
+            let admission = &info["nova"];
+            ensure!(
+                admission["grantedAt"].is_string()
+                    && admission["releasedAt"].is_string()
+                    && admission["releaseReason"] == "USER_CANCELED",
+                "missing original permit settlement for {}: {admission}",
+                detail.query_id()
+            );
+            record["query_id"] = detail.query_id().into();
+            record["granted_at"] = admission["grantedAt"].clone();
+            record["released_at"] = admission["releasedAt"].clone();
+            record["release_reason"] = admission["releaseReason"].clone();
+            let (stage, task, pending, stop_offset) = await_regexp_exit(
+                context,
+                arrival.backend,
+                &arrival.worker_process_id,
+                &arrival.execution,
+                &task_key,
+                phase,
+                offset,
+            )?;
+            record["task_key"] = task_key.into();
+            record["stage"] = stage.into();
+            record["task"] = task.into();
+            let field = match phase {
+                RegexpPhase::Compile => "assembled_nodes",
+                RegexpPhase::Search => "search_offset",
+                RegexpPhase::Backtrack => "restored_choices",
+            };
+            record[field] = offset.into();
+            record["stop_offset"] = stop_offset.into();
+            record["flush_pending"] = pending.into();
+        }
+        Ok(record)
     })();
+    // Revoke every declared Worker, including those on which this attempt had no Task.
+    let mut cleanup = Ok(());
+    for &(backend, kind) in &selected.faults {
+        cleanup = combine(
+            cleanup,
+            context
+                .handle()
+                .end_selected_query_lifecycle_fault(backend, kind, &selected.token),
+        );
+    }
     let drained = context
         .handle()
         .drain_query_lifecycle_statement_binding(&observation, deadline);
-    combine(result, drained)
+    combine(result, combine(cleanup, drained))
 }
 
-fn await_regexp_search(
+fn await_arrival(
     context: &mut ScenarioContext,
     selected: &SelectedStatement,
     actor: &CancellationQuery,
-) -> Result<(usize, String, String, usize)> {
+    regexp: Option<RegexpCase>,
+) -> Result<Arrival> {
     loop {
         for backend in 0..context.handle().be_count() {
+            if !context.handle().selected_query_lifecycle_fault_hit(
+                backend,
+                HOLD,
+                &selected.token,
+            )? {
+                continue;
+            }
             let Some(binding) = context.handle().selected_execution_observation_binding(
                 backend,
                 ObservationAction::TaskProtocol.as_str(),
@@ -424,28 +616,45 @@ fn await_regexp_search(
                 "{}:{}:{}",
                 binding.query_id_hi, binding.query_id_lo, binding.attempt_id
             );
+            let Some(case) = regexp else {
+                return Ok(Arrival {
+                    backend,
+                    worker_process_id: binding.worker_process_id,
+                    execution,
+                    regexp: None,
+                });
+            };
+            let (before, _, _) = regexp_markers(case.phase);
             let identity = format!("execution_id={execution} ");
             let log = context.handle().be_log_contents(backend)?;
             if let Some(line) = log
                 .lines()
-                .find(|line| line.contains(REGEXP_SEARCH_PROGRESS) && line.contains(&identity))
+                .find(|line| line.contains(before) && line.contains(&identity))
             {
                 let task = marker_field(line, "task_key=")?.to_owned();
                 let offset = marker_field(line, "offset=")?.parse::<usize>()?;
                 ensure!(
-                    offset >= 256 && !actor.is_finished(),
-                    "regexp search has no live reader at the reached boundary"
+                    offset == case.start + MAX_UNOBSERVED_KERNEL_WORK as usize
+                        && !actor.is_finished(),
+                    "{} did not reach its live boundary from {}: {line}",
+                    case.name,
+                    case.start
                 );
-                return Ok((backend, execution, task, offset));
+                return Ok(Arrival {
+                    backend,
+                    worker_process_id: binding.worker_process_id,
+                    execution,
+                    regexp: Some((case.phase, task, offset)),
+                });
             }
         }
         ensure!(
             !actor.is_finished(),
-            "regexp query finished before its BE search was observed"
+            "query finished before reaching its declared Task hold"
         );
         thread::sleep(
             context
-                .remaining("observe exact regexp search")?
+                .remaining("observe exact Task memory hold")?
                 .min(Duration::from_millis(25)),
         );
     }
@@ -460,22 +669,22 @@ fn marker_field<'a>(line: &'a str, key: &str) -> Result<&'a str> {
 fn await_regexp_exit(
     context: &mut ScenarioContext,
     backend: usize,
+    worker_process_id: &str,
     execution: &str,
     task_key: &str,
-) -> Result<(u32, u32, usize)> {
+    phase: RegexpPhase,
+    offset: usize,
+) -> Result<(u32, u32, u32, usize)> {
     let execution_field = format!("execution_id={execution} ");
     let task_field = format!("task_key={task_key} ");
+    let worker_field = format!("backend={worker_process_id} ");
     loop {
         let log = context.handle().be_log_contents(backend)?;
         let same_task = |line: &&str| line.contains(&execution_field) && line.contains(&task_field);
         let prepared = log
             .lines()
             .filter(same_task)
-            .find(|line| line.contains(TASK_PREPARED_DOP));
-        let stopped = log
-            .lines()
-            .filter(same_task)
-            .find(|line| line.contains(REGEXP_SEARCH_STOPPED));
+            .find(|line| line.contains(TASK_PREPARED_DOP) && line.contains(&worker_field));
         if let Some(prepared) = prepared {
             let stage = marker_field(prepared, "stage=")?.parse::<u32>()?;
             let task = marker_field(prepared, "task=")?.parse::<u32>()?;
@@ -485,6 +694,7 @@ fn await_regexp_exit(
             // accepted Task's physical payload is destroyed.
             let terminal = log.lines().find(|line| {
                 line.contains(TASK_TERMINAL_RETAINED)
+                    && line.contains(&worker_field)
                     && line.contains(&execution_field)
                     && line.contains(&stage_field)
                     && line.contains(&task_id_field)
@@ -495,20 +705,45 @@ fn await_regexp_exit(
                     state == "ABORTED",
                     "regexp Task {task_key} in execution {execution} retired as {state}"
                 );
-                let stopped = stopped.with_context(|| {
-                    format!(
-                        "regexp Task {task_key} in execution {execution} was aborted without observing a stop inside the search"
-                    )
-                })?;
-                return Ok((stage, task, marker_field(stopped, "offset=")?.parse()?));
+                let events = log
+                    .lines()
+                    .take_while(|line| *line != terminal)
+                    .filter(same_task);
+                let (pending, stop_offset) = regexp_refusal(events, phase, offset)?;
+                return Ok((stage, task, pending, stop_offset));
             }
         }
         thread::sleep(
             context
-                .remaining("observe exact regexp Task search stop and termination")?
+                .remaining("observe exact regexp Task stop and termination")?
                 .min(Duration::from_millis(25)),
         );
     }
+}
+
+fn regexp_refusal<'a>(
+    mut events: impl Iterator<Item = &'a str>,
+    phase: RegexpPhase,
+    offset: usize,
+) -> Result<(u32, usize)> {
+    let boundary = format!("offset={offset}");
+    let mut find = |marker: &str| -> Result<&'a str> {
+        events
+            .find(|line| {
+                line.contains(marker) && line.split_whitespace().any(|field| field == boundary)
+            })
+            .with_context(|| format!("missing ordered {marker} at {boundary}"))
+    };
+    let (before, refused, stopped) = regexp_markers(phase);
+    find(before)?;
+    let refusal = find(refused)?;
+    let pending = marker_field(refusal, "pending=")?.parse::<u32>()?;
+    ensure!(
+        pending <= MAX_UNOBSERVED_KERNEL_WORK,
+        "invalid checkpoint work count"
+    );
+    let stopped = find(stopped)?;
+    Ok((pending, marker_field(stopped, "offset=")?.parse()?))
 }
 
 fn resource_record(snapshot: &QueryExecutionResourceSnapshot) -> serde_json::Value {
@@ -522,27 +757,30 @@ fn resource_record(snapshot: &QueryExecutionResourceSnapshot) -> serde_json::Val
     })
 }
 
+struct ReaderOutcome {
+    result: std::result::Result<StatementResult, StatementFailure>,
+    rows: usize,
+}
+
 struct CancellationQuery {
     cancel: CancelHandle,
-    actor: Option<JoinHandle<std::result::Result<StatementResult, StatementFailure>>>,
+    actor: Option<JoinHandle<ReaderOutcome>>,
     deadline: Instant,
 }
 impl CancellationQuery {
-    fn start(session: SqlSession, deadline: Instant) -> Result<Self> {
-        let pending = session.submit(CANCELLATION_QUERY)?;
-        Self::start_pending(session, pending, deadline)
-    }
-
-    fn start_pending(
-        mut session: SqlSession,
-        pending: PendingStatement,
-        deadline: Instant,
-    ) -> Result<Self> {
+    fn start_pending(pending: PendingStatement, deadline: Instant) -> Result<Self> {
         let cancel = pending.cancel_handle();
         let actor = match thread::Builder::new()
             .name("execution-observation-cancel".into())
-            .spawn(move || session.run_pending(pending))
-        {
+            .spawn(move || {
+                // Keep the count from validated data pages even when the
+                // terminal error discards the client's accumulated result.
+                let mut rows = 0;
+                let result = pending
+                    .run_with_page_observer(deadline, |_, received| rows = received, |_| {})
+                    .map(|(result, _)| result);
+                ReaderOutcome { result, rows }
+            }) {
             Ok(actor) => actor,
             Err(primary) => {
                 return combine(
@@ -560,7 +798,7 @@ impl CancellationQuery {
     fn is_finished(&self) -> bool {
         self.actor.as_ref().is_none_or(JoinHandle::is_finished)
     }
-    fn join(&mut self) -> Result<std::result::Result<StatementResult, StatementFailure>> {
+    fn join(&mut self) -> Result<ReaderOutcome> {
         let actor = self
             .actor
             .take()
@@ -621,3 +859,6 @@ impl std::fmt::Debug for ActorPanic {
     }
 }
 impl std::error::Error for ActorPanic {}
+
+#[cfg(test)]
+mod tests;

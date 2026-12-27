@@ -779,20 +779,7 @@ fn record_uses_only_explicit_flat_or_recursive_profiles_without_failure_fallback
 
 #[test]
 fn record_dictionary_and_fixed_list_are_explicitly_unsupported_in_both_routes() {
-    let dictionary: ArrayRef = Arc::new(
-        DictionaryArray::<arrow::datatypes::Int8Type>::try_new(
-            Int8Array::from(vec![0i8, 1]),
-            Arc::new(StringArray::from(vec!["a", "b"])),
-        )
-        .unwrap(),
-    );
-    let fixed: ArrayRef = Arc::new(FixedSizeListArray::new(
-        Arc::new(Field::new("item", DataType::Int32, true)),
-        1,
-        Arc::new(Int32Array::from(vec![1, 2])),
-        None,
-    ));
-    for array in [dictionary, fixed] {
+    for array in testkit::dictionary_and_fixed_list() {
         let original = pool(array);
         let types = types(
             Arc::clone(original.field_ref()),
@@ -956,11 +943,7 @@ fn record_every_success_and_ordinary_failure_callback_preserves_original_three_c
     );
 }
 
-mod namespace_tests {
-    use super::*;
-    use crate::physical_constant_v2::namespace::*;
-    include!("namespace/tests.rs");
-}
+mod namespace;
 
 #[test]
 fn record_prepared_writer_uses_same_original_control_source_and_admitted_requests() {
@@ -1016,9 +999,8 @@ fn record_prepared_writer_uses_same_original_control_source_and_admitted_request
     }
 }
 
-mod write_namespace_tests {
-    use super::*;
-    include!("write_namespace_tests.rs");
-}
+mod write_namespace;
 
-mod caller_owned_tests;
+mod caller_owned;
+
+mod input_derived;

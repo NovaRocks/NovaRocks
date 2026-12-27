@@ -27,8 +27,7 @@ use crate::SlotId;
 use arrow_schema::{DataType, FieldRef};
 use novarocks_connector_api::ConnectorReadProgramRecipe;
 use novarocks_connector_types::{
-    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorRowMutationEffect,
-    WriteTargetOrdinal,
+    ConnectorMutationContributionGroupId, ConnectorRowMutationEffect, WriteTargetOrdinal,
 };
 use novarocks_functions::ResolvedAggregateSignature;
 use novarocks_scalar_types::{
@@ -38,18 +37,8 @@ use novarocks_scalar_types::{
 use crate::{
     BindingRequirement, BindingRequirements, CompileProfile, DiagnosticSourceNodeId,
     LayoutCompileError, ProgramNodeId, ProgramRootRef, ScanSourceKind, SinkCompileError,
-    StaticConnectorScan, StaticFilterConsumer, StaticFilterProducer, StaticLayout,
-    StaticSinkProgram, StaticValues,
+    StaticFilterConsumer, StaticFilterProducer, StaticLayout, StaticSinkProgram, StaticValues,
 };
-
-/// Limit for the portion of a LocalProgram path that uses recursive pipeline
-/// construction. Linear projection and aggregate steps use a worklist.
-pub const MAX_RECURSIVE_PIPELINE_BUILD_DEPTH: usize = 64;
-pub const MAX_PROGRAM_NODES: usize = 65_536;
-/// A flat DAG must also bound its expanded execution shape; sharing nodes must
-/// not permit exponential pipeline construction.
-pub const MAX_PROGRAM_EXPANDED_OCCURRENCES: usize =
-    novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RowAssertion {
@@ -148,28 +137,6 @@ impl std::ops::Deref for ProjectExpressionSlots {
 }
 
 #[derive(Clone, Debug)]
-pub struct UnpivotPassthrough {
-    pub input_slot_id: SlotId,
-    pub output_slot_id: SlotId,
-}
-
-#[derive(Clone, Debug)]
-pub enum UnpivotConstant {
-    Scalar {
-        expr_id: ProgramRootRef,
-        nullable: bool,
-    },
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(Arc<str>, Arc<str>)>),
-}
-
-#[derive(Clone, Debug)]
-pub struct UnpivotMapping {
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
-}
-
-#[derive(Clone, Debug)]
 pub struct ChangeEventOutputExpr {
     pub write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub output_slot_id: SlotId,
@@ -220,6 +187,7 @@ pub struct StaticAggregateOrder {
 
 #[derive(Clone, Debug)]
 pub struct StaticAggregateCall {
+    pub callbacks: Vec<ProgramRootRef>,
     pub filter_root: Option<ProgramRootRef>,
     pub frozen: Option<Arc<crate::FrozenAggregateSelection>>,
     pub state_interpretation: Option<novarocks_scalar_types::AggregateStateInterpretation>,
@@ -251,6 +219,16 @@ pub enum JoinType {
     RightAnti,
     NullAwareLeftAnti,
     LeftMark,
+}
+
+/// Source of one hash join result slot after orienting the inputs.
+/// Ordinals address the original input layouts. Output slots are independent
+/// and multiple occurrences may read the same source.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum JoinOutputSource {
+    Probe(usize),
+    Build(usize),
+    Mark,
 }
 
 /// One typed key pair. Its equality mode belongs to this pair, so a parallel
@@ -329,17 +307,24 @@ pub enum NestedLoopJoinType {
     LeftMark,
 }
 
+pub use novarocks_scalar_types::WindowFrameUnits as WindowType;
+
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum WindowType {
-    Rows,
-    Range,
+pub enum WindowOffset {
+    Count(ProgramRootRef),
+    Range {
+        boundary: ProgramRootRef,
+        comparison_key: ProgramRootRef,
+        ascending: bool,
+        nulls_first: bool,
+    },
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum WindowBoundary {
     CurrentRow,
-    Preceding(i64),
-    Following(i64),
+    Preceding(WindowOffset),
+    Following(WindowOffset),
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -347,6 +332,52 @@ pub struct WindowFrame {
     pub start: Option<WindowBoundary>,
     pub end: Option<WindowBoundary>,
     pub window_type: WindowType,
+    pub exclusion: novarocks_scalar_types::WindowFrameExclusion,
+}
+
+impl WindowFrame {
+    pub fn offsets(&self) -> impl Iterator<Item = WindowOffset> {
+        [self.start, self.end]
+            .into_iter()
+            .filter_map(|bound| match bound {
+                Some(WindowBoundary::Preceding(offset) | WindowBoundary::Following(offset)) => {
+                    Some(offset)
+                }
+                _ => None,
+            })
+    }
+    pub fn roots(&self) -> impl Iterator<Item = ProgramRootRef> {
+        self.offsets()
+            .flat_map(|offset| match offset {
+                WindowOffset::Count(root) => [Some(root), None],
+                WindowOffset::Range {
+                    boundary,
+                    comparison_key,
+                    ..
+                } => [Some(boundary), Some(comparison_key)],
+            })
+            .flatten()
+    }
+    pub fn shape(&self) -> novarocks_scalar_types::WindowFrame<()> {
+        use novarocks_scalar_types::WindowBound;
+        let bound = |b| match b {
+            WindowBoundary::CurrentRow => WindowBound::CurrentRow,
+            WindowBoundary::Preceding(_) => WindowBound::Preceding(()),
+            WindowBoundary::Following(_) => WindowBound::Following(()),
+        };
+        novarocks_scalar_types::WindowFrame {
+            units: self.window_type,
+            exclusion: self.exclusion,
+            start: self
+                .start
+                .map(bound)
+                .unwrap_or(WindowBound::UnboundedPreceding),
+            end: self
+                .end
+                .map(bound)
+                .unwrap_or(WindowBound::UnboundedFollowing),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -412,6 +443,7 @@ impl WindowFunctionKind {
 /// `Prepared` call always carries the explicit frame its compiler froze.
 #[derive(Clone, Debug)]
 pub struct StaticWindowFunction {
+    pub callbacks: Vec<ProgramRootRef>,
     pub frozen_aggregate: Option<Arc<crate::FrozenAggregateSelection>>,
     pub kind: WindowFunctionKind,
     pub args: Vec<ProgramRootRef>,
@@ -448,29 +480,23 @@ pub struct WriterFinalAggregateCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct WriterGroupedUnpivotMapping {
-    pub grouping_key: u32,
-    pub input_value_slot_id: SlotId,
-    pub constants: Vec<UnpivotConstant>,
+pub struct WriterStatisticsTarget {
+    pub write_target_ordinal: u32,
+    pub final_output_slots: Vec<SlotId>,
 }
 
 #[derive(Clone, Debug)]
-pub struct WriterGroupedUnpivotPlan {
+pub struct WriterStatisticsPlan {
     pub grouping_input_slot_id: SlotId,
     pub grouping_output_slot_id: SlotId,
-    pub passthrough_output_slot_id: SlotId,
-    pub value_output_slot_id: SlotId,
-    pub literal_output_slot_ids: Vec<SlotId>,
-    pub mappings: Vec<WriterGroupedUnpivotMapping>,
-    pub max_output_rows: usize,
-    pub max_output_bytes: usize,
+    pub targets: Vec<WriterStatisticsTarget>,
 }
 
 #[derive(Clone, Debug)]
 pub struct WriterFinalAggregatePlan {
     pub prepared: Option<crate::PreparedWriterAggregateCalls>,
     pub calls: Vec<WriterFinalAggregateCall>,
-    pub unpivot: Option<WriterGroupedUnpivotPlan>,
+    pub statistics: Option<WriterStatisticsPlan>,
 }
 
 #[derive(Clone, Debug)]
@@ -598,6 +624,10 @@ pub struct ProgramContentApply {
 }
 
 #[derive(Clone, Debug)]
+#[allow(
+    clippy::large_enum_variant,
+    reason = "Both join kinds keep their three layouts in the fallibly reserved node array without extra per-join allocations"
+)]
 pub enum ProgramNodeKind {
     AssertNumRows {
         input: ProgramNodeId,
@@ -624,15 +654,7 @@ pub enum ProgramNodeKind {
         expr_slot_schemas: Option<ProjectExpressionSlots>,
         output_indices: Option<Vec<usize>>,
     },
-    Unpivot {
-        input: ProgramNodeId,
-        passthrough_columns: Vec<UnpivotPassthrough>,
-        value_output_slot_id: SlotId,
-        literal_output_slot_ids: Vec<SlotId>,
-        value_mappings: Vec<UnpivotMapping>,
-        max_output_rows: usize,
-        max_output_bytes: usize,
-    },
+
     Filter {
         input: ProgramNodeId,
         predicates: Box<[ProgramRootRef]>,
@@ -716,6 +738,7 @@ pub enum ProgramNodeKind {
         left_layout: StaticLayout,
         right_layout: StaticLayout,
         join_scope_layout: StaticLayout,
+        output_sources: Arc<[JoinOutputSource]>,
         condition: ProgramJoinCondition,
         runtime_filters: Vec<FilterProducerAtExpr>,
         runtime_filter_consumers: Vec<FilterConsumerAtJoinKey>,
@@ -732,8 +755,8 @@ pub enum ProgramNodeKind {
     },
     Analytic {
         input: ProgramNodeId,
-        partition_exprs: Vec<ProgramRootRef>,
-        order_by_exprs: Vec<ProgramRootRef>,
+        partition_exprs: Vec<SortExpression>,
+        order_by_exprs: Vec<SortExpression>,
         functions: Vec<StaticWindowFunction>,
         output_columns: Vec<AnalyticOutputColumn>,
     },
@@ -744,7 +767,6 @@ pub enum ProgramNodeKind {
     TableWriter {
         input: ProgramNodeId,
         target: WriteTargetOrdinal,
-        expected_layout: StaticLayout,
         projection: StaticWriterProjection,
         writer_multiplex_layout: StaticLayout,
         partial_aggregates: Vec<WriterPartialAggregateCall>,
@@ -810,7 +832,6 @@ impl ProgramNodeKind {
             | Self::ExchangeSource { .. } => {}
             Self::AssertNumRows { input, .. }
             | Self::Project { input, .. }
-            | Self::Unpivot { input, .. }
             | Self::Filter { input, .. }
             | Self::Repeat { input, .. }
             | Self::ChangeEventExpand { input, .. }
@@ -882,20 +903,7 @@ impl ProgramNodeKind {
                     visit(Some(*id), Value)?;
                 }
             }
-            Self::Unpivot { value_mappings, .. } => {
-                for mapping in value_mappings {
-                    visit(None, Value)?;
-                    for value in &mapping.constants {
-                        visit(
-                            match value {
-                                UnpivotConstant::Scalar { expr_id, .. } => Some(*expr_id),
-                                _ => None,
-                            },
-                            Value,
-                        )?;
-                    }
-                }
-            }
+
             Self::Filter { predicates, .. } => {
                 for predicate in predicates {
                     visit(Some(*predicate), TruthOnly)?;
@@ -1019,13 +1027,19 @@ impl ProgramNodeKind {
                 functions,
                 ..
             } => {
-                for id in partition_exprs.iter().chain(order_by_exprs) {
-                    visit(Some(*id), Value)?;
+                for key in partition_exprs.iter().chain(order_by_exprs) {
+                    visit(Some(key.expr), Value)?;
                 }
                 for function in functions {
                     visit(None, Value)?;
-                    for id in function.args.iter().chain(&function.function_order_by) {
-                        visit(Some(*id), Value)?;
+                    for id in function
+                        .args
+                        .iter()
+                        .chain(&function.function_order_by)
+                        .copied()
+                        .chain(function.frame.iter().flat_map(WindowFrame::roots))
+                    {
+                        visit(Some(id), Value)?;
                     }
                 }
             }
@@ -1034,24 +1048,7 @@ impl ProgramNodeKind {
                     visit(Some(binding.expr_id), Value)?;
                 }
             }
-            Self::TableFinish {
-                final_aggregates, ..
-            } => {
-                if let Some(unpivot) = &final_aggregates.unpivot {
-                    for mapping in &unpivot.mappings {
-                        visit(None, Value)?;
-                        for value in &mapping.constants {
-                            visit(
-                                match value {
-                                    UnpivotConstant::Scalar { expr_id, .. } => Some(*expr_id),
-                                    _ => None,
-                                },
-                                Value,
-                            )?;
-                        }
-                    }
-                }
-            }
+            Self::TableFinish { .. } => {}
             Self::ChangeEventExpand { events, .. } => {
                 for event in events {
                     visit(None, Value)?;
@@ -1077,64 +1074,20 @@ impl ProgramNodeKind {
     }
 }
 
-/// Migration input only. A final compiled program accepts the complete-input
-/// seal; the payload-only legacy branch is retired with the Execution bridge.
-#[derive(Clone, Debug)]
-pub enum ProgramScanSource {
-    Legacy(Arc<StaticConnectorScan>),
-    Compiled(Arc<ConnectorReadProgramRecipe>),
-}
-impl From<StaticConnectorScan> for ProgramScanSource {
-    fn from(source: StaticConnectorScan) -> Self {
-        Self::Legacy(Arc::new(source))
-    }
-}
-impl From<ConnectorReadProgramRecipe> for ProgramScanSource {
-    fn from(source: ConnectorReadProgramRecipe) -> Self {
-        Self::Compiled(Arc::new(source))
-    }
-}
-impl ProgramScanSource {
-    pub fn compiled(&self) -> Option<&ConnectorReadProgramRecipe> {
-        match self {
-            Self::Compiled(recipe) => Some(recipe),
-            Self::Legacy(_) => None,
-        }
-    }
-    pub fn relation_header(&self) -> &ConnectorEnvelopeHeader {
-        match self {
-            Self::Legacy(scan) => scan.recipe().draft().relation().table().header(),
-            Self::Compiled(recipe) => recipe.frozen().scan().recipe().relation().table().header(),
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug)]
-enum ProgramNodeIdentity {
-    Legacy(i32),
-    Local(ProgramNodeId),
-}
+/// Each scan shares the complete connector-compiled recipe.
+pub type ProgramScanSource = Arc<ConnectorReadProgramRecipe>;
 
 #[derive(Clone, Debug)]
 pub struct ProgramNode {
-    identity: ProgramNodeIdentity,
+    id: ProgramNodeId,
     physical_sources: Arc<[DiagnosticSourceNodeId]>,
     kind: ProgramNodeKind,
     output_layout: StaticLayout,
 }
 
 impl ProgramNode {
-    /// Existing construction bridge only; it is not a compiled node identity.
-    pub fn new(node_id: i32, kind: ProgramNodeKind, output_layout: StaticLayout) -> Self {
-        Self {
-            identity: ProgramNodeIdentity::Legacy(node_id),
-            physical_sources: Arc::from([]),
-            kind,
-            output_layout,
-        }
-    }
     /// Exact local binding identity and diagnostic physical sources occupy
-    /// separate namespaces. A sparse u32 source is never cast to a legacy ID.
+    /// separate namespaces.
     pub fn new_local(
         id: ProgramNodeId,
         sources: Vec<DiagnosticSourceNodeId>,
@@ -1142,23 +1095,14 @@ impl ProgramNode {
         output_layout: StaticLayout,
     ) -> Self {
         Self {
-            identity: ProgramNodeIdentity::Local(id),
+            id,
             physical_sources: Arc::from(sources),
             kind,
             output_layout,
         }
     }
-    pub const fn local_id(&self) -> Option<ProgramNodeId> {
-        match self.identity {
-            ProgramNodeIdentity::Local(id) => Some(id),
-            ProgramNodeIdentity::Legacy(_) => None,
-        }
-    }
-    pub const fn legacy_node_id(&self) -> Option<i32> {
-        match self.identity {
-            ProgramNodeIdentity::Legacy(id) => Some(id),
-            ProgramNodeIdentity::Local(_) => None,
-        }
+    pub const fn local_id(&self) -> ProgramNodeId {
+        self.id
     }
     pub fn physical_sources(&self) -> &[DiagnosticSourceNodeId] {
         &self.physical_sources
@@ -1186,13 +1130,9 @@ pub struct LocalProgramGraph {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum LocalProgramError {
     Empty,
-    TooManyNodes,
     InvalidRoot,
     InvalidChild,
     UnreachableNode,
-    TooDeep,
-    ExpandedLimit,
-    DuplicateNode,
     InvalidExpression,
     InvalidNodeShape,
     LayoutMismatch,
@@ -1279,58 +1219,12 @@ impl ProgramWork<'_> {
         self.flush()?;
         Ok(result)
     }
-    fn identity(
+    fn layouts_match(
         &mut self,
-        layout: &StaticLayout,
-    ) -> Result<crate::LayoutIdentity, ProgramCompileError> {
-        self.flush()?;
-        let result = if let Some(work) = &self.0 {
-            layout
-                .identity_for_compile(work.control())
-                .map_err(|error| match error {
-                    LayoutCompileError::Control(cause) => ProgramCompileError::Control(cause),
-                    LayoutCompileError::Layout(source) => {
-                        ProgramCompileError::Program(LocalProgramError::Layout(source))
-                    }
-                })
-        } else {
-            layout
-                .identity()
-                .map_err(|source| LocalProgramError::Layout(source).into())
-        };
-        if matches!(&result, Err(ProgramCompileError::Control(_))) {
-            return result;
-        }
-        self.flush()?;
-        result
-    }
-    fn writer_projection_matches(
-        &mut self,
-        execution: &StaticLayout,
-        provider: &StaticLayout,
+        actual: &StaticLayout,
+        expected: &StaticLayout,
     ) -> Result<bool, ProgramCompileError> {
-        if !execution.is_typed() || !provider.is_typed() {
-            // Explicit expansion fixtures retain their original exact law.
-            return Ok(self.identity(execution)? == self.identity(provider)?);
-        }
-        self.flush()?;
-        let result = if let Some(work) = &self.0 {
-            execution
-                .writer_projection_matches_for_compile(provider, work.control())
-                .map_err(|error| match error {
-                    LayoutCompileError::Control(cause) => ProgramCompileError::Control(cause),
-                    LayoutCompileError::Layout(source) => LocalProgramError::Layout(source).into(),
-                })
-        } else {
-            execution
-                .writer_projection_matches(provider)
-                .map_err(|source| LocalProgramError::Layout(source).into())
-        };
-        if matches!(&result, Err(ProgramCompileError::Control(_))) {
-            return result;
-        }
-        self.flush()?;
-        result
+        actual.matches_exactly_observed(expected, || self.step())
     }
     fn projection_matches(
         &mut self,
@@ -1373,7 +1267,7 @@ impl ProgramWork<'_> {
                 .map_err(LocalProgramError::Layout)?
         };
         self.flush()?;
-        Ok(self.identity(&projected)? == self.identity(expected)?)
+        self.layouts_match(&projected, expected)
     }
     fn sink(
         &mut self,
@@ -1443,7 +1337,9 @@ impl LocalProgramGraph {
             Ok(program) => Ok(program),
             Err(ProgramCompileError::Program(error)) => Err(error),
             Err(ProgramCompileError::Control(_)) => {
-                unreachable!("legacy graph has no compile observer")
+                unreachable!(
+                    "graph validation without a compile observer cannot return a control error"
+                )
             }
         }
     }
@@ -1535,64 +1431,26 @@ impl LocalProgramGraph {
         if empty {
             return Err(LocalProgramError::Empty.into());
         }
-        let too_many = nodes.len() > MAX_PROGRAM_NODES;
-        work.step()?;
-        if too_many {
-            return Err(LocalProgramError::TooManyNodes.into());
-        }
         let bad_root = root.index() >= nodes.len();
         work.step()?;
         if bad_root {
             return Err(LocalProgramError::InvalidRoot.into());
         }
-        let mut depths = Vec::with_capacity(nodes.len());
-        let mut expansions = Vec::with_capacity(nodes.len());
-        let mut ids = BTreeSet::new();
+        let mut consumed = vec![false; nodes.len()];
         for (index, node) in nodes.iter().enumerate() {
-            // Only per-Task sidecar nodes require unique IDs; wrappers
-            // retain the original allowance to share a diagnostic wire ID.
-            if node.local_id().is_some_and(|id| id.index() != index) {
+            let same = node.local_id().index() == index;
+            work.step()?;
+            if !same {
                 return Err(LocalProgramError::InvalidNodeShape.into());
             }
-            let duplicate = matches!(
-                node.kind,
-                ProgramNodeKind::Scan { .. }
-                    | ProgramNodeKind::ExchangeSource { .. }
-                    | ProgramNodeKind::TableWriter { .. }
-                    | ProgramNodeKind::TableFinish { .. }
-            ) && node.legacy_node_id().is_some_and(|id| !ids.insert(id));
-            work.step()?;
-            if duplicate {
-                return Err(LocalProgramError::DuplicateNode.into());
-            }
-            let recursive_step = usize::from(node.kind.linear_pipeline_input().is_none());
-            let mut depth = recursive_step;
-            let mut expanded = 1usize;
             node.kind.try_for_each_child(|child| {
                 let valid = child.index() < index;
                 work.step()?;
-                if !valid {
+                if !valid || std::mem::replace(&mut consumed[child.index()], true) {
                     return Err(LocalProgramError::InvalidChild.into());
                 }
-                depth = depth.max(depths[child.index()] + recursive_step);
-                let next = expanded.checked_add(expansions[child.index()]);
-                work.step()?;
-                expanded = next.ok_or(LocalProgramError::ExpandedLimit)?;
                 Ok::<(), ProgramCompileError>(())
             })?;
-            let too_deep = depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH;
-            work.step()?;
-            if too_deep {
-                return Err(LocalProgramError::TooDeep.into());
-            }
-            let too_expanded = expanded > MAX_PROGRAM_EXPANDED_OCCURRENCES;
-            work.step()?;
-            if too_expanded {
-                return Err(LocalProgramError::ExpandedLimit.into());
-            }
-            depths.push(depth);
-            expansions.push(expanded);
-            work.step()?;
             node.kind.try_for_each_expression(|expr, demand| {
                 let valid = expr.is_none_or(|id| {
                     crate::unit_refs::root_type(units, id).is_some()
@@ -1609,28 +1467,14 @@ impl LocalProgramGraph {
             validate_shape(node, work)?;
             validate_relationships(node, &nodes, work)?;
         }
-        let mut reachable = vec![false; nodes.len()];
-        let mut pending = vec![root];
-        while let Some(node) = pending.pop() {
-            let seen = std::mem::replace(&mut reachable[node.index()], true);
+        // Consumer indices strictly increase. Every path therefore ends at
+        // an unconsumed node, which must be the declared root alone.
+        for (index, used) in consumed.into_iter().enumerate() {
             work.step()?;
-            if seen {
-                continue;
-            }
-            nodes[node.index()].kind.try_for_each_child(|child| {
-                pending.push(child);
-                work.step()
-            })?;
-        }
-        for seen in &reachable {
-            let seen = *seen;
-            work.step()?;
-            if !seen {
+            let needs_consumer = index != root.index();
+            if used != needs_consumer {
                 return Err(LocalProgramError::UnreachableNode.into());
             }
-        }
-        if work.identity(&nodes[root.index()].output_layout)? != profile.layout() {
-            return Err(LocalProgramError::LayoutMismatch.into());
         }
         let mut required_scans = BTreeSet::new();
         let mut required_exchanges = BTreeSet::new();
@@ -1644,7 +1488,7 @@ impl LocalProgramGraph {
             work.step()?;
             match requirement {
                 BindingRequirement::ResultSink { layout } => {
-                    if work.identity(layout)? != profile.layout() {
+                    if !work.layouts_match(layout, &nodes[root.index()].output_layout)? {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
                 }
@@ -1659,18 +1503,18 @@ impl LocalProgramGraph {
                     else {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     };
-                    let ScanSourceKind::TypedConnector { relation } = kind else {
+                    let ScanSourceKind::Connector { relation } = kind else {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     };
                     let same_header = work.opaque(|| relation == source.relation_header())?;
-                    if !same_header || work.identity(layout)? != work.identity(output_layout)? {
+                    if !same_header || !work.layouts_match(layout, output_layout)? {
                         return Err(LocalProgramError::InvalidRequirement.into());
                     }
                     required_scans.insert(node.index());
                     work.step()?;
                 }
                 BindingRequirement::RuntimeFilter { binding_id } => {
-                    required_filters.insert(*binding_id);
+                    required_filters.insert(binding_id.get());
                     work.step()?;
                 }
                 BindingRequirement::ExchangeInput {
@@ -1726,9 +1570,7 @@ impl LocalProgramGraph {
                     required_finishes.insert(node.index());
                     work.step()?;
                 }
-                BindingRequirement::ExchangeOutput { layout, .. } => {
-                    work.identity(layout)?;
-                }
+                BindingRequirement::ExchangeOutput { .. } => {}
             }
         }
         for (index, node) in nodes.iter().enumerate() {
@@ -1796,14 +1638,6 @@ impl LocalProgramGraph {
         }
         if sink.is_none() && !summaries.is_empty() {
             return Err(LocalProgramError::InvalidSink.into());
-        }
-        if sink
-            .as_ref()
-            .map_or(0, |sink| sink.branches().len())
-            .checked_add(summaries.len())
-            .is_none_or(|count| count > crate::MAX_STATIC_SINK_BRANCHES)
-        {
-            return Err(LocalProgramError::Sink(crate::StaticSinkError::TooManyBranches).into());
         }
         let mut seen_summaries = novarocks_result_types::PerKind::<()>::empty();
         for summary in &summaries {
@@ -1969,7 +1803,7 @@ impl LocalProgramGraph {
                 for branch in sink.branches() {
                     if matches!(
                         branch.contract().role,
-                        crate::ProgramOutputRole::ProviderRoute { .. }
+                        crate::ProgramOutputRole::ConnectorRoute { .. }
                             | crate::ProgramOutputRole::PositionContribution { .. }
                     ) {
                         let mut includes_effect = branch.output_columns().is_empty();
@@ -2127,7 +1961,7 @@ fn validate_retained_multicast(
     for branch in branches {
         work.step()?;
         let multicast = branch.multicast().ok_or(LocalProgramError::InvalidSink)?;
-        if let crate::StaticMulticastInput::Retained { output_sources } = multicast.input() {
+        if let crate::StaticMulticastInput::Retained { output_sources } = multicast {
             for (&source, &output) in output_sources.iter().zip(branch.output_columns()) {
                 work.step()?;
                 let source = layout
@@ -2160,7 +1994,7 @@ fn check_node_layout(
     let found = found.ok_or(LocalProgramError::InvalidRequirement)?;
     let correct_kind = expected_kind(&found.kind);
     work.step()?;
-    if !correct_kind || work.identity(layout)? != work.identity(&found.output_layout)? {
+    if !correct_kind || !work.layouts_match(layout, &found.output_layout)? {
         return Err(LocalProgramError::InvalidRequirement.into());
     }
     Ok(())
@@ -2168,12 +2002,10 @@ fn check_node_layout(
 fn node_filter_ids(
     kind: &ProgramNodeKind,
     work: &mut ProgramWork<'_>,
-) -> Result<Vec<i32>, ProgramCompileError> {
+) -> Result<Vec<u32>, ProgramCompileError> {
     let mut ids = Vec::new();
     let mut add = |id: u32| -> Result<(), ProgramCompileError> {
-        let id = i32::try_from(id);
-        work.step()?;
-        ids.push(id.map_err(|_| LocalProgramError::InvalidRequirement)?);
+        ids.push(id);
         work.step()?;
         Ok(())
     };
@@ -2248,7 +2080,7 @@ fn layout_matches(
     expected: &StaticLayout,
     work: &mut ProgramWork<'_>,
 ) -> Result<bool, ProgramCompileError> {
-    Ok(work.identity(&nodes[child.index()].output_layout)? == work.identity(expected)?)
+    work.layouts_match(&nodes[child.index()].output_layout, expected)
 }
 fn validate_relationships(
     node: &ProgramNode,
@@ -2306,9 +2138,7 @@ fn validate_relationships(
                 else {
                     return Err(LocalProgramError::InvalidRequirement.into());
                 };
-                if producer.kind() != crate::FilterProducerKind::Membership
-                    || producer.reduction() != crate::FilterReduction::SetUnion
-                    || canonical.null_semantics() != crate::FilterNullSemantics::NullSafeEqual
+                if canonical.null_semantics() != crate::FilterNullSemantics::NullSafeEqual
                     || ty.value_type() != value_type.value_type()
                 {
                     return Err(LocalProgramError::InvalidRequirement.into());
@@ -2448,7 +2278,7 @@ fn validate_relationships(
                     return Err(LocalProgramError::LayoutMismatch.into());
                 }
             }
-            if work.identity(&node.output_layout)? != work.identity(root_result_layout)? {
+            if !work.layouts_match(&node.output_layout, root_result_layout)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
@@ -2485,12 +2315,12 @@ fn validate_shape(
             }
         }
         ProgramNodeKind::SystemRelation { batches } => {
-            if work.identity(batches.layout())? != work.identity(&node.output_layout)? {
+            if !work.layouts_match(batches.layout(), &node.output_layout)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
         ProgramNodeKind::Values { values } => {
-            if work.identity(values.layout())? != work.identity(&node.output_layout)? {
+            if !work.layouts_match(values.layout(), &node.output_layout)? {
                 return Err(LocalProgramError::LayoutMismatch.into());
             }
         }
@@ -2529,13 +2359,7 @@ fn validate_shape(
                 }
             }
         }
-        ProgramNodeKind::Unpivot {
-            max_output_rows,
-            max_output_bytes,
-            ..
-        } if *max_output_rows == 0 || *max_output_bytes == 0 => {
-            return Err(LocalProgramError::InvalidNodeShape.into());
-        }
+
         ProgramNodeKind::Repeat {
             null_slot_ids,
             grouping_slot_ids,
@@ -2662,33 +2486,48 @@ fn validate_shape(
         ProgramNodeKind::Join {
             join_type,
             condition,
+            left_layout,
+            output_sources,
             runtime_filters,
             runtime_filter_consumers,
             runtime_filter_build_presence,
             ..
         } => {
+            let fields = node.output_layout.schema().fields();
+            if output_sources.len() != fields.len() {
+                return Err(LocalProgramError::LayoutMismatch.into());
+            }
             if *join_type == JoinType::LeftMark {
-                let ProgramNodeKind::Join { left_layout, .. } = &node.kind else {
-                    unreachable!()
-                };
-                let width = left_layout.slots().len();
-                let fields = node.output_layout.schema().fields();
-                let bad = !matches!(condition, ProgramJoinCondition::NullAwareEqual { value_equal_keys, scope_keys, eligibility } if value_equal_keys.len() == 1 && scope_keys.is_empty() && eligibility.is_none() && !value_equal_keys[0].null_safe)
-                    || width.checked_add(1) != Some(fields.len())
-                    || fields.last().is_none_or(|field| {
-                        field.data_type() != &DataType::Boolean || !field.is_nullable()
-                    });
+                let bad = !matches!(condition, ProgramJoinCondition::NullAwareEqual { value_equal_keys, scope_keys, eligibility } if value_equal_keys.len() == 1 && scope_keys.is_empty() && eligibility.is_none() && !value_equal_keys[0].null_safe);
                 work.step()?;
                 if bad {
                     return Err(LocalProgramError::InvalidNodeShape.into());
                 }
-                for (source, target) in left_layout.schema().fields().iter().zip(fields.iter()) {
+                let mut marked = false;
+                for (source, target) in output_sources.iter().zip(fields.iter()) {
                     work.step()?;
-                    if source.data_type() != target.data_type()
-                        || source.is_nullable() != target.is_nullable()
-                    {
-                        return Err(LocalProgramError::InvalidNodeShape.into());
+                    match *source {
+                        JoinOutputSource::Probe(index)
+                            if left_layout
+                                .schema()
+                                .fields()
+                                .get(index)
+                                .is_some_and(|input| {
+                                    input.data_type() == target.data_type()
+                                        && input.is_nullable() == target.is_nullable()
+                                }) => {}
+                        JoinOutputSource::Mark
+                            if !marked
+                                && target.data_type() == &DataType::Boolean
+                                && target.is_nullable() =>
+                        {
+                            marked = true
+                        }
+                        _ => return Err(LocalProgramError::InvalidNodeShape.into()),
                     }
+                }
+                if !marked || fields.len() <= left_layout.slots().len() {
+                    return Err(LocalProgramError::InvalidNodeShape.into());
                 }
             }
             let keys = condition.keys();
@@ -2752,19 +2591,12 @@ fn validate_shape(
                 }
             }
         }
-        ProgramNodeKind::TableWriter {
-            projection,
-            expected_layout,
-            ..
-        } => {
+        ProgramNodeKind::TableWriter { projection, .. } => {
             let bad = projection.storage_types.len() != projection.expressions.len()
                 || projection.expressions.is_empty()
                 || projection.expressions.len() != projection.layout.slots().len();
             work.step()?;
             if bad {
-                return Err(LocalProgramError::InvalidNodeShape.into());
-            }
-            if !work.writer_projection_matches(&projection.layout, expected_layout)? {
                 return Err(LocalProgramError::InvalidNodeShape.into());
             }
         }
@@ -2774,7 +2606,6 @@ fn validate_shape(
             input_roles,
             summary_layouts,
             expected_targets,
-            final_aggregates,
             ..
         } => {
             let mut unique_targets = BTreeSet::new();
@@ -2807,10 +2638,7 @@ fn validate_shape(
             }
             let bad = !roles_valid
                 || expected_targets.is_empty()
-                || unique_targets.len() != expected_targets.len()
-                || final_aggregates.unpivot.as_ref().is_some_and(|unpivot| {
-                    unpivot.max_output_rows == 0 || unpivot.max_output_bytes == 0
-                });
+                || unique_targets.len() != expected_targets.len();
             work.step()?;
             if bad {
                 return Err(LocalProgramError::InvalidNodeShape.into());
@@ -2822,1063 +2650,4 @@ fn validate_shape(
 }
 
 #[cfg(test)]
-mod tests {
-
-    use std::num::{NonZeroU32, NonZeroUsize};
-
-    use arrow_array::{Int64Array, RecordBatch};
-    use arrow_schema::{DataType, Field, Schema};
-
-    use super::*;
-    use crate::{KernelAbiVersion, LayoutIdentity};
-    use novarocks_scalar_types::EvaluationDemand;
-
-    fn values() -> (StaticValues, StaticLayout) {
-        let schema = Arc::new(Schema::new(vec![Field::new("v", DataType::Int64, false)]));
-        let batch = RecordBatch::try_new(
-            Arc::clone(&schema),
-            vec![Arc::new(Int64Array::from(vec![1]))],
-        )
-        .unwrap();
-        let layout = StaticLayout::try_new_typed_for_compile(
-            schema,
-            Arc::from([SlotId::new(1)]),
-            vec![(
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false)
-                    .typed_binding()
-                    .clone(),
-                None,
-            )],
-            novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            |_| Ok(()),
-            &OriginalControl::default(),
-        )
-        .unwrap();
-        (
-            StaticValues::try_new(batch, layout.clone()).unwrap(),
-            layout,
-        )
-    }
-
-    fn profile(layout: &StaticLayout) -> CompileProfile {
-        CompileProfile::new(
-            NonZeroUsize::new(1).unwrap(),
-            None,
-            layout.identity().unwrap(),
-            KernelAbiVersion::CURRENT,
-        )
-    }
-
-    fn read_units(layout: &StaticLayout) -> Vec<Arc<novarocks_expression::CompiledExprSet>> {
-        vec![crate::test_support::read_unit(
-            layout,
-            &[novarocks_functions::FunctionValueType::new(
-                DataType::Int64,
-                false,
-            )],
-            &[(
-                novarocks_expression_types::ValueId::new(1),
-                novarocks_functions::FunctionValueType::new(DataType::Int64, false),
-            )],
-            &[(0, EvaluationDemand::Value)],
-        )]
-    }
-    #[test]
-    fn grouped_topn_shape_requires_a_complete_rank_permutation_even_at_zero_limit() {
-        // The graph owner rejects an invalid rank mapping before an executor
-        // can index group keys. This local input needs no external resource;
-        // LocalProgram owns the small affected-node regression. Installed
-        // call/type/root correspondence is covered by the compiler fixture.
-        let make = |rank_group_ordinals| {
-            let (values, layout) = values();
-            let units = read_units(&layout);
-            LocalProgramGraph::try_new(
-                vec![
-                    ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(
-                        2,
-                        ProgramNodeKind::GroupedTopN {
-                            input: ProgramNodeId::new(0),
-                            group_by: vec![crate::test_support::root(0, 0)],
-                            order_by: vec![SortExpression {
-                                expr: crate::test_support::root(0, 0),
-                                asc: true,
-                                nulls_first: false,
-                            }],
-                            rank_group_ordinals,
-                            limit: 0,
-                            comparator:
-                                novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-                            functions: vec![],
-                        },
-                        layout.clone(),
-                    ),
-                ],
-                ProgramNodeId::new(1),
-                &units,
-                profile(&layout),
-                BindingRequirements::try_new(Vec::new()).unwrap(),
-            )
-        };
-        assert!(make(vec![0]).is_ok());
-        for permutation in [vec![], vec![1], vec![0, 0]] {
-            assert!(matches!(
-                make(permutation),
-                Err(LocalProgramError::InvalidNodeShape)
-            ));
-        }
-    }
-
-    #[test]
-    fn table_finish_checks_scalar_constants_in_every_grouped_unpivot_mapping() {
-        let make_program = |last_constant: UnpivotConstant| {
-            let (values, layout) = values();
-            let units = vec![crate::test_support::constant_unit(
-                &[crate::test_support::integer(7)],
-                &[(0, EvaluationDemand::Value)],
-            )];
-            let unpivot = WriterGroupedUnpivotPlan {
-                grouping_input_slot_id: SlotId::new(1),
-                grouping_output_slot_id: SlotId::new(2),
-                passthrough_output_slot_id: SlotId::new(3),
-                value_output_slot_id: SlotId::new(4),
-                literal_output_slot_ids: vec![SlotId::new(5)],
-                mappings: vec![
-                    WriterGroupedUnpivotMapping {
-                        grouping_key: 0,
-                        input_value_slot_id: SlotId::new(1),
-                        constants: vec![UnpivotConstant::Int32List(vec![2])],
-                    },
-                    WriterGroupedUnpivotMapping {
-                        grouping_key: 1,
-                        input_value_slot_id: SlotId::new(1),
-                        constants: vec![UnpivotConstant::Scalar {
-                            expr_id: crate::test_support::root(0, 0),
-                            nullable: false,
-                        }],
-                    },
-                    WriterGroupedUnpivotMapping {
-                        grouping_key: 2,
-                        input_value_slot_id: SlotId::new(1),
-                        constants: vec![last_constant],
-                    },
-                ],
-                max_output_rows: 16,
-                max_output_bytes: 1024,
-            };
-            LocalProgramGraph::try_new(
-                vec![
-                    ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(
-                        2,
-                        ProgramNodeKind::TableFinish {
-                            count_mode: novarocks_result_types::FinishCountMode::WriterReported,
-                            input_roles: novarocks_result_types::FinishInputs {
-                                writer_results: 0,
-                                summaries: Default::default(),
-                            },
-                            summary_layouts: novarocks_result_types::PerKind::empty(),
-                            inputs: vec![ProgramNodeId::new(0)],
-                            expected_targets: vec![WriteTargetOrdinal::try_new(0).unwrap()],
-                            writer_multiplex_layout: layout.clone(),
-                            root_result_layout: layout.clone(),
-                            final_aggregates: WriterFinalAggregatePlan {
-                                prepared: None, // Explicit legacy fixture; no runtime preparation source.
-                                calls: vec![],
-                                unpivot: Some(unpivot),
-                            },
-                        },
-                        layout.clone(),
-                    ),
-                ],
-                ProgramNodeId::new(1),
-                &units,
-                profile(&layout),
-                BindingRequirements::try_new(vec![BindingRequirement::TableFinish {
-                    node: ProgramNodeId::new(1),
-                    layout,
-                }])
-                .unwrap(),
-            )
-        };
-        assert!(
-            make_program(UnpivotConstant::Scalar {
-                expr_id: crate::test_support::root(0, 0),
-                nullable: false,
-            })
-            .is_ok()
-        );
-        assert!(make_program(UnpivotConstant::Utf8Map(vec![])).is_ok());
-        for index in [1, usize::MAX] {
-            assert!(matches!(
-                make_program(UnpivotConstant::Scalar {
-                    expr_id: crate::test_support::root(0, (index) as u32),
-                    nullable: false,
-                }),
-                Err(LocalProgramError::InvalidExpression)
-            ));
-        }
-    }
-
-    #[test]
-    fn partition_only_sort_requires_a_valid_partition_expression() {
-        let make_program = |partition_exprs: Vec<SortExpression>, topn: bool| {
-            let (values, layout) = values();
-            let units = read_units(&layout);
-            LocalProgramGraph::try_new(
-                vec![
-                    ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                    ProgramNode::new(
-                        2,
-                        ProgramNodeKind::Sort {
-                            input: ProgramNodeId::new(0),
-                            order_by: vec![],
-                            mode: if topn {
-                                LocalSortMode::PartitionTopN {
-                                    partition_by: partition_exprs,
-                                    limit: NonZeroUsize::new(2).unwrap(),
-                                    rank: PartitionRank::RowNumber,
-                                }
-                            } else {
-                                LocalSortMode::Partitioned {
-                                    partition_by: partition_exprs,
-                                }
-                            },
-                        },
-                        layout.clone(),
-                    ),
-                ],
-                ProgramNodeId::new(1),
-                &units,
-                profile(&layout),
-                BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout }])
-                    .unwrap(),
-            )
-        };
-        let partition = |index| SortExpression {
-            expr: crate::test_support::root(0, (index) as u32),
-            asc: true,
-            nulls_first: true,
-        };
-        for topn in [false, true] {
-            assert!(make_program(vec![partition(0)], topn).is_ok());
-            assert!(matches!(
-                make_program(vec![], topn),
-                Err(LocalProgramError::InvalidNodeShape)
-            ));
-            assert!(matches!(
-                make_program(vec![partition(1)], topn),
-                Err(LocalProgramError::InvalidExpression)
-            ));
-        }
-    }
-
-    #[test]
-    fn shares_flat_values_and_expressions_across_instances() {
-        let (values, layout) = values();
-        let exprs = read_units(&layout);
-        let nodes = vec![
-            ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-            ProgramNode::new(
-                2,
-                ProgramNodeKind::Project {
-                    input: ProgramNodeId::new(0),
-                    is_subordinate: false,
-                    validate_final_result_input: false,
-                    exprs: vec![crate::test_support::root(0, 0)],
-                    expr_slot_ids: vec![SlotId::new(1)],
-                    expr_slot_schemas: None,
-                    output_indices: None,
-                },
-                layout.clone(),
-            ),
-        ];
-        let program = LocalProgramGraph::try_new(
-            nodes,
-            ProgramNodeId::new(1),
-            &exprs,
-            profile(&layout),
-            BindingRequirements::try_new(vec![BindingRequirement::ResultSink {
-                layout: layout.clone(),
-            }])
-            .unwrap(),
-        )
-        .unwrap();
-        let shared = program.clone();
-        assert!(Arc::ptr_eq(&program.nodes, &shared.nodes));
-        assert_eq!(
-            program.nodes()[1]
-                .kind()
-                .clone()
-                .try_for_each_expression(|reference, _| {
-                    assert_eq!(reference, Some(crate::test_support::root(0, 0)));
-                    Ok::<_, ()>(())
-                }),
-            Ok(())
-        );
-    }
-
-    #[test]
-    fn a_project_above_an_instance_limit_has_no_direct_root_bound() {
-        let (values, layout) = values();
-        let instance_limit = ProgramNodeId::new(1);
-        let project = ProgramNodeId::new(2);
-        let graph = LocalProgramGraph::try_new(
-            vec![
-                ProgramNode::new(0, ProgramNodeKind::Values { values }, layout.clone()),
-                ProgramNode::new(
-                    1,
-                    ProgramNodeKind::Limit {
-                        input: ProgramNodeId::new(0),
-                        limit: Some(15),
-                        offset: 0,
-                        scope: LimitScope::PerInstance,
-                    },
-                    layout.clone(),
-                ),
-                ProgramNode::new(
-                    2,
-                    ProgramNodeKind::Project {
-                        input: instance_limit,
-                        is_subordinate: false,
-                        validate_final_result_input: false,
-                        exprs: vec![crate::test_support::root(0, 0)],
-                        expr_slot_ids: vec![SlotId::new(1)],
-                        expr_slot_schemas: None,
-                        output_indices: None,
-                    },
-                    layout.clone(),
-                ),
-            ],
-            project,
-            &read_units(&layout),
-            profile(&layout),
-            BindingRequirements::try_new(vec![]).unwrap(),
-        )
-        .unwrap();
-        assert!(matches!(
-            graph.nodes()[graph.root().index()].kind(),
-            ProgramNodeKind::Project { input, .. } if *input == instance_limit
-        ));
-        assert!(matches!(
-            graph.nodes()[instance_limit.index()].kind(),
-            ProgramNodeKind::Limit {
-                scope: LimitScope::PerInstance,
-                limit: Some(15),
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn rejects_cycle_before_any_runtime_binding() {
-        let (values, layout) = values();
-        let exprs = Vec::new();
-        let nodes = vec![
-            ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-            ProgramNode::new(
-                2,
-                ProgramNodeKind::Limit {
-                    input: ProgramNodeId::new(1),
-                    limit: Some(1),
-                    offset: 0,
-                    scope: crate::LimitScope::WholeInput,
-                },
-                layout.clone(),
-            ),
-        ];
-        assert!(matches!(
-            LocalProgramGraph::try_new(
-                nodes,
-                ProgramNodeId::new(1),
-                &exprs,
-                profile(&layout),
-                BindingRequirements::try_new(vec![]).unwrap(),
-            ),
-            Err(LocalProgramError::InvalidChild)
-        ));
-    }
-
-    #[test]
-    fn validates_profile_layout_identity() {
-        let (values, layout) = values();
-        let program = LocalProgramGraph::try_new(
-            vec![ProgramNode::new(
-                1,
-                ProgramNodeKind::Values { values },
-                layout.clone(),
-            )],
-            ProgramNodeId::new(0),
-            &Vec::new(),
-            CompileProfile::new(
-                NonZeroUsize::new(1).unwrap(),
-                None,
-                LayoutIdentity::from_sha256([9; 32]),
-                KernelAbiVersion::CURRENT,
-            ),
-            BindingRequirements::try_new(vec![]).unwrap(),
-        );
-        assert!(matches!(program, Err(LocalProgramError::LayoutMismatch)));
-    }
-
-    #[test]
-    fn rejects_exponential_dag_expansion_before_instantiation() {
-        let (values, layout) = values();
-        let mut nodes = vec![ProgramNode::new(
-            1,
-            ProgramNodeKind::Values { values },
-            layout.clone(),
-        )];
-        for index in 1..=17 {
-            nodes.push(ProgramNode::new(
-                i32::try_from(index + 1).unwrap(),
-                ProgramNodeKind::UnionAll {
-                    inputs: vec![ProgramNodeId::new(index - 1); 2],
-                },
-                layout.clone(),
-            ));
-        }
-        let program = LocalProgramGraph::try_new(
-            nodes,
-            ProgramNodeId::new(17),
-            &Vec::new(),
-            profile(&layout),
-            BindingRequirements::try_new(vec![]).unwrap(),
-        );
-        assert!(matches!(program, Err(LocalProgramError::ExpandedLimit)));
-    }
-
-    #[test]
-    fn local_identity_matches_actual_dense_position_independently_of_sparse_source() {
-        for id in [0usize, 1, usize::MAX] {
-            let (values, layout) = values();
-            let result = LocalProgramGraph::try_new(
-                vec![ProgramNode::new_local(
-                    ProgramNodeId::new(id),
-                    vec![DiagnosticSourceNodeId::new(u32::MAX)],
-                    ProgramNodeKind::Values { values },
-                    layout.clone(),
-                )],
-                ProgramNodeId::new(0),
-                &Vec::new(),
-                profile(&layout),
-                BindingRequirements::try_new(vec![]).unwrap(),
-            );
-            if id == 0 {
-                let graph = result.unwrap();
-                assert_eq!(graph.nodes()[0].local_id(), Some(ProgramNodeId::new(0)));
-                assert_eq!(
-                    graph.nodes()[0].physical_sources(),
-                    &[DiagnosticSourceNodeId::new(u32::MAX)]
-                );
-            } else {
-                assert_eq!(result.unwrap_err(), LocalProgramError::InvalidNodeShape);
-            }
-        }
-    }
-
-    #[test]
-    fn rejects_unreachable_nodes_and_unbound_exchange_source() {
-        let (values, layout) = values();
-        let empty_expressions = || Vec::new();
-        let unreachable = LocalProgramGraph::try_new(
-            vec![
-                ProgramNode::new(1, ProgramNodeKind::Values { values }, layout.clone()),
-                ProgramNode::new(
-                    2,
-                    ProgramNodeKind::ExchangeSource {
-                        runtime_filters: vec![].into(),
-                        hash_partition_exprs: vec![],
-                    },
-                    layout.clone(),
-                ),
-            ],
-            ProgramNodeId::new(0),
-            &empty_expressions(),
-            profile(&layout),
-            BindingRequirements::try_new(vec![]).unwrap(),
-        );
-        assert!(matches!(
-            unreachable,
-            Err(LocalProgramError::UnreachableNode)
-        ));
-
-        let unbound = LocalProgramGraph::try_new(
-            vec![ProgramNode::new(
-                2,
-                ProgramNodeKind::ExchangeSource {
-                    runtime_filters: vec![].into(),
-                    hash_partition_exprs: vec![],
-                },
-                layout.clone(),
-            )],
-            ProgramNodeId::new(0),
-            &empty_expressions(),
-            profile(&layout),
-            BindingRequirements::try_new(vec![]).unwrap(),
-        );
-        assert!(matches!(
-            unbound,
-            Err(LocalProgramError::InvalidRequirement)
-        ));
-    }
-
-    #[test]
-    fn linear_pipeline_steps_do_not_consume_recursive_depth() {
-        let build = |recursive_steps| {
-            let (values, layout) = values();
-            let mut nodes = vec![ProgramNode::new(
-                1,
-                ProgramNodeKind::Values { values },
-                layout.clone(),
-            )];
-            for _ in 0..recursive_steps {
-                let ordinal = nodes.len();
-                nodes.push(ProgramNode::new(
-                    i32::try_from(ordinal + 1).unwrap(),
-                    ProgramNodeKind::Limit {
-                        input: ProgramNodeId::new(ordinal - 1),
-                        limit: Some(1),
-                        offset: 0,
-                        scope: crate::LimitScope::WholeInput,
-                    },
-                    layout.clone(),
-                ));
-            }
-            for _ in 0..2 * MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
-                let ordinal = nodes.len();
-                nodes.push(ProgramNode::new(
-                    i32::try_from(ordinal + 1).unwrap(),
-                    ProgramNodeKind::Project {
-                        input: ProgramNodeId::new(ordinal - 1),
-                        is_subordinate: false,
-                        validate_final_result_input: false,
-                        exprs: vec![crate::test_support::root(0, 0)],
-                        expr_slot_ids: vec![SlotId::new(1)],
-                        expr_slot_schemas: None,
-                        output_indices: None,
-                    },
-                    layout.clone(),
-                ));
-            }
-            let root = ProgramNodeId::new(nodes.len() - 1);
-            LocalProgramGraph::try_new(
-                nodes,
-                root,
-                &read_units(&layout),
-                profile(&layout),
-                BindingRequirements::try_new(vec![]).unwrap(),
-            )
-        };
-
-        assert!(build(MAX_RECURSIVE_PIPELINE_BUILD_DEPTH - 1).is_ok());
-        assert!(matches!(
-            build(MAX_RECURSIVE_PIPELINE_BUILD_DEPTH),
-            Err(LocalProgramError::TooDeep)
-        ));
-    }
-
-    #[test]
-    fn flat_program_node_counts_scale_n_2n_4n() {
-        for width in [8usize, 16, 32] {
-            let (values, layout) = values();
-            let mut nodes = vec![ProgramNode::new(
-                1,
-                ProgramNodeKind::Values { values },
-                layout.clone(),
-            )];
-            for ordinal in 0..width {
-                nodes.push(ProgramNode::new(
-                    i32::try_from(ordinal + 2).unwrap(),
-                    ProgramNodeKind::Limit {
-                        input: ProgramNodeId::new(ordinal),
-                        limit: Some(1),
-                        offset: 0,
-                        scope: crate::LimitScope::WholeInput,
-                    },
-                    layout.clone(),
-                ));
-            }
-            let program = LocalProgramGraph::try_new(
-                nodes,
-                ProgramNodeId::new(width),
-                &Vec::new(),
-                profile(&layout),
-                BindingRequirements::try_new(vec![]).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(program.nodes().len(), width + 1);
-            assert!(program.nodes().iter().all(|node| matches!(
-                node.kind(),
-                ProgramNodeKind::Values { .. } | ProgramNodeKind::Limit { .. }
-            )));
-            let shared = program.clone();
-            assert!(Arc::ptr_eq(&program.nodes, &shared.nodes));
-        }
-    }
-
-    #[test]
-    fn static_sink_rejects_missing_branch_binding() {
-        let (values, layout) = values();
-        let sink = StaticSinkProgram::try_data_stream(
-            crate::StaticStreamBranch::try_new(
-                7,
-                novarocks_execution_types::DataStreamPartitionType::Random,
-                vec![],
-                vec![SlotId::new(1)],
-                crate::StaticStreamContract {
-                    order: crate::ExchangeInputOrder::Unordered,
-                    role: crate::ProgramOutputRole::Relational,
-                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                    routing: crate::StaticStreamRouting::Ordinary,
-                },
-            )
-            .unwrap(),
-            &[],
-        )
-        .unwrap();
-        let result = LocalProgramGraph::try_new_with_sink(
-            vec![ProgramNode::new(
-                1,
-                ProgramNodeKind::Values { values },
-                layout.clone(),
-            )],
-            ProgramNodeId::new(0),
-            &Vec::new(),
-            profile(&layout),
-            BindingRequirements::try_new(vec![]).unwrap(),
-            Some(sink),
-        );
-        assert!(matches!(result, Err(LocalProgramError::InvalidSink)));
-    }
-
-    #[test]
-    fn local_program_rejects_the_pre_policy_kernel_abi() {
-        let (_, layout) = values();
-        let units = Vec::new();
-        let requirements = BindingRequirements::try_new(vec![]).unwrap();
-        let old = CompileProfile::new(
-            NonZeroUsize::new(1).unwrap(),
-            None,
-            layout.identity().unwrap(),
-            KernelAbiVersion::new(NonZeroU32::new(1).unwrap()),
-        );
-        assert!(matches!(
-            LocalProgramGraph::try_new(
-                vec![],
-                ProgramNodeId::new(0),
-                &units.clone(),
-                old,
-                requirements.clone()
-            ),
-            Err(LocalProgramError::UnsupportedKernelAbi)
-        ));
-        assert!(matches!(
-            LocalProgramGraph::try_new(
-                vec![],
-                ProgramNodeId::new(0),
-                &units,
-                profile(&layout),
-                requirements
-            ),
-            Err(LocalProgramError::Empty)
-        ));
-        assert_eq!(KernelAbiVersion::CURRENT.get(), 2);
-    }
-
-    struct GraphFixture {
-        graph: LocalProgramGraph,
-        units: Vec<Arc<novarocks_expression::CompiledExprSet>>,
-    }
-    impl std::ops::Deref for GraphFixture {
-        type Target = LocalProgramGraph;
-        fn deref(&self) -> &Self::Target {
-            &self.graph
-        }
-    }
-    #[derive(Default)]
-    struct OriginalControl {
-        trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-        stop: Option<(usize, CompileControlError)>,
-    }
-    impl PureCompileControl for OriginalControl {
-        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            let mut trace = self.trace.lock().unwrap();
-            let index = trace.len();
-            trace.push((phase, units));
-            if let Some((at, cause)) = self.stop.clone()
-                && at == index
-            {
-                return Err(cause);
-            }
-            Ok(())
-        }
-    }
-    fn causes() -> [CompileControlError; 3] {
-        [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ]
-    }
-    fn exchange_fixture(edges: usize, children: bool) -> GraphFixture {
-        let (_, layout) = values();
-        let units = read_units(&layout);
-        let mut nodes = vec![ProgramNode::new(
-            7,
-            ProgramNodeKind::ExchangeSource {
-                runtime_filters: vec![].into(),
-                hash_partition_exprs: if children {
-                    vec![]
-                } else {
-                    vec![crate::test_support::root(0, 0); edges]
-                },
-            },
-            layout.clone(),
-        )];
-        if children {
-            nodes.push(ProgramNode::new(
-                8,
-                ProgramNodeKind::UnionAll {
-                    inputs: vec![ProgramNodeId::new(0); edges],
-                },
-                layout.clone(),
-            ));
-        }
-        let root = ProgramNodeId::new(nodes.len() - 1);
-        let graph = LocalProgramGraph::try_new_with_sink(
-            nodes,
-            root,
-            &units,
-            profile(&layout),
-            BindingRequirements::try_new(vec![
-                BindingRequirement::ExchangeInput {
-                    order: crate::ExchangeInputOrder::Unordered,
-                    role: crate::ProgramOutputRole::Relational,
-                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                    node: ProgramNodeId::new(0),
-                    layout: layout.clone(),
-                },
-                BindingRequirement::ResultSink { layout },
-            ])
-            .unwrap(),
-            Some(StaticSinkProgram::Result),
-        )
-        .unwrap();
-        GraphFixture { graph, units }
-    }
-    fn compile_fixture(
-        source: &GraphFixture,
-        control: &dyn PureCompileControl,
-    ) -> Result<LocalProgramGraph, ProgramCompileError> {
-        LocalProgramGraph::try_new_with_sink_for_compile(
-            source.nodes().to_vec(),
-            source.root(),
-            &source.units,
-            source.profile(),
-            source.requirements().clone(),
-            source.sink().cloned(),
-            control,
-        )
-    }
-
-    #[test]
-    fn compile_program_preserves_real_child_and_expression_edges_and_owned_backing() {
-        for children in [false, true] {
-            let source = exchange_fixture(320, children);
-            let control = OriginalControl::default();
-            let actual = compile_fixture(&source, &control).unwrap();
-            assert_eq!(actual.root(), source.root());
-            assert_eq!(actual.nodes().len(), source.nodes().len());
-            assert_eq!(actual.profile(), source.profile());
-            assert_eq!(source.units.len(), 1);
-            assert!(Arc::ptr_eq(&source.units[0], &source.units[0].clone()));
-            assert_eq!(
-                actual.nodes()[actual.root().index()]
-                    .output_layout()
-                    .identity()
-                    .unwrap(),
-                source.profile().layout()
-            );
-            if children {
-                let ProgramNodeKind::UnionAll { inputs } = actual.nodes()[1].kind() else {
-                    panic!("expected exact union graph");
-                };
-                assert_eq!(inputs, &vec![ProgramNodeId::new(0); 320]);
-            } else {
-                let ProgramNodeKind::ExchangeSource {
-                    hash_partition_exprs,
-                    ..
-                } = actual.nodes()[0].kind()
-                else {
-                    panic!("expected exact exchange graph");
-                };
-                assert_eq!(
-                    hash_partition_exprs,
-                    &vec![crate::test_support::root(0, 0); 320]
-                );
-            }
-            let trace = control.trace.lock().unwrap();
-            assert!(trace.iter().any(|(_, units)| *units == 256));
-            assert!(
-                trace
-                    .iter()
-                    .all(|(phase, units)| *phase == CompilePhase::LowerProgram && *units <= 256)
-            );
-        }
-    }
-
-    #[test]
-    fn compile_program_original_control_refuses_entry_quantum_delegate_and_final_tail() {
-        for children in [false, true] {
-            let source = exchange_fixture(320, children);
-            let baseline = OriginalControl::default();
-            compile_fixture(&source, &baseline).unwrap();
-            let trace = baseline.trace.lock().unwrap().clone();
-            let quantum = trace.iter().position(|(_, units)| *units == 256).unwrap();
-            let delegate = trace
-                .iter()
-                .enumerate()
-                .skip(quantum + 1)
-                .find(|(_, (_, units))| *units == 0)
-                .unwrap()
-                .0;
-            for cause in causes() {
-                for at in [0, quantum, delegate, trace.len() - 1] {
-                    let control = OriginalControl {
-                        trace: Default::default(),
-                        stop: Some((at, cause.clone())),
-                    };
-                    assert!(
-                        matches!(compile_fixture(&source, &control), Err(ProgramCompileError::Control(actual)) if actual == cause)
-                    );
-                    assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn compile_program_empty_error_observes_tail_and_keeps_typed_cause() {
-        use std::error::Error;
-        let source = exchange_fixture(0, false);
-        let baseline = OriginalControl::default();
-        let run = |control: &dyn PureCompileControl| {
-            LocalProgramGraph::try_new_for_compile(
-                vec![],
-                ProgramNodeId::new(0),
-                &source.units,
-                source.profile(),
-                BindingRequirements::try_new(vec![]).unwrap(),
-                control,
-            )
-        };
-        assert!(matches!(
-            run(&baseline),
-            Err(ProgramCompileError::Program(LocalProgramError::Empty))
-        ));
-        let trace = baseline.trace.lock().unwrap().clone();
-        assert_eq!(
-            trace,
-            vec![
-                (CompilePhase::LowerProgram, 0),
-                (CompilePhase::LowerProgram, 2)
-            ]
-        );
-        for cause in causes() {
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((1, cause.clone())),
-            };
-            let error = run(&control).unwrap_err();
-            assert_eq!(error, ProgramCompileError::Control(cause.clone()));
-            assert_eq!(
-                error
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<CompileControlError>(),
-                Some(&cause)
-            );
-            assert_eq!(*control.trace.lock().unwrap(), trace);
-        }
-    }
-
-    #[test]
-    fn compile_program_preserves_shape_layout_requirement_and_reference_error_order() {
-        let source = exchange_fixture(0, false);
-        let layout = source.nodes()[0].output_layout().clone();
-        for (kind, expected) in [
-            (
-                ProgramNodeKind::Filter {
-                    input: ProgramNodeId::new(1),
-                    predicates: vec![crate::test_support::root(0, 999)].into_boxed_slice(),
-                },
-                LocalProgramError::InvalidChild,
-            ),
-            (
-                ProgramNodeKind::Filter {
-                    input: ProgramNodeId::new(0),
-                    predicates: vec![crate::test_support::root(0, 999)].into_boxed_slice(),
-                },
-                LocalProgramError::InvalidExpression,
-            ),
-            (
-                ProgramNodeKind::Project {
-                    input: ProgramNodeId::new(0),
-                    is_subordinate: false,
-                    validate_final_result_input: false,
-                    exprs: vec![crate::test_support::root(0, 0)],
-                    expr_slot_ids: vec![],
-                    expr_slot_schemas: None,
-                    output_indices: None,
-                },
-                LocalProgramError::InvalidNodeShape,
-            ),
-        ] {
-            let nodes = vec![
-                source.nodes()[0].clone(),
-                ProgramNode::new(8, kind, layout.clone()),
-            ];
-            assert!(
-                matches!(LocalProgramGraph::try_new(nodes.clone(), ProgramNodeId::new(1), &source.units, source.profile(), source.requirements().clone()), Err(actual) if actual == expected)
-            );
-            let control = OriginalControl::default();
-            assert!(
-                matches!(LocalProgramGraph::try_new_for_compile(nodes, ProgramNodeId::new(1), &source.units, source.profile(), source.requirements().clone(), &control), Err(ProgramCompileError::Program(actual)) if actual == expected)
-            );
-        }
-        let bad_profile = CompileProfile::new(
-            NonZeroUsize::new(1).unwrap(),
-            None,
-            LayoutIdentity::from_sha256([9; 32]),
-            KernelAbiVersion::CURRENT,
-        );
-        assert!(matches!(
-            LocalProgramGraph::try_new_for_compile(
-                source.nodes().to_vec(),
-                source.root(),
-                &source.units,
-                bad_profile,
-                BindingRequirements::try_new(vec![]).unwrap(),
-                &OriginalControl::default()
-            ),
-            Err(ProgramCompileError::Program(
-                LocalProgramError::LayoutMismatch
-            ))
-        ));
-        assert!(matches!(
-            LocalProgramGraph::try_new_for_compile(
-                source.nodes().to_vec(),
-                source.root(),
-                &source.units,
-                source.profile(),
-                BindingRequirements::try_new(vec![]).unwrap(),
-                &OriginalControl::default()
-            ),
-            Err(ProgramCompileError::Program(
-                LocalProgramError::InvalidRequirement
-            ))
-        ));
-    }
-
-    #[test]
-    fn compile_program_stream_sink_uses_same_control_and_exact_projected_layout() {
-        let source = exchange_fixture(0, false);
-        let layout = source.nodes()[0].output_layout().clone();
-        let sink = StaticSinkProgram::try_data_stream(
-            crate::StaticStreamBranch::try_new(
-                9,
-                novarocks_execution_types::DataStreamPartitionType::Random,
-                vec![],
-                vec![SlotId::new(1)],
-                crate::StaticStreamContract {
-                    order: crate::ExchangeInputOrder::Unordered,
-                    role: crate::ProgramOutputRole::Relational,
-                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                    routing: crate::StaticStreamRouting::Ordinary,
-                },
-            )
-            .unwrap(),
-            &source.units,
-        )
-        .unwrap();
-        let requirements = BindingRequirements::try_new(vec![
-            BindingRequirement::ExchangeInput {
-                order: crate::ExchangeInputOrder::Unordered,
-                role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                node: ProgramNodeId::new(0),
-                layout: layout.clone(),
-            },
-            BindingRequirement::ExchangeOutput {
-                role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                branch: 0,
-                layout,
-            },
-        ])
-        .unwrap();
-        let control = OriginalControl::default();
-        let actual = LocalProgramGraph::try_new_with_sink_for_compile(
-            source.nodes().to_vec(),
-            source.root(),
-            &source.units,
-            source.profile(),
-            requirements.clone(),
-            Some(sink.clone()),
-            &control,
-        )
-        .unwrap();
-        assert_eq!(
-            actual.sink().unwrap().branches()[0].output_columns(),
-            &[SlotId::new(1)]
-        );
-        LocalProgramGraph::try_new_with_sink(
-            source.nodes().to_vec(),
-            source.root(),
-            &source.units,
-            source.profile(),
-            requirements,
-            Some(sink.clone()),
-        )
-        .unwrap();
-        let run = |control: &dyn PureCompileControl| {
-            LocalProgramGraph::try_new_with_sink_for_compile(
-                source.nodes().to_vec(),
-                source.root(),
-                &source.units,
-                source.profile(),
-                BindingRequirements::try_new(vec![BindingRequirement::ExchangeInput {
-                    order: crate::ExchangeInputOrder::Unordered,
-                    role: crate::ProgramOutputRole::Relational,
-                    delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                    node: ProgramNodeId::new(0),
-                    layout: source.nodes()[0].output_layout().clone(),
-                }])
-                .unwrap(),
-                Some(sink.clone()),
-                control,
-            )
-        };
-        let ordinary = OriginalControl::default();
-        assert!(matches!(
-            run(&ordinary),
-            Err(ProgramCompileError::Program(LocalProgramError::InvalidSink))
-        ));
-        let trace = ordinary.trace.lock().unwrap().clone();
-        for cause in causes() {
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((trace.len() - 1, cause.clone())),
-            };
-            assert!(
-                matches!(run(&control), Err(ProgramCompileError::Control(actual)) if actual == cause)
-            );
-            assert_eq!(*control.trace.lock().unwrap(), trace);
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "program/stream_contract_tests.rs"]
-mod stream_contract_tests;
+mod tests;

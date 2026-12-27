@@ -161,12 +161,12 @@ fn two_stage_collection_selection_keeps_all_eight_installed_overloads() {
             constant: None,
         };
         let candidate = catalog
-            .begin_higher_order_binding(name, 0, &argument, 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&argument), 1, &[arity], control)
             .unwrap();
         assert_eq!(candidate.parameter_types().len(), arity);
         let arguments = [
             FunctionArgument::Value {
-                value_type: candidate.collection_target().clone(),
+                value_type: candidate.collection_targets()[0].clone(),
                 constant: None,
             },
             FunctionArgument::Lambda {
@@ -511,7 +511,7 @@ fn sealed_map_key_profile_retains_the_original_comparable_domain() {
             control,
         )
         .unwrap();
-    let (installed, _) = entry.checked_installation().unwrap();
+    let installed = entry.checked_installation().unwrap().identity();
     assert_eq!(
         installed.implementation.abi,
         novarocks_functions::PureKernelAbi::ScalarV1
@@ -735,13 +735,18 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
     for (name, arity, body_type) in [
         ("filter", 1, DataType::Boolean),
         ("any_match", 1, DataType::Boolean),
+        ("none_match", 1, DataType::Boolean),
+        ("array_first", 1, DataType::Boolean),
         ("all_match", 1, DataType::Boolean),
         ("array_sort", 2, DataType::Int32),
     ] {
         let candidate = catalog
-            .begin_higher_order_binding(name, 0, &ordinary, 1, arity, control)
+            .begin_higher_order_binding(name, std::slice::from_ref(&ordinary), 1, &[arity], control)
             .unwrap();
-        assert_eq!(candidate.collection_target(), &source);
+        assert_eq!(
+            candidate.collection_targets(),
+            std::slice::from_ref(&source)
+        );
         assert_eq!(candidate.parameter_types().len(), arity);
         for child in candidate.parameter_types() {
             assert_eq!(Some(child.clone()), source.child_at(0));
@@ -782,8 +787,202 @@ fn higher_order_binding_closes_fixed_body_types_and_keeps_exact_overload() {
             )
             .unwrap();
         assert!(matches!(
-            catalog.begin_higher_order_binding(name, 0, &ordinary, 0, arity, control),
+            catalog.begin_higher_order_binding(
+                name,
+                std::slice::from_ref(&ordinary),
+                0,
+                &[arity],
+                control
+            ),
             Err(FunctionBindingError::NoMatchingOverload)
         ));
     }
+}
+
+#[test]
+fn actual_scalar_catalog_replay_refuses_child_null_drift_in_both_directions() {
+    let catalog = build_builtin_engine_function_catalog().unwrap();
+    for nullable in [false, true] {
+        let list = |item_null| {
+            FunctionValueType::new(
+                DataType::List(Arc::new(arrow_schema::Field::new(
+                    "item",
+                    DataType::Int64,
+                    item_null,
+                ))),
+                false,
+            )
+        };
+        let args = [FunctionArgument::Value {
+            value_type: list(nullable),
+            constant: None,
+        }];
+        let bound = resolve("cardinality", FunctionKind::Scalar, &args);
+        catalog
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    arguments: &args,
+                    logical_argument_count: 1,
+                    expected_result_type: None,
+                },
+                &Control,
+            )
+            .unwrap();
+        let mut changed = bound.clone();
+        let mut declarations = changed.selected.argument_types.as_slice().to_vec();
+        declarations[0] = FunctionArgumentType::Value(list(!nullable));
+        changed.selected.argument_types =
+            novarocks_scalar_types::FunctionArgumentTypes::from_pure_boxed(
+                declarations.into_boxed_slice(),
+            );
+        assert_eq!(bound.selected.result_type, changed.selected.result_type);
+        assert!(
+            catalog
+                .validate_bound(
+                    &changed,
+                    FunctionBindingRequest {
+                        arguments: &args,
+                        logical_argument_count: 1,
+                        expected_result_type: None
+                    },
+                    &Control
+                )
+                .is_err(),
+            "nullable={nullable}"
+        );
+    }
+}
+
+#[test]
+fn higher_order_binding_rechecks_both_zip_targets_and_the_original_body_position() {
+    let catalog = builtin_engine_function_catalog();
+    let left = value(physical(DataType::List(json_item(true))));
+    let right = value(physical(DataType::List(std::sync::Arc::new(
+        arrow_schema::Field::new("item", DataType::Int64, false),
+    ))));
+    let inputs = [left.clone(), right.clone()];
+    let candidate = catalog
+        .begin_higher_order_binding("zip_with", &inputs, 2, &[2], &Control)
+        .unwrap();
+    assert_eq!(
+        candidate.parameter_types()[0].logical_type(),
+        ValueLogicalType::Json
+    );
+    assert!(candidate.parameter_types()[1].nullable());
+    let body = FunctionArgument::Lambda {
+        parameter_types: candidate.parameter_types().clone(),
+        result_type: FunctionValueType::new(DataType::Int64, true),
+    };
+    let mut args = [left.clone(), right, body];
+    let bound = catalog
+        .finish_higher_order_binding(&candidate, request(&args), &Control)
+        .unwrap();
+    catalog
+        .validate_frozen_selection(
+            &bound.function_id,
+            bound.kind,
+            &bound.selected,
+            request(&args),
+            &Control,
+        )
+        .unwrap();
+    args[1] = left;
+    assert!(
+        catalog
+            .finish_higher_order_binding(&candidate, request(&args), &Control)
+            .is_err()
+    );
+    assert!(
+        catalog
+            .validate_frozen_selection(
+                &bound.function_id,
+                bound.kind,
+                &bound.selected,
+                request(&args),
+                &Control
+            )
+            .is_err()
+    );
+    args.swap(1, 2);
+    assert!(
+        catalog
+            .finish_higher_order_binding(&candidate, request(&args), &Control)
+            .is_err()
+    );
+}
+
+#[test]
+fn reduce_higher_order_binding_rechecks_the_two_original_callbacks() {
+    let catalog = builtin_engine_function_catalog();
+    let inputs = [
+        value(physical(DataType::List(Arc::new(Field::new(
+            "item",
+            DataType::Int64,
+            true,
+        ))))),
+        value(physical(DataType::Int32)),
+    ];
+    for shape in [&[2][..], &[1, 2], &[2, 2]] {
+        assert!(matches!(
+            catalog.begin_higher_order_binding("reduce", &inputs, 2, shape, &Control),
+            Err(FunctionBindingError::NoMatchingOverload)
+        ));
+    }
+    let mut candidate = catalog
+        .begin_higher_order_binding("reduce", &inputs, 2, &[2, 1], &Control)
+        .unwrap();
+    let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
+        &Control,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
+    )
+    .unwrap();
+    let state = physical(DataType::Int64);
+    assert!(candidate.refine_lambda_state(&state, &mut work).unwrap());
+    assert!(!candidate.refine_lambda_state(&state, &mut work).unwrap());
+    assert_eq!(candidate.collection_targets()[1], state);
+    assert_eq!(candidate.result_parameters().unwrap()[0], state);
+    work.finish().unwrap();
+    let mut args = [
+        inputs[0].clone(),
+        value(state.clone()),
+        FunctionArgument::Lambda {
+            parameter_types: candidate.parameter_types().clone(),
+            result_type: state.clone(),
+        },
+        FunctionArgument::Lambda {
+            parameter_types: candidate.result_parameters().unwrap().clone(),
+            result_type: physical(DataType::Boolean),
+        },
+    ];
+    let bound = catalog
+        .finish_higher_order_binding(&candidate, request(&args), &Control)
+        .unwrap();
+    assert_eq!(scalar_result(&bound).data_type(), &DataType::Boolean);
+    catalog
+        .validate_frozen_selection(
+            &bound.function_id,
+            bound.kind,
+            &bound.selected,
+            request(&args),
+            &Control,
+        )
+        .unwrap();
+    args.swap(2, 3);
+    assert!(
+        catalog
+            .validate_frozen_selection(
+                &bound.function_id,
+                bound.kind,
+                &bound.selected,
+                request(&args),
+                &Control
+            )
+            .is_err()
+    );
+    assert!(
+        catalog
+            .finish_higher_order_binding(&candidate, request(&args), &Control)
+            .is_err()
+    );
 }

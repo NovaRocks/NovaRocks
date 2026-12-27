@@ -26,10 +26,7 @@ use novarocks_expression::*;
 use novarocks_expression_types::*;
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::FunctionResultType;
-use novarocks_functions::{
-    EngineFunctionCatalogBuilder, InstalledPureKernel, PureEngineFunctionCatalog,
-    PureImplementationDeclaration, PureImplementationId, PureKernelAbi,
-};
+use novarocks_functions::PureEngineFunctionCatalog;
 use novarocks_scalar_types::*;
 use std::{
     collections::BTreeMap,
@@ -88,11 +85,6 @@ fn policy_fixture() -> novarocks_constant_types::ConstantPolicy {
         max_library_validation_bytes: 67_108_864,
     }
 }
-fn limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    }
-}
 fn int(nullable: bool) -> ValueType {
     ValueType::new(DataType::Int64, nullable)
 }
@@ -100,7 +92,7 @@ fn boolean(nullable: bool) -> ValueType {
     ValueType::new(DataType::Boolean, nullable)
 }
 fn builder() -> BoundExprSetBuilder {
-    BoundExprSetBuilder::new(limits())
+    BoundExprSetBuilder::new()
 }
 fn finish(b: BoundExprSetBuilder, ports: Vec<ExprPort>) -> BoundExprSet {
     let c = Control::good();
@@ -397,7 +389,7 @@ fn scope_full_type_width_and_missing_combined_layout_are_rejected() {
     work.finish().unwrap();
 }
 #[test]
-fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
+fn higher_order_compilation_keeps_exact_bodies_and_ancestor_reuse() {
     let (binding, request, catalog) = resolved::lambda_compilation_fixture();
     let c = Control::good();
     let pools = ConstantPools::empty();
@@ -501,7 +493,6 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
         stateful,
         DefinitionControl {
             shape: ControlShape::OrderedNull,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -548,10 +539,11 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
             call,
             DefinitionControl {
                 shape: ControlShape::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
                 },
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -628,32 +620,21 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
         StaticExprKind::LambdaParameter { lambda, ordinal: 0 } if *lambda == outer
     ));
 
-    let expected_sources = [
-        LambdaCaptureSource::Input(column),
-        LambdaCaptureSource::Parameter {
-            lambda: outer,
-            ordinal: 0,
-        },
-        LambdaCaptureSource::Parameter {
-            lambda: middle,
-            ordinal: 0,
-        },
-    ];
     let mut last = None;
-    for (index, (call, wrapper, body)) in [
+    for (call, wrapper, body) in [
         (outer_call, outer, middle_call),
         (middle_call, middle, middle_body),
         (inner_call, inner, conjunction),
-    ]
-    .into_iter()
-    .enumerate()
-    {
+    ] {
         let call = only_use(call);
         let body_use = only_use(body);
-        let actual = program.higher_order_body(call).unwrap();
+        let actual = program.higher_order_body(call, 1).unwrap();
         assert_eq!(actual.lambda_definition, wrapper);
         assert_eq!(actual.body_use, body_use);
-        assert_eq!(actual.contract.call().body_edge_use(), only_use(wrapper));
+        assert_eq!(
+            actual.contract.call().body_edge_use(1),
+            Some(only_use(wrapper))
+        );
         assert_eq!(
             actual.contract.context(),
             u.control_flow().uses()[&body_use].context
@@ -662,29 +643,25 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
             actual.contract.context().region,
             u.control_flow().uses()[&call].context.region
         );
-        assert_eq!(
-            actual
-                .captures
-                .iter()
-                .map(|capture| capture.source)
-                .collect::<Vec<_>>(),
-            expected_sources[..=index]
-        );
-        assert_eq!(actual.contract.capture_types(), vec![int(false); index + 1]);
-        for capture in actual.captures.iter().take(1) {
+        if let Some(previous) = last {
+            assert!(!Arc::ptr_eq(previous, &actual.contract));
+        }
+        last = Some(&actual.contract);
+    }
+    let mut column_uses = 0;
+    for use_ in u.control_flow().uses().values() {
+        if use_.definition == capture {
+            column_uses += 1;
             assert_eq!(
-                program.input(capture.use_id),
+                program.input(use_.context.use_id),
                 Some(InputBinding {
                     scope: RootScope::Port(0),
                     ordinal: 0,
                 })
             );
         }
-        if let Some(previous) = last {
-            assert!(!Arc::ptr_eq(previous, &actual.contract));
-        }
-        last = Some(&actual.contract);
     }
+    assert!(column_uses > 0);
     assert_eq!(
         program.reuse_scope(only_use(top_only)),
         Some(LambdaReuseScope::TopLevel)
@@ -708,6 +685,240 @@ fn higher_order_compilation_keeps_exact_captures_and_ancestor_reuse() {
     assert!(stateful_effects.has_instance_state);
     assert_eq!(program.reuse_scope(stateful_use), None);
     assert_eq!(program.reuse_scope(only_use(rand_predicate)), None);
+}
+
+#[test]
+fn nested_lambda_bodies_read_each_outer_value_from_its_own_source() {
+    use crate::catalogue::{Collection, Numeric, Value, installed};
+    use arrow::{
+        array::{ArrayRef, Int32Array, ListArray, types::Int32Type},
+        record_batch::RecordBatch,
+    };
+    use novarocks_expression::testkit::{
+        CallbackControl, CountingAllocator, PassThroughCallHost,
+        expression_text::{TextColumn, TextContext, type_expression_text},
+    };
+    use novarocks_functions::{
+        KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+    };
+
+    let lists = |rows: [&[i32]; 4]| -> ArrayRef {
+        Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>(rows.map(
+            |row| Some(row.iter().copied().map(Some).collect::<Vec<_>>()),
+        )))
+    };
+    let arrays: [(&str, ArrayRef); 4] = [
+        ("a", lists([&[1], &[4], &[1, 2], &[]])),
+        ("b", lists([&[2], &[3], &[3], &[1]])),
+        ("c", lists([&[3], &[2], &[4, 5], &[1]])),
+        ("d", Arc::new(Int32Array::from(vec![4, 1, 6, 1]))),
+    ];
+    let columns = arrays
+        .iter()
+        .zip(0..)
+        .map(|((name, array), id)| TextColumn {
+            name: (*name).into(),
+            value: ValueId::new(id),
+            value_type: FunctionValueType::new(array.data_type().clone(), true),
+        })
+        .collect::<Vec<_>>();
+    let functions = installed(&[&Collection, &Numeric, &Value]);
+    let parameters = SemanticParameters::default();
+    let compile = Control::good();
+    let typed = type_expression_text(
+        "reduce(a, 0, (s, x) -> s + \
+           reduce(b, 0, (t, y) -> t + \
+             reduce(c, 0, (u, z) -> u + 1000 * x + 100 * y + 10 * z + d, u -> u), \
+             t -> t), \
+           s -> s)",
+        &columns,
+        &TextContext {
+            functions: &functions,
+            constant_policy: policy(),
+            decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+            parameters: &parameters,
+        },
+        &compile,
+    )
+    .unwrap();
+    let mut work = CompileCheckpoints::try_new(&compile, CompilePhase::LowerProgram).unwrap();
+    let program = compile_expr_set_pure(
+        typed.unit(),
+        typed.environment(),
+        ScopeLayouts {
+            ports: std::slice::from_ref(typed.layout().unwrap()),
+            all_ports: None,
+        },
+        policy(),
+        &functions,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    let schema = program.scope(RootScope::Port(0)).unwrap().schema().clone();
+    let values = schema
+        .fields()
+        .iter()
+        .map(|field| {
+            let (_, array) = arrays
+                .iter()
+                .find(|(name, _)| name == field.name())
+                .unwrap();
+            array.clone()
+        })
+        .collect();
+    let batch = RecordBatch::try_new(schema, values).unwrap();
+    let control = CallbackControl::bounded(
+        KernelFailure::Cancelled,
+        usize::MAX,
+        "evaluation never waits",
+    );
+    let mut instance = CompiledExpressionInstance::try_new_with_allocator(
+        program,
+        RootOrdinal::new(0),
+        &control,
+        Some(Arc::new(CountingAllocator::new(usize::MAX))),
+    )
+    .unwrap();
+    let selection = Selection::all(4);
+    let output = instance
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            },
+            ScalarInvocationScope::new(selection, selection),
+            ScalarInvocationActivation::Activated,
+            &control,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert!(output.errors().is_empty());
+    assert_eq!(
+        output.values().as_ref(),
+        &Int32Array::from(vec![1234, 4321, 7404, 0])
+    );
+}
+
+#[test]
+fn deep_lambda_bodies_reading_every_layer_compile_in_proportion_and_evaluate() {
+    use crate::catalogue::{Collection, Numeric, Value, installed};
+    use arrow::{
+        array::{Array, BooleanArray, ListArray, types::Int32Type},
+        record_batch::RecordBatch,
+    };
+    use novarocks_expression::testkit::{
+        CallbackControl, CountingAllocator, PassThroughCallHost,
+        expression_text::{TextColumn, TextContext, type_expression_text},
+    };
+    use novarocks_functions::{
+        KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
+    };
+
+    let columns = [TextColumn {
+        name: "items".into(),
+        value: ValueId::new(1),
+        value_type: FunctionValueType::new(
+            DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
+            true,
+        ),
+    }];
+    let functions = installed(&[&Collection, &Numeric, &Value]);
+    let parameters = SemanticParameters::default();
+    let context = TextContext {
+        functions: &functions,
+        constant_policy: policy(),
+        decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
+        parameters: &parameters,
+    };
+    let items = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(1)]),
+        Some(vec![Some(0)]),
+        Some(vec![None]),
+        Some(vec![]),
+        None,
+    ]);
+    // The innermost body reads the parameter of every layer once.
+    let requested = |layers: usize| {
+        let mut text = (1..=layers)
+            .map(|layer| format!("x{layer}"))
+            .collect::<Vec<_>>()
+            .join(" + ");
+        text.push_str(&format!(" = {layers}"));
+        for layer in (1..=layers).rev() {
+            text = format!("any_match(items, x{layer} -> {text})");
+        }
+        let control = Arc::new(Control::good());
+        let typed = type_expression_text(&text, &columns, &context, control.as_ref()).unwrap();
+        let factory = Factory {
+            events: Arc::default(),
+            holds: Mutex::default(),
+            refuse: None,
+            control: control.clone(),
+            stopped: Arc::default(),
+        };
+        let [mut temporary, mut retained] = [factory.scope(), factory.scope()];
+        let mut work =
+            CompileCheckpoints::try_new(control.as_ref(), CompilePhase::LowerProgram).unwrap();
+        let program = compile_expr_set(
+            typed.unit(),
+            typed.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(typed.layout().unwrap()),
+                all_ports: None,
+            },
+            policy(),
+            &functions,
+            ExprCreation {
+                temporary: &mut temporary,
+                retained: &mut retained,
+                factory: &factory,
+            },
+            &mut work,
+        )
+        .unwrap();
+        work.finish().unwrap();
+        let bytes = factory.events.lock().unwrap().iter().sum::<usize>();
+
+        let schema = program.scope(RootScope::Port(0)).unwrap().schema().clone();
+        let batch = RecordBatch::try_new(schema, vec![Arc::new(items.clone())]).unwrap();
+        let evaluation = CallbackControl::bounded(
+            KernelFailure::Cancelled,
+            usize::MAX,
+            "evaluation never waits",
+        );
+        let mut instance = CompiledExpressionInstance::try_new_with_allocator(
+            program,
+            RootOrdinal::new(0),
+            &evaluation,
+            Some(Arc::new(CountingAllocator::new(usize::MAX))),
+        )
+        .unwrap();
+        let selection = Selection::all(batch.num_rows());
+        let output = instance
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                ScalarInvocationActivation::Activated,
+                &evaluation,
+                &mut PassThroughCallHost,
+            )
+            .unwrap();
+        assert!(output.errors().is_empty(), "{layers} layers");
+        assert_eq!(
+            output.values().to_data(),
+            BooleanArray::from(vec![Some(true), Some(false), None, Some(false), None]).to_data(),
+            "{layers} layers"
+        );
+        bytes
+    };
+    let bytes = [500, 1_000, 2_000].map(requested);
+    for pair in bytes.windows(2) {
+        assert!(2 * pair[1] <= 5 * pair[0], "requested bytes: {bytes:?}");
+    }
 }
 
 #[test]
@@ -784,6 +995,7 @@ fn range_comparisons_keep_separate_ordered_uses_of_a_direct_probe() {
     let probe = constant(&mut draft, 0);
     let upper = constant(&mut draft, 2);
     let left = add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut draft,
         &mut pools,
         OperatorFunction::LessThanOrEqual,
@@ -791,6 +1003,7 @@ fn range_comparisons_keep_separate_ordered_uses_of_a_direct_probe() {
     )
     .unwrap();
     let right = add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut draft,
         &mut pools,
         OperatorFunction::LessThanOrEqual,
@@ -841,8 +1054,7 @@ fn compile_catalogue_predicate_fixture(
     parameters: &SemanticParameters,
 ) -> (BoundExprSet, Arc<CompiledExprSet>) {
     use novarocks_expression::testkit::{declare_call_controls, finish_unit};
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = crate::catalogue::predicates();
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
     declare_call_controls(&mut draft, &functions, pools, parameters, &mut work);
@@ -921,7 +1133,7 @@ fn non_topological_dense_definitions_compile_to_exact_source_mapping() {
 }
 
 fn scalar_catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::catalogue::random()
 }
 fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) {
     use novarocks_functions::{
@@ -973,7 +1185,6 @@ fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) 
         id,
         DefinitionControl {
             shape: ControlShape::OrderedNull,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -1014,7 +1225,6 @@ fn rand_unit() -> (BoundExprSet, PureEngineFunctionCatalog, SemanticParameters) 
                 context: u.context,
                 effects: token.call_contract().effects().clone(),
                 decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                temporal_source: None,
             },
         );
     }
@@ -1344,9 +1554,6 @@ fn missing_pool_bad_ordinal_and_full_source_mismatch_keep_original_owner() {
 
 struct Definitions(Vec<ExprId>);
 impl ExpressionDefinitionMembership<ExprId> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.0.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         self.0.contains(&id)
     }
@@ -1429,7 +1636,7 @@ fn neutral_parts_preserve_sparse_non_dfs_use_ids_and_root_specific_port_bindings
         BTreeMap::new(),
         BTreeMap::new(),
     );
-    let unit = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap();
+    let unit = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     assert_eq!(
         unit.root_use_ids(),
@@ -1495,6 +1702,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
     let z = constant(&mut b, 2);
     let parameters = SemanticParameters::default();
     let arithmetic = novarocks_expression::testkit::add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut b,
         &mut pools,
         OperatorFunction::Add,
@@ -1513,6 +1721,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
         )
         .unwrap();
     let inlist = novarocks_expression::testkit::add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut b,
         &mut pools,
         OperatorFunction::InList,
@@ -1547,6 +1756,7 @@ fn each_intrinsic_recipe_keeps_its_actual_full_types_and_use_site() {
         );
     }
     let like = novarocks_expression::testkit::add_catalogue_predicate(
+        &crate::catalogue::predicates(),
         &mut b,
         &mut pools,
         OperatorFunction::Like,
@@ -2071,34 +2281,10 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
         CallArgumentUses, CallEffectInput, FunctionArgument, FunctionBindingRequest,
         PureCallPreparation, ScopedExpressionEffects,
     };
-    let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-    let mut registry = EngineFunctionCatalogBuilder::new();
-    registry
-        .register(
-            actual
-                .definition("__array_struct_subfield", FunctionKind::Scalar)
-                .unwrap()
-                .clone(),
-        )
-        .unwrap();
-    let catalog = registry
-        .seal_pure([InstalledPureKernel {
-            function: FunctionId::try_new("builtin.scalar/__array_struct_subfield/v1").unwrap(),
-            kind: FunctionKind::Scalar,
-            implementation: PureImplementationDeclaration {
-                overload: FunctionOverloadId::try_new(
-                    "builtin.scalar/__array_struct_subfield/dynamic-v1",
-                )
-                .unwrap(),
-                implementation: PureImplementationId::try_new(
-                    "builtin.scalar/__array_struct_subfield/selected-v1",
-                )
-                .unwrap(),
-                abi: PureKernelAbi::ScalarInvocationV1,
-            },
-            aggregate_state_format: None,
-        }])
-        .unwrap();
+    let catalog = crate::catalogue::scalar_subset(
+        &crate::catalogue::bundle_metadata(&[&crate::catalogue::Collection]),
+        &["__array_struct_subfield"],
+    );
     let source_type = ValueType::new(
         DataType::List(Arc::new(Field::new(
             "item",
@@ -2212,7 +2398,6 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
         call,
         DefinitionControl {
             shape: ControlShape::NoArguments,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -2266,7 +2451,6 @@ fn original_no_arguments_invocation_keeps_full_static_request_without_input_uses
                     context,
                     effects: token.call_contract().effects().clone(),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )]),
             &mut w,
@@ -3077,7 +3261,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
         rand,
         DefinitionControl {
             shape: original.control,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -3165,7 +3348,7 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
     );
     let pools = ConstantPools::empty();
     let request =
-        materialize_call_request_observed(&sealed.requests()[&rand], &pools, &mut work, 0).unwrap();
+        materialize_call_request_observed(&sealed.requests()[&rand], &pools, &mut work).unwrap();
     let bound = catalog
         .metadata()
         .resolve_bound_user("rand", FunctionKind::Scalar, request.request(), &c)
@@ -3204,7 +3387,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
                 context: item.context,
                 effects: fresh.call_contract().effects().clone(),
                 decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                temporal_source: None,
             },
         );
     }
@@ -3220,7 +3402,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
             claims,
             sealed.requests().clone(),
         ),
-        limits(),
         &mut work,
     )
     .unwrap();
@@ -3256,7 +3437,6 @@ fn sparse_non_dfs_nested_shared_calls_keep_actual_edges_claims_and_compile_prefi
                 unit.claims().clone(),
                 unit.requests().clone(),
             ),
-            limits(),
             &mut work,
         );
         if matches!(&out, Err(UnitError::Control(_))) {

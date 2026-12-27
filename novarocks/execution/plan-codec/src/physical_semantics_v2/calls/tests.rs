@@ -151,11 +151,6 @@ impl From<novarocks_expression_types::UnitError> for ClaimError {
         }
     }
 }
-fn unit_limits() -> novarocks_expression_types::UnitLimits {
-    novarocks_expression_types::UnitLimits {
-        expression_semantic_depth: PlanLimits::FROZEN.expression_semantic_depth,
-    }
-}
 fn projection_limits() -> NodeProjectionLimits {
     NodeProjectionLimits {
         max_input_nodes: usize::MAX,
@@ -206,18 +201,14 @@ impl Fixture {
             .collect();
         let control = TestControl::default();
         let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let result = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
-        )?;
+        let result = novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work)?;
         work.finish().unwrap();
         Ok(result)
     }
 }
 fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
     use novarocks_expression_types::{BoundExprSetBuilder, DefinitionControl, RootScope};
-    let mut builder = BoundExprSetBuilder::new(unit_limits());
+    let mut builder = BoundExprSetBuilder::new();
     let definition = builder
         .add(
             None,
@@ -233,7 +224,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -269,7 +259,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
                         CallProofScope::Region(invocation.context.region),
                     ),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
@@ -303,9 +292,6 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
         .collect();
     struct Membership(usize);
     impl novarocks_scalar_types::ExpressionDefinitionMembership<ExprId> for Membership {
-        fn definition_count(&self) -> usize {
-            self.0
-        }
         fn contains_definition(&self, id: ExprId) -> bool {
             (id.get() as usize) < self.0
         }
@@ -337,18 +323,13 @@ fn scalar_fixture(count: usize, _retired_fragment_id: u32) -> Fixture {
                         CallProofScope::Region(invocation.context.region),
                     ),
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             )
         })
         .collect();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-    let unit = novarocks_expression_types::BoundExprSet::try_from_parts_in(
-        parts,
-        unit_limits(),
-        &mut work,
-    )
-    .unwrap();
+    let unit =
+        novarocks_expression_types::BoundExprSet::try_from_parts_in(parts, &mut work).unwrap();
     work.finish().unwrap();
     let calls = unit.claims().values().cloned().collect();
     Fixture { unit, calls }
@@ -391,9 +372,7 @@ fn decode_checked(
         .map_err(crate::host_projection_v2::ProjectionFailure::without_host)?;
         parts.claims = claims;
         Ok(novarocks_expression_types::BoundExprSet::try_from_parts_in(
-            parts,
-            unit_limits(),
-            &mut work,
+            parts, &mut work,
         )?)
     })();
     if matches!(&result, Err(ClaimError::Codec(E::Control(_)))) {
@@ -481,7 +460,6 @@ fn relation_fixture(count: usize, id: u32) -> RelationFixture {
             window,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &TestControl::default(),
             StagePlacementPolicy::Singleton,
         )
@@ -707,7 +685,6 @@ fn special_fixture_with_rows(input_rows: usize) -> RelationFixture {
             table,
             FragmentSink::Noop,
             dop(),
-            PlanLimits::FROZEN,
             &TestControl::default(),
             StagePlacementPolicy::Singleton,
         )
@@ -834,6 +811,145 @@ fn actual_scalar_occurrences_preserve_all_nine_fields_ordered_refs_and_independe
         fixture.unit.control_flow().uses()[&ExpressionUseId::new(0)].definition,
         fixture.unit.control_flow().uses()[&ExpressionUseId::new(u32::MAX)].definition
     );
+}
+
+// Use one input definition at many positions so both the claim projection and
+// the receiving unit validate the same positional demand.
+fn positional_fixture(arity: usize, positions: Box<[u32]>) -> Fixture {
+    use novarocks_expression_types::{
+        BoundExprSetBuilder, DefinitionControl, ExprPort, ExpressionCallClaim, PhysicalCallRequest,
+        RootScope, ValueId,
+    };
+    use novarocks_function_types::FunctionArgument;
+    use novarocks_scalar_types::FunctionArgumentType;
+
+    let mut builder = BoundExprSetBuilder::new();
+    let column = ValueId::new(0);
+    let input = builder
+        .add(None, boolean(), ExprKind::input(column))
+        .unwrap();
+    let binding = BoundFunction::from_exact_signature(
+        FunctionId::try_new("fixture/ordered").unwrap(),
+        FunctionOverloadId::try_new("fixture/ordered/nullable").unwrap(),
+        FunctionKind::Scalar,
+        vec![FunctionArgumentType::Value(boolean()); arity].into(),
+        boolean(),
+    );
+    let root = builder
+        .add(
+            None,
+            boolean(),
+            ExprKind::FunctionCall {
+                function: binding,
+                args: vec![input; arity].into_boxed_slice(),
+            },
+        )
+        .unwrap();
+    builder
+        .definition_control(
+            root,
+            DefinitionControl {
+                shape: ControlShape::OrderedNull,
+            },
+        )
+        .unwrap();
+    builder
+        .request(
+            root,
+            PhysicalCallRequest {
+                json_path: None,
+                logical_argument_count: arity,
+                arguments: vec![
+                    FunctionArgument::Value {
+                        value_type: boolean(),
+                        constant: None
+                    };
+                    arity
+                ]
+                .into_boxed_slice(),
+                expected_result_type: None,
+            },
+        )
+        .unwrap();
+    builder
+        .root(root, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let control = TestControl::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let port = ExprPort {
+        values: Box::new([(column, boolean())]),
+    };
+    let sealed = builder.seal(vec![port], &mut work).unwrap();
+    let id = sealed.root_use_ids()[0];
+    let context = sealed.uses()[&id].context;
+    let mut selected = effects(FunctionKind::Scalar, CallProofScope::Region(context.region));
+    selected.argument_control = ArgumentControl::OrderedNull;
+    selected.null_behavior = FunctionNullBehavior::StrictPositions(positions);
+    let claim = ExpressionCallClaim {
+        context,
+        effects: selected,
+        decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
+    };
+    let unit = sealed.finish([(id, claim)].into(), &mut work).unwrap();
+    work.finish().unwrap();
+    let calls = unit.claims().values().cloned().collect();
+    Fixture { unit, calls }
+}
+
+#[test]
+fn positional_null_claims_preserve_high_ordinals_and_long_subsets() {
+    for (arity, positions) in [(4097, vec![4096]), (4098, (1..=4097).collect())] {
+        let fixture = positional_fixture(arity, positions.clone().into_boxed_slice());
+        let control = TestControl::default();
+        let dto = encode_checked(&fixture.unit, &control).unwrap();
+        let trace = control.events.into_inner().unwrap();
+        for at in [trace.len().div_ceil(2), trace.len()] {
+            for cause in [
+                CompileControlError::Cancelled,
+                CompileControlError::DeadlineExceeded,
+                CompileControlError::ResourceExhausted,
+            ] {
+                let stop = TestControl {
+                    failure: Some((at, cause.clone())),
+                    ..TestControl::default()
+                };
+                assert_eq!(encode_checked(&fixture.unit, &stop), Err(E::Control(cause)));
+                assert_eq!(*stop.events.lock().unwrap(), trace[..at]);
+            }
+        }
+        let dto_after_refusal = encode_checked(&fixture.unit, &TestControl::default()).unwrap();
+        assert_eq!(dto_after_refusal, dto);
+        assert_eq!(
+            dto.entries[0]
+                .effects
+                .as_ref()
+                .unwrap()
+                .strict_argument_ordinals,
+            positions
+        );
+        let received = decode_checked(&fixture, &dto, &TestControl::default()).unwrap();
+        assert_eq!(received.claims(), fixture.unit.claims());
+        let behavior = &received
+            .claims()
+            .values()
+            .next()
+            .unwrap()
+            .effects
+            .null_behavior;
+        assert!(behavior.rejects_null_at(arity - 1));
+        assert!(!behavior.rejects_null_at(0));
+
+        let mut invalid = dto;
+        invalid.entries[0]
+            .effects
+            .as_mut()
+            .unwrap()
+            .strict_argument_ordinals = vec![arity as u32];
+        assert!(matches!(
+            decode_checked(&fixture, &invalid, &TestControl::default()),
+            Err(ClaimError::Unit(_))
+        ));
+    }
 }
 
 #[test]
@@ -971,12 +1087,24 @@ fn every_control_and_proof_variant_projects_exactly_including_higher_order() {
         ArgumentControl::Window,
         ArgumentControl::Table,
         ArgumentControl::HigherOrder {
-            body_ordinal: u32::MAX,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                u32::MAX,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         ArgumentControl::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
+        },
+        ArgumentControl::HigherOrder {
+            layout: novarocks_scalar_types::HigherOrderLayout {
+                strict_inputs: 1,
+                first_body: 2,
+                first_demand: EvaluationDemand::Value,
+                second_demand: Some(EvaluationDemand::TruthOnly),
+            },
         },
     ] {
         assert_eq!(
@@ -1016,8 +1144,10 @@ fn every_control_and_proof_variant_projects_exactly_including_higher_order() {
         decode_argument_control(&wire::ArgumentControl {
             kind: Some(wire::argument_control::Kind::HigherOrder(
                 control_wire::HigherOrderControl {
-                    body_ordinal: 0,
-                    body_demand: 0
+                    strict_inputs: Some(0),
+                    first_body: Some(0),
+                    first_demand: 0,
+                    second_demand: None
                 }
             ))
         })
@@ -1315,11 +1445,8 @@ fn real_relational_and_window_calls_preserve_lifecycle_context_and_require_exact
 }
 
 #[test]
-fn canonical_calls_with_environment_references_can_exceed_control_reference_count() {
-    // 32769 actual zero-argument Window relations keep independent call ids.
-    // Their original one-reference environments exceed 65536 dynamic items
-    // without inventing scalar roots or resetting the fragment call bound.
-    let mut fixture = relation_fixture(MAX_CONTROL_USE_REFERENCES / 2 + 1, u32::MAX);
+fn each_call_preserves_its_original_environment_references() {
+    let mut fixture = relation_fixture(3, u32::MAX);
     for call in &mut fixture.calls {
         call.effects.environment = Box::from([SemanticParameterRef {
             id: SemanticParameterId::new(0),
@@ -1327,38 +1454,18 @@ fn canonical_calls_with_environment_references_can_exceed_control_reference_coun
         }]);
     }
     let checked = fixture.checked().unwrap();
-    assert_eq!(checked.entries().len(), 32769);
+    assert_eq!(checked.entries().len(), 3);
     let dto = encode_relation_checked(&checked, &TestControl::default()).unwrap();
-    assert_eq!(dto.entries.len(), 32769);
+    assert_eq!(dto.entries.len(), 3);
     let decoded = decode_relation_checked(&fixture, &dto, &TestControl::default()).unwrap();
     assert_eq!(decoded, checked);
 }
 
 #[test]
-fn cumulative_calls_and_environment_bounds_precede_output_allocation() {
-    assert_eq!(
-        count_references(MAX_CONTROL_USE_REFERENCES, 1).unwrap(),
-        MAX_CONTROL_USE_REFERENCES + 1
-    );
-    assert_eq!(
-        count_references(MAX_PLAN_DERIVED_CUT_ITEMS - 1, 1).unwrap(),
-        MAX_PLAN_DERIVED_CUT_ITEMS
-    );
-    assert!(count_references(MAX_PLAN_DERIVED_CUT_ITEMS, 1).is_err());
-    assert!(count_references(usize::MAX, 1).is_err());
-    assert!(count_references(0, MAX_SEMANTIC_PARAMETERS + 1).is_err());
+fn duplicate_calls_and_oversized_environments_are_rejected() {
     let fixture = relation_fixture(1, 0);
     let dto =
         encode_relation_checked(&fixture.checked().unwrap(), &TestControl::default()).unwrap();
-    let too_many_calls = wire::FrozenCalls {
-        entries: vec![dto.entries[0].clone(); MAX_CONTROL_USE_REFERENCES + 1],
-    };
-    assert!(matches!(
-        decode_relation_checked(&fixture, &too_many_calls, &TestControl::default()),
-        Err(E::InvalidShape(_))
-    ));
-    // A small table with duplicate occurrences reaches the canonical
-    // structural rejection rather than a fabricated reference-budget error.
     let duplicate = wire::FrozenCalls {
         entries: vec![dto.entries[0].clone(); 2],
     };
@@ -1379,9 +1486,7 @@ fn cumulative_calls_and_environment_bounds_precede_output_allocation() {
         Err(E::InvalidShape(_))
     ));
 }
-mod observed_resources_tests {
-    include!("../owned_resources/tests.rs");
-}
+mod observed_resources;
 
 #[test]
 fn ordered_null_argument_effect_roundtrips_as_its_own_wire_variant() {
@@ -1396,3 +1501,5 @@ fn ordered_null_argument_effect_roundtrips_as_its_own_wire_variant() {
     );
     assert_ne!(encoded, encode_argument_control(ArgumentControl::Eager));
 }
+
+mod writer_projection_creator;

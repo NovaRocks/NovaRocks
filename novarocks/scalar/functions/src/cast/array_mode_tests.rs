@@ -113,7 +113,7 @@ fn evaluate<'a>(
     selection: Selection<'a>,
 ) -> SelectedValues<'a> {
     let host: Arc<dyn crate::AggregateStateAllocator> =
-        Arc::new(crate::source_custody_direct_tests::Host::default());
+        Arc::new(crate::testkit::custody::Host::default());
     recipe
         .evaluate_selected_scoped(
             EvaluatedArgument::Column(input),
@@ -1049,7 +1049,7 @@ fn json_array_conversion_keeps_json_and_sql_null_separate_from_owned_failures() 
             assert!(actual.errors().is_empty());
         }
         let host: Arc<dyn crate::AggregateStateAllocator> =
-            Arc::new(crate::source_custody_direct_tests::Host::default());
+            Arc::new(crate::testkit::custody::Host::default());
         let error = recipe
             .evaluate_selected_scoped(
                 EvaluatedArgument::Column(&unrecognized_version),
@@ -1638,7 +1638,7 @@ mod common_retention {
     fn common_retained_projection_requests_match_actual_creator_in_both_cache_shapes() {
         use novarocks_scalar_types::{ValueConstructionRequest, ValueTypeStorageLifetime};
         use std::{alloc::Layout, convert::Infallible};
-        // Raw provider annotations are not part of canonical FVT. Keep this
+        // Raw connector annotations are not part of canonical FVT. Keep this
         // source declaration independent instead of asserting raw tags on FVT.
         let raw_leaf = Arc::new(
             arrow_schema::Field::new("provider-name", DataType::Decimal128(20, 1), true)

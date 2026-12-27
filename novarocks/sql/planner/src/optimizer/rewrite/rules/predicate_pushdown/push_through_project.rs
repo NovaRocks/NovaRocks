@@ -161,7 +161,7 @@ macro_rules! candidate_or_none {
     };
 }
 
-fn project_bindings(
+pub(super) fn project_bindings(
     arena: &ScalarArena,
     project_items: &[ScalarProjectItem],
     input: &OptExpr,
@@ -208,7 +208,8 @@ fn project_bindings(
     bindings
 }
 
-fn remap_scalar(
+#[recursive::recursive]
+pub(super) fn remap_scalar(
     arena: &mut ScalarArena,
     expr: ScalarId,
     bindings: &HashMap<ColumnId, Option<ScalarId>>,
@@ -217,7 +218,7 @@ fn remap_scalar(
     let node = arena.node(expr).clone();
     let value_type = arena.value_type(expr).clone();
     Ok(match node {
-        ScalarNode::Let { .. } | ScalarNode::LocalValue(_) => None,
+        ScalarNode::Let { .. } | ScalarNode::StaticMark | ScalarNode::LocalValue(_) => None,
         ScalarNode::ColumnRef(column_id) => bindings
             .get(&column_id)
             .copied()
@@ -371,6 +372,10 @@ fn remap_scalar(
             let partition_by =
                 candidate_or_none!(remap_scalar_vec(arena, partition_by, bindings, control)?);
             let order_by = candidate_or_none!(remap_sort_keys(arena, order_by, bindings, control)?);
+            let mut window_frame = window_frame;
+            for root in window_frame.iter_mut().flat_map(|f| f.inputs_mut()) {
+                *root = candidate_or_none!(remap_scalar(arena, *root, bindings, control)?);
+            }
             Some(arena.intern_observed(
                 ScalarNode::WindowCall {
                     name,

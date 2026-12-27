@@ -1,4 +1,29 @@
 -- query 11
+-- types	varchar
+Explain String
+0:PROJECT [l.id, l.score, payload]
+    Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
+      Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    2:HASH JOIN (BROADCAST, LEFT OUTER, eq: [l.id = r.id])
+        Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      3:TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
+          Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+        4:GATHER
+      5:BROADCAST EXCHANGE
+          Estimates: {rows: 993 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+6:LOCAL TOP-N (limit=4, offset=0) [l.score ASC NULLS LAST, l.id ASC NULLS LAST]
+    Estimates: {rows: 4 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  7:SCAN ${case_db}.topn_outer_result_left (alias=l)
+      Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+       TABLE: ${case_db}.topn_outer_result_left
+       connector-filter scan=cr0 disposition=not-offered
+8:SCAN ${case_db}.topn_outer_result_right (alias=r)
+    Estimates: {rows: 993 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+     TABLE: ${case_db}.topn_outer_result_right
+     connector-filter scan=cr1 disposition=not-offered
+
+-- query 12
 -- types	integer	integer	integer
 id	score	payload
 100000	0	NULL
@@ -6,7 +31,7 @@ id	score	payload
 99998	2	NULL
 99997	3	1999970
 
--- query 13
+-- query 14
 -- types	integer	integer	integer
 id	score	payload
 100000	0	NULL
@@ -14,7 +39,7 @@ id	score	payload
 99998	2	NULL
 99997	3	1999970
 
--- query 15
+-- query 16
 -- types	integer	integer	integer
 id	score	payload
 NULL	NULL	2000000
@@ -22,7 +47,7 @@ NULL	NULL	2000000
 99997	3	1999970
 990	99010	9900
 
--- query 17
+-- query 18
 -- types	integer	integer	integer
 id	score	payload
 NULL	NULL	2000000

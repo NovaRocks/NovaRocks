@@ -1,4 +1,4 @@
-use super::declarations::{DOCKER_ENVIRONMENT, PROVIDER_FIXTURE};
+use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT};
 use super::static_catalog_placement::StaticRestCatalogs;
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
@@ -52,7 +52,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(StaticFileDisposableCarrier::default()),
         Box::new(CatalogPartialReadiness::default()),
         Box::new(GracefulDrain),
-        Box::new(ForcedDrain),
+        Box::new(ForcedDrain::default()),
         Box::new(management_response_drain::ManagementResponseDrain::default()),
         Box::new(BlueGreenSessionCutover),
     ]
@@ -169,7 +169,7 @@ impl Scenario for CatalogPartialReadiness {
                 server.error_name == "NOT_SUPPORTED",
                 "paused catalog returned an unexpected error: {server:?}"
             );
-            context.action("verified FE readiness and a healthy static catalog with a paused provider also declared");
+            context.action("verified FE readiness and a healthy static catalog with a paused connector also declared");
             Ok(())
         })();
         let cleanup = connection
@@ -239,9 +239,9 @@ impl Scenario for StaticFileDisposableCarrier {
         let catalog_admission = [
             (new_catalog.as_str(), 13, "NOT_SUPPORTED"),
             ("DROP CATALOG lnp8_static", 13, "NOT_SUPPORTED"),
-            (reserved_catalog.as_str(), 12, "ALREADY_EXISTS"),
+            (reserved_catalog.as_str(), 13, "NOT_SUPPORTED"),
             (
-                r#"CREATE CATALOG cfg3c_static_admission USING iceberg WITH ("type" = 'paimon')"#,
+                "CREATE CATALOG cfg3c_static_admission USING iceberg WITH (warehouse = DEFAULT)",
                 124,
                 "INVALID_CATALOG_PROPERTY",
             ),
@@ -310,8 +310,8 @@ impl Scenario for StaticFileDisposableCarrier {
         let deadline = context.deadline();
         context
             .handle()
-            .wipe_fe_state_store_and_restart_until(deadline)
-            .context("dispose FE SQLite state and restart from StaticFile")?;
+            .restart_fe_until(deadline)
+            .context("restart FE from StaticFile")?;
         let coordinator_after = context.process_launch_identities().0;
         ensure!(
             coordinator_after != &coordinator_before,
@@ -359,7 +359,7 @@ impl Scenario for StaticFileDisposableCarrier {
             "StaticFile rows changed after FE disposal: {rebuilt:?}"
         );
         context.action(format!(
-            "FE {restarted_pid} rebuilt StaticFile snapshot {digest_before} from empty SQLite and read the original rows"
+            "FE {restarted_pid} rebuilt StaticFile snapshot {digest_before} after restart and read the original rows"
         ));
         Ok(())
     }
@@ -367,7 +367,8 @@ impl Scenario for StaticFileDisposableCarrier {
 
 struct GracefulDrain;
 
-struct ForcedDrain;
+#[derive(Default)]
+struct ForcedDrain(super::work_termination::Gate);
 
 struct BlueGreenSessionCutover;
 
@@ -380,7 +381,7 @@ impl Scenario for BlueGreenSessionCutover {
         crate::scenario::ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::PublishedRest)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(CONNECTOR_FIXTURE)
             .with_environment(&BLUE_GREEN_INPUTS)
     }
 
@@ -424,9 +425,26 @@ impl Scenario for ForcedDrain {
     }
 
     fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-        crate::scenario::ScenarioDeclaration::container(file!())
-            .with_workers(REQUIRED_BACKENDS)
-            .with_fixture(ScenarioFixture::None)
+        crate::scenarios::work_termination::listener_join(
+            crate::scenario::ScenarioDeclaration::container(file!())
+                .with_workers(REQUIRED_BACKENDS)
+                .with_fixture(ScenarioFixture::None),
+        )
+    }
+
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        self.0.plan(
+            cluster_size,
+            deadline,
+            novarocks_cluster_harness::test_sessions::RoleSlot::Coordinator,
+            novarocks_dev_controls::ROLE_LISTENER_JOIN,
+        )
     }
 
     fn name(&self) -> &'static str {
@@ -490,7 +508,7 @@ impl Scenario for ForcedDrain {
                     response.status
                 );
                 let state: serde_json::Value = serde_json::from_str(&response.body)?;
-                ensure!(state["schema_version"] == 7, "unknown cluster schema");
+                ensure!(state["schema_version"] == 8, "unknown cluster schema");
                 let group = &state["workload"]["governance"];
                 if group["admitted_queries"] == 1 && group["queued_queries"] == 1 {
                     break;
@@ -502,6 +520,8 @@ impl Scenario for ForcedDrain {
                 thread::sleep(POLL_INTERVAL);
             }
             context.action("observed one granted and one queued statement before forced drain");
+            context.detached_work("forced drain before signal")?;
+            let signal = Instant::now();
             context
                 .handle()
                 .begin_fe_drain()
@@ -526,10 +546,14 @@ impl Scenario for ForcedDrain {
             context.action(
                 "closing admission rejected the waiter and the drain deadline canceled the running statement",
             );
-            let deadline = context.deadline();
-            context
-                .handle()
-                .wait_fe_exit_until(deadline)
+            self.0
+                .wait_for_bounded_stop(
+                    context,
+                    None,
+                    signal,
+                    Duration::from_millis(500),
+                    Duration::from_secs(2),
+                )
                 .context("wait for FE exit after forced drain")?;
             context.action("FE exited successfully within the configured forced-drain budget");
             Ok(())
@@ -655,7 +679,7 @@ fn wait_for_active_statement(context: &mut ScenarioContext) -> Result<()> {
     }
 }
 
-fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
+pub(super) fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
     loop {
         let timeout = context
             .remaining("observe FE drain")?
@@ -665,11 +689,13 @@ fn wait_for_drain_observation(context: &mut ScenarioContext) -> Result<()> {
         let state = context
             .handle()
             .coordinator_local_get("/novarocks/v1/cluster", timeout)?;
-        if ready.status == 503
-            && live.status == 200
-            && state.status == 200
-            && state.body.contains("\"draining\"")
-        {
+        ensure!(
+            state.status == 200,
+            "cluster observation failed during drain"
+        );
+        let cluster: serde_json::Value = serde_json::from_str(&state.body)?;
+        ensure!(cluster["schema_version"] == 8, "unsupported cluster schema");
+        if ready.status == 503 && live.status == 200 && cluster["serving_state"] == "draining" {
             return Ok(());
         }
         thread::sleep(POLL_INTERVAL);

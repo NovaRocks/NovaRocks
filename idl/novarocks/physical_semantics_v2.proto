@@ -38,16 +38,26 @@ message SemanticParameter {
   oneof value {
     string time_zone = 3;
     StatementStartUtc statement_start_utc = 8;
+    TemporalLocale locale = 9;
   }
 }
 message StatementStartUtc {
   optional sint64 seconds = 1;
   optional uint32 nanos = 2;
 }
+enum TemporalLocale {
+  TEMPORAL_LOCALE_UNSPECIFIED = 0;
+  TEMPORAL_LOCALE_ENGLISH = 1;
+  TEMPORAL_LOCALE_CHINESE = 2;
+  TEMPORAL_LOCALE_FRENCH = 3;
+  // A recognized semantic state. Only selected localized rows report it.
+  TEMPORAL_LOCALE_UNSUPPORTED = 4;
+}
 enum SemanticParameterKey {
   SEMANTIC_PARAMETER_KEY_UNSPECIFIED = 0;
   SEMANTIC_PARAMETER_KEY_STATEMENT_START_UTC = 1;
   SEMANTIC_PARAMETER_KEY_TIME_ZONE = 2;
+  SEMANTIC_PARAMETER_KEY_LOCALE = 7;
   reserved 3, 4, 5, 6;
   reserved "SEMANTIC_PARAMETER_KEY_ALLOW_THROW_EXCEPTION",
            "SEMANTIC_PARAMETER_KEY_DECIMAL_OVERFLOW_TO_DOUBLE",
@@ -66,9 +76,8 @@ message ExpressionCallClaim {
   ExpressionEffectContext context = 2;
   CallEffects effects = 3;
   optional DecimalOverflowPolicy decimal_overflow_policy = 4;
-  TemporalSourcePlan temporal_source = 5;
-  reserved 6, 7;
-  reserved "regexp_count_pattern_source", "to_base64_byte_source";
+  reserved 5, 6, 7;
+  reserved "temporal_source", "regexp_count_pattern_source", "to_base64_byte_source";
 }
 message RelationEffectId {
   optional uint32 call_id = 1;
@@ -174,10 +183,11 @@ enum NullBehavior {
   NULL_BEHAVIOR_STRICT_POSITIONS = 4;
 }
 message ArgumentControl {
+  reserved 3;
+  reserved "temporal_source";
   oneof kind {
     SimpleArgumentControl simple = 1;
     novarocks.physical_control_v2.HigherOrderControl higher_order = 2;
-    TemporalSourceKind temporal_source = 3;
   }
 }
 enum SimpleArgumentControl {
@@ -219,88 +229,4 @@ message ProofScope {
     uint32 region_id = 2;
     RelationEffectId relation = 3;
   }
-}
-
-// Mandatory local pruning declarations from the actual frozen scan fields.
-// Paths and roots are identities in this package, never a safe/implication
-// assertion. Exact effects, legal transforms and FE global consumer coverage
-// remain separate admission obligations; these messages mint no permission.
-message FrozenPruning {
-  repeated PruningDomainWitness witnesses = 1;
-}
-message PruningDomainWitness {
-  PruningDomainSite target = 1;
-  repeated PruningSourceWitness sources = 2;
-}
-message PruningDomainSite {
-  optional uint32 fragment_id = 1;
-  optional uint32 scan_id = 2;
-  optional uint32 occurrence_id = 3;
-  PruningDomainField field = 4;
-}
-enum PruningDomainField {
-  PRUNING_DOMAIN_FIELD_UNSPECIFIED = 0;
-  PRUNING_DOMAIN_FIELD_ENFORCED = 1;
-  PRUNING_DOMAIN_FIELD_UNENFORCED = 2;
-}
-message PredicateResponsibilityRef {
-  optional uint32 fragment_id = 1;
-  reserved 2;
-  reserved "site";
-  optional uint32 node_id = 4;
-  optional uint32 root_ordinal = 5;
-  optional uint32 use_id = 3;
-}
-message PruningSourceWitness {
-  PredicateResponsibilityRef responsibility = 1;
-  ExpressionEffectContext context = 2;
-  // Ordered child positions in the original positive conjunction occurrence.
-  repeated uint32 conjunct_path = 3;
-  repeated PruningInputEdge input_path = 4;
-  repeated PruningColumnTrace columns = 5;
-}
-message PruningInputEdge {
-  optional uint32 consumer_id = 1;
-  // Real consumer input position. Zero is valid; presence is not an identity.
-  uint32 input_ordinal = 2;
-  optional uint32 producer_id = 3;
-}
-message PruningColumnTrace {
-  // ScanColumnId is an ordinal in the exact canonical assignment table.
-  // Encoding its host usize requires checked conversion and column bounds.
-  uint32 column_ordinal = 1;
-  // Source-to-scan path order, including repeated/zero/MAX sparse values.
-  repeated uint32 value_ids = 2;
-}
-
-enum TemporalSourceKind {
-  TEMPORAL_SOURCE_KIND_UNSPECIFIED = 0;
-  TEMPORAL_SOURCE_KIND_TIME_TO_SEC = 1;
-  TEMPORAL_SOURCE_KIND_TIME_FORMAT = 2;
-}
-enum TemporalCastKind {
-  TEMPORAL_CAST_KIND_UNSPECIFIED = 0;
-  TEMPORAL_CAST_KIND_ORDINARY = 1;
-  TEMPORAL_CAST_KIND_TIME = 2;
-  TEMPORAL_CAST_KIND_TIME_FROM_DATETIME = 3;
-}
-enum TemporalSourceRole {
-  TEMPORAL_SOURCE_ROLE_UNSPECIFIED = 0;
-  TEMPORAL_SOURCE_ROLE_NORMAL = 1;
-  TEMPORAL_SOURCE_ROLE_FORMAT = 2;
-  TEMPORAL_SOURCE_ROLE_RAW_OVERRIDE = 3;
-  TEMPORAL_SOURCE_ROLE_ORIGINAL_SECONDS = 4;
-  TEMPORAL_SOURCE_ROLE_IMMEDIATE_CAST_SOURCE = 5;
-  TEMPORAL_SOURCE_ROLE_DEEPEST_CAST_SOURCE = 6;
-}
-message TemporalSourceOccurrence {
-  TemporalSourceRole role = 1;
-  optional uint32 use_id = 2;
-  optional uint32 definition_id = 3;
-}
-// Every source is an invocation edge, not a reusable materialized SQL argument.
-message TemporalSourcePlan {
-  novarocks.physical_control_v2.TemporalSourceShape shape = 1;
-  repeated TemporalCastKind cast_chain = 2;
-  repeated TemporalSourceOccurrence sources = 3;
 }

@@ -25,153 +25,12 @@
 use crate::connector::metadata_maintenance::{MetadataMaintenanceCall, MetadataMaintenanceIntent};
 use novarocks_table_maintenance::runtime::TerminalError;
 use novarocks_table_maintenance::{
-    AutomaticMaintenanceOutcome, MaintenanceActionOutcome, MaintenanceActionRequest,
-    MaintenanceEffectId, MaintenanceTarget,
+    MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget,
 };
 
-/// Run one automatic metadata effect with the identity already frozen by
-/// MV management. Keep the provider's terminal classification intact.
-pub(crate) async fn execute_automatic_metadata_action_with_ports(
-    pending: &mut Option<MetadataMaintenanceCall>,
-    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
-
-    request: MaintenanceActionRequest,
-    effect_id: MaintenanceEffectId,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<AutomaticMaintenanceOutcome, TerminalError> {
-    use crate::connector::metadata_maintenance::{
-        MetadataMaintenanceIntent, MetadataMaintenanceSendState, ResolvedMetadataMaintenance,
-    };
-    use novarocks_connector_api::connector::ExternalMutationFinalization;
-    use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorTableIdentity,
-    };
-
-    let target = match &request {
-        MaintenanceActionRequest::RewriteManifests { target, .. }
-        | MaintenanceActionRequest::ExpireSnapshots { target, .. } => target,
-        _ => {
-            return Err(TerminalError::pre_effect_failed(
-                "unsupported automatic metadata action",
-            ));
-        }
-    };
-    let instance_id = ConnectorInstanceId::parse(&target.catalog)
-        .map_err(|error| TerminalError::pre_effect_failed(error.to_string()))?;
-    let identity = ConnectorTableIdentity {
-        instance_id: instance_id.clone(),
-        namespace: target.namespace.clone().into(),
-        table: target.table.clone().into(),
-    };
-    let intent = match &request {
-        MaintenanceActionRequest::RewriteManifests {
-            use_caching: None,
-            spec_id: None,
-            ..
-        } => MetadataMaintenanceIntent::rewrite_metadata_layout(),
-        MaintenanceActionRequest::ExpireSnapshots {
-            older_than_ms,
-            retain_last,
-            ..
-        } => MetadataMaintenanceIntent::expire_table_versions(*older_than_ms, *retain_last),
-        _ => {
-            return Err(TerminalError::pre_effect_failed(
-                "unsupported automatic metadata action",
-            ));
-        }
-    };
-    let operation_id = ConnectorMutationOperationId::from_bytes(effect_id.to_bytes());
-    let call = match original_call(
-        pending,
-        connector_control,
-        &instance_id,
-        operation_id,
-        identity,
-        intent,
-        connector_context,
-    ) {
-        Ok(call) => call,
-        Err(failure) => {
-            return Err(match failure {
-                ResolvedMetadataMaintenance::ContractFailure { error, .. } => {
-                    TerminalError::pre_effect_failed(error.to_string())
-                }
-                _ => unreachable!("pure call construction only returns contract failure"),
-            });
-        }
-    };
-    let completed =
-        match crate::connector::metadata_maintenance::resolve_metadata_maintenance(call).await {
-            ResolvedMetadataMaintenance::KnownCommitted(completed) => *completed,
-            ResolvedMetadataMaintenance::KnownUncommitted { failure, cleanup } => {
-                return Err(TerminalError::known_uncommitted(
-                    crate::connector::mutation::known_uncommitted_message(failure, &cleanup),
-                ));
-            }
-            ResolvedMetadataMaintenance::CommitUnknown { failure, .. } => {
-                return Err(TerminalError::commit_unknown(failure.to_string()));
-            }
-            ResolvedMetadataMaintenance::ContractFailure { error, send_state } => {
-                return Err(match send_state {
-                    MetadataMaintenanceSendState::ConfirmedNotSent => {
-                        TerminalError::known_uncommitted(error.to_string())
-                    }
-                    MetadataMaintenanceSendState::PossiblySent => {
-                        TerminalError::commit_unknown(error.to_string())
-                    }
-                });
-            }
-        };
-    if let ExternalMutationFinalization::Failed(failure) = &completed.finalization {
-        return Err(TerminalError::known_committed_finalization_failed(
-            failure.to_string(),
-        ));
-    }
-    match request {
-        MaintenanceActionRequest::RewriteManifests { .. } => {
-            let summary = completed.receipt.summary();
-            Ok(AutomaticMaintenanceOutcome::KnownCommitted(
-                MaintenanceActionOutcome::RewriteManifests {
-                    rewritten_manifests_count: i32::try_from(summary.rewritten_items).map_err(
-                        |_| {
-                            TerminalError::known_committed_finalization_failed(
-                                "rewrite manifest count exceeds Spark result range",
-                            )
-                        },
-                    )?,
-                    added_manifests_count: i32::try_from(summary.added_items).map_err(|_| {
-                        TerminalError::known_committed_finalization_failed(
-                            "added manifest count exceeds Spark result range",
-                        )
-                    })?,
-                },
-            ))
-        }
-        MaintenanceActionRequest::ExpireSnapshots { .. } => {
-            Ok(AutomaticMaintenanceOutcome::KnownCommitted(
-                MaintenanceActionOutcome::ExpireSnapshots {
-                    deleted_data_files_count: None,
-                    deleted_position_delete_files_count: None,
-                    deleted_equality_delete_files_count: None,
-                    deleted_manifest_files_count: None,
-                    deleted_manifest_lists_count: None,
-                    deleted_statistics_files_count: None,
-                },
-            ))
-        }
-        _ => unreachable!("validated metadata action"),
-    }
-}
-
-/// Execute a non-rewrite maintenance action through explicit coordinator-owned
-/// connector ports. The caller owns the request context;
-/// this helper never captures a process-local cancellation or topology view.
 pub(crate) async fn execute_action_with_ports(
     pending: &mut Option<MetadataMaintenanceCall>,
-    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
-
     request: MaintenanceActionRequest,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     if let Some(call) = pending.as_mut()
         && let Some(intent) = call.trino_execute()
@@ -183,17 +42,17 @@ pub(crate) async fn execute_action_with_ports(
                     spec_id: None,
                     target,
                 },
-                MetadataMaintenanceIntent::TrinoOptimizeManifests,
+                MetadataMaintenanceIntent::TrinoOptimizeManifests { .. },
             )
             | (
                 MaintenanceActionRequest::ExpireSnapshots { target, .. },
                 MetadataMaintenanceIntent::TrinoExpireSnapshots { .. },
             ) => {
-                let instance =
-                    novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+                let selected_catalog_name =
+                    novarocks_connector_types::CatalogName::parse(&target.catalog)
                         .map_err(TerminalError::from_original_cause)?;
                 let table = novarocks_connector_types::ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: target.namespace.clone().into(),
                     table: target.table.clone().into(),
                 };
@@ -214,7 +73,7 @@ pub(crate) async fn execute_action_with_ports(
                     {
                         false
                     }
-                    _ => call.matches(&instance, call.operation_id(), &table, intent),
+                    _ => call.matches(&selected_catalog_name, call.operation_id(), &table, intent),
                 }
             }
             _ => false,
@@ -226,31 +85,9 @@ pub(crate) async fn execute_action_with_ports(
         }
         return run_trino_metadata_procedure(call).await;
     }
-    match request {
-        MaintenanceActionRequest::RewriteManifests { .. } => {
-            Err("rewrite manifests requires its retained table procedure".to_string())
-        }
-        MaintenanceActionRequest::ExpireSnapshots {
-            target,
-            older_than_ms,
-            retain_last,
-        } => {
-            run_expire_snapshots_action_with_ports(
-                pending,
-                connector_control,
-                target,
-                older_than_ms,
-                retain_last,
-                connector_context,
-            )
-            .await
-        }
-        MaintenanceActionRequest::RemoveOrphanFiles { .. } => Err(
-            "remove orphan files must be dispatched by the coordinator durable cleanup owner"
-                .to_string(),
-        ),
-    }
-    .map_err(TerminalError::from)
+    Err(TerminalError::pre_effect_failed(
+        "EXECUTE requires its original metadata procedure call",
+    ))
 }
 
 async fn run_trino_metadata_procedure(
@@ -277,7 +114,7 @@ async fn run_trino_metadata_procedure(
             ));
         }
         ResolvedMetadataMaintenance::KnownUncommitted {
-            failure: KnownUncommittedMetadataMaintenance::Provider(failure),
+            failure: KnownUncommittedMetadataMaintenance::Connector(failure),
             cleanup,
         } => {
             let detail = crate::connector::mutation::known_uncommitted_message(&failure, &cleanup);
@@ -314,6 +151,14 @@ async fn run_trino_metadata_procedure(
             ));
         }
     };
+    let summary = completed.receipt.summary();
+    tracing::info!(
+        operation=?call.operation_id(),effect=?completed.effect,
+        finalization_failed=matches!(completed.finalization,ExternalMutationFinalization::Failed(_)),
+        cleanup_incomplete=summary.cleanup_failed>0 || matches!(completed.cleanup,ExternalMutationFinalization::Failed(_)),
+        cleanup_failed=summary.cleanup_failed,cleanup_succeeded=summary.cleanup_succeeded,affected_versions=summary.affected_versions,
+        "Finished metadata maintenance procedure"
+    );
     if let ExternalMutationFinalization::Failed(failure) = completed.finalization {
         let detail = failure.to_string();
         return Err(procedure_mutation_terminal(
@@ -428,90 +273,4 @@ pub(super) fn procedure_connector_terminal(
         error,
         BoundedDetail::truncating(&detail),
     )))
-}
-
-/// Read the current snapshot on a caller-supplied exact request context.
-async fn run_expire_snapshots_action_with_ports(
-    pending: &mut Option<MetadataMaintenanceCall>,
-    connector_control: &dyn novarocks_connector_api::connector::ConnectorControlRegistry,
-
-    target: MaintenanceTarget,
-    older_than_ms: Option<i64>,
-    retain_last: Option<u32>,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<MaintenanceActionOutcome, String> {
-    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
-        .map_err(|error| error.to_string())?;
-    let operation_id = pending.as_ref().map_or_else(
-        || {
-            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
-                uuid::Uuid::now_v7().into_bytes(),
-            )
-        },
-        MetadataMaintenanceCall::operation_id,
-    );
-    let call = original_call(
-        pending,
-        connector_control,
-        &instance_id,
-        operation_id,
-        novarocks_connector_types::ConnectorTableIdentity {
-            instance_id: instance_id.clone(),
-            namespace: target.namespace.clone().into(),
-            table: target.table.clone().into(),
-        },
-        MetadataMaintenanceIntent::expire_table_versions(older_than_ms, retain_last),
-        connector_context,
-    )
-    .map_err(|error| format!("{error:?}"))?;
-    crate::connector::metadata_maintenance::execute_metadata_maintenance(call).await?;
-
-    tracing::info!(
-        catalog = %target.catalog,
-        namespace = %target.namespace,
-        table = %target.table,
-        "expire_snapshots: completed"
-    );
-
-    Ok(MaintenanceActionOutcome::ExpireSnapshots {
-        deleted_data_files_count: None,
-        deleted_position_delete_files_count: None,
-        deleted_equality_delete_files_count: None,
-        deleted_manifest_files_count: None,
-        deleted_manifest_lists_count: None,
-        deleted_statistics_files_count: None,
-    })
-}
-
-/// The caller's original durable action row owns `pending`. Never clear this
-/// field just because a wait was cancelled or an outcome is still Unknown.
-fn original_call<'a>(
-    pending: &'a mut Option<MetadataMaintenanceCall>,
-    resolver: &dyn novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver,
-    instance: &novarocks_connector_types::ConnectorInstanceId,
-    operation: novarocks_connector_types::ConnectorMutationOperationId,
-    table: novarocks_connector_types::ConnectorTableIdentity,
-    intent: MetadataMaintenanceIntent,
-    context: novarocks_connector_api::connector::ConnectorRequestContext,
-) -> Result<
-    &'a mut MetadataMaintenanceCall,
-    crate::connector::metadata_maintenance::ResolvedMetadataMaintenance,
-> {
-    if let Some(call) = pending.as_ref() {
-        if !call.matches(instance, operation, &table, &intent) {
-            return Err(crate::connector::metadata_maintenance::ResolvedMetadataMaintenance::ContractFailure {
-                error:novarocks_connector_types::ConnectorError::new(
-                    novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                    "maintenance wait changes the original action identity"),
-                send_state:crate::connector::metadata_maintenance::MetadataMaintenanceSendState::ConfirmedNotSent,
-            });
-        }
-    } else {
-        *pending = Some(MetadataMaintenanceCall::try_new(
-            resolver, instance, operation, table, intent, context,
-        )?);
-    }
-    Ok(pending
-        .as_mut()
-        .expect("original maintenance call is installed"))
 }

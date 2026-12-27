@@ -60,6 +60,16 @@ ci_run_recorded_logged() {
   return "$code"
 }
 
+ci_quarantined_failures() {
+  python3 - "$1" <<'QUARANTINE'
+import json, sys
+facts = json.load(open(sys.argv[1]))
+if not facts["all_failures_quarantined"]:
+    sys.exit(1)
+print("raw FAIL, quarantined " + ", ".join(facts["quarantine"]))
+QUARANTINE
+}
+
 # 1FE+NBE System Scenario stage.
 #
 # This file selects, invokes and reports. It deliberately owns no cluster
@@ -71,11 +81,15 @@ ci_run_recorded_logged() {
 # The registry owns default selection. Publish only the selected names.
 ci_select_system_scenarios() {
   local runner="$1" selection="$2"
+  if [ -z "${CI_SELECTED_STAGE:-}" ] && [ "${CI_SCOPE:-partial}" != partial ]; then
+    python3 -B "$CI_INVOCATION_LIBRARY_DIR/system_dispatch.py" select "$CI_RUN_DIR" "$CI_SCOPE" "$runner" "$selection"
+    return $?
+  fi
   "$runner" --list-default >"$selection" || return $?
   [ -s "$selection" ] || { echo "error: scenario selection is empty" >&2; return 2; }
 }
 
-# Run every default registered scenario serially, one `--only` invocation each, and
+# Run every selected scenario serially, one `--only` invocation each, and
 # record an independent summary row per scenario.
 #
 # Default: return on the first failure. Explicit collection may continue after
@@ -107,11 +121,11 @@ ci_run_system_scenarios() {
   if [ -n "$selection" ]; then
     cp "$selection" "$list_log" || return $?
   else
-    "$runner" --list-default >"$list_log" 2>&1 || list_code=$?
+    ci_select_system_scenarios "$runner" "$list_log" || list_code=$?
   fi
   if [ "$list_code" -ne 0 ]; then
     ci_record_system_scenario "<registry>" "FAIL" "0" "$list_log" "-"
-    ci_mark_failure_tail "system scenario discovery failed" "$list_log"
+    ci_mark_failure system-discovery "$list_log"
     return "$list_code"
   fi
 
@@ -122,22 +136,18 @@ ci_run_system_scenarios() {
 
   if [ "${#scenarios[@]}" -eq 0 ]; then
     ci_record_system_scenario "<registry>" "FAIL" "0" "$list_log" "-"
-    ci_mark_failure_tail "system scenario registry is empty" "$list_log"
+    ci_mark_failure empty-system-selection "$list_log"
     return 1
   fi
 
-  python3 - "$CI_INVOCATION_LIBRARY_DIR" "$CI_RUN_DIR/selection.json" "${scenarios[@]}" <<'SELECTION'
-import json, sys
-from pathlib import Path
-sys.path.insert(0,sys.argv[1])
-from identity_snapshot import atomic_json
-path=Path(sys.argv[2])
-value=json.loads(path.read_text()) if path.is_file() else {"schema":1,"units":[]}
-for name in sys.argv[3:]:
-    unit={"kind":"system-scenario","id":name,"mode":"default"}
-    if unit not in value["units"]: value["units"].append(unit)
-atomic_json(path,value)
-SELECTION
+  local dispatch="$CI_INVOCATION_LIBRARY_DIR/system_dispatch.py"
+  local prepare_log="$CI_RUN_DIR/system/preflight.log"
+  if ! python3 -B "$dispatch" prepare "$CI_RUN_DIR" "${CI_SCOPE:-partial}" "$list_log" \
+      "$runner" "$binary" "$role_template_dir" "$cluster_size" "$timeout_secs" "$artifact_root" >"$prepare_log" 2>&1; then
+    ci_record_system_scenario "<preflight>" "FAIL" "0" "$prepare_log" "-"
+    ci_mark_failure system-preflight "$prepare_log"
+    return 1
+  fi
 
   local slug
   local log_path
@@ -147,59 +157,26 @@ SELECTION
   local duration
 
   for scenario in "${scenarios[@]}"; do
+    CI_REPORT_MEMBER="$scenario"
     slug="${scenario//\//-}"
     log_path="$CI_RUN_DIR/system/$slug.log"
     artifact_dir="$artifact_root/$slug"
-    mkdir -p "$artifact_dir"
-
     start="$(ci_epoch)"
-    local scenario_materials
-    scenario_materials="$(python3 - "$artifact_dir" "$slug" <<'MATERIALS'
-import json, sys
-from pathlib import Path
-invocation=Path(sys.argv[1])
-root=invocation/sys.argv[2]
-print(json.dumps({
-    "system_invocation": str(invocation/'system-invocation.json'),
-    "evidence": str(root/'scenario-evidence.json'),
-    "effective_launch_config": str(root/'scenario-effective-launch-config.json'),
-    "teardown": str(root/'scenario-teardown.json'),
-}))
-MATERIALS
-)"
-    local declaration_file="$CI_RUN_DIR/system/$slug.declaration.json" spec_file="$CI_RUN_DIR/system/$slug.inputs.json"
-    local record
-    "$runner" --list-declarations --only "$scenario" >"$declaration_file" || return $?
-    python3 - "$declaration_file" "$spec_file" "$scenario" <<'INPUTS'
-import json, sys
-value=json.load(open(sys.argv[1]))
-selected=[s for s in value['scenarios'] if s['name']==sys.argv[3]]
-if len(selected)!=1: raise ValueError('scenario declaration must identify one selected scenario')
-declaration=selected[0]['declaration']
-with open(sys.argv[2], 'w') as stream:
-    json.dump({'inputs':[], 'env_inputs':declaration['env_inputs'] or [], 'declaration':declaration, 'declared':declaration['env_inputs'] is not None},stream)
-INPUTS
-    local invocation_args=("$runner" --binary "$binary" --role-template-dir "$role_template_dir"
-      --artifact-root "$artifact_dir" --cluster-size "$cluster_size" --timeout-secs "$timeout_secs" --only "$scenario")
-    record="$(CI_INVOCATION_SPEC="$spec_file" ci_invocation_start system-scenario "$scenario" "${invocation_args[@]}")" || return $?
+    local collection_safe
     code=0
-    ci_run_logged "$log_path" "${invocation_args[@]}" || code=$?
-    ci_invocation_finish "$record" "$code" "$log_path" "$scenario_materials" || return $?
+    collection_safe="$(python3 -B "$dispatch" invoke "$CI_RUN_DIR" "$REPO_ROOT" "$scenario" \
+      "${DISPOSITIONS_FILE:-$CI_INVOCATION_LIBRARY_DIR/../baselines/dispositions.json}")" || code=$?
     duration=$(($(ci_epoch) - start))
-    local collection_safe=true
-    if [ "$collect" = true ]; then
-      mkdir -p "$CI_RUN_DIR/collection/system"
-      if ! (cd "$CI_INVOCATION_LIBRARY_DIR/.." && python3 -m verification.collection invocation "${record%.started.json}.json" "$code") >"$CI_RUN_DIR/collection/system/$slug.json"; then
-        collection_safe=false
-      fi
-    fi
 
+    local allowance
+    if [ "$code" -ne 0 ] && [ "$collection_safe" = true ] &&
+       allowance="$(ci_quarantined_failures "$CI_RUN_DIR/collection/system/$slug.json")"; then
+      ci_record_system_scenario "$scenario" "$allowance" "$duration" "$log_path" "$artifact_dir"
+      continue
+    fi
     if [ "$code" -ne 0 ]; then
       ci_record_system_scenario "$scenario" "FAIL" "$duration" "$log_path" "$artifact_dir"
-      # The runner already printed the action history, process diagnostics and
-      # an exact rerun command; preserve that tail verbatim rather than
-      # rebuilding a second, weaker failure report here.
-      ci_mark_failure_tail "system scenario $scenario failed" "$log_path"
+      ci_mark_failure system-exit "$log_path"
       if [ "$collect" != true ] || [ "$collection_safe" != true ]; then return "$code"; fi
       [ "$first_failure" -ne 0 ] || first_failure="$code"
       continue
@@ -207,13 +184,15 @@ INPUTS
 
     if [ "$collection_safe" != true ]; then
       ci_record_system_scenario "$scenario" "FAIL" "$duration" "$log_path" "$artifact_dir"
-      ci_mark_failure_tail "system scenario $scenario has incomplete collection facts" "$log_path"
+      ci_mark_failure system-incomplete "$log_path"
       return 1
     fi
     ci_record_system_scenario "$scenario" "PASS" "$duration" "$log_path" "$artifact_dir"
     ci_render_summary "RUNNING"
   done
 
+  python3 -B "$dispatch" finish "$CI_RUN_DIR" || return 1
+  CI_REPORT_MEMBER=""
   CI_SYSTEM_COLLECTION_COMPLETE=true
   return "$first_failure"
 }

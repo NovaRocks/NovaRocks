@@ -27,8 +27,9 @@ pub enum AttemptFailureClass {
     CommitUnknown,
 }
 use novarocks_cluster_types::WorkerProcessId;
+pub use novarocks_execution_types::failure::ClusterMemoryFailure;
 use novarocks_execution_types::{
-    ParticipationRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, SafeDetail, TaskFailurePhase, TaskIdentity, TaskOperationId,
     failure::{FailureClass, FailureFact, FailureProjection, FailureReason, domain},
     operation::OperationKind,
 };
@@ -51,7 +52,7 @@ pub enum ExecutionFailureSite {
         identity: TaskIdentity,
     },
     Operation {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
     },
@@ -92,7 +93,7 @@ impl ExecutionFailureInput {
             TerminationDetail::Aborted(cause) => {
                 let reason = match cause {
                     AbortCause::PeerTaskFailed => return None,
-                    AbortCause::LeaseExpired => QueryFailureReason::TaskLeaseExpired,
+                    AbortCause::Abandoned => QueryFailureReason::TaskAbandoned,
                     AbortCause::QueryFailed => QueryFailureReason::TaskAborted,
                 };
                 (
@@ -119,9 +120,43 @@ impl ExecutionFailureInput {
     pub const fn site(&self) -> ExecutionFailureSite {
         self.site
     }
+    pub fn cluster_memory(reason: ClusterMemoryFailure) -> Self {
+        let detail = match reason {
+            ClusterMemoryFailure::UserLimit(_) => "Distributed user memory limit exceeded",
+            ClusterMemoryFailure::TotalLimit(_) => "Distributed total memory limit exceeded",
+            ClusterMemoryFailure::Pressure => "Query killed because the cluster is out of memory.",
+        };
+        Self::new(
+            reason.failure_fact(),
+            SafeDetail::truncating(detail),
+            ExecutionFailureSite::Coordinator,
+        )
+    }
+
+    pub fn cluster_memory_failure(&self) -> Option<ClusterMemoryFailure> {
+        use novarocks_execution_types::failure::memory_reason::*;
+        if self.site != ExecutionFailureSite::Coordinator {
+            return None;
+        }
+        let reason = match self.fact.reason() {
+            DISTRIBUTED_USER_LIMIT => ClusterMemoryFailure::UserLimit(self.fact.resource()?.limit?),
+            DISTRIBUTED_TOTAL_LIMIT => {
+                ClusterMemoryFailure::TotalLimit(self.fact.resource()?.limit?)
+            }
+            CLUSTER_OUT_OF_MEMORY => ClusterMemoryFailure::Pressure,
+            _ => return None,
+        };
+        (self.fact == reason.failure_fact()).then_some(reason)
+    }
+
     pub fn is_no_nodes_available(&self) -> bool {
         self.site == ExecutionFailureSite::Coordinator
             && self.fact == QueryFailureReason::NoNodesAvailable.failure_fact()
+    }
+
+    pub fn is_insufficient_workers(&self) -> bool {
+        self.site == ExecutionFailureSite::Coordinator
+            && self.fact == QueryFailureReason::InsufficientWorkers.failure_fact()
     }
     pub fn attempt_class(&self) -> AttemptFailureClass {
         if self.fact.evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
@@ -170,7 +205,6 @@ impl ExecutionFailureInput {
 pub enum ExecutorKind {
     Dispatcher,
     ConnectorIo,
-    StateStore,
 }
 
 impl ExecutorKind {
@@ -178,7 +212,6 @@ impl ExecutorKind {
         match self {
             Self::Dispatcher => "dispatcher",
             Self::ConnectorIo => "connector_io",
-            Self::StateStore => "state_store",
         }
     }
 }
@@ -201,7 +234,7 @@ pub enum QueryFailureReason {
     PreparationProtocol,
     CommitUnknown,
     TaskAborted,
-    TaskLeaseExpired,
+    TaskAbandoned,
     TaskCancelled,
     BackendFuturePanicked,
     InternalConsumerPanicked,
@@ -214,6 +247,7 @@ pub enum QueryFailureReason {
     ExecutorSourceContract,
     NoNodesAvailable,
     ExecutorThreadSpawnFailed,
+    InsufficientWorkers,
 }
 impl FailureProjection for QueryFailureReason {
     fn failure_fact(&self) -> FailureFact {
@@ -230,7 +264,7 @@ impl FailureProjection for QueryFailureReason {
             Self::PreparationProtocol => (FailureClass::Invariant, 9),
             Self::CommitUnknown => (FailureClass::Unexpected, 10),
             Self::TaskAborted => (FailureClass::Control, 11),
-            Self::TaskLeaseExpired => (FailureClass::Control, 12),
+            Self::TaskAbandoned => (FailureClass::Control, 12),
             Self::TaskCancelled => (FailureClass::Control, 27),
             Self::BackendFuturePanicked => (FailureClass::Unexpected, 33),
             Self::InternalConsumerPanicked => (FailureClass::Unexpected, 175),
@@ -244,6 +278,7 @@ impl FailureProjection for QueryFailureReason {
             // Reason 180 was the retired bounded blocking queue refusal.
             Self::NoNodesAvailable => (FailureClass::Dependency, 181),
             Self::ExecutorThreadSpawnFailed => (FailureClass::Resource, 182),
+            Self::InsufficientWorkers => (FailureClass::Resource, 183),
         };
         let reason = FailureReason::new(domain::QUERY, NonZeroU16::new(code).unwrap());
         if matches!(self, Self::LogicalOwnerStopped) {

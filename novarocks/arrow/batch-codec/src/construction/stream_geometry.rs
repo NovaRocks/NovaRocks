@@ -15,17 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Borrowed geometry of Arrow 60.1.0's default StreamWriter operations.
-//! The schema uses the shared numerical author. Batch spans follow writer.rs
-//! write_array_data/get_byte_array_buffers/get_list_array_buffers exactly;
-//! source stock is never substituted for selected copied bytes. Dynamic
-//! library growth remains an opaque operation upper bound, not an allocator
-//! invoice or a value/encoding capability.
+//! Borrowed IPC schema, message and selected body extents. Wire padding is
+//! part of the output. Temporary requests use the unpadded payload length.
 
 use super::{
     IpcGeometryError, SchemaGeometry, SchemaRequestAccumulator, SchemaResourceSource,
-    locked_field_location_layout, schema_backing_upper_bound, schema_writer_allocation_metrics,
-    type_header_geometry,
+    schema_backing_upper_bound, schema_writer_allocation_metrics, type_header_geometry,
 };
 use arrow_array::types::{Int16Type, Int32Type, Int64Type};
 use arrow_array::{
@@ -33,13 +28,11 @@ use arrow_array::{
     LargeListArray, LargeListViewArray, LargeStringArray, ListArray, ListViewArray, MapArray,
     RecordBatch, RunArray, StringArray, StringViewArray, StructArray, UnionArray,
 };
-use arrow_buffer::Buffer;
 use arrow_schema::{DataType, Field, Schema};
 use novarocks_scalar_types::{
     ArrowTypeProfile, ValueSchemaCreation, ValueTypeError, ValueTypeVisit,
     validate_arrow_layout_structure_with_profile_observed,
 };
-use std::alloc::Layout;
 
 #[derive(Debug)]
 pub enum IpcConstructionError<H, C> {
@@ -74,7 +67,7 @@ impl<H: std::fmt::Display, C: std::fmt::Debug> std::fmt::Display for IpcConstruc
             Self::Shape(cause) => write!(f, "Arrow IPC carrier structure: {cause:?}"),
             Self::Control(cause) => write!(f, "Arrow IPC construction control: {cause:?}"),
             Self::HashMap(cause) => {
-                write!(f, "Arrow IPC dictionary tracker source model: {cause:?}")
+                write!(f, "Arrow IPC buffer identity table: {cause:?}")
             }
         }
     }
@@ -120,7 +113,6 @@ fn bits(rows: usize) -> Result<usize, IpcGeometryError> {
 /// semantic binding, allocation measurement, budget or memory permission.
 pub struct IpcStreamSchemaFacts<'a> {
     source: &'a Schema,
-    fields: usize,
     dictionaries: usize,
     profile: ArrowTypeProfile,
 }
@@ -138,7 +130,7 @@ struct Counts {
 }
 impl Counts {
     fn field(&mut self, field: &Field) -> Result<(), IpcGeometryError> {
-        // This consumer is the typed execution stream. Provider/source schemas
+        // This consumer is the typed execution stream. Connector/source schemas
         // retain their separate original annotation/provenance codec.
         if !field.metadata().is_empty() {
             return Err(IpcGeometryError::SourceModel);
@@ -204,7 +196,6 @@ pub fn observe_unit_writer_declaration<'a, H, W: ConstructionWork + ?Sized>(
     let counts = declaration_counts::<H, W>(schema, ArrowTypeProfile::Value, work)?;
     Ok(IpcStreamSchemaFacts {
         source: schema,
-        fields: counts.fields,
         dictionaries: counts.dictionaries,
         profile: ArrowTypeProfile::Value,
     })
@@ -238,11 +229,7 @@ pub fn observe_stream_writer_schema_construction<'a, H, W: ConstructionWork + ?S
     let metrics = schema_writer_allocation_metrics::<IpcConstructionError<H, W::Error>>(
         SchemaGeometry {
             backing,
-            tables: add(add(counts.fields, counts.types)?, 2)?,
             metadata_entries: 0,
-            string_bytes: counts.string_bytes,
-            field_occurrences: counts.fields,
-            type_occurrences: counts.types,
             metadata_nonempty_fields: 0,
             child_offset_items: counts.children,
             child_offset_requests: counts.child_requests,
@@ -257,34 +244,19 @@ pub fn observe_stream_writer_schema_construction<'a, H, W: ConstructionWork + ?S
             } else {
                 counts.types
             },
-            // Actual copied name/parameter byte operations are known here.
-            // This is a work bound; it is never an original source invoice.
-            source_retained_bytes: counts.string_bytes,
-            scratch_work: 0,
         },
-        locked_field_location_layout(),
         &mut || work.step().map_err(IpcConstructionError::Control),
     )?;
     let mut dynamic = SchemaRequestAccumulator::default();
-    // StreamWriter uses FlatBufferBuilder::new, unlike the codec emitter's
-    // explicitly reserved builder. Its grow_downwards doubles from one byte;
-    // include the complete prospective growth history independently.
-    dynamic.geometric::<u8, IpcConstructionError<H, W::Error>>(backing, 1, 1, &mut || {
+    dynamic.exact::<i64, IpcConstructionError<H, W::Error>>(counts.dictionaries, 1, &mut || {
         work.step().map_err(IpcConstructionError::Control)
     })?;
-    dynamic.geometric::<i64, IpcConstructionError<H, W::Error>>(
-        counts.dictionaries,
-        0,
-        1,
-        &mut || work.step().map_err(IpcConstructionError::Control),
-    )?;
     work.flush().map_err(IpcConstructionError::Control)?;
     creation
         .observe_opaque_upper_bound(add(metrics.request_bytes, dynamic.bytes)?)
         .map_err(IpcConstructionError::Creator)?;
     Ok(IpcStreamSchemaFacts {
         source: schema,
-        fields: counts.fields,
         dictionaries: counts.dictionaries,
         profile: ArrowTypeProfile::Physical,
     })
@@ -297,7 +269,6 @@ struct Body {
     copied: usize,
     scratch: usize,
     variadic_counts: usize,
-    metadata_scratch: usize,
 }
 impl Body {
     fn buffer(&mut self, bytes: usize) -> Result<(), IpcGeometryError> {
@@ -308,16 +279,14 @@ impl Body {
     fn bitmap(&mut self, rows: usize) -> Result<(), IpcGeometryError> {
         let bytes = bits(rows)?;
         self.buffer(bytes)?;
-        // The original all-valid or misaligned BooleanBuffer::sliced branch
-        // can construct this MutableBuffer; its locked capacity rounds to 64.
-        self.scratch = add(self.scratch, align(bytes)?)?;
+        self.scratch = add(self.scratch, bytes)?;
         Ok(())
     }
     fn offsets(&mut self, rows: usize, width: usize, start: usize) -> Result<(), IpcGeometryError> {
         let bytes = mul(add(rows, 1)?, width)?;
         self.buffer(bytes)?;
         if rows == 0 || start != 0 {
-            self.scratch = add(self.scratch, align(bytes)?)?;
+            self.scratch = add(self.scratch, bytes)?;
         }
         Ok(())
     }
@@ -480,16 +449,6 @@ fn window<H, W: ConstructionWork + ?Sized>(
             for (id, _) in fields.iter() {
                 work.step().map_err(IpcConstructionError::Control)?;
                 let child = union.child(id);
-                if *mode == arrow_schema::UnionMode::Sparse {
-                    // Arrow60.1 slices each owned sparse child ArrayData before
-                    // writing it. The same source visitor bounds that clone's
-                    // metadata separately from the outer column.to_data().
-                    body.metadata_scratch = add(
-                        body.metadata_scratch,
-                        work.source_metadata_bytes(child.as_ref())
-                            .map_err(IpcConstructionError::Control)?,
-                    )?;
-                }
                 window::<H, W>(child.as_ref(), 0, child.len(), body, work, depth.child())?;
             }
         }
@@ -521,7 +480,7 @@ fn window<H, W: ConstructionWork + ?Sized>(
                     body.bitmap(count)?;
                     body.buffer(mul(count, $width)?)?;
                     if start != 0 || run.offset() != 0 || rows != run.run_ends().max_value() {
-                        body.scratch = add(body.scratch, align(mul(count, $width)?)?)?;
+                        body.scratch = add(body.scratch, mul(count, $width)?)?;
                     }
                     window::<H, W>(
                         run.values().as_ref(),
@@ -618,10 +577,8 @@ fn message_upper<H, W: ConstructionWork + ?Sized>(
     work: &mut W,
 ) -> Result<(), IpcConstructionError<H, W::Error>> {
     // The generated FieldNode and Buffer wire structs each contain two i64
-    // words. Their private Vec growth is an opaque bound, never a Layout
-    // invoice. Message/RecordBatch slots use the SAME schema table envelope;
+    // words. Message/RecordBatch slots share the schema table envelope;
     // a DictionaryBatch adds one table in the existing numerical author.
-    let tables = if dictionary { 3 } else { 2 };
     let headers = schema_backing_upper_bound(0, usize::from(dictionary), 0, 0, 0)?;
     let descriptors = mul(
         add(body.nodes, body.buffers)?,
@@ -633,55 +590,17 @@ fn message_upper<H, W: ConstructionWork + ?Sized>(
     if body.variadic_counts != 0 {
         backing = add(backing, add(mul(body.variadic_counts, 8)?, 4 + 7)?)?;
     }
-    // write_to_sink reuses a private Vec<EncodedBuffer> across dictionary
-    // and record-batch messages. Each element is Raw(Buffer) or
-    // Compressed(Vec<u8>); public payload size plus one alignment word is
-    // a source-reviewed opaque enum envelope, not a private Layout claim.
-    // Any doubling from a smaller existing capacity requests less than four
-    // times the required slots in total, including old/new growth requests.
-    let encoded_entry = add(
-        std::mem::size_of::<Buffer>().max(std::mem::size_of::<Vec<u8>>()),
-        std::mem::align_of::<Buffer>().max(std::mem::align_of::<Vec<u8>>()),
-    )?;
-    requests.bytes = add(
-        requests.bytes,
-        add(
-            body.metadata_scratch,
-            mul(mul(body.buffers, 4)?, encoded_entry)?,
-        )?,
-    )?;
     let mut observe = || work.step().map_err(IpcConstructionError::Control);
-    requests.geometric::<[i64; 2], IpcConstructionError<H, W::Error>>(
-        body.nodes,
-        0,
-        1,
-        &mut observe,
-    )?;
-    requests.geometric::<[i64; 2], IpcConstructionError<H, W::Error>>(
-        body.buffers,
-        0,
-        1,
-        &mut observe,
-    )?;
-    requests.geometric::<i64, IpcConstructionError<H, W::Error>>(
+    requests.exact::<[i64; 2], IpcConstructionError<H, W::Error>>(body.nodes, 1, &mut observe)?;
+    requests.exact::<[i64; 2], IpcConstructionError<H, W::Error>>(body.buffers, 1, &mut observe)?;
+    requests.exact::<i64, IpcConstructionError<H, W::Error>>(
         body.variadic_counts,
-        4,
         1,
         &mut observe,
     )?;
-    // Vec<u8>'s locked minimum nonzero growth is eight; Arrow MutableBuffer
-    // capacity is separately the rounded scratch extent from the real branch.
-    requests.geometric::<u8, IpcConstructionError<H, W::Error>>(body.copied, 8, 1, &mut observe)?;
+    requests.exact::<u8, IpcConstructionError<H, W::Error>>(body.copied, 1, &mut observe)?;
     requests.exact::<u8, IpcConstructionError<H, W::Error>>(body.scratch, 1, &mut observe)?;
-    requests.geometric::<u8, IpcConstructionError<H, W::Error>>(backing, 8, 1, &mut observe)?;
     requests.exact::<u8, IpcConstructionError<H, W::Error>>(backing, 1, &mut observe)?;
-    let location = locked_field_location_layout();
-    for capacity in [4, 8] {
-        let extent = Layout::from_size_align(mul(location.size(), capacity)?, location.align())
-            .map_err(|_| IpcGeometryError::Overflow)?;
-        requests.layout(extent, 1, &mut observe)?;
-    }
-    requests.geometric::<u32, IpcConstructionError<H, W::Error>>(tables, 4, 1, &mut observe)?;
     Ok(())
 }
 
@@ -701,23 +620,11 @@ fn dictionary_messages<H, W: ConstructionWork + ?Sized>(
                 && matches!(values.as_ref(), DataType::Utf8 | DataType::LargeUtf8) =>
         {
             let values = concrete::<DictionaryArray<Int32Type>>(array)?.values();
-            // collect_dict_updates and DictionaryTracker each call to_data;
-            // make_array reconstructs the values for recursive discovery.
-            // Arrow60.1 additionally clones the values ArrayData into the
-            // collected DictionaryToEncode and again for message encoding.
-            // Each operation keeps its own source-derived metadata envelope.
-            for source in [
-                array,
-                array,
-                values.as_ref(),
-                values.as_ref(),
-                values.as_ref(),
-            ] {
-                let metadata = work
-                    .source_metadata_bytes(source)
-                    .map_err(IpcConstructionError::Control)?;
-                requests.bytes = add(requests.bytes, metadata)?;
-            }
+            // A separate dictionary message describes the values once.
+            let metadata = work
+                .source_metadata_bytes(values.as_ref())
+                .map_err(IpcConstructionError::Control)?;
+            requests.bytes = add(requests.bytes, metadata)?;
             let mut body = Body::default();
             window::<H, W>(
                 values.as_ref(),
@@ -745,12 +652,6 @@ fn dictionary_messages<H, W: ConstructionWork + ?Sized>(
             macro_rules! runs {
                 ($key:ty) => {{
                     let run = concrete::<RunArray<$key>>(array)?;
-                    // Original dictionary discovery reconstructs the values
-                    // from column.to_data before descending into its field.
-                    let metadata = work
-                        .source_metadata_bytes(array)
-                        .map_err(IpcConstructionError::Control)?;
-                    requests.bytes = add(requests.bytes, metadata)?;
                     dictionary_messages::<H, W>(
                         run.values().as_ref(),
                         requests,
@@ -812,13 +713,9 @@ fn dictionary_messages<H, W: ConstructionWork + ?Sized>(
     Ok(())
 }
 
-/// Observe one actual default StreamWriter::write before invoking the locked
-/// library. The stream must be a fresh writer, uncompressed MetadataV5 with
-/// alignment 64, using the schema sealed by the preceding schema observer.
-/// Repeated dictionary IDs may avoid replacement; every actual dictionary
-/// occurrence is a conservative potential message, without expanding support.
-/// Existing Array payloads remain source-owned. Only copied selected extents,
-/// temporary Arrow metadata and opaque private growth are observed here.
+/// Observe one uncompressed MetadataV5 batch with the default wire alignment.
+/// Each dictionary occurrence may emit a separate message. The source array
+/// payloads remain borrowed throughout the write.
 pub fn observe_stream_writer_batch_construction<'a, H, W: ConstructionWork + ?Sized>(
     batch: &'a RecordBatch,
     schema: &IpcStreamSchemaFacts<'_>,
@@ -829,53 +726,16 @@ pub fn observe_stream_writer_batch_construction<'a, H, W: ConstructionWork + ?Si
         return Err(IpcGeometryError::SourceModel.into());
     }
     let mut requests = SchemaRequestAccumulator::default();
-    // Arrow60.1 collect_all_dicts creates flattened_fields and reserves a
-    // private DictionaryToEncode vector at that field count. Its ArrayData,
-    // i64 and bool payloads plus alignment padding give an opaque upper;
-    // no private layout is mirrored or asserted. StreamWriter then reserves
-    // one public (header_len, body_len) pair per possible dictionary message.
-    requests.exact::<&Field, IpcConstructionError<H, W::Error>>(schema.fields, 1, &mut || {
-        work.step().map_err(IpcConstructionError::Control)
-    })?;
-    requests.bytes = add(
-        requests.bytes,
-        mul(
-            schema.fields,
-            add(
-                std::mem::size_of::<arrow_data::ArrayData>(),
-                add(
-                    std::mem::size_of::<i64>(),
-                    mul(
-                        2,
-                        std::mem::align_of::<arrow_data::ArrayData>()
-                            .max(std::mem::align_of::<i64>()),
-                    )?,
-                )?,
-            )?,
-        )?,
-    )?;
+    // Each dictionary message has a header and a body length.
     requests.exact::<(usize, usize), IpcConstructionError<H, W::Error>>(
         schema.dictionaries,
         1,
         &mut || work.step().map_err(IpcConstructionError::Control),
     )?;
-    requests.exact::<i64, IpcConstructionError<H, W::Error>>(
-        schema.dictionaries,
-        1,
-        &mut || work.step().map_err(IpcConstructionError::Control),
-    )?;
-    let tracker = novarocks_scalar_types::owned_resources::hashmap::
-        incremental_insert_allocation_upper_bound_observed::<i64, arrow_data::ArrayData, IpcConstructionError<H, W::Error>>(
-            schema.dictionaries, || work.step().map_err(IpcConstructionError::Control),
-        )?;
-    requests.bytes = add(requests.bytes, tracker)?;
     let mut body = Body::default();
     let mut source_buffer_slots = 0usize;
     let mut to_data_metadata_upper = 0;
     for array in batch.columns() {
-        // ONE original borrowed visitor supplies actual source buffer slots
-        // and one to_data operation's metadata envelope. This contribution is
-        // for record_batch_to_bytes ONLY; dictionary operations are separate.
         let (metadata, slots) = work
             .source_metadata_and_slots(array.as_ref())
             .map_err(IpcConstructionError::Control)?;
@@ -897,17 +757,6 @@ pub fn observe_stream_writer_batch_construction<'a, H, W: ConstructionWork + ?Si
             PhysicalWalkDepth::root(schema.profile),
         )?;
     }
-    // estimate_encoded_buffer_count reserves from the batch type. Its
-    // ByteView estimate is three even for zero external regions; one extra
-    // slot per node bounds that initial reserve beside later actual growth.
-    let encoded_entry = add(
-        std::mem::size_of::<Buffer>().max(std::mem::size_of::<Vec<u8>>()),
-        std::mem::align_of::<Buffer>().max(std::mem::align_of::<Vec<u8>>()),
-    )?;
-    requests.bytes = add(
-        requests.bytes,
-        mul(add(body.buffers, body.nodes)?, encoded_entry)?,
-    )?;
     message_upper::<H, W>(&body, false, &mut requests, work)?;
     work.flush().map_err(IpcConstructionError::Control)?;
     creation
@@ -947,14 +796,12 @@ pub fn observe_stream_logical_size_construction<H, W: ConstructionWork + ?Sized>
     if !std::ptr::eq(facts.source, batch) {
         return Err(IpcGeometryError::SourceModel.into());
     }
-    // HashSet's exact locked table delegate is HashMap<usize, ()>. Its
-    // occurrence bound comes from real visited source buffers, including
-    // duplicate identities; it never claims the source retained capacity.
-    let table = novarocks_scalar_types::owned_resources::hashmap::
-        incremental_insert_allocation_upper_bound_observed::<usize, (), IpcConstructionError<H, W::Error>>(
-            facts.buffer_slots_upper, || work.step().map_err(IpcConstructionError::Control),
-        )?;
-    let upper = add(table, facts.to_data_metadata_upper)?;
+    // One identity record per visited source buffer also covers duplicates.
+    let table = novarocks_scalar_types::owned_resources::hashmap::entry_layout::<usize, ()>(
+        facts.buffer_slots_upper,
+    )?;
+    work.step().map_err(IpcConstructionError::Control)?;
+    let upper = add(table.size(), facts.to_data_metadata_upper)?;
     work.flush().map_err(IpcConstructionError::Control)?;
     creation
         .observe_opaque_upper_bound(upper)

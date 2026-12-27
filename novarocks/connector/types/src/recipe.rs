@@ -15,15 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded, provider-validated relation recipes and Task split inputs.
+//! Relation recipe drafts for connector validation.
 //!
-//! The neutral carrier never interprets private bytes. An exact provider codec
+//! The neutral carrier never interprets private bytes. An exact connector codec
 //! decodes every field of a draft, checks its private facts, and re-encodes a
 //! canonical draft before sealing it as a program recipe. A recipe holds no
 //! reader, catalog client, credential, task, or runtime adapter.
 
 use crate::owned_copy::{ObservedCopy, OwnedCopy};
-use crate::{ConnectorError, PureProviderCompileError, WriterOwnedResourceFacts};
+use crate::{ConnectorError, PureConnectorCompileError, WriterOwnedResourceFacts};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{error::Error, fmt, sync::Arc};
 
@@ -32,11 +32,6 @@ use crate::{
     ConnectorReadBinding, ConnectorReadRelationPayload,
 };
 
-pub const MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_CONNECTOR_RECIPE_BYTES: usize = 64 * 1024 * 1024;
-pub const MAX_CONNECTOR_RECIPE_ADDRESSES: usize = 256;
-pub const MAX_CONNECTOR_RECIPE_AFFINITY_BYTES: usize = 4_096;
-pub const MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT: u64 = 100_000_000;
 const RECIPE_IDENTITY_AND_ALLOCATION_CHARGE: usize = 1_024;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -44,9 +39,7 @@ pub enum ConnectorReadRelationRecipeError {
     Header(ConnectorCodecContractError),
     BindingMismatch,
     PublicFactsMismatch,
-    InvalidSplitFacts,
-    PayloadTooLarge,
-    RecipeTooLarge,
+    RetainedSizeOverflow,
 }
 
 impl fmt::Display for ConnectorReadRelationRecipeError {
@@ -57,9 +50,7 @@ impl fmt::Display for ConnectorReadRelationRecipeError {
             Self::PublicFactsMismatch => {
                 "connector read recipe public facts changed during canonicalization"
             }
-            Self::InvalidSplitFacts => "connector read recipe split facts are invalid",
-            Self::PayloadTooLarge => "connector read recipe payload exceeds the hard limit",
-            Self::RecipeTooLarge => "connector read recipe exceeds the retained byte limit",
+            Self::RetainedSizeOverflow => "connector read recipe retained size overflow",
         })
     }
 }
@@ -70,136 +61,6 @@ impl std::error::Error for ConnectorReadRelationRecipeError {
             Self::Header(source) => Some(source),
             _ => None,
         }
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorRecipeHostAddress {
-    host: Arc<str>,
-    port: u16,
-}
-
-impl ConnectorRecipeHostAddress {
-    pub fn try_new(
-        host: impl AsRef<str>,
-        port: u16,
-    ) -> Result<Self, ConnectorReadRelationRecipeError> {
-        let host = host.as_ref();
-        if host.is_empty() || host.len() > 255 {
-            return Err(ConnectorReadRelationRecipeError::InvalidSplitFacts);
-        }
-        Ok(Self {
-            host: Arc::from(host),
-            port,
-        })
-    }
-
-    pub fn host(&self) -> &str {
-        &self.host
-    }
-
-    pub const fn port(&self) -> u16 {
-        self.port
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadRecipeSplitFacts {
-    remotely_accessible: bool,
-    addresses: Arc<[ConnectorRecipeHostAddress]>,
-    affinity_key: Option<Arc<str>>,
-    split_weight: u64,
-    retained_size_in_bytes: u64,
-}
-
-impl ConnectorReadRecipeSplitFacts {
-    pub fn try_new(
-        remotely_accessible: bool,
-        addresses: Vec<ConnectorRecipeHostAddress>,
-        affinity_key: Option<impl AsRef<str>>,
-        split_weight: u64,
-        retained_size_in_bytes: u64,
-    ) -> Result<Self, ConnectorReadRelationRecipeError> {
-        let affinity_key = affinity_key.map(|value| Arc::<str>::from(value.as_ref()));
-        if addresses.len() > MAX_CONNECTOR_RECIPE_ADDRESSES
-            || affinity_key
-                .as_ref()
-                .is_some_and(|value| value.len() > MAX_CONNECTOR_RECIPE_AFFINITY_BYTES)
-            || split_weight == 0
-            || split_weight > MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT
-            || retained_size_in_bytes > MAX_CONNECTOR_RECIPE_BYTES as u64
-        {
-            return Err(ConnectorReadRelationRecipeError::InvalidSplitFacts);
-        }
-        Ok(Self {
-            remotely_accessible,
-            addresses: Arc::from(addresses),
-            affinity_key,
-            split_weight,
-            retained_size_in_bytes,
-        })
-    }
-
-    pub const fn remotely_accessible(&self) -> bool {
-        self.remotely_accessible
-    }
-
-    pub fn addresses(&self) -> &[ConnectorRecipeHostAddress] {
-        &self.addresses
-    }
-
-    pub fn affinity_key(&self) -> Option<&str> {
-        self.affinity_key.as_deref()
-    }
-
-    pub const fn split_weight(&self) -> u64 {
-        self.split_weight
-    }
-
-    pub const fn retained_size_in_bytes(&self) -> u64 {
-        self.retained_size_in_bytes
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ConnectorReadRecipeSplitKind {
-    Data,
-    TableChanges,
-    ChangeWindow,
-    SystemManifest,
-    SystemRelation,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorReadRecipeSplitDraft {
-    kind: ConnectorReadRecipeSplitKind,
-    payload: ConnectorEncodedPayload,
-    facts: ConnectorReadRecipeSplitFacts,
-}
-
-impl ConnectorReadRecipeSplitDraft {
-    pub const fn new(
-        kind: ConnectorReadRecipeSplitKind,
-        payload: ConnectorEncodedPayload,
-        facts: ConnectorReadRecipeSplitFacts,
-    ) -> Self {
-        Self {
-            kind,
-            payload,
-            facts,
-        }
-    }
-
-    pub const fn kind(&self) -> ConnectorReadRecipeSplitKind {
-        self.kind
-    }
-
-    pub const fn payload(&self) -> &ConnectorEncodedPayload {
-        &self.payload
-    }
-
-    pub const fn facts(&self) -> &ConnectorReadRecipeSplitFacts {
-        &self.facts
     }
 }
 
@@ -250,38 +111,23 @@ impl ConnectorReadRelationRecipeDraft {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ReadRecipeOwnedError>> {
+    ) -> Result<Self, PureConnectorCompileError<ReadRecipeOwnedError>> {
         let mut observer =
             ObservedCopy::new(source_retained_bytes, admit, work).map_err(lift_read_owned_error)?;
         let identity = preflight_read_recipe_header(binding, &columns, &mut observer)
             .map_err(lift_read_owned_error)?;
         observer.flush().map_err(lift_read_owned_error)?;
-        let header = validate_read_recipe_header(binding, &mut || {
-            observer.step()?;
-            observer.flush()
-        });
-        match header {
-            Ok(()) => {}
-            Err(ReadRecipeValidationError::Contract(error)) => {
-                return Err(PureProviderCompileError::Provider(
-                    ReadRecipeOwnedError::Contract(error),
-                ));
-            }
-            Err(ReadRecipeValidationError::Observer(error)) => {
-                return Err(lift_read_owned_error(error));
-            }
-        }
         preflight_read_recipe_payloads(&relation, &columns, identity, &mut observer)
             .map_err(lift_read_owned_error)?;
         observer.flush().map_err(lift_read_owned_error)?;
-        let result = validate_read_recipe_payloads(binding, &relation, &columns, &mut || {
+        let result = validate_read_recipe(binding, &relation, &columns, &mut || {
             observer.step()?;
             observer.flush()
         });
         let (payload_bytes, charged_bytes) = match result {
             Ok(facts) => facts,
             Err(ReadRecipeValidationError::Contract(error)) => {
-                return Err(PureProviderCompileError::Provider(
+                return Err(PureConnectorCompileError::Connector(
                     ReadRecipeOwnedError::Contract(error),
                 ));
             }
@@ -338,7 +184,7 @@ impl ConnectorReadRelationRecipeDraft {
 }
 
 /// The original recipe contract and the original owned-resource rejection stay
-/// distinct. Neither branch certifies provider-private payload semantics.
+/// distinct. Neither branch certifies connector-private payload semantics.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ReadRecipeOwnedError {
     Contract(ConnectorReadRelationRecipeError),
@@ -361,12 +207,12 @@ impl Error for ReadRecipeOwnedError {
     }
 }
 fn lift_read_owned_error(
-    error: PureProviderCompileError<ConnectorError>,
-) -> PureProviderCompileError<ReadRecipeOwnedError> {
+    error: PureConnectorCompileError<ConnectorError>,
+) -> PureConnectorCompileError<ReadRecipeOwnedError> {
     match error {
-        PureProviderCompileError::Control(cause) => PureProviderCompileError::Control(cause),
-        PureProviderCompileError::Provider(error) => {
-            PureProviderCompileError::Provider(ReadRecipeOwnedError::Resources(error))
+        PureConnectorCompileError::Control(cause) => PureConnectorCompileError::Control(cause),
+        PureConnectorCompileError::Connector(error) => {
+            PureConnectorCompileError::Connector(ReadRecipeOwnedError::Resources(error))
         }
     }
 }
@@ -380,29 +226,6 @@ fn validate_read_recipe<E>(
     columns: &[ConnectorEncodedPayload],
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<(usize, usize), ReadRecipeValidationError<E>> {
-    validate_read_recipe_header(binding, observe)?;
-    validate_read_recipe_payloads(binding, relation, columns, observe)
-}
-fn validate_read_recipe_header<E>(
-    binding: &ConnectorReadBinding,
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), ReadRecipeValidationError<E>> {
-    let same_instance =
-        binding.descriptor().instance_id == *binding.catalog_handle().catalog_name();
-    observe().map_err(ReadRecipeValidationError::Observer)?;
-    if !same_instance {
-        return Err(ReadRecipeValidationError::Contract(
-            ConnectorReadRelationRecipeError::BindingMismatch,
-        ));
-    }
-    Ok(())
-}
-fn validate_read_recipe_payloads<E>(
-    binding: &ConnectorReadBinding,
-    relation: &ConnectorReadRelationPayload,
-    columns: &[ConnectorEncodedPayload],
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(usize, usize), ReadRecipeValidationError<E>> {
     let mut payload_bytes = 0usize;
     // The fixed charge covers the binding's bounded identity allocation.
     // Element sizes include each embedded header; its variable string
@@ -410,14 +233,14 @@ fn validate_read_recipe_payloads<E>(
     let initial = (|| {
         let charged_bytes = std::mem::size_of::<ConnectorReadRelationRecipeDraft>()
             .checked_add(RECIPE_IDENTITY_AND_ALLOCATION_CHARGE)
-            .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?
+            .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?
             .checked_add(
                 columns
                     .len()
                     .checked_mul(std::mem::size_of::<ConnectorEncodedPayload>())
-                    .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?,
+                    .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?,
             )
-            .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?;
+            .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
         Ok::<usize, ConnectorReadRelationRecipeError>(charged_bytes)
     })();
     observe().map_err(ReadRecipeValidationError::Observer)?;
@@ -435,41 +258,31 @@ fn validate_read_recipe_payloads<E>(
         let header = payload
             .header()
             .validate_expected::<ConnectorCodecContractError>(
-                &binding.descriptor().provider_id,
+                binding.connector_name(),
                 binding.catalog_handle(),
                 category,
             )
             .map_err(ConnectorReadRelationRecipeError::Header);
         observe().map_err(ReadRecipeValidationError::Observer)?;
         header.map_err(ReadRecipeValidationError::Contract)?;
-        let oversized = payload.payload().len() > MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES;
-        observe().map_err(ReadRecipeValidationError::Observer)?;
-        if oversized {
-            return Err(ReadRecipeValidationError::Contract(
-                ConnectorReadRelationRecipeError::PayloadTooLarge,
-            ));
-        }
         let charge = (|| {
             let next_payload_bytes = payload_bytes
                 .checked_add(payload.payload().len())
-                .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?;
+                .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
             let next_charged_bytes = charged_bytes
                 .checked_add(payload.payload().len())
-                .and_then(|bytes| bytes.checked_add(payload.header().provider_id().as_str().len()))
+                .and_then(|bytes| {
+                    bytes.checked_add(payload.header().connector_name().as_str().len())
+                })
                 .and_then(|bytes| {
                     bytes.checked_add(payload.header().catalog().catalog_name().as_str().len())
                 })
                 .and_then(|bytes| bytes.checked_add(2 * std::mem::size_of::<usize>()))
-                .ok_or(ConnectorReadRelationRecipeError::RecipeTooLarge)?;
+                .ok_or(ConnectorReadRelationRecipeError::RetainedSizeOverflow)?;
             Ok::<_, ConnectorReadRelationRecipeError>((next_payload_bytes, next_charged_bytes))
         })();
         observe().map_err(ReadRecipeValidationError::Observer)?;
         (payload_bytes, charged_bytes) = charge.map_err(ReadRecipeValidationError::Contract)?;
-        if charged_bytes > MAX_CONNECTOR_RECIPE_BYTES {
-            return Err(ReadRecipeValidationError::Contract(
-                ConnectorReadRelationRecipeError::RecipeTooLarge,
-            ));
-        }
     }
     Ok((payload_bytes, charged_bytes))
 }
@@ -493,11 +306,8 @@ fn preflight_read_recipe_header<O: OwnedCopy>(
         256,
     )?)?;
     let identity = observer.add(
-        binding.descriptor().provider_id.as_str().len(),
-        observer.add(
-            binding.descriptor().instance_id.as_str().len(),
-            binding.catalog_handle().catalog_name().as_str().len(),
-        )?,
+        binding.connector_name().as_str().len(),
+        binding.catalog_handle().catalog_name().as_str().len(),
     )?;
     observer.work(observer.add(observer.mul(identity, 8)?, 128)?)?;
     Ok(identity)
@@ -514,18 +324,8 @@ fn preflight_read_recipe_payloads<O: OwnedCopy>(
     {
         observer.source_floor(payload.payload().len())?;
         observer.array::<u8>(payload.payload().len(), 1)?;
-        if !payload.payload().is_empty() {
-            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
-                .map_err(|error| match error {
-                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::SourceModel =>
-                        O::Error::from(ConnectorError::new(crate::ConnectorErrorKind::InvalidRequest,
-                            "read recipe bytes request source model differs from the locked implementation")),
-                    _ => observer.arithmetic(),
-                })?;
-            observer.array::<u8>(shared, 1)?;
-        }
         let text = observer.add(
-            payload.header().provider_id().as_str().len(),
+            payload.header().connector_name().as_str().len(),
             payload.header().catalog().catalog_name().as_str().len(),
         )?;
         observer.source_floor(text)?;
@@ -621,44 +421,5 @@ fn copy_read_recipe<P: PayloadCopy>(
 impl AsRef<ConnectorReadRelationRecipeDraft> for ConnectorReadRelationRecipeDraft {
     fn as_ref(&self) -> &ConnectorReadRelationRecipeDraft {
         self
-    }
-}
-
-#[cfg(test)]
-#[path = "recipe/owned_tests.rs"]
-mod owned_tests;
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceDescriptor,
-        ConnectorInstanceId, ConnectorProviderId,
-    };
-    use bytes::Bytes;
-    pub(super) fn binding(version: u8) -> ConnectorReadBinding {
-        let instance_id = ConnectorInstanceId::try_from_canonical("lake").unwrap();
-        ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([version; 32])),
-        )
-    }
-
-    pub(super) fn payload(
-        binding: &ConnectorReadBinding,
-        category: ConnectorCodecCategory,
-        bytes: Bytes,
-    ) -> ConnectorEncodedPayload {
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
-                binding.catalog_handle().clone(),
-                category,
-            ),
-            bytes,
-        )
     }
 }

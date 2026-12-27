@@ -21,7 +21,7 @@ use super::{input::RawInput, operator::DriverBlockDeadline, schedule::observer::
 use crate::{
     exec::chunk::Chunk,
     runtime::{
-        exchange::ExchangeHandoffObligation,
+        exchange::ExchangeInputHandoff,
         task::{ExecutionFailure, ExecutionResult},
     },
 };
@@ -92,38 +92,12 @@ pub enum NextStep {
     Finished,
 }
 
-/// Root capacity is acquired before invoking the upstream producer. Busy
-/// advances existing receiver work; Wait names the exact capacity event.
+/// Asked before invoking the upstream producer. Busy advances existing
+/// receiver work; Wait names the exact capacity event.
 pub enum UpstreamPull {
     Busy,
-    Uncovered,
-    Root(crate::runtime::task::io::RootInputPermit),
+    Pull,
     Wait(WaitFact),
-}
-
-/// No output can coexist with unpublished workspace under the same grant.
-/// A completed call lets the driver destroy scratch before moving its output
-/// and grant together, or returning an unused grant.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Completed Root steps transfer the original output and handoff by value without a heap allocation per pull."
-)]
-pub enum RootStep {
-    Complete(StepResult),
-    Pending(RootPending),
-}
-#[derive(Clone, Debug)]
-pub enum RootPending {
-    Runnable,
-    Wait(WaitFact),
-}
-impl RootPending {
-    pub fn next(&self) -> NextStep {
-        match self {
-            Self::Runnable => NextStep::Runnable,
-            Self::Wait(wait) => NextStep::Wait(wait.clone()),
-        }
-    }
 }
 
 /// The moved output is the only output delivered by this call. Further rows
@@ -133,7 +107,7 @@ pub struct StepResult {
     pub output: Option<Chunk>,
     pub next: NextStep,
     pub committed_rows: u64,
-    pub(crate) exchange_handoff: Option<ExchangeHandoffObligation>,
+    pub(crate) exchange_handoff: Option<ExchangeInputHandoff>,
 }
 impl StepResult {
     pub fn new(output: Option<Chunk>, next: NextStep, committed_rows: u64) -> Self {
@@ -147,7 +121,7 @@ impl StepResult {
 
     /// The driver settles this prefix only when its edge accepts the output.
     /// Empty exchange units use the same checked step without a data batch.
-    pub(crate) fn with_exchange_handoff(mut self, handoff: ExchangeHandoffObligation) -> Self {
+    pub(crate) fn with_exchange_handoff(mut self, handoff: ExchangeInputHandoff) -> Self {
         self.exchange_handoff = Some(handoff);
         self
     }

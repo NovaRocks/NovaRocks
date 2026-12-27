@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The provider-authored public schema of one frozen read.
+//! The connector-authored public schema of one frozen read.
 
 use std::sync::Arc;
 
@@ -55,14 +55,15 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn request(
         &mut self,
         layout: std::alloc::Layout,
-    ) -> Result<(), novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
-        (self.request)(layout).map_err(novarocks_connector_types::PureProviderCompileError::Control)
+    ) -> Result<(), novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
+        (self.request)(layout)
+            .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
     }
     pub fn work(
         &mut self,
         units: usize,
-    ) -> Result<(), novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
-        (self.work)(units).map_err(novarocks_connector_types::PureProviderCompileError::Control)
+    ) -> Result<(), novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
+        (self.work)(units).map_err(novarocks_connector_types::PureConnectorCompileError::Control)
     }
     /// Split the independent observers for constructors accepting two borrowed
     /// callbacks. Both remain borrowed from this creation call.
@@ -72,7 +73,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn reserve<T>(
         &mut self,
         count: usize,
-    ) -> Result<Vec<T>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Vec<T>, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         let layout = std::alloc::Layout::array::<T>(count).map_err(|_| creation_extent())?;
         if layout.size() != 0 {
             self.request(layout)?;
@@ -87,7 +88,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn arc<T>(
         &mut self,
         value: T,
-    ) -> Result<Arc<T>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Arc<T>, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
             std::alloc::Layout::new::<T>(),
         )
@@ -99,7 +100,8 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn arc_slice<T>(
         &mut self,
         values: Vec<T>,
-    ) -> Result<Arc<[T]>, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Arc<[T]>, novarocks_connector_types::PureConnectorCompileError<ConnectorError>>
+    {
         // reserve() creates exact capacity; refuse unexpected excess backing
         // instead of hiding a Vec-to-Box shrink allocation from this owner.
         if values.len() != values.capacity() {
@@ -120,7 +122,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
     pub fn text(
         &mut self,
         source: &str,
-    ) -> Result<String, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<String, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         let mut bytes = self.reserve::<u8>(source.len())?;
         self.work(source.len())?;
         bytes.extend_from_slice(source.as_bytes());
@@ -138,7 +140,7 @@ impl<'a> ConnectorReadSchemaCreation<'a> {
         fields: Vec<Arc<arrow_schema::Field>>,
     ) -> Result<
         arrow_schema::Fields,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         if fields.len() != fields.capacity() {
             return Err(ConnectorError::new(
@@ -163,12 +165,12 @@ fn creation_extent() -> ConnectorError {
     )
 }
 
-/// The complete execution bindings and independent provider source facts of
+/// The complete execution bindings and independent connector source facts of
 /// one frozen read, in assignment order.
 ///
-/// Only the provider that owns the read authors this. A field's name, NULL
+/// Only the connector that owns the read authors this. A field's name, NULL
 /// contract, nested domain and source metadata (field IDs, initial defaults)
-/// are that provider's external facts, and its pure read compiler checks a
+/// are that connector's external facts, and its pure read compiler checks a
 /// frozen read's public schema against the same field author. No role derives
 /// one from SQL names or engine types, and nothing downstream may re-author
 /// it: the value is carried unchanged into the frozen read's public facts.
@@ -293,7 +295,7 @@ impl ConnectorReadPublicSchema {
     }
 }
 
-/// Provider source facts remain part of read identity: two declarations that
+/// Connector source facts remain part of read identity: two declarations that
 /// differ only in a source field ID are different reads, even though their
 /// metadata-free execution bindings are equal.
 impl PartialEq for ConnectorReadPublicSchema {

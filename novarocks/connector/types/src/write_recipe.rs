@@ -15,28 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Bounded pure writer recipes. Sealing proves provider-private semantics
+//! Bounded pure writer recipes. Sealing proves connector-private semantics
 //! without opening a writer, resolving credentials or retaining a runtime handle.
 
 use crate::owned_copy::{CreatedWriteCopy, ObservedCopy, OwnedCopy, PlainCopy};
-#[cfg(test)]
-use crate::validate_write_field_schema_events;
 use crate::{
     ConnectorCodecCategory, ConnectorCodecContractError, ConnectorEncodedPayload, ConnectorError,
     ConnectorErrorKind, ConnectorWriteBinding, ConnectorWriteInputRef, ConnectorWriteInputShape,
-    PureProviderCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
+    PureConnectorCompileError, WriteSchemaVisit, WriterOwnedResourceFacts,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
-#[cfg(test)]
-use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use std::sync::Arc;
-
-pub const MAX_CONNECTOR_WRITER_HANDLE_BYTES: usize = 16 * 1024 * 1024;
 
 #[derive(Clone)]
 pub struct ConnectorWriteRecipeDraft {
     binding: ConnectorWriteBinding,
-    payload: ConnectorEncodedPayload,
+    payload: Arc<ConnectorEncodedPayload>,
     input: Arc<ConnectorWriteInputShape>,
     _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
     charged_bytes: usize,
@@ -63,13 +57,23 @@ impl PartialEq for ConnectorWriteRecipeDraft {
 }
 impl Eq for ConnectorWriteRecipeDraft {}
 
+enum PayloadSource<'a> {
+    Borrowed(&'a ConnectorEncodedPayload),
+    Shared(&'a Arc<ConnectorEncodedPayload>),
+}
+
 impl ConnectorWriteRecipeDraft {
     pub fn try_new(
         binding: ConnectorWriteBinding,
-        payload: ConnectorEncodedPayload,
+        payload: impl Into<Arc<ConnectorEncodedPayload>>,
         input: ConnectorWriteInputShape,
     ) -> Result<Self, ConnectorError> {
-        Self::try_new_core(&binding, &payload, &input, &mut PlainCopy)
+        Self::try_new_core(
+            &binding,
+            PayloadSource::Shared(&payload.into()),
+            &input,
+            &mut PlainCopy,
+        )
     }
 
     /// Construct through the original writer law and sole owned-copy grammar,
@@ -86,18 +90,23 @@ impl ConnectorWriteRecipeDraft {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut observer = ObservedCopy::new(source_retained_bytes, admit, work)?;
         let mut materialization =
             crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut observer);
-        let mut result = Self::try_new_core(binding, payload, input, &mut materialization)?;
+        let mut result = Self::try_new_core(
+            binding,
+            PayloadSource::Borrowed(payload),
+            input,
+            &mut materialization,
+        )?;
         result.original_metadata_namespace = Some(materialization.finish_namespace()?);
         Ok(result)
     }
 
     /// Resolve original borrowed field loans through the same writer law and
     /// single owned-copy body as the owned-input entrypoint. No intermediate
-    /// owned fields, entry/footer scope, or provider-private seal is created.
+    /// owned fields, entry/footer scope, or connector-private seal is created.
     /// The source invoice covers the live loan slices as well as their complete
     /// original Arrow backing and all other retained caller sources.
     pub fn try_new_from_borrowed_input_observed(
@@ -107,11 +116,38 @@ impl ConnectorWriteRecipeDraft {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut observer = ObservedCopy::new(source_retained_bytes, admit, work)?;
         let mut materialization =
             crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut observer);
-        let mut result = Self::try_new_core(binding, payload, input, &mut materialization)?;
+        let mut result = Self::try_new_core(
+            binding,
+            PayloadSource::Borrowed(payload),
+            input,
+            &mut materialization,
+        )?;
+        result.original_metadata_namespace = Some(materialization.finish_namespace()?);
+        Ok(result)
+    }
+
+    /// Package decoding already owns the detached payload in its definition table.
+    pub fn try_new_from_shared_payload_observed(
+        binding: &ConnectorWriteBinding,
+        payload: &Arc<ConnectorEncodedPayload>,
+        input: &ConnectorWriteInputRef<'_>,
+        source_retained_bytes: usize,
+        admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
+        let mut observer = ObservedCopy::new(source_retained_bytes, admit, work)?;
+        let mut materialization =
+            crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut observer);
+        let mut result = Self::try_new_core(
+            binding,
+            PayloadSource::Shared(payload),
+            input,
+            &mut materialization,
+        )?;
         result.original_metadata_namespace = Some(materialization.finish_namespace()?);
         Ok(result)
     }
@@ -124,7 +160,7 @@ impl ConnectorWriteRecipeDraft {
         F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     >(
         binding: &ConnectorWriteBinding,
-        payload: &ConnectorEncodedPayload,
+        payload: &Arc<ConnectorEncodedPayload>,
         input: &ConnectorWriteInputRef<'_>,
         source_retained_bytes: usize,
         factory: &F,
@@ -134,53 +170,51 @@ impl ConnectorWriteRecipeDraft {
         let mut observer = CreatedWriteCopy::new(source_retained_bytes, factory, admit, work)?;
         let mut materialization =
             crate::metadata_materialization_copy::MetadataMaterializationCopy::new(&mut observer);
-        let mut result = Self::try_new_core(binding, payload, input, &mut materialization)?;
+        let mut result = Self::try_new_core(
+            binding,
+            PayloadSource::Shared(payload),
+            input,
+            &mut materialization,
+        )?;
         result.original_metadata_namespace = Some(materialization.finish_namespace()?);
         Ok(result)
     }
 
     fn try_new_core<F: crate::write_input::WriteInputFields, O: OwnedCopy>(
         binding: &ConnectorWriteBinding,
-        payload: &ConnectorEncodedPayload,
+        source: PayloadSource<'_>,
         input: &crate::write_input::ConnectorWriteInput<F>,
         observer: &mut O,
     ) -> Result<Self, O::Error> {
         // O(1) original-owner counts and requests before touching source fields.
         input.preflight_owned_roles(observer)?;
+        let payload = match source {
+            PayloadSource::Borrowed(value) => {
+                observer.array::<u8>(value.payload().len(), 1)?;
+                observer.arc::<ConnectorEncodedPayload>()?;
+                observer.work(observer.mul(value.payload().len(), 2)?)?;
+                value
+            }
+            PayloadSource::Shared(value) => value.as_ref(),
+        };
         observer.source_floor(payload.payload().len())?;
-        observer.array::<u8>(payload.payload().len(), 1)?;
         observer.arc::<ConnectorWriteInputShape>()?;
-        if observer.source_invoice().is_some() && !payload.payload().is_empty() {
-            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
-                .map_err(|_| observer.arithmetic())?;
-            observer.array::<u8>(shared, 1)?;
-        }
-        observer.work(observer.add(observer.mul(payload.payload().len(), 2)?, 128)?)?;
+        observer.work(128)?;
         if let Some(source) = observer.source_invoice() {
             // All identity spellings are inside the truthful source union.
             // String equality and header validation are opaque library work.
             observer.work(observer.add(observer.mul(source, 8)?, 128)?)?;
         }
         observer.flush()?;
-        let same_instance =
-            binding.descriptor().instance_id == *binding.catalog_handle().catalog_name();
-        observer.step()?;
-        if !same_instance {
-            return Err(invalid("writer recipe catalog differs from its instance").into());
-        }
-        observer.flush()?;
         payload
             .header()
             .validate_expected::<ConnectorCodecContractError>(
-                &binding.descriptor().provider_id,
+                binding.connector_name(),
                 binding.catalog_handle(),
                 ConnectorCodecCategory::WriteHandle,
             )
             .map_err(|error| invalid(error.to_string()))?;
         observer.step()?;
-        if payload.payload().len() > MAX_CONNECTOR_WRITER_HANDLE_BYTES {
-            return Err(resource("writer recipe handle exceeds the byte limit").into());
-        }
         input.validate_with(observer)?;
         let mut schema_bytes = 0;
         for field in input.field_refs() {
@@ -246,10 +280,13 @@ impl ConnectorWriteRecipeDraft {
                 }
             }
         }
-        // Preserve the original structural retained charge. Actual cumulative
-        // request/work upper bounds are a separate parent contribution.
+        // One payload definition backs the target and its recipe. Include its
+        // Arc allocation once in the retained size, independent of copy work.
         let charged_bytes = schema_bytes
             .checked_add(payload.payload().len())
+            .and_then(|bytes| {
+                bytes.checked_add(size_of::<ConnectorEncodedPayload>() + 2 * size_of::<usize>())
+            })
             .and_then(|bytes| bytes.checked_add(size_of::<Self>()))
             .and_then(|bytes| {
                 bytes.checked_add(size_of::<ConnectorWriteInputShape>() + 2 * size_of::<usize>())
@@ -272,34 +309,37 @@ impl ConnectorWriteRecipeDraft {
         let input = input
             .owned_bounded_core(observer)?
             .ok_or_else(|| invalid("writer owned copy did not materialize its input"))?;
-        observer.prefunded_request(
-            std::alloc::Layout::array::<u8>(payload.payload().len())
-                .map_err(|_| observer.arithmetic())?,
-            1,
-        )?;
-        let mut copied_payload = Vec::new();
-        observer.flush()?;
-        let reservation = copied_payload.try_reserve_exact(payload.payload().len());
-        observer.reserve_exit(reservation)?;
-        for segment in payload.payload().chunks(256) {
-            copied_payload.extend_from_slice(segment);
-            observer.step()?;
-        }
-        observer.flush()?;
-        if !copied_payload.is_empty() {
-            let shared = novarocks_scalar_types::owned_resources::layout::bytes_shared_upper()
+        let payload = match source {
+            PayloadSource::Shared(value) => Arc::clone(value),
+            PayloadSource::Borrowed(_) => {
+                observer.prefunded_request(
+                    std::alloc::Layout::array::<u8>(payload.payload().len())
+                        .map_err(|_| observer.arithmetic())?,
+                    1,
+                )?;
+                let mut copied_payload = Vec::new();
+                observer.flush()?;
+                let reservation = copied_payload.try_reserve_exact(payload.payload().len());
+                observer.reserve_exit(reservation)?;
+                for segment in payload.payload().chunks(256) {
+                    copied_payload.extend_from_slice(segment);
+                    observer.step()?;
+                }
+                observer.flush()?;
+                let payload = ConnectorEncodedPayload::new(
+                    payload.header().clone(),
+                    bytes::Bytes::from(copied_payload),
+                );
+                observer.step()?;
+                observer.flush()?;
+                let layout = novarocks_scalar_types::owned_resources::layout::arc_layout(
+                    std::alloc::Layout::new::<ConnectorEncodedPayload>(),
+                )
                 .map_err(|_| observer.arithmetic())?;
-            observer.prefunded_request(
-                std::alloc::Layout::array::<u8>(shared).map_err(|_| observer.arithmetic())?,
-                1,
-            )?;
-        }
-        let payload = ConnectorEncodedPayload::new(
-            payload.header().clone(),
-            bytes::Bytes::from(copied_payload),
-        );
-        observer.step()?;
-        observer.flush()?;
+                observer.prefunded_request(layout, 1)?;
+                Arc::new(payload)
+            }
+        };
         let request =
             novarocks_scalar_types::owned_resources::layout::arc_layout(std::alloc::Layout::new::<
                 ConnectorWriteInputShape,
@@ -321,7 +361,7 @@ impl ConnectorWriteRecipeDraft {
     pub const fn binding(&self) -> &ConnectorWriteBinding {
         &self.binding
     }
-    pub const fn payload(&self) -> &ConnectorEncodedPayload {
+    pub const fn payload(&self) -> &Arc<ConnectorEncodedPayload> {
         &self.payload
     }
     pub fn input(&self) -> &ConnectorWriteInputShape {
@@ -354,9 +394,4 @@ fn resource(message: &'static str) -> ConnectorError {
 }
 
 #[cfg(test)]
-#[path = "write_recipe/owned_tests.rs"]
-mod owned_tests;
-
-#[cfg(test)]
-#[path = "write_recipe/borrowed_tests.rs"]
-mod borrowed_tests;
+mod tests;

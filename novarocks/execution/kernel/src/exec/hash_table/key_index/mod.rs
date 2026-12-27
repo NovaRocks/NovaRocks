@@ -25,7 +25,6 @@ mod bulk_build;
 mod bulk_read;
 mod canonical_store;
 mod capture;
-mod compact;
 mod content_fingerprint;
 mod direct_int;
 mod export;
@@ -45,6 +44,7 @@ mod statistics;
 mod store;
 mod strategy;
 mod table;
+mod tail;
 mod variant;
 pub use table::{ContentKeyIndexSizing, estimate_content_key_index};
 #[cfg(test)]
@@ -124,7 +124,7 @@ pub(crate) use table::PresenceBatch;
     reason = "Names the frozen K batch result contract even when current consumers infer its returned type."
 )]
 pub(crate) use table::ProbeBatch;
-pub(crate) use table::{KeyIndex, KeyMatch};
+pub(crate) use table::{KeyIndex, KeyMatch, PendingIntern};
 
 use crate::{
     exec::pipeline::operator::{ConstructionFailure, InputConstructionOwner},
@@ -184,12 +184,14 @@ fn reserve_push<T>(
     let growth = push_growth(values)?;
     if let Some(layout) = growth.requested_backing {
         owner.request(layout)?;
-        values.try_reserve(1).map_err(|source| {
-            ExecutionFailure::from_domain(ValueError::Allocation {
-                requested: layout.size(),
-                source,
-            })
-        })?;
+        values
+            .try_reserve_exact(growth.requested_capacity - values.len())
+            .map_err(|source| {
+                ExecutionFailure::from_domain(ValueError::Allocation {
+                    requested: layout.size(),
+                    source,
+                })
+            })?;
     }
     checkpoint()
 }

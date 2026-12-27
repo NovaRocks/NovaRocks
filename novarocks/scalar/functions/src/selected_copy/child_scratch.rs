@@ -60,37 +60,39 @@ impl<T> ChildScratchVec<T> {
         value: T,
         request: &mut Option<&mut dyn FnMut(std::alloc::Layout) -> Result<(), E>>,
     ) -> Result<(), E> {
-        if let Self::Original(values) = self
-            && values.len() == values.capacity()
-            && size_of::<T>() != 0
-            && let Some(request) = request
-        {
-            // The original std Vec::push growth uses the pinned RawVec
-            // max(double capacity, required, min_non_zero_cap) rule.
-            let minimum = if size_of::<T>() == 1 {
-                8
-            } else if size_of::<T>() <= 1024 {
-                4
-            } else {
-                1
-            };
-            let required = values
-                .len()
-                .checked_add(1)
-                .ok_or_else(|| CopyError::arithmetic(Some(values.len() as u128 + 1)))?;
-            let count = values
-                .capacity()
-                .checked_mul(2)
-                .ok_or_else(|| CopyError::arithmetic(Some(values.capacity() as u128 * 2)))?
-                .max(required)
-                .max(minimum);
-            request(
-                std::alloc::Layout::array::<T>(count)
-                    .map_err(|source| CopyError::layout::<T>(count, source))?,
-            )?;
+        if let Self::Original(values) = self {
+            return Self::push_original(values, value, request);
         }
         self.try_push(value).map_err(Into::into)
     }
+    fn push_original<E: From<CopyError>>(
+        values: &mut Vec<T>,
+        value: T,
+        request: &mut Option<&mut dyn FnMut(std::alloc::Layout) -> Result<(), E>>,
+    ) -> Result<(), E> {
+        if values.len() == values.capacity() {
+            let growth = novarocks_scalar_types::owned_resources::vec::push_growth(values)
+                .map_err(|cause| CopyError::Control(crate::KernelFailure::from_domain(cause)))?;
+            if let Some(layout) = growth.requested_backing {
+                if let Some(request) = request {
+                    request(layout)?;
+                }
+                values
+                    .try_reserve_exact(growth.requested_capacity - values.len())
+                    .map_err(|source| {
+                        CopyError::Control(crate::KernelFailure::from_domain(
+                            crate::allocation_failure::AllocationRefusal::new(
+                                "copy child scratch growth",
+                                source,
+                            ),
+                        ))
+                    })?;
+            }
+        }
+        values.push(value);
+        Ok(())
+    }
+
     pub(super) fn try_with_capacity(
         capacity: usize,
         allocator: Option<&HostAggregateAllocator>,
@@ -142,17 +144,7 @@ impl<T> ChildScratchVec<T> {
     }
     pub(super) fn try_push(&mut self, value: T) -> Result<(), CopyError> {
         match self {
-            Self::Original(values) => {
-                values.try_reserve(1).map_err(|source| {
-                    CopyError::Control(crate::KernelFailure::from_domain(
-                        crate::allocation_failure::AllocationRefusal::new(
-                            "copy child scratch growth",
-                            source,
-                        ),
-                    ))
-                })?;
-                values.push(value);
-            }
+            Self::Original(values) => return Self::push_original(values, value, &mut None),
             Self::Hosted(values) => {
                 // Child validation and its first Data have already completed,
                 // exactly at the original push site. Admission happens now.
@@ -201,5 +193,4 @@ impl<'a, T> IntoIterator for &'a ChildScratchVec<T> {
 }
 
 #[cfg(test)]
-#[path = "child_scratch_tests.rs"]
 mod tests;

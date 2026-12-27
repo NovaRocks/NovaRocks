@@ -18,8 +18,8 @@
 //! CREATE-time source-field bindings for durable MV documents.
 //!
 //! SQL owns occurrence and field coordinates. The request-local catalog
-//! binding owns the exact provider metadata that analysis admitted. This
-//! module joins those two facts only after the provider projects opaque field
+//! binding owns the exact connector metadata that analysis admitted. This
+//! module joins those two facts only after the connector projects opaque field
 //! identities from that same metadata generation.
 
 pub(crate) use super::source_proof::MvViewBindingTarget;
@@ -105,7 +105,9 @@ pub(crate) struct MvNestedViewObservation {
     pub(crate) snapshot: Option<i64>,
     pub(crate) publication_snapshot: Option<i64>,
     pub(crate) publication_version: Option<i32>,
-    pub(crate) sources_exact: bool,
+    pub(crate) policy_applied: bool,
+    /// None means this read selected a publication without checking its sources.
+    pub(crate) sources_exact: Option<bool>,
     pub(crate) original_metadata: novarocks_connector_api::connector::ConnectorTableMetadata,
 }
 
@@ -117,7 +119,11 @@ impl MvNestedViewObservation {
             && self.snapshot == other.snapshot
             && self.publication_snapshot == other.publication_snapshot
             && self.publication_version == other.publication_version
-            && self.sources_exact == other.sources_exact
+            && self.policy_applied == other.policy_applied
+            && self
+                .sources_exact
+                .zip(other.sources_exact)
+                .is_none_or(|(a, b)| a == b)
             && self.original_metadata.identity == other.original_metadata.identity
             && self.original_metadata.table == other.original_metadata.table
     }
@@ -154,6 +160,7 @@ pub(crate) fn observe_mv_view_binding(
     let mut revisions = BTreeMap::new();
     let mut schemas = BTreeMap::new();
     let mut observed_paths = ObservedFieldPaths::new();
+    let mut inherited_policy = false;
     for relation in sql_facts.relation_occurrences() {
         let occurrence_id = relation.occurrence_id().get();
         if relation.read_selection() != SqlMvReadSelection::Current {
@@ -169,7 +176,7 @@ pub(crate) fn observe_mv_view_binding(
         let binding = bindings.binding(relation.binding()).map_err(invalid)?;
         let metadata = binding.source_metadata.as_ref().ok_or_else(|| {
             invalid(format!(
-                "MV source occurrence {occurrence_id} has no original provider metadata"
+                "MV source occurrence {occurrence_id} has no original connector metadata"
             ))
         })?;
         let lease = binding.admission.exact_planning_pin().map_err(invalid)?;
@@ -193,10 +200,10 @@ pub(crate) fn observe_mv_view_binding(
             .collect::<Vec<_>>();
         let fact = observer
             .observe_source_binding(&lease, metadata, &request, context.clone())
-            .map_err(|error| provider(error, "observe exact MV source binding"))?;
+            .map_err(|error| connector(error, "observe exact MV source binding"))?;
         let schema = observer
             .observe_source_schema(&lease, metadata, context.clone())
-            .map_err(|error| provider(error, "observe exact MV source schema"))?;
+            .map_err(|error| connector(error, "observe exact MV source schema"))?;
         validate_same_generation(metadata, &schema).map_err(invalid)?;
         let revision = match &binding.admission {
             // A Current reference in the view definition can resolve to a
@@ -206,9 +213,9 @@ pub(crate) fn observe_mv_view_binding(
                 .binding()
                 .metadata()
                 .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
-                .map_err(|error| provider(error, "freeze MV source data version"))?,
+                .map_err(|error| connector(error, "freeze MV source data version"))?,
         };
-        if fact.catalog_instance != metadata.identity.instance_id
+        if fact.catalog_instance != metadata.identity.catalog_name
             || fact.object_id != *schema.object_id()
             || revision.object_identity().value() != fact.object_id.as_bytes()
             || fact.paths.len() != request.len()
@@ -225,13 +232,13 @@ pub(crate) fn observe_mv_view_binding(
             != Some(ConnectorCanonicalReadPoint::Snapshot(observed_snapshot))
         {
             return Err(invalid(
-                "MV provider row visibility does not describe the original source snapshot",
+                "MV connector row visibility does not describe the original source snapshot",
             ));
         }
         let format =
             DataVersionFormat::from_issued_fact(revision.data_version()).map_err(codec_failure)?;
         let (object_id, _) = persist_exact_connector_revision(&revision)
-            .map_err(|error| provider(error, "persist exact MV source revision"))?;
+            .map_err(|error| connector(error, "persist exact MV source revision"))?;
         relations.push(
             bind_relation_fields(
                 relation,
@@ -243,7 +250,7 @@ pub(crate) fn observe_mv_view_binding(
         if fact.object_kind == MvSourceObjectKind::MaterializedView {
             let qualified = format!(
                 "{}.{}.{}",
-                metadata.identity.instance_id.as_str(),
+                metadata.identity.catalog_name.as_str(),
                 metadata.identity.namespace,
                 metadata.identity.table,
             );
@@ -259,6 +266,7 @@ pub(crate) fn observe_mv_view_binding(
             {
                 return Err(upstream_unavailable(&qualified));
             }
+            inherited_policy |= upstream.policy_applied;
             dependencies.push(nested_view_dependency(&fact, &object_id, upstream.version));
             view_sources.push((
                 view_source_name(&upstream.public_identity, upstream.version.uuid),
@@ -273,7 +281,7 @@ pub(crate) fn observe_mv_view_binding(
             .map(|((path, sql_path), requested)| {
                 if path.fields.len() != sql_path.fields.len() {
                     return Err(invalid(
-                        "MV provider paths do not cover the analyzed field coordinates",
+                        "MV connector paths do not cover the analyzed field coordinates",
                     ));
                 }
                 let nodes = path
@@ -282,7 +290,7 @@ pub(crate) fn observe_mv_view_binding(
                     .zip(sql_path.fields)
                     .map(|(node, sql_field)| {
                         Ok(BoundSourceNode {
-                            field_id: FieldIdentity::try_new(node.provider_field_id.to_vec())
+                            field_id: FieldIdentity::try_new(node.connector_field_id.to_vec())
                                 .map_err(|e| invalid(e.to_string()))?,
                             name_at_binding: sql_field.name,
                             required: node.required,
@@ -313,7 +321,7 @@ pub(crate) fn observe_mv_view_binding(
         });
         occurrences.push(BindingOccurrence {
             occurrence_id,
-            catalog_at_binding: metadata.identity.instance_id.as_str().to_owned(),
+            catalog_at_binding: metadata.identity.catalog_name.as_str().to_owned(),
             namespace_at_binding: metadata.identity.namespace.to_string(),
             relation_at_binding: metadata.identity.table.to_string(),
             qualifier_at_binding: relation.qualifier().to_owned(),
@@ -336,14 +344,14 @@ pub(crate) fn observe_mv_view_binding(
         });
         let identity = format!(
             "{}.{}.{}",
-            metadata.identity.instance_id.as_str(),
+            metadata.identity.catalog_name.as_str(),
             metadata.identity.namespace,
             metadata.identity.table
         );
         if let std::collections::btree_map::Entry::Vacant(entry) = schemas.entry(identity) {
             entry.insert(
                 storage::source_schema_from_spi(schema, &context)
-                    .map_err(|error| provider(error, "project MV base schema"))?,
+                    .map_err(|error| connector(error, "project MV base schema"))?,
             );
         }
         if revisions.insert(occurrence_id, revision).is_some() {
@@ -355,13 +363,14 @@ pub(crate) fn observe_mv_view_binding(
     let outputs = build_binding_outputs(sql_facts, &relations).map_err(invalid)?;
     let mut direct_output_sources = BTreeMap::new();
     for (sql, output) in sql_facts.outputs().iter().zip(&outputs) {
-        if let (Some(direct), [provider]) = (sql.direct_source(), output.source_fields.as_slice()) {
-            if direct.occurrence_id().get() != provider.occurrence_id {
+        if let (Some(direct), [connector]) = (sql.direct_source(), output.source_fields.as_slice())
+        {
+            if direct.occurrence_id().get() != connector.occurrence_id {
                 return Err(invalid(
                     "MV direct field belongs to another source occurrence",
                 ));
             }
-            direct_output_sources.insert(output.identity(), provider.clone());
+            direct_output_sources.insert(output.identity(), connector.clone());
         }
     }
     let replacement_output_sources = sql_facts
@@ -376,11 +385,11 @@ pub(crate) fn observe_mv_view_binding(
                         .zip(&outputs)
                         .filter(|(is_direct, _)| **is_direct)
                         .map(|(_, output)| {
-                            let mut providers = output
+                            let mut connectors = output
                                 .source_fields
                                 .iter()
                                 .filter(|field| field.occurrence_id == occurrence);
-                            match (providers.next(), providers.next()) {
+                            match (connectors.next(), connectors.next()) {
                                 (Some(field), None) => Ok((output.identity(), field.clone())),
                                 _ => Err(invalid(
                                     "MV replacement output lacks one exact source field",
@@ -393,12 +402,13 @@ pub(crate) fn observe_mv_view_binding(
                 .collect::<Result<_, _>>()
         })
         .transpose()?;
-    let view = bind_field_uses(
+    let mut view = bind_field_uses(
         view_input.target,
         sql_facts.field_uses(),
         &observed_paths,
         &context,
     )?;
+    view.policy_applied = inherited_policy;
     Ok(MvObservedBinding {
         relations,
         document: BindingDocument {
@@ -414,6 +424,96 @@ pub(crate) fn observe_mv_view_binding(
         replacement_output_sources,
         schemas,
     })
+}
+
+/// Only the policy expression's reads go into the private publication. The
+/// protected row itself is already represented by its definition occurrence.
+pub(crate) fn policy_sources(
+    policy: &novarocks_sql::compiler::SqlMvPolicyAnalysis,
+    bindings: &QueryTableBindingStore,
+) -> Result<
+    (
+        Vec<novarocks_connector_api::connector::ConnectorMvSourceState>,
+        novarocks_mv::persistence::codec::keyed::PolicyFreshness,
+    ),
+    MvApplicationError,
+> {
+    use novarocks_connector_api::connector::{ConnectorMvSourceName, ConnectorMvSourceState};
+    use novarocks_mv::persistence::codec::keyed::PolicyFreshness;
+    let mut sources = std::collections::BTreeSet::new();
+    let mut unversioned = policy.unversioned;
+    for view in &policy.views {
+        if let Some((uuid, version_id)) = view.iceberg_version() {
+            sources.insert(ConnectorMvSourceState::View {
+                source: view_source_name(view.identity(), uuid),
+                version_id,
+            });
+        } else {
+            unversioned = true;
+        }
+    }
+    let nested = bindings.mv_nested_view_reads();
+    for id in &policy.bindings {
+        let binding = bindings.binding(*id).map_err(invalid)?;
+        let (Some(metadata), Some(scan)) =
+            (&binding.source_metadata, &binding.scan_materialization)
+        else {
+            unversioned = true;
+            continue;
+        };
+        let revision = match scan
+            .planning_pin
+            .binding()
+            .metadata()
+            .exact_semantic_revision(&metadata.table, scan.selector)
+        {
+            Ok(revision) => revision,
+            Err(error)
+                if error.kind() == novarocks_connector_types::ConnectorErrorKind::Unsupported =>
+            {
+                unversioned = true;
+                continue;
+            }
+            Err(error) => return Err(connector(error, "observe policy input revision")),
+        };
+        let Some(ConnectorCanonicalReadPoint::Snapshot(snapshot_id)) =
+            revision.canonical_read_point()
+        else {
+            unversioned = true;
+            continue;
+        };
+        let Ok(uuid) = novarocks_mv::persistence::publication_facts::iceberg_source_uuid(
+            revision.object_identity().value(),
+        ) else {
+            unversioned = true;
+            continue;
+        };
+        if let Some(view) = nested.get(id) {
+            sources.insert(ConnectorMvSourceState::View {
+                source: view_source_name(&view.public_identity, view.version.uuid),
+                version_id: view.version.version_id,
+            });
+        }
+        sources.insert(ConnectorMvSourceState::Table {
+            source: ConnectorMvSourceName {
+                catalog: metadata.identity.catalog_name.as_str().to_owned(),
+                namespace: vec![metadata.identity.namespace.to_string()],
+                name: metadata.identity.table.to_string(),
+                uuid,
+            },
+            snapshot_id,
+            reference: (scan.selector == ConnectorReadSelector::Current || nested.contains_key(id))
+                .then(|| "main".to_owned()),
+        });
+    }
+    let freshness = if policy.non_deterministic {
+        PolicyFreshness::NonDeterministic
+    } else if unversioned {
+        PolicyFreshness::Unversioned
+    } else {
+        PolicyFreshness::Comparable
+    };
+    Ok((sources.into_iter().collect(), freshness))
 }
 
 fn view_source_name(
@@ -447,7 +547,7 @@ pub(crate) fn validate_saved_nested_sources(
             continue;
         };
         let storage = restore_persisted_object(object_id)
-            .map_err(|error| provider(error, "decode saved nested MV identity"))?;
+            .map_err(|error| connector(error, "decode saved nested MV identity"))?;
         if !nested_views.values().any(|upstream| {
             upstream.version.uuid == *view_uuid && upstream.storage_object == storage
         }) {
@@ -480,7 +580,7 @@ pub(crate) fn validate_saved_nested_sources(
             .or_else(|| {
                 captured.iter().find_map(|(_, binding)| {
                     let identity = &binding.source_metadata.as_ref()?.identity;
-                    (identity.instance_id.as_str() == occurrence.catalog_at_binding
+                    (identity.catalog_name.as_str() == occurrence.catalog_at_binding
                         && identity.namespace.as_ref() == occurrence.namespace_at_binding
                         && identity.table.as_ref() == occurrence.relation_at_binding)
                         .then_some(binding)
@@ -496,9 +596,9 @@ pub(crate) fn validate_saved_nested_sources(
             .binding()
             .metadata()
             .exact_semantic_revision(&metadata.table, ConnectorReadSelector::Current)
-            .map_err(|error| provider(error, "observe original nested MV identity"))?;
+            .map_err(|error| connector(error, "observe original nested MV identity"))?;
         let expected = restore_persisted_object(&occurrence.object_id)
-            .map_err(|error| provider(error, "decode saved nested MV identity"))?;
+            .map_err(|error| connector(error, "decode saved nested MV identity"))?;
         if exact.object_identity().value() != expected.as_bytes() {
             return Err(upstream_unavailable(&target));
         }
@@ -539,7 +639,7 @@ fn invalid(message: impl Into<String>) -> crate::mv::domain::application::MvAppl
         message,
     )
 }
-fn provider(
+fn connector(
     error: novarocks_connector_types::ConnectorError,
     context: impl std::fmt::Display,
 ) -> crate::mv::domain::application::MvApplicationError {
@@ -564,7 +664,7 @@ fn codec_failure(
 fn bind_relation_fields(
     relation: &SqlMvPersistenceRelationOccurrenceFacts,
     observed: &MvSourceSchemaObservation,
-    provider_object_id: bytes::Bytes,
+    connector_object_id: bytes::Bytes,
 ) -> Result<MvCreateRelationObservation, String> {
     let mut source_ordinals = std::collections::BTreeSet::new();
     let fields = relation
@@ -594,7 +694,7 @@ fn bind_relation_fields(
             Ok(MvCreateSourceFieldObservation {
                 field_ordinal: reference.field_ordinal(),
                 field_name: field.name().to_string(),
-                provider_field_id: field.provider_field_id().clone(),
+                connector_field_id: field.connector_field_id().clone(),
                 source_type: field.source_type().clone(),
                 nullable: field.nullable(),
             })
@@ -602,7 +702,7 @@ fn bind_relation_fields(
         .collect::<Result<Vec<_>, String>>()?;
     Ok(MvCreateRelationObservation {
         occurrence_id: relation.occurrence_id().get(),
-        provider_object_id,
+        connector_object_id,
         fields,
     })
 }
@@ -621,7 +721,7 @@ fn validate_same_generation(
     }
     // Connector metadata freezes the read schema, which on a row-lineage table
     // appends synthetic columns such as `_file`, `_pos` and `_row_id`. Those
-    // are query inputs, not declared fields, and the provider's source
+    // are query inputs, not declared fields, and the connector's source
     // observation reports only the declared ones.
     let declared = declared_metadata_fields(metadata)?;
     if declared.len() != observed.fields().len() {
@@ -681,16 +781,12 @@ mod tests {
     use novarocks_connector_api::connector::{
         ConnectorRequestContext, MvObservedSourceField, MvSourceSchemaObservation,
     };
-    use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
-    };
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity, ConnectorTableObjectId};
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            4096,
-            16 * 1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")
@@ -699,7 +795,7 @@ mod tests {
     #[test]
     fn generation_validation_rejects_misaligned_source_schema() {
         let identity = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+            catalog_name: CatalogName::parse("ice").expect("instance"),
             namespace: Arc::from("db"),
             table: Arc::from("source"),
         };
@@ -711,7 +807,7 @@ mod tests {
                 version: Some(Bytes::from_static(b"schema-1")),
                 statistics_data_version: None,
                 table: novarocks_connector_types::ConnectorTableHandle::try_new(
-                    identity.instance_id.clone(),
+                    identity.catalog_name.clone(),
                     Bytes::from_static(b"provider-table"),
                 )
                 .expect("table handle"),

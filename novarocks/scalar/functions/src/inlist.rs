@@ -124,15 +124,15 @@ impl InRows {
     fn record_selected_equalities<E>(
         &mut self,
         equalities: &BooleanArray,
-        parents: &[usize],
+        parents: crate::Selection<'_>,
         observer: &mut dyn FnMut(InObservation) -> Result<(), E>,
     ) -> Result<(), InError<E>> {
-        if equalities.len() != parents.len() {
+        if equalities.len() != parents.len() || parents.batch_rows() != self.len {
             return Err(InError::Operation(contract(
                 "IN equality length differs from its selected rows",
             )));
         }
-        for (parent, result) in parents.iter().copied().zip(equalities.iter()) {
+        for (parent, result) in parents.iter().zip(equalities.iter()) {
             observe(observer, InObservation::Step)?;
             self.record_equality(parent, result)
                 .map_err(InError::Operation)?;
@@ -215,7 +215,7 @@ impl MembershipEqualities {
     pub fn apply_to_selected_observed<E>(
         &self,
         state: &mut InRows,
-        parents: &[usize],
+        parents: crate::Selection<'_>,
         observer: &mut dyn FnMut(InObservation) -> Result<(), E>,
     ) -> Result<(), InError<E>> {
         state.record_selected_equalities(&self.array, parents, observer)
@@ -362,24 +362,6 @@ enum MembershipEquality {
     Json,
 }
 
-/// Flat comparisons selected for a real membership overload do not defer
-/// equality to the fallible comparison phase. The caller still has to prove
-/// the original argument occurrences independently.
-pub fn selection_has_streaming_equality(selected: &crate::FunctionBindingSelection) -> bool {
-    use novarocks_scalar_types::{FunctionArgumentType, OperatorFunction};
-
-    let [
-        FunctionArgumentType::Value(probe),
-        FunctionArgumentType::CandidateGroup { .. },
-    ] = selected.argument_types.as_ref()
-    else {
-        return false;
-    };
-    selected.overload.as_str() == OperatorFunction::IN_LIST_OVERLOAD
-        && !is_json(probe)
-        && !PreparedCompositeComparisonRecipe::uses_typed_key_relation(probe)
-}
-
 fn is_json(source: &novarocks_scalar_types::FunctionValueType) -> bool {
     source.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
         && source.data_type() == &DataType::LargeBinary
@@ -452,7 +434,7 @@ impl MembershipEquality {
     }
 }
 
-pub(crate) fn candidate_group_profile(
+pub fn candidate_group_profile(
     probe: &novarocks_scalar_types::FunctionValueType,
     element: &novarocks_scalar_types::FunctionValueType,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -755,13 +737,16 @@ impl MembershipComparison {
         &self,
         probe: &mut JsonProbeKeys,
         candidate: &ArrayRef,
-        parents: &[usize],
+        parents: crate::Selection<'_>,
         proven_constant: Option<(&ConstantValue, &mut JsonConstantKeyCache)>,
         host: Option<Arc<dyn AggregateStateAllocator>>,
         control: &dyn KernelEvaluationControl,
         observer: &mut dyn FnMut(InObservation) -> Result<(), E>,
     ) -> Result<MembershipEqualities, InError<E>> {
-        if !self.uses_json_keys() || (candidate.len() != parents.len() && candidate.len() != 1) {
+        if !self.uses_json_keys()
+            || parents.batch_rows() != probe.keys.len()
+            || (candidate.len() != parents.len() && candidate.len() != 1)
+        {
             return Err(InError::Operation(contract(
                 "IN JSON candidate differs from its selected membership comparison",
             )));
@@ -770,7 +755,7 @@ impl MembershipComparison {
         let control = KernelControlObservation::new(control);
         control.checkpoint(0).map_err(InError::Operation)?;
         let mut nullable = candidate.null_count() != 0;
-        for &parent in parents {
+        for parent in parents.iter() {
             observe(observer, InObservation::Step)?;
             let key = probe
                 .prepare_at(parent, &control)
@@ -812,7 +797,9 @@ impl MembershipComparison {
                     dynamic = json_key_at(candidate, row, &allocator, &control)?;
                     dynamic.as_ref()
                 };
-                let left = probe.keys[parents[row]].as_ref().and_then(Option::as_ref);
+                let left = probe.keys[parents.row(row).expect("comparison ordinal is selected")]
+                    .as_ref()
+                    .and_then(Option::as_ref);
                 match (left, right) {
                     (Some(left), Some(right)) => left.equals_observed(right, &control).map(Some),
                     _ => Ok(None),

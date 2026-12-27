@@ -22,68 +22,100 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::{
-    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorPublicationAuthority, ConnectorPublicationOperation,
+    ConnectorReadReferenceFactsRequest, ConnectorRequestContext, ConnectorRequestInitiation,
     ConnectorTableRequest, ConnectorTableResolution,
 };
 use novarocks_connector_types::ConnectorReadReferenceFacts;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
+    LakePublicationDisposition,
 };
+#[cfg(test)]
+use novarocks_resource_api::stop::StopSource;
 
-struct QueryStopRelay {
-    relay: Option<tokio::task::AbortHandle>,
-}
+struct QueryPublication(novarocks_query::api::StatementPublication);
+struct QueryOperation(novarocks_query::cancellation::PublicationOperation);
 
-impl Drop for QueryStopRelay {
-    fn drop(&mut self) {
-        if let Some(relay) = self.relay.take() {
-            relay.abort();
-        }
+impl ConnectorPublicationAuthority for QueryPublication {
+    fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+        Some(Arc::new(QueryOperation(self.0.operation()?)))
     }
 }
 
-pub(crate) fn query_connector_request_context_on_runtime(
-    runtime: &tokio::runtime::Handle,
+impl ConnectorPublicationOperation for QueryOperation {
+    fn authorize(&self) -> bool {
+        self.0.authorize()
+    }
+
+    fn observe(
+        &self,
+        disposition: Option<LakePublicationDisposition>,
+        confirmed_deletion: bool,
+        finished: bool,
+    ) {
+        self.0.observe(
+            novarocks_query::api::PublicationFacts {
+                disposition: disposition.map(crate::query::external_effect_from_lake),
+                confirmed_deletion,
+            },
+            finished,
+        );
+    }
+}
+
+/// Wait for one read-only Connector call, or for its request to stop.
+///
+/// A planning segment ends only when its future returns, so a Connector that
+/// does not notice the stop must not keep an expired segment waiting.
+pub(crate) async fn until_stopped<T, E: From<ConnectorError>>(
+    context: &ConnectorRequestContext,
+    call: impl Future<Output = Result<T, E>>,
+) -> Result<T, E> {
+    tokio::select! {
+        biased;
+        () = context.stop().stopped() => Err(ConnectorError::observed_cancellation(
+            "Connector read was stopped",
+        )
+        .into()),
+        result = call => result,
+    }
+}
+
+pub(crate) fn query_connector_request_context(
     deadline: Instant,
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
-    let stop = ConnectorStopOwner::new();
-    let relay = if cancellation.is_cancelled() {
-        stop.request_stop();
-        None
-    } else {
-        let source = cancellation.clone();
-        let owner = stop.clone();
-        Some(
-            runtime
-                .spawn(async move {
-                    source.cancelled().await;
-                    owner.request_stop();
-                })
-                .abort_handle(),
-        )
-    };
+    ConnectorRequestContext::try_new(deadline, cancellation.stop_token(), identity)
+        .map(|request| match request.initiation() {
+            ConnectorRequestInitiation::Statement => {
+                request.with_statement_publication(cancellation.publication().map(|original| {
+                    Arc::new(QueryPublication(original)) as Arc<dyn ConnectorPublicationAuthority>
+                }))
+            }
+            ConnectorRequestInitiation::Background => request,
+        })
+        .map_err(|error| error.to_string())
+}
+
+pub(crate) fn background_request_context(
+    stop: novarocks_resource_api::stop::StopToken,
+) -> Result<ConnectorRequestContext, ConnectorError> {
     ConnectorRequestContext::try_new(
-        deadline,
-        stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        identity,
+        ungoverned_connector_deadline(),
+        stop,
+        novarocks_connector_types::OperationIdentity::Background,
     )
-    .map(|request| request.with_stop_lifetime(Arc::new(QueryStopRelay { relay })))
-    .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 pub fn connector_request_context(
-    stop: novarocks_connector_api::connector::ConnectorStopView,
+    stop: novarocks_resource_api::stop::StopToken,
 ) -> Result<ConnectorRequestContext, String> {
     ConnectorRequestContext::try_new(
         ungoverned_connector_deadline(),
         stop,
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .map_err(|error| error.to_string())
@@ -92,27 +124,22 @@ pub fn connector_request_context(
 /// Freeze connector request facts from the admitted coordinator statement.
 ///
 /// Coordinator-owned typed command capabilities use this same constructor so
-/// provider requests share the statement cancellation identity and options.
+/// connector requests share the statement cancellation identity and options.
 #[cfg(test)]
 pub fn connector_request_context_for_query(
     cancellation: novarocks_query::cancellation::QueryCancellationView,
 ) -> Result<ConnectorRequestContext, String> {
-    let runtime = tokio::runtime::Handle::try_current()
-        .map_err(|_| "connector query cancellation requires the FE runtime".to_string())?;
-    connector_request_context_for_query_on_runtime(
-        &runtime,
+    statement_request_context(
         cancellation,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
 }
 
-pub(crate) fn connector_request_context_for_query_on_runtime(
-    runtime: &tokio::runtime::Handle,
+pub(crate) fn statement_request_context(
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     identity: novarocks_connector_types::OperationIdentity,
 ) -> Result<ConnectorRequestContext, String> {
-    query_connector_request_context_on_runtime(
-        runtime,
+    query_connector_request_context(
         cancellation
             .deadline()
             .unwrap_or_else(ungoverned_connector_deadline),
@@ -127,16 +154,6 @@ pub(crate) fn connector_request_context_for_query_on_runtime(
 pub fn connector_request_context_for_execution(
     query_options: Option<&QueryOptions>,
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-) -> Result<ConnectorRequestContext, String> {
-    let runtime = tokio::runtime::Handle::try_current()
-        .map_err(|_| "connector query cancellation requires the FE runtime".to_string())?;
-    connector_request_context_for_execution_on_runtime(query_options, execution, &runtime)
-}
-
-pub(crate) fn connector_request_context_for_execution_on_runtime(
-    query_options: Option<&QueryOptions>,
-    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
-    runtime: &tokio::runtime::Handle,
 ) -> Result<ConnectorRequestContext, String> {
     let deadline = match execution
         .deadline()
@@ -153,8 +170,7 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
     let caller = execution
         .connector_identity()
         .ok_or("Missing admitted statement identity")?;
-    let context = query_connector_request_context_on_runtime(
-        runtime,
+    let context = query_connector_request_context(
         deadline,
         execution.cancellation().clone(),
         novarocks_connector_types::OperationIdentity::Statement(caller.clone()),
@@ -170,7 +186,7 @@ pub(crate) fn connector_request_context_for_execution_on_runtime(
 }
 
 fn ungoverned_connector_deadline() -> Instant {
-    Instant::now() + Duration::from_secs(300)
+    tokio::time::Instant::now().into_std() + Duration::from_secs(300)
 }
 
 pub fn validate_request_context(context: &ConnectorRequestContext) -> Result<(), String> {
@@ -207,171 +223,11 @@ pub(crate) fn test_statement_settings() -> novarocks_sql::sql_mode::SqlSemanticS
 
 #[cfg(test)]
 pub fn test_request_context() -> ConnectorRequestContext {
-    connector_request_context(ConnectorStopOwner::new().view())
-        .expect("test connector request context")
+    connector_request_context(StopSource::new().view()).expect("test connector request context")
 }
 
 #[cfg(test)]
-mod request_context_tests {
-    use std::time::{Duration, Instant};
-
-    use super::connector_request_context_for_execution;
-    use novarocks_cluster_types::ClusterRole;
-    use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-    use novarocks_query::api::WorkerTopologySnapshot;
-    use novarocks_query::cancellation::{QueryCancellationReason, QueryCancellationSource};
-    use novarocks_sql::compiler::SessionOptimizerSettings;
-
-    #[tokio::test]
-    async fn connector_context_preserves_admitted_deadline_and_cancellation() {
-        let cancellation = QueryCancellationSource::new();
-        let deadline = Instant::now() + Duration::from_secs(17);
-        let request = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db".to_string(),
-            ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(41),
-            Some(deadline),
-            cancellation.view(),
-            SessionOptimizerSettings::default(),
-            crate::connector::test_statement_settings(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-
-        let configured =
-            super::QueryOptions::from_proto(novarocks_proto::novarocks::QueryOptions {
-                query_max_run_time_ms: Some(50),
-                ..Default::default()
-            });
-        let connector =
-            connector_request_context_for_execution(Some(&configured), request.execution())
-                .unwrap();
-        assert_eq!(
-            connector.identity(),
-            &novarocks_connector_types::OperationIdentity::Statement(
-                request.connector_identity().unwrap().clone()
-            )
-        );
-        assert_eq!(
-            crate::query_execution::compiler::typed_connector_session(&connector)
-                .unwrap()
-                .user(),
-            "alice"
-        );
-        assert_eq!(connector.deadline(), deadline);
-        assert!(!connector.is_cancelled());
-        let stop = connector.stop().clone();
-        let stopped = stop.stopped();
-
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-        tokio::time::timeout(Duration::from_secs(1), stopped)
-            .await
-            .expect("query cancellation wakes connector stop");
-        assert!(request.execution().cancellation().is_cancelled());
-        assert!(connector.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn connector_context_without_admitted_deadline_uses_bounded_fallback() {
-        let request = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db".to_string(),
-            ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(43),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings::default(),
-            crate::connector::test_statement_settings(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-        let before = Instant::now();
-        let connector = connector_request_context_for_execution(None, request.execution()).unwrap();
-        assert!(connector.deadline() > before);
-        assert!(!connector.stop().is_stopped());
-
-        let configured =
-            super::QueryOptions::from_proto(novarocks_proto::novarocks::QueryOptions {
-                query_max_run_time_ms: Some(50),
-                ..Default::default()
-            });
-        let missing =
-            connector_request_context_for_execution(Some(&configured), request.execution())
-                .err()
-                .expect("an explicit query run time needs the admitted deadline");
-        assert_eq!(
-            missing,
-            "configured query run time has no admitted deadline"
-        );
-    }
-
-    #[tokio::test]
-    async fn post_effect_context_keeps_query_stop_relay_alive() {
-        let cancellation = QueryCancellationSource::new();
-        let request = super::connector_request_context_for_query(cancellation.view())
-            .expect("query connector context");
-        let post_effect = request.after_external_effect();
-        let stop = post_effect.stop().clone();
-
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-        tokio::time::timeout(Duration::from_secs(1), stop.stopped())
-            .await
-            .expect("post-effect request keeps cancellation relay alive");
-        assert!(post_effect.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn cloned_context_keeps_query_stop_relay_alive() {
-        let cancellation = QueryCancellationSource::new();
-        let request = super::connector_request_context_for_query(cancellation.view())
-            .expect("query connector context");
-        let retained = request.clone();
-        drop(request);
-
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-        tokio::time::timeout(Duration::from_secs(1), retained.stop().stopped())
-            .await
-            .expect("cloned request keeps cancellation relay alive");
-        assert!(retained.is_cancelled());
-    }
-
-    #[tokio::test]
-    async fn pre_cancelled_query_installs_stopped_context_immediately() {
-        let cancellation = QueryCancellationSource::new();
-        cancellation.request(QueryCancellationReason::ClientDisconnected);
-
-        let request = super::connector_request_context_for_query(cancellation.view())
-            .expect("query connector context");
-        assert!(request.is_cancelled());
-        tokio::time::timeout(Duration::from_secs(1), request.stop().stopped())
-            .await
-            .expect("pre-cancelled query stop is immediately observable");
-    }
-
-    #[test]
-    fn query_context_without_runtime_fails_explicitly() {
-        let cancellation = QueryCancellationSource::new();
-        let error = super::connector_request_context_for_query(cancellation.view())
-            .err()
-            .expect("query context must reject absent runtime");
-        assert!(error.contains("requires the FE runtime"));
-    }
-}
+mod tests;
 
 fn metadata_binding(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
@@ -387,10 +243,10 @@ pub(crate) fn metadata_binding_typed(
     controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     catalog: &str,
 ) -> Result<novarocks_connector_api::connector::ConnectorControlPlanningPin, ConnectorError> {
-    let instance_id = ConnectorInstanceId::parse(catalog).map_err(|error| {
+    let catalog_name = CatalogName::parse(catalog).map_err(|error| {
         ConnectorError::new(ConnectorErrorKind::InvalidRequest, error.to_string())
     })?;
-    controls.acquire_current(&instance_id)
+    controls.acquire_current(&catalog_name)
 }
 
 /// Await namespace existence using the same exact planning generation.
@@ -402,14 +258,14 @@ pub(crate) async fn metadata_namespace_exists_async(
 ) -> Result<bool, ConnectorError> {
     validate_request_context_typed(&context)?;
     let binding = metadata_binding_typed(controls, catalog)?;
-    let instance_id = binding.binding().descriptor().instance_id.clone();
+    let catalog_name = binding.binding().descriptor().catalog_name.clone();
     let exists = binding
         .binding()
         .metadata()
         .namespace_exists_async(
             novarocks_connector_api::connector::ConnectorNamespaceRequest {
                 namespace: novarocks_connector_types::ConnectorNamespaceIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: Arc::from(namespace),
                 },
                 context: context.clone(),
@@ -421,7 +277,7 @@ pub(crate) async fn metadata_namespace_exists_async(
 }
 
 /// Attach a query-attempt vended-credential collector to one exact catalog
-/// generation. Every provider metadata entry point that can transitively load
+/// generation. Every connector metadata entry point that can transitively load
 /// a table must use this adapter; callers may not recreate an unbound context
 /// after query admission.
 pub(crate) fn context_for_planning_pin(
@@ -457,14 +313,14 @@ pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
     namespace: &str,
     table: &str,
 ) -> Result<ConnectorReadReferenceFacts, String> {
-    let instance_id = binding.binding().descriptor().instance_id.clone();
+    let catalog_name = binding.binding().descriptor().catalog_name.clone();
     let context = context_for_planning_pin(&binding, context)?;
     binding
         .binding()
         .metadata()
         .read_reference_facts_async(ConnectorReadReferenceFactsRequest {
             table: ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -476,7 +332,7 @@ pub(crate) async fn metadata_read_reference_facts_with_planning_pin_async(
 
 /// Load the exact connector metadata admitted by a retained planning pin.
 ///
-/// Consumers that need provider-owned interpretation must pass this value to
+/// Consumers that need connector-owned interpretation must pass this value to
 /// a composition-injected application port.  They must not decode the opaque
 /// table handle or reopen the current connector generation themselves.
 pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
@@ -486,14 +342,14 @@ pub(crate) fn metadata_load_connector_table_with_planning_pin_typed(
     table: &str,
     resolution: ConnectorTableResolution,
 ) -> Result<novarocks_connector_api::connector::ConnectorTableMetadata, ConnectorError> {
-    let instance_id = binding.binding().descriptor().instance_id.clone();
+    let catalog_name = binding.binding().descriptor().catalog_name.clone();
     let context = context_for_planning_pin_typed(binding, context)?;
     binding
         .binding()
         .metadata()
         .load_coordinator_table(ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from(namespace),
                 table: Arc::from(table),
             },
@@ -538,7 +394,7 @@ pub(crate) fn sql_columns_from_connector_metadata(
         .collect()
 }
 
-/// Require the provider's Current metadata before consuming any write facts.
+/// Require the connector's Current metadata before consuming any write facts.
 /// The same marker distinguishes an unpartitioned Current table (`Some([])`)
 /// from a Historical read projection (`None`).
 pub(crate) fn require_current_write_authority(
@@ -550,7 +406,7 @@ pub(crate) fn require_current_write_authority(
     Ok(())
 }
 
-/// Borrow the complete current Provider declaration. The original Field
+/// Borrow the complete current Connector declaration. The original Field
 /// attributes stay with W; absence explicitly uses the complete read binding.
 pub(crate) fn connector_write_input(
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
@@ -581,7 +437,7 @@ pub(crate) fn connector_write_input(
     .map_err(|error| error.to_string())
 }
 
-/// Project the provider's complete value contract to its declared write layout.
+/// Project the connector's complete value contract to its declared write layout.
 /// A physical target override changes representation and preserves every
 /// semantic child; it cannot infer or erase a domain from format annotations.
 pub(crate) fn connector_write_column(
@@ -621,7 +477,7 @@ pub(crate) fn connector_write_column(
     .map_err(|error| format!("invalid connector write column `{}`: {error}", field.name()))
 }
 
-/// Materialize SQL facts from the provider's complete value declaration. The
+/// Materialize SQL facts from the connector's complete value declaration. The
 /// source Arrow schema is never a logical-domain author at this boundary.
 pub(crate) fn sql_column_from_connector_binding(
     name: &str,
@@ -629,25 +485,6 @@ pub(crate) fn sql_column_from_connector_binding(
     planning_facts: &novarocks_connector_types::ConnectorTablePlanningFacts,
     ordinal: usize,
 ) -> Result<novarocks_catalog_types::schema::ColumnDef, String> {
-    use novarocks_connector_types::ConnectorTableColumnSemanticKind;
-    use novarocks_scalar_types::ValueLogicalType;
-    let declared = match planning_facts
-        .column_facts()
-        .get(ordinal)
-        .map(|fact| fact.semantic_kind())
-    {
-        Some(ConnectorTableColumnSemanticKind::Bitmap) => Some(ValueLogicalType::Bitmap),
-        Some(ConnectorTableColumnSemanticKind::Hll) => Some(ValueLogicalType::Hll),
-        None | Some(ConnectorTableColumnSemanticKind::None) => None,
-        Some(_) => return Err("unsupported connector column semantic fact".into()),
-    };
-    if let Some(domain) = declared
-        && binding.logical_type() != domain
-    {
-        return Err(format!(
-            "connector column `{name}` value declaration conflicts with its semantic fact"
-        ));
-    }
     novarocks_catalog_types::schema::ColumnDef::from_value_type(
         name.to_owned(),
         binding.clone(),
@@ -656,9 +493,9 @@ pub(crate) fn sql_column_from_connector_binding(
     .map_err(|error| error.to_string())
 }
 
-/// Read the write default a provider published for one frozen schema ordinal.
+/// Read the write default a connector published for one frozen schema ordinal.
 ///
-/// Facts are optional by contract: a provider with no column defaults returns
+/// Facts are optional by contract: a connector with no column defaults returns
 /// empty facts, and the column then behaves exactly as it did before defaults
 /// were expressible.
 pub fn connector_write_default_at(
@@ -766,20 +603,16 @@ pub fn acquire_metadata_planning_pin(
 
 #[cfg(test)]
 mod source_value_type_tests {
-    use super::{
-        sql_column_from_connector_binding, sql_columns_from_connector_metadata,
-        test_request_context,
-    };
-    use arrow::datatypes::{DataType, Field, Schema, SchemaRef};
+    use super::{sql_column_from_connector_binding, sql_columns_from_connector_metadata};
+    use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_catalog_types::schema::{ColumnDefault, SqlType};
     use novarocks_connector_types::{
-        ConnectorColumnDefault, ConnectorInstanceId, ConnectorTableDefinitionFacts,
-        ConnectorTableHandle, ConnectorTableIdentity,
+        CatalogName, ConnectorColumnDefault, ConnectorTableDefinitionFacts, ConnectorTableHandle,
+        ConnectorTableIdentity,
     };
     use novarocks_connector_types::{
         ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-        ConnectorTableColumnSemanticKind as K, ConnectorTableColumnVisibility as V,
-        ConnectorTablePlanningFacts,
+        ConnectorTableColumnVisibility as V, ConnectorTablePlanningFacts,
     };
     use novarocks_scalar_types::{
         FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType as L, ValueTypeRef,
@@ -787,29 +620,6 @@ mod source_value_type_tests {
     };
     use novarocks_sql::column_value_type::ColumnValueType;
     use std::sync::Arc;
-
-    fn facts(schema: &SchemaRef, kinds: &[K]) -> ConnectorTablePlanningFacts {
-        ConnectorTablePlanningFacts::try_new(
-            schema,
-            kinds
-                .iter()
-                .enumerate()
-                .map(|(ordinal, kind)| {
-                    ConnectorTableColumnPlanningFact::new(
-                        ordinal as u32,
-                        V::Sql,
-                        *kind,
-                        ConnectorTableColumnRole::Ordinary,
-                    )
-                })
-                .collect(),
-            vec![],
-            vec![],
-            vec![],
-            test_request_context().max_total_payload_bytes(),
-        )
-        .unwrap()
-    }
 
     #[test]
     fn authored_uuid_and_variant_field_roots_reach_exact_catalog_value_types() {
@@ -832,7 +642,7 @@ mod source_value_type_tests {
     }
 
     #[test]
-    fn complete_nested_provider_declaration_preserves_domains_and_normalized_dictionary_layout() {
+    fn complete_nested_connector_declaration_preserves_domains_and_normalized_dictionary_layout() {
         let uuid = ValueTypeRef::try_new(ValueKind::Nominal(L::Uuid), false, S::pure()).unwrap();
         let variant =
             ValueTypeRef::try_new(ValueKind::Nominal(L::Variant), true, S::pure()).unwrap();
@@ -898,47 +708,13 @@ mod source_value_type_tests {
     }
 
     #[test]
-    fn checked_provider_declaration_refuses_wrong_carriers() {
+    fn checked_connector_declaration_refuses_wrong_carriers() {
         for (carrier, domain) in [
             (DataType::FixedSizeBinary(15), L::Uuid),
             (DataType::Utf8, L::Uuid),
             (DataType::Binary, L::Variant),
         ] {
             assert!(FunctionValueType::try_with_logical_type(carrier, true, domain).is_err());
-        }
-    }
-
-    #[test]
-    fn independent_bitmap_hll_facts_require_the_complete_declaration_to_agree() {
-        for (kind, logical, other) in [(K::Bitmap, L::Bitmap, L::Hll), (K::Hll, L::Hll, L::Bitmap)]
-        {
-            let source = Arc::new(Schema::new(vec![Field::new(
-                "blob",
-                DataType::Binary,
-                true,
-            )]));
-            let signed = facts(&source, &[kind]);
-            let matching =
-                FunctionValueType::try_with_logical_type(DataType::Binary, true, logical).unwrap();
-            assert_eq!(
-                sql_column_from_connector_binding("blob", &matching, &signed, 0)
-                    .unwrap()
-                    .declared_value_type()
-                    .unwrap(),
-                matching
-            );
-            let mismatch =
-                FunctionValueType::try_with_logical_type(DataType::Binary, true, other).unwrap();
-            assert!(sql_column_from_connector_binding("blob", &mismatch, &signed, 0).is_err());
-            assert!(
-                sql_column_from_connector_binding(
-                    "blob",
-                    &FunctionValueType::new(DataType::Binary, true),
-                    &signed,
-                    0
-                )
-                .is_err()
-            );
         }
     }
 
@@ -959,7 +735,6 @@ mod source_value_type_tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     V::Sql,
-                    K::None,
                     ConnectorTableColumnRole::Ordinary,
                 )
                 .with_write_default(Some(ConnectorColumnDefault::Binary(
@@ -976,7 +751,6 @@ mod source_value_type_tests {
             vec![],
             vec![],
             vec![],
-            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
         let historical = ConnectorTablePlanningFacts::try_new_snapshot_source(
@@ -984,14 +758,13 @@ mod source_value_type_tests {
             current.column_facts().to_vec(),
             vec![],
             vec![],
-            test_request_context().max_total_payload_bytes(),
         )
         .unwrap();
-        let instance = ConnectorInstanceId::parse("test").unwrap();
+        let selected_catalog_name = CatalogName::parse("test").unwrap();
         let metadata = crate::connector::schema_creation::declared_test_metadata(
             ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("source"),
                 },
@@ -999,8 +772,11 @@ mod source_value_type_tests {
                 definition_facts: ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance, bytes::Bytes::from_static(b"table"))
-                    .unwrap(),
+                table: ConnectorTableHandle::try_new(
+                    selected_catalog_name,
+                    bytes::Bytes::from_static(b"table"),
+                )
+                .unwrap(),
             },
             source,
             vec![FunctionValueType::new(DataType::LargeBinary, true)],
@@ -1060,26 +836,19 @@ mod source_value_type_tests {
             ConnectorTableColumnPlanningFact::new(
                 ordinal as u32,
                 visibility,
-                K::None,
                 ConnectorTableColumnRole::Ordinary,
             )
             .with_write_default(Some(default))
         })
         .collect();
-        let planning = ConnectorTablePlanningFacts::try_new(
-            &source,
-            declarations,
-            vec![],
-            vec![],
-            vec![],
-            test_request_context().max_total_payload_bytes(),
-        )
-        .unwrap();
-        let instance = ConnectorInstanceId::parse("test").unwrap();
+        let planning =
+            ConnectorTablePlanningFacts::try_new(&source, declarations, vec![], vec![], vec![])
+                .unwrap();
+        let selected_catalog_name = CatalogName::parse("test").unwrap();
         let metadata = crate::connector::schema_creation::declared_test_metadata(
             ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("source"),
                 },
@@ -1087,8 +856,11 @@ mod source_value_type_tests {
                 definition_facts: ConnectorTableDefinitionFacts::empty(),
                 version: None,
                 statistics_data_version: None,
-                table: ConnectorTableHandle::try_new(instance, bytes::Bytes::from_static(b"table"))
-                    .unwrap(),
+                table: ConnectorTableHandle::try_new(
+                    selected_catalog_name,
+                    bytes::Bytes::from_static(b"table"),
+                )
+                .unwrap(),
             },
             source,
             vec![
@@ -1116,7 +888,7 @@ mod source_value_type_tests {
     fn column_names_never_author_domains() {
         for (name, carrier) in [
             ("variant", DataType::LargeBinary),
-            ("hll", DataType::Binary),
+            ("json", DataType::Binary),
             ("uuid", DataType::FixedSizeBinary(16)),
         ] {
             let physical = FunctionValueType::new(carrier, true);

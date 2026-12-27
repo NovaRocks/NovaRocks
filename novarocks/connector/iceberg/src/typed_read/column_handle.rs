@@ -20,7 +20,7 @@
 //! A column handle is the only physical binding this stack uses: a base
 //! column's Iceberg field ID, the dereference path of field IDs below it, and
 //! the exact Iceberg types of both ends. No ordinal, no name fallback, and no
-//! provider-private payload participates in identity, so a rename or a
+//! connector-private payload participates in identity, so a rename or a
 //! reordering of the table schema cannot silently rebind a read.
 //!
 //! Column handles are also the key type of every [`TupleDomain`] the Iceberg
@@ -37,7 +37,6 @@ use novarocks_connector_types::{
     Bound, ConnectorValue, ConnectorValueType, Domain, Range, TupleDomain, ValueSet,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::MAX_JSON_BYTES;
 
 use crate::iceberg::spec::{NestedField, PrimitiveType, Schema, Type};
 
@@ -376,15 +375,6 @@ impl IcebergColumnHandle {
                 "iceberg column dereference path field ids must be positive",
             ));
         }
-        if let Some(comment) = comment.as_deref()
-            && comment.len() > MAX_JSON_BYTES
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg column comment exceeds the hard limit",
-            ));
-        }
-
         // The declared projected type must be exactly what the path resolves
         // to. Without this the handle could claim a type the file can never
         // produce, and the mismatch would only surface as a reader failure.
@@ -640,12 +630,6 @@ fn top_level_field(schema: &Schema, field_id: i32) -> Result<&NestedField, Conne
 pub(crate) fn parse_type(json: &str, what: &'static str) -> Result<Type, ConnectorError> {
     if json.is_empty() {
         return Err(invalid(format!("iceberg column {what} must not be empty")));
-    }
-    if json.len() > MAX_JSON_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("iceberg column {what} exceeds the hard limit"),
-        ));
     }
     crate::metadata_json::from_str::<Type>(json).map_err(|error| {
         invalid(format!(
@@ -931,7 +915,7 @@ fn decode_value_type(raw: &dto::ValueType) -> Result<ConnectorValueType, Connect
     }
 }
 
-fn encode_value(value: &ConnectorValue) -> dto::Value {
+pub(crate) fn encode_value(value: &ConnectorValue) -> dto::Value {
     let value = match value {
         ConnectorValue::Boolean(value) => dto::value::Value::Boolean(*value),
         ConnectorValue::TinyInt(value) => dto::value::Value::TinyInt(i32::from(*value)),
@@ -1054,14 +1038,28 @@ fn decode_value_set(raw: &dto::ValueSet) -> Result<ValueSet, ConnectorError> {
     ValueSet::of_ranges(value_type, ranges)
 }
 
-fn encode_range(range: &Range) -> dto::Range {
-    dto::Range {
-        low: Some(encode_bound(range.low())),
-        high: Some(encode_bound(range.high())),
-    }
+pub(crate) fn encode_range(range: &Range) -> dto::Range {
+    use dto::range::Kind;
+    let kind = match range.single_value() {
+        Some(point) => Kind::Point(encode_value(point)),
+        None => Kind::Interval(dto::RangeInterval {
+            low: Some(encode_bound(range.low())),
+            high: Some(encode_bound(range.high())),
+        }),
+    };
+    dto::Range { kind: Some(kind) }
 }
 
 fn decode_range(raw: &dto::Range, value_type: ConnectorValueType) -> Result<Range, ConnectorError> {
+    use dto::range::Kind;
+    let raw = match raw
+        .kind
+        .as_ref()
+        .ok_or_else(|| invalid("range requires a kind"))?
+    {
+        Kind::Point(value) => return decode_value(value, value_type).map(Range::equal),
+        Kind::Interval(interval) => interval,
+    };
     let low = raw
         .low
         .as_ref()
@@ -1325,9 +1323,9 @@ pub(super) mod tests {
             ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
         };
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorDecodeLedger,
-            ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId,
-            ConnectorProviderId, MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+            ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorName,
+            MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         };
         let depth = novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH;
         let mut field = NestedField::optional(
@@ -1345,9 +1343,9 @@ pub(super) mod tests {
         let column = IcebergColumnHandle::base_column(&field).unwrap();
         let payload = IcebergReadWireCodec.encode_private(&column).unwrap();
         let header = ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             ConnectorCodecCategory::ReadColumn,
@@ -1372,6 +1370,35 @@ pub(super) mod tests {
         let error = ColumnIdentity::from_nested_field(&beyond).unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert!(error.message().contains(&depth.to_string()));
+    }
+
+    #[test]
+    fn point_ranges_keep_typed_selection_and_null_allowed() {
+        let ty = ConnectorValueType::BigInt;
+        let domain = Domain::new(
+            ValueSet::of_ranges(
+                ty,
+                vec![
+                    Range::equal(ConnectorValue::BigInt(-2)),
+                    Range::equal(ConnectorValue::BigInt(5)),
+                ],
+            )
+            .unwrap(),
+            true,
+        );
+        let mut encoded = encode_domain(&domain);
+        assert_eq!(decode_domain(&encoded).unwrap(), domain);
+        let ranges = &mut encoded.values.as_mut().unwrap().ranges;
+        assert_eq!(ranges.len(), 2);
+        assert!(
+            ranges
+                .iter()
+                .all(|r| matches!(r.kind, Some(dto::range::Kind::Point(_))))
+        );
+        ranges[0].kind = Some(dto::range::Kind::Point(encode_value(
+            &ConnectorValue::Boolean(false),
+        )));
+        assert!(decode_domain(&encoded).is_err());
     }
 
     #[test]

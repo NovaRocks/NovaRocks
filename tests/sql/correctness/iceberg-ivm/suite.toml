@@ -93,6 +93,10 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
+[case_conditions.iceberg_ivm_a11_complete_mapping_rebind]
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+
 [case_conditions.iceberg_ivm_a11_full_rebuild_after_evolution]
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
@@ -241,9 +245,12 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 
 [case_conditions.iceberg_ivm_delete_applicability]
+spark = true
+explicit_only = true
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Official Iceberg Java writers publish equality deletes, deletion vectors and file removal through the Spark container." }
 
 [case_conditions.iceberg_ivm_fan_in_aggregate_union]
 catalogs = ["ice_rest"]
@@ -391,12 +398,6 @@ rest_isolation = "mv"
 env_inputs = []
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
-[case_conditions.iceberg_mv_target_enumeration_incomplete]
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
-env_inputs = []
-sequential_reason = { kind = "derived" }
-
 [case_conditions.iceberg_rest_ivm_change_op_delta_source]
 catalogs = ["ice_rest", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
@@ -457,16 +458,16 @@ catalogs = ["ice_rest"]
 rest_isolation = "mv"
 
 [case_conditions.spark_rest_minio_v3_mv_refresh]
+spark = true
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark writes the base table that NovaRocks refreshes from." }
 
 [functional]
 primary = "mv.refresh"
 
 [case_functions.iceberg_mv_delete_verification_insufficient]
-primary = "mv.publication"
-
-[case_functions.iceberg_mv_target_enumeration_incomplete]
 primary = "mv.publication"
 
 [case_selection_groups]

@@ -18,7 +18,7 @@
 //! Connector-neutral materialized-view application mechanics.
 //!
 //! This crate owns only current-process product mechanics: candidate isolation
-//! and target/publication runtime state. Provider lake packages, SQL rewrite
+//! and target/publication runtime state. Connector lake packages, SQL rewrite
 //! proofs, query bindings, and physical execution stay at their respective
 //! boundaries.
 
@@ -37,22 +37,16 @@ pub mod activity;
 pub mod aggregate_refresh;
 pub mod candidate;
 pub mod dependency;
-mod dependency_validation;
 pub mod freshness;
 pub mod management;
 pub mod persistence;
 pub mod ports;
-pub mod process_runtime;
 pub mod product;
 pub mod publication;
-pub mod readiness;
 pub mod refresh_failure;
-pub mod repository;
-mod repository_metrics;
+pub mod rewrite_index;
 pub mod service;
 pub mod session_properties;
-pub mod state_family;
-pub mod state_store_repository;
 #[cfg(test)]
 mod test_admission;
 

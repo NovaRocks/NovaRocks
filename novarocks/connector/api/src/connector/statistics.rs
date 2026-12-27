@@ -15,23 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only provider-neutral statistics contract.
+//! FE-only connector-neutral statistics contract.
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
 //! Design: ADR-0080 (docs/adr/ADR-0080-statistics-evidence-four-dimension-model.md)
+//! Design: ADR-0388 (docs/adr/ADR-0388-reuse-each-columns-nearest-ndv-sketch.md)
 
 mod scoped_cpu;
 pub use scoped_cpu::*;
 
 use novarocks_connector_types::{
-    MAX_CONNECTOR_STATISTICS_COLUMNS, MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES,
     StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence, StatisticsMetricRequest,
-    StatisticsReceipt, StatisticsScanColumn, TableStatisticsSummary,
-};
-#[cfg(test)]
-use novarocks_connector_types::{
-    StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetric,
-    StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
-    StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
+    StatisticsScanColumn, TableStatisticsSummary,
 };
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -41,14 +35,14 @@ use arrow_schema::DataType;
 use bytes::Bytes;
 
 use super::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind,
     ConnectorMetadataMaintenanceIoProfile, ConnectorMutationOperationId,
     ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
     ConnectorRetainedPayload, ConnectorTableHandle, ConnectorTableRequest, ExternalMutationEffect,
-    ExternalMutationFinalization, ExternalMutationOutcome, ProviderBindingEpoch,
+    ExternalMutationFinalization, ExternalMutationOutcome, LocalConnectorBindingEpoch,
 };
 
-/// Provider-neutral identity of one artifact expected from ordinary execution.
+/// Connector-neutral identity of one artifact expected from ordinary execution.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactIdentity {
     input_fields: Vec<i32>,
@@ -74,19 +68,8 @@ impl StatisticsArtifactIdentity {
         input_fields: impl ExactSizeIterator<Item = i32>,
         blob_type: &str,
     ) -> Result<(), ConnectorError> {
-        let fields = input_fields.len();
-        if fields == 0 || fields > MAX_CONNECTOR_STATISTICS_COLUMNS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "statistics artifact input fields must be non-empty positive field IDs",
-            ));
-        }
-        let mut scratch = [0_i32; MAX_CONNECTOR_STATISTICS_COLUMNS];
-        let scratch = &mut scratch[..fields];
-        for (field, input) in scratch.iter_mut().zip(input_fields) {
-            *field = input;
-        }
-        if scratch.iter().any(|field| *field <= 0) {
+        let mut scratch = input_fields.collect::<Vec<_>>();
+        if scratch.is_empty() || scratch.iter().any(|field| *field <= 0) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics artifact input fields must be non-empty positive field IDs",
@@ -99,10 +82,10 @@ impl StatisticsArtifactIdentity {
                 "statistics artifact input fields must not repeat a field ID",
             ));
         }
-        if blob_type.is_empty() || blob_type.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES {
+        if blob_type.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "statistics artifact blob type is empty or exceeds the payload limit",
+                "statistics artifact blob type must not be empty",
             ));
         }
         Ok(())
@@ -141,7 +124,7 @@ impl std::hash::Hash for StatisticsArtifactIdentity {
     }
 }
 
-/// One ordinary global aggregate selected by the provider for a pinned field.
+/// One ordinary global aggregate selected by the connector for a pinned field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct StatisticsRequiredAggregation {
     input: StatisticsScanColumn,
@@ -156,11 +139,10 @@ impl StatisticsRequiredAggregation {
         artifact: StatisticsArtifactIdentity,
     ) -> Result<Self, ConnectorError> {
         let function_name = function_name.into();
-        if function_name.is_empty() || function_name.len() > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
-        {
+        if function_name.is_empty() {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "statistics aggregate function name is empty or exceeds the payload limit",
+                "statistics aggregate function name must not be empty",
             ));
         }
         Ok(Self {
@@ -183,8 +165,7 @@ impl StatisticsRequiredAggregation {
     }
 }
 
-/// Generic long-form artifact row produced after an ordinary aggregate and
-/// Unpivot. This carrier contains no provider session or catalog authority.
+/// An aggregate result paired with its original connector requirement.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactDraft {
     identity: StatisticsArtifactIdentity,
@@ -329,17 +310,6 @@ impl StatisticsArtifactDraft {
 fn validate_artifact_properties(
     properties: &BTreeMap<String, String>,
 ) -> Result<(), ConnectorError> {
-    let property_bytes = properties.iter().try_fold(0usize, |total, (key, value)| {
-        total
-            .checked_add(key.len())
-            .and_then(|value_total| value_total.checked_add(value.len()))
-    });
-    if property_bytes.is_none_or(|bytes| bytes > MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "statistics artifact properties exceed the payload limit",
-        ));
-    }
     if properties.keys().any(|key| key.is_empty()) {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -369,7 +339,7 @@ impl AsRef<[u8]> for RetainedArtifactBody {
     }
 }
 
-/// Retained decomposition for provider normalization and assembly. Borrowing
+/// Retained decomposition for connector normalization and assembly. Borrowing
 /// metadata does not detach it; cloning this carrier retains the same holder.
 #[derive(Clone, Debug)]
 pub struct StatisticsArtifactParts {
@@ -410,7 +380,7 @@ pub struct StatisticsCollectionStartRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// Provider planning facts separated from the FE-local publication authority.
+/// Connector planning facts separated from the FE-local publication authority.
 /// The type is intentionally not cloneable or serializable.
 pub struct StatisticsCollectionStart<S: ?Sized = dyn StatisticsCollectionSession> {
     table: ConnectorTableHandle,
@@ -542,10 +512,9 @@ fn validate_collection_start(
 pub enum StatisticsPublicationReady {
     Committed {
         effect: ExternalMutationEffect,
-        receipt: StatisticsReceipt,
         finalization: ExternalMutationFinalization,
     },
-    Settled(ExternalMutationOutcome<StatisticsReceipt>),
+    Settled(ExternalMutationOutcome<()>),
 }
 
 /// Closing observes the SAME operation. Unknown publication retains its
@@ -553,7 +522,7 @@ pub enum StatisticsPublicationReady {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum StatisticsPublicationClose {
     Observed {
-        outcome: ExternalMutationOutcome<StatisticsReceipt>,
+        outcome: ExternalMutationOutcome<()>,
         /// Actual disposal evidence is separate from cumulative diagnostics.
         owned_objects_disposed: bool,
     },
@@ -576,19 +545,19 @@ fn async_collection_unsupported() -> ConnectorError {
 /// FE-local, single-use publication authority. It has no serialization or
 /// cloning surface. Both `finish` and `abort` consume the authority, so a
 /// caller must explicitly converge every session it starts rather than
-/// treating `Drop` as provider cleanup.
+/// treating `Drop` as connector cleanup.
 pub trait StatisticsCollectionSession: Send {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn operation_id(&self) -> ConnectorMutationOperationId;
     fn expectations(&self) -> &[StatisticsArtifactIdentity];
 
     fn finish(
         self: Box<Self>,
         artifacts: Vec<StatisticsArtifactDraft>,
-    ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError>;
+    ) -> Result<ExternalMutationOutcome<()>, ConnectorError>;
 
-    /// Abandons a collection before publication and releases provider-local
+    /// Abandons a collection before publication and releases connector-local
     /// state such as an uncommitted transaction frontier.
     fn abort(self: Box<Self>) -> Result<(), ConnectorError>;
 }
@@ -596,8 +565,8 @@ pub trait StatisticsCollectionSession: Send {
 /// The supervised session exposes only borrowing operations. It cannot call
 /// the legacy consuming finish/abort API after installing a publication source.
 pub trait AsyncStatisticsCollectionSession: Send {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn operation_id(&self) -> ConnectorMutationOperationId;
     fn expectations(&self) -> &[StatisticsArtifactIdentity];
     fn io_profile(&self) -> Result<ConnectorMetadataMaintenanceIoProfile, ConnectorError> {
@@ -640,12 +609,12 @@ pub struct StatisticsReadRequest {
     /// The read as it stands after negotiation, when one has happened.
     ///
     /// Statistics for a table and statistics for a read of that table are
-    /// different numbers: once a provider has taken on a predicate, the rows it
+    /// different numbers: once a connector has taken on a predicate, the rows it
     /// will actually return are the pruned ones, and a caller reasoning about
     /// cost needs those rather than the whole table's. `None` asks about the
     /// table itself, which is all a caller can ask before any negotiation.
     ///
-    /// A provider that cannot answer for a narrowed read answers for the table;
+    /// A connector that cannot answer for a narrowed read answers for the table;
     /// that is a weaker answer, never a wrong one.
     pub narrowed_read: Option<crate::connector::read_stack::runtime::ConnectorReadTableHandle>,
     pub data_version: StatisticsDataVersion,
@@ -664,8 +633,8 @@ pub struct StatisticsSummaryReadResult {
 
 /// Read-only half of the FE-only statistics capability.
 pub trait StatisticsReader: Send + Sync {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn read_statistics(
         &self,
         request: StatisticsReadRequest,
@@ -717,7 +686,7 @@ pub trait StatisticsReader: Send + Sync {
 }
 
 /// Optional collection and publication half of a connector statistics
-/// capability. Providers without this trait remain valid readers.
+/// capability. Connectors without this trait remain valid readers.
 pub trait StatisticsCollection: Send + Sync {
     fn analyze_property_declarations(
         &self,
@@ -728,7 +697,7 @@ pub trait StatisticsCollection: Send + Sync {
         ))
     }
 
-    /// The sealed production Provider manifest's concrete original phase
+    /// The sealed production Connector manifest's concrete original phase
     /// Source. None supports no scoped phase; descriptor equality is not a
     /// factory qualification. This never registers a new executor or runner.
     fn scoped_cpu_source_type_id(&self) -> Option<std::any::TypeId> {
@@ -745,8 +714,8 @@ pub trait StatisticsCollection: Send + Sync {
     ) -> StatisticsSessionFuture<'_, AsyncStatisticsCollectionStart> {
         Box::pin(async { Err(async_collection_unsupported()) })
     }
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
     fn begin_collection(
         &self,
         request: StatisticsCollectionStartRequest,
@@ -766,14 +735,14 @@ pub trait ConnectorStatistics: StatisticsReader {
 pub trait ConnectorStatisticsResolver: Send + Sync {
     fn acquire_current_statistics(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorStatisticsSession, ConnectorError>;
 }
 
 #[derive(Clone)]
 pub struct ConnectorStatisticsSession {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     statistics: Arc<dyn ConnectorStatistics>,
     _release: Arc<StatisticsReleaseGuard>,
 }
@@ -784,8 +753,8 @@ struct StatisticsReleaseGuard {
 
 impl ConnectorStatisticsSession {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         statistics: Arc<dyn ConnectorStatistics>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
@@ -800,10 +769,10 @@ impl ConnectorStatisticsSession {
         })
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     /// Read property declarations from the same retained statistics generation.
@@ -857,7 +826,7 @@ impl ConnectorStatisticsSession {
         request: ConnectorTableRequest,
         original: ConnectorOriginalResultScope,
     ) -> Result<Arc<dyn StatisticsSummaryReadOriginal>, ConnectorError> {
-        if request.table.instance_id != self.descriptor.instance_id {
+        if request.table.catalog_name != self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics summary table has a foreign lease",
@@ -920,7 +889,7 @@ impl ConnectorStatisticsSession {
             required_aggregations,
             session,
         } = start;
-        // The actual Provider's scoped schema CPU source already validated
+        // The actual Connector's scoped schema CPU source already validated
         // requirements/expectations. Only this private wrapper moves that same
         // validated collection; it never copies or rebuilds its facts.
         Ok(StatisticsCollectionStart {
@@ -1006,7 +975,7 @@ impl ConnectorStatisticsSession {
     }
 
     fn validate_table(&self, table: &ConnectorTableHandle) -> Result<(), ConnectorError> {
-        if table.owner() != &self.descriptor.instance_id {
+        if table.owner() != &self.descriptor.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "statistics request does not match its lease instance",
@@ -1044,10 +1013,10 @@ impl AsyncStatisticsCollectionSession
     ) -> StatisticsSessionFuture<'a, StatisticsPublicationClose> {
         self.inner.close_publication_async(current)
     }
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.inner.descriptor()
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.inner.incarnation()
     }
     fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -1061,11 +1030,11 @@ impl AsyncStatisticsCollectionSession
 impl StatisticsCollectionSession
     for GenerationPinnedStatisticsSession<dyn StatisticsCollectionSession>
 {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.inner.descriptor()
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.inner.incarnation()
     }
 
@@ -1080,7 +1049,7 @@ impl StatisticsCollectionSession
     fn finish(
         self: Box<Self>,
         artifacts: Vec<StatisticsArtifactDraft>,
-    ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
+    ) -> Result<ExternalMutationOutcome<()>, ConnectorError> {
         let Self {
             inner,
             _statistics_session,
@@ -1109,8 +1078,8 @@ impl Drop for StatisticsReleaseGuard {
 }
 
 pub(crate) fn validate_statistics_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     statistics: &dyn ConnectorStatistics,
 ) -> Result<(), ConnectorError> {
     if statistics.descriptor() != descriptor || statistics.incarnation() != incarnation {
@@ -1135,18 +1104,18 @@ mod tests {
     use super::*;
 
     struct TestSession {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         expectations: Vec<StatisticsArtifactIdentity>,
     }
 
     impl StatisticsCollectionSession for TestSession {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -1161,7 +1130,7 @@ mod tests {
         fn finish(
             self: Box<Self>,
             _artifacts: Vec<StatisticsArtifactDraft>,
-        ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
+        ) -> Result<ExternalMutationOutcome<()>, ConnectorError> {
             unreachable!("contract construction tests never finish the session")
         }
 
@@ -1170,10 +1139,10 @@ mod tests {
         }
     }
 
-    fn test_descriptor() -> ConnectorInstanceDescriptor {
-        ConnectorInstanceDescriptor {
-            provider_id: crate::connector::ConnectorProviderId::parse("test").unwrap(),
-            instance_id: ConnectorInstanceId::parse("test.instance").unwrap(),
+    fn test_descriptor() -> CatalogConnectorBinding {
+        CatalogConnectorBinding {
+            connector_name: crate::connector::ConnectorName::parse("test").unwrap(),
+            catalog_name: CatalogName::parse("test.instance").unwrap(),
         }
     }
 
@@ -1198,8 +1167,6 @@ mod tests {
             (ValueLogicalType::Physical, DataType::Int64),
             (ValueLogicalType::Json, DataType::LargeBinary),
             (ValueLogicalType::Variant, DataType::LargeBinary),
-            (ValueLogicalType::Hll, DataType::Binary),
-            (ValueLogicalType::Bitmap, DataType::LargeBinary),
             (ValueLogicalType::Object, DataType::Binary),
             (ValueLogicalType::Percentile, DataType::LargeBinary),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
@@ -1333,8 +1300,6 @@ mod tests {
         for logical_type in [
             ValueLogicalType::Json,
             ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
             ValueLogicalType::Object,
             ValueLogicalType::Percentile,
             ValueLogicalType::LargeInt,
@@ -1394,23 +1359,23 @@ mod tests {
     fn test_session(expectations: Vec<StatisticsArtifactIdentity>) -> Box<TestSession> {
         Box::new(TestSession {
             descriptor: test_descriptor(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
             operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
             expectations,
         })
     }
 
     struct WrongOperationStatistics {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
     }
 
     impl StatisticsReader for WrongOperationStatistics {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -1423,11 +1388,11 @@ mod tests {
     }
 
     impl StatisticsCollection for WrongOperationStatistics {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -1458,42 +1423,7 @@ mod tests {
     }
 
     fn data_version(token: &'static [u8]) -> StatisticsDataVersion {
-        StatisticsDataVersion::try_new(Bytes::from_static(token)).expect("data version")
-    }
-
-    fn revision() -> StatisticsEvidenceRevision {
-        StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-1")).expect("revision")
-    }
-
-    fn theta() -> StatisticsMetric {
-        StatisticsMetric::ThetaNdv {
-            column: Arc::from("k"),
-        }
-    }
-
-    fn observation(
-        basis: StatisticsDataVersion,
-        nature: StatisticsNumericNature,
-        relation: StatisticsBasisRelation,
-    ) -> StatisticsMetricObservation {
-        StatisticsMetricObservation::new(
-            StatisticsMetricValue::F64(7.0),
-            basis,
-            StatisticsMetricSource::ProviderArtifact,
-            nature,
-            relation,
-        )
-    }
-
-    fn evidence(
-        metrics: BTreeMap<StatisticsMetric, StatisticsMetricState>,
-    ) -> Result<StatisticsEvidence, ConnectorError> {
-        StatisticsEvidence::try_new(
-            data_version(b"data-v1"),
-            revision(),
-            StatisticsRowCoverage::AllVisibleRows,
-            metrics,
-        )
+        StatisticsDataVersion::new(Bytes::from_static(token))
     }
 
     #[test]
@@ -1506,7 +1436,7 @@ mod tests {
             .collect();
         let error = match StatisticsCollectionStart::try_new(
             ConnectorTableHandle::try_new(
-                test_descriptor().instance_id,
+                test_descriptor().catalog_name,
                 Bytes::from_static(b"table"),
             )
             .unwrap(),
@@ -1522,17 +1452,6 @@ mod tests {
     }
 
     #[test]
-    fn artifact_identity_preserves_order_but_rejects_duplicate_fields() {
-        let identity = StatisticsArtifactIdentity::try_new(vec![2, 1], "test/blob")
-            .expect("ordered composite identity");
-        assert_eq!(identity.input_fields(), &[2, 1]);
-
-        let error = StatisticsArtifactIdentity::try_new(vec![1, 1], "test/blob")
-            .expect_err("duplicate field identity must fail closed");
-        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-    }
-
-    #[test]
     fn collection_start_rejects_duplicate_requirements_and_missing_read_pin() {
         let duplicate = vec![requirement(1, 0), requirement(1, 1)];
         let expectations = duplicate
@@ -1540,7 +1459,7 @@ mod tests {
             .map(|requirement| requirement.artifact().clone())
             .collect();
         let table = ConnectorTableHandle::try_new(
-            test_descriptor().instance_id,
+            test_descriptor().catalog_name,
             Bytes::from_static(b"table"),
         )
         .unwrap();
@@ -1572,9 +1491,9 @@ mod tests {
     #[test]
     fn lease_rejects_a_session_for_a_different_operation_before_execution() {
         let descriptor = test_descriptor();
-        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let table = ConnectorTableHandle::try_new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             Bytes::from_static(b"table"),
         )
         .unwrap();
@@ -1590,9 +1509,7 @@ mod tests {
         .expect("lease");
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(1),
-            crate::connector::ConnectorStopOwner::new().view(),
-            1024,
-            1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context");
@@ -1604,177 +1521,6 @@ mod tests {
             context,
         });
         assert!(matches!(result, Err(error) if error.kind() == ConnectorErrorKind::CorruptData));
-    }
-
-    #[test]
-    fn theta_ndv_cannot_be_reported_as_exact_even_on_the_queried_version() {
-        for nature in [
-            StatisticsNumericNature::Exact,
-            StatisticsNumericNature::UpperBound,
-            StatisticsNumericNature::LowerBound,
-        ] {
-            let error = evidence(BTreeMap::from([(
-                theta(),
-                StatisticsMetricState::Available(observation(
-                    data_version(b"data-v1"),
-                    nature,
-                    StatisticsBasisRelation::Identical,
-                )),
-            )]))
-            .expect_err("sketch-derived NDV must not claim a non-approximate nature");
-            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        }
-
-        evidence(BTreeMap::from([(
-            theta(),
-            StatisticsMetricState::Available(observation(
-                data_version(b"data-v1"),
-                StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::Identical,
-            )),
-        )]))
-        .expect("two-sided approximate Theta NDV is the only admissible labelling");
-    }
-
-    #[test]
-    fn a_metric_measured_on_the_queried_version_cannot_claim_different_rows() {
-        let same_basis_claiming_divergence = evidence(BTreeMap::from([(
-            StatisticsMetric::RowCount,
-            StatisticsMetricState::Available(observation(
-                data_version(b"data-v1"),
-                StatisticsNumericNature::Exact,
-                StatisticsBasisRelation::BasisIsSuperset,
-            )),
-        )]));
-        assert!(same_basis_claiming_divergence.is_err());
-
-        evidence(BTreeMap::from([(
-            StatisticsMetric::RowCount,
-            StatisticsMetricState::Available(observation(
-                data_version(b"data-v0"),
-                StatisticsNumericNature::Exact,
-                StatisticsBasisRelation::BasisIsSuperset,
-            )),
-        )]))
-        .expect("an older basis paired with a non-identical relation is the normal ancestor case");
-    }
-
-    /// A compaction writes new files over the same logical rows. Such a basis is
-    /// an older version whose row set is nonetheless identical, so the model has
-    /// to be able to say both things at once — tying `Identical` to version
-    /// equality would make this case inexpressible.
-    #[test]
-    fn an_older_basis_may_still_hold_the_same_rows() {
-        let rewritten = evidence(BTreeMap::from([(
-            theta(),
-            StatisticsMetricState::Available(observation(
-                data_version(b"data-v0"),
-                StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::Identical,
-            )),
-        )]))
-        .expect("a rewrite-only ancestor basis is identical in rows, not in version");
-
-        let Some(StatisticsMetricState::Available(observation)) = rewritten.metrics().get(&theta())
-        else {
-            panic!("metric must be available");
-        };
-        assert_ne!(observation.basis_version(), rewritten.data_version());
-        assert!(
-            observation.describes_queried_rows(),
-            "an identical row set is admissible however old the snapshot is"
-        );
-    }
-
-    #[test]
-    fn one_evidence_carries_exact_bounded_and_ancestor_metrics_without_cross_contamination() {
-        let evidence = evidence(BTreeMap::from([
-            (
-                StatisticsMetric::RowCount,
-                StatisticsMetricState::Available(observation(
-                    data_version(b"data-v1"),
-                    StatisticsNumericNature::Exact,
-                    StatisticsBasisRelation::Identical,
-                )),
-            ),
-            (
-                StatisticsMetric::Maximum {
-                    column: Arc::from("k"),
-                },
-                StatisticsMetricState::Available(observation(
-                    data_version(b"data-v1"),
-                    StatisticsNumericNature::UpperBound,
-                    StatisticsBasisRelation::Identical,
-                )),
-            ),
-            (
-                theta(),
-                StatisticsMetricState::Available(observation(
-                    data_version(b"data-v0"),
-                    StatisticsNumericNature::TwoSidedApproximate,
-                    StatisticsBasisRelation::BasisIsSuperset,
-                )),
-            ),
-        ]))
-        .expect("mixed-provenance evidence is the point of the per-metric model");
-
-        let metrics = evidence.metrics();
-        let nature = |metric: &StatisticsMetric| match metrics.get(metric) {
-            Some(StatisticsMetricState::Available(observation)) => observation.numeric_nature(),
-            _ => panic!("metric must be available"),
-        };
-        assert_eq!(
-            nature(&StatisticsMetric::RowCount),
-            StatisticsNumericNature::Exact
-        );
-        assert_eq!(
-            nature(&StatisticsMetric::Maximum {
-                column: Arc::from("k")
-            }),
-            StatisticsNumericNature::UpperBound
-        );
-        assert_eq!(
-            nature(&theta()),
-            StatisticsNumericNature::TwoSidedApproximate
-        );
-        assert_eq!(
-            evidence.row_coverage(),
-            StatisticsRowCoverage::AllVisibleRows
-        );
-    }
-
-    #[test]
-    fn only_the_basis_decides_admission_never_the_numeric_nature() {
-        let queried = data_version(b"data-v1");
-
-        for nature in [
-            StatisticsNumericNature::Exact,
-            StatisticsNumericNature::UpperBound,
-            StatisticsNumericNature::LowerBound,
-            StatisticsNumericNature::TwoSidedApproximate,
-        ] {
-            assert!(
-                observation(queried.clone(), nature, StatisticsBasisRelation::Identical)
-                    .describes_queried_rows(),
-                "{nature:?} measured on the queried version still describes it"
-            );
-        }
-
-        for relation in [
-            StatisticsBasisRelation::BasisIsSubset,
-            StatisticsBasisRelation::BasisIsSuperset,
-            StatisticsBasisRelation::Incomparable,
-        ] {
-            assert!(
-                !observation(
-                    data_version(b"data-v0"),
-                    StatisticsNumericNature::Exact,
-                    relation
-                )
-                .describes_queried_rows(),
-                "an exact value on a {relation:?} basis still describes other rows"
-            );
-        }
     }
 }
 

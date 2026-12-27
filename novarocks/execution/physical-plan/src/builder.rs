@@ -16,7 +16,7 @@
 // under the License.
 
 #[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+use crate::testkit::unit_fixture::DefinitionFixture;
 use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
@@ -28,21 +28,16 @@ use crate::{
     BoundExprSet, BoundExprSetBuilder, Edge, EdgeId, ExprKind, ExprNode, ExprPort, Fragment,
     FragmentId, FragmentParts, FragmentSink, NodeId, NodeKind, OutputPort, PhysicalNode,
     PhysicalPlan, PhysicalPlanParts, PipelineDopDomain, PlanAnnotation, PlanVersionId, ResultPort,
-    RootOrdinal, RuntimeFilter, RuntimeFilterId, UnitLimits, ValidationErrors, ValueDef, ValueId,
-    ValueOrigin, ValueType, validate_fragment_definition, validate_plan,
+    RootOrdinal, RuntimeFilter, RuntimeFilterId, ValidationErrors, ValueDef, ValueId, ValueOrigin,
+    ValueType, validate_fragment_definition, validate_plan,
 };
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) mod fixture_constants;
 mod nullability_rebind;
 mod structure;
 pub use nullability_rebind::{NullabilityRebindError, UnpublishedNullabilityEditor};
 pub use structure::FragmentStructureError;
-pub(crate) use structure::admit_structure_counts;
-
-#[cfg(test)]
-#[path = "builder/structure_tests.rs"]
-mod structure_tests;
 
 /// Mutable construction state. It cannot be encoded or scheduled as a complete
 /// plan. A structural definition still requires actual call/property proofs
@@ -107,11 +102,7 @@ impl FragmentBuilder {
                 "node already has an installed unit",
             ));
         }
-        Ok(self.unit_builders.entry(node).or_insert_with(|| {
-            BoundExprSetBuilder::new(UnitLimits {
-                expression_semantic_depth: crate::PlanLimits::FROZEN.expression_semantic_depth,
-            })
-        }))
+        Ok(self.unit_builders.entry(node).or_default())
     }
 
     /// Transfer the original draft to its caller for sealing after final rebind.
@@ -122,7 +113,7 @@ impl FragmentBuilder {
     }
 
     /// Exact input declarations, in the node's input order. A Scan sees only
-    /// its provider outputs.
+    /// its connector outputs.
     pub fn node_ports(&self, node: NodeId) -> Result<Vec<ExprPort>, BuildError> {
         let definition = self
             .nodes
@@ -130,8 +121,8 @@ impl FragmentBuilder {
             .ok_or(BuildError::UnitState(node, "node is not defined"))?;
         let columns: Vec<Vec<ValueId>> = match &definition.kind {
             NodeKind::Scan {
-                provider_outputs, ..
-            } => vec![provider_outputs.iter().map(|(_, v)| *v).collect()],
+                connector_outputs, ..
+            } => vec![connector_outputs.iter().map(|(_, v)| *v).collect()],
             _ => definition
                 .inputs
                 .iter()
@@ -399,8 +390,7 @@ impl FragmentBuilder {
             return Err(BuildError::OrderingWithoutKeys(node));
         }
         let ordering = self
-            .draft_ordering_keys(node, partition_by, &order_by)
-            .unwrap_or_default()
+            .draft_ordering_keys(node, partition_by, &order_by)?
             .into_boxed_slice();
         let (output_properties, required) =
             self.passthrough_ordering_properties(node, input, &mode, ordering)?;
@@ -432,13 +422,12 @@ impl FragmentBuilder {
         offset: u64,
         phase: crate::TopNPhase,
     ) -> Result<(), BuildError> {
-        let require_singleton = !matches!(phase, crate::TopNPhase::Partial { .. });
+        let require_singleton = !matches!(phase, crate::TopNPhase::Partial);
         if order_by.is_empty() {
             return Err(BuildError::OrderingWithoutKeys(node));
         }
         let ordering = self
-            .draft_ordering_keys(node, &[], &order_by)
-            .unwrap_or_default()
+            .draft_ordering_keys(node, &[], &order_by)?
             .into_boxed_slice();
         let mode = if require_singleton {
             crate::SortMode::Global
@@ -771,9 +760,9 @@ impl FragmentBuilder {
         })
     }
 
-    /// Adds a provider scan.
+    /// Adds a connector scan.
     ///
-    /// A scan's properties are the relation's own: the provider stated what its
+    /// A scan's properties are the relation's own: the connector stated what its
     /// read delivers, so restating it on the node is only a chance to disagree
     /// with it.
     pub fn add_scan(
@@ -1088,14 +1077,17 @@ impl FragmentBuilder {
         node: NodeId,
         partition: &[crate::SortExpr],
         order: &[crate::SortExpr],
-    ) -> Option<Vec<crate::OrderingKey>> {
+    ) -> Result<Vec<crate::OrderingKey>, BuildError> {
         partition
             .iter()
             .chain(order)
             .map(|item| {
-                let expression = self.require_owned_expression(node, item.expr).ok()?;
-                let value = expression.kind.input_value()?;
-                Some(crate::OrderingKey {
+                let expression = self.require_owned_expression(node, item.expr)?;
+                let value = expression
+                    .kind
+                    .input_value()
+                    .ok_or(BuildError::OrderingRequiresInput(node, item.expr))?;
+                Ok(crate::OrderingKey {
                     value,
                     direction: item.direction,
                     null_ordering: item.null_ordering,
@@ -1419,26 +1411,6 @@ impl PlanBuilder {
                     crate::NodeKind::Window(spec) => !spec.calls.is_empty(),
                     _ => false,
                 })
-                || fragment.nodes().values().any(|node| {
-                    let special = |constant: &crate::UnpivotConstant| {
-                        crate::constants::collection_reference(constant).is_some()
-                    };
-                    match &node.kind {
-                        crate::NodeKind::Unpivot { spec } => spec
-                            .mappings
-                            .iter()
-                            .any(|mapping| mapping.constants.iter().any(special)),
-                        crate::NodeKind::TableFinish(spec) => {
-                            spec.grouped_unpivot.as_ref().is_some_and(|grouped| {
-                                grouped
-                                    .mappings
-                                    .iter()
-                                    .any(|mapping| mapping.constants.iter().any(special))
-                            })
-                        }
-                        _ => false,
-                    }
-                })
         }) || !self.constants.entries().is_empty()
         {
             let mut errors = crate::validation::ValidationContext::new();
@@ -1501,6 +1473,7 @@ pub enum BuildError {
     OrderingWithoutKeys(NodeId),
     /// A sort key reads a computation rather than a value, so no downstream
     /// operator could rely on the ordering it claims.
+    OrderingRequiresInput(NodeId, RootOrdinal),
     /// A global order was built over rows spread across more than one stream,
     /// where "the first N in order" has no single meaning.
     GlobalOrderOverManyStreams(NodeId),
@@ -1619,6 +1592,12 @@ impl fmt::Display for BuildError {
             Self::OrderingWithoutKeys(id) => {
                 write!(formatter, "ordering node {} has no sort key", id.get())
             }
+            Self::OrderingRequiresInput(node, root) => write!(
+                formatter,
+                "ordering node {} requires a direct input at root {}",
+                node.get(),
+                root.get()
+            ),
             Self::GlobalOrderOverManyStreams(id) => write!(
                 formatter,
                 "node {} requires one single-copy singleton input for a global order",
@@ -1671,91 +1650,6 @@ impl fmt::Display for BuildError {
 }
 
 impl std::error::Error for BuildError {}
-
-#[cfg(test)]
-mod sparse_node_identity_tests {
-    use super::*;
-
-    fn add_empty_values(builder: &mut FragmentBuilder, id: u32) {
-        builder
-            .add_values(
-                NodeId::new(id),
-                Box::from([Box::<[RootOrdinal]>::default()]),
-                Box::default(),
-            )
-            .unwrap();
-    }
-
-    #[test]
-    fn explicit_max_node_is_valid_and_only_later_reservation_is_exhausted() {
-        let mut builder = FragmentBuilder::new(FragmentId::new(7));
-        add_empty_values(&mut builder, u32::MAX);
-        for _ in 0..2 {
-            assert!(matches!(
-                builder.reserve_node_id(),
-                Err(BuildError::IdentitySpaceExhausted("node"))
-            ));
-        }
-        let fragment = builder
-            .finish_fixture_definition(
-                NodeId::new(u32::MAX),
-                FragmentSink::Noop,
-                PipelineDopDomain {
-                    min: 1,
-                    max: 1,
-                    requires_power_of_two: false,
-                },
-                crate::StagePlacementPolicy::Singleton,
-            )
-            .unwrap();
-        assert_eq!(fragment.root().get(), u32::MAX);
-        assert_eq!(fragment.nodes().len(), 1);
-    }
-
-    #[test]
-    fn monotone_reservation_returns_both_last_legal_ids_without_wraparound() {
-        let mut builder = FragmentBuilder::new(FragmentId::new(7));
-        add_empty_values(&mut builder, u32::MAX - 2);
-        assert_eq!(builder.reserve_node_id().unwrap().get(), u32::MAX - 1);
-        assert_eq!(builder.reserve_node_id().unwrap().get(), u32::MAX);
-        assert!(matches!(
-            builder.reserve_node_id(),
-            Err(BuildError::IdentitySpaceExhausted("node"))
-        ));
-        // Explicit sparse insertion does not reopen automatic allocation.
-        add_empty_values(&mut builder, 0);
-        assert!(matches!(
-            builder.reserve_node_id(),
-            Err(BuildError::IdentitySpaceExhausted("node"))
-        ));
-    }
-
-    #[test]
-    fn duplicate_max_node_reports_duplicate_and_keeps_the_original_node() {
-        let mut builder = FragmentBuilder::new(FragmentId::new(7));
-        add_empty_values(&mut builder, u32::MAX);
-        assert!(matches!(
-            builder.add_values(NodeId::new(u32::MAX), Box::default(), Box::default()),
-            Err(BuildError::DuplicateNode(id)) if id.get() == u32::MAX
-        ));
-        let fragment = builder
-            .finish_fixture_definition(
-                NodeId::new(u32::MAX),
-                FragmentSink::Noop,
-                PipelineDopDomain {
-                    min: 1,
-                    max: 1,
-                    requires_power_of_two: false,
-                },
-                crate::StagePlacementPolicy::Singleton,
-            )
-            .unwrap();
-        let NodeKind::Values { rows } = &fragment.nodes()[&fragment.root()].kind else {
-            panic!("original node was replaced");
-        };
-        assert_eq!(rows.len(), 1);
-    }
-}
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum PlanConstructionError {
@@ -1828,8 +1722,11 @@ pub fn validate_plan_observed(
         novarocks_scalar_types::CompilePhase::Validate,
     )
     .map_err(crate::ConstantReferenceError::from)?;
-    let result =
-        crate::validation::validate_plan_with_limits_in(plan, crate::PlanLimits::FROZEN, &mut work);
+    let result = crate::validation::validate_plan_structure_in(
+        plan,
+        crate::validation::CallValidation::AlreadyObserved,
+        &mut work,
+    );
     if result.is_ok() {
         work.step().map_err(crate::ConstantReferenceError::from)?;
     }
@@ -1843,3 +1740,6 @@ impl From<novarocks_constant_types::ConstantTableError> for PlanConstructionErro
         Self::from(crate::ConstantReferenceError::from(error))
     }
 }
+
+#[cfg(test)]
+mod tests;

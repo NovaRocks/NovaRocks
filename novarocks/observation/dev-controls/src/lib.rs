@@ -33,6 +33,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 
 #[cfg(all(unix, feature = "typed"))]
 pub mod liveness;
+pub mod memory;
 #[cfg(novarocks_dev_controls)]
 pub mod scope;
 pub mod session;
@@ -41,23 +42,15 @@ pub mod target_binding;
 #[cfg(all(unix, novarocks_dev_controls))]
 pub mod testkit;
 
-use std::fs;
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
 
-pub const QUERY_LIFECYCLE_FAULT_DIR_ENV: &str = "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_FAULT_DIR";
-pub const CLEANUP_FAULT_DIR_ENV: &str = "NOVAROCKS_SQL_TEST_CLEANUP_FAULT_DIR";
 /// Runner-owned, debug-only MV publication barrier. Its name describes the
 /// durable MV boundary rather than a distributed query-lifecycle phase.
-pub const MV_KNOWN_COMMITTED_BEFORE_PROJECTOR_CAS_TRIGGER: &str =
-    "mv-known-committed-before-projector-cas.trigger";
-pub const MV_KNOWN_COMMITTED_BEFORE_PROJECTOR_CAS_MARKER: &str =
-    "mv-known-committed-before-projector-cas.marker";
+pub const MV_KNOWN_COMMITTED_TRIGGER: &str = "mv-known-committed.trigger";
+pub const MV_KNOWN_COMMITTED_MARKER: &str = "mv-known-committed.marker";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum QueryLifecycleFaultKind {
-    TerminalAckDrop,
-    TerminalSnapshotConflict,
     RuntimeFilterContributionAckDrop,
     /// Drops an accepted Runtime Filter contribution response and asks the
     /// receiver to hold only until that exact retry reaches its ordinary
@@ -67,15 +60,16 @@ pub enum QueryLifecycleFaultKind {
     RuntimeFilterFeedbackContractDigestCorrupt,
     RuntimeFilterFeedbackUnavailable,
     TaskUpdateTerminalAckDrop,
-    /// Close the original MV content-target source before its natural end.
-    MvContentTargetEnumerationClose,
+    /// The selected system scenario can hold only its first nonempty scan queue.
+    SplitConsumptionHold,
+    TaskMemoryHold,
     /// Drop one positive output row produced by the MV content author.
     MvContentApplyDropInsert,
-    /// Drops the acknowledgement of one `EstablishParticipation` after the
+    /// Drops the acknowledgement of one `NodeExecutionCreationHeader` after the
     /// backend has installed the context. The context exists and the coordinator
     /// does not know it, which is the unknown-outcome case the protocol's
     /// idempotent replay exists to survive.
-    EstablishParticipationAckDrop,
+    NodeExecutionCreationHeaderAckDrop,
     /// Drops the acknowledgement of one `CreateTask` after the task is
     /// admitted and running. It is the successor of the retired protocol's
     /// separate Stage and Start acknowledgements, because `CreateTask` is the
@@ -87,16 +81,20 @@ pub enum QueryLifecycleFaultKind {
     /// established. Cursors are unconsumed, so the observation is recovered by
     /// resubscribing rather than by re-running anything.
     TaskStatusSubscriptionDrop,
-    /// Drops the acknowledgement of one applied lease renewal. It has no
-    /// counterpart in the retired lifecycle: the query execution lease is a
-    /// domain the task protocol introduced.
-    LeaseRenewalAckDrop,
-    /// Stops answering lease renewals for the rest of the attempt, rather
-    /// than dropping one acknowledgement. The lease then genuinely expires and
-    /// the backend must stand its tasks down -- the failure path the retired
-    /// protocol's heartbeat-loss case asserted, which a single dropped
-    /// acknowledgement cannot reach because the coordinator simply resends it.
-    LeaseRenewalStop,
+    /// Hold the original first batch before header transfer.
+    NodeExecutionHeaderBeforeWorkerHold,
+    /// Delay the reply to the original node execution diagnostic read.
+    FinalNodeExecutionReadHold,
+    /// Hold the original RF seal job before it publishes its result.
+    RuntimeFilterSealHold,
+    /// Hold physical cleanup after publication of final RF evidence.
+    NodeExecutionCleanupHold,
+    /// Delay delivery of actual final counters until the action ends.
+    TaskFinalCountersHold,
+    /// Delay an acknowledged Release until the original action ends.
+    NodeExecutionReleaseAckHold,
+    /// Drop all replies after Release has closed this node execution.
+    NodeExecutionReleaseAckDrop,
     /// Fails one task's local execution after the task started.
     ///
     /// It is deliberately not an acknowledgement drop: the subject is a task
@@ -106,30 +104,31 @@ pub enum QueryLifecycleFaultKind {
     /// never skips the create it follows.
     TaskExecutionFailure,
     /// Fails an admitted Task, then withholds only that exact Task's original
-    /// convergence frame until its finite runner action ends.
-    TaskExecutionFailureHoldConvergence,
-    /// Holds the exact original typed reader's asynchronous close.
+    /// final counters until its finite runner action ends.
+    TaskExecutionFailureHoldFinalCounters,
+    /// Holds the exact original connector reader's asynchronous close.
     ConnectorReadReaderCloseHold,
+    /// Park the first cleanup phase of the selected original Root.
     /// Fails only a prepared Root Task after RUNNING and before data polling.
     RootTaskExecutionFailureBeforeData,
     /// Holds the second Root read until the exact runner activation after
     /// a complete visible client prefix, then fails the original live Task.
     /// Client observation grants no ACK or replacement Task authority.
     TaskExecutionFailureAfterVisiblePrefix,
-    /// Holds one applied `EstablishParticipation` open so the harness can
+    /// Holds one applied `NodeExecutionCreationHeader` open so the harness can
     /// replace that exact backend process.
     ///
-    /// The successor of the retired `RestartAfterInitAck`: the establish is the task
+    /// The successor of the retired `RestartAfterInitAck`: the creation header is the task
     /// protocol's first per-backend admission point, so it is where a process
     /// replacement can still be observed against a context the backend really
     /// installed. It fabricates nothing -- it publishes a token-scoped marker
     /// and waits to be killed.
     ///
     /// Its arming is matched rather than consumed. The coordinator's own operation
-    /// wait is shorter than the hold, so it replays the establish while the
+    /// wait is shorter than the hold, so it replays the creation header while the
     /// rendezvous is still waiting, and answering that replay would tell the
     /// coordinator this backend is ready moments before the harness replaces it.
-    RestartAfterEstablishParticipation,
+    RestartAfterNodeExecutionCreationHeader,
     /// Answers one admitted `CreateTask` with the protocol's first-creation
     /// refusal, `InvalidStateOrRequest`.
     ///
@@ -197,7 +196,7 @@ pub enum QueryLifecycleFaultKind {
     ConnectorWriteFinalFinalizeFailure,
     /// Holds the first append reached by one writer until the owning attempt
     /// is cancelled. This is a debug-only rendezvous used to prove that a
-    /// query deadline aborts an already-open provider writer.
+    /// query deadline aborts an already-open connector writer.
     ConnectorWriteAppendHold,
     /// Holds original Exchange deliveries before an RPC exists.
     ExchangeDeliverBeforeRpcHold,
@@ -210,28 +209,32 @@ pub enum QueryLifecycleFaultKind {
 }
 
 impl QueryLifecycleFaultKind {
-    pub const ALL: [Self; 38] = [
-        Self::TerminalAckDrop,
-        Self::TerminalSnapshotConflict,
+    pub const ALL: [Self; 42] = [
         Self::RuntimeFilterContributionAckDrop,
         Self::RuntimeFilterContributionAckDropRendezvous,
         Self::RuntimeFilterFeedbackContractDigestCorrupt,
         Self::RuntimeFilterFeedbackUnavailable,
         Self::TaskUpdateTerminalAckDrop,
-        Self::MvContentTargetEnumerationClose,
+        Self::SplitConsumptionHold,
+        Self::TaskMemoryHold,
         Self::MvContentApplyDropInsert,
-        Self::EstablishParticipationAckDrop,
+        Self::NodeExecutionCreationHeaderAckDrop,
         Self::CreateTaskAckDrop,
         Self::CreateTaskBeforeWorkerHold,
         Self::TaskStatusSubscriptionDrop,
-        Self::LeaseRenewalAckDrop,
-        Self::LeaseRenewalStop,
+        Self::NodeExecutionHeaderBeforeWorkerHold,
+        Self::FinalNodeExecutionReadHold,
+        Self::RuntimeFilterSealHold,
+        Self::NodeExecutionCleanupHold,
+        Self::TaskFinalCountersHold,
+        Self::NodeExecutionReleaseAckHold,
+        Self::NodeExecutionReleaseAckDrop,
         Self::TaskExecutionFailure,
-        Self::TaskExecutionFailureHoldConvergence,
+        Self::TaskExecutionFailureHoldFinalCounters,
         Self::ConnectorReadReaderCloseHold,
         Self::RootTaskExecutionFailureBeforeData,
         Self::TaskExecutionFailureAfterVisiblePrefix,
-        Self::RestartAfterEstablishParticipation,
+        Self::RestartAfterNodeExecutionCreationHeader,
         Self::CreateTaskRejectedAfterApply,
         Self::CreateTaskReceiptForeignTask,
         Self::TaskStatusForeignProcess,
@@ -253,8 +256,6 @@ impl QueryLifecycleFaultKind {
 
     pub const fn file_stem(self) -> &'static str {
         match self {
-            Self::TerminalAckDrop => "terminal-ack-drop",
-            Self::TerminalSnapshotConflict => "terminal-snapshot-conflict",
             Self::RuntimeFilterContributionAckDrop => "runtime-filter-contribution-ack-drop",
             Self::RuntimeFilterContributionAckDropRendezvous => {
                 "runtime-filter-contribution-ack-drop-rendezvous"
@@ -263,23 +264,33 @@ impl QueryLifecycleFaultKind {
                 "runtime-filter-feedback-contract-digest-corrupt"
             }
             Self::RuntimeFilterFeedbackUnavailable => "runtime-filter-feedback-unavailable",
+            Self::TaskMemoryHold => "task-memory-hold",
+            Self::SplitConsumptionHold => "split-consumption-hold",
             Self::TaskUpdateTerminalAckDrop => "task-update-terminal-ack-drop",
-            Self::MvContentTargetEnumerationClose => "mv-content-target-enumeration-close",
             Self::MvContentApplyDropInsert => "mv-content-apply-drop-insert",
-            Self::EstablishParticipationAckDrop => "establish-participation-ack-drop",
+            Self::NodeExecutionCreationHeaderAckDrop => "node-execution-creation-header-ack-drop",
             Self::CreateTaskAckDrop => "create-task-ack-drop",
             Self::CreateTaskBeforeWorkerHold => "create-task-before-worker-hold",
+            Self::NodeExecutionReleaseAckHold => "node-execution-release-ack-hold",
+            Self::NodeExecutionReleaseAckDrop => "node-execution-release-ack-drop",
+            Self::TaskFinalCountersHold => "task-final-counters-hold",
+            Self::NodeExecutionCleanupHold => "node-execution-cleanup-hold",
+            Self::RuntimeFilterSealHold => "runtime-filter-seal-hold",
+            Self::FinalNodeExecutionReadHold => "final-node-execution-read-hold",
+            Self::NodeExecutionHeaderBeforeWorkerHold => "node-execution-header-before-worker-hold",
             Self::TaskStatusSubscriptionDrop => "task-status-subscription-drop",
-            Self::LeaseRenewalAckDrop => "lease-renewal-ack-drop",
-            Self::LeaseRenewalStop => "lease-renewal-stop",
             Self::TaskExecutionFailure => "task-execution-failure",
-            Self::TaskExecutionFailureHoldConvergence => "task-execution-failure-hold-convergence",
+            Self::TaskExecutionFailureHoldFinalCounters => {
+                "task-execution-failure-hold-final-counters"
+            }
             Self::ConnectorReadReaderCloseHold => "connector-read-reader-close-hold",
             Self::RootTaskExecutionFailureBeforeData => "root-task-execution-failure-before-data",
             Self::TaskExecutionFailureAfterVisiblePrefix => {
                 "task-execution-failure-after-visible-prefix"
             }
-            Self::RestartAfterEstablishParticipation => "restart-after-establish-participation",
+            Self::RestartAfterNodeExecutionCreationHeader => {
+                "restart-after-node-execution-creation-header"
+            }
             Self::CreateTaskRejectedAfterApply => "create-task-rejected-after-apply",
             Self::CreateTaskReceiptForeignTask => "create-task-receipt-foreign-task",
             Self::TaskStatusForeignProcess => "task-status-foreign-process",
@@ -322,33 +333,35 @@ impl QueryLifecycleFaultKind {
 /// Both the SQL runner's directive vocabulary and the cluster harness's
 /// arm-by-kind path read this list, so a fault that belongs to one belongs to
 /// both.
-pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 34] = [
+pub const RUNNER_RFO_KINDS: [QueryLifecycleFaultKind; 39] = [
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
     QueryLifecycleFaultKind::RuntimeFilterContributionAckDropRendezvous,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackContractDigestCorrupt,
     QueryLifecycleFaultKind::RuntimeFilterFeedbackUnavailable,
     QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
     QueryLifecycleFaultKind::MvContentApplyDropInsert,
-    // The task protocol's four core-operation faults. Each drops an
-    // acknowledgement the backend already earned; none of them skips the
-    // operation, because a fault that never applied anything would exercise
-    // no replay path at all.
-    QueryLifecycleFaultKind::EstablishParticipationAckDrop,
+    // Original operation replies and the live observation stream.
+    QueryLifecycleFaultKind::NodeExecutionCreationHeaderAckDrop,
     QueryLifecycleFaultKind::CreateTaskAckDrop,
     QueryLifecycleFaultKind::TaskStatusSubscriptionDrop,
-    QueryLifecycleFaultKind::LeaseRenewalAckDrop,
-    QueryLifecycleFaultKind::LeaseRenewalStop,
+    QueryLifecycleFaultKind::NodeExecutionHeaderBeforeWorkerHold,
+    QueryLifecycleFaultKind::FinalNodeExecutionReadHold,
+    QueryLifecycleFaultKind::RuntimeFilterSealHold,
+    QueryLifecycleFaultKind::NodeExecutionCleanupHold,
+    QueryLifecycleFaultKind::TaskFinalCountersHold,
+    QueryLifecycleFaultKind::NodeExecutionReleaseAckHold,
+    QueryLifecycleFaultKind::NodeExecutionReleaseAckDrop,
     // The task protocol's two non-acknowledgement faults. One fails a task
-    // that really started; the other holds an applied establish open so the
+    // that really started; the other holds an applied creation header open so the
     // harness can replace that exact backend process. Neither can be written
     // as an acknowledgement drop, because in both cases the answer arriving
     // is not what the case is about.
     QueryLifecycleFaultKind::TaskExecutionFailure,
-    QueryLifecycleFaultKind::TaskExecutionFailureHoldConvergence,
+    QueryLifecycleFaultKind::TaskExecutionFailureHoldFinalCounters,
     QueryLifecycleFaultKind::ConnectorReadReaderCloseHold,
     QueryLifecycleFaultKind::RootTaskExecutionFailureBeforeData,
     QueryLifecycleFaultKind::TaskExecutionFailureAfterVisiblePrefix,
-    QueryLifecycleFaultKind::RestartAfterEstablishParticipation,
+    QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader,
     // The exact ordinary Create remains outside Worker admission until the
     // runner releases it, proving unknown ownership during root completion.
     QueryLifecycleFaultKind::CreateTaskBeforeWorkerHold,
@@ -388,12 +401,12 @@ pub fn runner_rfo_kind_names() -> impl Iterator<Item = &'static str> {
         .map(QueryLifecycleFaultKind::file_stem)
 }
 
-pub fn mv_known_committed_before_projector_cas_trigger_path(root: &Path) -> PathBuf {
-    root.join(MV_KNOWN_COMMITTED_BEFORE_PROJECTOR_CAS_TRIGGER)
+pub fn mv_known_committed_trigger_path(root: &Path) -> PathBuf {
+    root.join(MV_KNOWN_COMMITTED_TRIGGER)
 }
 
-pub fn mv_known_committed_before_projector_cas_marker_path(root: &Path) -> PathBuf {
-    root.join(MV_KNOWN_COMMITTED_BEFORE_PROJECTOR_CAS_MARKER)
+pub fn mv_known_committed_marker_path(root: &Path) -> PathBuf {
+    root.join(MV_KNOWN_COMMITTED_MARKER)
 }
 
 pub fn arm_path(root: &Path, backend_index: usize, kind: QueryLifecycleFaultKind) -> PathBuf {
@@ -406,24 +419,26 @@ pub fn trigger_path(root: &Path, backend_index: usize, kind: QueryLifecycleFault
 
 /// Token-scoped socket for the runner's exact pre-Worker Create hold.
 pub fn create_before_worker_rendezvous_socket_path(token: &str) -> Result<PathBuf, String> {
-    let path = restart_after_establish_rendezvous_socket_path(token)?;
+    let path = restart_after_creation_header_rendezvous_socket_path(token)?;
     Ok(path.with_file_name(format!("nr-cbw-{token}.sock")))
 }
 
 /// Returns the short, token-scoped Unix socket name used by the debug-only
-/// establish-before-restart rendezvous.
+/// header-before-restart rendezvous.
 ///
 /// The lifecycle-fault root is intentionally not used as the socket parent:
 /// worktree paths can exceed the platform Unix-socket pathname limit. The
 /// runner owns binding and unlinking this path, while the BE merely connects
 /// with the already validated lifecycle-fault token.
-pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<PathBuf, String> {
+pub fn restart_after_creation_header_rendezvous_socket_path(
+    token: &str,
+) -> Result<PathBuf, String> {
     if token.is_empty()
         || !token
             .bytes()
             .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-')
     {
-        return Err("restart-after-establish rendezvous token is invalid".to_string());
+        return Err("restart-after-header rendezvous token is invalid".to_string());
     }
     // `temp_dir()` may itself be a long per-user macOS sandbox path. A Unix
     // socket is addressed by its literal pathname, so use the conventional
@@ -432,7 +447,7 @@ pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<Pat
     let path = PathBuf::from("/tmp").join(format!("nr-rfo-{token}.sock"));
     if path.to_string_lossy().len() > 100 {
         return Err(format!(
-            "restart-after-establish rendezvous socket path is too long: {}",
+            "restart-after-header rendezvous socket path is too long: {}",
             path.display()
         ));
     }
@@ -442,7 +457,10 @@ pub fn restart_after_establish_rendezvous_socket_path(token: &str) -> Result<Pat
 pub const ROLE_LIFECYCLE_DOMAIN: &str = "role-management-lifecycle";
 /// Suspend renewal after the first accepted announcement on a single-destination worker.
 pub const ROLE_AFTER_ANNOUNCEMENT: &str = "after-announcement";
+pub const ROLE_REFRESH_JWKS: &str = "refresh-jwks";
 pub const ROLE_BEFORE_READY: &str = "before-ready";
+pub const ROLE_SHARED_PANIC: &str = "shared-panic";
+pub const ROLE_LISTENER_JOIN: &str = "listener-join";
 pub const ROLE_AFTER_WORKER_DRAIN: &str = "after-worker-drain";
 pub const ROLE_METRICS_GATHER: &str = "metrics-gather";
 pub const ROLE_METRICS_GATHER_HEADER: &str = "x-novarocks-role-observation";
@@ -501,97 +519,17 @@ pub fn registry_hold_socket_path(token: &str) -> Result<PathBuf, String> {
     Ok(path)
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
-pub enum CleanupFaultKind {
-    DeleteFailed,
-    DropDeleteResponse,
-    ReceiptWriteFailed,
-    CheckpointFailed,
-    KillFeAfterDelete,
-}
-
-impl CleanupFaultKind {
-    pub const ALL: [Self; 5] = [
-        Self::DeleteFailed,
-        Self::DropDeleteResponse,
-        Self::ReceiptWriteFailed,
-        Self::CheckpointFailed,
-        Self::KillFeAfterDelete,
-    ];
-
-    pub const fn directive_name(self) -> &'static str {
-        match self {
-            Self::DeleteFailed => "delete_failed",
-            Self::DropDeleteResponse => "drop_delete_response",
-            Self::ReceiptWriteFailed => "receipt_write_failed",
-            Self::CheckpointFailed => "checkpoint_failed",
-            Self::KillFeAfterDelete => "kill_fe_after_delete",
-        }
-    }
-
-    pub const fn file_stem(self) -> &'static str {
-        match self {
-            Self::DeleteFailed => "delete-failed",
-            Self::DropDeleteResponse => "drop-delete-response",
-            Self::ReceiptWriteFailed => "receipt-write-failed",
-            Self::CheckpointFailed => "checkpoint-failed",
-            Self::KillFeAfterDelete => "kill-fe-after-delete",
-        }
-    }
-}
-
-pub fn parse_cleanup_fault_directive(value: &str) -> Option<CleanupFaultKind> {
-    CleanupFaultKind::ALL
-        .into_iter()
-        .find(|kind| kind.directive_name() == value)
-}
-
-pub fn cleanup_fault_directive_names() -> impl Iterator<Item = &'static str> {
-    CleanupFaultKind::ALL
-        .into_iter()
-        .map(CleanupFaultKind::directive_name)
-}
-
-pub fn cleanup_trigger_path(root: &Path, kind: CleanupFaultKind) -> PathBuf {
-    root.join(format!("{}.trigger", kind.file_stem()))
-}
-
-pub fn claim_cleanup_fault(root: &Path, kind: CleanupFaultKind) -> Result<bool, String> {
-    let trigger = cleanup_trigger_path(root, kind);
-    let sequence = NEXT_CLAIM.fetch_add(1, Ordering::Relaxed);
-    let claimed = root.join(format!(
-        ".{}.claimed-{}-{}",
-        kind.file_stem(),
-        std::process::id(),
-        sequence
-    ));
-    match fs::rename(&trigger, &claimed) {
-        Ok(()) => {
-            fs::remove_file(&claimed).map_err(|error| {
-                format!(
-                    "remove claimed cleanup fault {}: {error}",
-                    claimed.display()
-                )
-            })?;
-            Ok(true)
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(false),
-        Err(error) => Err(format!(
-            "claim cleanup fault {}: {error}",
-            trigger.display()
-        )),
-    }
-}
-
-static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
-
 #[cfg(feature = "typed")]
 mod typed {
     use super::*;
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{AttemptId, QueryExecutionId};
     use std::collections::BTreeMap;
+    use std::fs;
     use std::io::Write;
+    use std::sync::atomic::{AtomicU64, Ordering};
+
+    static NEXT_CLAIM: AtomicU64 = AtomicU64::new(1);
 
     #[derive(Clone, Debug, Eq, PartialEq)]
     pub struct QueryLifecycleFaultScope {
@@ -662,11 +600,8 @@ mod typed {
 
     /// Matches an armed fault without consuming it.
     ///
-    /// A one-shot claim answers "perturb this one operation". Some faults have
-    /// to answer "keep perturbing every one of these until the attempt ends" --
-    /// a lease that genuinely expires needs every renewal refused, not one.
-    /// Consuming the trigger would make the second renewal succeed and the
-    /// lease survive, which is the opposite of what such a case asserts.
+    /// Repeated replies for the same original operation can be lost until
+    /// the test ends. Keep the grant active across transport retries.
     pub fn match_persistent_fault(
         root: &Path,
         kind: QueryLifecycleFaultKind,
@@ -977,3 +912,16 @@ pub use typed::*;
     all(not(novarocks_dev_controls), debug_assertions)
 ))]
 compile_error!("novarocks_dev_controls must match debug_assertions");
+
+pub const STATEMENT_WORK_HOLD_DOMAIN: &str = "statement-work-hold";
+pub const HOLD_FEEDBACK_READ: &str = "feedback-read";
+pub const HOLD_FE_COMMAND: &str = "fe-command";
+pub const HOLD_REST_HANDOFF: &str = "rest-handoff";
+pub const HOLD_COMMITTED_CLEANUP: &str = "committed-cleanup";
+#[cfg(feature = "typed")]
+pub mod statement_work;
+
+#[cfg(all(novarocks_dev_controls, feature = "typed"))]
+pub mod observation_binding;
+#[cfg(all(novarocks_dev_controls, feature = "typed"))]
+pub mod rpc_binding;

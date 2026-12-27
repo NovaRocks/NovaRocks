@@ -27,6 +27,7 @@ pub mod mv;
 pub mod mv_aggregate_layout;
 pub(crate) mod mv_persistence;
 pub mod query_execution;
+pub mod statistics_bounds;
 
 /// Proof of a new binding authored after SQL analysis.
 pub(crate) struct BindingAuthority(());

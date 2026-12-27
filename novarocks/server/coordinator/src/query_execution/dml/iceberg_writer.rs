@@ -24,7 +24,7 @@ use novarocks_sql::column_value_type::ColumnValueType;
 use std::collections::HashMap;
 use std::sync::Arc;
 
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::backend::ResolvedTable;
 use crate::query_execution::kernels::DmlExecutionKernel;
 use crate::query_execution::planning::write_sink::{
@@ -40,29 +40,97 @@ use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
 use novarocks_sql_parser::ast::Query;
 use novarocks_sql_parser::{SYNTHETIC, ast, build};
 
+/// Description and execution bind the same target names and hidden declarations.
+pub(crate) fn insert_policy(
+    state: &DmlExecutionKernel,
+    target: &ResolvedTableTarget,
+    write_target: &crate::connector::write_target::ConnectorWriteTargetBinding,
+    execution: &QueryExecutionContext,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    target_ref: &str,
+    mut policies: novarocks_sql::compiler::RelationPolicyFacts,
+    table_bindings: &crate::catalog_application::query_bindings::QueryTableBindingStore,
+    columns: Vec<String>,
+) -> Result<
+    Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
+    crate::dml::error::DmlExecutionError,
+> {
+    Ok(if policies.filters.is_empty() {
+        None
+    } else {
+        let relation = novarocks_catalog_types::naming::TableIdentity::new(
+            &target.catalog,
+            &target.namespace,
+            &target.table,
+        );
+        let control =
+            crate::query_execution::planning::sql_compile_control_from_execution(execution);
+        let candidates = policies.catalog_candidates(&relation, &control)?;
+        if !candidates.is_empty() {
+            policies.qualifications = table_bindings.observe_catalog_qualifications(
+                &candidates,
+                state.catalog_application().map(Arc::as_ref),
+            )?;
+        }
+        let metadata = write_target.metadata();
+        let mut hidden = Vec::new();
+        for (ordinal, column) in metadata.schema().fields().iter().enumerate() {
+            if metadata
+                .planning_facts
+                .column_facts()
+                .get(ordinal)
+                .is_some_and(|fact| {
+                    fact.visibility()
+                        == novarocks_connector_types::ConnectorTableColumnVisibility::Hidden
+                        || fact.role()
+                            == novarocks_connector_types::ConnectorTableColumnRole::RowLineageSystem
+                })
+            {
+                let ty = metadata
+                    .execution_schema()
+                    .binding(ordinal)
+                    .ok_or("Missing hidden INSERT column type")?;
+                hidden.push((column.name().clone(), ty.clone()));
+            }
+        }
+        let caller = crate::query_execution::completion_facts::caller_access(
+            connector_context,
+            state.connector_control_host().access_control(),
+        )?
+        .subject;
+        Some(Arc::new(novarocks_sql::compiler::SqlInsertPolicy {
+            relation,
+            caller,
+            hidden,
+            facts: policies,
+            branch: (target_ref != "main").then(|| target_ref.to_owned()),
+            columns,
+        }))
+    })
+}
+
 /// Resolve and prepare the original INSERT through direct asynchronous
-/// Provider I/O. The admitted action retains its InitialComputationReservation;
+/// Connector I/O. The admitted action retains its InitialComputationReservation;
 /// this entry neither reserves the old coordinator nor compiles a plan.
 pub(crate) async fn prepare_iceberg_write_async(
     state: &DmlExecutionKernel,
-    target: &TargetBackend,
-    resolved: &ResolvedTable,
-    insert_columns: &[String],
-    source: &Query,
+    target: &ResolvedTableTarget,
+    resolved: ResolvedTable,
+    command: Arc<crate::dml::insert::command::InsertCommand>,
     target_ref: &str,
     execution: QueryExecutionContext,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
-) -> Result<PreparedIcebergWrite, String> {
-    debug_assert_eq!(target.provider_id.as_str(), "iceberg");
+) -> Result<PreparedIcebergWrite, crate::dml::error::DmlExecutionError> {
+    debug_assert_eq!(target.connector_name.as_str(), "iceberg");
     let context =
         crate::connector::context_for_planning_pin(&planning_pin, connector_context.clone())?;
     let metadata = crate::connector::schema_creation::load_coordinator_table_async(
         planning_pin.binding().metadata().as_ref(),
         novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+                catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
@@ -75,29 +143,50 @@ pub(crate) async fn prepare_iceberg_write_async(
     .map_err(|error| error.to_string())?;
     let write_target =
         crate::connector::write_target::ConnectorWriteTargetBinding::new(metadata, planning_pin);
+    use super::target_policy::{self, Operation};
+    let policies = target_policy::select(
+        state,
+        target,
+        &write_target,
+        &execution,
+        connector_context,
+        Operation::Insert,
+    )
+    .await?;
     let write_lease = write_target.derive_write_lease()?;
     let intent = ConnectorWriteIntent::Append;
-    // The same closed SQL author admits the original provider input before
+    // The same closed SQL author admits the original connector input before
     // shaping any casts. This is pure work, never a joining metadata wrapper.
-    let (query, input) = build_iceberg_write_plan(
+    let (write_columns, input) = admit_iceberg_write_input(
         &write_lease,
         target_ref,
         intent,
         connector_context,
-        resolved,
-        insert_columns,
-        source,
+        &resolved,
         write_target.metadata(),
     )?;
+    let cpu = super::planning_cpu::WritePlanningCpu::new(state, &execution)?;
+    let query = cpu
+        .run("insert_source", move |_| {
+            let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
+            append_source_to_query_for_write(
+                &command.source,
+                &command.columns,
+                &source_columns,
+                &write_columns,
+            )
+            .map_err(crate::dml::error::DmlExecutionError::from)
+        })
+        .await?;
     let catalog_properties = write_lease.catalog_properties().cloned().ok_or_else(|| {
         "connector write lease has no immutable catalog runtime identity".to_string()
     })?;
     // The same original receiving source stores the plan/session before the
-    // Provider child Future's Drop. The action retains this Arc and observes
+    // Connector child Future's Drop. The action retains this Arc and observes
     // its local health until actual exit; this phase owns only an alias.
     let write_session =
         crate::query_execution::write_session::ConnectorWriteSession::begin_async_in(
-            write_target.derive_write_stack_lease(state.typed_connector_control())?,
+            write_target.derive_write_stack_lease(state.connector_control_host())?,
             catalog_properties,
             connector_write_begin_request(
                 target,
@@ -114,8 +203,22 @@ pub(crate) async fn prepare_iceberg_write_async(
         .map_err(|error| format!("begin connector write session: {error}"))?;
     let (sql_write_input, table_bindings) =
         bind_iceberg_session_write_input(target, &write_target, &write_session)?;
+    let insert_policy = insert_policy(
+        state,
+        target,
+        &write_target,
+        &execution,
+        connector_context,
+        target_ref,
+        policies,
+        &table_bindings,
+        sql_write_input
+            .write_field_declarations()
+            .map(|(name, _, _)| name.to_owned())
+            .collect(),
+    )?;
     // Preserve the original RefHead observation and branch validation order.
-    // The write session retains its provider-sealed base independently.
+    // The write session retains its connector-sealed base independently.
     let facts = crate::connector::metadata_read_reference_facts_with_planning_pin_async(
         write_target.planning_pin().clone(),
         connector_context.clone(),
@@ -142,6 +245,7 @@ pub(crate) async fn prepare_iceberg_write_async(
         target,
         query,
         sql_write_input,
+        insert_policy,
         table_bindings,
         Some(execution),
         connector_context,
@@ -150,7 +254,7 @@ pub(crate) async fn prepare_iceberg_write_async(
 }
 
 fn bind_iceberg_session_write_input(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     write_target: &crate::connector::write_target::ConnectorWriteTargetBinding,
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<
@@ -161,7 +265,7 @@ fn bind_iceberg_session_write_input(
     String,
 > {
     // The plan's target is the one the session sealed: its input shape carries
-    // the provider's field tokens for the very handle the writer carries, so
+    // the connector's field tokens for the very handle the writer carries, so
     // the plan and that writer's recipe cannot name two different signings.
     let session_target = sole_session_write_target(write_session)?;
     let table_bindings =
@@ -188,9 +292,10 @@ fn bind_iceberg_session_write_input(
 
 fn finish_iceberg_prepared_write(
     state: &DmlExecutionKernel,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     query: Query,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
+    insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     execution: Option<QueryExecutionContext>,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -199,7 +304,8 @@ fn finish_iceberg_prepared_write(
     let semantic_binding = FrozenIcebergWriteSemanticBinding {
         state: state.clone(),
         target: target.clone(),
-        query,
+        query: Arc::new(query),
+        insert_policy,
         sql_write_input,
         table_bindings,
         execution,
@@ -213,11 +319,11 @@ fn finish_iceberg_prepared_write(
 
 /// Build the begin request for one distributed write.
 ///
-/// The table is named the way the provider parses it -- namespace-qualified,
+/// The table is named the way the connector parses it -- namespace-qualified,
 /// last dot separating the table -- so a multi-level namespace round-trips
 /// instead of losing its trailing level.
 pub(crate) fn connector_write_begin_request(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     intent: ConnectorWriteIntent,
     input: ConnectorWriteInputRequest,
@@ -230,13 +336,13 @@ pub(crate) fn connector_write_begin_request(
     )
 }
 
-/// The same request, opened on an exact provider-issued base version.
+/// The same request, opened on an exact connector-issued base version.
 ///
 /// An application-document publication must name the base its declaration was
-/// built against, so the provider can refuse a session that would publish onto
+/// built against, so the connector can refuse a session that would publish onto
 /// a different one.
 pub(crate) fn connector_write_begin_request_on_base(
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     intent: ConnectorWriteIntent,
     input: ConnectorWriteInputRequest,
@@ -267,15 +373,7 @@ pub(crate) fn connector_write_begin_request_on_base(
 pub(crate) fn sole_session_write_target(
     session: &crate::query_execution::write_session::ConnectorWriteSession,
 ) -> Result<&novarocks_connector_api::connector::write_stack::ConnectorWriteTargetPlan, String> {
-    let ordinal = session
-        .seal_write_targets()
-        .map_err(|error| error.to_string())?
-        .sole_target_ordinal()?;
-    session
-        .targets()
-        .iter()
-        .find(|target| target.ordinal() == ordinal)
-        .ok_or_else(|| "write session omitted its sealed write target".to_string())
+    session.sole_target()
 }
 
 // Resolve an opaque Iceberg write target through the connector metadata
@@ -291,7 +389,7 @@ impl PreparedIcebergWrite {
     /// session in its stable source. The phase Future merely borrows them.
     pub(crate) async fn prepare_assembly_for_execution_async(
         &self,
-        provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+        connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
         query_options: Option<novarocks_rpc_codec::lifecycle::QueryOptions>,
     ) -> Result<
         crate::query_execution::compiler::PreparedDmlWriteAssembly,
@@ -304,8 +402,9 @@ impl PreparedIcebergWrite {
             &self.semantic_binding.state,
             Some(&self.semantic_binding.target.catalog),
             &self.semantic_binding.target.namespace,
-            &self.semantic_binding.query,
+            Arc::clone(&self.semantic_binding.query),
             self.semantic_binding.sql_write_input.clone(),
+            self.semantic_binding.insert_policy.clone(),
             Arc::clone(&self.semantic_binding.table_bindings),
             query_options,
             novarocks_sql::compiler::RootDistributionRequirement::Any,
@@ -313,7 +412,7 @@ impl PreparedIcebergWrite {
             &self.semantic_binding.connector_context,
             Arc::clone(&self.semantic_binding.write_session),
             &[],
-            provider_source,
+            connector_source,
             crate::query_execution::completion_facts::SystemTableSourcePolicy::Query,
         )
         .await
@@ -328,9 +427,10 @@ impl PreparedIcebergWrite {
 /// intentionally contains no fragments, splits, writer cohorts,
 /// Runtime-filter layout, schedule, bundle, or request.
 struct FrozenIcebergWriteSemanticBinding {
+    insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
     state: DmlExecutionKernel,
-    target: TargetBackend,
-    query: Query,
+    target: ResolvedTableTarget,
+    query: Arc<Query>,
     sql_write_input: novarocks_sql::planning::dml::DmlWritePlanInput,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     execution: Option<QueryExecutionContext>,
@@ -340,7 +440,7 @@ struct FrozenIcebergWriteSemanticBinding {
     write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
 }
 
-/// Admit the complete provider-declared input before shaping INSERT source
+/// Admit the complete connector-declared input before shaping INSERT source
 /// expressions. This opens no write session and performs no external effect.
 pub(crate) fn build_iceberg_write_plan(
     write_lease: &novarocks_connector_api::connector::ConnectorWrite,
@@ -352,6 +452,28 @@ pub(crate) fn build_iceberg_write_plan(
     source: &Query,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
 ) -> Result<(Query, ConnectorWriteInputRequest), String> {
+    let (write_columns, input) = admit_iceberg_write_input(
+        write_lease,
+        target_ref,
+        intent,
+        connector_context,
+        resolved,
+        metadata,
+    )?;
+    let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
+    let query =
+        append_source_to_query_for_write(source, insert_columns, &source_columns, &write_columns)?;
+    Ok((query, input))
+}
+
+fn admit_iceberg_write_input(
+    write_lease: &novarocks_connector_api::connector::ConnectorWrite,
+    target_ref: &str,
+    intent: ConnectorWriteIntent,
+    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    resolved: &ResolvedTable,
+    metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
+) -> Result<(Vec<ColumnDef>, ConnectorWriteInputRequest), String> {
     let write_columns = insert_columns_from_connector_metadata(
         metadata,
         &write_defaults_by_name(&resolved.columns),
@@ -370,7 +492,7 @@ pub(crate) fn build_iceberg_write_plan(
             })
             .collect::<Result<Vec<_>, String>>()?,
     };
-    // This admission trait signs input and checks provider-owned frozen facts;
+    // This admission trait signs input and checks connector-owned frozen facts;
     // it cannot open writers, register a session, or perform an external effect.
     // Keep the original request for begin_write after shaping succeeds.
     match write_lease
@@ -394,16 +516,10 @@ pub(crate) fn build_iceberg_write_plan(
             return Err(format!("Iceberg write admission denied: {error}"));
         }
     }
-    let source_columns = sql_write_source_columns(&resolved.columns, &write_columns);
-    let query =
-        append_source_to_query_for_write(source, insert_columns, &source_columns, &write_columns)?;
-    Ok((query, input))
+    Ok((write_columns, input))
 }
 
-/// A connector read schema can carry execution-only fields (for example
-/// row-lineage fields) alongside SQL target columns.  INSERT shaping is owned
-/// by the SQL write target contract, so retain only the columns that exist in
-/// that contract before assigning derived-query aliases.
+/// Only the SQL target columns are visible when shaping the source.
 fn sql_write_source_columns(
     source_columns: &[ColumnDef],
     write_columns: &[ColumnDef],
@@ -570,14 +686,14 @@ fn source_index_for_write_column(
 
 /// Derive the INSERT write columns from neutral connector facts.
 ///
-/// This replaces reading the provider's Iceberg schema. Two facts make the
+/// This replaces reading the connector's Iceberg schema. Two facts make the
 /// substitution exact rather than approximate:
 ///
 /// - `ConnectorTableMetadata::schema` is the full physical Arrow schema.
 ///   Hidden columns (the IMV apply key, declared aggregate-state columns) are
 ///   *marked* in the planning facts rather than filtered out of the schema, so
 ///   the field set here is the same one `current_schema()` produced.
-/// - Optional planning `write_input` carries the Provider's complete signed W
+/// - Optional planning `write_input` carries the Connector's complete signed W
 ///   and independent storage T. SQL columns use its exact execution type W;
 ///   the original request retains T for writer validation and byte adaptation.
 ///   Without a separate write declaration, the complete execution-schema
@@ -597,7 +713,7 @@ fn insert_columns_from_connector_metadata(
         // The neutral schema is the read schema: it carries the Iceberg
         // metadata columns (`_file`, `_pos`, row-lineage) that a scan exposes
         // but that are not part of the table's declared column list. SQL column
-        // binding must see only declared columns, so drop the ones the provider
+        // binding must see only declared columns, so drop the ones the connector
         // marked as system columns. Hidden-but-declared columns (the IMV apply
         // key, aggregate-state columns) are `Ordinary` and stay.
         .filter(|(ordinal, _)| {
@@ -656,7 +772,7 @@ fn insert_column_index_by_target_name(
     dead_code,
     reason = "Retained for staged query-execution DML recovery and connector wiring."
 )]
-fn target_string(t: &TargetBackend) -> String {
+fn target_string(t: &ResolvedTableTarget) -> String {
     format!("{}.{}.{}", t.catalog, t.namespace, t.table)
 }
 
@@ -687,15 +803,15 @@ mod tests {
         bindings: Vec<novarocks_scalar_types::FunctionValueType>,
     ) -> novarocks_connector_api::connector::ConnectorTableMetadata {
         use novarocks_connector_types::{
-            ConnectorInstanceId, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
+            CatalogName, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
             ConnectorTablePlanningFacts,
         };
 
-        let instance = ConnectorInstanceId::parse("writer_domain_test").expect("instance");
+        let selected_catalog_name = CatalogName::parse("writer_domain_test").expect("instance");
         crate::connector::schema_creation::declared_test_metadata(
             novarocks_connector_api::connector::ConnectorTableMetadataHeader {
                 identity: ConnectorTableIdentity {
-                    instance_id: instance.clone(),
+                    catalog_name: selected_catalog_name.clone(),
                     namespace: Arc::from("db"),
                     table: Arc::from("target"),
                 },
@@ -704,7 +820,7 @@ mod tests {
                 version: None,
                 statistics_data_version: None,
                 table: ConnectorTableHandle::try_new(
-                    instance,
+                    selected_catalog_name,
                     bytes::Bytes::from_static(b"target"),
                 )
                 .expect("checked table handle"),
@@ -721,8 +837,6 @@ mod tests {
         let cases = [
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
             (DataType::LargeBinary, ValueLogicalType::Variant),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Physical),
             (DataType::LargeBinary, ValueLogicalType::Physical),
@@ -730,7 +844,7 @@ mod tests {
         ];
         for (carrier, domain) in cases {
             let authored = FunctionValueType::try_with_logical_type(carrier, true, domain)
-                .expect("authored provider field type");
+                .expect("authored connector field type");
             let metadata = write_metadata(
                 vec![authored.try_to_field("Value").expect("field")],
                 vec![authored.clone()],
@@ -855,8 +969,6 @@ mod tests {
         use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 
         for (carrier, domain, spelling) in [
-            (DataType::Binary, ValueLogicalType::Hll, "HLL"),
-            (DataType::Binary, ValueLogicalType::Bitmap, "BITMAP"),
             (
                 DataType::FixedSizeBinary(16),
                 ValueLogicalType::LargeInt,
@@ -1327,24 +1439,24 @@ mod tests {
 }
 
 #[cfg(test)]
-mod provider_admission_before_shaping_tests {
+mod connector_admission_before_shaping_tests {
     use super::*;
     use novarocks_connector_api::connector::{
         ConnectorWrite, ConnectorWriteControl, ConnectorWritePreparationOutcome,
         ConnectorWritePreparationRequest,
     };
     use novarocks_connector_types::{
-        ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey, ProviderBindingEpoch,
+        ConnectorError, ConnectorErrorKind, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Control {
-        key: ConnectorProviderBindingKey,
+        key: LocalConnectorBindingKey,
         calls: AtomicUsize,
         failure: Option<ConnectorErrorKind>,
         domain: novarocks_scalar_types::ValueLogicalType,
     }
     impl ConnectorWriteControl for Control {
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.key
         }
         fn prepare_write(
@@ -1361,7 +1473,7 @@ mod provider_admission_before_shaping_tests {
                 self.domain
             );
             if let Some(kind) = self.failure {
-                return Err(ConnectorError::new(kind, "original provider refusal"));
+                return Err(ConnectorError::new(kind, "original connector refusal"));
             }
             Ok(ConnectorWritePreparationOutcome::Denied(
                 ConnectorError::new(
@@ -1404,7 +1516,7 @@ mod provider_admission_before_shaping_tests {
     ) -> (String, Arc<Control>) {
         let columns = insert_columns_from_connector_metadata(&metadata, &HashMap::new()).unwrap();
         // One declared target field cannot consume two source cells.
-        // Provider admission must retain precedence over this actual failure.
+        // Connector admission must retain precedence over this actual failure.
         let source = super::tests::parse_query("VALUES (NULL, NULL)");
         assert!(
             append_source_to_query_for_write(&source, &[], &columns, &columns)
@@ -1413,9 +1525,9 @@ mod provider_admission_before_shaping_tests {
         );
         let resolved = ResolvedTable { columns };
         let control = Arc::new(Control {
-            key: ConnectorProviderBindingKey {
-                instance_id: metadata.table.owner().clone(),
-                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+            key: LocalConnectorBindingKey {
+                catalog_name: metadata.table.owner().clone(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
             calls: AtomicUsize::new(0),
             failure,
@@ -1428,12 +1540,10 @@ mod provider_admission_before_shaping_tests {
             || {},
         )
         .unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::default();
+        let stop = novarocks_resource_api::stop::StopSource::default();
         let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
             stop.view(),
-            64 * 1024,
-            1024 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1449,19 +1559,19 @@ mod provider_admission_before_shaping_tests {
         );
         let error = match error {
             Err(error) => error,
-            Ok(_) => panic!("provider refusal must precede source shaping"),
+            Ok(_) => panic!("connector refusal must precede source shaping"),
         };
         (error, control)
     }
     #[test]
-    fn provider_uuid_denial_precedes_source_shape_validation_without_starting_a_session() {
+    fn connector_uuid_denial_precedes_source_shape_validation_without_starting_a_session() {
         let (error, control) = run(None);
         assert!(error.contains("Iceberg uuid writes are not supported"));
         assert!(!error.contains("UUID has no SQL DDL type spelling"));
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     }
     #[test]
-    fn provider_variant_denial_precedes_source_shape_validation() {
+    fn connector_variant_denial_precedes_source_shape_validation() {
         let (error, control) = run_with_domain(
             arrow::datatypes::DataType::LargeBinary,
             novarocks_scalar_types::ValueLogicalType::Variant,
@@ -1475,7 +1585,7 @@ mod provider_admission_before_shaping_tests {
         assert_eq!(control.calls.load(Ordering::SeqCst), 1);
     }
     #[test]
-    fn provider_resource_and_control_refusals_are_not_replaced_by_sql_shaping() {
+    fn connector_resource_and_control_refusals_are_not_replaced_by_sql_shaping() {
         for kind in [
             ConnectorErrorKind::ResourceExhausted,
             ConnectorErrorKind::Cancelled,
@@ -1484,21 +1594,21 @@ mod provider_admission_before_shaping_tests {
             let (error, control) = run(Some(kind));
             assert_eq!(
                 error,
-                ConnectorError::new(kind, "original provider refusal").to_string()
+                ConnectorError::new(kind, "original connector refusal").to_string()
             );
             assert_eq!(control.calls.load(Ordering::SeqCst), 1);
         }
     }
 
     struct AsyncAdmissionMetadata {
-        owner: novarocks_connector_types::ConnectorInstanceId,
+        owner: novarocks_connector_types::CatalogName,
         release: tokio::sync::Notify,
         observed: AtomicUsize,
         created: AtomicUsize,
         value: novarocks_scalar_types::FunctionValueType,
     }
     impl novarocks_connector_api::connector::ConnectorMetadata for AsyncAdmissionMetadata {
-        fn instance_id(&self) -> &novarocks_connector_types::ConnectorInstanceId {
+        fn catalog_name(&self) -> &novarocks_connector_types::CatalogName {
             &self.owner
         }
         fn namespace_exists(
@@ -1526,7 +1636,7 @@ mod provider_admission_before_shaping_tests {
             _: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             panic!("async INSERT must not call the synchronous joining table load")
         }
@@ -1535,7 +1645,7 @@ mod provider_admission_before_shaping_tests {
             request: novarocks_connector_api::connector::ConnectorTableRequest,
         ) -> novarocks_connector_api::connector::ConnectorTablePreparationFuture<'_> {
             Box::pin(async move {
-                assert_eq!(request.table.instance_id, self.owner);
+                assert_eq!(request.table.catalog_name, self.owner);
                 assert_eq!(
                     request.resolution,
                     novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable
@@ -1556,7 +1666,7 @@ mod provider_admission_before_shaping_tests {
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             let identity = preparation
                 .into_facts::<novarocks_connector_types::ConnectorTableIdentity>(&self.owner)?;
@@ -1584,11 +1694,10 @@ mod provider_admission_before_shaping_tests {
     }
 
     #[tokio::test]
-    async fn async_target_observation_keeps_provider_admission_before_source_shaping() {
+    async fn async_target_observation_keeps_connector_admission_before_source_shaping() {
         use futures::FutureExt;
-        let provider = AsyncAdmissionMetadata {
-            owner: novarocks_connector_types::ConnectorInstanceId::parse("writer_domain_test")
-                .unwrap(),
+        let connector = AsyncAdmissionMetadata {
+            owner: novarocks_connector_types::CatalogName::parse("writer_domain_test").unwrap(),
             release: tokio::sync::Notify::new(),
             observed: AtomicUsize::new(0),
             created: AtomicUsize::new(0),
@@ -1599,11 +1708,11 @@ mod provider_admission_before_shaping_tests {
             )
             .unwrap(),
         };
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::default();
+        let stop = novarocks_resource_api::stop::StopSource::default();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let request = novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: provider.owner.clone(),
+                catalog_name: connector.owner.clone(),
                 namespace: Arc::from("db"),
                 table: Arc::from("target"),
             },
@@ -1612,15 +1721,15 @@ mod provider_admission_before_shaping_tests {
             context,
         };
         let load =
-            crate::connector::schema_creation::load_coordinator_table_async(&provider, request);
+            crate::connector::schema_creation::load_coordinator_table_async(&connector, request);
         tokio::pin!(load);
         assert!(load.as_mut().now_or_never().is_none());
-        assert_eq!(provider.observed.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.created.load(Ordering::SeqCst), 0);
-        provider.release.notify_one();
+        assert_eq!(connector.observed.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.created.load(Ordering::SeqCst), 0);
+        connector.release.notify_one();
         let metadata = load.await.unwrap();
-        assert_eq!(provider.created.load(Ordering::SeqCst), 1);
-        // The original source has a real width mismatch. The same Provider
+        assert_eq!(connector.created.load(Ordering::SeqCst), 1);
+        // The original source has a real width mismatch. The same Connector
         // author must reject the write before that shape validation runs.
         let (error, control) = run_with_metadata(
             metadata,

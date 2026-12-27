@@ -87,7 +87,6 @@ pub(crate) struct ColumnMeta {
     pub qualifier: Option<String>,
     pub value_type: novarocks_scalar_types::FunctionValueType,
     pub logical_type: Option<novarocks_catalog_types::schema::SqlType>,
-    pub retired_read_fields: Vec<(String, novarocks_connector_types::ConnectorRetiredReadField)>,
     pub json_list_provenance: bool,
 }
 
@@ -108,7 +107,8 @@ pub(crate) struct ColumnRefFactory {
     next_local_binding: u32,
 
     columns: Vec<Option<ColumnMeta>>,
-    ambiguous_table_changes_columns: std::collections::HashSet<ColumnId>,
+    ambiguous_table_function_columns: std::collections::HashSet<ColumnId>,
+    pub(crate) access: Box<crate::analyzer::access_columns::AccessColumns>,
     pub(crate) prepared_description: Option<Box<crate::compiler::DescriptionAnalysis>>,
 }
 
@@ -118,20 +118,21 @@ impl ColumnRefFactory {
             next_id: 1,
             next_local_binding: 0,
             columns: Vec::new(),
-            ambiguous_table_changes_columns: std::collections::HashSet::new(),
+            ambiguous_table_function_columns: std::collections::HashSet::new(),
+            access: Box::default(),
             prepared_description: None,
         }
     }
 
-    pub(crate) fn mark_ambiguous_table_changes_columns(
+    pub(crate) fn mark_ambiguous_table_function_columns(
         &mut self,
         ids: impl IntoIterator<Item = ColumnId>,
     ) {
-        self.ambiguous_table_changes_columns.extend(ids);
+        self.ambiguous_table_function_columns.extend(ids);
     }
 
-    pub(crate) fn ambiguous_table_changes_columns(&self) -> &std::collections::HashSet<ColumnId> {
-        &self.ambiguous_table_changes_columns
+    pub(crate) fn ambiguous_table_function_columns(&self) -> &std::collections::HashSet<ColumnId> {
+        &self.ambiguous_table_function_columns
     }
 
     pub(crate) fn create_local_binding(&mut self) -> Option<crate::analysis::LocalBindingId> {
@@ -167,7 +168,6 @@ impl ColumnRefFactory {
             name,
             qualifier,
             json_list_provenance: false,
-            retired_read_fields: Vec::new(),
             value_type,
             logical_type: None,
         }));
@@ -213,32 +213,6 @@ impl ColumnRefFactory {
             .and_then(|column| column.as_ref().map(|column| &column.value_type))
     }
 
-    pub(crate) fn register_retired_read_field(
-        &mut self,
-        id: ColumnId,
-        table: String,
-        field: novarocks_connector_types::ConnectorRetiredReadField,
-    ) {
-        self.columns[(id.0 - 1) as usize]
-            .as_mut()
-            .expect("retired read field must use the original source column")
-            .retired_read_fields
-            .push((table, field));
-    }
-
-    pub(crate) fn retired_read_fields(
-        &self,
-        id: ColumnId,
-    ) -> &[(String, novarocks_connector_types::ConnectorRetiredReadField)] {
-        let Some(index) = id.0.checked_sub(1) else {
-            return &[];
-        };
-        self.columns
-            .get(index as usize)
-            .and_then(Option::as_ref)
-            .map_or(&[], |column| column.retired_read_fields.as_slice())
-    }
-
     pub(crate) fn set_logical_type(
         &mut self,
         id: ColumnId,
@@ -272,6 +246,7 @@ impl ColumnRefFactory {
         self.columns.get(index)?.as_ref()?.logical_type.as_ref()
     }
 
+    #[cfg(test)]
     pub(crate) fn logical_type(
         &self,
         id: ColumnId,
@@ -279,18 +254,7 @@ impl ColumnRefFactory {
         if let Some(logical) = self.borrowed_logical_type(id) {
             return Some(logical.clone());
         }
-        use novarocks_catalog_types::schema::SqlType;
-        use novarocks_scalar_types::ValueLogicalType;
-        match self.value_type(id)?.logical_type() {
-            ValueLogicalType::Json => Some(SqlType::Json),
-            ValueLogicalType::Hll => Some(SqlType::Hll),
-            ValueLogicalType::Bitmap => Some(SqlType::Bitmap),
-            ValueLogicalType::Variant => Some(SqlType::Variant),
-            ValueLogicalType::LargeInt => Some(SqlType::LargeInt),
-            ValueLogicalType::Uuid => Some(SqlType::Uuid),
-            ValueLogicalType::Number => Some(SqlType::Number),
-            _ => None,
-        }
+        crate::analyzer::sql_logical_projection(self.value_type(id)?.logical_type())
     }
 
     /// Transfer already-established facts across a planner-proven same-value

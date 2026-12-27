@@ -28,7 +28,7 @@ with sr_items as
 	where d_week_seq in 
 		(select d_week_seq
 		from date_dim
-	  where d_date in ('2000-06-30','2000-09-27','2000-11-17')))
+	  where d_date in (DATE '2000-06-30',DATE '2000-09-27',DATE '2000-11-17')))
  and   sr_returned_date_sk   = d_date_sk
  group by i_item_id),
  cr_items as
@@ -44,7 +44,7 @@ with sr_items as
 	where d_week_seq in 
 		(select d_week_seq
 		from date_dim
-	  where d_date in ('2000-06-30','2000-09-27','2000-11-17')))
+	  where d_date in (DATE '2000-06-30',DATE '2000-09-27',DATE '2000-11-17')))
  and   cr_returned_date_sk   = d_date_sk
  group by i_item_id),
  wr_items as
@@ -60,7 +60,7 @@ with sr_items as
 	where d_week_seq in 
 		(select d_week_seq
 		from date_dim
-		where d_date in ('2000-06-30','2000-09-27','2000-11-17')))
+		where d_date in (DATE '2000-06-30',DATE '2000-09-27',DATE '2000-11-17')))
  and   wr_returned_date_sk   = d_date_sk
  group by i_item_id)
   select  sr_items.item_id

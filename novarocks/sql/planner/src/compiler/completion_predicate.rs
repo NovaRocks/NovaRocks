@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Pure lowering of scan predicate occurrences into provider needs.
+//! Pure lowering of scan predicate occurrences into connector needs.
 //! Column identity comes from the original scan projection or declaration.
-//! Only a separate proof on the physical root can authorize its removal.
+//! The original root shape determines read eligibility independently of extraction precision.
 
 mod translation;
 use super::SqlCompileError;
-use translation::{Environment, checked_intersect, resolve, translate_provider};
+use translation::{Environment, checked_intersect, resolve, translate_connector};
 pub(super) use translation::{TranslationOutcome, translate_system};
 
 use std::collections::BTreeMap;
@@ -34,45 +34,43 @@ use novarocks_connector_types::{
 };
 use novarocks_scalar_types::{CompileCheckpoints, TemporalPrecision, TemporalType};
 
-use super::completion::{ProviderPredicateOccurrenceId, ProviderReadPredicateNeed};
+use super::completion::{ConnectorPredicateOccurrenceId, ConnectorReadPredicateNeed};
 use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::analysis::{BinOp, ExprKind, LiteralValue, TypedExpr};
 use crate::column_id::ColumnId;
 use crate::planner::payload::PlanScanNode;
 
 #[derive(Clone, Copy)]
-pub(super) struct ProviderPredicateColumn {
+pub(super) struct ConnectorPredicateColumn {
     pub(super) ordinal: u32,
     pub(super) value_type: ConnectorValueType,
 }
 
-pub(super) fn lower_provider_predicates(
+pub(super) fn lower_connector_predicates(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
-    row_mutation_match: bool,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[ProviderReadPredicateNeed]>, super::SqlCompileError> {
-    lower_provider_conjunction(scan, columns, row_mutation_match, false, effects, work)
+) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
+    lower_connector_conjunction(scan, columns, false, effects, work)
 }
 
-pub(super) fn lower_delete_provider_predicates(
+pub(super) fn lower_delete_connector_predicates(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[ProviderReadPredicateNeed]>, super::SqlCompileError> {
-    lower_provider_conjunction(scan, columns, false, true, effects, work)
+) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
+    lower_connector_conjunction(scan, columns, true, effects, work)
 }
 
-fn lower_provider_conjunction(
+fn lower_connector_conjunction(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
-    row_mutation_match: bool,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     delete_probe: bool,
     effects: &ScalarEffectQuery<'_>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<Box<[ProviderReadPredicateNeed]>, super::SqlCompileError> {
+) -> Result<Box<[ConnectorReadPredicateNeed]>, super::SqlCompileError> {
     let mut predicates = Vec::new();
     let mut accepted = TupleDomain::all();
     for (ordinal, predicate) in scan.predicates.iter().enumerate() {
@@ -81,18 +79,11 @@ fn lower_provider_conjunction(
             continue;
         }
         let TranslationOutcome::Translated(extracted) =
-            translate_provider(scan, columns, predicate, row_mutation_match, work)?
+            translate_connector(scan, columns, predicate, effects.functions, work)?
         else {
             continue;
         };
         if extracted.summary.is_all() || (delete_probe && !extracted.exact) {
-            continue;
-        }
-        let fits = |domain: &TupleDomain<u32>| {
-            super::completion::provider_domain_fits_scan(domain)
-                .map_err(|cause| SqlCompileError::Compilation(cause.to_string()))
-        };
-        if !fits(&extracted.summary)? {
             continue;
         }
         let TranslationOutcome::Translated(combined) =
@@ -100,21 +91,17 @@ fn lower_provider_conjunction(
         else {
             continue;
         };
-        if !fits(&combined)? {
-            continue;
-        }
         let occurrence = u32::try_from(ordinal)
             .map_err(|_| SqlCompileError::Compilation("scan predicate ordinal overflow".into()))?;
         // The DELETE probe has a separate proof for complete source coverage.
-        // A read may only eliminate the executable root of a physical atom.
-        let eligible = extracted.exact && (delete_probe || exact_atom(predicate));
-        predicates.push(
-            ProviderReadPredicateNeed::new(
-                ProviderPredicateOccurrenceId::new(occurrence),
-                Constraint::of_summary(extracted.summary),
-            )
-            .with_exact_eligibility(eligible),
-        );
+        // A read may only eliminate the executable root of an eligible atom.
+        let eligible = extracted.exact && (delete_probe || extracted.read_atom);
+        predicates.push(ConnectorReadPredicateNeed::new(
+            ConnectorPredicateOccurrenceId::new(occurrence),
+            Constraint::of_summary(extracted.summary),
+            extracted.exact,
+            eligible,
+        ));
         accepted = combined;
     }
     Ok(predicates.into_boxed_slice())
@@ -154,7 +141,7 @@ fn complete_datetime_offer(
             })
         }
         _ => Err(super::SqlCompileError::Compilation(
-            "provider temporal offer bound differs from its exact SQL declaration".into(),
+            "connector temporal offer bound differs from its exact SQL declaration".into(),
         )),
     };
     let bound = |bound: &Bound| -> Result<Bound, super::SqlCompileError> {
@@ -179,56 +166,11 @@ fn complete_datetime_offer(
     ))
 }
 
-/// Prove that the original expression, rather than its transported domain,
-/// has the closed comparison or intrinsic shape accepted by physical plans.
-fn exact_atom(predicate: &TypedExpr) -> bool {
-    let predicate = unnest(predicate);
-    let is_column = |expr: &TypedExpr| matches!(unnest(expr).kind, ExprKind::ColumnRef { .. });
-    let is_literal = |expr: &TypedExpr| {
-        !expr.value_type.nullable()
-            && matches!(
-                unnest(expr).kind,
-                ExprKind::Literal(_) | ExprKind::Constant(_)
-            )
-    };
-    if let Some((_, [left, right])) = crate::common::binary_operator::typed_comparison(predicate) {
-        return left.value_type.data_type() == right.value_type.data_type()
-            && left.value_type.value_type().temporal() == right.value_type.value_type().temporal()
-            && ((is_column(left) && is_literal(right)) || (is_literal(left) && is_column(right)));
-    }
-    if let Some((probe, candidates)) = crate::common::binary_operator::typed_in_list(predicate) {
-        return is_column(probe) && candidates.iter().all(is_literal);
-    }
-    match &predicate.kind {
-        ExprKind::IsNull { expr, .. } => is_column(expr),
-        _ => false,
-    }
-}
-
 fn lower_column(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
-    expression: &TypedExpr,
-    env: Environment<'_>,
-) -> Option<ProviderPredicateColumn> {
-    let expression = unnest(expression);
-    let (source, widened) = if let ExprKind::FunctionCall { binding, args, .. } = &expression.kind {
-        let [source] = &args[..] else { return None };
-        let original = source.value_type.value_type().temporal()?;
-        let widened = expression.value_type.value_type().temporal()?;
-        use novarocks_functions::value_conversion as owner;
-        if !owner::is_lossless_temporal_widening(
-            &binding.function_id,
-            &binding.selected,
-            &source.value_type,
-            &expression.value_type,
-        ) {
-            return None;
-        }
-        (resolve(source, env)?.0, Some((original, widened)))
-    } else {
-        (expression, None)
-    };
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
+    source: &TypedExpr,
+) -> Option<ConnectorPredicateColumn> {
     let ExprKind::ColumnRef { column_id, .. } = &source.kind else {
         return None;
     };
@@ -239,17 +181,11 @@ fn lower_column(
     if output.value_type != source.value_type {
         return None;
     }
-    // Composite assignments can name a scan column, but the provider domain
+    // Composite assignments can name a scan column, but the connector domain
     // vocabulary cannot represent even an IS NULL domain over that type.
     // Keep the exact SQL predicate as an engine residual instead of emitting
     // a constraint that the RPC decoder must reject.
-    let mut column = *columns.get(column_id)?;
-    if let Some((original, widened)) = widened {
-        if column.value_type != ConnectorValueType::Temporal(original) {
-            return None;
-        }
-        column.value_type = ConnectorValueType::Temporal(widened);
-    }
+    let column = *columns.get(column_id)?;
     column.value_type.is_comparable().then_some(column)
 }
 
@@ -302,41 +238,6 @@ fn single_range(
     ValueSet::of_ranges(value_type, vec![Range::try_new(value_type, low, high)?])
 }
 
-fn lower_row_mutation_literal(
-    expression: &TypedExpr,
-    expected: ConnectorValueType,
-    env: Environment<'_>,
-) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    let expression = unnest(expression);
-    let ExprKind::Constant(value) = &expression.kind else {
-        return lower_literal(expression, expected, env);
-    };
-    lower_signed_constant(value, &expression.value_type, expected)
-}
-
-fn lower_signed_constant(
-    value: &novarocks_functions::ConstantValue,
-    declared: &novarocks_scalar_types::FunctionValueType,
-    expected: ConnectorValueType,
-) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    if declared.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
-        || value.value_type() != declared
-        || exact_predicate_value_type(declared.data_type()) != Some(expected)
-        || !matches!(
-            expected,
-            ConnectorValueType::TinyInt
-                | ConnectorValueType::SmallInt
-                | ConnectorValueType::Integer
-                | ConnectorValueType::BigInt
-        )
-    {
-        return Ok(None);
-    }
-    Ok(value
-        .try_i64()?
-        .and_then(|integer| signed_integer_value(integer, expected)))
-}
-
 fn signed_integer_value(value: i64, expected: ConnectorValueType) -> Option<ConnectorValue> {
     match expected {
         ConnectorValueType::TinyInt => Some(ConnectorValue::TinyInt(i8::try_from(value).ok()?)),
@@ -347,38 +248,43 @@ fn signed_integer_value(value: i64, expected: ConnectorValueType) -> Option<Conn
     }
 }
 
-pub(super) fn lower_system_literal(
-    expression: &TypedExpr,
-) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    lower_literal(expression, ConnectorValueType::Varchar, None)
-}
-
-fn lower_literal(
+/// Read an already typed endpoint. The value determines whether it is NULL.
+/// The original declaration still governs eligibility for filter removal.
+pub(super) fn read_endpoint(
     expression: &TypedExpr,
     expected: ConnectorValueType,
     env: Environment<'_>,
 ) -> Result<Option<ConnectorValue>, SqlCompileError> {
-    let Some(source) = literal_source(expression, expected, env) else {
+    let Some(source) = endpoint_source(expression, expected, env) else {
         return Ok(None);
     };
-    if let ExprKind::Constant(constant) = &source.kind {
-        if expected != ConnectorValueType::Varchar {
-            return lower_signed_constant(constant, &source.value_type, expected);
-        }
-        if constant.value_type() != &source.value_type
-            || source.value_type.logical_type()
-                != novarocks_scalar_types::ValueLogicalType::Physical
-        {
-            return Ok(None);
-        }
-        return Ok(constant
-            .try_utf8()?
-            .map(|text| ConnectorValue::Varchar(Arc::from(text))));
+    let ExprKind::Constant(value) = &source.kind else {
+        return Ok(literal_value(source, expected));
+    };
+    let declared = &source.value_type;
+    if value.value_type() != declared
+        || declared.logical_type() != novarocks_scalar_types::ValueLogicalType::Physical
+    {
+        return Ok(None);
     }
-    Ok(literal_value(source, expected))
+    // A widening changes the endpoint type, not the constant pool carrier.
+    Ok(match declared.data_type() {
+        DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64 => value
+            .try_i64()?
+            .and_then(|integer| signed_integer_value(integer, expected)),
+        DataType::Utf8 | DataType::Utf8View => value
+            .try_utf8()?
+            .map(|text| ConnectorValue::Varchar(Arc::from(text))),
+        DataType::Date32 => value.try_date32()?.map(ConnectorValue::Date),
+        DataType::Boolean => value.try_boolean()?.map(ConnectorValue::Boolean),
+        DataType::Binary | DataType::BinaryView => value
+            .try_binary()?
+            .map(|bytes| ConnectorValue::Varbinary(Arc::from(bytes))),
+        _ => None,
+    })
 }
 
-fn literal_source<'a>(
+fn endpoint_source<'a>(
     expression: &'a TypedExpr,
     expected: ConnectorValueType,
     mut env: Environment<'a>,
@@ -391,15 +297,14 @@ fn literal_source<'a>(
         _ => false,
     };
     let expression = unnest(expression);
-    if (expression.value_type.nullable() && !matches!(expression.kind, ExprKind::Cast { .. }))
-        || exact_predicate_value_type(expression.value_type.data_type())? != expected
+    if exact_predicate_value_type(expression.value_type.data_type())? != expected
         || (expected == ConnectorValueType::Varchar
             && !varchar(expression.value_type.value_type().kind()))
     {
         return None;
     }
-    // The original analyzer retains the coercion. A non-null signed integer
-    // or VARCHAR widening preserves the value in the declared provider domain
+    // The original analyzer retains the coercion. A lossless signed integer
+    // or VARCHAR widening preserves the value in the declared connector domain
     // without evaluating a scalar function.
     let mut source = expression;
     while let ExprKind::Cast { expr, target, .. } = &source.kind {
@@ -409,31 +314,27 @@ fn literal_source<'a>(
         let preserving = if expected == ConnectorValueType::Varchar {
             let from = expr.value_type.value_type().kind();
             let to = source.value_type.value_type().kind();
-            !expr.value_type.nullable()
-                && varchar(from)
-                && varchar(to)
-                && trino_can_coerce_scalar(from, to)
+            varchar(from) && varchar(to) && trino_can_coerce_scalar(from, to)
         } else {
-            crate::optimizer::scalar_expr::nonnull_signed_literal_widening(
-                &expr.value_type,
-                &source.value_type,
-            )
+            use crate::optimizer::scalar_expr::{
+                lossless_signed_widening, nonnull_signed_literal_widening,
+            };
+            nonnull_signed_literal_widening(&expr.value_type, &source.value_type)
+                || lossless_signed_widening(&expr.value_type, &source.value_type)
         };
         if !preserving {
             return None;
         }
         (source, env) = resolve(expr, env)?;
     }
-    if !std::ptr::eq(source, expression) && expected != ConnectorValueType::Varchar {
-        let ExprKind::Literal(LiteralValue::Int(value)) = &source.kind else {
-            return None;
-        };
-        if !crate::optimizer::scalar_expr::signed_integer_fits(
+    if let ExprKind::Literal(LiteralValue::Int(value)) = &source.kind
+        && !std::ptr::eq(source, expression)
+        && !crate::optimizer::scalar_expr::signed_integer_fits(
             *value,
             source.value_type.data_type(),
-        ) {
-            return None;
-        }
+        )
+    {
+        return None;
     }
     Some(source)
 }
@@ -505,7 +406,7 @@ fn exact_predicate_value_type(data_type: &DataType) -> Option<ConnectorValueType
         | DataType::FixedSizeList(_, _)
         | DataType::Struct(_)
         | DataType::Map(_, _) => None,
-        _ => super::completion::provider_connector_type_for_engine(data_type),
+        _ => super::completion::connector_type_for_engine(data_type),
     }
 }
 const fn reverse_comparison(op: BinOp) -> BinOp {

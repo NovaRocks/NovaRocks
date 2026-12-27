@@ -17,196 +17,17 @@
 
 use crate::authorization::part3_support::*;
 use crate::support::*;
-use novarocks_coordination_types::logical_port::{AbortIssueSettlement, AbortWorkerClosure};
-use novarocks_execution_types::{AbortParticipation, OperationKind, OperationOutcome};
-use novarocks_logical_execution::facts::{
-    AbortParticipationIssueState, CleanupPath, ParticipationClosureState,
-};
-use std::{collections::BTreeMap, sync::Arc, time::Duration};
-
-fn aborts(f: &mut Fixture) -> Vec<(AttemptActionId, AbortParticipation)> {
-    let mut result = Vec::new();
-    while let Some(index)=f.effects.iter().position(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(m)if matches!(m.body,LogicalToAttemptBody::Abort{..}))) {
-        let effect=f.effects.remove(index);let LogicalEffectBody::AttemptPort(message)=effect.body else{unreachable!()};
-        assert_eq!(message.activation,activation(1));
-        let LogicalToAttemptBody::Abort{action,request}=message.body else{unreachable!()};result.push((action,request));
-    }
-    result
-}
-fn abort_result(
-    f: &mut Fixture,
-    action: AttemptActionId,
-    request: AbortParticipation,
-    settlement: AbortIssueSettlement,
-) {
-    f.port(AttemptToLogicalBody::AbortSettlement {
-        abort_action: action,
-        participation: request.participation(),
-        operation_id: request.envelope().operation_id(),
-        settlement,
-    });
-}
-fn contacted_two() -> (Fixture, Vec<novarocks_execution_types::ParticipationRef>) {
-    let (mut f, participants) = with_roster(2);
-    for (i, p) in participants.iter().copied().enumerate() {
-        grant(&mut f, p, i as u8 + 1, Duration::from_secs(1));
-    }
-    (f, participants)
-}
-
-#[test]
-fn g9b3_1076_terminal_cleanup_keeps_abort_issuance_and_exact_bounded_replay() {
-    let (mut f, participants) = contacted_two();
-    f.send(LogicalInput::Cancelled(
-        novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
-    ));
-    assert_eq!(
-        f.core.facts().conclusion(),
-        Some(LogicalConclusion::Cancelled)
-    );
-    let original = aborts(&mut f);
-    assert_eq!(original.len(), participants.len());
-    let mut expected_ids = OperationIds::new(IdSeed::new(7, 100));
-    let expected = [expected_ids.issue(), expected_ids.issue()];
-    let mut by_participation = BTreeMap::new();
-    for (action, request) in original {
-        assert_eq!(request.envelope().kind(), OperationKind::AbortParticipation);
-        assert!(expected.contains(&request.envelope().operation_id()));
-        assert!(
-            by_participation
-                .insert(request.participation(), (action, request))
-                .is_none()
-        );
-        abort_result(
-            &mut f,
-            action,
-            request,
-            AbortIssueSettlement::TransportUnknown,
-        );
-    }
-    assert_eq!(by_participation.len(), 2);
-    f.now = MonotonicInstant::from_origin(Duration::from_millis(20));
-    let (action, request) = *by_participation.values().next().unwrap();
-    abort_result(
-        &mut f,
-        action,
-        request,
-        AbortIssueSettlement::TransportUnknown,
-    );
-    assert!(aborts(&mut f).is_empty());
-    f.now = MonotonicInstant::from_origin(Duration::from_millis(49));
-    f.send(LogicalInput::Timer);
-    assert!(aborts(&mut f).is_empty());
-    f.now = MonotonicInstant::from_origin(Duration::from_millis(50));
-    f.send(LogicalInput::Timer);
-    let replay = aborts(&mut f);
-    assert_eq!(replay.len(), 2);
-    for (action, request) in replay {
-        let (old, original) = by_participation[&request.participation()];
-        assert_ne!(action, old);
-        assert_eq!(request.envelope(), original.envelope());
-        assert_eq!(request.cause(), original.cause());
-        assert_eq!(
-            f.core
-                .facts()
-                .participation(activation(1), request.participation())
-                .unwrap()
-                .abort_authorizations,
-            2
-        );
-    }
-    assert!(!f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Backend(
-            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
-        ) | LogicalEffectBody::Relay(RelayEffect::Start { .. })
-    )));
-    no_finish(&f);
-}
-
-#[test]
-fn g9b3_1089_bad_abort_settlement_does_not_hide_independent_later_participation() {
-    let (mut f, _) = contacted_two();
-    f.send(LogicalInput::Cancelled(
-        novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
-    ));
-    let held = aborts(&mut f);
-    assert_eq!(held.len(), 2);
-    let (first, request) = held[0];
-    f.port(AttemptToLogicalBody::AbortSettlement {
-        abort_action: first,
-        participation: request.participation(),
-        operation_id: operation(999),
-        settlement: AbortIssueSettlement::FailedClosed,
-    });
-    assert_eq!(
-        f.core
-            .facts()
-            .participation(activation(1), request.participation())
-            .unwrap()
-            .abort_issue_state,
-        Some(AbortParticipationIssueState::AwaitingSettlement)
-    );
-    let (second, request2) = held[1];
-    abort_result(
-        &mut f,
-        second,
-        request2,
-        AbortIssueSettlement::Worker {
-            outcome: OperationOutcome::Accepted,
-            closure: AbortWorkerClosure::TerminalRetained,
-        },
-    );
-    assert_eq!(
-        f.core
-            .facts()
-            .participation(activation(1), request2.participation())
-            .unwrap()
-            .abort_issue_state,
-        Some(AbortParticipationIssueState::WorkerSettled)
-    );
-    abort_result(
-        &mut f,
-        first,
-        request,
-        AbortIssueSettlement::Worker {
-            outcome: OperationOutcome::Accepted,
-            closure: AbortWorkerClosure::Aborting,
-        },
-    );
-    assert_eq!(
-        f.core.facts().conclusion(),
-        Some(LogicalConclusion::Cancelled)
-    );
-    assert!(f.core.facts().supervision_failure().is_none());
-    no_finish(&f);
-    for (_, request) in held {
-        f.send(LogicalInput::RegistryParticipation {
-            activation: activation(1),
-            participation: request.participation(),
-            convergence: RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced,
-        });
-    }
-    assert!(f.effects.iter().any(|e| matches!(
-        e.body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
-    )));
-}
-
+use novarocks_logical_execution::facts::CleanupPath;
+use std::time::Duration;
 #[test]
 fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
-    let participants = roster(3);
-    let mut initial = start(LogicalOutputMode::CompletionOnly);
-    initial.first_attempt.participations = participants.clone().into_boxed_slice();
-    let mut f = Fixture::with_start(initial);
-    // Only registration was emitted. Cancellation discards activation before
-    // any attempt host exists, but the initial dormant preparation still owns
-    // actual local resources and needs its original cleanup/exit facts.
-    f.send_once(LogicalInput::Started, 1);
+    let mut f = Fixture::new(LogicalOutputMode::CompletionOnly);
+    // Hold the original activation result across cancellation.
+    f.send(LogicalInput::Started);
     let register = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
         )
     });
     f.send(LogicalInput::Cancelled(
@@ -214,38 +35,49 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
     ));
     f.ack(
         register.action,
-        ActionResult::Governance(GovernanceFact::ObligationRegistered {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
             activation: activation(1),
         }),
     );
     assert!(!f.core.facts().attempt().activated);
-    assert!(f.core.facts().attempt().all_participations_closed);
-    for p in participants {
-        assert_eq!(
-            f.core
-                .facts()
-                .participation(activation(1), p)
-                .unwrap()
-                .closure,
-            ParticipationClosureState::NoRemoteResponsibility
-        );
-    }
+    assert!(!f.core.facts().attempt().all_node_executions_closed);
     assert!(!f.effects.iter().any(|e| matches!(
         e.body,
-        LogicalEffectBody::Backend(
-            BackendEffect::ActivateAttempt { .. } | BackendEffect::RunAttempt { .. }
-        )
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
     )));
-    assert!(aborts(&mut f).is_empty());
+
+    // Cancellation did not recall the already issued activation. Only its
+    // original refusal can establish that the dormant owner still applies.
+    no_finish(&f);
+    let activate = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+        )
+    });
+    f.ack(
+        activate.action,
+        ActionResult::Backend(BackendFact::Failed {
+            execution: activation(1).execution(),
+            failure: FailureReport {
+                error: novarocks_logical_execution::failure::query_failure(
+                    novarocks_coordination_types::QueryFailureReason::PreparationProtocol,
+                    "activation refused after cancellation",
+                ),
+                original_attempt_failure: None,
+            },
+        }),
+    );
+    assert!(f.core.facts().attempt().all_node_executions_closed);
     let resolve = f.take(|b| {
         matches!(
             b,
-            LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+            LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
         )
     });
     f.ack(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved {
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled {
             activation: activation(1),
         }),
     );
@@ -272,32 +104,21 @@ fn g9b3_1071_unissued_nonempty_roster_never_fabricates_original_local_exit() {
 fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_either_action_order()
 {
     for exit_first in [false, true] {
-        let (mut f, participants) = contacted_two();
+        let mut f = started();
         f.send(LogicalInput::Cancelled(
             novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
         ));
-        for (action, request) in aborts(&mut f) {
-            abort_result(
-                &mut f,
-                action,
-                request,
-                AbortIssueSettlement::Worker {
-                    outcome: OperationOutcome::Accepted,
-                    closure: AbortWorkerClosure::TerminalRetained,
-                },
-            );
-        }
-        f.send(LogicalInput::RegistryParticipation {
-            activation: activation(1),
-            participation: participants[0],
-            convergence: RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced,
-        });
         no_finish(&f);
         f.now = MonotonicInstant::from_origin(Duration::from_millis(100));
         f.send(LogicalInput::Timer);
+        assert!(f.core.facts().attempt().cleanup_path.is_none());
+        f.port(AttemptToLogicalBody::ConvergenceProgress {
+            local_exited: false,
+            closure: Some(RemoteClosure::TrackingEnded),
+        });
         let attempt = f.core.facts().attempt();
         assert!(attempt.remote_tracking_ended);
-        assert!(!attempt.all_participations_closed);
+        assert!(!attempt.all_node_executions_closed);
         assert!(!attempt.cleanup_complete);
         assert_eq!(
             attempt.cleanup_path,
@@ -306,7 +127,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         let ending = f.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown { .. })
             )
         });
         if exit_first {
@@ -314,7 +135,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         }
         f.result(
             ending.action,
-            ActionResult::Governance(GovernanceFact::RemoteTrackingEnded {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingEndedUnknown {
                 activation: activation(1),
             }),
         );
@@ -331,14 +152,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
                 LogicalEffectBody::Backend(BackendEffect::AbandonResources { .. })
             )
         });
-        // Positive evidence arriving later refines the physical fact, but it
-        // cannot replay or rewrite the already selected original cleanup path.
-        f.send(LogicalInput::RegistryParticipation {
-            activation: activation(1),
-            participation: participants[1],
-            convergence: RegistryParticipationConvergence::WorkerProcessReplaced,
-        });
-        assert!(f.core.facts().attempt().all_participations_closed);
+        assert!(!f.core.facts().attempt().all_node_executions_closed);
         assert_eq!(
             f.core.facts().attempt().cleanup_path,
             Some(CleanupPath::EndTrackingThenAbandon)
@@ -353,7 +167,6 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         f.port(AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
             closure: None,
-            lifecycle_runtime_filters: None,
         });
         if !exit_first {
             assert!(!f.core.facts().attempt().cleanup_complete);
@@ -363,7 +176,7 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
         assert!(!f.effects.iter().any(|e| matches!(
             e.body,
             LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
-                | LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { .. })
+                | LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
         )));
         assert!(
             !f.core.facts().protocol_join_ready(),
@@ -374,17 +187,12 @@ fn unknown_remote_tracking_selects_abandon_and_never_fabricates_local_exit_in_ei
 }
 
 #[test]
-fn original_activation_is_checked_before_unknown_registry_participation_without_mutation() {
-    let (mut f, participants) = contacted_two();
+fn original_activation_is_checked_before_unknown_closure_members_without_mutation() {
+    let mut f = started();
     f.send(LogicalInput::Cancelled(
         novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
     ));
-    let original = f
-        .core
-        .facts()
-        .participation(activation(1), participants[0])
-        .unwrap();
-    let unknown = roster(3)[2];
+    let original = f.core.facts().attempt().all_node_executions_closed;
     let wrong_actor = AttemptActivationIdentity::from_parts(
         999,
         activation(1).execution(),
@@ -402,7 +210,15 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
             novarocks_logical_execution::CoreFault::ForeignActivation,
         ),
         (
-            activation(1),
+            AttemptActivationIdentity::from_parts(
+                activation(1).actor().get(),
+                novarocks_execution_types::QueryExecutionId::new(
+                    novarocks_execution_types::QueryId::new(900, 901),
+                    novarocks_execution_types::AttemptId::new(1).unwrap(),
+                )
+                .unwrap(),
+                activation(1).generation(),
+            ),
             novarocks_logical_execution::CoreFault::ForeignExecution,
         ),
     ] {
@@ -410,84 +226,29 @@ fn original_activation_is_checked_before_unknown_registry_participation_without_
         assert_eq!(
             f.core.handle(
                 f.now,
-                LogicalInput::RegistryParticipation {
+                LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                     activation,
-                    participation: unknown,
-                    convergence: RegistryParticipationConvergence::WorkerProcessReplaced
-                },
-                &mut Budget(32),
+                    body: AttemptToLogicalBody::ConvergenceProgress {
+                        local_exited: false,
+                        closure: Some(RemoteClosure::AllClosed),
+                    },
+                })),
                 &mut sink
             ),
             Err(expected)
         );
         assert!(sink.0.is_empty());
         assert_eq!(
-            f.core
-                .facts()
-                .participation(crate::support::activation(1), participants[0]),
-            Some(original)
+            f.core.facts().attempt().all_node_executions_closed,
+            original
         );
-    }
-}
-
-#[test]
-fn nonempty_convergence_closure_rejects_missing_duplicate_and_foreign_members() {
-    use novarocks_coordination_types::AttemptParticipationConvergence as C;
-    let participants = roster(2);
-    let foreign = roster(3)[2];
-    for members in [
-        vec![],
-        vec![participants[0]],
-        vec![participants[0], participants[0]],
-        vec![participants[0], foreign],
-    ] {
-        let (mut f, _) = with_roster(2);
-        f.send(LogicalInput::Cancelled(
-            novarocks_logical_execution::cancel::LogicalCancellationReason::Requested,
-        ));
-        let rows = members
-            .into_iter()
-            .map(|p| (p, C::NeverEstablished))
-            .collect();
-        struct Sink;
-        impl EffectSink for Sink {
-            fn emit(&mut self, _: LogicalEffect) {}
-        }
-        let mut result = f.core.handle(
-            f.now,
-            LogicalInput::AttemptPort(Box::new(AttemptToLogical {
-                activation: activation(1),
-                action: AttemptActionId::new(std::num::NonZeroU64::new(9000).unwrap()),
-                body: AttemptToLogicalBody::ConvergenceProgress {
-                    local_exited: false,
-                    closure: Some(Arc::new(AttemptConvergenceClosure::Evidence(rows))),
-                    lifecycle_runtime_filters: None,
-                },
-            })),
-            &mut Budget(256),
-            &mut Sink,
-        );
-        for _ in 0..16 {
-            if result.is_err() {
-                break;
-            }
-            result = f
-                .core
-                .handle(f.now, LogicalInput::Timer, &mut Budget(256), &mut Sink);
-        }
-        assert_eq!(
-            result,
-            Err(novarocks_logical_execution::CoreFault::UnexpectedInput)
-        );
-        assert!(!f.core.facts().attempt().cleanup_complete);
-        assert!(!f.core.facts().protocol_join_ready());
     }
 }
 
 #[test]
 fn coordinator_drain_stop_carries_the_same_core_authored_typed_cancellation() {
     use novarocks_logical_execution::cancel::{LogicalCancellationReason, cancellation_decision};
-    let (mut f, _) = with_roster(1);
+    let mut f = started();
     let expected =
         cancellation_decision(LogicalCancellationReason::CoordinatorDrainDeadlineExceeded);
     f.send(LogicalInput::Cancelled(

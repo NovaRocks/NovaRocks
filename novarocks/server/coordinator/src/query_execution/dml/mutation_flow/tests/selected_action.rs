@@ -19,7 +19,7 @@ use novarocks_expression_types::{BoundExprSet, ExprId, ExprKind, RootOrdinal};
 use novarocks_physical_plan::{FragmentId, NodeId, NodeKind, PhysicalPlan, ValueId, ValueOrigin};
 
 // These are compiler witnesses, not a second evaluator. Literal relations
-// replace provider reads; production SQL analysis, folding, optimization and
+// replace connector reads; production SQL analysis, folding, optimization and
 // physical completion still author every expression inspected below.
 fn compile_selected_action(
     matched_action: Option<i32>,
@@ -51,6 +51,8 @@ fn compile_selected_action(
     );
     let sql = novarocks_sql_parser::printer::print_query(&query).unwrap();
     let control = SqlCompileControl::unbounded();
+    use crate::fixtures::functions::{Numeric, Value, installed};
+    let sealed = installed(&[&Numeric, &Value]);
     let request = SqlFinalPlanCompileRequest::new(
         PlanVersionId::try_new([61; 16]).unwrap(),
         SqlStatementInput::parsed_query(Box::new(query)),
@@ -62,8 +64,8 @@ fn compile_selected_action(
             sql_semantics: Default::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        novarocks_sql::compiler::builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+        sealed,
         crate::application::test_constant_policy(),
         control.clone(),
         PipelineDopDomain {

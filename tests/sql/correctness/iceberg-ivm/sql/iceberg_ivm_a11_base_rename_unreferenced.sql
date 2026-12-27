@@ -23,7 +23,7 @@
 -- with an incremental update.
 --
 -- The MV selects only `id` and `amount` (not `region`).
--- Spark renames `region` -> `geo` (unreferenced by the MV).
+-- Another engine renames `region` -> `geo` (unreferenced by the MV).
 
 -- query 1
 -- @skip_result_check=true
@@ -52,16 +52,11 @@ REFRESH MATERIALIZED VIEW mv_${uuid0};
 SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 
 -- query 5
--- Spark: rename `region` -> `geo` (NOT referenced by the MV).
--- @result_contains=SPARK_SQL_OK
+-- External engine: rename `region` -> `geo` (NOT referenced by the MV).
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-unref-rename-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.base_${uuid0} RENAME COLUMN region TO geo;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'base_${uuid0}' rename-column region geo
 
 -- query 6
 -- @skip_result_check=true

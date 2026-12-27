@@ -36,7 +36,7 @@ use crate::iceberg::{Error, ErrorKind};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_api::connector::ExternalMutationOutcome;
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 
 fn iceberg_error(message: impl Into<String>) -> Error {
     Error::new(ErrorKind::DataInvalid, message)
@@ -279,7 +279,7 @@ impl PublicationPreparer for CreatePublisher {
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
@@ -492,12 +492,9 @@ mod tests {
         Schema, SortOrder, Struct, TableMetadataBuilder, Type,
     };
     use crate::resources::IcebergMetadataResources;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
     use novarocks_connector_types::CreatePolicy;
-    use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorMutationOperationId, ConnectorProviderId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{CatalogName, ConnectorMutationOperationId, ConnectorName};
+    use novarocks_resource_api::stop::StopSource;
     use std::time::Duration;
 
     struct Fixture {
@@ -505,7 +502,7 @@ mod tests {
         adapter: IcebergStagedCreateAdapter,
         prepared: PreparedOperation,
         context: ConnectorRequestContext,
-        _stop: ConnectorStopOwner,
+        _stop: StopSource,
     }
     impl Fixture {
         fn data_path(&self) -> std::path::PathBuf {
@@ -564,11 +561,11 @@ mod tests {
                 .unwrap(),
             );
             let adapter = IcebergStagedCreateAdapter::try_new(Arc::new(IcebergMetadata::new(
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("ice").unwrap(),
                 },
-                novarocks_connector_types::testkit::provider_binding_epoch(),
+                novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 runtime.clone(),
             )))
             .unwrap();
@@ -680,12 +677,10 @@ mod tests {
                 publication: None,
                 publication_closed: false,
             };
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(60),
                 stop.view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -899,10 +894,10 @@ mod tests {
             Mutex<Option<std::sync::Weak<super::super::scoped_publication::PublicationOriginal>>>,
     }
     impl ConnectorStagedCreate for OriginalFixtureCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.adapter.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.adapter.incarnation
         }
         fn prepare(
@@ -1082,7 +1077,7 @@ mod tests {
             );
             assert_eq!(failure.message(), "Table db.t already exists");
             std::future::poll_fn(|cx| execution.poll_closed(cx)).await;
-            assert!(receiving.observation().provider_exited());
+            assert!(receiving.observation().connector_call_exited());
             let posts = server.requests_to("POST", "/v1/namespaces/db/tables/t");
             let [post] = posts.as_slice() else {
                 panic!("one create publication attempt per loser");
@@ -1160,7 +1155,7 @@ mod tests {
                 .get(&operation),
             Some(OperationState::Publishing { .. })
         ));
-        assert!(!receiving.observation().provider_exited());
+        assert!(!receiving.observation().connector_call_exited());
         assert!(data.exists());
         drop(source);
         drop(execution);
@@ -1237,7 +1232,7 @@ mod tests {
         .unwrap_err();
         assert!(cause.is::<OriginalDropPanic>());
         assert!(receiving.observation().foreign_exit_unproven());
-        assert!(!receiving.observation().provider_exited());
+        assert!(!receiving.observation().connector_call_exited());
         assert_eq!(source.body_for_test(), (true, true));
         assert!(execution.poll_closed(&mut cx).is_pending());
         assert_eq!(
@@ -1791,14 +1786,15 @@ mod tests {
             let snapshot = published.current_snapshot().unwrap();
             let io = fixture.prepared.staged.table.file_io();
             let statistics = published.statistics_for_snapshot(snapshot.snapshot_id()).unwrap();
-            let bodies = crate::stats_loader::StatsLoader::load_theta_bodies_from_file(
+            let bodies = crate::stats_loader::StatsLoader::load_theta_blobs(
                 &statistics.statistics_path,
+                &std::collections::BTreeSet::from([1]),
                 io,
             )
             .await
             .unwrap();
-            assert_eq!(bodies.len(), 1);
-            assert_eq!(bodies.get(&1).unwrap().as_slice(), statistics_body.as_ref());
+            assert_eq!(statistics.blob_metadata.len(), 1);
+            assert_eq!(bodies[&1].data(), statistics_body.as_ref());
             let list_bytes = io
                 .new_input(snapshot.manifest_list())
                 .unwrap()

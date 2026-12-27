@@ -52,28 +52,40 @@ fn interval<H>(unit: i32) -> Result<IntervalUnit, Failure<H>> {
 }
 pub(crate) fn nominal<H>(value: i32) -> Result<ValueLogicalType, Failure<H>> {
     Ok(match wire::NominalValue::try_from(value).ok() {
+        Some(wire::NominalValue::JsonPath) => ValueLogicalType::JsonPath,
         Some(wire::NominalValue::Json) => ValueLogicalType::Json,
         Some(wire::NominalValue::Variant) => ValueLogicalType::Variant,
-        Some(wire::NominalValue::Hll) => ValueLogicalType::Hll,
-        Some(wire::NominalValue::Bitmap) => ValueLogicalType::Bitmap,
         Some(wire::NominalValue::Object) => ValueLogicalType::Object,
         Some(wire::NominalValue::Percentile) => ValueLogicalType::Percentile,
+        Some(wire::NominalValue::HyperLogLog) => ValueLogicalType::HyperLogLog,
+        Some(wire::NominalValue::QDigestBigint) => ValueLogicalType::QDigestBigint,
+        Some(wire::NominalValue::QDigestReal) => ValueLogicalType::QDigestReal,
+        Some(wire::NominalValue::QDigestDouble) => ValueLogicalType::QDigestDouble,
+        Some(wire::NominalValue::TDigest) => ValueLogicalType::TDigest,
+        Some(wire::NominalValue::SetDigest) => ValueLogicalType::SetDigest,
         Some(wire::NominalValue::LargeInt) => ValueLogicalType::LargeInt,
         Some(wire::NominalValue::Uuid) => ValueLogicalType::Uuid,
+        Some(wire::NominalValue::Color) => ValueLogicalType::Color,
         Some(wire::NominalValue::Number) => ValueLogicalType::Number,
         _ => return Err(invalid("invalid logical nominal domain")),
     })
 }
 pub(crate) fn encode_nominal<H>(value: ValueLogicalType) -> Result<i32, Failure<H>> {
     Ok(match value {
+        ValueLogicalType::JsonPath => wire::NominalValue::JsonPath,
         ValueLogicalType::Json => wire::NominalValue::Json,
         ValueLogicalType::Variant => wire::NominalValue::Variant,
-        ValueLogicalType::Hll => wire::NominalValue::Hll,
-        ValueLogicalType::Bitmap => wire::NominalValue::Bitmap,
         ValueLogicalType::Object => wire::NominalValue::Object,
         ValueLogicalType::Percentile => wire::NominalValue::Percentile,
+        ValueLogicalType::HyperLogLog => wire::NominalValue::HyperLogLog,
+        ValueLogicalType::QDigestBigint => wire::NominalValue::QDigestBigint,
+        ValueLogicalType::QDigestReal => wire::NominalValue::QDigestReal,
+        ValueLogicalType::QDigestDouble => wire::NominalValue::QDigestDouble,
+        ValueLogicalType::TDigest => wire::NominalValue::TDigest,
+        ValueLogicalType::SetDigest => wire::NominalValue::SetDigest,
         ValueLogicalType::LargeInt => wire::NominalValue::LargeInt,
         ValueLogicalType::Uuid => wire::NominalValue::Uuid,
+        ValueLogicalType::Color => wire::NominalValue::Color,
         ValueLogicalType::Number => wire::NominalValue::Number,
         ValueLogicalType::Physical => return Err(invalid("Physical is not a logical domain")),
     } as i32)

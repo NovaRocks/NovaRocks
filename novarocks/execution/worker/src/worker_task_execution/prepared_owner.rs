@@ -1,0 +1,166 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Resources created during one preparation, moved once to the execution job.
+//! Before that transfer the same job handles rollback.
+use novarocks_execution::runtime::{
+    task::{PreparedTaskExecution, handle::JobTaskExecution},
+    task_control::TaskExecutionControl,
+};
+use novarocks_execution_types::TaskIdentity;
+use std::{
+    sync::{Arc, Mutex},
+    task::{Context, Poll, ready},
+};
+
+#[derive(Default)]
+struct State {
+    dormant: Option<PreparedTaskExecution>,
+    #[cfg(novarocks_dev_controls)]
+    control: Option<Arc<TaskExecutionControl>>,
+}
+
+pub(crate) struct PreparedResources {
+    identity: TaskIdentity,
+    state: Mutex<State>,
+    observation: Option<novarocks_memory::lane::LaneShards>,
+    #[cfg(novarocks_dev_controls)]
+    prepared_exit_gate: Mutex<Option<super::prepared_exit_control::PreparedExitGate>>,
+}
+impl PreparedResources {
+    pub(crate) fn new(
+        identity: TaskIdentity,
+        observation: Option<novarocks_memory::lane::LaneShards>,
+    ) -> Arc<Self> {
+        Arc::new(Self {
+            identity,
+            observation,
+            state: Mutex::default(),
+            #[cfg(novarocks_dev_controls)]
+            prepared_exit_gate: Mutex::default(),
+        })
+    }
+    pub(crate) fn observe<T>(&self, work: impl FnOnce() -> T) -> T {
+        match &self.observation {
+            Some(owner) => owner.run(work),
+            None => work(),
+        }
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn inject_prepared_exit_failure(
+        &self,
+        controls: &crate::test_controls::RpcTestControls,
+        runtime: &tokio::runtime::Handle,
+        readiness: std::task::Waker,
+    ) -> Result<Option<novarocks_execution::runtime::task::ExecutionFailure>, String> {
+        let Some(gate) = super::prepared_exit_control::PreparedExitGate::connect(
+            controls,
+            self.identity,
+            runtime,
+            readiness,
+        )?
+        else {
+            return Ok(None);
+        };
+        // A concurrent original stop may already have begun rollback while the
+        // finite runner connection was established. It wins without a new fault.
+        if self.state.lock().unwrap().dormant.is_none() {
+            return Ok(None);
+        }
+        let cause = gate.cause().clone();
+        let mut slot = self.prepared_exit_gate.lock().unwrap();
+        if slot.is_some() {
+            return Err("prepared exit gate is already installed".into());
+        }
+        *slot = Some(gate);
+        Ok(Some(cause))
+    }
+
+    pub(super) fn install(
+        &self,
+        dormant: PreparedTaskExecution,
+        _control: Arc<TaskExecutionControl>,
+    ) {
+        let mut state = self.state.lock().unwrap();
+        state.dormant = Some(dormant);
+        #[cfg(novarocks_dev_controls)]
+        {
+            state.control = Some(_control);
+        }
+    }
+    pub(super) fn take_for_job(&self) -> PreparedTaskExecution {
+        let state = std::mem::take(&mut *self.state.lock().unwrap());
+        state.dormant.expect("prepared kernel")
+    }
+    /// Take what a failed preparation installed.
+    pub(crate) fn begin_rollback(&self) -> ResourceRollback {
+        let state = std::mem::take(&mut *self.state.lock().unwrap());
+        ResourceRollback {
+            #[cfg(novarocks_dev_controls)]
+            gate: self
+                .prepared_exit_gate
+                .lock()
+                .unwrap()
+                .take()
+                .map(|gate| (gate, state.control.expect("prepared Task control"))),
+            dormant: state.dormant,
+            kernel: None,
+        }
+    }
+}
+
+/// The remaining resources in the order they leave: the runners, then the
+/// kernel's own resources.
+pub(crate) struct ResourceRollback {
+    #[cfg(novarocks_dev_controls)]
+    gate: Option<(
+        super::prepared_exit_control::PreparedExitGate,
+        Arc<TaskExecutionControl>,
+    )>,
+    dormant: Option<PreparedTaskExecution>,
+    kernel: Option<JobTaskExecution>,
+}
+impl ResourceRollback {
+    pub(crate) fn poll(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        #[cfg(novarocks_dev_controls)]
+        if let Some((gate, control)) = &mut self.gate {
+            let held = control.accepted().is_none_or(|decision| {
+                decision
+                    .originating_failure()
+                    .is_some_and(|source| source.same_occurrence(gate.cause()))
+            });
+            if held && !gate.poll_open() {
+                return Poll::Pending;
+            }
+            self.gate = None;
+        }
+        if let Some(dormant) = self.dormant.take() {
+            // Nobody waits for this group: the poll below ends with it.
+            let (stopped, _) = tokio::sync::oneshot::channel();
+            let kernel = self.kernel.insert(dormant.into_execution_job(stopped));
+            kernel.finish_without_start();
+        }
+        if let Some(kernel) = &mut self.kernel {
+            ready!(kernel.poll_unstarted(cx));
+        }
+        if let Some(kernel) = self.kernel.take() {
+            kernel.rollback();
+        }
+        Poll::Ready(())
+    }
+}

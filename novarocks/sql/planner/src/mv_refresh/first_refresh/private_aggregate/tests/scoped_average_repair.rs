@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    compiler::{ProviderReadRelationNeed, ProviderReadVersionNeed},
+    compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
 
@@ -29,13 +29,18 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
         assert_eq!(
-            private_aggregate_scoped_bigint_average_operand_column(&query, &layout)
-                .unwrap()
-                .value,
+            private_aggregate_scoped_bigint_average_operand_column(
+                sql_catalog![Numeric, Value, Mv, Aggregate],
+                &query,
+                &layout
+            )
+            .unwrap()
+            .value,
             "value"
         );
         let target = state_target(&catalog);
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Numeric, Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -70,25 +75,29 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
         let evidence = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
             binding: crate::compiler::mv_rewrite::test_target_binding(),
             label: "ice.db.fact".into(),
-            reason: "fixture has no provider statistics".into(),
+            reason: "fixture has no connector statistics".into(),
         }]);
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &evidence,
+            OptimizerWorkerCount::UNKNOWN,
             control.clone(),
         ))
         .unwrap()
         .into_optimized_output()
         .unwrap();
-        let mut physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+            crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
         let proof = scope.validate(&physical, &control).unwrap();
         assert!(matches!(
             scope.producer_checked_states.as_ref(),
@@ -98,15 +107,15 @@ fn private_scoped_bigint_average_replays_required_to_with_optional_filters_off()
             .iter()
             .find(|need| {
                 matches!(need.relation(),
-                    ProviderReadRelationNeed::FrozenInputSet {
-                        relation, version: ProviderReadVersionNeed::Snapshot(43),
+                    ConnectorReadRelationNeed::FrozenInputSet {
+                        relation, version: ConnectorReadVersionNeed::Snapshot(43),
                     } if relation == &table
                 )
             })
             .unwrap();
         assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
         assert!(needs.iter().any(|need| matches!(need.relation(),
-            ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
+            ConnectorReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
                 if relation == &table
         )));
     }

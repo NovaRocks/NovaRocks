@@ -929,7 +929,6 @@ pub(crate) fn prepare_result_decode<'input, 'values, 'loan, 'wire, 'control>(
     })
 }
 #[cfg(test)]
-#[path = "physical_result_v2/tests.rs"]
 mod tests;
 
 fn encode_domain(domain: p::ResultValueDomain) -> i32 {
@@ -938,11 +937,16 @@ fn encode_domain(domain: p::ResultValueDomain) -> i32 {
     (match domain {
         P::Plain => W::Plain,
         P::Json => W::Json,
+        P::Color => W::Color,
         P::Variant => W::Variant,
-        P::Hll => W::Hll,
-        P::Bitmap => W::Bitmap,
         P::Object => W::Object,
         P::Percentile => W::Percentile,
+        P::HyperLogLog => W::HyperLogLog,
+        P::QDigestBigint => W::QDigestBigint,
+        P::QDigestReal => W::QDigestReal,
+        P::QDigestDouble => W::QDigestDouble,
+        P::TDigest => W::TDigest,
+        P::SetDigest => W::SetDigest,
     }) as i32
 }
 fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultValueDomain, Error> {
@@ -953,10 +957,15 @@ fn decode_domain(raw: i32, w: &mut CompileCheckpoints<'_>) -> Result<p::ResultVa
     Ok(match decoded? {
         W::Plain => P::Plain,
         W::Json => P::Json,
+        W::Color => P::Color,
         W::Variant => P::Variant,
-        W::Hll => P::Hll,
-        W::Bitmap => P::Bitmap,
         W::Object => P::Object,
         W::Percentile => P::Percentile,
+        W::HyperLogLog => P::HyperLogLog,
+        W::QDigestBigint => P::QDigestBigint,
+        W::QDigestReal => P::QDigestReal,
+        W::QDigestDouble => P::QDigestDouble,
+        W::TDigest => P::TDigest,
+        W::SetDigest => P::SetDigest,
     })
 }

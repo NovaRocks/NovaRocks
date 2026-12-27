@@ -37,10 +37,12 @@ FROM (VALUES (1, ARRAY[1,2]), (2, ARRAY[1,2]),
 ORDER BY id;
 
 -- query 5
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT guard OR (ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1])) AS mark
 FROM (VALUES (TRUE, 'not an integer')) AS t(guard, v);
 
 -- query 6
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT CASE WHEN guard THEN ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1])
             ELSE TRUE END AS mark
 FROM (VALUES (FALSE, 'not an integer')) AS t(guard, v);
@@ -73,3 +75,18 @@ SELECT ARRAY[CAST(100001 AS BIGINT)] IN (
        ARRAY[CAST(100002 AS BIGINT)] IN (
            SELECT ARRAY[i] FROM TABLE(sequence(1,100001)) AS s(i)
        ) AS unmatched;
+
+-- query 12
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT guard OR (ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1])) AS mark
+FROM (VALUES (TRUE, 'bad'), (NOT TRUE, '1')) AS t(guard, v);
+
+-- query 13
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT CASE WHEN guard THEN ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1]) ELSE TRUE END AS mark
+FROM (VALUES (FALSE, 'bad'), (NOT FALSE, '1')) AS t(guard, v);
+
+-- query 14
+-- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
+SELECT IF(guard, ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1]), TRUE) AS mark
+FROM (VALUES (FALSE, 'bad'), (NOT FALSE, '1')) AS t(guard, v);

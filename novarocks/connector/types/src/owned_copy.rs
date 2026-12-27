@@ -18,7 +18,7 @@
 //! Writer-owned request contributions to an existing preparation invoice.
 //! These facts are numerical upper bounds, not a wallet or allocator grant.
 
-use crate::{ConnectorError, ConnectorErrorKind, PureProviderCompileError};
+use crate::{ConnectorError, ConnectorErrorKind, PureConnectorCompileError};
 use novarocks_scalar_types::owned_resources::{copy, hashmap, layout};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::{alloc::Layout, collections::TryReserveError};
@@ -180,18 +180,12 @@ pub(crate) trait OwnedCopy {
         if let Some(request) = facts.layout {
             self.request(request, 1)?;
         }
-        // Includes control-byte initialization and inline element moves. The
-        // actual closed key hash/probe work remains with the collection owner.
-        self.work(self.add(
-            self.mul(count, size_of::<(K, V)>())?,
-            self.add(facts.buckets, 16)?,
-        )?)?;
-        Ok(facts.buckets)
+        // One initialization per key and the inline pair payload.
+        // The collection owner accounts for hashing and comparisons.
+        self.work(self.add(count, facts.request_bytes_upper_bound)?)?;
+        Ok(count)
     }
-    /// Prefund a closed table owner's possible cleanup. Raw-table destruction
-    /// walks real control groups even after an early failure. The caller must
-    /// supply the work of its actual key/value destructors; arbitrary user Drop
-    /// implementations are not admitted by this table geometry helper.
+    /// Include traversal and the caller's per-entry destruction work.
     fn table_cleanup<K, V>(&mut self, count: usize, entry_work: usize) -> Result<(), Self::Error> {
         if self.source_invoice().is_some() {
             let facts = hashmap::fresh_table_layout::<K, V>(count)
@@ -230,10 +224,8 @@ pub(crate) trait OwnedCopy {
     }
     fn metadata_iteration(&mut self, entries: usize, traversals: usize) -> Result<(), Self::Error> {
         if self.source_invoice().is_some() {
-            // Arrow 60 Metadata has BTree cursor traversal, not a sparse
-            // RawTable scan. The existing locked insertion-only projection
-            // covers the strictly smaller full cursor/parent-link traversal;
-            // text processing remains each caller's separate operation.
+            // Use the existing ordered-entry work charge for each metadata
+            // traversal. Text processing belongs to the caller.
             let units = if entries == 0 {
                 64
             } else {
@@ -312,7 +304,7 @@ where
         source_retained_bytes: usize,
         admit: &'a mut A,
         checkpoints: &'a mut CompileCheckpoints<'control>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut context = Self {
             facts: WriterOwnedResourceFacts {
                 source_retained_bytes,
@@ -325,7 +317,7 @@ where
         };
         context.gate()?;
         // Only the current fixed Writer/Codec/ValueType/Union diagnostic set.
-        // This cannot authorize arbitrary provider strings or Debug payloads.
+        // This cannot authorize arbitrary connector strings or Debug payloads.
         context.array::<u8>(1024, 16)?;
         context.work(16 * 1024)?;
         Ok(context)
@@ -333,18 +325,18 @@ where
     pub(super) fn extra_request(
         &mut self,
         layout: Layout,
-    ) -> Result<(), PureProviderCompileError<ConnectorError>> {
+    ) -> Result<(), PureConnectorCompileError<ConnectorError>> {
         extra_request(&mut self.facts, self.admit, layout)
     }
-    fn gate(&mut self) -> Result<(), PureProviderCompileError<ConnectorError>> {
-        (self.admit)(&self.facts).map_err(PureProviderCompileError::Control)
+    fn gate(&mut self) -> Result<(), PureConnectorCompileError<ConnectorError>> {
+        (self.admit)(&self.facts).map_err(PureConnectorCompileError::Control)
     }
 }
 impl<A> OwnedCopy for ObservedCopy<'_, '_, A>
 where
     A: FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
 {
-    type Error = PureProviderCompileError<ConnectorError>;
+    type Error = PureConnectorCompileError<ConnectorError>;
     fn materializes(&self) -> bool {
         !self.counting
     }
@@ -412,7 +404,7 @@ fn extra_request<A: FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileContro
     facts: &mut WriterOwnedResourceFacts,
     admit: &mut A,
     layout: Layout,
-) -> Result<(), PureProviderCompileError<ConnectorError>> {
+) -> Result<(), PureConnectorCompileError<ConnectorError>> {
     let add = |a: usize, b: usize| {
         a.checked_add(b)
             .ok_or(CompileControlError::ResourceExhausted)
@@ -423,5 +415,5 @@ fn extra_request<A: FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileContro
     // New scope headers and actual pointer/flat holder copies have real byte
     // initialization/move work, separate from unchanged original copy work.
     facts.work_units = add(facts.work_units, add(layout.size(), 128)?)?;
-    admit(facts).map_err(PureProviderCompileError::Control)
+    admit(facts).map_err(PureConnectorCompileError::Control)
 }

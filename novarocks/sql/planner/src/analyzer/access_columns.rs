@@ -1,0 +1,456 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Original SQL reads, independent of scan pruning and optimizer rewrites.
+
+use std::collections::HashMap;
+
+use novarocks_access_control::Names;
+use novarocks_catalog_types::naming::TableIdentity;
+use novarocks_sql_parser::{SYNTHETIC, Span};
+
+use crate::analyze_error::AnalyzeError;
+use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable, SqlViewDefinition};
+use crate::column_id::ColumnId;
+use crate::compiler::{BoundPolicy, PolicyOccurrence, PolicyParent};
+use crate::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
+
+/// Equal usernames can represent different group snapshots.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub enum CheckSubject {
+    #[default]
+    Statement,
+    /// A definition starts with its caller or enters a definer with resolved groups.
+    Explicit(novarocks_access_control::AccessSubject),
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct CheckContext {
+    pub subject: CheckSubject,
+    pub delegated: bool,
+}
+
+impl CheckSubject {
+    /// Discovery skips blank owners. Analysis diagnoses them at the reference.
+    pub(crate) fn for_view(
+        &self,
+        view: &SqlViewDefinition,
+        catalog: &dyn PlannerTableProvider,
+    ) -> Result<Option<Self>, AnalyzeError> {
+        use novarocks_connector_types::ViewExecutionMode;
+        match &view.execution_mode {
+            ViewExecutionMode::Invoker => Ok(Some(self.clone())),
+            ViewExecutionMode::Definer { owner } if owner.trim().is_empty() => Ok(None),
+            ViewExecutionMode::Definer { owner } => {
+                let identity = catalog.view_owner(owner).ok_or_else(|| {
+                    AnalyzeError::internal(format!(
+                        "Missing owner identity for view '{}'",
+                        view.identity.fqn()
+                    ))
+                })?;
+                Ok(Some(Self::Explicit(identity.clone())))
+            }
+        }
+    }
+
+    fn identity<'a>(
+        &'a self,
+        settings: &'a SqlSemanticSettings,
+    ) -> Option<&'a novarocks_access_control::AccessSubject> {
+        match self {
+            Self::Statement => settings
+                .statement_session()
+                .map(StatementSessionEnvironment::connector_identity),
+            Self::Explicit(subject) => Some(subject),
+        }
+    }
+
+    pub(crate) fn argument_settings(
+        &self,
+        view: &SqlViewDefinition,
+        settings: &SqlSemanticSettings,
+    ) -> SqlSemanticSettings {
+        settings
+            .clone()
+            .with_statement_session(self.identity(settings).map(|identity| {
+                StatementSessionEnvironment::new(
+                    identity.clone(),
+                    Some(view.default_catalog.to_string()),
+                    Some(view.default_database.to_string()),
+                )
+            }))
+    }
+}
+
+#[derive(Debug, Clone)]
+pub(super) struct ViewFrame {
+    parent: PolicyParent,
+    policy_input: Option<usize>,
+    occurrence: usize,
+    context: CheckContext,
+    argument_settings: Option<SqlSemanticSettings>,
+}
+
+/// An original SQL occurrence, retained in authorization order.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AccessRecord {
+    pub span: Span,
+    pub target: AccessTarget,
+    pub context: CheckContext,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AccessTarget {
+    Relation(RelationRead),
+    Function {
+        catalog: String,
+        schema: String,
+        function: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RelationRead {
+    pub relation: TableIdentity,
+    pub columns: Names,
+    pub branch: Option<String>,
+}
+
+impl RelationRead {
+    pub(crate) fn table_changes(table: &ResolvedAnalyzerTable) -> Self {
+        Self {
+            relation: table.catalog.identity.clone(),
+            branch: None,
+            columns: table
+                .catalog
+                .columns
+                .iter()
+                .map(|field| field.name.clone())
+                .collect(),
+        }
+    }
+}
+
+impl AccessRecord {
+    pub fn relation(&self) -> Option<&RelationRead> {
+        match &self.target {
+            AccessTarget::Relation(read) => Some(read),
+            AccessTarget::Function { .. } => None,
+        }
+    }
+
+    fn bound_relation_mut(&mut self) -> &mut RelationRead {
+        let AccessTarget::Relation(read) = &mut self.target else {
+            unreachable!("only relations bind column origins")
+        };
+        read
+    }
+}
+
+/// Analysis shares the column factory across scopes, including isolated view
+/// bodies. Bind the declared name before aliases and record uses at resolution.
+#[derive(Debug, Clone, Default)]
+pub(crate) struct AccessColumns {
+    origins: HashMap<ColumnId, (usize, String)>,
+    reads: Vec<AccessRecord>,
+    generated_targets: Vec<usize>,
+    views: Vec<ViewFrame>,
+    ordinary_table: bool,
+    policy_applied: bool,
+    pub(super) mv_policy: Option<crate::compiler::SqlMvPolicyAnalysis>,
+    /// The identity in effect outside every view body.
+    root: CheckContext,
+}
+
+impl AccessColumns {
+    /// Record a scan whose rows a worker reads from a table. System and
+    /// metadata relations are answered elsewhere and do not call this.
+    pub(super) fn policy_source(&mut self, binding: Option<crate::binding::SqlTableBindingId>) {
+        if let Some(report) = &mut self.mv_policy
+            && self.views.iter().any(|frame| frame.policy_input.is_some())
+        {
+            if let Some(id) = binding {
+                report.bindings.push(id);
+            } else {
+                report.unversioned = true;
+            }
+        }
+    }
+    pub(super) fn bind_ordinary_table(&mut self) {
+        self.ordinary_table = true;
+    }
+
+    pub(crate) fn reads_ordinary_table(&self) -> bool {
+        self.ordinary_table
+    }
+
+    /// Records outside view bodies carry `subject`. They are not delegated:
+    /// the subject reads its own query.
+    pub(super) fn starting_as(subject: CheckSubject) -> Self {
+        Self {
+            root: CheckContext {
+                subject,
+                delegated: false,
+            },
+            ..Self::default()
+        }
+    }
+
+    pub(super) fn bind<'a>(
+        &mut self,
+        relation: TableIdentity,
+        span: Span,
+        columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
+    ) -> usize {
+        let index = self.reads.len();
+        self.reads.push(AccessRecord {
+            context: self.context(),
+            // Stored definitions have their own coordinates. Diagnostics on
+            // their dependencies point to the outer SQL reference.
+            span: self
+                .views
+                .first()
+                .map_or(span, |outer| self.reads[outer.occurrence].span),
+            target: AccessTarget::Relation(RelationRead {
+                relation,
+                columns: Names::new(),
+                branch: None,
+            }),
+        });
+        self.extend(index, columns);
+        index
+    }
+
+    pub(super) fn extend<'a>(
+        &mut self,
+        index: usize,
+        columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
+    ) {
+        for (id, name) in columns {
+            self.origins.insert(id, (index, name.to_owned()));
+        }
+    }
+
+    pub(super) fn context(&self) -> CheckContext {
+        self.views
+            .last()
+            .map_or(&self.root, |frame| &frame.context)
+            .clone()
+    }
+
+    pub(super) fn argument_settings(&self) -> Option<&SqlSemanticSettings> {
+        self.views.last()?.argument_settings.as_ref()
+    }
+
+    // Design: ADR-0369 (docs/adr/ADR-0369-authorize-view-bodies-in-their-execution-context.md)
+    pub(super) fn policy_site<'a>(
+        &self,
+        catalog: &'a dyn PlannerTableProvider,
+        index: usize,
+        span: Span,
+    ) -> Result<Option<&'a PolicyOccurrence>, AnalyzeError> {
+        let Some(bindings) = catalog.policy_bindings() else {
+            return Ok(None);
+        };
+        let read = &self.reads[index];
+        let relation = &read.relation().expect("policy on a relation").relation;
+        bindings.lookup(
+            self.views
+                .last()
+                .map_or(&PolicyParent::Root, |frame| &frame.parent),
+            relation,
+            span,
+            &read.context,
+        )
+    }
+
+    pub(crate) fn policy_applied(&self) -> bool {
+        self.policy_applied
+    }
+
+    pub(super) fn enter_policy(&mut self, input: usize, policy: &BoundPolicy) {
+        self.policy_applied = true;
+        let mut record = self.reads[input].clone();
+        record.context = policy.context.clone();
+        record.bound_relation_mut().columns.clear();
+        let occurrence = self.reads.len();
+        self.reads.push(record);
+        // Like a synthetic DML input, a constant expression records no
+        // access to the raw row. Actual references are always retained.
+        self.generated_targets.push(occurrence);
+        self.views.push(ViewFrame {
+            occurrence,
+            parent: policy.parent.clone(),
+            policy_input: Some(input),
+            context: policy.context.clone(),
+            argument_settings: None,
+        });
+    }
+
+    pub(super) fn resume_policy(&mut self, frame: ViewFrame) {
+        self.views.push(frame);
+    }
+
+    pub(super) fn leave_policy(&mut self) -> ViewFrame {
+        self.views.pop().expect("policy expression frame")
+    }
+
+    pub(super) fn policy_columns(&self, frame: &ViewFrame) -> &Names {
+        &self.reads[frame.occurrence]
+            .relation()
+            .expect("raw input")
+            .columns
+    }
+
+    pub(super) fn enter_view(
+        &mut self,
+        view: &SqlViewDefinition,
+        span: Span,
+        catalog: &dyn PlannerTableProvider,
+        settings: &SqlSemanticSettings,
+    ) -> Result<(), AnalyzeError> {
+        let parent = self.context();
+        let subject = parent.subject.for_view(view, catalog)?.ok_or_else(|| {
+            AnalyzeError::permission_denied(
+                novarocks_access_control::AccessError::Denied(format!(
+                    "Cannot read view '{}' with a blank owner",
+                    view.identity.fqn()
+                ))
+                .to_string(),
+                span,
+            )
+        })?;
+        let delegated = parent.delegated
+            || parent.subject.identity(settings).map(|s| s.user())
+                != subject.identity(settings).map(|s| s.user());
+        let occurrence = self.bind(view.identity.clone(), span, []);
+        let site = self.policy_site(catalog, occurrence, span)?;
+        self.views.push(ViewFrame {
+            parent: site.map_or(PolicyParent::Root, |s| PolicyParent::View(s.id)),
+            policy_input: None,
+            occurrence,
+            argument_settings: Some(subject.argument_settings(view, settings)),
+            context: CheckContext { subject, delegated },
+        });
+        Ok(())
+    }
+
+    pub(super) fn enter_derived_view(
+        &mut self,
+        identity: &TableIdentity,
+        span: Span,
+        catalog: &dyn PlannerTableProvider,
+    ) -> Result<(), AnalyzeError> {
+        let occurrence = self.bind(identity.clone(), span, []);
+        let site = self.policy_site(catalog, occurrence, span)?;
+        self.views.push(ViewFrame {
+            parent: site.map_or(PolicyParent::Root, |s| PolicyParent::View(s.id)),
+            policy_input: None,
+            occurrence,
+            context: self.context(),
+            argument_settings: None,
+        });
+        Ok(())
+    }
+
+    /// Direct calls have already been checked while acquiring the description.
+    pub(super) fn table_changes(&mut self, table: &ResolvedAnalyzerTable) {
+        let Some(outer) = self.views.first() else {
+            return;
+        };
+        let span = self.reads[outer.occurrence].span;
+        self.reads.push(AccessRecord {
+            context: self.context(),
+            span,
+            target: AccessTarget::Function {
+                catalog: table.catalog.identity.catalog.clone(),
+                schema: "system".into(),
+                function: "table_changes".into(),
+            },
+        });
+        self.reads.push(AccessRecord {
+            context: self.context(),
+            span,
+            target: AccessTarget::Relation(RelationRead::table_changes(table)),
+        });
+    }
+
+    pub(super) fn expose_view<'a>(
+        &mut self,
+        columns: impl IntoIterator<Item = (ColumnId, &'a str)>,
+    ) -> usize {
+        let occurrence = self
+            .views
+            .pop()
+            .expect("view binding precedes its columns")
+            .occurrence;
+        self.extend(occurrence, columns);
+        occurrence
+    }
+
+    pub(super) fn set_branch(&mut self, occurrence: usize, branch: &str) {
+        self.reads[occurrence].bound_relation_mut().branch = Some(branch.to_owned());
+    }
+
+    /// DML composes a synthetic target scan with original expressions.
+    /// A user-supplied source (even the same table) has its own occurrence.
+    pub(super) fn generated_target(&mut self, index: usize) {
+        self.generated_targets.push(index);
+    }
+
+    pub(super) fn reference(&mut self, id: ColumnId, span: Span) {
+        if span == SYNTHETIC
+            && !self.views.iter().any(|frame| frame.policy_input.is_some())
+            && self
+                .origins
+                .get(&id)
+                .is_some_and(|(index, _)| self.generated_targets.contains(index))
+        {
+            return;
+        }
+        self.user_reference(id);
+    }
+
+    pub(super) fn user_reference(&mut self, id: ColumnId) {
+        if let Some((index, name)) = self.origins.get(&id) {
+            let target = self
+                .views
+                .iter()
+                .rev()
+                .find(|frame| frame.policy_input == Some(*index))
+                .map_or(*index, |frame| frame.occurrence);
+            self.reads[target]
+                .bound_relation_mut()
+                .columns
+                .insert(name.clone());
+        }
+    }
+
+    pub(crate) fn take(&mut self) -> Vec<AccessRecord> {
+        let mut state = std::mem::take(self);
+        self.policy_applied = state.policy_applied;
+        for index in state.generated_targets.into_iter().rev() {
+            if state.reads[index].bound_relation_mut().columns.is_empty() {
+                state.reads.remove(index);
+            }
+        }
+        state.reads
+    }
+}
+
+#[cfg(test)]
+mod tests;

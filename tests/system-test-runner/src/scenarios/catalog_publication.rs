@@ -20,6 +20,11 @@
 use super::mv_uea7::{
     install_role_local_catalogs, require_preconfigured_catalog, role_local_rest_catalog,
 };
+mod expiry_reclamation;
+mod termination;
+
+use super::query_concurrency::statement_work;
+use super::sql_execution_controls::SqlIntentOwner;
 use crate::actors::sql::{SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
@@ -90,6 +95,7 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(PublicationScenario {
             property,
             fixture: Mutex::new(None),
+            intent: SqlIntentOwner::default(),
         }) as Box<dyn Scenario>
     })
     .collect()
@@ -97,21 +103,44 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
 struct PublicationScenario {
     property: Property,
     fixture: Mutex<Option<PublicationFixture>>,
+    intent: SqlIntentOwner,
 }
 impl Scenario for PublicationScenario {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("catalog.publication")
+        if matches!(self.property, Property::LateCommit) {
+            ScenarioFeatures {
+                primary: "catalog.publication",
+                secondary: &["query.cancel", "trino.protocol"],
+            }
+        } else if matches!(self.property, Property::ExpiryConcurrency) {
+            ScenarioFeatures {
+                primary: "catalog.publication",
+                secondary: &["table-maintenance"],
+            }
+        } else {
+            ScenarioFeatures::primary("catalog.publication")
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+        let mut declaration = ScenarioDeclaration::container(file!())
+            .with_fixture(ScenarioFixture::PublicationRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Capture original SQL outcomes and exact proxy or JDBC request exits",
-            ))
+            ));
+        if matches!(self.property, Property::LateCommit) {
+            declaration = declaration.with_observation(ScenarioObservation::Prelaunch(
+                "Authorize exact INSERT holds at REST admission and post-commit cleanup",
+            ));
+            statement_work::declare(&mut declaration);
+            declaration.owned_inputs.push(termination::input());
+        } else if matches!(self.property, Property::ExpiryConcurrency) {
+            declaration.owned_inputs.push(expiry_reclamation::input());
+        }
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -140,9 +169,12 @@ impl Scenario for PublicationScenario {
         );
         let fixture = PublicationFixture::start_until(root, deadline)?;
         let mut launch = publication_role_config(&fixture);
+        if matches!(self.property, Property::LateCommit) {
+            statement_work::configure(&mut launch);
+        }
         if matches!(self.property, Property::ExpiryConcurrency) {
             // Retain this FE's original file diagnostics with its scenario.
-            let diagnostics = root.join("provider-diagnostics");
+            let diagnostics = root.join("connector-diagnostics");
             fs::create_dir_all(&diagnostics)?;
             let path = diagnostics
                 .canonicalize()?
@@ -164,6 +196,19 @@ impl Scenario for PublicationScenario {
         *slot = Some(fixture);
         Ok(launch)
     }
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        _root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
+        if !matches!(self.property, Property::LateCommit) {
+            return Ok(None);
+        }
+        termination::plan(&self.intent, cluster_size, deadline).map(Some)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         ensure!(
             context.handle().be_count() == WORKERS,
@@ -188,7 +233,10 @@ impl Scenario for PublicationScenario {
             deadline,
         )?;
         match self.property {
-            Property::LateCommit => late_commit(context, fixture),
+            Property::LateCommit => {
+                late_commit(context, fixture)?;
+                termination::run(context, fixture, &self.intent)
+            }
             Property::StreamDeadline => stream_deadline(context, fixture),
             Property::ExpiryConcurrency | Property::ManifestReprepare => {
                 for value in 1..=4 {
@@ -201,6 +249,7 @@ impl Scenario for PublicationScenario {
                 maintenance_race(context, fixture, self.property)?;
                 if matches!(self.property, Property::ExpiryConcurrency) {
                     expiry_properties(context, fixture)?;
+                    expiry_reclamation::run(context, fixture)?;
                 }
                 Ok(())
             }
@@ -245,13 +294,17 @@ fn require_catalog_activity(context: &ScenarioContext) -> Result<()> {
         .iter()
         .find(|row| {
             row["catalog"] == CATALOG
-                && row["provider_id"] == "iceberg"
+                && row["connector_name"] == "iceberg"
                 && row["current"] == true
                 && row["observation"].is_object()
         })
         .with_context(|| {
-            format!("active publication catalog has no provider observation: {activity}")
+            format!("active publication catalog has no connector observation: {activity}")
         })?["observation"];
+    ensure!(
+        scope["connector_name"] == "iceberg" && scope["catalog"] == CATALOG,
+        "nested observation must identify the active Iceberg catalog: {scope}"
+    );
     let generations = scope["generations"]
         .as_array()
         .context("missing generations")?;
@@ -917,7 +970,7 @@ fn maintenance_race(
     if matches!(property, Property::ExpiryConcurrency) {
         // Freeze a requirement for this existing ref before the Java hold.
         // Moving it makes a handler retry fail that same requirement, so an
-        // HTTP conflict must reach the provider before it can reprepare.
+        // HTTP conflict must reach the connector before it can reprepare.
         set_ref(
             fixture,
             "orders",
@@ -1056,11 +1109,11 @@ fn maintenance_race(
                     .copied()
                     .unwrap_or_default()
                     + 1,
-            "existing ref move did not reach the provider as an actual REST 409"
+            "existing ref move did not reach the connector as an actual REST 409"
         );
         ensure!(
             forwarded == 2,
-            "existing ref conflict did not produce exactly two provider attempts"
+            "existing ref conflict did not produce exactly two connector attempts"
         );
     }
     let after = metadata(fixture)?;
@@ -1566,7 +1619,7 @@ fn expiry_properties(context: &mut ScenarioContext, fixture: &PublicationFixture
                 let diagnostic = loop {
                     let diagnostic_path = context
                         .scenario_root()
-                        .join("provider-diagnostics/publication-maintenance.log");
+                        .join("connector-diagnostics/publication-maintenance.log");
                     let log = fs::read_to_string(&diagnostic_path).with_context(|| {
                         format!("read original FE diagnostic {}", diagnostic_path.display())
                     })?;

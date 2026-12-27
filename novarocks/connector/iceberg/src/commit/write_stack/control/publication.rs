@@ -225,8 +225,8 @@ pub(in crate::commit) struct RewriteFileBacking {
     pub(in crate::commit) partition: usize,
 }
 
-/// Quote the file backing before copying any decoded fragment member. The
-/// same quote covers the SDK's mutable builder while it clones the final file.
+/// Count the file payload before copying any decoded fragment member. The
+/// SDK's mutable builder and the final file carry the same projected pairs.
 pub(in crate::commit) fn rewrite_file_backing(
     fragment: &IcebergCommitFragment,
     metadata: &TableMetadata,
@@ -234,7 +234,7 @@ pub(in crate::commit) fn rewrite_file_backing(
     use std::alloc::Layout;
 
     use crate::iceberg::spec::{Datum, Literal, PrimitiveType};
-    use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
+    use novarocks_scalar_types::owned_resources::hashmap::entry_layout;
 
     fn add(total: &mut usize, extra: usize) -> Result<(), ConnectorError> {
         *total = total.checked_add(extra).ok_or_else(|| {
@@ -255,8 +255,8 @@ pub(in crate::commit) fn rewrite_file_backing(
     }
 
     fn map<T>(count: usize) -> Result<usize, ConnectorError> {
-        fresh_table_layout::<i32, T>(count)
-            .map(|facts| facts.request_bytes_upper_bound)
+        entry_layout::<i32, T>(count)
+            .map(|layout| layout.size())
             .map_err(|error| {
                 ConnectorError::new(ConnectorErrorKind::ResourceExhausted, error.to_string())
             })
@@ -418,7 +418,7 @@ impl<'a> WriteRecipe<'a> {
                 let proof = evidence
                     .payload()
                     .value::<crate::commit::filter_delete::PartitionRemovalProof>(
-                    owner.instance_id.as_str(),
+                    owner.catalog_name.as_str(),
                 )?;
                 if evidence.removed_rows() != proof.visible_rows()
                     || evidence.selection() != proof.selection()
@@ -453,7 +453,7 @@ impl<'a> WriteRecipe<'a> {
             {
                 if summary.insert(key, value).is_some() {
                     return Err(invalid(
-                        "keyed record conflicts with a provider summary field",
+                        "keyed record conflicts with a connector summary field",
                     ));
                 }
             }
@@ -880,13 +880,12 @@ impl Preparer for WriteStatisticsPreparer {
             .ok_or_else(|| {
                 format_error(corrupt("Statistics preparation has no staged snapshot"))
             })?;
-        let drafts = artifacts_for_staged_metadata(
+        let drafts = incremental_statistics::artifacts_for_staged_metadata(
             metadata,
             view.artifacts().file_io(),
-            snapshot.parent_snapshot_id(),
-            metadata,
             view.target_ref(),
             self.op_kind,
+            incremental_statistics::sketch_scope(intent.protocol().is_mv()),
             self.drafts.clone(),
         )
         .await;
@@ -1146,15 +1145,18 @@ impl IcebergWriteSessionControl {
                 );
             }
         };
-        let template =
-            match RecoveryTemplate::from_handle(&self.descriptor, self.key.incarnation, handle) {
-                Ok(template) => template,
-                Err(error) => {
-                    return WritePublicationSend::settled(
-                        self.reject_operation(handle, &operation, error).await,
-                    );
-                }
-            };
+        let template = match RecoveryTemplate::from_handle(
+            &self.adapter.binding().catalog_binding(),
+            self.key.incarnation,
+            handle,
+        ) {
+            Ok(template) => template,
+            Err(error) => {
+                return WritePublicationSend::settled(
+                    self.reject_operation(handle, &operation, error).await,
+                );
+            }
+        };
         let preflight_journal = journal.clone();
         let receipt_partitioning = handle.repartition().map(|r| r.committed().clone());
         let receipt_output_facts = recipe.output_facts;
@@ -1594,8 +1596,8 @@ impl From<crate::commit::model::AttemptToken> for RecoveryAttempt {
     }
 }
 struct RecoveryTemplate {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     session_id: IcebergWriteSessionId,
     table_ident: String,
     table_uuid: String,
@@ -1610,8 +1612,8 @@ struct RecoveryTemplate {
 
 impl RecoveryTemplate {
     fn from_handle(
-        descriptor: &ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: &CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         handle: &IcebergWriteCommitSession,
     ) -> Result<Self, ConnectorError> {
         Ok(Self {
@@ -1714,8 +1716,8 @@ impl RecoveryPayload {
 
     pub(super) fn validate(
         &self,
-        descriptor: &ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: &CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         handle: &IcebergWriteCommitSession,
     ) -> Result<(), ConnectorError> {
         self.validate_facts(&RecoveryTemplate::from_handle(
@@ -1764,8 +1766,8 @@ mod recovery_tests {
     use super::*;
     use crate::commit::model::{ArtifactKind, Dependency};
     use crate::iceberg::spec::FormatVersion;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, ConnectorName};
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::{Duration, Instant};
 
@@ -1774,7 +1776,7 @@ mod recovery_tests {
         operation: IcebergCommitOperation,
         metadata: TableMetadata,
         template: RecoveryTemplate,
-        _stop: ConnectorStopOwner,
+        _stop: StopSource,
     }
     impl Fixture {
         fn new() -> Self {
@@ -1790,7 +1792,7 @@ mod recovery_tests {
                 novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
                 Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let session_id = IcebergWriteSessionId::from_bytes([17; 16]);
             let operation = IcebergCommitOperation::new(
                 OperationToken::from_write_session(session_id),
@@ -1799,8 +1801,6 @@ mod recovery_tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    64 * 1024,
-                    1024 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -1809,11 +1809,11 @@ mod recovery_tests {
             )
             .unwrap();
             let template = RecoveryTemplate {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("recovery-test").unwrap(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("recovery-test").unwrap(),
                 },
-                incarnation: ProviderBindingEpoch::from_bytes([29; 16]),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([29; 16]),
                 session_id,
                 table_ident: "db.t".into(),
                 table_uuid: metadata.uuid().to_string(),
@@ -2000,10 +2000,10 @@ mod recovery_tests {
         assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         let checked = publisher.checked.lock().unwrap().clone().unwrap();
         assert!(
-            checked.provider_payload().len()
+            checked.connector_payload().len()
                 <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
         );
-        let payload: RecoveryPayload = serde_json::from_slice(checked.provider_payload()).unwrap();
+        let payload: RecoveryPayload = serde_json::from_slice(checked.connector_payload()).unwrap();
         payload.validate_facts(&fixture.template).unwrap();
         assert!(matches!(
             report.cleanup,
@@ -2056,14 +2056,14 @@ mod recovery_tests {
                 .encode(&request, &fixture.operation)
                 .unwrap();
             let payload: RecoveryPayload =
-                serde_json::from_slice(evidence.provider_payload()).unwrap();
+                serde_json::from_slice(evidence.connector_payload()).unwrap();
             payload.validate_facts(&fixture.template).unwrap();
             assert_eq!(
                 serde_json::to_vec(&payload).unwrap(),
-                evidence.provider_payload().as_ref()
+                evidence.connector_payload().as_ref()
             );
             assert!(
-                evidence.provider_payload().len()
+                evidence.connector_payload().len()
                     <= novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES
             );
             let records = fixture.operation.artifacts().unwrap();
@@ -2135,7 +2135,8 @@ mod recovery_tests {
         assert_eq!(publisher.sends.load(Ordering::SeqCst), 1);
         assert!(matches!(report.cleanup, IcebergCleanupReport::NotAttempted));
         let evidence = publisher.checked.lock().unwrap().clone().unwrap();
-        let payload: RecoveryPayload = serde_json::from_slice(evidence.provider_payload()).unwrap();
+        let payload: RecoveryPayload =
+            serde_json::from_slice(evidence.connector_payload()).unwrap();
         payload.validate_facts(&fixture.template).unwrap();
         assert_eq!(payload.operation_id, fixture.operation.token().to_bytes());
         assert_eq!(

@@ -30,7 +30,7 @@ use super::CompletedPhysicalPlanCandidate;
 /// ever read from it.
 #[derive(Clone, Debug)]
 pub enum OutputContract {
-    Rows(Arc<[crate::api::ResultField]>),
+    Rows(Arc<[novarocks_coordination::delivery::ResultField]>),
     CompletionOnly,
 }
 
@@ -48,7 +48,7 @@ impl OutputContract {
     /// legacy carrier only for plans whose sink has not yet been migrated.
     fn row_carrier_from_plan(
         plan: &novarocks_physical_plan::PhysicalPlan,
-    ) -> Result<Option<crate::api::ResultRowCarrier>, String> {
+    ) -> Result<Option<novarocks_coordination::delivery::ResultRowCarrier>, String> {
         use novarocks_physical_plan::FragmentSink;
         use novarocks_result_types::{ClientRowProfile, RootOutputKind, RootProfileV1};
         let sink = plan
@@ -68,9 +68,12 @@ impl OutputContract {
                 } else {
                     None
                 };
-                crate::api::ResultRowCarrier::relayed(contract.kind(), profile)
-                    .map(Some)
-                    .map_err(|error| error.to_string())
+                novarocks_coordination::delivery::ResultRowCarrier::relayed(
+                    contract.kind(),
+                    profile,
+                )
+                .map(Some)
+                .map_err(|error| error.to_string())
             }
             Some(FragmentSink::Result) => {
                 Err("completed result sink has no frozen root purpose".into())
@@ -121,9 +124,14 @@ impl OutputContract {
                             matches!(complete, L::Physical | L::LargeInt | L::Uuid | L::Number)
                         }
                         D::Json => complete == L::Json,
+                        D::HyperLogLog => complete == L::HyperLogLog,
+                        D::QDigestBigint => complete == L::QDigestBigint,
+                        D::QDigestReal => complete == L::QDigestReal,
+                        D::QDigestDouble => complete == L::QDigestDouble,
+                        D::TDigest => complete == L::TDigest,
+                        D::SetDigest => complete == L::SetDigest,
+                        D::Color => complete == L::Color,
                         D::Variant => complete == L::Variant,
-                        D::Hll => complete == L::Hll,
-                        D::Bitmap => complete == L::Bitmap,
                         D::Object => complete == L::Object,
                         D::Percentile => complete == L::Percentile,
                     };
@@ -139,7 +147,7 @@ impl OutputContract {
                         .fields
                         .iter()
                         .map(|field| {
-                            crate::api::ResultField::new(
+                            novarocks_coordination::delivery::ResultField::new(
                                 field.alias.as_deref().unwrap_or(&field.name).to_string(),
                                 field.ty.clone(),
                             )
@@ -154,7 +162,7 @@ impl OutputContract {
         }
     }
 
-    pub fn fields(&self) -> &[crate::api::ResultField] {
+    pub fn fields(&self) -> &[novarocks_coordination::delivery::ResultField] {
         match self {
             Self::Rows(fields) => fields,
             Self::CompletionOnly => &[],
@@ -296,12 +304,12 @@ impl ExecutionResourceRequirements {
 /// Immutable semantic input shared by every attempt of one completed plan.
 #[derive(Clone, Debug)]
 pub struct FrozenExecutionDescription {
-    plan: crate::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
     candidate: CompletedPhysicalPlanCandidate,
     kind: QueryExecutionKind,
-    scan_identities: Arc<[crate::api::PlanScanIdentity]>,
+    scan_identities: Arc<[novarocks_coordination::PlanScanIdentity]>,
     output: OutputContract,
-    row_carrier: Option<crate::api::ResultRowCarrier>,
+    row_carrier: Option<novarocks_coordination::delivery::ResultRowCarrier>,
     finish_boundary: ExecutionFinishBoundary,
     effect: ExecutionEffect,
     residuals: Arc<[ResidualResponsibility]>,
@@ -309,12 +317,55 @@ pub struct FrozenExecutionDescription {
     resources: ExecutionResourceRequirements,
 }
 
+impl novarocks_coordination::execution_plan::ExecutionPlanFacts for FrozenExecutionDescription {
+    fn plan_identity(&self) -> novarocks_coordination::PlanSeal {
+        self.plan_identity()
+    }
+    fn scan_identities(&self) -> &[novarocks_coordination::PlanScanIdentity] {
+        self.scan_identities()
+    }
+    fn row_carrier(&self) -> Result<novarocks_coordination::delivery::ResultRowCarrier, String> {
+        self.row_carrier()
+    }
+    fn result_schema(&self) -> Option<novarocks_coordination::delivery::ResultSchema> {
+        use novarocks_coordination::delivery::ResultSchema;
+        match self.output() {
+            OutputContract::Rows(fields) => {
+                let mut schema = ResultSchema::new(Arc::clone(fields));
+                let plan = self.completed_candidate().plan();
+                if let Some(novarocks_physical_plan::FragmentSink::RootResult(root)) = plan
+                    .result_port()
+                    .and_then(|port| plan.fragments().get(&port.fragment))
+                    .map(|fragment| fragment.sink())
+                    && let novarocks_result_types::FrozenRootOutput::ClientRows(render) =
+                        root.output()
+                {
+                    schema = schema.with_client_render(render.clone());
+                }
+                Some(schema)
+            }
+            OutputContract::CompletionOnly => None,
+        }
+    }
+    fn effect(&self) -> ExecutionEffect {
+        self.effect()
+    }
+    fn finish_boundary(&self) -> novarocks_logical_execution::start::LogicalFinishBoundary {
+        use novarocks_logical_execution::start::LogicalFinishBoundary;
+        match self.finish_boundary() {
+            ExecutionFinishBoundary::ClientEof => LogicalFinishBoundary::ClientEof,
+            ExecutionFinishBoundary::TaskCompletion => LogicalFinishBoundary::TaskCompletion,
+            ExecutionFinishBoundary::ComputationReady => LogicalFinishBoundary::ComputationReady,
+        }
+    }
+}
+
 impl FrozenExecutionDescription {
     /// Freeze the exact candidate and scan cover as one logical execution.
     pub fn for_completed_plan(
         kind: QueryExecutionKind,
         candidate: super::CompletedPhysicalPlanCandidate,
-        scan_identities: Vec<crate::api::PlanScanIdentity>,
+        scan_identities: Vec<novarocks_coordination::PlanScanIdentity>,
         output: OutputContract,
         effect: ExecutionEffect,
         residuals: Vec<ResidualResponsibility>,
@@ -351,8 +402,8 @@ impl FrozenExecutionDescription {
                         let node_id = i32::try_from(node.id.get()).map_err(|_| {
                             "completed plan scan node id exceeds scheduling range".to_string()
                         })?;
-                        Ok(crate::api::PlanScanIdentity::new(
-                            crate::api::PlanSeal::Version(plan),
+                        Ok(novarocks_coordination::PlanScanIdentity::new(
+                            novarocks_coordination::PlanSeal::Version(plan),
                             fragment.id().get(),
                             node_id,
                         ))
@@ -369,7 +420,7 @@ impl FrozenExecutionDescription {
             );
         }
         Ok(Self {
-            plan: crate::api::PlanSeal::Version(plan),
+            plan: novarocks_coordination::PlanSeal::Version(plan),
             candidate,
             kind,
             scan_identities: scan_identities.into(),
@@ -405,7 +456,7 @@ impl FrozenExecutionDescription {
         self.kind
     }
 
-    pub(crate) const fn plan_identity(&self) -> crate::api::PlanSeal {
+    pub(crate) const fn plan_identity(&self) -> novarocks_coordination::PlanSeal {
         self.plan
     }
 
@@ -413,18 +464,20 @@ impl FrozenExecutionDescription {
         &self.candidate
     }
 
-    pub fn scan_identities(&self) -> &[crate::api::PlanScanIdentity] {
+    pub fn scan_identities(&self) -> &[novarocks_coordination::PlanScanIdentity] {
         &self.scan_identities
     }
 
-    pub fn matches_plan_seal(&self, plan: crate::api::PlanSeal) -> bool {
+    pub fn matches_plan_seal(&self, plan: novarocks_coordination::PlanSeal) -> bool {
         self.plan_identity() == plan
     }
 
     pub const fn output(&self) -> &OutputContract {
         &self.output
     }
-    pub fn row_carrier(&self) -> Result<crate::api::ResultRowCarrier, String> {
+    pub fn row_carrier(
+        &self,
+    ) -> Result<novarocks_coordination::delivery::ResultRowCarrier, String> {
         self.row_carrier
             .ok_or_else(|| "execution has no root row carrier".into())
     }
@@ -494,7 +547,10 @@ mod tests {
                 .unwrap();
             assert_eq!(
                 OutputContract::row_carrier_from_plan(&plan).unwrap(),
-                Some(crate::api::ResultRowCarrier::relayed(kind, None).unwrap())
+                Some(
+                    novarocks_coordination::delivery::ResultRowCarrier::relayed(kind, None)
+                        .unwrap()
+                )
             );
         }
     }
@@ -511,8 +567,14 @@ mod tests {
             ("select cast(null as varbinary) as value", T::Physical),
             ("select cast(JSON '7' as varchar(8)) as value", T::Physical),
         ] {
-            let completed =
-                crate::completed_plan_fixture::completed_literal_query([41; 16], sql).await;
+            let completed = crate::completed_plan_fixture::completed_literal_query(
+                [41; 16],
+                sql,
+                novarocks_functions::testkit::installed_bundles(&[
+                    &novarocks_json_functions::JsonFunctions,
+                ]),
+            )
+            .await;
             let port = completed.candidate().plan().result_port().unwrap();
             assert_eq!(
                 port.fields[0].ty.logical_type(),
@@ -538,6 +600,10 @@ mod tests {
         let completed = crate::completed_plan_fixture::completed_literal_query(
             [42; 16],
             "select [json_parse('{}')] as nested",
+            novarocks_functions::testkit::installed_bundles(&[
+                &novarocks_json_functions::JsonFunctions,
+                &novarocks_collection_functions::CollectionFunctions,
+            ]),
         )
         .await;
         let output = OutputContract::from_completed_plan(
@@ -623,8 +689,8 @@ mod tests {
         assert!(
             freeze(
                 candidate.clone(),
-                vec![crate::api::PlanScanIdentity::new(
-                    crate::api::PlanSeal::Version(candidate.plan().version()),
+                vec![novarocks_coordination::PlanScanIdentity::new(
+                    novarocks_coordination::PlanSeal::Version(candidate.plan().version()),
                     1,
                     1,
                 )],

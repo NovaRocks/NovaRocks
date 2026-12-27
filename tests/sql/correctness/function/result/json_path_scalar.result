@@ -357,3 +357,70 @@ id	_col1
 id	_col1
 1	false
 2	true
+
+-- query 89
+-- types	integer	integer
+id	result
+1	3
+2	7
+3	9
+4	NULL
+
+-- query 90
+-- types	integer	integer
+id	result
+1	3
+2	NULL
+3	9
+4	NULL
+
+-- query 91
+-- types	integer	integer
+id	result
+1	3
+2	7
+3	NULL
+4	NULL
+
+-- query 92
+-- types	integer	integer
+id	result
+1	3
+2	NULL
+3	NULL
+4	NULL
+
+-- query 93
+-- types	integer	integer
+id	result
+1	3
+2	9
+3	9
+4	NULL
+
+-- query 94
+-- types	varchar(1)	char(2)	boolean	boolean
+tag	c	tab_wins	short_wins
+t	"a\t"	true	true
+s	"a "	true	true
+
+-- query 95
+-- types	boolean	boolean
+tab_wins	short_wins
+true	true
+
+-- query 96
+-- types	varchar(1)	char(2)	boolean	boolean
+tag	c	tab_wins	short_wins
+t	"a\t"	true	true
+s	"a "	true	true
+
+-- query 97
+-- types	boolean	boolean
+tab_wins	short_wins
+true	true
+
+-- query 98
+-- types	char(2)	bigint
+c	n
+"a "	2

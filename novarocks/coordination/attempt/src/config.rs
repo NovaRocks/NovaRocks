@@ -25,49 +25,12 @@ mod retry;
 pub use dispatch::*;
 pub use retry::*;
 
-use std::time::Duration;
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct FrozenTransportLimits {
-    pub max_batch_items: usize,
-    pub batch_target_encoded_bytes: usize,
     pub ordinary_request_max_bytes: usize,
+    pub ordinary_response_max_bytes: usize,
     pub control_request_max_bytes: usize,
-    pub ordinary_queued_max_bytes: usize,
-    pub max_query_backend_queued_operations: usize,
-    pub max_query_backend_queued_bytes: usize,
-    pub max_backend_queued_operations: usize,
-    pub max_backend_queued_bytes: usize,
-    pub coordinator_queue_residence: Duration,
-}
-
-impl FrozenTransportLimits {
-    pub const fn max_batch_items(self) -> usize {
-        self.max_batch_items
-    }
-    pub const fn batch_target_encoded_bytes(self) -> usize {
-        self.batch_target_encoded_bytes
-    }
-    pub const fn request_max_bytes(self, control: bool) -> usize {
-        if control {
-            self.control_request_max_bytes
-        } else {
-            self.ordinary_request_max_bytes
-        }
-    }
-    pub const fn max_query_backend_queued_operations(self) -> usize {
-        self.max_query_backend_queued_operations
-    }
-    pub const fn max_query_backend_queued_bytes(self) -> usize {
-        self.max_query_backend_queued_bytes
-    }
-    pub const fn max_backend_queued_operations(self) -> usize {
-        self.max_backend_queued_operations
-    }
-    pub const fn max_backend_queued_bytes(self) -> usize {
-        self.max_backend_queued_bytes
-    }
-    pub const fn coordinator_queue_residence(self) -> Duration {
-        self.coordinator_queue_residence
-    }
+    pub control_response_max_bytes: usize,
+    pub ordinary_response_limit_field_bytes: usize,
+    pub control_response_limit_field_bytes: usize,
 }

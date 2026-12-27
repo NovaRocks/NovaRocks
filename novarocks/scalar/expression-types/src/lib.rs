@@ -50,8 +50,6 @@ mod unit;
 pub use unit::*;
 mod materialize;
 pub use materialize::*;
-mod temporal_source;
-pub use temporal_source::*;
 
 mod error;
 pub use error::UnitError;
@@ -61,8 +59,6 @@ mod validation_types;
 mod validation;
 
 mod control;
-mod control_expansion;
-pub use control_expansion::{ControlExpansion, ControlExpansions};
 
 mod validation_calls;
 

@@ -121,7 +121,7 @@ fn context() -> RelationEffectContext {
 }
 fn catalog() -> PureEngineFunctionCatalog {
     let mut builder = EngineFunctionCatalogBuilder::new();
-    // The real bundle installs the same provider-owned definition used by the
+    // The real bundle installs the same connector-owned definition used by the
     // server; these independent records describe only this installed family.
     IcebergFunctionBundle.contribute(&mut builder).unwrap();
     builder
@@ -808,14 +808,6 @@ fn theta_pure_nominal_domains_and_distinct_order_stale_selection_refuse_precisel
             Arc::new(FixedSizeBinaryArray::try_from_iter([[1u8; 16]].into_iter()).unwrap()),
         ),
         (
-            ValueLogicalType::Hll,
-            Arc::new(BinaryArray::from(vec![&[1, 2][..]])),
-        ),
-        (
-            ValueLogicalType::Bitmap,
-            Arc::new(BinaryArray::from(vec![&[1, 2][..]])),
-        ),
-        (
             ValueLogicalType::Variant,
             Arc::new(LargeBinaryArray::from(vec![&[1, 2][..]])),
         ),
@@ -1201,6 +1193,17 @@ fn theta_pure_actual_erased_layout_owner_and_output_capacity_are_not_guessed() {
         .initialize_in(storage.bytes(&handle), &runtime)
         .unwrap();
     assert!(fresh.retained_heap_bytes() > 0);
+    let mut column = novarocks_functions::AggregateStateColumn::try_new(
+        handle.clone(),
+        Arc::new(novarocks_functions::UnaccountedAggregateStateAllocator),
+        std::num::NonZeroUsize::MIN,
+    )
+    .unwrap();
+    column.push(&runtime).unwrap();
+    assert_eq!(
+        column.group_state_bytes(0).unwrap(),
+        (handle.state_layout().pad_to_align().size() + fresh.retained_heap_bytes()) as u128
+    );
     drop(fresh);
     let mut small = Storage::new();
     let size = handle.state_layout().size();
@@ -1305,7 +1308,7 @@ fn theta_pure_attachment_keeps_original_family_resolver_and_rejects_metadata_dri
                 &CompileControl::default(),
             )
             .unwrap();
-        let (record, _) = installed.checked_installation().unwrap();
+        let record = installed.checked_installation().unwrap().identity();
         assert_eq!(record.implementation.abi, PureKernelAbi::AggregateV1);
         assert_eq!(
             record.implementation.implementation.as_str(),
@@ -1371,6 +1374,10 @@ fn theta_pure_measured_output_requests_keep_payload_offsets_and_numeric_resource
         3 * std::mem::size_of::<&IcebergThetaState>()
     );
     assert_eq!(facts.library_temporary_request_bytes, 131_136);
+    assert_eq!(
+        facts.array_owner_request_bytes,
+        std::mem::size_of::<BinaryArray>()
+    );
     assert_eq!(
         facts.combined_request_bytes,
         facts.state_reference_request_bytes

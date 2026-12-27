@@ -15,12 +15,9 @@
 -- specific language governing permissions and limitations
 -- under the License.
 
--- M2: partitioned (Shuffle) hash-join probe runtime filters now cross a
--- key-aligned shuffle exchange into the producing fragment
--- (`hash_partition_carries_probe_key` in planner/runtime_filter_placement.rs). With real
--- ANALYZE stats small joins default to BROADCAST, so force a partitioned join
--- deterministically via cbo_broadcast_node_mem_budget_bytes = 0 (see
--- runtime_filter_cross_exchange.sql for the BROADCAST-only companion case).
+-- Force a partitioned hash join so the probe runtime filter crosses a
+-- key-aligned shuffle exchange into the producing fragment. The small
+-- analyzed inputs would otherwise favor broadcast.
 -- Golden derivation: append_exchange retains p.k/b.k on the two hash sinks
 -- and join keys. Preserve the RF crossing from fragment 1/node 4 to
 -- fragment 2/node 7 with BlockingSnapshot and the four-row result.
@@ -33,7 +30,7 @@ ANALYZE ${case_db}.rf_shuffle_build;
 
 SET SESSION novarocks_global_runtime_filter_build_max_size = 10737418240;
 SET SESSION novarocks_global_runtime_filter_probe_min_selectivity = 0.0;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- @explain_contains=HASH JOIN (PARTITIONED, INNER
 -- @explain_contains=PARTITION: HASH_PARTITIONED (p.k)

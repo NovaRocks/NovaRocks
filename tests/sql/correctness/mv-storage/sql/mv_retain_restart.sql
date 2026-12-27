@@ -11,10 +11,8 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- This is the retained-Accelerator counterpart to mv_wipe_restart.sql.  The
--- runner restarts FE without deleting the MV Accelerator family, then reads
--- the requested lake inventory and the fully-qualified target. An explicit
--- refresh in the replacement process advances the same target.
+-- Check inventory and a fully qualified read after restart, then advance the
+-- same publication with an explicit refresh in the replacement process.
 
 -- query 1
 -- @skip_result_check=true
@@ -37,8 +35,6 @@ SELECT k1, v1 FROM orders_mv ORDER BY k1;
 
 -- query 4
 -- The runner-owned restart happens after the first publication is complete.
--- No wipe or rebuild directive is armed: the new FE must validate and retain
--- the persisted Accelerator projection against its exact lake source.
 -- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
@@ -55,7 +51,7 @@ WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 6
 -- A fully-qualified target read avoids depending on the old session catalog
--- selection and proves the retained projection still resolves lake truth.
+-- selection and resolves the publication directly from lake metadata.
 -- @retry_count=30
 -- @retry_interval_ms=500
 -- @skip_result_check=true

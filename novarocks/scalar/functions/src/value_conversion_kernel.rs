@@ -20,7 +20,10 @@
 //! work bracketed by the original control. No allocation grant is claimed.
 
 use crate::temporal_output::extent;
-use crate::{PreparedScalarKernel, ScalarKernelInstance};
+use crate::{
+    PreparedScalarKernel,
+    authoring::{BatchAlgorithm, ScalarImplementation, batch},
+};
 #[path = "temporal_assignment.rs"]
 pub(crate) mod temporal_assignment;
 
@@ -47,7 +50,6 @@ use std::{ops::Range, sync::Arc};
 #[derive(Clone, Copy, Debug)]
 enum Operation {
     SameShape,
-    NullLift,
     ArrayCommon,
     TemporalWriteAssignment,
 }
@@ -81,83 +83,40 @@ struct ConversionRecipe {
     edges: Vec<usize>,
     retained: usize,
 }
-#[derive(Debug)]
-struct PreparedConversion {
-    contract: Arc<ScalarCallContract>,
-    recipe: Arc<ConversionRecipe>,
-    // Actual immutable recipe inline/graph backing, excluding the canonical
-    // selected-contract backing and Arc allocation header. Formal host Account,
-    // allocation grant and final-free integration remains a separate obligation.
-    _recipe_retained_bytes: usize,
-}
-impl PreparedScalarKernel for PreparedConversion {
-    fn contract(&self) -> &Arc<ScalarCallContract> {
-        &self.contract
+impl BatchAlgorithm for ConversionRecipe {
+    type State = ();
+    fn initialize(
+        &self,
+        _: Option<Arc<dyn crate::AggregateStateAllocator>>,
+    ) -> Result<(), KernelFailure> {
+        Ok(())
     }
-    fn instance_retained_upper_bound(&self) -> usize {
-        // Shared immutable preparation backing belongs to its preparation owner,
-        // as for ScalarKernelInstanceHandle. This is the boxed instance handle,
-        // not a MEM charge, allocation authorization or recipe backing invoice.
-        std::mem::size_of::<ConversionInstance>()
-    }
-    fn create_instance(&self) -> Result<Box<dyn ScalarKernelInstance>, KernelFailure> {
-        Ok(Box::new(ConversionInstance {
-            recipe: Arc::clone(&self.recipe),
-        }))
-    }
-}
 
-struct ConversionInstance {
-    recipe: Arc<ConversionRecipe>,
-}
-impl ScalarKernelInstance for ConversionInstance {
     fn evaluate<'a>(
-        &mut self,
+        &self,
+        _: &mut (),
         input: ScalarCallInput<'_, 'a>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'a>, KernelFailure> {
-        self.recipe.evaluate(input, control)
-    }
-    fn retained_bytes(&self) -> usize {
-        std::mem::size_of::<Self>()
+        self.evaluate(input, control)
     }
 }
 
-/// Recursive conversions enter through the authored nested factory.
-impl crate::authoring::BatchScalarFactory for Conversion {
-    fn prepare(
-        &self,
-        contract: Arc<ScalarCallContract>,
-        control: &dyn PureCompileControl,
-    ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-        let recipe = ConversionRecipe::prepare_relation(&contract, control, || {
-            if !matches!(self, Self::OpaqueBinary | Self::NullLift)
-                || crate::authoring::ExactPattern::Conversion(*self)
+impl Conversion {
+    pub fn opaque_binary_implementation() -> ScalarImplementation {
+        batch(|contract, _, _, control| {
+            ConversionRecipe::prepare_relation(contract, control, || {
+                if crate::authoring::ExactPattern::Conversion(Self::OpaqueBinary)
                     .identity()
                     .map_err(|_| invalid("invalid conversion pattern"))?
                     != contract.selected().overload
-            {
-                return Err(invalid("expected the selected structural conversion"));
-            }
-            Ok(*self)
-        })?;
-        finish_recipe(contract, recipe)
+                {
+                    return Err(invalid("expected the selected structural conversion"));
+                }
+                Ok(Self::OpaqueBinary)
+            })
+        })
     }
-}
-
-fn finish_recipe(
-    contract: Arc<ScalarCallContract>,
-    recipe: ConversionRecipe,
-) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
-    let recipe_retained_bytes = recipe.retained_bytes();
-    // Recipe data is immutable and shared. No instance compiles it again
-    // or acquires a runtime capability; preparation retains no control.
-    let prepared: Arc<dyn PreparedScalarKernel> = Arc::new(PreparedConversion {
-        contract,
-        recipe: Arc::new(recipe),
-        _recipe_retained_bytes: recipe_retained_bytes,
-    });
-    Ok(prepared)
 }
 
 impl ConversionRecipe {
@@ -178,7 +137,6 @@ impl ConversionRecipe {
             validate_type_observed(target, &mut work)?;
             let operation = match selected_relation()? {
                 Conversion::OpaqueBinary => Operation::SameShape,
-                Conversion::NullLift => Operation::NullLift,
                 Conversion::TemporalWriteAssignment => Operation::TemporalWriteAssignment,
                 Conversion::ArrayCommon => {
                     // Pure identity and NULL-promise widening reuse the original
@@ -251,10 +209,6 @@ impl ConversionRecipe {
         })();
         work.finish_result(outcome, compile_failure)
     }
-    fn retained_bytes(&self) -> usize {
-        self.retained
-    }
-
     fn prepare_same_shape(
         &mut self,
         source: &DataType,
@@ -366,11 +320,6 @@ impl ConversionRecipe {
             let selection = input.selection();
             // Class heads are required even for empty/strict-NULL domains.
             check_classes(argument.array().as_ref(), &mut work)?;
-            if matches!(self.operation, Operation::NullLift) && !selection.is_empty() {
-                return Err(invalid(
-                    "strict NULL lift received a nonempty active call domain",
-                ));
-            }
             let output = if selection.is_empty() {
                 work.flush()?;
                 let output = new_empty_array(target.data_type());
@@ -383,9 +332,6 @@ impl ConversionRecipe {
                         // including unchanged encoded siblings and NULL parents.
                         let compact = compact(*argument, selection, &mut work)?;
                         self.rebind(0, &compact, target.data_type(), &mut work)?
-                    }
-                    Operation::NullLift => {
-                        return Err(internal("NULL lift active domain was not excluded"));
                     }
                     Operation::ArrayCommon | Operation::TemporalWriteAssignment => {
                         return Err(internal("recursive conversion reached a batch instance"));
@@ -818,10 +764,9 @@ pub(crate) fn prepare_nested(
         Ok(purpose)
     })?;
     match recipe.operation {
-        Operation::SameShape => finish_recipe(contract, recipe),
+        Operation::SameShape => Ok(batch::prepared(contract, recipe)),
         Operation::ArrayCommon | Operation::TemporalWriteAssignment => {
             recursive(recipe.array_common, contract)
         }
-        Operation::NullLift => Err(invalid("unexpected NULL lift in a recursive conversion")),
     }
 }

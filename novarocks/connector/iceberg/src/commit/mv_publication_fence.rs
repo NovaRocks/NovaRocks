@@ -19,7 +19,7 @@
 //!
 //! Current code never decodes, mutates, or garbage-collects this historical
 //! shape. Metadata projection still filters the reserved ref from user-facing
-//! output, so the name remains local to the provider until that projection is
+//! output, so the name remains local to the connector until that projection is
 //! removed.
 
 pub const MV_PUBLICATION_FENCE_REF: &str = "__novarocks_mv_publication_fence_v1";

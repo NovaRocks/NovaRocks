@@ -16,6 +16,7 @@
 // under the License.
 
 use std::fmt::Display;
+use std::num::NonZeroU32;
 use std::str::FromStr;
 
 use anyhow::{Context, Result};
@@ -40,9 +41,9 @@ use crate::deployment_config::{
     ProtectionKey, ProtectionReport, ProtectionStatus, RoleDirectory, RoleValue, RuntimeState,
     declared, protection_request, public_declaration,
 };
-use crate::state_store_config::{StateStoreAppConfig, StateStoreConfig};
-use crate::state_store_limits::StateStoreLimitOverrides;
 use novarocks_cluster_types::ClusterRole;
+
+mod cluster_memory;
 
 pub(crate) fn invalid(
     input: &RoleDirectory,
@@ -168,6 +169,17 @@ fn positive_buffer_bytes(
     key: &str,
     default: usize,
 ) -> Result<usize, Diagnostic> {
+    checked_buffer_bytes(input, key, default, |_| Ok(())).map(|(bytes, _)| bytes)
+}
+
+/// Return the sensitivity along with the effective size so derived settings
+/// can preserve the original value's visibility.
+fn checked_buffer_bytes(
+    input: &mut RoleDirectory,
+    key: &str,
+    default: usize,
+    check: impl FnOnce(usize) -> Result<(), &'static str>,
+) -> Result<(usize, bool), Diagnostic> {
     let declaration = public_declaration(key);
     if let Some(value) = input.take_public(declaration)? {
         let error = || invalid(input, &value, "Expected a positive data size in bytes");
@@ -177,13 +189,14 @@ fn positive_buffer_bytes(
             .and_then(std::num::NonZeroUsize::new)
             .ok_or_else(error)?
             .get();
+        check(bytes).map_err(|reason| invalid(input, &value, reason))?;
         public_record(input, key, &value, bytes, declaration.description);
-        Ok(bytes)
+        Ok((bytes, value.is_sensitive()))
     } else {
         if crate::deployment_config::roles_include(declaration.roles, input.role()) {
             public_default(input, key, default, declaration.description);
         }
-        Ok(default)
+        Ok((default, false))
     }
 }
 
@@ -213,11 +226,174 @@ fn duration_ms(input: &RoleDirectory, value: &RoleValue) -> Result<u64, Diagnost
     Ok(millis.round() as u64)
 }
 
+fn task_duration_ms(text: &str) -> Option<u64> {
+    let parsed = parse_duration(text).ok()?;
+    // Compare in the original unit: rounding 0.9ms first would accept it.
+    let minimum = match parsed.unit() {
+        "ns" => 1_000_000.0,
+        "us" => 1_000.0,
+        "ms" => 1.0,
+        "s" => 1.0 / 1_000.0,
+        "m" => 1.0 / 60_000.0,
+        "h" => 1.0 / 3_600_000.0,
+        "d" => 1.0 / 86_400_000.0,
+        _ => unreachable!("frozen duration parser units"),
+    };
+    if parsed.value() < minimum {
+        return None;
+    }
+    let millis = parsed.round_millis().ok()?;
+    std::time::Instant::now().checked_add(std::time::Duration::from_millis(millis))?;
+    Some(millis)
+}
+
+fn apply_task_duration(
+    input: &mut RoleDirectory,
+    key: &'static str,
+    target: &mut u64,
+) -> Result<()> {
+    let declaration = public_declaration(key);
+    if !crate::deployment_config::roles_include(declaration.roles, input.role()) {
+        return Ok(());
+    }
+    if let Some(value) = input.take_public(declaration)? {
+        let error = || {
+            invalid(
+                input,
+                &value,
+                "Expected a representable duration of at least 1ms",
+            )
+        };
+        let millis = task_duration_ms(value.as_str()).ok_or_else(error)?;
+        *target = millis;
+        public_record(
+            input,
+            key,
+            &value,
+            format_args!("{millis}ms"),
+            declaration.description,
+        );
+    } else {
+        let default = format!("{}m", *target / 60_000);
+        public_default(input, key, &default, declaration.description);
+    }
+    Ok(())
+}
+
+/// Both roles accept the key because Trino deployments write it to every node.
+/// Only a worker can be shut down remotely, so only a worker uses the value.
+fn apply_shutdown_grace_period(input: &mut RoleDirectory, target: &mut u64) -> Result<()> {
+    let key = "shutdown.grace-period";
+    let declaration = public_declaration(key);
+    let effective = input.role() == ClusterRole::Worker;
+    match input.take_public(declaration)? {
+        Some(value) => {
+            let millis = parse_duration(value.as_str())
+                .and_then(|duration| duration.round_millis())
+                .map_err(|_| invalid(input, &value, "Expected a non-negative duration"))?;
+            if effective {
+                *target = millis;
+                public_record(
+                    input,
+                    key,
+                    &value,
+                    format_args!("{millis}ms"),
+                    declaration.description,
+                );
+            } else {
+                input.record_value(
+                    key,
+                    &value,
+                    RuntimeState::AcceptedNoEffect,
+                    "The coordinator cannot be shut down remotely",
+                );
+            }
+        }
+        None if effective => public_default(input, key, "2m", declaration.description),
+        None => {}
+    }
+    Ok(())
+}
+
 pub(crate) fn apply_runtime_and_state(
     input: &mut RoleDirectory,
     config: &mut NovaRocksConfig,
 ) -> Result<()> {
     let runtime = &mut config.runtime;
+    apply_task_duration(
+        input,
+        "task.termination-timeout",
+        &mut runtime.task_termination_timeout_ms,
+    )?;
+    apply_shutdown_grace_period(input, &mut runtime.shutdown_grace_period_ms)?;
+    apply_task_duration(
+        input,
+        "query.remote-task.max-error-duration",
+        &mut runtime.remote_task_max_error_duration_ms,
+    )?;
+    apply_task_duration(
+        input,
+        "task.client.timeout",
+        &mut runtime.task_client_timeout_ms,
+    )?;
+    apply_task_duration(
+        input,
+        "task.info.max-age",
+        &mut runtime.task_info_max_age_ms,
+    )?;
+    runtime.local_exchange_buffer_bytes = positive_buffer_bytes(
+        input,
+        "task.max-local-exchange-buffer-size",
+        runtime.local_exchange_buffer_bytes,
+    )?;
+    use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
+    let exchange = &mut runtime.native_ingress.exchange;
+    let (response_size, soft_private) = checked_buffer_bytes(
+        input,
+        "exchange.max-response-size",
+        exchange.response_size,
+        |bytes| {
+            (bytes >= ExchangeReceiveLimits::MIN_RESPONSE_SIZE)
+                .then_some(())
+                .ok_or("Exchange response size must be at least 1MB")
+        },
+    )?;
+    let (content_length, hard_private) = checked_buffer_bytes(
+        input,
+        "exchange.http-client.max-response-content-length",
+        exchange.content_length,
+        |bytes| {
+            if !ExchangeReceiveLimits::content_length_fits_frame(bytes) {
+                return Err("Exchange content length must fit a gRPC frame");
+            }
+            novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(bytes)
+                .map(|_| ())
+                .ok_or("Exchange content length must exceed the delivery envelope")
+        },
+    )?;
+    *exchange = ExchangeReceiveLimits {
+        response_size,
+        content_length,
+    };
+    if input.role() == ClusterRole::Worker {
+        let target_private = hard_private || soft_private;
+        let target = exchange.target_bytes().get();
+        let payload = runtime.exchange_flow_limits()?.max_unit_payload_bytes();
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.effective.exchange.target-bytes",
+            memory_state(u64::from(target), target_private),
+            DefaultSource::DerivedByOwner,
+            "Packing target returned by Exchange demand registration",
+        );
+        input.record_default(
+            FilePurpose::Sidecar,
+            "novarocks.effective.exchange.max-unit-payload-bytes",
+            memory_state(payload as u64, hard_private),
+            DefaultSource::DerivedByOwner,
+            "Maximum grantable Exchange Unit payload after the delivery envelope",
+        );
+    }
     runtime.exchange_receive_window_bytes = positive_buffer_bytes(
         input,
         "exchange.max-buffer-size",
@@ -251,12 +427,38 @@ pub(crate) fn apply_runtime_and_state(
             )*
         };
     }
+    // Resolve zero before recording the preview. The same positive value is
+    // passed to Tokio, regardless of process-wide thread settings.
+    let key = "novarocks.runtime.coordination-runtime-worker-threads";
+    let description = "Coordination threads for this role. Zero selects available parallelism.";
+    if let Some(value) = input.take_sidecar(declared(FilePurpose::Sidecar, key))? {
+        let count: usize = scalar(input, &value, "Invalid coordination thread count")?;
+        if let Some(count) = std::num::NonZeroUsize::new(count) {
+            runtime.coordination_runtime_worker_threads = count;
+        }
+        public_record(
+            input,
+            key,
+            &value,
+            runtime.coordination_runtime_worker_threads,
+            description,
+        );
+    } else {
+        input.record_default(
+            FilePurpose::Sidecar,
+            key,
+            RuntimeState::Effective(runtime.coordination_runtime_worker_threads.to_string()),
+            DefaultSource::DerivedByOwner,
+            description,
+        );
+    }
     settings!("novarocks.runtime.", runtime, Both, {
         "pipeline-exec-thread-pool-thread-num" => pipeline_exec_thread_pool_thread_num: "Count",
         "data-runtime-worker-threads" => data_runtime_worker_threads: "Count",
         "data-runtime-max-blocking-threads" => data_runtime_max_blocking_threads: "Count",
     });
     settings!("novarocks.runtime.", runtime, Coordinator, {
+        "mv-rewrite-index-reconciliation-interval-ms" => mv_rewrite_index_reconciliation_interval_ms: "Milliseconds",
         "catalog-prune-interval-ms" => catalog_prune_interval_ms: "Milliseconds",
         "catalog-prune-rpc-timeout-ms" => catalog_prune_rpc_timeout_ms: "Milliseconds",
         "catalog-prune-max-inflight" => catalog_prune_max_inflight: "Count",
@@ -266,25 +468,10 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-materialization-max-inflight" => catalog_materialization_max_inflight: "Count",
         "query-control-pre-start-timeout-ms" => query_control_pre_start_timeout_ms: "Milliseconds",
         "query-control-task-update-rpc-timeout-ms" => query_control_task_update_rpc_timeout_ms: "Milliseconds",
-        "query-control-task-update-retry-error-duration-ms" => query_control_task_update_retry_error_duration_ms: "Milliseconds",
         "query-control-task-update-retry-initial-backoff-ms" => query_control_task_update_retry_initial_backoff_ms: "Milliseconds",
         "query-control-task-update-retry-max-backoff-ms" => query_control_task_update_retry_max_backoff_ms: "Milliseconds",
-        "task-dispatch-create-permits" => task_dispatch_create_permits: "Count",
-        "task-dispatch-update-permits" => task_dispatch_update_permits: "Count",
-        "task-dispatch-lifecycle-permits" => task_dispatch_lifecycle_permits: "Count",
-        "task-dispatch-control-permits" => task_dispatch_control_permits: "Count",
-        "task-operation-max-batch-items" => task_operation_max_batch_items: "Count",
-        "task-operation-batch-target-encoded-bytes" => task_operation_batch_target_encoded_bytes: "Bytes",
-        "task-query-worker-max-queued-operations" => task_query_backend_max_queued_operations: "Count",
-        "task-query-worker-max-queued-bytes" => task_query_backend_max_queued_bytes: "Bytes",
-        "task-worker-max-queued-operations" => task_backend_max_queued_operations: "Count",
-        "task-worker-max-queued-bytes" => task_backend_max_queued_bytes: "Bytes",
-        "task-operation-queue-residence-ms" => task_operation_queue_residence_ms: "Milliseconds",
         "task-operation-create-wait-cap-ms" => task_operation_create_wait_cap_ms: "Milliseconds",
         "task-operation-update-wait-cap-ms" => task_operation_update_wait_cap_ms: "Milliseconds",
-        "participation-lease-min-ms" => participation_lease_min_ms: "Milliseconds",
-        "participation-lease-max-ms" => participation_lease_max_ms: "Milliseconds",
-        "task-status-subscription-error-budget" => task_status_subscription_error_budget: "Count",
         "optimizer-query-mem-limit-bytes" => optimizer_query_mem_limit_bytes: "Bytes",
         "connector-split-initial-dynamic-filter-wait-cap-ms" => connector_split_initial_dynamic_filter_wait_cap_ms: "Milliseconds",
     });
@@ -293,17 +480,9 @@ pub(crate) fn apply_runtime_and_state(
         "catalog-bind-max-failed" => catalog_bind_max_failed: "Count",
         "catalog-bind-failed-retention-ms" => catalog_bind_failed_retention_ms: "Milliseconds",
         "catalog-bind-transient-retry-cooldown-ms" => catalog_bind_transient_retry_cooldown_ms: "Milliseconds",
-        "catalog-bind-provider-max-concurrent" => catalog_bind_provider_max_concurrent: "Count",
-        "catalog-bind-provider-min-interval-ms" => catalog_bind_provider_min_interval_ms: "Milliseconds",
+        "catalog-bind-provider-max-concurrent" => catalog_bind_connector_max_concurrent: "Count",
+        "catalog-bind-provider-min-interval-ms" => catalog_bind_connector_min_interval_ms: "Milliseconds",
         "task-preparation-max-workers" => task_preparation_max_workers: "Count",
-        "result-retained-bytes-per-root" => result_retained_bytes_per_root: "Bytes",
-        "result-retained-bytes-per-process" => result_retained_bytes_per_process: "Bytes",
-        "local-exchange-buffer-mem-limit-per-driver" => local_exchange_buffer_mem_limit_per_driver: "Count",
-        "local-exchange-max-buffered-rows" => local_exchange_max_buffered_rows: "Count",
-        "operator-buffer-chunks" => operator_buffer_chunks: "Count",
-        "root-result-producer-threads" => root_result_producer_threads: "Count",
-        "root-result-producer-positions" => root_result_producer_positions: "Count",
-        "root-result-producer-stack-bytes" => root_result_producer_stack_bytes: "Bytes",
         "scan-io-worker-threads" => scan_io_worker_threads: "Count",
         "scan-io-max-blocking-threads" => scan_io_max_blocking_threads: "Count",
         "scan-range-process-window" => scan_range_process_window: "Count",
@@ -323,8 +502,6 @@ pub(crate) fn apply_runtime_and_state(
     settings!("novarocks.runtime.internal-communication-ingress.", runtime.native_ingress, Both, {
         "worker-threads" => worker_threads: "Count",
         "max-blocking-threads" => max_blocking_threads: "Count",
-        "ordinary-running" => ordinary_running: "Count",
-        "ordinary-waiting" => ordinary_waiting: "Count",
         "ordinary-request-max-bytes" => ordinary_request_max_bytes: "Bytes",
         "ordinary-response-max-bytes" => ordinary_response_max_bytes: "Bytes",
         "control-request-max-bytes" => control_request_max_bytes: "Bytes",
@@ -334,18 +511,7 @@ pub(crate) fn apply_runtime_and_state(
         "control-worker-threads" => control_worker_threads: "Count",
     });
     settings!("novarocks.runtime.coordinator-workload.", runtime.coordinator_workload, Coordinator, {
-        "logical-participation-admission-issue-capacity" => logical_participation_admission_issue_capacity: "Count",
-        "logical-participation-establish-capacity" => logical_participation_establish_capacity: "Count",
         "logical-rows-delivery-capacity" => logical_rows_delivery_capacity: "Count",
-        "logical-remote-cleanup-timeout-ms" => logical_remote_cleanup_timeout_ms: "Milliseconds",
-    });
-    settings!("novarocks.runtime.cache.", runtime.cache, Worker, {
-        "page-cache-enable" => page_cache_enable: "Boolean",
-        "page-cache-capacity" => page_cache_capacity: "Count",
-        "page-cache-evict-probability" => page_cache_evict_probability: "Percentage",
-        "parquet-meta-cache-enable" => parquet_meta_cache_enable: "Boolean",
-        "parquet-meta-cache-ttl-seconds" => parquet_meta_cache_ttl_seconds: "Seconds",
-        "parquet-page-cache-enable" => parquet_page_cache_enable: "Boolean",
     });
     settings!("novarocks.runtime.execution-services.", runtime.execution_services, Worker, {
         "sink-io-worker-threads" => sink_io_worker_threads: "Count",
@@ -401,6 +567,13 @@ pub(crate) fn apply_runtime_and_state(
     project_memory(input, runtime, process_bound, private_memory)?;
 
     if input.role() == ClusterRole::Coordinator {
+        let baseline = config
+            .prepared_session_defaults
+            .take()
+            .context("Coordinator query settings must precede memory projection")?;
+        let (baseline, policy) = project_cluster_memory(input, baseline)?;
+        config.prepared_session_defaults = Some(baseline);
+        config.low_memory_killer_policy = policy;
         let workload = &mut runtime.coordinator_workload;
         for (key, limit) in [
             (
@@ -425,88 +598,6 @@ pub(crate) fn apply_runtime_and_state(
         apply_query_history(input, &mut workload.query_history)?;
     }
 
-    let mut state_limits = StateStoreLimitOverrides::default();
-    optional_settings!("novarocks.state-store.limits.", state_limits, Coordinator, {
-        "max-key-bytes" => max_key_bytes: "Bytes",
-        "max-value-bytes" => max_value_bytes: "Bytes",
-        "max-page-size" => max_page_size: "Items",
-        "max-transaction-operations" => max_transaction_operations: "Operations",
-        "max-transaction-bytes" => max_transaction_bytes: "Bytes",
-        "transaction-timeout-ms" => transaction_timeout_ms: "Milliseconds",
-    });
-    optional_settings!("novarocks.application.state-store-policy.", config.application.state_store_policy, Coordinator, {
-        "operation-timeout-ms" => operation_timeout_ms: "Milliseconds",
-        "max-attempts" => max_attempts: "Attempts",
-    });
-    let state_path =
-        input.take_sidecar(declared(FilePurpose::Sidecar, "novarocks.state-store.path"))?;
-    let cluster_id = input.take_sidecar(declared(
-        FilePurpose::Sidecar,
-        "novarocks.state-store.cluster-id",
-    ))?;
-    if input.role() == ClusterRole::Coordinator {
-        let path = match state_path {
-            Some(ref value) => {
-                if value.as_str().is_empty() {
-                    return Err(invalid(input, value, "The SQLite path must not be empty").into());
-                }
-                let resolved = input.resolve_data_path(value);
-                public_record(
-                    input,
-                    "novarocks.state-store.path",
-                    value,
-                    resolved.path().display(),
-                    "SQLite database file",
-                );
-                resolved.path().to_owned()
-            }
-            None => {
-                let path = input.data_dir().join("novarocks/coordinator-state.sqlite");
-                input.record_default(
-                    FilePurpose::Sidecar,
-                    "novarocks.state-store.path",
-                    RuntimeState::Effective(path.display().to_string()),
-                    DefaultSource::DerivedByOwner,
-                    "SQLite database file",
-                );
-                path
-            }
-        };
-        let cluster_id = match cluster_id {
-            Some(value) => {
-                if value.as_str().trim().is_empty() {
-                    return Err(
-                        invalid(input, &value, "The SQLite cluster ID must not be empty").into(),
-                    );
-                }
-                public_record(
-                    input,
-                    "novarocks.state-store.cluster-id",
-                    &value,
-                    value.as_str(),
-                    "SQLite cluster ID",
-                );
-                value.as_str().to_owned()
-            }
-            None => {
-                input.record_default(
-                    FilePurpose::Sidecar,
-                    "novarocks.state-store.cluster-id",
-                    RuntimeState::Effective("default".into()),
-                    DefaultSource::FixedByOwner,
-                    "SQLite cluster ID",
-                );
-                "default".into()
-            }
-        };
-        config.state_store = Some(StateStoreAppConfig {
-            store: StateStoreConfig {
-                cluster_id,
-                path,
-                limits: state_limits,
-            },
-        });
-    }
     let validation = super::validate_runtime_configuration(&config.runtime)
         .and_then(|()| validate_application_configuration(config));
     let contains_private = input.report_mut().properties.iter().any(|row| {
@@ -519,11 +610,109 @@ pub(crate) fn apply_runtime_and_state(
             error
         }
     })?;
-    if let Some(store) = &config.state_store {
-        store.validate()?;
-    }
     validate_coordinator_shutdown_timeouts(config)?;
     Ok(())
+}
+
+fn project_cluster_memory(
+    input: &mut RoleDirectory,
+    baseline: novarocks_query::sql::session::registry::SessionPropertyBaseline,
+) -> Result<(
+    novarocks_query::sql::session::registry::SessionPropertyBaseline,
+    novarocks_coordinator::LowMemoryKillerPolicy,
+)> {
+    use cluster_memory::LimitError;
+    use novarocks_coordinator::LowMemoryKillerPolicy;
+    use novarocks_query::sql::session::registry::SessionPropertyDefaultVisibility::Private;
+    let user_key = public_declaration("query.max-memory");
+    let total_key = public_declaration("query.max-total-memory");
+    let user = input.take_public(user_key)?;
+    let total = input.take_public(total_key)?;
+    let limits = cluster_memory::limits(
+        user.as_ref().map(RoleValue::as_str),
+        total.as_ref().map(RoleValue::as_str),
+    )
+    .map_err(|error| match error {
+        LimitError::User(reason) => invalid(
+            input,
+            user.as_ref().expect("an invalid user limit has a source"),
+            reason,
+        ),
+        LimitError::Total(reason) => invalid(
+            input,
+            total.as_ref().expect("an invalid total limit has a source"),
+            reason,
+        ),
+    })?;
+    let (user_visibility, total_visibility) = cluster_memory::visibility(
+        user.as_ref().is_some_and(RoleValue::is_sensitive),
+        total.as_ref().map(RoleValue::is_sensitive),
+    );
+    let offers =
+        protection::cluster_protections(limits.user_bytes, limits.total_bytes).map(|offer| {
+            ProtectionOffer {
+                constraint: protection_request(offer.scope, offer.metered, offer.enforcement),
+                bytes: offer.bytes,
+            }
+        });
+    for (declaration, key, raw, bytes, visibility) in [
+        (
+            user_key,
+            ProtectionKey::QueryUserMemory,
+            user.as_ref(),
+            limits.user_bytes,
+            user_visibility,
+        ),
+        (
+            total_key,
+            ProtectionKey::QueryTotalMemory,
+            total.as_ref(),
+            limits.total_bytes,
+            total_visibility,
+        ),
+    ] {
+        record_enforced_protection(
+            input,
+            &offers,
+            EnforcedProperty {
+                declaration,
+                key,
+                raw,
+                requested_bytes: raw.map(|_| bytes),
+                basis: CapacityBasis {
+                    bytes,
+                    source: "Current worker memory pools",
+                },
+                percentage: None,
+                private: visibility == Private,
+            },
+        )?;
+    }
+    let key = public_declaration("query.low-memory-killer.policy");
+    let policy = if let Some(value) = input.take_public(key)? {
+        let policy = cluster_memory::parse_policy(value.as_str())
+            .map_err(|reason| invalid(input, &value, reason))?;
+        let effective = match policy {
+            LowMemoryKillerPolicy::TotalReservation => "total-reservation",
+            LowMemoryKillerPolicy::TotalReservationOnBlockedNodes => {
+                "total-reservation-on-blocked-nodes"
+            }
+        };
+        public_record(input, key.key, &value, effective, key.description);
+        policy
+    } else {
+        public_default(
+            input,
+            key.key,
+            "total-reservation-on-blocked-nodes",
+            key.description,
+        );
+        LowMemoryKillerPolicy::default()
+    };
+    Ok((
+        baseline.with_cluster_memory(limits, user_visibility, total_visibility),
+        policy,
+    ))
 }
 
 fn project_memory(
@@ -533,11 +722,34 @@ fn project_memory(
     private_process_bound: bool,
 ) -> Result<()> {
     let backend = input.role() == ClusterRole::Worker;
+    const CACHE_CAPACITY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    let cache = input.take_sidecar(declared(FilePurpose::Sidecar, CACHE_CAPACITY))?;
     let headroom = public_declaration("memory.heap-headroom-per-node");
     let raw_headroom = input.take_public(headroom)?;
     let node_limit = public_declaration("query.max-memory-per-node");
     let mut offers = Vec::new();
     if backend {
+        if let Some(value) = &cache {
+            runtime.cache.page_cache_capacity =
+                scalar(input, value, "Expected a non-negative integer byte count")?;
+            public_record(
+                input,
+                CACHE_CAPACITY,
+                value,
+                runtime.cache.page_cache_capacity,
+                "Bytes",
+            );
+        } else {
+            input.record_default(
+                FilePurpose::Sidecar,
+                CACHE_CAPACITY,
+                RuntimeState::Effective(runtime.cache.page_cache_capacity.to_string()),
+                DefaultSource::FixedByOwner,
+                "Bytes",
+            );
+        }
+        let private_cache = cache.as_ref().is_some_and(RoleValue::is_sensitive);
+        runtime.cache.private_cache_budget = private_cache;
         let raw_node = input.take_public(node_limit)?;
         let amount = |raw: Option<&RoleValue>, reason| {
             raw.map(|value| parse_memory_amount(input, value, process_bound, reason))
@@ -564,12 +776,12 @@ fn project_memory(
             || (private_process_bound && (raw_headroom.is_none() || headroom_percentage.is_some()));
         let private_node = sensitive(raw_node.as_ref())
             || (private_process_bound && (raw_node.is_none() || node_percentage.is_some()));
-        let layout = WorkerMemoryLayout::new(process_bound, requested_headroom, requested_node_bytes)
+        let layout = WorkerMemoryLayout::with_cache_budget(process_bound, requested_headroom, requested_node_bytes, runtime.cache.page_cache_capacity)
             .map_err(|error| {
-                if private_process_bound || private_headroom || private_node {
-                    anyhow::anyhow!("The configured process memory bound, heap headroom and node query limit are incompatible")
+                if private_process_bound || private_headroom || private_node || private_cache {
+                    anyhow::anyhow!("The configured process memory bound, heap headroom, page-cache-capacity and per-node query memory limit are incompatible")
                 } else {
-                    error.into()
+                    anyhow::anyhow!("{error}. Check novarocks.runtime.mem-limit, memory.heap-headroom-per-node, query.max-memory-per-node and {CACHE_CAPACITY}")
                 }
             })?;
         runtime.memory.worker_layout = Some(layout);
@@ -595,7 +807,7 @@ fn project_memory(
             },
             EnforcedProperty {
                 declaration: node_limit,
-                key: ProtectionKey::NodeQueryMemory,
+                key: ProtectionKey::QueryMemoryPerNode,
                 raw: raw_node.as_ref(),
                 requested_bytes: requested_node_bytes,
                 basis,
@@ -610,7 +822,7 @@ fn project_memory(
             "novarocks.effective.memory.pool-capacity-bytes",
             memory_state(
                 layout.pool_capacity_bytes(),
-                private_process_bound || private_headroom,
+                private_process_bound || private_headroom || private_cache,
             ),
             DefaultSource::DerivedByOwner,
             "Worker memory pool capacity after headroom and cache budget",
@@ -623,7 +835,7 @@ fn project_memory(
     });
 
     for (declaration, key) in [
-        (node_limit, ProtectionKey::NodeQueryMemory),
+        (node_limit, ProtectionKey::QueryMemoryPerNode),
         (
             public_declaration("query.max-memory"),
             ProtectionKey::QueryUserMemory,
@@ -633,7 +845,7 @@ fn project_memory(
             ProtectionKey::QueryTotalMemory,
         ),
     ] {
-        if key == ProtectionKey::NodeQueryMemory && backend {
+        if (key == ProtectionKey::QueryMemoryPerNode) == backend {
             continue;
         }
         let request = protection_property_request(declaration);
@@ -825,7 +1037,9 @@ fn protection_property_request(declaration: &PropertyDeclaration) -> ProtectionR
 
 fn trino_memory_default(key: ProtectionKey) -> &'static str {
     match key {
-        ProtectionKey::HeapHeadroom | ProtectionKey::NodeQueryMemory => "30% of Trino JVM max heap",
+        ProtectionKey::HeapHeadroom | ProtectionKey::QueryMemoryPerNode => {
+            "30% of Trino JVM max heap"
+        }
         ProtectionKey::QueryUserMemory => "20GB",
         ProtectionKey::QueryTotalMemory => "Twice query.max-memory",
     }
@@ -862,14 +1076,43 @@ fn apply_query_history(
     } else {
         public_default(input, key, "15m", description);
     }
+
+    let key = "query.reported-rule-stats-limit";
+    let description = public_declaration(key).description;
+    let limit = &mut history.reported_rule_stats_limit;
+    if let Some(value) = input.take_public(public_declaration(key))? {
+        let reason = "Expected a rule count between 1 and 2147483647";
+        let signed: i32 = scalar(input, &value, reason)?;
+        *limit = usize::try_from(signed)
+            .ok()
+            .filter(|limit| *limit > 0)
+            .ok_or_else(|| invalid(input, &value, reason))?;
+        public_record(input, key, &value, *limit, description);
+    } else {
+        public_default(input, key, *limit, description);
+    }
     Ok(())
 }
 
 pub(crate) fn apply_query_settings(
     input: &mut RoleDirectory,
     settings: &mut QuerySettings,
-) -> Result<novarocks_query::sql::session::registry::SessionPropertyBaseline> {
+) -> Result<Option<novarocks_query::sql::session::registry::SessionPropertyBaseline>> {
     use novarocks_scalar_types::TimeZoneKey;
+
+    // Bind the FE-only keys on both roles so workers reject them at their
+    // source before resolving any deployment references.
+    let distribution = public_declaration("join-distribution-type");
+    let size = public_declaration("join-max-broadcast-table-size");
+    let configured_distribution = input.take_public(distribution)?;
+    let configured_size = input.take_public(size)?;
+    let reordering = public_declaration("optimizer.join-reordering-strategy");
+    let reordered_joins = public_declaration("optimizer.max-reordered-joins");
+    let configured_reordering = input.take_public(reordering)?;
+    let configured_reordered_joins = input.take_public(reordered_joins)?;
+    if input.role() == ClusterRole::Worker {
+        return Ok(None);
+    }
 
     let zone = match input.lookup_env("TZ") {
         Some(value) => value.into_string().ok(),
@@ -971,6 +1214,75 @@ pub(crate) fn apply_query_settings(
         parse_duration("100d").expect("Trino run time default")
     };
 
+    let planning_key = "query.max-planning-time";
+    let planning_time = input.take_public(public_declaration(planning_key))?;
+    let planning_description = "Maximum time of one query planning segment";
+    let max_planning_time = if let Some(value) = &planning_time {
+        let duration = parse_duration(value.as_str())
+            .and_then(|duration| duration.round_millis().map(|_| duration))
+            .map_err(|_| {
+                invalid(
+                    input,
+                    value,
+                    "Expected a nonnegative planning duration representable in milliseconds",
+                )
+            })?;
+        public_record(
+            input,
+            planning_key,
+            value,
+            duration.canonical_text(),
+            planning_description,
+        );
+        duration
+    } else {
+        public_default(input, planning_key, "10m", planning_description);
+        parse_duration("10m").expect("Trino planning time default")
+    };
+
+    let workers_key = "query-manager.required-workers";
+    let configured_workers = input.take_public(public_declaration(workers_key))?;
+    let workers_description = "Active workers required before a statement starts distributed work";
+    let required_workers = if let Some(value) = &configured_workers {
+        let reason = "Expected a positive SQL INTEGER number of workers";
+        let workers: i32 = scalar(input, value, reason)?;
+        let workers = u32::try_from(workers)
+            .ok()
+            .and_then(NonZeroU32::new)
+            .ok_or_else(|| invalid(input, value, reason))?;
+        public_record(input, workers_key, value, workers, workers_description);
+        workers
+    } else {
+        public_default(input, workers_key, 1, workers_description);
+        NonZeroU32::MIN
+    };
+
+    let worker_wait_key = "query-manager.required-workers-max-wait";
+    let configured_worker_wait = input.take_public(public_declaration(worker_wait_key))?;
+    let worker_wait_description = "Maximum time to wait for the required active workers";
+    let max_worker_wait = if let Some(value) = &configured_worker_wait {
+        let duration = parse_duration(value.as_str())
+            .and_then(|duration| duration.round_millis().map(|_| duration))
+            .map_err(|_| {
+                invalid(
+                    input,
+                    value,
+                    "Expected a nonnegative worker wait representable in milliseconds",
+                )
+            })?;
+        public_record(
+            input,
+            worker_wait_key,
+            value,
+            duration.canonical_text(),
+            worker_wait_description,
+        );
+        duration
+    } else {
+        public_default(input, worker_wait_key, "5m", worker_wait_description);
+        parse_duration("5m").expect("Trino worker wait default")
+    };
+
     let depth_key = "max-recursion-depth";
     let recursion = input.take_public(public_declaration(depth_key))?;
     let depth_description = "Maximum permitted recursive query depth";
@@ -1000,12 +1312,91 @@ pub(crate) fn apply_query_settings(
         true
     };
 
-    Ok(
+    let mut baseline =
         SessionPropertyBaseline::new(max_run_time, max_depth, enable_dynamic_filtering)?
             .with_default_visibility(
                 take_visibility(timeout.as_ref()),
                 take_visibility(recursion.as_ref()),
                 take_visibility(dynamic_filtering.as_ref()),
-            ),
-    )
+            )
+            .with_query_max_planning_time(
+                max_planning_time,
+                take_visibility(planning_time.as_ref()),
+            )
+            .expect("a prepared planning time is representable in milliseconds")
+            .with_required_workers(
+                required_workers,
+                take_visibility(configured_workers.as_ref()),
+            )
+            .with_required_workers_max_wait(
+                max_worker_wait,
+                take_visibility(configured_worker_wait.as_ref()),
+            )
+            .expect("a prepared worker wait is representable in milliseconds");
+
+    if let Some(value) = configured_distribution {
+        let mode = value
+            .as_str()
+            .parse::<novarocks_sql::compiler::JoinDistributionType>()
+            .map_err(|reason| invalid(input, &value, reason))?;
+        baseline = baseline.with_join_distribution_type(mode, take_visibility(Some(&value)));
+        public_record(
+            input,
+            distribution.key,
+            &value,
+            mode.as_str(),
+            distribution.description,
+        );
+    } else {
+        public_default(
+            input,
+            distribution.key,
+            "AUTOMATIC",
+            distribution.description,
+        );
+    }
+    if let Some(value) = configured_size {
+        baseline = baseline
+            .with_join_max_broadcast_table_size(value.as_str(), take_visibility(Some(&value)))
+            .map_err(|_| invalid(input, &value, "Expected an absolute Airlift data size"))?;
+        public_record(input, size.key, &value, value.as_str(), size.description);
+    } else {
+        public_default(input, size.key, "100MB", size.description);
+    }
+    if let Some(value) = configured_reordering {
+        let strategy = value
+            .as_str()
+            .parse::<novarocks_sql::compiler::JoinReorderingStrategy>()
+            .map_err(|reason| invalid(input, &value, reason))?;
+        baseline = baseline.with_join_reordering_strategy(strategy, take_visibility(Some(&value)));
+        public_record(
+            input,
+            reordering.key,
+            &value,
+            strategy.as_str(),
+            reordering.description,
+        );
+    } else {
+        public_default(input, reordering.key, "AUTOMATIC", reordering.description);
+    }
+    if let Some(value) = configured_reordered_joins {
+        let reason = "Expected an integer from 2 to 62";
+        let joins = scalar(input, &value, reason)?;
+        baseline = baseline
+            .with_max_reordered_joins(joins, take_visibility(Some(&value)))
+            .map_err(|_| invalid(input, &value, reason))?;
+        public_record(
+            input,
+            reordered_joins.key,
+            &value,
+            joins,
+            reordered_joins.description,
+        );
+    } else {
+        public_default(input, reordered_joins.key, 8, reordered_joins.description);
+    }
+    Ok(Some(baseline))
 }
+
+#[cfg(test)]
+mod tests;

@@ -215,12 +215,13 @@ fn try_rewrite_candidate(
         };
     }
 
-    if query.joins.is_some() || cand.mv.joins.is_some() {
-        return Ok(None);
-    }
-
-    // 1. Same physical base table (compare Iceberg identity, not names).
-    if !same_iceberg_table(&query.table, &cand.mv.table) {
+    if query.joins.is_some()
+        || !accepts_shape(
+            &query.table,
+            matches!(shape, MatchedShape::Spjg { .. }),
+            &cand.mv,
+        )
+    {
         return Ok(None);
     }
     let q_names = query.base_name_of();
@@ -259,7 +260,7 @@ fn try_rewrite_candidate(
     let mut agg_cols: Vec<Option<OutputColumn>> = vec![None; cand.mv.outputs.len()];
     for (i, mv_out) in cand.mv.outputs.iter().enumerate() {
         let col_def = candidate!(cand.target_table.columns.get(cand.output_targets[i]));
-        let value_type = candidate!(col_def.declared_value_type().ok());
+        let storage_type = candidate!(col_def.declared_value_type().ok());
         let source_type = match &mv_out.expr {
             SpjgOutputExpr::Dimension(expr) => cand.mv_scalars.value_type(*expr),
             SpjgOutputExpr::Aggregate(call) => match &call.source.binding().selected.result_type {
@@ -271,14 +272,18 @@ fn try_rewrite_candidate(
             control,
             novarocks_scalar_types::CompilePhase::LowerProgram,
         )?;
-        let same_type = source_type
-            .exactly_equals_observed::<novarocks_functions::ConstantError>(&value_type, || {
-                type_work.step().map_err(Into::into)
-            })?;
+        // ADR-0420 permits wider root nullability in storage. Keep the
+        // connector's exact declaration on every scan and aggregate input.
+        let compatible = (!source_type.nullable() || storage_type.nullable())
+            && source_type
+                .same_physical_binding_ignoring_root_nullability_observed(&storage_type, || {
+                    type_work.step()
+                })?;
         type_work.finish()?;
-        if !same_type {
+        if !compatible {
             return Ok(None);
         }
+        let value_type = storage_type;
         let id = memo.factory.create(
             Some(cand.target_table.name.clone()),
             col_def.name.clone(),
@@ -294,6 +299,11 @@ fn try_rewrite_candidate(
         scan_columns.push(oc.clone());
         match &mv_out.expr {
             SpjgOutputExpr::Dimension(e) => {
+                // Never substitute a nullable slot for a required operand.
+                // Other outputs can still answer the query independently.
+                if oc.value_type.nullable() != source_type.nullable() {
+                    continue;
+                }
                 dims.push((
                     candidate!(normalize(&cand.mv_scalars, *e, &m_names, control)?),
                     oc,
@@ -489,7 +499,25 @@ fn try_rewrite_candidate(
                             AggregateOutputPosition::Aggregate(idx) => {
                                 let item = &plan.items[idx];
                                 let mv_col = candidate!(agg_cols[item.mv_output_index].clone());
-                                column_ref(&mut memo.scalars, &mv_col, control)?
+                                let value = column_ref(&mut memo.scalars, &mv_col, control)?;
+                                let call = &original_agg.aggregates[idx];
+                                // Restore COUNT's non-null result using the same typed
+                                // projection as a count rollup. A cast preserves NULL.
+                                if call.name.eq_ignore_ascii_case("count")
+                                    && mv_col.value_type.nullable()
+                                    && !oc.value_type.nullable()
+                                {
+                                    binding_candidate!(coalesce_zero(
+                                        memo.function_catalog().snapshot().as_ref(),
+                                        &mut memo.scalars,
+                                        value,
+                                        oc,
+                                        call.source.binding().decimal_overflow_policy(),
+                                        control,
+                                    ))
+                                } else {
+                                    value
+                                }
                             }
                         };
                         let mut type_work = novarocks_scalar_types::CompileCheckpoints::try_new(
@@ -766,23 +794,42 @@ fn try_rewrite_candidate(
     })
 }
 
+/// Necessary before either collecting candidate statistics or matching a
+/// Memo expression. A detail scan cannot recover rows from a grouped target.
+pub(crate) fn accepts_shape(
+    table: &crate::planner::table::TableDef,
+    may_aggregate: bool,
+    mv: &SpjgDescriptor,
+) -> bool {
+    mv.joins.is_none()
+        && (may_aggregate || mv.aggregate.is_none())
+        && same_iceberg_table(table, &mv.table)
+}
+
+pub(crate) fn accepts_selection(
+    source: &crate::planner::table::SqlScanSource,
+    selection: &crate::compiler::SqlMvRewriteSelectionFacts,
+) -> bool {
+    use crate::planner::table::SqlMvReadSelection;
+    let [input] = selection.publication_inputs() else {
+        return false;
+    };
+    source.mv_read_selection() == SqlMvReadSelection::Current
+        && input.matches_original_binding(source.binding)
+        && input.relation().table_fqn()
+            == format!(
+                "{}.{}.{}",
+                source.table.catalog, source.table.namespace, source.table.table
+            )
+}
+
 fn selected_candidate_marker(
     mv_name: &str,
     query: &SpjgDescriptor,
     selection: &crate::compiler::SqlMvRewriteSelectionFacts,
 ) -> Option<MvRewriteSelection> {
-    use crate::planner::table::{ScanSource, SqlMvReadSelection};
-
-    let ScanSource::Sql(source) = &query.table.source;
-    let query_fqn = format!(
-        "{}.{}.{}",
-        source.table.catalog, source.table.namespace, source.table.table
-    );
-    if source.mv_read_selection() != SqlMvReadSelection::Current
-        || selection.publication_inputs().len() != 1
-        || selection.publication_inputs()[0].relation().table_fqn() != query_fqn
-        || !selection.publication_inputs()[0].matches_original_binding(source.binding)
-    {
+    let crate::planner::table::ScanSource::Sql(source) = &query.table.source;
+    if !accepts_selection(source, selection) {
         return None;
     }
     let occurrence =

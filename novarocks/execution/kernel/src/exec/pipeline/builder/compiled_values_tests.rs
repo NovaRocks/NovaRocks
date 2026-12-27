@@ -31,9 +31,8 @@ use novarocks_functions::{ConstantPool, KernelFailure};
 use novarocks_local_program::{LocalProgram, ProgramNodeKind, ProgramRootRef};
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentCuts, FragmentId, FragmentPackage,
-    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId,
-    PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField,
-    ResultPort, ValueOrigin,
+    FragmentPackageAdmission, FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain,
+    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompilePhase, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -314,7 +313,6 @@ fn package_with_parameters(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -322,17 +320,14 @@ fn package_with_parameters(
                 version: PlanVersionId::try_new([57; 16]).unwrap(),
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 64 * 1024 * 1024,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 16 * 1024 * 1024,
@@ -380,10 +375,6 @@ fn failure(program: &Arc<LocalProgram>) -> ExecutionFailure {
             None,
             None,
             None,
-            None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled values tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
@@ -494,8 +485,8 @@ fn values_large_batch_and_cells_execute_with_actual_backing_and_nulls() {
             assert_eq!((cell.row, cell.column), (repeated_rows as u32, 1));
         }
 
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("large Values backing");
-        tracker.install_limit_once(128 * 1024 * 1024).unwrap();
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("large Values backing");
+        tracker.reject_above(128 * 1024 * 1024);
         let chunks = super::family_fixture::run_with_tracker(&program, tracker.clone());
         let mut seen_rows = 0;
         for chunk in &chunks {
@@ -649,8 +640,8 @@ fn values_nested_mixed_cells_materialize_original_order_nulls_and_exact_list_fie
         std::slice::from_ref(&ty),
     );
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("nested Values actual construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("nested Values actual construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let chunks = super::family_fixture::run_with_tracker(&program, tracker.clone());
     let mut rows = Vec::new();
     for chunk in &chunks {

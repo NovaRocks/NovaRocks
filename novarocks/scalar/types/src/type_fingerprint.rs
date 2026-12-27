@@ -41,7 +41,7 @@ pub fn arrow_data_type_fingerprint_observed<E: From<ValueTypeError>>(
 
 /// Hash the same exact type/Field facts under the actual boundary's declared
 /// profile. Typed immutable layouts select CanonicalValue; this does not alter
-/// the original raw/constant/provider Physical policy or create encoding rights.
+/// the original raw/constant/connector Physical policy or create encoding rights.
 pub fn arrow_data_type_fingerprint_with_profile_observed<E: From<ValueTypeError>>(
     ty: &DataType,
     profile: ArrowTypeProfile,

@@ -111,8 +111,8 @@ impl Path {
     }
     fn field(self, s: &ClientRenderSchema) -> Result<&RenderField, RenderError> {
         let mut f = &s.columns()[self.column as usize].field;
-        for i in 0..self.depth as usize {
-            let n = self.children[i] as usize;
+        for &child_index in &self.children[..usize::from(self.depth)] {
+            let n = usize::from(child_index);
             f = match &f.render_type {
                 N::List(child) if n == 0 => child,
                 N::Map { key, .. } if n == 0 => key,
@@ -1237,7 +1237,7 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
         | (N::Boolean, DataType::Boolean)
         | (N::SignedInteger(8), DataType::Int8)
         | (N::SignedInteger(16), DataType::Int16)
-        | (N::SignedInteger(32), DataType::Int32)
+        | (N::SignedInteger(32) | N::Color, DataType::Int32)
         | (N::SignedInteger(64), DataType::Int64)
         | (N::UnsignedInteger(8), DataType::UInt8)
         | (N::UnsignedInteger(16), DataType::UInt16)
@@ -1251,7 +1251,16 @@ fn validate_field(f: &RenderField, d: &DataType, nested: bool) -> Result<(), Ren
             DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View,
         )
         | (N::Binary, DataType::Binary | DataType::LargeBinary | DataType::BinaryView)
-        | (N::Opaque(_), DataType::Binary)
+        | (
+            N::HyperLogLog
+            | N::QDigestBigint
+            | N::QDigestReal
+            | N::QDigestDouble
+            | N::TDigest
+            | N::SetDigest
+            | N::Opaque(_),
+            DataType::Binary,
+        )
         | (N::Json | N::Variant | N::Number, DataType::LargeBinary)
         | (N::Date, DataType::Date32) => true,
         (

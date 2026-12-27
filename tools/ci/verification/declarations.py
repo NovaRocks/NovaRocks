@@ -27,11 +27,68 @@ import re
 from .model import UnitKey
 
 
+def sql_scope(document):
+    """Keep the native selection authority separate from optional report inventory."""
+    if document.get('schema') != 1:
+        raise ValueError('unsupported native SQL declarations')
+    result = {}
+    for suite in document['suites']:
+        name = suite['name']
+        if not name or name in result:
+            raise ValueError(f'duplicate or missing SQL suite {name!r}')
+        members = result[name] = {}
+        for case in suite['cases']:
+            unit = case['id']
+            if not case['case'] or unit != f"sql-case:{name}/{case['case']}" or unit in members:
+                raise ValueError(f'duplicate or invalid SQL member {unit}')
+            explicit, disabled = case['explicit_only'], case['disabled_reason']
+            conditions = case['conditions']
+            if (type(explicit) is not bool or type(conditions.get('spark', False)) is not bool
+                    or disabled is not None and (not isinstance(disabled, str) or not disabled.strip())):
+                raise ValueError(f'invalid SQL category for {unit}')
+            inputs = []
+            if conditions.get('spark'):
+                inputs.append('spark')
+            if conditions.get('prepared_dataset'):
+                inputs.append('ready')
+            if conditions.get('case_input'):
+                if conditions['case_input'] != 'hms-read-only-compatibility-v1':
+                    raise ValueError(f'unknown SQL case input for {unit}')
+                inputs.append('hms')
+            if 'trino-image' in conditions.get('reference_inputs', []):
+                inputs.append('trino')
+            members[unit] = dict(active=disabled is None, explicit=explicit, inputs=inputs,
+                                 mv=conditions.get('rest_isolation') == 'mv')
+    if not any(result.values()):
+        raise ValueError('empty SQL declarations')
+    return result
+
+
+def system_scope(document):
+    """Keep registration order and native conditions, independent of default batches."""
+    if document.get('schema') != 1 or not document.get('scenarios'):
+        raise ValueError('empty or unsupported native System declarations')
+    seen = set()
+    for row in document['scenarios']:
+        unit, name = row['id'], row['name']
+        if not name or unit != f'system-scenario:{name}' or unit in seen:
+            raise ValueError(f'duplicate or invalid System member {unit}')
+        seen.add(unit)
+        reason = row['paused_reason']
+        if (any(type(row[key]) is not bool for key in ('default', 'explicit', 'paused'))
+                or row['default'] != (not row['explicit'] and not row['paused'])
+                or row['paused'] != (reason is not None)
+                or reason is not None and (not isinstance(reason, str) or not reason.strip())):
+            raise ValueError(f'invalid System category for {unit}')
+        if (not isinstance(row['launch_profile'], str) or not row['launch_profile']
+                or not isinstance(row['declaration'], dict) or not row['owned_inputs']):
+            raise ValueError(f'missing System conditions for {unit}')
+    return document['scenarios']
+
+
 def native_stage_mode(stage):
     """The native declaration owns extra cfg/tool modes, not stage-name parsing."""
-    # Preserve existing memory stage identities for older native declarations.
-    legacy = {"memory-model:loom": "loom", "memory-model:miri": "miri"}
-    mode = stage.get("mode", legacy.get(stage["name"], "default"))
+    mode = stage.get("mode", "default")
     if not isinstance(mode, str) or not mode:
         raise ValueError("native stage mode must be a nonempty string")
     return mode
@@ -139,6 +196,8 @@ def validate_declarations(metadata, native_list, test_bindings, selector_results
                     or not isinstance(entry.get("reason"), str) or not entry["reason"].strip()):
                 errors.append(key + ": ignored declaration needs filter, class and reason")
                 continue
+            if "mode" in entry and (entry["mode"] != "loom" or entry["class"] != "manual"):
+                errors.append(key + ": only manual ignored tests can declare Loom mode")
             if entry["class"] == "heavy" and (not isinstance(entry.get("requires"), list)
                     or not entry["requires"] or any(not isinstance(value, str) or not value for value in entry["requires"])):
                 errors.append(key + ": heavy ignored test needs external requirements")
@@ -167,6 +226,8 @@ def validate_declarations(metadata, native_list, test_bindings, selector_results
         except (ValueError, TypeError, KeyError) as error:
             errors.append(key + ": invalid native selector output: " + str(error))
             continue
+        if entries[key].get("mode") == "loom" and len(matched) != 1:
+            errors.append(key + ": Loom selector must identify exactly one native ignored test")
         if entries[key]["class"] == "heavy" and len(matched) != 1:
             errors.append(key + ": heavy selector must identify exactly one native ignored test")
         if not matched:
@@ -193,6 +254,7 @@ def validate_declarations(metadata, native_list, test_bindings, selector_results
             errors.append("native ignored test has ambiguous declarations: " + unit)
         coverage.append({"unit": unit, "package": package["name"] if package else None,
                          "declarations": owners,
+                         "mode": entries[owners[0]].get("mode", "default") if len(owners) == 1 else None,
                          "class": entries[owners[0]]["class"] if len(owners) == 1 else None})
     return {"schema": 1, "ok": not errors and not pending, "errors": errors,
             "native_requests": requests, "pending_native_selectors": pending,

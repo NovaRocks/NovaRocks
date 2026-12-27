@@ -37,6 +37,8 @@ use crate::iceberg::spec::{
 };
 use crate::typed_read::IcebergColumnHandle;
 
+mod partition_proof;
+
 const A: &str = "file:///a.parquet";
 const B: &str = "file:///b.parquet";
 const DV: &str = "file:///dv.puffin";
@@ -88,7 +90,7 @@ fn range(low: Bound, high: Bound, value_type: ConnectorValueType) -> Domain {
     Domain::new(ValueSet::of_ranges(value_type, vec![range]).unwrap(), false)
 }
 
-fn judge<'a>(condition: &'a DeleteCondition, metadata: &TableMetadata) -> ConditionJudge<'a> {
+fn judge(condition: &DeleteCondition, metadata: &TableMetadata) -> ConditionJudge {
     let mut judge = ConditionJudge::bind(condition, metadata, CommitOperation::Delete).unwrap();
     judge
         .prepare_specs(
@@ -123,7 +125,7 @@ fn candidate(
 }
 
 fn verdict(
-    judge: &ConditionJudge<'_>,
+    judge: &ConditionJudge,
     metadata: &TableMetadata,
     spec_id: i32,
     file: &DataFile,
@@ -404,7 +406,7 @@ fn shifted_legacy_time_partition_is_inclusive_but_not_a_strict_proof() {
 }
 
 #[test]
-fn projection_hour_overflow_keeps_file_unproven() {
+fn projection_hour_overflow_excludes_other_hours() {
     let base = conditional_metadata(PrimitiveType::Timestamp, Some(Transform::Hour));
     let spec = base.default_partition_spec_id();
     let condition = frozen_condition(
@@ -420,7 +422,7 @@ fn projection_hour_overflow_keeps_file_unproven() {
     );
     assert_eq!(
         verdict(&judge(&condition, &base), &base, spec, &file),
-        FileVerdict::Partial
+        FileVerdict::None
     );
 }
 
@@ -507,14 +509,15 @@ fn manifest_absent_summary_keeps_a_candidate() {
         key_metadata: None,
         first_row_id: None,
     };
-    assert!(judge.manifest_may_match(&manifest));
+    assert!(judge.manifest_may_match(&manifest).unwrap());
     manifest.partitions = Some(vec![FieldSummary::default()]);
-    assert!(judge.manifest_may_match(&manifest));
+    assert!(judge.manifest_may_match(&manifest).unwrap());
     manifest.partitions = Some(vec![FieldSummary {
         lower_bound: Some(Datum::int(20).to_bytes().unwrap()),
+        upper_bound: Some(Datum::int(30).to_bytes().unwrap()),
         ..FieldSummary::default()
     }]);
-    assert!(!judge.manifest_may_match(&manifest));
+    assert!(!judge.manifest_may_match(&manifest).unwrap());
 }
 
 fn delete_file(path: &str, content: DataContentType) -> DataFile {

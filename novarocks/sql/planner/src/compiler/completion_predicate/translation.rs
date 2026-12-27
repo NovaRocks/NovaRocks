@@ -23,7 +23,8 @@ use std::cmp::Ordering;
 use novarocks_connector_types::{
     MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_DISCRETE_VALUES, MAX_VALUE_SET_RANGES,
 };
-use novarocks_scalar_types::OperatorFunction;
+use novarocks_functions::FunctionResultType;
+use novarocks_scalar_types::{FunctionArgumentType, FunctionKind, ValueLogicalType};
 
 use super::*;
 use crate::analysis::LocalBindingId;
@@ -31,6 +32,52 @@ use crate::common::BooleanOp;
 use crate::common::binary_operator::{
     permits_equality_substitution, typed_comparison, typed_in_list, typed_operands,
 };
+use crate::common::preimage::{self, Predicate};
+use crate::compiler::SqlFunctionCatalog;
+use novarocks_functions::preimage::Value;
+
+/// Exact carrier domains in which a connector scan can use ordinary comparison
+/// of its own column against a checked non-NULL constant.
+fn supports_connector_scan_comparison(ty: &novarocks_physical_plan::ValueType) -> bool {
+    use arrow::datatypes::{DataType, TimeUnit};
+    use novarocks_scalar_types::{TemporalType, ValueKind, ValueLogicalType};
+
+    match ty.value_type().kind() {
+        ValueKind::Temporal(temporal) => {
+            return matches!(
+                temporal,
+                TemporalType::Time(_)
+                    | TemporalType::TimeWithTimeZone(_)
+                    | TemporalType::Timestamp(_)
+                    | TemporalType::TimestampWithTimeZone(_)
+            );
+        }
+        ValueKind::BoundedCharacter(_) => return false,
+        _ => {}
+    }
+    ty.logical_type() == ValueLogicalType::Physical
+        && match ty.data_type() {
+            DataType::Boolean
+            | DataType::Int8
+            | DataType::Int16
+            | DataType::Int32
+            | DataType::Int64
+            | DataType::Date32
+            | DataType::Time64(TimeUnit::Microsecond)
+            | DataType::Timestamp(
+                TimeUnit::Millisecond | TimeUnit::Microsecond | TimeUnit::Nanosecond,
+                None,
+            )
+            | DataType::Utf8
+            | DataType::Utf8View
+            | DataType::Binary
+            | DataType::BinaryView => true,
+            DataType::Timestamp(TimeUnit::Microsecond | TimeUnit::Nanosecond, Some(zone)) => {
+                zone.eq_ignore_ascii_case("UTC")
+            }
+            _ => false,
+        }
+}
 
 #[cfg(test)]
 mod tests;
@@ -39,13 +86,25 @@ mod tests;
 pub(in crate::compiler) struct Extraction {
     pub(in crate::compiler) summary: TupleDomain<u32>,
     pub(in crate::compiler) exact: bool,
+    pub(super) read_atom: bool,
 }
 
 impl Extraction {
+    /// A boolean or lexical wrapper can retain a precise domain without
+    /// being an eligible read atom itself.
+    fn wrapped(outcome: TranslationOutcome<Self>) -> Translation<Self> {
+        let Translated(mut extraction) = outcome else {
+            return Ok(Capacity);
+        };
+        extraction.read_atom = false;
+        Ok(Translated(extraction))
+    }
+
     fn unknown() -> Self {
         Self {
             summary: TupleDomain::all(),
             exact: false,
+            read_atom: false,
         }
     }
 }
@@ -59,24 +118,24 @@ pub(in crate::compiler) enum TranslationOutcome<T> {
 use TranslationOutcome::{Capacity, Translated};
 type Translation<T> = Result<TranslationOutcome<T>, SqlCompileError>;
 
-pub(super) fn translate_provider(
+pub(super) fn translate_connector(
     scan: &PlanScanNode,
-    columns: &BTreeMap<ColumnId, ProviderPredicateColumn>,
+    columns: &BTreeMap<ColumnId, ConnectorPredicateColumn>,
     predicate: &TypedExpr,
-    row_mutation_match: bool,
+    functions: Option<&dyn SqlFunctionCatalog>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Translation<Extraction> {
-    Resolver::Provider {
+    Resolver::Connector {
         scan,
         columns,
-        row_mutation_match,
+        functions,
     }
     .translate(predicate, false, None, work)
 }
 
 pub(in crate::compiler) fn translate_system(
     predicate: &TypedExpr,
-    column: impl Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
+    column: impl Fn(&TypedExpr) -> Option<ConnectorPredicateColumn>,
     literal: impl Fn(&TypedExpr, ConnectorValueType) -> Result<Option<ConnectorValue>, SqlCompileError>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Translation<Extraction> {
@@ -91,19 +150,19 @@ type SystemLiteral<'a> =
     dyn Fn(&TypedExpr, ConnectorValueType) -> Result<Option<ConnectorValue>, SqlCompileError> + 'a;
 
 enum Resolver<'a> {
-    Provider {
+    Connector {
+        functions: Option<&'a dyn SqlFunctionCatalog>,
         scan: &'a PlanScanNode,
-        columns: &'a BTreeMap<ColumnId, ProviderPredicateColumn>,
-        row_mutation_match: bool,
+        columns: &'a BTreeMap<ColumnId, ConnectorPredicateColumn>,
     },
     System {
-        column: &'a dyn Fn(&TypedExpr) -> Option<ProviderPredicateColumn>,
+        column: &'a dyn Fn(&TypedExpr) -> Option<ConnectorPredicateColumn>,
         literal: &'a SystemLiteral<'a>,
     },
 }
 
 pub(super) type Environment<'a> = Option<&'a Binding<'a>>;
-pub(super) struct Binding<'a> {
+pub(in crate::compiler) struct Binding<'a> {
     id: LocalBindingId,
     initializer: &'a TypedExpr,
     defining: Environment<'a>,
@@ -141,7 +200,7 @@ impl Resolver<'_> {
     ) -> Translation<Extraction> {
         work.step()?;
         if let Some(operand) = crate::common::negation::typed_boolean_operand(predicate) {
-            return self.translate(operand, !negated, env, work);
+            return Extraction::wrapped(self.translate(operand, !negated, env, work)?);
         }
         match &predicate.kind {
             ExprKind::Nested(inner) => self.translate(inner, negated, env, work),
@@ -149,7 +208,7 @@ impl Resolver<'_> {
                 let Some((expr, defining)) = resolve(predicate, env) else {
                     return Ok(Translated(Extraction::unknown()));
                 };
-                self.translate(expr, negated, defining, work)
+                Extraction::wrapped(self.translate(expr, negated, defining, work)?)
             }
             ExprKind::Let {
                 binding,
@@ -161,7 +220,7 @@ impl Resolver<'_> {
                     initializer,
                     defining: env,
                 };
-                self.translate(body, negated, Some(&scope), work)
+                Extraction::wrapped(self.translate(body, negated, Some(&scope), work)?)
             }
             ExprKind::BooleanConnective { left, op, right } => {
                 if (*op == BooleanOp::Or) != negated {
@@ -179,6 +238,7 @@ impl Resolver<'_> {
                 Ok(Translated(Extraction {
                     summary,
                     exact: a.exact && b.exact,
+                    read_atom: false,
                 }))
             }
             _ => {
@@ -230,6 +290,7 @@ impl Resolver<'_> {
             return Ok(Translated(Extraction {
                 summary: TupleDomain::all(),
                 exact: all_exact,
+                read_atom: false,
             }));
         }
         // Test the original branches. Intermediate column unions may have
@@ -268,6 +329,7 @@ impl Resolver<'_> {
         Ok(Translated(Extraction {
             summary: branches.pop().unwrap_or_else(TupleDomain::none),
             exact,
+            read_atom: false,
         }))
     }
 
@@ -275,10 +337,10 @@ impl Resolver<'_> {
         &self,
         expression: &TypedExpr,
         env: Environment<'_>,
-    ) -> Option<ProviderPredicateColumn> {
-        let (expression, env) = resolve(expression, env)?;
+    ) -> Option<ConnectorPredicateColumn> {
+        let (expression, _) = resolve(expression, env)?;
         match self {
-            Self::Provider { scan, columns, .. } => lower_column(scan, columns, expression, env),
+            Self::Connector { scan, columns, .. } => lower_column(scan, columns, expression),
             Self::System { column, .. } => column(expression),
         }
     }
@@ -295,9 +357,7 @@ impl Resolver<'_> {
         };
         match self {
             Self::System { literal, .. } => literal(expression, expected),
-            Self::Provider {
-                row_mutation_match, ..
-            } => {
+            Self::Connector { .. } => {
                 if let ConnectorValueType::Temporal(declaration) = expected {
                     let ExprKind::Constant(value) = &expression.kind else {
                         return Ok(None);
@@ -316,13 +376,99 @@ impl Resolver<'_> {
                         data_type: declaration,
                         value,
                     }))
-                } else if *row_mutation_match {
-                    lower_row_mutation_literal(expression, expected, env)
                 } else {
-                    lower_literal(expression, expected, env)
+                    read_endpoint(expression, expected, env)
                 }
             }
         }
+    }
+
+    fn preimage_atom(
+        &self,
+        predicate: &TypedExpr,
+        env: Environment<'_>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Translation<Option<AtomDomain>> {
+        let Self::Connector {
+            scan,
+            columns,
+            functions: Some(functions),
+        } = self
+        else {
+            return Ok(Translated(None));
+        };
+        let Some(analysis) = preimage::typed(
+            predicate,
+            env,
+            resolve,
+            |source| lower_column(scan, columns, source),
+            *functions,
+            work,
+        )?
+        else {
+            return Ok(Translated(None));
+        };
+        let column = analysis.leaf;
+        let ty = column.value_type;
+        let value = |v| -> Result<ConnectorValue, SqlCompileError> {
+            match (ty, v) {
+                (ConnectorValueType::Date, Value::Date(d)) => Ok(ConnectorValue::Date(d)),
+                (ConnectorValueType::BigInt, Value::BigInt(n)) => Ok(ConnectorValue::BigInt(n)),
+                (ConnectorValueType::Temporal(data_type), Value::Temporal(value)) => {
+                    Ok(ConnectorValue::Temporal { data_type, value })
+                }
+                _ => Err(SqlCompileError::Compilation(
+                    "preimage endpoint differs from the scan column type".into(),
+                )),
+            }
+        };
+        let null_check = matches!(analysis.predicate, Predicate::Null { .. });
+        let domain = match analysis.predicate {
+            Predicate::Null { negated: true } => Domain::not_null(ty),
+            Predicate::Null { negated: false } => Domain::only_null(ty),
+            Predicate::Values(set) => {
+                let bound = |b| -> Result<Bound, SqlCompileError> {
+                    Ok(match b {
+                        std::ops::Bound::Unbounded => Bound::Unbounded,
+                        std::ops::Bound::Included(v) => Bound::Inclusive(value(v)?),
+                        std::ops::Bound::Excluded(v) => Bound::Exclusive(value(v)?),
+                    })
+                };
+                if set.ranges().len() > MAX_VALUE_SET_RANGES {
+                    return Ok(Capacity);
+                }
+                let mut ranges = Vec::with_capacity(set.ranges().len());
+                for r in set.ranges() {
+                    work.step()?;
+                    ranges.push(
+                        Range::try_new(ty, bound(r.low)?, bound(r.high)?)
+                            .map_err(connector_error)?,
+                    );
+                }
+                Domain::new(
+                    ValueSet::of_ranges(ty, ranges).map_err(connector_error)?,
+                    false,
+                )
+            }
+            Predicate::Points(points) => {
+                let mut values = Vec::with_capacity(points.len());
+                for point in points {
+                    work.step()?;
+                    values.push(value(point)?);
+                }
+                Domain::new(
+                    ValueSet::of_values(ty, values).map_err(connector_error)?,
+                    false,
+                )
+            }
+        };
+        Ok(Translated(Some(AtomDomain {
+            column: column.ordinal,
+            domain,
+            exact_true_set: analysis.exact,
+            read_atom: !null_check,
+            null_check,
+        })))
     }
 
     fn lower_atom_with_literal(
@@ -331,10 +477,10 @@ impl Resolver<'_> {
         env: Environment<'_>,
         work: &mut CompileCheckpoints<'_>,
     ) -> Translation<Option<AtomDomain>> {
-        let provider = matches!(self, Self::Provider { .. });
+        let connector = matches!(self, Self::Connector { .. });
         if let ExprKind::IsNull { expr, negated } = &predicate.kind {
             let Some(column) = self.column(expr, env) else {
-                return Ok(Translated(None));
+                return self.preimage_atom(predicate, env, work);
             };
             return Ok(Translated(Some(AtomDomain {
                 column: column.ordinal,
@@ -345,12 +491,15 @@ impl Resolver<'_> {
                 },
                 exact_true_set: true,
                 null_check: true,
+                read_atom: true,
             })));
         }
         let ExprKind::FunctionCall { binding, .. } = &predicate.kind else {
             return Ok(Translated(None));
         };
-        let (column, domain) = if let Some((op, [left, right])) = typed_comparison(predicate) {
+        let (column, domain, read_atom) = if let Some((op, [left, right])) =
+            typed_comparison(predicate)
+        {
             let Some((operator, _)) = typed_operands(predicate) else {
                 return Ok(Translated(None));
             };
@@ -363,10 +512,7 @@ impl Resolver<'_> {
                 )
                 || [left, right].iter().any(|operand| {
                     !permits_equality_substitution(&operand.value_type)
-                        || (provider
-                            && !novarocks_physical_plan::supports_provider_scan_comparison(
-                                &operand.value_type,
-                            ))
+                        || (connector && !supports_connector_scan_comparison(&operand.value_type))
                 })
             {
                 return Ok(Translated(None));
@@ -376,7 +522,7 @@ impl Resolver<'_> {
             } else if let Some(column) = self.column(right, env) {
                 (column, reverse_comparison(op), left)
             } else {
-                return Ok(Translated(None));
+                return self.preimage_atom(predicate, env, work);
             };
             if !column.value_type.is_orderable() && !matches!(op, BinOp::Eq | BinOp::Ne) {
                 return Ok(Translated(None));
@@ -390,30 +536,69 @@ impl Resolver<'_> {
             (
                 column,
                 comparison_domain(column.value_type, op, value).map_err(connector_error)?,
+                left.value_type.data_type() == right.value_type.data_type()
+                    && left.value_type.value_type().temporal()
+                        == right.value_type.value_type().temporal()
+                    && !literal.value_type.nullable()
+                    && matches!(
+                        unnest(literal).kind,
+                        ExprKind::Literal(_) | ExprKind::Constant(_)
+                    ),
             )
         } else if let Some((probe, candidates)) = typed_in_list(predicate) {
-            if binding.selected.overload.as_str() != OperatorFunction::IN_LIST_OVERLOAD
-                || !permits_equality_substitution(&probe.value_type)
+            // typed_in_list has established the operator identity. Check the
+            // selected group against this occurrence before deriving a domain.
+            let [
+                FunctionArgumentType::Value(probe_type),
+                FunctionArgumentType::CandidateGroup { element_type },
+            ] = binding.selected.argument_types.as_ref()
+            else {
+                return Ok(Translated(None));
+            };
+            if binding.kind != FunctionKind::Scalar
+                || binding.logical_argument_count != 2
+                || binding.selected.aggregate.is_some()
+                || !matches!(&binding.selected.result_type, FunctionResultType::Scalar(result) if result == &predicate.value_type)
+                || predicate.value_type.logical_type() != ValueLogicalType::Physical
+                || predicate.value_type.data_type() != &DataType::Boolean
+                || predicate.value_type.nullable()
+                    != (probe_type.nullable() || element_type.nullable())
+                || probe_type != &probe.value_type
+                || !permits_equality_substitution(probe_type)
+                || !probe_type.same_physical_binding_ignoring_root_nullability_observed(
+                    element_type,
+                    || work.step(),
+                )?
             {
                 return Ok(Translated(None));
             }
-            let Some(column) = self.column(probe, env) else {
-                return Ok(Translated(None));
-            };
             if candidates.len() > MAX_VALUE_SET_DISCRETE_VALUES
                 || candidates.len() > MAX_VALUE_SET_RANGES
             {
                 return Ok(Capacity);
             }
+            let Some(column) = self.column(probe, env) else {
+                return self.preimage_atom(predicate, env, work);
+            };
             let mut values = Vec::with_capacity(candidates.len());
+            let mut nullable = false;
             for candidate in candidates {
                 work.step()?;
+                if !candidate
+                    .value_type
+                    .same_physical_binding_ignoring_root_nullability_observed(
+                        element_type,
+                        || work.step(),
+                    )?
+                {
+                    return Ok(Translated(None));
+                }
+                nullable |= candidate.value_type.nullable();
                 let Some((resolved, _)) = resolve(candidate, env) else {
                     return Ok(Translated(None));
                 };
-                if provider
-                    && (resolved.value_type.nullable()
-                        || !matches!(resolved.kind, ExprKind::Literal(_) | ExprKind::Constant(_)))
+                if connector
+                    && !matches!(resolved.kind, ExprKind::Literal(_) | ExprKind::Constant(_))
                 {
                     return Ok(Translated(None));
                 }
@@ -425,8 +610,11 @@ impl Resolver<'_> {
                 }
                 values.push(value);
             }
+            if nullable != element_type.nullable() {
+                return Ok(Translated(None));
+            }
             let set = ValueSet::of_values(column.value_type, values).map_err(connector_error)?;
-            (column, Domain::new(set, false))
+            (column, Domain::new(set, false), !nullable)
         } else {
             return Ok(Translated(None));
         };
@@ -435,6 +623,7 @@ impl Resolver<'_> {
             domain,
             exact_true_set: true,
             null_check: false,
+            read_atom,
         })))
     }
 }
@@ -444,6 +633,7 @@ struct AtomDomain {
     domain: Domain,
     exact_true_set: bool,
     null_check: bool,
+    read_atom: bool,
 }
 
 impl AtomDomain {
@@ -470,6 +660,7 @@ impl AtomDomain {
         Ok(Translated(Extraction {
             summary,
             exact: self.exact_true_set,
+            read_atom: self.read_atom,
         }))
     }
 }

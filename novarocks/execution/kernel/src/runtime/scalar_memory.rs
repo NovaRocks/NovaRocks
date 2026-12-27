@@ -25,7 +25,6 @@ use novarocks_expression::{
 };
 use novarocks_functions::{
     AggregateStateAllocator, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
-    ScalarResourceError,
 };
 use std::convert::Infallible;
 use std::sync::Arc;
@@ -56,10 +55,12 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         Ok(self
             .control
             .query_memory()
-            .and_then(QueryMemoryBinding::memory_scope)
-            .map(|scope| {
+            .and_then(QueryMemoryBinding::operator_memory_context)
+            .map(|memory| {
                 Arc::new(
-                    super::tracked_state_allocator::RetainedScalarAllocator::new(scope.clone()),
+                    super::tracked_state_allocator::RetainedScalarAllocator::new(Arc::clone(
+                        memory,
+                    )),
                 ) as Arc<dyn ScalarRetentionAllocator>
             }))
     }
@@ -100,38 +101,55 @@ impl ScalarCallHost for RuntimeScalarMemoryScope<'_> {
         &mut self,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     ) -> Result<ScalarCallRequestFacts, ScalarMemoryCallFailure> {
-        use novarocks_scalar_types::{CompileControlError, ControlResourceError};
-        let host = self
-            .control
+        self.control
             .invocation_host(allocator)
             .map_err(ScalarCallFailure::Source)?;
-        let facts = host.limit_failure_request_facts().map_err(|cause| {
-            ScalarCallFailure::Source(match cause {
-                ControlResourceError::SourceModel(detail) => {
-                    ScalarResourceError::SourceModel(detail)
-                }
-                ControlResourceError::Control(CompileControlError::ResourceExhausted) => {
-                    ScalarResourceError::Arithmetic
-                }
-                ControlResourceError::Control(_) => ScalarResourceError::Invariant(
-                    "whole-invocation host numerical source returned a control refusal",
-                ),
-            })
-        })?;
-        Ok(ScalarCallRequestFacts::new(
-            facts.requested_bytes,
-            facts.requests,
-        ))
+        // Capacity refusals are nominal. Reporting one needs no text buffer.
+        Ok(ScalarCallRequestFacts::new(0, 0))
     }
 }
 
 #[cfg(test)]
 mod tests;
 
-/// Original owner seams for isolated Server allocator integration tests.
+/// Development access to the original execution hosts and query bindings.
 #[cfg(novarocks_dev_controls)]
 pub mod test_support {
+    use super::QueryMemoryBinding;
     pub use crate::exec::operators::compiled_expression::runtime_scalar_memory_test_support::{
-        RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
+        RuntimeScalarControlForTest, RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
+        task_state as task_state_for_test,
     };
+    use crate::runtime::{
+        ExecutionRuntime,
+        execution_runtime::{component_worker_with_memory, test_memory_manager},
+        function_set::SealedExecutionFunctionSet,
+        node_memory::PoolNotificationPump,
+        query_memory::test_query_memory_binding,
+        runtime_state::RuntimeState,
+    };
+    use novarocks_execution_types::QueryExecutionId;
+    use std::sync::Arc;
+
+    pub fn query_memory_for_test(execution: QueryExecutionId) -> QueryMemoryBinding {
+        test_query_memory_binding(execution, test_memory_manager())
+    }
+
+    pub fn runtime_state_for_test(memory: QueryMemoryBinding) -> RuntimeState {
+        RuntimeState::default().with_query_memory(Some(memory))
+    }
+
+    /// Keep the notification pump alive for the same worker pool as the Task.
+    pub fn worker_memory_for_test(
+        functions: Arc<SealedExecutionFunctionSet>,
+        execution: QueryExecutionId,
+    ) -> (
+        Arc<ExecutionRuntime>,
+        QueryMemoryBinding,
+        PoolNotificationPump,
+    ) {
+        let (runtime, memory, pump) =
+            component_worker_with_memory(functions, test_memory_manager());
+        (runtime, test_query_memory_binding(execution, memory), pump)
+    }
 }

@@ -23,22 +23,22 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
 };
 
-/// The actual creator failure is returned unchanged; it is not a provider or
+/// The actual creator failure is returned unchanged; it is not a connector or
 /// numeric-profile refusal and invokes no subsequent copy/control callback.
 #[derive(Debug)]
 pub enum WriterOwnedCreationFailure<H> {
-    Contract(PureProviderCompileError<ConnectorError>),
+    Contract(PureConnectorCompileError<ConnectorError>),
     Creator(H),
     Resource(LayoutResourceError),
 }
 impl<H> From<ConnectorError> for WriterOwnedCreationFailure<H> {
     fn from(error: ConnectorError) -> Self {
-        Self::Contract(PureProviderCompileError::Provider(error))
+        Self::Contract(PureConnectorCompileError::Connector(error))
     }
 }
 impl<H> From<CompileControlError> for WriterOwnedCreationFailure<H> {
     fn from(error: CompileControlError) -> Self {
-        Self::Contract(PureProviderCompileError::Control(error))
+        Self::Contract(PureConnectorCompileError::Control(error))
     }
 }
 impl<H> From<LayoutResourceError> for WriterOwnedCreationFailure<H> {
@@ -285,7 +285,9 @@ where
         let growth = owned_vec::push_growth(&self.fields).map_err(control_resource::<H>)?;
         if let Some(layout) = growth.requested_backing {
             self.temporary(layout, true)?;
-            let result = self.fields.try_reserve(1);
+            let result = self
+                .fields
+                .try_reserve_exact(growth.requested_capacity - self.fields.len());
             self.reserve_exit(result)?;
         }
         let scope = begin(self.factory, &mut self.original)?;
@@ -326,12 +328,8 @@ where
         let growth = owned_vec::push_growth(&frame.children).map_err(control_resource::<H>)?;
         if let Some(layout) = growth.requested_backing {
             self.temporary(layout, true)?;
-            let result = self
-                .fields
-                .last_mut()
-                .expect("parent Field frame")
-                .children
-                .try_reserve(1);
+            let children = &mut self.fields.last_mut().expect("parent Field frame").children;
+            let result = children.try_reserve_exact(growth.requested_capacity - children.len());
             self.reserve_exit(result)?;
         }
         self.fields

@@ -17,19 +17,53 @@
 
 use super::tests::{file, table, write_descriptor_references};
 use super::*;
+use crate::typed_read::IcebergColumnHandle;
+use novarocks_connector_types::TupleDomain;
 
-fn pruning_partition(value: &str) -> Struct {
+/// Observe one selection that keeps no projection for a later file loop.
+async fn scan_candidates(
+    table: &Table,
+    domain: Arc<ReadDomain>,
+    context: Option<&ConnectorRequestContext>,
+    prepared: Option<&PreparedReadManifestList>,
+    predicate: &TupleDomain<IcebergColumnHandle>,
+) -> Result<Vec<IcebergReadFile>, ConnectorError> {
+    let schema = domain.endpoint().schema().unwrap();
+    let mut projections = PartitionProjections::new(
+        Arc::new(schema),
+        table.metadata().format_version(),
+        Arc::new(predicate.clone()),
+        owned_backing::ScanBacking::new(
+            context
+                .filter(|context| context.io_admission().is_some())
+                .map(|context| Arc::new(context.clone()))
+                .as_ref(),
+        ),
+    );
+    super::scan_candidates(table, domain, context, None, prepared, &mut projections).await
+}
+
+pub(crate) fn pruning_partition(value: &str) -> Struct {
     Struct::from_iter([Some(Literal::string(value.to_owned()))])
 }
 
 #[derive(Default)]
-struct MetadataBackingProbe {
+pub(crate) struct MetadataBackingProbe {
     requests: Vec<u64>,
-    live: u64,
+    pub(crate) live: u64,
     refuse: Option<usize>,
 }
 
-struct MetadataProbePort(Arc<std::sync::Mutex<MetadataBackingProbe>>);
+impl MetadataBackingProbe {
+    pub(crate) fn refusing(request: usize) -> Self {
+        Self {
+            refuse: Some(request),
+            ..Self::default()
+        }
+    }
+}
+
+pub(crate) struct MetadataProbePort(pub(crate) Arc<std::sync::Mutex<MetadataBackingProbe>>);
 
 struct MetadataProbeReceipt {
     probe: Arc<std::sync::Mutex<MetadataBackingProbe>>,
@@ -106,7 +140,7 @@ impl novarocks_connector_api::connector::ConnectorIoAdmissionPort for MetadataPr
 
 #[tokio::test]
 async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
 
     let table = scan_pruning_table(2).await;
@@ -121,12 +155,10 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
         .size;
     let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
     let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -145,10 +177,7 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
     assert_eq!(probe.lock().unwrap().live, 0);
 
     for prepared in [true, false] {
-        *probe.lock().unwrap() = MetadataBackingProbe {
-            refuse: Some(2),
-            ..MetadataBackingProbe::default()
-        };
+        *probe.lock().unwrap() = MetadataBackingProbe::refusing(2);
         let error = if prepared {
             PreparedReadManifestList::prepare_original(&table, 77, Some(&context), true)
                 .await
@@ -174,7 +203,7 @@ async fn governed_list_decoding_releases_bytes_and_never_queues_after_decode() {
 
 #[tokio::test]
 async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_backing() {
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
 
     let partition = pruning_partition("wanted");
@@ -215,12 +244,10 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
     }
     let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
     let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -237,7 +264,7 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
         )
     };
     let candidates = run().await.unwrap();
-    let retained_file = &candidates.files[0];
+    let retained_file = &candidates[0];
     assert_eq!(
         retained_file.partition_key,
         iceberg_partition_key(retained_file.partition_values.as_ref().unwrap())
@@ -270,10 +297,7 @@ async fn governed_scan_admits_data_and_delete_manifests_and_releases_refused_bac
         delete_read + 1,
         delete_read + 2,
     ] {
-        *probe.lock().unwrap() = MetadataBackingProbe {
-            refuse: Some(refusal),
-            ..MetadataBackingProbe::default()
-        };
+        *probe.lock().unwrap() = MetadataBackingProbe::refusing(refusal);
         assert_eq!(
             run().await.unwrap_err().kind(),
             ConnectorErrorKind::ResourceExhausted,
@@ -343,9 +367,13 @@ async fn scan_candidates_skip_only_disjoint_bodies_and_keep_the_original_row_ids
         assert!(entries[0].partitions.is_some());
         let predicate = pruning_predicate(&table);
         let domain = read_domain_at(&table, 77).unwrap();
-        let original = build_read_snapshot_in_domain(&table, Arc::clone(&domain), None)
-            .await
-            .unwrap();
+        let original = build_read_snapshot_in_domain(
+            &table,
+            Arc::clone(&domain),
+            ObservationSource::Control(None),
+        )
+        .await
+        .unwrap();
         let row_id = original
             .files
             .iter()
@@ -377,10 +405,9 @@ async fn scan_candidates_skip_only_disjoint_bodies_and_keep_the_original_row_ids
         )
         .await
         .unwrap();
-        assert!(candidates.skipped_data_manifest);
-        assert_eq!(candidates.files.len(), 1);
-        assert_eq!(candidates.files[0].path, "needle");
-        assert_eq!(candidates.files[0].first_row_id, row_id);
+        assert_eq!(candidates.len(), 1);
+        assert_eq!(candidates[0].path, "needle");
+        assert_eq!(candidates[0].first_row_id, row_id);
 
         let mut conflicting = entries[0].clone();
         conflicting.partition_spec_id = i32::MAX;
@@ -446,7 +473,7 @@ async fn scan_candidates_validate_delete_conflicts_even_without_candidate_data()
 
 #[tokio::test]
 async fn scan_candidates_yield_and_then_observe_the_original_stop() {
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     use std::task::Poll;
     use std::time::{Duration, Instant};
 
@@ -456,12 +483,10 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
         .unwrap();
     let domain = read_domain_at(&table, 77).unwrap();
     let predicate = pruning_predicate(&table);
-    let owner = ConnectorStopOwner::new();
+    let owner = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         owner.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -474,8 +499,7 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
     ));
     assert!(futures::poll!(natural.as_mut()).is_pending());
     let candidates = natural.await.unwrap();
-    assert!(candidates.files.is_empty());
-    assert!(candidates.skipped_data_manifest);
+    assert!(candidates.is_empty());
     let mut stopped = Box::pin(scan_candidates(
         &table,
         domain,
@@ -491,4 +515,83 @@ async fn scan_candidates_yield_and_then_observe_the_original_stop() {
         panic!("A resumed scan must stop before reading or reporting candidates");
     };
     assert_eq!(error.kind(), ConnectorErrorKind::Cancelled);
+}
+
+#[tokio::test]
+async fn every_kept_projection_adds_to_the_admitted_total() {
+    use crate::iceberg::spec::{FormatVersion, PartitionSpec, Transform};
+    use novarocks_connector_types::{ConnectorValue, Domain, Range, ValueSet};
+    use novarocks_resource_api::stop::StopSource;
+    use std::time::{Duration, Instant};
+
+    let table = scan_pruning_table(1).await;
+    let metadata = table.metadata();
+    let schema = metadata.current_schema();
+    let snapshot = metadata.snapshot_by_id(77).unwrap();
+    let list = crate::manifest::load_manifest_list(snapshot, table.file_io(), metadata)
+        .await
+        .unwrap();
+    let spec = PartitionSpec::builder(schema.clone())
+        .with_spec_id(0)
+        .add_partition_field("region", "region_copy", Transform::Identity)
+        .unwrap()
+        .add_partition_field("region", "region_prefix", Transform::Truncate(1))
+        .unwrap()
+        .build()
+        .unwrap();
+    let region = IcebergColumnHandle::base_column_of(schema, 2).unwrap();
+    // Two regions share a prefix, so the second field keeps less.
+    let regions = ["wanted", "wasted"].map(|name| ConnectorValue::Varchar(Arc::from(name)));
+    let values = ValueSet::of_values(regions[0].value_type(), regions.to_vec()).unwrap();
+    let predicate =
+        TupleDomain::with_column_domains(BTreeMap::from([(region, Domain::new(values, false))]))
+            .unwrap();
+    let range = size_of::<Range>() as u64;
+    let (first, second) = (2 * range + 12, range + 1);
+
+    let probe = Arc::new(std::sync::Mutex::new(MetadataBackingProbe::default()));
+    let owner = StopSource::new();
+    // The context does not keep its admission port alive.
+    let port = Arc::new(MetadataProbePort(Arc::clone(&probe)));
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        owner.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_io_admission(port.clone());
+    for refuse in [None, Some(1), Some(2)] {
+        *probe.lock().unwrap() = MetadataBackingProbe {
+            refuse,
+            ..MetadataBackingProbe::default()
+        };
+        let mut projections = PartitionProjections::new(
+            Arc::clone(schema),
+            FormatVersion::V3,
+            Arc::new(predicate.clone()),
+            owned_backing::ScanBacking::new(Some(&Arc::new(context.clone()))),
+        );
+        let result = projections
+            .manifest_may_match(
+                metadata,
+                &list.entries()[0],
+                || Ok((spec.clone(), spec.partition_type(schema).unwrap())),
+                || Ok(()),
+                |error| error,
+            )
+            .await;
+        match refuse {
+            None => {
+                result.unwrap();
+                assert_eq!(probe.lock().unwrap().requests, [first, second]);
+                assert_eq!(probe.lock().unwrap().live, first + second);
+            }
+            Some(_) => assert_eq!(
+                result.unwrap_err().kind(),
+                ConnectorErrorKind::ResourceExhausted
+            ),
+        }
+        drop(projections);
+        assert_eq!(probe.lock().unwrap().live, 0);
+    }
 }

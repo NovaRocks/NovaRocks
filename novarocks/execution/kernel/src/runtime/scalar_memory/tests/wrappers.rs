@@ -58,7 +58,8 @@ fn actual_prepared(
         CallProofScope, DecimalOverflowPolicy, EvaluationDemand, EvaluationRegionId,
         ExpressionEffectContext, ExpressionUseId, SemanticParameters,
     };
-    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let catalog =
+        &crate::test_catalogue::metadata(&[&novarocks_numeric_functions::NumericFunctions]);
     let arguments = sources
         .iter()
         .cloned()
@@ -138,7 +139,7 @@ fn runtime_scalar_memory_actual_three_sources_use_same_wrapper_arguments_and_emp
                 .unwrap()
                 .requests_for(selection, &arguments)
                 .unwrap();
-            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+            assert_eq!(facts.requests(), if rows == 0 { 4 } else { 6 });
 
             let selected = call_scalar(
                 &mut RuntimeScalarMemoryScope::new(&control),
@@ -182,7 +183,10 @@ fn runtime_scalar_memory_positive_source_errors_never_become_uncovered_or_latch_
         result,
         Err(CallFailure::Source(ScalarResourceError::Invariant(_)))
     ));
-    assert_eq!(binding.account().snapshot().granted_bytes, 0);
+    assert_eq!(
+        binding.memory_context().query().outstanding_growth_bytes(),
+        0
+    );
     let result = call_scalar(
         &mut RuntimeScalarMemoryScope::new(&control),
         &mut instance,
@@ -355,7 +359,7 @@ fn runtime_scalar_memory_actual_bitwise_bigint_sources_keep_exact_arity_mapping_
                 .unwrap()
                 .requests_for(selection, arguments)
                 .unwrap();
-            assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+            assert_eq!(facts.requests(), if rows == 0 { 4 } else { 6 });
             assert_eq!(
                 facts,
                 instance
@@ -456,7 +460,7 @@ fn runtime_scalar_memory_actual_nine_narrow_sources_keep_original_mapping_and_su
                     .unwrap()
                     .requests_for(selection, &arguments)
                     .unwrap();
-                assert_eq!(facts.requests(), if rows == 0 { 6 } else { 8 });
+                assert_eq!(facts.requests(), if rows == 0 { 4 } else { 6 });
                 assert_eq!(
                     facts,
                     instance
@@ -521,7 +525,7 @@ fn runtime_scalar_memory_abs_preflights_the_primitive_builder_and_row_errors() {
     let profile = instance.invocation_resource_profile().unwrap();
     let facts = profile.requests_for(selection, &arguments).unwrap();
     assert_eq!(facts, profile.requests(3).unwrap());
-    assert_eq!(facts.requests(), 13);
+    assert_eq!(facts.requests(), 8 + values.len());
     let selected = call_scalar(
         &mut RuntimeScalarMemoryScope::new(&control),
         &mut instance,

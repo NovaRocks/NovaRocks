@@ -151,10 +151,7 @@ pub(crate) fn scalar_inclusive_range(
 ) -> Option<(ScalarId, ScalarId, ScalarId)> {
     let ScalarNode::BooleanConnective {
         left,
-        op:
-            crate::common::BooleanOp::And
-            | crate::common::BooleanOp::ExpandedConjunction
-            | crate::common::BooleanOp::ExpandedNegatedConjunction,
+        op: crate::common::BooleanOp::And | crate::common::BooleanOp::ExpandedConjunction,
         right,
         ..
     } = arena.node(expression)
@@ -285,7 +282,7 @@ pub(crate) fn test_operator(
         }
     };
     crate::analyzer::type_optimizer_operator(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, Temporal, Value],
         operator,
         [left, right],
         policy,
@@ -301,7 +298,7 @@ pub(crate) fn test_predicate(operator: OperatorFunction, operands: Vec<TypedExpr
 
     let control = crate::optimizer::test_optimizer_control();
     let policy = crate::constant::test_constant_policy();
-    let catalog = crate::functions::builtin_sql_function_catalog();
+    let catalog = sql_catalog![Numeric, Text, Value];
     let overflow = novarocks_scalar_types::DecimalOverflowPolicy::OutputNull;
     let binding = if operator == OperatorFunction::InList {
         let (probe, candidates) = operands.split_first().expect("test IN probe");
@@ -392,7 +389,12 @@ pub(crate) fn intern_test_predicate(
     operator: OperatorFunction,
     operands: Vec<ScalarId>,
 ) -> ScalarId {
-    let typed = crate::planner::optimizer_bridge::scalar::materialize_exprs(arena, &operands);
+    let typed = crate::planner::optimizer_bridge::scalar::materialize_exprs(
+        arena,
+        &operands,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let typed = test_predicate(operator, typed);
     let ExprKind::FunctionCall {
         name,

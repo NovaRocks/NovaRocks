@@ -17,12 +17,13 @@
 
 //! Coordinator-owned execution adapter for current-process ANALYZE attempts.
 //!
-//! Core owns the provider-neutral statistics program and its one-shot
+//! Core owns the connector-neutral statistics program and its one-shot
 //! prepare/finish boundary.  This adapter owns the only mapping step:
 //! it encodes the sealed prepared view before returning the resulting request
 //! to the carrier-neutral query-execution service.
 
 use arrow::datatypes::FieldRef;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use super::publication::{
@@ -84,7 +85,7 @@ impl StatisticsAttemptExecutorPorts {
     }
 }
 
-fn resolve_columns(
+pub(super) fn resolve_columns(
     request: &StatisticsAttemptRequest,
     bound_columns: &[FieldRef],
 ) -> Result<Vec<FieldRef>, StatisticsApplicationError> {
@@ -96,29 +97,32 @@ fn resolve_columns(
                     "ANALYZE columns must not be empty",
                 ));
             }
+            // Report ambiguity only for a requested name, in request order.
+            let mut by_name = HashMap::with_capacity(bound_columns.len());
+            for field in bound_columns {
+                by_name
+                    .entry(field.name().to_ascii_lowercase())
+                    .and_modify(|entry| *entry = None)
+                    .or_insert(Some(field));
+            }
+            let mut selected = HashSet::with_capacity(requested_columns.len());
             let mut resolved = Vec::with_capacity(requested_columns.len());
             for requested in requested_columns {
-                let mut matches = bound_columns
-                    .iter()
-                    .filter(|bound| bound.name().eq_ignore_ascii_case(requested));
-                let Some(column) = matches.next() else {
+                let Some(&column) = by_name.get(&requested.to_ascii_lowercase()) else {
                     return Err(StatisticsApplicationError::invalid_analyze_property(
                         format!(
                             "ANALYZE requested column '{requested}' does not exist on the captured table"
                         ),
                     ));
                 };
-                if matches.next().is_some() {
+                let Some(column) = column else {
                     return Err(StatisticsApplicationError::invalid_analyze_property(
                         format!(
                             "ANALYZE requested column '{requested}' matches multiple captured table columns"
                         ),
                     ));
-                }
-                if resolved
-                    .iter()
-                    .any(|existing: &FieldRef| existing.name().eq_ignore_ascii_case(column.name()))
-                {
+                };
+                if !selected.insert(column.name()) {
                     return Err(StatisticsApplicationError::invalid_analyze_property(
                         format!("ANALYZE requested column '{requested}' is duplicated"),
                     ));
@@ -154,6 +158,8 @@ use novarocks_connector_api::connector::{
     StatisticsPublicationReady,
 };
 use novarocks_connector_types::LakePublicationDisposition;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -161,7 +167,6 @@ use novarocks_query::{
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,
     pin::Pin,
@@ -188,7 +193,7 @@ struct SessionSlot {
     close: Option<StatisticsPublicationClose>,
     close_failure: Option<novarocks_connector_types::ConnectorError>,
     binding_failure: Option<StatisticsApplicationError>,
-    provider_failure: Option<novarocks_connector_types::ConnectorError>,
+    connector_failure: Option<novarocks_connector_types::ConnectorError>,
 }
 #[derive(Default)]
 struct PlanSlot {
@@ -218,7 +223,7 @@ enum ActionPhase {
 }
 struct StatisticsState {
     ports: StatisticsAttemptExecutorPorts,
-    root: WorkScope,
+    root: StatementContext,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
     // The factory borrows only a Weak. This same Arc crosses Action ->
@@ -238,11 +243,12 @@ struct StatisticsState {
     wake: Arc<StatisticsWake>,
     session: Arc<tokio::sync::Mutex<SessionSlot>>,
     plan: Arc<tokio::sync::Mutex<PlanSlot>>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     phase: ActionPhase,
     pending: Option<PhaseFuture>,
     close: Option<CloseFuture>,
     close_done: bool,
+    io_pending: bool,
     cleanup_observed: bool,
     computation: StatementComputation<PreparedStatisticsComputationAssembly>,
     backend_tail: Option<StatementTail>,
@@ -251,7 +257,7 @@ struct StatisticsState {
     failure: Option<CoreStatisticsAttemptError>,
     health: Option<StatementBackendHealthFailure>,
     // Keep an exited ordinary I/O refusal without changing the selected statement.
-    io_close_failure: Option<WorkError>,
+    io_close_failure: Option<StatementError>,
 }
 fn service_error(error: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, error.to_string())
@@ -373,18 +379,16 @@ impl StatisticsState {
                     let capacity = self.computation.capacity().unwrap().clone();
                     let scope = capacity.scope().clone();
                     // The actual collection Stage, not its retired preparation parent.
-                    let cancellation = QueryCancellationView::governed(
-                        scope.cancellation().map_err(service_error)?,
-                        None,
-                    );
+                    let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
                     let mut execution = QueryExecutionContext::new(
                         self.execution.role(),
-                        self.execution.topology().clone(),
+                        Arc::clone(self.execution.workers()),
                         self.execution.deadline(),
                         cancellation.clone(),
                         self.execution.optimizer_settings().clone(),
                         self.execution.sql_semantics().clone(),
                     )
+                    .with_rule_statistics_of(&self.execution)
                     .with_result_capacity(capacity)
                     .map_err(service_error)?;
                     #[cfg(novarocks_dev_controls)]
@@ -393,12 +397,13 @@ impl StatisticsState {
                             .with_test_statement_nomination(nomination.clone())
                             .map_err(service_error)?;
                     }
-                    let context = crate::connector::query_connector_request_context_on_runtime(
-                        &self.ports.runtime,
+                    let context = crate::connector::query_connector_request_context(
                         self.context.deadline(),
                         cancellation,
                         self.context.identity().clone(),
                     )
+                    .map_err(service_error)?
+                    .with_publication_from(&self.context)
                     .map_err(service_error)?
                     .with_io_admission(self.io.clone());
                     let program = self
@@ -419,8 +424,9 @@ impl StatisticsState {
                         .map_err(service_error)?;
                     self.pending = Some(Box::pin(prepare_plan(
                         self.plan.clone(),
-                        self.provider.clone(),
+                        self.connector.clone(),
                         self.ports.clone(),
+                        self.execution.cancellation().clone(),
                         execution,
                         context,
                         identity,
@@ -549,7 +555,7 @@ impl StatisticsState {
             self.close = Some(Box::pin(close_session(
                 self.session.clone(),
                 self.plan.clone(),
-                self.provider.clone(),
+                self.connector.clone(),
                 self.context.clone(),
                 self.cpu.clone(),
             )));
@@ -567,12 +573,15 @@ impl StatisticsState {
                 }
             }
         }
-        if let Some(tail) = self.backend_tail.as_mut() {
-            std::task::ready!(tail.poll_exit(cx))?;
+        let remote = if let Some(tail) = self.backend_tail.as_mut() {
+            tail.poll_exit(cx)
         } else {
-            std::task::ready!(self.computation.poll_actual_exit(cx))?;
-        }
-        let observed = std::task::ready!(self.io.poll_actual_quiescent_continuing(cx))?;
+            self.computation.poll_actual_exit(cx)
+        };
+        let io = self.io.poll_actual_quiescent_continuing(cx);
+        self.io_pending = io.is_pending();
+        std::task::ready!(remote)?;
+        let observed = std::task::ready!(io)?;
         if let Some(failure) = observed.into_ordinary_failure() {
             // Business was already selected. Its retained admission diagnostic
             // is independent of the positive physical-exit observation.
@@ -635,8 +644,8 @@ impl CoordinatorStatisticsAttemptExecutor {
         })
     }
 
-    fn scope_error(error: WorkError) -> CoreStatisticsAttemptError {
-        let cancelled = matches!(error, WorkError::Cancelled(_));
+    fn scope_error(error: StatementError) -> CoreStatisticsAttemptError {
+        let cancelled = matches!(error, StatementError::Cancelled(_));
         let failure = StatisticsFailure {
             error: QueryServiceError::from_compile_control(
                 novarocks_scalar_types::CompileControlError::Source(
@@ -665,9 +674,7 @@ impl CoordinatorStatisticsAttemptExecutor {
     }
 
     #[cfg(test)]
-    fn publication_outcome(
-        outcome: ExternalMutationOutcome<novarocks_connector_types::StatisticsReceipt>,
-    ) -> StatisticsPublicationOutcome {
+    fn publication_outcome(outcome: ExternalMutationOutcome<()>) -> StatisticsPublicationOutcome {
         Self::publication_outcome_ref(&outcome)
     }
     fn publication_failure(
@@ -690,7 +697,7 @@ impl CoordinatorStatisticsAttemptExecutor {
             compile_control,
             error,
         );
-        // Reuse the already captured bounded local detail. No second Provider
+        // Reuse the already captured bounded local detail. No second Connector
         // formatting or source traversal is performed for logging.
         tracing::debug!(
             fact = ?observation.fact(),
@@ -716,7 +723,6 @@ impl CoordinatorStatisticsAttemptExecutor {
             StatisticsPublicationReady::Committed {
                 effect,
                 finalization,
-                ..
             } => Self::completed_publication(*effect, finalization, None),
             StatisticsPublicationReady::Settled(outcome) => Self::publication_outcome_ref(outcome),
         }
@@ -744,7 +750,7 @@ impl CoordinatorStatisticsAttemptExecutor {
         }
     }
     fn publication_outcome_ref(
-        outcome: &ExternalMutationOutcome<novarocks_connector_types::StatisticsReceipt>,
+        outcome: &ExternalMutationOutcome<()>,
     ) -> StatisticsPublicationOutcome {
         match outcome {
             ExternalMutationOutcome::KnownCommitted {
@@ -815,7 +821,7 @@ async fn begin_session(
         Ok(start) => start,
         Err(error) => {
             let projected = failure(&error);
-            original.provider_failure = Some(error);
+            original.connector_failure = Some(error);
             return Err(projected);
         }
     };
@@ -833,16 +839,21 @@ async fn begin_session(
     }
     Ok(())
 }
+#[expect(
+    clippy::too_many_arguments,
+    reason = "the statement times planning while the stage execution runs it"
+)]
 async fn prepare_plan(
     slot: Arc<tokio::sync::Mutex<PlanSlot>>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     ports: StatisticsAttemptExecutorPorts,
+    statement: QueryCancellationView,
     execution: QueryExecutionContext,
     context: ConnectorRequestContext,
     identity: crate::query_execution::statistics::StatisticsRelationIdentity,
     program: crate::query_execution::statistics::StatisticsCollectionProgram,
     planning: ConnectorControlPlanningPin,
-    stage: WorkScope,
+    stage: StatementContext,
     wake: Arc<StatisticsWake>,
 ) -> Result<(), CoreStatisticsAttemptError> {
     let mut original = slot.lock().await;
@@ -852,30 +863,34 @@ async fn prepare_plan(
         outcome,
         ..
     } = &mut *original;
-    let result = prepare_statistics_computation_in(
-        StatisticsComputationPlanningServices {
-            completion: ports.completion,
-            blocking: &ports.execution_runtime.0,
-            functions: ports.function_catalog,
-            sealed_functions: ports.sealed_functions,
-            constant_policy: ports.constant_policy,
-            static_plan_carrier: ports.static_plan_carrier,
-            wake,
-        },
-        &execution,
-        context,
-        &identity,
-        program,
-        planning,
-        &stage,
-        &provider,
-        StatisticsPreparationCells {
-            custody,
-            job,
-            outcome,
-        },
-    )
-    .await;
+    let result = statement
+        .within_planning_limit(
+            prepare_statistics_computation_in(
+                StatisticsComputationPlanningServices {
+                    completion: ports.completion,
+                    blocking: &ports.execution_runtime.0,
+                    functions: ports.function_catalog,
+                    sealed_functions: ports.sealed_functions,
+                    constant_policy: ports.constant_policy,
+                    static_plan_carrier: ports.static_plan_carrier,
+                    wake,
+                },
+                &execution,
+                context,
+                &identity,
+                program,
+                planning,
+                &stage,
+                &connector,
+                StatisticsPreparationCells {
+                    custody,
+                    job,
+                    outcome,
+                },
+            ),
+            crate::query_execution::contract::DistributedQueryError::from_compile,
+        )
+        .await;
     match result {
         Ok(()) => Ok(()),
         Err(error) => {
@@ -897,12 +912,12 @@ async fn publish_session(
         session,
         artifacts,
         publication,
-        provider_failure,
+        connector_failure,
         ..
     } = &mut *original;
     if let Err(error) = context.check_active() {
         let projected = failure(&error);
-        *provider_failure = Some(error);
+        *connector_failure = Some(error);
         return Err(projected);
     }
     let session = session
@@ -910,20 +925,20 @@ async fn publish_session(
         .ok_or_else(|| failure("statistics publication has no original session"))?;
     if let Err(error) = session.prepare_publication_async(artifacts).await {
         let projected = failure(&error);
-        *provider_failure = Some(error);
+        *connector_failure = Some(error);
         return Err(projected);
     }
     check_original_supervision(&supervision)?;
     if let Err(error) = context.check_active() {
         let projected = failure(&error);
-        *provider_failure = Some(error);
+        *connector_failure = Some(error);
         return Err(projected);
     }
     match session.finish_publication_async().await {
         Ok(ready) => *publication = Some(ready),
         Err(error) => {
             let projected = failure(&error);
-            *provider_failure = Some(error);
+            *connector_failure = Some(error);
             return Err(projected);
         }
     }
@@ -947,7 +962,7 @@ fn check_original_supervision(
 async fn close_session(
     slot: Arc<tokio::sync::Mutex<SessionSlot>>,
     plan: Arc<tokio::sync::Mutex<PlanSlot>>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     context: ConnectorRequestContext,
     cpu: Arc<dyn StatisticsCpuPort>,
 ) -> Result<(), StatementBackendHealthFailure> {
@@ -973,9 +988,9 @@ async fn close_session(
                 .await
                 .map_err(|e| health("statistics plan CPU close failed", e))?;
         }
-        custody.close(&provider).await?;
+        custody.close(&connector).await?;
     }
-    provider.close().await?;
+    connector.close().await?;
     Ok(())
 }
 
@@ -987,661 +1002,7 @@ pub(crate) mod publication_fixture;
 pub(crate) use tests::StatisticsLateSupervisionProbes;
 
 #[cfg(test)]
-pub(super) mod tests {
-    use super::*;
-    use bytes::Bytes;
-    use novarocks_connector_api::connector::StatisticsArtifactIdentity;
-    use novarocks_connector_api::connector::{ExternalMutationEffect, StatisticsSessionFuture};
-    use novarocks_connector_types::{
-        ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ProviderBindingEpoch,
-    };
-    use novarocks_connector_types::{
-        StatisticsDataVersion, StatisticsEvidenceRevision, StatisticsReceipt,
-    };
-    use novarocks_failure_types::FailureProjection;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-
-    #[test]
-    fn uncommitted_statistics_keeps_original_publication_and_cleanup_causes() {
-        use novarocks_connector_api::connector::{
-            ConnectorMutationFailure, ConnectorMutationFailureKind,
-        };
-        use novarocks_failure_types::FailureProjection;
-        let cause = ConnectorMutationFailure::from_connector(ConnectorError::compile_interruption(
-            novarocks_scalar_types::CompileControlError::ResourceExhausted,
-        ));
-        let cleanup = ConnectorMutationFailure::new(
-            ConnectorMutationFailureKind::Unavailable,
-            "private Puffin cleanup location",
-        );
-        let outcome = CoordinatorStatisticsAttemptExecutor::publication_outcome(
-            ExternalMutationOutcome::KnownUncommitted {
-                failure: cause.clone(),
-                cleanup: ExternalMutationFinalization::Failed(cleanup.clone()),
-            },
-        );
-        let StatisticsPublicationOutcome::KnownUncommitted {
-            failure,
-            cleanup_failure,
-        } = outcome
-        else {
-            panic!("exact uncommitted fact")
-        };
-        assert_eq!(
-            failure.compile_control(),
-            Some(novarocks_scalar_types::CompileControlProvenance::ResourceExhausted)
-        );
-        assert_eq!(failure.fact(), cause.failure_fact());
-        assert_eq!(failure.local_diagnostic(), cause.to_string());
-        let cleanup_failure = cleanup_failure.unwrap();
-        assert_eq!(cleanup_failure.fact(), cleanup.failure_fact());
-        assert_eq!(cleanup_failure.local_diagnostic(), cleanup.to_string());
-        assert!(!cleanup_failure.to_string().contains("private Puffin"));
-    }
-
-    #[test]
-    fn unknown_statistics_preserves_original_cause_and_never_claims_finalization() {
-        use novarocks_connector_api::connector::{
-            ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEvidence,
-        };
-        use novarocks_failure_types::FailureProjection;
-        let cause = ConnectorMutationFailure::new(
-            ConnectorMutationFailureKind::Unavailable,
-            "private catalog response",
-        );
-        let outcome = CoordinatorStatisticsAttemptExecutor::publication_outcome(
-            ExternalMutationOutcome::CommitUnknown {
-                failure: cause.clone(),
-                evidence: ExternalMutationEvidence::try_new(
-                    1,
-                    ConnectorInstanceDescriptor {
-                        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                        instance_id: ConnectorInstanceId::parse("ice.main").unwrap(),
-                    },
-                    ProviderBindingEpoch::from_bytes([7; 16]),
-                    novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                    "statistics-publish",
-                    Bytes::from_static(b"original evidence"),
-                )
-                .unwrap(),
-            },
-        );
-        let StatisticsPublicationOutcome::CommitUnknown { failure } = outcome else {
-            panic!("exact unknown fact")
-        };
-        assert_eq!(failure.fact(), cause.failure_fact());
-        assert_eq!(failure.local_diagnostic(), cause.to_string());
-        assert!(!failure.to_string().contains("private catalog"));
-    }
-
-    struct PublicationPhaseGates {
-        prepare_calls: Arc<AtomicUsize>,
-        prepare: Option<tokio::sync::oneshot::Receiver<()>>,
-        finish: Option<tokio::sync::oneshot::Receiver<()>>,
-    }
-    struct EmptyCollectionSession {
-        descriptor: ConnectorInstanceDescriptor,
-        finish_calls: Arc<AtomicUsize>,
-        close_calls: Arc<AtomicUsize>,
-        settled: bool,
-        prepared: bool,
-        published: bool,
-        stop_on_prepare: Option<novarocks_connector_api::connector::ConnectorStopOwner>,
-        close_gate: Option<Arc<tokio::sync::Notify>>,
-        phase_gates: Option<PublicationPhaseGates>,
-    }
-    impl EmptyCollectionSession {
-        fn receipt(&self) -> StatisticsReceipt {
-            StatisticsReceipt::try_new(
-                self.descriptor.clone(),
-                self.incarnation(),
-                self.operation_id(),
-                StatisticsDataVersion::try_new(Bytes::from_static(b"snapshot-42")).unwrap(),
-                StatisticsEvidenceRevision::try_new(Bytes::from_static(b"empty")).unwrap(),
-                Bytes::new(),
-            )
-            .unwrap()
-        }
-    }
-    impl AsyncStatisticsCollectionSession for EmptyCollectionSession {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-            &self.descriptor
-        }
-        fn incarnation(&self) -> ProviderBindingEpoch {
-            ProviderBindingEpoch::from_bytes([7; 16])
-        }
-        fn operation_id(&self) -> ConnectorMutationOperationId {
-            ConnectorMutationOperationId::from_bytes([8; 16])
-        }
-        fn expectations(&self) -> &[StatisticsArtifactIdentity] {
-            &[]
-        }
-        fn prepare_publication_async<'a>(
-            &'a mut self,
-            artifacts: &'a mut Option<Vec<StatisticsArtifactDraft>>,
-        ) -> StatisticsSessionFuture<'a, ()> {
-            Box::pin(async move {
-                if let Some(gates) = self.phase_gates.as_mut() {
-                    gates.prepare_calls.fetch_add(1, Ordering::SeqCst);
-                    if let Some(gate) = gates.prepare.take() {
-                        gate.await.unwrap();
-                    }
-                }
-                assert!(artifacts.as_ref().unwrap().is_empty());
-                assert!(!self.prepared);
-                drop(artifacts.take());
-                self.prepared = true;
-                if let Some(stop) = &self.stop_on_prepare {
-                    stop.request_stop();
-                }
-                Ok(())
-            })
-        }
-        fn finish_publication_async(
-            &mut self,
-        ) -> StatisticsSessionFuture<'_, StatisticsPublicationReady> {
-            Box::pin(async move {
-                assert!(self.prepared && !self.published);
-                self.finish_calls.fetch_add(1, Ordering::SeqCst);
-                if let Some(gates) = self.phase_gates.as_mut()
-                    && let Some(gate) = gates.finish.take()
-                {
-                    gate.await.unwrap();
-                }
-                self.published = true;
-                Ok(if self.settled {
-                    StatisticsPublicationReady::Settled(ExternalMutationOutcome::KnownCommitted {
-                        effect: ExternalMutationEffect::NoOp,
-                        receipt: self.receipt(),
-                        finalization: ExternalMutationFinalization::Complete,
-                        cleanup: ExternalMutationFinalization::Complete,
-                    })
-                } else {
-                    StatisticsPublicationReady::Committed {
-                        effect: ExternalMutationEffect::NoOp,
-                        receipt: self.receipt(),
-                        finalization: ExternalMutationFinalization::Complete,
-                    }
-                })
-            })
-        }
-        fn close_publication_async<'a>(
-            &'a mut self,
-            _context: &'a ConnectorRequestContext,
-        ) -> StatisticsSessionFuture<'a, StatisticsPublicationClose> {
-            Box::pin(async move {
-                assert_eq!(self.close_calls.fetch_add(1, Ordering::SeqCst), 0);
-                if let Some(gate) = &self.close_gate {
-                    gate.notified().await;
-                }
-                let outcome = if self.published {
-                    ExternalMutationOutcome::KnownCommitted {
-                        effect: ExternalMutationEffect::NoOp,
-                        receipt: self.receipt(),
-                        finalization: ExternalMutationFinalization::Complete,
-                        cleanup: ExternalMutationFinalization::Complete,
-                    }
-                } else {
-                    ExternalMutationOutcome::KnownUncommitted {
-                        failure: novarocks_connector_api::connector::ConnectorMutationFailure::new(
-                            novarocks_connector_api::connector::ConnectorMutationFailureKind::Conflict,
-                            "collection cancelled",
-                        ),
-                        cleanup: ExternalMutationFinalization::Complete,
-                    }
-                };
-                Ok(StatisticsPublicationClose::Observed {
-                    outcome,
-                    owned_objects_disposed: true,
-                })
-            })
-        }
-    }
-    fn empty_session(
-        settled: bool,
-        close_gate: Option<Arc<tokio::sync::Notify>>,
-    ) -> (
-        Arc<tokio::sync::Mutex<SessionSlot>>,
-        Arc<AtomicUsize>,
-        Arc<AtomicUsize>,
-    ) {
-        empty_session_with_phases(settled, close_gate, None)
-    }
-    fn empty_session_with_phases(
-        settled: bool,
-        close_gate: Option<Arc<tokio::sync::Notify>>,
-        phase_gates: Option<PublicationPhaseGates>,
-    ) -> (
-        Arc<tokio::sync::Mutex<SessionSlot>>,
-        Arc<AtomicUsize>,
-        Arc<AtomicUsize>,
-    ) {
-        let finishes = Arc::new(AtomicUsize::new(0));
-        let closes = Arc::new(AtomicUsize::new(0));
-        let original = SessionSlot {
-            session: Some(Box::new(EmptyCollectionSession {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("ice.main").unwrap(),
-                },
-                finish_calls: finishes.clone(),
-                close_calls: closes.clone(),
-                settled,
-                prepared: false,
-                published: false,
-                stop_on_prepare: None,
-                close_gate,
-                phase_gates,
-            })),
-            artifacts: Some(Vec::new()),
-            ..SessionSlot::default()
-        };
-        (
-            Arc::new(tokio::sync::Mutex::new(original)),
-            finishes,
-            closes,
-        )
-    }
-    /// Provider component futures only. The caller supplies the read-only
-    /// observation of its actual original Source, never a fabricated failure.
-    pub(crate) struct StatisticsLateSupervisionProbes(Vec<LateSupervisionProbe>);
-    struct LateSupervisionProbe {
-        slot: Arc<tokio::sync::Mutex<SessionSlot>>,
-        lock: Option<tokio::sync::OwnedMutexGuard<SessionSlot>>,
-        release: Option<tokio::sync::oneshot::Sender<()>>,
-        future: std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<(), CoreStatisticsAttemptError>> + Send>,
-        >,
-        prepares: Arc<AtomicUsize>,
-        finishes: Arc<AtomicUsize>,
-        closes: Arc<AtomicUsize>,
-    }
-    impl StatisticsLateSupervisionProbes {
-        pub(crate) async fn arm(
-            original: novarocks_query::api::LogicalOwnerFailureObservation,
-        ) -> Self {
-            use futures::FutureExt;
-            assert_eq!(original.failure().unwrap(), None);
-            let mut probes = Vec::new();
-            for phase in 0..3 {
-                let prepares = Arc::new(AtomicUsize::new(0));
-                let (sender, receiver) = tokio::sync::oneshot::channel();
-                let (prepare, finish, release) = match phase {
-                    1 => (Some(receiver), None, Some(sender)),
-                    2 => (None, Some(receiver), Some(sender)),
-                    _ => {
-                        drop((sender, receiver));
-                        (None, None, None)
-                    }
-                };
-                let (slot, finishes, closes) = empty_session_with_phases(
-                    false,
-                    None,
-                    Some(PublicationPhaseGates {
-                        prepare_calls: prepares.clone(),
-                        prepare,
-                        finish,
-                    }),
-                );
-                let lock = if phase == 0 {
-                    Some(slot.clone().lock_owned().await)
-                } else {
-                    None
-                };
-                let mut future: std::pin::Pin<
-                    Box<
-                        dyn std::future::Future<Output = Result<(), CoreStatisticsAttemptError>>
-                            + Send,
-                    >,
-                > = Box::pin(publish_session(
-                    slot.clone(),
-                    crate::connector::test_request_context(),
-                    Some(original.clone()),
-                ));
-                assert!(
-                    future.as_mut().now_or_never().is_none(),
-                    "original publication phase must be held"
-                );
-                assert_eq!(prepares.load(Ordering::SeqCst), usize::from(phase != 0));
-                assert_eq!(finishes.load(Ordering::SeqCst), usize::from(phase == 2));
-                probes.push(LateSupervisionProbe {
-                    slot,
-                    lock,
-                    release,
-                    future,
-                    prepares,
-                    finishes,
-                    closes,
-                });
-            }
-            Self(probes)
-        }
-        pub(crate) async fn release_and_check(
-            self,
-            original: &novarocks_query::api::QueryExecutionError,
-        ) {
-            assert!(original.execution_failure().is_some());
-            for (phase, mut probe) in self.0.into_iter().enumerate() {
-                drop(probe.lock.take());
-                if let Some(release) = probe.release.take() {
-                    release.send(()).unwrap();
-                }
-                let result = probe.future.as_mut().await;
-                if phase == 2 {
-                    result.unwrap();
-                } else {
-                    assert_eq!(
-                        result.unwrap_err().failure().error.execution_failure(),
-                        original.execution_failure()
-                    );
-                }
-                assert_eq!(
-                    probe.prepares.load(Ordering::SeqCst),
-                    usize::from(phase != 0)
-                );
-                assert_eq!(
-                    probe.finishes.load(Ordering::SeqCst),
-                    usize::from(phase == 2)
-                );
-                {
-                    let slot = probe.slot.lock().await;
-                    assert_eq!(slot.publication.is_some(), phase == 2);
-                    assert!(
-                        slot.provider_failure.is_none(),
-                        "original supervision failure is not a Provider refusal"
-                    );
-                }
-                let cpu_closes = Arc::new(AtomicUsize::new(0));
-                close_session(
-                    probe.slot.clone(),
-                    Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-                    CoordinatorCompletionCustody::new(),
-                    crate::connector::test_request_context(),
-                    Arc::new(CloseOnlyCpu(cpu_closes.clone())),
-                )
-                .await
-                .unwrap();
-                assert_eq!(probe.closes.load(Ordering::SeqCst), 1);
-                assert_eq!(cpu_closes.load(Ordering::SeqCst), 1);
-                let slot = probe.slot.lock().await;
-                let Some(StatisticsPublicationClose::Observed {
-                    outcome,
-                    owned_objects_disposed: true,
-                }) = &slot.close
-                else {
-                    panic!("same original Provider close must actually settle");
-                };
-                assert_eq!(
-                    matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }),
-                    phase == 2
-                );
-            }
-        }
-    }
-
-    #[tokio::test]
-    async fn empty_collection_is_retained_until_needed_publication_without_a_query_request() {
-        let (slot, finishes, closes) = empty_session(false, None);
-        assert!(slot.lock().await.program.is_none());
-        assert_eq!(finishes.load(Ordering::SeqCst), 0);
-        publish_session(slot.clone(), crate::connector::test_request_context(), None)
-            .await
-            .unwrap();
-        let original = slot.lock().await;
-        assert!(
-            original.session.is_some(),
-            "NeededReady retains the original session for actual close"
-        );
-        assert!(matches!(
-            original.publication,
-            Some(StatisticsPublicationReady::Committed { .. })
-        ));
-        assert_eq!(finishes.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            closes.load(Ordering::SeqCst),
-            0,
-            "publication does not manufacture GC exit"
-        );
-    }
-    #[tokio::test]
-    async fn both_no_op_publication_shapes_keep_original_session_until_close() {
-        for settled in [false, true] {
-            let (slot, finishes, closes) = empty_session(settled, None);
-            publish_session(slot.clone(), crate::connector::test_request_context(), None)
-                .await
-                .unwrap();
-            let original = slot.lock().await;
-            let outcome = CoordinatorStatisticsAttemptExecutor::publication_ready_outcome(
-                original.publication.as_ref().unwrap(),
-            );
-            assert_eq!(outcome.fact(), StatisticsPublicationFact::NoOp);
-            assert!(original.session.is_some());
-            assert_eq!(finishes.load(Ordering::SeqCst), 1);
-            assert_eq!(closes.load(Ordering::SeqCst), 0);
-        }
-    }
-    struct CloseOnlyCpu(Arc<AtomicUsize>);
-    impl StatisticsCpuPort for CloseOnlyCpu {
-        fn submit_in(
-            &self,
-            _: &mut Option<novarocks_connector_api::connector::StatisticsCpuInput>,
-        ) -> Result<(), ConnectorError> {
-            panic!("close does not dispatch new CPU work")
-        }
-        fn poll_finished(&self, _: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
-            panic!("close does not wait for computation readiness")
-        }
-        fn poll_closed(&self, _: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
-            self.0.fetch_add(1, Ordering::SeqCst);
-            Poll::Ready(Ok(()))
-        }
-        fn local_failure(&self) -> Option<Arc<dyn std::error::Error + Send + Sync>> {
-            None
-        }
-        fn metadata_bytes(&self) -> Result<std::num::NonZeroU64, ConnectorError> {
-            Ok(std::num::NonZeroU64::new(1).unwrap())
-        }
-    }
-    #[tokio::test]
-    async fn publication_readiness_waits_for_real_provider_close_and_cpu_exit() {
-        use futures::FutureExt;
-        let gate = Arc::new(tokio::sync::Notify::new());
-        let (slot, finishes, closes) = empty_session(false, Some(gate.clone()));
-        let context = crate::connector::test_request_context();
-        publish_session(slot.clone(), context.clone(), None)
-            .await
-            .unwrap();
-        assert_eq!(finishes.load(Ordering::SeqCst), 1);
-        let cpu_closes = Arc::new(AtomicUsize::new(0));
-        let mut closing = Box::pin(close_session(
-            slot.clone(),
-            Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-            CoordinatorCompletionCustody::new(),
-            context,
-            Arc::new(CloseOnlyCpu(cpu_closes.clone())),
-        ));
-        assert!(
-            closing.as_mut().now_or_never().is_none(),
-            "NeededReady cannot invent actual close"
-        );
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
-        assert_eq!(
-            cpu_closes.load(Ordering::SeqCst),
-            0,
-            "provider retains the original close before CPU exit"
-        );
-        gate.notify_one();
-        closing.await.unwrap();
-        assert_eq!(closes.load(Ordering::SeqCst), 1);
-        assert_eq!(cpu_closes.load(Ordering::SeqCst), 1);
-        assert!(matches!(
-            slot.lock().await.close,
-            Some(StatisticsPublicationClose::Observed {
-                owned_objects_disposed: true,
-                ..
-            })
-        ));
-    }
-    #[test]
-    fn preparation_cpu_and_domain_failures_keep_the_original_selected_input() {
-        use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
-        use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        let input = ExecutionFailureInput::new(
-            WorkError::Capacity("original statistics capacity").failure_fact(),
-            novarocks_execution_types::SafeDetail::truncating(
-                "original selected statistics failure",
-            ),
-            ExecutionFailureSite::Backend {
-                process: novarocks_cluster_types::testkit::worker_process_id(),
-            },
-        );
-        for original in [
-            StatisticsPreparationFailure::Cpu(Box::new(input.clone())),
-            StatisticsPreparationFailure::Domain(DistributedQueryError::from_execution(
-                input.clone(),
-            )),
-        ] {
-            let projected = preparation_failure(&original).failure().error;
-            assert_eq!(projected.execution_failure(), Some(&input));
-        }
-        let cause = novarocks_scalar_types::CompileControlError::Source(
-            novarocks_failure_types::SharedFailureCause::new(WorkError::Cancelled(
-                novarocks_workload_control::CancellationReason::Requested,
-            )),
-        );
-        let original = DistributedQueryError::from_encode(
-            novarocks_plan_codec::PhysicalEncodeError::Control(cause.clone()),
-        );
-        let expected = original.clone().into_execution_failure_input();
-        let projected = preparation_failure(&StatisticsPreparationFailure::Domain(original))
-            .failure()
-            .error;
-        assert_eq!(projected.execution_failure(), Some(&expected));
-        assert_eq!(projected.compile_control_error(), Some(cause));
-        let selected = DistributedQueryError::new(
-            DistributedQueryErrorKind::ContractViolation,
-            "opaque owner detail",
-        );
-        assert_eq!(
-            preparation_failure(&StatisticsPreparationFailure::Domain(selected.clone()))
-                .failure()
-                .error
-                .execution_failure(),
-            Some(&selected.into_execution_failure_input())
-        );
-    }
-    #[test]
-    fn workload_stops_keep_the_original_cause_and_descriptor() {
-        use novarocks_failure_types::FailureProjection;
-        for work in [
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::Requested),
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded),
-            WorkError::Capacity("test resource"),
-        ] {
-            let failure = CoordinatorStatisticsAttemptExecutor::scope_error(work.clone());
-            let original = failure.failure();
-            let control = original.error.compile_control_error().unwrap();
-            let novarocks_scalar_types::CompileControlError::Source(cause) = &control else {
-                panic!("original scope source")
-            };
-            assert_eq!(cause.downcast_ref::<WorkError>(), Some(&work));
-            let error = StatisticsApplicationError::from_statistics_attempt(
-                novarocks_connector_types::testkit::lake_publication_id(),
-                &super::super::application::StatisticsTableTarget {
-                    catalog: "ice".into(),
-                    namespace: "db".into(),
-                    table: "t".into(),
-                },
-                &Err(failure),
-            )
-            .unwrap()
-            .to_query_service_error();
-            assert_eq!(
-                error.execution_failure().unwrap().fact(),
-                work.failure_fact()
-            );
-            assert_eq!(error.compile_control_error(), Some(control));
-        }
-    }
-    #[tokio::test]
-    async fn cancellation_before_finish_never_dispatches_publication() {
-        for during_prepare in [false, true] {
-            let finishes = Arc::new(AtomicUsize::new(0));
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
-            let context = crate::connector::connector_request_context(stop.view()).unwrap();
-            let slot = Arc::new(tokio::sync::Mutex::new(SessionSlot {
-                session: Some(Box::new(EmptyCollectionSession {
-                    descriptor: ConnectorInstanceDescriptor {
-                        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                        instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-                    },
-                    finish_calls: finishes.clone(),
-                    close_calls: Arc::new(AtomicUsize::new(0)),
-                    settled: false,
-                    prepared: false,
-                    published: false,
-                    stop_on_prepare: during_prepare.then(|| stop.clone()),
-                    close_gate: None,
-                    phase_gates: None,
-                })),
-                artifacts: Some(Vec::new()),
-                ..Default::default()
-            }));
-            if !during_prepare {
-                stop.request_stop();
-            }
-            assert!(publish_session(slot.clone(), context, None).await.is_err());
-            assert_eq!(finishes.load(Ordering::SeqCst), 0);
-            let original = slot.lock().await;
-            assert!(original.publication.is_none());
-            let cause = original.provider_failure.as_ref().unwrap();
-            assert_eq!(
-                StatisticsApplicationError::from_connector_error(cause.clone())
-                    .to_query_service_error()
-                    .execution_failure()
-                    .unwrap()
-                    .fact(),
-                cause.failure_fact()
-            );
-        }
-    }
-    #[test]
-    fn explicit_statistics_columns_keep_missing_duplicate_and_ambiguous_rejections() {
-        use arrow::datatypes::{DataType, Field};
-        let request = |names: Vec<&str>| StatisticsAttemptRequest {
-            operation_id: novarocks_connector_types::LakePublicationId::try_from_uuid(
-                uuid::Uuid::now_v7(),
-            )
-            .unwrap(),
-            connector_instance_id: "ice".into(),
-            namespace: "db".into(),
-            table: "t".into(),
-            object_id: vec![1],
-            columns: StatisticsColumnIntent::Explicit(
-                names.into_iter().map(str::to_string).collect(),
-            ),
-        };
-        let a = Arc::new(Field::new("a", DataType::Int64, true));
-        for names in [vec![], vec!["missing"], vec!["a", "A"]] {
-            let error = resolve_columns(&request(names), std::slice::from_ref(&a))
-                .unwrap_err()
-                .to_query_service_error();
-            assert_eq!(
-                error.user_error().unwrap().code().as_str(),
-                "sql.analyze.invalid_analyze_property"
-            );
-        }
-        assert!(resolve_columns(&request(vec!["a", "A"]), std::slice::from_ref(&a)).is_err());
-        assert!(
-            resolve_columns(
-                &request(vec!["a"]),
-                &[a, Arc::new(Field::new("A", DataType::Int64, true))]
-            )
-            .is_err()
-        );
-    }
-}
+pub(super) mod tests;
 
 mod statement;
 pub(crate) use statement::{AnalyzeColumns, StatisticsStatementExecutor};

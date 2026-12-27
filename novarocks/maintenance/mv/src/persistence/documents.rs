@@ -136,7 +136,7 @@ pub(crate) fn validate_create_target(
             != target.sort_order_version().as_ref()
     {
         return Err(MvDocumentError::Contract(
-            "interpretation target does not match the provider-prepared target".to_string(),
+            "interpretation target does not match the connector-prepared target".to_string(),
         ));
     }
     let prepared_partition_fields = target
@@ -147,7 +147,7 @@ pub(crate) fn validate_create_target(
         .map_err(MvDocumentError::Contract)?;
     if interpretation.target.partition_fields != prepared_partition_fields {
         return Err(MvDocumentError::Contract(
-            "interpretation partition binding does not match the provider-prepared target"
+            "interpretation partition binding does not match the connector-prepared target"
                 .to_string(),
         ));
     }
@@ -164,7 +164,7 @@ pub(crate) fn validate_create_target(
     let prepared_fields = target
         .fields()
         .iter()
-        .map(|prepared| (prepared.provider_field_id().as_ref(), prepared))
+        .map(|prepared| (prepared.connector_field_id().as_ref(), prepared))
         .collect::<BTreeMap<_, _>>();
     let bound_fields = interpretation
         .target
@@ -180,7 +180,7 @@ pub(crate) fn validate_create_target(
         })
     {
         return Err(MvDocumentError::Contract(
-            "interpretation target bindings and the provider-prepared columns are not the same set"
+            "interpretation target bindings and the connector-prepared columns are not the same set"
                 .to_string(),
         ));
     }

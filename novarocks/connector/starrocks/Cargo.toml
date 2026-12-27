@@ -11,6 +11,7 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-access-control-rules.workspace = true
 arrow.workspace = true
 bytes.workspace = true
 futures.workspace = true
@@ -20,6 +21,9 @@ uuid = { workspace = true, features = ["v7"] }
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+
+[dev-dependencies]
+novarocks-resource-api.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

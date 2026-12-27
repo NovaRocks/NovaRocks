@@ -23,6 +23,8 @@ use super::super::{
     capture::{BulkDomain, BulkInput, CaptureBuilder, CaptureWork, CapturedPageId, EvaluatedPage},
 };
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -32,7 +34,7 @@ mod strategy_tests;
 
 fn work<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     control: &'a dyn KernelEvaluationControl,
 ) -> CaptureWork<'a> {
     CaptureWork {

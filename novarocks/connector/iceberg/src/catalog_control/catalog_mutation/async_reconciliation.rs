@@ -21,38 +21,38 @@ use super::*;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceiving, ConnectorProcessLocalPayload,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use std::{future::Future, pin::Pin};
 
 struct Original {
-    provider: IcebergMetadata,
+    connector: IcebergMetadata,
     request: ConnectorCatalogMutationReconcileRequest,
 }
 
 pub(super) fn reconcile_async<'a>(
-    provider: &'a IcebergMetadata,
+    connector: &'a IcebergMetadata,
     request: ConnectorCatalogMutationReconcileRequest,
     receiving: &'a ConnectorCatalogMutationReceiving,
 ) -> Pin<Box<dyn Future<Output = Result<ReconciliationOutcome, ConnectorError>> + Send + 'a>> {
     let original = Arc::new(Original {
-        provider: provider.clone(),
+        connector: connector.clone(),
         request,
     });
     // The request's retained evidence owns the exact journal. No request or
     // generation is reconstructed from its serializable payload.
     let installed = receiving.retain_original_owner(ConnectorProcessLocalPayload::new(
-        ConnectorProviderBindingKey {
-            instance_id: provider.descriptor().instance_id.clone(),
-            incarnation: provider.incarnation(),
+        LocalConnectorBindingKey {
+            catalog_name: connector.descriptor().catalog_name.clone(),
+            incarnation: connector.incarnation(),
         },
         original.clone(),
     ));
     Box::pin(async move {
         installed?;
-        let provider = &original.provider;
+        let connector = &original.connector;
         let request = &original.request;
         let evidence = &request.evidence;
-        let target = validated_reconciliation_target(provider, evidence)?;
+        let target = validated_reconciliation_target(connector, evidence)?;
         let drop_namespace = evidence.operation_kind() == "drop-namespace";
         if drop_namespace {
             let observed = receiving.observation();
@@ -85,7 +85,7 @@ pub(super) fn reconcile_async<'a>(
                 IcebergMutationEvidenceTarget::KeyedSlotChange { .. }
             )
         {
-            return reconcile_keyed_slot(provider, evidence, &request.context, receiving).await;
+            return reconcile_keyed_slot(connector, evidence, &request.context, receiving).await;
         }
         let namespace = evidence.operation_kind() == "create-namespace"
             && matches!(
@@ -126,7 +126,7 @@ pub(super) fn reconcile_async<'a>(
 }
 
 async fn reconcile_keyed_slot(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     evidence: &ExternalMutationEvidence,
     context: &ConnectorRequestContext,
     receiving: &ConnectorCatalogMutationReceiving,
@@ -150,9 +150,9 @@ async fn reconcile_keyed_slot(
         .ok_or_else(|| invalid("Keyed slot evidence has no original document observation scope"))?;
     request.context = context.clone().after_external_effect();
     let storage = crate::document_storage::IcebergDocumentStorage::new(
-        provider.descriptor().clone(),
-        provider.incarnation(),
-        Arc::clone(provider.runtime()),
+        connector.descriptor().clone(),
+        connector.incarnation(),
+        Arc::clone(connector.runtime()),
     );
     let decoded = storage.decode_keyed_slot_change_evidence(request.clone(), evidence.clone())?;
     let observed = slot_writer_observation(&request.object_id, &decoded)?;
@@ -179,13 +179,13 @@ async fn reconcile_keyed_slot(
             let applied = journal.append_positive_proof_with_finalization(
                 descriptor.key,
                 attribution,
-                provider
+                connector
                     .runtime()
                     .novarocks_catalog()
                     .positive_attribution_finalization(),
             );
             if applied.is_ok() {
-                provider
+                connector
                     .runtime()
                     .control_state()
                     .invalidate_table_cache(&request.target.namespace, &request.target.table);
@@ -232,7 +232,7 @@ async fn finish_keyed_reconciliation(
         _ => Ok(()),
     };
     // Cleanup consumes the original selection and artifact ledger after the
-    // Provider records the exact publication proof and its verdict.
+    // Connector records the exact publication proof and its verdict.
     if let Err(error) = journal
         .settle_keyed_document_cleanup_in(entry, context)
         .await

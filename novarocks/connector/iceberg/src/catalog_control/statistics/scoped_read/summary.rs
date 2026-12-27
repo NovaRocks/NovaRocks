@@ -45,6 +45,7 @@ pub(super) fn project<F: StatisticsFileFacts>(
         )?,
         None => HashMap::new(),
     };
+    let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
     let mut columns = Vec::new();
     for (ordinal, field) in schema.as_struct().fields().iter().enumerate() {
         scope.active().map_err(checked_read)?;
@@ -70,7 +71,7 @@ pub(super) fn project<F: StatisticsFileFacts>(
         let (null_count, column_size, lower_bound, upper_bound) = if column_type == Kind::Complex {
             (None, None, None, None)
         } else {
-            column_facts(metadata, field, files, || {
+            column_facts(metadata, field, &files, || {
                 scope.active().map_err(checked_read)
             })?
         };
@@ -161,7 +162,7 @@ pub(super) type ColumnFacts = (Option<u64>, Option<u64>, Option<f64>, Option<f64
 pub(super) fn column_facts<F: StatisticsFileFacts>(
     metadata: &TableMetadata,
     field: &crate::iceberg::spec::NestedField,
-    files: &[F],
+    files: &[IndexedFile<'_, F>],
     mut active: impl FnMut() -> Result<(), ConnectorError>,
 ) -> Result<ColumnFacts, ConnectorError> {
     let Type::Primitive(primitive) = field.field_type.as_ref() else {
@@ -175,10 +176,10 @@ pub(super) fn column_facts<F: StatisticsFileFacts>(
     let mut missing_upper = false;
     for file in files {
         active()?;
-        let rows = count(file.record_count())?
+        let rows = count(file.facts.record_count())?
             .ok_or_else(|| corrupt("Iceberg data file is missing its record count"))?;
-        let stats = column_stats(file, &field.name);
-        let identity = identity_value(metadata, file, field.id)?;
+        let stats = file.column_stats(field.id);
+        let identity = identity_value(metadata, file.facts, field.id)?;
         let file_nulls = count(stats.and_then(|stats| stats.null_count))?.or_else(|| {
             identity
                 .is_some_and(|value| value.is_none())

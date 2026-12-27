@@ -402,12 +402,9 @@ pub(crate) fn field_value(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<
     novarocks_scalar_types::FunctionValueType,
-    novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+    novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
 > {
-    Ok(
-        typed_value::from_declaration(&field.field_type, !field.required, None, None, creation)?
-            .binding,
-    )
+    Ok(typed_value::from_declaration(&field.field_type, !field.required, None, creation)?.binding)
 }
 
 pub(crate) fn partition_carrier(partition: &StructType) -> Result<DataType, ConnectorError> {

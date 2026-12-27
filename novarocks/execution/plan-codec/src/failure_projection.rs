@@ -53,8 +53,8 @@ enum CodecReason {
     ControlShape = 19,
     SemanticsShape = 20,
     SemanticsModel = 21,
-    ProviderBindingShape = 22,
-    ProviderReadShape = 23,
+    ConnectorBindingShape = 22,
+    ConnectorReadShape = 23,
     ConnectorPayloadShape = 24,
     WriterShape = 25,
     WriterModel = 26,
@@ -274,25 +274,24 @@ impl FailureProjection for crate::physical_semantics_v2::SemanticsCodecError {
             Self::Control(source) => source.failure_fact(),
             Self::Parameter(source) => source.failure_fact(),
             Self::Calls(source) => source.failure_fact(),
-            Self::Pruning(source) => source.failure_fact(),
             Self::ControlComponent(source) => source.failure_fact(),
             Self::InvalidShape(_) => CodecReason::SemanticsShape.fact(FailureClass::Data),
             Self::SourceModel(_) => CodecReason::SemanticsModel.fact(FailureClass::Invariant),
         }
     }
 }
-impl FailureProjection for crate::physical_provider_binding_v2::ProviderBindingCodecError {
+impl FailureProjection for crate::physical_connector_binding_v2::ConnectorBindingCodecError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Identity(source) => source.failure_fact(),
             Self::Index(source) => source.failure_fact(),
             Self::ArcLayout(source) => source.failure_fact(),
-            Self::InvalidShape(_) => CodecReason::ProviderBindingShape.fact(FailureClass::Data),
+            Self::InvalidShape(_) => CodecReason::ConnectorBindingShape.fact(FailureClass::Data),
         }
     }
 }
-impl FailureProjection for crate::physical_provider_read_v2::ProviderReadCodecError {
+impl FailureProjection for crate::physical_connector_read_v2::PlanConnectorReadCodecError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
@@ -300,7 +299,7 @@ impl FailureProjection for crate::physical_provider_read_v2::ProviderReadCodecEr
             Self::Payload(source) => source.failure_fact(),
             Self::Index(source) => source.failure_fact(),
             Self::Contract(source) => source.failure_fact(),
-            Self::InvalidShape(_) => CodecReason::ProviderReadShape.fact(FailureClass::Data),
+            Self::InvalidShape(_) => CodecReason::ConnectorReadShape.fact(FailureClass::Data),
         }
     }
 }
@@ -318,7 +317,7 @@ impl FailureProjection for crate::physical_writer_recipe_v2::WriterRecipeCodecEr
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ConstructionResource(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Binding(source) => source.failure_fact(),
             Self::Payload(source) => source.failure_fact(),
             Self::Type(source) => source.failure_fact(),
@@ -332,7 +331,7 @@ impl FailureProjection for crate::physical_read_scan_v2::ReadScanCodecError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Scan(source) => source.failure_fact(),
             Self::Recipe(source) => source.failure_fact(),
             Self::Protocol(source) => source.failure_fact(),
@@ -425,7 +424,7 @@ impl FailureProjection for crate::physical_package_v2::PackageDecodeError {
             Self::PublicSourceSchema(source) => source.failure_fact(),
             Self::Constant(source) => source.failure_fact(),
             Self::Binding(source) => source.failure_fact(),
-            Self::ProviderBinding(source) => source.failure_fact(),
+            Self::ConnectorBinding(source) => source.failure_fact(),
             Self::Payload(source) => source.failure_fact(),
             Self::Read(source) => source.failure_fact(),
             Self::Relation(source) => source.failure_fact(),
@@ -445,160 +444,6 @@ impl FailureProjection for crate::physical_package_v2::PackageDecodeError {
     }
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_failure_types::FailureEvidence;
-    use novarocks_scalar_types::{
-        CompileControlError, ValueTypeError, owned_resources::layout::LayoutResourceError,
-    };
-    use std::error::Error;
-
-    #[test]
-    fn complete_package_delegates_scan_bound_and_original_nested_source() {
-        use crate::{
-            physical_package_v2::PackageDecodeError, physical_read_scan_v2::ReadScanCodecError,
-            physical_schema_v2::SchemaCodecError,
-        };
-        use novarocks_connector_types::{MAX_STATIC_SCAN_RETAINED_BYTES, StaticConnectorScanError};
-        let package = PackageDecodeError::Scan(ReadScanCodecError::Scan(
-            StaticConnectorScanError::TooManyRetainedBytes,
-        ));
-        let projected = package.failure_fact();
-        assert_eq!(
-            projected,
-            StaticConnectorScanError::TooManyRetainedBytes.failure_fact()
-        );
-        assert_eq!(projected.class(), FailureClass::Resource);
-        assert_eq!(
-            projected.resource().unwrap().limit,
-            Some(MAX_STATIC_SCAN_RETAINED_BYTES as u64)
-        );
-        assert!(
-            package
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<StaticConnectorScanError>()
-        );
-        let model = PackageDecodeError::Schema(SchemaCodecError::SourceModel(
-            "resource exhausted cancelled",
-        ));
-        assert_eq!(model.failure_fact().class(), FailureClass::Invariant);
-    }
-    #[test]
-    fn constant_request_conversion_does_not_relabel_original_limit_as_control() {
-        use crate::physical_call_requests_v2::CallRequestCodecError;
-        use novarocks_constant_types::ConstantError;
-        use novarocks_physical_plan::ConstantReferenceError;
-        let original = ConstantError::Limit("actual constant profile bound");
-        let expected = original.failure_fact();
-        let error = CallRequestCodecError::from(ConstantReferenceError::Constant(original));
-        assert_eq!(error.failure_fact(), expected);
-        assert!(
-            error
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<ConstantError>()
-        );
-    }
-    #[test]
-    fn nested_type_projection_preserves_actual_resource_and_source() {
-        let error = BindingCodecError::Type(TypeCodecError::ValueType(ValueTypeError::TooDeep));
-        assert_eq!(error.failure_fact(), ValueTypeError::TooDeep.failure_fact());
-        assert!(
-            error
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<ValueTypeError>()
-        );
-        let source = BindingCodecError::Resource(LayoutResourceError::SourceModel);
-        assert_eq!(
-            source.failure_fact(),
-            LayoutResourceError::SourceModel.failure_fact()
-        );
-        assert!(source.source().unwrap().is::<LayoutResourceError>());
-        let resource = FlatReaderError::Projection(FlatPoolResourceError::ConstructionResource(
-            LayoutResourceError::ArcBacking,
-        ));
-        assert_eq!(
-            resource.failure_fact(),
-            LayoutResourceError::ArcBacking.failure_fact()
-        );
-        assert!(
-            resource
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<LayoutResourceError>()
-        );
-    }
-    #[test]
-    fn nested_control_is_only_an_observation_and_shape_ignores_text() {
-        let error = FlatReaderError::Projection(FlatPoolResourceError::Shape(
-            TypeCodecError::Control(CompileControlError::Cancelled),
-        ));
-        assert_eq!(
-            error.failure_fact(),
-            CompileControlError::Cancelled.failure_fact()
-        );
-        assert_eq!(
-            error.failure_fact().evidence(),
-            FailureEvidence::StopObservation
-        );
-        assert!(
-            error
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<CompileControlError>()
-        );
-        for detail in ["cancelled", "memory exhausted", "numeric overflow"] {
-            let shape = TypeCodecError::InvalidShape(detail);
-            assert_eq!(shape.failure_fact().class(), FailureClass::Data);
-            assert_eq!(
-                shape.failure_fact().reason().domain(),
-                domain::PLAN_CODEC.get()
-            );
-            assert_eq!(
-                shape.failure_fact().reason().code(),
-                CodecReason::TypeShape as u16
-            );
-        }
-    }
-    #[test]
-    fn ipc_reader_retains_sdk_error_without_becoming_row_arithmetic() {
-        use arrow::error::ArrowError;
-        let memory = FlatReaderError::Arrow(ArrowError::MemoryError("local SDK refusal".into()));
-        assert_eq!(memory.failure_fact().class(), FailureClass::Resource);
-        assert!(memory.source().unwrap().is::<ArrowError>());
-        let external = FlatReaderError::Arrow(ArrowError::ExternalError(Box::new(
-            std::io::Error::other("SDK-local cause"),
-        )));
-        assert_eq!(external.failure_fact().class(), FailureClass::Unexpected);
-        assert!(
-            external
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<std::io::Error>()
-        );
-        let arithmetic =
-            FlatReaderError::Arrow(ArrowError::ArithmeticOverflow("reader contract".into()));
-        assert_eq!(arithmetic.failure_fact().class(), FailureClass::Invariant);
-    }
-}
-
 impl FailureProjection for crate::physical_package_v2::PhysicalEncodeError {
     fn failure_fact(&self) -> FailureFact {
         match self {
@@ -614,65 +459,6 @@ impl FailureProjection for crate::physical_package_v2::PhysicalEncodeError {
     }
 }
 
-#[cfg(test)]
-mod compiled_encode_author_tests {
-    use super::*;
-    use crate::PhysicalEncodeError;
-    use novarocks_functions::FunctionBindingError;
-    use novarocks_scalar_types::CompileControlError;
-    use std::error::Error;
-
-    #[test]
-    fn compiled_encoder_preserves_binding_and_control_authors() {
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let expected = cause.failure_fact();
-            let encoded = PhysicalEncodeError::from(FunctionBindingError::Control(cause.clone()));
-            assert_eq!(encoded.failure_fact(), expected);
-            assert_eq!(
-                encoded
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<CompileControlError>(),
-                Some(&cause)
-            );
-        }
-        let source = FunctionBindingError::Constant(novarocks_functions::ConstantError::Limit(
-            "original bound",
-        ));
-        let fact = source.failure_fact();
-        let encoded = PhysicalEncodeError::from(source.clone());
-        assert_eq!(encoded.failure_fact(), fact);
-        assert_eq!(
-            encoded
-                .source()
-                .unwrap()
-                .downcast_ref::<FunctionBindingError>(),
-            Some(&source)
-        );
-    }
-
-    #[test]
-    fn compiled_capability_class_is_nominal_and_does_not_read_diagnostics() {
-        let unsupported = PhysicalEncodeError::UnsupportedCapability("ordinary diagnostic".into());
-        let invalid = PhysicalEncodeError::Invalid("unsupported resource exhausted".into());
-        assert_eq!(
-            unsupported.failure_fact(),
-            FailureFact::new(
-                FailureClass::Unsupported,
-                FailureReason::new(domain::PLAN_CODEC, NonZeroU16::new(40).unwrap()),
-            )
-        );
-        assert_eq!(
-            invalid.failure_fact(),
-            CodecReason::EncodeInvalid.fact(FailureClass::Invariant)
-        );
-    }
-}
-
 impl FailureProjection for crate::physical_package_v2::TypeViewError {
     fn failure_fact(&self) -> FailureFact {
         match self {
@@ -684,7 +470,7 @@ impl FailureProjection for crate::physical_package_v2::TypeViewError {
         }
     }
 }
-impl FailureProjection for crate::physical_package_v2::ProviderSourceError {
+impl FailureProjection for crate::physical_package_v2::ConnectorSourceError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
@@ -699,11 +485,11 @@ impl FailureProjection for crate::physical_package_v2::PackageEncodeError {
             Self::Control(source) => source.failure_fact(),
             Self::SystemRelation(source) => source.failure_fact(),
             Self::Source(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Metadata(source) => source.failure_fact(),
             Self::Type(source) => source.failure_fact(),
             Self::Binding(source) => source.failure_fact(),
-            Self::ProviderBinding(source) => source.failure_fact(),
+            Self::ConnectorBinding(source) => source.failure_fact(),
             Self::Payload(source) => source.failure_fact(),
             Self::Read(source) => source.failure_fact(),
             Self::Relation(source) => source.failure_fact(),
@@ -740,3 +526,6 @@ impl FailureProjection for crate::physical_package_v2::SystemRelationError {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

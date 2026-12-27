@@ -17,3 +17,55 @@ id
 3
 4
 5
+
+-- query 9
+-- types	bigint
+id
+2
+
+-- query 11
+-- types	bigint
+id
+2
+4
+
+-- query 13
+-- types	bigint
+id
+1
+3
+4
+
+-- query 16
+-- types	bigint
+id
+2
+
+-- query 18
+-- types	bigint
+id
+2
+4
+
+-- query 20
+-- types	bigint
+id
+1
+3
+4
+
+-- query 23
+-- types	bigint
+id
+2
+8
+
+-- query 26
+-- types	bigint
+id
+1
+3
+4
+5
+6
+7

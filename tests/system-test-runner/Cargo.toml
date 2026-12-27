@@ -26,7 +26,6 @@ publish = false
 workspace = true
 
 [dependencies]
-novarocks-builtin-functions.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-transport-io.workspace = true
@@ -64,6 +63,13 @@ prost.workspace = true
 reqwest = { workspace = true, features = ["blocking", "json", "rustls-tls"] }
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
+ring.workspace = true
+p521 = { workspace = true, features = ["ecdsa"] }
+rand_core = { version = "0.6", features = ["getrandom"] }
+rcgen.workspace = true
+rustls = { workspace = true, features = ["ring", "tls12"] }
+tokio-rustls.workspace = true
+ldap3 = { workspace = true, features = ["tls-rustls-ring"] }
 sha2.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["io-util", "net", "rt-multi-thread", "sync", "time"] }
@@ -75,8 +81,6 @@ uuid = { workspace = true, features = ["v7"] }
 runtime-inputs = [
     "tests/system-test-runner/fixtures/**",
     "tools/ci/fixtures/system-scenarios-base/**",
-    "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor",
-    "docs/testing/**",
     "docker/iceberg-rest/*.sh",
     "docker/iceberg-rest/*.py",
     "tests/system-test-runner/src/scenarios/trino_interop/**",
@@ -89,8 +93,6 @@ runtime-inputs = [
     "docker/fixture-inputs/*.sh",
     "docker/fixture-inputs/*.py",
     "docker/fixture-inputs/versions.json",
-    "docker/mysql-state-store/compose.yml",
-    "docker/mysql-state-store/resolve-image.sh",
     "tests/fixtures/iceberg-rest-publication/Dockerfile",
     "tests/fixtures/iceberg-rest-publication/src/**",
 ]

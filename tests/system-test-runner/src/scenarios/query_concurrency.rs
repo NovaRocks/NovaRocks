@@ -47,8 +47,14 @@ use std::time::{Duration, Instant};
 mod concurrency_controls;
 #[path = "query_concurrency_trino.rs"]
 mod concurrency_trino;
+mod file_resource_groups;
+mod node_execution;
+pub(super) mod statement_work;
+mod subscription_liveness;
+mod success_before_release;
 use concurrency_controls::{JoinedThread, created_for};
 use concurrency_trino::TierClient;
+use node_execution::{Stream, spec};
 use tokio::runtime::{Builder as TokioRuntimeBuilder, Runtime as TokioRuntime};
 use tokio::sync::Barrier;
 use tokio::task::JoinHandle;
@@ -64,6 +70,10 @@ const SAMPLE_INTERVAL: Duration = Duration::from_millis(100);
 const FIXED_RUNTIME_THREAD_ALLOWANCE: u64 = 12;
 const IO_TIMEOUT_CAP: Duration = Duration::from_secs(10);
 const QUERY_TIMEOUT_SECONDS: u64 = 5;
+// Expire waiters well before the end of the holders' window. Equal relative
+// deadlines can admit a waiter with less than one wire millisecond left,
+// making an RPC failure the legitimate first cause instead of its deadline.
+const QUEUED_TIMEOUT_SECONDS: u64 = QUERY_TIMEOUT_SECONDS / 2;
 const TERMINAL_TIMEOUT_SECONDS: u64 = 1;
 const REMOTE_CLEANUP_TIMEOUT_MS: u64 = 500;
 // One bounded async runtime drives every client through its first GET and
@@ -78,11 +88,14 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
     vec![
         Box::new(QueryConcurrency),
         Box::new(WarehouseAdmission),
+        Box::new(file_resource_groups::FileResourceGroups),
         Box::new(GroupAdmission::Single),
         Box::new(GroupAdmission::Many),
         Box::new(TerminalReleasesSlot::default()),
         Box::new(RemoteCleanupRetires::default()),
-        Box::new(LateParticipationLeaseExpiry::default()),
+        Box::new(LateNodeExecutionAbandonment::default()),
+        Box::new(subscription_liveness::SubscriptionLiveness::default()),
+        Box::new(success_before_release::SuccessBeforeReleaseAck::default()),
     ]
 }
 
@@ -138,17 +151,27 @@ struct TerminalReleasesSlot {
     intent: SqlIntentOwner,
 }
 
+const LOCAL_COMMAND: &str = "SHOW CREATE TABLE system.runtime.queries";
+
 impl Scenario for TerminalReleasesSlot {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("query.admission")
+        ScenarioFeatures {
+            primary: "query.admission",
+            secondary: &["query.cancel", "trino.protocol"],
+        }
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and terminal dispatch fault for the held permit",
+                "Authorize the remote dispatch fault and the independent FE command hold",
             ))
+            .with_observation(ScenarioObservation::DuringExecution(
+                "Observe the sole permit, terminal replay, successor rows and original FE work exit",
+            ));
+        statement_work::declare(&mut declaration);
+        node_execution::declare(declaration)
     }
 
     fn name(&self) -> &'static str {
@@ -156,7 +179,9 @@ impl Scenario for TerminalReleasesSlot {
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-        Ok(fault_launch_config(1, REMOTE_CLEANUP_TIMEOUT_MS))
+        let mut launch = fault_launch_config(1, REMOTE_CLEANUP_TIMEOUT_MS);
+        statement_work::configure(&mut launch);
+        Ok(launch)
     }
 
     fn test_session_plan(
@@ -174,14 +199,19 @@ impl Scenario for TerminalReleasesSlot {
                     (
                         index,
                         novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
+                        Some(1),
                     )
                 })
                 .collect(),
         };
-        Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[],
+        let local = StatementSpec {
+            sql: LOCAL_COMMAND.into(),
+            faults: vec![],
+            observations: vec![],
+        };
+        Ok(Some(self.intent.freeze_subscription_with_holds(
+            vec![statement, local, spec(HELD_QUERY)],
+            &[(1, novarocks_dev_controls::HOLD_FE_COMMAND)],
             cluster_size,
             deadline,
         )?))
@@ -192,8 +222,9 @@ impl Scenario for TerminalReleasesSlot {
         let baseline_resources = query_resources(context)?;
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
+        let started = Instant::now();
         let (first, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected)?;
+        let target = await_partition_point(context, &creates, &selected)?.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -214,6 +245,10 @@ impl Scenario for TerminalReleasesSlot {
         context.action("observed q2 in the sole warehouse admission queue");
 
         assert_trino_timeout(first.finish(context)?, "q1")?;
+        ensure!(
+            started.elapsed() < statement_work::TERMINATION,
+            "failure waited for a counter window while the original BE remained isolated"
+        );
         let state =
             await_coordinator_state(context, "observe q1 terminal releases its slot", |state| {
                 state.workload.governance.admitted_queries == 1
@@ -244,7 +279,89 @@ impl Scenario for TerminalReleasesSlot {
             "q2 completed before q1's delayed Worker cleanup; restoring RPC transport then converged real resources",
         );
         drain_timed_hold(context, &observation)?;
-        Ok(())
+        self.remote_cancel(context, &baseline_resources)?;
+        self.local_command(context)
+    }
+}
+
+impl TerminalReleasesSlot {
+    fn remote_cancel(
+        &self,
+        context: &mut ScenarioContext,
+        baseline: &QueryExecutionResourceSnapshot,
+    ) -> Result<()> {
+        let selected = self.intent.take(2)?;
+        let before = task_create_counts(context)?;
+        statement_work::with_selected(
+            context,
+            "remote-cancel",
+            &selected,
+            |context, actor, query, _| {
+                let target = await_fresh_task_create(context, &before, &selected, Some(1))?;
+                let proxy = native_proxy(context, target)?;
+                await_proxy_connection(context, &proxy, target)?;
+                pause(&proxy);
+                let _restore = Restore(proxy.clone());
+                await_resource_activity(context, baseline)?;
+                let started = Instant::now();
+                let terminal = statement_work::cancel(context, actor, query, None)?;
+                let stats = terminal.json()?;
+                ensure!(
+                    started.elapsed() < statement_work::TERMINATION
+                        && stats["stats"].get("physicalWrittenBytes").is_none()
+                        && query_resources(context)? != *baseline,
+                    "remote cancellation waited for or fabricated physical counters: {stats}"
+                );
+                resume(&proxy);
+                await_resource_convergence(context, baseline)?;
+                statement_work::replay(actor, query, &terminal)
+            },
+        )
+    }
+
+    fn local_command(&self, context: &mut ScenarioContext) -> Result<()> {
+        let selected = self.intent.take(1)?;
+        let baseline = context.detached_work("command-baseline")?;
+        statement_work::with_selected(
+            context,
+            "local-command",
+            &selected,
+            |context, actor, query, _| {
+                let mut hold = statement_work::Hold::entered(
+                    context,
+                    &self.intent,
+                    &selected,
+                    novarocks_dev_controls::HOLD_FE_COMMAND,
+                )?;
+                let successor = start_follow_up_query(context)?;
+                await_coordinator_state(
+                    context,
+                    "observe the sole slot occupied by the FE command",
+                    |state| {
+                        state.workload.active.statement == 2
+                            && state.workload.governance.admitted_queries == 1
+                            && state.workload.governance.queued_queries == 1
+                    },
+                )?;
+                context.wait_detached_work("command-queued", &baseline, None, "statement", 0, 0)?;
+                let terminal = statement_work::cancel(context, actor, query, None)?;
+                context.wait_detached_work(
+                    "command-detached",
+                    &baseline,
+                    None,
+                    "statement",
+                    1,
+                    1,
+                )?;
+                assert_follow_up(&successor.finish(context)??)?;
+                statement_work::require_ready(context)?;
+                hold.require_pending()?;
+                context.action("The queued query returned its complete row while the cancelled FE command remained held");
+                hold.release(context)?;
+                context.wait_detached_work("command-exit", &baseline, None, "statement", 0, 1)?;
+                statement_work::replay(actor, query, &terminal)
+            },
+        )
     }
 }
 
@@ -262,7 +379,7 @@ impl Scenario for RemoteCleanupRetires {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        node_execution::declare(ScenarioDeclaration::container(file!()))
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "original SQL and remote cleanup fault for the retiring permit",
@@ -284,22 +401,8 @@ impl Scenario for RemoteCleanupRetires {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let statement = StatementSpec {
-            sql: HELD_QUERY.into(),
-            faults: vec![],
-            observations: (0..REQUIRED_BACKENDS)
-                .map(|index| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    )
-                })
-                .collect(),
-        };
-        Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[],
+        Ok(Some(self.intent.freeze_subscription_liveness(
+            vec![spec(HELD_QUERY)],
             cluster_size,
             deadline,
         )?))
@@ -312,7 +415,8 @@ impl Scenario for RemoteCleanupRetires {
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected)?;
+        let stream = await_partition_point(context, &creates, &selected)?;
+        let target = stream.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -327,9 +431,10 @@ impl Scenario for RemoteCleanupRetires {
             |state| {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
-                    && governance.obligations <= baseline_governance.obligations
-                    && governance.obligations_tracking_ended_remote_unknown
-                        > baseline_governance.obligations_tracking_ended_remote_unknown
+                    && governance.remote_tracking.active
+                        <= baseline_governance.remote_tracking.active
+                    && governance.remote_tracking.ended_unknown
+                        > baseline_governance.remote_tracking.ended_unknown
             },
         )?;
         ensure!(
@@ -342,11 +447,12 @@ impl Scenario for RemoteCleanupRetires {
             "finite FE retirement required replacing BE[{target}]"
         );
         context.action(format!(
-            "retired q1 remote observation with obligations={} and remote_unknown_endings={} while BE[{target}] remained live",
-            retired.workload.governance.obligations,
-            retired.workload.governance.obligations_tracking_ended_remote_unknown,
+            "retired q1 remote observation with active_remote_tracking={} and remote_unknown_endings={} while BE[{target}] remained live",
+            retired.workload.governance.remote_tracking.active,
+            retired.workload.governance.remote_tracking.ended_unknown,
         ));
 
+        stream.retired_abort(context, &selected)?;
         await_backend_revoked_for_future_admission(context, target, process_id)?;
         execute_follow_up_query(context)?;
         context.action("completed a new query after finite FE retirement without replacing the unreachable endpoint");
@@ -358,28 +464,28 @@ impl Scenario for RemoteCleanupRetires {
 }
 
 /// A BE can accept already-issued work after the FE has become terminal. The
-/// FE must not renew that work: the last valid Worker lease remains the final
-/// authority and eventually releases the real local resources.
+/// Worker must retire orphaned work after its last valid access, even when
+/// the original FE cannot deliver the terminal Abort.
 #[derive(Default)]
-struct LateParticipationLeaseExpiry {
+struct LateNodeExecutionAbandonment {
     intent: SqlIntentOwner,
 }
 
-impl Scenario for LateParticipationLeaseExpiry {
+impl Scenario for LateNodeExecutionAbandonment {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("task.lifecycle")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        node_execution::declare(ScenarioDeclaration::container(file!()))
             .with_workers(REQUIRED_BACKENDS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original SQL and lease-expiry fault for the held participation",
+                "original SQL and abandonment observation for the held node execution",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "query-concurrency/late-participation-lease-expiry"
+        "query-concurrency/late-node-execution-abandonment"
     }
 
     fn launch_config(&self, _scenario_root: &std::path::Path) -> Result<ScenarioLaunchConfig> {
@@ -393,22 +499,8 @@ impl Scenario for LateParticipationLeaseExpiry {
         cluster_size: usize,
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
-        let statement = StatementSpec {
-            sql: HELD_QUERY.into(),
-            faults: vec![],
-            observations: (0..REQUIRED_BACKENDS)
-                .map(|index| {
-                    (
-                        index,
-                        novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
-                        None,
-                    )
-                })
-                .collect(),
-        };
-        Ok(Some(self.intent.freeze(
-            vec![statement],
-            &[],
+        Ok(Some(self.intent.freeze_subscription_liveness(
+            vec![spec(HELD_QUERY)],
             cluster_size,
             deadline,
         )?))
@@ -421,7 +513,8 @@ impl Scenario for LateParticipationLeaseExpiry {
         let creates = task_create_counts(context)?;
         let selected = self.intent.take(0)?;
         let (query, observation) = start_timed_hold(context, &selected)?;
-        let target = await_fresh_task_create(context, &creates, &selected)?;
+        let stream = await_partition_point(context, &creates, &selected)?;
+        let target = stream.index;
         let process_id = context.process_ids().backends[target];
         let proxy = native_proxy(context, target)?;
         await_proxy_connection(context, &proxy, target)?;
@@ -431,29 +524,30 @@ impl Scenario for LateParticipationLeaseExpiry {
         assert_trino_timeout(query.finish(context)?, "late-work query")?;
         await_coordinator_state(
             context,
-            "await FE retirement before lease expiry",
+            "await FE retirement before BE abandonment",
             |state| {
                 let governance = &state.workload.governance;
                 governance.admitted_queries == 0
-                    && governance.obligations_tracking_ended_remote_unknown
-                        > baseline_governance.obligations_tracking_ended_remote_unknown
+                    && governance.remote_tracking.ended_unknown
+                        > baseline_governance.remote_tracking.ended_unknown
             },
         )?;
         ensure!(
             query_resources(context)? != baseline_resources,
-            "BE resources converged before the scenario observed the post-terminal lease window"
+            "BE resources converged before the scenario observed the post-terminal unobserved interval"
         );
         context.action(
-            "kept both RPC directions paused after FE terminal so no further lease renewal can be issued",
+            "kept both RPC directions paused after FE terminal so no new valid access could arrive",
         );
 
+        stream.retired_abort(context, &selected)?;
         await_resource_convergence(context, &baseline_resources)?;
         ensure!(
             context.process_ids().backends[target] == process_id,
-            "BE[{target}] exited or was replaced instead of ending orphaned work through its lease"
+            "BE[{target}] exited or was replaced instead of ending orphaned work by local abandonment"
         );
         context.action(
-            "observed BE resource convergence while its FE RPC endpoint remained paused, proving the final valid lease bounded orphaned work",
+            "observed BE resource convergence while its FE RPC endpoint remained paused, after the original BE abandoned the node execution",
         );
 
         resume(&proxy);
@@ -545,14 +639,18 @@ struct ActiveWorkloads {
 }
 
 #[derive(Debug, Deserialize)]
+struct RemoteTracking {
+    active: usize,
+    settled_with_evidence: u64,
+    ended_unknown: u64,
+}
+
+#[derive(Debug, Deserialize)]
 struct Governance {
-    root_responsibilities: usize,
     admitted_queries: usize,
-    preparation: usize,
-    execution: usize,
-    obligations: usize,
-    obligations_settled_with_evidence: usize,
-    obligations_tracking_ended_remote_unknown: usize,
+    active_executions: usize,
+    pending_terminal_deliveries: usize,
+    remote_tracking: RemoteTracking,
     queued_queries: usize,
     peak_queued_queries: usize,
     result_window_positions: [usize; 4],
@@ -565,16 +663,15 @@ impl CoordinatorState {
         let workload = &self.workload;
         let governance = &workload.governance;
         format!(
-            "active_statement={} active_background={} roots={} admitted={} preparation={} execution={} obligations={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?}",
+            "active_statement={} active_background={} admitted={} pending_terminal={} executions={} remote_active={} evidence_endings={} remote_unknown_endings={} waiting={} result_window_positions={:?}",
             workload.active.statement,
             workload.active.background,
-            governance.root_responsibilities,
             governance.admitted_queries,
-            governance.preparation,
-            governance.execution,
-            governance.obligations,
-            governance.obligations_settled_with_evidence,
-            governance.obligations_tracking_ended_remote_unknown,
+            governance.pending_terminal_deliveries,
+            governance.active_executions,
+            governance.remote_tracking.active,
+            governance.remote_tracking.settled_with_evidence,
+            governance.remote_tracking.ended_unknown,
             governance.queued_queries,
             governance.result_window_positions,
         )
@@ -595,7 +692,7 @@ fn run_tier(
 ) -> Result<TierWindow> {
     let timeout = bounded_io_timeout(context, "connect held query clients")?;
     let runtime = bounded_client_runtime()?;
-    let readers = runtime.block_on(start_held_query_readers(
+    let mut clients = runtime.block_on(prepare_tier_clients(
         context.sql_user(),
         context.trino_port(),
         timeout,
@@ -603,18 +700,25 @@ fn run_tier(
         context.scenario_root().join(format!("tier-{tier}-http")),
         tier,
     ))?;
+    let waiting = clients.split_off(CONCURRENCY_LIMIT);
     let start_millis = monitor.elapsed_millis();
-    let admission = await_governance(context, tier, &readers).and_then(|observed| {
+    let mut readers = runtime.block_on(start_held_query_readers(clients));
+    // Establish the owners before starting the entire queued wave. Join all
+    // readers below even if either admission observation fails.
+    let admission = (|| -> Result<()> {
+        await_governance(context, CONCURRENCY_LIMIT, &readers)?;
+        readers.extend(runtime.block_on(start_held_query_readers(waiting)));
+        let observed = await_governance(context, tier, &readers)?;
         assert_bounds(&observed, tier)?;
         context.action(format!(
-            "tier {tier} reached exact root admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
-            observed.execution, observed.queued_queries, observed.peak_queued_queries, observed.result_window_positions
+            "tier {tier} reached exact statement admission with execution={} waiting={} peak_waiting={} result_window_positions={:?}",
+            observed.active_executions, observed.queued_queries, observed.peak_queued_queries, observed.result_window_positions
         ));
         if verify_zero_timeout {
             verify_zero_timeout_with_occupied_permits(context, &runtime, &readers, tier)?;
         }
         Ok(())
-    });
+    })();
     let outcomes = runtime.block_on(read_timeout_outcomes(readers));
     let mut terminal_failures = Vec::new();
     for (index, outcome) in outcomes.iter().enumerate() {
@@ -725,14 +829,14 @@ fn bounded_client_runtime() -> Result<TokioRuntime> {
 
 type TierReader = JoinHandle<(TierClient, Result<()>)>;
 
-async fn start_held_query_readers(
+async fn prepare_tier_clients(
     user: &str,
     port: u16,
     timeout: Duration,
     deadline: Instant,
     root: std::path::PathBuf,
     tier: usize,
-) -> Result<Vec<TierReader>> {
+) -> Result<Vec<(TierClient, u64)>> {
     let client = reqwest::Client::builder()
         .no_proxy()
         .redirect(reqwest::redirect::Policy::none())
@@ -752,27 +856,35 @@ async fn start_held_query_readers(
             deadline,
             root.join(format!("{index:03}")),
         )?;
-        let result = actor.prepare(QUERY_TIMEOUT_SECONDS).await;
+        let seconds = if index < CONCURRENCY_LIMIT {
+            QUERY_TIMEOUT_SECONDS
+        } else {
+            QUEUED_TIMEOUT_SECONDS
+        };
+        let result = actor.prepare(seconds).await;
         let result = settle_tier_actor(&mut actor, result).await;
         super::paimon::scan_statement_actor::combine(result, actor.persist())?;
-        clients.push(actor);
+        clients.push((actor, seconds));
     }
+    Ok(clients)
+}
 
-    let gate = Arc::new(Barrier::new(tier + 1));
+async fn start_held_query_readers(clients: Vec<(TierClient, u64)>) -> Vec<TierReader> {
+    let gate = Arc::new(Barrier::new(clients.len() + 1));
     let reads = clients
         .into_iter()
-        .map(|mut actor| {
+        .map(|(mut actor, seconds)| {
             let gate = Arc::clone(&gate);
             tokio::spawn(async move {
                 gate.wait().await;
-                let result = actor.run_timeout(HELD_QUERY, QUERY_TIMEOUT_SECONDS).await;
+                let result = actor.run_timeout(HELD_QUERY, seconds).await;
                 let result = settle_tier_actor(&mut actor, result).await;
                 (actor, result)
             })
         })
         .collect();
     gate.wait().await;
-    Ok(reads)
+    reads
 }
 
 async fn settle_tier_actor(actor: &mut TierClient, primary: Result<()>) -> Result<()> {
@@ -813,7 +925,7 @@ fn coordinator_state(context: &mut ScenarioContext) -> Result<CoordinatorState> 
     );
     let state: CoordinatorState = serde_json::from_str(&response.body)?;
     ensure!(
-        state.schema_version == 7,
+        state.schema_version == 8,
         "unexpected cluster management schema {}",
         state.schema_version
     );
@@ -826,29 +938,27 @@ fn await_governance(
     readers: &[TierReader],
 ) -> Result<Governance> {
     let mut peak_active = 0;
-    let mut peak_roots = 0;
+    let mut peak_running = 0;
     loop {
         let state = coordinator_state(context).with_context(|| {
             format!(
-                "observe exact {tier}-root admission (peak_active={peak_active}, peak_roots={peak_roots}, finished_readers={})",
+                "observe admission of {tier} statements (peak_active={peak_active}, peak_running={peak_running}, finished_readers={})",
                 readers.iter().filter(|reader| reader.is_finished()).count()
             )
         })?;
         peak_active = peak_active.max(state.workload.active.statement);
-        peak_roots = peak_roots.max(state.workload.governance.root_responsibilities);
-        // Root responsibilities include background scopes. Table maintenance
-        // can briefly hold one while probing an empty job queue, so account
-        // for those roots explicitly while requiring every query root.
+        peak_running = peak_running.max(state.workload.governance.active_executions);
         if state.workload.active.statement == tier
-            && state.workload.governance.root_responsibilities
-                == tier + state.workload.active.background
+            && state.workload.governance.admitted_queries == CONCURRENCY_LIMIT
+            && state.workload.governance.active_executions == CONCURRENCY_LIMIT
+            && state.workload.governance.queued_queries == tier - CONCURRENCY_LIMIT
         {
             return Ok(state.workload.governance);
         }
         let finished_readers = readers.iter().filter(|reader| reader.is_finished()).count();
         ensure!(
             finished_readers == 0,
-            "tier {tier} reached a client terminal before exact root admission: finished_readers={finished_readers}, peak_active={peak_active}, peak_roots={peak_roots}, FE workload state: {}",
+            "tier {tier} reached a client terminal before exact statement admission: finished_readers={finished_readers}, peak_active={peak_active}, peak_running={peak_running}, FE workload state: {}",
             state.diagnostic()
         );
         thread::sleep(
@@ -888,9 +998,10 @@ fn await_convergence(context: &mut ScenarioContext) -> Result<()> {
     loop {
         let state = coordinator_state(context)?;
         if state.workload.active.statement == 0
-            && state.workload.governance.root_responsibilities == 0
+            && state.workload.governance.active_executions == 0
+            && state.workload.governance.pending_terminal_deliveries == 0
             && state.workload.governance.queued_queries == 0
-            && state.workload.governance.obligations == 0
+            && state.workload.governance.remote_tracking.active == 0
             && state.workload.governance.result_window_positions == [0; 4]
             && state.workload.governance.admitted_queries == 0
         {
@@ -975,18 +1086,6 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
         "query.max-queued-queries",
         queue_limit.to_string(),
     );
-    for (key, value) in [
-        (
-            "novarocks.runtime.coordinator-workload.logical-participation-admission-issue-capacity",
-            concurrency_limit,
-        ),
-        (
-            "novarocks.runtime.coordinator-workload.logical-participation-establish-capacity",
-            concurrency_limit,
-        ),
-    ] {
-        overlay.set(RoleTarget::Fe, RoleFile::Sidecar, key, value.to_string());
-    }
     // One cooperative driver per BE keeps the production 1FE+3BE boundary
     // while isolating queue and credit behavior from host CPU saturation.
     overlay.set(
@@ -1000,11 +1099,35 @@ fn group_overlay(concurrency_limit: usize, queue_limit: usize) -> CrossProcessCo
 
 fn fault_launch_config(concurrency_limit: usize, cleanup_timeout_ms: u64) -> ScenarioLaunchConfig {
     let mut overlay = workload_overlay(concurrency_limit);
+    // Short test windows preserve max(E, C) + R < A < H. The extra second
+    // between the longest request budget and A lets us sample retirement
+    // before BE abandonment, even if no driver remains on the client.
+    for (key, value) in [
+        (
+            "novarocks.runtime.task-operation-create-wait-cap-ms",
+            "1000",
+        ),
+        ("novarocks.runtime.task-operation-update-wait-cap-ms", "500"),
+    ] {
+        overlay.set(RoleTarget::Fe, RoleFile::Sidecar, key, value);
+    }
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Config,
+        "task.client.timeout",
+        format!("{}ms", cleanup_timeout_ms + 2000),
+    );
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Config,
+        "task.info.max-age",
+        "20s",
+    );
     overlay.set(
         RoleTarget::Fe,
-        RoleFile::Sidecar,
-        "novarocks.runtime.coordinator-workload.logical-remote-cleanup-timeout-ms",
-        cleanup_timeout_ms.to_string(),
+        RoleFile::Config,
+        "query.remote-task.max-error-duration",
+        format!("{cleanup_timeout_ms}ms"),
     );
     ScenarioLaunchConfig {
         config_overlay: overlay,
@@ -1080,6 +1203,7 @@ fn await_fresh_task_create(
     context: &mut ScenarioContext,
     before: &[usize],
     selected: &SelectedStatement,
+    attempt: Option<u64>,
 ) -> Result<usize> {
     loop {
         for (index, count) in before.iter().copied().enumerate() {
@@ -1087,7 +1211,7 @@ fn await_fresh_task_create(
                 index,
                 novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
                 &selected.token,
-                None,
+                attempt,
             )?
             else {
                 continue;
@@ -1112,6 +1236,49 @@ fn await_fresh_task_create(
                 .remaining("observe q1 exact admitted TaskCreate")?
                 .min(Duration::from_millis(25)),
         );
+    }
+}
+
+fn await_partition_point(
+    context: &mut ScenarioContext,
+    before: &[usize],
+    selected: &SelectedStatement,
+) -> Result<Stream> {
+    let target = await_fresh_task_create(context, before, selected, Some(1))?;
+    let stream = Stream::selected(context, target, selected)?;
+    await_exchange_open(
+        context,
+        &stream,
+        Duration::from_secs(TERMINAL_TIMEOUT_SECONDS),
+    )?;
+    Ok(stream)
+}
+
+fn await_exchange_open(
+    context: &mut ScenarioContext,
+    stream: &Stream,
+    budget: Duration,
+) -> Result<()> {
+    // A caught-up subscription can precede the opening UpdateTask reply.
+    // Pausing that reply would test the shorter RPC timeout instead.
+    let started = Instant::now();
+    loop {
+        let log = context.handle().fe_log_contents()?;
+        if log
+            .lines()
+            .any(|line| stream.matches(line, novarocks_observation_markers::TASK_EXCHANGE_OPEN_ACK))
+        {
+            context.action(format!(
+                "observed the exchange opening reply before pausing BE[{}] for {}",
+                stream.index, stream.execution
+            ));
+            return Ok(());
+        }
+        ensure!(
+            started.elapsed() < budget,
+            "no exchange opening receipt before the original SQL deadline: {stream:?}"
+        );
+        node_execution::wait(context, "observe original exchange opening reply")?;
     }
 }
 
@@ -1425,6 +1592,65 @@ impl Scenario for GroupAdmission {
     }
 }
 
+/// Verify the error and history of the same submission while the holder stays live.
+fn check_priority_refusal(
+    client: &crate::actors::trino_protocol::TrinoClient,
+    sql: &str,
+    expected: (i64, &str, &str),
+) -> Result<()> {
+    use super::trino_protocol::{query_observation::with_original_query, require_error};
+    with_original_query(client, sql, |query| {
+        let page = loop {
+            let response = query.get(client)?;
+            if !query.open {
+                break require_error(&response, expected)?;
+            }
+            response.assert_success()?;
+        };
+        ensure!(page["id"] == query.id, "refusal changed query ID");
+        let info = query.details.read(None)?.assert_success()?;
+        ensure!(
+            info["state"] == "FAILED" && info["errorCode"]["code"] == expected.0,
+            "refusal was not retained in query history: {info}"
+        );
+        let nova = &info["nova"];
+        if expected.1 == "INVALID_SESSION_PROPERTY" {
+            ensure!(
+                page["error"]["message"].as_str().is_some_and(|message| {
+                    message.contains(
+                        "Session property 'required_workers_count' value must not be null",
+                    )
+                }),
+                "the second assignment should have failed: {page}"
+            );
+            ensure!(
+                info.get("resourceGroupId").is_none()
+                    && nova.get("resourceGroupWaitMillis").is_none(),
+                "invalid properties reached resource admission: {info}"
+            );
+        } else {
+            ensure!(
+                info["resourceGroupId"] == serde_json::json!(["global"])
+                    && nova["resourceGroupWaitMillis"] == 0,
+                "wrong group or wait duration: {info}"
+            );
+            if expected.1 == "GENERIC_INTERNAL_ERROR" {
+                ensure!(
+                    page["error"]["message"] == "Query priority must be positive",
+                    "unexpected refusal: {page}"
+                );
+            }
+        }
+        for event in ["queuedAt", "dequeuedAt", "grantedAt", "releasedAt"] {
+            ensure!(
+                nova.get(event).is_none(),
+                "refused query recorded {event}: {info}"
+            );
+        }
+        Ok(())
+    })
+}
+
 fn single_group(
     context: &mut ScenarioContext,
     actor: &crate::actors::trino_protocol::TrinoClient,
@@ -1448,6 +1674,30 @@ fn single_group(
         })?;
         Ok(())
     };
+    let zero = actor.with_session(&[("x-trino-session", "query_priority=0")]);
+    let mixed = || {
+        check_priority_refusal(
+            actor,
+            "WITH SESSION query_priority = 0, required_workers_count = NULL SELECT 1",
+            (14, "INVALID_SESSION_PROPERTY", "USER_ERROR"),
+        )
+    };
+    let direct = [
+        (&zero, "SELECT 1"),
+        (actor, "WITH SESSION query_priority = 0 SELECT 1"),
+        (actor, "WITH SESSION query_priority = -1 SELECT 1"),
+    ];
+    mixed()?;
+    for (client, sql) in direct {
+        let pages = super::trino_protocol::success(client, sql)?;
+        let mut rows = Vec::new();
+        for page in pages {
+            if let Some(data) = page.json()?["data"].as_array() {
+                rows.extend_from_slice(data);
+            }
+        }
+        ensure!(rows == [json!([1])], "unexpected direct result for {sql}");
+    }
     with_original_query(actor, MULTI, |holder| {
         let mut count = 0usize;
         let consume =
@@ -1472,6 +1722,30 @@ fn single_group(
         }
         ensure!(count < 4);
         occupied(context, 0)?;
+        mixed()?;
+        occupied(context, 0)?;
+        for (client, sql) in direct.into_iter().chain([
+            (
+                actor,
+                "EXECUTE IMMEDIATE 'WITH SESSION query_priority = ? SELECT 1' USING 0",
+            ),
+            (
+                &actor.with_session(&[(
+                    "x-trino-prepared-statement",
+                    "p=WITH+SESSION+query_priority%3D0+SELECT+1",
+                )]),
+                "EXECUTE p",
+            ),
+        ]) {
+            holder.heartbeat(actor)?;
+            check_priority_refusal(
+                client,
+                sql,
+                (65536, "GENERIC_INTERNAL_ERROR", "INTERNAL_ERROR"),
+            )?;
+            occupied(context, 0)?;
+        }
+        holder.heartbeat(actor)?;
         with_original_query(actor, MISSING, |waiting| {
             let queued = waiting.get(actor)?.assert_success()?;
             ensure!(queued["stats"]["state"] == "QUEUED" && waiting.open);
@@ -1484,6 +1758,18 @@ fn single_group(
                     && info["queryStats"]["executionStartTime"].is_null(),
                 "queued statement was already running: {info}"
             );
+            mixed()?;
+            occupied(context, 1)?;
+            for (client, sql) in direct {
+                holder.heartbeat(actor)?;
+                waiting.heartbeat(actor)?;
+                check_priority_refusal(
+                    client,
+                    sql,
+                    (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
+                )?;
+                occupied(context, 1)?;
+            }
             full(MISSING)?;
             full(&format!(
                 "CALL system.runtime.kill_query(query_id => '{}')",

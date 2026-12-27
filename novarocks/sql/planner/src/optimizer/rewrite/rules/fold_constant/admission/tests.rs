@@ -67,8 +67,8 @@ fn authored_nominal_and_nested_domains_decline_without_carrier_retagging() {
     for (carrier, logical) in [
         (DataType::LargeBinary, ValueLogicalType::Json),
         (DataType::LargeBinary, ValueLogicalType::Variant),
-        (DataType::Binary, ValueLogicalType::Hll),
-        (DataType::Binary, ValueLogicalType::Bitmap),
+        (DataType::Binary, ValueLogicalType::Object),
+        (DataType::Binary, ValueLogicalType::Percentile),
         (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
     ] {
         let ty = FunctionValueType::try_with_logical_type(carrier.clone(), true, logical).unwrap();

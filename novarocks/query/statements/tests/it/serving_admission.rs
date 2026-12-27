@@ -78,6 +78,7 @@ fn serving_admission_ready_and_startup_history_survive_drain() {
             ever_ready: true,
         },
     );
+    assert_eq!(admission.phase().state.node_state_name(), "shutting_down");
     assert_eq!(
         admission.register_session(|| panic!("session opened during drain")),
         Err::<(), _>(CoordinatorAdmissionError::Draining),
@@ -91,4 +92,5 @@ fn serving_admission_ready_and_startup_history_survive_drain() {
             ever_ready: true,
         },
     );
+    assert_eq!(admission.phase().state.node_state_name(), "shutting_down");
 }

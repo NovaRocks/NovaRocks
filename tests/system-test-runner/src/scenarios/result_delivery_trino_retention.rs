@@ -75,7 +75,7 @@ impl Scenario for RetainedRoot {
     }
     fn name(&self) -> &'static str {
         match self.mode {
-            ProtocolMode::Retention => "result-delivery/producer-exit-participation-retention",
+            ProtocolMode::Retention => "result-delivery/producer-exit-node-execution-retention",
             ProtocolMode::ZeroAck => "result-delivery/installed-root-zero-ack-normal-wire",
             ProtocolMode::FinalAckInterference => {
                 "result-delivery/installed-root-replay-final-ack-interference"
@@ -85,7 +85,7 @@ impl Scenario for RetainedRoot {
         }
     }
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
-        let mut launch = ScenarioLaunchConfig {
+        Ok(ScenarioLaunchConfig {
             rpc_root_reply_fault: Some(CrossProcessRootReplyFaultConfig {
                 backend_indices: (0..3).collect(),
                 bounds: RootReplyFaultBounds::default(),
@@ -94,19 +94,7 @@ impl Scenario for RetainedRoot {
                 backend_retained_byte_limits: (0..3).map(|index| (index, 1024 * 1024)).collect(),
             },
             ..ScenarioLaunchConfig::default()
-        };
-        if self.mode == ProtocolMode::MinimumNewRow {
-            use novarocks_cluster_harness::{RoleFile, RoleTarget};
-            for index in 0..WORKERS {
-                launch.config_overlay.set(
-                    RoleTarget::Be(index),
-                    RoleFile::Sidecar,
-                    "novarocks.runtime.root-result-producer-positions",
-                    "4097".to_owned(),
-                );
-            }
-        }
-        Ok(launch)
+        })
     }
     fn test_session_plan(
         &self,
@@ -226,7 +214,7 @@ impl Scenario for RetainedRoot {
                     Instant::now() < deadline
                         && census_samples.len() < MAX_SAMPLES
                         && !worker.as_ref().unwrap().is_finished(),
-                    "producer exit/retained Root original phase expired"
+                    "published End/retained Root original phase expired"
                 );
                 if held.is_none() {
                     held = control.observation().original_hold;
@@ -244,15 +232,13 @@ impl Scenario for RetainedRoot {
                         }
                         r["channels"] == 1
                             && r["terminal_task_records"] == 1
-                            && r["producers_running"] == 0
-                            && r["producers_exited"] == 1
                             && r["ends_published"] == 1
                             && r["ends_acknowledged"] == 0
                             && r["sealed"] == 0
                             && r["data_positions"] == 2
                             && r["segments"] == 2
                             && r["payload_bytes"] == shape.bytes() as u64
-                            && r["metadata_bytes"] > 0
+                            && r["queued_bytes"] >= r["payload_bytes"]
                     })
                 });
                 census_samples.push(json!({"elapsed_micros":epoch.elapsed().as_micros(),"roots":roots,"matches":matches}));
@@ -389,41 +375,39 @@ impl Scenario for RetainedRoot {
                 .handle()
                 .drain_query_lifecycle_statement_binding(observation, deadline)
         });
-        let accepted_end_ack = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
+        let release = if self.mode == ProtocolMode::MinimumNewRow && verified.is_ok() {
             (|| -> Result<()> {
-                use novarocks_observation_markers::ROOT_ACK_ACCEPTED;
+                use novarocks_observation_markers::{
+                    NODE_EXECUTION_RELEASE_APPLIED, ROOT_ACK_ACCEPTED,
+                };
                 let identity = released
                     .as_ref()
                     .context("original Root identity is absent")?;
                 let log = context
                     .handle()
                     .be_stdout_contents(identity.backend_index, 2 * 1024 * 1024)?;
-                let identity_field = format!("root={}", identity.root);
-                let attempt_field = format!(
-                    "attempt={}",
-                    identity.root.query_execution_id().attempt_id().get()
+                let execution = identity.root.query_execution_id();
+                let release = format!(
+                    "{NODE_EXECUTION_RELEASE_APPLIED} execution_id={}:{}:{} coordinator={} backend={}",
+                    execution.query_id().high(),
+                    execution.query_id().low(),
+                    execution.attempt_id().get(),
+                    identity.caller,
+                    identity.root.worker_process_id(),
                 );
-                let receipt = log
-                    .lines()
-                    .find(|line| {
-                        line.contains(ROOT_ACK_ACCEPTED)
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == identity_field)
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == attempt_field)
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == "requested=3")
-                            && line
-                                .split_ascii_whitespace()
-                                .any(|field| field == "accepted_consumed=3")
-                    })
-                    .context(
-                        "original BE did not accept the Coordinator ACK for the observed End",
-                    )?;
-                evidence["accepted_end_ack"] = json!(receipt);
+                ensure!(
+                    log.lines().any(|line| line == release),
+                    "original BE did not apply Release for the observed execution"
+                );
+                evidence["node_release"] = json!(release);
+                // Release may seal the channel before the final ACK arrives.
+                // FinalAckInterference checks acceptance and replay on a held Root.
+                let receipt = format!(
+                    "{ROOT_ACK_ACCEPTED} root={} attempt={} requested=3 accepted_consumed=3",
+                    identity.root,
+                    execution.attempt_id().get(),
+                );
+                evidence["accepted_end_ack"] = json!(log.lines().find(|line| *line == receipt));
                 Ok(())
             })()
         } else {
@@ -439,7 +423,7 @@ impl Scenario for RetainedRoot {
         let proxy = control.observation();
         evidence["proxy_after_shutdown"] = serde_json::to_value(&proxy)?;
         let owners = check_joined_proxy(&proxy, self.mode);
-        let owners = combine(combine(owners, before_serialized), accepted_end_ack);
+        let owners = combine(combine(owners, before_serialized), release);
         let recorded = write(context, &evidence);
         let result = combine(
             combine(
@@ -601,6 +585,12 @@ fn check_joined_proxy(proxy: &RootReplyFaultObservation, mode: ProtocolMode) -> 
             && proxy.joined_connections > 0,
         "original proxy listener/child/connection/byte owners did not join cleanly"
     );
+    if mode == ProtocolMode::MinimumNewRow {
+        ensure!(
+            proxy.target_last_ack_consumed == Some(3),
+            "original Coordinator did not send an ACK-only request for End 3"
+        );
+    }
     if mode == ProtocolMode::FinalAckInterference {
         ensure!(
             proxy.target_consumed_positive_requests == 0,

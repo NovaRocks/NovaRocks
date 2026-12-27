@@ -24,12 +24,11 @@
 
 use std::sync::Arc;
 
-use crate::catalog_application::query_catalog::CatalogServiceSource;
 use crate::query_execution::kernels::ViewExecutionKernel;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorRequestContext, ConnectorViewRequest,
 };
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogName, ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
     ConnectorViewDefinition, ConnectorViewDialect, ConnectorViewIdentity, CreateOrReplacePolicy,
     DropPolicy,
@@ -38,11 +37,12 @@ use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
 use novarocks_query::view::{
-    CreateExternalViewRequest, ResolvedExternalView, ViewColumnDefinition,
-    ViewDefinitionAnalysisRequest, ViewEngine, ViewTarget,
+    CreateExternalViewRequest, ResolvedExternalView, ViewEngine, ViewTarget,
 };
 #[cfg(test)]
 use novarocks_query::view::{ViewCommand, ViewRequestContext, ViewService, ViewStatementResult};
+use novarocks_sql::compiler::SqlCapturedCatalogPreparation;
+use novarocks_sql::sql_mode::StatementSessionEnvironment;
 
 #[derive(Clone, Copy, Debug, Default)]
 #[cfg(test)]
@@ -65,20 +65,40 @@ impl ViewService for EmptyViewService {
         Err("view service is not injected".to_string().into())
     }
 
+    fn analyze_create(
+        &self,
+        _engine: &dyn ViewEngine,
+        _pending: novarocks_query::view::PendingViewCreation,
+        _preparation: SqlCapturedCatalogPreparation,
+        _statement_session: Option<&StatementSessionEnvironment>,
+    ) -> Result<novarocks_query::view::PreparedViewCreation, novarocks_query::api::CommandError>
+    {
+        Err("view service is not injected".to_string().into())
+    }
+
+    fn publish_create(
+        &self,
+        _engine: &dyn novarocks_query::view::ViewEngine,
+        _prepared: novarocks_query::view::PreparedViewCreation,
+        _source: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        Err("view service is not injected".to_string().into())
+    }
+
+    fn publish_transfer(
+        &self,
+        _engine: &dyn ViewEngine,
+        _prepared: novarocks_query::view::PreparedViewTransfer,
+        _source: &str,
+        _context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        Err("view service is not injected".to_string().into())
+    }
+
     fn drop_database(&self, _catalog: &str, _database: &str) -> Result<(), String> {
         Ok(())
     }
-}
-
-/// The exact leaf dependencies needed by external view metadata operations.
-/// This deliberately stays narrower than either a session or an application
-/// aggregate, so coordinator composition can pass its typed view kernel directly.
-trait ViewExecutionContext: CatalogServiceSource + Send + Sync {
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog;
-    fn connector_control(
-        &self,
-    ) -> &dyn novarocks_connector_api::connector::ConnectorControlRegistry;
-    fn catalog_application(&self) -> Option<&dyn novarocks_catalog::CatalogApplicationPort>;
 }
 
 /// Coordinator's connector/Catalog implementation of the query-application
@@ -95,31 +115,105 @@ impl CoordinatorViewEngine {
     }
 }
 
-impl CatalogServiceSource for CoordinatorViewEngine {
-    fn catalog_service(
-        &self,
-    ) -> &Arc<crate::catalog_application::query_catalog::QueryCatalogService> {
-        self.kernel.catalog_service()
-    }
-}
-
-impl ViewExecutionContext for CoordinatorViewEngine {
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog {
-        self.kernel.function_catalog().as_ref()
-    }
-
-    fn connector_control(
-        &self,
-    ) -> &dyn novarocks_connector_api::connector::ConnectorControlRegistry {
-        self.kernel.connector_control().as_ref()
-    }
-
-    fn catalog_application(&self) -> Option<&dyn novarocks_catalog::CatalogApplicationPort> {
-        self.kernel.catalog_application().map(Arc::as_ref)
-    }
-}
-
 impl ViewEngine for CoordinatorViewEngine {
+    fn observe_view(
+        &self,
+        target: &ViewTarget,
+        purpose: novarocks_query::view::ViewObservation,
+        context: &ConnectorRequestContext,
+    ) -> Result<Option<novarocks_query::view::ViewObject>, novarocks_query::api::CommandError> {
+        use crate::connector::mutation::command_error_from_connector as command_error;
+        use novarocks_connector_api::connector::{ConnectorTableRequest, ConnectorTableResolution};
+        use novarocks_connector_types::{ConnectorObjectKind, ConnectorTableIdentity};
+        use novarocks_query::view::{ViewObject, ViewObservation};
+
+        let pin = crate::connector::metadata_binding_typed(
+            self.kernel.connector_control().as_ref(),
+            &target.catalog,
+        )
+        .map_err(command_error)?;
+        let context = crate::connector::context_for_planning_pin_typed(&pin, context.clone())
+            .map_err(command_error)?;
+        let binding = pin.binding();
+        let views = binding.view_metadata().ok_or_else(|| {
+            command_error(ConnectorError::new(
+                ConnectorErrorKind::Unsupported,
+                "connector control generation does not declare view metadata",
+            ))
+        })?;
+        let catalog_name = binding.descriptor().catalog_name.clone();
+        let request = ConnectorViewRequest {
+            view: ConnectorViewIdentity {
+                catalog_name: catalog_name.clone(),
+                namespace: target.database.as_str().into(),
+                view: target.view.as_str().into(),
+            },
+            context: context.clone(),
+        };
+        let observed = match purpose {
+            ViewObservation::Transfer => views
+                .identify_view(request)
+                .map_err(command_error)?
+                .map(|(kind, uuid)| (kind, Some(uuid))),
+            ViewObservation::CreateIfAbsent => views
+                .classify_view(request)
+                .map_err(command_error)?
+                .map(|kind| (kind, None)),
+        };
+        if let Some((kind, uuid)) = observed {
+            return Ok(Some(match kind {
+                ConnectorObjectKind::View => ViewObject::View { uuid },
+                ConnectorObjectKind::MaterializedView { .. } => ViewObject::MaterializedView,
+                ConnectorObjectKind::Table => ViewObject::Table,
+            }));
+        }
+        if matches!(purpose, ViewObservation::Transfer) {
+            return Ok(None);
+        }
+        let exists = binding
+            .metadata()
+            .table_exists(ConnectorTableRequest {
+                table: ConnectorTableIdentity {
+                    catalog_name,
+                    namespace: target.database.as_str().into(),
+                    table: target.view.as_str().into(),
+                },
+                resolution: ConnectorTableResolution::StrictBaseTable,
+                context,
+            })
+            .map_err(command_error)?;
+        Ok(exists.then_some(ViewObject::Table))
+    }
+
+    fn set_view_owner(
+        &self,
+        target: &ViewTarget,
+        expected_uuid: [u8; 16],
+        owner: &str,
+        context: &ConnectorRequestContext,
+    ) -> Result<(), novarocks_query::api::CommandError> {
+        let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
+            novarocks_query::api::CommandError::from_failure_cause(
+                novarocks_failure_types::SharedFailureCause::new(error),
+            )
+        })?;
+        crate::connector::mutation::execute_catalog_mutation_for_command(
+            self.kernel.connector_control().as_ref(),
+            &catalog_name,
+            ConnectorCatalogMutationOperation::SetViewOwner {
+                view: ConnectorViewIdentity {
+                    catalog_name: catalog_name.clone(),
+                    namespace: target.database.as_str().into(),
+                    view: target.view.as_str().into(),
+                },
+                expected_uuid,
+                owner: owner.into(),
+            },
+            context.clone(),
+        )
+        .map(|_| ())
+    }
+
     fn create_external_view(
         &self,
         request: CreateExternalViewRequest,
@@ -134,17 +228,18 @@ impl ViewEngine for CoordinatorViewEngine {
             })
             .collect::<Vec<_>>()
             .into();
-        let instance_id = ConnectorInstanceId::parse(&request.target.catalog).map_err(|error| {
+        let catalog_name = CatalogName::parse(&request.target.catalog).map_err(|error| {
             novarocks_query::api::CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(error),
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
-            self.connector_control(),
-            &instance_id,
+            self.kernel.connector_control().as_ref(),
+            &catalog_name,
             ConnectorCatalogMutationOperation::CreateView {
+                execution_mode: request.execution_mode,
                 view: ConnectorViewIdentity {
-                    instance_id: instance_id.clone(),
+                    catalog_name: catalog_name.clone(),
                     namespace: Arc::from(request.target.database),
                     view: Arc::from(request.target.view),
                 },
@@ -180,17 +275,17 @@ impl ViewEngine for CoordinatorViewEngine {
         context: &ConnectorRequestContext,
         policy: DropPolicy,
     ) -> Result<(), novarocks_query::api::CommandError> {
-        let instance_id = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+        let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
             novarocks_query::api::CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(error),
             )
         })?;
         crate::connector::mutation::execute_catalog_mutation_for_command(
-            self.connector_control(),
-            &instance_id,
+            self.kernel.connector_control().as_ref(),
+            &catalog_name,
             ConnectorCatalogMutationOperation::DropView {
                 view: ConnectorViewIdentity {
-                    instance_id: instance_id.clone(),
+                    catalog_name: catalog_name.clone(),
                     namespace: Arc::from(target.database.as_str()),
                     view: Arc::from(target.view.as_str()),
                 },
@@ -206,9 +301,11 @@ impl ViewEngine for CoordinatorViewEngine {
         target: &ViewTarget,
         context: &ConnectorRequestContext,
     ) -> Result<Option<ResolvedExternalView>, novarocks_query::api::CommandError> {
-        let planning_pin =
-            crate::connector::metadata_binding_typed(self.connector_control(), &target.catalog)
-                .map_err(crate::connector::mutation::command_error_from_connector)?;
+        let planning_pin = crate::connector::metadata_binding_typed(
+            self.kernel.connector_control().as_ref(),
+            &target.catalog,
+        )
+        .map_err(crate::connector::mutation::command_error_from_connector)?;
         let context =
             crate::connector::context_for_planning_pin_typed(&planning_pin, context.clone())
                 .map_err(crate::connector::mutation::command_error_from_connector)?;
@@ -219,12 +316,12 @@ impl ViewEngine for CoordinatorViewEngine {
                 "connector control generation does not declare view metadata",
             ))
         })?;
-        let instance_id = binding.descriptor().instance_id.clone();
+        let catalog_name = binding.descriptor().catalog_name.clone();
         match crate::connector::schema_creation::load_coordinator_view(
             capability.as_ref(),
             ConnectorViewRequest {
                 view: ConnectorViewIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: Arc::from(target.database.as_str()),
                     view: Arc::from(target.view.as_str()),
                 },
@@ -243,69 +340,17 @@ impl ViewEngine for CoordinatorViewEngine {
 
     fn analyze_view_definition(
         &self,
-        request: ViewDefinitionAnalysisRequest<'_>,
-        context: &ConnectorRequestContext,
-    ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
-        let catalog_service_snapshot =
-            crate::catalog_application::query_catalog::catalog_service_snapshot(self);
-        let provider =
-            crate::catalog_application::query_materializer::build_catalog_service_provider(
-                Some(request.catalog),
-                &catalog_service_snapshot,
-                self.connector_control(),
-                context.clone(),
-                novarocks_sql::planning::catalog::TableLookupMode::SchemaOnly,
-                self.catalog_application(),
-            );
-        let control =
-            crate::query_execution::planning::sql_compile_control_from_connector_request(context);
-        let provider = provider
-            .with_local_views(request.local_views.clone())
-            .with_system_relations(self.kernel.system_relations().clone());
-        let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
-            request.query,
-            Some(request.catalog),
-            request.database,
-            &control,
-        )?;
-        let qualifications = provider.observe_catalog_qualifications(&candidates)?;
-        let mut preparation =
-            novarocks_sql::compiler::SqlCapturedCatalogPreparation::try_new_definition_with_qualifications(
-                request.query.clone(),
-                request.catalog,
-                request.database,
-                Some(novarocks_catalog_types::naming::TableIdentity {
-                    catalog: request.target.catalog.clone(),
-                    namespace: request.target.database.clone(),
-                    table: request.target.view.clone(),
-                }),
-                control.clone(),
-                qualifications,
-            )?;
-        while !preparation.needs().is_empty() {
-            let facts = preparation
-                .needs()
-                .iter()
-                .map(|need| {
-                    provider.resolve_relation_fact_sync_with_coverage(
-                        need,
-                        preparation.needs().iter().any(|candidate| {
-                            candidate.version().is_some() && candidate.relation() == need.relation()
-                        }),
-                    )
-                })
-                .collect::<Result<Vec<_>, novarocks_sql::compiler::SqlCompileError>>()?;
-            preparation = preparation.continue_catalog(facts.into_boxed_slice())?;
-        }
-        provider.seal_catalog_observations();
+        preparation: SqlCapturedCatalogPreparation,
+        statement_session: Option<&StatementSessionEnvironment>,
+    ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError> {
         preparation
-            .analyze_view_definition(
-                self.function_catalog(),
+            .analyze_view_definition_with_access(
+                self.kernel.function_catalog().as_ref(),
                 Arc::clone(self.kernel.sealed_functions()),
                 self.kernel.constant_policy(),
-                request.statement_session,
+                statement_session,
             )
-            .map(|columns| columns.into_vec())
+            .map(|(columns, reads)| (columns.into_vec(), reads))
     }
 }
 
@@ -327,6 +372,7 @@ fn resolved_external_view(
         &view.definition.default_namespace,
     )?;
     Ok(ResolvedExternalView {
+        execution_mode: view.execution_mode,
         definition,
         comment: view.comment.map(|comment| comment.to_string()),
         properties: view
@@ -347,6 +393,26 @@ mod tests {
     struct FakeViewEngine;
 
     impl ViewEngine for FakeViewEngine {
+        fn observe_view(
+            &self,
+            _target: &ViewTarget,
+            _purpose: novarocks_query::view::ViewObservation,
+            _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        ) -> Result<Option<novarocks_query::view::ViewObject>, novarocks_query::api::CommandError>
+        {
+            unreachable!("unexpected view observation")
+        }
+
+        fn set_view_owner(
+            &self,
+            _target: &ViewTarget,
+            _expected_uuid: [u8; 16],
+            _owner: &str,
+            _context: &novarocks_connector_api::connector::ConnectorRequestContext,
+        ) -> Result<(), novarocks_query::api::CommandError> {
+            unreachable!("unexpected view transfer")
+        }
+
         fn create_external_view(
             &self,
             _request: CreateExternalViewRequest,
@@ -374,9 +440,10 @@ mod tests {
 
         fn analyze_view_definition(
             &self,
-            _request: ViewDefinitionAnalysisRequest<'_>,
-            _context: &ConnectorRequestContext,
-        ) -> Result<Vec<ViewColumnDefinition>, novarocks_sql::compiler::SqlCompileError> {
+            _preparation: SqlCapturedCatalogPreparation,
+            _statement_session: Option<&StatementSessionEnvironment>,
+        ) -> Result<novarocks_query::view::ViewAnalysis, novarocks_sql::compiler::SqlCompileError>
+        {
             unreachable!("empty view service must not access the engine")
         }
     }
@@ -389,8 +456,9 @@ mod tests {
             view: "daily_sales".to_string(),
         };
         let request = CreateExternalViewRequest {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             target: target.clone(),
-            columns: vec![ViewColumnDefinition {
+            columns: vec![novarocks_query::view::ViewColumnDefinition {
                 name: "sale_count".into(),
                 value_type: novarocks_scalar_types::FunctionValueType::new(
                     arrow::datatypes::DataType::Int64,
@@ -410,6 +478,7 @@ mod tests {
             properties: vec![],
         };
         let resolved = ResolvedExternalView {
+            execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
             definition: request.definition.clone(),
             comment: request.comment.clone(),
             properties: HashMap::new(),
@@ -417,7 +486,6 @@ mod tests {
         let context = ViewRequestContext {
             current_catalog: Some("rest"),
             current_database: "analytics",
-            statement_session: None,
             connector_context: None,
         };
 
@@ -433,7 +501,6 @@ mod tests {
         let ctx = ViewRequestContext {
             current_catalog: None,
             current_database: "db",
-            statement_session: None,
             connector_context: None,
         };
         let sql = "CREATE VIEW v AS SELECT 1";
@@ -442,7 +509,9 @@ mod tests {
         else {
             panic!("expected view statement");
         };
-        let command = novarocks_query::view::ViewCommand::trino_create(sql, &statement).unwrap();
+        let command =
+            novarocks_query::view::ViewCommand::trino_create(sql, &statement, "alice".into())
+                .unwrap();
         assert!(
             service
                 .execute_command(&engine, command, ctx)

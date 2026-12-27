@@ -19,7 +19,7 @@
 
 #[cfg(test)]
 use crate::kernel_control::internal;
-use crate::kernel_control::{compile_failure, invalid, type_failure};
+use crate::kernel_control::{RegexpPhase, compile_failure, invalid, type_failure};
 use crate::{
     EvaluatedArgument, KernelEvaluationControl, KernelFailure, MAX_UNOBSERVED_KERNEL_WORK,
     Selection,
@@ -33,7 +33,7 @@ mod constant_tests;
 #[cfg(test)]
 mod selected_null_tests;
 
-/// Bounded runtime observation shared by builtins and external pure providers.
+/// Bounded runtime observation shared by builtins and external pure connectors.
 /// The first refusal is latched through all subsequent operations. This scope
 /// observes owned work; it neither grants memory nor observes library internals.
 pub struct EvaluationCheckpoints<'a> {
@@ -54,7 +54,7 @@ impl<'a> EvaluationCheckpoints<'a> {
     }
 
     /// Record a whole observed segment, respecting the same checkpoint interval.
-    pub(crate) fn advance(&mut self, mut units: usize) -> Result<(), KernelFailure> {
+    pub fn advance(&mut self, mut units: usize) -> Result<(), KernelFailure> {
         if let Some(refusal) = &self.refusal {
             return Err(refusal.clone());
         }
@@ -71,7 +71,7 @@ impl<'a> EvaluationCheckpoints<'a> {
 
     /// Charge the borrowed text once and observe both sides of a pure parser.
     /// A refusal on return precedes any data error the caller might catch.
-    pub(crate) fn parse_text<T>(
+    pub fn parse_text<T>(
         &mut self,
         text: &str,
         parse: impl FnOnce(&str) -> T,
@@ -84,7 +84,7 @@ impl<'a> EvaluationCheckpoints<'a> {
     }
 
     /// Latch an outer failure from an operation using this scope.
-    pub(crate) fn refuse(&mut self, cause: KernelFailure) -> KernelFailure {
+    pub fn refuse(&mut self, cause: KernelFailure) -> KernelFailure {
         self.refusal.get_or_insert(cause).clone()
     }
 
@@ -99,27 +99,40 @@ impl<'a> EvaluationCheckpoints<'a> {
         self.pending = 0;
         Ok(())
     }
-    pub(crate) fn control(&self) -> &'a dyn KernelEvaluationControl {
+    pub fn control(&self) -> &'a dyn KernelEvaluationControl {
         self.control
     }
 
-    pub(crate) fn regexp_search_progress(&mut self, offset: usize) -> Result<(), KernelFailure> {
-        self.flush()?;
-        if let Err(cause) = self.control.regexp_search_progress(offset) {
+    pub fn regexp_progress(
+        &mut self,
+        phase: RegexpPhase,
+        offset: usize,
+    ) -> Result<(), KernelFailure> {
+        #[cfg(novarocks_dev_controls)]
+        let held = self.refusal.is_none() && self.control.before_regexp_flush(phase, offset);
+        if let Err(cause) = self.flush() {
+            #[cfg(novarocks_dev_controls)]
+            if held && matches!(cause, KernelFailure::Cancelled) {
+                self.control
+                    .regexp_flush_refused(phase, offset, self.pending);
+            }
+            return Err(cause);
+        }
+        if let Err(cause) = self.control.regexp_progress(phase, offset) {
             self.refusal = Some(cause.clone());
             return Err(cause);
         }
         Ok(())
     }
 
-    pub(crate) fn regexp_search_stopped(&self, offset: usize) {
+    pub fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         if self
             .refusal
             .as_ref()
             .is_some_and(|cause| cause.failure_fact().class() == FailureClass::Control)
         {
-            self.control.regexp_search_stopped(offset);
+            self.control.regexp_stopped(phase, offset);
         }
     }
 
@@ -247,6 +260,37 @@ pub fn validate_argument_observed(
     work.finish_result(result)
 }
 
+pub use novarocks_value_arrays::hydrate::{RequiredValueCheck, required_value_check};
+
+pub fn required_input_null() -> KernelFailure {
+    invalid("non-null argument contains a selected SQL NULL")
+}
+
+fn check_top_level(
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    work: &mut EvaluationCheckpoints<'_>,
+) -> Result<(), KernelFailure> {
+    for row in selection.iter() {
+        if logical_is_null(array.as_ref(), row, 1, work)? {
+            return Err(required_input_null());
+        }
+    }
+    Ok(())
+}
+
+/// The proven flat input has only a top-level non-null promise.
+pub fn validate_non_null_input_observed(
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    control: &dyn KernelEvaluationControl,
+) -> Result<(), KernelFailure> {
+    control.checkpoint(0)?;
+    let mut work = EvaluationCheckpoints::new(control);
+    let result = check_top_level(array, selection, &mut work);
+    work.finish_result(result)
+}
+
 /// Validate the demanded values of the original root input after its physical
 /// carrier was proved. The batch proof is independent of this row selection.
 pub fn validate_required_input_rows_observed(
@@ -259,11 +303,7 @@ pub fn validate_required_input_rows_observed(
     let mut work = EvaluationCheckpoints::new(control);
     let result = (|| {
         if !ty.nullable() {
-            for row in selection.iter() {
-                if logical_is_null(array.as_ref(), row, 1, &mut work)? {
-                    return Err(invalid("non-null argument contains a selected SQL NULL"));
-                }
-            }
+            check_top_level(array, selection, &mut work)?;
         }
         novarocks_value_arrays::hydrate::validate_required_rows_in_proven_carrier_observed(
             array,
@@ -344,7 +384,7 @@ pub fn inspect_logical_null(
     })
 }
 
-pub(crate) fn logical_is_null(
+pub fn logical_is_null(
     array: &dyn Array,
     row: usize,
     depth: usize,

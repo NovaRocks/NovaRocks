@@ -15,35 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-local catalog runtimes materialized by a backend.
+//! Connector-local catalog runtimes materialized by a backend.
 //!
 //! `CatalogProperties` is the complete, immutable coordinator contribution.  A
-//! materializer is selected from the backend's startup-sealed provider set and
+//! materializer is selected from the backend's startup-sealed connector set and
 //! may combine that contribution with local credentials, clients, and resource
 //! limits.  Neither those local facts nor a process-local runtime identity
 //! travel over the query wire.
 
 use std::sync::Arc;
 
-use super::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorProviderId};
+use super::{CatalogHandle, CatalogProperties, ConnectorError, ConnectorName};
 
 /// One exact backend-local catalog materialization.
 ///
-/// The trait intentionally exposes only immutable identity.  Provider-owned
+/// The trait intentionally exposes only immutable identity.  Connector-owned
 /// execution capabilities remain behind the runtime until their
 /// read/write callers have resolved this exact handle through the query lease.
 pub trait CatalogRuntime: Send + Sync {
     fn handle(&self) -> &CatalogHandle;
 
-    fn provider_id(&self) -> ConnectorProviderId;
+    fn connector_name(&self) -> ConnectorName;
 }
 
-/// Startup-composed provider materializer for one catalog kind.
+/// Startup-composed connector materializer for one catalog kind.
 ///
-/// Implementations must reject a mismatched provider kind and must not obtain
+/// Implementations must reject a mismatched connector kind and must not obtain
 /// catalog properties from any source other than the supplied immutable value.
 pub trait CatalogRuntimeMaterializer: Send + Sync {
-    fn provider_id(&self) -> ConnectorProviderId;
+    fn connector_name(&self) -> ConnectorName;
 
     fn materialize(
         &self,

@@ -18,7 +18,7 @@
 //! Flat CREATE-time persistence facts projected from SQL analysis.
 //!
 //! These values preserve semantic order and occurrence qualification without
-//! exposing or copying the analyzer tree. Provider stable identities
+//! exposing or copying the analyzer tree. Connector stable identities
 //! are intentionally absent: the application joins them from the exact
 //! CREATE-time observations.
 
@@ -34,10 +34,9 @@ use novarocks_scalar_types::{
     AggregateStateArgumentContract, CanonicalFactWriter, DecimalOverflowPolicy,
     FunctionArgumentType, FunctionValueType, PartitionHashAlgorithm, ValueTypeRef,
 };
+use novarocks_sql_parser::ast::AstVec;
 
-use crate::analysis::{
-    ExprKind, LiteralValue, QueryBody, Relation, ResolvedQuery, SortItem, TypedExpr,
-};
+use crate::analysis::{ExprKind, LiteralValue, QueryBody, Relation, ResolvedQuery, TypedExpr};
 use crate::analyze_error::AnalyzeError;
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnId;
@@ -163,7 +162,7 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
         self.read_selection
     }
 
-    /// Stable SQL occurrence identity. The provider authors the object identity.
+    /// Stable SQL occurrence identity. The connector authors the object identity.
     pub fn canonical_bytes(&self) -> Vec<u8> {
         let mut writer = CanonicalFactWriter::new("novarocks.sql.mv-occurrence", 1);
         writer.u32(self.occurrence_id.get());
@@ -181,7 +180,7 @@ impl SqlMvPersistenceRelationOccurrenceFacts {
     }
 
     /// Every exact requested leaf, including fields below an independently
-    /// consumed subtree. The provider declares how that specific path reads.
+    /// consumed subtree. The connector declares how that specific path reads.
     pub fn proof_paths(&self) -> &[SqlMvFieldPath] {
         &self.proof_paths
     }
@@ -209,8 +208,8 @@ impl SqlMvFieldCoordinate {
     }
 }
 
-/// A provider projection request in one analyzed scan's exact schema.
-/// Only the provider's field IDs and type facts carry durable identity.
+/// A connector projection request in one analyzed scan's exact schema.
+/// Only the connector's field IDs and type facts carry durable identity.
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub struct SqlMvFieldPath {
     fields: Vec<SqlMvFieldCoordinate>,
@@ -255,7 +254,6 @@ pub enum SqlMvUseLocation {
     OrderBy(u32),
     JoinCondition,
     ScalarProbe(u32),
-    RelationMarkProjection(u32, u32),
     RelationMarkPredicate(u32),
     PredicateProbe(u32),
 }
@@ -270,11 +268,12 @@ pub enum SqlMvFieldSources {
         occurrence: SqlMvRelationOccurrenceId,
         path: SqlMvFieldPath,
     },
-    Arguments(Vec<Arc<Self>>),
+    Arguments(AstVec<Arc<Self>>),
     UnionAll([Arc<Self>; 2]),
 }
 
 impl SqlMvFieldSources {
+    #[recursive::recursive]
     fn map_fields(&self, transform: &impl Fn(&mut SqlMvFieldPath)) -> Arc<SqlMvFieldSources> {
         Arc::new(match self {
             Self::Empty => Self::Empty,
@@ -298,6 +297,7 @@ impl SqlMvFieldSources {
         })
     }
 
+    #[recursive::recursive]
     fn collect_fields<'a>(
         &'a self,
         seen: &mut BTreeSet<*const Self>,
@@ -583,7 +583,14 @@ pub(super) fn project_aggregate_state_table_layout(
         .filter(|column| !column.is_internal)
         .zip(names)
         .map(|(column, name)| {
-            state_column(name.clone(), column.value_type.clone()).map(|field| field.ddl)
+            state_column(
+                name.clone(),
+                column
+                    .value_type
+                    .with_nullable(true)
+                    .map_err(|error| AnalyzeError::internal(error.to_string()))?,
+            )
+            .map(|field| field.ddl)
         })
         .collect::<Result<Vec<_>, _>>()?;
     if visible_columns.len() != names.len() {
@@ -635,9 +642,9 @@ pub(super) fn project_aggregate_state_table_layout(
         )?);
     }
     for (ordinal, group) in select.group_by.iter().enumerate() {
-        let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-expression", 1);
+        let mut identity = CanonicalFactWriter::new("novarocks.sql.mv-group-expression", 2);
+        let mut slots = BTreeMap::new();
         identity.sequence(branches.len());
-        let mut nullable = false;
         for branch in &branches {
             let branch_group = &branch.group_by[ordinal];
             if branch_group.value_type.data_type() != group.value_type.data_type()
@@ -648,13 +655,12 @@ pub(super) fn project_aggregate_state_table_layout(
                     "aggregate UNION ALL branches have different grouping types",
                 ));
             }
-            nullable |= branch_group.value_type.nullable();
             if let Some(fan_in) = &fan_in
-                && fan_in.write_group_identity(branch_group, &binding, &mut identity)?
+                && fan_in.write_group_identity(branch_group, &binding, &mut identity, &mut slots)?
             {
                 continue;
             }
-            write_group_expression_identity(branch_group, &binding, &mut identity)?;
+            write_group_expression_identity(branch_group, &binding, &mut identity, &mut slots)?;
         }
         group_keys.push(SqlMvAggregateStateGroupKey {
             column: state_columns.len(),
@@ -662,7 +668,7 @@ pub(super) fn project_aggregate_state_table_layout(
         });
         let value_type = group
             .value_type
-            .with_nullable(nullable)
+            .with_nullable(true)
             .map_err(|error| AnalyzeError::internal(error.to_string()))?;
         state_columns.push(state_column(format!("_mv_key_{ordinal}"), value_type)?);
     }
@@ -678,6 +684,7 @@ pub(super) fn project_aggregate_state_table_layout(
     for (ordinal, call) in selected_calls.into_iter().enumerate() {
         let BoundMaintenanceCall {
             binding_signature,
+            ordinary,
             contract,
             sketch_accuracy,
         } = call;
@@ -690,7 +697,7 @@ pub(super) fn project_aggregate_state_table_layout(
         }
         calls.push(SqlMvAggregateStateCall {
             binding_signature,
-            ordinary: contract.ordinary().clone(),
+            ordinary,
             columns: (first..state_columns.len()).collect(),
             contract,
             sketch_accuracy,
@@ -713,6 +720,7 @@ pub(super) fn project_aggregate_state_table_layout(
 
 #[derive(PartialEq)]
 struct BoundMaintenanceCall {
+    ordinary: PersistentAggregateContract,
     binding_signature: Vec<u8>,
     contract: AggregateMaintenanceContract,
     sketch_accuracy: Option<crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy>,
@@ -761,9 +769,10 @@ fn bound_maintenance_calls(
                 accuracy.as_ref(),
             )
             .map_err(|error| unsupported_private_state(error.to_string()))?;
-            let sketch_accuracy = if binding.function_id.as_str()
-                == "builtin.aggregate/approx_distinct/v1"
-            {
+            let sketch_accuracy = if matches!(
+                binding.aggregate_semantics(),
+                Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+            ) {
                 match accuracy {
                     Some(FunctionArgument::Value { value_type, constant: Some(value) }) => Some(
                         crate::planning::mv_aggregate_layout::SqlMvAggregateSketchAccuracy::try_new(value_type, value)
@@ -775,6 +784,9 @@ fn bound_maintenance_calls(
                 None
             };
             calls.push(BoundMaintenanceCall {
+                ordinary: PersistentAggregateContract::from_binding(binding).ok_or_else(|| {
+                    AnalyzeError::internal("MV aggregate lacks its selected state contract")
+                })?,
                 binding_signature: aggregate_binding_signature(binding)?,
                 contract,
                 sketch_accuracy,
@@ -843,6 +855,7 @@ impl<'a> AggregateFanIn<'a> {
         group: &TypedExpr,
         binding: &ProjectionBuilder,
         identity: &mut CanonicalFactWriter,
+        slots: &mut BTreeMap<FieldUse, u64>,
     ) -> Result<bool, AnalyzeError> {
         let group = unwrap_nested(group);
         let ExprKind::ColumnRef { column_id, .. } = &group.kind else {
@@ -889,20 +902,23 @@ impl<'a> AggregateFanIn<'a> {
                 .first()
                 .ok_or_else(inexact)?;
             identity.value_type(output.value_type.value_type());
-            write_group_source_identity(field, identity);
+            write_group_source_identity(field.clone(), identity, slots);
         }
         Ok(true)
     }
 }
 
-fn write_group_source_identity(field: &FieldUse, identity: &mut CanonicalFactWriter) {
+/// Number paths in first-use order within one grouping key across all inputs.
+/// The binding records which field each use reads. The layout only needs to
+/// distinguish repeated uses of one field from uses of distinct fields.
+fn write_group_source_identity(
+    field: FieldUse,
+    identity: &mut CanonicalFactWriter,
+    slots: &mut BTreeMap<FieldUse, u64>,
+) {
+    let next = slots.len() as u64;
     identity.u32(1);
-    identity.u32(field.occurrence_id.get());
-    identity.sequence(field.path.fields.len());
-    for coordinate in &field.path.fields {
-        identity.u32(coordinate.ordinal);
-        identity.text(&coordinate.name);
-    }
+    identity.u64(*slots.entry(field).or_insert(next));
 }
 
 #[recursive::recursive]
@@ -910,19 +926,29 @@ fn write_group_expression_identity(
     expression: &TypedExpr,
     binding: &ProjectionBuilder,
     identity: &mut CanonicalFactWriter,
+    slots: &mut BTreeMap<FieldUse, u64>,
 ) -> Result<(), AnalyzeError> {
     let expression = unwrap_nested(expression);
     identity.value_type(expression.value_type.value_type());
+    // Resolve a direct ROW field before visiting its implementation arguments.
+    // Only the leaf's value type belongs to this key, including its nullability.
+    if let Some(lineage) = path_lineage(expression, binding)?
+        && lineage.passthrough
+        && lineage.fields.len() == 1
+    {
+        let field = lineage
+            .fields
+            .into_iter()
+            .next()
+            .expect("checked one lineage path");
+        write_group_source_identity(field, identity, slots);
+        return Ok(());
+    }
     match &expression.kind {
-        ExprKind::ColumnRef { column_id, .. } => {
-            let lineage = column_lineage(*column_id, binding)?;
-            if !lineage.passthrough || lineage.fields.len() != 1 {
-                return Err(unsupported_private_state(
-                    "aggregate grouping column has no exact source lineage",
-                ));
-            }
-            let field = lineage.fields.first().expect("checked one lineage path");
-            write_group_source_identity(field, identity);
+        ExprKind::ColumnRef { .. } => {
+            return Err(unsupported_private_state(
+                "aggregate grouping column has no exact source lineage",
+            ));
         }
         ExprKind::FunctionCall {
             binding: function,
@@ -936,7 +962,7 @@ fn write_group_expression_identity(
             identity.boolean(*distinct);
             identity.sequence(args.len());
             for arg in args {
-                write_group_expression_identity(arg, binding, identity)?;
+                write_group_expression_identity(arg, binding, identity, slots)?;
             }
         }
         ExprKind::Cast {
@@ -954,7 +980,7 @@ fn write_group_expression_identity(
                 Some(novarocks_scalar_types::TrinoCastMode::StoreAssignment) => 4,
             });
             identity.boolean(*decimal_overflow_policy == DecimalOverflowPolicy::ReportError);
-            write_group_expression_identity(expr, binding, identity)?;
+            write_group_expression_identity(expr, binding, identity, slots)?;
         }
         ExprKind::Literal(value) => {
             identity.u32(4);
@@ -963,13 +989,13 @@ fn write_group_expression_identity(
         ExprKind::BooleanConnective { left, right, op } => {
             identity.u32(5);
             identity.text(op.sql());
-            write_group_expression_identity(left, binding, identity)?;
-            write_group_expression_identity(right, binding, identity)?;
+            write_group_expression_identity(left, binding, identity, slots)?;
+            write_group_expression_identity(right, binding, identity, slots)?;
         }
         ExprKind::IsNull { expr, negated } => {
             identity.u32(6);
             identity.boolean(*negated);
-            write_group_expression_identity(expr, binding, identity)?;
+            write_group_expression_identity(expr, binding, identity, slots)?;
         }
         ExprKind::Case {
             operand,
@@ -981,16 +1007,16 @@ fn write_group_expression_identity(
             identity.boolean(*ieee_float_equality);
             identity.boolean(operand.is_some());
             if let Some(operand) = operand {
-                write_group_expression_identity(operand, binding, identity)?;
+                write_group_expression_identity(operand, binding, identity, slots)?;
             }
             identity.sequence(when_then.len());
             for (when, then) in when_then {
-                write_group_expression_identity(when, binding, identity)?;
-                write_group_expression_identity(then, binding, identity)?;
+                write_group_expression_identity(when, binding, identity, slots)?;
+                write_group_expression_identity(then, binding, identity, slots)?;
             }
             identity.boolean(else_expr.is_some());
             if let Some(else_expr) = else_expr {
-                write_group_expression_identity(else_expr, binding, identity)?;
+                write_group_expression_identity(else_expr, binding, identity, slots)?;
             }
         }
         _ => {
@@ -1270,7 +1296,10 @@ fn replacement_sources(
         if query.limit.is_some()
             || query.offset.is_some()
             || !query.local_cte_ids.is_empty()
-            || query.order_by.iter().any(|item| !row_local(&item.expr))
+            || query
+                .order_by
+                .iter()
+                .any(|item| !row_local(&query.sort_key_expr(item)))
         {
             return false;
         }
@@ -1502,7 +1531,7 @@ fn register_grouping_masks(
             *id,
             ColumnLineage {
                 fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
                 passthrough: false,
             },
             builder,
@@ -1534,10 +1563,6 @@ fn register_applies(
             }
         }
         if let Some(mark) = &spec.relation_mark {
-            for item in &mark.demand_projections {
-                let lineage = expression_lineage(&item.expr, builder)?;
-                bind_column_lineage(item.output_column_id, lineage, builder)?;
-            }
             let predicate = expression_lineage(&mark.predicate, builder)?;
             fields.extend(predicate.fields);
             sources.push(predicate.sources);
@@ -1546,7 +1571,7 @@ fn register_applies(
             spec.output_column.column_id,
             ColumnLineage {
                 fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
                 passthrough: false,
             },
             builder,
@@ -1572,7 +1597,7 @@ fn register_applies(
             spec.output_column.column_id,
             ColumnLineage {
                 fields,
-                sources: Arc::new(SqlMvFieldSources::Arguments(sources)),
+                sources: Arc::new(SqlMvFieldSources::Arguments(sources.into())),
                 passthrough: false,
             },
             builder,
@@ -1658,7 +1683,12 @@ fn register_relation(
         }
         Relation::Join(join) => {
             register_relation(&join.left, builder)?;
-            register_relation(&join.right, builder)
+            register_relation(&join.right, builder)?;
+            for column in join.using.iter().filter(|column| column.is_computed()) {
+                let lineage = expression_lineage(&column.value, builder)?;
+                bind_column_lineage(column.column_id, lineage, builder)?;
+            }
+            Ok(())
         }
         Relation::Subquery {
             query,
@@ -1785,11 +1815,18 @@ fn collect_query_field_uses(
 
     let position = |index| u32_from_usize("MV source use ordinal", index);
     let child_path = |step| [query_path, &[step]].concat();
+    for (index, item) in query.order_by.iter().enumerate() {
+        let key = query.sort_key_expr(item);
+        append_field_use(
+            &key,
+            Location::OrderBy(position(index)?),
+            query_path,
+            builder,
+            uses,
+        )?;
+    }
     let mut use_expression =
         |expr, location| append_field_use(expr, location, query_path, builder, uses);
-    for (index, item) in query.order_by.iter().enumerate() {
-        use_expression(&item.expr, Location::OrderBy(position(index)?))?;
-    }
     match &query.body {
         QueryBody::Select(select) => {
             for (index, item) in select.projection.iter().enumerate() {
@@ -1810,12 +1847,6 @@ fn collect_query_field_uses(
                     use_expression(probe, Location::ScalarProbe(index))?;
                 }
                 if let Some(mark) = &spec.relation_mark {
-                    for (projection, item) in mark.demand_projections.iter().enumerate() {
-                        use_expression(
-                            &item.expr,
-                            Location::RelationMarkProjection(index, position(projection)?),
-                        )?;
-                    }
                     use_expression(&mark.predicate, Location::RelationMarkPredicate(index))?;
                 }
             }
@@ -1950,7 +1981,9 @@ fn collect_query_semantics(
         let query_occurrences = query_relation_occurrence_ids(query, builder)?;
         let branch_ordinal =
             branch_ordinal_for_occurrences(&query_occurrences, branch_occurrences)?;
-        collect_sort_item_references(item, branch_ordinal, builder)?;
+        let key = query.sort_key_expr(item);
+        collect_expression_references(&key, builder)?;
+        collect_aggregates(&key, branch_ordinal, None, builder)?;
     }
     Ok(())
 }
@@ -2016,17 +2049,11 @@ fn collect_relation_expression_references(
             collect_expression_references(condition, builder)?;
             collect_aggregates(condition, branch_ordinal, None, builder)?;
         }
+        for column in &join.using {
+            collect_expression_references(&column.value, builder)?;
+        }
     }
     Ok(())
-}
-
-fn collect_sort_item_references(
-    item: &SortItem,
-    branch_ordinal: Option<u32>,
-    builder: &mut ProjectionBuilder,
-) -> Result<(), AnalyzeError> {
-    collect_expression_references(&item.expr, builder)?;
-    collect_aggregates(&item.expr, branch_ordinal, None, builder)
 }
 
 /// A projection can carry a source path without consuming the surrounding
@@ -2046,6 +2073,7 @@ fn expression_lineage(
     })
 }
 
+#[recursive::recursive]
 fn expression_sources(
     expression: &TypedExpr,
     builder: &ProjectionBuilder,
@@ -2066,10 +2094,11 @@ fn expression_sources(
     Ok(Arc::new(if children.is_empty() {
         SqlMvFieldSources::Empty
     } else {
-        SqlMvFieldSources::Arguments(children)
+        SqlMvFieldSources::Arguments(children.into())
     }))
 }
 
+#[recursive::recursive]
 fn path_lineage(
     expression: &TypedExpr,
     builder: &ProjectionBuilder,
@@ -2301,6 +2330,7 @@ fn aggregate_binding_signature(binding: &ResolvedFunctionBinding) -> Result<Vec<
     Ok(writer.finish())
 }
 
+#[recursive::recursive]
 fn walk_expression<'a, E>(
     expression: &'a TypedExpr,
     visitor: &mut impl FnMut(&'a TypedExpr) -> Result<bool, E>,
@@ -2376,6 +2406,7 @@ fn visit_expression_children<'a, E>(
             order_by.iter().try_for_each(|item| visitor(&item.expr))
         }
         ExprKind::ColumnRef { .. }
+        | ExprKind::StaticMark
         | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
@@ -2477,9 +2508,13 @@ mod tests {
 
     fn input_with_layout(sql: &str, carrier: DataType) -> SqlResolvedMvRefreshInput {
         let query = &novarocks_sql_parser::parser::parse_query(sql).expect("parse query");
-        let (resolved, _, _) =
-            crate::analyzer::analyze(query, &TestCatalog(carrier, false), "sales")
-                .expect("analyze query");
+        let (resolved, _, _) = crate::analyzer::analyze(
+            sql_catalog![Numeric, Collection, Value, Aggregate],
+            query,
+            &TestCatalog(carrier, false),
+            "sales",
+        )
+        .expect("analyze query");
         SqlResolvedMvRefreshInput::checked_for_test(resolved).expect("named MV output declaration")
     }
 
@@ -2493,9 +2528,13 @@ mod tests {
     fn same_sql_retains_argument_order_after_source_ordinal_rebinding() {
         fn predicate_source_names(sql: &str, reordered: bool) -> Vec<String> {
             let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let (resolved, _, _) =
-                crate::analyzer::analyze(&query, &TestCatalog(DataType::Utf8, reordered), "sales")
-                    .unwrap();
+            let (resolved, _, _) = crate::analyzer::analyze(
+                sql_catalog![Value],
+                &query,
+                &TestCatalog(DataType::Utf8, reordered),
+                "sales",
+            )
+            .unwrap();
             let proof =
                 project_create_persistence_facts(&resolved, &["output".to_string()], &[]).unwrap();
             let filter = proof
@@ -3053,6 +3092,94 @@ mod tests {
     }
 
     #[test]
+    fn aggregate_binding_keeps_every_byte_of_a_long_selected_key() {
+        use novarocks_functions::{FunctionBindingRequest, FunctionKind, binding_test_control};
+        let mut bound = test_metadata![Aggregate]
+            .resolve_bound_user(
+                "count",
+                FunctionKind::Aggregate,
+                FunctionBindingRequest {
+                    arguments: &[],
+                    logical_argument_count: 0,
+                    expected_result_type: None,
+                },
+                binding_test_control(),
+            )
+            .unwrap();
+        bound.aggregate_meaning = None;
+        let long = novarocks_functions::aggregate_overload_id(
+            "count",
+            &format!("({})->i64", "x".repeat(1025)),
+        )
+        .unwrap();
+        bound.selected.overload = long.clone();
+        let signature = aggregate_binding_signature(&bound).unwrap();
+        let mut expected = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+        expected.text(bound.function_id.as_str());
+        expected.text(long.as_str());
+        expected.sequence(0);
+        let FunctionResultType::Scalar(result) = &bound.selected.result_type else {
+            panic!("scalar count")
+        };
+        expected.value_type(result.value_type());
+        expected.u32(2);
+        let selection = bound.selected.aggregate.as_ref().unwrap();
+        expected.value_type(selection.intermediate_type.value_type());
+        expected.text(selection.state_format.as_str());
+        assert_eq!(signature, expected.finish());
+    }
+
+    #[test]
+    fn count_overload_preserves_each_original_call_signature() {
+        let input = input("SELECT count(*) AS n, count(amount) AS nz FROM t GROUP BY id");
+        let facts = input.create_persistence_facts().unwrap();
+        let layout = input
+            .aggregate_state_table_layout(DecimalOverflowPolicy::ReportError)
+            .unwrap()
+            .unwrap();
+        let [relation] = layout.relations.as_slice() else {
+            panic!("one relation")
+        };
+        let [star, value] = facts.aggregates() else {
+            panic!("two calls")
+        };
+        assert_eq!(star.overload_id(), value.overload_id());
+        assert_ne!(star.canonical_bytes(), value.canonical_bytes());
+        assert_eq!(relation.calls.len(), 2);
+        for (ordinal, fact) in facts.aggregates().iter().enumerate() {
+            assert_eq!(fact.aggregate_ordinal() as usize, ordinal);
+            assert_eq!(fact.argument_types().len(), ordinal);
+            assert_eq!(
+                fact.overload_id().as_str(),
+                "builtin.aggregate/count/()->i64 | (any)->i64"
+            );
+            let call = &relation.calls[ordinal];
+            assert_eq!(&call.ordinary, fact.semantic_contract());
+            let mut expected = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+            expected.text(fact.function_id().as_str());
+            expected.text(fact.overload_id().as_str());
+            expected.sequence(ordinal);
+            for argument in fact.argument_types() {
+                let FunctionArgumentType::Value(value) = argument else {
+                    panic!("COUNT value")
+                };
+                expected.u32(1);
+                expected.value_type(value.value_type());
+            }
+            expected.value_type(fact.result_type().value_type());
+            assert_eq!(
+                fact.selection().state_argument_contract,
+                AggregateStateArgumentContract::ValueRootNullabilityIndependent
+            );
+            expected.u32(2);
+            expected.value_type(fact.selection().intermediate_type.value_type());
+            expected.text(fact.selection().state_format.as_str());
+            assert_eq!(fact.canonical_bytes(), expected.finish());
+            assert_eq!(call.binding_signature, fact.canonical_bytes());
+        }
+    }
+
+    #[test]
     fn aggregate_binding_excludes_filter_and_retains_distinct_call_addresses() {
         let calls = facts(
             "SELECT sum(id) AS a, sum(amount) FILTER (WHERE region IS NOT NULL) AS b FROM orders WHERE amount IS NOT NULL",
@@ -3085,6 +3212,32 @@ mod tests {
     /// A fact recorded against occurrence 1 at CREATE and read at occurrence 1
     /// during refresh has to be the same relation, or the refresh reads one
     /// table's pin against another table's rows.
+    #[test]
+    fn relation_mark_lineage_tracks_the_user_expression_and_comparison_inputs() {
+        use SqlMvUseLocation as Location;
+        let proof = facts(
+            "SELECT CASE WHEN amount > 0 THEN ARRAY[id] IN (SELECT ARRAY[id] FROM east) ELSE false END AS matched FROM orders WHERE id > 0",
+        );
+        let uses = proof.field_uses();
+        for location in [
+            Location::Output(0),
+            Location::Filter,
+            Location::ScalarProbe(0),
+            Location::RelationMarkPredicate(0),
+        ] {
+            assert!(
+                uses.iter()
+                    .any(|item| item.query_path.is_empty() && item.location == location),
+                "{location:?}"
+            );
+        }
+        assert!(uses.iter().any(
+            |item| item.query_path == [SqlMvQueryPathStep::ScalarSubquery(0)]
+                && item.location == Location::Output(0)
+        ));
+        assert_eq!(uses.len(), 5);
+    }
+
     #[test]
     fn persistence_and_refresh_agree_on_relation_occurrences() {
         for sql in [

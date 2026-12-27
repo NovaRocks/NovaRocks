@@ -24,12 +24,18 @@ pub(crate) fn result_value_domain(ty: &FunctionValueType) -> ResultValueDomain {
         ValueLogicalType::Physical
         | ValueLogicalType::LargeInt
         | ValueLogicalType::Uuid
+        | ValueLogicalType::JsonPath
         | ValueLogicalType::Number => ResultValueDomain::Plain,
+        ValueLogicalType::Color => ResultValueDomain::Color,
         ValueLogicalType::Json => ResultValueDomain::Json,
         ValueLogicalType::Variant => ResultValueDomain::Variant,
-        ValueLogicalType::Hll => ResultValueDomain::Hll,
-        ValueLogicalType::Bitmap => ResultValueDomain::Bitmap,
         ValueLogicalType::Object => ResultValueDomain::Object,
         ValueLogicalType::Percentile => ResultValueDomain::Percentile,
+        ValueLogicalType::HyperLogLog => ResultValueDomain::HyperLogLog,
+        ValueLogicalType::QDigestBigint => ResultValueDomain::QDigestBigint,
+        ValueLogicalType::QDigestReal => ResultValueDomain::QDigestReal,
+        ValueLogicalType::QDigestDouble => ResultValueDomain::QDigestDouble,
+        ValueLogicalType::TDigest => ResultValueDomain::TDigest,
+        ValueLogicalType::SetDigest => ResultValueDomain::SetDigest,
     }
 }

@@ -381,5 +381,4 @@ fn verify_type_binding_admitted_core<E: From<TypeCodecError>>(
 }
 
 #[cfg(test)]
-#[path = "borrowed_type_resources/tests.rs"]
 mod tests;

@@ -51,6 +51,7 @@ pub use super::mv_persistence::{
     SqlMvPersistenceSourceFieldReference, SqlMvPersistenceUnionBranchFacts, SqlMvQueryPathStep,
     SqlMvUseLocation,
 };
+use crate::compiler::SqlFunctionCatalog;
 pub use crate::compiler::SqlMvRelationOccurrenceId;
 pub use crate::planner::table::SqlMvReadSelection;
 pub use crate::planning::catalog::SqlMvViewDependency;
@@ -304,6 +305,7 @@ mod apply_key_facts_tests {
 
 #[cfg(test)]
 mod refresh_property_facade_tests {
+    mod domains;
     use super::*;
     use crate::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
     use crate::planner::table::{
@@ -337,8 +339,6 @@ mod refresh_property_facade_tests {
                             DataType::LargeBinary,
                             Some(SqlType::Variant),
                         ),
-                        ("hll_value", DataType::Binary, Some(SqlType::Hll)),
-                        ("bitmap_value", DataType::Binary, Some(SqlType::Bitmap)),
                         (
                             "large_value",
                             DataType::FixedSizeBinary(16),
@@ -390,8 +390,13 @@ mod refresh_property_facade_tests {
 
     fn analyzed_refresh_input(sql: &str) -> SqlResolvedMvRefreshInput {
         let query = parse_query(sql);
-        let (resolved, _, _) =
-            crate::analyzer::analyze(&query, &TestIcebergCatalog, "sales").expect("analyze query");
+        let (resolved, _, _) = crate::analyzer::analyze(
+            sql_catalog![Numeric, Value, Aggregate],
+            &query,
+            &TestIcebergCatalog,
+            "sales",
+        )
+        .expect("analyze query");
         SqlResolvedMvRefreshInput::checked_for_test(resolved).expect("named MV output declaration")
     }
 
@@ -451,8 +456,13 @@ mod refresh_property_facade_tests {
             ),
         ] {
             let query = parse_query(sql);
-            let (resolved, _, _) =
-                crate::analyzer::analyze(&query, &TestIcebergCatalog, "sales").unwrap();
+            let (resolved, _, _) = crate::analyzer::analyze(
+                sql_catalog![Identity],
+                &query,
+                &TestIcebergCatalog,
+                "sales",
+            )
+            .unwrap();
             let error = SqlResolvedMvRefreshInput::checked_for_test(resolved).unwrap_err();
             assert_eq!(error.kind(), expected, "{sql}");
             assert!(
@@ -463,108 +473,6 @@ mod refresh_property_facade_tests {
         let input = analyzed_refresh_input("SELECT ID, amount AS Total FROM fact_east");
         assert_eq!(input.analysis_facts().output_columns[0].name, "ID");
         assert_eq!(input.analysis_facts().output_columns[1].name, "Total");
-    }
-
-    struct PersistenceDomainCatalog(ColumnDef);
-
-    impl PlannerTableProvider for PersistenceDomainCatalog {
-        fn resolve_table_for_analysis(
-            &self,
-            catalog: Option<&str>,
-            database: &str,
-            table: &str,
-        ) -> Result<ResolvedAnalyzerTable, String> {
-            let planner = TableDef {
-                name: table.to_string(),
-                columns: vec![self.0.clone()],
-                iceberg_row_lineage_metadata_columns: Vec::new(),
-                source: ScanSource::Sql(SqlScanSource::new(
-                    crate::compiler::mv_rewrite::test_target_binding(),
-                    SqlTableIdentity {
-                        catalog: catalog.unwrap_or("ice").to_string(),
-                        namespace: database.to_string(),
-                        table: table.to_string(),
-                    },
-                    SqlScanKind::Data {
-                        version: SqlTableVersionSelector::Current,
-                    },
-                )),
-            };
-            Ok(ResolvedAnalyzerTable::from_planner(
-                catalog, database, planner,
-            ))
-        }
-    }
-
-    #[test]
-    fn m07_mv_persistence_checks_complete_declared_domain_and_actual_nested_markers() {
-        use arrow::datatypes::Field;
-        use novarocks_catalog_types::schema::SqlType;
-        use novarocks_scalar_types::arrow_logical_type::{LogicalType, field_with_logical_type};
-        use std::sync::Arc;
-
-        let list = |field| DataType::List(Arc::new(field));
-        let cases = [
-            (DataType::Binary, Some(SqlType::Object)),
-            (
-                list(Field::new("item", DataType::Binary, true)),
-                Some(SqlType::Array(Box::new(SqlType::Percentile))),
-            ),
-            (
-                list(field_with_logical_type(
-                    Field::new("item", DataType::Binary, true),
-                    LogicalType::Object,
-                )),
-                Some(SqlType::Array(Box::new(SqlType::Object))),
-            ),
-            (
-                DataType::Struct(
-                    vec![Arc::new(field_with_logical_type(
-                        Field::new("state", DataType::Binary, true),
-                        LogicalType::Percentile,
-                    ))]
-                    .into(),
-                ),
-                Some(SqlType::Struct(vec![("state".into(), SqlType::Percentile)])),
-            ),
-        ];
-        let query = parse_query("SELECT state AS renamed FROM source");
-        for (data_type, logical_type) in cases {
-            let catalog = PersistenceDomainCatalog(ColumnDef {
-                name: "state".into(),
-                data_type,
-                nullable: true,
-                write_default: None,
-                logical_type,
-            });
-            let (resolved, _, factory) = crate::analyzer::analyze(&query, &catalog, "sales")
-                .expect("source declaration must analyze");
-            assert_eq!(
-                validate_persistable_output(&resolved, &factory),
-                Err(
-                    "Object and Percentile result domains are unsupported for persisted schemas"
-                        .into()
-                )
-            );
-        }
-        for logical_type in [
-            None,
-            Some(SqlType::Binary),
-            Some(SqlType::Bitmap),
-            Some(SqlType::Hll),
-        ] {
-            let catalog = PersistenceDomainCatalog(ColumnDef {
-                name: "state".into(),
-                data_type: DataType::Binary,
-                nullable: true,
-                write_default: None,
-                logical_type,
-            });
-            let (resolved, _, factory) =
-                crate::analyzer::analyze(&query, &catalog, "sales").unwrap();
-            validate_persistable_output(&resolved, &factory)
-                .expect("existing domains retain their existing persistence policy");
-        }
     }
 
     fn observed_schema() -> SqlMvObservedSchemaFacts {
@@ -666,32 +574,6 @@ mod refresh_property_facade_tests {
             })
         );
         assert_eq!(facts.join, Some(SqlImvJoinFacts { join_key_count: 1 }));
-    }
-
-    #[test]
-    fn mv_output_facade_preserves_actual_catalog_root_domains() {
-        use novarocks_scalar_types::ValueLogicalType;
-        let facts = analyzed_refresh_input("SELECT doc, variant_value, hll_value, bitmap_value, large_value, fixed_value FROM logical_domains").analysis_facts();
-        let expected = [
-            ValueLogicalType::Json,
-            ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
-            ValueLogicalType::LargeInt,
-            ValueLogicalType::Physical,
-        ];
-        for (column, logical_type) in facts.output_columns.iter().zip(expected) {
-            assert_eq!(column.value_type.logical_type(), logical_type);
-            assert!(column.value_type.nullable());
-        }
-        assert_eq!(
-            facts.output_columns[4].value_type.data_type(),
-            facts.output_columns[5].value_type.data_type()
-        );
-        assert_ne!(
-            facts.output_columns[4].value_type,
-            facts.output_columns[5].value_type
-        );
     }
 
     #[test]
@@ -803,7 +685,11 @@ mod refresh_property_facade_tests {
                    FROM fact_east GROUP BY region";
         let query = parse_query(sql);
         let input_types = analyzed_refresh_input(sql)
-            .aggregate_layout_facts(&query, SqlMvAggregateLayoutScope::WholeQuery)
+            .aggregate_layout_facts(
+                sql_catalog![Aggregate],
+                &query,
+                SqlMvAggregateLayoutScope::WholeQuery,
+            )
             .expect("derive aggregate input types");
 
         assert_eq!(
@@ -819,7 +705,11 @@ mod refresh_property_facade_tests {
         let query = parse_query(sql);
 
         let facts = analyzed_refresh_input(sql)
-            .aggregate_layout_facts(&query, SqlMvAggregateLayoutScope::WholeQuery)
+            .aggregate_layout_facts(
+                sql_catalog![Aggregate],
+                &query,
+                SqlMvAggregateLayoutScope::WholeQuery,
+            )
             .expect("aggregate layout facts");
 
         assert_eq!(facts.group_key_source_indexes().len(), 1);
@@ -838,7 +728,11 @@ mod refresh_property_facade_tests {
                    FROM fact_east GROUP BY region";
         let query = parse_query(sql);
         let facts = analyzed_refresh_input(sql)
-            .aggregate_layout_facts(&query, SqlMvAggregateLayoutScope::WholeQuery)
+            .aggregate_layout_facts(
+                sql_catalog![Aggregate],
+                &query,
+                SqlMvAggregateLayoutScope::WholeQuery,
+            )
             .expect("aggregate layout facts");
 
         let layout =
@@ -887,7 +781,11 @@ mod refresh_property_facade_tests {
         let query = parse_query(sql);
 
         let facts = analyzed_refresh_input(sql)
-            .aggregate_layout_facts(&query, SqlMvAggregateLayoutScope::FirstUnionBranch)
+            .aggregate_layout_facts(
+                sql_catalog![Aggregate],
+                &query,
+                SqlMvAggregateLayoutScope::FirstUnionBranch,
+            )
             .expect("first branch aggregate layout facts");
 
         assert_eq!(facts.group_key_source_indexes().len(), 1);
@@ -1225,10 +1123,9 @@ pub struct SqlResolvedMvRefreshInput(
     Option<novarocks_functions::FunctionOverloadId>,
 );
 
-const TRINO_APPROX_DISTINCT: &str = "builtin.aggregate/approx_distinct/v1";
-
 impl SqlResolvedMvRefreshInput {
     pub(crate) fn from_admitted_definition(
+        functions: &dyn SqlFunctionCatalog,
         definition: crate::analyzer::AdmittedMvDefinition,
         query: &Query,
     ) -> Result<Self, SqlCompileError> {
@@ -1238,7 +1135,7 @@ impl SqlResolvedMvRefreshInput {
             query.span,
         )?;
         validate_persistable_output(&resolved, &factory).map_err(SqlCompileError::Compilation)?;
-        let sketch_overload = public_trino_sketch_overload(query, &resolved, &names);
+        let sketch_overload = public_trino_sketch_overload(functions, query, &resolved, &names);
         Ok(Self(
             resolved,
             names.into_boxed_slice(),
@@ -1342,7 +1239,7 @@ impl SqlResolvedMvRefreshInput {
     ///
     /// This is a read-only, flat semantic projection of the same analyzed
     /// query used for refresh planning. It is deliberately not an AST or plan:
-    /// provider object, schema, and field identities remain application-owned
+    /// connector object, schema, and field identities remain application-owned
     /// observations that are joined to these occurrence-qualified SQL facts.
     pub fn create_persistence_facts(&self) -> Result<SqlMvCreatePersistenceFacts, AnalyzeError> {
         super::mv_persistence::project_create_persistence_facts(&self.0, &self.1, &self.2)
@@ -1368,6 +1265,7 @@ impl SqlResolvedMvRefreshInput {
     /// analyzer tree to stitch those facts together.
     pub fn aggregate_layout_facts(
         &self,
+        functions: &dyn SqlFunctionCatalog,
         query: &Query,
         scope: SqlMvAggregateLayoutScope,
     ) -> Result<SqlMvAggregateLayoutFacts, String> {
@@ -1381,7 +1279,7 @@ impl SqlResolvedMvRefreshInput {
                 first_union_branch_resolved_query(&self.0)?
             }
         };
-        let calls = extract_aggregate_sql_calls(&query)?;
+        let calls = extract_aggregate_sql_calls(functions, &query)?;
         let aggregate_input_types = aggregate_input_types_from_resolved_query(&calls, resolved)?;
         let group_key_source_indexes = group_key_source_indexes(&calls)?;
         let aggregate_call_facts = calls
@@ -1439,7 +1337,7 @@ impl SqlResolvedMvRefreshInput {
 
     /// Derive qualified join lineage from opaque analysis and application-owned
     /// observed schemas. SQL owns alias interpretation and predicate ordering;
-    /// Core retains the provider observations and persistence mapping.
+    /// Core retains the connector observations and persistence mapping.
     pub fn join_schema_lineage_facts(
         &self,
         scope: SqlMvLineageScope,
@@ -1581,8 +1479,8 @@ pub struct SqlMvAggregateCallFacts {
     visible_source_index: usize,
 }
 
-/// Immutable provider-schema facts admitted into SQL lineage analysis. This
-/// value contains no provider handle, catalog snapshot, or mutable schema.
+/// Immutable connector-schema facts admitted into SQL lineage analysis. This
+/// value contains no connector handle, catalog snapshot, or mutable schema.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvObservedSchemaFacts {
     fields: Vec<SqlMvObservedFieldFacts>,
@@ -1598,7 +1496,7 @@ impl SqlMvObservedSchemaFacts {
     }
 }
 
-/// One observed provider field projected as a plain immutable SQL fact.
+/// One observed connector field projected as a plain immutable SQL fact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvObservedFieldFacts {
     field_id: i32,
@@ -1657,7 +1555,7 @@ pub enum SqlMvExpressionLineageKind {
     Mixed,
 }
 
-/// One qualified provider field referenced by SQL lineage.
+/// One qualified connector field referenced by SQL lineage.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SqlMvQualifiedFieldLineageFacts {
     table_fqn: String,
@@ -2351,11 +2249,15 @@ pub struct SqlMvJoinAliases {
 
 /// Extract aggregate calls, GROUP BY keys, and visible output ordering from a
 /// plain aggregate SELECT without interpreting its FROM clause.
-pub fn extract_aggregate_sql_calls(query: &Query) -> Result<SqlMvAggregateCalls, String> {
+pub fn extract_aggregate_sql_calls(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<SqlMvAggregateCalls, String> {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return Err("extract_aggregate_sql_calls: expected a plain SELECT body".to_string());
     };
-    let (group_keys, aggregates, visible_outputs) = classify_aggregate_select_outputs(select)?;
+    let (group_keys, aggregates, visible_outputs) =
+        classify_aggregate_select_outputs(functions, select)?;
     Ok(SqlMvAggregateCalls::new(
         group_keys,
         aggregates,
@@ -2420,7 +2322,7 @@ pub struct SqlMvJoinColumnRef {
 }
 
 /// One equality predicate of a definition's join, in the definition's own
-/// vocabulary. It names no field identity: resolving these to the provider's
+/// vocabulary. It names no field identity: resolving these to the connector's
 /// opaque field identities is the persistence owner's job, because only the
 /// definition document holds them and only it knows which occurrence each
 /// qualifier is.
@@ -2582,28 +2484,35 @@ pub fn extract_single_scan_table_fqn(query: &Query) -> Result<String, String> {
     Ok(printer::print_object_name(&name))
 }
 
-pub fn classify_incremental_mv_query(query: &Query) -> Result<IncrementalMvShape, String> {
+pub fn classify_incremental_mv_query(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<IncrementalMvShape, String> {
     if matches!(query.body.as_ref(), SetExpr::SetOperation(_)) {
-        return classify_union_all_mv_query(query).map(IncrementalMvShape::UnionAll);
+        return classify_union_all_mv_query(functions, query).map(IncrementalMvShape::UnionAll);
     }
 
-    if is_probably_aggregate_query(query) {
+    if is_probably_aggregate_query(functions, query) {
         if is_probably_join_query(query) {
-            return classify_join_aggregate_mv_query(query).map(IncrementalMvShape::JoinAggregate);
+            return classify_join_aggregate_mv_query(functions, query)
+                .map(IncrementalMvShape::JoinAggregate);
         }
-        return classify_aggregate_mv_query(query).map(IncrementalMvShape::Aggregate);
+        return classify_aggregate_mv_query(functions, query).map(IncrementalMvShape::Aggregate);
     }
 
-    match classify_join_projection_filter_mv_query(query) {
+    match classify_join_projection_filter_mv_query(functions, query) {
         Ok(shape) => return Ok(IncrementalMvShape::JoinProjectionFilter(shape)),
         Err(err) if is_probably_join_query(query) => return Err(err),
         Err(_) => {}
     }
 
-    classify_projection_filter_mv_query(query).map(IncrementalMvShape::ProjectionFilter)
+    classify_projection_filter_mv_query(functions, query).map(IncrementalMvShape::ProjectionFilter)
 }
 
-fn classify_union_all_mv_query(query: &Query) -> Result<UnionAllMvShape, String> {
+fn classify_union_all_mv_query(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<UnionAllMvShape, String> {
     reject_unsupported_query_clauses(query).map_err(|_| union_all_error())?;
 
     let mut branch_bodies = Vec::new();
@@ -2616,7 +2525,7 @@ fn classify_union_all_mv_query(query: &Query) -> Result<UnionAllMvShape, String>
         .into_iter()
         .map(|body| {
             let branch_query = wrap_setexpr_as_query(query, body);
-            classify_single_union_branch(&branch_query)
+            classify_single_union_branch(functions, &branch_query)
         })
         .collect::<Result<Vec<_>, _>>()?;
     let [first, rest @ ..] = branches.as_slice() else {
@@ -2683,14 +2592,17 @@ fn wrap_setexpr_as_query(outer: &Query, body: &SetExpr) -> Query {
     query
 }
 
-fn classify_single_union_branch(query: &Query) -> Result<IncrementalMvShape, String> {
+fn classify_single_union_branch(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<IncrementalMvShape, String> {
     if is_probably_join_query(query) {
         return Err(union_all_branch_join_unsupported_error());
     }
-    if is_probably_aggregate_query(query) {
-        return classify_aggregate_mv_query(query).map(IncrementalMvShape::Aggregate);
+    if is_probably_aggregate_query(functions, query) {
+        return classify_aggregate_mv_query(functions, query).map(IncrementalMvShape::Aggregate);
     }
-    classify_projection_filter_mv_query(query).map(IncrementalMvShape::ProjectionFilter)
+    classify_projection_filter_mv_query(functions, query).map(IncrementalMvShape::ProjectionFilter)
 }
 
 fn union_branch_kind(shape: &IncrementalMvShape) -> Result<UnionBranchKind, String> {
@@ -2724,7 +2636,10 @@ fn validate_union_branch_outputs_compatible(branches: &[IncrementalMvShape]) -> 
     Ok(())
 }
 
-fn classify_projection_filter_mv_query(query: &Query) -> Result<ProjectionFilterMvShape, String> {
+fn classify_projection_filter_mv_query(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<ProjectionFilterMvShape, String> {
     reject_unsupported_query_clauses(query)?;
 
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -2735,12 +2650,15 @@ fn classify_projection_filter_mv_query(query: &Query) -> Result<ProjectionFilter
 
     let base_table =
         extract_single_base_table(select, projection_filter_error, single_base_table_error)?;
-    reject_unsupported_projection_filter_exprs(select)?;
+    reject_unsupported_projection_filter_exprs(functions, select)?;
 
     Ok(ProjectionFilterMvShape { base_table })
 }
 
-fn classify_aggregate_mv_query(query: &Query) -> Result<AggregateMvShape, String> {
+fn classify_aggregate_mv_query(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<AggregateMvShape, String> {
     reject_unsupported_query_clauses(query).map_err(|_| aggregate_error())?;
 
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -2754,10 +2672,11 @@ fn classify_aggregate_mv_query(query: &Query) -> Result<AggregateMvShape, String
         None => extract_single_base_table(select, aggregate_error, aggregate_error)?,
     };
     if let Some(selection) = &select.selection {
-        reject_unsupported_expr(selection).map_err(aggregate_expr_error)?;
+        reject_unsupported_expr(functions, selection).map_err(aggregate_expr_error)?;
     }
 
-    let (group_keys, aggregates, visible_outputs) = classify_aggregate_select_outputs(select)?;
+    let (group_keys, aggregates, visible_outputs) =
+        classify_aggregate_select_outputs(functions, select)?;
     Ok(AggregateMvShape {
         base_table,
         fan_in_bases,
@@ -2805,7 +2724,10 @@ fn extract_union_all_fan_in_bases(select: &Select) -> Result<Vec<ObjectName>, St
         .collect()
 }
 
-fn classify_join_aggregate_mv_query(query: &Query) -> Result<JoinAggregateMvShape, String> {
+fn classify_join_aggregate_mv_query(
+    functions: &dyn SqlFunctionCatalog,
+    query: &Query,
+) -> Result<JoinAggregateMvShape, String> {
     reject_unsupported_query_clauses(query).map_err(|_| aggregate_error())?;
 
     let SetExpr::Select(select) = query.body.as_ref() else {
@@ -2813,11 +2735,12 @@ fn classify_join_aggregate_mv_query(query: &Query) -> Result<JoinAggregateMvShap
     };
     reject_unsupported_aggregate_select_clauses(select)?;
     if let Some(selection) = &select.selection {
-        reject_unsupported_expr(selection).map_err(aggregate_expr_error)?;
+        reject_unsupported_expr(functions, selection).map_err(aggregate_expr_error)?;
     }
 
     let join = classify_join_projection_filter_mv_query_for_select(select)?;
-    let (group_keys, aggregates, visible_outputs) = classify_aggregate_select_outputs(select)?;
+    let (group_keys, aggregates, visible_outputs) =
+        classify_aggregate_select_outputs(functions, select)?;
     Ok(JoinAggregateMvShape {
         join,
         group_keys,
@@ -2833,24 +2756,27 @@ type AggregateSelectOutputs = (
 );
 
 pub fn classify_aggregate_select_outputs(
+    functions: &dyn SqlFunctionCatalog,
     select: &Select,
 ) -> Result<AggregateSelectOutputs, String> {
-    classify_aggregate_select_outputs_internal(select, false)
+    classify_aggregate_select_outputs_internal(functions, select, false)
 }
 
 pub(crate) fn classify_private_aggregate_select_outputs(
+    functions: &dyn SqlFunctionCatalog,
     select: &Select,
 ) -> Result<AggregateSelectOutputs, String> {
-    classify_aggregate_select_outputs_internal(select, true)
+    classify_aggregate_select_outputs_internal(functions, select, true)
 }
 
 fn classify_aggregate_select_outputs_internal(
+    functions: &dyn SqlFunctionCatalog,
     select: &Select,
     allow_trino_sketch: bool,
 ) -> Result<AggregateSelectOutputs, String> {
     let group_by_exprs = aggregate_group_by_exprs(&select.group_by)?;
     for expr in &group_by_exprs {
-        reject_unsupported_expr(expr).map_err(aggregate_expr_error)?;
+        reject_unsupported_expr(functions, expr).map_err(aggregate_expr_error)?;
     }
 
     let mut group_keys = group_by_exprs
@@ -2881,7 +2807,7 @@ fn classify_aggregate_select_outputs_internal(
             continue;
         }
 
-        let aggregate = classify_aggregate_call(expr, output_name, allow_trino_sketch)?;
+        let aggregate = classify_aggregate_call(functions, expr, output_name, allow_trino_sketch)?;
         let aggregate_index = aggregates.len();
         aggregates.push(aggregate);
         visible_outputs.push(VisibleAggregateOutput::Aggregate(aggregate_index));
@@ -2895,6 +2821,7 @@ fn classify_aggregate_select_outputs_internal(
 }
 
 fn classify_join_projection_filter_mv_query(
+    functions: &dyn SqlFunctionCatalog,
     query: &Query,
 ) -> Result<JoinProjectionFilterMvShape, String> {
     reject_unsupported_query_clauses(query).map_err(|_| join_projection_filter_error())?;
@@ -2904,7 +2831,7 @@ fn classify_join_projection_filter_mv_query(
     reject_unsupported_select_clauses(select).map_err(|_| join_projection_filter_error())?;
     reject_match_against_before_from_shape_check(select)
         .map_err(|_| join_projection_filter_error())?;
-    reject_unsupported_projection_filter_exprs(select)
+    reject_unsupported_projection_filter_exprs(functions, select)
         .map_err(|_| join_projection_filter_error())?;
 
     classify_join_projection_filter_mv_query_for_select(select)
@@ -3133,6 +3060,7 @@ fn projection_expr_and_output_name(item: &SelectItem) -> Result<(&Expr, String),
 }
 
 fn classify_aggregate_call(
+    functions: &dyn SqlFunctionCatalog,
     expr: &Expr,
     output_name: String,
     allow_trino_sketch: bool,
@@ -3165,7 +3093,7 @@ fn classify_aggregate_call(
     let args = argument_values.as_slice();
     let function_name = function.name.parts[0].value.to_ascii_lowercase();
     if function_name == "count" && function.distinct {
-        return classify_count_distinct_from_distinct_syntax(args, output_name);
+        return classify_count_distinct_from_distinct_syntax(functions, args, output_name);
     }
     if function.distinct {
         return Err(format!(
@@ -3174,35 +3102,34 @@ fn classify_aggregate_call(
     }
 
     let (function, input) = match function_name.as_str() {
-        "count" => classify_count_input(args)?,
-        "count_distinct" => (
-            AggregateFunctionKind::CountDistinct,
-            classify_count_distinct_input(args)?,
-        ),
-        "approx_count_distinct" | "ndv" | "hll_ndv" => (
+        "count" => classify_count_input(functions, args)?,
+        "approx_distinct" if allow_trino_sketch => (
             AggregateFunctionKind::ApproxCountDistinct,
-            classify_approx_count_distinct_input(args)?,
+            classify_approx_distinct_input(functions, args)?,
         ),
-        "approx_distinct" if allow_trino_sketch && (1..=2).contains(&args.len()) => {
-            if let Some(accuracy) = args.get(1) {
-                reject_unsupported_expr(accuracy).map_err(aggregate_expr_error)?;
-            }
-            (
-                AggregateFunctionKind::ApproxCountDistinct,
-                classify_approx_count_distinct_input(&args[..1])?,
-            )
-        }
-        "sum" => (AggregateFunctionKind::Sum, classify_sum_input(args)?),
-        "avg" => (AggregateFunctionKind::Avg, classify_avg_input(args)?),
-        "min" => (AggregateFunctionKind::Min, classify_min_max_input(args)?),
-        "max" => (AggregateFunctionKind::Max, classify_min_max_input(args)?),
+        "sum" => (
+            AggregateFunctionKind::Sum,
+            classify_sum_input(functions, args)?,
+        ),
+        "avg" => (
+            AggregateFunctionKind::Avg,
+            classify_avg_input(functions, args)?,
+        ),
+        "min" => (
+            AggregateFunctionKind::Min,
+            classify_min_max_input(functions, args)?,
+        ),
+        "max" => (
+            AggregateFunctionKind::Max,
+            classify_min_max_input(functions, args)?,
+        ),
         "bool_or" | "boolor_agg" => (
             AggregateFunctionKind::BoolOr,
-            classify_bool_or_and_input(args)?,
+            classify_bool_or_and_input(functions, args)?,
         ),
         "bool_and" | "booland_agg" => (
             AggregateFunctionKind::BoolAnd,
-            classify_bool_or_and_input(args)?,
+            classify_bool_or_and_input(functions, args)?,
         ),
         _ => return Err(aggregate_error()),
     };
@@ -3215,17 +3142,21 @@ fn classify_aggregate_call(
 }
 
 fn classify_count_distinct_from_distinct_syntax(
+    functions: &dyn SqlFunctionCatalog,
     args: &[&Expr],
     output_name: String,
 ) -> Result<AggregateCallShape, String> {
     Ok(AggregateCallShape {
         output_name,
         function: AggregateFunctionKind::CountDistinct,
-        input: classify_count_distinct_input(args)?,
+        input: classify_count_distinct_input(functions, args)?,
     })
 }
 
-fn classify_count_input(args: &[&Expr]) -> Result<(AggregateFunctionKind, AggregateInput), String> {
+fn classify_count_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<(AggregateFunctionKind, AggregateInput), String> {
     if args.is_empty() {
         return Ok((AggregateFunctionKind::Count, AggregateInput::Star));
     }
@@ -3237,7 +3168,7 @@ fn classify_count_input(args: &[&Expr]) -> Result<(AggregateFunctionKind, Aggreg
             Ok((AggregateFunctionKind::Count, AggregateInput::Star))
         }
         expr => {
-            reject_unsupported_expr(expr).map_err(aggregate_expr_error)?;
+            reject_unsupported_expr(functions, expr).map_err(aggregate_expr_error)?;
             Ok((
                 AggregateFunctionKind::Count,
                 AggregateInput::Expr(Box::new((**expr).clone())),
@@ -3246,7 +3177,10 @@ fn classify_count_input(args: &[&Expr]) -> Result<(AggregateFunctionKind, Aggreg
     }
 }
 
-fn classify_count_distinct_input(args: &[&Expr]) -> Result<AggregateInput, String> {
+fn classify_count_distinct_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<AggregateInput, String> {
     if args.len() > 1 {
         return Err(format!(
             "COUNT(DISTINCT) with {} arguments is not supported in incremental materialized views; multi-column DISTINCT cannot be incrementally maintained",
@@ -3259,61 +3193,74 @@ fn classify_count_distinct_input(args: &[&Expr]) -> Result<AggregateInput, Strin
     if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
         return Err("COUNT(DISTINCT *) is not supported".to_string());
     }
-    reject_unsupported_expr(arg).map_err(aggregate_expr_error)?;
+    reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
     Ok(AggregateInput::Expr(Box::new((**arg).clone())))
 }
 
-fn classify_approx_count_distinct_input(args: &[&Expr]) -> Result<AggregateInput, String> {
-    if args.len() > 1 {
-        return Err(format!(
-            "APPROX_COUNT_DISTINCT with {} arguments is not supported in incremental materialized views; the precision hint argument is not supported in IVM. Please use the single-argument form: APPROX_COUNT_DISTINCT(col)",
-            args.len()
-        ));
-    }
-    let [arg] = args else {
-        return Err("APPROX_COUNT_DISTINCT requires exactly one column expression".to_string());
+fn classify_approx_distinct_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<AggregateInput, String> {
+    let ([value] | [value, _]) = args else {
+        return Err(
+            "APPROX_DISTINCT requires an expression and optional standard error".to_string(),
+        );
     };
-    if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
-        return Err("APPROX_COUNT_DISTINCT(*) is not supported".to_string());
+    if matches!(value, Expr::Identifier(ident) if ident.value == "*") {
+        return Err("APPROX_DISTINCT(*) is not supported".to_string());
     }
-    reject_unsupported_expr(arg).map_err(aggregate_expr_error)?;
-    Ok(AggregateInput::Expr(Box::new((**arg).clone())))
+    for arg in args {
+        reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
+    }
+    Ok(AggregateInput::Expr(Box::new((**value).clone())))
 }
 
-fn classify_sum_input(args: &[&Expr]) -> Result<AggregateInput, String> {
+fn classify_sum_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<AggregateInput, String> {
     let [arg] = args else {
         return Err(aggregate_error());
     };
     if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
         return Err(aggregate_error());
     }
-    reject_unsupported_expr(arg).map_err(aggregate_expr_error)?;
+    reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
     Ok(AggregateInput::Expr(Box::new((**arg).clone())))
 }
 
-fn classify_avg_input(args: &[&Expr]) -> Result<AggregateInput, String> {
+fn classify_avg_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<AggregateInput, String> {
     let [arg] = args else {
         return Err("AVG aggregate requires a column expression argument".to_string());
     };
     if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
         return Err("AVG aggregate requires a column expression argument".to_string());
     }
-    reject_unsupported_expr(arg).map_err(aggregate_expr_error)?;
+    reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
     Ok(AggregateInput::Expr(Box::new((**arg).clone())))
 }
 
-fn classify_min_max_input(args: &[&Expr]) -> Result<AggregateInput, String> {
+fn classify_min_max_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<AggregateInput, String> {
     let [arg] = args else {
         return Err("MIN/MAX aggregate requires a column expression argument".to_string());
     };
     if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
         return Err("MIN/MAX aggregate requires a column expression argument".to_string());
     }
-    reject_unsupported_expr(arg).map_err(aggregate_expr_error)?;
+    reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
     Ok(AggregateInput::Expr(Box::new((**arg).clone())))
 }
 
-fn classify_bool_or_and_input(args: &[&Expr]) -> Result<AggregateInput, String> {
+fn classify_bool_or_and_input(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<AggregateInput, String> {
     // BOOL_OR / BOOL_AND require a single scalar Boolean-typed expression.
     // The input type is enforced later when state column physical types are
     // validated (`validate_state_column_type`); shape classification only
@@ -3324,15 +3271,15 @@ fn classify_bool_or_and_input(args: &[&Expr]) -> Result<AggregateInput, String> 
     if matches!(arg, Expr::Identifier(ident) if ident.value == "*") {
         return Err("BOOL_OR/BOOL_AND aggregate requires a column expression argument".to_string());
     }
-    reject_unsupported_expr(arg).map_err(aggregate_expr_error)?;
+    reject_unsupported_expr(functions, arg).map_err(aggregate_expr_error)?;
     Ok(AggregateInput::Expr(Box::new((**arg).clone())))
 }
 
-pub fn query_has_aggregate_surface(query: &Query) -> bool {
-    is_probably_aggregate_query(query)
+pub fn query_has_aggregate_surface(functions: &dyn SqlFunctionCatalog, query: &Query) -> bool {
+    is_probably_aggregate_query(functions, query)
 }
 
-fn is_probably_aggregate_query(query: &Query) -> bool {
+fn is_probably_aggregate_query(functions: &dyn SqlFunctionCatalog, query: &Query) -> bool {
     let SetExpr::Select(select) = query.body.as_ref() else {
         return false;
     };
@@ -3341,12 +3288,17 @@ fn is_probably_aggregate_query(query: &Query) -> bool {
         || select
             .projection
             .iter()
-            .any(select_item_contains_aggregate_function)
+            .any(|value| select_item_contains_aggregate_function(functions, value))
 }
 
-fn select_item_contains_aggregate_function(item: &SelectItem) -> bool {
+fn select_item_contains_aggregate_function(
+    functions: &dyn SqlFunctionCatalog,
+    item: &SelectItem,
+) -> bool {
     match item {
-        SelectItem::SingleColumn(column) => expr_contains_aggregate_function(&column.expression),
+        SelectItem::SingleColumn(column) => {
+            expr_contains_aggregate_function(functions, &column.expression)
+        }
         SelectItem::AllColumns(_) => false,
     }
 }
@@ -3367,111 +3319,107 @@ fn predicate_exprs(predicate: &ast::Predicate) -> Vec<&Expr> {
     }
 }
 
-fn case_contains_aggregate_function(clauses: &[ast::WhenClause], default: Option<&Expr>) -> bool {
-    clauses.iter().any(|clause| matches!(&clause.match_value, ast::WhenMatch::Operand(value) if expr_contains_aggregate_function(value)) || expr_contains_aggregate_function(&clause.result))
-        || default.is_some_and(expr_contains_aggregate_function)
+fn case_contains_aggregate_function(
+    functions: &dyn SqlFunctionCatalog,
+    clauses: &[ast::WhenClause],
+    default: Option<&Expr>,
+) -> bool {
+    let contains = |value: &Expr| expr_contains_aggregate_function(functions, value);
+    clauses.iter().any(|clause| {
+        matches!(&clause.match_value, ast::WhenMatch::Operand(value) if contains(value))
+            || contains(&clause.result)
+    }) || default.is_some_and(contains)
 }
 
-fn expr_contains_aggregate_function(expr: &Expr) -> bool {
+fn expr_contains_aggregate_function(functions: &dyn SqlFunctionCatalog, expr: &Expr) -> bool {
+    let contains = |value: &Expr| expr_contains_aggregate_function(functions, value);
     match expr {
-        Expr::JsonQuery(node) => {
-            expr_contains_aggregate_function(&node.path_invocation.input_expression)
-        }
-        Expr::GroupingOperation(node) => node
-            .grouping_columns
-            .iter()
-            .any(expr_contains_aggregate_function),
+        Expr::JsonQuery(node) => contains(&node.path_invocation.input_expression),
+        Expr::GroupingOperation(node) => node.grouping_columns.iter().any(contains),
         Expr::Trim(node) => {
-            expr_contains_aggregate_function(&node.trim_source)
-                || node
-                    .trim_character
-                    .as_ref()
-                    .is_some_and(expr_contains_aggregate_function)
+            contains(&node.trim_source) || node.trim_character.as_ref().is_some_and(contains)
         }
-        Expr::Extract(node) => expr_contains_aggregate_function(&node.expression),
+        Expr::Extract(node) => contains(&node.expression),
         Expr::If(node) => {
-            expr_contains_aggregate_function(&node.condition)
-                || expr_contains_aggregate_function(&node.true_value)
-                || node
-                    .false_value
-                    .as_ref()
-                    .is_some_and(expr_contains_aggregate_function)
+            contains(&node.condition)
+                || contains(&node.true_value)
+                || node.false_value.as_ref().is_some_and(contains)
         }
-        Expr::NullIf(node) => {
-            expr_contains_aggregate_function(&node.first)
-                || expr_contains_aggregate_function(&node.second)
-        }
-        Expr::Coalesce(node) => node.operands.iter().any(expr_contains_aggregate_function),
-        Expr::Try(node) => expr_contains_aggregate_function(&node.inner),
-        Expr::Format(node) => node.arguments.iter().any(expr_contains_aggregate_function),
+        Expr::NullIf(node) => contains(&node.first) || contains(&node.second),
+        Expr::Coalesce(node) => node.operands.iter().any(contains),
+        Expr::Try(node) => contains(&node.inner),
+        Expr::Format(node) => node.arguments.iter().any(contains),
 
         Expr::FunctionCall(function) => {
             let name = printer::print_object_name(&function.name).to_ascii_lowercase();
-            is_aggregate_function(&name)
+            is_aggregate_function(functions, &name)
                 || function
                     .arguments
                     .iter()
-                    .any(|argument| expr_contains_aggregate_function(&argument.value))
-                || function
-                    .filter
-                    .as_ref()
-                    .is_some_and(expr_contains_aggregate_function)
+                    .any(|argument| contains(&argument.value))
+                || function.filter.as_ref().is_some_and(contains)
                 || function
                     .order_by
                     .iter()
                     .flat_map(|order| &order.items)
-                    .any(|order_by| expr_contains_aggregate_function(&order_by.sort_key))
+                    .any(|order_by| contains(&order_by.sort_key))
         }
         Expr::Binary(binary) => {
             let left = &binary.left;
             let right = &binary.right;
-            expr_contains_aggregate_function(left) || expr_contains_aggregate_function(right)
+            contains(left) || contains(right)
         }
-        Expr::Logical(logical) => logical.terms.iter().any(expr_contains_aggregate_function),
-        Expr::Unary(unary) => expr_contains_aggregate_function(&unary.expression),
-        Expr::Cast(cast) => expr_contains_aggregate_function(&cast.expression),
+        Expr::Logical(logical) => logical.terms.iter().any(contains),
+        Expr::Unary(unary) => contains(&unary.expression),
+        Expr::Cast(cast) => contains(&cast.expression),
         Expr::Predicated(node) => {
-            expr_contains_aggregate_function(&node.value)
-                || predicate_exprs(&node.predicate)
-                    .into_iter()
-                    .any(expr_contains_aggregate_function)
+            contains(&node.value) || predicate_exprs(&node.predicate).into_iter().any(contains)
         }
-        Expr::InList(list) => list.values.iter().any(expr_contains_aggregate_function),
-        Expr::SearchedCase(case) => {
-            case_contains_aggregate_function(&case.when_clauses, case.default_value.as_ref())
-        }
+        Expr::InList(list) => list.values.iter().any(contains),
+        Expr::SearchedCase(case) => case_contains_aggregate_function(
+            functions,
+            &case.when_clauses,
+            case.default_value.as_ref(),
+        ),
         Expr::SimpleCase(case) => {
-            expr_contains_aggregate_function(&case.operand)
-                || case_contains_aggregate_function(&case.when_clauses, case.default_value.as_ref())
+            contains(&case.operand)
+                || case_contains_aggregate_function(
+                    functions,
+                    &case.when_clauses,
+                    case.default_value.as_ref(),
+                )
         }
-        Expr::Array(array) => array.values.iter().any(expr_contains_aggregate_function),
-        Expr::Dereference(node) => expr_contains_aggregate_function(&node.base),
-        Expr::ArrayWildcardSubscript(node) => expr_contains_aggregate_function(&node.base),
-        Expr::Subscript(node) => {
-            expr_contains_aggregate_function(&node.base)
-                || expr_contains_aggregate_function(&node.index)
-        }
+        Expr::Array(array) => array.values.iter().any(contains),
+        Expr::Dereference(node) => contains(&node.base),
+        Expr::ArrayWildcardSubscript(node) => contains(&node.base),
+        Expr::Subscript(node) => contains(&node.base) || contains(&node.index),
         Expr::Row(record) => record
             .fields
             .iter()
-            .any(|field| expr_contains_aggregate_function(&field.expression)),
+            .any(|field| contains(&field.expression)),
         _ => false,
     }
 }
 
-fn reject_unsupported_projection_filter_exprs(select: &Select) -> Result<(), String> {
+fn reject_unsupported_projection_filter_exprs(
+    functions: &dyn SqlFunctionCatalog,
+    select: &Select,
+) -> Result<(), String> {
     for item in &select.projection {
-        reject_unsupported_select_item_expr(item)?;
+        reject_unsupported_select_item_expr(functions, item)?;
     }
     if let Some(selection) = &select.selection {
-        reject_unsupported_expr(selection)?;
+        reject_unsupported_expr(functions, selection)?;
     }
     Ok(())
 }
 
-fn reject_unsupported_select_item_expr(item: &SelectItem) -> Result<(), String> {
+fn reject_unsupported_select_item_expr(
+    functions: &dyn SqlFunctionCatalog,
+    item: &SelectItem,
+) -> Result<(), String> {
     match item {
-        SelectItem::SingleColumn(column) => reject_unsupported_expr(&column.expression),
+        SelectItem::SingleColumn(column) => reject_unsupported_expr(functions, &column.expression),
         SelectItem::AllColumns(_) => Ok(()),
     }
 }
@@ -3500,6 +3448,7 @@ fn contains_match_against(expr: &Expr) -> bool {
 }
 
 fn reject_unsupported_case(
+    functions: &dyn SqlFunctionCatalog,
     clauses: &[ast::WhenClause],
     default: Option<&Expr>,
 ) -> Result<(), String> {
@@ -3507,16 +3456,17 @@ fn reject_unsupported_case(
         let ast::WhenMatch::Operand(value) = &clause.match_value else {
             return Err(projection_filter_error());
         };
-        reject_unsupported_expr(value)?;
-        reject_unsupported_expr(&clause.result)?;
+        reject_unsupported_expr(functions, value)?;
+        reject_unsupported_expr(functions, &clause.result)?;
     }
     if let Some(default) = default {
-        reject_unsupported_expr(default)?;
+        reject_unsupported_expr(functions, default)?;
     }
     Ok(())
 }
 
-fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
+fn reject_unsupported_expr(functions: &dyn SqlFunctionCatalog, expr: &Expr) -> Result<(), String> {
+    let check = |value: &Expr| reject_unsupported_expr(functions, value);
     if crate::analyzer::unsupported_control_expression_reason(expr).is_some() {
         return Err(projection_filter_error());
     }
@@ -3541,51 +3491,51 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
             if node.trim_character.is_some() {
                 return Err(projection_filter_error());
             }
-            reject_unsupported_expr(&node.trim_source)?;
+            check(&node.trim_source)?;
         }
         Expr::JsonObject(node) => {
             for member in &node.members {
-                reject_unsupported_expr(&member.key)?;
-                reject_unsupported_expr(&member.value)?;
+                check(&member.key)?;
+                check(&member.value)?;
             }
         }
         Expr::JsonArray(node) => {
             for element in &node.elements {
-                reject_unsupported_expr(&element.value)?;
+                check(&element.value)?;
             }
         }
 
-        Expr::JsonQuery(node) => reject_unsupported_scalar_path(&node.path_invocation)?,
-        Expr::JsonExists(node) => reject_unsupported_scalar_path(&node.path_invocation)?,
+        Expr::JsonQuery(node) => reject_unsupported_scalar_path(functions, &node.path_invocation)?,
+        Expr::JsonExists(node) => reject_unsupported_scalar_path(functions, &node.path_invocation)?,
         Expr::JsonValue(node) => {
-            reject_unsupported_scalar_path(&node.path_invocation)?;
+            reject_unsupported_scalar_path(functions, &node.path_invocation)?;
             for default in node.empty_default.iter().chain(&node.error_default) {
-                reject_unsupported_expr(default)?;
+                check(default)?;
             }
         }
 
-        Expr::JsonConstructor(node) => reject_unsupported_expr(&node.expression)?,
-        Expr::JsonSerialize(node) => reject_unsupported_expr(&node.expression)?,
+        Expr::JsonConstructor(node) => check(&node.expression)?,
+        Expr::JsonSerialize(node) => check(&node.expression)?,
 
         Expr::Subquery(_) | Expr::Exists(_) | Expr::Unique(_) | Expr::WindowOperation(_) => {
             return Err(projection_filter_error());
         }
         Expr::If(node) => {
-            reject_unsupported_expr(&node.condition)?;
-            reject_unsupported_expr(&node.true_value)?;
+            check(&node.condition)?;
+            check(&node.true_value)?;
             if let Some(value) = &node.false_value {
-                reject_unsupported_expr(value)?;
+                check(value)?;
             }
         }
         Expr::NullIf(node) => {
-            reject_unsupported_expr(&node.first)?;
-            reject_unsupported_expr(&node.second)?;
+            check(&node.first)?;
+            check(&node.second)?;
         }
-        Expr::Coalesce(node) => reject_unsupported_exprs(&node.operands)?,
-        Expr::Try(node) => reject_unsupported_expr(&node.inner)?,
-        Expr::Format(node) => reject_unsupported_exprs(&node.arguments)?,
-        Expr::Extract(node) => reject_unsupported_expr(&node.expression)?,
-        Expr::FunctionCall(function) => reject_unsupported_function(function)?,
+        Expr::Coalesce(node) => reject_unsupported_exprs(functions, &node.operands)?,
+        Expr::Try(node) => check(&node.inner)?,
+        Expr::Format(node) => reject_unsupported_exprs(functions, &node.arguments)?,
+        Expr::Extract(node) => check(&node.expression)?,
+        Expr::FunctionCall(function) => reject_unsupported_function(functions, function)?,
         Expr::Dereference(node) => {
             if node.field.is_none() {
                 return Err(projection_filter_error());
@@ -3593,45 +3543,45 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
             let qualified = ast::identifier_chain_observed(expr, |_| Ok::<(), String>(()))?
                 .is_some_and(|chain| chain.len() >= 2);
             if !qualified {
-                reject_unsupported_expr(&node.base)?;
+                check(&node.base)?;
             }
         }
         Expr::Subscript(node) => {
-            reject_unsupported_expr(&node.base)?;
-            reject_unsupported_expr(&node.index)?;
+            check(&node.base)?;
+            check(&node.index)?;
         }
         Expr::ArrayWildcardSubscript(_) => return Err(projection_filter_error()),
-        Expr::Unary(unary) => reject_unsupported_expr(&unary.expression)?,
+        Expr::Unary(unary) => check(&unary.expression)?,
         Expr::Predicated(node) => {
             if crate::analyzer::unsupported_predicate_reason(node).is_some() {
                 return Err(projection_filter_error());
             }
-            reject_unsupported_expr(&node.value)?;
+            check(&node.value)?;
             for child in predicate_exprs(&node.predicate) {
-                reject_unsupported_expr(child)?;
+                check(child)?;
             }
         }
-        Expr::InList(list) => reject_unsupported_exprs(&list.values)?,
+        Expr::InList(list) => reject_unsupported_exprs(functions, &list.values)?,
         Expr::Binary(binary) => {
-            reject_unsupported_expr(&binary.left)?;
-            reject_unsupported_expr(&binary.right)?;
+            check(&binary.left)?;
+            check(&binary.right)?;
         }
-        Expr::Logical(logical) => reject_unsupported_exprs(&logical.terms)?,
-        Expr::Cast(cast) => reject_unsupported_expr(&cast.expression)?,
+        Expr::Logical(logical) => reject_unsupported_exprs(functions, &logical.terms)?,
+        Expr::Cast(cast) => check(&cast.expression)?,
         Expr::SearchedCase(case) => {
-            reject_unsupported_case(&case.when_clauses, case.default_value.as_ref())?
+            reject_unsupported_case(functions, &case.when_clauses, case.default_value.as_ref())?
         }
         Expr::SimpleCase(case) => {
-            reject_unsupported_expr(&case.operand)?;
-            reject_unsupported_case(&case.when_clauses, case.default_value.as_ref())?;
+            check(&case.operand)?;
+            reject_unsupported_case(functions, &case.when_clauses, case.default_value.as_ref())?;
         }
-        Expr::Array(array) => reject_unsupported_exprs(&array.values)?,
+        Expr::Array(array) => reject_unsupported_exprs(functions, &array.values)?,
         Expr::Row(record) => {
             for field in &record.fields {
-                reject_unsupported_expr(&field.expression)?;
+                check(&field.expression)?;
             }
         }
-        Expr::Lambda(lambda) => reject_unsupported_expr(&lambda.body)?,
+        Expr::Lambda(lambda) => check(&lambda.body)?,
         Expr::Identifier(ident) => {
             if is_non_deterministic_bare_identifier(&ident.value) {
                 return Err(
@@ -3646,22 +3596,31 @@ fn reject_unsupported_expr(expr: &Expr) -> Result<(), String> {
     Ok(())
 }
 
-fn reject_unsupported_scalar_path(path: &ast::JsonPathInvocation) -> Result<(), String> {
-    reject_unsupported_expr(&path.input_expression)?;
+fn reject_unsupported_scalar_path(
+    functions: &dyn SqlFunctionCatalog,
+    path: &ast::JsonPathInvocation,
+) -> Result<(), String> {
+    reject_unsupported_expr(functions, &path.input_expression)?;
     for parameter in &path.path_parameters {
-        reject_unsupported_expr(&parameter.parameter)?;
+        reject_unsupported_expr(functions, &parameter.parameter)?;
     }
     Ok(())
 }
 
-fn reject_unsupported_exprs(exprs: &[Expr]) -> Result<(), String> {
+fn reject_unsupported_exprs(
+    functions: &dyn SqlFunctionCatalog,
+    exprs: &[Expr],
+) -> Result<(), String> {
     for expr in exprs {
-        reject_unsupported_expr(expr)?;
+        reject_unsupported_expr(functions, expr)?;
     }
     Ok(())
 }
 
-fn reject_unsupported_function(function: &ast::FunctionCall) -> Result<(), String> {
+fn reject_unsupported_function(
+    functions: &dyn SqlFunctionCatalog,
+    function: &ast::FunctionCall,
+) -> Result<(), String> {
     let function_name = printer::print_object_name(&function.name).to_ascii_lowercase();
     if let Some(reason) = crate::analyzer::unsupported_call_facts(function) {
         return Err(reason.to_string());
@@ -3677,10 +3636,10 @@ fn reject_unsupported_function(function: &ast::FunctionCall) -> Result<(), Strin
                 .to_string(),
         );
     }
-    if is_aggregate_function(&function_name)
-        || crate::functions::builtin_sql_function_catalog().contains_window(&function_name)
+    if is_aggregate_function(functions, &function_name)
+        || functions.contains_window(&function_name)
         || is_grouping_function(&function_name)
-        || is_unsafe_scalar_function(&function_name)
+        || is_unsafe_scalar_function(functions, &function_name)
         || function_name == "match"
         || function.null_treatment.is_some()
         || function.window.is_some()
@@ -3695,12 +3654,15 @@ fn reject_unsupported_function(function: &ast::FunctionCall) -> Result<(), Strin
     {
         return Err(projection_filter_error());
     }
-    reject_unsupported_function_arguments(&argument_values)
+    reject_unsupported_function_arguments(functions, &argument_values)
 }
 
-fn reject_unsupported_function_arguments(args: &[&Expr]) -> Result<(), String> {
+fn reject_unsupported_function_arguments(
+    functions: &dyn SqlFunctionCatalog,
+    args: &[&Expr],
+) -> Result<(), String> {
     for arg in args {
-        reject_unsupported_expr(arg)?;
+        reject_unsupported_expr(functions, arg)?;
     }
     Ok(())
 }
@@ -3731,69 +3693,34 @@ fn is_grouping_function(name: &str) -> bool {
     matches!(name, "grouping")
 }
 
-fn is_unsafe_scalar_function(name: &str) -> bool {
-    crate::functions::builtin_sql_function_catalog()
-        .session_scalar(name)
-        .is_some()
+fn is_unsafe_scalar_function(functions: &dyn SqlFunctionCatalog, name: &str) -> bool {
+    functions.session_scalar(name).is_some()
         || matches!(
             name,
             "sleep" | "version" | "database" | "current_user" | "user"
         )
 }
 
-fn is_aggregate_function(name: &str) -> bool {
-    // Keep in sync with sql::analyzer::functions::is_aggregate_function and
-    // exec::expr::agg::functions::resolve_by_func aliases.
-    matches!(
-        name,
-        "sum"
-            | "count"
-            | "count_distinct"
-            | "avg"
-            | "min"
-            | "max"
-            | "count_if"
-            | "any_value"
-            | "array_agg"
-            | "group_concat"
-            | "string_agg"
-            | "array_agg_distinct"
-            | "map_agg"
-            | "percentile_approx"
-            | "percentile_approx_weighted"
-            | "approx_count_distinct"
-            | "approx_distinct"
-            | "approx_top_k"
-            | "hll_raw"
-            | "ndv"
-            | "stddev"
-            | "stddev_samp"
-            | "stddev_pop"
-            | "variance"
-            | "variance_samp"
-            | "variance_pop"
-            | "var_samp"
-            | "var_pop"
-            | "std"
-            | "covar_samp"
-            | "covar_pop"
-            | "corr"
-            | "max_by"
-            | "min_by"
-            | "max_by_v2"
-            | "min_by_v2"
-            | "retention"
-            | "window_funnel"
-            | "histogram"
-            | "histogram_hll_ndv"
-            | "bool_or"
-            | "bool_and"
-            | "boolor_agg"
-            | "booland_agg"
-            | "every"
-            | "min_n"
-            | "max_n"
-    )
+fn is_aggregate_function(functions: &dyn SqlFunctionCatalog, name: &str) -> bool {
+    // Classify stored MV syntax, including internal aliases. Only the
+    // statement catalogue and normal SQL analysis can admit a user call.
+    functions.contains_aggregate(name)
+        || (name == "every" && functions.contains_aggregate("bool_and"))
+        || matches!(
+            name,
+            "array_agg_distinct"
+                | "percentile_approx"
+                | "percentile_approx_weighted"
+                | "approx_top_k"
+                | "variance_samp"
+                | "variance_pop"
+                | "std"
+                | "histogram"
+                | "boolor_agg"
+                | "booland_agg"
+                | "min_n"
+                | "max_n"
+        )
 }
 
 fn is_empty_group_by(group_by: &Option<ast::GroupBy>) -> bool {
@@ -3898,25 +3825,34 @@ mod tests {
         );
     }
 
-    fn classify_sql(sql: &str) -> Result<IncrementalMvShape, String> {
+    fn classify_sql(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<IncrementalMvShape, String> {
         let query = parse_query(sql);
-        classify_incremental_mv_query(&query)
+        classify_incremental_mv_query(authors, &query)
     }
 
     /// Like `classify_sql` but propagates parse errors instead of panicking.
-    fn try_classify_sql(sql: &str) -> Result<IncrementalMvShape, String> {
+    fn try_classify_sql(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<IncrementalMvShape, String> {
         let query = &novarocks_sql_parser::parser::parse_query(sql)
             .map_err(|e| format!("{PARSE_REJECTION}{e}"))?;
-        classify_incremental_mv_query(query)
+        classify_incremental_mv_query(authors, query)
     }
 
-    fn parse_shape(sql: &str) -> Result<IncrementalMvShape, String> {
-        classify_incremental_mv_query(&parse_query(sql))
+    fn parse_shape(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+    ) -> Result<IncrementalMvShape, String> {
+        classify_incremental_mv_query(authors, &parse_query(sql))
     }
 
     #[test]
     fn focused_aggregate_calls_ignore_join_from_clause() {
-        let calls = extract_aggregate_sql_calls(&parse_query(
+        let calls = extract_aggregate_sql_calls(sql_catalog![Aggregate], &parse_query(
             "SELECT a.k, sum(a.v) FROM ice.ns.fact a JOIN ice.ns.dim b ON a.id = b.id GROUP BY a.k",
         ))
         .expect("aggregate calls");
@@ -3946,8 +3882,12 @@ mod tests {
         assert!(error.contains("joins"), "unexpected error: {error}");
     }
 
-    fn assert_rejects_with(sql: &str, needle: &str) {
-        let err = try_classify_sql(sql).expect_err("query should be rejected");
+    fn assert_rejects_with(
+        authors: &dyn crate::compiler::SqlFunctionCatalog,
+        sql: &str,
+        needle: &str,
+    ) {
+        let err = try_classify_sql(authors, sql).expect_err("query should be rejected");
         // A parser rejection is an explicit fail-fast boundary; otherwise
         // the classifier must provide the expected semantic reason.
         assert!(
@@ -3980,7 +3920,7 @@ mod tests {
             })),
             Some(novarocks_sql_parser::build::ident("value", false)),
         );
-        assert!(classify_incremental_mv_query(&query).is_ok());
+        assert!(classify_incremental_mv_query(sql_catalog![Identity], &query).is_ok());
         let SetExpr::Select(select) = query.body.as_mut() else {
             panic!("SELECT")
         };
@@ -4002,7 +3942,7 @@ mod tests {
             .unwrap(),
             vec![],
         );
-        let error = classify_incremental_mv_query(&query).unwrap_err();
+        let error = classify_incremental_mv_query(sql_catalog![Identity], &query).unwrap_err();
         assert!(error.contains("non-deterministic"), "{error}");
         let SetExpr::Select(select) = query.body.as_mut() else {
             panic!("SELECT")
@@ -4020,12 +3960,13 @@ mod tests {
             ))),
             Some(novarocks_sql_parser::build::ident("value", false)),
         );
-        assert!(classify_incremental_mv_query(&query).is_ok());
+        assert!(classify_incremental_mv_query(sql_catalog![Identity], &query).is_ok());
     }
 
     #[test]
     fn accepts_top_level_union_all_of_aggregate_branches() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) as s from ice.ns.t1 group by k1 \
              union all \
              select k1, sum(v2) as s from ice.ns.t2 group by k1",
@@ -4043,6 +3984,7 @@ mod tests {
     #[test]
     fn accepts_top_level_union_all_of_projection_branches() {
         let shape = classify_sql(
+            sql_catalog![Identity],
             "select k1, v2 from ice.ns.t1 where v2 > 0 \
              union all \
              select k1, v2 from ice.ns.t2 where v2 < 0",
@@ -4058,6 +4000,7 @@ mod tests {
     #[test]
     fn flattens_three_branch_union_all() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) s from ice.ns.t1 group by k1 \
              union all select k1, sum(v2) s from ice.ns.t2 group by k1 \
              union all select k1, sum(v2) s from ice.ns.t3 group by k1",
@@ -4071,18 +4014,21 @@ mod tests {
 
     #[test]
     fn rejects_union_distinct() {
-        let err = classify_sql("select k1 from ice.ns.t1 union select k1 from ice.ns.t2")
-            .expect_err("UNION distinct must be rejected");
+        let err = classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.t1 union select k1 from ice.ns.t2",
+        )
+        .expect_err("UNION distinct must be rejected");
         assert!(err.contains("UNION ALL"), "unexpected: {err}");
     }
 
     #[test]
     fn rejects_union_all_by_name() {
-        let err =
-            try_classify_sql("select k1 from ice.ns.t1 union all by name select k1 from ice.ns.t2")
-                .expect_err(
-                    "UNION ALL BY NAME must be rejected at the parse or classifier boundary",
-                );
+        let err = try_classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.t1 union all by name select k1 from ice.ns.t2",
+        )
+        .expect_err("UNION ALL BY NAME must be rejected at the parse or classifier boundary");
         assert!(
             err.contains("UNION ALL")
                 || err.contains("BY NAME")
@@ -4102,7 +4048,7 @@ mod tests {
                 columns,
                 span: Span::new(0, 0),
             });
-            let error = classify_incremental_mv_query(&query).unwrap_err();
+            let error = classify_incremental_mv_query(sql_catalog![Identity], &query).unwrap_err();
             assert!(error.contains("CORRESPONDING"), "{error}");
             assert!(
                 first_union_branch_query(&query)
@@ -4114,8 +4060,11 @@ mod tests {
 
     #[test]
     fn rejects_intersect() {
-        let err = classify_sql("select k1 from ice.ns.t1 intersect select k1 from ice.ns.t2")
-            .expect_err("INTERSECT must be rejected");
+        let err = classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.t1 intersect select k1 from ice.ns.t2",
+        )
+        .expect_err("INTERSECT must be rejected");
         assert!(
             err.contains("not supported") || err.contains("UNION ALL"),
             "unexpected: {err}"
@@ -4125,6 +4074,7 @@ mod tests {
     #[test]
     fn rejects_mixed_aggregate_and_projection_branches() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) s from ice.ns.t1 group by k1 \
              union all select k1, v2 from ice.ns.t2",
         )
@@ -4135,6 +4085,7 @@ mod tests {
     #[test]
     fn rejects_branch_arity_mismatch() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, sum(v2) s from ice.ns.t1 group by k1 \
              union all select k1, sum(v2) s, count(*) c from ice.ns.t2 group by k1",
         )
@@ -4157,7 +4108,8 @@ mod tests {
                 "(select k1, sum(v2) as s from ice.ns.t1 group by k1 {suffix}) \
                  union all select k1, sum(v2) as s from ice.ns.t2 group by k1"
             );
-            let err = classify_sql(&sql).expect_err("branch-local modifiers must be rejected");
+            let err = classify_sql(sql_catalog![Aggregate], &sql)
+                .expect_err("branch-local modifiers must be rejected");
             assert!(
                 err.contains("UNION ALL") || err.contains("incremental"),
                 "{suffix}: {err}"
@@ -4168,6 +4120,7 @@ mod tests {
     #[test]
     fn accepts_aggregate_over_union_all_fan_in() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k, sum(v) as s from ( \
                 select k, v from ice.ns.t1 union all select k, v from ice.ns.t2 \
              ) u group by k",
@@ -4190,6 +4143,7 @@ mod tests {
     #[test]
     fn rejects_aggregate_over_union_all_fan_in_with_derived_limit() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k, sum(v) as s from ( \
                 select k, v from ice.ns.t1 union all select k, v from ice.ns.t2 limit 1 \
              ) u group by k",
@@ -4204,6 +4158,7 @@ mod tests {
     #[test]
     fn rejects_aggregate_over_union_all_fan_in_with_derived_order_by() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select k, sum(v) as s from ( \
                 select k, v from ice.ns.t1 union all select k, v from ice.ns.t2 order by k \
              ) u group by k",
@@ -4217,8 +4172,11 @@ mod tests {
 
     #[test]
     fn accepts_single_table_projection_filter() {
-        let shape = classify_sql("select k1, v2 + 1 as v3 from ice.ns.orders where v2 > 10")
-            .expect("query should be accepted");
+        let shape = classify_sql(
+            sql_catalog![Identity],
+            "select k1, v2 + 1 as v3 from ice.ns.orders where v2 > 10",
+        )
+        .expect("query should be accepted");
         assert_eq!(
             printer::print_object_name(shape.base_table()),
             "ice.ns.orders"
@@ -4235,6 +4193,7 @@ mod tests {
     #[test]
     fn accepts_single_table_count_sum_group_by() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select k1, count(*) as c, count(v2) as cv, sum(v2) as s \
              from ice.ns.orders where v2 > 0 group by k1",
         )
@@ -4285,7 +4244,11 @@ mod tests {
 
     #[test]
     fn admits_scalar_aggregate_without_group_by() {
-        let shape = classify_sql("select count(*) as c from ice.ns.orders").unwrap();
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select count(*) as c from ice.ns.orders",
+        )
+        .unwrap();
         let IncrementalMvShape::Aggregate(shape) = shape else {
             panic!("expected the global aggregate shape");
         };
@@ -4303,20 +4266,22 @@ mod tests {
             "select k1, sum(v2 order by k1) from ice.ns.orders group by k1",
             "select k1, sum(v2) over (partition by k1) from ice.ns.orders group by k1",
         ] {
-            assert_rejects_with(sql, "incremental aggregate MV");
+            assert_rejects_with(sql_catalog![Aggregate], sql, "incremental aggregate MV");
         }
     }
 
     #[test]
-    fn classify_count_distinct_function_name() {
+    fn classify_count_distinct_via_distinct_modifier() {
         for (sql, group_keys) in [
-            ("select count_distinct(user_id) from ice.ns.events", 0),
+            ("select count(distinct user_id) from ice.ns.events", 0),
             (
-                "select region, count_distinct(user_id) from ice.ns.events group by region",
+                "select region, count(distinct user_id) from ice.ns.events group by region",
                 1,
             ),
         ] {
-            let IncrementalMvShape::Aggregate(shape) = classify_sql(sql).unwrap() else {
+            let IncrementalMvShape::Aggregate(shape) =
+                classify_sql(sql_catalog![Aggregate], sql).unwrap()
+            else {
                 panic!("expected aggregate shape for {sql}");
             };
             assert_eq!(shape.group_keys.len(), group_keys);
@@ -4328,83 +4293,19 @@ mod tests {
     }
 
     #[test]
-    fn classify_count_distinct_via_distinct_modifier() {
-        let shape = classify_sql(
-            "select region, count(distinct user_id) from ice.ns.events group by region",
-        )
-        .unwrap();
-        let IncrementalMvShape::Aggregate(shape) = shape else {
-            panic!("expected aggregate shape");
-        };
-        assert_eq!(
-            shape.aggregates[0].function,
-            AggregateFunctionKind::CountDistinct
-        );
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_aliases() {
-        let global = "select approx_count_distinct(user_id) from ice.ns.events";
-        let IncrementalMvShape::Aggregate(shape) = classify_sql(global).unwrap() else {
-            panic!("expected aggregate shape for {global}");
-        };
-        assert!(shape.group_keys.is_empty());
-        assert_eq!(
-            shape.aggregates[0].function,
-            AggregateFunctionKind::ApproxCountDistinct
-        );
-
-        for function_name in ["approx_count_distinct", "ndv", "hll_ndv"] {
-            let sql = format!(
-                "select region, {function_name}(user_id) from ice.ns.events group by region"
-            );
-            let IncrementalMvShape::Aggregate(shape) = classify_sql(&sql).unwrap() else {
-                panic!("expected aggregate shape for {sql}");
-            };
-            assert_eq!(shape.group_keys.len(), 1);
-            assert_eq!(
-                shape.aggregates[0].function,
-                AggregateFunctionKind::ApproxCountDistinct
-            );
-        }
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_hint_rejected() {
+    fn classify_approx_distinct_distinct_modifier_rejected() {
         let err = classify_sql(
-            "select region, approx_count_distinct(user_id, 14) from ice.ns.events group by region",
+            sql_catalog![Aggregate],
+            "select region, approx_distinct(distinct user_id) from ice.ns.events group by region",
         )
         .unwrap_err();
-
-        assert!(err.contains("precision hint"), "got: {err}");
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_star_rejected() {
-        let err = classify_sql(
-            "select region, approx_count_distinct(*) from ice.ns.events group by region",
-        )
-        .unwrap_err();
-
-        assert!(
-            err.contains("APPROX_COUNT_DISTINCT requires exactly one column expression"),
-            "got: {err}"
-        );
-    }
-
-    #[test]
-    fn classify_approx_count_distinct_distinct_modifier_rejected() {
-        let err = classify_sql(
-            "select region, approx_count_distinct(distinct user_id) from ice.ns.events group by region",
-        )
-        .unwrap_err();
-
         assert!(err.contains("DISTINCT"), "got: {err}");
     }
 
     #[test]
     fn classify_count_distinct_multi_arg_rejected() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select region, count(distinct user_id, session_id) from ice.ns.events group by region",
         )
         .unwrap_err();
@@ -4414,18 +4315,22 @@ mod tests {
 
     #[test]
     fn classify_distinct_on_non_count_rejected() {
-        let err =
-            classify_sql("select region, sum(distinct amount) from ice.ns.events group by region")
-                .unwrap_err();
+        let err = classify_sql(
+            sql_catalog![Aggregate],
+            "select region, sum(distinct amount) from ice.ns.events group by region",
+        )
+        .unwrap_err();
 
         assert!(err.contains("DISTINCT"), "got: {err}");
     }
 
     #[test]
     fn accepts_min_max_aggregates() {
-        let shape =
-            classify_sql("select k1, min(v2) as mn, max(v2) as mx from ice.ns.orders group by k1")
-                .expect("query should be accepted");
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select k1, min(v2) as mn, max(v2) as mx from ice.ns.orders group by k1",
+        )
+        .expect("query should be accepted");
         let IncrementalMvShape::Aggregate(shape) = shape else {
             panic!("expected aggregate shape");
         };
@@ -4437,6 +4342,7 @@ mod tests {
     #[test]
     fn join_projection_filter_accepts_two_table_inner_equi_join() {
         let shape = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l join ice.ns.dim r on l.dim_id = r.id \
              where l.amount > 10",
@@ -4480,7 +4386,7 @@ mod tests {
             ]
         );
         let IncrementalMvShape::JoinProjectionFilter(shape) =
-            classify_incremental_mv_query(&query).unwrap()
+            classify_incremental_mv_query(sql_catalog![Identity], &query).unwrap()
         else {
             panic!("join shape")
         };
@@ -4503,12 +4409,13 @@ mod tests {
             "SELECT l.k FROM ice.ns.left_table l JOIN ice.ns.right_table r ON l.a = r.x OR l.b = r.y",
         );
         assert!(extract_join_equality_predicates(&disjunction).is_err());
-        assert!(classify_incremental_mv_query(&disjunction).is_err());
+        assert!(classify_incremental_mv_query(sql_catalog![Identity], &disjunction).is_err());
     }
 
     #[test]
     fn join_projection_filter_accepts_parenthesized_equi_join() {
         let shape = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l join ice.ns.dim r on (l.dim_id = r.id)",
         )
@@ -4526,6 +4433,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_comma_join_as_join_shape() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l, ice.ns.dim r \
              where l.dim_id = r.id",
@@ -4541,6 +4449,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_duplicate_aliases() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select d.id, d.label \
              from ice.ns.orders d join ice.ns.dim d on d.dim_id = d.id",
         )
@@ -4554,6 +4463,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_outer_join() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l left join ice.ns.dim r on l.dim_id = r.id",
         )
@@ -4564,6 +4474,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_non_equi_join() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label \
              from ice.ns.orders l join ice.ns.dim r on l.dim_id > r.id",
         )
@@ -4574,6 +4485,7 @@ mod tests {
     #[test]
     fn join_projection_filter_rejects_three_table_join() {
         let err = parse_shape(
+            sql_catalog![Identity],
             "select l.id, r.label, x.name \
              from ice.ns.orders l \
              join ice.ns.dim r on l.dim_id = r.id \
@@ -4594,6 +4506,7 @@ mod tests {
     fn join_aggregate_accepts_two_table_inner_equi_join() {
         let shape = as_join_aggregate_shape(
             classify_sql(
+                sql_catalog![Aggregate],
                 "select d.region, count(*) as c, sum(f.amount) as s \
                  from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
                  group by d.region",
@@ -4612,6 +4525,7 @@ mod tests {
     #[test]
     fn join_aggregate_does_not_fall_into_join_projection_shape() {
         let shape = classify_sql(
+            sql_catalog![Aggregate],
             "select d.region, count(*) as c \
              from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
@@ -4624,6 +4538,7 @@ mod tests {
     #[test]
     fn join_aggregate_rejects_outer_join() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select d.region, count(*) as c \
              from ice.ns.fact f left join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
@@ -4636,6 +4551,7 @@ mod tests {
     fn join_aggregate_keeps_an_unprojected_group_key_in_its_shape() {
         let shape = as_join_aggregate_shape(
             classify_sql(
+                sql_catalog![Aggregate],
                 "select count(*) as c \
              from ice.ns.fact f join ice.ns.dim d on f.dim_id = d.id \
              group by d.region",
@@ -4652,6 +4568,7 @@ mod tests {
     #[test]
     fn join_aggregate_rejects_three_table_join() {
         let err = classify_sql(
+            sql_catalog![Aggregate],
             "select d.region, count(*) as c \
              from ice.ns.fact f \
              join ice.ns.dim d on f.dim_id = d.id \
@@ -4665,10 +4582,12 @@ mod tests {
     #[test]
     fn rejects_min_max_star() {
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, min(*) from ice.ns.orders group by k1",
             "MIN/MAX aggregate requires a column expression argument",
         );
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, max(*) from ice.ns.orders group by k1",
             "MIN/MAX aggregate requires a column expression argument",
         );
@@ -4676,8 +4595,11 @@ mod tests {
 
     #[test]
     fn accepts_avg_aggregate() {
-        let shape = classify_sql("select k1, avg(v2) as a from ice.ns.orders group by k1")
-            .expect("query should be accepted");
+        let shape = classify_sql(
+            sql_catalog![Aggregate],
+            "select k1, avg(v2) as a from ice.ns.orders group by k1",
+        )
+        .expect("query should be accepted");
         let IncrementalMvShape::Aggregate(shape) = shape else {
             panic!("expected aggregate shape");
         };
@@ -4693,10 +4615,12 @@ mod tests {
     #[test]
     fn rejects_avg_star_and_avg_distinct() {
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, avg(*) from ice.ns.orders group by k1",
             "AVG aggregate requires a column expression argument",
         );
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select k1, avg(distinct v2) from ice.ns.orders group by k1",
             "incremental aggregate MV",
         );
@@ -4704,14 +4628,19 @@ mod tests {
 
     #[test]
     fn accepts_projection_filter_string_literals_containing_keywords() {
-        classify_sql("select 'select' from ice.ns.orders").expect("query should be accepted");
-        classify_sql("select k1 from ice.ns.orders where k1 = 'over'")
+        classify_sql(sql_catalog![Identity], "select 'select' from ice.ns.orders")
             .expect("query should be accepted");
+        classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.orders where k1 = 'over'",
+        )
+        .expect("query should be accepted");
     }
 
     #[test]
     fn rejects_three_table_join_for_single_table_projection_filter() {
         assert_rejects_with(
+            sql_catalog![Identity],
             "select o.k1 from ice.ns.orders o \
              join ice.ns.items i on o.k1 = i.k1 \
              join ice.ns.extra e on e.k1 = i.k1",
@@ -4722,26 +4651,30 @@ mod tests {
     #[test]
     fn rejects_aggregation() {
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select stddev(v2) from ice.ns.orders",
             "incremental aggregate MV",
         );
         assert_rejects_with(
+            sql_catalog![Aggregate],
             "select array_agg(k1) from ice.ns.orders",
             "incremental aggregate MV",
         );
         for sql in [
             "select percentile_approx(v2, 0.5) from ice.ns.orders",
-            "select max_by_v2(k1, v2) from ice.ns.orders",
             "select sum(distinct v2) from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "incremental aggregate MV");
+            assert_rejects_with(sql_catalog![Aggregate], sql, "incremental aggregate MV");
         }
     }
 
     #[test]
     fn rejects_group_by_all() {
-        let err = try_classify_sql("select k1 from ice.ns.orders group by all")
-            .expect_err("GROUP BY ALL must be rejected at the parse or classifier boundary");
+        let err = try_classify_sql(
+            sql_catalog![Identity],
+            "select k1 from ice.ns.orders group by all",
+        )
+        .expect_err("GROUP BY ALL must be rejected at the parse or classifier boundary");
         assert!(
             err.contains("GROUP BY ALL") || err.contains("GROUP") || err.contains("ALL"),
             "unexpected: {err}"
@@ -4750,8 +4683,13 @@ mod tests {
 
     #[test]
     fn rejects_distinct_window_limit_and_subquery() {
-        assert_rejects_with("select distinct k1 from ice.ns.orders", "projection/filter");
         assert_rejects_with(
+            sql_catalog![Window],
+            "select distinct k1 from ice.ns.orders",
+            "projection/filter",
+        );
+        assert_rejects_with(
+            sql_catalog![Window],
             "select k1, row_number() over (partition by k1) from ice.ns.orders",
             "projection/filter",
         );
@@ -4766,11 +4704,17 @@ mod tests {
             "select lead(k1) from ice.ns.orders",
             "select first_value(k1) from ice.ns.orders",
             "select last_value(k1) from ice.ns.orders",
+            "select nth_value(k1, 1) from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "projection/filter");
+            assert_rejects_with(sql_catalog![Window], sql, "projection/filter");
         }
-        assert_rejects_with("select k1 from ice.ns.orders limit 1", "projection/filter");
         assert_rejects_with(
+            sql_catalog![Window],
+            "select k1 from ice.ns.orders limit 1",
+            "projection/filter",
+        );
+        assert_rejects_with(
+            sql_catalog![Window],
             "select k1 from (select k1 from ice.ns.orders) t",
             "projection/filter",
         );
@@ -4779,6 +4723,7 @@ mod tests {
     #[test]
     fn rejects_grouping_functions() {
         assert_rejects_with(
+            sql_catalog![Identity],
             "select grouping(k1) from ice.ns.orders",
             "projection/filter",
         );
@@ -4793,18 +4738,19 @@ mod tests {
             "select user() from ice.ns.orders",
             "select current_groups() from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "projection/filter");
+            assert_rejects_with(sql_catalog![System], sql, "projection/filter");
         }
         let query =
             novarocks_sql_parser::parser::parse_query("select current_user from ice.ns.orders")
                 .unwrap();
-        let error = classify_incremental_mv_query(&query).unwrap_err();
+        let error = classify_incremental_mv_query(sql_catalog![System], &query).unwrap_err();
         assert!(error.contains("projection/filter"));
     }
 
     #[test]
     fn rejects_unsupported_function_arguments_and_match_against() {
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select abs(distinct v2) from ice.ns.orders",
             "projection/filter",
         );
@@ -4829,21 +4775,25 @@ mod tests {
             panic!("expected the scalar call");
         };
         call.window = None;
-        let error = classify_incremental_mv_query(&query).unwrap_err();
+        let error = classify_incremental_mv_query(sql_catalog![Numeric, Text], &query).unwrap_err();
         assert!(error.contains("projection/filter"));
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select {fn abs(k1)} from ice.ns.orders",
             "projection/filter",
         );
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select lower(k1 order by v2) from ice.ns.orders",
             "projection/filter",
         );
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select lower(k1 limit 1) from ice.ns.orders",
             "projection/filter",
         );
         assert_rejects_with(
+            sql_catalog![Numeric, Text],
             "select match(k1) against ('x') from ice.ns.orders",
             "projection/filter",
         );
@@ -4854,11 +4804,19 @@ mod tests {
         // A qualified column keeps its original atomic name eligibility even
         // when the table alias spells a nondeterministic bare identifier.
         assert!(
-            parse_shape("select \"current_date\".k1 from ice.ns.orders as \"current_date\"",)
-                .is_ok()
+            parse_shape(
+                sql_catalog![Temporal],
+                "select \"current_date\".k1 from ice.ns.orders as \"current_date\"",
+            )
+            .is_ok()
         );
-        assert_rejects_with("select k1, now() from ice.ns.orders", "non-deterministic");
         assert_rejects_with(
+            sql_catalog![Temporal],
+            "select k1, now() from ice.ns.orders",
+            "non-deterministic",
+        );
+        assert_rejects_with(
+            sql_catalog![Temporal],
             "select k1, \"current_timestamp\" from ice.ns.orders",
             "non-deterministic",
         );
@@ -4868,9 +4826,10 @@ mod tests {
             "select \"localtime\" from ice.ns.orders",
             "select \"localtimestamp\" from ice.ns.orders",
         ] {
-            assert_rejects_with(sql, "non-deterministic");
+            assert_rejects_with(sql_catalog![Temporal], sql, "non-deterministic");
         }
         assert_rejects_with(
+            sql_catalog![Temporal],
             "select CURRENT_DATE from ice.ns.orders",
             "projection/filter",
         );
@@ -4879,10 +4838,12 @@ mod tests {
     #[test]
     fn rejects_non_deterministic_is_distinct_from_rhs() {
         assert_rejects_with(
+            sql_catalog![Temporal],
             "select k1 from ice.ns.orders where k1 is distinct from now()",
             "non-deterministic",
         );
         assert_rejects_with(
+            sql_catalog![Temporal],
             "select k1 from ice.ns.orders where k1 is not distinct from \"current_timestamp\"",
             "non-deterministic",
         );
@@ -4890,8 +4851,11 @@ mod tests {
 
     #[test]
     fn accepts_to_unixtime_with_explicit_zoned_argument() {
-        classify_sql("select to_unixtime(TIMESTAMP '2024-03-01 00:00:00 UTC') from ice.ns.orders")
-            .expect("query should be accepted");
+        classify_sql(
+            sql_catalog![Temporal],
+            "select to_unixtime(TIMESTAMP '2024-03-01 00:00:00 UTC') from ice.ns.orders",
+        )
+        .expect("query should be accepted");
     }
 }
 
@@ -5529,6 +5493,7 @@ fn finish_refresh_identity<T>(
 /// Author public admission from the original top-level SQL and its bound
 /// direct call. A private append/repair producer must own this exact layout.
 fn public_trino_sketch_overload(
+    functions: &dyn SqlFunctionCatalog,
     syntax: &Query,
     query: &ResolvedQuery,
     names: &[String],
@@ -5554,7 +5519,7 @@ fn public_trino_sketch_overload(
         || !select.projection.iter().any(|item| {
             matches!(
                 &item.expr.kind, ExprKind::AggregateCall { resolved, .. }
-                    if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT
+                    if matches!(resolved.aggregate_semantics(), Some(novarocks_functions::AggregateSemantics::ApproximateDistinct {..}))
             )
         })
     {
@@ -5570,7 +5535,7 @@ fn public_trino_sketch_overload(
     )
     .ok()
     .flatten()?;
-    if !first_refresh::private_aggregate_append_only_sketch_available(syntax, &layout) {
+    if !first_refresh::private_aggregate_append_only_sketch_available(functions, syntax, &layout) {
         return None;
     }
     let [relation] = layout.relations.as_slice() else {
@@ -6038,7 +6003,7 @@ fn iceberg_ref_from_scan(scan: &crate::analysis::ScanRelation) -> Result<TableId
     match &scan.table.source {
         // The IMV contract only needs the admitted SQL identity.  It must not
         // retain an Iceberg scan descriptor merely to rediscover the base
-        // table; execution later obtains provider facts from this source's
+        // table; execution later obtains connector facts from this source's
         // request-local binding.
         ScanSource::Sql(source)
             if matches!(
@@ -6135,38 +6100,41 @@ fn count_aggregate_projection_outputs(
             continue;
         }
 
-        match &item.expr.kind {
-            ExprKind::AggregateCall {
-                name,
-                args,
-                distinct,
-                order_by,
-                filter,
-                resolved,
-                ..
-            } => {
-                if filter.is_some() {
-                    return Err(
-                        crate::analyze_error::AnalyzeError::unsupported_expression_without_span(
-                            "Iceberg IMV refresh contract does not support aggregate FILTER",
-                        )
-                        .into(),
-                    );
+        if let ExprKind::AggregateCall {
+            name,
+            args,
+            distinct,
+            order_by,
+            filter,
+            resolved,
+            ..
+        } = &item.expr.kind
+        {
+            if filter.is_some() {
+                return Err(
+                    crate::analyze_error::AnalyzeError::unsupported_expression_without_span(
+                        "Iceberg IMV refresh contract does not support aggregate FILTER",
+                    )
+                    .into(),
+                );
+            }
+            work.flush()?;
+            if matches!(
+                resolved.aggregate_semantics(),
+                Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+            ) {
+                if sketch_overload == Some(&resolved.selected.overload) {
+                    validate_aggregate_argument_exprs(args)?;
+                    aggregate_count += 1;
+                    work.step()?;
+                    continue;
                 }
-                work.flush()?;
-                if resolved.function_id.as_str() == TRINO_APPROX_DISTINCT {
-                    if sketch_overload == Some(&resolved.selected.overload) {
-                        validate_aggregate_argument_exprs(args)?;
-                        aggregate_count += 1;
-                        work.step()?;
-                        continue;
-                    }
-                    let state = resolved
-                        .selected
-                        .aggregate
-                        .as_ref()
-                        .expect("resolved approx_distinct state signature");
-                    return Err(
+                let state = resolved
+                    .selected
+                    .aggregate
+                    .as_ref()
+                    .expect("resolved approx_distinct state signature");
+                return Err(
                         crate::analyze_error::AnalyzeError::unsupported_expression_without_span(
                             format!(
                                 "Iceberg IMV requires an installed persistent state author for overload {} (ordinary state format {}). The approx_distinct IVM state contract is unavailable",
@@ -6174,27 +6142,12 @@ fn count_aggregate_projection_outputs(
                             ),
                         ).into(),
                     );
-                }
-                validate_supported_aggregate_call(name, args.len(), *distinct, order_by)?;
-                validate_aggregate_argument_exprs(args)?;
-                aggregate_count += 1;
-                work.step()?;
-                continue;
             }
-            ExprKind::FunctionCall {
-                name,
-                args,
-                distinct,
-                ..
-            } if is_legacy_unresolved_aggregate_function_name(name) => {
-                work.flush()?;
-                validate_supported_aggregate_call(name, args.len(), *distinct, &[])?;
-                validate_aggregate_argument_exprs(args)?;
-                aggregate_count += 1;
-                work.step()?;
-                continue;
-            }
-            _ => {}
+            validate_supported_aggregate_call(name, args.len(), *distinct, order_by)?;
+            validate_aggregate_argument_exprs(args)?;
+            aggregate_count += 1;
+            work.step()?;
+            continue;
         }
 
         work.flush()?;
@@ -6238,11 +6191,6 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             distinct,
             ..
         } => {
-            if is_legacy_unresolved_aggregate_function_name(name) {
-                return Err(format!(
-                    "Iceberg IMV refresh contract does not support aggregate function `{name}` outside direct aggregate outputs"
-                ));
-            }
             if *distinct {
                 return Err(format!(
                     "Iceberg IMV refresh contract does not support DISTINCT scalar function `{name}`"
@@ -6277,7 +6225,7 @@ fn validate_non_contract_aggregate_projection_expr(expr: &TypedExpr) -> Result<(
             "Iceberg IMV refresh contract does not support subquery expressions in aggregate projections"
                 .to_string(),
         ),
-        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::StaticMark | ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }
@@ -6296,10 +6244,6 @@ fn validate_supported_aggregate_call(
     let supported = matches!(
         normalized.as_str(),
         "count"
-            | "count_distinct"
-            | "approx_count_distinct"
-            | "ndv"
-            | "hll_ndv"
             | "sum"
             | "avg"
             | "min"
@@ -6337,13 +6281,6 @@ fn validate_aggregate_argument_exprs(args: &[TypedExpr]) -> Result<(), String> {
     args.iter().try_for_each(validate_projection_filter_expr)
 }
 
-fn is_legacy_unresolved_aggregate_function_name(name: &str) -> bool {
-    matches!(
-        name.to_ascii_lowercase().as_str(),
-        "count_distinct" | "hll_ndv"
-    )
-}
-
 fn validate_projection_filter_exprs(select: &ResolvedSelect) -> Result<(), String> {
     for item in &select.projection {
         validate_projection_filter_expr(&item.expr)?;
@@ -6375,11 +6312,6 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             distinct,
             ..
         } => {
-            if is_legacy_unresolved_aggregate_function_name(name) {
-                return Err(format!(
-                    "Iceberg IMV refresh contract does not support aggregate function `{name}` in projection/filter shapes"
-                ));
-            }
             if *distinct {
                 return Err(format!(
                     "Iceberg IMV refresh contract does not support DISTINCT scalar function `{name}`"
@@ -6408,7 +6340,7 @@ fn validate_projection_filter_expr(expr: &TypedExpr) -> Result<(), String> {
             }
             Ok(())
         }
-        ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
+        ExprKind::StaticMark | ExprKind::LocalValue(_) | ExprKind::ColumnRef { .. } | ExprKind::LambdaParamRef { .. } | ExprKind::Literal(_) | ExprKind::Constant(_) => {
             Ok(())
         }
     }

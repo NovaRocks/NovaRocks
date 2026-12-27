@@ -75,11 +75,18 @@ impl Directory {
     }
 
     fn prepare(&self, _role: &str) -> anyhow::Result<ResolvedServerLaunch> {
-        let options = vec![
+        self.prepare_launch(false)
+    }
+
+    fn prepare_launch(&self, preview: bool) -> anyhow::Result<ResolvedServerLaunch> {
+        let mut options = vec![
             "run".to_owned(),
             "--etc-dir".to_owned(),
             self.path().display().to_string(),
         ];
+        if preview {
+            options.push("--print-config".to_owned());
+        }
         let args = parse_launch_args(&options).unwrap().unwrap();
         resolve_server_launch(args)
     }
@@ -130,8 +137,8 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
             DiagnosticKind::Unsupported(Impact::Persistence),
         ),
         (
-            "join-distribution-type",
-            "automatic",
+            "optimizer.force-single-node-output",
+            "true",
             DiagnosticKind::Unsupported(Impact::Unclassified),
         ),
     ] {
@@ -143,6 +150,117 @@ fn active_role_bindings_distinguish_unknown_unbound_defunct_and_unsupported() {
 }
 
 #[test]
+fn both_roles_apply_the_termination_minimum_before_rounding() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for (setting, expected) in [
+            ("", 60_000),
+            ("task.termination-timeout=2s\n", 2_000),
+            ("task.termination-timeout=1ms\n", 1),
+            ("task.termination-timeout=1000us\n", 1),
+            ("task.termination-timeout=1000000ns\n", 1),
+            ("task.termination-timeout=0.001s\n", 1),
+            ("task.termination-timeout=1.5ms\n", 2),
+        ] {
+            fixture.config(role, setting);
+            let millis = match fixture.prepare(role).unwrap() {
+                ResolvedServerLaunch::Fe(config) => {
+                    config.config.runtime.task_termination_timeout_ms
+                }
+                ResolvedServerLaunch::Be(config) => {
+                    config.config.runtime.task_termination_timeout_ms
+                }
+                _ => panic!("expected one role"),
+            };
+            assert_eq!(millis, expected, "{role} {setting}");
+        }
+        let key = "task.termination-timeout";
+        for value in ["0ms", "-1s", "0.9ms", "999us", "999999ns", "unknown"] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+        }
+    }
+}
+
+#[test]
+fn both_roles_accept_a_shutdown_grace_period_and_only_workers_use_it() {
+    let key = "shutdown.grace-period";
+    let worker = Directory::role("be");
+    for (setting, expected) in [
+        ("", 120_000),
+        ("shutdown.grace-period=0s\n", 0),
+        ("shutdown.grace-period=90s\n", 90_000),
+    ] {
+        worker.config("be", setting);
+        let ResolvedServerLaunch::Be(config) = worker.prepare("be").unwrap() else {
+            panic!("expected Worker")
+        };
+        let millis = config.config.runtime.shutdown_grace_period_ms;
+        assert_eq!(millis, expected, "{setting}");
+    }
+    let coordinator = Directory::role("fe");
+    coordinator.config("fe", "shutdown.grace-period=90s\n");
+    let ResolvedServerLaunch::Fe(config) = coordinator.prepare("fe").unwrap() else {
+        panic!("expected Coordinator")
+    };
+    assert_eq!(config.config.runtime.shutdown_grace_period_ms, 120_000);
+    for (role, fixture) in [("fe", coordinator), ("be", worker)] {
+        for value in ["-1s", "unknown"] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+        }
+    }
+}
+
+#[test]
+fn worker_exchange_target_and_hard_limit_follow_the_receiving_role() {
+    const SOFT: &str = "exchange.max-response-size";
+    const HARD: &str = "exchange.http-client.max-response-content-length";
+    const ALIAS: &str = "exchange.http-client.max-content-length";
+    let fixture = Directory::role("be");
+    for (settings, soft, hard) in [
+        (String::new(), 16 << 20, 64 << 20),
+        (format!("{SOFT}=1MB\n{HARD}=128MB\n"), 1 << 20, 128 << 20),
+        (format!("{SOFT}=1.5MB\n{ALIAS}=512kB\n"), 1_572_864, 524_288),
+    ] {
+        fixture.config("be", &settings);
+        for preview in [true, false] {
+            let ResolvedServerLaunch::Be(worker) = fixture.prepare_launch(preview).unwrap() else {
+                panic!("expected Worker")
+            };
+            let ingress = &worker.config.runtime.native_ingress;
+            assert_eq!(ingress.exchange.response_size, soft);
+            assert_eq!(ingress.exchange.content_length, hard);
+            assert_eq!(
+                ingress.exchange.target_bytes().get() as usize,
+                soft.min(hard)
+            );
+            assert_eq!(ingress.ordinary_request_max_bytes, 64 << 20);
+            assert_eq!(
+                worker
+                    .config
+                    .runtime
+                    .exchange_flow_limits()
+                    .unwrap()
+                    .max_unit_payload_bytes(),
+                hard - novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes()
+            );
+        }
+    }
+    for (key, size) in [(SOFT, "1048575B"), (HARD, "1B"), (HARD, "4GB")] {
+        fixture.config("be", &format!("{key}={size}\n"));
+        fixture.refuses("be", DiagnosticKind::InvalidValue, Some(key));
+        assert!(fixture.prepare_launch(true).is_err());
+    }
+    fixture.config("be", &format!("{ALIAS}=32MB\n{HARD}=32MB\n"));
+    let error = fixture.prepare("be").err().unwrap();
+    assert_eq!(
+        error.downcast_ref::<Diagnostic>().unwrap().kind,
+        DiagnosticKind::AliasConflict
+    );
+}
+
+#[test]
 fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     let fixture = Directory::role("be");
     let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {
@@ -151,6 +269,10 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     assert_eq!(
         default.config.runtime.exchange_send_buffer_bytes,
         33_554_432
+    );
+    assert_eq!(
+        default.config.runtime.local_exchange_buffer_bytes,
+        134_217_728
     );
     assert_eq!(default.config.runtime.partitioning_buffer_bytes, 33_554_432);
     assert_eq!(
@@ -166,6 +288,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
     fixture.config(
         "be",
         concat!(
+            "task.max-local-exchange-buffer-size=1B\n",
             "exchange.max-buffer-size=1.5MB\n",
             "sink.max-buffer-size=256kB\n",
             "driver.max-page-partitioning-buffer-size=3MB\n",
@@ -175,6 +298,7 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
         panic!("Expected worker role configuration");
     };
     assert_eq!(explicit.config.runtime.exchange_send_buffer_bytes, 262_144);
+    assert_eq!(explicit.config.runtime.local_exchange_buffer_bytes, 1);
     assert_eq!(explicit.config.runtime.partitioning_buffer_bytes, 3_145_728);
     assert_eq!(
         explicit
@@ -188,6 +312,9 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 
     let coordinator = Directory::role("fe");
     for key in [
+        "task.max-local-exchange-buffer-size",
+        "exchange.max-response-size",
+        "exchange.http-client.max-response-content-length",
         "exchange.max-buffer-size",
         "sink.max-buffer-size",
         "driver.max-page-partitioning-buffer-size",
@@ -202,89 +329,174 @@ fn worker_exchange_buffers_use_positive_trino_data_sizes() {
 }
 
 #[test]
-fn coordinator_rejects_both_spellings_of_retired_automatic_restart_settings() {
-    let fixture = Directory::role("fe");
-    let sidecar = fixture.path().join("novarocks.properties");
-    let original = fs::read_to_string(&sidecar).unwrap();
-    for prefix in ["coordinator-workload", "frontend-workload"] {
-        for suffix in [
-            "restarts-per-work",
-            "old-attempts-per-work",
-            "old-attempts-limit",
-            "logical-replacement-reservation-ms",
+fn unknown_role_properties_keep_their_source_without_resolving_references() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        let sidecar = fixture.path().join("novarocks.properties");
+        let initial = fs::read_to_string(&sidecar).unwrap();
+        for (key, kind) in [
+            ("novarocks.runtime.unknown", DiagnosticKind::UnknownKey),
+            (
+                "novarocks.public-source.unknown",
+                DiagnosticKind::InvalidPublicSource,
+            ),
         ] {
-            let key = format!("novarocks.runtime.{prefix}.{suffix}");
-            fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
-            let refusal = fixture.refuses(
-                "fe",
-                DiagnosticKind::Unsupported(Impact::Result),
-                Some(&key),
+            fixture.write(
+                "novarocks.properties",
+                format!("{initial}{key}=${{ENV:UNRESOLVED_PRIVATE_VALUE}}\n"),
             );
-            assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
-            assert_eq!(refusal.source.line, Some(original.lines().count() + 1));
-            assert!(
-                refusal.to_string().contains(
-                    "Remove this key. Failed statements are no longer restarted automatically."
-                ),
-                "{refusal}"
-            );
+            for preview in [true, false] {
+                let error = fixture.prepare_launch(preview).err().expect("unknown key");
+                let diagnostic = error
+                    .downcast_ref::<Diagnostic>()
+                    .expect("typed diagnostic");
+                assert_eq!(diagnostic.kind, kind, "{error:#}");
+                assert_eq!(diagnostic.source.key.as_deref(), Some(key));
+                assert_eq!(diagnostic.source.path, sidecar.canonicalize().unwrap());
+                assert_eq!(diagnostic.source.line, Some(initial.lines().count() + 1));
+                assert!(!format!("{error:#}").contains("UNRESOLVED_PRIVATE_VALUE"));
+                assert!(!fixture.path().join("data").exists());
+            }
         }
     }
-    fixture.write("novarocks.properties", original);
-    assert!(matches!(
-        fixture.prepare("fe").unwrap(),
-        ResolvedServerLaunch::Fe(_)
-    ));
 }
 
 #[test]
-fn worker_retired_exchange_keys_report_their_replacements() {
+fn coordinator_prepares_heartbeat_settings() {
+    let fixture = Directory::role("fe");
+    fixture.write(
+        "novarocks.properties",
+        concat!(
+            "novarocks.cluster.heartbeat-interval-ms=2000\n",
+            "novarocks.cluster.heartbeat-timeout-retries=5\n",
+        ),
+    );
+    let ResolvedServerLaunch::Fe(fe) = fixture.prepare("fe").unwrap() else {
+        panic!("Expected coordinator role configuration");
+    };
+    assert_eq!(fe.config.cluster.heartbeat_interval_ms(), 2000);
+    assert_eq!(fe.config.cluster.heartbeat_timeout_retries(), 5);
+}
+
+#[test]
+fn worker_prepares_compute_and_scan_settings() {
     let fixture = Directory::role("be");
-    let sidecar = fixture.path().join("novarocks.properties");
-    let original = fs::read_to_string(sidecar).unwrap();
-    for (suffix, replacement) in [
-        ("instance-floor-slots", "exchange.max-buffer-size"),
-        ("instance-max-slots", "exchange.max-buffer-size"),
-        ("floating-slots", "exchange.max-buffer-size"),
-        ("stream-window", "exchange.max-buffer-size"),
-        ("io-max-inflight-bytes", "sink.max-buffer-size"),
+    let ResolvedServerLaunch::Be(default) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    let runtime = &default.config.runtime;
+    assert_eq!(runtime.data_runtime_worker_threads, 0);
+    assert_eq!(runtime.data_runtime_max_blocking_threads, 64);
+    assert_eq!(runtime.scan_io_worker_threads, 0);
+    assert_eq!(runtime.scan_io_max_blocking_threads, 16);
+    assert_eq!(runtime.scan_range_process_window, 16);
+    assert_eq!(runtime.scan_range_source_window, 4);
+    assert_eq!(runtime.scan_range_queue_capacity, 128);
+    assert_eq!(runtime.prefetch_input_bytes_per_stream, 64 * 1024 * 1024);
+    assert_eq!(runtime.prefetch_max_candidates, 4);
+    assert_eq!(runtime.prefetch_pause_release_ms, 500);
+    assert_eq!(runtime.prefetch_rearm_ms, 500);
+    assert_eq!(runtime.prefetch_progress_bucket_ms, 100);
+
+    fixture.write(
+        "novarocks.properties",
+        concat!(
+            "novarocks.internal-communication.control-port=19082\n",
+            "novarocks.runtime.data-runtime-worker-threads=6\n",
+            "novarocks.runtime.data-runtime-max-blocking-threads=99\n",
+            "novarocks.runtime.scan-io-worker-threads=3\n",
+            "novarocks.runtime.scan-io-max-blocking-threads=12\n",
+            "novarocks.runtime.scan-range-process-window=10\n",
+            "novarocks.runtime.scan-range-source-window=2\n",
+            "novarocks.runtime.scan-range-queue-capacity=32\n",
+            "novarocks.runtime.prefetch-input-bytes-per-stream=1048576\n",
+            "novarocks.runtime.prefetch-max-candidates=2\n",
+            "novarocks.runtime.prefetch-pause-release-ms=200\n",
+            "novarocks.runtime.prefetch-rearm-ms=300\n",
+            "novarocks.runtime.prefetch-progress-bucket-ms=100\n",
+        ),
+    );
+    let ResolvedServerLaunch::Be(worker) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    let runtime = &worker.config.runtime;
+    assert_eq!(runtime.data_runtime_worker_threads, 6);
+    assert_eq!(runtime.data_runtime_max_blocking_threads, 99);
+    assert_eq!(runtime.actual_scan_io_threads(), 3);
+    assert_eq!(runtime.scan_io_max_blocking_threads, 12);
+    assert_eq!(runtime.scan_range_process_window, 10);
+    assert_eq!(runtime.scan_range_source_window, 2);
+    assert_eq!(runtime.scan_range_queue_capacity, 32);
+    assert_eq!(runtime.prefetch_input_bytes_per_stream, 1_048_576);
+    assert_eq!(runtime.prefetch_max_candidates, 2);
+    assert_eq!(runtime.prefetch_pause_release_ms, 200);
+    assert_eq!(runtime.prefetch_rearm_ms, 300);
+    assert_eq!(runtime.prefetch_progress_bucket_ms, 100);
+}
+
+#[test]
+fn worker_prepares_exchange_and_ingress_limits() {
+    let fixture = Directory::role("be");
+    fixture.write(
+        "novarocks.properties",
+        concat!(
+            "novarocks.internal-communication.control-port=19082\n",
+            "novarocks.runtime.coordination-runtime-worker-threads=2\n",
+            "novarocks.runtime.exchange-transport-timeout-ms=71\n",
+            "novarocks.runtime.internal-communication-ingress.worker-threads=12\n",
+            "novarocks.runtime.internal-communication-ingress.max-blocking-threads=16\n",
+            "novarocks.runtime.internal-communication-ingress.control-worker-threads=6\n",
+            "novarocks.runtime.internal-communication-ingress.control-request-max-bytes=524288\n",
+        ),
+    );
+    let ResolvedServerLaunch::Be(worker) = fixture.prepare("be").unwrap() else {
+        panic!("Expected worker role configuration");
+    };
+    let runtime = &worker.config.runtime;
+    assert_eq!(
+        runtime.exchange_flow_limits().unwrap().transport_timeout(),
+        std::time::Duration::from_millis(71)
+    );
+    let ingress = &runtime.native_ingress;
+    assert_eq!(ingress.worker_threads, 12);
+    assert_eq!(ingress.max_blocking_threads, 16);
+    assert_eq!(runtime.coordination_runtime_worker_threads.get(), 2);
+    assert_eq!(ingress.control_worker_threads, 6);
+    assert_eq!(ingress.control_request_max_bytes, 512 * 1024);
+}
+
+#[test]
+fn role_preflight_validates_rpc_timeouts_and_ingress_capacity() {
+    for (role, setting, field) in [
         (
-            "max-transmit-batched-bytes",
-            "driver.max-page-partitioning-buffer-size",
+            "fe",
+            "query-control-task-update-rpc-timeout-ms=0",
+            "query_control_task_update_rpc_timeout_ms",
+        ),
+        (
+            "be",
+            "exchange-transport-timeout-ms=0",
+            "exchange_transport_timeout_ms",
+        ),
+        (
+            "be",
+            "internal-communication-ingress.max-blocking-threads=0",
+            "max_blocking_threads",
         ),
     ] {
-        let key = format!("novarocks.runtime.exchange-{suffix}");
-        fixture.write("novarocks.properties", format!("{original}{key}=1\n"));
-        let refusal = fixture.refuses(
-            "be",
-            DiagnosticKind::Unsupported(Impact::Performance),
-            Some(&key),
+        let fixture = Directory::role(role);
+        let initial = fs::read_to_string(fixture.path().join("novarocks.properties")).unwrap();
+        fixture.write(
+            "novarocks.properties",
+            format!("{initial}novarocks.runtime.{setting}\n"),
         );
-        assert!(refusal.to_string().contains(replacement), "{refusal}");
+        let error = fixture
+            .prepare(role)
+            .err()
+            .expect("invalid runtime settings");
+        assert!(format!("{error:#}").contains(field), "{error:#}");
+        assert!(!fixture.path().join("data").exists());
     }
-}
-
-#[test]
-fn worker_refuses_the_retired_batch_size_with_an_explicit_partitioning_budget() {
-    let fixture = Directory::role("be");
-    fixture.config("be", "driver.max-page-partitioning-buffer-size=1B\n");
-    let sidecar = fixture.path().join("novarocks.properties");
-    let original = fs::read_to_string(&sidecar).unwrap();
-    let key = "novarocks.runtime.exchange-max-transmit-batched-bytes";
-    fixture.write("novarocks.properties", format!("{original}{key}=1024\n"));
-    let refusal = fixture.refuses(
-        "be",
-        DiagnosticKind::Unsupported(Impact::Performance),
-        Some(key),
-    );
-    assert_eq!(refusal.source.path, sidecar.canonicalize().unwrap());
-    assert_eq!(refusal.source.line, Some(2));
-    let message = refusal.to_string();
-    assert!(message.contains("Task output policy"), "{message}");
-    assert!(
-        message.contains("driver.max-page-partitioning-buffer-size in config.properties"),
-        "{message}"
-    );
 }
 
 #[test]
@@ -305,8 +517,8 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
     let default = fixture.write("access-control.properties", "access-control.name=file\n");
     let denied = fixture.refuses(
         "fe",
-        DiagnosticKind::UnsupportedPlugin(Impact::Security),
-        None,
+        DiagnosticKind::MissingValue,
+        Some("security.config-file"),
     );
     assert_eq!(denied.source.path, default.canonicalize().unwrap());
 
@@ -319,20 +531,69 @@ fn explicit_security_plugin_replaces_default_path_even_when_missing() {
     assert_eq!(missing.source.path, file.canonicalize().unwrap());
     let denied = fixture.refuses(
         "fe",
-        DiagnosticKind::UnsupportedPlugin(Impact::Security),
-        None,
+        DiagnosticKind::MissingValue,
+        Some("security.config-file"),
     );
     assert_eq!(denied.source.path, file.canonicalize().unwrap());
 }
 
 #[test]
 fn explicitly_requested_whole_query_protections_require_an_owner() {
-    for role in ["fe", "be"] {
-        let fixture = Directory::role(role);
-        for key in ["query.max-memory", "query.max-total-memory"] {
-            fixture.config(role, &format!("{key}=20GB\n"));
-            fixture.refuses(role, DiagnosticKind::UnfulfilledProtection, Some(key));
+    use novarocks_server_application::deployment_config::{ProtectionScope, ProtectionStatus};
+    let fixture = Directory::role("fe");
+    for (config, user, total) in [
+        ("", 20, 40),
+        ("query.max-memory=3GB\n", 3, 6),
+        ("query.max-total-memory=25GB\n", 20, 25),
+        ("query.max-memory=1GB\nquery.max-total-memory=3GB\n", 1, 3),
+    ] {
+        fixture.config("fe", config);
+        let ResolvedServerLaunch::Fe(fe) = fixture.prepare("fe").unwrap() else {
+            panic!("Expected FE")
+        };
+        for (key, amount) in [
+            ("query.max-memory", user),
+            ("query.max-total-memory", total),
+        ] {
+            let (_, report) = fe
+                .memory_protections()
+                .find(|(name, _)| *name == key)
+                .unwrap();
+            assert_eq!(report.status, ProtectionStatus::Satisfied);
+            let actual = report.actual.as_ref().unwrap();
+            assert_eq!(actual.scope, ProtectionScope::WholeQuery);
+            assert_eq!(actual.bytes, amount * 1024_u64.pow(3));
         }
+    }
+    let fixture = Directory::role("be");
+    for key in ["query.max-memory", "query.max-total-memory"] {
+        fixture.config("be", &format!("{key}=20GB\n"));
+        fixture.refuses("be", DiagnosticKind::UnfulfilledProtection, Some(key));
+    }
+}
+
+#[test]
+fn cluster_memory_policy_is_required_and_limits_obey_the_deployment_relation() {
+    let fixture = Directory::role("fe");
+    let key = "query.low-memory-killer.policy";
+    for text in ["Total-Reservation", "total-reservation-on-blocked-nodes"] {
+        fixture.config("fe", &format!("{key}={text}\n"));
+        assert!(matches!(
+            fixture.prepare("fe").unwrap(),
+            ResolvedServerLaunch::Fe(_)
+        ));
+    }
+    for text in ["none", "NoNe", "NONE", "other"] {
+        fixture.config("fe", &format!("{key}={text}\n"));
+        fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
+    }
+    for (key, text) in [
+        ("query.max-memory", "90%"),
+        ("query.max-total-memory", "19GB"),
+        ("query.max-memory", "9223372036854775807B"),
+    ] {
+        fixture.config("fe", &format!("{key}={text}\n"));
+        fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
     }
 }
 
@@ -371,13 +632,70 @@ fn role_secrets_replace_the_builtin_namespace() {
 }
 
 #[test]
-fn coordinator_prepares_shared_query_settings_and_rejects_retired_inputs() {
+fn join_defaults_are_coordinator_settings_and_validate_at_the_source() {
+    let fe = Directory::role("fe");
+    let be = Directory::role("be");
+    for values in [
+        "",
+        "join-distribution-type=bRoAdCaSt\njoin-max-broadcast-table-size=0B\n",
+        "join-distribution-type=PARTITIONED\njoin-max-broadcast-table-size=1.5MB\n",
+        "join-distribution-type=AUTOMATIC\njoin-max-broadcast-table-size=100MB\n",
+        "optimizer.join-reordering-strategy=nOnE\noptimizer.max-reordered-joins=2\n",
+        "optimizer.join-reordering-strategy=ELIMINATE_CROSS_JOINS\noptimizer.max-reordered-joins=62\n",
+    ] {
+        fe.config("fe", values);
+        for preview in [false, true] {
+            assert!(matches!(
+                fe.prepare_launch(preview).unwrap(),
+                ResolvedServerLaunch::Fe(_)
+            ));
+        }
+    }
+    for (key, valid, invalid) in [
+        ("join-distribution-type", "AUTOMATIC", &["random", ""][..]),
+        (
+            "join-max-broadcast-table-size",
+            "0B",
+            &["-1B", "5XB", "8EB"][..],
+        ),
+        (
+            "optimizer.join-reordering-strategy",
+            "NONE",
+            &["COST_BASED", ""][..],
+        ),
+        (
+            "optimizer.max-reordered-joins",
+            "8",
+            &["1", "63", "-1", "2.5", ""][..],
+        ),
+    ] {
+        be.config("be", &format!("{key}={valid}\n"));
+        assert_eq!(
+            be.refuses("be", DiagnosticKind::WrongBinding, Some(key))
+                .source
+                .line,
+            Some(5)
+        );
+        for value in invalid {
+            fe.config("fe", &format!("{key}={value}\n"));
+            assert_eq!(
+                fe.refuses("fe", DiagnosticKind::InvalidValue, Some(key))
+                    .source
+                    .line,
+                Some(4)
+            );
+        }
+    }
+}
+
+#[test]
+fn coordinator_prepares_shared_query_settings() {
     let fixture = Directory::role("fe");
     fixture.config(
         "fe",
         concat!(
             "query.client.timeout=31s\nquery.max-length=504\n",
-            "query.max-run-time=92s\nmax-recursion-depth=17\n",
+            "query.max-run-time=92s\nquery.max-planning-time=0.5ms\nmax-recursion-depth=17\n",
             "sql.forced-session-time-zone=Asia/Shanghai\n"
         ),
     );
@@ -396,22 +714,31 @@ fn coordinator_prepares_shared_query_settings_and_rejects_retired_inputs() {
         ("query.max-length", "1000000001"),
         ("max-recursion-depth", "0"),
         ("query.max-run-time", "-1m"),
+        ("query.max-planning-time", "-1m"),
+        ("query.max-planning-time", "10"),
+        ("query.max-planning-time", "1e25d"),
+        ("query-manager.required-workers", "0"),
+        ("query-manager.required-workers", "-1"),
+        ("query-manager.required-workers", "2147483648"),
+        ("query-manager.required-workers-max-wait", "-1s"),
+        ("query-manager.required-workers-max-wait", "10"),
     ] {
         fixture.config("fe", &format!("{key}={value}\n"));
         fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(key));
     }
-    fixture.config("fe", "");
-    for key in [
-        "novarocks.local-client.port",
-        "novarocks.local-client.user",
-        "novarocks.local-client.default-time-zone",
-    ] {
-        fixture.write("novarocks.properties", format!("{key}=unused\n"));
-        fixture.refuses("fe", DiagnosticKind::UnknownKey, Some(key));
+}
+
+#[test]
+fn query_detail_settings_belong_to_the_coordinator() {
+    let fixture = Directory::role("be");
+    for key in ["query.max-history", "query.reported-rule-stats-limit"] {
+        fixture.config("be", &format!("{key}=10\n"));
+        fixture.refuses(
+            "be",
+            DiagnosticKind::Unsupported(Impact::Unclassified),
+            Some(key),
+        );
     }
-    let retired = "novarocks.public-source.novarocks.local-client.port";
-    fixture.write("novarocks.properties", format!("{retired}=unused\n"));
-    fixture.refuses("fe", DiagnosticKind::InvalidPublicSource, Some(retired));
 }
 
 #[test]
@@ -447,7 +774,7 @@ fn listener_preflight_checks_each_role_before_query_availability() {
             ),
             (
                 "http-server.authentication.type",
-                "JWT",
+                "OAUTH2",
                 DiagnosticKind::Unsupported(Impact::Security),
             ),
         ] {
@@ -539,7 +866,7 @@ fn automatic_http_certificate_changes_only_the_default_worker_reference_host() {
         match expected {
             "ip" => assert!(host.is_ip()),
             "encoded" => {
-                assert!(novarocks_rpc_trust::decode_ip_hostname(&host.to_string()).is_some())
+                assert!(novarocks_cluster_types::decode_ip_hostname(&host.to_string()).is_some())
             }
             name => assert_eq!(host.to_string(), name),
         }
@@ -552,7 +879,7 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
         let fixture = Directory::role(role);
         fixture.write(
             "password-authenticator.properties",
-            "password-authenticator.name=ldap\n",
+            "password-authenticator.name=unsupported\n",
         );
         fixture.prepare(role).unwrap();
         fixture.config(role, "http-server.authentication.type=PASSWORD\n");
@@ -609,11 +936,432 @@ fn selected_authentication_plugins_report_invalid_sources_without_reading_orphan
             DiagnosticKind::InvalidValue,
             Some("http-server.authentication.insecure.user-mapping.pattern"),
         );
+        fixture.write(
+            "mapping.json",
+            r#"{"rules":[{"pattern":"(.+)@corp"},{"pattern":"(hidden|.*)*"}]}"#,
+        );
+        fixture.config(
+            role,
+            "http-server.authentication.insecure.user-mapping.file=etc/mapping.json\n",
+        );
+        let refusal = fixture.refuses(
+            role,
+            DiagnosticKind::InvalidValue,
+            Some("http-server.authentication.insecure.user-mapping.file"),
+        );
+        let content = refusal.content.as_ref().unwrap();
+        assert_eq!(content.path.as_deref(), Some("rules[1].pattern"));
+        assert!(content.reason.contains("empty string"), "{refusal}");
+        assert!(refusal.to_string().contains("rules[1].pattern"));
+        assert!(!format!("{refusal:?}").contains("hidden"));
         fixture.config(role, "");
         fixture.write(
             "group-provider.properties",
             "group-provider.name=file\nfile.group-file=etc/groups\n",
         );
         fixture.refuses(role, DiagnosticKind::InvalidValue, Some("file.group-file"));
+    }
+}
+
+const GROUPS: &str = "resource-groups.properties";
+const MANAGER_KEY: &str = "resource-groups.configuration-manager";
+const GROUP_FILE_KEY: &str = "resource-groups.config-file";
+const UNSUPPORTED_GROUPS: DiagnosticKind =
+    DiagnosticKind::UnsupportedPlugin(Impact::ResourceProtection);
+
+#[test]
+fn only_a_selected_coordinator_file_is_a_resource_group_configuration() {
+    let worker = Directory::role("be");
+    worker.write(GROUPS, "not a = selected\\u00zz file\n");
+    worker.prepare("be").unwrap();
+
+    let coordinator = Directory::role("fe");
+    coordinator.write("resource-groups.json", "not JSON");
+    coordinator.prepare("fe").unwrap();
+    fs::create_dir(coordinator.path().join(GROUPS)).unwrap();
+    coordinator.refuses(
+        "fe",
+        DiagnosticKind::UnreadableFile(std::io::ErrorKind::IsADirectory),
+        None,
+    );
+}
+
+#[test]
+fn resource_group_properties_select_one_file_manager_and_one_file() {
+    use DiagnosticKind::{MissingFile, MissingValue, UnknownKey};
+    let fixture = Directory::role("fe");
+    let manager = format!("{MANAGER_KEY}=file\n");
+    for (text, kind, key, line) in [
+        (String::new(), MissingValue, MANAGER_KEY, None),
+        (
+            format!("{MANAGER_KEY}=\n"),
+            MissingValue,
+            MANAGER_KEY,
+            Some(1),
+        ),
+        (
+            format!("{MANAGER_KEY}=db\nresource-groups.config-db-url=hidden\n"),
+            UNSUPPORTED_GROUPS,
+            MANAGER_KEY,
+            Some(1),
+        ),
+        // The name is used before references are resolved.
+        (
+            format!("{MANAGER_KEY}=${{ENV:CFG_RG_NOT_LOOKED_UP}}\n"),
+            UNSUPPORTED_GROUPS,
+            MANAGER_KEY,
+            Some(1),
+        ),
+        (manager.clone(), MissingValue, GROUP_FILE_KEY, None),
+        (
+            format!("{manager}{GROUP_FILE_KEY}=\n"),
+            MissingValue,
+            GROUP_FILE_KEY,
+            Some(2),
+        ),
+        (
+            format!("{manager}{GROUP_FILE_KEY}=etc/absent.json\nresource-groups.refresh=1s\n"),
+            UnknownKey,
+            "resource-groups.refresh",
+            Some(3),
+        ),
+        (
+            format!(
+                "{manager}{GROUP_FILE_KEY}=etc/first.json\n\n{GROUP_FILE_KEY}=etc/absent.json\n"
+            ),
+            MissingFile,
+            GROUP_FILE_KEY,
+            Some(4),
+        ),
+    ] {
+        fixture.write(GROUPS, &text);
+        let refusal = fixture.refuses("fe", kind, Some(key));
+        assert_eq!(refusal.source.line, line, "{text}");
+        assert_eq!(refusal.content, None, "{text}");
+        assert!(!format!("{refusal:?}").contains("hidden"));
+    }
+}
+
+#[test]
+fn resource_group_file_paths_follow_the_role_directories() {
+    const VALID: &str =
+        r#"{"rootGroups":[{"name":"a","hardConcurrencyLimit":1}],"selectors":[{"group":"a"}]}"#;
+    let fixture = Directory::role("fe");
+    let select = |path: &str| {
+        fixture.write(
+            GROUPS,
+            format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}={path}\n"),
+        )
+    };
+    let elsewhere = tempfile::tempdir().unwrap();
+    let absolute = elsewhere.path().join("groups.json");
+    fs::write(&absolute, VALID).unwrap();
+    fixture.write("groups.json", VALID);
+    for path in [
+        "etc/groups.json",
+        "./etc/groups.json",
+        absolute.to_str().unwrap(),
+    ] {
+        select(path);
+        fixture.prepare("fe").unwrap();
+    }
+    // Other relative paths belong to the data directory, which has no file.
+    select("groups.json");
+    fixture.refuses("fe", DiagnosticKind::MissingFile, Some(GROUP_FILE_KEY));
+
+    let data = tempfile::tempdir().unwrap();
+    fs::write(data.path().join("groups.json"), VALID).unwrap();
+    fixture.write(
+        "node.properties",
+        format!(
+            "node.environment=deployment_configuration\nnode.data-dir={}\nnode.bind-ip=127.0.0.1\nnode.internal-address=127.0.0.1\n",
+            data.path().display()
+        ),
+    );
+    fixture.prepare("fe").unwrap();
+}
+
+#[test]
+fn resource_group_content_errors_name_the_property_and_the_field() {
+    let fixture = Directory::role("fe");
+    let broken = r#"{"rootGroups":[{"name":"a","hardConcurrencyLimit":1}],"selectors":[{"group":"a"},{"source":"(?=x)y","group":"a"}]}"#;
+    let file = fixture.write("groups.json", broken);
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
+    );
+    let refusal = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(GROUP_FILE_KEY));
+    assert_eq!(refusal.source.line, Some(2));
+    let content = refusal.content.as_ref().unwrap();
+    assert_eq!(content.path.as_deref(), Some("selectors[1].source"));
+    assert!(content.reason.contains("Lookahead"), "{refusal}");
+    assert_eq!(content.file, Some(file.canonicalize().unwrap()));
+
+    fixture.write("groups.json", "{\n  \"rootGroups\": [,]}");
+    let refusal = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(GROUP_FILE_KEY));
+    let content = refusal.content.unwrap();
+    assert_eq!((content.path, content.line), (None, Some(2)));
+
+    // A referenced path is private, but the field inside the file is not.
+    let name = std::env::var("CARGO_PKG_NAME").expect("Cargo sets the package name for tests");
+    fixture.write(&format!("{name}.json"), broken);
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/${{ENV:CARGO_PKG_NAME}}.json\n"),
+    );
+    let refusal = fixture.refuses("fe", DiagnosticKind::InvalidValue, Some(GROUP_FILE_KEY));
+    for text in [refusal.to_string(), format!("{refusal:?}")] {
+        assert!(text.contains("selectors[1].source"), "{text}");
+        assert!(
+            !text.contains("CARGO_PKG_NAME") && !text.contains(&name),
+            "{text}"
+        );
+    }
+}
+
+#[test]
+fn documented_resource_groups_require_physical_scan_quotas() {
+    let example = Path::new(env!("CARGO_MANIFEST_DIR")).join(
+        "../../novarocks/resource/file-resource-groups/tests/it/fixtures/trino-484/resource-groups-example.json",
+    );
+    let fixture = Directory::role("fe");
+    fixture.write("groups.json", fs::read(example).unwrap());
+    fixture.write(
+        GROUPS,
+        format!("{MANAGER_KEY}=file\n{GROUP_FILE_KEY}=etc/groups.json\n"),
+    );
+    let refusal = fixture.refuses(
+        "fe",
+        DiagnosticKind::Unsupported(Impact::ResourceProtection),
+        Some(GROUP_FILE_KEY),
+    );
+    let content = refusal.content.unwrap();
+    assert_eq!(
+        content.path.as_deref(),
+        Some("rootGroups[0].hardPhysicalDataScanLimit")
+    );
+    assert!(content.reason.contains("RG-06"));
+}
+
+#[test]
+fn roles_prepare_without_creating_data_directories() {
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        for preview in [true, false] {
+            fixture.prepare_launch(preview).unwrap();
+            assert!(!fixture.path().join("data").exists());
+        }
+    }
+}
+
+#[test]
+fn worker_range_cache_requires_integer_bytes_and_worker_binding() {
+    const KEY: &str = "novarocks.runtime.cache.page-cache-capacity";
+    const PORT: &str = "novarocks.internal-communication.control-port=19082\n";
+    let fixture = Directory::role("be");
+    for invalid in ["-1", "1.5", "64MB", "18446744073709551616"] {
+        fixture.write("novarocks.properties", format!("{PORT}{KEY}={invalid}\n"));
+        fixture.refuses("be", DiagnosticKind::InvalidValue, Some(KEY));
+    }
+    let fe = Directory::role("fe");
+    fe.write("novarocks.properties", format!("{KEY}=1\n"));
+    fe.refuses("fe", DiagnosticKind::WrongBinding, Some(KEY));
+}
+
+#[test]
+fn mv_reconciliation_uses_positive_coordinator_milliseconds() {
+    const KEY: &str = "novarocks.runtime.mv-rewrite-index-reconciliation-interval-ms";
+    let fe = Directory::role("fe");
+    for (text, expected) in [(String::new(), 600_000), (format!("{KEY}=1234\n"), 1234)] {
+        fe.write("novarocks.properties", text);
+        let ResolvedServerLaunch::Fe(launch) = fe.prepare("fe").unwrap() else {
+            panic!("expected coordinator")
+        };
+        assert_eq!(
+            launch
+                .config
+                .runtime
+                .mv_rewrite_index_reconciliation_interval_ms,
+            expected
+        );
+        assert!(fe.prepare_launch(true).is_ok());
+    }
+    for bad in ["0", "18446744073709551616", "1s"] {
+        fe.write("novarocks.properties", format!("{KEY}={bad}\n"));
+        for preview in [false, true] {
+            assert!(
+                fe.prepare_launch(preview).is_err(),
+                "{bad}, preview={preview}"
+            );
+        }
+    }
+    let be = Directory::role("be");
+    be.write(
+        "novarocks.properties",
+        format!("novarocks.internal-communication.control-port=19082\n{KEY}=1\n"),
+    );
+    assert!(be.prepare("be").is_err());
+}
+
+#[test]
+fn retired_participation_settings_are_unknown_on_start_and_preview() {
+    let fixture = Directory::role("fe");
+    for suffix in [
+        "task-dispatch-create-permits",
+        "task-dispatch-update-permits",
+        "task-dispatch-lifecycle-permits",
+        "task-operation-max-batch-items",
+        "task-operation-batch-target-encoded-bytes",
+        "task-query-worker-max-queued-operations",
+        "task-query-worker-max-queued-bytes",
+        "task-worker-max-queued-operations",
+        "task-worker-max-queued-bytes",
+        "task-operation-queue-residence-ms",
+        "participation-lease-min-ms",
+        "participation-lease-max-ms",
+        "coordinator-workload.logical-participation-admission-issue-capacity",
+        "coordinator-workload.logical-participation-establish-capacity",
+        "coordinator-workload.logical-remote-cleanup-timeout-ms",
+        "frontend-workload.logical-participation-admission-issue-capacity",
+        "frontend-workload.logical-participation-establish-capacity",
+        "frontend-workload.logical-remote-cleanup-timeout-ms",
+        "task-query-backend-max-queued-operations",
+        "task-query-backend-max-queued-bytes",
+        "task-backend-max-queued-operations",
+        "task-backend-max-queued-bytes",
+    ] {
+        let key = format!("novarocks.runtime.{suffix}");
+        fixture.write("novarocks.properties", format!("{key}=32\n"));
+        fixture.refuses("fe", DiagnosticKind::UnknownKey, Some(&key));
+        assert!(fixture.prepare_launch(true).is_err(), "{key}");
+    }
+}
+
+#[test]
+fn role_deadlines_are_effective_and_the_deployment_covers_replay() {
+    let fe = Directory::role("fe");
+    let be = Directory::role("be");
+    for preview in [false, true] {
+        for custom in [false, true] {
+            fe.config(
+                "fe",
+                if custom {
+                    "query.remote-task.max-error-duration=4s\n"
+                } else {
+                    ""
+                },
+            );
+            be.config(
+                "be",
+                if custom {
+                    "task.client.timeout=8s\ntask.info.max-age=20s\n"
+                } else {
+                    ""
+                },
+            );
+            if custom {
+                fe.write("novarocks.properties","novarocks.runtime.task-operation-create-wait-cap-ms=2000\nnovarocks.runtime.task-operation-update-wait-cap-ms=1000\n");
+            }
+            let ResolvedServerLaunch::Fe(f) = fe.prepare_launch(preview).unwrap() else {
+                panic!("expected FE")
+            };
+            let ResolvedServerLaunch::Be(b) = be.prepare_launch(preview).unwrap() else {
+                panic!("expected BE")
+            };
+            let f = &f.config.runtime;
+            let b = &b.config.runtime;
+            let e = f.remote_task_max_error_duration_ms;
+            let r = f
+                .task_operation_create_wait_cap_ms
+                .max(f.task_operation_update_wait_cap_ms);
+            let a = b.task_client_timeout_ms;
+            let h = b.task_info_max_age_ms;
+            assert_eq!(
+                (e, r, a, h),
+                if custom {
+                    (4000, 2000, 8000, 20000)
+                } else {
+                    (60000, 15000, 120000, 300000)
+                }
+            );
+            assert!(e.checked_add(r).unwrap() < a && a < h);
+            if !custom {
+                use novarocks_rpc_codec::rpc::{
+                    SUBSCRIPTION_KEEPALIVE_INTERVAL, SUBSCRIPTION_KEEPALIVE_TIMEOUT,
+                };
+                let detection = SUBSCRIPTION_KEEPALIVE_INTERVAL + SUBSCRIPTION_KEEPALIVE_TIMEOUT;
+                assert!(detection < std::time::Duration::from_millis(e));
+            }
+        }
+    }
+}
+
+#[test]
+fn role_deadlines_reject_invalid_local_values_without_assuming_a_peer() {
+    for (role, key) in [
+        ("fe", "query.remote-task.max-error-duration"),
+        ("be", "task.client.timeout"),
+        ("be", "task.info.max-age"),
+    ] {
+        let fixture = Directory::role(role);
+        for value in ["0ms", "999us", "-1s", "unknown"] {
+            fixture.config(role, &format!("{key}={value}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(key));
+            assert!(fixture.prepare_launch(true).is_err());
+        }
+    }
+    let be = Directory::role("be");
+    for preview in [false, true] {
+        for age in [1, 2] {
+            be.config(
+                "be",
+                &format!("task.client.timeout=2s\ntask.info.max-age={age}s\n"),
+            );
+            let error = be
+                .prepare_launch(preview)
+                .err()
+                .expect("invalid local ordering");
+            assert!(
+                format!("{error:#}").contains("task.info.max-age"),
+                "{error:#}"
+            );
+        }
+        be.config("be", "task.client.timeout=2s\ntask.info.max-age=3s\n");
+        assert!(be.prepare_launch(preview).is_ok());
+    }
+}
+
+#[test]
+fn role_coordination_threads_resolve_before_runtime_construction() {
+    const KEY: &str = "novarocks.runtime.coordination-runtime-worker-threads";
+    let automatic = std::thread::available_parallelism().unwrap_or(std::num::NonZeroUsize::MIN);
+    for role in ["fe", "be"] {
+        let fixture = Directory::role(role);
+        let base = fs::read_to_string(fixture.path().join("novarocks.properties")).unwrap();
+        for (input, expected) in [
+            (None, automatic.get()),
+            (Some("0"), automatic.get()),
+            (Some("3"), 3),
+        ] {
+            if let Some(input) = input {
+                fixture.write("novarocks.properties", format!("{base}{KEY}={input}\n"));
+            }
+            let prepared = match fixture.prepare(role).unwrap() {
+                ResolvedServerLaunch::Fe(role) | ResolvedServerLaunch::Be(role) => role,
+                _ => panic!("expected a single role"),
+            };
+            assert_eq!(
+                prepared
+                    .config
+                    .runtime
+                    .coordination_runtime_worker_threads
+                    .get(),
+                expected
+            );
+        }
+        for invalid in ["-1", "1.5", "auto", "18446744073709551616"] {
+            fixture.write("novarocks.properties", format!("{base}{KEY}={invalid}\n"));
+            fixture.refuses(role, DiagnosticKind::InvalidValue, Some(KEY));
+        }
     }
 }

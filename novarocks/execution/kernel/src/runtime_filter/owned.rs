@@ -34,8 +34,9 @@ use super::contribution::{
     visit_borrowed_ordered_bound,
 };
 use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
-use crate::runtime::mem_tracker::MemTracker;
+
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+#[cfg(test)]
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
 
 struct ByteBacking {
@@ -176,22 +177,25 @@ impl OwnedOrderKey {
     }
 }
 
-/// Both real authors use the SAME supplied tracker. No default tracker or
-/// foreign host can be paired with these vectors. The existing adapter Arc
-/// retains its existing formal scaffold qualification, not a new payload grant.
+/// Vectors and scalar state share the same creating allocation host.
 #[derive(Clone)]
 pub(crate) struct OrderedTopNAllocationHost {
     allocator: AggregateAllocator,
     host: Arc<dyn AggregateStateAllocator>,
 }
 impl OrderedTopNAllocationHost {
-    pub(crate) fn new(tracker: Arc<MemTracker>) -> Self {
+    #[cfg(test)]
+    pub(crate) fn new(probe: Arc<crate::runtime::layout_probe::LayoutProbe>) -> Self {
+        Self::from_host(expression_allocation_host(probe))
+    }
+    pub(crate) fn from_host(
+        host: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
+    ) -> Self {
         Self {
-            allocator: AggregateAllocator::new_nominal(Arc::clone(&tracker)),
-            host: expression_allocation_host(tracker),
+            allocator: AggregateAllocator(host.clone()),
+            host,
         }
     }
-
     pub(crate) fn vector_allocator(&self) -> AggregateAllocator {
         self.allocator.clone()
     }

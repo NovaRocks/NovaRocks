@@ -146,7 +146,7 @@ fn fields_layout(n: usize) -> Result<Layout, Error> {
     let payload =
         Layout::array::<Arc<Field>>(n).map_err(|_| CompileControlError::ResourceExhausted)?;
     // This sole port has checked Layout/arithmetic errors only, never a source
-    // grammar diagnostic. Empty Fields still have a real Arc header request.
+    // grammar diagnostic. Empty Fields have zero slice payload.
     crate::ipc_flat_stream_v2::reader_allocations::arc_layout(payload)
         .map_err(|_| CompileControlError::ResourceExhausted.into())
 }
@@ -779,7 +779,6 @@ fn prepare_schemas_decode_core<'loan, 'control, H>(
     })
 }
 #[cfg(test)]
-#[path = "physical_schema_v2/tests.rs"]
 mod tests;
 
 /// Independent source schema owners, original metadata provenance and finite

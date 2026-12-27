@@ -18,29 +18,59 @@
 //! Registration, preparation and the row-borrow protocol for ordered regexps.
 
 use crate::{
-    AggregateStateAllocator, FunctionArgumentType, FunctionCallContract, FunctionId,
-    FunctionResultType, FunctionSpecializationFailure, KernelEvaluationControl, KernelFailure,
-    RowDataError, builtin::regexp_count::f10, kernel_control::invalid,
-    selected_strings::SelectedStrings,
+    AggregateStateAllocator, FunctionCallContract, FunctionId, FunctionResultType,
+    FunctionSpecializationFailure, KernelEvaluationControl, KernelFailure, RowDataError,
+    kernel_control::invalid,
 };
 use arrow_array::{ArrayRef, Int32Array, Int64Array};
 use arrow_schema::DataType;
 use novarocks_scalar_types::ArgumentControl;
+use novarocks_value_arrays::{ByteLayout, access::BoundByteSource};
 use std::sync::Arc;
 
-/// The author selects the pattern domain together with the original operation.
-/// A program memo belongs to one batch in that domain.
-pub(crate) enum RegexpProfile {
-    F10 {
-        function: FunctionId,
-        operation: f10::RegexpOperation,
-    },
+/// A family binds its algorithm once, before the first demand for a pattern.
+pub trait RegexpImplementation: std::fmt::Debug + Send + Sync {
+    fn accepts_arity(&self, arity: usize) -> bool;
+    fn accepts_call(&self, call: &FunctionCallContract) -> bool;
+    fn start<'p>(
+        &self,
+        result: &DataType,
+        pattern_width: Option<usize>,
+        allocator: Arc<dyn AggregateStateAllocator>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Box<dyn RegexpBatchImplementation<'p> + 'p>, KernelFailure>;
+}
+
+pub trait RegexpBatchImplementation<'p> {
+    fn pattern(
+        &mut self,
+        text: &'p str,
+        ordinal: usize,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Result<(), RowDataError>, KernelFailure>;
+    fn null(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure>;
+    fn evaluate(
+        &mut self,
+        ordinal: usize,
+        source: RegexpText<'_>,
+        late: &[RegexpArgument<'_>],
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<Option<RowDataError>, KernelFailure>;
+    fn finish(
+        self: Box<Self>,
+        control: &dyn KernelEvaluationControl,
+    ) -> Result<ArrayRef, KernelFailure>;
+}
+
+pub(crate) struct RegexpProfile {
+    pub(crate) function: FunctionId,
+    pub(crate) operation: Arc<dyn RegexpImplementation>,
 }
 
 #[derive(Clone, Debug)]
 pub struct PreparedRegexp {
     call: Arc<FunctionCallContract>,
-    operation: f10::RegexpOperation,
+    operation: Arc<dyn RegexpImplementation>,
 }
 
 impl PreparedRegexp {
@@ -48,13 +78,13 @@ impl PreparedRegexp {
         profile: &RegexpProfile,
         call: Arc<FunctionCallContract>,
     ) -> Result<Self, FunctionSpecializationFailure> {
-        let RegexpProfile::F10 {
+        let RegexpProfile {
             function,
             operation,
         } = profile;
         if function != call.function_id()
             || call.effects().argument_control != ArgumentControl::OrderedRegexp
-            || !accepts_call(*operation, &call)
+            || !operation.accepts_call(&call)
         {
             return Err(FunctionSpecializationFailure::InvalidInput(
                 "ordered regexp call differs from its registered operation",
@@ -62,7 +92,7 @@ impl PreparedRegexp {
         }
         Ok(Self {
             call,
-            operation: *operation,
+            operation: Arc::clone(operation),
         })
     }
 
@@ -82,71 +112,50 @@ impl PreparedRegexp {
         allocator: Arc<dyn AggregateStateAllocator>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<RegexpBatch<'p>, KernelFailure> {
-        f10::RegexpBatch::start(self.operation, self.result_type(), allocator, control)
+        let Some(crate::FunctionArgumentType::Value(pattern)) =
+            self.call.selected().argument_types.get(1)
+        else {
+            return Err(invalid("missing selected regexp pattern type"));
+        };
+        self.operation
+            .start(
+                self.result_type(),
+                crate::character_value::fixed_char_width(pattern),
+                allocator,
+                control,
+            )
             .map(RegexpBatch)
     }
-}
-
-// The original resolver checks nominal types, widths and nullability. Verify
-// the concrete carriers consumed by the selected operation before opening a batch.
-fn accepts_call(operation: f10::RegexpOperation, call: &FunctionCallContract) -> bool {
-    use FunctionArgumentType::Value;
-    use f10::RegexpOperation::*;
-    let arguments = call.selected().argument_types.as_ref();
-    if arguments.len() != call.logical_argument_count() || !operation.accepts_arity(arguments.len())
-    {
-        return false;
-    }
-    let [Value(source), Value(pattern), late @ ..] = arguments else {
-        return false;
-    };
-    let FunctionResultType::Scalar(result) = &call.selected().result_type else {
-        return false;
-    };
-    let text = |ty: &DataType| matches!(ty, DataType::Utf8 | DataType::Utf8View);
-    if !text(source.data_type()) || !text(pattern.data_type()) {
-        return false;
-    }
-    let valid_late = late.iter().all(|argument| {
-        let Value(value) = argument else { return false };
-        match operation {
-            Count => false,
-            Position => value.data_type() == &DataType::Int32,
-            Extract | ExtractAll => value.data_type() == &DataType::Int64,
-            Replace => text(value.data_type()),
-        }
-    });
-    valid_late
-        && match operation {
-            Count => result.data_type() == &DataType::Int64,
-            Position => result.data_type() == &DataType::Int32,
-            Extract | Replace => text(result.data_type()),
-            ExtractAll => matches!(result.data_type(), DataType::List(field)
-            if field.is_nullable() && text(field.data_type())),
-        }
 }
 
 /// An actual cell of the selected input, including its original slice and row.
 /// Only the visible text of this cell is exposed to the matching engine.
 #[derive(Clone, Copy)]
 pub struct RegexpText<'a> {
-    values: SelectedStrings<'a>,
-    row: usize,
+    pub(crate) values: BoundByteSource<'a>,
+    pub(crate) row: usize,
+    text: &'a str,
 }
 
 impl<'a> RegexpText<'a> {
     pub fn try_new(array: &'a ArrayRef, row: usize) -> Result<Self, KernelFailure> {
-        let values = SelectedStrings::bind(array)?;
-        if row >= values.len() || values.is_null(row) {
+        if row >= array.len() || !matches!(array.data_type(), DataType::Utf8 | DataType::Utf8View) {
             return Err(invalid(
                 "ordered regexp requires a visible non-null text cell",
             ));
         }
-        Ok(Self { values, row })
+        let layout = ByteLayout::from_data_type(array.data_type())
+            .ok_or_else(|| invalid("invalid regexp text layout"))?;
+        let values = BoundByteSource::bind(array, layout).map_err(KernelFailure::from_domain)?;
+        let text = values
+            .text(row)
+            .map_err(KernelFailure::from_domain)?
+            .ok_or_else(|| invalid("ordered regexp requires non-null text"))?;
+        Ok(Self { values, row, text })
     }
 
-    fn text(self) -> &'a str {
-        self.values.value(self.row)
+    pub fn text(self) -> &'a str {
+        self.text
     }
 }
 
@@ -182,7 +191,7 @@ impl<'a> RegexpArgument<'a> {
     }
 }
 
-pub struct RegexpBatch<'p>(f10::RegexpBatch<'p>);
+pub struct RegexpBatch<'p>(Box<dyn RegexpBatchImplementation<'p> + 'p>);
 
 impl<'p> RegexpBatch<'p> {
     pub fn pattern(
@@ -194,7 +203,10 @@ impl<'p> RegexpBatch<'p> {
         Ok(self
             .0
             .pattern(pattern.text(), ordinal, control)?
-            .map(|row| RegexpRow { row, ordinal }))
+            .map(|()| RegexpRow {
+                row: self.0.as_mut(),
+                ordinal,
+            }))
     }
 
     pub fn null(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
@@ -209,13 +221,13 @@ impl<'p> RegexpBatch<'p> {
 /// Holds the current program and output borrow while later operands are demanded.
 #[must_use = "evaluate or skip the compiled row"]
 pub struct RegexpRow<'g, 'p> {
-    row: f10::RegexpRow<'g, 'p>,
+    row: &'g mut (dyn RegexpBatchImplementation<'p> + 'p),
     ordinal: usize,
 }
 
 impl RegexpRow<'_, '_> {
     pub fn skip(self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
-        self.row.skip(control)
+        self.row.null(control)
     }
 
     pub fn evaluate(
@@ -224,7 +236,6 @@ impl RegexpRow<'_, '_> {
         late: &[RegexpArgument<'_>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Option<RowDataError>, KernelFailure> {
-        self.row
-            .evaluate(self.ordinal, source.text(), late, control)
+        self.row.evaluate(self.ordinal, source, late, control)
     }
 }

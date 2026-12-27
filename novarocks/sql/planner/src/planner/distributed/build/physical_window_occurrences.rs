@@ -39,7 +39,6 @@ use novarocks_scalar_types::{
 };
 use std::sync::Arc;
 #[cfg(test)]
-#[path = "physical_window_occurrences_tests.rs"]
 mod tests;
 #[derive(Debug)]
 pub(crate) enum PhysicalWindowOccurrenceError {
@@ -98,7 +97,7 @@ pub(crate) struct FreshPhysicalWindowOccurrence {
     pub preparation: PureCallSpecialization,
 }
 /// Only ordered runtime parameter roots contribute scalar summaries. Partition
-/// ordering has its own node roots; checked frame constants are static facts.
+/// ordering and checked frame projections have their own node roots.
 /// The caller owns original catalogue/source admission and the scope footer.
 pub(crate) fn prepare_physical_window_occurrence_observed(
     input: PhysicalWindowOccurrenceInput<'_>,

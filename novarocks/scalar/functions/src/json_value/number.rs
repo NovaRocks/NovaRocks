@@ -19,7 +19,7 @@ use super::{JsonError, JsonValueError as Error, JsonWork, Number, Scalar};
 use std::fmt::{self, Write};
 
 const PRECISION: usize = 200;
-const CAPACITY: usize = 84;
+pub(super) const CAPACITY: usize = 84;
 
 pub(super) fn minimal_signed(mut bytes: &[u8]) -> &[u8] {
     while let [.., next, last] = bytes {
@@ -357,6 +357,20 @@ fn write_zeros(out: &mut impl Write, mut count: usize) -> fmt::Result {
         count -= n;
     }
     Ok(())
+}
+
+impl<const N: usize> AsRef<str> for FixedText<N> {
+    fn as_ref(&self) -> &str {
+        self.as_str()
+    }
+}
+
+/// Double.toString spelling, including the plain decimal exponent range
+/// and signed zero. At most 17 significant digits and a signed exponent.
+pub fn java_double_text(value: f64) -> impl AsRef<str> {
+    let mut text = FixedText::<32>::new();
+    write_scalar_text(&mut text, Scalar::Double(value)).expect("DOUBLE text fits the stack buffer");
+    text
 }
 
 fn write_float(

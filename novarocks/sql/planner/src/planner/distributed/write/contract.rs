@@ -18,7 +18,7 @@
 //! SQL-owned facts for a distributed table-write sink.
 //!
 //! A compiler may reason about a write target's identity, schema, partition
-//! layout, and row-lineage shape.  It must not retain a provider table object,
+//! layout, and row-lineage shape.  It must not retain a connector table object,
 //! serialized metadata, object-store properties, prepared writer, or connector
 //! handle.  The application binding store owns those authorities and converts
 //! this contract into a connector-specific writer only after placement is
@@ -39,7 +39,7 @@ use crate::binding::SqlTableBindingId;
 use crate::planner::table::SqlTableIdentity;
 
 /// Generic Arrow input selection for a connector batch writer. This is a SQL
-/// physical-planning fact: it identifies output columns, never provider
+/// physical-planning fact: it identifies output columns, never connector
 /// metadata or a connector handle.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ConnectorWriteInputBinding {
@@ -63,19 +63,19 @@ pub(crate) struct SqlWritePlanInput {
     pub(crate) root_output_exprs: Option<Vec<TypedExpr>>,
 }
 
-/// Provider-sealed writer identities supplied only after write admission.
+/// Connector-sealed writer identities supplied only after write admission.
 ///
 /// The SQL write contract deliberately keeps this side table separate from
 /// analyzer and optimizer state. Its key is the write session's target
-/// ordinal; the value is immutable provider data and carries no resolver,
+/// ordinal; the value is immutable connector data and carries no resolver,
 /// lease, writer instance, or other runtime capability.
 pub(crate) struct FinalizedWriteTargetSet {
-    handles: BTreeMap<WriteTargetOrdinal, ConnectorEncodedPayload>,
+    handles: BTreeMap<WriteTargetOrdinal, Arc<ConnectorEncodedPayload>>,
 }
 
 impl FinalizedWriteTargetSet {
     pub(crate) fn try_new(
-        targets: impl IntoIterator<Item = (WriteTargetOrdinal, ConnectorEncodedPayload)>,
+        targets: impl IntoIterator<Item = (WriteTargetOrdinal, Arc<ConnectorEncodedPayload>)>,
     ) -> Result<Self, String> {
         let mut handles = BTreeMap::new();
         for (ordinal, handle) in targets {
@@ -95,10 +95,10 @@ impl FinalizedWriteTargetSet {
     pub(crate) fn take(
         &mut self,
         ordinal: WriteTargetOrdinal,
-    ) -> Result<ConnectorEncodedPayload, String> {
+    ) -> Result<Arc<ConnectorEncodedPayload>, String> {
         self.handles.remove(&ordinal).ok_or_else(|| {
             format!(
-                "write target ordinal {} has no finalized provider handle",
+                "write target ordinal {} has no finalized connector handle",
                 ordinal.get()
             )
         })
@@ -113,7 +113,7 @@ impl FinalizedWriteTargetSet {
             return Ok(());
         }
         Err(format!(
-            "{} finalized provider write target(s) were not consumed",
+            "{} finalized connector write target(s) were not consumed",
             self.handles.len()
         ))
     }
@@ -129,7 +129,7 @@ pub(crate) enum SqlWriteSinkMode {
     EqualityDeletes,
 }
 
-/// A Provider-signed SQL-visible target field.  The token binds this Arrow
+/// A Connector-signed SQL-visible target field.  The token binds this Arrow
 /// field to one sealed write preparation without exposing a table-format field
 /// ID to SQL planning.
 #[derive(Clone, Debug, PartialEq)]
@@ -141,7 +141,7 @@ pub(crate) struct SqlWriteTargetField {
 }
 
 /// The compiler-visible write target. The binding token is the sole route back
-/// to application-owned provider authority; it is intentionally not
+/// to application-owned connector authority; it is intentionally not
 /// serializable and cannot be reused by another request/store.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SqlWriteSinkTargetContract {
@@ -167,7 +167,7 @@ impl SqlWriteSinkTargetContract {
         let mut names = BTreeSet::new();
         for field in &fields {
             if !field_tokens.insert(field.token) {
-                return Err("SQL write target contains duplicate provider field token".to_string());
+                return Err("SQL write target contains duplicate connector field token".to_string());
             }
             if !names.insert(field.column.name.clone()) {
                 return Err(format!(
@@ -186,7 +186,7 @@ impl SqlWriteSinkTargetContract {
 }
 
 /// Complete compiler-owned terminal write contract. It intentionally has no
-/// storage location, cloud property, serialized provider metadata, writer
+/// storage location, cloud property, serialized connector metadata, writer
 /// handle, or prepared operation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SqlWriteSinkContract {
@@ -212,7 +212,7 @@ impl SqlWriteSinkContract {
     }
 }
 
-#[cfg(any(test, novarocks_dev_controls))]
+#[cfg(test)]
 pub(crate) mod test_support {
     use std::num::{NonZeroU32, NonZeroU64};
 
@@ -262,7 +262,6 @@ pub(crate) mod test_support {
         }
     }
 
-    #[cfg(test)]
     pub(crate) fn repeated_source_sql_write_plan_input() -> SqlWritePlanInput {
         let mut input =
             simple_sql_write_plan_input(ConnectorWriteInputBinding::OutputOrdinals(vec![0, 0]));
@@ -285,128 +284,4 @@ pub(crate) mod test_support {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::num::{NonZeroU32, NonZeroU64};
-
-    use arrow::datatypes::DataType;
-
-    use super::*;
-    use crate::binding::SqlTableBindingScopeId;
-
-    fn write_handle(byte: u8) -> ConnectorEncodedPayload {
-        use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEnvelopeHeader,
-            ConnectorInstanceId, ConnectorProviderId,
-        };
-
-        let instance = ConnectorInstanceId::parse("warehouse").unwrap();
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                CatalogHandle::new(instance, CatalogVersion::from_bytes([byte; 32])),
-                ConnectorCodecCategory::WriteHandle,
-            ),
-            vec![byte].into(),
-        )
-    }
-
-    fn binding() -> SqlTableBindingId {
-        SqlTableBindingId::new(
-            SqlTableBindingScopeId::new(NonZeroU64::new(91).expect("non-zero scope")),
-            NonZeroU32::new(1).expect("non-zero ordinal"),
-        )
-    }
-
-    fn column(name: &str, data_type: DataType) -> ColumnDef {
-        ColumnDef {
-            name: name.to_string(),
-            data_type,
-            nullable: false,
-            write_default: None,
-            logical_type: None,
-        }
-    }
-
-    fn target() -> SqlWriteSinkTargetContract {
-        SqlWriteSinkTargetContract::try_new(
-            binding(),
-            SqlTableIdentity {
-                catalog: "iceberg".to_string(),
-                namespace: "analytics".to_string(),
-                table: "orders".to_string(),
-            },
-            vec![SqlWriteTargetField {
-                storage_type: None,
-                token: ConnectorWriteFieldToken::from_bytes([1; 32]),
-                column: column("order_id", DataType::Int64),
-                is_hidden: false,
-            }],
-        )
-        .expect("valid SQL target")
-    }
-
-    #[test]
-    fn sqlx2_write_sink_contract_keeps_only_binding_and_sql_facts() {
-        let target = target();
-        let contract = SqlWriteSinkContract::try_new(
-            SqlWriteSinkMode::Data,
-            target.clone(),
-            vec![column("order_id", DataType::Int64)],
-        )
-        .expect("valid write contract");
-
-        assert_eq!(contract.target.binding, binding());
-        assert_eq!(contract.target.table.table, "orders");
-        assert_eq!(
-            contract.target.fields[0].token,
-            ConnectorWriteFieldToken::from_bytes([1; 32])
-        );
-    }
-
-    #[test]
-    fn sqlx2_write_sink_contract_rejects_duplicate_provider_token() {
-        let error = SqlWriteSinkTargetContract::try_new(
-            binding(),
-            SqlTableIdentity {
-                catalog: "iceberg".to_string(),
-                namespace: "analytics".to_string(),
-                table: "orders".to_string(),
-            },
-            vec![
-                SqlWriteTargetField {
-                    storage_type: None,
-                    token: ConnectorWriteFieldToken::from_bytes([9; 32]),
-                    column: column("order_id", DataType::Int64),
-                    is_hidden: false,
-                },
-                SqlWriteTargetField {
-                    storage_type: None,
-                    token: ConnectorWriteFieldToken::from_bytes([9; 32]),
-                    column: column("customer_id", DataType::Int64),
-                    is_hidden: false,
-                },
-            ],
-        )
-        .expect_err("duplicate provider token must fail");
-
-        assert!(error.contains("duplicate provider field token"));
-    }
-
-    #[test]
-    fn finalized_write_targets_require_exact_once_ordinal_consumption() {
-        let zero = WriteTargetOrdinal::try_new(0).unwrap();
-        let one = WriteTargetOrdinal::try_new(1).unwrap();
-        assert!(FinalizedWriteTargetSet::try_new(Vec::new()).is_err());
-        assert!(
-            FinalizedWriteTargetSet::try_new([(zero, write_handle(1)), (zero, write_handle(2))])
-                .is_err()
-        );
-
-        let mut targets =
-            FinalizedWriteTargetSet::try_new([(zero, write_handle(1)), (one, write_handle(2))])
-                .unwrap();
-        assert!(targets.take(zero).is_ok());
-        assert!(targets.take(zero).is_err());
-        assert!(targets.ensure_consumed().is_err());
-    }
-}
+mod tests;

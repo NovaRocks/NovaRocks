@@ -16,43 +16,18 @@
 // under the License.
 
 use super::*;
+use crate::physical_package_v2::connector_sources::tests::checked_read;
 use crate::physical_package_v2::definition_sources::tests::{
     change_stream_packages, cv_package, repeated_change_stream_packages, rich_package,
     values_package, values_package_with_pool, writer_constant_package, writer_finish_package,
 };
 use crate::physical_package_v2::encode::{PackageEncodeError, encode_fragment_package};
-use crate::physical_package_v2::provider_sources::tests::checked_read;
-use crate::physical_package_v2::test_support::decode_limits;
+use crate::physical_package_v2::testkit::decode_limits;
+use crate::physical_package_v2::testkit::roundtrip::*;
 use crate::physical_type_v2::PackageTypeMaterializationScope;
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase};
 use prost::Message;
 use std::sync::Mutex;
-
-#[derive(Default)]
-struct Control {
-    stop: Option<(usize, CompileControlError)>,
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-}
-impl PureCompileControl for Control {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        let mut trace = self.trace.lock().unwrap();
-        let at = trace.len();
-        trace.push((phase, units));
-        match self.stop.clone() {
-            Some((stop, cause)) if stop == at => Err(cause),
-            _ => Ok(()),
-        }
-    }
-}
-
-fn model() -> FragmentDecodeResourceModel {
-    FragmentDecodeResourceModel::try_new(&Control::default()).unwrap()
-}
-fn encode(package: &p::FragmentPackage) -> Result<Vec<u8>, PackageEncodeError> {
-    Ok(encode_fragment_package(package, &Control::default())?.encode_to_vec())
-}
 
 #[test]
 fn json_constants_validate_only_reachable_nominal_cells() {
@@ -302,9 +277,76 @@ fn package_wire_validates_reachable_json_in_nullable_row_array_map() {
     }
 }
 
+fn ordered_window_package() -> p::FragmentPackage {
+    use p::testkit::call_requests::{integer, ordered_window_fragment, request, value};
+    let fragment = ordered_window_fragment();
+    let site = p::PhysicalCallSite::Window {
+        node: fragment.root(),
+        call: 0,
+    };
+    let mut original = request(vec![value(integer(false)), value(integer(false))]);
+    original.logical_argument_count = 1;
+    let control = Control::default();
+    let fragment = fragment
+        .with_call_requests_observed(vec![(site, original)], &control)
+        .unwrap();
+    let mut plan = p::PlanBuilder::new(p::PlanVersionId::try_new([19; 16]).unwrap());
+    plan.add_fragment(fragment).unwrap();
+    plan_packages(&plan.finish_observed(&control).unwrap())
+        .into_values()
+        .next()
+        .unwrap()
+}
+
+#[test]
+fn window_package_rejects_foreign_reused_and_misclassified_frame_roots() {
+    use wire::window_bound::Kind;
+    let package = ordered_window_package();
+    for bound in [
+        Kind::PrecedingCountRoot(u32::MAX),
+        Kind::PrecedingCountRoot(1),
+        Kind::PrecedingRange(wire::WindowRangeOffset {
+            boundary_root: Some(2),
+            comparison_key_root: Some(3),
+        }),
+    ] {
+        let bytes = mutated(&package, |dto| {
+            let window = dto
+                .fragment
+                .as_mut()
+                .unwrap()
+                .nodes
+                .iter_mut()
+                .find_map(|node| match node.kind.as_mut()? {
+                    wire::physical_node::Kind::Window(window) => Some(window),
+                    _ => None,
+                })
+                .unwrap();
+            let frame = window.calls[0].frame.as_mut().unwrap();
+            if matches!(bound, Kind::PrecedingRange(_)) {
+                // Keep every root present exactly once. Only the offset shape
+                // disagrees with ROWS.
+                frame.end.as_mut().unwrap().kind = Some(Kind::CurrentRow(Default::default()));
+            }
+            frame.start.as_mut().unwrap().kind = Some(bound);
+        });
+        let error = refused(&bytes);
+        assert!(
+            matches!(
+                error,
+                PackageDecodeError::Node(_)
+                    | PackageDecodeError::Structure(_)
+                    | PackageDecodeError::Package(_)
+            ),
+            "{error:?}"
+        );
+    }
+}
+
 fn fixtures() -> Vec<(&'static str, p::FragmentPackage)> {
     let mut fixtures = vec![
         ("rich", rich_package()),
+        ("ordered-window", ordered_window_package()),
         ("cv", cv_package()),
         ("writer", writer_constant_package()),
         ("finish", writer_finish_package()),
@@ -431,14 +473,36 @@ fn finish_package_roundtrips_byte_identically_with_its_exact_table_finish() {
     assert_eq!(encode(&decoded).unwrap(), bytes);
 }
 
-// The receiver publishes through the caller-scope Package constructor with
-// its host admission. Each nested field's logical metadata lookup is charged
-// against that retained-source invoice; the charge must stay linear in it.
-// With a source-sized key length, two nested fields under the 2 GiB receiver
-// invoice overflowed the work meter and the finish package was refused.
+// Nested metadata lookups must be charged to the original fields, not a
+// source-sized key for each field in the admitted package.
 #[test]
 fn caller_scope_package_admission_charges_nested_field_lookups_linearly() {
-    let package = writer_finish_package();
+    use arrow::{
+        array::{Array, Int64Array, StructArray},
+        datatypes::Field,
+    };
+    use novarocks_scalar_types::FunctionValueType;
+    use std::sync::Arc;
+    let values = Arc::new(Int64Array::from(vec![7]));
+    let row = StructArray::new(
+        ["first", "second"]
+            .map(|name| Arc::new(Field::new(name, values.data_type().clone(), false)))
+            .to_vec()
+            .into(),
+        vec![values.clone(), values],
+        None,
+    );
+    let field = Arc::new(Field::new("pair", row.data_type().clone(), true));
+    let pool = p::ConstantPool::try_new(
+        field.clone(),
+        FunctionValueType::try_from_field(&field).unwrap(),
+        row.to_data(),
+        novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
+        CompilePhase::Validate,
+        &Control::default(),
+    )
+    .unwrap();
+    let package = values_package_with_pool(1, 1, pool);
     let nested: usize = package
         .fragment()
         .values()
@@ -446,14 +510,12 @@ fn caller_scope_package_admission_charges_nested_field_lookups_linearly() {
         .map(|value| nested_fields(value.ty.data_type()))
         .sum();
     assert!(nested >= 2, "the fixture carries {nested} nested fields");
-    let source = 2 * 1024 * 1024 * 1024;
+    let source: usize = 2 * 1024 * 1024 * 1024;
     let control = Control::default();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
     let mut peak = 0usize;
     let readmitted = p::FragmentPackage::try_new_input_derived_in(
         package.clone().into_input(),
-        decode_limits().plan_limits,
-        source,
         &mut |facts| {
             peak = peak.max(facts.cumulative_work_upper_bound);
             Ok(())
@@ -471,19 +533,6 @@ fn caller_scope_package_admission_charges_nested_field_lookups_linearly() {
     // for each nested field.
     let per_field_quadratic = source.saturating_mul(2).saturating_mul(source);
     assert!(peak < per_field_quadratic / 1024, "peak work {peak}");
-}
-
-fn mutated(
-    package: &p::FragmentPackage,
-    change: impl FnOnce(&mut wire::FragmentPackage),
-) -> Vec<u8> {
-    let mut dto = encode_fragment_package(package, &Control::default()).unwrap();
-    change(&mut dto);
-    dto.encode_to_vec()
-}
-fn refused(bytes: &[u8]) -> PackageDecodeError {
-    decode_fragment_package(bytes, &model(), &decode_limits(), &Control::default())
-        .expect_err("receiver must refuse")
 }
 
 #[test]
@@ -526,8 +575,10 @@ fn higher_order_claim_preserves_exact_body_and_rejects_non_control_null_policies
     assert_eq!(
         claim.effects.argument_control,
         ArgumentControl::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value
+            )
         }
     );
     assert_eq!(unit.control_flow().uses()[&selected].arguments[0], wrapper);
@@ -797,6 +848,50 @@ fn retired_root_contract_field_is_refused_before_constant_frames() {
 }
 
 #[test]
+fn connector_binding_rejects_a_reserved_name_even_when_it_matches_the_catalog() {
+    use prost::encoding::bytes;
+
+    let original = encode(&checked_read(false)).unwrap();
+    decode_fragment_package(&original, &model(), &decode_limits(), &Control::default()).unwrap();
+    let original_dto = wire::FragmentPackage::decode(original.as_slice()).unwrap();
+    let mut dto = original_dto.clone();
+    let binding = dto.connector_bindings.pop().unwrap();
+    let name = binding
+        .catalog
+        .as_ref()
+        .unwrap()
+        .catalog_name
+        .as_bytes()
+        .to_vec();
+    assert!(!name.is_empty());
+    let inject = |tag| {
+        let mut nested = binding.encode_to_vec();
+        bytes::encode(tag, &name, &mut nested);
+        let mut package = dto.encode_to_vec();
+        bytes::encode(9, &nested, &mut package);
+        // Prost discards both fields. The raw wire scan must distinguish them.
+        assert_eq!(
+            wire::FragmentPackage::decode(package.as_slice()).unwrap(),
+            original_dto
+        );
+        package
+    };
+    decode_fragment_package(
+        &inject(100),
+        &model(),
+        &decode_limits(),
+        &Control::default(),
+    )
+    .unwrap();
+    assert!(matches!(
+        refused(&inject(3)),
+        PackageDecodeError::Wire(PackageWireError::InvalidSource(
+            "package contains a retired wire field"
+        ))
+    ));
+}
+
+#[test]
 fn retired_connector_header_field_is_refused_in_a_valid_read_package() {
     use prost::encoding::{bytes, uint32};
 
@@ -804,7 +899,7 @@ fn retired_connector_header_field_is_refused_in_a_valid_read_package() {
     decode_fragment_package(&original, &model(), &decode_limits(), &Control::default()).unwrap();
     let original_dto = wire::FragmentPackage::decode(original.as_slice()).unwrap();
     let mut dto = original_dto.clone();
-    let definition = dto.provider_payloads.pop().unwrap();
+    let definition = dto.connector_payloads.pop().unwrap();
     let payload = definition.payload.unwrap();
     let mut header = payload.header.unwrap().encode_to_vec();
 
@@ -906,42 +1001,10 @@ fn current_package_refuses_a_legacy_eos_after_a_valid_constant_record() {
 }
 
 #[test]
-fn original_revision_47_stream_is_refused_by_the_current_receiver() {
-    // Original cv_package emitted at a9b7293be9 through the public package
-    // encoder. The old payload contains Schema, one RecordBatch, and EOS.
-    let bytes = include_bytes!("fixtures/revision_47_constant_package.pb");
-    let old = wire::FragmentPackage::decode(bytes.as_slice()).unwrap();
-    assert_eq!(old.constants.len(), 1);
-    let frame = &old.constants[0].arrow_ipc;
-    assert_eq!(frame[..4], [0xff; 4]);
-    assert_eq!(frame[frame.len() - 8..], [255, 255, 255, 255, 0, 0, 0, 0]);
-    assert!(matches!(
-        refused(bytes),
-        PackageDecodeError::Wire(PackageWireError::InvalidSource(
-            "package contains a retired wire field"
-        ))
-    ));
-}
-
-#[test]
-fn original_revision_46_sender_package_is_refused_by_the_current_receiver() {
-    // Emitted by the original cv_package fixture at 2cc1ed48f62e.
-    // Includes the removed original call request and package source-policy
-    // fields. Keep the original bytes, including the old field numbers.
-    let bytes = include_bytes!("fixtures/revision_46_constant_package.pb");
-    assert!(matches!(
-        refused(bytes),
-        PackageDecodeError::Wire(PackageWireError::InvalidSource(
-            "package contains a retired wire field"
-        ))
-    ));
-}
-
-#[test]
 fn absent_required_components_are_refused_without_defaults() {
     let package = rich_package();
     type PackageMutation = fn(&mut wire::FragmentPackage);
-    let cases: [(&str, PackageMutation); 7] = [
+    let cases: [(&str, PackageMutation); 6] = [
         ("fragment", |d| d.fragment = None),
         ("expression_control", |d| {
             d.fragment
@@ -954,7 +1017,6 @@ fn absent_required_components_are_refused_without_defaults() {
                 .control = None;
         }),
         ("calls", |d| d.calls = None),
-        ("pruning", |d| d.pruning = None),
         ("parameters", |d| d.parameters = None),
         ("cuts", |d| d.cuts = None),
         ("call_requests", |d| {
@@ -1013,7 +1075,7 @@ fn oversized_input_is_refused_by_byte_admission_before_any_dto() {
     ));
 }
 
-// Package decoding and the original provider validation share the caller's
+// Package decoding and the original connector validation share the caller's
 // control; every refusal keeps the exact completed prefix.
 #[test]
 fn caller_control_cause_stays_primary_across_the_receiver() {
@@ -1032,11 +1094,11 @@ fn caller_control_cause_stays_primary_across_the_receiver() {
     assert!(
         trace
             .iter()
-            .any(|(phase, _)| *phase == CompilePhase::ProviderValidation)
+            .any(|(phase, _)| *phase == CompilePhase::ConnectorValidation)
     );
     assert!(trace.iter().all(|(phase, _)| matches!(
         phase,
-        CompilePhase::Decode | CompilePhase::ProviderValidation
+        CompilePhase::Decode | CompilePhase::ConnectorValidation
     )));
     for at in [0, callbacks / 3, callbacks / 2, callbacks - 1] {
         for cause in [
@@ -1060,58 +1122,20 @@ fn caller_control_cause_stays_primary_across_the_receiver() {
     }
 }
 
-/// Every checked package of one plan that reads and writes nothing: eager
-/// node-local units already sealed by its author and explicit empty pruning tables.
-fn plan_packages(plan: &p::PhysicalPlan) -> BTreeMap<p::FragmentId, p::FragmentPackage> {
-    let setup = Control::default();
-    let mut pruning = BTreeMap::new();
-    let mut admissions = BTreeMap::new();
-    for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            p::FrozenFragmentPruning::try_new(*id, vec![], &setup).unwrap(),
-        );
-        admissions.insert(
-            *id,
-            p::FragmentPackageAdmission {
-                plan_limits: p::PlanLimits::FROZEN,
-                source_retained_bytes: 128 * 1024 * 1024,
-                property_projection_limits: p::PropertyProofProjectionLimits {
-                    max_request_bytes: 64 * 1024 * 1024,
-                    max_coexisting_bytes: 512 * 1024 * 1024,
-                    max_projection_work: 128 * 1024 * 1024,
-                },
-            },
-        );
-    }
-    p::extract_fragment_packages(
-        plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &setup,
-    )
-    .unwrap()
-}
-
-// Each package carries its own slice of the plan-global runtime-filter
-// binding numbering. The whole-package wire preserves it exactly, and the
-// receiver's package law refuses identities the plan never gave the slice.
 #[test]
-fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
+fn runtime_filter_package_roundtrips_numbered_endpoints_byte_identically() {
     use p::RuntimeFilterBindingRole::{Consumer, Producer};
-    let plan = crate::runtime_filter_test_support::finish_ordered_join_build_filter_plan();
+    let plan = runtime_filter::finish_join_build_filter_plan();
     let numbered = p::runtime_filter_bindings(&plan).unwrap();
     let join_fragment = p::FragmentId::new(42);
     let filter = p::RuntimeFilterId::new(40);
     assert_eq!(
         numbered
             .iter()
-            .map(|binding| (binding.binding_id, binding.fragment, binding.role))
+            .map(|binding| (binding.binding_id.get(), binding.fragment, binding.role))
             .collect::<Vec<_>>(),
         [
-            (1, join_fragment, Producer(0)),
+            (1, join_fragment, Producer),
             (2, join_fragment, Consumer(0))
         ]
     );
@@ -1121,10 +1145,19 @@ fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
         let slice = numbered
             .iter()
             .filter(|binding| binding.fragment == *id)
-            .map(p::RuntimeFilterBinding::cut)
+            .map(|b| b.binding_id)
             .collect::<Vec<_>>();
         assert_eq!(
-            &*package.cuts().runtime_filter_bindings,
+            package
+                .cuts()
+                .runtime_filters
+                .iter()
+                .flat_map(|f| f
+                    .producer
+                    .iter()
+                    .map(|p| p.binding_id)
+                    .chain(f.consumers.iter().map(|c| c.binding_id)))
+                .collect::<Vec<_>>(),
             slice,
             "{}",
             id.get()
@@ -1139,53 +1172,65 @@ fn runtime_filter_package_roundtrips_its_plan_binding_slice_byte_identically() {
 
     let package = &packages[&join_fragment];
     let dto = encode_fragment_package(package, &Control::default()).unwrap();
-    let wire_bindings = &dto.cuts.as_ref().unwrap().runtime_filter_bindings;
-    use wire::runtime_filter_binding_cut::Role;
-    assert_eq!(
-        wire_bindings
-            .iter()
-            .map(|binding| (binding.binding_id, binding.runtime_filter_id, binding.role))
-            .collect::<Vec<_>>(),
-        [
-            (Some(1), Some(filter.get()), Some(Role::ProducerIndex(0))),
-            (Some(2), Some(filter.get()), Some(Role::ConsumerIndex(0))),
-        ]
-    );
-    let structure = |error: PackageDecodeError| match error {
-        PackageDecodeError::Package(p::FragmentPackageError::Structure(errors)) => errors,
-        other => panic!("binding table was not refused by the package law: {other}"),
-    };
-    let swapped = refused(&mutated(package, |d| {
-        let bindings = &mut d.cuts.as_mut().unwrap().runtime_filter_bindings;
-        bindings[0].binding_id = Some(2);
-        bindings[1].binding_id = Some(1);
-    }));
-    let errors = structure(swapped);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[42].cuts.runtime_filter_bindings[1]"
-            && error.message()
-                == "runtime-filter binding identities of one fragment are not consecutive"),
-        "{errors}"
-    );
-    let dropped = refused(&mutated(package, |d| {
-        d.cuts.as_mut().unwrap().runtime_filter_bindings.pop();
-    }));
-    let errors = structure(dropped);
-    assert!(
-        errors.errors().iter().any(|error| error.path()
-            == "fragments[42].cuts.runtime_filter_bindings"
-            && error.message() == "local consumer 0 of runtime filter 40 has no binding"),
-        "{errors}"
-    );
-    // A shapeless entry is refused by the cut codec before any package law.
-    let shapeless = refused(&mutated(package, |d| {
-        d.cuts.as_mut().unwrap().runtime_filter_bindings[0].role = None;
-    }));
-    assert!(
-        matches!(shapeless, PackageDecodeError::Node(_)),
-        "{shapeless}"
-    );
+    let local = &dto.cuts.as_ref().unwrap().runtime_filters[0];
+    assert_eq!(local.id, Some(filter.get()));
+    assert_eq!(local.producer.as_ref().unwrap().binding_id, Some(1));
+    assert_eq!(local.consumers[0].binding_id, Some(2));
+    for id in [None, Some(0)] {
+        for producer in [true, false] {
+            let err = refused(&mutated(package, |d| {
+                let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+                if producer {
+                    filter.producer.as_mut().unwrap().binding_id = id;
+                } else {
+                    filter.consumers[0].binding_id = id;
+                }
+            }));
+            assert!(matches!(err, PackageDecodeError::Node(_)), "{err}");
+        }
+    }
+    // Bindings share one namespace across both producer and consumer sites.
+    for case in 0..2 {
+        let duplicate = refused(&mutated(package, |d| {
+            let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+            match case {
+                0 => filter.consumers.push(filter.consumers[0].clone()),
+                _ => filter.consumers[0].binding_id = filter.producer.as_ref().unwrap().binding_id,
+            }
+        }));
+        let PackageDecodeError::Package(p::FragmentPackageError::Structure(errors)) = duplicate
+        else {
+            panic!("a repeated binding must fail fragment validation: {duplicate:?}");
+        };
+        assert!(
+            errors
+                .errors()
+                .iter()
+                .any(|e| e.message() == "duplicate runtime filter endpoint binding id"),
+            "{errors:?}"
+        );
+    }
+    for case in 0..4 {
+        let err = refused(&mutated(package, |d| {
+            let filter = &mut d.cuts.as_mut().unwrap().runtime_filters[0];
+            let endpoint = filter.consumers[0].endpoint.as_mut().unwrap();
+            match case {
+                0 => endpoint.node_id = Some(u32::MAX),
+                1 => endpoint.value_ids[0] = u32::MAX,
+                2 => endpoint.fragment_id = Some(u32::MAX),
+                _ => {
+                    filter.consumers[0].apply_point = filter.producer.as_ref().unwrap().apply_point
+                }
+            }
+        }));
+        assert!(
+            matches!(
+                err,
+                PackageDecodeError::Package(p::FragmentPackageError::Structure(_))
+            ),
+            "{err}"
+        );
+    }
 }
 
 struct TypeScope {
@@ -1595,184 +1640,4 @@ fn number_constants_roundtrip_and_reject_damaged_carriers() {
     decode_fragment_package(&bytes, &model, &decode_limits(), &control).unwrap();
 }
 
-#[test]
-fn limit_phases_roundtrip_actual_packages_and_prove_the_local_cut() {
-    use p::{
-        DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
-        EdgePartitioning, EdgeSource, FragmentBuilder, FragmentId, FragmentOutputPort,
-        FragmentSink, LimitPhase, LimitSequenceId, NodeKind, OutputRole, PipelineDopDomain,
-        PlanBuilder, PlanVersionId, RowMultiplicity, StagePlacementPolicy,
-    };
-    let [producer, consumer] = [FragmentId::new(1), FragmentId::new(2)];
-    let gather = EdgeId::new(1);
-    let sequence = LimitSequenceId::new(0);
-    let dop = PipelineDopDomain {
-        min: 1,
-        max: 4,
-        requires_power_of_two: false,
-    };
-    let mut source = FragmentBuilder::new(producer);
-    let values = source.reserve_node_id().unwrap();
-    source
-        .add_values(
-            values,
-            Box::from([Box::<[novarocks_expression_types::RootOrdinal]>::default()]),
-            Box::default(),
-        )
-        .unwrap();
-    let single = source.reserve_node_id().unwrap();
-    source
-        .add_limit(single, values, Some(30), 0, LimitPhase::Single)
-        .unwrap();
-    let partial = source.reserve_node_id().unwrap();
-    source
-        .add_limit(
-            partial,
-            single,
-            Some(15),
-            0,
-            LimitPhase::Partial { sequence },
-        )
-        .unwrap();
-
-    let mut receiver = FragmentBuilder::new(consumer);
-    let exchange = receiver.reserve_node_id().unwrap();
-    receiver
-        .add_exchange_source(
-            exchange,
-            gather,
-            Box::default(),
-            Box::default(),
-            Distribution::Singleton,
-            RowMultiplicity::SingleCopy,
-        )
-        .unwrap();
-    let final_node = receiver.reserve_node_id().unwrap();
-    receiver
-        .add_limit(
-            final_node,
-            exchange,
-            Some(10),
-            5,
-            LimitPhase::Final { sequence },
-        )
-        .unwrap();
-
-    let mut plan = PlanBuilder::new(PlanVersionId::try_new([18; 16]).unwrap());
-    plan.add_fragment(
-        source
-            .finish_definition(
-                partial,
-                FragmentSink::Stream { edge: gather },
-                dop,
-                StagePlacementPolicy::Singleton,
-            )
-            .unwrap(),
-    )
-    .unwrap();
-    plan.add_fragment(
-        receiver
-            .finish_definition(
-                final_node,
-                FragmentSink::Noop,
-                dop,
-                StagePlacementPolicy::Singleton,
-            )
-            .unwrap(),
-    )
-    .unwrap();
-    plan.add_edge(Edge {
-        id: gather,
-        role: OutputRole::Relational,
-        kind: EdgeKind::Stream,
-        delivery: DeliveryRequirement::DemandDriven,
-        source: EdgeSource {
-            fragment: producer,
-            port: FragmentOutputPort::Root,
-            projection: Box::default(),
-        },
-        destination: EdgeDestination {
-            fragment: consumer,
-            node: exchange,
-            receive_mapping: Box::default(),
-        },
-        partitioning: EdgePartitioning {
-            source: Distribution::Singleton,
-            destination: Distribution::Singleton,
-            source_multiplicity: RowMultiplicity::SingleCopy,
-            destination_multiplicity: RowMultiplicity::SingleCopy,
-            routing_only: Box::default(),
-        },
-    })
-    .unwrap();
-    let packages = plan_packages(&plan.finish().unwrap());
-    for (fragment, nodes) in [
-        (
-            producer,
-            vec![
-                (single, LimitPhase::Single, 30, 0),
-                (partial, LimitPhase::Partial { sequence }, 15, 0),
-            ],
-        ),
-        (
-            consumer,
-            vec![(final_node, LimitPhase::Final { sequence }, 10, 5)],
-        ),
-    ] {
-        let package = &packages[&fragment];
-        let bytes = encode(package).unwrap();
-        let decoded =
-            decode_fragment_package(&bytes, &model(), &decode_limits(), &Control::default())
-                .unwrap();
-        for (node, phase, limit, offset) in nodes {
-            assert_eq!(
-                decoded.fragment().nodes()[&node].kind,
-                NodeKind::Limit {
-                    phase,
-                    limit: Some(limit),
-                    offset
-                }
-            );
-        }
-        assert_eq!(encode(&decoded).unwrap(), bytes);
-
-        let withheld = mutated(package, |dto| {
-            let cuts = dto.cuts.as_mut().unwrap();
-            let must_drain = wire::DeliveryRequirement::MustDrain as i32;
-            if fragment == producer {
-                cuts.outbound[0].delivery = must_drain;
-            } else {
-                cuts.inbound[0].delivery = must_drain;
-            }
-        });
-        assert!(
-            refused(&withheld)
-                .to_string()
-                .contains("demand-driven ordinary gather")
-        );
-        for phase in [None, Some(wire::LimitPhase { kind: None })] {
-            let without_phase = mutated(package, |dto| {
-                let root = dto
-                    .fragment
-                    .as_mut()
-                    .unwrap()
-                    .nodes
-                    .iter_mut()
-                    .find(|node| {
-                        node.id
-                            == if fragment == producer {
-                                partial.get()
-                            } else {
-                                final_node.get()
-                            }
-                    })
-                    .unwrap();
-                let Some(wire::physical_node::Kind::Limit(limit)) = &mut root.kind else {
-                    panic!("limit fixture")
-                };
-                limit.phase = phase;
-            });
-            assert!(refused(&without_phase).to_string().contains("limit phase"));
-        }
-    }
-}
+mod runtime_filter;

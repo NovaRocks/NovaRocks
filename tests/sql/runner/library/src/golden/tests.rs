@@ -81,6 +81,11 @@ fn scalar_cells_have_typed_inverses_and_explicit_nulls() {
     check("uuid", V::Text(uuid.into()), uuid);
     assert!(parse_cell(&parse_type("uuid").unwrap(), &uuid.to_uppercase()).is_err());
     check("varbinary", V::Binary(vec![0, 255, 128]), "AP+A");
+    check("HyperLogLog", V::Binary(vec![2, 12, 0, 0]), "AgwAAA==");
+    assert_ne!(
+        parse_type("HyperLogLog").unwrap(),
+        parse_type("varbinary").unwrap()
+    );
     check("varbinary", V::Binary(vec![]), r#""""#);
     check(
         "variant",
@@ -91,6 +96,56 @@ fn scalar_cells_have_typed_inverses_and_explicit_nulls() {
     assert_eq!(render_cell(&unknown, &V::Null).unwrap(), "NULL");
     assert!(parse_cell(&unknown, "1").is_err());
     assert!(render_cell(&parse_type("tinyint").unwrap(), &V::Integer(128)).is_err());
+}
+
+#[test]
+fn qdigest_and_tdigest_retain_their_domains_and_raw_bytes_in_golden_cells() {
+    for ty in [
+        "qdigest(bigint)",
+        "qdigest(real)",
+        "qdigest(double)",
+        "tdigest",
+        "SetDigest",
+    ] {
+        check(ty, V::Binary(vec![0, 255]), "AP8=");
+        check(
+            &format!("array({ty})"),
+            V::Array(vec![V::Binary(vec![0]), V::Null]),
+            r#"["AA==",null]"#,
+        );
+    }
+    for invalid in [
+        "qdigest",
+        "qdigest(integer)",
+        "qdigest(real, double)",
+        "tdigest(double)",
+        "SetDigest(bigint)",
+    ] {
+        assert!(parse_type(invalid).is_err());
+    }
+}
+
+#[test]
+fn color_cells_keep_nominal_text_in_arrays_and_histograms() {
+    check("color", V::Text("#ff0000".into()), "#ff0000");
+    check(
+        "array(color)",
+        V::Array(vec![
+            V::Text("black".into()),
+            V::Text("#000000".into()),
+            V::Null,
+        ]),
+        r##"["black","#000000",null]"##,
+    );
+    check(
+        "map(color, bigint)",
+        V::Map(vec![
+            (V::Text("#ff0000".into()), V::Integer(1)),
+            (V::Text("red".into()), V::Integer(2)),
+        ]),
+        r##"{"#ff0000":1,"red":2}"##,
+    );
+    assert!(parse_cell(&parse_type("color").unwrap(), "#f00").is_err());
 }
 
 #[test]

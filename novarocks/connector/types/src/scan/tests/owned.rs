@@ -18,10 +18,9 @@
 use super::super::*;
 use crate::ConnectorReadRelationKind;
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorFunctionName, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationPayload,
-    ConnectorValue, Domain,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorFunctionName, ConnectorName, ConnectorReadBinding,
+    ConnectorReadRelationPayload, ConnectorValue, Domain,
 };
 use bytes::Bytes;
 use novarocks_scalar_types::owned_resources::layout;
@@ -59,18 +58,15 @@ impl Control {
     }
 }
 fn recipe(columns: usize) -> ConnectorReadRelationRecipeDraft {
-    let instance = ConnectorInstanceId::try_from_canonical("scan_fixture").unwrap();
+    let selected_catalog_name = CatalogName::try_from_canonical("scan_fixture").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([7; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
@@ -97,8 +93,8 @@ fn input() -> ScanConstructionInput<ConnectorReadRelationRecipeDraft> {
             Arc::from("x"),
             ConnectorValueType::BigInt,
         )],
-        enforced_predicate: TupleDomain::all(),
-        unenforced_predicate: TupleDomain::all(),
+        enforced_predicate: TupleDomain::all().into(),
+        unenforced_predicate: TupleDomain::all().into(),
         remaining_expression: None,
         dynamic_filters: vec![],
     }
@@ -131,11 +127,11 @@ fn plain(
 fn observed(
     i: ScanConstructionInput<ConnectorReadRelationRecipeDraft>,
     c: &Control,
-) -> Result<FrozenConnectorScan, PureProviderCompileError<ReadScanOwnedError>> {
+) -> Result<FrozenConnectorScan, PureConnectorCompileError<ReadScanOwnedError>> {
     let mut work = CompileCheckpoints::try_new(c, CompilePhase::Decode)?;
     let result = FrozenConnectorScan::try_new_observed(i, SOURCE, &mut |_| Ok(()), &mut work);
     match result {
-        Err(PureProviderCompileError::Control(e)) => Err(PureProviderCompileError::Control(e)),
+        Err(PureConnectorCompileError::Control(e)) => Err(PureConnectorCompileError::Control(e)),
         result => {
             work.finish()?;
             result
@@ -283,6 +279,7 @@ fn malformed(case: usize) -> ScanConstructionInput<ConnectorReadRelationRecipeDr
                 Domain::single_value(ConnectorValue::BigInt(3)).unwrap(),
             )]))
             .unwrap()
+            .into()
         }
         4 => {
             i.enforced_predicate = TupleDomain::with_column_domains(BTreeMap::from([(
@@ -290,6 +287,7 @@ fn malformed(case: usize) -> ScanConstructionInput<ConnectorReadRelationRecipeDr
                 Domain::single_value(ConnectorValue::Varchar(Arc::from("three"))).unwrap(),
             )]))
             .unwrap()
+            .into()
         }
         5 => {
             i.remaining_expression = Some(ConnectorExpression::Constant {
@@ -337,7 +335,7 @@ fn scan_ordinary_errors_remain_original_typed_categories_and_order() {
     for (case, expected) in expected.into_iter().enumerate() {
         assert_eq!(plain(malformed(case)).unwrap_err(), expected);
         assert!(
-            matches!(observed(malformed(case),&Control::default()),Err(PureProviderCompileError::Provider(ReadScanOwnedError::Contract(e))) if e==expected)
+            matches!(observed(malformed(case),&Control::default()),Err(PureConnectorCompileError::Connector(ReadScanOwnedError::Contract(e))) if e==expected)
         );
     }
     let mut i = malformed(8);
@@ -347,7 +345,7 @@ fn scan_ordinary_errors_remain_original_typed_categories_and_order() {
     });
     assert!(matches!(
         observed(i, &Control::default()),
-        Err(PureProviderCompileError::Provider(
+        Err(PureConnectorCompileError::Connector(
             ReadScanOwnedError::Contract(StaticConnectorScanError::UnknownExpressionVariable)
         ))
     ));
@@ -377,7 +375,7 @@ fn scan_every_actual_small_success_and_ordinary_tail_preserves_three_control_cau
                     stop: Some((at, cause.clone())),
                 };
                 assert!(
-                    matches!(observed(make(),&c),Err(PureProviderCompileError::Control(e)) if e==cause)
+                    matches!(observed(make(),&c),Err(PureConnectorCompileError::Control(e)) if e==cause)
                 );
                 assert_eq!(c.trace(), trace[..=at]);
             }
@@ -409,7 +407,7 @@ fn scan_known_request_and_true_source_floor_refuse_before_late_control() {
         );
         assert!(matches!(
             result,
-            Err(PureProviderCompileError::Control(
+            Err(PureConnectorCompileError::Control(
                 CompileControlError::ResourceExhausted
             ))
         ));
@@ -455,7 +453,7 @@ fn scan_known_request_and_true_source_floor_refuse_before_late_control() {
         );
         assert!(matches!(
             result,
-            Err(PureProviderCompileError::Control(
+            Err(PureConnectorCompileError::Control(
                 CompileControlError::ResourceExhausted
             ))
         ));
@@ -464,7 +462,7 @@ fn scan_known_request_and_true_source_floor_refuse_before_late_control() {
     let c = Control::default();
     let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
     assert!(
-        matches!(FrozenConnectorScan::try_new_observed(input(),0,&mut |_|Ok(()),&mut work),Err(PureProviderCompileError::Provider(ReadScanOwnedError::Resources(e))) if e.kind()==ConnectorErrorKind::InvalidRequest)
+        matches!(FrozenConnectorScan::try_new_observed(input(),0,&mut |_|Ok(()),&mut work),Err(PureConnectorCompileError::Connector(ReadScanOwnedError::Resources(e))) if e.kind()==ConnectorErrorKind::InvalidRequest)
     );
     assert_eq!(c.trace(), vec![(CompilePhase::Decode, 0)]);
 }
@@ -505,7 +503,7 @@ fn scan_wide_actual_expression_loops_have_real_quantum_and_ordered_copy() {
                 stop: Some((at, cause.clone())),
             };
             assert!(
-                matches!(observed(make(),&c),Err(PureProviderCompileError::Control(e)) if e==cause)
+                matches!(observed(make(),&c),Err(PureConnectorCompileError::Control(e)) if e==cause)
             );
             assert_eq!(c.trace(), trace[..=at]);
         }
@@ -533,7 +531,7 @@ fn scan_expression_depth_and_retained_bytes_keep_original_contract_law() {
     );
     assert!(matches!(
         observed(make(65), &Control::default()),
-        Err(PureProviderCompileError::Provider(
+        Err(PureConnectorCompileError::Connector(
             ReadScanOwnedError::Contract(StaticConnectorScanError::InvalidExpression)
         ))
     ));
@@ -550,16 +548,9 @@ fn scan_expression_depth_and_retained_bytes_keep_original_contract_law() {
         ));
         i
     };
-    assert_eq!(
-        plain(make_large()).unwrap_err(),
-        StaticConnectorScanError::TooManyRetainedBytes
-    );
-    assert!(matches!(
-        observed(make_large(), &Control::default()),
-        Err(PureProviderCompileError::Provider(
-            ReadScanOwnedError::Contract(StaticConnectorScanError::TooManyRetainedBytes)
-        ))
-    ));
+    let large = plain(make_large()).unwrap();
+    assert!(large.retained_bytes() >= 32 * 1024 * 1024);
+    assert_eq!(observed(make_large(), &Control::default()).unwrap(), large);
 }
 
 #[test]
@@ -593,7 +584,7 @@ fn captured_expression_copy_headers_admit_box_and_call_before_pending_quantum() 
             let result = ObservedScan(&mut context).expression_node(&expression);
             assert!(matches!(
                 result,
-                Err(PureProviderCompileError::Control(
+                Err(PureConnectorCompileError::Control(
                     CompileControlError::ResourceExhausted
                 ))
             ));

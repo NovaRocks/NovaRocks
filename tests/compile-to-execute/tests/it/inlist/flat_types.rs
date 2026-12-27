@@ -14,6 +14,8 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+use crate::compiler_results::compiler_results_with_declared_read_fields;
+use crate::programs::compiled_roots;
 use arrow::array::{
     ArrayRef, BinaryArray, BooleanArray, Date32Array, FixedSizeBinaryArray, Float64Array,
     UInt64Array,
@@ -30,7 +32,7 @@ use novarocks_expression::{
     ScopeLayouts, compile_expr_set_pure,
 };
 use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     KernelEvaluationControl, KernelFailure, ScalarInvocationActivation, ScalarInvocationScope,
@@ -41,9 +43,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, ControlShape, EvaluationDemand, FunctionArgumentType,
     FunctionValueType, OperatorFunction, SemanticParameters, ValueLogicalType,
 };
-use novarocks_sql_testkit::sql_source_with_declared_fields;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
-use novarocks_test_compile_to_execute::programs::compiled_roots;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
 struct Control;
@@ -59,7 +59,8 @@ impl KernelEvaluationControl for Control {
 
 fn evaluate(sql: &str, array: &ArrayRef, expected: &[Option<bool>]) {
     let fields = [Field::new("k", array.data_type().clone(), true)];
-    let source = sql_source_with_declared_fields(sql, &fields);
+    let source =
+        sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
     let programs = compiler_results_with_declared_read_fields(
         &source,
         &fields,
@@ -143,9 +144,9 @@ fn evaluate_unit(
 
 #[test]
 fn wide_in_actual_sql_roundtrip_with_dynamic_probe_hits_and_misses() {
+    use crate::programs::producer_root;
     use arrow::array::Int64Array;
     use novarocks_physical_plan::StaticFunctionArgument;
-    use novarocks_test_compile_to_execute::programs::producer_root;
 
     let fields = [Field::new("k", DataType::Int64, true)];
     let start = i64::from(i32::MAX) + 1;
@@ -156,7 +157,8 @@ fn wide_in_actual_sql_roundtrip_with_dynamic_probe_hits_and_misses() {
             .collect::<Vec<_>>()
             .join(",");
         let sql = format!("SELECT k IN ({candidates}) AS matches FROM fixture.source");
-        let source = sql_source_with_declared_fields(&sql, &fields);
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), &sql, &fields);
         let mut actual_groups = 0;
         let programs =
             crate::fixtures::compile_sql_package_roundtrip(&source, &fields, |package| {
@@ -372,9 +374,7 @@ fn compile_membership_columns(
             .collect::<Vec<_>>(),
     ));
     let scope = fixture_scope(&port, schema);
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 8,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let columns = values
         .iter()
         .map(|&value| {
@@ -387,6 +387,7 @@ fn compile_membership_columns(
     arguments.resize(candidate_count, columns[2]);
     arguments.push(columns[columns.len() - 1]);
     let membership = add_catalogue_predicate(
+        &functions,
         &mut builder,
         &mut constants,
         OperatorFunction::InList,

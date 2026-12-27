@@ -50,7 +50,7 @@ pub(super) fn register(
         ("ltrim", StringTrimOp::Left),
         ("rtrim", StringTrimOp::Right),
     ] {
-        let trim = Profile::new(name, "string-trim-profile-v1")?;
+        let trim = Profile::new(name)?;
         trim.install(
             builder,
             Public,
@@ -61,7 +61,7 @@ pub(super) fn register(
         )?;
     }
     for (name, left) in [("lpad", true), ("rpad", false)] {
-        let pad = Profile::new(name, "string-pad-profile-v1")?;
+        let pad = Profile::new(name)?;
         let mut rows = Vec::new();
         if left {
             rows.push(pad.row(
@@ -86,7 +86,7 @@ pub(super) fn register(
         pad.install(builder, Public, rows)?;
     }
     for name in ["substr", "substring"] {
-        let sub = Profile::new(name, "string-substring-profile-v1")?;
+        let sub = Profile::new(name)?;
         let mut rows = Vec::new();
         for ty in [x.clone(), fixed()] {
             rows.push(sub.row(vec![ty.clone(), Int64], x.clone(), NoRowError, Suffix));
@@ -103,7 +103,7 @@ pub(super) fn register(
         }
         sub.install(builder, Public, rows)?;
     }
-    let part = Profile::new("split_part", "string-split-part-profile-v1")?;
+    let part = Profile::new("split_part")?;
     part.install(
         builder,
         Public,
@@ -114,7 +114,7 @@ pub(super) fn register(
             SplitPart,
         )],
     )?;
-    let replace = Profile::new("replace", "string-replace-profile-v1")?;
+    let replace = Profile::new("replace")?;
     let result = TypeSpec::Character(
         CharacterKind::Varchar,
         CharacterWidth::Replace {
@@ -135,7 +135,7 @@ pub(super) fn register(
             ),
         ],
     )?;
-    let translate = Profile::new("translate", "string-translate-profile-v1")?;
+    let translate = Profile::new("translate")?;
     translate.install(
         builder,
         Public,

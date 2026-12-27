@@ -167,8 +167,8 @@ pub(crate) struct BaselinePredecessors {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum RefreshStateBaseline {
     SnapshotBacked {
-        /// Ordered P inputs. Provider data versions remain opaque; a
-        /// consumer that needs a typed selector must ask the provider rather
+        /// Ordered P inputs. Connector data versions remain opaque; a
+        /// consumer that needs a typed selector must ask the connector rather
         /// than reconstructing one from these bytes.
         previous_sources: Vec<RefreshStateBaselineSource>,
         target_snapshot_id: Option<i64>,
@@ -179,7 +179,7 @@ pub enum RefreshStateBaseline {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RefreshPlanContract {
-    pub mv_id: Option<i64>,
+    pub identity: novarocks_sql::compiler::MvIdentity,
     pub target: MvTarget,
     pub(crate) storage_engine: MvStorageEngine,
     pub decision: ExecutableRefreshDecision,
@@ -251,7 +251,7 @@ mod tests {
     };
     use novarocks_catalog_types::naming::TableIdentity;
     use novarocks_connector_types::{
-        ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
+        ConnectorExactSemanticRevision, ConnectorName, ConnectorTableObjectId,
     };
     use novarocks_sql::compiler::SqlMvRelationOccurrenceId;
     use novarocks_sql::planning::mv::SqlMvTarget as MvTarget;
@@ -401,7 +401,7 @@ mod tests {
                 table: base_refs[0].table.clone(),
                 semantic_revision:
                     ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                        ConnectorProviderId::parse("iceberg").unwrap(),
+                        ConnectorName::parse("iceberg").unwrap(),
                         &previous_object,
                         Some(9),
                     )
@@ -413,7 +413,10 @@ mod tests {
         };
 
         let contract = RefreshPlanContract {
-            mv_id: Some(42),
+            identity: novarocks_sql::compiler::MvIdentity::new(
+                novarocks_connector_types::CatalogName::parse("ice").unwrap(),
+                [42; 16],
+            ),
             target: target.clone(),
             storage_engine: MvStorageEngine::Iceberg,
             decision: ExecutableRefreshDecision::Incremental,
@@ -423,7 +426,7 @@ mod tests {
             affected_partitions: affected_partitions.clone(),
         };
 
-        assert_eq!(contract.mv_id, Some(42));
+        assert_eq!(contract.identity.view_uuid, [42; 16]);
         assert_eq!(contract.target, target);
         assert_eq!(contract.storage_engine, MvStorageEngine::Iceberg);
         assert_eq!(contract.mode(), RefreshMode::Incremental);

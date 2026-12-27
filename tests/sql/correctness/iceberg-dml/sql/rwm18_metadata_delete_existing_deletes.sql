@@ -25,6 +25,9 @@ WITH (partitioning = ARRAY['part'], format_version = 2);
 
 -- query 2
 -- @skip_result_check=true
+-- @statement_stats=nodes>=1
+-- @statement_stats=physicalWrittenBytes>0
+-- @expect_update_count=3
 INSERT INTO ${case_db}.rwm18_existing_v2 VALUES
   ROW(1, 10),
   ROW(2, 10),
@@ -53,18 +56,21 @@ SELECT COALESCE(SUM(record_count), CAST(0 AS BIGINT)) AS covered_positions FROM 
 WHERE content = 1 AND file_format = 'PARQUET';
 
 -- query 7
+SELECT COUNT(*) AS remaining_rows FROM ${case_db}.rwm18_existing_v2;
+
+-- query 8
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 -- @result_contains=rows:bigint
 -- @result_contains=constraint on [
 EXPLAIN DELETE FROM ${case_db}.rwm18_existing_v2 WHERE part = 10;
 
--- query 8
+-- query 9
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ${case_db}.rwm18_existing_v2 WHERE part = 10;
 
--- query 9
+-- query 10
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'removed-position-deletes') AS BIGINT) AS removed_positions,
@@ -73,59 +79,59 @@ FROM ${case_db}."rwm18_existing_v2$snapshots" AS s
 JOIN ${case_db}."rwm18_existing_v2$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 10
+-- query 11
 SELECT count(*) AS delete_files FROM ${case_db}."rwm18_existing_v2$files" WHERE content = 1;
 
--- query 11
+-- query 12
 SELECT id FROM ${case_db}.rwm18_existing_v2 ORDER BY id;
 
--- query 12
+-- query 13
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.rwm18_existing_v3 (id BIGINT, part INTEGER)
 WITH (partitioning = ARRAY['part'], format_version = 3);
 
--- query 13
+-- query 14
 -- @skip_result_check=true
 INSERT INTO ${case_db}.rwm18_existing_v3 VALUES
   ROW(1, 10),
   ROW(2, 10),
   ROW(3, 20);
 
--- query 14
+-- query 15
 -- @skip_result_check=true
 -- @result_contains=RowLevelDelete
 -- @result_contains=DeletionVector
 -- @result_not_contains=TableDelete
 EXPLAIN DELETE FROM ${case_db}.rwm18_existing_v3 WHERE id = 1;
 
--- query 15
+-- query 16
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ${case_db}.rwm18_existing_v3 WHERE id = 1;
 
--- query 16
+-- query 17
 SELECT CAST(element_at(s.summary, 'added-position-deletes') AS BIGINT) > 0 AS added_positions
 FROM ${case_db}."rwm18_existing_v3$snapshots" AS s
 JOIN ${case_db}."rwm18_existing_v3$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 17
+-- query 18
 SELECT COALESCE(SUM(record_count), CAST(0 AS BIGINT)) AS covered_positions FROM ${case_db}."rwm18_existing_v3$files"
 WHERE content = 1 AND file_format = 'PUFFIN';
 
--- query 18
+-- query 19
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 -- @result_contains=rows:bigint
 -- @result_contains=constraint on [
 EXPLAIN DELETE FROM ${case_db}.rwm18_existing_v3 WHERE part = 10;
 
--- query 19
+-- query 20
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ${case_db}.rwm18_existing_v3 WHERE part = 10;
 
--- query 20
+-- query 21
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'removed-position-deletes') AS BIGINT) AS removed_positions,
@@ -134,36 +140,36 @@ FROM ${case_db}."rwm18_existing_v3$snapshots" AS s
 JOIN ${case_db}."rwm18_existing_v3$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 21
+-- query 22
 SELECT count(*) AS delete_files FROM ${case_db}."rwm18_existing_v3$files" WHERE content = 1;
 
--- query 22
+-- query 23
 SELECT id FROM ${case_db}.rwm18_existing_v3 ORDER BY id;
 
--- query 23
+-- query 24
 -- @skip_result_check=true
 CREATE TABLE ${case_db}.rwm18_existing_v1 (id BIGINT, part INTEGER)
 WITH (partitioning = ARRAY['part'], format_version = 1);
 
--- query 24
+-- query 25
 -- @skip_result_check=true
 INSERT INTO ${case_db}.rwm18_existing_v1 VALUES
   ROW(1, 10),
   ROW(2, 30);
 
--- query 25
+-- query 26
 -- @skip_result_check=true
 -- @result_contains=TableDelete
 -- @result_contains=rows:bigint
 -- @result_contains=constraint on [
 EXPLAIN DELETE FROM ${case_db}.rwm18_existing_v1 WHERE part = 10;
 
--- query 26
+-- query 27
 -- @skip_result_check=true
 -- @expect_update_count=1
 DELETE FROM ${case_db}.rwm18_existing_v1 WHERE part = 10;
 
--- query 27
+-- query 28
 SELECT s.operation,
        CAST(element_at(s.summary, 'deleted-records') AS BIGINT) AS physical_rows,
        CAST(element_at(s.summary, 'deleted-data-files') AS BIGINT) > 0 AS removed_data_files,
@@ -172,10 +178,10 @@ FROM ${case_db}."rwm18_existing_v1$snapshots" AS s
 JOIN ${case_db}."rwm18_existing_v1$refs" AS r ON s.snapshot_id = r.snapshot_id
 WHERE r.name = 'main';
 
--- query 28
+-- query 29
 SELECT id FROM ${case_db}.rwm18_existing_v1 ORDER BY id;
 
--- query 29
+-- query 30
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.rwm18_existing_v1;

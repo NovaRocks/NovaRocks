@@ -181,16 +181,10 @@ FROM ${case_db}.route_diamond;
 
 -- query 24
 -- Evolve the source through its external catalog, outside FE's dependency guard.
--- @result_contains=SPARK_SQL_OK
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-mv-diamond-rebind-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.${case_db}.route_source DROP COLUMN amount;
-ALTER TABLE ice_rest.${case_db}.route_source ADD COLUMN amount BIGINT;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'route_source' drop-column amount
+python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'route_source' add-column amount long
 
 -- query 25
 -- @skip_result_check=true
@@ -246,10 +240,14 @@ assert table_edges(upstream) == [
 PYTHON
 
 -- query 26
--- The historical binding is a hard requirement even inside D's grace period.
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
--- @expect_error=[sql.analyze.view_is_stale] Materialized view 'ice_rest.${case_db}.route_diamond' is stale
-SELECT left_total, right_total FROM ${case_db}.route_diamond;
+-- Inside the one-day grace period the reader sees the last published diamond.
+-- @skip_result_check=true
+-- @result_rows_where=row_count=1
+-- @result_rows_expect=left_total=30
+-- @result_rows_expect=right_total=36
+-- @result_rows_count=1
+SELECT count(*) AS row_count, max(left_total) AS left_total, max(right_total) AS right_total
+FROM ${case_db}.route_diamond;
 
 -- query 27
 -- @cleanup=true

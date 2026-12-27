@@ -16,38 +16,10 @@
 // under the License.
 
 use super::*;
+use crate::testkit::syntax_constants::AdmissionControl as Control;
 use arrow::datatypes::{DataType, TimeUnit};
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-use std::sync::Mutex;
 
-struct Control {
-    trace: Mutex<Vec<(CompilePhase, u32)>>,
-    refusal: Option<(usize, CompileControlError)>,
-}
-impl Control {
-    fn good() -> Self {
-        Self {
-            trace: Mutex::new(vec![]),
-            refusal: None,
-        }
-    }
-}
-impl PureCompileControl for Control {
-    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        let mut trace = self.trace.lock().unwrap();
-        if let Some((at, _)) = self.refusal {
-            assert!(
-                trace.len() < at,
-                "primary refusal must have no later callback"
-            );
-        }
-        trace.push((phase, units));
-        match self.refusal.clone() {
-            Some((at, cause)) if trace.len() == at => Err(cause),
-            _ => Ok(()),
-        }
-    }
-}
 fn policy() -> novarocks_constant_types::ConstantPolicy {
     novarocks_constant_types::ConstantPolicy {
         max_rows: 1,
@@ -128,10 +100,10 @@ fn scalar_metadata_keeps_actual_payloads_instead_of_nonconstant_markers() {
                 $payload,
                 policy(),
                 CompilePhase::Validate,
-                &Control::good(),
+                &Control::new(None),
             )
             .unwrap();
-            let actual = project(&value, &constant_source(&value), &Control::good())
+            let actual = project(&value, &constant_source(&value), &Control::new(None))
                 .unwrap()
                 .unwrap();
             assert_shared(&actual, &value);
@@ -214,7 +186,7 @@ fn text_value(carrier: DataType, payload: &str) -> ConstantValue {
         payload,
         policy(),
         CompilePhase::Validate,
-        &Control::good(),
+        &Control::new(None),
     )
     .unwrap()
 }
@@ -224,7 +196,7 @@ fn byte_metadata_compares_every_selected_byte_and_keeps_empty_constants() {
     for carrier in [DataType::Utf8, DataType::LargeUtf8, DataType::Utf8View] {
         for text in [String::new(), "µ\0雪".repeat(100)] {
             let value = text_value(carrier.clone(), &text);
-            let actual = project(&value, &constant_source(&value), &Control::good())
+            let actual = project(&value, &constant_source(&value), &Control::new(None))
                 .unwrap()
                 .unwrap();
             assert_shared(&actual, &value);
@@ -238,10 +210,10 @@ fn byte_metadata_compares_every_selected_byte_and_keeps_empty_constants() {
         &[0, 255, 128],
         policy(),
         CompilePhase::Validate,
-        &Control::good(),
+        &Control::new(None),
     )
     .unwrap();
-    let actual = project(&value, &constant_source(&value), &Control::good())
+    let actual = project(&value, &constant_source(&value), &Control::new(None))
         .unwrap()
         .unwrap();
     assert_shared(&actual, &value);
@@ -260,17 +232,17 @@ fn literal_metadata_preserves_nonzero_pool_ordinal_and_null_vs_nonconstant() {
         Int64Array::from(vec![Some(99), Some(42), None]).to_data(),
         pool_policy,
         CompilePhase::Validate,
-        &Control::good(),
+        &Control::new(None),
     )
     .unwrap();
     let value = pool.value(1).unwrap();
-    let actual = project(&value, &constant_source(&value), &Control::good())
+    let actual = project(&value, &constant_source(&value), &Control::new(None))
         .unwrap()
         .unwrap();
     assert_shared(&actual, &value);
     assert_eq!(actual.try_i64().unwrap(), Some(42));
     let null = pool.value(2).unwrap();
-    let actual = project(&null, &constant_source(&null), &Control::good())
+    let actual = project(&null, &constant_source(&null), &Control::new(None))
         .unwrap()
         .unwrap();
     assert_shared(&actual, &null);
@@ -283,7 +255,7 @@ fn literal_metadata_preserves_nonzero_pool_ordinal_and_null_vs_nonconstant() {
                 ExprKind::input(novarocks_expression_types::ValueId::new(91))
             ),
             &node,
-            &Control::good()
+            &Control::new(None)
         )
         .unwrap()
         .is_none()
@@ -311,13 +283,13 @@ fn long_literal_type_sharing_preserves_each_actual_handle_copy_control_prefix() 
         ty.clone(),
         p,
         CompilePhase::Validate,
-        &Control::good(),
+        &Control::new(None),
     )
     .unwrap();
     let source = constant_source(&value);
-    let baseline = Control::good();
+    let baseline = Control::new(None);
     project(&value, &source, &baseline).unwrap();
-    let trace = baseline.trace.into_inner().unwrap();
+    let trace = baseline.into_trace();
     assert!(!trace.iter().any(|(_, units)| *units == 256));
     for cause in [
         CompileControlError::Cancelled,
@@ -326,14 +298,11 @@ fn long_literal_type_sharing_preserves_each_actual_handle_copy_control_prefix() 
     ] {
         // Immutable sharing performs handle copies rather than a type-tree walk.
         for at in 1..=trace.len() {
-            let control = Control {
-                trace: Mutex::new(vec![]),
-                refusal: Some((at, cause.clone())),
-            };
+            let control = Control::new(Some((at, cause.clone())));
             assert!(
                 matches!(project(&value,&source,&control),Err(ExprCompileError::Control(actual)) if actual==cause)
             );
-            assert_eq!(*control.trace.lock().unwrap(), trace[..at]);
+            assert_eq!(control.into_trace(), trace[..at]);
         }
     }
 }
@@ -344,26 +313,23 @@ fn completed_mismatch_tail_observes_control_before_returning_data_error() {
     ty = ty.with_nullable(true).unwrap();
     let mut source = constant_source(&value);
     source.node.ty = ty;
-    let baseline = Control::good();
+    let baseline = Control::new(None);
     assert!(matches!(
         project(&value, &source, &baseline),
         Err(ExprCompileError::Invalid(_))
     ));
-    let trace = baseline.trace.into_inner().unwrap();
+    let trace = baseline.into_trace();
     for cause in [
         CompileControlError::Cancelled,
         CompileControlError::DeadlineExceeded,
         CompileControlError::ResourceExhausted,
     ] {
         for at in 1..=trace.len() {
-            let control = Control {
-                trace: Mutex::new(vec![]),
-                refusal: Some((at, cause.clone())),
-            };
+            let control = Control::new(Some((at, cause.clone())));
             assert!(
                 matches!(project(&value,&source,&control),Err(ExprCompileError::Control(actual)) if actual==cause)
             );
-            assert_eq!(*control.trace.lock().unwrap(), trace[..at]);
+            assert_eq!(control.into_trace(), trace[..at]);
         }
     }
 }

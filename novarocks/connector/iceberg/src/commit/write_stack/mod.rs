@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Iceberg's implementation of the provider-neutral connector write stack.
+//! Iceberg's implementation of the connector-neutral connector write stack.
 //!
 //! ```text
 //! FE begin_write   -> IcebergWriteCommitSession + [WriteTargetOrdinal -> IcebergWriterHandle]

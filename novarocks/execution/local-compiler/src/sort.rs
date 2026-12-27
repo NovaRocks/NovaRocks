@@ -125,3 +125,6 @@ pub(crate) fn lower_sort_keys(
     }
     Ok(keys)
 }
+
+#[cfg(test)]
+mod tests;

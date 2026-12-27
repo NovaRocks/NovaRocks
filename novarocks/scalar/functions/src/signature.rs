@@ -46,7 +46,13 @@ pub enum CharacterWidth {
     Fixed(u32),
     Argument(&'static str),
     Sum(&'static str, &'static str),
+    Add(&'static str, u32),
     UrlEncode(&'static str),
+    /// Trino ISO timestamp result width, derived from the selected SQL precision.
+    Iso8601 {
+        precision: &'static str,
+        zoned: bool,
+    },
     Replace {
         source: &'static str,
         replacement: &'static str,
@@ -89,11 +95,17 @@ pub enum TypeSpec {
     Character(CharacterKind, CharacterWidth),
     /// Explicit JSON semantics carried by the versioned LargeBinary value.
     Json,
+    JsonPath,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
     Variant,
     Uuid,
+    Color,
     Binary,
-    /// Explicit bitmap bytes; the Binary carrier does not authorize this domain.
-    Bitmap,
     Date,
     Datetime,
     /// A complete SQL clock or interval, including the exact qualifier.
@@ -111,8 +123,9 @@ pub enum TypeSpec {
         precision: &'static str,
         interval: &'static str,
     },
-    /// Anonymous result fields, each nullable independently of the ROW itself.
-    AnonymousRow(Vec<TypeSpec>),
+    /// Match input fields by ordinal. A result produced by this template has
+    /// anonymous, independently nullable fields.
+    Row(Vec<TypeSpec>),
     /// Decimal128 with unspecified precision/scale. Strict match accepts any
     /// `DataType::Decimal128(_, _)` without binding an argument variable.
     #[allow(
@@ -172,6 +185,7 @@ pub struct Signature {
     pub(crate) nested_rule: Option<NestedRule>,
     pub(crate) operations: Vec<(TypePath, NestedOperation)>,
     pub(crate) requirement: Option<crate::authoring::OperationRequirement>,
+    pub(crate) public_forms: Option<Vec<crate::FunctionPublicSignature>>,
     compact_public_arguments: bool,
     pub(crate) explicit_result_layout: bool,
     pub(crate) exact_inputs: bool,
@@ -193,6 +207,7 @@ impl Signature {
             requirement: None,
             nested_rule: None,
             operations: Vec::new(),
+            public_forms: None,
             compact_public_arguments: false,
             explicit_result_layout: false,
             exact_inputs: false,
@@ -248,6 +263,17 @@ impl Signature {
         Self::new(vec![TypeSpec::Comparison(domain); 2], TypeSpec::Boolean)
     }
 
+    /// Keep this ordinary specialization callable without listing a SQL form.
+    /// This is presentation only and does not change the canonical identity.
+    pub fn omit_public_signature(&mut self) {
+        self.public_forms = Some(Vec::new());
+    }
+
+    /// Override the generated display with the author's complete form group.
+    pub fn set_public_forms(&mut self, forms: Vec<crate::FunctionPublicSignature>) {
+        self.public_forms = Some(forms);
+    }
+
     /// Preserve compact argument lists in existing public metadata. Whitespace
     /// is presentation only and cannot change overload identity or selection.
     pub fn compact_public_arguments(&mut self) {
@@ -287,8 +313,6 @@ impl Signature {
         let mut result = String::new();
         match result_domain {
             Some(novarocks_scalar_types::ValueLogicalType::Json) => result.push_str("json"),
-            Some(novarocks_scalar_types::ValueLogicalType::Hll) => result.push_str("hyperloglog"),
-            Some(novarocks_scalar_types::ValueLogicalType::Bitmap) => result.push_str("bitmap"),
             Some(novarocks_scalar_types::ValueLogicalType::Percentile) => {
                 result.push_str("percentile")
             }
@@ -337,6 +361,7 @@ impl TypeSpec {
             | Self::Timestamp(_)
             | Self::TimestampWithTimeZone(_)
             | Self::MapWithUninhabitedKey { .. } => true,
+            Self::Row(fields) => fields.iter().any(Self::is_generic),
             Self::List(item) => item.is_generic(),
             Self::Map(key, value) => key.is_generic() || value.is_generic(),
             _ => false,
@@ -359,10 +384,17 @@ impl TypeSpec {
             Self::Utf8 => output.push_str("varchar"),
             Self::Character(_, _) => self.write_canonical(output),
             Self::Json | Self::JsonDocument => output.push_str("json"),
+            Self::JsonPath => output.push_str("jsonpath"),
+            Self::HyperLogLog => output.push_str("HyperLogLog"),
+            Self::QDigestBigint => output.push_str("qdigest(bigint)"),
+            Self::QDigestReal => output.push_str("qdigest(real)"),
+            Self::QDigestDouble => output.push_str("qdigest(double)"),
+            Self::TDigest => output.push_str("tdigest"),
+            Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
+            Self::Color => output.push_str("color"),
             Self::Binary | Self::JsonBinary => output.push_str("varbinary"),
-            Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("timestamp(p)"),
             Self::Time(_)
@@ -374,7 +406,7 @@ impl TypeSpec {
                 output.push_str(precision);
                 output.push_str(",r))");
             }
-            Self::AnonymousRow(fields) => {
+            Self::Row(fields) => {
                 output.push_str("row(");
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -450,9 +482,11 @@ impl TypeSpec {
                     CharacterKind::Varchar => "varchar",
                 });
                 match width {
+                    CharacterWidth::Iso8601 { .. } => write!(output, "(n)"),
                     CharacterWidth::Fixed(width) => write!(output, "({width})"),
                     CharacterWidth::Argument(name) => write!(output, "({name})"),
                     CharacterWidth::Sum(left, right) => write!(output, "({left}+{right})"),
+                    CharacterWidth::Add(name, amount) => write!(output, "({name}+{amount})"),
                     CharacterWidth::UrlEncode(name) => write!(output, "({name}*12)"),
                     CharacterWidth::Replace {
                         source,
@@ -473,10 +507,17 @@ impl TypeSpec {
                 .expect("writing to a String cannot fail");
             }
             Self::Json => output.push_str("json"),
+            Self::JsonPath => output.push_str("jsonpath"),
+            Self::HyperLogLog => output.push_str("hyperloglog"),
+            Self::QDigestBigint => output.push_str("qdigest(bigint)"),
+            Self::QDigestReal => output.push_str("qdigest(real)"),
+            Self::QDigestDouble => output.push_str("qdigest(double)"),
+            Self::TDigest => output.push_str("tdigest"),
+            Self::SetDigest => output.push_str("setdigest"),
             Self::Variant => output.push_str("variant"),
             Self::Uuid => output.push_str("uuid"),
+            Self::Color => output.push_str("color"),
             Self::Binary => output.push_str("binary"),
-            Self::Bitmap => output.push_str("bitmap"),
             Self::Date => output.push_str("date"),
             Self::Datetime => output.push_str("datetime"),
             Self::TimestampWithStep {
@@ -489,7 +530,7 @@ impl TypeSpec {
                 output.push_str(interval);
                 output.push('>');
             }
-            Self::AnonymousRow(fields) => {
+            Self::Row(fields) => {
                 output.push_str("row<");
                 for (i, field) in fields.iter().enumerate() {
                     if i > 0 {
@@ -610,16 +651,27 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
         (TypeSpec::Boolean, DataType::Boolean) => true,
         (TypeSpec::Int8, DataType::Int8) => true,
         (TypeSpec::Int16, DataType::Int16) => true,
-        (TypeSpec::Int32, DataType::Int32) => true,
+        (TypeSpec::Int32 | TypeSpec::Color, DataType::Int32) => true,
         (TypeSpec::Int64, DataType::Int64) => true,
         (TypeSpec::Float32, DataType::Float32) => true,
         (TypeSpec::Float64, DataType::Float64) => true,
         (TypeSpec::Utf8, DataType::Utf8) => true,
         (TypeSpec::Utf8, DataType::LargeUtf8 | DataType::Utf8View) => true,
-        (TypeSpec::Json | TypeSpec::Variant | TypeSpec::Number, DataType::LargeBinary) => true,
+        (
+            TypeSpec::Json | TypeSpec::JsonPath | TypeSpec::Variant | TypeSpec::Number,
+            DataType::LargeBinary,
+        ) => true,
         (TypeSpec::Uuid, DataType::FixedSizeBinary(16)) => true,
-        (TypeSpec::Bitmap, DataType::Binary) => true,
-        (TypeSpec::Binary, DataType::Binary) => true,
+        (
+            TypeSpec::Binary
+            | TypeSpec::HyperLogLog
+            | TypeSpec::QDigestBigint
+            | TypeSpec::QDigestReal
+            | TypeSpec::QDigestDouble
+            | TypeSpec::TDigest
+            | TypeSpec::SetDigest,
+            DataType::Binary,
+        ) => true,
         (TypeSpec::Binary, DataType::LargeBinary | DataType::BinaryView) => true,
         (TypeSpec::Date, DataType::Date32) => true,
         (TypeSpec::Datetime, DataType::Timestamp(_, _)) => true,
@@ -636,6 +688,13 @@ pub(crate) fn anchor_matches(spec: &TypeSpec, dt: &DataType) -> bool {
             true
         }
         (TypeSpec::AnyType, _) => true,
+        (TypeSpec::Row(specs), DataType::Struct(fields)) => {
+            fields.len() == specs.len()
+                && specs
+                    .iter()
+                    .zip(fields)
+                    .all(|(spec, field)| anchor_matches(spec, field.data_type()))
+        }
         (TypeSpec::List(inner_spec), DataType::List(field)) => {
             anchor_matches(inner_spec, field.data_type())
         }
@@ -671,6 +730,11 @@ fn bind_nothing_with_construction<E>(
         TypeSpec::Character(_, CharacterWidth::Argument(name)) => {
             bindings.bind_character_width(name, Some(0), BindMode::TrinoCoercion, creation)?;
         }
+        TypeSpec::Row(fields) => {
+            for field in fields {
+                bind_nothing_with_construction(field, bindings, creation)?;
+            }
+        }
         TypeSpec::List(inner) => bind_nothing_with_construction(inner, bindings, creation)?,
         TypeSpec::Map(key, value) => {
             bind_nothing_with_construction(key, bindings, creation)?;
@@ -690,6 +754,7 @@ fn names_a_type(spec: &TypeSpec) -> bool {
         // A wildcard stands for no type in particular, so a NULL literal at
         // this position decides nothing either.
         TypeSpec::AnyType => false,
+        TypeSpec::Row(fields) => fields.iter().all(names_a_type),
         TypeSpec::List(inner) => names_a_type(inner),
         TypeSpec::Map(key, value) => names_a_type(key) && names_a_type(value),
         _ => true,
@@ -720,6 +785,12 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
     Ok(match spec {
         TypeSpec::Unknown => DataType::Null,
         TypeSpec::Number => DataType::LargeBinary,
+        TypeSpec::HyperLogLog
+        | TypeSpec::QDigestBigint
+        | TypeSpec::QDigestReal
+        | TypeSpec::QDigestDouble
+        | TypeSpec::TDigest
+        | TypeSpec::SetDigest => DataType::Binary,
         TypeSpec::JsonText
         | TypeSpec::JsonBinary
         | TypeSpec::JsonDocument
@@ -730,25 +801,24 @@ pub(crate) fn realize(spec: &TypeSpec, bindings: &Bindings<'_>) -> Result<DataTy
         TypeSpec::Boolean => DataType::Boolean,
         TypeSpec::Int8 => DataType::Int8,
         TypeSpec::Int16 => DataType::Int16,
-        TypeSpec::Int32 => DataType::Int32,
+        TypeSpec::Int32 | TypeSpec::Color => DataType::Int32,
         TypeSpec::Int64 => DataType::Int64,
         TypeSpec::Float32 => DataType::Float32,
         TypeSpec::Float64 => DataType::Float64,
         TypeSpec::Utf8 => DataType::Utf8View,
-        TypeSpec::Json | TypeSpec::Variant => DataType::LargeBinary,
+        TypeSpec::Json | TypeSpec::JsonPath | TypeSpec::Variant => DataType::LargeBinary,
         TypeSpec::Uuid => DataType::FixedSizeBinary(16),
         TypeSpec::Character(..) => {
             return Err("character declarations require complete SQL value types".into());
         }
         TypeSpec::Binary => DataType::BinaryView,
-        TypeSpec::Bitmap => DataType::Binary,
         TypeSpec::Date => DataType::Date32,
         TypeSpec::Datetime => DataType::Timestamp(arrow_schema::TimeUnit::Microsecond, None),
         TypeSpec::Time(_)
         | TypeSpec::TimeWithTimeZone(_)
         | TypeSpec::Interval(..)
         | TypeSpec::IntervalDifference(_)
-        | TypeSpec::AnonymousRow(_)
+        | TypeSpec::Row(_)
         | TypeSpec::TimestampWithStep { .. }
         | TypeSpec::Comparison(_)
         | TypeSpec::Extrema(_)
@@ -873,7 +943,7 @@ impl Bindings<'_> {
             }
             return Ok(*bound == precision);
         }
-        creation.push(&self.temporal_precisions)?;
+        creation.push(&mut self.temporal_precisions)?;
         self.temporal_precisions.push((name, precision));
         Ok(true)
     }
@@ -898,7 +968,7 @@ impl Bindings<'_> {
             }
             return Ok(*bound == width);
         }
-        creation.push(&self.character_widths)?;
+        creation.push(&mut self.character_widths)?;
         self.character_widths.push((name, width));
         Ok(true)
     }
@@ -913,10 +983,20 @@ impl Bindings<'_> {
         };
         Ok(match width {
             CharacterWidth::Fixed(width) => Some(u64::from(width)),
+            CharacterWidth::Iso8601 { precision, zoned } => {
+                let p = self
+                    .temporal_precision(precision)
+                    .ok_or_else(|| format!("temporal precision {precision} is unbound"))?;
+                let digits = u64::from(p.digits());
+                Some(22 + digits.min(1) + digits + if zoned { 6 } else { 0 })
+            }
             CharacterWidth::Argument(name) => lookup(name)?,
             CharacterWidth::Sum(left, right) => lookup(left)?
                 .zip(lookup(right)?)
                 .map(|(left, right)| left + right),
+            CharacterWidth::Add(name, amount) => {
+                lookup(name)?.map(|width| width + u64::from(amount))
+            }
             CharacterWidth::UrlEncode(name) => lookup(name)?.map(|width| width * 12),
             CharacterWidth::Replace {
                 source,
@@ -979,7 +1059,7 @@ impl Bindings<'_> {
                 | DataType::Map(_, _) => creation.ordinary_layout(ty)?,
                 _ => ty.clone(),
             };
-            creation.push(&self.entries)?;
+            creation.push(&mut self.entries)?;
             self.entries.push((name, value));
         }
         Ok(true)
@@ -1018,7 +1098,7 @@ impl Bindings<'_> {
         if self.lookup(name).is_none() {
             // Preserve original evaluation order: the NULL value is built before Vec::push.
             let value = creation.value(DataType::Null, true, ValueLogicalType::Physical)?;
-            creation.push(&self.entries)?;
+            creation.push(&mut self.entries)?;
             self.entries.push((name, value));
         }
         Ok(())
@@ -1201,7 +1281,7 @@ fn declared_collection_with_construction<E>(
     )?;
     FunctionValueType::try_from_value(semantic, layout).map_err(Into::into)
 }
-pub(crate) fn declared_list(
+pub fn declared_list(
     item: &FunctionValueType,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
@@ -1312,14 +1392,15 @@ pub(crate) fn declared_map_layout_with_construction<E>(
     let layout = DataType::Map(creation.field("entries", fields, false)?, sorted);
     declared_collection_with_construction(kind, layout, nullable, creation)
 }
-#[cfg(test)]
-pub(crate) fn declared_struct(
+#[cfg(any(test, novarocks_dev_controls))]
+pub fn declared_struct(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
 ) -> Result<FunctionValueType, novarocks_scalar_types::ValueTypeError> {
-    declared_struct_with_construction(
+    declared_struct_fields_with_construction(
         fields,
         nullable,
+        false,
         &mut ScalarConstruction::<std::convert::Infallible>::new(
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             None,
@@ -1327,14 +1408,6 @@ pub(crate) fn declared_struct(
     )
     .map_err(crate::scalar_construction::pure_value)
 }
-pub(crate) fn declared_struct_with_construction<E>(
-    fields: Vec<(String, FunctionValueType)>,
-    nullable: bool,
-    creation: &mut ScalarConstruction<'_, E>,
-) -> Result<FunctionValueType, ConstructionFailure<E>> {
-    declared_struct_fields_with_construction(fields, nullable, false, creation)
-}
-
 pub(crate) fn declared_struct_fields_with_construction<E>(
     fields: Vec<(String, FunctionValueType)>,
     nullable: bool,
@@ -1413,7 +1486,6 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         }
         TypeSpec::DecimalResult(_)
         | TypeSpec::IntervalDifference(_)
-        | TypeSpec::AnonymousRow(_)
         | TypeSpec::TimestampWithStep { .. } => {
             return Err(ConstructionFailure::Rule(
                 "a derived result cannot be a parameter".into(),
@@ -1501,6 +1573,27 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                 )
                 && bindings.bind_value_with_construction(name, ty, mode, creation)?
         }
+        TypeSpec::Row(_) if ty.data_type() == &DataType::Null => {
+            bind_nothing_with_construction(spec, bindings, creation)?;
+            true
+        }
+        TypeSpec::Row(fields) => {
+            let ValueKind::Struct(actual) = ty.value_type().kind() else {
+                return Ok(false);
+            };
+            if fields.len() != actual.len() {
+                return Ok(false);
+            }
+            for (index, field) in fields.iter().enumerate() {
+                let Some(child) = creation.child(ty, index)? else {
+                    return Ok(false);
+                };
+                if !unify_value_with_construction(field, &child, bindings, mode, creation)? {
+                    return Ok(false);
+                }
+            }
+            true
+        }
         TypeSpec::List(inner) if ty.data_type() == &DataType::Null => {
             bind_nothing_with_construction(inner, bindings, creation)?;
             true
@@ -1519,7 +1612,7 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                     if matches!(ty.data_type(), DataType::LargeList(_))
                         && !bindings.is_large_list(spec)
                     {
-                        creation.push(&bindings.large_lists)?;
+                        creation.push(&mut bindings.large_lists)?;
                         bindings.large_lists.push(spec);
                     }
                     let Some(item) = creation.child(ty, 0)? else {
@@ -1542,7 +1635,7 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
                     return Ok(false);
                 }
             } else {
-                creation.push(&bindings.map_order)?;
+                creation.push(&mut bindings.map_order)?;
                 bindings.map_order.push((spec, *sorted));
             }
             let DataType::Struct(fields) = entries.data_type() else {
@@ -1572,17 +1665,48 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
         TypeSpec::SqlDecimal => matches!(ty.value_type().kind(),
             ValueKind::Scalar(DataType::Decimal128(p, s)) if sql_decimal(*p, *s)),
         TypeSpec::Unknown => ty.data_type() == &DataType::Null,
+        TypeSpec::JsonPath => {
+            ty.logical_type() == ValueLogicalType::JsonPath
+                || (matches!(mode, BindMode::TrinoCoercion)
+                    && (crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null))
+        }
         TypeSpec::Number => ty.logical_type() == ValueLogicalType::Number,
+        TypeSpec::HyperLogLog => {
+            ty.logical_type() == ValueLogicalType::HyperLogLog
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::QDigestBigint
+        | TypeSpec::QDigestReal
+        | TypeSpec::QDigestDouble
+        | TypeSpec::TDigest
+        | TypeSpec::SetDigest
+            if matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null =>
+        {
+            true
+        }
+        TypeSpec::QDigestBigint => {
+            ty.logical_type() == ValueLogicalType::QDigestBigint
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::QDigestReal => {
+            ty.logical_type() == ValueLogicalType::QDigestReal
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::QDigestDouble => {
+            ty.logical_type() == ValueLogicalType::QDigestDouble
+                && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::SetDigest => {
+            ty.logical_type() == ValueLogicalType::SetDigest && ty.data_type() == &DataType::Binary
+        }
+        TypeSpec::TDigest => {
+            ty.logical_type() == ValueLogicalType::TDigest && ty.data_type() == &DataType::Binary
+        }
         TypeSpec::JsonBinary => crate::json_sql::is_binary(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonDocument => crate::json_sql::is_json(ty) || ty.data_type() == &DataType::Null,
         TypeSpec::JsonText => crate::json_sql::is_text(ty) || ty.data_type() == &DataType::Null,
         // Final matching below uses the complete declared type including precision.
         TypeSpec::FixedTemporal(_) => true,
-        TypeSpec::Bitmap => {
-            ty.data_type() == &DataType::Null
-                || (ty.logical_type() == ValueLogicalType::Bitmap
-                    && ty.data_type() == &DataType::Binary)
-        }
         TypeSpec::Json | TypeSpec::Variant => {
             let domain = if matches!(spec, TypeSpec::Json) {
                 ValueLogicalType::Json
@@ -1591,6 +1715,11 @@ pub(crate) fn unify_value_with_construction<'sig, E>(
             };
             ty.data_type() == &DataType::Null
                 || (ty.logical_type() == domain && ty.data_type() == &DataType::LargeBinary)
+        }
+        TypeSpec::Color => {
+            (matches!(mode, BindMode::TrinoCoercion) && ty.data_type() == &DataType::Null)
+                || (ty.logical_type() == ValueLogicalType::Color
+                    && ty.data_type() == &DataType::Int32)
         }
         TypeSpec::Uuid => {
             ty.data_type() == &DataType::Null

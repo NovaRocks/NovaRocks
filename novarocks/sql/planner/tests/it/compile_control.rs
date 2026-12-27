@@ -18,7 +18,7 @@ mod call_definitions {
     use arrow::datatypes::DataType;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::{SqlCompileError, check_pure_call_definitions_observed};
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
     use std::sync::atomic::{AtomicUsize, Ordering};
     struct Refuse {
         cause: CompileControlError,
@@ -36,7 +36,8 @@ mod call_definitions {
     }
     #[test]
     fn e08s1_late_actual_source_three_compile_causes_stop_before_first_definition() {
-        let source = sql_source(
+        let source = sql_source_in(
+            installed![Text],
             "SELECT reverse(CAST(k AS VARCHAR)) FROM fixture",
             DataType::Int32,
         );
@@ -62,7 +63,7 @@ mod result_declaration {
     use arrow::datatypes::DataType;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use novarocks_sql::compiler::ResultDeclarationError;
-    use novarocks_sql_testkit::sql_source as nonnull_source;
+    use novarocks_sql_testkit::sql_source_in as nonnull_source;
     use std::sync::Mutex;
     struct Trace {
         calls: Mutex<Vec<(CompilePhase, u32)>>,
@@ -85,6 +86,7 @@ mod result_declaration {
     fn numeric_unary_public_transport_observed_receipt_preserves_first_control_cause() {
         let label = "x".repeat(700);
         let source = nonnull_source(
+            installed![Numeric],
             &format!(r#"SELECT -k AS "{label}" FROM fixture"#),
             DataType::Int8,
         );

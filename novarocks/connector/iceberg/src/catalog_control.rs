@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned control-generation catalog state.
+//! Connector-owned control-generation catalog state.
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::Deref;
@@ -52,7 +52,7 @@ pub(crate) mod views;
 
 /// State that is private to one Iceberg control generation.
 ///
-/// It carries provider configuration plus physical catalog caches. SQL table
+/// It carries connector configuration plus physical catalog caches. SQL table
 /// projections and application services are intentionally excluded.
 #[derive(Clone)]
 pub struct IcebergCatalogControlState {
@@ -61,12 +61,12 @@ pub struct IcebergCatalogControlState {
     data_files_cache: IcebergDataFilesCache,
 }
 
-/// Provider-owned registry for one control generation's catalog bindings.
+/// Connector-owned registry for one control generation's catalog bindings.
 ///
 /// The registry is deliberately limited to Iceberg configuration and physical
 /// cache state.  SQL table projections, write services, and application
 /// routing stay outside this value, so no Core-owned execution state is
-/// captured by a provider catalog binding.
+/// captured by a connector catalog binding.
 #[derive(Default)]
 pub struct IcebergCatalogControlRegistry {
     entries: HashMap<String, IcebergCatalogControlState>,
@@ -75,7 +75,7 @@ pub struct IcebergCatalogControlRegistry {
 impl IcebergCatalogControlRegistry {
     /// Register a catalog exactly once. The initializer is evaluated only for
     /// a new normalized name, preserving idempotent CREATE semantics without
-    /// re-parsing credentials or allocating another provider cache.
+    /// re-parsing credentials or allocating another connector cache.
     pub fn ensure_with<F>(&mut self, name: &str, initializer: F) -> Result<(), String>
     where
         F: FnOnce() -> Result<IcebergCatalogControlState, String>,
@@ -217,7 +217,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_control_state_owns_catalog_properties_and_cache_scope() {
+    fn connector_control_state_owns_catalog_properties_and_cache_scope() {
         let mut configuration = configuration();
         configuration.properties = vec![
             ("type".into(), "iceberg".into()),

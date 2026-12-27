@@ -28,19 +28,9 @@ use std::collections::BTreeSet;
 use novarocks_connector_types::WriteTargetOrdinal;
 
 use crate::connector::{ConnectorError, ConnectorErrorKind};
-use novarocks_connector_types::MAX_CONNECTOR_WRITE_TARGETS;
 
-/// Validate one *query's* expected target set: non-empty, inside the frozen
-/// target bound, and free of duplicates.
-///
-/// This is deliberately weaker than [`validate_dense_target_ordinals`], and the
-/// two must not be merged. Denseness from zero is a property of the *session's*
-/// sealed target set, not of any single query. A query may compile exactly one
-/// writer at its own ordinal within the same sealed session. Query `k` therefore
-/// legitimately expects `[k]`, which is not dense from zero and never will be. What a query can still
-/// assert is that it feeds at least one target, names none of them twice, and
-/// stays inside the bound the session sealed -- the caller supplies the sealed
-/// set that bounds it.
+/// Each query feeds a nonempty subset of the session, possibly a single
+/// nonzero ordinal. The session checks membership against its own targets.
 pub fn validate_query_target_ordinals(
     ordinals: &[WriteTargetOrdinal],
 ) -> Result<(), ConnectorError> {
@@ -87,8 +77,6 @@ pub fn validate_dense_target_ordinals(
     Ok(())
 }
 
-/// The cardinality rules both target-set checks share: a write with no target
-/// writes nothing, and the frozen bound caps how many a session may seal.
 fn validate_target_ordinal_cardinality(
     ordinals: &[WriteTargetOrdinal],
 ) -> Result<(), ConnectorError> {
@@ -96,12 +84,6 @@ fn validate_target_ordinal_cardinality(
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
             "connector write session requires at least one logical write target",
-        ));
-    }
-    if ordinals.len() > MAX_CONNECTOR_WRITE_TARGETS {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "connector write session exceeds the frozen logical write target bound",
         ));
     }
     Ok(())
@@ -116,15 +98,6 @@ mod tests {
             .iter()
             .map(|value| WriteTargetOrdinal::try_new(*value).expect("bounded ordinal"))
             .collect()
-    }
-
-    #[test]
-    fn ordinal_is_bounded_by_the_frozen_target_limit() {
-        assert!(WriteTargetOrdinal::try_new(0).is_ok());
-        let last = u32::try_from(MAX_CONNECTOR_WRITE_TARGETS - 1).expect("bounded");
-        assert!(WriteTargetOrdinal::try_new(last).is_ok());
-        let over = u32::try_from(MAX_CONNECTOR_WRITE_TARGETS).expect("bounded");
-        assert!(WriteTargetOrdinal::try_new(over).is_err());
     }
 
     #[test]

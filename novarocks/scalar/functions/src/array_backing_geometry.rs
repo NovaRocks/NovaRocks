@@ -40,15 +40,15 @@ fn plus(a: usize, b: usize) -> Result<usize, KernelFailure> {
 
 /// A borrowed node from the SAME source traversal. No ArrayData, payload,
 /// metadata clone, or authorization is created by this loan.
-pub(crate) struct BorrowedSourceNode<'a> {
-    pub(crate) array: &'a dyn Array,
+pub struct BorrowedSourceNode<'a> {
+    pub array: &'a dyn Array,
     pub(crate) data_buffers: usize,
     #[cfg(test)]
     pub(crate) child_count: usize,
     #[cfg(test)]
     pub(crate) copy_nulls: bool,
 }
-pub(crate) trait BorrowedSourceObservation<'source> {
+pub trait BorrowedSourceObservation<'source> {
     /// The observer owns any work or allocation it elects to perform. The
     /// source author adds neither a scope nor an extra success checkpoint.
     fn node(
@@ -315,14 +315,11 @@ fn source_metadata_graph<'source, W: MetadataWork>(
     })
 }
 
-pub(crate) fn source_metadata_bytes(
+pub fn source_metadata_bytes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {
-    // Four envelopes cover pinned Arrow to_data transient table growth,
-    // clone/into_builder/make_array coexistence, and custom-buffer metadata.
-    // Apply it ONCE to the complete actual graph, not exponentially by depth.
-    source_metadata_graph(
+    Ok(source_metadata_graph(
         array,
         work,
         false,
@@ -331,9 +328,7 @@ pub(crate) fn source_metadata_bytes(
         SourceNodeRole::Rebox,
     )?
     .legacy
-    .expect("legacy source traversal amount")
-    .checked_mul(4)
-    .ok_or(KernelFailure::ResourceExhausted)
+    .expect("source traversal amount"))
 }
 
 /// SAME source graph for opaque to_data/validation/canonical wrapper calls.
@@ -353,20 +348,18 @@ pub fn source_metadata_bytes_observed<E: From<KernelFailure>>(
     )?
     .legacy
     .expect("legacy source traversal amount");
-    Ok(bytes
-        .checked_mul(4)
-        .ok_or(KernelFailure::ResourceExhausted)?)
+    Ok(bytes)
 }
 
 /// The SAME actual source graph bounds copy metadata. Any copied node may gain
 /// validity from actual nullable indices even when its source has no bitmap.
 /// Dictionary/View children remain source-owned; counting their metadata does
 /// not admit or charge their already-owned payload.
-pub(crate) fn copy_metadata_bytes(
+pub fn copy_metadata_bytes(
     array: &dyn Array,
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<usize, KernelFailure> {
-    source_metadata_graph(
+    Ok(source_metadata_graph(
         array,
         work,
         true,
@@ -375,9 +368,7 @@ pub(crate) fn copy_metadata_bytes(
         SourceNodeRole::Rebox,
     )?
     .legacy
-    .expect("legacy copy traversal amount")
-    .checked_mul(4)
-    .ok_or(KernelFailure::ResourceExhausted)
+    .expect("copy traversal amount"))
 }
 
 /// Direct creator work observes the SAME source graph; original H is never
@@ -397,20 +388,18 @@ pub(crate) fn copy_metadata_bytes_observed<E: From<KernelFailure>>(
     )?
     .legacy
     .expect("legacy copy traversal amount");
-    Ok(bytes
-        .checked_mul(4)
-        .ok_or(KernelFailure::ResourceExhausted)?)
+    Ok(bytes)
 }
 
 /// Explicit resource observation borrows the existing parent work. Legacy
 /// entrypoints keep their original None path and original checkpoint trace.
-pub(crate) fn observe_source_metadata<'source>(
+pub fn observe_source_metadata<'source>(
     array: &'source dyn Array,
     copy_nulls: bool,
     work: &mut EvaluationCheckpoints<'_>,
     observer: &mut dyn BorrowedSourceObservation<'source>,
 ) -> Result<usize, KernelFailure> {
-    source_metadata_graph(
+    Ok(source_metadata_graph(
         array,
         work,
         copy_nulls,
@@ -419,9 +408,7 @@ pub(crate) fn observe_source_metadata<'source>(
         SourceNodeRole::Rebox,
     )?
     .legacy
-    .expect("legacy observed traversal amount")
-    .checked_mul(4)
-    .ok_or(KernelFailure::ResourceExhausted)
+    .expect("legacy observed traversal amount"))
 }
 
 #[cfg(test)]
@@ -439,7 +426,7 @@ pub(crate) fn source_request_facts(
         false,
         &mut |_, _| Ok(()),
         Some(pricing),
-        SourceNodeRole::Rebox,
+        SourceNodeRole::Root,
     )?;
     result
         .requests

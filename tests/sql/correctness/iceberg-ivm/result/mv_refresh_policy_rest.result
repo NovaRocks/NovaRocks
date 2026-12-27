@@ -1,4 +1,4 @@
--- query 16
+-- query 17
 -- types	bigint
 total
 36
@@ -8,12 +8,22 @@ total
 total
 36
 
--- query 25
+-- query 22
+-- types	bigint
+total
+36
+
+-- query 28
 -- types	bigint
 total
 43
 
--- query 30
+-- query 33
+-- types	bigint
+total
+51
+
+-- query 34
 -- types	bigint
 total
 51

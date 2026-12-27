@@ -53,8 +53,10 @@ mod control_flow;
 mod depth_profile;
 mod effects;
 pub use call_context::*;
+mod color;
 mod function;
 mod largeint;
+pub use color::Color;
 mod logical;
 mod number;
 pub use depth_profile::{
@@ -67,7 +69,6 @@ pub mod owned_resources;
 mod partition;
 mod schema;
 mod semantics;
-mod temporal_source;
 mod type_fingerprint;
 pub use canonical_fact::CanonicalFactWriter;
 mod value_type_identity;
@@ -127,7 +128,7 @@ pub use comparison::{
     ComparisonOperator, JSON_CANONICAL_VIEW_FUNCTION_ID, JSON_GROUP_REPRESENTATIVE_ID,
     JSON_GROUP_REPRESENTATIVE_NAME, JoinKeyMatch, KeyComparison, KeyLeaf, KeyRelation,
     OrderedComparisonAlgorithm, UnsupportedKeyType, canonical_f32_bits, canonical_f64_bits,
-    key_character_bytes_observed, key_domains_match_observed, key_leaf,
+    is_orderable_observed, key_character_bytes_observed, key_domains_match_observed, key_leaf,
 };
 pub use comparison_coercion::{
     ComparisonCoercionFailure, comparison_common_type, comparison_common_value_type,
@@ -144,7 +145,7 @@ pub use function::{
     AggregateStateArgumentContract, AggregateStateFormatId, FunctionArgumentEvaluation,
     FunctionArgumentType, FunctionFailureBehavior, FunctionId, FunctionIdentityError,
     FunctionIntrinsicRowError, FunctionKind, FunctionOverloadId, FunctionValueType,
-    FunctionVolatility, NonCanonicalV1FunctionName, v1_function_name,
+    FunctionVolatility,
 };
 pub use largeint::{LARGEINT_BYTE_WIDTH, is_largeint_data_type};
 pub use logical::{
@@ -182,8 +183,8 @@ pub use semantics::{
     MAX_SEMANTIC_PARAMETERS, SemanticParameterError, SemanticParameterId, SemanticParameterKey,
     SemanticParameterProjectionError, SemanticParameterProjectionVisit, SemanticParameterRef,
     SemanticParameterValue, SemanticParameters, StatementStartUtc, StatementTimeEnvironment,
+    TemporalLocale,
 };
-pub use temporal_source::*;
 mod temporal_type;
 pub use temporal_type::{
     IntervalField, IntervalQualifier, TemporalPrecision, TemporalType, TemporalTypeError,
@@ -199,10 +200,9 @@ pub use value_arithmetic::{
 };
 pub use value_projection::arrow_type_equals_ignoring_metadata;
 
-pub use window::{WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameUnits};
-
-#[cfg(test)]
-mod temporal_source_control_tests;
+pub use window::{
+    WindowBound, WindowFrame, WindowFrameExclusion, WindowFrameOffset, WindowFrameUnits,
+};
 
 pub mod result_render_type;
 

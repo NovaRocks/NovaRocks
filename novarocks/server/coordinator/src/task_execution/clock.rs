@@ -17,7 +17,7 @@
 
 //! The injected monotonic clock every task-protocol owner reads.
 //!
-//! Lease renewal, queue residence, and the request horizon are all timed
+//! Dispatch, retry and diagnostic deadlines are timed
 //! against process-local monotonic readings. Nothing in this module reads a
 //! wall clock or sleeps, and every reading arrives through this trait so a
 //! test can advance time without waiting for it.
@@ -64,9 +64,7 @@ impl MonotonicClock for ProcessMonotonicClock {
 
 /// A clock that only moves when a caller moves it.
 ///
-/// It exists so the renewal schedule, the queue residence bound, and the
-/// request horizon can be driven to an exact reading instead of being waited
-/// out.
+/// Tests move retry and observation deadlines to an exact reading.
 #[derive(Debug, Default)]
 #[cfg(test)]
 pub struct ManualClock {

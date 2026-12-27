@@ -5,6 +5,7 @@ domain: [provider-spi]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0389]
 date: 2026-08-19
 provenance:
   - "discussion: 2026-08-19 predicate-driven Parquet page pruning"

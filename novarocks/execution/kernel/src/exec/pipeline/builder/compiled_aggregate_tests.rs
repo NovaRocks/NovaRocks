@@ -32,9 +32,8 @@ use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
 use novarocks_local_program::{CompiledAggregateGrouping, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
-    AggregateCallId, AggregateGrouping, AggregatePhase, AggregateSequenceId, Distribution, EdgeId,
-    FragmentId, FragmentSink, OutputPort, PhysicalPlan, PlanVersionId, ResultField, ResultPort,
-    ValueId,
+    AggregateCallId, AggregateGrouping, AggregatePhase, Distribution, EdgeId, FragmentId,
+    FragmentSink, OutputPort, PhysicalPlan, PlanVersionId, ResultField, ResultPort, ValueId,
 };
 use novarocks_scalar_types::FunctionValueType;
 
@@ -122,7 +121,7 @@ fn version() -> PlanVersionId {
     PlanVersionId::try_new([97; 16]).unwrap()
 }
 
-fn result_port(
+pub(super) fn result_port(
     fragment: FragmentId,
     output: OutputPort,
     types: &[FunctionValueType],
@@ -173,19 +172,16 @@ impl Calls {
         self.0
             .iter()
             .enumerate()
-            .map(|(ordinal, (bound, reads))| {
-                let sequence = AggregateSequenceId::new(u32::try_from(ordinal + 1).unwrap());
-                CallSpec {
-                    bound,
-                    phase: if partial {
-                        AggregatePhase::Partial { sequence }
-                    } else {
-                        AggregatePhase::Single
-                    },
-                    id: AggregateCallId::new(u32::try_from(ordinal + 1).unwrap()),
-                    arguments: if *reads { vec![v] } else { Vec::new() },
-                    distinct: false,
-                }
+            .map(|(ordinal, (bound, reads))| CallSpec {
+                bound,
+                phase: if partial {
+                    AggregatePhase::Partial
+                } else {
+                    AggregatePhase::Single
+                },
+                id: AggregateCallId::new(u32::try_from(ordinal + 1).unwrap()),
+                arguments: if *reads { vec![v] } else { Vec::new() },
+                distinct: false,
             })
             .collect()
     }
@@ -195,9 +191,7 @@ impl Calls {
             .enumerate()
             .map(|(ordinal, (bound, state))| CallSpec {
                 bound,
-                phase: AggregatePhase::Final {
-                    sequence: AggregateSequenceId::new(u32::try_from(ordinal + 1).unwrap()),
-                },
+                phase: AggregatePhase::Final,
                 id: AggregateCallId::new(u32::try_from(ordinal + 11).unwrap()),
                 arguments: vec![*state],
                 distinct: false,
@@ -408,13 +402,12 @@ fn try_run_two_phase(
         &FINAL_FINSTS[..1]
     };
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
-    let partial_bindings = PARTIAL_FINSTS
-        .map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST], &port));
+    let partial_bindings =
+        PARTIAL_FINSTS.map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST]));
     let final_bindings = finals
         .iter()
-        .map(|instance| register(&fixture, &last, *instance, &PARTIAL_FINSTS, &port))
+        .map(|instance| register(&fixture, &last, *instance, &PARTIAL_FINSTS))
         .collect::<Vec<_>>();
 
     let sink = stream_sink(
@@ -423,7 +416,7 @@ fn try_run_two_phase(
         SOURCE_FINST,
         PARTIAL_FINSTS
             .iter()
-            .map(|instance| destination(*instance, SOURCE_FINST, 0, 1))
+            .map(|instance| destination(&fixture, *instance, 0, 1))
             .collect(),
         &transmitter,
     );
@@ -446,8 +439,8 @@ fn try_run_two_phase(
                 .iter()
                 .map(|last| {
                     destination(
+                        &fixture,
                         *last,
-                        instance,
                         u32::try_from(ordinal).unwrap(),
                         u32::try_from(PARTIAL_FINSTS.len()).unwrap(),
                     )
@@ -471,12 +464,13 @@ fn try_run_two_phase(
         results.push(int64_rows(&output.take_chunks()));
     }
     let sent = |partial: UniqueId, index: usize| {
-        finals
-            .get(index)
-            .map_or(0, |last| transmitter.rows(partial, *last))
+        finals.get(index).map_or(0, |last| {
+            transmitter.rows(fixture.task(partial), fixture.task(*last))
+        })
     };
     Ok(TwoPhaseRun {
-        partial_inputs: PARTIAL_FINSTS.map(|instance| transmitter.rows(SOURCE_FINST, instance)),
+        partial_inputs: PARTIAL_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(SOURCE_FINST), fixture.task(instance))),
         partial_outputs: PARTIAL_FINSTS.map(|instance| [sent(instance, 0), sent(instance, 1)]),
         results,
     })
@@ -639,8 +633,7 @@ fn grouped_count_plan(
 }
 
 pub(super) fn sliced_aggregate_program() -> (std::sync::Arc<LocalProgram>, Vec<Vec<Option<i64>>>) {
-    // Complete aggregation retains its existing 4,096-row transmission
-    // boundary. Include a full batch and an independent short tail.
+    // Cross the former fixed transmission boundary with a three-row policy.
     let keys = (0..4_109)
         .flat_map(|key| std::iter::repeat_n(Some(key), 1 + (key as usize % 3)))
         .chain([None, None])
@@ -819,7 +812,7 @@ const SUM_ROWS: [Row; 12] = [
     (Some(4), Some(2)),
 ];
 
-fn sum_catalog() -> novarocks_functions::PureEngineFunctionCatalog {
+pub(super) fn sum_catalog() -> novarocks_functions::PureEngineFunctionCatalog {
     super::aggregate_fixture::aggregate_catalog(&[(
         "sum",
         novarocks_functions::PureKernelAbi::AggregateWindowV1,
@@ -992,7 +985,7 @@ fn zero_width_project_carries_its_row_count_into_count_star() {
     assert_eq!(int64_rows(&chunks), [vec![Some(3)]]);
 }
 
-/// A singleton provider work unit may be assigned to only one of several
+/// A singleton connector work unit may be assigned to only one of several
 /// instances. Empty siblings still send their initial aggregate states and EOS.
 #[test]
 fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two() {
@@ -1000,14 +993,14 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
     let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
 
     use super::aggregate_fixture::{
-        aggregate_catalog, compile_with_providers, packages_with_reads, try_run_with_scans,
+        aggregate_catalog, compile_with_connectors, packages_with_reads, try_run_with_scans,
     };
     use crate::exec::pipeline::binding::ScanBindings;
     use crate::runtime::task::scan::compiled_fixture::{
-        FixtureScanOp, add_typed_scan, providers, scan_chunk,
+        FixtureScanOp, add_connector_scan, connectors, scan_chunk,
     };
     use novarocks_connector_types::FrozenConnectorRead;
-    use novarocks_physical_plan::ProviderReadOccurrenceId;
+    use novarocks_physical_plan::ConnectorReadOccurrenceId;
     let catalog = aggregate_catalog(&[
         (
             "count",
@@ -1028,7 +1021,7 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 );
             let scan = partial.reserve_node_id().unwrap();
             let (columns, read): (_, FrozenConnectorRead) =
-                add_typed_scan(&mut partial, scan, &[int64(false), int64(false)], vec![]);
+                add_connector_scan(&mut partial, scan, &[int64(false), int64(false)], vec![]);
             let (aggregate, states) = add_aggregate(
                 &mut partial,
                 scan,
@@ -1101,14 +1094,14 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 .expect("scan aggregate plan");
             let mut packages = packages_with_reads(
                 &plan,
-                &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+                &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
             );
-            let partial = compile_with_providers(
+            let partial = compile_with_connectors(
                 packages.remove(&PARTIAL).unwrap(),
                 &catalog,
                 dop as usize,
                 false,
-                &providers(),
+                &connectors(),
             );
             let last = compile(
                 packages.remove(&FINAL).unwrap(),
@@ -1117,18 +1110,12 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 true,
             );
             let fixture = Fixture::new();
-            let port = fixture.port.clone();
             let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
             let final_instance = FINAL_FINSTS[0];
-            let bindings = register(&fixture, &last, final_instance, &PARTIAL_FINSTS, &port);
-            let keys = bindings
+            let bindings = register(&fixture, &last, final_instance, &PARTIAL_FINSTS);
+            let receivers = bindings
                 .node_ids()
-                .map(
-                    |node| crate::runtime::task::io::exchange_receiver::ExchangeReceiverKey {
-                        task_key: final_instance,
-                        node_id: node,
-                    },
-                )
+                .map(|node| bindings.get(node).unwrap())
                 .collect::<Vec<_>>();
             let mut scans = Vec::new();
             for (ordinal, instance) in PARTIAL_FINSTS.into_iter().enumerate() {
@@ -1149,8 +1136,8 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                     &partial,
                     instance,
                     vec![destination(
+                        &fixture,
                         final_instance,
-                        instance,
                         ordinal as u32,
                         PARTIAL_FINSTS.len() as u32,
                     )],
@@ -1174,19 +1161,17 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 );
                 scans.push(op);
             }
-            let observations = port
-                .unit_sender_states(
-                    fixture.task(PARTIAL_FINSTS[0]).worker_process_id(),
-                    None,
-                    PARTIAL_FINSTS.len() * keys.len(),
-                )
-                .unwrap();
-            for key in &keys {
+            let sender = fixture.task(PARTIAL_FINSTS[0]).worker_process_id();
+            let mut observations = Vec::new();
+            for receiver in &receivers {
+                receiver.visit_open_streams(sender, None, |state| observations.push(state));
+            }
+            for receiver in &receivers {
                 for (ordinal, source) in PARTIAL_FINSTS.into_iter().enumerate() {
                     let stream = fixture.stream(
                         source,
-                        key.task_key,
-                        key.node_id,
+                        final_instance,
+                        receiver.key().node_id,
                         u32::try_from(ordinal).unwrap(),
                     );
                     let facts = observations
@@ -1220,14 +1205,12 @@ fn compiled_scan_partials_merge_one_unit_and_empty_instances_at_dop_one_and_two(
                 "dop={dop}, has_unit={has_unit}"
             );
             assert_eq!(scans.len(), 2, "both independent partial instances ran");
-            for key in keys {
+            for receiver in receivers {
                 assert_eq!(
-                    port.snapshot(key).unwrap().finished_senders,
+                    receiver.snapshot().finished_senders,
                     PARTIAL_FINSTS.len(),
                     "the final instance drains both exact sender streams"
                 );
-                port.remove(key);
-                assert!(port.snapshot(key).is_none());
             }
         }
     }

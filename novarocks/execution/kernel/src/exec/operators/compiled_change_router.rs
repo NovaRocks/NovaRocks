@@ -54,7 +54,7 @@ pub(crate) struct CompiledChangeRouterFactory {
     summary: Option<TaskSummaryState>,
 }
 impl CompiledChangeRouterFactory {
-    /// Branches are provider routes only. The Task's one summary source is an
+    /// Branches are connector routes only. The Task's one summary source is an
     /// independent pipeline, so it never waits for writer finalization.
     pub(crate) fn new(
         effect: SlotId,
@@ -70,7 +70,7 @@ impl CompiledChangeRouterFactory {
                 .any(|(i, r)| r.branch as usize != i || r.accepted_effects.is_empty())
         {
             return Err(contract(
-                "change router provider routes are not an exact dense branch set",
+                "change router connector routes are not an exact dense branch set",
             ));
         }
         Ok(Self {
@@ -164,7 +164,7 @@ impl FanoutRouter for ChangeRouter {
         _: &dyn InputConstructionFactory,
         ctx: &mut DriverStep<'_>,
     ) -> ExecutionResult<ChangeCursor> {
-        let input = input.into_uncovered_chunk()?;
+        let input = input.into_chunk();
         let ordinal = *input
             .slot_id_to_index()
             .get(&self.effect)
@@ -199,7 +199,7 @@ impl FanoutRouter for ChangeRouter {
                 .any(|route| route.accepted_effects.contains(&effect))
             {
                 return Err(contract(
-                    "change router effect has no accepting provider route",
+                    "change router effect has no accepting connector route",
                 ));
             }
             let delta = match effect {

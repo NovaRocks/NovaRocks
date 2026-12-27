@@ -30,15 +30,18 @@ mod workload;
 pub use workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
 
 pub(crate) mod application;
+mod cluster_memory;
 pub use application::{
     CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
     CoordinatorExecutionConfig, CoordinatorLogicalExecutionRuntimeConfig,
     CoordinatorQueryControlTimeouts,
 };
+pub use cluster_memory::LowMemoryKillerPolicy;
 pub(crate) mod capabilities;
 mod catalog_application;
 mod catalog_prune;
 pub(crate) mod connector;
+pub(crate) mod coordination;
 mod dml;
 pub(crate) mod metrics;
 mod mv;
@@ -49,6 +52,7 @@ pub use query_execution::package_freeze::CompiledPackageCarrier;
 mod preparation_diagnostics;
 pub(crate) mod query;
 mod query_execution;
+mod query_reaper;
 pub(crate) mod runtime_filter;
 pub(crate) mod server;
 
@@ -60,17 +64,12 @@ pub use server::{
     shutdown_coordinator_application_to_convergence, start_coordinator_management_server,
 };
 
-#[cfg(test)]
-mod state_family;
-pub(crate) mod state_store;
 pub(crate) mod statistics;
 pub(crate) mod system_tables;
 pub(crate) mod table_maintenance;
 pub(crate) mod task_execution;
-pub use task_execution::intent::RequestWindows;
 pub(crate) mod topology;
-mod topology_metrics;
-pub use topology::ClusterWorkerOpenConfig;
+
 mod view;
 mod wake;
 mod worker_announce;
@@ -88,9 +87,11 @@ compile_error!("novarocks_dev_controls must match debug_assertions");
 
 pub use query_execution::required_constant_eval::RequiredConstantInterpreter;
 
-pub(crate) mod control_runtime;
-
 #[cfg(test)]
 pub(crate) mod fixtures;
 
 pub mod task_wire;
+
+/// Exercise the FE's actual encoders in cross-role component tests.
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_encoding;

@@ -17,16 +17,27 @@
 
 use super::*;
 use crate::{
-    compiler::{ProviderReadRelationNeed, ProviderReadVersionNeed},
-    planner::physical::PhysicalPlanKind,
+    compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
+    planner::physical::{JoinDistribution, JoinExecutionMode, PhysicalPlanKind, PhysicalPlanNode},
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
+
+fn assert_singleton_hash_join(node: &PhysicalPlanNode) {
+    let PhysicalPlanKind::HashJoin(join) = &node.kind else {
+        panic!("expected a scope hash join");
+    };
+    assert_eq!(join.distribution, JoinDistribution::Singleton);
+    assert_eq!(join.execution_mode, Some(JoinExecutionMode::Singleton));
+    assert_eq!(join.output_hash_keys, None);
+}
 
 #[test]
 fn private_distinct_repair_prices_a_direct_bound_shape_only() {
     let (query, _, layout) =
         fixture_with_sql(r#"SELECT k, count(DISTINCT "value") AS n FROM ice.db.fact GROUP BY k"#);
-    let operand = private_aggregate_distinct_repair_operand_column(&query, &layout).unwrap();
+    let operand =
+        private_aggregate_distinct_repair_operand_column(sql_catalog![Aggregate], &query, &layout)
+            .unwrap();
     assert_eq!(operand.value, "value");
     assert!(operand.quoted);
     for sql in [
@@ -36,7 +47,9 @@ fn private_distinct_repair_prices_a_direct_bound_shape_only() {
     ] {
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         assert!(!private_aggregate_distinct_repair_available(
-            &query, &layout
+            sql_catalog![Aggregate],
+            &query,
+            &layout
         ));
     }
 }
@@ -66,8 +79,13 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
         ),
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
-        assert!(private_aggregate_distinct_repair_available(&query, &layout));
+        assert!(private_aggregate_distinct_repair_available(
+            sql_catalog![Value, Mv, Aggregate],
+            &query,
+            &layout
+        ));
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -123,32 +141,36 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
                 .map(|binding| DmlStatisticsEvidence::Missing {
                     binding,
                     label: "ice.db.fact".into(),
-                    reason: "fixture has no provider statistics".into(),
+                    reason: "fixture has no connector statistics".into(),
                 }),
         );
         let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &statistics,
+            OptimizerWorkerCount::UNKNOWN,
             control.clone(),
         ))
         .unwrap()
         .into_optimized_output()
         .unwrap();
-        let mut physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_provider_needs(physical, 0, optional_filters, None, &effects)
+            crate::compiler::collect_connector_needs(physical, 0, optional_filters, &effects)
                 .unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         let [to] = needs
             .iter()
             .filter(|need| matches!(need.relation(),
-                ProviderReadRelationNeed::FrozenInputSet { relation, version: ProviderReadVersionNeed::Snapshot(43) }
+                ConnectorReadRelationNeed::FrozenInputSet { relation, version: ConnectorReadVersionNeed::Snapshot(43) }
                     if relation == &table))
             .collect::<Vec<_>>()[..]
         else {
@@ -163,14 +185,11 @@ fn private_distinct_repair_optimizes_one_exact_gated_to_occurrence() {
                 original_binding
             }
         );
-        assert!(
-            matches!(&verified.join.kind, PhysicalPlanKind::HashJoin(join)
-            if join.distribution == crate::planner::physical::JoinDistribution::Singleton)
-        );
+        assert_singleton_hash_join(verified.join);
         let [delta] = needs
             .iter()
             .filter(|need| matches!(need.relation(),
-                ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
+                ConnectorReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
                     if relation == &table))
             .collect::<Vec<_>>()[..]
         else {
@@ -201,26 +220,33 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
         SqlMvPrivateAggregateSourceWindow, private_aggregate_distinct_join_repair_operand,
     };
 
-    for (sql, both_change) in [
+    for (sql, both_change, hash_probe) in [
         (
             r#"SELECT a.k, count(DISTINCT b."value") AS n
                FROM ice.db.fact a INNER JOIN ice.db.fact b ON a.k = b.k
                GROUP BY a.k"#,
             false,
+            true,
         ),
         (
             r#"SELECT a.k, count(DISTINCT b."value") AS n
                FROM ice.db.fact a CROSS JOIN ice.db.fact b GROUP BY a.k"#,
             true,
+            false,
         ),
     ] {
         let (query, catalog, layout) = fixture_with_sql(sql);
-        let (operand, field) =
-            private_aggregate_distinct_join_repair_operand(&query, &layout).unwrap();
+        let (operand, field) = private_aggregate_distinct_join_repair_operand(
+            sql_catalog![Value, Mv, Aggregate],
+            &query,
+            &layout,
+        )
+        .unwrap();
         assert_eq!(operand, 1);
         assert_eq!(field.value, "value");
         assert!(field.quoted);
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -266,17 +292,28 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             )
             .unwrap();
         let optimized = optimize(analyzed);
-        let mut physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         scope.prepare_singleton(&mut physical, &control).unwrap();
         let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
             functions: Some(optimized.function_catalog.as_ref()),
             control: &control,
         };
         let (physical, needs) =
-            crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+            crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
         let verified = scope.validate(&physical, &control).unwrap();
         assert_eq!(verified.scans.len(), 2);
+        assert_singleton_hash_join(verified.join);
+        if hash_probe {
+            let mut probe = &verified.join.children[0];
+            while let [child] = probe.children.as_slice() {
+                probe = child;
+            }
+            assert_singleton_hash_join(probe);
+        }
         assert_ne!(
             verified.scans[0].scan_occurrence,
             verified.scans[1].scan_occurrence
@@ -286,14 +323,14 @@ fn private_distinct_join_repair_replays_two_independent_aliased_to_reads() {
             .filter(|need| {
                 matches!(
                     need.relation(),
-                    ProviderReadRelationNeed::FrozenInputSet {
-                        relation, version: ProviderReadVersionNeed::Snapshot(43)
+                    ConnectorReadRelationNeed::FrozenInputSet {
+                        relation, version: ConnectorReadVersionNeed::Snapshot(43)
                     } if relation == &table
                 )
             })
             .count();
         // One signed branch also needs a To context from the same table and
-        // snapshot. It must have a different provider read occurrence.
+        // snapshot. It must have a different connector read occurrence.
         assert_eq!(to_needs, 3);
         let mut transposed = scope.clone();
         transposed.probe_reads.swap(0, 1);

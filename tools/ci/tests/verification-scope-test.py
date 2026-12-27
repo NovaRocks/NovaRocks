@@ -36,7 +36,6 @@ class Scopes(unittest.TestCase):
         unselected = Scope('stage:later', ('stage:later',), selected=False)
         declarations = [regular, heavy, suspended, unselected]
         self.assertEqual([s.key for s in required_scopes('dev', declarations)], ['stage:fmt', 'stage:heavy'])
-        self.assertEqual([s.key for s in required_scopes('admission', declarations)], ['stage:fmt', 'stage:later'])
         self.assertEqual([s.key for s in required_scopes('full', declarations)], ['stage:fmt', 'stage:heavy', 'stage:later'])
 
     def test_modes_are_native_unit_dimension(self):

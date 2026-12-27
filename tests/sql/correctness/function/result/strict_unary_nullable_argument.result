@@ -19,3 +19,8 @@ NULL
 -- types	decimal(3, 2)	integer
 negative_literal	inverted_literal
 -1.25	-2
+
+-- query 5
+-- types	boolean	boolean	boolean	boolean	boolean	boolean	double
+unknown_nan	unknown_finite	unknown_infinite	real_nan	number_finite	decimal_infinite	null_before_domain
+NULL	NULL	NULL	NULL	NULL	NULL	NULL

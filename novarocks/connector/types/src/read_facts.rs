@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned immutable facts produced after read negotiation.
+//! Connector-owned immutable facts produced after read negotiation.
 
 use std::sync::Arc;
 

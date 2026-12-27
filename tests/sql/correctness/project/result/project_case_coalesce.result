@@ -5,3 +5,31 @@ id	grade	note_norm
 2	B	EMPTY
 3	N/A	missing
 4	C	EMPTY
+
+-- query 5
+-- types	integer	integer
+id	result
+1	7
+2	9
+3	NULL
+
+-- query 6
+-- types	integer	integer
+id	result
+1	7
+2	9
+3	NULL
+
+-- query 7
+-- types	integer	integer
+id	result
+1	7
+2	9
+3	NULL
+4	NULL
+
+-- query 9
+-- types	integer	array(integer)
+id	result
+1	[7]
+2	[9]

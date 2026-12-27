@@ -57,41 +57,46 @@ use std::{
 
 mod drain_and_replacement;
 mod node_names;
+mod remote_shutdown;
+mod required_workers;
 mod worker_drain;
 
 const REQUIRED_BACKENDS: usize = 3;
 
 /// The task protocol's restart rendezvous: it holds one applied
-/// `EstablishParticipation` open so the harness can replace that exact process.
+/// `NodeExecutionCreationHeader` open so the harness can replace that exact process.
 /// It replaces the retired protocol's `restart-after-init-ack` because
-/// establish is the task protocol's first per-backend admission point.
-const RESTART_AFTER_ESTABLISH_PARTICIPATION: &str = "restart-after-establish-participation";
+/// creation header is the task protocol's first per-backend admission point.
+const RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER: &str =
+    "restart-after-node-execution-creation-header";
 
-/// Runner-side half of the establish-before-restart handoff.
+/// Runner-side half of the header-before-restart handoff.
 ///
 /// The listener exists before the query starts. The backend sends the exact
-/// fault token after it applies EstablishParticipation and keeps that RPC
+/// fault token after it applies NodeExecutionCreationHeader and keeps that RPC
 /// parked until the runner completes process replacement. A log marker proves
 /// the same event but cannot synchronize it: a polling runner can see the
 /// marker only after the backend has consumed the request boundary.
-struct RestartAfterEstablishRendezvous {
+struct RestartAfterHeaderRendezvous {
     path: PathBuf,
     token: String,
     listener: UnixListener,
 }
 
-impl RestartAfterEstablishRendezvous {
+impl RestartAfterHeaderRendezvous {
     const CANCEL: &'static [u8] = b"scenario-cancelled";
 
     fn bind(token: &str) -> Result<Self> {
-        let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(token)
-            .map_err(anyhow::Error::msg)?;
+        let path =
+            novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(token)
+                .map_err(anyhow::Error::msg)?;
         if path.exists() {
-            fs::remove_file(&path)
-                .with_context(|| format!("remove stale establish rendezvous {}", path.display()))?;
+            fs::remove_file(&path).with_context(|| {
+                format!("remove stale creation header rendezvous {}", path.display())
+            })?;
         }
         let listener = UnixListener::bind(&path)
-            .with_context(|| format!("bind establish rendezvous {}", path.display()))?;
+            .with_context(|| format!("bind creation header rendezvous {}", path.display()))?;
         Ok(Self {
             path,
             token: token.to_owned(),
@@ -106,25 +111,26 @@ impl RestartAfterEstablishRendezvous {
         let listener = self
             .listener
             .try_clone()
-            .context("clone establish rendezvous listener")?;
+            .context("clone creation header rendezvous listener")?;
         let token = self.token.clone();
         std::thread::scope(|scope| -> Result<UnixStream> {
             let (sender, receiver) = mpsc::sync_channel(1);
             scope.spawn(move || {
                 let result = (|| -> Result<UnixStream> {
-                    let (mut stream, _) =
-                        listener.accept().context("accept establish rendezvous")?;
+                    let (mut stream, _) = listener
+                        .accept()
+                        .context("accept creation header rendezvous")?;
                     let mut payload = Vec::new();
                     stream
                         .read_to_end(&mut payload)
-                        .context("read establish rendezvous token")?;
+                        .context("read creation header rendezvous token")?;
                     if payload == token.as_bytes() {
                         return Ok(stream);
                     }
                     if payload == Self::CANCEL {
-                        bail!("scenario ended before the establish rendezvous fired");
+                        bail!("scenario ended before the creation header rendezvous fired");
                     }
-                    bail!("establish rendezvous received an unexpected token");
+                    bail!("creation header rendezvous received an unexpected token");
                 })();
                 let _ = sender.send(result);
             });
@@ -133,10 +139,10 @@ impl RestartAfterEstablishRendezvous {
                 Err(mpsc::RecvTimeoutError::Timeout) => {
                     Self::cancel(&self.path);
                     let _ = receiver.recv();
-                    bail!("timed out waiting for establish-before-restart rendezvous");
+                    bail!("timed out waiting for header-before-restart rendezvous");
                 }
                 Err(mpsc::RecvTimeoutError::Disconnected) => {
-                    bail!("establish rendezvous worker disconnected before an arrival");
+                    bail!("creation header rendezvous worker disconnected before an arrival");
                 }
             }
         })
@@ -151,14 +157,14 @@ impl RestartAfterEstablishRendezvous {
     }
 }
 
-impl Drop for RestartAfterEstablishRendezvous {
+impl Drop for RestartAfterHeaderRendezvous {
     fn drop(&mut self) {
         let _ = fs::remove_file(&self.path);
     }
 }
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![
+    let mut scenarios: Vec<Box<dyn Scenario>> = vec![
         Box::new(BackendSelfRegistration),
         Box::new(BackendDiscoveryIceberg::default()),
         Box::new(drain_and_replacement::DrainAndReplacement),
@@ -170,8 +176,11 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         }),
         Box::new(PreReadyReadWorkerReplaced::default()),
         Box::new(PreReadyDmlNoRecovery::default()),
+        Box::new(required_workers::RequiredWorkers::default()),
         Box::new(worker_drain::WorkerDrainShutdown::default()),
-    ]
+    ];
+    scenarios.extend(remote_shutdown::scenarios());
+    scenarios
 }
 
 struct BackendSelfRegistration;
@@ -565,7 +574,7 @@ impl ObservedBackend {
         if self.eligible {
             "active"
         } else if self.reported_state.as_deref() == Some("Draining") && self.identity_verified {
-            "draining"
+            "shutting_down"
         } else {
             "inactive"
         }
@@ -593,7 +602,7 @@ fn management_backends(
     );
     let document: serde_json::Value = serde_json::from_str(&response.body)?;
     ensure!(
-        document["schema_version"] == 4,
+        document["schema_version"] == 5,
         "{phase}: unexpected topology document {document}"
     );
     let rows: Vec<ObservedBackend> = serde_json::from_value(document["workers"].clone())?;
@@ -813,18 +822,26 @@ fn no_available_backends(context: &mut ScenarioContext, actor: &TrinoClient) -> 
         "a BE remains eligible: {backends:?}"
     );
 
-    let remaining = actor.execute("SELECT * FROM system.runtime.nodes")?;
-    let end = remaining
-        .last()
-        .context("metadata SELECT omitted its terminal response")?
-        .json()?;
+    let remaining = actor.execute(
+        "WITH SESSION required_workers_max_wait_time = '0s' SELECT * FROM system.runtime.nodes",
+    )?;
+    let end = require_error(
+        remaining
+            .last()
+            .context("metadata SELECT omitted its terminal response")?,
+        (
+            131072,
+            "GENERIC_INSUFFICIENT_RESOURCES",
+            "INSUFFICIENT_RESOURCES",
+        ),
+    )?;
     ensure!(
-        end.get("error").is_some()
-            && end.get("nextUri").is_none()
+        end["error"]["message"]
+            == "Insufficient active worker nodes. Waited 0.00s for at least 1 workers, but only 0 workers are active"
             && remaining
                 .iter()
                 .all(|page| page.json().is_ok_and(|body| body.get("data").is_none())),
-        "ordinary metadata SELECT did not preserve its BE admission requirement: {end}",
+        "metadata SELECT did not report its missing worker: {end}",
     );
 
     let post = actor.submit("SELECT BIGINT '234'")?;
@@ -1101,7 +1118,7 @@ fn membership_order_rows(result: &StatementResult) -> Result<Vec<(i32, i64)>> {
 fn membership_statement(sql: &str) -> StatementSpec {
     StatementSpec {
         sql: sql.into(),
-        faults: vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)],
+        faults: vec![(0, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER)],
         observations: vec![(
             0,
             novarocks_observation_markers::ObservationAction::TaskProtocol.as_str(),
@@ -1203,7 +1220,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
         let cancel = pending.cancel_handle();
         let (pending, observation) = selected.arm_pending(context, pending, PRE_READY_READ_SQL)?;
         let token = selected.token.clone();
-        let rendezvous = match RestartAfterEstablishRendezvous::bind(&token) {
+        let rendezvous = match RestartAfterHeaderRendezvous::bind(&token) {
             Ok(rendezvous) => rendezvous,
             Err(primary) => {
                 let cancelled = cancel
@@ -1219,7 +1236,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
             }
         };
         context.action(format!(
-            "armed token-scoped restart after BE[{target}] EstablishParticipation; old_process_id={old_process_id}"
+            "armed token-scoped restart after BE[{target}] NodeExecutionCreationHeader; old_process_id={old_process_id}"
         ));
         let actor = match MembershipActor::start(connection, pending, context.deadline()) {
             Ok(actor) => actor,
@@ -1236,7 +1253,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
         let phase = (|| -> Result<_> {
             let restart_ack = rendezvous.wait_for_trigger(context.deadline())?;
             // The canonical owner validates the original session/process receipt.
-            // FE publishes this exact first-attempt binding before Establish runs.
+            // FE publishes this exact first-attempt binding before creation header runs.
             let binding = context
                 .handle()
                 .selected_execution_observation_binding(
@@ -1246,10 +1263,10 @@ impl Scenario for PreReadyReadWorkerReplaced {
                     Some(1),
                 )?
                 .context("fired restart lacks its declared first-attempt binding")?;
-            let query = bound_establish_query(&binding, &token, target, old_process_id)?;
+            let query = bound_header_query(&binding, &token, target, old_process_id)?;
             let marker = format!(
                 "{} execution_id={}:{}:1 backend_index={target} process_id={old_process_id} token={token}",
-                novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED,
+                novarocks_observation_markers::NODE_EXECUTION_HEADER_OBSERVED,
                 query.high(),
                 query.low()
             );
@@ -1260,11 +1277,11 @@ impl Scenario for PreReadyReadWorkerReplaced {
             {
                 ensure!(
                     !actor.terminal.load(Ordering::Acquire),
-                    "read ended before its Establish marker"
+                    "read ended before its creation header marker"
                 );
                 thread::sleep(
                     Duration::from_millis(20)
-                        .min(context.remaining("observe original Establish marker")?),
+                        .min(context.remaining("observe original creation header marker")?),
                 );
             }
             ensure!(
@@ -1272,14 +1289,14 @@ impl Scenario for PreReadyReadWorkerReplaced {
                 "read ended before worker replacement"
             );
             context.action(format!(
-                "verified held Establish for execution {query} on original worker {old_process_id}"
+                "verified held creation header for execution {query} on original worker {old_process_id}"
             ));
 
             let deadline = context.deadline();
             context
                 .handle()
                 .restart_be_until(target, deadline)
-                .context("replace BE immediately after token-scoped EstablishParticipation")?;
+                .context("replace BE immediately after token-scoped NodeExecutionCreationHeader")?;
             let replacement_process_id = context.handle().worker_process_id(target)?;
             ensure!(
                 replacement_process_id != old_process_id,
@@ -1352,7 +1369,7 @@ impl Scenario for PreReadyReadWorkerReplaced {
     }
 }
 
-fn bound_establish_query(
+fn bound_header_query(
     binding: &StatementExecutionBinding,
     token: &str,
     backend_index: usize,
@@ -1454,7 +1471,7 @@ impl Scenario for PreReadyDmlNoRecovery {
         let cancel = pending.cancel_handle();
         let (pending, observation) = selected.arm_pending(context, pending, DML_SQL)?;
         let token = selected.token.clone();
-        let rendezvous = match RestartAfterEstablishRendezvous::bind(&token) {
+        let rendezvous = match RestartAfterHeaderRendezvous::bind(&token) {
             Ok(rendezvous) => rendezvous,
             Err(primary) => {
                 let cancelled = cancel
@@ -1470,7 +1487,7 @@ impl Scenario for PreReadyDmlNoRecovery {
             }
         };
         context.action(format!(
-            "armed token-scoped restart after BE[{target}] DML EstablishParticipation; old_process_id={old_process_id}"
+            "armed token-scoped restart after BE[{target}] DML NodeExecutionCreationHeader; old_process_id={old_process_id}"
         ));
         let actor = match MembershipActor::start(connection, pending, context.deadline()) {
             Ok(actor) => actor,
@@ -1491,7 +1508,9 @@ impl Scenario for PreReadyDmlNoRecovery {
             context
                 .handle()
                 .restart_be_until(target, deadline)
-                .context("replace BE immediately after token-scoped DML EstablishParticipation")?;
+                .context(
+                    "replace BE immediately after token-scoped DML NodeExecutionCreationHeader",
+                )?;
             let replacement_process_id = context.handle().worker_process_id(target)?;
             ensure!(
                 replacement_process_id != old_process_id,
@@ -1569,7 +1588,7 @@ impl Scenario for PreReadyDmlNoRecovery {
                     "the client statement retry must publish exactly once, got {rows:?}"
                 );
                 context.action(format!(
-            "replaced BE[{target}] after DML EstablishParticipation; the first attempt returned KnownUncommitted without published data, then an explicit client statement retry published once; new_process_id={replacement_process_id}"
+            "replaced BE[{target}] after DML NodeExecutionCreationHeader; the first attempt returned KnownUncommitted without published data, then an explicit client statement retry published once; new_process_id={replacement_process_id}"
         ));
                 Ok(())
             })();
@@ -1646,7 +1665,7 @@ mod binding_tests {
     use super::*;
 
     #[test]
-    fn establish_binding_uses_the_exact_fired_token_backend_and_signed_namespace() {
+    fn header_binding_uses_the_exact_fired_token_backend_and_signed_namespace() {
         let binding = StatementExecutionBinding {
             schema_version: 1,
             target_session_id: "original-session".into(),
@@ -1658,17 +1677,17 @@ mod binding_tests {
             attempt_id: 1,
         };
         let process = binding.process().unwrap();
-        let query = bound_establish_query(&binding, "fired", 1, process).expect("exact binding");
+        let query = bound_header_query(&binding, "fired", 1, process).expect("exact binding");
         let attribution = query.process_attribution().unwrap();
         assert_eq!(attribution.namespace().get(), (-11_i64) as u64);
         assert_eq!(attribution.sequence().get(), 12);
-        assert!(bound_establish_query(&binding, "fired", 0, process).is_err());
-        assert!(bound_establish_query(&binding, "unrelated", 1, process).is_err());
+        assert!(bound_header_query(&binding, "fired", 0, process).is_err());
+        assert!(bound_header_query(&binding, "unrelated", 1, process).is_err());
         let foreign = "01900000-0000-7000-8000-000000000002".parse().unwrap();
-        assert!(bound_establish_query(&binding, "fired", 1, foreign).is_err());
+        assert!(bound_header_query(&binding, "fired", 1, foreign).is_err());
         let mut later = binding.clone();
         later.attempt_id = 2;
-        assert!(bound_establish_query(&later, "fired", 1, process).is_err());
+        assert!(bound_header_query(&later, "fired", 1, process).is_err());
     }
 
     #[test]
@@ -1690,7 +1709,7 @@ mod binding_tests {
         assert_eq!(original.sql, PRE_READY_READ_SQL);
         assert_eq!(
             original.faults,
-            vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)]
+            vec![(0, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER)]
         );
         assert_eq!(original.deadline, deadline);
         assert_eq!(resubmission.sql, original.sql);
@@ -1718,7 +1737,7 @@ mod binding_tests {
         assert_eq!(selected.sql, DML_SQL);
         assert_eq!(
             selected.faults,
-            vec![(0, RESTART_AFTER_ESTABLISH_PARTICIPATION)]
+            vec![(0, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER)]
         );
         assert_eq!(selected.deadline, deadline);
         assert!(scenario.intent.take(0).is_err());

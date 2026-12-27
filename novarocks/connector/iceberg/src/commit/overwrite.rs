@@ -629,13 +629,11 @@ mod tests {
     };
     use crate::iceberg::table::Table;
     use crate::iceberg::{Catalog, NamespaceIdent, TableCreation, TableIdent};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::ConnectorWriteOperationId;
     use novarocks_connector_types::MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES;
-    use novarocks_connector_types::{
-        ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
+    use novarocks_resource_api::stop::StopSource;
 
     fn local_test_binding() -> crate::access_binding::IcebergReadBinding {
         let runtime = tokio::runtime::Handle::current();
@@ -673,7 +671,7 @@ mod tests {
         crate::catalog::admission_test_support::create_static_fixture_table_with_owner(
             Arc::clone(&owner),
             binding.clone(),
-            novarocks_connector_types::ProviderBindingEpoch::from_bytes([0x66; 16]),
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([0x66; 16]),
             crate::catalog::CatalogNamespaceName::new("db"),
             TableCreation::builder()
                 .name("t".to_string())
@@ -698,7 +696,7 @@ mod tests {
         added: Vec<DataFile>,
         summary: BTreeMap<String, String>,
     ) -> i64 {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let token = OperationToken::from_write(ConnectorWriteOperationId::from_bytes(
             *uuid::Uuid::now_v7().as_bytes(),
         ));
@@ -709,8 +707,6 @@ mod tests {
             ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(60),
                 stop.view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),
@@ -772,20 +768,18 @@ mod tests {
                 }
                 Ok(())
             });
-        let generation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([0x66; 16]);
+        let generation =
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([0x66; 16]);
         fixture
             .owner
             .bind_publication_generation(generation)
             .unwrap();
         let evidence = novarocks_connector_api::connector::ExternalMutationEvidence::try_new(
             2,
-            novarocks_connector_types::ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
+            novarocks_connector_types::CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("overwrite-fixture")
                     .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse(
-                    "overwrite-fixture",
-                )
-                .unwrap(),
             },
             generation,
             novarocks_connector_types::ConnectorMutationOperationId::from_bytes(token.to_bytes()),
@@ -1079,18 +1073,16 @@ pub(crate) mod preparer_tests {
         TableMetadataBuilder, Type,
     };
     use crate::iceberg::{NamespaceIdent, TableIdent};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    use novarocks_connector_types::{
-        ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_connector_types::ConnectorWriteOperationId;
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     pub(crate) struct Fixture {
         pub directory: tempfile::TempDir,
         pub operation: IcebergCommitOperation,
-        _stop: ConnectorStopOwner,
+        _stop: StopSource,
         binding: crate::access_binding::IcebergReadBinding,
         catalog_runtime: crate::resources::IcebergCatalogRuntime,
         limits: OperationLimits,
@@ -1129,7 +1121,7 @@ pub(crate) mod preparer_tests {
                 }
                 None => crate::resources::IcebergCatalogRuntime::new(runtime),
             };
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let operation = IcebergCommitOperation::new(
                 OperationToken::from_write(ConnectorWriteOperationId::from_bytes([7; 16])),
                 location,
@@ -1137,8 +1129,6 @@ pub(crate) mod preparer_tests {
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),

@@ -16,21 +16,23 @@
 // under the License.
 
 //! Statement projections of the coordinator topology and query-control owners.
-use crate::topology::{ClusterWorkerService, CoordinatorNodeIdentity};
+use crate::topology::CoordinatorNodeIdentity;
 use novarocks_cluster_types::NodeVersion;
 use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_coordination::topology::CoordinatorNodeManager;
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::query_control::{ClientQueryColumns, ClientQueryObservation, ClientQueryTime};
 use novarocks_query::serving_admission::CoordinatorServingAdmission;
 use novarocks_query::session_control::QueryControlService;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::system_tables::{
     QUERY_OBSERVATION_TIME, SystemTableError, SystemTableRequest,
 };
+use novarocks_query_results::ResultPayloadBytes;
 use novarocks_scalar_types::{
     CompileControlError, TemporalCarrier, TemporalMicros, TemporalValue, TimeZoneKey,
 };
-use novarocks_sql::system_table::SystemTableKeyValues;
-use novarocks_workload_control::{ResultPayloadBytes, WorkError};
+use novarocks_sql::{compiler::SqlRuleRecord, system_table::SystemTableKeyValues};
 use std::{
     sync::Arc,
     time::{Duration, SystemTime, UNIX_EPOCH},
@@ -44,7 +46,7 @@ pub(crate) struct CoordinatorRuntimeMetadata {
     coordinator: Arc<CoordinatorNodeIdentity>,
     version: NodeVersion,
     serving: CoordinatorServingAdmission,
-    workers: Arc<ClusterWorkerService>,
+    workers: Arc<CoordinatorNodeManager>,
     queries: QueryControlService,
 }
 
@@ -53,7 +55,7 @@ impl CoordinatorRuntimeMetadata {
         coordinator: Arc<CoordinatorNodeIdentity>,
         version: NodeVersion,
         serving: CoordinatorServingAdmission,
-        workers: Arc<ClusterWorkerService>,
+        workers: Arc<CoordinatorNodeManager>,
         queries: QueryControlService,
     ) -> Self {
         Self {
@@ -119,7 +121,7 @@ impl CoordinatorRuntimeMetadata {
         &self,
         batches: &mut Batches<'_>,
         request: &SystemTableRequest<'_>,
-        principal: &str,
+        access: &novarocks_access_control::StatementAccess,
     ) -> Result<(), SystemTableError> {
         let now = ClientQueryTime::now();
         let columns = ClientQueryColumns {
@@ -127,42 +129,95 @@ impl CoordinatorRuntimeMetadata {
             source: request.requires(3),
             query: request.requires(4),
         };
-        if let Some(SystemTableKeyValues::Values(ids)) = request.key_constraint.values_for(0) {
-            for id in ids {
-                request
-                    .context
-                    .original_operation_control()
-                    .check_active()?;
-                if let Some(row) = self
-                    .queries
-                    .observe_client_query(principal, id, columns, now)
-                {
-                    emit_query(batches, request, &row).await?;
-                }
-            }
-        } else {
-            let mut previous = None;
-            loop {
-                request
-                    .context
-                    .original_operation_control()
-                    .check_active()?;
-                let Some(row) = self.queries.next_client_query(
-                    principal,
-                    previous.as_ref().map(
-                        |value: &novarocks_query::query_control::ClientQueryText| value.as_str(),
-                    ),
+        let ids = match request.key_constraint.values_for(0) {
+            Some(SystemTableKeyValues::Values(ids)) => Some(ids),
+            Some(SystemTableKeyValues::None) => return Ok(()),
+            _ => None,
+        };
+        let mut previous = None;
+        loop {
+            request
+                .context
+                .original_operation_control()
+                .check_active()?;
+            let (rows, next) = super::ListingAccess::new(access, request.context)
+                .wait(self.queries.visible_client_queries(
+                    access,
+                    ids,
+                    previous.as_deref(),
+                    request.batch_target_rows,
                     columns,
                     now,
-                ) else {
-                    break;
-                };
+                ))
+                .await?;
+            for row in rows {
                 emit_query(batches, request, &row).await?;
-                previous = Some(row.query_id);
             }
+            // An invisible batch may still have a successor.
+            if next.is_none() {
+                break;
+            }
+            previous = next;
         }
         Ok(())
     }
+
+    pub(super) async fn optimizer_rules(
+        &self,
+        batches: &mut Batches<'_>,
+        request: &SystemTableRequest<'_>,
+    ) -> Result<(), SystemTableError> {
+        let totals = self
+            .queries
+            .optimizer_rule_totals()
+            .map_err(|_| SystemTableError::Internal("query control unavailable".into()))?
+            .snapshot();
+        for (rule, record) in &totals {
+            request
+                .context
+                .original_operation_control()
+                .check_active()?;
+            if !request.key_constraint.allows(0, rule) {
+                continue;
+            }
+            let distribution = if request.requires(5) {
+                time_distribution(record)
+            } else {
+                Vec::new()
+            };
+            batches
+                .push_values(&[
+                    V::Utf8(rule),
+                    count(record.executions)?,
+                    count(record.matches)?,
+                    count(record.failures)?,
+                    V::Float64(average_micros(record)),
+                    V::Float64Map(&distribution),
+                ])
+                .await?;
+        }
+        Ok(())
+    }
+}
+
+/// NaN before the first execution, as in Trino.
+fn average_micros(record: &SqlRuleRecord) -> f64 {
+    record.execution_nanos as f64 / record.executions as f64 / 1_000.0
+}
+
+/// The quantiles 0.0 to 0.99 in nanoseconds, all NaN before the first
+/// execution.
+fn time_distribution(record: &SqlRuleRecord) -> Vec<(f64, f64)> {
+    let quantiles: [f64; 100] = std::array::from_fn(|percent| percent as f64 / 100.0);
+    let times = (record.execution_times.quantiles(&quantiles))
+        .unwrap_or_else(|| vec![f64::NAN; quantiles.len()]);
+    quantiles.into_iter().zip(times).collect()
+}
+
+fn count(value: u64) -> Result<V<'static>, SystemTableError> {
+    i64::try_from(value)
+        .map(V::Int64)
+        .map_err(|_| SystemTableError::Internal("optimizer rule count exceeds bigint".into()))
 }
 
 struct WorkerNode {
@@ -183,7 +238,7 @@ impl WorkerSnapshot {
             .try_window_alias()
             .map_err(work_error)?
             .track_snapshot_bytes(0)
-            .map_err(work_error)?;
+            .map_err(|e| work_error(e.into()))?;
         Ok(Self {
             rows: Vec::new(),
             held,
@@ -202,16 +257,18 @@ impl WorkerSnapshot {
             let next = capacity
                 .max(1)
                 .checked_mul(2)
-                .ok_or_else(|| work_error(WorkError::ArithmeticOverflow))?;
+                .ok_or_else(|| work_error(StatementError::ArithmeticOverflow))?;
             let planned = array_layout::<WorkerNode>(next)?.size();
-            self.held.try_grow(planned as u64).map_err(work_error)?;
+            self.held
+                .try_grow(planned as u64)
+                .map_err(|e| work_error(e.into()))?;
             self.rows
                 .try_reserve_exact(next - self.rows.len())
                 .map_err(|_| control_error(CompileControlError::ResourceExhausted))?;
             let previous = array_layout::<WorkerNode>(capacity)?.size();
             self.held
                 .release_destroyed(previous as u64)
-                .map_err(work_error)?;
+                .map_err(|e| work_error(e.into()))?;
         }
         let id = self.copy_text(id)?;
         let version = self.copy_text(version)?;
@@ -229,7 +286,9 @@ impl WorkerSnapshot {
         let Some(text) = text else {
             return Ok(None);
         };
-        self.held.try_grow(text.len() as u64).map_err(work_error)?;
+        self.held
+            .try_grow(text.len() as u64)
+            .map_err(|e| work_error(e.into()))?;
         let mut copy = String::new();
         copy.try_reserve_exact(text.len())
             .map_err(|_| control_error(CompileControlError::ResourceExhausted))?;
@@ -238,7 +297,7 @@ impl WorkerSnapshot {
     }
 }
 
-fn work_error(error: WorkError) -> SystemTableError {
+fn work_error(error: StatementError) -> SystemTableError {
     control_error(CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
     ))
@@ -302,7 +361,7 @@ async fn emit_query(
         .admission
         .as_ref()
         .filter(|_| request.requires(5))
-        .map(|admission| [admission.group().as_str().to_owned()]);
+        .and_then(|admission| admission.group());
     batches
         .push_values(&[
             V::Utf8(row.query_id.as_str()),
@@ -310,7 +369,7 @@ async fn emit_query(
             row.user.as_ref().map(|value| value.as_str()).into(),
             row.source.as_ref().map(|value| value.as_str()).into(),
             row.query.as_ref().map(|value| value.as_str()).into(),
-            group.as_ref().map_or(V::Null, |path| V::Utf8List(path)),
+            group.map_or(V::Null, |path| V::Utf8List(path.segments())),
             selected(request, 6, Some(row.queued), millis)?,
             selected(request, 7, row.analysis, millis)?,
             selected(request, 8, row.planning, millis)?,
@@ -322,4 +381,36 @@ async fn emit_query(
             row.error.map(|error| error.name).into(),
         ])
         .await
+}
+
+/// White-box because the process adds up measured times, so no public entry
+/// can report a chosen one.
+#[cfg(test)]
+mod tests {
+    use super::{average_micros, time_distribution};
+    use novarocks_sql::compiler::SqlRuleRecord;
+
+    #[test]
+    fn rule_times_average_in_micros_and_distribute_in_nanos() {
+        let mut record = SqlRuleRecord::default();
+        assert!(average_micros(&record).is_nan());
+        let empty = time_distribution(&record);
+        assert_eq!(empty.len(), 100);
+        assert!(empty.iter().all(|(_, nanos)| nanos.is_nan()));
+
+        for micros in 1..=101 {
+            record.executions += 1;
+            record.execution_nanos += micros * 1_000;
+            record.execution_times.add(micros * 1_000);
+        }
+        assert_eq!(average_micros(&record), 51.0);
+        let times = time_distribution(&record);
+        let keys: Vec<_> = times.iter().map(|(quantile, _)| *quantile).collect();
+        assert_eq!(
+            (keys.len(), keys[0], keys[50], keys[99]),
+            (100, 0.0, 0.5, 0.99)
+        );
+        assert!(times.is_sorted_by(|left, right| left.0 < right.0 && left.1 <= right.1));
+        assert!((49_000.0..=53_000.0).contains(&times[50].1), "{times:?}");
+    }
 }

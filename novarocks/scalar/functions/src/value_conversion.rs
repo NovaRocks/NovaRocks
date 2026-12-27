@@ -27,32 +27,13 @@
 use crate::binding_control;
 mod pattern;
 mod typed;
-pub use pattern::Conversion;
-
-/// Only a selected ordinary widening preserves a predicate boundary. A TRY
-/// conversion with the same source and target still has its own semantics.
-pub fn is_lossless_temporal_widening(
-    function: &FunctionId,
-    selected: &FunctionBindingSelection,
-    source: &FunctionValueType,
-    target: &FunctionValueType,
-) -> bool {
-    let pattern = crate::authoring::ExactPattern::Conversion(Conversion::TemporalWiden);
-    Conversion::temporal(source, target, false) == Some(Conversion::TemporalWiden)
-        && (!source.nullable() || target.nullable())
-        && pattern.function_id().as_ref() == Ok(function)
-        && pattern.identity().as_ref() == Ok(&selected.overload)
-        && matches!(selected.argument_types.as_ref(), [FunctionArgumentType::Value(ty)] if ty == source)
-        && matches!(&selected.result_type, FunctionResultType::Scalar(ty) if ty == target)
-        && selected.aggregate.is_none()
-}
+pub use pattern::{Conversion, SketchDomain};
 
 use novarocks_scalar_types::{CompileCheckpoints, PureCompileControl};
 use std::sync::Arc;
 
 use crate::{
-    FunctionArgument, FunctionArgumentType, FunctionBindingError, FunctionBindingRequest,
-    FunctionBindingSelection, FunctionId, FunctionResultType, FunctionValueType,
+    FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionValueType,
     authoring::ExactPattern,
 };
 use arrow_schema::DataType;
@@ -118,6 +99,7 @@ fn recipe_family(
         target.data_type(),
     ) {
         (_, _, DataType::Null, _) => NullLift,
+        (_, ValueLogicalType::JsonPath, _, _) => TextJsonPath,
         (ValueLogicalType::LargeInt, _, _, dt) => match dt {
             DataType::Decimal128(..) | DataType::Decimal256(..) => LargeIntDecimal,
             DataType::Float32 | DataType::Float64 => LargeIntFloat,
@@ -267,6 +249,21 @@ fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueTy
             && Conversion::temporal(source, target, safe) == Some(id);
     }
     match id {
+        Conversion::BinaryToSketch(_)
+        | Conversion::TryBinaryToSketch(_)
+        | Conversion::SketchToBinary(_)
+        | Conversion::TrySketchToBinary(_)
+        | Conversion::SetDigestToHll
+        | Conversion::TrySetDigestToHll => {
+            let safe = matches!(
+                id,
+                Conversion::TryBinaryToSketch(_)
+                    | Conversion::TrySketchToBinary(_)
+                    | Conversion::TrySetDigestToHll
+            );
+            (target.nullable() || (!safe && !source.nullable()))
+                && Conversion::sketch(source, target, safe) == Some(id)
+        }
         Conversion::OpaqueBinary => typed::same_shape_pair(source, target, &mut || Ok(()))
             .ok()
             .flatten()
@@ -319,6 +316,11 @@ fn relation(id: Conversion, source: &FunctionValueType, target: &FunctionValueTy
                 && source.data_type() == &DataType::FixedSizeBinary(16)
                 && target.logical_type() == ValueLogicalType::Physical
                 && target.data_type() == &DataType::Utf8
+        }
+        Conversion::TextJsonPath | Conversion::TryTextJsonPath => {
+            crate::json_sql::is_text(source)
+                && target.logical_type() == ValueLogicalType::JsonPath
+                && (target.nullable() || (!source.nullable() && id == Conversion::TextJsonPath))
         }
         Conversion::TextLargeInt => {
             source.logical_type() == ValueLogicalType::Physical

@@ -20,8 +20,8 @@
 use crate::validation::{ValidationContext, validate_fragment_construction_after_admission};
 use crate::{
     Fragment, FragmentId, FragmentParts, FragmentSink, FragmentStructureError, NodeId,
-    PhysicalNode, PipelineDopDomain, PlanLimits, RuntimeFilterId, ValidationError,
-    ValidationErrors, ValueDef, ValueId,
+    PhysicalNode, PipelineDopDomain, RuntimeFilterId, ValidationError, ValidationErrors, ValueDef,
+    ValueId,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::BTreeMap;
@@ -52,11 +52,10 @@ impl Fragment {
     /// these boundaries do not attest its internal cooperative work or MEM grant.
     pub fn try_from_structure_observed(
         input: FragmentStructureInput,
-        limits: PlanLimits,
         control: &dyn PureCompileControl,
     ) -> Result<Self, FragmentStructureError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-        let result = Self::try_from_structure_in(input, limits, &mut work);
+        let result = Self::try_from_structure_in(input, &mut work);
         if matches!(&result, Err(FragmentStructureError::Control(_))) {
             return result;
         }
@@ -70,29 +69,9 @@ impl Fragment {
     /// request fallback. Full Package publication remains mandatory.
     pub fn try_from_structure_in(
         input: FragmentStructureInput,
-        limits: PlanLimits,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, FragmentStructureError> {
-        let mut errors = ValidationContext::for_construction(limits);
-        crate::builder::admit_structure_counts(
-            input.nodes.len(),
-            input.values.len(),
-            input
-                .nodes
-                .values()
-                .filter_map(|n| n.expressions.as_ref())
-                .map(|u| u.definitions().len())
-                .sum(),
-            input.runtime_filters.len(),
-            limits,
-            &mut errors,
-            work,
-        )?;
-        if !errors.is_empty() {
-            return Err(FragmentStructureError::Structure(
-                ValidationErrors::from_collector(errors),
-            ));
-        }
+        let mut errors = ValidationContext::for_construction();
         // Public maps preserve sparse keys, but each key must still name
         // its original definition. Mutable builders established this while
         // inserting; receiving ownership establishes it here before use.
@@ -142,9 +121,7 @@ impl Fragment {
             calls: crate::FrozenFragmentCalls::unpublished_empty(input.id),
         });
         work.flush()?;
-        let mut usage = crate::resource::CutResourcePreflight::new();
-        usage.add_fragment(&fragment, &mut errors);
-        usage.validate("fragment.structure.resources", &mut errors);
+        crate::resource::validate_fragment_types(&fragment, &mut errors);
         work.step()?;
         work.flush()?;
         if !errors.is_empty() {
@@ -153,14 +130,10 @@ impl Fragment {
             ));
         }
         work.flush()?;
-        let validation = validate_fragment_construction_after_admission(&fragment, limits);
+        let validation = validate_fragment_construction_after_admission(&fragment);
         work.step()?;
         work.flush()?;
         validation?;
         Ok(fragment)
     }
 }
-
-#[cfg(test)]
-#[path = "structure_input/tests.rs"]
-mod tests;

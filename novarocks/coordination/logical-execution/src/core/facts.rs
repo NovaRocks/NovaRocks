@@ -16,9 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::facts::{
-    AttemptFacts, LogicalFacts, LogicalPhase, LogicalSchemaState, ParticipationFacts,
-};
+use crate::facts::{AttemptFacts, LogicalFacts, LogicalPhase, LogicalSchemaState};
 impl<'a> LogicalFacts<'a> {
     pub(crate) fn new(core: &'a LogicalExecutionCore) -> Self {
         Self { core }
@@ -92,40 +90,20 @@ impl<'a> LogicalFacts<'a> {
         let attempt = &core.attempt;
         AttemptFacts {
             activation: attempt.activation,
-            participations: &attempt.participations,
+
             accepted_failure: core.state.accepted_failure(),
             backend_run_failure: attempt.backend_run_failure.as_ref(),
-            authority_open: !core.business_closed() && attempt.establish.authority_open(),
+            authority_open: !core.business_closed() && attempt.closing.is_none(),
             activated: attempt.activated,
             relay_started: attempt.relay_started,
-            all_participations_closed: attempt.stand_down.residual_resource_settled(),
-            remote_tracking_ended: attempt.stand_down.remote_tracking_ended(),
-            cleanup_complete: attempt
-                .convergence
-                .cleanup_complete(attempt.stand_down.progress()),
+            all_node_executions_closed: attempt.remote.closure_confirmed,
+            remote_tracking_ended: attempt.remote.tracking_complete,
+            cleanup_complete: attempt.cleanup_complete(),
             cleanup_path: attempt.convergence.selected_path(),
             cleanup_failure: attempt.convergence.failure(),
             remote_deadline: attempt.convergence.remote_deadline(),
             root_projection: attempt.root.as_ref().and_then(RootControl::accepted),
             delivery_root: core.visibility.root(attempt.activation),
         }
-    }
-    pub fn participation(
-        &self,
-        activation: AttemptActivationIdentity,
-        p: ParticipationRef,
-    ) -> Option<ParticipationFacts> {
-        let attempt = &self.core.attempt;
-        if attempt.activation != activation {
-            return None;
-        }
-        let snapshot = attempt.stand_down.snapshot(p)?;
-        Some(ParticipationFacts {
-            closure: snapshot.closure,
-            abort_operation: snapshot.identity.map(|i| i.operation_id),
-            abort_issue_state: snapshot.issue_state,
-            abort_authorizations: snapshot.authorizations,
-            current_abort_action: snapshot.current_action,
-        })
     }
 }

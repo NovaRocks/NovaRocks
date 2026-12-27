@@ -16,171 +16,23 @@
 // under the License.
 
 //! Large snapshots cross the real FE fact rounds and funded package encoder,
-//! the funded receiver, LocalCompiler, and actual compiled pipeline.
-//! The collector substitutes only the producer's external sink; socket delivery
-//! and distributed admission remain separate integration obligations.
+//! including the exact on-wire package. Server tests exercise the actual receiver.
+
 use super::completion::{NoExternalScans, request};
 use super::*;
-use arrow::{
-    array::{Array, StringViewArray},
-    datatypes::DataType,
-};
-use novarocks_plan_codec::physical_package_v2::{PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits};
-use novarocks_query::{
-    preparation::{FinalPlanCompletionDriver, ReadAccessSink},
-    system_tables::{SystemTableRegistration, SystemTableRegistry, SystemTableScope},
-};
-use novarocks_scalar_types::FunctionValueType;
-use novarocks_sql::{
-    compiler::*,
-    system_table::{SystemTableBinding, SystemTableColumn},
-};
-use prost::Message;
+use arrow::array::{Array, StringViewArray};
+use novarocks_query::preparation::{FinalPlanCompletionDriver, ReadAccessSink};
+
+use novarocks_sql::compiler::*;
 use std::collections::BTreeMap;
 
-fn registry(entries: usize, padding: &str) -> Arc<SystemTableRegistry> {
-    let columns: Arc<[SystemTableColumn]> = Arc::from([SystemTableColumn {
-        name: "value".into(),
-        hidden: false,
-        value_type: FunctionValueType::new(DataType::Utf8, false),
-    }]);
-    Arc::new(
-        SystemTableRegistry::try_new((0..entries).map(|index| SystemTableRegistration {
-            scope: SystemTableScope::System,
-            schema: "runtime".into(),
-            table: format!("entry_{index:05}_{padding}"),
-            columns: columns.clone(),
-            key_columns: Arc::from([]),
-        }))
-        .unwrap(),
-    )
-}
-fn functions() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
-}
-fn receive_and_run(
-    bytes: &[u8],
-    control: &SqlCompileControl,
-) -> Vec<novarocks_execution::exec::chunk::Chunk> {
-    use novarocks_execution::runtime::{
-        execution_runtime::{ExchangeFlowLimits, ExecutionRuntime, ExecutionRuntimeConfig},
-        function_set::ExecutionFunctionSetBuilder,
-        mem_tracker::MemTracker,
-        query_memory::QueryMemoryBinding,
-    };
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
-    use novarocks_native_adapter::worker_task_execution::*;
-    let manager =
-        Arc::new(LocalMemoryManager::for_worker(512 << 20, 128 << 20, 256 << 20).unwrap());
-    let execution =
-        QueryExecutionId::new(QueryId::new(53, 65536), AttemptId::new(1).unwrap()).unwrap();
-    let query = manager
-        .open_query(ExternalRef::new(53, 65536), None)
-        .unwrap();
-    let scope = query
-        .open_memory_scope(
-            &Arc::new(AttemptMemoryLimit::new()),
-            MemoryConsumer::Stage(1),
-        )
-        .unwrap();
-    let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
-    let task = novarocks_execution_types::TaskIdentity::new(
-        execution,
-        StageId::new(1).unwrap(),
-        TaskId::new(1).unwrap(),
-        novarocks_cluster_types::testkit::worker_process_id(),
-    );
-    let original = node_test_support::RpcNodePreparation::new(task);
-    let loan = original.loan();
-    let mut type_journal = TypeMaterializationJournal::default();
-    let mut project_journal = ProjectMetadataJournal::default();
-    let mut type_host = TypeMaterializationHost::new(&loan, &mut type_journal);
-    let mut project_host = ProjectMetadataHost::new(&loan, &mut project_journal);
-    let model =
-        novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(control)
-            .unwrap();
-    let providers =
-        novarocks_connector_api::PureProviderProgramCatalog::<std::convert::Infallible>::try_new(
-            &[],
-            vec![],
-            control,
-        )
-        .unwrap();
-    let compiler = CompiledPackageInterpreter::new(
-        model,
-        PackageDecodeLimits::FROZEN,
-        Arc::new(functions()),
-        Arc::new(providers),
-    );
-    let tracker = MemTracker::new_root("system snapshot component");
-    tracker.install_limit_once(256 << 20).unwrap();
-    let received = binding
-        .run_attributed(|| {
-            compile_rpc_package_with_metadata_hosts_for_test(
-                &compiler,
-                bytes,
-                CompiledTaskOptions {
-                    pipeline_dop: NonZeroUsize::MIN,
-                },
-                tracker.clone(),
-                control,
-                &mut type_host,
-                &mut project_host,
-            )
-            .unwrap()
-        })
-        .unwrap();
-    binding.check_publication().unwrap();
-    let mut builder = ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-        .unwrap();
-    let runtime = Arc::new(
-        ExecutionRuntime::new_worker(
-            ExecutionRuntimeConfig {
-                driver_threads: 1,
-                driver_time_slice:
-                    novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
-                exchange_send_buffer_bytes: 1 << 20,
-                partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1 << 20,
-                local_exchange_max_buffered_rows: 4096,
-                runtime_filter_scan_wait_time_ms_override: None,
-                runtime_filter_wait_timeout_ms_override: None,
-                sink_io_worker_threads: 1,
-                sink_io_max_blocking_threads: 1,
-            },
-            Arc::new(builder.seal().unwrap()),
-            manager,
-            ExchangeFlowLimits::default(),
-        )
-        .unwrap(),
-    );
-    let chunks = novarocks_execution::exec::pipeline::executor::run_compiled_component_for_test(
-        Arc::new(received.into_local_program_for_test()),
-        runtime.clone(),
-        tracker,
-    )
-    .unwrap();
-    runtime.shutdown_driver_execution().unwrap();
-    runtime.shutdown_sink_io().unwrap();
-    // Retain the original preparation loan through real driver and sink shutdown.
-    drop(loan);
-    drop(original);
-    chunks
-}
-async fn round_trip(rows: usize, padding_bytes: usize) {
-    let padding = "a".repeat(padding_bytes);
-    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let standard_rows = SystemTableRegistry::try_new([])
-        .unwrap()
-        .declarations(&SystemTableBinding::System)
-        .count();
+async fn freeze_listing(rows: usize, padding_bytes: usize) {
+    let (registry, expected_names) = crate::test_encoding::listing_for_test(rows, padding_bytes);
+    let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
     let fixture = Fixture::new_in(
-        &provider,
+        &connector,
         ResultWindowClass::Client,
-        registry(rows - standard_rows, &padding),
+        registry,
         Duration::from_secs(30),
     )
     .await;
@@ -207,6 +59,7 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
         Duration::from_secs(30),
         driver.complete(
             request(
+                &[&crate::fixtures::functions::Identity],
                 "SELECT table_name FROM system.information_schema.tables",
                 SqlCompileIntent::Query,
                 control.clone(),
@@ -225,13 +78,10 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
         &completed,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        PACKAGE_ADMISSION_FIXTURE.plan_limits,
         &control,
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-        PACKAGE_ADMISSION_FIXTURE,
-    );
+    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
     let mut producers = 0;
     for package in packages.values() {
         let Some(source_batches) = package
@@ -267,12 +117,10 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
             )
             .unwrap();
         assert_eq!(window.retained_payload_bytes(), before);
-        let envelope =
-            novarocks_proto::novarocks::FrozenFragment::decode(artifact.content().bytes().clone())
-                .unwrap();
+        let package = artifact.content().bytes();
         if padding_bytes != 0 {
             assert!(
-                envelope.package.len() > 16 << 20,
+                package.len() > 16 << 20,
                 "this real FE package crosses the retired descriptor ceiling"
             );
             assert!(
@@ -281,57 +129,45 @@ async fn round_trip(rows: usize, padding_bytes: usize) {
                 "default RPC message geometry includes the indivisible package"
             );
         }
-        let chunks = receive_and_run(&envelope.package, &control);
-        assert_eq!(
-            chunks.iter().map(|chunk| chunk.len()).collect::<Vec<_>>(),
-            sizes,
-            "the actual compiled Source keeps every original batch"
-        );
-        for (chunk, original) in chunks.iter().zip(source_batches.iter()) {
-            let column = chunk
-                .record_batch()
+        assert!(!package.is_empty());
+        let mut expected = expected_names.iter();
+        for batch in source_batches.iter() {
+            let names = batch
                 .column(0)
                 .as_any()
                 .downcast_ref::<StringViewArray>()
                 .unwrap();
-            let original = original
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringViewArray>()
-                .unwrap();
-            assert_eq!(column.null_count(), 0);
-            assert!(
-                column.iter().eq(original.iter()),
-                "the compiled cursor preserves every projected table name"
-            );
+            assert_eq!(names.null_count(), 0);
+            for name in names.iter() {
+                assert_eq!(name, expected.next().map(String::as_str));
+            }
         }
-        drop(chunks);
-        drop(envelope);
+        assert_eq!(expected.next(), None);
         drop(artifact);
     }
     assert_eq!(producers, 1);
-    assert!(provider.calls().is_empty());
+    assert!(connector.calls().is_empty());
     drop(packages);
     drop(completed);
     drop(driver);
     drop(facts);
     drop(cpu);
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }
 #[tokio::test]
-async fn original_fe_snapshot_65536_rows_reaches_funded_receiver_and_actual_cursor() {
-    round_trip(65_536, 0).await;
+async fn original_fe_snapshot_65536_rows_freezes_original_batches() {
+    freeze_listing(65_536, 0).await;
 }
 #[tokio::test]
-async fn original_fe_system_package_above_16_mib_reaches_funded_receiver_and_actual_cursor() {
-    round_trip(32_768, 512).await;
+async fn original_fe_system_package_above_16_mib_freezes_original_batches() {
+    freeze_listing(32_768, 512).await;
 }
 
 #[tokio::test]
 async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
-    let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-    let fixture = Fixture::new(&provider, ResultWindowClass::Client).await;
+    let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+    let fixture = Fixture::new(&connector, ResultWindowClass::Client).await;
     let source = fixture.source();
     let declaration = match source.owners.system_relations().declare(
         &novarocks_sql::system_table::SystemTableBinding::System,
@@ -358,11 +194,11 @@ async fn wide_system_value_survives_materialization_and_snapshot_handoff() {
         .unwrap();
     assert_eq!(names.len(), 1);
     assert_eq!(names.value(0).as_bytes(), input.as_bytes());
-    let held = fixture.control.result_handles().snapshot().current_bytes[1];
+    let held = fixture.control.results.clone().snapshot().current_bytes[1];
     assert!(held >= input.len() as u64);
     drop(snapshot);
-    assert!(fixture.control.result_handles().snapshot().current_bytes[1] < held);
-    assert!(provider.calls().is_empty());
+    assert!(fixture.control.results.clone().snapshot().current_bytes[1] < held);
+    assert!(connector.calls().is_empty());
     drop(source);
-    fixture.finish(false).await;
+    fixture.finish().await;
 }

@@ -23,7 +23,7 @@ import "value_type.proto";
 package novarocks.connector.iceberg;
 
 // Iceberg owns this complete private read format. The public connector
-// envelope carries provider, catalog generation and category. Split
+// envelope carries connector, catalog generation and category. Split
 // scheduling facts (weight, reachability, addresses, affinity and retained
 // estimate) stay in the public split carrier and are deliberately absent here.
 
@@ -104,6 +104,15 @@ message Bound {
 }
 
 message Range {
+  reserved 1, 2;
+  reserved "low", "high";
+  oneof kind {
+    Value point = 3;
+    RangeInterval interval = 4;
+  }
+}
+
+message RangeInterval {
   Bound low = 1;
   Bound high = 2;
 }
@@ -216,7 +225,8 @@ message IcebergTableHandle {
   map<int32, string> scalar_integer_domains = 16;
   reserved 17;
   reserved "frozen_cow_source";
-  map<int32, string> nominal_declarations = 18;
+  reserved 18;
+  reserved "nominal_declarations";
   optional string mutation_partition_type_json = 19;
   optional string aggregate_state_owner_uuid = 20;
 }
@@ -231,7 +241,8 @@ message TableChangesFunctionHandle {
   reserved "start_snapshot_id", "end_snapshot_id";
   TableChangesReadIdentity read_identity = 7;
   map<int32, string> scalar_integer_domains = 8;
-  map<int32, string> nominal_declarations = 9;
+  reserved 9;
+  reserved "nominal_declarations";
 }
 
 message TableChangesReadIdentity {
@@ -251,7 +262,8 @@ message IcebergChangeWindowHandle {
   map<int32, string> partition_spec_jsons = 7;
   optional IcebergReadDomain from_read_domain = 8;
   optional IcebergReadDomain to_read_domain = 9;
-  map<int32, string> nominal_declarations = 10;
+  reserved 10;
+  reserved "nominal_declarations";
   optional string aggregate_state_owner_uuid = 11;
 }
 
@@ -356,7 +368,8 @@ message IcebergDeleteFile {
 }
 
 message IcebergSplit {
-  optional IcebergReadDomain read_domain = 14;
+  reserved 14;
+  reserved "read_domain";
   string path = 1;
   int64 start = 2;
   int64 length = 3;

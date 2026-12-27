@@ -41,6 +41,16 @@ pub struct SessionEffects {
     prepared_statements: Vec<PreparedStatementEffect>,
 }
 impl SessionEffects {
+    pub async fn check_access(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+    ) -> novarocks_access_control::AccessResult {
+        for property in &self.properties {
+            property.check_access(access).await?;
+        }
+        Ok(())
+    }
+
     pub fn catalog_schema(&self) -> Option<&SetCatalogSchema> {
         self.catalog_schema.as_ref()
     }

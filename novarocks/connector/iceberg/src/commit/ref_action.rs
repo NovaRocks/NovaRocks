@@ -55,7 +55,7 @@ pub enum RefAction {
     },
 }
 
-/// Lower a provider-independent reference action into the Iceberg commit
+/// Lower a connector-independent reference action into the Iceberg commit
 /// primitive after validating the pinned table metadata.
 pub fn lower_ref_action(
     action: novarocks_connector_api::connector::ConnectorRefAction,

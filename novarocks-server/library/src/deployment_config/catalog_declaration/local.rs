@@ -36,9 +36,9 @@ use crate::deployment_config::references::EnvNamespaces;
 use crate::deployment_config::report::RuntimeState;
 use crate::deployment_config::value::ResolvedText;
 
-mod provider;
+mod connector;
 
-/// Role-local inputs for Provider preflight. Property values remain private
+/// Role-local inputs for Connector preflight. Property values remain private
 /// and retain the source of each substituted span.
 pub struct IcebergRoleInputs {
     role: ClusterRole,
@@ -78,7 +78,7 @@ impl IcebergRoleInputs {
         self.vended
     }
 
-    pub fn for_provider(&self, key: &str) -> Option<IcebergDeploymentText<'_>> {
+    pub fn for_connector(&self, key: &str) -> Option<IcebergDeploymentText<'_>> {
         let property = self.properties.get(key)?;
         Some(IcebergDeploymentText {
             value: property.text.for_owner(),
@@ -181,7 +181,7 @@ impl PreparedIcebergDeclaration {
     }
 
     /// Bind the effective modules and resolve only the current role's inputs.
-    /// The caller passes the same frozen declaration to the Provider so local
+    /// The caller passes the same frozen declaration to the Connector so local
     /// resolution cannot change the public handle, scopes, or allowed origins.
     pub fn resolve_role_inputs(
         &self,
@@ -240,11 +240,22 @@ impl PreparedIcebergDeclaration {
             if let Some(value) = resolver.value(REST_VENDING)? {
                 iceberg::validate(REST_VENDING, value, profile)
                     .map_err(|error| self.error(REST_VENDING, &error.to_string()))?;
-                profile.vended = parse_boolean(value).expect("Provider validated the Boolean");
+                profile.vended = parse_boolean(value).expect("Connector validated the Boolean");
             }
         }
         let IcebergProfile { oauth2, vended, .. } = profile;
 
+        let file_security = iceberg::file_security(resolver.value("iceberg.security")?)
+            .map_err(|error| self.error("iceberg.security", &error.to_string()))?;
+        if file_security && !self.properties.contains_key("security.config-file") {
+            return Err(self.error("iceberg.security", "FILE requires security.config-file"));
+        }
+        // The FILE module is independent of catalog backend and filesystem.
+        // Both its local and HTTP bindings register the same three keys.
+        let file_profile = match role {
+            ClusterRole::Coordinator => "iceberg-file-local-coordinator",
+            ClusterRole::Worker => "iceberg-file-local-worker",
+        };
         let active = profile_id(role, kind, s3_enabled, oauth2);
         let alternatives = self.alternate_profiles(role, kind, s3_enabled);
         let mut not_applied = BTreeMap::new();
@@ -252,6 +263,20 @@ impl PreparedIcebergDeclaration {
             if resolver.local.contains_key(key) {
                 continue;
             }
+            if key.starts_with("access-control.") {
+                return Err(self.error(
+                    key,
+                    "custom authorization HTTP client settings are unsupported",
+                ));
+            }
+            let binding_profile = if iceberg::FILE_SECURITY_KEYS.contains(&key.as_str()) {
+                if !file_security {
+                    return Err(self.error(key, "requires iceberg.security=FILE"));
+                }
+                file_profile
+            } else {
+                &active
+            };
             let rule = iceberg::role_use(key, profile);
             let source = iceberg::source(key);
             if source == Some(CatalogPropertySource::Extension)
@@ -275,7 +300,9 @@ impl PreparedIcebergDeclaration {
                 let binding = registry
                     .upstream
                     .keys_for(Domain::Catalog, key)
-                    .find(|entry| entry.kind == KeyKind::Canonical && entry.applies_to(&active));
+                    .find(|entry| {
+                        entry.kind == KeyKind::Canonical && entry.applies_to(binding_profile)
+                    });
                 let Some(binding) = binding else {
                     if registry
                         .upstream

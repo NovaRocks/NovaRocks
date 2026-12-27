@@ -24,16 +24,15 @@ import sys
 
 from .compose import compose
 from .dispositions import Dispositions
-from .materials import read_sql
+from .materials import MaterialError, read_sql
 from .model import Attempt, Scope, UnitKey
 
 
-def classify(path, dispositions=None, admission_membership=False):
+def classify(path, dispositions=None, scope_name="default"):
     path = Path(path)
     disposition = dispositions if isinstance(dispositions, Dispositions) else Dispositions(dispositions)
-    observations, errors = read_sql(path, path.stem)
     # Selection is authoritative even when execution has no terminal records.
-    records = []
+    records, errors = [], []
     try:
         for line in path.read_bytes().splitlines(keepends=True):
             if not line.endswith(b'\n'):
@@ -43,7 +42,27 @@ def classify(path, dispositions=None, admission_membership=False):
         errors.append(str(error))
     run = records[0] if records and records[0].get('kind') == 'run' else {}
     run_id = (run.get('verification_run') or {}).get('run_id') or path.stem
-    selection = next((row for row in records if row.get('kind') == 'selection'), {})
+    # Each launch selects its own part of a suite and closes that lifecycle
+    # independently. Require all launches without merging their evidence.
+    selections = [row for row in records if row.get('kind') == 'selection']
+    scopes = []
+    for index, selection in enumerate(selections, 1):
+        for suite in selection.get('suites', []):
+            key = 'sql-suite:' + suite['suite']
+            if len(selections) > 1:
+                # The local scope distinguishes selection records. read_sql
+                # validates the native batch IDs, including duplicates.
+                key += f":selection:{index}"
+            units = tuple(UnitKey('sql-case', suite['suite'] + '/' + case['case'])
+                          for case in suite['cases'])
+            if units:
+                scopes.append(Scope(key, units))
+    try:
+        observations, native_errors = read_sql(path, path.stem, scopes)
+        errors.extend(native_errors)
+    except MaterialError as error:
+        errors.append(str(error))
+        observations = []
     # A code observed while a negative oracle fails is not a direct refusal.
     # Other failed oracles remain independent facts after the primary refusal;
     # missing oracles alone are not failures because the refusal may stop work.
@@ -54,31 +73,24 @@ def classify(path, dispositions=None, admission_membership=False):
         executed = oracle.get('executed', []) if isinstance(oracle, Mapping) else []
         failed = [value for value in executed
                   if value.get('outcome') == 'fail']
-        if failed:
+        if failed and (not observation.detail.get('sql_evidence_version') or 'assertion' in observation.detail.get('failure_sources', [])):
             key = (str(observation.unit), observation.lifecycle, observation.ref)
             assertion_failures[key] = failed
             # G15 also supports an exact registered result mismatch. Its own
             # failed result oracle is the primary fact, not another failure.
             primary = observation.failure or {}
-            covered = primary.get('class') == 'mismatch' and disposition.match(observation)
+            covered = primary.get('class') == 'mismatch'
             independent = [value for value in failed if not (
                 covered and value.get('kind') == 'result_set'
                 and value.get('step') == primary.get('statement_index'))]
             if independent:
                 independent_assertions[key] = independent
-    scopes = []
-    for suite in selection.get('suites', []):
-        units = tuple(UnitKey('sql-case', suite['suite'] + '/' + case['case']) for case in suite['cases'])
-        if not units:
-            continue
-        # Local CI is a rehearsal. It does not mint formal-attempt authority.
-        scopes.append(Scope('sql-suite:' + suite['suite'], units))
     attempt = Attempt(path.stem, run_id, observations, current=True, errors=errors)
     composition = compose({'run_id': run_id}, 'dev', [attempt], scopes, disposition)
-    # A local admission rehearsal uses the same membership exclusions while
-    # retaining its local source. It never enters the formal observation pool.
+    unsafe = {obs.unit for obs in observations if obs.detail.get('sql_evidence_version')
+              and (obs.applicability != 'canonical' or obs.cleanup != 'ok')}
     excluded = {unit: disposition.excluded(unit) for scope in scopes for unit in scope.units
-                if admission_membership and disposition.excluded(unit)}
+                if scope_name != 'full' and unit not in unsafe and disposition.excluded(unit)}
     gate_scopes = [Scope(scope.key, tuple(unit for unit in scope.units if unit not in excluded),
                          initial_state=scope.initial_state) for scope in scopes
                    if any(unit not in excluded for unit in scope.units)]
@@ -105,11 +117,16 @@ def classify(path, dispositions=None, admission_membership=False):
                 status = 'EXPIRED_KNOWN_FAILURE' if expired.match(native) else 'NEW_FAILURE'
             rows.append({'unit':str(unit),'suite':unit.id.split('/',1)[0],'case':unit.id.split('/',1)[1],
                 'status':'QUARANTINED' if unit in excluded else status, 'raw_status':status,
-                'native_failure':raw['category']=='counterexample' and raw['record_complete'] and raw['terminated'],
+                'native_failure':raw['record_complete'] and raw['terminated'] and (
+                    raw['category']=='counterexample' or 'assertion' in raw['detail'].get('failure_sources', [])),
+                'failure_sources': raw['detail'].get('failure_sources', []),
+                'disposition':excluded.get(unit) or raw.get('disposition'),
                 'failure':raw.get('failure'),'ref':raw['ref']})
     status = 'FAIL'
     cleanup_ok = not any(item['cleanup_obligations'] for item in composition['scopes'])
-    if scopes and (gate['layer_ok'] or (excluded and not gate_scopes)) and cleanup_ok and not errors:
+    complete = all(obs.record_complete and obs.terminated and obs.applicability == 'canonical'
+                   and obs.result in ('pass', 'fail') for obs in observations)
+    if complete and len(observations) == sum(len(scope.units) for scope in scopes) and scopes and (gate['layer_ok'] or (excluded and not gate_scopes)) and cleanup_ok and not errors:
         status = 'UNEXPECTED_PASS' if any(row['status'] == 'STALE_KNOWN_FAILURE' for row in rows) else 'KNOWN_FAIL' if any(item['verdict'] == 'known_failure' for item in gate['scopes']) else 'PASS'
     end = next((row for row in reversed(records) if row.get('kind') == 'end'), {})
     # A single-invocation summary additionally describes the actual invocation.
@@ -123,27 +140,28 @@ def classify(path, dispositions=None, admission_membership=False):
         status = 'FAIL'
     strict_failures = [
         {'unit':unit, 'lifecycle':lifecycle, 'ref':ref, 'failed_oracles':failed}
-        for (unit, lifecycle, ref), failed in independent_assertions.items()
-        if UnitKey.parse(unit) not in excluded]
+        for (unit, lifecycle, ref), failed in independent_assertions.items()]
     strict_failures += [{'suite':row.get('suite'), 'init':row['init']}
                         for row in records if row.get('kind') == 'suite'
                         and row.get('init', {}).get('status') == 'failed']
-    if strict_failures:
+    if any((obs.failure or {}).get('additional_failures') for obs in observations):
+        errors.append("multiple failures cannot be disposed as one assertion")
+    if errors or strict_failures or (scope_name == 'full' and end.get('exit_code') != 0):
         status = 'FAIL'
     return {'schema':1,'status':status,'rows':rows,'errors':errors,'composition':composition,
             'strict_failures':strict_failures,
-            'membership':{'layer':'admission' if admission_membership else 'dev',
-                          'excluded':{str(unit):entry for unit,entry in excluded.items()}},
-            'native_exit_code':end.get('exit_code'),'source':'local-rehearsal'}
+            'scope':scope_name, 'policy':'full' if scope_name == 'full' else 'default',
+            'excluded':{str(unit):entry for unit,entry in excluded.items()},
+            'native_exit_code':end.get('exit_code'),'source':str(path)}
 
 
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--results', type=Path, required=True)
     parser.add_argument('--dispositions', type=Path, required=True)
-    parser.add_argument('--admission-membership', action='store_true')
+    parser.add_argument('--scope', choices=('default','partial','full'), default='default')
     options = parser.parse_args(argv)
-    result = classify(options.results, Dispositions.read(options.dispositions), options.admission_membership)
+    result = classify(options.results, Dispositions.read(options.dispositions), options.scope)
     print(json.dumps(result, sort_keys=True))
     return 0 if result['status'] in ('PASS', 'KNOWN_FAIL') else 1
 

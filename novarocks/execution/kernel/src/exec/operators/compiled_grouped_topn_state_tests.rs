@@ -22,8 +22,10 @@
 //! use existing tracker/control APIs, and add no performance or product hook.
 
 use super::*;
-use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
-use arrow::array::{BinaryArray, ListArray};
+use crate::exec::pipeline::test_driver::TestDriver;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use arrow::array::ListArray;
 use novarocks_functions::AggregateStateMemoryPolicy;
 
 const N_ROWS: &[(Option<i64>, Option<i128>)] = &[
@@ -52,7 +54,7 @@ const N_ROWS: &[(Option<i64>, Option<i128>)] = &[
     (Some(1), None),
     (Some(1), Some(-11)),
 ];
-fn n_fixture(limit: usize) -> Fixture {
+pub(super) fn n_fixture(limit: usize) -> Fixture {
     let rows = N_ROWS
         .iter()
         .map(|(key, value)| {
@@ -71,7 +73,7 @@ fn n_fixture(limit: usize) -> Fixture {
     fixture_with_calls(&[int64(true)], &rows, &[(0, true, true)], limit, true)
 }
 type NOutput = (Option<i64>, Option<Vec<i128>>, Option<Vec<i128>>);
-fn n_oracle(limit: usize) -> Vec<NOutput> {
+pub(super) fn n_oracle(limit: usize) -> Vec<NOutput> {
     let mut groups = BTreeMap::<Option<i64>, Vec<i128>>::new();
     for &(key, value) in N_ROWS {
         let values = groups.entry(key).or_default();
@@ -90,7 +92,7 @@ fn n_oracle(limit: usize) -> Vec<NOutput> {
         })
         .collect()
 }
-fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
+pub(super) fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
     let mut result = Vec::new();
     for chunk in chunks {
         let keys = chunk
@@ -150,8 +152,8 @@ fn n_results(chunks: &[Chunk]) -> Vec<NOutput> {
     result.sort_by_key(|(key, _, _)| *key);
     result
 }
-fn populated_n_consumer(f: &Fixture, tracker: Arc<MemTracker>) -> GroupedTopNStep {
-    let factory = CompiledGroupedTopNProcessorFactory::try_new(
+pub(super) fn populated_n_consumer(f: &Fixture, tracker: Arc<LayoutProbe>) -> GroupedTopNStep {
+    let factory = GroupedTopNOperatorFactory::try_new(
         Arc::clone(&f.program),
         f.grouped,
         Arc::new(RuntimeErrorState::default()),
@@ -163,11 +165,15 @@ fn populated_n_consumer(f: &Fixture, tracker: Arc<MemTracker>) -> GroupedTopNSte
             AggregateStateMemoryPolicy::AllocationTracked
         );
     }
-    let mut processor = factory.processor();
-    processor.set_mem_tracker(tracker);
-    prepare_typed_fixture_operator(&mut processor);
+    let mut operator = factory.create_operator();
+    operator
+        .kernel_for_test_mut()
+        .control
+        .observe_allocations(tracker.clone());
+
+    prepare_typed_fixture_operator(&mut operator);
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(&mut processor, &state);
+    let mut calls = TestDriver::new(&mut operator, &state);
     let mut saw_heap = false;
     for offset in (0..N_ROWS.len()).step_by(3) {
         for chunk in partial_chunks(f, offset, 3) {
@@ -191,11 +197,11 @@ fn populated_n_consumer(f: &Fixture, tracker: Arc<MemTracker>) -> GroupedTopNSte
     }
     assert!(saw_heap, "exercise original populated HostVec state");
     drop(calls);
-    processor
+    operator
 }
-fn drain(processor: &mut GroupedTopNStep) -> Vec<Chunk> {
+fn drain(operator: &mut GroupedTopNStep) -> Vec<Chunk> {
     let state = RuntimeState::default();
-    let mut calls = TestDriver::new(processor, &state);
+    let mut calls = TestDriver::new(operator, &state);
     calls.signal_eos().unwrap();
     calls.collect_until_finished().unwrap()
 }
@@ -204,14 +210,14 @@ fn drain(processor: &mut GroupedTopNStep) -> Vec<Chunk> {
 fn compiled_grouped_topn_largeint_n_states_evict_and_finalize_all_retained_contributions() {
     for limit in [1, 2, 3] {
         let f = n_fixture(limit);
-        let tracker = MemTracker::new_root("grouped-variable-n-state");
-        let mut processor = populated_n_consumer(&f, tracker.clone());
-        let intermediate = drain(&mut processor);
-        let final_tracker = MemTracker::new_root("final-variable-n-state");
+        let tracker = LayoutProbe::new("grouped-variable-n-state");
+        let mut operator = populated_n_consumer(&f, tracker.clone());
+        let intermediate = drain(&mut operator);
+        let final_tracker = LayoutProbe::new("final-variable-n-state");
         let output = final_chunks_tracked(&f, intermediate, final_tracker.clone());
         assert_eq!(n_results(&output), n_oracle(limit));
         drop(output);
-        drop(processor);
+        drop(operator);
         drop(f);
         assert_eq!(tracker.current(), 0);
         assert_eq!(final_tracker.current(), 0);
@@ -219,138 +225,16 @@ fn compiled_grouped_topn_largeint_n_states_evict_and_finalize_all_retained_contr
 }
 
 #[test]
-fn compiled_grouped_topn_actual_n_intermediate_buffer_keeps_original_stock_until_last_alias() {
-    let f = n_fixture(3);
-    let tracker = MemTracker::new_root("grouped-n-intermediate-alias");
-    let mut processor = populated_n_consumer(&f, tracker.clone());
-    let output = drain(&mut processor);
-    let populated = output
-        .iter()
-        .find(|chunk| !chunk.record_batch().column(0).is_null(0))
-        .unwrap();
-    let states = populated
-        .record_batch()
-        .column(1)
-        .as_any()
-        .downcast_ref::<BinaryArray>()
-        .unwrap();
-    let alias = states.to_data().buffers()[1].clone();
-    drop(output);
-    drop(processor);
-    drop(f);
-    assert!(
-        tracker.current() > 0,
-        "actual Intermediate payload still owns its original custody"
-    );
-    std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(tracker.current(), 0);
-}
-
-#[test]
-fn compiled_grouped_topn_actual_n_final_child_keeps_original_stock_until_last_alias() {
-    let f = n_fixture(3);
-    let grouped_tracker = MemTracker::new_root("grouped-before-n-final-alias");
-    let mut processor = populated_n_consumer(&f, grouped_tracker.clone());
-    let intermediate = drain(&mut processor);
-    let final_tracker = MemTracker::new_root("n-final-child-alias");
-    let output = final_chunks_tracked(&f, intermediate, final_tracker.clone());
-    assert_eq!(n_results(&output), n_oracle(3));
-    let lists = output
-        .iter()
-        .map(|chunk| {
-            chunk
-                .record_batch()
-                .column(1)
-                .as_any()
-                .downcast_ref::<ListArray>()
-                .unwrap()
-        })
-        .find(|lists| !lists.values().is_empty())
-        .unwrap();
-    let child = lists.values().clone();
-    let alias = child.to_data().buffers()[0].clone();
-    drop(child);
-    drop(output);
-    drop(processor);
-    drop(f);
-    assert_eq!(grouped_tracker.current(), 0);
-    assert!(
-        final_tracker.current() > 0,
-        "actual Final child still owns its original custody"
-    );
-    std::thread::spawn(move || drop(alias)).join().unwrap();
-    assert_eq!(final_tracker.current(), 0);
-}
-
-#[test]
-fn compiled_grouped_topn_populated_n_state_drop_cancel_and_host_refusal_release_real_owners() {
-    let f = n_fixture(3);
-    let tracker = MemTracker::new_root("grouped-n-drop");
-    let processor = populated_n_consumer(&f, tracker.clone());
-    assert!(tracker.current() > 0);
-    drop(processor);
-    assert_eq!(
-        tracker.current(),
-        0,
-        "actual state Drop, without cancel flag"
-    );
-
-    let tracker = MemTracker::new_root("grouped-n-cancel");
-    let mut processor = populated_n_consumer(&f, tracker.clone());
-    assert!(tracker.current() > 0);
-    processor.cancel();
-    let closed = processor.drive_for_test(&RuntimeState::default()).unwrap();
-    assert!(matches!(closed.next, NextStep::Finished));
-    assert!(closed.output.is_none());
-    assert_eq!(tracker.current(), 0);
-    processor.close().unwrap();
-    assert!(
-        processor
-            .drive_for_test(&RuntimeState::default())
-            .map(|step| step.output)
-            .unwrap()
-            .is_none()
-    );
-    assert!(
-        processor.kernel_for_test().failed.is_none(),
-        "mechanical exit does not invent a Task cancellation cause"
-    );
-
-    let tracker = MemTracker::new_root("grouped-n-host-refusal");
-    let mut processor = populated_n_consumer(&f, tracker.clone());
-    tracker.install_limit_once(tracker.current() + 1).unwrap();
-    let next = partial_chunks(&f, 0, 3).remove(0);
-    let state = RuntimeState::default();
-    let error = TestDriver::new(&mut processor, &state)
-        .input_without_output(next)
-        .unwrap_err();
-    assert_eq!(
-        error.cause(),
-        &ExecutionFailureCause::Kernel(KernelFailure::ResourceExhausted)
-    );
-    assert_eq!(tracker.current(), 0);
-    assert!(processor.drive_for_test(&RuntimeState::default()).is_err());
-    assert_eq!(
-        processor
-            .drive_for_test(&RuntimeState::default())
-            .map(|step| step.output)
-            .unwrap_err(),
-        error
-    );
-    processor.close().unwrap();
-}
-
-#[test]
 fn compiled_grouped_topn_full_values_pipeline_uses_real_builder_and_joins_before_return() {
     for (limit, asc, first) in [(0, true, true), (1, true, false), (2, false, true)] {
         let f = fixture(limit, asc, first);
-        let tracker = MemTracker::new_root("grouped-full-values-pipeline");
+        let tracker = LayoutProbe::new("grouped-full-values-pipeline");
         let output = super::super::family_fixture::run_with_tracker(&f.program, tracker.clone());
         assert_eq!(read_final_rows(output), oracle(limit, asc, first));
         assert_eq!(tracker.current(), 0);
     }
     let f = n_fixture(3);
-    let tracker = MemTracker::new_root("grouped-full-n-values-pipeline");
+    let tracker = LayoutProbe::new("grouped-full-n-values-pipeline");
     let output = super::super::family_fixture::run_with_tracker(&f.program, tracker.clone());
     assert_eq!(n_results(&output), n_oracle(3));
     drop(output);

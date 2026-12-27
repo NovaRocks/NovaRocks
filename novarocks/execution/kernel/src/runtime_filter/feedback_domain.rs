@@ -476,7 +476,13 @@ mod tests {
     #[test]
     fn utf8_view_feedback_uses_the_original_text_domain_bytes() {
         use crate::runtime_filter::contribution::{
-            ValueDomainArrayEncodingOutcome, derive_value_domain_from_array,
+            ContributionCodecExpectation, MembershipContributionEncodingOutcome,
+            RuntimeFilterContribution, decode_contribution, encode_membership_contributions,
+        };
+        use crate::runtime_filter::{
+            RuntimeFilterBindingId, RuntimeFilterChannelId, RuntimeFilterExecutionContract,
+            RuntimeFilterMembershipSchema, RuntimeFilterNullSemantics,
+            RuntimeFilterProducerContract,
         };
         use arrow::array::{ArrayRef, StringViewArray};
         use std::sync::Arc;
@@ -487,10 +493,31 @@ mod tests {
             Some("Brighton Marina"),
             Some("Oslo Harbour"),
         ]));
-        let ValueDomainArrayEncodingOutcome::ValueDomain(from_view) =
-            derive_value_domain_from_array(&DataType::Utf8View, &input, 1024).unwrap()
+        let schema = RuntimeFilterMembershipSchema::new(
+            &DataType::Utf8View,
+            RuntimeFilterNullSemantics::NullSafeEqual,
+        )
+        .unwrap();
+        let digest = schema.digest();
+        let producer = RuntimeFilterProducerContract::membership(
+            RuntimeFilterBindingId::new(7),
+            RuntimeFilterChannelId::new(9),
+            RuntimeFilterExecutionContract::Membership(schema),
+        )
+        .unwrap();
+        let MembershipContributionEncodingOutcome::Contributions(contributions) =
+            encode_membership_contributions(&producer, &input, 1024).unwrap()
         else {
-            panic!("fixture fits the original domain budget");
+            panic!("fixture fits the contribution budget");
+        };
+        let RuntimeFilterContribution::Membership(from_view) = decode_contribution(
+            contributions[0].canonical_bytes(),
+            &digest,
+            ContributionCodecExpectation::membership(&DataType::Utf8, digest),
+            1024,
+        )
+        .unwrap() else {
+            panic!("a membership producer encodes a membership contribution");
         };
         let feedback = RuntimeFilterFeedbackDomain::Exact(from_view);
         let encoded = feedback.encode(1024).unwrap();

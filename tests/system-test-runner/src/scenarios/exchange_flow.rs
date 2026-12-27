@@ -23,12 +23,14 @@ use super::connector::{
     await_resource_convergence, connector_launch_config, create_catalog, create_warehouse,
     require_three_backends, resource_baseline,
 };
+use super::mv_uea7::ManagedMvRestFixture;
 use super::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioFixture, ScenarioObservation};
 use crate::scenarios::declarations::DOCKER_ENVIRONMENT;
 use anyhow::{Context, Result, bail, ensure};
+use novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture;
 use novarocks_cluster_harness::rpc_root_reply_fault::{
     ExchangeFaultAction, ExchangeFaultCandidate, ExchangeFaultObservation, ExchangeFaultSelector,
     RootReplyFaultBounds, RootReplyFaultControl,
@@ -44,7 +46,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::collections::BTreeMap;
 use std::path::Path;
-use std::sync::mpsc;
+use std::sync::{Mutex, MutexGuard, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
@@ -72,6 +74,7 @@ const SEND_BUFFER_BYTES: u64 = 256 * 1024;
 // three-destination shuffle, above its share of the 8 KiB budget.
 // Each sender scans two files, so its successor can wait for receive credit.
 const PARTITIONING_BUFFER_BYTES: u64 = 8192;
+const HELD_BACKEND: usize = 0;
 const RECEIVER_HOLD: &str =
     novarocks_dev_controls::QueryLifecycleFaultKind::ExchangeDeliveryReceiverHold.as_str();
 const REPLAY_SEND_HOLD: &str =
@@ -482,10 +485,10 @@ impl QueryJob {
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
                 }
-                (Outcome::NodeQueryLimit(..), Err(failure)) => {
+                (Outcome::QueryMemoryLimitPerNode(..), Err(failure)) => {
                     let error = expected_failure(failure, expected)?;
                     Ok(
-                        json!({"outcome":"node_query_limit","client_query_id":self.client_query_id,
+                        json!({"outcome":"query_memory_limit_per_node","client_query_id":self.client_query_id,
                         "trino_error_code":error.error_code,"trino_error_name":error.error_name,
                         "trino_error_type":error.error_type,"message":error.message}),
                     )
@@ -519,42 +522,48 @@ impl QueryJob {
                 self.deadline,
             );
         cleanup = combine(cleanup, terminal.and_then(|terminal| {
-            if let Outcome::NodeQueryLimit(limit, held_producer) = expected {
+            if let Outcome::QueryMemoryLimitPerNode(limit, held_producer) = expected {
                 let Some(novarocks_cluster_harness::QueryLifecycleFailureSite::Task {
                     identity,
                     phase: novarocks_execution_types::TaskFailurePhase::Execution,
                 }) = terminal.failure_site.as_ref() else {
-                    bail!("the node query limit did not originate during Task execution: {terminal:?}");
+                    bail!("the per-node query memory limit did not originate during Task execution: {terminal:?}");
                 };
                 ensure!(
                     identity.query_execution_id() == held_producer.query_execution_id()
                         && identity.worker_process_id() == held_producer.worker_process_id(),
-                    "the node query limit did not originate in the held attempt on its Worker: {terminal:?}"
+                    "the per-node query memory limit did not originate in the held attempt on its Worker: {terminal:?}"
                 );
-                let fact = terminal.failure_fact.context("original node query limit fact is absent")?;
-                super::execution_failure::assert_node_query_memory_fact(fact, limit)?;
-                let resource = fact.resource().expect("checked node query limit resources");
+                let fact = terminal.failure_fact.context("original per-node query memory limit fact is absent")?;
+                super::execution_failure::assert_query_memory_per_node_fact(fact, terminal.failure_detail.as_deref(), limit)?;
+                let detail = terminal.failure_detail.as_deref().context("original memory failure detail")?;
+                let memory = novarocks_execution_types::local_memory::LocalMemoryLimitFacts::from_failure(fact,detail)
+                    .context("original query memory refusal")?;
+                let resource = fact.resource().expect("checked per-node query memory limit resources");
                 ensure!(
-                    terminal.worker_participations_converged,
+                    terminal.worker_node_executions_converged,
                     "the refused query did not converge its original Worker owners: {terminal:?}"
                 );
-                let node_query_limit = json!({
+                let query_memory_limit_per_node = json!({
                     "failure_site": format!("{:?}", terminal.failure_site),
                     "query_id": identity.query_execution_id().query_id().to_string(),
                     "attempt_id": identity.query_execution_id().attempt_id().get(),
                     "worker_process_id": identity.worker_process_id().to_string(),
                     "stage": identity.stage_id().get(),
                     "task": identity.task_id().get(),
+                    "failure_fact": format!("{fact:?}"),
+                    "failure_detail": detail,
+                    "allocated_bytes": memory.allocated_bytes,
                     "committed_bytes": resource.committed,
                     "limit_bytes": resource.limit,
                     "requested": resource.requested,
                     "required_growth": resource.required_growth,
                     "live": resource.live,
-                    "worker_participations_converged": terminal.worker_participations_converged,
+                    "worker_node_executions_converged": terminal.worker_node_executions_converged,
                 });
-                retain(context, "cte-retained-original-node-query-limit.json", &node_query_limit)?;
+                retain(context, "cte-retained-original-query-memory-limit-per-node.json", &query_memory_limit_per_node)?;
                 if let Ok(primary) = &mut primary {
-                    primary["node_query_limit"] = node_query_limit;
+                    primary["query_memory_limit_per_node"] = query_memory_limit_per_node;
                 }
             }
             Ok(())
@@ -648,8 +657,8 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
                         && error.error_name == "USER_CANCELED"
                         && error.error_type == "USER_ERROR"
                 }
-                Outcome::NodeQueryLimit(..) => {
-                    super::execution_failure::assert_node_query_memory_error(&error).is_ok()
+                Outcome::QueryMemoryLimitPerNode(..) => {
+                    super::execution_failure::assert_query_memory_per_node_error(&error).is_ok()
                 }
                 Outcome::Rows => false,
             } =>
@@ -664,7 +673,7 @@ fn expected_failure(failure: StatementFailure, expected: Outcome) -> Result<Trin
 #[derive(Clone, Copy)]
 enum Outcome {
     Rows,
-    NodeQueryLimit(u64, novarocks_execution_types::TaskIdentity),
+    QueryMemoryLimitPerNode(u64, novarocks_execution_types::TaskIdentity),
     Deadline,
     Cancelled,
 }
@@ -739,11 +748,16 @@ fn plan_text(result: &StatementResult) -> Result<String> {
 fn seed(
     context: &mut ScenarioContext,
     include_broadcast_build: bool,
-) -> Result<novarocks_cluster_harness::isolated_iceberg_rest::LocalWarehouseRestFixture> {
-    let warehouse = create_warehouse(context, "exchange-flow")?;
+    preconfigured: bool,
+) -> Result<Option<LocalWarehouseRestFixture>> {
+    let warehouse = (!preconfigured)
+        .then(|| create_warehouse(context, "exchange-flow"))
+        .transpose()?;
     let mut control =
         SqlSession::new(context.sql_user(), context.trino_port(), context.deadline())?;
-    create_catalog(&mut control, CATALOG, &warehouse)?;
+    if let Some(local) = &warehouse {
+        create_catalog(&mut control, CATALOG, local)?;
+    }
     control.execute(format!("CREATE SCHEMA {CATALOG}.{DATABASE}"))?;
     // With six minimum-weight splits, the initial assignment gives each
     // of the three BE Tasks two files. A Parquet page belongs to one split.
@@ -826,8 +840,12 @@ pub(super) fn settings(partitioned: bool, seconds: u64) -> Vec<String> {
     vec![
         format!("SET SESSION query_max_run_time = '{seconds}s'"),
         format!(
-            "SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = {}",
-            if partitioned { 0 } else { 10_737_418_240_u64 }
+            "SET SESSION join_distribution_type = '{}'",
+            if partitioned {
+                "PARTITIONED"
+            } else {
+                "BROADCAST"
+            }
         ),
         // Exercise actual ordered join inputs, independently of optional RF
         // admission. The affected V3 RF suites cover that separate contract.
@@ -848,6 +866,7 @@ enum Case {
 struct ExchangeFlow {
     case: Case,
     intent: SqlIntentOwner,
+    shared_warehouse: Mutex<Option<ManagedMvRestFixture>>,
 }
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
@@ -860,17 +879,33 @@ pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
         Case::Control,
     ]
     .into_iter()
-    .map(|case| {
-        Box::new(ExchangeFlow {
-            case,
-            intent: SqlIntentOwner::default(),
-        }) as Box<dyn Scenario>
-    })
+    .map(|case| Box::new(ExchangeFlow::new(case)) as Box<dyn Scenario>)
     .chain(cte_retained::scenarios())
     .collect()
 }
 
 impl ExchangeFlow {
+    fn new(case: Case) -> Self {
+        Self {
+            case,
+            intent: SqlIntentOwner::default(),
+            shared_warehouse: Mutex::new(None),
+        }
+    }
+
+    fn warehouse_profile(&self) -> ScenarioFixture {
+        match self.case {
+            Case::Bounded | Case::Replay => ScenarioFixture::PrivateWarehouseRest,
+            _ => ScenarioFixture::PrivateLocalWarehouseRest,
+        }
+    }
+
+    fn warehouse(&self) -> Result<MutexGuard<'_, Option<ManagedMvRestFixture>>> {
+        self.shared_warehouse
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Exchange warehouse lock poisoned"))
+    }
+
     fn receive_window_bytes(&self) -> u64 {
         match self.case {
             // The selected shuffle stream holds two Units totaling about 22 KiB.
@@ -957,7 +992,7 @@ impl Scenario for ExchangeFlow {
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
         .with_workers(REQUIRED_BACKENDS)
-        .with_fixture(ScenarioFixture::PrivateLocalWarehouseRest)
+        .with_fixture(self.warehouse_profile())
         .with_environment(DOCKER_ENVIRONMENT)
         .with_observation(ScenarioObservation::Prelaunch("Task protocol and Exchange snapshots for the selected SQL and its original replay hold"))
     }
@@ -977,14 +1012,34 @@ impl Scenario for ExchangeFlow {
     fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
         let mut config = exchange_launch_config(self.receive_window_bytes())?;
         if matches!(self.case, Case::Control) {
-            for key in [
+            config.config_overlay.set(
+                RoleTarget::AllBe,
+                RoleFile::Sidecar,
                 "novarocks.runtime.internal-communication-ingress.max-blocking-threads",
-                "novarocks.runtime.internal-communication-ingress.ordinary-running",
-            ] {
-                config
-                    .config_overlay
-                    .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "1");
-            }
+                "1",
+            );
+        }
+        Ok(config)
+    }
+
+    fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
+        crate::scenario::check_scenario_deadline(deadline)?;
+        let mut config = self.launch_config(root)?;
+        if self.warehouse_profile().uses_selected_object_store()
+            && let Some(rest) = ManagedMvRestFixture::start_shared_warehouse(root, deadline)?
+        {
+            let mut owner = self.warehouse()?;
+            ensure!(owner.is_none(), "Exchange warehouse launched twice");
+            let fixture = owner.insert(rest);
+            // Install the same catalog on every role before startup. Keep the
+            // original exchange limits and both RPC fault configurations.
+            let launch = fixture.static_launch(root, CATALOG, fixture.rest_uri())?;
+            config.child_environment = launch.child_environment;
+            config.config_overlay.catalogs = launch.config_overlay.catalogs;
+            config
+                .config_overlay
+                .role_overrides
+                .extend(launch.config_overlay.role_overrides);
         }
         Ok(config)
     }
@@ -1010,9 +1065,9 @@ impl Scenario for ExchangeFlow {
                     (Case::Replay, _) | (Case::Control, 2) => (0..cluster_size)
                         .map(|index| (index, REPLAY_SEND_HOLD))
                         .collect(),
-                    (Case::Control, 3) => (0..cluster_size)
-                        .map(|index| (index, RECEIVER_HOLD))
-                        .collect(),
+                    // Only the selected receiver should lose its blocking
+                    // job. Leave the other two destinations free to progress.
+                    (Case::Control, 3) => vec![(HELD_BACKEND, RECEIVER_HOLD)],
                     _ => vec![],
                 },
                 observations: (0..cluster_size)
@@ -1050,7 +1105,8 @@ impl Scenario for ExchangeFlow {
         // open long-lived grant subscriptions. No fault is captured here.
         let fault = context.handle().rpc_exchange_fault(0)?;
         let baseline = resource_baseline(context)?;
-        let _warehouse = seed(context, matches!(self.case, Case::Bounded))?;
+        let preconfigured = self.warehouse()?.is_some();
+        let _warehouse = seed(context, matches!(self.case, Case::Bounded), preconfigured)?;
         await_resource_convergence(context, &baseline, "ordinary private Exchange seed SQL")?;
         let idle = await_flow_idle(context)?;
         ensure!(
@@ -1109,6 +1165,14 @@ impl Scenario for ExchangeFlow {
         // Actual role exit remains the existing managed process owner's job;
         // the runner records and joins it on success and failure alike.
         result
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let warehouse = self.warehouse()?.take();
+        match warehouse {
+            Some(mut fixture) => fixture.shutdown(),
+            None => Ok(()),
+        }
     }
 }
 
@@ -1905,8 +1969,11 @@ pub(super) fn parked(
     context: &mut ScenarioContext,
     candidate: &ExchangeFaultCandidate,
 ) -> Result<Option<Park>> {
-    let task_key = candidate.target.stream().destination_task_key();
-    let identity = format!("task_key={:?}", Some((task_key.high(), task_key.low())));
+    let task = candidate.target.stream().destination();
+    let identity = format!(
+        "task={task} attempt={} ",
+        task.query_execution_id().attempt_id().get()
+    );
     let source = format!(
         "source_name=\"EXCHANGE_SOURCE (id={})\"",
         candidate.target.stream().destination_node().get()
@@ -2057,16 +2124,11 @@ fn require_unknown_route_refusal(
         backend,
     );
     let stream = novarocks_execution_types::ExchangeStreamIdentity::try_new(
-        novarocks_execution_types::ExchangeSource::new(
-            source,
-            novarocks_cluster_types::UniqueId::new(21, 22),
-            0,
-        ),
+        novarocks_execution_types::ExchangeSource::new(source, 0),
         destination,
-        novarocks_cluster_types::UniqueId::new(11, 12),
         novarocks_execution_types::FragmentNodeId::new(0),
     )?;
-    use novarocks_execution_types::ordered_retained_stream::exchange::{
+    use novarocks_execution_types::exchange_stream::{
         ExchangeBatchRange, ExchangeEnd, ExchangeUnitRange, ExchangeUnitSequence,
     };
     use novarocks_rpc_codec::exchange_unit_codec as codec;
@@ -2074,8 +2136,6 @@ fn require_unknown_route_refusal(
     let exchange = codec::encode_delivery_request(codec::DecodedExchangeUnitFrame {
         stream,
         sender_count: 1,
-        sender_id: 0,
-        backend_number: 0,
         units: vec![codec::DecodedExchangeUnit {
             range: ExchangeUnitRange {
                 sequence,
@@ -2092,7 +2152,7 @@ fn require_unknown_route_refusal(
     });
     let response: proto::DeliverExchangeUnitResponse = raw_unary(
         connector,
-        "/novarocks.NovaRocksGrpc/DeliverExchangeUnit",
+        "/novarocks.WorkerService/DeliverExchangeUnit",
         &authorization,
         exchange,
         context.deadline(),
@@ -2173,14 +2233,13 @@ fn applied_successor(observation: &ExchangeFaultObservation) -> bool {
     let Ok(next) = last.checked_next() else {
         return false;
     };
-    // Applied with no close or stop follows the receive queue commit.
+    // Applied with no close follows the receive queue commit.
     // Contiguous custody stays below the held Deliver's first Unit.
     observation.attempts.iter().any(|attempt| {
         attempt.candidate.target.stream() == candidate.target.stream()
             && attempt.candidate.target.sequence() == Some(next)
             && attempt.verdict == Some("Applied")
             && attempt.receiver_closed == Some(false)
-            && attempt.sender_stopped == Some(false)
             && attempt
                 .custody_through
                 .is_some_and(|custody| custody < first.get())
@@ -2203,8 +2262,11 @@ fn require_wake(
     candidate: &ExchangeFaultCandidate,
     park: &Park,
 ) -> Result<()> {
-    let task_key = candidate.target.stream().destination_task_key();
-    let identity = format!("task_key={:?}", Some((task_key.high(), task_key.low())));
+    let task = candidate.target.stream().destination();
+    let identity = format!(
+        "task={task} attempt={} ",
+        task.query_execution_id().attempt_id().get()
+    );
     let text = context
         .handle()
         .be_stdout_contents(candidate.backend_index, usize::MAX)?;
@@ -2794,14 +2856,194 @@ impl ExchangeFlow {
         self.blocked_data(context, jobs, evidence)
     }
 
+    // A separate real receiver Task stays installed until its own Cancel.
+    // Its terminal state and actual stop must arrive on the same Worker.
+    fn cancel_during_delivery(context: &mut ScenarioContext, backend: usize) -> Result<Value> {
+        use super::task_creation::{
+            RawBackendSession, RawCreate, await_installed, ensure_accepted,
+            observe_task_terminal_and_stopped, outcome, raw_create_identity, receipt_verdict,
+            session_control,
+        };
+        use novarocks_proto::novarocks as proto;
+        let target = context.handle().worker_process_id(backend)?;
+        let session = RawBackendSession::establish_on_worker(context, backend, target)
+            .context("establish independent Task on the held receiver")?;
+        let result = (|| {
+            let mut task = RawCreate::values(&session, 1);
+            task.exchange_input = true;
+            task.pipeline_dop = 1;
+            ensure_accepted(&session, &task)?;
+            await_installed(context, &session, &task)?;
+            let identity = raw_create_identity(&task);
+            let receipt = session_control(
+                &session,
+                proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
+                    identity: Some(identity.clone()),
+                    reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+                }),
+            )?;
+            ensure!(
+                outcome(&receipt)? == proto::TaskOperationOutcome::Accepted
+                    && matches!(receipt_verdict(&receipt)?.ack.as_ref(),Some(proto::task_operation_verdict::Ack::CancelTask(status)) if status.identity.as_ref()==Some(&identity)),
+                "missing original independent cancellation {receipt:?}"
+            );
+            observe_task_terminal_and_stopped(
+                context,
+                &session,
+                &identity,
+                proto::TaskState::Canceled,
+            )?;
+            Ok(
+                json!({"identity":format!("{identity:?}"),"worker":session.backend.to_string(),"actual_stop":true}),
+            )
+        })();
+        combine(
+            result,
+            session.release(context).and_then(|outcome| {
+                ensure!(
+                    outcome == proto::TaskOperationOutcome::Accepted,
+                    "independent Task release {outcome:?}"
+                );
+                Ok(())
+            }),
+        )
+    }
+
+    fn matching_delivery(
+        context: &mut ScenarioContext,
+        worker: &str,
+        original: &str,
+        event: &str,
+    ) -> Result<Option<String>> {
+        for index in 0..context.handle().be_count() {
+            let log = context.handle().be_current_log_contents(index)?;
+            for line in log.lines().filter(|line| {
+                line.starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)
+            }) {
+                if scalar::<String>(line, "event")? != event
+                    || scalar::<String>(line, "backend")? != worker
+                {
+                    continue;
+                }
+                let mut same = true;
+                for key in [
+                    "execution_id",
+                    "source_task_key",
+                    "destination_task_key",
+                    "node_id",
+                    "sender_ordinal",
+                ] {
+                    same &= scalar::<String>(line, key)? == scalar::<String>(original, key)?;
+                }
+                if !same {
+                    continue;
+                }
+                let first = scalar::<u64>(line, "first")?;
+                let last = scalar::<u64>(line, "last")?;
+                let matches = if original
+                    .starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
+                {
+                    first == scalar::<u64>(original, "first")?
+                        && last == scalar::<u64>(original, "last")?
+                } else {
+                    (first..=last).contains(&scalar::<u64>(original, "sequence")?)
+                };
+                if matches {
+                    return Ok(Some(line.to_owned()));
+                }
+            }
+        }
+        Ok(None)
+    }
+
+    fn matches_custody(line: &str, grant: &str) -> Result<bool> {
+        if !line.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+            || !line.contains(novarocks_observation_markers::EXCHANGE_CUSTODY_COMMITTED)
+        {
+            return Ok(false);
+        }
+        for key in [
+            "execution_id",
+            "node_id",
+            "source_task_key",
+            "sender_ordinal",
+            "destination_task_key",
+            "sequence",
+            "wire_bytes",
+        ] {
+            if scalar::<String>(line, key)? != scalar::<String>(grant, key)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+
+    fn delivery_history(context: &mut ScenarioContext) -> Result<Value> {
+        let mut calls = vec![];
+        let mut distinct = BTreeMap::new();
+        let mut repeated = 0;
+        let mut repeated_bytes = 0;
+        for be in 0..context.handle().be_count() {
+            let log = context.handle().be_current_log_contents(be)?;
+            let events = log
+                .lines()
+                .filter(|line| {
+                    line.starts_with(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
+                        || line.starts_with(novarocks_observation_markers::EXCHANGE_SEND_PRESSURE)
+                        || line.starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
+                        || line
+                            .starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)
+                })
+                .collect::<Vec<_>>();
+            retain(context, &format!("exchange-events-{be}.json"), &events)?;
+            for line in events.into_iter().filter(|line| {
+                line.starts_with(novarocks_observation_markers::EXCHANGE_DELIVERY_ATTEMPT)
+            }) {
+                calls.push(line.to_owned());
+                if scalar::<String>(line, "event")? != "attempt" {
+                    continue;
+                }
+                let mut key = vec![];
+                for field in [
+                    "execution_id",
+                    "backend",
+                    "source_task_key",
+                    "destination_task_key",
+                    "node_id",
+                    "sender_ordinal",
+                ] {
+                    key.push(scalar::<String>(line, field)?);
+                }
+                let first = scalar::<u64>(line, "first")?;
+                let last = scalar::<u64>(line, "last")?;
+                let sizes = scalar::<String>(line, "wire_bytes")?;
+                ensure!(
+                    last >= first && last - first + 1 == sizes.split(',').count() as u64,
+                    "invalid delivery range"
+                );
+                for (sequence, bytes) in (first..=last).zip(sizes.split(',')) {
+                    let bytes = bytes.parse::<u64>()?;
+                    if let Some(original) = distinct.insert((key.clone(), sequence), bytes) {
+                        ensure!(original == bytes, "replay changed unit length");
+                        repeated += 1;
+                        repeated_bytes += bytes;
+                    }
+                }
+            }
+        }
+        Ok(
+            json!({"rpc_attempts_and_results":calls,"distinct_units":distinct.len(),
+            "repeated_attempt_units":repeated,"repeated_attempt_bytes":repeated_bytes}),
+        )
+    }
+
     fn blocked_data(
         &self,
         context: &mut ScenarioContext,
         jobs: &mut Vec<QueryJob>,
         evidence: &mut Value,
     ) -> Result<()> {
-        // Install both queries before filling Data. Ordinary Create shares the Data
-        // listener, so issuing a new Create after saturation would test another path.
+        // Bind the pending sender before the receiver takes its blocking position.
         let waiting = self.intent.take(2)?;
         let blocker = self.intent.take(3)?;
         let pending_token = waiting.token.clone();
@@ -2825,23 +3067,19 @@ impl ExchangeFlow {
                 thread::park_timeout(POLL);
             }
             jobs.push(QueryJob::start(context, blocker, settings(true, 120))?);
-            let backend = 'outer: loop {
+            let backend = HELD_BACKEND;
+            while !context.handle().selected_query_lifecycle_fault_hit(
+                backend,
+                RECEIVER_HOLD,
+                &busy_token,
+            )? {
                 context.remaining("occupy a real Data blocking thread")?;
                 ensure!(
                     jobs[3].is_in_flight(),
                     "blocking query exited before receiver hit"
                 );
-                for index in 0..context.handle().be_count() {
-                    if context.handle().selected_query_lifecycle_fault_hit(
-                        index,
-                        RECEIVER_HOLD,
-                        &busy_token,
-                    )? {
-                        break 'outer index;
-                    }
-                }
                 thread::park_timeout(POLL);
-            };
+            }
             let binding = context
                 .handle()
                 .selected_execution_observation_binding(
@@ -2861,6 +3099,25 @@ impl ExchangeFlow {
             ensure!(
                 binding.process()? == context.handle().worker_process_id(backend)?,
                 "receiver process changed"
+            );
+            let worker = binding.process()?.to_string();
+            let held_at = Instant::now();
+            let blocker_binding = context
+                .handle()
+                .selected_execution_observation_binding(
+                    backend,
+                    novarocks_observation_markers::ObservationAction::ExchangeSnapshot.as_str(),
+                    &busy_token,
+                    Some(1),
+                )?
+                .context("blocking receiver binding missing")?;
+            ensure!(
+                blocker_binding.process()? == binding.process()?,
+                "blocking process mismatch"
+            );
+            let blocker_id = format!(
+                "{}:{}:1",
+                blocker_binding.query_id_hi, blocker_binding.query_id_lo
             );
             end_replay_holds(context, &pending_token)?;
             loop {
@@ -2882,6 +3139,48 @@ impl ExchangeFlow {
                             && scalar::<u64>(line, "wire_bytes")? > 0,
                         "grant without usable credit"
                     );
+                    let Some(busy) =
+                        Self::matching_delivery(context, &worker, line, "data_jobs_full")?
+                    else {
+                        continue;
+                    };
+                    // Include at least one complete transport budget while
+                    // the upper call and the blocking owner exit separately.
+                    if held_at.elapsed() <= Duration::from_millis(TRANSPORT_MILLIS) {
+                        break;
+                    }
+                    let entered = log
+                        .lines()
+                        .find(|event| {
+                            event.starts_with(novarocks_observation_markers::EXCHANGE_RECEIVER_HOLD)
+                                && event.contains("event=entered")
+                                && event.contains(&format!("execution_id={blocker_id} "))
+                                && event.contains(&format!("backend={worker} "))
+                        })
+                        .context("missing matching delivery hold")?;
+                    let Some(interrupted) =
+                        Self::matching_delivery(context, &worker, entered, "unknown")?
+                    else {
+                        break;
+                    };
+                    for event in log.lines() {
+                        ensure!(
+                            !Self::matches_custody(event, line)?,
+                            "delivery committed before the held job exited"
+                        );
+                    }
+                    let cancelled = Self::cancel_during_delivery(context, backend)
+                        .context("cancel independent Task while delivery is blocked")?;
+                    let metrics = context.handle().worker_metrics_text(backend)?;
+                    let occupied = metric(
+                        &metrics,
+                        "novarocks_rpc_data_jobs",
+                        Some(("method", "exchange_unit")),
+                    )?;
+                    ensure!(
+                        occupied == 1 && jobs[2].is_in_flight() && jobs[3].is_in_flight(),
+                        "held job exited before independent Task stop"
+                    );
                     let snapshots =
                         flow_snapshots(context)?.context("missing live flow observation")?;
                     ensure!(
@@ -2894,46 +3193,54 @@ impl ExchangeFlow {
                     );
                     phase(
                         evidence,
-                        json!({"held_data_backend":backend,"demand_granted":line,"while_held":snapshots}),
+                        json!({"held_data_backend":backend,"demand_granted":line,"while_held":snapshots,"held":entered,"sender_exit":interrupted,"busy":busy,"cancelled":cancelled}),
                     );
-                    return Ok((backend, line.to_owned()));
+                    return Ok((backend, line.to_owned(), entered.to_owned()));
                 }
                 thread::park_timeout(POLL);
             }
         })();
         let cleanup = combine(
-            end_holds(context, &busy_token, RECEIVER_HOLD),
+            context.handle().end_selected_query_lifecycle_fault(
+                HELD_BACKEND,
+                RECEIVER_HOLD,
+                &busy_token,
+            ),
             end_replay_holds(context, &pending_token),
         );
-        let (backend, grant) = combine(held, cleanup)?;
+        let (backend, grant, entered) = combine(held, cleanup)?;
         let pending = jobs[2].finish(context, Outcome::Rows)?;
         let blocker = jobs[3].finish(context, Outcome::Rows)?;
         let log = context.handle().be_current_log_contents(backend)?;
-        for line in log.lines().filter(|line| {
-            line.contains(novarocks_observation_markers::EXCHANGE_SNAPSHOT)
-                && line.contains(novarocks_observation_markers::EXCHANGE_CUSTODY_COMMITTED)
-        }) {
-            let mut same = true;
-            for key in [
-                "execution_id",
-                "node_id",
-                "source_task_key",
-                "sender_ordinal",
-                "destination_task_key",
-                "sequence",
-                "wire_bytes",
-            ] {
-                same &= scalar::<String>(line, key)? == scalar::<String>(&grant, key)?;
-            }
-            if same {
-                phase(
-                    evidence,
-                    json!({"after_release":line,"pending_query":pending,"blocking_query":blocker}),
+        let identity = entered
+            .strip_suffix("entered")
+            .context("invalid delivery hold")?;
+        let mut exits = log.lines().filter_map(|line| line.strip_prefix(identity));
+        ensure!(
+            exits.next() == Some("entered")
+                && exits.next() == Some("expired")
+                && exits.next() == Some("exited"),
+            "expired blocking delivery did not exit under its original deadline: {entered}"
+        );
+        let history = Self::delivery_history(context)?;
+        retain(context, "exchange-delivery-attempts.json", &history)?;
+        let mut consumed = None;
+        for line in log.lines() {
+            if Self::matches_custody(line, &grant)? {
+                ensure!(
+                    consumed.replace(line).is_none(),
+                    "duplicate receiver custody for {grant}"
                 );
-                return Ok(());
             }
         }
-        bail!("granted Unit did not reach the original receiver after release: {grant}")
+        let line = consumed.with_context(|| {
+            format!("granted Unit did not reach the original receiver after release: {grant}")
+        })?;
+        phase(
+            evidence,
+            json!({"after_release":line,"pending_query":pending,"blocking_query":blocker}),
+        );
+        Ok(())
     }
 }
 
@@ -3053,14 +3360,28 @@ mod tests {
     }
 
     #[test]
+    fn bounded_and_replay_can_use_the_selected_warehouse() {
+        for case in [Case::Bounded, Case::Replay] {
+            let declaration = ExchangeFlow::new(case).declaration();
+            assert!(matches!(
+                declaration.fixture,
+                ScenarioFixture::PrivateWarehouseRest
+            ));
+            assert!(declaration.fixture.uses_selected_object_store());
+            assert!(!declaration.fixture.uses_spark());
+        }
+        assert!(matches!(
+            ExchangeFlow::new(Case::Rebuild).declaration().fixture,
+            ScenarioFixture::PrivateLocalWarehouseRest
+        ));
+    }
+
+    #[test]
     fn explicit_flow_overlay_preserves_the_original_connector_configuration() {
         let base = connector_launch_config();
-        let configured = ExchangeFlow {
-            case: Case::Bounded,
-            intent: SqlIntentOwner::default(),
-        }
-        .launch_config(Path::new("unused"))
-        .unwrap();
+        let configured = ExchangeFlow::new(Case::Bounded)
+            .launch_config(Path::new("unused"))
+            .unwrap();
         let expected = crate::scenario::override_values(
             &base.config_overlay,
             RoleTarget::AllBe,
@@ -3119,7 +3440,7 @@ mod tests {
     fn physical_tree_display_ids_never_supply_frozen_receiver_identity() {
         // The physical tree is the gather shape captured by p10-native03.
         // Its global display ordinal 1 is not an original fragment node ID.
-        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST] stats={rows=24576}\n  1:GATHER stats={rows=24576}\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k] stats={rows=24576}\n  3:SCAN flow.rows stats={rows=24576}\n";
+        let tree = "PLAN FRAGMENT 0\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: singleton\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n0:SORT BY [k ASC NULLS FIRST]\n  1:GATHER\nPLAN FRAGMENT 1\n  OUTPUT EXPRS: *\n  STAGE PLACEMENT: scan-work\n  DRIVER DOMAIN: min=1, max=5, power-of-two=false\n  PARTITION: UNPARTITIONED\n  STREAM DATA SINK\n    EXCHANGE ID: 1\n    PARTITION: UNPARTITIONED\n2:PROJECT [k]\n  3:SCAN flow.rows\n";
         // CONTRACT uses the separate completed.rs renderer's original IDs,
         // original edge identity and explicit fragment/depth fields.
         let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n  edge7 kind=relational source={fragment=f1, projection=[v1], distribution=unconstrained, multiplicity=single-copy} destination={fragment=f0, node=n0, mapping=[f1.v1->f0.v2], distribution=singleton, multiplicity=single-copy}\nSORT [fragment=0, node=1, depth=0]\n  EXCHANGE (EXCHANGE ID: 7) [fragment=0, node=0, depth=1]\n    edge=7, imports=[v1->v2]\nSCAN flow.rows [fragment=1, node=0, depth=0]\n";
@@ -3158,7 +3479,7 @@ mod tests {
     fn contract_build_selection_preserves_original_side_edge_and_fragment() {
         // This is the partitioned tree captured by p10-native03. It contains
         // no frozen build-side field and cannot supply a protocol identity.
-        let tree = "PLAN FRAGMENT 0\n0:GATHER stats={rows=24648}\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k] stats={rows=24648}\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k]) stats={rows=24648}\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN flow.rows (alias=p) stats={rows=24576}\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN flow.rows (alias=b) stats={rows=24576}\n";
+        let tree = "PLAN FRAGMENT 0\n0:GATHER\nPLAN FRAGMENT 1\n  STREAM DATA SINK\n    EXCHANGE ID: 0\n    PARTITION: UNPARTITIONED\n1:PROJECT [p.k]\n  2:HASH JOIN (PARTITIONED, INNER, eq: [p.k = b.k])\n    3:HASH EXCHANGE\n    4:HASH EXCHANGE\nPLAN FRAGMENT 2\n  STREAM DATA SINK\n    EXCHANGE ID: 3\n    PARTITION: HASH_PARTITIONED (p.k)\n5:SCAN flow.rows (alias=p)\nPLAN FRAGMENT 3\n  STREAM DATA SINK\n    EXCHANGE ID: 4\n    PARTITION: HASH_PARTITIONED (b.k)\n6:SCAN flow.rows (alias=b)\n";
         let contract = "PHYSICAL PLAN version=01\nEDGE GRAPH\n edge10 kind=relational source={fragment=f1, projection=[v1]} destination={fragment=f0, node=n0, distribution=singleton, multiplicity=single-copy}\n edge11 kind=relational source={fragment=f2, projection=[v1]} destination={fragment=f1, node=n0, distribution=hash, multiplicity=single-copy}\n edge12 kind=relational source={fragment=f3, projection=[v1]} destination={fragment=f1, node=n1, distribution=hash, multiplicity=single-copy}\nEXCHANGE (EXCHANGE ID: 10) [fragment=0, node=0, depth=0]\nPROJECT [fragment=1, node=3, depth=0]\n HASH JOIN (PARTITIONED, INNER) [fragment=1, node=2, depth=1]\n  kind=INNER, build-side=right, distribution=PARTITIONED\n  HASH EXCHANGE (EXCHANGE ID: 11) [fragment=1, node=0, depth=2]\n  HASH EXCHANGE (EXCHANGE ID: 12) [fragment=1, node=1, depth=2]\nSCAN flow.rows [fragment=2, node=0, depth=0]\nSCAN flow.rows [fragment=3, node=0, depth=0]\n";
         let plan = ExplainedPlan::new(tree.into(), contract.into()).unwrap();
         let selected = plan.build_receiver(true).unwrap();

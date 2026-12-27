@@ -15,13 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{Cell, TableReader, total_bytes, total_rows};
 use super::distinct_fixture::{
-    Publication, manifest_paths, require_parent, run_manifest_oracle, uuid,
+    Publication, distinct_by_key, object_paths, require_parent, retain_proof, uuid,
 };
 use super::*;
 use novarocks_observation_markers::{MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED};
 use serde_json::json;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 const SOURCE: &str = "aggregate_distinct_null_source";
 const RESULT: &str = "aggregate_distinct_null_mv";
@@ -301,30 +302,79 @@ fn independent_manifests(
     historical: &BTreeSet<String>,
     appended: &BTreeSet<String>,
 ) -> Result<()> {
-    let scala = publication
-        .render(include_str!("distinct_all_null.scala"))?
-        .replace("__COLD_ROWS__", &COLD_ROWS.to_string());
-    run_manifest_oracle(
-        context,
-        fixture,
-        "distinct-all-null-manifests",
-        &scala,
-        |stdout| {
-            let spark_history = manifest_paths(stdout, "MV_DISTINCT_NULL_HISTORY_FILE ")?;
-            let spark_appended = manifest_paths(stdout, "MV_DISTINCT_NULL_APPENDED_FILE ")?;
-            let witnesses: Vec<_> = stdout
-                .lines()
-                .map(str::trim)
-                .filter(|line| line.starts_with("MV_DISTINCT_NULL_MANIFEST_PROVED "))
-                .collect();
+    retain_proof(context, "distinct-all-null-manifests", || {
+        let tables = publication.open(context, &TableReader::new(fixture), SOURCE)?;
+        let source = &tables.source;
+        source.require_window(publication.source_to, publication.source_from)?;
+        let operand = source.long_field("operand")?;
+        let history = source.files(publication.source_from)?;
+        let to = source.files(publication.source_to)?;
+        let added = to
+            .iter()
+            .filter(|(path, _)| !history.contains_key(*path))
+            .collect::<BTreeMap<_, _>>();
+        ensure!(
+            !history.is_empty()
+                && !added.is_empty()
+                && history.keys().all(|path| to.contains_key(path)),
+            "independent manifests did not observe a true append-only window"
+        );
+        for (path, file) in &to {
             ensure!(
-                witnesses.len() == 1 && &spark_history == historical && &spark_appended == appended,
-                "Spark did not independently prove complete NULL coverage and the exact files"
+                file.deletes.is_empty()
+                    && file.rows() > 0
+                    && file.null_count(operand) == Some(file.rows()),
+                "an original data file lacks complete NULL metrics for exact field {operand}: {path}"
             );
-            Ok((
-                (),
-                json!({"witnesses": witnesses, "historical": spark_history, "appended": spark_appended}),
-            ))
-        },
-    )
+        }
+        let cold_rows = u64::try_from(COLD_ROWS)?;
+        ensure!(
+            total_rows(to.values()) == cold_rows + 1 && total_rows(history.values()) == cold_rows,
+            "the known old and appended row counts differ from the complete manifest roster"
+        );
+        ensure!(
+            total_bytes(history.values()) > total_bytes(added.values().copied()),
+            "the history did not present the real large-To cost control"
+        );
+
+        let half = COLD_ROWS / 2;
+        let state = |null_rows| {
+            vec![
+                vec![Cell::Null, Cell::Long(null_rows), Cell::Long(0)],
+                vec![Cell::Long(1), Cell::Long(half), Cell::Long(0)],
+            ]
+        };
+        const STATE: [&str; 3] = ["_mv_key_0", "_mv_group_count", "_mv_state_0_0"];
+        ensure!(
+            tables.state.bag(publication.state_from, &STATE)? == state(half)
+                && tables.state.bag(publication.state_to, &STATE)? == state(half + 1),
+            "the actual state did not change only the old nullable group's row count"
+        );
+        let visible = tables.result.bag(publication.result_to, &["k", "n"])?;
+        ensure!(
+            visible.len() == 2 && visible == distinct_by_key(source, publication.source_to)?,
+            "the exact external DISTINCT result differs from the full source query"
+        );
+        ensure!(
+            tables
+                .result
+                .files(publication.result_from)?
+                .keys()
+                .eq(tables.result.files(publication.result_to)?.keys()),
+            "the source-only progress rewrote a visible result data file"
+        );
+        let proved_history = object_paths(history.keys())?;
+        let proved_appended = object_paths(added.into_keys())?;
+        ensure!(
+            &proved_history == historical && &proved_appended == appended,
+            "the manifests do not name the files that the relay observed"
+        );
+        Ok((
+            (),
+            json!({
+                "publication": publication, "field": operand, "visible": visible,
+                "historical": proved_history, "appended": proved_appended,
+            }),
+        ))
+    })
 }

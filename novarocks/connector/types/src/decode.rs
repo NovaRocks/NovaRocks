@@ -207,7 +207,7 @@ impl novarocks_failure_types::FailureProjection for ConnectorCodecError {
         if let Some(error) = self.contract.as_ref() {
             return error.failure_fact();
         }
-        // Codec owns these format/support facts. Provider prose never selects
+        // Codec owns these format/support facts. Connector prose never selects
         // a class, quantity, stop intent, or retry permission.
         let (code, class) = match &self.kind {
             ConnectorCodecErrorKind::MissingField => (160, FailureClass::Invariant),
@@ -247,8 +247,8 @@ impl From<CompileControlError> for ConnectorCodecError {
 impl From<ConnectorCodecContractError> for ConnectorCodecError {
     fn from(error: ConnectorCodecContractError) -> Self {
         let (path, kind) = match error {
-            ConnectorCodecContractError::ProviderMismatch => (
-                ConnectorFieldPath::root("header").field("provider_id"),
+            ConnectorCodecContractError::ConnectorMismatch => (
+                ConnectorFieldPath::root("header").field("connector_name"),
                 ConnectorCodecErrorKind::InconsistentFields,
             ),
             ConnectorCodecContractError::CatalogMismatch => (
@@ -377,17 +377,17 @@ pub enum ConnectorReadSplitCategory {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorReadSplitPayload {
     category: ConnectorReadSplitCategory,
-    provider_payload: ConnectorEncodedPayload,
+    connector_payload: ConnectorEncodedPayload,
 }
 
 impl ConnectorReadSplitPayload {
     pub const fn new(
         category: ConnectorReadSplitCategory,
-        provider_payload: ConnectorEncodedPayload,
+        connector_payload: ConnectorEncodedPayload,
     ) -> Self {
         Self {
             category,
-            provider_payload,
+            connector_payload,
         }
     }
 
@@ -395,12 +395,12 @@ impl ConnectorReadSplitPayload {
         self.category
     }
 
-    pub const fn provider_payload(&self) -> &ConnectorEncodedPayload {
-        &self.provider_payload
+    pub const fn connector_payload(&self) -> &ConnectorEncodedPayload {
+        &self.connector_payload
     }
 }
 
-/// FE-facing provider codec facet. It produces only SPI payloads; generated
+/// FE-facing connector codec facet. It produces only SPI payloads; generated
 /// public DTOs remain the responsibility of the outer wire adapter.
 impl ConnectorDecodeLedger {
     pub const fn new(limits: ConnectorDecodeLimits) -> Self {
@@ -627,7 +627,7 @@ mod tests {
         impl fmt::Display for Original {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
                 self.displays.fetch_add(1, Ordering::SeqCst);
-                f.write_str("provider token=original-value ")?;
+                f.write_str("connector token=original-value ")?;
                 for _ in 0..1024 {
                     f.write_str("界")?;
                 }
@@ -658,7 +658,7 @@ mod tests {
         let expected = source.detail().to_owned();
         let fact = source.failure_fact();
         let original = source.downcast_ref::<Original>().unwrap() as *const Original;
-        let prefix = "provider token=original-value ";
+        let prefix = "connector token=original-value ";
         assert_eq!(
             expected.len(),
             prefix.len()

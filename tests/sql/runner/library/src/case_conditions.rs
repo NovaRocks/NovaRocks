@@ -44,6 +44,8 @@ pub struct CaseConditions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub case_input: Option<CaseInputRecipe>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub spark: Option<bool>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub reference_inputs: Option<Vec<ReferenceInput>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub env_inputs: Option<Vec<EnvInput>>,
@@ -154,6 +156,7 @@ impl CaseConditions {
             rest_isolation,
             prepared_dataset,
             case_input,
+            spark,
             reference_inputs,
             env_inputs,
             explicit_only,
@@ -200,6 +203,10 @@ impl CaseRequirements {
         ensure!(
             !self.explicit_only() || c.heavy.is_some(),
             "explicit_only requires a heavy declaration"
+        );
+        ensure!(
+            c.spark != Some(true) || self.explicit_only(),
+            "spark requires explicit_only: the default scope runs without Spark"
         );
         if let Some(heavy) = &c.heavy {
             ensure!(!heavy.detail.trim().is_empty(), "heavy requires detail");
@@ -319,17 +326,7 @@ impl CaseRequirements {
             };
             let meta = &step.meta;
             ensure!(
-                meta.cleanup_fault.is_none()
-                    && meta.kill_query_at_lifecycle_phase.is_none()
-                    && meta.kill_be_at_lifecycle_phase.is_none()
-                    && meta.terminal_snapshot_conflict_be_index.is_none(),
-                "query {} requests an internal fault with no current product owner",
-                step.query_number,
-            );
-
-            ensure!(
-                !meta.kill_fe_after_step
-                    || (!meta.restart_fe_after_step && meta.imv_accelerator_wipe_restart.is_none()),
+                !meta.kill_fe_after_step || !meta.restart_fe_after_step,
                 "query {}: kill_fe_after_step already restarts the coordinator",
                 step.query_number,
             );
@@ -343,11 +340,7 @@ impl CaseRequirements {
                 .map(|fault| fault.be_index);
             let be_index = [
                 meta.kill_be_index,
-                meta.restart_be_after_establish_participation_index,
-                meta.terminal_snapshot_conflict_be_index,
-                meta.kill_be_at_lifecycle_phase
-                    .as_ref()
-                    .map(|fault| fault.be_index),
+                meta.restart_be_after_node_execution_creation_header_index,
                 meta.kill_be_after_be_log_contains
                     .as_ref()
                     .map(|fault| fault.be_index),
@@ -410,14 +403,23 @@ impl CaseRequirements {
 
             let process_action = crate::fault_injection::has_fault(meta)
                 || meta.restart_fe_after_step
-                || meta.kill_fe_after_step
-                || meta.imv_accelerator_wipe_restart.is_some();
+                || meta.kill_fe_after_step;
             let process_log = crate::be_log_directive::has_directives(meta);
             if process_action || process_log || crate::control_plan::requires_meta(meta) {
                 self.source(
                     "runner_cross_process",
                     &at("runner-owned action or observation"),
                 );
+            }
+            if meta
+                .tags
+                .iter()
+                .any(|tag| tag == crate::parser::MV_INDEX_FIRST_SCAN_HOLD_TAG)
+            {
+                self.exclusive = true;
+                self.fault_profile = true;
+                self.source("exclusive", &at("FE first scan hold"));
+                self.source("fault_profile", &at("FE first scan hold"));
             }
             if process_action || process_log {
                 self.exclusive = true;

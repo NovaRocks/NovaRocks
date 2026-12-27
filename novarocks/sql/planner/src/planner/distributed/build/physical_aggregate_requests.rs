@@ -21,8 +21,8 @@ use std::{alloc::Layout, sync::Arc};
 
 use novarocks_functions::{
     AggregateKernelPhase, AggregateOrderKey, AggregatePreparationOptions, ConstantValidation,
-    FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, MAX_CALL_EFFECT_ARGUMENTS,
-    PureCallPreparation, ScopedRelationalEffects,
+    FunctionArgument, FunctionBindingRequest, FunctionBindingSelection, PureCallPreparation,
+    ScopedRelationalEffects,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, CompilePhase, FunctionKind};
 use {
@@ -148,7 +148,7 @@ impl AuthoredPhysicalAggregateUpdateRequest<'_> {
 /// Preserve logical channels followed by function ORDER BY channels, with
 /// every occurrence authored from its actual expression. Single/Partial only:
 /// a merge state's signature cannot recover the original logical request.
-/// Existing phase, input/domain and sequence laws remain with their mandatory
+/// Existing phase, input and domain checks remain with their mandatory
 /// physical and installed owners. No legacy effects or environment are used.
 ///
 /// The caller owns entry, ordinary/success footer, per-call policy/environment
@@ -208,8 +208,8 @@ pub(crate) fn author_physical_aggregate_update_request_observed<'a>(
     }
     let phase = match source.binding.phase {
         AggregatePhase::Single => Ok(AggregateKernelPhase::Single),
-        AggregatePhase::Partial { .. } => Ok(AggregateKernelPhase::Partial),
-        phase @ (AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. }) => {
+        AggregatePhase::Partial => Ok(AggregateKernelPhase::Partial),
+        phase @ (AggregatePhase::Intermediate | AggregatePhase::Final) => {
             Err(PhysicalAggregateRequestError::MissingLogicalSource(phase))
         }
     };
@@ -220,11 +220,6 @@ pub(crate) fn author_physical_aggregate_update_request_observed<'a>(
         .len()
         .checked_add(source.order_by.len())
         .ok_or(CompileControlError::ResourceExhausted)?;
-    if count > MAX_CALL_EFFECT_ARGUMENTS
-        || source.binding.function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let logical = usize::try_from(source.binding.logical_argument_count)
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     let exact_count =
@@ -320,7 +315,7 @@ pub(crate) fn author_physical_aggregate_update_request_from_journal_observed<'so
     let source = entry.source();
     let phase = match entry.phase() {
         AggregatePhase::Single => Ok(AggregateKernelPhase::Single),
-        AggregatePhase::Partial { .. } => Ok(AggregateKernelPhase::Partial),
+        AggregatePhase::Partial => Ok(AggregateKernelPhase::Partial),
         phase => Err(PhysicalAggregateRequestError::MissingLogicalSource(phase)),
     };
     work.step()?;
@@ -356,12 +351,6 @@ pub(crate) fn author_physical_aggregate_update_request_from_journal_observed<'so
         .len()
         .checked_add(source.order_by.len())
         .ok_or(CompileControlError::ResourceExhausted)?;
-    if count > MAX_CALL_EFFECT_ARGUMENTS
-        || request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || source.binding.function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let matching = request.logical_argument_count == source.arguments.len()
         && request.arguments.len() == count
         && source.binding.function.argument_types.len() == count;
@@ -535,8 +524,8 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
     use super::lowered_draft::AggregateRuntimeDemand;
     let source = entry.source();
     let phase = match entry.phase() {
-        AggregatePhase::Intermediate { .. } => Ok(AggregateKernelPhase::Intermediate),
-        AggregatePhase::Final { .. } => Ok(AggregateKernelPhase::Final),
+        AggregatePhase::Intermediate => Ok(AggregateKernelPhase::Intermediate),
+        AggregatePhase::Final => Ok(AggregateKernelPhase::Final),
         _ => Err(PhysicalAggregateRequestError::InvalidSource(
             "merge request has an update phase",
         )),
@@ -552,7 +541,7 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
         "merge request has no original expression state",
     ))?;
     let definitions = super::unit_source::UnitDefinitions::from_node(entry.node());
-    let channels = source.arguments.len() == 1
+    let channels = source.arguments.len() == 1 + source.binding.callbacks().len()
         && definitions
             .root(source.arguments[0])
             .is_some_and(|root| root.definition == state_id)
@@ -569,9 +558,8 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
     work.step()?;
     let state = state.ok_or(PhysicalAggregateRequestError::MissingArgument(state_id))?;
     let selected = checked_merge_selected_observed(entry, work)?;
-    // The original source graph lends every actual producer. This validates
-    // each producer against its own request; cross-phase interpretation is
-    // still the aggregate implementation/state owner's separate obligation.
+    // Each update is authored at its own site. The merge needs the selected
+    // producer's state contract, not another reconstruction of its arguments.
     let source_error = |error| match error {
         super::lowered_draft::SqlSourceJournalError::Control(cause) => {
             PhysicalAggregateRequestError::Control(cause)
@@ -598,20 +586,16 @@ pub(crate) fn author_physical_aggregate_merge_request_observed<'entry, 'source>(
                     &producer.source().binding,
                     work,
                 )?;
-                let result = if producer.phase().consumes_logical_arguments() {
-                    author_physical_aggregate_update_request_from_journal_observed(&producer, work)
-                        .map(|_| ())
-                } else {
-                    checked_merge_selected_observed(&producer, work).map(|_| ())
-                };
-                result.map_err(|error| match error {
-                    PhysicalAggregateRequestError::Control(cause) => {
-                        super::lowered_draft::SqlSourceJournalError::Control(cause)
-                    }
-                    _ => super::lowered_draft::SqlSourceJournalError::InvalidSource(
-                        "aggregate state producer differs from its own selected request",
-                    ),
-                })
+                if !novarocks_physical_plan::aggregate_bindings_match_observed(
+                    &source.binding,
+                    &producer.source().binding,
+                    work,
+                )? {
+                    return Err(super::lowered_draft::SqlSourceJournalError::InvalidSource(
+                        "aggregate input state does not match the selected merge binding",
+                    ));
+                }
+                Ok(())
             },
             |_, _, _, _| Ok(()),
         )
@@ -760,11 +744,6 @@ pub(crate) fn selected_binding_correspondence_observed(
     use novarocks_functions::FunctionResultType;
     let resolved = captured.binding().resolved();
     let function = &binding.function;
-    if selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let identity = resolved.function_id == function.function_id
         && resolved.kind == FunctionKind::Aggregate
         && function.kind == FunctionKind::Aggregate
@@ -798,10 +777,10 @@ pub(crate) fn selected_binding_correspondence_observed(
         ));
     };
     work.flush()?;
-    let matching = result
-        .exactly_equals_observed::<PhysicalAggregateRequestError>(&function.result_type, || {
-            work.step().map_err(PhysicalAggregateRequestError::from)
-        })?;
+    let matching = result.exactly_equals_shared_observed::<PhysicalAggregateRequestError>(
+        &function.result_type,
+        || work.step().map_err(PhysicalAggregateRequestError::from),
+    )?;
     work.flush()?;
     if !matching {
         return Err(PhysicalAggregateRequestError::InvalidSource(
@@ -830,7 +809,7 @@ pub(crate) fn selected_binding_correspondence_observed(
     work.flush()?;
     let matching = aggregate
         .intermediate_type
-        .exactly_equals_observed::<PhysicalAggregateRequestError>(
+        .exactly_equals_shared_observed::<PhysicalAggregateRequestError>(
             &binding.intermediate_type,
             || work.step().map_err(PhysicalAggregateRequestError::from),
         )?;
@@ -846,5 +825,4 @@ pub(crate) fn selected_binding_correspondence_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_aggregate_journal_update_tests.rs"]
-mod journal_update_tests;
+mod tests;

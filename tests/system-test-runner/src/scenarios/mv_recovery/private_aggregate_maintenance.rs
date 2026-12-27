@@ -16,6 +16,7 @@
 // under the License.
 
 use super::super::mv_uea7_documents::{commit_updates, load_metadata, wire};
+use super::physical_table::{Compaction, compact_table};
 use super::{ManagedMvRestFixture, ScenarioContext, window_snapshot};
 use anyhow::{Context, Result, ensure};
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD};
@@ -116,12 +117,12 @@ pub(super) fn prepare_case(
     let mut expired = vec![published_state];
     let mut head = original_head;
     if case != MaintenanceCase::ExpirePublished {
-        let spark_head = spark_rewrite(context, fixture, namespace, state_table, head, &artifacts)?;
+        let compaction = compact_state(context, fixture, namespace, state_table, head, &artifacts)?;
         state = load_metadata(context, rest, namespace, state_table)?;
         write_json(&artifacts, "01-real-file-rewrite.json", &state)?;
         head = window_snapshot(&state)?;
         ensure!(
-            head == spark_head
+            head == compaction.after
                 && head != original_head
                 && state["table-uuid"] == ahead["table-uuid"]
                 && state["current-schema-id"] == ahead["current-schema-id"]
@@ -134,7 +135,7 @@ pub(super) fn prepare_case(
                 && rewrite["summary"]["operation"] == "replace"
                 && positive_count(&rewrite["summary"]["added-data-files"])
                 && positive_count(&rewrite["summary"]["deleted-data-files"]),
-            "Spark did not publish a real content-preserving file replacement"
+            "the compaction did not publish a real content-preserving file replacement"
         );
         ensure!(expected_snapshots.insert(head) && snapshot_ids(&state)? == expected_snapshots);
         expired.push(original_head);
@@ -293,117 +294,21 @@ fn write_json(directory: &Path, name: &str, value: &Value) -> Result<()> {
     Ok(())
 }
 
-#[cfg(unix)]
-pub(super) fn spark_rewrite(
+/// Compact T outside NovaRocks and retain the receipt with the scenario.
+pub(super) fn compact_state(
     context: &ScenarioContext,
     fixture: &ManagedMvRestFixture,
     namespace: &str,
     table: &str,
     before: i64,
     artifacts: &Path,
-) -> Result<i64> {
-    use novarocks_test_support::{ManagedCommand, capture_command_until};
-    use std::os::unix::fs::OpenOptionsExt;
-
-    let scala = artifacts.join("rewrite.scala");
-    fs::write(
-        &scala,
-        format!(
-            r#"try {{
-  import org.apache.iceberg.spark.Spark3Util
-  val qualified = "ice_rest_mv.{namespace}.{table}"
-  val table = Spark3Util.loadIcebergTable(spark, qualified)
-  val before = table.currentSnapshot().snapshotId()
-  require(before == {before}L, "Spark opened a different initial state head")
-  val oldRows = spark.read.format("iceberg").option("snapshot-id", before.toString).load(qualified)
-  oldRows.select("_mv_key_0","_file","_pos").collect().filter(_.getString(0) == "east").foreach {{ row =>
-    val encoded = java.util.Base64.getEncoder.encodeToString(row.getString(1).getBytes("UTF-8"))
-    println(s"NOVAROCKS_T_EAST_ORIGINAL $before $encoded ${{row.getLong(2)}}")
-  }}
-  val report = spark.sql("CALL ice_rest_mv.system.rewrite_data_files(table => '{namespace}.{table}', options => map('rewrite-all', 'true'))").collect()
-  require(report.nonEmpty && report.head.getAs[java.lang.Number]("rewritten_data_files_count").longValue() > 0, "Spark did not rewrite any state files")
-  table.refresh()
-  val after = table.currentSnapshot()
-  require(after.snapshotId() != before && after.parentId() == before && after.operation() == "replace", "Spark did not advance T with one replacement")
-  val newRows = spark.read.format("iceberg").option("snapshot-id", after.snapshotId().toString).load(qualified)
-  require(oldRows.take(1).nonEmpty && oldRows.exceptAll(newRows).take(1).isEmpty && newRows.exceptAll(oldRows).take(1).isEmpty, "Spark replacement did not prove the nonempty durable state bag")
-  println(s"NOVAROCKS_T_REWRITE_BAG_EQUAL before=$before after=${{after.snapshotId()}}")
-}} catch {{ case error: Throwable => error.printStackTrace(); System.exit(1) }}
-"#
-        ),
-    )?;
-    let program =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-shell.sh");
-    let private = fixture.rest_fixture();
-    let env = private.runtime_env_file()?;
-    let workspace = private.workspace_root();
-    let mut command = ManagedCommand::new(&program);
-    command
-        .arg(&scala)
-        .env("NOVA_ENV_REST_ENV_FILE", &env)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
-        .observe_group_exit_until(context.deadline());
+) -> Result<Compaction> {
+    let compaction = compact_table(context, fixture, namespace, table, before)
+        .context("external compaction of the private state")?;
     write_json(
         artifacts,
-        "spark-command.json",
-        &json!({
-            "program":program, "arguments":[scala], "environment_locators":{
-                "NOVA_ENV_REST_ENV_FILE":env, "NOVAROCKS_WORKSPACE_ROOT":workspace,
-            },
-        }),
+        "external-compaction.json",
+        &serde_json::to_value(&compaction)?,
     )?;
-    let log = |name| {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(artifacts.join(name))
-    };
-    let result = capture_command_until(
-        command,
-        log("spark.stdout")?,
-        log("spark.stderr")?,
-        context.deadline(),
-    )?;
-    let prefix = format!("NOVAROCKS_T_REWRITE_BAG_EQUAL before={before} after=");
-    let stdout = String::from_utf8_lossy(&result.output.stdout);
-    let mut same_bag_heads = stdout
-        .lines()
-        .filter_map(|line| line.trim().strip_prefix(&prefix)?.parse::<i64>().ok());
-    let same_bag_head = same_bag_heads
-        .next()
-        .filter(|_| same_bag_heads.next().is_none());
-    write_json(
-        artifacts,
-        "spark-exit.json",
-        &json!({
-            "exit":result.output.status.code(), "timed_out":result.timed_out,
-            "local_group_exited":result.group_exit_observed(), "failures":result.failures,
-            "equal_bag_snapshot":same_bag_head,
-        }),
-    )?;
-    ensure!(
-        result.output.status.success()
-            && !result.timed_out
-            && result.failures.is_empty()
-            && result.group_exit_observed()
-            && same_bag_head.is_some(),
-        "Spark did not establish a real T replacement and the full same-snapshot state bag: {}",
-        artifacts.display(),
-    );
-    result.release_diagnostics()?;
-    same_bag_head.context("Spark replacement did not identify its new head")
-}
-
-#[cfg(not(unix))]
-pub(super) fn spark_rewrite(
-    _: &ScenarioContext,
-    _: &ManagedMvRestFixture,
-    _: &str,
-    _: &str,
-    _: i64,
-    _: &Path,
-) -> Result<i64> {
-    anyhow::bail!("private Spark state replacement requires the Unix fixture runner")
+    Ok(compaction)
 }

@@ -5,6 +5,13 @@ domain: [provider-spi]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0358
+    scope: "Retain stable IDs and history checks. Only top-level Int fields carry narrow integer declarations."
+    link: "ADR-0358-separate-iceberg-column-declarations-from-distinct-state.md"
+  - id: ADR-0346
+    scope: "Remove LARGEINT from the private Iceberg declaration. Keep recursive field IDs, history checks and the other four domains."
+    link: "ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md"
 date: 2026-10-17
 provenance:
   - "discussion: 2026-10 accepted Provider-owned recursive nominal declarations, stable field identity and exact historical validation"

@@ -19,10 +19,9 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_connector_types::{ConnectorProviderBindingKey, DdlPropertyChange, DdlPropertyValue};
+use novarocks_connector_types::{DdlPropertyChange, DdlPropertyValue, LocalConnectorBindingKey};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
-use novarocks_mv::repository::InitialMvRefreshConfiguration;
 use novarocks_sql_parser::ast::Query;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -35,7 +34,7 @@ pub struct MvDropStatement {
 #[derive(Clone, Debug, PartialEq)]
 pub enum MvAlterAction {
     Storage {
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     },
 }
@@ -43,7 +42,7 @@ pub enum MvAlterAction {
 /// Inputs to the managed replacement of the default spec and its data.
 #[derive(Clone, Debug)]
 pub(crate) struct MvRepartitionFields {
-    pub(crate) owner: ConnectorProviderBindingKey,
+    pub(crate) owner: LocalConnectorBindingKey,
     pub(crate) properties: Arc<[(Arc<str>, DdlPropertyChange)]>,
     pub(crate) partitioning_index: usize,
 }
@@ -51,7 +50,6 @@ pub(crate) struct MvRepartitionFields {
 /// Coordinator-owned request for altering one admitted materialized view.
 #[derive(Clone, Debug, PartialEq)]
 pub struct MvAlterStatement {
-    pub name_parts: Vec<String>,
     pub action: MvAlterAction,
 }
 
@@ -86,7 +84,7 @@ impl MvRefreshRequest {
 #[derive(Clone, Debug, PartialEq)]
 pub struct MvCreateStorage {
     pub target: crate::mv::domain::refresh::target::IcebergMvTarget,
-    pub binding: ConnectorProviderBindingKey,
+    pub binding: LocalConnectorBindingKey,
     pub properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
 }
 
@@ -96,7 +94,6 @@ pub struct MvCreateStatement {
     pub replace: bool,
     pub comment: Option<String>,
     pub policy: novarocks_query::sql::trino_admission::TrinoMvPolicy,
-    pub refresh: InitialMvRefreshConfiguration,
     pub select_sql: String,
     pub select_query: Query,
     pub storage: MvCreateStorage,
@@ -108,7 +105,7 @@ pub enum MvApplicationErrorKind {
     Engine,
     Unavailable,
     /// An exact target binding or source snapshot captured by preparation
-    /// changed before provider call. A fresh preparation may be attempted.
+    /// changed before connector call. A fresh preparation may be attempted.
     BindingInvalidated,
     AlreadyActive,
     ShutdownCancelled,
@@ -148,7 +145,7 @@ impl MvApplicationError {
             Kind::InvalidRequest => MvApplicationErrorKind::InvalidRequest,
             Kind::CommitUnknown => MvApplicationErrorKind::CommitUnknown,
             Kind::TargetReplaced => MvApplicationErrorKind::BindingInvalidated,
-            Kind::ProviderKnownUncommitted | Kind::Corruption | Kind::ShutdownCancelled => {
+            Kind::ConnectorKnownUncommitted | Kind::Corruption | Kind::ShutdownCancelled => {
                 MvApplicationErrorKind::Engine
             }
         };
@@ -173,6 +170,23 @@ impl MvApplicationError {
             .cloned()
             .unwrap_or_else(|| novarocks_failure_types::SharedFailureCause::new(error));
         Self::new(kind, message).with_original_failure(original)
+    }
+
+    /// Preserve why the statement's worker wait ended.
+    pub(crate) fn from_worker_wait(
+        error: novarocks_query::statement_workers::WorkerWaitError,
+    ) -> Self {
+        use novarocks_query::statement_workers::WorkerWaitError as E;
+        match error {
+            E::Cancelled(_) => {
+                Self::from_compile(novarocks_sql::compiler::SqlCompileError::Cancelled)
+            }
+            E::StatementDeadline => {
+                Self::from_compile(novarocks_sql::compiler::SqlCompileError::DeadlineExceeded)
+            }
+            error => Self::new(MvApplicationErrorKind::Unavailable, error.to_string())
+                .with_original_failure(novarocks_failure_types::SharedFailureCause::new(error)),
+        }
     }
 
     pub(crate) fn from_compile(error: novarocks_sql::compiler::SqlCompileError) -> Self {
@@ -271,14 +285,60 @@ impl std::error::Error for MvApplicationError {
     }
 }
 
-/// CREATE-only facts used to assemble canonical lake documents. This is not a
-/// StateStore command: durable projection is constructed only from a later
-/// exact lake observation.
+/// CREATE-only facts used to assemble canonical lake documents.
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct MvCreateProjectionSeed {
+pub struct MvCreateDocumentSeed {
     pub definition: CreateMvDefinitionRequest,
-    pub refresh: InitialMvRefreshConfiguration,
     pub dependencies: Vec<CreateMvDependencyRequest>,
+}
+
+pub(crate) fn connector_failure_cause(
+    error: novarocks_connector_types::ConnectorError,
+) -> novarocks_failure_types::SharedFailureCause {
+    use novarocks_failure_types::SharedFailureCause;
+    if let Some(cause) = std::error::Error::source(&error)
+        .and_then(|source| source.downcast_ref::<SharedFailureCause>())
+    {
+        return cause.clone();
+    }
+    SharedFailureCause::from_static_detail(error, "MV guard connector operation failed")
+}
+
+pub(crate) fn connector_application_error(
+    error: novarocks_connector_types::ConnectorError,
+) -> novarocks_query::session_error::QueryServiceError {
+    novarocks_query::session_error::QueryServiceError::from_failure_cause(connector_failure_cause(
+        error,
+    ))
+}
+
+pub(crate) fn document_application_error(
+    error: novarocks_mv::persistence::documents::MvDocumentError,
+) -> novarocks_query::session_error::QueryServiceError {
+    use novarocks_mv::persistence::documents::MvDocumentError;
+    match error {
+        MvDocumentError::Connector(error)
+        | MvDocumentError::KeyedStorage(
+            novarocks_connector_api::connector::KeyedDocumentReadError::Invalid(error),
+        ) => connector_application_error(error),
+        MvDocumentError::KeyedStorage(
+            legacy @ novarocks_connector_api::connector::KeyedDocumentReadError::LegacyFormat {
+                ..
+            },
+        ) => novarocks_query::session_error::QueryServiceError::from_failure_cause(
+            novarocks_failure_types::SharedFailureCause::new(legacy),
+        ),
+        error => application_error(error.to_string()),
+    }
+}
+
+pub(crate) fn application_error(
+    message: impl Into<String>,
+) -> novarocks_query::session_error::QueryServiceError {
+    novarocks_query::session_error::QueryServiceError::new(
+        novarocks_query::session_error::QueryServiceErrorKind::Internal,
+        message,
+    )
 }
 
 #[cfg(test)]
@@ -397,7 +457,9 @@ mod compile_error_tests {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("refresh pin source refusal"),
+            novarocks_query::statement_error::StatementError::Capacity(
+                "refresh pin source refusal",
+            ),
         );
         let original = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<SharedFailureCause>())
@@ -419,7 +481,7 @@ mod compile_error_tests {
             projected
                 .original_failure()
                 .unwrap()
-                .downcast_ref::<novarocks_workload_control::WorkError>()
+                .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .is_some()
         );
         assert_eq!(projected.compile_control_error(), None);
@@ -430,7 +492,7 @@ mod compile_error_tests {
     fn plain_connector_is_captured_once_as_the_actual_error() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let error =
-            ConnectorError::new(ConnectorErrorKind::Unavailable, "refresh provider offline");
+            ConnectorError::new(ConnectorErrorKind::Unavailable, "refresh connector offline");
         assert!(std::error::Error::source(&error).is_none());
         let message = error.to_string();
         let projected =
@@ -444,5 +506,78 @@ mod compile_error_tests {
         assert_eq!(projected.clone().original_failure(), Some(original));
         assert_eq!(projected.kind(), MvApplicationErrorKind::Unavailable);
         assert_eq!(projected.compile_control_error(), None);
+    }
+}
+
+#[cfg(test)]
+mod document_failure_tests {
+    use super::*;
+    use novarocks_connector_api::connector::KeyedDocumentReadError;
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+    use novarocks_failure_types::FailureProjection;
+    use novarocks_query::api::ExecutionFailurePresentation;
+
+    #[test]
+    fn keyed_invalid_keeps_the_original_cause() {
+        let connector = ConnectorError::from_domain_static(
+            ConnectorErrorKind::Interrupted,
+            novarocks_scalar_types::CompileControlError::Cancelled,
+            "actual document read refused",
+        );
+        let cause = connector_failure_cause(connector.clone());
+        let keyed = document_application_error(
+            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(
+                KeyedDocumentReadError::Invalid(connector),
+            ),
+        );
+        assert_eq!(keyed.failure_cause(), Some(&cause));
+        assert_eq!(
+            keyed.execution_failure().unwrap().fact(),
+            cause.failure_fact()
+        );
+    }
+    #[test]
+    fn legacy_document_keeps_generic_unsupported_and_codec_source() {
+        use novarocks_failure_types::{FailureClass, SharedFailureCause, domain};
+        let legacy = KeyedDocumentReadError::LegacyFormat {
+            key: "original-legacy-key".into(),
+        };
+        let service = document_application_error(
+            novarocks_mv::persistence::documents::MvDocumentError::KeyedStorage(legacy.clone()),
+        );
+
+        let cause = service.failure_cause().unwrap();
+        assert_eq!(
+            cause.downcast_ref::<KeyedDocumentReadError>(),
+            Some(&legacy)
+        );
+        assert_eq!(cause.failure_fact().class(), FailureClass::Unsupported);
+        assert_eq!(
+            cause.failure_fact().reason().domain(),
+            domain::METADATA.get()
+        );
+        assert_eq!(cause.failure_fact().reason().code(), 916);
+        assert_eq!(
+            std::error::Error::source(&service)
+                .and_then(|source| source.downcast_ref::<SharedFailureCause>()),
+            Some(cause)
+        );
+        assert_eq!(
+            service.execution_failure().unwrap().fact(),
+            cause.failure_fact()
+        );
+        assert_eq!(
+            service
+                .execution_failure()
+                .unwrap()
+                .descriptor()
+                .descriptor
+                .code
+                .as_str(),
+            "query.execution.unsupported"
+        );
+        assert!(service.compile_control_error().is_none());
+        assert!(service.compile_control_provenance().is_none());
+        assert!(!service.message().contains("[UnsupportedCompiledShape]"));
     }
 }

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::catalogue::{Json, Numeric, installed};
 use arrow::{
     array::{
         Array, ArrayRef, Int32Array, Int64Array, LargeBinaryArray, StringArray, StringViewArray,
@@ -33,7 +34,7 @@ use novarocks_expression::{
     },
 };
 use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::{
     AggregateStateAllocator, DataFailureReason, EvaluatedArgument, FunctionArgument, KernelFailure,
@@ -82,7 +83,7 @@ impl ScalarCallHost for RecordingHost {
 }
 
 fn fixture(name: &str, values: Vec<ArrayRef>) -> (Arc<CompiledExprSet>, RootOrdinal, RecordBatch) {
-    let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
+    let functions = installed(&[&Numeric, &Json]);
     let policy = constant_policy();
     let types: Vec<_> = values
         .iter()
@@ -102,9 +103,7 @@ fn fixture(name: &str, values: Vec<ArrayRef>) -> (Arc<CompiledExprSet>, RootOrdi
             .map(|(index, ty)| ty.try_to_field(format!("input_{index}")).unwrap())
             .collect::<Vec<_>>(),
     ));
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let arguments = port
         .values
         .iter()

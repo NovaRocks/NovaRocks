@@ -592,3 +592,27 @@ fn coercion_visits_applicable_zone_candidates_in_author_order_before_unknown_tie
         &actual,
     );
 }
+
+#[test]
+fn unlisted_specialization_remains_a_public_candidate_and_replays() {
+    let mut special = fixed(TypeSpec::Int64, TypeSpec::Int64);
+    let id = identity(&special);
+    special.omit_public_signature();
+    assert_eq!(identity(&special), id);
+    let public = fixed(TypeSpec::Float64, TypeSpec::Int64);
+    let catalog = installed(&bound([(
+        "ordinary",
+        part(vec![
+            batch_overload(special),
+            batch_overload(public.clone()),
+        ]),
+    )]));
+    let rows = catalog.public_function_overloads().collect::<Vec<_>>();
+    assert_eq!(rows.len(), 1);
+    assert_eq!(*rows[0].overload_id, identity(&public));
+    let args = [argument(FunctionValueType::new(DataType::Int64, false))];
+    certify_pair(
+        &CallCase::scalar(NAME, &catalog, CallBinding::User(NAME), &args),
+        &id,
+    );
+}

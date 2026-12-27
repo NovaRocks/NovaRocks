@@ -1,0 +1,151 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Iceberg 写入冲突与提交结果核对
+
+[Iceberg 操作与版本](README.md) · [用户手册](../../README.md)
+
+**刚遇到写入超时或断连？** 暂停重提，保留原响应，先看[不确定提交](#不确定提交)。若只是两次写入同时修改表，先查下节，区分服务端处理冲突与客户端重新执行。
+
+## 冲突与重新准备
+
+写操作先固定目标表、目标引用、起始快照和源输出。每次尝试都会重新加载表元数据、验证依赖并准备完整请求，然后发送一次。Catalog **确定拒绝**的并发冲突可能触发下一次尝试。服务端会重新检查原操作是否仍然成立，客户端无需补发 SQL。
+
+普通 INSERT 可以在同一目标表与目标 ref 的新 head 上重新准备。提交时原子核对写出所用的默认
+分区规范，规范变化时拒绝提交。单独变化的 schema ID 不阻断原写集提交。零行 INSERT 跳过提交。
+
+[`add_files`](dml.md#登记已有-parquet-文件) 在输入校验后核对候选路径是否在 `main` 存活。提交重试时
+同一快照可复用该证据，换快照须复核本批候选。依赖名称映射时还须同轮核对整版 metadata。
+普通 DELETE、UPDATE、MERGE 按隔离级别验证准入观察与连续快照窗口。OPTIMIZE 和主分支 TRUNCATE
+按各自协议在本轮基准核对。MV 全量刷新和重分区仍要求目标 ref 与输出基线相同，一次提交先发布
+`delete` 快照，再发布 `append` 快照。标记与文档记录绑定在 `append` 快照上。
+
+操作提交循环使用以下 Iceberg 表属性；未设置时采用表中缺省值：
+
+| 属性 | 缺省值 | 含义 |
+|---|---:|---|
+| `commit.retry.num-retries` | 4 | 首次 attempt 之后的最多重试次数；至多 5 次派发，依赖和时间检查可提前结束 |
+| `commit.retry.min-wait-ms` | 100 | 首次冲突后的退避时间 |
+| `commit.retry.max-wait-ms` | 60000 | 指数退避上限 |
+| `commit.retry.total-timeout-ms` | 1800000 | 整个提交重试窗口，另受语句 deadline 限制 |
+
+数值必须合法，重试次数非负，最小等待不得超过最大等待，总窗口必须大于零。
+退避和重新准备都响应取消；已经派发的请求等待实际结果，取消不会把它变成确定未提交。
+数据提交与统计沿各自的操作循环。普通写语句使用原查询或会话期限。原语句未提供 deadline 时，
+Connector 请求从现有查询选项获得有限期限，缺省为 300 秒。旧的统一发布期限与扫描年龄配置已退役。
+
+CTAS 按 [REST 建表位置规则](dml.md) 直接在最终位置暂存。初始化、数据及已启用的写时统计使用
+目标不存在的条件派发一次。零行 CTAS 发布一个空 append 快照。若同名表在分析后抢先创建，发布
+返回 `TABLE_ALREADY_EXISTS`，包括使用 `IF NOT EXISTS` 的语句。见
+[ADR-0262](../../../../../adr/ADR-0262-iceberg-write-classes-and-exact-create-cleanup.md)。
+
+ANALYZE 只在准备时检查测得统计的快照存在，发布统计时不做目标 ref CAS。检查后快照被并发过期，
+统计仍可成功，留下的条目不参与不存在快照的读取。
+
+## 发布结果与清理结果
+
+`add_files`、`TRUNCATE TABLE`、整分支 `DELETE` 和按条件直接提交的元数据删除都在原语句中核对提交结果。
+例如，删除 `dev` 分支全部数据时，如果 Catalog 明确拒绝提交，语句报告确定未提交并保留拒绝原因。
+如果提交响应丢失，语句可通过表 UUID、预期快照和完整操作标记确认已提交。此时即使分支又有新提交，
+语句也可以确认原操作。无法确认时仍报告提交结果未知。再次执行 SQL 会发起新的操作。
+
+Catalog 发布证据与后续清理分别报告。已知提交的后续清理失败保留已知提交的事实。确定未提交时，
+原作者只清理账本中本操作拥有的产物。CTAS 封存后的清理由建表 operation 接管，同目录下其他
+操作的文件继续受到保护。`add_files` 的外部源文件由原持有者管理。已提交后，operation 仅清理
+成功请求未引用且已获删除权的残留。
+
+| 清理结果 | 含义 |
+|---|---|
+| Complete | 本轮允许清理的 owned 产物已完成清理 |
+| Partial | 报告剩余对象和原因：预算用尽、实际 DELETE 失败，或桥接中断导致清理未能开始/继续 |
+| NotAttempted | 提交结果未知，全部对象保留，未尝试清理 |
+
+桥接中断不是每个剩余对象都执行过失败的 DELETE。剩余集合来自实际 owned ledger，并排除已提交
+请求仍引用的对象。同一个 Puffin 的一个 DV 被替换，也不授权删除其中仍被引用的其他 blob。
+超过清理时间/对象预算的残留保留在报告中；未知结果的 crash 隔离机制仍是后续工作。
+
+## 不确定提交
+
+向 `sales` 追加订单 3，Catalog 已提交，客户端却没有收到成功响应。此时再执行同一条 INSERT 可能写入第二份订单。**立即暂停自动重试和清理**，保留原请求、响应和可能仍被引用的文件。不要用一次新的写入、取消请求、删除分支或清理暂存对象来试探结果。
+
+| 原请求证据 | 可以采取的动作 |
+|---|---|
+| 已确认提交，后续清理出错 | 先按已提交对账，只处理有明确归属的残留 |
+| 已确认未提交 | 查明拒绝原因，检查同一语句有无其他已发生的外部效果，再评估是否重新执行 |
+| 只有断连、超时、取消，或错误含 `[CommitUnknown]` | 保留未知状态。按下文只读检查，能取回原始终页时也要核对其中的错误与外部效果 |
+
+### 先保留原请求
+
+1. 记下客户端的查询 ID、时间范围、Catalog、Schema、表名、目标分支、操作种类和业务批次。可取得时保存**写入前**的表 UUID 和目标快照号，使用无损整数。
+2. 保留完整的错误名、错误消息和外部效果说明，移除凭据、签名地址和客户数据。某些错误附有发布标识，不能假定每次都有。查询 ID 用来定位[语句记录](../../administration/queries.md)，不能直接当成快照号或写入会话标记。
+3. [HTTP 取页](../../clients/http.md)仍可重取时只沿原查询取页。超过保留时间或权限不足就交给可查原始记录的管理员。提交结论与业务批次是否已经被其他人补写需要分别核对。
+
+### 只读检查一次追加
+
+用[快照练习](snapshot-audit.md#对比新增行存活文件和结果)里第二次追加完成、尚未整理的表。排查真实故障时只替换表名和目标引用，**跳过练习的建表、写入和清理**。
+
+```sql
+SELECT name, type, snapshot_id
+FROM lake.demo_shop."sales$refs" ORDER BY name;
+SELECT snapshot_id, parent_id, operation,
+       element_at(summary, 'novarocks.write.session.v1') AS write_session
+FROM lake.demo_shop."sales$snapshots"
+ORDER BY committed_at, snapshot_id;
+SELECT snapshot_id, parent_id, is_current_ancestor
+FROM lake.demo_shop."sales$history" ORDER BY made_current_at, snapshot_id;
+```
+
+`summary` 是映射。用 `element_at` 按精确键取值，缺键返回 NULL。下表将两次追加的快照号和写入标记各自缩写，实际核对要保留完整值。
+
+| 快照 | 父快照 | 操作 | 写入会话 | 哪个引用指向它 |
+|---|---|---|---|---|
+| S1 | NULL | append | W1 | base_300 |
+| S2 | S1 | append | W2 | main |
+
+从 `main` 的头 S2 沿 `parent_id` 找到 S1。如果又有一次追加 S3，继续从 S3 往前查。`$history` 中的 `is_current_ancestor` 用于当前历史，排查其他分支必须从那个分支的头开始。并发变更时三次查询可能读到不同版本，先让管理员取得同一份元数据再做判断。
+
+### 为什么不能用发布 ID 查写入会话
+
+一次隔离演练中，REST Catalog 收到第二次追加并返回成功，测试环境截断了响应，且在原请求期间阻止回读。客户端最终看到以下字段。标识仅保留前八位，便于对照。
+
+```text
+ICEBERG_COMMIT_ERROR
+[CommitUnknown]
+lake publication id=01a28f1b… family=write disposition=CommitUnknown do_not_retry=true
+```
+
+恢复读取后，S2 的 `write_session` 是 `deab58a3…`，合计已经是 600。**同一次追加的发布 ID 和写入会话 ID 不同**。用前者去匹配后者会漏掉已经提交的变化。FE 日志中的 `publication_id` 和 `disposition` 能帮助定位原请求的结论，单凭这两个字段无法取得 W2。此次能确认写入发生，是因为隔离环境还保留了 Catalog 接收原请求并成功提交的证据。生产环境只有上述错误和查询结果时，先保持未知。
+
+### 如何决定是否已发布
+
+- **先核表身份。** 请管理员用同一 REST Catalog 的 LoadTable 读取 `metadata.table-uuid`、`refs` 和 `snapshots`，与原表 UUID 比较。`$refs` 只告诉你引用指向哪个快照。同名重建后不能拿新表的结果给旧请求定性。
+- **再核原操作。** 对普通追加，取得原写入会话的准确标记后，与 `novarocks.write.session.v1` 的值逐字比较。必须能唯一对应到原请求。只有订单 3 已存在、时间接近、最近一次是 append 或总额从 300 变成 600，都不能单独排除另一个写入者。
+- **最后核可达性。** 对照目标引用和父链，确认匹配快照仍在所查历史中。查不到、匹配多个、历史过期、目标已换、标记或原始身份缺失时，都不能断言“没有提交”。保留 Unknown，将脱敏结果和原请求一起交给平台核实。操作已提交后又被其他写入覆盖时，还须按当前行单独对账。
+
+### 其他操作要看什么
+
+| 操作 | 可核对的事实和限制 |
+|---|---|
+| REST CTAS | 查原暂存表 UUID、`metadata.properties` 中的 `novarocks.ctas.operation-id` 和实际发布的快照。带数据的 CTAS 核对写入记录数。零行 CTAS 也有一次 append，`added-records` 为 0。`SHOW CREATE TABLE` 可核列与公开属性，不能单独证明创建者 |
+| 普通 CREATE TABLE | 单独建空表后没有快照，REST 示例也没有 CTAS 操作标记。请管理员核对 Catalog 的创建请求、确切目标与表 UUID，无法归因时保持未知 |
+| ANALYZE | 请管理员对照原操作记录和 LoadTable 返回的 `metadata.statistics`，核对 `snapshot-id` 与 `statistics-path` 指向的 Puffin。统计发布不会创建新的数据快照。仅凭当前行数或对象存在无法确认 |
+| 物化视图全量刷新或重分区 | 核实对应存储表、带标记的追加及其删除父快照，结合[刷新结果](materialized-views.md)判断 |
+| 元数据维护和文件清理 | 按[具体过程](maintenance.md)查表元数据、引用及已经删除的对象。普通追加的标记不能证明这些操作成功 |
+
+只有负责核验的一方能把结果明确归到原请求后，才按已提交或已确认未提交处理。没有足够证据时保留现状，避免对同一业务批次重复写入。

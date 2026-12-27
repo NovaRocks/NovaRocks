@@ -46,6 +46,7 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("NUMERIC_VALUE_OUT_OF_RANGE", 19, "USER_ERROR"),
     ("PROCEDURE_NOT_FOUND", 29, "USER_ERROR"),
     ("INVALID_PROCEDURE_ARGUMENT", 30, "USER_ERROR"),
+    ("QUERY_REJECTED", 31, "USER_ERROR"),
     ("AMBIGUOUS_FUNCTION_CALL", 32, "USER_ERROR"),
     ("QUERY_TEXT_TOO_LARGE", 35, "USER_ERROR"),
     ("UNSUPPORTED_SUBQUERY", 36, "USER_ERROR"),
@@ -80,7 +81,16 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("FUNCTION_NOT_AGGREGATE", 72, "USER_ERROR"),
     ("EXPRESSION_NOT_SCALAR", 74, "USER_ERROR"),
     ("EXPRESSION_NOT_IN_DISTINCT", 69, "USER_ERROR"),
+    ("NESTED_WINDOW", 68, "USER_ERROR"),
+    ("NULL_TREATMENT_NOT_ALLOWED", 83, "USER_ERROR"),
+    ("INVALID_ROW_FILTER", 84, "USER_ERROR"),
+    ("INVALID_COLUMN_MASK", 85, "USER_ERROR"),
+    ("EXPRESSION_NOT_AGGREGATE", 73, "USER_ERROR"),
     ("MISSING_ORDER_BY", 65, "USER_ERROR"),
+    ("MISSING_OVER", 66, "USER_ERROR"),
+    ("INVALID_ORDER_BY", 91, "USER_ERROR"),
+    ("INVALID_WINDOW_REFERENCE", 93, "USER_ERROR"),
+    ("INVALID_PARTITION_BY", 94, "USER_ERROR"),
     ("EXPRESSION_NOT_CONSTANT", 75, "USER_ERROR"),
     ("INVALID_ARGUMENTS", 76, "USER_ERROR"),
     ("TOO_MANY_ARGUMENTS", 77, "USER_ERROR"),
@@ -93,6 +103,8 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("DUPLICATE_PARAMETER_NAME", 112, "USER_ERROR"),
     ("INVALID_PATH", 113, "USER_ERROR"),
     ("MERGE_TARGET_ROW_MULTIPLE_MATCHES", 119, "USER_ERROR"),
+    ("INVALID_COPARTITIONING", 120, "USER_ERROR"),
+    ("DUPLICATE_RANGE_VARIABLE", 122, "USER_ERROR"),
     ("ICEBERG_INVALID_METADATA", 0x0504_0001, "EXTERNAL"),
     ("ICEBERG_FILESYSTEM_ERROR", 0x0504_0008, "EXTERNAL"),
     ("ICEBERG_COMMIT_ERROR", 0x0504_000C, "EXTERNAL"),
@@ -102,7 +114,9 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
     ("NO_NODES_AVAILABLE", 65541, "INTERNAL_ERROR"),
     ("REMOTE_TASK_ERROR", 65542, "INTERNAL_ERROR"),
     ("SERVER_SHUTTING_DOWN", 65545, "INTERNAL_ERROR"),
+    ("FUNCTION_IMPLEMENTATION_MISSING", 65546, "INTERNAL_ERROR"),
     ("SERVER_STARTING_UP", 65548, "INTERNAL_ERROR"),
+    ("OPTIMIZER_TIMEOUT", 65556, "INTERNAL_ERROR"),
     ("REMOTE_HOST_GONE", 65558, "INTERNAL_ERROR"),
     ("CATALOG_NOT_AVAILABLE", 65565, "INTERNAL_ERROR"),
     (
@@ -110,8 +124,15 @@ const TRINO_ERROR_CODES: &[(&str, i32, &str)] = &[
         131072,
         "INSUFFICIENT_RESOURCES",
     ),
+    ("INVALID_RESOURCE_GROUP", 65561, "INTERNAL_ERROR"),
     ("QUERY_QUEUE_FULL", 131074, "INSUFFICIENT_RESOURCES"),
     ("EXCEEDED_TIME_LIMIT", 131075, "INSUFFICIENT_RESOURCES"),
+    (
+        "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+        131073,
+        "INSUFFICIENT_RESOURCES",
+    ),
+    ("CLUSTER_OUT_OF_MEMORY", 131076, "INSUFFICIENT_RESOURCES"),
     (
         "EXCEEDED_LOCAL_MEMORY_LIMIT",
         131079,
@@ -130,40 +151,24 @@ fn assert_wire(error: &TrinoQueryError, name: &str) {
 }
 
 #[test]
-fn retired_metadata_commands_are_syntax_errors_at_the_trino_boundary() {
-    for sql in [
-        "SHOW VIEWS",
-        "SHOW VIEWS FROM x",
-        "SHOW VIEWS IN x",
-        "SHOW BASIC STATS META",
-        "SHOW HISTOGRAM STATS META",
-        "SHOW ALTER TABLE OPTIMIZE",
-        "SHOW ANALYZE",
-        "SHOW ANALYZE JOBS",
-        "SHOW TABLE STATS t",
-        "SHOW MATERIALIZED VIEWS",
-        "SHOW BACKENDS",
-        "CANCEL ANALYZE 1",
-        "KILL ANALYZE 1",
-        "ADMIN RAISE ENGINE ERROR 'CommitUnknown'",
-        "DROP STATS t",
-        "DROP HISTOGRAM ON t (c)",
-        "DROP MULTIPLE COLUMNS STATS t",
-        "ANALYZE FULL TABLE t",
-        "ANALYZE SAMPLE TABLE t",
-        "ANALYZE TABLE t WITH SYNC MODE",
-    ] {
-        let parse = novarocks_sql_parser::parser::parse_statement(sql)
-            .expect_err("retired metadata command must fail in parsing");
-        let user = parse.to_user_error(sql);
-        assert_eq!(user.code().as_str(), "sql.parse.unexpected_token", "{sql}");
-        let service = QueryServiceError::from_user_error(user);
-        let wire = query_error(TrinoErrorSource::Service {
-            error: &service,
-            sql,
-        });
-        assert_wire(&wire, "SYNTAX_ERROR");
-    }
+fn malformed_show_reports_the_unexpected_token_at_the_trino_boundary() {
+    let sql = "SHOW TABLES FROM )";
+    let parse = novarocks_sql_parser::parser::parse_statement(sql).unwrap_err();
+    let user = parse.to_user_error(sql);
+    assert_eq!(user.code().as_str(), "sql.parse.unexpected_token");
+    let service = QueryServiceError::from_user_error(user);
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &service,
+        sql,
+    });
+    assert_wire(&wire, "SYNTAX_ERROR");
+    assert_eq!(
+        wire.error_location,
+        Some(TrinoErrorLocation {
+            line_number: 1,
+            column_number: 18,
+        })
+    );
 }
 
 #[test]
@@ -222,6 +227,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.schema_already_exists" => "SCHEMA_ALREADY_EXISTS",
         "sql.analyze.unknown_column" => "COLUMN_NOT_FOUND",
         "sql.analyze.ambiguous_name" => "AMBIGUOUS_NAME",
+        "sql.analyze.permission_denied" => "PERMISSION_DENIED",
         "sql.analyze.unknown_function" => "FUNCTION_NOT_FOUND",
         "sql.analyze.operator_not_found" => "OPERATOR_NOT_FOUND",
         "sql.analyze.ambiguous_function_call" => "AMBIGUOUS_FUNCTION_CALL",
@@ -237,9 +243,18 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.expression_not_constant" => "EXPRESSION_NOT_CONSTANT",
         "sql.admit.invalid_parameter_usage" => "INVALID_PARAMETER_USAGE",
         "sql.analyze.function_not_aggregate" => "FUNCTION_NOT_AGGREGATE",
+        "sql.analyze.invalid_row_filter" => "INVALID_ROW_FILTER",
+        "sql.analyze.invalid_column_mask" => "INVALID_COLUMN_MASK",
         "sql.analyze.expression_not_scalar" => "EXPRESSION_NOT_SCALAR",
         "sql.analyze.expression_not_in_distinct" => "EXPRESSION_NOT_IN_DISTINCT",
+        "sql.analyze.nested_window" => "NESTED_WINDOW",
+        "sql.analyze.null_treatment_not_allowed" => "NULL_TREATMENT_NOT_ALLOWED",
+        "sql.analyze.expression_not_aggregate" => "EXPRESSION_NOT_AGGREGATE",
         "sql.analyze.missing_order_by" => "MISSING_ORDER_BY",
+        "sql.analyze.missing_over" => "MISSING_OVER",
+        "sql.analyze.invalid_order_by" => "INVALID_ORDER_BY",
+        "sql.analyze.invalid_window_reference" => "INVALID_WINDOW_REFERENCE",
+        "sql.analyze.invalid_partition_by" => "INVALID_PARTITION_BY",
         "sql.analyze.invalid_window_frame" => "INVALID_WINDOW_FRAME",
         "sql.admit.unknown_type" | "sql.analyze.unknown_type" => "TYPE_NOT_FOUND",
         "sql.analyze.invalid_literal" => "INVALID_LITERAL",
@@ -248,9 +263,12 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.analyze.duplicate_parameter_name" => "DUPLICATE_PARAMETER_NAME",
         "sql.analyze.unsupported_subquery" => "UNSUPPORTED_SUBQUERY",
         "sql.analyze.numeric_out_of_range" => "NUMERIC_VALUE_OUT_OF_RANGE",
-        "sql.analyze.invalid_argument" => "INVALID_ARGUMENTS",
+        "sql.analyze.invalid_argument" | "query.execution.invalid_arguments" => "INVALID_ARGUMENTS",
         "sql.analyze.invalid_type_argument" => "INVALID_FUNCTION_ARGUMENT",
         "sql.analyze.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
+        "sql.analyze.invalid_copartitioning" => "INVALID_COPARTITIONING",
+        "sql.analyze.duplicate_range_variable" => "DUPLICATE_RANGE_VARIABLE",
+        "sql.analyze.missing_schema_name" => "MISSING_SCHEMA_NAME",
         "sql.analyze.missing_argument" => "MISSING_ARGUMENT",
         "sql.analyze.expression_not_constant" => "EXPRESSION_NOT_CONSTANT",
         "sql.analyze.invalid_analyze_property" => "INVALID_ANALYZE_PROPERTY",
@@ -268,6 +286,7 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.invalid_table_procedure_argument" => "INVALID_PROCEDURE_ARGUMENT",
         "sql.admit.duplicate_table_procedure_argument" => "DUPLICATE_PROPERTY",
         "sql.analyze.too_many_arguments" => "TOO_MANY_ARGUMENTS",
+        "sql.analyze.function_implementation_missing" => "FUNCTION_IMPLEMENTATION_MISSING",
         "sql.analyze.invalid_query_shape" | "query.execution.invalid_data" => "GENERIC_USER_ERROR",
         "query.execution.merge_target_row_multiple_matches"
         | "query.execution.update_target_row_multiple_matches" => {
@@ -299,6 +318,12 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "sql.admit.session_catalog_not_found" => "CATALOG_NOT_FOUND",
         "sql.admit.kill_denied" => "PERMISSION_DENIED",
         "sql.analyze.internal"
+        | "query.execution.missing_resource_group_capture"
+        | "query.execution.empty_resource_group_segment"
+        | "query.execution.resource_group_parent_has_waiters"
+        | "query.execution.resource_group_policy_conflict"
+        | "query.execution.invalid_resource_group_context"
+        | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
         | "query.execution.control"
@@ -308,10 +333,15 @@ fn expected_descriptor_name(code: &str) -> &'static str {
         "query.execution.division_by_zero" => "DIVISION_BY_ZERO",
         "query.execution.invalid_cast_argument" => "INVALID_CAST_ARGUMENT",
         "query.execution.invalid_function_argument" => "INVALID_FUNCTION_ARGUMENT",
+        "query.execution.invalid_window_frame" => "INVALID_WINDOW_FRAME",
         "query.execution.exceeded_function_memory_limit" => "EXCEEDED_FUNCTION_MEMORY_LIMIT",
         "query.execution.cancelled" => "USER_CANCELED",
+        "query.execution.no_matching_resource_group" => "QUERY_REJECTED",
+        "query.execution.invalid_resource_group" => "INVALID_RESOURCE_GROUP",
         "query.execution.query_queue_full" => "QUERY_QUEUE_FULL",
         "query.execution.deadline_exceeded" => "EXCEEDED_TIME_LIMIT",
+        "query.execution.exceeded_global_memory_limit" => "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+        "query.execution.cluster_out_of_memory" => "CLUSTER_OUT_OF_MEMORY",
         "query.execution.exceeded_local_memory_limit" => "EXCEEDED_LOCAL_MEMORY_LIMIT",
         "query.execution.resource_exhausted" | "query.execution.representation" => {
             "GENERIC_INSUFFICIENT_RESOURCES"
@@ -552,6 +582,15 @@ fn cancellations_preserve_the_original_requester_category() {
         ),
         (DeadlineExceeded { timeout_ms: 10 }, "EXCEEDED_TIME_LIMIT"),
         (
+            PlanningTimeExceeded {
+                limit: novarocks_query_admission::PlanningTimeLimit::new(
+                    std::time::Duration::from_millis(1),
+                    "1.00ms",
+                ),
+            },
+            "EXCEEDED_TIME_LIMIT",
+        ),
+        (
             CoordinatorDrainDeadlineExceeded { timeout_ms: 10 },
             "EXCEEDED_TIME_LIMIT",
         ),
@@ -569,6 +608,52 @@ fn cancellations_preserve_the_original_requester_category() {
             expected,
         );
     }
+}
+
+#[test]
+fn optimizer_timeout_publishes_its_complete_text_with_the_effect() {
+    use novarocks_failure_types::{
+        FailureProjection, SharedFailureCause, sql_reason::OPTIMIZER_TIMEOUT,
+    };
+
+    #[derive(Debug)]
+    struct Timeout(String);
+    impl std::fmt::Display for Timeout {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str(&self.0)
+        }
+    }
+    impl std::error::Error for Timeout {}
+    impl FailureProjection for Timeout {
+        fn failure_fact(&self) -> FailureFact {
+            FailureFact::new(FailureClass::Unexpected, OPTIMIZER_TIMEOUT)
+        }
+    }
+
+    // Longer than the 512 bytes that an ordinary failure detail keeps.
+    let text = format!(
+        "The optimizer exhausted the time limit of 180000 ms: Top rules: {{\n\t\t{}: 9 ms}}",
+        "R".repeat(600)
+    );
+    let service =
+        QueryServiceError::from_failure_cause(SharedFailureCause::new(Timeout(text.clone())));
+    let wire = |error| {
+        query_error(TrinoErrorSource::Service {
+            error,
+            sql: "SELECT 1",
+        })
+    };
+    let error = wire(&service);
+    assert_wire(&error, "OPTIMIZER_TIMEOUT");
+    assert_eq!(error.message, text);
+
+    let committed =
+        wire(&service.clone().attach_external_effect_disposition(
+            StatementExternalEffectDisposition::KnownCommitted,
+        ));
+    assert_wire(&committed, "OPTIMIZER_TIMEOUT");
+    assert!(committed.message.starts_with(&text));
+    assert!(committed.message.contains("do_not_retry=true"));
 }
 
 #[test]
@@ -740,10 +825,7 @@ fn execution_facts_retain_their_class_before_dependency_refinement() {
             QueryFailureReason::TransportCapacity,
             "GENERIC_INSUFFICIENT_RESOURCES",
         ),
-        (
-            QueryFailureReason::TaskLeaseExpired,
-            "GENERIC_INTERNAL_ERROR",
-        ),
+        (QueryFailureReason::TaskAbandoned, "GENERIC_INTERNAL_ERROR"),
         (QueryFailureReason::Cancelled, "USER_CANCELED"),
         (QueryFailureReason::DeadlineExceeded, "EXCEEDED_TIME_LIMIT"),
         (QueryFailureReason::CommitUnknown, "GENERIC_INTERNAL_ERROR"),
@@ -799,6 +881,42 @@ fn catalog_placement_refusal_preserves_the_typed_reason_and_detail() {
         let projected = query_error(source);
         assert_wire(&projected, "NO_NODES_AVAILABLE");
         assert_eq!(projected.message, detail);
+    }
+}
+
+#[test]
+fn insufficient_workers_keep_their_message_unlike_other_resource_failures() {
+    let workers = "Insufficient active worker nodes. Waited 5.00m for at least 1 workers, but only 0 workers are active";
+    let capacity = "the transport has no capacity";
+    for (reason, detail, message) in [
+        (QueryFailureReason::InsufficientWorkers, workers, workers),
+        (
+            QueryFailureReason::TransportCapacity,
+            capacity,
+            "[query.execution.resource_exhausted] the transport has no capacity",
+        ),
+    ] {
+        let input = ExecutionFailureInput::new(
+            reason.failure_fact(),
+            SafeDetail::truncating(detail),
+            ExecutionFailureSite::Coordinator,
+        );
+        let error = QueryExecutionError::from_execution(input.clone());
+        let service = QueryServiceError::from_execution_failure(input);
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &error,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+        ] {
+            let projected = query_error(source);
+            assert_wire(&projected, "GENERIC_INSUFFICIENT_RESOURCES");
+            assert_eq!(projected.message, message);
+        }
     }
 }
 
@@ -1634,6 +1752,91 @@ fn execution_rendering_matches_original_public_author_without_rewriting_effect_s
 }
 
 #[test]
+fn cancellation_reserves_one_complete_retry_warning_only_when_truncated() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use StatementExternalEffectDisposition::{CommitUnknown, KnownCommitted};
+
+    for (effect, expected) in [
+        (KnownCommitted, "KnownCommitted"),
+        (CommitUnknown, "CommitUnknown"),
+    ] {
+        let suffix = format!(
+            " (external effect disposition={expected} do_not_retry=true; do not retry statement)"
+        );
+        let budget = MAX_MESSAGE_JSON_BYTES - 2 - suffix.len();
+        let unit = "\"\\\n中😀\u{0000}";
+        let cost = serde_json::to_string(unit).unwrap().len() - 2;
+        let prefix = format!(
+            "{}{}",
+            unit.repeat(budget / cost),
+            "a".repeat(budget % cost)
+        );
+        let project = |message: &str| {
+            query_error_for_query_with_effect(
+                "canceled-query",
+                TrinoErrorSource::Cancellation {
+                    reason: &QueryCancellationReason::ClientCancelRequested,
+                    message,
+                },
+                Some(effect),
+            )
+        };
+        assert_eq!(project(unit).message, format!("{unit}{suffix}"));
+        // Exact fit, truncation in the suffix, and truncation in the body.
+        for extra in ["", "😀", &unit.repeat(100)] {
+            let wire = project(&format!("{prefix}{extra}"));
+            assert_wire(&wire, "USER_CANCELED");
+            assert_eq!(wire.message, format!("{prefix}{suffix}"));
+            assert_eq!(
+                serde_json::to_string(&wire.message).unwrap().len(),
+                MAX_MESSAGE_JSON_BYTES
+            );
+        }
+    }
+}
+
+#[test]
+fn service_truncation_preserves_the_combined_effect_once() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use StatementExternalEffectDisposition::{CommitUnknown, KnownCommitted, KnownUncommitted};
+
+    let body = "中\u{0000}\"\\😀".repeat(MAX_MESSAGE_JSON_BYTES / 4);
+    for (attached, companion, expected) in [
+        (KnownCommitted, Some(CommitUnknown), "KnownCommitted"),
+        (CommitUnknown, Some(KnownCommitted), "KnownCommitted"),
+        (CommitUnknown, Some(KnownUncommitted), "CommitUnknown"),
+        (CommitUnknown, None, "CommitUnknown"),
+    ] {
+        let suffix = format!(
+            " (external effect disposition={expected} do_not_retry=true; do not retry statement)"
+        );
+        for message in ["short", body.as_str()] {
+            let error = QueryServiceError::new(QueryServiceErrorKind::Internal, message)
+                .attach_external_effect_disposition(attached);
+            let wire = query_error_for_query_with_effect(
+                "service-query",
+                TrinoErrorSource::Service {
+                    error: &error,
+                    sql: "",
+                },
+                companion,
+            );
+            assert_wire(&wire, "GENERIC_INTERNAL_ERROR");
+            let prefix = wire
+                .message
+                .strip_suffix(&suffix)
+                .expect("complete retry warning");
+            assert!(message.starts_with(prefix));
+            assert!(serde_json::to_string(&wire.message).unwrap().len() <= MAX_MESSAGE_JSON_BYTES);
+            if let Some(next) = message[prefix.len()..].chars().next() {
+                let longer = format!("{prefix}{next}{suffix}");
+                assert!(serde_json::to_string(&longer).unwrap().len() > MAX_MESSAGE_JSON_BYTES);
+            }
+        }
+    }
+}
+
+#[test]
 fn full_original_diagnostic_and_client_query_id_are_logged_only_when_truncated() {
     use std::{
         collections::BTreeMap,
@@ -1680,7 +1883,7 @@ fn full_original_diagnostic_and_client_query_id_are_logged_only_when_truncated()
         ),
     );
     let small = QueryServiceError::new(QueryServiceErrorKind::Internal, "short diagnostic");
-    tracing::subscriber::with_default(capture.clone(), || {
+    let wire = tracing::subscriber::with_default(capture.clone(), || {
         query_error_for_query(
             "20261028_120000_00001_abcde",
             TrinoErrorSource::Service {
@@ -1699,12 +1902,35 @@ fn full_original_diagnostic_and_client_query_id_are_logged_only_when_truncated()
             error: &original,
             sql: "SELECT 1",
         });
+        query_error_for_query_with_effect(
+            "committed-query",
+            TrinoErrorSource::Service {
+                error: &original,
+                sql: "INSERT INTO t SELECT 1",
+            },
+            Some(StatementExternalEffectDisposition::KnownCommitted),
+        )
     });
     let events = capture.0.lock().unwrap();
-    assert_eq!(events.len(), 1);
+    assert_eq!(events.len(), 2);
     assert_eq!(events[0]["client_query_id"], "20261028_120000_00001_abcde");
     assert_eq!(events[0]["full_error"], original.message());
     assert!(events[0]["full_error"].ends_with("FULL_ORIGINAL_DIAGNOSTIC_END"));
+    let suffix =
+        " (external effect disposition=KnownCommitted do_not_retry=true; do not retry statement)";
+    assert_eq!(events[1]["client_query_id"], "committed-query");
+    assert_eq!(
+        events[1]["full_error"],
+        format!("{}{suffix}", original.message())
+    );
+    assert_eq!(
+        events[1]["client_message_json_bytes"],
+        serde_json::to_string(&wire.message)
+            .unwrap()
+            .len()
+            .to_string()
+    );
+    assert!(wire.message.ends_with(suffix));
 }
 
 #[test]
@@ -1743,7 +1969,7 @@ fn originating_connector_mutation_cause_reaches_the_service_mapping_with_its_eff
     for (kind, message, expected) in [
         (
             ConnectorMutationFailureKind::AlreadyExists,
-            "opaque provider detail",
+            "opaque connector detail",
             "ALREADY_EXISTS",
         ),
         (
@@ -2081,6 +2307,86 @@ fn drop_view_materialized_target_uses_generic_user_error_and_its_statement_locat
 mod iceberg_commit;
 
 #[test]
+fn process_limit_uses_the_post_purge_fact_at_every_exit() {
+    use novarocks_execution_types::failure::{
+        ResourceDimension, ResourceFacts, ResourceScope, memory_reason,
+    };
+    let process = ResourceFacts {
+        request_scope: None,
+        constraint_scope: Some(ResourceScope::Process),
+        dimension: ResourceDimension::Bytes,
+        requested: None,
+        required_growth: None,
+        limit: Some(1024),
+        live: Some(1536),
+        committed: None,
+    };
+    for resource in [
+        process,
+        ResourceFacts {
+            live: None,
+            ..process
+        },
+        ResourceFacts {
+            live: Some(1023),
+            ..process
+        },
+        ResourceFacts {
+            requested: Some(1),
+            ..process
+        },
+        ResourceFacts {
+            constraint_scope: Some(ResourceScope::Task),
+            ..process
+        },
+    ] {
+        let input = ExecutionFailureInput::new(
+            FailureFact::new(
+                FailureClass::Resource,
+                memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+            )
+            .with_resource(resource),
+            SafeDetail::truncating("private diagnostic"),
+            ExecutionFailureSite::Backend {
+                process: novarocks_cluster_types::testkit::worker_process_id(),
+            },
+        );
+        let execution = QueryExecutionError::from_execution(input.clone());
+        let service = QueryServiceError::from_execution_failure(input);
+        let session = StatementSessionError::Service(service.clone());
+        for source in [
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql: "",
+            },
+            TrinoErrorSource::Service {
+                error: &service,
+                sql: "",
+            },
+            TrinoErrorSource::Session {
+                error: &session,
+                sql: "",
+            },
+        ] {
+            let error = query_error(source);
+            if resource == process {
+                assert_wire(&error, "EXCEEDED_LOCAL_MEMORY_LIMIT");
+                assert_eq!(
+                    error.message,
+                    "Worker process reached its memory limit of 1kB (jemalloc resident after purge 1.50kB)"
+                );
+            } else {
+                assert_wire(&error, "GENERIC_INTERNAL_ERROR");
+                assert_eq!(
+                    error.message,
+                    "Local memory failure has invalid resource facts"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_execution_types::{
@@ -2142,8 +2448,100 @@ fn root_local_memory_refusal_without_consumers_uses_the_standard_message() {
 }
 
 #[test]
+fn catalog_ddl_uses_the_complete_public_name_from_its_direct_cause() {
+    use crate::diagnostics::MAX_MESSAGE_JSON_BYTES;
+    use novarocks_failure_types::SharedFailureCause;
+
+    let check = |ddl: CatalogDdlFailure, code: &str, message: &str| {
+        let error = QueryServiceError::from_failure_cause(SharedFailureCause::new(ddl));
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: "",
+        });
+        assert_wire(&wire, code);
+        assert_eq!(wire.message, message);
+    };
+
+    let long_name = "a".repeat(600);
+    for name in [long_name.as_str(), "system", "default_catalog"] {
+        let duplicate = format!("Catalog '{name}' already exists");
+        check(
+            CatalogDdlFailure::CatalogAlreadyExists(duplicate.clone()),
+            "ALREADY_EXISTS",
+            &duplicate,
+        );
+    }
+    let missing = format!("Catalog '{long_name}' not found");
+    check(
+        CatalogDdlFailure::CatalogNotFound(missing.clone()),
+        "CATALOG_NOT_FOUND",
+        &missing,
+    );
+    let oversized = format!("Catalog '{}' not found", "a".repeat(MAX_MESSAGE_JSON_BYTES));
+    check(
+        CatalogDdlFailure::CatalogNotFound(oversized.clone()),
+        "CATALOG_NOT_FOUND",
+        &oversized[..MAX_MESSAGE_JSON_BYTES - 2],
+    );
+    for name in ["system", "default_catalog"] {
+        let denied = format!("Dropping {name} catalog is not allowed");
+        check(
+            CatalogDdlFailure::NotSupported(denied.clone()),
+            "NOT_SUPPORTED",
+            &denied,
+        );
+    }
+}
+
+#[test]
+fn catalog_lookup_and_mv_rename_preserve_their_original_diagnostics() {
+    use novarocks_failure_types::{FailureReason, SharedFailureCause};
+    use std::num::NonZeroU16;
+
+    for (class, number, code, descriptor) in [
+        (
+            FailureClass::Dependency,
+            901,
+            "REMOTE_TASK_ERROR",
+            "query.execution.dependency",
+        ),
+        (
+            FailureClass::Data,
+            902,
+            "ALREADY_EXISTS",
+            "query.execution.invalid_data",
+        ),
+    ] {
+        let reason = FailureReason::new(domain::METADATA, NonZeroU16::new(number).unwrap());
+        let error = QueryServiceError::from_execution_failure(ExecutionFailureInput::new(
+            FailureFact::new(class, reason),
+            SafeDetail::truncating("catalog lookup"),
+            ExecutionFailureSite::Coordinator,
+        ));
+        let wire = query_error(TrinoErrorSource::Service {
+            error: &error,
+            sql: "",
+        });
+        assert_wire(&wire, code);
+        assert_eq!(wire.message, format!("[{descriptor}] catalog lookup"));
+    }
+
+    let ddl = CatalogDdlFailure::CatalogNotFound("Target catalog 'absent' not found".into());
+    let error = QueryServiceError::from_failure_cause(SharedFailureCause::new(ddl))
+        .attach_external_effect_disposition(StatementExternalEffectDisposition::KnownUncommitted);
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "ALTER MATERIALIZED VIEW mv RENAME TO absent.db.target",
+    });
+    assert_wire(&wire, "CATALOG_NOT_FOUND");
+    assert_eq!(
+        wire.message,
+        "Target catalog 'absent' not found (external effect disposition=KnownUncommitted)"
+    );
+}
+
+#[test]
 fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
-    use novarocks_execution_types::failure::connector_reason::CatalogDdlFailure;
     use novarocks_failure_types::SharedFailureCause;
 
     for message in [
@@ -2168,13 +2566,70 @@ fn schema_not_empty_projects_its_typed_error_and_preserves_the_public_detail() {
     }
 }
 
+#[tokio::test]
+async fn a_queue_closed_before_publication_keeps_its_error_after_stopping() {
+    use novarocks_query::session_control::GovernedQueryStatementBeginError;
+    use novarocks_query_admission::{AdmissionConfig, QueryAdmission, StatementScheduling};
+    let admission = QueryAdmission::new(
+        AdmissionConfig {
+            query_concurrency_limit: 1,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
+    admission.open();
+    let running = admission.statement();
+    running
+        .submit(StatementScheduling::for_default_group(), None)
+        .unwrap()
+        .await
+        .unwrap();
+    let queued = admission.statement();
+    let waiter = queued
+        .submit(StatementScheduling::for_default_group(), None)
+        .unwrap();
+    admission.close();
+    assert!(queued.observation().queued_at().is_some());
+    assert!(queued.observation().dequeued_at().is_some());
+    assert!(queued.observation().granted_at().is_none());
+    running.settle();
+    let Err(closed) = waiter.await else {
+        panic!("closed queue granted a permit")
+    };
+    let error = novarocks_query::session_outcome::governed_statement_begin_error(
+        GovernedQueryStatementBeginError::Admission(closed.into()),
+    );
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SELECT 1",
+    });
+    assert_wire(&wire, "SERVER_SHUTTING_DOWN");
+}
+
+#[test]
+fn non_positive_priority_uses_only_the_public_queue_message() {
+    let error = novarocks_query::session_outcome::governed_statement_begin_error(
+        novarocks_query::session_control::GovernedQueryStatementBeginError::Admission(
+            novarocks_query_admission::AdmissionError::NonPositiveQueryPriority.into(),
+        ),
+    );
+    let wire = query_error(TrinoErrorSource::Service {
+        error: &error,
+        sql: "SELECT 1",
+    });
+    assert_wire(&wire, "GENERIC_INTERNAL_ERROR");
+    assert_eq!(wire.message, "Query priority must be positive");
+}
+
 #[test]
 fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
     use novarocks_query::session_control::GovernedQueryStatementBeginError;
-    use novarocks_workload_control::{ResourceGroup, WorkError};
+    use novarocks_query::statement_error::StatementError;
+    use novarocks_query_admission::QueueLimit;
     let error = novarocks_query::session_outcome::governed_statement_begin_error(
-        GovernedQueryStatementBeginError::Admission(WorkError::QueryQueueFull(
-            ResourceGroup::Global,
+        GovernedQueryStatementBeginError::Admission(StatementError::Admission(
+            novarocks_query_admission::AdmissionError::QueryQueueFull(QueueLimit::Default),
         )),
     );
     let wire = query_error(TrinoErrorSource::Service {
@@ -2182,5 +2637,204 @@ fn statement_queue_rejection_keeps_the_original_group_and_trino_identity() {
         sql: "SELECT 1",
     });
     assert_wire(&wire, "QUERY_QUEUE_FULL");
-    assert!(wire.message.contains("global"), "{:?}", wire.message);
+    assert_eq!(
+        wire.message,
+        "Too many queued queries for resource group 'global'"
+    );
+}
+
+#[test]
+fn cluster_memory_errors_preserve_limit_kind_and_cumulative_effects() {
+    use ClusterMemoryFailure::{Pressure, TotalLimit, UserLimit};
+    use StatementExternalEffectDisposition::{CommitUnknown, KnownCommitted, KnownUncommitted};
+    for (reason, name, message) in [
+        (
+            UserLimit(1 << 30),
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "Query exceeded distributed user memory limit of 1GB",
+        ),
+        (
+            TotalLimit(1 << 30),
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "Query exceeded distributed total memory limit of 1GB",
+        ),
+        (
+            TotalLimit(0),
+            "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+            "Query exceeded distributed total memory limit of 0B",
+        ),
+        (
+            Pressure,
+            "CLUSTER_OUT_OF_MEMORY",
+            "Query killed because the cluster is out of memory.",
+        ),
+    ] {
+        let input = ExecutionFailureInput::cluster_memory(reason);
+        let execution = QueryExecutionError::from_execution(input.clone());
+        let service = QueryServiceError::from_execution_failure(input);
+        let session = StatementSessionError::Service(service.clone());
+        for effect in [
+            None,
+            Some(KnownUncommitted),
+            Some(CommitUnknown),
+            Some(KnownCommitted),
+        ] {
+            for source in [
+                TrinoErrorSource::Execution {
+                    error: &execution,
+                    sql: "",
+                },
+                TrinoErrorSource::Service {
+                    error: &service,
+                    sql: "",
+                },
+                TrinoErrorSource::Session {
+                    error: &session,
+                    sql: "",
+                },
+            ] {
+                let result = query_error_for_query_with_effect("original", source, effect);
+                assert_wire(&result, name);
+                let retry = reason == Pressure && matches!(effect, None | Some(KnownUncommitted));
+                let expected = if retry {
+                    format!("{message} Please try again in a few minutes.")
+                } else {
+                    message.to_owned()
+                };
+                assert_eq!(
+                    result.message.split(" (external effect").next(),
+                    Some(expected.as_str())
+                );
+                assert_eq!(
+                    result
+                        .message
+                        .matches("external effect disposition=")
+                        .count(),
+                    usize::from(effect.is_some())
+                );
+                assert_eq!(
+                    result.message.contains("do_not_retry=true"),
+                    matches!(effect, Some(CommitUnknown | KnownCommitted))
+                );
+            }
+        }
+        let committed = service.attach_external_effect_disposition(KnownCommitted);
+        let result = query_error_for_query_with_effect(
+            "original",
+            TrinoErrorSource::Service {
+                error: &committed,
+                sql: "",
+            },
+            Some(KnownUncommitted),
+        );
+        assert!(result.message.contains("KnownCommitted do_not_retry=true"));
+        assert!(!result.message.contains("Please try again"));
+    }
+}
+
+#[test]
+fn insert_policy_failure_does_not_depend_on_remote_detail() {
+    let fact = FailureFact::new(
+        FailureClass::Data,
+        novarocks_failure_types::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+    );
+    let error = QueryExecutionError::from_execution(ExecutionFailureInput::new(
+        fact,
+        SafeDetail::truncating("worker detail"),
+        ExecutionFailureSite::Coordinator,
+    ));
+    let wire = query_error(TrinoErrorSource::Execution {
+        error: &error,
+        sql: "INSERT INTO orders VALUES (1)",
+    });
+    assert_wire(&wire, "PERMISSION_DENIED");
+    assert_eq!(
+        wire.message,
+        "Access Denied: Cannot insert row that does not match a row filter"
+    );
+}
+
+#[test]
+fn group_failures_keep_typed_identity_and_publish_only_the_safe_reason() {
+    use novarocks_query::execution_error::execution_descriptor_for_code;
+    use novarocks_query::session_control::GovernedQueryStatementBeginError;
+    use novarocks_query_admission::{AdmissionError as E, ExpansionFailure, QueueLimit};
+    let sql = "SELECT 'private-marker'";
+    for (reason, name, detail) in [
+        (
+            E::NoMatchingGroup,
+            "QUERY_REJECTED",
+            "No matching resource group found",
+        ),
+        (
+            E::Expansion(ExpansionFailure::MissingCapture),
+            "GENERIC_INTERNAL_ERROR",
+            "Missing resource group capture",
+        ),
+        (
+            E::Expansion(ExpansionFailure::EmptySegment),
+            "GENERIC_INTERNAL_ERROR",
+            "Empty resource group segment",
+        ),
+        (
+            E::InvalidGroupContext,
+            "GENERIC_INTERNAL_ERROR",
+            "Invalid resource group selection context",
+        ),
+        (
+            E::ParentHasWaiters,
+            "GENERIC_INTERNAL_ERROR",
+            "Cannot add a subgroup while queries are queued in the parent",
+        ),
+        (
+            E::PolicyConflict,
+            "GENERIC_INTERNAL_ERROR",
+            "The parent group requires query priority scheduling",
+        ),
+        (
+            E::NonLeaf,
+            "INVALID_RESOURCE_GROUP",
+            "Cannot submit a query to a non-leaf resource group",
+        ),
+        (
+            E::QueryQueueFull(QueueLimit::File { blocked_depth: 1 }),
+            "QUERY_QUEUE_FULL",
+            "Too many queued queries for the selected resource group",
+        ),
+    ] {
+        assert_eq!(reason.to_string(), detail);
+        let error = novarocks_query::session_outcome::governed_statement_begin_error(
+            GovernedQueryStatementBeginError::Admission(reason.clone().into()),
+        );
+        let input = error.execution_failure().unwrap();
+        assert_eq!(input.fact(), reason.failure_fact());
+        assert_eq!(input.detail().as_str(), detail);
+        assert_eq!(
+            execution_descriptor_for_code(error.user_error().unwrap().code()),
+            Some(input.descriptor())
+        );
+        assert!(!format!("{error} {error:?}").contains("private-marker"));
+        let execution = QueryExecutionError::from_execution(input.clone());
+        let session = StatementSessionError::Service(error.clone());
+        for source in [
+            TrinoErrorSource::Service { error: &error, sql },
+            TrinoErrorSource::Session {
+                error: &session,
+                sql,
+            },
+            TrinoErrorSource::Execution {
+                error: &execution,
+                sql,
+            },
+        ] {
+            let wire = query_error(source);
+            assert_wire(&wire, name);
+            assert_eq!(wire.message, detail);
+            assert!(
+                !serde_json::to_string(&wire)
+                    .unwrap()
+                    .contains("private-marker")
+            );
+        }
+    }
 }

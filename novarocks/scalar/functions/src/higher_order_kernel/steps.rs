@@ -64,25 +64,20 @@ impl LambdaBodyBatch {
         Some(self.positions[row * self.parameters.len() + parameter])
     }
 
-    fn validate(
+    pub fn validate_parameters(
         &self,
-        body: &LambdaBodyContract,
+        parameters: &[crate::FunctionValueType],
         outer: Selection<'_>,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), KernelFailure> {
-        if self.parents.is_empty() || self.parameters.len() != body.parameter_types().len() {
+        if self.parents.is_empty() || self.parameters.len() != parameters.len() {
             return Err(invalid(
                 "lambda batch does not have its required element domain",
             ));
         }
         LambdaElementRowMap::try_new(outer, &self.parents, control)?;
         let mut work = EvaluationCheckpoints::new(control);
-        for (position, (source, ty)) in self
-            .parameters
-            .iter()
-            .zip(body.parameter_types())
-            .enumerate()
-        {
+        for (position, (source, ty)) in self.parameters.iter().zip(parameters).enumerate() {
             let rows = self
                 .positions
                 .chunks_exact(self.parameters.len())
@@ -198,7 +193,10 @@ pub trait HigherOrderCall<'input> {
 }
 
 pub enum HigherOrderStep<'input> {
-    Request(LambdaBodyBatch),
+    Request {
+        ordinal: usize,
+        batch: LambdaBodyBatch,
+    },
     Complete(HigherOrderOutput<'input>),
 }
 
@@ -367,7 +365,7 @@ pub struct HigherOrderInvocation<'call, 'input> {
     continuation: Continuation<'input>,
     selection: Selection<'input>,
     contract: &'call Arc<HigherOrderCallContract>,
-    body: &'call Arc<LambdaBodyContract>,
+    body: &'call super::LambdaBodyContracts,
     prepared: &'call Arc<dyn PreparedHigherOrderKernel>,
     retained_bound: usize,
     origin: Option<HostAggregateAllocator>,
@@ -407,14 +405,19 @@ impl<'input> HigherOrderInvocation<'_, 'input> {
         }
         control.checkpoint(0)?;
         match step {
-            HigherOrderStep::Request(batch) => {
-                batch.validate(self.body, self.selection, control)?;
+            HigherOrderStep::Request { ordinal, batch } => {
+                let body = self
+                    .body
+                    .iter()
+                    .find(|body| body.ordinal() == ordinal)
+                    .ok_or_else(|| internal("request does not identify a selected lambda"))?;
+                batch.validate_parameters(body.parameter_types(), self.selection, control)?;
                 Ok(HigherOrderEvaluationStep::Request(
                     LambdaBodyRequestObligation {
                         continuation: &mut self.continuation,
                         batch,
                         outer: self.selection,
-                        body: self.body,
+                        body,
                         origin: self
                             .origin
                             .as_ref()
@@ -464,8 +467,6 @@ impl HigherOrderEvaluationInstance {
                 contract: &self.contract,
                 selection,
                 arguments,
-                #[cfg(test)]
-                captures: &[],
             };
             let observed = crate::KernelControlObservation::new(control);
             let call = observed.finish(self.instance.begin(input, allocator, &observed))?;

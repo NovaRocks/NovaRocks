@@ -26,8 +26,6 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeSet, error::Error, fmt};
 
-pub use novarocks_scalar_types::MAX_CALL_EFFECT_ARGUMENTS;
-
 /// Actual runtime demand is separate from the immutable selected signature.
 /// A merge reads one state occurrence; it never re-evaluates logical inputs.
 #[derive(Clone, Copy, Debug)]
@@ -42,10 +40,6 @@ pub enum CallArgumentUses<'a> {
     CandidateGroup {
         probe: novarocks_scalar_types::ExpressionUseId,
         candidates: &'a [novarocks_scalar_types::ExpressionUseId],
-    },
-    TemporalSources {
-        facts: &'a novarocks_scalar_types::TemporalSourceFacts,
-        channels: &'a [crate::TemporalSourceChannel<'a>],
     },
     MaterializedInput {
         context: novarocks_scalar_types::RelationEffectContext,
@@ -83,16 +77,6 @@ impl CallArgumentUses<'_> {
                     candidates: rc,
                 },
             ) => left == right && std::ptr::eq(lc, rc),
-            (
-                Self::TemporalSources {
-                    facts: left,
-                    channels: lc,
-                },
-                Self::TemporalSources {
-                    facts: right,
-                    channels: rc,
-                },
-            ) => std::ptr::eq(left, right) && std::ptr::eq(lc, rc),
             (
                 Self::AggregateMerge {
                     phase: left_phase,
@@ -280,13 +264,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                 CompileControlError::ResourceExhausted,
             ));
         }
-        if input.request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-            || input.selected.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-        {
-            return Err(CallEffectRefinementError::Control(
-                CompileControlError::ResourceExhausted,
-            ));
-        }
         if !input.context.matches_kind(input.kind) {
             return Err(CallEffectRefinementError::Contract(
                 EffectContractError::KindMismatch,
@@ -307,11 +284,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                         [crate::FunctionArgument::Value { .. }, crate::FunctionArgument::CandidateGroup { members, .. }]
                             if !members.is_empty() && members.len() == candidates.len()
                     )
-            }
-            CallArgumentUses::TemporalSources { facts, channels } => {
-                input.kind == FunctionKind::Scalar
-                    && facts.validate().is_ok()
-                    && channels.len() == facts.shape().source_count()
             }
             CallArgumentUses::MaterializedInput { context, .. } => {
                 input.kind == FunctionKind::Aggregate
@@ -362,7 +334,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             CallArgumentUses::SelectedChannels(_)
             | CallArgumentUses::JsonPath { .. }
             | CallArgumentUses::CandidateGroup { .. }
-            | CallArgumentUses::TemporalSources { .. }
             | CallArgumentUses::MaterializedInput { .. } => None,
             CallArgumentUses::AggregateMerge {
                 state_input_type, ..
@@ -408,33 +379,35 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             selected_control,
         )
         .map_err(CallEffectRefinementError::Contract)?;
-        // Body demand is an exact owner fact, never inferred from a name or the
-        // function result type. This ABI has one lambda body argument; another
-        // lambda-bearing protocol must add its own closed declaration.
-        if let novarocks_scalar_types::ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } = declaration.argument_control
+        if let novarocks_scalar_types::ArgumentControl::HigherOrder { layout } =
+            declaration.argument_control
         {
-            let Some(crate::FunctionArgumentType::Lambda { result_type, .. }) =
-                input.selected.argument_types.get(body_ordinal as usize)
-            else {
+            if !layout.matches_arity(input.selected.argument_types.len()) {
                 return Err(CallEffectRefinementError::InvalidInput(
-                    "higher-order body ordinal does not identify the selected lambda argument",
+                    "higher-order layout differs from selected arity",
                 ));
-            };
-            if body_demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
-                && (*result_type.data_type() != arrow_schema::DataType::Boolean
-                    || result_type.logical_type()
-                        != novarocks_scalar_types::ValueLogicalType::Physical)
-            {
-                return Err(CallEffectRefinementError::InvalidInput(
-                    "higher-order TruthOnly body requires an exact Boolean result type",
-                ));
+            }
+            for (body_ordinal, body_demand) in layout.bodies() {
+                let Some(crate::FunctionArgumentType::Lambda { result_type, .. }) =
+                    input.selected.argument_types.get(body_ordinal)
+                else {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "higher-order body ordinal does not identify the selected lambda argument",
+                    ));
+                };
+                if body_demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
+                    && (*result_type.data_type() != arrow_schema::DataType::Boolean
+                        || result_type.logical_type()
+                            != novarocks_scalar_types::ValueLogicalType::Physical)
+                {
+                    return Err(CallEffectRefinementError::InvalidInput(
+                        "higher-order TruthOnly body requires an exact Boolean result type",
+                    ));
+                }
             }
             for (ordinal, argument) in input.selected.argument_types.iter().enumerate() {
                 if matches!(argument, crate::FunctionArgumentType::Lambda { .. })
-                    != (ordinal == body_ordinal as usize)
+                    != layout.demand(ordinal).is_some()
                 {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "higher-order body declaration differs from selected lambda channels",
@@ -445,6 +418,9 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
         } else {
             for argument in &input.selected.argument_types {
                 if declaration.argument_control != novarocks_scalar_types::ArgumentControl::TypeOnly
+                    && !(input.kind == FunctionKind::Aggregate
+                        && declaration.argument_control
+                            == novarocks_scalar_types::ArgumentControl::Aggregate)
                     && matches!(argument, crate::FunctionArgumentType::Lambda { .. })
                 {
                     return Err(CallEffectRefinementError::InvalidInput(
@@ -458,8 +434,7 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
             CallArgumentUses::SelectedChannels(uses) => {
                 if matches!(
                     declaration.argument_control,
-                    novarocks_scalar_types::ArgumentControl::TemporalSource(_)
-                        | novarocks_scalar_types::ArgumentControl::CandidateGroup
+                    novarocks_scalar_types::ArgumentControl::CandidateGroup
                         | novarocks_scalar_types::ArgumentControl::JsonPath
                 ) {
                     return Err(CallEffectRefinementError::InvalidInput(
@@ -539,60 +514,6 @@ pub fn refine_call_effects<'a, O: FunctionEffectOwner + ?Sized>(
                     return Err(CallEffectRefinementError::InvalidInput(
                         "materialized input requires its exact aggregate call",
                     ));
-                }
-            }
-            CallArgumentUses::TemporalSources { facts, channels } => {
-                let context =
-                    input
-                        .context
-                        .expression()
-                        .ok_or(CallEffectRefinementError::InvalidInput(
-                            "temporal source requires an expression context",
-                        ))?;
-                if declaration.argument_control
-                    != novarocks_scalar_types::ArgumentControl::TemporalSource(facts.shape().kind())
-                {
-                    return Err(CallEffectRefinementError::InvalidInput(
-                        "temporal source channels require their exact owner control",
-                    ));
-                }
-                let roles = facts.shape().roles();
-                for (ordinal, channel) in channels.iter().enumerate() {
-                    if roles[ordinal] != Some(channel.role)
-                        || channel.context.use_id == context.use_id
-                        || channel.context.demand != novarocks_scalar_types::EvaluationDemand::Value
-                        || (ordinal == 0) != (channel.context.region == context.region)
-                        || channels[..ordinal]
-                            .iter()
-                            .any(|other| other.context.use_id == channel.context.use_id)
-                    {
-                        return Err(CallEffectRefinementError::InvalidInput(
-                            "invalid temporal source occurrence roles or domains",
-                        ));
-                    }
-                    crate::kernel_input::validate_type_observed(channel.value_type, &mut work)
-                        .map_err(|error| match error {
-                            crate::KernelFailure::CompileControl(cause) => {
-                                CallEffectRefinementError::Control(cause)
-                            }
-                            crate::KernelFailure::Cancelled => {
-                                CallEffectRefinementError::Control(CompileControlError::Cancelled)
-                            }
-                            crate::KernelFailure::DeadlineExceeded => {
-                                CallEffectRefinementError::Control(
-                                    CompileControlError::DeadlineExceeded,
-                                )
-                            }
-                            crate::KernelFailure::ResourceExhausted => {
-                                CallEffectRefinementError::Control(
-                                    CompileControlError::ResourceExhausted,
-                                )
-                            }
-                            _ => CallEffectRefinementError::InvalidInput(
-                                "invalid temporal source value type",
-                            ),
-                        })?;
-                    work.step().map_err(CallEffectRefinementError::Control)?;
                 }
             }
             CallArgumentUses::AggregateMerge { .. } => {
@@ -755,13 +676,6 @@ fn validate_input_types<E: Error>(
                     result_type: expected_result,
                 },
             ) => {
-                if parameter_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-                    || expected_parameters.len() > MAX_CALL_EFFECT_ARGUMENTS
-                {
-                    return Err(CallEffectRefinementError::Control(
-                        CompileControlError::ResourceExhausted,
-                    ));
-                }
                 if parameter_types.len() != expected_parameters.len() {
                     return Err(CallEffectRefinementError::InvalidInput(
                         "call lambda parameter count differs from the selected signature",
@@ -795,11 +709,6 @@ fn validate_input_types<E: Error>(
     match &input.selected.result_type {
         FunctionResultType::Scalar(result) => validate(result, work)?,
         FunctionResultType::Relation(results) => {
-            if results.len() > MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CallEffectRefinementError::Control(
-                    CompileControlError::ResourceExhausted,
-                ));
-            }
             for result in results {
                 work.step().map_err(CallEffectRefinementError::Control)?;
                 validate(result, work)?;

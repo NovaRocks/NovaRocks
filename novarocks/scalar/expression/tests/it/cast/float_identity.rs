@@ -156,6 +156,7 @@ fn float_identity_actual_nonnullable_float_sources_and_constant_broadcast_keep_s
             for allow in [false, true] {
                 for mode in [Source::Column, Source::Constant] {
                     let program = compiled(
+                        crate::catalogue::numeric(),
                         FunctionValueType::new(source.clone(), false),
                         FunctionValueType::new(target.clone(), false),
                         mode,
@@ -258,6 +259,7 @@ fn float_identity_nonfinite_remains_successful_value_under_real_coalesce_and_isn
             let selection = Selection::try_sparse(values.len(), &rows).unwrap();
             for wrap in [Wrap::Coalesce, Wrap::IsNull] {
                 let program = compiled(
+                    crate::catalogue::numeric(),
                     FunctionValueType::new(source.clone(), true),
                     FunctionValueType::new(target.clone(), true),
                     Source::Column,
@@ -313,6 +315,7 @@ fn float_identity_nonfinite_remains_successful_value_under_real_coalesce_and_isn
 #[test]
 fn float_identity_original_compile_and_runtime_refusals_keep_exact_prefix_and_failed_latch() {
     let fixture = cast_fixture(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Float64, true),
         FunctionValueType::new(DataType::Float32, true),
         Source::Column,

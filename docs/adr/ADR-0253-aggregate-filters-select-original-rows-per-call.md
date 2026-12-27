@@ -5,6 +5,10 @@ domain: [sql-compiler]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0353
+    scope: "Call-specific intermediate columns replace sequence tracking. FILTER and state semantics remain active."
+    link: "ADR-0353-check-rewrite-semantics-at-plan-construction.md"
 date: 2026-11-22
 provenance:
   - "discussion: 2026-11-22 ordinary aggregate FILTER row domain and state handoff"

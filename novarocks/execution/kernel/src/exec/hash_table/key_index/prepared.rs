@@ -291,6 +291,16 @@ impl KeySpec {
     pub(crate) fn types(&self) -> &[FunctionValueType] {
         &self.0.types
     }
+    pub(crate) fn fixed_key_width(&self) -> ExecutionResult<Option<u128>> {
+        let mut width = 0;
+        for ty in self.types() {
+            if !is_fixed(ty.data_type()) {
+                return Ok(None);
+            }
+            width += super::fixed_store::fixed_width(ty.data_type())? as u128;
+        }
+        Ok(Some(width))
+    }
     pub(crate) fn nulls(&self) -> &[NullPolicy] {
         &self.0.nulls
     }
@@ -1063,6 +1073,7 @@ impl<'a> PreparedKeyBatch<'a> {
 
     /// Bind a materialization subset once, borrowing the same decoded source.
     /// The subset does not authorize rows outside this input's readable domain.
+    #[cfg(test)]
     pub(super) fn byte_subset<'b>(
         &'b self,
         column: usize,

@@ -42,42 +42,29 @@ import json, sys
 m = json.load(sys.stdin)["metadata"]
 current = next(s for s in m["snapshots"] if s["snapshot-id"] == m["current-snapshot-id"])
 assert int(current["summary"]["total-data-files"]) == 3, current["summary"]
+parent = [s for s in m["snapshots"] if s["snapshot-id"] == current.get("parent-snapshot-id")]
+assert all(s["summary"].get("total-data-files", "0") == "0" for s in parent), parent
 print("AFFINITY_DATA_FILE_COUNT_OK")
 '
 
 -- query 4
--- @result_contains=AFFINITY_PARTITION_COUNT_OK
+-- Give the private storage table a name that a query can use.
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-script="$(mktemp "${TMPDIR:-/tmp}/novarocks-partition-affinity-XXXXXX")"
-trap 'rm -f "$script"' EXIT
-storage="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' 'rwm13_mv_${uuid0}' --name)"
-snapshot="$(curl --silent --show-error --fail "${iceberg_rest_uri}/v1/namespaces/${case_db}/tables/$storage" | python3 -c 'import json, sys; print(json.load(sys.stdin)["metadata"]["current-snapshot-id"])')"
-sed "s/__RESULT_NAME__/$storage/;s/__RESULT_SNAPSHOT__/$snapshot/" > "$script" <<'SCALA'
-try {
-  import org.apache.iceberg.spark.Spark3Util
-  val table = Spark3Util.loadIcebergTable(spark, "ice_rest.${case_db}.__RESULT_NAME__")
-  val snapshot = table.snapshot(__RESULT_SNAPSHOT__L)
-  require(snapshot != null)
-  require(snapshot.parentId() == null ||
-    Option(table.snapshot(snapshot.parentId()).summary().get("total-data-files")).forall(_ == "0"))
-  val files = table.newScan().useSnapshot(snapshot.snapshotId()).planFiles()
-  val partitions = scala.collection.mutable.ArrayBuffer.empty[Long]
-  try {
-    val tasks = files.iterator()
-    while (tasks.hasNext) {
-      partitions += tasks.next().file().partition().get(0, classOf[java.lang.Long]).longValue()
-    }
-  } finally files.close()
-  require(partitions.sorted == Seq(1L, 2L, 3L), partitions.toString)
-  println("AFFINITY_PARTITION_COUNT_OK")
-} catch { case t: Throwable => t.printStackTrace(); System.exit(1) }
-SCALA
-status=0
-spark="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$script" 2>&1)" || status=$?
-test "$status" = 0 || { printf '%s\n' "$spark" >&2; exit "$status"; }
-printf '%s\n' "$spark" | grep -Fx AFFINITY_PARTITION_COUNT_OK
+fixtures="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures"
+storage="$(python3 "$fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' 'rwm13_mv_${uuid0}' --name)"
+python3 "$fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' "$storage" register affinity_storage
 
 -- query 5
+SELECT f."partition".p AS p, count(*) AS files FROM "affinity_storage$files" AS f
+WHERE f.content = 0 GROUP BY 1 ORDER BY 1;
+
+-- query 6
+-- @cleanup=true
+-- @skip_result_check=true
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 'affinity_storage' drop --if-exists
+
+-- query 7
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS rwm13_mv_${uuid0};

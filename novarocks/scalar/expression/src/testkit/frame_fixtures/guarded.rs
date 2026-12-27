@@ -36,12 +36,6 @@ pub enum Shape {
     Random,
     Decimal,
 }
-fn catalogue(shape: Shape) -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::scalar_subset(match shape {
-        Shape::Random => &["if", "coalesce", "rand"],
-        Shape::Decimal => &["if", "coalesce", "rand", "round"],
-    })
-}
 fn integer_constant(ty: &FunctionValueType, value: i64) -> ConstantValue {
     ConstantValue::from_i64(
         Arc::new(ty.try_to_field("fixture").unwrap()),
@@ -90,9 +84,8 @@ fn author_with_target(
     )
 }
 
-pub fn program(shape: Shape) -> FrameFixture {
+pub fn program(functions: PureEngineFunctionCatalog, shape: Shape) -> FrameFixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue(shape);
     let mut builder = draft();
     let flag = ValueId::new(901);
     let bound = ValueId::new(3);

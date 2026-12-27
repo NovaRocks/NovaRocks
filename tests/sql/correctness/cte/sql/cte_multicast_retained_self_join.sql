@@ -36,7 +36,7 @@ CROSS JOIN (VALUES
 ) AS seed(k, label);
 
 SET SESSION novarocks_pipeline_dop = 4;
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- @skip_result_check=true

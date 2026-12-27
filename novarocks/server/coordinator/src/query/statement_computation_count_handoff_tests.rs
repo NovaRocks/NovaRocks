@@ -27,7 +27,7 @@ mod count_handoff_tests {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
     use novarocks_query::{
         api::{
-            AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
+            AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
             AttemptPreparationWork, LogicalBackendOpenRequest, LogicalBackendSession,
             LogicalExecutionBackendPort, QueryExecutionKind, QueryExecutionRequest,
         },
@@ -39,7 +39,6 @@ mod count_handoff_tests {
         },
         session_error::QueryServiceError,
     };
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::NonZeroUsize,
         panic::{AssertUnwindSafe, catch_unwind},
@@ -82,27 +81,25 @@ mod count_handoff_tests {
     #[derive(Debug)]
     struct HeldOriginalPreparation(Arc<PreparationGate>);
     impl AttemptPreparationPort for HeldOriginalPreparation {
-        fn prepare_in<'a>(
-            &'a mut self,
-            _: &'a mut AttemptPreparationWork,
-        ) -> AttemptPreparationFuture<'a> {
+        fn prepare_in(
+            &mut self,
+            _: &mut AttemptPreparationWork,
+        ) -> Result<(), AttemptPreparationError> {
             let gate = Arc::clone(&self.0);
-            Box::pin(async move {
-                let _frame = OriginalPreparationFrame(Arc::clone(&gate));
-                gate.entered.store(true, Ordering::SeqCst);
-                gate.release.notified().await;
-                gate.returned.store(true, Ordering::SeqCst);
-                Err(
-                    AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
-                        QueryFailureReason::PreparationFailed.failure_fact(),
-                        novarocks_execution_types::SafeDetail::truncating(
-                            "original held preparation refused after actual release",
-                        ),
-                        ExecutionFailureSite::Coordinator,
-                    ))
-                    .into(),
-                )
-            })
+            let _frame = OriginalPreparationFrame(Arc::clone(&gate));
+            gate.entered.store(true, Ordering::SeqCst);
+            futures::executor::block_on(gate.release.notified());
+            gate.returned.store(true, Ordering::SeqCst);
+            Err(
+                AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+                    QueryFailureReason::PreparationFailed.failure_fact(),
+                    novarocks_execution_types::SafeDetail::truncating(
+                        "original held preparation refused after actual release",
+                    ),
+                    ExecutionFailureSite::Coordinator,
+                ))
+                .into(),
+            )
         }
     }
     // The held original preparation cannot bind scheduling/owner operands.
@@ -149,6 +146,9 @@ mod count_handoff_tests {
         )
         .unwrap();
         QueryExecutionRequest::bind(description, HeldOriginalPreparation(gate))
+            .with_logical_runtime(
+                crate::query_execution::logical_execution_test_profile::uninstalled_runtime(),
+            )
     }
     async fn wait_entered(gate: &PreparationGate) {
         tokio::time::timeout(Duration::from_secs(5), async {
@@ -160,11 +160,11 @@ mod count_handoff_tests {
         .expect("the original supervisor must poll its Preparation");
     }
     fn helper_for_original(
-        scope: WorkScope,
+        scope: StatementContext,
         original: OriginalComputationStart,
     ) -> StatementComputation<OriginalCpuAssembly> {
         StatementComputation {
-            admission: StatementStageAdmission::new(scope,),
+            admission: StatementStageAdmission::new(scope),
             initial: None,
             assembly: None,
             computation: None,
@@ -180,6 +180,8 @@ mod count_handoff_tests {
             local_exit_observed: true,
             tail_taken: false,
             busy: false,
+            workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+            worker_wait: None,
             launcher: Arc::new(NoLaunch),
             #[cfg(novarocks_dev_controls)]
             observation: None,
@@ -193,8 +195,8 @@ mod count_handoff_tests {
             QueryProcessNamespace::new(0x9c3),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::MIN,
-                NonZeroUsize::MIN,
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         );
@@ -204,11 +206,8 @@ mod count_handoff_tests {
         let mut replies = Vec::new();
         let mut gates = Vec::new();
         for _ in 0..2 {
-            let root = owner
-                .control()
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
-            let scope = root.owner.scope();
+            let root = owner.control().test_query();
+            let scope = root.statement.clone();
             let gate = Arc::new(PreparationGate::default());
             release_on_exit.0.push(Arc::clone(&gate));
             let mut input = Some(
@@ -216,7 +215,7 @@ mod count_handoff_tests {
                     .prepare_observed_start(original_request(Arc::clone(&gate)), None)
                     .unwrap_or_else(|(error, _, _)| panic!("original preparation: {error}")),
             );
-            let mut work = Some(root.owner);
+            let mut work = Some(root.statement);
             let mut original = OriginalComputationStart::default();
             client
                 .start_observed_in(
@@ -225,12 +224,10 @@ mod count_handoff_tests {
                     &mut original.ready,
                     &mut original.exit,
                 )
-                .unwrap()
-                .finish()
                 .unwrap();
             wait_entered(&gate).await;
             replies.push(original.ready.take().unwrap());
-            businesses.push(root.business);
+            businesses.push(scope.clone());
             gates.push(gate);
             helpers.push(helper_for_original(scope, original));
         }
@@ -364,7 +361,7 @@ mod count_handoff_tests {
             && gate.frame_dropped.load(Ordering::SeqCst)));
         drop((helpers, target, second_target, no_session_residual));
         for business in businesses {
-            business.release();
+            business.settle();
         }
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))

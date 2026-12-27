@@ -34,18 +34,17 @@ use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
 use arrow::datatypes::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValidation;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
     ConstantPools, FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ValueId,
-    ValueOrigin,
+    FragmentPackageInput, FragmentSink, NodeId, PipelineDopDomain, PlanVersionId,
+    PropertyProofProjectionLimits, ResultField, ResultPort, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
@@ -79,7 +78,7 @@ impl novarocks_functions::KernelEvaluationControl for FixtureControl {
 /// container metadata is paid here; this does not grant payload authority.
 pub(crate) fn paid_input(
     program: &LocalProgram,
-    tracker: &Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: &Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Chunk {
     let node = &program.graph().nodes()[0];
     let novarocks_local_program::ProgramNodeKind::Values { values } = node.kind() else {
@@ -87,10 +86,8 @@ pub(crate) fn paid_input(
     };
     let source = values.batch().expect("fixture Values are constant");
     let construction_tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("paid-input-typed-construction");
-    construction_tracker
-        .install_limit_once(64 * 1024 * 1024)
-        .unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("paid-input-typed-construction");
+    construction_tracker.reject_above(64 * 1024 * 1024);
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         construction_tracker,
@@ -181,7 +178,6 @@ pub(crate) fn values(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -436,7 +432,6 @@ pub(crate) fn package_with_sink_and_names(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id: FragmentId = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -444,13 +439,11 @@ pub(crate) fn package_with_sink_and_names(
                 version: PlanVersionId::try_new([91; 16]).unwrap(),
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             admission(),
@@ -491,13 +484,12 @@ pub(crate) fn try_compile(
     package: Arc<FragmentPackage>,
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let functions = crate::test_catalogue::operators();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    let validated = validate_fragment_providers(package, &providers, &FixtureControl).unwrap();
-    compile_fragment(validated, &functions, options(dop), &FixtureControl)
+    let validated = validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap();
+    compile_fragment(validated, functions, options(dop), &FixtureControl)
         .map(Arc::new)
         .map_err(|error| error.to_string())
 }
@@ -516,30 +508,27 @@ pub(crate) fn try_run(program: &Arc<LocalProgram>) -> Result<Vec<Chunk>, String>
 /// Other family fixtures keep their original untracked inputs unchanged.
 pub(crate) fn run_with_tracker(
     program: &Arc<LocalProgram>,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Vec<Chunk> {
     try_run_in(program, Some(tracker))
         .unwrap_or_else(|error| panic!("tracked compiled program runs: {error}"))
 }
 fn try_run_in(
     program: &Arc<LocalProgram>,
-    tracker: Option<Arc<crate::runtime::mem_tracker::MemTracker>>,
+    tracker: Option<Arc<crate::runtime::layout_probe::LayoutProbe>>,
 ) -> Result<Vec<Chunk>, String> {
     let tracked = tracker.is_some();
-    let state = Arc::new(
+    let mut state = Arc::new(
         RuntimeState::for_local_execution(
             None,
             None,
             None,
             None,
-            None,
-            Some(tracker.unwrap_or_else(|| {
-                crate::runtime::mem_tracker::MemTracker::new_root("compiled family fixture")
-            })),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
     );
+    Arc::get_mut(&mut state).unwrap().construction_probe = tracker;
     let output = ResultSinkBuffer::new();
     let dop = i32::try_from(program.graph().profile().pipeline_dop().get()).unwrap();
     let prepared = prepare_compiled_program_pipeline_execution(
@@ -593,6 +582,68 @@ pub(crate) fn int64_rows(chunks: &[Chunk]) -> Vec<Vec<Option<i64>>> {
         }
     }
     rows
+}
+
+/// Exercise lifecycle ownership without a result or exchange registration.
+/// This is a local operator graph. The physical compiler admits Noop only
+/// for verification fragments and does not produce it for SQL VALUES.
+pub(crate) fn empty_local_program() -> Arc<LocalProgram> {
+    use novarocks_local_program::{
+        BindingRequirements, CompileProfile, CompiledProgramFacts, DiagnosticSourceNodeId,
+        LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, LocalProgramGraph,
+        MetricAggregation, OperatorMetricAggregation, ProgramNode, ProgramNodeId, ProgramNodeKind,
+        StaticSinkProgram, StaticValues,
+    };
+    let schema = Arc::new(arrow::datatypes::Schema::empty());
+    let layout = crate::exec::chunk::typed_fixture::layout(schema.clone(), &[], &[]);
+    let values = StaticValues::try_new(
+        arrow::record_batch::RecordBatch::new_empty(schema),
+        layout.clone(),
+    )
+    .unwrap();
+    let root = ProgramNodeId::new(0);
+    let source = DiagnosticSourceNodeId::new(1);
+    let node = ProgramNode::new_local(
+        root,
+        vec![source],
+        ProgramNodeKind::Values { values },
+        layout,
+    );
+    let graph = LocalProgramGraph::try_new_with_sink(
+        vec![node],
+        root,
+        &[],
+        CompileProfile::new(NonZeroUsize::MIN, None, KernelAbiVersion::CURRENT),
+        BindingRequirements::try_new(vec![]).unwrap(),
+        Some(StaticSinkProgram::Noop),
+    )
+    .unwrap();
+    let id = LocalOperatorId::new(0);
+    let operator = LocalOperatorProvenance {
+        id,
+        lowered_nodes: Box::from([root]),
+        sources: Box::from([source]),
+        origin: LocalOperatorOrigin::Direct,
+        cost_owner: id,
+        metrics: OperatorMetricAggregation {
+            cpu_time: MetricAggregation::Sum,
+            wall_time: MetricAggregation::Maximum,
+            peak_retained_bytes: MetricAggregation::Maximum,
+        },
+    };
+    Arc::new(
+        LocalProgram::try_new(
+            graph,
+            vec![],
+            vec![],
+            vec![],
+            vec![operator],
+            &[source].into(),
+            CompiledProgramFacts::default(),
+            &FixtureControl,
+        )
+        .unwrap(),
+    )
 }
 
 /// Compile the fixture's complete declared columns as constant Values. This

@@ -17,16 +17,18 @@
 
 //! Real stock REST functional metadata acceptance retains its private preparation owner.
 use super::connector::{await_resource_convergence, require_three_backends, resource_baseline};
-use super::declarations::{DOCKER_ENVIRONMENT, PROVIDER_FIXTURE};
+use super::declarations::{CONNECTOR_FIXTURE, DOCKER_ENVIRONMENT};
 use super::listing::{
-    join_listing_client, listing_count, listing_sql, listing_views, listing_with_cleanup,
-    record_listing_phase,
+    join_listing_client, listing_count, listing_plan, listing_sql, listing_views,
+    listing_with_cleanup, record_listing_phase,
 };
+use super::mv_recovery::control_plan::{await_first_scan_hold, verify_first_scan_hold};
 use super::mv_uea7::ManagedMvRestFixture;
 use crate::actors::sql::SqlSession;
 use crate::scenario::ScenarioFixture;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use std::fs::File;
@@ -66,9 +68,73 @@ impl Drop for ChildOwner {
     }
 }
 
+fn timed<T>(
+    root: &Path,
+    phase: &str,
+    deadline: Instant,
+    operation: impl FnOnce() -> Result<T>,
+) -> Result<T> {
+    let start = Instant::now();
+    let result = operation();
+    let end = Instant::now();
+    let saved = write_json(
+        &root.join(format!("real-rest-{phase}-timing.json")),
+        &json!({
+            "phase": phase, "success": result.is_ok(),
+            "elapsed_ms": end.duration_since(start).as_millis(),
+            "remaining_ms": deadline.saturating_duration_since(end).as_millis(),
+            "deadline_elapsed": end >= deadline,
+        }),
+    );
+    listing_with_cleanup(result, saved)
+}
+
+/// Keep the original observed private owner even across helper restarts.
+struct ProducerFreeze {
+    path: PathBuf,
+    sha256: String,
+    document: Value,
+}
+
+impl ProducerFreeze {
+    fn check_receipt(&self, receipt: &Value, binding: &str) -> Result<()> {
+        ensure!(
+            receipt["source"] == self.document["source"]
+                && receipt[binding] == self.document["binding"],
+            "real REST receipt differs from the original private image or owner"
+        );
+        Ok(())
+    }
+}
+
+fn producer(
+    root: &Path,
+    freeze: &ProducerFreeze,
+    phase: &str,
+    previous: Option<&Path>,
+    scenario_deadline: Instant,
+) -> Result<()> {
+    timed(root, phase, scenario_deadline, || {
+        run_producer(root, &freeze.path, phase, previous, scenario_deadline)?;
+        let state = match phase {
+            "preflight" => "PREFLIGHT_PASS",
+            "bulk" => "READY",
+            "verify-after-drop" => "VERIFICATION_PASS",
+            _ => anyhow::bail!("unknown real REST producer phase"),
+        };
+        let receipt: Value =
+            serde_json::from_reader(File::open(root.join(phase).join(format!("{state}.json")))?)?;
+        ensure!(
+            receipt["state"] == state && receipt["freeze_sha256"] == freeze.sha256,
+            "real REST {phase} did not publish a receipt for this preparation"
+        );
+        freeze.check_receipt(&receipt, "binding")
+    })
+}
+
 /// A helper process has no service lifecycle authority. The existing private
 /// fixture remains the only owner of its Docker project and data locations.
-fn producer(
+fn run_producer(
     root: &Path,
     freeze: &Path,
     phase: &str,
@@ -149,9 +215,10 @@ struct Observer {
 }
 
 impl Observer {
-    fn start(root: &Path, producer_freeze: &Path) -> Result<Self> {
+    fn start(root: &Path, producer_freeze: &ProducerFreeze) -> Result<Self> {
         let repository = repo()?;
-        let script = repository.join("docs/testing/mem-1-m07/scripts/observe_real_rest_cl.py");
+        let script = repository
+            .join("tests/system-test-runner/fixtures/mem-1-m07/scripts/observe_real_rest_cl.py");
         let producer_script =
             repository.join("tests/system-test-runner/tools/prepare_real_rest_cl.py");
         let freeze = root.join("observer-freeze-bound.json");
@@ -160,7 +227,7 @@ impl Observer {
             &json!({
                 "schema_version":1,"frozen_before_execution":true,"observer_sha256":hash(&script)?,
                 "producer_path":producer_script,"producer_sha256":hash(&producer_script)?,
-                "producer_freeze_path":producer_freeze,"producer_freeze_sha256":hash(producer_freeze)?,
+                "producer_freeze_path":producer_freeze.path,"producer_freeze_sha256":producer_freeze.sha256,
                 "bounds":{"max_observers":256,"max_request_bytes":65536,"max_response_bytes":16777216,
                     "max_decoded_json_bytes":16777216,"max_header_bytes":65536,"max_header_fields":100,
                     "request_absolute_deadline_seconds":30}
@@ -222,6 +289,7 @@ impl Observer {
             bound["state"] == "OBSERVER_BOUND",
             "actual REST observer did not bind"
         );
+        producer_freeze.check_receipt(&bound, "downstream_binding")?;
         owner.uri = bound["observer_uri"]
             .as_str()
             .context("observer endpoint missing")?
@@ -349,7 +417,7 @@ impl Drop for Observer {
 struct PreparedListing {
     fixture: ManagedMvRestFixture,
     observer: Observer,
-    producer_freeze: PathBuf,
+    producer_freeze: ProducerFreeze,
     preparation_root: PathBuf,
     catalog_sql: String,
     deadline: Option<Instant>,
@@ -363,7 +431,7 @@ impl PreparedListing {
             let preparation_root = root.join("real-rest-preparation");
             std::fs::create_dir(&preparation_root)?;
             let preparation_root = preparation_root.canonicalize()?;
-            let rest = fixture.rest_fixture();
+            let rest = fixture.rest_fixture()?;
             let endpoints = rest.endpoints();
             let runtime = rest.runtime_identity()?;
             let image = runtime
@@ -378,6 +446,8 @@ impl PreparedListing {
                 "warehouse":endpoints.rest_warehouse,
                 "server_default_warehouse":endpoints.rest_warehouse,
                 "rest_image_id":image.image_id,
+                "rest_image_reference":image.image_reference,
+                "rest_image_platform":image.platform,
             });
             let owner_receipt = preparation_root.join("private-rest-receipt.json");
             write_json(&owner_receipt, &binding)?;
@@ -388,8 +458,14 @@ impl PreparedListing {
             ))?;
             freeze["frozen_before_execution"] = json!(true);
             freeze["binding"] = binding;
-            let producer_freeze = preparation_root.join("producer-freeze-bound.json");
-            write_json(&producer_freeze, &freeze)?;
+            freeze["source"] = serde_json::to_value(image)?;
+            let path = preparation_root.join("producer-freeze-bound.json");
+            write_json(&path, &freeze)?;
+            let producer_freeze = ProducerFreeze {
+                sha256: hash(&path)?,
+                path,
+                document: freeze,
+            };
             producer(
                 &preparation_root,
                 &producer_freeze,
@@ -405,10 +481,6 @@ impl PreparedListing {
                 Some(&preflight),
                 scenario_deadline,
             )?;
-            ensure!(
-                preparation_root.join("bulk/READY.json").is_file(),
-                "actual REST metadata did not publish READY"
-            );
             let mut observer = Observer::start(&preparation_root, &producer_freeze)?;
             let mut launch = fixture.static_launch(root, "cl_normal", &observer.uri)?;
             let catalog_sql = "USE cl_normal.information_schema".to_owned();
@@ -491,6 +563,78 @@ fn route_attempts(audit: &Value, route: &str) -> Result<u64> {
     }
 }
 
+// The observer writes in completion order. Compare the request sequences
+// assigned on admission, even when the two transports complete out of order.
+fn drop_inventory_evidence(audit: &Value, ledger: impl BufRead) -> Result<Value> {
+    let generation = audit["generation"]
+        .as_u64()
+        .context("DROP generation missing")?;
+    ensure!(audit["phase"] == "drop_success", "unexpected DROP phase");
+    let routes = ["list_views", "list_tables"];
+    for route in routes {
+        ensure!(
+            route_attempts(audit, route)? == 1,
+            "DROP requires one actual {route} request"
+        );
+    }
+    let empty_query = format!("{:x}", Sha256::digest(b""));
+    let mut inventory = serde_json::Map::new();
+    let mut mutations = 0;
+    let mut first_mutation: Option<u64> = None;
+    for line in ledger.lines() {
+        let record: Value = serde_json::from_str(&line?)?;
+        if record["event"] != "request"
+            || record["phase"] != audit["phase"]
+            || record["generation"].as_u64() != Some(generation)
+        {
+            continue;
+        }
+        let sequence = record["sequence"]
+            .as_u64()
+            .context("DROP request sequence missing")?;
+        let method = record["method"]
+            .as_str()
+            .context("DROP request method missing")?;
+        if matches!(method, "POST" | "PUT" | "PATCH" | "DELETE") {
+            mutations += 1;
+            first_mutation = Some(first_mutation.map_or(sequence, |prior| prior.min(sequence)));
+        }
+        let route = record["route"]
+            .as_str()
+            .context("DROP request route missing")?;
+        if routes.contains(&route) {
+            let listing = &record["listing"];
+            ensure!(
+                method == "GET"
+                    && record["status"] == 200
+                    && listing["names"] == 512
+                    && listing["next_token_present"] == false
+                    && listing["query_sha256"] == empty_query,
+                "DROP requires a complete unpaged {route} response: {record}"
+            );
+            ensure!(
+                inventory.insert(route.to_owned(), record).is_none(),
+                "duplicate DROP inventory"
+            );
+        }
+    }
+    let first = first_mutation.context("DROP mutation request missing")?;
+    ensure!(
+        mutations == actual_count(audit, "mutations")?,
+        "incomplete DROP mutation ledger"
+    );
+    for route in routes {
+        ensure!(
+            inventory
+                .get(route)
+                .and_then(|r| r["sequence"].as_u64())
+                .is_some_and(|seq| seq < first),
+            "DROP lacks a complete {route} request before the first mutation"
+        );
+    }
+    Ok(json!({"requests":inventory, "first_mutation_sequence":first}))
+}
+
 fn phase_work_matches(audit: &Value, expected_loads: Option<u64>) -> Result<bool> {
     ensure!(
         audit["valid_observation"] == true,
@@ -524,7 +668,7 @@ fn finish_phase_result(
     failures: Vec<String>,
 ) -> Result<Value> {
     let result = match (outcome, audit) {
-        (Ok(sql), Ok(provider)) => Ok(json!({"sql":sql,"provider":provider})),
+        (Ok(sql), Ok(connector)) => Ok(json!({"sql":sql,"connector":connector})),
         (Err(primary), Ok(_)) => Err(primary.context("SQL phase failed")),
         (Ok(_), Err(observer)) => Err(observer.context("observer quiescence failed")),
         (Err(primary), Err(observer)) => listing_with_cleanup(
@@ -620,7 +764,7 @@ impl PreparedListing {
                 .join(format!("native-{phase}-immediate.json")),
             &json!({"sql_outcome":if outcome.is_ok() {"passed"} else {"failed"},
                 "sql":outcome.as_ref().ok(),"sql_error":sql_error,
-                "provider":immediate.as_ref().ok(),"observer_error":observer_error}),
+                "connector":immediate.as_ref().ok(),"observer_error":observer_error}),
         );
         let mut failures = Vec::new();
         if let Err(error) = saved {
@@ -699,13 +843,19 @@ impl Scenario for RealRestListing {
         let mut declaration = crate::scenario::ScenarioDeclaration::member(file!())
             .with_workers(crate::scenarios::connector::ACCEPTANCE_WORKERS)
             .with_fixture(ScenarioFixture::PrivateRest)
+            .with_programs(&["python3"])
             .with_environment(DOCKER_ENVIRONMENT)
-            .with_heavy(PROVIDER_FIXTURE)
-            .with_observation(crate::scenario::ScenarioObservation::DuringExecution("frozen linux/arm64 REST image, live listing windows and independent remainder verification"));
+            .with_heavy(CONNECTOR_FIXTURE)
+            .with_observation(crate::scenario::ScenarioObservation::Prelaunch(
+                "Hold the first MV index scan through the original FE exit",
+            ))
+            .with_observation(crate::scenario::ScenarioObservation::DuringExecution("observed private REST image ID and platform, live listing windows and independent remainder verification"));
         declaration.owned_inputs.extend([
             "tests/system-test-runner/tools/prepare_real_rest_cl.py",
+            "tests/system-test-runner/fixtures/mem-1-m07/scripts/observe_real_rest_cl.py",
+            "tests/system-test-runner/fixtures/mem-1-m07/inputs/cl-listing-freeze-v3.json",
             "tests/system-test-runner/fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json",
-            "docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
+            "tests/system-test-runner/fixtures/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json",
         ].map(|path| novarocks_test_functional_catalog::OwnedInput {
             path: path.into(),
             kind: novarocks_test_functional_catalog::InputKind::Member,
@@ -726,7 +876,9 @@ impl Scenario for RealRestListing {
         scenario_deadline: Instant,
     ) -> Result<ScenarioLaunchConfig> {
         crate::scenario::check_scenario_deadline(scenario_deadline)?;
-        let (prepared, launch) = PreparedListing::start(root, scenario_deadline)?;
+        let (prepared, launch) = timed(root, "preparation", scenario_deadline, || {
+            PreparedListing::start(root, scenario_deadline)
+        })?;
         let mut owner = self
             .fixture
             .lock()
@@ -739,11 +891,112 @@ impl Scenario for RealRestListing {
         Ok(launch)
     }
 
+    fn test_session_plan(
+        &self,
+        _launch: &ScenarioLaunchConfig,
+        scenario_root: &Path,
+        cluster_size: usize,
+        deadline: Instant,
+    ) -> Result<Option<ClusterTestSessionPlan>> {
+        listing_plan(scenario_root, Self::FIRST_SCAN, cluster_size, deadline)
+    }
+
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        let deadline = context.deadline();
+        let root = context.scenario_root().to_path_buf();
+        let foreground = timed(&root, "foreground", deadline, || {
+            await_first_scan_hold(context, Self::FIRST_SCAN)?;
+            self.foreground(context)
+        });
+
+        // Closing the controls first could let a new connection taint the
+        // quiescent observer. SIGTERM cancels the wait on the original FE.
+        let drained = timed(&root, "fe-exit", deadline, || {
+            let signal = context.handle().begin_fe_drain();
+            let exit = context.handle().wait_fe_exit_until(deadline);
+            listing_with_cleanup(signal, exit)
+        });
+        let barrier = verify_first_scan_hold(context, Self::FIRST_SCAN);
+        let observer = self.verify_final_observer(foreground.as_ref().ok());
+        let cleanup = listing_with_cleanup(drained, listing_with_cleanup(barrier, observer));
+        listing_with_cleanup(foreground, cleanup)?;
+        context.remaining("confirm real REST FE exit")?;
+        context.action(
+            "original FE exited with the first MV index scan held and unchanged REST audit",
+        );
+        Ok(())
+    }
+
+    fn teardown(&self) -> Result<()> {
+        let owner = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("real REST fixture lock poisoned"))?
+            .take();
+        let Some(mut owner) = owner else {
+            return Ok(());
+        };
+        timed(
+            &owner.preparation_root,
+            "cleanup",
+            owner.scenario_deadline,
+            || {
+                let observer = owner.observer.stop();
+                // On control refusal, Drop still kills/reaps/joins the exact observer
+                // before its downstream fixture can be stopped.
+                drop(owner.observer);
+                let fixture = owner.fixture.shutdown();
+                match (observer, fixture) {
+                    (Ok(()), Ok(())) => Ok(()),
+                    (Err(observer), Err(fixture)) => Err(anyhow::anyhow!(
+                        "real REST observer cleanup failed: {observer:#}; private fixture cleanup failed: {fixture:#}"
+                    )),
+                    (Err(error), Ok(())) => Err(error).context("stop and join real REST observer"),
+                    (Ok(()), Err(error)) => Err(error),
+                }
+            },
+        )
+    }
+}
+
+impl RealRestListing {
+    const FIRST_SCAN: &'static str = "real-rest-listing-first";
+
+    fn verify_final_observer(&self, last_idle: Option<&Value>) -> Result<()> {
+        let mut owner = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("real REST fixture lock poisoned"))?;
+        let fixture = owner
+            .as_mut()
+            .context("real REST fixture was not prepared")?;
+        let audit = fixture.observer.snapshot()?;
+        write_json(
+            &fixture.preparation_root.join("native-after-fe-drain.json"),
+            &audit,
+        )?;
+        ensure!(
+            idle(&audit)
+                && audit["valid_observation"] == true
+                && audit["lifetime_failures"] == 0
+                && audit["active_connections"] == 0
+                && audit["active_upstream_connections"] == 0,
+            "real REST observation was not valid and idle after FE drain: {audit}"
+        );
+        if let Some(last) = last_idle {
+            ensure!(
+                &audit == last,
+                "REST traffic changed after the final quiet window"
+            );
+        }
+        Ok(())
+    }
+
+    fn foreground(&self, context: &mut ScenarioContext) -> Result<Value> {
         require_three_backends(context)?;
         let baseline = resource_baseline(context)?;
         let freeze: Value = serde_json::from_str(include_str!(
-            "../../../../docs/testing/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json"
+            "../../fixtures/mem-1-m07/inputs/real-rest-cl-native-freeze-v1.json"
         ))?;
         ensure!(
             freeze["frozen_before_execution"] == true,
@@ -795,9 +1048,9 @@ impl Scenario for RealRestListing {
                         && route_attempts(&audit, "list_views")? == 0
                         && actual_count(&audit, "listing_active_peak")? == 0
                         && actual_count(&audit, "mutations")? == 0,
-                    "catalog admission listed or mutated provider state"
+                    "catalog admission listed or mutated connector state"
                 );
-                Ok(json!({"sql":{"catalog":"cl_normal"},"provider":audit}))
+                Ok(json!({"sql":{"catalog":"cl_normal"},"connector":audit}))
             },
         )?);
         // The frozen fixture gives tables and views disjoint name prefixes.
@@ -827,14 +1080,14 @@ impl Scenario for RealRestListing {
                     })?;
                     Ok(json!({"clients":clients,"rows_per_client":16384}))
                 })?;
-                let audit = &result["provider"];
+                let audit = &result["connector"];
                 ensure!(route_attempts(audit, "list_namespaces")? == clients as u64,
                     "real REST information_schema skipped or duplicated actual namespace pages");
                 for route in ["list_tables", "list_views"] {
                     ensure!(route_attempts(audit, route)? == (clients * 64) as u64,
                         "real REST information_schema skipped or duplicated actual {route} pages");
                 }
-                ensure!(actual_count(&result["provider"], "mutations")? == 0, "information_schema mutated provider state");
+                ensure!(actual_count(&result["connector"], "mutations")? == 0, "information_schema mutated connector state");
                 Ok(result)
             })?);
         }
@@ -868,59 +1121,60 @@ impl Scenario for RealRestListing {
                     )?;
                     for route in ["list_tables", "list_views"] {
                         ensure!(
-                            route_attempts(&result["provider"], route)? == 2,
+                            route_attempts(&result["connector"], route)? == 2,
                             "view-row query skipped or duplicated actual {route} pages"
                         );
                     }
                     ensure!(
-                        actual_count(&result["provider"], "mutations")? == 0,
-                        "view-row query mutated provider state"
+                        actual_count(&result["connector"], "mutations")? == 0,
+                        "view-row query mutated connector state"
                     );
                     Ok(result)
                 },
             )?);
         }
-        phases.push(record_listing_phase(
-            context,
-            "real-rest-drop-success",
-            || {
-                let result = fixture.phase("drop_success", timeout, None, || {
-                    listing_sql(
-                        &mut control,
-                        "DROP SCHEMA cl_normal.cl_ns_0000 CASCADE",
-                        deadline,
-                    )?;
-                    Ok(json!({"dropped_namespace":"cl_ns_0000"}))
-                })?;
-                ensure!(
-                    actual_count(&result["provider"], "mutations")? == 1025
-                        && actual_count(&result["provider"], "successful_mutations")? == 1025,
-                    "real REST DROP omitted an actual table, view or namespace mutation"
-                );
-                Ok(result)
-            },
-        )?);
+        let drop_phase = record_listing_phase(context, "real-rest-drop-success", || {
+            let mut result = fixture.phase("drop_success", timeout, None, || {
+                listing_sql(
+                    &mut control,
+                    "DROP SCHEMA cl_normal.cl_ns_0000 CASCADE",
+                    deadline,
+                )?;
+                Ok(json!({"dropped_namespace":"cl_ns_0000"}))
+            })?;
+            ensure!(
+                actual_count(&result["connector"], "mutations")? == 1025
+                    && actual_count(&result["connector"], "successful_mutations")? == 1025,
+                "real REST DROP omitted an actual table, view or namespace mutation"
+            );
+            let ledger = File::open(
+                fixture
+                    .preparation_root
+                    .join("observer/observer-audit.jsonl"),
+            )?;
+            let inventory = drop_inventory_evidence(&result["connector"], BufReader::new(ledger))?;
+            result["inventory"] = inventory;
+            Ok(result)
+        })?;
+        let last_idle = drop_phase["result"]["connector"].clone();
+        phases.push(drop_phase);
         await_resource_convergence(context, &baseline, "real REST CL")?;
         ensure!(
             Instant::now() < fixture.deadline.context("acceptance deadline missing")?,
             "actual REST acceptance deadline expired after convergence"
         );
-        // This independent provider oracle never uses the observer and runs
+        // This independent connector oracle never uses the observer and runs
         // after all functional phases. It performs no mutation or retry.
-        producer(
-            &fixture.preparation_root,
-            &fixture.producer_freeze,
-            "verify-after-drop",
-            Some(&fixture.preparation_root.join("bulk/READY.json")),
-            fixture.scenario_deadline,
-        )?;
-        ensure!(
-            fixture
-                .preparation_root
-                .join("verify-after-drop/VERIFICATION_PASS.json")
-                .is_file(),
-            "real REST remaining-object oracle did not publish verification"
-        );
+        let readback = record_listing_phase(context, "real-rest-verify-after-drop", || {
+            producer(
+                &fixture.preparation_root,
+                &fixture.producer_freeze,
+                "verify-after-drop",
+                Some(&fixture.preparation_root.join("bulk/READY.json")),
+                fixture.scenario_deadline,
+            )?;
+            Ok(json!({"receipt":"real-rest-preparation/verify-after-drop/VERIFICATION_PASS.json"}))
+        })?;
         write_json(
             &context
                 .scenario_root()
@@ -928,41 +1182,103 @@ impl Scenario for RealRestListing {
             &json!({
                 "native_freeze":freeze,"fixture":"stock private Iceberg REST; actual external metadata, no row data",
                 "scope":"functional real REST pagination, complete mutation and independent survivor verification; no allocator measurement or capacity proof",
-                "native_freeze_qualification":"historical workload/deadline declaration retained; RWM-10d replaces eager MV discovery with zero listing and metadata loads on attachment",
-                "phases":phases,"verification":"real-rest-preparation/verify-after-drop/VERIFICATION_PASS.json"
+                "native_freeze_qualification":"historical workload and deadline retained with first MV index scan held through FE exit for independent foreground request counts",
+                "source":fixture.producer_freeze.document["source"],
+                "binding":fixture.producer_freeze.document["binding"],
+                "normal":fixture.producer_freeze.document["normal"],
+                "phases":phases,"verification":readback["result"]["receipt"],"readback":readback
             }),
         )?;
-        Ok(())
-    }
-
-    fn teardown(&self) -> Result<()> {
-        let owner = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("real REST fixture lock poisoned"))?
-            .take();
-        let Some(mut owner) = owner else {
-            return Ok(());
-        };
-        let observer = owner.observer.stop();
-        // On control refusal, Drop still kills/reaps/joins the exact observer
-        // before its downstream fixture can be stopped.
-        drop(owner.observer);
-        let fixture = owner.fixture.shutdown();
-        match (observer, fixture) {
-            (Ok(()), Ok(())) => Ok(()),
-            (Err(observer), Err(fixture)) => Err(anyhow::anyhow!(
-                "real REST observer cleanup failed: {observer:#}; private fixture cleanup failed: {fixture:#}"
-            )),
-            (Err(error), Ok(())) => Err(error).context("stop and join real REST observer"),
-            (Ok(()), Err(error)) => Err(error),
-        }
+        Ok(last_idle)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn both_native_images_bind_observer_and_producer_to_one_workload() -> Result<()> {
+        let mut document: Value = serde_json::from_str(include_str!(
+            "../../fixtures/mem-1-m07/real-rest-cl-producer-template-v1.json"
+        ))?;
+        assert_eq!(
+            document["producer_sha256"],
+            hash(&repo()?.join("tests/system-test-runner/tools/prepare_real_rest_cl.py"))?
+        );
+        assert_eq!(document["normal"]["namespaces"], 32);
+        assert_eq!(document["normal"]["tables_per_namespace"], 512);
+        assert_eq!(document["normal"]["views_per_namespace"], 512);
+        assert_eq!(document["normal"]["page_size"], 256);
+        assert_eq!(document["normal"]["concurrency"], json!([1, 8, 16]));
+        for arch in ["amd64", "arm64"] {
+            document["source"] = json!({
+                "image_reference":"fixture/rest:local", "image_id":format!("sha256:{}", "a".repeat(64)),
+                "platform":format!("linux/{arch}")
+            });
+            document["binding"]["fixture_id"] = json!("original");
+            let freeze = ProducerFreeze {
+                path: PathBuf::new(),
+                sha256: String::new(),
+                document: document.clone(),
+            };
+            for field in ["binding", "downstream_binding"] {
+                let mut receipt = json!({"source":document["source"], (field):document["binding"]});
+                freeze.check_receipt(&receipt, field)?;
+                receipt[field]["fixture_id"] = json!("other");
+                assert!(freeze.check_receipt(&receipt, field).is_err());
+                receipt[field] = document["binding"].clone();
+                receipt["source"]["image_id"] = json!(format!("sha256:{}", "b".repeat(64)));
+                assert!(freeze.check_receipt(&receipt, field).is_err());
+            }
+        }
+        Ok(())
+    }
+
+    #[test]
+    fn drop_requires_unpaged_inventories_in_the_original_generation_before_mutation() -> Result<()>
+    {
+        let audit = json!({
+            "phase":"drop_success", "generation":3,
+            "routes":{"list_views":1,"list_tables":1}, "counters":{"mutations":1}
+        });
+        let view = json!({
+            "event":"request", "sequence":10, "generation":3, "phase":"drop_success",
+            "method":"GET", "status":200, "route":"list_views",
+            "listing":{"names":512, "next_token_present":false,
+                "query_sha256":format!("{:x}", Sha256::digest(b""))}
+        });
+        let mut table = view.clone();
+        table["route"] = json!("list_tables");
+        table["sequence"] = json!(11);
+        let mutation = json!({
+            "event":"request", "sequence":12, "generation":3, "phase":"drop_success",
+            "method":"DELETE", "route":"drop_views"
+        });
+        let check = |table: &Value| {
+            let records = format!("{mutation}\n{view}\n{table}\n");
+            drop_inventory_evidence(&audit, records.as_bytes())
+        };
+        assert_eq!(check(&table)?["first_mutation_sequence"], 12);
+        for (pointer, value) in [
+            ("/generation", json!(2)),
+            ("/phase", json!("other")),
+            ("/sequence", json!(13)),
+            ("/method", json!("HEAD")),
+            ("/status", json!(404)),
+            ("/listing/names", json!(256)),
+            ("/listing/next_token_present", json!(true)),
+            (
+                "/listing/query_sha256",
+                json!(format!("{:x}", Sha256::digest(b"pageToken="))),
+            ),
+        ] {
+            let mut invalid = table.clone();
+            *invalid.pointer_mut(pointer).unwrap() = value;
+            assert!(check(&invalid).is_err(), "accepted invalid {pointer}");
+        }
+        Ok(())
+    }
 
     #[test]
     fn invalid_observer_audit_keeps_child_exit_and_reader_join_receipts() -> Result<()> {

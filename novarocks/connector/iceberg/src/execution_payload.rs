@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private frozen Iceberg scan payloads.
+//! Connector-private frozen Iceberg scan payloads.
 
 use arrow::datatypes::DataType;
 use bytes::Bytes;
@@ -28,14 +28,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::access_binding::IcebergReadBinding;
 use crate::metadata_batch_reader::MetadataTableType;
-use crate::scan_model::{IcebergDataFileInfo, IcebergPhysicalPredicate};
+use crate::scan_model::IcebergDataFileInfo;
 
 pub const ICEBERG_SPLIT_V5: u16 = 5;
 
 #[derive(Deserialize, Serialize)]
 pub struct SplitPayload {
     pub version: u16,
-    pub owner_instance_id: String,
+    pub owner_catalog_name: String,
     pub incarnation: [u8; 16],
     pub namespace: String,
     pub table: String,
@@ -47,8 +47,6 @@ pub struct SplitPayload {
     pub units: Vec<IcebergFrozenScanUnitPayload>,
     pub projection: Vec<usize>,
     pub limit: Option<u64>,
-    #[serde(default)]
-    pub physical_predicates: Vec<IcebergPhysicalPredicate>,
     #[serde(default)]
     pub fact_columns: Vec<IcebergScanFactColumnV1>,
     #[serde(default)]
@@ -95,11 +93,7 @@ pub enum IcebergScanFactScalarTypeV1 {
     Unsupported,
 }
 
-pub fn encode_payload(
-    payload: &impl Serialize,
-    subject: &str,
-    max_payload_bytes: usize,
-) -> Result<Bytes, ConnectorError> {
+pub fn encode_payload(payload: &impl Serialize, subject: &str) -> Result<Bytes, ConnectorError> {
     serde_json::to_vec(payload)
         .map_err(|error| {
             ConnectorError::new(
@@ -107,15 +101,7 @@ pub fn encode_payload(
                 format!("serialize Iceberg {subject}: {error}"),
             )
         })
-        .and_then(|payload| {
-            if payload.len() > max_payload_bytes {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::ResourceExhausted,
-                    format!("Iceberg {subject} exceeds the request payload budget"),
-                ));
-            }
-            Ok(Bytes::from(payload))
-        })
+        .map(Bytes::from)
 }
 
 pub fn decode_payload<T: for<'de> Deserialize<'de>>(
@@ -131,13 +117,6 @@ pub fn decode_payload<T: for<'de> Deserialize<'de>>(
 }
 
 pub fn canonical_split_name_mapping(mapping: &str) -> Result<String, ConnectorError> {
-    if mapping.len() > novarocks_connector_types::MAX_CONNECTOR_DATA_MUTATION_PROVIDER_PAYLOAD_BYTES
-    {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "Iceberg name mapping exceeds the provider-private split bound",
-        ));
-    }
     crate::schema_mapping::canonical_name_mapping(mapping)
         .map_err(|error| ConnectorError::new(ConnectorErrorKind::CorruptData, error))
 }

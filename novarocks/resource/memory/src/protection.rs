@@ -46,7 +46,7 @@ pub enum MeteredMemory {
 pub enum ProtectionEnforcement {
     /// Headroom is excluded from governed capacity for the process lifetime.
     ReserveOutsideGovernedCapacity,
-    /// Stop a query that exceeds its accounted memory limit on this worker.
+    /// Stop a query that exceeds its accounted memory limit within the scope.
     QueryGrowthCap,
 }
 
@@ -76,15 +76,26 @@ const WHOLE_QUERY_TOTAL: UnavailableProtection = UnavailableProtection {
     recovery: "Enforce one query's combined user and revocable memory limit across execution processes",
 };
 const WHOLE_QUERY_GAPS: &[UnavailableProtection] = &[WHOLE_QUERY_WORK, WHOLE_QUERY_TOTAL];
-const COORDINATION_GAPS: &[UnavailableProtection] = &[
-    UnavailableProtection {
-        scope: ProtectionScope::QueryOnProcess,
-        metered: MeteredMemory::QueryUserMemory,
-        recovery: "Enforce a per-node query memory limit on the coordinator",
-    },
-    WHOLE_QUERY_WORK,
-    WHOLE_QUERY_TOTAL,
-];
+const COORDINATION_GAPS: &[UnavailableProtection] = &[UnavailableProtection {
+    scope: ProtectionScope::QueryOnProcess,
+    metered: MeteredMemory::QueryUserMemory,
+    recovery: "Enforce a per-node query memory limit on the coordinator",
+}];
+
+/// The coordinator compares both limits with the sampled user balance
+/// while the worker memory model has no revocable reservations.
+pub fn cluster_protections(user: u64, total: u64) -> [EnforcedProtection; 2] {
+    [
+        (MeteredMemory::QueryUserMemory, user),
+        (MeteredMemory::QueryTotalMemory, total),
+    ]
+    .map(|(metered, bytes)| EnforcedProtection {
+        scope: ProtectionScope::QueryAcrossProcesses,
+        metered,
+        enforcement: ProtectionEnforcement::QueryGrowthCap,
+        bytes,
+    })
+}
 
 /// Enumerate the protection classes the selected execution host cannot offer.
 pub fn unavailable_protections(host: ExecutionHost) -> &'static [UnavailableProtection] {
@@ -107,7 +118,7 @@ pub fn enforced_protections(layout: WorkerMemoryLayout) -> [EnforcedProtection; 
             scope: ProtectionScope::QueryOnProcess,
             metered: MeteredMemory::QueryUserMemory,
             enforcement: ProtectionEnforcement::QueryGrowthCap,
-            bytes: layout.node_query_limit_bytes().get(),
+            bytes: layout.query_memory_limit_per_node_bytes().get(),
         },
     ]
 }
@@ -118,35 +129,55 @@ pub fn enforced_protections(layout: WorkerMemoryLayout) -> [EnforcedProtection; 
 pub struct WorkerMemoryLayout {
     process_bound_bytes: u64,
     headroom_bytes: u64,
+    cache_budget_bytes: u64,
     pool_capacity_bytes: u64,
-    node_query_limit_bytes: NonZeroU64,
+    query_memory_limit_per_node_bytes: NonZeroU64,
 }
 
 impl WorkerMemoryLayout {
     pub fn new(
         process_bound_bytes: u64,
         headroom_bytes: Option<u64>,
-        node_query_limit_bytes: Option<u64>,
+        query_memory_limit_per_node_bytes: Option<u64>,
+    ) -> Result<Self, WorkerMemoryLayoutError> {
+        Self::with_cache_budget(
+            process_bound_bytes,
+            headroom_bytes,
+            query_memory_limit_per_node_bytes,
+            0,
+        )
+    }
+
+    /// Reserve the worker's file cache outside the shared query pool. The
+    /// per-query limit constrains use of that pool, without reserving bytes.
+    pub fn with_cache_budget(
+        process_bound_bytes: u64,
+        headroom_bytes: Option<u64>,
+        query_memory_limit_per_node_bytes: Option<u64>,
+        cache_budget_bytes: u64,
     ) -> Result<Self, WorkerMemoryLayoutError> {
         // Trino defaults both values to 30% of its corresponding process bound.
         let default_bytes = || ((u128::from(process_bound_bytes) * 30) / 100) as u64;
         let headroom_bytes = headroom_bytes.unwrap_or_else(default_bytes);
-        let query_limit = node_query_limit_bytes.unwrap_or_else(default_bytes);
-        let node_query_limit_bytes =
+        let query_limit = query_memory_limit_per_node_bytes.unwrap_or_else(default_bytes);
+        let query_memory_limit_per_node_bytes =
             NonZeroU64::new(query_limit).ok_or(WorkerMemoryLayoutError::ZeroQueryLimit)?;
         let pool_capacity_bytes = process_bound_bytes
             .checked_sub(headroom_bytes)
+            .and_then(|bytes| bytes.checked_sub(cache_budget_bytes))
             .filter(|bytes| query_limit <= *bytes)
             .ok_or(WorkerMemoryLayoutError::ExceedsProcessBound {
                 process_bound_bytes,
                 headroom_bytes,
-                node_query_limit_bytes: query_limit,
+                cache_budget_bytes,
+                query_memory_limit_per_node_bytes: query_limit,
             })?;
         Ok(Self {
             process_bound_bytes,
             headroom_bytes,
+            cache_budget_bytes,
             pool_capacity_bytes,
-            node_query_limit_bytes,
+            query_memory_limit_per_node_bytes,
         })
     }
 
@@ -163,11 +194,11 @@ impl WorkerMemoryLayout {
     }
 
     pub const fn cache_budget_bytes(self) -> u64 {
-        0
+        self.cache_budget_bytes
     }
 
-    pub const fn node_query_limit_bytes(self) -> NonZeroU64 {
-        self.node_query_limit_bytes
+    pub const fn query_memory_limit_per_node_bytes(self) -> NonZeroU64 {
+        self.query_memory_limit_per_node_bytes
     }
 }
 
@@ -177,7 +208,8 @@ pub enum WorkerMemoryLayoutError {
     ExceedsProcessBound {
         process_bound_bytes: u64,
         headroom_bytes: u64,
-        node_query_limit_bytes: u64,
+        cache_budget_bytes: u64,
+        query_memory_limit_per_node_bytes: u64,
     },
 }
 
@@ -190,11 +222,11 @@ impl fmt::Display for WorkerMemoryLayoutError {
             Self::ExceedsProcessBound {
                 process_bound_bytes,
                 headroom_bytes,
-                node_query_limit_bytes,
+                cache_budget_bytes,
+                query_memory_limit_per_node_bytes,
             } => write!(
                 formatter,
-                "Invalid memory configuration. The sum of max query memory per node ({} bytes) and heap headroom ({} bytes) cannot be larger than the available memory ({} bytes)",
-                node_query_limit_bytes, headroom_bytes, process_bound_bytes,
+                "Invalid memory configuration. The sum of max query memory per node ({query_memory_limit_per_node_bytes} bytes), heap headroom ({headroom_bytes} bytes) and file cache budget ({cache_budget_bytes} bytes) cannot be larger than the available memory ({process_bound_bytes} bytes)",
             ),
         }
     }

@@ -27,10 +27,10 @@ use std::path::{Path, PathBuf};
 #[serde(rename_all = "kebab-case")]
 pub enum ReferenceInput {
     TrinoImage,
+    GatewayImages,
     TrinoJdbcDriver,
     TrinoHelmDirectories,
     TrinoPythonClient,
-    MysqlClientImage,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -39,6 +39,15 @@ pub struct TrinoImageRef {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub image_id: Option<String>,
     pub version: String,
+}
+
+impl TrinoImageRef {
+    /// System consumers launch the immutable identity observed for this run.
+    pub fn bound_id(&self) -> Result<&str> {
+        self.image_id
+            .as_deref()
+            .context("missing resolved Trino image ID")
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -68,15 +77,10 @@ pub struct PythonEnvironmentRef {
     pub abi: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct MysqlClientImageRef {
-    pub alias: String,
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub image_id: Option<String>,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ResolvedReference {
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub gateway_images: Vec<TrinoImageRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_image: Option<TrinoImageRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -85,13 +89,16 @@ pub struct ResolvedReference {
     pub trino_helm_directories: Option<TrinoHelmDirectoriesRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub trino_python_client: Option<PythonEnvironmentRef>,
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub mysql_client_image: Option<MysqlClientImageRef>,
 }
 
 impl ResolvedReference {
     pub fn subset(&self, inputs: &BTreeSet<ReferenceInput>) -> Self {
         Self {
+            gateway_images: if inputs.contains(&ReferenceInput::GatewayImages) {
+                self.gateway_images.clone()
+            } else {
+                vec![]
+            },
             trino_image: inputs
                 .contains(&ReferenceInput::TrinoImage)
                 .then(|| self.trino_image.clone())
@@ -107,10 +114,6 @@ impl ResolvedReference {
             trino_python_client: inputs
                 .contains(&ReferenceInput::TrinoPythonClient)
                 .then(|| self.trino_python_client.clone())
-                .flatten(),
-            mysql_client_image: inputs
-                .contains(&ReferenceInput::MysqlClientImage)
-                .then(|| self.mysql_client_image.clone())
                 .flatten(),
         }
     }
@@ -165,32 +168,17 @@ pub fn resolve_with_config(
         serde_json::from_slice(&bytes)
             .with_context(|| format!("decode reference_inputs.{key} at {}", path.display()))
     };
-    let lock = if inputs
-        .iter()
-        .any(|input| *input != ReferenceInput::MysqlClientImage)
-    {
-        reference_lock(repo_root)?
-    } else {
-        serde_json::Value::Null
-    };
+    let lock = reference_lock(repo_root)?;
     let mut resolved = ResolvedReference::default();
     for input in inputs {
         match input {
             ReferenceInput::TrinoImage => {
-                let image = &lock["images"]["trino"];
-                let variant = &image["variants"][host_platform()?];
-                let value = |key: &str| {
-                    if variant.get(key).is_some() {
-                        required_string(variant, key)
-                    } else {
-                        required_string(image, key)
-                    }
-                };
-                resolved.trino_image = Some(TrinoImageRef {
-                    alias: value("alias")?.into(),
-                    image_id: None,
-                    version: value("version")?.into(),
-                });
+                resolved.trino_image = Some(image_recipe(&lock, "trino")?)
+            }
+            ReferenceInput::GatewayImages => {
+                for name in GATEWAY_IMAGES {
+                    resolved.gateway_images.push(image_recipe(&lock, name)?);
+                }
             }
             ReferenceInput::TrinoJdbcDriver => {
                 let name = required_string(&lock["images"]["trino"], "jdbc_artifact")?;
@@ -255,38 +243,9 @@ pub fn resolve_with_config(
                     abi: required_string(environment, "abi")?.into(),
                 });
             }
-            ReferenceInput::MysqlClientImage => {
-                resolved.mysql_client_image = Some(MysqlClientImageRef {
-                    alias: declared_mysql_image(repo_root)?,
-                    image_id: None,
-                });
-            }
         }
     }
     Ok(resolved)
-}
-
-fn declared_mysql_image(repo_root: &Path) -> Result<String> {
-    let path = repo_root.join("docker/mysql-state-store/compose.yml");
-    let compose = fs::read_to_string(&path).with_context(|| format!("read {}", path.display()))?;
-    let service = compose
-        .lines()
-        .skip_while(|line| *line != "  mysql:")
-        .skip(1);
-    let mut images = service
-        .take_while(|line| line.is_empty() || line.starts_with("    "))
-        .filter_map(|line| line.trim().strip_prefix("image: "));
-    let alias = images
-        .next()
-        .context("MySQL service has no declared image")?;
-    ensure!(
-        images.next().is_none()
-            && alias
-                .rsplit_once("@sha256:")
-                .is_some_and(|(name, digest)| !name.is_empty() && is_lower_hex(digest, 64)),
-        "MySQL service must declare an exact digest-pinned image"
-    );
-    Ok(alias.into())
 }
 
 fn reference_lock(repo_root: &Path) -> Result<serde_json::Value> {
@@ -307,15 +266,14 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
     if inputs.is_empty() {
         return Ok(());
     }
-    if inputs.contains(&ReferenceInput::MysqlClientImage) {
-        declared_mysql_image(repo_root)?;
-        if inputs.len() == 1 {
-            return Ok(());
-        }
-    }
     let lock = reference_lock(repo_root)?;
     for input in inputs {
         match input {
+            ReferenceInput::GatewayImages => {
+                for name in GATEWAY_IMAGES {
+                    check_image_recipe(&lock, name)?;
+                }
+            }
             ReferenceInput::TrinoImage => check_image_recipe(&lock, "trino")?,
             ReferenceInput::TrinoJdbcDriver => {
                 let name = required_string(&lock["images"]["trino"], "jdbc_artifact")?;
@@ -342,17 +300,91 @@ pub fn check_static_inputs(repo_root: &Path, inputs: &BTreeSet<ReferenceInput>) 
                     "missing locked Trino Python client recipe for linux/amd64"
                 );
             }
-            ReferenceInput::MysqlClientImage => {}
         }
     }
     Ok(())
 }
 
-fn host_platform() -> Result<&'static str> {
+pub fn python_client_version(repo_root: &Path) -> Result<String> {
+    let lock = reference_lock(repo_root)?;
+    Ok(required_string(
+        &lock["python_environments"]["trino-client"],
+        "python_version",
+    )?
+    .into())
+}
+
+/// Only System DB-API runners require the prepared interpreter on the host.
+/// Invoke the venv symlink itself. Resolving its target selects different packages.
+pub fn check_python_client(repo_root: &Path, client: &PythonEnvironmentRef) -> Result<()> {
+    let output = std::process::Command::new(&client.path)
+        .args(["-I", "-B", "-c", r#"
+import json, platform, sys, sysconfig
+from importlib.metadata import version
+from trino import dbapi
+print(json.dumps([sys.executable, sys.implementation.name,
+                  ".".join(map(str, sys.version_info[:2])),
+                  platform.system().lower() + "/" + {"x86_64":"amd64", "aarch64":"arm64"}.get(platform.machine(), platform.machine()),
+                  sysconfig.get_config_var("SOABI"), version("trino")]))
+"#])
+        .output()
+        .context("invoke prepared Trino Python interpreter")?;
+    ensure!(
+        output.status.success(),
+        "prepared interpreter could not import trino.dbapi"
+    );
+    let facts: serde_json::Value = serde_json::from_slice(&output.stdout)
+        .context("decode Trino Python interpreter identity")?;
+    check_python_identity(client, &python_client_version(repo_root)?, &facts)
+}
+
+fn check_python_identity(
+    client: &PythonEnvironmentRef,
+    version: &str,
+    facts: &serde_json::Value,
+) -> Result<()> {
+    ensure!(
+        facts
+            == &serde_json::json!([
+                client.path,
+                "cpython",
+                version,
+                client.platform,
+                client.abi,
+                client.version
+            ]),
+        "Trino Python interpreter, platform, ABI or package differs from the prepared client"
+    );
+    Ok(())
+}
+
+pub fn host_platform() -> Result<&'static str> {
     Ok(match std::env::consts::ARCH {
         "x86_64" => "linux/amd64",
         "aarch64" => "linux/arm64",
         architecture => anyhow::bail!("unsupported reference image architecture {architecture}"),
+    })
+}
+
+const GATEWAY_IMAGES: [&str; 2] = ["trino-gateway", "gateway-postgres"];
+
+fn image_recipe(lock: &serde_json::Value, name: &str) -> Result<TrinoImageRef> {
+    let image = &lock["images"][name];
+    let variant = &image["variants"][host_platform()?];
+    let field = |key: &str| {
+        required_string(
+            if variant.get(key).is_some() {
+                variant
+            } else {
+                image
+            },
+            key,
+        )
+    };
+    Ok(TrinoImageRef {
+        alias: field("alias")?.into(),
+        version: field("version")?.into(),
+        image_id: None,
     })
 }
 

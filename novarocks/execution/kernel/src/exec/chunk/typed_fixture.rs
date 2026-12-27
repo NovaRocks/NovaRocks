@@ -20,7 +20,9 @@ use super::Chunk;
 use crate::exec::pipeline::operator::input_construction::{
     ConstructionFailure, try_runtime_input_construction_factory,
 };
-use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::runtime_state::RuntimeErrorState;
 use arrow::record_batch::RecordBatch;
 use novarocks_local_program::SlotId;
 use novarocks_local_program::StaticLayout;
@@ -62,7 +64,7 @@ pub(crate) fn layout(
 
 pub(crate) fn chunk(batch: RecordBatch, slots: &[SlotId], types: &[FunctionValueType]) -> Chunk {
     let declared = layout(batch.schema(), slots, types);
-    let tracker = MemTracker::new_root("explicit fixture construction");
+    let tracker = LayoutProbe::new("explicit fixture construction");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker,
@@ -108,7 +110,7 @@ pub(crate) fn columns(
     let declared = layout(schema, slots, types);
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("explicit fixture typed publication"),
+        LayoutProbe::new("explicit fixture typed publication"),
         Arc::new(RuntimeErrorState::default()),
     )
     .expect("real publication host");

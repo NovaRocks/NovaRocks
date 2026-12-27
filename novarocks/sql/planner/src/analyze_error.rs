@@ -60,8 +60,18 @@ const UNKNOWN_COLUMN: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const PERMISSION_DENIED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.permission_denied"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const UNKNOWN_FUNCTION: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.unknown_function"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const FUNCTION_IMPLEMENTATION_MISSING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.function_implementation_missing"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -90,6 +100,16 @@ const FUNCTION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const INVALID_ROW_FILTER: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_row_filter"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_COLUMN_MASK: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_column_mask"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const EXPRESSION_NOT_SCALAR: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.expression_not_scalar"),
     phase: ErrorPhase::Analyze,
@@ -100,8 +120,43 @@ const EXPRESSION_NOT_IN_DISTINCT: ErrorCodeDescriptor = ErrorCodeDescriptor {
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
+const NESTED_WINDOW: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.nested_window"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const NULL_TREATMENT_NOT_ALLOWED: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.null_treatment_not_allowed"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const EXPRESSION_NOT_AGGREGATE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.expression_not_aggregate"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const MISSING_OVER: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.missing_over"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
 const MISSING_ORDER_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.missing_order_by"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_ORDER_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_order_by"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_WINDOW_REFERENCE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_window_reference"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_PARTITION_BY: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_partition_by"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -127,6 +182,21 @@ const INVALID_LITERAL: ErrorCodeDescriptor = ErrorCodeDescriptor {
 };
 const NUMERIC_OUT_OF_RANGE: ErrorCodeDescriptor = ErrorCodeDescriptor {
     code: ErrorCodeId::new("sql.analyze.numeric_out_of_range"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const INVALID_COPARTITIONING: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.invalid_copartitioning"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const DUPLICATE_RANGE_VARIABLE: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.duplicate_range_variable"),
+    phase: ErrorPhase::Analyze,
+    status: ErrorCodeStatus::Active,
+};
+const MISSING_SCHEMA_NAME: ErrorCodeDescriptor = ErrorCodeDescriptor {
+    code: ErrorCodeId::new("sql.analyze.missing_schema_name"),
     phase: ErrorPhase::Analyze,
     status: ErrorCodeStatus::Active,
 };
@@ -255,20 +325,34 @@ pub const ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     TABLE_REFERENCE_SCHEMA_NOT_FOUND,
     TABLE_REFERENCE_NOT_FOUND,
     UNKNOWN_COLUMN,
+    PERMISSION_DENIED,
     UNKNOWN_FUNCTION,
+    FUNCTION_IMPLEMENTATION_MISSING,
     OPERATOR_NOT_FOUND,
     UNKNOWN_TYPE,
     AMBIGUOUS_FUNCTION_CALL,
     AMBIGUOUS_NAME,
     TYPE_MISMATCH,
     FUNCTION_NOT_AGGREGATE,
+    INVALID_ROW_FILTER,
+    INVALID_COLUMN_MASK,
     EXPRESSION_NOT_SCALAR,
     EXPRESSION_NOT_IN_DISTINCT,
+    NESTED_WINDOW,
+    NULL_TREATMENT_NOT_ALLOWED,
+    EXPRESSION_NOT_AGGREGATE,
+    MISSING_OVER,
     MISSING_ORDER_BY,
+    INVALID_ORDER_BY,
+    INVALID_WINDOW_REFERENCE,
+    INVALID_PARTITION_BY,
     INVALID_WINDOW_FRAME,
     INVALID_GRACE_PERIOD,
     INVALID_LITERAL,
     NUMERIC_OUT_OF_RANGE,
+    INVALID_COPARTITIONING,
+    DUPLICATE_RANGE_VARIABLE,
+    MISSING_SCHEMA_NAME,
     INVALID_ARGUMENT,
     MISSING_ARGUMENT,
     INVALID_FUNCTION_ARGUMENT,
@@ -299,16 +383,27 @@ pub enum AnalyzeErrorKind {
     TableReferenceSchemaNotFound,
     TableReferenceNotFound,
     UnknownColumn,
+    PermissionDenied,
     UnknownFunction,
+    FunctionImplementationMissing,
     OperatorNotFound,
     UnknownType,
     AmbiguousFunctionCall,
     AmbiguousName,
     TypeMismatch,
     FunctionNotAggregate,
+    InvalidRowFilter,
+    InvalidColumnMask,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
+    NestedWindow,
+    NullTreatmentNotAllowed,
+    ExpressionNotAggregate,
+    MissingOver,
     MissingOrderBy,
+    InvalidOrderBy,
+    InvalidWindowReference,
+    InvalidPartitionBy,
     InvalidWindowFrame,
     InvalidGracePeriod,
     InvalidLiteral,
@@ -316,6 +411,9 @@ pub enum AnalyzeErrorKind {
     InvalidJsonPath,
     DuplicateParameterName,
     NumericOutOfRange,
+    InvalidCopartitioning,
+    DuplicateRangeVariable,
+    MissingSchemaName,
     InvalidArgument,
     MissingArgument,
     InvalidFunctionArgument,
@@ -351,16 +449,27 @@ impl AnalyzeErrorKind {
             Self::TableReferenceSchemaNotFound => TABLE_REFERENCE_SCHEMA_NOT_FOUND,
             Self::TableReferenceNotFound => TABLE_REFERENCE_NOT_FOUND,
             Self::UnknownColumn => UNKNOWN_COLUMN,
+            Self::PermissionDenied => PERMISSION_DENIED,
             Self::UnknownFunction => UNKNOWN_FUNCTION,
+            Self::FunctionImplementationMissing => FUNCTION_IMPLEMENTATION_MISSING,
             Self::OperatorNotFound => OPERATOR_NOT_FOUND,
             Self::UnknownType => UNKNOWN_TYPE,
             Self::AmbiguousFunctionCall => AMBIGUOUS_FUNCTION_CALL,
             Self::AmbiguousName => AMBIGUOUS_NAME,
             Self::TypeMismatch => TYPE_MISMATCH,
             Self::FunctionNotAggregate => FUNCTION_NOT_AGGREGATE,
+            Self::InvalidRowFilter => INVALID_ROW_FILTER,
+            Self::InvalidColumnMask => INVALID_COLUMN_MASK,
             Self::ExpressionNotScalar => EXPRESSION_NOT_SCALAR,
             Self::ExpressionNotInDistinct => EXPRESSION_NOT_IN_DISTINCT,
+            Self::NestedWindow => NESTED_WINDOW,
+            Self::NullTreatmentNotAllowed => NULL_TREATMENT_NOT_ALLOWED,
+            Self::ExpressionNotAggregate => EXPRESSION_NOT_AGGREGATE,
+            Self::MissingOver => MISSING_OVER,
             Self::MissingOrderBy => MISSING_ORDER_BY,
+            Self::InvalidOrderBy => INVALID_ORDER_BY,
+            Self::InvalidWindowReference => INVALID_WINDOW_REFERENCE,
+            Self::InvalidPartitionBy => INVALID_PARTITION_BY,
             Self::InvalidWindowFrame => INVALID_WINDOW_FRAME,
             Self::InvalidGracePeriod => INVALID_GRACE_PERIOD,
             Self::InvalidLiteral => INVALID_LITERAL,
@@ -368,6 +477,9 @@ impl AnalyzeErrorKind {
             Self::InvalidJsonPath => INVALID_JSON_PATH,
             Self::DuplicateParameterName => DUPLICATE_PARAMETER_NAME,
             Self::NumericOutOfRange => NUMERIC_OUT_OF_RANGE,
+            Self::InvalidCopartitioning => INVALID_COPARTITIONING,
+            Self::DuplicateRangeVariable => DUPLICATE_RANGE_VARIABLE,
+            Self::MissingSchemaName => MISSING_SCHEMA_NAME,
             Self::InvalidArgument => INVALID_ARGUMENT,
             Self::MissingArgument => MISSING_ARGUMENT,
             Self::InvalidFunctionArgument => INVALID_FUNCTION_ARGUMENT,
@@ -393,6 +505,7 @@ impl AnalyzeErrorKind {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StoredViewAnalysisCause {
+    definition: Option<StoredDefinition>,
     source_sql: std::sync::Arc<str>,
     error: AnalyzeError,
 }
@@ -457,9 +570,46 @@ pub struct AnalyzeError {
     control: Option<novarocks_scalar_types::CompileControlError>,
     source: Option<novarocks_failure_types::SharedFailureCause>,
     view_cause: Option<Box<StoredDefinitionCause>>,
+    policy: bool,
 }
 
 impl AnalyzeError {
+    pub(crate) fn at_policy_reference(
+        mut self,
+        relation: &str,
+        column: Option<&str>,
+        span: Span,
+    ) -> Self {
+        if self.control.is_some() || self.source.is_some() {
+            return self;
+        }
+        if !self.policy {
+            self.message = match column {
+                Some(name) => format!(
+                    "Invalid column mask for '{relation}.{name}': {}",
+                    self.message
+                ),
+                None => format!("Invalid row filter for '{relation}': {}", self.message),
+            };
+        }
+        self.policy = true;
+        self.source_sql = None;
+        self.span = (!span.is_empty()).then_some(span);
+        self
+    }
+    pub fn is_policy_error(&self) -> bool {
+        self.policy
+    }
+
+    pub fn invalid_policy(mask: bool, message: impl Into<String>, span: Span) -> Self {
+        let kind = if mask {
+            AnalyzeErrorKind::InvalidColumnMask
+        } else {
+            AnalyzeErrorKind::InvalidRowFilter
+        };
+        Self::at(kind, message, span)
+    }
+
     pub(crate) fn at(kind: AnalyzeErrorKind, message: impl Into<String>, span: Span) -> Self {
         Self::at_optional(kind, message, Some(span))
     }
@@ -473,6 +623,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -526,6 +677,7 @@ impl AnalyzeError {
         );
         error.view_cause = Some(Box::new(StoredDefinitionCause::Analysis(
             StoredViewAnalysisCause {
+                definition: None,
                 source_sql,
                 error: cause,
             },
@@ -569,30 +721,42 @@ impl AnalyzeError {
         error
     }
 
-    pub fn stored_definition_retired_type(
+    /// The inner position belongs to the stored SQL, never to its caller.
+    pub fn stored_definition_analysis_failure(
         definition: StoredDefinition,
         source_sql: std::sync::Arc<str>,
-        type_span: Span,
-        type_name: &str,
+        cause: AnalyzeError,
     ) -> Self {
-        let location = type_span.to_user_error_location(&source_sql);
+        let public = cause.to_user_error(Some(&source_sql));
+        let position = public.location().map_or_else(String::new, |location| {
+            format!(" at {}:{}", location.line(), location.column())
+        });
         let mut error = Self::invalid_view(
             format!(
-                "Materialized view '{}' must be rebuilt: stored SQL uses retired type {type_name} at {}:{}",
+                "Failed analyzing stored view '{}': {}{position}: {}",
                 definition.name(),
-                location.line(),
-                location.column(),
+                public.code(),
+                public.message()
             ),
             None,
         );
-        error.view_cause = Some(Box::new(StoredDefinitionCause::Source(
-            StoredDefinitionSourceCause {
-                definition,
+        error.view_cause = Some(Box::new(StoredDefinitionCause::Analysis(
+            StoredViewAnalysisCause {
+                definition: Some(definition),
                 source_sql,
-                parser_error: None,
+                error: cause,
             },
         )));
         error
+    }
+
+    /// REFRESH exposes the direct analysis cause while retaining the saved
+    /// definition, its source position and the full diagnostic chain.
+    pub fn into_definition_cause(mut self) -> Self {
+        if let Some(StoredDefinitionCause::Analysis(cause)) = self.view_cause.as_deref() {
+            self.kind = cause.error.kind();
+        }
+        self
     }
 
     pub fn stored_definition_not_query(
@@ -619,7 +783,10 @@ impl AnalyzeError {
 
     pub fn stored_definition(&self) -> Option<&StoredDefinition> {
         match self.view_cause.as_deref()? {
-            StoredDefinitionCause::Analysis(cause) => cause.error.stored_definition(),
+            StoredDefinitionCause::Analysis(cause) => cause
+                .definition
+                .as_ref()
+                .or_else(|| cause.error.stored_definition()),
             StoredDefinitionCause::Source(cause) => Some(&cause.definition),
         }
     }
@@ -632,6 +799,7 @@ impl AnalyzeError {
         outer.source_sql = None;
         outer.view_cause = Some(Box::new(StoredDefinitionCause::Analysis(
             StoredViewAnalysisCause {
+                definition: None,
                 source_sql,
                 error: self,
             },
@@ -745,6 +913,10 @@ impl AnalyzeError {
         Self::at(AnalyzeErrorKind::UnknownColumn, message, span)
     }
 
+    pub fn permission_denied(message: impl Into<String>, span: Span) -> Self {
+        Self::at(AnalyzeErrorKind::PermissionDenied, message, span)
+    }
+
     pub fn unknown_function(message: impl Into<String>, span: Span) -> Self {
         Self::at(AnalyzeErrorKind::UnknownFunction, message, span)
     }
@@ -775,6 +947,7 @@ impl AnalyzeError {
             control: None,
             source: Some(source),
             view_cause: None,
+            policy: false,
         }
     }
     pub fn source_failure(&self) -> Option<&novarocks_failure_types::SharedFailureCause> {
@@ -843,6 +1016,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -867,6 +1041,7 @@ impl AnalyzeError {
             control: None,
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -881,6 +1056,7 @@ impl AnalyzeError {
             control: Some(error),
             source: None,
             view_cause: None,
+            policy: false,
         }
     }
 
@@ -911,6 +1087,7 @@ impl AnalyzeError {
                     control: None,
                     source: Some(source),
                     view_cause: None,
+                    policy: false,
                 }
             }
             novarocks_functions::FunctionBindingError::ValueType(
@@ -936,6 +1113,7 @@ impl AnalyzeError {
                     control: None,
                     source: None,
                     view_cause: None,
+                    policy: false,
                 }
             }
             error @ novarocks_functions::FunctionBindingError::OperatorNotFound => Self {
@@ -946,6 +1124,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error @ (novarocks_functions::FunctionBindingError::UnknownFunction
             | novarocks_functions::FunctionBindingError::HiddenFunction
@@ -965,6 +1144,7 @@ impl AnalyzeError {
                 control: None,
                 source: None,
                 view_cause: None,
+                policy: false,
             },
             error => Self::internal(error.to_string()),
         }
@@ -1105,177 +1285,4 @@ impl std::error::Error for AnalyzeError {
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn original_coercion_fact_survives_analyze_context_and_clone() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        let cause = novarocks_scalar_types::decimal_compare_type(
-            &arrow::datatypes::DataType::Decimal256(76, 0),
-            &arrow::datatypes::DataType::Decimal256(76, 38),
-        )
-        .unwrap_err();
-        let fact = cause.failure_fact();
-        let error = AnalyzeError::domain_source(cause).at_type_mismatch(Span::new(7, 8));
-        let cloned = error.clone().at_invalid_argument(Span::new(9, 10));
-        assert_eq!(error.source_failure(), cloned.source_failure());
-        assert_eq!(cloned.source_failure().unwrap().failure_fact(), fact);
-        assert_eq!(fact.class(), FailureClass::Representation);
-        assert_eq!(cloned.span(), Some(Span::new(9, 10)));
-        assert_eq!(cloned.kind(), AnalyzeErrorKind::InvalidArgument);
-        assert!(
-            cloned
-                .source_failure()
-                .unwrap()
-                .downcast_ref::<novarocks_scalar_types::ComparisonCoercionFailure>()
-                .is_some()
-        );
-    }
-
-    use super::*;
-
-    #[test]
-    fn unsupported_expression_keeps_its_code_through_argument_context() {
-        let error = AnalyzeError::unsupported_expression("unsupported conversion", Span::new(1, 2))
-            .at_type_mismatch(Span::new(7, 8))
-            .at_invalid_argument(Span::new(9, 10));
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnsupportedExpression);
-        assert_eq!(error.code().as_str(), "sql.analyze.unsupported_expression");
-        assert_eq!(error.span(), Some(Span::new(9, 10)));
-        assert!(error.source_failure().is_none());
-    }
-
-    #[test]
-    fn missing_pure_implementation_keeps_its_own_code_through_argument_context() {
-        let overload =
-            novarocks_functions::FunctionOverloadId::try_new("fixture/missing/pure-v1").unwrap();
-        let error = AnalyzeError::function_binding(
-            novarocks_functions::FunctionBindingError::UnavailableImplementation(overload),
-        );
-        let error = error
-            .at_type_mismatch(Span::new(7, 8))
-            .at_invalid_argument(Span::new(7, 8));
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnavailableImplementation);
-        assert_eq!(
-            error.code().as_str(),
-            "sql.analyze.unavailable_implementation"
-        );
-        let user = error.to_user_error(None);
-        assert_eq!(
-            user.code().as_str(),
-            "sql.analyze.unavailable_implementation"
-        );
-        assert_eq!(
-            AnalyzeErrorKind::UnsupportedExpression
-                .descriptor()
-                .code
-                .as_str(),
-            "sql.analyze.unsupported_expression"
-        );
-    }
-
-    #[test]
-    fn descriptors_are_the_frozen_analyze_contract() {
-        let codes = ERROR_CODE_DESCRIPTORS
-            .iter()
-            .map(|descriptor| descriptor.code.as_str())
-            .collect::<Vec<_>>();
-        assert_eq!(
-            codes,
-            vec![
-                "sql.analyze.json_path_syntax",
-                "sql.analyze.invalid_json_path",
-                "sql.analyze.duplicate_parameter_name",
-                "sql.analyze.unsupported_subquery",
-                "sql.analyze.unknown_table",
-                "sql.analyze.unknown_catalog",
-                "sql.analyze.unknown_schema",
-                "sql.analyze.table_reference_catalog_not_found",
-                "sql.analyze.table_reference_schema_not_found",
-                "sql.analyze.table_reference_not_found",
-                "sql.analyze.unknown_column",
-                "sql.analyze.unknown_function",
-                "sql.analyze.operator_not_found",
-                "sql.analyze.unknown_type",
-                "sql.analyze.ambiguous_function_call",
-                "sql.analyze.ambiguous_name",
-                "sql.analyze.type_mismatch",
-                "sql.analyze.function_not_aggregate",
-                "sql.analyze.expression_not_scalar",
-                "sql.analyze.expression_not_in_distinct",
-                "sql.analyze.missing_order_by",
-                "sql.analyze.invalid_window_frame",
-                "sql.analyze.invalid_grace_period",
-                "sql.analyze.invalid_literal",
-                "sql.analyze.numeric_out_of_range",
-                "sql.analyze.invalid_argument",
-                "sql.analyze.missing_argument",
-                "sql.analyze.invalid_function_argument",
-                "sql.analyze.expression_not_constant",
-                "sql.analyze.invalid_type_argument",
-                "sql.analyze.invalid_analyze_property",
-                "sql.analyze.too_many_arguments",
-                "sql.analyze.invalid_query_shape",
-                "sql.analyze.unsupported_expression",
-                "sql.analyze.unavailable_implementation",
-                "sql.analyze.unsupported_query_shape",
-                "sql.analyze.missing_column_name",
-                "sql.analyze.duplicate_column_name",
-                "sql.analyze.mismatched_column_aliases",
-                "sql.analyze.invalid_view",
-                "sql.analyze.view_is_stale",
-                "sql.analyze.view_is_recursive",
-                "sql.analyze.internal",
-            ]
-        );
-        assert!(
-            ERROR_CODE_DESCRIPTORS
-                .iter()
-                .all(|descriptor| descriptor.phase == ErrorPhase::Analyze)
-        );
-    }
-
-    #[test]
-    fn user_ast_error_preserves_span_and_location() {
-        let error = AnalyzeError::unknown_column("unknown column x", Span::new(7, 8));
-        assert_eq!(error.kind(), AnalyzeErrorKind::UnknownColumn);
-        assert_eq!(error.code().as_str(), "sql.analyze.unknown_column");
-        assert_eq!(error.span(), Some(Span::new(7, 8)));
-
-        let user_error = error.to_user_error(Some("SELECT x"));
-        assert_eq!(user_error.phase(), ErrorPhase::Analyze);
-        assert_eq!(user_error.location().expect("location").column(), 8);
-    }
-
-    #[test]
-    fn empty_spans_have_no_user_location_without_changing_the_error() {
-        let source = "SELECT 'é' AS label,\n  '雪', missing";
-        let start = source.find("missing").unwrap();
-        let span = Span::new(start, start + "missing".len());
-        let user_node = AnalyzeError::unknown_column("unknown column missing", span);
-        let synthetic = AnalyzeError::unknown_column("unknown column missing", Span::new(0, 0));
-        let expected = user_node.to_user_error(Some(source));
-        let location = expected.location().expect("user expression location");
-        assert_eq!(location.line(), 2);
-        assert_eq!(location.column(), 10);
-        assert_eq!(location.end_line(), Some(2));
-        assert_eq!(location.end_column(), Some(17));
-        for projected in [
-            synthetic.to_user_error(Some(source)),
-            user_node.to_user_error(None),
-            synthetic.to_user_error(None),
-        ] {
-            assert!(projected.location().is_none());
-            assert_eq!(projected.code(), expected.code());
-            assert_eq!(projected.message(), expected.message());
-            assert_eq!(projected.phase(), expected.phase());
-        }
-    }
-
-    #[test]
-    fn source_less_internal_error_has_no_location() {
-        let error = AnalyzeError::internal("unexpected resolved query invariant");
-        assert_eq!(error.kind(), AnalyzeErrorKind::Internal);
-        assert_eq!(error.span(), None);
-        assert!(error.to_user_error(Some("SELECT 1")).location().is_none());
-    }
-}
+mod tests;

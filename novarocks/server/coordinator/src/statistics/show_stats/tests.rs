@@ -229,43 +229,29 @@ fn non_finite_or_incomplete_ranges_and_unordered_types_render_no_bounds() {
 fn result_has_seven_typed_columns_and_a_last_summary_row() {
     let value = column(Kind::Integer, Some(0), Some(3), None, Some((1.0, 3.0)));
     use novarocks_query::api::LocalColumnKind;
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
     use novarocks_result_render::RenderTurnStatus;
     use novarocks_result_types::ClientPresentationFamily;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
 
-    let host = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024 * 1024,
-            control_bytes: 1024,
-            per_scope_bytes: 1024 * 1024 - 1024,
-        },
-    )
-    .unwrap();
+    let host = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    host.mark_ready().unwrap();
-    let (root, window) = host
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Local,
-        )
-        .unwrap();
+    host.admission.open();
+    let (root, window) = host.test_window(ResultWindowClass::Local);
     let window = window.retain_alias();
     let producer = LocalResultProducer::try_new_with_error(
-        &root.owner.scope(),
+        &root.statement.clone(),
         window.clone(),
         ClientPresentationFamily::TrinoJson(Default::default()),
     )
     .unwrap();
     let result = render_local(
         producer,
-        &TableStatisticsSummary {
+        &DisplayStatistics::Stored(TableStatisticsSummary {
             row_count: 3,
             columns: vec![value],
-        },
+        }),
     )
     .unwrap();
     assert_eq!(result.row_count(), 2);
@@ -304,8 +290,7 @@ fn result_has_seven_typed_columns_and_a_last_summary_row() {
     }
     drop(cursor);
     assert_eq!(window.retained_payload_bytes(), 0);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -367,5 +352,43 @@ fn all_null_without_ndv_preserves_unknown_distinct_count() {
             normalize(2, &column(kind, Some(2), Some(0), Some(8), None)).unwrap(),
             ColumnOutput::zero()
         );
+    }
+}
+
+#[test]
+fn projected_summary_preserves_unknowns_and_fractional_rows() {
+    use novarocks_sql::compiler::{SqlColumnEstimates, SqlOutputEstimates};
+    for count in [None, Some(0.75), Some(4.)] {
+        let display = DisplayStatistics::Projected(SqlOutputEstimates {
+            row_count: count,
+            columns: vec![
+                SqlColumnEstimates {
+                    name: "amount".into(),
+                    column_type: Kind::Integer,
+                    data_size: None,
+                    ndv: None,
+                    null_fraction: None,
+                    bounds: None,
+                },
+                SqlColumnEstimates {
+                    name: "id".into(),
+                    column_type: Kind::Integer,
+                    data_size: None,
+                    ndv: Some(1.),
+                    null_fraction: Some(0.),
+                    bounds: Some((2., 2.)),
+                },
+            ],
+        });
+        assert_eq!(display.row_count(), count);
+        let (name, masked) = display.column(0);
+        assert_eq!(name, "amount");
+        assert_eq!(
+            (masked.ndv, masked.nulls, masked.low, masked.high),
+            (None, None, None, None)
+        );
+        let (_, visible) = display.column(1);
+        assert_eq!(visible.low, Some((Kind::Integer, 2.)));
+        assert_eq!(visible.high, visible.low);
     }
 }

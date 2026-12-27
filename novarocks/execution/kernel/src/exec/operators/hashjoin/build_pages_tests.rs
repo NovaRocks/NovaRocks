@@ -35,7 +35,7 @@ use crate::{
         pipeline::operator::ConstructionFailure,
     },
     runtime::{
-        mem_tracker::MemTracker, observable::Observable,
+        layout_probe::LayoutProbe, observable::Observable,
         tracked_state_allocator::expression_allocation_host,
     },
 };
@@ -49,7 +49,7 @@ use std::num::NonZeroUsize;
 pub(crate) enum NoArtifact {}
 pub(crate) fn work<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     control: &'a dyn novarocks_functions::KernelEvaluationControl,
 ) -> BulkWork<'a> {
     BulkWork {
@@ -448,7 +448,7 @@ fn directory_refusal_retains_the_original_cause_and_cannot_publish_partial_rows(
 pub(crate) fn paged_fixture_rows(
     source: &crate::exec::chunk::Chunk,
     owner: &dyn crate::exec::pipeline::operator::InputConstructionOwner,
-    tracker: &Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: &Arc<crate::runtime::layout_probe::LayoutProbe>,
     control: &dyn novarocks_functions::KernelEvaluationControl,
 ) -> Arc<crate::exec::operators::hashjoin::build_pages::BuildRows> {
     use crate::exec::operators::hashjoin::{

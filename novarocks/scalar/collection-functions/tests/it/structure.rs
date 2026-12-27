@@ -496,3 +496,157 @@ fn sliced_zip_funds_the_last_child_alias_and_refunds_failed_calls() {
         assert_eq!(denied.outstanding(), 0);
     }
 }
+
+#[test]
+fn endpoints_respect_null_positions_and_trim_checks_before_narrowing() {
+    let a = integers([
+        Some(vec![None, Some(2)]),
+        Some(vec![Some(3), None]),
+        Some(vec![]),
+        None,
+        Some(vec![Some(4)]),
+    ]);
+    for (name, data, rows) in [
+        (
+            "array_first",
+            vec![None, Some(3), None, None, Some(4)],
+            [SqlNull, Value, SqlNull, SqlNull, Value],
+        ),
+        (
+            "array_last",
+            vec![Some(2), None, None, None, Some(4)],
+            [Value, SqlNull, SqlNull, SqlNull, Value],
+        ),
+    ] {
+        let expected: ArrayRef = Arc::new(Int32Array::from(data));
+        check(name, std::slice::from_ref(&a), &expected, &rows);
+    }
+    check(
+        "trim_array",
+        &[a, Arc::new(Int64Array::from(vec![2, 0, -1, 2, i64::MAX]))],
+        &integers([Some(vec![]), Some(vec![Some(3), None]), None, None, None]),
+        &[
+            Value,
+            Value,
+            invalid("size must not be negative: -1"),
+            SqlNull,
+            invalid("size must not exceed array cardinality 1: 9223372036854775807"),
+        ],
+    );
+}
+
+#[test]
+fn array_expansion_counts_positions_and_preserves_empty_windows() {
+    let a = integers([
+        Some(vec![Some(1), None, Some(1)]),
+        Some(vec![]),
+        Some(vec![Some(2)]),
+        None,
+    ]);
+    let n: ArrayRef = Arc::new(Int32Array::from(vec![2, 3, 3, 0]));
+    let pair = Some(vec![Some(1), None]);
+    let reversed = Some(vec![None, Some(1)]);
+    let expected = list(
+        integers([pair.clone(), Some(vec![Some(1), Some(1)]), reversed.clone()]),
+        vec![0, 3, 3, 3, 3],
+        Some(vec![true, true, true, false]),
+        true,
+    );
+    check(
+        "combinations",
+        &[a.clone(), n.clone()],
+        &expected,
+        &[Value, Value, Value, SqlNull],
+    );
+    let expected = list(
+        integers([pair, reversed, Some(vec![]), Some(vec![Some(2)])]),
+        vec![0, 2, 3, 4, 4],
+        Some(vec![true, true, true, false]),
+        true,
+    );
+    check(
+        "ngrams",
+        &[a.clone(), n],
+        &expected,
+        &[Value, Value, Value, SqlNull],
+    );
+    let expected = list(
+        integers([Some(vec![]), Some(vec![])]),
+        vec![0, 1, 1, 1, 2],
+        Some(vec![true, false, false, true]),
+        true,
+    );
+    check(
+        "combinations",
+        &[
+            integers((0..4).map(|_| Some(vec![]))),
+            Arc::new(Int32Array::from(vec![0, -1, 6, 0])),
+        ],
+        &expected,
+        &[
+            Value,
+            invalid("combination size must not be negative: -1"),
+            invalid("combination size must not exceed 5: 6"),
+            Value,
+        ],
+    );
+}
+
+#[test]
+fn shuffle_runs_each_selected_row_in_both_instances_and_releases_storage() {
+    let row = Some(vec![Some(1), Some(2), None, Some(1)]);
+    let input = integers([None, row.clone(), Some(vec![]), row, None]);
+    let args = [EvaluatedArgument::Column(&input)];
+    let pair = prepare("shuffle", &[ty(&input)]);
+    let effects = pair.call_effects();
+    assert!(effects.observable_effects.rng_sampling);
+    assert_eq!(
+        effects.value_stability,
+        novarocks_functions::FunctionVolatility::Volatile
+    );
+    assert_eq!(
+        effects.instance_state,
+        novarocks_functions::authoring::FunctionInstanceState::ScalarInstance
+    );
+    for kernel in kernels(&pair) {
+        assert!(!kernel.permits_selected_row_reuse());
+        assert!(!kernel.supports_scalar_broadcast(0));
+        let host = Arc::new(CountingAllocator::new(usize::MAX));
+        let mut instance =
+            ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone()))
+                .unwrap();
+        for selected in [&[][..], &[0, 2, 4], &[1, 3, 4], &[0, 1, 2, 3, 4]] {
+            let selection = Selection::try_sparse(5, selected).unwrap();
+            let output = instance
+                .evaluate(selection, &args, &EvaluationRecorder::new(false, None))
+                .unwrap();
+            assert!(output.errors().is_empty());
+            let rows = output
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            for (i, &source) in selected.iter().enumerate() {
+                if source == 0 || source == 4 {
+                    assert!(rows.is_null(i));
+                    continue;
+                }
+                let values = rows.value(i);
+                let mut got = values
+                    .as_any()
+                    .downcast_ref::<Int32Array>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>();
+                got.sort();
+                if source == 2 {
+                    assert!(got.is_empty());
+                } else {
+                    assert_eq!(got, [None, Some(1), Some(1), Some(2)]);
+                }
+            }
+        }
+        drop(instance);
+        assert_eq!(host.outstanding(), 0);
+    }
+}

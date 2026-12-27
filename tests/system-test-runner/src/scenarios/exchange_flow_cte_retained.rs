@@ -25,9 +25,11 @@ use crate::scenarios::declarations::{DOCKER_ENVIRONMENT, PRIVATE_REST};
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
 use novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
+use novarocks_execution_types::{StageId, TaskId, TaskIdentity};
 use novarocks_observation_markers::{
     EXCHANGE_CTE_RETAINED, EXCHANGE_MULTICAST_DRIVER_ENQUEUED, EXCHANGE_QUERY_MEMORY_REFUSED,
     EXCHANGE_SNAPSHOT, ObservationAction, QUERY_MEMORY_RELEASED, TASK_PREPARED_DOP,
+    TASK_TERMINAL_RETAINED,
 };
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -54,9 +56,10 @@ const NARROW_PROBE_SEND_BUFFER_BYTES: u64 = 8 * 1024;
 const QUERY_LIMIT_WINDOW_BYTES: u64 = 15 * 1024 * 1024;
 const QUERY_LIMIT_SEND_BUFFER_BYTES: u64 = 5 * 512 * 1024;
 const QUERY_LIMIT_BACKEND_INDEX: usize = 2;
-const HIGH_NODE_QUERY_LIMIT: u64 = 128 * 1024 * 1024;
-// Leave room for variation in the retained producer's reported peak.
-const LOW_NODE_QUERY_LIMIT: u64 = 23 * 1024 * 1024 - 512 * 1024;
+const HIGH_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 128 * 1024 * 1024;
+// The selected producer peaked below 19 MiB without a hold and reached
+// 22 MiB with its probe held. Exercise refusal between those observed peaks.
+const LOW_QUERY_MEMORY_LIMIT_PER_NODE: u64 = 20 * 1024 * 1024;
 
 #[derive(Clone, Copy)]
 enum Case {
@@ -236,11 +239,12 @@ impl Scenario for RetainedCase {
             .collect();
         let sqls = match self.case {
             Case::QueryLimit => vec![
-                governed_sql(HIGH_NODE_QUERY_LIMIT),
-                governed_sql(HIGH_NODE_QUERY_LIMIT),
-                governed_sql(LOW_NODE_QUERY_LIMIT),
+                governed_sql(HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
+                governed_sql(HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
+                governed_sql(LOW_QUERY_MEMORY_LIMIT_PER_NODE),
             ],
-            _ => vec![target_sql(self.case)],
+            Case::Progress => vec![target_sql(self.case), independent_sql()],
+            Case::Cancel => vec![target_sql(self.case)],
         };
         let specs = sqls
             .into_iter()
@@ -290,6 +294,11 @@ impl Scenario for RetainedCase {
             &json!({"sql":sql,"plan":plan,"build":build,"probe":probe}),
         )?;
 
+        if matches!(self.case, Case::Progress) {
+            let read = explain_retained(context, &independent_sql(), None)?;
+            retain(context, "cte-retained-independent-read-explain.json", &read)?;
+        }
+
         let mut jobs = Vec::new();
         let result = (|| -> Result<()> {
             if matches!(self.case, Case::QueryLimit) {
@@ -322,6 +331,7 @@ impl Scenario for RetainedCase {
                         "cte-retained-independent-query-before-release.json",
                         &json!({"actual": [17], "held_probe": fault.exchange_observation()}),
                     )?;
+                    independent_progress(context, self.intent.take(1)?, job, &candidate, &fault)?;
                     fault.release_exchange();
 
                     let rows = job.finish_with_rows(context, Outcome::Rows, self.case.rows())?;
@@ -398,6 +408,182 @@ impl Scenario for RetainedCase {
         );
         combine(result, cleanup)
     }
+}
+
+fn independent_sql() -> String {
+    format!(
+        "SELECT k FROM {} WHERE k BETWEEN 1 AND 4 ORDER BY k",
+        qualified_table(RETAINED_TABLE)
+    )
+}
+
+// Take the original Task observations before submitting the independent read.
+// Only the signed stream's endpoints are known to be waiting for this Unit.
+fn held_tasks(
+    context: &mut ScenarioContext,
+    candidate: &ExchangeFaultCandidate,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let stream = candidate.target.stream();
+    let marker = execution_marker(candidate);
+    let mut held = BTreeMap::<String, Vec<String>>::new();
+    for index in 0..context.handle().be_count() {
+        let process = context.handle().worker_process_id(index)?;
+        let log = context.handle().be_log_contents(index)?;
+        for line in log.lines().filter(|line| {
+            line.contains(TASK_PREPARED_DOP) && line.split_whitespace().any(|field| field == marker)
+        }) {
+            let stage = scalar::<u32>(line, "stage")?;
+            let task = scalar::<u32>(line, "task")?;
+            if [stream.source().task(), stream.destination()]
+                .iter()
+                .any(|id| {
+                    id.worker_process_id() == process
+                        && id.stage_id().get() == stage
+                        && id.task_id().get() == task
+                })
+            {
+                ensure!(
+                    scalar::<String>(line, "backend")? == process.to_string(),
+                    "held Task process differs from its signed endpoint"
+                );
+                held.entry(process.to_string())
+                    .or_default()
+                    .push(line.to_owned());
+            }
+        }
+    }
+    Ok(held)
+}
+
+fn finished_read_tasks(
+    context: &mut ScenarioContext,
+    selected: &SelectedStatement,
+) -> Result<BTreeMap<String, Vec<String>>> {
+    let mut finished = BTreeMap::<String, Vec<String>>::new();
+    for index in 0..context.handle().be_count() {
+        let Some(binding) = context.handle().selected_execution_observation_binding(
+            index,
+            ObservationAction::TaskProtocol.as_str(),
+            &selected.token,
+            Some(1),
+        )?
+        else {
+            continue;
+        };
+        let process = binding.process()?;
+        ensure!(
+            context.handle().worker_process_id(index)? == process,
+            "independent read ran on a different Worker generation"
+        );
+        let marker = format!(
+            "execution_id={}:{}:{}",
+            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+        );
+        let log = context.handle().be_log_contents(index)?;
+        let mut prepared = BTreeMap::new();
+        for line in log.lines().filter(|line| {
+            (line.contains(TASK_PREPARED_DOP) || line.contains(TASK_TERMINAL_RETAINED))
+                && line.split_whitespace().any(|field| field == marker)
+        }) {
+            ensure!(
+                scalar::<String>(line, "backend")? == process.to_string(),
+                "independent Task process differs from its binding"
+            );
+            let key = (scalar::<u32>(line, "stage")?, scalar::<u32>(line, "task")?);
+            if line.contains(TASK_PREPARED_DOP) {
+                prepared.insert(key, line);
+            } else if scalar::<String>(line, "state")? == "FINISHED"
+                && let Some(start) = prepared.remove(&key)
+            {
+                finished
+                    .entry(process.to_string())
+                    .or_default()
+                    .extend([start.to_owned(), line.to_owned()]);
+            }
+        }
+    }
+    Ok(finished)
+}
+
+fn independent_progress(
+    context: &mut ScenarioContext,
+    selected: SelectedStatement,
+    original: &QueryJob,
+    candidate: &ExchangeFaultCandidate,
+    fault: &RootReplyFaultControl,
+) -> Result<()> {
+    let deadline = context.deadline();
+    let mut session = SqlSession::new(context.sql_user(), context.trino_port(), deadline)?;
+    for setting in cte_settings() {
+        session.execute(setting)?;
+    }
+    let held = held_tasks(context, candidate)?;
+    assert_held(fault)?;
+    ensure!(
+        original.is_in_flight(),
+        "original query finished before the independent read"
+    );
+    let before = fault.exchange_observation();
+    let pending = session.submit(&selected.sql)?;
+    let cancel = pending.cancel_handle();
+    let client_id = pending.query_id.clone();
+    let (pending, observation) = selected.arm_pending(context, pending, &selected.sql)?;
+    let actual = session.run_pending(pending);
+    let mut cleanup = if matches!(&actual, Ok(_) | Err(StatementFailure::Trino(_))) {
+        Ok(())
+    } else {
+        cancel.delete(deadline).map_err(Into::into)
+    };
+    cleanup = combine(
+        cleanup,
+        context
+            .handle()
+            .await_query_lifecycle_statement_observation(&observation, actual.is_ok(), deadline)
+            .map(|_| ()),
+    );
+    cleanup = combine(
+        cleanup,
+        context
+            .handle()
+            .drain_query_lifecycle_statement_binding(&observation, deadline),
+    );
+    let result = combine(actual.map_err(Into::into), cleanup)?;
+    let rows = sql::integer_column(&result)?;
+    let terminal = result
+        .terminal_stats
+        .as_ref()
+        .context("independent read has no terminal page")?;
+    let finished = finished_read_tasks(context, &selected)?;
+    let shared: Vec<_> = held
+        .keys()
+        .filter(|process| finished.contains_key(*process))
+        .collect();
+    retain(
+        context,
+        "cte-retained-shared-worker-progress.json",
+        &json!({
+            "original_query_id": original.client_query_id, "held_tasks": held, "before": before,
+            "sql": selected.sql, "query_id": client_id, "pages": result.pages, "rows": rows,
+            "terminal_query_id": terminal.query_id, "terminal_stats": terminal.raw_stats,
+            "finished_tasks": finished, "shared_workers": shared, "after": fault.exchange_observation()
+        }),
+    )?;
+    ensure!(
+        client_id != original.client_query_id
+            && result.query_id == client_id
+            && terminal.query_id == client_id
+            && rows == [1, 2, 3, 4],
+        "independent read returned unexpected query or seed rows: {result:?}"
+    );
+    ensure!(
+        !shared.is_empty(),
+        "independent read did not finish on a held Worker: {held:?} {finished:?}"
+    );
+    ensure!(
+        original.is_in_flight(),
+        "original query finished during the independent read"
+    );
+    assert_held(fault)
 }
 
 fn target_sql(case: Case) -> String {
@@ -771,11 +957,13 @@ fn branch_end_receipts(
             } else {
                 continue;
             };
-            let raw: String = scalar(line, "task_key")?;
-            let (hi, lo) = raw.split_once(':').context("invalid prepared task key")?;
-            let key = novarocks_cluster_types::UniqueId::new(
-                u64::from_str_radix(hi, 16)? as i64,
-                u64::from_str_radix(lo, 16)? as i64,
+            // The receiver reports the full Task identity. The local preparation
+            // key alone does not identify its query or Worker process.
+            let key = TaskIdentity::new(
+                stream.source().task().query_execution_id(),
+                StageId::new(stage)?,
+                TaskId::new(scalar(line, "task")?)?,
+                scalar(line, "backend")?,
             );
             tasks.insert(key.to_string(), scalar(line, "dop")?);
         }
@@ -943,8 +1131,8 @@ impl RetainedCase {
     ) -> Result<()> {
         let body = target_sql(self.case);
         for (name, limit) in [
-            ("high", HIGH_NODE_QUERY_LIMIT),
-            ("low", LOW_NODE_QUERY_LIMIT),
+            ("high", HIGH_QUERY_MEMORY_LIMIT_PER_NODE),
+            ("low", LOW_QUERY_MEMORY_LIMIT_PER_NODE),
         ] {
             let plan = explain_retained(context, &body, Some(limit))?;
             let (same_build, same_probe) = retained_join(&plan, self.case)?;
@@ -995,9 +1183,9 @@ impl RetainedCase {
         ensure!(
             unheld.work.len() == context.handle().be_count()
                 && unheld.work.iter().all(|sample| {
-                    sample.limit == HIGH_NODE_QUERY_LIMIT && sample.peak <= sample.limit
+                    sample.limit == HIGH_QUERY_MEMORY_LIMIT_PER_NODE && sample.peak <= sample.limit
                 }),
-            "unheld control reported a different or exceeded node query limit"
+            "unheld control reported a different or exceeded per-node query memory limit"
         );
 
         // This fixture backend had the longest retained lane and highest
@@ -1072,7 +1260,7 @@ impl RetainedCase {
         // before reading the retained lane history.
         let failed = jobs[2].finish_with_rows(
             context,
-            Outcome::NodeQueryLimit(LOW_NODE_QUERY_LIMIT, held_producer),
+            Outcome::QueryMemoryLimitPerNode(LOW_QUERY_MEMORY_LIMIT_PER_NODE, held_producer),
             self.case.rows(),
         )?;
         retain(
@@ -1089,7 +1277,7 @@ impl RetainedCase {
                         && attempt.peer_cancelled
                         && attempt.stream_future_exited_at_millis.is_some()
                 }),
-            "low node query limit did not exit its original held exchange stream"
+            "low per-node query memory limit did not exit its original held exchange stream"
         );
         retain(
             context,
@@ -1121,7 +1309,7 @@ impl RetainedCase {
         let ingress_witness = retain_ingress_publication_refusal(
             context,
             &low,
-            &failed["node_query_limit"],
+            &failed["query_memory_limit_per_node"],
             &retirement,
         )?;
         retain(
@@ -1135,7 +1323,7 @@ impl RetainedCase {
                     "stage": held_producer.stage_id().get(),
                     "task": held_producer.task_id().get(),
                 },
-                "original_failure": failed["node_query_limit"],
+                "original_failure": failed["query_memory_limit_per_node"],
                 "retired_work": retirement,
                 "matched_ingress_publication": ingress_witness,
             }),
@@ -1203,20 +1391,13 @@ fn retain_ingress_publication_refusal(
     let log = context.handle().be_log_contents(retirement.backend)?;
     let stage = terminal["stage"]
         .as_u64()
-        .context("node query failure stage")?;
+        .context("per-node query memory failure stage")?;
     let task = terminal["task"]
         .as_u64()
-        .context("node query failure Task")?;
+        .context("per-node query memory failure Task")?;
     let limit = terminal["limit_bytes"]
         .as_u64()
-        .context("node query limit")?;
-    let committed = terminal["committed_bytes"]
-        .as_u64()
-        .context("node query commitment")?;
-    let requested = terminal["requested"]
-        .as_u64()
-        .context("node query request")?;
-    let growth = terminal["required_growth"].as_u64();
+        .context("per-node query memory limit")?;
     for line in log.lines().filter(|line| {
         line.contains(EXCHANGE_SNAPSHOT)
             && line
@@ -1227,11 +1408,9 @@ fn retain_ingress_publication_refusal(
         if scalar::<u64>(line, "destination_stage").ok() == Some(stage)
             && scalar::<u64>(line, "destination_task").ok() == Some(task)
             && scalar::<u64>(line, "query_generation").ok() == Some(retirement.query_generation)
-            && scalar::<u64>(line, "node_query_limit").ok() == Some(limit)
-            && scalar::<u64>(line, "allocated").ok() == Some(committed)
-            && scalar::<u64>(line, "requested").ok() == Some(requested)
-            && scalar::<u64>(line, "required_growth").ok() == growth
+            && scalar::<u64>(line, "query_memory_limit_per_node").ok() == Some(limit)
         {
+            check_ingress_memory_request(line, terminal)?;
             retain(
                 context,
                 "cte-retained-low-limit-publication-boundary.json",
@@ -1241,6 +1420,30 @@ fn retain_ingress_publication_refusal(
         }
     }
     Ok(None)
+}
+
+fn check_ingress_memory_request(line: &str, terminal: &Value) -> Result<()> {
+    let allocated = terminal["allocated_bytes"]
+        .as_i64()
+        .context("signed per-node query memory allocation")?;
+    let requested = terminal["requested"]
+        .as_u64()
+        .context("per-node query memory request")?;
+    let growth = if line
+        .split_whitespace()
+        .any(|field| field.starts_with("required_growth="))
+    {
+        Some(scalar::<u64>(line, "required_growth")?)
+    } else {
+        None
+    };
+    ensure!(
+        scalar::<i64>(line, "allocated")? == allocated
+            && scalar::<u64>(line, "requested")? == requested
+            && growth == terminal["required_growth"].as_u64(),
+        "Exchange refusal differs from the original Task failure: {line}, {terminal}"
+    );
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -1318,29 +1521,5 @@ fn work_log_dir(root: &Path, backend: usize) -> std::path::PathBuf {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn retained_end_witness_requires_every_original_sender_and_receiver_driver() {
-        let mut receipts = EndReceipts {
-            sender_count: Some(3),
-            source_dop: [("s1".into(), 1), ("s2".into(), 2)].into(),
-            destination_dop: [("r1".into(), 1), ("r2".into(), 2)].into(),
-            receipts: [
-                ("r1".into(), [(0, "end".into())].into()),
-                ("r2".into(), [(0, "end".into())].into()),
-            ]
-            .into(),
-        };
-        assert!(!receipts.is_complete());
-        receipts.source_dop.insert("s3".into(), 1);
-        assert!(!receipts.is_complete());
-        receipts
-            .receipts
-            .get_mut("r2")
-            .unwrap()
-            .insert(1, "end".into());
-        assert!(receipts.is_complete());
-    }
-}
+#[path = "exchange_flow_cte_retained/tests.rs"]
+mod tests;

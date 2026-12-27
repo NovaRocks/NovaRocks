@@ -29,13 +29,15 @@ use join_delta_source::{SqlMvPrivateAggregateSourceWindow, mark_original_occurre
 use novarocks_scalar_types::CompilePhase;
 
 pub fn private_aggregate_fan_in_incremental_available(
+    functions: &dyn SqlFunctionCatalog,
     query: &ast::Query,
     layout: &SqlMvAggregateStateTableLayout,
 ) -> bool {
-    if !private_aggregate_plan_availability(query, layout).can_build_complete() {
+    if !private_aggregate_plan_availability(functions, query, layout).can_build_complete() {
         return false;
     }
-    let Ok(IncrementalMvShape::Aggregate(shape)) = classify_incremental_mv_query(query) else {
+    let Ok(IncrementalMvShape::Aggregate(shape)) = classify_incremental_mv_query(functions, query)
+    else {
         return false;
     };
     let ast::SetExpr::Select(select) = query.body.as_ref() else {
@@ -182,7 +184,7 @@ fn rewrite_input(
             let mut columns = crate::planner::plan_output_columns(plan)?;
             let action = new_action(factory);
             columns.push(action.clone());
-            // A provider-proved zero difference contributes no rows and
+            // A connector-proved zero difference contributes no rows and
             // needs no Delta or context scan. Keep the original set mapping.
             plan.kind = LogicalPlanKind::Values(PlanValuesNode {
                 rows: Vec::new(),

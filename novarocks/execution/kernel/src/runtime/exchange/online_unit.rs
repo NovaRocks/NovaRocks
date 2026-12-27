@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Preparation-bound exchange units. Task identity and delivery remain with
-//! the original registry, stream owner and unit-ingress claim.
+//! the receive endpoint and its stream window.
 
 use super::*;
 use crate::exec::pipeline::operator::{
@@ -31,9 +31,10 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime, dictionary_value_layout,
 };
 use std::alloc::Layout;
+use std::collections::HashMap;
 
-#[path = "unit_funding.rs"]
-mod funding;
+#[path = "aligned_unit.rs"]
+mod aligned_unit;
 #[path = "online_window.rs"]
 mod window;
 
@@ -41,7 +42,7 @@ mod window;
 #[path = "online_unit_tests.rs"]
 mod tests;
 
-pub(crate) use funding::{AlignedExchangeUnit, AlignedWireFunding, ExchangeFundingUnavailable};
+pub(crate) use aligned_unit::AlignedExchangeUnit;
 
 pub(crate) struct ExchangeRecipe {
     pub(super) value: BatchRecipe,
@@ -423,7 +424,7 @@ impl UnitObserver for UnitConstruction<'_> {
         if let DecodeKind::Dictionary { id } = kind
             && !dictionaries.contains_key(&id)
         {
-            let bytes = novarocks_scalar_types::owned_resources::hashmap::next_insert_allocation_upper_bound_observed::<i64, ArrayRef, ExchangeFailure>(
+            let bytes = novarocks_scalar_types::owned_resources::hashmap::estimate_next_insert_bytes_observed::<i64, ArrayRef, ExchangeFailure>(
                 dictionaries.len(), dictionaries.capacity(), || observe_work(self.temporary),
             )?;
             if bytes != 0 {
@@ -583,14 +584,14 @@ pub(crate) fn encode(
         .map_err(|error| codec_error(error, failure::ArrowOperation::Encode))
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn decode(
     recipe: &ExchangeRecipe,
     bytes: &[u8],
     expected: &ChunkSchemaRef,
     factory: &dyn InputConstructionFactory,
 ) -> Result<Vec<Chunk>, ExchangeFailure> {
-    let wire = AlignedExchangeUnit::copy_from(bytes, recipe, None)?;
+    let wire = AlignedExchangeUnit::copy_from(bytes, recipe)?;
     let decoded = decode_chunk(recipe, &wire, expected, factory, None)?;
     Ok(vec![decoded.chunk])
 }
@@ -643,9 +644,7 @@ fn decode_chunk(
         // nested geometry work and retained array backing traversal.
         control: None,
     };
-    observer.retained.observe_opaque_upper_bound(
-        novarocks_arrow_batch_codec::construction::original_reader_buffer_header_upper_bound()?,
-    )?;
+    retained.checkpoint()?;
     let batch = novarocks_arrow_batch_codec::decode_unit_from_aligned_backing(
         &recipe.value,
         &wire.buffer(),

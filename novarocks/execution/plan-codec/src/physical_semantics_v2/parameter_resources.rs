@@ -170,7 +170,7 @@ fn decode_header(n: usize, admission: &Admission<'_, '_>) -> Result<Header, Erro
                 invalid("semantic parameter resource product overflow")
             }
         })?;
-    // Every entry is charged at every possible level of the original B=6 tree.
+    // Include logical lookup and movement work for each entry.
     let work = admission.numeric((|| {
         add(256, add(mul(n, 128)?, tree.cumulative_work_upper_bound)?)
     })())?;

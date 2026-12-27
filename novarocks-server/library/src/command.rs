@@ -18,17 +18,18 @@
 use std::env;
 use std::process;
 use std::sync::Arc;
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use crate::app_config::NovaRocksConfig;
+use crate::roles::authorization::{CoordinatorPolicies, RuleServices};
 use crate::{
-    composition, launch, logging, memory_limit, memory_observation,
-    provider_manifest::ServerProviderManifest, scan_io::ScanIoRuntime,
-    static_plan::ServerStaticPlan,
+    composition, connector_manifest::ConnectorManifest, launch, logging, memory_limit,
+    memory_observation, scan_io::ScanIoRuntime, static_plan::ServerStaticPlan,
 };
 use novarocks_cluster_types::NodeVersion;
+use novarocks_coordination_runtime::{CoordinationExecutor, CoordinationRuntime};
 use novarocks_memory::LocalMemoryManager;
-use novarocks_native_adapter::role_stop::{RoleStop, role_stop_channel};
+use novarocks_node_management::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
 
 fn usage() {
     eprintln!("Usage: launcher <run|start|stop|restart|kill|status> [options]");
@@ -56,6 +57,7 @@ fn usage() {
 #[derive(Clone, Copy)]
 struct MemoryThreadRoles {
     data: novarocks_memory::attribution::ThreadRole,
+    coordination: novarocks_memory::attribution::ThreadRole,
     scan: novarocks_memory::attribution::ThreadRole,
 }
 
@@ -65,11 +67,12 @@ fn memory_thread_roles() -> MemoryThreadRoles {
     *ROLES.get_or_init(|| {
         let roles = MemoryThreadRoles {
             data: register_thread_role("data_runtime").expect("process data thread role"),
+            coordination: register_thread_role("coordination_runtime")
+                .expect("role coordination thread role"),
             scan: register_thread_role("scan_io").expect("process scan thread role"),
         };
         for name in [
             "driver",
-            "root_producer",
             "worker_host",
             "rpc",
             "management_http",
@@ -96,9 +99,35 @@ fn start_backend_scan_io(
     )
 }
 
+fn start_coordination(role: &launch::RoleConfig) -> anyhow::Result<CoordinationRuntime> {
+    let thread_role = memory_thread_roles().coordination;
+    let threads = role.config.runtime.coordination_runtime_worker_threads;
+    // Tokio can panic on an OS worker-thread creation error. Translate it
+    // here while the other runtimes still have their synchronous owner.
+    let runtime = std::panic::catch_unwind(move || {
+        CoordinationRuntime::new(threads, crate::WORKER_STACK_SIZE_BYTES, move || {
+            novarocks_memory::attribution::set_current_thread_role(thread_role)
+                .expect("coordination thread can install its process memory role");
+        })
+    })
+    .map_err(|_| {
+        anyhow::anyhow!(
+            "build {} coordination runtime panicked",
+            launch::role_name(role.role)
+        )
+    })?
+    .map_err(|error| {
+        anyhow::anyhow!(
+            "start {} coordination runtime: {error}",
+            launch::role_name(role.role)
+        )
+    })?;
+    Ok(runtime)
+}
+
 fn init_process(role: &launch::RoleConfig) -> anyhow::Result<tokio::runtime::Runtime> {
     logging::init_role(&role.logging)?;
-    novarocks_native_adapter::rpc_fd_capacity::log_process_limits();
+    novarocks_worker_rpc::rpc_fd_capacity::log_process_limits();
     let config = &role.config;
     memory_observation::log_installed();
     memory_observation::log_allocator_configuration();
@@ -141,51 +170,45 @@ fn termination_signal() -> std::io::Result<impl std::future::Future<Output = ()>
     })
 }
 
-fn run_coordinator(
-    role: launch::RoleConfig,
+async fn run_coordinator(
+    (role, policies): (launch::RoleConfig, CoordinatorPolicies),
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_catalog: std::sync::Arc<novarocks_functions::EngineFunctionCatalog>,
-    provider_manifest: Arc<ServerProviderManifest>,
-    runtime: &tokio::runtime::Runtime,
+    connector_manifest: Arc<ConnectorManifest>,
+    runtime: &tokio::runtime::Handle,
+    coordination: CoordinationExecutor,
     shutdown: RoleStop,
+    events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
-    let filesystem = composition::compose_connector_file_planning_resources(
-        &role.config,
-        runtime.handle().clone(),
-    )?;
+    let filesystem =
+        composition::compose_connector_file_planning_resources(&role.config, runtime.clone())?;
     let coordinator = composition::compose_coordinator_role_config(
         &role.config,
+        policies,
         &role.rpc_trust,
         &role.http,
         started_at,
         node_version,
         static_plan,
         function_catalog,
-        provider_manifest,
-        runtime.handle().clone(),
+        connector_manifest,
+        runtime.clone(),
+        coordination,
         filesystem,
         #[cfg(novarocks_dev_controls)]
         role.test_session.clone(),
     )?;
-    // The synchronous process aggregate owns Host before its borrowed role F.
-    let mut coordinator_owner = {
-        let _entered = runtime.enter();
-        crate::roles::coordinator::CoordinatorRoleOwner::prepare(
-            coordinator,
-            runtime.handle().clone(),
-        )?
-    };
-    runtime
-        .block_on(crate::roles::coordinator::run_until_shutdown(
-            &mut coordinator_owner,
-            &shutdown,
-        ))
+    // Keep the original Host outside the role future that borrows it.
+    let mut coordinator_owner =
+        { crate::roles::coordinator::CoordinatorRoleOwner::prepare(coordinator, runtime.clone())? };
+    crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &shutdown, events)
+        .await
         .map_err(|error| anyhow::anyhow!("role=coordinator: {error}"))
 }
 
-fn run_backend(
+async fn run_backend(
     build: &crate::build_information::BuildInformation,
     role: launch::RoleConfig,
     node_version: NodeVersion,
@@ -193,18 +216,19 @@ fn run_backend(
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
-    provider_manifest: Arc<ServerProviderManifest>,
-    runtime: &tokio::runtime::Runtime,
-    shutdown: RoleStop,
+    connector_manifest: Arc<ConnectorManifest>,
+    runtime: &tokio::runtime::Handle,
+    coordination: CoordinationExecutor,
+    termination: &crate::supervisor::ProcessTermination,
+    events: &crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let started_at = Instant::now();
-    let local_memory = composition::compose_worker_local_memory(
+    let worker = composition::compose_worker_resources(
         role.config.runtime.effective_worker_memory_layout()?,
+        role.config.runtime.cache.private_cache_budget,
+        runtime.clone(),
     )?;
-    initialize_backend_file_caches(&role.config);
-    let filesystem =
-        composition::compose_backend_file_resources(runtime.handle().clone(), &local_memory)?;
-    let scan_io = start_backend_scan_io(&role.config, &local_memory)?;
+    let scan_io = start_backend_scan_io(&role.config, &worker.memory)?;
     let backend = match composition::compose_worker_server_config(
         &role.config,
         build,
@@ -218,38 +242,65 @@ fn run_backend(
         node_version,
         static_plan,
         function_set,
-        provider_manifest,
-        local_memory,
-        runtime.handle().clone(),
-        filesystem,
+        connector_manifest,
+        worker,
+        runtime.clone(),
+        coordination,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
         role.test_session.clone(),
     ) {
         Ok(backend) => backend,
         Err(error) => {
-            return match runtime.block_on(scan_io.shutdown()) {
+            return match scan_io.shutdown().await {
                 Ok(()) => Err(error),
                 Err(drain) => Err(error.context(format!("scan I/O shutdown failed: {drain}"))),
             };
         }
     };
-    let data_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
-        runtime.handle().clone(),
-        std::sync::Arc::clone(&backend.native_trust),
+    let data_runtime = novarocks_worker_rpc::WorkerDataRuntime::new(
+        runtime.clone(),
+        std::sync::Arc::clone(&backend.rpc_trust),
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
-    let primary = runtime
-        .block_on(crate::roles::worker::run_until_shutdown(
-            backend,
-            data_runtime,
-            scan_io.services(),
-            &shutdown,
-        ))
-        .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
-    let drain = runtime.block_on(scan_io.shutdown());
+    let mut shutdown = crate::roles::worker::WorkerShutdown {
+        signal: termination.stop(),
+        graceful: graceful_shutdown(&role.config, termination.request()),
+        activity: None,
+    };
+    let primary = crate::roles::worker::run_until_shutdown(
+        backend,
+        data_runtime,
+        scan_io.services(),
+        &mut shutdown,
+        events,
+    )
+    .await
+    .map_err(|error| anyhow::anyhow!("role=worker: {error}"));
+
+    finish_backend(primary, scan_io, &shutdown).await
+}
+
+fn graceful_shutdown(
+    config: &NovaRocksConfig,
+    request: RoleStopRequest,
+) -> crate::roles::worker::GracefulShutdown {
+    crate::roles::worker::GracefulShutdown {
+        request,
+        grace_period: Duration::from_millis(config.runtime.shutdown_grace_period_ms),
+    }
+}
+
+async fn finish_backend(
+    primary: anyhow::Result<()>,
+    scan_io: ScanIoRuntime,
+    shutdown: &crate::roles::worker::WorkerShutdown,
+) -> anyhow::Result<()> {
+    let drain = scan_io
+        .shutdown_at(Some((&shutdown.signal, shutdown.activity.as_ref())))
+        .await;
     match (primary, drain) {
         (Ok(()), Ok(())) => Ok(()),
         (Err(error), Ok(())) => Err(error),
@@ -260,44 +311,52 @@ fn run_backend(
     }
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Each normal role receives its own resolved configuration and coordination executor."
+)]
 async fn run_all_in_one(
     build: &crate::build_information::BuildInformation,
-    fe: launch::RoleConfig,
+    (fe, policies): (launch::RoleConfig, CoordinatorPolicies),
     be: launch::RoleConfig,
     node_version: NodeVersion,
     static_plan: &ServerStaticPlan,
     function_set: std::sync::Arc<
         novarocks_execution::runtime::function_set::SealedExecutionFunctionSet,
     >,
-    provider_manifest: Arc<ServerProviderManifest>,
+    connector_manifest: Arc<ConnectorManifest>,
     runtime: tokio::runtime::Handle,
+    fe_coordination: CoordinationExecutor,
+    be_coordination: CoordinationExecutor,
     termination: &crate::supervisor::ProcessTermination,
+    events: crate::supervisor::RoleEvents,
 ) -> anyhow::Result<()> {
     let fe_started_at = Instant::now();
     let be_started_at = Instant::now();
-    let local_memory = composition::compose_worker_local_memory(
+    let worker = composition::compose_worker_resources(
         be.config.runtime.effective_worker_memory_layout()?,
+        be.config.runtime.cache.private_cache_budget,
+        runtime.clone(),
     )?;
-    initialize_backend_file_caches(&be.config);
     let fe_filesystem =
         composition::compose_connector_file_planning_resources(&fe.config, runtime.clone())?;
-    let be_filesystem =
-        composition::compose_backend_file_resources(runtime.clone(), &local_memory)?;
     let coordinator = composition::compose_coordinator_role_config(
         &fe.config,
+        policies,
         &fe.rpc_trust,
         &fe.http,
         fe_started_at,
         node_version.clone(),
         static_plan,
         std::sync::Arc::clone(function_set.catalog()),
-        Arc::clone(&provider_manifest),
+        Arc::clone(&connector_manifest),
         runtime.clone(),
+        fe_coordination,
         fe_filesystem,
         #[cfg(novarocks_dev_controls)]
         fe.test_session.clone(),
     )?;
-    let scan_io = start_backend_scan_io(&be.config, &local_memory)?;
+    let scan_io = start_backend_scan_io(&be.config, &worker.memory)?;
     let backend = match composition::compose_worker_server_config(
         &be.config,
         build,
@@ -311,10 +370,10 @@ async fn run_all_in_one(
         node_version,
         static_plan,
         function_set,
-        provider_manifest,
-        local_memory,
+        connector_manifest,
+        worker,
         runtime.clone(),
-        be_filesystem,
+        be_coordination,
         &scan_io.services(),
         #[cfg(novarocks_dev_controls)]
         be.test_session.clone(),
@@ -325,15 +384,20 @@ async fn run_all_in_one(
             return Err(error);
         }
     };
-    let backend_runtime = novarocks_native_adapter::WorkerDataRuntime::new(
+    let backend_runtime = novarocks_worker_rpc::WorkerDataRuntime::new(
         runtime.clone(),
-        std::sync::Arc::clone(&backend.native_trust),
+        std::sync::Arc::clone(&backend.rpc_trust),
         backend.rpc_transport.clone(),
         backend.rpc_ingress.message_limits(),
     )
     .with_transport_memory_observation(backend.local_memory.create_service_observation());
     let backend_scan_io = scan_io.services();
-    let (backend_stop_tx, backend_stop) = role_stop_channel();
+    let (backend_stop_tx, signal) = role_stop_channel();
+    let mut backend_stop = crate::roles::worker::WorkerShutdown {
+        signal,
+        graceful: graceful_shutdown(&be.config, backend_stop_tx.clone()),
+        activity: None,
+    };
     let mut coordinator_owner = match crate::roles::coordinator::CoordinatorRoleOwner::prepare(
         coordinator,
         runtime.clone(),
@@ -347,57 +411,38 @@ async fn run_all_in_one(
     // Owner stays in this existing process aggregate, outside the role F.
     let coordinator_stop = termination.stop();
     let coordinator_run = async {
-        crate::roles::coordinator::run_until_shutdown(&mut coordinator_owner, &coordinator_stop)
-            .await
-            .map_err(|error| anyhow::anyhow!("{error}"))
+        let result = crate::roles::coordinator::run_until_shutdown(
+            &mut coordinator_owner,
+            &coordinator_stop,
+            &events,
+        )
+        .await;
+        events.coordinator_finished(result.is_err());
+        result.map_err(|error| anyhow::anyhow!("{error}"))
     };
+    let backend_events = events.clone();
     let backend_run = async move {
-        crate::roles::worker::run_until_shutdown(
+        let result = crate::roles::worker::run_until_shutdown(
             backend,
             backend_runtime,
             backend_scan_io,
-            &backend_stop,
+            &mut backend_stop,
+            &backend_events,
         )
         .await
-        .map_err(|error| anyhow::anyhow!("{error}"))
+        .map_err(|error| anyhow::anyhow!("{error}"));
+        let result = finish_backend(result, scan_io, &backend_stop).await;
+        backend_events.worker_finished(result.is_err());
+        result
     };
-    let primary = crate::supervisor::supervise_all_in_one(
+    crate::supervisor::supervise_all_in_one(
         coordinator_run,
         backend_run,
         termination.request(),
         backend_stop_tx,
         coordinator_stop.wait(),
     )
-    .await;
-    let drain = scan_io.shutdown().await;
-    match (primary, drain) {
-        (Ok(()), Ok(())) => Ok(()),
-        (Err(error), Ok(())) => Err(error),
-        (Ok(()), Err(error)) => Err(error),
-        (Err(error), Err(drain)) => {
-            Err(error.context(format!("scan I/O shutdown failed: {drain}")))
-        }
-    }
-}
-
-/// Initialize the BE-local file caches before the first connector reader can
-/// create a query-scoped cache context. FE does not own these process-local
-/// execution resources.
-fn initialize_backend_file_caches(config: &NovaRocksConfig) {
-    let cache = &config.runtime.cache;
-    if cache.page_cache_enable {
-        let _ = novarocks_fs::DataCacheManager::instance().init_page_cache(
-            novarocks_fs::DataCachePageCacheOptions {
-                capacity: cache.page_cache_capacity,
-                evict_probability: cache.page_cache_evict_probability,
-            },
-        );
-    }
-    let _ = novarocks_fs::init_parquet_cache(novarocks_fs::ParquetCacheOptions {
-        enable_metadata: cache.parquet_meta_cache_enable,
-        metadata_ttl: std::time::Duration::from_secs(cache.parquet_meta_cache_ttl_seconds),
-        enable_page: cache.parquet_page_cache_enable,
-    });
+    .await
 }
 
 fn run(
@@ -412,8 +457,8 @@ fn run(
         }
         launch::ResolvedServerLaunch::AllInOne { fe, be } => (fe, Some(be)),
     };
-    let provider_manifest = ServerProviderManifest::seal()?;
-    let provider_manifest = Arc::new(provider_manifest);
+    let connector_manifest = ConnectorManifest::seal()?;
+    let connector_manifest = Arc::new(connector_manifest);
     let runtime = init_process(process_role)?;
     let declarations = crate::deployment_config::DeclarationRegistry::trino_484()?;
     for role in std::iter::once(process_role).chain(other_role) {
@@ -421,58 +466,113 @@ fn run(
     }
     let function_set = composition::compose_process_function_set()?;
     let functions = std::sync::Arc::clone(function_set.catalog());
-    let static_plan = ServerStaticPlan::compose(&function_set, &provider_manifest)?;
+    let static_plan = ServerStaticPlan::compose(&function_set, &connector_manifest)?;
     tracing::info!(
         node_version = node_version.as_str(),
         build_identity = build.build_identity,
         "Resolved node version"
     );
+    let handle = runtime.handle().clone();
+    let (mut process, events) = crate::supervisor::ProcessOwner::new(runtime);
+    // No service starts until all role executors are installed. A failed
+    // second construction releases the first here on the synchronous thread.
+    let coordination = process.install_coordination(start_coordination(process_role)?);
+    let other_coordination = other_role
+        .map(start_coordination)
+        .transpose()?
+        .map(|runtime| process.install_coordination(runtime));
     let termination = {
-        let _entered = runtime.enter();
-        crate::supervisor::ProcessTermination::start(runtime.handle(), termination_signal()?)
+        let _entered = handle.enter();
+        crate::supervisor::ProcessTermination::start(&handle, termination_signal()?)
     };
-    let result = startup_ready().and_then(|()| match resolved {
-        launch::ResolvedServerLaunch::Fe(role) => run_coordinator(
-            role,
-            node_version,
-            &static_plan,
-            functions,
-            provider_manifest,
-            &runtime,
-            termination.stop(),
-        ),
-        launch::ResolvedServerLaunch::Be(role) => run_backend(
-            build,
-            role,
-            node_version,
-            &static_plan,
-            function_set,
-            provider_manifest,
-            &runtime,
-            termination.stop(),
-        ),
-        launch::ResolvedServerLaunch::AllInOne { fe, be } => runtime.block_on(run_all_in_one(
-            build,
-            fe,
-            be,
-            node_version,
-            &static_plan,
-            function_set,
-            provider_manifest,
-            runtime.handle().clone(),
-            &termination,
-        )),
-    });
-    let observer = runtime.block_on(termination.join());
-    match (result, observer) {
-        (Ok(()), observer) => observer,
-        (Err(error), Ok(())) => Err(error),
-        (Err(error), Err(observer)) => Err(error.context(observer)),
-    }
+    startup_ready()?;
+    let build = *build;
+
+    process.supervise(events.clone(), async move {
+        let mut rules = RuleServices::default();
+        let result = async {
+            let stop = termination.stop();
+            match resolved {
+                launch::ResolvedServerLaunch::Fe(role) => {
+                    let role = tokio::select! {
+                        biased;
+                        _ = stop.wait() => return Ok(()),
+                        result = rules.coordinator(role) => result?,
+                    };
+                    run_coordinator(
+                        role,
+                        node_version,
+                        &static_plan,
+                        functions,
+                        connector_manifest,
+                        &handle,
+                        coordination,
+                        termination.stop(),
+                        &events,
+                    )
+                    .await
+                }
+                launch::ResolvedServerLaunch::Be(role) => {
+                    let role = tokio::select! {
+                        biased;
+                        _ = stop.wait() => return Ok(()),
+                        result = rules.worker(role) => result?,
+                    };
+                    run_backend(
+                        &build,
+                        role,
+                        node_version,
+                        &static_plan,
+                        function_set,
+                        connector_manifest,
+                        &handle,
+                        coordination,
+                        &termination,
+                        &events,
+                    )
+                    .await
+                }
+                launch::ResolvedServerLaunch::AllInOne { fe, be } => {
+                    let (fe, be) = tokio::select! {
+                        biased;
+                        _ = stop.wait() => return Ok(()),
+                        result = async {
+                            let fe = rules.coordinator(fe).await?;
+                            let be = rules.worker(be).await?;
+                            anyhow::Ok((fe,be))
+                        } => result?,
+                    };
+                    run_all_in_one(
+                        &build,
+                        fe,
+                        be,
+                        node_version,
+                        &static_plan,
+                        function_set,
+                        connector_manifest,
+                        handle.clone(),
+                        coordination,
+                        other_coordination.expect("worker coordination runtime was installed"),
+                        &termination,
+                        events,
+                    )
+                    .await
+                }
+            }
+        }
+        .await;
+        rules.shutdown().await;
+        let observer = termination.join().await;
+        match (result, observer) {
+            (Ok(()), observer) => observer,
+            (Err(error), Ok(())) => Err(error),
+            (Err(error), Err(observer)) => Err(error.context(observer)),
+        }
+    })
 }
 
 /// Reports the same complete-definition pure seal used by production composition.
-/// No configuration, listener, provider I/O or runtime resource is opened.
+/// No configuration, listener, connector I/O or runtime resource is opened.
 fn build_information_value(
     build: &crate::build_information::BuildInformation,
 ) -> anyhow::Result<serde_json::Value> {
@@ -669,7 +769,7 @@ mod tests {
         );
         assert_eq!(
             worker.effective_query_limit(None),
-            Some(layout.node_query_limit_bytes().get())
+            Some(layout.query_memory_limit_per_node_bytes().get())
         );
         assert_eq!(pool.accounted_bytes, 0);
     }
@@ -733,7 +833,7 @@ mod tests {
             novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
         );
         let seal = crate::compiled_composition::seal_pure_catalog(catalog)
-            .expect("production seal includes actual provider installations");
+            .expect("production seal includes actual connector installations");
         for overload in declaration.overloads() {
             let installed = seal
                 .catalog
@@ -744,15 +844,18 @@ mod tests {
                     &novarocks_sql::compiler::SqlCompileControl::unbounded(),
                 )
                 .expect("actual process installs the original Theta pure attachment");
-            let (record, version) = installed
+            let theta = installed
                 .checked_installation()
                 .expect("Theta has a registered checked preparation");
+            let record = theta.identity();
             assert_eq!(record.function, *declaration.function_id());
             assert_eq!(
                 record.aggregate_state_format.as_ref().unwrap().as_str(),
                 novarocks_iceberg_functions::ICEBERG_THETA_STATE_FORMAT_IDENTITY
             );
-            assert!(!version.is_empty());
+            assert!(
+                matches!(theta.support(), novarocks_functions::InstallationSupport::Versioned(version) if !version.is_empty())
+            );
             assert_eq!(installed.implementation().overload, overload.identity);
             assert_eq!(
                 installed.implementation().abi,
@@ -765,12 +868,12 @@ mod tests {
             assert!(installed.effects().environment_dependencies.is_empty());
         }
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        for (name, count, support) in [
-            ("atan2", 1, "numeric-binary-profile-v1"),
-            ("pow", 1, "numeric-binary-profile-v1"),
-            ("power", 1, "numeric-binary-profile-v1"),
-            ("reverse", 3, "string-reverse-profile-v1"),
-            ("last_day_of_month", 3, "date-shift-profile-v1"),
+        for (name, count) in [
+            ("atan2", 1),
+            ("pow", 1),
+            ("power", 1),
+            ("reverse", 3),
+            ("last_day_of_month", 3),
         ] {
             let scalar = catalog.definition(name, FunctionKind::Scalar).unwrap();
             let declaration = scalar.binding_declaration().unwrap();
@@ -785,8 +888,12 @@ mod tests {
                         &control,
                     )
                     .unwrap();
-                let (kernel, version) = installed.checked_installation().unwrap();
-                assert_eq!(version, support);
+                let installation = installed.checked_installation().unwrap();
+                assert_eq!(
+                    installation.support(),
+                    novarocks_functions::InstallationSupport::RegisteredScalar
+                );
+                let kernel = installation.identity();
                 assert_eq!(kernel.implementation.overload, overload.identity);
                 assert_eq!(
                     kernel.implementation.abi,

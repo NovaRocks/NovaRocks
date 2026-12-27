@@ -45,6 +45,10 @@ session = { pipeline_dop = 5 }
 [case_conditions.baseline_inner_join]
 session = { pipeline_dop = 5 }
 
+[case_conditions.broadcast_grounded_build_dist]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.broadcast_risk_backend_count_flip]
 session = { pipeline_dop = 5 }
 
@@ -75,13 +79,6 @@ session = { pipeline_dop = 5 }
 real_backends = 3
 query_timeout_secs = 300
 
-[case_conditions.broadcast_risk_wide_build_uncertain_rejected]
-session = { pipeline_dop = 5 }
-
-[case_conditions.broadcast_risk_wide_build_uncertain_rejected_dist]
-real_backends = 3
-query_timeout_secs = 300
-
 [case_conditions.broadcast_risk_zero_stats]
 session = { pipeline_dop = 5 }
 
@@ -97,6 +94,10 @@ session = { pipeline_dop = 5 }
 
 [case_conditions.cost_model_explain]
 session = { pipeline_dop = 5 }
+
+[case_conditions.cross_join_elimination_dist]
+real_backends = 3
+query_timeout_secs = 300
 
 [case_conditions.cse_agg]
 session = { pipeline_dop = 5 }
@@ -134,6 +135,10 @@ session = { pipeline_dop = 5 }
 [case_conditions.distribution_join_shuffle_reuse]
 session = { pipeline_dop = 5 }
 
+[case_conditions.downstream_partition_reporting_dist]
+real_backends = 3
+session = { pipeline_dop = 5 }
+
 [case_conditions.explain_analyze_actuals]
 session = { pipeline_dop = 5 }
 
@@ -158,6 +163,26 @@ session = { pipeline_dop = 5 }
 [case_conditions.g7_equivalence_outer_join_guard]
 session = { pipeline_dop = 5 }
 
+[case_conditions.join_distribution_policy_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.join_equivalent_partition_reuse_dist]
+real_backends = 3
+session = { pipeline_dop = 5 }
+
+[case_conditions.join_multi_key_partition_order_dist]
+real_backends = 3
+session = { pipeline_dop = 5 }
+
+[case_conditions.join_projection_reordering_dist]
+real_backends = 3
+query_timeout_secs = 300
+
+[case_conditions.join_reordering_dist]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.join_residual_effects]
 session = { pipeline_dop = 5 }
 
@@ -174,7 +199,19 @@ session = { pipeline_dop = 5 }
 [case_conditions.oq1w_window_pruning]
 session = { pipeline_dop = 5 }
 
+[case_conditions.optimizer_rule_stats_dist]
+real_backends = 3
+
+[case_conditions.outer_join_filter_order]
+real_backends = 3
+query_timeout_secs = 300
+
 [case_conditions.p8_boundary_schema_explain]
+session = { pipeline_dop = 5 }
+
+[case_conditions.planning_estimates_dist]
+real_backends = 3
+query_timeout_secs = 300
 session = { pipeline_dop = 5 }
 
 [case_conditions.predicate_pushdown_scan_disabled_dist]
@@ -284,6 +321,9 @@ primary = "optimizer.aggregate"
 [case_functions.aggregate_pushdown_left_outer_preserved]
 primary = "optimizer.aggregate"
 
+[case_functions.broadcast_grounded_build_dist]
+primary = "optimizer.distribution"
+
 [case_functions.broadcast_risk_backend_count_flip]
 primary = "optimizer.distribution"
 
@@ -309,12 +349,6 @@ primary = "optimizer.distribution"
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_small_build_kept_dist]
-primary = "optimizer.distribution"
-
-[case_functions.broadcast_risk_wide_build_uncertain_rejected]
-primary = "optimizer.distribution"
-
-[case_functions.broadcast_risk_wide_build_uncertain_rejected_dist]
 primary = "optimizer.distribution"
 
 [case_functions.broadcast_risk_zero_stats]
@@ -359,6 +393,9 @@ primary = "optimizer.distribution"
 [case_functions.distribution_join_shuffle_reuse]
 primary = "optimizer.distribution"
 
+[case_functions.downstream_partition_reporting_dist]
+primary = "optimizer.distribution"
+
 [case_functions.g3_broadcast_join_output_inherits_left_hash]
 primary = "optimizer.distribution"
 
@@ -377,6 +414,15 @@ primary = "optimizer.distribution"
 [case_functions.g7_equivalence_outer_join_guard]
 primary = "optimizer.distribution"
 
+[case_functions.join_distribution_policy_dist]
+primary = "optimizer.distribution"
+
+[case_functions.join_equivalent_partition_reuse_dist]
+primary = "optimizer.distribution"
+
+[case_functions.join_multi_key_partition_order_dist]
+primary = "optimizer.distribution"
+
 [case_functions.join_residual_effects]
 primary = "optimizer.predicate"
 
@@ -391,6 +437,13 @@ primary = "optimizer.column-pruning"
 
 [case_functions.oq1w_window_pruning]
 primary = "optimizer.column-pruning"
+
+[case_functions.optimizer_rule_stats_dist]
+primary = "catalog.listing"
+secondary = ["optimizer.plan"]
+
+[case_functions.outer_join_filter_order]
+primary = "optimizer.predicate"
 
 [case_functions.p8_boundary_schema_explain]
 primary = "optimizer.column-pruning"
@@ -477,6 +530,12 @@ primary = "optimizer.expression"
 primary = "optimizer.aggregate"
 
 [case_selection_groups]
+broadcast_grounded_build_dist = ["targeted"]
+cross_join_elimination_dist = ["targeted"]
+join_distribution_policy_dist = ["targeted"]
+join_projection_reordering_dist = ["targeted"]
+join_reordering_dist = ["targeted"]
+outer_join_filter_order = ["targeted"]
 aggregate_filter_left_outer_join = ["smoke", "targeted"]
 aggregate_pushdown_count_star_rejected = ["smoke", "targeted"]
 aggregate_pushdown_disabled = ["smoke", "targeted"]
@@ -490,7 +549,6 @@ broadcast_risk_narrow_build_medium_rows_kept = ["smoke", "targeted"]
 broadcast_risk_scale_invariance = ["smoke", "targeted"]
 broadcast_risk_single_node = ["smoke", "targeted"]
 broadcast_risk_small_build_kept = ["smoke", "targeted"]
-broadcast_risk_wide_build_uncertain_rejected = ["smoke", "targeted"]
 broadcast_risk_zero_stats = ["smoke", "targeted"]
 column_id_binding_repeat_using = ["smoke", "targeted"]
 constant_folding = ["smoke", "targeted"]

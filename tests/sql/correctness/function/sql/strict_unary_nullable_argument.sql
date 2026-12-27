@@ -40,3 +40,10 @@ SELECT max_by(11,-CAST(NULL AS DECIMAL(18,9))) AS null_key_winner;
 
 -- query 4
 SELECT -(1.25) AS negative_literal, CAST(bitwise_not(1) AS INTEGER) AS inverted_literal;
+
+-- query 5
+SELECT is_nan(NULL) AS unknown_nan, is_finite(NULL) AS unknown_finite,
+       is_infinite(NULL) AS unknown_infinite, is_nan(CAST(NULL AS REAL)) AS real_nan,
+       is_finite(CAST(NULL AS NUMBER)) AS number_finite,
+       is_infinite(CAST(NULL AS DECIMAL(38,2))) AS decimal_infinite,
+       beta_cdf(infinity(), 1, CAST(NULL AS DOUBLE)) AS null_before_domain;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Project the held Provider snapshot references into SQL time-travel facts.
+//! Project the held Connector snapshot references into SQL time-travel facts.
 
 use novarocks_connector_types::{ConnectorReadReferenceFacts, ConnectorReadReferenceKind};
 #[cfg(test)]
@@ -67,7 +67,7 @@ pub(crate) fn delete_temp_iceberg_file_for_query(
     }
 }
 
-/// Project provider metadata into the immutable facts required by SQL
+/// Project connector metadata into the immutable facts required by SQL
 /// time-travel analysis.  This conversion is intentionally application-owned:
 /// the compiler never receives an Iceberg `TableMetadata` object.
 pub(crate) fn project_iceberg_ref_metadata(
@@ -122,9 +122,9 @@ fn validate_delta_file_change_ops(data_files: &[IcebergFileForQuery]) -> Result<
         .collect()
 }
 
-/// Test-only stand-in for the provider-owned frozen data-file rows that
+/// Test-only stand-in for the connector-owned frozen data-file rows that
 /// `stamp_delta_table_def_change_ops` writes into. Core must not name a
-/// provider crate type here, and the stamping contract only depends on the
+/// connector crate type here, and the stamping contract only depends on the
 /// frozen row count plus each row's change-op slot, so this minimal shape is
 /// the whole surface under test.
 #[cfg(test)]
@@ -212,7 +212,7 @@ mod tests {
 
     #[test]
     fn qualified_metadata_refuses_time_travel_at_the_original_period() {
-        use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
+        use novarocks_connector_types::{ConnectorName, LocalConnectorBinding};
         use novarocks_sql::compiler::{
             CatalogQualification, CatalogQualifications, RootDistributionRequirement,
             SqlCompileControl, SqlCompileError, SqlCompileIntent, SqlDmlCatalogPreparation,
@@ -257,21 +257,17 @@ mod tests {
         };
         assert_eq!(message, "unsupported identifier `Orders$files`");
 
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
-        let binding = ConnectorProviderBinding::try_new(
-            provider.clone(),
-            "ice",
-            [73; 16],
-            "time-travel-test",
-        )
-        .unwrap()
-        .binding_key()
-        .clone();
+        let connector = ConnectorName::parse("iceberg").unwrap();
+        let binding =
+            LocalConnectorBinding::try_new(connector.clone(), "ice", [73; 16], "time-travel-test")
+                .unwrap()
+                .binding_key()
+                .clone();
         let mut qualifications = CatalogQualifications::default();
         qualifications
             .record(
-                binding.instance_id.clone(),
-                CatalogQualification::Ready { provider, binding },
+                binding.catalog_name.clone(),
+                CatalogQualification::Ready { connector, binding },
             )
             .unwrap();
         for intent in [write, SqlCompileIntent::ChangeStreamWrite] {

@@ -19,17 +19,17 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0414."
     )
 )]
 
-//! Iceberg provider dependency boundary.
+//! Iceberg connector dependency boundary.
 //!
-//! Provider-owned Iceberg facts and table-format value conversions.
+//! Connector-owned Iceberg facts and table-format value conversions.
 //!
-//! The external Iceberg, catalog, object-store, and provider-specific value
+//! The external Iceberg, catalog, object-store, and connector-specific value
 //! modules live here. Consumer crates depend on these typed facts at their
-//! boundaries; the provider crate does not depend on aggregate Core, SQL, or
+//! boundaries; the connector crate does not depend on aggregate Core, SQL, or
 //! execution modules.
 
 /// Capabilities compiled by this owner; activation still requires a role session.
@@ -43,7 +43,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
     )
 }
 
-pub const PROVIDER_ID: &str = "iceberg";
+pub const CONNECTOR_NAME: &str = "iceberg";
 
 pub mod access_binding;
 mod activity;
@@ -65,11 +65,14 @@ pub mod distributed_rewrite;
 pub mod document_storage;
 mod execution_authority;
 pub use execution_authority::IcebergExecutionRestAuthority;
-pub mod file_pruning;
 pub mod file_reader;
+#[cfg(test)]
+mod fixtures;
 pub mod fs_io;
 
+pub mod connector_types;
 pub mod loaded_table;
+pub mod local_connector_binding;
 pub mod manifest;
 pub mod metadata;
 pub mod metadata_batch_reader;
@@ -83,8 +86,6 @@ mod partition_row;
 pub mod planning_facts;
 pub mod position_delete;
 pub mod position_delete_descriptor;
-pub mod provider_binding;
-pub mod provider_types;
 pub mod read_snapshot;
 pub mod reconcile_payload;
 pub mod ref_snapshot;
@@ -92,6 +93,7 @@ pub mod resources;
 mod schema_capability;
 // Wired into the REST owner incrementally across IRU-13a; the allowance is
 // removed once every part has a production caller.
+pub mod page_source_provider_factory;
 #[allow(dead_code)]
 pub(crate) mod rest_protocol;
 /// Iceberg virtual-column and row-lineage facts. These names and reserved
@@ -103,8 +105,7 @@ pub mod schema_facts;
 pub mod schema_mapping;
 mod snapshot_history;
 mod source_type;
-pub mod statistics_ancestry;
-pub mod statistics_basis;
+mod statistics_ancestry;
 pub mod statistics_codec;
 pub mod stats_assembler;
 pub mod stats_loader;
@@ -115,7 +116,6 @@ mod temporal;
 #[cfg(any(test, feature = "rest-test-catalog"))]
 pub mod testkit;
 pub mod typed_boundary;
-pub mod typed_provider_factory;
 pub mod typed_read;
 pub mod wire;
 pub mod write_codec;

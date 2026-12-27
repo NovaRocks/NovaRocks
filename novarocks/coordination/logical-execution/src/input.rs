@@ -27,7 +27,7 @@ use novarocks_coordination_types::{
     logical_port::AttemptToLogical,
 };
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::{ParticipationRef, TaskIdentity, root_result::RootResultEnd};
+use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 
 /// Logical failure and the failed attempt's accepted original cause are distinct.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -78,7 +78,6 @@ pub enum RelayRequest {
     },
     /// The caller already owns its original consumer queue position.
     RequestVisibility,
-    DeliveryFailed(FailureReport),
     RootWithdrawn {
         root: TaskIdentity,
     },
@@ -88,9 +87,6 @@ pub enum RelayRequest {
         end: RootResultEnd,
         accepted_packets: u64,
         delivered_through: Option<u64>,
-    },
-    Stopped {
-        all_deliveries_settled: bool,
     },
 }
 
@@ -130,13 +126,14 @@ pub enum ConsumerFact {
     Applied,
     SchemaWritten,
     EndSlotReady,
-    EndEnqueued,
+    /// The writer found the query failed, cancelled or stopped before it could
+    /// deliver End. The original action ends without touching the client.
+    EndWithheld,
     /// The original End receipt completed, failed or was dropped; actual job
     /// exit is still reported separately by the carrier.
     EndSettled,
     OutputExposed,
     ReadyHandedOff,
-    DiagnosticsPublished,
     ConvergencePublished,
     Failed(QueryExecutionError),
 }
@@ -164,18 +161,21 @@ pub enum RelayFact {
 
 #[derive(Clone, Debug)]
 pub enum GovernanceFact {
-    ObligationRegistered {
+    /// The statement stopped before remote tracking began.
+    RegistrationCancelled {
+        activation: AttemptActivationIdentity,
+        reason: LogicalCancellationReason,
+    },
+    RemoteTrackingStarted {
         activation: AttemptActivationIdentity,
     },
-    ObligationResolved {
+    RemoteTrackingSettled {
         activation: AttemptActivationIdentity,
     },
-    RemoteTrackingEnded {
+    RemoteTrackingEndedUnknown {
         activation: AttemptActivationIdentity,
     },
-    StageReleased,
     CancellationRequested,
-    WorkOwnerCompleted,
     Failed(QueryExecutionError),
 }
 
@@ -193,14 +193,6 @@ pub enum RegistryClose {
     Shutdown,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RegistryParticipationConvergence {
-    NeverEstablished,
-    WorkerStoppedAndParticipationFenced,
-    WorkerProcessReplaced,
-    RemoteTrackingEnded,
-}
-
 #[derive(Clone, Debug)]
 pub enum LogicalInput {
     Started,
@@ -208,6 +200,11 @@ pub enum LogicalInput {
     ActionResult {
         action: LogicalActionId,
         result: ActionResult,
+    },
+    /// The client queue accepted End for this action. It is separate from the
+    /// action result, which arrives when the client has settled the receipt.
+    EndHandedOff {
+        action: LogicalActionId,
     },
     /// Authored only after the original work and captures actually exited.
     ActionExited {
@@ -225,11 +222,6 @@ pub enum LogicalInput {
         activation: AttemptActivationIdentity,
         request: InternalRequest,
     },
-    RegistryParticipation {
-        activation: AttemptActivationIdentity,
-        participation: ParticipationRef,
-        convergence: RegistryParticipationConvergence,
-    },
     RegistryJoinReadiness {
         source: LogicalSourceId,
         token: LogicalRequestToken,
@@ -239,10 +231,6 @@ pub enum LogicalInput {
     RegistryClose(RegistryClose),
     ConsumerClosed {
         source: LogicalSourceId,
-    },
-    Snapshot {
-        source: LogicalSourceId,
-        token: LogicalRequestToken,
     },
     Timer,
 }

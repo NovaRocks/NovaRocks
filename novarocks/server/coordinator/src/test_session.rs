@@ -21,10 +21,10 @@ use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_dev_controls::liveness::{PreparedRoleSession, RoleSessionOwner};
 use novarocks_dev_controls::scope::{ProcessBinding, SessionScope};
 use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
-use novarocks_native_adapter::management_http::{
+use novarocks_node_management::management_http::{
     MANAGEMENT_RESPONSE_DOMAIN, ManagementResponseObservation,
 };
-use novarocks_native_adapter::role_test_control;
+use novarocks_node_management::role_test_control;
 use std::sync::Arc;
 
 pub(crate) mod control_rpc;
@@ -36,32 +36,32 @@ pub type StatementInputHook =
 pub type StatementNominationHook = Arc<
     dyn Fn(&StatementInputNomination, &StatementWorkNomination) -> Result<(), String> + Send + Sync,
 >;
-pub type ProviderCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
-type CoordinatorProviderBindHook =
-    Arc<dyn Fn(&SessionScope) -> Result<CoordinatorProviderTestBindings, String> + Send + Sync>;
+pub type ConnectorCloseHook = Arc<dyn Fn() -> Result<(), String> + Send + Sync>;
+type CoordinatorConnectorBindHook =
+    Arc<dyn Fn(&SessionScope) -> Result<CoordinatorConnectorTestBindings, String> + Send + Sync>;
 
 /// These callbacks are fixed Server composition, never declaration-supplied code.
 #[derive(Default)]
-pub struct CoordinatorProviderTestBindings {
+pub struct CoordinatorConnectorTestBindings {
     pub pin_writer_input: Option<StatementInputHook>,
     pub nominate_writer: Option<StatementNominationHook>,
-    pub close: Option<ProviderCloseHook>,
+    pub close: Option<ConnectorCloseHook>,
 }
 
 #[derive(Clone)]
 pub struct CoordinatorTestSessionConfig {
     prepared: PreparedRoleSession,
-    provider_bind: Option<CoordinatorProviderBindHook>,
+    connector_bind: Option<CoordinatorConnectorBindHook>,
 }
 impl CoordinatorTestSessionConfig {
     pub fn new(prepared: PreparedRoleSession) -> Self {
         Self {
             prepared,
-            provider_bind: None,
+            connector_bind: None,
         }
     }
-    pub fn with_provider_bind(mut self, bind: CoordinatorProviderBindHook) -> Self {
-        self.provider_bind = Some(bind);
+    pub fn with_connector_bind(mut self, bind: CoordinatorConnectorBindHook) -> Self {
+        self.connector_bind = Some(bind);
         self
     }
     pub(crate) fn bind(
@@ -75,11 +75,13 @@ impl CoordinatorTestSessionConfig {
         let scope = role.scope();
         let allowed = [
             "statement-observation",
+            novarocks_dev_controls::STATEMENT_WORK_HOLD_DOMAIN,
             "result-handoff",
             split_open::SplitOpenControl::DOMAIN,
             control_rpc::ControlRpc::DOMAIN,
             "mv",
             "native",
+            novarocks_dev_controls::memory::PROBE_DOMAIN,
             "execution-observation",
             "iceberg-observation",
             "root-observation",
@@ -90,6 +92,7 @@ impl CoordinatorTestSessionConfig {
         if scope.domain_names().any(|name| !allowed.contains(&name)) {
             return Err("unsupported FE test-session domain".into());
         }
+        let memory_probes = novarocks_dev_controls::memory::ProbeControl::bind(scope)?;
         let management_response = ManagementResponseObservation::from_scope(scope)?;
         let mv_grants = scope.grants_for("mv");
         let mv = if mv_grants.is_empty() {
@@ -104,7 +107,7 @@ impl CoordinatorTestSessionConfig {
                 scope.grants_for("table-maintenance"),
             )?;
         let rpc_controls = Arc::new(
-            novarocks_native_adapter::test_controls::RpcTestControls::from_grants(
+            novarocks_dev_controls::rpc_binding::RpcBindings::from_grants(
                 scope.grants_for("native"),
             )?,
         );
@@ -112,11 +115,25 @@ impl CoordinatorTestSessionConfig {
         let observation = if observation_grants.is_empty() {
             None
         } else {
-            Some(Arc::new(novarocks_native_adapter::test_observation_controls::WorkerObservationControls::from_grants(observation_grants)?))
+            Some(Arc::new(
+                novarocks_dev_controls::observation_binding::ObservationBindings::from_grants(
+                    observation_grants,
+                )?,
+            ))
         };
         let statement = crate::preparation_diagnostics::StatementObservationOwner::from_grants(
             scope.grants_for("statement-observation"),
         )?;
+        let work_grants = scope.grants_for(novarocks_dev_controls::STATEMENT_WORK_HOLD_DOMAIN);
+        if !work_grants.is_empty() {
+            let holds = novarocks_dev_controls::statement_work::StatementWorkHolds::from_grants(
+                work_grants,
+            )?;
+            statement
+                .as_ref()
+                .ok_or("Statement holds require an exact statement nomination")?
+                .install_work_holds(holds)?;
+        }
         let result_handoff =
             result_handoff::ResultHandoffControl::from_grants(scope.grants_for("result-handoff"))?;
         let control_rpc = control_rpc::ControlRpc::from_grants(
@@ -135,18 +152,19 @@ impl CoordinatorTestSessionConfig {
             return Err("result handoff control requires exact statement nomination".into());
         }
 
-        let provider = match &self.provider_bind {
+        let connector = match &self.connector_bind {
             Some(bind) => bind(scope)?,
             None => {
                 if !scope.grants_for("iceberg-observation").is_empty() {
-                    return Err("provider test capabilities require the Server binding".into());
+                    return Err("connector test capabilities require the Server binding".into());
                 }
-                CoordinatorProviderTestBindings::default()
+                CoordinatorConnectorTestBindings::default()
             }
         };
 
         let mut session = CoordinatorTestSession {
             role,
+            memory_probes,
             mv,
             maintenance,
             rpc_controls,
@@ -157,7 +175,7 @@ impl CoordinatorTestSessionConfig {
             split_open,
             control_rpc,
 
-            provider,
+            connector,
 
             cleanup: None,
             failures: Vec::new(),
@@ -166,13 +184,13 @@ impl CoordinatorTestSessionConfig {
             let mv = session.mv.clone();
             let rpc_controls = session.rpc_controls.clone();
             let observation = session.observation.clone();
-            let writer = session.provider.nominate_writer.clone();
+            let writer = session.connector.nominate_writer.clone();
             let maintenance = session.maintenance.clone();
             let input_mv = mv.clone();
             let input_maintenance = maintenance.clone();
             let rpc_input = rpc_controls.clone();
             let input_observation = observation.clone();
-            let input_writer = session.provider.pin_writer_input.clone();
+            let input_writer = session.connector.pin_writer_input.clone();
             let installed = owner
                 .install_input_freezer(Arc::new(move |input| {
                     if let Some(mv) = &input_mv {
@@ -220,20 +238,21 @@ impl CoordinatorTestSessionConfig {
 }
 
 pub(crate) struct CoordinatorTestSession {
+    pub(crate) memory_probes: Option<novarocks_dev_controls::memory::ProbeControl>,
     role: RoleSessionOwner,
     pub(crate) mv: Option<Arc<crate::mv::test_controls::MvTestControls>>,
     pub(crate) maintenance:
         Option<Arc<crate::table_maintenance::test_controls::MaintenanceTestControls>>,
-    pub(crate) rpc_controls: Arc<novarocks_native_adapter::test_controls::RpcTestControls>,
+    pub(crate) rpc_controls: Arc<novarocks_dev_controls::rpc_binding::RpcBindings>,
     pub(crate) observation:
-        Option<Arc<novarocks_native_adapter::test_observation_controls::WorkerObservationControls>>,
+        Option<Arc<novarocks_dev_controls::observation_binding::ObservationBindings>>,
     pub(crate) statement: Option<Arc<crate::preparation_diagnostics::StatementObservationOwner>>,
     pub(crate) result_handoff: Option<Arc<result_handoff::ResultHandoffControl>>,
     pub(crate) management_response: Option<ManagementResponseObservation>,
     pub(crate) control_rpc: Option<Arc<control_rpc::ControlRpc>>,
     pub(crate) split_open: Option<Arc<split_open::SplitOpenControl>>,
 
-    provider: CoordinatorProviderTestBindings,
+    connector: CoordinatorConnectorTestBindings,
 
     cleanup: Option<std::thread::JoinHandle<Result<(), String>>>,
     failures: Vec<String>,
@@ -251,16 +270,12 @@ impl CoordinatorTestSession {
     ) -> Result<(), String> {
         let scope = self.role.scope().clone();
         let statement = self.statement.clone();
-        let control_rpc = self.control_rpc.clone();
-        let close = self.provider.close.clone();
+        let close = self.connector.close.clone();
         let maintenance = self.maintenance.clone();
         self.cleanup = Some(
             std::thread::Builder::new()
-                .name("coordinator-test-provider-cleanup".into())
+                .name("coordinator-test-connector-cleanup".into())
                 .spawn(move || {
-                    if let Some(control) = control_rpc {
-                        control.drive_probe(&scope);
-                    }
                     scope.wait_closed();
                     diagnostics.close_observation();
 
@@ -270,13 +285,13 @@ impl CoordinatorTestSession {
                     }
                     let maintenance_result =
                         maintenance.as_ref().map_or(Ok(()), |owner| owner.close());
-                    let provider_result = close.as_ref().map_or(Ok(()), |close| close());
-                    match (maintenance_result, provider_result) {
+                    let connector_result = close.as_ref().map_or(Ok(()), |close| close());
+                    match (maintenance_result, connector_result) {
                         (Ok(()), Ok(())) => (),
                         (Err(error), Ok(())) | (Ok(()), Err(error)) => return Err(error),
-                        (Err(maintenance), Err(provider)) => {
+                        (Err(maintenance), Err(connector)) => {
                             return Err(format!(
-                                "maintenance close: {maintenance}; provider close: {provider}"
+                                "maintenance close: {maintenance}; connector close: {connector}"
                             ));
                         }
                     }
@@ -294,7 +309,7 @@ impl CoordinatorTestSession {
         let cleanup = match self.cleanup.take() {
             Some(worker) => worker
                 .join()
-                .map_err(|_| "coordinator test provider cleanup panicked".to_owned())
+                .map_err(|_| "coordinator test connector cleanup panicked".to_owned())
                 .and_then(|result| result),
             None => {
                 if let Some(statement) = &self.statement {
@@ -304,12 +319,16 @@ impl CoordinatorTestSession {
                     .maintenance
                     .as_ref()
                     .map_or(Ok(()), |owner| owner.close());
-                let provider = self.provider.close.as_ref().map_or(Ok(()), |close| close());
-                match (maintenance, provider) {
+                let connector = self
+                    .connector
+                    .close
+                    .as_ref()
+                    .map_or(Ok(()), |close| close());
+                match (maintenance, connector) {
                     (Ok(()), Ok(())) => Ok(()),
                     (Err(error), Ok(())) | (Ok(()), Err(error)) => Err(error),
-                    (Err(maintenance), Err(provider)) => Err(format!(
-                        "maintenance close: {maintenance}; provider close: {provider}"
+                    (Err(maintenance), Err(connector)) => Err(format!(
+                        "maintenance close: {maintenance}; connector close: {connector}"
                     )),
                 }
             }

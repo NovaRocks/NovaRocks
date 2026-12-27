@@ -23,13 +23,14 @@ use super::*;
 use crate::exec::operators::compiled_expression::RuntimeKernelControl;
 use crate::exec::pipeline::operator::InputConstructionFactory;
 use crate::exec::pipeline::test_driver::TestDriver;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime_filter as rf;
 use novarocks_functions::KernelFailure;
 use novarocks_physical_plan::*;
 use std::sync::Mutex;
 
 pub(super) const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 
 pub(super) fn physical_filter(
     fragment: FragmentId,
@@ -43,18 +44,8 @@ pub(super) fn physical_filter(
     null_ordering: NullOrdering,
     limit: u64,
 ) -> RuntimeFilter {
-    let bound = RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(WITNESS),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    };
     RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::MinMax,
         domain: RuntimeFilterDomain::Ordered {
             key: RuntimeFilterOrderKey {
                 ty,
@@ -64,28 +55,13 @@ pub(super) fn physical_filter(
             inclusive: true,
             comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
         },
-        lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-        reduction: RuntimeFilterReduction::TightenOrderedBound,
-        availability_coverage: bound.clone(),
-        terminal_coverage: bound,
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
                 node: aggregate,
                 values: Box::from([value]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::OrderedBoundUpdate,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
             target: RuntimeFilterProducerTarget::AggregateTopNKey {
                 group_key_ordinal: 0,
                 topn,
@@ -96,7 +72,7 @@ pub(super) fn physical_filter(
                 direction,
                 null_ordering,
             },
-        }]),
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment,
@@ -108,30 +84,27 @@ pub(super) fn physical_filter(
             activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                 late_apply: LateApplyGranularity::Batch,
             },
-            target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer: WITNESS,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::AggregateTopNScan,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1024,
             max_artifact_bytes: 1024,
-            deadline_ms: 100,
-            max_retries: 1,
         },
     }
 }
 
-fn ordered_fixture() -> Fixture {
+pub(in crate::exec::operators) fn ordered_fixture() -> Fixture {
     ordered_fixture_with_residual(None)
 }
-fn ordered_fixture_with_residual(residual: Option<ScanResidualAuthor>) -> Fixture {
+pub(in crate::exec::operators) fn ordered_fixture_with_residual(
+    residual: Option<ScanResidualAuthor>,
+) -> Fixture {
     ordered_fixture_with_parameters(
         residual,
         novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
     )
 }
-fn ordered_fixture_with_parameters(
+pub(in crate::exec::operators) fn ordered_fixture_with_parameters(
     residual: Option<ScanResidualAuthor>,
     parameters: novarocks_scalar_types::SemanticParameters,
 ) -> Fixture {
@@ -173,14 +146,14 @@ fn ordered_fixture_with_parameters(
 }
 
 #[derive(Debug)]
-enum Event {
+pub(in crate::exec::operators) enum Event {
     Submit(u32, u64, rf::RuntimeFilterContribution),
     Close(u32, u64),
     Fail(rf::RuntimeFilterProducerFailure),
 }
 #[derive(Default)]
-struct Recorder {
-    events: Mutex<Vec<Event>>,
+pub(in crate::exec::operators) struct Recorder {
+    pub(in crate::exec::operators) events: Mutex<Vec<Event>>,
 }
 impl rf::RuntimeFilterProducer for Recorder {
     fn max_contribution_bytes(&self) -> usize {
@@ -218,10 +191,10 @@ impl rf::RuntimeFilterProducer for Recorder {
         Ok(rf::RuntimeFilterSubmitOutcome::Applied)
     }
 }
-struct Session {
-    expected: rf::RuntimeFilterProducerContract,
-    opened: Mutex<Vec<rf::RuntimeFilterProducerOpenRequest>>,
-    recorder: Arc<Recorder>,
+pub(in crate::exec::operators) struct Session {
+    pub(in crate::exec::operators) expected: rf::RuntimeFilterProducerContract,
+    pub(in crate::exec::operators) opened: Mutex<Vec<rf::RuntimeFilterProducerOpenRequest>>,
+    pub(in crate::exec::operators) recorder: Arc<Recorder>,
 }
 fn refused() -> rf::RuntimeFilterContractViolation {
     rf::RuntimeFilterContractViolation::new(
@@ -252,20 +225,14 @@ impl rf::RuntimeFilterSession for Session {
     > {
         Err(refused())
     }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        Err(refused())
-    }
 }
-fn session(f: &Fixture) -> Arc<Session> {
+pub(in crate::exec::operators) fn session(f: &Fixture) -> Arc<Session> {
     session_for(&f.program, f.partial)
 }
-fn session_for(program: &LocalProgram, producer: ProgramNodeId) -> Arc<Session> {
+pub(in crate::exec::operators) fn session_for(
+    program: &LocalProgram,
+    producer: ProgramNodeId,
+) -> Arc<Session> {
     let ProgramNodeKind::Aggregate { topn_filters, .. } =
         program.graph().nodes()[producer.index()].kind()
     else {
@@ -301,20 +268,81 @@ fn session_for(program: &LocalProgram, producer: ProgramNodeId) -> Arc<Session> 
         recorder: Arc::new(Recorder::default()),
     })
 }
-fn state(tracker: Arc<MemTracker>) -> RuntimeState {
-    RuntimeState::for_local_execution(
+// Share the checked Scan/Partial producer with the aggregate's private
+// directory test. Descending arrivals replace both ascending winners.
+pub(in crate::exec::operators) fn ordered_pressure_input(
+    state: &RuntimeState,
+) -> (
+    AggregationOperatorFactory,
+    Chunk,
+    impl Fn() -> (usize, usize) + use<>,
+) {
+    let rows = ["z", "y", "x", "w", "v", "v"]
+        .into_iter()
+        .map(|value| {
+            vec![
+                crate::exec::operators::family_fixture::constant_sources::utf8(value.into()),
+                crate::exec::operators::family_fixture::constant_sources::i64(1),
+            ]
+        })
+        .collect::<Vec<_>>();
+    let mut fixture = fixture_with_source_parameters(
+        &[FunctionValueType::new(DataType::Utf8, true)],
+        &rows,
+        &[(0, true, true)],
+        2,
+        false,
+        false,
+        true,
+        None,
+        novarocks_scalar_types::SemanticParameters::try_new([]).unwrap(),
+    );
+    let tracker = LayoutProbe::new("parked ordered partial");
+    fixture.input.attach_test_source(&tracker);
+    let session = session(&fixture);
+    let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
+    let mut control = RuntimeKernelControl::new(state.error_state());
+    control.observe_allocations(tracker);
+    let factory = AggregationOperatorFactory::try_new_ordered(
+        fixture.program,
+        fixture.partial,
+        state.error_state(),
+        session.clone(),
+        1,
+        &host,
+        &control,
+    )
+    .unwrap();
+    (factory, fixture.input, move || {
+        let events = session.recorder.events.lock().unwrap();
+        assert!(!events.iter().any(|event| matches!(event, Event::Fail(_))));
+        (
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::Submit(..)))
+                .count(),
+            events
+                .iter()
+                .filter(|event| matches!(event, Event::Close(..)))
+                .count(),
+        )
+    })
+}
+
+pub(in crate::exec::operators) fn state(tracker: Arc<LayoutProbe>) -> RuntimeState {
+    let mut state = RuntimeState::for_local_execution(
         None,
         None,
         None,
         None,
-        None,
-        Some(tracker),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     )
-    .with_test_query_memory()
+    .with_test_query_memory();
+    state.construction_probe = Some(tracker);
+    state
 }
-fn construction(
-    tracker: &Arc<MemTracker>,
+pub(in crate::exec::operators) fn construction(
+    tracker: &Arc<LayoutProbe>,
     state: &RuntimeState,
 ) -> Arc<dyn InputConstructionFactory> {
     super::super::aggregate_fixture::runtime_construction_factory(
@@ -322,18 +350,23 @@ fn construction(
         state.error_state(),
     )
 }
-fn initialize(
+pub(in crate::exec::operators) fn initialize(
     operator: &mut dyn Operator,
-    tracker: &Arc<MemTracker>,
+    _tracker: &Arc<LayoutProbe>,
     creation: &Arc<dyn InputConstructionFactory>,
     state: &RuntimeState,
 ) {
-    operator.set_mem_tracker(tracker.clone());
     operator.set_construction_factory(creation.clone());
     operator.prepare().unwrap();
-    operator.bind_runtime_state(state).unwrap();
+    let binding = state
+        .query_memory()
+        .unwrap()
+        .clone()
+        .for_operator("Operator", None);
+    let instance = state.clone().with_query_memory(Some(binding));
+    operator.bind_runtime_state(&instance).unwrap();
 }
-fn slice(
+pub(in crate::exec::operators) fn slice(
     input: &Chunk,
     offset: usize,
     rows: usize,
@@ -349,7 +382,7 @@ fn slice(
         )
         .unwrap()
 }
-fn drain<O: Operator + ?Sized>(
+pub(in crate::exec::operators) fn drain<O: Operator + ?Sized>(
     operator: &mut TestDriver<'_, O>,
     _state: &RuntimeState,
 ) -> Vec<Chunk> {
@@ -362,16 +395,16 @@ fn drain<O: Operator + ?Sized>(
 #[test]
 fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributions() {
     let mut f = ordered_fixture();
-    let tracker = MemTracker::new_root("compiled-ordered-partial-real-input");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("compiled-ordered-partial-real-input");
+    tracker.reject_above(64 * 1024 * 1024);
+    f.input.attach_test_source(&tracker);
     let state = state(tracker.clone());
     let creation = construction(&tracker, &state);
     let session = session(&f);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(state.error_state());
-    control.bind_mem_tracker(tracker.clone());
-    let factory = CompiledAggregateProcessorFactory::try_new_ordered(
+    control.observe_allocations(tracker.clone());
+    let factory = AggregationOperatorFactory::try_new_ordered(
         f.program.clone(),
         f.partial,
         state.error_state(),
@@ -452,25 +485,19 @@ fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributi
         }
         assert!(!events.iter().any(|e| matches!(e, Event::Fail(_))));
     }
-    let grouped_factory = CompiledGroupedTopNProcessorFactory::try_new(
-        f.program.clone(),
-        f.grouped,
-        state.error_state(),
-    )
-    .unwrap();
-    let mut grouped_operator = grouped_factory.processor();
+    let grouped_factory =
+        GroupedTopNOperatorFactory::try_new(f.program.clone(), f.grouped, state.error_state())
+            .unwrap();
+    let mut grouped_operator = grouped_factory.create_operator();
     initialize(&mut grouped_operator, &tracker, &creation, &state);
     let mut grouped = TestDriver::new(&mut grouped_operator, &state);
     for chunk in partials {
         grouped.input_without_output(chunk).unwrap();
     }
     let intermediate = drain(&mut grouped, &state);
-    let final_factory = CompiledAggregateProcessorFactory::try_new(
-        f.program.clone(),
-        f.final_node,
-        state.error_state(),
-    )
-    .unwrap();
+    let final_factory =
+        AggregationOperatorFactory::try_new(f.program.clone(), f.final_node, state.error_state())
+            .unwrap();
     let mut final_operator = final_factory.create(1, 0);
     initialize(final_operator.as_mut(), &tracker, &creation, &state);
     let mut final_processor = TestDriver::new(final_operator.as_mut(), &state);
@@ -522,16 +549,16 @@ fn compiled_ordered_partial_uses_checked_scan_and_preserves_all_group_contributi
 #[test]
 fn compiled_ordered_partial_keeps_the_first_failure_and_releases_actual_groups() {
     let mut f = ordered_fixture();
-    let tracker = MemTracker::new_root("compiled-ordered-partial-first-failure");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("compiled-ordered-partial-first-failure");
+    tracker.reject_above(64 * 1024 * 1024);
+    f.input.attach_test_source(&tracker);
     let state = state(tracker.clone());
     let creation = construction(&tracker, &state);
     let session = session(&f);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(state.error_state());
-    control.bind_mem_tracker(tracker.clone());
-    let factory = CompiledAggregateProcessorFactory::try_new_ordered(
+    control.observe_allocations(tracker.clone());
+    let factory = AggregationOperatorFactory::try_new_ordered(
         f.program.clone(),
         f.partial,
         state.error_state(),
@@ -591,4 +618,4 @@ fn compiled_ordered_partial_keeps_the_first_failure_and_releases_actual_groups()
 }
 
 #[path = "compiled_ordered_scan_tests.rs"]
-mod scan_consumer_tests;
+pub(in crate::exec::operators) mod scan_consumer_tests;

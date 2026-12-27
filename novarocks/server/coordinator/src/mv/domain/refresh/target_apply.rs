@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral materialized-view target schema helpers.
+//! Connector-neutral materialized-view target schema helpers.
 
 #[cfg(test)]
 use novarocks_sql::{

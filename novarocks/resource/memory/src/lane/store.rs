@@ -32,14 +32,15 @@ pub const THREAD_ROLE_CAPACITY: u32 = 16;
 #[cfg(loom)]
 pub const THREAD_ROLE_CAPACITY: u32 = 1;
 pub const UNATTRIBUTED_RECORDS: u32 = THREAD_ROLE_CAPACITY * UNATTRIBUTED_SHARDS;
+/// The historical "funding" metric label identifies the query region.
 pub const REGION_LABELS: [&str; 2] = ["funding", "observation"];
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum RecordRegion {
-    Funding,
+    Query,
     Observation,
 }
 impl RecordRegion {
-    pub const ALL: [Self; 2] = [Self::Funding, Self::Observation];
+    pub const ALL: [Self; 2] = [Self::Query, Self::Observation];
     pub const fn index(self) -> usize {
         self as usize
     }
@@ -90,7 +91,7 @@ impl Region {
         }
     }
 }
-pub const fn funding_record_capacity(capacity: u32) -> u32 {
+pub const fn query_record_capacity(capacity: u32) -> u32 {
     (capacity - UNATTRIBUTED_RECORDS) / 2
 }
 #[cfg(not(loom))]
@@ -106,7 +107,7 @@ struct Segment {
 pub enum CoverageError {
     RecordStoreExhausted { region: RecordRegion },
     RecordStorageUnavailable,
-    AccountClosed,
+
     ScopeRefused,
     BindingUnavailable,
 }
@@ -128,10 +129,10 @@ macro_rules! store_initializer {
             regions: [
                 Region::new(
                     UNATTRIBUTED_RECORDS,
-                    UNATTRIBUTED_RECORDS + funding_record_capacity($capacity),
+                    UNATTRIBUTED_RECORDS + query_record_capacity($capacity),
                 ),
                 Region::new(
-                    UNATTRIBUTED_RECORDS + funding_record_capacity($capacity),
+                    UNATTRIBUTED_RECORDS + query_record_capacity($capacity),
                     $capacity,
                 ),
             ],
@@ -298,6 +299,7 @@ impl RecordStore {
     /// Confirms reclamation of this exact, previously owner-dropped generation.
     /// A collector may already have reclaimed and reused it. Queue serialization
     /// ensures a claimed record is fully reclaimed before this returns true.
+    #[cfg(test)]
     pub(crate) fn reclaim_exact(&self, reference: RecordRef) -> bool {
         let _draining = self.draining.lock().unwrap();
         !matches!(self.reclaim_reference(reference), ReclaimResult::Pending)
@@ -469,10 +471,10 @@ impl RecordStore {
     /// Samples atomic fields over the occupied prefix; no coherent heap snapshot
     /// is implied. Immortal unattributed records are included exactly once.
     pub fn records(&self) -> impl Iterator<Item = (RecordRef, &LaneRecord)> {
-        let funding = &self.regions[RecordRegion::Funding.index()];
+        let query = &self.regions[RecordRegion::Query.index()];
         let observation = &self.regions[RecordRegion::Observation.index()];
         (0..UNATTRIBUTED_RECORDS)
-            .chain(funding.start..funding.published.load(Ordering::Acquire))
+            .chain(query.start..query.published.load(Ordering::Acquire))
             .chain(observation.start..observation.published.load(Ordering::Acquire))
             .filter_map(|index| {
                 let record = self.record_at(index)?;
@@ -675,7 +677,7 @@ mod exact_reclaim_tests {
 mod region_tests {
     use super::*;
     #[test]
-    fn observation_exhaustion_never_borrows_funding_and_reclaim_preserves_region() {
+    fn observation_exhaustion_never_borrows_query_records_and_reclaim_preserves_region() {
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
         let a = store
             .acquire(1, ResponsibilityClass::Query, RecordRegion::Observation)
@@ -692,12 +694,9 @@ mod region_tests {
             }
         );
         let f = store
-            .acquire(4, ResponsibilityClass::Query, RecordRegion::Funding)
+            .acquire(4, ResponsibilityClass::Query, RecordRegion::Query)
             .unwrap();
-        assert_eq!(
-            store.store().region_snapshot(RecordRegion::Funding).active,
-            1
-        );
+        assert_eq!(store.store().region_snapshot(RecordRegion::Query).active, 1);
         let old = a.reference();
         drop(a);
         assert_eq!(store.store().reclaim(16), 1);
@@ -717,7 +716,7 @@ mod region_tests {
     fn boundary_segment_is_shared_without_replacing_issued_record_addresses() {
         let store = RecordStorePin::owned(UNATTRIBUTED_RECORDS + 4);
         let f = store
-            .acquire(1, ResponsibilityClass::Query, RecordRegion::Funding)
+            .acquire(1, ResponsibilityClass::Query, RecordRegion::Query)
             .unwrap();
         let address = std::ptr::from_ref(f.record());
         let o = store
@@ -731,21 +730,6 @@ mod region_tests {
         assert_eq!(
             store.store().region_for(o.reference().index),
             Some(RecordRegion::Observation)
-        );
-    }
-    #[test]
-    fn active_owner_configuration_fits_only_the_funding_region() {
-        let capacity = funding_record_capacity(MAX_RECORDS);
-        let mut config = crate::AuthorityConfig::new(1024, 1024, 0);
-        config.max_active_owners = capacity;
-        assert!(config.validate().is_ok());
-        config.max_active_owners = capacity + 1;
-        assert_eq!(
-            config.validate(),
-            Err(crate::ConfigError::OwnersExceedFundingRecords {
-                owners: capacity + 1,
-                funding_records: capacity
-            })
         );
     }
 }

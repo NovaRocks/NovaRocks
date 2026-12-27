@@ -48,7 +48,7 @@ use std::{
 
 pub(in crate::scenarios) const READER: &str =
     novarocks_observation_markers::ObservationAction::ReaderMarker.as_str();
-pub(super) const GRPC: &str =
+pub(in crate::scenarios) const GRPC: &str =
     novarocks_observation_markers::ObservationAction::TaskProtocol.as_str();
 pub(super) const MATERIAL: &str =
     novarocks_observation_markers::ObservationAction::CatalogMaterialization.as_str();
@@ -83,6 +83,7 @@ pub(in crate::scenarios) struct Spec {
     pub observations: Vec<(usize, &'static str)>,
     pub faults: Vec<(usize, &'static str)>,
     pub fe_launch: usize,
+    split_windows: bool,
     pub be_launch: [usize; 3],
 }
 impl Spec {
@@ -94,9 +95,15 @@ impl Spec {
                 .collect(),
             faults: vec![],
             fe_launch: 0,
+            split_windows: false,
             be_launch: [0; 3],
         }
     }
+    pub(super) fn with_split_windows(mut self) -> Self {
+        self.split_windows = true;
+        self
+    }
+
     pub fn on_backend(mut self, index: usize, action: &'static str) -> Self {
         self.observations.push((index, action));
         self
@@ -231,6 +238,13 @@ impl Owner {
                 );
             }
             let token = plan.fresh_domain_secret()?;
+            if spec.split_windows {
+                add(
+                    &mut launches.get_mut(&fe).unwrap().1,
+                    "control-rpc",
+                    json!({"token":token, "action":"observe", "barrier":null}),
+                );
+            }
             let mut unique = BTreeSet::new();
             for &(index, action) in &spec.observations {
                 ensure!(
@@ -309,12 +323,12 @@ impl Owner {
                     &[
                         "novarocks-server",
                         "novarocks-coordinator",
-                        "novarocks-native-adapter",
+                        "novarocks-dev-controls",
                     ][..]
                 } else {
                     &[
                         "novarocks-server",
-                        "novarocks-native-adapter",
+                        "novarocks-worker-server",
                         "novarocks-worker",
                         "novarocks-execution",
                     ][..]
@@ -525,7 +539,7 @@ fn public_error_successor_fence<T>(
     Ok(())
 }
 
-fn settle_statement_observation(
+pub(in crate::scenarios) fn settle_statement_observation(
     context: &mut ScenarioContext,
     observation: &QueryLifecycleStatementObservation,
     sql_succeeded: bool,
@@ -541,7 +555,7 @@ fn settle_statement_observation(
             .drain_query_lifecycle_statement_binding(observation, deadline);
         with_cleanup(observed, drained)
     } else {
-        // A failed attempt may have no release-contribution snapshot. This only
+        // A failed attempt may have no node execution diagnostic snapshot. This only
         // validates and releases its journal; SQL/actor/resource owners prove exit.
         context
             .handle()
@@ -811,15 +825,15 @@ mod tests {
     use super::super::{
         AccessDomainCacheIsolation, CatalogFeRestartCache, CatalogReadWriteRuntime,
         CatalogReadyLifecycle, CatalogVersionDrain, DistributedReaderCancel,
-        DistributedReaderKillConnection, MultiSplitDop, StaticCredentialGeneration, TypedReadData,
-        VendedRestReadWritePem,
+        DistributedReaderKillConnection, IcebergScanData, MultiSplitDop,
+        StaticCredentialGeneration, VendedRestReadWritePem,
     };
 
     #[test]
     fn every_connector_scene_fits_the_declaration_byte_bound() {
         let recipes = [
             MultiSplitDop::control_recipe(),
-            TypedReadData::control_recipe(),
+            IcebergScanData::control_recipe(),
             DistributedReaderCancel::control_recipe(),
             DistributedReaderKillConnection::control_recipe(),
             CatalogVersionDrain::control_recipe(),
@@ -909,7 +923,7 @@ mod tests {
         );
         assert_eq!(
             specs[5].faults,
-            vec![(1, "establish-participation-ack-drop")]
+            vec![(1, "node-execution-creation-header-ack-drop")]
         );
         assert!(
             specs[5]
@@ -940,16 +954,16 @@ mod tests {
     #[test]
     fn declaration_byte_overflow_fails_before_owner_publication() {
         use novarocks_dev_controls::QueryLifecycleFaultKind::{
-            CreateTaskAckDrop, EstablishParticipationAckDrop, RootTaskExecutionFailureBeforeData,
-            RuntimeFilterContributionAckDrop, RuntimeFilterFeedbackContractDigestCorrupt,
-            TaskStatusSubscriptionDrop,
+            CreateTaskAckDrop, NodeExecutionCreationHeaderAckDrop,
+            RootTaskExecutionFailureBeforeData, RuntimeFilterContributionAckDrop,
+            RuntimeFilterFeedbackContractDigestCorrupt, TaskStatusSubscriptionDrop,
         };
 
         let owner = Owner::default();
         let observations = [READER, GRPC, MATERIAL, LIFECYCLE, HOLD, FAILURE];
         let faults = [
             CreateTaskAckDrop,
-            EstablishParticipationAckDrop,
+            NodeExecutionCreationHeaderAckDrop,
             RootTaskExecutionFailureBeforeData,
             RuntimeFilterContributionAckDrop,
             RuntimeFilterFeedbackContractDigestCorrupt,

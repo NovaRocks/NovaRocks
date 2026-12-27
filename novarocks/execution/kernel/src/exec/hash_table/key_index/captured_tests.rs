@@ -19,6 +19,8 @@
 //! repeated loans; no test hook or private representation is required.
 
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::datatypes::Field;
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use novarocks_functions::KernelFailure;
@@ -289,7 +291,7 @@ fn captured_hash(
     spec: &KeySpec,
     input: &KeyInput,
     policy: &LocalHashPolicy,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     owner: &dyn InputConstructionOwner,
 ) -> LocalHashBatch {
     let loan = PreparedKeyBatch::from_captured(

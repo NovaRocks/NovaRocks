@@ -250,7 +250,3 @@ fn prepare_frozen_writer_aggregate_core<H>(
     work.finish()?;
     result
 }
-
-#[cfg(test)]
-#[path = "frozen_writer_preparation_tests.rs"]
-mod tests;

@@ -49,3 +49,13 @@ SELECT
     ) AS sum_all
 FROM ${case_db}.t_analytic_range_unbounded_following_full_partition
 ORDER BY grp, ord_key, v;
+
+SELECT k, nth_value(k,1) OVER forward_keys AS asc_first,
+       sum(k) OVER forward_keys AS asc_sum,
+       nth_value(k,1) OVER reverse_keys AS desc_first,
+       sum(k) OVER reverse_keys AS desc_sum
+FROM (SELECT DISTINCT IF(ord_key=3,5,ord_key) AS k
+      FROM ${case_db}.t_analytic_range_unbounded_following_full_partition) keys_input
+WINDOW forward_keys AS (ORDER BY k RANGE BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING),
+       reverse_keys AS (ORDER BY k DESC NULLS FIRST RANGE BETWEEN 1 PRECEDING AND UNBOUNDED FOLLOWING)
+ORDER BY k;

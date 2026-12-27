@@ -32,15 +32,13 @@ const STATE_RECORD: &str = "novarocks.doc.v2.record.novarocks.mv.aggregate-state
 const HEALTHY_TOKEN: &str = "withdrawal-healthy";
 const HEALTHY_PHASE: &str = "aggregate-state-committed";
 
-const SUMMARY_TOKEN: &str = "omit-original-state-summary";
-
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Case {
     Reuse,
     ForceFull,
     ScanCost,
     Healthy,
-    MissingSummary,
+    Incremental,
 }
 
 impl Case {
@@ -50,7 +48,7 @@ impl Case {
             Self::ForceFull => "forced",
             Self::ScanCost => "cost",
             Self::Healthy => "healthy",
-            Self::MissingSummary => "no_summary",
+            Self::Incremental => "incremental",
         }
     }
     fn source(self) -> &'static str {
@@ -59,7 +57,7 @@ impl Case {
             Self::ForceFull => "forced_orders",
             Self::ScanCost => "cost_orders",
             Self::Healthy => "healthy_orders",
-            Self::MissingSummary => "no_summary_orders",
+            Self::Incremental => "incremental_orders",
         }
     }
     fn target(self) -> &'static str {
@@ -68,7 +66,7 @@ impl Case {
             Self::ForceFull => "forced_mv",
             Self::ScanCost => "cost_mv",
             Self::Healthy => "healthy_mv",
-            Self::MissingSummary => "no_summary_mv",
+            Self::Incremental => "incremental_mv",
         }
     }
     fn refresh(self) -> String {
@@ -105,9 +103,6 @@ pub(super) fn fault_specs(cluster_size: usize) -> Vec<StatementSpec> {
         .collect()
 }
 
-pub(super) fn summary_grant() -> novarocks_dev_controls::session::DomainGrant {
-    control_plan::omit_state_summary(CATALOG, NS, Case::MissingSummary.target(), SUMMARY_TOKEN)
-}
 pub(super) fn healthy_grant(root: &Path) -> Result<novarocks_dev_controls::session::DomainGrant> {
     let hold = healthy_hold(root);
     fs::create_dir_all(&hold)?;
@@ -141,7 +136,7 @@ struct PreparedCase {
 
 pub(super) struct PreparedCases {
     missing: [PreparedCase; 3],
-    summary: PreparedCase,
+    incremental: PreparedCase,
     healthy: PreparedCase,
 }
 
@@ -181,7 +176,7 @@ pub(super) fn prepare(
                 Some(faults.take(2)?),
             )?,
         ],
-        summary: prepare_case(context, conn, rest, proxy, Case::MissingSummary, None)?,
+        incremental: prepare_case(context, conn, rest, proxy, Case::Incremental, None)?,
         healthy: prepare_case(context, conn, rest, proxy, Case::Healthy, None)?,
     })
 }
@@ -379,7 +374,7 @@ pub(super) fn verify(
     for prepared in cases.missing {
         conn = verify_missing(context, conn, rest, proxy, row_reader, objects, prepared)?;
     }
-    verify_missing_summary(context, &mut conn, rest, proxy, cases.summary)?;
+    verify_incremental(context, &mut conn, rest, proxy, cases.incremental)?;
     verify_healthy(context, conn, rest, proxy, cases.healthy)
 }
 
@@ -430,7 +425,7 @@ fn verify_missing(
         &[("west", HISTORY_ROWS, history_total())],
         case.label(),
     )?;
-    let mut successor = restart_with_empty_store(context, conn)?;
+    let mut successor = restart_after_fe_exit(context, conn)?;
     let cost = case == Case::ScanCost;
     let complete = case != Case::Reuse;
     let endpoint = if cost {
@@ -573,7 +568,7 @@ fn verify_missing(
     Ok(successor)
 }
 
-fn verify_missing_summary(
+fn verify_incremental(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
     rest: &str,
@@ -588,43 +583,6 @@ fn verify_missing_summary(
         plan.iter()
             .any(|(line,)| line == "Aggregate state write: Incremental")
     );
-    let (terminal, pages) = observe_refresh(conn, &sql);
-    let failure = terminal.expect_err("missing T withdrawal summary must fail");
-    let error = mv_public_error(&failure)?;
-    ensure!(
-        error
-            .message
-            .contains("Aggregate MV computation lacks withdrawal verification for the state table"),
-        "unexpected failure: {error:?}"
-    );
-    let marker = format!(
-        "{} catalog={CATALOG} namespace={NS} mv={} token={SUMMARY_TOKEN}",
-        novarocks_observation_markers::MV_AGGREGATE_STATE_SUMMARY_OMITTED,
-        prepared.case.target()
-    );
-    ensure!(
-        context
-            .handle()
-            .fe_log_contents()?
-            .matches(marker.as_str())
-            .count()
-            == 1
-    );
-    before.require(observation(proxy, &prepared)?, 0, 0)?;
-    let requests = proxy.request_observations()?;
-    let trace = &requests[before.requests..];
-    for table in [&prepared.state, &prepared.storage] {
-        ensure!(trace.iter().all(|e|!matches!(&e.event,CatalogRequestEvent::Received{method,path,..} if method=="POST" && path.ends_with(&format!("/namespaces/{NS}/tables/{table}")))));
-    }
-    ensure!(
-        prepared.old_s == load_metadata(context, rest, NS, &prepared.storage)?
-            && prepared.old_t == load_metadata(context, rest, NS, &prepared.state)?
-    );
-    write_json(
-        &prepared.artifact,
-        "02-omitted-summary.json",
-        &json!({"marker":marker,"plan":plan,"terminal":pages,"requests":trace}),
-    )?;
     conn.execute(&sql)?;
     before.require(observation(proxy, &prepared)?, 1, 1)?;
     let state = load_metadata(context, rest, NS, &prepared.state)?;
@@ -698,8 +656,7 @@ fn verify_healthy(
     context.handle().kill_fe()?;
     expect_refresh_failure_after_fe_exit(context, original, "reap healthy A while withholding S")?;
     trigger.remove()?;
-    context.handle().remove_stopped_fe_state_store()?;
-    restart_coordinator(context, "start healthy B with an empty StateStore")?;
+    restart_coordinator(context, "start healthy B against the same lake")?;
     let mut successor = connect(context)?;
     let b_before = observation(proxy, &prepared)?;
     let terminal = query(
@@ -855,14 +812,10 @@ fn cancel_window(
     Ok(to)
 }
 
-fn restart_with_empty_store(context: &mut ScenarioContext, conn: SqlSession) -> Result<SqlSession> {
+fn restart_after_fe_exit(context: &mut ScenarioContext, conn: SqlSession) -> Result<SqlSession> {
     drop(conn);
     context.handle().kill_fe()?;
-    context.handle().remove_stopped_fe_state_store()?;
-    restart_coordinator(
-        context,
-        "restart B from external T and S with no saved StateStore",
-    )?;
+    restart_coordinator(context, "restart B from external T and S")?;
     connect(context)
 }
 
@@ -1039,100 +992,4 @@ fn qualified(table: &str) -> String {
 fn write_json(root: &Path, name: &str, value: &Value) -> Result<()> {
     fs::write(root.join(name), serde_json::to_vec_pretty(value)?)?;
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use arrow_array::{ArrayRef, Int64Array};
-    use arrow_schema::DataType;
-    use novarocks_builtin_functions::builtin_engine_function_catalog;
-    use novarocks_functions::AggregateMaintenanceContract;
-    use novarocks_functions::AggregateMaintenanceError;
-    use novarocks_functions::AggregateMaintenanceValue;
-    use novarocks_functions::AggregateNumericResult;
-    use novarocks_functions::AggregateStateInconsistency;
-    use novarocks_functions::FunctionArgument;
-    use novarocks_functions::FunctionBindingRequest;
-    use novarocks_functions::FunctionKind;
-    use novarocks_functions::FunctionValueType;
-    use novarocks_functions::KernelEvaluationControl;
-    use novarocks_functions::KernelFailure;
-    use novarocks_scalar_types::{
-        CompileControlError, CompilePhase, DecimalOverflowPolicy, PureCompileControl,
-    };
-    use std::{sync::Arc, time::Duration};
-
-    struct Control;
-
-    impl PureCompileControl for Control {
-        fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-            Ok(())
-        }
-    }
-
-    impl KernelEvaluationControl for Control {
-        fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
-            Ok(())
-        }
-
-        fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-            panic!("the aggregate maintenance owner does not wait")
-        }
-    }
-
-    #[test]
-    fn t_side_excess_retraction_precedes_group_retirement() {
-        let values = Arc::new(Int64Array::from(vec![30, 7])) as ArrayRef;
-        let amount = AggregateMaintenanceValue::try_new(&values, 0).unwrap();
-        let distinct_amount = AggregateMaintenanceValue::try_new(&values, 1).unwrap();
-        let args = [FunctionArgument::Value {
-            value_type: FunctionValueType::new(DataType::Int64, true),
-            constant: None,
-        }];
-        for (name, visible) in [
-            ("count", AggregateNumericResult::Count(1)),
-            ("sum", AggregateNumericResult::BigInt(Some(30))),
-        ] {
-            let binding = builtin_engine_function_catalog()
-                .resolve_bound_user(
-                    name,
-                    FunctionKind::Aggregate,
-                    FunctionBindingRequest {
-                        arguments: &args,
-                        logical_argument_count: 1,
-                        expected_result_type: None,
-                    },
-                    &Control,
-                )
-                .unwrap();
-            let owner = AggregateMaintenanceContract::for_binding(
-                &binding,
-                false,
-                DecimalOverflowPolicy::ReportError,
-                None,
-            )
-            .unwrap();
-            let mut seed = owner.numeric_delta().unwrap();
-            seed.add(Some(amount), 1, &Control).unwrap();
-            let old = seed
-                .apply(owner.numeric_empty_state().unwrap(), 0, 1)
-                .unwrap();
-            let mut signed = owner.numeric_delta().unwrap();
-            signed.add(Some(amount), -2, &Control).unwrap();
-            signed.add(Some(distinct_amount), 1, &Control).unwrap();
-            // The proposed 1 + 1 - 2 == 0 group count could retire the group.
-            // The original arithmetic must verify both old withdrawals first.
-            assert_eq!(
-                signed.apply(old, 1, 0),
-                Err(AggregateMaintenanceError::Inconsistent(
-                    AggregateStateInconsistency::ExcessRetraction {
-                        required: 2,
-                        available: 1
-                    },
-                )),
-                "{name} must retain the proved excess retraction"
-            );
-            assert_eq!(owner.finish_numeric(old, 1).unwrap(), visible);
-        }
-    }
 }

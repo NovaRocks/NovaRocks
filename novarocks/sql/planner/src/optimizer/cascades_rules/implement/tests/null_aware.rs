@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::common::naa::NaaAuthorFacts;
+use arrow::datatypes::DataType;
 use novarocks_scalar_types::FunctionValueType;
 
 fn intern(arena: &mut ScalarArena, node: ScalarNode, ty: DataType, nullable: bool) -> ScalarId {
@@ -137,6 +138,7 @@ fn authored(
         })
         .unwrap_or(comparison);
     LogicalJoinOp {
+        output_columns: None,
         join_type: JoinKind::NullAwareLeftAnti,
         condition: Some(predicate),
         naa_author: Some(NaaAuthorFacts {
@@ -151,6 +153,7 @@ fn missing_author_is_not_reconstructed_from_orientable_equalities() {
     let mut arena = ScalarArena::new();
     let c = comparison(&mut arena);
     let op = LogicalJoinOp {
+        output_columns: None,
         join_type: JoinKind::NullAwareLeftAnti,
         condition: Some(c),
         naa_author: None,

@@ -25,8 +25,14 @@ pub(crate) mod write_sink;
 
 use std::sync::Arc;
 
-use novarocks_query::cancellation::QueryCancellationView;
-use novarocks_sql::compiler::{SqlAnalyzeRequest, SqlCancellationObservation};
+use novarocks_query::{
+    cancellation::QueryCancellationView,
+    session_error::QueryServiceError,
+    statement_workers::{WorkerRequirement, WorkerWaitError},
+};
+use novarocks_sql::compiler::{
+    OptimizerWorkerCount, SqlAnalyzeRequest, SqlCancellationObservation, SqlRuleStatisticsObserver,
+};
 
 #[derive(Clone)]
 pub(crate) struct QueryCancellationObservation {
@@ -51,6 +57,30 @@ pub fn sql_cancellation_observation(
     Arc::new(QueryCancellationObservation::new(view))
 }
 
+/// Wait for the workers a statement needs and return the count it is costed
+/// for. Call it after binding and before the planning limit starts.
+pub(crate) async fn wait_for_workers(
+    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
+) -> Result<OptimizerWorkerCount, QueryServiceError> {
+    let workers = execution
+        .workers()
+        .ready(WorkerRequirement::Configured)
+        .await?;
+    Ok(OptimizerWorkerCount::new(Some(workers)))
+}
+
+/// The current worker count, for statements that describe a plan without
+/// running it.
+pub(crate) fn current_worker_count(
+    execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
+) -> Result<OptimizerWorkerCount, QueryServiceError> {
+    let workers = execution
+        .workers()
+        .current()
+        .map_err(WorkerWaitError::Topology)?;
+    Ok(OptimizerWorkerCount::new(workers))
+}
+
 /// Borrow the original statement's control and path fold allocation authority.
 pub(crate) fn sql_compile_control_from_execution(
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
@@ -59,6 +89,7 @@ pub(crate) fn sql_compile_control_from_execution(
         execution.deadline(),
         sql_cancellation_observation(execution.cancellation().clone()),
     );
+    let control = report_rule_statistics(control, execution.rule_statistics_observer().cloned());
     let control = match execution.fold_dependency_observer() {
         Some(observer) => control.with_fold_dependency_observer(Arc::clone(observer)),
         None => control,
@@ -79,7 +110,7 @@ pub(crate) fn sql_compile_control_from_execution(
 }
 
 struct ConnectorCancellationObservation {
-    stop: novarocks_connector_api::connector::ConnectorStopView,
+    stop: novarocks_resource_api::stop::StopToken,
 }
 
 impl SqlCancellationObservation for ConnectorCancellationObservation {
@@ -99,6 +130,29 @@ pub(crate) fn sql_compile_control_from_connector_request(
             stop: context.stop().clone(),
         }),
     )
+}
+
+/// Planning for a connector-prepared statement observes the original statement
+/// itself, whose planning limit starts after the connector request was made.
+pub(crate) fn sql_compile_control_from_statement(
+    context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    cancellation: &QueryCancellationView,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    let control = novarocks_sql::compiler::SqlCompileControl::new(
+        Some(context.deadline()),
+        sql_cancellation_observation(cancellation.clone()),
+    );
+    report_rule_statistics(control, cancellation.rule_statistics_observer())
+}
+
+fn report_rule_statistics(
+    control: novarocks_sql::compiler::SqlCompileControl,
+    observer: Option<Arc<SqlRuleStatisticsObserver>>,
+) -> novarocks_sql::compiler::SqlCompileControl {
+    match observer {
+        Some(observer) => control.with_rule_statistics_observer(observer),
+        None => control,
+    }
 }
 
 #[allow(
@@ -125,19 +179,18 @@ pub(crate) struct QueryPlanningInputs<'a> {
 #[cfg(test)]
 mod tests {
     use super::sql_compile_control_from_connector_request;
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     use std::time::{Duration, Instant};
 
     #[test]
     fn connector_compile_projection_observes_the_same_stop_and_deadline() {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let deadline = Instant::now() + Duration::from_secs(60);
         let context = ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            1,
-            1,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -154,9 +207,7 @@ mod tests {
         let expired = Instant::now() - Duration::from_secs(1);
         let context = ConnectorRequestContext::try_new(
             expired,
-            ConnectorStopOwner::new().view(),
-            1,
-            1,
+            StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -174,7 +225,6 @@ mod dependency_projection_tests {
     use super::sql_compile_control_from_execution;
     use novarocks_query::{
         admitted_query_context::QueryExecutionContext,
-        api::WorkerTopologySnapshot,
         cancellation::{QueryCancellationReason, QueryCancellationSource},
     };
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
@@ -191,7 +241,7 @@ mod dependency_projection_tests {
         let deadline = Instant::now() + Duration::from_secs(60);
         let context = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(3),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             Some(deadline),
             cancellation.view(),
             SessionOptimizerSettings::default(),
@@ -209,5 +259,69 @@ mod dependency_projection_tests {
             control.checkpoint(CompilePhase::CarrierPreflight, 0),
             Err(CompileControlError::Cancelled)
         );
+    }
+
+    /// ANALYZE plans under a stop source of its own.
+    #[tokio::test]
+    async fn a_computation_reports_its_rules_to_the_original_statement() {
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query::{
+            query_control::QueryApplicationControl,
+            session_control::{QueryControlService, SessionIdentity},
+        };
+        use novarocks_query_admission::AdmissionConfig;
+        use novarocks_query_results::ResultWindowClass;
+        let service = QueryControlService::new(Arc::new(QueryApplicationControl::default()));
+        let session = service
+            .register_session(SessionIdentity::client_statement(
+                service.mint_client_query_id(),
+                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
+            ))
+            .unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        workload.admission.open();
+        let owner = service
+            .begin_queued_governed_query_statement_with_result(
+                session.token(),
+                &workload.clone(),
+                None,
+                None,
+                None,
+                ResultWindowClass::Local,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
+            )
+            .await
+            .unwrap();
+        let context = |cancellation| {
+            QueryExecutionContext::new(
+                novarocks_cluster_types::ClusterRole::Coordinator,
+                novarocks_query::statement_workers::testkit::statement_workers(0),
+                None,
+                cancellation,
+                SessionOptimizerSettings::default(),
+                novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+            )
+        };
+        let executions = || -> u64 {
+            let totals = service.optimizer_rule_totals().unwrap().snapshot();
+            totals.iter().map(|(_, record)| record.executions).sum()
+        };
+        let plan = |execution: &QueryExecutionContext| {
+            let before = executions();
+            crate::query_execution::tests::complete_observed_fixture(
+                &[&crate::fixtures::functions::Value],
+                "SELECT a FROM (VALUES 1, 2) AS t(a) ORDER BY a LIMIT 1",
+                SessionOptimizerSettings::default(),
+                sql_compile_control_from_execution(execution),
+            );
+            executions() - before
+        };
+        let statement = context(owner.query_cancellation());
+        let stop = QueryCancellationSource::new();
+        assert!(plan(&statement) > 0);
+        assert_eq!(plan(&context(stop.view())), 0);
+        assert!(plan(&context(stop.view()).with_rule_statistics_of(&statement)) > 0);
+        let _ = owner.protocol_fail();
     }
 }

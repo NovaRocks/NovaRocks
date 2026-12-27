@@ -27,7 +27,21 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use novarocks_execution_types::{TaskIdentity, TaskState, TaskStatus};
 
-use super::error::TaskExecutionError;
+/// The frozen declaration cannot define a completion predicate.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WriteMembershipError {
+    NoWriters,
+    NoSources,
+}
+impl std::fmt::Display for WriteMembershipError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::NoWriters => "a distributed write declares no writer task",
+            Self::NoSources => "a declared summary kind has no source task",
+        })
+    }
+}
+impl std::error::Error for WriteMembershipError {}
 
 /// Whether this attempt's declared writers and summary sources completed, and
 /// why not when they did not.
@@ -128,20 +142,16 @@ impl WriteCompletionTracker {
         root_finish: TaskIdentity,
         writers: impl IntoIterator<Item = TaskIdentity>,
         summary_sources: PerKind<BTreeSet<TaskIdentity>>,
-    ) -> Result<Self, TaskExecutionError> {
+    ) -> Result<Self, WriteMembershipError> {
         let writers: BTreeSet<TaskIdentity> = writers.into_iter().collect();
         if writers.is_empty() {
-            return Err(TaskExecutionError::Schedule(
-                "a distributed write declares no writer task".to_owned(),
-            ));
+            return Err(WriteMembershipError::NoWriters);
         }
         if summary_sources
             .iter()
             .any(|(_, sources)| sources.is_empty())
         {
-            return Err(TaskExecutionError::Schedule(
-                "a declared summary kind has no source task".to_owned(),
-            ));
+            return Err(WriteMembershipError::NoSources);
         }
         let pending_writers = writers
             .iter()
@@ -258,7 +268,7 @@ impl WriteCompletionTracker {
 #[cfg(test)]
 mod tests {
     use super::{PerKind, SummaryKind, WriteCompletionTracker, WriteVerdict};
-    use crate::error::TaskExecutionError;
+
     use novarocks_cluster_types::WorkerProcessId;
     use novarocks_execution_types::{
         AbortCause, CancelReason, TaskIdentity, TaskOutputFacts, TaskState, TaskStatus,
@@ -445,12 +455,12 @@ mod tests {
         );
 
         tracker.observe_status(&status(writer_one, 2, TaskState::Finished));
-        tracker.observe_status(&status(writer_two, 2, TaskState::Flushing));
+        tracker.observe_status(&status(writer_two, 2, TaskState::Running));
         assert_eq!(
             tracker.execution_verdict(false),
             WriteVerdict::TaskNotFinished {
                 task: writer_two,
-                state: TaskState::Flushing,
+                state: TaskState::Running,
                 summary_kind: None,
             }
         );
@@ -553,7 +563,7 @@ mod tests {
         let root = identity(1, 3, crate::test_support::backend(11));
         assert!(matches!(
             WriteCompletionTracker::try_new(root, [], PerKind::empty()),
-            Err(TaskExecutionError::Schedule(_))
+            Err(super::WriteMembershipError::NoWriters)
         ));
     }
 
@@ -606,7 +616,6 @@ mod tests {
         for state in [
             TaskState::Planned,
             TaskState::Running,
-            TaskState::Flushing,
             TaskState::Canceling,
             TaskState::Aborting,
             TaskState::Failing,
@@ -705,7 +714,7 @@ mod tests {
             sources.insert(kind, BTreeSet::new());
             assert!(matches!(
                 WriteCompletionTracker::try_new(root, [writer], sources),
-                Err(TaskExecutionError::Schedule(_)),
+                Err(super::WriteMembershipError::NoSources),
             ));
         }
         let mut tracker =

@@ -21,6 +21,7 @@
 //! transport activity and survives cancellation until that activity exits.
 //! Neither state lock is held across a transport or observer callback.
 
+// Design: ADR-0363 (docs/adr/ADR-0363-let-exchange-receivers-bound-delivery.md)
 // Design: ADR-0311 (docs/adr/ADR-0311-fund-complete-exchange-unit-byte-ranges.md)
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, VecDeque};
@@ -31,16 +32,16 @@ use std::time::Duration;
 use bytes::Bytes;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::QueryExecutionId;
-use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeBacklog, ExchangeBatchRange, ExchangeEnd, ExchangeStreamFacts,
     ExchangeUnitCloseDisposition, ExchangeUnitRange, ExchangeUnitSequence,
 };
-use novarocks_execution_types::ordered_retained_stream::{
+use novarocks_execution_types::failure::{FailureClass, FailureFact, FailureProjection};
+use novarocks_execution_types::stream::{
     PublishedStreamRange, RetainedStreamSnapshot, StreamError,
 };
 use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeStreamIdentity};
-use tokio_util::sync::CancellationToken;
+use novarocks_resource_api::stop::StopSource;
 
 use crate::runtime::endpoint::RuntimeEndpoint;
 use crate::runtime::observable::Observable;
@@ -50,12 +51,13 @@ use super::ExchangeFrameTransmitter;
 use super::exchange::ExchangeNormalCloseAccepted;
 #[cfg(novarocks_dev_controls)]
 use super::exchange::ExchangeSendTestPhase;
-use super::exchange_retained_payload::{ExchangeRetainedPayload, SendBufferObligation};
+use super::exchange_retained_payload::{ExchangeRetainedPayload, SendBufferCharge};
 use super::exchange_unit::{
     EXCHANGE_ROUTE_FAILURE_STOP, ExchangeCallActivity, ExchangeCallMemory, ExchangeCallOutcome,
     ExchangeDeliverySizing, ExchangeDemandCallOutcome, ExchangeDemandEntry,
-    ExchangeDemandOperation, ExchangeGrantNotice, ExchangeUnitFrame, ExchangeUnitPayload,
-    ExchangeUnitReceiverFrame,
+    ExchangeDemandOperation, ExchangeGrantNotice, ExchangeGrantRegistration, ExchangeGrantWake,
+    ExchangeUnitFrame, ExchangeUnitPayload, ExchangeUnitReceiverFrame, isolated, supervised,
+    unexpected_exit,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -63,7 +65,6 @@ pub enum ExchangeUnitSenderError {
     InvalidLimits,
     InvalidStream,
     EmptyPayload,
-    UnitTooLarge,
     Stopped,
     AfterEnd,
     RetentionBacking(SharedDomainFailure),
@@ -81,7 +82,6 @@ impl fmt::Display for ExchangeUnitSenderError {
                 f.write_str("exchange sender count does not cover its exact stream")
             }
             Self::EmptyPayload => f.write_str("exchange data unit must contain wire bytes"),
-            Self::UnitTooLarge => f.write_str("exchange Unit exceeds its transport message bound"),
             Self::Stopped => f.write_str("exchange stream sender has stopped"),
             Self::AfterEnd => f.write_str("exchange stream cannot publish after End"),
             Self::RetentionBacking(error) => error.fmt(f),
@@ -100,7 +100,6 @@ impl FailureProjection for ExchangeUnitSenderError {
             _ => {}
         }
         let class = match self {
-            Self::UnitTooLarge => FailureClass::Resource,
             Self::Stopped => FailureClass::Control,
             _ => FailureClass::Invariant,
         };
@@ -181,27 +180,28 @@ impl ScheduleState {
 /// Instantiate once per execution process. Queued streams own no shared permit.
 pub struct ExchangeUnitSendScheduler {
     max_calls_per_peer: usize,
-    max_unit_bytes: usize,
     state: Mutex<ScheduleState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
 }
 
-impl ExchangeUnitSendScheduler {
-    pub fn max_unit_bytes(&self) -> usize {
-        self.max_unit_bytes
-    }
+fn scheduler_corruption() -> ! {
+    novarocks_process_stop::stop(
+        novarocks_process_stop::Category::SharedCorruption,
+        "exchange_send_scheduler",
+        "shared scheduling state update failed",
+    )
+}
 
+impl ExchangeUnitSendScheduler {
     pub fn try_new(
         max_calls_per_peer: usize,
-        max_unit_bytes: usize,
         observation: Option<novarocks_memory::lane::LaneShards>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
-        if max_calls_per_peer == 0 || max_unit_bytes == 0 {
+        if max_calls_per_peer == 0 {
             return Err(ExchangeUnitSenderError::InvalidLimits);
         }
         Ok(Arc::new(Self {
             max_calls_per_peer,
-            max_unit_bytes,
             observation,
             state: Mutex::new(ScheduleState {
                 bytes: 0,
@@ -218,7 +218,7 @@ impl ExchangeUnitSendScheduler {
     }
 
     pub fn snapshot(&self) -> ExchangeSendActivitySnapshot {
-        let state = self.state.lock().expect("exchange unit scheduler lock");
+        let state = self.state.lock().unwrap_or_else(|_| scheduler_corruption());
         ExchangeSendActivitySnapshot {
             bytes: state.bytes,
             calls: state.calls,
@@ -238,7 +238,10 @@ impl ExchangeUnitSendScheduler {
     }
 
     fn update_state<T>(&self, step: impl FnOnce(&mut ScheduleState) -> T) -> T {
-        let update = || step(&mut self.state.lock().expect("exchange unit scheduler lock"));
+        let update = || {
+            isolated(|| step(&mut self.state.lock().unwrap_or_else(|_| scheduler_corruption())))
+                .unwrap_or_else(|| scheduler_corruption())
+        };
         match &self.observation {
             Some(owner) => owner.run_service(update),
             None => update(),
@@ -255,7 +258,7 @@ impl ExchangeUnitSendScheduler {
 
     fn drive(self: &Arc<Self>) {
         {
-            let mut state = self.state.lock().expect("exchange unit scheduler lock");
+            let mut state = self.state.lock().unwrap_or_else(|_| scheduler_corruption());
             if state.driving {
                 return;
             }
@@ -263,7 +266,7 @@ impl ExchangeUnitSendScheduler {
         }
         loop {
             let (count, revision) = {
-                let state = self.state.lock().expect("exchange unit scheduler lock");
+                let state = self.state.lock().unwrap_or_else(|_| scheduler_corruption());
                 (state.queued.len(), state.revision)
             };
             let mut sent = false;
@@ -276,7 +279,7 @@ impl ExchangeUnitSendScheduler {
                 let Some(sender) = weak.upgrade() else {
                     continue;
                 };
-                if !sender.can_send() {
+                if sender.try_local(|| sender.can_send()) != Some(true) {
                     continue;
                 }
                 let peer = stream.destination().worker_process_id();
@@ -301,13 +304,15 @@ impl ExchangeUnitSendScheduler {
                 };
                 // Neither the scheduler lock nor its observation scope
                 // encloses the original sender's send and callbacks.
-                sender.send(permit);
+                // Dropping a different sender's permit may drive this loop.
+                // The selected stream alone owns its synchronous failure.
+                let _ = sender.try_local(|| sender.send(permit));
                 sent = true;
                 break;
             }
             if !sent {
                 self.requeue_parked(&mut parked);
-                let mut state = self.state.lock().expect("exchange unit scheduler lock");
+                let mut state = self.state.lock().unwrap_or_else(|_| scheduler_corruption());
                 if state.revision != revision && !state.queued.is_empty() {
                     continue;
                 }
@@ -397,10 +402,7 @@ pub struct ExchangeStreamSenderConfig {
     pub stream: ExchangeStreamIdentity,
     pub destination: RuntimeEndpoint,
     pub sender_count: u32,
-    pub sender_id: i32,
-    pub backend_number: i32,
     pub delivery: ExchangeDeliveryRequirement,
-    pub max_unit_bytes: usize,
     pub retry_delay: Duration,
 }
 
@@ -418,33 +420,20 @@ pub enum ExchangeStreamSenderStatus {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExchangeSenderStopState {
-    NotRequired,
-    Pending,
-    Confirmed,
-    Refused(FailureFact),
-    RouteRetired,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ExchangeStreamSenderSnapshot {
     pub retention: RetainedStreamSnapshot,
     pub status: ExchangeStreamSenderStatus,
     pub credit_end_offset: u64,
     pub active_calls: usize,
-    /// Original Stop/Demand request captures that have not actually exited.
+    /// Original demand requests and retry timers that have not actually exited.
     pub active_control_calls: usize,
     pub watching: bool,
-    pub stop_obligation: ExchangeSenderStopState,
 }
 
 /// A borrowed diagnostic sample of existing state, never an exit or capacity proof.
 #[derive(Clone, Copy)]
 pub(crate) struct ExchangeStreamSenderDiagnosticSnapshot {
     pub(crate) sender: ExchangeStreamSenderSnapshot,
-    pub(crate) peer_contact_started: bool,
-    pub(crate) stop_active: bool,
-    pub(crate) stop_retry_waiting: bool,
     pub(crate) demand_active: bool,
     pub(crate) demand_retry_waiting: bool,
 }
@@ -453,9 +442,6 @@ impl fmt::Debug for ExchangeStreamSenderDiagnosticSnapshot {
         formatter
             .debug_struct("ExchangeStreamSenderDiagnosticSnapshot")
             .field("sender", &self.sender)
-            .field("peer_contact_started", &self.peer_contact_started)
-            .field("stop_active", &self.stop_active)
-            .field("stop_retry_waiting", &self.stop_retry_waiting)
             .field("demand_active", &self.demand_active)
             .field("demand_retry_waiting", &self.demand_retry_waiting)
             .finish()
@@ -465,7 +451,7 @@ impl fmt::Debug for ExchangeStreamSenderDiagnosticSnapshot {
 struct RetainedPayload {
     range: ExchangeUnitRange,
     bytes: Bytes,
-    _send_buffer: Option<Arc<SendBufferObligation>>,
+    _send_buffer: Option<Arc<SendBufferCharge>>,
 }
 
 #[cfg(novarocks_dev_controls)]
@@ -473,6 +459,7 @@ struct RetainedPayload {
 enum TestSend {
     Unchecked,
     Held(ExchangeSendTestPhase),
+    AwaitingTarget,
     Open,
 }
 
@@ -481,14 +468,29 @@ struct ActiveCall {
     identity: u64,
 }
 
+type DemandSignature = (ExchangeUnitSequence, u64);
+
 struct PreparedExchangeSend {
+    announced: Option<DemandSignature>,
     identity: u64,
     range: ExchangeBatchRange,
     already_offered: u64,
     frame: ExchangeUnitFrame,
 }
 
+struct DeliverySelection {
+    count: usize,
+    terminal_end: Option<ExchangeEnd>,
+    backlog: Option<ExchangeBacklog>,
+}
+
+struct Watch {
+    identity: Arc<()>,
+    installed: Option<ExchangeGrantRegistration>,
+}
+
 struct SenderState {
+    target_bytes: Option<std::num::NonZeroUsize>,
     payloads: VecDeque<RetainedPayload>,
     produced_through: u64,
     offered_through: u64,
@@ -506,20 +508,14 @@ struct SenderState {
     next_call_id: u64,
     replay_due: BTreeSet<u64>,
     retry_pending: BTreeSet<u64>,
-    demand_registered: Option<(ExchangeUnitSequence, u64)>,
+    demand_registered: Option<DemandSignature>,
     resynchronizing: bool,
     demand_active: bool,
     demand_retry_waiting: bool,
-    watching: bool,
+    watch: Option<Watch>,
     refreshing: bool,
     refresh_again: bool,
     cleanup_started: bool,
-    // Monotonic call-publication fact, independent of current activity. Set
-    // under this lock before any demand, subscription or delivery can escape.
-    peer_contact_started: bool,
-    stop_obligation: ExchangeSenderStopState,
-    stop_active: bool,
-    stop_retry_waiting: bool,
     #[cfg(novarocks_dev_controls)]
     test_send: TestSend,
 }
@@ -565,6 +561,12 @@ impl SenderState {
         std::mem::take(&mut self.payloads)
     }
 
+    fn owns_watch(&self, identity: &Arc<()>) -> bool {
+        self.watch
+            .as_ref()
+            .is_some_and(|watch| Arc::ptr_eq(&watch.identity, identity))
+    }
+
     fn active_contains(&self, sequence: u64) -> bool {
         self.active
             .range(..=sequence)
@@ -601,14 +603,24 @@ impl SenderState {
         })
     }
 
-    fn announce(&mut self, backlog: &ExchangeBacklog) {
+    fn first_uncredited(&self) -> usize {
+        self.payloads
+            .partition_point(|payload| payload.range.start_offset < self.credit_end_offset)
+    }
+
+    fn demand_signature(&self, index: usize) -> DemandSignature {
+        let head = self.payloads[index].range;
+        (head.sequence, self.write_offset - head.start_offset)
+    }
+
+    fn announce(&mut self, backlog: &ExchangeBacklog, signature: DemandSignature) {
         // All lengths were derived from previously checked publication ranges.
         let mut end = backlog.start_offset + backlog.head_wire_bytes;
         for bytes in &backlog.following_wire_lengths {
             end += bytes;
         }
         self.advertised_through = self.advertised_through.max(end);
-        self.demand_registered = Some((backlog.next_sequence, backlog.pending_wire_bytes));
+        self.demand_registered = Some(signature);
     }
 }
 
@@ -617,11 +629,11 @@ pub struct ExchangeStreamSender {
     transmitter: Arc<dyn ExchangeFrameTransmitter>,
     scheduler: Arc<ExchangeUnitSendScheduler>,
     observable: Arc<Observable>,
-    cancellation: CancellationToken,
-    stop_cancellation: CancellationToken,
+    stop: StopSource,
     state: Mutex<SenderState>,
     observation: Option<novarocks_memory::lane::LaneShards>,
     task_memory: Option<ExchangeCallMemory>,
+    on_failure: Option<Arc<dyn Fn(FailureFact) + Send + Sync>>,
 }
 
 impl ExchangeStreamSender {
@@ -639,6 +651,7 @@ impl ExchangeStreamSender {
             observable,
             observation,
             None,
+            None,
         )
     }
 
@@ -649,6 +662,7 @@ impl ExchangeStreamSender {
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
         task_memory: Option<ExchangeCallMemory>,
+        on_failure: Option<Arc<dyn Fn(FailureFact) + Send + Sync>>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         let build = || {
             Self::build(
@@ -658,13 +672,13 @@ impl ExchangeStreamSender {
                 observable,
                 observation,
                 task_memory.clone(),
+                on_failure,
             )
         };
         if let Some(binding) = task_memory.as_ref() {
-            let sender = binding.scope.run(build).map_err(|cause| {
-                ExchangeUnitSenderError::TaskMemory(ExecutionFailure::pooled_memory_refusal(
-                    &binding.scope,
-                    cause.into(),
+            let sender = binding.context.run(build).map_err(|cause| {
+                ExchangeUnitSenderError::TaskMemory(ExecutionFailure::from_domain(
+                    novarocks_memory_failure::CoverageFailure(cause),
                 ))
             })??;
             sender.check_memory_publication()?;
@@ -680,16 +694,14 @@ impl ExchangeStreamSender {
         observable: Arc<Observable>,
         observation: Option<novarocks_memory::lane::LaneShards>,
         task_memory: Option<ExchangeCallMemory>,
+        on_failure: Option<Arc<dyn Fn(FailureFact) + Send + Sync>>,
     ) -> Result<Arc<Self>, ExchangeUnitSenderError> {
         if config.sender_count == 0
             || config.stream.source().sender_ordinal() >= config.sender_count
         {
             return Err(ExchangeUnitSenderError::InvalidStream);
         }
-        if config.max_unit_bytes == 0
-            || config.max_unit_bytes > scheduler.max_unit_bytes
-            || config.retry_delay.is_zero()
-        {
+        if config.retry_delay.is_zero() {
             return Err(ExchangeUnitSenderError::InvalidLimits);
         }
         Ok(Arc::new(Self {
@@ -697,11 +709,12 @@ impl ExchangeStreamSender {
             transmitter,
             scheduler,
             observable,
-            cancellation: CancellationToken::new(),
-            stop_cancellation: CancellationToken::new(),
+            stop: StopSource::new(),
             observation,
             task_memory,
+            on_failure,
             state: Mutex::new(SenderState {
+                target_bytes: None,
                 payloads: VecDeque::new(),
                 produced_through: 0,
                 offered_through: 0,
@@ -723,14 +736,10 @@ impl ExchangeStreamSender {
                 resynchronizing: false,
                 demand_active: false,
                 demand_retry_waiting: false,
-                watching: false,
+                watch: None,
                 refreshing: false,
                 refresh_again: false,
                 cleanup_started: false,
-                peer_contact_started: false,
-                stop_obligation: ExchangeSenderStopState::NotRequired,
-                stop_active: false,
-                stop_retry_waiting: false,
                 #[cfg(novarocks_dev_controls)]
                 test_send: TestSend::Unchecked,
             }),
@@ -743,9 +752,9 @@ impl ExchangeStreamSender {
 
     fn check_memory_publication(&self) -> Result<(), ExchangeUnitSenderError> {
         if let Some(binding) = &self.task_memory {
-            return binding.scope.check_limit().map_err(|cause| {
+            return binding.context.check_limit().map_err(|cause| {
                 ExchangeUnitSenderError::TaskMemory(ExecutionFailure::task_memory_limit(
-                    &binding.scope,
+                    &binding.context,
                     cause,
                 ))
             });
@@ -768,8 +777,7 @@ impl ExchangeStreamSender {
             credit_end_offset: state.credit_end_offset,
             active_calls: state.active.len(),
             active_control_calls: state.active_control_calls,
-            watching: state.watching,
-            stop_obligation: state.stop_obligation,
+            watching: state.watch.is_some(),
         }
     }
 
@@ -789,18 +797,15 @@ impl ExchangeStreamSender {
                 credit_end_offset: state.credit_end_offset,
                 active_calls: state.active.len(),
                 active_control_calls: state.active_control_calls,
-                watching: state.watching,
-                stop_obligation: state.stop_obligation,
+                watching: state.watch.is_some(),
             },
-            peer_contact_started: state.peer_contact_started,
-            stop_active: state.stop_active,
-            stop_retry_waiting: state.stop_retry_waiting,
             demand_active: state.demand_active,
             demand_retry_waiting: state.demand_retry_waiting,
         })
     }
 
-    #[cfg(test)]
+    /// Publish a fixture Unit through the real sender without a driver buffer.
+    #[cfg(any(test, novarocks_dev_controls))]
     pub fn publish(
         self: &Arc<Self>,
         payload: &Bytes,
@@ -814,20 +819,17 @@ impl ExchangeStreamSender {
         self: &Arc<Self>,
         payload: &ExchangeRetainedPayload,
     ) -> Result<PublishedStreamRange, ExchangeUnitSenderError> {
-        self.publish_bytes(payload.bytes(), payload.send_buffer_obligation(), false)
+        self.publish_bytes(payload.bytes(), payload.send_buffer_charge(), false)
     }
 
     fn publish_bytes(
         self: &Arc<Self>,
         payload: &Bytes,
-        send_buffer: Option<Arc<SendBufferObligation>>,
+        send_buffer: Option<Arc<SendBufferCharge>>,
         end_after_unit: bool,
     ) -> Result<PublishedStreamRange, ExchangeUnitSenderError> {
         if payload.is_empty() {
             return Err(ExchangeUnitSenderError::EmptyPayload);
-        }
-        if payload.len() > self.config.max_unit_bytes {
-            return Err(ExchangeUnitSenderError::UnitTooLarge);
         }
         let range = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
@@ -853,9 +855,6 @@ impl ExchangeStreamSender {
                 start_offset: state.write_offset,
                 wire_bytes,
             };
-            if !self.delivery_fits(&[range], None, None) {
-                return Err(ExchangeUnitSenderError::UnitTooLarge);
-            }
             state.payloads.try_reserve(1).map_err(|error| {
                 ExchangeUnitSenderError::RetentionBacking(SharedDomainFailure::new(
                     novarocks_functions::allocation_failure::AllocationRefusal::new(
@@ -865,6 +864,12 @@ impl ExchangeStreamSender {
                 ))
             })?;
             self.check_memory_publication()?;
+            // All fallible publication checks are complete. Only an actual
+            // queue entry acquires custody, never a tentative offer.
+            #[cfg(novarocks_dev_controls)]
+            if let Some(charge) = &send_buffer {
+                charge.mark_accepted();
+            }
             state.payloads.push_back(RetainedPayload {
                 range,
                 bytes: payload.clone(),
@@ -926,6 +931,7 @@ impl ExchangeStreamSender {
         Ok(range)
     }
 
+    // Design: ADR-0387 (docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
     pub fn stop(self: &Arc<Self>) {
         self.run_observed(|| self.terminate(ExchangeStreamSenderStatus::Stopped));
     }
@@ -934,57 +940,87 @@ impl ExchangeStreamSender {
         self.observable.defer_notify().arm();
     }
 
+    fn try_local<T>(self: &Arc<Self>, work: impl FnOnce() -> T) -> Option<T> {
+        let result = isolated(work);
+        if result.is_none() {
+            self.interrupted(unexpected_exit());
+        }
+        result
+    }
+
+    // Only live work can be interrupted. A legitimate late DATA reply still
+    // goes through validation even after withdrawal.
+    fn interrupted(self: &Arc<Self>, cause: FailureFact) {
+        self.fail_wait(cause, |state| {
+            !state.cleanup_started
+                && matches!(
+                    state.status,
+                    ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
+                )
+        });
+    }
+
+    fn fail_wait(self: &Arc<Self>, cause: FailureFact, accept: impl FnOnce(&SenderState) -> bool) {
+        if isolated(|| self.terminate_if(ExchangeStreamSenderStatus::Failed(cause), accept))
+            .is_none()
+            && let Some(report) = &self.on_failure
+        {
+            // A broken stream or waiter must not take down the scheduler.
+            // The original Task report is independent and accepts one failure.
+            let _ = isolated(|| report(cause));
+        }
+    }
+
     fn terminate(self: &Arc<Self>, status: ExchangeStreamSenderStatus) {
-        let retired = {
+        self.terminate_if(status, |_| true);
+    }
+
+    fn terminate_if(
+        self: &Arc<Self>,
+        status: ExchangeStreamSenderStatus,
+        accept: impl FnOnce(&SenderState) -> bool,
+    ) {
+        let (failure, cleanup) = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
+            if !accept(&state) {
+                return;
+            }
+            let mut failure = None;
             if !matches!(state.status, ExchangeStreamSenderStatus::Failed(_))
                 && (matches!(status, ExchangeStreamSenderStatus::Failed(_))
                     || !state.cleanup_started)
             {
                 state.status = status;
+                if let ExchangeStreamSenderStatus::Failed(cause) = status {
+                    failure = Some(cause);
+                }
             }
-            if state.cleanup_started {
+            let cleanup = if state.cleanup_started {
                 None
             } else {
                 state.cleanup_started = true;
-                if state.stop_obligation == ExchangeSenderStopState::NotRequired
-                    && state.peer_contact_started
-                {
-                    state.stop_obligation = ExchangeSenderStopState::Pending;
-                }
-                state.watching = false;
-                Some(state.forget_retention())
-            }
+                state.demand_active = false;
+                state.demand_retry_waiting = false;
+                Some((state.watch.take(), state.forget_retention()))
+            };
+            (failure, cleanup)
         };
-        let Some(retired) = retired else {
-            self.notify();
-            return;
-        };
-        drop(retired);
-        self.cancellation.cancel();
-        self.transmitter.forget_unit_facts(self.config.stream);
-        self.drive_stop();
-        self.notify();
-    }
-
-    /// The Task/context owner calls this only after authoritative retirement of
-    /// this exact route. Cancellation or a local RPC timeout is not that fact.
-    /// P06 must retain and observe a Pending stop obligation while its owner is
-    /// live; local owner destruction is neither confirmation nor route retirement.
-    /// Remote cleanup after owner exit remains with query/context lifecycle authority.
-    pub fn retire_after_route_retirement(self: &Arc<Self>) {
-        {
-            let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.stop_obligation = ExchangeSenderStopState::RouteRetired;
+        // Use the original Task report path without re-entering a grant
+        // notification, transport callback or group observation.
+        if let (Some(cause), Some(report)) = (failure, &self.on_failure) {
+            let _ = isolated(|| report(cause));
         }
-        self.stop_cancellation.cancel();
+        if let Some((watch, retired)) = cleanup {
+            drop(watch);
+            drop(retired);
+            self.stop.request_stop();
+        }
         self.notify();
     }
 
     fn observe_failure_stop(self: &Arc<Self>) {
         let retired = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.stop_obligation = ExchangeSenderStopState::RouteRetired;
             if matches!(
                 state.status,
                 ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
@@ -996,37 +1032,8 @@ impl ExchangeStreamSender {
             }
         };
         drop(retired);
-        self.stop_cancellation.cancel();
         self.notify();
         self.refresh();
-    }
-
-    fn drive_stop(self: &Arc<Self>) {
-        {
-            let mut state = self.state.lock().expect("exchange stream sender lock");
-            if state.stop_obligation != ExchangeSenderStopState::Pending
-                || state.stop_active
-                || state.stop_retry_waiting
-            {
-                return;
-            }
-            state.stop_active = true;
-            state.active_control_calls = state
-                .active_control_calls
-                .checked_add(1)
-                .expect("exchange control activity count exhausted");
-        }
-        let sender = Arc::clone(self);
-        self.transmitter.register_unit_demands(
-            self.config.destination.clone(),
-            vec![ExchangeDemandEntry {
-                stream: self.config.stream,
-                operation: ExchangeDemandOperation::StopSender,
-            }],
-            self.stop_cancellation.clone(),
-            self.control_activity(),
-            Box::new(move |outcome| sender.stop_outcome(outcome)),
-        );
     }
 
     // Sending reserves this lifetime fact under the same state lock as the
@@ -1065,98 +1072,12 @@ impl ExchangeStreamSender {
         .with_task_memory(self.task_memory.as_ref())
     }
 
-    fn stop_outcome(self: &Arc<Self>, outcome: ExchangeDemandCallOutcome) {
-        let mut retired = Vec::new();
-        let result = {
-            let mut state = self.state.lock().expect("exchange stream sender lock");
-            state.stop_active = false;
-            if state.stop_obligation != ExchangeSenderStopState::Pending {
-                return;
-            }
-            match outcome {
-                ExchangeDemandCallOutcome::RouteRetired(stream) => {
-                    if stream != self.config.stream {
-                        Err(contract_failure())
-                    } else {
-                        drop(state);
-                        self.retire_after_route_retirement();
-                        return;
-                    }
-                }
-                ExchangeDemandCallOutcome::Observed(results) => {
-                    let result = if results.len() == 1 && results[0].0 == self.config.stream {
-                        results[0].1
-                    } else {
-                        Err(contract_failure())
-                    };
-                    match result {
-                        Ok(facts) if facts.sender_stopped || facts.receiver_closed.is_some() => {
-                            self.merge_locked(&mut state, facts, &mut retired)
-                        }
-                        Ok(_) => Err(contract_failure()),
-                        Err(failure) if failure == EXCHANGE_ROUTE_FAILURE_STOP => {
-                            drop(state);
-                            self.observe_failure_stop();
-                            return;
-                        }
-                        Err(failure) => Err(failure),
-                    }
-                }
-                ExchangeDemandCallOutcome::Refused(failure) => Err(failure),
-                ExchangeDemandCallOutcome::NotProcessed(_)
-                | ExchangeDemandCallOutcome::Unknown(_) => {
-                    state.stop_retry_waiting = true;
-                    state.active_control_calls = state
-                        .active_control_calls
-                        .checked_add(1)
-                        .expect("exchange control activity count exhausted");
-                    drop(state);
-                    let weak = Arc::downgrade(self);
-                    if let Err(failure) = self.transmitter.schedule_unit_retry(
-                        self.config.retry_delay,
-                        self.retry_activity(),
-                        Box::new(move || {
-                            if let Some(sender) = weak.upgrade() {
-                                sender
-                                    .state
-                                    .lock()
-                                    .expect("exchange stream sender lock")
-                                    .stop_retry_waiting = false;
-                                sender.drive_stop();
-                            }
-                        }),
-                    ) {
-                        self.refuse_stop(failure);
-                    }
-                    self.notify();
-                    return;
-                }
-            }
-        };
-        match result {
-            Ok(Some(notice)) => self.transmitter.normal_close_accepted(notice),
-            Ok(None) => {}
-            Err(failure) => self.refuse_stop(failure),
-        }
-        self.notify();
-    }
-
-    fn refuse_stop(&self, failure: FailureFact) {
-        let mut state = self.state.lock().expect("exchange stream sender lock");
-        if state.stop_obligation == ExchangeSenderStopState::Pending {
-            state.stop_obligation = ExchangeSenderStopState::Refused(failure);
-            if !matches!(state.status, ExchangeStreamSenderStatus::Failed(_)) {
-                state.status = ExchangeStreamSenderStatus::Failed(failure);
-            }
-        }
-    }
-
     fn fail(self: &Arc<Self>, failure: FailureFact) {
         self.terminate(ExchangeStreamSenderStatus::Failed(failure));
     }
 
-    // The offered prefix survives cleanup. A late observation can settle the
-    // original stop, without restoring the retired payload or publication.
+    // The offered prefix survives cleanup, so a late observation is still
+    // validated, without restoring the retired payload or publication.
     fn validate_facts_locked(
         &self,
         state: &SenderState,
@@ -1219,7 +1140,6 @@ impl ExchangeStreamSender {
             return Ok(None);
         }
         let custody_through = self.validate_facts_locked(state, facts)?;
-        let confirms_stop = facts.sender_stopped || facts.receiver_closed.is_some();
         if matches!(
             state.status,
             ExchangeStreamSenderStatus::Open | ExchangeStreamSenderStatus::CustodyComplete
@@ -1238,23 +1158,13 @@ impl ExchangeStreamSender {
             state.replay_due.retain(|sequence| *sequence > custody);
             state.credit_end_offset = state.credit_end_offset.max(facts.credit_end_offset);
             state.end_observed |= facts.observed_end_sequence.is_some();
-            if facts.sender_stopped {
-                state.status = ExchangeStreamSenderStatus::Stopped;
-            } else if facts.receiver_closed == Some(ExchangeUnitCloseDisposition::Withdrawn) {
+            if facts.receiver_closed == Some(ExchangeUnitCloseDisposition::Withdrawn) {
                 state.status = ExchangeStreamSenderStatus::Withdrawn;
             } else if state.end.is_some_and(|end| end.sequence.get() <= custody)
                 && state.status == ExchangeStreamSenderStatus::Open
             {
                 state.status = ExchangeStreamSenderStatus::CustodyComplete;
             }
-        }
-        if confirms_stop
-            && matches!(
-                state.stop_obligation,
-                ExchangeSenderStopState::NotRequired | ExchangeSenderStopState::Pending
-            )
-        {
-            state.stop_obligation = ExchangeSenderStopState::Confirmed;
         }
         Ok(facts.receiver_closed.map(|_| ExchangeNormalCloseAccepted {
             stream: self.config.stream,
@@ -1274,13 +1184,19 @@ impl ExchangeStreamSender {
     }
 
     fn observe(self: &Arc<Self>, notice: ExchangeGrantNotice) {
+        self.observe_from(notice, None);
+    }
+
+    fn observe_from(self: &Arc<Self>, notice: ExchangeGrantNotice, watch: Option<&Arc<()>>) {
         let mut retired = Vec::new();
-        let result = {
+        let (result, retired_watch) = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
-            if state.status == ExchangeStreamSenderStatus::AwaitingTaskStop {
+            if state.status == ExchangeStreamSenderStatus::AwaitingTaskStop
+                || watch.is_some_and(|identity| !state.owns_watch(identity))
+            {
                 return;
             }
-            match notice {
+            let result = match notice {
                 ExchangeGrantNotice::Facts(facts) => {
                     self.merge_locked(&mut state, facts, &mut retired)
                 }
@@ -1296,11 +1212,20 @@ impl ExchangeStreamSender {
                     });
                     Ok(None)
                 }
-            }
+            };
+            let retired_watch = if state.status != ExchangeStreamSenderStatus::Open {
+                state.watch.take()
+            } else {
+                None
+            };
+            (result, retired_watch)
         };
+        drop(retired_watch);
         drop(retired);
         if let Err(failure) = result {
-            self.fail(failure);
+            self.terminate_if(ExchangeStreamSenderStatus::Failed(failure), |state| {
+                watch.is_none_or(|id| state.owns_watch(id))
+            });
         } else {
             if let Ok(Some(notice)) = result {
                 self.transmitter.normal_close_accepted(notice);
@@ -1320,16 +1245,16 @@ impl ExchangeStreamSender {
 
     fn delivery_fits(
         &self,
+        target_bytes: usize,
         units: &[ExchangeUnitRange],
         terminal_end: Option<ExchangeEnd>,
         backlog: Option<&ExchangeBacklog>,
     ) -> bool {
         self.transmitter
             .exchange_delivery_fits(ExchangeDeliverySizing {
+                target_bytes,
                 stream: self.config.stream,
                 sender_count: self.config.sender_count,
-                sender_id: self.config.sender_id,
-                backend_number: self.config.backend_number,
                 units,
                 terminal_end,
                 backlog,
@@ -1380,31 +1305,34 @@ impl ExchangeStreamSender {
             state.end_replay_due = false;
             ExchangeDemandOperation::TerminalEnd(end)
         } else {
-            // Prefer piggybacking from the end of the next data message.
-            if !state.resynchronizing && state.candidate().is_some() {
-                return Ok(None);
-            }
             let index = if state.resynchronizing {
                 0
             } else {
-                state
-                    .payloads
-                    .partition_point(|payload| payload.range.start_offset < state.credit_end_offset)
+                state.first_uncredited()
             };
-            let Some(payload) = state.payloads.get(index) else {
+            if index == state.payloads.len() {
                 return Ok(None);
-            };
-            let head = payload.range;
-            let signature = (head.sequence, state.write_offset - head.start_offset);
+            }
+            let signature = state.demand_signature(index);
             if state.demand_registered == Some(signature) {
                 return Ok(None);
+            }
+            // Yield only if the very next packet can actually advertise the
+            // first uncredited Unit, including any intervening credited ones.
+            if !state.resynchronizing
+                && let Some((start, replay)) = state.candidate()
+            {
+                let next = self.select_delivery(state, start, replay);
+                if next.backlog.is_some() {
+                    return Ok(None);
+                }
             }
             let backlog = Self::fitted_backlog(state, index, |backlog| {
                 self.transmitter
                     .exchange_backlog_fits(self.config.stream, backlog)
             })
             .ok_or_else(contract_failure)?;
-            state.announce(&backlog);
+            state.announce(&backlog, signature);
             ExchangeDemandOperation::Register(backlog)
         };
         state.resynchronizing = false;
@@ -1413,11 +1341,59 @@ impl ExchangeStreamSender {
             .active_control_calls
             .checked_add(1)
             .expect("exchange control activity count exhausted");
-        state.peer_contact_started = true;
         Ok(Some(operation))
     }
 
+    fn watch_failure(self: &Arc<Self>, identity: &Arc<()>, cause: FailureFact) {
+        self.fail_wait(cause, |state| {
+            state.owns_watch(identity) && state.status == ExchangeStreamSenderStatus::Open
+        });
+    }
+
+    fn install_watch(self: &Arc<Self>, identity: Arc<()>) {
+        let sender = Arc::downgrade(self);
+        let failed = sender.clone();
+        let active = identity.clone();
+        let failed_watch = identity.clone();
+        let wake = ExchangeGrantWake::new(
+            move |notice| {
+                if let Some(sender) = sender.upgrade() {
+                    sender.run_observed(|| sender.observe_from(notice, Some(&active)));
+                }
+            },
+            move |cause| {
+                if let Some(sender) = failed.upgrade() {
+                    sender.run_observed(|| sender.watch_failure(&failed_watch, cause));
+                }
+            },
+        );
+        let registration = self.transmitter.watch_unit_facts(
+            self.config.destination.clone(),
+            self.config.stream,
+            wake,
+        );
+        match registration {
+            Err(cause) => self.watch_failure(&identity, cause),
+            Ok(registration) => {
+                let mut state = self.state.lock().expect("exchange stream sender lock");
+                if state.status == ExchangeStreamSenderStatus::Open
+                    && let Some(watch) = &mut state.watch
+                    && Arc::ptr_eq(&watch.identity, &identity)
+                {
+                    watch.installed = Some(registration);
+                } else {
+                    drop(state);
+                    drop(registration);
+                }
+            }
+        }
+    }
+
     fn refresh(self: &Arc<Self>) {
+        let _ = self.try_local(|| self.refresh_inner());
+    }
+
+    fn refresh_inner(self: &Arc<Self>) {
         {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if state.refreshing {
@@ -1429,29 +1405,39 @@ impl ExchangeStreamSender {
         loop {
             #[cfg(novarocks_dev_controls)]
             self.check_initial_demand_test_hold();
-            let (operation, watch, forget) = {
+            let (watch, retired) = {
                 let mut state = self.state.lock().expect("exchange stream sender lock");
-                let terminal = state.status != ExchangeStreamSenderStatus::Open;
+                if state.status != ExchangeStreamSenderStatus::Open {
+                    (None, state.watch.take())
+                } else if state.watch.is_none() && state.produced_through > state.custody_through {
+                    // Reserve before calling out. Installation may synchronously
+                    // publish a notice or finish after stop took the reservation.
+                    let identity = Arc::new(());
+                    state.watch = Some(Watch {
+                        identity: identity.clone(),
+                        installed: None,
+                    });
+                    (Some(identity), None)
+                } else {
+                    (None, None)
+                }
+            };
+            drop(retired);
+            if let Some(identity) = watch {
+                self.install_watch(identity);
+            }
+            // The watch is in place before the peer can answer a demand. An
+            // operation counts as in flight once chosen, so choose it only
+            // after the watch had its chance to fail.
+            let operation = {
+                let mut state = self.state.lock().expect("exchange stream sender lock");
                 #[cfg(novarocks_dev_controls)]
                 let permit_control = !matches!(state.test_send, TestSend::Held(_));
                 #[cfg(not(novarocks_dev_controls))]
                 let permit_control = true;
-                let operation = self.control_operation(&mut state, permit_control);
-                let watch =
-                    !terminal && !state.watching && state.produced_through > state.custody_through;
-                let forget = terminal && state.watching;
-                if watch {
-                    state.watching = true;
-                    state.peer_contact_started = true;
-                }
-                if forget {
-                    state.watching = false;
-                }
-                (operation, watch, forget)
+                isolated(|| self.control_operation(&mut state, permit_control))
+                    .unwrap_or_else(|| Err(unexpected_exit()))
             };
-            if forget {
-                self.transmitter.forget_unit_facts(self.config.stream);
-            }
             match operation {
                 Ok(Some(operation)) => {
                     let end = match operation {
@@ -1473,30 +1459,13 @@ impl ExchangeStreamSender {
                             stream: self.config.stream,
                             operation,
                         }],
-                        self.cancellation.clone(),
+                        self.stop.view(),
                         self.control_activity(),
-                        Box::new(move |outcome| sender.demand_outcome(end, outcome)),
+                        self.completion(move |outcome| sender.demand_outcome(end, outcome)),
                     );
                 }
                 Ok(None) => {}
                 Err(failure) => self.fail(failure),
-            }
-            if watch && self.snapshot().status == ExchangeStreamSenderStatus::Open {
-                let weak = Arc::downgrade(self);
-                if let Err(failure) = self.transmitter.watch_unit_facts(
-                    self.config.destination.clone(),
-                    self.config.stream,
-                    Arc::new(move |notice| {
-                        if let Some(sender) = weak.upgrade() {
-                            sender.run_observed(|| sender.observe(notice));
-                        }
-                    }),
-                ) {
-                    self.fail(failure);
-                }
-                if self.snapshot().status != ExchangeStreamSenderStatus::Open {
-                    self.transmitter.forget_unit_facts(self.config.stream);
-                }
             }
             if self.can_send() {
                 #[cfg(novarocks_dev_controls)]
@@ -1540,6 +1509,7 @@ impl ExchangeStreamSender {
             let state = self.state.lock().expect("exchange stream sender lock");
             match state.test_send {
                 TestSend::Held(_) => return false,
+                TestSend::AwaitingTarget => return state.target_bytes.is_some(),
                 TestSend::Open => return true,
                 TestSend::Unchecked => {}
             }
@@ -1576,7 +1546,7 @@ impl ExchangeStreamSender {
                 return false;
             }
         };
-        let sealed_backlog = {
+        let (sealed_backlog, head) = {
             let mut state = self.state.lock().expect("exchange stream sender lock");
             if state.status != ExchangeStreamSenderStatus::Open {
                 return false;
@@ -1586,29 +1556,70 @@ impl ExchangeStreamSender {
                 .active_control_calls
                 .checked_add(1)
                 .expect("exchange control activity count exhausted");
-            state.held_sealed_backlog()
+            (
+                state.held_sealed_backlog(),
+                state.payloads.front().map(|payload| payload.range),
+            )
         };
+        if phase == ExchangeSendTestPhase::BeforeDemand
+            && let Some(head) = head
+        {
+            hold.before_demand(head);
+        }
         self.report_test_sealed_backlog(sealed_backlog);
         let sender = Arc::downgrade(self);
         hold.run(
-            self.cancellation.clone(),
+            self.stop.view(),
             self.retry_activity(),
-            Box::new(move |result| {
+            self.completion(move |result| {
                 if let Some(sender) = sender.upgrade() {
                     if let Err(failure) = result {
                         sender.fail(failure);
                         return;
                     }
-                    sender
-                        .state
-                        .lock()
-                        .expect("exchange stream sender lock")
-                        .test_send = TestSend::Open;
+                    // The sealed-backlog fault must capture a multi-Unit Deliver.
+                    // Let Register run, but keep this probe's data parked if the
+                    // subscription publishes credit before the target arrives.
+                    let mut state = sender.state.lock().expect("exchange stream sender lock");
+                    state.test_send = if state.held_sealed_backlog().is_some() {
+                        TestSend::AwaitingTarget
+                    } else {
+                        TestSend::Open
+                    };
+                    drop(state);
                     sender.refresh();
                 }
             }),
         );
         false
+    }
+
+    fn completion<T: 'static>(
+        self: &Arc<Self>,
+        done: impl FnOnce(T) + Send + 'static,
+    ) -> Box<dyn FnOnce(T) + Send> {
+        let sender = Arc::downgrade(self);
+        supervised(done, move || {
+            if let Some(sender) = sender.upgrade() {
+                sender.interrupted(unexpected_exit());
+            }
+        })
+    }
+
+    fn schedule_retry(self: &Arc<Self>, retry: impl FnOnce(&Arc<Self>) + Send + 'static) {
+        let weak = Arc::downgrade(self);
+        self.transmitter.schedule_unit_retry(
+            self.config.retry_delay,
+            self.retry_activity(),
+            self.completion(move |result| {
+                if let Some(sender) = weak.upgrade() {
+                    match result {
+                        Ok(()) => retry(&sender),
+                        Err(failure) => sender.interrupted(failure),
+                    }
+                }
+            }),
+        );
     }
 
     fn demand_outcome(
@@ -1617,14 +1628,14 @@ impl ExchangeStreamSender {
         outcome: ExchangeDemandCallOutcome,
     ) {
         {
-            self.state
-                .lock()
-                .expect("exchange stream sender lock")
-                .demand_active = false;
+            let mut state = self.state.lock().expect("exchange stream sender lock");
+            if let ExchangeDemandCallOutcome::Observed(target, _) = &outcome {
+                state.target_bytes = Some(*target);
+            }
+            state.demand_active = false;
         }
         match outcome {
-            ExchangeDemandCallOutcome::RouteRetired(_) => self.fail(contract_failure()),
-            ExchangeDemandCallOutcome::Observed(results) => {
+            ExchangeDemandCallOutcome::Observed(_, results) => {
                 if results.len() != 1 || results[0].0 != self.config.stream {
                     self.fail(contract_failure());
                     return;
@@ -1633,7 +1644,6 @@ impl ExchangeStreamSender {
                     Ok(facts) => {
                         if sent_end.is_some_and(|end| {
                             facts.observed_end_sequence != Some(end.sequence)
-                                && !facts.sender_stopped
                                 && facts.receiver_closed.is_none()
                         }) {
                             self.fail(contract_failure());
@@ -1662,44 +1672,52 @@ impl ExchangeStreamSender {
                         .checked_add(1)
                         .expect("exchange control activity count exhausted");
                 }
-                let weak = Arc::downgrade(self);
-                if let Err(failure) = self.transmitter.schedule_unit_retry(
-                    self.config.retry_delay,
-                    self.retry_activity(),
-                    Box::new(move || {
-                        if let Some(sender) = weak.upgrade() {
-                            {
-                                let mut state =
-                                    sender.state.lock().expect("exchange stream sender lock");
-                                state.demand_retry_waiting = false;
-                                if sent_end.is_some() {
-                                    state.end_replay_due = true;
-                                }
-                            }
-                            sender.refresh();
-                        }
-                    }),
-                ) {
-                    self.fail(failure);
-                }
+                self.schedule_retry(move |sender| {
+                    let mut state = sender.state.lock().expect("exchange stream sender lock");
+                    if state.status != ExchangeStreamSenderStatus::Open
+                        || !state.demand_retry_waiting
+                    {
+                        return;
+                    }
+                    state.demand_retry_waiting = false;
+                    state.end_replay_due |= sent_end.is_some();
+                    drop(state);
+                    sender.refresh();
+                });
             }
         }
     }
 
-    fn can_send(&self) -> bool {
-        self.state
-            .lock()
-            .expect("exchange stream sender lock")
-            .candidate()
-            .is_some()
+    fn can_send(self: &Arc<Self>) -> bool {
+        let candidate = {
+            let state = self.state.lock().expect("exchange stream sender lock");
+            isolated(|| state.candidate())
+        };
+        match candidate {
+            Some(candidate) => candidate.is_some(),
+            None => {
+                self.interrupted(unexpected_exit());
+                false
+            }
+        }
     }
 
-    fn make_batch(
+    fn select_delivery(
         &self,
         state: &SenderState,
         start: usize,
         replay: bool,
-    ) -> Result<ExchangeUnitReceiverFrame, FailureFact> {
+    ) -> DeliverySelection {
+        // A complete grant covers the first Unit and its required envelope.
+        let single = DeliverySelection {
+            count: 1,
+            terminal_end: None,
+            backlog: None,
+        };
+        let Some(target) = state.target_bytes else {
+            return single;
+        };
+        let target = target.get();
         let mut ranges = Vec::new();
         for payload in state.payloads.iter().skip(start) {
             let range = payload.range;
@@ -1714,25 +1732,49 @@ impl ExchangeStreamSender {
             ranges.push(range);
         }
         let count = longest_fitting_prefix(ranges.len(), |count| {
-            self.delivery_fits(&ranges[..count], None, None)
+            self.delivery_fits(target, &ranges[..count], None, None)
         });
         if count == 0 {
-            return Err(contract_failure());
+            return single;
         }
         let ranges = &ranges[..count];
         let terminal_end = state.end.filter(|end| {
             !state.end_observed
                 && (end.sequence.get() > state.offered_through || state.end_replay_due)
                 && ranges[count - 1].sequence.get() + 1 == end.sequence.get()
-                && self.delivery_fits(ranges, Some(*end), None)
+                && self.delivery_fits(target, ranges, Some(*end), None)
         });
         let backlog = (state.write_offset > state.credit_end_offset)
             .then(|| {
                 Self::fitted_backlog(state, start + count, |backlog| {
-                    self.delivery_fits(ranges, terminal_end, Some(backlog))
+                    self.delivery_fits(target, ranges, terminal_end, Some(backlog))
                 })
             })
-            .flatten();
+            .flatten()
+            .filter(|backlog| {
+                // An attachment describing only credited Units would displace
+                // the independent registration of the first uncredited Unit.
+                let last = start + count + backlog.following_wire_lengths.len();
+                state.payloads[last].range.start_offset >= state.credit_end_offset
+            });
+        DeliverySelection {
+            count,
+            terminal_end,
+            backlog,
+        }
+    }
+
+    fn make_batch(
+        &self,
+        state: &SenderState,
+        start: usize,
+        replay: bool,
+    ) -> ExchangeUnitReceiverFrame {
+        let DeliverySelection {
+            count,
+            terminal_end,
+            backlog,
+        } = self.select_delivery(state, start, replay);
         let units = state
             .payloads
             .iter()
@@ -1743,23 +1785,23 @@ impl ExchangeStreamSender {
                 payload: payload.bytes.clone(),
             })
             .collect();
-        Ok(ExchangeUnitReceiverFrame {
+        ExchangeUnitReceiverFrame {
             stream: self.config.stream,
             sender_count: self.config.sender_count,
-            sender_id: self.config.sender_id,
-            backend_number: self.config.backend_number,
             units,
             terminal_end,
             backlog,
-        })
+        }
     }
 
     fn prepare_send(&self) -> Result<Option<PreparedExchangeSend>, FailureFact> {
         let mut state = self.state.lock().expect("exchange stream sender lock");
-        let Some((start, replay)) = state.candidate() else {
+        let Some((start, replay)) = isolated(|| state.candidate()).ok_or_else(unexpected_exit)?
+        else {
             return Ok(None);
         };
-        let receiver = self.make_batch(&state, start, replay)?;
+        let receiver =
+            isolated(|| self.make_batch(&state, start, replay)).ok_or_else(unexpected_exit)?;
         self.check_memory_publication()
             .map_err(|error| error.failure_fact())?;
         let range = receiver.request_range().expect("nonempty batch");
@@ -1778,7 +1820,6 @@ impl ExchangeStreamSender {
                 identity,
             },
         );
-        state.peer_contact_started = true;
         for unit in &receiver.units {
             state.replay_due.remove(&unit.range.sequence.get());
         }
@@ -1787,10 +1828,15 @@ impl ExchangeStreamSender {
             state.offered_through = state.offered_through.max(end.sequence.get());
             state.end_replay_due = false;
         }
-        if let Some(backlog) = &receiver.backlog {
-            state.announce(backlog);
-        }
+        let announced = receiver.backlog.as_ref().map(|backlog| {
+            // The wire backlog starts immediately after this packet, possibly
+            // before the first Unit still needing credit. Deduplicate the latter.
+            let signature = state.demand_signature(state.first_uncredited());
+            state.announce(backlog, signature);
+            signature
+        });
         Ok(Some(PreparedExchangeSend {
+            announced,
             identity,
             range,
             already_offered,
@@ -1804,8 +1850,9 @@ impl ExchangeStreamSender {
     fn send(self: &Arc<Self>, permit: SendPermit) {
         // The shared scheduler can drive another query on the current stack.
         if let Some(binding) = &self.task_memory {
-            if let Err(cause) = binding.scope.run(|| self.send_observed(permit)) {
-                let failure = ExecutionFailure::pooled_memory_refusal(&binding.scope, cause.into());
+            if let Err(cause) = binding.context.run(|| self.send_observed(permit)) {
+                let failure =
+                    ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause));
                 let fact = failure.failure_fact();
                 binding.control.set_error(failure);
                 self.fail(fact);
@@ -1817,6 +1864,7 @@ impl ExchangeStreamSender {
 
     fn send_observed(self: &Arc<Self>, mut permit: SendPermit) {
         let PreparedExchangeSend {
+            announced,
             identity,
             range,
             already_offered,
@@ -1837,11 +1885,6 @@ impl ExchangeStreamSender {
             }
         };
         let had_end = frame.receiver.terminal_end.is_some();
-        let announced = frame
-            .receiver
-            .backlog
-            .as_ref()
-            .map(|backlog| (backlog.next_sequence, backlog.pending_wire_bytes));
         permit.record_send_start(&frame.receiver, already_offered);
         let sender = Arc::clone(self);
         let activity = ExchangeCallActivity::new(self.observation.as_ref(), move || {
@@ -1864,9 +1907,9 @@ impl ExchangeStreamSender {
         let sender = Arc::clone(self);
         self.transmitter.deliver_unit(
             frame,
-            self.cancellation.clone(),
+            self.stop.view(),
             activity,
-            Box::new(move |outcome| sender.call_outcome(range, had_end, announced, outcome)),
+            self.completion(move |outcome| sender.call_outcome(range, had_end, announced, outcome)),
         );
         self.notify();
         self.refresh();
@@ -1876,7 +1919,7 @@ impl ExchangeStreamSender {
         self: &Arc<Self>,
         range: ExchangeBatchRange,
         had_end: bool,
-        announced: Option<(ExchangeUnitSequence, u64)>,
+        announced: Option<DemandSignature>,
         outcome: ExchangeCallOutcome,
     ) {
         match outcome {
@@ -1923,30 +1966,22 @@ impl ExchangeStreamSender {
         if !scheduled {
             return;
         }
-        let weak = Arc::downgrade(self);
-        if let Err(failure) = self.transmitter.schedule_unit_retry(
-            self.config.retry_delay,
-            self.retry_activity(),
-            Box::new(move || {
-                if let Some(sender) = weak.upgrade() {
-                    {
-                        let mut state = sender.state.lock().expect("exchange stream sender lock");
-                        state.retry_pending.remove(&range.first.get());
-                        if state.status == ExchangeStreamSenderStatus::Open {
-                            let first = range
-                                .first
-                                .get()
-                                .max(state.custody_through.saturating_add(1));
-                            state.replay_due.extend(first..=range.last.get());
-                            state.end_replay_due |= had_end && !state.end_observed;
-                        }
-                    }
-                    sender.refresh();
-                }
-            }),
-        ) {
-            self.fail(failure);
-        }
+        self.schedule_retry(move |sender| {
+            let mut state = sender.state.lock().expect("exchange stream sender lock");
+            if !state.retry_pending.remove(&range.first.get())
+                || state.status != ExchangeStreamSenderStatus::Open
+            {
+                return;
+            }
+            let first = range
+                .first
+                .get()
+                .max(state.custody_through.saturating_add(1));
+            state.replay_due.extend(first..=range.last.get());
+            state.end_replay_due |= had_end && !state.end_observed;
+            drop(state);
+            sender.refresh();
+        });
     }
 }
 
@@ -1975,16 +2010,14 @@ fn longest_fitting_prefix(length: usize, mut fits: impl FnMut(usize) -> bool) ->
 }
 
 #[cfg(test)]
-#[path = "exchange_stream_sender_tests.rs"]
 mod tests;
 
 impl Drop for ExchangeStreamSender {
     fn drop(&mut self) {
         // Actual RPC callbacks retain the sender through their bounded work.
-        // At the final owner exit only local capabilities are revoked: no new
-        // stop request, receiver-close fact or reclamation proof is authored.
-        self.cancellation.cancel();
-        self.stop_cancellation.cancel();
-        self.transmitter.forget_unit_facts(self.config.stream);
+        // At the final owner exit only local capabilities are revoked: no
+        // receiver-close fact or reclamation proof is authored.
+        self.stop.request_stop();
+        // Any remaining registration is revoked by its own destructor.
     }
 }

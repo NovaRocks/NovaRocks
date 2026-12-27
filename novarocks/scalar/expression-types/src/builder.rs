@@ -18,9 +18,8 @@
 //! Mutable unit construction ends before any immutable unit is exposed.
 // Design: ADR-0238-self-contained-expression-units-and-explicit-environments.md
 use crate::{
-    BoundExprSet, ControlExpansion, ControlExpansions, DefinitionControl, ExprId, ExprKind,
-    ExprNode, ExprPort, ExprRoot, ExpressionCallClaim, PhysicalCallRequest, RootOrdinal, RootScope,
-    UnitError, UnitLimits, UnitParts,
+    BoundExprSet, DefinitionControl, ExprId, ExprKind, ExprNode, ExprPort, ExprRoot,
+    ExpressionCallClaim, PhysicalCallRequest, RootOrdinal, RootScope, UnitError, UnitParts,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, EvaluationDemand, ExpressionUseId,
@@ -59,22 +58,23 @@ fn pure_source_error(
 }
 
 pub struct BoundExprSetBuilder {
-    limits: UnitLimits,
     definitions: Vec<Option<ExprNode>>,
     roots: Vec<ExprRoot>,
     controls: BTreeMap<ExprId, DefinitionControl>,
-    expansions: Vec<ControlExpansion>,
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: ValueTypeStorageLifetime,
 }
+impl Default for BoundExprSetBuilder {
+    fn default() -> Self {
+        Self::new()
+    }
+}
 impl BoundExprSetBuilder {
-    pub fn new(limits: UnitLimits) -> Self {
+    pub fn new() -> Self {
         Self {
-            limits,
             definitions: Vec::new(),
             roots: Vec::new(),
             controls: BTreeMap::new(),
-            expansions: Vec::new(),
             requests: BTreeMap::new(),
             storage: ValueTypeStorageLifetime::pure(),
         }
@@ -126,13 +126,9 @@ impl BoundExprSetBuilder {
         Ok(id)
     }
     fn next_definition_id(&self) -> Result<ExprId, UnitError> {
-        if self.definitions.len() == novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
-            return Err(novarocks_scalar_types::ExpressionControlFlowError::TooManyItems.into());
-        }
-        Ok(ExprId::new(
-            u32::try_from(self.definitions.len())
-                .map_err(|_| CompileControlError::ResourceExhausted)?,
-        ))
+        Ok(ExprId::new(u32::try_from(self.definitions.len()).map_err(
+            |_| novarocks_scalar_types::ExpressionControlFlowError::TooManyItems,
+        )?))
     }
     /// Request this author's actual new definition-buffer extent before growth.
     /// The supplied scope is retained even when a later operation refuses.
@@ -310,37 +306,6 @@ impl BoundExprSetBuilder {
             definitions: &mut self.definitions,
         }
     }
-    pub fn record_control_expansion(
-        &mut self,
-        root: ExprId,
-        positive: ExprId,
-        conjunction: ExprId,
-        branches: [ExprId; 2],
-    ) -> Result<(), UnitError> {
-        reserve_source::<_, std::convert::Infallible>(&mut self.expansions, None)
-            .map_err(pure_source_error)?;
-        self.expansions.push(ControlExpansion {
-            root,
-            positive,
-            conjunction,
-            branches,
-        });
-        Ok(())
-    }
-
-    pub fn record_control_expansion_with_creator_in<H>(
-        &mut self,
-        expansion: ControlExpansion,
-        creator: &mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(), crate::UnitConstructionFailure<H>> {
-        let mut creation = crate::unit_creation::UnitValidationCreation::single(creator);
-        self.retain_source_storage(&mut creation, work)?;
-        reserve_source(&mut self.expansions, Some((&mut creation, work)))
-            .map_err(|error| creation.finish_error(error.into(), work))?;
-        self.expansions.push(expansion);
-        Ok(())
-    }
     /// Borrow the original work scope without a runtime creator. The enclosing
     /// pure producer remains responsible for its source/header allocations.
     pub fn seal(
@@ -353,7 +318,7 @@ impl BoundExprSetBuilder {
         self.seal_created_in(ports, &mut creation, work)
             .map_err(crate::unit_creation::pure_error)
     }
-    /// Construct through the original validation and control-expansion authors,
+    /// Construct through the original validation and control-derivation authors,
     /// borrowing actual scratch and retained storage. Input builder/port buffers
     /// already belong to the caller; only new construction is requested here.
     pub fn seal_with_creator_in<H>(
@@ -402,27 +367,12 @@ impl BoundExprSetBuilder {
             })?);
             work.step()?;
         }
-        let expansions = creation
-            .boxed_retained(self.expansions, work)
-            .map_err(|error| creation.finish_error(error.into(), work))?;
-        let expansions =
-            ControlExpansions::try_new_created(expansions, &definitions, creation, work)
-                .map_err(|error| creation.finish_error(error, work))?;
-        crate::validation::validate_core(
-            &ports,
-            &definitions,
-            &self.roots,
-            &expansions,
-            self.limits,
-            creation,
-            work,
-        )
-        .map_err(|error| creation.finish_error(error, work))?;
+        crate::validation::validate_core(&ports, &definitions, &self.roots, creation, work)
+            .map_err(|error| creation.finish_error(error, work))?;
         let derived = crate::control::derive_created_in(
             &definitions,
             &self.roots,
             &self.controls,
-            &expansions,
             creation,
             work,
         )
@@ -450,8 +400,6 @@ impl BoundExprSetBuilder {
             roots,
             root_uses: derived.root_uses,
             control: derived.flow,
-            expansions,
-            temporal_sources: derived.temporal_sources,
             requests: self.requests,
             storage,
         })
@@ -463,8 +411,6 @@ pub struct SealedUnit {
     roots: Box<[ExprRoot]>,
     root_uses: Box<[ExpressionUseId]>,
     control: novarocks_scalar_types::ExpressionControlFlow<ExprId>,
-    expansions: ControlExpansions,
-    temporal_sources: BTreeMap<ExpressionUseId, novarocks_scalar_types::TemporalSourcePlan<ExprId>>,
     requests: BTreeMap<ExprId, PhysicalCallRequest>,
     storage: ValueTypeStorageLifetime,
 }
@@ -495,12 +441,6 @@ impl SealedUnit {
     pub fn requests(&self) -> &BTreeMap<ExprId, PhysicalCallRequest> {
         &self.requests
     }
-    pub fn temporal_source(
-        &self,
-        use_id: ExpressionUseId,
-    ) -> Option<&novarocks_scalar_types::TemporalSourcePlan<ExprId>> {
-        self.temporal_sources.get(&use_id)
-    }
     /// Finish the original sealed control and definitions using the enclosing
     /// caller's actual validation scratch and escaping-diagnostic storage.
     pub fn finish_with_creator_in<H>(
@@ -519,7 +459,6 @@ impl SealedUnit {
             claims,
             self.requests,
         )
-        .with_control_expansions(self.expansions)
         .with_storage_lifetime(self.storage)
         .map_err(|error| {
             let mut creation =
@@ -543,7 +482,6 @@ impl SealedUnit {
                 claims,
                 self.requests,
             )
-            .with_control_expansions(self.expansions)
             .with_storage_lifetime(self.storage)?,
             work,
         )

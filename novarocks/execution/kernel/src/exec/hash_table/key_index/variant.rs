@@ -18,7 +18,7 @@
 use super::{PreparedKeyBatch, invariant, original};
 use crate::{
     exec::hash_table::{
-        allocation::{AggregateAllocator, AggregateVec},
+        allocation::AggregateVec,
         key_builder::{append_temporal_nullable_tracked_observed, group_key_component_len},
     },
     runtime::task::{ExecutionFailure, ExecutionResult},
@@ -90,12 +90,10 @@ fn with_key_work<T>(
     input: &PreparedKeyBatch<'_>,
     run: impl FnOnce() -> Result<T, ValueFailure<ExecutionFailure>>,
 ) -> ExecutionResult<T> {
-    let (result, refusal) = match &input.allocator {
-        AggregateAllocator::Funded(host) => {
-            with_allocation_receipt(AllocationOperationOwner::of(host.as_ref()), run)
-        }
-        AggregateAllocator::Tracker(_) => (run(), None),
-    };
+    let (result, refusal) = with_allocation_receipt(
+        AllocationOperationOwner::of(input.allocator.0.as_ref()),
+        run,
+    );
     result.map_err(|error| match error {
         ValueFailure::Value(novarocks_value_arrays::ValueError::Allocator { source, .. }) => {
             refusal

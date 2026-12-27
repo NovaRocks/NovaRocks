@@ -88,12 +88,12 @@ select abs(co - 0.9988445981121532)  / 0.9988445981121532 < 0.00001,total = 4  f
 
 -- query 15
 USE ${case_db};
-select co is null from (select CORR(k, v) over (partition by no)co FROM aggtest order by co OFFSET 0
+select co is null from (select CORR(k, v) over (partition by no)co FROM aggtest order by co OFFSET 4
 LIMIT 1)result;
 
 -- query 16
 USE ${case_db};
-select abs(co - 0.9988445981121532)  / 0.9988445981121532 < 0.00001 from (select CORR(k, v) over (partition by no)co FROM aggtest order by co OFFSET 1
+select abs(co - 0.9988445981121532)  / 0.9988445981121532 < 0.00001 from (select CORR(k, v) over (partition by no)co FROM aggtest order by co OFFSET 0
 LIMIT 4)result;
 
 -- name: testCovarPop
@@ -163,12 +163,12 @@ select abs(co - 80)  / 80 < 0.00001,total = 4  from (select covar_pop(k, v)co, c
 
 -- query 30
 USE ${case_db};
-select co is null from (select covar_pop(k, v) over (partition by no)co FROM aggtest order by co  OFFSET 0
+select co is null from (select covar_pop(k, v) over (partition by no)co FROM aggtest order by co OFFSET 4
 LIMIT 1)result;
 
 -- query 31
 USE ${case_db};
-select abs(co - 80)  / 80 < 0.00001 from (select covar_pop(k, v) over (partition by no)co FROM aggtest order by co OFFSET 1
+select abs(co - 80)  / 80 < 0.00001 from (select covar_pop(k, v) over (partition by no)co FROM aggtest order by co OFFSET 0
 LIMIT 4)result;
 
 -- name: testCovarSamp
@@ -238,10 +238,10 @@ select abs(co - 120)  / 120 < 0.00001,total = 4  from (select COVAR_SAMP(k, v)co
 
 -- query 45
 USE ${case_db};
-select co is null from (select COVAR_SAMP(k, v) over (partition by no)co FROM aggtest order by co  OFFSET 0
+select co is null from (select COVAR_SAMP(k, v) over (partition by no)co FROM aggtest order by co OFFSET 4
 LIMIT 1)result;
 
 -- query 46
 USE ${case_db};
-select abs(co - 120)  / 120 < 0.00001 from (select COVAR_SAMP(k, v) over (partition by no)co FROM aggtest order by co OFFSET 1
+select abs(co - 120)  / 120 < 0.00001 from (select COVAR_SAMP(k, v) over (partition by no)co FROM aggtest order by co OFFSET 0
 LIMIT 4)result;

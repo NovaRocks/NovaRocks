@@ -17,7 +17,7 @@
 
 use std::fmt::Write;
 
-use crate::ConnectorInstanceId;
+use crate::CatalogName;
 
 pub const CATALOG_VERSION_BYTES: usize = 32;
 
@@ -52,19 +52,19 @@ impl CatalogVersion {
 
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct CatalogHandle {
-    catalog_name: ConnectorInstanceId,
+    catalog_name: CatalogName,
     version: CatalogVersion,
 }
 
 impl CatalogHandle {
-    pub const fn new(catalog_name: ConnectorInstanceId, version: CatalogVersion) -> Self {
+    pub const fn new(catalog_name: CatalogName, version: CatalogVersion) -> Self {
         Self {
             catalog_name,
             version,
         }
     }
 
-    pub const fn catalog_name(&self) -> &ConnectorInstanceId {
+    pub const fn catalog_name(&self) -> &CatalogName {
         &self.catalog_name
     }
 

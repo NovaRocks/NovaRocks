@@ -26,6 +26,35 @@ use serde::{Deserialize, Serialize};
 use std::io::{self, Write};
 use std::path::Path;
 
+mod task_observation;
+pub use task_observation::{TaskObservationFact, TaskObservationKind, TaskObservationRecord};
+
+/// Reported only by the coordinator admitting the selected Task feedback.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedbackRejection {
+    ContractDigest,
+    ForeignAttempt,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct RejectedFeedback {
+    pub publisher: String,
+    pub reason: FeedbackRejection,
+}
+
+/// The first transition out of a selected replay rendezvous.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReplayExit {
+    Matched,
+    ActionEnded,
+    AuthorizationEnded,
+    Closed,
+    RolledBack,
+}
+
 const MAX_BINDING_BYTES: usize = 4096;
 
 // Both typed writers validate and serialize their own envelope before this I/O.
@@ -37,8 +66,9 @@ fn publish_private_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
         use std::os::unix::fs::OpenOptionsExt;
         options.mode(0o600);
     }
-    // Publish complete bytes without replacing an existing immutable record.
-    // A reader may observe the canonical path while this publisher is writing.
+    // These bindings live only for the running test session. The hard link
+    // publishes complete bytes without replacing an existing record. Waiting
+    // for crash durability here serializes unrelated FE test submissions.
     static NEXT_STAGING: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
     let staging = path.with_extension(format!(
         "private-record-{}-{}",
@@ -48,7 +78,6 @@ fn publish_private_record(path: &Path, bytes: &[u8]) -> io::Result<()> {
     let mut file = options.open(&staging)?;
     let publication = file
         .write_all(bytes)
-        .and_then(|()| file.sync_all())
         .and_then(|()| std::fs::hard_link(&staging, path));
     drop(file);
     let cleanup = std::fs::remove_file(&staging);
@@ -110,26 +139,26 @@ pub fn read_exchange_probe_selector(path: &Path) -> io::Result<[u32; 3]> {
 /// Private evidence paths are derived from the original role's statement
 /// binding. Reading them grants no observation or execution authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ParticipationObservationRecord {
-    LeaseExpired,
+pub enum NodeExecutionObservationRecord {
+    Abandoned,
     TerminationCompleted,
 }
 
-impl ParticipationObservationRecord {
+impl NodeExecutionObservationRecord {
     pub const fn marker(self) -> &'static str {
         use novarocks_observation_markers::{
-            PARTICIPATION_LEASE_EXPIRED, PARTICIPATION_TERMINATION_COMPLETED,
+            NODE_EXECUTION_ABANDONED, NODE_EXECUTION_TERMINATION_COMPLETED,
         };
         match self {
-            Self::LeaseExpired => PARTICIPATION_LEASE_EXPIRED,
-            Self::TerminationCompleted => PARTICIPATION_TERMINATION_COMPLETED,
+            Self::Abandoned => NODE_EXECUTION_ABANDONED,
+            Self::TerminationCompleted => NODE_EXECUTION_TERMINATION_COMPLETED,
         }
     }
 
     fn path(self, binding: &Path) -> std::path::PathBuf {
         binding.with_extension(match self {
-            Self::LeaseExpired => "participation-expired",
-            Self::TerminationCompleted => "participation-terminated",
+            Self::Abandoned => "node-execution-abandoned",
+            Self::TerminationCompleted => "node-execution-terminated",
         })
     }
 
@@ -140,7 +169,7 @@ impl ParticipationObservationRecord {
             .and_then(|fields| fields.strip_suffix('\n'))
             .is_some_and(|fields| !fields.is_empty() && !fields.contains(['\n', '\r']));
         if !valid || !line.is_ascii() || line.len() > MAX_BINDING_BYTES {
-            return Err(invalid("invalid private Participation observation line"));
+            return Err(invalid("invalid private NodeExecution observation line"));
         }
         Ok(())
     }
@@ -148,7 +177,7 @@ impl ParticipationObservationRecord {
     pub fn read_private(self, binding: &Path) -> io::Result<String> {
         let bytes = read_private_record(&self.path(binding))?;
         let line = String::from_utf8(bytes)
-            .map_err(|_| invalid("Participation observation is not UTF-8"))?;
+            .map_err(|_| invalid("NodeExecution observation is not UTF-8"))?;
         self.validate_line(&line)?;
         Ok(line)
     }
@@ -244,6 +273,39 @@ impl StatementExecutionBinding {
     }
 }
 
+/// The receiver narrows a selected statement to exactly one live scan queue.
+/// This is evidence of a consumed grant, never a grant of its own.
+#[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct StatementSplitBinding {
+    pub statement: StatementExecutionBinding,
+    pub stage_id: u32,
+    pub task_id: u32,
+    pub plan_node_id: i32,
+}
+
+impl StatementSplitBinding {
+    pub fn validate(&self) -> io::Result<()> {
+        self.statement.validate()?;
+        novarocks_execution_types::StageId::new(self.stage_id)
+            .map_err(|_| invalid("invalid scan stage"))?;
+        novarocks_execution_types::TaskId::new(self.task_id)
+            .map_err(|_| invalid("invalid scan task"))?;
+        novarocks_execution_types::PlanNodeId::new(self.plan_node_id)
+            .map_err(|_| invalid("invalid scan node"))?;
+        Ok(())
+    }
+
+    pub fn write_private(&self, path: &Path) -> io::Result<()> {
+        self.validate()?;
+        let bytes = serde_json::to_vec(self).map_err(|_| invalid("encode exact scan binding"))?;
+        if bytes.len() > MAX_BINDING_BYTES {
+            return Err(invalid("scan binding exceeds byte bound"));
+        }
+        publish_private_record(path, &bytes)
+    }
+}
+
 /// Narrowing evidence from the FE's original frozen writer manifest.
 /// This record grants no action; the role must still claim its exact grant.
 #[derive(Clone, Debug, Eq, PartialEq, Deserialize, Serialize)]
@@ -304,7 +366,7 @@ impl StatementTaskBinding {
 }
 
 /// Exact FE statement nomination carried only in the existing local request scope.
-/// This is evidence, not authority. A provider validates its own finite grant and
+/// This is evidence, not authority. A connector validates its own finite grant and
 /// freezes the target before operations start; it never adopts a later generation.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct StatementWorkNomination {

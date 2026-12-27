@@ -45,6 +45,8 @@ pub struct MvAnalysis {
     /// Opaque SQL-owned carrier for refresh-property planning. Core retains it
     /// only to hand it back to SQL; it cannot inspect the analyzer tree.
     pub refresh_input: SqlResolvedMvRefreshInput,
+    /// Reads made by the definition, for the caller to authorize.
+    pub(crate) access: Box<[novarocks_sql::compiler::AccessRecord]>,
 }
 
 #[derive(Clone, Debug)]
@@ -79,7 +81,7 @@ pub(crate) fn prepare_mv_select(
 /// tables through the application catalog facade.  Unlike the legacy
 /// local-catalog adapter, this retains three-part identities so each relation
 /// is materialized under its own request-local connector binding.
-pub(crate) fn prepare_mv_select_for_catalog_provider(
+pub(crate) fn prepare_mv_select_for_catalog_connector(
     query: &Query,
     current_catalog: Option<&str>,
     current_database: &str,
@@ -514,7 +516,7 @@ pub(crate) fn output_column_to_table_column(
         name: column.name.clone(),
         data_type: novarocks_sql::column_value_type::sql_type_from_value_type(&column.value_type)
             .map_err(|error| error.to_string())?,
-        nullable: column.value_type.nullable(),
+        nullable: true,
         default: None,
     })
 }
@@ -571,12 +573,12 @@ mod tests {
     }
 
     #[test]
-    fn sqlx2_mv_catalog_provider_prep_keeps_three_part_identities() {
+    fn sqlx2_mv_catalog_connector_prep_keeps_three_part_identities() {
         let query = parse_query(
             "SELECT a.id, b.id FROM Ice.Sales.First a JOIN Other.Sales.Second b ON a.id = b.id",
         );
 
-        let prepared = prepare_mv_select_for_catalog_provider(&query, Some("ice"), "sales")
+        let prepared = prepare_mv_select_for_catalog_connector(&query, Some("ice"), "sales")
             .expect("prepare query");
         let analysis_sql = render_query(prepared.query_for_analysis()).to_ascii_lowercase();
 

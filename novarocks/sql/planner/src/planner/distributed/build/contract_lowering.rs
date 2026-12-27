@@ -24,6 +24,8 @@
 
 #![allow(dead_code)]
 
+#[cfg(test)]
+use novarocks_physical_plan::{WindowBound as ContractWindowBound, WindowFrameUnits};
 mod constant_emission;
 mod grouped_topn;
 mod neutral_requests;
@@ -44,6 +46,8 @@ pub(super) mod original_emission_test_observer;
 #[cfg(test)]
 pub(super) use neutral_requests::transfer_component_request_for_test;
 
+// Design: ADR-0353 (docs/adr/ADR-0353-check-rewrite-semantics-at-plan-construction.md)
+
 use crate::column_value_type::ColumnValueType;
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_scalar_types::EvaluationDemand;
@@ -59,7 +63,7 @@ use novarocks_connector_api::connector::write_stack::{
 use novarocks_connector_types::ConnectorReadRelationKind;
 use novarocks_connector_types::ConnectorWriteLayoutRecipeDraft;
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_physical_plan::ProviderReadOccurrenceId;
+use novarocks_physical_plan::ConnectorReadOccurrenceId;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, OrderedComparisonAlgorithm,
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
@@ -70,36 +74,28 @@ use {
     novarocks_expression_types::{BoundFunction, ExprKind as ContractExprKind},
     novarocks_physical_plan::{
         AggregateBinding, AggregateCall as ContractAggregateCall, AggregateCallId,
-        AggregateGrouping, AggregatePhase, AggregateSequenceId, BoundTableFunction,
-        BucketOrdinalDomainProof, BuildError, ChangeEventSpec,
-        ChangeStreamRoute as ContractChangeStreamRoute, DataRelation, Distribution, Edge,
-        EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, ExprId, Fragment,
-        FragmentBuilder, FragmentId, FragmentSink, FunctionArgumentType, GroupingOutput,
-        HashDefinition, HashPartitionScheme, JoinDistribution as ContractJoinDistribution, JoinKey,
-        JoinKind as ContractJoinKind, JoinSide as ContractJoinSide, LimitPhase, LimitSequenceId,
-        MetadataRelation, MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind,
-        NullOrdering, OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter,
-        PartitionTopNType, PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder,
-        PlanVersionId, PositionShardAggregation, PositionShardInput, PositionShardOutput,
-        PredicateGuarantee, PredicateGuaranteeKind, ProviderReadReference,
+        AggregateGrouping, AggregatePhase, BoundTableFunction, BucketOrdinalDomainProof,
+        BuildError, ChangeEventSpec, ChangeStreamRoute as ContractChangeStreamRoute,
+        ConnectorReadReference, DataRelation, Distribution, Edge, EdgeDestination, EdgeId,
+        EdgeKind, EdgePartitioning, EdgeSource, ExprId, Fragment, FragmentBuilder, FragmentId,
+        FragmentSink, FunctionArgumentType, GroupingOutput, HashDefinition, HashPartitionScheme,
+        JoinDistribution as ContractJoinDistribution, JoinKey, JoinKind as ContractJoinKind,
+        JoinSide as ContractJoinSide, LimitPhase, LimitSequenceId, MetadataRelation,
+        MetadataRelationKind, NestLoopJoinDistribution, NodeId, NodeKind, NullOrdering,
+        OrderingKey, OutputPort, PartitionCountDomain, PartitionCountParameter, PartitionTopNType,
+        PhysicalProperties, PipelineDopDomain, PlanAnnotation, PlanBuilder, PlanVersionId,
+        PositionShardAggregation, PositionShardInput, PositionShardOutput,
         ROOT_WRITE_RESULT_SCHEMA_REVISION, Relation, RelationField, RequiredInputs, ResultField,
         ResultPort, RowCountAssertion, RowCountAssertionSpec, RowMultiplicity, RuntimeFilter,
-        RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
-        RuntimeFilterConsumerActivation, RuntimeFilterConsumerTarget,
-        RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
-        RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitness,
-        RuntimeFilterEqualityWitnessId, RuntimeFilterId, RuntimeFilterKind, RuntimeFilterLifecycle,
-        RuntimeFilterLineageStep, RuntimeFilterNullSemantics, RuntimeFilterOrderKey,
-        RuntimeFilterPolicy, RuntimeFilterProducer, RuntimeFilterProducerProgress,
-        RuntimeFilterProducerTarget, RuntimeFilterReduction, RuntimeFilterWitnessId,
-        SetOperationKind, SortDirection, SortExpr, SortMode, TableFunctionOutput,
-        TopNPhase as ContractTopNPhase, TopNSequenceId, UnpivotConstant as ContractUnpivotConstant,
-        UnpivotSpec, UnpivotValueMapping, ValidationErrorCategory, ValidationErrors, ValueId,
-        ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
-        WindowBound as ContractWindowBound, WindowCallSpec, WindowFrame as ContractWindowFrame,
-        WindowFrameExclusion, WindowFrameUnits, WindowSpec, WriterAggregateCall, WriterDerivedKind,
-        WriterFinishSpec, WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec,
-        WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterTarget,
+        RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterConsumerActivation,
+        RuntimeFilterConsumerTarget, RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterId,
+        RuntimeFilterNullSemantics, RuntimeFilterOrderKey, RuntimeFilterPolicy,
+        RuntimeFilterProducer, RuntimeFilterProducerTarget, SetOperationKind, SortDirection,
+        SortExpr, SortMode, TableFunctionOutput, TopNPhase as ContractTopNPhase,
+        ValidationErrorCategory, ValidationErrors, ValueId, ValueOrigin, ValueType,
+        WRITER_MULTIPLEX_SCHEMA_REVISION, WindowCallSpec, WindowFrame as ContractWindowFrame,
+        WindowSpec, WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
+        WriterRelationFieldRole, WriterRelationSchema, WriterStatisticsTarget, WriterTarget,
         WriterTargetField,
     },
 };
@@ -124,10 +120,11 @@ use crate::binding::{
 };
 use crate::column_id::ColumnId;
 use crate::compiler::{
-    FinalizedProviderRead, FinalizedProviderReadSet, ProviderBucketPartitionScheme,
-    ProviderHashPartitionScheme, ProviderReadDistribution, ProviderReadProperties,
-    ProviderReadRelationNeed,
+    ConnectorBucketPartitionScheme, ConnectorHashPartitionScheme, ConnectorReadRelationNeed,
+    FinalizedConnectorRead, FinalizedConnectorReadSet, ProjectedReadDistribution,
+    ProjectedReadProperties,
 };
+use crate::explain::estimates;
 use crate::planner::distributed::write::auxiliary::WriterAuxiliaryPlan;
 use crate::planner::distributed::write::change_stream::ChangeStreamWriteDagSpec;
 use crate::planner::distributed::write::contract::{
@@ -168,11 +165,11 @@ pub(crate) fn lower_final_physical_plan(
     )
 }
 
-pub(crate) fn lower_final_physical_plan_with_provider_reads(
+pub(crate) fn lower_final_physical_plan_with_connector_reads(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: FinalizedProviderReadSet,
+    reads: FinalizedConnectorReadSet,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
@@ -191,11 +188,11 @@ pub(crate) fn lower_final_physical_plan_with_provider_reads(
 }
 
 /// Lower one admitted SQL write directly into the final physical-plan
-/// contract. The provider handle is consumed by exact target ordinal here;
+/// contract. The connector handle is consumed by exact target ordinal here;
 /// neither the logical tree nor the legacy distributed-plan carrier can own or
 /// reconstruct it.
 pub(crate) struct FinalWriteLowering<'a> {
-    pub(crate) reads: Option<FinalizedProviderReadSet>,
+    pub(crate) reads: Option<FinalizedConnectorReadSet>,
     pub(crate) write: SqlWritePlanInput,
     pub(crate) write_target_ordinal: WriteTargetOrdinal,
     pub(crate) auxiliary: &'a WriterAuxiliaryPlan,
@@ -263,7 +260,6 @@ fn drive_ordinary_write_emission(
     // the plan cannot say anything exact about.
     visitor.unstatable_runtime_filters = unstatable_runtime_filters(plan, &mut visitor.work)?;
     let source = visitor.lower_node(plan)?;
-    let sequences = visitor.allocate_writer_aggregate_sequences(auxiliary)?;
     let finish_count_mode = write.finish_count_mode;
     let (source, write) = visitor.lower_ordinary_write_layout(source, write)?;
     // Ordinary writers consume each row once without a relational distribution
@@ -274,22 +270,15 @@ fn drive_ordinary_write_emission(
         write,
         write_target_ordinal,
         auxiliary,
-        &sequences,
         targets.take(write_target_ordinal).map_err(invalid_write)?,
     )?;
     targets.ensure_consumed().map_err(invalid_write)?;
-    visitor.lower_single_writer_finish(
-        writer,
-        write_target_ordinal,
-        auxiliary,
-        &sequences,
-        finish_count_mode,
-    )
+    visitor.lower_single_writer_finish(writer, write_target_ordinal, auxiliary, finish_count_mode)
 }
 
 pub(crate) struct FinalChangeStreamWriteLowering<'a> {
     pub(crate) input_completion: novarocks_physical_plan::FragmentInputCompletion,
-    pub(crate) reads: Option<FinalizedProviderReadSet>,
+    pub(crate) reads: Option<FinalizedConnectorReadSet>,
     pub(crate) dag: ChangeStreamWriteDagSpec,
     pub(crate) auxiliary: &'a WriterAuxiliaryPlan,
     pub(crate) targets: FinalizedWriteTargetSet,
@@ -323,7 +312,7 @@ pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
     input: FinalChangeStreamWriteLowering<'_>,
-    required: Option<crate::planner::physical::required_repair_scope::ValidatedRepairScope<'p>>,
+    required: Option<crate::planner::physical::required_repair_scope::RetainedRepairScope>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
@@ -358,18 +347,16 @@ pub(crate) fn lower_final_change_stream_write_plan_with_scope<'p>(
     // the plan cannot say anything exact about.
     visitor.unstatable_runtime_filters = unstatable_runtime_filters(plan, &mut visitor.work)?;
     let source = visitor.lower_node(plan)?;
-    let sequences = visitor.allocate_writer_aggregate_sequences(auxiliary)?;
     let LoweredChangeStreamWriters {
         writers,
         target_ordinals: ordinals,
         summary,
-    } = visitor.lower_change_stream_writers(source, dag, auxiliary, &sequences, &mut targets)?;
+    } = visitor.lower_change_stream_writers(source, dag, auxiliary, &mut targets)?;
     targets.ensure_consumed().map_err(invalid_write)?;
     visitor.lower_writer_finish(
         writers,
         ordinals,
         auxiliary,
-        &sequences,
         Some(summary),
         novarocks_physical_plan::FinishCountMode::LogicalChanges,
     )
@@ -379,7 +366,7 @@ fn lower_final_physical_plan_inner(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_constant_types::ConstantValidation,
@@ -402,7 +389,7 @@ pub(crate) fn lower_final_physical_plan_with_root_semantics(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     semantics: crate::compiler::root_output::RootOutputSemantics,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -426,7 +413,7 @@ fn lower_final_physical_plan_inner_with_domains(
     plan: &PhysicalPlanNode,
     version: PlanVersionId,
     dop_domain: PipelineDopDomain,
-    reads: Option<FinalizedProviderReadSet>,
+    reads: Option<FinalizedConnectorReadSet>,
     semantics: Option<crate::compiler::root_output::RootOutputSemantics>,
     functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -539,7 +526,7 @@ struct ContractLoweringVisitor<'a> {
     control: &'a dyn PureCompileControl,
     work: CompileCheckpoints<'a>,
     current_fragment: FragmentId,
-    required_repair: Option<RequiredRepairEmission<'a>>,
+    required_repair: Option<RequiredRepairEmission>,
     delete_verification: Option<(FragmentId, novarocks_physical_plan::SummaryOutput)>,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
     next_fragment: u32,
@@ -547,19 +534,10 @@ struct ContractLoweringVisitor<'a> {
     /// The one hash partition space each destination fragment receives in.
     exchange_hash_schemes: BTreeMap<FragmentId, HashPartitionScheme>,
     write_stage_placements: BTreeMap<FragmentId, novarocks_physical_plan::StagePlacementPolicy>,
-    next_topn_sequence: u32,
     next_limit_sequence: u32,
-    next_aggregate_sequence: u32,
     next_aggregate_call: u32,
-    pending_aggregate_sequences: Option<Box<[AggregateSequenceId]>>,
-    pending_aggregate_sequence_used: bool,
-    /// The sequence a final TopN offers to a partial one below it.
-    ///
-    /// A split the planner performed itself -- a partial TopN that prunes an
-    /// aggregate's groups before they are shuffled -- reaches the lowering as
-    /// two nodes rather than one, and they are paired here.
-    pending_topn_sequence: Option<TopNSequenceId>,
-    pending_topn_sequence_used: bool,
+    /// Whether the innermost final TopN actually received local pruning.
+    pending_topn: Option<bool>,
     /// Runtime filters this plan cannot state, decided once before anything
     /// is lowered so that a filter's producer and its consumer make the same
     /// decision wherever each of them is reached.
@@ -577,9 +555,9 @@ struct ContractLoweringVisitor<'a> {
     plan_version: PlanVersionId,
     plan_builder: PlanBuilder,
     call_sources: SqlLogicalSourceJournal,
-    provider_partition_definitions: BTreeMap<PartitionSpaceId, ProviderPartitionDefinition>,
+    connector_partition_definitions: BTreeMap<PartitionSpaceId, ConnectorPartitionDefinition>,
     dop_domain: PipelineDopDomain,
-    provider_reads: Option<FinalizedProviderReadSet>,
+    connector_reads: Option<FinalizedConnectorReadSet>,
     cte_producers: BTreeMap<CteId, CteProducer>,
     cte_estimates: BTreeMap<FragmentId, super::wait_graph::ProducerEstimate>,
     annotated_nodes: BTreeSet<(FragmentId, NodeId)>,
@@ -664,7 +642,6 @@ impl NodeExpressionEffects {
 /// call/property publication gate is pending. It is not a completed SQL plan.
 pub(super) struct SqlRelationSourceLoan<'a> {
     fragments: &'a BTreeMap<FragmentId, Fragment>,
-    edges: &'a BTreeMap<EdgeId, Edge>,
     constants: &'a novarocks_physical_plan::ConstantPools,
     parameters: &'a SemanticParameters,
     journal: &'a SqlLogicalSourceJournal,
@@ -673,9 +650,6 @@ pub(super) struct SqlRelationSourceLoan<'a> {
 impl<'a> SqlRelationSourceLoan<'a> {
     pub(super) const fn fragments(&self) -> &'a BTreeMap<FragmentId, Fragment> {
         self.fragments
-    }
-    pub(super) const fn edges(&self) -> &'a BTreeMap<EdgeId, Edge> {
-        self.edges
     }
     pub(super) const fn constants(&self) -> &'a novarocks_physical_plan::ConstantPools {
         self.constants
@@ -705,8 +679,8 @@ enum PendingRuntimeFilterBuild {
         node: NodeId,
         key_ordinal: u32,
         build_side: ContractJoinSide,
-        execution_mode: crate::planner::physical::JoinExecutionMode,
         build_value: ValueId,
+        probe_column: ColumnId,
         probe_value: ValueId,
         null_semantics: RuntimeFilterNullSemantics,
     },
@@ -724,7 +698,6 @@ enum PendingRuntimeFilterBuild {
         node: NodeId,
         content_ordinal: u32,
         weighted: ValueId,
-        target_edge: EdgeId,
     },
 }
 
@@ -801,85 +774,6 @@ fn runtime_filter_id(id: i32) -> Result<RuntimeFilterId, ContractLoweringError> 
         })
 }
 
-fn all_of_runtime_filter_witness(witness: RuntimeFilterWitnessId) -> RuntimeFilterCoverage {
-    RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AllOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    }
-}
-
-fn leaf_runtime_filter_witness(witness: RuntimeFilterWitnessId) -> RuntimeFilterCoverage {
-    RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(witness)]),
-        root: 0,
-    }
-}
-
-fn any_of_runtime_filter_witness(witness: RuntimeFilterWitnessId) -> RuntimeFilterCoverage {
-    RuntimeFilterCoverage {
-        nodes: Box::from([
-            RuntimeFilterCoverageNode::Witness(witness),
-            RuntimeFilterCoverageNode::AnyOf {
-                children: Box::from([0]),
-            },
-        ]),
-        root: 1,
-    }
-}
-
-fn join_runtime_filter_coverage(
-    witness: RuntimeFilterWitnessId,
-    execution_mode: crate::planner::physical::JoinExecutionMode,
-) -> RuntimeFilterCoverage {
-    match execution_mode {
-        crate::planner::physical::JoinExecutionMode::Broadcast => {
-            any_of_runtime_filter_witness(witness)
-        }
-        crate::planner::physical::JoinExecutionMode::Partitioned => {
-            all_of_runtime_filter_witness(witness)
-        }
-        crate::planner::physical::JoinExecutionMode::Colocate
-        | crate::planner::physical::JoinExecutionMode::Singleton => {
-            leaf_runtime_filter_witness(witness)
-        }
-    }
-}
-
-fn fragment_inbound_edges(fragment: &Fragment) -> BTreeSet<EdgeId> {
-    fragment
-        .nodes()
-        .values()
-        .filter_map(|node| match node.kind {
-            NodeKind::ExchangeSource { edge, .. } => Some(edge),
-            _ => None,
-        })
-        .collect()
-}
-
-fn subtree_inbound_edges(fragment: &Fragment, root: NodeId) -> BTreeSet<EdgeId> {
-    let mut edges = BTreeSet::new();
-    let mut pending = vec![root];
-    let mut visited = BTreeSet::new();
-    while let Some(node_id) = pending.pop() {
-        if !visited.insert(node_id) {
-            continue;
-        }
-        let Some(node) = fragment.nodes().get(&node_id) else {
-            continue;
-        };
-        if let NodeKind::ExchangeSource { edge, .. } = node.kind {
-            edges.insert(edge);
-        }
-        pending.extend(node.inputs.iter().copied());
-    }
-    edges
-}
-
 fn direct_expression_value(
     fragment: &Fragment,
     node: NodeId,
@@ -888,348 +782,19 @@ fn direct_expression_value(
     novarocks_physical_plan::expression_value(fragment, node, root)
 }
 
-/// Following one input of a join that republishes the value unchanged.
-///
-/// Sound where removing rows from that input can only remove rows from the
-/// join's output: every output row it removes carries the value the filter
-/// rejected, so the filter would have removed it anyway.
-fn join_output_pass_through(
-    fragment: &Fragment,
-    node: &novarocks_physical_plan::PhysicalNode,
-    position: (FragmentId, NodeId, ValueId),
-    kind: novarocks_physical_plan::JoinKind,
-) -> impl Iterator<Item = (RuntimeFilterLineageStep, (FragmentId, NodeId, ValueId))> {
-    [ContractJoinSide::Left, ContractJoinSide::Right]
-        .into_iter()
-        .filter(move |side| kind.side_only_loses_rows(*side))
-        .filter_map(move |side| {
-            let ordinal = side.input_ordinal();
-            let input = *node.inputs.get(usize::try_from(ordinal).ok()?)?;
-            fragment
-                .nodes()
-                .get(&input)?
-                .output
-                .columns
-                .contains(&position.2)
-                .then_some((
-                    RuntimeFilterLineageStep::JoinOutputPassThrough {
-                        fragment: position.0,
-                        node: position.1,
-                        input_ordinal: ordinal,
-                    },
-                    (position.0, input, position.2),
-                ))
-        })
-}
-
-/// What one lowered node is called, for a message that names it.
-const fn lowered_node_kind_name(kind: &NodeKind) -> &'static str {
-    match kind {
-        NodeKind::Scan { .. } => "Scan",
-        NodeKind::Values { .. } => "Values",
-        NodeKind::SystemRelation { .. } => "SystemRelation",
-        NodeKind::Filter { .. } => "Filter",
-        NodeKind::Project { .. } => "Project",
-        NodeKind::Aggregate { .. } => "Aggregate",
-        NodeKind::Sort { .. } => "Sort",
-        NodeKind::TopN { .. } => "TopN",
-        NodeKind::Limit { .. } => "Limit",
-        NodeKind::Window(_) => "Window",
-        NodeKind::Repeat { .. } => "Repeat",
-        NodeKind::Unpivot { .. } => "Unpivot",
-        NodeKind::GenerateSeries { .. } => "GenerateSeries",
-        NodeKind::TableFunction { .. } => "TableFunction",
-        NodeKind::HashJoin { .. } => "HashJoin",
-        NodeKind::NestLoopJoin { .. } => "NestLoopJoin",
-        NodeKind::SetOp { .. } => "SetOp",
-        NodeKind::AssertOneRow(_) => "AssertOneRow",
-        NodeKind::ExchangeSource { .. } => "ExchangeSource",
-        NodeKind::TableWriter { .. } => "TableWriter",
-        NodeKind::TableFinish(_) => "TableFinish",
-        NodeKind::ChangeEventExpand { .. } => "ChangeEventExpand",
-        NodeKind::ContentApply(_) => "ContentApply",
-        NodeKind::PositionShard(_) => "PositionShard",
-        NodeKind::WriteLayoutKey { .. } => "WriteLayoutKey",
-        NodeKind::PersistentGroupingHash { .. } => "PersistentGroupingHash",
-    }
-}
-
-/// Where a lineage walk ran out, so a refusal can say what stopped it.
-///
-/// The walk is a search, so "where it stopped" is the deepest node it reached
-/// that carries the value no further -- that is the node a filter would have
-/// to be pushed past, and naming it is the whole diagnosis.
-struct LineageDeadEnd {
-    fragment: FragmentId,
-    node: NodeId,
-    kind: String,
-    depth: usize,
-}
-
-fn runtime_filter_scan_lineage(
-    fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
-    start: (FragmentId, NodeId, ValueId),
-    target: (FragmentId, NodeId, ValueId),
-    dead_end: &mut Option<LineageDeadEnd>,
-) -> Option<Box<[RuntimeFilterLineageStep]>> {
-    fn walk(
-        fragments: &BTreeMap<FragmentId, Fragment>,
-        edges: &BTreeMap<EdgeId, Edge>,
-        position: (FragmentId, NodeId, ValueId),
-        target: (FragmentId, NodeId, ValueId),
-        visited: &mut BTreeSet<(FragmentId, NodeId, ValueId)>,
-        depth: usize,
-        dead_end: &mut Option<LineageDeadEnd>,
-    ) -> Option<Vec<RuntimeFilterLineageStep>> {
-        if position == target {
-            return Some(Vec::new());
-        }
-        if !visited.insert(position) {
-            return None;
-        }
-        let fragment = fragments.get(&position.0)?;
-        let node = fragment.nodes().get(&position.1)?;
-        let candidates = match &node.kind {
-            NodeKind::Filter { .. } if node.inputs.len() == 1 => vec![(
-                RuntimeFilterLineageStep::FilterPassThrough {
-                    fragment: position.0,
-                    node: position.1,
-                    input_ordinal: 0,
-                },
-                (position.0, node.inputs[0], position.2),
-            )],
-            NodeKind::Sort {
-                mode: SortMode::Global | SortMode::Analytic { .. },
-                ..
-            } if node.inputs.len() == 1 => vec![(
-                RuntimeFilterLineageStep::SortPassThrough {
-                    fragment: position.0,
-                    node: position.1,
-                    input_ordinal: 0,
-                },
-                (position.0, node.inputs[0], position.2),
-            )],
-            NodeKind::Project { expressions } if node.inputs.len() == 1 => node
-                .output
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, output)| **output == position.2)
-                .filter_map(|(ordinal, _)| {
-                    let (expression, output) = expressions.get(ordinal)?;
-                    if *output != position.2 {
-                        return None;
-                    }
-                    let source = direct_expression_value(fragment, node.id, *expression)?;
-                    Some((
-                        RuntimeFilterLineageStep::ProjectIdentity {
-                            fragment: position.0,
-                            node: position.1,
-                            output_ordinal: u32::try_from(ordinal).ok()?,
-                        },
-                        (position.0, node.inputs[0], source),
-                    ))
-                })
-                .collect(),
-            NodeKind::HashJoin {
-                kind, condition, ..
-            } if node.inputs.len() == 2
-                && (kind.key_filter_reaches_side(ContractJoinSide::Left)
-                    || kind.key_filter_reaches_side(ContractJoinSide::Right)) =>
-            {
-                let into_left = kind.key_filter_reaches_side(ContractJoinSide::Left);
-                let into_right = kind.key_filter_reaches_side(ContractJoinSide::Right);
-                condition
-                    .keys()
-                    .iter()
-                    .enumerate()
-                    .filter(|(_, key)| !key.null_safe)
-                    .flat_map(move |(ordinal, key)| {
-                        let left = novarocks_physical_plan::join_key_source_value(
-                            fragment, node.id, key.left,
-                        );
-                        let right = novarocks_physical_plan::join_key_source_value(
-                            fragment, node.id, key.right,
-                        );
-                        [
-                            (ContractJoinSide::Left, left),
-                            (ContractJoinSide::Right, right),
-                        ]
-                        .into_iter()
-                        .filter(move |(_, value)| *value == Some(position.2))
-                        .flat_map(move |(source_side, _)| {
-                            [
-                                (ContractJoinSide::Left, left),
-                                (ContractJoinSide::Right, right),
-                            ]
-                            .into_iter()
-                            .filter(move |(target_side, _)| match target_side {
-                                ContractJoinSide::Left => into_left,
-                                ContractJoinSide::Right => into_right,
-                            })
-                            .filter_map(
-                                move |(target_side, target_value)| {
-                                    Some((
-                                        RuntimeFilterLineageStep::JoinEquality {
-                                            fragment: position.0,
-                                            node: position.1,
-                                            key_ordinal: u32::try_from(ordinal).ok()?,
-                                            source_side,
-                                            target_side,
-                                        },
-                                        (
-                                            position.0,
-                                            node.inputs[usize::try_from(
-                                                target_side.input_ordinal(),
-                                            )
-                                            .ok()?],
-                                            target_value?,
-                                        ),
-                                    ))
-                                },
-                            )
-                        })
-                    })
-                    .chain(join_output_pass_through(fragment, node, position, *kind))
-                    .collect()
-            }
-            // A join that admits no key filter still republishes its inputs'
-            // values, and following one of those is a weaker claim.
-            NodeKind::HashJoin { kind, .. } | NodeKind::NestLoopJoin { kind, .. }
-                if node.inputs.len() == 2 =>
-            {
-                join_output_pass_through(fragment, node, position, *kind).collect()
-            }
-            NodeKind::Aggregate { group_by, .. } if node.inputs.len() == 1 => group_by
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, output))| *output == position.2)
-                .filter_map(|(ordinal, (expression, _))| {
-                    Some((
-                        RuntimeFilterLineageStep::AggregateGroupKey {
-                            fragment: position.0,
-                            node: position.1,
-                            group_key_ordinal: u32::try_from(ordinal).ok()?,
-                        },
-                        (
-                            position.0,
-                            node.inputs[0],
-                            direct_expression_value(fragment, node.id, *expression)?,
-                        ),
-                    ))
-                })
-                .collect(),
-            NodeKind::SetOp {
-                kind: SetOperationKind::UnionAll,
-                input_mappings,
-            } => node
-                .output
-                .columns
-                .iter()
-                .enumerate()
-                .filter(|(_, output)| **output == position.2)
-                .flat_map(|(output_ordinal, _)| {
-                    node.inputs
-                        .iter()
-                        .zip(input_mappings)
-                        .enumerate()
-                        .filter_map(move |(input_ordinal, (input, mapping))| {
-                            Some((
-                                RuntimeFilterLineageStep::UnionAllBranch {
-                                    fragment: position.0,
-                                    node: position.1,
-                                    input_ordinal: u32::try_from(input_ordinal).ok()?,
-                                    output_ordinal: u32::try_from(output_ordinal).ok()?,
-                                },
-                                (position.0, *input, *mapping.get(output_ordinal)?),
-                            ))
-                        })
-                })
-                .collect(),
-            NodeKind::ExchangeSource { edge, imports } => imports
-                .iter()
-                .enumerate()
-                .filter(|(_, (_, destination))| *destination == position.2)
-                .filter_map(|(ordinal, (source, _))| {
-                    let edge_contract = edges.get(edge)?;
-                    let source_fragment = fragments.get(&edge_contract.source.fragment)?;
-                    Some((
-                        RuntimeFilterLineageStep::ExchangeMapping {
-                            edge: *edge,
-                            mapping_ordinal: u32::try_from(ordinal).ok()?,
-                        },
-                        (source_fragment.id(), source_fragment.root(), *source),
-                    ))
-                })
-                .collect(),
-            _ => Vec::new(),
-        };
-        if candidates.is_empty()
-            && dead_end
-                .as_ref()
-                .is_none_or(|deepest| depth > deepest.depth)
-        {
-            *dead_end = Some(LineageDeadEnd {
-                fragment: position.0,
-                node: position.1,
-                kind: match &node.kind {
-                    // A join's kind is what decides whether a filter may be
-                    // carried past it, so the message says which one.
-                    NodeKind::HashJoin { kind, .. } | NodeKind::NestLoopJoin { kind, .. } => {
-                        format!("{} {kind:?}", lowered_node_kind_name(&node.kind))
-                    }
-                    other => lowered_node_kind_name(other).to_string(),
-                },
-                depth,
-            });
-        }
-        for (step, next) in candidates {
-            let mut candidate_visited = visited.clone();
-            if let Some(mut suffix) = walk(
-                fragments,
-                edges,
-                next,
-                target,
-                &mut candidate_visited,
-                depth + 1,
-                dead_end,
-            ) {
-                suffix.insert(0, step);
-                return Some(suffix);
-            }
-        }
-        None
-    }
-
-    walk(
-        fragments,
-        edges,
-        start,
-        target,
-        &mut BTreeSet::new(),
-        0,
-        dead_end,
-    )
-    .map(Vec::into_boxed_slice)
-}
-
 fn materialize_runtime_filter(
     legacy_id: i32,
     build: &PendingRuntimeFilterBuild,
     probes: &[PendingRuntimeFilterProbe],
     fragments: &BTreeMap<FragmentId, Fragment>,
-    edges: &BTreeMap<EdgeId, Edge>,
+    parents: &BTreeMap<(FragmentId, NodeId), NodeId>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<RuntimeFilter, ContractLoweringError> {
     let id = runtime_filter_id(legacy_id)?;
     let placement = runtime_filter_placement(legacy_id, build, probes)?;
-    let witness = RuntimeFilterWitnessId::new(id.get());
     let policy = RuntimeFilterPolicy {
         max_contribution_bytes: 1024,
         max_artifact_bytes: crate::planner::distributed::RUNTIME_FILTER_ARTIFACT_BYTES,
-        deadline_ms: 30_000,
-        max_retries: 3,
     };
     let invalid = |detail: String| ContractLoweringError::InvalidRuntimeFilter {
         id: legacy_id,
@@ -1242,7 +807,6 @@ fn materialize_runtime_filter(
             node,
             content_ordinal,
             weighted,
-            target_edge,
         } => {
             let [PendingRuntimeFilterConsumerPlacement::Scan(target)] =
                 placement.consumers.as_slice()
@@ -1252,27 +816,13 @@ fn materialize_runtime_filter(
                 ));
             };
             let producer = &fragments[fragment];
-            let weighted_input = producer.nodes()[node].inputs[0];
-            let build_edges = subtree_inbound_edges(producer, weighted_input);
-            let non_build_edges = fragment_inbound_edges(producer)
-                .difference(&build_edges)
-                .copied()
-                .collect();
-            let coverage = all_of_runtime_filter_witness(witness);
             Ok(RuntimeFilter {
                 id,
-                kind: RuntimeFilterKind::InList,
                 domain: RuntimeFilterDomain::Membership {
                     ty: producer.values()[weighted].ty.clone(),
                     null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
                 },
-                lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-                reduction: RuntimeFilterReduction::SetUnion,
-                availability_coverage: coverage.clone(),
-                terminal_coverage: coverage,
-                equality_witnesses: Box::default(),
-                producers: Box::new([RuntimeFilterProducer {
-                    witness,
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -1281,19 +831,10 @@ fn materialize_runtime_filter(
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: 0,
                     },
-                    contribution_kinds: Box::new([
-                        RuntimeFilterContributionKind::ValueDomainDelta,
-                        RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    completion: RuntimeFilterCompletion::ProducerClosed,
-                    progress: RuntimeFilterProducerProgress {
-                        build_edges: build_edges.into_iter().collect(),
-                        non_build_edges,
-                    },
                     target: RuntimeFilterProducerTarget::ContentDemand {
                         content_ordinal: *content_ordinal,
                     },
-                }]),
+                },
                 consumers: Box::new([RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: target.fragment,
@@ -1306,13 +847,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::ContentDemandScanField {
-                        producer: witness,
-                        lineage: Box::new([RuntimeFilterLineageStep::ExchangeMapping {
-                            edge: *target_edge,
-                            mapping_ordinal: *content_ordinal,
-                        }]),
-                    },
+                    target: RuntimeFilterConsumerTarget::ContentDemandScan,
                 }]),
                 policy,
             })
@@ -1322,52 +857,20 @@ fn materialize_runtime_filter(
             node,
             key_ordinal,
             build_side,
-            execution_mode,
             build_value,
             probe_value,
             null_semantics,
+            ..
         } => {
             let producer_fragment = fragments
                 .get(fragment)
                 .ok_or_else(|| invalid("producer fragment is absent".to_string()))?;
-            let join = producer_fragment
-                .nodes()
-                .get(node)
-                .ok_or_else(|| invalid("producer join is absent".to_string()))?;
-            let build_root = join.inputs[usize::try_from(build_side.input_ordinal()).unwrap()];
-            let probe_root =
-                join.inputs[usize::try_from(build_side.opposite().input_ordinal()).unwrap()];
-            let build_edges = subtree_inbound_edges(producer_fragment, build_root);
-            let non_build_edges = fragment_inbound_edges(producer_fragment)
-                .difference(&build_edges)
-                .copied()
-                .collect::<BTreeSet<_>>();
-            let equality = RuntimeFilterEqualityWitnessId::new(id.get());
-            let coverage = join_runtime_filter_coverage(witness, *execution_mode);
             let mut consumers = Vec::new();
             for consumer in &placement.consumers {
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
                     continue;
                 };
-                let mut dead_end = None;
-                let lineage = runtime_filter_scan_lineage(
-                    fragments,
-                    edges,
-                    (*fragment, probe_root, *probe_value),
-                    (probe.fragment, probe.node, probe.value),
-                    &mut dead_end,
-                )
-                .ok_or_else(|| {
-                    invalid(match dead_end {
-                        Some(stop) => format!(
-                            "scan probe lacks an exact ValueId lineage: it stops at fragment {} node {} ({})",
-                            stop.fragment.get(),
-                            stop.node.get(),
-                            stop.kind
-                        ),
-                        None => "scan probe lacks an exact ValueId lineage".to_string(),
-                    })
-                })?;
+                work.step()?;
                 consumers.push(RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: probe.fragment,
@@ -1380,7 +883,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::ScanField { equality, lineage },
+                    target: RuntimeFilterConsumerTarget::ScanField,
                 });
             }
             if placement.consumers.iter().any(|consumer| {
@@ -1400,7 +903,7 @@ fn materialize_runtime_filter(
                         RuntimeFilterArtifactCapability::EmptyDomain,
                     ]),
                     activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
+                    target: RuntimeFilterConsumerTarget::JoinProbeKey,
                 });
             }
             let ty = producer_fragment
@@ -1411,24 +914,11 @@ fn materialize_runtime_filter(
                 .clone();
             Ok(RuntimeFilter {
                 id,
-                kind: RuntimeFilterKind::InList,
                 domain: RuntimeFilterDomain::Membership {
                     ty,
                     null_semantics: *null_semantics,
                 },
-                lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-                reduction: RuntimeFilterReduction::SetUnion,
-                availability_coverage: coverage.clone(),
-                terminal_coverage: coverage,
-                equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-                    id: equality,
-                    fragment: *fragment,
-                    join: *node,
-                    key_ordinal: *key_ordinal,
-                    domain_side: *build_side,
-                }]),
-                producers: Box::from([RuntimeFilterProducer {
-                    witness,
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -1437,17 +927,10 @@ fn materialize_runtime_filter(
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: build_side.input_ordinal(),
                     },
-                    contribution_kinds: Box::from([
-                        RuntimeFilterContributionKind::ValueDomainDelta,
-                        RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    completion: RuntimeFilterCompletion::ProducerClosed,
-                    progress: RuntimeFilterProducerProgress {
-                        build_edges: build_edges.into_iter().collect(),
-                        non_build_edges: non_build_edges.into_iter().collect(),
+                    target: RuntimeFilterProducerTarget::JoinBuildKey {
+                        key_ordinal: *key_ordinal,
                     },
-                    target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-                }]),
+                },
                 consumers: consumers.into_boxed_slice(),
                 policy,
             })
@@ -1461,7 +944,6 @@ fn materialize_runtime_filter(
             direction,
             null_ordering,
         } => {
-            let coverage = leaf_runtime_filter_witness(witness);
             let producer_fragment = fragments
                 .get(fragment)
                 .ok_or_else(|| invalid("producer fragment is absent".to_string()))?;
@@ -1476,81 +958,61 @@ fn materialize_runtime_filter(
                 .get(usize::try_from(*group_key_ordinal).unwrap_or(usize::MAX))
                 .map(|(_, output)| *output)
                 .ok_or_else(|| invalid("producer aggregate group key is absent".to_string()))?;
-            let mut matching_topn = Vec::new();
-            for candidate in producer_fragment.nodes().values() {
-                work.step()?;
-                let NodeKind::TopN {
-                    order_by,
-                    limit: frozen_limit,
-                    offset,
-                    phase,
-                    reduction,
-                } = &candidate.kind
-                else {
-                    continue;
-                };
-                if candidate.inputs.as_ref() != [*node]
-                    || !matches!(phase, ContractTopNPhase::Partial { .. })
-                    || order_by.len() != 1
-                    || direct_expression_value(producer_fragment, candidate.id, order_by[0].expr)
-                        != Some(group_output)
-                    || *frozen_limit != u64::from(*limit)
-                    || *offset != 0
-                    || order_by[0].direction != *direction
-                    || order_by[0].null_ordering != *null_ordering
-                {
-                    continue;
-                }
-                let parent_matches = match reduction {
-                    novarocks_physical_plan::TopNReduction::Rows => true,
-                    novarocks_physical_plan::TopNReduction::GroupedStates { .. } => {
-                        novarocks_physical_plan::aggregate_topn_grouped_parent_matches_observed(
-                            producer_fragment,
-                            aggregate,
-                            candidate,
-                            work,
-                        )?
-                    }
-                };
-                if parent_matches {
-                    matching_topn.push((candidate.id, *phase));
-                }
-            }
-            work.flush()?;
-            let [(topn, phase)] = matching_topn.as_slice() else {
+            let candidate = parents
+                .get(&(*fragment, *node))
+                .and_then(|id| producer_fragment.nodes().get(id))
+                .ok_or_else(|| {
+                    invalid("Aggregate TopN producer lacks a partial TopN parent".into())
+                })?;
+            let NodeKind::TopN {
+                order_by,
+                limit: frozen_limit,
+                offset,
+                phase,
+                reduction,
+            } = &candidate.kind
+            else {
                 return Err(invalid(
-                    "Aggregate TopN producer lacks one exact partial TopN parent".to_string(),
+                    "Aggregate TopN parent differs from its producer".into(),
                 ));
             };
-            let input_root = *aggregate
-                .inputs
-                .first()
-                .ok_or_else(|| invalid("producer aggregate has no input".to_string()))?;
-            let input_edges = subtree_inbound_edges(producer_fragment, input_root);
+            if candidate.inputs.as_ref() != [*node]
+                || !matches!(phase, ContractTopNPhase::Partial)
+                || order_by.len() != 1
+                || direct_expression_value(producer_fragment, candidate.id, order_by[0].expr)
+                    != Some(group_output)
+                || *frozen_limit != u64::from(*limit)
+                || *offset != 0
+                || order_by[0].direction != *direction
+                || order_by[0].null_ordering != *null_ordering
+            {
+                return Err(invalid(
+                    "Aggregate TopN parent differs from its producer".into(),
+                ));
+            }
+            let parent_matches = match reduction {
+                novarocks_physical_plan::TopNReduction::Rows => true,
+                novarocks_physical_plan::TopNReduction::GroupedStates { .. } => {
+                    novarocks_physical_plan::aggregate_topn_grouped_parent_matches_observed(
+                        producer_fragment,
+                        aggregate,
+                        candidate,
+                        work,
+                    )?
+                }
+            };
+            if !parent_matches {
+                return Err(invalid(
+                    "Aggregate TopN parent has different group states".into(),
+                ));
+            }
+            work.flush()?;
             let mut consumers = Vec::new();
             for consumer in &placement.consumers {
                 let PendingRuntimeFilterConsumerPlacement::Scan(probe) = consumer else {
                     unreachable!("Aggregate TopN placement accepts only scan endpoints")
                 };
-                let mut dead_end = None;
-                let lineage = runtime_filter_scan_lineage(
-                    fragments,
-                    edges,
-                    (*fragment, input_root, *input_value),
-                    (probe.fragment, probe.node, probe.value),
-                    &mut dead_end,
-                )
-                .ok_or_else(|| {
-                    invalid(match dead_end {
-                        Some(stop) => format!(
-                            "Aggregate TopN probe lacks exact ValueId lineage: it stops at fragment {} node {} ({})",
-                            stop.fragment.get(),
-                            stop.node.get(),
-                            stop.kind
-                        ),
-                        None => "Aggregate TopN probe lacks exact ValueId lineage".to_string(),
-                    })
-                })?;
+                work.step()?;
                 consumers.push(RuntimeFilterConsumer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: probe.fragment,
@@ -1562,10 +1024,7 @@ fn materialize_runtime_filter(
                     activation: RuntimeFilterConsumerActivation::NonBlockingLive {
                         late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
                     },
-                    target: RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                        producer: witness,
-                        lineage,
-                    },
+                    target: RuntimeFilterConsumerTarget::AggregateTopNScan,
                 });
             }
             let ty = producer_fragment
@@ -1576,7 +1035,6 @@ fn materialize_runtime_filter(
                 .clone();
             Ok(RuntimeFilter {
                 id,
-                kind: RuntimeFilterKind::MinMax,
                 domain: RuntimeFilterDomain::Ordered {
                     key: RuntimeFilterOrderKey {
                         ty,
@@ -1586,13 +1044,7 @@ fn materialize_runtime_filter(
                     inclusive: true,
                     comparator: OrderedComparisonAlgorithm::ScalarOrderV1,
                 },
-                lifecycle: RuntimeFilterLifecycle::MonotonicUpdates,
-                reduction: RuntimeFilterReduction::TightenOrderedBound,
-                availability_coverage: coverage.clone(),
-                terminal_coverage: coverage,
-                equality_witnesses: Box::default(),
-                producers: Box::from([RuntimeFilterProducer {
-                    witness,
+                producer: RuntimeFilterProducer {
                     endpoint: RuntimeFilterEndpoint {
                         fragment: *fragment,
                         node: *node,
@@ -1601,18 +1053,9 @@ fn materialize_runtime_filter(
                     apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
                         input_ordinal: 0,
                     },
-                    contribution_kinds: Box::from([
-                        RuntimeFilterContributionKind::OrderedBoundUpdate,
-                        RuntimeFilterContributionKind::ProducerClosed,
-                    ]),
-                    completion: RuntimeFilterCompletion::ProducerClosed,
-                    progress: RuntimeFilterProducerProgress {
-                        build_edges: input_edges.into_iter().collect(),
-                        non_build_edges: Box::default(),
-                    },
                     target: RuntimeFilterProducerTarget::AggregateTopNKey {
                         group_key_ordinal: *group_key_ordinal,
-                        topn: *topn,
+                        topn: candidate.id,
                         phase: *phase,
                         order_key_ordinal: 0,
                         limit: u64::from(*limit),
@@ -1620,7 +1063,7 @@ fn materialize_runtime_filter(
                         direction: *direction,
                         null_ordering: *null_ordering,
                     },
-                }]),
+                },
                 consumers: consumers.into_boxed_slice(),
                 policy,
             })
@@ -1744,7 +1187,7 @@ impl<'a> ContractLoweringVisitor<'a> {
     fn new(
         version: PlanVersionId,
         dop_domain: PipelineDopDomain,
-        provider_reads: Option<FinalizedProviderReadSet>,
+        connector_reads: Option<FinalizedConnectorReadSet>,
         functions: Arc<dyn crate::compiler::SqlFunctionCatalog>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         constant_policy: novarocks_constant_types::ConstantValidation,
@@ -1767,14 +1210,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             constant_emission: constant_emission::SqlConstantEmission::new(),
             exchange_hash_schemes: BTreeMap::new(),
             write_stage_placements: BTreeMap::new(),
-            next_topn_sequence: 1,
             next_limit_sequence: 1,
-            next_aggregate_sequence: 1,
             next_aggregate_call: 0,
-            pending_aggregate_sequences: None,
-            pending_aggregate_sequence_used: false,
-            pending_topn_sequence: None,
-            pending_topn_sequence_used: false,
+            pending_topn: None,
             required_repair: None,
             unstatable_runtime_filters: BTreeSet::new(),
             lambda_scope: Vec::new(),
@@ -1784,9 +1222,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             plan_version: version,
             plan_builder: PlanBuilder::new(version),
             call_sources: SqlLogicalSourceJournal::new(),
-            provider_partition_definitions: BTreeMap::new(),
+            connector_partition_definitions: BTreeMap::new(),
             dop_domain,
-            provider_reads,
+            connector_reads,
             cte_producers: BTreeMap::new(),
             cte_estimates: BTreeMap::new(),
             annotated_nodes: BTreeSet::new(),
@@ -1861,10 +1299,10 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(())
     }
 
-    fn lower_provider_properties(
+    fn lower_connector_properties(
         &mut self,
-        properties: &ProviderReadProperties,
-        read: &ProviderReadReference,
+        properties: &ProjectedReadProperties,
+        read: &ConnectorReadReference,
         values_by_request_ordinal: &BTreeMap<u32, ValueId>,
     ) -> Result<PhysicalProperties, ContractLoweringError> {
         let values = |ordinals: &[u32]| {
@@ -1872,9 +1310,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .iter()
                 .map(|ordinal| {
                     values_by_request_ordinal.get(ordinal).copied().ok_or(
-                        ContractLoweringError::ProviderRead {
+                        ContractLoweringError::ConnectorRead {
                             detail: format!(
-                                "provider property references unknown request ordinal {ordinal}"
+                                "connector property references unknown request ordinal {ordinal}"
                             ),
                         },
                     )
@@ -1883,17 +1321,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .map(Vec::into_boxed_slice)
         };
         let distribution = match &properties.distribution {
-            ProviderReadDistribution::Unconstrained => Distribution::Unconstrained,
-            ProviderReadDistribution::Singleton => Distribution::Singleton,
-            ProviderReadDistribution::RoundRobin => Distribution::RoundRobin,
-            ProviderReadDistribution::Hash { keys, scheme } => Distribution::Hash {
+            ProjectedReadDistribution::Unconstrained => Distribution::Unconstrained,
+            ProjectedReadDistribution::Singleton => Distribution::Singleton,
+            ProjectedReadDistribution::RoundRobin => Distribution::RoundRobin,
+            ProjectedReadDistribution::Hash { keys, scheme } => Distribution::Hash {
                 keys: values(keys)?,
-                scheme: self.lower_provider_hash_scheme(read, scheme)?,
+                scheme: self.lower_connector_hash_scheme(read, scheme)?,
             },
-            ProviderReadDistribution::BucketShuffle { keys, scheme } => {
+            ProjectedReadDistribution::BucketShuffle { keys, scheme } => {
                 Distribution::BucketShuffle {
                     keys: values(keys)?,
-                    scheme: self.lower_provider_bucket_scheme(read, scheme)?,
+                    scheme: self.lower_connector_bucket_scheme(read, scheme)?,
                 }
             }
         };
@@ -1905,9 +1343,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                     value: values_by_request_ordinal
                         .get(&key.request_ordinal)
                         .copied()
-                        .ok_or(ContractLoweringError::ProviderRead {
+                        .ok_or(ContractLoweringError::ConnectorRead {
                             detail: format!(
-                                "provider ordering references unknown request ordinal {}",
+                                "connector ordering references unknown request ordinal {}",
                                 key.request_ordinal
                             ),
                         })?,
@@ -1924,12 +1362,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn lower_provider_hash_scheme(
+    fn lower_connector_hash_scheme(
         &mut self,
-        read: &ProviderReadReference,
-        scheme: &ProviderHashPartitionScheme,
+        read: &ConnectorReadReference,
+        scheme: &ConnectorHashPartitionScheme,
     ) -> Result<HashPartitionScheme, ContractLoweringError> {
-        let space = PartitionSpaceId::try_new(provider_partition_identity_digest(
+        let space = PartitionSpaceId::try_new(connector_partition_identity_digest(
             b"novarocks.uea5.partition-space.v1",
             self.plan_version,
             read,
@@ -1938,11 +1376,11 @@ impl<'a> ContractLoweringVisitor<'a> {
         .map_err(|error| ContractLoweringError::InvalidPlanIdentity {
             detail: error.to_string(),
         })?;
-        self.register_provider_partition_definition(
+        self.register_connector_partition_definition(
             space,
-            ProviderPartitionDefinition::Hash(scheme.clone()),
+            ConnectorPartitionDefinition::Hash(scheme.clone()),
         )?;
-        let count = PartitionCountParameterId::try_new(provider_partition_identity_digest(
+        let count = PartitionCountParameterId::try_new(connector_partition_identity_digest(
             b"novarocks.uea5.partition-count.v1",
             self.plan_version,
             read,
@@ -1967,12 +1405,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn lower_provider_bucket_scheme(
+    fn lower_connector_bucket_scheme(
         &mut self,
-        read: &ProviderReadReference,
-        scheme: &ProviderBucketPartitionScheme,
+        read: &ConnectorReadReference,
+        scheme: &ConnectorBucketPartitionScheme,
     ) -> Result<novarocks_physical_plan::BucketPartitionScheme, ContractLoweringError> {
-        let space = PartitionSpaceId::try_new(provider_partition_identity_digest(
+        let space = PartitionSpaceId::try_new(connector_partition_identity_digest(
             b"novarocks.uea5.partition-space.v1",
             self.plan_version,
             read,
@@ -1981,9 +1419,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         .map_err(|error| ContractLoweringError::InvalidPlanIdentity {
             detail: error.to_string(),
         })?;
-        self.register_provider_partition_definition(
+        self.register_connector_partition_definition(
             space,
-            ProviderPartitionDefinition::Bucket(scheme.clone()),
+            ConnectorPartitionDefinition::Bucket(scheme.clone()),
         )?;
         Ok(novarocks_physical_plan::BucketPartitionScheme {
             space,
@@ -1998,23 +1436,23 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn register_provider_partition_definition(
+    fn register_connector_partition_definition(
         &mut self,
         space: PartitionSpaceId,
-        definition: ProviderPartitionDefinition,
+        definition: ConnectorPartitionDefinition,
     ) -> Result<(), ContractLoweringError> {
-        if let Some(existing) = self.provider_partition_definitions.get(&space) {
+        if let Some(existing) = self.connector_partition_definitions.get(&space) {
             if existing != &definition {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "provider partition token changes definition within plan space {:?}",
+                        "connector partition token changes definition within plan space {:?}",
                         space
                     ),
                 });
             }
             return Ok(());
         }
-        self.provider_partition_definitions
+        self.connector_partition_definitions
             .insert(space, definition);
         Ok(())
     }
@@ -2157,8 +1595,8 @@ impl<'a> ContractLoweringVisitor<'a> {
         &mut self,
         links: &mut Vec<AggregateStateLink>,
         source: AggregateStateEndpoint,
-        input_ordinal: usize,
-        mapping_ordinal: usize,
+        _input_ordinal: usize,
+        _mapping_ordinal: usize,
     ) -> Result<bool, ContractLoweringError> {
         let present = self
             .call_sources
@@ -2168,8 +1606,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         if !present {
             return Ok(false);
         }
-        let input_ordinal = checked_ordinal("aggregate state input", input_ordinal)?;
-        let mapping_ordinal = checked_ordinal("aggregate state mapping", mapping_ordinal)?;
         links
             .len()
             .checked_add(1)
@@ -2179,8 +1615,10 @@ impl<'a> ContractLoweringVisitor<'a> {
             .try_reserve(1)
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         links.push(AggregateStateLink {
-            input_ordinal,
-            mapping_ordinal,
+            #[cfg(test)]
+            input_ordinal: checked_ordinal("aggregate state input", _input_ordinal)?,
+            #[cfg(test)]
+            mapping_ordinal: checked_ordinal("aggregate state mapping", _mapping_ordinal)?,
             source,
         });
         self.work.step()?;
@@ -2285,8 +1723,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     original_emission_test_observer::OriginalEmissionView {
                         fragments: &self.fragments,
                         journal: &self.call_sources,
-                        completions: &self.completions,
-                        edges: &self.edges,
                         constants: self.constant_emission.pools(),
                         parameters: &parameters,
                         functions: &self.functions,
@@ -2400,14 +1836,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let transferred = requests.remove(&fragment_id).unwrap_or_default();
                 let authored = self.seal_node_units(&mut builder, &parameters, transferred)?;
                 builder.set_input_completion(self.input_completion);
-                let fragment = builder.finish_structure(
-                    root,
-                    sink,
-                    dop_domain,
-                    novarocks_physical_plan::PlanLimits::FROZEN,
-                    self.control,
-                    placement,
-                )?;
+                let fragment =
+                    builder.finish_structure(root, sink, dop_domain, self.control, placement)?;
                 let fragment =
                     fragment.with_call_requests_observed(authored.relations, self.control)?;
                 node_effects.insert(fragment_id, authored.effects);
@@ -2416,16 +1846,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             if let Some((&fragment, _)) = self.completions.first_key_value() {
                 return Err(ContractLoweringError::UnknownFragmentCompletion { fragment });
             }
-            if let Some(reads) = self.provider_reads.take() {
+            if let Some(reads) = self.connector_reads.take() {
                 reads
                     .ensure_consumed()
-                    .map_err(|error| ContractLoweringError::ProviderRead {
+                    .map_err(|error| ContractLoweringError::ConnectorRead {
                         detail: error.to_string(),
                     })?;
             }
             // The sole physical call visitor proves exact source-journal coverage
             // before the immutable draft can escape. Missing/extra sources are not
-            // repaired from a selected signature or an aggregate sequence.
+            // repaired from a selected signature.
             let mut source_count = 0usize;
             for fragment in finished_fragments.values() {
                 novarocks_physical_plan::visit_relational_calls_observed(
@@ -2573,6 +2003,31 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
         }
+        let mut parents = BTreeMap::new();
+        if self
+            .runtime_filter_builds
+            .values()
+            .any(|build| matches!(build, PendingRuntimeFilterBuild::AggregateTopN { .. }))
+        {
+            for (fragment, plan) in fragments {
+                for node in plan.nodes().values() {
+                    self.work.step()?;
+                    if let (
+                        NodeKind::TopN {
+                            phase: ContractTopNPhase::Partial,
+                            ..
+                        },
+                        [input],
+                    ) = (&node.kind, node.inputs.as_ref())
+                        && parents.insert((*fragment, *input), node.id).is_some()
+                    {
+                        return Err(ContractLoweringError::UnsupportedTopNShape {
+                            detail: "ambiguous partial TopN parent",
+                        });
+                    }
+                }
+            }
+        }
         let mut filters = self
             .runtime_filter_builds
             .iter()
@@ -2588,13 +2043,13 @@ impl<'a> ContractLoweringVisitor<'a> {
                     build,
                     probes,
                     fragments,
-                    &self.edges,
+                    &parents,
                     &mut self.work,
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
         if let Some(scope) = &self.required_repair {
-            filters.push(scope.materialize(fragments)?);
+            filters.push(scope.materialize()?);
         }
         // Resolve retained CTEs and optional filters with the required scope in the graph.
         for annotation in resolve_waits_observed(
@@ -2657,7 +2112,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             PhysicalPlanKind::PersistentGroupingHash(hash) => {
                 self.lower_persistent_grouping_hash(plan, hash)
             }
-            PhysicalPlanKind::Unpivot(unpivot) => self.lower_unpivot(plan, unpivot),
+
             PhysicalPlanKind::Limit(limit) => self.lower_limit(plan, limit),
             PhysicalPlanKind::Sort(sort) => self.lower_sort(plan, sort),
             PhysicalPlanKind::TopN(topn) => self.lower_topn(plan, topn),
@@ -2722,11 +2177,23 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ),
                 }
             })?;
-            let value = lowered.columns.get(&column).copied().ok_or_else(|| {
-                ContractLoweringError::InvalidRuntimeFilter {
-                    id: intent.filter_id,
-                    detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
+            // A probe retained at its producing join applies to the input
+            // key, even when the join publishes no columns.
+            let value = match self.runtime_filter_builds.get(&intent.filter_id) {
+                Some(PendingRuntimeFilterBuild::Join {
+                    fragment,
+                    node,
+                    probe_column,
+                    probe_value,
+                    ..
+                }) if (*fragment, *node) == (lowered.fragment, lowered.node) => {
+                    (*probe_column == column).then_some(*probe_value)
                 }
+                _ => lowered.columns.get(&column).copied(),
+            }
+            .ok_or_else(|| ContractLoweringError::InvalidRuntimeFilter {
+                id: intent.filter_id,
+                detail: format!("probe ColumnId {} has no lowered ValueId", column.0),
             })?;
             self.runtime_filter_probes
                 .entry(intent.filter_id)
@@ -2754,34 +2221,26 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let subject =
             novarocks_physical_plan::AnnotationSubject::Node(lowered.fragment, lowered.node);
-        let value = match &plan.stats.cost_estimate {
-            Some(cost) => format!(
-                "rows={}, cpu={}, memory={}, network={}",
-                plan.stats.output_row_count, cost.cpu_cost, cost.memory_cost, cost.network_cost
-            ),
-            None => format!("rows={}", plan.stats.output_row_count),
+        // A CTE read is charged for reading its producer. The node lowered from
+        // it receives an exchange, which only a redistribution above estimates.
+        let cost = match &plan.kind {
+            PhysicalPlanKind::CTEConsume(_) => None,
+            _ => plan.stats.cost_estimate.as_ref(),
         };
-        self.plan_builder.add_annotation(PlanAnnotation {
-            subject,
-            key: "optimizer.statistics".into(),
-            value: value.into_boxed_str(),
-        });
-        if let Some(decision) = &plan.stats.broadcast_decision {
+        if let Some(estimates) = estimates::node_estimates(&plan.stats, cost) {
             self.plan_builder.add_annotation(PlanAnnotation {
                 subject,
-                key: "optimizer.broadcast".into(),
-                value: format!(
-                    "verdict={}, forced={}, build_bytes={}, hash_table_bytes={}, backends={}, fanout_bytes={}, per_node_budget_bytes={}, risk_multiplier={}",
-                    if decision.feasible { "feasible" } else { "infeasible" },
-                    decision.forced,
-                    decision.build_bytes,
-                    decision.hash_table_bytes,
-                    decision.effective_backend_count,
-                    decision.risk_adj_fanout_bytes,
-                    decision.per_node_budget_bytes,
-                    decision.risk_multiplier
-                )
-                .into_boxed_str(),
+                key: estimates::ESTIMATES_KEY.into(),
+                value: estimates.into_boxed_str(),
+            });
+        }
+        if let Some(cost) = &plan.stats.reorder_cost
+            && let Some(estimates) = estimates::node_estimates(&plan.stats, Some(cost))
+        {
+            self.plan_builder.add_annotation(PlanAnnotation {
+                subject,
+                key: estimates::REORDER_COST_KEY.into(),
+                value: estimates.into_boxed_str(),
             });
         }
         if let PhysicalPlanKind::SystemTable(table) = &plan.kind {
@@ -2854,7 +2313,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         *value,
                     ),
                     key: "sql.display_name".into(),
-                    value: bounded_display_name(display_name),
+                    value: display_name.as_str().into(),
                 });
             }
         }
@@ -2975,17 +2434,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     "content demand ordinal exceeds the visible layout".into(),
                 ));
             }
-            let value = self.fragment_mut().value(target.output[ordinal]).ok_or(
-                ContractLoweringError::IdentitySpaceExhausted("content target value"),
-            )?;
-            let ValueOrigin::ExchangeImport {
-                edge: target_edge, ..
-            } = value.origin
-            else {
-                return Err(invalid_write(
-                    "content demand target requires its original exchange".into(),
-                ));
-            };
             let filter_id = self
                 .runtime_filter_builds
                 .last_key_value()
@@ -3000,7 +2448,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     node,
                     content_ordinal,
                     weighted: weighted.output[ordinal],
-                    target_edge,
                 },
             );
             self.runtime_filter_probes.insert(
@@ -3579,14 +3026,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         Ok(scheme)
     }
 
-    fn allocate_topn_sequence(&mut self) -> Result<TopNSequenceId, ContractLoweringError> {
-        let sequence = TopNSequenceId::new(self.next_topn_sequence);
-        self.next_topn_sequence = self.next_topn_sequence.checked_add(1).ok_or(
-            ContractLoweringError::IdentitySpaceExhausted("TopN sequence"),
-        )?;
-        Ok(sequence)
-    }
-
     fn lower_scan(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -3595,33 +3034,33 @@ impl<'a> ContractLoweringVisitor<'a> {
         expect_children(plan, 0)?;
         let crate::planner::table::ScanSource::Sql(source) = &scan.table.source;
         let scan_occurrence =
-            scan.provider_read_occurrence()
+            scan.connector_read_occurrence()
                 .ok_or(ContractLoweringError::MissingPlannerFact {
                     node: "Scan",
-                    fact: "provider read occurrence",
+                    fact: "connector read occurrence",
                 })?;
-        let FinalizedProviderRead { binding, contract } = self
-            .provider_reads
+        let FinalizedConnectorRead { binding, contract } = self
+            .connector_reads
             .as_mut()
             .ok_or(ContractLoweringError::MissingPlannerFact {
                 node: "Scan",
-                fact: "finalized provider read side table",
+                fact: "finalized connector read side table",
             })?
             .take(source.binding, scan_occurrence)
-            .map_err(|error| ContractLoweringError::ProviderRead {
+            .map_err(|error| ContractLoweringError::ConnectorRead {
                 detail: error.to_string(),
             })?;
         if binding != source.binding || contract.sql_binding != source.binding {
-            return Err(ContractLoweringError::ProviderRead {
+            return Err(ContractLoweringError::ConnectorRead {
                 detail: format!(
-                    "scan occurrence {} provider contract carries a different SQL binding",
+                    "scan occurrence {} connector contract carries a different SQL binding",
                     scan_occurrence.get()
                 ),
             });
         }
         if contract.schema.len() != plan.output_columns.len() {
             return Err(ContractLoweringError::ArityMismatch {
-                context: "Scan provider projection",
+                context: "Scan connector projection",
                 expected: plan.output_columns.len(),
                 actual: contract.schema.len(),
             });
@@ -3633,9 +3072,9 @@ impl<'a> ContractLoweringVisitor<'a> {
         }
         let mut output = Vec::with_capacity(plan.output_columns.len());
         let mut columns = BTreeMap::new();
-        let mut provider_outputs = Vec::with_capacity(contract.schema.len());
+        let mut connector_outputs = Vec::with_capacity(contract.schema.len());
         let mut relation_schema = Vec::with_capacity(contract.schema.len());
-        let mut provider_values_by_request_ordinal = BTreeMap::new();
+        let mut connector_values_by_request_ordinal = BTreeMap::new();
         for (ordinal, (column, field)) in plan
             .output_columns
             .iter()
@@ -3644,19 +3083,19 @@ impl<'a> ContractLoweringVisitor<'a> {
         {
             let request_ordinal =
                 u32::try_from(ordinal).map_err(|_| ContractLoweringError::OrdinalOverflow {
-                    context: "Scan provider projection",
+                    context: "Scan connector projection",
                     ordinal,
                 })?;
             if field.request_ordinal() != request_ordinal {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "scan provider field {} carries request ordinal {}",
+                        "scan connector field {} carries request ordinal {}",
                         ordinal,
                         field.request_ordinal()
                     ),
                 });
             }
-            // The provider names its own nested fields; the plan states the
+            // The connector names its own nested fields; the plan states the
             // type without that decoration, and this is where the two meet.
             let engine_type = full_source_type(field.engine_type());
             if engine_type != value_type(column) {
@@ -3664,152 +3103,110 @@ impl<'a> ContractLoweringVisitor<'a> {
                     node: "Scan",
                     ordinal,
                     detail: format!(
-                        "provider field {:?} differs from the published {:?}",
+                        "connector field {:?} differs from the published {:?}",
                         engine_type,
                         value_type(column)
                     ),
                 });
             }
-            let provider_column = field.column().clone();
+            let connector_column = field.column().clone();
             let execution_type = full_source_type(field.execution_type());
             if execution_type != engine_type {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Scan",
                     ordinal,
                     detail: format!(
-                        "provider execution type {:?} differs from its declared {:?}",
+                        "connector execution type {:?} differs from its declared {:?}",
                         execution_type, engine_type
                     ),
                 });
             }
             let value = self.fragment_mut().add_value(
                 execution_type.clone(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: node,
-                    field: provider_column.clone(),
+                    field: connector_column.clone(),
                 },
             )?;
-            if provider_values_by_request_ordinal
+            if connector_values_by_request_ordinal
                 .insert(field.request_ordinal(), value)
                 .is_some()
             {
-                return Err(ContractLoweringError::ProviderRead {
+                return Err(ContractLoweringError::ConnectorRead {
                     detail: format!(
-                        "scan provider contract repeats request ordinal {}",
+                        "scan connector contract repeats request ordinal {}",
                         field.request_ordinal()
                     ),
                 });
             }
             insert_output_column("Scan", ordinal, column, value, &mut columns)?;
             output.push(value);
-            provider_outputs.push((provider_column.clone(), value));
+            connector_outputs.push((connector_column.clone(), value));
             relation_schema.push(RelationField {
-                column: provider_column,
+                column: connector_column,
                 ty: execution_type,
             });
         }
 
-        let mut predicate_expressions = Vec::with_capacity(scan.predicates.len());
-        for predicate in &scan.predicates {
+        let mut decisions = BTreeMap::new();
+        for predicate in &contract.predicates {
+            let occurrence = predicate.occurrence().get();
+            if decisions
+                .insert(occurrence, predicate.guarantee())
+                .is_some()
+            {
+                return Err(ContractLoweringError::ConnectorRead {
+                    detail: format!(
+                        "scan connector contract repeats predicate occurrence {occurrence}"
+                    ),
+                });
+            }
+        }
+        let mut residuals = Vec::new();
+        for (ordinal, predicate) in scan.predicates.iter().enumerate() {
             if *predicate.value_type.data_type() != DataType::Boolean {
                 return Err(ContractLoweringError::PredicateIsNotBoolean {
                     actual: predicate.value_type.data_type().clone(),
                 });
             }
+            let occurrence =
+                u32::try_from(ordinal).map_err(|_| ContractLoweringError::OrdinalOverflow {
+                    context: "Scan predicate occurrence",
+                    ordinal,
+                })?;
+            if decisions.remove(&occurrence) == Some(crate::compiler::ScanFilterDecision::Exact) {
+                continue;
+            }
             let definition = self.lower_expression(node, predicate, &columns)?;
-            predicate_expressions.push(self.root_definition(
+            residuals.push(self.root_definition(
                 node,
                 definition,
                 EvaluationDemand::TruthOnly,
                 RootScope::Port(0),
             )?);
         }
-        let mut guarantee_by_occurrence = BTreeMap::new();
-        let residual_only_offers = contract
-            .request
-            .predicates()
-            .iter()
-            .filter(|predicate| {
-                !predicate.exact_eligible()
-                    || predicate
-                        .constraint()
-                        .summary()
-                        .domains()
-                        .is_some_and(|domains| {
-                            domains.values().any(|domain| {
-                                matches!(
-                                    domain.value_type(),
-                                    novarocks_connector_types::ConnectorValueType::Temporal(_)
-                                )
-                            })
-                        })
-            })
-            .map(|predicate| predicate.occurrence().get())
-            .collect::<BTreeSet<_>>();
-        for predicate in &contract.predicates {
-            let occurrence = predicate.occurrence().get();
-            if guarantee_by_occurrence
-                .insert(occurrence, predicate.guarantee())
-                .is_some()
-            {
-                return Err(ContractLoweringError::ProviderRead {
-                    detail: format!(
-                        "scan provider contract repeats predicate occurrence {occurrence}"
-                    ),
-                });
-            }
-        }
-        let mut guarantees = Vec::with_capacity(guarantee_by_occurrence.len());
-        let mut residuals = Vec::new();
-        for (ordinal, expression) in predicate_expressions.iter().copied().enumerate() {
-            let occurrence =
-                u32::try_from(ordinal).map_err(|_| ContractLoweringError::OrdinalOverflow {
-                    context: "Scan predicate occurrence",
-                    ordinal,
-                })?;
-            match guarantee_by_occurrence.remove(&occurrence) {
-                Some(PredicateGuaranteeKind::PruningOnly)
-                    if residual_only_offers.contains(&occurrence) =>
-                {
-                    // The frozen connector scan carries the pruning constraint.
-                    // A composite root or a widening conversion cannot be
-                    // represented by an atomic physical guarantee.
-                    residuals.push(expression);
-                }
-                Some(kind) => {
-                    guarantees.push(PredicateGuarantee {
-                        predicate: expression,
-                        kind,
-                    });
-                    if kind == PredicateGuaranteeKind::PruningOnly {
-                        residuals.push(expression);
-                    }
-                }
-                None => residuals.push(expression),
-            }
-        }
-        if let Some((occurrence, _)) = guarantee_by_occurrence.first_key_value() {
-            return Err(ContractLoweringError::ProviderRead {
+        if let Some((occurrence, _)) = decisions.first_key_value() {
+            return Err(ContractLoweringError::ConnectorRead {
                 detail: format!(
-                    "scan provider contract references unknown predicate occurrence {occurrence}"
+                    "scan connector contract references unknown predicate occurrence {occurrence}"
                 ),
             });
         }
 
-        let properties = self.lower_provider_properties(
+        let properties = self.lower_connector_properties(
             &contract.provided_properties,
             &contract.read,
-            &provider_values_by_request_ordinal,
+            &connector_values_by_request_ordinal,
         )?;
         let relation = match contract.request.relation() {
-            ProviderReadRelationNeed::Metadata { .. } => {
+            ConnectorReadRelationNeed::Metadata { .. } => {
                 let kind = contract.metadata_kind.as_ref().ok_or_else(|| {
-                    ContractLoweringError::ProviderRead {
-                        detail: "metadata read has no provider-accepted metadata kind".to_string(),
+                    ContractLoweringError::ConnectorRead {
+                        detail: "metadata read has no connector-accepted metadata kind".to_string(),
                     }
                 })?;
                 let kind = MetadataRelationKind::try_new(kind.as_str()).map_err(|error| {
-                    ContractLoweringError::ProviderRead {
+                    ContractLoweringError::ConnectorRead {
                         detail: error.to_string(),
                     }
                 })?;
@@ -3818,7 +3215,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                     read: contract.read,
                     selection_digest: contract.selection_digest,
                     schema: relation_schema.into_boxed_slice(),
-                    predicate_guarantees: guarantees.into_boxed_slice(),
                     provided_properties: properties.clone(),
                     coverage_evidence: contract.coverage_evidence,
                 })
@@ -3827,7 +3223,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 read: contract.read,
                 selection_digest: contract.selection_digest,
                 schema: relation_schema.into_boxed_slice(),
-                predicate_guarantees: guarantees.into_boxed_slice(),
                 provided_properties: properties.clone(),
             }),
         };
@@ -3836,7 +3231,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             NodeKind::Scan {
                 occurrence: scan_occurrence,
                 relation: Box::new(relation),
-                provider_outputs: provider_outputs.into_boxed_slice(),
+                connector_outputs: connector_outputs.into_boxed_slice(),
                 residuals: residuals.into_boxed_slice(),
             },
             output.clone().into_boxed_slice(),
@@ -3864,39 +3259,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn allocate_aggregate_sequence(
-        &mut self,
-    ) -> Result<AggregateSequenceId, ContractLoweringError> {
-        let sequence = AggregateSequenceId::new(self.next_aggregate_sequence);
-        self.next_aggregate_sequence = self.next_aggregate_sequence.checked_add(1).ok_or(
-            ContractLoweringError::IdentitySpaceExhausted("aggregate sequence"),
-        )?;
-        Ok(sequence)
-    }
-
     fn allocate_aggregate_call(&mut self) -> Result<AggregateCallId, ContractLoweringError> {
         let call = AggregateCallId::new(self.next_aggregate_call);
         self.next_aggregate_call = self.next_aggregate_call.checked_add(1).ok_or(
             ContractLoweringError::IdentitySpaceExhausted("aggregate call"),
         )?;
         Ok(call)
-    }
-
-    fn allocate_writer_aggregate_sequences(
-        &mut self,
-        auxiliary: &WriterAuxiliaryPlan,
-    ) -> Result<BTreeMap<u32, AggregateSequenceId>, ContractLoweringError> {
-        auxiliary
-            .final_plan()
-            .calls()
-            .iter()
-            .map(|call| {
-                Ok((
-                    call.intermediate_input_slot_id(),
-                    self.allocate_aggregate_sequence()?,
-                ))
-            })
-            .collect()
     }
 
     fn lower_ordinary_write_layout(
@@ -4083,8 +3451,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         write: SqlWritePlanInput,
         ordinal: WriteTargetOrdinal,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
-        handle: novarocks_connector_types::ConnectorEncodedPayload,
+        handle: std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>,
     ) -> Result<LoweredNode, ContractLoweringError> {
         if source.fragment != self.current_fragment {
             return Err(ContractLoweringError::UnexpectedFragment {
@@ -4161,7 +3528,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     input: *value,
                     projected: projected_value,
                     // Stated in the plan's own vocabulary, like every other
-                    // type it carries: the provider's decoration belongs to
+                    // type it carries: the connector's decoration belongs to
                     // the contract the field was frozen from, not to the plan.
                     ty,
                     hidden: target.is_hidden,
@@ -4195,11 +3562,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                     .ok_or_else(|| {
                         invalid_write("writer aggregate output slot is unknown".into())
                     })?;
-                let sequence = sequences
-                    .get(&call.intermediate_slot_id())
-                    .copied()
-                    .ok_or_else(|| invalid_write("writer aggregate sequence is missing".into()))?;
-                let phase = AggregatePhase::Partial { sequence };
+                let phase = AggregatePhase::Partial;
                 let logical = self.capture_aggregate_source(&call.source)?;
                 let captured = logical
                     .captured()
@@ -4218,9 +3581,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let state = binding
                     .intermediate_type()
                     .ok_or_else(|| invalid_write("writer aggregate has no state".into()))?;
-                let domain_matches = state.same_value_domain_observed(&output_type, || {
-                    self.work.step().map_err(ContractLoweringError::from)
-                })?;
+                let domain_matches = state
+                    .same_shared_value_domain_observed(&output_type, || {
+                        self.work.step().map_err(ContractLoweringError::from)
+                    })?;
                 let nullable_matches = !state.nullable() || output_type.nullable();
                 self.work.step()?;
                 if !domain_matches || !nullable_matches {
@@ -4627,7 +3991,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             let ty = match auxiliary {
                 Some(schema) => writer_multiplex_value(schema, index, self.control)?,
                 // Root fields are authored by the fixed SPI purpose, not a
-                // provider/source field importer.
+                // connector/source field importer.
                 None => ValueType::new(field.data_type().clone(), field.is_nullable()),
             };
             let value = self.fragment_mut().add_value(
@@ -4832,7 +4196,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         source: LoweredNode,
         dag: ChangeStreamWriteDagSpec,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         targets: &mut FinalizedWriteTargetSet,
     ) -> Result<LoweredChangeStreamWriters, ContractLoweringError> {
         let effect = source
@@ -5128,7 +4491,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 .clone();
             let edge_contract = Edge {
                 id: edge,
-                role: novarocks_physical_plan::OutputRole::ProviderRoute {
+                role: novarocks_physical_plan::OutputRole::ConnectorRoute {
                     target: route.write_target_ordinal,
                 },
                 delivery: novarocks_physical_plan::DeliveryRequirement::MustDrain,
@@ -5208,7 +4571,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 route.sink,
                 ordinal,
                 auxiliary,
-                sequences,
                 handle,
             )?;
             writers.insert(ordinal, writer);
@@ -5223,7 +4585,6 @@ impl<'a> ContractLoweringVisitor<'a> {
                 group.writer,
                 ordinal,
                 auxiliary,
-                sequences,
                 handle,
             )?;
             writers.insert(ordinal, writer);
@@ -5278,14 +4639,12 @@ impl<'a> ContractLoweringVisitor<'a> {
         writer: LoweredNode,
         ordinal: WriteTargetOrdinal,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         count_mode: novarocks_physical_plan::FinishCountMode,
     ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
         self.lower_writer_finish(
             vec![writer],
             Box::from([ordinal]),
             auxiliary,
-            sequences,
             None,
             count_mode,
         )
@@ -5406,7 +4765,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         writers: Vec<LoweredNode>,
         ordinals: Box<[WriteTargetOrdinal]>,
         auxiliary: &WriterAuxiliaryPlan,
-        sequences: &BTreeMap<u32, AggregateSequenceId>,
         summary: Option<(FragmentId, novarocks_physical_plan::SummaryOutput)>,
         count_mode: novarocks_physical_plan::FinishCountMode,
     ) -> Result<LoweredSqlPhysicalDraft, ContractLoweringError> {
@@ -5589,18 +4947,22 @@ impl<'a> ContractLoweringVisitor<'a> {
         };
 
         let finish = self.fragment_mut().reserve_node_id()?;
-        let root_schema = RootWriteResultSchema::new();
+        let plan = auxiliary.final_plan();
+        let root_schema = RootWriteResultSchema::new(plan.statistics_slots.len());
+        let mut root_slots = root_schema.prefix_slot_ids().to_vec();
+        root_slots.extend_from_slice(&plan.statistics_slots);
+        let arrow_schema = root_schema.arrow_schema();
         let relation = self.writer_relation_schema(
             finish,
             root_schema.contract_version(),
-            root_schema.arrow_schema().fields(),
-            &root_schema.slot_ids(),
+            arrow_schema.fields(),
+            &root_slots,
             None,
         )?;
         let LoweredWriterRelation {
             schema: output_schema,
             output,
-            values_by_slot: output_slots,
+            ..
         } = relation;
         if output_schema.revision != ROOT_WRITE_RESULT_SCHEMA_REVISION {
             return Err(invalid_write(
@@ -5640,11 +5002,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                         "final aggregate output slot is duplicated".into(),
                     ));
                 }
-                let sequence = sequences
-                    .get(&call.intermediate_input_slot_id())
-                    .copied()
-                    .ok_or_else(|| invalid_write("final aggregate sequence is missing".into()))?;
-                let phase = AggregatePhase::Final { sequence };
+                let phase = AggregatePhase::Final;
                 let binding = lower_writer_aggregate_binding(call.resolved(), phase)?;
                 let logical = self.capture_aggregate_source(&call.source)?;
                 let site = novarocks_physical_plan::PhysicalCallSite::WriterFinal {
@@ -5673,111 +5031,20 @@ impl<'a> ContractLoweringVisitor<'a> {
                 })
             })
             .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-        let grouped_unpivot = auxiliary
-            .final_plan()
-            .unpivot()
-            .map(
-                |unpivot| -> Result<WriterGroupedUnpivotSpec, ContractLoweringError> {
-                    let grouping_input = input_slots
-                        .get(&unpivot.grouping_input_slot_id())
-                        .copied()
-                        .ok_or_else(|| {
-                            invalid_write("writer grouping input slot is unknown".into())
-                        })?;
-                    let grouping_output = self.fragment_mut().add_value(
-                        ValueType::new(DataType::Int32, false),
-                        ValueOrigin::WriterDerived {
-                            writer_node: finish,
-                            kind: WriterDerivedKind::GroupingKey,
-                        },
-                    )?;
-                    let passthrough_output = output_slots
-                        .get(&unpivot.passthrough_output_slot_id())
-                        .copied()
-                        .ok_or_else(|| {
-                            invalid_write("writer passthrough output slot is unknown".into())
-                        })?;
-                    let value_output = output_slots
-                        .get(&unpivot.value_output_slot_id())
-                        .copied()
-                        .ok_or_else(|| {
-                        invalid_write("writer value output slot is unknown".into())
-                    })?;
-                    let literal_outputs = unpivot
-                        .literal_output_slot_ids()
-                        .iter()
-                        .map(|slot| {
-                            output_slots.get(slot).copied().ok_or_else(|| {
-                                invalid_write("writer literal output slot is unknown".into())
-                            })
-                        })
-                        .collect::<Result<Vec<_>, _>>()?;
-                    let mappings = unpivot
-                        .mappings()
-                        .iter()
-                        .map(|mapping| {
-                            let input = final_values_by_slot
-                                .get(&mapping.input_value_slot_id())
-                                .copied()
-                                .ok_or_else(|| {
-                                    invalid_write("writer Unpivot input slot is unknown".into())
-                                })?;
-                            let constants = mapping
-                                .constants()
-                                .iter()
-                                .map(|constant| match constant {
-                                    crate::analysis::UnpivotConstant::Scalar(expression) => {
-                                        let definition = self.lower_expression(
-                                            finish,
-                                            expression,
-                                            &BTreeMap::new(),
-                                        )?;
-                                        Ok(ContractUnpivotConstant::Scalar(self.root_definition(
-                                            finish,
-                                            definition,
-                                            EvaluationDemand::Value,
-                                            RootScope::Port(0),
-                                        )?))
-                                    }
-                                    crate::analysis::UnpivotConstant::Int32List(_)
-                                    | crate::analysis::UnpivotConstant::Utf8Map(_) => {
-                                        self.author_unpivot_collection(constant)
-                                    }
-                                })
-                                .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-                            Ok(WriterGroupedUnpivotMapping {
-                                write_target_ordinal: mapping.target(),
-                                input,
-                                constants: constants.into_boxed_slice(),
-                            })
-                        })
-                        .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-                    let statistics_target_ordinals = unpivot
-                        .mappings()
-                        .iter()
-                        .map(|mapping| mapping.target())
-                        .collect::<BTreeSet<_>>()
-                        .into_iter()
-                        .collect::<Vec<_>>()
-                        .into_boxed_slice();
-                    Ok(WriterGroupedUnpivotSpec {
-                        statistics_target_ordinals,
-                        grouping_input,
-                        grouping_output,
-                        passthrough_output,
-                        value_output,
-                        literal_outputs: literal_outputs.into_boxed_slice(),
-                        mappings: mappings.into_boxed_slice(),
-                        max_output_rows: u64::try_from(unpivot.max_output_rows()).map_err(
-                            |_| invalid_write("writer Unpivot row bound is outside u64".into()),
-                        )?,
-                        max_output_bytes: u64::try_from(unpivot.max_output_bytes()).map_err(
-                            |_| invalid_write("writer Unpivot byte bound is outside u64".into()),
-                        )?,
-                    })
-                },
-            )
-            .transpose()?;
+        let mut statistics_targets = Vec::with_capacity(plan.statistics_targets().len());
+        for target in plan.statistics_targets() {
+            let mut final_outputs = Vec::with_capacity(target.final_output_slots.len());
+            for slot in &target.final_output_slots {
+                self.work.step()?;
+                final_outputs.push(*final_values_by_slot.get(slot).ok_or_else(|| {
+                    invalid_write("statistics target refers to an unknown final output".into())
+                })?);
+            }
+            statistics_targets.push(WriterStatisticsTarget {
+                write_target_ordinal: target.target,
+                final_outputs: final_outputs.into_boxed_slice(),
+            });
+        }
         let mut finish_inputs = vec![finish_input];
         let mut summary_inputs = novarocks_physical_plan::PerKind {
             write_counts: None,
@@ -5819,11 +5086,10 @@ impl<'a> ContractLoweringVisitor<'a> {
                 input_schema,
                 output_schema,
                 final_aggregates: final_aggregates.into_boxed_slice(),
-                grouped_unpivot,
+                statistics_targets: statistics_targets.into_boxed_slice(),
             }),
         )?;
-        let fields = root_schema
-            .arrow_schema()
+        let fields = arrow_schema
             .fields()
             .iter()
             .zip(output.iter())
@@ -5871,10 +5137,12 @@ impl<'a> ContractLoweringVisitor<'a> {
     ) -> Result<LoweredNode, ContractLoweringError> {
         // The CTE import is the receiver of the original redistribution.
         // It keeps the child's probes and display names when the hop is fused.
+        // The caller annotates it as that redistribution, whose estimate
+        // describes the transfer this node receives.
         self.work.step()?;
         let lowered = self.lower_cte_consume(plan, consume, layout)?;
         self.record_runtime_filter_probes(plan, &lowered)?;
-        self.annotate_node(plan, &lowered)?;
+        self.annotate_output_display_names(&lowered);
         Ok(lowered)
     }
 
@@ -6232,7 +5500,11 @@ impl<'a> ContractLoweringVisitor<'a> {
                     (PhysicalPlanKind::Redistribute(redistribute), Some(scheme))
                         if matches!(redistribute.mode, RedistributeMode::Hash { .. }) =>
                     {
-                        self.lower_redistribute(child, redistribute, Some(scheme.clone()))?
+                        self.begin_lower_node(child)?;
+                        let input =
+                            self.lower_redistribute(child, redistribute, Some(scheme.clone()))?;
+                        self.finish_lower_node(child, &input)?;
+                        input
                     }
                     _ => self.lower_node(child)?,
                 },
@@ -6281,7 +5553,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         {
             // Both sides are read in the plan's own vocabulary, where a
             // list's element is `item` and a map's entries are `entries`/
-            // `key`/`value`. One side coming from a provider and the other
+            // `key`/`value`. One side coming from a connector and the other
             // from a projection would otherwise differ over decoration
             // neither of them compares by.
             let left_key_type = expression_type(&condition.left);
@@ -6321,6 +5593,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                 }
                 // These positions already have the exact common key carrier.
                 // Their independent NULL declarations belong to their inputs.
+                (left_expr, right_expr)
+            } else if matches!(
+                left_key_type.value_type().kind(),
+                novarocks_scalar_types::ValueKind::BoundedCharacter(ty)
+                    if ty.kind() == novarocks_scalar_types::CharacterKind::Char
+            ) && left_key_type.value_type().kind() == right_key_type.value_type().kind()
+                && left_key_type.data_type() == right_key_type.data_type()
+            {
+                // Equal-width CHAR inputs already use the same compact keys
+                // that were hashed at exchange. Inferring a type from UTF-8
+                // alone would insert casts to VARCHAR and lose that identity.
                 (left_expr, right_expr)
             } else {
                 let compared =
@@ -6408,8 +5691,14 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             hash_join_output_distribution(kind, build_side, left, right)
         };
-        let output_distribution =
-            novarocks_physical_plan::retain_join_distribution_keys(output_distribution, &output);
+        let output_distribution = bind_join_distribution(
+            join,
+            output_distribution,
+            &output,
+            &columns,
+            &left_key_values,
+            &right_key_values,
+        )?;
         self.fragment_mut().add_join(
             node,
             [left.node, right.node],
@@ -6447,12 +5736,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             if self.unstatable_runtime_filters.contains(&intent.filter_id) {
                 continue;
             }
-            if join.execution_mode != Some(intent.execution_mode) {
-                return Err(ContractLoweringError::InvalidRuntimeFilter {
-                    id: intent.filter_id,
-                    detail: "producer execution mode differs from the frozen join mode".to_string(),
-                });
-            }
             let key_ordinal = u32::try_from(intent.expr_order).map_err(|_| {
                 ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
@@ -6485,9 +5768,14 @@ impl<'a> ContractLoweringVisitor<'a> {
                     &join.condition.keys()[intent.expr_order].left,
                 ),
             };
+            let probe_column = identity_column_ref(expected_probe_expr).ok_or_else(|| {
+                ContractLoweringError::InvalidRuntimeFilter {
+                    id: intent.filter_id,
+                    detail: "join probe key is not a direct column".to_string(),
+                }
+            })?;
             if identity_column_ref(&intent.build_expr) != identity_column_ref(expected_build_expr)
-                || identity_column_ref(&intent.probe_expr)
-                    != identity_column_ref(expected_probe_expr)
+                || identity_column_ref(&intent.probe_expr) != Some(probe_column)
             {
                 return Err(ContractLoweringError::InvalidRuntimeFilter {
                     id: intent.filter_id,
@@ -6499,8 +5787,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                 node,
                 key_ordinal,
                 build_side,
-                execution_mode: intent.execution_mode,
                 build_value,
+                probe_column,
                 probe_value,
                 null_semantics: match intent.null_semantics {
                     crate::planner::runtime_filter::contract::NullSemantics::NeverMatches => {
@@ -7231,6 +6519,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 {
                     let layout = self.redistribute_layout(redistribute, Some(scheme))?;
                     let fused = self.lower_fused_cte_consume(input, consume, layout)?;
+                    self.annotate_node(child, &fused)?;
                     return self.require_aligned_set_exchange(fused, columns, published);
                 }
                 (
@@ -7261,6 +6550,9 @@ impl<'a> ContractLoweringVisitor<'a> {
             ExchangeLayout::Hash { keys, scheme }
         });
         let input = self.append_exchange(source, &aligned_columns, layout)?;
+        if matches!(child.kind, PhysicalPlanKind::Redistribute(_)) {
+            self.annotate_node(child, &input)?;
+        }
         self.require_aligned_set_exchange(input, columns, published)
     }
 
@@ -7318,177 +6610,41 @@ impl<'a> ContractLoweringVisitor<'a> {
         )?;
         if aggregate.group_by.len() != aggregate.output_layout.group_key_columns.len()
             || aggregate.aggregates.len() != aggregate.output_layout.aggregate_columns.len()
-            || aggregate.is_merge.len() != aggregate.aggregates.len()
+            || aggregate.state_inputs.len() != aggregate.aggregates.len()
         {
             return Err(ContractLoweringError::InvalidAggregate {
                 detail: "group/call/merge arities differ from the output layout",
             });
         }
 
-        let (phases, child) = match aggregate.mode {
-            AggMode::Single => {
-                if aggregate.is_merge.iter().any(|merge| *merge) {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "single aggregate consumes an intermediate state",
-                    });
-                }
-                let child = self.lower_node(&plan.children[0])?;
-                let child = if aggregate.group_by.is_empty() {
-                    self.ensure_singleton(child, &plan.children[0].output_columns)?
-                } else {
-                    child
-                };
-                (
-                    vec![AggregatePhase::Single; aggregate.aggregates.len()],
-                    child,
-                )
-            }
-            AggMode::Global => {
-                // A node that finishes its groups need not be merging every
-                // call: `count(distinct x), sum(y)` splits into one that merges
-                // the sum's state while it still reads x's values. Only the
-                // merging calls pair with a phase below, so only they take a
-                // sequence.
-                let sequences = aggregate
-                    .is_merge
-                    .iter()
-                    .filter(|merge| **merge)
-                    .map(|_| self.allocate_aggregate_sequence())
-                    .collect::<Result<Vec<_>, _>>()?
-                    .into_boxed_slice();
-                let merges = !sequences.is_empty();
-                let previous_sequences =
-                    self.pending_aggregate_sequences.replace(sequences.clone());
-                let previous_used =
-                    std::mem::replace(&mut self.pending_aggregate_sequence_used, false);
-                let child_result = self.lower_node(&plan.children[0]);
-                let used = self.pending_aggregate_sequence_used;
-                self.pending_aggregate_sequences = previous_sequences;
-                self.pending_aggregate_sequence_used = previous_used;
-                let child = child_result?;
-                if merges && !used {
-                    return Err(ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "a structurally connected Local producer for every Global call",
-                    });
-                }
-                let child = if aggregate.group_by.is_empty() {
-                    self.ensure_singleton(child, &plan.children[0].output_columns)?
-                } else {
-                    child
-                };
-                let mut taken = sequences.iter().copied();
-                let phases = aggregate
-                    .is_merge
-                    .iter()
-                    .map(|merge| {
-                        if *merge {
-                            taken
-                                .next()
-                                .map(|sequence| AggregatePhase::Final { sequence })
-                                .ok_or(ContractLoweringError::InvalidAggregate {
-                                    detail: "global aggregate has more merging calls than sequences",
-                                })
-                        } else {
-                            Ok(AggregatePhase::Single)
-                        }
-                    })
-                    .collect::<Result<Vec<_>, _>>()?;
-                (phases, child)
-            }
-            AggMode::Local => {
-                if aggregate.is_merge.iter().any(|merge| *merge) {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "local aggregate consumes an intermediate state",
-                    });
-                }
-                let sequences = self.pending_aggregate_sequences.clone().ok_or(
-                    ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "the exact downstream final sequence for a Local producer",
-                    },
-                )?;
-                if sequences.len() != aggregate.aggregates.len() {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "Local and Global aggregate call arities differ",
-                    });
-                }
-                self.pending_aggregate_sequence_used = true;
-                let child = self.lower_node(&plan.children[0])?;
-                (
-                    sequences
-                        .iter()
-                        .copied()
-                        .map(|sequence| AggregatePhase::Partial { sequence })
-                        .collect(),
-                    child,
-                )
-            }
-            AggMode::DistinctGlobal | AggMode::DistinctLocal => {
-                // A dedup phase, and the per-instance rollup that reads it,
-                // stand in the middle of a chain: no call here finishes, so
-                // every one either merges the state below it or starts the
-                // state above it. The sequences are the ones the finishing
-                // node allocated, one per call, and this node keeps its own
-                // while handing the merging half further down.
-                let sequences = self.pending_aggregate_sequences.clone().ok_or(
-                    ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "the exact downstream final sequence for a DISTINCT producer",
-                    },
-                )?;
-                if sequences.len() != aggregate.aggregates.len() {
-                    return Err(ContractLoweringError::InvalidAggregate {
-                        detail: "DISTINCT and downstream aggregate call arities differ",
-                    });
-                }
-                self.pending_aggregate_sequence_used = true;
-                let below = aggregate
-                    .is_merge
-                    .iter()
-                    .zip(sequences.iter().copied())
-                    .filter_map(|(merge, sequence)| merge.then_some(sequence))
-                    .collect::<Vec<_>>()
-                    .into_boxed_slice();
-                let merges = !below.is_empty();
-                let previous_sequences = self.pending_aggregate_sequences.replace(below);
-                let previous_used =
-                    std::mem::replace(&mut self.pending_aggregate_sequence_used, false);
-                let child_result = self.lower_node(&plan.children[0]);
-                let used = self.pending_aggregate_sequence_used;
-                self.pending_aggregate_sequences = previous_sequences;
-                self.pending_aggregate_sequence_used = previous_used;
-                let child = child_result?;
-                if merges && !used {
-                    return Err(ContractLoweringError::MissingPlannerFact {
-                        node: "HashAggregate",
-                        fact: "a structurally connected producer for every merging DISTINCT call",
-                    });
-                }
-                // The dedup phase reads a shuffle on its own keys and so
-                // finishes them; the rollup above it is per instance. Only
-                // the one that finishes its groups needs them gathered when
-                // it groups by nothing at all.
-                let child =
-                    if aggregate.mode == AggMode::DistinctGlobal && aggregate.group_by.is_empty() {
-                        self.ensure_singleton(child, &plan.children[0].output_columns)?
-                    } else {
-                        child
-                    };
-                let phases = aggregate
-                    .is_merge
-                    .iter()
-                    .zip(sequences.iter().copied())
-                    .map(|(merge, sequence)| {
-                        if *merge {
-                            AggregatePhase::Intermediate { sequence }
-                        } else {
-                            AggregatePhase::Partial { sequence }
-                        }
-                    })
-                    .collect();
-                (phases, child)
-            }
+        // DISTINCT rollups can update and merge different calls in one node.
+        // The selected input, not the position of the call, determines its action.
+        let phases = aggregate
+            .state_inputs
+            .iter()
+            .map(|input| {
+                Ok(match (aggregate.mode, input) {
+                    (AggMode::Single, None) | (AggMode::Global, None) => AggregatePhase::Single,
+                    (AggMode::Local | AggMode::DistinctGlobal | AggMode::DistinctLocal, None) => {
+                        AggregatePhase::Partial
+                    }
+                    (AggMode::Global, Some(_)) => AggregatePhase::Final,
+                    (AggMode::DistinctGlobal | AggMode::DistinctLocal, Some(_)) => {
+                        AggregatePhase::Intermediate
+                    }
+                    (AggMode::Single | AggMode::Local, Some(_)) => {
+                        return Err(ContractLoweringError::InvalidAggregate {
+                            detail: "single or local aggregate consumes an intermediate state",
+                        });
+                    }
+                })
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        let child = self.lower_node(&plan.children[0])?;
+        let child = if mode_completes_groups(aggregate.mode) && aggregate.group_by.is_empty() {
+            self.ensure_singleton(child, &plan.children[0].output_columns)?
+        } else {
+            child
         };
         if child.fragment != self.current_fragment {
             return Err(ContractLoweringError::UnexpectedFragment {
@@ -7570,22 +6726,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             output.push(value);
         }
 
-        // The states this node merges stand at the tail of its child's
-        // columns, after that child's own grouping keys, in the order this
-        // node's merging calls are written. The count is what pairs them: a
-        // child produces exactly one state per merging call above it, which
-        // is also what the sequence threading above relies on. This node's
-        // other calls read values and have no state below them, so its own
-        // call ordinals do not index the child.
-        let merging_calls = aggregate.is_merge.iter().filter(|merge| **merge).count();
-        let state_base = plan.children[0]
-            .output_columns
-            .len()
-            .checked_sub(merging_calls)
-            .ok_or(ContractLoweringError::InvalidAggregate {
-                detail: "state-consuming aggregates outnumber the states in their child",
-            })?;
-        let mut merge_ordinal = 0usize;
         let mut calls = Vec::with_capacity(aggregate.aggregates.len());
         for (call_ordinal, ((call, column), phase)) in aggregate
             .aggregates
@@ -7658,7 +6798,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                             node,
                             emitted,
                             EvaluationDemand::Value,
-                            RootScope::Port(0),
+                            original_binding.argument_scope(ordinal),
                         )
                     })
                     .collect::<Result<Vec<_>, _>>()?;
@@ -7733,37 +6873,24 @@ impl<'a> ContractLoweringVisitor<'a> {
                     filter_demand = Some(AggregateRuntimeDemand::FilteredUpdate { root, input });
                 }
             } else {
-                // A state-consuming phase reads what the phase before it
-                // produced, not the arguments that phase was given: the
-                // state standing at this aggregate's own ordinal among the
-                // child's aggregate outputs. Ordering was settled while the
-                // values were still there, so a phase that only merges
-                // states cannot carry one. DISTINCT it may still be written
-                // with -- the planner keeps the flag on every phase of a
-                // `count(distinct x)` because it is how the call is named --
-                // and the phase simply does not apply it again.
-                // The retained logical request may include original ORDER
-                // channels. This physical phase consumes only their state.
-                let state_column = plan.children[0]
-                    .output_columns
-                    .get(state_base + merge_ordinal)
-                    .ok_or(ContractLoweringError::InvalidAggregate {
-                        detail: "state-consuming aggregate has no state input in its child",
-                    })?;
-                merge_ordinal += 1;
-                let state = child.columns.get(&state_column.column_id).copied().ok_or(
-                    ContractLoweringError::UnknownColumnReference(state_column.column_id),
+                // Bind the selected intermediate column even when its position
+                // changed in a projection, exchange or set operation.
+                let state_column = aggregate.state_inputs[call_ordinal].ok_or(
+                    ContractLoweringError::InvalidAggregate {
+                        detail: "state-consuming aggregate has no selected input column",
+                    },
                 )?;
+                let state = child
+                    .columns
+                    .get(&state_column)
+                    .copied()
+                    .ok_or(ContractLoweringError::UnknownColumnReference(state_column))?;
                 state_input = Some(AggregateStateEndpoint {
                     fragment: child.fragment,
                     node: child.node,
                     value: state,
                 });
                 let state_type = self.value_declared_type(state)?;
-                // The state must be the one this very aggregate produces, so
-                // an ordinal that lines up against the wrong column is caught
-                // here rather than reaching the backend as a merge of another
-                // aggregate's state.
                 if original_binding
                     .intermediate_type()
                     .is_none_or(|state| state_type.data_type() != state.data_type())
@@ -7781,6 +6908,17 @@ impl<'a> ContractLoweringVisitor<'a> {
                     EvaluationDemand::Value,
                     RootScope::Port(0),
                 )?);
+                for (ordinal, body) in call.source.arguments().iter().enumerate() {
+                    if matches!(body.kind, ExprKind::LambdaFunction { .. }) {
+                        let definition = self.lower_expression(node, body, &child.columns)?;
+                        arguments.push(self.root_definition(
+                            node,
+                            definition,
+                            EvaluationDemand::Value,
+                            RootScope::AggregateCallback(ordinal as u32),
+                        )?);
+                    }
+                }
             }
             let call_id = self.allocate_aggregate_call()?;
             let original_output_type = original_binding
@@ -7834,7 +6972,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 let published = published_value_type(&original_output_type, &expected_output_type);
                 self.work.flush()?;
                 if !expected_output_type
-                    .exactly_equals_observed::<ContractLoweringError>(&published, || {
+                    .exactly_equals_shared_observed::<ContractLoweringError>(&published, || {
                         self.work.step().map_err(ContractLoweringError::from)
                     })?
                 {
@@ -8821,160 +7959,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         })
     }
 
-    fn lower_unpivot(
-        &mut self,
-        plan: &PhysicalPlanNode,
-        unpivot: &crate::planner::payload::PlanUnpivotNode,
-    ) -> Result<LoweredNode, ContractLoweringError> {
-        expect_children(plan, 1)?;
-        require_output_shape("Unpivot", &plan.output_columns, &unpivot.output_columns)?;
-        unpivot
-            .validate_against(
-                &plan.children[0].output_columns,
-                self.constant_policy,
-                self.control,
-            )
-            .map_err(|error| match error {
-                crate::compiler::SqlCompileError::Cancelled => {
-                    ContractLoweringError::Control(CompileControlError::Cancelled)
-                }
-                crate::compiler::SqlCompileError::DeadlineExceeded => {
-                    ContractLoweringError::Control(CompileControlError::DeadlineExceeded)
-                }
-                crate::compiler::SqlCompileError::ResourceExhausted => {
-                    ContractLoweringError::Control(CompileControlError::ResourceExhausted)
-                }
-                error => ContractLoweringError::InvalidUnpivot {
-                    detail: error.to_string(),
-                },
-            })?;
-
-        let child = self.lower_node(&plan.children[0])?;
-        let node = self.fragment_mut().reserve_node_id()?;
-        let mut output = Vec::with_capacity(plan.output_columns.len());
-        let mut columns = BTreeMap::new();
-        for (ordinal, column) in plan.output_columns.iter().enumerate() {
-            let value = self.fragment_mut().add_value(
-                value_type(column),
-                ValueOrigin::NodeOutput {
-                    node,
-                    output_ordinal: checked_ordinal("Unpivot output", ordinal)?,
-                },
-            )?;
-            insert_output_column("Unpivot", ordinal, column, value, &mut columns)?;
-            output.push(value);
-        }
-
-        let passthrough = unpivot
-            .passthrough_columns
-            .iter()
-            .map(|mapping| {
-                Ok((
-                    child.columns.get(&mapping.input_column_id).copied().ok_or(
-                        ContractLoweringError::UnknownColumnReference(mapping.input_column_id),
-                    )?,
-                    columns.get(&mapping.output_column_id).copied().ok_or(
-                        ContractLoweringError::UnknownColumnReference(mapping.output_column_id),
-                    )?,
-                ))
-            })
-            .collect::<Result<Vec<_>, ContractLoweringError>>()?;
-        let value_output = columns
-            .get(&unpivot.value_output_column_id)
-            .copied()
-            .ok_or(ContractLoweringError::UnknownColumnReference(
-                unpivot.value_output_column_id,
-            ))?;
-        let literal_outputs = unpivot
-            .literal_output_column_ids
-            .iter()
-            .map(|column| {
-                columns
-                    .get(column)
-                    .copied()
-                    .ok_or(ContractLoweringError::UnknownColumnReference(*column))
-            })
-            .collect::<Result<Vec<_>, _>>()?;
-        let mut mappings = Vec::with_capacity(unpivot.value_mappings.len());
-        for mapping in &unpivot.value_mappings {
-            let input = child
-                .columns
-                .get(&mapping.input_value_column_id)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(
-                    mapping.input_value_column_id,
-                ))?;
-            let mut constants = Vec::with_capacity(mapping.constants.len());
-            for constant in &mapping.constants {
-                constants.push(match constant {
-                    crate::analysis::UnpivotConstant::Scalar(expression) => {
-                        let definition =
-                            self.lower_expression(node, expression, &BTreeMap::new())?;
-                        ContractUnpivotConstant::Scalar(self.root_definition(
-                            node,
-                            definition,
-                            EvaluationDemand::Value,
-                            RootScope::Port(0),
-                        )?)
-                    }
-                    crate::analysis::UnpivotConstant::Int32List(_)
-                    | crate::analysis::UnpivotConstant::Utf8Map(_) => {
-                        self.author_unpivot_collection(constant)?
-                    }
-                });
-            }
-            mappings.push(UnpivotValueMapping {
-                input,
-                constants: constants.into_boxed_slice(),
-            });
-        }
-        let max_output_rows = u64::try_from(unpivot.max_output_rows).map_err(|_| {
-            ContractLoweringError::InvalidUnpivot {
-                detail: "max_output_rows exceeds u64".to_string(),
-            }
-        })?;
-        let max_output_bytes = u64::try_from(unpivot.max_output_bytes).map_err(|_| {
-            ContractLoweringError::InvalidUnpivot {
-                detail: "max_output_bytes exceeds u64".to_string(),
-            }
-        })?;
-        let passthrough_map = passthrough.iter().copied().collect::<BTreeMap<_, _>>();
-        self.fragment_mut().add_row_rewriting(
-            node,
-            child.node,
-            Some(&passthrough_map),
-            output.clone().into_boxed_slice(),
-            NodeKind::Unpivot {
-                spec: UnpivotSpec {
-                    passthrough: passthrough.into_boxed_slice(),
-                    value_output,
-                    literal_outputs: literal_outputs.into_boxed_slice(),
-                    mappings: mappings.into_boxed_slice(),
-                    max_output_rows,
-                    max_output_bytes,
-                },
-            },
-        )?;
-        let properties = self
-            .fragment_mut()
-            .node_output_properties(node)
-            .expect("the node was just inserted")
-            .clone();
-        Ok(LoweredNode {
-            fragment: self.current_fragment,
-            node,
-            output: output.into_boxed_slice(),
-            columns,
-            properties,
-            display_names: plan
-                .output_columns
-                .iter()
-                .map(|column| column.name.clone())
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-        })
-    }
-
     fn lower_limit(
         &mut self,
         plan: &PhysicalPlanNode,
@@ -9250,13 +8234,11 @@ impl<'a> ContractLoweringVisitor<'a> {
             return Err(ContractLoweringError::EmptyOrdering { node: "TopN" });
         }
         if topn.phase == SqlTopNPhase::Partial {
-            // One half of a split the planner performed itself. Its final half
-            // is already lowering above it and left the sequence that pairs
-            // them here.
-            let sequence =
-                self.pending_topn_sequence
+            let used =
+                self.pending_topn
+                    .as_mut()
                     .ok_or(ContractLoweringError::UnsupportedTopNShape {
-                        detail: "partial TopN lacks a final-contract TopN sequence identity",
+                        detail: "partial TopN has no enclosing final TopN",
                     })?;
             let limit = topn
                 .limit
@@ -9271,15 +8253,9 @@ impl<'a> ContractLoweringVisitor<'a> {
                     detail: "partial TopN carries an offset",
                 });
             }
-            self.pending_topn_sequence_used = true;
+            *used = true;
             let child = self.lower_node(&plan.children[0])?;
-            return self.append_topn(
-                child,
-                &topn.items,
-                limit,
-                0,
-                ContractTopNPhase::Partial { sequence },
-            );
+            return self.append_topn(child, &topn.items, limit, 0, ContractTopNPhase::Partial);
         }
         let limit = topn
             .limit
@@ -9298,28 +8274,21 @@ impl<'a> ContractLoweringVisitor<'a> {
             .checked_add(offset)
             .ok_or(ContractLoweringError::RowCountOverflow { node: "TopN" })?;
 
-        // A final TopN pairs with the partial one the planner placed below it,
-        // wherever that is: directly under it when the split was of this TopN
-        // itself, and further down when the partial was pushed past an
-        // aggregate to prune its groups. The sequence offered here is what
-        // pairs them; a TopN nothing takes it from is the only one there is.
+        // Adjacency determines the Gather. A non-adjacent partial can also
+        // prune groups below an aggregate in this scope.
         let adjacent_partial = matches!(
             &plan.children[0].kind,
             PhysicalPlanKind::TopN(child) if child.phase == SqlTopNPhase::Partial
         );
-        let sequence = self.allocate_topn_sequence()?;
         let destination = self.current_fragment;
         if adjacent_partial {
             // The partial prunes in its own fragment and this final finishes
             // what that fragment gathers.
             self.current_fragment = self.allocate_fragment()?;
         }
-        let previous_sequence = self.pending_topn_sequence.replace(sequence);
-        let previous_used = std::mem::replace(&mut self.pending_topn_sequence_used, false);
+        let outer = self.pending_topn.replace(false);
         let child_result = self.lower_node(&plan.children[0]);
-        let used = self.pending_topn_sequence_used;
-        self.pending_topn_sequence = previous_sequence;
-        self.pending_topn_sequence_used = previous_used;
+        let used = std::mem::replace(&mut self.pending_topn, outer) == Some(true);
         self.current_fragment = destination;
         let child = child_result?;
         if !used {
@@ -9331,13 +8300,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         } else {
             child
         };
-        self.append_topn(
-            child,
-            &topn.items,
-            limit,
-            offset,
-            ContractTopNPhase::Final { sequence },
-        )
+        self.append_topn(child, &topn.items, limit, offset, ContractTopNPhase::Final)
     }
 
     fn append_topn(
@@ -9355,49 +8318,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         } = self.lower_ordering(node, items, &child.columns)?;
         if self.requires_grouped_topn(&child, phase)? {
             return self.append_grouped_topn(node, child, order_by, limit, offset, phase);
-        }
-        if matches!(phase, ContractTopNPhase::Partial { .. }) {
-            let mut grouped: BTreeMap<ValueId, Vec<AggregateStateLink>> = BTreeMap::new();
-            for (ordinal, value) in child.output.iter().enumerate() {
-                let source_endpoint = AggregateStateEndpoint {
-                    fragment: child.fragment,
-                    node: child.node,
-                    value: *value,
-                };
-                if !self
-                    .call_sources
-                    .state_sources
-                    .contains_observed(source_endpoint, &mut self.work)
-                    .map_err(Self::state_source_error)?
-                {
-                    continue;
-                }
-                self.work.flush()?;
-                let links = grouped.entry(*value).or_default();
-                self.work.step()?;
-                self.record_state_link(
-                    links,
-                    AggregateStateEndpoint {
-                        fragment: child.fragment,
-                        node: child.node,
-                        value: *value,
-                    },
-                    0,
-                    ordinal,
-                )?;
-            }
-            for (value, links) in grouped {
-                let endpoint = self.state_endpoint(node, value);
-                self.call_sources
-                    .state_sources
-                    .transport_observed(
-                        endpoint,
-                        AggregateStateTransport::PartialTopN,
-                        links,
-                        &mut self.work,
-                    )
-                    .map_err(Self::state_source_error)?;
-            }
         }
         self.fragment_mut()
             .add_top_n(node, child.node, order_by, limit, offset, phase)?;
@@ -10110,7 +9030,7 @@ impl<'a> ContractLoweringVisitor<'a> {
                 });
             }
             // The binding's relation schema is derived from the arguments it
-            // was resolved against, so a nested column carries the provider's
+            // was resolved against, so a nested column carries the connector's
             // decoration into it while the plan reads every type in its own
             // vocabulary.
             let mut expected = full_source_type(result_type);
@@ -10242,28 +9162,8 @@ impl<'a> ContractLoweringVisitor<'a> {
                     ))
             })
             .collect::<Result<Vec<_>, _>>()?;
-        let mut current = self.lower_node(&plan.children[0])?;
-
-        let mut current_output_columns = plan.children[0].output_columns.clone();
-        let mut start = 0;
-        while start < window.window_exprs.len() {
-            let first = &window.window_exprs[start];
-            let mut end = start + 1;
-            while end < window.window_exprs.len()
-                && same_window_signature(&window.window_exprs[end], first)
-            {
-                end += 1;
-            }
-            current = self.lower_window_group(
-                current,
-                &current_output_columns,
-                &window.window_exprs[start..end],
-                &window_columns[start..end],
-                start == 0,
-            )?;
-            current_output_columns.extend_from_slice(&window_columns[start..end]);
-            start = end;
-        }
+        let child = self.lower_node(&plan.children[0])?;
+        let mut current = self.lower_window_group(child, &window.window_exprs, &window_columns)?;
         // What stands above reads the columns the statement published, in the
         // order it published them.
         let visible = plan
@@ -10287,74 +9187,50 @@ impl<'a> ContractLoweringVisitor<'a> {
 
     fn lower_window_group(
         &mut self,
-        mut child: LoweredNode,
-        child_output_columns: &[OutputColumn],
+        child: LoweredNode,
         expressions: &[crate::planner::payload::WindowExpr],
         output_columns: &[OutputColumn],
-        first_group: bool,
     ) -> Result<LoweredNode, ContractLoweringError> {
         let first = expressions
             .first()
             .ok_or_else(|| ContractLoweringError::InvalidWindow {
                 detail: "window group is empty".to_string(),
             })?;
-        if first.partition_by.is_empty() {
-            child = self.ensure_singleton(child, child_output_columns)?;
-        } else if !distribution_colocates_columns(
-            &child.properties.distribution,
-            &first.partition_by,
-            &child.columns,
-        )? {
-            return Err(ContractLoweringError::PropertyRequirementUnsatisfied {
-                node: "Window",
-                detail: "input distribution does not colocate the exact partition keys",
-            });
-        }
-
-        let needs_sort = match window_ordering_keys(first, &child.columns)? {
-            Some(expected_ordering) => {
-                if expected_ordering.is_empty() {
-                    false
-                } else {
-                    !ordering_has_prefix(&child.properties.ordering, &expected_ordering)
-                }
-            }
-            // The logical builder places the first group's expression sort
-            // below the Window. Its ordering cannot be named as a ValueId,
-            // so a later group must sort again for its own distinct keys.
-            None => !first_group,
-        };
-        if needs_sort {
-            child = self.append_analytic_sort(child, first)?;
-        }
-
         let node = self.fragment_mut().reserve_node_id()?;
         let partition_by =
             lower_window_partition_expressions(self, node, &first.partition_by, &child.columns)?;
         let order_by = self
             .lower_ordering(node, &first.order_by, &child.columns)?
             .expressions;
-        let mut output = child.output.to_vec();
+        // Window physically appends calls to its entire input port. A lower
+        // window can hide sort keys from SQL while a sort still carries them.
+        // Use that actual prefix for both the port and the call origins.
+        let mut output = self.fragments[&self.current_fragment]
+            .construction_node(child.node)
+            .ok_or(ContractLoweringError::IdentitySpaceExhausted("node"))?
+            .output
+            .columns
+            .to_vec();
+        let input_width = output.len();
         let mut columns = child.columns.clone();
         let mut window_calls = Vec::with_capacity(expressions.len());
         for (index, (expression, output_column)) in
             expressions.iter().zip(output_columns).enumerate()
         {
-            if !same_window_signature(expression, first)
-                || expression.output_column_id != output_column.column_id
+            if expression.output_column_id != output_column.column_id
                 || expression.result_type != *output_column.value_type.data_type()
             {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
-                    detail: "window group signature or output identity differs".to_string(),
+                    ordinal: input_width + index,
+                    detail: "window output identity differs".to_string(),
                 });
             }
             let original_type = window_result_type(&expression.binding)?;
             if original_type != value_type(output_column) {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output type differs from its original function binding".into(),
                 });
             }
@@ -10368,7 +9244,7 @@ impl<'a> ContractLoweringVisitor<'a> {
             if expression_type != published_value_type(&original_type, &expression_type) {
                 return Err(ContractLoweringError::OutputColumnMismatch {
                     node: "Window",
-                    ordinal: child.output.len() + index,
+                    ordinal: input_width + index,
                     detail: "window output type differs from its exact function binding"
                         .to_string(),
                 });
@@ -10377,12 +9253,12 @@ impl<'a> ContractLoweringVisitor<'a> {
                 expression_type,
                 ValueOrigin::NodeOutput {
                     node,
-                    output_ordinal: checked_ordinal("Window output", child.output.len() + index)?,
+                    output_ordinal: checked_ordinal("Window output", input_width + index)?,
                 },
             )?;
             insert_output_column(
                 "Window",
-                child.output.len() + index,
+                input_width + index,
                 output_column,
                 value,
                 &mut columns,
@@ -10439,39 +9315,6 @@ impl<'a> ContractLoweringVisitor<'a> {
             columns,
             properties,
             display_names: display_names.into_boxed_slice(),
-        })
-    }
-
-    fn append_analytic_sort(
-        &mut self,
-        child: LoweredNode,
-        window: &crate::planner::payload::WindowExpr,
-    ) -> Result<LoweredNode, ContractLoweringError> {
-        let node = self.fragment_mut().reserve_node_id()?;
-        let partition_by =
-            lower_window_partition_expressions(self, node, &window.partition_by, &child.columns)?;
-        let order_by = self
-            .lower_ordering(node, &window.order_by, &child.columns)?
-            .expressions;
-        let mode = if partition_by.is_empty() {
-            SortMode::Global
-        } else {
-            SortMode::Analytic { partition_by }
-        };
-        self.fragment_mut()
-            .add_sort(node, child.node, order_by, mode)?;
-        let properties = self
-            .fragment_mut()
-            .node_output_properties(node)
-            .expect("the sort was just inserted")
-            .clone();
-        Ok(LoweredNode {
-            fragment: self.current_fragment,
-            node,
-            output: child.output,
-            columns: child.columns,
-            properties,
-            display_names: child.display_names,
         })
     }
 
@@ -10600,12 +9443,16 @@ impl<'a> ContractLoweringVisitor<'a> {
             .try_reserve_exact(args.len())
             .map_err(|_| CompileControlError::ResourceExhausted)?;
         self.work.step()?;
-        for definition in args.iter().copied() {
+        for (ordinal, definition) in args.iter().copied().enumerate() {
+            let scope = match &binding.selected.argument_types[ordinal] {
+                FunctionArgumentType::Lambda { .. } => RootScope::AggregateCallback(ordinal as u32),
+                _ => RootScope::Port(0),
+            };
             arguments.push(self.root_definition(
                 owner,
                 definition,
                 EvaluationDemand::Value,
-                RootScope::Port(0),
+                scope,
             )?);
             self.work.step()?;
         }
@@ -10706,7 +9553,7 @@ impl<'a> ContractLoweringVisitor<'a> {
         let frame = window
             .window_frame
             .as_ref()
-            .map(|frame| self.lower_window_frame(frame))
+            .map(|frame| self.lower_window_frame(owner, frame, visible))
             .transpose()?;
         self.work.flush()?;
         let source_arguments = selection_arguments.into_boxed_slice();
@@ -10738,80 +9585,20 @@ impl<'a> ContractLoweringVisitor<'a> {
 
     fn lower_window_frame(
         &mut self,
+        owner: NodeId,
         frame: &crate::analysis::WindowFrame,
+        visible: &BTreeMap<ColumnId, ValueId>,
     ) -> Result<ContractWindowFrame, ContractLoweringError> {
-        let units = match frame.frame_type {
-            crate::analysis::WindowFrameType::Rows => WindowFrameUnits::Rows,
-            crate::analysis::WindowFrameType::Range => WindowFrameUnits::Range,
-        };
-        if units == WindowFrameUnits::Range
-            && (matches!(
-                frame.start,
-                crate::analysis::WindowBound::Preceding(_)
-                    | crate::analysis::WindowBound::Following(_)
-            ) || matches!(
-                frame.end,
-                crate::analysis::WindowBound::Preceding(_)
-                    | crate::analysis::WindowBound::Following(_)
-            ))
-        {
-            return Err(ContractLoweringError::InvalidWindow {
-                detail: "RANGE offsets require typed order-key arithmetic unavailable in contract revision 1"
-                    .to_string(),
-            });
-        }
+        let projected = frame.try_map(|input| {
+            self.work.step()?;
+            let expr = self.lower_expression(owner, input, visible)?;
+            self.root_definition(owner, expr, EvaluationDemand::Value, RootScope::Port(0))
+        })?;
         Ok(ContractWindowFrame {
-            units,
-            start: self.lower_window_bound(&frame.start)?,
-            end: self.lower_window_bound(&frame.end)?,
-            exclusion: WindowFrameExclusion::NoOthers,
-        })
-    }
-
-    fn lower_window_bound(
-        &mut self,
-        bound: &crate::analysis::WindowBound,
-    ) -> Result<ContractWindowBound, ContractLoweringError> {
-        let offset = |visitor: &mut Self, value: i64| {
-            if value < 0 {
-                return Err(ContractLoweringError::InvalidWindow {
-                    detail: "window frame offset is negative".to_string(),
-                });
-            }
-            if value == 0 {
-                return Ok(None);
-            }
-            // A frame offset is a non-negative count, already checked above.
-            // It is stated as Int64 because that is what the contract's own
-            // window bound reads and what the wire carries; an unsigned
-            // literal would say the same number in a type neither accepts.
-            let ty = ValueType::new(DataType::Int64, false);
-            visitor.work.flush()?;
-            let constant = crate::constant::admit_syntax_constant(
-                &LiteralValue::Int(value),
-                &ty,
-                visitor.constant_policy,
-                visitor.control,
-            )?;
-            visitor.work.flush()?;
-            visitor.register_constant_source(&constant, &ty).map(Some)
-        };
-        Ok(match bound {
-            crate::analysis::WindowBound::UnboundedPreceding => {
-                ContractWindowBound::UnboundedPreceding
-            }
-            crate::analysis::WindowBound::Preceding(value) => match offset(self, *value)? {
-                Some(expression) => ContractWindowBound::Preceding(expression),
-                None => ContractWindowBound::CurrentRow,
-            },
-            crate::analysis::WindowBound::CurrentRow => ContractWindowBound::CurrentRow,
-            crate::analysis::WindowBound::Following(value) => match offset(self, *value)? {
-                Some(expression) => ContractWindowBound::Following(expression),
-                None => ContractWindowBound::CurrentRow,
-            },
-            crate::analysis::WindowBound::UnboundedFollowing => {
-                ContractWindowBound::UnboundedFollowing
-            }
+            units: projected.frame_type,
+            start: projected.start,
+            end: projected.end,
+            exclusion: projected.exclusion,
         })
     }
 
@@ -11588,59 +10375,6 @@ impl<'a> ContractLoweringVisitor<'a> {
         self.constant_emission.register(value, ty, &mut self.work)
     }
 
-    fn author_unpivot_collection(
-        &mut self,
-        constant: &crate::analysis::UnpivotConstant,
-    ) -> Result<ContractUnpivotConstant, ContractLoweringError> {
-        // This is the actual SQL literal source type, not the joined output
-        // type. Its non-NULL row can feed an output widened by scalar NULLs.
-        self.work.flush()?;
-        let ty = ValueType::new(constant.data_type(), constant.nullable());
-        let field = std::sync::Arc::new(ty.try_to_field("unpivot_literal")?);
-        self.work.flush()?;
-        let value = match constant {
-            crate::analysis::UnpivotConstant::Int32List(values) => {
-                novarocks_constant_types::ConstantValue::from_int32_list(
-                    field,
-                    ty.clone(),
-                    values,
-                    self.constant_policy,
-                    CompilePhase::Validate,
-                    self.control,
-                )?
-            }
-            crate::analysis::UnpivotConstant::Utf8Map(entries) => {
-                novarocks_constant_types::ConstantValue::from_utf8_map(
-                    field,
-                    ty.clone(),
-                    entries,
-                    self.constant_policy,
-                    CompilePhase::Validate,
-                    self.control,
-                )?
-            }
-            crate::analysis::UnpivotConstant::Scalar(_) => {
-                return Err(ContractLoweringError::InvalidLiteral {
-                    kind: "Unpivot collection",
-                    detail: "scalar source requires expression lowering".into(),
-                });
-            }
-        };
-        self.work.flush()?;
-        let reference = self.register_constant_source(&value, &ty)?;
-        Ok(match constant {
-            crate::analysis::UnpivotConstant::Int32List(_) => {
-                ContractUnpivotConstant::Int32List(reference)
-            }
-            crate::analysis::UnpivotConstant::Utf8Map(_) => {
-                ContractUnpivotConstant::Utf8Map(reference)
-            }
-            crate::analysis::UnpivotConstant::Scalar(_) => {
-                unreachable!("scalar source rejected before pool registration")
-            }
-        })
-    }
-
     fn author_utf8_expression(
         &mut self,
         owner: NodeId,
@@ -11777,7 +10511,6 @@ enum NullableEmission {
 }
 #[derive(Default)]
 struct NullableConstructionOrder {
-    definitions: usize,
     events: Vec<NullableEmission>,
 }
 
@@ -11934,9 +10667,9 @@ fn exchange_partitioning(
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-enum ProviderPartitionDefinition {
-    Hash(ProviderHashPartitionScheme),
-    Bucket(ProviderBucketPartitionScheme),
+enum ConnectorPartitionDefinition {
+    Hash(ConnectorHashPartitionScheme),
+    Bucket(ConnectorBucketPartitionScheme),
 }
 
 /// The fixed prefix is a closed SPI purpose. Every auxiliary column borrows
@@ -12169,7 +10902,7 @@ fn update_mv_semantic_fact_digest(
     digest: &mut Sha256,
     fact: &novarocks_connector_types::ConnectorSemanticFact,
 ) {
-    update_digest_part(digest, fact.provider().as_str().as_bytes());
+    update_digest_part(digest, fact.connector().as_str().as_bytes());
     update_digest_part(digest, fact.format().as_bytes());
     update_digest_part(digest, &fact.version().to_be_bytes());
     update_digest_part(digest, fact.value());
@@ -12190,13 +10923,12 @@ fn hex_bytes(bytes: &[u8]) -> String {
     encoded
 }
 
-fn provider_partition_identity_digest(
+fn connector_partition_identity_digest(
     label: &[u8],
     version: PlanVersionId,
-    read: &ProviderReadReference,
+    read: &ConnectorReadReference,
     tokens: &[&[u8]],
 ) -> [u8; 32] {
-    let descriptor = read.binding.descriptor();
     let relation_kind = match read.relation.kind() {
         ConnectorReadRelationKind::Table => b"table".as_slice(),
         ConnectorReadRelationKind::TableFunction => b"table-function".as_slice(),
@@ -12206,9 +10938,13 @@ fn provider_partition_identity_digest(
     };
     let catalog_version = read.binding.catalog_handle().version();
     let mut parts = vec![
-        b"provider".as_slice(),
-        descriptor.provider_id.as_str().as_bytes(),
-        descriptor.instance_id.as_str().as_bytes(),
+        b"connector".as_slice(),
+        read.binding.connector_name().as_str().as_bytes(),
+        read.binding
+            .catalog_handle()
+            .catalog_name()
+            .as_str()
+            .as_bytes(),
         catalog_version.as_bytes(),
         relation_kind,
     ];
@@ -12675,6 +11411,73 @@ fn hash_join_required_inputs(
     }
 }
 
+/// A partition key can be renamed only by a comparison executed by this
+/// join. Keep the original partition space and every position, in order.
+fn bind_join_distribution(
+    join: &crate::planner::physical::PhysicalHashJoinNode,
+    mut inherited: Distribution,
+    output: &[ValueId],
+    columns: &BTreeMap<ColumnId, ValueId>,
+    left: &[Option<ValueId>],
+    right: &[Option<ValueId>],
+) -> Result<Distribution, ContractLoweringError> {
+    if join.join_type == crate::common::JoinKind::Inner
+        && let Distribution::Hash { keys, scheme } = &mut inherited
+    {
+        let (probe, build) = match join.build_side {
+            PhysicalHashJoinBuildSide::Right => (left, right),
+            PhysicalHashJoinBuildSide::Left => (right, left),
+        };
+        for key in keys.iter_mut() {
+            if output.contains(key) {
+                continue;
+            }
+            let replacement =
+                join.condition
+                    .keys()
+                    .iter()
+                    .enumerate()
+                    .find_map(|(i, comparison)| {
+                        let candidate = build[i]?;
+                        (probe[i] == Some(*key)
+                            && output.contains(&candidate)
+                            && !comparison.facts.has_private_columns()
+                            && novarocks_physical_plan::join_partition_keys_interchangeable(
+                                scheme.definition.algorithm,
+                                comparison.match_relation,
+                                comparison.null_safe,
+                                &comparison.left.value_type,
+                                &comparison.right.value_type,
+                            ))
+                        .then_some(candidate)
+                    });
+            if let Some(replacement) = replacement {
+                *key = replacement;
+            }
+        }
+    }
+    let result = novarocks_physical_plan::retain_join_distribution_keys(inherited, output);
+    if let Some(promised) = &join.output_hash_keys {
+        let matches = match &result {
+            Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. } => {
+                keys.len() == promised.len()
+                    && promised
+                        .iter()
+                        .zip(keys.iter())
+                        .all(|(id, key)| columns.get(id) == Some(key))
+            }
+            _ => false,
+        };
+        if !matches {
+            return Err(ContractLoweringError::InvalidJoin {
+                node: "HashJoin",
+                detail: "bound join output does not deliver the selected hash key positions",
+            });
+        }
+    }
+    Ok(result)
+}
+
 fn hash_join_output_distribution(
     kind: ContractJoinKind,
     build_side: ContractJoinSide,
@@ -12767,12 +11570,7 @@ fn require_lowered_output_shape(
     Ok(())
 }
 
-/// The partition keys a window groups by, in the order it groups them.
-///
-/// A key may be an expression -- the merged column a FULL OUTER `USING`
-/// produces is the `COALESCE` of its two sides -- and the window evaluates it
-/// over the rows it receives. What such a key cannot do is prove a layout
-/// colocates it, which is decided where the node's properties are.
+/// Bind the projected partition keys in signature order.
 fn lower_window_partition_expressions(
     visitor: &mut ContractLoweringVisitor,
     owner: NodeId,
@@ -12798,126 +11596,6 @@ fn lower_window_partition_expressions(
         .map(Vec::into_boxed_slice)
 }
 
-fn same_window_signature(
-    left: &crate::planner::payload::WindowExpr,
-    right: &crate::planner::payload::WindowExpr,
-) -> bool {
-    left.partition_by.len() == right.partition_by.len()
-        && left
-            .partition_by
-            .iter()
-            .zip(&right.partition_by)
-            .all(|(left, right)| {
-                identity_column_ref(left) == identity_column_ref(right)
-                    && expression_type(left) == expression_type(right)
-            })
-        && left.order_by.len() == right.order_by.len()
-        && left
-            .order_by
-            .iter()
-            .zip(&right.order_by)
-            .all(|(left, right)| {
-                identity_column_ref(&left.expr) == identity_column_ref(&right.expr)
-                    && expression_type(&left.expr) == expression_type(&right.expr)
-                    && left.asc == right.asc
-                    && left.nulls_first == right.nulls_first
-            })
-}
-
-/// The ordering a window requires of its input, when it can be stated.
-///
-/// An ordering property names values. A window written over an expression --
-/// a FULL OUTER `USING` column is the `COALESCE` of its two sides -- requires
-/// an ordering the plan has no value to name, and `None` says exactly that:
-/// the sort the planner placed below is carried as it wrote it, and nothing
-/// above it claims an ordering it cannot prove.
-fn window_ordering_keys(
-    window: &crate::planner::payload::WindowExpr,
-    visible: &BTreeMap<ColumnId, ValueId>,
-) -> Result<Option<Vec<OrderingKey>>, ContractLoweringError> {
-    let mut ordering = Vec::with_capacity(window.partition_by.len() + window.order_by.len());
-    for expression in &window.partition_by {
-        let Some(column) = identity_column_ref(expression) else {
-            return Ok(None);
-        };
-        ordering.push(OrderingKey {
-            value: visible
-                .get(&column)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(column))?,
-            direction: SortDirection::Ascending,
-            null_ordering: NullOrdering::First,
-        });
-    }
-    for item in &window.order_by {
-        let Some(column) = identity_column_ref(&item.expr) else {
-            return Ok(None);
-        };
-        ordering.push(OrderingKey {
-            value: visible
-                .get(&column)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(column))?,
-            direction: if item.asc {
-                SortDirection::Ascending
-            } else {
-                SortDirection::Descending
-            },
-            null_ordering: if item.nulls_first {
-                NullOrdering::First
-            } else {
-                NullOrdering::Last
-            },
-        });
-    }
-    Ok(Some(ordering))
-}
-
-fn ordering_has_prefix(actual: &[OrderingKey], required: &[OrderingKey]) -> bool {
-    actual.len() >= required.len() && actual[..required.len()] == *required
-}
-
-fn distribution_colocates_columns(
-    distribution: &Distribution,
-    partition_by: &[TypedExpr],
-    visible: &BTreeMap<ColumnId, ValueId>,
-) -> Result<bool, ContractLoweringError> {
-    // One stream holds every partition whole, so there is nothing to compare
-    // the keys against -- which is also the only case where a key written as
-    // an expression can be colocated at all, since the plan has no value to
-    // name it by.
-    if *distribution == Distribution::Singleton {
-        return Ok(true);
-    }
-    let mut keys = std::collections::BTreeSet::new();
-    for expression in partition_by {
-        let Some(column) = identity_column_ref(expression) else {
-            return Ok(false);
-        };
-        keys.insert(
-            visible
-                .get(&column)
-                .copied()
-                .ok_or(ContractLoweringError::UnknownColumnReference(column))?,
-        );
-    }
-    Ok(match distribution {
-        Distribution::Singleton => true,
-        Distribution::Hash {
-            keys: distribution_keys,
-            ..
-        }
-        | Distribution::BucketShuffle {
-            keys: distribution_keys,
-            ..
-        } => distribution_keys.iter().all(|key| keys.contains(key)),
-        Distribution::Unconstrained
-        | Distribution::RoundRobin
-        | Distribution::Broadcast
-        | Distribution::ConditionalKey { .. } => false,
-    })
-}
-
 fn window_result_type(
     binding: &novarocks_functions::ResolvedFunctionBinding,
 ) -> Result<ValueType, ContractLoweringError> {
@@ -12928,8 +11606,8 @@ fn window_result_type(
         });
     };
     // The plan reads every type in its own vocabulary, where a list's element
-    // is named `item`; a binding resolved against a provider's column carries
-    // that provider's naming, and the two would differ over decoration the
+    // is named `item`; a binding resolved against a connector's column carries
+    // that connector's naming, and the two would differ over decoration the
     // window does not compute with.
     Ok(full_source_type(result))
 }
@@ -12963,51 +11641,15 @@ fn bound_function_from_selection(
 }
 
 fn expression_is_replica_deterministic(expression: &TypedExpr) -> bool {
-    match &expression.kind {
-        ExprKind::ColumnRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. } => true,
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            expression_is_replica_deterministic(left) && expression_is_replica_deterministic(right)
-        }
-        ExprKind::Cast { expr, .. } | ExprKind::IsNull { expr, .. } | ExprKind::Nested(expr) => {
-            expression_is_replica_deterministic(expr)
-        }
-        ExprKind::FunctionCall { args, binding, .. } => {
-            binding.semantics.volatility == novarocks_physical_plan::FunctionVolatility::Immutable
-                && args.iter().all(expression_is_replica_deterministic)
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            operand
-                .as_deref()
-                .is_none_or(expression_is_replica_deterministic)
-                && when_then.iter().all(|(when, then)| {
-                    expression_is_replica_deterministic(when)
-                        && expression_is_replica_deterministic(then)
-                })
-                && else_expr
-                    .as_deref()
-                    .is_none_or(expression_is_replica_deterministic)
-        }
-        ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-            expression_is_replica_deterministic(body)
+    !crate::analysis::any_expression(expression, &|expression| match &expression.kind {
+        ExprKind::FunctionCall { binding, .. } => {
+            binding.semantics.volatility != novarocks_physical_plan::FunctionVolatility::Immutable
         }
         ExprKind::AggregateCall { .. }
         | ExprKind::WindowCall { .. }
-        | ExprKind::SubqueryPlaceholder { .. } => false,
-    }
+        | ExprKind::SubqueryPlaceholder { .. } => true,
+        _ => false,
+    })
 }
 
 fn lower_aggregate_binding(
@@ -13210,13 +11852,15 @@ fn non_negative_row_count(context: &'static str, value: i64) -> Result<u64, Cont
     })
 }
 
-fn identity_column_ref(expression: &TypedExpr) -> Option<ColumnId> {
-    match &expression.kind {
-        ExprKind::ColumnRef { column_id, .. } => Some(*column_id),
-        ExprKind::Nested(inner) if expression_type(inner) == expression_type(expression) => {
-            identity_column_ref(inner)
+fn identity_column_ref(mut expression: &TypedExpr) -> Option<ColumnId> {
+    loop {
+        match &expression.kind {
+            ExprKind::ColumnRef { column_id, .. } => return Some(*column_id),
+            ExprKind::Nested(inner) if expression_type(inner) == expression_type(expression) => {
+                expression = inner;
+            }
+            _ => return None,
         }
-        _ => None,
     }
 }
 
@@ -13386,20 +12030,25 @@ fn unstatable_runtime_filters(
         if let PhysicalPlanKind::HashJoin(join) = &node.kind {
             for intent in &join.build_runtime_filters {
                 work.step()?;
-                let stated = if let Some(condition) = join
+                let condition = join
                     .condition
                     .keys()
                     .get(intent.expr_order)
-                    .filter(|condition| {
-                        condition.facts.runtime_filter_eligible
-                            && identity_column_ref(&condition.left).is_some()
-                            && identity_column_ref(&condition.right).is_some()
-                    }) {
+                    .ok_or_else(|| ContractLoweringError::InvalidRuntimeFilter {
+                        id: intent.filter_id,
+                        detail: format!("selected equality key {} is absent", intent.expr_order),
+                    })?;
+                let stated = if condition.facts.runtime_filter_eligible
+                    && identity_column_ref(&condition.left).is_some()
+                    && identity_column_ref(&condition.right).is_some()
+                {
                     let left = &condition.left.value_type;
                     let right = &condition.right.value_type;
-                    if left.exactly_equals_observed::<ContractLoweringError>(right, || {
-                        work.step().map_err(ContractLoweringError::from)
-                    })? {
+                    if left
+                        .exactly_equals_shared_observed::<ContractLoweringError>(right, || {
+                            work.step().map_err(ContractLoweringError::from)
+                        })?
+                    {
                         Some(left.clone())
                     } else {
                         None
@@ -13431,11 +12080,15 @@ fn unstatable_runtime_filters(
     for (filter_id, probe_type) in probes {
         work.step()?;
         if let Some(built) = built_types.get(&filter_id)
-            && !built.exactly_equals_observed::<ContractLoweringError>(&probe_type, || {
-                work.step().map_err(ContractLoweringError::from)
-            })?
+            && !built
+                .exactly_equals_shared_observed::<ContractLoweringError>(&probe_type, || {
+                    work.step().map_err(ContractLoweringError::from)
+                })?
         {
-            unstatable.insert(filter_id);
+            return Err(ContractLoweringError::InvalidRuntimeFilter {
+                id: filter_id,
+                detail: "selected probe type differs from the producer domain".into(),
+            });
         }
     }
     Ok(unstatable)
@@ -13606,26 +12259,6 @@ fn require_decimal_precision(
             ),
         })
     }
-}
-
-/// One display name, cut to what an annotation carries.
-///
-/// A display name is what EXPLAIN calls a column, and SQL puts no bound on
-/// it: a generated name spells out the expression that produced it, which a
-/// long literal makes arbitrarily long. The name a reader wants is at the
-/// front, so the rest is elided rather than refused -- the result set takes
-/// its own column names from the output layout and is unaffected.
-fn bounded_display_name(name: &str) -> Box<str> {
-    const ELISION: &str = "...";
-    let budget = novarocks_physical_plan::MAX_ANNOTATION_VALUE_BYTES;
-    if name.len() <= budget {
-        return name.into();
-    }
-    let mut kept = budget - ELISION.len();
-    while kept > 0 && !name.is_char_boundary(kept) {
-        kept -= 1;
-    }
-    format!("{}{ELISION}", &name[..kept]).into_boxed_str()
 }
 
 fn require_decimal256_precision(
@@ -13799,7 +12432,6 @@ fn check_maintenance_input(kind: &PhysicalPlanKind) -> Result<(), ContractLoweri
         | Values(_)
         | Filter(_)
         | Project(_)
-        | Unpivot(_)
         | Sort(_)
         | TopN(_)
         | Window(_)
@@ -13834,7 +12466,7 @@ fn physical_kind_name(kind: &PhysicalPlanKind) -> &'static str {
         PhysicalPlanKind::Scan(_) => "Scan",
         PhysicalPlanKind::Filter(_) => "Filter",
         PhysicalPlanKind::Project(_) => "Project",
-        PhysicalPlanKind::Unpivot(_) => "Unpivot",
+
         PhysicalPlanKind::Sort(_) => "Sort",
         PhysicalPlanKind::Limit(_) => "Limit",
         PhysicalPlanKind::Values(_) => "Values",
@@ -13863,6 +12495,7 @@ fn expression_kind_name(kind: &ExprKind) -> &'static str {
     match kind {
         ExprKind::ColumnRef { .. } => "ColumnRef",
         ExprKind::Let { .. } => "Let",
+        ExprKind::StaticMark => "StaticMark",
         ExprKind::LocalValue(_) => "LocalValue",
         ExprKind::LambdaParamRef { .. } => "LambdaParamRef",
         ExprKind::Literal(_) | ExprKind::Constant(_) => "Literal",
@@ -13937,9 +12570,7 @@ pub(crate) enum ContractLoweringError {
     InvalidAggregate {
         detail: &'static str,
     },
-    InvalidUnpivot {
-        detail: String,
-    },
+
     InvalidRepeat {
         detail: String,
     },
@@ -14021,7 +12652,7 @@ pub(crate) enum ContractLoweringError {
     InvalidFunctionBinding {
         detail: String,
     },
-    ProviderRead {
+    ConnectorRead {
         detail: String,
     },
     InvalidAssertion {
@@ -14117,7 +12748,7 @@ impl fmt::Display for ContractLoweringError {
             Self::InvalidAggregate { detail } => {
                 write!(formatter, "invalid HashAggregate: {detail}")
             }
-            Self::InvalidUnpivot { detail } => write!(formatter, "invalid Unpivot: {detail}"),
+
             Self::InvalidRepeat { detail } => write!(formatter, "invalid Repeat: {detail}"),
             Self::InvalidWindow { detail } => write!(formatter, "invalid Window: {detail}"),
             Self::InvalidTableFunction { detail } => {
@@ -14214,8 +12845,8 @@ impl fmt::Display for ContractLoweringError {
             Self::InvalidFunctionBinding { detail } => {
                 write!(formatter, "invalid exact function binding: {detail}")
             }
-            Self::ProviderRead { detail } => {
-                write!(formatter, "invalid finalized provider read: {detail}")
+            Self::ConnectorRead { detail } => {
+                write!(formatter, "invalid finalized connector read: {detail}")
             }
             Self::InvalidAssertion { detail } => {
                 write!(formatter, "invalid row-count assertion: {detail}")
@@ -14491,7178 +13122,13 @@ impl From<ValidationErrors> for ContractLoweringError {
 }
 
 #[cfg(test)]
-#[path = "lowered_scalar_source_tests.rs"]
-pub(super) mod lowered_scalar_source_tests;
-
-#[cfg(test)]
-#[path = "lowered_window_table_source_tests.rs"]
-pub(super) mod lowered_window_table_source_tests;
-
-#[cfg(test)]
-#[path = "lowered_conversion_source_tests.rs"]
-mod lowered_conversion_source_tests;
-
-#[cfg(test)]
-#[path = "lowered_single_aggregate_canonical_tests.rs"]
-mod lowered_single_aggregate_canonical_tests;
-
-#[cfg(test)]
-#[path = "lowered_writer_canonical_tests.rs"]
-mod lowered_writer_canonical_tests;
-
-#[cfg(test)]
-#[path = "lowered_writer_state_tests.rs"]
-pub(super) mod lowered_writer_state_tests;
-
-#[cfg(test)]
-mod tests {
-    mod cte_multicast;
-    mod join_distribution;
-    mod set_operations;
-
-    use std::collections::HashMap;
-
-    use novarocks_catalog_types::naming::TableIdentity;
-    use novarocks_connector_types::ConnectorValueType;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
-    };
-    use novarocks_connector_types::{ConnectorReadBinding, ConnectorReadRelationKind};
-    use novarocks_physical_plan::{
-        ExactInputVersion, NodeKind, PhysicalPlan, ProviderColumnReference, ProviderReadReference,
-        ValueOrigin,
-    };
-    use novarocks_scalar_types::{BucketLayoutAlgorithm, PartitionHashAlgorithm};
-
-    use super::*;
-    use crate::analysis::{ProjectItem, SortItem};
-    use crate::compiler::{
-        ProviderReadColumnFact, ProviderReadColumnNeed, ProviderReadDistribution,
-        ProviderReadLimitFact, ProviderReadNeed, ProviderReadOrderingKey, ProviderReadProperties,
-        ProviderReadRequestBinding, ProviderReadStaticContract, ProviderReadVersionNeed,
-    };
-    use crate::planner::payload::{
-        PlanAssertOneRowNode, PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode,
-        PlanProjectNode, PlanRepeatNode, PlanRowCountAssertion, PlanSortNode,
-        PlanTableFunctionNode, PlanUnpivotNode, PlanUnpivotPassthroughColumn,
-        PlanUnpivotValueMapping, PlanValuesNode, PlanWindowNode, WindowExpr,
-    };
-    use crate::planner::physical::DistributedChangeEventExpandNode;
-    use crate::planner::physical::{
-        PhysicalPlanStats, PhysicalTopNNode, PlannerConfidence, PlannerCostEstimate,
-    };
-
-    pub(super) fn version() -> PlanVersionId {
-        PlanVersionId::try_new([41; 16]).unwrap()
-    }
-
-    pub(super) fn dop() -> PipelineDopDomain {
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
-        }
-    }
-
-    #[test]
-    fn content_apply_uses_the_actual_common_root_nullability() {
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
-        let required = ValueType::new(DataType::Int64, false);
-        let optional = required.with_nullable(true).unwrap();
-        assert_eq!(
-            content_apply_value_type(&required, &optional, &required, &mut work).unwrap(),
-            Some(optional)
-        );
-        assert_eq!(
-            content_apply_value_type(&required, &required, &required, &mut work).unwrap(),
-            Some(required)
-        );
-    }
-
-    #[test]
-    fn content_apply_keeps_exact_layout_and_nested_nullability() {
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::LowerProgram).unwrap();
-        let row = |nullable| {
-            ValueType::new(
-                DataType::Struct(arrow::datatypes::Fields::from(vec![
-                    arrow::datatypes::Field::new("nested", DataType::Int64, nullable),
-                ])),
-                false,
-            )
-        };
-        let required = row(false);
-        for mismatched in [row(true), ValueType::new(DataType::Int64, false)] {
-            assert_eq!(
-                content_apply_value_type(&required, &required, &mismatched, &mut work).unwrap(),
-                None
-            );
-        }
-    }
-
-    struct LoweringControl {
-        cause: CompileControlError,
-        fail_at_entry: bool,
-        observations: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-    }
-
-    impl PureCompileControl for LoweringControl {
-        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            self.observations.lock().unwrap().push((phase, units));
-            if self.fail_at_entry || units > 0 {
-                Err(self.cause.clone())
-            } else {
-                Ok(())
-            }
-        }
-    }
-
-    fn lowering_control_error(
-        result: Result<LoweredSqlPhysicalDraft, ContractLoweringError>,
-    ) -> CompileControlError {
-        match result {
-            Err(ContractLoweringError::Control(error)) => error,
-            Err(error) => panic!("expected typed control, got {error:?}"),
-            Ok(_) => panic!("control failure must not publish a builder"),
-        }
-    }
-
-    fn selected_result_label_fixture() -> PhysicalPlanNode {
-        use arrow::array::{Array, Int64Array};
-        use novarocks_constant_types::ConstantPool;
-        use std::sync::Arc;
-        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
-        let pool = ConstantPool::try_new(
-            Arc::new(ty.try_to_field("source.label").unwrap()),
-            ty.clone(),
-            Int64Array::from(vec![991_337, 7, 881_229]).to_data(),
-            crate::constant::test_constant_policy(),
-            CompilePhase::Validate,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let selected = TypedExpr {
-            kind: ExprKind::Constant(pool.value(1).unwrap()),
-            value_type: ty,
-        };
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![ProjectItem {
-                    expr: selected,
-                    output_name: "actual_alias".into(),
-                    output_column_id: ColumnId::new_for_test(801),
-                }],
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![], vec![vec![]])],
-            output_columns: vec![column(801, "actual_alias", DataType::Int64, false)],
-            stats: stats(),
-            probe_runtime_filters: vec![],
-        }
-    }
-
-    #[test]
-    fn result_labels_preserve_selected_source_and_statement_alias() {
-        let source = selected_result_label_fixture();
-        let plan = finish_for_test(&source).unwrap();
-        let field = &plan.result_port().unwrap().fields[0];
-        assert_eq!(field.name.as_ref(), "7");
-        assert_eq!(field.alias.as_deref(), Some("actual_alias"));
-        let PhysicalPlanKind::Project(project) = &source.kind else {
-            unreachable!()
-        };
-        let ExprKind::Constant(original) = &project.items[0].expr.kind else {
-            unreachable!()
-        };
-        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let selected = fragment
-            .nodes()
-            .values()
-            .filter_map(|node| node.expressions.as_ref())
-            .flat_map(|unit| unit.definitions())
-            .find_map(|definition| {
-                if let ContractExprKind::Constant(reference) = &definition.kind {
-                    let control = crate::compiler::SqlCompileControl::unbounded();
-                    let mut work =
-                        CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-                    let selected = plan
-                        .constants()
-                        .resolve_observed(*reference, &definition.ty, &mut work)
-                        .unwrap();
-                    work.finish().unwrap();
-                    Some(selected)
-                } else {
-                    None
-                }
-            })
-            .unwrap();
-        assert_eq!(
-            selected.pool().backing_identity(),
-            original.pool().backing_identity()
-        );
-        assert_eq!(selected.ordinal(), original.ordinal());
-    }
-
-    #[test]
-    fn binary_result_labels_keep_selected_display_and_original_statement_alias() {
-        use arrow::array::{Array, BinaryArray};
-        use novarocks_constant_types::ConstantPool;
-        use std::sync::Arc;
-        for (selected, expected) in [
-            (None, "NULL"),
-            (Some(b"".as_slice()), "X''"),
-            (Some([0x00, 0xab, 0xff].as_slice()), "X'00ABFF'"),
-        ] {
-            let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true);
-            let pool = ConstantPool::try_new(
-                Arc::new(ty.try_to_field("provider.binary").unwrap()),
-                ty.clone(),
-                BinaryArray::from(vec![Some(b"poison.unselected".as_slice()), selected]).to_data(),
-                crate::constant::test_constant_policy(),
-                CompilePhase::Validate,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-            let mut source = selected_result_label_fixture();
-            let PhysicalPlanKind::Project(project) = &mut source.kind else {
-                unreachable!()
-            };
-            project.items[0].expr = TypedExpr {
-                kind: ExprKind::Constant(pool.value(1).unwrap()),
-                value_type: ty,
-            };
-            project.items[0].output_name = "to_binary('', 'hex')".into();
-            source.output_columns =
-                vec![column(801, "to_binary('', 'hex')", DataType::Binary, true)];
-            let plan = finish_for_test(&source).unwrap();
-            let field = &plan.result_port().unwrap().fields[0];
-            assert_eq!(field.name.as_ref(), expected);
-            assert_eq!(field.alias.as_deref(), Some("to_binary('', 'hex')"));
-            let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-            let reference = fragment
-                .nodes()
-                .values()
-                .filter_map(|node| node.expressions.as_ref())
-                .flat_map(|unit| unit.definitions())
-                .find_map(|definition| {
-                    if let ContractExprKind::Constant(reference) = &definition.kind {
-                        Some((*reference, definition.ty.clone()))
-                    } else {
-                        None
-                    }
-                })
-                .unwrap();
-            let control = crate::compiler::SqlCompileControl::unbounded();
-            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-            let actual = plan
-                .constants()
-                .resolve_observed(reference.0, &reference.1, &mut work)
-                .unwrap();
-            work.finish().unwrap();
-            assert_eq!(actual.ordinal(), 1);
-            assert_eq!(actual.pool().backing_identity(), pool.backing_identity());
-        }
-    }
-
-    #[test]
-    fn result_labels_preserve_original_control_at_every_callback() {
-        #[derive(Default)]
-        struct Control {
-            trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-            refusal: Option<(usize, CompileControlError)>,
-        }
-        impl PureCompileControl for Control {
-            fn checkpoint(
-                &self,
-                phase: CompilePhase,
-                units: u32,
-            ) -> Result<(), CompileControlError> {
-                assert!(units <= 256);
-                let mut trace = self.trace.lock().unwrap();
-                trace.push((phase, units));
-                match self.refusal.clone() {
-                    Some((at, cause)) if trace.len() == at + 1 => Err(cause),
-                    _ => Ok(()),
-                }
-            }
-        }
-        let source = selected_result_label_fixture();
-        let plan = finish_for_test(&source).unwrap();
-        let field = &plan.result_port().unwrap().fields[0];
-        let values = [field.value];
-        let types = [field.ty.clone()];
-        let display_names = ["actual_alias".into()];
-        let accepted = Control::default();
-        let labels = result_fields(&source, &values, &types, &display_names, &accepted).unwrap();
-        assert_eq!(labels[0].name.as_ref(), "7");
-        let expected = accepted.trace.lock().unwrap().clone();
-        assert!(expected.len() > 3);
-        for at in 0..expected.len() {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let refused = Control {
-                    refusal: Some((at, cause.clone())),
-                    ..Default::default()
-                };
-                let result = result_fields(&source, &values, &types, &display_names, &refused);
-                assert!(
-                    matches!(result, Err(ContractLoweringError::Control(actual)) if actual == cause)
-                );
-                assert_eq!(*refused.trace.lock().unwrap(), expected[..=at]);
-            }
-        }
-    }
-
-    #[test]
-    fn actual_literal_table_and_window_limits_precede_late_lowering_control() {
-        use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-        use novarocks_functions::{ConstantError, FunctionArgument, FunctionResultType};
-        use std::sync::Mutex;
-
-        #[derive(Default)]
-        struct Control {
-            trace: Mutex<Vec<(CompilePhase, u32)>>,
-            refusal: Option<(usize, CompileControlError)>,
-        }
-        impl PureCompileControl for Control {
-            fn checkpoint(
-                &self,
-                phase: CompilePhase,
-                units: u32,
-            ) -> Result<(), CompileControlError> {
-                assert!(units <= 256);
-                let mut trace = self.trace.lock().unwrap();
-                let at = trace.len();
-                if let Some((stop, _)) = self.refusal {
-                    assert!(at <= stop, "callback after original refusal");
-                }
-                trace.push((phase, units));
-                match self.refusal.clone() {
-                    Some((stop, cause)) if stop == at => Err(cause),
-                    _ => Ok(()),
-                }
-            }
-        }
-        let catalog = crate::functions::builtin_sql_function_catalog();
-        let active = crate::compiler::SqlCompileControl::unbounded();
-        let literal = literal_int(7);
-        let list_type = ValueType::new(
-            DataType::List(Arc::new(arrow::datatypes::Field::new(
-                "item",
-                DataType::Int64,
-                true,
-            ))),
-            true,
-        );
-        let resolved = catalog
-            .resolve_table_binding(
-                "unnest",
-                &[FunctionArgument::Value {
-                    value_type: list_type.clone(),
-                    constant: None,
-                }],
-                &active,
-            )
-            .unwrap();
-        let item = column(91, "item", DataType::Int64, true);
-        let table = PlanTableFunctionNode {
-            function_name: "unnest".into(),
-            args: vec![TypedExpr {
-                kind: ExprKind::Literal(LiteralValue::Null),
-                value_type: list_type,
-            }],
-            binding: SqlFunctionBinding::from_plan(
-                crate::planner::BINDING_AUTHORITY,
-                resolved,
-                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-            ),
-            output_columns: vec![item.clone()],
-            alias: None,
-            is_left_join: false,
-        };
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TableFunction(table.clone()),
-            children: vec![values(vec![], vec![vec![]])],
-            output_columns: vec![item],
-            stats: stats(),
-            probe_runtime_filters: vec![],
-        };
-        let resolved = catalog
-            .resolve_window_binding(
-                "lag",
-                &[FunctionArgument::Value {
-                    value_type: literal.value_type.clone(),
-                    constant: None,
-                }],
-                &active,
-            )
-            .unwrap();
-        let window = WindowExpr {
-            name: "lag".into(),
-            args: vec![literal.clone()],
-            distinct: false,
-            binding: SqlFunctionBinding::from_plan(
-                crate::planner::BINDING_AUTHORITY,
-                resolved,
-                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-            ),
-            function_order_by: vec![],
-            aggregate_binding: None,
-            partition_by: vec![],
-            order_by: vec![],
-            window_frame: None,
-            result_type: DataType::Int64,
-            output_name: "previous".into(),
-            output_column_id: ColumnId::new_for_test(92),
-            ignore_nulls: false,
-        };
-        let fields: Vec<_> = (0..320)
-            .map(|at| {
-                Arc::new(
-                    arrow::datatypes::Field::new(format!("component-{at}"), DataType::Int64, true)
-                        .with_metadata(std::collections::HashMap::from([(
-                            "provider.id".into(),
-                            at.to_string(),
-                        )])),
-                )
-            })
-            .collect();
-        let wide_type = ValueType::new(
-            DataType::List(Arc::new(arrow::datatypes::Field::new(
-                "item",
-                DataType::Struct(fields.into()),
-                true,
-            ))),
-            true,
-        );
-        let wide_resolved = catalog
-            .resolve_table_binding(
-                "unnest",
-                &[FunctionArgument::Value {
-                    value_type: wide_type.clone(),
-                    constant: None,
-                }],
-                &active,
-            )
-            .unwrap();
-        let FunctionResultType::Relation(results) = &wide_resolved.selected.result_type else {
-            panic!("actual UNNEST relation")
-        };
-        let output_type = results[0].clone();
-        let mut wide_output = column(
-            93,
-            "wide_row",
-            output_type.data_type().clone(),
-            output_type.nullable(),
-        );
-        wide_output.value_type = output_type;
-        let wide_table = PlanTableFunctionNode {
-            function_name: "unnest".into(),
-            args: vec![TypedExpr {
-                kind: ExprKind::Literal(LiteralValue::Null),
-                value_type: wide_type,
-            }],
-            binding: SqlFunctionBinding::from_plan(
-                crate::planner::BINDING_AUTHORITY,
-                wide_resolved,
-                novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-            ),
-            output_columns: vec![wide_output.clone()],
-            alias: None,
-            is_left_join: false,
-        };
-        let wide_plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TableFunction(wide_table),
-            children: vec![values(vec![], vec![vec![]])],
-            output_columns: vec![wide_output],
-            stats: stats(),
-            probe_runtime_filters: vec![],
-        };
-        for which in 0..4 {
-            let run = |control: &Control| -> Result<(), ContractLoweringError> {
-                let mut policy = crate::constant::test_constant_fixture();
-                if which == 3 {
-                    // Same finite full-type boundary as the original wide
-                    // table source. This is fresh syntax admission, not CV
-                    // consumption under a second constructor policy.
-                    policy.max_type_nodes = 64;
-                    return match lower_final_physical_plan(
-                        &wide_plan,
-                        version(),
-                        dop(),
-                        catalog.snapshot(),
-                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                        policy.into(),
-                        control,
-                    ) {
-                        Err(error) => Err(error),
-                        Ok(_) => panic!(
-                            "the source limit must refuse before publishing any SQL physical draft"
-                        ),
-                    };
-                }
-                policy.max_rows = 0;
-                let mut visitor = ContractLoweringVisitor::new(
-                    version(),
-                    dop(),
-                    None,
-                    catalog.snapshot(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
-                    policy.into(),
-                    control,
-                )?;
-                let owner = visitor.fragment_mut().reserve_node_id()?;
-                match which {
-                    0 => visitor
-                        .lower_expression(owner, &literal, &BTreeMap::new())
-                        .map(|_| ()),
-                    1 => visitor.lower_table_function(&plan, &table).map(|_| ()),
-                    2 => visitor
-                        .lower_window_call(owner, &window, &BTreeMap::new())
-                        .map(|_| ()),
-                    _ => unreachable!(),
-                }
-            };
-            let baseline = Control::default();
-            let original = run(&baseline).unwrap_err();
-            let ContractLoweringError::ConstantSource(source @ ConstantError::Limit(_)) = &original
-            else {
-                panic!("actual lowering path {which} lost its constant source: {original:?}");
-            };
-            let expected_source = source.clone();
-            let expected = source.failure_fact();
-            assert_eq!(expected.class(), FailureClass::Resource);
-            assert_eq!(expected.reason().domain(), domain::CONSTANT.get());
-            assert_eq!(expected.reason().code(), 2);
-            // Check the original error-carrier projection with the genuine
-            // constructor refusal above. This component test does not claim
-            // that checked-CV consumption invokes a constructor again.
-            let projected = super::super::package_semantics::PackageSemanticsError::ConstantSource(
-                expected_source.clone(),
-            );
-            assert_eq!(projected.failure_fact(), expected);
-            let trace = baseline.trace.lock().unwrap().clone();
-            assert!(!trace.is_empty());
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let late = Control {
-                    refusal: Some((trace.len(), cause.clone())),
-                    ..Default::default()
-                };
-                let actual = run(&late).unwrap_err();
-                let ContractLoweringError::ConstantSource(source) = &actual else {
-                    panic!("late control replaced path {which}'s source: {actual:?}");
-                };
-                assert_eq!(source, &expected_source);
-                assert_eq!(source.failure_fact(), expected);
-                assert_eq!(*late.trace.lock().unwrap(), trace);
-                let compile = crate::compiler::SqlCompileError::from(actual);
-                assert_eq!(compile.source_failure().unwrap().failure_fact(), expected);
-                for at in 0..trace.len() {
-                    let earlier = Control {
-                        refusal: Some((at, cause.clone())),
-                        ..Default::default()
-                    };
-                    assert!(
-                        matches!(run(&earlier), Err(ContractLoweringError::Control(actual)) if actual == cause)
-                    );
-                    assert_eq!(*earlier.trace.lock().unwrap(), trace[..=at]);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn physical_lowering_refuses_control_before_work_and_preserves_outer_categories() {
-        let source = values(
-            vec![column(1, "k", DataType::Int64, false)],
-            vec![vec![literal_int(7)]],
-        );
-        for (cause, outer) in [
-            (
-                CompileControlError::Cancelled,
-                crate::compiler::SqlCompileError::Cancelled,
-            ),
-            (
-                CompileControlError::DeadlineExceeded,
-                crate::compiler::SqlCompileError::DeadlineExceeded,
-            ),
-            (
-                CompileControlError::ResourceExhausted,
-                crate::compiler::SqlCompileError::ResourceExhausted,
-            ),
-        ] {
-            let control = LoweringControl {
-                cause: cause.clone(),
-                fail_at_entry: true,
-                observations: Default::default(),
-            };
-            let error = lowering_control_error(lower_final_physical_plan(
-                &source,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &control,
-            ));
-            assert_eq!(error, cause);
-            assert_eq!(
-                *control.observations.lock().unwrap(),
-                [(CompilePhase::Validate, 0)]
-            );
-            assert_eq!(
-                crate::compiler::SqlCompileError::from(ContractLoweringError::Control(error)),
-                outer
-            );
-        }
-    }
-
-    #[test]
-    fn physical_lowering_observes_actual_expression_work_at_256() {
-        struct QuantumControl {
-            cause: CompileControlError,
-            observations: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-        }
-        impl PureCompileControl for QuantumControl {
-            fn checkpoint(
-                &self,
-                phase: CompilePhase,
-                units: u32,
-            ) -> Result<(), CompileControlError> {
-                assert!(units <= 256);
-                self.observations.lock().unwrap().push((phase, units));
-                // Checked source authors may flush earlier. This test observes
-                // the actual full quantum, rather than assuming the first flush.
-                if units == 256 {
-                    Err(self.cause.clone())
-                } else {
-                    Ok(())
-                }
-            }
-        }
-        let columns = (1..=320)
-            .map(|id| column(id, &format!("c{id}"), DataType::Int64, false))
-            .collect();
-        let source = values(columns, vec![(0..320).map(literal_int).collect()]);
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = QuantumControl {
-                cause: cause.clone(),
-                observations: Default::default(),
-            };
-            assert_eq!(
-                lowering_control_error(lower_final_physical_plan(
-                    &source,
-                    version(),
-                    dop(),
-                    crate::functions::builtin_sql_function_catalog().snapshot(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
-                    crate::constant::test_constant_policy(),
-                    &control
-                )),
-                cause
-            );
-            let observed = control.observations.lock().unwrap();
-            assert!(observed.iter().all(|(_, units)| *units <= 256));
-            assert_eq!(observed.last().map(|(_, units)| *units), Some(256));
-            assert_eq!(
-                observed.iter().filter(|(_, units)| *units == 256).count(),
-                1
-            );
-        }
-    }
-
-    #[test]
-    fn physical_lowering_observes_pending_work_before_publishing_a_small_builder() {
-        let source = values(
-            vec![column(1, "k", DataType::Int64, false)],
-            vec![vec![literal_int(7)]],
-        );
-        let control = LoweringControl {
-            cause: CompileControlError::Cancelled,
-            fail_at_entry: false,
-            observations: Default::default(),
-        };
-        assert_eq!(
-            lowering_control_error(lower_final_physical_plan(
-                &source,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &control
-            )),
-            CompileControlError::Cancelled
-        );
-        let observed = control.observations.lock().unwrap();
-        // The first short pending-work flush must refuse before a draft is
-        // published. Its phase and exact unit count follow the actual author.
-        let (_, pending) = observed.last().expect("pending work must be observed");
-        assert!((1..256).contains(pending), "observations: {observed:?}");
-        assert!(
-            observed[..observed.len() - 1]
-                .iter()
-                .all(|(_, units)| *units == 0),
-            "the first positive observation must be the final callback: {observed:?}"
-        );
-    }
-
-    #[test]
-    fn physical_lowering_products_do_not_retain_request_control() {
-        struct Active;
-        impl crate::compiler::SqlCancellationObservation for Active {
-            fn is_cancelled(&self) -> bool {
-                false
-            }
-        }
-        let observation = std::sync::Arc::new(Active);
-        let weak = std::sync::Arc::downgrade(&observation);
-        let control = crate::compiler::SqlCompileControl::new(None, observation.clone());
-        let source = values(
-            vec![column(1, "k", DataType::Int64, false)],
-            vec![vec![literal_int(7)]],
-        );
-        let builder = lower_final_physical_plan(
-            &source,
-            version(),
-            dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap();
-        drop(control);
-        drop(observation);
-        assert!(weak.upgrade().is_none());
-        assert_eq!(
-            builder
-                .finish_observed(&crate::compiler::SqlCompileControl::unbounded())
-                .unwrap()
-                .plan()
-                .clone()
-                .fragments()
-                .len(),
-            1
-        );
-    }
-
-    #[test]
-    fn mv_rewrite_annotation_uses_exact_publication_identity() {
-        let publication = crate::compiler::SqlMvRewriteSelectionFacts::try_new(
-            [7; 16],
-            [9; 32],
-            vec!["ice.db.orders".to_string()],
-        )
-        .unwrap();
-        let selection = crate::planner::payload::MvRewriteSelection::selected(
-            "display_name_is_not_identity".to_string(),
-            [7; 16],
-            [9; 32],
-            publication.definition_revision(),
-            publication.interpretation_revision(),
-            std::sync::Arc::from(publication.publication_provenance()),
-            Vec::new(),
-            publication.publication_inputs().to_vec(),
-            publication.publication_target().clone(),
-        );
-
-        let annotation = mv_rewrite_provenance_annotation(&selection).unwrap();
-        assert!(annotation.starts_with(concat!(
-            "v2;publication_id=07070707070707070707070707070707;",
-            "definition_fingerprint=",
-            "0909090909090909090909090909090909090909090909090909090909090909;",
-            "publication_state_digest="
-        )));
-        let state_digest = annotation
-            .strip_prefix(concat!(
-                "v2;publication_id=07070707070707070707070707070707;",
-                "definition_fingerprint=",
-                "0909090909090909090909090909090909090909090909090909090909090909;",
-                "publication_state_digest="
-            ))
-            .unwrap();
-        assert_eq!(state_digest.len(), 64);
-        assert!(state_digest.bytes().all(|byte| byte.is_ascii_hexdigit()));
-        assert!(!annotation.contains("display_name_is_not_identity"));
-
-        let other_publication = crate::compiler::SqlMvRewriteSelectionFacts::try_new(
-            [7; 16],
-            [9; 32],
-            vec!["ice.db.other_orders".to_string()],
-        )
-        .unwrap();
-        let other_selection = crate::planner::payload::MvRewriteSelection::selected(
-            "display_name_is_not_identity".to_string(),
-            [7; 16],
-            [9; 32],
-            other_publication.definition_revision(),
-            other_publication.interpretation_revision(),
-            std::sync::Arc::from(other_publication.publication_provenance()),
-            Vec::new(),
-            other_publication.publication_inputs().to_vec(),
-            other_publication.publication_target().clone(),
-        );
-        assert_ne!(
-            annotation,
-            mv_rewrite_provenance_annotation(&other_selection).unwrap()
-        );
-    }
-
-    #[test]
-    fn mv_rewrite_provenance_binds_document_revisions_occurrence_ids_and_order() {
-        let publication = crate::compiler::SqlMvRewriteSelectionFacts::try_new(
-            [7; 16],
-            [9; 32],
-            vec!["ice.db.orders".to_string()],
-        )
-        .unwrap();
-        let input = |id| {
-            crate::compiler::SqlMvRewritePublicationInput::try_new(
-                crate::compiler::SqlMvRelationOccurrenceId::new(id),
-                publication.publication_inputs()[0].relation().clone(),
-            )
-            .unwrap()
-        };
-        let digest = |definition, interpretation, inputs| {
-            let selection = crate::planner::payload::MvRewriteSelection::selected(
-                "display".to_string(),
-                [7; 16],
-                [9; 32],
-                definition,
-                interpretation,
-                std::sync::Arc::from(publication.publication_provenance()),
-                Vec::new(),
-                inputs,
-                publication.publication_target().clone(),
-            );
-            mv_rewrite_publication_state_digest(&selection).unwrap()
-        };
-        let expected = digest([11; 32], [12; 32], vec![input(7), input(42)]);
-        assert_ne!(
-            expected,
-            digest([13; 32], [12; 32], vec![input(7), input(42)])
-        );
-        assert_ne!(
-            expected,
-            digest([11; 32], [13; 32], vec![input(7), input(42)])
-        );
-        assert_ne!(
-            expected,
-            digest([11; 32], [12; 32], vec![input(42), input(7)])
-        );
-        assert_ne!(
-            expected,
-            digest([11; 32], [12; 32], vec![input(0), input(1)])
-        );
-    }
-
-    #[test]
-    fn mv_rewrite_annotation_rejects_unverified_name_only_marker() {
-        let selection =
-            crate::planner::payload::MvRewriteSelection::unverified("name_only".to_string());
-
-        assert!(matches!(
-            mv_rewrite_provenance_annotation(&selection),
-            Err(ContractLoweringError::MissingPlannerFact {
-                node: "Scan",
-                fact: "MV rewrite publication identity",
-            })
-        ));
-    }
-
-    fn provider_hash_scheme(seed: u8) -> ProviderHashPartitionScheme {
-        ProviderHashPartitionScheme {
-            space: crate::compiler::ProviderPartitionSpaceToken::from_bytes([seed; 32]),
-            count: crate::compiler::ProviderPartitionCountToken::from_bytes(
-                [seed.wrapping_add(1); 32],
-            ),
-            admissible: crate::compiler::ProviderPartitionCountDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
-            },
-            algorithm: PartitionHashAlgorithm::ExchangeV1,
-        }
-    }
-
-    fn provider_bucket_scheme(seed: u8) -> ProviderBucketPartitionScheme {
-        ProviderBucketPartitionScheme {
-            space: crate::compiler::ProviderPartitionSpaceToken::from_bytes([seed; 32]),
-            bucket_count: 16,
-            hash: PartitionHashAlgorithm::BucketCrc32V1,
-            layout: BucketLayoutAlgorithm::DenseZeroBasedV1,
-            ordinal_domain: crate::compiler::ProviderBucketOrdinalDomainProof {
-                first_ordinal: 0,
-                ordinal_count: 16,
-                evidence_digest: [seed.wrapping_add(1); 32],
-            },
-        }
-    }
-
-    pub(super) fn column(id: u32, name: &str, data_type: DataType, nullable: bool) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
-
-            is_internal: false,
-        }
-    }
-
-    pub(super) fn literal_int(value: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        }
-    }
-
-    fn literal_int32(value: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        }
-    }
-
-    fn literal_float(value: f64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Float(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
-        }
-    }
-
-    fn literal_bool(value: bool) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Bool(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-        }
-    }
-
-    fn literal_largeint(value: i128) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::LargeInt(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::try_with_logical_type(
-                DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
-                false,
-                novarocks_scalar_types::ValueLogicalType::LargeInt,
-            )
-            .unwrap(),
-        }
-    }
-
-    fn column_ref(column: &OutputColumn) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: column.column_id,
-                qualifier: None,
-                column: column.name.clone(),
-            },
-            value_type: column.value_type.clone(),
-        }
-    }
-
-    pub(super) fn stats() -> PhysicalPlanStats {
-        PhysicalPlanStats {
-            output_row_count: 1.0,
-            row_count_confidence: PlannerConfidence::Exact,
-            column_statistics: HashMap::new(),
-            cost_estimate: None,
-            broadcast_decision: None,
-        }
-    }
-
-    pub(super) fn values(
-        columns: Vec<OutputColumn>,
-        rows: Vec<Vec<TypedExpr>>,
-    ) -> PhysicalPlanNode {
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::Values(PlanValuesNode {
-                rows,
-                columns: columns.clone(),
-            }),
-            children: Vec::new(),
-            output_columns: columns,
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        }
-    }
-
-    fn redistribute(child: PhysicalPlanNode, mode: RedistributeMode) -> PhysicalPlanNode {
-        let output_columns = child.output_columns.clone();
-        let partition_exprs = match &mode {
-            RedistributeMode::Hash { cols, .. } => cols
-                .iter()
-                .map(|column_id| {
-                    let column = output_columns
-                        .iter()
-                        .find(|column| column.column_id == *column_id)
-                        .expect("redistribution key belongs to its child");
-                    column_ref(column)
-                })
-                .collect(),
-            RedistributeMode::Gather | RedistributeMode::Broadcast => Vec::new(),
-        };
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
-                mode,
-                partition_exprs,
-                output_columns: output_columns.clone(),
-            }),
-            children: vec![child],
-            output_columns,
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        }
-    }
-
-    fn scalar_call(name: &str, args: Vec<TypedExpr>) -> TypedExpr {
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let arguments = args
-            .iter()
-            .map(|argument| {
-                crate::analysis::function_argument(
-                    argument,
-                    crate::constant::test_constant_policy(),
-                    &control,
-                )
-            })
-            .collect::<Result<Vec<_>, _>>()
-            .unwrap();
-        let resolved = crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_binding(name, &arguments, &control)
-            .unwrap();
-        let novarocks_functions::FunctionResultType::Scalar(result) =
-            &resolved.selected.result_type
-        else {
-            panic!("actual scalar selected result");
-        };
-        let value_type = result.clone();
-        let volatility = resolved.semantics.volatility;
-        let binding = SqlFunctionBinding::from_plan(
-            crate::planner::BINDING_AUTHORITY,
-            resolved,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        TypedExpr {
-            kind: ExprKind::FunctionCall {
-                name: name.to_string(),
-                args: (args).into(),
-                distinct: false,
-                binding,
-                volatility,
-            },
-            value_type,
-        }
-    }
-
-    fn hash_join(
-        join_type: crate::common::JoinKind,
-        build_side: PhysicalHashJoinBuildSide,
-        distribution: SqlJoinDistribution,
-        execution_mode: Option<JoinExecutionMode>,
-        left: PhysicalPlanNode,
-        right: PhysicalPlanNode,
-        output_columns: Vec<OutputColumn>,
-    ) -> PhysicalPlanNode {
-        let left_key = left.output_columns[0].clone();
-        let right_key = right.output_columns[0].clone();
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::HashJoin(Box::new(
-                crate::planner::physical::PhysicalHashJoinNode {
-                    join_type,
-                    build_side,
-                    distribution,
-                    execution_mode,
-                    build_runtime_filters: Vec::new(),
-                    output_columns: output_columns.clone(),
-                    condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-                        keys: vec![crate::planner::physical::PhysicalHashJoinEqCondition {
-                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                            left: column_ref(&left_key),
-                            right: column_ref(&right_key),
-                            null_safe: false,
-                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                        }],
-                        residual: None,
-                    },
-                },
-            )),
-            children: vec![left, right],
-            output_columns,
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        }
-    }
-
-    fn attach_singleton_join_runtime_filter(
-        plan: &mut PhysicalPlanNode,
-        filter_id: i32,
-        null_safe: bool,
-        include_probe: bool,
-    ) {
-        let left_key = plan.children[0].output_columns[0].clone();
-        let right_key = plan.children[1].output_columns[0].clone();
-        if include_probe {
-            plan.children[0].probe_runtime_filters.push(
-                crate::planner::physical::runtime_filter::RuntimeFilterProbeIntent {
-                    filter_id,
-                    probe_expr: column_ref(&left_key),
-                },
-            );
-        }
-        let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
-            unreachable!("hash_join fixture always constructs HashJoin")
-        };
-        join.condition.keys_mut()[0].null_safe = null_safe;
-        join.build_runtime_filters.push(
-            crate::planner::physical::runtime_filter::RuntimeFilterBuildIntent {
-                filter_id,
-                build_expr: column_ref(&right_key),
-                probe_expr: column_ref(&left_key),
-                expr_order: 0,
-                execution_mode: JoinExecutionMode::Singleton,
-                null_semantics: if null_safe {
-                    crate::planner::runtime_filter::contract::NullSemantics::NullSafeEqual
-                } else {
-                    crate::planner::runtime_filter::contract::NullSemantics::NeverMatches
-                },
-            },
-        );
-    }
-
-    fn checked_constant_for_test(
-        plan: &PhysicalPlan,
-        expression: &novarocks_expression_types::ExprNode,
-    ) -> novarocks_constant_types::ConstantValue {
-        let ContractExprKind::Constant(reference) = expression.kind else {
-            panic!("expected checked constant reference");
-        };
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let value = plan
-            .constants()
-            .resolve_observed(reference, &expression.ty, &mut work)
-            .unwrap();
-        work.finish().unwrap();
-        value
-    }
-
-    fn finish_for_test(plan: &PhysicalPlanNode) -> Result<PhysicalPlan, ContractLoweringError> {
-        Ok(lower_final_physical_plan(
-            plan,
-            version(),
-            dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )?
-        .finish_observed(&crate::compiler::SqlCompileControl::unbounded())?
-        .plan()
-        .clone())
-    }
-
-    pub(super) fn write_handle() -> ConnectorEncodedPayload {
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
-        let instance = ConnectorInstanceId::parse("warehouse").unwrap();
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                provider,
-                CatalogHandle::new(instance, CatalogVersion::from_bytes([9; 32])),
-                ConnectorCodecCategory::WriteHandle,
-            ),
-            vec![7].into(),
-        )
-    }
-
-    fn partition_affinity() -> ConnectorWriteLayoutPreference {
-        use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteFieldToken};
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
-        let instance = ConnectorInstanceId::parse("warehouse").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([9; 32]));
-        let binding = ConnectorWriteBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
-            },
-            catalog.clone(),
-        );
-        let recipe = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteLayout),
-            vec![7].into(),
-        );
-        let token = ConnectorWriteFieldToken::from_bytes([1; 32]);
-        ConnectorWriteLayoutPreference::PartitionAffinity {
-            inputs: vec![token],
-            recipe: ConnectorWriteLayoutRecipeDraft::try_new(binding, recipe, vec![token]).unwrap(),
-        }
-    }
-
-    #[test]
-    fn partition_affine_write_exchanges_the_key_without_exposing_it_to_the_writer() {
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        let input = column(1, "order_id", DataType::Int64, false);
-        let source = values(vec![input], vec![vec![literal_int(7)]]);
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
-        let targets = FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap();
-        let mut write =
-            simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
-        write.write_layout = partition_affinity();
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let plan = lower_final_physical_write_plan(
-            &source,
-            version(),
-            dop(),
-            FinalWriteLowering {
-                reads: None,
-                write,
-                write_target_ordinal: ordinal,
-                auxiliary: &auxiliary,
-                targets,
-            },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap()
-        .finish_observed(&control)
-        .unwrap();
-        let plan = plan.plan();
-        assert_eq!(plan.fragments().len(), 3);
-        assert_eq!(plan.edges().len(), 2);
-        let edge = plan
-            .edges()
-            .values()
-            .find(|edge| !edge.partitioning.routing_only.is_empty())
-            .unwrap();
-        let [(source_key, destination_key)] = edge.partitioning.routing_only.as_ref() else {
-            panic!("expected a single routing key")
-        };
-        let sender = &plan.fragments()[&edge.source.fragment];
-        assert!(matches!(sender.nodes()[&sender.root()].kind,
-            NodeKind::WriteLayoutKey { output_key, .. } if output_key == *source_key));
-        assert!(
-            matches!(&edge.partitioning.source, Distribution::Hash { keys, scheme }
-            if keys.as_ref() == [*source_key] && scheme.definition.algorithm ==
-                novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1)
-        );
-        let writer_fragment = &plan.fragments()[&edge.destination.fragment];
-        assert_eq!(
-            writer_fragment.stage_placement(),
-            &novarocks_physical_plan::StagePlacementPolicy::Spread {
-                max_instances: None
-            }
-        );
-        let writer = &writer_fragment.nodes()[&writer_fragment.root()];
-        let NodeKind::TableWriter { target } = &writer.kind else {
-            panic!("expected writer")
-        };
-        let receiver = &writer_fragment.nodes()[&edge.destination.node];
-        assert_eq!(writer.inputs.as_ref(), &[receiver.id]);
-        assert_eq!(target.input, receiver.output.columns);
-        assert!(!target.input.contains(destination_key));
-    }
-
-    #[test]
-    fn ordinary_write_lowers_to_writer_stream_finish_and_result_port() {
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-
-        let input = column(1, "order_id", DataType::Int64, false);
-        let source = values(vec![input], vec![vec![literal_int(7)]]);
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
-        let targets = FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap();
-        let plan = lower_final_physical_write_plan(
-            &source,
-            version(),
-            dop(),
-            FinalWriteLowering {
-                reads: None,
-                write: simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal),
-                write_target_ordinal: ordinal,
-                auxiliary: &auxiliary,
-                targets,
-            },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-        .finish_observed(&crate::compiler::SqlCompileControl::unbounded())
-        .unwrap()
-        .plan()
-        .clone();
-
-        assert_eq!(plan.fragments().len(), 2);
-        assert_eq!(plan.edges().len(), 1);
-        assert!(matches!(
-            plan.edges().values().next().unwrap().kind,
-            EdgeKind::Stream
-        ));
-        assert_eq!(
-            plan.fragments()
-                .values()
-                .filter(|fragment| fragment
-                    .nodes()
-                    .values()
-                    .any(|node| matches!(node.kind, NodeKind::TableWriter { .. })))
-                .count(),
-            1
-        );
-        assert_eq!(
-            plan.fragments()
-                .values()
-                .filter(|fragment| fragment
-                    .nodes()
-                    .values()
-                    .any(|node| matches!(node.kind, NodeKind::TableFinish(_))))
-                .count(),
-            1
-        );
-        let finish_modes = plan
-            .fragments()
-            .values()
-            .flat_map(|fragment| fragment.nodes().values())
-            .filter_map(|node| match &node.kind {
-                NodeKind::TableFinish(finish) => Some(finish.count_mode),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(
-            finish_modes,
-            vec![novarocks_physical_plan::FinishCountMode::WriterReported]
-        );
-        assert_eq!(plan.result_port().unwrap().fields.len(), 12);
-    }
-
-    #[test]
-    fn writer_edge_alone_does_not_author_local_join_draining() {
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        use novarocks_physical_plan::{FragmentInputCompletion, OutputRole};
-
-        let probe = column(1, "order_id", DataType::Int64, false);
-        let build = column(2, "key", DataType::Int64, false);
-        let input = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            values(vec![probe.clone()], vec![vec![literal_int(7)]]),
-            values(vec![build], vec![]),
-            vec![probe],
-        );
-        for policy in [
-            FragmentInputCompletion::MayShortCircuit,
-            FragmentInputCompletion::MustDrain,
-        ] {
-            let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-            let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
-            let targets = FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap();
-            let mut write =
-                simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
-            write.input_completion = policy;
-            let control = crate::compiler::SqlCompileControl::unbounded();
-            let plan = lower_final_physical_write_plan(
-                &input,
-                version(),
-                dop(),
-                FinalWriteLowering {
-                    reads: None,
-                    write,
-                    write_target_ordinal: ordinal,
-                    auxiliary: &auxiliary,
-                    targets,
-                },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &control,
-            )
-            .unwrap()
-            .finish_observed(&control)
-            .unwrap();
-
-            let plan = plan.plan();
-            assert_eq!(plan.edges().len(), 1);
-            let edge = plan.edges().values().next().unwrap();
-            assert_eq!(edge.role, OutputRole::WriterResults);
-            assert_eq!(
-                edge.delivery,
-                novarocks_physical_plan::DeliveryRequirement::MustDrain
-            );
-            let fragment = &plan.fragments()[&edge.source.fragment];
-            assert!(
-                fragment
-                    .nodes()
-                    .values()
-                    .any(|node| matches!(node.kind, NodeKind::HashJoin { .. }))
-            );
-            assert_eq!(fragment.input_completion(), policy);
-        }
-    }
-
-    #[test]
-    fn ordinary_writer_does_not_require_the_hash_layout_of_a_grouped_source() {
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        use crate::planner::physical::{
-            AggregateOutputLayout, HashSource, PhysicalHashAggregateNode,
-        };
-
-        let key = column(1, "order_id", DataType::Int64, false);
-        let shuffled = redistribute(
-            values(vec![key.clone()], vec![vec![literal_int(7)]; 2]),
-            RedistributeMode::Hash {
-                cols: vec![key.column_id],
-                source: HashSource::ShuffleAgg,
-            },
-        );
-        let source = PhysicalPlanNode {
-            kind: PhysicalPlanKind::HashAggregate(Box::new(PhysicalHashAggregateNode {
-                mode: AggMode::Single,
-                group_by: vec![column_ref(&key)],
-                aggregates: Vec::new(),
-                is_merge: Vec::new(),
-                output_layout: AggregateOutputLayout::new(vec![key.clone()], Vec::new()),
-                output_columns: vec![key.clone()],
-                topn_runtime_filter_builds: Vec::new(),
-            })),
-            children: vec![shuffled],
-            output_columns: vec![key],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let finished = lower_final_physical_write_plan(
-            &source,
-            version(),
-            dop(),
-            FinalWriteLowering {
-                reads: None,
-                write: simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal),
-                write_target_ordinal: ordinal,
-                auxiliary: &WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap(),
-                targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
-            },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap()
-        .finish_observed(&control)
-        .unwrap();
-        let (fragment, writer, target) = finished
-            .plan()
-            .fragments()
-            .values()
-            .find_map(|fragment| {
-                let root = &fragment.nodes()[&fragment.root()];
-                match &root.kind {
-                    NodeKind::TableWriter { target } => Some((fragment, root, target)),
-                    _ => None,
-                }
-            })
-            .unwrap();
-        let input = &fragment.nodes()[&writer.inputs[0]];
-        assert!(matches!(input.kind, NodeKind::Aggregate { .. }));
-        assert!(matches!(
-            input.output_properties.distribution,
-            Distribution::Hash { .. }
-        ));
-        assert_eq!(target.required_distribution, Distribution::Unconstrained);
-        assert_eq!(
-            writer.required_inputs.as_ref(),
-            &[PhysicalProperties {
-                distribution: Distribution::Unconstrained,
-                row_multiplicity: RowMultiplicity::SingleCopy,
-                ordering: Box::default(),
-            }]
-        );
-    }
-
-    #[test]
-    fn ordinary_write_preserves_repeated_source_output_occurrences() {
-        use crate::planner::distributed::write::contract::test_support::repeated_source_sql_write_plan_input;
-
-        let source = values(
-            vec![column(1, "order_id", DataType::Int64, false)],
-            vec![vec![literal_int(7)]],
-        );
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
-        let plan = lower_final_physical_write_plan(
-            &source,
-            version(),
-            dop(),
-            FinalWriteLowering {
-                reads: None,
-                write: repeated_source_sql_write_plan_input(),
-                write_target_ordinal: ordinal,
-                auxiliary: &auxiliary,
-                targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
-            },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-        .finish_observed(&crate::compiler::SqlCompileControl::unbounded())
-        .unwrap()
-        .plan()
-        .clone();
-        let target = plan
-            .fragments()
-            .values()
-            .flat_map(|fragment| fragment.nodes().values())
-            .find_map(|node| match &node.kind {
-                NodeKind::TableWriter { target } => Some(target),
-                _ => None,
-            })
-            .unwrap();
-
-        assert_eq!(target.input.len(), 2);
-        assert_eq!(target.input[0], target.input[1]);
-        assert_eq!(target.target_fields[0].input, target.target_fields[1].input);
-        assert_ne!(
-            target.target_fields[0].projected,
-            target.target_fields[1].projected
-        );
-        for field in &target.target_fields {
-            assert_ne!(field.projected, field.input);
-            let value = plan
-                .fragments()
-                .values()
-                .find_map(|fragment| {
-                    fragment.values().get(&field.projected).filter(|value| {
-                        matches!(
-                            value.origin,
-                            ValueOrigin::WriterDerived {
-                                kind: WriterDerivedKind::ProjectedInput,
-                                ..
-                            }
-                        )
-                    })
-                })
-                .expect("each field owns its distinct projected declaration");
-            assert_eq!(value.ty, field.ty);
-        }
-    }
-
-    #[test]
-    fn ordinary_write_preserves_two_phase_auxiliary_statistics_contract() {
-        use crate::planner::distributed::write::auxiliary::{
-            WriterStatisticsTargetInput, plan_writer_statistics,
-        };
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        use novarocks_connector_api::connector::{
-            StatisticsArtifactIdentity, StatisticsRequiredAggregation,
-        };
-        use novarocks_connector_types::StatisticsScanColumn;
-        use novarocks_functions::{AggregateOverloadMetadata, FunctionVisibility};
-
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let input_schema = arrow::datatypes::Schema::new(vec![arrow::datatypes::Field::new(
-            "order_id",
-            DataType::Int64,
-            false,
-        )]);
-        let requirement = StatisticsRequiredAggregation::try_new(
-            StatisticsScanColumn::try_new(
-                0,
-                "order_id",
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            )
-            .unwrap(),
-            "$test_writer_stat",
-            StatisticsArtifactIdentity::try_new(vec![1], "test-writer-stat-v1").unwrap(),
-        )
-        .unwrap();
-        let functions = crate::functions::test_exact_aggregate_catalog(
-            "$test_writer_stat",
-            FunctionVisibility::Hidden,
-            [AggregateOverloadMetadata::try_new(
-                "test/writer-stat/i64/v1",
-                [DataType::Int64],
-                DataType::Binary,
-                DataType::Binary,
-                "test/writer-stat-state/v1",
-            )
-            .unwrap()],
-        );
-        let declared_input =
-            simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
-        let auxiliary = plan_writer_statistics(
-            &[WriterStatisticsTargetInput {
-                target: ordinal,
-                input_schema: &input_schema,
-                input_columns: &declared_input.contract.input_columns,
-                requirements: &[requirement],
-            }],
-            &functions,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let input = column(1, "order_id", DataType::Int64, false);
-        let source = values(vec![input], vec![vec![literal_int(7)]]);
-        use super::original_emission_test_observer::{
-            OriginalEmissionObserver, OriginalEmissionView,
-            lower_write_with_original_emission_observer,
-        };
-        struct StatisticsEmission {
-            calls: usize,
-        }
-        impl OriginalEmissionObserver for StatisticsEmission {
-            fn observe(
-                &mut self,
-                view: OriginalEmissionView<'_>,
-                _work: &mut CompileCheckpoints<'_>,
-            ) -> Result<(), ContractLoweringError> {
-                self.calls += 1;
-                let finish = view
-                    .fragments()
-                    .values()
-                    .flat_map(|fragment| fragment.construction_nodes().map(|(_, node)| node))
-                    .find_map(|node| match &node.kind {
-                        NodeKind::TableFinish(finish) => Some(finish),
-                        _ => None,
-                    })
-                    .unwrap();
-                assert_eq!(finish.final_aggregates.len(), 1);
-                let grouped = finish.grouped_unpivot.as_ref().unwrap();
-                let control = crate::compiler::SqlCompileControl::unbounded();
-                let mut work =
-                    CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-                let mut checked_collections = 0;
-                for mapping in &grouped.mappings {
-                    for constant in &mapping.constants {
-                        match constant {
-                            ContractUnpivotConstant::Int32List(reference) => {
-                                let source = view
-                                    .constants()
-                                    .resolve_source_observed(*reference, &mut work)
-                                    .unwrap();
-                                assert!(!source.value_type().nullable());
-                                let view = source
-                                    .int32_list_observed(CompilePhase::Validate, &control)
-                                    .unwrap()
-                                    .unwrap();
-                                assert_eq!(view.len(), 1);
-                                assert_eq!(view.item_observed(0, &mut work).unwrap(), Some(1));
-                                checked_collections += 1;
-                            }
-                            ContractUnpivotConstant::Utf8Map(reference) => {
-                                let source = view
-                                    .constants()
-                                    .resolve_source_observed(*reference, &mut work)
-                                    .unwrap();
-                                assert!(!source.value_type().nullable());
-                                assert!(
-                                    source
-                                        .utf8_map_observed(CompilePhase::Validate, &control)
-                                        .unwrap()
-                                        .unwrap()
-                                        .is_empty()
-                                );
-                                checked_collections += 1;
-                            }
-                            ContractUnpivotConstant::Scalar(_) => {}
-                        }
-                    }
-                }
-                work.finish().unwrap();
-                assert_eq!(checked_collections, 2);
-                Ok(())
-            }
-        }
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut observer = StatisticsEmission { calls: 0 };
-        let result = lower_write_with_original_emission_observer(
-            &source,
-            version(),
-            dop(),
-            FinalWriteLowering {
-                reads: None,
-                write: declared_input,
-                write_target_ordinal: ordinal,
-                auxiliary: &auxiliary,
-                targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
-            },
-            crate::compiler::SqlFunctionCatalog::snapshot(&functions),
-            crate::constant::test_constant_policy(),
-            &control,
-            &mut observer,
-        );
-        assert_eq!(observer.calls, 1);
-        assert!(matches!(result, Err(ContractLoweringError::FunctionBinding(
-            novarocks_functions::FunctionBindingError::UnavailableImplementation(ref overload)
-        )) if overload.as_str() == "test/writer-stat/i64/v1"));
-    }
-
-    #[test]
-    fn change_stream_aggregates_two_position_routes_before_the_singleton_writer() {
-        use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
-        use crate::planner::distributed::write::contract::{
-            SqlWriteSinkContract, SqlWriteSinkMode, SqlWriteTargetField,
-            test_support::simple_sql_write_plan_input,
-        };
-        use crate::planner::physical::{
-            DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
-        };
-        use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
-        use novarocks_connector_api::connector::write_stack::{
-            ConnectorMutationContributionGroup, ConnectorWriteColocation,
-            ConnectorWriteLayoutPreference, ConnectorWriteRouteFacts,
-            ConnectorWriteRouteRequirements,
-        };
-        use novarocks_connector_types::ConnectorMutationContributionGroupId;
-        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
-        use novarocks_connector_types::{
-            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        };
-        use novarocks_physical_plan::{ExchangePayloadContract, OutputRole, StagePlacementPolicy};
-
-        let partition = DataType::Struct(arrow::datatypes::Fields::empty());
-        let layout = [
-            ("_file", DataType::Utf8, false),
-            ("_pos", DataType::Int64, false),
-            ("_spec_id", DataType::Int32, false),
-            ("_partition", partition, true),
-        ];
-        let token = |ordinal| ConnectorWriteFieldToken::from_bytes([ordinal; 32]);
-        let raw_fields = layout
-            .iter()
-            .enumerate()
-            .map(|(i, (name, ty, nullable))| {
-                ConnectorWriteFieldBinding::try_new_typed(
-                    token(i as u8 + 1),
-                    arrow::datatypes::Field::new(*name, ty.clone(), *nullable),
-                    ValueType::new(ty.clone(), *nullable),
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let raw = ConnectorWriteInputShape::PositionDelete {
-            identity_fields: raw_fields[..2].to_vec(),
-            partition_source_fields: raw_fields[2..].to_vec(),
-        };
-        let members = [
-            ConnectorRowMutationEffect::Delete,
-            ConnectorRowMutationEffect::Replace,
-        ]
-        .into_iter()
-        .enumerate()
-        .map(|(i, effect)| {
-            ConnectorWriteRouteFacts::try_new(
-                ConnectorWriteRouteId::from_bytes([i as u8 + 1; 32]),
-                vec![effect],
-                raw_fields
-                    .iter()
-                    .enumerate()
-                    .map(|(i, field)| ConnectorMutationRouteInput::new(field.token(), i as u32))
-                    .collect(),
-                ConnectorWriteRouteRequirements {
-                    colocation: ConnectorWriteColocation::ByKey(vec![raw_fields[0].token()]),
-                    layout: ConnectorWriteLayoutPreference::None,
-                },
-            )
-            .unwrap()
-        })
-        .collect::<Vec<_>>();
-        let group = ConnectorMutationContributionGroup::try_new(
-            ConnectorMutationContributionGroupId::from_bytes([21; 32]),
-            raw,
-            raw_fields[0].token(),
-            members,
-        )
-        .unwrap();
-
-        let shard_columns = [layout[0].clone(), layout[2].clone(), layout[3].clone()]
-            .into_iter()
-            .chain([
-                ("driver", DataType::Int64, false),
-                ("high32", DataType::Int32, false),
-                ("container", DataType::Int32, false),
-                ("index", DataType::Int64, false),
-                ("count", DataType::Int64, false),
-                ("bitmap", DataType::Binary, false),
-            ])
-            .map(|(name, ty, nullable)| {
-                ColumnDef::from_value_type(name.into(), ValueType::new(ty, nullable), None).unwrap()
-            })
-            .collect::<Vec<_>>();
-        let mut sink = simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
-        let mut target = sink.contract.target;
-        target.fields = shard_columns
-            .iter()
-            .enumerate()
-            .map(|(i, column)| SqlWriteTargetField {
-                storage_type: None,
-                token: token(i as u8 + 11),
-                column: column.clone(),
-                is_hidden: false,
-            })
-            .collect();
-        sink.contract =
-            SqlWriteSinkContract::try_new(SqlWriteSinkMode::DeletionVectors, target, shard_columns)
-                .unwrap();
-        let group_id = group.id();
-        sink.position_materialization = Some(Arc::new(group.clone()));
-        let data_ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let ordinal = WriteTargetOrdinal::try_new(1).unwrap();
-        let direct = ChangeStreamWriteRouteSpec {
-            route_id: ConnectorWriteRouteId::from_bytes([3; 32]),
-            write_target_ordinal: data_ordinal,
-            accepted_effects: vec![ConnectorRowMutationEffect::Insert],
-            input_ordinals: vec![ConnectorMutationRouteInput::new(token(1), 4)],
-            requirements: ConnectorWriteRouteRequirements {
-                colocation: ConnectorWriteColocation::None,
-                layout: ConnectorWriteLayoutPreference::None,
-            },
-            sink: simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal),
-        };
-        let routes = std::iter::once(direct)
-            .chain(
-                group
-                    .routes()
-                    .iter()
-                    .map(|route| ChangeStreamWriteRouteSpec {
-                        route_id: route.route_id(),
-                        write_target_ordinal: ordinal,
-                        accepted_effects: route.accepted_effects().to_vec(),
-                        input_ordinals: route.input_ordinals().to_vec(),
-                        requirements: route.requirements().clone(),
-                        sink: sink.clone(),
-                    }),
-            )
-            .collect();
-
-        let inputs = layout
-            .iter()
-            .enumerate()
-            .map(|(i, (name, ty, nullable))| column(i as u32 + 1, name, ty.clone(), *nullable))
-            .collect::<Vec<_>>();
-        let output = layout
-            .iter()
-            .enumerate()
-            .map(|(i, (name, ty, _))| column(i as u32 + 5, name, ty.clone(), true))
-            .collect::<Vec<_>>();
-        let data = column(9, "order_id", DataType::Int64, false);
-        let effect = column(10, "effect", DataType::Int8, false);
-        let output_columns = output
-            .iter()
-            .cloned()
-            .chain([data.clone(), effect.clone()])
-            .collect::<Vec<_>>();
-        let expanded = PhysicalPlanNode {
-            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
-                events: [
-                    ConnectorRowMutationEffect::Insert,
-                    ConnectorRowMutationEffect::Replace,
-                    ConnectorRowMutationEffect::Delete,
-                ]
-                .into_iter()
-                .map(|effect| DistributedChangeEventSpec {
-                    predicate: None,
-                    effect,
-                    assignments: output
-                        .iter()
-                        .zip(&inputs)
-                        .map(|(out, input)| DistributedChangeEventOutputExpr {
-                            write_input: None,
-                            output_column_id: out.column_id,
-                            expr: (effect != ConnectorRowMutationEffect::Insert)
-                                .then(|| column_ref(input)),
-                        })
-                        .chain([DistributedChangeEventOutputExpr {
-                            write_input: None,
-                            output_column_id: data.column_id,
-                            expr: Some(column_ref(&inputs[1])),
-                        }])
-                        .collect(),
-                })
-                .collect(),
-                output_columns: output_columns.clone(),
-                effect_column_id: effect.column_id,
-            }),
-            children: vec![values(inputs, Vec::new())],
-            output_columns,
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let auxiliary = WriterAuxiliaryPlan::without_requirements([data_ordinal, ordinal]).unwrap();
-        let targets = FinalizedWriteTargetSet::try_new([
-            (data_ordinal, write_handle()),
-            (ordinal, write_handle()),
-        ])
-        .unwrap();
-        let plan = lower_final_change_stream_write_plan(
-            &expanded,
-            version(),
-            dop(),
-            FinalChangeStreamWriteLowering {
-                input_completion: novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
-                reads: None,
-                dag: ChangeStreamWriteDagSpec::for_test(5, routes),
-                auxiliary: &auxiliary,
-                targets,
-            },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap()
-        .finish_with_dependency_observer_observed(&control)
-        .unwrap();
-        let plan = plan.plan();
-        assert_eq!(plan.fragments().len(), 5);
-        let shard_edge = plan
-            .edges()
-            .values()
-            .find(|edge| {
-                edge.role
-                    == (OutputRole::PositionShards {
-                        group: group_id,
-                        target: ordinal,
-                    })
-            })
-            .unwrap();
-        let aggregate = &plan.fragments()[&shard_edge.source.fragment];
-        let writer = &plan.fragments()[&shard_edge.destination.fragment];
-        let node = &aggregate.nodes()[&aggregate.root()];
-        let NodeKind::PositionShard(spec) = &node.kind else {
-            panic!("position shard stream must originate at the aggregate");
-        };
-        assert_eq!(
-            spec.output.columns().as_slice(),
-            shard_edge.source.projection.as_ref()
-        );
-        assert_eq!(spec.inputs.len(), 2);
-        let Distribution::Hash { scheme, .. } = &node.output_properties.distribution else {
-            panic!("position aggregate must retain file hash ownership");
-        };
-        let contribution_edges = plan
-            .edges()
-            .values()
-            .filter(|edge| {
-                edge.kind == EdgeKind::ChangeStreamRouter
-                    && edge.destination.fragment == aggregate.id()
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(contribution_edges.len(), 2);
-        assert_ne!(
-            contribution_edges[0].destination.node,
-            contribution_edges[1].destination.node
-        );
-        for edge in &contribution_edges {
-            assert_eq!(edge.destination.fragment, aggregate.id());
-            assert!(
-                matches!(&edge.partitioning.destination, Distribution::Hash {scheme: raw, ..}
-                if raw == scheme)
-            );
-            assert!(
-                aggregate.values()[&edge.destination.receive_mapping[0].1]
-                    .ty
-                    .nullable()
-            );
-        }
-        assert!(aggregate.summaries().is_empty());
-        assert_eq!(writer.dop_domain().min, 1);
-        assert_eq!(writer.dop_domain().max, 1);
-        assert_eq!(writer.stage_placement(), &StagePlacementPolicy::Singleton);
-        let writer_root = &writer.nodes()[&writer.root()];
-        assert_eq!(writer_root.inputs.as_ref(), [shard_edge.destination.node]);
-        assert!(matches!(&writer_root.kind, NodeKind::TableWriter {target}
-            if target.write_target_ordinal == ordinal));
-        let cuts = novarocks_physical_plan::fragment_cuts(plan, writer.id()).unwrap();
-        assert!(
-            matches!(cuts.inbound[0].payload, ExchangePayloadContract::PositionShards {group, target}
-            if group == group_id && target == ordinal)
-        );
-        assert_eq!(
-            cuts.inbound[0].order,
-            novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream
-        );
-        let aggregate_cuts = novarocks_physical_plan::fragment_cuts(plan, aggregate.id()).unwrap();
-        assert!(
-            aggregate_cuts
-                .inbound
-                .iter()
-                .all(|cut| { cut.order == novarocks_physical_plan::ExchangeInputOrder::Unordered })
-        );
-        let completed = crate::planning::dml::completed_change_stream_writer_routes(plan).unwrap();
-        assert_eq!(completed.len(), 3);
-        assert!(completed.iter().skip(1).all(|route| {
-            route.write_target_ordinal == ordinal && route.writer_fragment_id == writer.id()
-        }));
-
-        let router = &plan.fragments()[&contribution_edges[0].source.fragment];
-        let mut cuts = novarocks_physical_plan::fragment_cuts(plan, router.id()).unwrap();
-        let cut = cuts
-            .outbound
-            .iter_mut()
-            .find(|cut| cut.edge == contribution_edges[1].id)
-            .unwrap();
-        let ExchangePayloadContract::PositionContribution { group, .. } = &mut cut.payload else {
-            panic!("router must expose the contribution group's cut");
-        };
-        *group = ConnectorMutationContributionGroupId::from_bytes([22; 32]);
-        let errors = novarocks_physical_plan::validate_fragment(router, &cuts).unwrap_err();
-        assert!(errors.errors().iter().any(|error| {
-            error
-                .message()
-                .contains("repeated router target requires one position contribution group")
-        }));
-    }
-
-    #[test]
-    fn change_stream_lowers_router_routes_to_exact_writers_and_one_finish() {
-        use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        use crate::planner::physical::{
-            DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
-        };
-        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
-        use novarocks_connector_types::ConnectorWriteFieldToken;
-        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
-
-        let input = column(1, "order_id", DataType::Int64, false);
-        let data = column(2, "order_id", DataType::Int64, false);
-        let effect = column(3, "effect", DataType::Int8, false);
-        let expanded = PhysicalPlanNode {
-            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
-                events: [
-                    ConnectorRowMutationEffect::Insert,
-                    ConnectorRowMutationEffect::Replace,
-                    ConnectorRowMutationEffect::Delete,
-                ]
-                .into_iter()
-                .map(|effect| DistributedChangeEventSpec {
-                    predicate: None,
-                    effect,
-                    assignments: vec![DistributedChangeEventOutputExpr {
-                        write_input: None,
-                        output_column_id: data.column_id,
-                        expr: Some(column_ref(&input)),
-                    }],
-                })
-                .collect(),
-                output_columns: vec![data.clone(), effect.clone()],
-                effect_column_id: effect.column_id,
-            }),
-            children: vec![values(vec![input], vec![vec![literal_int(7)]])],
-            output_columns: vec![data, effect],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let ordinals = [
-            WriteTargetOrdinal::try_new(0).unwrap(),
-            WriteTargetOrdinal::try_new(1).unwrap(),
-        ];
-        let token = ConnectorWriteFieldToken::from_bytes([1; 32]);
-        for first_route_singleton in [false, true] {
-            let routes = ordinals
-                .iter()
-                .enumerate()
-                .map(|(index, ordinal)| {
-                    ChangeStreamWriteRouteSpec {
-            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: if index == 0 && first_route_singleton {
-                    novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::Singleton
-                } else if index == 0 {
-                    novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::None
-                } else {
-                    novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(vec![token])
-                },
-                layout: if index == 0 && !first_route_singleton {
-                    partition_affinity()
-                } else {
-                    ConnectorWriteLayoutPreference::ClusterBy(vec![token])
-                },
-            },
-                route_id: ConnectorWriteRouteId::from_bytes([index as u8 + 1; 32]),
-                write_target_ordinal: *ordinal,
-                accepted_effects: if index == 0 {
-                    vec![ConnectorRowMutationEffect::Insert, ConnectorRowMutationEffect::Replace]
-                } else {
-                    vec![ConnectorRowMutationEffect::Replace, ConnectorRowMutationEffect::Delete]
-                },
-                input_ordinals: vec![ConnectorMutationRouteInput::new(token, 0)],
-
-
-                sink: simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal),
-            }
-                })
-                .collect();
-            let auxiliary = WriterAuxiliaryPlan::without_requirements(ordinals).unwrap();
-            let targets = FinalizedWriteTargetSet::try_new([
-                (ordinals[0], write_handle()),
-                (ordinals[1], write_handle()),
-            ])
-            .unwrap();
-            let plan = lower_final_change_stream_write_plan(
-                &expanded,
-                version(),
-                dop(),
-                FinalChangeStreamWriteLowering {
-                    input_completion:
-                        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
-                    reads: None,
-                    dag: ChangeStreamWriteDagSpec::for_test(1, routes),
-                    auxiliary: &auxiliary,
-                    targets,
-                },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap()
-            .finish_observed(&crate::compiler::SqlCompileControl::unbounded())
-            .unwrap()
-            .plan()
-            .clone();
-
-            assert_eq!(plan.fragments().len(), 4);
-            let control = crate::compiler::SqlCompileControl::unbounded();
-            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-            let mut graph = super::super::wait_graph::WaitGraph::build_observed(
-                plan.fragments(),
-                plan.edges(),
-                &[],
-                &mut work,
-            )
-            .unwrap();
-            assert!(graph.resolve_observed(&mut work).unwrap().is_acyclic());
-            work.finish().unwrap();
-            let (router_fragment, summary) = plan
-                .fragments()
-                .values()
-                .find_map(|fragment| match fragment.sink() {
-                    FragmentSink::Router { .. } => fragment
-                        .summaries()
-                        .iter()
-                        .find(|summary| {
-                            summary.kind() == novarocks_physical_plan::SummaryKind::WriteCounts
-                        })
-                        .map(|summary| (fragment, summary)),
-                    _ => None,
-                })
-                .unwrap();
-            let summary_edge = &plan.edges()[&summary.edge];
-            assert_eq!(
-                summary_edge.role,
-                novarocks_physical_plan::OutputRole::Summary(
-                    novarocks_physical_plan::SummaryKind::WriteCounts
-                )
-            );
-            assert_eq!(
-                summary_edge.source.port,
-                novarocks_physical_plan::FragmentOutputPort::Summary(
-                    novarocks_physical_plan::SummaryKind::WriteCounts
-                )
-            );
-            assert_eq!(
-                summary_edge.delivery,
-                novarocks_physical_plan::DeliveryRequirement::MustDrain
-            );
-            assert_eq!(
-                summary_edge.source.projection.as_ref(),
-                summary.columns.values()
-            );
-            for (value, expected_field) in summary.columns.values().iter().copied().zip([
-                novarocks_physical_plan::SummaryField::Inserted,
-                novarocks_physical_plan::SummaryField::Replaced,
-                novarocks_physical_plan::SummaryField::Deleted,
-            ]) {
-                let definition = &router_fragment.values()[&value];
-                assert_eq!(
-                    definition.origin,
-                    ValueOrigin::Summary {
-                        field: expected_field
-                    }
-                );
-                assert_eq!(definition.ty.data_type(), &DataType::Int64);
-                assert!(!definition.ty.nullable());
-                assert!(
-                    plan.edges()
-                        .values()
-                        .filter(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
-                        .all(|edge| !edge.source.projection.contains(&value))
-                );
-            }
-            let (finish_fragment, finish_node, finish) = plan
-                .fragments()
-                .values()
-                .find_map(|fragment| {
-                    fragment.nodes().values().find_map(|node| match &node.kind {
-                        NodeKind::TableFinish(spec) => Some((fragment, node, spec)),
-                        _ => None,
-                    })
-                })
-                .unwrap();
-            assert_eq!(
-                finish.count_mode,
-                novarocks_physical_plan::FinishCountMode::LogicalChanges
-            );
-            assert_eq!(finish_node.inputs.len(), 2);
-            assert_ne!(
-                Some(finish.inputs.writer_results),
-                finish.inputs.summaries.write_counts
-            );
-            assert_eq!(
-                finish_fragment.stage_placement(),
-                &novarocks_physical_plan::StagePlacementPolicy::Singleton
-            );
-            for edge in plan
-                .edges()
-                .values()
-                .filter(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
-            {
-                let singleton = first_route_singleton
-                    && matches!(edge.role,
-                novarocks_physical_plan::OutputRole::ProviderRoute { target } if target.get() == 0);
-                if singleton {
-                    assert_eq!(edge.partitioning.source, Distribution::Singleton);
-                    assert_eq!(edge.partitioning.destination, Distribution::Singleton);
-                } else {
-                    assert!(matches!(
-                        edge.partitioning.source,
-                        Distribution::Hash { .. }
-                    ));
-                    assert!(matches!(
-                        edge.partitioning.destination,
-                        Distribution::Hash { .. }
-                    ));
-                }
-                let data = matches!(edge.role,
-                    novarocks_physical_plan::OutputRole::ProviderRoute { target } if target.get() == 0);
-                assert_eq!(
-                    edge.partitioning.routing_only.len(),
-                    usize::from(data && !singleton)
-                );
-                if data && !singleton {
-                    assert!(matches!(
-                        router_fragment.nodes()[&router_fragment.root()].kind,
-                        NodeKind::WriteLayoutKey { .. }
-                    ));
-                }
-                let expected_placement = if singleton {
-                    novarocks_physical_plan::StagePlacementPolicy::Singleton
-                } else {
-                    novarocks_physical_plan::StagePlacementPolicy::Spread {
-                        max_instances: None,
-                    }
-                };
-                assert_eq!(
-                    plan.fragments()[&edge.destination.fragment].stage_placement(),
-                    &expected_placement
-                );
-                let writer_fragment = &plan.fragments()[&edge.destination.fragment];
-                let writer = writer_fragment
-                    .nodes()
-                    .values()
-                    .find(|node| matches!(node.kind, NodeKind::TableWriter { .. }))
-                    .unwrap();
-                assert_eq!(
-                    writer.inputs.as_ref(),
-                    &[edge.destination.node],
-                    "ClusterBy is a layout preference and does not insert a global sort"
-                );
-            }
-            assert_eq!(
-                plan.edges()
-                    .values()
-                    .filter(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
-                    .count(),
-                2
-            );
-            assert_eq!(
-                plan.fragments()
-                    .values()
-                    .filter(|fragment| fragment
-                        .nodes()
-                        .values()
-                        .any(|node| matches!(node.kind, NodeKind::TableWriter { .. })))
-                    .count(),
-                2
-            );
-            assert_eq!(
-                plan.fragments()
-                    .values()
-                    .flat_map(|fragment| fragment.nodes().values())
-                    .filter(|node| matches!(node.kind, NodeKind::TableFinish(_)))
-                    .count(),
-                1
-            );
-            let explain = crate::explain::completed_tree::render_completed_plan_tree(
-                &plan,
-                crate::explain::ExplainLevel::Verbose,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap()
-            .join("\n");
-            for expected in [
-                "ROLE: summary(write-counts: inserted, replaced, deleted)",
-                "ROLE: provider-route(target=0)",
-                "ROLE: provider-route(target=1)",
-                "ROLE: writer-results(physical-received-rows, commit-fragments)",
-                "count mode: logical-changes",
-                "STAGE PLACEMENT: spread(max-instances=eligible-backends)",
-                "DRIVER DOMAIN:",
-            ] {
-                assert!(
-                    explain.contains(expected),
-                    "missing `{expected}`: {explain}"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn change_stream_preserves_licensed_value_until_direct_writer_assignment() {
-        use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
-        use crate::planner::distributed::write::contract::test_support::simple_sql_write_plan_input;
-        use crate::planner::physical::{
-            DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
-        };
-        use novarocks_catalog_types::schema::ColumnDef;
-        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
-        use novarocks_connector_api::connector::write_stack::{
-            ConnectorWriteColocation, ConnectorWriteRouteRequirements,
-        };
-        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
-
-        let input = column(1, "state", DataType::FixedSizeBinary(16), true);
-        let data = column(2, "state", DataType::FixedSizeBinary(16), true);
-        let effect = column(3, "effect", DataType::Int8, false);
-        let expanded = PhysicalPlanNode {
-            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
-                events: vec![DistributedChangeEventSpec {
-                    predicate: None,
-                    effect: ConnectorRowMutationEffect::Insert,
-                    assignments: vec![DistributedChangeEventOutputExpr {
-                        write_input: None,
-                        output_column_id: data.column_id,
-                        expr: Some(column_ref(&input)),
-                    }],
-                }],
-                output_columns: vec![data.clone(), effect.clone()],
-                effect_column_id: effect.column_id,
-            }),
-            children: vec![values(vec![input], Vec::new())],
-            output_columns: vec![data.clone(), effect],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let requirement = ValueType::new(DataType::Binary, false);
-        let storage = ValueType::new(DataType::FixedSizeBinary(16), false);
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let lower = |storage_type| {
-            let mut sink =
-                simple_sql_write_plan_input(ConnectorWriteInputBinding::RootOutputByOrdinal);
-            let column =
-                ColumnDef::from_value_type("state".into(), requirement.clone(), None).unwrap();
-            sink.contract.input_columns[0] = column.clone();
-            let target = &mut sink.contract.target.fields[0];
-            target.column = column;
-            target.storage_type = storage_type;
-            let route = ChangeStreamWriteRouteSpec {
-                route_id: ConnectorWriteRouteId::from_bytes([1; 32]),
-                write_target_ordinal: ordinal,
-                accepted_effects: vec![ConnectorRowMutationEffect::Insert],
-                input_ordinals: vec![ConnectorMutationRouteInput::new(target.token, 0)],
-                requirements: ConnectorWriteRouteRequirements {
-                    colocation: ConnectorWriteColocation::None,
-                    layout: ConnectorWriteLayoutPreference::None,
-                },
-                sink,
-            };
-            lower_final_change_stream_write_plan(
-                &expanded,
-                version(),
-                dop(),
-                FinalChangeStreamWriteLowering {
-                    input_completion:
-                        novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
-                    reads: None,
-                    dag: ChangeStreamWriteDagSpec::for_test(1, vec![route]),
-                    auxiliary: &auxiliary,
-                    targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
-                },
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &control,
-            )
-        };
-
-        let rejected = lower(None).err().unwrap();
-        assert!(rejected.to_string().contains("change-stream route input 0"));
-        let completed = lower(Some(storage.clone()))
-            .unwrap()
-            .finish_observed(&control)
-            .unwrap();
-        let plan = completed.plan();
-        let edge = plan
-            .edges()
-            .values()
-            .find(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
-            .unwrap();
-        let source = &plan.fragments()[&edge.source.fragment];
-        assert_eq!(
-            source.values()[&edge.source.projection[0]].ty,
-            data.value_type
-        );
-        let destination = &plan.fragments()[&edge.destination.fragment];
-        let writer = &destination.nodes()[&destination.root()];
-        assert_eq!(writer.inputs.as_ref(), &[edge.destination.node]);
-        let NodeKind::TableWriter { target } = &writer.kind else {
-            panic!("direct route must feed its table writer");
-        };
-        let field = &target.target_fields[0];
-        assert_eq!(edge.destination.receive_mapping[0].1, field.input);
-        assert_eq!(destination.values()[&field.input].ty, data.value_type);
-        assert_eq!(field.ty, requirement);
-        assert_eq!(destination.values()[&field.projected].ty, requirement);
-        assert_eq!(field.storage_type.as_ref(), Some(&storage));
-    }
-
-    #[test]
-    fn change_stream_preserves_independent_repeated_target_occurrences() {
-        use crate::planner::distributed::write::change_stream::ChangeStreamWriteRouteSpec;
-        use crate::planner::distributed::write::contract::test_support::repeated_source_sql_write_plan_input;
-        use crate::planner::physical::{
-            DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
-        };
-        use novarocks_connector_api::connector::ConnectorMutationRouteInput;
-        use novarocks_connector_types::ConnectorWriteFieldToken;
-        use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
-
-        let input = column(1, "order_id", DataType::Int64, false);
-        let data = column(2, "order_id", DataType::Int64, false);
-        let effect = column(3, "effect", DataType::Int8, false);
-        let expanded = PhysicalPlanNode {
-            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
-                events: vec![DistributedChangeEventSpec {
-                    predicate: None,
-                    effect: ConnectorRowMutationEffect::Replace,
-                    assignments: vec![DistributedChangeEventOutputExpr {
-                        write_input: None,
-                        output_column_id: data.column_id,
-                        expr: Some(column_ref(&input)),
-                    }],
-                }],
-                output_columns: vec![data.clone(), effect.clone()],
-                effect_column_id: effect.column_id,
-            }),
-            children: vec![values(vec![input], vec![vec![literal_int(7)]])],
-            output_columns: vec![data, effect],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let route = ChangeStreamWriteRouteSpec {
-            requirements: novarocks_connector_api::connector::write_stack::ConnectorWriteRouteRequirements {
-                colocation: novarocks_connector_api::connector::write_stack::ConnectorWriteColocation::ByKey(
-                    vec![ConnectorWriteFieldToken::from_bytes([2; 32])],
-                ),
-                layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference::None,
-            },
-            route_id: ConnectorWriteRouteId::from_bytes([1; 32]),
-            write_target_ordinal: ordinal,
-            accepted_effects: vec![ConnectorRowMutationEffect::Replace],
-            input_ordinals: vec![
-                ConnectorMutationRouteInput::new(ConnectorWriteFieldToken::from_bytes([1; 32]), 0),
-                ConnectorMutationRouteInput::new(ConnectorWriteFieldToken::from_bytes([2; 32]), 0),
-            ],
-
-            sink: repeated_source_sql_write_plan_input(),
-        };
-        let auxiliary = WriterAuxiliaryPlan::without_requirements([ordinal]).unwrap();
-        let plan = lower_final_change_stream_write_plan(
-            &expanded,
-            version(),
-            dop(),
-            FinalChangeStreamWriteLowering {
-                input_completion: novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
-                reads: None,
-                dag: ChangeStreamWriteDagSpec::for_test(1, vec![route]),
-                auxiliary: &auxiliary,
-                targets: FinalizedWriteTargetSet::try_new([(ordinal, write_handle())]).unwrap(),
-            },
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-        .finish_observed(&crate::compiler::SqlCompileControl::unbounded())
-        .unwrap()
-        .plan()
-        .clone();
-        let edge = plan
-            .edges()
-            .values()
-            .find(|edge| edge.kind == EdgeKind::ChangeStreamRouter)
-            .unwrap();
-        let target = plan
-            .fragments()
-            .get(&edge.destination.fragment)
-            .and_then(|fragment| fragment.nodes().get(&fragment.root()))
-            .and_then(|node| match &node.kind {
-                NodeKind::TableWriter { target } => Some(target),
-                _ => None,
-            })
-            .unwrap();
-
-        assert_eq!(
-            plan.fragments()[&edge.destination.fragment].stage_placement(),
-            &novarocks_physical_plan::StagePlacementPolicy::Spread {
-                max_instances: None
-            }
-        );
-        assert_eq!(edge.source.projection[0], edge.source.projection[1]);
-        assert_ne!(
-            edge.destination.receive_mapping[0].1,
-            edge.destination.receive_mapping[1].1
-        );
-        assert_ne!(target.input[0], target.input[1]);
-        let Distribution::Hash { scheme, .. } = &edge.partitioning.source else {
-            panic!("expected required key hash")
-        };
-        assert_eq!(
-            scheme.definition.algorithm,
-            novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
-        );
-        assert_eq!(
-            scheme.count.admissible.max,
-            novarocks_physical_plan::MAX_PARTITION_COUNT
-        );
-    }
-
-    fn encoded_provider_payload(
-        binding: &ConnectorReadBinding,
-        category: ConnectorCodecCategory,
-    ) -> ConnectorEncodedPayload {
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
-                binding.catalog_handle().clone(),
-                category,
-            ),
-            vec![category as u8 + 1].into(),
-        )
-    }
-
-    fn sort_item(column: &OutputColumn, asc: bool, nulls_first: bool) -> SortItem {
-        SortItem {
-            expr: column_ref(column),
-            asc,
-            nulls_first,
-        }
-    }
-
-    fn aggregate_call(
-        argument: TypedExpr,
-        output_column_id: ColumnId,
-    ) -> crate::planner::payload::AggregateCall {
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let arguments = vec![argument];
-        let request = arguments
-            .iter()
-            .map(|arg| {
-                crate::analysis::function_argument(
-                    arg,
-                    crate::constant::test_constant_policy(),
-                    &control,
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let resolved = crate::functions::builtin_sql_function_catalog()
-            .resolve_aggregate_binding("sum", arguments.len(), &request, &control)
-            .unwrap();
-        let novarocks_functions::FunctionResultType::Scalar(result) =
-            &resolved.selected.result_type
-        else {
-            unreachable!()
-        };
-        let result = result.clone();
-        let binding = crate::binding::SqlFunctionBinding::from_plan(
-            crate::planner::BINDING_AUTHORITY,
-            resolved,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        crate::planner::payload::AggregateCall {
-            name: "sum".into(),
-            source: crate::binding::AggregateArgumentSource::logical_update(
-                arguments,
-                vec![],
-                binding,
-            ),
-            distinct: false,
-            result_type: result,
-            output_column_id,
-        }
-    }
-
-    #[test]
-    fn lowers_values_filter_project_directly_into_the_final_contract() {
-        let input = column(1, "number", DataType::Int64, false);
-        let predicate = crate::common::binary_operator::test_operator(
-            crate::common::BinOp::Gt,
-            column_ref(&input),
-            literal_int(0),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        let filter = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Filter(PlanFilterNode { predicate }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let computed = column(2, "next", DataType::Int64, false);
-        let project = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "first".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                    ProjectItem {
-                        expr: crate::common::binary_operator::test_operator(
-                            crate::common::BinOp::Add,
-                            column_ref(&input),
-                            literal_int(1),
-                            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                        ),
-                        output_name: "next".to_string(),
-                        output_column_id: computed.column_id,
-                    },
-                ],
-                output_qualifier: None,
-            }),
-            children: vec![filter],
-            output_columns: vec![input, computed],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&project).unwrap();
-
-        assert_eq!(final_plan.version(), version());
-        assert!(final_plan.edges().is_empty());
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        assert_eq!(fragment.nodes().len(), 3);
-        assert_eq!(fragment.values().len(), 2);
-        assert_eq!(final_plan.result_port().unwrap().fields.len(), 2);
-        assert!(matches!(
-            fragment
-                .nodes()
-                .get(&fragment.root())
-                .unwrap()
-                .required_inputs[0]
-                .distribution,
-            Distribution::Unconstrained
-        ));
-        assert!(matches!(
-            fragment.nodes().get(&fragment.root()).unwrap().kind,
-            NodeKind::Project { .. }
-        ));
-    }
-
-    #[test]
-    fn identity_project_reuses_value_identity_for_repeated_occurrences() {
-        let input = column(1, "number", DataType::Int64, false);
-        let project = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "left".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "right".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                ],
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone(), input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&project).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        assert_eq!(root.output.columns[0], root.output.columns[1]);
-        assert_eq!(fragment.values().len(), 1);
-        assert!(matches!(
-            fragment
-                .values()
-                .get(&root.output.columns[0])
-                .unwrap()
-                .origin,
-            ValueOrigin::NodeOutput { .. }
-        ));
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[0].value,
-            root.output.columns[0]
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[1].value,
-            root.output.columns[0]
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[0].name.as_ref(),
-            "number"
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[1].name.as_ref(),
-            "number"
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[0].alias.as_deref(),
-            Some("left")
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[1].alias.as_deref(),
-            Some("right")
-        );
-    }
-
-    #[test]
-    fn scan_finish_preserves_provider_output_order_and_property_ordinals() {
-        let binding = crate::binding::SqlTableBindingId::new_for_test(71);
-        let mut payload = column(1, "payload", DataType::LargeBinary, false);
-        payload.value_type = ValueType::try_with_logical_type(
-            DataType::LargeBinary,
-            false,
-            novarocks_scalar_types::ValueLogicalType::Variant,
-        )
-        .unwrap();
-        let mut row_id = column(3, "_row_id", DataType::Int64, false);
-        row_id.is_internal = true;
-        let identity = crate::planner::table::SqlTableIdentity::try_new(
-            "iceberg".to_string(),
-            "db".to_string(),
-            "events".to_string(),
-        )
-        .unwrap();
-        let table = crate::planner::table::TableDef {
-            name: "events".to_string(),
-            columns: vec![novarocks_catalog_types::schema::ColumnDef {
-                name: payload.name.clone(),
-                data_type: payload.value_type.data_type().clone(),
-                nullable: payload.value_type.nullable(),
-                write_default: None,
-                logical_type: Some(novarocks_catalog_types::schema::SqlType::Variant),
-            }],
-            iceberg_row_lineage_metadata_columns: vec![
-                novarocks_catalog_types::schema::ColumnDef {
-                    name: row_id.name.clone(),
-                    data_type: row_id.value_type.data_type().clone(),
-                    nullable: row_id.value_type.nullable(),
-                    write_default: None,
-                    logical_type: None,
-                },
-            ],
-            source: crate::planner::table::ScanSource::Sql(
-                crate::planner::table::SqlScanSource::new(
-                    binding,
-                    identity,
-                    crate::planner::table::SqlScanKind::Data {
-                        version: crate::planner::table::SqlTableVersionSelector::Current,
-                    },
-                ),
-            ),
-        };
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Scan(
-                crate::planner::physical::PhysicalScanNode::from(
-                    crate::planner::payload::PlanScanNode {
-                        database: "db".to_string(),
-                        table,
-                        alias: None,
-                        columns: vec![payload.clone(), row_id.clone()],
-                        predicates: Vec::new(),
-                        required_columns: Some(vec![payload.column_id, row_id.column_id]),
-                        mv_rewritten_from: None,
-                    },
-                )
-                .finalize_provider_read_occurrence(ProviderReadOccurrenceId::new(0))
-                .expect("test scan occurrence"),
-            ),
-            children: Vec::new(),
-            output_columns: vec![payload.clone(), row_id.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let relation = TableIdentity::new("iceberg", "db", "events");
-        let needs = vec![
-            ProviderReadColumnNeed::for_test(
-                0,
-                payload.name.clone(),
-                value_type(&payload),
-                ConnectorValueType::NonComparable,
-            ),
-            ProviderReadColumnNeed::for_test(
-                1,
-                row_id.name.clone(),
-                value_type(&row_id),
-                ConnectorValueType::BigInt,
-            ),
-        ];
-        let need = ProviderReadNeed::exact_projection_for_test(
-            binding,
-            ProviderReadRelationNeed::Data {
-                relation,
-                version: ProviderReadVersionNeed::Current,
-            },
-            needs,
-        );
-        let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
-        let instance_id = ConnectorInstanceId::parse("lakehouse").unwrap();
-        let provider_binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
-        );
-        let provider_column = |category| ProviderColumnReference {
-            column_payload: encoded_provider_payload(&provider_binding, category),
-        };
-        let read = ProviderReadReference {
-            binding: provider_binding.clone(),
-            input_version: ExactInputVersion::try_new([9]).unwrap(),
-            relation: ConnectorReadRelationPayload::new(
-                ConnectorReadRelationKind::Table,
-                encoded_provider_payload(&provider_binding, ConnectorCodecCategory::ReadTable),
-                encoded_provider_payload(&provider_binding, ConnectorCodecCategory::ReadView),
-            ),
-        };
-        let contract = ProviderReadStaticContract {
-            sql_binding: binding,
-            request: ProviderReadRequestBinding::from_need(&need),
-            read,
-            metadata_kind: None,
-            selection_digest: [8; 32],
-            schema: vec![
-                ProviderReadColumnFact::new(
-                    0,
-                    provider_column(ConnectorCodecCategory::ReadColumn),
-                    value_type(&payload),
-                ),
-                ProviderReadColumnFact::new(
-                    1,
-                    provider_column(ConnectorCodecCategory::ReadColumn),
-                    value_type(&row_id),
-                ),
-            ]
-            .into_boxed_slice(),
-            predicates: Box::default(),
-            limit: ProviderReadLimitFact::NotRequested,
-            provided_properties: ProviderReadProperties {
-                distribution: ProviderReadDistribution::Hash {
-                    keys: Box::from([1]),
-                    scheme: provider_hash_scheme(51),
-                },
-                ordering: Box::from([ProviderReadOrderingKey {
-                    request_ordinal: 1,
-                    direction: SortDirection::Descending,
-                    null_ordering: NullOrdering::Last,
-                }]),
-            },
-            coverage_evidence: Box::default(),
-        };
-        let mut bucket_contract = contract.clone();
-        bucket_contract.provided_properties.distribution =
-            ProviderReadDistribution::BucketShuffle {
-                keys: Box::from([1]),
-                scheme: provider_bucket_scheme(52),
-            };
-        #[derive(Default)]
-        struct PrefixControl {
-            trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-            refusal: Option<(usize, CompileControlError)>,
-        }
-        impl PureCompileControl for PrefixControl {
-            fn checkpoint(
-                &self,
-                phase: CompilePhase,
-                units: u32,
-            ) -> Result<(), CompileControlError> {
-                assert!(units <= 256);
-                let mut trace = self.trace.lock().unwrap();
-                let at = trace.len();
-                if let Some((stop, _)) = self.refusal {
-                    assert!(at <= stop, "callback after original Scan refusal");
-                }
-                trace.push((phase, units));
-                match self.refusal.clone() {
-                    Some((stop, cause)) if stop == at => Err(cause),
-                    _ => Ok(()),
-                }
-            }
-        }
-        use super::original_emission_test_observer::{
-            OriginalEmissionObserver, OriginalEmissionView,
-            lower_read_with_original_emission_observer,
-        };
-        struct ScanEmission {
-            calls: usize,
-            bucket: bool,
-        }
-        impl OriginalEmissionObserver for ScanEmission {
-            fn observe(
-                &mut self,
-                view: OriginalEmissionView<'_>,
-                _: &mut CompileCheckpoints<'_>,
-            ) -> Result<(), ContractLoweringError> {
-                self.calls += 1;
-                let builder = view.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-                let root = builder
-                    .construction_nodes()
-                    .find(|(_, node)| matches!(node.kind, NodeKind::Scan { .. }))
-                    .map(|(_, node)| node)
-                    .unwrap();
-                let values = builder
-                    .construction_values()
-                    .map(|(&id, value)| (id, value))
-                    .collect::<BTreeMap<_, _>>();
-                assert_eq!(root.output.columns.len(), 2);
-                let NodeKind::Scan {
-                    provider_outputs,
-                    relation,
-                    ..
-                } = &root.kind
-                else {
-                    unreachable!()
-                };
-                assert_eq!(provider_outputs.len(), root.output.columns.len());
-                assert_eq!(relation.schema().len(), root.output.columns.len());
-                assert_eq!(
-                    values[&root.output.columns[0]].ty.logical_type(),
-                    novarocks_scalar_types::ValueLogicalType::Variant
-                );
-                assert_eq!(
-                    values[&root.output.columns[1]].ty.data_type(),
-                    &DataType::Int64
-                );
-                for (ordinal, ((column, value), field)) in
-                    provider_outputs.iter().zip(relation.schema()).enumerate()
-                {
-                    assert_eq!(*value, root.output.columns[ordinal]);
-                    assert_eq!(column, &field.column);
-                    assert!(matches!(
-                        &values[value].origin,
-                        ValueOrigin::ProviderField { scan_node, field }
-                            if *scan_node == root.id && field == column
-                    ));
-                }
-                match (&root.output_properties.distribution, self.bucket) {
-                    (Distribution::Hash { keys, .. }, false)
-                    | (Distribution::BucketShuffle { keys, .. }, true) => {
-                        assert_eq!(keys.as_ref(), &[root.output.columns[1]])
-                    }
-                    _ => panic!("expected the provider's actual hash/bucket-shuffle distribution"),
-                }
-                assert_eq!(
-                    root.output_properties
-                        .ordering
-                        .iter()
-                        .map(|key| key.value)
-                        .collect::<Vec<_>>(),
-                    vec![root.output.columns[1]]
-                );
-                Ok(())
-            }
-        }
-        let functions = crate::functions::builtin_sql_function_catalog().snapshot();
-        let capture = |control: &dyn PureCompileControl, bucket: bool| {
-            let mut observer = ScanEmission { calls: 0, bucket };
-            let reads = FinalizedProviderReadSet::single_for_test(
-                binding,
-                ProviderReadOccurrenceId::new(0),
-                if bucket {
-                    bucket_contract.clone()
-                } else {
-                    contract.clone()
-                },
-            );
-            let result = lower_read_with_original_emission_observer(
-                &plan,
-                version(),
-                dop(),
-                Some(reads),
-                Arc::clone(&functions),
-                crate::constant::test_constant_policy(),
-                control,
-                &mut observer,
-            );
-            (result, observer.calls)
-        };
-        for bucket in [false, true] {
-            let baseline = PrefixControl::default();
-            let (result, calls) = capture(&baseline, bucket);
-            assert_eq!(calls, 1);
-            assert!(
-                result.is_ok(),
-                "ordinary Scan must finish: {:?}",
-                result.err()
-            );
-            let trace = baseline.trace.lock().unwrap().clone();
-            for stop in 0..trace.len() {
-                for cause in [
-                    CompileControlError::Cancelled,
-                    CompileControlError::DeadlineExceeded,
-                    CompileControlError::ResourceExhausted,
-                ] {
-                    let control = PrefixControl {
-                        refusal: Some((stop, cause.clone())),
-                        ..PrefixControl::default()
-                    };
-                    let (result, calls) = capture(&control, bucket);
-                    assert!(calls <= 1);
-                    assert!(
-                        matches!(result, Err(ContractLoweringError::Control(actual)) if actual == cause)
-                    );
-                    assert_eq!(*control.trace.lock().unwrap(), trace[..=stop]);
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn provider_partition_tokens_are_isolated_from_sql_exchange_and_definition_drift() {
-        let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
-        let instance_id = ConnectorInstanceId::parse("lakehouse").unwrap();
-        let binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
-        );
-        let read = ProviderReadReference {
-            binding: binding.clone(),
-            input_version: ExactInputVersion::try_new([9]).unwrap(),
-            relation: ConnectorReadRelationPayload::new(
-                ConnectorReadRelationKind::Table,
-                encoded_provider_payload(&binding, ConnectorCodecCategory::ReadTable),
-                encoded_provider_payload(&binding, ConnectorCodecCategory::ReadView),
-            ),
-        };
-        let mut old_low_space = [0; 32];
-        old_low_space[28..].copy_from_slice(&1_u32.to_be_bytes());
-        let mut old_low_count = [0; 32];
-        old_low_count[0] = 1;
-        old_low_count[28..].copy_from_slice(&1_u32.to_be_bytes());
-        let scheme = ProviderHashPartitionScheme {
-            space: crate::compiler::ProviderPartitionSpaceToken::from_bytes(old_low_space),
-            count: crate::compiler::ProviderPartitionCountToken::from_bytes(old_low_count),
-            admissible: crate::compiler::ProviderPartitionCountDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
-            },
-            algorithm: PartitionHashAlgorithm::ExchangeV1,
-        };
-
-        let control = crate::compiler::SqlCompileControl::unbounded();
-
-        let mut visitor = ContractLoweringVisitor::new(
-            version(),
-            dop(),
-            None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap();
-        let sql_exchange = visitor.allocate_hash_scheme().unwrap();
-        let provider = visitor.lower_provider_hash_scheme(&read, &scheme).unwrap();
-        assert_ne!(provider.space, sql_exchange.space);
-        assert_ne!(provider.count.id, sql_exchange.count.id);
-
-        let mut drifted = scheme;
-        drifted.algorithm = PartitionHashAlgorithm::BucketCrc32V1;
-        assert!(matches!(
-            visitor.lower_provider_hash_scheme(&read, &drifted),
-            Err(ContractLoweringError::ProviderRead { detail })
-                if detail.contains("changes definition")
-        ));
-    }
-
-    #[test]
-    fn narrowed_integer_literal_uses_its_exact_checked_source_type() {
-        let output = column(1, "small", DataType::Int32, false);
-        let final_plan =
-            finish_for_test(&values(vec![output], vec![vec![literal_int32(7)]])).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root");
-        };
-        let expression = fragment
-            .root_expression(fragment.root(), rows[0][0])
-            .unwrap();
-        assert_eq!(expression.ty, ValueType::new(DataType::Int32, false));
-        let value = checked_constant_for_test(&final_plan, expression);
-        assert_eq!(value.value_type(), &expression.ty);
-        assert_eq!(value.try_i64().unwrap(), Some(7));
-    }
-
-    #[test]
-    fn values_materializes_the_analyzed_common_type_and_nullability() {
-        let output = column(1, "number", DataType::Float64, true);
-        let final_plan = finish_for_test(&values(
-            vec![output],
-            vec![vec![literal_int(7)], vec![literal_float(1.5)]],
-        ))
-        .unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root");
-        };
-        let first = fragment
-            .root_expression(fragment.root(), rows[0][0])
-            .unwrap();
-        assert_eq!(first.ty, ValueType::new(DataType::Float64, true));
-        let ContractExprKind::Cast {
-            expr: source,
-            target,
-            ..
-        } = &first.kind
-        else {
-            panic!("Int64 row requires an actual carrier conversion")
-        };
-        assert_eq!(target, &DataType::Float64);
-        let source = fragment.unit(root.id).unwrap().definition(*source).unwrap();
-        assert_eq!(source.ty, ValueType::new(DataType::Int64, false));
-        assert_eq!(
-            checked_constant_for_test(&final_plan, source)
-                .try_i64()
-                .unwrap(),
-            Some(7)
-        );
-        let second = fragment
-            .root_expression(fragment.root(), rows[1][0])
-            .unwrap();
-        assert_eq!(second.ty, ValueType::new(DataType::Float64, true));
-        let value = checked_constant_for_test(&final_plan, second);
-        assert_eq!(value.value_type(), &second.ty);
-        assert_eq!(value.try_f64_bits().unwrap(), Some(1.5_f64.to_bits()));
-    }
-
-    /// A NULL cell is typed by its column where it is lowered. Converting a
-    /// cell already lowered in its own type would replace it with a typed
-    /// NULL and leave the original definition in the arena, read by no
-    /// operator, which final validation refuses.
-    #[test]
-    fn values_null_cells_take_their_column_type_without_unread_definitions() {
-        let untyped_null = || TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Null),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Null, true),
-        };
-        let narrower_null = TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Null),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
-        };
-        let text = |value: &str| TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
-        };
-        let columns = vec![
-            column(1, "a", DataType::Int64, true),
-            column(2, "b", DataType::Float64, true),
-            column(3, "c", DataType::Utf8, true),
-            column(4, "d", DataType::Int64, true),
-        ];
-        let rows = vec![
-            vec![literal_int(1), untyped_null(), text("x"), literal_int(4)],
-            vec![
-                literal_int(2),
-                literal_int(3),
-                untyped_null(),
-                narrower_null,
-            ],
-            vec![
-                untyped_null(),
-                literal_float(4.5),
-                text("y"),
-                untyped_null(),
-            ],
-        ];
-        let null_cells = [(0, 1), (1, 2), (1, 3), (2, 0), (2, 3)];
-
-        // Finishing runs final validation, which refuses an arena definition
-        // no operator root reaches.
-        let final_plan = finish_for_test(&values(columns.clone(), rows)).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root");
-        };
-        for (row, column) in null_cells {
-            let expression = fragment
-                .root_expression(fragment.root(), rows[row][column])
-                .unwrap();
-            assert_eq!(
-                expression.ty,
-                ValueType::new(columns[column].value_type.data_type().clone(), true),
-                "row {row} column {column}"
-            );
-            let value = checked_constant_for_test(&final_plan, expression);
-            assert!(
-                value
-                    .is_null_observed(
-                        CompilePhase::Validate,
-                        &crate::compiler::SqlCompileControl::unbounded(),
-                    )
-                    .unwrap()
-            );
-        }
-    }
-
-    #[test]
-    fn completed_plan_freezes_costs_as_node_annotations() {
-        let output = column(1, "number", DataType::Int64, false);
-        let mut plan = values(vec![output], vec![vec![literal_int(7)]]);
-        plan.stats.output_row_count = 3.0;
-        plan.stats.cost_estimate = Some(PlannerCostEstimate {
-            cpu_cost: 1.0,
-            memory_cost: 2.0,
-            network_cost: 4.0,
-        });
-
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let annotation = final_plan
-            .annotations()
-            .iter()
-            .find(|annotation| {
-                annotation.subject
-                    == novarocks_physical_plan::AnnotationSubject::Node(
-                        ROOT_FRAGMENT_ID,
-                        fragment.root(),
-                    )
-            })
-            .expect("root cost annotation");
-
-        assert_eq!(annotation.key.as_ref(), "optimizer.statistics");
-        assert_eq!(
-            annotation.value.as_ref(),
-            "rows=3, cpu=1, memory=2, network=4"
-        );
-    }
-
-    #[test]
-    fn filter_preserves_repeated_input_occurrences_and_display_names() {
-        let input = column(1, "number", DataType::Int64, false);
-        let repeated_project = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "first".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "second".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                ],
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone(), input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let filter = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Filter(PlanFilterNode {
-                predicate: crate::common::binary_operator::test_operator(
-                    crate::common::BinOp::Gt,
-                    column_ref(&input),
-                    literal_int(0),
-                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                ),
-            }),
-            children: vec![repeated_project],
-            output_columns: vec![input.clone(), input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&filter).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        assert_eq!(root.output.columns[0], root.output.columns[1]);
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[0].name.as_ref(),
-            "number"
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[1].name.as_ref(),
-            "number"
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[0].alias.as_deref(),
-            Some("first")
-        );
-        assert_eq!(
-            final_plan.result_port().unwrap().fields[1].alias.as_deref(),
-            Some("second")
-        );
-    }
-
-    #[test]
-    fn unpivot_preserves_exact_mapping_constants_and_budget() {
-        let passthrough_input = column(1, "tenant", DataType::Int64, false);
-        let value_input = column(2, "metric", DataType::Int64, true);
-        let passthrough_output = column(3, "tenant_out", DataType::Int64, false);
-        let value_output = column(4, "metric_value", DataType::Int64, true);
-        let literal_output = column(5, "metric_name", DataType::Utf8, false);
-        let child = values(
-            vec![passthrough_input.clone(), value_input.clone()],
-            vec![vec![
-                literal_int(7),
-                TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::Null),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int64,
-                        true,
-                    ),
-                },
-            ]],
-        );
-        let payload = PlanUnpivotNode::try_new(
-            &child.output_columns,
-            vec![PlanUnpivotPassthroughColumn {
-                input_column_id: passthrough_input.column_id,
-                output_column_id: passthrough_output.column_id,
-            }],
-            value_output.column_id,
-            vec![literal_output.column_id],
-            vec![PlanUnpivotValueMapping {
-                input_value_column_id: value_input.column_id,
-                constants: vec![crate::analysis::UnpivotConstant::Scalar(TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::String("metric".to_string())),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Utf8,
-                        false,
-                    ),
-                })],
-            }],
-            vec![
-                passthrough_output.clone(),
-                value_output.clone(),
-                literal_output.clone(),
-            ],
-            512,
-            65_536,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Unpivot(payload),
-            children: vec![child],
-            output_columns: vec![passthrough_output, value_output, literal_output],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Unpivot { spec } = &root.kind else {
-            panic!("expected Unpivot");
-        };
-        assert_eq!(spec.max_output_rows, 512);
-        assert_eq!(spec.max_output_bytes, 65_536);
-        assert_eq!(spec.passthrough.len(), 1);
-        assert_eq!(spec.mappings.len(), 1);
-        assert!(matches!(
-            spec.mappings[0].constants[0],
-            ContractUnpivotConstant::Scalar(_)
-        ));
-    }
-
-    #[test]
-    fn unpivot_collection_producer_publishes_actual_checked_sources() {
-        let first = column(1, "first", DataType::Int64, false);
-        let second = column(2, "second", DataType::Int64, false);
-        let value_output = column(3, "value", DataType::Int64, false);
-        let list = crate::analysis::UnpivotConstant::Int32List(vec![7, -3]);
-        let map = crate::analysis::UnpivotConstant::Utf8Map(vec![
-            ("a".into(), "雪\0".into()),
-            ("z".into(), "tail".into()),
-        ]);
-        let list_output = column(4, "list", list.data_type(), true);
-        let map_output = column(5, "map", map.data_type(), false);
-        let child = values(
-            vec![first.clone(), second.clone()],
-            vec![vec![literal_int(1), literal_int(2)]],
-        );
-        let output_columns = vec![
-            value_output.clone(),
-            list_output.clone(),
-            map_output.clone(),
-        ];
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let payload = PlanUnpivotNode::try_new(
-            &child.output_columns,
-            vec![],
-            value_output.column_id,
-            vec![list_output.column_id, map_output.column_id],
-            vec![
-                PlanUnpivotValueMapping {
-                    input_value_column_id: first.column_id,
-                    constants: vec![list.clone(), map.clone()],
-                },
-                PlanUnpivotValueMapping {
-                    input_value_column_id: second.column_id,
-                    constants: vec![
-                        crate::analysis::UnpivotConstant::Scalar(TypedExpr {
-                            kind: ExprKind::Literal(LiteralValue::Null),
-                            value_type: ValueType::new(list.data_type(), true),
-                        }),
-                        map,
-                    ],
-                },
-            ],
-            output_columns.clone(),
-            512,
-            65_536,
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap();
-        let input = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Unpivot(payload),
-            children: vec![child],
-            output_columns,
-            stats: stats(),
-            probe_runtime_filters: vec![],
-        };
-        let plan = finish_for_test(&input).unwrap();
-        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let NodeKind::Unpivot { spec } = &fragment.nodes().get(&fragment.root()).unwrap().kind
-        else {
-            panic!("expected actual Unpivot");
-        };
-        assert!(
-            fragment
-                .values()
-                .get(&spec.literal_outputs[0])
-                .unwrap()
-                .ty
-                .nullable()
-        );
-        let ContractUnpivotConstant::Int32List(reference) = spec.mappings[0].constants[0] else {
-            panic!("expected checked list address");
-        };
-        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
-        let source = plan
-            .constants()
-            .resolve_source_observed(reference, &mut work)
-            .unwrap();
-        assert!(!source.value_type().nullable());
-        assert_eq!(source.pool().field().name(), "unpivot_literal");
-        let view = source
-            .int32_list_observed(CompilePhase::Validate, &control)
-            .unwrap()
-            .unwrap();
-        assert_eq!(view.len(), 2);
-        assert_eq!(view.item_observed(0, &mut work).unwrap(), Some(7));
-        assert_eq!(view.item_observed(1, &mut work).unwrap(), Some(-3));
-        for mapping in &spec.mappings {
-            let ContractUnpivotConstant::Utf8Map(reference) = mapping.constants[1] else {
-                panic!("expected checked map address");
-            };
-            let source = plan
-                .constants()
-                .resolve_source_observed(reference, &mut work)
-                .unwrap();
-            let view = source
-                .utf8_map_observed(CompilePhase::Validate, &control)
-                .unwrap()
-                .unwrap();
-            assert_eq!(view.len(), 2);
-            assert_eq!(
-                view.item_observed(0, &mut work).unwrap(),
-                (Some("a"), Some("雪\0"))
-            );
-            assert_eq!(
-                view.item_observed(1, &mut work).unwrap(),
-                (Some("z"), Some("tail"))
-            );
-        }
-        work.finish().unwrap();
-        assert!(matches!(
-            spec.mappings[1].constants[0],
-            ContractUnpivotConstant::Scalar(_)
-        ));
-    }
-
-    fn repeat_over_identity_aliases(
-        projected_columns: Vec<OutputColumn>,
-        keys: Vec<OutputColumn>,
-        sets: Vec<Vec<ColumnId>>,
-        grouping_ids: Vec<u64>,
-    ) -> PhysicalPlanNode {
-        let source = column(1, "source", DataType::Int64, false);
-        let project = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: projected_columns
-                    .iter()
-                    .map(|column| ProjectItem {
-                        expr: column_ref(&source),
-                        output_name: column.name.clone(),
-                        output_column_id: column.column_id,
-                    })
-                    .collect(),
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![source], vec![vec![literal_int(7)]])],
-            output_columns: projected_columns.clone(),
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let grouping = column(4, "grouping", DataType::Int64, false);
-        let mut output_columns = projected_columns;
-        for column in &mut output_columns {
-            if keys.iter().any(|key| key.column_id == column.column_id) {
-                column.value_type = column.value_type.with_nullable(true).unwrap();
-            }
-        }
-        output_columns.push(grouping.clone());
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
-                repeat_column_ref_list: sets
-                    .iter()
-                    .map(|set| {
-                        set.iter()
-                            .map(|id| {
-                                keys.iter()
-                                    .find(|key| key.column_id == *id)
-                                    .unwrap()
-                                    .name
-                                    .clone()
-                            })
-                            .collect()
-                    })
-                    .collect(),
-                repeat_column_ref_ids: sets,
-                grouping_ids,
-                all_rollup_columns: keys.iter().map(|key| key.name.clone()).collect(),
-                all_rollup_column_ids: keys.iter().map(|key| key.column_id).collect(),
-                grouping_key_aliases: Vec::new(),
-                grouping_fn_args: vec![(
-                    "grouping".to_string(),
-                    keys.iter().map(|key| key.name.clone()).collect(),
-                )],
-                grouping_fn_arg_ids: vec![keys.iter().map(|key| key.column_id).collect()],
-                grouping_fn_ids: vec![("grouping".to_string(), grouping.column_id)],
-                virtual_tuple_id: None,
-            }),
-            children: vec![project],
-            output_columns,
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        }
-    }
-
-    #[test]
-    fn repeat_keeps_original_input_and_repeated_alias_in_independent_null_domains() {
-        let source = column(1, "source", DataType::Int64, false);
-        let key = column(2, "key", DataType::Int64, false);
-        let plan = repeat_over_identity_aliases(
-            vec![source, key.clone(), key.clone()],
-            vec![key.clone()],
-            vec![vec![key.column_id], Vec::new()],
-            vec![0, 1],
-        );
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let repeat = fragment.nodes().get(&fragment.root()).unwrap();
-        let copied = fragment.nodes().get(&repeat.inputs[0]).unwrap();
-        let original = fragment.nodes().get(&copied.inputs[0]).unwrap();
-        assert!(matches!(copied.kind, NodeKind::Project { .. }));
-        assert_eq!(original.output.columns[0], original.output.columns[1]);
-        assert_eq!(original.output.columns[1], original.output.columns[2]);
-        assert_eq!(copied.output.columns[0], original.output.columns[0]);
-        assert_ne!(copied.output.columns[0], copied.output.columns[1]);
-        assert_eq!(copied.output.columns[1], copied.output.columns[2]);
-        assert_eq!(repeat.output.columns[0], copied.output.columns[0]);
-        assert_ne!(repeat.output.columns[1], copied.output.columns[1]);
-        assert_eq!(repeat.output.columns[1], repeat.output.columns[2]);
-        assert!(!fragment.values()[&repeat.output.columns[0]].ty.nullable());
-        assert!(fragment.values()[&repeat.output.columns[1]].ty.nullable());
-        assert!(matches!(
-            fragment.values()[&copied.output.columns[1]].origin,
-            ValueOrigin::Expr { node, .. } if node == copied.id
-        ));
-        let NodeKind::Repeat {
-            rollup_keys,
-            grouping_sets,
-            grouping_values,
-            grouping_outputs,
-        } = &repeat.kind
-        else {
-            panic!("expected Repeat");
-        };
-        assert_eq!(rollup_keys.as_ref(), &[copied.output.columns[1]]);
-        assert_eq!(grouping_sets[0].as_ref(), &[copied.output.columns[1]]);
-        assert!(grouping_sets[1].is_empty());
-        assert_eq!(
-            grouping_values.as_ref(),
-            &[(copied.output.columns[1], repeat.output.columns[1])]
-        );
-        assert_eq!(
-            grouping_outputs[0].arguments.as_ref(),
-            &[copied.output.columns[1]]
-        );
-    }
-
-    #[test]
-    fn repeat_same_source_keys_with_different_presence_have_independent_values() {
-        let source = column(1, "source", DataType::Int64, false);
-        let left = column(2, "left_key", DataType::Int64, false);
-        let right = column(3, "right_key", DataType::Int64, false);
-        let plan = repeat_over_identity_aliases(
-            vec![source, left.clone(), right.clone()],
-            vec![left.clone(), right.clone()],
-            vec![vec![left.column_id], vec![right.column_id], Vec::new()],
-            vec![1, 2, 3],
-        );
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let repeat = fragment.nodes().get(&fragment.root()).unwrap();
-        let copied = fragment.nodes().get(&repeat.inputs[0]).unwrap();
-        assert_ne!(copied.output.columns[0], copied.output.columns[1]);
-        assert_ne!(copied.output.columns[0], copied.output.columns[2]);
-        assert_ne!(copied.output.columns[1], copied.output.columns[2]);
-        assert_eq!(repeat.output.columns[0], copied.output.columns[0]);
-        assert_ne!(repeat.output.columns[1], repeat.output.columns[2]);
-        let NodeKind::Repeat {
-            grouping_sets,
-            grouping_values,
-            grouping_outputs,
-            ..
-        } = &repeat.kind
-        else {
-            panic!("expected Repeat");
-        };
-        assert_eq!(grouping_sets[0].as_ref(), &[copied.output.columns[1]]);
-        assert_eq!(grouping_sets[1].as_ref(), &[copied.output.columns[2]]);
-        assert!(grouping_sets[2].is_empty());
-        assert_eq!(
-            grouping_values.as_ref(),
-            &[
-                (copied.output.columns[1], repeat.output.columns[1]),
-                (copied.output.columns[2], repeat.output.columns[2])
-            ]
-        );
-        assert_eq!(
-            grouping_outputs[0].arguments.as_ref(),
-            &copied.output.columns[1..3]
-        );
-    }
-
-    #[test]
-    fn repeat_reuses_one_nullable_value_for_repeated_grouping_occurrences() {
-        let input = column(1, "k", DataType::Int64, false);
-        let repeated = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "k_first".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "k_second".to_string(),
-                        output_column_id: input.column_id,
-                    },
-                ],
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(1)]])],
-            output_columns: vec![input.clone(), input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let nullable_key = column(1, "k", DataType::Int64, true);
-        let grouping = column(2, "grouping", DataType::Int64, false);
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
-                repeat_column_ref_list: vec![vec!["k".to_string()], Vec::new()],
-                repeat_column_ref_ids: vec![vec![input.column_id], Vec::new()],
-                grouping_ids: vec![0, 1],
-                all_rollup_columns: vec!["k".to_string()],
-                all_rollup_column_ids: vec![input.column_id],
-                grouping_key_aliases: Vec::new(),
-                grouping_fn_args: vec![("grouping".to_string(), vec!["k".to_string()])],
-                grouping_fn_arg_ids: vec![vec![input.column_id]],
-                grouping_fn_ids: vec![("grouping".to_string(), grouping.column_id)],
-                virtual_tuple_id: None,
-            }),
-            children: vec![repeated],
-            output_columns: vec![nullable_key.clone(), nullable_key, grouping],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Repeat {
-            grouping_values,
-            grouping_outputs,
-            ..
-        } = &root.kind
-        else {
-            panic!("expected Repeat");
-        };
-        assert_eq!(root.output.columns[0], root.output.columns[1]);
-        assert_eq!(grouping_values.len(), 1);
-        assert_eq!(grouping_outputs.len(), 1);
-        assert!(matches!(
-            fragment.values().get(&root.output.columns[0]).unwrap().origin,
-            ValueOrigin::NullExtended { node, .. } if node == root.id
-        ));
-    }
-
-    #[test]
-    fn table_function_separates_outer_passthrough_from_relation_results() {
-        let outer = column(1, "outer", DataType::Int64, false);
-        let result = column(2, "item", DataType::Utf8View, true);
-        let result_types = [novarocks_functions::FunctionValueType::new(
-            DataType::Utf8View,
-            true,
-        )];
-        // Use the installed UNNEST owner and a real List input. An empty
-        // argument list or invented nonnullable relation is not its contract.
-        let args = vec![scalar_call(
-            "__array_literal",
-            vec![TypedExpr {
-                kind: ExprKind::Literal(LiteralValue::String("item".into())),
-                value_type: ValueType::new(DataType::Utf8View, false),
-            }],
-        )];
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let arguments = args
-            .iter()
-            .map(|argument| {
-                crate::analysis::function_argument(
-                    argument,
-                    crate::constant::test_constant_policy(),
-                    &control,
-                )
-                .unwrap()
-            })
-            .collect::<Vec<_>>();
-        let resolved = crate::functions::builtin_sql_function_catalog()
-            .resolve_table_binding("unnest", &arguments, &control)
-            .unwrap();
-        let binding = SqlFunctionBinding::from_plan(
-            crate::planner::BINDING_AUTHORITY,
-            resolved,
-            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-        );
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TableFunction(PlanTableFunctionNode {
-                function_name: "unnest".to_string(),
-                args,
-                binding,
-                output_columns: vec![result.clone()],
-                alias: None,
-                is_left_join: true,
-            }),
-            children: vec![values(vec![outer.clone()], vec![vec![literal_int(3)]])],
-            output_columns: vec![outer, result],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::TableFunction {
-            outputs,
-            left_outer,
-            function,
-            ..
-        } = &root.kind
-        else {
-            panic!("expected TableFunction");
-        };
-        assert!(*left_outer);
-        assert_eq!(function.result_types.as_ref(), result_types);
-        assert!(matches!(outputs[0], TableFunctionOutput::PassThrough(_)));
-        assert!(matches!(
-            outputs[1],
-            TableFunctionOutput::FunctionResult {
-                result_ordinal: 0,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn window_preserves_exact_function_order_and_frame() {
-        let input = column(1, "k", DataType::Int64, false);
-        let result = column(2, "rn", DataType::Int64, true);
-        let resolved = crate::functions::builtin_sql_function_catalog()
-            .resolve_window_binding(
-                "row_number",
-                &[],
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        let binding = SqlFunctionBinding::from_plan(
-            crate::planner::BINDING_AUTHORITY,
-            resolved,
-            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-        );
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Window(PlanWindowNode {
-                window_exprs: vec![WindowExpr {
-                    name: "row_number".to_string(),
-                    args: Vec::new(),
-                    distinct: false,
-                    binding: binding.clone(),
-                    function_order_by: Vec::new(),
-                    aggregate_binding: None,
-                    partition_by: Vec::new(),
-                    order_by: vec![sort_item(&input, false, true)],
-                    window_frame: Some(crate::analysis::WindowFrame {
-                        frame_type: crate::analysis::WindowFrameType::Rows,
-                        start: crate::analysis::WindowBound::UnboundedPreceding,
-                        end: crate::analysis::WindowBound::CurrentRow,
-                    }),
-                    result_type: DataType::Int64,
-                    output_name: result.name.clone(),
-                    output_column_id: result.column_id,
-                    ignore_nulls: false,
-                }],
-                output_columns: vec![input.clone(), result.clone()],
-            }),
-            children: vec![values(vec![input], vec![vec![literal_int(9)]])],
-            output_columns: vec![column(1, "k", DataType::Int64, false), result],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&plan).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Window(spec) = &root.kind else {
-            panic!("expected Window");
-        };
-        let sort = fragment.nodes().get(&root.inputs[0]).unwrap();
-        assert!(matches!(
-            &sort.kind,
-            NodeKind::Sort {
-                mode: SortMode::Global,
-                order_by,
-            } if order_by.len() == 1
-        ));
-        assert_eq!(spec.order_by.len(), 1);
-        assert_eq!(spec.order_by[0].direction, SortDirection::Descending);
-        assert_eq!(spec.order_by[0].null_ordering, NullOrdering::First);
-        let novarocks_physical_plan::WindowCallSpec {
-            binding: function,
-            frame,
-            ..
-        } = &spec.calls[0];
-        assert_eq!(function.function_id, binding.function_id);
-        assert!(matches!(
-            frame,
-            Some(ContractWindowFrame {
-                units: WindowFrameUnits::Rows,
-                start: ContractWindowBound::UnboundedPreceding,
-                end: ContractWindowBound::CurrentRow,
-                ..
-            })
-        ));
-    }
-
-    #[test]
-    fn relational_nodes_reject_inexact_identity_and_mapping_facts() {
-        let input = column(1, "k", DataType::Int64, false);
-
-        let unpivot_output = column(2, "value", DataType::Int64, false);
-        let unpivot = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Unpivot(PlanUnpivotNode {
-                passthrough_columns: Vec::new(),
-                value_output_column_id: unpivot_output.column_id,
-                literal_output_column_ids: Vec::new(),
-                value_mappings: vec![PlanUnpivotValueMapping {
-                    input_value_column_id: ColumnId::new_for_test(99),
-                    constants: Vec::new(),
-                }],
-                output_columns: vec![unpivot_output.clone()],
-                max_output_rows: 1,
-                max_output_bytes: 1,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(1)]])],
-            output_columns: vec![unpivot_output],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        assert!(matches!(
-            lower_final_physical_plan(
-                &unpivot,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            ),
-            Err(ContractLoweringError::InvalidUnpivot { .. })
-        ));
-
-        let repeat = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Repeat(PlanRepeatNode {
-                repeat_column_ref_list: vec![vec!["k".to_string()]],
-                repeat_column_ref_ids: vec![vec![input.column_id]],
-                grouping_ids: vec![1],
-                all_rollup_columns: vec!["k".to_string()],
-                all_rollup_column_ids: vec![input.column_id],
-                grouping_key_aliases: Vec::new(),
-                grouping_fn_args: Vec::new(),
-                grouping_fn_arg_ids: Vec::new(),
-                grouping_fn_ids: Vec::new(),
-                virtual_tuple_id: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(1)]])],
-            output_columns: vec![input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        assert!(matches!(
-            lower_final_physical_plan(
-                &repeat,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            ),
-            Err(ContractLoweringError::InvalidRepeat { .. })
-        ));
-
-        let table_result = column(3, "item", DataType::Int64, false);
-        let scalar_binding = crate::analysis::test_function_binding(
-            "not_a_table_function",
-            &[],
-            DataType::Int64,
-            false,
-            novarocks_functions::FunctionVolatility::Immutable,
-        );
-        let table_function = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TableFunction(PlanTableFunctionNode {
-                function_name: "not_a_table_function".to_string(),
-                args: Vec::new(),
-                binding: scalar_binding.clone(),
-                output_columns: vec![table_result.clone()],
-                alias: None,
-                is_left_join: false,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(1)]])],
-            output_columns: vec![input.clone(), table_result],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        assert!(matches!(
-            lower_final_physical_plan(
-                &table_function,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            ),
-            Err(ContractLoweringError::InvalidTableFunction { .. })
-        ));
-
-        let window_result = column(4, "rn", DataType::Int64, false);
-        let window = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Window(PlanWindowNode {
-                window_exprs: vec![WindowExpr {
-                    name: "not_a_window_function".to_string(),
-                    args: Vec::new(),
-                    distinct: false,
-                    binding: scalar_binding,
-                    function_order_by: Vec::new(),
-                    aggregate_binding: None,
-                    partition_by: Vec::new(),
-                    order_by: Vec::new(),
-                    window_frame: None,
-                    result_type: DataType::Int64,
-                    output_name: window_result.name.clone(),
-                    output_column_id: window_result.column_id,
-                    ignore_nulls: false,
-                }],
-                output_columns: vec![input.clone(), window_result.clone()],
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(1)]])],
-            output_columns: vec![input, window_result],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        assert!(matches!(
-            lower_final_physical_plan(
-                &window,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            ),
-            Err(ContractLoweringError::InvalidWindow { .. })
-        ));
-    }
-
-    #[test]
-    fn malformed_change_event_expand_fails_closed() {
-        let unsupported = PhysicalPlanNode {
-            kind: PhysicalPlanKind::ChangeEventExpand(DistributedChangeEventExpandNode {
-                events: Vec::new(),
-                output_columns: Vec::new(),
-                effect_column_id: ColumnId::new_for_test(1),
-            }),
-            children: Vec::new(),
-            output_columns: Vec::new(),
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        assert!(
-            lower_final_physical_plan(
-                &unsupported,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn hash_join_unknown_distribution_fails_closed() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let hash_join = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Unknown,
-            None,
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            values(vec![right.clone()], vec![vec![literal_int(1)]]),
-            vec![left, right],
-        );
-        assert!(matches!(
-            lower_final_physical_plan(
-                &hash_join,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            )
-            .err()
-            .expect("unknown distribution must fail"),
-            ContractLoweringError::MissingPlannerFact {
-                node: "HashJoin",
-                fact: "exact distribution mode",
-            }
-        ));
-    }
-
-    #[test]
-    fn json_join_rejects_raw_and_unprepared_frozen_key_positions() {
-        use novarocks_scalar_types::{JoinKeyMatch, ValueLogicalType};
-
-        for (carrier, domain, match_relation, reason) in [
-            (
-                DataType::LargeBinary,
-                ValueLogicalType::Json,
-                JoinKeyMatch::Grouping,
-                "JSON hash matching requires prepared keys",
-            ),
-            (
-                DataType::BinaryView,
-                ValueLogicalType::Physical,
-                JoinKeyMatch::JsonCanonical,
-                "ordinary JSON hash matching requires two private prepared key positions",
-            ),
-        ] {
-            let mut left = column(1, "left_key", carrier.clone(), false);
-            left.value_type =
-                ValueType::try_with_logical_type(carrier.clone(), false, domain).unwrap();
-            let mut right = column(2, "right_key", carrier.clone(), false);
-            right.value_type = left.value_type.clone();
-            let visible = column(3, "payload", DataType::Int64, false);
-            let mut plan = hash_join(
-                crate::common::JoinKind::Inner,
-                PhysicalHashJoinBuildSide::Right,
-                SqlJoinDistribution::Singleton,
-                Some(JoinExecutionMode::Singleton),
-                values(vec![left, visible.clone()], vec![]),
-                values(vec![right], vec![]),
-                vec![visible],
-            );
-            let PhysicalPlanKind::HashJoin(join) = &mut plan.kind else {
-                unreachable!();
-            };
-            join.condition.keys_mut()[0].match_relation = match_relation;
-            let error = lower_final_physical_plan(
-                &plan,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .err()
-            .expect("hash join must reject false JSON key claims");
-            assert!(error.to_string().contains(reason), "{error}");
-        }
-    }
-
-    #[test]
-    fn colocated_hash_join_requires_matching_bucket_proof() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let hash_join = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Colocate,
-            Some(JoinExecutionMode::Colocate),
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            values(vec![right.clone()], vec![vec![literal_int(1)]]),
-            vec![left, right],
-        );
-        assert!(matches!(
-            lower_final_physical_plan(
-                &hash_join,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            )
-            .err()
-            .expect("colocate without bucket proof must fail"),
-            ContractLoweringError::MissingPlannerFact {
-                node: "HashJoin",
-                fact: "matching key-aligned bucket partition schemes on both inputs",
-            }
-        ));
-    }
-
-    #[test]
-    fn broadcast_hash_join_uses_an_explicit_build_exchange() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let hash_join = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Broadcast,
-            Some(JoinExecutionMode::Broadcast),
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            redistribute(
-                values(vec![right.clone()], vec![vec![literal_int(1)]]),
-                RedistributeMode::Broadcast,
-            ),
-            vec![left, right],
-        );
-        let final_plan = finish_for_test(&hash_join).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        assert!(matches!(
-            root.kind,
-            NodeKind::HashJoin {
-                build_side: ContractJoinSide::Right,
-                distribution: ContractJoinDistribution::BroadcastBuild,
-                ..
-            }
-        ));
-        assert!(final_plan.edges().values().any(|edge| {
-            edge.partitioning.destination == Distribution::Broadcast
-                && edge.partitioning.destination_multiplicity == RowMultiplicity::Replicated
-        }));
-    }
-
-    #[test]
-    fn broadcast_hash_join_accepts_replication_preserved_by_project_and_filter() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        for exchanged in [true, false] {
-            let source = values(vec![right.clone()], vec![vec![literal_int(1)]]);
-            let source = if exchanged {
-                redistribute(source, RedistributeMode::Broadcast)
-            } else {
-                source
-            };
-            let filtered = PhysicalPlanNode {
-                kind: PhysicalPlanKind::Filter(PlanFilterNode {
-                    predicate: literal_bool(true),
-                }),
-                children: vec![source],
-                output_columns: vec![right.clone()],
-                stats: stats(),
-                probe_runtime_filters: Vec::new(),
-            };
-            let projected = PhysicalPlanNode {
-                kind: PhysicalPlanKind::Project(PlanProjectNode {
-                    items: vec![ProjectItem {
-                        expr: column_ref(&right),
-                        output_name: right.name.clone(),
-                        output_column_id: right.column_id,
-                    }],
-                    output_qualifier: None,
-                }),
-                children: vec![filtered],
-                output_columns: vec![right.clone()],
-                stats: stats(),
-                probe_runtime_filters: Vec::new(),
-            };
-            let joined = hash_join(
-                crate::common::JoinKind::Inner,
-                PhysicalHashJoinBuildSide::Right,
-                SqlJoinDistribution::Broadcast,
-                Some(JoinExecutionMode::Broadcast),
-                values(vec![left.clone()], vec![vec![literal_int(1)]]),
-                projected,
-                vec![left.clone(), right.clone()],
-            );
-            if exchanged {
-                let plan = finish_for_test(&joined).unwrap();
-                let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
-                let root = &fragment.nodes()[&fragment.root()];
-                assert_eq!(
-                    root.required_inputs[1].distribution,
-                    Distribution::Broadcast
-                );
-                assert_eq!(
-                    root.required_inputs[1].row_multiplicity,
-                    RowMultiplicity::Replicated
-                );
-                assert_eq!(
-                    root.required_inputs[0].row_multiplicity,
-                    RowMultiplicity::SingleCopy
-                );
-                assert!(plan.edges().values().any(|edge| {
-                    edge.partitioning.destination == Distribution::Broadcast
-                        && edge.partitioning.destination_multiplicity == RowMultiplicity::Replicated
-                }));
-            } else {
-                assert!(
-                    matches!(
-                        finish_for_test(&joined),
-                        Err(ContractLoweringError::PropertyRequirementUnsatisfied {
-                            node: "HashJoin",
-                            ..
-                        })
-                    ),
-                    "the planner's Broadcast mode cannot manufacture replication"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn shuffle_hash_join_allocates_one_shared_key_aligned_scheme() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let hash_join = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Shuffle,
-            Some(JoinExecutionMode::Partitioned),
-            redistribute(
-                values(vec![left.clone()], vec![vec![literal_int(1)]]),
-                RedistributeMode::Hash {
-                    cols: vec![left.column_id],
-                    source: crate::planner::physical::HashSource::ShuffleJoin,
-                },
-            ),
-            redistribute(
-                values(vec![right.clone()], vec![vec![literal_int(1)]]),
-                RedistributeMode::Hash {
-                    cols: vec![right.column_id],
-                    source: crate::planner::physical::HashSource::ShuffleJoin,
-                },
-            ),
-            vec![left, right],
-        );
-        let final_plan = finish_for_test(&hash_join).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::HashJoin {
-            distribution: ContractJoinDistribution::Partitioned,
-            ..
-        } = &root.kind
-        else {
-            panic!("expected partitioned hash join")
-        };
-        let left_scheme = match &root.required_inputs[0].distribution {
-            Distribution::Hash { scheme, .. } => scheme,
-            other => panic!("expected left hash distribution, got {other:?}"),
-        };
-        let right_scheme = match &root.required_inputs[1].distribution {
-            Distribution::Hash { scheme, .. } => scheme,
-            other => panic!("expected right hash distribution, got {other:?}"),
-        };
-        assert_eq!(left_scheme, right_scheme);
-    }
-
-    #[test]
-    fn shared_shuffle_imports_preserve_hidden_join_key_display_names() {
-        for kind in [
-            crate::common::JoinKind::Inner,
-            crate::common::JoinKind::LeftOuter,
-            crate::common::JoinKind::LeftSemi,
-            crate::common::JoinKind::LeftAnti,
-        ] {
-            let left = column(1, "l.k", DataType::Int64, false);
-            let right = column(2, "r.k", DataType::Int64, false);
-            let mut output = vec![left.clone()];
-            if matches!(
-                kind,
-                crate::common::JoinKind::Inner | crate::common::JoinKind::LeftOuter
-            ) {
-                let mut visible_right = right.clone();
-                visible_right.value_type = visible_right
-                    .value_type
-                    .with_nullable(kind == crate::common::JoinKind::LeftOuter)
-                    .unwrap();
-                output.push(visible_right);
-            }
-            let plan = hash_join(
-                kind,
-                PhysicalHashJoinBuildSide::Right,
-                SqlJoinDistribution::Shuffle,
-                Some(JoinExecutionMode::Partitioned),
-                redistribute(
-                    values(vec![left.clone()], vec![vec![literal_int(1)]]),
-                    RedistributeMode::Hash {
-                        cols: vec![left.column_id],
-                        source: crate::planner::physical::HashSource::ShuffleJoin,
-                    },
-                ),
-                redistribute(
-                    values(vec![right.clone()], vec![vec![literal_int(1)]]),
-                    RedistributeMode::Hash {
-                        cols: vec![right.column_id],
-                        source: crate::planner::physical::HashSource::ShuffleJoin,
-                    },
-                ),
-                output,
-            );
-            let completed = finish_for_test(&plan).unwrap();
-            let text = crate::explain::completed_tree::render_completed_plan_tree(
-                &completed,
-                crate::explain::ExplainLevel::Verbose,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap()
-            .join("\n");
-            assert!(text.contains("eq: [l.k = r.k]"), "{kind:?}: {text}");
-            // Check the import contract itself rather than just the final text:
-            // each new receiver identity carries exactly its sender's name.
-            for edge in completed.edges().values() {
-                for (source, destination) in edge.destination.receive_mapping.iter() {
-                    let name = |fragment, value| {
-                        completed
-                            .annotations()
-                            .iter()
-                            .find(|annotation| {
-                                annotation.subject
-                                    == novarocks_physical_plan::AnnotationSubject::Value(
-                                        fragment, value,
-                                    )
-                                    && annotation.key.as_ref() == "sql.display_name"
-                            })
-                            .map(|annotation| annotation.value.as_ref())
-                            .expect("named exchange value")
-                    };
-                    assert_eq!(
-                        name(edge.source.fragment, *source),
-                        name(edge.destination.fragment, *destination)
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn singleton_outer_hash_join_finishes_with_explicit_cast_expression_key() {
-        for kind in [
-            crate::common::JoinKind::RightOuter,
-            crate::common::JoinKind::FullOuter,
-        ] {
-            let left = column(1, "left_key", DataType::Int64, false);
-            let right = column(2, "right_key", DataType::Int32, false);
-            let mut output_left = left.clone();
-            output_left.value_type = output_left.value_type.with_nullable(true).unwrap();
-            let mut output_right = right.clone();
-            if kind == crate::common::JoinKind::FullOuter {
-                output_right.value_type = output_right.value_type.with_nullable(true).unwrap();
-            }
-            let mut hash_join = hash_join(
-                kind,
-                PhysicalHashJoinBuildSide::Right,
-                SqlJoinDistribution::Singleton,
-                Some(JoinExecutionMode::Singleton),
-                values(vec![left], vec![vec![literal_int(1)]]),
-                values(vec![right.clone()], vec![vec![literal_int32(1)]]),
-                vec![output_left, output_right],
-            );
-            let PhysicalPlanKind::HashJoin(join) = &mut hash_join.kind else {
-                unreachable!("hash_join fixture always constructs HashJoin")
-            };
-            join.condition.keys_mut()[0].right = TypedExpr {
-                kind: ExprKind::Cast {
-                    cast_mode: None,
-                    expr: novarocks_sql_parser::ast::AstBox::new(column_ref(&right)),
-                    target: DataType::Int64,
-                    decimal_overflow_policy:
-                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            };
-
-            let final_plan = finish_for_test(&hash_join).expect("singleton outer join must finish");
-            let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-            let root = fragment.nodes().get(&fragment.root()).unwrap();
-            assert!(matches!(
-                root.kind,
-                NodeKind::HashJoin {
-                    distribution: ContractJoinDistribution::Singleton,
-                    ..
-                }
-            ));
-            assert!(root.required_inputs.iter().all(|required| {
-                required.distribution == Distribution::Singleton
-                    && required.row_multiplicity == RowMultiplicity::SingleCopy
-            }));
-            assert_eq!(root.output_properties.distribution, Distribution::Singleton);
-            assert_eq!(
-                root.output_properties.row_multiplicity,
-                RowMultiplicity::SingleCopy
-            );
-        }
-    }
-
-    #[test]
-    fn singleton_right_outer_runtime_filter_finishes_with_exact_null_safe_witness() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let mut nullable_left = left.clone();
-        nullable_left.value_type = nullable_left.value_type.with_nullable(true).unwrap();
-        let mut hash_join = hash_join(
-            crate::common::JoinKind::RightOuter,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            values(vec![left], vec![vec![literal_int(1)]]),
-            values(vec![right.clone()], vec![vec![literal_int(1)]]),
-            vec![nullable_left, right],
-        );
-        attach_singleton_join_runtime_filter(&mut hash_join, 7, true, true);
-
-        let final_plan = finish_for_test(&hash_join).expect("runtime filter must finish");
-        let filter = final_plan
-            .runtime_filters()
-            .get(&RuntimeFilterId::new(8))
-            .expect("runtime filter minted one past the placement's own number");
-        assert!(matches!(
-            filter.domain,
-            RuntimeFilterDomain::Membership {
-                null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
-                ..
-            }
-        ));
-        assert!(matches!(
-            filter.producers[0].target,
-            RuntimeFilterProducerTarget::JoinBuildKey { .. }
-        ));
-        assert!(matches!(
-            filter.consumers[0].target,
-            RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-        ));
-        assert_eq!(
-            filter.consumers[0].activation,
-            RuntimeFilterConsumerActivation::BlockingSnapshot
-        );
-        assert_eq!(
-            filter.equality_witnesses[0].domain_side,
-            ContractJoinSide::Right
-        );
-    }
-
-    #[test]
-    fn runtime_filter_wait_cycle_downgrades_only_the_cyclic_consumer() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let nested_build = column(2, "nested_build", DataType::Int64, false);
-        let outer_probe = column(3, "outer_probe", DataType::Int64, false);
-        let inner = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            values(vec![nested_build.clone()], vec![vec![literal_int(2)]]),
-            vec![left.clone(), nested_build.clone()],
-        );
-        let outer = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Left,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            inner,
-            values(vec![outer_probe.clone()], vec![vec![literal_int(3)]]),
-            vec![left, nested_build, outer_probe],
-        );
-        let plan = finish_for_test(&outer).expect("nested singleton joins must finish");
-        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let outer_node = fragment.nodes().get(&fragment.root()).unwrap();
-        let inner_node = fragment.nodes().get(&outer_node.inputs[0]).unwrap();
-        let filter_id = RuntimeFilterId::new(44);
-        let witness = RuntimeFilterWitnessId::new(44);
-        let equality = RuntimeFilterEqualityWitnessId::new(44);
-        let mut filters = vec![RuntimeFilter {
-            id: filter_id,
-            kind: RuntimeFilterKind::InList,
-            domain: RuntimeFilterDomain::Membership {
-                ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
-                null_semantics: RuntimeFilterNullSemantics::NeverMatches,
-            },
-            lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-            reduction: RuntimeFilterReduction::SetUnion,
-            availability_coverage: leaf_runtime_filter_witness(witness),
-            terminal_coverage: leaf_runtime_filter_witness(witness),
-            equality_witnesses: Box::default(),
-            producers: Box::from([RuntimeFilterProducer {
-                witness,
-                endpoint: RuntimeFilterEndpoint {
-                    fragment: ROOT_FRAGMENT_ID,
-                    node: outer_node.id,
-                    values: Box::from([inner_node.output.columns[0]]),
-                },
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                    input_ordinal: 0,
-                },
-                contribution_kinds: Box::default(),
-                completion: RuntimeFilterCompletion::ProducerClosed,
-                progress: RuntimeFilterProducerProgress {
-                    build_edges: Box::default(),
-                    non_build_edges: Box::default(),
-                },
-                target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-            }]),
-            consumers: Box::from([RuntimeFilterConsumer {
-                endpoint: RuntimeFilterEndpoint {
-                    fragment: ROOT_FRAGMENT_ID,
-                    node: inner_node.id,
-                    values: Box::from([inner_node.output.columns[0]]),
-                },
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput {
-                    input_ordinal: 0,
-                },
-                capabilities: Box::default(),
-                activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-                target: RuntimeFilterConsumerTarget::JoinProbeKey { equality },
-            }]),
-            policy: RuntimeFilterPolicy {
-                max_contribution_bytes: 1024,
-                max_artifact_bytes: 4096,
-                deadline_ms: 30_000,
-                max_retries: 3,
-            },
-        }];
-
-        resolve_runtime_filter_activations(&mut filters, plan.fragments(), plan.edges()).unwrap();
-
-        assert_eq!(
-            filters[0].consumers[0].activation,
-            RuntimeFilterConsumerActivation::StartUnfilteredThenApplyComplete {
-                late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-            }
-        );
-    }
-
-    #[test]
-    fn runtime_filter_producer_without_probe_witness_fails_before_publication() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let mut hash_join = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            values(vec![right.clone()], vec![vec![literal_int(1)]]),
-            vec![left, right],
-        );
-        attach_singleton_join_runtime_filter(&mut hash_join, 9, false, false);
-
-        assert!(matches!(
-            finish_for_test(&hash_join),
-            Err(ContractLoweringError::InvalidRuntimeFilter { id: 9, detail })
-                if detail == "producer has no static consumer witness"
-        ));
-    }
-
-    fn assert_runtime_filter_attachments_match_endpoints(plan: &PhysicalPlan) {
-        let actual = plan
-            .fragments()
-            .values()
-            .flat_map(|fragment| {
-                fragment
-                    .runtime_filters()
-                    .iter()
-                    .map(move |filter| (fragment.id(), *filter))
-            })
-            .collect::<BTreeSet<_>>();
-        let expected = plan
-            .runtime_filters()
-            .values()
-            .flat_map(|filter| {
-                filter
-                    .producers
-                    .iter()
-                    .map(|producer| producer.endpoint.fragment)
-                    .chain(
-                        filter
-                            .consumers
-                            .iter()
-                            .map(|consumer| consumer.endpoint.fragment),
-                    )
-                    .map(move |fragment| (fragment, filter.id))
-            })
-            .collect::<BTreeSet<_>>();
-        assert_eq!(actual, expected);
-    }
-
-    #[test]
-    fn runtime_filter_non_scan_occurrence_does_not_attach_an_unbound_fragment() {
-        let probe_column = column(1, "probe", DataType::Int64, false);
-        let build_column = column(2, "build", DataType::Int64, false);
-        let mut probe = redistribute(
-            values(vec![probe_column.clone()], vec![vec![literal_int(9)]]),
-            RedistributeMode::Gather,
-        );
-        probe.children[0].probe_runtime_filters.push(
-            crate::planner::physical::runtime_filter::RuntimeFilterProbeIntent {
-                filter_id: 91,
-                probe_expr: column_ref(&probe_column),
-            },
-        );
-        let mut join = hash_join(
-            crate::common::JoinKind::Inner,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            probe,
-            values(vec![build_column.clone()], vec![vec![literal_int(9)]]),
-            vec![probe_column, build_column],
-        );
-        attach_singleton_join_runtime_filter(&mut join, 91, false, true);
-        let plan = finish_for_test(&join).expect("legacy occurrences must not invent endpoints");
-        let filter = &plan.runtime_filters()[&RuntimeFilterId::new(92)];
-        assert_eq!(filter.consumers.len(), 1);
-        assert!(matches!(
-            filter.consumers[0].target,
-            RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-        ));
-        assert_runtime_filter_attachments_match_endpoints(&plan);
-        assert!(
-            plan.fragments()
-                .values()
-                .any(|fragment| fragment.runtime_filters().is_empty())
-        );
-    }
-
-    #[test]
-    fn hash_probe_after_topn_freezes_at_the_producing_join_input() {
-        for has_residual in [false, true] {
-            let left_key = column(1, "probe_key", DataType::Int64, false);
-            let right_key = column(2, "build_key", DataType::Int64, false);
-            let probe = PhysicalPlanNode {
-                kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-                    items: vec![sort_item(&left_key, true, false)],
-                    limit: Some(1),
-                    offset: None,
-                    phase: SqlTopNPhase::Final,
-                    is_split: false,
-                }),
-                children: vec![values(
-                    vec![left_key.clone()],
-                    vec![vec![literal_int(1)], vec![literal_int(2)]],
-                )],
-                output_columns: vec![left_key.clone()],
-                stats: stats(),
-                probe_runtime_filters: Vec::new(),
-            };
-            let mut join = hash_join(
-                crate::common::JoinKind::Inner,
-                PhysicalHashJoinBuildSide::Right,
-                SqlJoinDistribution::Singleton,
-                Some(JoinExecutionMode::Singleton),
-                probe,
-                values(vec![right_key.clone()], vec![vec![literal_int(2)]]),
-                vec![left_key.clone(), right_key.clone()],
-            );
-            if has_residual {
-                let PhysicalPlanKind::HashJoin(hash) = &mut join.kind else {
-                    unreachable!();
-                };
-                let novarocks_physical_plan::HashJoinCondition::Ordinary { residual, .. } =
-                    &mut hash.condition
-                else {
-                    unreachable!();
-                };
-                *residual = Some(crate::common::binary_operator::test_operator(
-                    crate::common::BinOp::Lt,
-                    column_ref(&left_key),
-                    column_ref(&right_key),
-                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                ));
-            }
-            crate::planner::physical::runtime_filter_placement::place_runtime_filters_for_compiled_test(
-                &mut join,
-                &crate::optimizer::options::SessionOptimizerSettings::default(),
-            );
-            assert_eq!(join.probe_runtime_filters.len(), 1);
-            assert!(join.children[0].probe_runtime_filters.is_empty());
-            assert!(
-                join.children[0].children[0]
-                    .probe_runtime_filters
-                    .is_empty()
-            );
-
-            let plan = finish_for_test(&join).expect("an exact join-probe runtime-filter package");
-            let mut filters = plan.runtime_filters().values();
-            let filter = filters.next().expect("the build admits a runtime filter");
-            assert!(filters.next().is_none());
-            let [consumer] = filter.consumers.as_ref() else {
-                panic!("only the producing join may filter the probe");
-            };
-            let producer = &filter.producers[0];
-            assert_eq!(consumer.endpoint.fragment, producer.endpoint.fragment);
-            assert_eq!(consumer.endpoint.node, producer.endpoint.node);
-            assert_eq!(
-                consumer.apply_point,
-                novarocks_physical_plan::RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 }
-            );
-            assert!(matches!(
-                consumer.target,
-                RuntimeFilterConsumerTarget::JoinProbeKey { .. }
-            ));
-            let fragment = &plan.fragments()[&consumer.endpoint.fragment];
-            let join = &fragment.nodes()[&consumer.endpoint.node];
-            let probe = &fragment.nodes()[&join.inputs[0]];
-            assert!(matches!(probe.kind, NodeKind::TopN { .. }));
-            assert_runtime_filter_attachments_match_endpoints(&plan);
-        }
-    }
-
-    #[test]
-    fn runtime_filter_placement_preserves_mixed_scan_and_join_consumers() {
-        let build = PendingRuntimeFilterBuild::Join {
-            fragment: FragmentId::new(10),
-            node: NodeId::new(2),
-            key_ordinal: 0,
-            build_side: ContractJoinSide::Right,
-            execution_mode: JoinExecutionMode::Singleton,
-            build_value: ValueId::new(1),
-            probe_value: ValueId::new(2),
-            null_semantics: RuntimeFilterNullSemantics::NeverMatches,
-        };
-        let scan = PendingRuntimeFilterProbe {
-            fragment: FragmentId::new(11),
-            node: NodeId::new(3),
-            value: ValueId::new(4),
-            scan_source: true,
-        };
-        let occurrence = PendingRuntimeFilterProbe {
-            fragment: FragmentId::new(12),
-            node: NodeId::new(5),
-            value: ValueId::new(6),
-            scan_source: false,
-        };
-        let placement = runtime_filter_placement(9, &build, &[scan, scan, occurrence]).unwrap();
-        assert_eq!(placement.producer_fragment, FragmentId::new(10));
-        assert!(matches!(placement.consumers.as_slice(), [
-            PendingRuntimeFilterConsumerPlacement::Scan(probe),
-            PendingRuntimeFilterConsumerPlacement::JoinProbe,
-        ] if (probe.fragment, probe.node, probe.value) == (scan.fragment, scan.node, scan.value)));
-        let scan_only = runtime_filter_placement(9, &build, &[scan]).unwrap();
-        assert!(matches!(
-            scan_only.consumers.as_slice(),
-            [PendingRuntimeFilterConsumerPlacement::Scan(_)]
-        ));
-    }
-
-    #[test]
-    fn right_semi_and_anti_hash_joins_preserve_explicit_left_build_side() {
-        for kind in [
-            crate::common::JoinKind::RightSemi,
-            crate::common::JoinKind::RightAnti,
-        ] {
-            let left = column(1, "left_key", DataType::Int64, false);
-            let right = column(2, "right_key", DataType::Int64, false);
-            let hash_join = hash_join(
-                kind,
-                PhysicalHashJoinBuildSide::Left,
-                SqlJoinDistribution::Shuffle,
-                Some(JoinExecutionMode::Partitioned),
-                redistribute(
-                    values(vec![left.clone()], vec![vec![literal_int(1)]]),
-                    RedistributeMode::Hash {
-                        cols: vec![left.column_id],
-                        source: crate::planner::physical::HashSource::ShuffleJoin,
-                    },
-                ),
-                redistribute(
-                    values(vec![right.clone()], vec![vec![literal_int(1)]]),
-                    RedistributeMode::Hash {
-                        cols: vec![right.column_id],
-                        source: crate::planner::physical::HashSource::ShuffleJoin,
-                    },
-                ),
-                vec![right],
-            );
-            let final_plan = finish_for_test(&hash_join).unwrap();
-            let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-            let root = fragment.nodes().get(&fragment.root()).unwrap();
-            assert!(matches!(
-                root.kind,
-                NodeKind::HashJoin {
-                    build_side: ContractJoinSide::Left,
-                    ..
-                }
-            ));
-        }
-    }
-
-    #[test]
-    fn right_outer_left_build_keeps_source_output_and_null_extends_empty_target() {
-        let target = column(1, "target_key", DataType::Int64, false);
-        let source = column(2, "source_key", DataType::Int64, false);
-        let nullable_target = column(1, "target_key", DataType::Int64, true);
-        let joined = hash_join(
-            crate::common::JoinKind::RightOuter,
-            PhysicalHashJoinBuildSide::Left,
-            SqlJoinDistribution::Singleton,
-            Some(JoinExecutionMode::Singleton),
-            values(vec![target], Vec::new()),
-            values(
-                vec![source.clone()],
-                vec![vec![literal_int(7)], vec![literal_int(7)]],
-            ),
-            vec![nullable_target, source],
-        );
-        let plan = finish_for_test(&joined).unwrap();
-        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::HashJoin {
-            kind,
-            build_side,
-            null_extended,
-            ..
-        } = &root.kind
-        else {
-            panic!("expected hash join")
-        };
-        assert_eq!(*kind, ContractJoinKind::RightOuter);
-        assert_eq!(*build_side, ContractJoinSide::Left);
-        assert_eq!(null_extended.len(), 1);
-        assert_eq!(root.output.columns.len(), 2);
-        assert_eq!(root.output.columns[0], null_extended[0]);
-        assert!(fragment.values()[&root.output.columns[0]].ty.nullable());
-        assert!(!fragment.values()[&root.output.columns[1]].ty.nullable());
-        assert!(
-            matches!(fragment.values()[&null_extended[0]].origin, ValueOrigin::NullExtended { node, .. } if node == root.id)
-        );
-        assert!(plan.runtime_filters().is_empty());
-    }
-
-    #[test]
-    fn left_outer_hash_join_defines_a_new_nullable_right_value() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let nullable_right = column(2, "right_key", DataType::Int64, true);
-        let hash_join = hash_join(
-            crate::common::JoinKind::LeftOuter,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Broadcast,
-            Some(JoinExecutionMode::Broadcast),
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            redistribute(
-                values(vec![right], vec![vec![literal_int(1)]]),
-                RedistributeMode::Broadcast,
-            ),
-            vec![left, nullable_right],
-        );
-        let final_plan = finish_for_test(&hash_join).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::HashJoin { null_extended, .. } = &root.kind else {
-            panic!("expected hash join")
-        };
-        assert_eq!(null_extended.len(), 1);
-        let definition = fragment.values().get(&null_extended[0]).unwrap();
-        assert!(definition.ty.nullable());
-        assert!(matches!(
-            definition.origin,
-            ValueOrigin::NullExtended { node, .. } if node == root.id
-        ));
-    }
-
-    #[test]
-    fn late_case_and_cast_preserve_outer_join_source_nullability() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let nullable_right = column(2, "right_key", DataType::Int64, true);
-        let joined = hash_join(
-            crate::common::JoinKind::LeftOuter,
-            PhysicalHashJoinBuildSide::Right,
-            SqlJoinDistribution::Broadcast,
-            Some(JoinExecutionMode::Broadcast),
-            values(vec![left.clone()], vec![vec![literal_int(1)]]),
-            redistribute(
-                values(vec![right.clone()], vec![vec![literal_int(2)]]),
-                RedistributeMode::Broadcast,
-            ),
-            vec![left, nullable_right],
-        );
-        for kind in [
-            ExprKind::Case {
-                ieee_float_equality: false,
-                operand: None,
-                when_then: (vec![(literal_bool(true), column_ref(&right))]).into(),
-                else_expr: Some(novarocks_sql_parser::ast::AstBox::new(literal_int(0))),
-            },
-            ExprKind::Cast {
-                cast_mode: None,
-                expr: novarocks_sql_parser::ast::AstBox::new(column_ref(&right)),
-                target: DataType::Int64,
-                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            },
-        ] {
-            // This authored expression predates physical null extension.
-            let output = column(3, "answer", DataType::Int64, false);
-            let project = PhysicalPlanNode {
-                kind: PhysicalPlanKind::Project(PlanProjectNode {
-                    items: vec![ProjectItem {
-                        expr: TypedExpr {
-                            kind,
-                            value_type: output.value_type.clone(),
-                        },
-                        output_name: output.name.clone(),
-                        output_column_id: output.column_id,
-                    }],
-                    output_qualifier: None,
-                }),
-                children: vec![joined.clone()],
-                output_columns: vec![output],
-                stats: stats(),
-                probe_runtime_filters: Vec::new(),
-            };
-            let final_plan = finish_for_test(&project).unwrap();
-            let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-            let root = fragment.nodes().get(&fragment.root()).unwrap();
-            let actual = fragment.values().get(&root.output.columns[0]).unwrap();
-            assert_eq!(actual.ty.data_type().clone(), DataType::Int64);
-            assert!(actual.ty.nullable());
-            assert!(final_plan.result_port().unwrap().fields[0].ty.nullable());
-            novarocks_physical_plan::validate_plan(&final_plan).unwrap();
-        }
-    }
-
-    fn limit_plan(child: PhysicalPlanNode, limit: Option<i64>, offset: i64) -> PhysicalPlanNode {
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::Limit(PlanLimitNode {
-                limit,
-                offset: Some(offset),
-            }),
-            output_columns: child.output_columns.clone(),
-            children: vec![child],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        }
-    }
-
-    fn distributed_limit_input() -> PhysicalPlanNode {
-        let input = column(1, "number", DataType::Int64, false);
-        redistribute(
-            values(vec![input.clone()], vec![vec![literal_int(7)]]),
-            RedistributeMode::Hash {
-                cols: vec![input.column_id],
-                source: crate::planner::physical::HashSource::ShuffleJoin,
-            },
-        )
-    }
-
-    #[test]
-    fn limit_splits_on_explicit_and_inserted_gathers() {
-        use novarocks_physical_plan::{DeliveryRequirement, FragmentOutputPort, OutputRole};
-
-        for explicit_gather in [false, true] {
-            let input = distributed_limit_input();
-            let child = if explicit_gather {
-                redistribute(input, RedistributeMode::Gather)
-            } else {
-                input
-            };
-            for offset in [0, 5] {
-                let compiled =
-                    finish_for_test(&limit_plan(child.clone(), Some(10), offset)).unwrap();
-                let gathers = compiled
-                    .edges()
-                    .values()
-                    .filter(|edge| edge.partitioning.destination == Distribution::Singleton)
-                    .collect::<Vec<_>>();
-                let [gather] = gathers.as_slice() else {
-                    panic!("one gather per limit, explicit={explicit_gather}");
-                };
-                assert_eq!(gather.kind, EdgeKind::Stream);
-                assert_eq!(gather.role, OutputRole::Relational);
-                assert_eq!(gather.delivery, DeliveryRequirement::DemandDriven);
-                assert_eq!(gather.source.port, FragmentOutputPort::Root);
-                let sender = &compiled.fragments()[&gather.source.fragment];
-                let partial = &sender.nodes()[&sender.root()];
-                let receiver = &compiled.fragments()[&gather.destination.fragment];
-                let final_limit = &receiver.nodes()[&receiver.root()];
-                assert_eq!(sender.sink(), &FragmentSink::Stream { edge: gather.id });
-                assert_eq!(gather.source.projection, partial.output.columns);
-                assert_eq!(
-                    partial.output.columns,
-                    sender.nodes()[&partial.inputs[0]].output.columns
-                );
-                assert_eq!(final_limit.inputs.as_ref(), &[gather.destination.node]);
-                let source = &receiver.nodes()[&gather.destination.node];
-                assert!(
-                    matches!(source.kind, NodeKind::ExchangeSource { edge, .. } if edge == gather.id)
-                );
-                assert_eq!(source.output.columns, final_limit.output.columns);
-                let NodeKind::Limit {
-                    limit: Some(bound),
-                    offset: 0,
-                    phase: LimitPhase::Partial { sequence },
-                } = partial.kind
-                else {
-                    panic!("a partial limit owns the sender root");
-                };
-                assert_eq!(bound, 10 + u64::try_from(offset).unwrap());
-                assert_eq!(
-                    final_limit.kind,
-                    NodeKind::Limit {
-                        limit: Some(10),
-                        offset: offset as u64,
-                        phase: LimitPhase::Final { sequence },
-                    }
-                );
-                let control = crate::compiler::SqlCompileControl::unbounded();
-                let lines = crate::explain::completed_tree::render_completed_plan_tree(
-                    &compiled,
-                    crate::explain::ExplainLevel::Normal,
-                    &control,
-                )
-                .unwrap();
-                let text = lines.join(
-                    "
-",
-                );
-                assert!(text.contains(&format!("LOCAL LIMIT (limit={bound})")));
-                assert!(text.contains("GATHER"));
-                if offset == 5 {
-                    assert!(text.contains("LIMIT (limit=10, offset=5)"));
-                }
-                let text = crate::explain::completed::render_completed_plan(
-                    &compiled,
-                    &[],
-                    crate::explain::ExplainLevel::Contract,
-                    None,
-                    crate::explain::completed::ExplainRenderBudget::default(),
-                    &control,
-                )
-                .unwrap()
-                .join(
-                    "
-",
-                );
-                assert!(text.contains(&format!("LOCAL LIMIT (limit={bound})")));
-                assert!(text.contains(&format!("limit=10, offset={offset}")));
-            }
-        }
-    }
-
-    #[test]
-    fn nested_limits_pair_only_with_their_own_gather() {
-        let inner = limit_plan(
-            redistribute(distributed_limit_input(), RedistributeMode::Gather),
-            Some(20),
-            3,
-        );
-        let outer = limit_plan(redistribute(inner, RedistributeMode::Gather), Some(10), 5);
-        let compiled = finish_for_test(&outer).unwrap();
-        let pairs = compiled
-            .edges()
-            .values()
-            .filter(|edge| edge.partitioning.destination == Distribution::Singleton)
-            .map(|edge| {
-                let source = &compiled.fragments()[&edge.source.fragment];
-                let NodeKind::Limit {
-                    limit: Some(bound),
-                    phase: LimitPhase::Partial { sequence },
-                    ..
-                } = source.nodes()[&source.root()].kind
-                else {
-                    panic!("each gather sends from its own partial limit");
-                };
-                let destination = &compiled.fragments()[&edge.destination.fragment];
-                let final_node = destination
-                    .nodes()
-                    .values()
-                    .find(|node| node.inputs.as_ref() == [edge.destination.node])
-                    .unwrap();
-                let NodeKind::Limit {
-                    limit: Some(limit),
-                    offset,
-                    phase:
-                        LimitPhase::Final {
-                            sequence: final_sequence,
-                        },
-                } = final_node.kind
-                else {
-                    panic!("each gather feeds its own final limit directly");
-                };
-                assert_eq!(sequence, final_sequence);
-                assert_eq!(bound, limit + offset);
-                (bound, sequence)
-            })
-            .collect::<BTreeMap<_, _>>();
-        assert_eq!(pairs.len(), 2);
-        assert_ne!(pairs[&15], pairs[&23]);
-    }
-
-    #[test]
-    fn single_limits_keep_zero_and_offset_only_counts() {
-        let input = column(1, "number", DataType::Int64, false);
-        let singleton = values(vec![input], vec![vec![literal_int(7)]]);
-        for (child, limit, offset, has_gather) in [
-            (singleton, Some(10), 5, false),
-            (distributed_limit_input(), None, 7, true),
-            (distributed_limit_input(), Some(0), 0, true),
-            (
-                redistribute(distributed_limit_input(), RedistributeMode::Gather),
-                Some(0),
-                7,
-                true,
-            ),
-        ] {
-            let compiled = finish_for_test(&limit_plan(child, limit, offset)).unwrap();
-            let limits = compiled
-                .fragments()
-                .values()
-                .flat_map(|fragment| fragment.nodes().values())
-                .filter_map(|node| match node.kind {
-                    NodeKind::Limit {
-                        limit,
-                        offset,
-                        phase,
-                    } => Some((limit, offset, phase)),
-                    _ => None,
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(
-                limits,
-                [(
-                    limit.map(|limit| limit as u64),
-                    offset as u64,
-                    LimitPhase::Single
-                )]
-            );
-            assert_eq!(
-                compiled
-                    .edges()
-                    .values()
-                    .any(|edge| { edge.partitioning.destination == Distribution::Singleton }),
-                has_gather,
-            );
-        }
-    }
-
-    #[test]
-    fn limit_gather_preserves_replica_rejection_and_skips_split_on_overflow() {
-        let input = column(1, "number", DataType::Int64, false);
-        let replicate = values(vec![input], vec![vec![literal_int(7)]]);
-        let replicate = redistribute(replicate, RedistributeMode::Broadcast);
-        assert!(matches!(
-            finish_for_test(&limit_plan(replicate, Some(1), 0)),
-            Err(ContractLoweringError::PropertyRequirementUnsatisfied {
-                node: "Redistribute",
-                detail: "exchange source is not single-copy",
-            })
-        ));
-
-        // Planner IR uses i64 counts. Isolate the u64 contract boundary at
-        // the same placement function used by both production Gather paths.
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut visitor = ContractLoweringVisitor::new(
-            version(),
-            dop(),
-            None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap();
-        let input = distributed_limit_input();
-        let child = visitor.lower_node(&input).unwrap();
-        let source_fragment = child.fragment;
-        let source_node = child.node;
-        visitor.current_fragment = visitor.allocate_fragment().unwrap();
-        let (_, phase) = visitor
-            .append_limit_gather(child, &input.output_columns, Some(u64::MAX), 1)
-            .unwrap();
-        assert_eq!(phase, LimitPhase::Single);
-        assert_eq!(visitor.completions[&source_fragment].0, source_node);
-    }
-
-    #[test]
-    fn fused_cte_gather_keeps_the_shared_producer_before_its_single_limit() {
-        use crate::planner::payload::{PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode};
-
-        let cte_id = 1;
-        let input = column(1, "source_number", DataType::Int64, false);
-        let output = column(2, "number", DataType::Int64, false);
-        let producer = PhysicalPlanNode {
-            kind: PhysicalPlanKind::CTEProduce(PlanCTEProduceNode {
-                cte_id,
-                output_columns: vec![input.clone()],
-            }),
-            output_columns: vec![input.clone()],
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let consumer = PhysicalPlanNode {
-            kind: PhysicalPlanKind::CTEConsume(PlanCTEConsumeNode {
-                cte_id,
-                alias: "shared".into(),
-                output_columns: vec![output.clone()],
-                producer_column_ids: vec![input.column_id],
-            }),
-            output_columns: vec![output.clone()],
-            children: vec![],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::CTEAnchor(PlanCTEAnchorNode { cte_id }),
-            output_columns: vec![output],
-            children: vec![
-                producer,
-                limit_plan(
-                    redistribute(consumer, RedistributeMode::Gather),
-                    Some(10),
-                    5,
-                ),
-            ],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let compiled = finish_for_test(&plan).unwrap();
-        let edges = compiled.edges().values().collect::<Vec<_>>();
-        let [edge] = edges.as_slice() else {
-            panic!("the Gather must fuse into the CTE consumer");
-        };
-        assert!(edge.kind.cte_delivery_mode().is_some());
-        let producer = &compiled.fragments()[&edge.source.fragment];
-        assert!(matches!(
-            producer.nodes()[&producer.root()].kind,
-            NodeKind::Values { .. }
-        ));
-        let receiver = &compiled.fragments()[&edge.destination.fragment];
-        let root = &receiver.nodes()[&receiver.root()];
-        assert_eq!(root.inputs.as_ref(), &[edge.destination.node]);
-        assert_eq!(
-            root.kind,
-            NodeKind::Limit {
-                limit: Some(10),
-                offset: 5,
-                phase: LimitPhase::Single
-            }
-        );
-    }
-
-    #[test]
-    fn lowers_global_sort_and_limit_with_exact_order_and_row_counts() {
-        let input = column(1, "number", DataType::Int64, false);
-        let sort = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Sort(PlanSortNode {
-                items: vec![sort_item(&input, false, true)],
-                analytic_partition_by: Vec::new(),
-                output_columns: vec![input.clone()],
-                offset: None,
-                partition_limit: None,
-                topn_type: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let limit = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Limit(PlanLimitNode {
-                limit: Some(5),
-                offset: Some(2),
-            }),
-            children: vec![sort],
-            output_columns: vec![input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&limit).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        assert!(matches!(
-            root.kind,
-            NodeKind::Limit {
-                limit: Some(5),
-                offset: 2,
-                phase: LimitPhase::Single,
-            }
-        ));
-        let sort = fragment.nodes().get(&root.inputs[0]).unwrap();
-        let NodeKind::Sort { order_by, mode } = &sort.kind else {
-            panic!("expected Sort below Limit");
-        };
-        assert_eq!(mode, &SortMode::Global);
-        assert_eq!(order_by[0].direction, SortDirection::Descending);
-        assert_eq!(order_by[0].null_ordering, NullOrdering::First);
-        assert_eq!(
-            sort.output_properties.ordering[0].value,
-            sort.output.columns[0]
-        );
-    }
-
-    #[test]
-    fn lowers_unsplit_final_topn_as_a_single_exact_phase() {
-        let input = column(1, "number", DataType::Int64, false);
-        let topn = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-                items: vec![sort_item(&input, true, false)],
-                limit: Some(10),
-                offset: Some(3),
-                phase: SqlTopNPhase::Final,
-                is_split: false,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&topn).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        assert!(matches!(
-            root.kind,
-            NodeKind::TopN {
-                limit: 10,
-                offset: 3,
-                phase: ContractTopNPhase::Single,
-                ..
-            }
-        ));
-    }
-
-    #[test]
-    fn split_topn_uses_one_shared_sequence_across_a_gather_edge() {
-        let input = column(1, "number", DataType::Int64, false);
-        // The planner splits a TopN into two nodes of its own, the way
-        // `SplitTopN` does: a partial that prunes and a final above it.
-        let partial = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-                items: vec![sort_item(&input, true, false)],
-                limit: Some(10),
-                offset: Some(0),
-                phase: SqlTopNPhase::Partial,
-                is_split: false,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let split = PhysicalPlanNode {
-            kind: PhysicalPlanKind::TopN(PhysicalTopNNode {
-                items: vec![sort_item(&input, true, false)],
-                limit: Some(10),
-                offset: None,
-                phase: SqlTopNPhase::Final,
-                is_split: true,
-            }),
-            children: vec![partial],
-            output_columns: vec![input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&split).unwrap();
-        assert_eq!(final_plan.fragments().len(), 2);
-        assert_eq!(final_plan.edges().len(), 1);
-        let edge = final_plan.edges().values().next().unwrap();
-        assert_eq!(edge.partitioning.destination, Distribution::Singleton);
-        let source = final_plan.fragments().get(&edge.source.fragment).unwrap();
-        let destination = final_plan
-            .fragments()
-            .get(&edge.destination.fragment)
-            .unwrap();
-        let NodeKind::TopN {
-            limit: 10,
-            offset: 0,
-            phase: ContractTopNPhase::Partial { sequence: partial },
-            ..
-        } = source.nodes().get(&source.root()).unwrap().kind
-        else {
-            panic!("expected partial TopN at source fragment root");
-        };
-        let NodeKind::TopN {
-            limit: 10,
-            offset: 0,
-            phase:
-                ContractTopNPhase::Final {
-                    sequence: final_sequence,
-                },
-            ..
-        } = destination.nodes().get(&destination.root()).unwrap().kind
-        else {
-            panic!("expected final TopN at destination fragment root");
-        };
-        assert_eq!(partial, final_sequence);
-    }
-
-    #[test]
-    fn partition_sort_fails_without_exact_ordering_facts() {
-        let input = column(1, "number", DataType::Int64, false);
-
-        let partition_sort = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Sort(PlanSortNode {
-                items: vec![sort_item(&input, true, false)],
-                analytic_partition_by: vec![column_ref(&input)],
-                output_columns: vec![input.clone()],
-                offset: None,
-                partition_limit: None,
-                topn_type: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        assert!(matches!(
-            lower_final_physical_plan(
-                &partition_sort,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded()
-            )
-            .err()
-            .expect("partition sort must fail"),
-            ContractLoweringError::UnsupportedSortMode { .. }
-        ));
-    }
-
-    #[test]
-    fn gather_edge_preserves_repeated_occurrences_and_import_identity() {
-        let input = column(1, "number", DataType::Int64, false);
-        let repeated = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "left".into(),
-                        output_column_id: input.column_id,
-                    },
-                    ProjectItem {
-                        expr: column_ref(&input),
-                        output_name: "right".into(),
-                        output_column_id: input.column_id,
-                    },
-                ],
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone(), input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let gather = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
-                mode: RedistributeMode::Gather,
-                partition_exprs: Vec::new(),
-                output_columns: vec![input.clone(), input.clone()],
-            }),
-            children: vec![repeated],
-            output_columns: vec![input.clone(), input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&gather).unwrap();
-        let edge = final_plan.edges().values().next().unwrap();
-        assert_eq!(edge.source.projection[0], edge.source.projection[1]);
-        assert_eq!(
-            edge.destination.receive_mapping[0].1,
-            edge.destination.receive_mapping[1].1
-        );
-        let result = final_plan.result_port().unwrap();
-        assert_eq!(result.fields[0].name.as_ref(), "number");
-        assert_eq!(result.fields[1].name.as_ref(), "number");
-        assert_eq!(result.fields[0].alias.as_deref(), Some("left"));
-        assert_eq!(result.fields[1].alias.as_deref(), Some("right"));
-        assert_eq!(result.fields[0].value, result.fields[1].value);
-    }
-
-    #[test]
-    fn hash_edge_carries_one_exact_plan_local_partition_scheme() {
-        let input = column(1, "number", DataType::Int64, false);
-        let hash = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
-                mode: RedistributeMode::Hash {
-                    cols: vec![input.column_id],
-                    source: crate::planner::physical::HashSource::ShuffleJoin,
-                },
-                partition_exprs: vec![column_ref(&input)],
-                output_columns: vec![input.clone()],
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&hash).unwrap();
-        let edge = final_plan.edges().values().next().unwrap();
-        let Distribution::Hash {
-            keys: source_keys,
-            scheme: source_scheme,
-        } = &edge.partitioning.source
-        else {
-            panic!("expected hash source partitioning");
-        };
-        let Distribution::Hash {
-            keys: destination_keys,
-            scheme: destination_scheme,
-        } = &edge.partitioning.destination
-        else {
-            panic!("expected hash destination partitioning");
-        };
-        assert_eq!(source_scheme, destination_scheme);
-        assert_eq!(source_scheme.count.admissible.min, dop().min);
-        assert_eq!(source_scheme.count.admissible.max, dop().max);
-        assert_eq!(source_keys[0], edge.destination.receive_mapping[0].0);
-        assert_eq!(destination_keys[0], edge.destination.receive_mapping[0].1);
-    }
-
-    #[test]
-    fn broadcast_project_and_filter_require_replica_deterministic_expressions() {
-        let input = column(1, "number", DataType::Int32, false);
-        let broadcast = || {
-            redistribute(
-                values(vec![input.clone()], vec![vec![literal_int32(7)]]),
-                RedistributeMode::Broadcast,
-            )
-        };
-        let project = |volatile| {
-            // Both expressions come from real registered owners. No fabricated
-            // identity or hand-edited volatility is accepted by the lowerer.
-            let expression = if volatile {
-                scalar_call("rand", vec![])
-            } else {
-                scalar_call("abs", vec![column_ref(&input)])
-            };
-            let mut output = column(
-                2,
-                "computed",
-                expression.value_type.data_type().clone(),
-                expression.value_type.nullable(),
-            );
-            output.value_type = expression.value_type.clone();
-            PhysicalPlanNode {
-                kind: PhysicalPlanKind::Project(PlanProjectNode {
-                    items: vec![ProjectItem {
-                        expr: expression,
-                        output_name: output.name.clone(),
-                        output_column_id: output.column_id,
-                    }],
-                    output_qualifier: None,
-                }),
-                children: vec![broadcast()],
-                output_columns: vec![output],
-                stats: stats(),
-                probe_runtime_filters: Vec::new(),
-            }
-        };
-        let filter = |volatile| {
-            let predicate = if volatile {
-                crate::common::binary_operator::test_operator(
-                    crate::common::BinOp::Gt,
-                    scalar_call("rand", vec![]),
-                    literal_float(0.0),
-                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                )
-            } else {
-                literal_bool(true)
-            };
-            PhysicalPlanNode {
-                kind: PhysicalPlanKind::Filter(PlanFilterNode { predicate }),
-                children: vec![broadcast()],
-                output_columns: vec![input.clone()],
-                stats: stats(),
-                probe_runtime_filters: Vec::new(),
-            }
-        };
-        let root_distribution = |plan: PhysicalPlanNode| {
-            let control = crate::compiler::SqlCompileControl::unbounded();
-            let mut visitor = ContractLoweringVisitor::new(
-                version(),
-                dop(),
-                None,
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &control,
-            )
-            .unwrap();
-            visitor
-                .lower_node(&plan)
-                .expect("tested operator must lower")
-                .properties
-                .distribution
-        };
-
-        assert_eq!(root_distribution(project(false)), Distribution::Broadcast);
-        assert_eq!(
-            root_distribution(project(true)),
-            Distribution::Unconstrained
-        );
-        assert_eq!(root_distribution(filter(false)), Distribution::Broadcast);
-        assert_eq!(root_distribution(filter(true)), Distribution::Unconstrained);
-    }
-
-    #[test]
-    fn project_drops_incomplete_hash_keys_and_keeps_the_ordering_prefix() {
-        let first = column(1, "first", DataType::Int64, false);
-        let second = column(2, "second", DataType::Int64, false);
-        let project_first = |child| PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![ProjectItem {
-                    expr: column_ref(&first),
-                    output_name: first.name.clone(),
-                    output_column_id: first.column_id,
-                }],
-                output_qualifier: None,
-            }),
-            children: vec![child],
-            output_columns: vec![first.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let hash_child = redistribute(
-            values(
-                vec![first.clone(), second.clone()],
-                vec![vec![literal_int(1), literal_int(2)]],
-            ),
-            RedistributeMode::Hash {
-                cols: vec![first.column_id, second.column_id],
-                source: crate::planner::physical::HashSource::ShuffleJoin,
-            },
-        );
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut visitor = ContractLoweringVisitor::new(
-            version(),
-            dop(),
-            None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap();
-        let hash_project = visitor.lower_node(&project_first(hash_child)).unwrap();
-        assert_eq!(
-            hash_project.properties.distribution,
-            Distribution::Unconstrained
-        );
-
-        let sort = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Sort(PlanSortNode {
-                items: vec![
-                    sort_item(&first, true, false),
-                    sort_item(&second, false, true),
-                ],
-                offset: None,
-                analytic_partition_by: Vec::new(),
-                output_columns: vec![first.clone(), second.clone()],
-                partition_limit: None,
-                topn_type: None,
-            }),
-            children: vec![values(
-                vec![first.clone(), second.clone()],
-                vec![vec![literal_int(1), literal_int(2)]],
-            )],
-            output_columns: vec![first.clone(), second],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut visitor = ContractLoweringVisitor::new(
-            version(),
-            dop(),
-            None,
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            &control,
-        )
-        .unwrap();
-        let ordered_project = visitor.lower_node(&project_first(sort)).unwrap();
-        assert_eq!(ordered_project.properties.ordering.len(), 1);
-        assert_eq!(
-            ordered_project.properties.ordering[0].value,
-            ordered_project.output[0]
-        );
-    }
-
-    #[test]
-    fn broadcast_nested_loop_left_outer_mints_nullable_value_identity() {
-        let left = column(1, "left_key", DataType::Int64, false);
-        let right = column(2, "right_key", DataType::Int64, false);
-        let nullable_right = column(2, "right_key", DataType::Int64, true);
-        let broadcast_right = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
-                mode: RedistributeMode::Broadcast,
-                partition_exprs: Vec::new(),
-                output_columns: vec![right.clone()],
-            }),
-            children: vec![values(vec![right.clone()], vec![vec![literal_int(9)]])],
-            output_columns: vec![right],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let join = PhysicalPlanNode {
-            kind: PhysicalPlanKind::NestLoopJoin(
-                crate::planner::physical::PhysicalNestLoopJoinNode {
-                    join_type: crate::common::JoinKind::LeftOuter,
-                    condition: Some(literal_bool(true)),
-                    output_columns: vec![left.clone(), nullable_right.clone()],
-                },
-            ),
-            children: vec![
-                values(vec![left.clone()], vec![vec![literal_int(7)]]),
-                broadcast_right,
-            ],
-            output_columns: vec![left, nullable_right],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&join).unwrap();
-        let fragment = final_plan
-            .fragments()
-            .get(&final_plan.result_port().unwrap().fragment)
-            .unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::NestLoopJoin {
-            distribution: NestLoopJoinDistribution::BroadcastRight,
-            null_extended,
-            ..
-        } = &root.kind
-        else {
-            panic!("expected broadcast-right nested-loop join");
-        };
-        assert_eq!(null_extended.len(), 1);
-        let ValueOrigin::NullExtended { node, of } = fragment
-            .values()
-            .get(&root.output.columns[1])
-            .unwrap()
-            .origin
-        else {
-            panic!("expected nullable join output identity");
-        };
-        assert_eq!(node, root.id);
-        assert_ne!(of, root.output.columns[1]);
-    }
-
-    #[test]
-    fn union_all_preserves_duplicate_output_occurrences() {
-        let output = column(1, "number", DataType::Int64, false);
-        let repeated_child = || PhysicalPlanNode {
-            kind: PhysicalPlanKind::Project(PlanProjectNode {
-                items: vec![
-                    ProjectItem {
-                        expr: column_ref(&output),
-                        output_name: "first".into(),
-                        output_column_id: output.column_id,
-                    },
-                    ProjectItem {
-                        expr: column_ref(&output),
-                        output_name: "second".into(),
-                        output_column_id: output.column_id,
-                    },
-                ],
-                output_qualifier: None,
-            }),
-            children: vec![values(vec![output.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![output.clone(), output.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let set_op = PhysicalPlanNode {
-            kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
-                kind: PlanSetOpKind::UnionAll,
-                output_columns: vec![output.clone(), output.clone()],
-                child_output_columns: vec![
-                    vec![output.clone(), output.clone()],
-                    vec![output.clone(), output.clone()],
-                ],
-            }),
-            children: vec![repeated_child(), repeated_child()],
-            output_columns: vec![output.clone(), output],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&set_op).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::SetOp { input_mappings, .. } = &root.kind else {
-            panic!("expected SetOp root");
-        };
-        assert_eq!(root.output.columns[0], root.output.columns[1]);
-        assert_eq!(input_mappings[0][0], input_mappings[0][1]);
-        assert_eq!(input_mappings[1][0], input_mappings[1][1]);
-    }
-
-    fn union_with_selected_variant_constant(ordinal: u32, project: bool) -> PhysicalPlanNode {
-        use arrow::array::{Array, LargeBinaryArray};
-        use novarocks_constant_types::ConstantPool;
-        let ty = ValueType::try_with_logical_type(
-            DataType::LargeBinary,
-            true,
-            novarocks_scalar_types::ValueLogicalType::Variant,
-        )
-        .unwrap();
-        // The other ordinal is deliberately non-NULL: the proof must read the
-        // selected value, not infer the pool or nominal domain is all NULL.
-        let array = LargeBinaryArray::from(vec![Some(&b"opaque"[..]), None]);
-        let pool = ConstantPool::try_new(
-            Arc::new(ty.try_to_field("variant").unwrap()),
-            ty.clone(),
-            array.to_data(),
-            crate::constant::test_constant_policy(),
-            CompilePhase::Validate,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let selected = TypedExpr {
-            kind: ExprKind::Constant(pool.value(ordinal).unwrap()),
-            value_type: ty.clone(),
-        };
-        let mut right = column(2, "right", DataType::LargeBinary, true);
-        right.value_type = ty;
-        let branch = if project {
-            PhysicalPlanNode {
-                kind: PhysicalPlanKind::Project(PlanProjectNode {
-                    items: vec![ProjectItem {
-                        expr: selected,
-                        output_name: right.name.clone(),
-                        output_column_id: right.column_id,
-                    }],
-                    output_qualifier: None,
-                }),
-                children: vec![values(vec![], vec![vec![]])],
-                output_columns: vec![right.clone()],
-                stats: stats(),
-                probe_runtime_filters: vec![],
-            }
-        } else {
-            values(vec![right.clone()], vec![vec![selected]])
-        };
-        let left = column(1, "left", DataType::Utf8, false);
-        let published = column(3, "result", DataType::Utf8, true);
-        PhysicalPlanNode {
-            kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
-                kind: PlanSetOpKind::UnionAll,
-                output_columns: vec![published.clone()],
-                child_output_columns: vec![vec![left.clone()], vec![right]],
-            }),
-            children: vec![
-                values(
-                    vec![left],
-                    vec![vec![TypedExpr {
-                        kind: ExprKind::Literal(LiteralValue::String("text".into())),
-                        value_type: ValueType::new(DataType::Utf8, false),
-                    }]],
-                ),
-                branch,
-            ],
-            output_columns: vec![published],
-            stats: stats(),
-            probe_runtime_filters: vec![],
-        }
-    }
-
-    #[test]
-    fn union_all_retypes_only_selected_checked_nulls_at_branch_alignment() {
-        for project in [false, true] {
-            let plan = finish_for_test(&union_with_selected_variant_constant(1, project)).unwrap();
-            let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-            let root = fragment.nodes().get(&fragment.root()).unwrap();
-            let NodeKind::SetOp { input_mappings, .. } = &root.kind else {
-                panic!("SetOp root");
-            };
-            let aligned = fragment.values().get(&input_mappings[1][0]).unwrap();
-            assert_eq!(aligned.ty, ValueType::new(DataType::Utf8, true));
-            let ValueOrigin::Expr {
-                node: expression_node,
-                root: expression_root,
-            } = aligned.origin
-            else {
-                panic!("typed NULL projection");
-            };
-            let expression = fragment
-                .root_expression(expression_node, expression_root)
-                .unwrap();
-            assert!(matches!(expression.kind, ContractExprKind::Constant(_)));
-            assert!(
-                checked_constant_for_test(&plan, expression)
-                    .is_null_observed(
-                        CompilePhase::Validate,
-                        &crate::compiler::SqlCompileControl::unbounded(),
-                    )
-                    .unwrap()
-            );
-            assert!(matches!(
-                fragment.nodes().get(&root.inputs[1]).unwrap().kind,
-                NodeKind::Project { .. }
-            ));
-        }
-    }
-
-    #[test]
-    fn union_all_does_not_retype_a_nullable_nonnull_variant_as_text() {
-        for project in [false, true] {
-            let error =
-                finish_for_test(&union_with_selected_variant_constant(0, project)).unwrap_err();
-            assert!(
-                matches!(&error, ContractLoweringError::InvalidFunctionBinding { .. }),
-                "{error:?}"
-            );
-            assert!(error.to_string().contains("target-carrier=Utf8"), "{error}");
-        }
-    }
-
-    #[test]
-    fn union_all_widens_output_after_a_physical_branch_becomes_nullable() {
-        let left = column(1, "left", DataType::Int64, false);
-        let right = column(2, "right", DataType::Int64, true);
-        let published = column(3, "result", DataType::Int64, false);
-        let set_op = PhysicalPlanNode {
-            kind: PhysicalPlanKind::SetOp(crate::planner::physical::PhysicalSetOpNode {
-                kind: PlanSetOpKind::UnionAll,
-                output_columns: vec![published.clone()],
-                child_output_columns: vec![vec![left.clone()], vec![right.clone()]],
-            }),
-            children: vec![
-                values(vec![left], vec![vec![literal_int(7)]]),
-                values(
-                    vec![right],
-                    vec![vec![TypedExpr {
-                        kind: ExprKind::Literal(LiteralValue::Null),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int64,
-                            true,
-                        ),
-                    }]],
-                ),
-            ],
-            output_columns: vec![published],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&set_op).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::SetOp { .. } = &root.kind else {
-            panic!("expected SetOp root");
-        };
-        assert!(
-            fragment
-                .values()
-                .get(&root.output.columns[0])
-                .unwrap()
-                .ty
-                .nullable()
-        );
-    }
-
-    #[test]
-    fn lowers_single_aggregate_with_exact_result_binding() {
-        let input = column(1, "number", DataType::Int64, true);
-        let resolved = crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false);
-        let novarocks_functions::FunctionResultType::Scalar(result) =
-            &resolved.selected.result_type
-        else {
-            unreachable!();
-        };
-        let output = column(2, "total", result.data_type().clone(), result.nullable());
-        let aggregate = PhysicalPlanNode {
-            kind: PhysicalPlanKind::HashAggregate(Box::new(
-                crate::planner::physical::PhysicalHashAggregateNode {
-                    mode: AggMode::Single,
-                    group_by: Vec::new(),
-                    aggregates: vec![aggregate_call(column_ref(&input), output.column_id)],
-                    is_merge: vec![false],
-                    output_layout: crate::planner::physical::AggregateOutputLayout::new(
-                        Vec::new(),
-                        vec![output.clone()],
-                    ),
-                    output_columns: vec![output.clone()],
-                    topn_runtime_filter_builds: Vec::new(),
-                },
-            )),
-            children: vec![values(
-                vec![input],
-                vec![vec![TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::Null),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int64,
-                        true,
-                    ),
-                }]],
-            )],
-            output_columns: vec![output],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&aggregate).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Aggregate { calls, .. } = &root.kind else {
-            panic!("expected Aggregate root");
-        };
-        assert!(matches!(calls[0].binding.phase, AggregatePhase::Single));
-        assert!(matches!(
-            fragment.values().get(&calls[0].output).unwrap().origin,
-            ValueOrigin::AggregateResult { call } if call == calls[0].id
-        ));
-    }
-
-    #[test]
-    fn local_and_global_aggregate_share_exact_per_call_sequence() {
-        let input = column(1, "number", DataType::Int64, true);
-        let resolved = crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false);
-        let aggregate_selection = resolved.selected.aggregate.as_ref().unwrap();
-        let state = column(
-            2,
-            "sum_state",
-            aggregate_selection.intermediate_type.data_type().clone(),
-            aggregate_selection.intermediate_type.nullable(),
-        );
-        let novarocks_functions::FunctionResultType::Scalar(result) =
-            &resolved.selected.result_type
-        else {
-            unreachable!();
-        };
-        let output = column(3, "total", result.data_type().clone(), result.nullable());
-        let local = PhysicalPlanNode {
-            kind: PhysicalPlanKind::HashAggregate(Box::new(
-                crate::planner::physical::PhysicalHashAggregateNode {
-                    mode: AggMode::Local,
-                    group_by: Vec::new(),
-                    aggregates: vec![aggregate_call(column_ref(&input), state.column_id)],
-                    is_merge: vec![false],
-                    output_layout: crate::planner::physical::AggregateOutputLayout::new(
-                        Vec::new(),
-                        vec![state.clone()],
-                    ),
-                    output_columns: vec![state.clone()],
-                    topn_runtime_filter_builds: Vec::new(),
-                },
-            )),
-            children: vec![values(
-                vec![input],
-                vec![vec![TypedExpr {
-                    kind: ExprKind::Literal(LiteralValue::Null),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int64,
-                        true,
-                    ),
-                }]],
-            )],
-            output_columns: vec![state.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let PhysicalPlanKind::HashAggregate(local_spec) = &local.kind else {
-            unreachable!()
-        };
-        let original_source = local_spec.aggregates[0].source.clone();
-        let gather = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
-                mode: RedistributeMode::Gather,
-                partition_exprs: Vec::new(),
-                output_columns: vec![state.clone()],
-            }),
-            children: vec![local],
-            output_columns: vec![state.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let global = PhysicalPlanNode {
-            kind: PhysicalPlanKind::HashAggregate(Box::new(
-                crate::planner::physical::PhysicalHashAggregateNode {
-                    mode: AggMode::Global,
-                    group_by: Vec::new(),
-                    aggregates: vec![crate::planner::payload::AggregateCall {
-                        name: "sum".into(),
-                        source: original_source,
-                        distinct: false,
-                        result_type: output.value_type.clone(),
-                        output_column_id: output.column_id,
-                    }],
-                    is_merge: vec![true],
-                    output_layout: crate::planner::physical::AggregateOutputLayout::new(
-                        Vec::new(),
-                        vec![output.clone()],
-                    ),
-                    output_columns: vec![output.clone()],
-                    topn_runtime_filter_builds: Vec::new(),
-                },
-            )),
-            children: vec![gather],
-            output_columns: vec![output],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&global).unwrap();
-        let phases = final_plan
-            .fragments()
-            .values()
-            .flat_map(|fragment| fragment.nodes().values())
-            .filter_map(|node| match &node.kind {
-                NodeKind::Aggregate { calls, .. } => Some(calls[0].binding.phase),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        let partial = phases.iter().find_map(|phase| match phase {
-            AggregatePhase::Partial { sequence } => Some(*sequence),
-            _ => None,
-        });
-        let final_sequence = phases.iter().find_map(|phase| match phase {
-            AggregatePhase::Final { sequence } => Some(*sequence),
-            _ => None,
-        });
-        assert_eq!(partial, final_sequence);
-        assert!(partial.is_some());
-    }
-
-    #[test]
-    fn lowers_global_and_keyed_assertions_without_losing_their_subjects() {
-        let input = column(1, "account_id", DataType::Int64, false);
-        let global = PhysicalPlanNode {
-            kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode {
-                recursion_probe_depth: None,
-                declared_violation: None,
-                subquery_text: "select account_id from accounts".to_string(),
-                desired_num_rows: Some(1),
-                assertion: PlanRowCountAssertion::Le,
-                group_key_column_ids: Vec::new(),
-                group_key_labels: Vec::new(),
-                keyed_message_prefix: None,
-                applicability_column_id: None,
-            }),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input.clone()],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&global).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        assert!(matches!(
-            &fragment.nodes().get(&fragment.root()).unwrap().kind,
-            NodeKind::AssertOneRow(RowCountAssertionSpec::Global {
-                subject,
-                desired_rows: 1,
-                comparison: RowCountAssertion::Le,
-            }) if subject.as_ref() == "select account_id from accounts"
-        ));
-
-        let keyed = PhysicalPlanNode {
-            kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode::per_key_at_most_one(
-                "mutation",
-                vec![input.column_id],
-                vec!["account_id".to_string()],
-                "duplicate mutation match",
-                None,
-            )),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let final_plan = finish_for_test(&keyed).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        assert!(matches!(
-            &fragment.nodes().get(&fragment.root()).unwrap().kind,
-            NodeKind::AssertOneRow(RowCountAssertionSpec::PerKeyAtMostOne {
-                labels,
-                message,
-                ..
-            }) if labels[0].as_ref() == "account_id" && message.as_ref() == "duplicate mutation match"
-        ));
-    }
-
-    #[test]
-    fn recursion_probe_lowers_as_an_independent_singleton_assertion() {
-        let column = column(1, "n", DataType::Int64, false);
-        let depth = std::num::NonZeroU32::new(2).unwrap();
-        let probe = PhysicalPlanNode {
-            kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode::recursion_probe(depth)),
-            children: vec![values(vec![column.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![column],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let plan = finish_for_test(&probe).unwrap();
-        let root = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let node = root.nodes().get(&root.root()).unwrap();
-        assert!(matches!(node.kind, NodeKind::AssertOneRow(
-            RowCountAssertionSpec::RecursionProbe { max_depth }
-        ) if max_depth == depth));
-        assert_eq!(
-            node.required_inputs[0].distribution,
-            Distribution::Singleton
-        );
-        assert_eq!(
-            node.output.columns,
-            root.nodes().get(&node.inputs[0]).unwrap().output.columns
-        );
-    }
-
-    #[test]
-    fn global_assertion_cannot_silently_drop_a_declared_keyed_violation() {
-        let input = column(1, "id", DataType::Int64, false);
-        let plan = PhysicalPlanNode {
-            kind: PhysicalPlanKind::AssertOneRow(
-                PlanAssertOneRowNode::global_at_most_one("scalar subquery")
-                    .with_declared_violation(Some(
-                        novarocks_failure_types::sql_reason::MERGE_TARGET_ROW_MULTIPLE_MATCHES,
-                    )),
-            ),
-            children: vec![values(vec![input.clone()], vec![vec![literal_int(7)]])],
-            output_columns: vec![input],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let error = finish_for_test(&plan).unwrap_err();
-        assert!(
-            error.to_string().contains("global assertion carries keyed"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn conditional_keyed_assertion_keeps_true_only_scope_and_independent_stage() {
-        let key = column(1, "actual_file", DataType::Utf8, true);
-        let position = column(3, "actual_position", DataType::Int64, true);
-        let action = column(4, "selected_clause", DataType::Int64, false);
-        let mask = column(2, "target_file_present", DataType::Boolean, true);
-        let columns = vec![key.clone(), position.clone(), action.clone(), mask.clone()];
-        let file = || TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String("fixture.parquet".into())),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
-        };
-        let keyed = PhysicalPlanNode {
-            kind: PhysicalPlanKind::AssertOneRow(PlanAssertOneRowNode::per_key_at_most_one(
-                "mutation",
-                vec![key.column_id, position.column_id, action.column_id],
-                vec!["_file".into(), "_pos".into(), "selected_clause".into()],
-                "duplicate selected target",
-                Some(mask.column_id),
-            )),
-            children: vec![values(
-                columns.clone(),
-                vec![
-                    vec![file(), literal_int(7), literal_int(0), literal_bool(true)],
-                    vec![file(), literal_int(7), literal_int(0), literal_bool(false)],
-                    vec![
-                        file(),
-                        literal_int(7),
-                        literal_int(0),
-                        TypedExpr {
-                            kind: ExprKind::Literal(LiteralValue::Null),
-                            value_type: novarocks_scalar_types::FunctionValueType::new(
-                                DataType::Boolean,
-                                true,
-                            ),
-                        },
-                    ],
-                ],
-            )],
-            output_columns: columns.clone(),
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let gather = PhysicalPlanNode {
-            kind: PhysicalPlanKind::Redistribute(crate::planner::physical::RedistributeNode {
-                mode: RedistributeMode::Gather,
-                partition_exprs: Vec::new(),
-                output_columns: columns.clone(),
-            }),
-            children: vec![keyed],
-            output_columns: columns,
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-        let plan = finish_for_test(&gather).unwrap();
-        let edge = plan
-            .edges()
-            .values()
-            .find(|edge| {
-                matches!(
-                    edge.partitioning.source,
-                    Distribution::ConditionalKey { .. }
-                )
-            })
-            .unwrap();
-        let Distribution::ConditionalKey {
-            applies,
-            keys,
-            scheme,
-        } = &edge.partitioning.destination
-        else {
-            panic!("conditional source must have conditional destination")
-        };
-        assert_eq!(
-            scheme.definition.algorithm,
-            novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1
-        );
-        assert_eq!(
-            keys.len(),
-            3,
-            "conditional exchange retains the complete tuple"
-        );
-        let fragment = &plan.fragments()[&edge.destination.fragment];
-        assert_eq!(
-            fragment.stage_placement(),
-            &novarocks_physical_plan::StagePlacementPolicy::Spread {
-                max_instances: None
-            }
-        );
-        let assertion = fragment
-            .nodes()
-            .values()
-            .find_map(|node| match &node.kind {
-                NodeKind::AssertOneRow(spec) => Some(spec),
-                _ => None,
-            })
-            .unwrap();
-        assert!(matches!(assertion, RowCountAssertionSpec::PerKeyAtMostOne {
-            applicability: novarocks_physical_plan::AssertionApplicability::WhenTrue(mask), keys: actual_keys, ..
-        } if mask == applies && actual_keys == keys));
-    }
-
-    #[test]
-    fn lowers_generate_series_with_explicit_start_stop_and_step() {
-        let output = column(1, "n", DataType::Int64, false);
-        let series = PhysicalPlanNode {
-            kind: PhysicalPlanKind::GenerateSeries(PlanGenerateSeriesNode {
-                start: 2,
-                end: 8,
-                step: 2,
-                column_name: "n".to_string(),
-                alias: Some("series".to_string()),
-                output_column_id: output.column_id,
-            }),
-            children: Vec::new(),
-            output_columns: vec![output],
-            stats: stats(),
-            probe_runtime_filters: Vec::new(),
-        };
-
-        let final_plan = finish_for_test(&series).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::GenerateSeries { start, stop, step } = &root.kind else {
-            panic!("expected GenerateSeries root");
-        };
-        let literal = |expression| {
-            let expression = fragment
-                .root_expression(fragment.root(), expression)
-                .unwrap();
-            checked_constant_for_test(&final_plan, expression)
-                .try_i64()
-                .unwrap()
-                .unwrap()
-        };
-        assert_eq!(literal(*start), 2);
-        assert_eq!(literal(*stop), 8);
-        assert_eq!(literal(step.unwrap()), 2);
-    }
-
-    #[test]
-    fn decimal_literals_are_lowered_to_exact_unscaled_values() {
-        assert_eq!(parse_decimal128("12.30", 2).unwrap(), 1_230);
-        assert_eq!(parse_decimal128("1200", -2).unwrap(), 12);
-        assert!(parse_decimal128("12.34", 1).is_err());
-        assert!(
-            crate::constant::admit_syntax_constant(
-                &LiteralValue::Decimal("999".to_string()),
-                &ValueType::new(DataType::Decimal128(2, 0), false),
-                crate::test_constants::policy(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn largeint_literals_keep_their_semantic_contract_carrier() {
-        let mut output = column(
-            1,
-            "large_number",
-            DataType::FixedSizeBinary(novarocks_scalar_types::LARGEINT_BYTE_WIDTH),
-            false,
-        );
-        output.value_type = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
-            output.value_type.data_type().clone(),
-            output.value_type.nullable(),
-            novarocks_scalar_types::ValueLogicalType::LargeInt,
-        )
-        .unwrap();
-        let final_plan = finish_for_test(&values(
-            vec![output],
-            vec![vec![literal_largeint(i128::MIN)]],
-        ))
-        .unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root");
-        };
-        let expression = fragment
-            .root_expression(fragment.root(), rows[0][0])
-            .unwrap();
-        assert_eq!(
-            expression.ty.logical_type(),
-            novarocks_scalar_types::ValueLogicalType::LargeInt
-        );
-        assert_eq!(
-            checked_constant_for_test(&final_plan, expression)
-                .try_largeint()
-                .unwrap(),
-            Some(i128::MIN)
-        );
-    }
-    #[test]
-    fn comparison_and_simple_case_publish_the_original_typed_operands() {
-        let sql =
-            "SELECT CAST(7 AS BIGINT) = 7, CASE CAST(7 AS BIGINT) WHEN 7 THEN true ELSE false END";
-        let parsed = novarocks_sql_parser::parser::parse_query(sql).unwrap();
-        let (query, _, _) = crate::analyzer::analyze(
-            &parsed,
-            &crate::catalog::memory::PlannerMemoryCatalog::default(),
-            "default",
-        )
-        .unwrap();
-        let crate::analysis::QueryBody::Select(select) = query.body else {
-            panic!("source SELECT");
-        };
-        let rows = select
-            .projection
-            .into_iter()
-            .map(|item| item.expr)
-            .collect::<Vec<_>>();
-        let Some((crate::common::BinOp::Eq, comparison)) =
-            crate::common::binary_operator::typed_comparison(&rows[0])
-        else {
-            panic!("selected comparison");
-        };
-        let ExprKind::Case {
-            operand: Some(probe),
-            when_then,
-            ..
-        } = &rows[1].kind
-        else {
-            panic!("simple CASE");
-        };
-        for [left, right] in [comparison, [probe.as_ref(), &when_then[0].0]] {
-            assert_eq!(left.value_type, ValueType::new(DataType::Int64, false));
-            assert_eq!(right.value_type, left.value_type);
-        }
-        let plan = finish_for_test(&values(
-            vec![
-                column(
-                    1,
-                    "comparison",
-                    DataType::Boolean,
-                    rows[0].value_type.nullable(),
-                ),
-                column(
-                    2,
-                    "simple_case",
-                    DataType::Boolean,
-                    rows[1].value_type.nullable(),
-                ),
-            ],
-            vec![rows],
-        ))
-        .unwrap();
-        let fragment = &plan.fragments()[&ROOT_FRAGMENT_ID];
-        let node = &fragment.nodes()[&fragment.root()];
-        let unit = node.expressions.as_ref().unwrap();
-        let [comparison, case] = unit.roots() else {
-            panic!("two expression roots");
-        };
-        let ContractExprKind::FunctionCall { args, .. } =
-            &unit.definition(comparison.definition).unwrap().kind
-        else {
-            panic!("selected comparison was sealed");
-        };
-        let ContractExprKind::Case {
-            operand: Some(probe),
-            when_then,
-            ..
-        } = &unit.definition(case.definition).unwrap().kind
-        else {
-            panic!("simple CASE was sealed");
-        };
-        for id in [args[0], args[1], *probe, when_then[0].0] {
-            assert_eq!(
-                unit.definition(id).unwrap().ty,
-                ValueType::new(DataType::Int64, false)
-            );
-        }
-    }
-
-    #[test]
-    fn largeint_literal_identity_cannot_be_authored_as_opaque_fixed_binary() {
-        assert!(
-            crate::constant::admit_syntax_constant(
-                &LiteralValue::LargeInt(7),
-                &ValueType::new(DataType::FixedSizeBinary(16), false),
-                crate::test_constants::policy(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn signed_literal_assignment_retains_its_cast_without_inventing_a_largeint_binding() {
-        use novarocks_scalar_types::{DecimalOverflowPolicy, TrinoCastMode};
-
-        let output = column(1, "number", DataType::Int32, false);
-        let source = TypedExpr {
-            kind: ExprKind::Cast {
-                expr: novarocks_sql_parser::ast::AstBox::new(literal_int(7)),
-                target: DataType::Int32,
-                cast_mode: Some(TrinoCastMode::StoreAssignment),
-                decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-            },
-            value_type: output.value_type.clone(),
-        };
-        let final_plan = finish_for_test(&values(vec![output], vec![vec![source]])).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root");
-        };
-        let expression = fragment
-            .root_expression(fragment.root(), rows[0][0])
-            .unwrap();
-        let ContractExprKind::Cast {
-            expr,
-            target: DataType::Int32,
-            cast_mode: TrinoCastMode::StoreAssignment,
-        } = &expression.kind
-        else {
-            panic!("expected the exact assignment CAST");
-        };
-        assert_eq!(expression.ty, ValueType::new(DataType::Int32, false));
-        let original = fragment.unit(root.id).unwrap().definition(*expr).unwrap();
-        assert_eq!(original.ty, ValueType::new(DataType::Int64, false));
-        assert_eq!(
-            checked_constant_for_test(&final_plan, original)
-                .try_i64()
-                .unwrap(),
-            Some(7)
-        );
-
-        let mut retired = column(1, "large_number", DataType::FixedSizeBinary(16), false);
-        retired.value_type = ValueType::try_with_logical_type(
-            DataType::FixedSizeBinary(16),
-            false,
-            novarocks_scalar_types::ValueLogicalType::LargeInt,
-        )
-        .unwrap();
-        let expected_retired = retired.value_type.clone();
-        assert!(matches!(
-            finish_for_test(&values(vec![retired], vec![vec![literal_int(7)]])),
-            Err(ContractLoweringError::ExpressionTypeMismatch { expected, actual, .. })
-                if expected == expected_retired && actual == ValueType::new(DataType::Int64, false)
-        ));
-    }
-
-    #[test]
-    fn large_nullable_literal_values_fit_without_redundant_case_expressions() {
-        let columns = (1..=4)
-            .map(|id| column(id, &format!("text_{id}"), DataType::Utf8, true))
-            .collect();
-        let rows = (0..16_384)
-            .map(|row| {
-                (0..4)
-                    .map(|col| TypedExpr {
-                        kind: ExprKind::Literal(if row == 0 && col == 0 {
-                            LiteralValue::Null
-                        } else {
-                            LiteralValue::String(format!("{row}_{col}"))
-                        }),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Utf8,
-                            row == 0 && col == 0,
-                        ),
-                    })
-                    .collect()
-            })
-            .collect();
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let final_plan = lower_final_physical_plan(
-            &values(columns, rows),
-            version(),
-            dop(),
-            crate::functions::builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            novarocks_constant_types::ConstantValidation::INPUT_DERIVED,
-            &control,
-        )
-        .unwrap()
-        .finish_observed(&control)
-        .unwrap()
-        .plan()
-        .clone();
-        assert_eq!(final_plan.constants().entries().len(), 4);
-        let mut occurrences = BTreeSet::new();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        assert_eq!(
-            fragment.unit(fragment.root()).unwrap().definitions().len(),
-            65_536
-        );
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root");
-        };
-        assert_eq!(rows.len(), 16_384);
-        for (row, expressions) in rows.iter().enumerate() {
-            assert_eq!(expressions.len(), 4);
-            for (col, expression) in expressions.iter().enumerate() {
-                assert!(
-                    occurrences.insert(
-                        fragment
-                            .root_expression(fragment.root(), *expression)
-                            .unwrap()
-                            .id
-                    ),
-                    "each original cell retains its own expression occurrence"
-                );
-                let expression = fragment
-                    .root_expression(fragment.root(), *expression)
-                    .unwrap();
-                assert_eq!(expression.ty, ValueType::new(DataType::Utf8, true));
-                let value = checked_constant_for_test(&final_plan, expression);
-                assert_eq!(value.ordinal(), row as u32);
-                assert_eq!(value.pool().array().len(), 16_384);
-                if row == 0 && col == 0 {
-                    assert_eq!(value.try_utf8().unwrap(), None);
-                } else {
-                    assert_eq!(
-                        value.try_utf8().unwrap(),
-                        Some(format!("{row}_{col}").as_str())
-                    );
-                }
-            }
-        }
-    }
-    #[test]
-    fn physical_values_first_literal_author_keeps_original_typed_refusals() {
-        use std::sync::atomic::{AtomicBool, Ordering};
-        struct Control {
-            cause: CompileControlError,
-            refused: AtomicBool,
-        }
-        impl PureCompileControl for Control {
-            fn checkpoint(
-                &self,
-                phase: CompilePhase,
-                units: u32,
-            ) -> Result<(), CompileControlError> {
-                assert!(
-                    !self.refused.load(Ordering::Relaxed),
-                    "no callbacks after original typed refusal"
-                );
-                if phase == CompilePhase::FunctionSpecialization && units == 256 {
-                    self.refused.store(true, Ordering::Relaxed);
-                    return Err(self.cause.clone());
-                }
-                Ok(())
-            }
-        }
-        let input = values(
-            vec![column(1, "text", DataType::Utf8, false)],
-            (0..1024)
-                .map(|row| {
-                    vec![TypedExpr {
-                        kind: ExprKind::Literal(LiteralValue::String(format!("row{row}"))),
-                        value_type: ValueType::new(DataType::Utf8, false),
-                    }]
-                })
-                .collect(),
-        );
-        let original = novarocks_failure_types::SharedFailureCause::new(
-            novarocks_constant_types::ConstantError::Limit("original source refusal"),
-        );
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-            CompileControlError::Source(original),
-        ] {
-            let control = Control {
-                cause: cause.clone(),
-                refused: AtomicBool::new(false),
-            };
-            let error = lower_final_physical_plan(
-                &input,
-                version(),
-                dop(),
-                crate::functions::builtin_sql_function_catalog().snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                crate::constant::test_constant_policy(),
-                &control,
-            )
-            .err()
-            .expect("original owner must refuse");
-            assert!(control.refused.load(Ordering::Relaxed));
-            assert!(matches!(error,ContractLoweringError::Control(actual) if actual==cause));
-        }
-    }
-
-    #[test]
-    fn values_runs_keep_permuted_columns_nonliteral_sites_and_admitted_backing() {
-        use arrow::array::{Array, Int32Array};
-        use novarocks_constant_types::ConstantPool;
-        let declared = ValueType::new(DataType::Int32, false);
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let original = ConstantPool::try_new(
-            Arc::new(arrow::datatypes::Field::new(
-                "original",
-                DataType::Int32,
-                false,
-            )),
-            declared.clone(),
-            Int32Array::from(vec![11, 22, 33]).to_data(),
-            crate::constant::test_constant_policy(),
-            CompilePhase::Validate,
-            &control,
-        )
-        .unwrap();
-        let mut rows = Vec::new();
-        for row in 0..6 {
-            let integer = match row {
-                1 => TypedExpr {
-                    kind: ExprKind::Constant(original.value(1).unwrap()),
-                    value_type: declared.clone(),
-                },
-                2 => TypedExpr {
-                    kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(literal_int32(
-                        2,
-                    ))),
-                    value_type: declared.clone(),
-                },
-                _ => literal_int32(row),
-            };
-            let text = TypedExpr {
-                kind: ExprKind::Literal(if row == 2 {
-                    LiteralValue::Null
-                } else {
-                    LiteralValue::String(format!("row{row}"))
-                }),
-                value_type: ValueType::new(DataType::Utf8, row == 2),
-            };
-            rows.push(vec![integer, text]);
-        }
-        let plan = finish_for_test(&values(
-            vec![
-                column(9, "second", DataType::Int32, false),
-                column(3, "first", DataType::Utf8, true),
-            ],
-            rows,
-        ))
-        .unwrap();
-        let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let NodeKind::Values { rows } = &fragment.nodes().get(&fragment.root()).unwrap().kind
-        else {
-            panic!("expected original Values");
-        };
-        let mut occurrences = BTreeSet::new();
-        for (row, cells) in rows.iter().enumerate() {
-            for (column, expression) in cells.iter().enumerate() {
-                assert!(
-                    occurrences.insert(
-                        fragment
-                            .root_expression(fragment.root(), *expression)
-                            .unwrap()
-                            .id
-                    )
-                );
-                let expression = fragment
-                    .root_expression(fragment.root(), *expression)
-                    .unwrap();
-                let value = checked_constant_for_test(&plan, expression);
-                if column == 0 {
-                    assert_eq!(
-                        value.try_i64().unwrap(),
-                        Some(if row == 1 { 22 } else { row as i64 })
-                    );
-                    if row == 1 {
-                        assert_eq!(value.pool().backing_identity(), original.backing_identity());
-                        assert_eq!(value.ordinal(), 1);
-                        assert_eq!(value.pool().field_ref().name(), "original");
-                    } else {
-                        assert_ne!(value.pool().backing_identity(), original.backing_identity());
-                        assert_eq!(value.ordinal(), if row >= 3 { (row - 3) as u32 } else { 0 });
-                    }
-                } else {
-                    assert_eq!(value.ordinal(), row as u32);
-                    let expected = format!("row{row}");
-                    assert_eq!(
-                        value.try_utf8().unwrap(),
-                        if row == 2 {
-                            None
-                        } else {
-                            Some(expected.as_str())
-                        }
-                    );
-                }
-            }
-        }
-    }
-
-    #[test]
-    fn analyzed_integer_literals_freeze_as_exact_constant_references() {
-        let catalog = crate::catalog::memory::PlannerMemoryCatalog::default();
-        for (literal, carrier, expected) in [
-            ("-2147483648", DataType::Int32, i64::from(i32::MIN)),
-            ("2147483647", DataType::Int32, i64::from(i32::MAX)),
-            ("2147483648", DataType::Int64, i64::from(i32::MAX) + 1),
-            ("-9223372036854775808", DataType::Int64, i64::MIN),
-        ] {
-            let sql = format!("SELECT {literal}");
-            let query = &novarocks_sql_parser::parser::parse_query(&sql).unwrap();
-            let (resolved, _, _) = crate::analyzer::analyze(query, &catalog, "default").unwrap();
-            let crate::analysis::QueryBody::Select(select) = resolved.body else {
-                panic!("select");
-            };
-            let source = select.projection[0].expr.clone();
-            assert_eq!(source.value_type.data_type(), &carrier);
-            let plan = finish_for_test(&values(
-                vec![column(1, "value", carrier.clone(), false)],
-                vec![vec![source]],
-            ))
-            .unwrap();
-            let fragment = plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-            let root = fragment.nodes().get(&fragment.root()).unwrap();
-            let NodeKind::Values { rows } = &root.kind else {
-                panic!("values");
-            };
-            let expression = fragment
-                .root_expression(fragment.root(), rows[0][0])
-                .unwrap();
-            assert_eq!(expression.ty, ValueType::new(carrier.clone(), false));
-            let constant = checked_constant_for_test(&plan, expression);
-            assert_eq!(constant.pool().array().data_type(), &carrier);
-            assert_eq!(constant.try_i64().unwrap(), Some(expected));
-        }
-    }
-
-    #[test]
-    fn narrowed_integer_literal_keeps_its_checked_width_without_guessed_source_cast() {
-        let output = column(1, "small", DataType::Int32, false);
-        let final_plan =
-            finish_for_test(&values(vec![output.clone()], vec![vec![literal_int32(7)]])).unwrap();
-        let fragment = final_plan.fragments().get(&ROOT_FRAGMENT_ID).unwrap();
-        let root = fragment.nodes().get(&fragment.root()).unwrap();
-        let NodeKind::Values { rows } = &root.kind else {
-            panic!("expected Values root")
-        };
-        let expression = fragment
-            .root_expression(fragment.root(), rows[0][0])
-            .unwrap();
-        assert_eq!(expression.ty, ValueType::new(DataType::Int32, false));
-        assert_eq!(
-            checked_constant_for_test(&final_plan, expression)
-                .try_i64()
-                .unwrap(),
-            Some(7)
-        );
-        assert!(
-            matches!(
-                finish_for_test(&values(vec![output], vec![vec![literal_int(7)]])),
-                Err(ContractLoweringError::ExpressionTypeMismatch { .. })
-            ),
-            "an Int64 declaration cannot silently acquire the checked Int32 source width"
-        );
-    }
-}
-
-#[cfg(test)]
-mod logical_projection_tests {
-    use super::{ValueType, full_source_argument, full_source_type, published_value_type};
-    use arrow::datatypes::{DataType, Field};
-    use novarocks_scalar_types::{FunctionArgumentType, NR_LOGICAL_TYPE_KEY, ValueLogicalType};
-    use std::sync::Arc;
-
-    fn semantic(carrier: DataType, logical: ValueLogicalType) -> ValueType {
-        ValueType::try_with_logical_type(carrier, false, logical).unwrap()
-    }
-    #[test]
-    fn contract_decoration_projection_preserves_all_declared_root_domains() {
-        for source in [
-            semantic(DataType::LargeBinary, ValueLogicalType::Json),
-            semantic(DataType::LargeBinary, ValueLogicalType::Variant),
-            semantic(DataType::Binary, ValueLogicalType::Hll),
-            semantic(DataType::LargeBinary, ValueLogicalType::Bitmap),
-            semantic(DataType::Binary, ValueLogicalType::Object),
-            semantic(DataType::LargeBinary, ValueLogicalType::Percentile),
-            semantic(DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
-            semantic(DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
-            ValueType::new(DataType::Int64, false),
-        ] {
-            let projected = full_source_type(&source);
-            assert_eq!(projected, source);
-            projected.validate().unwrap();
-            let mut nullable = source.clone();
-            nullable = nullable.with_nullable(true).unwrap();
-            let published = published_value_type(&source, &nullable);
-            assert_eq!(published, nullable);
-        }
-    }
-    #[test]
-    fn contract_full_source_type_keeps_nested_names_metadata_and_lambda_domains() {
-        let source_shape = DataType::List(Arc::new(
-            Field::new("provider_item", DataType::LargeBinary, true).with_metadata(
-                std::collections::HashMap::<String, String>::from([
-                    (NR_LOGICAL_TYPE_KEY.to_string(), "json".to_string()),
-                    ("iceberg.field.id".to_string(), "19".to_string()),
-                ]),
-            ),
-        ));
-        let source = ValueType::try_from_typed_binding(
-            crate::execution_value_type::execution_value_type_from_declaration(
-                &novarocks_catalog_types::schema::SqlType::Array(Box::new(
-                    novarocks_catalog_types::schema::SqlType::Json,
-                )),
-                &source_shape,
-                false,
-                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-            )
-            .unwrap(),
-        )
-        .unwrap();
-        let projected = full_source_type(&source);
-        let DataType::List(field) = &projected.data_type() else {
-            panic!("list projection");
-        };
-        assert_eq!(field.name(), "item");
-        assert_eq!(field.data_type(), &DataType::LargeBinary);
-        assert!(field.is_nullable());
-        assert!(field.metadata().is_empty());
-        assert_eq!(
-            projected.child_at(0).unwrap().logical_type(),
-            ValueLogicalType::Json
-        );
-        let DataType::List(original_source_field) = &source_shape else {
-            unreachable!()
-        };
-        assert_eq!(original_source_field.metadata()["iceberg.field.id"], "19");
-        assert_eq!(projected, source);
-        assert_eq!(projected.logical_type(), ValueLogicalType::Physical);
-        projected.validate().unwrap();
-        let json = semantic(DataType::LargeBinary, ValueLogicalType::Json);
-        let variant = semantic(DataType::LargeBinary, ValueLogicalType::Variant);
-        let lambda = FunctionArgumentType::Lambda {
-            parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
-                vec![json.clone(), source.clone()].into_boxed_slice(),
-            ),
-            result_type: variant.clone(),
-        };
-        let FunctionArgumentType::Lambda {
-            parameter_types,
-            result_type,
-        } = full_source_argument(&lambda)
-        else {
-            panic!("lambda projection");
-        };
-        assert_eq!(parameter_types[0], json);
-        assert_eq!(parameter_types[1], projected);
-        assert_eq!(result_type, variant);
-    }
-}
+pub(super) mod tests;
 
 impl From<novarocks_physical_plan::CallRequestError> for ContractLoweringError {
     fn from(error: novarocks_physical_plan::CallRequestError) -> Self {
         match error {
             novarocks_physical_plan::CallRequestError::Control(cause) => Self::Control(cause),
             other => Self::CallRequests(other),
-        }
-    }
-}
-
-#[cfg(test)]
-mod constant_limit_category_tests {
-    use super::*;
-    use crate::compiler::SqlCompileError;
-    use novarocks_constant_types::ConstantError;
-    use novarocks_failure_types::{
-        FailureClass, FailureFact, FailureProjection, FailureReason, domain,
-    };
-    use novarocks_physical_plan::ConstantReferenceError;
-    use std::{error::Error, num::NonZeroU16};
-
-    #[test]
-    fn direct_reference_and_operational_constant_limits_keep_their_typed_category() {
-        let sources = [
-            ContractLoweringError::from(ConstantError::Limit("row limit")),
-            ContractLoweringError::from(ConstantReferenceError::Constant(ConstantError::Limit(
-                "row limit",
-            ))),
-            ContractLoweringError::from(SqlOperationalProjectionError::from(ConstantError::Limit(
-                "row limit",
-            ))),
-            ContractLoweringError::from(SqlOperationalProjectionError::from(
-                ConstantReferenceError::Constant(ConstantError::Limit("row limit")),
-            )),
-        ];
-        let expected = FailureFact::new(
-            FailureClass::Resource,
-            FailureReason::new(domain::CONSTANT, NonZeroU16::new(2).unwrap()),
-        );
-        for source in sources {
-            let original = ConstantError::Limit("row limit");
-            assert!(
-                matches!(&source, ContractLoweringError::ConstantSource(cause) if cause == &original)
-            );
-            assert_eq!(
-                source.source().unwrap().downcast_ref::<ConstantError>(),
-                Some(&original)
-            );
-            let compiled = SqlCompileError::from(source);
-            let cause = compiled
-                .source_failure()
-                .expect("original constant domain source");
-            assert_eq!(cause.downcast_ref::<ConstantError>(), Some(&original));
-            assert_eq!(cause.failure_fact(), expected);
-            assert!(matches!(compiled, SqlCompileError::CompilationSource(_)));
-        }
-        for cause in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let source = ContractLoweringError::from(ConstantReferenceError::Constant(
-                ConstantError::Control(cause.clone()),
-            ));
-            assert_eq!(SqlCompileError::from(source), SqlCompileError::from(cause));
-        }
-    }
-
-    #[test]
-    fn constant_limit_diagnostic_text_does_not_author_a_constant_source() {
-        for source in [
-            ContractLoweringError::from(ConstantError::Invalid("row limit")),
-            ContractLoweringError::from(SqlOperationalProjectionError::from(
-                ConstantError::Invalid("row limit"),
-            )),
-        ] {
-            assert!(matches!(
-                SqlCompileError::from(source),
-                SqlCompileError::Compilation(_)
-            ));
         }
     }
 }

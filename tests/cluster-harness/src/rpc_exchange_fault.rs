@@ -25,7 +25,7 @@ use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::StageId;
 use novarocks_execution_types::exchange_flow::ExchangeStreamIdentity;
-use novarocks_execution_types::ordered_retained_stream::exchange::{
+use novarocks_execution_types::exchange_stream::{
     ExchangeAdmissionVerdict, ExchangeBatchRange, ExchangeEnd, ExchangeUnitSequence,
 };
 use novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES;
@@ -35,9 +35,9 @@ use novarocks_rpc_codec::exchange_unit_codec::{
 };
 use std::num::NonZeroU64;
 
-const DELIVER: &str = "/novarocks.NovaRocksGrpc/DeliverExchangeUnit";
-const DEMAND: &str = "/novarocks.NovaRocksGrpc/RegisterExchangeDemand";
-const GRANTS: &str = "/novarocks.NovaRocksGrpc/SubscribeExchangeGrants";
+const DELIVER: &str = "/novarocks.WorkerService/DeliverExchangeUnit";
+const DEMAND: &str = "/novarocks.WorkerService/RegisterExchangeDemand";
+const GRANTS: &str = "/novarocks.WorkerService/SubscribeExchangeGrants";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Serialize)]
 pub enum ExchangeFaultAction {
@@ -169,7 +169,6 @@ pub struct ExchangeFaultAttempt {
     pub admission_observed_at_millis: Option<u64>,
     pub custody_through: Option<u64>,
     pub receiver_closed: Option<bool>,
-    pub sender_stopped: Option<bool>,
     pub verdict: Option<&'static str>,
     pub reply_dropped: bool,
     pub reply_held_at_millis: Option<u64>,
@@ -213,12 +212,10 @@ pub struct ExchangeSubscriptionStreamState {
     pub observed_end_sequence: Option<u64>,
 }
 
-impl From<novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts>
+impl From<novarocks_execution_types::exchange_stream::ExchangeStreamFacts>
     for ExchangeSubscriptionStreamState
 {
-    fn from(
-        facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts,
-    ) -> Self {
+    fn from(facts: novarocks_execution_types::exchange_stream::ExchangeStreamFacts) -> Self {
         Self {
             credit_end_offset: facts.credit_end_offset,
             custody_through: facts.custody_through,
@@ -828,7 +825,6 @@ fn add_attempt(
         admission_observed_at_millis: None,
         custody_through: None,
         receiver_closed: None,
-        sender_stopped: None,
         verdict: None,
         reply_dropped: false,
         reply_held_at_millis: None,
@@ -935,7 +931,6 @@ fn observed_open_unit_exited(attempt: &ExchangeFaultAttempt) -> bool {
         && attempt.admission_observed_at_millis.is_some()
         && matches!(attempt.verdict, Some("Applied" | "Idempotent"))
         && attempt.receiver_closed == Some(false)
-        && attempt.sender_stopped == Some(false)
         && !attempt.peer_cancelled
         && attempt.stream_future_exited_at_millis.is_some()
 }
@@ -1784,7 +1779,7 @@ pub(super) async fn forward(
     let work = async {
         let (body, trailers) = match unary_body(&mut inbound, buffers.clone()).await {
             Err(error)
-                if matches!(path.as_str(), DELIVER | GRANTS)
+                if matches!(path.as_str(), DELIVER | DEMAND | GRANTS)
                     && inbound.stream_id() == response.stream_id()
                     && error.downcast_ref::<h2::Error>().is_some_and(|reset| {
                         reset.is_reset()
@@ -1794,7 +1789,8 @@ pub(super) async fn forward(
             {
                 // Authentication has already checked the live BE caller and
                 // listener. This actual ingress reset abandons only the
-                // unforwarded request. No Unit or subscription has been selected.
+                // unforwarded request. No Unit, demand or subscription has been
+                // selected.
                 return Ok(());
             }
             Err(error) if path == DELIVER => {
@@ -2047,7 +2043,6 @@ pub(super) async fn forward(
                         attempt.admission_observed_at_millis = Some(now);
                         attempt.custody_through = Some(facts.custody_through);
                         attempt.receiver_closed = Some(facts.receiver_closed.is_some());
-                        attempt.sender_stopped = Some(facts.sender_stopped);
                         attempt.verdict = Some(match verdict {
                             ExchangeAdmissionVerdict::Applied => "Applied",
                             ExchangeAdmissionVerdict::Idempotent => "Idempotent",
@@ -2063,7 +2058,6 @@ pub(super) async fn forward(
                             && capture.armed
                             && !capture.released
                             && facts.custody_through >= frame.request_range().last.get()
-                            && !facts.sender_stopped
                             && facts.receiver_closed.is_none()
                         {
                             if capture.action == ExchangeFaultAction::DropAcceptedReply
@@ -2173,7 +2167,12 @@ pub(super) async fn forward(
                     } else {
                         poll_fn(|cx| std::task::Poll::Ready(response.poll_reset(cx))).await
                     };
-                    return Err(forwarding_output_failure("response-headers", reset, error));
+                    return Err(forwarding_output_failure(
+                        downstream,
+                        "response-headers",
+                        reset,
+                        error,
+                    ));
                 }
             };
             let output_id = output.stream_id().as_u32();
@@ -2584,7 +2583,6 @@ async fn forward_grants(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_cluster_types::UniqueId;
     use novarocks_execution_types::{AttemptId, QueryId, TaskId};
     use novarocks_execution_types::{ExchangeSource, FragmentNodeId};
     use novarocks_rpc_trust::{DeploymentId, RpcTransportMode, RpcTrust, ValidatedSharedSecret};
@@ -2608,9 +2606,8 @@ mod tests {
             novarocks_cluster_types::testkit::worker_process_id(),
         );
         ExchangeStreamIdentity::try_new(
-            ExchangeSource::new(source, UniqueId::new(3, 4), 0),
+            ExchangeSource::new(source, 0),
             destination,
-            UniqueId::new(5, 6),
             FragmentNodeId::new(7),
         )
         .unwrap()
@@ -2662,10 +2659,8 @@ mod tests {
         codec::DecodedExchangeUnitFrame {
             stream,
             sender_count: 1,
-            sender_id: 0,
-            backend_number: 0,
             units: vec![codec::DecodedExchangeUnit {
-                range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange {
+                range: novarocks_execution_types::exchange_stream::ExchangeUnitRange {
                     sequence: ExchangeUnitSequence::FIRST,
                     start_offset: 0,
                     wire_bytes: 4,
@@ -2827,7 +2822,6 @@ mod tests {
                 source.task().task_id(),
                 destination.worker_process_id(),
             ),
-            source.task_key(),
             source.sender_ordinal(),
         );
         let other_backend_source = ExchangeSource::new(
@@ -2837,7 +2831,6 @@ mod tests {
                 source.task().task_id(),
                 novarocks_cluster_types::testkit::worker_process_id(),
             ),
-            source.task_key(),
             source.sender_ordinal(),
         );
         for (sender, receiver) in [
@@ -2845,12 +2838,8 @@ mod tests {
             (local_source, destination),
             (other_backend_source, destination),
         ] {
-            let other_stream = ExchangeStreamIdentity::try_new(
-                sender,
-                receiver,
-                stream.destination_task_key(),
-                stream.destination_node(),
-            )?;
+            let other_stream =
+                ExchangeStreamIdentity::try_new(sender, receiver, stream.destination_node())?;
             let mut different = exact.clone();
             different.caller = sender.task().worker_process_id();
             different.target = ExchangeFaultTarget::Unit {
@@ -3035,7 +3024,7 @@ mod tests {
                                 if state.pause_unit_reply.load(Ordering::Acquire) {state.unit_reply_release.notified().await;}
                                 reply_message(reply,encoded(codec::encode_delivery_response(stream,range,DecodedExchangeDeliveryOutcome::Observed {
                                     verdict:if applied {ExchangeAdmissionVerdict::Applied}else{ExchangeAdmissionVerdict::Idempotent},
-                                    facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:sequence.get(),..Default::default()}}))).await?;
+                                    facts:novarocks_execution_types::exchange_stream::ExchangeStreamFacts{custody_through:sequence.get(),..Default::default()}}))).await?;
                             },
                             GRANTS=>{
                                 let expected=codec::decode_grant_subscription(&wire::SubscribeExchangeGrantsRequest::decode(single_message(&body)?)?,FieldPath::root("real_h2_subscription"))?;
@@ -3045,7 +3034,7 @@ mod tests {
                                 let custody=state.seen.lock().unwrap().last().copied().unwrap_or_default();
                                 let credit_end_offset = if action == ExchangeFaultAction::DropAcceptedReply { 8 } else { 4 };
                                 let batch=codec::DecodedExchangeGrantBatch{generation:expected.generation,snapshot:true,snapshot_complete:!state.partial_snapshot.load(Ordering::Acquire),states:vec![codec::DecodedExchangeStreamState{stream,
-                                    facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts{custody_through:custody,credit_end_offset,..Default::default()}}]};
+                                    facts:novarocks_execution_types::exchange_stream::ExchangeStreamFacts{custody_through:custody,credit_end_offset,..Default::default()}}]};
                                 reply_message(reply,encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("real_h2_grant_batch"))?)).await?;
                             },
                             ROOT_PATH=>{
@@ -3146,7 +3135,7 @@ mod tests {
         let mut unit_frame = data_frame(stream);
         if action == ExchangeFaultAction::DropAcceptedReply {
             unit_frame.units.push(codec::DecodedExchangeUnit {
-                range: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeUnitRange {
+                range: novarocks_execution_types::exchange_stream::ExchangeUnitRange {
                     sequence: ExchangeUnitSequence::FIRST.checked_next()?,
                     start_offset: 4,
                     wire_bytes: 4,
@@ -3506,7 +3495,7 @@ mod tests {
                     let decoded=codec::decode_grant_subscription(&wire::SubscribeExchangeGrantsRequest::decode(single_message(&body)?)?,FieldPath::root("ordinary_unarmed_subscription"))?;
                     assert_eq!(decoded,expected);drop(body);
                     let batch=codec::DecodedExchangeGrantBatch {generation:expected.generation,snapshot:true,snapshot_complete:true,
-                        states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {credit_end_offset:4,..Default::default()}}]};
+                        states:vec![codec::DecodedExchangeStreamState {stream,facts:novarocks_execution_types::exchange_stream::ExchangeStreamFacts {credit_end_offset:4,..Default::default()}}]};
                     let body=encoded(codec::encode_grant_batch(&batch,expected.pair,FieldPath::root("ordinary_unarmed_snapshot"))?);
                     let mut output=response.send_response(Response::new(()),false)?;
                     if publish {output.send_data(body,false)?;}
@@ -4307,7 +4296,7 @@ mod tests {
                                     let batch = codec::DecodedExchangeGrantBatch {
                                         generation: expected.generation, snapshot: true, snapshot_complete: true,
                                         states: vec![codec::DecodedExchangeStreamState { stream,
-                                            facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {
+                                            facts: novarocks_execution_types::exchange_stream::ExchangeStreamFacts {
                                                 credit_end_offset: 4, ..Default::default()
                                             },
                                         }],
@@ -4852,7 +4841,6 @@ mod tests {
             ExchangeStreamIdentity::try_new(
                 selected.source(),
                 selected.destination(),
-                selected.destination_task_key(),
                 FragmentNodeId::new(selected.destination_node().get() + 1),
             )?
         };
@@ -5052,7 +5040,7 @@ mod tests {
                                 GrantBodyPart::Message => GrantOutput::Message(encoded(codec::encode_delivery_response(
                                     frame.stream, frame.request_range(), DecodedExchangeDeliveryOutcome::Observed {
                                         verdict: ExchangeAdmissionVerdict::Applied,
-                                        facts: novarocks_execution_types::ordered_retained_stream::exchange::ExchangeStreamFacts {
+                                        facts: novarocks_execution_types::exchange_stream::ExchangeStreamFacts {
                                             custody_through: frame.request_range().last.get(), ..Default::default() },
                                     }))),
                                 GrantBodyPart::Trailers => {
@@ -5261,7 +5249,15 @@ mod tests {
         )?;
         let expected = codec::DecodedExchangeDemandEntry {
             stream,
-            operation: codec::ExchangeDemandOperation::StopSender,
+            operation: codec::ExchangeDemandOperation::Backlog(
+                novarocks_execution_types::exchange_stream::ExchangeBacklog {
+                    next_sequence: ExchangeUnitSequence::FIRST,
+                    start_offset: 0,
+                    pending_wire_bytes: 1,
+                    head_wire_bytes: 1,
+                    following_wire_lengths: Vec::new(),
+                },
+            ),
         };
         let payload = encoded(codec::encode_demand_request(
             std::slice::from_ref(&expected),
@@ -5481,6 +5477,65 @@ mod tests {
     async fn only_a_verified_demand_cancel_recovers_failed_trailers() -> Result<()> {
         demand_failure_wire(h2::Reason::CANCEL, DemandOutputPhase::Trailers).await?;
         demand_failure_wire(h2::Reason::REFUSED_STREAM, DemandOutputPhase::Trailers).await
+    }
+
+    /// Reset a request whose body never ended. Returns the proxy's verdict and
+    /// the first path that reached the upstream, which a later probe also uses.
+    async fn unfinished_request(
+        path: &'static str,
+        reason: h2::Reason,
+    ) -> Result<(Result<()>, String)> {
+        let core = super::super::tests::core();
+        let control = RootReplyFaultControl { core: core.clone() };
+        let stream = stream();
+        control.bind_exchange_peers(peers(stream), Instant::now() + Duration::from_secs(5))?;
+        let (up_client, up_server) = tokio::io::duplex(65536);
+        let (down_client, down_server) = tokio::io::duplex(65536);
+        let scenario = async {
+            let ((up_sender, up_driver), mut upstream) =
+                tokio::try_join!(client::handshake(up_client), server::handshake(up_server))?;
+            let ((mut sender, down_driver), mut downstream) = tokio::try_join!(
+                client::handshake(down_client),
+                server::handshake(down_server)
+            )?;
+            let drivers = async { tokio::join!(up_driver, down_driver) };
+            let exchange = async {
+                let caller = RpcProcessIdentity::Worker(stream.source().task().worker_process_id());
+                let request = signed_request(path, peers(stream)[0].1.clone(), caller)?;
+                let (_reply, mut send) = sender.send_request(request, false)?;
+                let (request, response) = downstream.accept().await.context("no request")??;
+                send.send_reset(reason);
+                let buffers = BufferContext::standalone(core.clone());
+                let verdict = tokio::select! {
+                    verdict = forward(request, response, up_sender.clone(), 1, buffers) => verdict,
+                    _ = downstream.accept() => bail!("the downstream connection closed early"),
+                };
+                let probe = Request::builder().uri("/probe").body(())?;
+                let (_probe, _) = up_sender.ready().await?.send_request(probe, true)?;
+                let (first, _response) = upstream.accept().await.context("no probe")??;
+                Ok((verdict, first.uri().path().to_owned()))
+            };
+            tokio::select! {
+                result = exchange => result,
+                _ = drivers => bail!("both connections closed before the probe"),
+            }
+        };
+        tokio::time::timeout(Duration::from_secs(3), scenario)
+            .await
+            .context("unfinished request fixture deadline")?
+    }
+
+    #[tokio::test]
+    async fn only_a_peer_cancel_abandons_a_request_before_its_body_ends() -> Result<()> {
+        for path in [DELIVER, DEMAND, GRANTS] {
+            let (verdict, first) = unfinished_request(path, h2::Reason::CANCEL).await?;
+            verdict.with_context(|| format!("canceled {path}"))?;
+            assert_eq!(first, "/probe", "{path}");
+            let (verdict, first) = unfinished_request(path, h2::Reason::REFUSED_STREAM).await?;
+            assert!(verdict.is_err(), "{path}");
+            assert_eq!(first, "/probe", "{path}");
+        }
+        Ok(())
     }
 
     #[derive(Clone, Copy)]

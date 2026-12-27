@@ -23,8 +23,8 @@ use crate::query_execution::{
     statistics::{StatisticsArtifactList, StatisticsRootResultDecoder},
     write_result::RootWriteResultDecoder,
 };
+use novarocks_coordination::delivery::{RetainedRootReply, RootReplyView};
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_query::api::{RetainedRootReply, RootReplyView};
 
 /// The actual Internal domain retains typed sources through its CPU result.
 /// Legacy diagnostic-only domains keep their original projection separately.
@@ -59,9 +59,9 @@ impl From<crate::query_execution::write_result::RootWriteDecodeFailure> for Inte
 }
 impl From<crate::query_execution::statistics::StatisticsDecodeFailure> for InternalDomainFailure {
     fn from(error: crate::query_execution::statistics::StatisticsDecodeFailure) -> Self {
+        use crate::query_execution::root_record_assembly::RootRecordFramingError;
         use crate::query_execution::statistics::StatisticsDecodeFailure;
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_native_adapter::root_record_assembly::RootRecordFramingError;
         match error {
             StatisticsDecodeFailure::Connector(source) => Self::from(source),
             StatisticsDecodeFailure::Record(source)
@@ -96,9 +96,12 @@ impl InternalDomainFailure {
     }
 }
 
-#[expect(
-    clippy::large_enum_variant,
-    reason = "Cold per-consumer state already has one Collecting box created after the original Internal capacity check; boxing a variant would add another allocation."
+#[cfg_attr(
+    test,
+    expect(
+        clippy::large_enum_variant,
+        reason = "The collecting slot boxes the complete decoder after capacity admission. Test instrumentation does not warrant a second allocation."
+    )
 )]
 pub(crate) enum InternalDomainState {
     Statistics(StatisticsRootResultDecoder),
@@ -120,9 +123,9 @@ pub(crate) struct InternalDomainEof {
 }
 
 pub(crate) enum InternalDomainSlot {
-    // Only a closed worker completion marker. Provider facts/capabilities stay
+    // Only a closed worker completion marker. Connector facts/capabilities stay
     // in its original packet, never disguised as a result domain payload.
-    ProviderCreatorFinished,
+    ConnectorCreatorFinished,
     Collecting {
         state: Box<InternalDomainState>,
         #[cfg(test)]
@@ -343,8 +346,8 @@ mod tests {
         binding.wait_result_activities_exited();
         assert!(finished.value().statistics_finished());
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         let artifacts = finished.hand_off(|slot, _| slot.into_statistics()).unwrap();
         assert!(artifacts.is_empty());
@@ -418,8 +421,8 @@ mod tests {
         assert!(claim(&mut job).await.is_err());
         binding.wait_result_activities_exited();
         drop(binding);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         owner
             .shutdown_until(Instant::now() + Duration::from_secs(5))

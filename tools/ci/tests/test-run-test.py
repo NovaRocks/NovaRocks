@@ -390,6 +390,32 @@ class Materials(unittest.TestCase):
         path.write_text("".join(json.dumps(value) + "\n" for value in events))
         return path
 
+    def test_functional_side_keeps_native_wait_and_auxiliary_role_startup_failure(self):
+        for code in (0, 1):
+            root = self.root / f"functional-{code}"
+            script = """
+import json, os, sys
+from pathlib import Path
+root = Path(os.environ['NOVAROCKS_TEST_RUN_ROOT'])
+path = root / 'monitor/helper/record.jsonl'
+path.parent.mkdir(parents=True)
+pending = dict(schema=1, event='Pending', stdout='stdout.log', stderr='stderr.log')
+final = dict(schema=1, event='Final', status_raw=None, startup_error='role failed to start',
+             owner_lost=False, errors=[], cleanup_complete=True)
+path.write_text(''.join(json.dumps(row) + '\\n' for row in (pending, final)))
+sys.exit(int(sys.argv[1]))
+"""
+            argv = [sys.executable, "-c", script, str(code)]
+            self.assertEqual(run.functional_side(root, argv), code or 2)
+            result = json.loads((root / "executor.json").read_text())
+            self.assertEqual(result["argv"], argv)
+            self.assertEqual(result["returncode"], code)
+            self.assertEqual(os.waitstatus_to_exitcode(result["wait_status"]), code)
+            summary = json.loads((root / "cleanup-summary.json").read_text())
+            self.assertTrue(summary["registration_closed"])
+            self.assertFalse(summary["ok"])
+            self.assertEqual(summary["records"][0]["violations"], ["role failed to start"])
+
     def test_complete_and_failed_test_status_preserve_raw_monitor_facts(self):
         root = self.context()
         path = self.record(root)

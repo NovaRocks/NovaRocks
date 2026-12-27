@@ -27,8 +27,8 @@
 //! aggregate binding is a diagnostic tag only.
 //!
 //! Calls retain their real relation contexts. Arguments reference the node's
-//! expression unit roots; frame offsets borrow actual constant references and
-//! never enter the unit's evaluation flow.
+//! expression unit roots. Each frame projection has a separate root after
+//! the function's own inputs and local sort keys.
 //!
 //! Frames belong to each call. A call without a frame receives the SQL
 //! default, derived only by `effective_frame` and frozen explicitly into the
@@ -58,8 +58,7 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, ExpressionEffects,
-    FunctionKind, PureCompileControl, WindowBound, WindowFrame, WindowFrameExclusion,
-    WindowFrameUnits,
+    FunctionKind, PureCompileControl, WindowBound, WindowFrameExclusion,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -89,19 +88,8 @@ pub(crate) fn admit_window(
     };
     for item in spec.calls.iter() {
         let function = &item.binding;
-        let frame = &item.frame;
+
         let aggregate_binding = &item.aggregate_binding;
-        if let Some(frame) = frame {
-            if frame.units == WindowFrameUnits::Groups {
-                return Err(unsupported("GROUPS window frame"));
-            }
-            if frame.exclusion != WindowFrameExclusion::NoOthers {
-                return Err(unsupported("window frame exclusion other than NO OTHERS"));
-            }
-            if frame.units == WindowFrameUnits::Range && has_offset(frame) {
-                return Err(unsupported("RANGE window frame offset"));
-            }
-        }
         let (abi, missing) = match (function.kind, aggregate_binding.as_deref()) {
             (FunctionKind::Window, None) if !item.distinct && item.order_by.is_empty() => (
                 PureKernelAbi::WindowV1,
@@ -123,6 +111,7 @@ pub(crate) fn admit_window(
             work.step()?;
             match argument {
                 FunctionArgumentType::Value(_) => {}
+                FunctionArgumentType::Lambda { .. } if aggregate_binding.is_some() => {}
                 FunctionArgumentType::Lambda { .. } => {
                     return Err(unsupported("window call with a lambda argument"));
                 }
@@ -197,96 +186,62 @@ fn window_function_owner<'a>(
     }
 }
 
-fn has_offset<O>(frame: &WindowFrame<O>) -> bool {
-    [&frame.start, &frame.end]
-        .iter()
-        .any(|bound| matches!(bound, WindowBound::Preceding(_) | WindowBound::Following(_)))
-}
-
-/// One call's frozen frame with its checked constant offsets, in the prepared
-/// options' vocabulary. `None` keeps the frozen absence of a frame.
-fn frozen_frame(
-    package: &FragmentPackage,
-    frame: Option<&novarocks_physical_plan::WindowFrame>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<WindowFrame<u64>>, ExpressionLoweringError> {
-    let Some(frame) = frame else {
-        return Ok(None);
-    };
-    let mut bound =
-        |bound: &WindowBound<novarocks_physical_plan::ConstantReference>| -> Result<WindowBound<u64>, ExpressionLoweringError> {
-            let mut offset = |id: &novarocks_physical_plan::ConstantReference| {
-                novarocks_physical_plan::window_offset_observed(
-                    package.constants(),
-                    *id,
-                    work,
-                )?
-                .ok_or(ExpressionLoweringError::Invalid(
-                    "window frame offset is not a checked constant",
-                ))
-            };
-            Ok(match bound {
-                WindowBound::UnboundedPreceding => WindowBound::UnboundedPreceding,
-                WindowBound::Preceding(id) => WindowBound::Preceding(offset(id)?),
-                WindowBound::CurrentRow => WindowBound::CurrentRow,
-                WindowBound::Following(id) => WindowBound::Following(offset(id)?),
-                WindowBound::UnboundedFollowing => WindowBound::UnboundedFollowing,
-            })
-        };
-    Ok(Some(WindowFrame {
-        units: frame.units,
-        start: bound(&frame.start)?,
-        end: bound(&frame.end)?,
-        exclusion: frame.exclusion,
-    }))
-}
-
-/// The one host derivation of a call's effective frame. An explicit frame is
-/// carried exactly. Without one, SQL's default frame is RANGE BETWEEN
-/// UNBOUNDED PRECEDING AND CURRENT ROW, whose CURRENT ROW extends over the
-/// row's ORDER BY peers; without ORDER BY every row of a partition is its
-/// peer, so the frame is the whole partition.
-pub(crate) fn effective_frame(
-    frozen: Option<&WindowFrame<u64>>,
-    ordered: bool,
+/// Each bound keeps the roots from the current node. Only the shape is
+/// part of function specialization. Window ordering belongs to the operator.
+fn effective_frame(
+    frozen: Option<&novarocks_physical_plan::WindowFrame>,
+    order: &[novarocks_physical_plan::SortExpr],
+    expressions: &crate::expressions::RootMap,
 ) -> Result<ProgramWindowFrame, FragmentCompileError> {
+    use novarocks_local_program::WindowOffset;
+    use novarocks_scalar_types::WindowFrameOffset;
     let Some(frame) = frozen else {
-        return Ok(if ordered {
-            ProgramWindowFrame {
-                start: None,
-                end: Some(WindowBoundary::CurrentRow),
-                window_type: WindowType::Range,
-            }
-        } else {
-            ProgramWindowFrame {
-                start: None,
-                end: None,
-                window_type: WindowType::Rows,
-            }
+        return Ok(ProgramWindowFrame {
+            window_type: if order.is_empty() {
+                WindowType::Rows
+            } else {
+                WindowType::Range
+            },
+            start: None,
+            end: (!order.is_empty()).then_some(WindowBoundary::CurrentRow),
+            exclusion: WindowFrameExclusion::NoOthers,
         });
     };
-    let window_type = match frame.units {
-        WindowFrameUnits::Rows => WindowType::Rows,
-        WindowFrameUnits::Range => WindowType::Range,
-        WindowFrameUnits::Groups => {
-            return Err(FragmentCompileError::Unsupported {
-                node: None,
-                feature: "GROUPS window frame",
-            });
-        }
+    let root = |id| {
+        expressions
+            .get(&id)
+            .copied()
+            .ok_or(FragmentCompileError::Invalid("missing window frame input"))
     };
-    let offset = |offset: u64| {
-        i64::try_from(offset).map_err(|_| FragmentCompileError::Unsupported {
-            node: None,
-            feature: "window frame offset beyond the signed 64-bit range",
+    let offset = |value| {
+        Ok::<_, FragmentCompileError>(match value {
+            WindowFrameOffset::Count(id) => WindowOffset::Count(root(id)?),
+            WindowFrameOffset::Range {
+                boundary,
+                comparison_key,
+            } => {
+                let [key] = order else {
+                    return Err(FragmentCompileError::Invalid(
+                        "RANGE offset requires one sort key",
+                    ));
+                };
+                WindowOffset::Range {
+                    boundary: root(boundary)?,
+                    comparison_key: root(comparison_key)?,
+                    ascending: key.direction == SortDirection::Ascending,
+                    nulls_first: key.null_ordering == NullOrdering::First,
+                }
+            }
         })
     };
-    let bounded = |bound: WindowBound<u64>| -> Result<WindowBoundary, FragmentCompileError> {
-        Ok(match bound {
-            WindowBound::CurrentRow => WindowBoundary::CurrentRow,
-            WindowBound::Preceding(value) => WindowBoundary::Preceding(offset(value)?),
-            WindowBound::Following(value) => WindowBoundary::Following(offset(value)?),
-            WindowBound::UnboundedPreceding | WindowBound::UnboundedFollowing => {
+    let bound = |b, start| {
+        Ok::<_, FragmentCompileError>(match b {
+            WindowBound::CurrentRow => Some(WindowBoundary::CurrentRow),
+            WindowBound::Preceding(value) => Some(WindowBoundary::Preceding(offset(value)?)),
+            WindowBound::Following(value) => Some(WindowBoundary::Following(offset(value)?)),
+            WindowBound::UnboundedPreceding if start => None,
+            WindowBound::UnboundedFollowing if !start => None,
+            _ => {
                 return Err(FragmentCompileError::Invalid(
                     "window frame bound is unbounded on its wrong side",
                 ));
@@ -294,15 +249,10 @@ pub(crate) fn effective_frame(
         })
     };
     Ok(ProgramWindowFrame {
-        start: match frame.start {
-            WindowBound::UnboundedPreceding => None,
-            bound => Some(bounded(bound)?),
-        },
-        end: match frame.end {
-            WindowBound::UnboundedFollowing => None,
-            bound => Some(bounded(bound)?),
-        },
-        window_type,
+        start: bound(frame.start, true)?,
+        end: bound(frame.end, false)?,
+        window_type: frame.units,
+        exclusion: frame.exclusion,
     })
 }
 
@@ -365,19 +315,9 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
             .copied()
             .ok_or(FragmentCompileError::Invalid(missing))
     };
-    let mut partition_exprs = Vec::new();
-    reserve_vec(&mut partition_exprs, spec.partition_by.len(), work)?;
-    for key in spec.partition_by.iter() {
-        partition_exprs.push(lowered(&key.expr, "missing lowered window partition key")?);
-        work.step()?;
-    }
-    let mut order_by_exprs = Vec::new();
-    reserve_vec(&mut order_by_exprs, spec.order_by.len(), work)?;
-    for key in spec.order_by.iter() {
-        order_by_exprs.push(lowered(&key.expr, "missing lowered window order key")?);
-        work.step()?;
-    }
-    let ordered = !spec.order_by.is_empty();
+    let partition_exprs = crate::sort::lower_sort_keys(&spec.partition_by, expressions, work)?;
+    let order_by_exprs = crate::sort::lower_sort_keys(&spec.order_by, expressions, work)?;
+
     let values = package.fragment().values();
     let mut functions = Vec::new();
     reserve_vec(&mut functions, spec.calls.len(), work)?;
@@ -410,8 +350,20 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
         }
         let mut inputs = Vec::new();
         reserve_vec(&mut inputs, args.len(), work)?;
-        for argument in args.iter() {
-            inputs.push(lowered(argument, "missing lowered window argument")?);
+        let mut callbacks = Vec::new();
+        if let Some(binding) = aggregate_binding.as_deref() {
+            reserve_vec(&mut callbacks, binding.callbacks().len(), work)?;
+        }
+        for (index, argument) in args.iter().enumerate() {
+            let root = lowered(argument, "missing lowered window argument")?;
+            if matches!(
+                item.binding.argument_types.get(index),
+                Some(FunctionArgumentType::Lambda { .. })
+            ) {
+                callbacks.push(root);
+            } else {
+                inputs.push(root);
+            }
             work.step()?;
         }
         let mut function_order_by = Vec::new();
@@ -438,7 +390,7 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
         } else {
             None
         };
-        let frozen = frozen_frame(package, frame.as_ref(), work)?;
+
         let state_interpretation = aggregate_binding
             .as_ref()
             .and_then(|binding| binding.merge_state.as_ref())
@@ -457,6 +409,7 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
         };
         work.flush()?;
         functions.push(StaticWindowFunction {
+            callbacks,
             frozen_aggregate,
             kind: WindowFunctionKind::Prepared { aggregate_order },
             args: inputs,
@@ -464,7 +417,11 @@ fn lower_core_with_creation<H, P: crate::project_metadata::ProjectMetadataScope>
             state_interpretation,
             return_type: item.binding.result_type.data_type().clone(),
             aggregate_binding,
-            frame: Some(effective_frame(frozen.as_ref(), ordered)?),
+            frame: Some(effective_frame(
+                frame.as_ref(),
+                &spec.order_by,
+                expressions,
+            )?),
             ignore_nulls,
         });
         work.step()?;
@@ -590,6 +547,10 @@ fn aggregate_signature(
     let mut argument_types = Vec::new();
     reserve_vec(&mut argument_types, function.argument_types.len(), work)?;
     for argument in function.argument_types.iter() {
+        if matches!(argument, FunctionArgumentType::Lambda { .. }) {
+            work.step()?;
+            continue;
+        }
         let FunctionArgumentType::Value(value) = argument else {
             return Err(FragmentCompileError::Invalid(
                 "aggregate window channel is not a value",
@@ -599,13 +560,7 @@ fn aggregate_signature(
         argument_types.push(value.data_type().clone());
         work.step()?;
     }
-    let overload =
-        AggregateOverloadIdentity::try_new(function.overload.as_str()).map_err(|error| {
-            FragmentCompileError::Owner {
-                phase: "aggregate window overload identity",
-                error: novarocks_failure_types::SharedFailureCause::new(error),
-            }
-        })?;
+    let overload = AggregateOverloadIdentity::from(&function.overload);
     work.flush()?;
     let name: Arc<str> = Arc::from(function.function_id.as_str());
     work.flush()?;
@@ -844,7 +799,7 @@ fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         }
     }
     let window = WindowCallOptions::try_new(
-        frozen_frame(package, frame.as_ref(), work)?,
+        frame.as_ref().map(|frame| frame.shape()),
         ignore_nulls,
         work.control(),
     )
@@ -912,3 +867,6 @@ fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     work.flush()?;
     Ok(token)
 }
+
+#[cfg(test)]
+mod tests;

@@ -27,9 +27,6 @@ use crate::{
 };
 use novarocks_scalar_types::CompileCheckpoints;
 
-#[cfg(test)]
-mod borrowed_properties_tests;
-
 pub(super) type PropertyResourceAdmission<'a> = dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>
@@ -163,14 +160,12 @@ impl std::error::Error for FragmentPropertyError {}
 /// this API does not claim a complete first-allocation model or host MEM grant.
 pub fn validate_fragment_output_properties_observed(
     fragment: &Fragment,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_observed_with_admission(
         fragment,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         control,
     )
@@ -178,14 +173,12 @@ pub fn validate_fragment_output_properties_observed(
 
 pub(crate) fn validate_fragment_output_properties_observed_with_admission(
     fragment: &Fragment,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     let mut work =
         CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
-    let result =
-        validate_fragment_output_properties_core(fragment, limits, admission, None, &mut work);
+    let result = validate_fragment_output_properties_core(fragment, admission, None, &mut work);
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
         return result;
     }
@@ -198,7 +191,6 @@ pub(crate) fn validate_fragment_output_properties_observed_with_admission(
 /// still requires its original resource author; this is only a scope port.
 pub fn validate_fragment_output_properties_in(
     fragment: &Fragment,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     admit: &mut dyn FnMut(
@@ -208,7 +200,6 @@ pub fn validate_fragment_output_properties_in(
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
     validate_fragment_output_properties_with_admission_in(
         fragment,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         admit,
         work,
@@ -217,17 +208,15 @@ pub fn validate_fragment_output_properties_in(
 
 pub(crate) fn validate_fragment_output_properties_with_admission_in(
     fragment: &Fragment,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     admit: &mut PropertyResourceAdmission<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<crate::PropertyProofProjectionFacts, FragmentPropertyError> {
-    validate_fragment_output_properties_core(fragment, limits, admission, Some(admit), work)
+    validate_fragment_output_properties_core(fragment, admission, Some(admit), work)
 }
 
 fn validate_fragment_output_properties_core(
     fragment: &Fragment,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     mut admit: Option<&mut PropertyResourceAdmission<'_>>,
     work: &mut CompileCheckpoints<'_>,
@@ -239,7 +228,6 @@ fn validate_fragment_output_properties_core(
             let mut contribution = novarocks_scalar_types::ControlOwnedResourceFacts::default();
             let proof = fragment.calls().property_proof_with_admission_in(
                 fragment,
-                &limits,
                 admission,
                 &mut |next| {
                     contribution = *next;
@@ -250,24 +238,20 @@ fn validate_fragment_output_properties_core(
             resources.merge(contribution)?;
             proof
         } else {
-            fragment.calls().property_proof_observed(
-                fragment,
-                &limits,
-                admission,
-                work.control(),
-            )?
+            fragment
+                .calls()
+                .property_proof_observed(fragment, admission, work.control())?
         };
         work.flush()?;
         let structure = if let Some(parent) = admit.as_deref_mut() {
             super::validate_fragment_construction_after_admission_in(
                 fragment,
-                limits,
                 &mut resources,
                 parent,
                 work,
             )
         } else {
-            super::validate_fragment_construction_after_admission(fragment, limits)
+            super::validate_fragment_construction_after_admission(fragment)
                 .map_err(FragmentPropertyError::Structure)
         };
         if matches!(&structure, Err(FragmentPropertyError::Control(_))) {
@@ -277,20 +261,8 @@ fn validate_fragment_output_properties_core(
         work.flush()?;
         structure?;
         proof.require_declared_broadcast_equivalence(work)?;
-        let guarantee_admission = if admission.is_none() {
-            admit.as_deref_mut().map(|parent| (&mut resources, parent))
-        } else {
-            None
-        };
-        let facts = super::guarantee::validate_guarantees_observed(
-            fragment,
-            proof.facts(),
-            limits,
-            admission.map(|(_, limits)| limits),
-            guarantee_admission,
-            work,
-        )?;
-        let mut errors = ValidationContext::with_limits(limits);
+        let facts = proof.facts();
+        let mut errors = ValidationContext::new();
         let _completion =
             visit_property_graph(fragment, &mut resources, &mut admit, work, |event, work| {
                 match event {
@@ -979,7 +951,6 @@ pub(crate) fn validate_node_output_properties(
 pub fn derive_fragment_output_properties_observed(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -993,7 +964,6 @@ pub fn derive_fragment_output_properties_observed(
     derive_fragment_output_properties_observed_with_admission(
         fragment,
         cuts,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         control,
     )
@@ -1002,7 +972,6 @@ pub fn derive_fragment_output_properties_observed(
 pub(crate) fn derive_fragment_output_properties_observed_with_admission(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<
@@ -1014,8 +983,7 @@ pub(crate) fn derive_fragment_output_properties_observed_with_admission(
 > {
     let mut work =
         CompileCheckpoints::try_new(control, novarocks_scalar_types::CompilePhase::Validate)?;
-    let result =
-        derive_fragment_output_properties_core(fragment, cuts, limits, admission, None, &mut work);
+    let result = derive_fragment_output_properties_core(fragment, cuts, admission, None, &mut work);
     if matches!(&result, Err(FragmentPropertyError::Control(_))) {
         return result;
     }
@@ -1029,7 +997,6 @@ pub(crate) fn derive_fragment_output_properties_observed_with_admission(
 pub fn derive_fragment_output_properties_in(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     admit: &mut PropertyResourceAdmission<'_>,
@@ -1044,7 +1011,6 @@ pub fn derive_fragment_output_properties_in(
     derive_fragment_output_properties_core(
         fragment,
         cuts,
-        limits,
         Some((source_retained_bytes, projection_limits)),
         Some(admit),
         work,
@@ -1054,7 +1020,6 @@ pub fn derive_fragment_output_properties_in(
 fn derive_fragment_output_properties_core(
     fragment: &Fragment,
     cuts: &FragmentCuts,
-    limits: PlanLimits,
     admission: Option<(usize, crate::PropertyProofProjectionLimits)>,
     mut admit: Option<&mut PropertyResourceAdmission<'_>>,
     work: &mut CompileCheckpoints<'_>,
@@ -1072,7 +1037,6 @@ fn derive_fragment_output_properties_core(
             let mut contribution = novarocks_scalar_types::ControlOwnedResourceFacts::default();
             let proof = fragment.calls().property_proof_with_admission_in(
                 fragment,
-                &limits,
                 admission,
                 &mut |next| {
                     contribution = *next;
@@ -1083,24 +1047,20 @@ fn derive_fragment_output_properties_core(
             resources.merge(contribution)?;
             proof
         } else {
-            fragment.calls().property_proof_observed(
-                fragment,
-                &limits,
-                admission,
-                work.control(),
-            )?
+            fragment
+                .calls()
+                .property_proof_observed(fragment, admission, work.control())?
         };
         work.flush()?;
         let structure = if let Some(parent) = admit.as_deref_mut() {
             super::validate_fragment_construction_after_admission_in(
                 fragment,
-                limits,
                 &mut resources,
                 parent,
                 work,
             )
         } else {
-            super::validate_fragment_construction_after_admission(fragment, limits)
+            super::validate_fragment_construction_after_admission(fragment)
                 .map_err(FragmentPropertyError::Structure)
         };
         if let Err(FragmentPropertyError::Control(cause)) = &structure {
@@ -1110,7 +1070,7 @@ fn derive_fragment_output_properties_core(
         work.flush()?;
         structure?;
         let mut candidates = BTreeMap::new();
-        let mut errors = ValidationContext::with_limits(limits);
+        let mut errors = ValidationContext::new();
         let completion = visit_property_graph(
             fragment,
             &mut resources,
@@ -1240,7 +1200,6 @@ fn derive_fragment_output_properties_core(
 pub fn derive_replica_sensitive_output_properties_observed(
     fragment: &Fragment,
     node: NodeId,
-    limits: PlanLimits,
     source_retained_bytes: usize,
     projection_limits: crate::PropertyProofProjectionLimits,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -1257,20 +1216,19 @@ pub fn derive_replica_sensitive_output_properties_observed(
         work.flush()?;
         let proof = fragment.calls().property_proof(
             fragment,
-            &limits,
             source_retained_bytes,
             projection_limits,
             control,
         )?;
         work.flush()?;
-        let structure = super::validate_fragment_construction_after_admission(fragment, limits);
+        let structure = super::validate_fragment_construction_after_admission(fragment);
         work.step()?;
         work.flush()?;
         structure.map_err(FragmentPropertyError::Structure)?;
         let found = fragment.nodes().get(&node);
         work.step()?;
         let Some(node) = found else {
-            let mut errors = ValidationContext::with_limits(limits);
+            let mut errors = ValidationContext::new();
             errors.push(ValidationError::new(
                 "fragment.property_derivation.node",
                 "property derivation references an absent node",
@@ -1457,7 +1415,7 @@ fn derive_node_output_properties_from(
             {
                 errors.push(ValidationError::new(
                     path,
-                    "scan output requires single-copy provider work ownership",
+                    "scan output requires single-copy connector work ownership",
                 ));
             }
             Some(relation.provided_properties().clone())
@@ -1551,14 +1509,9 @@ fn derive_node_output_properties_from(
                     required.is_some_and(|required| {
                         required.ordering.is_empty() && required.distribution == input.distribution
                     }) && input.distribution == actual.distribution
-                        && partition_values.map_or(
-                            // A partition key written as an expression has no
-                            // value to compare a layout against, so the only
-                            // layout that holds every partition whole is the
-                            // one stream.
-                            input.distribution == Distribution::Singleton,
-                            |keys| distribution_colocates_by(&input.distribution, &keys),
-                        )
+                        && partition_values.is_some_and(|keys| {
+                            distribution_colocates_by(&input.distribution, &keys)
+                        })
                 }
             };
             let multiplicity_valid = match mode {
@@ -1580,7 +1533,7 @@ fn derive_node_output_properties_from(
                     "sort mode lacks its exact input and output distribution contract",
                 ));
             }
-            if expected_ordering.unwrap_or_default() != actual.ordering.as_ref() {
+            if expected_ordering.as_deref() != Some(actual.ordering.as_ref()) {
                 errors.push(ValidationError::new(
                     path,
                     "sort output ordering differs from its exact partition and order keys",
@@ -1601,17 +1554,15 @@ fn derive_node_output_properties_from(
             let required = node.required_inputs.first();
             let expected_ordering = derive_ordering(fragment, node.id, &[], order_by);
             let expected = crate::PhysicalProperties {
-                distribution: if matches!(
-                    phase,
-                    crate::TopNPhase::Single | crate::TopNPhase::Final { .. }
-                ) {
+                distribution: if matches!(phase, crate::TopNPhase::Single | crate::TopNPhase::Final)
+                {
                     Distribution::Singleton
                 } else {
                     input.distribution.clone()
                 },
                 row_multiplicity: if matches!(
                     phase,
-                    crate::TopNPhase::Single | crate::TopNPhase::Final { .. }
+                    crate::TopNPhase::Single | crate::TopNPhase::Final
                 ) {
                     RowMultiplicity::SingleCopy
                 } else {
@@ -1621,27 +1572,27 @@ fn derive_node_output_properties_from(
             };
             let actual = target.actual(node, &expected);
             let distribution_valid = match phase {
-                crate::TopNPhase::Single | crate::TopNPhase::Final { .. } => {
+                crate::TopNPhase::Single | crate::TopNPhase::Final => {
                     required.is_some_and(|required| {
                         required.distribution == Distribution::Singleton
                             && required.ordering.is_empty()
                     }) && input.distribution == Distribution::Singleton
                         && actual.distribution == Distribution::Singleton
                 }
-                crate::TopNPhase::Partial { .. } => {
+                crate::TopNPhase::Partial => {
                     required.is_some_and(|required| {
                         required.distribution == input.distribution && required.ordering.is_empty()
                     }) && actual.distribution == input.distribution
                 }
             };
             let multiplicity_valid = match phase {
-                crate::TopNPhase::Single | crate::TopNPhase::Final { .. } => {
+                crate::TopNPhase::Single | crate::TopNPhase::Final => {
                     required.is_some_and(|required| {
                         required.row_multiplicity == RowMultiplicity::SingleCopy
                     }) && input.row_multiplicity == RowMultiplicity::SingleCopy
                         && actual.row_multiplicity == RowMultiplicity::SingleCopy
                 }
-                crate::TopNPhase::Partial { .. } => {
+                crate::TopNPhase::Partial => {
                     required
                         .is_some_and(|required| required.row_multiplicity == input.row_multiplicity)
                         && actual.row_multiplicity == input.row_multiplicity
@@ -1861,8 +1812,16 @@ fn derive_node_output_properties_from(
                     Distribution::Unconstrained
                 }
             };
-            output_distribution =
-                crate::retain_join_distribution_keys(output_distribution, &node.output.columns);
+            let Some(checked) =
+                crate::checked_join_output_distribution(fragment, node, output_distribution)
+            else {
+                errors.push(ValidationError::new(
+                    path,
+                    "hash join output key replacement is not justified by the bound comparisons",
+                ));
+                return Ok(None);
+            };
+            output_distribution = checked;
             if output_distribution == Distribution::Broadcast
                 && (inputs
                     .iter()
@@ -1942,7 +1901,7 @@ fn derive_node_output_properties_from(
             }
             return Ok(Some(expected));
         }
-        NodeKind::Repeat { .. } | NodeKind::Unpivot { .. } => {
+        NodeKind::Repeat { .. } => {
             let Some(input) = node
                 .inputs
                 .first()
@@ -1954,20 +1913,14 @@ fn derive_node_output_properties_from(
             else {
                 return Ok(None);
             };
-            let value_mapping = match &node.kind {
-                NodeKind::Unpivot { spec } => {
-                    spec.passthrough.iter().copied().collect::<BTreeMap<_, _>>()
-                }
-                NodeKind::Repeat { .. } => input_node
-                    .output
-                    .columns
-                    .iter()
-                    .copied()
-                    .filter(|value| node.output.columns.contains(value))
-                    .map(|value| (value, value))
-                    .collect::<BTreeMap<_, _>>(),
-                _ => unreachable!(),
-            };
+            let value_mapping = input_node
+                .output
+                .columns
+                .iter()
+                .copied()
+                .filter(|value| node.output.columns.contains(value))
+                .map(|value| (value, value))
+                .collect::<BTreeMap<_, _>>();
             let mut expected = crate::remap_properties_through_values(input, &value_mapping);
             expected.ordering = Box::default();
             if target.actual(node, &expected) != &expected {
@@ -2284,12 +2237,8 @@ fn validate_window_properties_from(
     } else {
         properties_satisfy(input, required)
             && input.distribution == actual.distribution
-            && partition_values.map_or(
-                // A partition written as an expression has no value to compare
-                // a layout against, so only the one stream holds it whole.
-                input.distribution == Distribution::Singleton,
-                |keys| distribution_colocates_by(&input.distribution, &keys),
-            )
+            && partition_values
+                .is_some_and(|keys| distribution_colocates_by(&input.distribution, &keys))
     };
     let single_copy = required.row_multiplicity == RowMultiplicity::SingleCopy
         && input.row_multiplicity == RowMultiplicity::SingleCopy
@@ -2300,14 +2249,8 @@ fn validate_window_properties_from(
             "window partition lacks its exact input and output distribution contract",
         ));
     }
-    // A window over expressions requires an ordering the plan cannot name, so
-    // there is nothing to compare its input against; the sort the planner put
-    // below it is carried as written.
-    if expected_ordering.as_deref().is_some_and(|expected| {
-        required.ordering.len() < expected.len()
-            || required.ordering[..expected.len()] != *expected
-            || input.ordering.len() < expected.len()
-            || input.ordering[..expected.len()] != *expected
+    if !expected_ordering.as_deref().is_some_and(|expected| {
+        required.ordering.starts_with(expected) && input.ordering.starts_with(expected)
     }) || *input != *actual
     {
         errors.push(ValidationError::new(
@@ -2529,69 +2472,4 @@ pub(crate) fn validate_property_keys_on_port(
 }
 
 #[cfg(test)]
-mod conditional_requirement_tests {
-    use super::*;
-    fn requirement(applies: u32) -> crate::PhysicalProperties {
-        crate::PhysicalProperties {
-            distribution: Distribution::ConditionalKey {
-                applies: ValueId::new(applies),
-                keys: Box::new([ValueId::new(10)]),
-                scheme: crate::HashPartitionScheme {
-                    space: novarocks_scalar_types::PartitionSpaceId::try_new([1; 32]).unwrap(),
-                    count: crate::PartitionCountParameter {
-                        id: novarocks_scalar_types::PartitionCountParameterId::try_new([2; 32])
-                            .unwrap(),
-                        admissible: crate::PartitionCountDomain {
-                            min: 1,
-                            max: 16,
-                            requires_power_of_two: false,
-                        },
-                    },
-                    definition: crate::HashDefinition {
-                        algorithm: novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1,
-                    },
-                },
-            },
-            row_multiplicity: RowMultiplicity::SingleCopy,
-            ordering: Box::default(),
-        }
-    }
-    #[test]
-    fn applicability_is_part_of_the_exact_requirement() {
-        let expected = requirement(1);
-        assert!(properties_satisfy(&expected, &expected));
-        assert!(!properties_satisfy(&requirement(2), &expected));
-        let mut hash = expected.clone();
-        let Distribution::ConditionalKey { keys, scheme, .. } = hash.distribution else {
-            unreachable!()
-        };
-        hash.distribution = Distribution::Hash { keys, scheme };
-        assert!(!properties_satisfy(&hash, &expected));
-        assert!(!properties_satisfy(&expected, &hash));
-        assert!(!distribution_colocates_by(
-            &expected.distribution,
-            &[ValueId::new(10)]
-        ));
-        let keys = [ValueId::new(10)];
-        assert!(assertion_keys_are_colocated(
-            &expected.distribution,
-            &keys,
-            crate::AssertionApplicability::WhenTrue(ValueId::new(1))
-        ));
-        assert!(!assertion_keys_are_colocated(
-            &expected.distribution,
-            &keys,
-            crate::AssertionApplicability::WhenTrue(ValueId::new(2))
-        ));
-        assert!(!assertion_keys_are_colocated(
-            &expected.distribution,
-            &keys,
-            crate::AssertionApplicability::AllRows
-        ));
-        assert!(!assertion_keys_are_colocated(
-            &hash.distribution,
-            &keys,
-            crate::AssertionApplicability::WhenTrue(ValueId::new(1))
-        ));
-    }
-}
+mod tests;

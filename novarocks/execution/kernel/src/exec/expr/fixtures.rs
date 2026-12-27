@@ -66,7 +66,6 @@ fn options(dop: usize) -> LocalCompileOptions {
 // These explicit ceilings belong to the checked fixture source only.
 fn package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
     novarocks_physical_plan::FragmentPackageAdmission {
-        plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,

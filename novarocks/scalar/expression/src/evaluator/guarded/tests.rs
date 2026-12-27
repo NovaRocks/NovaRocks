@@ -20,6 +20,5 @@ mod array_frame_cases;
 mod copy_continuation;
 mod frame_cases;
 mod result_creator;
-mod temporal_phase;
 
 mod variant;

@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use crate::catalog_application::query_bindings::QueryTableBindingStore;
+use super::refresh_preparation::async_facts::PreparationError;
 use crate::mv::domain::application::MvRefreshRequest;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
+use crate::mv::domain::iceberg_refresh::async_preparation::refresh_binding_error;
 use crate::mv::domain::refresh::strategy::RefreshStrategy;
 use crate::mv::domain::refresh::target::resolve_refresh_target;
 use crate::mv::domain::rewrite::context::IcebergMvRewriteContext;
+use novarocks_mv::persistence::rebuild_classification::BindingRefusal;
 
 /// The unique pure SQL explain author; its catalog cannot perform live I/O.
 fn compile_captured_refresh_explain(
@@ -16,7 +18,7 @@ fn compile_captured_refresh_explain(
     imv_rewrite: novarocks_sql::compiler::SqlImvPlanningInput,
     catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
     level: novarocks_sql::compiler::ExplainLevel,
-    connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
+    control: novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<Vec<String>, novarocks_sql::compiler::SqlCompileError> {
     novarocks_sql::compiler::compile_imv_refresh_explain_lines(
         novarocks_sql::compiler::SqlImvRefreshExplainContext {
@@ -30,9 +32,7 @@ fn compile_captured_refresh_explain(
             functions: ports.function_catalog().as_ref(),
             sealed_functions: Arc::clone(ports.sealed_functions()),
             constant_policy: ports.constant_policy(),
-            control: crate::query_execution::planning::sql_compile_control_from_connector_request(
-                connector_context,
-            ),
+            control,
             level,
         },
     )
@@ -49,6 +49,62 @@ fn empty_refresh_explain_lines(
             "Data read: none (original source snapshot policy selected SkipEmpty)".to_string(),
         ]
     })
+}
+
+/// Only a deterministic refusal of the stored definition is an explain result.
+/// Access, control and storage failures retain their original category.
+pub(crate) fn explain_binding_refusal(
+    refusal: BindingRefusal<PreparationError>,
+) -> Result<Vec<String>, PreparationError> {
+    match refusal {
+        BindingRefusal::Analysis(_) | BindingRefusal::ChangedOutput => {
+            let error = refresh_binding_error(refusal);
+            Ok(vec![
+                "MV refresh: InvalidDefinition".into(),
+                error.0.message().into(),
+            ])
+        }
+        BindingRefusal::Transient(cause) | BindingRefusal::IncompatibleStorage(cause) => Err(cause),
+    }
+}
+
+fn binding_change_line(
+    previous: &novarocks_mv::persistence::codec::BindingDocument,
+    current: &novarocks_mv::persistence::codec::BindingDocument,
+    mapping_changed: Option<u32>,
+) -> String {
+    if let Some(id) = mapping_changed {
+        return format!("MV binding changed: complete name mapping for source occurrence {id}");
+    }
+    if previous.dependencies != current.dependencies {
+        return "MV binding changed: view dependencies".into();
+    }
+    for (old, new) in previous.occurrences.iter().zip(&current.occurrences) {
+        let detail = if old.object_id != new.object_id {
+            "object identity"
+        } else if old.facts.field_paths != new.facts.field_paths {
+            "field identity"
+        } else if old.facts.field_types != new.facts.field_types {
+            "field type or nullability"
+        } else if old
+            .paths
+            .iter()
+            .zip(&new.paths)
+            .any(|(a, b)| a.read_declaration != b.read_declaration)
+        {
+            "read declaration"
+        } else {
+            continue;
+        };
+        return format!(
+            "MV binding changed: {detail} for source occurrence {}",
+            new.occurrence_id
+        );
+    }
+    if previous.digests().resolution != current.digests().resolution {
+        return "MV binding changed: source resolution or ordered field uses".into();
+    }
+    "MV binding changed: source or storage layout".into()
 }
 
 /// Read-only inputs; no refresh identity, publication admission or writer.
@@ -84,8 +140,7 @@ async fn explain_original_inner(
     };
     use crate::mv::domain::iceberg_refresh::async_preparation::{
         RefreshBindingObservation, current_binding, fresh_result,
-        prepare_refresh_binding_candidate, refresh_row_visibility_proven,
-        refresh_view_version_changed,
+        prepare_refresh_binding_candidate, refresh_view_version_changed,
     };
     use crate::mv::domain::refresh::rewrite_context::RefreshRewriteInputs;
     use novarocks_mv::persistence::rebuild_classification::CurrentBinding;
@@ -108,12 +163,12 @@ async fn explain_original_inner(
     {
         return Err("EXPLAIN REFRESH observed a different MV generation".into());
     }
-    let provider = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding
+    let connector = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding
             .planning_pin()
             .binding()
             .descriptor()
-            .instance_id
+            .catalog_name
             .clone(),
         incarnation: binding.planning_pin().binding().incarnation(),
     };
@@ -126,13 +181,39 @@ async fn explain_original_inner(
         input.statement.is_full(),
     )?;
     let full = force_source || unattributed_full || version_changed;
-    let projection = io
-        .statement_projection(ports, &current, &binding, context.clone())
-        .await?;
-    if let Some(state) = current
+    let projection =
+        novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection::try_from_current(
+            current.clone(),
+        )
+        .map_err(super::refresh_preparation::io_gate::contract_error)?;
+    let aggregate_state = current
         .root_aggregate_state_binding()
-        .map_err(super::refresh_preparation::io_gate::document_error)?
-    {
+        .map_err(super::refresh_preparation::io_gate::document_error)?;
+    let analyzed = prepare_refresh_binding_candidate(
+        io,
+        ports,
+        &projection,
+        &binding,
+        &schema,
+        false,
+        context,
+    )
+    .await;
+    let unchanged = match current_binding(&current, &analyzed) {
+        Ok(decision) => decision == CurrentBinding::Unchanged,
+        Err(refusal) => return explain_binding_refusal(refusal),
+    };
+    let RefreshBindingObservation::Complete(candidate) = analyzed? else {
+        return Err("EXPLAIN REFRESH has no admitted current binding".into());
+    };
+    let change = (!unchanged).then(|| {
+        binding_change_line(
+            projection.binding(),
+            &candidate.observed.document,
+            candidate.mapping_changed,
+        )
+    });
+    if let Some(state) = aggregate_state {
         use crate::mv::domain::iceberg_refresh::{
             async_preparation::private_aggregate_refresh::{
                 PrivateAggregateRefreshRequest, plan_private_aggregate_refresh,
@@ -151,9 +232,11 @@ async fn explain_original_inner(
                 },
                 target_binding: binding,
                 target_schema_observation: schema,
-                target_binding_key: provider,
+                target_binding_key: connector,
                 mv_definition: projection,
                 observed_current: current,
+                candidate,
+                unchanged,
                 binding: state,
                 result_baseline: baseline,
                 force_source,
@@ -161,21 +244,7 @@ async fn explain_original_inner(
             },
             context,
         )
-        .await;
-        let result = match result {
-            Ok(result) => result,
-            Err(error) => {
-                if let Some(stale) = error.0.analyze_error().filter(|error| {
-                    error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
-                }) {
-                    return Ok(vec![
-                        "MV refresh: InvalidDefinition".into(),
-                        stale.message().into(),
-                    ]);
-                }
-                return Err(error);
-            }
-        };
+        .await?;
         let Some(state) = result.aggregate_state else {
             return Ok(vec![
                 "MV refresh: NoChange".into(),
@@ -185,6 +254,7 @@ async fn explain_original_inner(
         };
         let strategy = state.strategy_label();
         let mut lines = aggregate_explain_lines(strategy, state.write, state.publication);
+        lines.extend(change);
         if let Some((delta, complete)) = state.scan_costs {
             lines.extend([
                 format!("Aggregate incremental scan bytes: {delta:?}"),
@@ -220,37 +290,19 @@ async fn explain_original_inner(
         }
         return Ok(lines);
     }
-    let can_incrementally_refresh = !unattributed_full && !version_changed;
-    let analyzed =
-        prepare_refresh_binding_candidate(io, ports, &projection, &binding, &schema, context).await;
-    match current_binding(&current, &analyzed) {
-        Ok(CurrentBinding::Unchanged) => {}
-        Ok(CurrentBinding::FullRefresh) => {
-            return Ok(vec![
-                "MV refresh: FullReplace".into(),
-                "Data write: full overwrite with the newly analyzed sources".into(),
-            ]);
-        }
-        Err(error)
-            if error.0.analyze_error().is_some_and(|e| {
-                e.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::ViewIsStale
-            }) =>
-        {
-            return Ok(vec![
-                "MV refresh: InvalidDefinition".into(),
-                error.to_string(),
-            ]);
-        }
-        Err(error) => return Err(error),
+    let can_incrementally_refresh =
+        !unattributed_full && !version_changed && !candidate.policy_requires_full;
+    if let Some(reason) = change {
+        return Ok(vec![
+            "MV refresh: FullReplace".into(),
+            "Data write: full overwrite with the newly analyzed sources".into(),
+            reason,
+        ]);
     }
-    let RefreshBindingObservation::Complete(candidate) = analyzed? else {
-        return Err("EXPLAIN REFRESH has no admitted current binding".into());
-    };
-    let visibility_proven = refresh_row_visibility_proven(&current, &candidate.observed);
     if fresh_result(&current, &candidate, !input.statement.is_full(), true) {
         return Ok(vec!["MV refresh: NoChange".into()]);
     }
-    let full = full || !visibility_proven;
+    let full = full || candidate.policy_requires_full;
     let runtime_bindings = crate::mv::domain::refresh::schema_contract::validate_projection_target(
         &projection,
         &schema,
@@ -271,6 +323,7 @@ async fn explain_original_inner(
             io,
             ports,
             &projection,
+            &candidate.observed.document,
             &runtime_bindings,
             &baseline,
             query,
@@ -282,7 +335,7 @@ async fn explain_original_inner(
         return Ok(lines);
     }
     use crate::mv::domain::refresh::snapshot::ExecutableRefreshDecision;
-    let nonaggregate = !projection.facts.interpretation().is_aggregate();
+    let nonaggregate = !projection.interpretation().is_aggregate();
     if nonaggregate {
         match decision {
             ExecutableRefreshDecision::FirstRefresh => {
@@ -314,6 +367,8 @@ async fn explain_original_inner(
         crate::mv::domain::refresh::rewrite_context::freeze_refresh_rewrite_context_original(
             io,
             RefreshRewriteInputs {
+                functions: ports.function_catalog(),
+                current_binding: &candidate.observed.document,
                 rebuild_layout: None,
                 connector_control: ports.connector_control(),
                 storage_observation: ports.storage_observation(),
@@ -341,6 +396,7 @@ async fn explain_original_inner(
                 can_incrementally_refresh,
                 input.query_memory_budget_bytes,
                 &input.optimizer_settings,
+                super::refresh_preparation::pure_reader::ComparisonWorkers::Current,
             )
             .await?;
         for (candidate, cost) in &decision.costs {
@@ -399,7 +455,7 @@ async fn explain_original_inner(
     };
     let physical = binding.identity();
     let table = novarocks_catalog_types::naming::TableIdentity::new(
-        physical.instance_id.as_str(),
+        physical.catalog_name.as_str(),
         &physical.namespace,
         &physical.table,
     );
@@ -418,7 +474,7 @@ async fn explain_original_inner(
     if current_binding.table_uuid() != rewrite.target_table_uuid {
         return Err("EXPLAIN REFRESH target UUID differs from its rewrite context".into());
     }
-    let bindings = Arc::new(QueryTableBindingStore::try_new()?);
+    let bindings = io.captured_sources().execution_bindings()?;
     let target_binding_id =
         super::query_local_bindings::bind_imv_target_query_table_in_store_from_rewrite_original(
             io, &rewrite, &bindings, &lease, context, None,
@@ -427,7 +483,7 @@ async fn explain_original_inner(
     let overlays = super::query_local_bindings::freeze_imv_base_query_local_overlays_from_captured_inputs_original(
         io, ports.connector_control(), context, &rewrite,
     ).await?;
-    let captured = capture_catalog(
+    let mut captured = capture_catalog(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(
                 (*rewrite.canonical_select_query).clone(),
@@ -445,6 +501,8 @@ async fn explain_original_inner(
         io,
     )
     .await?;
+    io.captured_sources()
+        .inherit_policies(&mut captured.catalog)?;
     use novarocks_sql::compiler::{SqlImvPlanningInput, SqlImvRewriteValidation};
     let sql_snapshot = match &content_strategy {
         Some(RefreshStrategy::ContentLocate(_)) => {
@@ -458,14 +516,32 @@ async fn explain_original_inner(
         Some(RefreshStrategy::ContentLocate(_)) => imv.for_content_location(),
         _ => imv,
     };
-    lines.extend(compile_captured_refresh_explain(
-        ports,
-        &rewrite,
-        imv,
-        &captured.catalog,
-        input.level,
-        context,
-    )?);
+    let from_compile = |error| {
+        super::refresh_preparation::async_facts::PreparationError(
+            crate::mv::domain::application::MvApplicationError::from_compile(error),
+        )
+    };
+    let explained = io
+        .cancellation()
+        .within_planning_limit(
+            async {
+                compile_captured_refresh_explain(
+                    ports,
+                    &rewrite,
+                    imv,
+                    &captured.catalog,
+                    input.level,
+                    crate::query_execution::planning::sql_compile_control_from_statement(
+                        context,
+                        io.cancellation(),
+                    ),
+                )
+                .map_err(from_compile)
+            },
+            from_compile,
+        )
+        .await?;
+    lines.extend(explained);
     Ok(lines)
 }
 

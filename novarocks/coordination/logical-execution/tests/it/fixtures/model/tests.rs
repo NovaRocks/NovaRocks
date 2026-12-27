@@ -19,10 +19,9 @@ use super::*;
 use crate::support::*;
 
 #[test]
-fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
+fn seeded_result_receipts_keep_end_success_and_node_closing_in_order() {
     for seed in 0..12 {
         let mut f = Fixture::new(LogicalOutputMode::ResultStream);
-        f.budget = 3;
         f.begin();
         f.finished_root();
         let mut port = ResultPort::attach(&mut f, seed);
@@ -40,7 +39,7 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
         port.settle_all(&mut f);
         let original_end = end(2, 8);
         let request = port.consume_end(&mut f, original_end);
-        world_success_seal(&mut f, |token| port.observe_success_seal(token));
+        world_success_seal(&mut f, || port.observe_success_seal());
         let slot = port.reserve_end_slot(&mut f);
         assert_eq!(f.core.facts().conclusion(), None);
         port.end_slot_ready(&mut f, slot);
@@ -59,21 +58,9 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
             f.core.facts().conclusion(),
             Some(LogicalConclusion::Succeeded)
         );
+        assert!(!f.began_closing());
         port.relay_end_handoff(&mut f, original_end);
-        let read_close = f.take(|b| {
-            matches!(
-                b,
-                LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-            )
-        });
-        assert!(!f.effects.iter().any(|e| matches!(&e.body,
-            LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
-        f.ack(
-            read_close.action,
-            ActionResult::Backend(BackendFact::Applied),
-        );
-        assert!(f.effects.iter().any(|e| matches!(&e.body,
-            LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
+        assert!(f.began_closing());
         port.settle_all(&mut f);
         if seed % 2 == 1 {
             port.cancel(&mut f);
@@ -97,14 +84,13 @@ fn seeded_result_receipts_keep_success_end_and_original_read_close_in_order() {
 fn seeded_consumer_close_and_scope_cancel_cannot_write_an_unsealed_end() {
     for seed in 0..8 {
         let mut f = Fixture::new(LogicalOutputMode::ResultStream);
-        f.budget = 2;
         f.begin();
         f.finished_root();
         let mut port = ResultPort::attach(&mut f, seed);
         port.settle_all(&mut f);
         let original_end = end(0, 0);
         port.consume_end(&mut f, original_end);
-        world_success_seal(&mut f, |token| port.observe_success_seal(token));
+        world_success_seal(&mut f, || port.observe_success_seal());
         let slot = port.reserve_end_slot(&mut f);
         port.close_consumer(&mut f);
         assert_eq!(f.core.facts().conclusion(), None);

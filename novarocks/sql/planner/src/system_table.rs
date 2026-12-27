@@ -17,7 +17,7 @@
 
 //! Pure system-relation declarations and conservative key constraints.
 //!
-//! These facts carry neither a provider nor statement access capabilities.
+//! These facts carry neither a connector nor statement access capabilities.
 //! Predicate lowering supplies value sets; this module interprets no expression.
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,7 +45,7 @@ pub enum StatementSystemRelation {
     ShowSession,
 }
 
-/// Closed declaration-lookup failures, separate from provider execution errors.
+/// Closed declaration-lookup failures, separate from connector execution errors.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum SystemTableLookupError {
     CatalogNotFound,

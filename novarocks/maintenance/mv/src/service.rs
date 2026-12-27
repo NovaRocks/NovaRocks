@@ -21,22 +21,15 @@ use std::sync::Arc;
 use std::task::{Context, Poll};
 
 use crate::activity::{MvActivityAdmissionError, MvActivityGate, MvActivityPermit};
-use crate::ports::{
-    MvCreateCatalogRegistrationPort, MvCreateProviderPort, MvProviderFailure,
-    MvRefreshExecutionPort,
-};
-use crate::process_runtime::ProcessRuntime;
+use crate::ports::{MvConnectorFailure, MvCreateCatalogRegistrationPort, MvCreateConnectorPort};
 use crate::product::{
     MvCommand, MvCreateCommand, MvOperationContext, MvProductError, MvProductErrorKind,
     MvProductResult, MvRefreshAttemptIdentity, MvStagedTarget, MvTarget,
 };
 use crate::publication::MvRefreshPublicationFinalizationFacts;
-use crate::readiness::{MvDropReadiness, MvKeyedReadinessService};
 
 mod create_progress;
-mod drop_progress;
 pub use create_progress::MvCreateTransition;
-pub use drop_progress::MvDropTransition;
 
 /// Process-local owner of foreground MV activity and publication state.
 pub struct MvKeyedProductService {
@@ -46,7 +39,6 @@ pub struct MvKeyedProductService {
 /// The same business state is retained by the original statement Actions.
 pub struct MvProductOperations {
     activity_gate: MvActivityGate,
-    readiness: Option<MvKeyedReadinessService>,
 }
 
 /// One product refresh transition stored in the original Action's step slot.
@@ -63,7 +55,6 @@ pub struct MvRefreshTransition {
 #[derive(Clone, Copy)]
 enum RefreshPhase {
     Executing,
-    Projecting,
     Finished,
     Poisoned,
 }
@@ -119,34 +110,14 @@ impl MvProductOperations {
     fn new() -> Self {
         Self {
             activity_gate: MvActivityGate::default(),
-            readiness: None,
         }
     }
 
     /// Reserve the one immutable identity for a product refresh publication.
-    /// Query and provider adapters may derive their wire values from it but
+    /// Query and connector adapters may derive their wire values from it but
     /// cannot mint a second identity for the same product transition.
     pub fn reserve_refresh_attempt(&self) -> MvRefreshAttemptIdentity {
         MvRefreshAttemptIdentity::reserve()
-    }
-
-    /// Execute and finalize one product-owned refresh transition. The outer
-    /// port is consumed once, so it cannot retain a parallel lifecycle or
-    /// replay a publication after the product has classified its outcome.
-    pub fn execute_refresh<'a>(
-        &self,
-        target: &MvTarget,
-        attempt: &MvRefreshAttemptIdentity,
-        execution: Box<dyn MvRefreshExecutionPort + 'a>,
-    ) -> Result<MvProductResult, MvProductError> {
-        let known_committed = execution
-            .execute_refresh(target, attempt)
-            .map_err(MvProviderFailure::into_product_error)?;
-        validate_published_refresh(target, attempt, known_committed.finalization_facts())?;
-        known_committed
-            .project_known_committed(target)
-            .map_err(known_committed_finalize_failure)?;
-        Ok(MvProductResult::Acknowledged)
     }
 
     /// Advance the original refresh capability without consuming its owner.
@@ -159,71 +130,47 @@ impl MvProductOperations {
         transition: &mut MvRefreshTransition,
         execution: &mut dyn crate::ports::MvRefreshProgressPort,
     ) -> Poll<()> {
-        loop {
-            match transition.phase {
-                RefreshPhase::Executing => {
-                    transition.phase = RefreshPhase::Poisoned;
-                    if execution
-                        .poll_execute_refresh(cx, &transition.target, &transition.attempt)
-                        .is_pending()
-                    {
-                        transition.phase = RefreshPhase::Executing;
-                        return Poll::Pending;
-                    }
-                    let result = match execution.execution_outcome() {
-                        Some(Ok(published)) => validate_published_refresh(
-                            &transition.target,
-                            &transition.attempt,
-                            published,
-                        ),
-                        Some(Err(error)) => Err(error.clone().into_product_error()),
-                        None => {
-                            panic!("MV refresh execution is Ready without its original outcome")
-                        }
-                    };
-                    if let Err(error) = result {
-                        transition.finish(Err(error));
-                        return Poll::Ready(());
-                    }
-                    transition.phase = RefreshPhase::Projecting;
+        match transition.phase {
+            RefreshPhase::Executing => {
+                transition.phase = RefreshPhase::Poisoned;
+                if execution
+                    .poll_execute_refresh(cx, &transition.target, &transition.attempt)
+                    .is_pending()
+                {
+                    transition.phase = RefreshPhase::Executing;
+                    return Poll::Pending;
                 }
-                RefreshPhase::Projecting => {
-                    transition.phase = RefreshPhase::Poisoned;
-                    if execution
-                        .poll_project_known_committed(cx, &transition.target)
-                        .is_pending()
-                    {
-                        transition.phase = RefreshPhase::Projecting;
-                        return Poll::Pending;
+                let result = match execution.execution_outcome() {
+                    Some(Ok(published)) => validate_published_refresh(
+                        &transition.target,
+                        &transition.attempt,
+                        published,
+                    ),
+                    Some(Err(error)) => Err(error.clone().into_product_error()),
+                    None => {
+                        panic!("MV refresh execution is Ready without its original outcome")
                     }
-                    let result = match execution.projection_outcome() {
-                        Some(Ok(())) => Ok(MvProductResult::Acknowledged),
-                        Some(Err(error)) => Err(known_committed_finalize_failure(error.clone())),
-                        None => {
-                            panic!("MV refresh projection is Ready without its original outcome")
-                        }
-                    };
-                    transition.finish(result);
-                    return Poll::Ready(());
-                }
-                RefreshPhase::Finished => return Poll::Ready(()),
-                RefreshPhase::Poisoned => return Poll::Pending,
+                };
+                transition.finish(result.map(|()| MvProductResult::Acknowledged));
+                Poll::Ready(())
             }
+            RefreshPhase::Finished => Poll::Ready(()),
+            RefreshPhase::Poisoned => Poll::Pending,
         }
     }
 
     /// Execute the product-owned CREATE state machine. The outer adapter owns
-    /// SQL lowering and provider capabilities, while this product owns the
+    /// SQL lowering and connector capabilities, while this product owns the
     /// effect order and the distinction between pre-commit cleanup and a
     /// known-committed finalization failure.
     pub fn create(
         &self,
         operation: MvOperationContext,
         create: MvCreateCommand,
-        provider: &dyn MvCreateProviderPort,
+        connector: &dyn MvCreateConnectorPort,
         catalog_registration: &dyn MvCreateCatalogRegistrationPort,
     ) -> Result<MvProductResult, MvProductError> {
-        create_progress::create_immediate(self, operation, create, provider, catalog_registration)
+        create_progress::create_immediate(self, operation, create, connector, catalog_registration)
     }
 
     pub fn activity_gate(&self) -> MvActivityGate {
@@ -250,10 +197,10 @@ impl MvKeyedProductService {
 /// A staged target is discarded only when the publish proved it never became
 /// visible. An unknown publication keeps its stage: aborting it could delete
 /// the objects of a create that actually succeeded, and re-running it could
-/// publish a second time. The original provider evidence stays with the statement.
+/// publish a second time. The original connector evidence stays with the statement.
 fn settle_stage_abort(
     primary: MvProductError,
-    abort: Result<(), MvProviderFailure>,
+    abort: Result<(), MvConnectorFailure>,
 ) -> MvProductError {
     match abort {
         Ok(()) => primary,
@@ -271,7 +218,7 @@ fn settle_stage_abort(
     }
 }
 
-fn known_committed_finalize_failure(failure: MvProviderFailure) -> MvProductError {
+fn known_committed_finalize_failure(failure: MvConnectorFailure) -> MvProductError {
     // Publication is already committed: this remains a finalization failure,
     // even when its diagnostic originated in SQL preparation.
     let mut error = MvProductError::new(
@@ -304,25 +251,6 @@ fn validate_published_refresh(
         ));
     }
     Ok(())
-}
-
-impl MvKeyedProductService {
-    pub fn with_readiness(
-        repository: Arc<crate::state_store_repository::StateStoreMvRepository>,
-        runtime: Arc<ProcessRuntime<MvTarget>>,
-    ) -> Self {
-        let mut operations = MvProductOperations::new();
-        operations.readiness = Some(MvKeyedReadinessService::new(repository, runtime));
-        Self {
-            operations: Arc::new(operations),
-        }
-    }
-}
-
-impl MvProductOperations {
-    pub fn keyed_readiness_service(&self) -> Option<crate::readiness::MvKeyedReadinessService> {
-        self.readiness.clone()
-    }
 }
 
 #[cfg(test)]

@@ -15,6 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
+#[cfg(novarocks_dev_controls)]
+mod array_invocation_diagnostic_probe_owner;
+pub mod array_struct_subfield_core;
+#[cfg(novarocks_dev_controls)]
+pub use projection::array_projection_diagnostic_private_test_catalog;
+mod array_invocation_source;
+mod array_scalar_diagnostic_source;
+mod array_struct_subfield_actual;
+mod array_struct_subfield_owner;
+#[cfg(test)]
+mod array_struct_subfield_owner_tests;
+mod array_struct_subfield_port;
+mod array_struct_subfield_selected;
+mod projection;
+mod table_unnest;
+mod table_unnest_owner;
 use novarocks_functions::{
     EngineFunctionCatalogBuilder, FunctionBundleContributor, FunctionCatalogError,
     FunctionFailureBehavior, FunctionIntrinsicRowError, FunctionVisibility, FunctionVolatility,
@@ -28,6 +44,8 @@ use novarocks_functions::{
 };
 
 mod access;
+mod collection_lambda;
+mod collection_projection;
 mod concat;
 mod generation;
 mod join;
@@ -44,6 +62,10 @@ impl FunctionBundleContributor for CollectionFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        projection::register(builder)?;
+        builder.register(table_unnest_owner::definition()?)?;
+        collection_lambda::register_reduce(builder)?;
+        collection_projection::register(builder)?;
         generation::register(builder)?;
         access::register(builder)?;
         structure::register(builder)?;
@@ -51,6 +73,7 @@ impl FunctionBundleContributor for CollectionFunctions {
         map_projection::register(builder)?;
         relation::register(builder)?;
         order::register(builder)?;
+        collection_lambda::register(builder)?;
         concat::register(builder)?;
         join::register(builder)?;
         Ok(())
@@ -60,18 +83,13 @@ impl FunctionBundleContributor for CollectionFunctions {
 /// Shared implementation facts of the overloads contributed for one name.
 struct Profile {
     name: &'static str,
-    support_version: &'static str,
     implementation_id: PureImplementationId,
 }
 
 impl Profile {
-    fn new(
-        name: &'static str,
-        support_version: &'static str,
-    ) -> Result<Self, FunctionCatalogError> {
+    fn new(name: &'static str) -> Result<Self, FunctionCatalogError> {
         Ok(Self {
             name,
-            support_version,
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v1"
             ))?,
@@ -84,7 +102,18 @@ impl Profile {
         own_row_error: FunctionIntrinsicRowError,
         body: impl RowFunction,
     ) -> ScalarOverload {
+        self.overload(signature, own_row_error, RowKernelFactory::new(body))
+    }
+
+    fn overload(
+        &self,
+        signature: Signature,
+        own_row_error: FunctionIntrinsicRowError,
+        kernel: RowKernelFactory,
+    ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature,
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,
@@ -97,11 +126,11 @@ impl Profile {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: self.implementation_id.clone(),
-            support_version: self.support_version,
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
-            implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
+            implementation: ScalarImplementation::Row(kernel),
         }
     }
 

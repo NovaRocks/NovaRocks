@@ -220,33 +220,3 @@ impl<C: novarocks_failure_types::FailureProjection, H: novarocks_failure_types::
         }
     }
 }
-
-#[cfg(test)]
-mod creation_source_tests {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-    use std::{convert::Infallible, error::Error};
-    #[test]
-    fn program_publication_keeps_real_reserve_and_geometry_sources() {
-        let source = Vec::<u64>::new().try_reserve_exact(usize::MAX).unwrap_err();
-        let error: ProgramCreationFailure<Infallible, Infallible> =
-            ProgramCreationFailure::Capacity(source);
-        let fact = error.failure_fact();
-        assert_eq!(fact.class(), FailureClass::Resource);
-        assert_eq!(fact.reason().domain(), domain::LOCAL_PROGRAM.get());
-        assert_eq!(fact.reason().code(), 430);
-        assert_eq!(fact.resource(), None);
-        assert!(error.source().unwrap().is::<TryReserveError>());
-        let source = LayoutResourceError::SourceModel;
-        let error: ProgramCreationFailure<Infallible, Infallible> =
-            ProgramCreationFailure::Resource(source);
-        assert_eq!(error.failure_fact(), source.failure_fact());
-        assert_eq!(
-            error
-                .source()
-                .unwrap()
-                .downcast_ref::<LayoutResourceError>(),
-            Some(&source)
-        );
-    }
-}

@@ -482,7 +482,7 @@ class ReferenceInputTests(unittest.TestCase):
 
         def no_waiter(*args, **kwargs):
             stop.set()
-            return 200, b"", b'{"schema_version":7,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"queued_queries":0}}}'
+            return 200, b"", b'{"schema_version":8,"workload":{"active":{"statement":2},"governance":{"admitted_queries":1,"queued_queries":0}}}'
 
         value.request = Mock(side_effect=no_waiter)
         with self.assertRaisesRegex(probe.ProbeFailure, "without an observed FE admission waiter"):
@@ -492,16 +492,42 @@ class ReferenceInputTests(unittest.TestCase):
     def test_jdbc_queue_observer_requires_the_current_cluster_schema(self):
         value = self.probe(metrics="http://127.0.0.1:9090/metrics?type=json")
         value.budget = Mock()
-        data = {"schema_version": 7, "workload": {
+        data = {"schema_version": 8, "workload": {
             "active": {"statement": 2},
             "governance": {"admitted_queries": 1, "queued_queries": 1},
         }}
         value.request = Mock(return_value=(200, b"", json.dumps(data).encode()))
         self.assertEqual(value.wait_jdbc_workload((2, 1, 1)), data)
+        for invalid in ({}, {"queued_queries": False}):
+            malformed = {"schema_version": 8, "workload": {
+                "active": {"statement": 2},
+                "governance": {"admitted_queries": 1, **invalid},
+            }}
+            value.request.return_value = (200, b"", json.dumps(malformed).encode())
+            with self.assertRaisesRegex(probe.ProbeFailure, "JDBC admission counts"):
+                value.wait_jdbc_workload((2, 1, 0))
         data["schema_version"] = 6
         value.request.return_value = (200, b"", json.dumps(data).encode())
         with self.assertRaisesRegex(probe.ProbeFailure, "unsupported cluster resource schema.*6"):
             value.wait_jdbc_workload((2, 1, 1))
+
+    def test_original_probe_and_cleanup_are_independent(self):
+        args = ["official-cli", "--trino-image", "selected", "--env-file", "fixture.env",
+                "--remaining", "90", "--nova", "http://localhost", "--nova-catalog", "preset",
+                "--handoff", "/handoff", "--output", "/probe"]
+        for error, source, code in [(probe.ProbeBlocked("input"), "preparation", 75),
+                                     (probe.ProbeMismatch("row"), "assertion", 1),
+                                     (ConnectionError("closed"), "service", 1)]:
+            value = self.probe()
+            value.preflight = Mock(side_effect=error if code == 75 else None)
+            value.cli = Mock(side_effect=error)
+            value.cleanup = Mock(side_effect=probe.ProbeFailure("cleanup failed"))
+            with patch.object(probe, "Probe", return_value=value), patch.object(
+                    probe.runtime, "install_signal_handlers"), patch.object(probe, "write_json") as write:
+                self.assertEqual(probe.main(args), 1)
+            result = write.call_args.args[1]
+            self.assertEqual(result["original"]["exit"], code)
+            self.assertEqual([f["source"] for f in result["failures"]], [source, "cleanup"])
 
     def test_entry_image_argument_is_forwarded_unchanged(self):
         value = self.probe()

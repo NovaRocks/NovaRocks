@@ -22,10 +22,15 @@
 //! loopback. Every expected relation comes from an independent nested-loop
 //! oracle over the literal rows.
 
-use crate::exec::pipeline::test_driver::TestDriver;
+use crate::exec::pipeline::{
+    operator::ExitReason,
+    operator_exit::test_support::{ExitProbe, exit_now},
+    test_driver::TestDriver,
+};
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
+use std::task::Poll;
 
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
@@ -36,10 +41,10 @@ use novarocks_local_program::{
 use novarocks_physical_plan::{
     DeliveryRequirement, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
     EdgeSource, ExprId, FragmentId, FragmentInputCompletion, FragmentPackage,
-    FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning, JoinDistribution, JoinKey,
-    JoinKind, JoinSide, NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanLimits,
-    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
-    ValueId, ValueOrigin, extract_fragment_packages,
+    FragmentPackageAdmission, FragmentSink, JoinDistribution, JoinKey, JoinKind, JoinSide,
+    NestLoopJoinDistribution, NodeId, NodeKind, PhysicalPlan, PlanVersionId,
+    PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     ArithmeticOperator, EvaluationDemand, FunctionValueType, SemanticParameters,
@@ -51,18 +56,13 @@ use super::aggregate_fixture::{
     try_run_in_fixture,
 };
 use super::family_fixture::{FixtureControl, cell, int64, int64_rows, values};
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::ExecutionFailureCause;
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{ExchangeInputAssignment, ExchangeInputAssignments};
+use crate::runtime::task::io::NoopTaskEventSink;
 use crate::runtime::task::io::exchange::test_support::Fixture;
-use crate::runtime::task::io::{ExchangeReceiverPort, NoopTaskEventSink};
 
 pub(super) type Row = (Option<i64>, Option<i64>);
 pub(super) type Rows = Vec<Vec<Option<i64>>>;
@@ -124,7 +124,7 @@ pub(super) struct Spec {
     pub(super) kind: JoinKind,
     /// `left.x < right.y`.
     pub(super) residual: bool,
-    /// Publish a reordered subset through the selection Project.
+    /// Publish a reordered subset of the join output.
     pub(super) permuted: bool,
 }
 
@@ -317,7 +317,6 @@ fn literal_rows(rows: &[Row]) -> Vec<Vec<novarocks_functions::ConstantValue>> {
 fn admission() -> FragmentPackageAdmission {
     // Explicit small-fixture invoice and independent projection ceilings.
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -356,6 +355,7 @@ fn add_join(
     spec: Spec,
     placement: Placement,
     checked_right: bool,
+    output_ordinals: Option<&[usize]>,
 ) -> Vec<ValueId> {
     let (left_node, l) = left;
     let (right_node, r) = right;
@@ -469,6 +469,10 @@ fn add_join(
             vec![l[0], l[1], mark]
         }
         other => panic!("no fixture output for {other:?}"),
+    };
+    let output = match output_ordinals {
+        None => output,
+        Some(ordinals) => ordinals.iter().map(|index| output[*index]).collect(),
     };
     let null_extended = output
         .iter()
@@ -667,6 +671,7 @@ pub(super) fn single_plan_with_dop(
         pipeline_dop,
         false,
         novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+        None,
     )
 }
 
@@ -678,6 +683,7 @@ pub(super) fn drain_input_join_plan(spec: Spec, left: &[Row], right: &[Row]) -> 
         1,
         false,
         novarocks_physical_plan::FragmentInputCompletion::MustDrain,
+        None,
     )
 }
 
@@ -688,6 +694,7 @@ fn single_plan_with_predicate(
     pipeline_dop: u32,
     checked_right: bool,
     input_completion: novarocks_physical_plan::FragmentInputCompletion,
+    output_ordinals: Option<&[usize]>,
 ) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
@@ -720,6 +727,7 @@ fn single_plan_with_predicate(
         spec,
         Placement::Single,
         checked_right,
+        output_ordinals,
     );
     builder.seal_catalogue_units();
     let fragment = builder
@@ -832,6 +840,7 @@ fn exchange_plan(
         spec,
         placement,
         false,
+        None,
     );
     builder.seal_catalogue_units();
     let join_fragment = builder
@@ -914,16 +923,6 @@ fn exchange_plan(
 }
 
 pub(super) fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -933,7 +932,6 @@ pub(super) fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPack
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -945,8 +943,8 @@ pub(super) fn compile(
     pipeline_dop: usize,
     result: bool,
 ) -> Arc<LocalProgram> {
-    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
-    try_compile(package, &catalog, pipeline_dop, result)
+    let catalog = crate::test_catalogue::operators();
+    try_compile(package, catalog, pipeline_dop, result)
         .unwrap_or_else(|error| panic!("join fragment compiles: {error}"))
 }
 
@@ -969,42 +967,10 @@ fn register_all(
     program: &LocalProgram,
     instance: UniqueId,
     sources: &BTreeMap<u32, Vec<UniqueId>>,
-    port: &Arc<dyn ExchangeReceiverPort>,
 ) -> ExchangeBindings {
-    let assignments = program
-        .exchange_inputs()
-        .values()
-        .map(|input| {
-            (
-                FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap()),
-                ExchangeInputAssignment::new(
-                    NonZeroUsize::new(sources[&input.source_fragment].len()).unwrap(),
-                ),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        program,
-        instance,
-        &ExchangeInputAssignments::new(assignments),
-        Arc::clone(port),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers");
-    for registration in registrations {
-        let key = registration.key;
-        let input = program
-            .exchange_inputs()
-            .values()
-            .find(|input| input.receiver_node == u32::try_from(key.node_id).unwrap())
-            .unwrap();
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, &sources[&input.source_fragment]);
-    }
-    bindings
+    fixture.receivers(program, instance, |input| {
+        sources[&input.source_fragment].clone()
+    })
 }
 
 // ---------------------------------------------------------------------------
@@ -1031,7 +997,30 @@ pub(super) fn sliced_probe_program() -> (Arc<LocalProgram>, Rows) {
 }
 
 fn try_run_single(spec: Spec, left: &[Row], right: &[Row]) -> Result<Rows, String> {
-    let mut packages = packages(&single_plan(spec, left, right));
+    try_run_single_plan(&single_plan(spec, left, right))
+}
+
+pub(crate) fn run_selected_hash_join(
+    kind: JoinKind,
+    residual: bool,
+    left: &[Row],
+    right: &[Row],
+    ordinals: &[usize],
+) -> Rows {
+    let plan = single_plan_with_predicate(
+        Spec::hash(kind, residual),
+        left,
+        right,
+        1,
+        false,
+        FragmentInputCompletion::MayShortCircuit,
+        Some(ordinals),
+    );
+    try_run_single_plan(&plan).unwrap()
+}
+
+fn try_run_single_plan(plan: &PhysicalPlan) -> Result<Rows, String> {
+    let mut packages = packages(plan);
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let output = ResultSinkBuffer::new();
     try_run(
@@ -1071,7 +1060,6 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
     let result = compile(packages.remove(&RESULT).unwrap(), 1, true);
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
     let join_bindings = JOIN_FINSTS.map(|instance| {
         register_all(
@@ -1082,7 +1070,6 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
                 (LEFT_SOURCE.get(), vec![LEFT_FINST]),
                 (RIGHT_SOURCE.get(), vec![RIGHT_FINST]),
             ]),
-            &port,
         )
     });
     let result_bindings = register_all(
@@ -1090,7 +1077,6 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
         &result,
         RESULT_FINST,
         &BTreeMap::from([(JOIN.get(), JOIN_FINSTS.to_vec())]),
-        &port,
     );
 
     for (program, instance) in [(&left_source, LEFT_FINST), (&right_source, RIGHT_FINST)] {
@@ -1100,7 +1086,7 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
             instance,
             JOIN_FINSTS
                 .iter()
-                .map(|join| destination(*join, instance, 0, 1))
+                .map(|join| destination(&fixture, *join, 0, 1))
                 .collect(),
             &transmitter,
         );
@@ -1119,8 +1105,8 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
             &join,
             instance,
             vec![destination(
+                &fixture,
                 RESULT_FINST,
-                instance,
                 u32::try_from(ordinal).unwrap(),
                 u32::try_from(JOIN_FINSTS.len()).unwrap(),
             )],
@@ -1140,10 +1126,58 @@ fn run_exchanged(spec: Spec, placement: Placement, left: &[Row], right: &[Row]) 
     .unwrap_or_else(|error| panic!("result runs: {error}"));
     ExchangeRun {
         rows: sorted(int64_rows(&output.take_chunks())),
-        probe_rows: JOIN_FINSTS.map(|instance| transmitter.rows(LEFT_FINST, instance)),
-        build_rows: JOIN_FINSTS.map(|instance| transmitter.rows(RIGHT_FINST, instance)),
+        probe_rows: JOIN_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(LEFT_FINST), fixture.task(instance))),
+        build_rows: JOIN_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(RIGHT_FINST), fixture.task(instance))),
         join,
     }
+}
+
+#[test]
+fn a_task_whose_second_receiver_cannot_be_built_keeps_no_endpoint() {
+    let mut packages = packages(&exchange_plan(
+        Spec::hash(JoinKind::Inner, false),
+        Placement::Broadcast,
+        &[],
+        &[],
+        FragmentInputCompletion::MayShortCircuit,
+    ));
+    let join = compile(packages.remove(&JOIN).unwrap(), JOIN_DOP, false);
+    let fixture = Fixture::new();
+    let [instance, ..] = JOIN_FINSTS;
+    let nodes = join
+        .exchange_inputs()
+        .values()
+        .map(|input| (i32::try_from(input.receiver_node).unwrap(), input.delivery))
+        .collect::<Vec<_>>();
+    assert_eq!(nodes.len(), 2);
+    let build = |inputs: &[(i32, novarocks_execution_types::ExchangeDeliveryRequirement)]| {
+        let inputs = inputs
+            .iter()
+            .map(|(node, delivery)| (*node, *delivery, &[LEFT_FINST][..]))
+            .collect::<Vec<_>>();
+        fixture.try_receivers(
+            &join,
+            instance,
+            &fixture.assignments(&inputs),
+            &fixture.creation(instance),
+        )
+    };
+    let live = || {
+        fixture
+            .runtime
+            .exchange_endpoint_factory()
+            .try_flow_snapshot()
+            .unwrap()
+            .live_instances
+    };
+    let complete = build(&nodes).unwrap();
+    assert_eq!(live(), 2);
+    drop(complete);
+    assert_eq!(live(), 0);
+    assert!(build(&nodes[..1]).is_err());
+    assert_eq!(live(), 0);
 }
 
 fn join_kind(program: &LocalProgram) -> &ProgramNodeKind {
@@ -1530,10 +1564,6 @@ fn key_and_residual_row_errors_are_required_errors_of_their_own_roots() {
                     None,
                     None,
                     None,
-                    None,
-                    Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                        "compiled join tests",
-                    )),
                     Some(crate::runtime::execution_runtime::test_execution_runtime()),
                 )
                 .with_test_query_memory(),
@@ -1642,8 +1672,8 @@ fn step_join_operators(spec: Spec, left_rows: &[Row], right_rows: &[Row]) -> Ste
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, CompiledJoinProbeProcessorFactory,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, JoinProbeOperatorFactory,
         },
     };
     use crate::exec::pipeline::operator_factory::OperatorFactory;
@@ -1692,11 +1722,10 @@ fn step_join_operators(spec: Spec, left_rows: &[Row], right_rows: &[Row]) -> Ste
             None,
         )
     });
-    let probe =
-        CompiledJoinProbeProcessorFactory::new(declaration.clone(), error.clone()).create(1, 0);
+    let probe = JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).create(1, 0);
     let build =
-        CompiledJoinInputSinkFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
-    let finalize = CompiledJoinFinalizeSourceFactory::new(declaration, error.clone()).create(1, 0);
+        JoinInputSinkOperatorFactory::new(declaration.clone(), error.clone(), None).create(1, 0);
+    let finalize = JoinFinalizeSourceOperatorFactory::new(declaration, error.clone()).create(1, 0);
     (program, probe, build, finalize, input, error)
 }
 
@@ -1732,20 +1761,20 @@ fn compiled_join_schema_prepare_missing_owner_precedes_build_and_input() {
 #[test]
 fn compiled_join_schema_prepare_keeps_first_memory_refusal_and_rolls_back() {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::mem_tracker::MemTracker;
     for spec in [
         Spec::hash(JoinKind::LeftAnti, false),
         Spec::nested(JoinKind::LeftAnti, false),
     ] {
         let (_, mut operator, _, _, input, error) = step_join_operators(spec, &LEFT_ROWS, &[]);
-        let tracker = MemTracker::new_root("join first actual schema refusal");
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("join first actual schema refusal");
         operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             error,
         ));
         let installed = tracker.current();
         assert!(installed > 0);
-        tracker.install_limit_once(installed + 1).unwrap();
+        tracker.reject_above(installed + 1);
         let first = operator.prepare().unwrap_err();
         assert!(matches!(
             first.cause(),
@@ -1765,30 +1794,20 @@ fn compiled_join_schema_prepare_keeps_first_memory_refusal_and_rolls_back() {
 
 #[test]
 fn compiled_join_schema_last_slot_keeps_creator_after_plan_and_operators_exit() {
-    use crate::runtime::mem_tracker::MemTracker;
     for nested in [false, true] {
         let (program, mut operator, mut build, mut finalize, input, error) =
             schema_owner_join_operators(nested);
         let weak = Arc::downgrade(&program);
-        let tracker = MemTracker::new_root("join independent output schema creator");
-        let runtime = RuntimeState::new(
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(Arc::clone(&tracker)),
-            None,
-            Arc::clone(&error),
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new(
+            "join independent output schema creator",
         );
+        let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error));
         let factory =
             super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error);
         operator.set_construction_factory(factory.clone());
         build.set_construction_factory(factory.clone());
         finalize.set_construction_factory(factory);
-        operator.set_mem_tracker(tracker.clone());
-        build.set_mem_tracker(tracker.clone());
-        finalize.set_mem_tracker(tracker.clone());
+
         operator.prepare().unwrap();
         build.prepare().unwrap();
         finalize.prepare().unwrap();
@@ -1909,11 +1928,11 @@ fn join_nested_fixture_source(id: u32, json: bool) -> crate::exec::chunk::Chunk 
 #[test]
 fn compiled_join_gather_rejects_nested_domain_and_child_null_drift() {
     use crate::exec::operators::hashjoin::{JoinGatherError, PagedJoinGather};
-    use crate::runtime::mem_tracker::MemTracker;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
     let left = join_nested_fixture_source(901, true);
     let right = join_nested_fixture_source(902, false);
-    let tracker = MemTracker::new_root("join complete nested binding refusal");
+    let tracker =
+        crate::runtime::layout_probe::LayoutProbe::new("join complete nested binding refusal");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
@@ -1948,14 +1967,13 @@ fn compiled_join_gather_rejects_nested_domain_and_child_null_drift() {
 
 #[test]
 fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
-    use crate::exec::operators::hashjoin::{
-        CanonicalJoinOutput, JoinGatherError, JoinPairRow, PagedJoinGather,
-    };
-    use crate::runtime::mem_tracker::MemTracker;
+    use crate::exec::operators::hashjoin::{JoinGatherError, JoinPairRow, PagedJoinGather};
+    use novarocks_local_program::JoinOutputSource;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
     let left = join_nested_fixture_source(901, true);
     let right = join_nested_fixture_source(902, false);
-    let tracker = MemTracker::new_root("join declared outer NULL extension");
+    let tracker =
+        crate::runtime::layout_probe::LayoutProbe::new("join declared outer NULL extension");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
@@ -1986,11 +2004,11 @@ fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
         probe: Some(0),
         build: None,
     }];
-    let gather = PagedJoinGather::new_canonical(
+    let gather = PagedJoinGather::from_sources(
         required,
         left.chunk_schema(),
         right.chunk_schema(),
-        CanonicalJoinOutput::Pairs,
+        [JoinOutputSource::Probe(0), JoinOutputSource::Build(0)],
         owner.as_ref(),
     )
     .unwrap();
@@ -2018,11 +2036,11 @@ fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
         &tracker,
         &control,
     );
-    let gather = PagedJoinGather::new_canonical(
+    let gather = PagedJoinGather::from_sources(
         nullable,
         left.chunk_schema(),
         right.chunk_schema(),
-        CanonicalJoinOutput::Pairs,
+        [JoinOutputSource::Probe(0), JoinOutputSource::Build(0)],
         owner.as_ref(),
     )
     .unwrap();
@@ -2059,13 +2077,13 @@ fn compiled_join_gather_null_extension_requires_declared_nullable_binding() {
 fn compiled_join_output_last_batch_ref_keeps_original_source_creator() {
     use crate::exec::chunk::{ArrayNormalizationStep, Chunk};
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::mem_tracker::MemTracker;
     use novarocks_scalar_types::ValueTypeStorageLifetime;
     for nested in [false, true] {
         let (program, mut operator, mut build, mut finalize, input, error) =
             schema_owner_join_operators(nested);
         let weak = Arc::downgrade(&program);
-        let source_tracker = MemTracker::new_root("join input source construction");
+        let source_tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("join input source construction");
         let source_factory = super::aggregate_fixture::runtime_construction_factory(
             source_tracker.clone(),
             error.clone(),
@@ -2087,25 +2105,15 @@ fn compiled_join_output_last_batch_ref_keeps_original_source_creator() {
         drop(source_owner);
         drop(source_factory);
         assert!(source_tracker.current() > 0);
-        let tracker = MemTracker::new_root("join owned output construction");
-        let runtime = RuntimeState::new(
-            None,
-            None,
-            None,
-            None,
-            None,
-            Some(Arc::clone(&tracker)),
-            None,
-            Arc::clone(&error),
-        );
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("join owned output construction");
+        let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error));
         let factory =
             super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error);
         operator.set_construction_factory(factory.clone());
         build.set_construction_factory(factory.clone());
         finalize.set_construction_factory(factory);
-        operator.set_mem_tracker(tracker.clone());
-        build.set_mem_tracker(tracker.clone());
-        finalize.set_mem_tracker(tracker.clone());
+
         operator.prepare().unwrap();
         build.prepare().unwrap();
         finalize.prepare().unwrap();
@@ -2199,18 +2207,17 @@ fn compiled_nested_loop_step_waits_before_preparation_and_drains_after_eos() {
         input::RawInput,
         step::{AdmissionNext, InputResult, NextStep},
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroU64;
     let (program, mut probe, mut build, mut finalize, input, error) =
         schema_owner_join_operators(true);
     let runtime = RuntimeState::default();
-    let tracker = MemTracker::new_root("nested-loop receiver steps");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("nested-loop receiver steps");
+    tracker.reject_above(64 * 1024 * 1024);
     let factory =
         super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error.clone());
     for operator in [&mut probe, &mut build, &mut finalize] {
         operator.set_construction_factory(factory.clone());
-        operator.set_mem_tracker(tracker.clone());
+
         operator.prepare().unwrap();
         operator.bind_runtime_state(&runtime).unwrap();
         operator.activate(&runtime).unwrap();
@@ -2297,7 +2304,7 @@ pub(crate) fn with_hash_probe(
     inspect: impl FnOnce(
         &mut dyn crate::exec::pipeline::operator::Operator,
         &RuntimeState,
-        &Arc<crate::runtime::mem_tracker::MemTracker>,
+        &Arc<crate::runtime::layout_probe::LayoutProbe>,
         Vec<Vec<Option<i64>>>,
     ) -> Vec<crate::exec::chunk::Chunk>,
 ) {
@@ -2307,7 +2314,6 @@ pub(crate) fn with_hash_probe(
         input::RawInput,
         step::{AdmissionNext, InputResult, NextStep},
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroU64;
     let spec = Spec::hash(JoinKind::Inner, false);
     let (program, mut probe, mut build, mut finalize, input, error) =
@@ -2329,22 +2335,14 @@ pub(crate) fn with_hash_probe(
         values.batch().unwrap().clone(),
         ChunkSchema::from_compiled_layout(source.output_layout()).unwrap(),
     );
-    let tracker = MemTracker::new_root("duplicate hash match cursor");
-    let runtime = RuntimeState::new(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(Arc::clone(&tracker)),
-        None,
-        Arc::clone(&error),
-    );
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("duplicate hash match cursor");
+    let runtime = RuntimeState::new(None, None, None, None, None, Arc::clone(&error))
+        .with_test_query_memory();
     let factory =
         super::aggregate_fixture::runtime_construction_factory(tracker.clone(), error.clone());
     for operator in [&mut probe, &mut build, &mut finalize] {
         operator.set_construction_factory(factory.clone());
-        operator.set_mem_tracker(tracker.clone());
+
         operator.prepare().unwrap();
         operator.bind_runtime_state(&runtime).unwrap();
         operator.activate(&runtime).unwrap();
@@ -2392,6 +2390,9 @@ pub(crate) fn with_hash_probe(
         assert!(applied.output.is_none());
         assert!(matches!(applied.next, NextStep::Runnable));
     }
+    exit_now(build.as_mut(), ExitReason::Finished).unwrap();
+    exit_now(finalize.as_mut(), ExitReason::Finished).unwrap();
+    drop((build, finalize));
     let output = inspect(
         step,
         &runtime,
@@ -2399,8 +2400,7 @@ pub(crate) fn with_hash_probe(
         sorted(oracle(spec, probe_rows, build_rows)),
     );
     drop(probe);
-    drop(build);
-    drop(finalize);
+
     drop(program);
     if !output.is_empty() {
         assert!(tracker.current() > 0);
@@ -2414,7 +2414,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
             frame_fixture_inputs,
         },
     };
@@ -2423,7 +2423,6 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
         operator_factory::OperatorFactory,
         step::{NextStep, WaitReason},
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroU64;
     let mut packages = packages(&single_plan_with_dop(
         Spec::hash(JoinKind::Inner, false),
@@ -2453,13 +2452,14 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     ));
     let runtime = RuntimeState::default();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("original B3 finalize source fixture");
+    let tracker =
+        crate::runtime::layout_probe::LayoutProbe::new("original B3 finalize source fixture");
     let construction = super::aggregate_fixture::runtime_construction_factory(
         Arc::clone(&tracker),
         Arc::clone(&error),
     );
     let factory =
-        CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error));
+        JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error));
     assert!(factory.bind_pipeline_dop(2).is_err());
     let mut operators: Vec<_> = (0..3).map(|id| factory.create(3, id)).collect();
     let profiles = (0..3)
@@ -2474,7 +2474,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
         .collect::<Vec<_>>();
     for (operator, profile) in operators.iter_mut().zip(&profiles) {
         operator.set_profiles(profile.clone());
-        operator.set_mem_tracker(Arc::clone(&tracker));
+
         operator.set_construction_factory(Arc::clone(&construction));
         operator.prepare().unwrap();
         operator.bind_runtime_state(&runtime).unwrap();
@@ -2592,7 +2592,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
             .add_child(profile.operator.clone());
     }
     let projection =
-        crate::runtime::operator_statistics::project_operator_statistics(&task_profile.to_tree());
+        crate::runtime::operator_stats::project_operator_stats(&task_profile.to_tree());
     let [statistics] = projection.statistics() else {
         panic!("original task projection must merge copies of the same F operator");
     };
@@ -2616,12 +2616,7 @@ fn b3_finalize_sources_wait_for_exact_e_and_poll_real_k_csr_to_data_only_complet
     assert_eq!(counter("JoinKProgressWorkers"), progressing as i64);
     assert_eq!(counter("JoinFullDirect"), i64::from(full.view.is_direct()));
     for operator in &mut operators {
-        operator.begin_exit().unwrap();
-        assert!(matches!(
-            operator.observe_exit().progress,
-            crate::exec::pipeline::operator::ExitProgress::Exited
-        ));
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     assert!(runtime.error().is_none());
 }
@@ -2631,7 +2626,7 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
             frame_fixture_inputs,
         },
     };
@@ -2641,7 +2636,6 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
         shape::ControlStep,
         step::NextStep,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use std::num::NonZeroU64;
     let mut packages = packages(&single_plan_with_dop(
         Spec::hash(JoinKind::Inner, false),
@@ -2672,15 +2666,15 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
         ));
         let runtime = RuntimeState::default();
         let error = runtime.error_state();
-        let tracker = MemTracker::new_root("B3 actual source exit");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("B3 actual source exit");
         let construction = super::aggregate_fixture::runtime_construction_factory(
             Arc::clone(&tracker),
             Arc::clone(&error),
         );
         let factory =
-            CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error));
+            JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error));
         let mut operator = factory.create(3, 0);
-        operator.set_mem_tracker(Arc::clone(&tracker));
+
         operator.set_construction_factory(Arc::clone(&construction));
         operator.prepare().unwrap();
         operator.bind_runtime_state(&runtime).unwrap();
@@ -2699,17 +2693,8 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
             let original: crate::runtime::task::ExecutionFailure =
                 novarocks_functions::KernelFailure::DeadlineExceeded.into();
             error.set_error(original.clone());
-            operator.on_driver_failure();
-            operator.begin_exit().unwrap();
-            let observation = operator.observe_exit();
-            assert!(matches!(
-                observation.progress,
-                crate::exec::pipeline::operator::ExitProgress::Exited
-            ));
-            assert!(
-                observation.failure.is_none(),
-                "original required failure was already reported"
-            );
+            exit_now(operator.as_mut(), ExitReason::Failed)
+                .expect("original required failure was already reported");
             assert_eq!(frame.completion.check().unwrap_err(), original);
             assert_eq!(runtime.error().unwrap(), original);
         } else {
@@ -2725,15 +2710,10 @@ fn b3_finalize_source_distinguishes_normal_demand_exit_from_original_failure() {
             let step = operator.drive(&mut context).unwrap();
             assert!(matches!(step.next, NextStep::Finished));
             assert!(step.output.is_none());
-            operator.begin_exit().unwrap();
-            assert!(matches!(
-                operator.observe_exit().progress,
-                crate::exec::pipeline::operator::ExitProgress::Exited
-            ));
+            exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
             assert!(frame.completion.published().unwrap().is_none());
             assert!(runtime.error().is_none());
         }
-        operator.close().unwrap();
     }
 }
 
@@ -2742,8 +2722,8 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, frame_fixture_chunks,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, frame_fixture_chunks,
         },
     };
     use crate::exec::pipeline::{
@@ -2751,9 +2731,9 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
         operator_factory::OperatorFactory,
         step::NextStep,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task_control::test_support::Owner;
-    use novarocks_execution_types::{TaskConclusionPort, TaskConclusionProposal, TaskFailurePhase};
+    use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
+    use novarocks_execution_types::TaskFailurePhase;
     use std::num::NonZeroU64;
     for (nested, task_owned) in [(false, false), (true, false), (false, true), (true, true)] {
         let mut packages = packages(&single_plan_with_dop(
@@ -2794,8 +2774,6 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
                     None,
                     None,
                     None,
-                    None,
-                    None,
                     Arc::new(crate::runtime::runtime_state::RuntimeErrorState::for_task(
                         Arc::new(owner.view(TaskFailurePhase::Execution)),
                     )),
@@ -2804,25 +2782,25 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
                 RuntimeState::default()
             };
             let error = runtime.error_state();
-            let tracker = MemTracker::new_root("B3 original E input operators");
+            let tracker =
+                crate::runtime::layout_probe::LayoutProbe::new("B3 original E input operators");
             let construction = super::aggregate_fixture::runtime_construction_factory(
                 Arc::clone(&tracker),
                 Arc::clone(&error),
             );
-            let inputs = CompiledJoinInputSinkFactory::new(
+            let inputs = JoinInputSinkOperatorFactory::new(
                 Arc::clone(&declaration),
                 Arc::clone(&error),
                 None,
             );
             assert!(inputs.bind_pipeline_dop(1).is_err());
-            let finalize = CompiledJoinFinalizeSourceFactory::new(
+            let finalize = JoinFinalizeSourceOperatorFactory::new(
                 Arc::clone(&declaration),
                 Arc::clone(&error),
             );
             let mut sources: Vec<_> = (0..3).map(|id| finalize.create(3, id)).collect();
             let mut sinks: Vec<_> = (0..2).map(|id| inputs.create(2, id)).collect();
             for operator in sources.iter_mut().chain(sinks.iter_mut()) {
-                operator.set_mem_tracker(Arc::clone(&tracker));
                 operator.set_construction_factory(Arc::clone(&construction));
                 operator.prepare().unwrap();
                 operator.bind_runtime_state(&runtime).unwrap();
@@ -2891,19 +2869,20 @@ fn b3_input_sinks_seal_each_real_e_and_leave_construction_to_finalize_sources() 
                 assert!(error.error().is_none());
             }
             for operator in sources.iter_mut().chain(sinks.iter_mut()) {
-                if task_owned {
-                    operator.cancel();
-                }
-                operator.begin_exit().unwrap();
+                let reason = if task_owned {
+                    ExitReason::Canceled
+                } else {
+                    ExitReason::Finished
+                };
+                operator.begin_exit(reason).unwrap();
                 assert!(
                     frame.completion.check().is_ok(),
                     "normal Task conclusion must not manufacture a join failure"
                 );
-                assert!(matches!(
-                    operator.observe_exit().progress,
-                    crate::exec::pipeline::operator::ExitProgress::Exited
-                ));
-                operator.close().unwrap();
+                assert_eq!(
+                    ExitProbe::new().poll(operator.as_mut()),
+                    Poll::Ready(Ok(()))
+                );
             }
             assert!(runtime.error().is_none());
         }
@@ -2915,14 +2894,13 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
     use crate::exec::operators::hashjoin::{
         JoinParticipants,
         compiled_hash_join::{
-            CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-            CompiledJoinInputSinkFactory, frame_fixture_chunks,
+            CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+            JoinInputSinkOperatorFactory, frame_fixture_chunks,
         },
     };
     use crate::exec::pipeline::{
         operator::ConstructionFailure, operator_factory::OperatorFactory, test_driver::TestDriver,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     let mut packages = packages(&single_plan(
         Spec::hash(JoinKind::Inner, false),
         &LEFT_ROWS,
@@ -2945,7 +2923,8 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
             ));
             let runtime = RuntimeState::default();
             let error = runtime.error_state();
-            let tracker = MemTracker::new_root("B3 original prepare refusal");
+            let tracker =
+                crate::runtime::layout_probe::LayoutProbe::new("B3 original prepare refusal");
             let construction = super::aggregate_fixture::runtime_construction_factory(
                 Arc::clone(&tracker),
                 Arc::clone(&error),
@@ -2954,10 +2933,10 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
                 .unwrap()
                 .remove(0);
             let mut operator = if source {
-                CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error))
+                JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error))
                     .create(1, 0)
             } else {
-                CompiledJoinInputSinkFactory::new(
+                JoinInputSinkOperatorFactory::new(
                     Arc::clone(&declaration),
                     Arc::clone(&error),
                     None,
@@ -2965,11 +2944,10 @@ fn b3_input_and_finalize_operators_preserve_the_first_prepare_refusal() {
                 .create(1, 0)
             };
             if limited {
-                operator.set_mem_tracker(Arc::clone(&tracker));
                 operator.set_construction_factory(Arc::clone(&construction));
                 let installed = tracker.current();
                 assert!(installed > 0);
-                tracker.install_limit_once(installed + 1).unwrap();
+                tracker.reject_above(installed + 1);
             }
             let first = operator.prepare().unwrap_err();
             assert!(
@@ -3005,14 +2983,13 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
             hashjoin::{
                 JoinPairRow, JoinParticipants, ProjectedJoinGather,
                 compiled_hash_join::{
-                    CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-                    CompiledJoinInputSinkFactory, frame_fixture_chunks,
+                    CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+                    JoinInputSinkOperatorFactory, frame_fixture_chunks,
                 },
             },
         },
         pipeline::operator_factory::OperatorFactory,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use arrow::array::{Array, ArrayRef, BooleanArray, Int64Array};
     use novarocks_expression::CompiledExpressionInstance;
     let mut packages = packages(&single_plan_with_dop(
@@ -3036,19 +3013,19 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
     ));
     let runtime = RuntimeState::default().with_test_query_memory();
     let error = runtime.error_state();
-    let tracker = MemTracker::new_root("B3 real minimal residual projection");
+    let tracker =
+        crate::runtime::layout_probe::LayoutProbe::new("B3 real minimal residual projection");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         Arc::clone(&tracker),
         Arc::clone(&error),
     );
     let inputs =
-        CompiledJoinInputSinkFactory::new(Arc::clone(&declaration), Arc::clone(&error), None);
+        JoinInputSinkOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error), None);
     let finalize =
-        CompiledJoinFinalizeSourceFactory::new(Arc::clone(&declaration), Arc::clone(&error));
+        JoinFinalizeSourceOperatorFactory::new(Arc::clone(&declaration), Arc::clone(&error));
     let mut sources: Vec<_> = (0..3).map(|id| finalize.create(3, id)).collect();
     let mut sinks: Vec<_> = (0..2).map(|id| inputs.create(2, id)).collect();
     for operator in sources.iter_mut().chain(sinks.iter_mut()) {
-        operator.set_mem_tracker(Arc::clone(&tracker));
         operator.set_construction_factory(Arc::clone(&factory));
         operator.prepare().unwrap();
         operator.bind_runtime_state(&runtime).unwrap();
@@ -3104,7 +3081,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
     )
     .unwrap();
     let mut control = RuntimeKernelControl::new(Arc::clone(&error));
-    control.bind_mem_tracker(Arc::clone(&tracker));
+    control.observe_allocations(Arc::clone(&tracker));
     control.bind_construction_factory(Arc::clone(&factory));
     control.bind_runtime_memory(&runtime);
     let host = control.allocator().unwrap();
@@ -3169,8 +3146,7 @@ fn b3_residual_gathers_only_original_referenced_columns_from_published_pages() {
         vec![Some(true), None, Some(false)]
     );
     for operator in sources.iter_mut().chain(sinks.iter_mut()) {
-        operator.begin_exit().unwrap();
-        operator.close().unwrap();
+        exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     }
     assert!(runtime.error().is_none());
 }
@@ -3498,10 +3474,6 @@ fn b3_naa_required_eligibility_error_keeps_sparse_original_pair_row_after_earlie
                 None,
                 None,
                 None,
-                None,
-                Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                    "NAA original sparse E row",
-                )),
                 Some(crate::runtime::execution_runtime::test_execution_runtime()),
             )
             .with_test_query_memory(),
@@ -3596,11 +3568,12 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
         1,
         true,
         novarocks_physical_plan::FragmentInputCompletion::MayShortCircuit,
+        None,
     );
     let mut packages = packages(&plan);
     let program = compile(packages.remove(&SINGLE).unwrap(), 1, true);
     let output = ResultSinkBuffer::new();
-    let tracker = crate::runtime::mem_tracker::MemTracker::new_root("left mark required pair");
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("left mark required pair");
     let prepared = prepare_compiled_program_pipeline_execution(
         program,
         Box::new(ResultSinkFactory::new(output.clone())),
@@ -3613,8 +3586,6 @@ fn nested_loop_left_mark_preserves_a_late_required_error_after_true() {
                 None,
                 None,
                 None,
-                None,
-                Some(tracker.clone()),
                 Some(crate::runtime::execution_runtime::test_execution_runtime()),
             )
             .with_test_query_memory(),

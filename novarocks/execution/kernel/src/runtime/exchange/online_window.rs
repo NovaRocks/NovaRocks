@@ -202,7 +202,7 @@ fn project_top_dictionary(
     if !repeated {
         return Ok(projection.project_column(source, target)?);
     }
-    projection.note_buffer()?;
+    projection.work(0)?;
     let clipped = projection.take(values.values(), &UInt64Array::from(used))?;
     projection.observe(
         &[],
@@ -212,7 +212,7 @@ fn project_top_dictionary(
             target: source.data_type(),
         },
     )?;
-    projection.note_buffer()?;
+    projection.work(0)?;
     let keys = Int32Array::new(remapped.into(), keys.nulls().cloned());
     let output = DictionaryArray::<Int32Type>::try_new(keys, clipped).map_err(arrow_error)?;
     projection.work(0)?;

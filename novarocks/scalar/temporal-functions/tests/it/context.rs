@@ -229,6 +229,87 @@ fn statement_clocks_share_one_start_and_round_only_for_the_selected_precision() 
 }
 
 #[test]
+fn temporal_template_preparation_requires_exact_environment_references() {
+    use novarocks_scalar_types::TemporalLocale;
+
+    const LOCALE: Ref = Ref::STATEMENT_LOCALE;
+    const PARSE: &[Ref] = &[CLOCK[0], CLOCK[1], LOCALE];
+    let catalog = installed();
+    let control = CompileRecorder::new(None);
+    let arguments = args(&[text(10, DataType::Utf8), text(10, DataType::Utf8)]);
+    let mut call = CallCase::scalar(
+        "parse_datetime",
+        &catalog,
+        CallBinding::User("parse_datetime"),
+        &arguments,
+    );
+    let bound = call.bind(&control).unwrap();
+    call.environment = PARSE;
+    call.parameters = Cow::Owned(parameters());
+    assert!(call.prepare_fresh(&bound, &control).is_err());
+    let clock = parameters();
+    call.parameters = Cow::Owned(
+        SemanticParameters::try_new(
+            clock
+                .entries()
+                .iter()
+                .map(|(id, value)| (*id, value.clone()))
+                .chain([(LOCALE.id, Param::Locale(TemporalLocale::French))]),
+        )
+        .unwrap(),
+    );
+    let fresh = call.prepare_fresh(&bound, &control).unwrap();
+    let effects = fresh.call_contract().effects();
+    call.prepare_frozen(&bound, effects, &control).unwrap();
+    const INVALID: &[&[Ref]] = &[
+        CLOCK,
+        &[CLOCK[0], CLOCK[1], CLOCK[1]],
+        &[CLOCK[0], CLOCK[1], LOCALE, LOCALE],
+        &[
+            CLOCK[0],
+            CLOCK[1],
+            Ref {
+                id: CLOCK[1].id,
+                ..LOCALE
+            },
+        ],
+    ];
+    for &invalid in INVALID {
+        call.environment = invalid;
+        assert!(call.prepare_fresh(&bound, &control).is_err(), "{invalid:?}");
+        let mut tampered = effects.clone();
+        tampered.environment = invalid.into();
+        assert!(
+            call.prepare_frozen(&bound, &tampered, &control).is_err(),
+            "{invalid:?}"
+        );
+    }
+
+    let format_args = args(&[
+        temporal_type(T::Timestamp(P::DEFAULT)),
+        text(4, DataType::Utf8),
+    ]);
+    let mut format = CallCase::scalar(
+        "format_datetime",
+        &catalog,
+        CallBinding::User("format_datetime"),
+        &format_args,
+    );
+    format.parameters = call.parameters;
+    format.environment = &[LOCALE];
+    let bound = format.bind(&control).unwrap();
+    let prepared = format.prepare_fresh(&bound, &control).unwrap();
+    let novarocks_functions::PreparedPureKernel::Scalar(kernel) = prepared.prepared() else {
+        panic!("expected a scalar format_datetime kernel");
+    };
+    let facts =
+        novarocks_functions::temporal_cast::Facts::from_contract(kernel.contract()).unwrap();
+    assert_eq!(facts.locale, Some(TemporalLocale::French));
+    assert_eq!(facts.zone, None);
+    assert_eq!(facts.start, None);
+}
+
+#[test]
 fn unknowns_and_explicit_intervals_select_real_public_signatures() {
     let catalog = installed();
     let zone = text(3, DataType::Utf8);
@@ -606,4 +687,90 @@ fn unix_epoch_uses_the_selected_zone_and_handles_signed_half_millisecond_ties() 
         Some(&values),
         &rows,
     ));
+}
+
+#[test]
+fn current_timezone_requires_only_the_original_zone_binding() {
+    let catalog = installed();
+    let name = "current_timezone";
+    let output = FunctionValueType::new(DataType::Utf8View, false);
+    let mut call = CallCase::scalar(name, &catalog, CallBinding::User(name), &[]);
+    let control = CompileRecorder::new(None);
+    let bound = call.bind(&control).unwrap();
+    assert_eq!(
+        bound.selected.result_type,
+        FunctionResultType::Scalar(output.clone())
+    );
+    call.environment = ZONE;
+    assert!(call.prepare_fresh(&bound, &control).is_err());
+    call.parameters = Cow::Owned(parameters());
+    let duplicates = [ZONE[0], ZONE[0]];
+    for wrong in [&[][..], START, CLOCK, &duplicates] {
+        call.environment = wrong;
+        assert!(call.prepare_fresh(&bound, &control).is_err());
+    }
+    for zone in ["Asia/Tokyo", "-03:30"] {
+        let mut call = CallCase::scalar(name, &catalog, CallBinding::User(name), &[]);
+        call.environment = ZONE;
+        let key = TimeZoneKey::parse(zone).unwrap();
+        call.parameters =
+            Cow::Owned(SemanticParameters::try_new([(ZONE[0].id, Param::TimeZone(key))]).unwrap());
+        let expected = strings(&DataType::Utf8View, vec![Some(zone); 2]);
+        verify(ScalarCase::new(
+            call,
+            2,
+            &[],
+            &output,
+            Some(&expected),
+            &[Value, Value],
+        ));
+    }
+}
+
+#[test]
+fn timezone_displays_signed_time_offsets_and_timestamp_keys_without_a_session() {
+    let catalog = installed();
+    let name = "timezone";
+    let time = |offset_minutes| {
+        Some(V::TimeWithTimeZone {
+            picos: 0,
+            offset_minutes,
+        })
+    };
+    for p in [P::DEFAULT, P::PICOSECONDS] {
+        for (ty, values, expected) in [
+            (
+                T::TimeWithTimeZone(p),
+                [time(0), time(-30), time(345), None],
+                [Some("+00:00"), Some("-00:30"), Some("+05:45"), None],
+            ),
+            (
+                T::TimestampWithTimeZone(p),
+                [
+                    Some(zoned(0, TimeZoneKey::UTC)),
+                    Some(zoned(
+                        -2_208_988_800_000_000,
+                        TimeZoneKey::parse("Africa/Accra").unwrap(),
+                    )),
+                    Some(zoned(0, TimeZoneKey::from_offset_minutes(-210).unwrap())),
+                    None,
+                ],
+                [Some("UTC"), Some("Africa/Accra"), Some("-03:30"), None],
+            ),
+        ] {
+            let input = temporal_array(values, ty);
+            let arguments = argument(temporal_type(ty));
+            let output = FunctionValueType::new(DataType::Utf8View, true);
+            let expected = strings(&DataType::Utf8View, expected.to_vec());
+            let call = CallCase::scalar(name, &catalog, CallBinding::User(name), &arguments);
+            verify(ScalarCase::new(
+                call,
+                4,
+                &[EvaluatedArgument::Column(&input)],
+                &output,
+                Some(&expected),
+                &[Value, Value, Value, SqlNull],
+            ));
+        }
+    }
 }

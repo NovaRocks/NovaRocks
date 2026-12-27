@@ -91,6 +91,9 @@ struct InvocationMember {
     resource_scope: &'static str,
     work_deadline: Option<MemberDeadline>,
     deadline_reached: bool,
+    failures: Vec<crate::failures::Failure>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    inputs: Option<serde_json::Value>,
     dispatch: Option<&'static str>,
 }
 
@@ -115,6 +118,8 @@ impl InvocationMember {
             deadline_reached: false,
             artifact_root,
             dispatch: None,
+            failures: Vec::new(),
+            inputs: None,
         }
     }
 }
@@ -235,6 +240,19 @@ impl<'a> SystemInvocation<'a> {
 
     pub(crate) fn member_deadline_reached(&mut self, index: usize) {
         self.members[index].deadline_reached = true;
+    }
+
+    pub(crate) fn member_inputs(&mut self, index: usize, inputs: serde_json::Value) -> Result<()> {
+        self.members[index].inputs = Some(inputs);
+        self.write(false)
+    }
+
+    pub(crate) fn member_failures(
+        &mut self,
+        index: usize,
+        failures: Vec<crate::failures::Failure>,
+    ) {
+        self.members[index].failures = failures;
     }
 
     pub(crate) fn member_finished(

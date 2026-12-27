@@ -73,14 +73,11 @@ impl fmt::Display for RootContractError {
 }
 impl std::error::Error for RootContractError {}
 
-/// Pure profile constants. Runtime owners must reserve their complete
-/// capacity/backing overlap separately before constructing these payloads.
+/// Wire and encoding bounds. Local queue watermarks are role settings.
 pub struct RootProfileV1;
 impl RootProfileV1 {
     pub const SEGMENT_BYTES: usize = 1024 * 1024;
     pub const ENVELOPE_BYTES: usize = 4096;
-    pub const DATA_POSITIONS: usize = 2;
-    pub const TERMINAL_POSITIONS: usize = 1;
     pub const ROW_PAYLOAD_BYTES: u32 = 64 * 1024 * 1024;
     pub const SMALL_ROW_BYTES: usize = 64 * 1024;
     pub const EMIT_BYTES_PER_TURN: usize = 64 * 1024;
@@ -102,7 +99,10 @@ mod tests {
     #[test]
     fn unknown_profiles_have_no_default() {
         assert_eq!(RootProfileId::try_from_wire(1), Ok(RootProfileId::V1));
-        for value in [0, 2, u32::MAX] {
+        let unknown = (1..=u32::MAX)
+            .find(|id| RootProfileId::try_from_wire(*id).is_err())
+            .unwrap();
+        for value in [0, unknown] {
             assert_eq!(
                 RootProfileId::try_from_wire(value),
                 Err(RootContractError::UnsupportedProfile)

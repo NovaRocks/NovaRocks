@@ -36,27 +36,54 @@ use std::{
 /// Count and membership must describe the same backing. Both operations are
 /// bounded and perform no I/O; the view is never retained in a control graph.
 pub trait ExpressionDefinitionMembership<D> {
-    fn definition_count(&self) -> usize;
     fn contains_definition(&self, definition: D) -> bool;
-    /// A checked expansion moves multiple definitions into one source position.
-    fn control_source_position(&self, _definition: D) -> Option<u32> {
-        None
-    }
-    fn has_control_expansions(&self) -> bool {
-        false
-    }
 }
-
-/// Existing expression-arena and invocation limits, shared by both projections.
-pub const MAX_CONTROL_DEFINITIONS: usize = 262_144;
-pub const MAX_CONTROL_DEPTH: usize = 96;
-/// The checked expansion grammar has at most four physical controls in one
-/// position: an optional wrapper, an optional binding, a branch, and a call.
-pub const MAX_EXPANDED_CONTROL_DEPTH: usize = 4 * MAX_CONTROL_DEPTH;
-pub const MAX_CONTROL_USE_REFERENCES: usize = 65_536;
 
 /// Original zero-based pattern position in every ordered regexp overload.
 pub const ORDERED_REGEXP_PATTERN_ORDINAL: usize = 1;
+
+// Design: ADR-0354 (docs/adr/ADR-0354-bind-ordered-lambda-arguments-and-carry-state-between-requests.md)
+/// An ordered value prefix followed by one or two lambda arguments. A NULL
+/// in the strict prefix stops the row. Remaining values can carry SQL NULL.
+/// Callback positions are contiguous in the selected signature.
+#[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
+pub struct HigherOrderLayout {
+    pub strict_inputs: u32,
+    pub first_body: u32,
+    pub first_demand: crate::EvaluationDemand,
+    pub second_demand: Option<crate::EvaluationDemand>,
+}
+impl HigherOrderLayout {
+    pub const fn strict_single(inputs: u32, demand: crate::EvaluationDemand) -> Self {
+        Self {
+            strict_inputs: inputs,
+            first_body: inputs,
+            first_demand: demand,
+            second_demand: None,
+        }
+    }
+    pub fn matches_arity(self, count: usize) -> bool {
+        self.strict_inputs <= self.first_body
+            && count.checked_sub(self.first_body as usize)
+                == Some(1 + usize::from(self.second_demand.is_some()))
+    }
+    pub fn is_strict(self, ordinal: usize) -> bool {
+        ordinal < self.strict_inputs as usize
+    }
+    pub fn demand(self, ordinal: usize) -> Option<crate::EvaluationDemand> {
+        match ordinal.checked_sub(self.first_body as usize)? {
+            0 => Some(self.first_demand),
+            1 => self.second_demand,
+            _ => None,
+        }
+    }
+    pub fn bodies(self) -> impl Iterator<Item = (usize, crate::EvaluationDemand)> {
+        std::iter::once(self.first_demand)
+            .chain(self.second_demand)
+            .enumerate()
+            .map(move |(offset, demand)| (self.first_body as usize + offset, demand))
+    }
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ControlShape {
@@ -91,15 +118,13 @@ pub enum ControlShape {
     JsonPath(JsonPathControl),
     /// One probe and its ordered candidate group, using the selected owner.
     CandidateGroup,
-    TemporalSource(crate::TemporalSourceShape),
     Case {
         simple: bool,
         arms: u32,
         has_else: bool,
     },
     HigherOrder {
-        body_ordinal: u32,
-        body_demand: crate::EvaluationDemand,
+        layout: crate::HigherOrderLayout,
     },
 }
 /// Logical SQL input positions and optional value continuations in source order.
@@ -110,17 +135,14 @@ pub struct JsonPathControl {
     error_default: bool,
 }
 
-/// The existing maximum for original call/effect argument positions.
-pub const MAX_CALL_EFFECT_ARGUMENTS: usize = 4096;
-
 impl JsonPathControl {
     pub fn try_new(
         inputs: u32,
         empty_default: bool,
         error_default: bool,
     ) -> Result<Self, ExpressionControlFlowError> {
-        let count = u64::from(inputs) + u64::from(empty_default) + u64::from(error_default);
-        if inputs == 0 || count > MAX_CALL_EFFECT_ARGUMENTS as u64 {
+        let defaults = u32::from(empty_default) + u32::from(error_default);
+        if inputs == 0 || inputs.checked_add(defaults).is_none() {
             return Err(ExpressionControlFlowError::InvalidControlShape);
         }
         Ok(Self {
@@ -167,10 +189,6 @@ pub enum GuardKind {
     /// A successful, non-NULL left value is retained by this invocation.
     NullIfAfterLeft,
     LambdaInvocation,
-    /// The previous source phase completed successfully for this row.
-    TemporalAfterSource {
-        ordinal: u32,
-    },
     /// The previous demand succeeded. After the probe, require its value.
     CandidateAfterSource {
         ordinal: u32,
@@ -193,8 +211,6 @@ pub enum GuardKind {
     JsonPathEmptyDefault,
     /// The call selected DEFAULT ON ERROR, possibly after the empty default failed.
     JsonPathErrorDefault,
-    /// Whole current invocation predicate, never a per-row NULL branch.
-    TemporalInvocationNull,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RegionGuard {
@@ -223,11 +239,6 @@ pub struct ExpressionControlFlow<D> {
     physical_use_depth: usize,
 }
 
-#[derive(Clone, Copy)]
-pub(super) struct UseDepth {
-    source: u32,
-    physical: u32,
-}
 /// Private immutable backing; an independently cloned graph retains only its
 /// own maps/root array and their original creation responsibility.
 struct ControlFlowOwned<T> {
@@ -270,7 +281,6 @@ pub enum ExpressionControlFlowError {
     InvalidDemand,
     SharedUse,
     Cycle,
-    TooDeep,
     SourceModel(&'static str),
 }
 impl fmt::Display for ExpressionControlFlowError {
@@ -396,13 +406,6 @@ impl<D: Copy> ExpressionControlFlow<D> {
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<Self, ExpressionControlCreationFailure<H>> {
         use ExpressionControlCreationFailure as Failure;
-        // Preserve the existing first header law before any admission/traversal.
-        if regions.len() > MAX_CONTROL_DEFINITIONS
-            || uses.len() > MAX_CONTROL_DEFINITIONS
-            || definitions.definition_count() > MAX_CONTROL_DEFINITIONS
-        {
-            return Err(Failure::Owner(ExpressionControlFlowError::TooManyItems));
-        }
         // The sole constructor geometry visitor also supplies the existing
         // cumulative pure model. It quotes no input payload or source bytes.
         creation::observe::<D, H>(regions.len(), uses.len(), creation, work)?;
@@ -458,24 +461,10 @@ impl<D: Copy> ExpressionControlFlow<D> {
         observed: bool,
         work: &mut CompileCheckpoints<'_>,
     ) -> Result<FlowParts<D>, ExpressionControlFlowError> {
-        let definition_count = definitions.definition_count();
-        // Keep the original first header law ahead of source traversal.
-        if regions.len() > MAX_CONTROL_DEFINITIONS
-            || uses.len() > MAX_CONTROL_DEFINITIONS
-            || definition_count > MAX_CONTROL_DEFINITIONS
-        {
-            return Err(ExpressionControlFlowError::TooManyItems);
-        }
         if observed {
             preflight_flow(&regions, &uses, admit, work)?;
         }
         (|| {
-            let expanded = definitions.has_control_expansions();
-            let physical_limit = if expanded {
-                MAX_EXPANDED_CONTROL_DEPTH
-            } else {
-                MAX_CONTROL_DEPTH
-            };
             let mut region_index = BTreeMap::new();
             for region in regions {
                 if observed {
@@ -495,9 +484,6 @@ impl<D: Copy> ExpressionControlFlow<D> {
             }
             let mut use_index = BTreeMap::new();
             let mut references = uses.len();
-            if references > MAX_CONTROL_USE_REFERENCES {
-                return Err(ExpressionControlFlowError::TooManyItems);
-            }
             for value in uses {
                 if observed {
                     work.flush()?;
@@ -505,9 +491,6 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 references = references
                     .checked_add(value.arguments.len())
                     .ok_or(ExpressionControlFlowError::TooManyItems)?;
-                if references > MAX_CONTROL_USE_REFERENCES {
-                    return Err(ExpressionControlFlowError::TooManyItems);
-                }
                 if !definitions.contains_definition(value.definition)
                     || !region_index.contains_key(&value.context.region)
                 {
@@ -531,14 +514,12 @@ impl<D: Copy> ExpressionControlFlow<D> {
             let mut children: BTreeMap<EvaluationRegionId, Vec<_>> = BTreeMap::new();
             let mut ready = VecDeque::new();
             reserve_deque(&mut ready, region_index.len(), observed, work)?;
-            let mut depths = BTreeMap::new();
             for region in region_index.values() {
                 if observed {
                     work.flush()?;
                 }
                 match (region.parent, region.guard) {
                     (None, None) => {
-                        depths.insert(region.id, 1usize);
                         ready.push_back(region.id);
                     }
                     (Some(parent), Some(guard)) => {
@@ -581,15 +562,10 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 }
                 let Some(parent) = next else { break };
                 visited += 1;
-                let depth = depths[&parent];
-                if depth > physical_limit {
-                    return Err(ExpressionControlFlowError::TooDeep);
-                }
                 for child in children.get(&parent).into_iter().flatten() {
                     if observed {
                         work.flush()?;
                     }
-                    depths.insert(*child, depth + 1);
                     ready.push_back(*child);
                     work.step()?;
                     if observed {
@@ -693,13 +669,7 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 if *degree == 0 {
                     roots.push(*id);
                     ready.push_back(*id);
-                    use_depths.insert(
-                        *id,
-                        UseDepth {
-                            source: 1,
-                            physical: 1,
-                        },
-                    );
+                    use_depths.insert(*id, 1usize);
                 }
                 work.step()?;
                 if observed {
@@ -719,17 +689,8 @@ impl<D: Copy> ExpressionControlFlow<D> {
                 let Some(id) = next else { break };
                 visited += 1;
                 let depth = use_depths[&id];
-                if depth.source as usize > MAX_CONTROL_DEPTH
-                    || depth.physical as usize > physical_limit
-                {
-                    return Err(ExpressionControlFlowError::TooDeep);
-                }
-                physical_use_depth = physical_use_depth.max(depth.physical as usize);
-                let parent = &use_index[&id];
-                let source = expanded
-                    .then(|| definitions.control_source_position(parent.definition))
-                    .flatten();
-                for child in &parent.arguments {
+                physical_use_depth = physical_use_depth.max(depth);
+                for child in &use_index[&id].arguments {
                     if observed {
                         work.flush()?;
                     }
@@ -737,17 +698,7 @@ impl<D: Copy> ExpressionControlFlow<D> {
                     *degree -= 1;
                     if *degree == 0 {
                         ready.push_back(*child);
-                        let same_source = source.is_some_and(|position| {
-                            definitions.control_source_position(use_index[child].definition)
-                                == Some(position)
-                        });
-                        use_depths.insert(
-                            *child,
-                            UseDepth {
-                                source: depth.source + u32::from(!same_source),
-                                physical: depth.physical + 1,
-                            },
-                        );
+                        use_depths.insert(*child, depth + 1);
                     }
                     work.step()?;
                     if observed {
@@ -786,7 +737,7 @@ impl<D: Copy> ExpressionControlFlow<D> {
         &self.uses
     }
     /// Invocation entries plus their ordered argument references, counted by
-    /// the same bounded constructor. No unobserved edge scan is needed later.
+    /// the same constructor. No unobserved edge scan is needed later.
     pub const fn use_reference_count(&self) -> usize {
         self.use_references
     }
@@ -915,8 +866,7 @@ fn validate_arity(shape: ControlShape, count: usize) -> Result<(), ExpressionCon
         ControlShape::OrderedNull => true,
         ControlShape::JsonPath(shape) => count == shape.argument_count(),
         ControlShape::CandidateGroup => count >= 2,
-        ControlShape::TemporalSource(shape) => count == shape.source_count(),
-        ControlShape::HigherOrder { body_ordinal, .. } => (body_ordinal as usize) < count,
+        ControlShape::HigherOrder { layout } => layout.matches_arity(count),
         ControlShape::Case {
             simple,
             arms,
@@ -976,19 +926,16 @@ fn control_argument_guard(shape: ControlShape, ordinal: usize) -> Option<GuardKi
         ControlShape::CandidateGroup => (ordinal > 0).then(|| GuardKind::CandidateAfterSource {
             ordinal: (ordinal - 1) as u32,
         }),
-        ControlShape::TemporalSource(source) => {
-            if source == crate::TemporalSourceShape::SecondsCastOther && ordinal == 2 {
-                Some(GuardKind::TemporalInvocationNull)
-            } else if ordinal > 0 {
-                Some(GuardKind::TemporalAfterSource {
+        ControlShape::HigherOrder { layout } => {
+            if layout.demand(ordinal).is_some() {
+                Some(GuardKind::LambdaInvocation)
+            } else if ordinal > 0 && ordinal < layout.first_body as usize {
+                Some(GuardKind::OrderedNullAfterArgument {
                     ordinal: (ordinal - 1) as u32,
                 })
             } else {
                 None
             }
-        }
-        ControlShape::HigherOrder { body_ordinal, .. } => {
-            (ordinal == body_ordinal as usize).then_some(GuardKind::LambdaInvocation)
         }
         ControlShape::Case { simple, arms, .. } => {
             if simple && ordinal == 0 {
@@ -1027,7 +974,6 @@ fn control_argument_demand(
         | ControlShape::OrderedRegexp
         | ControlShape::OrderedNull
         | ControlShape::JsonPath(_)
-        | ControlShape::TemporalSource(_)
         | ControlShape::CandidateGroup => Value,
         ControlShape::Conjunction | ControlShape::Disjunction => owner,
         ControlShape::Let if ordinal == 1 => owner,
@@ -1039,16 +985,7 @@ fn control_argument_demand(
                 Value
             }
         }
-        ControlShape::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } => {
-            if ordinal == body_ordinal as usize {
-                body_demand
-            } else {
-                Value
-            }
-        }
+        ControlShape::HigherOrder { layout } => layout.demand(ordinal).unwrap_or(Value),
         ControlShape::If | ControlShape::Case { .. } => Value,
     }
 }
@@ -1062,9 +999,6 @@ pub fn control_argument_semantics(
     ordinal: usize,
     owner: crate::EvaluationDemand,
 ) -> Result<(crate::EvaluationDemand, Option<GuardKind>), ExpressionControlFlowError> {
-    if argument_count > MAX_CONTROL_USE_REFERENCES {
-        return Err(ExpressionControlFlowError::TooManyItems);
-    }
     validate_arity(shape, argument_count)?;
     if ordinal >= argument_count {
         return Err(ExpressionControlFlowError::InvalidReference);
@@ -1115,13 +1049,9 @@ mod tests {
     }
 
     struct Definitions {
-        count: usize,
         lookups: Cell<usize>,
     }
     impl ExpressionDefinitionMembership<u32> for Definitions {
-        fn definition_count(&self) -> usize {
-            self.count
-        }
         fn contains_definition(&self, id: u32) -> bool {
             self.lookups.set(self.lookups.get() + 1);
             matches!(id, 1000 | u32::MAX)
@@ -1148,9 +1078,8 @@ mod tests {
             fail,
         }
     }
-    fn definitions(count: usize) -> Definitions {
+    fn definitions() -> Definitions {
         Definitions {
-            count,
             lookups: Cell::new(0),
         }
     }
@@ -1180,7 +1109,7 @@ mod tests {
         let graph = ExpressionControlFlow::try_new(
             vec![root()],
             vec![parent, invocation(3, 1000), invocation(u32::MAX, 1000)],
-            &definitions(2),
+            &definitions(),
             CompilePhase::Validate,
             &control(None),
         )
@@ -1195,53 +1124,13 @@ mod tests {
             ExpressionControlFlow::try_new(
                 vec![root()],
                 vec![invocation(0, 1)],
-                &definitions(2),
+                &definitions(),
                 CompilePhase::Validate,
                 &control(None)
             )
             .unwrap_err(),
             ExpressionControlFlowError::InvalidReference
         );
-    }
-    #[test]
-    fn excessive_definition_count_is_rejected_before_membership_lookup() {
-        let definitions = definitions(MAX_CONTROL_DEFINITIONS + 1);
-        assert_eq!(
-            ExpressionControlFlow::try_new(
-                vec![root()],
-                vec![invocation(0, 1000)],
-                &definitions,
-                CompilePhase::Validate,
-                &control(None)
-            )
-            .unwrap_err(),
-            ExpressionControlFlowError::TooManyItems
-        );
-        assert_eq!(definitions.lookups.get(), 0);
-    }
-    #[test]
-    fn uses_and_argument_edges_share_one_bounded_expansion_budget() {
-        let count = MAX_CONTROL_USE_REFERENCES / 2;
-        let mut parent = invocation(u32::MAX, 1000);
-        parent.arguments = (0..count as u32).map(ExpressionUseId::new).collect();
-        let mut uses = (0..count as u32)
-            .map(|id| invocation(id, 1000))
-            .collect::<Vec<_>>();
-        uses.push(parent);
-        let definitions = definitions(2);
-        assert_eq!(
-            ExpressionControlFlow::try_new(
-                vec![root()],
-                uses,
-                &definitions,
-                CompilePhase::Validate,
-                &control(None)
-            )
-            .unwrap_err(),
-            ExpressionControlFlowError::TooManyItems
-        );
-        // The oversized parent was rejected without walking its child edges.
-        assert_eq!(definitions.lookups.get(), count);
     }
     #[test]
     fn control_failures_preserve_phase_and_bounded_work_classification() {
@@ -1257,7 +1146,7 @@ mod tests {
                     ExpressionControlFlow::try_new(
                         vec![root()],
                         uses,
-                        &definitions(2),
+                        &definitions(),
                         phase,
                         &owner
                     )
@@ -1300,8 +1189,7 @@ mod tests {
         assert_eq!(
             control_argument_semantics(
                 ControlShape::HigherOrder {
-                    body_ordinal: 3,
-                    body_demand: EvaluationDemand::Value
+                    layout: crate::HigherOrderLayout::strict_single(3, EvaluationDemand::Value)
                 },
                 3,
                 0,
@@ -1313,6 +1201,61 @@ mod tests {
             control_argument_semantics(ControlShape::TypeOnly, 1, 0, EvaluationDemand::Value),
             Err(ExpressionControlFlowError::InvalidControlShape)
         );
+    }
+
+    #[test]
+    fn nullable_state_and_each_lambda_have_separate_control_edges() {
+        let layout = crate::HigherOrderLayout {
+            strict_inputs: 1,
+            first_body: 2,
+            first_demand: EvaluationDemand::Value,
+            second_demand: Some(EvaluationDemand::TruthOnly),
+        };
+        let shape = ControlShape::HigherOrder { layout };
+        assert!(layout.is_strict(0));
+        assert!(!layout.is_strict(1));
+        assert!(!layout.matches_arity(3));
+        assert!(!layout.matches_arity(5));
+        for (ordinal, expected) in [
+            (EvaluationDemand::Value, None),
+            (
+                EvaluationDemand::Value,
+                Some(GuardKind::OrderedNullAfterArgument { ordinal: 0 }),
+            ),
+            (EvaluationDemand::Value, Some(GuardKind::LambdaInvocation)),
+            (
+                EvaluationDemand::TruthOnly,
+                Some(GuardKind::LambdaInvocation),
+            ),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                control_argument_semantics(shape, 4, ordinal, EvaluationDemand::Value),
+                Ok(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn higher_order_guard_separates_strict_inputs_from_body_demand() {
+        let shape = ControlShape::HigherOrder {
+            layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::Value),
+        };
+        for (ordinal, guard) in [
+            None,
+            Some(GuardKind::OrderedNullAfterArgument { ordinal: 0 }),
+            Some(GuardKind::LambdaInvocation),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(
+                control_argument_semantics(shape, 3, ordinal, EvaluationDemand::Value),
+                Ok((EvaluationDemand::Value, guard))
+            );
+        }
     }
 
     #[test]
@@ -1369,7 +1312,10 @@ mod tests {
             );
         }
         assert!(JsonPathControl::try_new(0, false, false).is_err());
-        assert!(JsonPathControl::try_new(MAX_CALL_EFFECT_ARGUMENTS as u32, false, true).is_err());
+        let last = JsonPathControl::try_new(u32::MAX - 1, false, true).unwrap();
+        assert_eq!(last.argument_count(), u32::MAX as usize);
+        assert!(JsonPathControl::try_new(u32::MAX - 1, true, true).is_err());
+        assert!(JsonPathControl::try_new(u32::MAX, true, false).is_err());
         assert!(control_argument_semantics(shape, 4, 0, EvaluationDemand::Value).is_err());
 
         let path = JsonPathControl::try_new(1, false, true).unwrap();

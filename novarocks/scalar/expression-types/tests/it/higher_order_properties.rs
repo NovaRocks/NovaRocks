@@ -33,7 +33,7 @@ enum HigherOrderFixture {
 }
 
 fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundExprSet, UnitError> {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let parameter_type = ty(DataType::Int64, false);
     let parameter = builder
@@ -139,17 +139,13 @@ fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundEx
     let original = request(f);
     builder.request(call, original).unwrap();
     let control = ControlShape::HigherOrder {
-        body_ordinal: 0,
-        body_demand: EvaluationDemand::Value,
+        layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+            0,
+            EvaluationDemand::Value,
+        ),
     };
     builder
-        .definition_control(
-            call,
-            DefinitionControl {
-                shape: control,
-                temporal_sources: None,
-            },
-        )
+        .definition_control(call, DefinitionControl { shape: control })
         .unwrap();
     let caller = Control::good();
     let mut work = CompileCheckpoints::try_new(&caller, CompilePhase::Validate).unwrap();
@@ -157,8 +153,10 @@ fn higher_order_function_fragment(fixture: HigherOrderFixture) -> Result<BoundEx
         with_call_claims(
             sealed,
             ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::Value,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    0,
+                    EvaluationDemand::Value,
+                ),
             },
             &mut work,
         )

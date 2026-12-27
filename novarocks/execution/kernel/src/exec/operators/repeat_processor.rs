@@ -28,6 +28,8 @@
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
 #[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+#[cfg(test)]
 use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task::ExecutionResult;
 
@@ -202,8 +204,7 @@ where
             .checked_add(ids.len())
             .ok_or(LayoutResourceError::Arithmetic)?;
     }
-    // std HashSet delegates to hashbrown HashMap<T, ()>. The explicit one-shot
-    // reserve uses the sole locked RawTable author, not a private layout mirror.
+    // Charge one inline key per possible member before reserving the set.
     let table = hashmap::fresh_table_layout::<SlotId, ()>(occurrences)
         .map_err(|source| E::from(crate::exec::chunk::ChunkConstructionFailure::from(source)))?;
     if let Some(layout) = table.layout {
@@ -515,21 +516,6 @@ impl OperatorLifecycle for RepeatFixtureKernel {
     fn name(&self) -> &str {
         &self.name
     }
-
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        self.emit_empty_once = false;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        self.emit_empty_once = false;
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.input = None;
-        self.emit_empty_once = false;
-    }
 }
 #[cfg(test)]
 impl InputEncodingPolicy for RepeatFixtureKernel {}
@@ -540,7 +526,7 @@ impl TransformKernel for RepeatFixtureKernel {
         _ctx: &mut DriverStep<'_>,
         chunk: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
+        let chunk = chunk.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         self.validate_config()?;
         if self.input_layout.is_some() || self.declared_input.is_some() {
@@ -871,7 +857,6 @@ mod typed_owner_tests {
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     use crate::exec::pipeline::operator::{ConstructionFailure, InputConstructionFactory};
     use crate::runtime::{
-        mem_tracker::MemTracker,
         runtime_state::RuntimeErrorState,
         task::{ExecutionFailure, ExecutionFailureCause},
     };
@@ -951,11 +936,11 @@ mod typed_owner_tests {
         )
     }
     fn factory() -> (
-        Arc<MemTracker>,
+        Arc<LayoutProbe>,
         Arc<RuntimeErrorState>,
         Arc<dyn InputConstructionFactory>,
     ) {
-        let tracker = MemTracker::new_root("repeat actual structural owner");
+        let tracker = LayoutProbe::new("repeat actual structural owner");
         let errors = Arc::new(RuntimeErrorState::default());
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -1110,7 +1095,7 @@ mod typed_owner_tests {
         let retained = factory.begin_typed_construction(&declared).unwrap();
         let temporary = factory.begin_typed_construction(&declared).unwrap();
         let prior = tracker.current();
-        tracker.install_limit_once(prior + 1).unwrap();
+        tracker.reject_above(prior + 1);
         let mut temporary_requests = 0;
         let mut retained_requests = 0;
         use std::sync::atomic::{AtomicUsize, Ordering};

@@ -75,7 +75,7 @@ fn assert_case_domains(program: &Fixture, has_else: bool) {
 
 #[test]
 fn searched_case_first_true_wins_and_null_false_when_skip_with_sparse_source_rows() {
-    let program = case_program(CaseKind::Priority);
+    let program = case_program(crate::catalogue::guarded(), CaseKind::Priority);
     assert_case_domains(&program, true);
     let input = case_batch(
         &program,
@@ -132,7 +132,7 @@ fn searched_case_first_true_wins_and_null_false_when_skip_with_sparse_source_row
 
 #[test]
 fn searched_case_without_else_returns_successful_null_only_for_unmatched_rows() {
-    let program = case_program(CaseKind::NoElse);
+    let program = case_program(crate::catalogue::guarded(), CaseKind::NoElse);
     assert_case_domains(&program, false);
     let input = case_batch(
         &program,
@@ -169,7 +169,7 @@ fn searched_case_without_else_returns_successful_null_only_for_unmatched_rows() 
 #[test]
 fn searched_case_later_round_when_is_required_only_for_remaining_rows_and_error_cannot_reach_else()
 {
-    let program = case_program(CaseKind::DeferredRandom);
+    let program = case_program(crate::catalogue::guarded(), CaseKind::DeferredRandom);
     assert_case_domains(&program, true);
     let mut first = vec![Some(false); 8];
     first[1] = Some(true);
@@ -225,7 +225,7 @@ fn searched_case_later_round_when_is_required_only_for_remaining_rows_and_error_
 
 #[test]
 fn searched_case_selected_then_round_error_is_terminal_and_inactive_then_overflow_is_skipped() {
-    let program = case_program(CaseKind::ErrorThen);
+    let program = case_program(crate::catalogue::guarded(), CaseKind::ErrorThen);
     let input = case_batch(
         &program,
         vec![Some(true), Some(false), None, Some(true)],
@@ -267,7 +267,7 @@ fn searched_case_selected_then_round_error_is_terminal_and_inactive_then_overflo
 
 #[test]
 fn every_actual_searched_case_callback_preserves_all_seven_causes_and_refuses_replay() {
-    let program = case_program(CaseKind::DeferredRandom);
+    let program = case_program(crate::catalogue::guarded(), CaseKind::DeferredRandom);
     let input = case_batch(
         &program,
         (0..320).map(|row| Some(row % 4 == 0)).collect(),

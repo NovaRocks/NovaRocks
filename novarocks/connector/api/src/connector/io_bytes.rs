@@ -52,7 +52,7 @@ impl ConnectorIoBytes {
             if counter
                 .0
                 .total
-                .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
+                .try_update(Ordering::Relaxed, Ordering::Relaxed, |total| {
                     total.checked_add(bytes)
                 })
                 .is_err()

@@ -312,11 +312,14 @@ impl AutomaticTlsMaterial {
         use novarocks_cluster_types::ReferenceHost;
         let ip = match host {
             ReferenceHost::Ip(ip) => Some(*ip),
-            ReferenceHost::Dns(name) => crate::decode_ip_hostname(name.as_str()),
+            ReferenceHost::Dns(name) => novarocks_cluster_types::decode_ip_hostname(name.as_str()),
         };
         let mut names = vec![host.to_string()];
         if let Some(ip) = ip {
-            for name in [ip.to_string(), crate::encode_ip_as_hostname(ip)] {
+            for name in [
+                ip.to_string(),
+                novarocks_cluster_types::encode_ip_as_hostname(ip),
+            ] {
                 if !names.contains(&name) {
                     names.push(name);
                 }

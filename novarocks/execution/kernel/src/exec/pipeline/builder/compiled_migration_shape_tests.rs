@@ -20,10 +20,10 @@
 use std::sync::Arc;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_functions::PureKernelAbi;
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::*;
@@ -60,7 +60,7 @@ fn scan_graph(dop: usize, root_dop: Option<i32>) -> PipelineGraph {
         crate::runtime::execution_runtime::test_execution_function_set(),
         Arc::new(RuntimeErrorState::default()),
     )
-    .expect("the checked provider scan builds")
+    .expect("the checked connector scan builds")
 }
 
 fn begins(pipeline: &PipelinePlan, prefix: &str) -> bool {
@@ -164,7 +164,6 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
     let logical = int64(false);
     let sum = bind(&catalog, "sum", std::slice::from_ref(&logical));
     let count = bind(&catalog, "count", &[sum.intermediate_type()]);
-    let sequence = AggregateSequenceId::new(71);
     let fragment = FragmentId::new(71);
     let mut builder =
         crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -191,7 +190,7 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
             &[],
             &[CallSpec {
                 bound: &sum,
-                phase: AggregatePhase::Partial { sequence },
+                phase: AggregatePhase::Partial,
                 id: AggregateCallId::new(ordinal as u32),
                 arguments: columns,
                 distinct: false,
@@ -238,7 +237,7 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
             },
             CallSpec {
                 bound: &sum,
-                phase: AggregatePhase::Final { sequence },
+                phase: AggregatePhase::Final,
                 id: AggregateCallId::new(3),
                 arguments: vec![state],
                 distinct: false,
@@ -284,11 +283,11 @@ fn mixed_phase_program() -> Arc<LocalProgram> {
         .finish_observed(&FixtureControl)
         .expect("the complete partial/union/final trace is valid");
     let package = packages(&plan).remove(&fragment).unwrap();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    let validated = validate_fragment_providers(Arc::new(package), &providers, &FixtureControl)
-        .expect("provider-free package admission");
+    let validated = validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl)
+        .expect("connector-free package admission");
     Arc::new(
         compile_fragment(
             validated,

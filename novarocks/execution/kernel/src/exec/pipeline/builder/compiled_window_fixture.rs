@@ -26,9 +26,8 @@
 //!   owner with the same inputs the BE compiler later uses;
 //! - its frozen context, the actual relational window call slot.
 //!
-//! Scalar parameters and sort keys have explicit roots in their actual node
-//! units. Checked frame offsets retain constant addresses without scalar uses;
-//! the SDK owns every scalar occurrence and control region.
+//! Arguments, sort keys and frame inputs have separate expression roots.
+//! The SDK owns every scalar occurrence and control region.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -48,10 +47,10 @@ use novarocks_local_program::LocalProgram;
 use novarocks_physical_plan::{
     AggregateBinding, AggregatePhase, ConstantPoolId, ConstantPools, ConstantReference,
     FragmentCuts, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentPackageInput,
-    FragmentSink, FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType, NodeId,
-    NodeKind, NullOrdering, PhysicalCallSite, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, ResultField, ResultPort, SortDirection, SortExpr, SortMode,
-    StaticFunctionArgument, ValueOrigin, WindowCallSpec, WindowSpec,
+    FragmentSink, FrozenPhysicalCall, FunctionArgumentType, NodeId, NodeKind, NullOrdering,
+    PhysicalCallSite, PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits, ResultField,
+    ResultPort, SortDirection, SortExpr, SortMode, StaticFunctionArgument, ValueOrigin,
+    WindowCallSpec, WindowSpec,
 };
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompilePhase, DecimalOverflowPolicy,
@@ -74,7 +73,11 @@ pub(super) const WINDOW: NodeId = NodeId::new(2);
 /// definitions. Each installed record is read from the owner the metadata
 /// definition itself carries, as the Server's candidate seal does.
 pub(super) fn window_catalog(definitions: &[(&str, FunctionKind)]) -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::AggregateFunctions,
+        &novarocks_window_functions::WindowFunctions,
+    ]);
     window_catalog_from_actual(definitions, &actual)
 }
 pub(super) fn window_catalog_from_actual(
@@ -121,6 +124,7 @@ pub(super) fn installed_catalog() -> PureEngineFunctionCatalog {
         ("percent_rank", FunctionKind::Window),
         ("first_value", FunctionKind::Window),
         ("last_value", FunctionKind::Window),
+        ("nth_value", FunctionKind::Window),
         ("ntile", FunctionKind::Window),
         ("lead", FunctionKind::Window),
         ("lag", FunctionKind::Window),
@@ -163,6 +167,7 @@ pub(super) enum Arg {
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Frame {
     pub units: WindowFrameUnits,
+    pub exclusion: WindowFrameExclusion,
     pub start: WindowBound<u64>,
     pub end: WindowBound<u64>,
 }
@@ -204,7 +209,16 @@ impl Call {
         start: WindowBound<u64>,
         end: WindowBound<u64>,
     ) -> Self {
-        self.frame = Some(Frame { units, start, end });
+        self.frame = Some(Frame {
+            units,
+            start,
+            end,
+            exclusion: WindowFrameExclusion::NoOthers,
+        });
+        self
+    }
+    pub(super) fn excluding(mut self, exclusion: WindowFrameExclusion) -> Self {
+        self.frame.as_mut().unwrap().exclusion = exclusion;
         self
     }
     pub(super) fn ignoring_nulls(mut self) -> Self {
@@ -343,6 +357,17 @@ pub(super) fn package(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
 ) -> Arc<FragmentPackage> {
+    package_with_limit(rows, width, shape, catalog, max_dop, None)
+}
+
+pub(super) fn package_with_limit(
+    rows: &[Vec<Option<i64>>],
+    width: usize,
+    shape: &Shape,
+    catalog: &PureEngineFunctionCatalog,
+    max_dop: u32,
+    limit: Option<u64>,
+) -> Arc<FragmentPackage> {
     let types = vec![int64(true); width];
     let literal_rows = rows
         .iter()
@@ -358,7 +383,7 @@ pub(super) fn package(
                 .collect::<Vec<_>>()
         })
         .collect::<Vec<_>>();
-    package_typed(&literal_rows, &types, shape, catalog, max_dop)
+    build_window(&literal_rows, &types, shape, catalog, max_dop, limit)
 }
 /// The SAME physical fixture author with explicit actual source types and
 /// literal values. No finished plan is cloned or relabelled; original BIGINT
@@ -371,7 +396,22 @@ pub(super) fn package_typed(
     catalog: &PureEngineFunctionCatalog,
     max_dop: u32,
 ) -> Arc<FragmentPackage> {
-    let complete = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    build_window(literal_rows, types, shape, catalog, max_dop, None)
+}
+
+fn build_window(
+    literal_rows: &[Vec<novarocks_functions::ConstantValue>],
+    types: &[FunctionValueType],
+    shape: &Shape,
+    catalog: &PureEngineFunctionCatalog,
+    max_dop: u32,
+    limit: Option<u64>,
+) -> Arc<FragmentPackage> {
+    let complete = crate::test_catalogue::metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::AggregateFunctions,
+        &novarocks_window_functions::WindowFunctions,
+    ]);
     // Constants: one non-null BIGINT pool, one ordinal per constant argument.
     let constants = shape
         .calls
@@ -656,6 +696,16 @@ pub(super) fn package_typed(
                 }),
             })
         });
+        let arguments = arguments
+            .into_iter()
+            .map(|definition| {
+                builder
+                    .unit(WINDOW)
+                    .unwrap()
+                    .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+                    .unwrap()
+            })
+            .collect::<Box<[_]>>();
         let frame = call.frame.map(|frame| {
             let mut bound = |bound: WindowBound<u64>| match bound {
                 WindowBound::UnboundedPreceding => WindowBound::UnboundedPreceding,
@@ -668,9 +718,12 @@ pub(super) fn package_typed(
                             i64::try_from(offset).unwrap(),
                         ),
                     );
-                    let ExprKind::Constant(literal) = literal else {
-                        unreachable!("checked frame offset is constant");
-                    };
+                    let unit = builder.unit(WINDOW).unwrap();
+                    let definition = unit.add(None, int64(false), literal).unwrap();
+                    let root = unit
+                        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+                        .unwrap();
+                    let literal = novarocks_scalar_types::WindowFrameOffset::Count(root);
                     if matches!(bound, WindowBound::Preceding(_)) {
                         WindowBound::Preceding(literal)
                     } else {
@@ -682,19 +735,9 @@ pub(super) fn package_typed(
                 units: frame.units,
                 start: bound(frame.start),
                 end: bound(frame.end),
-                exclusion: WindowFrameExclusion::NoOthers,
+                exclusion: frame.exclusion,
             }
         });
-        let arguments = arguments
-            .into_iter()
-            .map(|definition| {
-                builder
-                    .unit(WINDOW)
-                    .unwrap()
-                    .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-                    .unwrap()
-            })
-            .collect::<Box<[_]>>();
         let value = builder
             .add_value(
                 result_type,
@@ -756,17 +799,31 @@ pub(super) fn package_typed(
             }),
         )
         .unwrap();
+    let root = if let Some(count) = limit {
+        let root = NodeId::new(3);
+        builder
+            .add_limit(
+                root,
+                WINDOW,
+                Some(count),
+                0,
+                novarocks_physical_plan::LimitPhase::Single,
+            )
+            .unwrap();
+        root
+    } else {
+        WINDOW
+    };
     builder.seal_catalogue_units();
     let fragment = builder
         .finish_structure(
-            WINDOW,
+            root,
             FragmentSink::Result,
             PipelineDopDomain {
                 min: 1,
                 max: max_dop,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &FixtureControl,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -941,32 +998,7 @@ pub(super) fn package_typed(
                 },
             }
         } else {
-            let frame = source.frame.map(|frame| {
-                let offset = |reference: ConstantReference| {
-                    u64::try_from(
-                        pools.entries()[&reference.pool]
-                            .value(reference.ordinal)
-                            .unwrap()
-                            .try_i64()
-                            .unwrap()
-                            .unwrap(),
-                    )
-                    .unwrap()
-                };
-                let bound = |bound: WindowBound<ConstantReference>| match bound {
-                    WindowBound::UnboundedPreceding => WindowBound::UnboundedPreceding,
-                    WindowBound::Preceding(reference) => WindowBound::Preceding(offset(reference)),
-                    WindowBound::CurrentRow => WindowBound::CurrentRow,
-                    WindowBound::Following(reference) => WindowBound::Following(offset(reference)),
-                    WindowBound::UnboundedFollowing => WindowBound::UnboundedFollowing,
-                };
-                WindowFrame {
-                    units: frame.units,
-                    start: bound(frame.start),
-                    end: bound(frame.end),
-                    exclusion: frame.exclusion,
-                }
-            });
+            let frame = source.frame.map(|frame| frame.shape());
             PureCallPreparation::Window {
                 arguments,
                 options: WindowCallOptions::try_new(frame, source.ignore_nulls, &FixtureControl)
@@ -1009,7 +1041,7 @@ pub(super) fn package_typed(
     let fragment = fragment
         .with_calls_observed(frozen, &FixtureControl)
         .unwrap_or_else(|error| panic!("frozen window calls validate: {error}"));
-    let output = fragment.nodes()[&WINDOW].output.clone();
+    let output = fragment.nodes()[&root].output.clone();
     let result = ResultPort {
         fragment: fragment.id(),
         output: output.clone(),
@@ -1029,7 +1061,6 @@ pub(super) fn package_typed(
             .collect::<Vec<_>>()
             .into_boxed_slice(),
     };
-    let id = fragment.id();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
@@ -1037,13 +1068,11 @@ pub(super) fn package_typed(
                 version: PlanVersionId::try_new([93; 16]).unwrap(),
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters,
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             admission(),
@@ -1056,7 +1085,6 @@ pub(super) fn package_typed(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -1072,15 +1100,19 @@ pub(super) fn try_compile(
     catalog: &PureEngineFunctionCatalog,
     dop: usize,
 ) -> Result<Arc<LocalProgram>, String> {
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-        &[],
-        vec![],
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(
+            &[],
+            vec![],
+            &FixtureControl,
+        )
+        .unwrap();
+    let validated = novarocks_local_compiler::validate_fragment_connectors(
+        package,
+        &connectors,
         &FixtureControl,
     )
     .unwrap();
-    let validated =
-        novarocks_local_compiler::validate_fragment_providers(package, &providers, &FixtureControl)
-            .unwrap();
     novarocks_local_compiler::compile_fragment(
         validated,
         catalog,

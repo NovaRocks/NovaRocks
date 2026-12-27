@@ -26,10 +26,12 @@ use std::sync::Arc;
 
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
+use crate::analysis::walk::{Visit, walk_expression};
 use crate::analysis::{ExprKind, OutputColumn, SortItem, TypedExpr};
 use crate::column_id::{ColumnId, ColumnRefFactory};
-use crate::compiler::SqlCompileError;
 use crate::compiler::mv_rewrite::SqlImvRewriteSnapshot;
+use crate::compiler::rule_statistics::RuleRecorder;
+use crate::compiler::{SqlCompileError, SqlRuleStatisticsObserver};
 use crate::optimizer::rewrite::context::RewriteContext;
 use crate::optimizer::rewrite::trace::RewriteTrace;
 use crate::optimizer::scalar::ScalarArena;
@@ -63,6 +65,23 @@ pub(crate) struct ImvRewriteOutcome {
 
 pub(crate) fn run_imv_rewrite(
     input: ImvRewriteInput<'_>,
+    observer: Option<&SqlRuleStatisticsObserver>,
+) -> Result<ImvRewriteOutcome, SqlCompileError> {
+    let recorder = RuleRecorder::default();
+    let result = rewrite_recorded(input, &recorder);
+    recorder.hand_over(observer);
+    result
+}
+
+/// Names of all rules that the rewrite may run.
+pub(crate) fn imv_rule_names() -> Vec<&'static str> {
+    // The pipeline of an aggregate has every rule of the other one.
+    build_imv_pipeline_for_target(true).rule_names()
+}
+
+fn rewrite_recorded(
+    input: ImvRewriteInput<'_>,
+    recorder: &RuleRecorder,
 ) -> Result<ImvRewriteOutcome, SqlCompileError> {
     let ImvRewriteInput {
         mut plan,
@@ -104,9 +123,10 @@ pub(crate) fn run_imv_rewrite(
         decimal_overflow_policy,
         control,
     );
+    ctx_rw.set_rule_recorder(recorder);
     ctx_rw.set_column_ref_factory(Rc::clone(&column_ref_factory));
     #[cfg(test)]
-    let function_catalog = crate::functions::test_function_catalog_snapshot();
+    let function_catalog = sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot();
     ctx_rw.set_function_catalog(function_catalog);
     ctx_rw.set_extension::<ImvExtension>(ImvExtension {
         snapshot,
@@ -142,7 +162,7 @@ pub(crate) fn run_imv_rewrite(
     // Boundary materialization for ImvRewriteOutcome: callers outside the
     // optimizer still consume LogicalPlanNode. This is the optimizer-to-engine
     // exit, not an internal optimizer rewrite round-trip.
-    let plan_out = to_logical_plan(opt_out, &scalars.borrow());
+    let plan_out = to_logical_plan(opt_out, &scalars.borrow(), control)?;
     // This is an IMV input contract, not an optional optimization rule.
     // Aggregate roots may omit their sign, but each Delta producer may not.
     crate::planner::imv_rewrite::action_column::validate_delta_producer_scans(
@@ -499,70 +519,12 @@ fn collect_sort_items(items: &[SortItem], max_id: &mut u32) {
 }
 
 fn collect_expr_column_ids(expr: &TypedExpr, max_id: &mut u32) {
-    match &expr.kind {
-        ExprKind::ColumnRef { column_id, .. } => collect_column_id(*column_id, max_id),
-        ExprKind::BooleanConnective { left, right, .. }
-        | ExprKind::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_expr_column_ids(left, max_id);
-            collect_expr_column_ids(right, max_id);
+    walk_expression(expr, &mut |expr| {
+        if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
+            collect_column_id(*column_id, max_id);
         }
-        ExprKind::Cast { expr, .. }
-        | ExprKind::IsNull { expr, .. }
-        | ExprKind::Nested(expr)
-        | ExprKind::Lambda { body: expr, .. }
-        | ExprKind::LambdaFunction { body: expr, .. } => collect_expr_column_ids(expr, max_id),
-        ExprKind::FunctionCall { args, .. } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-        }
-        ExprKind::AggregateCall { args, order_by, .. } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-            collect_sort_items(order_by, max_id);
-        }
-        ExprKind::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_expr_column_ids(operand, max_id);
-            }
-            for (when_expr, then_expr) in when_then {
-                collect_expr_column_ids(when_expr, max_id);
-                collect_expr_column_ids(then_expr, max_id);
-            }
-            if let Some(else_expr) = else_expr {
-                collect_expr_column_ids(else_expr, max_id);
-            }
-        }
-        ExprKind::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_expr_column_ids(arg, max_id);
-            }
-            for expr in partition_by {
-                collect_expr_column_ids(expr, max_id);
-            }
-            collect_sort_items(order_by, max_id);
-        }
-        ExprKind::LocalValue(_)
-        | ExprKind::LambdaParamRef { .. }
-        | ExprKind::Literal(_)
-        | ExprKind::Constant(_)
-        | ExprKind::SubqueryPlaceholder { .. } => {}
-    }
+        Visit::Continue
+    });
 }
 
 fn collect_column_id(column_id: ColumnId, max_id: &mut u32) {
@@ -641,6 +603,10 @@ pub(crate) mod tests {
         dead_code,
         reason = "Retained as an IMV rewrite fixture or assertion for feature-specific test targets."
     )]
+    fn run_imv_rewrite(input: ImvRewriteInput<'_>) -> Result<ImvRewriteOutcome, SqlCompileError> {
+        super::run_imv_rewrite(input, None)
+    }
+
     fn plan_to_opt_expr_with_arena(plan: &LogicalPlanNode, ctx: &mut RewriteContext) -> OptExpr {
         let arena = std::rc::Rc::new(std::cell::RefCell::new(ScalarArena::new()));
         ctx.set_scalar_arena(std::rc::Rc::clone(&arena));
@@ -1313,7 +1279,11 @@ pub(crate) mod tests {
             );
             assert_eq!(apply.route_keys.len(), visible.len());
             let optimized = optimize_logical_for_test(outcome.plan);
-            let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             assert!(matches!(
                 &physical.kind,
                 crate::planner::physical::PhysicalPlanKind::ContentApply { .. }
@@ -1361,7 +1331,11 @@ pub(crate) mod tests {
         );
         let optimized = optimize_logical_for_test(outcome.plan);
         assert_physical_project_refs_resolve_to_child_outputs(&optimized);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -1380,6 +1354,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_refresh_rewrite_reports_its_rules_once() {
+        let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+        let sink = Arc::clone(&seen);
+        super::run_imv_rewrite(
+            ImvRewriteInput {
+                plan: projection_scan_plan(),
+                snapshot: dummy_mv_ctx(),
+                target_read:
+                    crate::planner::imv_rewrite::annotation::TargetReadRequirement::NewOutputRowsOnly,
+                disabled_rules: Vec::new(),
+                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+                constant_policy: crate::constant::test_constant_policy(),
+                control: crate::optimizer::rewrite::context::unbounded_rewrite_test_control(),
+                column_ref_factory: test_column_ref_factory(),
+            },
+            Some(&move |statistics| sink.lock().unwrap().push(statistics.clone())),
+        )
+        .unwrap();
+        let seen = seen.lock().unwrap();
+        let [statistics] = seen.as_slice() else {
+            panic!("one rewrite hands over once: {seen:?}")
+        };
+        assert!(statistics.iter().any(|(_, record)| record.applied > 0));
+        let rules = imv_rule_names();
+        assert!(statistics.iter().all(|(name, _)| rules.contains(&name)));
+    }
+
+    #[test]
     fn insert_only_union_retains_both_occurrence_scans_without_target_data_read() {
         let outcome = run_imv_rewrite(ImvRewriteInput {
             plan: top_level_project_filter_union_plan(),
@@ -1395,7 +1397,11 @@ pub(crate) mod tests {
         .unwrap();
         let optimized = optimize_logical_for_test(outcome.plan);
         assert_physical_project_refs_resolve_to_child_outputs(&optimized);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -1443,7 +1449,11 @@ pub(crate) mod tests {
         ));
         let outcome = run_imv_rewrite(make(TargetReadRequirement::ExistingRows)).unwrap();
         let optimized = optimize_logical_for_test(outcome.plan);
-        let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let mut kinds = Vec::new();
         let mut joins = 0;
         physical_scan_kinds(&physical, &mut kinds, &mut joins);
@@ -3281,8 +3291,11 @@ pub(crate) mod tests {
         .expect("join aggregate IMV pipeline must rewrite and validate");
 
         let pipeline = query_rewrite_pipeline();
-        let mut ctx = RewriteContext::for_query(["FoldConstant".into()]);
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        let mut ctx =
+            RewriteContext::for_query(["FoldConstant".into(), "RewriteCalendarPreimage".into()]);
+        ctx.set_function_catalog(
+            sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot(),
+        );
         ctx.set_query_stats_input(
             crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
                 &HashMap::new(),
@@ -3295,7 +3308,9 @@ pub(crate) mod tests {
         let rewritten = crate::planner::optimizer_bridge::logical::to_logical_plan(
             opt_out,
             &ctx.scalar_arena().borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         assert_aggregate_change_stream_shape(&rewritten);
         let delta_input = find_signed_delta_project(&rewritten);
@@ -3544,7 +3559,8 @@ pub(crate) mod tests {
             ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
                 collect_column_refs(body, refs);
             }
-            ExprKind::LocalValue(_)
+            ExprKind::StaticMark
+            | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
             | ExprKind::Constant(_)

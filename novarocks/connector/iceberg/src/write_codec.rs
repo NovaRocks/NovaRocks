@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned canonical payloads for Iceberg write handles and reports.
+//! Connector-owned canonical payloads for Iceberg write handles and reports.
 
 use std::collections::BTreeMap;
 
@@ -36,7 +36,7 @@ pub(crate) use crate::commit::write_stack::test_support::{
     open_staged_files, seal_staged_files, seal_staged_files_with_statistics,
 };
 
-// Provider-owned bounded receipt facts and immutable staged files.
+// Connector-owned bounded receipt facts and immutable staged files.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct StagedSealFacts {
@@ -129,7 +129,7 @@ pub(crate) fn seal_compact_staged_files(
     session_id: [u8; 16],
     row_count: u64,
     codec: crate::commit::write_stack::codec::CompactFragmentCodec,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<ConnectorWriteReceipt, novarocks_connector_types::ConnectorError> {
     use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
@@ -193,7 +193,7 @@ pub(crate) fn open_compact_staged_files(
     receipt: &ConnectorWriteReceipt,
     metadata: &TableMetadata,
     row_count: u64,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<std::sync::Arc<StagedSeal>, novarocks_connector_types::ConnectorError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     let corrupt = |message: String| ConnectorError::new(ConnectorErrorKind::CorruptData, message);
@@ -206,7 +206,7 @@ pub(crate) fn open_compact_staged_files(
     let payload = receipt.process_local_payload(owner)?.ok_or_else(|| {
         corrupt("Staged Iceberg seal requires its original process-local compact files".into())
     })?;
-    let sealed = payload.value::<StagedSeal>(owner.instance_id())?;
+    let sealed = payload.value::<StagedSeal>(owner.catalog_name())?;
     if sealed.facts != facts
         || facts.row_count != row_count
         || facts.endpoint_digest
@@ -444,14 +444,14 @@ pub fn encode_writer_reports(
 struct IcebergWriteReceiptV1 {
     version: u32,
     snapshot_id: i64,
-    /// Exact provider-private output facts collected from validated written
+    /// Exact connector-private output facts collected from validated written
     /// files. Older/non-write receipts deliberately omit this rather than
     /// manufacturing zeroes.
     #[serde(default)]
     output_facts: Option<IcebergWrittenOutputFactsV1>,
 }
 
-/// Only a snapshotless NoOp uses this distinct provider-private payload. It
+/// Only a snapshotless NoOp uses this distinct connector-private payload. It
 /// names the unchanged admitted target; existing snapshot receipt bytes and
 /// Unknown recovery formats remain untouched.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize, Deserialize)]
@@ -503,7 +503,7 @@ pub(crate) fn connector_unchanged_snapshotless_write_receipt(
 }
 
 /// Exact output facts for one Iceberg write publication. This is intentionally
-/// provider-private: generic applications consume only the typed projection
+/// connector-private: generic applications consume only the typed projection
 /// performed by the Iceberg distributed-rewrite control.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -564,7 +564,7 @@ fn encode_write_receipt_with_output_facts(
     })
 }
 
-/// Decode only the exact private facts owned by this provider. A receipt from
+/// Decode only the exact private facts owned by this connector. A receipt from
 /// an older or non-writing path remains valid but projects no output facts.
 pub(crate) fn decode_write_receipt_output_facts(
     receipt: &ConnectorWriteReceipt,

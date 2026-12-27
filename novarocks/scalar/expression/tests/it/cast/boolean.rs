@@ -182,6 +182,7 @@ fn boolean_cast_modes_preserve_typed_values_and_sparse_source_nulls() {
             let source_type = FunctionValueType::new(source.clone(), true);
             let target_type = FunctionValueType::new(target.clone(), true);
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 source_type.clone(),
                 target_type.clone(),
                 Source::Column,
@@ -268,6 +269,7 @@ fn actual_compiled_bool_cast_nonnullable_bool_literal_and_true_constant_broadcas
             ] {
                 for mode in [Source::Column, Source::Constant] {
                     let program = compiled(
+                        crate::catalogue::numeric(),
                         FunctionValueType::new(DataType::Boolean, false),
                         FunctionValueType::new(target.clone(), false),
                         mode,
@@ -325,6 +327,7 @@ fn actual_compiled_bool_cast_nonfinite_values_are_not_null_under_coalesce_isnull
     for allow in [false, true] {
         for wrap in [Wrap::Coalesce, Wrap::IsNull, Wrap::If] {
             let program = compiled(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(DataType::Float64, true),
                 FunctionValueType::new(DataType::Boolean, true),
                 Source::Column,
@@ -399,6 +402,7 @@ fn boolean_cast_checks_frozen_nullability_and_input_layout() {
         ));
     }
     let program = compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Boolean, false),
         nonnullable_result,
         Source::Column,
@@ -453,6 +457,7 @@ fn uuid_identity_cast_retains_nominal_layout_and_bytes() {
     );
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             uuid.clone(),
             uuid.clone(),
             Source::Column,
@@ -490,6 +495,7 @@ fn actual_compiled_bool_cast_compile_and_runtime_failures_keep_every_original_pr
     let source = FunctionValueType::new(DataType::Float64, true);
     let target = FunctionValueType::new(DataType::Boolean, true);
     let fixture = cast_fixture(
+        crate::catalogue::numeric(),
         source,
         target,
         Source::Column,
@@ -592,6 +598,7 @@ fn actual_compiled_largeint_identity_preserves_extreme_bytes_nulls_and_full_meta
                     .unwrap();
                     let result = source.with_nullable(result_null).unwrap();
                     let program = compiled(
+                        crate::catalogue::numeric(),
                         source.clone(),
                         result.clone(),
                         mode,

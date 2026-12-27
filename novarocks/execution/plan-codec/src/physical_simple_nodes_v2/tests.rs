@@ -200,11 +200,9 @@ fn unit_from_sources(
     values: &[p::ValueDef],
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
-    use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
+    use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope};
     use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for node in nodes {
         let demand = if *node.ty.data_type() == DataType::Boolean {
             EvaluationDemand::TruthOnly
@@ -990,8 +988,7 @@ fn simple_nodes_all_original_control_prefixes_and_nested_work_admission_are_obse
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 #[test]
 fn position_shard_node_preserves_route_order_and_required_columns() {

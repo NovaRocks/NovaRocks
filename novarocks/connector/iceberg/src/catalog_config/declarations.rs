@@ -28,16 +28,17 @@ use novarocks_config_value::{parse_boolean, parse_enum};
 use super::{
     ADD_FILES_ENABLED, EXPIRE_SNAPSHOTS_MIN_RETENTION, INCREMENTAL_REFRESH_ENABLED,
     IcebergCatalogKind, MAX_PARTITIONS_PER_WRITER, PARQUET_MAX_READ_BLOCK_ROW_COUNT,
-    PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX, PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY,
+    PARQUET_MAX_READ_BLOCK_SIZE, PARQUET_USE_COLUMN_INDEX, PLANNING_THREADS,
+    PUBLICATION_EVIDENCE_TIMEOUT_PROPERTY, REFRESH_MAX_SNAPSHOTS, REFRESH_SNAPSHOT_RETENTION,
     REMOVE_ORPHAN_FILES_MIN_RETENTION, REST_ALLOWED_CREDENTIAL_ORIGINS_PROPERTY,
     REST_SERVER_ROUTING_HEADERS_PROPERTY, REST_VIEW_ENDPOINTS_ENABLED_PROPERTY,
-    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, TARGET_MAX_FILE_SIZE,
+    REST_VIEW_STORAGE_TABLE_ENABLED_PROPERTY, SPLIT_MANAGER_THREADS, TARGET_MAX_FILE_SIZE,
 };
 
 pub const CONNECTOR_NAME: &str = "connector.name";
 pub const CATALOG_TYPE: &str = "iceberg.catalog.type";
 pub const CATALOG_TYPE_GUIDANCE: &str =
-    "requires REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md";
+    "requires REST or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md";
 pub const S3_ENABLED: &str = "fs.s3.enabled";
 pub const S3_PATH_STYLE: &str = "s3.path-style-access";
 pub const STORAGE_PROTOCOL: &str = "s3.storage-protocol";
@@ -101,12 +102,12 @@ enum Binding {
 
 #[derive(Clone, Copy)]
 enum Check {
-    ProviderPreflight,
+    ConnectorPreflight,
     CatalogType,
     StorageProtocol,
     Boolean,
     DisabledCapability,
-    AllowAll,
+    Security,
     RestSecurity,
     RestSession,
     Vending,
@@ -119,6 +120,7 @@ enum Canonicalization {
     StorageProtocol,
     Boolean,
     StrictBoolean,
+    Security,
     RestSecurity,
     RestSession,
 }
@@ -170,7 +172,7 @@ impl Rule {
             binding: Binding::Core,
             inactive_selector: None,
             inactive_rejection: Rejection::InactiveProfile,
-            check: Check::ProviderPreflight,
+            check: Check::ConnectorPreflight,
             canonicalization: Canonicalization::Unchanged,
             digest_default: DigestDefault::None,
         }
@@ -252,10 +254,47 @@ impl Rule {
 
 use CatalogPropertySource::Extension;
 use Consumption::{Frozen, RestIdentity, Role};
-use DefaultPolicy::{Fixed, Required, Trino, Unavailable};
+use DefaultPolicy::{DerivedByOwner, Fixed, Required, Trino, Unavailable};
 use Policy::{Mapped, Supported};
 use Roles::{Be, Both, Fe};
 use ValueSyntax::{Boolean, Duration, Enum, List, NonEmptyText, Text};
+
+const SECURITY_VALUES: &[&str] = &["ALLOW_ALL", "READ_ONLY", "FILE"];
+pub const FILE_SECURITY_KEYS: &[&str] = &[
+    "security.config-file",
+    "security.json-pointer",
+    "security.refresh-period",
+];
+
+pub fn file_security(mode: Option<&str>) -> Result<bool, Rejection> {
+    parse_enum(mode.unwrap_or("ALLOW_ALL"), SECURITY_VALUES)
+        .map(|v| v == "FILE")
+        .map_err(|_| Rejection::UnsupportedIcebergSecurity)
+}
+
+pub fn access_control<'a>(
+    value: impl Fn(&str) -> Option<&'a str>,
+) -> Result<novarocks_access_control_rules::ConnectorPolicy, &'static str> {
+    use novarocks_access_control_rules::{ConnectorPolicy, FileConfig};
+    let mode = parse_enum(
+        value("iceberg.security").unwrap_or("ALLOW_ALL"),
+        SECURITY_VALUES,
+    )
+    .map_err(|_| "Unsupported iceberg.security")?;
+    match mode {
+        "ALLOW_ALL" => Ok(ConnectorPolicy::AllowAll),
+        "READ_ONLY" => Ok(ConnectorPolicy::ReadOnly),
+        "FILE" => Ok(ConnectorPolicy::File(
+            FileConfig::new(
+                value("security.config-file").ok_or("Missing security.config-file")?,
+                value("security.json-pointer"),
+                value("security.refresh-period"),
+            )
+            .map_err(|error| error.reason)?,
+        )),
+        _ => unreachable!("validated Iceberg security mode"),
+    }
+}
 
 const REST_SECURITY_VALUES: &[&str] = &["NONE", "OAUTH2"];
 const REST_SESSION_VALUES: &[&str] = &["NONE"];
@@ -275,7 +314,7 @@ macro_rules! rules {
 
 const RULES: &[Rule] = rules! {
     CONNECTOR_NAME, ALL, Policy::Required, Required, Role(Both),
-        "Literal Iceberg provider name";
+        "Literal Iceberg connector name";
     CATALOG_TYPE, ALL, Supported(Enum(ALL)), Required, Role(Both),
         "Explicit writable REST or read-only Hive Metastore catalog"
         => check(Check::CatalogType, Canonicalization::CatalogType);
@@ -403,6 +442,14 @@ const RULES: &[Rule] = rules! {
         "Maximum partitions per Iceberg writer";
     TARGET_MAX_FILE_SIZE, ALL, Supported(ValueSyntax::DataSize), Trino("1GB"), Role(Fe),
         "Target size of Iceberg data files";
+    PLANNING_THREADS, ALL, Supported(Text), DerivedByOwner("Twice the coordinator cores"), Role(Fe),
+        "Manifests read at a time for planning statistics, as a count or a multiple of the cores such as 2C";
+    SPLIT_MANAGER_THREADS, ALL, Supported(Text), DerivedByOwner("Twice the coordinator cores, at most 32"), Role(Fe),
+        "Manifests read at a time to discover scan files or reclaim expired snapshot files, as a count or a multiple of the cores such as 2C";
+    REFRESH_SNAPSHOT_RETENTION, ALL, Supported(Duration), Trino("4h"), Role(Fe),
+        "Retention period for materialized view storage snapshots after refresh";
+    REFRESH_MAX_SNAPSHOTS, ALL, Supported(Text), Trino("200"), Role(Fe),
+        "Snapshot expiration batch size per materialized view storage table after refresh (zero disables expiration)";
     EXPIRE_SNAPSHOTS_MIN_RETENTION, ALL, Supported(Duration), Trino("7d"), Role(Fe),
         "Minimum snapshot expiration retention";
     REMOVE_ORPHAN_FILES_MIN_RETENTION, ALL, Supported(Duration), Trino("7d"), Role(Fe),
@@ -436,9 +483,16 @@ const RULES: &[Rule] = rules! {
     "s3.security-mapping.enabled", ALL, Supported(Boolean), Fixed("false"), Role(Both),
         "Trino S3 security mapping must remain disabled"
         => disabled_capability("Provide an equivalent role-local S3 security mapping", Binding::S3);
-    "iceberg.security", ALL, Supported(Enum(&["ALLOW_ALL"])), Fixed("ALLOW_ALL"), Role(Both),
-        "Catalog security mode supports ALLOW_ALL"
-        => check(Check::AllowAll, Canonicalization::Unchanged);
+    "iceberg.security", ALL, Supported(Enum(SECURITY_VALUES)), Trino("ALLOW_ALL"), Role(Both),
+        "Catalog access control implementation"
+        => check(Check::Security, Canonicalization::Security);
+    "security.config-file", ALL, Supported(NonEmptyText), Required, Role(Fe),
+        "Catalog authorization JSON file or URL"
+        => sensitive();
+    "security.json-pointer", ALL, Supported(Text), Trino(""), Role(Fe),
+        "JSON Pointer to the catalog authorization rules";
+    "security.refresh-period", ALL, Supported(Duration), Unavailable, Role(Fe),
+        "Catalog authorization rules refresh interval";
 };
 
 const fn public_declarations() -> [CatalogPropertyDeclaration; RULES.len()] {
@@ -491,14 +545,14 @@ pub enum Rejection {
 impl fmt::Display for Rejection {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(match self {
-            Self::Undeclared => "is not declared by the Iceberg provider",
+            Self::Undeclared => "is not declared by the Iceberg connector",
             Self::InactiveProfile => "is not applicable to the selected Iceberg profile",
             Self::RequiresHive => "requires HIVE_METASTORE",
             Self::RequiresTrinoCatalogType => CATALOG_TYPE_GUIDANCE,
             Self::InvalidStorageProtocol => "requires s3 or oss",
             Self::InvalidBoolean => "requires true or false",
             Self::UnsupportedCapability => "enables an unsupported capability",
-            Self::UnsupportedIcebergSecurity => "only supports ALLOW_ALL",
+            Self::UnsupportedIcebergSecurity => "requires ALLOW_ALL, READ_ONLY or FILE",
             Self::UnsupportedRestSecurity => "supports NONE or OAUTH2",
             Self::UnsupportedRestSession => "only supports NONE",
             Self::VendingRequiresS3 => "requires fs.s3.enabled=true",
@@ -545,7 +599,7 @@ fn boolean(value: &str) -> Result<bool, Rejection> {
     parse_boolean(value).map_err(|_| Rejection::InvalidBoolean)
 }
 
-/// Check restrictions needed while binding the role's profile. The Provider's
+/// Check restrictions needed while binding the role's profile. The Connector's
 /// existing deployment preflight still validates the resulting typed inputs.
 pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejection> {
     let row = rule(key).ok_or(Rejection::Undeclared)?;
@@ -553,13 +607,13 @@ pub fn validate(key: &str, value: &str, profile: Profile) -> Result<(), Rejectio
         return Err(rejection);
     }
     match row.check {
-        Check::ProviderPreflight => Ok(()),
+        Check::ConnectorPreflight => Ok(()),
         Check::CatalogType => catalog_kind(Some(value)).map(|_| ()),
         Check::StorageProtocol => storage_protocol(value).map(|_| ()),
         Check::Boolean => boolean(value).map(|_| ()),
         Check::DisabledCapability if boolean(value)? => Err(Rejection::UnsupportedCapability),
         Check::DisabledCapability => Ok(()),
-        Check::AllowAll => parse_enum(value, &["ALLOW_ALL"])
+        Check::Security => parse_enum(value, SECURITY_VALUES)
             .map(|_| ())
             .map_err(|_| Rejection::UnsupportedIcebergSecurity),
         Check::RestSecurity => rest_oauth2(value).map(|_| ()),
@@ -594,6 +648,7 @@ pub fn normalize_definition_literal<'a>(key: &str, value: &'a str) -> Result<&'a
                 "false"
             }
         }
+        Canonicalization::Security => parse_enum(value, SECURITY_VALUES).unwrap_or(value),
         Canonicalization::RestSecurity => parse_enum(value, REST_SECURITY_VALUES).unwrap_or(value),
         Canonicalization::RestSession => parse_enum(value, REST_SESSION_VALUES).unwrap_or(value),
     })

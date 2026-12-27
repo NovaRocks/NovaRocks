@@ -35,11 +35,13 @@ docker/fixture-inputs/provision.sh --consumer object-store --platform linux/amd6
 docker/fixture-inputs/provision.sh --consumer derived:hive-metastore --platform linux/amd64
 ```
 
-省略 platform 时按本机平台选择 recipe，不额外核对全机 daemon/platform 环境。Iceberg recipe 声明 `linux/amd64` 和 `linux/arm64`；Paimon writer 和 HMS 只声明 amd64，不自动仿真。Paimon 产品读取仍暂停，迁移工具接口不恢复测试能力。默认 consumer 不保证适合所有平台，应明确选择所需闭包。
+`--without-spark` 让 Iceberg REST 的 consumer 跳过 Spark 镜像，供默认回归使用。省略 platform 时按本机平台选择 recipe，不额外核对全机 daemon/platform 环境。Iceberg recipe 声明 `linux/amd64` 和 `linux/arm64`；Paimon writer 和 HMS 只声明 amd64，不自动仿真。Paimon 产品读取仍暂停，迁移工具接口不恢复测试能力。默认 consumer 不保证适合所有平台，应明确选择所需闭包。
 
 `--store` 指定构建缓存位置；本任务的临时脚本、构建日志和实验数据放在自己的 worktree，例如 `logs/experiments/<task>/`。
 
 镜像使用推荐的可读版本 tag，不做环境 digest 锁定。实际创建输出记录所选目标的 image ID 和配置，供原 owner 操作准确目标；这些事实不是后续消费者的 BOM 准入证明。已有但损坏、不可访问、部分创建或状态不明的输入保留并报错，交人工维护，不自动修复或换版本。
+
+仅蓝绿切换和启动对照需要 `trino-gateway` 这组输入。供给方使用 `--consumer trino-gateway` 一起准备 Gateway 与 PostgreSQL。场景预检按本机平台检查两个本地别名，启动时使用本次解析的镜像 ID 和 `--pull=never`。普通 REST 和 Trino 参照不会选择这两个镜像。
 
 Trino 参照声明在 `images.trino`，同时声明 amd64 与 arm64；`jdbc_artifact` 指向独立下载的 JDBC 驱动。版本只在该条目及其驱动 artifact 中声明，不在消费者中重复固定。需要参照时可手工准备：
 
@@ -53,7 +55,8 @@ docker/fixture-inputs/provision.sh --consumer python:trino-client --platform lin
 SQL runner 按 `[reference_inputs]` 读取选中的结果文件。TOML 路径可相对配置文件。
 System 可选择环境变量 `NOVA_REFERENCE_TRINO_JDBC_RESULT`、
 `NOVA_REFERENCE_TRINO_HELM_RESULT`、`NOVA_REFERENCE_TRINO_PYTHON_RESULT`。
-参照镜像按声明别名运行并使用 `--pull never`。
+System 预检仅查询已供应的本地镜像。启动按已核对的镜像 ID 使用 `--pull never`，现场引用变化会阻止原调用。LDAP 消费者使用 `NOVA_AUTH_LDAP_RESULT`。只用 JWT keys 的场景无需 LDAP。Python DB-API 使用独立的 Linux AMD64 Trino 虚拟环境回执，沿原路径运行解释器并以 `-I -B` 核对 CPython 主次版本、SOABI、平台、包版本和导入。OSS SDK 回执不能代替它。
+本地仓库只需对应的普通或 MV REST 镜像。完整私有 Compose 还需 Spark、MinIO 和 mc。真实列举按运行中镜像 ID 分别核实 ARM64 和 AMD64。
 
 ```toml
 [reference_inputs]

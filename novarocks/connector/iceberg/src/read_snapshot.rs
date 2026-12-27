@@ -15,13 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One provider-owned manifest observation and compact delete closures.
+//! One connector-owned manifest observation and compact delete closures.
 
+use std::collections::btree_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
 
+use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::{
+    ReferencedSpecInventory, SnapshotIoGate,
+};
 use crate::delete_semantics::{
-    DataFileFact, DeleteCandidateIndex, DeleteContentAddress, DeleteKind, DeleteObservation,
+    ConstructionFailure, DeleteCandidateIndex, DeleteContentAddress, DeleteKind, DeleteObservation,
     DeleteReadFacts, EntrySequence, EqualityFieldGroup, FieldMetrics, FileMetrics, LoadView,
     POSITION_FILE_PATH_FIELD_ID, PinnedEndpointFacts, RawDeleteEntry, RawDeleteFile, ReadDomain,
     ReadObservationId, StatisticsPolicy, TypedPartition,
@@ -29,9 +33,9 @@ use crate::delete_semantics::{
 #[cfg(test)]
 use crate::iceberg::spec::Literal;
 use crate::iceberg::spec::{
-    DataContentType, DataFile, DataFileFormat, FormatVersion, Manifest, ManifestContentType,
-    ManifestFile, ManifestList, ManifestStatus, NestedField, PrimitiveType, Schema, Snapshot,
-    Struct, StructType, TableMetadata, Type,
+    DataContentType, DataFile, DataFileFormat, FormatVersion, ManifestContentType, ManifestFile,
+    ManifestList, NestedField, PrimitiveType, Schema, Snapshot, SnapshotRef, Struct, StructType,
+    TableMetadata, Type,
 };
 use crate::iceberg::table::Table;
 use crate::manifest::binding::BoundEntry;
@@ -41,8 +45,7 @@ pub(crate) use crate::manifest::partition_types::{
     PartitionSourceTypeFailure, partition_source_types, partition_source_types_checked,
     resolved_partition_primitive, resolved_partition_values,
 };
-use crate::manifest::scan_pruning::ScanManifestSelector;
-use crate::manifest::source::ManifestSource;
+use crate::manifest::scan_pruning::PartitionProjections;
 use crate::read_model::{
     IcebergDataFileMetadata, IcebergReadFile, IcebergReadSnapshot, iceberg_partition_key,
 };
@@ -51,26 +54,30 @@ use novarocks_connector_api::connector::{
     ConnectorMetadataBacking, ConnectorOperationControl, ConnectorOwnedMetadata,
     ConnectorPayloadRetentionGuard, ConnectorRequestContext,
 };
-use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use std::num::NonZeroU64;
-
-use crate::typed_read::IcebergColumnHandle;
 
 // Small metadata-only pruning work is bounded independently of the full suffix.
 const MAX_STATS_DELETE_MEMBERS: usize = 256;
 const MAX_STATS_FIELD_COMPARISONS: usize = 1024;
 use sha2::{Digest, Sha256};
+pub(crate) mod change_window;
+pub(crate) mod manifest_jobs;
+pub(crate) mod manifest_scan;
 #[cfg(test)]
 pub(crate) mod manifest_scan_pruning_tests;
 mod nested_size;
 pub(crate) mod owned_backing;
 pub(crate) mod rewrite_entries;
 pub(crate) mod scoped_capture;
+use manifest_jobs::{
+    EncodedManifest, MIN_PARALLEL_MANIFESTS, ManifestJobs, ManifestRecords, ObservationInputs,
+    ObservedData,
+};
 use nested_size::{NestedAverageSizeField, manifest_nested_size, nested_average_size_fields};
 use scoped_capture::{CaptureScope, ReadFailure, active as check_scoped_active};
 
-/// Mint exactly once at the provider's pinned handle boundary. Standalone
+/// Mint exactly once at the connector's pinned handle boundary. Standalone
 /// snapshot callers intentionally create an independent observation.
 pub(crate) fn mint_read_domain(
     metadata: &TableMetadata,
@@ -188,31 +195,31 @@ pub async fn build_read_snapshot_at(
     table: &Table,
     snapshot_id: i64,
 ) -> Result<IcebergReadSnapshot, String> {
-    build_read_snapshot_at_with_control(table, snapshot_id, None)
+    build_read_snapshot_at_from(table, snapshot_id, ObservationSource::Control(None))
         .await
         .map_err(|error| error.message().to_owned())
 }
 
-pub(crate) async fn build_read_snapshot_at_with_control(
+pub(crate) async fn build_read_snapshot_at_from(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    source: ObservationSource<'_>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
     let domain = read_domain_at(table, snapshot_id)?;
-    build_read_snapshot_in_domain(table, domain, control).await
+    build_read_snapshot_in_domain(table, domain, source).await
 }
 
 pub(crate) async fn build_statistics_read_snapshot_at(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn ConnectorOperationControl>,
+    source: ObservationSource<'_>,
     average_size_columns: &[&str],
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
     let domain = read_domain_at(table, snapshot_id)?;
     build_read_snapshot_with_purpose(
         table,
         domain,
-        control,
+        source,
         None,
         ReadPurpose::ManifestStatistics(average_size_columns),
     )
@@ -235,7 +242,7 @@ fn read_domain_at(table: &Table, snapshot_id: i64) -> Result<Arc<ReadDomain>, Co
 pub(crate) async fn validate_mv_content_target_snapshot(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    source: ObservationSource<'_>,
 ) -> Result<(), ConnectorError> {
     let metadata = table.metadata();
     let snapshot = metadata
@@ -248,10 +255,9 @@ pub(crate) async fn validate_mv_content_target_snapshot(
     observe_read_files_original::<DataFile>(
         table,
         domain,
-        control,
+        source.control(),
         None,
-        None,
-        None,
+        source.reads(),
         None,
         None,
         ReadPurpose::MvContentTarget,
@@ -503,24 +509,18 @@ impl PreparedReadManifestList {
 pub(crate) async fn build_read_snapshot_in_domain(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    source: ObservationSource<'_>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
-    build_read_snapshot_with_prepared_list(table, domain, control, None).await
+    build_read_snapshot_with_prepared_list(table, domain, source, None).await
 }
 
 pub(crate) async fn build_read_snapshot_with_prepared_list(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    source: ObservationSource<'_>,
     prepared: Option<&PreparedReadManifestList>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
-    build_read_snapshot_with_purpose(table, domain, control, prepared, ReadPurpose::Ordinary).await
-}
-
-#[derive(Debug)]
-pub(crate) struct ScanCandidates {
-    pub(crate) files: Vec<IcebergReadFile>,
-    pub(crate) skipped_data_manifest: bool,
+    build_read_snapshot_with_purpose(table, domain, source, prepared, ReadPurpose::Ordinary).await
 }
 
 async fn load_candidate_manifest_list(
@@ -567,6 +567,7 @@ fn original_scan_failure(error: ConnectorError) -> ReadFailure {
 
 fn manifest_scan_read_failure(
     error: crate::iceberg::Error,
+    path: &str,
     metadata: &TableMetadata,
 ) -> ReadFailure {
     if error.kind() == crate::iceberg::ErrorKind::FeatureUnsupported {
@@ -577,42 +578,10 @@ fn manifest_scan_read_failure(
         )
     } else {
         ReadFailure::Semantic(crate::manifest::with_variant_statistics_hint(
-            format!("load manifest: {error}"),
+            format!("load manifest {path}: {error}"),
             metadata,
         ))
     }
-}
-
-async fn load_candidate_manifest(
-    table: &Table,
-    descriptor: &ManifestFile,
-    context: &ConnectorRequestContext,
-) -> Result<Manifest, ReadFailure> {
-    let io_error = |error| manifest_scan_read_failure(error, table.metadata());
-    context
-        .prepare_metadata_backing()
-        .await
-        .map_err(original_scan_failure)?;
-    let input = table
-        .file_io()
-        .new_input(&descriptor.manifest_path)
-        .map_err(io_error)?;
-    let size = input.metadata().await.map_err(io_error)?.size;
-    let backing = context
-        .reserve_metadata_backing(size)
-        .map_err(original_scan_failure)?;
-    let bytes = input.read().await.map_err(io_error)?;
-    context.check_active().map_err(original_scan_failure)?;
-    if bytes.len() as u64 != size {
-        return Err(original_scan_failure(ConnectorError::new(
-            ConnectorErrorKind::CorruptData,
-            "Immutable Iceberg manifest size changed during read",
-        )));
-    }
-    let manifest = crate::manifest::parse_manifest_checked(&bytes).map_err(io_error)?;
-    drop(bytes);
-    drop(backing);
-    Ok(manifest)
 }
 
 // Design: ADR-0298 (docs/adr/ADR-0298-iceberg-scans-prune-manifests-from-pinned-summaries.md)
@@ -620,43 +589,42 @@ pub(crate) async fn scan_candidates(
     table: &Table,
     domain: Arc<ReadDomain>,
     context: Option<&ConnectorRequestContext>,
+    jobs: Option<&ManifestJobs>,
     prepared: Option<&PreparedReadManifestList>,
-    predicate: &TupleDomain<IcebergColumnHandle>,
-) -> Result<ScanCandidates, ConnectorError> {
-    let mut skipped_data_manifest = false;
-    let files = observe_read_files_original::<DataFile>(
+    projections: &mut PartitionProjections,
+) -> Result<Vec<IcebergReadFile>, ConnectorError> {
+    let source = ObservationSource::request(context, jobs);
+    observe_read_files_original::<DataFile>(
         table,
         domain,
-        context.map(|context| context as &dyn ConnectorOperationControl),
+        source.control(),
         None,
-        None,
-        None,
-        None,
+        source.reads(),
         prepared,
-        ReadPurpose::ScanCandidates {
-            context,
-            predicate,
-            skipped_data_manifest: &mut skipped_data_manifest,
-        },
+        Some(projections),
+        ReadPurpose::ScanCandidates { context },
     )
     .await
-    .map_err(ReadFailure::into_connector)?;
-    Ok(ScanCandidates {
-        files,
-        skipped_data_manifest,
-    })
+    .map_err(ReadFailure::into_connector)
 }
 
 async fn build_read_snapshot_with_purpose(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn ConnectorOperationControl>,
+    source: ObservationSource<'_>,
     prepared: Option<&PreparedReadManifestList>,
     purpose: ReadPurpose<'_>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
     let snapshot_id = domain.endpoint().snapshot_id();
     let files = observe_read_files_original::<DataFile>(
-        table, domain, control, None, None, None, None, prepared, purpose,
+        table,
+        domain,
+        source.control(),
+        None,
+        source.reads(),
+        prepared,
+        None,
+        purpose,
     )
     .await
     .map_err(ReadFailure::into_connector)?;
@@ -686,9 +654,12 @@ pub(crate) async fn build_rewrite_read_snapshot_at(
         domain,
         Some(control),
         None,
+        ManifestReads::InPlace {
+            gate: None,
+            referenced_specs: None,
+            rewrite_entries: Some(&mut entries),
+        },
         None,
-        None,
-        Some(&mut entries),
         None,
         ReadPurpose::Ordinary,
     )
@@ -739,9 +710,7 @@ pub(crate) async fn make_scoped_read_snapshot(
     let snapshot = metadata
         .snapshot_by_id(snapshot_id)
         .ok_or_else(|| format!("snapshot {snapshot_id} not found"))?;
-    use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::{
-        ReferencedSpecInventory, SnapshotReadKind,
-    };
+    use crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotReadKind;
     let domain = match &kind {
         SnapshotReadKind::PreparedSource { domain } => {
             if domain.endpoint().snapshot_id() != snapshot_id {
@@ -751,8 +720,24 @@ pub(crate) async fn make_scoped_read_snapshot(
             }
             domain.clone()
         }
-        SnapshotReadKind::ChangeWindow { schema } => {
-            mint_read_domain(metadata, snapshot_id, schema)?
+        SnapshotReadKind::ChangeWindow {
+            domains,
+            current_from,
+        } => {
+            let endpoints = change_window::WindowRead {
+                table: &table,
+                source: ObservationSource::request(Some(&context), None),
+                original: Some((&io, &capture)),
+            }
+            .observe(domains.clone(), *current_from)
+            .await?;
+            return Ok(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
+                window: Some(endpoints),
+                files: Vec::new(),
+                referenced_specs: None,
+                rewrite_entries: None,
+                _retention_guard: original.retention_guard(),
+            });
         }
         _ => {
             let schema = snapshot.schema(metadata).map_err(|e| e.to_string())?;
@@ -769,16 +754,18 @@ pub(crate) async fn make_scoped_read_snapshot(
     let mut rewrite_entries =
         matches!(kind, SnapshotReadKind::Rewrite).then(rewrite_entries::RewriteEntries::default);
     let files = match kind {
-        SnapshotReadKind::ChangeWindow { .. } | SnapshotReadKind::PreparedSource { .. } => {
-            // Preserve the original full endpoint projection and delete
-            // applicability. Both endpoints use the SAME To schema above.
+        SnapshotReadKind::ChangeWindow { .. } => unreachable!("window returned above"),
+        SnapshotReadKind::PreparedSource { .. } => {
             observe_read_files_original::<DataFile>(
                 &table,
                 domain,
                 Some(&context),
                 Some(&capture),
-                Some(io.as_ref()),
-                referenced_specs.as_mut(),
+                ManifestReads::InPlace {
+                    gate: Some(io.as_ref()),
+                    referenced_specs: referenced_specs.as_mut(),
+                    rewrite_entries: None,
+                },
                 None,
                 None,
                 ReadPurpose::Ordinary,
@@ -791,9 +778,12 @@ pub(crate) async fn make_scoped_read_snapshot(
                 domain,
                 Some(&context),
                 Some(&capture),
-                Some(io.as_ref()),
+                ManifestReads::InPlace {
+                    gate: Some(io.as_ref()),
+                    referenced_specs: None,
+                    rewrite_entries: rewrite_entries.as_mut(),
+                },
                 None,
-                rewrite_entries.as_mut(),
                 None,
                 ReadPurpose::Ordinary,
             )
@@ -802,6 +792,7 @@ pub(crate) async fn make_scoped_read_snapshot(
     };
     Ok(
         crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot {
+            window: None,
             files,
             referenced_specs,
             rewrite_entries,
@@ -813,7 +804,7 @@ pub(crate) async fn make_scoped_read_snapshot(
 #[cfg(test)]
 /// One common observation retains the original entry, delete and lineage checks.
 /// Only the data-file storage projection differs between scan and scoped callers.
-async fn observe_read_files<P: ObservedDataFileProjection>(
+async fn observe_read_files<P: ObservedDataFileProjection + Send + 'static>(
     table: &Table,
     domain: Arc<ReadDomain>,
     control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
@@ -824,8 +815,7 @@ async fn observe_read_files<P: ObservedDataFileProjection>(
         domain,
         control,
         capture,
-        None,
-        None,
+        ManifestReads::in_place(),
         None,
         None,
         ReadPurpose::Ordinary,
@@ -857,60 +847,244 @@ enum ReadPurpose<'a> {
     ManifestStatistics(&'a [&'a str]),
     ScanCandidates {
         context: Option<&'a ConnectorRequestContext>,
-        predicate: &'a TupleDomain<IcebergColumnHandle>,
-        skipped_data_manifest: &'a mut bool,
     },
 }
 
-async fn observe_read_files_original<P: ObservedDataFileProjection>(
+/// How one observation reads the manifests it selected.
+enum ManifestReads<'a> {
+    /// One after another inside the calling operation.
+    InPlace {
+        gate: Option<&'a SnapshotIoGate>,
+        referenced_specs: Option<&'a mut ReferencedSpecInventory>,
+        rewrite_entries: Option<&'a mut rewrite_entries::RewriteEntries>,
+    },
+    /// As jobs that share the slots of the catalog generation.
+    Parallel {
+        jobs: &'a ManifestJobs,
+        context: &'a ConnectorRequestContext,
+    },
+}
+
+impl ManifestReads<'_> {
+    const fn in_place() -> Self {
+        Self::InPlace {
+            gate: None,
+            referenced_specs: None,
+            rewrite_entries: None,
+        }
+    }
+}
+
+/// The operation that asks for a complete observation. Only an owned request
+/// can move into parallel jobs, so a borrowed control always reads in place.
+#[derive(Clone, Copy)]
+pub(crate) enum ObservationSource<'a> {
+    Control(Option<&'a dyn ConnectorOperationControl>),
+    Request {
+        context: &'a ConnectorRequestContext,
+        jobs: Option<&'a ManifestJobs>,
+    },
+}
+
+impl<'a> ObservationSource<'a> {
+    /// Without a request or without jobs the manifests are read in place.
+    pub(crate) fn request(
+        context: Option<&'a ConnectorRequestContext>,
+        jobs: Option<&'a ManifestJobs>,
+    ) -> Self {
+        context.map_or(Self::Control(None), |context| Self::Request {
+            context,
+            jobs,
+        })
+    }
+
+    pub(crate) fn control(self) -> Option<&'a dyn ConnectorOperationControl> {
+        match self {
+            Self::Control(control) => control,
+            Self::Request { context, .. } => Some(context),
+        }
+    }
+
+    const fn reads(self) -> ManifestReads<'a> {
+        match self {
+            Self::Request {
+                context,
+                jobs: Some(jobs),
+            } => ManifestReads::Parallel { jobs, context },
+            _ => ManifestReads::in_place(),
+        }
+    }
+}
+
+/// The manifests one observation reads.
+struct ManifestSelection {
+    /// Positions in the manifest list, ascending.
+    manifests: owned_backing::ChargedVec<usize>,
+    /// The resolved partition type of every spec those manifests name.
+    partition_types: BTreeMap<i32, StructType>,
+    /// Data manifests that the static predicate excludes.
+    pruned_static: u64,
+    /// Further data manifests that only the dynamic filter excludes.
+    pruned_dynamic: u64,
+}
+
+/// The predicates that may exclude a data manifest by its partition summary.
+#[derive(Default)]
+struct ManifestPruning<'a> {
+    static_predicate: Option<&'a mut PartitionProjections>,
+    dynamic_filter: Option<&'a mut PartitionProjections>,
+}
+
+/// Decide which manifests to read before any of them is read. A conflict
+/// inside the list is therefore reported before a failure of a manifest body.
+async fn select_manifests(
+    metadata: &TableMetadata,
+    domain: &ReadDomain,
+    entries: &[ManifestFile],
+    governed: Option<&Arc<ConnectorRequestContext>>,
+    control: Option<&dyn ConnectorOperationControl>,
+    capture: Option<&CaptureScope<'_>>,
+    mut pruning: ManifestPruning<'_>,
+) -> Result<ManifestSelection, ReadFailure> {
+    let prunes = pruning.static_predicate.is_some() || pruning.dynamic_filter.is_some();
+    let mut path_backing = owned_backing::ScanBacking::new(governed);
+    let mut seen_manifests: HashSet<ManifestReferenceKey<'_>> = HashSet::new();
+    let mut selection = ManifestSelection {
+        manifests: owned_backing::ChargedVec::new(governed),
+        partition_types: BTreeMap::new(),
+        pruned_static: 0,
+        pruned_dynamic: 0,
+    };
+    for (index, manifest_file) in entries.iter().enumerate() {
+        if prunes && index != 0 && index.is_multiple_of(64) {
+            tokio::task::yield_now().await;
+        }
+        check_read_control(control)?;
+        check_scoped_active(capture)?;
+
+        let key = ManifestReferenceKey(manifest_file);
+        if let Some(previous) = seen_manifests.get(&key) {
+            if previous.0 != manifest_file {
+                return Err(ReadFailure::Original(
+                    novarocks_connector_types::ConnectorError::new(
+                        novarocks_connector_types::ConnectorErrorKind::CorruptData,
+                        CONFLICTING_MANIFEST_REFERENCE,
+                    )
+                    .into(),
+                ));
+            }
+            continue;
+        }
+        if governed.is_some() && seen_manifests.len() == seen_manifests.capacity() {
+            // The receipt already holds the previous request. Spare capacity
+            // returned by the set cannot tell us how many records we charged.
+            let slots = seen_manifests
+                .len()
+                .checked_add(1)
+                .ok_or_else(owned_backing::overflow)?;
+            let requested = owned_backing::table_bytes::<ManifestReferenceKey<'_>, ()>(slots)?;
+            path_backing.grow(requested)?;
+            seen_manifests
+                .try_reserve(1)
+                .map_err(|error| scan_resource_error(error.to_string()))?;
+            path_backing.release_to(requested);
+        }
+        seen_manifests.insert(key);
+        let spec = require_manifest_spec(metadata, manifest_file)?;
+        let load = || -> Result<_, ReadFailure> {
+            let partition_type = domain
+                .endpoint()
+                .partition_type(spec.spec_id())
+                .map_err(|e| e.to_string())?;
+            Ok((spec.as_ref().clone(), partition_type))
+        };
+        if let Some(projections) = pruning.static_predicate.as_deref_mut()
+            && !projections
+                .manifest_may_match(
+                    metadata,
+                    manifest_file,
+                    load,
+                    || check_read_control(control),
+                    original_scan_failure,
+                )
+                .await?
+        {
+            selection.pruned_static += 1;
+            continue;
+        }
+        if let Some(projections) = pruning.dynamic_filter.as_deref_mut()
+            && !projections
+                .manifest_may_match(
+                    metadata,
+                    manifest_file,
+                    load,
+                    || check_read_control(control),
+                    original_scan_failure,
+                )
+                .await?
+        {
+            selection.pruned_dynamic += 1;
+            continue;
+        }
+        if let Entry::Vacant(entry) = selection.partition_types.entry(spec.spec_id()) {
+            let known = pruning
+                .static_predicate
+                .as_ref()
+                .and_then(|projections| projections.partition_type(spec.spec_id()));
+            let partition_type = match known {
+                Some(partition_type) => partition_type.clone(),
+                None => domain
+                    .endpoint()
+                    .partition_type(spec.spec_id())
+                    .map_err(|e| e.to_string())?,
+            };
+            entry.insert(partition_type);
+        }
+        selection.manifests.push(index)?;
+    }
+    Ok(selection)
+}
+
+async fn observe_read_files_original<P: ObservedDataFileProjection + Send + 'static>(
     table: &Table,
     domain: Arc<ReadDomain>,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    control: Option<&dyn ConnectorOperationControl>,
     capture: Option<&CaptureScope<'_>>,
-    io: Option<&crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::SnapshotIoGate>,
-    mut referenced_specs: Option<&mut crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ReferencedSpecInventory>,
-    mut rewrite_entries: Option<&mut rewrite_entries::RewriteEntries>,
+    reads: ManifestReads<'_>,
     prepared: Option<&PreparedReadManifestList>,
+    projections: Option<&mut PartitionProjections>,
     purpose: ReadPurpose<'_>,
 ) -> Result<Vec<P::File>, ReadFailure> {
+    let (io, mut referenced_specs, mut rewrite_entries, parallel) = match reads {
+        ManifestReads::InPlace {
+            gate,
+            referenced_specs,
+            rewrite_entries,
+        } => (gate, referenced_specs, rewrite_entries, None),
+        ManifestReads::Parallel { jobs, context } => (None, None, None, Some((jobs, context))),
+    };
     check_read_control(control)?;
     check_scoped_active(capture)?;
     let metadata = table.metadata();
+    let snapshot = pinned_snapshot(metadata, &domain)?;
+    let snapshot_id = snapshot.snapshot_id();
 
-    if domain.endpoint().table_uuid() != metadata.uuid()
-        || domain.endpoint().metadata_identity() != metadata_identity(metadata)?
-    {
-        return Err("Iceberg read domain differs from the pinned table metadata"
-            .to_string()
-            .into());
-    }
-    let snapshot_id = domain.endpoint().snapshot_id();
-    let snapshot = metadata
-        .snapshot_by_id(snapshot_id)
-        .ok_or_else(|| format!("snapshot {snapshot_id} not found"))?;
-
-    let schema = domain.endpoint().schema().map_err(|e| e.to_string())?;
-    let (mut selector, scan_context) = match &purpose {
-        ReadPurpose::ScanCandidates {
-            predicate, context, ..
-        } => (
-            Some(ScanManifestSelector::new(metadata, &schema, predicate)),
-            *context,
-        ),
-        _ => (None, None),
+    let schema = Arc::new(domain.endpoint().schema().map_err(|e| e.to_string())?);
+    let scan_context = match purpose {
+        ReadPurpose::ScanCandidates { context } => context,
+        _ => None,
     };
-    let governed_scan = scan_context.filter(|context| context.io_admission().is_some());
+    let governed_scan = scan_context
+        .filter(|context| context.io_admission().is_some())
+        .map(|context| Arc::new(context.clone()));
+    let governed_scan = governed_scan.as_ref();
     if let Some(context) = governed_scan {
         context
             .prepare_metadata_backing()
             .await
             .map_err(original_scan_failure)?;
     }
-    let mut scan_backing = owned_backing::ScanBacking::new(governed_scan);
-    let mut path_backing = owned_backing::ScanBacking::new(governed_scan);
     let mut observed_backing = owned_backing::ScanBacking::new(governed_scan);
-    let mut data_copy_backing = owned_backing::ScanBacking::new(governed_scan);
-    let mut skipped = false;
 
     let nested_sizes = match purpose {
         ReadPurpose::ManifestStatistics(columns) => {
@@ -948,17 +1122,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
         }
         (Some(_), Some(_)) => unreachable!("scoped observation owns its original list read"),
     };
-    let mut field_names_backing = owned_backing::ScanBacking::new(governed_scan);
-    let fields = schema.as_struct().fields();
-    if governed_scan.is_some() {
-        let bytes = fields.iter().try_fold(
-            owned_backing::table_bytes::<i32, String>(fields.len())?,
-            |total, field| owned_backing::add(total, field.name.len() as u64),
-        )?;
-        field_names_backing.grow(bytes)?;
-    }
-    let field_id_to_name: HashMap<i32, String> =
-        fields.iter().map(|f| (f.id, f.name.clone())).collect();
+    let (field_names, _field_names_backing) = top_level_field_names(&schema, governed_scan)?;
     if let Some(inventory) = referenced_specs.as_deref_mut() {
         let gate = io.ok_or_else(|| {
             ReadFailure::Original(
@@ -978,378 +1142,236 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
             })
             .await?;
     }
-    let mut seen_manifests: HashSet<ManifestReferenceKey<'_>> = HashSet::new();
-    let mut delete_manifests = owned_backing::ChargedVec::new(governed_scan);
-    let mut observed_data = owned_backing::ChargedVec::new(governed_scan);
-    for (index, manifest_file) in entries.iter().enumerate() {
-        if selector.is_some() && index != 0 && index.is_multiple_of(64) {
-            tokio::task::yield_now().await;
-        }
-        check_read_control(control)?;
-        check_scoped_active(capture)?;
-
-        let key = ManifestReferenceKey(manifest_file);
-        if let Some(previous) = seen_manifests.get(&key) {
-            if previous.0 != manifest_file {
-                return Err(ReadFailure::Original(
-                    novarocks_connector_types::ConnectorError::new(
-                        novarocks_connector_types::ConnectorErrorKind::CorruptData,
-                        CONFLICTING_MANIFEST_REFERENCE,
-                    )
-                    .into(),
-                ));
-            }
-            continue;
-        }
-        if governed_scan.is_some() && seen_manifests.len() == seen_manifests.capacity() {
-            use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
-            let index_bytes = |slots| {
-                fresh_table_layout::<ManifestReferenceKey<'_>, ()>(slots)
-                    .map(|facts| facts.request_bytes_upper_bound as u64)
-                    .map_err(|error| scan_resource_error(error.to_string()))
-            };
-            let old = index_bytes(seen_manifests.len())?;
-            let new = index_bytes(seen_manifests.len() + 1)?;
-            let peak = old
-                .checked_add(new)
-                .and_then(NonZeroU64::new)
-                .ok_or_else(|| {
-                    scan_resource_error(
-                        "Iceberg manifest path index size is unrepresentable".into(),
-                    )
-                })?;
-            path_backing
-                .reserve(peak.get())
-                .map_err(original_scan_failure)?;
-            seen_manifests
-                .try_reserve(1)
-                .map_err(|error| scan_resource_error(error.to_string()))?;
-            path_backing.release_to(new);
-        }
-        seen_manifests.insert(key);
-        let selected_spec = if let Some(selector) = selector.as_mut()
-            && manifest_file.content == ManifestContentType::Data
-        {
-            let spec = require_manifest_spec(metadata, manifest_file)?;
-            let partition_type = domain
-                .endpoint()
-                .partition_type(spec.spec_id())
-                .map_err(|e| e.to_string())?;
-            let keep = selector
-                .may_match(
-                    manifest_file,
-                    spec,
-                    &partition_type,
-                    || check_read_control(control),
-                    Some(&mut scan_backing),
-                    original_scan_failure,
-                )
-                .await?;
-            scan_backing.release_to(0);
-            if !keep {
-                skipped = true;
-                continue;
-            }
-            Some((spec, partition_type))
-        } else {
-            None
-        };
-        let source =
-            ManifestSource::committed(snapshot_id, snapshot.manifest_list(), manifest_file);
-        let manifest = match io {
-            Some(io) => {
-                let bytes = io.read(&manifest_file.manifest_path).await?;
-                crate::manifest::parse_manifest_checked(&bytes).map_err(|error| {
-                    ReadFailure::Original(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure(error).into())
-                })?
-            }
-            None if let Some(context) = governed_scan => {
-                load_candidate_manifest(table, manifest_file, context).await?
-            }
-            None => source
-                .load(table.file_io())
-                .await
-                .map_err(|error| manifest_scan_read_failure(error, metadata))?,
-        };
-        check_read_control(control)?;
-        check_scoped_active(capture)?;
-        let spec = match &selected_spec {
-            Some((spec, _)) => *spec,
-            None => require_manifest_spec(metadata, manifest_file)?,
-        };
-        if manifest.metadata().partition_spec != **spec {
-            return Err(format!(
-                "manifest {} partition spec differs from pinned metadata",
-                manifest_file.manifest_path
-            )
-            .into());
-        }
-
-        let partition_type = match selected_spec {
-            Some((_, partition_type)) => partition_type,
-            None => domain
-                .endpoint()
-                .partition_type(spec.spec_id())
-                .map_err(|e| e.to_string())?,
-        };
-        if let Some(inventory) = referenced_specs.as_deref_mut() {
-            // This must precede entry filtering. Empty manifests and manifests
-            // containing only deleted/delete entries still depended on this
-            // exact pinned header, storage binding and inheritance context.
-            inventory.record(spec.spec_id())?;
-        }
-        let mut delete_entries = owned_backing::ChargedVec::new(governed_scan);
-
-        let format_version = manifest.metadata().format_version;
-        let original_manifest;
-        let admitted;
-        let manifest_entries = if let Some(context) = governed_scan {
-            source
-                .check_header(manifest.metadata())
-                .map_err(|error| error.to_string())?;
-            let (entries, header) = manifest.into_parts();
-            drop(header);
-            admitted = owned_backing::DecodedEntries::admit(entries, context)?;
-            original_manifest = None;
-            admitted.entries.as_slice()
-        } else {
-            source
-                .check_header(manifest.metadata())
-                .map_err(|error| error.to_string())?;
-            original_manifest = Some(manifest);
-            original_manifest.as_ref().unwrap().entries()
-        };
-
-        for entry in source
-            .bind_entries(manifest_entries)
-            .map_err(|error| error.to_string())?
-        {
+    let selects_manifests = projections.is_some();
+    let ManifestSelection {
+        manifests: selected,
+        partition_types,
+        ..
+    } = select_manifests(
+        metadata,
+        &domain,
+        entries,
+        governed_scan,
+        control,
+        capture,
+        ManifestPruning {
+            static_predicate: projections,
+            dynamic_filter: None,
+        },
+    )
+    .await?;
+    let scan_candidates = matches!(purpose, ReadPurpose::ScanCandidates { .. });
+    let mv_content_target = matches!(purpose, ReadPurpose::MvContentTarget);
+    let inputs = Arc::new(ObservationInputs {
+        table: table.clone(),
+        snapshot_id,
+        manifest_list: snapshot.manifest_list().to_owned(),
+        schema: Arc::clone(&schema),
+        field_names,
+        partition_types,
+        governed: governed_scan.cloned(),
+        mv_content_target,
+        historical_delete_schema: None,
+    });
+    let parallel = parallel.filter(|_| selected.len() >= MIN_PARALLEL_MANIFESTS);
+    let manifests = if let Some((jobs, context)) = parallel {
+        jobs.read_all::<P>(context, &inputs, entries, selected.as_slice())
+            .await?
+    } else {
+        let mut manifests = Vec::with_capacity(selected.len());
+        for position in selected.as_slice() {
+            let descriptor = &entries[*position];
             check_read_control(control)?;
             check_scoped_active(capture)?;
-            let entry = entry.map_err(|error| error.to_string())?;
-            // Historical tombstones are excluded from the live read observation.
-            if entry.raw.status == ManifestStatus::Deleted {
-                continue;
-            }
-            let df = entry.raw.data_file();
-            if matches!(purpose, ReadPurpose::MvContentTarget)
-                && df.content_type() == DataContentType::Data
-            {
-                // This preflight validates live delete content. The ordinary
-                // split-opening path still authors all data file facts.
-                continue;
-            }
-            let mut entry_backing = owned_backing::ScanBacking::new(governed_scan);
-            if governed_scan.is_some() {
-                entry_backing.grow(owned_backing::observation_entry_bytes(df)?)?;
-                entry_backing.grow(owned_backing::shared_retention_bytes()?)?;
-                match df.content_type() {
-                    DataContentType::Data => {
-                        entry_backing.grow(owned_backing::arc_bytes::<DataFileFact>()?)?
-                    }
-                    DataContentType::PositionDeletes | DataContentType::EqualityDeletes => {
-                        entry_backing.grow(owned_backing::delete_entry_bytes(df)?)?;
-                        entry_backing.grow(owned_backing::arc_bytes::<
-                            crate::delete_semantics::DeleteFact,
-                        >()?)?;
-                    }
+            let manifest = match io {
+                Some(io) => {
+                    let bytes = io.read(&descriptor.manifest_path).await?;
+                    crate::manifest::parse_manifest_checked(&bytes).map_err(|error| {
+                        ReadFailure::Original(crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::raw_read_failure(error).into())
+                    })?
                 }
-            }
-            let typed_partition = if let Some(capture) = capture {
-                TypedPartition::bind_type_checked(
-                    spec,
-                    &partition_type,
-                    df.partition(),
-                    |_, _| capture.active(),
-                    || capture.active(),
-                )
-                .map_err(|failure| match failure {
-                    crate::delete_semantics::PartitionBindFailure::Semantic(error) => {
-                        ReadFailure::Semantic(error.to_string())
-                    }
-                    crate::delete_semantics::PartitionBindFailure::Original(error) => error,
-                })?
-            } else {
-                TypedPartition::bind_type(spec, &partition_type, df.partition())
-                    .map_err(|e| e.to_string())?
+                None => EncodedManifest::read(table, descriptor, governed_scan.map(Arc::as_ref))
+                    .await?
+                    .decode(table, &descriptor.manifest_path)?,
             };
-            let mut metrics = manifest_metrics_checked(df, &schema, capture)?;
-            match df.content_type() {
-                DataContentType::Data => {
-                    i64::try_from(df.record_count())
-                        .map_err(|_| format!("record_count too large for {}", df.file_path()))?;
-                    let sequence = observed_data_sequence(&entry, format_version);
-                    if governed_scan.is_some() {
-                        let bytes = owned_backing::retained_entry_bytes(
-                            &typed_partition,
-                            &metrics,
-                            df.file_path(),
-                        )?;
-                        metrics.retain_scan_storage(
-                            entry_backing.finish_entry::<DataFileFact>(bytes)?,
-                        );
-                    }
-                    let data = DataFileFact::try_new(
-                        df.file_path(),
-                        sequence.required_sequence().map_err(|e| e.to_string())?,
-                        typed_partition,
-                        df.record_count(),
-                        metrics,
-                    )
-                    .map_err(|e| e.to_string())?;
-
-                    let raw_copy = if governed_scan.is_some() {
-                        let bytes = owned_backing::data_file_bytes(df)?;
-                        data_copy_backing.grow(bytes)?;
-                        bytes
-                    } else {
-                        0
-                    };
-                    let mut output_backing = owned_backing::ScanBacking::new(governed_scan);
-                    let output_bytes = if governed_scan.is_some() {
-                        output_backing.grow(owned_backing::add(
-                            owned_backing::partition_bytes(df.partition())?,
-                            manifest_file.manifest_path.len() as u64,
-                        )?)?;
-                        owned_backing::projected_file_bytes(df, &field_id_to_name)?
-                    } else {
-                        0
-                    };
-                    let values = resolved_partition_values(df.partition(), &partition_type);
-                    observed_data.push((
-                        P::capture(df, &field_id_to_name, capture)?,
-                        data,
-                        values,
-                        manifest_file.manifest_path.clone(),
-                        entry.first_row_id,
-                        raw_copy,
-                        output_backing,
-                        output_bytes,
-                    ))?;
-                }
-                DataContentType::PositionDeletes | DataContentType::EqualityDeletes => {
-                    let mut delete = observed_raw_delete_entry(
-                        &entry,
-                        format_version,
-                        &schema,
-                        typed_partition,
-                        metrics,
-                    )?;
-                    if governed_scan.is_some() {
-                        let bytes = owned_backing::retained_delete_bytes(&delete.file)?;
-                        delete.file.metrics.retain_scan_storage(
-                            entry_backing
-                                .finish_entry::<crate::delete_semantics::DeleteFact>(bytes)?,
-                        );
-                    }
-                    if matches!(purpose, ReadPurpose::MvContentTarget)
-                        && !matches!(delete.file.kind, DeleteKind::DeletionVector { .. })
-                    {
-                        return Err(ReadFailure::Original(
-                            ConnectorError::new(
-                                ConnectorErrorKind::CorruptData,
-                                "Iceberg MV content target has a live equality or position delete file",
-                            )
-                            .into(),
-                        ));
-                    }
-                    delete_entries.push((Some(entry.ordinal), delete))?;
-                }
+            if let Some(inventory) = referenced_specs.as_deref_mut() {
+                // This must precede entry filtering. Empty manifests and manifests
+                // containing only deleted/delete entries still depended on this
+                // exact pinned header, storage binding and inheritance context.
+                inventory.record(descriptor.partition_spec_id)?;
             }
+            let (records, original) =
+                inputs.records::<P>(descriptor, manifest, control, capture)?;
+            if let Some(entries) = rewrite_entries.as_deref_mut() {
+                entries
+                    .capture_manifest(
+                        inputs.source(descriptor),
+                        original
+                            .as_ref()
+                            .expect("rewrite retains its original manifest"),
+                        records.deletes.as_slice(),
+                        io,
+                        || {
+                            check_read_control(control)?;
+                            check_scoped_active(capture)
+                        },
+                    )
+                    .await?;
+            }
+            manifests.push(records);
         }
+        manifests
+    };
 
-        if let Some(entries) = rewrite_entries.as_deref_mut() {
-            entries
-                .capture_manifest(
-                    source,
-                    original_manifest
-                        .as_ref()
-                        .expect("rewrite retains its original manifest"),
-                    delete_entries.as_slice(),
-                    io,
-                    || {
-                        check_read_control(control)?;
-                        check_scoped_active(capture)
-                    },
-                )
-                .await?;
-        }
+    // From here on the records are used in list order, whatever order the
+    // manifests were read in.
+    let mut delete_manifests = owned_backing::ChargedVec::new(governed_scan);
+    let mut data_manifests = owned_backing::ChargedVec::new(governed_scan);
+    let mut data_files = 0usize;
+    for (position, records) in selected.into_iter().zip(manifests) {
+        let descriptor = &entries[position];
+        let ManifestRecords {
+            data,
+            data_copies,
+            deletes,
+        } = records;
         if governed_scan.is_some() {
-            observed_backing.grow(owned_backing::path_bytes(&manifest_file.manifest_path)?)?;
+            observed_backing.grow(owned_backing::path_bytes(&descriptor.manifest_path)?)?;
         }
-        delete_manifests.push((
-            Arc::from(manifest_file.manifest_path.as_str()),
-            delete_entries,
-        ))?;
+        delete_manifests.push((Arc::from(descriptor.manifest_path.as_str()), deletes))?;
+        data_files += data.len();
+        data_manifests.push((data, data_copies))?;
     }
 
     let observe_active = || {
-        if selector.is_some() {
+        if selects_manifests {
             check_read_control(control)?;
         }
         check_scoped_active(capture)
     };
     if governed_scan.is_some() {
-        let deletes = delete_manifests
-            .as_slice()
-            .iter()
-            .try_fold(0usize, |sum, (_, entries)| sum.checked_add(entries.len()))
-            .ok_or_else(owned_backing::overflow)?;
-        observed_backing.grow(
-            DeleteCandidateIndex::scan_backing_bytes(delete_manifests.len(), deletes)
-                .ok_or_else(owned_backing::overflow)?,
-        )?;
-        observed_backing.grow(owned_backing::array_bytes::<P::File>(observed_data.len())?)?;
-        observed_backing.grow(owned_backing::shared_retention_bytes()?)?;
+        observed_backing.grow(owned_backing::array_bytes::<P::File>(data_files)?)?;
     }
-    let index_retention = observed_backing.into_retention();
-    let observation =
-        DeleteObservation::from_source_entries_checked(delete_manifests, observe_active).map_err(
-            |e| match e {
-                crate::delete_semantics::ConstructionFailure::Semantic(e) => {
-                    ReadFailure::Semantic(e.to_string())
-                }
-                crate::delete_semantics::ConstructionFailure::Original(e) => e,
-            },
-        )?;
-    let index = DeleteCandidateIndex::try_new_checked(domain, observation, observe_active)
-        .map_err(|e| match e {
-            crate::delete_semantics::ConstructionFailure::Semantic(e) => {
-                ReadFailure::Semantic(e.to_string())
-            }
-            crate::delete_semantics::ConstructionFailure::Original(e) => e,
+    let index = DeleteIndex::build(
+        domain,
+        delete_manifests,
+        observed_backing,
+        None,
+        observe_active,
+    )?;
+
+    let mut files = Vec::with_capacity(data_files);
+    for (data, mut data_copies) in data_manifests {
+        for observed in data {
+            let raw_copy = observed.raw_copy;
+            check_read_control(control)?;
+            check_scoped_active(capture)?;
+            files.push(index.finish_file(observed, &inputs.field_names, &nested_sizes, control)?);
+            data_copies.retire(raw_copy);
+        }
+    }
+    if let Some(inventory) = referenced_specs {
+        inventory.finish(|| {
+            check_read_control(control)?;
+            check_scoped_active(capture)
         })?;
-
-    let mut files = Vec::with_capacity(observed_data.len());
-    for (
-        df,
-        data,
-        partition_values,
-        manifest_path,
-        first_row_id,
-        raw_copy,
-        mut output_backing,
-        output_bytes,
-    ) in observed_data
-    {
+    }
+    if scan_candidates {
         check_read_control(control)?;
-        check_scoped_active(capture)?;
+    }
+    Ok(files)
+}
 
-        if governed_scan.is_some() {
+/// The path of one delete manifest and the entries read from it.
+type DeleteManifest = (
+    Arc<str>,
+    owned_backing::ChargedVec<(Option<usize>, RawDeleteEntry)>,
+);
+
+/// The deletes of one pinned snapshot, ready to be matched with its data files.
+pub(crate) struct DeleteIndex {
+    candidates: DeleteCandidateIndex,
+    /// Set when the scan charges its metadata. Every file keeps a share.
+    retention: Option<Arc<owned_backing::ScanRetention>>,
+    governed: bool,
+}
+
+impl DeleteIndex {
+    /// `manifests` are in list order. `backing` may already hold charges that
+    /// have to live as long as the index.
+    fn build(
+        domain: Arc<ReadDomain>,
+        manifests: owned_backing::ChargedVec<DeleteManifest>,
+        mut backing: owned_backing::ScanBacking,
+        history: Option<(&Schema, &mut Option<i32>)>,
+        active: impl Fn() -> Result<(), ReadFailure> + Copy,
+    ) -> Result<Self, ReadFailure> {
+        let construction_failure = |failure: ConstructionFailure<ReadFailure>| match failure {
+            ConstructionFailure::Semantic(error) => ReadFailure::Semantic(error.to_string()),
+            ConstructionFailure::Original(error) => error,
+        };
+        let governed = backing.is_governed();
+        if governed {
+            let deletes = manifests
+                .as_slice()
+                .iter()
+                .try_fold(0usize, |sum, (_, entries)| sum.checked_add(entries.len()))
+                .ok_or_else(owned_backing::overflow)?;
+            backing.grow(
+                DeleteCandidateIndex::scan_backing_bytes(manifests.len(), deletes)
+                    .ok_or_else(owned_backing::overflow)?,
+            )?;
+            backing.grow(owned_backing::shared_retention_bytes()?)?;
+        }
+        let observation = DeleteObservation::from_source_entries_checked(manifests, active)
+            .map_err(construction_failure)?;
+        let candidates = DeleteCandidateIndex::from_observed_facts_for_projection(
+            domain,
+            observation.facts,
+            history,
+            active,
+        )
+        .map_err(construction_failure)?;
+        Ok(Self {
+            candidates,
+            retention: backing.into_retention(),
+            governed,
+        })
+    }
+
+    /// Match one data file with its deletes and complete its description.
+    fn finish_file<P: ObservedDataFileProjection>(
+        &self,
+        observed: ObservedData<P>,
+        field_names: &HashMap<i32, String>,
+        nested_sizes: &[NestedAverageSizeField<'_>],
+        control: Option<&dyn ConnectorOperationControl>,
+    ) -> Result<P::File, ReadFailure> {
+        let ObservedData {
+            projection,
+            fact,
+            partition_values,
+            manifest_path,
+            first_row_id,
+            raw_copy: _,
+            mut output_backing,
+            output_bytes,
+        } = observed;
+        if self.governed {
             output_backing.grow(output_bytes)?;
             output_backing.grow(owned_backing::shared_retention_bytes()?)?;
             output_backing.grow(
-                index
-                    .scan_view_bytes(&data)
+                self.candidates
+                    .scan_view_bytes(&fact)
                     .ok_or_else(owned_backing::overflow)? as u64,
             )?;
         }
-        let partition_spec_id = data.partition().spec_id();
-        let data_sequence_number = data.sequence().get();
-        let logical = if governed_scan.is_some() {
-            index.for_owned_data(Arc::new(data))
+        let partition_spec_id = fact.partition().spec_id();
+        let data_sequence_number = fact.sequence().get();
+        let logical = if self.governed {
+            self.candidates.for_owned_data(Arc::new(fact))
         } else {
-            index.for_data(&data)
+            self.candidates.for_data(&fact)
         }
         .map_err(|error| {
             if error.kind == crate::delete_semantics::DeleteSemanticsErrorKind::InvalidPartition {
@@ -1360,7 +1382,7 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                 ReadFailure::Semantic(error.message)
             }
         })?;
-        if governed_scan.is_some() {
+        let partition_key = if self.governed {
             let stats_limit = if logical.data().metrics.fields().is_empty() {
                 0
             } else {
@@ -1371,15 +1393,13 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                     .load_view_backing_bytes(stats_limit)
                     .ok_or_else(owned_backing::overflow)? as u64,
             )?;
-        }
-        let partition_key = if governed_scan.is_some() {
             output_backing.partition_key(&partition_values)?
         } else {
             iceberg_partition_key(&partition_values)
         };
         let mut deletes = metadata_delete_load_view(&logical);
-        deletes.retain_scan_storage(output_backing.into_retention(), index_retention.clone());
-        files.push(df.into_file_with_nested_sizes(
+        deletes.retain_scan_storage(output_backing.into_retention(), self.retention.clone());
+        projection.into_file_with_nested_sizes(
             FinalReadFileFacts {
                 partition_spec_id,
                 data_sequence_number,
@@ -1389,27 +1409,47 @@ async fn observe_read_files_original<P: ObservedDataFileProjection>(
                 first_row_id,
                 deletes,
             },
-            &field_id_to_name,
-            &nested_sizes,
+            field_names,
+            nested_sizes,
             control,
-        )?);
-        data_copy_backing.retire(raw_copy);
+        )
     }
-    if let Some(inventory) = referenced_specs {
-        inventory.finish(|| {
-            check_read_control(control)?;
-            check_scoped_active(capture)
-        })?;
-    }
-    if let ReadPurpose::ScanCandidates {
-        skipped_data_manifest,
-        ..
-    } = purpose
+}
+
+/// The snapshot a read domain pins, once the metadata is known to be the same.
+fn pinned_snapshot<'a>(
+    metadata: &'a TableMetadata,
+    domain: &ReadDomain,
+) -> Result<&'a SnapshotRef, ReadFailure> {
+    let endpoint = domain.endpoint();
+    if endpoint.table_uuid() != metadata.uuid()
+        || endpoint.metadata_identity() != metadata_identity(metadata)?
     {
-        check_read_control(control)?;
-        *skipped_data_manifest = skipped;
+        return Err("Iceberg read domain differs from the pinned table metadata"
+            .to_string()
+            .into());
     }
-    Ok(files)
+    let snapshot_id = endpoint.snapshot_id();
+    metadata
+        .snapshot_by_id(snapshot_id)
+        .ok_or_else(|| format!("snapshot {snapshot_id} not found").into())
+}
+
+fn top_level_field_names(
+    schema: &Schema,
+    governed: Option<&Arc<ConnectorRequestContext>>,
+) -> Result<(HashMap<i32, String>, owned_backing::ScanBacking), ReadFailure> {
+    let mut backing = owned_backing::ScanBacking::new(governed);
+    let fields = schema.as_struct().fields();
+    if governed.is_some() {
+        let bytes = fields.iter().try_fold(
+            owned_backing::table_bytes::<i32, String>(fields.len())?,
+            |total, field| owned_backing::add(total, field.name.len() as u64),
+        )?;
+        backing.grow(bytes)?;
+    }
+    let names = fields.iter().map(|f| (f.id, f.name.clone())).collect();
+    Ok((names, backing))
 }
 
 fn scan_resource_error(message: String) -> ReadFailure {
@@ -1724,6 +1764,24 @@ pub(crate) fn observed_raw_delete_entry(
     partition: TypedPartition,
     metrics: FileMetrics,
 ) -> Result<RawDeleteEntry, String> {
+    observed_raw_delete_entry_for_projection(
+        entry,
+        format_version,
+        schema,
+        None,
+        partition,
+        metrics,
+    )
+}
+
+fn observed_raw_delete_entry_for_projection(
+    entry: &BoundEntry<'_>,
+    format_version: FormatVersion,
+    schema: &Schema,
+    historical_delete_schema: Option<&Schema>,
+    partition: TypedPartition,
+    metrics: FileMetrics,
+) -> Result<RawDeleteEntry, String> {
     let df = entry.raw.data_file();
     i64::try_from(df.file_size_in_bytes())
         .map_err(|_| format!("delete file size is unrepresentable: {}", df.file_path()))?;
@@ -1758,7 +1816,12 @@ pub(crate) fn observed_raw_delete_entry(
             let ids = df.equality_ids().ok_or_else(|| {
                 format!("equality delete {} missing equality_ids", df.file_path())
             })?;
-            let fields = EqualityFieldGroup::bind(&ids, schema).map_err(|e| e.to_string())?;
+            let (binding, _) = EqualityFieldGroup::binding_schema(
+                ids.iter().copied(),
+                schema,
+                historical_delete_schema,
+            );
+            let fields = EqualityFieldGroup::bind(&ids, binding).map_err(|e| e.to_string())?;
             (
                 DeleteContentAddress::file(df.file_path()),
                 DeleteKind::Equality(fields),
@@ -1968,7 +2031,7 @@ pub async fn build_current_read_snapshot(table: &Table) -> Result<IcebergReadSna
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::delete_semantics::{DeleteContentAddress, PositionSource, StatisticsDecision};
     use crate::iceberg::io::FileIO;
@@ -1976,6 +2039,7 @@ mod tests {
         DataFileBuilder, FormatVersion, ManifestListWriter, ManifestWriterBuilder, NestedField,
         Operation, PartitionSpec, Snapshot, SortOrder, Summary, TableMetadataBuilder, Transform,
     };
+    use novarocks_connector_types::TupleDomain;
 
     #[test]
     fn read_control_keeps_original_typed_fact_instead_of_semantic_text() {
@@ -2016,7 +2080,7 @@ mod tests {
             let original = ConnectorError::compile_interruption(control);
             let checker = Refused(original.clone());
             let failure = check_read_control(Some(&checker)).unwrap_err();
-            let ConnectorScopedBeginCause::Provider(actual) = failure.into_cause() else {
+            let ConnectorScopedBeginCause::Connector(actual) = failure.into_cause() else {
                 panic!("the original connector error must survive the read boundary");
             };
             assert_eq!(actual.failure_fact(), original.failure_fact());
@@ -2024,7 +2088,7 @@ mod tests {
         }
     }
 
-    pub(super) fn file(path: &str, content: DataContentType, partition: Struct) -> DataFileBuilder {
+    pub(crate) fn file(path: &str, content: DataContentType, partition: Struct) -> DataFileBuilder {
         let mut builder = DataFileBuilder::default();
         builder
             .file_path(path.to_string())
@@ -2052,7 +2116,7 @@ mod tests {
             .build()
             .unwrap()
     }
-    fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
+    pub(super) fn dv(path: &str, target: &str, offset: i64, count: u64) -> DataFile {
         file(path, DataContentType::PositionDeletes, Struct::empty())
             .file_format(DataFileFormat::Puffin)
             .record_count(count)
@@ -2063,7 +2127,7 @@ mod tests {
             .unwrap()
     }
 
-    pub(super) async fn table(
+    pub(crate) async fn table(
         manifests: Vec<Vec<(DataFile, i64)>>,
         repeat: Option<usize>,
         partitioned: bool,
@@ -2111,7 +2175,6 @@ mod tests {
         schema: Schema,
         partition_transform: Transform,
     ) -> Table {
-        let io = FileIO::new_with_memory();
         let spec = if partitioned {
             PartitionSpec::builder(Arc::new(schema.clone()))
                 .with_spec_id(0)
@@ -2150,14 +2213,27 @@ mod tests {
         } else {
             metadata
         };
+        let manifests = manifests
+            .into_iter()
+            .map(|entries| {
+                let separate =
+                    separate_delete_spec && entries[0].0.content_type() != DataContentType::Data;
+                (i32::from(separate), entries)
+            })
+            .collect();
+        table_with_manifests(metadata, manifests, repeat).await
+    }
+
+    /// Publish one snapshot whose manifests are written with the named specs.
+    pub(crate) async fn table_with_manifests(
+        metadata: TableMetadata,
+        manifests: Vec<(i32, Vec<(DataFile, i64)>)>,
+        repeat: Option<usize>,
+    ) -> Table {
+        let io = FileIO::new_with_memory();
         let mut manifest_files = Vec::new();
-        for (i, entries) in manifests.into_iter().enumerate() {
-            let spec =
-                if separate_delete_spec && entries[0].0.content_type() != DataContentType::Data {
-                    metadata.partition_spec_by_id(1).unwrap()
-                } else {
-                    metadata.default_partition_spec()
-                };
+        for (i, (spec_id, entries)) in manifests.into_iter().enumerate() {
+            let spec = metadata.partition_spec_by_id(spec_id).unwrap();
             let builder = ManifestWriterBuilder::new(
                 io.new_output(format!("memory:///manifest-{i}.avro"))
                     .unwrap(),
@@ -2331,24 +2407,32 @@ mod tests {
             .await
             .unwrap();
         assert!(
-            build_read_snapshot_in_domain(&table, domain.clone(), None)
+            build_read_snapshot_in_domain(&table, domain.clone(), ObservationSource::Control(None))
                 .await
                 .is_err()
         );
-        let snapshot =
-            build_read_snapshot_with_prepared_list(&table, domain, None, Some(&prepared))
-                .await
-                .unwrap();
+        let snapshot = build_read_snapshot_with_prepared_list(
+            &table,
+            domain,
+            ObservationSource::Control(None),
+            Some(&prepared),
+        )
+        .await
+        .unwrap();
         assert_eq!(snapshot.files.len(), 1);
         assert_eq!(snapshot.files[0].path, "a");
 
         let foreign_domain =
             mint_read_domain(evolved.metadata(), 77, evolved.metadata().current_schema()).unwrap();
-        let error =
-            build_read_snapshot_with_prepared_list(&evolved, foreign_domain, None, Some(&prepared))
-                .await
-                .err()
-                .unwrap();
+        let error = build_read_snapshot_with_prepared_list(
+            &evolved,
+            foreign_domain,
+            ObservationSource::Control(None),
+            Some(&prepared),
+        )
+        .await
+        .err()
+        .unwrap();
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     }
 
@@ -2481,18 +2565,14 @@ mod tests {
     #[tokio::test]
     async fn original_delete_probe_and_matching_read_share_one_manifest_list() {
         use crate::typed_read::table_handle::OriginalDeleteFilter;
-        use novarocks_connector_api::connector::ConnectorStopOwner;
-        use novarocks_connector_types::{
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-        };
+
+        use novarocks_resource_api::stop::StopSource;
 
         let (table, _) = descriptor_context_table().await;
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2712,14 +2792,13 @@ mod tests {
         use crate::typed_read::delete_manager::{
             DeleteDomainBindings, DeleteEvaluationMode, DeleteManager,
         };
-        use crate::typed_read::split_source::{
-            IcebergPlannedDataFile, IcebergSplitSource, IcebergSplitSourceOptions,
+        use crate::typed_read::split_enumerator::{
+            IcebergPlannedDataFile, IcebergSplitEnumerator, IcebergSplitEnumeratorOptions,
         };
         use crate::typed_read::table_handle::{IcebergTableHandle, IcebergTableHandleParams};
         use novarocks_connector_api::connector::read_stack::{
-            ConnectorSplitSource, DynamicFilterSnapshot, SchemaTableName,
+            ConnectorSplitEnumerator, DynamicFilterSnapshot, SchemaTableName,
         };
-        use novarocks_connector_types::TupleDomain;
         let mut params = IcebergTableHandleParams {
             schema_table_name: SchemaTableName::try_new("db", "t").unwrap(),
             snapshot_id: Some(78),
@@ -2751,10 +2830,10 @@ mod tests {
             file_statistics_domain: TupleDomain::all(),
             decryption_data: None,
         };
-        let mut source = IcebergSplitSource::try_new(
+        let mut source = IcebergSplitEnumerator::try_new(
             &handle,
             vec![planned],
-            IcebergSplitSourceOptions::default(),
+            IcebergSplitEnumeratorOptions::default(),
         )
         .unwrap();
         let splits = source
@@ -2775,9 +2854,12 @@ mod tests {
         params.snapshot_id = None;
         params.read_domain = None;
         let empty = IcebergTableHandle::try_new(params).unwrap();
-        let empty =
-            IcebergSplitSource::try_new(&empty, Vec::new(), IcebergSplitSourceOptions::default())
-                .unwrap();
+        let empty = IcebergSplitEnumerator::try_new(
+            &empty,
+            Vec::new(),
+            IcebergSplitEnumeratorOptions::default(),
+        )
+        .unwrap();
         assert!(empty.is_finished());
         let spec: PartitionSpec =
             serde_json::from_str(&domain.endpoint().partition_spec_jsons()[&0]).unwrap();
@@ -3133,7 +3215,7 @@ mod tests {
         (original, descriptor)
     }
 
-    pub(super) async fn write_descriptor_references(table: &Table, descriptors: Vec<ManifestFile>) {
+    pub(crate) async fn write_descriptor_references(table: &Table, descriptors: Vec<ManifestFile>) {
         let snapshot = table.metadata().snapshot_by_id(77).unwrap();
         let mut writer = ManifestListWriter::v3(
             table
@@ -3168,7 +3250,7 @@ mod tests {
         );
     }
 
-    async fn descriptor_observation_error<P: ObservedDataFileProjection>(
+    async fn descriptor_observation_error<P: ObservedDataFileProjection + Send + 'static>(
         table: &Table,
     ) -> ReadFailure {
         let domain =
@@ -3180,10 +3262,10 @@ mod tests {
     }
     fn assert_descriptor_conflict(error: ReadFailure) {
         let ReadFailure::Original(
-            novarocks_connector_api::connector::ConnectorScopedBeginCause::Provider(error),
+            novarocks_connector_api::connector::ConnectorScopedBeginCause::Connector(error),
         ) = error
         else {
-            panic!("descriptor conflict lost its typed Provider cause");
+            panic!("descriptor conflict lost its typed Connector cause");
         };
         assert_eq!(
             error.kind(),
@@ -3275,37 +3357,6 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn avro_first_manifest_decode_failure_precedes_a_later_descriptor_conflict() {
-        let (table, descriptor) = descriptor_context_table().await;
-        let mut changed = descriptor.clone();
-        changed.sequence_number = 7;
-        changed.min_sequence_number = 7;
-        write_descriptor_references(&table, vec![descriptor.clone(), changed]).await;
-        let mut output = table
-            .file_io()
-            .new_output(&descriptor.manifest_path)
-            .unwrap()
-            .writer()
-            .await
-            .unwrap();
-        output
-            .write(bytes::Bytes::from_static(b"invalid original manifest avro"))
-            .await
-            .unwrap();
-        output.close().await.unwrap();
-        for error in [
-            descriptor_observation_error::<DataFile>(&table).await,
-            descriptor_observation_error::<FrozenScopedDataFileProjection>(&table).await,
-        ] {
-            let ReadFailure::Semantic(message) = error else {
-                panic!("original decode failure was replaced by descriptor pre-scan");
-            };
-            assert!(message.contains("load manifest"), "{message}");
-            assert!(!message.contains(CONFLICTING_MANIFEST_REFERENCE));
-        }
-    }
-
-    #[tokio::test]
     async fn avro_repeated_manifest_reference_is_deduplicated_before_dv_validation() {
         let table = table(
             vec![
@@ -3331,7 +3382,7 @@ mod tests {
             false,
         )
         .await;
-        validate_mv_content_target_snapshot(&target, 77, None)
+        validate_mv_content_target_snapshot(&target, 77, ObservationSource::Control(None))
             .await
             .unwrap();
 
@@ -3354,9 +3405,10 @@ mod tests {
                     .member_count(),
                 0,
             );
-            let error = validate_mv_content_target_snapshot(&target, 77, None)
-                .await
-                .unwrap_err();
+            let error =
+                validate_mv_content_target_snapshot(&target, 77, ObservationSource::Control(None))
+                    .await
+                    .unwrap_err();
             assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
             assert!(error.message().contains("live equality or position delete"));
         }
@@ -3425,7 +3477,7 @@ mod tests {
         .build()
         .unwrap();
         let table = table(vec![vec![(data, 5)], vec![(delete, 5)]], None, true).await;
-        let error = build_read_snapshot_at_with_control(&table, 77, None)
+        let error = build_read_snapshot_at_from(&table, 77, ObservationSource::Control(None))
             .await
             .unwrap_err();
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
@@ -3438,9 +3490,10 @@ mod tests {
         let table = table(vec![vec![(data("a"), 5), (data("b"), 5)]], None, false).await;
         let domain =
             mint_read_domain(table.metadata(), 77, table.metadata().current_schema()).unwrap();
-        let snapshot = build_read_snapshot_in_domain(&table, domain.clone(), None)
-            .await
-            .unwrap();
+        let snapshot =
+            build_read_snapshot_in_domain(&table, domain.clone(), ObservationSource::Control(None))
+                .await
+                .unwrap();
         assert!(
             snapshot
                 .files

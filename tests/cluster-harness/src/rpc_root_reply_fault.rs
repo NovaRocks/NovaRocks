@@ -39,7 +39,9 @@ use prost::Message;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use std::future::poll_fn;
+use std::io::Read as _;
 use std::net::{SocketAddr, TcpListener};
+use std::os::fd::AsFd as _;
 use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
@@ -58,8 +60,8 @@ pub use exchange_fault::{
     ExchangeFaultSelector, ExchangeFaultTarget, ExchangeSubscriptionStreamState,
 };
 
-const ROOT_PATH: &str = "/novarocks.NovaRocksGrpc/FetchRootResult";
-const COVERED_STATUS_PATH: &str = "/novarocks.NovaRocksGrpc/SubscribeTaskStatus";
+const ROOT_PATH: &str = "/novarocks.WorkerService/FetchRootResult";
+const COVERED_STATUS_PATH: &str = "/novarocks.WorkerService/SubscribeTaskStatus";
 const REQUEST_BYTES: usize = RootProfileV1::ENVELOPE_BYTES;
 const RESPONSE_BYTES: usize = RootProfileV1::SEGMENT_BYTES + RootProfileV1::ENVELOPE_BYTES;
 const FRAME_BYTES: usize = 16 * 1024;
@@ -191,7 +193,7 @@ impl RootReplyFaultBounds {
 
 #[derive(Clone, Copy, Debug, Serialize)]
 pub enum RootReplyMutation {
-    ProfileTwo,
+    UnsupportedProfile,
     ClientRowsFalse,
     FourBytePrefixOnly,
     ValidRowPrefixOnlySuffix,
@@ -226,6 +228,9 @@ pub struct RootReplyFaultObservation {
     pub frozen_request: Option<serde_json::Value>,
     pub target_requests: u64,
     pub target_consumed_positive_requests: u64,
+    /// The last ACK-only request from the original coordinator on the
+    /// selected ClientRows route. This says nothing about BE acceptance.
+    pub target_last_ack_consumed: Option<u64>,
     pub joined_connections: u64,
     pub joined_children: u64,
     pub pressure_listeners: usize,
@@ -506,6 +511,7 @@ struct State {
     target_attempt_requests: Vec<serde_json::Value>,
     target_requests: u64,
     target_consumed_positive_requests: u64,
+    target_last_ack_consumed: Option<u64>,
     shutdown_joined: bool,
     failures: Vec<String>,
     failure_overflow: bool,
@@ -810,6 +816,7 @@ impl RootReplyFaultControl {
             frozen_request: state.frozen_request.clone(),
             target_requests: state.target_requests,
             target_consumed_positive_requests: state.target_consumed_positive_requests,
+            target_last_ack_consumed: state.target_last_ack_consumed,
             joined_connections: self.core.joined_connections.load(Ordering::Acquire),
             joined_children: self.core.joined_children.load(Ordering::Acquire),
             pressure_listeners: self.core.pressure_listeners.load(Ordering::Acquire),
@@ -1157,7 +1164,7 @@ impl ByteCredit {
         let core = context.core.clone();
         let previous = core
             .bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |current| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |current| {
                 current
                     .checked_add(bytes)
                     .filter(|next| *next <= core.bounds.maximum_owned_buffer_bytes)
@@ -1331,6 +1338,8 @@ struct IngressFrames {
     last_goaway_stream_id: Option<u32>,
     last_goaway_error_code: Option<u32>,
     goaway_debug_bytes: u64,
+    request_headers: u64,
+    stream_cancels: u64,
     application_or_unknown_frame: bool,
 }
 impl std::fmt::Debug for IngressFrames {
@@ -1360,6 +1369,8 @@ impl std::fmt::Debug for IngressFrames {
             .field("last_goaway_stream_id", &self.last_goaway_stream_id)
             .field("last_goaway_error_code", &self.last_goaway_error_code)
             .field("goaway_debug_bytes", &self.goaway_debug_bytes)
+            .field("request_headers", &self.request_headers)
+            .field("stream_cancels", &self.stream_cancels)
             .field(
                 "application_or_unknown_frame",
                 &self.application_or_unknown_frame,
@@ -1418,6 +1429,14 @@ impl IngressFrames {
             && self.goaway_no_error_last_stream_zero == 1
             && self.goaway_debug_bytes == 0
             && self.watched_reset_stream.is_none()
+    }
+    // A caller can open a channel, cancel its requests and leave before this
+    // actor has reached the backend and accepted any of them. Each request then
+    // carries its own CANCEL, so the orderly close leaves no caller waiting.
+    fn abandoned_before_accept(&self) -> bool {
+        self.terminal_exchange_goaway()
+            && self.request_headers > 0
+            && self.request_headers == self.stream_cancels
     }
     fn observe(&mut self, mut bytes: &[u8]) {
         const PREFACE: &[u8; 24] = b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n";
@@ -1502,6 +1521,9 @@ impl IngressFrames {
             !legal_shape || (first && !self.first_frame_non_ack_settings);
         self.payload_unit_target = 0;
         match self.header_kind {
+            1 => {
+                self.application_or_unknown_frame |= !Self::count(&mut self.request_headers);
+            }
             4 => {
                 self.application_or_unknown_frame |= !Self::count(&mut self.settings);
             }
@@ -1526,16 +1548,9 @@ impl IngressFrames {
             };
         }
         // Unlike bootstrap-control validation above, this copies only the
-        // four public RST bytes for the one already selected stream, even on
-        // an application connection. No application/HPACK payload is retained.
-        if self.preface_valid
-            && self.header_kind == 3
-            && flags == 0
-            && length == 4
-            && stream != 0
-            && self.watched_reset_stream == Some(stream)
-            && self.watched_reset.is_none()
-        {
+        // four public RST bytes, even on an application connection. No
+        // application/HPACK payload is retained.
+        if self.preface_valid && self.header_kind == 3 && flags == 0 && length == 4 && stream != 0 {
             self.payload_unit_target = 4;
         }
         // Also observe the fixed GOAWAY control prefix on used connections.
@@ -1557,16 +1572,23 @@ impl IngressFrames {
     fn validate_unit(&mut self) {
         match self.header_kind {
             3 => {
-                let mut frame = [0; 13];
-                frame[..9].copy_from_slice(&self.raw_header);
-                frame[9..].copy_from_slice(&self.unit[..4]);
-                self.watched_reset = Some(RootReplyDownstreamReset {
-                    stream: self.header_stream & 0x7fff_ffff,
-                    reason: u32::from_be_bytes(self.unit[..4].try_into().expect("four-byte RST")),
-                    frame,
-                    connection_frame_ordinal: self.frames,
-                    observed_at: Instant::now(),
-                });
+                let stream = self.header_stream & 0x7fff_ffff;
+                let reason = u32::from_be_bytes(self.unit[..4].try_into().expect("four-byte RST"));
+                if reason == u32::from(h2::Reason::CANCEL) {
+                    self.application_or_unknown_frame |= !Self::count(&mut self.stream_cancels);
+                }
+                if self.watched_reset_stream == Some(stream) && self.watched_reset.is_none() {
+                    let mut frame = [0; 13];
+                    frame[..9].copy_from_slice(&self.raw_header);
+                    frame[9..].copy_from_slice(&self.unit[..4]);
+                    self.watched_reset = Some(RootReplyDownstreamReset {
+                        stream,
+                        reason,
+                        frame,
+                        connection_frame_ordinal: self.frames,
+                        observed_at: Instant::now(),
+                    });
+                }
                 self.payload_unit_target = 0;
             }
             4 => {
@@ -1697,6 +1719,74 @@ mod preapplication_framing_tests {
                     .terminal_exchange_goaway()
             );
         }
+    }
+    #[test]
+    fn an_unaccepted_channel_needs_a_cancel_for_every_request_before_its_goaway() {
+        let settings = frame(4, 0, 0, &[]);
+        let request = |stream| [frame(1, 4, stream, &[]), frame(0, 1, stream, &[1])].concat();
+        let reset =
+            |stream, reason: h2::Reason| frame(3, 0, stream, &u32::from(reason).to_be_bytes());
+        let cancel = |stream| reset(stream, h2::Reason::CANCEL);
+        let normal = frame(7, 0, 0, &[0; 8]);
+        let abandoned = |frames: &[Vec<u8>]| {
+            facts(&wire(&[std::slice::from_ref(&settings), frames].concat()))
+                .abandoned_before_accept()
+        };
+        let (one, three) = (request(1), request(3));
+        assert!(abandoned(&[
+            one.clone(),
+            three.clone(),
+            cancel(1),
+            cancel(3),
+            normal.clone()
+        ]));
+        for frames in [
+            vec![normal.clone()],
+            vec![one.clone(), normal.clone()],
+            vec![one.clone(), cancel(1)],
+            vec![one.clone(), three, cancel(1), normal.clone()],
+            vec![
+                one.clone(),
+                reset(1, h2::Reason::REFUSED_STREAM),
+                normal.clone(),
+            ],
+            vec![one.clone(), cancel(1), normal.clone(), request(3)],
+            vec![one, cancel(1), frame(7, 0, 0, &1_u64.to_be_bytes())],
+        ] {
+            assert!(!abandoned(&frames));
+        }
+    }
+    #[tokio::test]
+    async fn a_write_that_fails_first_still_records_the_peer_goaway() {
+        use tokio::io::AsyncWriteExt as _;
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut peer = tokio::net::TcpStream::connect(listener.local_addr().unwrap())
+            .await
+            .unwrap();
+        let (stream, _) = listener.accept().await.unwrap();
+        let settings = frame(4, 0, 0, &[]);
+        let application = frame(1, 4, 1, &[]);
+        let normal = frame(7, 0, 0, &[0; 8]);
+        peer.write_all(&wire(&[settings, application, normal]))
+            .await
+            .unwrap();
+        drop(peer);
+        let frames = Arc::new(Mutex::new(IngressFrames::new()));
+        let mut ingress = ObservedIngress {
+            stream,
+            frames: frames.clone(),
+            original_hold: None,
+        };
+        // The peer resets the connection in answer to the first bytes, and a
+        // later write fails while its last frames are still unread.
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while ingress.write_all(&[0; 9]).await.is_ok() {
+                tokio::task::yield_now().await;
+            }
+        })
+        .await
+        .unwrap();
+        assert!(frames.lock().unwrap().terminal_exchange_goaway());
     }
     #[test]
     fn full_controls_and_goaway_facts_are_valid_across_every_byte_split() {
@@ -2440,6 +2530,55 @@ struct ObservedIngress {
     frames: Arc<Mutex<IngressFrames>>,
     original_hold: Option<(std::sync::Weak<Core>, u64)>,
 }
+impl ObservedIngress {
+    fn observe(&self, bytes: &[u8]) {
+        self.frames
+            .lock()
+            .expect("root ingress facts lock")
+            .observe(bytes);
+        if let Some((core, connection_id)) = &self.original_hold {
+            let reset = self
+                .frames
+                .lock()
+                .expect("root ingress facts lock")
+                .watched_reset
+                .clone();
+            if let Some(reset) = reset
+                && let Some(core) = core.upgrade()
+            {
+                publish_original_reset(&core, *connection_id, reset);
+            }
+        }
+    }
+
+    /// A write to a closed peer can fail before the frames that the peer sent
+    /// first were read. H2 reads nothing after that error, so record them here:
+    /// they say whether the peer closed normally. A held original stream keeps
+    /// its own exit proof.
+    fn observe_unread_after_failed_write(&self) {
+        if self
+            .frames
+            .lock()
+            .expect("root ingress facts lock")
+            .watched_reset_stream
+            .is_some()
+        {
+            return;
+        }
+        // Read the socket itself. Tokio's cached readiness can hide the bytes.
+        // The descriptor stays non-blocking, so this ends with the buffer.
+        let Ok(socket) = self.stream.as_fd().try_clone_to_owned() else {
+            return;
+        };
+        let mut socket = std::net::TcpStream::from(socket);
+        let mut buffer = [0; 4096];
+        while let Ok(read) = socket.read(&mut buffer)
+            && read != 0
+        {
+            self.observe(&buffer[..read]);
+        }
+    }
+}
 impl tokio::io::AsyncRead for ObservedIngress {
     fn poll_read(
         self: std::pin::Pin<&mut Self>,
@@ -2450,23 +2589,7 @@ impl tokio::io::AsyncRead for ObservedIngress {
         let before = buf.filled().len();
         let result = std::pin::Pin::new(&mut this.stream).poll_read(cx, buf);
         if buf.filled().len() != before {
-            this.frames
-                .lock()
-                .expect("root ingress facts lock")
-                .observe(&buf.filled()[before..]);
-            if let Some((core, connection_id)) = &this.original_hold {
-                let reset = this
-                    .frames
-                    .lock()
-                    .expect("root ingress facts lock")
-                    .watched_reset
-                    .clone();
-                if let Some(reset) = reset
-                    && let Some(core) = core.upgrade()
-                {
-                    publish_original_reset(&core, *connection_id, reset);
-                }
-            }
+            this.observe(&buf.filled()[before..]);
         }
         result
     }
@@ -2477,7 +2600,12 @@ impl tokio::io::AsyncWrite for ObservedIngress {
         cx: &mut std::task::Context<'_>,
         bytes: &[u8],
     ) -> std::task::Poll<std::io::Result<usize>> {
-        std::pin::Pin::new(&mut self.get_mut().stream).poll_write(cx, bytes)
+        let this = self.get_mut();
+        let result = std::pin::Pin::new(&mut this.stream).poll_write(cx, bytes);
+        if matches!(result, std::task::Poll::Ready(Err(_))) {
+            this.observe_unread_after_failed_write();
+        }
+        result
     }
     fn poll_flush(
         self: std::pin::Pin<&mut Self>,
@@ -2816,10 +2944,14 @@ async fn serve_connection(
     let retain_cancelled_child = peer_exit_candidate
         .as_ref()
         .is_some_and(|(_, _, close)| *close == OriginalPeerClose::ExactRawCancel);
-    let exchange_close = exchange_only
-        && accepted_rpcs != 0
-        && !downstream.has_streams()
-        && failed_at_downstream_accept
+    let orderly_close = {
+        let frames = downstream_frames.lock().expect("root ingress facts lock");
+        if accepted_rpcs == 0 {
+            frames.abandoned_before_accept()
+        } else {
+            exchange_only && !downstream.has_streams() && frames.terminal_exchange_goaway()
+        }
+    } && failed_at_downstream_accept
         && outcome
             .as_ref()
             .err()
@@ -2830,11 +2962,7 @@ async fn serve_connection(
                     io.kind(),
                     std::io::ErrorKind::ConnectionReset | std::io::ErrorKind::BrokenPipe
                 )
-            })
-        && downstream_frames
-            .lock()
-            .expect("root ingress facts lock")
-            .terminal_exchange_goaway();
+            });
     // H2 EOF can win the select immediately after a peer's RST. Let the
     // original Exchange child observe its own reset and settle its attempt.
     // Aborting it here would record an exit without the cancellation fact.
@@ -2845,7 +2973,7 @@ async fn serve_connection(
         sender,
         (normal_capacity_eof && outcome.is_ok())
             || retain_cancelled_child
-            || exchange_close
+            || orderly_close
             || exchange_eof,
         &mut stop,
         &mut generation,
@@ -2912,7 +3040,7 @@ async fn serve_connection(
         }
         (permitted, completed_exact_cancel)
     };
-    if exchange_close
+    if orderly_close
         && !cleanup_failed
         && children.is_empty()
         && connection.bytes.load(Ordering::Acquire) == 0
@@ -2922,7 +3050,7 @@ async fn serve_connection(
         // The peer's last GOAWAY won the race with the server close. The
         // original upstream driver and all Exchange children joined naturally.
         eprintln!(
-            "Exchange connection {} joined after terminal GOAWAY(NO_ERROR), accepted_rpcs={accepted_rpcs}, close={:?}",
+            "connection {} joined after terminal GOAWAY(NO_ERROR), accepted_rpcs={accepted_rpcs}, close={:?}",
             connection.id,
             actual_error
                 .as_deref()
@@ -3027,7 +3155,7 @@ fn validate_covered_status(body: &Bytes, caller: CoordinatorProcessId) -> Result
         FieldPath::root("root_fault_covered_status_request"),
     )?;
     ensure!(
-        decoded.participation.coordinator_process_id() == caller,
+        decoded.node_execution.coordinator_process_id() == caller,
         "covered status context differs from authenticated coordinator process"
     );
     Ok(())
@@ -3066,6 +3194,17 @@ impl std::fmt::Display for CapacityClosed {
     }
 }
 impl std::error::Error for CapacityClosed {}
+
+/// The forwarded output stream that failed and its own reset observation. A
+/// peer's cancel can reach any output frame, including the final trailers.
+fn failed_output(failure: &anyhow::Error) -> Option<(u32, &CapacityResetObservation)> {
+    if let Some(closed) = failure.downcast_ref::<CapacityClosed>() {
+        return Some((closed.stream, &closed.reset));
+    }
+    failure
+        .downcast_ref::<ForwardingOutputFailure>()
+        .map(|failed| (failed.stream, &failed.reset))
+}
 
 fn digest_display(class: &'static str, value: &impl std::fmt::Display) -> FailureDigest {
     struct Writer {
@@ -3141,9 +3280,8 @@ async fn recover_covered_status_cancel(
     inbound: &mut RecvStream,
     core: &Core,
 ) -> bool {
-    let Some(closed) = failure
-        .downcast_ref::<CapacityClosed>()
-        .filter(|closed| closed.stream == inbound.stream_id().as_u32())
+    let Some((_, reset)) =
+        failed_output(failure).filter(|(stream, _)| *stream == inbound.stream_id().as_u32())
     else {
         return false;
     };
@@ -3178,12 +3316,12 @@ async fn recover_covered_status_cancel(
         // The public h2 API cannot separate it from a GOAWAY carrying CANCEL.
         std::task::Poll::Ready(None) => {
             if !matches!(
-                closed.reset,
-                CapacityResetObservation::Reason(reason) if reason == u32::from(h2::Reason::CANCEL)
+                reset,
+                CapacityResetObservation::Reason(reason) if *reason == u32::from(h2::Reason::CANCEL)
             ) {
                 return false;
             }
-            digest_display("covered-status-subscription-remote-cancel", closed)
+            digest_display("covered-status-subscription-remote-cancel", failure)
         }
         _ => return false,
     };
@@ -3280,6 +3418,13 @@ async fn forward_stream_bound(
                 if state.frozen_root == normal.map(|caller| (read.root_task(), caller)) {
                     state.target_requests += 1;
                     state.target_consumed_positive_requests += u64::from(read.consumed() > 0);
+                    if state.frozen_backend_index == Some(backend_index)
+                        && read.profile() == RootProfileId::V1
+                        && read.kind() == RootOutputKind::ClientRows
+                        && read.wanted().is_none()
+                    {
+                        state.target_last_ack_consumed = Some(read.consumed());
+                    }
                 }
                 // Observation never rejects ACKs. A healthy query with another
                 // exact TaskIdentity is excluded from these counters.
@@ -3569,6 +3714,7 @@ async fn read_bounded(
 
 #[derive(Debug)]
 struct ForwardingOutputFailure {
+    stream: u32,
     stage: &'static str,
     reset: CapacityResetObservation,
 }
@@ -3582,6 +3728,7 @@ impl std::fmt::Display for ForwardingOutputFailure {
     }
 }
 fn forwarding_output_failure(
+    stream: u32,
     stage: &'static str,
     reset: std::task::Poll<std::result::Result<h2::Reason, h2::Error>>,
     original: impl Into<anyhow::Error>,
@@ -3595,9 +3742,11 @@ fn forwarding_output_failure(
             CapacityResetObservation::Error(digest_display("forwarding-output-reset", &error))
         }
     };
-    original
-        .into()
-        .context(ForwardingOutputFailure { stage, reset })
+    original.into().context(ForwardingOutputFailure {
+        stream,
+        stage,
+        reset,
+    })
 }
 
 async fn copy_body(
@@ -3617,7 +3766,12 @@ async fn copy_body(
         drop(bytes);
         if let Err(error) = send_bytes(&mut output, copy.into_bytes()).await {
             let reset = poll_fn(|cx| std::task::Poll::Ready(output.poll_reset(cx))).await;
-            return Err(forwarding_output_failure("response-message", reset, error));
+            return Err(forwarding_output_failure(
+                output.stream_id().as_u32(),
+                "response-message",
+                reset,
+                error,
+            ));
         }
     }
     let (stage, result) = match input
@@ -3630,7 +3784,12 @@ async fn copy_body(
     };
     if let Err(error) = result {
         let reset = poll_fn(|cx| std::task::Poll::Ready(output.poll_reset(cx))).await;
-        return Err(forwarding_output_failure(stage, reset, error));
+        return Err(forwarding_output_failure(
+            output.stream_id().as_u32(),
+            stage,
+            reset,
+            error,
+        ));
     }
     Ok(())
 }
@@ -4362,7 +4521,12 @@ async fn inject_reply(
         unreachable!("closed root action")
     };
     match mutation {
-        RootReplyMutation::ProfileTwo => wire.profile_id = 2,
+        RootReplyMutation::UnsupportedProfile => {
+            wire.profile_id = (1..=u32::MAX)
+                .rev()
+                .find(|id| novarocks_result_types::RootProfileId::try_from_wire(*id).is_err())
+                .expect("unsupported Root profile")
+        }
         RootReplyMutation::ClientRowsFalse => {
             wire.output_kind = Some(result_wire::RootOutputKind {
                 kind: Some(result_wire::root_output_kind::Kind::ClientRows(false)),
@@ -4751,8 +4915,8 @@ mod tests {
     }
 
     fn status_request(core: &Arc<Core>) -> Result<(Request<()>, Bytes, CoordinatorProcessId)> {
-        use novarocks_execution_types::identity::ParticipationRef;
-        use novarocks_rpc_codec::identity::encode_participation_ref;
+        use novarocks_execution_types::identity::NodeExecutionRef;
+        use novarocks_rpc_codec::identity::encode_node_execution_ref;
         let caller = novarocks_cluster_types::testkit::coordinator_process_id();
         let trust = RpcTrust::new(
             DeploymentId::parse("root-actor-component")?,
@@ -4766,11 +4930,11 @@ mod tests {
         let mut metadata = Default::default();
         trust.apply_client_authorization(&mut metadata)?;
         let task = expected().root_task();
-        let status_participation =
-            ParticipationRef::new(task.query_execution_id(), caller, task.worker_process_id());
+        let status_node_execution =
+            NodeExecutionRef::new(task.query_execution_id(), caller, task.worker_process_id());
         let wire = wire::SubscribeTaskStatusRequest {
             resume_revision: 0,
-            participation: Some(encode_participation_ref(status_participation)),
+            node_execution: Some(encode_node_execution_ref(status_node_execution)),
             generation: 1,
         };
         let mut frame = OwnedBuffer::new(BufferContext::standalone(core.clone()), REQUEST_BYTES)?;
@@ -4787,7 +4951,7 @@ mod tests {
     }
 
     #[test]
-    fn covered_status_requires_exact_route_auth_generation_and_all_participation_scope()
+    fn covered_status_requires_exact_route_auth_generation_and_all_node_execution_scope()
     -> Result<()> {
         let core = core();
         let (mut request, body, caller) = status_request(&core)?;
@@ -4830,13 +4994,33 @@ mod tests {
         Ok(())
     }
 
+    async fn healthy_next(
+        sender: client::SendRequest<Bytes>,
+    ) -> Result<client::SendRequest<Bytes>> {
+        let mut sender = sender.ready().await?;
+        let (reply, _send) = sender.send_request(
+            Request::builder()
+                .uri("http://localhost/healthy-next")
+                .body(())?,
+            true,
+        )?;
+        assert_eq!(reply.await?.status(), http::StatusCode::OK);
+        Ok(sender)
+    }
+
     // Complete request END and auth/covered decode precede an actual peer RST.
-    // The response is blocked by a real zero stream window. A healthy next
-    // stream uses the same downstream H2 connection, and every fixture driver
-    // is joined even if the bounded observation fails.
+    // The response is blocked by a real zero stream window, or by the original
+    // Worker holding back its trailers. Healthy next streams use the same
+    // downstream H2 connection, and every fixture driver is joined even if the
+    // bounded observation fails.
     #[tokio::test]
-    async fn covered_status_capacity_close_recovers_actual_remote_cancel_only() -> Result<()> {
-        for reason in [h2::Reason::CANCEL, h2::Reason::REFUSED_STREAM] {
+    async fn covered_status_output_recovers_actual_remote_cancel_only() -> Result<()> {
+        for (reason, at_trailers) in [
+            (h2::Reason::CANCEL, false),
+            (h2::Reason::REFUSED_STREAM, false),
+            (h2::Reason::CANCEL, true),
+            (h2::Reason::REFUSED_STREAM, true),
+        ] {
             let core = core();
             let (request, body, caller) = status_request(&core)?;
             core.failure("component preexisting failure retained");
@@ -4844,6 +5028,7 @@ mod tests {
             let result = tokio::time::timeout(Duration::from_secs(2), async {
                 let (up_client, up_server) = tokio::io::duplex(65536);
                 let upstream_core = core.clone();
+                let (trailers_tx, trailers_rx) = tokio::sync::oneshot::channel();
                 drivers.spawn(async move {
                     let mut connection = server::handshake::<_>(up_server).await?;
                     let (request, mut response) = connection
@@ -4868,8 +5053,13 @@ mod tests {
                         let mut output = response
                             .send_response(Response::builder().status(200).body(())?, false)?;
                         output.send_data(Bytes::from_static(b"bounded-status-response"), false)?;
-                        // Drive until the actor releases its upstream response.
-                        let _ = poll_fn(|cx| output.poll_reset(cx)).await;
+                        if at_trailers {
+                            trailers_rx.await.context("trailers never released")?;
+                            output.send_trailers(HeaderMap::new())?;
+                        } else {
+                            // Drive until the actor releases its upstream response.
+                            let _ = poll_fn(|cx| output.poll_reset(cx)).await;
+                        }
                         // Keep the server transport owner alive until fixture
                         // cleanup aborts and joins both ends. Reset observation
                         // alone is not permission to race the client driver.
@@ -4894,12 +5084,21 @@ mod tests {
                     let forwarding =
                         forward_stream(request, response, up_sender, 1, downstream_core);
                     let next_stream = async {
-                        let (request, mut response) = connection
-                            .accept()
-                            .await
-                            .context("healthy next stream absent")??;
-                        assert_eq!(request.uri().path(), "/healthy-next");
-                        response.send_response(Response::builder().status(200).body(())?, true)?;
+                        let mut trailers_tx = Some(trailers_tx);
+                        for index in 0..2 {
+                            let (request, mut response) = connection
+                                .accept()
+                                .await
+                                .context("healthy next stream absent")??;
+                            assert_eq!(request.uri().path(), "/healthy-next");
+                            // The client sent this one after a full round trip
+                            // that followed its reset, so the reset is applied.
+                            if index == 1 {
+                                let _ = trailers_tx.take().unwrap().send(());
+                            }
+                            response
+                                .send_response(Response::builder().status(200).body(())?, true)?;
+                        }
                         // Continue driving the same connection until the test closes it.
                         while connection.accept().await.is_some() {}
                         Ok::<_, anyhow::Error>(())
@@ -4911,7 +5110,9 @@ mod tests {
                     tokio::join!(forwarding, next_stream).1
                 });
                 let mut builder = client::Builder::new();
-                builder.initial_window_size(0);
+                if !at_trailers {
+                    builder.initial_window_size(0);
+                }
                 let (mut sender, driver) = builder.handshake::<_, Bytes>(down_client).await?;
                 drivers.spawn(async move { driver.await.context("status downstream driver") });
                 let (reply, mut send) = sender.send_request(request, false)?;
@@ -4921,6 +5122,11 @@ mod tests {
                 // Headers establish that the request was consumed/validated and
                 // response copying has started; no test sleep or race guess.
                 send.send_reset(reason);
+                if at_trailers {
+                    for _ in 0..2 {
+                        sender = healthy_next(sender).await?;
+                    }
+                }
                 let outcome = outcome_rx.await?;
                 if reason == h2::Reason::CANCEL {
                     outcome?;
@@ -4950,15 +5156,11 @@ mod tests {
                 }
                 drop(reply);
                 drop(send);
-                sender = sender.ready().await?;
-                let (reply, send) = sender.send_request(
-                    Request::builder()
-                        .uri("http://localhost/healthy-next")
-                        .body(())?,
-                    true,
-                )?;
-                assert_eq!(reply.await?.status(), http::StatusCode::OK);
-                drop(send);
+                if !at_trailers {
+                    for _ in 0..2 {
+                        sender = healthy_next(sender).await?;
+                    }
+                }
                 drop(sender);
                 assert_eq!(core.bytes.load(Ordering::Acquire), 0);
                 Ok::<_, anyhow::Error>(())
@@ -5269,8 +5471,9 @@ mod tests {
             {
                 let mut state = core.state.lock().unwrap();
                 state.deadline = Some(deadline);
-                state.armed_action =
-                    is_not_ready.then_some(RootReplyAction::Mutate(RootReplyMutation::ProfileTwo));
+                state.armed_action = is_not_ready.then_some(RootReplyAction::Mutate(
+                    RootReplyMutation::UnsupportedProfile,
+                ));
                 state.target_attempts = 1;
             }
             let mut trailers = HeaderMap::new();
@@ -5774,7 +5977,7 @@ mod tests {
                         "different full RPC acquired a cancellation declaration");
                 }
                 ensure!(c.arm_exact_hold(expected.root_task(), caller, 0).is_err()
-                    && c.arm_exact(expected.root_task(), caller, 0, RootReplyMutation::ProfileTwo).is_err()
+                    && c.arm_exact(expected.root_task(), caller, 0, RootReplyMutation::UnsupportedProfile).is_err()
                     && c.begin_capture(deadline).is_err(), "overlapping capture/action was accepted");
                 ensure!(serde_json::to_value(c.observation().original_hold)? == before,
                     "a rejected control call changed the original hold");

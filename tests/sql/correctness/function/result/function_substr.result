@@ -89,3 +89,13 @@ _col0
 -- types	varchar(0)
 _col0
 ""
+
+-- query 21
+-- types	boolean	boolean	boolean	boolean	bigint	bigint	boolean	boolean	varchar(4)	varchar(4)	varchar(4)
+starts_ok	ends_ok	empty_prefix	too_long	mismatches	edits	valid_digits	empty_digits	full_code	expanded	filtered
+true	true	true	false	2	3	true	false	R163	S000	""
+
+-- query 22
+-- types	bigint	bigint	bigint	varchar(4)	boolean
+at_limit	over_limit	unequal	unmapped	skipped
+1499	NULL	NULL	NULL	true

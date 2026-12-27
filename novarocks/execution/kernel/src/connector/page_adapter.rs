@@ -31,8 +31,8 @@
 //! Runtime construction uses the installed scan factory; page arrays never
 //! author a competing schema.
 //!
-//! Provider neutrality: nothing here names a provider or inspects a provider
-//! variant, so this file compiles with no provider crate in the dependency
+//! Connector neutrality: nothing here names a connector or inspects a connector
+//! variant, so this file compiles with no connector crate in the dependency
 //! graph.
 
 use std::sync::Arc;
@@ -179,7 +179,7 @@ impl novarocks_failure_types::FailureProjection for PageAdapterError {
 }
 
 /// Converts pages against the scan's frozen complete typed declaration.
-/// Channels beyond its bound prefix remain provider working columns and are
+/// Channels beyond its bound prefix remain connector working columns and are
 /// dropped. A page's accounted output memory moves onto its chunk.
 pub struct SourcePageConverter {
     output_schema: ChunkSchemaRef,
@@ -198,7 +198,7 @@ impl SourcePageConverter {
     }
 
     /// The installed scan factory creates only the new batch/type scaffolds.
-    /// The provider's column vector and output-memory token transfer unchanged.
+    /// The connector's column vector and output-memory token transfer unchanged.
     pub fn convert_with_factory(
         &mut self,
         page: SourcePage,
@@ -243,8 +243,8 @@ fn convert_page(
         .into());
     }
 
-    // Discard provider working channels before extracting the page. The
-    // accounted extraction moves the provider reservation together with the
+    // Discard connector working channels before extracting the page. The
+    // accounted extraction moves the connector reservation together with the
     // visible Arrow buffers.
     page.truncate_channels(slot_ids.len()).map_err(|error| {
         PageAdapterError::from_connector(error, "connector page channel projection")

@@ -118,6 +118,11 @@ fn char_arguments_follow_the_bound_varchar_conversion_at_the_original_width() {
     let catalogue = catalogue();
     for (width, stored, expected) in [
         (
+            4,
+            [Some(" a"), Some("中\t"), None, Some(""), Some(" é")],
+            [Some("a "), Some("\t中"), None, Some(""), Some("é ")],
+        ),
+        (
             6,
             [Some("  é中"), Some("é"), None, Some(""), Some("中")],
             [Some("中é  "), Some("é"), None, Some(""), Some("中")],

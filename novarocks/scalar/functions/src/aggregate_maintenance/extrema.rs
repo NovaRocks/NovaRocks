@@ -21,7 +21,7 @@ use super::{
 };
 use crate::{
     EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
-    builtin::{
+    aggregate_values::{
         aggregate_extrema::{ExtremaOperation, ExtremaValue, compare_extrema, read},
         aggregate_extrema_utf8::{compare as compare_bytes, maintenance_bytes},
     },
@@ -30,7 +30,7 @@ use crate::{
 use arrow_schema::DataType;
 use novarocks_scalar_types::{FunctionValueType, TemporalType, ValueKind, ValueLogicalType};
 
-pub(crate) fn signed_extremum_integral_input(value: &FunctionValueType) -> bool {
+pub fn signed_extremum_integral_input(value: &FunctionValueType) -> bool {
     value.logical_type() == ValueLogicalType::Physical
         && matches!(
             value.value_type().kind(),
@@ -114,7 +114,7 @@ impl AggregateMaintenanceContract {
 
     /// Rehydrate only a selected fixed-integral receipt whose two lanes
     /// were reduced from exactly cancelled contributions.
-    pub(crate) fn extremum_delta_from_integral_summary<'rows>(
+    pub fn extremum_delta_from_integral_summary<'rows>(
         &self,
         positive: AggregateExtremumState<'rows>,
         negative: AggregateExtremumState<'rows>,
@@ -203,7 +203,11 @@ impl<'rows> AggregateExtremumDelta<'rows> {
     ) -> Result<Ordering, KernelFailure> {
         let order = match (left.comparison, right.comparison) {
             (ComparisonValue::Bytes(left), ComparisonValue::Bytes(right)) => {
-                compare_bytes(left, right, work)?
+                let ty = self
+                    .contract
+                    .input()
+                    .ok_or_else(|| invalid("extremum comparison lacks its bound input"))?;
+                compare_bytes(left, right, ty, work)?
             }
             (ComparisonValue::Fixed(left), ComparisonValue::Fixed(right)) => compare_extrema(
                 left,

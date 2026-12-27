@@ -24,6 +24,7 @@ pub(crate) use control::{
 };
 mod control_create;
 pub(crate) use control::{MvControlRequest, PublicMvDdl};
+mod expiry;
 mod rpc;
 mod step;
 
@@ -31,12 +32,13 @@ use crate::mv::domain::application::MvRepartitionFields;
 use crate::mv::domain::{application::MvRefreshRequest, iceberg_refresh::IcebergMvCorePorts};
 use crate::query_execution::{
     completion_facts::CompletionFactOwners, logical_execution::LogicalExecutionLauncher,
-    maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshProviderActivation,
+    maintenance::io_admission::MetadataIoAdmission, mv_write::MvRefreshConnectorActivation,
 };
-use crate::state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner};
 use novarocks_connector_api::connector::ConnectorRequestContext;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use novarocks_mv::service::{MvKeyedProductService, MvProductOperations};
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{
@@ -50,7 +52,6 @@ use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_sql::planning::mv::SqlMvTarget;
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -68,7 +69,6 @@ pub(crate) struct MvExecutionServices {
     pub(crate) connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
     pub(crate) blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
     pub(crate) data: crate::rpc::data_runtime::CoordinatorDataRuntime,
-    pub(crate) state_store: Option<StateStoreOriginalBinding>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -128,19 +128,21 @@ pub(crate) fn classify_refresh_execution_failure(
     use novarocks_failure_types::{FailureClass, FailureProjection, ResourceScope};
     use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
 
+    if error
+        .execution_failure()
+        .and_then(|input| input.cluster_memory_failure())
+        .is_some()
+    {
+        return Class::RecoveryUnavailable;
+    }
     let cause = error.failure_cause();
     let fact = error
         .execution_failure()
         .map(|failure| failure.fact())
         .or_else(|| cause.map(|cause| cause.failure_fact()));
     if cause
-        .and_then(|cause| cause.downcast_ref::<WorkError>())
-        .is_some_and(|error| {
-            matches!(
-                error,
-                WorkError::Capacity(_) | WorkError::CapacityWaitTimeout
-            )
-        })
+        .and_then(|cause| cause.downcast_ref::<StatementError>())
+        .is_some_and(|error| matches!(error, StatementError::Capacity(_)))
     {
         return Class::TemporaryShortage;
     }
@@ -177,6 +179,7 @@ pub(crate) enum MvCommandRequest {
     Refresh {
         statement: MvRefreshRequest,
         requested: SqlMvTarget,
+        statement_started_at: std::time::SystemTime,
         session_properties: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
     },
     Repartition {
@@ -207,11 +210,10 @@ pub(super) enum StepRequest {
 
 struct CommandInput {
     activity: novarocks_mv::activity::MvActivityRegistration,
-    state_store: StateStoreOriginalBinding,
     current_catalog: Option<String>,
     current_database: String,
     ports: IcebergMvCorePorts,
-    activation: Arc<dyn MvRefreshProviderActivation>,
+    activation: Arc<dyn MvRefreshConnectorActivation>,
     product: Arc<MvProductOperations>,
     services: MvExecutionServices,
     request: MvCommandRequest,
@@ -294,18 +296,17 @@ mod tests;
 struct MvCommandOriginal {
     activity: Option<novarocks_mv::activity::MvActivityPermit>,
     input: Arc<CommandInput>,
-    root: WorkScope,
-    origin: novarocks_workload_control::ResultWindowAlias,
+    origin: novarocks_query_results::ResultWindowAlias,
     retained_health: StatementBackendHealthFailure,
     wake: Arc<MvWake>,
     io: Option<Arc<MetadataIoAdmission>>,
-    store: Option<StateStoreOriginalOwner>,
     sequence: CommandSteps<step::MvStepOriginal>,
-    progress_refusal: Option<WorkError>,
+    progress_refusal: Option<StatementError>,
     initialized: bool,
     health: Option<StatementBackendHealthFailure>,
     completion: MvCommandCompletionReceiving,
     performed_publication: bool,
+    expiry: expiry::RefreshExpiry,
     refresh_rows: Option<u64>,
     refresh_proved_no_change: bool,
     #[cfg(novarocks_dev_controls)]
@@ -316,7 +317,7 @@ pub(crate) fn prepare(
     current_catalog: Option<String>,
     current_database: String,
     ports: IcebergMvCorePorts,
-    activation: Arc<dyn MvRefreshProviderActivation>,
+    activation: Arc<dyn MvRefreshConnectorActivation>,
     product: Arc<MvKeyedProductService>,
     services: MvExecutionServices,
     request: MvCommandRequest,
@@ -341,7 +342,7 @@ pub(crate) fn prepare_in(
     current_catalog: Option<String>,
     current_database: String,
     ports: IcebergMvCorePorts,
-    activation: Arc<dyn MvRefreshProviderActivation>,
+    activation: Arc<dyn MvRefreshConnectorActivation>,
     product: Arc<MvProductOperations>,
     services: MvExecutionServices,
     request: MvCommandRequest,
@@ -361,19 +362,12 @@ pub(crate) fn prepare_in(
             "system catalogs and information_schema are read-only",
         ));
     }
-    let state_store = services.state_store.clone().ok_or_else(|| {
-        CommandError::new(
-            CommandErrorKind::Rejected,
-            "MV refresh requires a configured StateStore",
-        )
-    })?;
     let capacity = execution.result_capacity().ok_or_else(|| {
         CommandError::new(
             CommandErrorKind::Rejected,
             "MV command has no original admitted Root",
         )
     })?;
-    let root = capacity.root_scope().clone();
     let origin = capacity.try_window_alias().map_err(|error| {
         CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
     })?;
@@ -396,7 +390,6 @@ pub(crate) fn prepare_in(
     })?;
     let input = Arc::new(CommandInput {
         activity: activity.registration(),
-        state_store,
         current_catalog,
         current_database,
         ports,
@@ -410,7 +403,6 @@ pub(crate) fn prepare_in(
         original: Some(MvCommandOriginal {
             activity: Some(activity),
             input,
-            root,
             origin,
             retained_health: StatementBackendHealthFailure::actual_exit_unproven(
                 "MV original action exit is unproven",
@@ -418,13 +410,13 @@ pub(crate) fn prepare_in(
             ),
             wake: Arc::new(MvWake::default()),
             io: None,
-            store: None,
             sequence: CommandSteps::new(context_for_next),
             progress_refusal: None,
             initialized: false,
             health: None,
             completion,
             performed_publication: false,
+            expiry: expiry::RefreshExpiry::default(),
             refresh_rows: None,
             refresh_proved_no_change: false,
             #[cfg(novarocks_dev_controls)]
@@ -443,6 +435,9 @@ fn original_error(
 impl MvCommandOriginal {
     fn selected_value(&self) -> Option<Result<StatementActionValue, QueryServiceError>> {
         let result = self.sequence.selected.as_ref()?;
+        if result.is_ok() && !self.expiry.done() {
+            return None;
+        }
         if result.is_ok() {
             let observed = self
                 .completion
@@ -527,7 +522,7 @@ impl MvCommandOriginal {
         if self.initialized {
             return Poll::Ready(Ok(()));
         }
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(service("MV action borrowed another original Root")));
         }
         let work = owner
@@ -535,7 +530,7 @@ impl MvCommandOriginal {
             .as_ref()
             .ok_or_else(|| service("MV action lost its original Root owner"))?;
         if self.io.is_none() {
-            let mut dependencies = self.input.state_store.blocking_dependency_facts().to_vec();
+            let mut dependencies = Vec::new();
             if !matches!(&self.input.request, MvCommandRequest::Control(_)) {
                 let catalog = self
                     .input
@@ -548,7 +543,7 @@ impl MvCommandOriginal {
                     .input
                     .ports
                     .connector_control()
-                    .acquire_current(&ConnectorInstanceId::parse(catalog).map_err(original_error)?)
+                    .acquire_current(&CatalogName::parse(catalog).map_err(original_error)?)
                     .map_err(original_error)?;
                 let write = self
                     .input
@@ -562,14 +557,6 @@ impl MvCommandOriginal {
             self.io = Some(
                 MetadataIoAdmission::for_original_source(work, dependencies)
                     .map_err(original_error)?,
-            );
-            // Install the sole original SS owner before constructing ANY weak
-            // repository request context or polling a foreign future.
-            self.store = Some(
-                self.input
-                    .state_store
-                    .for_root(self.root.clone())
-                    .map_err(QueryServiceError::from_failure_cause)?,
             );
         }
         match self.io.as_ref().unwrap().poll_progress(work, cx) {
@@ -608,10 +595,9 @@ impl MvCommandOriginal {
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         self.wake.0.register(cx.waker());
-        if let Some(result) = self.selected_value() {
-            return Poll::Ready(result);
-        }
-        if let Poll::Ready(Err(error)) = self.poll_initialize(owner, cx) {
+        if self.sequence.selected.is_none()
+            && let Poll::Ready(Err(error)) = self.poll_initialize(owner, cx)
+        {
             self.sequence.selected = Some(Err(error.into()));
         }
         if !self.initialized {
@@ -627,14 +613,16 @@ impl MvCommandOriginal {
             return Poll::Pending;
         }
         loop {
-            // Prior business Ready does not drive its Provider or tail.
+            // Prior business Ready does not drive its Connector or tail.
             // Poll each original here even while the next serial step waits;
             // ordinary Pending never gates that next step's business work.
             self.poll_retired_progress(cx);
             if self.local_health_failure().is_some() {
                 return Poll::Pending;
             }
-            let store = self.store.as_ref().unwrap();
+            if self.sequence.selected.is_some() {
+                break;
+            }
             if self
                 .sequence
                 .poll_step(
@@ -642,16 +630,27 @@ impl MvCommandOriginal {
                         step::MvStepOriginal::new(
                             self.input.clone(),
                             self.io.as_ref().unwrap().clone(),
-                            store,
                             request,
                             context,
                             self.wake.clone(),
                         )
                     },
                     |active| {
-                        active.poll_business(store, owner, cx).map(|result| {
+                        active.poll_business(owner, cx).map(|result| {
                             result.and_then(|()| {
-                                self.performed_publication |= active.performed_publication();
+                                let published = active.performed_publication();
+                                self.performed_publication |= published;
+                                if let Some(start) =
+                                    expiry::refresh_start(&self.input.request, published)
+                                {
+                                    match active.expiry_targets() {
+                                        Ok(targets) => self.expiry.decide(start, targets),
+                                        Err(error) => expiry::RefreshExpiry::missing_binding(
+                                            owner.decision().map(|decision| decision.query_id()),
+                                            &error,
+                                        ),
+                                    }
+                                }
                                 self.refresh_proved_no_change = active.refresh_proved_no_change();
                                 if let Some(rows) = active.refresh_rows() {
                                     let total = self
@@ -675,11 +674,34 @@ impl MvCommandOriginal {
             {
                 return Poll::Pending;
             }
-            if self.sequence.selected.is_some() {
-                break;
-            }
             // Earlier actual cleanup remains in retired; it is never used as
             // an admission condition for the next independent business step.
+        }
+        if matches!(&self.sequence.selected, Some(Ok(()))) {
+            let io = self
+                .io
+                .as_ref()
+                .expect("initialized MV command has original I/O");
+            let polled = self.expiry.poll_business(
+                self.input.services.connector_control.as_ref(),
+                owner.decision().map(|decision| decision.query_id()),
+                &self.sequence.context_for_next,
+                io,
+                || {
+                    owner.query_cancellation().reason().is_none()
+                        && io.health_failure().is_none()
+                        && self
+                            .sequence
+                            .retired
+                            .iter()
+                            .all(|step| step.local_health_failure().is_none())
+                },
+                cx,
+            );
+            if let Err(error) = std::task::ready!(polled) {
+                self.health = Some(error);
+                return Poll::Pending;
+            }
         }
         Poll::Ready(self.selected_value().expect("selected original MV result"))
     }
@@ -698,25 +720,19 @@ impl MvCommandOriginal {
             // same admitted child and its raw outcome remain retained.
             self.progress_refusal.get_or_insert(error);
         }
-        if let Some(store) = &self.store
-            && let Err(cause) = store.poll_progress(cx)
-        {
-            self.health.get_or_insert_with(|| {
-                StatementBackendHealthFailure::actual_exit_unproven(
-                    "MV original StateStore progress is unproven",
-                    Arc::new(cause),
-                )
-            });
-        }
     }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
-        self.poll_original_progress(cx);
-        if self.local_health_failure().is_some() {
-            return Poll::Pending;
+        if let Some(io) = &self.io
+            && let Err(error) = io.poll_actual_progress_continuing(cx)
+        {
+            self.progress_refusal.get_or_insert(error);
+        }
+        if let Some(error) = self.local_health_failure() {
+            return Poll::Ready(Err(error));
         }
         let mut pending = false;
         let mut failed = None;
@@ -733,12 +749,15 @@ impl MvCommandOriginal {
         for original in &mut self.sequence.retired {
             receive(original.poll_closed(cx));
         }
+        let expiry = self.expiry.poll_retirement(cx);
+        let expiry_pending = expiry.is_pending();
+        receive(expiry);
         if let Some(error) = failed {
-            self.health = Some(error);
-            return Poll::Pending;
+            self.health = Some(error.clone());
+            return Poll::Ready(Err(error));
         }
         // Logical inventory may remain in these same originals after their
-        // last possible domain request. Release the StateStore and MIO physical
+        // last possible domain request. Release the MIO physical
         // resources independently, while retaining the original lease/custody.
         let physical_closed = self
             .sequence
@@ -750,7 +769,7 @@ impl MvCommandOriginal {
                 .retired
                 .iter()
                 .all(step::MvStepOriginal::physical_exit_observed);
-        if pending && !physical_closed {
+        if expiry_pending || (pending && !physical_closed) {
             return Poll::Pending;
         }
         if !self.initialized
@@ -766,46 +785,32 @@ impl MvCommandOriginal {
                         "MV unstarted original withdrawal is unproven",
                         Arc::new(error),
                     ));
-                    return Poll::Pending;
+                    return Poll::Ready(Err(self.health.clone().unwrap()));
                 }
-            }
-        }
-        // No domain future or CPU creator can start another request now.
-        if let Some(store) = self.store.as_mut() {
-            store.request_close();
-            match store.poll_closed(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(cause)) => {
-                    self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                        "MV original StateStore close is unproven",
-                        Arc::new(cause),
-                    ));
-                    return Poll::Pending;
-                }
-                Poll::Ready(Ok(())) => {}
             }
         }
         if let Some(io) = &self.io {
             match io.poll_actual_quiescent_continuing(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => {
-                    self.health = Some(error);
-                    return Poll::Pending;
+                    self.health = Some(error.clone());
+                    return Poll::Ready(Err(error));
                 }
                 Poll::Ready(Ok(_)) => {}
             }
         }
         // Unknown effects retain their original evidence after the last
         // physical request exits. They do not keep local objects occupied.
+        self.expiry.release_after_io();
         self.activity.take();
         if pending {
-            Poll::Pending
+            Poll::Ready(Ok(ResidualDisposition::Retained))
         } else {
             #[cfg(novarocks_dev_controls)]
             if let Some(observation) = self.exit_observation.take() {
                 observation.observe_mv_action_actual_exit(self.observed_effect());
             }
-            Poll::Ready(Ok(()))
+            Poll::Ready(Ok(ResidualDisposition::Retired))
         }
     }
 }
@@ -850,10 +855,13 @@ impl GovernedStatementAction for MvAction {
     }
 }
 impl GovernedStatementResidual for MvResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.original.activity.is_some()
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         self.original.poll_retirement(cx)
     }
 }

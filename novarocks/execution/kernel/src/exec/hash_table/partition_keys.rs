@@ -19,6 +19,8 @@
 //! column combination and canonical numeric domains, never byte decoding or a
 //! second byte hash. Ordinary exchange keeps its original partition mapping.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::{alloc::Layout, cell::RefCell, mem::size_of, ops::Range, ptr::NonNull};
 
 use allocator_api2::alloc::{AllocError, Allocator, Global};
@@ -634,15 +636,7 @@ fn normalize_nested_selected(
         &mut opaque,
     );
     // This is one selected batch projection, not one Arrow publication per key.
-    selected_copy::preflight_primitive_vec_adoption_construction_observed(
-        &mut creation,
-        &mut |_| checkpoint(),
-    )
-    .map_err(|error| match error {
-        CopyConstructionError::Creator(cause) => cause,
-        CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
-        CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
-    })?;
+    checkpoint()?;
     let indices = arrow::array::UInt32Array::from(indices);
     selected_copy::preflight_take_construction_unified_observed(
         array.as_ref(),
@@ -1424,7 +1418,7 @@ pub(crate) fn typed_encoded_tuple_fixture(
     rows: usize,
 ) -> crate::exec::chunk::Chunk {
     use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSlotSchema};
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use std::sync::Arc;
     assert_eq!(names.len(), types.len());
     assert_eq!(slots.len(), types.len());
@@ -1453,7 +1447,7 @@ pub(crate) fn typed_encoded_tuple_fixture(
     let schema = Arc::new(ChunkSchema::try_new_typed(declared, pure).unwrap());
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("encoded tuple fixture construction"),
+        LayoutProbe::new("encoded tuple fixture construction"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();
@@ -1513,9 +1507,12 @@ pub(crate) fn variant_partition_fixture() -> (ArrayRef, FunctionValueType) {
 }
 
 #[cfg(test)]
+#[path = "partition_keys/tests.rs"]
+pub(crate) mod colocation;
+
+#[cfg(test)]
 mod tests {
     use super::*;
-    use crate::runtime::mem_tracker::MemTracker;
     use arrow::array::{
         DictionaryArray, Int32Builder, LargeStringArray, ListBuilder, StringArray, StringBuilder,
         StringViewArray, StructArray,
@@ -1528,7 +1525,7 @@ mod tests {
     fn owner() -> Box<dyn InputConstructionOwner> {
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("tuple construction"),
+            LayoutProbe::new("tuple construction"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap();
@@ -1574,7 +1571,11 @@ mod tests {
         assert_ne!(hashes[4], hashes[5]);
     }
 
-    fn hashes(array: ArrayRef, ty: FunctionValueType, selected: &[usize]) -> Vec<Option<u64>> {
+    pub(super) fn hashes(
+        array: ArrayRef,
+        ty: FunctionValueType,
+        selected: &[usize],
+    ) -> Vec<Option<u64>> {
         let len = array.len();
         let owner = owner();
         exchange_v1_hashes_observed(
@@ -1880,7 +1881,7 @@ mod tests {
             ),
         ];
         let owner = owner();
-        let state_owner = MemTracker::new_root("tuple identity bytes");
+        let state_owner = LayoutProbe::new("tuple identity bytes");
         let allocator = super::super::allocation::AggregateAllocator::new(state_owner.clone());
         let mut context = ValueConversionContext::default();
         let expected = hashes(
@@ -2042,8 +2043,8 @@ mod tests {
             &[SlotId::new(1)],
             &[FunctionValueType::new(DataType::Utf8, false)],
         );
-        let funding = MemTracker::new_root("original tuple source funding");
-        source.transfer_to(&funding);
+        let funding = LayoutProbe::new("original tuple source funding");
+        source.attach_test_source(&funding);
         let original_bytes = funding.current();
         assert!(original_bytes > 0);
         let mut context = ValueConversionContext::default();
@@ -2201,7 +2202,7 @@ mod tests {
             &|| Ok(()),
         )
         .unwrap();
-        let allocator = super::super::allocation::AggregateAllocator::new(MemTracker::new_root(
+        let allocator = super::super::allocation::AggregateAllocator::new(LayoutProbe::new(
             "actual nested tuple encoding stop",
         ));
         calls.set(0);

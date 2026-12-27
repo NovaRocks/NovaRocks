@@ -1448,10 +1448,7 @@ fn view_table_structure_refusal_precedes_publication_and_keeps_original_sources(
                 )
                 .unwrap();
             }
-            let expected = novarocks_scalar_types::owned_resources::layout::arc_layout(
-                Layout::array::<Buffer>(count).unwrap(),
-            )
-            .unwrap();
+            let expected = Layout::array::<Buffer>(count).unwrap();
             let cause = Arc::new(71);
             let mut byte_arrays = 0;
             let mut shared_tables = 0;
@@ -2090,5 +2087,35 @@ fn sole_borrow_drops_on_abort_or_refused_promotion_before_the_next_row() {
             assert_eq!(built.facts.adopted_regions, 0);
             assert_eq!(bytes(built.array.as_ref()), [Some(b"after".to_vec())]);
         }
+    }
+}
+
+#[test]
+fn committed_view_loans_and_copies_keep_inline_external_null_and_rollback_rows() {
+    for layout in [ByteLayout::BinaryView, ByteLayout::Utf8View] {
+        let mut builder = ValueBuilder::new(layout);
+        append(&mut builder, b"short");
+        append(&mut builder, b"longer-than-an-inline-view");
+        let mut allow = |_| Ok::<_, Infallible>(());
+        builder.append_null(&mut allow, &mut |_| Ok(())).unwrap();
+        builder.begin_group().unwrap();
+        append(&mut builder, b"rolled back");
+        builder
+            .rollback_group_observed(&mut |_| Ok::<_, Infallible>(()))
+            .unwrap();
+        assert!(builder.view_value(3).is_err());
+        let copy = builder
+            .copy_view_observed(&mut allow, &mut |_| Ok(()))
+            .unwrap();
+        for source in [&builder, &copy] {
+            assert_eq!(source.view_value(0).unwrap(), Some(b"short".as_slice()));
+            assert_eq!(
+                source.view_value(1).unwrap(),
+                Some(b"longer-than-an-inline-view".as_slice())
+            );
+            assert_eq!(source.view_value(2).unwrap(), None);
+        }
+        append(&mut builder, b"next");
+        assert_eq!(copy.len(), 3);
     }
 }

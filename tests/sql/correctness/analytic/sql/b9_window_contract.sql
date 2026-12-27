@@ -142,22 +142,14 @@ FROM (VALUES 1, 2, 3) t(seq)
 ORDER BY seq;
 
 -- query 14
--- @skip_result_check=true
--- @expect_error_tier=target
--- @expect_sql_code=sql.analyze.invalid_argument
--- @expect_error_at=2:31
--- @expect_error=window frame offset must be a constant integer
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT sum(seq) OVER (
     ORDER BY seq ROWS BETWEEN -(-9223372036854775808) PRECEDING AND CURRENT ROW
 )
 FROM (VALUES 1, 2, 3) t(seq);
 
 -- query 15
--- @skip_result_check=true
--- @expect_error_tier=target
--- @expect_sql_code=sql.analyze.invalid_argument
--- @expect_error_at=2:31
--- @expect_error=window frame offset must be a constant integer
+-- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT sum(seq) OVER (
     ORDER BY seq ROWS BETWEEN -9223372036854775808 / -1 PRECEDING AND CURRENT ROW
 )
@@ -181,6 +173,389 @@ SELECT count(*) AS num_rows, count(DISTINCT part_id) AS partitions,
 FROM observed;
 
 -- query 17
+SELECT bitwise_xor_agg(BIGINT '1' ORDER BY sum(x)) OVER () AS xor_value
+FROM (VALUES 1,2) t(x);
+
+-- query 18
+SELECT bitwise_xor_agg(BIGINT '1') OVER () AS xor_value
+FROM (VALUES 1,2) t(x);
+
+-- query 19
+SELECT i, bitwise_xor_agg(DISTINCT x ORDER BY i DESC) OVER
+           (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW) AS moving,
+       bitwise_xor_agg(x ORDER BY i DESC) OVER
+           (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix_xor,
+       to_hex(checksum(DISTINCT x) OVER
+           (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW)) AS digest
+FROM (VALUES (1,2),(2,3),(3,2),(4,NULL),(5,NULL)) t(i,x)
+ORDER BY i;
+
+-- query 20
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT bitwise_or_agg(x) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 21
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT bitwise_or_agg(x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 22
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT bitwise_or_agg(x) FILTER (WHERE x=1) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 23
+-- @expect_trino_error=NESTED_WINDOW,USER_ERROR
+SELECT bitwise_xor_agg(1 ORDER BY row_number() OVER ()) OVER ();
+
+-- query 24
+-- @explain_contains=WINDOW
+WITH samples AS (
+    SELECT seq AS i, IF(seq = 1, 9007199254740992e0, 9007199254740994e0) AS x
+    FROM ${case_db}.b9_mixed WHERE part_id = 1 AND subpart = 1 AND seq <= 2
+)
+SELECT i,
+       regr_slope(x,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prefix_ordered,
+       regr_slope(x,x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS prefix_plain,
+       regr_slope(x,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix_ordered,
+       regr_slope(x,x) OVER (ORDER BY i ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix_plain
+FROM samples ORDER BY i;
+
+-- query 25
+SELECT i, round(kurtosis(x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW)) AS excess
+FROM (VALUES (1,-3e76),(2,-3e76),(3,3e76),(4,3e76)) t(i,x) ORDER BY i;
+
+-- query 26
+-- @float_epsilon=1e-12
+SELECT i, geometric_mean(DISTINCT x ORDER BY x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS unique_mean,
+       geometric_mean(x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) AS all_mean
+FROM (VALUES (1,2),(2,2),(3,1)) t(i,x) ORDER BY i;
+
+-- query 27
+SELECT geometric_mean(1 ORDER BY sum(x)) OVER () AS mean_value FROM (VALUES 1,2) t(x);
+
+-- query 28
+SELECT geometric_mean(1) OVER () AS mean_value FROM (VALUES 1,2) t(x);
+
+-- query 29
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT geometric_mean(x) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 30
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT geometric_mean(x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 31
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT geometric_mean(x) FILTER (WHERE x = 1) OVER () FROM (VALUES 1,2) t(x);
+
+-- query 32
+SELECT i, element_at(multimap_agg(DISTINCT 1,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),1) AS by_position,
+       element_at(multimap_agg(DISTINCT 1,x ORDER BY x DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),1) AS by_value,
+       element_at(histogram(DISTINCT x ORDER BY x) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),2) AS twos,
+       element_at(map_union(MAP(ARRAY[i],ARRAY[x]) ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),1) AS first_value
+FROM (VALUES (1,2),(2,2),(3,1)) t(i,x)
+ORDER BY i;
+
+-- query 33
+SELECT g, element_at(multimap_agg(1,g ORDER BY sum(x)) OVER (),1) AS by_total
+FROM (VALUES (1,4),(2,1),(2,1)) t(g,x) GROUP BY g ORDER BY g;
+
+-- query 34
+SELECT i, element_at(histogram(DISTINCT x) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),2) AS twos,
+       element_at(histogram(DISTINCT x) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),3) AS threes,
+       element_at(multimap_agg(1,x ORDER BY i DESC) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND CURRENT ROW),1) AS items
+FROM (VALUES (1,2),(2,3),(3,2)) t(i,x)
+ORDER BY i;
+
+-- query 35
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT histogram(x) FILTER (WHERE x=1) OVER () FROM (VALUES 1,2) t(x);
+
+-- query 36
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT multimap_agg(1,x) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 37
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT histogram(x ORDER BY JSON '1') OVER () FROM (VALUES 1,2) t(x);
+
+-- query 38
+SELECT seq,
+       reduce_agg(seq,0,(s,v)->10*s+v,(a,b)->a+b ORDER BY seq DESC)
+           OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING) AS digits,
+       reduce_agg(seq,0,(s,v)->10*s+v,(a,b)->a+b)
+           OVER (ORDER BY seq ROWS BETWEEN CURRENT ROW AND UNBOUNDED FOLLOWING) AS suffix,
+       reduce_agg(seq,CAST('init' AS VARCHAR),
+           (s,v)->IF(v=1,CAST(NULL AS VARCHAR),IF(s IS NULL,'ok',s)),(a,b)->a)
+           OVER (ORDER BY seq ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING) AS restored
+FROM ${case_db}.b9_mixed WHERE part_id=1 AND subpart=1 ORDER BY seq;
+
+-- query 39
+-- @expect_trino_error=GENERIC_INTERNAL_ERROR,INTERNAL_ERROR
+SELECT reduce_agg(seq,CAST('init' AS VARCHAR),
+           (s,v)->IF(v=1,CAST(NULL AS VARCHAR),IF(s IS NULL,'ok','reset')),(a,b)->a)
+           OVER (ORDER BY seq ROWS UNBOUNDED PRECEDING)
+FROM ${case_db}.b9_mixed WHERE part_id=1 AND subpart=1 AND seq<=2;
+
+-- query 40
+SELECT k,x,reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) OVER(PARTITION BY k) AS total FROM (VALUES (1,2),(1,3),(2,7)) t(k,x) ORDER BY k,x;
+
+-- query 41
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) FILTER (WHERE x=1) OVER () FROM (VALUES 1,2) t(x);
+
+-- query 42
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) IGNORE NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 43
+-- @expect_trino_error=NULL_TREATMENT_NOT_ALLOWED,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b) RESPECT NULLS OVER () FROM (VALUES 1,2) t(x);
+
+-- query 44
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT reduce_agg(x,0,(s,v)->s+v,(a,b)->a+b ORDER BY JSON '1') OVER () FROM (VALUES 1) t(x);
+
+-- query 45
+SELECT reduce_agg(1,0,(s,v)->s+v,(a,b)->a+b ORDER BY sum(x)) OVER () AS grouped FROM (VALUES 1,2) t(x);
+
+-- query 46
+SELECT i, bitwise_xor_agg(x) OVER w AS bits,
+       regr_slope(CAST(x*x AS DOUBLE), CAST(i AS DOUBLE)) OVER w AS slope,
+       element_at(multimap_agg(1,x ORDER BY i DESC) OVER w, 1) AS reversed_values,
+       reduce_agg(x, BIGINT '0', (s,v) -> s+v*v, (a,b) -> a+b) OVER w AS squares
+FROM (VALUES (1,BIGINT '1'), (2,BIGINT '2'), (3,BIGINT '4')) t(i,x)
+WINDOW w AS (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING EXCLUDE CURRENT ROW)
+ORDER BY i;
+
+-- query 47
+SELECT i, first_value(v) IGNORE NULLS OVER w AS first_v,
+       last_value(v) IGNORE NULLS OVER w AS last_v,
+       nth_value(v,2) IGNORE NULLS OVER w AS second_v, count(*) OVER w AS n
+FROM (VALUES (1,1,10),(2,1,NULL),(3,2,30),(4,2,40),(5,3,50)) t(i,k,v)
+WINDOW w AS (ORDER BY k GROUPS BETWEEN 1 PRECEDING AND 1 FOLLOWING EXCLUDE GROUP)
+ORDER BY i;
+
+-- query 48
+SELECT i, count(*) OVER (ORDER BY k GROUPS BETWEEN d PRECEDING AND CURRENT ROW EXCLUDE TIES) AS n,
+       sum(k) OVER (ORDER BY k RANGE BETWEEN d PRECEDING AND CURRENT ROW EXCLUDE CURRENT ROW) AS total
+FROM (VALUES (1,1,0),(2,1,1),(3,3,1),(4,4,3),(5,4,0)) t(i,k,d)
+ORDER BY i;
+
+-- query 49
+SELECT i, array_agg(i ORDER BY i) OVER (ORDER BY k RANGE BETWEEN DOUBLE '0.5' PRECEDING AND TINYINT '1' FOLLOWING) AS members
+FROM (VALUES (1,1),(2,2),(3,NULL)) t(i,k)
+ORDER BY i;
+
+-- query 50
+SELECT d, count(*) OVER (ORDER BY d RANGE BETWEEN INTERVAL '1' MONTH PRECEDING AND CURRENT ROW) AS n
+FROM (VALUES DATE '2024-02-28', DATE '2024-02-29', DATE '2024-03-31') t(d)
+ORDER BY d;
+
+-- query 51
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT i, count(*) OVER (ORDER BY k RANGE BETWEEN INTERVAL '1' HOUR PRECEDING AND CURRENT ROW) AS n
+FROM (VALUES (1, DATE '2024-03-31')) t(i,k);
+
+-- query 52
+SELECT i, count(*) OVER (ORDER BY k DESC NULLS FIRST RANGE BETWEEN DECIMAL '1.1' PRECEDING AND DECIMAL '0.9' FOLLOWING EXCLUDE NO OTHERS) AS n
+FROM (VALUES (1,DECIMAL '1.00'),(2,DECIMAL '2.10'),(3,DECIMAL '3.00'),(4,NULL),(5,NULL)) t(i,k)
+ORDER BY i;
+
+-- query 53
+SELECT x, sum(x) OVER (ORDER BY x+1 RANGE 1 PRECEDING) AS increasing_sum,
+       sum(x) OVER (ORDER BY 4-x RANGE 1 PRECEDING) AS decreasing_sum
+FROM (VALUES 1,2,4) t(x) ORDER BY x;
+
+-- query 54
+SELECT nth_value(1,1) OVER (ROWS BETWEEN sum(x) PRECEDING AND CURRENT ROW) AS grouped FROM (VALUES 1,2) t(x);
+
+-- query 55
+SELECT nth_value(1,1) OVER (ROWS BETWEEN CURRENT ROW AND sum(x) FOLLOWING) AS grouped FROM (VALUES 1,2) t(x);
+
+-- query 56
+SELECT i, nth_value(i,0) OVER (ORDER BY i ROWS BETWEEN 1 PRECEDING AND 2 PRECEDING) AS empty_frame FROM (VALUES 1,2,3) t(i) ORDER BY i;
+
+-- query 57
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT nth_value(1,0) OVER (ROWS CURRENT ROW EXCLUDE CURRENT ROW);
+
+-- query 58
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT count(*) OVER (ORDER BY k RANGE d PRECEDING) FROM (VALUES (CAST(NULL AS INTEGER), -1)) t(k,d);
+
+-- query 59
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT count(*) OVER (ORDER BY k RANGE d PRECEDING) FROM (VALUES (CAST(NULL AS INTEGER), CAST(NULL AS INTEGER))) t(k,d);
+
+-- query 60
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT count(*) OVER (ORDER BY k RANGE nan() PRECEDING) FROM (VALUES DOUBLE '1') t(k);
+
+-- query 61
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT count(*) OVER (ROWS NULL PRECEDING);
+
+-- query 62
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT count(*) OVER (ROWS 0 FOLLOWING);
+
+-- query 63
+-- @expect_trino_error=MISSING_ORDER_BY,USER_ERROR
+SELECT count(*) OVER (GROUPS 1 PRECEDING);
+
+-- query 64
+-- @expect_trino_error=MISSING_ORDER_BY,USER_ERROR
+SELECT count(*) OVER (RANGE 1 PRECEDING);
+
+-- query 65
+-- @expect_trino_error=INVALID_ORDER_BY,USER_ERROR
+SELECT count(*) OVER (ORDER BY x, y RANGE 1 PRECEDING) FROM (VALUES (1,2)) t(x,y);
+
+-- query 66
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT nth_value(k,1) OVER (ORDER BY CAST(k AS NUMBER) RANGE 1 PRECEDING) FROM (VALUES 1,2) t(k);
+
+-- query 67
+SELECT i, count(*) OVER (GROUPS CURRENT ROW EXCLUDE TIES) AS n FROM (VALUES 1,2) t(i) ORDER BY i;
+
+-- query 68
+SELECT i, nth_value(i,1) OVER (ORDER BY i ROWS CAST(off AS DECIMAL(18,0)) PRECEDING) AS p18,
+       nth_value(i,1) OVER (ORDER BY i ROWS CAST(off AS DECIMAL(19,0)) PRECEDING) AS p19,
+       nth_value(i,1) OVER (ORDER BY i ROWS CAST(off AS DECIMAL(20,0)) PRECEDING) AS p20,
+       nth_value(i,1) OVER (ORDER BY i ROWS CAST(off AS DECIMAL(38,0)) PRECEDING) AS p38
+FROM (VALUES (1,0),(2,0),(3,1)) t(i,off) ORDER BY i;
+
+-- query 69
+SELECT i, nth_value(i,1) OVER (ORDER BY i GROUPS CAST(off AS DECIMAL(18,0)) PRECEDING) AS p18,
+       nth_value(i,1) OVER (ORDER BY i GROUPS CAST(off AS DECIMAL(19,0)) PRECEDING) AS p19,
+       nth_value(i,1) OVER (ORDER BY i GROUPS CAST(off AS DECIMAL(20,0)) PRECEDING) AS p20,
+       nth_value(i,1) OVER (ORDER BY i GROUPS CAST(off AS DECIMAL(38,0)) PRECEDING) AS p38
+FROM (VALUES (1,0),(2,0),(3,1)) t(i,off) ORDER BY i;
+
+-- query 70
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT nth_value(i,1) OVER (ORDER BY i ROWS CAST(off AS DECIMAL(38,0)) PRECEDING) FROM (VALUES (1,0),(2,NULL),(3,1)) t(i,off);
+
+-- query 71
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT nth_value(i,1) OVER (ORDER BY i ROWS CAST(off AS DECIMAL(38,0)) PRECEDING) FROM (VALUES (1,0),(2,-1),(3,1)) t(i,off);
+
+-- query 72
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT nth_value(i,1) OVER (ORDER BY i GROUPS CAST(off AS DECIMAL(38,0)) PRECEDING) FROM (VALUES (1,0),(2,NULL),(3,1)) t(i,off);
+
+-- query 73
+-- @expect_trino_error=INVALID_WINDOW_FRAME,USER_ERROR
+SELECT nth_value(i,1) OVER (ORDER BY i GROUPS CAST(off AS DECIMAL(38,0)) PRECEDING) FROM (VALUES (1,0),(2,-1),(3,1)) t(i,off);
+
+-- query 74
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k ASC NULLS FIRST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k ASC NULLS FIRST RANGE BETWEEN DOUBLE '1' PRECEDING AND DOUBLE '1' FOLLOWING) ORDER BY i;
+
+-- query 75
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k ASC NULLS FIRST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k ASC NULLS FIRST RANGE BETWEEN infinity() PRECEDING AND infinity() FOLLOWING) ORDER BY i;
+
+-- query 76
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k ASC NULLS LAST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k ASC NULLS LAST RANGE BETWEEN DOUBLE '1' PRECEDING AND DOUBLE '1' FOLLOWING) ORDER BY i;
+
+-- query 77
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k ASC NULLS LAST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k ASC NULLS LAST RANGE BETWEEN infinity() PRECEDING AND infinity() FOLLOWING) ORDER BY i;
+
+-- query 78
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k DESC NULLS FIRST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k DESC NULLS FIRST RANGE BETWEEN DOUBLE '1' PRECEDING AND DOUBLE '1' FOLLOWING) ORDER BY i;
+
+-- query 79
+-- @expect_trino_error=INVALID_FUNCTION_ARGUMENT,USER_ERROR
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k DESC NULLS FIRST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k DESC NULLS FIRST RANGE BETWEEN infinity() PRECEDING AND infinity() FOLLOWING) ORDER BY i;
+
+-- query 80
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k DESC NULLS LAST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k DESC NULLS LAST RANGE BETWEEN DOUBLE '1' PRECEDING AND DOUBLE '1' FOLLOWING) ORDER BY i;
+
+-- query 81
+SELECT i,count(*) OVER w AS range_n, count(*) OVER (ORDER BY k DESC NULLS LAST GROUPS CURRENT ROW EXCLUDE TIES) AS ties_n
+FROM (VALUES (1,NULL),(2,DOUBLE '-0.0'),(3,DOUBLE '0.0'),(4,nan()),(5,-infinity()),(6,infinity()),(7,DOUBLE '3')) t(i,k)
+WINDOW w AS (ORDER BY k DESC NULLS LAST RANGE BETWEEN infinity() PRECEDING AND infinity() FOLLOWING) ORDER BY i;
+
+-- query 82
+-- @explain_contains=WINDOW
+-- @statement_detail=scope=output,node=scan,metric=outputPositions,distinctBe>=2
+-- Every peer run spans the six physical source partitions.
+WITH observed AS (
+    SELECT subpart, seq,
+           count(*) OVER (PARTITION BY subpart ORDER BY seq
+               GROUPS BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE TIES) AS retained,
+           count(*) OVER (PARTITION BY subpart ORDER BY seq
+               RANGE BETWEEN 1 PRECEDING AND CURRENT ROW EXCLUDE GROUP) AS prior_rows
+    FROM ${case_db}.b9_mixed
+)
+SELECT count(*) AS num_rows, bool_and(retained = IF(seq = 1,1,7) AND prior_rows = IF(seq = 1,0,6)) AS verified
+FROM observed;
+
+-- query 83
+SELECT i, sum(i) OVER (ORDER BY i ROWS BETWEEN UNBOUNDED PRECEDING AND UNBOUNDED FOLLOWING
+                       EXCLUDE CURRENT ROW) AS others_sum
+FROM (VALUES 1,2,4,8,16,32) t(i) ORDER BY i;
+
+-- query 84
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT i FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m) ORDER BY m;
+
+-- query 85
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT rank() OVER (ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 86
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT count(*) OVER (PARTITION BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 87
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT i FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m) ORDER BY ARRAY[m];
+
+-- query 88
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT array_agg(i ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 89
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT array_agg(i ORDER BY m) OVER () FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 90
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT listagg('a', ',') WITHIN GROUP (ORDER BY m) FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 91
+-- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
+SELECT listagg('a', ',') WITHIN GROUP (ORDER BY m) OVER () FROM (VALUES (1,MAP(ARRAY[1,2],ARRAY[3,4]))) t(i,m);
+
+-- query 92
+-- The 2731st peer group occupies rows 8191..8193 in the global order.
+-- Add a unique suffix only to LAG, so the peer rank stays equal across pages.
+WITH observed AS (
+    SELECT part_id, subpart, seq,
+           rank() OVER (ORDER BY part_id, subpart) AS peer_rank,
+           lag(seq) OVER (ORDER BY part_id, subpart, seq) AS prior_seq
+    FROM ${case_db}.b9_mixed
+)
+SELECT subpart, seq, peer_rank, prior_seq
+FROM observed
+WHERE part_id = 2 AND subpart IN (1365, 1366)
+ORDER BY subpart, seq;
+
+-- query 93
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.b9_mixed;

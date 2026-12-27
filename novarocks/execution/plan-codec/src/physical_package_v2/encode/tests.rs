@@ -16,12 +16,12 @@
 // under the License.
 
 use super::*;
+use crate::physical_package_v2::connector_sources::tests::checked_read;
 use crate::physical_package_v2::definition_sources::tests::{
     change_stream_packages, cv_package, repeated_change_stream_packages, rich_package,
     writer_constant_package,
 };
 use crate::physical_package_v2::prepare_package_wire_in;
-use crate::physical_package_v2::provider_sources::tests::checked_read;
 
 use crate::resource_preflight_v2::{DecodeProjectionLimits, FragmentDecodeResourceModel};
 use std::sync::Mutex;
@@ -95,7 +95,6 @@ fn whole_sender_emits_every_component_of_actual_checked_packages() {
         assert_eq!(out.plan_version.len(), 16, "{name}");
         assert!(out.types.is_some(), "{name}");
         assert!(out.calls.is_some(), "{name}");
-        assert!(out.pruning.is_some(), "{name}");
         assert!(out.parameters.is_some(), "{name}");
         assert!(out.cuts.is_some(), "{name}");
         assert!(
@@ -143,7 +142,6 @@ fn whole_sender_emits_every_component_of_actual_checked_packages() {
         );
         assert_eq!(out.scans.len(), package.scans().len(), "{name}");
         assert_eq!(out.writes.len(), package.writes().len(), "{name}");
-        assert_eq!(out.annotations.len(), package.annotations().len(), "{name}");
     }
 }
 
@@ -193,7 +191,7 @@ fn whole_sender_preserves_original_control() {
 
 #[test]
 fn whole_package_preserves_declared_keyed_assertion_violation() {
-    use crate::physical_package_v2::{decode_fragment_package, test_support};
+    use crate::physical_package_v2::{decode_fragment_package, testkit};
     use novarocks_failure_types::sql_reason;
     let control = Control::default();
     let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
@@ -245,7 +243,7 @@ fn whole_package_preserves_declared_keyed_assertion_violation() {
         let decoded = decode_fragment_package(
             &wire.encode_to_vec(),
             &model,
-            &test_support::decode_limits(),
+            &testkit::decode_limits(),
             &control,
         )
         .unwrap();
@@ -257,7 +255,7 @@ fn whole_package_preserves_declared_keyed_assertion_violation() {
         let roundtrip = decode_fragment_package(
             &encoded.encode_to_vec(),
             &model,
-            &test_support::decode_limits(),
+            &testkit::decode_limits(),
             &control,
         )
         .unwrap();

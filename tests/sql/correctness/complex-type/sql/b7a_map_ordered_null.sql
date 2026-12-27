@@ -48,3 +48,15 @@ FROM ${case_db}.b7a_map_order WHERE id = 1;
 
 -- query 5
 SELECT element_at(MAP(ARRAY[ARRAY[3, 4]], ARRAY[1]), ARRAY[1, NULL]) AS absent_value;
+
+-- query 6
+SELECT cardinality(ARRAY[1,NULL,3]) AS n, cardinality(CAST(ARRAY[] AS ARRAY(INTEGER))) AS e, cardinality(CAST(NULL AS ARRAY(INTEGER))) AS z;
+
+-- query 7
+SELECT cardinality(m) AS n, map_entries(m) AS entries
+FROM (VALUES (MAP(ARRAY[2,1],ARRAY['b',NULL]))) AS t(m);
+
+-- query 8
+SELECT cardinality(m) AS n, map_entries(m) AS entries
+FROM (VALUES (CAST(map() AS MAP(INTEGER,VARCHAR))), (CAST(NULL AS MAP(INTEGER,VARCHAR)))) AS t(m)
+ORDER BY n NULLS LAST;

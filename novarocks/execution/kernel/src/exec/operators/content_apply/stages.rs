@@ -40,18 +40,18 @@ use crate::{
         operators::{
             compiled_expression::RuntimeKernelControl,
             hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory,
-            local_exchanger::LocalExchanger,
+            local_exchange::LocalExchange,
             logical_change_summary::{SummaryUnitObligation, TaskSummaryState},
         },
         pipeline::{
             driver_step::DriverStep,
             input::PreparedInput,
             operator::{
-                ConstructionFailure, InputConstructionFactory, InputConstructionOwner,
+                ConstructionFailure, ExitReason, InputConstructionFactory, InputConstructionOwner,
                 InputEncodingPolicy, Operator, OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
-            shape::{ControlStep, Source, SourceKernel, Transform, TransformKernel},
+            shape::{ControlStep, Source, SourceDrain, SourceKernel, Transform, TransformKernel},
             step::{NextStep, StepResult, WaitFact, WaitReason},
         },
         shared_stage::{
@@ -61,7 +61,6 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker,
         observable::Observable,
         runtime_state::{RuntimeErrorState, RuntimeState},
     },
@@ -74,9 +73,9 @@ pub(crate) struct ContentApplyStages {
     program: Arc<LocalProgram>,
     node: ProgramNodeId,
     participants: StageParticipants,
-    handoff: Arc<LocalExchanger>,
+    handoff: Arc<LocalExchange>,
     summary: TaskSummaryState,
-    tracker: Arc<MemTracker>,
+
     output_rows: NonZeroUsize,
     error: Arc<RuntimeErrorState>,
     demand_producer: Option<WorkerRuntimeFilterProducerFactory>,
@@ -96,9 +95,9 @@ impl ContentApplyStages {
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
         participants: StageParticipants,
-        handoff: Arc<LocalExchanger>,
+        handoff: Arc<LocalExchange>,
         summary: TaskSummaryState,
-        tracker: Arc<MemTracker>,
+
         output_rows: NonZeroU32,
         error: Arc<RuntimeErrorState>,
     ) -> Self {
@@ -108,7 +107,7 @@ impl ContentApplyStages {
             participants,
             handoff,
             summary,
-            tracker,
+
             output_rows: output_rows.try_into().expect("u32 fits the supported host"),
             error,
             demand_producer: None,
@@ -226,18 +225,18 @@ impl ContentApplyPhase {
     }
 }
 
-pub(crate) struct ContentApplyFactory {
+pub(crate) struct ContentOperatorFactory {
     stages: Arc<ContentApplyStages>,
     phase: ContentApplyPhase,
 }
 
-impl ContentApplyFactory {
+impl ContentOperatorFactory {
     pub(crate) fn new(stages: Arc<ContentApplyStages>, phase: ContentApplyPhase) -> Self {
         Self { stages, phase }
     }
 }
 
-impl OperatorFactory for ContentApplyFactory {
+impl OperatorFactory for ContentOperatorFactory {
     fn name(&self) -> &str {
         self.phase.name()
     }
@@ -311,7 +310,7 @@ impl Host {
     fn work<'a>(&'a self, owner: &'a dyn InputConstructionOwner) -> ExecutionResult<BulkWork<'a>> {
         Ok(BulkWork {
             owner,
-            allocator: AggregateAllocator::new(self.stages.tracker.clone()),
+            allocator: AggregateAllocator(crate::runtime::tracked_state_allocator::ordinary_host()),
             host: self
                 .control
                 .allocator()
@@ -361,7 +360,6 @@ struct ContentOperator {
     host: Host,
     state: State,
     normal: bool,
-    exited: bool,
 }
 
 impl InputEncodingPolicy for ContentOperator {}
@@ -393,9 +391,9 @@ impl ContentOperator {
                 State::Tail { unit, tail: None }
             }
         };
-        let mut control =
+        let control =
             RuntimeKernelControl::new(stages.error.clone()).at_expression_node(stages.node);
-        control.bind_mem_tracker(stages.tracker.clone());
+
         Self {
             name: format!("{} (node={})", phase.name(), stages.node.index()),
             host: Host {
@@ -409,7 +407,6 @@ impl ContentOperator {
             },
             state,
             normal: false,
-            exited: false,
         }
     }
 
@@ -423,10 +420,6 @@ impl ContentOperator {
     }
 
     fn retire(&mut self) -> ExecutionResult<()> {
-        if self.exited {
-            return Ok(());
-        }
-        self.exited = true;
         // Record the Task's existing failure before dropping any pending unit
         // or graph cursor that can report an abandonment.
         let outcome = (|| {
@@ -538,11 +531,7 @@ impl OperatorLifecycle for ContentOperator {
         Ok(())
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.retire()
-    }
-
-    fn close(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.retire()
     }
 }
@@ -589,7 +578,7 @@ impl TransformKernel for ContentOperator {
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
         let result = (|| {
-            let input = input.into_uncovered_chunk()?;
+            let input = input.into_chunk();
             let rows = input.len() as u64;
             let next = match &mut self.state {
                 State::Capture { writer, weights } => {
@@ -669,6 +658,23 @@ fn wait(observable: Arc<Observable>, generation: u64) -> StepResult {
 }
 
 impl SourceKernel for ContentOperator {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        Ok(match &self.state {
+            // Finalization only advances the captured build and its demand.
+            State::Finalize(_) => SourceDrain::Settle,
+            // The last handoff page must transfer before the original tail
+            // can finish its summary unit. Do not request a new insertion page.
+            State::Tail {
+                tail: Some(tail), ..
+            } if tail.counts().is_some() => SourceDrain::Settle,
+            State::Tail { tail: Some(_), .. } if self.host.stages.spec()?.verify_only => {
+                SourceDrain::Settle
+            }
+            State::Tail { .. } => SourceDrain::Intake,
+            _ => return Err(contract("content stage is not an independent source")),
+        })
+    }
+
     fn control_observable(&self) -> Option<Arc<Observable>> {
         TransformKernel::control_observable(self)
     }

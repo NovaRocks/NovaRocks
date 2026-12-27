@@ -1,0 +1,15 @@
+-- query 7
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+k	NULL	100.0	0.0	NULL	0	99
+payload	NULL	1000.0	0.0	NULL	1	1000
+tag	NULL	1.0	0.0	NULL	0	0
+NULL	NULL	NULL	NULL	1000.0	NULL	NULL
+
+-- query 17
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+k	NULL	120.0	0.0	NULL	0	119
+payload	NULL	1020.0	0.0	NULL	1	1020
+tag	NULL	2.0	0.0	NULL	0	3
+NULL	NULL	NULL	NULL	1220.0	NULL	NULL

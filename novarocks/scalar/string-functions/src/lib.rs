@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod regexp;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBundleContributor,
     FunctionCatalogError, FunctionFailureBehavior,
@@ -51,6 +52,16 @@ impl FunctionBundleContributor for StringFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        regexp::register(builder)?;
+        let signature =
+            Signature::variadic(vec![TypeSpec::Utf8, TypeSpec::AnyType], TypeSpec::Utf8);
+        let id =
+            novarocks_functions::authoring::scalar_overload_id("format", &signature.canonical())
+                .expect("valid format signature");
+        builder.register_name_diagnostic(
+            "format",
+            novarocks_functions::NameDiagnostic::UnavailableSignature(id),
+        )?;
         builder.register_partial_scalar("string-functions", reverse::definition()?)?;
         builder.register_partial_scalar("string-functions", split::definition()?)?;
         split_to_map::register(builder)?;
@@ -73,18 +84,13 @@ fn fixed() -> TypeSpec {
 
 struct Profile {
     name: &'static str,
-    support_version: &'static str,
     implementation_id: PureImplementationId,
 }
 
 impl Profile {
-    fn new(
-        name: &'static str,
-        support_version: &'static str,
-    ) -> Result<Self, FunctionCatalogError> {
+    fn new(name: &'static str) -> Result<Self, FunctionCatalogError> {
         Ok(Self {
             name,
-            support_version,
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v1"
             ))?,
@@ -99,6 +105,8 @@ impl Profile {
         body: impl RowFunction,
     ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(args, result),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,
@@ -111,9 +119,9 @@ impl Profile {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: self.implementation_id.clone(),
-            support_version: self.support_version,
             result_type: Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: true })),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(body)),
         }

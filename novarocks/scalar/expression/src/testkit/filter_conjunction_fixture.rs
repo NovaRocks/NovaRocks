@@ -29,10 +29,9 @@ use arrow::{
     datatypes::{DataType, Field, Schema},
     record_batch::RecordBatch,
 };
-use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, UnitLimits, ValueId,
+    BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_functions::FunctionArgument;
 use novarocks_functions::KernelEvaluationControl;
@@ -134,17 +133,25 @@ fn cast(
 }
 
 fn comparison(
+    functions: &PureEngineFunctionCatalog,
     draft: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
     left: ExprId,
     op: OperatorFunction,
     right: ExprId,
 ) -> ExprId {
-    crate::testkit::claim_author::add_catalogue_predicate(draft, pools, op, vec![left, right])
-        .unwrap()
+    crate::testkit::claim_author::add_catalogue_predicate(
+        functions,
+        draft,
+        pools,
+        op,
+        vec![left, right],
+    )
+    .unwrap()
 }
 
 fn count_eq_zero(
+    functions: &PureEngineFunctionCatalog,
     draft: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
     count: &(ValueId, FunctionValueType),
@@ -159,7 +166,14 @@ fn count_eq_zero(
         FunctionValueType::new(DataType::Int64, false),
         TrinoCastMode::Implicit,
     );
-    comparison(draft, pools, left, OperatorFunction::Equal, right)
+    comparison(
+        functions,
+        draft,
+        pools,
+        left,
+        OperatorFunction::Equal,
+        right,
+    )
 }
 
 fn present_date(draft: &mut BoundExprSetBuilder, max: &(ValueId, FunctionValueType)) -> ExprId {
@@ -239,14 +253,18 @@ fn rand_lt_half(
         FunctionValueType::new(DataType::Float64, false),
         TrinoCastMode::Implicit,
     );
-    comparison(draft, pools, random, OperatorFunction::LessThan, half)
+    comparison(
+        functions,
+        draft,
+        pools,
+        random,
+        OperatorFunction::LessThan,
+        half,
+    )
 }
 
-pub fn fixture(shape: FilterShape) -> Fixture {
-    let catalog = installed_builtin_owner_catalogue();
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    });
+pub fn fixture(catalog: PureEngineFunctionCatalog, shape: FilterShape) -> Fixture {
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let mut authors = BTreeMap::new();
 
@@ -266,12 +284,12 @@ pub fn fixture(shape: FilterShape) -> Fixture {
     };
     let first = match shape {
         FilterShape::TwoCounts | FilterShape::CountAndRandom => {
-            count_eq_zero(&mut draft, &mut constants, &values[0])
+            count_eq_zero(&catalog, &mut draft, &mut constants, &values[0])
         }
         FilterShape::DateAndRandom => present_date(&mut draft, &values[0]),
     };
     let second = match shape {
-        FilterShape::TwoCounts => count_eq_zero(&mut draft, &mut constants, &values[1]),
+        FilterShape::TwoCounts => count_eq_zero(&catalog, &mut draft, &mut constants, &values[1]),
         FilterShape::CountAndRandom | FilterShape::DateAndRandom => {
             rand_lt_half(&mut draft, &mut constants, &mut authors, &catalog)
         }
@@ -297,34 +315,7 @@ pub fn fixture(shape: FilterShape) -> Fixture {
             })
             .collect::<Vec<_>>(),
     ));
-    let scope = fixture_scope(&port, schema);
-    let parameters = SemanticParameters::default();
-    register_call_requests(&mut draft, &authors, &mut constants);
-    let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
-    declare_call_controls(&mut draft, &catalog, &constants, &parameters, &mut work);
-    let sealed = draft.seal(vec![port], &mut work).unwrap();
-    let unit = finish_unit(
-        &catalog,
-        sealed,
-        &authors,
-        &constants,
-        &parameters,
-        &mut work,
-    );
-    work.finish().unwrap();
-    let unit = compile_fixture_unit(
-        &unit,
-        EvaluationEnvironment {
-            constants: &constants,
-            parameters: &parameters,
-        },
-        ScopeLayouts {
-            ports: std::slice::from_ref(&scope),
-            all_ports: Some(&scope),
-        },
-        POLICY,
-        &catalog,
-    );
+    let unit = compile_filter(catalog, draft, constants, authors, port, schema);
     for root in roots {
         let root = unit.root(root).unwrap();
         let occurrence = &unit.control_flow().uses()[&root.use_id];
@@ -363,4 +354,118 @@ pub fn bits(array: &ArrayRef) -> Vec<Option<bool>> {
 pub fn group(f: &Fixture) -> CompiledFilterConjunctionInstance {
     let roots = f.roots.map(|root| (f.unit.clone(), root));
     CompiledFilterConjunctionInstance::try_new_with_allocator(&roots, &Control, None).unwrap()
+}
+
+fn compile_filter(
+    catalog: PureEngineFunctionCatalog,
+    mut draft: BoundExprSetBuilder,
+    mut constants: ConstantPools,
+    authors: BTreeMap<ExprId, ClaimAuthor>,
+    port: ExprPort,
+    schema: Arc<Schema>,
+) -> Arc<CompiledExprSet> {
+    let scope = fixture_scope(&port, schema);
+    let parameters = SemanticParameters::default();
+    register_call_requests(&mut draft, &authors, &mut constants);
+    let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap();
+    declare_call_controls(&mut draft, &catalog, &constants, &parameters, &mut work);
+    let sealed = draft.seal(vec![port], &mut work).unwrap();
+    let unit = finish_unit(
+        &catalog,
+        sealed,
+        &authors,
+        &constants,
+        &parameters,
+        &mut work,
+    );
+    work.finish().unwrap();
+    compile_fixture_unit(
+        &unit,
+        EvaluationEnvironment {
+            constants: &constants,
+            parameters: &parameters,
+        },
+        ScopeLayouts {
+            ports: std::slice::from_ref(&scope),
+            all_ports: Some(&scope),
+        },
+        POLICY,
+        &catalog,
+    )
+}
+
+pub enum Predicate<'a> {
+    Present(usize),
+    AllPresent(&'a [usize]),
+    PresentDate(usize),
+    NestedPresence(usize, usize),
+}
+
+/// Each predicate is a separate TruthOnly root in the given input order.
+pub fn presence_roots(
+    catalog: PureEngineFunctionCatalog,
+    types: &[FunctionValueType],
+    predicates: &[Predicate<'_>],
+) -> Vec<(Arc<CompiledExprSet>, RootOrdinal)> {
+    let mut draft = BoundExprSetBuilder::new();
+    let port = ExprPort {
+        values: types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| (ValueId::new(i as u32), ty.clone()))
+            .collect(),
+    };
+    let schema = Arc::new(Schema::new(
+        types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| Field::new(format!("c{i}"), ty.data_type().clone(), ty.nullable()))
+            .collect::<Vec<_>>(),
+    ));
+    let boolean = FunctionValueType::new(DataType::Boolean, false);
+    let present = |draft: &mut BoundExprSetBuilder, i: usize, depth: usize| {
+        let (id, ty) = &port.values[i];
+        let mut expr = draft.add(None, ty.clone(), ExprKind::input(*id)).unwrap();
+        for _ in 0..depth {
+            expr = draft
+                .add(
+                    None,
+                    boolean.clone(),
+                    ExprKind::IsNull {
+                        expr,
+                        negated: true,
+                    },
+                )
+                .unwrap();
+        }
+        expr
+    };
+    let roots: Vec<_> = predicates
+        .iter()
+        .map(|predicate| {
+            let expr = match *predicate {
+                Predicate::Present(i) => present(&mut draft, i, 1),
+                Predicate::NestedPresence(i, depth) => present(&mut draft, i, depth),
+                Predicate::PresentDate(i) => present_date(&mut draft, &port.values[i]),
+                Predicate::AllPresent(columns) => {
+                    let args = columns.iter().map(|&i| present(&mut draft, i, 1)).collect();
+                    draft
+                        .add(None, boolean.clone(), ExprKind::Conjunction { args })
+                        .unwrap()
+                }
+            };
+            draft
+                .root(expr, EvaluationDemand::TruthOnly, RootScope::Port(0))
+                .unwrap()
+        })
+        .collect();
+    let unit = compile_filter(
+        catalog,
+        draft,
+        ConstantPools::empty(),
+        BTreeMap::new(),
+        port,
+        schema,
+    );
+    roots.into_iter().map(|root| (unit.clone(), root)).collect()
 }

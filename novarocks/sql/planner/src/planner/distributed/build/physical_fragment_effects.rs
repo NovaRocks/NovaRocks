@@ -27,7 +27,7 @@ use novarocks_physical_plan::{
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy,
-    MAX_CONTROL_USE_REFERENCES, PureCompileControl, SemanticParameterRef, SemanticParameters,
+    PureCompileControl, SemanticParameterRef, SemanticParameters,
 };
 
 use super::{
@@ -212,9 +212,6 @@ fn compose_fragment_effects_observed(
                 ));
             }
         }
-        if input.relational_scopes.len() > MAX_CONTROL_USE_REFERENCES {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         // Validate exact relational scope coverage against the original call
         // grammar before preparing any expression or relational owner.
         let mut relational_count = 0usize;
@@ -264,7 +261,6 @@ fn compose_fragment_effects_observed(
             }
             relational_count = relational_count
                 .checked_add(1)
-                .filter(|&count| count <= MAX_CONTROL_USE_REFERENCES)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             work.step()?;
             Ok(())
@@ -329,11 +325,8 @@ fn compose_fragment_effects_observed(
                                 source,
                                 work,
                             )?;
-                            let request = author_physical_window_request_from_journal_observed(
-                                &entry,
-                                input.constants,
-                                work,
-                            )?;
+                            let request =
+                                author_physical_window_request_from_journal_observed(&entry, work)?;
                             let same = request.captured_decimal_overflow_policy()
                                 == Some(scope.decimal_overflow_policy);
                             work.step()?;
@@ -486,7 +479,7 @@ fn compose_fragment_effects_observed(
                                 work,
                             )?;
                             match entry.phase() {
-                                AggregatePhase::Single | AggregatePhase::Partial { .. } => {
+                                AggregatePhase::Single | AggregatePhase::Partial => {
                                     let request = author_physical_aggregate_update_request_from_journal_observed(
                                         &entry, work,
                                     )?;
@@ -508,8 +501,7 @@ fn compose_fragment_effects_observed(
                                     )?
                                     .frozen
                                 }
-                                AggregatePhase::Intermediate { .. }
-                                | AggregatePhase::Final { .. } => {
+                                AggregatePhase::Intermediate | AggregatePhase::Final => {
                                     let request = author_physical_aggregate_merge_request_observed(
                                         &entry, work,
                                     )?;
@@ -602,8 +594,7 @@ pub(super) fn aggregate_source(
 }
 
 #[cfg(test)]
-#[path = "physical_fragment_sql_aggregate_tests.rs"]
-mod sql_aggregate_tests;
+mod tests;
 
 /// Writer calls loan actual Value channels and cannot be converted to ordinary
 /// aggregate calls or expression-based argument roots.
@@ -628,11 +619,3 @@ pub(super) fn writer_source(
         "Writer site has no original ordered call",
     ))
 }
-
-#[cfg(test)]
-#[path = "physical_fragment_sql_writer_tests.rs"]
-mod sql_writer_tests;
-
-#[cfg(test)]
-#[path = "physical_fragment_sql_call_tests.rs"]
-mod sql_call_tests;

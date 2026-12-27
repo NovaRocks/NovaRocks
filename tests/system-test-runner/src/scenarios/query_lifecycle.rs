@@ -5,6 +5,7 @@ use super::trino_protocol::{
 };
 use crate::actors::sql::{self, SqlSession, StatementFailure, StatementResult, TrinoValue};
 use crate::actors::trino_protocol::{QueryDetails, RawResponse, TrinoClient};
+use crate::failures::{self, Source};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use crate::scenarios::task_evidence;
@@ -26,10 +27,13 @@ use std::time::{Duration, Instant};
 use crate::scenarios::sql_execution_controls::{SelectedStatement, SqlIntentOwner, StatementSpec};
 
 mod coordinator_crash;
+mod data_outage;
 mod distributed_limit;
 mod limit_zero;
+mod root_data_outage;
 pub(super) mod single_attempt;
 mod task_protocol_fences;
+mod unreachable_peer;
 mod worker_partition;
 
 const REQUIRED_BACKENDS: usize = 3;
@@ -79,6 +83,9 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(QueryTimeout),
         Box::new(NoEffectReadAfterBackendExit::default()),
         Box::new(worker_partition::LiveWorkerPartition::default()),
+        Box::new(data_outage::DataOutage::default()),
+        Box::new(root_data_outage::RootDataOutage::default()),
+        Box::new(unreachable_peer::UnreachablePeerLocalExit::default()),
         Box::new(limit_zero::LimitZeroUnknownSender::default()),
         Box::new(distributed_limit::DistributedLimitStages::default()),
         Box::new(task_protocol_fences::CreateRejectedAfterApply::default()),
@@ -176,13 +183,12 @@ impl DistributedBaseline {
             let query = (|| -> Result<()> {
                 let mut session =
                     SqlSession::new(peer.sql_user(), peer.runtime().fe_trino_port, deadline)?;
-                for level in ["package", "wipe"] {
-                    let sql = format!(
-                        "CALL test_control_probe.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.mv', level => '{level}')"
-                    );
-                    let case = format!("binary CALL {level}");
+                {
+                    // Resolve catalog access first so the CALL reaches the test authorization check.
+                    let sql = "CALL default_catalog.system.novarocks_imv_stateless_rebuild(\"table\" => 'ns.mv', level => 'package')";
+                    let case = "binary CALL package";
                     context.action(format!("ordinary baseline CASE={case} starting"));
-                    match session.execute_observed(&sql, |phase, trace| {
+                    match session.execute_observed(sql, |phase, trace| {
                         eprintln!("ordinary baseline CASE={case} phase={phase} trace={trace:?}");
                     }) {
                         Err(StatementFailure::Trino(error)) => {
@@ -202,7 +208,7 @@ impl DistributedBaseline {
                                 "CASE={case}: binary test-only CALL did not return a public SQL error"
                             )));
                         }
-                        Ok(_) => bail!("binary artifact accepted test-only {level} CALL"),
+                        Ok(_) => bail!("binary artifact accepted test-only package CALL"),
                     }
                 }
                 for ordinal in ["binary first", "binary second", "binary third"] {
@@ -213,7 +219,8 @@ impl DistributedBaseline {
                                 "ordinary baseline CASE={ordinal} SELECT phase={phase} trace={trace:?}"
                             );
                         })
-                        .with_context(|| format!("CASE={ordinal} SELECT"))?;
+                        .with_context(|| format!("CASE={ordinal} SELECT"))
+                        .map_err(|error| Source::Service.at("peer-select").attach(error))?;
                     assert_baseline_rows(&result, ordinal)?;
                 }
                 Ok(())
@@ -221,22 +228,15 @@ impl DistributedBaseline {
             let convergence = peer
                 .await_query_execution_resource_convergence(&baseline, deadline)
                 .context("await binary baseline public query-resource convergence");
-            match (query, convergence) {
-                (Ok(()), Ok(())) => {
-                    ensure!(
-                        Instant::now() < deadline,
-                        "ordinary baseline original deadline expired before resource convergence completed"
-                    );
-                    context.action(
-                        "ordinary artifact rejected package/wipe CALL through public SQL errors, then returned [1, 2] for all three baseline queries; all original statements reached terminal pages and query resources converged",
-                    );
-                    Ok(())
-                }
-                (Err(primary), Err(cleanup)) => {
-                    bail!("{primary:#}; binary baseline resource convergence: {cleanup:#}")
-                }
-                (Err(error), _) | (_, Err(error)) => Err(error),
-            }
+            failures::combine(
+                query,
+                convergence,
+                Source::Cleanup.at("binary baseline resource convergence"),
+            )?;
+            crate::scenario::check_scenario_deadline(deadline)
+                .map_err(|error| Source::Timeout.at("peer-convergence").attach(error))?;
+            context.action("ordinary artifact rejected the package CALL and returned [1, 2] three times with resource convergence");
+            Ok(())
         })();
         if primary.is_err() {
             peer.retain_runtime_artifacts();
@@ -284,16 +284,13 @@ impl DistributedBaseline {
                 eprintln!("ordinary baseline role-log artifact capture failed: {error:#}");
             }
         }
-        match (primary, cleanup) {
-            (Ok(()), Ok(())) => {
-                context.action("binary baseline peer roles actually stopped and reaped");
-                Ok(())
-            }
-            (Err(primary), Err(cleanup)) => {
-                bail!("{primary:#}; binary baseline peer shutdown: {cleanup:#}")
-            }
-            (Err(error), _) | (_, Err(error)) => Err(error),
-        }
+        failures::combine(
+            primary,
+            cleanup,
+            Source::Cleanup.at("binary baseline peer shutdown"),
+        )?;
+        context.action("binary baseline peer roles actually stopped and reaped");
+        Ok(())
     }
 }
 
@@ -351,7 +348,8 @@ impl Scenario for DistributedBaseline {
             unreachable!("exactly three selected baseline statements")
         };
         let snapshots = [first, second, third];
-        assert_process_attribution(&snapshots)?;
+        assert_process_attribution(&snapshots)
+            .map_err(|e| Source::Assertion.at("attribution").attach(e))?;
         assert_process_attribution_diagnostics(context, &snapshots)?;
         context.action(format!(
             "verified three terminal snapshots share namespace=0x{:016x}, use consecutive sequence {}, {}, {}, and attempt=1",
@@ -362,6 +360,7 @@ impl Scenario for DistributedBaseline {
         ));
 
         await_resource_convergence(context, &baseline)
+            .map_err(|e| Source::Cleanup.at("resource convergence").attach(e))
     }
 }
 
@@ -964,7 +963,7 @@ impl AbandonmentRun {
             .into_iter()
             .flat_map(query_detail_tasks)
             .filter_map(|task| {
-                let worker = task["backendProcessId"].as_str()?;
+                let worker = task["workerProcessId"].as_str()?;
                 let task_id = task["taskId"].as_u64()?;
                 (task_id != 0 && task["acceptance"] == "accepted").then_some((worker, task_id))
             })
@@ -1028,7 +1027,7 @@ impl AbandonmentRun {
                 query_sent,
                 Instant::now(),
                 json!({
-                    "query_id": details.id(), "task_id": task_id, "backend_process_id": worker,
+                    "query_id": details.id(), "task_id": task_id, "worker_process_id": worker,
                     "backend_index": index, "baseline_active_tasks": before, "active_tasks": active,
                 }),
             );
@@ -1439,11 +1438,14 @@ pub(super) fn resource_snapshot(
 }
 
 fn assert_baseline_rows(result: &StatementResult, ordinal: &str) -> Result<()> {
-    ensure!(
-        sql::integer_column(result)? == [1, 2],
-        "{ordinal} distributed baseline returned unexpected rows: {:?}",
-        result.rows
-    );
+    if sql::integer_column(result)? != [1, 2] {
+        return Err(Source::Assertion
+            .at("baseline-rows")
+            .attach(anyhow::anyhow!(
+                "{ordinal} distributed baseline returned unexpected rows: {:?}",
+                result.rows
+            )));
+    }
     Ok(())
 }
 
@@ -1453,10 +1455,10 @@ fn run_observed_baseline(
     selected: &SelectedStatement,
     ordinal: &str,
 ) -> Result<QueryLifecycleStructuredSnapshot> {
-    use super::paimon::scan_statement_actor::combine;
-
     let deadline = context.deadline();
-    let pending = session.submit(BASELINE_QUERY)?;
+    let pending = session
+        .submit(BASELINE_QUERY)
+        .map_err(|e| Source::Service.at("submit").attach(e.into()))?;
     let cancel = pending.cancel_handle();
     let (pending, observation) = selected.arm_pending(context, pending, BASELINE_QUERY)?;
     let result = session.run_pending(pending);
@@ -1467,15 +1469,20 @@ fn run_observed_baseline(
         Ok(())
     };
     let primary = (|| -> Result<_> {
-        assert_baseline_rows(&result?, ordinal)?;
+        assert_baseline_rows(
+            &result.map_err(|e| Source::Service.at("select").attach(e.into()))?,
+            ordinal,
+        )?;
         context
             .handle()
             .await_query_lifecycle_statement_observation(&observation, true, deadline)
+            .map_err(|e| Source::Observation.at("statement").attach(e))
     })();
     let drained = context
         .handle()
         .drain_query_lifecycle_statement_binding(&observation, deadline);
-    combine(primary, combine(cancelled, drained))
+    let primary = failures::combine(primary, cancelled, Source::Cleanup.at("cancel"));
+    failures::combine(primary, drained, Source::Cleanup.at("observation-drain"))
 }
 
 fn assert_process_attribution(snapshots: &[&QueryLifecycleStructuredSnapshot]) -> Result<()> {

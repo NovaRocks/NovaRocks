@@ -30,10 +30,14 @@ doctest = false
 [dependencies]
 novarocks-functions.workspace = true
 
-[dev-dependencies]
+allocator-api2.workspace = true
+novarocks-value-arrays.workspace = true
 novarocks-scalar-types.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
+
+[dev-dependencies]
+novarocks-failure-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

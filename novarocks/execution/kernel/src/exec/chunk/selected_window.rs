@@ -28,7 +28,6 @@ use arrow::{
 };
 use novarocks_functions::{
     KernelEvaluationControl,
-    array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND,
     selected_copy::{self, CopyConstructionError, CopyIndexView},
 };
 use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::layout::LayoutResourceError};
@@ -94,23 +93,6 @@ impl SelectedWindow<'_> {
         self.project(source, target, Rows::Whole(source.len()), &mut path, 0)
     }
 
-    /// Materialize the visible range of an already sliced column. A Root
-    /// prefix needs storage bounded by its own rows even for ordinary arrays.
-    pub fn copy_column(&self, source: &ArrayRef) -> Result<ArrayRef, ExecutionFailure> {
-        let mut rows = funded_vec(self.scratch, source.len())?;
-        for row in 0..source.len() {
-            self.work(1)?;
-            rows.push(Some(row));
-        }
-        let mut path = [ArrayPathStep::ListItem; novarocks_scalar_types::MAX_ARROW_TYPE_PATH_DEPTH];
-        self.project(
-            source,
-            source.data_type(),
-            Rows::Gather(&rows),
-            &mut path,
-            0,
-        )
-    }
     pub fn work(&self, units: usize) -> Result<(), ExecutionFailure> {
         self.control.checkpoint(0)?;
         self.scratch.observe(
@@ -128,12 +110,6 @@ impl SelectedWindow<'_> {
     ) -> Result<(), ExecutionFailure> {
         self.work(0)?;
         self.retained.observe(self.column, path, step)?;
-        Ok(())
-    }
-
-    pub fn note_buffer(&self) -> Result<(), ExecutionFailure> {
-        self.retained
-            .observe_opaque_upper_bound(ARROW_BUFFER_OWNER_METADATA_BOUND)?;
         Ok(())
     }
 
@@ -298,7 +274,7 @@ impl SelectedWindow<'_> {
                         self.work(1)?;
                         indices.push(row.map_or(0, |row| row as u64));
                     }
-                    self.note_buffer()?;
+                    self.work(0)?;
                     let indices = UInt64Array::new(
                         indices.into(),
                         self.validity(rows.len(), |row| rows[row].is_some())?,
@@ -374,10 +350,7 @@ impl SelectedWindow<'_> {
             )?);
         }
         self.rebuild(source, target, &path[..depth])?;
-        self.note_buffer()?;
-        if offsets.is_some() {
-            self.note_buffer()?;
-        }
+        self.work(0)?;
         Ok(Arc::new(
             UnionArray::try_new(
                 fields.clone(),
@@ -431,7 +404,7 @@ impl SelectedWindow<'_> {
                 selected.push(Some(child));
             }
         }
-        self.note_buffer()?;
+        self.work(0)?;
         let nulls = self.validity(rows.len(), |row| active[row].is_some())?;
         Ok(ListRows {
             offsets: OffsetBuffer::new(compact_offsets.into()),
@@ -462,7 +435,7 @@ impl SelectedWindow<'_> {
             }
             bits.push(word);
         }
-        self.note_buffer()?;
+        self.work(0)?;
         let buffer = BooleanBuffer::new(Buffer::from_vec(bits), 0, len);
         // SAFETY: The bitmap was constructed from the same selected rows
         // counted above, including any inactive ancestor occurrences.

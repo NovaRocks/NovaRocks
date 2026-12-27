@@ -14,7 +14,7 @@
 // under the License.
 
 //! One cleanup phase for the original driver's still-unsealed object journal.
-//! The existing Provider policy supplies the independent time bound. The same actor
+//! The existing Connector policy supplies the independent time bound. The same actor
 //! retains the original capabilities and exact journal; the phase grants no
 //! writer, Task, publication, capacity or storage authority.
 
@@ -55,7 +55,7 @@ impl UnsealedWriterCleanup {
         let location = &self.location;
         self.phase.get_or_insert_with(|| {
             // The original journal already owns this obligation. Activate the
-            // existing Provider policy once, not a new Work deadline and not
+            // existing Connector policy once, not a new Work deadline and not
             // the async actor's diagnostic watchdog.
             let request = journal.cleanup_request(original);
             let file_io = crate::fs_io::build_file_io_for_location(

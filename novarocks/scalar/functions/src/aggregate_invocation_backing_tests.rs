@@ -44,7 +44,7 @@ impl KernelEvaluationControl for Control {
         }
     }
     fn wait(&self, _: Duration) -> Result<(), KernelFailure> {
-        panic!("NDV never waits")
+        panic!("aggregate never waits")
     }
 }
 #[derive(Default)]

@@ -19,12 +19,14 @@ use crate::execution_error::ExecutionFailurePresentation;
 
 use std::{error::Error, fmt, future::Future, pin::Pin, sync::Arc};
 
+use crate::cancellation::deadlines::StatementContext;
+use crate::statement_error::StatementError;
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationSession, ConnectorControlPlanningPin, ConnectorRequestContext,
 };
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
 
 use crate::admitted_query_context::RequestContext;
 use crate::protocol_delivery::QuerySessionOutput;
@@ -47,11 +49,11 @@ pub type OptionalCommandFuture = Pin<
 /// cancellation state, but it never receives the statement's root owner. The
 /// SQL protocol retains that owner until it has a terminal protocol outcome.
 /// The connector context is frozen at the same admission boundary, so a
-/// consumer cannot rebuild provider requests with a default deadline or a
+/// consumer cannot rebuild connector requests with a default deadline or a
 /// detached cancellation source.
 #[derive(Clone)]
 pub struct CommandContext {
-    scope: WorkScope,
+    scope: StatementContext,
     connector_context: ConnectorRequestContext,
     statement_token: StatementToken,
     principal: Arc<str>,
@@ -60,7 +62,7 @@ pub struct CommandContext {
 
 impl CommandContext {
     pub fn new(
-        scope: WorkScope,
+        scope: StatementContext,
         connector_context: ConnectorRequestContext,
         statement_token: StatementToken,
         principal: impl Into<Arc<str>>,
@@ -78,7 +80,7 @@ impl CommandContext {
     /// asynchronous and blocking owners. This never requests another window.
     pub fn with_result_window(mut self, window: ResultWindowAlias) -> Result<Self, CommandError> {
         if self.result_window.is_some()
-            || !window.is_for_scope(&self.scope)
+            || !window.belongs_to(self.scope.results())
             || window.class() == ResultWindowClass::Closing
         {
             return Err(CommandError::new(
@@ -89,12 +91,18 @@ impl CommandContext {
         self.scope.check().map_err(|error| {
             CommandError::new(
                 match error {
-                    WorkError::Cancelled(_) => CommandErrorKind::Cancelled,
+                    StatementError::Cancelled(_) => CommandErrorKind::Cancelled,
                     _ => CommandErrorKind::Rejected,
                 },
                 format!("bind command result window: {error}"),
             )
         })?;
+        if !self.scope.place().is_granted() {
+            return Err(CommandError::new(
+                CommandErrorKind::Rejected,
+                "command result binding requires an active statement grant",
+            ));
+        }
         self.result_window = Some(window);
         Ok(self)
     }
@@ -105,7 +113,7 @@ impl CommandContext {
         self.result_window.clone()
     }
 
-    pub fn scope(&self) -> &WorkScope {
+    pub fn scope(&self) -> &StatementContext {
         &self.scope
     }
 
@@ -142,7 +150,7 @@ pub enum CommandErrorKind {
 }
 
 /// Knowledge of an original statement's external effect. This is independent
-/// of provider identity, domain receipts, failure cause, and actual exit.
+/// of connector identity, domain receipts, failure cause, and actual exit.
 /// None at the observation boundary means no effect fact has been supplied;
 /// it must not be interpreted as evidence of non-commit or safe retry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -177,6 +185,35 @@ impl StatementExternalEffectDisposition {
     }
     pub const fn do_not_retry(self) -> bool {
         matches!(self, Self::CommitUnknown | Self::KnownCommitted)
+    }
+}
+
+/// The authoritative disposition and any confirmed partial delete are
+/// independent. An unresolved later batch can leave both facts present.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct PublicationFacts {
+    pub disposition: Option<StatementExternalEffectDisposition>,
+    pub confirmed_deletion: bool,
+}
+
+impl PublicationFacts {
+    pub(crate) fn include(&mut self, other: Self) {
+        self.disposition =
+            StatementExternalEffectDisposition::combine(self.disposition, other.disposition);
+        self.confirmed_deletion |= other.confirmed_deletion;
+    }
+}
+
+/// Allows the mutation author to bind one operation to this original
+/// statement without handing it the authority to fail, seal or cut delivery.
+#[derive(Clone)]
+pub struct StatementPublication(pub(crate) std::sync::Weak<crate::cancellation::StatementDecision>);
+
+impl StatementPublication {
+    pub fn operation(&self) -> Option<crate::cancellation::PublicationOperation> {
+        // Publication evidence can be kept on the decision's own error.
+        // It must not keep the statement alive or recreate its authority.
+        self.0.upgrade()?.operation()
     }
 }
 
@@ -401,7 +438,7 @@ impl CatalogTableReadBinding {
         table: ConnectorTableIdentity,
         planning: ConnectorControlPlanningPin,
     ) -> Result<Self, CommandError> {
-        if table.instance_id != planning.binding().descriptor().instance_id {
+        if table.catalog_name != planning.binding().descriptor().catalog_name {
             return Err(CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(
                     novarocks_connector_types::ConnectorError::new(
@@ -440,7 +477,7 @@ impl CatalogTablePropertyBinding {
         table: ConnectorTableIdentity,
         planning: ConnectorControlPlanningPin,
     ) -> Result<Self, CommandError> {
-        if table.instance_id != planning.binding().descriptor().instance_id {
+        if table.catalog_name != planning.binding().descriptor().catalog_name {
             return Err(CommandError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(
                     novarocks_connector_types::ConnectorError::new(
@@ -496,7 +533,7 @@ impl CatalogNamespacePropertyBinding {
         planning: ConnectorControlPlanningPin,
     ) -> Result<Self, CommandError> {
         use novarocks_failure_types::SharedFailureCause;
-        if namespace.instance_id != planning.binding().descriptor().instance_id {
+        if namespace.catalog_name != planning.binding().descriptor().catalog_name {
             return Err(CommandError::from_failure_cause(SharedFailureCause::new(
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::Internal,
@@ -549,7 +586,7 @@ pub trait CatalogCommandConsumer: Send + Sync + 'static {
         ))
     }
 
-    /// Acquire the actual target and one retained provider generation for
+    /// Acquire the actual target and one retained connector generation for
     /// property preparation under this immutable admitted request.
     fn acquire_table_property_binding(
         &self,
@@ -617,36 +654,25 @@ pub trait StatisticsCommandConsumer: Send + Sync + 'static {
 mod tests {
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use crate::cancellation::deadlines::StatementService;
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_resource_api::stop::StopSource;
 
     use super::*;
     use crate::session_control::{SessionToken, StatementToken};
 
     #[test]
     fn command_context_exposes_the_statement_scope() {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let root = control.test_query();
 
-        let expected_scope = root.owner.scope();
+        let expected_scope = root.statement.clone();
         let connector_context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            ConnectorStopOwner::new().view(),
-            4_096,
-            4_096,
+            StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -672,39 +698,25 @@ mod tests {
 
     #[test]
     fn command_window_is_exact_and_survives_until_the_last_consumer_exit() {
-        use novarocks_workload_control::ResultClosingCut;
-        let control = WorkloadControl::try_new(
-            WorkloadConfig {
+        use novarocks_query_results::ResultClosingCut;
+        let control = StatementService::new(
+            AdmissionConfig {
                 query_concurrency_limit: 1,
-                ..WorkloadConfig::default()
+                ..AdmissionConfig::default()
             },
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
+            std::task::Waker::wake,
         )
         .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let other = control
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
+        let (root, window) = control.test_window(ResultWindowClass::Local);
+        let other = control.statement(None);
         let context_for = |scope| {
             CommandContext::new(
                 scope,
                 ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(1),
-                    ConnectorStopOwner::new().view(),
-                    4096,
-                    4096,
+                    StopSource::new().view(),
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -719,18 +731,19 @@ mod tests {
             )
         };
         assert_eq!(
-            context_for(other.owner.scope())
+            context_for(other)
                 .with_result_window(window.retain_alias())
                 .err()
                 .unwrap()
                 .kind(),
             CommandErrorKind::Conflict
         );
-        let closing = capacity
-            .try_acquire_closing(&root.owner.scope(), ResultClosingCut::OriginatingFailure)
-            .unwrap();
+        let closing = root
+            .statement
+            .results()
+            .closing(ResultClosingCut::OriginatingFailure);
         assert_eq!(
-            context_for(root.owner.scope())
+            context_for(root.statement.clone())
                 .with_result_window(closing.retain_alias())
                 .err()
                 .unwrap()
@@ -738,7 +751,7 @@ mod tests {
             CommandErrorKind::Conflict
         );
         drop(closing);
-        let context = context_for(root.owner.scope())
+        let context = context_for(root.statement.clone())
             .with_result_window(window.retain_alias())
             .unwrap();
         assert_eq!(
@@ -755,9 +768,9 @@ mod tests {
             CommandErrorKind::Conflict
         );
         let consumer = context.clone();
-        let late_context = context_for(root.owner.scope());
+        let late_context = context_for(root.statement.clone());
         let late_alias = window.retain_alias();
-        root.owner.complete();
+        root.statement.settle();
         assert_eq!(
             late_context
                 .with_result_window(late_alias)
@@ -766,16 +779,12 @@ mod tests {
                 .kind(),
             CommandErrorKind::Rejected
         );
-        root.business.release();
-        other.owner.complete();
-        other.business.release();
+
         drop(window);
         drop(context);
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
-        assert_eq!(control.snapshot().root_responsibilities, 1);
         drop(consumer);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(control.snapshot().root_responsibilities, 0);
     }
 }
 

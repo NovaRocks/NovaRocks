@@ -20,31 +20,34 @@ use std::{collections::BTreeMap, sync::Arc};
 use arrow_schema::{DataType, Field};
 use bytes::Bytes;
 use novarocks_connector_api::{
-    ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorMutationContributionGroupId, ConnectorProviderId, ConnectorWriteBinding,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteRecipeDraft, PureProviderCompileError,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorMutationContributionGroupId, ConnectorName,
+    ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape, ConnectorWriteRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_expression::testkit::HarnessControl;
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
-use novarocks_local_program::{ExchangeInputOrder, LocalProgram, ProgramOutputRole};
+use novarocks_local_compiler::{
+    FragmentCompileError, compile_fragment, validate_fragment_connectors,
+};
+use novarocks_local_program::{
+    BindingRequirement, ExchangeInputOrder, LocalProgram, ProgramOutputRole, StreamBatching,
+};
 use novarocks_physical_plan::{
     ChangeStreamWriterCut, ChangeStreamWriterCutField, ConnectorWriteRouteId, CutImport, CutValue,
     DeliveryRequirement, Distribution, EdgeId, EdgeKind, EdgePartitioning,
     ExchangeInputOrder as PhysicalOrder, ExchangePayloadContract, Fragment, FragmentBuilder,
     FragmentCuts, FragmentId, FragmentOutputPort, FragmentPackage, FragmentPackageInput,
-    FragmentSink, FrozenFragmentPruning, HashDefinition, HashPartitionScheme, InboundFragmentCut,
-    NodeId, NodeKind, OutboundFragmentCut, PartitionCountDomain, PartitionCountParameter,
-    PlanVersionId, PositionShardAggregation, PositionShardInput, PositionShardOutput,
-    RequiredInputs, ResultField, ResultPort, ResultValueDomain, RowMultiplicity,
-    StagePlacementPolicy, ValueId, ValueOrigin, ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION,
-    WriteTargetOrdinal, WriterDerivedKind, WriterRelationField, WriterRelationFieldRole,
-    WriterRelationSchema, WriterResultCut, WriterResultCutField, WriterTarget, WriterTargetField,
+    FragmentSink, HashDefinition, HashPartitionScheme, InboundFragmentCut, NodeId, NodeKind,
+    OutboundFragmentCut, PartitionCountDomain, PartitionCountParameter, PlanVersionId,
+    PositionShardAggregation, PositionShardInput, PositionShardOutput, RequiredInputs, ResultField,
+    ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueId, ValueOrigin,
+    ValueType, WRITER_MULTIPLEX_SCHEMA_REVISION, WriteTargetOrdinal, WriterDerivedKind,
+    WriterRelationField, WriterRelationFieldRole, WriterRelationSchema, WriterResultCut,
+    WriterResultCutField, WriterTarget, WriterTargetField,
 };
 use novarocks_scalar_types::{
     PartitionCountParameterId, PartitionHashAlgorithm, PartitionSpaceId, PureCompileControl,
@@ -64,20 +67,18 @@ fn package(
     result: Option<ResultPort>,
     writes: BTreeMap<NodeId, ConnectorWriteRecipeDraft>,
 ) -> Arc<FragmentPackage> {
-    let pruning = FrozenFragmentPruning::try_new(fragment.id(), vec![], &HarnessControl).unwrap();
     Arc::new(
         FragmentPackage::try_new(
             FragmentPackageInput {
                 version: PlanVersionId::try_new([1; 16]).unwrap(),
                 constants: novarocks_constant_types::ConstantPools::empty(),
                 fragment,
-                pruning,
+
                 cuts,
                 result,
                 parameters: Default::default(),
                 scans: BTreeMap::new(),
                 writes,
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             ADMISSION,
@@ -170,6 +171,7 @@ fn assert_order(
     consumer: &LocalProgram,
     role: ProgramOutputRole,
     expected: ExchangeInputOrder,
+    batching: StreamBatching,
 ) {
     let branches = producer.graph().stream_branches().collect::<Vec<_>>();
     let [branch] = branches.as_slice() else {
@@ -178,10 +180,12 @@ fn assert_order(
     let mut inputs = consumer.exchange_inputs().values();
     let input = inputs.next().expect("expected the peer exchange source");
     assert!(inputs.next().is_none());
+    assert_eq!(branch.edge().get(), 2);
     assert_eq!(branch.contract().role, role);
     assert_eq!(input.role, role);
     assert_eq!(input.order, expected);
     assert_eq!(branch.contract().order, input.order);
+    assert_eq!(branch.batching(), batching);
 }
 
 #[test]
@@ -220,8 +224,15 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         payload: ExchangePayloadContract::Relational,
         delivery: DeliveryRequirement::DemandDriven,
     };
+    let received = finish(consumer, receiver, FragmentSink::Result);
+    assert!(
+        received.nodes()[&receiver]
+            .output_properties
+            .ordering
+            .is_empty()
+    );
     let consumer = package(
-        finish(consumer, receiver, FragmentSink::Result),
+        received,
         FragmentCuts {
             inbound: Box::from([inbound(&cut, PhysicalOrder::Unordered)]),
             ..FragmentCuts::default()
@@ -246,7 +257,93 @@ fn relational_stream_has_symmetric_unordered_contracts() {
         &consumer,
         ProgramOutputRole::Relational,
         ExchangeInputOrder::Unordered,
+        StreamBatching::PromptGather,
     );
+}
+
+fn ordinary_projection(width: usize, positions: &[usize]) -> Arc<FragmentPackage> {
+    let mut producer = FragmentBuilder::new(PRODUCER);
+    let ty = ValueType::new(DataType::Int64, false);
+    let (root, values) = empty_values(&mut producer, &vec![ty.clone(); width]);
+    let projection: Box<[_]> = positions
+        .iter()
+        .map(|&position| CutValue {
+            value: values[position],
+            ty: ty.clone(),
+        })
+        .collect();
+    let destination_imports = projection
+        .iter()
+        .enumerate()
+        .map(|(index, source)| CutImport {
+            source: source.clone(),
+            destination: ValueId::new(10 + index as u32),
+        })
+        .collect();
+    let cut = OutboundFragmentCut {
+        edge: STREAM,
+        kind: EdgeKind::Stream,
+        destination_fragment: CONSUMER,
+        destination_node: NodeId::new(1),
+        projection,
+        destination_imports,
+        partitioning: singleton(),
+        source_port: FragmentOutputPort::Root,
+        payload: ExchangePayloadContract::Relational,
+        delivery: DeliveryRequirement::DemandDriven,
+    };
+    package(
+        finish(producer, root, FragmentSink::Stream { edge: STREAM }),
+        FragmentCuts {
+            outbound: Box::from([cut]),
+            ..FragmentCuts::default()
+        },
+        None,
+        BTreeMap::new(),
+    )
+}
+
+#[test]
+fn ordinary_stream_sends_each_distinct_column_in_declared_order() {
+    const WIDTH: usize = 601;
+    let functions = numeric_catalogue();
+    let mut positions: Vec<_> = (0..WIDTH).collect();
+    for reverse in [false, true] {
+        if reverse {
+            positions.reverse();
+        }
+        let package = ordinary_projection(WIDTH, &positions);
+        let program =
+            super::fragment_fixture::compile(&functions, package, &HarnessControl).unwrap();
+        let graph = program.graph();
+        let slots = graph.nodes()[graph.root().index()].output_layout().slots();
+        let branch = graph.stream_branches().next().unwrap();
+        let expected = (0..WIDTH)
+            .map(|i| slots[if reverse { WIDTH - 1 - i } else { i }])
+            .collect::<Vec<_>>();
+        assert_eq!(branch.edge().get(), 2);
+        assert_eq!(branch.output_columns(), expected);
+        assert!(graph.requirements().entries().iter().any(|entry| matches!(entry,
+            BindingRequirement::ExchangeOutput { branch: 0, layout, .. } if layout.slots() == expected
+        )));
+    }
+}
+
+#[test]
+fn ordinary_stream_rejects_repeated_slots_and_dropping_the_whole_nonempty_root() {
+    let functions = numeric_catalogue();
+    for (positions, expected) in [
+        (
+            &[1usize, 2, 1][..],
+            "ordinary stream duplicate projection without aliases",
+        ),
+        (&[][..], "empty stream projection of a non-empty root"),
+    ] {
+        assert!(matches!(
+            super::fragment_fixture::compile(&functions, ordinary_projection(3, positions), &HarnessControl),
+            Err(FragmentCompileError::Unsupported {node: None, feature}) if feature == expected
+        ));
+    }
 }
 
 fn position_shard(
@@ -404,7 +501,7 @@ impl ConnectorWriteRecipeCompiler for IdentityWriteCompiler {
         &self,
         draft: &ConnectorWriteRecipeDraft,
         _: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<Self::Error>> {
+    ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<Self::Error>> {
         Ok(draft.clone())
     }
 }
@@ -416,19 +513,16 @@ fn compiled_shard_writer(
     ordinal: WriteTargetOrdinal,
 ) -> LocalProgram {
     let writer = consumer.reserve_node_id().unwrap();
-    let provider = ConnectorProviderId::parse("fixture").unwrap();
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([2; 32]));
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = ConnectorName::parse("fixture").unwrap();
+    let selected_catalog_name = CatalogName::parse("lake").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([2; 32]),
     );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let handle = ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            provider.clone(),
+            connector.clone(),
             catalog,
             ConnectorCodecCategory::WriteHandle,
         ),
@@ -560,7 +654,7 @@ fn compiled_shard_writer(
             relation.iter().map(|field| field.value).collect(),
             NodeKind::TableWriter {
                 target: WriterTarget {
-                    handle,
+                    handle: handle.into(),
                     write_target_ordinal: ordinal,
                     input: inputs,
                     required_distribution: Distribution::Singleton,
@@ -602,21 +696,21 @@ fn compiled_shard_writer(
         None,
         BTreeMap::from([(writer, draft)]),
     );
-    let providers = PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+    let connectors = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             false,
             true,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             None,
             Some(Arc::new(IdentityWriteCompiler)),
         )],
         &HarnessControl,
     )
     .unwrap();
-    let validated = validate_fragment_providers(writer, &providers, &HarnessControl).unwrap();
+    let validated = validate_fragment_connectors(writer, &connectors, &HarnessControl).unwrap();
     compile_fragment(validated, &numeric_catalogue(), options(), &HarnessControl).unwrap()
 }
 
@@ -643,6 +737,10 @@ fn position_shards_stream_has_symmetric_ordered_contracts() {
         delivery: DeliveryRequirement::MustDrain,
     };
     let consumer = compiled_shard_writer(consumer, &cut, inputs.into_boxed_slice(), target);
+    let results = consumer.graph().stream_branches().next().unwrap();
+    assert_eq!(results.contract().role, ProgramOutputRole::WriterResults);
+    assert_eq!(results.contract().order, ExchangeInputOrder::Unordered);
+    assert_eq!(results.batching(), StreamBatching::Coalesce);
     let producer = package(
         finish(producer, root, FragmentSink::Stream { edge: STREAM }),
         FragmentCuts {
@@ -660,5 +758,6 @@ fn position_shards_stream_has_symmetric_ordered_contracts() {
         &consumer,
         ProgramOutputRole::PositionShards { group, target },
         ExchangeInputOrder::OrderedPerStream,
+        StreamBatching::Coalesce,
     );
 }

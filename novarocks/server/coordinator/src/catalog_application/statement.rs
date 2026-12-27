@@ -32,11 +32,11 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorDropTableDataDisposition, ConnectorViewRequest,
 };
 use novarocks_connector_types::{
-    ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition, ConnectorDataType,
-    ConnectorDefaultValue, ConnectorObjectKind, ConnectorViewIdentity, CreatePolicy, DropPolicy,
+    CatalogName, ConnectorErrorKind, ConnectorNamespaceIdentity, ConnectorTableIdentity,
 };
 use novarocks_connector_types::{
-    ConnectorErrorKind, ConnectorInstanceId, ConnectorNamespaceIdentity, ConnectorTableIdentity,
+    ConnectorColumnDefinition, ConnectorColumnPath, ConnectorColumnPosition, ConnectorDataType,
+    ConnectorDefaultValue, ConnectorObjectKind, ConnectorViewIdentity, CreatePolicy, DropPolicy,
 };
 use novarocks_query::{
     api::CommandError, protocol_delivery::QuerySessionOutput as StatementResult,
@@ -66,7 +66,7 @@ pub trait CatalogDropContext:
 /// The narrow catalog mutation surface shared by the legacy engine and the
 /// explicit catalog command kernel.  Keep statement helpers on this port so
 /// command routing cannot recover an application facade just to resolve a
-/// catalog target or issue a provider-owned mutation.
+/// catalog target or issue a connector-owned mutation.
 pub trait CatalogMutationContext: crate::catalog_application::resolver::CatalogAdmission {
     fn connector_control(&self) -> &dyn ConnectorControlRegistry;
 }
@@ -84,17 +84,17 @@ pub(crate) fn execute_create_database_statement(
         name,
         current_catalog,
     )?;
-    let instance_id = mutation_instance_id(&target.catalog)?;
+    let catalog_name = mutation_catalog_name(&target.catalog)?;
     crate::connector::mutation::execute_catalog_mutation(
         context.connector_control(),
-        &instance_id,
+        &catalog_name,
         ConnectorCatalogMutationOperation::CreateNamespace {
             properties: properties
                 .iter()
                 .map(|(name, value)| (Arc::from(name.as_str()), value.clone()))
                 .collect(),
             namespace: ConnectorNamespaceIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: Arc::from(target.namespace),
             },
             policy: if if_not_exists {
@@ -133,7 +133,7 @@ fn lower_semantic_default_literal(
     data_type: &SqlType,
 ) -> Result<Option<DefaultLiteral>, String> {
     let Some(literal) = literal.filter(|_| !contains_json_leaf(data_type)) else {
-        // Preserve the declaration for the Provider's actual-target admission.
+        // Preserve the declaration for the Connector's actual-target admission.
         // A JSON target cannot store a default, so there is no default to lower.
         return Ok(None);
     };
@@ -165,8 +165,8 @@ fn contains_json_leaf(data_type: &SqlType) -> bool {
     }
 }
 
-fn mutation_instance_id(catalog: &str) -> Result<ConnectorInstanceId, String> {
-    ConnectorInstanceId::parse(catalog).map_err(|error| error.to_string())
+fn mutation_catalog_name(catalog: &str) -> Result<CatalogName, String> {
+    CatalogName::parse(catalog).map_err(|error| error.to_string())
 }
 
 pub fn connector_column(column: &TableColumnDef) -> Result<ConnectorColumnDefinition, String> {
@@ -179,13 +179,14 @@ pub fn connector_column(column: &TableColumnDef) -> Result<ConnectorColumnDefini
 }
 
 pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataType, String> {
+    let unsupported = |name: &str| format!("{name} is unsupported as a connector column type");
     Ok(match data_type {
         SqlType::Boolean => ConnectorDataType::Boolean,
         SqlType::TinyInt => ConnectorDataType::TinyInt,
         SqlType::SmallInt => ConnectorDataType::SmallInt,
         SqlType::Int => ConnectorDataType::Int,
         SqlType::BigInt => ConnectorDataType::BigInt,
-        SqlType::LargeInt => ConnectorDataType::LargeInt,
+        SqlType::LargeInt => return Err(unsupported("LARGEINT")),
         SqlType::Float => ConnectorDataType::Float,
         SqlType::Double => ConnectorDataType::Double,
         SqlType::Decimal { precision, scale } => ConnectorDataType::Decimal {
@@ -196,8 +197,6 @@ pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataTy
         SqlType::BoundedCharacter(character) => ConnectorDataType::BoundedCharacter(*character),
         SqlType::Json => ConnectorDataType::Json,
         SqlType::Binary => ConnectorDataType::Binary,
-        SqlType::Bitmap => ConnectorDataType::Bitmap,
-        SqlType::Hll => ConnectorDataType::Hll,
         SqlType::Object | SqlType::Percentile => {
             return Err(
                 "internal opaque value domains are not supported connector column types".into(),
@@ -229,7 +228,15 @@ pub(crate) fn connector_data_type(data_type: &SqlType) -> Result<ConnectorDataTy
                 .collect::<Result<_, String>>()?,
         ),
         SqlType::Variant => ConnectorDataType::Variant,
-        SqlType::Number => return Err("NUMBER is unsupported as a connector column type".into()),
+        SqlType::Number => return Err(unsupported("NUMBER")),
+        SqlType::JsonPath => return Err(unsupported("JsonPath")),
+        SqlType::HyperLogLog => return Err(unsupported("HyperLogLog")),
+        SqlType::QDigestBigint => return Err(unsupported("qdigest(bigint)")),
+        SqlType::QDigestReal => return Err(unsupported("qdigest(real)")),
+        SqlType::QDigestDouble => return Err(unsupported("qdigest(double)")),
+        SqlType::TDigest => return Err(unsupported("tdigest")),
+        SqlType::SetDigest => return Err(unsupported("setdigest")),
+        SqlType::Color => return Err(unsupported("color")),
         SqlType::Uuid => return Err("UUID is an external source domain, not a SQL DDL type".into()),
     })
 }
@@ -284,33 +291,6 @@ pub(crate) fn connector_schema_position(position: AddPosition) -> ConnectorColum
     }
 }
 
-pub(crate) fn execute_drop_catalog_statement(
-    context: &impl CatalogDropContext,
-    catalog_name: &str,
-    if_exists: bool,
-) -> Result<StatementResult, CommandError> {
-    let instance_id = ConnectorInstanceId::parse(catalog_name)
-        .map_err(|error| format!("invalid catalog connector instance ID: {error}"))?;
-    novarocks_catalog::validate_catalog_drop_name(&instance_id).map_err(|error| {
-        CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
-    })?;
-    let application = context.catalog_application().ok_or_else(|| {
-        "catalog statements require a configured coordinator catalog application".to_string()
-    })?;
-    // The catalog application removes the exact desired entry and retires its generation.
-    application
-        .drop_catalog(novarocks_catalog::CatalogDropCommand {
-            instance_id,
-            if_exists,
-        })
-        .map_err(|error| {
-            CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
-                error,
-            ))
-        })?;
-    Ok(StatementResult::Ok)
-}
-
 pub(crate) fn execute_drop_database_statement(
     context: &impl CatalogDropContext,
     name: &ObjectName,
@@ -324,16 +304,16 @@ pub(crate) fn execute_drop_database_statement(
         name,
         current_catalog,
     )?;
-    let instance_id = mutation_instance_id(&target.catalog)?;
+    let catalog_name = mutation_catalog_name(&target.catalog)?;
     if force {
         let lease = context
             .connector_control()
-            .acquire_current(&instance_id)
+            .acquire_current(&catalog_name)
             .map_err(|error| error.to_string())?;
         let Some((tables, views)) = enumerate_admitted_force_drop_children(
             &lease,
             ConnectorNamespaceIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
             },
             if_exists,
@@ -345,10 +325,10 @@ pub(crate) fn execute_drop_database_statement(
         for table in tables {
             crate::connector::mutation::execute_catalog_mutation(
                 context.connector_control(),
-                &instance_id,
+                &catalog_name,
                 ConnectorCatalogMutationOperation::DropTable {
                     table: ConnectorTableIdentity {
-                        instance_id: instance_id.clone(),
+                        catalog_name: catalog_name.clone(),
                         namespace: Arc::from(target.namespace.as_str()),
                         table: Arc::from(table.as_str()),
                     },
@@ -368,10 +348,10 @@ pub(crate) fn execute_drop_database_statement(
         for view in views {
             crate::connector::mutation::execute_catalog_mutation(
                 context.connector_control(),
-                &instance_id,
+                &catalog_name,
                 ConnectorCatalogMutationOperation::DropView {
                     view: ConnectorViewIdentity {
-                        instance_id: instance_id.clone(),
+                        catalog_name: catalog_name.clone(),
                         namespace: Arc::from(target.namespace.as_str()),
                         view: Arc::from(view.as_str()),
                     },
@@ -383,10 +363,10 @@ pub(crate) fn execute_drop_database_statement(
     }
     crate::connector::mutation::execute_catalog_mutation(
         context.connector_control(),
-        &instance_id,
+        &catalog_name,
         ConnectorCatalogMutationOperation::DropNamespace {
             namespace: ConnectorNamespaceIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: Arc::from(target.namespace),
             },
             policy: if if_exists {
@@ -493,7 +473,7 @@ fn enumerate_admitted_force_drop_children(
         materialized_views.sort();
         return Err(format!(
             "Cannot drop schema {}.{} with CASCADE: materialized views exist: {}",
-            namespace_identity.instance_id.as_str(),
+            namespace_identity.catalog_name.as_str(),
             namespace_identity.namespace,
             materialized_views.join(", "),
         ));
@@ -532,7 +512,7 @@ pub(crate) fn execute_drop_table_statement(
         &target.catalog,
     )?;
     let missing_table = |error: CommandError| {
-        if target.provider_id.as_str() == "iceberg" {
+        if target.connector_name.as_str() == "iceberg" {
             let kind = external_view_kind(&exact_lease, &target, connector_context)?;
             if let Some(hint) = drop_table_view_hint(&target, kind) {
                 return Err(hint.into());
@@ -567,7 +547,7 @@ pub(crate) fn execute_drop_table_statement(
     ) {
         Ok(_) => {}
         Err(error)
-            if target.provider_id.as_str() == "iceberg"
+            if target.connector_name.as_str() == "iceberg"
                 && error.kind() == ConnectorErrorKind::NotFound =>
         {
             return missing_table(error.to_string().into());
@@ -580,7 +560,7 @@ pub(crate) fn execute_drop_table_statement(
     let connector_context =
         crate::connector::context_for_planning_pin_typed(&exact_lease, connector_context.clone())
             .map_err(crate::connector::mutation::command_error_from_connector)?;
-    let instance_id = exact_lease.binding().descriptor().instance_id.clone();
+    let catalog_name = exact_lease.binding().descriptor().catalog_name.clone();
     match crate::connector::mutation::resolve_catalog_mutation_with_lease(
         &lease,
         novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
@@ -588,7 +568,7 @@ pub(crate) fn execute_drop_table_statement(
         ),
         ConnectorCatalogMutationOperation::DropTable {
             table: ConnectorTableIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
@@ -609,7 +589,7 @@ pub(crate) fn execute_drop_table_statement(
             {
                 return Err((novarocks_query::engine_error::EngineError::commit_known_committed_finalize_failed(failure.to_string()).to_string()).into());
             }
-            if target.provider_id.as_str() == "iceberg" {
+            if target.connector_name.as_str() == "iceberg" {
                 drop_local_table_registration_if_exists(context, &target.namespace, &target.table)?;
             }
             Ok(StatementResult::Ok)
@@ -652,7 +632,7 @@ fn drop_table_failure_with_view_check(
 
 fn cleanup_iceberg_drop_table_registration_if_exists(
     context: &impl CatalogDropContext,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
 ) -> Result<(), String> {
     drop_local_table_registration_if_exists(context, &target.namespace, &target.table)
 }
@@ -678,17 +658,17 @@ fn drop_local_catalog_table(
 
 fn external_view_kind(
     lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<Option<ConnectorObjectKind>, String> {
     let binding = lease.binding();
     let Some(view_metadata) = binding.view_metadata() else {
         return Ok(None);
     };
-    let instance_id = binding.descriptor().instance_id.clone();
+    let catalog_name = binding.descriptor().catalog_name.clone();
     match view_metadata.classify_view(ConnectorViewRequest {
         view: ConnectorViewIdentity {
-            instance_id,
+            catalog_name,
             namespace: Arc::from(target.namespace.as_str()),
             view: Arc::from(target.table.as_str()),
         },
@@ -708,7 +688,7 @@ fn external_view_kind(
 }
 
 fn drop_table_view_hint(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     kind: Option<ConnectorObjectKind>,
 ) -> Option<String> {
     let kind = kind?;
@@ -1041,9 +1021,7 @@ fn lower_typed_string_default(value: &str, data_type: &SqlType) -> Result<Defaul
                 value: parsed.value,
             })
         }
-        SqlType::Binary | SqlType::Bitmap | SqlType::Hll => {
-            Ok(DefaultLiteral::Binary(value.as_bytes().to_vec()))
-        }
+        SqlType::Binary => Ok(DefaultLiteral::Binary(value.as_bytes().to_vec())),
         SqlType::Array(_) => {
             let json: serde_json::Value = serde_json::from_str(value)
                 .map_err(|error| format!("invalid ARRAY DEFAULT literal: {error}"))?;
@@ -1117,7 +1095,7 @@ fn validate_typed_default_literal(
         | (DefaultLiteral::Int(_), SqlType::BigInt)
         | (DefaultLiteral::Float(_), SqlType::Float | SqlType::Double)
         | (DefaultLiteral::String(_), SqlType::String | SqlType::BoundedCharacter(_))
-        | (DefaultLiteral::Binary(_), SqlType::Binary | SqlType::Bitmap | SqlType::Hll)
+        | (DefaultLiteral::Binary(_), SqlType::Binary)
         | (DefaultLiteral::Date(_), SqlType::Date)
         | (DefaultLiteral::DateTime(_), SqlType::DateTime | SqlType::DateTimeNs) => {}
         (DefaultLiteral::Temporal { data_type, value }, SqlType::Temporal(target))
@@ -1209,16 +1187,14 @@ mod force_drop_admission_tests {
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::ConnectorObjectKind;
     use novarocks_connector_types::{
-        ConnectorError, ConnectorProviderId, ConnectorViewMetadataValue,
+        CatalogConnectorBinding, ConnectorScanHandle, ConnectorTableHandle, LocalConnectorBinding,
+        LocalConnectorBindingEpoch,
     };
-    use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorProviderBinding, ConnectorScanHandle,
-        ConnectorTableHandle, ProviderBindingEpoch,
-    };
+    use novarocks_connector_types::{ConnectorError, ConnectorName, ConnectorViewMetadataValue};
     use std::sync::Mutex;
 
     struct Capability {
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         admitted: bool,
         exists: bool,
         views_supported: bool,
@@ -1226,8 +1202,8 @@ mod force_drop_admission_tests {
         calls: Mutex<Vec<&'static str>>,
     }
     impl ConnectorMetadata for Capability {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
         fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
             self.calls.lock().unwrap().push("exists");
@@ -1249,7 +1225,7 @@ mod force_drop_admission_tests {
             Ok(tables
                 .into_iter()
                 .map(|table| ConnectorTableIdentity {
-                    instance_id: self.descriptor.instance_id.clone(),
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     namespace: request.namespace.namespace.clone(),
                     table: table.into(),
                 })
@@ -1261,14 +1237,14 @@ mod force_drop_admission_tests {
             _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             panic!("unexpected table lookup")
         }
     }
     impl ConnectorScanPlanning for Capability {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
         fn begin_scan(
             &self,
@@ -1289,16 +1265,16 @@ mod force_drop_admission_tests {
         fn declaration(
             &self,
             _: &ConnectorRequestContext,
-        ) -> Result<ConnectorProviderBinding, ConnectorError> {
+        ) -> Result<LocalConnectorBinding, ConnectorError> {
             panic!("unexpected distribution")
         }
     }
     impl ConnectorCatalogMutation for Capability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
-            ProviderBindingEpoch::from_bytes([1; 16])
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
+            LocalConnectorBindingEpoch::from_bytes([1; 16])
         }
         fn admit(&self, request: &ConnectorCatalogMutationRequest) -> Result<(), ConnectorError> {
             self.calls.lock().unwrap().push("admit");
@@ -1349,11 +1325,11 @@ mod force_drop_admission_tests {
             })
         }
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
-            ProviderBindingEpoch::from_bytes([1; 16])
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
+            LocalConnectorBindingEpoch::from_bytes([1; 16])
         }
         fn view_exists(&self, _: ConnectorViewRequest) -> Result<bool, ConnectorError> {
             panic!("unexpected view lookup")
@@ -1364,7 +1340,7 @@ mod force_drop_admission_tests {
             _: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorViewMetadataValue,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             panic!("unexpected view lookup")
         }
@@ -1382,7 +1358,7 @@ mod force_drop_admission_tests {
             Ok(["v2", "v1"]
                 .into_iter()
                 .map(|view| ConnectorViewIdentity {
-                    instance_id: self.descriptor.instance_id.clone(),
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     namespace: request.namespace.namespace.clone(),
                     view: view.into(),
                 })
@@ -1399,9 +1375,9 @@ mod force_drop_admission_tests {
             (true, true, true, 2),
             (true, true, true, 65_537),
         ] {
-            let descriptor = ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
+            let descriptor = CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("catalog").unwrap(),
             };
             let capability = Arc::new(Capability {
                 descriptor: descriptor.clone(),
@@ -1413,7 +1389,7 @@ mod force_drop_admission_tests {
             });
             let binding = ConnectorControlBinding::try_new(
                 descriptor.clone(),
-                ProviderBindingEpoch::from_bytes([1; 16]),
+                LocalConnectorBindingEpoch::from_bytes([1; 16]),
                 novarocks_connector_types::testkit::connector_control_runtime_id(),
                 capability.clone(),
                 capability.clone(),
@@ -1424,13 +1400,14 @@ mod force_drop_admission_tests {
             .try_with_view_metadata(Some(capability.clone()))
             .unwrap();
             let lease = ConnectorControlPlanningPin::new(Arc::new(binding), || {});
-            let context =
-                crate::connector::connector_request_context(ConnectorStopOwner::new().view())
-                    .unwrap();
+            let context = crate::connector::connector_request_context(
+                novarocks_resource_api::stop::StopSource::new().view(),
+            )
+            .unwrap();
             let result = enumerate_admitted_force_drop_children(
                 &lease,
                 ConnectorNamespaceIdentity {
-                    instance_id: descriptor.instance_id,
+                    catalog_name: descriptor.catalog_name,
                     namespace: "db".into(),
                 },
                 true,
@@ -1527,16 +1504,6 @@ mod drop_table_if_exists_tests {
                     FailureClass::Unsupported
                 );
             }
-            let error = super::execute_drop_catalog_statement(
-                &RefuseBeforeExternalAdmission,
-                "SYSTEM",
-                if_exists,
-            )
-            .unwrap_err();
-            assert_eq!(
-                error.failure_cause().unwrap().failure_fact().class(),
-                FailureClass::Unsupported
-            );
         }
     }
 
@@ -1584,10 +1551,10 @@ mod drop_table_if_exists_tests {
         use novarocks_connector_api::connector::{
             ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationFinalization,
         };
-        use novarocks_connector_types::ConnectorProviderId;
+        use novarocks_connector_types::ConnectorName;
         use novarocks_connector_types::{ConnectorObjectKind, ConnectorStorageTableIdentifier};
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "v".into(),
@@ -1741,7 +1708,7 @@ mod tests {
     }
 
     #[test]
-    fn json_create_and_alter_defaults_leave_the_provider_declaration_intact() {
+    fn json_create_and_alter_defaults_leave_the_connector_declaration_intact() {
         use super::{IcebergSchemaChange, SqlType};
         use novarocks_connector_types::ConnectorDataType;
         use novarocks_sql::semantic::command::{
@@ -1763,7 +1730,7 @@ mod tests {
                 default: raw.clone(),
                 comment: None,
             }])
-            .expect("the provider settles whether the declaration is used");
+            .expect("the connector settles whether the declaration is used");
             let column = super::connector_column(&columns[0]).unwrap();
             assert_eq!(column.data_type, expected);
             assert_eq!(column.default, None);
@@ -1931,18 +1898,15 @@ mod column_path_tests {
 #[cfg(test)]
 pub(crate) mod external_listing_tests {
     use novarocks_connector_types::{
-        ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorNamespaceIdentity, ConnectorObjectKind, ConnectorProviderBinding,
-        ConnectorProviderBindingKey, ConnectorProviderId, ConnectorScanHandle,
+        CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+        ConnectorNamespaceIdentity, ConnectorObjectKind, ConnectorScanHandle,
         ConnectorStorageTableIdentifier, ConnectorTableHandle, ConnectorTableIdentity,
-        ConnectorViewIdentity, ConnectorViewMetadataValue, ProviderBindingEpoch,
+        ConnectorViewIdentity, ConnectorViewMetadataValue, LocalConnectorBinding,
+        LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use std::sync::{Arc, Mutex};
 
-    use novarocks_catalog::{
-        CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogCreateCommand,
-        CatalogDropCommand, CatalogRuntimeObservation,
-    };
+    use novarocks_catalog::{CatalogAdmission, CatalogApplicationPort, CatalogRuntimeObservation};
     use novarocks_connector_api::connector::*;
 
     use super::{CatalogDropContext, execute_drop_database_statement};
@@ -2003,17 +1967,17 @@ pub(crate) mod external_listing_tests {
     pub(crate) struct ListingFixture {
         pub(crate) registry: Arc<TestConnectorControlRegistry>,
         pub(crate) catalog_service: Arc<QueryCatalogService>,
-        provider: Arc<ListingProvider>,
+        connector: Arc<ListingConnector>,
     }
 
     impl ListingFixture {
         pub(crate) fn new(failure: FailurePoint, kind: ConnectorErrorKind) -> Self {
-            let provider = Arc::new(ListingProvider {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("paimon").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("catalog").unwrap(),
+            let connector = Arc::new(ListingConnector {
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("paimon").unwrap(),
+                    catalog_name: CatalogName::parse("catalog").unwrap(),
                 },
-                incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+                incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 failure,
                 kind,
                 calls: Arc::new(Mutex::new(Vec::new())),
@@ -2021,76 +1985,73 @@ pub(crate) mod external_listing_tests {
                 metadata_gate: Mutex::new(None),
                 held_view: Mutex::new(None),
                 stop_in_view_poll: Mutex::new(None),
+                table_observation: Mutex::new(None),
             });
             let binding = ConnectorControlBinding::try_new(
-                provider.descriptor.clone(),
-                provider.incarnation,
+                connector.descriptor.clone(),
+                connector.incarnation,
                 novarocks_connector_types::testkit::connector_control_runtime_id(),
-                provider.clone(),
-                provider.clone(),
-                provider.clone(),
-                Some(provider.clone()),
+                connector.clone(),
+                connector.clone(),
+                connector.clone(),
+                Some(connector.clone()),
             )
             .unwrap()
-            .try_with_view_metadata(Some(provider.clone()))
+            .try_with_view_metadata(Some(connector.clone()))
             .unwrap();
             let registry = Arc::new(TestConnectorControlRegistry::default());
             registry.register(binding).unwrap();
             Self {
                 registry,
                 catalog_service: Arc::new(new_query_catalog_service()),
-                provider,
+                connector,
             }
         }
 
         pub(crate) fn stop_inside_view_poll(
             &self,
-            original: novarocks_workload_control::WorkCancellationRequester,
+            original: novarocks_query::cancellation::deadlines::StatementContext,
         ) {
-            *self.provider.stop_in_view_poll.lock().unwrap() = Some(original);
+            *self.connector.stop_in_view_poll.lock().unwrap() = Some(original);
         }
 
         pub(crate) fn hold_metadata_cpu(&self, gate: Arc<ListingMetadataGate>) {
-            *self.provider.metadata_gate.lock().unwrap() = Some(gate);
+            *self.connector.metadata_gate.lock().unwrap() = Some(gate);
             self.form_metadata_in_views();
         }
         pub(crate) fn form_metadata_in_views(&self) {
-            self.provider
+            self.connector
                 .metadata_in_views
                 .store(true, std::sync::atomic::Ordering::Release);
         }
 
         pub(crate) fn hold_views(&self, gate: Arc<tokio::sync::Notify>) {
-            *self.provider.held_view.lock().unwrap() = Some(gate);
+            *self.connector.held_view.lock().unwrap() = Some(gate);
+        }
+
+        pub(crate) fn set_table_observation(
+            &self,
+            result: Result<DiscoveredRelation, ConnectorError>,
+        ) {
+            *self.connector.table_observation.lock().unwrap() = Some(result);
         }
 
         pub(crate) fn expected_error(&self) -> String {
-            self.provider.error().to_string()
+            self.connector.error().to_string()
         }
 
         pub(crate) fn calls(&self) -> Vec<String> {
-            self.provider.calls.lock().unwrap().clone()
+            self.connector.calls.lock().unwrap().clone()
         }
     }
 
     impl CatalogApplicationPort for ListingFixture {
-        fn create_catalog(
-            &self,
-            _: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            unreachable!("listing must not create a catalog")
-        }
-
-        fn drop_catalog(&self, _: CatalogDropCommand) -> Result<(), CatalogApplicationError> {
-            unreachable!("listing must not drop a catalog")
-        }
-
-        fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
-            assert_eq!(instance_id, &self.provider.descriptor.instance_id);
+        fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission {
+            assert_eq!(catalog_name, &self.connector.descriptor.catalog_name);
             CatalogAdmission::Ready(CatalogRuntimeObservation {
-                attachment_id: uuid::Uuid::nil(),
-                instance_id: instance_id.clone(),
-                provider_id: self.provider.descriptor.provider_id.clone(),
+                source_entry_id: uuid::Uuid::nil(),
+                catalog_name: catalog_name.clone(),
+                connector_name: self.connector.descriptor.connector_name.clone(),
                 generation: 1,
             })
         }
@@ -2114,19 +2075,21 @@ pub(crate) mod external_listing_tests {
         }
     }
 
-    struct ListingProvider {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+    struct ListingConnector {
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         failure: FailurePoint,
         kind: ConnectorErrorKind,
         calls: Arc<Mutex<Vec<String>>>,
         metadata_in_views: std::sync::atomic::AtomicBool,
         metadata_gate: Mutex<Option<Arc<ListingMetadataGate>>>,
         held_view: Mutex<Option<Arc<tokio::sync::Notify>>>,
-        stop_in_view_poll: Mutex<Option<novarocks_workload_control::WorkCancellationRequester>>,
+        stop_in_view_poll:
+            Mutex<Option<novarocks_query::cancellation::deadlines::StatementContext>>,
+        table_observation: Mutex<Option<Result<DiscoveredRelation, ConnectorError>>>,
     }
 
-    impl ListingProvider {
+    impl ListingConnector {
         fn error(&self) -> ConnectorError {
             ConnectorError::new(
                 self.kind,
@@ -2139,20 +2102,20 @@ pub(crate) mod external_listing_tests {
         }
     }
 
-    impl ConnectorMetadata for ListingProvider {
-        fn provider_metadata_cpu_author(
+    impl ConnectorMetadata for ListingConnector {
+        fn connector_metadata_cpu_author(
             &self,
-        ) -> Option<(ConnectorProviderBindingKey, std::any::TypeId)> {
+        ) -> Option<(LocalConnectorBindingKey, std::any::TypeId)> {
             Some((
-                ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
+                LocalConnectorBindingKey {
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     incarnation: self.incarnation,
                 },
                 std::any::TypeId::of::<Self>(),
             ))
         }
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
 
         fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
@@ -2175,7 +2138,7 @@ pub(crate) mod external_listing_tests {
             Ok(["a", "b"]
                 .into_iter()
                 .map(|namespace| ConnectorNamespaceIdentity {
-                    instance_id: request.instance_id.clone(),
+                    catalog_name: request.catalog_name.clone(),
                     namespace: Arc::from(namespace),
                 })
                 .collect())
@@ -2201,7 +2164,7 @@ pub(crate) mod external_listing_tests {
                 return Err(self.error());
             }
             Ok(vec![ConnectorTableIdentity {
-                instance_id: request.namespace.instance_id,
+                catalog_name: request.namespace.catalog_name,
                 namespace: request.namespace.namespace,
                 table: Arc::from("existing_table"),
             }])
@@ -2219,13 +2182,30 @@ pub(crate) mod external_listing_tests {
             unreachable!("listing must not resolve a table")
         }
 
+        fn discover_table_async(
+            &self,
+            request: ConnectorTableRequest,
+            projection: DiscoveryProjection,
+            _: Arc<dyn ConnectorMetadataCpuPort>,
+        ) -> futures::future::BoxFuture<'_, Result<DiscoveredRelation, ConnectorError>> {
+            Box::pin(async move {
+                self.call(format!("columns:{}", request.table.table));
+                assert!(projection.columns.is_some());
+                self.table_observation
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("table observation")
+            })
+        }
+
         fn load_table(
             &self,
             _: ConnectorTableRequest,
             _creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             unreachable!("listing must not load a table")
         }
@@ -2234,11 +2214,11 @@ pub(crate) mod external_listing_tests {
     // The same closed fixture author can execute one finite metadata phase.
     // Ordinary fault tests refuse before that phase; explicit CPU tests use
     // the actual qualified factory/packet/worker and its physical footer.
-    impl ProviderMetadataCpuSource for ListingProvider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorMetadataCpuSource for ListingConnector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
         fn run_metadata(&self) {
@@ -2251,7 +2231,7 @@ pub(crate) mod external_listing_tests {
         }
     }
 
-    impl ConnectorViewMetadata for ListingProvider {
+    impl ConnectorViewMetadata for ListingConnector {
         fn classify_view(
             &self,
             _: ConnectorViewRequest,
@@ -2270,7 +2250,7 @@ pub(crate) mod external_listing_tests {
                     .map(|name| {
                         (
                             ConnectorViewIdentity {
-                                instance_id: self.descriptor.instance_id.clone(),
+                                catalog_name: self.descriptor.catalog_name.clone(),
                                 namespace: request.namespace.namespace.clone(),
                                 view: name.into(),
                             },
@@ -2293,11 +2273,11 @@ pub(crate) mod external_listing_tests {
             })
         }
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -2316,7 +2296,7 @@ pub(crate) mod external_listing_tests {
         fn list_views_async(
             &self,
             request: ConnectorListViewsRequest,
-            cpu: Arc<dyn ProviderMetadataCpuPort>,
+            cpu: Arc<dyn ConnectorMetadataCpuPort>,
         ) -> futures::future::BoxFuture<'_, Result<Vec<ConnectorViewIdentity>, ConnectorError>>
         {
             Box::pin(async move {
@@ -2328,8 +2308,7 @@ pub(crate) mod external_listing_tests {
                 let stop = self.stop_in_view_poll.lock().unwrap().take();
                 if let Some(original) = stop {
                     original
-                        .request(novarocks_workload_control::CancellationReason::DeadlineExceeded)
-                        .unwrap();
+                        .cancel(novarocks_query_admission::CancellationReason::DeadlineExceeded);
                 }
                 if self
                     .metadata_in_views
@@ -2345,8 +2324,9 @@ pub(crate) mod external_listing_tests {
                         stop_in_view_poll: Mutex::new(None),
                         metadata_in_views: std::sync::atomic::AtomicBool::new(false),
                         metadata_gate: Mutex::new(self.metadata_gate.lock().unwrap().clone()),
+                        table_observation: Mutex::new(None),
                     });
-                    let mut input = Some(ProviderMetadataCpuInput(original));
+                    let mut input = Some(ConnectorMetadataCpuInput(original));
                     cpu.submit_metadata_in(&mut input)?;
                     assert!(
                         input.is_none(),
@@ -2380,15 +2360,15 @@ pub(crate) mod external_listing_tests {
             _: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorViewMetadataValue,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             unreachable!("listing must not load a view")
         }
     }
 
-    impl ConnectorScanPlanning for ListingProvider {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+    impl ConnectorScanPlanning for ListingConnector {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
 
         fn begin_scan(
@@ -2408,21 +2388,21 @@ pub(crate) mod external_listing_tests {
         }
     }
 
-    impl ConnectorExecutionDistribution for ListingProvider {
+    impl ConnectorExecutionDistribution for ListingConnector {
         fn declaration(
             &self,
             _: &ConnectorRequestContext,
-        ) -> Result<ConnectorProviderBinding, ConnectorError> {
+        ) -> Result<LocalConnectorBinding, ConnectorError> {
             unreachable!("listing must not distribute a connector")
         }
     }
 
-    impl ConnectorCatalogMutation for ListingProvider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorCatalogMutation for ListingConnector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -2430,7 +2410,7 @@ pub(crate) mod external_listing_tests {
             request.context.check_active()?;
             assert!(
                 matches!(&request.operation, ConnectorCatalogMutationOperation::DropNamespace { namespace, .. }
-                    if namespace.instance_id == self.descriptor.instance_id && namespace.namespace.as_ref() == "db")
+                    if namespace.catalog_name == self.descriptor.catalog_name && namespace.namespace.as_ref() == "db")
             );
             self.call("admit");
             Ok(())

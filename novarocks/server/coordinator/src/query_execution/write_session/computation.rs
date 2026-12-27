@@ -50,7 +50,7 @@ pub(crate) struct SessionDecodedWriteSegment {
     origin: Arc<()>,
     production_execution: Option<(
         novarocks_execution_types::QueryExecutionId,
-        novarocks_query::api::PlanSeal,
+        novarocks_coordination::PlanSeal,
     )>,
     query: Option<ConnectorWriteQueryIdentity>,
     row_count: u64,
@@ -167,7 +167,7 @@ impl WriteComputationDecode {
         &mut self,
         production: Option<(
             novarocks_execution_types::QueryExecutionId,
-            novarocks_query::api::PlanSeal,
+            novarocks_coordination::PlanSeal,
         )>,
     ) -> Result<ConnectorWriteQueryIdentity, RootWriteDecodeFailure> {
         if let Some((execution, plan)) = production {
@@ -223,7 +223,7 @@ impl WriteComputationDecode {
         })?;
         let validated = ValidatedCommitFragment::parse(raw, path)
             .map_err(RootWriteDecodeFailure::source)?
-            .retain_provider_payload(receipt);
+            .retain_connector_payload(receipt);
         self.decoder
             .decode_commit_fragment(&validated, author)
             .map_err(|error| RootWriteDecodeFailure::source(OriginalFragmentCodecFailure(error)))
@@ -239,7 +239,7 @@ impl WriteComputationDecode {
         let canonical_bytes = root.fragments.iter().try_fold(0usize, |sum, (_, bytes)| {
             sum.checked_add(bytes.len()).ok_or_else(|| {
                 RootWriteDecodeFailure::source(
-                    novarocks_workload_control::WorkError::ArithmeticOverflow,
+                    novarocks_query::statement_error::StatementError::ArithmeticOverflow,
                 )
             })
         })?;
@@ -342,7 +342,7 @@ impl WriteReceivingPort {
     ) -> Result<(), ConnectorError> {
         let session = self.session()?;
         // Exclude the FE terminal claim through the synchronous handoff.
-        // Leave the terminal lock usable if the original Provider unwinds.
+        // Leave the terminal lock usable if the original Connector unwinds.
         let terminal = session.receiving_terminal_guard()?;
         let arrival = catch_unwind(AssertUnwindSafe(|| {
             session.write_stack_pin.session().arrive_write_fragments(
@@ -528,7 +528,6 @@ impl ConnectorWriteSession {
         next_rows.add(row_count)?;
         let expected = &self.statistics_expected;
         let mut observed = std::collections::BTreeSet::new();
-        let mut next_property_bytes = accumulated.statistics_property_bytes;
         for artifact in &statistics {
             let key = (artifact.target(), artifact.draft().identity().clone());
             if !expected.contains(&key)
@@ -540,27 +539,6 @@ impl ConnectorWriteSession {
                     "write session accumulated an unknown or duplicate statistics artifact",
                 ));
             }
-            let property_bytes =
-                artifact
-                    .draft()
-                    .properties()
-                    .iter()
-                    .try_fold(0usize, |total, (key, value)| {
-                        total
-                            .checked_add(key.len())
-                            .and_then(|sum| sum.checked_add(value.len()))
-                    });
-            next_property_bytes = property_bytes
-                .and_then(|bytes| next_property_bytes.checked_add(bytes))
-                .filter(|bytes| {
-                    *bytes <= novarocks_connector_types::MAX_CONNECTOR_STATISTICS_PAYLOAD_BYTES
-                })
-                .ok_or_else(|| {
-                    ConnectorError::new(
-                        ConnectorErrorKind::ResourceExhausted,
-                        "write session statistics property bytes exceeded their limit",
-                    )
-                })?;
         }
         // All FE-side checks have passed. Provisional fragment arrivals
         // remain insufficient for publication until this original barrier.
@@ -590,7 +568,7 @@ impl ConnectorWriteSession {
             control.confirm_write_received(self.plan.commit_session(), &query)
         }));
         if !matches!(confirmation, Ok(Ok(()))) {
-            // Preserve the pending attempt until the Provider confirms receipt.
+            // Preserve the pending attempt until the Connector confirms receipt.
             drop(accumulated);
             drop(production);
             drop(_terminal);
@@ -607,7 +585,6 @@ impl ConnectorWriteSession {
         }
         accumulated.rows = next_rows;
         accumulated.has_fragments |= !empty;
-        accumulated.statistics_property_bytes = next_property_bytes;
         accumulated.statistics_identities.extend(observed);
         accumulated.statistics.extend(statistics);
         if production.current.take().is_some() {

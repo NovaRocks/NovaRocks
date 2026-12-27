@@ -16,7 +16,6 @@
 // under the License.
 
 pub mod binding;
-mod cancellation;
 mod catalog_runtime;
 mod cleanup_maintenance;
 mod codec;
@@ -28,6 +27,7 @@ mod dev_memory_catalog;
 mod distributed_rewrite;
 pub mod document_storage;
 mod execution;
+pub mod implementation;
 mod io_admission;
 mod io_bytes;
 mod listing;
@@ -39,7 +39,6 @@ mod mv_storage_observation;
 mod original_result_scope;
 mod payload_retention;
 mod process_local;
-pub mod provider;
 mod read;
 mod read_session;
 mod resources;
@@ -63,12 +62,12 @@ pub use binding::{
     ConnectorReadAttemptCapabilitiesFuture, ConnectorWriteLayoutExecution, MaterializationContext,
     NormalizedCatalogProperties,
 };
-pub use cancellation::{ConnectorStopOwner, ConnectorStopView};
 pub use catalog_runtime::{CatalogRuntime, CatalogRuntimeMaterializer};
 pub use cleanup_maintenance::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncOutput,
     ConnectorCleanupAsyncSource, ConnectorCleanupAsyncStart, ConnectorCleanupMaintenance,
-    ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession,
+    ConnectorCleanupMaintenanceResolver, ConnectorCleanupMaintenanceSession, ConnectorMvPeer,
+    ConnectorMvStorageScope,
 };
 pub use codec::{
     ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder,
@@ -78,16 +77,16 @@ pub use codec::{
 };
 pub use context::{
     ConnectorAttemptContext, ConnectorDeadline, ConnectorOperationControl,
-    ConnectorOperationControlView, ConnectorPlanningContext, ConnectorRequestContext,
+    ConnectorOperationControlView, ConnectorPlanningContext, ConnectorPublication,
+    ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
     ConnectorRequestInitiation, ConnectorRequestScope, ConnectorScanBinding,
     ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest, VendedS3SeedMaterial,
 };
 pub use control::{
     ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
-    ConnectorControlFactoryRequest, ConnectorControlFactoryResolver, ConnectorControlPlanningPin,
-    ConnectorControlRegistry, ConnectorControlResolver, ConnectorExecutionDistribution,
-    ConnectorScanPlanning, ConnectorSessionDefault, ConnectorSessionDefaultValue,
-    ConnectorSessionDefaults,
+    ConnectorControlFactoryRequest, ConnectorControlPlanningPin, ConnectorControlRegistry,
+    ConnectorControlResolver, ConnectorExecutionDistribution, ConnectorScanPlanning,
+    ConnectorSessionDefault, ConnectorSessionDefaultValue, ConnectorSessionDefaults,
 };
 pub use credential_lease::{
     ConnectorVendedCredentialLeaseCollectionPort, ConnectorVendedCredentialLeaseSink,
@@ -105,9 +104,10 @@ pub use credential_lease::{
     VendedS3InProcessAcquisitionIdentity,
 };
 pub use data_mutation::{
-    ConnectorDataMutation, ConnectorDataMutationExecuteRequest,
-    ConnectorDataMutationPlanningRequest, ConnectorDataMutationReconcileRequest,
-    ConnectorDataMutationResolver, ConnectorDataMutationSession,
+    ConnectorDataMutation, ConnectorDataMutationExecuteError, ConnectorDataMutationExecuteRequest,
+    ConnectorDataMutationPlan, ConnectorDataMutationPlanningRequest,
+    ConnectorDataMutationReconcileRequest, ConnectorDataMutationResolver,
+    ConnectorDataMutationSession,
 };
 pub use dev_memory_catalog::{
     DevMemoryCatalogDefinition, DevMemoryCatalogDefinitionError,
@@ -121,12 +121,18 @@ pub use distributed_rewrite::{
     ConnectorDistributedRewriteReceiptSummary, ConnectorDistributedRewriteResolver,
     ConnectorDistributedRewriteShape, ConnectorRewriteCohortRead, ConnectorRewritePlanSource,
     ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest,
-    ConnectorRewriteWriteBeginSource, MAX_CONNECTOR_DISTRIBUTED_REWRITE_PROVIDER_PAYLOAD_BYTES,
+    ConnectorRewriteWriteBeginSource, MAX_CONNECTOR_DISTRIBUTED_REWRITE_CONNECTOR_PAYLOAD_BYTES,
     REWRITE_DATA_FILES_KIND, RewriteCpuInput, RewriteCpuPort, RewritePlanCpuSource,
     SharedConnectorDistributedRewrite,
 };
 pub use document_storage::*;
 pub use execution::{ConnectorPrepareSplitRequest, MAX_CONNECTOR_PREPARED_SCAN_UNITS_PER_SPLIT};
+pub use implementation::{
+    CatalogActivityEvents, CatalogActivityPhase, CatalogActivityReader, CatalogActivitySnapshot,
+    CatalogActivitySource, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
+    ConnectorCatalogControlFactory, ConnectorControlRoleBindingFactory,
+    ConnectorExecutionRoleBindingFactory,
+};
 pub use io_admission::{
     ConnectorIoAdmissionPort, ConnectorIoCleanupFuture, ConnectorIoPermit,
     ConnectorIoProgressSource, ConnectorIoRequest, ConnectorIoRequestSource,
@@ -137,20 +143,22 @@ pub use io_bytes::{ConnectorIoBytes, ConnectorIoBytesRecorder};
 pub use listing::{ConnectorListingCollector, ConnectorListingPageSize};
 pub use metadata::{
     ConnectorDerivedView, ConnectorListNamespacesRequest, ConnectorListTablesRequest,
-    ConnectorMetadata, ConnectorMvSourceWindow, ConnectorNamespaceRequest,
-    ConnectorReadReferenceFactsRequest, ConnectorTableJobAdmissionRequest, ConnectorTableJobKind,
-    ConnectorTableMetadata, ConnectorTableMetadataHeader, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest, ConnectorTableObjectRebindRequest,
-    ConnectorTableObjectSnapshotFuture, ConnectorTablePreparation, ConnectorTablePreparationFuture,
-    ConnectorTableRequest, ConnectorTableResolution,
+    ConnectorMetadata, ConnectorMvSourceWindow, ConnectorNamespacePageRequest,
+    ConnectorNamespaceRequest, ConnectorReadReferenceFactsRequest,
+    ConnectorTableJobAdmissionRequest, ConnectorTableJobKind, ConnectorTableMetadata,
+    ConnectorTableMetadataHeader, ConnectorTableObjectBinding, ConnectorTableObjectCaptureRequest,
+    ConnectorTableObjectRebindRequest, ConnectorTableObjectSnapshotFuture,
+    ConnectorTablePreparation, ConnectorTablePreparationFuture, ConnectorTableRequest,
+    ConnectorTableResolution,
 };
 pub use metadata_discovery::{
     DiscoveredColumn, DiscoveredRelation, DiscoveryAllocation, DiscoveryColumnProjection,
-    DiscoveryProjection, DiscoveryRelationKind, DiscoveryViewDomainUnavailable,
+    DiscoveryProjection, DiscoveryRelationKind, DiscoveryTableColumnsStage,
+    DiscoveryTableColumnsUnavailable, DiscoveryViewDomainUnavailable,
 };
 pub use metadata_maintenance::{
     CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION, ConnectorExpireSnapshotsExecute,
-    ConnectorManifestRewriteMetrics, ConnectorMaxCompactableDataFiles,
+    ConnectorExpiryPurpose, ConnectorManifestRewriteMetrics, ConnectorMaxCompactableDataFiles,
     ConnectorMaxCompactableDataFilesExecution, ConnectorMaxCompactableDataFilesRequest,
     ConnectorMaxCompactableDataFilesSource, ConnectorMetadataCleanupResponsibility,
     ConnectorMetadataMaintenance, ConnectorMetadataMaintenanceExecuteRequest,
@@ -161,8 +169,9 @@ pub use metadata_maintenance::{
     ConnectorMetadataMaintenancePlanSummary, ConnectorMetadataMaintenancePlanningRequest,
     ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceReceiptSummary,
     ConnectorMetadataMaintenanceResolver, ConnectorMetadataMaintenanceSession,
-    EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES,
-    MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES, REWRITE_METADATA_LAYOUT_KIND,
+    ConnectorMvMaintenanceTarget, ConnectorMvStorageRole, ConnectorRefreshSnapshotExpiryPolicy,
+    EXPIRE_TABLE_VERSIONS_KIND, MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
+    MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES, REWRITE_METADATA_LAYOUT_KIND,
 };
 pub use mutation::{
     ConnectorCatalogMutation, ConnectorCatalogMutationNeededCommitted,
@@ -184,24 +193,17 @@ pub use mv_storage_observation::{
     MvObservedSourceField, MvRefreshBaseObservation, MvRefreshTargetObservation,
     MvSchemaValidationObservation, MvSourceBindingFact, MvSourceBindingObservation,
     MvSourceEndpointVisibility, MvSourceFieldBinding, MvSourceFieldCoordinate, MvSourceFieldKind,
-    MvSourceFieldPath, MvSourceFormatVersion, MvSourceObjectKind, MvSourcePathBinding,
-    MvSourceSchemaObservation, MvStorageObservationPort, UnavailableMvStorageObservationPort,
+    MvSourceFieldPath, MvSourceFormatVersion, MvSourceMappingComparison, MvSourceObjectKind,
+    MvSourcePathBinding, MvSourceSchemaObservation, MvStorageObservationPort,
+    UnavailableMvStorageObservationPort,
 };
+pub use novarocks_connector_types::ConnectorNamespaceListPage;
 pub use original_result_scope::{
     ConnectorOriginalResultScope, ConnectorOriginalResultScopeCheck, OriginalResultCheckClass,
     OriginalResultCheckError,
 };
 pub use payload_retention::{
     ConnectorPayloadByteBudget, ConnectorPayloadRetentionGuard, ConnectorRetainedPayload,
-};
-pub use provider::{
-    CatalogActivityEvents, CatalogActivityPhase, CatalogActivityReader, CatalogActivitySnapshot,
-    CatalogActivitySource, CatalogGenerationActivity, CatalogPhaseActivity, CatalogScopeIdentity,
-    ProviderCatalogControlFactory, ProviderControlRoleFactory, ProviderExecutionRoleFactory,
-};
-pub use provider::{
-    ProviderControlRoleFactory as ConnectorControlRoleBindingFactory,
-    ProviderExecutionRoleFactory as ConnectorExecutionRoleBindingFactory,
 };
 pub use read::{
     ConnectorBatchBudget, ConnectorBeginScanRequest, ConnectorChangePartition,
@@ -218,9 +220,9 @@ pub use read_session::{
 };
 pub use read_stack::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 pub use resources::{
-    ConnectorExecutionResources, ConnectorOutputMemoryToken, ConnectorReservationBackend,
-    ConnectorResourceCheckpoint, ConnectorResourceClass, ConnectorResourceLedger,
-    ConnectorResourceReservation, SharedSourceHold,
+    ConnectorAllocator, ConnectorExecutionResources, ConnectorOutputMemoryToken,
+    ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceClass,
+    ConnectorResourceLedger, ConnectorResourceReservation, SharedSourceHold,
 };
 pub use row_mutation::{
     CONNECTOR_ROW_MUTATION_CONTRACT_VERSION, ConnectorMutationEffectField,
@@ -232,12 +234,13 @@ pub use row_mutation::{
 };
 pub use scoped_begin::ConnectorScopedBeginCause;
 pub use staged_create::{
-    CONNECTOR_STAGED_CREATE_CONTRACT_VERSION, ConnectorPreparedCreateDocumentTarget,
-    ConnectorPreparedCreateFieldBinding, ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome,
-    ConnectorStagedCreateAbortRequest, ConnectorStagedCreateMode,
-    ConnectorStagedCreateNeededCommitted, ConnectorStagedCreateOperationId,
-    ConnectorStagedCreatePrepareOutcome, ConnectorStagedCreatePrepareRequest,
-    ConnectorStagedCreatePublication, ConnectorStagedCreatePublicationAdjudicationOutcome,
+    CONNECTOR_STAGED_CREATE_CONTRACT_VERSION, ConnectorMvStorageLocations,
+    ConnectorPreparedCreateDocumentTarget, ConnectorPreparedCreateFieldBinding,
+    ConnectorStagedCreate, ConnectorStagedCreateAbortOutcome, ConnectorStagedCreateAbortRequest,
+    ConnectorStagedCreateMode, ConnectorStagedCreateNeededCommitted,
+    ConnectorStagedCreateOperationId, ConnectorStagedCreatePrepareOutcome,
+    ConnectorStagedCreatePrepareRequest, ConnectorStagedCreatePublication,
+    ConnectorStagedCreatePublicationAdjudicationOutcome,
     ConnectorStagedCreatePublicationAdjudicationRequest,
     ConnectorStagedCreatePublicationObservation, ConnectorStagedCreatePublicationPayload,
     ConnectorStagedCreatePublicationReceiving, ConnectorStagedCreatePublicationRecorder,
@@ -260,7 +263,7 @@ pub use statistics::{
     StatisticsSummaryReadOriginal, StatisticsSummaryReadResult,
 };
 pub use view_metadata::{
-    ConnectorListViewsRequest, ConnectorMvInventoryTablePageRequest,
+    ConnectorListViewsRequest, ConnectorListingMode, ConnectorMvInventoryTablePageRequest,
     ConnectorMvStorageReferenceRequest, ConnectorMvViewVersionChange, ConnectorViewMetadata,
     ConnectorViewPageRequest, ConnectorViewPreparation, ConnectorViewPreparationFuture,
     ConnectorViewRequest,
@@ -284,9 +287,24 @@ pub use write::{
 
 pub use process_local::ConnectorProcessLocalPayload;
 
-mod provider_metadata_cpu;
-pub use provider_metadata_cpu::*;
+mod connector_metadata_cpu;
+pub use connector_metadata_cpu::*;
 
+use novarocks_connector_types::{
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogProperties,
+    ConnectorCleanupOperationId, ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind,
+    ConnectorExactSemanticRevision, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention,
+    ConnectorMutationOperationId, ConnectorName, ConnectorNamespaceIdentity,
+    ConnectorPinnedFileSet, ConnectorPredicateDisposition, ConnectorReadSelector,
+    ConnectorScanHandle, ConnectorSourceType, ConnectorSplit, ConnectorStaticPredicate,
+    ConnectorTableHandle, ConnectorTableIdentity, ConnectorTableObjectBindingFailure,
+    ConnectorTableObjectId, ConnectorWriteFieldBinding, ConnectorWriteFieldRequest,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, ConnectorWriteOperationId,
+    DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue, LakePublicationDisposition,
+    LakePublicationFamily, LakePublicationId, LocalConnectorBinding, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey, MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, StorageAccessDomainId,
+    StorageCredentialScopePrefix, VendedS3SeedGrantId,
+};
 #[cfg(test)]
 use novarocks_connector_types::{
     CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogVersion,
@@ -295,26 +313,11 @@ use novarocks_connector_types::{
     IcebergSourceTypeNode,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, ConnectorCleanupOperationId, ConnectorCodecError,
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorExactSemanticRevision,
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMaintenanceDuration,
-    ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorNamespaceIdentity,
-    ConnectorPinnedFileSet, ConnectorPredicateDisposition, ConnectorProviderBinding,
-    ConnectorProviderBindingKey, ConnectorProviderId, ConnectorReadSelector, ConnectorScanHandle,
-    ConnectorSplit, ConnectorStaticPredicate, ConnectorTableHandle, ConnectorTableIdentity,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ConnectorWriteFieldBinding,
-    ConnectorWriteFieldRequest, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ConnectorWriteOperationId, DdlPropertyChange, DdlPropertyDeclaration, DdlPropertyValue,
-    LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    MAX_STORAGE_CREDENTIAL_SCOPE_PREFIX_BYTES, ProviderBindingEpoch, ProviderSourceType,
-    StorageAccessDomainId, StorageCredentialScopePrefix, VendedS3SeedGrantId,
-};
-use novarocks_connector_types::{
     ConnectorColumnDefinition, ConnectorCommittedVersion, ConnectorCurrentView,
-    ConnectorObjectKind, ConnectorPartitionTransform, ConnectorStorageTableIdentifier,
-    ConnectorViewColumn, ConnectorViewDefinition, ConnectorViewIdentity, CreatePolicy,
-    MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES, StatisticsDataVersion,
+    ConnectorObjectKind, ConnectorPartitionTransform, ConnectorStorageLocation,
+    ConnectorStorageTableIdentifier, ConnectorViewColumn, ConnectorViewDefinition,
+    ConnectorViewIdentity, CreatePolicy, MAX_EXTERNAL_MUTATION_EVIDENCE_BYTES,
+    StatisticsDataVersion,
 };
 #[cfg(test)]
 use novarocks_connector_types::{ConnectorViewDialect, StatisticsScanColumn};

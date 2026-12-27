@@ -410,7 +410,7 @@ impl LoweredExpressions {
             if let Some(unit) = &node.expressions {
                 let id = ProgramUnitId::new(result.units.len());
                 crate::creation::before_vec_push(
-                    &result.units,
+                    &mut result.units,
                     crate::creation::borrow_scope(&mut temporary),
                     work,
                 )?;
@@ -771,15 +771,15 @@ pub(crate) fn compile_node_unit<H, F: novarocks_scalar_types::ValueSchemaCreatio
         let mut scan_values = Vec::new();
         let values: &[ValueId] = match &node.kind {
             novarocks_physical_plan::NodeKind::Scan {
-                provider_outputs, ..
+                connector_outputs, ..
             } => {
                 crate::creation::reserve_vec(
                     &mut scan_values,
-                    provider_outputs.len(),
+                    connector_outputs.len(),
                     crate::creation::borrow_scope(&mut temporary),
                     work,
                 )?;
-                for (_, value) in provider_outputs {
+                for (_, value) in connector_outputs {
                     work.step()?;
                     scan_values.push(*value);
                 }
@@ -881,9 +881,4 @@ impl LoweredExpressions {
 }
 
 #[cfg(test)]
-#[path = "checked_reference_tests.rs"]
-pub(crate) mod checked_reference_tests;
-
-#[cfg(test)]
-#[path = "primary_cause_footer_tests.rs"]
-mod primary_cause_footer_tests;
+mod tests;

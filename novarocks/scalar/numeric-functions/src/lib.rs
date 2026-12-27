@@ -37,12 +37,30 @@ impl FunctionBundleContributor for NumericFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        for name in ["cosh", "sinh", "tanh"] {
+            builder.register(novarocks_functions::authoring::unavailable_scalar(
+                name,
+                Signature::new(vec![TypeSpec::Float64], TypeSpec::Float64),
+                FunctionEffectDeclaration {
+                    value_stability: FunctionVolatility::Immutable,
+                    own_row_error: FunctionIntrinsicRowError::NoRowError,
+                    failure_behavior: FunctionFailureBehavior::Propagate,
+                    null_behavior: FunctionNullBehavior::Strict,
+                    argument_control: ArgumentControl::OrderedNull,
+                    instance_state: FunctionInstanceState::None,
+                    observable_effects: ObservableEffects::NONE,
+                    environment_dependencies: Box::new([]),
+                },
+            )?)?;
+            builder
+                .register_name_diagnostic(name, novarocks_functions::NameDiagnostic::Unavailable)?;
+        }
         for (name, body) in [
             ("atan2", BinaryMath::Atan2),
             ("power", BinaryMath::Power),
             ("pow", BinaryMath::Power),
         ] {
-            let profile = Profile::new(name, "numeric-binary-profile-v1")?;
+            let profile = Profile::new(name)?;
             profile.register(
                 builder,
                 FunctionVisibility::Public,
@@ -99,6 +117,8 @@ impl RowFunction for BinaryMath {
 
 mod arithmetic;
 mod bitwise;
+mod classification;
+mod distributions;
 mod math;
 mod numeric_text;
 mod primitive;
@@ -111,6 +131,8 @@ fn contribute_ordinary(
 ) -> Result<(), FunctionCatalogError> {
     vector_distance::contribute(builder)?;
     math::contribute(builder)?;
+    classification::contribute(builder)?;
+    distributions::contribute(builder)?;
     numeric_text::contribute(builder)?;
     bitwise::contribute(builder)?;
     rounding::contribute(builder)?;
@@ -119,26 +141,17 @@ fn contribute_ordinary(
 
 struct Profile {
     name: &'static str,
-    support_version: &'static str,
     implementation_id: PureImplementationId,
 }
 
 impl Profile {
-    fn new(
-        name: &'static str,
-        support_version: &'static str,
-    ) -> Result<Self, FunctionCatalogError> {
-        Self::version(name, support_version, 1)
+    fn new(name: &'static str) -> Result<Self, FunctionCatalogError> {
+        Self::version(name, 1)
     }
 
-    fn version(
-        name: &'static str,
-        support_version: &'static str,
-        version: u8,
-    ) -> Result<Self, FunctionCatalogError> {
+    fn version(name: &'static str, version: u8) -> Result<Self, FunctionCatalogError> {
         Ok(Self {
             name,
-            support_version,
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v{version}"
             ))?,
@@ -153,6 +166,8 @@ impl Profile {
         body: RowKernelFactory,
     ) -> ScalarOverload {
         ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::new(arguments, result),
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,
@@ -165,13 +180,13 @@ impl Profile {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: self.implementation_id.clone(),
-            support_version: self.support_version,
             result_type: Some(|arguments, _, _| {
                 Ok(ScalarResultType::Declared {
                     nullable: arguments.iter().any(FunctionValueType::nullable),
                 })
             }),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(body),
         }

@@ -28,7 +28,7 @@ use crate::SlotId;
 use crate::creation::{ProgramCreation, ProgramCreationFailure};
 use crate::{
     ProgramNodeId, ProgramNodeKind, StaticAggregateCall, StaticLayout, StaticWindowFunction,
-    WindowBoundary, WindowFrame, WindowFunctionKind, WindowType,
+    WindowFrame, WindowFunctionKind,
 };
 use novarocks_functions::{
     AggregateCallContract, AggregateKernelPhase, FunctionCallContract, PreparedAggregateHandle,
@@ -37,9 +37,8 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
-    MAX_CONTROL_USE_REFERENCES, PureCompileControl, ValueSchemaCreationScope, ValueTypeError,
-    ValueTypeStorageLifetime, WindowBound, WindowFrameExclusion, WindowFrameUnits,
-    arrow_data_types_exact_with_profile_observed,
+    PureCompileControl, ValueSchemaCreationScope, ValueTypeError, ValueTypeStorageLifetime,
+    WindowBound, WindowFrameExclusion, arrow_data_types_exact_with_profile_observed,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -79,7 +78,7 @@ pub enum ProgramStateTemplate<'a> {
         call: u32,
         kernel: &'a Arc<dyn PreparedWindowKernel>,
     },
-    TableCursor {
+    TableExpansion {
         node: ProgramNodeId,
         kernel: &'a Arc<dyn PreparedTableKernel>,
     },
@@ -119,7 +118,7 @@ impl ProgramResolvedCall {
                 ProgramStateTemplate::WindowPartition { node, call, kernel }
             }
             (PreparedPureKernel::Table(kernel), CheckedScope::Table { node }) => {
-                ProgramStateTemplate::TableCursor { node, kernel }
+                ProgramStateTemplate::TableExpansion { node, kernel }
             }
             _ => unreachable!("checked factory pairs each site with its actual lifecycle"),
         }
@@ -135,7 +134,6 @@ pub struct ProgramResolvedCalls {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ProgramResolvedCallsError {
     Control(CompileControlError),
-    TooManyItems,
     InvalidSite,
     DuplicateSite,
     MissingSite(ProgramCallSite),
@@ -221,9 +219,6 @@ impl ProgramResolvedCalls {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::LowerProgram)?;
         let mut temporary = ProgramCreation { creator: temporary };
         let mut retained = ProgramCreation { creator: retained };
-        if calls.len() > MAX_CONTROL_USE_REFERENCES {
-            return Err(ProgramResolvedCallsError::TooManyItems.into());
-        }
         let mut pending = BTreeMap::new();
         for (site, call) in calls {
             work.step()?;
@@ -239,15 +234,6 @@ impl ProgramResolvedCalls {
             if pending.insert(site, call).is_some() {
                 return Err(ProgramResolvedCallsError::DuplicateSite.into());
             }
-        }
-        let mut references = 0usize;
-        for unit in units {
-            let flow = unit.control_flow();
-            references = references
-                .checked_add(flow.use_reference_count())
-                .filter(|n| *n <= MAX_CONTROL_USE_REFERENCES)
-                .ok_or(ProgramResolvedCallsError::TooManyItems)?;
-            work.step()?;
         }
         // Cache only source channels actually requested by call sites. Each
         // borrowed layout is scanned once; schema width is not an invocation
@@ -320,10 +306,6 @@ impl ProgramResolvedCalls {
                 ProgramCreationFailure<ProgramResolvedCallsError, H>,
             > {
                 work.step()?;
-                references = references
-                    .checked_add(1)
-                    .filter(|n| *n <= MAX_CONTROL_USE_REFERENCES)
-                    .ok_or(ProgramResolvedCallsError::TooManyItems)?;
                 let call = pending
                     .remove(&site)
                     .ok_or(ProgramResolvedCallsError::MissingSite(site))?;
@@ -348,7 +330,7 @@ impl ProgramResolvedCalls {
                 } => {
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::Aggregate {
                                 node: node_id,
@@ -377,7 +359,7 @@ impl ProgramResolvedCalls {
                 ProgramNodeKind::GroupedTopN { functions, .. } => {
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         let scope = ProgramAggregateCallScope::TopNState {
                             node: node_id,
                             call,
@@ -397,7 +379,7 @@ impl ProgramResolvedCalls {
                 ProgramNodeKind::Analytic { functions, .. } => {
                     for (ordinal, function) in functions.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::Window {
                                 node: node_id,
@@ -419,7 +401,7 @@ impl ProgramResolvedCalls {
                 } => {
                     for (ordinal, function) in partial_aggregates.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::WriterPartial {
                                 node: node_id,
@@ -472,7 +454,7 @@ impl ProgramResolvedCalls {
                 } => {
                     for (ordinal, function) in final_aggregates.calls.iter().enumerate() {
                         let call = u32::try_from(ordinal)
-                            .map_err(|_| ProgramResolvedCallsError::TooManyItems)?;
+                            .map_err(|_| CompileControlError::ResourceExhausted)?;
                         attach(
                             ProgramCallSite::WriterFinal {
                                 node: node_id,
@@ -651,8 +633,11 @@ fn validate_aggregate(
         source.order.is_distinct,
         work,
     )?;
+    check_callbacks(units, &source.callbacks, contract, work)?;
     if phase.consumes_logical_arguments() {
-        if source.inputs.len() != contract.call().selected().argument_types.len() {
+        if source.inputs.len()
+            != contract.logical_argument_types().len() + contract.order_argument_types().len()
+        {
             return Err(ProgramResolvedCallsError::WrongArguments);
         }
         for (argument, ty) in contract
@@ -707,7 +692,9 @@ fn check_aggregate_source(
     if source.state_format != state.state_format {
         return Err(ProgramResolvedCallsError::WrongStateFormat);
     }
-    if source.argument_types.len() != contract.call().selected().argument_types.len() {
+    if source.argument_types.len()
+        != contract.logical_argument_types().len() + contract.order_argument_types().len()
+    {
         return Err(ProgramResolvedCallsError::WrongArguments);
     }
     for (source, ty) in source.argument_types.iter().zip(
@@ -750,6 +737,36 @@ fn check_order(
 /// A relational argument is an independent unguarded Value root. Its domain
 /// is its own: a relational call context never borrows an expression
 /// occurrence's domain, and the argument contributes only neutral effects.
+fn check_callbacks(
+    units: &[Arc<novarocks_expression::CompiledExprSet>],
+    callbacks: &[crate::ProgramRootRef],
+    contract: &AggregateCallContract,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), ProgramResolvedCallsError> {
+    use novarocks_expression_types::RootScope;
+    let first = contract.logical_argument_types().len();
+    if first + callbacks.len() != contract.call().logical_argument_count() {
+        return Err(ProgramResolvedCallsError::WrongArguments);
+    }
+    for (i, reference) in callbacks.iter().enumerate() {
+        work.step()?;
+        let unit = units
+            .get(reference.unit.index())
+            .ok_or(ProgramResolvedCallsError::InvalidSite)?;
+        let root = unit
+            .root(reference.root)
+            .ok_or(ProgramResolvedCallsError::WrongArguments)?;
+        let index = first + i;
+        if root.scope != RootScope::AggregateCallback(index as u32)
+            || unit.types().get(root.definition.index())
+                != contract.call().selected().argument_types.get(index)
+        {
+            return Err(ProgramResolvedCallsError::WrongArguments);
+        }
+    }
+    Ok(())
+}
+
 fn check_argument_root(
     units: &[Arc<novarocks_expression::CompiledExprSet>],
     reference: crate::ProgramRootRef,
@@ -814,23 +831,32 @@ fn validate_window(
     if source.ignore_nulls != contract.options().ignore_nulls() {
         return Err(ProgramResolvedCallsError::WrongWindow);
     }
-    let frame = source.frame.as_ref().map(convert_frame).transpose()?;
+    let frame = source.frame.as_ref().map(WindowFrame::shape);
     let prepared = matches!(source.kind, WindowFunctionKind::Prepared { .. });
     let frame_matches = match (contract.options().frame(), frame.as_ref()) {
         (Some(expected), Some(actual)) => expected == actual,
         (None, None) => !prepared,
         (None, Some(actual)) => {
             prepared
+                && actual.exclusion == WindowFrameExclusion::NoOthers
                 && [actual.start, actual.end].iter().all(|bound| {
                     !matches!(bound, WindowBound::Preceding(_) | WindowBound::Following(_))
                 })
         }
         (Some(_), None) => false,
     };
+    if let Some(frame) = &source.frame {
+        for root in frame.roots() {
+            let ty = crate::unit_refs::root_type(units, root)
+                .ok_or(ProgramResolvedCallsError::TypeMismatch)?;
+            check_argument_root(units, root, ty, work)?;
+        }
+    }
     if !frame_matches {
         return Err(ProgramResolvedCallsError::WrongWindow);
     }
     if let Some(aggregate) = contract.aggregate() {
+        check_callbacks(units, &source.callbacks, aggregate, work)?;
         let same_interpretation = match (
             &source.state_interpretation,
             aggregate.state_interpretation(),
@@ -864,7 +890,8 @@ fn validate_window(
             }
             _ => check_order(aggregate, &[], &[], false, work)?,
         }
-    } else if source.state_interpretation.is_some()
+    } else if !source.callbacks.is_empty()
+        || source.state_interpretation.is_some()
         || matches!(
             source.kind,
             WindowFunctionKind::Prepared {
@@ -891,42 +918,6 @@ fn validate_window(
         contract.result_type().data_type(),
         work,
     )
-}
-
-fn convert_frame(
-    frame: &WindowFrame,
-) -> Result<novarocks_scalar_types::WindowFrame<u64>, ProgramResolvedCallsError> {
-    fn bound(bound: WindowBoundary) -> Result<WindowBound<u64>, ProgramResolvedCallsError> {
-        match bound {
-            WindowBoundary::CurrentRow => Ok(WindowBound::CurrentRow),
-            WindowBoundary::Preceding(0) | WindowBoundary::Following(0) => {
-                Ok(WindowBound::CurrentRow)
-            }
-            WindowBoundary::Preceding(offset) => u64::try_from(offset)
-                .map(WindowBound::Preceding)
-                .map_err(|_| ProgramResolvedCallsError::WrongWindow),
-            WindowBoundary::Following(offset) => u64::try_from(offset)
-                .map(WindowBound::Following)
-                .map_err(|_| ProgramResolvedCallsError::WrongWindow),
-        }
-    }
-    Ok(novarocks_scalar_types::WindowFrame {
-        units: match frame.window_type {
-            WindowType::Rows => WindowFrameUnits::Rows,
-            WindowType::Range => WindowFrameUnits::Range,
-        },
-        start: frame
-            .start
-            .map(bound)
-            .transpose()?
-            .unwrap_or(WindowBound::UnboundedPreceding),
-        end: frame
-            .end
-            .map(bound)
-            .transpose()?
-            .unwrap_or(WindowBound::UnboundedFollowing),
-        exclusion: WindowFrameExclusion::NoOthers,
-    })
 }
 
 /// Keys identify the exact borrowed layout object, never a schema digest or
@@ -1019,6 +1010,3 @@ fn check_arrow(
         Err(ProgramResolvedCallsError::TypeMismatch)
     }
 }
-
-#[cfg(test)]
-pub(crate) mod relational_tests;

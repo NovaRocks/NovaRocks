@@ -15,14 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-side construction for an unpublished Iceberg control generation.
+//! Connector-side construction for an unpublished Iceberg control generation.
 //!
 //! Server composition owns the resources passed here.  The eventual SPI
 //! factory uses this value to construct every capability before Coordinator
 //! publishes the returned binding; neither a Core catalog registry nor a
 //! process-global credential/runtime lookup participates in this step.
 
-use crate::PROVIDER_ID;
+use crate::CONNECTOR_NAME;
 use crate::catalog_config::parse_catalog_configuration_with_object_store_endpoint_binding;
 use crate::catalog_control::IcebergCatalogControlState;
 use crate::catalog_control::cleanup_maintenance::IcebergCleanupMaintenanceAdapter;
@@ -32,14 +32,14 @@ use crate::catalog_control::staged_create::IcebergStagedCreateAdapter;
 use crate::catalog_runtime::RestAccessDelegationMode;
 use crate::commit::IcebergWriteControl;
 use crate::distributed_rewrite::IcebergDistributedRewriteControl;
+use crate::local_connector_binding::IcebergInstanceDistribution;
 use crate::metadata::IcebergMetadata;
 use crate::metadata_context::IcebergMetadataContext;
-use crate::provider_binding::IcebergInstanceDistribution;
 use crate::resources::IcebergMetadataResources;
 use crate::typed_boundary::{IcebergTypedBoundary, IcebergTypedRequestControlFactory};
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadMetadata, ConnectorReadRegistrationPin, ConnectorReadRequestControlFactory,
-    ConnectorReadSplitManager,
+    ConnectorSplitManager,
 };
 use novarocks_connector_api::connector::{
     ConnectorControlBinding, ConnectorControlCreation, ConnectorControlFactory,
@@ -47,9 +47,9 @@ use novarocks_connector_api::connector::{
     MaterializationContext,
 };
 use novarocks_connector_types::{
-    CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle, ConnectorError,
-    ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
-    ConnectorProviderId, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
+    ConnectorError, ConnectorErrorKind, ConnectorName, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 use std::sync::Arc;
 
@@ -58,7 +58,7 @@ use std::sync::Arc;
 ///
 /// The concrete boundary must share the control generation's own catalog
 /// runtime, so it can only be minted here.  The Server composition root turns
-/// these SPI services and matching provider codec into its role-local bundle,
+/// these SPI services and matching connector codec into its role-local bundle,
 /// returning the strong lease the Iceberg generation retains.  A failure is
 /// propagated: a control binding is never returned without its required read
 /// registration.
@@ -66,7 +66,7 @@ pub type IcebergReadControlInstaller = Arc<
     dyn Fn(
             CatalogHandle,
             Arc<dyn ConnectorReadMetadata>,
-            Arc<dyn ConnectorReadSplitManager>,
+            Arc<dyn ConnectorSplitManager>,
             Arc<dyn ConnectorReadWireEncoder>,
             Arc<dyn ConnectorReadRequestControlFactory>,
         ) -> Result<Arc<dyn ConnectorReadRegistrationPin>, ConnectorError>
@@ -77,7 +77,7 @@ pub type IcebergReadControlInstaller = Arc<
 #[derive(Clone)]
 pub struct IcebergConnectorFactory {
     control_resources: IcebergMetadataResources,
-    provider_id: ConnectorProviderId,
+    connector_name: ConnectorName,
     read_control_installer: Option<IcebergReadControlInstaller>,
     role_deployment: Option<Arc<crate::role_binding::IcebergControlCatalogDeployment>>,
 }
@@ -86,8 +86,8 @@ impl IcebergConnectorFactory {
     pub fn new(control_resources: IcebergMetadataResources) -> Self {
         Self {
             control_resources,
-            provider_id: ConnectorProviderId::parse(PROVIDER_ID)
-                .expect("static Iceberg provider ID is valid"),
+            connector_name: ConnectorName::parse(CONNECTOR_NAME)
+                .expect("static Iceberg connector name is valid"),
             read_control_installer: None,
             role_deployment: None,
         }
@@ -107,13 +107,12 @@ impl IcebergConnectorFactory {
         self
     }
 
-    pub fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider_id
+    pub fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
     }
 
-    /// Build provider-private state before an attachment is durably recorded
-    /// or a binding is published.  Dropping the returned value releases the
-    /// catalog client and all generation-local reservations.
+    /// Build connector-private state before publishing a binding. Dropping
+    /// the returned value releases the catalog client and all generation-local reservations.
     pub fn prepare_unpublished(
         &self,
         request: &ConnectorControlFactoryRequest,
@@ -129,10 +128,10 @@ impl IcebergConnectorFactory {
         if let Some(control) = control {
             ConnectorOperationControl::check_active(control)?;
         }
-        if request.provider_id() != &self.provider_id {
+        if request.connector_name() != &self.connector_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg control factory received a request for another provider",
+                "Iceberg control factory received a request for another connector",
             ));
         }
         let catalog_properties = request.catalog_properties().ok_or_else(|| {
@@ -141,10 +140,10 @@ impl IcebergConnectorFactory {
                 "Iceberg control factory requires typed catalog properties before construction",
             )
         })?;
-        if catalog_properties.provider_id().as_str() != "iceberg" {
+        if catalog_properties.connector_name().as_str() != "iceberg" {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg control factory received catalog properties for another provider",
+                "Iceberg control factory received catalog properties for another connector",
             ));
         }
         if let Some(deployment) = &self.role_deployment {
@@ -171,13 +170,23 @@ impl IcebergConnectorFactory {
                     control.cloned(),
                 ),
             };
-            return self.finish_unpublished(runtime, Vec::new(), control);
+            return self.finish_unpublished(runtime, control);
         }
         let properties = catalog_properties
             .execution_properties()
             .iter()
             .map(|property| (property.key().to_string(), property.value().to_string()))
             .collect::<Vec<_>>();
+        // CatalogProperties already checks syntax, duplicates and common secret
+        // markers. These additional spellings apply only to non-deployment input.
+        for (key, _) in &properties {
+            if ["access-key", "private-key", "private_key"]
+                .iter()
+                .any(|marker| key.contains(marker))
+            {
+                return Err(invalid(format!("credential-like catalog property: {key}")));
+            }
+        }
         let rest_access_delegation = rest_access_delegation_mode(catalog_properties, &properties)?;
         // Bind the FE metadata principal independently from the execution-data
         // declaration inspected above. A vended data binding chooses the
@@ -210,7 +219,7 @@ impl IcebergConnectorFactory {
                 .transpose()?
                 .flatten();
         let configuration = parse_catalog_configuration_with_object_store_endpoint_binding(
-            request.instance_id().as_str(),
+            request.catalog_name().as_str(),
             &properties,
             object_store_config
                 .as_ref()
@@ -218,24 +227,18 @@ impl IcebergConnectorFactory {
         )
         .map_err(invalid)?
         .without_object_store_config();
-        // CatalogProperties is the already-validated, credential-free durable
-        // definition supplied by the Coordinator. Parsing may normalize aliases
-        // and add provider-private defaults for this runtime, but a factory
-        // must never turn that private representation into new desired state.
-        let durable_properties = properties.clone();
         let runtime = IcebergMetadataContext::try_new_with_rest_access_delegation_and_control(
             IcebergCatalogControlState::new(configuration),
             control_resources,
             rest_access_delegation,
             control.cloned(),
         );
-        self.finish_unpublished(runtime, durable_properties, control)
+        self.finish_unpublished(runtime, control)
     }
 
     fn finish_unpublished(
         &self,
         runtime: Result<IcebergMetadataContext, String>,
-        durable_properties: Vec<(String, String)>,
         control: Option<&MaterializationContext>,
     ) -> Result<IcebergUnpublishedControl, ConnectorError> {
         if let Some(control) = control {
@@ -243,7 +246,6 @@ impl IcebergConnectorFactory {
         }
         Ok(IcebergUnpublishedControl {
             runtime: Arc::new(runtime.map_err(unavailable)?),
-            durable_properties,
         })
     }
 }
@@ -271,18 +273,18 @@ impl IcebergConnectorFactory {
         control: Option<&MaterializationContext>,
     ) -> Result<(ConnectorControlCreation, Arc<IcebergMetadataContext>), ConnectorError> {
         let unpublished = self.prepare_unpublished_with_control(&request, control)?;
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: self.provider_id.clone(),
-            instance_id: request.instance_id().clone(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: self.connector_name.clone(),
+            catalog_name: request.catalog_name().clone(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
-        let provider = Arc::new(IcebergMetadata::new(
+        let incarnation = LocalConnectorBindingEpoch::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let connector = Arc::new(IcebergMetadata::new(
             descriptor.clone(),
             incarnation,
             Arc::clone(&unpublished.runtime),
         ));
-        let key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation,
         };
         let metadata_maintenance = Arc::new(IcebergMetadataMaintenanceAdapter::new(
@@ -294,18 +296,18 @@ impl IcebergConnectorFactory {
             incarnation,
             Arc::clone(&unpublished.runtime),
         ));
-        let data_mutation = Arc::new(IcebergDataMutationAdapter::try_new(Arc::clone(&provider))?);
+        let data_mutation = Arc::new(IcebergDataMutationAdapter::try_new(Arc::clone(&connector))?);
         let distributed_rewrite = Arc::new(IcebergDistributedRewriteControl::new(
             descriptor.clone(),
             incarnation,
             Arc::clone(&unpublished.runtime),
-            Arc::clone(&provider),
+            Arc::clone(&connector),
         )?);
         let cleanup_maintenance = Arc::new(IcebergCleanupMaintenanceAdapter::new(
             key.clone(),
             Arc::clone(&unpublished.runtime),
         )?);
-        // Slot presence answers "does this provider implement this operation
+        // Slot presence answers "does this connector implement this operation
         // family", which is a property of the Iceberg connector, not of the
         // catalog this generation happens to be pointed at. Gating on
         // `rest_catalog().is_some()` conflated the two and made an absent slot
@@ -315,7 +317,7 @@ impl IcebergConnectorFactory {
         // specific request is supported is decided by the catalog owner at
         // admission, before the first side effect.
         let staged_create = Some(Arc::new(IcebergStagedCreateAdapter::try_new(Arc::clone(
-            &provider,
+            &connector,
         ))?));
         let control_runtime_id = novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             uuid::Uuid::now_v7().into_bytes(),
@@ -324,19 +326,19 @@ impl IcebergConnectorFactory {
                 descriptor.clone(),
                 incarnation,
                 control_runtime_id,
-                provider.clone(),
-                provider.clone(),
+                connector.clone(),
+                connector.clone(),
                 Arc::new(IcebergInstanceDistribution::new(descriptor.clone(), incarnation)),
-                Some(provider.clone()),
+                Some(connector.clone()),
                 Some(data_mutation),
                 Some(metadata_maintenance),
                 Some(distributed_rewrite),
                 Some(cleanup_maintenance),
                 staged_create.map(|capability| capability as Arc<dyn novarocks_connector_api::connector::ConnectorStagedCreate>),
                 Some(write_control),
-                Some(provider.clone()),
+                Some(connector.clone()),
             )?
-            .try_with_view_metadata(Some(provider.clone()))?
+            .try_with_view_metadata(Some(connector.clone()))?
             .with_session_defaults(
                 unpublished.runtime().control_state().configuration().session_defaults(),
             );
@@ -347,12 +349,14 @@ impl IcebergConnectorFactory {
             let installer = Arc::clone(installer);
             let runtime = Arc::clone(unpublished.runtime());
             let descriptor = descriptor.clone();
-            let provider = Arc::clone(&provider);
+            let connector = Arc::clone(&connector);
             binding = binding.with_catalog_handle_installer(Arc::new(move |catalog_handle| {
                 let boundary = Arc::new(IcebergTypedBoundary::new(
-                    descriptor.clone(),
+                    novarocks_connector_types::ConnectorReadBinding::new(
+                        catalog_handle.clone(),
+                        descriptor.connector_name.clone(),
+                    ),
                     incarnation,
-                    catalog_handle.clone(),
                     crate::typed_read::table_handle::HiveTransactionHandle::new(
                         true,
                         catalog_handle.version().as_bytes()[..16]
@@ -372,26 +376,22 @@ impl IcebergConnectorFactory {
                 let lease = installer(
                     catalog_handle.clone(),
                     Arc::clone(&adapter) as Arc<dyn ConnectorReadMetadata>,
-                    adapter as Arc<dyn ConnectorReadSplitManager>,
+                    adapter as Arc<dyn ConnectorSplitManager>,
                     encoder,
                     request_control_factory,
                 )?;
-                provider.install_read_registration_lease(lease)
+                connector.install_read_registration_lease(lease)
             }));
         }
         let runtime = Arc::clone(unpublished.runtime());
-        let creation = ConnectorControlCreation::try_new(
-            &request,
-            binding,
-            unpublished.durable_properties().to_vec(),
-        )?;
+        let creation = ConnectorControlCreation::try_new(&request, binding)?;
         Ok((creation, runtime))
     }
 }
 
 impl ConnectorControlFactory for IcebergConnectorFactory {
-    fn provider_id(&self) -> &ConnectorProviderId {
-        self.provider_id()
+    fn connector_name(&self) -> &ConnectorName {
+        self.connector_name()
     }
 
     fn create_control(
@@ -403,38 +403,15 @@ impl ConnectorControlFactory for IcebergConnectorFactory {
     }
 }
 
-#[allow(dead_code)] // Held until the provider has assembled every capability.
 #[derive(Debug)]
 pub struct IcebergUnpublishedControl {
     runtime: Arc<IcebergMetadataContext>,
-    durable_properties: Vec<(String, String)>,
 }
 
 impl IcebergUnpublishedControl {
     pub(crate) fn runtime(&self) -> &Arc<IcebergMetadataContext> {
         &self.runtime
     }
-
-    pub fn durable_properties(&self) -> &[(String, String)] {
-        &self.durable_properties
-    }
-}
-
-#[cfg(test)]
-fn credential_like_property(key: &str) -> bool {
-    let normalized = key.to_ascii_lowercase();
-    [
-        "password",
-        "secret",
-        "token",
-        "credential",
-        "accesskey",
-        "access_key",
-        "private-key",
-        "private_key",
-    ]
-    .iter()
-    .any(|marker| normalized.contains(marker))
 }
 
 fn rest_access_delegation_mode(
@@ -480,8 +457,8 @@ mod tests {
     use novarocks_connector_api::connector::read_stack::ConnectorReadRegistrationPin;
     use novarocks_connector_types::{
         CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogProperty, CatalogVersion, ConnectorInstanceId,
-        ConnectorProviderId, CredentialConsumerRole, StaticCredentialReference,
+        CatalogName, CatalogProperties, CatalogProperty, CatalogVersion, ConnectorName,
+        CredentialConsumerRole, StaticCredentialReference,
     };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
@@ -504,13 +481,13 @@ mod tests {
     }
 
     fn catalog_properties(
-        instance_id: ConnectorInstanceId,
+        catalog_name: CatalogName,
         properties: &[(String, String)],
         credential_bindings: Vec<CatalogCredentialBinding>,
     ) -> CatalogProperties {
         CatalogProperties::new(
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([0; 32])),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([0; 32])),
+            ConnectorName::parse("iceberg").expect("static connector name"),
             1,
             properties
                 .iter()
@@ -525,13 +502,13 @@ mod tests {
 
     fn factory_request_with_catalog_properties(
         factory: &IcebergConnectorFactory,
-        instance_id: ConnectorInstanceId,
+        catalog_name: CatalogName,
         request_properties: Vec<(String, String)>,
         catalog_properties: CatalogProperties,
     ) -> ConnectorControlFactoryRequest {
         ConnectorControlFactoryRequest::try_new(
-            factory.provider_id().clone(),
-            instance_id,
+            factory.connector_name().clone(),
+            catalog_name,
             request_properties,
         )
         .and_then(|request| request.with_catalog_properties(catalog_properties))
@@ -540,14 +517,14 @@ mod tests {
 
     fn factory_request(
         factory: &IcebergConnectorFactory,
-        instance_id: &str,
+        catalog_name: &str,
         properties: Vec<(String, String)>,
     ) -> ConnectorControlFactoryRequest {
-        let instance_id = ConnectorInstanceId::parse(instance_id).expect("instance ID");
-        let catalog_properties = catalog_properties(instance_id.clone(), &properties, Vec::new());
+        let catalog_name = CatalogName::parse(catalog_name).expect("catalog name");
+        let catalog_properties = catalog_properties(catalog_name.clone(), &properties, Vec::new());
         factory_request_with_catalog_properties(
             factory,
-            instance_id,
+            catalog_name,
             properties,
             catalog_properties,
         )
@@ -575,10 +552,10 @@ mod tests {
     impl ConnectorReadRegistrationPin for TestReadRegistrationPin {}
 
     #[test]
-    fn factory_request_rejects_duplicate_properties_before_provider_construction() {
+    fn factory_request_rejects_duplicate_properties_before_connector_construction() {
         let error = ConnectorControlFactoryRequest::try_new(
-            ConnectorProviderId::parse(PROVIDER_ID).expect("provider ID"),
-            ConnectorInstanceId::parse("ice").expect("instance ID"),
+            ConnectorName::parse(CONNECTOR_NAME).expect("connector name"),
+            CatalogName::parse("ice").expect("catalog name"),
             vec![
                 (
                     "iceberg.catalog.warehouse".to_string(),
@@ -590,7 +567,7 @@ mod tests {
                 ),
             ],
         )
-        .expect_err("duplicate properties must fail before provider construction");
+        .expect_err("duplicate properties must fail before connector construction");
 
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert!(
@@ -614,6 +591,18 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
+        for key in ["s3.access-key", "private-key", "private_key"] {
+            let request = rest_factory_request(
+                &factory,
+                "http://127.0.0.1:8181".into(),
+                vec![(key.into(), "request-only".into())],
+            );
+            let error = factory
+                .prepare_unpublished(&request)
+                .expect_err("credential-like key");
+            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+            assert!(error.to_string().contains(key));
+        }
         for kind in [Some("unknown"), Some("hadoop"), None] {
             let mut properties = vec![(
                 "iceberg.catalog.warehouse".into(),
@@ -651,35 +640,29 @@ mod tests {
         ));
         let mut typed_properties = warehouse.catalog_properties().to_vec();
         typed_properties.push(("type".into(), "iceberg".into()));
-        let mut request_properties = typed_properties.clone();
-        request_properties.extend([
-            ("aws.s3.access_key".into(), "not-durable".into()),
-            ("aws.s3.secret_key".into(), "not-durable".into()),
-        ]);
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let request_properties = vec![
+            ("uri".into(), "http://invalid.example".into()),
+            ("iceberg.catalog.warehouse".into(), "file:///wrong".into()),
+            ("aws.s3.access_key".into(), "request-only".into()),
+            ("aws.s3.secret_key".into(), "request-only".into()),
+        ];
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let request = factory_request_with_catalog_properties(
             &factory,
-            instance_id.clone(),
+            catalog_name.clone(),
             request_properties,
-            catalog_properties(instance_id, &typed_properties, Vec::new()),
+            catalog_properties(catalog_name, &typed_properties, Vec::new()),
         );
         let unpublished = factory.prepare_unpublished(&request).expect("runtime");
-        let mut expected_durable_properties = typed_properties.clone();
-        expected_durable_properties.sort_by(|left, right| left.0.cmp(&right.0));
-
-        assert_eq!(
-            unpublished.durable_properties(),
-            expected_durable_properties.as_slice(),
-            "provider runtime normalization must not rewrite the typed durable definition"
-        );
+        let config = unpublished.runtime().control_state().configuration();
+        assert_eq!(config.rest_uri.as_deref(), Some(warehouse.uri().as_str()));
+        assert_eq!(config.warehouse_uri, warehouse.warehouse());
         assert!(
-            unpublished
-                .durable_properties()
+            config
+                .properties
                 .iter()
-                .all(|(key, _)| !credential_like_property(key))
+                .all(|(key, _)| !matches!(key.as_str(), "aws.s3.access_key" | "aws.s3.secret_key"))
         );
-        let client = Arc::clone(unpublished.runtime().novarocks_catalog());
-        assert!(Arc::strong_count(&client) >= 1);
     }
 
     #[test]
@@ -697,7 +680,7 @@ mod tests {
             binding,
             runtime.handle().clone(),
         ));
-        let request_properties = vec![
+        let typed_properties = vec![
             ("iceberg.catalog.type".into(), "rest".into()),
             ("uri".into(), warehouse.uri()),
             (
@@ -708,20 +691,18 @@ mod tests {
                 "aws.s3.endpoint".to_string(),
                 "http://minio:9000".to_string(),
             ),
-            ("aws.s3.access_key".to_string(), "request-only".to_string()),
-            ("aws.s3.secret_key".to_string(), "request-only".to_string()),
         ];
-        let typed_properties = request_properties
-            .iter()
-            .filter(|(key, _)| !credential_like_property(key))
-            .cloned()
-            .collect::<Vec<_>>();
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let mut request_properties = typed_properties.clone();
+        request_properties.extend([
+            ("aws.s3.access_key".into(), "request-only".into()),
+            ("aws.s3.secret_key".into(), "request-only".into()),
+        ]);
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let request = factory_request_with_catalog_properties(
             &factory,
-            instance_id.clone(),
+            catalog_name.clone(),
             request_properties,
-            catalog_properties(instance_id, &typed_properties, Vec::new()),
+            catalog_properties(catalog_name, &typed_properties, Vec::new()),
         );
 
         let error = factory
@@ -736,7 +717,7 @@ mod tests {
     }
 
     #[test]
-    fn restore_reuses_server_credentials_from_typed_binding() {
+    fn rebuilding_control_reuses_server_credentials_from_typed_binding() {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let config = object_store_config();
@@ -764,9 +745,9 @@ mod tests {
                 "true".to_string(),
             ),
         ];
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let catalog_properties = catalog_properties(
-            instance_id.clone(),
+            catalog_name.clone(),
             &typed_properties,
             vec![
                 CatalogCredentialBinding::try_new(
@@ -782,28 +763,18 @@ mod tests {
         );
         let request = factory_request_with_catalog_properties(
             &factory,
-            instance_id.clone(),
+            catalog_name,
             typed_properties,
-            catalog_properties.clone(),
-        );
-        let first = factory.prepare_unpublished(&request).expect("create");
-        let durable = first.durable_properties().to_vec();
-        assert!(
-            durable
-                .iter()
-                .all(|(key, _)| !credential_like_property(key))
-        );
-        drop(first);
-
-        let restored = factory_request_with_catalog_properties(
-            &factory,
-            instance_id,
-            durable,
             catalog_properties,
         );
-        factory
-            .prepare_unpublished(&restored)
-            .expect("restore with server credentials");
+        for _ in 0..2 {
+            let control = factory
+                .prepare_unpublished(&request)
+                .expect("create with role credentials");
+            let config = control.runtime().control_state().configuration();
+            assert_eq!(config.warehouse_uri, "s3://warehouse/iceberg");
+            assert_eq!(config.rest_uri.as_deref(), Some(warehouse.uri().as_str()));
+        }
     }
 
     #[test]
@@ -836,8 +807,8 @@ mod tests {
         );
         let write = creation.binding().write().expect("write control");
         assert_eq!(
-            write.binding_key().instance_id,
-            creation.binding().descriptor().instance_id
+            write.binding_key().catalog_name,
+            creation.binding().descriptor().catalog_name
         );
         assert_eq!(
             write.binding_key().incarnation,
@@ -910,7 +881,7 @@ mod tests {
         .with_read_control_installer(Arc::new(
             move |handle, metadata, splits, codec, request_factory| {
                 // The installer receives one complete matching unit, never an
-                // exposed provider boundary or a separately selected codec.
+                // exposed connector boundary or a separately selected codec.
                 assert_eq!(codec.owner(), handle.catalog_name().as_str());
                 let _ = (metadata, splits, request_factory);
                 *key_sink.lock().expect("key lock") = Some(handle);
@@ -924,16 +895,16 @@ mod tests {
 
         let creation = factory.create_control(request).expect("control creation");
         assert!(observed_key.lock().expect("key lock").is_none());
-        let (binding, _) = creation.into_parts();
+        let binding = creation.into_binding();
         let expected_handle = CatalogHandle::new(
-            binding.descriptor().instance_id.clone(),
+            binding.descriptor().catalog_name.clone(),
             CatalogVersion::from_bytes([7; 32]),
         );
         let binding = binding
             .with_catalog_properties(
                 CatalogProperties::new(
                     expected_handle.clone(),
-                    ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+                    ConnectorName::parse("iceberg").expect("static connector name"),
                     1,
                     Vec::new(),
                     Vec::new(),
@@ -983,14 +954,14 @@ mod tests {
         let request = factory_request(&factory, "ice", warehouse.catalog_properties().to_vec());
 
         let creation = factory.create_control(request).expect("control creation");
-        let (binding, _) = creation.into_parts();
+        let binding = creation.into_binding();
         let error = match binding.with_catalog_properties(
             CatalogProperties::new(
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("ice").expect("instance ID"),
+                    CatalogName::parse("ice").expect("catalog name"),
                     CatalogVersion::from_bytes([8; 32]),
                 ),
-                ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+                ConnectorName::parse("iceberg").expect("static connector name"),
                 1,
                 Vec::new(),
                 Vec::new(),
@@ -1085,7 +1056,7 @@ mod tests {
             ("uri".to_string(), "http://127.0.0.1:1".to_string()),
             ("header.x-tenant".to_string(), "blue".to_string()),
         ];
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let control = CatalogCredentialBinding::try_new(
             CatalogCredentialPurpose::CatalogControl,
             CredentialConsumerRole::Coordinator,
@@ -1096,9 +1067,9 @@ mod tests {
         .expect("control binding");
         let request = factory_request_with_catalog_properties(
             &factory,
-            instance_id.clone(),
+            catalog_name.clone(),
             properties.clone(),
-            catalog_properties(instance_id, &properties, vec![control]),
+            catalog_properties(catalog_name, &properties, vec![control]),
         );
 
         let unpublished = factory
@@ -1217,7 +1188,7 @@ mod tests {
         );
 
         let creation = factory.create_control(request).expect("Hive control");
-        // Slot presence answers "does this provider implement staged creation",
+        // Slot presence answers "does this connector implement staged creation",
         // which is a property of the connector. Whether *this* catalog can run
         // a CTAS is a separate question, and it is answered by the catalog
         // owner before the statement's source executes.

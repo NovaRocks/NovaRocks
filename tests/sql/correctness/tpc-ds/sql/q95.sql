@@ -30,7 +30,7 @@ from
   ,customer_address
   ,web_site
 where
-    d_date between '1999-2-01' and 
+    d_date between DATE '1999-02-01' and 
            date_add('day', 60, CAST('1999-2-01' AS DATE))
 and ws1.ws_ship_date_sk = d_date_sk
 and ws1.ws_ship_addr_sk = ca_address_sk

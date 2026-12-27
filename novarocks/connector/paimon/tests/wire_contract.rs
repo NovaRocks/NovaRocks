@@ -28,14 +28,14 @@ use novarocks_paimon::wire::read::PaimonReadWireCodec;
 use novarocks_connector_api::connector::read_stack::{
     ConnectorReadSplitFacts, ConnectorSplit, ConnectorTableHandle, SchemaTableName, SplitWeight,
 };
-use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorCodecErrorKind, ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorEnvelopeHeader, CatalogName, ConnectorName};
 use novarocks_connector_api::connector::{ConnectorDecodeContext, ConnectorPrivateDecoder, ConnectorPrivateEncoder};
 
 fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
     ConnectorEnvelopeHeader::new(
-        ConnectorProviderId::parse("paimon").unwrap(),
+        ConnectorName::parse("paimon").unwrap(),
         CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         ),
         category,

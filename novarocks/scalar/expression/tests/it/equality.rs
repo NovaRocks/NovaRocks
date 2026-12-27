@@ -63,7 +63,7 @@ fn ordinary_eq_and_not_eq_use_ieee_float_equality_in_sparse_rows() {
     ];
     let rows = [1, 2, 3, 4, 5, 6, 7, 8, 9];
     for kind in [EqualityCase::Eq, EqualityCase::NotEq] {
-        let program = equality_program(kind);
+        let program = equality_program(crate::catalogue::comparisons(), kind);
         let unit = &program.unit;
         let occurrence = &unit.control_flow().uses()[&root_use(&program)];
         assert_eq!(
@@ -123,7 +123,7 @@ fn ordinary_eq_and_not_eq_use_ieee_float_equality_in_sparse_rows() {
 
 #[test]
 fn simple_case_source_labels_keep_first_match_null_nonmatch_sparse_rows_and_recipe_occurrences() {
-    let program = equality_program(EqualityCase::Columns);
+    let program = equality_program(crate::catalogue::comparisons(), EqualityCase::Columns);
     assert_case_recipes(&program, DataType::Float64);
     let input = float_batch(
         &program,
@@ -157,7 +157,7 @@ fn simple_case_source_labels_keep_first_match_null_nonmatch_sparse_rows_and_reci
 #[test]
 fn simple_case_round_operand_and_label_errors_are_terminal_without_null_match_or_fallthrough() {
     for kind in [EqualityCase::ErrorOperand, EqualityCase::ErrorLabel] {
-        let program = equality_program(kind);
+        let program = equality_program(crate::catalogue::comparisons(), kind);
         assert_case_recipes(&program, DataType::Decimal128(38, 0));
         let rows = [1, 3, 5, 7];
         let mut source = vec![Some(25); 8];
@@ -212,7 +212,7 @@ fn simple_case_round_operand_and_label_errors_are_terminal_without_null_match_or
 
 #[test]
 fn every_actual_simple_case_callback_preserves_all_seven_primary_failures_and_refuses_replay() {
-    let program = equality_program(EqualityCase::ErrorLabel);
+    let program = equality_program(crate::catalogue::comparisons(), EqualityCase::ErrorLabel);
     let input = equality_batch(
         &program,
         vec![None; 320],

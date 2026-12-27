@@ -67,3 +67,56 @@ ORDER BY city
 LIMIT 3;
 
 SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- Expose the two calls in reverse order below the final projection.
+CREATE TABLE ${case_db}.preagg_pairs (a INT, b INT) WITH (format_version = 3);
+INSERT INTO ${case_db}.preagg_pairs VALUES ROW(1, 10), ROW(2, 20);
+
+SELECT total_a, total_b
+FROM (SELECT SUM(b) AS total_b, SUM(a) AS total_a FROM ${case_db}.preagg_pairs) totals;
+
+INSERT INTO ${case_db}.preagg_pairs VALUES ROW(1, 11), ROW(1, NULL), ROW(1, -3);
+
+-- Group 1 has four rows across both branches. Its non-null inputs sum
+-- to 10 + 11 - 3, irrespective of the number of local partial states.
+SELECT a, COUNT(*) AS n, SUM(b) AS total
+FROM (
+    SELECT a, b FROM ${case_db}.preagg_pairs WHERE b <= 10 OR b IS NULL
+    UNION ALL
+    SELECT a, b FROM ${case_db}.preagg_pairs WHERE b > 10
+) contributions
+GROUP BY a
+ORDER BY a ASC NULLS LAST LIMIT 1;
+
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownTopNToPreAgg';
+
+SELECT a, COUNT(*) AS n, SUM(b) AS total
+FROM (
+    SELECT a, b FROM ${case_db}.preagg_pairs WHERE b <= 10 OR b IS NULL
+    UNION ALL
+    SELECT a, b FROM ${case_db}.preagg_pairs WHERE b > 10
+) contributions
+GROUP BY a
+ORDER BY a ASC NULLS LAST LIMIT 1;
+
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+SELECT a, SUM(b) FILTER (WHERE b > 0) AS positive_total,
+       COUNT(DISTINCT b) AS distinct_values, COUNT(*) AS n
+FROM ${case_db}.preagg_pairs
+GROUP BY a ORDER BY a;
+
+-- Distinct pairs can collapse when both aliases read a.
+WITH pairs(a, b) AS (VALUES (1, 1), (1, 2), (2, 1))
+SELECT DISTINCT a AS x, a AS y
+FROM (SELECT DISTINCT a, b FROM pairs) unique_pairs
+ORDER BY x, y LIMIT 2;
+
+-- Each side contributes a single copy of key 1. The union contains two.
+SELECT DISTINCT a
+FROM (
+    SELECT DISTINCT a FROM ${case_db}.preagg_pairs WHERE b <= 10
+    UNION ALL
+    SELECT DISTINCT a FROM ${case_db}.preagg_pairs WHERE b > 10
+) branch_keys
+ORDER BY a LIMIT 2;

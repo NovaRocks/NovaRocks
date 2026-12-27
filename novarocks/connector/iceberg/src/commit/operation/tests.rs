@@ -18,15 +18,12 @@
 use super::super::model::ArtifactWriteState;
 use super::*;
 use bytes::Bytes;
-use novarocks_connector_types::{
-    ConnectorWriteOperationId, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_types::ConnectorWriteOperationId;
 use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
 fn operation(
     location: &str,
-    stop: &ConnectorStopOwner,
+    stop: &novarocks_resource_api::stop::StopSource,
     limits: OperationLimits,
     deadline: Instant,
 ) -> IcebergCommitOperation {
@@ -45,8 +42,6 @@ fn operation(
         ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -138,7 +133,7 @@ async fn cleanup_withheld_by_a_stage_id_is_reported_by_every_cleanup_entry() {
 #[tokio::test]
 async fn allocations_are_scoped_unique_and_admitted_only_once() {
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,
@@ -185,7 +180,7 @@ async fn allocations_are_scoped_unique_and_admitted_only_once() {
 #[tokio::test]
 async fn permits_bound_streams_and_cancel_waiters_without_releasing_live_writer() {
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,
@@ -231,7 +226,7 @@ async fn permits_bound_streams_and_cancel_waiters_without_releasing_live_writer(
 #[tokio::test]
 async fn stopped_pause_and_expired_operations_never_start_another_attempt() {
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,
@@ -250,7 +245,7 @@ async fn stopped_pause_and_expired_operations_never_start_another_attempt() {
     );
     let expired = super::tests::operation(
         &format!("file://{}", dir.path().display()),
-        &ConnectorStopOwner::new(),
+        &novarocks_resource_api::stop::StopSource::new(),
         OperationLimits::default(),
         Instant::now() - Duration::from_secs(1),
     );
@@ -261,7 +256,7 @@ async fn stopped_pause_and_expired_operations_never_start_another_attempt() {
 async fn cleanup_is_independent_of_request_stop_and_retains_budget_remainder() {
     // This exact original artifact ledger remains independently eligible.
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,
@@ -315,7 +310,7 @@ async fn cleanup_is_independent_of_request_stop_and_retains_budget_remainder() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn unconfirmed_drop_abort_is_reported_as_partial_even_if_object_is_absent() {
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,
@@ -352,7 +347,7 @@ async fn unconfirmed_drop_abort_is_reported_as_partial_even_if_object_is_absent(
 #[tokio::test]
 async fn waiting_writer_cannot_resurrect_a_path_retired_by_cleanup() {
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,
@@ -439,7 +434,7 @@ async fn cleanup_removes_more_than_a_thousand_owned_objects_without_a_count_budg
     let directory = tempfile::tempdir().unwrap();
     let operation = operation(
         &format!("file://{}", directory.path().display()),
-        &ConnectorStopOwner::new(),
+        &novarocks_resource_api::stop::StopSource::new(),
         OperationLimits::default(),
         Instant::now() + Duration::from_secs(120),
     );
@@ -484,7 +479,7 @@ async fn cleanup_deletes_concurrently_inside_its_original_io_window() {
     let server_active = active.clone();
     let server_peak = peak.clone();
     let runtime = tokio::runtime::Handle::current();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = IcebergCommitOperation::new(
         OperationToken::from_write(
             novarocks_connector_types::testkit::connector_write_operation_id(),
@@ -494,8 +489,6 @@ async fn cleanup_deletes_concurrently_inside_its_original_io_window() {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -629,7 +622,7 @@ async fn cleanup_delete_timeout_keeps_unknown_object_without_background_work() {
     let (release, wait_release) = std::sync::mpsc::channel();
     let runtime = tokio::runtime::Handle::current();
     let binding = delete_test_binding(address, 2000);
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = IcebergCommitOperation::new(
         OperationToken::from_write(ConnectorWriteOperationId::from_bytes([2; 16])),
         "s3://bucket/table",
@@ -637,8 +630,6 @@ async fn cleanup_delete_timeout_keeps_unknown_object_without_background_work() {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -726,7 +717,7 @@ async fn cleanup_delete_timeout_keeps_unknown_object_without_background_work() {
 #[tokio::test]
 async fn cleanup_waits_for_writer_exit_and_reports_it_when_budget_expires() {
     let dir = tempfile::tempdir().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let operation = operation(
         &format!("file://{}", dir.path().display()),
         &stop,

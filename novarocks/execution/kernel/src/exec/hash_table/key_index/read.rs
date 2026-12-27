@@ -48,6 +48,7 @@ pub(crate) enum KeyReadValues<'a> {
     NominalBytes {
         raw: &'a ArrayRef,
         logical_binding: &'a FunctionValueType,
+        #[cfg(test)]
         page: &'a OwnedBytesPage,
     },
     Canonical {

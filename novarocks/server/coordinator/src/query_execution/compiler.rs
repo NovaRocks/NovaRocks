@@ -39,7 +39,6 @@ macro_rules! impl_kernel_catalog_service_source {
 
 impl_kernel_catalog_service_source!(domain::QueryPreparationKernel);
 impl_kernel_catalog_service_source!(domain::DmlExecutionKernel);
-impl_kernel_catalog_service_source!(domain::ViewExecutionKernel);
 impl_kernel_catalog_service_source!(domain::MaintenanceExecutionKernel);
 
 /// Freeze the catalog source for one Coordinator-admitted query.  The returned
@@ -51,65 +50,11 @@ pub fn query_catalog_service_snapshot(
     catalog_service_snapshot(query_kernel)
 }
 
-/// Leaf ports used by admitted asynchronous DML compilation and final encoding.
-pub(crate) trait DmlQueryExecutionKernel:
-    CatalogServiceSource + crate::query_execution::planning::statistics::QueryStatisticsResolver
-{
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog;
-    fn sealed_functions(&self) -> &std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>;
-    fn constant_policy(&self) -> novarocks_functions::ConstantValidation;
-    /// The static carrier the kernel's composition chose for every plan.
-    fn static_plan_carrier(
-        &self,
-    ) -> &crate::query_execution::package_freeze::CompiledPackageCarrier;
-}
-
-impl DmlQueryExecutionKernel for domain::DmlExecutionKernel {
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog {
-        self.function_catalog().as_ref()
-    }
-
-    fn sealed_functions(&self) -> &std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        self.sealed_functions()
-    }
-
-    fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy()
-    }
-
-    fn static_plan_carrier(
-        &self,
-    ) -> &crate::query_execution::package_freeze::CompiledPackageCarrier {
-        self.static_plan_carrier()
-    }
-}
-
-/// The query kernel exposes the same pure compiler facts for final encoding.
-impl DmlQueryExecutionKernel for domain::QueryPreparationKernel {
-    fn function_catalog(&self) -> &novarocks_functions::EngineFunctionCatalog {
-        self.function_catalog().as_ref()
-    }
-
-    fn sealed_functions(&self) -> &std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog> {
-        self.sealed_functions()
-    }
-
-    fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
-        self.constant_policy()
-    }
-
-    fn static_plan_carrier(
-        &self,
-    ) -> &crate::query_execution::package_freeze::CompiledPackageCarrier {
-        self.static_plan_carrier()
-    }
-}
-
 #[cfg(test)]
 pub(crate) struct TestConnectorControlRegistry {
     active: std::sync::Mutex<
         std::collections::HashMap<
-            novarocks_connector_types::ConnectorInstanceId,
+            novarocks_connector_types::CatalogName,
             Arc<novarocks_connector_api::connector::ConnectorControlBinding>,
         >,
     >,
@@ -128,9 +73,9 @@ impl Default for TestConnectorControlRegistry {
 impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnectorControlRegistry {
     fn observe_current_binding(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
-        novarocks_connector_types::ConnectorProviderBindingKey,
+        novarocks_connector_types::LocalConnectorBindingKey,
         novarocks_connector_types::ConnectorError,
     > {
         let binding = self
@@ -142,26 +87,26 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
-        Ok(novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: binding.descriptor().instance_id.clone(),
+        Ok(novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: binding.descriptor().catalog_name.clone(),
             incarnation: binding.incarnation(),
         })
     }
 
     fn observe_current_control_runtime(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_types::ConnectorControlRuntimeId,
         novarocks_connector_types::ConnectorError,
@@ -175,14 +120,14 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -191,7 +136,7 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
 
     fn acquire_current(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
         novarocks_connector_types::ConnectorError,
@@ -205,14 +150,14 @@ impl novarocks_connector_api::connector::ConnectorControlResolver for TestConnec
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` is not active",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -226,7 +171,7 @@ impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver
 {
     fn acquire_current_mutation(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorCatalogMutationSession,
         novarocks_connector_types::ConnectorError,
@@ -240,14 +185,14 @@ impl novarocks_connector_api::connector::ConnectorCatalogMutationResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active mutation binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -313,7 +258,7 @@ impl novarocks_connector_api::connector::ConnectorDataMutationResolver
 {
     fn acquire_current_data_mutation(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorDataMutationSession,
         novarocks_connector_types::ConnectorError,
@@ -327,14 +272,14 @@ impl novarocks_connector_api::connector::ConnectorDataMutationResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active data mutation binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -383,8 +328,8 @@ fn test_data_mutation_lease(
             "test connector control binding has no data mutation capability",
         )
     })?;
-    let key = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     novarocks_connector_api::connector::ConnectorDataMutationSession::new(
@@ -403,7 +348,7 @@ impl novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver
 {
     fn acquire_current_metadata_maintenance(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession,
         novarocks_connector_types::ConnectorError,
@@ -417,14 +362,14 @@ impl novarocks_connector_api::connector::ConnectorMetadataMaintenanceResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active metadata maintenance binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -466,7 +411,7 @@ impl novarocks_connector_api::connector::ConnectorCleanupMaintenanceResolver
 {
     fn acquire_current_cleanup_maintenance(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession,
         novarocks_connector_types::ConnectorError,
@@ -480,7 +425,7 @@ impl novarocks_connector_api::connector::ConnectorCleanupMaintenanceResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
@@ -533,8 +478,8 @@ fn test_cleanup_maintenance_lease(
             "test connector control binding has no cleanup maintenance capability",
         )
     })?;
-    let key = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     novarocks_connector_api::connector::ConnectorCleanupMaintenanceSession::new(
@@ -560,8 +505,8 @@ fn test_metadata_maintenance_lease(
             "test connector control binding has no metadata maintenance capability",
         )
     })?;
-    let key = novarocks_connector_types::ConnectorProviderBindingKey {
-        instance_id: binding.descriptor().instance_id.clone(),
+    let key = novarocks_connector_types::LocalConnectorBindingKey {
+        catalog_name: binding.descriptor().catalog_name.clone(),
         incarnation: binding.incarnation(),
     };
     novarocks_connector_api::connector::ConnectorMetadataMaintenanceSession::new(
@@ -580,7 +525,7 @@ impl novarocks_connector_api::connector::ConnectorDistributedRewriteResolver
 {
     fn acquire_current_distributed_rewrite(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::SharedConnectorDistributedRewrite,
         novarocks_connector_types::ConnectorError,
@@ -594,14 +539,14 @@ impl novarocks_connector_api::connector::ConnectorDistributedRewriteResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active distributed rewrite binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -679,7 +624,7 @@ impl novarocks_connector_api::connector::ConnectorStatisticsResolver
 {
     fn acquire_current_statistics(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> Result<
         novarocks_connector_api::connector::ConnectorStatisticsSession,
         novarocks_connector_types::ConnectorError,
@@ -693,14 +638,14 @@ impl novarocks_connector_api::connector::ConnectorStatisticsResolver
                     "test connector control registry lock poisoned",
                 )
             })?
-            .get(instance_id)
+            .get(catalog_name)
             .cloned()
             .ok_or_else(|| {
                 novarocks_connector_types::ConnectorError::new(
                     novarocks_connector_types::ConnectorErrorKind::NotFound,
                     format!(
                         "connector control instance `{}` has no active statistics binding",
-                        instance_id.as_str()
+                        catalog_name.as_str()
                     ),
                 )
             })?;
@@ -720,12 +665,15 @@ impl novarocks_connector_api::connector::ConnectorStatisticsResolver
 }
 
 #[cfg(test)]
-impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnectorControlRegistry {
-    fn register(
+impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnectorControlRegistry {}
+
+#[cfg(test)]
+impl TestConnectorControlRegistry {
+    pub(crate) fn register(
         &self,
         binding: novarocks_connector_api::connector::ConnectorControlBinding,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
-        let instance_id = binding.descriptor().instance_id.clone();
+        let catalog_name = binding.descriptor().catalog_name.clone();
         let incarnation = binding.incarnation();
         let mut active = self.active.lock().map_err(|_| {
             novarocks_connector_types::ConnectorError::new(
@@ -733,7 +681,7 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
                 "test connector control registry lock poisoned",
             )
         })?;
-        if let Some(existing) = active.get(&instance_id) {
+        if let Some(existing) = active.get(&catalog_name) {
             if existing.incarnation() == incarnation {
                 return Ok(());
             }
@@ -741,37 +689,12 @@ impl novarocks_connector_api::connector::ConnectorControlRegistry for TestConnec
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 format!(
                     "connector control instance `{}` already has an active generation",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             ));
         }
-        active.insert(instance_id, Arc::new(binding));
+        active.insert(catalog_name, Arc::new(binding));
         Ok(())
-    }
-
-    fn retire_current(
-        &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
-    ) -> Result<(), novarocks_connector_types::ConnectorError> {
-        let removed = self
-            .active
-            .lock()
-            .map_err(|_| {
-                novarocks_connector_types::ConnectorError::new(
-                    novarocks_connector_types::ConnectorErrorKind::Internal,
-                    "test connector control registry lock poisoned",
-                )
-            })?
-            .remove(instance_id);
-        removed.map(|_| ()).ok_or_else(|| {
-            novarocks_connector_types::ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::NotFound,
-                format!(
-                    "connector control instance `{}` is not active",
-                    instance_id.as_str()
-                ),
-            )
-        })
     }
 }
 
@@ -810,7 +733,7 @@ pub(crate) fn acquire_standalone_test_guard() -> TestSerializationGuard {
     dead_code,
     reason = "Shared coordinator test fixture preserves explicit all-in-one request contexts."
 )]
-fn test_request_context(
+pub(super) fn test_request_context(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> novarocks_query::admitted_query_context::RequestContext {
@@ -831,9 +754,7 @@ fn test_request_context_with_role(
     current_database: &str,
     role: novarocks_cluster_types::ClusterRole,
 ) -> novarocks_query::admitted_query_context::RequestContext {
-    use novarocks_execution_types::{RuntimeEndpoint, WorkerProcessDescriptor};
     use novarocks_query::admitted_query_context::{QueryExecutionContext, RequestContext};
-    use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
     use novarocks_query::cancellation::QueryCancellationSource;
     use novarocks_query::request_session::RequestSessionContext;
 
@@ -856,34 +777,7 @@ fn test_request_context_with_role(
         ),
         QueryExecutionContext::new(
             role,
-            // Test composition supplies an admitted loopback backend explicitly.
-            // Production compilation still rejects an empty topology instead of
-            // inferring one from the all-in-one role.
-            WorkerTopologySnapshot::try_new(
-                0,
-                vec![LiveWorkerTarget::new(
-                    0,
-                    WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::testkit::worker_process_id(),
-                        RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
-                        RuntimeEndpoint::new("control-0.test.invalid", 19061)
-                            .expect("valid control endpoint"),
-                        "test-deployment",
-                        "test-build",
-                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        Some(
-                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                                .unwrap(),
-                        ),
-                    )
-                    .expect("valid test descriptor"),
-                    novarocks_execution::task_execution::AdmissionEpochCapability::try_from_bytes(
-                        [0x61; 16],
-                    )
-                    .expect("nonzero epoch"),
-                )],
-            )
-            .expect("non-empty test topology"),
+            novarocks_query::statement_workers::testkit::statement_workers(1),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -949,14 +843,14 @@ fn require_backend_management_role(
 // Query plan build + execute (delegates to novarocks_sql::*)
 // ---------------------------------------------------------------------------
 
-/// The connector session one statement's typed scans are prepared under.
+/// The connector session one statement's connector scans are prepared under.
 ///
 /// Preparation runs before the coordinator mints a `QueryExecutionId`, so the
 /// statement has no execution identity yet: this session gets a fresh
 /// preparation identity instead of borrowing one that does not exist. It
 /// deliberately carries no credential — the connector authenticates through
 /// its installed control.
-pub(crate) fn typed_connector_session(
+pub(crate) fn connector_session(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<novarocks_connector_api::connector::read_stack::ConnectorSession, String> {
     novarocks_connector_api::connector::read_stack::ConnectorSession::try_new(
@@ -971,7 +865,7 @@ pub(crate) fn typed_connector_session(
         "en_US",
         std::time::SystemTime::now(),
     )
-    .map_err(|error| format!("typed connector scan session: {error}"))
+    .map_err(|error| format!("connector scan session: {error}"))
 }
 
 #[cfg(test)]
@@ -994,29 +888,9 @@ pub(crate) fn iceberg_write_shuffle_by_output_name(
     novarocks_sql::compiler::RootDistributionRequirement::ShuffleOutputName(output_name.into())
 }
 
-/// Capture SQL's demanded catalog qualifications in the same binding store
-/// that will supply the original DML source's catalog relations.
-pub(crate) fn observe_dml_catalog_qualifications(
-    query: &Query,
-    current_catalog: Option<&str>,
-    current_database: &str,
-    control: &novarocks_sql::compiler::SqlCompileControl,
-    bindings: &QueryTableBindingStore,
-    catalog_application: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
-) -> Result<novarocks_sql::compiler::CatalogQualifications, novarocks_sql::compiler::SqlCompileError>
-{
-    let candidates = novarocks_sql::compiler::quoted_metadata_catalogs(
-        query,
-        current_catalog,
-        current_database,
-        control,
-    )?;
-    bindings.observe_catalog_qualifications(&candidates, catalog_application)
-}
-
 /// Compile the original INSERT source after asynchronously observing its
-/// catalog, statistics and provider facts. The statement action must retain
-/// `provider_source` until its close proves the original creator actually exited.
+/// catalog, statistics and connector facts. The statement action must retain
+/// `connector_source` until its close proves the original creator actually exited.
 #[expect(
     clippy::too_many_arguments,
     reason = "The async write boundary retains the original statement, binding store and sealed session explicitly."
@@ -1025,16 +899,17 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     state: &domain::DmlExecutionKernel,
     current_catalog: Option<&str>,
     current_database: &str,
-    query: &Query,
+    query: Arc<Query>,
     sink: novarocks_sql::planning::dml::DmlWritePlanInput,
-    table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
+    insert_policy: Option<Arc<novarocks_sql::compiler::SqlInsertPolicy>>,
+    table_bindings: Arc<QueryTableBindingStore>,
     query_opts: Option<QueryOptions>,
     root_distribution: novarocks_sql::compiler::RootDistributionRequirement,
     execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
     overlays: &[crate::catalog_application::query_materializer::QueryLocalTableOverlay],
-    provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     system_table_sources: crate::query_execution::completion_facts::SystemTableSourcePolicy,
 ) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
     let query_opts =
@@ -1044,6 +919,7 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
         .cloned()
         .ok_or_else(|| "async DML compilation requires the admitted result capacity".to_owned())?;
     let scope = crate::query_execution::completion_facts::StatementFactScope::binding_only(
+        execution.view_owners(),
         Arc::clone(&table_bindings),
         connector_context.clone(),
         current_catalog,
@@ -1054,146 +930,110 @@ pub(crate) async fn prepare_query_as_iceberg_write_with_write_session_async(
     .with_query_local_overlays(overlays.to_vec())
     .with_system_table_source_policy(system_table_sources);
     crate::query_execution::completion_facts::install_coordinator_fact_source(
-        provider_source,
+        connector_source,
         state.completion_fact_owners()?,
         scope.with_snapshot_planning_owned(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        typed_connector_session(connector_context)?,
+        connector_session(connector_context)?,
         Arc::clone(execution.session_property_inputs()),
     )?;
-    let prepared = match execution.prepared_parameters() {
-        Some(parameters) => parameters
-            .complete_query(query.clone())
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?,
-        None => query.clone(),
-    };
-    let compile_control =
-        crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    let qualifications = observe_dml_catalog_qualifications(
-        &prepared,
-        current_catalog,
-        current_database,
-        &compile_control,
-        table_bindings.as_ref(),
-        state.catalog_application().map(Arc::as_ref),
-    )
-    .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let mut statement =
-        novarocks_sql::compiler::SqlStatementInput::parsed_query(Box::new(prepared));
-    if let Some(parameters) = execution.prepared_parameters() {
-        statement = statement.with_prepared_parameters(parameters.clone());
-    }
-    let assignments = sink
-        .root_write_assignments(&compile_control)
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let mut preparation =
-        novarocks_sql::compiler::SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
-            statement,
+    let cpu = crate::query_execution::dml::planning_cpu::WritePlanningCpu::new(state, execution)?;
+    let parameters = execution.prepared_parameters().cloned();
+    let (bound, sink) = cpu
+        .bind(
+            state,
+            execution,
+            &table_bindings,
+            connector_source,
             novarocks_sql::compiler::SqlSessionContext {
                 sql_semantics: execution.sql_semantics().clone(),
                 current_catalog: current_catalog.map(str::to_string),
                 current_database: current_database.to_string(),
                 optimizer_settings: execution.optimizer_settings().clone(),
             },
-            compile_control.clone(),
             novarocks_sql::compiler::SqlCompileIntent::IcebergWrite { root_distribution },
-            qualifications,
+            false,
+            move |_| {
+                let query = (*query).clone();
+                let prepared = match parameters {
+                    Some(parameters) => parameters.complete_query(query)?,
+                    None => query,
+                };
+                Ok((prepared, sink))
+            },
+            move |sink, control| {
+                let mut assignments = sink.root_write_assignments(control)?;
+                if let Some(policy) = insert_policy {
+                    let sites = assignments.as_mut().ok_or_else(|| {
+                        novarocks_sql::compiler::SqlCompileError::InvalidRequest(
+                            "INSERT policies require assigned write fields".into(),
+                        )
+                    })?;
+                    Arc::make_mut(sites).set_insert_policy(policy);
+                }
+                Ok(assignments)
+            },
         )
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    if let Some(assignments) = assignments {
-        preparation = preparation
-            .with_write_assignments(assignments)
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    }
-    while !preparation.needs().is_empty() {
-        let facts = provider_source
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-        preparation = preparation
-            .continue_catalog(facts.into_boxed_slice())
-            .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    }
-    table_bindings.seal_catalog_observations().await;
-    let analyzed = provider_source
-        .analyze_dml_source(
-            preparation,
-            DmlQueryExecutionKernel::function_catalog(state),
-            Arc::clone(DmlQueryExecutionKernel::sealed_functions(state)),
-            DmlQueryExecutionKernel::constant_policy(state),
-        )
-        .await
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let statistics = crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
-        state, Arc::clone(&table_bindings), connector_context,
-    ).await?;
-    let optimize_request = novarocks_sql::compiler::SqlOptimizeRequest::new(
-        analyzed,
-        &statistics,
-        compile_control.clone(),
-    )
-    .with_row_mutation_match(table_bindings.row_mutation_match_binding()?);
-    let sealed = write_session
-        .seal_write_targets()
-        .map_err(|error| error.to_string())?;
-    let ordinal = sealed.sole_target_ordinal()?;
-    let requirements = write_session
-        .statistics_requirements(ordinal)
-        .map_err(|error| error.to_string())?;
-    let target = write_session
-        .targets()
-        .iter()
-        .find(|target| target.ordinal() == ordinal)
-        .ok_or_else(|| format!("write session did not seal target {}", ordinal.get()))?;
-    let write_handle = write_session
-        .encode_writer_handle_payload(target.handle())
-        .map_err(|error| error.to_string())?;
-    let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
-    let (mut completion, needs) = novarocks_sql::planning::dml::begin_final_connector_write_plan(
-        optimize_request,
-        sink,
-        ordinal,
-        requirements,
-        execution.optimizer_settings(),
-        decimal_overflow_policy,
-    )
-    .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    let access_sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = provider_source
-        .resolve_provider_reads(&needs, &access_sink)
         .await?;
-    let system_facts = provider_source
-        .resolve_system_tables(completion.system_table_needs())
+    let workers = crate::query_execution::planning::wait_for_workers(execution).await?;
+    let planning = async {
+        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_sql::compiler::SqlOptimizeRequest;
+        use novarocks_sql::planning::dml::DmlFinalizedWriteTarget;
+        let analyzed = cpu.run("logical", move |_| bound.plan()).await?;
+        let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
+            state,
+            Arc::clone(&table_bindings),
+            connector_context,
+        )
+        .await?;
+        let ordinal = write_session.sole_target()?.ordinal();
+        let requirements = write_session
+            .statistics_requirements(ordinal)
+            .map_err(|error| error.to_string())?
+            .to_vec();
+        let write_handle = write_session
+            .writer_payload(ordinal)
+            .map_err(|error| error.to_string())?;
+        let settings = execution.optimizer_settings().clone();
+        let (completion, needs) = cpu
+            .run("optimize", move |control| {
+                let request = SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
+                let policy = request.decimal_overflow_policy();
+                novarocks_sql::planning::dml::begin_final_connector_write_plan(
+                    request,
+                    sink,
+                    ordinal,
+                    &requirements,
+                    &settings,
+                    policy,
+                )
+            })
+            .await?;
+        complete_write(
+            state,
+            &cpu,
+            connector_source,
+            completion,
+            needs,
+            move |_| {
+                Ok(DmlFinalizedWriteTarget {
+                    ordinal,
+                    handle: write_handle,
+                })
+            },
+            query_opts,
+            write_session,
+            capacity,
+        )
         .await
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    completion
-        .install_system_tables(system_facts.into_boxed_slice(), &compile_control)
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    // The original Provider retains every pending creator. Do not extract the
-    // final access set until its local creator exit is proven by the same source.
-    provider_source
-        .close()
+    };
+    execution
+        .cancellation()
+        .within_planning_limit(planning, crate::dml::error::DmlExecutionError::from_compile)
         .await
-        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
-    let access = access_sink
-        .try_into_access()
-        .map_err(|(error, _returned)| error.to_string())?;
-    finish_prepared_iceberg_write_assembly(
-        state,
-        completion,
-        facts,
-        access,
-        novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
-            ordinal,
-            handle: write_handle,
-        },
-        query_opts,
-        write_session,
-        &compile_control,
-        &capacity,
-    )
 }
 
 /// One admitted write, planned and encoded, waiting to be submitted.
@@ -1274,12 +1114,64 @@ impl PreparedDmlWriteAssembly {
     }
 }
 
+pub(crate) async fn complete_write(
+    state: &domain::DmlExecutionKernel,
+    cpu: &crate::query_execution::dml::planning_cpu::WritePlanningCpu,
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    mut completion: novarocks_sql::planning::dml::DmlWriteCompletion,
+    needs: Box<[novarocks_sql::compiler::ConnectorReadNeed]>,
+    target: impl FnOnce(
+        &crate::query_execution::write_session::ConnectorWriteSession,
+    ) -> Result<novarocks_sql::planning::dml::DmlFinalizedWriteTarget, String>
+    + Send,
+    query_opts: Option<QueryOptions>,
+    write_session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
+    capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
+) -> Result<PreparedDmlWriteAssembly, crate::dml::error::DmlExecutionError> {
+    let access_sink = novarocks_query::preparation::ReadAccessSink::new();
+    let facts = connector_source
+        .resolve_connector_reads(&needs, &access_sink)
+        .await?;
+    let system_facts = connector_source
+        .resolve_write_snapshots(completion.system_table_needs())
+        .await?;
+    let completion = cpu
+        .run("snapshots", move |control| {
+            completion.install_system_tables(system_facts.into_boxed_slice(), &control)?;
+            Ok::<_, novarocks_sql::compiler::SqlCompileError>(completion)
+        })
+        .await?;
+    connector_source
+        .close()
+        .await
+        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
+    let access = access_sink
+        .try_into_access()
+        .map_err(|(error, _)| error.to_string())?;
+    let target = target(&write_session)?;
+    let state = state.clone();
+    cpu.encode(connector_source, move |control| {
+        finish_prepared_iceberg_write_assembly(
+            &state,
+            completion,
+            facts,
+            access,
+            target,
+            query_opts,
+            write_session,
+            &control,
+            &capacity,
+        )
+    })
+    .await
+}
+
 fn finish_prepared_iceberg_write_assembly(
-    state: &impl DmlQueryExecutionKernel,
+    state: &domain::DmlExecutionKernel,
     completion: novarocks_sql::planning::dml::DmlWriteCompletion,
-    facts: Vec<novarocks_sql::compiler::ProviderReadFact>,
+    facts: Vec<novarocks_sql::compiler::ConnectorReadFact>,
     access: novarocks_query::preparation::FinalPlanRuntimeAccess<
-        crate::query_execution::provider_read_facts::FrozenProviderRead,
+        crate::query_execution::connector_read_facts::FrozenConnectorReadAccess,
     >,
     target: novarocks_sql::planning::dml::DmlFinalizedWriteTarget,
     query_opts: Option<QueryOptions>,
@@ -1293,7 +1185,7 @@ fn finish_prepared_iceberg_write_assembly(
     let plan = completion.finish(
         crate::query_execution::physical_encoding::mint_plan_version(),
         crate::query_execution::contract::completed_plan_dop_domain(query_opts.as_ref())?,
-        novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new(facts)?,
+        novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(facts)?,
         novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([target])?,
         completion_control,
     )?;
@@ -1312,7 +1204,7 @@ fn finish_prepared_iceberg_write_assembly(
         .map_err(|(error, _returned)| error.to_string())?;
     let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
         paired,
-        DmlQueryExecutionKernel::static_plan_carrier(state),
+        state.static_plan_carrier(),
         Some(&write_target_facts),
         completion_control,
         capacity,

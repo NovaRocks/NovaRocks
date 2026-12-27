@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Public scan semantics paired by ordinal with a provider-validated relation
+//! Public scan semantics paired by ordinal with a connector-validated relation
 //! recipe. Dynamic splits are Task assignments and are never stored here.
 
 use crate::owned_copy::{ObservedCopy, OwnedCopy, PlainCopy};
 use crate::{
-    ConnectorError, ConnectorErrorKind, PureProviderCompileError, WriterOwnedResourceFacts,
+    ConnectorError, ConnectorErrorKind, PureConnectorCompileError, WriterOwnedResourceFacts,
 };
 use novarocks_scalar_types::owned_resources::btree;
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
@@ -34,11 +34,6 @@ use crate::{
 };
 
 const MAX_SCAN_NAME_BYTES: usize = 256;
-/// Total retained static scan material, including the provider recipe and all
-/// public predicate/value backing. Individual algebra limits are insufficient:
-/// thousands of individually valid ranges can otherwise retain gigabytes.
-pub const MAX_STATIC_SCAN_RETAINED_BYTES: usize = 16 * 1024 * 1024;
-
 /// Ordinal into both `assignments` and the recipe's canonical column payloads.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct ScanColumnId(usize);
@@ -99,7 +94,59 @@ impl StaticScanDynamicFilter {
     }
 }
 
-/// Shared public scan facts. The recipe type states whether private provider
+/// Public facts for one side of a frozen scan. Only Full carries domain
+/// values. The other variants retain just the binding contract.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ScanPredicate {
+    All,
+    None,
+    Columns(Vec<(ScanColumnId, ConnectorValueType)>),
+    Full(TupleDomain<ScanColumnId>),
+}
+
+impl From<TupleDomain<ScanColumnId>> for ScanPredicate {
+    fn from(domain: TupleDomain<ScanColumnId>) -> Self {
+        Self::Full(domain)
+    }
+}
+
+impl ScanPredicate {
+    pub fn bindings(domain: &TupleDomain<ScanColumnId>) -> Self {
+        match domain.domains() {
+            None => Self::None,
+            Some(columns) if columns.is_empty() => Self::All,
+            Some(columns) => Self::Columns(
+                columns
+                    .iter()
+                    .map(|(id, domain)| (*id, domain.value_type()))
+                    .collect(),
+            ),
+        }
+    }
+
+    pub fn full_domain(&self) -> Option<&TupleDomain<ScanColumnId>> {
+        match self {
+            Self::Full(domain) => Some(domain),
+            _ => None,
+        }
+    }
+
+    pub fn column_types(&self) -> impl Iterator<Item = (ScanColumnId, ConnectorValueType)> + '_ {
+        let columns = match self {
+            Self::Columns(columns) => columns.as_slice(),
+            _ => &[],
+        };
+        columns.iter().copied().chain(
+            self.full_domain()
+                .and_then(TupleDomain::domains)
+                .into_iter()
+                .flatten()
+                .map(|(id, domain)| (*id, domain.value_type())),
+        )
+    }
+}
+
+/// Shared public scan facts. The recipe type states whether private connector
 /// validation has run; neither form owns a reader or other live capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorScan<R> {
@@ -108,13 +155,13 @@ pub struct ConnectorScan<R> {
     retained_bytes: usize,
 }
 
-// Validated once. Provider canonicalization shares these immutable public
+// Validated once. Connector canonicalization shares these immutable public
 // facts instead of cloning/revalidating predicate and expression trees.
 #[derive(Debug, Eq, PartialEq)]
 struct ConnectorScanFacts {
     assignments: Arc<[StaticScanAssignment]>,
-    enforced_predicate: TupleDomain<ScanColumnId>,
-    unenforced_predicate: TupleDomain<ScanColumnId>,
+    enforced_predicate: ScanPredicate,
+    unenforced_predicate: ScanPredicate,
     remaining_expression: Option<ConnectorExpression>,
     dynamic_filters: Arc<[StaticScanDynamicFilter]>,
 }
@@ -132,7 +179,7 @@ pub enum StaticConnectorScanError {
     ExpressionTypeMismatch,
     DuplicateDynamicFilter,
     UnknownDynamicFilterVariable,
-    TooManyRetainedBytes,
+    RetainedSizeOverflow,
 }
 
 impl fmt::Display for StaticConnectorScanError {
@@ -150,16 +197,16 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
     pub fn try_new(
         recipe: R,
         assignments: Vec<StaticScanAssignment>,
-        enforced_predicate: TupleDomain<ScanColumnId>,
-        unenforced_predicate: TupleDomain<ScanColumnId>,
+        enforced_predicate: impl Into<ScanPredicate>,
+        unenforced_predicate: impl Into<ScanPredicate>,
         remaining_expression: Option<ConnectorExpression>,
         dynamic_filters: Vec<StaticScanDynamicFilter>,
     ) -> Result<Self, StaticConnectorScanError> {
         let input = ScanConstructionInput {
             recipe,
             assignments,
-            enforced_predicate,
-            unenforced_predicate,
+            enforced_predicate: enforced_predicate.into(),
+            unenforced_predicate: unenforced_predicate.into(),
             remaining_expression,
             dynamic_filters,
         };
@@ -190,13 +237,13 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ReadScanOwnedError>> {
+    ) -> Result<Self, PureConnectorCompileError<ReadScanOwnedError>> {
         let mut context =
             ObservedCopy::new(source_retained_bytes, admit, work).map_err(lift_scan_resources)?;
         let retained = match validate_scan(&input, &mut ObservedScan(&mut context)) {
             Ok(bytes) => bytes,
             Err(ScanValidationError::Contract(error)) => {
-                return Err(PureProviderCompileError::Provider(
+                return Err(PureConnectorCompileError::Connector(
                     ReadScanOwnedError::Contract(error),
                 ));
             }
@@ -250,11 +297,11 @@ impl<R: AsRef<ConnectorReadRelationRecipeDraft>> ConnectorScan<R> {
         &self.facts.assignments
     }
 
-    pub fn enforced_predicate(&self) -> &TupleDomain<ScanColumnId> {
+    pub fn enforced_predicate(&self) -> &ScanPredicate {
         &self.facts.enforced_predicate
     }
 
-    pub fn unenforced_predicate(&self) -> &TupleDomain<ScanColumnId> {
+    pub fn unenforced_predicate(&self) -> &ScanPredicate {
         &self.facts.unenforced_predicate
     }
 
@@ -284,10 +331,7 @@ impl FrozenConnectorScan {
             .retained_bytes
             .checked_sub(self.recipe.charged_bytes())
             .and_then(|bytes| bytes.checked_add(recipe.charged_bytes()))
-            .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
-        if retained_bytes > MAX_STATIC_SCAN_RETAINED_BYTES {
-            return Err(StaticConnectorScanError::TooManyRetainedBytes);
-        }
+            .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         Ok(Self {
             recipe,
             facts: self.facts.clone(),
@@ -296,12 +340,12 @@ impl FrozenConnectorScan {
     }
 }
 
-/// The nine original scan inputs, moved without recreating provider facts.
+/// The nine original scan inputs, moved without recreating connector facts.
 pub struct ScanConstructionInput<R> {
     pub recipe: R,
     pub assignments: Vec<StaticScanAssignment>,
-    pub enforced_predicate: TupleDomain<ScanColumnId>,
-    pub unenforced_predicate: TupleDomain<ScanColumnId>,
+    pub enforced_predicate: ScanPredicate,
+    pub unenforced_predicate: ScanPredicate,
     pub remaining_expression: Option<ConnectorExpression>,
     pub dynamic_filters: Vec<StaticScanDynamicFilter>,
 }
@@ -321,12 +365,12 @@ impl fmt::Display for ReadScanOwnedError {
 }
 impl std::error::Error for ReadScanOwnedError {}
 fn lift_scan_resources(
-    e: PureProviderCompileError<ConnectorError>,
-) -> PureProviderCompileError<ReadScanOwnedError> {
+    e: PureConnectorCompileError<ConnectorError>,
+) -> PureConnectorCompileError<ReadScanOwnedError> {
     match e {
-        PureProviderCompileError::Control(e) => PureProviderCompileError::Control(e),
-        PureProviderCompileError::Provider(e) => {
-            PureProviderCompileError::Provider(ReadScanOwnedError::Resources(e))
+        PureConnectorCompileError::Control(e) => PureConnectorCompileError::Control(e),
+        PureConnectorCompileError::Connector(e) => {
+            PureConnectorCompileError::Connector(ReadScanOwnedError::Resources(e))
         }
     }
 }
@@ -414,7 +458,7 @@ impl<O: OwnedCopy> ScanOperations for ObservedScan<'_, O> {
                 }
             })?;
             if facts.allocation_requests_upper_bound != 0 {
-                // Original locked BTree node layout, no private repr mirror.
+                // Each insertion contributes at most one stored key-value record.
                 let layout = node.map_err(|e| match e {
                     btree::BTreeResourceError::Arithmetic(_) => c.arithmetic(),
                     btree::BTreeResourceError::SourceModel(message) => {
@@ -518,27 +562,29 @@ fn validate_scan<R: AsRef<ConnectorReadRelationRecipeDraft>, S: ScanOperations>(
         (&input.enforced_predicate, true),
         (&input.unenforced_predicate, false),
     ] {
-        for column in predicate.columns() {
+        if matches!(predicate, ScanPredicate::Columns(columns) if columns.is_empty()) {
+            return Err(E::InvalidPredicateColumn.into());
+        }
+        let mut previous = None;
+        for (column, target) in predicate.column_types() {
             ops.boundary().map_err(ScanValidationError::Observer)?;
-            if column.index() >= assignments.len() {
+            if previous.is_some_and(|p| p >= column) {
                 return Err(E::InvalidPredicateColumn.into());
             }
-        }
-        if let Some(domains) = predicate.domains() {
-            for (column, domain) in domains {
-                ops.boundary().map_err(ScanValidationError::Observer)?;
-                let source = assignments[column.index()].value_type;
-                let target = domain.value_type();
-                let compatible = source == target
-                    || (!enforced
-                        && matches!(
-                            (source, target),
-                            (ConnectorValueType::Temporal(source), ConnectorValueType::Temporal(target))
-                                if source.is_lossless_widening_to(target)
-                        ));
-                if !compatible {
-                    return Err(E::PredicateTypeMismatch.into());
-                }
+            previous = Some(column);
+            let Some(assignment) = assignments.get(column.index()) else {
+                return Err(E::InvalidPredicateColumn.into());
+            };
+            let source = assignment.value_type;
+            let compatible = source == target
+                || (!enforced
+                    && matches!(
+                        (source, target),
+                        (ConnectorValueType::Temporal(source), ConnectorValueType::Temporal(target))
+                            if source.is_lossless_widening_to(target)
+                    ));
+            if !compatible {
+                return Err(E::PredicateTypeMismatch.into());
             }
         }
     }
@@ -615,54 +661,54 @@ fn validate_scan<R: AsRef<ConnectorReadRelationRecipeDraft>, S: ScanOperations>(
         .as_ref()
         .charged_bytes()
         .checked_add(size_of::<ConnectorScanFacts>() + 2 * size_of::<usize>())
-        .ok_or(E::TooManyRetainedBytes)?;
+        .ok_or(E::RetainedSizeOverflow)?;
     for assignment in assignments {
         retained = retained
             .checked_add(size_of::<StaticScanAssignment>() + assignment.variable.len())
-            .ok_or(E::TooManyRetainedBytes)?;
+            .ok_or(E::RetainedSizeOverflow)?;
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     for filter in &input.dynamic_filters {
         retained = retained
             .checked_add(size_of::<StaticScanDynamicFilter>() + filter.variable.len())
-            .ok_or(E::TooManyRetainedBytes)?;
+            .ok_or(E::RetainedSizeOverflow)?;
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     retained = retained
-        .checked_add(tuple_domain_bytes(&input.enforced_predicate, ops)?)
-        .ok_or(E::TooManyRetainedBytes)?;
+        .checked_add(predicate_bytes(&input.enforced_predicate, ops)?)
+        .ok_or(E::RetainedSizeOverflow)?;
     retained = retained
-        .checked_add(tuple_domain_bytes(&input.unenforced_predicate, ops)?)
-        .ok_or(E::TooManyRetainedBytes)?;
+        .checked_add(predicate_bytes(&input.unenforced_predicate, ops)?)
+        .ok_or(E::RetainedSizeOverflow)?;
     if let Some(expression) = &input.remaining_expression {
         retained = retained
             .checked_add(expression_bytes(expression, node_count, ops)?)
-            .ok_or(E::TooManyRetainedBytes)?;
-    }
-    if retained > MAX_STATIC_SCAN_RETAINED_BYTES {
-        return Err(E::TooManyRetainedBytes.into());
+            .ok_or(E::RetainedSizeOverflow)?;
     }
     Ok(retained)
 }
-fn tuple_domain_bytes<S: ScanOperations>(
-    domain: &TupleDomain<ScanColumnId>,
+fn predicate_bytes<S: ScanOperations>(
+    predicate: &ScanPredicate,
     ops: &mut S,
 ) -> Result<usize, ScanValidationError<S::Error>> {
-    let mut total = size_of::<TupleDomain<ScanColumnId>>();
-    if let Some(domains) = domain.domains() {
+    if let ScanPredicate::Columns(columns) = predicate {
+        return Ok(size_of_val(columns.as_slice()));
+    }
+    let mut total = 0usize;
+    if let Some(domains) = predicate.full_domain().and_then(TupleDomain::domains) {
         for values in domains.values() {
             total = total
                 .checked_add(size_of::<ScanColumnId>() + size_of_val(values))
-                .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+                .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
             ops.boundary().map_err(ScanValidationError::Observer)?;
             for range in values.values().ranges() {
                 total = total
                     .checked_add(size_of_val(range))
-                    .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+                    .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
                 for bound in [range.low(), range.high()] {
                     total = total
                         .checked_add(bound.value().map_or(0, |v| v.payload_bytes()))
-                        .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+                        .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
                     ops.step().map_err(ScanValidationError::Observer)?;
                 }
             }
@@ -683,7 +729,7 @@ fn expression_bytes<S: ScanOperations>(
     while let Some(node) = pending.pop() {
         total = total
             .checked_add(size_of::<ConnectorExpression>())
-            .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+            .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         let payload = match node {
             ConnectorExpression::Constant { value, .. } => {
                 value.as_ref().map_or(0, |v| v.payload_bytes())
@@ -704,7 +750,7 @@ fn expression_bytes<S: ScanOperations>(
         };
         total = total
             .checked_add(payload)
-            .ok_or(StaticConnectorScanError::TooManyRetainedBytes)?;
+            .ok_or(StaticConnectorScanError::RetainedSizeOverflow)?;
         ops.step().map_err(ScanValidationError::Observer)?;
     }
     Ok(total)

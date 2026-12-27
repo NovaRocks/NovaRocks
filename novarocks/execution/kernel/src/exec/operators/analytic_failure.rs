@@ -14,27 +14,32 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use crate::runtime::task::{ExecutionFailure, ExecutionReason, ExecutionResult};
+#[cfg(test)]
+use crate::runtime::task::ExecutionResult;
+use crate::runtime::task::{ExecutionFailure, ExecutionReason};
+#[cfg(test)]
 use novarocks_failure_types::{
-    BoundedDetail, FailureClass, FailureFact, FailureProjection, RepresentationBoundary,
-    RepresentationFacts, RepresentationLayout, domain,
+    BoundedDetail, RepresentationBoundary, RepresentationFacts, RepresentationLayout, domain,
 };
-use std::{
-    error::Error,
-    fmt,
-    num::{NonZeroU16, TryFromIntError},
-};
+use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
+#[cfg(test)]
+use std::num::{NonZeroU16, TryFromIntError};
+use std::{error::Error, fmt};
 
+#[cfg(test)]
 #[derive(Debug)]
 struct AnalyticContractViolation {
     detail: BoundedDetail,
 }
+#[cfg(test)]
 impl fmt::Display for AnalyticContractViolation {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(self.detail.as_str())
     }
 }
+#[cfg(test)]
 impl Error for AnalyticContractViolation {}
+#[cfg(test)]
 impl FailureProjection for AnalyticContractViolation {
     fn failure_fact(&self) -> FailureFact {
         FailureFact::new(
@@ -43,6 +48,7 @@ impl FailureProjection for AnalyticContractViolation {
         )
     }
 }
+#[cfg(test)]
 pub(super) fn contract(detail: impl fmt::Display) -> ExecutionFailure {
     ExecutionFailure::from_domain(AnalyticContractViolation {
         detail: BoundedDetail::truncating_display(detail),
@@ -158,12 +164,14 @@ pub(super) fn sum_narrow(source: TryFromIntError) -> ExecutionFailure {
     ExecutionFailure::from_domain(AnalyticNumericFailure::SumNarrow(source))
 }
 
+#[cfg(test)]
 #[derive(Debug)]
 struct AnalyticExtentFailure {
     required: usize,
     key: bool,
     source: TryFromIntError,
 }
+#[cfg(test)]
 impl fmt::Display for AnalyticExtentFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
@@ -174,11 +182,13 @@ impl fmt::Display for AnalyticExtentFailure {
         )
     }
 }
+#[cfg(test)]
 impl Error for AnalyticExtentFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(&self.source)
     }
 }
+#[cfg(test)]
 impl FailureProjection for AnalyticExtentFailure {
     fn failure_fact(&self) -> FailureFact {
         FailureFact::new(
@@ -206,6 +216,7 @@ impl FailureProjection for AnalyticExtentFailure {
         })
     }
 }
+#[cfg(test)]
 fn extent(required: usize, key: bool) -> ExecutionResult<u32> {
     u32::try_from(required).map_err(|source| {
         ExecutionFailure::from_domain(AnalyticExtentFailure {
@@ -219,6 +230,7 @@ fn extent(required: usize, key: bool) -> ExecutionResult<u32> {
 pub(super) fn key_extent(required: usize) -> ExecutionResult<u32> {
     extent(required, true)
 }
+#[cfg(test)]
 pub(super) fn row_index(required: usize) -> ExecutionResult<u32> {
     extent(required, false)
 }

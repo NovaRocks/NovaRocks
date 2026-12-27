@@ -23,107 +23,7 @@ use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, anyhow, bail};
 use novarocks_catalog_types::naming;
-#[cfg(test)]
-use novarocks_cluster_types::ClusterRole;
-#[cfg(test)]
-use novarocks_connector_types::CatalogManagementMode;
-use novarocks_connector_types::ConnectorInstanceId;
-#[cfg(test)]
-use serde::Deserialize;
-
-#[cfg(test)]
-#[derive(Clone, Debug, Default, Deserialize)]
-#[serde(default, deny_unknown_fields)]
-pub struct CatalogDeploymentConfig {
-    management: DeploymentManagement,
-    config_dir: Option<PathBuf>,
-    disabled_catalogs: Vec<String>,
-    skip_catalogs: Vec<String>,
-    store: Option<DeploymentStore>,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Default, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum DeploymentManagement {
-    #[default]
-    Static,
-    Dynamic,
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Debug, Deserialize)]
-#[serde(rename_all = "lowercase")]
-enum DeploymentStore {
-    File,
-    Memory,
-}
-
-#[cfg(test)]
-#[derive(Debug)]
-pub enum CatalogDeploymentFiles {
-    Static(BTreeMap<ConnectorInstanceId, CatalogFiles>),
-    DevMemory,
-}
-
-#[cfg(test)]
-impl CatalogDeploymentFiles {
-    pub fn mode(&self) -> CatalogManagementMode {
-        match self {
-            Self::Static(_) => CatalogManagementMode::Static,
-            Self::DevMemory => CatalogManagementMode::DevMemory,
-        }
-    }
-}
-
-#[cfg(test)]
-impl CatalogDeploymentConfig {
-    /// Resolve the source before reading catalog properties or starting a role.
-    pub fn preflight(&self, role: ClusterRole, role_toml: &Path) -> Result<CatalogDeploymentFiles> {
-        let config_root = role_toml.parent().unwrap_or_else(|| Path::new("."));
-        self.preflight_in(role, config_root, cfg!(novarocks_dev_controls))
-            .with_context(|| format!("{role:?}: [catalog] in {}", role_toml.display()))
-    }
-
-    fn preflight_in(
-        &self,
-        role: ClusterRole,
-        config_root: &Path,
-        development_controls: bool,
-    ) -> Result<CatalogDeploymentFiles> {
-        match (self.management, self.store, role) {
-            (DeploymentManagement::Static, None, _) => discover(
-                config_root,
-                self.config_dir.as_deref(),
-                &self.disabled_catalogs,
-                &self.skip_catalogs,
-            )
-            .map(CatalogDeploymentFiles::Static),
-            (DeploymentManagement::Static, Some(_), _) => {
-                bail!("catalog.store is only bound in dynamic coordinator mode");
-            }
-            (DeploymentManagement::Dynamic, _, _) if !development_controls => {
-                bail!("dynamic catalog management requires a development build");
-            }
-            (
-                DeploymentManagement::Dynamic,
-                Some(DeploymentStore::Memory),
-                ClusterRole::Coordinator,
-            )
-            | (DeploymentManagement::Dynamic, None, ClusterRole::Worker) => {
-                Ok(CatalogDeploymentFiles::DevMemory)
-            }
-            (DeploymentManagement::Dynamic, _, ClusterRole::Coordinator) => {
-                bail!(
-                    "dynamic coordinator catalog management requires explicit catalog.store=memory"
-                );
-            }
-            (DeploymentManagement::Dynamic, Some(_), ClusterRole::Worker) => {
-                bail!("catalog.store is unused by a dynamic backend");
-            }
-        }
-    }
-}
+use novarocks_connector_types::CatalogName;
 
 /// One enabled definition, using the original directory entry paths.
 #[derive(Debug, Eq, PartialEq)]
@@ -151,7 +51,7 @@ fn discover(
     config_dir: Option<&Path>,
     disabled_catalogs: &[String],
     skip_catalogs: &[String],
-) -> Result<BTreeMap<ConnectorInstanceId, CatalogFiles>> {
+) -> Result<BTreeMap<CatalogName, CatalogFiles>> {
     let public_dir = root.join(config_dir.unwrap_or_else(|| Path::new("catalog")));
     discover_static(
         root,
@@ -168,7 +68,7 @@ pub(super) fn discover_static(
     public_explicit: bool,
     disabled_catalogs: &[String],
     skip_catalogs: &[String],
-) -> Result<BTreeMap<ConnectorInstanceId, CatalogFiles>> {
+) -> Result<BTreeMap<CatalogName, CatalogFiles>> {
     let private_root = root.join("novarocks");
     let public = property_files(public_dir, !public_explicit)?;
     let mut extensions = property_files(&private_root.join("catalog-extensions"), true)?;
@@ -234,7 +134,7 @@ pub(super) fn discover_static(
     Ok(definitions)
 }
 
-fn catalog_name(filename: &OsStr, path: &Path) -> Result<ConnectorInstanceId> {
+fn catalog_name(filename: &OsStr, path: &Path) -> Result<CatalogName> {
     let name = property_name(filename)
         .ok_or_else(|| anyhow!("catalog filename is not UTF-8: {}", path.display()))?;
     if name == naming::DEFAULT_CATALOG {
@@ -243,7 +143,7 @@ fn catalog_name(filename: &OsStr, path: &Path) -> Result<ConnectorInstanceId> {
             path.display()
         );
     }
-    ConnectorInstanceId::try_from_canonical(name)
+    CatalogName::try_from_canonical(name)
         .with_context(|| format!("invalid catalog filename: {}", path.display()))
 }
 
@@ -298,76 +198,6 @@ mod tests {
     }
 
     #[test]
-    fn catalog_mode_respects_role_store_binding_before_directory_access() {
-        let root = tempfile::tempdir().unwrap();
-        let input = |store: &str| {
-            toml::from_str::<CatalogDeploymentConfig>(&format!(
-                "management='dynamic'\nconfig_dir='nonexistent'\n{store}"
-            ))
-            .unwrap()
-        };
-        let memory = input("store='memory'");
-        let implicit = input("");
-        let explicit_file = input("store='file'");
-
-        assert_eq!(
-            memory
-                .preflight_in(ClusterRole::Coordinator, root.path(), true)
-                .unwrap()
-                .mode(),
-            CatalogManagementMode::DevMemory,
-        );
-        assert_eq!(
-            implicit
-                .preflight_in(ClusterRole::Worker, root.path(), true)
-                .unwrap()
-                .mode(),
-            CatalogManagementMode::DevMemory,
-        );
-        for rejected in [&implicit, &explicit_file] {
-            assert!(
-                rejected
-                    .preflight_in(ClusterRole::Coordinator, root.path(), true)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("requires explicit")
-            );
-        }
-        for rejected in [&memory, &explicit_file] {
-            assert!(
-                rejected
-                    .preflight_in(ClusterRole::Worker, root.path(), true)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("unused")
-            );
-        }
-        for role in [ClusterRole::Coordinator, ClusterRole::Worker] {
-            let input = if role == ClusterRole::Coordinator {
-                &memory
-            } else {
-                &implicit
-            };
-            assert!(
-                input
-                    .preflight_in(role, root.path(), false)
-                    .unwrap_err()
-                    .to_string()
-                    .contains("development build")
-            );
-        }
-
-        let role_toml = root.path().join("fe.toml");
-        assert_eq!(
-            CatalogDeploymentConfig::default()
-                .preflight(ClusterRole::Coordinator, &role_toml)
-                .unwrap()
-                .mode(),
-            CatalogManagementMode::Static,
-        );
-    }
-
-    #[test]
     fn role_root_controls_the_public_and_nova_directories() {
         let root = tempfile::tempdir().unwrap();
         let public = file(root.path(), "custom/ lake.ä-one .properties");
@@ -379,28 +209,19 @@ mod tests {
         file(root.path(), "custom/nested/ignore.properties");
         file(root.path(), "custom/ignore.toml");
 
-        let config = CatalogDeploymentConfig {
-            config_dir: Some(PathBuf::from("custom")),
-            ..CatalogDeploymentConfig::default()
-        };
-        let CatalogDeploymentFiles::Static(files) = config
-            .preflight(ClusterRole::Worker, &root.path().join("be.toml"))
-            .unwrap()
-        else {
-            panic!("expected static deployment");
-        };
+        let files = discover(root.path(), Some(Path::new("custom")), &[], &[]).unwrap();
         assert_eq!(
             files,
             BTreeMap::from([
                 (
-                    ConnectorInstanceId::try_from_canonical(" lake.ä-one ").unwrap(),
+                    CatalogName::try_from_canonical(" lake.ä-one ").unwrap(),
                     CatalogFiles::Trino {
                         properties: public,
                         extension: Some(extension)
                     },
                 ),
                 (
-                    ConnectorInstanceId::try_from_canonical("scratch").unwrap(),
+                    CatalogName::try_from_canonical("scratch").unwrap(),
                     CatalogFiles::NovaRocks {
                         properties: private
                     },
@@ -488,7 +309,7 @@ mod tests {
         assert_eq!(
             files,
             BTreeMap::from([(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogFiles::Trino {
                     properties: root.path().join("catalog/lake.properties"),
                     extension: None,

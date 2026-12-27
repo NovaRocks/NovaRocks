@@ -22,6 +22,7 @@ use novarocks_functions::{
 };
 
 mod arithmetic;
+mod duration;
 mod last_day_of_month;
 
 pub struct TemporalFunctions;
@@ -34,12 +35,17 @@ impl FunctionBundleContributor for TemporalFunctions {
         last_day_of_month::contribute(builder)?;
         arithmetic::contribute(builder)?;
         calendar::contribute(builder)?;
-        context::contribute(builder)
+        context::contribute(builder)?;
+        duration::contribute(builder)?;
+        iso::contribute(builder)?;
+        pattern::contribute(builder)
     }
 }
 
 mod calendar;
 mod context;
+mod iso;
+mod pattern;
 
 fn overload<S>(
     signature: S,
@@ -56,6 +62,8 @@ fn overload<S>(
         },
     };
     ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects: FunctionEffectDeclaration {
             value_stability: FunctionVolatility::Immutable,
@@ -68,9 +76,9 @@ fn overload<S>(
             environment_dependencies: dependencies.into(),
         },
         implementation_id: implementation_id.clone(),
-        support_version: "temporal-profile-v1",
         result_type,
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(body),
     }

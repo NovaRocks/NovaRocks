@@ -16,7 +16,7 @@
 // under the License.
 //! Demand-driven generation over the exact, once-evaluated bounds Values port.
 //!
-//! The processor retains a cursor. Each driver step constructs and hands off
+//! The operator retains a cursor. Each driver step constructs and hands off
 //! at most one batch using its actual construction scope.
 
 use super::compiled_expression::RuntimeKernelControl;
@@ -41,7 +41,6 @@ use arrow::datatypes::{
 };
 use novarocks_functions::{
     EvaluationCheckpoints, KernelEvaluationControl, KernelFailure,
-    array_projection::ARROW_BUFFER_OWNER_METADATA_BOUND,
     generate_series_core::{IntegerDiagnosticContext, SeriesError, integer_argument},
 };
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
@@ -63,7 +62,7 @@ fn binding(kind: FragmentBindingErrorKind, detail: &'static str) -> FragmentBind
     FragmentBindingError::new(FragmentBindingTarget::Program, kind, detail)
 }
 
-pub(crate) struct CompiledGenerateSeriesProcessorFactory {
+pub(crate) struct GenerateSeriesOperatorFactory {
     name: String,
     input: SchemaRef,
     parameters: Arc<[usize]>,
@@ -71,7 +70,7 @@ pub(crate) struct CompiledGenerateSeriesProcessorFactory {
     error: Arc<RuntimeErrorState>,
     batch_rows: std::num::NonZeroU32,
 }
-impl CompiledGenerateSeriesProcessorFactory {
+impl GenerateSeriesOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -141,11 +140,8 @@ impl CompiledGenerateSeriesProcessorFactory {
             batch_rows,
         })
     }
-    fn instance(
-        &self,
-        control: Arc<dyn KernelEvaluationControl>,
-    ) -> CompiledGenerateSeriesProcessor {
-        CompiledGenerateSeriesProcessor {
+    fn instance(&self, control: Arc<dyn KernelEvaluationControl>) -> GenerateSeriesOperator {
+        GenerateSeriesOperator {
             name: self.name.clone(),
             input: Arc::clone(&self.input),
             parameters: Arc::clone(&self.parameters),
@@ -160,7 +156,7 @@ impl CompiledGenerateSeriesProcessorFactory {
         }
     }
 }
-impl OperatorFactory for CompiledGenerateSeriesProcessorFactory {
+impl OperatorFactory for GenerateSeriesOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -256,7 +252,7 @@ fn series_column<T: ArrowNativeType + RefUnwindSafe, A: Array + 'static>(
 
     owner
         .request(arc_layout(Layout::new::<BatchValues<T>>()).map_err(ConstructionFailure::from)?)?;
-    owner.observe_opaque_upper_bound(ARROW_BUFFER_OWNER_METADATA_BOUND)?;
+    work.flush()?;
     let backing = Arc::new(BatchValues {
         values,
         _storage: owner.storage_lifetime(),
@@ -270,7 +266,7 @@ fn series_column<T: ArrowNativeType + RefUnwindSafe, A: Array + 'static>(
     Ok(Arc::new(wrap(buffer)?))
 }
 
-struct CompiledGenerateSeriesProcessor {
+struct GenerateSeriesOperator {
     name: String,
     input: SchemaRef,
     parameters: Arc<[usize]>,
@@ -283,7 +279,7 @@ struct CompiledGenerateSeriesProcessor {
     batch_rows: std::num::NonZeroU32,
     failed: bool,
 }
-impl CompiledGenerateSeriesProcessor {
+impl GenerateSeriesOperator {
     fn prepared_output(&self) -> ExecutionResult<&ChunkSchemaRef> {
         self.output
             .as_ref()
@@ -421,7 +417,7 @@ impl CompiledGenerateSeriesProcessor {
         }
     }
 }
-impl OperatorLifecycle for CompiledGenerateSeriesProcessor {
+impl OperatorLifecycle for GenerateSeriesOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -454,26 +450,15 @@ impl OperatorLifecycle for CompiledGenerateSeriesProcessor {
     fn name(&self) -> &str {
         &self.name
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.cursor = None;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.failed = true;
-        self.cursor = None;
-    }
 }
-impl InputEncodingPolicy for CompiledGenerateSeriesProcessor {}
-impl TransformKernel for CompiledGenerateSeriesProcessor {
+impl InputEncodingPolicy for GenerateSeriesOperator {}
+impl TransformKernel for GenerateSeriesOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.alive()?;
         self.prepared_output()?;
         if self.accepted {

@@ -48,39 +48,27 @@ pub(crate) use tests::prepare_catalog_for_test;
 #[cfg(test)]
 mod tests {
     use super::*;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::sql::session::SessionSqlState;
+    use novarocks_query::test_support::AdmittedQuery;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowAlias;
     use novarocks_sql::compiler::SqlCompileControl;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowAlias, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
-    };
     use std::sync::RwLock;
 
     struct Fixture {
-        root: RootWork,
+        root: AdmittedQuery,
         window: ResultWindowAlias,
-        _control: WorkloadControl,
+        _control: StatementService,
     }
     impl Fixture {
         fn new() -> Self {
-            let control = WorkloadControl::try_new(
-                WorkloadConfig::default(),
-                ResourceConfig {
-                    total_bytes: 1 << 20,
-                    control_bytes: 1024,
-                    per_scope_bytes: (1 << 20) - 1024,
-                },
-            )
-            .unwrap();
+            let control =
+                StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-            control.mark_ready().unwrap();
-            let (root, grant) = control
-                .root_admission()
-                .try_begin_root_with_result(
-                    WorkRequest::new(WorkClass::Management),
-                    novarocks_workload_control::ResultWindowClass::Local,
-                )
-                .unwrap();
+            control.admission.open();
+            let (root, grant) =
+                control.test_window(novarocks_query_results::ResultWindowClass::Local);
             Self {
                 root,
                 window: grant.retain_alias(),
@@ -102,18 +90,24 @@ mod tests {
             statement: TrinoCreateCatalog,
         ) -> CatalogPropertyCpuInput {
             let frozen = SessionSqlState::default();
+            let (interpreter, functions) =
+                crate::query_execution::required_constant_eval::test_constant_functions(&[
+                    &crate::fixtures::functions::Identity,
+                ]);
             CatalogPropertyCpuInput {
                 source: Arc::from(source),
                 statement,
                 context: PropertyCpuContext {
                     current_database: frozen.current_database().to_owned(),
                     sql_semantics: frozen.sql_semantics().clone(),
-                    interpreter: Arc::new(crate::query_execution::required_constant_eval::test_required_constant_interpreter()),
+                    interpreter: Arc::new(interpreter),
                     control: SqlCompileControl::unbounded(),
-                    scope: self.root.owner.scope(),
+                    scope: self.root.statement.clone(),
                     window: self.window.clone(),
-                    catalog: Arc::new(RwLock::new(novarocks_sql::planning::catalog::PlannerMemoryCatalog::default())),
-                    functions: Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap()),
+                    catalog: Arc::new(RwLock::new(
+                        novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
+                    )),
+                    functions,
                     policy: crate::application::test_constant_policy(),
                 },
             }
@@ -121,8 +115,7 @@ mod tests {
         fn close(self) {
             assert_eq!(self.window.retained_payload_bytes(), 0);
             drop(self.window);
-            self.root.owner.complete();
-            self.root.business.release();
+            self.root.statement.settle();
         }
     }
 
@@ -144,7 +137,7 @@ mod tests {
         let command = input.run().unwrap();
         assert_eq!(command.name, "Warehouse");
         assert!(command.if_not_exists);
-        assert_eq!(command.connector_name.as_deref(), Some("iceberg"));
+        assert_eq!(command.connector_name, "iceberg");
         assert_eq!(
             command.properties,
             vec![("MixedKey".into(), "selected中".into())]

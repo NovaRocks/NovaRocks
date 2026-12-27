@@ -17,7 +17,23 @@
 
 #![cfg(not(loom))]
 
+mod attribution;
 mod availability;
+mod counting;
+mod isolated;
 mod lane_observation;
 mod protection;
 mod query_context;
+
+mod attribution_batching;
+mod attribution_future_scope;
+mod attribution_lane_shards;
+mod attribution_release;
+mod attribution_resize;
+mod attribution_scope;
+mod attribution_shadow;
+#[path = "../common/mod.rs"]
+mod common;
+mod owner_lifetime;
+#[path = "../common/isolated.rs"]
+mod process;

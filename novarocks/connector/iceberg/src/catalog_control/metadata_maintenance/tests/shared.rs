@@ -23,7 +23,7 @@ use novarocks_connector_api::connector::{
     ConnectorMetadataMaintenancePlanningRequest,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderId, ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogName, ConnectorName, ConnectorTableHandle, LocalConnectorBindingEpoch,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -51,9 +51,7 @@ impl MaintenanceExecuteForTest
 fn context() -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-        1024,
-        4096,
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
@@ -63,7 +61,7 @@ type MaintenanceFixture = (
     tokio::runtime::Runtime,
     RestTestCatalog,
     IcebergMetadataMaintenanceAdapter,
-    ConnectorProviderBindingKey,
+    LocalConnectorBindingKey,
 );
 
 fn adapter() -> MaintenanceFixture {
@@ -119,9 +117,9 @@ fn adapter_with_catalog(warehouse: RestTestCatalog) -> MaintenanceFixture {
         )
         .expect("control runtime"),
     );
-    let key = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-        incarnation: ProviderBindingEpoch::from_bytes([7; 16]),
+    let key = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("ice").expect("instance"),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([7; 16]),
     };
     runtime
         .novarocks_catalog()
@@ -132,17 +130,17 @@ fn adapter_with_catalog(warehouse: RestTestCatalog) -> MaintenanceFixture {
 }
 
 fn plan(
-    key: ConnectorProviderBindingKey,
+    key: LocalConnectorBindingKey,
     operation_id: ConnectorMutationOperationId,
     table_payload: &'static [u8],
 ) -> ConnectorMetadataMaintenancePlan {
     let table =
-        ConnectorTableHandle::try_new(key.instance_id.clone(), Bytes::from_static(table_payload))
+        ConnectorTableHandle::try_new(key.catalog_name.clone(), Bytes::from_static(table_payload))
             .expect("table handle");
     let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
         operation_id,
         key,
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table).expect("operation"),
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(table),
         context(),
     )
     .expect("planning request");
@@ -153,24 +151,6 @@ fn plan(
         Bytes::from_static(b"provider-plan"),
     )
     .expect("plan")
-}
-
-fn receipt(
-    adapter: &IcebergMetadataMaintenanceAdapter,
-    plan: &ConnectorMetadataMaintenancePlan,
-) -> ConnectorMetadataMaintenanceReceipt {
-    ConnectorMetadataMaintenanceReceipt::try_new(
-        adapter.descriptor.clone(),
-        adapter.key.incarnation,
-        plan.operation_id(),
-        plan.operation_kind(),
-        plan.request_digest(),
-        plan.plan_digest(),
-        plan.intent_digest(),
-        ConnectorMetadataMaintenanceReceiptSummary::default(),
-        Bytes::from_static(b"receipt"),
-    )
-    .expect("receipt")
 }
 
 #[test]
@@ -295,13 +275,13 @@ async fn append_fixture_file(
         )
         .unwrap(),
     ];
-    let provider = crate::metadata::IcebergMetadata::new(
+    let connector = crate::metadata::IcebergMetadata::new(
         adapter.descriptor.clone(),
         adapter.key.incarnation,
         Arc::clone(&adapter.runtime),
     );
     crate::commit::run::append_contents_for_test(
-        provider,
+        connector,
         table,
         contents,
         "main".into(),
@@ -312,20 +292,31 @@ async fn append_fixture_file(
 }
 
 fn local_planning_request(
-    key: &ConnectorProviderBindingKey,
+    key: &LocalConnectorBindingKey,
     expire: bool,
 ) -> ConnectorMetadataMaintenancePlanningRequest {
     let table = ConnectorTableHandle::try_new(
-        key.instance_id.clone(),
+        key.catalog_name.clone(),
         Bytes::from_static(br#"{"namespace":"maintenance_test","table":"t","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#),
     )
     .expect("table handle");
     let operation = if expire {
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(table, Some(i64::MAX), Some(1))
+        ConnectorMetadataMaintenanceOperation::expire_snapshots(
+            table,
+            i64::MAX,
+            Some(1),
+            novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                    requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
+        )
+        .expect("valid SQL expiry")
     } else {
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table)
-    }
-    .expect("operation");
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(table)
+    };
     ConnectorMetadataMaintenancePlanningRequest::try_new(
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
         key.clone(),
@@ -372,7 +363,7 @@ fn metadata_maintenance_keeps_plans_and_receipts_out_of_table_locations() {
             .expect("no-op plan");
         assert_eq!(inventory_without_private_artifacts(&root), before);
         let payload: IcebergMetadataMaintenancePlanPayloadV1 =
-            decode_canonical_json(plan.provider_payload(), "test plan").expect("plan payload");
+            decode_canonical_json(plan.connector_payload(), "test plan").expect("plan payload");
         assert!(payload.evaluation_time_ms > 0);
         assert_eq!(payload.table_uuid, table.metadata().uuid().to_string());
         let outcome = executor
@@ -418,7 +409,7 @@ fn metadata_maintenance_keeps_plans_and_receipts_out_of_table_locations() {
             assert!(receipt.summary().rewritten_items > 0);
         }
         let payload: serde_json::Value =
-            serde_json::from_slice(receipt.provider_payload()).expect("receipt JSON");
+            serde_json::from_slice(receipt.connector_payload()).expect("receipt JSON");
         assert_eq!(payload.as_object().expect("receipt object").len(), 7);
         assert_eq!(
             payload["frozen_request_digest_hex"].as_str().unwrap().len(),
@@ -444,7 +435,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
             .expect("plan");
         let before = inventory_without_private_artifacts(&root);
         let mut payload: IcebergMetadataMaintenancePlanPayloadV1 =
-            decode_canonical_json(plan.provider_payload(), "test plan").expect("payload");
+            decode_canonical_json(plan.connector_payload(), "test plan").expect("payload");
         payload.operation_kind = "mismatched-operation".to_string();
         let invalid_plan = ConnectorMetadataMaintenancePlan::try_new(
             &request,
@@ -452,7 +443,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
             plan.summary(),
             canonical_json(&payload, "test invalid plan").expect("encode payload"),
         )
-        .expect("invalid provider plan");
+        .expect("invalid connector plan");
         let error = executor
             .block_on(
                 adapter.execute(
@@ -460,7 +451,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
                         .expect("execute request"),
                 ),
             )
-            .expect_err("provider payload must be validated without a cache");
+            .expect_err("connector payload must be validated without a cache");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
         assert_eq!(inventory_without_private_artifacts(&root), before);
 
@@ -474,7 +465,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
                 "rewrite-conflict"
             },
         );
-        let fixed_payload = plan.provider_payload().clone();
+        let fixed_payload = plan.connector_payload().clone();
         let fixed_intent = plan.intent_digest();
         let execute_plan = plan.clone();
         let outcome = executor
@@ -489,7 +480,7 @@ fn metadata_maintenance_rejected_payload_leaves_no_artifacts_and_fresh_attempt_a
             outcome,
             ExternalMutationOutcome::KnownCommitted { .. }
         ));
-        assert_eq!(plan.provider_payload(), &fixed_payload);
+        assert_eq!(plan.connector_payload(), &fixed_payload);
         assert_eq!(plan.intent_digest(), fixed_intent);
         inventory_without_private_artifacts(&root);
     }
@@ -582,8 +573,8 @@ fn real_maintenance_lease(
 }
 
 struct ObservationCpu {
-    descriptor: ConnectorInstanceDescriptor,
-    epoch: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
     calls: std::sync::atomic::AtomicUsize,
     first_receipt: Mutex<Option<tokio::sync::oneshot::Receiver<()>>>,
     footer: Mutex<tokio::sync::oneshot::Receiver<()>>,
@@ -591,10 +582,10 @@ struct ObservationCpu {
 }
 // Component-only CPU executor: runs the real private phase. The independent
 // footer verifies Source custody, not the FA Work/physical CPU admission.
-impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ObservationCpu {
+impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for ObservationCpu {
     fn submit_metadata_in(
         &self,
-        input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+        input: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         use std::sync::atomic::Ordering;
         let source = input.as_ref().expect("original phase");
@@ -697,6 +688,34 @@ fn foreign_properties(
         .unwrap();
 }
 
+fn assert_manual_rewrite_conflict(outcome: ConnectorMetadataMaintenanceOutcome) {
+    use std::error::Error;
+    let ExternalMutationOutcome::KnownUncommitted {
+        failure,
+        cleanup: ExternalMutationFinalization::Complete,
+    } = outcome
+    else {
+        panic!("{outcome:?}")
+    };
+    assert_eq!(failure.kind(), ConnectorMutationFailureKind::Unavailable);
+    let source = failure.connector_source().unwrap();
+    assert!(
+        source
+            .public_failure_detail()
+            .unwrap()
+            .starts_with("Failed to commit during optimize_manifests: ")
+    );
+    let mut cause: &dyn Error = source;
+    while let Some(next) = cause.source() {
+        if let Some(original) = next.downcast_ref::<ConnectorMutationFailure>() {
+            assert_eq!(original.kind(), ConnectorMutationFailureKind::Conflict);
+            return;
+        }
+        cause = next;
+    }
+    panic!("missing original catalog conflict: {failure:?}");
+}
+
 #[test]
 fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifact_leaks() {
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -742,9 +761,7 @@ fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifac
                 ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap(),
             ))
             .unwrap();
-    assert!(
-        matches!(outcome,ExternalMutationOutcome::KnownUncommitted{failure,..} if failure.kind()==ConnectorMutationFailureKind::Conflict)
-    );
+    assert_manual_rewrite_conflict(outcome);
     assert_eq!(calls.load(Ordering::SeqCst), 3);
     let location = novarocks_fs::FsLocation::parse(table.metadata().location()).unwrap();
     assert!(
@@ -758,181 +775,11 @@ fn bounded_confirmed_conflicts_stop_without_metadata_effect_or_operation_artifac
     );
 }
 #[test]
-fn terminal_replay_preserves_failed_finalization() {
-    let (executor, _warehouse, adapter, key) = adapter();
-    let plan = plan(
-        key,
-        novarocks_connector_types::testkit::connector_mutation_operation_id(),
-        b"table-a",
-    );
-    let expected_receipt = receipt(&adapter, &plan);
-    let expected_failure = ConnectorMutationFailure::new(
-        ConnectorMutationFailureKind::Unavailable,
-        "necessary owner cache finalization was lost",
-    );
-    adapter.terminal.lock().expect("terminal").insert(
-        plan.operation_id(),
-        TerminalRecord {
-            plan_digest: plan.plan_digest(),
-            outcome: ExternalMutationOutcome::KnownCommitted {
-                cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
-                effect: ExternalMutationEffect::Applied,
-                receipt: expected_receipt.clone(),
-                finalization: ExternalMutationFinalization::Failed(expected_failure.clone()),
-            },
-        },
-    );
-
-    let outcome = executor
-        .block_on(
-            adapter.execute(
-                ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context())
-                    .expect("execute request"),
-            ),
-        )
-        .expect("terminal replay");
-    let ExternalMutationOutcome::KnownCommitted {
-        receipt,
-        finalization: ExternalMutationFinalization::Failed(failure),
-        ..
-    } = outcome
-    else {
-        panic!("terminal replay must preserve failed finalization")
-    };
-    assert_eq!(receipt, expected_receipt);
-    assert_eq!(failure.kind(), expected_failure.kind());
-    assert_eq!(failure.message(), expected_failure.message());
-}
-
-#[test]
-fn response_loss_terminal_replay_is_idempotent_and_plan_bound() {
-    let (executor, _warehouse, adapter, key) = adapter();
-    let table = create_local_table(&executor, &adapter);
-    let location = novarocks_fs::FsLocation::parse(table.metadata().location()).unwrap();
-    let before = inventory_without_private_artifacts(std::path::Path::new(location.path()));
-    let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
-    let original_request = local_planning_request(&key, false);
-    let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
-        operation_id,
-        key.clone(),
-        original_request.operation().clone(),
-        context(),
-    )
-    .unwrap();
-    let exact_plan = executor
-        .block_on(adapter.plan_maintenance(request.clone()))
-        .unwrap();
-    let evidence = ExternalMutationEvidence::try_new(
-        PAYLOAD_VERSION,
-        adapter.descriptor.clone(),
-        adapter.key.incarnation,
-        operation_id,
-        exact_plan.operation_kind(),
-        Bytes::from_static(b"response-loss-evidence"),
-    )
-    .expect("evidence");
-    adapter.terminal.lock().expect("terminal").insert(
-        operation_id,
-        TerminalRecord {
-            plan_digest: exact_plan.plan_digest(),
-            outcome: ExternalMutationOutcome::CommitUnknown {
-                failure: ConnectorMutationFailure::new(
-                    ConnectorMutationFailureKind::Unavailable,
-                    "commit response was lost",
-                ),
-                evidence: evidence.clone(),
-            },
-        },
-    );
-
-    for _ in 0..2 {
-        let outcome = executor
-            .block_on(
-                adapter.execute(
-                    ConnectorMetadataMaintenanceExecuteRequest::try_new(
-                        exact_plan.clone(),
-                        context(),
-                    )
-                    .expect("execute request"),
-                ),
-            )
-            .expect("unknown replay");
-        let ExternalMutationOutcome::CommitUnknown {
-            evidence: replayed, ..
-        } = outcome
-        else {
-            panic!("response-loss replay must remain unknown")
-        };
-        assert_eq!(replayed.digest(), evidence.digest());
-    }
-
-    // This is a fully valid competing provider plan for the same operation,
-    // rather than an undecodable test payload which can fail another gate.
-    let mut competing_payload: IcebergMetadataMaintenancePlanPayloadV1 =
-        decode_canonical_json(exact_plan.provider_payload(), "test fixed intent").unwrap();
-    competing_payload.evaluation_time_ms += 1;
-    let conflicting = ConnectorMetadataMaintenancePlan::try_new(
-        &request,
-        intent_digest(&competing_payload).unwrap(),
-        exact_plan.summary(),
-        canonical_json(&competing_payload, "test competing intent").unwrap(),
-    )
-    .unwrap();
-    adapter
-        .payload_for_plan(&conflicting)
-        .expect("competing provider plan is valid");
-    assert_eq!(conflicting.request_digest(), exact_plan.request_digest());
-    assert_ne!(conflicting.intent_digest(), exact_plan.intent_digest());
-    assert_ne!(conflicting.plan_digest(), exact_plan.plan_digest());
-    let error = executor
-        .block_on(
-            adapter.execute(
-                ConnectorMetadataMaintenanceExecuteRequest::try_new(conflicting, context())
-                    .expect("execute request"),
-            ),
-        )
-        .expect_err("same operation with a different plan must conflict");
-    assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-    assert_eq!(error.message(), "Maintenance replay changes the fixed plan");
-    // A malformed payload without a terminal entry remains a distinct
-    // provider-payload validation failure and never claims this operation.
-    let malformed = plan(
-        key,
-        novarocks_connector_types::testkit::connector_mutation_operation_id(),
-        b"invalid-table-handle",
-    );
-    let malformed_error = executor
-        .block_on(adapter.execute(
-            ConnectorMetadataMaintenanceExecuteRequest::try_new(malformed, context()).unwrap(),
-        ))
-        .expect_err("malformed payload must fail before publication");
-    assert_eq!(malformed_error.kind(), ConnectorErrorKind::InvalidRequest);
-    assert!(
-        malformed_error.message().contains("decode"),
-        "{malformed_error}"
-    );
-    assert_eq!(
-        inventory_without_private_artifacts(std::path::Path::new(location.path())),
-        before
-    );
-    assert_eq!(
-        adapter
-            .terminal
-            .lock()
-            .unwrap()
-            .get(&operation_id)
-            .unwrap()
-            .plan_digest,
-        exact_plan.plan_digest()
-    );
-}
-
-#[test]
 fn foreign_generation_is_rejected_before_catalog_access() {
     let (executor, _warehouse, adapter, key) = adapter();
-    let foreign_key = ConnectorProviderBindingKey {
-        instance_id: key.instance_id,
-        incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+    let foreign_key = LocalConnectorBindingKey {
+        catalog_name: key.catalog_name,
+        incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
     };
     let foreign = plan(
         foreign_key,
@@ -952,13 +799,13 @@ fn foreign_generation_is_rejected_before_catalog_access() {
 }
 
 #[test]
-fn provider_descriptor_remains_exact_for_terminal_receipts() {
+fn connector_descriptor_remains_exact_for_terminal_receipts() {
     let (_executor, _warehouse, adapter, key) = adapter();
     assert_eq!(
-        adapter.descriptor.provider_id,
-        ConnectorProviderId::parse("iceberg").expect("provider")
+        adapter.descriptor.connector_name,
+        ConnectorName::parse("iceberg").expect("connector")
     );
-    assert_eq!(adapter.descriptor.instance_id, key.instance_id);
+    assert_eq!(adapter.descriptor.catalog_name, key.catalog_name);
 }
 
 fn admission_runtime(
@@ -1015,18 +862,16 @@ fn admission_runtime(
 fn admission_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-        1024,
-        4096,
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("context")
 }
 
 fn admission_table(
-    instance: novarocks_connector_types::ConnectorInstanceId,
+    selected_catalog_name: novarocks_connector_types::CatalogName,
 ) -> ConnectorTableHandle {
-    ConnectorTableHandle::try_new(instance, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
+    ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(br#"{"namespace":"db","table":"absent","metadata_location":null,"table_info":null,"metadata_columns":[],"metadata_table_type":null,"prepared_files":[],"explicit_files":null}"#)).expect("table handle")
 }
 
 fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::net::TcpListener) {
@@ -1045,20 +890,26 @@ fn assert_admission_left_no_io(warehouse: &tempfile::TempDir, listener: &std::ne
 #[test]
 fn planning_refuses_hms_before_maintenance_artifacts() {
     let (executor, warehouse, runtime, listener) = admission_runtime("hive");
-    let key = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
-        incarnation: ProviderBindingEpoch::from_bytes([8; 16]),
+    let key = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("ice").expect("instance"),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([8; 16]),
     };
     let adapter = IcebergMetadataMaintenanceAdapter::new(key.clone(), runtime).expect("adapter");
     for operation in [
-        ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(admission_table(
-            key.instance_id.clone(),
-        ))
-        .expect("rewrite manifests"),
-        ConnectorMetadataMaintenanceOperation::expire_table_versions(
-            admission_table(key.instance_id.clone()),
-            None,
+        ConnectorMetadataMaintenanceOperation::optimize_manifests(admission_table(
+            key.catalog_name.clone(),
+        )),
+        ConnectorMetadataMaintenanceOperation::expire_snapshots(
+            admission_table(key.catalog_name.clone()),
+            i64::MAX,
             Some(1),
+            novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                    requested: novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                    session_minimum: None,
+                },
+                clean_expired_metadata: false,
+            },
         )
         .expect("expire snapshots"),
     ] {
@@ -1075,5 +926,86 @@ fn planning_refuses_hms_before_maintenance_artifacts() {
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
         assert!(error.to_string().contains("read-only compatibility entry"));
         assert_admission_left_no_io(&warehouse, &listener);
+    }
+}
+
+// Collect only this poller's structured refresh events. No process-global
+// subscriber or test-only diagnostic path is installed.
+#[derive(Clone, Default)]
+struct RefreshLog(Arc<Mutex<Vec<(String, serde_json::Value)>>>);
+
+impl tracing::Subscriber for RefreshLog {
+    fn enabled(&self, metadata: &tracing::Metadata<'_>) -> bool {
+        metadata.is_event() && metadata.target().contains("metadata_maintenance")
+    }
+
+    fn new_span(&self, _: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _: &tracing::span::Id, _: &tracing::span::Record<'_>) {}
+    fn record_follows_from(&self, _: &tracing::span::Id, _: &tracing::span::Id) {}
+    fn enter(&self, _: &tracing::span::Id) {}
+    fn exit(&self, _: &tracing::span::Id) {}
+
+    fn event(&self, event: &tracing::Event<'_>) {
+        event.record(
+            &mut |field: &tracing::field::Field, value: &dyn std::fmt::Debug| {
+                if field.name() == "message"
+                    && let Some((marker, payload)) = format!("{value:?}").split_once(' ')
+                    && matches!(
+                        marker,
+                        novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED
+                            | novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION
+                    )
+                {
+                    self.0
+                        .lock()
+                        .unwrap()
+                        .push((marker.into(), serde_json::from_str(payload).unwrap()));
+                }
+            },
+        );
+    }
+}
+
+impl RefreshLog {
+    fn assert_events(
+        &self,
+        operation: ConnectorMutationOperationId,
+        prepared: &[(&str, Option<usize>)],
+        reclaimed: Option<(usize, usize)>,
+    ) {
+        let events = self.0.lock().unwrap();
+        assert_eq!(
+            events.len(),
+            prepared.len() + usize::from(reclaimed.is_some()),
+            "{events:?}"
+        );
+        for (i, (reason, count)) in prepared.iter().enumerate() {
+            let (marker, event) = &events[i];
+            assert_eq!(
+                marker,
+                novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_PREPARED
+            );
+            assert_eq!(event["operation_id"], hex_encode(operation.to_bytes()));
+            assert_eq!(event["attempt"], i + 1);
+            assert_eq!(event["reason"], *reason);
+            match count {
+                Some(n) => assert_eq!(event["planned_removed_snapshots"], *n),
+                None => assert_eq!(event["planned_removed_snapshots"], ""),
+            }
+        }
+        if let Some((deleted, failed)) = reclaimed {
+            let (marker, event) = events.last().unwrap();
+            assert_eq!(
+                marker,
+                novarocks_observation_markers::MV_REFRESH_SNAPSHOT_EXPIRY_RECLAMATION
+            );
+            assert_eq!(event["operation_id"], hex_encode(operation.to_bytes()));
+            assert_eq!(event["attempt"], prepared.len());
+            assert_eq!(event["deleted_files"], deleted);
+            assert_eq!(event["failed_files"], failed);
+        }
     }
 }

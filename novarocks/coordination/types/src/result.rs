@@ -17,41 +17,6 @@
 
 use std::fmt;
 
-use crate::AttemptActivationIdentity;
-use novarocks_execution_types::{ParticipationRef, TaskIdentity};
-
-/// Exact result-demand withdrawal from the serialized frozen Task graph.
-/// This is a result prerequisite fact, not a Worker verdict or exit/grant proof.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct ResultParticipationWithdrawal {
-    activation: AttemptActivationIdentity,
-    root: TaskIdentity,
-    participation: ParticipationRef,
-}
-impl ResultParticipationWithdrawal {
-    /// Correlation data only; the original permit and graph owner authorize use.
-    pub const fn new(
-        activation: AttemptActivationIdentity,
-        root: TaskIdentity,
-        participation: ParticipationRef,
-    ) -> Self {
-        Self {
-            activation,
-            root,
-            participation,
-        }
-    }
-    pub const fn activation(self) -> AttemptActivationIdentity {
-        self.activation
-    }
-    pub const fn root(self) -> TaskIdentity {
-        self.root
-    }
-    pub const fn participation(self) -> ParticipationRef {
-        self.participation
-    }
-}
-
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
 pub enum ResultPacketVerdict {
     Accept,

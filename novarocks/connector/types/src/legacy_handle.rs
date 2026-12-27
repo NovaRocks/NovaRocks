@@ -19,24 +19,20 @@ use std::sync::Arc;
 
 use bytes::Bytes;
 
-use super::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
-
-pub const MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES: usize = 64 * 1024 * 1024;
+use super::{CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableObjectId};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableHandle {
-    owner: ConnectorInstanceId,
+    owner: CatalogName,
     payload: Bytes,
 }
 
 impl ConnectorTableHandle {
-    pub fn try_new(owner: ConnectorInstanceId, payload: Bytes) -> Result<Self, ConnectorError> {
-        validate_payload(&payload)?;
+    pub fn try_new(owner: CatalogName, payload: Bytes) -> Result<Self, ConnectorError> {
         Ok(Self { owner, payload })
     }
 
-    pub fn owner(&self) -> &ConnectorInstanceId {
+    pub fn owner(&self) -> &CatalogName {
         &self.owner
     }
 
@@ -47,17 +43,16 @@ impl ConnectorTableHandle {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorScanHandle {
-    owner: ConnectorInstanceId,
+    owner: CatalogName,
     payload: Bytes,
 }
 
 impl ConnectorScanHandle {
-    pub fn try_new(owner: ConnectorInstanceId, payload: Bytes) -> Result<Self, ConnectorError> {
-        validate_payload(&payload)?;
+    pub fn try_new(owner: CatalogName, payload: Bytes) -> Result<Self, ConnectorError> {
         Ok(Self { owner, payload })
     }
 
-    pub fn owner(&self) -> &ConnectorInstanceId {
+    pub fn owner(&self) -> &CatalogName {
         &self.owner
     }
 
@@ -68,7 +63,7 @@ impl ConnectorScanHandle {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorSplit {
-    owner: ConnectorInstanceId,
+    owner: CatalogName,
     split_id: Arc<str>,
     payload: Bytes,
     estimated_bytes: Option<u64>,
@@ -76,7 +71,7 @@ pub struct ConnectorSplit {
 
 impl ConnectorSplit {
     pub fn try_new(
-        owner: ConnectorInstanceId,
+        owner: CatalogName,
         split_id: impl Into<Arc<str>>,
         payload: Bytes,
         estimated_bytes: Option<u64>,
@@ -88,7 +83,6 @@ impl ConnectorSplit {
                 "connector split ID must not be empty",
             ));
         }
-        validate_payload(&payload)?;
         Ok(Self {
             owner,
             split_id,
@@ -97,7 +91,7 @@ impl ConnectorSplit {
         })
     }
 
-    pub fn owner(&self) -> &ConnectorInstanceId {
+    pub fn owner(&self) -> &CatalogName {
         &self.owner
     }
 
@@ -114,20 +108,10 @@ impl ConnectorSplit {
     }
 }
 
-fn validate_payload(payload: &Bytes) -> Result<(), ConnectorError> {
-    if payload.len() > MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            "connector handle payload exceeds the hard limit",
-        ));
-    }
-    Ok(())
-}
-
 /// The hard bound on how many files one pinned read may name.
 pub const MAX_CONNECTOR_PINNED_FILES: usize = 4096;
 
-/// Exactly the files one provider-frozen cohort reads, at the relation version
+/// Exactly the files one connector-frozen cohort reads, at the relation version
 /// they were frozen at.
 ///
 /// This is a set the connector mints while preparing its own mutation or
@@ -140,7 +124,9 @@ pub const MAX_CONNECTOR_PINNED_FILES: usize = 4096;
 pub struct ConnectorPinnedFileSet {
     namespace: Arc<str>,
     table: Arc<str>,
+    object_id: ConnectorTableObjectId,
     version_ordinal: i64,
+    schema_id: i32,
     files: Vec<Arc<str>>,
 }
 
@@ -149,15 +135,21 @@ impl ConnectorPinnedFileSet {
     /// name the engine planned the cohort under: only the connector knows
     /// which relation its own frozen files belong to.
     ///
-    /// `version_ordinal` is the provider's own version identity, exactly as
+    /// `version_ordinal` is the connector's own version identity, exactly as
     /// `ConnectorWritePreparation::base_version_ordinal` reports it.
+    ///
+    /// The schema is the projection selected for this object when the
+    /// cohort was planned. It can differ from the schema of its data version.
+    /// Both identifiers are connector facts, carried unchanged by the engine.
     ///
     /// An empty set is legal and reads no rows. The files are sorted and
     /// deduplicated here so one pinned read has one spelling everywhere.
     pub fn try_new<F: AsRef<str>>(
         namespace: impl AsRef<str>,
         table: impl AsRef<str>,
+        object_id: ConnectorTableObjectId,
         version_ordinal: i64,
+        schema_id: i32,
         files: impl IntoIterator<Item = F>,
     ) -> Result<Self, ConnectorError> {
         let namespace = namespace.as_ref();
@@ -197,7 +189,9 @@ impl ConnectorPinnedFileSet {
         Ok(Self {
             namespace: Arc::from(namespace),
             table: Arc::from(table),
+            object_id,
             version_ordinal,
+            schema_id,
             files: sorted,
         })
     }
@@ -208,6 +202,14 @@ impl ConnectorPinnedFileSet {
 
     pub fn table(&self) -> &str {
         &self.table
+    }
+
+    pub fn object_id(&self) -> &ConnectorTableObjectId {
+        &self.object_id
+    }
+
+    pub const fn schema_id(&self) -> i32 {
+        self.schema_id
     }
 
     pub const fn version_ordinal(&self) -> i64 {

@@ -145,12 +145,16 @@ fn membership_match_dominates_candidate_null_and_preserves_probe_null() {
     state
         .record_selected_equalities(
             &BooleanArray::from(vec![Some(true), Some(false)]),
-            &[0, 1],
+            crate::Selection::try_sparse(3, &[0, 1]).unwrap(),
             &mut accept,
         )
         .unwrap();
     state
-        .record_selected_equalities(&BooleanArray::from(vec![None, None]), &[0, 1], &mut accept)
+        .record_selected_equalities(
+            &BooleanArray::from(vec![None, None]),
+            crate::Selection::try_sparse(3, &[0, 1]).unwrap(),
+            &mut accept,
+        )
         .unwrap();
     assert_eq!(
         values(
@@ -296,8 +300,8 @@ fn invoke(control: &dyn KernelEvaluationControl) -> Result<BooleanArray, InError
         control,
         &mut observe,
     )?;
-    let parents = (0..input.len()).collect::<Vec<_>>();
-    equality.apply_to_selected_observed(&mut state, &parents, &mut observe)?;
+    let parents = crate::Selection::all(input.len());
+    equality.apply_to_selected_observed(&mut state, parents, &mut observe)?;
     state.finish_group_observed(false, &[], &mut observe)
 }
 #[test]
@@ -382,7 +386,7 @@ fn membership_selected_parents_preserve_truth_only_and_error_placeholders() {
         state
             .record_selected_equalities(
                 &BooleanArray::from(vec![None, Some(true)]),
-                &[0, 2],
+                crate::Selection::try_sparse(4, &[0, 2]).unwrap(),
                 &mut accept,
             )
             .unwrap();
@@ -405,7 +409,10 @@ fn malformed_membership_equality_geometry_is_an_invariant_failure() {
     use novarocks_failure_types::{FailureClass, FailureProjection};
 
     let mut state = InRows::begin_in_observed(3, None, &mut accept).unwrap();
-    for parents in [&[0, 1][..], &[3][..]] {
+    for parents in [
+        crate::Selection::try_sparse(3, &[0, 1]).unwrap(),
+        crate::Selection::try_sparse(4, &[3]).unwrap(),
+    ] {
         let failure = state
             .record_selected_equalities(&BooleanArray::from(vec![true]), parents, &mut accept)
             .unwrap_err();
@@ -453,4 +460,35 @@ fn membership_comparison_preserves_the_json_domain_and_its_failure_effects() {
         assert_eq!(effects.permits_boolean_reordering(), !required);
         assert_eq!(effects.permits_earlier_evaluation(), !required);
     }
+}
+
+#[test]
+fn deferred_membership_uses_probe_positions_for_sparse_parent_rows() {
+    let parent = crate::Selection::try_sparse(6, &[1, 3, 5]).unwrap();
+    let mut state = InRows::begin_in_observed(parent.len(), None, &mut accept).unwrap();
+    let first = crate::Selection::all(parent.len());
+    state
+        .record_selected_equalities(
+            &BooleanArray::from(vec![false, true, false]),
+            first,
+            &mut accept,
+        )
+        .unwrap();
+    let later = crate::Selection::try_sparse(parent.len(), &[0, 2]).unwrap();
+    assert!(later.iter().map(|i| parent.row(i).unwrap()).eq([1, 5]));
+    state
+        .record_selected_equalities(
+            &BooleanArray::from(vec![None, Some(true)]),
+            later,
+            &mut accept,
+        )
+        .unwrap();
+    assert_eq!(
+        values(
+            &state
+                .finish_group_observed(false, &[], &mut accept)
+                .unwrap()
+        ),
+        vec![None, Some(true), Some(true)]
+    );
 }

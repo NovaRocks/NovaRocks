@@ -45,3 +45,8 @@ SELECT
 FROM ${case_db}.t_agg_covar_corr
 GROUP BY g
 ORDER BY g;
+
+SELECT g, regr_slope(y, x) AS slope, regr_intercept(y, x) AS intercept,
+       regr_slope(CAST(x AS DOUBLE), y) AS inverse_slope
+FROM ${case_db}.t_agg_covar_corr
+GROUP BY g ORDER BY g;

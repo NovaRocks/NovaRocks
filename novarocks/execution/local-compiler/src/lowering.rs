@@ -22,7 +22,7 @@ use crate::project_metadata::{
     project_output_requests,
 };
 use crate::{
-    ProviderValidatedFragment,
+    ConnectorValidatedFragment,
     aggregate::lower_aggregate_with_creation,
     assert_rows::lower_assert_rows,
     change_events::lower_change_events_with_creation,
@@ -38,7 +38,6 @@ use crate::{
         plan_multicast_output,
     },
     topn::lower_topn,
-    unpivot::{UnpivotLoweringError, UnpivotLoweringInput, lower_unpivot_with_creation},
     values::lower_values_with_creation,
 };
 use novarocks_functions::{ConstantValidation, PureEngineFunctionCatalog};
@@ -186,12 +185,19 @@ macro_rules! owner_error {
         }
     };
 }
+pub(crate) fn program_ordinal(index: usize) -> Result<u32, FragmentCompileError> {
+    checked_program_ordinal(index).map_err(|error| FragmentCompileError::Owner {
+        phase: "program ordinal",
+        error: novarocks_failure_types::SharedFailureCause::new(error),
+    })
+}
+
 impl From<ChannelLoweringError> for FragmentCompileError {
     fn from(error: ChannelLoweringError) -> Self {
         match error {
             ChannelLoweringError::Control(cause) => Self::Control(cause),
             ChannelLoweringError::Invalid(message) => Self::Invalid(message),
-            ChannelLoweringError::Join(error) => error,
+            ChannelLoweringError::Compile(error) => error,
             error => Self::Owner {
                 phase: "input channels",
                 error: novarocks_failure_types::SharedFailureCause::new(error),
@@ -212,18 +218,7 @@ impl From<RepeatLoweringError> for FragmentCompileError {
         }
     }
 }
-impl From<UnpivotLoweringError> for FragmentCompileError {
-    fn from(error: UnpivotLoweringError) -> Self {
-        match error {
-            UnpivotLoweringError::Control(c) => Self::Control(c),
-            UnpivotLoweringError::Invalid(m) => Self::Invalid(m),
-            e => Self::Owner {
-                phase: "Unpivot",
-                error: novarocks_failure_types::SharedFailureCause::new(e),
-            },
-        }
-    }
-}
+
 owner_error!(LayoutCompileError, "layout");
 owner_error!(ValuesCompileError, "values");
 owner_error!(BindingRequirementsCompileError, "requirements");
@@ -232,14 +227,14 @@ owner_error!(ProgramResolvedCallsError, "relation calls");
 owner_error!(ProgramChannelTypeError, "typed channels");
 owner_error!(LocalProgramCompileError, "local program");
 
-/// This entry consumes the provider intermediate rather than retaining a
+/// This entry consumes the connector intermediate rather than retaining a
 /// second package beside the resulting graph. Unsupported families remain
 /// explicit while the compiler is integrated; they cannot enter legacy decode.
 pub fn compile_fragment_with_creation<
     H,
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
 >(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
@@ -267,7 +262,7 @@ pub fn compile_fragment_with_creation_and_project_metadata_host<
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     P: ProjectMetadataScope,
 >(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     creation: &mut novarocks_scalar_types::ValueSchemaCreation<'_, H>,
@@ -297,7 +292,7 @@ fn lower_with_creation<
     F: novarocks_scalar_types::ValueSchemaCreationFactory<H>,
     P: ProjectMetadataScope,
 >(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     work: &mut CompileCheckpoints<'_>,
@@ -307,7 +302,7 @@ fn lower_with_creation<
     path_allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     metadata: &mut ProjectMetadataMode<'_, P>,
 ) -> Result<LocalProgram, crate::FragmentCreationError<H>> {
-    // Each validated provider recipe moves into its one lowered owner.
+    // Each validated connector recipe moves into its one lowered owner.
     let (package, mut reads, mut writes, mut layouts) = input.into_parts();
     let package = &package;
     let physical = package.fragment();
@@ -430,12 +425,11 @@ fn lower_with_creation<
             routing_receivers.insert(cut.destination_node);
         }
     }
-    // Provider reads and writes are admitted per scan and writer below; each
+    // Connector reads and writes are admitted per scan and writer below; each
     // local runtime-filter endpoint is admitted here and later lowered by its
     // own scan or join.
     let mut runtime_filters = crate::runtime_filter::plan_runtime_filters(
         package,
-        &reads,
         factory,
         crate::creation::borrow_scope(&mut temporary),
         work,
@@ -457,7 +451,6 @@ fn lower_with_creation<
     let mut writers = BTreeSet::new();
     let mut stack = Vec::new();
     let mut expanded_nodes = physical.nodes().len();
-    let mut derived_definitions = 0usize;
     let mut channel_count = 0usize;
     for node in physical.nodes().values() {
         let pieces = if matches!(node.kind, NodeKind::SetOp { .. }) {
@@ -479,18 +472,14 @@ fn lower_with_creation<
         channel_count = crate::writer::extra_channels(package, node)
             .and_then(|extra| channel_count.checked_add(extra))
             .ok_or(CompileControlError::ResourceExhausted)?;
-        // A join also owns its side and scope roles, and may publish its
-        // output through one selection Project of derived slot reads.
-        if let Some((pieces, channels, definitions)) = crate::join::resource_bound(physical, node)?
-        {
+        // Both join families own side and scope channels. Only nested
+        // loops can need a separate Project for output selection.
+        if let Some((pieces, channels)) = crate::join::resource_bound(physical, node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             channel_count = channel_count
                 .checked_add(channels)
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(definitions)
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if let Some((pieces, channels)) = crate::generate_series::resource_bound(node) {
@@ -503,29 +492,17 @@ fn lower_with_creation<
         }
         // A table function also owns its argument Project, that Project's
         // channels and pass-through reads, and its relation result channels.
-        if let Some((pieces, channels, definitions)) = crate::table_function::resource_bound(node)?
-        {
+        if let Some((pieces, channels)) = crate::table_function::resource_bound(node)? {
             expanded_nodes = expanded_nodes
                 .checked_add(pieces)
                 .ok_or(CompileControlError::ResourceExhausted)?;
             channel_count = channel_count
                 .checked_add(channels)
                 .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(definitions)
-                .ok_or(CompileControlError::ResourceExhausted)?;
         }
         if matches!(node.kind, NodeKind::SetOp { .. }) {
             expanded_nodes = expanded_nodes
                 .checked_add(node.inputs.len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            derived_definitions = derived_definitions
-                .checked_add(
-                    node.inputs
-                        .len()
-                        .checked_mul(node.output.columns.len())
-                        .ok_or(CompileControlError::ResourceExhausted)?,
-                )
                 .ok_or(CompileControlError::ResourceExhausted)?;
         }
         work.step()?;
@@ -554,61 +531,11 @@ fn lower_with_creation<
         expanded_nodes = expanded_nodes
             .checked_add(1)
             .ok_or(CompileControlError::ResourceExhausted)?;
-        derived_definitions = derived_definitions
-            .checked_add(width)
-            .ok_or(CompileControlError::ResourceExhausted)?;
         channel_count = channel_count
             .checked_add(width)
             .ok_or(CompileControlError::ResourceExhausted)?;
     }
-    // Each scan runtime-filter consumer key is one derived slot read.
-    derived_definitions = derived_definitions
-        .checked_add(runtime_filters.consumer_count()?)
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let derived_roots = derived_definitions
-        .checked_add(runtime_filters.join_consumer_count()?)
-        .ok_or(CompileControlError::ResourceExhausted)?;
-    let mut definition_count = 0usize;
-    let mut region_count = 0usize;
-    let mut use_count = 0usize;
-    let mut references = derived_roots;
-    for node in physical.nodes().values() {
-        work.step()?;
-        if let Some(unit) = &node.expressions {
-            definition_count = definition_count
-                .checked_add(unit.definitions().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            region_count = region_count
-                .checked_add(unit.control_flow().regions().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            use_count = use_count
-                .checked_add(unit.control_flow().uses().len())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-            references = references
-                .checked_add(unit.control_flow().use_reference_count())
-                .ok_or(CompileControlError::ResourceExhausted)?;
-        }
-    }
-    if channel_count > MAX_PROGRAM_TYPED_CHANNELS
-        || expanded_nodes
-            .checked_mul(2)
-            .is_none_or(|n| n > MAX_PROFILE_REFERENCES)
-        || expanded_nodes > MAX_PROGRAM_NODES
-        || expanded_nodes > MAX_PROGRAM_EXPANDED_OCCURRENCES
-        || definition_count
-            .checked_add(derived_definitions)
-            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
-        || region_count
-            .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
-        || use_count
-            .checked_add(derived_roots)
-            .is_none_or(|n| n > novarocks_scalar_types::MAX_CONTROL_DEFINITIONS)
-        || references > novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    std::alloc::Layout::array::<(NodeId, bool, usize)>(expanded_nodes)
+    std::alloc::Layout::array::<(NodeId, bool)>(expanded_nodes)
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     work.flush()?;
     stack
@@ -619,8 +546,8 @@ fn lower_with_creation<
         .map_err(|_| CompileControlError::ResourceExhausted)?;
     // A join may consume one replica of a complete build subtree.
     let replicated_builds = crate::join::replicated_build_inputs(physical, work)?;
-    stack.push((physical.root(), false, 0usize));
-    while let Some((id, exiting, depth)) = stack.pop() {
+    stack.push((physical.root(), false));
+    while let Some((id, exiting)) = stack.pop() {
         work.step()?;
         if exiting {
             order.push(id);
@@ -637,16 +564,6 @@ fn lower_with_creation<
             .nodes()
             .get(&id)
             .ok_or(FragmentCompileError::Invalid("missing physical node"))?;
-        // Project and Aggregate lower to the linear worklist. Their outgoing
-        // chains keep the same recursive depth as the current physical node.
-        let recursive_depth = depth
-            + usize::from(!matches!(
-                node.kind,
-                NodeKind::Project { .. } | NodeKind::Aggregate { .. }
-            ));
-        if recursive_depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         // A partitioned single-copy layout only says how rows are placed
         // across instances. Families with a whole-relation meaning (global
         // Sort, Single/Final TopN, Limit, global row-count assertion) reach
@@ -655,7 +572,7 @@ fn lower_with_creation<
         // An analytic Sort and its Window consume instance-level partition
         // co-location: each gathers its instance input to one driver. A
         // Partial row-count TopN prunes each instance's own rows wherever they
-        // are placed; its gather-and-Final sequence is a checked plan fact. A
+        // are placed. The planner authors the Gather and final selection. A
         // family that consumes per-driver key co-location must author its own
         // local partitioning instead of relying on this. Copied rows and
         // broadcast placement are allowed only in a complete build subtree.
@@ -679,12 +596,6 @@ fn lower_with_creation<
         let supported = match &node.kind {
             NodeKind::GenerateSeries { .. } => {
                 crate::generate_series::admit(package, node, work)?;
-                if recursive_depth
-                    .checked_add(1)
-                    .is_none_or(|depth| depth > MAX_RECURSIVE_PIPELINE_BUILD_DEPTH)
-                {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
                 true
             }
             NodeKind::SystemRelation { .. }
@@ -695,7 +606,6 @@ fn lower_with_creation<
             | NodeKind::Limit { .. }
             | NodeKind::AssertOneRow(_)
             | NodeKind::Repeat { .. }
-            | NodeKind::Unpivot { .. }
             | NodeKind::ChangeEventExpand { .. }
             | NodeKind::Aggregate { .. } => node.inputs.len() == 1,
             NodeKind::WriteLayoutKey { .. } => node.id == physical.root() && node.inputs.len() == 1,
@@ -768,7 +678,6 @@ fn lower_with_creation<
                 writers.insert(id);
             }
         }
-        // A join may lower to itself and a following selection Project.
         let join = matches!(
             node.kind,
             NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. }
@@ -776,11 +685,11 @@ fn lower_with_creation<
         if join {
             crate::join::orient_join(node)?;
         }
-        stack.push((id, true, depth));
+        stack.push((id, true));
         for &child in node.inputs.iter().rev() {
             // The derived selection, normalization and argument Projects
             // introduced by lowering also use the linear worklist.
-            stack.push((child, false, recursive_depth));
+            stack.push((child, false));
             work.step()?;
         }
     }
@@ -793,13 +702,13 @@ fn lower_with_creation<
     work.step()?;
     if reads.len() != scans.len() {
         return Err((FragmentCompileError::Invalid(
-            "provider read recipe names no admitted scan node",
+            "connector read recipe names no admitted scan node",
         ))
         .into());
     }
     if writes.len() != writers.len() || writes.keys().any(|node| !writers.contains(node)) {
         return Err((FragmentCompileError::Invalid(
-            "provider write recipe names no admitted table writer",
+            "connector write recipe names no admitted table writer",
         ))
         .into());
     }
@@ -843,7 +752,7 @@ fn lower_with_creation<
         let partial_rows = matches!(
             node.kind,
             NodeKind::TopN {
-                phase: novarocks_physical_plan::TopNPhase::Partial { .. },
+                phase: novarocks_physical_plan::TopNPhase::Partial,
                 ..
             }
         );
@@ -1068,7 +977,7 @@ fn lower_with_creation<
     let mut scan_inputs = BTreeMap::new();
     let mut aggregates = BTreeMap::new();
     let mut program_writes = BTreeMap::new();
-    // Local nodes whose layout is a provider scan layout unchanged.
+    // Local nodes whose layout is a connector scan layout unchanged.
     let mut scan_layouts = BTreeSet::new();
     crate::assert_rows::reserve_vec(&mut nodes, expanded_nodes, work)?;
     crate::assert_rows::reserve_vec(&mut operators, expanded_nodes, work)?;
@@ -1170,9 +1079,8 @@ fn lower_with_creation<
             )?;
             expressions.union_ids.insert(source, roots);
         }
-        // A join lowers to its join node and, when its physical output is not
-        // canonical, one selection Project whose slot reads were authored
-        // like a union normalizer's.
+        // Hash joins publish their selected slots directly. A nested loop
+        // can also publish a Project with derived slot reads.
         if let Some(join) = channels_plan.joins.get(&source) {
             let input = |child: NodeId| {
                 local_ids
@@ -1215,9 +1123,7 @@ fn lower_with_creation<
                 creation,
             )?;
             for emitted in lowered.nodes {
-                let same = emitted
-                    .local_id()
-                    .is_some_and(|emitted| emitted.index() == nodes.len());
+                let same = emitted.local_id().index() == nodes.len();
                 work.step()?;
                 if !same {
                     return Err((FragmentCompileError::Invalid("join schedule differs")).into());
@@ -1241,10 +1147,7 @@ fn lower_with_creation<
                 creation,
             )?;
             for emitted in lowered.nodes {
-                if emitted
-                    .local_id()
-                    .is_none_or(|id| id.index() != nodes.len())
-                {
+                if emitted.local_id().index() != nodes.len() {
                     return Err(
                         (FragmentCompileError::Invalid("series node schedule differs")).into(),
                     );
@@ -1285,9 +1188,7 @@ fn lower_with_creation<
                 creation,
             )?;
             for emitted in lowered.nodes {
-                let same = emitted
-                    .local_id()
-                    .is_some_and(|emitted| emitted.index() == nodes.len());
+                let same = emitted.local_id().index() == nodes.len();
                 work.step()?;
                 if !same {
                     return Err(
@@ -1330,18 +1231,12 @@ fn lower_with_creation<
                 work.control(),
                 creation,
             )?;
-            let owner = LocalOperatorId::new(
-                u32::try_from(id.index()).map_err(|_| CompileControlError::ResourceExhausted)?,
-            );
+            let owner = LocalOperatorId::new(program_ordinal(id.index())?);
             let source_id = DiagnosticSourceNodeId::new(source.get());
             allowed.insert(source_id);
             local_ids.insert(source, id);
             for (piece, emitted_node) in emitted.into_iter().enumerate() {
-                let emitted_id = emitted_node
-                    .local_id()
-                    .ok_or(FragmentCompileError::Invalid(
-                        "missing set operation local node identity",
-                    ))?;
+                let emitted_id = emitted_node.local_id();
                 if emitted_id.index() != nodes.len() {
                     return Err(
                         (FragmentCompileError::Invalid("set operation schedule differs")).into(),
@@ -1353,23 +1248,18 @@ fn lower_with_creation<
                         ProgramChannelSite::Layout {
                             node: emitted_id,
                             role: ProgramChannelLayoutRole::NodeOutput,
-                            ordinal: u32::try_from(ordinal)
-                                .map_err(|_| CompileControlError::ResourceExhausted)?,
+                            ordinal: program_ordinal(ordinal)?,
                         },
                         physical.values()[value].ty.clone(),
                     ));
                     work.step()?;
                 }
                 operators.push(LocalOperatorProvenance {
-                    id: LocalOperatorId::new(
-                        u32::try_from(emitted_id.index())
-                            .map_err(|_| CompileControlError::ResourceExhausted)?,
-                    ),
+                    id: LocalOperatorId::new(program_ordinal(emitted_id.index())?),
                     lowered_nodes: Box::from([emitted_id]),
                     sources: Box::from([source_id]),
                     origin: LocalOperatorOrigin::Split {
-                        piece: u32::try_from(piece)
-                            .map_err(|_| CompileControlError::ResourceExhausted)?,
+                        piece: program_ordinal(piece)?,
                     },
                     cost_owner: owner,
                     metrics: OperatorMetricAggregation {
@@ -1428,7 +1318,7 @@ fn lower_with_creation<
             }
             NodeKind::Scan { .. } => {
                 let recipe = reads.remove(&source).ok_or(FragmentCompileError::Invalid(
-                    "missing provider read recipe",
+                    "missing connector read recipe",
                 ))?;
                 let mut lowered = lower_scan_with_creation(
                     node,
@@ -1687,32 +1577,7 @@ fn lower_with_creation<
                     nodes[child.index()].output_layout().clone(),
                 )
             }
-            NodeKind::Unpivot { .. } => {
-                let child =
-                    *local_ids
-                        .get(&node.inputs[0])
-                        .ok_or(FragmentCompileError::Invalid(
-                            "missing lowered Unpivot child",
-                        ))?;
-                let sources = channels_plan.unpivot_sources.get(&source).ok_or(
-                    FragmentCompileError::Invalid("missing planned Unpivot input sources"),
-                )?;
-                work.flush()?;
-                lower_unpivot_with_creation(
-                    package,
-                    node,
-                    id,
-                    UnpivotLoweringInput {
-                        node: child,
-                        layout: nodes[child.index()].output_layout(),
-                        sources,
-                        expressions: expressions.roots(source)?,
-                    },
-                    &planned.slots,
-                    work.control(),
-                    creation,
-                )?
-            }
+
             NodeKind::WriteLayoutKey {
                 key_inputs,
                 output_key,
@@ -2001,7 +1866,7 @@ fn lower_with_creation<
                         "missing lowered table writer child",
                     ))?;
                 let recipe = writes.remove(&source).ok_or(FragmentCompileError::Invalid(
-                    "missing provider write recipe",
+                    "missing connector write recipe",
                 ))?;
                 let projection_slots = channels_plan.writer_projections.get(&source).ok_or(
                     FragmentCompileError::Invalid("missing planned writer projection"),
@@ -2043,7 +1908,6 @@ fn lower_with_creation<
                 )?;
                 work.flush()?;
                 let lowered = crate::writer::lower_finish_with_creation(
-                    package,
                     node,
                     id,
                     crate::writer::FinishLoweringInput {
@@ -2055,7 +1919,6 @@ fn lower_with_creation<
                         }),
                         slots: &planned.slots,
                         statistics_slots,
-                        expressions: expressions.roots(source)?,
                     },
                     work.control(),
                     creation,
@@ -2084,8 +1947,8 @@ fn lower_with_creation<
         {
             return Err((FragmentCompileError::Invalid("output occurrence width changed")).into());
         }
-        // A one-input family that reuses the child's provider schema object
-        // still publishes the provider's field names, not SQL labels.
+        // A one-input family that reuses the child's connector schema object
+        // still publishes the connector's field names, not SQL labels.
         if let [child] = node.inputs.as_ref() {
             let inherited = local_ids.get(child).is_some_and(|child| {
                 scan_layouts.contains(child)
@@ -2111,16 +1974,12 @@ fn lower_with_creation<
                 ProgramChannelSite::Layout {
                     node: id,
                     role: ProgramChannelLayoutRole::NodeOutput,
-                    ordinal: u32::try_from(ordinal)
-                        .map_err(|_| FragmentCompileError::Invalid("channel ordinal exhausted"))?,
+                    ordinal: program_ordinal(ordinal)?,
                 },
                 ty,
             ));
         }
-        let operator = LocalOperatorId::new(
-            u32::try_from(id.index())
-                .map_err(|_| FragmentCompileError::Invalid("operator identity exhausted"))?,
-        );
+        let operator = LocalOperatorId::new(program_ordinal(id.index())?);
         operators.push(LocalOperatorProvenance {
             id: operator,
             lowered_nodes: Box::from([id]),
@@ -2136,7 +1995,7 @@ fn lower_with_creation<
         nodes.push(ProgramNode::new_local(id, vec![source_id], kind, layout));
     }
     // Each inbound cut is consumed by exactly one lowered receiver, and each
-    // provider recipe by exactly one lowered scan.
+    // connector recipe by exactly one lowered scan.
     if exchange_inputs.len() != package.cuts().inbound.len() {
         return Err((FragmentCompileError::Invalid(
             "inbound exchange cut has no lowered receiver",
@@ -2145,12 +2004,12 @@ fn lower_with_creation<
     }
     if !reads.is_empty() {
         return Err(
-            (FragmentCompileError::Invalid("provider read recipe has no lowered scan")).into(),
+            (FragmentCompileError::Invalid("connector read recipe has no lowered scan")).into(),
         );
     }
     if !writes.is_empty() {
         return Err((FragmentCompileError::Invalid(
-            "provider write recipe has no lowered table writer",
+            "connector write recipe has no lowered table writer",
         ))
         .into());
     }
@@ -2215,8 +2074,7 @@ fn lower_with_creation<
                 ProgramChannelSite::Layout {
                     node: projection.node,
                     role: ProgramChannelLayoutRole::NodeOutput,
-                    ordinal: u32::try_from(ordinal)
-                        .map_err(|_| CompileControlError::ResourceExhausted)?,
+                    ordinal: program_ordinal(ordinal)?,
                 },
                 source.ty.clone_observed(|| work.step())?,
             ));
@@ -2235,10 +2093,7 @@ fn lower_with_creation<
             work.step()?;
         }
         let diagnostic = DiagnosticSourceNodeId::new(physical.root().get());
-        let operator = LocalOperatorId::new(
-            u32::try_from(projection.node.index())
-                .map_err(|_| CompileControlError::ResourceExhausted)?,
-        );
+        let operator = LocalOperatorId::new(program_ordinal(projection.node.index())?);
         operators.push(LocalOperatorProvenance {
             id: operator,
             lowered_nodes: Box::from([projection.node]),
@@ -2246,9 +2101,7 @@ fn lower_with_creation<
             origin: LocalOperatorOrigin::Synthetic {
                 reason: SyntheticOperatorReason::ExpressionControl,
             },
-            cost_owner: LocalOperatorId::new(
-                u32::try_from(root.index()).map_err(|_| CompileControlError::ResourceExhausted)?,
-            ),
+            cost_owner: LocalOperatorId::new(program_ordinal(root.index())?),
             metrics: OperatorMetricAggregation {
                 cpu_time: MetricAggregation::Sum,
                 wall_time: MetricAggregation::Maximum,
@@ -2276,7 +2129,6 @@ fn lower_with_creation<
     let profile = CompileProfile::new(
         options.pipeline_dop,
         options.root_sink_dop,
-        root_layout.identity_for_compile(work.control())?,
         options.kernel_abi,
     );
     let mut requirement_entries = source_requirements;
@@ -2344,10 +2196,10 @@ fn lower_with_creation<
         (None, None) => {
             // The published layout's names are the result's: the coordinator
             // checks them against the declared schema. Any root other than a
-            // provider scan publishes a layout some node labeled from the
-            // result port. A provider layout cannot be relabeled -- its fields
+            // connector scan publishes a layout some node labeled from the
+            // result port. A connector layout cannot be relabeled -- its fields
             // must equal the public schema -- so its result labels must be
-            // exactly the provider names.
+            // exactly the connector names.
             let result = result.ok_or(FragmentCompileError::Invalid("missing result port"))?;
             let fields = root_layout.schema().fields();
             if result.fields.len() != fields.len() {
@@ -2363,7 +2215,7 @@ fn lower_with_creation<
                     return Err((FragmentCompileError::Unsupported {
                         node: Some(physical.root()),
                         feature: if scan_layouts.contains(&root) {
-                            "result labels differ from the provider scan layout"
+                            "result labels differ from the connector scan layout"
                         } else {
                             "result labels differ from the published root layout"
                         },
@@ -2769,7 +2621,7 @@ fn unsupported_node_shape(kind: &NodeKind) -> &'static str {
 /// control and the same mandatory-creator body. Runtime callers supply their
 /// actual creator through `compile_fragment_with_creation`.
 pub fn compile_fragment(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     control: &dyn PureCompileControl,
@@ -2793,7 +2645,7 @@ pub fn compile_fragment(
 
 /// Explicit funding observer around the same pure typed Project author.
 pub fn compile_fragment_with_project_metadata_host<P: ProjectMetadataScope>(
-    input: ProviderValidatedFragment,
+    input: ConnectorValidatedFragment,
     functions: &PureEngineFunctionCatalog,
     options: LocalCompileOptions,
     control: &dyn PureCompileControl,
@@ -2826,50 +2678,4 @@ impl From<novarocks_constant_types::ConstantTableError> for FragmentCompileError
 }
 
 #[cfg(test)]
-mod capability_admission_tests {
-    use super::*;
-    use novarocks_expression_types::ExprId;
-    use novarocks_functions::{
-        FunctionBindingError, FunctionOverloadId, FunctionSpecializationFailure,
-    };
-
-    #[test]
-    fn capability_identity_survives_private_expression_ownership() {
-        let overload = FunctionOverloadId::try_new("fixture/missing/pure-v1").unwrap();
-        for error in [
-            ExpressionLoweringError::from(
-                novarocks_expression::ExprCompileError::UnsupportedExpression(ExprId::new(7)),
-            ),
-            ExpressionLoweringError::Binding(FunctionBindingError::UnavailableImplementation(
-                overload.clone(),
-            )),
-            ExpressionLoweringError::Specialization(
-                FunctionSpecializationFailure::MissingPureImplementation(overload),
-            ),
-        ] {
-            let error = FragmentCompileError::from(error);
-            assert!(matches!(error, FragmentCompileError::Owner { .. }));
-            assert!(error.is_unsupported(), "{error}");
-        }
-        assert!(
-            FragmentCompileError::Unsupported {
-                node: None,
-                feature: "FULL OUTER hash join"
-            }
-            .is_unsupported()
-        );
-        for error in [
-            FragmentCompileError::from(ExpressionLoweringError::Invalid(
-                "unsupported is diagnostic text",
-            )),
-            FragmentCompileError::from(ExpressionLoweringError::Binding(
-                FunctionBindingError::UnknownFunction,
-            )),
-            FragmentCompileError::Invalid("unsupported is diagnostic text"),
-            FragmentCompileError::Control(CompileControlError::Cancelled),
-            FragmentCompileError::Control(CompileControlError::ResourceExhausted),
-        ] {
-            assert!(!error.is_unsupported(), "{error}");
-        }
-    }
-}
+mod tests;

@@ -31,9 +31,10 @@ use crate::{
             driver_step::{DriverStep, WorkPages},
             input::PreparedInput,
             operator::{
-                EncodedValueOccurrence, ExitObservation, FinishWatch, InputConstructionFactory,
-                InputEncodingPolicy, Operator, OperatorLifecycle,
+                EncodedValueOccurrence, ExitReason, InputConstructionFactory, InputEncodingPolicy,
+                Operator, OperatorLifecycle,
             },
+            operator_exit::ExitWait,
             operator_factory::OperatorFactory,
             shape::{
                 ControlStep, SinkKernel, SinkStep, Source, SourceKernel, Transform,
@@ -51,7 +52,11 @@ use crate::{
 };
 
 use novarocks_execution_types::task_execution::domain::ExchangeEdgeId;
-use std::{num::NonZeroUsize, sync::Arc, time::Duration};
+use std::{
+    num::NonZeroUsize,
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 const NAME: &str = "CompiledMulticast";
 
@@ -121,8 +126,8 @@ impl FanoutRouter for MulticastRouter {
         _: &dyn InputConstructionFactory,
         _: &mut DriverStep<'_>,
     ) -> ExecutionResult<Self::Cursor> {
-        let chunk = input.into_uncovered_chunk()?;
-        chunk.retain_shared_accounting();
+        let chunk = input.into_chunk();
+
         Ok(MulticastCursor {
             chunk,
             next_branch: 0,
@@ -203,7 +208,7 @@ impl RetainedMulticast {
         self: &Arc<Self>,
         root_ordinals: Arc<[usize]>,
     ) -> Box<dyn OperatorFactory> {
-        Box::new(RetainedAppendFactory {
+        Box::new(RetainedAppendOperatorFactory {
             state: Arc::clone(self),
             root_ordinals,
         })
@@ -215,7 +220,7 @@ impl RetainedMulticast {
         edge: ExchangeEdgeId,
         retained_columns: usize,
     ) -> Box<dyn OperatorFactory> {
-        Box::new(RetainedSourceFactory {
+        Box::new(RetainedSourceOperatorFactory {
             state: Arc::clone(self),
             reader,
             edge,
@@ -228,11 +233,11 @@ impl RetainedMulticast {
     }
 }
 
-struct RetainedAppendFactory {
+struct RetainedAppendOperatorFactory {
     state: Arc<RetainedMulticast>,
     root_ordinals: Arc<[usize]>,
 }
-impl OperatorFactory for RetainedAppendFactory {
+impl OperatorFactory for RetainedAppendOperatorFactory {
     fn name(&self) -> &str {
         "CteRetainedAppend"
     }
@@ -242,31 +247,33 @@ impl OperatorFactory for RetainedAppendFactory {
     }
 
     fn create(&self, _: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(RetainedAppend {
+        Box::new(Transform::hydrating(RetainedAppendOperator {
             lane: self.state.lane(driver_id),
             root_ordinals: Arc::clone(&self.root_ordinals),
             construction: None,
             diagnostics: RetainedDiagnostics::new(driver_id, None, None, self.root_ordinals.len()),
             sealed: false,
-            exiting: false,
+            stopped: false,
+            exit_wait: ExitWait::default(),
         }))
     }
 }
 
-struct RetainedAppend {
+struct RetainedAppendOperator {
     lane: Arc<RetainedLane>,
     root_ordinals: Arc<[usize]>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     diagnostics: RetainedDiagnostics,
     sealed: bool,
-    exiting: bool,
+    stopped: bool,
+    exit_wait: ExitWait,
 }
-impl InputEncodingPolicy for RetainedAppend {
+impl InputEncodingPolicy for RetainedAppendOperator {
     fn retains_encoded_path(&self, _: EncodedValueOccurrence<'_>) -> bool {
         true
     }
 }
-impl SinkKernel for RetainedAppend {
+impl SinkKernel for RetainedAppendOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         Some(self.lane.demand_events())
     }
@@ -284,7 +291,7 @@ impl SinkKernel for RetainedAppend {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let publication = self.lane.append(
             &chunk,
             &self.root_ordinals,
@@ -308,7 +315,7 @@ impl SinkKernel for RetainedAppend {
         Ok(SinkStep::new(NextStep::Finished, 0))
     }
 }
-impl OperatorLifecycle for RetainedAppend {
+impl OperatorLifecycle for RetainedAppendOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -330,41 +337,33 @@ impl OperatorLifecycle for RetainedAppend {
         Ok(())
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         // Sealing completes this contribution. Readers still own their
         // unread prefix and their independent End.
-        if !self.sealed {
-            self.cancel();
+        if !self.sealed || matches!(reason, ExitReason::Canceled | ExitReason::Failed) {
+            self.lane.stop();
+            self.diagnostics.record(&self.lane, "stopped", None);
+            self.stopped = true;
         }
         Ok(())
     }
 
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.exiting {
-            self.diagnostics.observe_cleanup(&self.lane)
-        } else {
-            ExitObservation::exited()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        if !self.stopped {
+            return Poll::Ready(Ok(()));
         }
-    }
-
-    fn cancel(&mut self) {
-        self.lane.stop();
-        self.diagnostics.record(&self.lane, "stopped", None);
-        self.exiting = true;
-    }
-
-    fn on_driver_failure(&mut self) {
-        self.cancel();
+        self.diagnostics
+            .poll_cleanup(&self.lane, &mut self.exit_wait, cx)
     }
 }
 
-struct RetainedSourceFactory {
+struct RetainedSourceOperatorFactory {
     state: Arc<RetainedMulticast>,
     reader: usize,
     edge: ExchangeEdgeId,
     retained_columns: usize,
 }
-impl OperatorFactory for RetainedSourceFactory {
+impl OperatorFactory for RetainedSourceOperatorFactory {
     fn name(&self) -> &str {
         "CteRetainedSource"
     }
@@ -374,7 +373,7 @@ impl OperatorFactory for RetainedSourceFactory {
     }
 
     fn create(&self, _: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Source::new(RetainedSource {
+        Box::new(Source::new(RetainedSourceOperator {
             lane: self.state.lane(driver_id),
             reader: self.reader,
             diagnostics: RetainedDiagnostics::new(
@@ -384,19 +383,19 @@ impl OperatorFactory for RetainedSourceFactory {
                 self.retained_columns,
             ),
             pending: None,
-            exiting: false,
+            exit_wait: ExitWait::default(),
         }))
     }
 }
 
-struct RetainedSource {
+struct RetainedSourceOperator {
     lane: Arc<RetainedLane>,
     reader: usize,
     diagnostics: RetainedDiagnostics,
     pending: Option<RetainedPosition>,
-    exiting: bool,
+    exit_wait: ExitWait,
 }
-impl SourceKernel for RetainedSource {
+impl SourceKernel for RetainedSourceOperator {
     fn source_drain(&mut self) -> ExecutionResult<crate::exec::pipeline::shape::SourceDrain> {
         if self.pending.is_some() {
             return Ok(crate::exec::pipeline::shape::SourceDrain::Settle);
@@ -443,7 +442,7 @@ impl SourceKernel for RetainedSource {
         })
     }
 }
-impl OperatorLifecycle for RetainedSource {
+impl OperatorLifecycle for RetainedSourceOperator {
     fn name(&self) -> &str {
         "CteRetainedSource"
     }
@@ -461,29 +460,20 @@ impl OperatorLifecycle for RetainedSource {
         Ok(())
     }
 
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         self.pending = None;
-        self.exiting = true;
+        if matches!(reason, ExitReason::Canceled | ExitReason::Failed) {
+            self.lane.stop();
+            self.diagnostics.record(&self.lane, "stopped", None);
+        }
         self.lane.withdraw(self.reader)?;
         self.diagnostics.record(&self.lane, "withdraw", None);
         Ok(())
     }
 
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.exiting {
-            self.diagnostics.observe_cleanup(&self.lane)
-        } else {
-            ExitObservation::exited()
-        }
-    }
-
-    fn cancel(&mut self) {
-        self.lane.stop();
-        self.diagnostics.record(&self.lane, "stopped", None);
-    }
-
-    fn on_driver_failure(&mut self) {
-        self.cancel();
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        self.diagnostics
+            .poll_cleanup(&self.lane, &mut self.exit_wait, cx)
     }
 }
 
@@ -614,16 +604,23 @@ impl RetainedDiagnostics {
         cleanup
     }
 
-    fn observe_cleanup(&self, lane: &RetainedLane) -> ExitObservation {
-        match self.cleanup_turn(lane).progress {
-            CleanupProgress::Idle => ExitObservation::exited(),
-            CleanupProgress::Runnable => {
-                ExitObservation::pending(FinishWatch::RecheckAfter(Duration::ZERO))
-            }
-            CleanupProgress::Busy { .. } => {
-                ExitObservation::pending(FinishWatch::Notify(lane.cleanup_events()))
-            }
+    /// Another holder of the lane may be cleaning, and a turn is bounded.
+    fn poll_cleanup(
+        &self,
+        lane: &RetainedLane,
+        wait: &mut ExitWait,
+        cx: &mut Context<'_>,
+    ) -> Poll<ExecutionResult<()>> {
+        let mut again = false;
+        let exit = wait.poll(&lane.cleanup_events(), cx, || {
+            let progress = self.cleanup_turn(lane).progress;
+            again = matches!(progress, CleanupProgress::Runnable);
+            Ok(matches!(progress, CleanupProgress::Idle))
+        });
+        if again {
+            cx.waker().wake_by_ref();
         }
+        exit
     }
 }
 

@@ -19,13 +19,17 @@
 //! authored with the real builder and binding, frozen as the FE freezes it,
 //! compiled by local-compiler and run through the compiled pipeline. The
 //! oracle is the longest-zip expansion of each row's arrays, in row order,
-//! with one NULL-extended row per empty LEFT OUTER parent.
+//! with one NULL-extended row per empty LEFT OUTER parent. Direct driver
+//! calls also check page boundaries and the lifetime of the original input.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use arrow::array::ListArray;
 use arrow::datatypes::{DataType, Field, Int64Type};
+use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
 use novarocks_expression::{
     EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts, compile_expr_set_pure,
 };
@@ -39,11 +43,11 @@ use novarocks_local_program::{LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     BoundTableFunction, ConstantPoolId, ConstantPools, ConstantReference, Distribution, EdgeId,
     ExprId, Fragment, FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink,
-    FrozenFragmentPruning, FrozenPhysicalCall, NodeId, NodeKind, NullOrdering, OutputPort,
-    PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain,
-    PlanLimits, PlanVersionId, PropertyProofProjectionLimits, RequiredInputs, ResultField,
-    ResultPort, SetOperationKind, SortDirection, SortExpr, SortMode, StaticFunctionArgument,
-    TableFunctionOutput, ValueId, ValueOrigin, extract_fragment_packages, passthrough_requirement,
+    FrozenPhysicalCall, NodeId, NodeKind, NullOrdering, OutputPort, PhysicalCallSite, PhysicalNode,
+    PhysicalPlan, PhysicalProperties, PipelineDopDomain, PlanVersionId,
+    PropertyProofProjectionLimits, RequiredInputs, ResultField, ResultPort, SetOperationKind,
+    SortDirection, SortExpr, SortMode, StaticFunctionArgument, TableFunctionOutput, ValueId,
+    ValueOrigin, extract_fragment_packages, passthrough_requirement,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -97,6 +101,7 @@ enum Arg {
 #[derive(Clone, Copy)]
 enum Out {
     Key,
+    List(usize),
     Result(u32),
 }
 
@@ -240,8 +245,10 @@ fn add_table_function(
             constant: None,
         })
         .collect::<Vec<_>>();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
+    ]);
     let bound = functions
         .metadata()
         .resolve_bound_user(
@@ -298,6 +305,7 @@ fn add_table_function(
     for (ordinal, out) in spec.outputs.iter().enumerate() {
         let output = match out {
             Out::Key => TableFunctionOutput::PassThrough(key),
+            Out::List(list) => TableFunctionOutput::PassThrough(lists[*list]),
             Out::Result(result) => {
                 let mut ty = results[*result as usize].clone();
                 ty = ty
@@ -452,7 +460,6 @@ fn finish(
                 max: max_dop,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &FixtureControl,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -616,7 +623,6 @@ fn finish(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -628,20 +634,14 @@ fn admission() -> FragmentPackageAdmission {
 
 /// Every fragment of `plan` as a checked package with its frozen calls.
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for id in plan.fragments().keys() {
-        pruning.insert(
-            *id,
-            FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-        );
         admissions.insert(*id, admission());
     }
     extract_fragment_packages(
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -739,8 +739,10 @@ fn single_program(rows: &[Row], spec: &Spec, sorted: bool) -> Result<Arc<LocalPr
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the table function plan validates: {error:?}"));
     let package = packages(&plan).remove(&SOLE).unwrap();
-    let executable =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let executable = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
+    ]);
     try_compile(package, &executable, 1, true)
 }
 
@@ -750,16 +752,25 @@ fn try_run_single(
     program: &Arc<LocalProgram>,
     batch_size: u32,
 ) -> crate::runtime::task::ExecutionResult<Vec<Chunk>> {
+    try_run_policy(
+        program,
+        ScanOutputPolicy {
+            max_rows: std::num::NonZeroU32::new(batch_size).expect("positive fixture batch size"),
+            ..ENGINE_OUTPUT_POLICY
+        },
+    )
+}
+
+fn try_run_policy(
+    program: &Arc<LocalProgram>,
+    policy: ScanOutputPolicy,
+) -> crate::runtime::task::ExecutionResult<Vec<Chunk>> {
     let state = Arc::new(
         RuntimeState::for_local_execution(
             None,
             None,
             None,
             None,
-            None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled table function tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_test_query_memory(),
@@ -781,10 +792,7 @@ fn try_run_single(
         None,
         None,
         dop,
-        novarocks_connector_api::connector::ScanOutputPolicy {
-            max_rows: std::num::NonZeroU32::new(batch_size).expect("positive fixture batch size"),
-            ..novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY
-        },
+        policy,
         state,
         Arc::new(NoopTaskEventSink),
         None,
@@ -827,6 +835,7 @@ fn oracle(rows: &[Row], spec: &Spec) -> Vec<Vec<Option<i64>>> {
                     .iter()
                     .map(|out| match out {
                         Out::Key => Some(*k),
+                        Out::List(_) => panic!("integer oracle cannot inspect list columns"),
                         Out::Result(result) => position.and_then(|position| {
                             arguments[*result as usize].get(position).copied().flatten()
                         }),
@@ -860,7 +869,7 @@ pub(super) fn sliced_unnest_program() -> (Arc<LocalProgram>, Vec<Vec<Option<i64>
 }
 
 #[test]
-fn compiled_table_function_lowers_to_an_argument_project_feeding_a_table_cursor() {
+fn compiled_table_function_lowers_to_an_argument_project_feeding_an_expansion() {
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
     let nodes = program.graph().nodes();
     let root = program.graph().root();
@@ -940,6 +949,77 @@ fn several_arguments_zip_to_the_longest_array_for_inner_and_left_outer() {
         let output = int64_rows(&run_single(&rows, &spec, false, 4096));
         assert_eq!(output, oracle(&rows, &spec), "left_outer={left_outer}");
         assert_eq!(output.len(), if left_outer { 7 } else { 5 });
+    }
+}
+
+#[test]
+fn unnest_pages_cross_empty_and_partial_parents_in_input_order() {
+    let rows = [
+        (0, vec![Some(vec![Some(10), Some(11)])]),
+        (1, vec![Some(vec![])]),
+        (2, vec![Some(vec![Some(20), None, Some(22)])]),
+        (3, vec![Some(vec![Some(30)])]),
+    ];
+    for left in [false, true] {
+        let spec = Spec::unnest(left);
+        let output = run_single(&rows, &spec, false, 4);
+        let expected = oracle(&rows, &spec);
+        assert_eq!(output.len(), 2);
+        assert_eq!(int64_rows(&output[..1]), expected[..4]);
+        assert_eq!(int64_rows(&output[1..]), expected[4..]);
+        assert_eq!(output[1].len(), if left { 3 } else { 2 });
+    }
+}
+
+#[test]
+fn unnest_limits_repeated_wide_outer_lists_before_gathering() {
+    use arrow::array::Int64Array;
+    // Repeating this list costs 4 bytes of offsets and 128 Int64 values.
+    let wide: Vec<_> = (0..128).map(Some).collect();
+    let rows = [(
+        0,
+        vec![Some((0..13).map(Some).collect()), Some(wide.clone())],
+    )];
+    let spec = Spec {
+        lists: 2,
+        args: vec![Arg::List(0)],
+        outputs: vec![Out::List(1), Out::Result(0)],
+        left_outer: false,
+    };
+    let program = single_program(&rows, &spec, false).unwrap();
+    let policy = ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::new(13).unwrap(),
+        soft_target_new_column_bytes: 3 * (4 + 128 * 8),
+    };
+    let chunks = try_run_policy(&program, policy).unwrap();
+    assert_eq!(
+        chunks.iter().map(Chunk::len).collect::<Vec<_>>(),
+        [3, 3, 3, 3, 1]
+    );
+    let mut child = 0;
+    for chunk in chunks {
+        let outer = chunk.columns()[0]
+            .as_any()
+            .downcast_ref::<ListArray>()
+            .unwrap();
+        let results = chunk.columns()[1]
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        for row in 0..chunk.len() {
+            let value = outer.value(row);
+            assert_eq!(
+                value
+                    .as_any()
+                    .downcast_ref::<Int64Array>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                wide
+            );
+            assert_eq!(results.value(row), child);
+            child += 1;
+        }
     }
 }
 
@@ -1140,7 +1220,10 @@ fn exchanged_programs(
         .finish_observed(&FixtureControl)
         .unwrap_or_else(|error| panic!("the exchanged table function plan validates: {error:?}"));
     let mut packages = packages(&plan);
-    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = crate::test_catalogue::installed(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &novarocks_collection_functions::CollectionFunctions,
+    ]);
     let source = try_compile(packages.remove(&SOURCE).unwrap(), &catalog, 1, false)
         .unwrap_or_else(|error| panic!("source compiles: {error}"));
     let consumer = try_compile(packages.remove(&CONSUMER).unwrap(), &catalog, dop, true)
@@ -1171,14 +1254,13 @@ fn unnest_at_four_drivers_keeps_every_row_and_each_parent_in_order() {
     assert_eq!(consumer.graph().profile().pipeline_dop().get(), DOP);
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
-    let bindings = register(&fixture, &consumer, CONSUMER_FINST, &[SOURCE_FINST], &port);
+    let bindings = register(&fixture, &consumer, CONSUMER_FINST, &[SOURCE_FINST]);
     let sink = stream_sink(
         &fixture,
         &source,
         SOURCE_FINST,
-        vec![destination(CONSUMER_FINST, SOURCE_FINST, 0, 1)],
+        vec![destination(&fixture, CONSUMER_FINST, 0, 1)],
         &transmitter,
     );
     try_run_in_fixture(
@@ -1220,25 +1302,99 @@ fn unnest_at_four_drivers_keeps_every_row_and_each_parent_in_order() {
 
 mod all_definition_source;
 
+fn projected_input(program: &LocalProgram, lists: Vec<Option<Vec<Option<i64>>>>) -> Chunk {
+    use crate::exec::chunk::ChunkSchema;
+    use arrow::array::{ArrayRef, Int64Array};
+    let root = program.graph().root();
+    let ProgramNodeKind::TableFunction { input, .. } = program.graph().nodes()[root.index()].kind()
+    else {
+        panic!("table root");
+    };
+    let layout = program.graph().nodes()[input.index()].output_layout();
+    let columns: Vec<ArrayRef> = vec![
+        Arc::new(Int64Array::from(vec![7; lists.len()])),
+        Arc::new(ListArray::from_iter_primitive::<Int64Type, _, _>(lists)),
+    ];
+    Chunk::try_new_with_chunk_schema(
+        arrow::record_batch::RecordBatch::try_new(layout.schema().clone(), columns).unwrap(),
+        ChunkSchema::from_compiled_layout(layout).unwrap(),
+    )
+    .unwrap()
+}
+
+#[test]
+fn unnest_keeps_ranges_across_work_pages_and_releases_the_tail_on_withdrawal() {
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
+    use crate::exec::pipeline::{
+        driver_step::WorkPages, operator::ExitReason, operator_exit::test_support::exit_now,
+        operator_factory::OperatorFactory, step::NextStep, test_driver::TestDriver,
+    };
+    let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
+    let factory = TableFunctionOperatorFactory::try_new(
+        program.clone(),
+        program.graph().root(),
+        state.error_state(),
+    )
+    .unwrap();
+    let mut operator = factory.create(1, 0);
+    operator.set_construction_factory(
+        super::super::aggregate_fixture::runtime_construction_factory(
+            LayoutProbe::new("table withdrawal"),
+            state.error_state(),
+        ),
+    );
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&state).unwrap();
+    let input = projected_input(
+        &program,
+        vec![
+            Some(vec![Some(10)]),
+            None,
+            Some(vec![]),
+            None,
+            Some((20..33).map(Some).collect()),
+        ],
+    );
+    let source = Arc::downgrade(&input.columns()[1]);
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::new(4).unwrap(),
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut calls = TestDriver::with_pages(operator.as_mut(), state.error_state(), pages);
+    calls.accept_without_output(input).unwrap();
+    let installed = calls.drive().unwrap();
+    assert_eq!(installed.committed_rows, 5);
+    let partial = calls.drive().unwrap();
+    assert!(partial.output.is_none());
+    assert!(matches!(partial.next, NextStep::Runnable));
+    let first = calls.drive().unwrap().output.unwrap();
+    assert_eq!(
+        int64_rows(&[first]),
+        [10, 20, 21, 22].map(|child| vec![Some(7), Some(child)])
+    );
+    assert!(source.upgrade().is_some());
+    drop(calls);
+    exit_now(operator.as_mut(), ExitReason::DemandEnded).unwrap();
+    // The Runner destroys an operator as soon as its exit ends.
+    drop(operator);
+    assert!(source.upgrade().is_none());
+}
+
 #[test]
 fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
-    use crate::exec::chunk::ChunkSchema;
-    use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
-    use arrow::array::builder::{Int64Builder, ListBuilder};
-    use arrow::array::{ArrayRef, Int64Array};
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
     let weak = Arc::downgrade(&program);
     let root = program.graph().root();
-    let factory = CompiledTableFunctionProcessorFactory::try_new(
+    let factory = TableFunctionOperatorFactory::try_new(
         program.clone(),
         root,
         Arc::new(RuntimeErrorState::default()),
-        std::num::NonZeroU32::MIN,
     )
     .unwrap();
     let mut missing = factory.create(1, 0);
@@ -1247,7 +1403,7 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
     drop(missing);
-    let tracker = MemTracker::new_root("table actual schema and output creator");
+    let tracker = LayoutProbe::new("table actual schema and output creator");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
@@ -1256,77 +1412,53 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
         ),
     );
     operator.prepare().unwrap();
-    let ProgramNodeKind::TableFunction { input, .. } = program.graph().nodes()[root.index()].kind()
-    else {
-        panic!("table root");
-    };
-    let layout = program.graph().nodes()[input.index()].output_layout();
-    // Actual input author: one key and one canonical List<Int64> channel.
-    let columns = layout
-        .schema()
-        .fields()
-        .iter()
-        .map(|field| match field.data_type() {
-            DataType::Int64 => Arc::new(Int64Array::from(vec![7])) as ArrayRef,
-            DataType::List(_) => {
-                let mut values = ListBuilder::new(Int64Builder::new());
-                values.values().append_value(10);
-                values.values().append_value(20);
-                values.append(true);
-                Arc::new(values.finish()) as ArrayRef
-            }
-            ty => panic!("unexpected actual UNNEST input {ty:?}"),
-        })
-        .collect();
-    let input = Chunk::try_new_with_chunk_schema(
-        arrow::record_batch::RecordBatch::try_new(layout.schema().clone(), columns).unwrap(),
-        ChunkSchema::from_compiled_layout(layout).unwrap(),
-    )
-    .unwrap();
+    let input = projected_input(&program, vec![Some(vec![Some(10), Some(20)])]);
     drop(factory);
     drop(program);
     assert!(weak.upgrade().is_none());
     use crate::exec::pipeline::{
-        driver_step::{DriverStep, DriverTurn},
+        driver_step::WorkPages,
         input::RawInput,
         step::{InputResult, NextStep},
+        test_driver::TestDriver,
     };
-    let state = RuntimeState::for_local_execution(None, None, None, None, None, None, None);
+    let state = RuntimeState::for_local_execution(None, None, None, None, None);
     let control = state.error_state();
     operator.bind_runtime_state(&state).unwrap();
     let duplicate = input.clone();
     let original = duplicate.columns()[0].clone();
-    let mut work = DriverTurn::new(std::num::NonZeroU64::MIN);
-    let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
-    let mut ctx = DriverStep::new(&control, &mut work, &mut value_conversions);
-    let step = operator.as_mut();
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: std::num::NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut step = TestDriver::with_pages(operator.as_mut(), control, pages);
     assert!(matches!(
-        step.try_push(&mut ctx, RawInput::for_test(input)),
+        step.try_push(RawInput::for_test(input)),
         InputResult::Accepted(Ok(_))
     ));
-    let installed = step.drive(&mut ctx).unwrap();
+    let installed = step.drive().unwrap();
     assert!(installed.output.is_none());
     assert_eq!(installed.committed_rows, 1);
     let InputResult::Deferred {
         input: returned, ..
-    } = step.try_push(&mut ctx, RawInput::for_test(duplicate))
+    } = step.try_push(RawInput::for_test(duplicate))
     else {
         panic!("the current parent relation still owns the receiver");
     };
     assert!(Arc::ptr_eq(&original, &returned.original().columns()[0]));
-    step.finish(&mut ctx).unwrap();
+    step.signal_eos().unwrap();
     let mut outputs = Vec::new();
     for _ in 0..2 {
-        let result = step.drive(&mut ctx).unwrap();
+        let result = step.drive().unwrap();
         assert!(matches!(result.next, NextStep::Runnable));
         let output = result.output.expect("one granted output page");
         assert_eq!(output.len(), 1);
         outputs.push(output);
     }
-    let ended = step.drive(&mut ctx).unwrap();
+    let ended = step.drive().unwrap();
     assert!(ended.output.is_none());
     assert!(matches!(ended.next, NextStep::Finished));
-    assert!(step.drive(&mut ctx).unwrap().output.is_none());
+    assert!(step.drive().unwrap().output.is_none());
     assert_eq!(
         int64_rows(&outputs),
         vec![vec![Some(7), Some(10)], vec![Some(7), Some(20)]]
@@ -1350,21 +1482,19 @@ fn compiled_table_schema_prepare_and_output_last_reference_use_real_owner() {
 
 #[test]
 fn compiled_table_prepare_preserves_real_memory_refusal_before_input() {
-    use crate::exec::operators::compiled_table_function::CompiledTableFunctionProcessorFactory;
+    use crate::exec::operators::compiled_table_function::TableFunctionOperatorFactory;
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailureCause;
     let program = single_program(&rows(), &Spec::unnest(false), false).unwrap();
-    let factory = CompiledTableFunctionProcessorFactory::try_new(
+    let factory = TableFunctionOperatorFactory::try_new(
         program.clone(),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),
-        std::num::NonZeroU32::MIN,
     )
     .unwrap();
-    let tracker = MemTracker::new_root("table actual prepare refusal");
+    let tracker = LayoutProbe::new("table actual prepare refusal");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
@@ -1374,7 +1504,7 @@ fn compiled_table_prepare_preserves_real_memory_refusal_before_input() {
     );
     let baseline = tracker.current();
     assert!(baseline > 0);
-    tracker.install_limit_once(baseline + 1).unwrap();
+    tracker.reject_above(baseline + 1);
     let first = operator.prepare().unwrap_err();
     assert!(matches!(
         first.cause(),

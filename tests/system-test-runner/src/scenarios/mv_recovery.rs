@@ -1,11 +1,15 @@
 mod comment_carry;
 #[path = "mv_control_plan.rs"]
 pub(super) mod control_plan;
+mod manual_maintenance;
 pub(super) mod private_aggregate;
 mod private_aggregate_concurrent;
 mod private_aggregate_maintenance;
 mod private_aggregate_withdrawal;
+mod reconciliation;
+mod rewrite_projection;
 mod same_fe;
+mod snapshot_expiration;
 
 use super::mv_uea7::{ManagedMvRestFixture, status, wait_for_status_phase};
 use super::mv_uea7::{
@@ -27,10 +31,7 @@ use novarocks_cluster_harness::publication_catalog::{
 use novarocks_cluster_harness::s3_write_fault::S3WriteFault;
 use novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan;
 use novarocks_cluster_harness::{RoleFile, RoleTarget};
-use novarocks_observation_markers::{
-    MV_ACTION_ACTUAL_EXIT, MV_SCAN_PRUNING_COVERAGE, ObservationAction,
-    RF_SPLIT_INITIAL_WAIT_RESOLVED, WRITER_DIAGNOSTIC,
-};
+use novarocks_observation_markers::{MV_ACTION_ACTUAL_EXIT, ObservationAction, WRITER_DIAGNOSTIC};
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::blocking::Client;
 use std::fs;
@@ -53,8 +54,8 @@ const TASK_EXECUTION_FAILURE_MARKER: &str =
     novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJECTED;
 
 pub fn scenarios() -> Vec<Box<dyn Scenario>> {
-    vec![
-        Box::new(MvStateStoreRestart::default()),
+    let mut entries: Vec<Box<dyn Scenario>> = vec![
+        Box::new(MvLakeRestart::default()),
         Box::new(MvExternallyTriggeredRefresh::default()),
         Box::new(private_aggregate::AggregateResetColdRecovery::default()),
         Box::new(MvConcurrentExternalRefresh::default()),
@@ -83,7 +84,11 @@ pub fn scenarios() -> Vec<Box<dyn Scenario>> {
         Box::new(MvUnknownPublication::default()),
         Box::new(MvFirstRefreshStaging::default()),
         Box::new(MvBaseIdentityReplacement::default()),
-    ]
+    ];
+    entries.extend(snapshot_expiration::scenarios());
+    entries.extend(manual_maintenance::scenarios());
+    entries.extend(reconciliation::scenarios());
+    entries
 }
 
 #[derive(Default)]
@@ -104,7 +109,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -121,9 +126,9 @@ impl Scenario for MvExternallyTriggeredRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "mv-external")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_properties(
             &scenario_root.join("catalog-snapshot"),
             Self::CATALOG,
@@ -134,7 +139,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 "true".into(),
             )]),
         )?;
-        disable_aggregate_observation_caches(&mut launch);
+        disable_observation_caches(&mut launch);
         *self
             .fixture
             .lock()
@@ -159,23 +164,22 @@ impl Scenario for MvExternallyTriggeredRefresh {
         for _ in 0..2 {
             control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
         }
-        for erase_store in [false, true] {
-            for (token, phase) in private_aggregate::COLD_STOPS {
-                let token = private_aggregate::cold_token(token, erase_store);
-                let directory = private_aggregate::hold_directory(scenario_root, &token);
-                fs::create_dir_all(&directory)?;
-                let grant = control_plan::recovery(
-                    &format!("aggregate-cold-{token}"),
-                    Self::CATALOG,
-                    "ns",
-                    private_aggregate::RESULT,
-                    phase,
-                    &token,
-                    &directory,
-                )?;
-                control_plan::append_recovery_coordinator(&mut plan, vec![grant])?;
-            }
-            // Independent post-compaction delta and progress cases.
+        for (token, phase) in private_aggregate::COLD_STOPS {
+            let directory = private_aggregate::hold_directory(scenario_root, token);
+            fs::create_dir_all(&directory)?;
+            let grant = control_plan::recovery(
+                &format!("aggregate-cold-{token}"),
+                Self::CATALOG,
+                "ns",
+                private_aggregate::RESULT,
+                phase,
+                token,
+                &directory,
+            )?;
+            control_plan::append_recovery_coordinator(&mut plan, vec![grant])?;
+        }
+        // Delta and progress each continue with T5 present and expired.
+        for _ in 0..2 {
             control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
             control_plan::append_recovery_coordinator(&mut plan, Vec::new())?;
         }
@@ -183,10 +187,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            vec![
-                private_aggregate_withdrawal::healthy_grant(scenario_root)?,
-                private_aggregate_withdrawal::summary_grant(),
-            ],
+            vec![private_aggregate_withdrawal::healthy_grant(scenario_root)?],
             Vec::new(),
         ] {
             control_plan::append_recovery_coordinator(&mut plan, grants)?;
@@ -209,7 +210,7 @@ impl Scenario for MvExternallyTriggeredRefresh {
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
                 proxy.forwarding.control()?,
-                StorageRowOracle::new(rest)?,
+                StorageRowOracle::new(rest),
             )
         };
         let mut conn = connect(context)?;
@@ -317,15 +318,15 @@ impl Scenario for MvExternallyTriggeredRefresh {
             "denied",
             "unrelated",
         )?;
-        for (empty_store, rows, latest) in [
+        for (advance_source, rows, latest) in [
             (false, vec![(1, 10), (2, 20), (3, 30)], 3),
             (true, vec![(1, 10), (2, 20), (3, 30), (4, 40)], 4),
         ] {
-            if empty_store {
+            if advance_source {
                 execute(
                     context,
                     &mut conn,
-                    "advance the source for the empty Store run",
+                    "advance the source before the second cold refresh",
                     "INSERT INTO system_mv_external.ns.orders VALUES (4, 40)",
                 )?;
             }
@@ -333,61 +334,84 @@ impl Scenario for MvExternallyTriggeredRefresh {
             let deadline = context.deadline();
             context.handle().begin_fe_drain()?;
             context.handle().wait_fe_exit_until(deadline)?;
-            if empty_store {
-                context.handle().remove_stopped_fe_state_store()?;
-            } else {
-                ensure!(
-                    context
-                        .handle()
-                        .stopped_fe_state_store_files()?
-                        .main_bytes
-                        .is_some(),
-                    "expected a retained FE SQLite file"
-                );
-            }
             let request_offset = proxy.request_observations()?.len();
-            context.handle().restart_fe_until(deadline)?;
-            let mut first = connect(context)?;
-            execute(
-                context,
-                &mut first,
-                "refresh the fully qualified target as the first business statement",
-                Self::REFRESH,
+            let discovery = forwarding.arm_wire_target(
+                CatalogWireTarget {
+                    action: CatalogWireAction::NamespaceList,
+                    namespace: vec![],
+                    name: None,
+                    destination: None,
+                },
+                PublicationFault::BeforeDispatchHoldForConcurrentShell,
             )?;
-            let observed = proxy.request_observations()?;
-            ensure!(
-                observed[request_offset..]
+            let result = (|| -> Result<SqlSession> {
+                context.handle().restart_fe_until(deadline)?;
+                discovery.wait_until_entered(deadline)?;
+                let mut first = connect(context)?;
+                execute(
+                    context,
+                    &mut first,
+                    "refresh the fully qualified target as the first business statement",
+                    Self::REFRESH,
+                )?;
+                let observed = proxy.request_observations()?;
+                let listings = observed[request_offset..]
                     .iter()
-                    .all(|event| match &event.event {
-                        CatalogRequestEvent::Received { path, .. }
-                            if path.contains("/namespaces") =>
-                        {
-                            path.ends_with("/namespaces/ns/views/orders_mv")
-                                || path
-                                    .ends_with(&format!("/namespaces/ns/tables/{orders_storage}"))
-                                || path.ends_with("/namespaces/ns/tables/orders")
-                        }
-                        _ => true,
-                    }),
-                "cold startup or point refresh touched an unrelated catalog path"
-            );
-            let current = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
-            ensure!(
-                current["table-uuid"] == initial["table-uuid"],
-                "cold refresh replaced the target object"
-            );
-            ensure!(
-                current["current-snapshot-id"] != initial["current-snapshot-id"],
-                "cold refresh did not advance S"
-            );
-            assert_rows(
-                context,
-                &mut first,
-                "SELECT k1, v2 FROM system_mv_external.ns.orders_mv ORDER BY k1",
-                &rows,
-                &format!("verify the full row bag through source row {latest}"),
-            )?;
-            conn = first;
+                    .filter(|entry| {
+                        matches!(&entry.event, CatalogRequestEvent::Received { method, path, .. }
+                            if method == "GET" && path.ends_with("/namespaces"))
+                    })
+                    .count();
+                ensure!(
+                    listings == 1,
+                    "expected one held background LIST, observed {listings}"
+                );
+                ensure!(
+                    observed[request_offset..]
+                        .iter()
+                        .all(|event| match &event.event {
+                            CatalogRequestEvent::Received { path, .. }
+                                if path.contains("/namespaces") =>
+                            {
+                                path.ends_with("/namespaces")
+                                    || path.ends_with("/namespaces/ns/views/orders_mv")
+                                    || path.ends_with(&format!(
+                                        "/namespaces/ns/tables/{orders_storage}"
+                                    ))
+                                    || path.ends_with("/namespaces/ns/tables/orders")
+                            }
+                            _ => true,
+                        }),
+                    "cold startup or point refresh touched an unrelated catalog path"
+                );
+                let current = load_mv_storage_metadata(context, &rest, "ns", "orders_mv")?;
+                ensure!(
+                    current["table-uuid"] == initial["table-uuid"],
+                    "cold refresh replaced the target object"
+                );
+                ensure!(
+                    current["current-snapshot-id"] != initial["current-snapshot-id"],
+                    "cold refresh did not advance S"
+                );
+                assert_rows(
+                    context,
+                    &mut first,
+                    "SELECT k1, v2 FROM system_mv_external.ns.orders_mv ORDER BY k1",
+                    &rows,
+                    &format!("verify the full row bag through source row {latest}"),
+                )?;
+                Ok(first)
+            })();
+            let released = discovery.finish().and_then(|receipt| {
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("cold-refresh-list-{latest}.json")),
+                    serde_json::to_vec_pretty(receipt.trace())?,
+                )?;
+                Ok(())
+            });
+            conn = control_plan::with_cleanup(result, released)?;
         }
         ensure!(
             !unrelated.release()?,
@@ -491,11 +515,13 @@ impl Scenario for MvExternallyTriggeredRefresh {
         let healthy = load_mv_storage_metadata(context, &rest, "ns", "downstream_mv")?;
         let invalid = conn
             .execute("ALTER MATERIALIZED VIEW system_mv_external.ns.downstream_mv EXECUTE rebuild")
-            .expect_err("the retired procedure must fail during admission");
+            .expect_err("unregistered procedures must fail before maintenance");
         let error = mv_public_error(&invalid)?;
         ensure!(
-            error.error_name == "NOT_SUPPORTED"
-                && error.message.contains("sql.admit.unsupported_statement"),
+            error.error_name == "PROCEDURE_NOT_FOUND"
+                && error
+                    .message
+                    .contains("sql.admit.table_procedure_not_found"),
             "unexpected procedure refusal: {error:?}"
         );
         ensure!(
@@ -569,16 +595,13 @@ impl Scenario for MvExternallyTriggeredRefresh {
     }
 }
 
-fn disable_aggregate_observation_caches(launch: &mut ScenarioLaunchConfig) {
-    for key in [
-        "novarocks.runtime.cache.page-cache-enable",
-        "novarocks.runtime.cache.parquet-meta-cache-enable",
-        "novarocks.runtime.cache.parquet-page-cache-enable",
-    ] {
-        launch
-            .config_overlay
-            .set(RoleTarget::AllBe, RoleFile::Sidecar, key, "false");
-    }
+fn disable_observation_caches(launch: &mut ScenarioLaunchConfig) {
+    launch.config_overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.cache.page-cache-capacity",
+        "0",
+    );
 }
 
 fn require_read_only_catalog_requests(proxy: &FixtureControl, offset: usize) -> Result<()> {
@@ -867,7 +890,7 @@ impl Scenario for MvConcurrentExternalRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -875,15 +898,15 @@ impl Scenario for MvConcurrentExternalRefresh {
             ));
         declaration.owned_inputs.extend([
             OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent.rs".into(),
+                kind: InputKind::Container,
+            },
+            OwnedInput {
                 path: "tests/system-test-runner/src/scenarios/mv_recovery/same_fe.rs".into(),
                 kind: InputKind::Container,
             },
             OwnedInput {
                 path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent/partition_isolation.rs".into(),
-                kind: InputKind::Member,
-            },
-            OwnedInput {
-                path: "tests/system-test-runner/src/scenarios/mv_recovery/private_aggregate_concurrent/partition_isolation.scala".into(),
                 kind: InputKind::Member,
             },
         ]);
@@ -899,16 +922,16 @@ impl Scenario for MvConcurrentExternalRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), scenario_root, "actor-a")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(
             &scenario_root.join("actor-a-catalog"),
             "system_mv_concurrent",
             proxy.entry.uri(),
             objects.endpoint(),
         )?;
-        disable_aggregate_observation_caches(&mut launch);
+        disable_observation_caches(&mut launch);
         launch.rpc_trust_fixture = launch.rpc_trust_fixture.with_deployment_id("production")?;
         *self
             .fixture
@@ -946,9 +969,18 @@ impl Scenario for MvConcurrentExternalRefresh {
             deadline,
             vec![
                 FeLaunchIntent::MvActions(same_fe::grants(scenario_root)?),
-                FeLaunchIntent::MvActions(vec![grant]),
-                FeLaunchIntent::Ordinary,
-                FeLaunchIntent::Ordinary,
+                FeLaunchIntent::MvActions(vec![
+                    grant,
+                    control_plan::index_first(scenario_root, "hot-named")?,
+                ]),
+                FeLaunchIntent::MvActions(vec![control_plan::index_first(
+                    scenario_root,
+                    "cold-8",
+                )?]),
+                FeLaunchIntent::MvActions(vec![control_plan::index_first(
+                    scenario_root,
+                    "cold-9",
+                )?]),
                 FeLaunchIntent::Ordinary,
                 FeLaunchIntent::MvActions(private_aggregate_concurrent::state_basis_test_grants(
                     scenario_root,
@@ -986,15 +1018,14 @@ impl Scenario for MvConcurrentExternalRefresh {
                 context.scenario_root(),
                 "actor-b",
             )?;
-            let objects =
-                S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+            let objects = rest.object_proxy()?;
             let mut input = rest.static_launch_with_s3(
                 &context.scenario_root().join("actor-b-catalog"),
                 CATALOG,
                 peer.entry.uri(),
                 objects.endpoint(),
             )?;
-            disable_aggregate_observation_caches(&mut input);
+            disable_observation_caches(&mut input);
             (
                 rest.rest_uri().to_owned(),
                 proxy.entry.control()?,
@@ -1002,7 +1033,7 @@ impl Scenario for MvConcurrentExternalRefresh {
                 peer,
                 objects,
                 input,
-                StorageRowOracle::new(rest)?,
+                StorageRowOracle::new(rest),
             )
         };
         require_three_backends(context)?;
@@ -1039,7 +1070,9 @@ impl Scenario for MvConcurrentExternalRefresh {
                 &rest_uri,
                 CATALOG,
             )?;
-            verify_hot_named_observations(context, &mut a, &mut b, &rest_uri, &first_proxy)?;
+            control_plan::before_first_scan(context, "hot-named", |context| {
+                verify_hot_named_observations(context, &mut a, &mut b, &rest_uri, &first_proxy)
+            })?;
             execute(
                 context,
                 &mut a,
@@ -1368,8 +1401,8 @@ impl Scenario for MvConcurrentExternalRefresh {
                     .as_ref()
                     .context("missing independent object oracle")?
                     .rest
-                    .rest_fixture()
-                    .object_exists(location)
+                    .mv_object_store()
+                    .exists(location)
             };
             private_aggregate_concurrent::verify_state_commit_races(
                 context,
@@ -2165,10 +2198,7 @@ fn verify_cold_refresh(
     const CATALOG: &str = "system_mv_concurrent";
     const TARGET: &str = "shared_mv";
     const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_concurrent.ns.shared_mv";
-    for (empty_store, remove, add, expected) in [
-        (false, 6, 8, [(7, 70), (8, 80)]),
-        (true, 7, 9, [(8, 80), (9, 90)]),
-    ] {
+    for (remove, add, expected) in [(6, 8, [(7, 70), (8, 80)]), (7, 9, [(8, 80), (9, 90)])] {
         a.execute(format!(
             "DELETE FROM {CATALOG}.ns.shared_source WHERE k1 = {remove}"
         ))?;
@@ -2207,74 +2237,68 @@ fn verify_cold_refresh(
                 .is_err(),
             "the original FE returned success while its data request was still held",
         );
-        let files = context.handle().stopped_fe_state_store_files()?;
-        ensure!(
-            files.main_bytes.is_some(),
-            "the stopped FE had no original Store"
-        );
-        if empty_store {
-            context.handle().remove_stopped_fe_state_store()?;
-        }
         let offset = proxy.request_observations()?.len();
         let deadline = context.deadline();
         context.handle().restart_fe_until(deadline)?;
-        let mut successor = connect(context)?;
-        execute(
-            context,
-            &mut successor,
-            "replay the original refresh on the first business statement",
-            REFRESH,
-        )?;
-        let requests = proxy.request_observations()?;
-        ensure!(
-            requests[offset..]
-                .iter()
-                .all(|observation| match &observation.event {
-                    CatalogRequestEvent::Received { path, .. } if path.contains("/namespaces") =>
-                        path.ends_with("/namespaces/ns/views/shared_mv")
-                            || path.ends_with(&format!("/namespaces/ns/tables/{storage}"))
-                            || path.ends_with("/namespaces/ns/tables/shared_source"),
-                    _ => true,
-                }),
-            "cold content refresh discovered an unrelated catalog target"
-        );
-        let after = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
-        let (snapshot, record) = current_content_publication(&after)?;
-        ensure!(
-            after["table-uuid"] == retained_base["table-uuid"]
-                && after["current-snapshot-id"] != retained_base["current-snapshot-id"]
-                && record != current_content_publication(&before)?.1,
-            "the replacement FE failed to publish on the same object"
-        );
-        let receipt = hold.finish()?;
-        ensure!(
-            receipt.summary().contains("downstream-conflict")
-                && after == load_mv_storage_metadata(context, rest, "ns", TARGET)?,
-            "the late original data request changed the strictly replayed output"
-        );
-        assert_rows(
-            context,
-            &mut successor,
-            "SELECT k1, v2 FROM system_mv_concurrent.ns.shared_mv ORDER BY k1, v2",
-            &expected,
-            "compare the retained or empty Store replay's full bag",
-        )?;
-        fs::write(
-            context.scenario_root().join(if empty_store {
-                "refresh-cold-empty-store.json"
-            } else {
-                "refresh-cold-retained-store.json"
-            }),
-            serde_json::to_vec_pretty(&serde_json::json!({
-                "target_uuid": after["table-uuid"],
-                "original_snapshot": retained_base["current-snapshot-id"],
-                "replayed_snapshot": snapshot,
-                "publication": record.frame,
-                "first_statement_requests": &requests[offset..],
-                "late_request": receipt.trace(),
-            }))?,
-        )?;
-        *a = successor;
+        control_plan::before_first_scan(context, &format!("cold-{add}"), |context| {
+            let mut successor = connect(context)?;
+            execute(
+                context,
+                &mut successor,
+                "replay the original refresh on the first business statement",
+                REFRESH,
+            )?;
+            let requests = proxy.request_observations()?;
+            ensure!(
+                requests[offset..]
+                    .iter()
+                    .all(|observation| match &observation.event {
+                        CatalogRequestEvent::Received { path, .. }
+                            if path.contains("/namespaces") =>
+                            path.ends_with("/namespaces/ns/views/shared_mv")
+                                || path.ends_with(&format!("/namespaces/ns/tables/{storage}"))
+                                || path.ends_with("/namespaces/ns/tables/shared_source"),
+                        _ => true,
+                    }),
+                "cold content refresh discovered an unrelated catalog target"
+            );
+            let after = load_mv_storage_metadata(context, rest, "ns", TARGET)?;
+            let (snapshot, record) = current_content_publication(&after)?;
+            ensure!(
+                after["table-uuid"] == retained_base["table-uuid"]
+                    && after["current-snapshot-id"] != retained_base["current-snapshot-id"]
+                    && record != current_content_publication(&before)?.1,
+                "the replacement FE failed to publish on the same object"
+            );
+            let receipt = hold.finish()?;
+            ensure!(
+                receipt.summary().contains("downstream-conflict")
+                    && after == load_mv_storage_metadata(context, rest, "ns", TARGET)?,
+                "the late original data request changed the strictly replayed output"
+            );
+            assert_rows(
+                context,
+                &mut successor,
+                "SELECT k1, v2 FROM system_mv_concurrent.ns.shared_mv ORDER BY k1, v2",
+                &expected,
+                "compare the cold replay's full bag",
+            )?;
+            fs::write(
+                context
+                    .scenario_root()
+                    .join(format!("refresh-cold-replay-{add}.json")),
+                serde_json::to_vec_pretty(&serde_json::json!({
+                    "target_uuid": after["table-uuid"],
+                    "original_snapshot": retained_base["current-snapshot-id"],
+                    "replayed_snapshot": snapshot,
+                    "publication": record.frame,
+                    "first_statement_requests": &requests[offset..],
+                    "late_request": receipt.trace(),
+                }))?,
+            )?;
+            *a = successor;
+            Ok(())
+        })?;
     }
     Ok(())
 }
@@ -2372,7 +2396,30 @@ fn verify_management_receipts(
     )?;
     let storage = current_mv_storage_name(context, rest, "ns", "receipt_mv")?;
     let created = load_metadata(context, rest, "ns", &storage)?;
+    manual_maintenance::require_bound_create(
+        context,
+        rest,
+        proxy,
+        "receipt_mv",
+        &storage,
+        &created,
+    )?;
     let (state, state_uuid) = private_aggregate::state_binding(&created)?;
+    let private = load_metadata(context, rest, "ns", &state)?;
+    ensure!(private["table-uuid"] == state_uuid);
+    *conn = manual_maintenance::reopen(
+        context,
+        "system_mv_name_grace",
+        "reopen a bound CREATE before its first publication",
+    )?;
+    let reads = proxy.request_observations()?.len();
+    let result = conn.execute("ALTER MATERIALIZED VIEW receipt_mv EXECUTE optimize_manifests")?;
+    manual_maintenance::require_metrics(&result, &[])?;
+    require_read_only_catalog_requests(proxy, reads)?;
+    ensure!(
+        created == load_mv_storage_metadata(context, rest, "ns", "receipt_mv")?
+            && private == load_metadata(context, rest, "ns", &state)?
+    );
     refresh(context, conn, "receipt_mv")?;
     let initial = load_metadata(context, rest, "ns", &storage)?;
     let initial_state = load_metadata(context, rest, "ns", &state)?;
@@ -2653,6 +2700,7 @@ impl Scenario for MvNameGraceRestart {
     }
 }
 
+mod physical_table;
 mod storage_oracle;
 use storage_oracle::{CapturedStorage, StorageRowOracle};
 
@@ -2667,7 +2715,7 @@ impl Scenario for MvUnknownPublication {
     }
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS);
         declaration.owned_inputs.push(OwnedInput {
@@ -2699,7 +2747,7 @@ impl Scenario for MvUnknownPublication {
             (
                 rest.rest_uri().to_owned(),
                 proxy.control()?,
-                StorageRowOracle::new(rest)?,
+                StorageRowOracle::new(rest),
             )
         };
         let mut conn = connect(context)?;
@@ -2893,7 +2941,6 @@ enum ContentRecoveryMode {
 impl MvContentRefresh {
     const CATALOG: &str = "system_mv_content_refresh";
     const TARGET: &str = "orders_mv";
-    const CLOSE_TOKEN: &str = "content-exact-enumeration-close";
     const REPLAY_OBSERVATION_TOKEN: &str = "content-content-refresh";
     const REFRESH: &str = "REFRESH MATERIALIZED VIEW orders_mv";
     const MV_READ: &str = "SELECT k1, v2 FROM orders_mv ORDER BY k1";
@@ -2911,11 +2958,7 @@ impl Scenario for MvContentRefresh {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(if self.mode == ContentRecoveryMode::Budget {
-                ScenarioFixture::PrivateRest
-            } else {
-                ScenarioFixture::PrivateRestWithSpark
-            })
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -2935,7 +2978,7 @@ impl Scenario for MvContentRefresh {
         scenario_root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let fixture = ManagedMvRestFixture::start_unbound(scenario_root, deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
         let proxy = PublicationCatalogFixture::start(fixture.rest_uri().to_owned())?;
         let mut launch = fixture.static_launch(scenario_root, Self::CATALOG, proxy.uri())?;
         if self.mode == ContentRecoveryMode::Budget {
@@ -2968,14 +3011,7 @@ impl Scenario for MvContentRefresh {
         if self.mode == ContentRecoveryMode::Budget {
             return Ok(None);
         }
-        let mut launches = vec![FeLaunchIntent::MvActions(vec![
-            control_plan::close_content_target(
-                Self::CATALOG,
-                "ns",
-                Self::TARGET,
-                Self::CLOSE_TOKEN,
-            ),
-        ])];
+        let mut launches = vec![FeLaunchIntent::Ordinary];
         if self.mode == ContentRecoveryMode::Restart {
             for (ordinal, window) in COMMITTED_CONTENT_WINDOWS.iter().enumerate() {
                 let actions = vec![control_plan::recovery(
@@ -3020,8 +3056,7 @@ impl Scenario for MvContentRefresh {
                     .map(|proxy| proxy.control())
                     .transpose()?,
                 (self.mode != ContentRecoveryMode::Budget)
-                    .then(|| StorageRowOracle::new(&fixture.rest))
-                    .transpose()?,
+                    .then(|| StorageRowOracle::new(&fixture.rest)),
             )
         };
         let mut conn = connect(context)?;
@@ -3133,37 +3168,16 @@ impl Scenario for MvContentRefresh {
         let storage = CapturedStorage::capture(context, &rest_uri, Self::TARGET)?;
         let row_reader = row_reader.context("missing physical storage projection reader")?;
 
-        let before_enumeration = proxy
-            .as_ref()
-            .map(|proxy| content_catalog_observation(context, &rest_uri, proxy, &storage))
-            .transpose()?;
-        context.action("close the exact content target scan before its original end");
-        let failed = conn
-            .execute("REFRESH MATERIALIZED VIEW orders_mv")
-            .expect_err("incomplete target enumeration must fail the refresh");
-        let failure = mv_public_error(&failed)
-            .context("incomplete target enumeration must report a public statement error")?;
-        ensure!(
-            failure
-                .message
-                .contains("complete scan enumeration and delivery"),
-            "refresh did not report its missing enumeration proof: {failure:?}"
-        );
-        let log = context.handle().fe_server_info_log()?;
-        ensure!(
-            log.lines().any(|line| line
-                .contains(novarocks_observation_markers::MV_CONTENT_TARGET_ENUMERATION_CLOSED)
-                && line.contains(Self::CLOSE_TOKEN)),
-            "the exact content-target control did not consume its grant"
-        );
-        let unchanged = storage.load(context, &rest_uri)?;
+        let proxy = proxy.context("missing publication proxy")?;
+        let (unchanged, counts) =
+            content_catalog_observation(context, &rest_uri, &proxy, &storage)?;
         storage.assert_rows(
             context,
             &row_reader,
             &unchanged,
             &[(1, 10), (2, 20)],
             ["k1", "v2"],
-            "no-publication-after-incomplete-target-scan",
+            "original-publication-before-content-refresh",
         )?;
         assert_rows(
             context,
@@ -3172,9 +3186,7 @@ impl Scenario for MvContentRefresh {
             &[(2, 20), (3, 30)],
             "public V expands to the current source while S is stale",
         )?;
-        let proxy = proxy.context("missing publication proxy")?;
-        let (before, counts) = before_enumeration.context("missing enumeration baseline")?;
-        ensure!(unchanged == before);
+        ensure!(storage.load(context, &rest_uri)? == unchanged);
         require_content_commit_count(counts, proxy.mutation_counts("ns", &storage.name), 0)?;
         conn.execute("ALTER MATERIALIZED VIEW orders_mv SET PROPERTIES gc_enabled = false")?;
         assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
@@ -3210,10 +3222,8 @@ impl Scenario for MvContentRefresh {
             Self::TARGET,
         )?;
         assert_content_refresh_explain(context, &mut conn, "ContentLocate")?;
-        let before_pruning = context.handle().fe_server_info_log()?;
         let counts = proxy.mutation_counts("ns", &storage.name);
         Self::observe_refresh(context, &mut conn)?;
-        let pruning = record_content_recovery_pruning(context, &before_pruning);
         let metadata = storage.load(context, &rest_uri)?;
         require_content_commit_count(counts, proxy.mutation_counts("ns", &storage.name), 1)?;
         ensure!(
@@ -3260,7 +3270,6 @@ impl Scenario for MvContentRefresh {
             &[(2, 20), (3, 30)],
             "verify the full source result for the recovered window",
         )?;
-        pruning?;
         for window in &COMMITTED_CONTENT_WINDOWS {
             conn = Self::restart_at_content_commit(
                 context,
@@ -3336,8 +3345,8 @@ impl MvContentRefresh {
             ensure!(
                 terminal.execution_id.as_deref() == Some(execution_id.as_str())
                     && terminal.failure_fact.is_none()
-                    && terminal.worker_participations_converged,
-                "content refresh did not converge its exact original Worker participations: {terminal:?}"
+                    && terminal.worker_node_executions_converged,
+                "content refresh did not converge its exact original Worker node executions: {terminal:?}"
             );
             let action_exit = wait_for_content_action_exit(
                 context,
@@ -3359,7 +3368,7 @@ impl MvContentRefresh {
                     "execution_id": execution_id,
                     "root": root.root.to_string(),
                     "installed_status_version": root.status_version.get(),
-                    "worker_participations_converged": terminal.worker_participations_converged,
+                    "worker_node_executions_converged": terminal.worker_node_executions_converged,
                     "action_actual_exit": action_exit,
                     "original_root_summary_events": summary_evidence,
                 }))?,
@@ -3742,75 +3751,6 @@ fn strict_replay_marker_field<'a>(line: &'a str, field: &str) -> Option<&'a str>
         .find_map(|(name, value)| (name == field).then_some(value))
 }
 
-fn record_content_recovery_pruning(context: &mut ScenarioContext, before: &str) -> Result<()> {
-    let after = context.handle().fe_server_info_log()?;
-    let appended = after
-        .strip_prefix(before)
-        .context("the recovery FE log was replaced or truncated during the refresh")?;
-    let markers = appended
-        .split_inclusive('\n')
-        .filter(|line| {
-            line.contains(MV_SCAN_PRUNING_COVERAGE) || line.contains(RF_SPLIT_INITIAL_WAIT_RESOLVED)
-        })
-        .collect::<Vec<_>>();
-    let artifact = context
-        .scenario_root()
-        .join("ordinary-refresh-scan-pruning.log");
-    fs::write(&artifact, markers.concat()).with_context(|| {
-        format!(
-            "write ordinary refresh scan evidence {}",
-            artifact.display()
-        )
-    })?;
-
-    let coverage_marker = format!(r#"marker="{MV_SCAN_PRUNING_COVERAGE}""#);
-    let pruned = markers.iter().any(|line| {
-        line.contains(&coverage_marker)
-            && line.contains(" identity_digest=[")
-            && line
-                .split_whitespace()
-                .any(|field| field == "basis=DynamicFilter")
-            && line.split_whitespace().any(|field| {
-                field
-                    .strip_prefix("files=")
-                    .and_then(|count| count.parse::<u64>().ok())
-                    .is_some_and(|count| count != 0)
-            })
-    });
-    // Maintenance installs demand feedback only on its content target. A
-    // retried refresh must use its latest target wait for the fail-open case.
-    let target_wait = markers
-        .iter()
-        .rev()
-        .find_map(|line| content_recovery_wait_outcome(line));
-    ensure!(
-        pruned || target_wait == Some("\"deadline_elapsed\""),
-        "ordinary refresh needs a positive DynamicFilter ledger or its target wait deadline: {}",
-        artifact.display()
-    );
-    Ok(())
-}
-
-fn content_recovery_wait_outcome(line: &str) -> Option<&str> {
-    let (_, details) = line.trim_end().split_once(RF_SPLIT_INITIAL_WAIT_RESOLVED)?;
-    let (execution, scan) = details
-        .strip_prefix(" execution_id=")?
-        .split_once(" scan=fragment ")?;
-    let (query_high, query) = execution.split_once(':')?;
-    let (query_low, attempt) = query.split_once(':')?;
-    let query_high = query_high.parse::<i64>().ok()?;
-    let query_low = query_low.parse::<i64>().ok()?;
-    if query_high == 0 && query_low == 0 {
-        return None;
-    }
-    attempt.parse::<std::num::NonZeroU64>().ok()?;
-    let (fragment, node) = scan.split_once(" node ")?;
-    let (node, outcome) = node.split_once(" outcome=")?;
-    fragment.parse::<i32>().ok()?;
-    node.parse::<i32>().ok()?;
-    Some(outcome)
-}
-
 fn assert_content_refresh_explain(
     context: &mut ScenarioContext,
     conn: &mut SqlSession,
@@ -3832,11 +3772,11 @@ fn assert_content_refresh_explain(
 }
 
 #[derive(Default)]
-struct MvStateStoreRestart {
+struct MvLakeRestart {
     fixture: Mutex<Option<ManagedMvRestFixture>>,
 }
 
-impl Scenario for MvStateStoreRestart {
+impl Scenario for MvLakeRestart {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures::primary("mv.recovery")
     }
@@ -3847,12 +3787,12 @@ impl Scenario for MvStateStoreRestart {
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize the restart and state-store verification phases",
+                "Authorize the restart and lake recovery checks",
             ))
     }
 
     fn name(&self) -> &'static str {
-        "mv/state-store-restart"
+        "mv/lake-restart"
     }
 
     fn launch_config_until(
@@ -3898,7 +3838,7 @@ impl Scenario for MvStateStoreRestart {
         execute(
             context,
             &mut conn,
-            "create StateStore-backed materialized view",
+            "create lake-backed materialized view",
             "CREATE MATERIALIZED VIEW orders_mv AS SELECT k1, v2 FROM orders",
         )?;
         refresh(context, &mut conn, "orders_mv")?;
@@ -3911,7 +3851,7 @@ impl Scenario for MvStateStoreRestart {
         )?;
         drop(conn);
 
-        restart_coordinator(context, "restart FE with the persisted StateStore")?;
+        restart_coordinator(context, "restart FE with the same external catalog")?;
         let mut conn = connect(context)?;
         select_catalog_and_database(context, &mut conn, catalog)?;
         assert_rows(
@@ -3926,7 +3866,7 @@ impl Scenario for MvStateStoreRestart {
         execute(
             context,
             &mut conn,
-            "create a second MV after StateStore recovery",
+            "create a second MV after lake recovery",
             "CREATE MATERIALIZED VIEW orders_mv_2 AS SELECT k1, v2 FROM orders",
         )?;
         let views = query(
@@ -3941,12 +3881,11 @@ impl Scenario for MvStateStoreRestart {
         let names = mv_state_names(&views)?;
         if names != ["orders_mv", "orders_mv_2"] {
             bail!(
-                "MV definitions did not survive StateStore restart: names={names:?}; {}",
+                "MV definitions did not survive FE restart: names={names:?}; {}",
                 context.diagnostics()
             );
         }
-        context
-            .action("StateStore-backed MV definitions and visible publication survived FE restart");
+        context.action("lake-backed MV definitions and visible publication survived FE restart");
         Ok(())
     }
 
@@ -3971,6 +3910,8 @@ struct MvRewriteBindingBarrier {
 
 struct RewriteBindingFixture {
     reader_proxy: Option<PublicationCatalogFixture>,
+    objects: Option<S3WriteFault>,
+    root: PathBuf,
     rest: ManagedMvRestFixture,
 }
 
@@ -3991,26 +3932,21 @@ impl MvRewriteBindingBarrier {
         const FULL: &str =
             "SET SESSION system_mv_rewrite_binding.incremental_refresh_enabled = false";
         let root = context.scenario_root().to_owned();
-        let (rest, mut reader_proxy, mut proxy, mut launch, storage_reader) = {
-            let mut slot = self
-                .fixture
-                .lock()
-                .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
-            let fixture = slot.as_mut().context("missing MV rewrite fixture")?;
-            let rest = fixture.rest.rest_uri().to_owned();
-            let proxy = PublicationCatalogFixture::start(rest.clone())?;
-            let input = fixture.rest.static_launch_at(
-                &root.join("rewrite-peer-catalog"),
-                CATALOG,
-                proxy.uri(),
-            )?;
-            let reader_proxy = fixture
-                .reader_proxy
-                .take()
-                .context("missing MV rewrite reader proxy")?;
-            let storage_reader = StorageRowOracle::new(&fixture.rest)?;
-            (rest, reader_proxy, proxy, input, storage_reader)
-        };
+        let slot = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("managed MV fixture lock poisoned"))?;
+        let fixture = slot.as_ref().context("missing MV rewrite fixture")?;
+        let rest = fixture.rest.rest_uri().to_owned();
+        let reader_proxy = fixture
+            .reader_proxy
+            .as_ref()
+            .context("missing MV rewrite reader proxy")?;
+        let objects = fixture
+            .objects
+            .as_ref()
+            .context("missing projection object proxy")?;
+        let storage_reader = StorageRowOracle::new(&fixture.rest);
         let mut conn = connect(context)?;
         setup_orders_fixture_rest(context, &mut conn, CATALOG, false)?;
         for sql in [
@@ -4026,6 +3962,14 @@ impl MvRewriteBindingBarrier {
                 sql,
             )?;
         }
+        let mut proxy = PublicationCatalogFixture::start(rest.clone())?;
+        let mut launch = fixture.rest.static_launch_with_s3(
+            &root.join("rewrite-peer-catalog"),
+            CATALOG,
+            proxy.uri(),
+            objects.endpoint(),
+        )?;
+        disable_observation_caches(&mut launch);
         launch.rpc_trust_fixture = launch
             .rpc_trust_fixture
             .with_deployment_id("mv_rewrite_earlier_writer")?;
@@ -4173,27 +4117,24 @@ impl MvRewriteBindingBarrier {
                 }))?,
             )?;
 
-            refresh(context, &mut conn, TARGET)?;
-            conn.execute("SET SESSION novarocks_enable_materialized_view_rewrite = true")?;
-            let selected = mv_text_lines(&conn.execute(format!("EXPLAIN {read}"))?)?;
-            ensure!(
-                selected
-                    .iter()
-                    .any(|(line,)| line.contains("rewritten with mv: orders_projected_mv"))
-            );
-            let reader_control = reader_proxy.control()?;
-            let denied = reader_control.arm_next_for_table(
-                PublicationAction::TableLoad.as_str(),
-                PublicationFault::BeforeDispatchForbidden.as_str(),
-                "ns",
-                &storage.name,
+            let mut writer = SqlSession::new(peer.sql_user(), port, deadline)?;
+            select_catalog_and_database(context, &mut writer, CATALOG)?;
+            let verification = rewrite_projection::Projection {
+                rest: &rest,
+                catalog: CATALOG,
+                target: TARGET,
+                storage: &storage,
+                source: &newer_source,
+                objects,
+                read,
+            };
+            let denied = verification.verify(
+                context,
+                &mut conn,
+                &mut writer,
+                &reader_proxy.control()?,
+                &expected,
             )?;
-            let fallback = mv_rows(&conn.execute(read)?)?;
-            let denied = denied.finish()?;
-            ensure!(
-                fallback == expected,
-                "an unavailable rewrite target changed the base query's result"
-            );
 
             externally_drop_rest_view(context, &rest, "ns", TARGET)?;
             conn.execute("CREATE TABLE orders_projected_mv (k1 INTEGER, v2 BIGINT) WITH (format_version = 3)")?;
@@ -4210,19 +4151,19 @@ impl MvRewriteBindingBarrier {
             fs::write(
                 root.join("rewrite-fallback-evidence.json"),
                 serde_json::to_vec_pretty(&serde_json::json!({
-                    "denied_candidate": denied.trace(),
+                    "denied_candidate": denied,
                     "replaced_uuid": replacement["table-uuid"],
                     "original_uuid": fresh["table-uuid"],
                     "base_plan": plan,
-                    "matched_rows": fallback.len(),
+                    "matched_rows": expected.len(),
                 }))?,
             )?;
             Ok(())
         })();
-        let cleanup = control_plan::with_cleanup(
-            peer.shutdown(),
-            control_plan::with_cleanup(reader_proxy.shutdown(), proxy.shutdown()),
-        );
+        if result.is_err() {
+            peer.retain_runtime_artifacts();
+        }
+        let cleanup = control_plan::with_cleanup(peer.shutdown(), proxy.shutdown());
         control_plan::with_cleanup(result, cleanup)
     }
 }
@@ -4233,13 +4174,21 @@ impl Scenario for MvRewriteBindingBarrier {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::container(file!())
+        let mut declaration = ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the selected rewrite binding barrier and observations",
-            ))
+            ));
+        if self.selective_projection {
+            declaration.owned_inputs.push(OwnedInput {
+                path: "tests/system-test-runner/src/scenarios/mv_recovery/rewrite_projection.rs"
+                    .into(),
+                kind: InputKind::Member,
+            });
+        }
+        declaration
     }
 
     fn name(&self) -> &'static str {
@@ -4270,8 +4219,27 @@ impl Scenario for MvRewriteBindingBarrier {
         let endpoint = reader_proxy
             .as_ref()
             .map_or(rest.rest_uri(), PublicationCatalogFixture::uri);
-        let launch = rest.static_launch(scenario_root, "system_mv_rewrite_binding", endpoint)?;
-        let fixture = RewriteBindingFixture { reader_proxy, rest };
+        let objects = self
+            .selective_projection
+            .then(|| S3WriteFault::start(rest.object_store_endpoint()?, Duration::from_secs(30)))
+            .transpose()?;
+        let mut launch = rest.static_launch_with_s3(
+            &scenario_root.join("managed-catalog"),
+            "system_mv_rewrite_binding",
+            endpoint,
+            objects
+                .as_ref()
+                .map_or(rest.object_store_endpoint()?, S3WriteFault::endpoint),
+        )?;
+        if objects.is_some() {
+            disable_observation_caches(&mut launch);
+        }
+        let fixture = RewriteBindingFixture {
+            reader_proxy,
+            rest,
+            objects,
+            root: scenario_root.to_owned(),
+        };
         let mut slot = self
             .fixture
             .lock()
@@ -4298,7 +4266,10 @@ impl Scenario for MvRewriteBindingBarrier {
             control_plan::REWRITE_BINDING_TOKEN,
             &scenario_root.join("mv-rewrite-barrier"),
         );
-        let mut actions = vec![completed.clone()];
+        let mut actions = vec![
+            completed.clone(),
+            control_plan::index_first(scenario_root, "binding-cold")?,
+        ];
         if self.selective_projection {
             let mut earlier = completed;
             earlier.grant_id = "verified-candidate".into();
@@ -4315,6 +4286,18 @@ impl Scenario for MvRewriteBindingBarrier {
 
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
+        control_plan::before_first_scan(context, "binding-cold", |context| {
+            self.run_with_discovery_held(context)
+        })
+    }
+
+    fn teardown(&self) -> Result<()> {
+        self.close_fixture()
+    }
+}
+
+impl MvRewriteBindingBarrier {
+    fn run_with_discovery_held(&self, context: &mut ScenarioContext) -> Result<()> {
         if self.selective_projection {
             return self.run_projection_race(context);
         }
@@ -4408,7 +4391,7 @@ impl Scenario for MvRewriteBindingBarrier {
         Ok(())
     }
 
-    fn teardown(&self) -> Result<()> {
+    fn close_fixture(&self) -> Result<()> {
         let fixture = self
             .fixture
             .lock()
@@ -4417,10 +4400,17 @@ impl Scenario for MvRewriteBindingBarrier {
         let Some(mut fixture) = fixture else {
             return Ok(());
         };
-        if let Some(reader_proxy) = fixture.reader_proxy.as_mut() {
-            reader_proxy.shutdown()?;
-        }
-        fixture.rest.shutdown()
+        let reader = fixture
+            .reader_proxy
+            .as_mut()
+            .map_or(Ok(()), PublicationCatalogFixture::shutdown);
+        let objects = fixture.objects.as_mut().map_or(Ok(()), |relay| {
+            finish_concurrent_object_relay(&fixture.root, "rewrite", relay)
+        });
+        control_plan::with_cleanup(
+            control_plan::with_cleanup(reader, objects),
+            fixture.rest.shutdown(),
+        )
     }
 }
 
@@ -5000,7 +4990,7 @@ impl Scenario for MvCurrentDependencyRecheck {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5019,8 +5009,13 @@ impl Scenario for MvCurrentDependencyRecheck {
     ) -> Result<ScenarioLaunchConfig> {
         let fault_dir = scenario_root.join("mv-recovery-faults");
         fs::create_dir_all(&fault_dir)?;
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_dependency_recheck", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let mut launch = fixture.static_launch(
+            scenario_root,
+            "system_mv_dependency_recheck",
+            fixture.rest_uri(),
+        )?;
+        super::mv_uea7_documents::install_document_diagnostics(scenario_root, &mut launch)?;
         let mut slot = self
             .fixture
             .lock()
@@ -5088,7 +5083,7 @@ impl Scenario for MvCurrentDependencyRecheck {
                 .context("managed MV fixture is missing after cluster launch")?;
             (
                 fixture.rest_uri().to_owned(),
-                StorageRowOracle::new(fixture)?,
+                StorageRowOracle::new(fixture),
             )
         };
         let mut conn = connect(context)?;
@@ -5149,16 +5144,15 @@ impl Scenario for MvCurrentDependencyRecheck {
         )?;
         assert_rest_snapshot_state_unchanged(&before_injection, &after_injection)
             .context("external interpretation removal changed the MV snapshot state")?;
+        let diagnostics = super::mv_uea7_documents::DocumentDiagnostics::capture(context)?;
         prepared.remove()?;
         context.action("verify an externally changed L stops the old refresh before commit");
         match held_refresh.recv_timeout(context.remaining("receive stale MV refresh")?) {
-            Ok(Err(error))
-                if format!("{error:#}")
-                    .to_ascii_lowercase()
-                    .contains("corrupt")
-                    && format!("{error:#}").contains(&missing_key) => {}
             Ok(Err(error)) => {
-                return Err(error).context("stale MV refresh failed for another reason");
+                let failure = error.downcast_ref::<StatementFailure>().with_context(|| {
+                    format!("stale MV refresh failed for another reason: {error:#}")
+                })?;
+                diagnostics.require_corruption(context, failure, &missing_key, "orders_mv")?;
             }
             Ok(Ok(())) => bail!("stale MV refresh published after L changed"),
             Err(error) => bail!("stale MV refresh did not finish: {error}"),
@@ -5196,7 +5190,7 @@ impl Scenario for MvStagedPublishedRecovery {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateMvRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5217,8 +5211,9 @@ impl Scenario for MvStagedPublishedRecovery {
         fs::create_dir_all(&fault_dir).with_context(|| {
             format!("create MV recovery fault directory {}", fault_dir.display())
         })?;
-        let (fixture, launch) =
-            ManagedMvRestFixture::start(scenario_root, "system_mv_recovery", deadline)?;
+        let fixture = ManagedMvRestFixture::start_with_selected_storage(scenario_root, deadline)?;
+        let launch =
+            fixture.static_launch(scenario_root, "system_mv_recovery", fixture.rest_uri())?;
 
         let mut slot = self
             .fixture
@@ -5413,7 +5408,7 @@ impl Scenario for MvFirstRefreshStaging {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
             .with_observation(ScenarioObservation::Prelaunch(
@@ -5466,7 +5461,7 @@ impl Scenario for MvFirstRefreshStaging {
                 .context("managed MV fixture is missing after cluster launch")?;
             (
                 fixture.rest_uri().to_owned(),
-                StorageRowOracle::new(fixture)?,
+                StorageRowOracle::new(fixture),
             )
         };
         let mut conn = connect(context)?;
@@ -6025,8 +6020,8 @@ fn assert_keyed_mv_layout(
         .get(&graph.binding)
         .context("keyed MV lacks its original binding")?;
     ensure!(
-        binding.format.version == 5 && interpretation.format.version == 5,
-        "keyed MV did not use B5/L5"
+        binding.format.version == 6 && interpretation.format.version == 5,
+        "keyed MV did not use B6/L5"
     );
     ensure!(
         optional_protobuf_bytes_field(&interpretation.bytes()?, 6)?.is_none(),
@@ -6689,6 +6684,29 @@ mod control_plan_tests {
     use super::*;
     use serde_json::Value;
 
+    #[test]
+    fn recovery_catalogs_declare_the_selected_object_store_without_requiring_spark() {
+        for declaration in [
+            MvCurrentDependencyRecheck::default().declaration(),
+            MvContentRefresh::default().declaration(),
+            MvContentRefresh {
+                mode: ContentRecoveryMode::Budget,
+                ..Default::default()
+            }
+            .declaration(),
+            MvStagedPublishedRecovery::default().declaration(),
+        ] {
+            assert!(matches!(
+                declaration.fixture,
+                ScenarioFixture::PrivateMvRest
+            ));
+            assert!(!declaration.fixture.uses_spark());
+            assert!(declaration.env_inputs.iter().any(|input| {
+                input.name == "NOVA_ENV_OBJECT_STORE_CONFIG" && input.kind == "file-content"
+            }));
+        }
+    }
+
     struct PlanInputs {
         root: tempfile::TempDir,
     }
@@ -6757,9 +6775,9 @@ mod control_plan_tests {
     }
 
     #[test]
-    fn retained_state_restart_does_not_request_any_control_capability() {
+    fn lake_restart_does_not_request_any_control_capability() {
         let input = PlanInputs::new();
-        let value = input.summaries(&MvStateStoreRestart::default());
+        let value = input.summaries(&MvLakeRestart::default());
         assert_eq!(coordinator_launches(&value).len(), 2);
         for launch in value.as_array().unwrap() {
             assert_eq!(launch["ordinary"], true);
@@ -6793,12 +6811,6 @@ mod control_plan_tests {
             assert_eq!(launch["ordinary"], true);
             assert!(actions(launch).is_empty());
         }
-        assert!(
-            launches
-                .iter()
-                .flat_map(|launch| actions(launch))
-                .all(|action| action != "accelerator-wipe")
-        );
     }
 
     #[test]

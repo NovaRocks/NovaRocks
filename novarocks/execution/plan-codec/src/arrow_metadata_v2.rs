@@ -95,5 +95,4 @@ pub(crate) fn encode_metadata(
 }
 
 #[cfg(test)]
-#[path = "arrow_metadata_v2/tests.rs"]
 mod tests;

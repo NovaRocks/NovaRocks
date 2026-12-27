@@ -318,7 +318,7 @@ impl RestEndpoints {
         };
         self.mutate(
             Method::POST,
-            SessionBinding::namespaces_url,
+            |binding| Ok(binding.namespaces_url()),
             Some(&request),
             None,
             &AttributionExpectation::create_namespace(namespace.as_ref().clone()),
@@ -409,7 +409,7 @@ impl RestEndpoints {
     async fn mutate<B: Serialize>(
         &self,
         method: Method,
-        url: impl FnOnce(&SessionBinding) -> String,
+        url: impl FnOnce(&SessionBinding) -> Result<String, novarocks_connector_types::ConnectorError>,
         body: Option<&B>,
         delegation: Option<HeaderValue>,
         expect: &AttributionExpectation,
@@ -425,7 +425,10 @@ impl RestEndpoints {
         if let Err(failure) = self.owner().authorize(&mut headers).await {
             return not_written(NotWrittenCause::Binding(failure.step), expect);
         }
-        let request = RestRequest::new(method, url(&binding), headers);
+        let Ok(url) = url(&binding) else {
+            return not_written(NotWrittenCause::Url, expect);
+        };
+        let request = RestRequest::new(method, url, headers);
         let request = match body {
             Some(body) => request.with_json_body(body),
             None => Ok(request),
@@ -1436,6 +1439,7 @@ mod tests {
                     "identifier": {"namespace": ["db"], "name": "v"},
                     "requirements": [{"type": "assert-view-uuid", "uuid": VIEW_UUID}],
                     "updates": [
+                        {"action": "remove-properties", "removals": ["trino.run-as-owner"]},
                         {"action": "add-view-version", "view-version": version_json(0)},
                         {"action": "set-current-view-version", "view-version-id": -1},
                     ],
@@ -1462,6 +1466,7 @@ mod tests {
                     "requirements": [{"type": "assert-view-uuid", "uuid": VIEW_UUID}],
                     "updates": [
                         {"action": "set-properties", "updates": {"comment": "c"}},
+                        {"action": "remove-properties", "removals": ["trino.run-as-owner"]},
                         {"action": "add-schema", "schema": added},
                         {"action": "add-view-version", "view-version": version_json(-1)},
                         {"action": "set-current-view-version", "view-version-id": -1},
@@ -1469,46 +1474,5 @@ mod tests {
                 })
             );
         }
-    }
-}
-
-#[cfg(test)]
-mod scratch_probe {
-    #[test]
-    fn scratch_probe_create_response() {
-        let Ok(path) = std::env::var("SCRATCH_RESPONSE") else {
-            return;
-        };
-        let bytes = std::fs::read(path).unwrap();
-        let expect = crate::rest_protocol::evidence::AttributionExpectation::create_table();
-        let view = crate::rest_protocol::json::scan_complete(
-            crate::rest_protocol::minimal_view::TableResponseSink::new(
-                expect.table_view_request().cloned().unwrap_or_default(),
-            ),
-            &bytes,
-        );
-        println!(
-            "view: {:?}",
-            view.as_ref().map(|_| "ok").map_err(|e| format!("{e:?}"))
-        );
-        let read = match view {
-            Ok(v) => crate::rest_protocol::evidence::BodyRead::Complete(
-                crate::rest_protocol::minimal_view::MutationView::Table(v),
-            ),
-            Err(e) => crate::rest_protocol::evidence::BodyRead::Failed(
-                crate::rest_protocol::evidence::BodyReadFailure::Scan(e),
-            ),
-        };
-        let evidence = crate::rest_protocol::evidence::classify(
-            &crate::rest_protocol::evidence::RestSendStage::Status {
-                code: 200,
-                header_names: vec![],
-            },
-            read,
-            &expect,
-        );
-        println!("evidence: {evidence:?}");
-        let decoded = serde_json::from_slice::<crate::rest_protocol::wire::LoadTableResult>(&bytes);
-        println!("decode ok: {}", decoded.is_ok());
     }
 }

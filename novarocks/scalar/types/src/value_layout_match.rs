@@ -462,7 +462,7 @@ mod tests {
             vec![Field::new(
                 "named",
                 DataType::List(Arc::new(
-                    Field::new("provider_role", dictionary(DataType::Utf8), true).with_metadata(
+                    Field::new("connector_role", dictionary(DataType::Utf8), true).with_metadata(
                         std::collections::HashMap::<String, String>::from([(
                             String::from("format"),
                             String::from("fact"),
@@ -574,8 +574,8 @@ mod tests {
     fn valid_run_end_encoding_is_borrowed_and_invalid_wrappers_are_rejected() {
         let run = |ends: DataType, nullable| {
             DataType::RunEndEncoded(
-                Arc::new(Field::new("provider_ends", ends, nullable)),
-                Arc::new(Field::new("provider_values", DataType::Utf8, true)),
+                Arc::new(Field::new("connector_ends", ends, nullable)),
+                Arc::new(Field::new("connector_values", DataType::Utf8, true)),
             )
         };
         assert_eq!(

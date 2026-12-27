@@ -119,8 +119,6 @@ impl OperatorFunction {
             Self::Distinct => "builtin.scalar/__operator_distinct/v1",
         }
     }
-
-    pub const IN_LIST_OVERLOAD: &str = "builtin.scalar/__operator_in/candidate-group-v1";
 }
 
 /// The domain constrained on both operands of one comparison declaration.

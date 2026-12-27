@@ -10,3 +10,22 @@ a	b
 1	9
 2	9
 3	9
+
+-- query 5
+-- types	integer	integer
+id	grade
+1	42
+2	42
+3	42
+
+-- query 6
+-- types	integer	integer
+id	grade
+1	NULL
+2	NULL
+3	NULL
+
+-- query 7
+-- types	bigint
+cnt
+0

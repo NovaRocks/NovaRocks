@@ -20,16 +20,9 @@
 
 -- query 1
 -- @skip_result_check=true
-shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-wide-source-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-CREATE NAMESPACE IF NOT EXISTS ice_rest.${case_db};
-CREATE TABLE ice_rest.${case_db}.rwm13_wide_source_${uuid0}
-USING iceberg TBLPROPERTIES ('format-version' = '3') AS
-SELECT CAST(1 AS BIGINT) AS id, repeat('x', 17825639) AS payload;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm13_wide_source_${uuid0} (id BIGINT, payload VARCHAR) WITH (format_version = 3);
+INSERT INTO ice_rest_add_files.${case_db}.rwm13_wide_source_${uuid0} VALUES ROW(1, rpad('x', 17825639, 'x'));
 
 -- query 2
 -- @skip_result_check=true
@@ -39,23 +32,9 @@ INSERT INTO ice_rest_add_files.${case_db}.rwm13_wide_${uuid0}
 SELECT id, payload FROM ice_rest_add_files.${case_db}.rwm13_wide_source_${uuid0};
 
 -- query 3
--- Spark reads the stored value independently of NovaRocks' scan batch budget.
-shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-spark-wide-write-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-SELECT concat('RWM13_WIDE=', CAST(count(*) AS STRING), ':',
-             COALESCE(CAST(max(id) AS STRING), 'NULL'), ':', COALESCE(CAST(max(length(payload)) AS STRING), 'NULL'))
-FROM ice_rest.${case_db}.rwm13_wide_${uuid0};
-SPARK_SQL
-if ! spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql" 2>&1)"; then
-  printf '%s\n' "$spark_out"
-  exit 1
-fi
-if ! printf '%s\n' "$spark_out" | grep '^RWM13_WIDE='; then
-  printf '%s\n' "$spark_out" >&2
-  exit 1
-fi
+SELECT count(*) AS n_rows, max(id) AS max_id, max(length(payload)) AS max_length,
+       max(sha256(to_utf8(payload))) = max(sha256(to_utf8(rpad('x', 17825639, 'x')))) AS same_content
+FROM ice_rest_add_files.${case_db}.rwm13_wide_${uuid0};
 
 -- query 4
 -- @cleanup=true

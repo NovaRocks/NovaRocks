@@ -16,12 +16,11 @@
 // under the License.
 
 //! Complete ValueOrigin projection through the sealed payload namespace.
-//! References are preserved, not resolved as Fragment semantics. Provider
+//! References are preserved, not resolved as Fragment semantics. Connector
 //! purpose/binding/install checks remain mandatory at that public owner.
 
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadCodecError, DecodedConnectorPayloads, EncodedConnectorPayloads,
-    bytes_shared_upper,
 };
 use novarocks_physical_plan as physical;
 use novarocks_proto::{physical_control_v2::Empty, physical_package_v2 as wire};
@@ -126,24 +125,13 @@ fn finish<T>(result: Result<T, Error>, work: CompileCheckpoints<'_>) -> Result<T
     work.finish()?;
     result
 }
-fn work_bound(sources: usize, potential_clone: bool) -> Result<usize, Error> {
+fn work_bound(sources: usize) -> Result<usize, Error> {
     // A retained-floor scan observes O(1) header/capacity/Layout facts per
     // source. Encoding also scans every original pointer to prove UNIQUE
     // association; receiving uses the same index's binary lookup. 128*N
-    // covers both plus fixed conversion/gates and ID inspection. No provider
-    // payload bytes are scanned. The sole Bytes model covers the optional
-    // Shared allocation during clone; Arc header clones only change counters.
-    add(
-        512,
-        add(
-            mul(sources, 128)?,
-            if potential_clone {
-                mul(bytes_shared_upper()?, 4)?
-            } else {
-                0
-            },
-        )?,
-    )
+    // covers both plus fixed conversion/gates and ID inspection. No connector
+    // payload bytes are scanned.
+    add(512, mul(sources, 128)?)
 }
 type OriginAdmit<'a> =
     dyn FnMut(&ValueOriginProjectionFacts) -> Result<(), CompileControlError> + 'a;
@@ -164,16 +152,12 @@ impl Admission<'_, '_> {
     }
     fn gate(
         &mut self,
-        references: usize,
-        source: usize,
-        clone_bytes: usize,
-        bound: usize,
+        facts: &ValueOriginProjectionFacts,
         limits: Option<ValueOriginProjectionLimits>,
     ) -> Result<(), Error> {
-        if self.parent.is_none() {
+        let Some(parent) = &mut self.parent else {
             return Ok(());
-        }
-        let facts = self.numeric(snapshot(references, source, clone_bytes, bound))?;
+        };
         if limits.is_some_and(|limits| {
             facts.allocation_requests_upper_bound > limits.max_allocation_requests
                 || facts.allocation_request_bytes_upper_bound > limits.max_allocation_request_bytes
@@ -183,9 +167,7 @@ impl Admission<'_, '_> {
         }) {
             return Err(CompileControlError::ResourceExhausted.into());
         }
-        if let Some(parent) = &mut self.parent {
-            parent(&facts)?;
-        }
+        parent(facts)?;
         Ok(())
     }
     fn floor(
@@ -202,39 +184,43 @@ impl Admission<'_, '_> {
         floor(source, known, work)
     }
 }
-fn snapshot(
-    references: usize,
-    source: usize,
-    clone_bytes: usize,
-    bound: usize,
-) -> Result<ValueOriginProjectionFacts, Error> {
-    Ok(ValueOriginProjectionFacts {
+fn snapshot(references: usize, source: usize, bound: usize) -> ValueOriginProjectionFacts {
+    // Origins are inline. Connector references share their source payload,
+    // so the projection makes no explicit request for a payload copy.
+    ValueOriginProjectionFacts {
         reference_count: references,
-        allocation_requests_upper_bound: usize::from(clone_bytes != 0),
-        allocation_request_bytes_upper_bound: clone_bytes,
-        coexisting_source_and_request_bytes_upper_bound: add(source, clone_bytes)?,
+        allocation_requests_upper_bound: 0,
+        allocation_request_bytes_upper_bound: 0,
+        coexisting_source_and_request_bytes_upper_bound: source,
         cumulative_work_upper_bound: bound,
-    })
+    }
 }
 fn facts(
     references: usize,
     source: usize,
-    clone_bytes: usize,
     work_bound: usize,
     limits: Option<ValueOriginProjectionLimits>,
     admission: &mut Admission<'_, '_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ValueOriginProjectionFacts, Error> {
-    let result = admission.numeric(snapshot(references, source, clone_bytes, work_bound))?;
+    let result = snapshot(references, source, work_bound);
+    // Let an already known parent refusal win over a pending work checkpoint.
+    admission.gate(&result, limits)?;
+    work.step()?;
     if admission.parent.is_some() {
-        admission.gate(references, source, clone_bytes, work_bound, limits)?;
+        // Publish the completed origin to the parent only after that checkpoint.
+        admission.gate(&result, limits)?;
     } else if let Some(limits) = limits {
         cap(
             result.allocation_requests_upper_bound,
             limits.max_allocation_requests,
             work,
         )?;
-        cap(clone_bytes, limits.max_allocation_request_bytes, work)?;
+        cap(
+            result.allocation_request_bytes_upper_bound,
+            limits.max_allocation_request_bytes,
+            work,
+        )?;
         cap(
             result.coexisting_source_and_request_bytes_upper_bound,
             limits.max_coexisting_source_and_request_bytes,
@@ -261,15 +247,11 @@ fn required(id: Option<u32>) -> Result<u32, Error> {
 pub(crate) fn encode_phase(phase: physical::AggregatePhase) -> wire::AggregatePhase {
     let kind = match phase {
         physical::AggregatePhase::Single => wire::aggregate_phase::Kind::Single(Empty {}),
-        physical::AggregatePhase::Partial { sequence } => {
-            wire::aggregate_phase::Kind::PartialSequenceId(sequence.get())
+        physical::AggregatePhase::Partial => wire::aggregate_phase::Kind::Partial(Empty {}),
+        physical::AggregatePhase::Intermediate => {
+            wire::aggregate_phase::Kind::Intermediate(Empty {})
         }
-        physical::AggregatePhase::Intermediate { sequence } => {
-            wire::aggregate_phase::Kind::IntermediateSequenceId(sequence.get())
-        }
-        physical::AggregatePhase::Final { sequence } => {
-            wire::aggregate_phase::Kind::FinalSequenceId(sequence.get())
-        }
+        physical::AggregatePhase::Final => wire::aggregate_phase::Kind::Final(Empty {}),
     };
     wire::AggregatePhase { kind: Some(kind) }
 }
@@ -290,21 +272,9 @@ pub(crate) fn decode_phase_with<E>(
             .ok_or_else(|| missing("value origin aggregate phase kind is absent"))?
         {
             wire::aggregate_phase::Kind::Single(_) => physical::AggregatePhase::Single,
-            wire::aggregate_phase::Kind::PartialSequenceId(sequence) => {
-                physical::AggregatePhase::Partial {
-                    sequence: physical::AggregateSequenceId::new(*sequence),
-                }
-            }
-            wire::aggregate_phase::Kind::IntermediateSequenceId(sequence) => {
-                physical::AggregatePhase::Intermediate {
-                    sequence: physical::AggregateSequenceId::new(*sequence),
-                }
-            }
-            wire::aggregate_phase::Kind::FinalSequenceId(sequence) => {
-                physical::AggregatePhase::Final {
-                    sequence: physical::AggregateSequenceId::new(*sequence),
-                }
-            }
+            wire::aggregate_phase::Kind::Partial(_) => physical::AggregatePhase::Partial,
+            wire::aggregate_phase::Kind::Intermediate(_) => physical::AggregatePhase::Intermediate,
+            wire::aggregate_phase::Kind::Final(_) => physical::AggregatePhase::Final,
         },
     )
 }
@@ -320,7 +290,6 @@ fn encode_writer(kind: physical::WriterDerivedKind) -> i32 {
         physical::WriterDerivedKind::WriteTargetOrdinal => {
             wire::WriterDerivedKind::WriteTargetOrdinal
         }
-        physical::WriterDerivedKind::GroupingKey => wire::WriterDerivedKind::GroupingKey,
         physical::WriterDerivedKind::ProjectedInput => wire::WriterDerivedKind::ProjectedInput,
     }) as i32
 }
@@ -336,7 +305,6 @@ fn decode_writer(kind: i32) -> Result<physical::WriterDerivedKind, Error> {
         Ok(wire::WriterDerivedKind::WriteTargetOrdinal) => {
             physical::WriterDerivedKind::WriteTargetOrdinal
         }
-        Ok(wire::WriterDerivedKind::GroupingKey) => physical::WriterDerivedKind::GroupingKey,
         Ok(wire::WriterDerivedKind::ProjectedInput) => physical::WriterDerivedKind::ProjectedInput,
         Ok(wire::WriterDerivedKind::Unspecified) | Err(_) => {
             return Err(invalid(
@@ -345,16 +313,7 @@ fn decode_writer(kind: i32) -> Result<physical::WriterDerivedKind, Error> {
         }
     })
 }
-fn phase_refs(phase: physical::AggregatePhase) -> usize {
-    match phase {
-        physical::AggregatePhase::Single => 1,
-        physical::AggregatePhase::Partial { .. }
-        | physical::AggregatePhase::Intermediate { .. }
-        | physical::AggregatePhase::Final { .. } => 2,
-    }
-}
-
-/// Preserve all nine variants from the actual typed source. ProviderField
+/// Preserve all nine variants from the actual typed source. ConnectorField
 /// requires its exact original payload owner in this sealed namespace. Aliased
 /// owners emitted under multiple IDs are explicitly ambiguous until a future
 /// full-package sealed-reference author binds them; no first lookup is used.
@@ -413,8 +372,8 @@ fn encode_core(
     admission: &mut Admission<'_, '_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(wire::ValueOrigin, ValueOriginProjectionFacts), Error> {
-    let bound = admission.numeric(work_bound(payloads.source_count(), false))?;
-    admission.gate(0, source_bytes, 0, bound, limits)?;
+    let bound = admission.numeric(work_bound(payloads.source_count()))?;
+    admission.gate(&snapshot(0, source_bytes, bound), limits)?;
     if admission.parent.is_some() {
         let known = payloads.retained_floor_header_admitted()?;
         if source_bytes < known {
@@ -445,10 +404,10 @@ fn encode_core(
             wire::value_origin::Kind::Summary(crate::physical_summary_v2::encode_field(*field)),
             0,
         ),
-        physical::ValueOrigin::ProviderField { scan_node, field } => {
+        physical::ValueOrigin::ConnectorField { scan_node, field } => {
             let id = payloads.source_id_observed(&field.column_payload, work)?;
             (
-                wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+                wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
                     scan_node_id: Some(scan_node.get()),
                     column_payload_id: Some(id),
                 }),
@@ -474,7 +433,7 @@ fn encode_core(
                 call_id: Some(call.get()),
                 phase: Some(encode_phase(*phase)),
             }),
-            phase_refs(*phase),
+            1,
         ),
         physical::ValueOrigin::AggregateResult { call } => (
             wire::value_origin::Kind::AggregateResultCallId(call.get()),
@@ -517,9 +476,7 @@ fn encode_core(
             1,
         ),
     };
-    admission.gate(references, source_bytes, 0, bound, limits)?;
-    work.step()?;
-    let facts = facts(references, source_bytes, 0, bound, limits, admission, work)?;
+    let facts = facts(references, source_bytes, bound, limits, admission, work)?;
     Ok((wire::ValueOrigin { kind: Some(kind) }, facts))
 }
 
@@ -537,7 +494,7 @@ pub(crate) fn preflight_encode_observed(
 }
 
 /// Validate with the original grammar and growing caller admission, without
-/// creating a control scope or requesting provider backing.
+/// creating a control scope or requesting connector backing.
 pub(crate) fn preflight_encode_admitted(
     source: &physical::ValueOrigin,
     payloads: &EncodedConnectorPayloads<'_, '_>,
@@ -550,7 +507,7 @@ pub(crate) fn preflight_encode_admitted(
 }
 
 /// Materialize the complete typed origin with the original namespace control.
-/// ProviderField clones only the actual neutral payload selected by its ID;
+/// ConnectorField clones only the actual neutral payload selected by its ID;
 /// later Fragment validation still checks purpose, binding and references.
 pub fn decode_value_origin(
     source: &wire::ValueOrigin,
@@ -564,14 +521,14 @@ pub fn decode_value_origin(
 }
 enum DecodedOriginDecision<'a> {
     Inline(physical::ValueOrigin),
-    Provider {
+    Connector {
         scan_node: physical::NodeId,
         payload: &'a novarocks_connector_types::ConnectorEncodedPayload,
     },
 }
 
 // All presence, vocabulary and reference validation lives in this one
-// borrowed decision author. Only its Provider arm requires a later clone.
+// borrowed decision author. Only its Connector arm requires a later clone.
 fn decode_decision<'a>(
     source: &wire::ValueOrigin,
     payloads: &'a DecodedConnectorPayloads<'_, '_>,
@@ -582,9 +539,8 @@ fn decode_decision<'a>(
 ) -> Result<(DecodedOriginDecision<'a>, ValueOriginProjectionFacts), Error> {
     let kind = source.kind.as_ref();
     let early_bound = if admission.parent.is_some() {
-        let provider = matches!(kind, Some(wire::value_origin::Kind::ProviderField(_)));
-        let bound = admission.numeric(work_bound(payloads.source_count(), provider))?;
-        admission.gate(0, source_bytes, 0, bound, limits)?;
+        let bound = admission.numeric(work_bound(payloads.source_count()))?;
+        admission.gate(&snapshot(0, source_bytes, bound), limits)?;
         let known = payloads.retained_floor_header_admitted()?;
         if source_bytes < known {
             return Err(invalid(
@@ -597,10 +553,9 @@ fn decode_decision<'a>(
     };
     work.step()?;
     let kind = kind.ok_or_else(|| invalid("value origin kind is absent"))?;
-    let provider = matches!(kind, wire::value_origin::Kind::ProviderField(_));
     let bound = match early_bound {
         Some(bound) => bound,
-        None => work_bound(payloads.source_count(), provider)?,
+        None => work_bound(payloads.source_count())?,
     };
     if admission.parent.is_none() {
         cap(bound, limits.map(|limits| limits.max_work), work)?;
@@ -612,23 +567,16 @@ fn decode_decision<'a>(
         retained.max(size_of::<wire::ValueOrigin>()),
         work,
     )?;
-    if let wire::value_origin::Kind::ProviderField(field) = kind {
+    if let wire::value_origin::Kind::ConnectorField(field) = kind {
         let scan_node = physical::NodeId::new(required(field.scan_node_id)?);
         let id = required(field.column_payload_id)?;
         work.step()?;
         let payload = payloads.payload_observed(id, work)?;
-        let payload =
-            payload.ok_or_else(|| invalid("value origin provider column payload ID is unknown"))?;
-        let clone_bytes = if payload.payload().is_empty() {
-            0
-        } else {
-            bytes_shared_upper()?
-        };
-        admission.gate(2, source_bytes, clone_bytes, bound, limits)?;
-        work.step()?;
-        let facts = facts(2, source_bytes, clone_bytes, bound, limits, admission, work)?;
+        let payload = payload
+            .ok_or_else(|| invalid("value origin connector column payload ID is unknown"))?;
+        let facts = facts(2, source_bytes, bound, limits, admission, work)?;
         return Ok((
-            DecodedOriginDecision::Provider { scan_node, payload },
+            DecodedOriginDecision::Connector { scan_node, payload },
             facts,
         ));
     }
@@ -639,8 +587,8 @@ fn decode_decision<'a>(
             },
             1,
         ),
-        wire::value_origin::Kind::ProviderField(_) => {
-            return Err(invalid("value origin provider branch is inconsistent"));
+        wire::value_origin::Kind::ConnectorField(_) => {
+            return Err(invalid("value origin connector branch is inconsistent"));
         }
         wire::value_origin::Kind::Expression(value) => (
             physical::ValueOrigin::Expr {
@@ -664,10 +612,7 @@ fn decode_decision<'a>(
                     .as_ref()
                     .ok_or_else(|| invalid("value origin aggregate phase is absent"))?,
             )?;
-            (
-                physical::ValueOrigin::AggregateState { call, phase },
-                phase_refs(phase),
-            )
+            (physical::ValueOrigin::AggregateState { call, phase }, 1)
         }
         wire::value_origin::Kind::Summary(field) => (
             physical::ValueOrigin::Summary {
@@ -711,13 +656,11 @@ fn decode_decision<'a>(
             1,
         ),
     };
-    admission.gate(references, source_bytes, 0, bound, limits)?;
-    work.step()?;
-    let facts = facts(references, source_bytes, 0, bound, limits, admission, work)?;
+    let facts = facts(references, source_bytes, bound, limits, admission, work)?;
     Ok((DecodedOriginDecision::Inline(origin), facts))
 }
 
-/// Validate and price the receiving origin without cloning a provider payload.
+/// Validate and price the receiving origin without cloning a connector payload.
 /// The composing namespace admits all requests before invoking emission.
 pub(crate) fn preflight_decode_observed(
     source: &wire::ValueOrigin,
@@ -807,16 +750,15 @@ fn decode_core(
         decode_decision(source, payloads, source_bytes, limits, admission, work)?;
     let origin = match decision {
         DecodedOriginDecision::Inline(origin) => origin,
-        DecodedOriginDecision::Provider { scan_node, payload } => {
-            // Locked Bytes.clone may allocate one Shared for a promotable
-            // buffer. Both this single-origin gate and the namespace's total
-            // gate precede it. Header Arc clones only change reference counts.
+        DecodedOriginDecision::Connector { scan_node, payload } => {
+            // The payload stays shared. The library may allocate internal
+            // metadata when cloning, so keep the operation bracketed.
             work.flush()?;
             let column_payload = payload.clone();
             work.flush()?;
-            physical::ValueOrigin::ProviderField {
+            physical::ValueOrigin::ConnectorField {
                 scan_node,
-                field: physical::ProviderColumnReference { column_payload },
+                field: physical::ConnectorColumnReference { column_payload },
             }
         }
     };

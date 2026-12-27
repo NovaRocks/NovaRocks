@@ -46,7 +46,14 @@ pub(super) enum Domain {
     Text,
     Binary,
     Variant,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
     Json,
+    JsonPath,
 }
 
 fn byte_layout(ty: &FunctionValueType, domain: Domain) -> Option<ByteLayout> {
@@ -63,8 +70,29 @@ pub(super) fn layout_for_binding(
             domain == Domain::Text && layout.is_utf8()
         }
         ValueKind::Binary => domain == Domain::Binary && !layout.is_utf8(),
+        ValueKind::Nominal(ValueLogicalType::JsonPath) => {
+            domain == Domain::JsonPath && layout == ByteLayout::LargeBinary
+        }
         ValueKind::Nominal(ValueLogicalType::Json) => {
             domain == Domain::Json && layout == ByteLayout::LargeBinary
+        }
+        ValueKind::Nominal(ValueLogicalType::HyperLogLog) => {
+            domain == Domain::HyperLogLog && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::QDigestBigint) => {
+            domain == Domain::QDigestBigint && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::QDigestReal) => {
+            domain == Domain::QDigestReal && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::QDigestDouble) => {
+            domain == Domain::QDigestDouble && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::SetDigest) => {
+            domain == Domain::SetDigest && layout == ByteLayout::Binary
+        }
+        ValueKind::Nominal(ValueLogicalType::TDigest) => {
+            domain == Domain::TDigest && layout == ByteLayout::Binary
         }
         ValueKind::Nominal(ValueLogicalType::Variant) => {
             domain == Domain::Variant && layout == ByteLayout::LargeBinary
@@ -210,51 +238,71 @@ impl Inputs for BorrowedBytes {
     }
 }
 
-/// A serialized VARIANT is a complete envelope, distinct from plain binary.
-pub struct Variant;
-impl private::Inputs for Variant {}
-impl RowInputs for Variant {
-    type Values<'batch, 'work, 'control: 'work> = Option<&'batch [u8]>;
+// Nominal binary domains borrow a complete payload, but each has
+// its own exact input validation and selected output type.
+macro_rules! nominal_bytes {
+    ($marker:ident, $writer:ident) => {
+        pub struct $marker;
+        pub struct $writer<'row, 'control>(ValueWriter<'row, 'control>);
+        impl $writer<'_, '_> {
+            pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
+                self.0.write(segment.len(), |row, grow, work| {
+                    row.write_bytes(segment, grow, work)
+                })
+            }
+        }
+        impl private::Inputs for $marker {}
+        impl RowInputs for $marker {
+            type Values<'batch, 'work, 'control: 'work> = Option<&'batch [u8]>;
+        }
+        impl private::Output for $marker {}
+        impl RowOutput for $marker {
+            type Value = ();
+            type Writer<'row, 'control: 'row> = $writer<'row, 'control>;
+        }
+
+        impl Inputs for $marker {
+            type Bound<'batch> = Located<'batch, BoundByteSource<'batch>>;
+
+            fn validate(
+                types: &mut dyn Iterator<Item = &FunctionValueType>,
+                work: &mut CompileCheckpoints<'_>,
+            ) -> Result<InputStorage, KernelFailure> {
+                validate_input(types, work, |ty| byte_layout(ty, Domain::$marker).is_some())
+            }
+
+            fn bind<'batch>(
+                args: &mut Arguments<'batch>,
+                work: &RowWork<'_>,
+            ) -> Result<Self::Bound<'batch>, KernelFailure> {
+                work.charge(1)?;
+                bind_bytes(args, Domain::$marker)
+            }
+
+            fn read<'batch, 'row, 'control: 'row>(
+                bound: &'row Self::Bound<'batch>,
+                ordinal: usize,
+                row: usize,
+                work: &'row RowWork<'control>,
+            ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
+                work.charge(1)?;
+                let value = bound
+                    .reader
+                    .value(bound.at(ordinal, row))
+                    .map_err(KernelFailure::from_domain)?;
+                work.charge(value.map_or(0, <[u8]>::len))?;
+                Ok(value)
+            }
+        }
+    };
 }
-impl private::Output for Variant {}
-impl RowOutput for Variant {
-    type Value = ();
-    type Writer<'row, 'control: 'row> = VariantWriter<'row, 'control>;
-}
-
-impl Inputs for Variant {
-    type Bound<'batch> = Located<'batch, BoundByteSource<'batch>>;
-
-    fn validate(
-        types: &mut dyn Iterator<Item = &FunctionValueType>,
-        work: &mut CompileCheckpoints<'_>,
-    ) -> Result<InputStorage, KernelFailure> {
-        validate_input(types, work, |ty| byte_layout(ty, Domain::Variant).is_some())
-    }
-
-    fn bind<'batch>(
-        args: &mut Arguments<'batch>,
-        work: &RowWork<'_>,
-    ) -> Result<Self::Bound<'batch>, KernelFailure> {
-        work.charge(1)?;
-        bind_bytes(args, Domain::Variant)
-    }
-
-    fn read<'batch, 'row, 'control: 'row>(
-        bound: &'row Self::Bound<'batch>,
-        ordinal: usize,
-        row: usize,
-        work: &'row RowWork<'control>,
-    ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
-        work.charge(1)?;
-        let value = bound
-            .reader
-            .value(bound.at(ordinal, row))
-            .map_err(KernelFailure::from_domain)?;
-        work.charge(value.map_or(0, <[u8]>::len))?;
-        Ok(value)
-    }
-}
+nominal_bytes!(Variant, VariantWriter);
+nominal_bytes!(HyperLogLog, HyperLogLogWriter);
+nominal_bytes!(QDigestBigint, QDigestBigintWriter);
+nominal_bytes!(QDigestReal, QDigestRealWriter);
+nominal_bytes!(QDigestDouble, QDigestDoubleWriter);
+nominal_bytes!(TDigest, TDigestWriter);
+nominal_bytes!(SetDigest, SetDigestWriter);
 
 pub struct TextValue<'batch, 'work, 'control> {
     text: &'batch str,
@@ -550,9 +598,22 @@ impl PayloadPlan {
 
 pub struct TextWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct ByteWriter<'row, 'control>(ValueWriter<'row, 'control>);
-pub struct VariantWriter<'row, 'control>(ValueWriter<'row, 'control>);
 pub struct JsonWriter<'row, 'control>(ValueWriter<'row, 'control>);
 
+pub struct JsonPathWriter<'row, 'control>(ValueWriter<'row, 'control>);
+impl private::Output for super::JsonPath {}
+impl RowOutput for super::JsonPath {
+    type Value = ();
+    type Writer<'row, 'control: 'row> = JsonPathWriter<'row, 'control>;
+}
+impl JsonPathWriter<'_, '_> {
+    pub fn append(&mut self, path: crate::legacy_json_path::Path<'_>) -> Result<(), KernelFailure> {
+        let text = path.text();
+        self.0.write(text.len(), |row, grow, work| {
+            row.write_bytes(text.as_bytes(), grow, work)
+        })
+    }
+}
 impl private::Output for super::Json {}
 impl RowOutput for super::Json {
     type Value = ();
@@ -760,14 +821,6 @@ impl TextWriter<'_, '_> {
     }
 }
 
-impl VariantWriter<'_, '_> {
-    pub fn append(&mut self, segment: &[u8]) -> Result<(), KernelFailure> {
-        self.0.write(segment.len(), |row, grow, work| {
-            row.write_bytes(segment, grow, work)
-        })
-    }
-}
-
 impl ByteWriter<'_, '_> {
     pub fn append(&mut self, value: &[u8]) -> Result<(), KernelFailure> {
         self.0.write(value.len(), |row, grow, work| {
@@ -931,6 +984,111 @@ impl ByteBuffer {
     }
 }
 
+/// A transactional text child column for ordered evaluation. The parent
+/// appends its list offset only after the group has committed.
+pub struct NestedTextBuffer(ByteBuffer);
+
+fn with_row_work<T>(
+    checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    apply: impl FnOnce(&RowWork<'_>) -> Result<T, KernelFailure>,
+) -> Result<T, KernelFailure> {
+    // Temporarily lend the original clock, including its pending work and
+    // first refusal. The byte buffer already owns its allocation authority.
+    let placeholder = crate::EvaluationCheckpoints::new(checkpoints.control());
+    let work = RowWork {
+        checkpoints: std::cell::RefCell::new(std::mem::replace(checkpoints, placeholder)),
+        host: None,
+        operations: None,
+        pattern: None,
+    };
+    let result = apply(&work);
+    *checkpoints = work.checkpoints.into_inner();
+    result
+}
+
+impl NestedTextBuffer {
+    pub fn new(
+        layout: ByteLayout,
+        host: &std::sync::Arc<dyn crate::AggregateStateAllocator>,
+        control: &dyn crate::KernelEvaluationControl,
+    ) -> Result<Self, KernelFailure> {
+        if !matches!(layout, ByteLayout::Utf8 | ByteLayout::Utf8View) {
+            return Err(invalid("expected a text child layout"));
+        }
+        let work = RowWork {
+            checkpoints: std::cell::RefCell::new(crate::EvaluationCheckpoints::new(control)),
+            host: Some(host),
+            operations: None,
+            pattern: None,
+        };
+        ByteBuffer::nested(layout, &work).map(Self)
+    }
+
+    pub fn end_offset(&self) -> Result<i32, KernelFailure> {
+        i32::try_from(self.0.values.len()).map_err(|_| KernelFailure::ResourceExhausted)
+    }
+
+    pub fn begin(&mut self) -> Result<(), KernelFailure> {
+        self.0.begin()
+    }
+    pub fn commit(&mut self) -> Result<(), KernelFailure> {
+        self.0.commit()
+    }
+    pub fn rollback(
+        &mut self,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        with_row_work(checkpoints, |work| self.0.rollback(work))
+    }
+
+    pub fn append(
+        &mut self,
+        value: Option<&str>,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        with_row_work(checkpoints, |work| match value {
+            Some(value) => self.write(work, |writer| writer.append(value)),
+            None => self.0.null(work),
+        })
+    }
+
+    fn write(
+        &mut self,
+        work: &RowWork<'_>,
+        write: impl FnOnce(&mut TextWriter<'_, '_>) -> Result<(), KernelFailure>,
+    ) -> Result<(), KernelFailure> {
+        self.0
+            .text(work, |writer| Ok(write(writer)?))
+            .map_err(|failure| match failure {
+                RowFailure::Call(error) => error,
+                RowFailure::Data(_) => {
+                    invalid("writing a checked text region cannot raise a row error")
+                }
+            })
+    }
+
+    pub fn borrow(
+        &mut self,
+        cell: crate::RegexpText<'_>,
+        range: Range<usize>,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<(), KernelFailure> {
+        with_row_work(checkpoints, |work| {
+            let text = TextValue::get(cell.values, cell.row, work)?
+                .ok_or_else(|| invalid("selected text cell is null"))?;
+            let region = text.region(range)?;
+            self.write(work, |writer| writer.borrow(region))
+        })
+    }
+
+    pub fn finish(
+        self,
+        checkpoints: &mut crate::EvaluationCheckpoints<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        with_row_work(checkpoints, |work| self.0.finish(work))
+    }
+}
+
 macro_rules! child_writer {
     ($name:ident,$writer:ident) => {
         impl ByteBuffer {
@@ -1040,11 +1198,11 @@ macro_rules! byte_output {
                     });
                     let result = run.invoke(work, &mut writer);
                     let $writer(transaction) = writer;
-                    if matches!(Domain::$domain, Domain::Json)
+                    if matches!(Domain::$domain, Domain::Json | Domain::JsonPath)
                         && matches!(result, Ok(RowResult::Value(())))
                         && transaction.written == 0
                     {
-                        return Err(invalid("JSON output is missing its encoded frame"));
+                        return Err(invalid("JSON or path output is missing its value"));
                     }
                     complete(transaction, result, ordinal, &mut output.offset)?
                 };
@@ -1068,7 +1226,14 @@ macro_rules! byte_output {
 byte_output!(Text, TextWriter, Text);
 byte_output!(Bytes, ByteWriter, Binary);
 byte_output!(Variant, VariantWriter, Variant);
+byte_output!(HyperLogLog, HyperLogLogWriter, HyperLogLog);
+byte_output!(QDigestBigint, QDigestBigintWriter, QDigestBigint);
+byte_output!(QDigestReal, QDigestRealWriter, QDigestReal);
+byte_output!(QDigestDouble, QDigestDoubleWriter, QDigestDouble);
+byte_output!(TDigest, TDigestWriter, TDigest);
+byte_output!(SetDigest, SetDigestWriter, SetDigest);
 byte_output!(super::Json, JsonWriter, Json);
+byte_output!(super::JsonPath, JsonPathWriter, JsonPath);
 
 #[cfg(test)]
 mod tests {

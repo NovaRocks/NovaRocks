@@ -42,7 +42,7 @@ pub(super) fn contribute(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
     for name in ["rand", "random"] {
-        let profile = Profile::new(name, "rand-profile-v1")?;
+        let profile = Profile::new(name)?;
         macro_rules! bounded {
             ($ty:ident,$arrow:ty) => {
                 profile.overload(

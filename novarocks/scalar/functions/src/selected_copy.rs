@@ -18,10 +18,8 @@
 //! Shared format/extent author for Arrow constant broadcasts and selected copies.
 //! Representability checks do not authorize allocations or mint memory grants.
 
-#[path = "selected_copy/zip.rs"]
 mod zip;
 
-#[path = "selected_copy/take_host.rs"]
 mod take_host;
 pub use take_host::{
     CopyIndexView, CopyIndices, CopyOperationError, CopyOperationFacts, RetainedTakeResult,
@@ -32,13 +30,11 @@ mod byte_view_projection;
 pub use byte_view_projection::{
     ByteCopyValue, copy_owned_byte_rows_in, copy_single_utf8_view_in, selected_utf8_offsets_as_view,
 };
-pub(crate) use byte_view_projection::{
+pub use byte_view_projection::{
     ByteViewOutputCharge, byte_view_write_failure, observe_byte_view_work,
 };
-#[path = "selected_copy/fixed_binary.rs"]
 mod fixed_binary;
 pub use fixed_binary::preflight_fixed_binary_constructor_extent;
-#[path = "selected_copy/construction.rs"]
 mod construction;
 pub(crate) use construction::preflight_null_extent;
 pub use construction::{
@@ -49,17 +45,15 @@ pub use construction::{
     preflight_interleave_construction, preflight_interleave_for_layout_construction,
     preflight_null_arrow_structure_observed, preflight_null_construction,
     preflight_null_structure_construction, preflight_null_structure_construction_observed,
-    preflight_primitive_vec_adoption_construction,
-    preflight_primitive_vec_adoption_construction_observed, preflight_uint64_indices_construction,
     values_copy_kind_for_layout_observed, values_copy_kind_observed,
 };
-#[path = "selected_copy/copy_buffer_peak.rs"]
-mod copy_buffer_peak;
+#[cfg(test)]
+mod builder_custody_tests;
 #[path = "selected_copy/list_output.rs"]
 mod list_output;
-pub(crate) use list_output::{
-    array_from_segments, array_from_segments_in, empty_array_in, list_from_segments_in,
-    map_from_struct_children_in,
+pub(crate) use list_output::array_from_segments;
+pub use list_output::{
+    array_from_segments_in, empty_array_in, list_from_segments_in, map_from_struct_children_in,
 };
 #[path = "selected_copy/slice_host.rs"]
 mod slice_host;
@@ -67,7 +61,6 @@ pub use slice_host::{RetainedSliceResult, slice_copy_in};
 #[path = "selected_copy/concat_host.rs"]
 mod concat_host;
 pub use concat_host::{RetainedConcatResult, concat_copy_in};
-#[path = "selected_copy/concat_structure.rs"]
 mod concat_structure;
 pub use concat_structure::{
     ConcatStructureFailure, flat_concat_preflight_scratch_upper,
@@ -88,13 +81,10 @@ pub use root_scratch_host::{
     TakeRootScratchFacts, preflight_take_child_tables_in, preflight_take_root_scratch_in,
 };
 
-#[path = "selected_copy/child_scratch.rs"]
 mod child_scratch;
 use child_scratch::ChildScratchVec;
 
-#[path = "selected_copy/concat_diagnostic.rs"]
 mod concat_diagnostic;
-#[path = "selected_copy/copy_diagnostic.rs"]
 mod copy_diagnostic;
 pub use copy_diagnostic::OriginalCopyData;
 
@@ -109,7 +99,6 @@ use arrow_data::ArrayData;
 use arrow_schema::{DataType, UnionMode};
 use std::ops::Range;
 
-#[path = "selected_copy/extent_failure.rs"]
 mod extent_failure;
 pub use extent_failure::CopyExtentFailure;
 pub(crate) use extent_failure::CopyLayout;
@@ -320,7 +309,7 @@ pub(crate) fn checked_list_geometry(rows: usize, arity: usize) -> Result<(), Ker
     Ok(())
 }
 
-pub(crate) fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
+pub fn checked_utf8_output_offset(bytes: usize) -> Result<i32, KernelFailure> {
     limit(bytes, offset_max(false), CopyLayout::Byte32).map_err(CopyError::into_kernel)?;
     Ok(bytes as i32)
 }
@@ -998,12 +987,8 @@ fn visit<E: From<CopyError>>(
                         ))
                 })?;
                 let selection = full_child_selection(&children, work)?;
-                if let Some(invoice) = work.3.as_deref_mut() {
-                    invoice.original_dictionary_merge_scratch(&children, key, sources)?;
-                }
-                // Original merge/interleave produces at most the full values
-                // domain; original fallback concatenates that domain. No key or
-                // equality decoder and no Mutable dictionary cardinality gate.
+                // Visit the actual value arrays. The dictionary merge strategy
+                // and its lookup tables belong to Arrow.
                 visit(&children, &selection, mode, work)?;
             } else if rows == 0 && mode.is_take() && work.3.is_some() {
                 // ArrayData::new_empty creates an empty values child, instead
@@ -1171,20 +1156,6 @@ fn visit<E: From<CopyError>>(
                 // ids or children. Do not turn it into a preflight refusal.
                 return Ok(());
             }
-            if let Some(invoice) = work.3.as_deref_mut() {
-                if mode.is_raw_take() && raw_nulls != 0 {
-                    invoice.original_nullable_union_scratch(
-                        fields.len(),
-                        rows,
-                        mode,
-                        *union_mode,
-                    )?;
-                } else if mode == CopyMode::Extend && selection.nulls != 0 {
-                    // extend_nulls creates one temporary Vec<i8> per call;
-                    // total null slots bound their summed requests.
-                    invoice.original_union_padding_scratch(selection.nulls)?;
-                }
-            }
             let padding_child = fields.iter().position(|(_, field)| field.is_nullable());
             if *union_mode == UnionMode::Sparse {
                 for (id, _) in fields.iter() {
@@ -1257,9 +1228,6 @@ fn visit<E: From<CopyError>>(
                                     Err(cause) => return Err(original_projection_failure(cause)),
                                 };
                                 invoice.original_null_scratch_metadata(metadata)?;
-                                if matches!(children[0].data_type(), DataType::Union(..)) {
-                                    invoice.original_union_validation_scratch()?;
-                                }
                                 work.3 = Some(invoice);
                             }
                         } else {
@@ -1839,9 +1807,8 @@ pub fn preflight_original_take(
     work.boundary()
 }
 
-/// Observe the original take's source metadata, exact recursive scratch and
-/// locked copy invoice. The caller retains its original source/index lifetime;
-/// this borrowed port neither allocates the output nor authorizes memory.
+/// Observe source metadata, recursive scratch and the requested copy.
+/// The caller keeps the source and indices alive and funds the output.
 pub fn preflight_take_construction<H>(
     array: &dyn Array,
     indices: CopyIndexView<'_>,
@@ -2469,10 +2436,6 @@ pub fn preflight_extend_multi_structure_construction<H>(
     Ok(facts)
 }
 
-#[cfg(test)]
-#[path = "selected_copy/preflight_extend_multi_tests.rs"]
-mod preflight_extend_multi_tests;
-
 // Arrow's MutableBuffer rounds bitmap reservations to 64-byte alignment.
 // This is a format/layout check, not an allocation grant or byte invoice.
 pub fn fixed_interleave_extent(ty: &DataType, rows: usize) -> Result<(), CopyError> {
@@ -2520,7 +2483,7 @@ pub fn guarded_interleave_extent(ty: &DataType, rows: usize) -> Result<(), CopyE
     interleave_bitmap_extent(rows)
 }
 
-pub(crate) fn byte_interleave_payload_extent(total: usize, large: bool) -> Result<(), CopyError> {
+pub fn byte_interleave_payload_extent(total: usize, large: bool) -> Result<(), CopyError> {
     limit(total, offset_max(large), CopyLayout::bytes(large))?;
     buffer_extent(total, 1)
 }
@@ -2679,182 +2642,4 @@ pub fn preflight_fixed_interleave(
     }
     work.boundary()?;
     result
-}
-
-#[cfg(test)]
-#[path = "selected_copy/preflight_interleave_tests.rs"]
-mod preflight_interleave_tests;
-
-#[cfg(test)]
-#[path = "selected_copy/preflight_byte_interleave_tests.rs"]
-mod preflight_byte_interleave_tests;
-
-#[cfg(test)]
-mod broadcast_tests {
-    use super::*;
-    use arrow_array::{Int64Array, StringArray};
-    use arrow_schema::Field;
-    use std::sync::Arc;
-
-    pub(super) fn failures() -> [KernelFailure; 7] {
-        use crate::KernelDiagnostic;
-        [
-            KernelFailure::Cancelled,
-            KernelFailure::DeadlineExceeded,
-            KernelFailure::ResourceExhausted,
-            KernelFailure::InvalidProgram(KernelDiagnostic::new("original invalid")),
-            KernelFailure::Internal(KernelDiagnostic::new("original internal")),
-            KernelFailure::Operational(KernelDiagnostic::new("original operational")),
-            KernelFailure::InstanceFailed,
-        ]
-    }
-
-    #[test]
-    fn broadcast_preflight_uses_actual_nonzero_source_ordinal_and_format_extent() {
-        let input = StringArray::from(vec![Some("unused"), None, Some("selected")]);
-        for rows in [0, 1, 320] {
-            preflight_broadcast(&input, 2, rows, |_| Ok(())).unwrap();
-            preflight_broadcast(&input, 1, rows, |_| Ok(())).unwrap();
-        }
-        assert!(matches!(
-            preflight_broadcast(&input, 3, 0, |_| Ok(())),
-            Err(CopyError::Invalid(_))
-        ));
-        let input = Int64Array::from(vec![Some(8)]);
-        assert!(matches!(
-            preflight_broadcast(&input, 0, usize::MAX, |_| Ok(())),
-            Err(CopyError::Extent(_))
-        ));
-    }
-
-    #[test]
-    fn broadcast_preflight_every_original_control_refusal_keeps_actual_child_graph_prefix() {
-        let fields = (0..320)
-            .map(|i| Arc::new(Field::new(format!("child-{i}"), DataType::Int64, false)))
-            .collect::<Vec<_>>();
-        let arrays = (0..320)
-            .map(|i| Arc::new(Int64Array::from(vec![i as i64, -(i as i64)])) as ArrayRef)
-            .collect();
-        let source = StructArray::try_new(fields.into(), arrays, None).unwrap();
-        let mut trace = Vec::new();
-        preflight_broadcast(&source, 1, 320, |boundary| {
-            trace.push(boundary);
-            Ok(())
-        })
-        .unwrap();
-        assert_eq!(trace.first(), Some(&true));
-        assert_eq!(trace.last(), Some(&true));
-        assert!(trace.iter().filter(|boundary| !**boundary).count() > 256);
-        for at in 0..trace.len() {
-            for cause in failures() {
-                let mut actual = Vec::new();
-                let result = preflight_broadcast(&source, 1, 320, |boundary| {
-                    actual.push(boundary);
-                    if actual.len() - 1 == at {
-                        Err(cause.clone())
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert!(matches!(result, Err(CopyError::Control(ref error)) if error == &cause));
-                assert_eq!(actual, trace[..=at]);
-            }
-        }
-    }
-
-    #[test]
-    fn broadcast_preflight_ordinary_error_tail_can_refuse_without_losing_primary_control() {
-        let source = Int64Array::from(vec![Some(4)]);
-        let mut baseline = Vec::new();
-        assert!(matches!(
-            preflight_broadcast(&source, 2, 3, |boundary| {
-                baseline.push(boundary);
-                Ok(())
-            }),
-            Err(CopyError::Invalid(_))
-        ));
-        assert_eq!(baseline, vec![true, true]);
-        for at in 0..baseline.len() {
-            for cause in failures() {
-                let mut actual = Vec::new();
-                let result = preflight_broadcast(&source, 2, 3, |boundary| {
-                    actual.push(boundary);
-                    if actual.len() - 1 == at {
-                        Err(cause.clone())
-                    } else {
-                        Ok(())
-                    }
-                });
-                assert!(matches!(result, Err(CopyError::Control(ref error)) if error == &cause));
-                assert_eq!(actual, baseline[..=at]);
-            }
-        }
-    }
-}
-
-#[cfg(test)]
-#[path = "selected_copy/preflight_take_tests.rs"]
-mod preflight_take_tests;
-
-#[cfg(test)]
-mod extend_tests {
-    use super::*;
-    use arrow_array::Int64Array;
-    use arrow_schema::{Field, UnionFields};
-    use std::sync::Arc;
-
-    #[test]
-    fn dense_union_extend_bounds_first_child_null_padding_and_nested_fixed_list() {
-        let fields = UnionFields::try_new(
-            [7, 3],
-            [
-                Arc::new(Field::new("first", DataType::Int64, true)),
-                Arc::new(Field::new("second", DataType::Int64, true)),
-            ],
-        )
-        .unwrap();
-        let source = UnionArray::try_new(
-            fields,
-            vec![7_i8, 3].into(),
-            Some(vec![0_i32, 0].into()),
-            vec![
-                Arc::new(Int64Array::from(vec![Some(11)])) as ArrayRef,
-                Arc::new(Int64Array::from(vec![Some(22)])) as ArrayRef,
-            ],
-        )
-        .unwrap();
-        let maximum = i32::MAX as usize;
-        // No large output is allocated: these exercise the numeric preflight
-        // against two actual source rows and the library's declared child order.
-        preflight_extend(&source, 0, 1, maximum - 1, maximum, |_| Ok(())).unwrap();
-        assert!(matches!(
-            preflight_extend(&source, 0, 1, maximum, maximum + 1, |_| Ok(())),
-            Err(CopyError::Extent(_))
-        ));
-        preflight_extend(&source, 1, 1, maximum, maximum + 1, |_| Ok(())).unwrap();
-        let nested = FixedSizeListArray::try_new(
-            Arc::new(Field::new("item", source.data_type().clone(), true)),
-            2,
-            Arc::new(source),
-            None,
-        )
-        .unwrap();
-        let exact = (maximum - 1) / 2;
-        preflight_extend(&nested, 0, 1, exact, exact + 1, |_| Ok(())).unwrap();
-        assert!(matches!(
-            preflight_extend(&nested, 0, 1, exact + 1, exact + 2, |_| Ok(())),
-            Err(CopyError::Extent(_))
-        ));
-        for cause in super::broadcast_tests::failures() {
-            let mut calls = 0;
-            assert!(matches!(
-                preflight_extend(&nested, 0, 1, exact + 1, exact + 2, |_| {
-                    calls += 1;
-                    Err(cause.clone())
-                }),
-                Err(CopyError::Control(actual)) if actual == cause
-            ));
-            assert_eq!(calls, 1);
-        }
-    }
 }

@@ -17,7 +17,9 @@
 
 //! Child-reference probes forward every actual block and opaque reservation
 //! to the production expression host. Ledger storage is test diagnostics only.
-use super::MemTracker;
+
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
 use arrow::array::{
     Array, ArrayRef, FixedSizeListArray, Int16Array, Int32Array, Int64Array, ListArray, MapArray,
@@ -50,13 +52,13 @@ enum Event {
 }
 struct Host {
     inner: Arc<dyn AggregateStateAllocator>,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     events: Mutex<Vec<Event>>,
     allocations: Mutex<usize>,
     refusal: Option<(usize, KernelFailure)>,
 }
 impl Host {
-    fn new(tracker: Arc<MemTracker>, refusal: Option<(usize, KernelFailure)>) -> Arc<Self> {
+    fn new(tracker: Arc<LayoutProbe>, refusal: Option<(usize, KernelFailure)>) -> Arc<Self> {
         Arc::new(Self {
             inner: expression_allocation_host(Arc::clone(&tracker)),
             tracker,
@@ -127,12 +129,12 @@ impl OpaqueAllocationHost for Host {
     }
 }
 struct Control {
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     trace: Mutex<Vec<(u32, i64)>>,
     refusal: Option<(usize, KernelFailure)>,
 }
 impl Control {
-    fn new(tracker: Arc<MemTracker>, refusal: Option<(usize, KernelFailure)>) -> Self {
+    fn new(tracker: Arc<LayoutProbe>, refusal: Option<(usize, KernelFailure)>) -> Self {
         Self {
             tracker,
             trace: Mutex::new(Vec::new()),
@@ -172,9 +174,8 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn tracker() -> Arc<MemTracker> {
-    let root = MemTracker::new_root("child-table-test-parent");
-    MemTracker::new_child("child-table-test-child", &root)
+fn tracker() -> Arc<LayoutProbe> {
+    LayoutProbe::new("child-table-test-child")
 }
 fn nested() -> ArrayRef {
     let mut array: ArrayRef = Arc::new(Int32Array::from(vec![Some(7), None, Some(9)]));
@@ -359,7 +360,7 @@ fn by_copy_child_scratch_host_actual_tracker_capacity_refusal_rolls_back() {
     let required_peak = tr.peak();
     assert!(required_peak > 1);
     let tr = tracker();
-    tr.install_limit_once(required_peak - 1).unwrap();
+    tr.reject_above(required_peak - 1);
     let host = Host::new(tr.clone(), None);
     let control = Control::new(tr, None);
     let Err(CopyError::Control(refusal)) = evaluate(array.as_ref(), &indices, &host, &control)

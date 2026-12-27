@@ -33,10 +33,10 @@ pub(crate) mod workload_progress;
 use workload_progress::CoordinatorWorkloadDeadlineSupervisor;
 
 use crate::query_execution::internal_result_cpu::InternalResultCpu;
-use novarocks_attempt::config::CoordinationBudgets;
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
-use novarocks_native_adapter::role_stop::RoleStop;
+use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
+use novarocks_node_management::role_stop::RoleStop;
 use novarocks_query::api::QueryExecutionClient;
+use novarocks_query::cancellation::deadlines::StatementService;
 #[cfg(test)]
 use novarocks_query::coordination::LogicalExecutionRowsConfig;
 use novarocks_query::coordination::{
@@ -46,10 +46,7 @@ use novarocks_query::coordination::{
 #[cfg(test)]
 use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
 use novarocks_query::cpu::{CoordinatorCpuExecutorOwner, DispatchExecutor, DispatchExecutorOwner};
-use novarocks_workload_control::{
-    CancellationReason, RootAdmissionHandle, WorkloadConfig, WorkloadControl,
-    WorkloadObservationHandle, WorkloadShutdownError,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
 
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_attempt::config::TaskUpdateRetryPolicy;
@@ -57,17 +54,9 @@ use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_connector_api::connector::ConnectorControlRoleBindingFactory;
 use novarocks_execution_types::QueryProcessNamespace;
 use novarocks_rpc_trust::{RpcProcessIdentity, RpcTrust};
-use novarocks_state_store::{StateStore, StateStoreProviderId};
-use novarocks_state_store_runtime::{
-    PreparedStateStoreHost, StateStoreHost, StateStoreHostInput, StateStoreProviderRegistry,
-    StateStoreRunPolicy, validate_persistent_state_families,
-};
 
 use crate::catalog_prune::{CatalogPruneConfig, CoordinatorCatalogPruneService};
-use crate::control_runtime::{
-    CoordinatorAttemptRuntime, CoordinatorControlRuntime, CoordinatorControlRuntimeConfig,
-    CoordinatorShutdownError, membership::MembershipShutdownError,
-};
+use crate::coordination::install::Process as ExecutionProcess;
 use crate::query_execution::backend_execution_adapter::{
     CoordinatorBackendLogicalExecutionLauncher, CoordinatorBackendLogicalExecutionRuntime,
     CoordinatorLogicalExecutionBackendPort,
@@ -76,8 +65,8 @@ use crate::query_execution::lifecycle_diagnostics::{
     CoordinatorLifecycleDiagnostics, QueryLifecycleConvergenceReader,
 };
 use crate::query_execution::logical_execution::LogicalExecutionLauncher;
+use crate::query_reaper::QueryReaper;
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::topology::{ClusterWorkerOpenConfig, ClusterWorkerService};
 use crate::workload_lifecycle::{
     CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
     CoordinatorServingLifecycle, CoordinatorServingSnapshotReader,
@@ -88,19 +77,14 @@ use novarocks_catalog::{
     CatalogApplicationService, CatalogDesiredStateSnapshot, CatalogDesiredStateSource,
     CatalogDesiredStateSourceInput, CatalogDesiredStateSourceMode, CatalogMaterializationConfig,
 };
-use novarocks_mv::state_store_repository::StateStoreMvRepository;
-use novarocks_native_adapter::CoordinatorRpcTransport;
+use novarocks_coordination::topology::{ClusterWorkerOpenConfig, CoordinatorNodeManager};
+use novarocks_rpc_trust::RpcClientTransport;
 
-const STATE_STORE_OPEN_TIMEOUT: Duration = Duration::from_secs(5);
-const STATE_STORE_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
+const HOST_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(5);
 #[cfg(test)]
 const DEFAULT_COORDINATOR_CPU_WORKER_COUNT: NonZeroUsize = NonZeroUsize::new(2).unwrap();
 #[cfg(test)]
 const DEFAULT_RESULT_DELIVERY_CAPACITY: NonZeroUsize = NonZeroUsize::new(32).unwrap();
-#[cfg(test)]
-const DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY: NonZeroUsize =
-    NonZeroUsize::new(16).unwrap();
-#[cfg(test)]
 #[cfg(test)]
 fn test_rpc_trust() -> Arc<RpcTrust> {
     use novarocks_rpc_trust::{
@@ -121,10 +105,7 @@ fn test_rpc_trust() -> Arc<RpcTrust> {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CoordinatorApplicationErrorKind {
     DeploymentSource,
-    StateFamilyRegistration,
-    StateStoreHost,
     ViewServiceOpen,
-    MvServiceOpen,
     StatisticsApplicationServiceOpen,
     CatalogApplicationServiceOpen,
     ConnectorControlHost,
@@ -149,9 +130,6 @@ impl fmt::Debug for RootObservationIoSource {
 pub struct CoordinatorApplicationError {
     kind: CoordinatorApplicationErrorKind,
     message: String,
-    original: Option<novarocks_state_store::StateStoreExecutionFailure>,
-    original_cleanup: Option<novarocks_state_store::StateStoreExecutionFailure>,
-    original_membership_exit: Option<Arc<MembershipShutdownError>>,
 
     #[cfg(novarocks_dev_controls)]
     root_observation_io: Option<Box<RootObservationIoSource>>,
@@ -162,50 +140,13 @@ impl CoordinatorApplicationError {
         Self {
             kind,
             message: error.to_string(),
-            original: None,
-            original_cleanup: None,
-            original_membership_exit: None,
 
             #[cfg(novarocks_dev_controls)]
             root_observation_io: None,
         }
     }
 
-    fn original_state_store(cause: novarocks_state_store::StateStoreExecutionFailure) -> Self {
-        let mut error = Self::new(
-            CoordinatorApplicationErrorKind::StateStoreHost,
-            cause.detail(),
-        );
-        error.original = Some(cause);
-        error
-    }
-    fn state_store(error: novarocks_state_store_runtime::StateStoreHostError) -> Self {
-        let cause = error.original_failure().cloned();
-        let mut result = Self::new(CoordinatorApplicationErrorKind::StateStoreHost, error);
-        result.original = cause;
-        result
-    }
-    pub fn original_state_store_failure(
-        &self,
-    ) -> Option<&novarocks_state_store::StateStoreExecutionFailure> {
-        self.original.as_ref()
-    }
-
-    fn preserve_original_cleanup(&mut self, cleanup: &Self) {
-        if self.original_membership_exit.is_none() {
-            self.original_membership_exit = cleanup.original_membership_exit.clone();
-        }
-        if self.original.is_none() {
-            self.original = cleanup.original.clone();
-        } else if self.original_cleanup.is_none() {
-            self.original_cleanup = cleanup
-                .original
-                .clone()
-                .or_else(|| cleanup.original_cleanup.clone());
-        }
-    }
     pub fn with_application_cleanup(mut self, cleanup: Self) -> Self {
-        self.preserve_original_cleanup(&cleanup);
         self.message
             .push_str(&format!("; cleanup failed: {cleanup}"));
         self
@@ -224,7 +165,6 @@ impl CoordinatorApplicationError {
     }
     #[cfg(novarocks_dev_controls)]
     pub fn with_role_cleanup(mut self, cleanup: Self) -> Self {
-        self.preserve_original_cleanup(&cleanup);
         self.message
             .push_str(&format!("; cleanup failed: {cleanup}"));
         #[cfg(novarocks_dev_controls)]
@@ -257,12 +197,6 @@ impl fmt::Display for CoordinatorApplicationError {
 
 impl std::error::Error for CoordinatorApplicationError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        if let Some(cause) = self.original.as_ref().or(self.original_cleanup.as_ref()) {
-            return Some(cause);
-        }
-        if let Some(cause) = &self.original_membership_exit {
-            return Some(cause.as_ref());
-        }
         #[cfg(novarocks_dev_controls)]
         if let Some(error) = &self.root_observation_io {
             return Some(&error.0);
@@ -276,7 +210,7 @@ impl std::error::Error for CoordinatorApplicationError {
 ///
 /// Keeping all process owners here makes startup and shutdown ownership
 /// concrete: services may clone only the narrow capabilities below, never the
-/// supervisor, Registry, workload control, or decode join handles.
+/// supervisor, Registry, statement service, or decode join handles.
 // Design: ADR-0147 (docs/adr/ADR-0147-process-local-work-governance-separates-responsibility-and-resources.md)
 struct CoordinatorExecutionRuntimeOwner {
     #[cfg(novarocks_dev_controls)]
@@ -284,16 +218,15 @@ struct CoordinatorExecutionRuntimeOwner {
     clock: Arc<dyn novarocks_coordination_types::MonotonicClock>,
     #[expect(
         dead_code,
-        reason = "Retains the process runtime's installed original executor and Provider CPU capabilities at their original owner Drop boundary."
+        reason = "Retains the process runtime's installed original executor and Connector CPU capabilities at their original owner Drop boundary."
     )]
     connector_blocking_io: ConnectorBlockingIoSupervisor,
     supervisor: LogicalExecutionSupervisor,
     logical_execution_client: QueryExecutionClient,
     lifecycle_diagnostics: Arc<CoordinatorLifecycleDiagnostics>,
-    workload: Option<WorkloadControl>,
+    statements: StatementService,
+    supervision_joined: bool,
     deadline_supervisor: CoordinatorWorkloadDeadlineSupervisor,
-    root_admission: RootAdmissionHandle,
-    workload_observation: WorkloadObservationHandle,
     dispatcher: DispatchExecutorOwner,
     cpu: CoordinatorCpuExecutorOwner,
     /// The original strong pool capability outlives the worker owner.
@@ -302,7 +235,7 @@ struct CoordinatorExecutionRuntimeOwner {
     /// Statements take windows through admission; closing deliveries take
     /// their separate positions here.
     #[allow(dead_code, reason = "closing deliveries acquire through this handle")]
-    result_capacity: novarocks_workload_control::ResultCapacityHandle,
+    result_capacity: novarocks_query_results::QueryResults,
     terminal_error: Option<String>,
     shutdown_complete: bool,
     statement_control_installed: bool,
@@ -316,21 +249,24 @@ struct CoordinatorExecutionRuntimeOwner {
 /// the immutable role-product graph, never by the lifecycle Host.
 #[derive(Clone, Copy)]
 struct CoordinatorQueryRuntimeConfig {
-    runtime_filter_worker_count: NonZeroUsize,
     task_update_retry_policy: TaskUpdateRetryPolicy,
     split_initial_wait_cap: Duration,
-    coordination_budgets: CoordinationBudgets,
 }
 
 impl CoordinatorExecutionRuntimeOwner {
     fn try_new(
         runtime: Handle,
+        coordination: &novarocks_coordination_runtime::CoordinationExecutor,
         connector_blocking_io: ConnectorBlockingIoSupervisor,
         coordinator_process_id: CoordinatorProcessId,
-        supervisor_config: LogicalExecutionSupervisorConfig,
-        workload_config: WorkloadConfig,
-        capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
+        logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
     ) -> Result<Self, CoordinatorApplicationError> {
+        let CoordinatorLogicalExecutionRuntimeConfig {
+            supervisor: supervisor_config,
+            workload: workload_config,
+            capacity_profile,
+            resource_groups,
+        } = logical_runtime;
         let cpu_config = capacity_profile.inputs().cpu_capacity();
         capacity_profile
             .validate_pool_declarations(&workload_config, cpu_config)
@@ -340,14 +276,17 @@ impl CoordinatorExecutionRuntimeOwner {
                     error,
                 )
             })?;
-        let mut workload =
-            WorkloadControl::try_new_counted(workload_config.clone()).map_err(|error| {
+        let (dispatch, notifications) = CoordinatorWorkloadDeadlineSupervisor::channel();
+        let mut statements = match resource_groups {
+            Some(manager) => StatementService::with_manager(manager, dispatch),
+            None => StatementService::new(workload_config.clone(), dispatch).map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::WorkloadControlOpen,
                     error,
                 )
-            })?;
-        let result_capacity = workload.owner.result_handles();
+            })?,
+        };
+        let result_capacity = statements.results.clone();
         let dispatcher = DispatchExecutorOwner::new();
         let mut cpu = CoordinatorCpuExecutorOwner::try_new(cpu_config).map_err(|error| {
             CoordinatorApplicationError::new(
@@ -356,7 +295,7 @@ impl CoordinatorExecutionRuntimeOwner {
             )
         })?;
         let internal_result_cpu_runtime =
-            InternalResultCpu::bind_for_composition(&mut cpu, &mut workload.owner).map_err(
+            InternalResultCpu::bind_for_composition(&mut cpu, &mut statements).map_err(
                 |error| {
                     CoordinatorApplicationError::new(
                         CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
@@ -365,7 +304,7 @@ impl CoordinatorExecutionRuntimeOwner {
                 },
             )?;
         connector_blocking_io
-            .install_provider_creator_cpu(internal_result_cpu_runtime.clone())
+            .install_connector_creator_cpu(internal_result_cpu_runtime.clone())
             .map_err(|error| {
                 CoordinatorApplicationError::new(
                     CoordinatorApplicationErrorKind::CoordinatorCpuOpen,
@@ -394,28 +333,22 @@ impl CoordinatorExecutionRuntimeOwner {
         let lifecycle_diagnostics = Arc::new(CoordinatorLifecycleDiagnostics::default());
         let clock: Arc<dyn novarocks_coordination_types::MonotonicClock> =
             Arc::new(novarocks_query::coordination::ProcessMonotonicClock::new());
-        let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::try_with_clock(
-            &mut workload.owner,
-            0,
+        let (supervisor, logical_execution_client) = LogicalExecutionSupervisor::with_clock(
             // Preserve the existing cooperative yield interval for the logical
             // supervisor. It bounds work per turn only.
             NonZeroUsize::new(7).unwrap(),
             runtime.clone(),
+            dispatcher.executor(),
             Arc::new(CoordinatorLogicalExecutionBackendPort),
             namespace,
             coordinator_process_id,
             supervisor_config,
             Arc::clone(&clock),
-        )
-        .map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::WorkloadControlOpen,
-                error,
-            )
-        })?;
+        );
         let deadline_supervisor = CoordinatorWorkloadDeadlineSupervisor::start(
-            &runtime,
-            workload.owner.deadline_expiry_handle(),
+            coordination,
+            statements.clone(),
+            notifications,
         );
         Ok(Self {
             #[cfg(novarocks_dev_controls)]
@@ -425,10 +358,10 @@ impl CoordinatorExecutionRuntimeOwner {
             supervisor,
             logical_execution_client,
             lifecycle_diagnostics,
-            workload: Some(workload.owner),
+            statements,
+            supervision_joined: false,
             deadline_supervisor,
-            root_admission: workload.root_admission,
-            workload_observation: workload.observation,
+
             dispatcher,
             cpu,
             _retained_internal_result_cpu_runtime: internal_result_cpu_runtime,
@@ -439,36 +372,17 @@ impl CoordinatorExecutionRuntimeOwner {
         })
     }
 
-    fn mark_ready(&self) -> Result<(), novarocks_workload_control::WorkError> {
-        if self.deadline_supervisor.has_exited()
-            || self.supervisor.service_has_exited()
-            || self.supervisor.process_failure().is_some()
-        {
+    fn mark_ready(&self) -> Result<(), novarocks_query::statement_error::StatementError> {
+        if self.deadline_supervisor.has_exited() || self.supervisor.service_has_exited() {
             self.close_admission();
-            return Err(novarocks_workload_control::WorkError::Closed);
+            return Err(novarocks_query::statement_error::StatementError::Closed);
         }
-        self.workload
-            .as_ref()
-            .expect("workload owner exists until execution runtime shutdown")
-            .mark_ready()
-    }
-
-    fn close_root_admission(&self) {
-        if let Some(workload) = self.workload.as_ref() {
-            workload.close_root_admission();
-        }
+        self.statements.admission.open();
+        Ok(())
     }
 
     fn close_admission(&self) {
-        if let Some(workload) = self.workload.as_ref() {
-            workload.close_admission();
-        }
-    }
-
-    fn cancel_active_roots_at_drain_deadline(&self) -> usize {
-        self.workload.as_ref().map_or(0, |workload| {
-            workload.cancel_active_roots(CancellationReason::CoordinatorDrainDeadlineExceeded)
-        })
+        self.statements.admission.close();
     }
 
     async fn drain_workload_until(&mut self, deadline: Instant) -> Result<(), String> {
@@ -477,9 +391,7 @@ impl CoordinatorExecutionRuntimeOwner {
             return Ok(());
         }
 
-        // Once the same WC has actually drained, later executor-join retries
-        // must not classify the already requested service stop as a failure.
-        if self.workload.is_some() {
+        if !self.supervision_joined {
             let mut registry_errors = 0;
             loop {
                 trace_shutdown_stage("logical_supervisor_join_started");
@@ -522,14 +434,14 @@ impl CoordinatorExecutionRuntimeOwner {
                 }
             }
 
-            trace_shutdown_stage("workload_control_join_started");
-            self.shutdown_workload_until(deadline).await?;
-            trace_shutdown_stage("workload_control_joined");
+            self.supervision_joined = true;
         }
         trace_shutdown_stage("deadline_service_join_started");
-        self.deadline_supervisor
-            .shutdown_after_workload_drained()
+        tokio::time::timeout_at(deadline.into(), self.deadline_supervisor.shutdown())
             .await
+            .map_err(|_| {
+                "coordinator statement notification shutdown deadline exceeded".to_string()
+            })?
             .map_err(|_| "coordinator deadline service failed before actual join".to_string())?;
         trace_shutdown_stage("deadline_service_joined");
 
@@ -562,7 +474,6 @@ impl CoordinatorExecutionRuntimeOwner {
         self.supervisor.abandon_for_process_exit();
         self.dispatcher.request_shutdown_for_process_exit();
         self.cpu.request_shutdown_for_process_exit();
-        self.workload.take();
         self.shutdown_complete = true;
     }
 
@@ -576,81 +487,12 @@ impl CoordinatorExecutionRuntimeOwner {
         }
     }
 
-    async fn shutdown_workload_until(&mut self, deadline: Instant) -> Result<(), String> {
-        loop {
-            if self.deadline_supervisor.has_exited() {
-                let _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)).await;
-                return Err(
-                    "coordinator deadline service terminated before workload drain".to_string(),
-                );
-            }
-            let revision = self
-                .workload
-                .as_ref()
-                .expect("workload owner remains until a successful shutdown proof")
-                .progress_revision();
-            let owner = self
-                .workload
-                .take()
-                .expect("workload owner remains until a successful shutdown proof");
-            match owner.shutdown() {
-                Ok(_) => return Ok(()),
-                Err(failure) => {
-                    let (error, owner) = failure.into_parts();
-                    self.workload = Some(owner);
-                    if error == WorkloadShutdownError::AdmissionOpen {
-                        return Err(
-                            "coordinator workload admission remained open during shutdown"
-                                .to_string(),
-                        );
-                    }
-                    // `wait_progress` may resolve immediately when a
-                    // concurrent owner/control transition advanced the
-                    // revision. Check the shared deadline between shutdown
-                    // attempts as well, so a stream of immediate revisions
-                    // cannot bypass the bounded process-exit contract.
-                    if Instant::now() >= deadline {
-                        return Err(
-                            "coordinator workload shutdown deadline exceeded before drain"
-                                .to_string(),
-                        );
-                    }
-                }
-            }
-
-            tokio::task::yield_now().await;
-
-            let wait = self
-                .workload
-                .as_ref()
-                .expect("failed workload shutdown returns the exact owner")
-                .wait_progress(revision);
-            tokio::select! {
-                _ = wait => {},
-                _ = std::future::poll_fn(|cx| self.deadline_supervisor.poll_exit(cx)) => {
-                    return Err("coordinator deadline service terminated before workload drain".to_string());
-                }
-                _ = tokio::time::sleep_until(deadline.into()) => {
-                    return Err("coordinator workload shutdown deadline exceeded before drain".to_string());
-                }
-            }
-        }
-    }
-
     fn logical_execution_client(&self) -> QueryExecutionClient {
         self.logical_execution_client.clone()
     }
 
     fn lifecycle_diagnostics(&self) -> Arc<CoordinatorLifecycleDiagnostics> {
         Arc::clone(&self.lifecycle_diagnostics)
-    }
-
-    fn root_admission(&self) -> RootAdmissionHandle {
-        self.root_admission.clone()
-    }
-
-    fn workload_observation(&self) -> WorkloadObservationHandle {
-        self.workload_observation.clone()
     }
 
     fn dispatch_executor(&self) -> DispatchExecutor {
@@ -700,28 +542,29 @@ impl CoordinatorCatalogRoleRuntime {
             as Arc<dyn novarocks_connector_api::connector::ConnectorControlRegistry>
     }
 
-    pub(crate) fn typed_connector_control(&self) -> Arc<ConnectorControlHost> {
+    pub(crate) fn connector_control_host(&self) -> Arc<ConnectorControlHost> {
         Arc::clone(&self.connector_control)
     }
 
     pub(crate) async fn shutdown_until(&mut self, deadline: Instant) -> Result<(), String> {
+        self.application.request_materialization_stop();
         if let Some(prune) = self.prune.take() {
             prune
                 .shutdown(deadline.saturating_duration_since(Instant::now()))
                 .await;
         }
-        Ok(())
+        self.application
+            .shutdown_materializations_until(deadline)
+            .await
     }
 
     pub(crate) fn request_stop_for_process_exit(&self) {
+        self.application.request_materialization_stop();
         if let Some(prune) = self.prune.as_ref() {
             prune.request_stop_for_process_exit();
         }
     }
 }
-
-mod state_store_opening;
-use state_store_opening::CoordinatorStateStoreOpening;
 
 struct CoordinatorStartupInput {
     backend: ClusterWorkerOpenConfig,
@@ -732,25 +575,23 @@ struct CoordinatorStartupInput {
 }
 
 pub struct CoordinatorApplicationHost {
+    memory_manager: Option<crate::cluster_memory::Manager>,
+    memory_metrics: crate::cluster_memory::Metrics,
+    memory_policy: crate::LowMemoryKillerPolicy,
+    termination: novarocks_execution::runtime::termination::Termination,
     #[cfg(novarocks_dev_controls)]
     pub(crate) test_session: Option<crate::test_session::CoordinatorTestSession>,
     catalog_role_runtime: Option<CoordinatorCatalogRoleRuntime>,
     catalog_runtime_projection: Arc<crate::catalog_application::CatalogRuntimeProjection>,
     serving_lifecycle: Arc<CoordinatorServingLifecycle>,
-    /// Meets the attempt contract's host obligation to return abandoned
-    /// attempts; see `state_store::sweeper`.
-    abandoned_attempt_sweeper: Option<crate::state_store::AbandonedAttemptSweeper>,
-    mv_repository: Option<Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>>,
-    state_store_host: Option<StateStoreHost>,
-    state_store_opening: Option<CoordinatorStateStoreOpening>,
     startup: Option<CoordinatorStartupInput>,
     query_runtime: CoordinatorQueryRuntimeConfig,
     execution_runtime_owner: CoordinatorExecutionRuntimeOwner,
     execution_role: novarocks_cluster_types::ClusterRole,
+    coordination: novarocks_coordination_runtime::CoordinationExecutor,
     data_runtime: CoordinatorDataRuntime,
-    control_runtime: Option<CoordinatorControlRuntime>,
-    control_membership_failure: Option<Arc<MembershipShutdownError>>,
-    topology: Option<Arc<ClusterWorkerService>>,
+    executions: Option<Arc<ExecutionProcess>>,
+    topology: Option<Arc<CoordinatorNodeManager>>,
     optimizer_query_mem_limit_bytes: u64,
     statement_clock: StatementClock,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -786,20 +627,30 @@ impl Default for CoordinatorQueryControlTimeouts {
 pub struct CoordinatorLogicalExecutionRuntimeConfig {
     capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     supervisor: LogicalExecutionSupervisorConfig,
-    workload: WorkloadConfig,
+    workload: AdmissionConfig,
+    resource_groups: Option<Arc<dyn novarocks_query_admission::ConfigurationManager>>,
 }
 
 impl CoordinatorLogicalExecutionRuntimeConfig {
     pub fn new(
         supervisor: LogicalExecutionSupervisorConfig,
-        workload: WorkloadConfig,
+        workload: AdmissionConfig,
         capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
     ) -> Self {
         Self {
             capacity_profile,
             supervisor,
             workload,
+            resource_groups: None,
         }
+    }
+
+    pub fn with_resource_groups(
+        mut self,
+        manager: Option<Arc<dyn novarocks_query_admission::ConfigurationManager>>,
+    ) -> Self {
+        self.resource_groups = manager;
+        self
     }
 
     #[cfg(test)]
@@ -813,8 +664,8 @@ impl CoordinatorLogicalExecutionRuntimeConfig {
     fn for_test() -> Self {
         Self::new(
             LogicalExecutionSupervisorConfig::new(
-                DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY,
-                DEFAULT_LOGICAL_EXECUTION_PARTICIPATION_ISSUE_CAPACITY,
+                std::time::Duration::from_secs(60),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(DEFAULT_RESULT_DELIVERY_CAPACITY),
             ),
             crate::workload::original_owner_test_workload(),
@@ -867,6 +718,7 @@ impl StatementClock {
         Ok((
             time,
             novarocks_scalar_types::StatementTimeEnvironment {
+                locale: novarocks_scalar_types::TemporalLocale::English,
                 start,
                 zone: self.default_zone,
             },
@@ -877,6 +729,7 @@ impl StatementClock {
 #[cfg(test)]
 pub(crate) fn test_statement_time() -> novarocks_scalar_types::StatementTimeEnvironment {
     novarocks_scalar_types::StatementTimeEnvironment {
+        locale: novarocks_scalar_types::TemporalLocale::English,
         start: novarocks_scalar_types::StatementStartUtc::try_new(1, 234_567_890).unwrap(),
         zone: novarocks_scalar_types::TimeZoneKey::UTC,
     }
@@ -926,10 +779,11 @@ mod statement_clock_tests {
 
 #[derive(Clone)]
 pub struct CoordinatorExecutionConfig {
-    capacity_profile: crate::workload::CoordinatorWorkloadCapacityProfile,
+    memory_policy: crate::LowMemoryKillerPolicy,
+    termination_timeout: Duration,
+    logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
     #[cfg(novarocks_dev_controls)]
     test_session: Option<crate::test_session::CoordinatorTestSessionConfig>,
-    runtime_filter_worker_count: NonZeroUsize,
     function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     /// The one static carrier every completed plan of this process is frozen
@@ -948,16 +802,8 @@ pub struct CoordinatorExecutionConfig {
     /// coordinator, which validates them once at startup instead of per query.
     query_control_timeouts: CoordinatorQueryControlTimeouts,
     task_update_retry_policy: TaskUpdateRetryPolicy,
-    /// Every budget the task protocol runs one attempt with, frozen from
-    /// `[runtime]` and validated once at startup.
-    ///
-    /// Held here rather than read per attempt so a deployment's bounds cannot
-    /// change while the process runs, and so an attempt never has to invent
-    /// one that configuration failed to supply.
-    coordination_budgets: CoordinationBudgets,
+    /// RPC message limits validated and frozen at coordinator startup.
     transport_budget: CoordinatorTaskTransportBudget,
-    logical_execution_supervisor: LogicalExecutionSupervisorConfig,
-    workload: WorkloadConfig,
     /// Connector split enumeration's bounded, server-owned initial feedback
     /// wait. This is frozen at startup and deliberately has no SQL override.
     connector_split_initial_dynamic_filter_wait_cap: Duration,
@@ -973,6 +819,11 @@ pub struct CoordinatorExecutionConfig {
 }
 
 impl CoordinatorExecutionConfig {
+    pub fn with_low_memory_killer_policy(mut self, policy: crate::LowMemoryKillerPolicy) -> Self {
+        self.memory_policy = policy;
+        self
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_session(
         mut self,
@@ -983,7 +834,6 @@ impl CoordinatorExecutionConfig {
     }
 
     pub fn new(
-        runtime_filter_worker_count: NonZeroUsize,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         logical_runtime: CoordinatorLogicalExecutionRuntimeConfig,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -994,21 +844,20 @@ impl CoordinatorExecutionConfig {
         Self {
             #[cfg(novarocks_dev_controls)]
             test_session: None,
-            runtime_filter_worker_count,
             function_catalog,
             constant_policy,
             static_plan_carrier,
             required_constant_interpreter,
             session_properties,
+            memory_policy: Default::default(),
             optimizer_query_mem_limit_bytes: DEFAULT_OPTIMIZER_QUERY_MEM_LIMIT_BYTES,
             statement_clock: StatementClock::default(),
+            termination_timeout:
+                novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
             query_control_timeouts: CoordinatorQueryControlTimeouts::default(),
             task_update_retry_policy: TaskUpdateRetryPolicy::default(),
-            coordination_budgets: CoordinationBudgets::DEFAULT,
             transport_budget: CoordinatorTaskTransportBudget::DEFAULT,
-            capacity_profile: logical_runtime.capacity_profile,
-            logical_execution_supervisor: logical_runtime.supervisor,
-            workload: logical_runtime.workload,
+            logical_runtime,
             connector_split_initial_dynamic_filter_wait_cap:
                 DEFAULT_CONNECTOR_SPLIT_INITIAL_DYNAMIC_FILTER_WAIT_CAP,
             catalog_materialization: CatalogMaterializationConfig::default(),
@@ -1028,9 +877,9 @@ impl CoordinatorExecutionConfig {
     }
 
     #[cfg(test)]
-    pub(crate) fn with_statement_limits(mut self, workload: WorkloadConfig) -> Self {
-        self.workload = workload;
-        self.try_with_empty_provider_read_profile_for_test()
+    pub(crate) fn with_statement_limits(mut self, workload: AdmissionConfig) -> Self {
+        self.logical_runtime.workload = workload;
+        self.try_with_empty_connector_read_profile_for_test()
             .expect("consistent statement test profile")
     }
 
@@ -1038,18 +887,14 @@ impl CoordinatorExecutionConfig {
     #[doc(hidden)]
     #[cfg(test)]
     pub fn new_for_test(
-        runtime_filter_worker_count: NonZeroUsize,
         function_catalog: Arc<novarocks_functions::EngineFunctionCatalog>,
         constant_policy: novarocks_functions::ConstantValidation,
     ) -> Self {
         Self::new(
-            runtime_filter_worker_count,
             function_catalog,
             CoordinatorLogicalExecutionRuntimeConfig::for_test(),
             constant_policy,
-            crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
             Arc::new(
                 crate::query_execution::required_constant_eval::test_required_constant_interpreter(
                 ),
@@ -1065,14 +910,19 @@ impl CoordinatorExecutionConfig {
     /// tests whose host has no Connector factories and an empty BE topology.
     /// Other lifecycle-only tests keep their explicit original profile.
     #[cfg(test)]
-    pub(crate) fn try_with_empty_provider_read_profile_for_test(
+    pub(crate) fn try_with_empty_connector_read_profile_for_test(
         mut self,
-    ) -> Result<Self, novarocks_workload_control::WorkError> {
+    ) -> Result<Self, novarocks_query::statement_error::StatementError> {
         use crate::workload::{CoordinatorCapacityInputs, CoordinatorWorkloadCapacityProfile};
-        let inputs = CoordinatorCapacityInputs::new(self.capacity_profile.inputs().cpu_capacity());
-        self.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
+        let inputs = CoordinatorCapacityInputs::new(
+            self.logical_runtime
+                .capacity_profile
+                .inputs()
+                .cpu_capacity(),
+        );
+        self.logical_runtime.capacity_profile = CoordinatorWorkloadCapacityProfile::try_for(
             inputs,
-            &self.workload,
+            &self.logical_runtime.workload,
             self.transport_budget,
         )?;
         Ok(self)
@@ -1095,6 +945,11 @@ impl CoordinatorExecutionConfig {
         self.constant_policy
     }
 
+    pub fn with_termination_timeout(mut self, timeout: Duration) -> Self {
+        self.termination_timeout = timeout;
+        self
+    }
+
     pub fn with_query_control_timeouts(
         mut self,
         timeouts: CoordinatorQueryControlTimeouts,
@@ -1108,12 +963,7 @@ impl CoordinatorExecutionConfig {
         self
     }
 
-    pub fn with_task_execution_budgets(
-        mut self,
-        coordination: CoordinationBudgets,
-        transport: CoordinatorTaskTransportBudget,
-    ) -> Self {
-        self.coordination_budgets = coordination;
+    pub fn with_task_transport_budget(mut self, transport: CoordinatorTaskTransportBudget) -> Self {
         self.transport_budget = transport;
         self
     }
@@ -1180,51 +1030,48 @@ impl CoordinatorApplicationHost {
     /// bootstrap. Failure leaves that same aggregate in receiving for teardown.
     pub async fn open(
         receiving: &mut Option<Self>,
-        state_store: Option<StateStoreHostInput>,
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
+        rpc_trust: Arc<RpcTrust>,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
-        Self::open_with_role_factories_and_state_store_registry(
+        Self::open_with_role_factories(
             receiving,
-            state_store,
-            &StateStoreProviderRegistry::new(),
             execution,
             backend,
             Vec::new(),
             data_runtime,
-            native_trust,
+            coordination,
+            rpc_trust,
             rpc_transport,
         )
         .await
     }
 
-    pub async fn open_with_role_factories_and_state_store_registry(
+    pub async fn open_with_role_factories(
         receiving: &mut Option<Self>,
-        state_store: Option<StateStoreHostInput>,
-        state_store_registry: &StateStoreProviderRegistry,
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
+        rpc_trust: Arc<RpcTrust>,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         if receiving.is_some() {
             return Err(CoordinatorApplicationError::server(
                 "coordinator Host receiving slot is occupied",
             ));
         }
-        *receiving = Some(Self::prepare_with_role_factories_and_state_store_registry(
-            state_store,
-            state_store_registry,
+        *receiving = Some(Self::prepare_with_role_factories(
             execution,
             backend,
             connector_role_factories,
             data_runtime,
-            native_trust,
+            coordination,
+            rpc_trust,
             rpc_transport,
         )?);
         receiving
@@ -1235,15 +1082,14 @@ impl CoordinatorApplicationHost {
         Ok(receiving.take().expect("normal bootstrap handoff"))
     }
 
-    pub fn prepare_with_role_factories_and_state_store_registry(
-        state_store: Option<StateStoreHostInput>,
-        state_store_registry: &StateStoreProviderRegistry,
+    pub fn prepare_with_role_factories(
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         connector_role_factories: Vec<Arc<dyn ConnectorControlRoleBindingFactory>>,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
+        rpc_trust: Arc<RpcTrust>,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
         let connector_control = Arc::new(
             ConnectorControlHost::with_role_factories(connector_role_factories).map_err(
@@ -1255,36 +1101,26 @@ impl CoordinatorApplicationHost {
                 },
             )?,
         );
-        Self::prepare_with_connector_control_host_and_state_store_registry(
-            state_store,
-            state_store_registry,
+        Self::prepare_with_connector_control_host(
             execution,
             backend,
             connector_control,
             data_runtime,
-            native_trust,
+            coordination,
+            rpc_trust,
             rpc_transport,
         )
     }
 
-    fn prepare_with_connector_control_host_and_state_store_registry(
-        state_store: Option<StateStoreHostInput>,
-        state_store_registry: &StateStoreProviderRegistry,
+    pub(crate) fn prepare_with_connector_control_host(
         execution: CoordinatorExecutionConfig,
         backend: ClusterWorkerOpenConfig,
         connector_control: Arc<ConnectorControlHost>,
         data_runtime: Handle,
-        native_trust: Arc<RpcTrust>,
-        rpc_transport: CoordinatorRpcTransport,
+        coordination: novarocks_coordination_runtime::CoordinationExecutor,
+        rpc_trust: Arc<RpcTrust>,
+        rpc_transport: RpcClientTransport,
     ) -> Result<Self, CoordinatorApplicationError> {
-        let durable_families = [novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY];
-        validate_persistent_state_families(&durable_families).map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::StateFamilyRegistration,
-                error,
-            )
-        })?;
-
         // Prepare the catalog source before startup opens role resources.
         let catalog_source_input = execution.catalog_desired_state_source().clone();
         let catalog_source_mode = catalog_source_input.mode();
@@ -1294,22 +1130,11 @@ impl CoordinatorApplicationHost {
                 error,
             ));
         }
-        let state_store_opening = state_store
-            .map(|input| {
-                StateStoreHost::prepare_original_open(
-                    state_store_registry,
-                    input,
-                    Instant::now() + STATE_STORE_OPEN_TIMEOUT,
-                )
-                .map(CoordinatorStateStoreOpening::new)
-                .map_err(CoordinatorApplicationError::state_store)
-            })
-            .transpose()?;
         // The role composition root mints one identity for both signed
         // calls and logical execution. Transport subjects remain diagnostic.
         let coordinator_process_id = CoordinatorProcessId::try_from_uuid(uuid::Uuid::now_v7())
             .expect("fresh UUIDv7 is a valid CoordinatorProcessId");
-        native_trust
+        rpc_trust
             .bind_process_identity(RpcProcessIdentity::Coordinator(coordinator_process_id))
             .map_err(|error| {
                 CoordinatorApplicationError::new(
@@ -1330,15 +1155,20 @@ impl CoordinatorApplicationHost {
                 )
             })?;
         let query_runtime = data_runtime.clone();
-        execution.workload.validate().map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::CoordinatorOpen,
-                error.to_string(),
-            )
-        })?;
+        execution
+            .logical_runtime
+            .workload
+            .validate()
+            .map_err(|error| {
+                CoordinatorApplicationError::new(
+                    CoordinatorApplicationErrorKind::CoordinatorOpen,
+                    error.to_string(),
+                )
+            })?;
         let data_runtime = CoordinatorDataRuntime::new_with_rpc_trust(
             data_runtime,
-            native_trust,
+            coordination.transport(),
+            rpc_trust,
             rpc_transport,
             execution.transport_budget.into_codec(),
         )
@@ -1349,9 +1179,9 @@ impl CoordinatorApplicationHost {
             )
         })?;
         // Same original owners, checked before any logical-role service.
-        let capacity_profile = execution
+        let mut logical_runtime = execution.logical_runtime.clone();
+        logical_runtime.capacity_profile = logical_runtime
             .capacity_profile
-            .clone()
             .with_sources(&data_runtime)
             .map_err(|error| {
                 CoordinatorApplicationError::new(
@@ -1361,25 +1191,29 @@ impl CoordinatorApplicationHost {
             })?;
         let execution_runtime_owner = CoordinatorExecutionRuntimeOwner::try_new(
             query_runtime,
+            &coordination,
             data_runtime.connector_blocking_io().clone(),
             coordinator_process_id,
-            execution.logical_execution_supervisor,
-            execution.workload.clone(),
-            capacity_profile,
+            logical_runtime,
         )?;
         let catalog_runtime_projection =
             crate::catalog_application::CatalogRuntimeProjection::new();
         let execution_role = backend.role();
         let host = Self {
+            memory_manager: None,
+            memory_policy: execution.memory_policy,
+            memory_metrics: crate::cluster_memory::Metrics::new(
+                execution_runtime_owner.supervisor.memory_registry(),
+            )
+            .expect("static cluster memory metric declarations"),
             #[cfg(novarocks_dev_controls)]
             test_session,
+            termination: novarocks_execution::runtime::termination::Termination::coordinator(
+                execution.termination_timeout,
+            ),
             catalog_role_runtime: None,
             catalog_runtime_projection,
             serving_lifecycle: Arc::new(CoordinatorServingLifecycle::new()),
-            abandoned_attempt_sweeper: None,
-            mv_repository: None,
-            state_store_host: None,
-            state_store_opening,
             startup: Some(CoordinatorStartupInput {
                 backend,
                 connector_control,
@@ -1388,16 +1222,14 @@ impl CoordinatorApplicationHost {
                 catalog_prune: execution.catalog_prune.clone(),
             }),
             query_runtime: CoordinatorQueryRuntimeConfig {
-                runtime_filter_worker_count: execution.runtime_filter_worker_count,
                 task_update_retry_policy: execution.task_update_retry_policy,
                 split_initial_wait_cap: execution.connector_split_initial_dynamic_filter_wait_cap,
-                coordination_budgets: execution.coordination_budgets,
             },
             execution_runtime_owner,
             execution_role,
+            coordination,
             data_runtime,
-            control_runtime: None,
-            control_membership_failure: None,
+            executions: None,
             topology: None,
             optimizer_query_mem_limit_bytes: execution.optimizer_query_mem_limit_bytes(),
             statement_clock: execution.statement_clock.clone(),
@@ -1412,7 +1244,6 @@ impl CoordinatorApplicationHost {
     }
 
     /// Borrows the aggregate already installed by its process/role owner.
-    /// Cancelling this future cannot consume the original opening receiver.
     pub async fn open_prepared(&mut self) -> Result<(), CoordinatorApplicationError> {
         let CoordinatorStartupInput {
             backend,
@@ -1482,9 +1313,6 @@ impl CoordinatorApplicationHost {
                 .await);
         }
 
-        if let Err(error) = host.open_configured().await {
-            return Err(host.cleanup_open_error(error).await);
-        }
         let catalog_source = match CatalogDesiredStateSource::from_input(
             catalog_source_input,
             host.coordinator_process_id(),
@@ -1499,14 +1327,24 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         };
-        let catalog_application =
-            Arc::new(CatalogApplicationService::new_with_materialization_config(
-                catalog_source,
-                Arc::clone(&connector_control),
-                host.catalog_runtime_projection.publisher(),
-                tokio::runtime::Handle::current(),
-                catalog_materialization,
-            ));
+        let catalog_application = CatalogApplicationService::new_with_materialization_config(
+            catalog_source,
+            Arc::clone(&connector_control),
+            host.catalog_runtime_projection.publisher(),
+            tokio::runtime::Handle::current(),
+            catalog_materialization,
+        );
+        #[cfg(novarocks_dev_controls)]
+        let catalog_application = match host
+            .test_session
+            .as_ref()
+            .and_then(|session| session.mv.as_ref())
+            .and_then(|mv| mv.index.clone())
+        {
+            Some(observer) => catalog_application.with_materialization_observer(observer),
+            None => catalog_application,
+        };
+        let catalog_application = Arc::new(catalog_application);
         host.catalog_role_runtime = Some(CoordinatorCatalogRoleRuntime::new(
             connector_control,
             catalog_application,
@@ -1544,12 +1382,8 @@ impl CoordinatorApplicationHost {
                     .await);
             }
         }
-        match ClusterWorkerService::open(
-            backend,
-            tokio::runtime::Handle::current(),
-            host.data_runtime.clone(),
-        )
-        .await
+        match crate::topology::open(backend, &host.coordination, host.data_runtime.calls.clone())
+            .await
         {
             Ok(topology) => host.topology = Some(topology),
             Err(error) => {
@@ -1577,76 +1411,24 @@ impl CoordinatorApplicationHost {
         }
         host.catalog_role_runtime_mut().prune = Some(catalog_prune);
 
-        // Freeze the policy consumed by the role-product coordinator before
-        // constructing any product service, so no path can observe an
-        // all-in-one-only direct execution fallback.
-        match host.state_store() {
-            Some(store) => match StateStoreMvRepository::open(store, host.run_policy()).await {
-                Ok(repository) => {
-                    let repository: Arc<
-                        novarocks_mv::state_store_repository::StateStoreMvRepository,
-                    > = repository;
-                    host.mv_repository = Some(repository);
-                }
-                Err(error) => {
-                    return Err(host
-                        .cleanup_open_error(CoordinatorApplicationError::new(
-                            CoordinatorApplicationErrorKind::MvServiceOpen,
-                            error,
-                        ))
-                        .await);
-                }
-            },
-            None => {
-                return Err(host
-                    .cleanup_open_error(CoordinatorApplicationError::new(
-                        CoordinatorApplicationErrorKind::MvServiceOpen,
-                        "coordinator MV Accelerator requires StateStore",
-                    ))
-                    .await);
-            }
-        }
-        if let Err(error) = host.topology().start_heartbeat_manager().map_err(|error| {
-            CoordinatorApplicationError::new(
-                CoordinatorApplicationErrorKind::ClusterWorkerOpen,
-                error,
-            )
-        }) {
-            return Err(host.cleanup_open_error(error).await);
-        }
-        let process_observation =
-            Arc::clone(host.topology()) as novarocks_query::api::WorkerProcessObservationService;
-        let pollers = NonZeroUsize::new(host.data_runtime.handle().metrics().num_workers())
-            .expect("the role data runtime has at least one worker");
-        match CoordinatorControlRuntime::start(
-            CoordinatorControlRuntimeConfig {
-                pollers,
-                clock: Arc::clone(&host.execution_runtime_owner.clock),
-                history: None,
-            },
-            &host.data_runtime,
-            process_observation,
-        ) {
-            Ok(runtime) => host.control_runtime = Some(runtime),
-            Err(error) => {
-                return Err(host
-                    .cleanup_open_error(CoordinatorApplicationError::new(
-                        CoordinatorApplicationErrorKind::CoordinatorOpen,
-                        format!("start coordinator control runtime: {error:?}"),
-                    ))
-                    .await);
-            }
-        }
+        host.executions = Some(Arc::new(ExecutionProcess {
+            reaper: Arc::new(QueryReaper::new(
+                host.data_runtime.clone(),
+                host.termination.clone(),
+                &host.coordination,
+            )),
+            running: Default::default(),
+            coordination: host.coordination.clone(),
+            clock: host.execution_runtime_owner.clock.clone(),
+        }));
         Ok(())
     }
 
     pub fn catalog_application_port(&self) -> Arc<dyn novarocks_catalog::CatalogApplicationPort> {
-        let application = self.catalog_role_runtime().catalog_application_port();
-        self.catalog_runtime_projection
-            .bind_application(application)
+        self.catalog_role_runtime().catalog_application_port()
     }
 
-    /// Observe the role-owned service without retaining its StateStore inputs
+    /// Observe the role-owned service without retaining its resources
     /// through Host shutdown. The published query wrapper is not the owner.
     pub(crate) fn catalog_activity_observer(
         &self,
@@ -1664,6 +1446,10 @@ impl CoordinatorApplicationHost {
         self.catalog_role_runtime
             .as_mut()
             .expect("catalog role runtime is installed before host open returns")
+    }
+
+    pub(crate) fn catalog_service_for_discovery(&self) -> Arc<CatalogApplicationService> {
+        Arc::clone(&self.catalog_role_runtime().application)
     }
 
     /// Transfers the complete catalog lifecycle owner only after Server has
@@ -1692,10 +1478,10 @@ impl CoordinatorApplicationHost {
 
     /// The deployment identity is server-owned configuration, retained through
     /// the authenticated rpc-trust capability. Coordinator management uses it
-    /// only as its process-local owner identity; it never reads StateStore or
+    /// only as its process-local owner identity; it never reads
     /// target metadata to infer an owner.
     pub(crate) fn coordinator_process_id(&self) -> CoordinatorProcessId {
-        match self.data_runtime.native_trust().local_process_identity() {
+        match self.data_runtime.rpc_trust().local_process_identity() {
             Some(RpcProcessIdentity::Coordinator(process)) => process,
             _ => unreachable!("coordinator role binds its process identity before composition"),
         }
@@ -1713,48 +1499,60 @@ impl CoordinatorApplicationHost {
     pub fn serving_snapshot_reader(&self) -> Arc<dyn CoordinatorServingSnapshotReader> {
         Arc::new(CoordinatorServingWorkloadSnapshotReader::new(
             Arc::clone(&self.serving_lifecycle),
-            self.workload_observation(),
+            self.statement_service(),
         ))
     }
 
-    /// Begins the one-way serving drain. Close governed-root admission before
-    /// publishing Draining so no new workload root can enter after the role
-    /// has started refusing statements.
-    pub fn begin_serving_drain(&self, timeout: Duration) {
-        self.execution_runtime_owner.close_root_admission();
-        self.serving_lifecycle.begin_drain(timeout);
+    pub(crate) fn begin_serving_drain_at(&self, requested: Instant, timeout: Duration) {
+        self.serving_lifecycle.business().close_client_claims();
+        self.execution_runtime_owner.close_admission();
+        let started = std::time::SystemTime::now() - requested.elapsed();
+        self.serving_lifecycle
+            .admission()
+            .begin_drain_at(started, timeout);
     }
 
-    /// Closes ordinary roots before exposing final teardown, including when
+    /// Close client claims and grants before publishing Draining.
+    pub fn begin_serving_drain(&self, timeout: Duration) {
+        self.begin_serving_drain_at(Instant::now(), timeout);
+    }
+
+    /// Closes statement admission before exposing final teardown, including when
     /// startup stops before the public serving cut has ever opened.
     pub(crate) fn mark_serving_stopping(&self) {
-        self.execution_runtime_owner.close_root_admission();
+        self.execution_runtime_owner.close_admission();
+        // Only final cleanup closes execution intake. During client drain
+        // the same grant can still install another computation.
+        if let Some(executions) = &self.executions {
+            executions.running.stop_accepting();
+        }
+        if let Some(manager) = &self.memory_manager {
+            manager.stop();
+        }
         self.serving_lifecycle.mark_stopping();
     }
 
-    /// Requests drain-deadline cancellation through the sole governed
-    /// workload authority. The serving lifecycle observes the transition but
-    /// never owns a business root or cancellation bridge.
-    pub fn cancel_governed_work_at_drain_deadline(&self) -> usize {
-        self.execution_runtime_owner
-            .cancel_active_roots_at_drain_deadline()
+    pub(crate) fn cancel_statements_at(&self, reason: CancellationReason, cut: Instant) -> usize {
+        let deadline = reason == CancellationReason::CoordinatorDrainDeadlineExceeded;
+        let won = self
+            .execution_runtime_owner
+            .statements
+            .cancel_at(reason, cut.into());
+        if deadline {
+            self.serving_lifecycle.count_drain_cancellations(won);
+        }
+        won
     }
 
-    /// Pure level observation; original joins and causes stay with their owners.
     pub(crate) fn workload_progress_has_failed(&self) -> bool {
-        self.control_runtime
+        self.memory_manager
             .as_ref()
-            .is_some_and(CoordinatorControlRuntime::membership_has_exited)
+            .is_some_and(|manager| !manager.running())
             || self
                 .execution_runtime_owner
                 .deadline_supervisor
                 .has_exited()
             || self.execution_runtime_owner.supervisor.service_has_exited()
-            || self
-                .execution_runtime_owner
-                .supervisor
-                .process_failure()
-                .is_some()
     }
 
     /// Diagnostic borrowing never consumes or disposes the original cause.
@@ -1762,6 +1560,13 @@ impl CoordinatorApplicationHost {
         self.execution_runtime_owner
             .deadline_supervisor
             .original_failure()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) fn inject_shared_panic(&self) {
+        self.execution_runtime_owner
+            .supervisor
+            .inject_shared_panic();
     }
 
     /// Bind the same session-control owner before any statement or Ready cut.
@@ -1775,6 +1580,38 @@ impl CoordinatorApplicationHost {
             .map_err(|error| {
                 CoordinatorApplicationError::server(format!("install statement control: {error:?}"))
             })?;
+        let topology = self
+            .topology
+            .as_ref()
+            .filter(|_| self.executions.is_some())
+            .ok_or_else(|| {
+                CoordinatorApplicationError::server(
+                    "cluster memory requires an open topology and control runtime",
+                )
+            })?;
+        let limits = self
+            .session_properties
+            .new_session_sql_state()
+            .execution_settings()
+            .cluster_memory_limits();
+        let telemetry = crate::cluster_memory::Telemetry::new(
+            self.memory_metrics.clone(),
+            #[cfg(novarocks_dev_controls)]
+            self.test_session.as_ref().and_then(|s| s.statement.clone()),
+        );
+        self.memory_manager = Some(crate::cluster_memory::Manager::start(
+            topology.clone(),
+            |job| self.data_runtime.spawn(job),
+            self.data_runtime.calls.clone(),
+            self.execution_runtime_owner.supervisor.memory_registry(),
+            limits,
+            self.memory_policy,
+            telemetry,
+            #[cfg(novarocks_dev_controls)]
+            self.test_session
+                .as_mut()
+                .and_then(|s| s.memory_probes.take()),
+        ));
         self.execution_runtime_owner.statement_control_installed = true;
         Ok(())
     }
@@ -1782,9 +1619,12 @@ impl CoordinatorApplicationHost {
     #[cfg(test)]
     pub(crate) fn install_statement_control_for_test(&mut self) {
         let owner = Arc::new(novarocks_query::query_control::QueryApplicationControl::default());
-        self.install_statement_control(novarocks_query::session_control::QueryControlService::new(
-            owner,
-        ))
+        self.serving_lifecycle
+            .install_business(&owner, self.execution_process().running.clone());
+        self.install_statement_control(
+            novarocks_query::session_control::QueryControlService::new(owner)
+                .with_reclaimer(self.execution_process().reaper.clone()),
+        )
         .expect("install the original test statement-control owner");
     }
 
@@ -1797,14 +1637,14 @@ impl CoordinatorApplicationHost {
                 "original statement control was not installed",
             ));
         }
-        if self
-            .control_runtime
+        if !self
+            .memory_manager
             .as_ref()
-            .is_some_and(CoordinatorControlRuntime::membership_has_exited)
+            .is_some_and(crate::cluster_memory::Manager::running)
         {
             self.execution_runtime_owner.close_admission();
             return Err(CoordinatorApplicationError::server(
-                "coordinator control membership observer exited before readiness",
+                "cluster memory manager exited before readiness",
             ));
         }
         self.execution_runtime_owner.mark_ready().map_err(|error| {
@@ -1839,50 +1679,6 @@ impl CoordinatorApplicationHost {
             Some(result) => result.map(|()| true),
             None => Ok(false),
         }
-    }
-
-    /// Transfers the repository to the immutable MV product graph. Before
-    /// this point Host owns it for startup rollback; afterwards no Host path
-    /// retains a parallel MV repository capability.
-    pub(crate) fn take_mv_repository_for_role_product_construction(
-        &mut self,
-    ) -> Result<
-        Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>,
-        CoordinatorApplicationError,
-    > {
-        self.mv_repository.take().ok_or_else(|| {
-            CoordinatorApplicationError::server(
-                "coordinator MV repository was already transferred or was never installed",
-            )
-        })
-    }
-
-    pub fn state_store(&self) -> Option<Arc<dyn StateStore>> {
-        self.state_store_host
-            .as_ref()
-            .and_then(StateStoreHost::state_store)
-    }
-
-    /// The policy this application applies to its own durable operations.
-    ///
-    /// Falls back to the built-in default when no store is configured, so a
-    /// consumer built without durable storage still has a coherent policy
-    /// rather than an absent one.
-    pub fn run_policy(&self) -> StateStoreRunPolicy {
-        self.state_store_host
-            .as_ref()
-            .map(StateStoreHost::run_policy)
-            .unwrap_or_default()
-    }
-
-    /// The store together with the policy governing its use.
-    ///
-    /// Durable consumers take the pair, so none of them can be constructed
-    /// holding storage without an agreed retry budget for it.
-    pub fn durable(&self) -> Option<(Arc<dyn StateStore>, StateStoreRunPolicy)> {
-        self.state_store_host
-            .as_ref()
-            .and_then(StateStoreHost::durable)
     }
 
     pub fn execution_role(&self) -> novarocks_cluster_types::ClusterRole {
@@ -1933,36 +1729,28 @@ impl CoordinatorApplicationHost {
 
     /// Typed-read planning is carried by the same complete control host
     /// generation as generic planning. There is no parallel registry.
-    pub fn typed_connector_control(&self) -> Arc<ConnectorControlHost> {
-        self.catalog_role_runtime().typed_connector_control()
-    }
-
-    pub(crate) fn state_store_original_binding(
-        &self,
-    ) -> Option<crate::state_store::execution::StateStoreOriginalBinding> {
-        let host = self.state_store_host.as_ref()?;
-        let (vocabulary, instance) = host.original_blocking_sources()?;
-        let dependencies = host.original_blocking_dependency_facts()?.to_vec();
-        Some(crate::state_store::execution::StateStoreOriginalBinding {
-            transaction_deadline: host.state_store()?.limits().transaction_deadline,
-            dependencies,
-            vocabulary,
-            instance,
-            executor: self.state_store_opening.as_ref()?.executor(),
-            policy: host.run_policy(),
-        })
-    }
-
-    pub fn state_store_provider_id(&self) -> Option<StateStoreProviderId> {
-        self.state_store_host
-            .as_ref()
-            .map(StateStoreHost::provider_id)
+    pub fn connector_control_host(&self) -> Arc<ConnectorControlHost> {
+        self.catalog_role_runtime().connector_control_host()
     }
 
     /// Cloneable submission handle for synchronous command edges whose
-    /// provider contracts are not asynchronous yet.
+    /// connector contracts are not asynchronous yet.
     pub(crate) fn dispatch_executor(&self) -> DispatchExecutor {
         self.execution_runtime_owner.dispatch_executor()
+    }
+
+    pub(crate) fn cluster_memory_metrics(&self) -> crate::cluster_memory::Metrics {
+        self.memory_metrics.clone()
+    }
+
+    #[allow(
+        dead_code,
+        reason = "Read-only view for resource group memory accounting"
+    )]
+    pub(crate) fn subscribe_cluster_memory(&self) -> Option<crate::cluster_memory::Subscription> {
+        self.memory_manager
+            .as_ref()
+            .map(crate::cluster_memory::Manager::subscribe)
     }
 
     pub(crate) fn install_executor_observations(
@@ -1972,9 +1760,6 @@ impl CoordinatorApplicationHost {
         registry.install_executor_observations(
             self.execution_runtime_owner.dispatcher.observation(),
             self.data_runtime.connector_blocking_io().observation(),
-            self.state_store_opening
-                .as_ref()
-                .map(CoordinatorStateStoreOpening::executor_observation),
         )
     }
 
@@ -1998,11 +1783,39 @@ impl CoordinatorApplicationHost {
         self.execution_runtime_owner.logical_execution_client()
     }
 
-    pub(crate) fn attempt_runtime(&self) -> Arc<CoordinatorAttemptRuntime> {
-        self.control_runtime
+    pub fn termination(&self) -> &novarocks_execution::runtime::termination::Termination {
+        &self.termination
+    }
+
+    pub fn begin_final_stop(
+        &self,
+        stop: &novarocks_node_management::role_stop::RoleStop,
+        deadline: std::time::Instant,
+        failure: bool,
+    ) -> std::time::Instant {
+        stop.begin_final(novarocks_node_management::role_stop::FinalStop { deadline, failure })
+    }
+    pub(crate) fn execution_process(&self) -> Arc<ExecutionProcess> {
+        self.executions
             .as_ref()
-            .expect("coordinator control runtime is installed before host open returns")
-            .attempts()
+            .expect("execution supervisor is installed before host open returns")
+            .clone()
+    }
+
+    fn backend_runtime(&self) -> CoordinatorBackendLogicalExecutionRuntime {
+        let topology = Arc::clone(self.topology());
+        let config = self.query_runtime;
+        CoordinatorBackendLogicalExecutionRuntime::new(
+            Arc::clone(&topology) as novarocks_coordination::WorkerTopologyService,
+            topology as novarocks_coordination::WorkerProcessObservationService,
+            self.data_runtime.clone(),
+            self.execution_process(),
+            self.dispatch_executor(),
+            config.task_update_retry_policy,
+            config.split_initial_wait_cap,
+            self.execution_runtime_owner.lifecycle_diagnostics(),
+            Arc::clone(&self.execution_runtime_owner.clock),
+        )
     }
 
     /// Materializes the read launcher while Server constructs its
@@ -2010,20 +1823,7 @@ impl CoordinatorApplicationHost {
     /// lifecycle state; it only joins the Host-owned execution runtime with
     /// the role's fixed topology and data-plane capabilities.
     pub(crate) fn build_logical_execution_launcher(&self) -> Arc<dyn LogicalExecutionLauncher> {
-        let topology = Arc::clone(self.topology());
-        let config = self.query_runtime;
-        let backend_runtime = CoordinatorBackendLogicalExecutionRuntime::new(
-            Arc::clone(&topology) as novarocks_query::api::WorkerTopologyService,
-            topology as novarocks_query::api::WorkerProcessObservationService,
-            self.data_runtime.clone(),
-            self.attempt_runtime(),
-            config.runtime_filter_worker_count,
-            config.task_update_retry_policy,
-            config.split_initial_wait_cap,
-            config.coordination_budgets,
-            self.execution_runtime_owner.lifecycle_diagnostics(),
-            Arc::clone(&self.execution_runtime_owner.clock),
-        );
+        let backend_runtime = self.backend_runtime();
         #[cfg(novarocks_dev_controls)]
         let backend_runtime = match &self.test_session {
             Some(session) => backend_runtime.with_test_controls(
@@ -2041,25 +1841,11 @@ impl CoordinatorApplicationHost {
         )) as Arc<dyn LogicalExecutionLauncher>
     }
 
-    #[allow(
-        dead_code,
-        reason = "Product integrations consume this governed root admission handle."
-    )]
-    pub(crate) fn workload_root_admission(&self) -> RootAdmissionHandle {
-        self.execution_runtime_owner.root_admission()
+    pub(crate) fn statement_service(&self) -> StatementService {
+        self.execution_runtime_owner.statements.clone()
     }
 
-    #[allow(
-        dead_code,
-        reason = "Management integrations consume this read-only observation handle."
-    )]
-    /// Read-only governed-root observation consumed by the Server role runner
-    /// while it drains admitted Coordinator work.
-    pub fn workload_observation(&self) -> WorkloadObservationHandle {
-        self.execution_runtime_owner.workload_observation()
-    }
-
-    pub(crate) fn worker_membership_ingress(&self) -> Arc<ClusterWorkerService> {
+    pub(crate) fn worker_membership_ingress(&self) -> Arc<CoordinatorNodeManager> {
         Arc::clone(self.topology())
     }
 
@@ -2070,7 +1856,7 @@ impl CoordinatorApplicationHost {
     }
 
     pub(crate) fn rpc_trust(&self) -> Arc<RpcTrust> {
-        Arc::clone(self.data_runtime.native_trust())
+        Arc::clone(self.data_runtime.rpc_trust())
     }
 
     pub(crate) fn lifecycle_convergence_reader(&self) -> Arc<dyn QueryLifecycleConvergenceReader> {
@@ -2079,12 +1865,12 @@ impl CoordinatorApplicationHost {
     }
 
     /// Coordinator composition-time topology leaf used by FE-owned services.
-    pub fn worker_topology_port(&self) -> novarocks_query::api::WorkerTopologyService {
-        Arc::clone(self.topology()) as novarocks_query::api::WorkerTopologyService
+    pub fn worker_topology_port(&self) -> novarocks_coordination::WorkerTopologyService {
+        Arc::clone(self.topology()) as novarocks_coordination::WorkerTopologyService
     }
 
     pub async fn shutdown(&mut self) -> Result<(), CoordinatorApplicationError> {
-        self.shutdown_until(Instant::now() + STATE_STORE_SHUTDOWN_TIMEOUT)
+        self.shutdown_until(Instant::now() + HOST_SHUTDOWN_TIMEOUT)
             .await
     }
 
@@ -2113,97 +1899,24 @@ impl CoordinatorApplicationHost {
             }
         };
         resources.map_err(|error| {
-            let mut result =
-                CoordinatorApplicationError::new(CoordinatorApplicationErrorKind::Shutdown, error);
-            result.original = self
-                .state_store_opening
-                .as_ref()
-                .and_then(CoordinatorStateStoreOpening::original_failure)
-                .cloned();
-            result.original_membership_exit = self.control_membership_failure.clone();
-            result
+            CoordinatorApplicationError::new(CoordinatorApplicationErrorKind::Shutdown, error)
         })
     }
 
-    /// Releases process-local join ownership after bounded graceful shutdown
-    /// failed and the production runner has irrevocably committed to FE process
-    /// exit. This is not a reusable shutdown path: admission remains closed and
-    /// the Host must be dropped immediately after the runner returns.
     /// Releases process-local join ownership only after the Server role runner
     /// has exhausted its bounded convergence attempts and committed to exit.
     pub fn abandon_for_process_exit(&mut self) {
         self.mark_serving_stopping();
-        if let Some(runtime) = self.control_runtime.take() {
-            runtime.retain_until_process_exit();
+        if let Some(executions) = self.executions.take() {
+            executions.running.close();
+            std::mem::forget(executions);
         }
-        if let Some(topology) = self.topology.as_ref()
-            && let Err(error) = topology.request_heartbeat_stop_for_process_exit()
-        {
-            tracing::error!(
-                %error,
-                "failed to signal coordinator heartbeat manager before process exit"
-            );
+        if let Some(topology) = self.topology.as_ref() {
+            topology.request_stop(Instant::now());
         }
         self.data_runtime
             .request_connector_io_shutdown_for_process_exit();
-        if let Some(opening) = self.state_store_opening.as_ref() {
-            opening.request_executor_shutdown_for_process_exit();
-        }
         self.execution_runtime_owner.abandon_for_process_exit();
-    }
-
-    async fn open_configured(&mut self) -> Result<(), CoordinatorApplicationError> {
-        let Some(opening) = self.state_store_opening.as_mut() else {
-            return Ok(());
-        };
-        opening
-            .start()
-            .map_err(CoordinatorApplicationError::original_state_store)?;
-        let deadline = opening.deadline();
-        let open = std::future::poll_fn(|cx| opening.poll_open(cx, &mut self.state_store_host));
-        match tokio::time::timeout_at(deadline.into(), open).await {
-            Ok(result) => result?,
-            Err(_) => {
-                return Err(CoordinatorApplicationError::original_state_store(
-                    novarocks_state_store::StateStoreError::new(
-                        novarocks_state_store::StateStoreErrorKind::DeadlineExceeded,
-                        "coordinator state store opening deadline exceeded",
-                    )
-                    .into_original_failure(),
-                ));
-            }
-        }
-        if let Some(store) = self.state_store() {
-            let ready = self
-                .state_store_host
-                .as_ref()
-                .expect("validated original instance");
-            let progress = self
-                .state_store_opening
-                .as_mut()
-                .expect("original opening custody")
-                .evidence_progress(ready)
-                .map_err(CoordinatorApplicationError::original_state_store)?;
-            let sweeper = crate::state_store::AbandonedAttemptSweeper::new(
-                store,
-                progress,
-                ready.run_policy(),
-            );
-            // Install custody before starting the existing cadence or any
-            // subsequent bootstrap operation can abandon a dispatched attempt.
-            self.abandoned_attempt_sweeper = Some(sweeper);
-            self.abandoned_attempt_sweeper
-                .as_mut()
-                .unwrap()
-                .start()
-                .map_err(|error| {
-                    CoordinatorApplicationError::new(
-                        CoordinatorApplicationErrorKind::StateStoreHost,
-                        error,
-                    )
-                })?;
-        }
-        Ok(())
     }
 
     async fn cleanup_open_error(
@@ -2211,7 +1924,7 @@ impl CoordinatorApplicationHost {
         primary: CoordinatorApplicationError,
     ) -> CoordinatorApplicationError {
         match self
-            .shutdown_until(Instant::now() + STATE_STORE_SHUTDOWN_TIMEOUT)
+            .shutdown_until(Instant::now() + HOST_SHUTDOWN_TIMEOUT)
             .await
         {
             Ok(()) => primary,
@@ -2221,11 +1934,17 @@ impl CoordinatorApplicationHost {
 
     async fn release_resources_until(&mut self, deadline: Instant) -> Result<(), String> {
         self.execution_runtime_owner.close_admission();
-        self.serving_lifecycle.mark_stopping();
-        if let Some(runtime) = &self.control_runtime {
-            runtime.close_registration();
-        }
+        self.mark_serving_stopping();
         let mut primary_error: Option<String> = None;
+        if let Some(manager) = &mut self.memory_manager {
+            if let Err(error) = manager.shutdown_until(deadline).await {
+                if manager.join_pending() {
+                    return Err(error);
+                }
+                primary_error = Some(error);
+            }
+            self.memory_manager = None;
+        }
         trace_shutdown_stage("workload_join_started");
         let shutdown = self.execution_runtime_owner.drain_workload_until(deadline);
         let execution_result = shutdown.await;
@@ -2243,34 +1962,30 @@ impl CoordinatorApplicationHost {
                 primary_error = Some(error);
             }
         }
-        if let Some(runtime) = &mut self.control_runtime {
+        if let Some(executions) = &self.executions {
             trace_shutdown_stage("coordinator_control_join_started");
-            match runtime.shutdown_until(deadline).await {
-                Ok(()) => {}
-                Err(CoordinatorShutdownError::Pending(snapshot)) => {
-                    let error =
-                        format!("coordinator control runtime shutdown pending: {snapshot:?}");
-                    return Err(match primary_error {
-                        Some(primary) => format!("{primary}; cleanup failed: {error}"),
-                        None => error,
-                    });
-                }
-                Err(CoordinatorShutdownError::Membership(error)) => {
-                    let detail = error.to_string();
-                    self.control_membership_failure = Some(Arc::new(error));
-                    if let Some(primary) = primary_error.as_mut() {
-                        primary.push_str(&format!("; cleanup failed: {detail}"));
-                    } else {
-                        primary_error = Some(detail);
-                    }
-                }
+            let remaining = executions.running.shutdown_until(deadline).await;
+            let pending = if !remaining.is_empty() {
+                Some(format!(
+                    "coordinator execution tasks pending: {remaining:?}"
+                ))
+            } else if !executions.reaper.shutdown_until(deadline).await {
+                Some("coordinator query reaper shutdown pending".to_owned())
+            } else {
+                None
+            };
+            if let Some(error) = pending {
+                return Err(match primary_error {
+                    Some(primary) => format!("{primary}; cleanup failed: {error}"),
+                    None => error,
+                });
             }
-            self.control_runtime.take();
+            self.executions.take();
             trace_shutdown_stage("coordinator_control_join_returned");
         }
         trace_shutdown_stage("heartbeat_join_started");
         let heartbeat_error = match self.topology.as_ref() {
-            Some(topology) => topology.stop_heartbeat_manager_until(deadline).await.err(),
+            Some(topology) => topology.shutdown_until(deadline).await.err(),
             None => None,
         };
         trace_shutdown_stage("heartbeat_join_returned");
@@ -2283,14 +1998,6 @@ impl CoordinatorApplicationHost {
             return Err(primary_error.expect("heartbeat shutdown error is retained"));
         }
         self.topology.take();
-        // Stop the cadence before the store closes. The store host performs one
-        // final drain of its own, so nothing is lost here and no sweep races the
-        // instance going away.
-        if let Some(sweeper) = self.abandoned_attempt_sweeper.as_mut() {
-            trace_shutdown_stage("state_store_sweeper_join_started");
-            sweeper.shutdown().await;
-            trace_shutdown_stage("state_store_sweeper_joined");
-        }
         trace_shutdown_stage("catalog_runtime_join_started");
         let catalog_runtime_error = match self.catalog_role_runtime.as_mut() {
             Some(runtime) => runtime.shutdown_until(deadline).await.err(),
@@ -2329,11 +2036,11 @@ impl CoordinatorApplicationHost {
         trace_shutdown_stage("apply_join_returned");
         // Role-owned callers have reached the tail. Close future calls,
         // retire cache aliases and wait for the original public IO/body exits
-        // before StateStore, using the same absolute Host deadline.
+        // using the same absolute Host deadline.
         // This observation does not replace original caller task/F joins or
         // prove every escaped clone's undispatched stream reservation exited.
         trace_shutdown_stage("outgoing_join_started");
-        if let Err(error) = self.data_runtime.drain_rpc_outgoing_until(deadline).await {
+        if let Err(error) = self.data_runtime.drain_original_rpc_until(deadline).await {
             return Err(match primary_error {
                 Some(primary) => format!("{primary}; cleanup failed: {error}"),
                 None => error,
@@ -2347,61 +2054,10 @@ impl CoordinatorApplicationHost {
                 Some(primary) => format!("{primary}; cleanup failed: {error}"),
                 None => error,
             })?;
-        // The same cadence's final pass borrows the Host-owned evidence
-        // inventory. A waiting timeout retains that inventory and queued debt.
-        if let Some(sweeper) = self.abandoned_attempt_sweeper.as_ref() {
-            trace_shutdown_stage("state_store_final_sweep_started");
-            match tokio::time::timeout_at(deadline.into(), sweeper.sweep_once()).await {
-                Ok(Ok(_)) => {}
-                Ok(Err(cause)) => {
-                    tracing::warn!(%cause, "abandoned state store attempts were not released before shutdown");
-                    if let Some(opening) = self.state_store_opening.as_mut() {
-                        opening.retain_evidence_failure(cause);
-                    }
-                }
-                Err(_) => return Err(self.pending_state_store_shutdown("evidence")),
-            }
-        }
-        trace_shutdown_stage("state_store_final_sweep_returned");
-        // No running cadence remains. Its store alias must leave before the
-        // actual instance Store/File destruction; its physical sources stay
-        // with the same opening/evidence owner below.
-        self.abandoned_attempt_sweeper.take();
-        trace_shutdown_stage("mv_repository_drop_started");
-        drop(self.mv_repository.take());
-        trace_shutdown_stage("mv_repository_dropped");
-        if let Some(opening) = self.state_store_opening.as_mut() {
-            let close = std::future::poll_fn(|cx| {
-                opening.poll_close(&mut self.state_store_host, deadline, cx)
-            });
-            trace_shutdown_stage("state_store_close_started");
-            match tokio::time::timeout_at(deadline.into(), close).await {
-                Ok(Ok(())) => {
-                    trace_shutdown_stage("state_store_closed");
-                    opening
-                        .shutdown_executor_until(deadline)
-                        .await
-                        .map_err(|error| match primary_error.as_ref() {
-                            Some(primary) => format!("{primary}; cleanup failed: {error}"),
-                            None => error.to_string(),
-                        })?;
-                    self.state_store_opening.take();
-                }
-                Ok(Err(error)) => {
-                    return Err(match primary_error {
-                        Some(primary) => format!("{primary}; cleanup failed: {error}"),
-                        None => error.to_string(),
-                    });
-                }
-                Err(_) => return Err(self.pending_state_store_shutdown("close")),
-            }
-        }
-        if self.state_store_host.is_none()
-            && self.state_store_opening.is_none()
-            && let Err(error) = self
-                .execution_runtime_owner
-                .shutdown_executors_until(deadline)
-                .await
+        if let Err(error) = self
+            .execution_runtime_owner
+            .shutdown_executors_until(deadline)
+            .await
         {
             if let Some(primary) = primary_error.as_mut() {
                 primary.push_str(&format!("; cleanup failed: {error}"));
@@ -2412,22 +2068,10 @@ impl CoordinatorApplicationHost {
         primary_error.map_or(Ok(()), Err)
     }
 
-    fn topology(&self) -> &Arc<ClusterWorkerService> {
+    fn topology(&self) -> &Arc<CoordinatorNodeManager> {
         self.topology
             .as_ref()
             .expect("coordinator cluster backend service is installed before host open returns")
-    }
-
-    fn pending_state_store_shutdown(&self, phase: &str) -> String {
-        let message = format!("coordinator original StateStore {phase} remains pending");
-        match self
-            .state_store_opening
-            .as_ref()
-            .and_then(CoordinatorStateStoreOpening::pending_settlement_spawn_failure)
-        {
-            Some(error) => format!("{message}: {error}"),
-            None => message,
-        }
     }
 }
 
@@ -2453,43 +2097,18 @@ pub(crate) fn test_constant_policy() -> novarocks_functions::ConstantValidation 
 mod host_tests;
 
 #[cfg(test)]
-#[path = "application/tests_mv_host.rs"]
-mod mv_host_tests;
-
-#[cfg(test)]
 mod tests {
     use std::num::NonZeroUsize;
     use std::time::{Duration, Instant};
 
-    use crate::state_store::testing::{
-        TEST_STATE_STORE_PROVIDER_ID, input as test_state_store_input,
-        registry as test_state_store_registry,
-    };
     use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
-    use async_trait::async_trait;
     use novarocks_query::cpu::CoordinatorCpuExecutorConfig;
-    use novarocks_state_store::{
-        StateStoreError, StateStoreErrorKind, StateStoreOpenRequest, StateStoreProviderDescriptor,
-        StateStoreProviderFactory, StateStoreProviderInstance,
-    };
-    use novarocks_state_store_runtime::{
-        StateStoreHost, StateStoreProviderRegistration, StateStoreProviderRegistry,
-    };
-    use novarocks_workload_control::{WorkClass, WorkRequest};
 
     use super::{
-        CoordinatorApplicationError, CoordinatorApplicationErrorKind, CoordinatorApplicationHost,
-        CoordinatorExecutionConfig, CoordinatorExecutionRuntimeOwner, LogicalExecutionRowsConfig,
-        LogicalExecutionSupervisorConfig, test_rpc_trust,
+        CoordinatorApplicationHost, CoordinatorExecutionConfig, CoordinatorExecutionRuntimeOwner,
+        LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig, test_rpc_trust,
     };
-    use novarocks_native_adapter::CoordinatorRpcTransport;
-
-    const DESCRIPTOR: StateStoreProviderDescriptor = StateStoreProviderDescriptor::new(
-        TEST_STATE_STORE_PROVIDER_ID,
-        novarocks_state_store_testkit::testing::IN_MEMORY_STATE_STORE_CAPACITY,
-    );
-
-    struct FailingFactory;
+    use novarocks_rpc_trust::RpcClientTransport;
 
     #[tokio::test]
     async fn deadline_supervisor_keeps_an_observed_join_terminal_on_shutdown_retry() {
@@ -2498,13 +2117,15 @@ mod tests {
                 NonZeroUsize::new(1).unwrap(),
                 NonZeroUsize::new(1).unwrap(),
             ));
-        let mut workload = novarocks_workload_control::WorkloadControl::try_new_counted(
+        let (dispatch, receiver) = super::CoordinatorWorkloadDeadlineSupervisor::channel();
+        let mut workload = novarocks_query::cancellation::deadlines::StatementService::new(
             crate::workload::original_owner_test_workload(),
+            dispatch,
         )
         .unwrap();
         let mut cpu = crate::query_execution::internal_result_cpu::InternalResultCpuOwner::try_new(
             profile.inputs().cpu_capacity(),
-            &mut workload.owner,
+            &mut workload,
         )
         .unwrap();
         profile
@@ -2514,21 +2135,22 @@ mod tests {
             )
             .unwrap();
         let mut supervisor = super::CoordinatorWorkloadDeadlineSupervisor::start(
-            &tokio::runtime::Handle::current(),
-            workload.owner.deadline_expiry_handle(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
+            workload,
+            receiver,
         );
-        workload.owner.close_admission();
-        assert!(workload.owner.shutdown().is_ok());
         // Cancel a borrowed wait after requesting stop; the same owner still
         // holds its original join until the subsequent actual join.
-        let mut first = Box::pin(supervisor.shutdown_after_workload_drained());
+        let mut first = Box::pin(supervisor.shutdown());
         let was_pending = std::future::poll_fn(|cx| {
             std::task::Poll::Ready(std::future::Future::poll(first.as_mut(), cx).is_pending())
         })
         .await;
         drop(first);
-        let joined = supervisor.shutdown_after_workload_drained().await;
-        let retried = supervisor.shutdown_after_workload_drained().await;
+        let joined = supervisor.shutdown().await;
+        let retried = supervisor.shutdown().await;
         let deadline = Instant::now() + Duration::from_secs(1);
         let cpu_exit = cpu.shutdown_until(deadline).await;
         // Observe all original exits before assertions can unwind the fixture.
@@ -2539,90 +2161,129 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn execution_runtime_shutdown_deadline_retains_the_same_workload_owner_for_retry() {
-        let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
-            tokio::runtime::Handle::current(),
-            ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
-            ),
-            crate::workload::original_owner_test_workload(),
-            super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                CoordinatorCpuExecutorConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
-                ),
-            ),
+    async fn deadlines_and_other_notifications_progress_while_one_callback_is_blocked() {
+        use super::CoordinatorWorkloadDeadlineSupervisor as Supervisor;
+        use novarocks_query_admission::CancellationReason;
+        use std::sync::{Arc, Mutex};
+        use std::task::{Context, Wake, Waker};
+        struct Block(
+            Mutex<
+                Option<(
+                    tokio::sync::oneshot::Sender<()>,
+                    std::sync::mpsc::Receiver<()>,
+                )>,
+            >,
+        );
+        impl Wake for Block {
+            fn wake(self: Arc<Self>) {
+                let (entered, release) = self.0.lock().unwrap().take().unwrap();
+                let _ = entered.send(());
+                let _ = release.recv_timeout(Duration::from_secs(5));
+            }
+        }
+        struct Panic(tokio::sync::Notify);
+        impl Wake for Panic {
+            fn wake(self: Arc<Self>) {
+                self.0.notify_one();
+                panic!("controlled notification panic")
+            }
+        }
+        let (dispatch, receiver) = Supervisor::channel();
+        let statements = novarocks_query::cancellation::deadlines::StatementService::new(
+            Default::default(),
+            dispatch,
         )
-        .expect("execution runtime opens");
-        runtime.mark_ready().expect("workload authority ready");
-        let work = runtime
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("root work admitted");
-
-        let error = runtime
-            .shutdown_until(Instant::now() + Duration::from_millis(20))
-            .await
-            .expect_err("live work must keep the owner graph open");
-        assert!(error.contains("workload shutdown deadline exceeded"));
-
-        work.owner.complete();
-        work.business.release();
-        runtime
-            .shutdown_until(Instant::now() + Duration::from_secs(1))
-            .await
-            .expect("retry converges the exact retained owner graph");
+        .unwrap();
+        let mut supervisor = Supervisor::start(
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
+            statements.clone(),
+            receiver,
+        );
+        let (entered, waiting) = tokio::sync::oneshot::channel();
+        let (release, held) = std::sync::mpsc::channel();
+        let blocked = Waker::from(Arc::new(Block(Mutex::new(Some((entered, held))))));
+        let panic = Arc::new(Panic(tokio::sync::Notify::new()));
+        let failing = Waker::from(panic.clone());
+        let one = statements.statement(None);
+        let view = one.cancellation();
+        let mut first = Box::pin(view.cancelled());
+        let mut second = Box::pin(view.cancelled());
+        assert!(
+            first
+                .as_mut()
+                .poll(&mut Context::from_waker(&blocked))
+                .is_pending()
+        );
+        assert!(
+            second
+                .as_mut()
+                .poll(&mut Context::from_waker(&failing))
+                .is_pending()
+        );
+        one.cancel(CancellationReason::Requested);
+        waiting.await.unwrap();
+        panic.0.notified().await;
+        let two = statements.statement(Some(
+            tokio::time::Instant::now() + Duration::from_millis(25),
+        ));
+        let outcome =
+            tokio::time::timeout(Duration::from_secs(1), two.cancellation().cancelled()).await;
+        let pending = tokio::time::timeout(Duration::from_millis(20), supervisor.shutdown()).await;
+        release.send(()).unwrap();
+        supervisor.shutdown().await.unwrap();
+        assert_eq!(outcome.unwrap(), CancellationReason::DeadlineExceeded);
+        assert!(pending.is_err());
     }
 
     #[tokio::test]
     async fn execution_runtime_supervises_admitted_statement_deadlines() {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
-            LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
-            ),
-            crate::workload::original_owner_test_workload(),
-            super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                CoordinatorCpuExecutorConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
+            super::CoordinatorLogicalExecutionRuntimeConfig::new(
+                LogicalExecutionSupervisorConfig::new(
+                    std::time::Duration::from_secs(60),
+                    novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
+                ),
+                crate::workload::original_owner_test_workload(),
+                super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
+                    CoordinatorCpuExecutorConfig::new(
+                        NonZeroUsize::new(1).unwrap(),
+                        NonZeroUsize::new(1).unwrap(),
+                    ),
                 ),
             ),
         )
         .expect("execution runtime opens");
         runtime.mark_ready().expect("workload authority ready");
-        let mut request = WorkRequest::new(WorkClass::Query);
-        request.deadline = Some(tokio::time::Instant::from_std(
-            Instant::now() + Duration::from_millis(20),
+        let work = runtime.statements.statement(Some(
+            tokio::time::Instant::now() + Duration::from_millis(20),
         ));
-        let work = runtime
-            .root_admission()
-            .try_begin_root(request)
-            .expect("deadline-bound root work admitted");
-        let cancellation = work
-            .owner
-            .scope()
-            .cancellation()
-            .expect("root cancellation view");
+        work.submit(
+            novarocks_query_admission::StatementScheduling::for_default_group(),
+            None,
+        )
+        .unwrap()
+        .await
+        .unwrap();
+        let cancellation = work.cancellation();
 
         assert_eq!(
             tokio::time::timeout(Duration::from_secs(1), cancellation.cancelled())
                 .await
                 .expect("role deadline supervisor delivers cancellation"),
-            novarocks_workload_control::CancellationReason::DeadlineExceeded
+            novarocks_query_admission::CancellationReason::DeadlineExceeded
         );
 
         drop(cancellation);
-        work.owner.complete();
-        work.business.release();
+        work.settle();
         runtime
             .shutdown_until(Instant::now() + Duration::from_secs(1))
             .await
@@ -2633,31 +2294,31 @@ mod tests {
     async fn execution_runtime_shutdown_consumes_terminal_control_notifications() {
         let mut runtime = CoordinatorExecutionRuntimeOwner::try_new(
             tokio::runtime::Handle::current(),
+            &novarocks_coordination_runtime::CoordinationExecutor::for_test(
+                tokio::runtime::Handle::current(),
+            ),
             ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current()),
             novarocks_cluster_types::testkit::coordinator_process_id(),
-            LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::new(1).unwrap(),
-                NonZeroUsize::new(1).unwrap(),
-                LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
-            ),
-            crate::workload::original_owner_test_workload(),
-            super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
-                CoordinatorCpuExecutorConfig::new(
-                    NonZeroUsize::new(1).unwrap(),
-                    NonZeroUsize::new(1).unwrap(),
+            super::CoordinatorLogicalExecutionRuntimeConfig::new(
+                LogicalExecutionSupervisorConfig::new(
+                    std::time::Duration::from_secs(60),
+                    novarocks_execution_types::OperationWaitCaps::DEFAULT,
+                    LogicalExecutionRowsConfig::new(NonZeroUsize::new(1).unwrap()),
+                ),
+                crate::workload::original_owner_test_workload(),
+                super::CoordinatorLogicalExecutionRuntimeConfig::test_capacity_profile(
+                    CoordinatorCpuExecutorConfig::new(
+                        NonZeroUsize::new(1).unwrap(),
+                        NonZeroUsize::new(1).unwrap(),
+                    ),
                 ),
             ),
         )
         .expect("execution runtime opens");
         runtime.mark_ready().expect("workload authority ready");
-        let work = runtime
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("root work admitted");
-        work.owner
-            .cancel(novarocks_workload_control::CancellationReason::Requested);
-        work.owner.complete();
-        work.business.release();
+        let work = runtime.statements.test_query().statement;
+        work.cancel(novarocks_query_admission::CancellationReason::Requested);
+        work.settle();
 
         runtime
             .shutdown_until(Instant::now() + Duration::from_secs(1))
@@ -2665,65 +2326,8 @@ mod tests {
             .expect("terminal control notification cannot retain a completed root");
     }
 
-    #[async_trait]
-    impl StateStoreProviderFactory for FailingFactory {
-        fn descriptor(&self) -> &StateStoreProviderDescriptor {
-            &DESCRIPTOR
-        }
-
-        async fn open(
-            self: Box<Self>,
-            _request: StateStoreOpenRequest,
-        ) -> Result<Box<dyn StateStoreProviderInstance>, StateStoreError> {
-            Err(StateStoreError::new(
-                StateStoreErrorKind::Corruption,
-                "injected provider primary failure",
-            )
-            .with_cleanup_context(StateStoreError::new(
-                StateStoreErrorKind::DeadlineExceeded,
-                "injected provider cleanup failure",
-            )))
-        }
-    }
-
-    #[tokio::test]
-    async fn coordinator_stringification_preserves_host_primary_and_cleanup_context() {
-        let mut registry = StateStoreProviderRegistry::new();
-        registry
-            .register(StateStoreProviderRegistration::new(DESCRIPTOR, |_| {
-                Ok(Box::new(FailingFactory))
-            }))
-            .expect("register diagnostic provider");
-        let host_error = match StateStoreHost::open(
-            &registry,
-            test_state_store_input("diagnostic-cluster"),
-            Instant::now() + Duration::from_secs(1),
-        )
-        .await
-        {
-            Ok(_) => panic!("injected provider failure must reject host open"),
-            Err(error) => error,
-        };
-
-        assert_eq!(
-            host_error.primary().map(StateStoreError::kind),
-            Some(StateStoreErrorKind::Corruption)
-        );
-        let coordinator_error = CoordinatorApplicationError::new(
-            CoordinatorApplicationErrorKind::StateStoreHost,
-            host_error,
-        );
-        let diagnostic = coordinator_error.to_string();
-
-        assert!(diagnostic.contains("StateStoreHost"));
-        assert!(diagnostic.contains("Open (coordinator-unit-test)"));
-        assert!(diagnostic.contains("injected provider primary failure"));
-        assert!(diagnostic.contains("injected provider cleanup failure"));
-    }
-
-    async fn blocking_test_host(name: &str) -> CoordinatorApplicationHost {
-        let registry = test_state_store_registry();
-        let backend = crate::topology::ClusterWorkerOpenConfig::new(
+    async fn blocking_test_host() -> CoordinatorApplicationHost {
+        let backend = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
@@ -2731,27 +2335,27 @@ mod tests {
         )
         .unwrap();
         let mut host_receiving_11 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_11,
-                Some(test_state_store_input(name)),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).unwrap(),
-                    std::sync::Arc::new(
-                        novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                            .unwrap(),
-                    ),
-                    crate::application::test_constant_policy(),
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_11,
+            CoordinatorExecutionConfig::new_for_test(
+                std::sync::Arc::new(
+                    crate::fixtures::functions::identity_only()
+                        .metadata()
+                        .clone(),
                 ),
-                backend,
-                Vec::new(),
+                crate::application::test_constant_policy(),
+            ),
+            backend,
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
                 tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .unwrap();
+            ),
+            test_rpc_trust(),
+            RpcClientTransport::plaintext(),
+        )
+        .await
+        .unwrap();
         host.install_statement_control_for_test();
         host.mark_ready()
             .expect("original Host admission becomes ready");
@@ -2761,81 +2365,65 @@ mod tests {
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn host_drain_retains_the_same_admitted_connector_call_until_actual_join() {
         use crate::task_execution::blocking_io::ConnectorBlockingIoResponsibility;
-        let mut host = blocking_test_host("connector-held-host").await;
+        let mut host = blocking_test_host().await;
         let (root, window) = host
             .execution_runtime_owner
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                novarocks_workload_control::ResultWindowClass::Internal,
-            )
-            .unwrap();
+            .statements
+            .test_window(novarocks_query_results::ResultWindowClass::Internal);
         let responsibility =
-            ConnectorBlockingIoResponsibility::admit(&root.owner.scope(), &window.retain_alias())
+            ConnectorBlockingIoResponsibility::admit(&root.statement, &window.retain_alias())
                 .unwrap();
-        let pin = responsibility.join_pin();
         let (release, held) = std::sync::mpsc::channel();
         let (started, entered) = tokio::sync::oneshot::channel();
         let (returned, exited) = tokio::sync::oneshot::channel();
         let mut job = host
             .connector_blocking_io_supervisor()
-            .prepare_split_enumeration(
-                vec![pin],
-                (responsibility, Some(started), held, Some(returned)),
-                |input, _| {
-                    let _ = input.1.take().unwrap().send(());
-                    input.2.recv().expect("release original Connector call");
-                    let _ = input.3.take().unwrap().send(());
-                    Some(())
+            .start(
+                &mut Some((responsibility, started, held, returned)),
+                |(responsibility, started, held, returned)| {
+                    let _ = started.send(());
+                    held.recv().expect("release original Connector call");
+                    drop(responsibility);
+                    let _ = returned.send(());
                 },
-            );
-        std::future::poll_fn(|cx| {
-            let _ = job.poll_progress(cx);
-            std::task::Poll::Ready(())
-        })
-        .await;
+            )
+            .unwrap();
         tokio::time::timeout(Duration::from_secs(1), entered)
             .await
             .unwrap()
             .unwrap();
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
         drop(window);
         let first = host
             .shutdown_until(Instant::now() + Duration::from_millis(40))
             .await;
         let remained_held = exited.is_empty();
-        let retained = host.execution_runtime_owner.workload_observation.snapshot();
+        let retained = host.execution_runtime_owner.statements.results.snapshot();
         release.send(()).unwrap();
         tokio::time::timeout(Duration::from_secs(1), exited)
             .await
             .unwrap()
             .unwrap();
-        let mut outcome = None;
-        job.finish_in(&mut outcome).await;
-        assert!(matches!(outcome, Some(Ok(()))));
-        drop(job);
+        job.finish().await.unwrap();
         let retry = host
             .shutdown_until(Instant::now() + Duration::from_secs(2))
             .await;
         assert!(first.is_err() && remained_held);
-        assert_eq!(retained.root_responsibilities, 1);
-        assert_eq!(retained.result_windows.held_positions, [0, 0, 1, 0]);
+        assert_eq!(retained.held_positions, [0, 0, 1, 0]);
         retry.expect("same Host drains after original join");
-        assert!(
+        assert_eq!(
             host.execution_runtime_owner
-                .workload_observation
+                .statements
+                .results
                 .snapshot()
-                .scopes
-                .is_empty()
+                .held_positions,
+            [0; 4]
         );
     }
 
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn host_bootstraps_a_role_catalog_with_optional_state_store() {
-        let state_store = test_state_store_input("role-catalog-host-test");
-        let registry = test_state_store_registry();
-        let backend = crate::topology::ClusterWorkerOpenConfig::new(
+    async fn host_bootstraps_a_role_catalog() {
+        let backend = novarocks_coordination::topology::ClusterWorkerOpenConfig::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
             novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
             Duration::from_secs(1),
@@ -2843,33 +2431,33 @@ mod tests {
         )
         .expect("valid coordinator backend config");
         let mut host_receiving_10 = None;
-        let mut host =
-            CoordinatorApplicationHost::open_with_role_factories_and_state_store_registry(
-                &mut host_receiving_10,
-                Some(state_store),
-                &registry,
-                CoordinatorExecutionConfig::new_for_test(
-                    NonZeroUsize::new(1).expect("non-zero runtime-filter workers"),
-                    std::sync::Arc::new(
-                        novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                            .expect("builtin function catalog"),
-                    ),
-                    crate::application::test_constant_policy(),
+        let mut host = CoordinatorApplicationHost::open_with_role_factories(
+            &mut host_receiving_10,
+            CoordinatorExecutionConfig::new_for_test(
+                std::sync::Arc::new(
+                    crate::fixtures::functions::identity_only()
+                        .metadata()
+                        .clone(),
                 ),
-                backend,
-                Vec::new(),
+                crate::application::test_constant_policy(),
+            ),
+            backend,
+            Vec::new(),
+            tokio::runtime::Handle::current(),
+            novarocks_coordination_runtime::CoordinationExecutor::for_test(
                 tokio::runtime::Handle::current(),
-                test_rpc_trust(),
-                CoordinatorRpcTransport::plaintext(),
-            )
-            .await
-            .expect("host opens with a role-local catalog projection");
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse("warehouse")
-            .expect("instance id");
+            ),
+            test_rpc_trust(),
+            RpcClientTransport::plaintext(),
+        )
+        .await
+        .expect("host opens with a role-local catalog projection");
+        let catalog_name =
+            novarocks_connector_types::CatalogName::parse("warehouse").expect("catalog name");
         assert!(matches!(
             novarocks_catalog::CatalogApplicationPort::admit_catalog(
                 host.catalog_application_port().as_ref(),
-                &instance_id,
+                &catalog_name,
             ),
             novarocks_catalog::CatalogAdmission::Absent
         ));

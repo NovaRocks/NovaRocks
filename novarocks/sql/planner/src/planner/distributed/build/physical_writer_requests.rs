@@ -21,8 +21,7 @@ use std::sync::Arc;
 
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, ConstantValidation, FunctionBindingError,
-    FunctionBindingRequest, FunctionBindingSelection, MAX_CALL_EFFECT_ARGUMENTS,
-    PureCallPreparation, ScopedRelationalEffects,
+    FunctionBindingRequest, FunctionBindingSelection, PureCallPreparation, ScopedRelationalEffects,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, DecimalOverflowPolicy, FunctionKind,
@@ -197,7 +196,7 @@ pub(crate) fn author_physical_writer_request_observed<'entry, 'source>(
         ));
     }
     let (selected, phase, channels) = match (entry.phase(), entry.runtime()) {
-        (AggregatePhase::Partial { .. }, AggregateRuntimeDemand::Update) => {
+        (AggregatePhase::Partial, AggregateRuntimeDemand::Update) => {
             let canonical = checked_update_observed(entry, work)?;
             work.flush()?;
             let selected = Arc::clone(canonical.selected());
@@ -209,7 +208,7 @@ pub(crate) fn author_physical_writer_request_observed<'entry, 'source>(
                 WriterRequestChannels::Update(canonical),
             )
         }
-        (AggregatePhase::Final { .. }, AggregateRuntimeDemand::WriterState(value))
+        (AggregatePhase::Final, AggregateRuntimeDemand::WriterState(value))
             if value == source.input =>
         {
             let request = if let Some(canonical) = entry.canonical() {
@@ -316,11 +315,6 @@ fn checked_request_shape_observed(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), PhysicalWriterRequestError> {
-    if request.arguments.len() > MAX_CALL_EFFECT_ARGUMENTS
-        || source.binding.function.argument_types.len() > MAX_CALL_EFFECT_ARGUMENTS
-    {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let matching = request.logical_argument_count == 1
         && request.arguments.len() == 1
         && source.binding.logical_argument_count == 1
@@ -346,7 +340,7 @@ fn checked_update_observed<'source>(
     entry: &CheckedWriterAggregateLogicalSourceEntry<'source>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<&'source CanonicalAggregateOperationalRequest, PhysicalWriterRequestError> {
-    let update = matches!(entry.phase(), AggregatePhase::Partial { .. })
+    let update = matches!(entry.phase(), AggregatePhase::Partial)
         && entry.runtime() == AggregateRuntimeDemand::Update
         && entry.source().binding.phase == entry.phase();
     work.step()?;

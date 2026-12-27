@@ -26,7 +26,7 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0414."
     )
 )]
 
@@ -47,9 +47,7 @@ pub use auth::{
     RpcServerAdmission, RpcTrust, RpcTrustClock, SystemClock, TOKEN_LIFETIME_SECONDS,
 };
 pub use deployment::{DeploymentId, ValidatedSharedSecret};
-pub use encoded_host::{
-    decode_ip_hostname, encode_ip_as_hostname, is_unspecified_rpc_reference_host,
-};
+pub use encoded_host::is_unspecified_rpc_reference_host;
 pub use error::RpcTrustFailureKind;
 pub use transport::{
     AutomaticTlsMaterial, PemClientTlsMaterial, PemTransportMaterial, RpcClientTransport,

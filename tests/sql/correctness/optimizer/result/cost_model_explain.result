@@ -1,13 +1,13 @@
 -- query 6
 -- types	varchar
 Explain String
-TABLE STATS ref=0 table=ice_rest.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=990}
+0:GATHER
+    Estimates: {rows: 1000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -16,24 +16,27 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [k, v] stats={rows=990}
-  2:SCAN ${case_db}.cost_model_explain_t stats={rows=990}
+1:PROJECT [k, v]
+    Estimates: {rows: 1000 (9.77kB), cpu: 10, memory: 0B, network: 0B}
+  2:SCAN ${case_db}.cost_model_explain_t
+      Estimates: {rows: 1000 (9.77kB), cpu: 9.83k, memory: 0B, network: 0B}
        TABLE: ${case_db}.cost_model_explain_t
-       provider-filter scan=pr0 disposition=pruning-only
-         provider-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+       connector-filter scan=cr0 disposition=pruning-only
+         connector-constraint occurrence=0 column=v ordinal=1 values=(10,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
        columns: k, v
+       min-max stats
        predicates: 10 < v
 
 -- query 7
 -- types	varchar
 Explain String
-TABLE STATS ref=0 table=ice_rest.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:GATHER stats={rows=100}
+0:GATHER
+    Estimates: {rows: 100 (1.86kB), cpu: 16M, memory: 95B, network: 1.86kB}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -42,15 +45,20 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 0
     PARTITION: UNPARTITIONED
-1:PROJECT [k, v, generate_series] stats={rows=100}
-  2:HASH JOIN (BROADCAST, INNER, eq: [CAST(k AS Int64) = generate_series]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=800, hash_table_bytes=2666.666666666667, backends=3, fanout_bytes=2400, per_node_budget_bytes=1073741824, risk_multiplier=1] stats={rows=100}
-    3:SCAN ${case_db}.cost_model_explain_t stats={rows=900}
+1:PROJECT [k, v, generate_series]
+    Estimates: {rows: 100 (1.86kB), cpu: 1, memory: 0B, network: 0B}
+  2:HASH JOIN (BROADCAST, INNER, eq: [CAST(k AS Int64) = generate_series])
+      Estimates: {rows: 100 (1.86kB), cpu: 3.13k, memory: 8.20kB, network: 0B}
+    3:SCAN ${case_db}.cost_model_explain_t
+        Estimates: {rows: 1000 (9.77kB), cpu: 9.79k, memory: 0B, network: 0B}
          TABLE: ${case_db}.cost_model_explain_t
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k, v
+         min-max stats
          predicates: k IS NOT NULL
-    4:BROADCAST EXCHANGE stats={rows=100}
+    4:BROADCAST EXCHANGE
+        Estimates: {rows: 100 (900B), cpu: 16M, memory: 45B, network: 2.64kB}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
@@ -59,30 +67,35 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 4
     PARTITION: BROADCAST
-5:GENERATE_SERIES(1, 100, 1) stats={rows=100}
+5:GENERATE_SERIES(1, 100, 1)
+    Estimates: {rows: 100 (900B), cpu: 2, memory: 0B, network: 0B}
 
 -- query 8
 -- types	varchar
 Explain String
-TABLE STATS ref=0 table=ice_rest.${case_db}.cost_model_explain_t rows=1000 confidence=Exact source=IcebergManifest
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:TOP-N (limit=10, offset=0) [v DESC NULLS LAST] stats={rows=10}
-  1:GATHER
+0:PROJECT [k, v]
+    Estimates: {rows: 10 (100B), cpu: 0, memory: 0B, network: 0B}
+  1:TOP-N (limit=10, offset=0) [v DESC NULLS LAST]
+      Estimates: {rows: 10 (100B), cpu: 33, memory: 100B, network: 0B}
+    2:GATHER
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 1
+    EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-2:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST] stats={rows=10}
-  3:PROJECT [k, v] stats={rows=1000}
-    4:SCAN ${case_db}.cost_model_explain_t stats={rows=1000}
-         TABLE: ${case_db}.cost_model_explain_t
-         provider-filter scan=pr0 disposition=not-offered
-         columns: k, v
+3:LOCAL TOP-N (limit=10, offset=0) [v DESC NULLS LAST]
+    Estimates: {rows: 10 (100B), cpu: 3.24k, memory: 100B, network: 0B}
+  4:SCAN ${case_db}.cost_model_explain_t
+      Estimates: {rows: 1000 (9.77kB), cpu: 9.77k, memory: 0B, network: 0B}
+       TABLE: ${case_db}.cost_model_explain_t
+       connector-filter scan=cr0 disposition=not-offered
+       columns: k, v
+       min-max stats

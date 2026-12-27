@@ -15,11 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod detached_work;
+pub use detached_work::DetachedWorkSnapshot;
 mod announcement_proxy;
 mod primary;
 pub use announcement_proxy::AnnouncementObservation;
 pub use primary::PrimaryFixture;
 mod effective_launch_config;
+pub mod native_fault;
 pub mod test_sessions;
 use test_sessions::{ClusterTestSessionPlan, RoleSlot};
 #[cfg(unix)]
@@ -50,12 +53,7 @@ pub mod vended_rest_catalog;
 
 use anyhow::{Context, Result, bail, ensure};
 use novarocks_cluster_types::RpcEndpoint;
-use novarocks_dev_controls::{
-    QueryLifecycleFaultKind, arm_path as lifecycle_arm_path, cleanup_trigger_path,
-    mv_known_committed_before_projector_cas_marker_path,
-    mv_known_committed_before_projector_cas_trigger_path, parse_cleanup_fault_directive,
-    parse_runner_rfo_kind,
-};
+use novarocks_dev_controls::{mv_known_committed_marker_path, mv_known_committed_trigger_path};
 use novarocks_rpc_trust::{
     AutomaticTlsMaterial, DeploymentId, PemTransportMaterial, RpcCallerSubject,
     RpcEndpointConnector, RpcProcessIdentity, RpcTlsMaterial, RpcTransportMode, RpcTrust,
@@ -106,7 +104,9 @@ pub fn statement_lifecycle_observation_environment() -> Result<CrossProcessChild
 
 #[derive(serde::Deserialize)]
 struct StatementLifecycleObservationWire {
+    rejected_feedback: Option<novarocks_dev_controls::target_binding::RejectedFeedback>,
     finish_invocations: Option<usize>,
+    planned_statistics_requests: Option<usize>,
     schema_version: u8,
     run_token: String,
     work_id: Option<String>,
@@ -256,7 +256,8 @@ fn statement_binding_is_owned(
                 && wire.attempt_id.is_none()
                 && wire.snapshot.is_none()
                 && wire.root_status.is_none()
-                && wire.finish_invocations.is_none(),
+                && wire.finish_invocations.is_none()
+                && wire.planned_statistics_requests.is_none(),
             "unbound statement observation carried execution attribution"
         );
         return Ok(false);
@@ -320,7 +321,7 @@ struct LifecycleConvergenceWireSnapshot {
     #[serde(default)]
     failure_site: Option<serde_json::Value>,
     #[serde(default)]
-    worker_participations_converged: bool,
+    worker_node_executions_converged: bool,
     runtime_filter: RuntimeFilterTerminalRollupWire,
 }
 
@@ -552,7 +553,7 @@ fn decode_query_lifecycle_structured_snapshot(
             .failure_site
             .map(decode_observed_failure_site)
             .transpose()?,
-        worker_participations_converged: wire.worker_participations_converged,
+        worker_node_executions_converged: wire.worker_node_executions_converged,
         runtime_filter: decode_runtime_filter_terminal_rollup(wire.runtime_filter)?,
     }))
 }
@@ -637,6 +638,7 @@ impl RpcTrustFixtureMode {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct RpcTrustFixture {
     deployment_id: String,
+    generated_environment: bool,
     mode: RpcTrustFixtureMode,
     advertise_host: String,
     announcement_proxy: bool,
@@ -657,12 +659,14 @@ impl RpcTrustFixture {
             .map_err(anyhow::Error::msg)
             .context("configure explicit RPC trust environment")?;
         self.deployment_id = id.to_owned();
+        self.generated_environment = false;
         Ok(self)
     }
 
     pub fn plaintext_ip() -> Self {
         Self {
             deployment_id: fixture_environment(),
+            generated_environment: true,
             announcement_proxy: false,
             primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Plaintext,
@@ -673,6 +677,7 @@ impl RpcTrustFixture {
     pub fn automatic_dns() -> Self {
         Self {
             deployment_id: fixture_environment(),
+            generated_environment: true,
             announcement_proxy: false,
             primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Automatic,
@@ -690,6 +695,7 @@ impl RpcTrustFixture {
     pub fn pem_ip() -> Self {
         Self {
             deployment_id: fixture_environment(),
+            generated_environment: true,
             announcement_proxy: false,
             primary: PrimaryFixture::default(),
             mode: RpcTrustFixtureMode::Pem,
@@ -971,9 +977,39 @@ pub struct RoleOverride {
     pub value: Option<String>,
 }
 
+/// Deployments that deny every management read use the original role
+/// launches, public node info and a real SQL query instead of admin probes.
+pub type ReadOnlyTopologyProbe = fn(
+    &process_resources::ProcessLaunchIdentity,
+    &[process_resources::ProcessLaunchIdentity],
+    Instant,
+) -> Result<bool>;
+
+fn wait_for_read_only_topology(
+    deadline: Instant,
+    mut health: impl FnMut() -> Result<()>,
+    mut probe: impl FnMut() -> Result<bool>,
+) -> Result<()> {
+    loop {
+        health()?;
+        remaining_until(deadline, "read-only SQL topology")?;
+        if probe()? {
+            health()?;
+            remaining_until(deadline, "read-only topology completion")?;
+            return Ok(());
+        }
+        thread::sleep(
+            deadline
+                .saturating_duration_since(Instant::now())
+                .min(Duration::from_millis(100)),
+        );
+    }
+}
+
 /// Scenario inputs applied after copying a role template and assigning runtime bindings.
 #[derive(Debug, Clone, Default)]
 pub struct CrossProcessConfigOverlay {
+    pub read_only_topology: Option<ReadOnlyTopologyProbe>,
     pub role_overrides: Vec<RoleOverride>,
     pub catalogs: Vec<(RoleTarget, PathBuf)>,
     pub published_roles: Option<PublishedRoleDirectories>,
@@ -1277,16 +1313,6 @@ impl BackendRpcFaultProxies {
     }
 }
 
-/// Lifecycle boundaries accepted by the distributed fault controls.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum QueryLifecyclePhase {
-    Staging,
-    Staged,
-    Starting,
-    Running,
-    TerminalRetained,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct QueryLifecycleStructuredSnapshot {
     /// The immutable execution identity used to correlate all values below.
@@ -1299,7 +1325,7 @@ pub struct QueryLifecycleStructuredSnapshot {
     pub failure_fact: Option<novarocks_execution_types::failure::FailureFact>,
     pub failure_detail: Option<String>,
     pub failure_site: Option<QueryLifecycleFailureSite>,
-    pub worker_participations_converged: bool,
+    pub worker_node_executions_converged: bool,
     /// The FE-normalized Runtime Filter terminal read model. This is a
     /// query-scoped immutable projection, never a process counter or log
     /// rendering.
@@ -1318,7 +1344,7 @@ pub enum QueryLifecycleFailureSite {
         identity: novarocks_execution_types::TaskIdentity,
     },
     Operation {
-        participation: novarocks_execution_types::ParticipationRef,
+        node_execution: novarocks_execution_types::NodeExecutionRef,
         operation_id: novarocks_execution_types::TaskOperationId,
         kind: String,
     },
@@ -1353,7 +1379,7 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
     use novarocks_execution_types::TaskFailurePhase;
     use novarocks_proto::novarocks as pb;
     use novarocks_rpc_codec::FieldPath;
-    use novarocks_rpc_codec::identity::{decode_participation_ref, decode_task_identity};
+    use novarocks_rpc_codec::identity::{decode_node_execution_ref, decode_task_identity};
     use prost::Message;
     let path = FieldPath::root("observed_failure_site");
     let bytes = |field: &str| -> Result<Vec<u8>> {
@@ -1393,8 +1419,8 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                 identity: task("identity")?,
             },
             "operation" => {
-                let participation = decode_participation_ref(
-                    &pb::ParticipationRef::decode(bytes("participation")?.as_slice())?,
+                let node_execution = decode_node_execution_ref(
+                    &pb::NodeExecutionRef::decode(bytes("node_execution")?.as_slice())?,
                     path,
                 )?;
                 let operation_id = novarocks_execution_types::TaskOperationId::try_from_bytes(
@@ -1409,23 +1435,23 @@ fn decode_observed_failure_site(value: serde_json::Value) -> Result<QueryLifecyc
                 use novarocks_execution_types::operation::OperationKind as K;
                 ensure!(
                     [
-                        K::AcquireParticipationAdmissionTicket,
+                        K::CreationHeader,
                         K::CreateTask,
                         K::UpdateTask,
-                        K::UpdateParticipation,
+                        K::UpdateNodeExecution,
                         K::CancelTask,
-                        K::AbortParticipation,
-                        K::QuiesceParticipation,
-                        K::ReleaseParticipation,
+                        K::AbortNodeExecution,
+                        K::ReleaseNodeExecution,
                         K::FetchTaskDynamicFilters,
-                        K::GetFinalTaskInfo
+                        K::GetFinalTaskInfo,
+                        K::GetFinalNodeExecutionInfo,
                     ]
                     .iter()
                     .any(|k| k.as_str() == kind),
                     "unknown observed operation kind"
                 );
                 QueryLifecycleFailureSite::Operation {
-                    participation,
+                    node_execution,
                     operation_id,
                     kind: kind.to_owned(),
                 }
@@ -2001,29 +2027,6 @@ fn decode_runtime_filter_totals(
     }
 }
 
-impl QueryLifecyclePhase {
-    pub fn parse(value: &str) -> Option<Self> {
-        match value {
-            "staging" => Some(Self::Staging),
-            "staged" => Some(Self::Staged),
-            "starting" => Some(Self::Starting),
-            "running" => Some(Self::Running),
-            "terminal-retained" => Some(Self::TerminalRetained),
-            _ => None,
-        }
-    }
-
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Staging => "staging",
-            Self::Staged => "staged",
-            Self::Starting => "starting",
-            Self::Running => "running",
-            Self::TerminalRetained => "terminal-retained",
-        }
-    }
-}
-
 #[derive(Debug, Clone, PartialEq, Eq, serde::Serialize)]
 pub struct WorkerTopologyRow {
     pub control_endpoint: RpcEndpoint,
@@ -2039,7 +2042,6 @@ pub struct WorkerTopologyRow {
     pub grpc_port: Option<u16>,
     pub state: String,
     pub alive: bool,
-    pub scheduled_fragments: u64,
     pub build_identity: Option<String>,
     pub node_version: Option<String>,
     pub version_status: String,
@@ -2092,7 +2094,6 @@ struct CoordinatorWorkerRowWire {
     identity_verified: bool,
     endpoint: Option<String>,
     eligible: bool,
-    scheduled_fragments: u64,
     build_identity: Option<String>,
     node_version: Option<String>,
     version_status: String,
@@ -2104,7 +2105,7 @@ fn decode_coordinator_worker_topology(
     wire: CoordinatorWorkerTopologyWire,
 ) -> Result<Vec<WorkerTopologyRow>> {
     ensure!(
-        wire.schema_version == 4,
+        wire.schema_version == 5,
         "unsupported coordinator backend topology schema"
     );
     wire.workers
@@ -2139,7 +2140,6 @@ fn decode_coordinator_worker_topology(
                 grpc_port,
                 state: row.diagnostic_status,
                 alive: row.eligible,
-                scheduled_fragments: row.scheduled_fragments,
                 build_identity: row.build_identity,
                 node_version: row.node_version,
                 version_status: row.version_status,
@@ -2457,8 +2457,7 @@ fn scrape_prometheus_metrics(
     Ok(response.text()?)
 }
 
-const COORDINATOR_METRIC_FAMILIES: [&str; 8] = [
-    "novarocks_task_scheduled_total",
+const COORDINATOR_METRIC_FAMILIES: [&str; 7] = [
     "novarocks_heartbeat_rtt_seconds",
     "novarocks_worker_registrations",
     "novarocks_worker_identity_verified",
@@ -2894,6 +2893,10 @@ fn bounded_utf8_tail(contents: &str, max_bytes: usize) -> String {
 /// The original test deployment owner. The cross-process implementation
 /// shuts down its FE and BE processes on Drop.
 pub trait TestClusterOwner: Send {
+    fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
+        Ok(None)
+    }
+
     fn actual_build_information_evidence(&self) -> Result<Option<serde_json::Value>> {
         Ok(None)
     }
@@ -2942,12 +2945,6 @@ pub trait TestClusterOwner: Send {
     }
     fn supports_fault_injection(&self) -> bool {
         false
-    }
-    fn arm_cleanup_fault(&mut self, kind: &str) -> Result<()> {
-        bail!("connector cleanup fault is unsupported by this server mode (kind={kind})")
-    }
-    fn clear_cleanup_faults(&mut self) -> Result<()> {
-        Ok(())
     }
     fn supports_query_execution_resource_oracle(&self) -> bool {
         false
@@ -3106,6 +3103,21 @@ pub trait TestClusterOwner: Send {
     ) -> Result<bool> {
         bail!("selected Action observation is unsupported by this server mode")
     }
+    fn native_fault_evidence(
+        &self,
+        _index: usize,
+        _kind: &'static str,
+        _run_token: &str,
+    ) -> Result<test_sessions::NativeFaultEvidence> {
+        bail!("native fault evidence is unsupported by this server mode")
+    }
+    fn selected_split_hold(
+        &self,
+        _index: usize,
+        _token: &str,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementSplitBinding>> {
+        bail!("selected scan consumption hold is unsupported by this server mode")
+    }
     fn selected_query_lifecycle_fault_task(
         &self,
         _index: usize,
@@ -3113,6 +3125,14 @@ pub trait TestClusterOwner: Send {
         _run_token: &str,
     ) -> Result<Option<novarocks_dev_controls::target_binding::StatementTaskBinding>> {
         bail!("selected Task observation is unsupported by this server mode")
+    }
+    fn selected_task_observation(
+        &self,
+        _index: usize,
+        _run_token: &str,
+        _kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        bail!("Task protocol observation is unsupported by this server mode")
     }
     fn selected_execution_observation_binding(
         &self,
@@ -3139,6 +3159,22 @@ pub trait TestClusterOwner: Send {
         _deadline: Instant,
     ) -> Result<(u64, u64)> {
         bail!("exact statement token observation is unsupported by this server mode")
+    }
+    fn verify_statement_execution(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        _deadline: Instant,
+    ) -> Result<()> {
+        bail!("exact statement execution verification is unsupported by this server mode")
+    }
+    /// Count resolver requests on the selected completed plan. Absence is not zero.
+    fn statement_planned_statistics_requests(
+        &mut self,
+        _observation: &QueryLifecycleStatementObservation,
+        _deadline: Instant,
+    ) -> Result<usize> {
+        bail!("statement planning observation is unsupported by this server mode")
     }
     /// Read only a settled write session on the original statement, before its drain.
     fn statement_finish_invocations(
@@ -3208,12 +3244,6 @@ pub trait TestClusterOwner: Send {
             || self.query_lifecycle_structured_snapshot(),
         )
     }
-    fn release_query_lifecycle_phase_fault(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "lifecycle phase fault release is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
-    }
     fn armed_query_lifecycle_fault_token(
         &self,
         index: usize,
@@ -3223,42 +3253,8 @@ pub trait TestClusterOwner: Send {
             "query lifecycle fault token is unsupported by this server mode (index={index}, kind={kind})"
         )
     }
-    fn arm_terminal_ack_drop(&mut self, index: usize) -> Result<()> {
-        bail!("TerminalAck drop is unsupported by this server mode (index={index})")
-    }
-    fn arm_terminal_snapshot_conflict(&mut self, index: usize) -> Result<()> {
-        bail!("TerminalSnapshot conflict is unsupported by this server mode (index={index})")
-    }
-    /// Arms one stable RFO-8R2 owner-local lifecycle fault. The harness owns
-    /// token publication and cleanup; application code alone claims the arm.
-    fn arm_query_lifecycle_fault(&mut self, index: usize, kind: &'static str) -> Result<()> {
-        bail!(
-            "query lifecycle fault is unsupported by this server mode (index={index}, kind={kind})"
-        )
-    }
-    fn arm_kill_query_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "KILL QUERY lifecycle phase fault is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
-    }
-    fn arm_mv_known_committed_before_projector_cas(&mut self) -> Result<()> {
-        bail!("MV known-committed projector barrier is unsupported by this server mode")
-    }
-    /// Arms the existing FE-owned phase barrier for a runner-owned BE kill.
-    /// The trigger is released by `release_be_kill_at_lifecycle_phase` after
-    /// the harness has killed its selected BE process.
-    fn arm_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "BE lifecycle phase kill is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
-    }
-    fn release_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        bail!(
-            "BE lifecycle phase kill release is unsupported by this server mode (phase={})",
-            phase.as_str()
-        )
+    fn arm_mv_known_committed(&mut self) -> Result<()> {
+        bail!("MV known-committed publication barrier is unsupported by this server mode")
     }
     fn be_count(&self) -> usize {
         0
@@ -3305,6 +3301,10 @@ pub trait TestClusterOwner: Send {
     fn be_stdout_contents(&self, index: usize, _max_bytes: usize) -> Result<String> {
         bail!("bounded BE stdout reading is unsupported by this server mode (index={index})")
     }
+    /// Read the current backend stderr with its own cursor, independent of stdout.
+    fn be_stderr_contents(&self, index: usize, _max_bytes: usize) -> Result<String> {
+        bail!("bounded BE stderr reading is unsupported by this server mode (index={index})")
+    }
     fn be_current_log_contents(&self, index: usize) -> Result<String> {
         self.be_log_contents(index)
     }
@@ -3334,26 +3334,6 @@ pub trait TestClusterOwner: Send {
     }
 }
 
-/// File name of the FE durable SQLite StateStore inside a launch runtime dir.
-const COORDINATOR_STATE_STORE_FILE_NAME: &str = "coordinator-state.sqlite";
-
-/// Every file that belongs to the FE durable SQLite StateStore, relative to
-/// `COORDINATOR_STATE_STORE_FILE_NAME`.
-///
-/// The store runs in WAL mode (`novarocks/state-store/sqlite`), so SQLite keeps
-/// the write-ahead journal and the shared-memory index next to the main
-/// database file. Destroying the store means destroying all three: a surviving
-/// `-wal` would let a replacement store replay already-committed records.
-const FE_STATE_STORE_FILE_SUFFIXES: [&str; 3] = ["", "-wal", "-shm"];
-
-/// Exact offline observations of the SQLite database and its sidecars.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
-pub struct FeStateStoreFiles {
-    pub main_bytes: Option<u64>,
-    pub wal_bytes: Option<u64>,
-    pub shared_memory_bytes: Option<u64>,
-}
-
 struct QueryLifecycleFaultFiles {
     root: PathBuf,
     be_count: usize,
@@ -3374,90 +3354,39 @@ impl QueryLifecycleFaultFiles {
         })
     }
 
-    fn terminal_ack_drop_path(&self, index: usize) -> Result<PathBuf> {
-        self.be_path(index, QueryLifecycleFaultKind::TerminalAckDrop)
+    fn mv_known_committed_trigger_path(&self) -> PathBuf {
+        mv_known_committed_trigger_path(&self.root)
     }
 
-    fn terminal_snapshot_conflict_path(&self, index: usize) -> Result<PathBuf> {
-        self.be_path(index, QueryLifecycleFaultKind::TerminalSnapshotConflict)
+    fn mv_known_committed_marker_path(&self) -> PathBuf {
+        mv_known_committed_marker_path(&self.root)
     }
 
-    fn rfo_8r2_fault_path(&self, index: usize, kind: &'static str) -> Result<PathBuf> {
-        let kind = parse_runner_rfo_kind(kind).ok_or_else(|| {
-            anyhow::anyhow!("unsupported RFO-8R2 query lifecycle fault kind {kind}")
-        })?;
-        self.be_path(index, kind)
+    fn release_mv_known_committed(&self) -> Result<()> {
+        // The trigger belongs to this step. The role grant and hit records
+        // belong to the process session and survive a coordinator restart.
+        let trigger = self.mv_known_committed_trigger_path();
+        remove_fragment_failure_file(&trigger)
+            .with_context(|| format!("release MV publication trigger {}", trigger.display()))
     }
 
-    fn kill_query_at_phase_path(&self, phase: QueryLifecyclePhase) -> PathBuf {
-        self.root
-            .join(format!("kill-query-at-{}.trigger", phase.as_str()))
-    }
-
-    fn mv_known_committed_before_projector_cas_trigger_path(&self) -> PathBuf {
-        mv_known_committed_before_projector_cas_trigger_path(&self.root)
-    }
-
-    fn mv_known_committed_before_projector_cas_marker_path(&self) -> PathBuf {
-        mv_known_committed_before_projector_cas_marker_path(&self.root)
-    }
-
-    fn publish_terminal_ack_drop(&self, index: usize) -> Result<String> {
-        self.publish(self.terminal_ack_drop_path(index)?, index)
-    }
-
-    fn publish_terminal_snapshot_conflict(&self, index: usize) -> Result<String> {
-        self.publish(self.terminal_snapshot_conflict_path(index)?, index)
-    }
-
-    fn publish_rfo_8r2_fault(&self, index: usize, kind: &'static str) -> Result<String> {
-        self.publish(self.rfo_8r2_fault_path(index, kind)?, index)
-    }
-
-    fn publish_kill_query_at_phase(&self, phase: QueryLifecyclePhase) -> Result<String> {
-        self.publish_fields(
-            self.kill_query_at_phase_path(phase),
-            self.be_count,
-            "phase",
-            phase.as_str(),
-        )
-    }
-
-    fn publish_mv_known_committed_before_projector_cas(&self) -> Result<String> {
-        let marker = self.mv_known_committed_before_projector_cas_marker_path();
+    fn publish_mv_known_committed(&self) -> Result<String> {
+        let marker = self.mv_known_committed_marker_path();
         if marker.exists() {
             remove_fragment_failure_file(&marker).with_context(|| {
                 format!(
-                    "clear stale MV projector barrier marker {}",
+                    "clear stale MV publication barrier marker {}",
                     marker.display()
                 )
             })?;
         }
-        self.publish_fields(
-            self.mv_known_committed_before_projector_cas_trigger_path(),
-            self.be_count,
-            "phase",
-            "known-committed-before-projector-cas",
-        )
-    }
-
-    fn publish(&self, path: PathBuf, identity: usize) -> Result<String> {
-        let token = next_fragment_failure_token(identity);
-        let contents = format!("token={token}\nbackend_index={identity}\n");
-        publish_query_lifecycle_fault_token(&path, &token, contents.as_bytes())?;
-        Ok(token)
-    }
-
-    fn publish_fields(
-        &self,
-        path: PathBuf,
-        identity: usize,
-        field: &str,
-        value: impl std::fmt::Display,
-    ) -> Result<String> {
-        let token = next_fragment_failure_token(identity);
-        let contents = format!("token={token}\n{field}={value}\n");
-        publish_query_lifecycle_fault_token(&path, &token, contents.as_bytes())?;
+        let token = next_fragment_failure_token(self.be_count);
+        let contents = format!("token={token}\nphase=known-committed\n");
+        publish_query_lifecycle_fault_token(
+            &self.mv_known_committed_trigger_path(),
+            &token,
+            contents.as_bytes(),
+        )?;
         Ok(token)
     }
 
@@ -3474,16 +3403,6 @@ impl QueryLifecycleFaultFiles {
         }
         Ok(())
     }
-
-    fn be_path(&self, index: usize, kind: QueryLifecycleFaultKind) -> Result<PathBuf> {
-        if index >= self.be_count {
-            bail!(
-                "BE index {index} is out of bounds for query lifecycle fault scope with {} BE(s)",
-                self.be_count
-            );
-        }
-        Ok(lifecycle_arm_path(&self.root, index, kind))
-    }
 }
 
 impl Drop for QueryLifecycleFaultFiles {
@@ -3491,60 +3410,6 @@ impl Drop for QueryLifecycleFaultFiles {
         if !self.retain_directory {
             let _ = fs::remove_dir_all(&self.root);
         }
-    }
-}
-
-struct CleanupFaultFiles {
-    root: PathBuf,
-}
-
-impl CleanupFaultFiles {
-    fn new(root: &Path) -> Result<Self> {
-        fs::create_dir_all(root)
-            .with_context(|| format!("create connector cleanup fault scope {}", root.display()))?;
-        Ok(Self {
-            root: root.to_path_buf(),
-        })
-    }
-
-    fn root(&self) -> &Path {
-        &self.root
-    }
-
-    fn arm(&self, kind: &str) -> Result<()> {
-        let kind = parse_cleanup_fault_directive(kind)
-            .ok_or_else(|| anyhow::anyhow!("unsupported connector cleanup fault {kind}"))?;
-        let path = cleanup_trigger_path(&self.root, kind);
-        let token = next_fragment_failure_token(0);
-        publish_query_lifecycle_fault_token(&path, &token, token.as_bytes())
-            .with_context(|| format!("publish connector cleanup fault {}", kind.directive_name()))
-    }
-
-    fn clear(&self) -> Result<()> {
-        match fs::remove_dir_all(&self.root) {
-            Ok(()) => {}
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!(
-                        "clear connector cleanup fault scope {}",
-                        self.root.display()
-                    )
-                });
-            }
-        }
-        fs::create_dir_all(&self.root).with_context(|| {
-            format!(
-                "recreate connector cleanup fault scope {}",
-                self.root.display()
-            )
-        })
-    }
-}
-
-impl Drop for CleanupFaultFiles {
-    fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.root);
     }
 }
 
@@ -3558,8 +3423,7 @@ pub struct CrossProcessCluster {
     fragment_failure_trigger_paths: Vec<PathBuf>,
     fragment_failure_tokens: Vec<Option<String>>,
     query_lifecycle_fault_files: QueryLifecycleFaultFiles,
-    query_lifecycle_fault_tokens: BTreeMap<(usize, &'static str), String>,
-    cleanup_fault_files: Option<CleanupFaultFiles>,
+    query_lifecycle_fault_tokens: BTreeMap<(usize, &'static str), BTreeSet<String>>,
     launch_profile: LaunchProfile,
     runtime_dir: PathBuf,
     runtime: CrossProcessRuntime,
@@ -3569,6 +3433,7 @@ pub struct CrossProcessCluster {
     binary: PathBuf,
     fe_launch_identity: process_resources::ProcessLaunchIdentity,
     be_launch_identities: Vec<process_resources::ProcessLaunchIdentity>,
+    work_history: Option<DetachedWorkSnapshot>,
     drained_backends: BTreeSet<usize>,
     be_config_paths: Vec<PathBuf>,
     fe_config_path: PathBuf,
@@ -3586,6 +3451,8 @@ pub struct CrossProcessCluster {
     test_sessions: Option<ClusterTestSessionPlan>,
     role_build_information: RoleBuildInformationEvidence,
     role_sessions_joined: bool,
+    required_worker_exits: Option<Vec<process_resources::ProcessLaunchIdentity>>,
+    worker_exit_failures: Vec<String>,
     unconfirmed_role_launch: bool,
     scenario_deadline: Option<Instant>,
 }
@@ -3710,6 +3577,68 @@ impl Drop for RuntimeDirGuard {
 }
 
 impl CrossProcessCluster {
+    /// Compare the actual selected BE receipts with the original FE journal.
+    fn selected_statement_execution(
+        &self,
+        observation: &QueryLifecycleStatementObservation,
+        bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<StatementLifecycleObservationWire> {
+        ensure!(
+            !bindings.is_empty(),
+            "selected statement has no worker evidence"
+        );
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement execution peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        let execution = wire
+            .execution_id
+            .as_ref()
+            .context("selected statement lacks an execution")?;
+        for binding in bindings {
+            binding.validate()?;
+            ensure!(
+                binding.statement_run_token == observation.token
+                    && execution
+                        == &format!(
+                            "{}:{}:{}",
+                            binding.query_id_hi, binding.query_id_lo, binding.attempt_id
+                        ),
+                "BE[{}] evidence differs from the selected FE submission or attempt",
+                binding.backend_index
+            );
+        }
+        ensure!(
+            Instant::now() < deadline,
+            "statement verification exceeded the original deadline"
+        );
+        Ok(wire)
+    }
+
+    pub fn selected_feedback_rejection(
+        &self,
+        observation: &QueryLifecycleStatementObservation,
+        hits: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<novarocks_dev_controls::target_binding::RejectedFeedback> {
+        let rejected = self
+            .selected_statement_execution(observation, hits, deadline)?
+            .rejected_feedback
+            .context("selected execution lacks an FE feedback rejection")?;
+        ensure!(
+            hits.iter()
+                .any(|hit| hit.worker_process_id == rejected.publisher),
+            "FE rejected feedback from a different publisher"
+        );
+        Ok(rejected)
+    }
+
     fn statement_observation_control(
         &self,
         operation: &str,
@@ -3887,7 +3816,6 @@ impl CrossProcessCluster {
         if let Some(plan) = &mut test_sessions {
             plan.validate_and_freeze(cluster_size)?;
         }
-        let cleanup_faults_enabled = false;
         let mut fe_environment = child_environment.fe;
         let mut be_environments = resolve_be_environments(
             &child_environment.be,
@@ -3965,17 +3893,9 @@ impl CrossProcessCluster {
             .and_then(|plan| plan.transport("query-lifecycle-faults"))
             .map(Path::to_path_buf)
             .unwrap_or_else(|| runtime_dir.path().join("query-lifecycle-faults"));
-        let cleanup_transport = test_sessions
-            .as_ref()
-            .and_then(|plan| plan.transport("connector-cleanup-faults"))
-            .map(Path::to_path_buf)
-            .unwrap_or_else(|| runtime_dir.path().join("connector-cleanup-faults"));
         let mut query_lifecycle_fault_files =
             QueryLifecycleFaultFiles::new(&query_transport, cluster_size)?;
         query_lifecycle_fault_files.retain_directory = test_sessions.is_some();
-        let cleanup_fault_files = cleanup_faults_enabled
-            .then(|| CleanupFaultFiles::new(&cleanup_transport))
-            .transpose()?;
 
         // Build runtime port record from reserved ports (before releasing any).
         let mut runtime = match (&reserved, published) {
@@ -3983,13 +3903,13 @@ impl CrossProcessCluster {
             (None, Some(roles)) => roles.runtime.clone(),
             _ => unreachable!("one role directory input is selected"),
         };
-        if rpc_trust_fixture.fixture.primary.https_only() {
+        if rpc_trust_fixture.fixture.primary.primary_https() {
             ensure!(published.is_none() && !rpc_trust_fixture.fixture.announcement_proxy);
             runtime.fe_http_port = 0;
         }
         let announcement_proxy = (rpc_trust_fixture.fixture.announcement_proxy
             || (rpc_trust_fixture.fixture.mode() != RpcTrustFixtureMode::Plaintext
-                && !rpc_trust_fixture.fixture.primary.https_only()))
+                && !rpc_trust_fixture.fixture.primary.primary_https()))
         .then(|| {
             announcement_proxy::AnnouncementProxy::start(
                 runtime.fe_http_port,
@@ -4076,6 +3996,18 @@ impl CrossProcessCluster {
         let effective_launch_config_evidence =
             effective_launch_config::build_effective_launch_config_evidence(
                 effective_launch_config::EffectiveLaunchConfigInput {
+                    allocations: reserved.as_ref().map(|_| {
+                        effective_launch_config::LaunchAllocations {
+                            runtime: &runtime,
+                            advertised_data: &be_grpc_ports,
+                            advertised_control: &be_control_grpc_ports,
+                            proxy_discovery: discovery_uri.as_deref(),
+                            generated_environment: rpc_trust_fixture
+                                .fixture
+                                .generated_environment
+                                .then_some(rpc_trust_fixture.fixture.deployment_id.as_str()),
+                        }
+                    }),
                     binary: &binary,
                     launch_profile,
                     runtime_dir: runtime_dir.path(),
@@ -4164,6 +4096,13 @@ impl CrossProcessCluster {
                 runtime.fe_trino_port,
                 None,
             )?;
+            if rpc_trust_fixture.fixture.primary.primary_https() {
+                runtime.fe_http_port = fe_launch_identity
+                    .ready
+                    .as_ref()
+                    .and_then(|r| r.http_port)
+                    .unwrap_or(0);
+            }
             let fe_process = initial_fe
                 .as_mut()
                 .expect("started FE retained by startup owner");
@@ -4236,27 +4175,45 @@ impl CrossProcessCluster {
                 be_launch_identities.push(be_launch_identity);
             }
 
-            wait_for_live_worker_topology(
-                LiveWorkerTopologyWait {
-                    trust: &rpc_trust_fixture,
-                    runtime: &runtime,
-                    expected_ports: &be_grpc_ports,
-                    launches: &be_launch_identities,
-                    drained_backends: &BTreeSet::new(),
-                    fe_config_path: &fe_config_path,
-                    be_config_paths: &be_config_paths,
-                    timeout: startup_timeout.min(remaining_until(
-                        initial_deadline,
-                        "original cluster topology deadline",
-                    )?),
-                },
-                fe_process,
-                be_processes,
-            )
-            .context("cross-process backend topology barrier")?;
-            assert_role_scoped_metrics(&rpc_trust_fixture, &runtime, scenario_deadline)
-                .context("cross-process role-scoped metrics barrier")?;
-
+            if let Some(probe) = config_overlay.read_only_topology {
+                wait_for_read_only_topology(
+                    initial_deadline,
+                    || {
+                        process_runtime_diagnostics_with_drained_backends(
+                            fe_process,
+                            be_processes,
+                            &fe_config_path,
+                            &be_config_paths,
+                            &runtime,
+                            &BTreeSet::new(),
+                        )
+                        .map(|_| ())
+                    },
+                    || probe(&fe_launch_identity, &be_launch_identities, initial_deadline),
+                )
+                .context("cross-process public info and SQL topology barrier")?;
+            } else {
+                wait_for_live_worker_topology(
+                    LiveWorkerTopologyWait {
+                        trust: &rpc_trust_fixture,
+                        runtime: &runtime,
+                        expected_ports: &be_grpc_ports,
+                        launches: &be_launch_identities,
+                        drained_backends: &BTreeSet::new(),
+                        fe_config_path: &fe_config_path,
+                        be_config_paths: &be_config_paths,
+                        timeout: startup_timeout.min(remaining_until(
+                            initial_deadline,
+                            "original cluster topology deadline",
+                        )?),
+                    },
+                    fe_process,
+                    be_processes,
+                )
+                .context("cross-process backend topology barrier")?;
+                assert_role_scoped_metrics(&rpc_trust_fixture, &runtime, scenario_deadline)
+                    .context("cross-process role-scoped metrics barrier")?;
+            }
             Ok((fe_launch_identity, be_launch_identities))
         })();
         let (fe_launch_identity, be_launch_identities) = match started {
@@ -4307,7 +4264,6 @@ impl CrossProcessCluster {
             fragment_failure_tokens: vec![None; cluster_size],
             query_lifecycle_fault_files,
             query_lifecycle_fault_tokens: BTreeMap::new(),
-            cleanup_fault_files,
             launch_profile,
             runtime_dir: runtime_dir.into_path(),
             runtime,
@@ -4317,6 +4273,7 @@ impl CrossProcessCluster {
             binary,
             fe_launch_identity,
             be_launch_identities,
+            work_history: None,
             drained_backends: BTreeSet::new(),
             be_config_paths,
             fe_config_path,
@@ -4334,6 +4291,8 @@ impl CrossProcessCluster {
             test_sessions,
             role_build_information: RoleBuildInformationEvidence::default(),
             role_sessions_joined: false,
+            required_worker_exits: None,
+            worker_exit_failures: Vec::new(),
             unconfirmed_role_launch: false,
             scenario_deadline,
         })
@@ -4367,6 +4326,7 @@ impl CrossProcessCluster {
             &self.fe_launch_identity == original && self.fe_process.pid() == original.pid,
             "requested coordinator kill names a different launch"
         );
+        self.work_boundary(None, false)?;
         process_resources::recheck_process_launch_identity(original)?;
         let stopped = self
             .fe_process
@@ -4415,7 +4375,7 @@ impl CrossProcessCluster {
             .publish_i4_probe_selector(index, run_token, probe)
     }
 
-    pub fn i4_participation_records(
+    pub fn i4_node_execution_records(
         &self,
         index: usize,
         run_token: &str,
@@ -4424,8 +4384,8 @@ impl CrossProcessCluster {
         self.ensure_be_index(index)?;
         self.test_sessions
             .as_ref()
-            .context("participation observation has no original role session")?
-            .i4_participation_records(index, run_token, attempt)
+            .context("node execution observation has no original role session")?
+            .i4_node_execution_records(index, run_token, attempt)
     }
 
     /// Operating-system identities for the currently launched FE and BEs, in
@@ -4793,106 +4753,6 @@ impl CrossProcessCluster {
         &self.runtime_dir
     }
 
-    /// Path of this launch's FE durable SQLite StateStore.
-    ///
-    /// The template launcher reserves the StateStore path for this runtime.
-    /// Offline mutation also verifies the launched FE actually owns this file.
-    pub fn fe_state_store_path(&self) -> PathBuf {
-        self.runtime_dir.join(COORDINATOR_STATE_STORE_FILE_NAME)
-    }
-
-    /// Observe the original store only after its FE process was reaped.
-    pub fn stopped_fe_state_store_files(&self) -> Result<FeStateStoreFiles> {
-        ensure!(
-            self.fe_process.cleanup_settled(),
-            "FE exit must be observed before inspecting its offline state store"
-        );
-        require_local_fe_state_store(&self.runtime_dir, &self.fe_config_path)?;
-        observe_fe_state_store(&self.runtime_dir)
-    }
-
-    /// Destroy an observed nonempty store after this launch's FE has exited.
-    /// The caller still owns the normal restart and its evidence.
-    pub fn remove_stopped_fe_state_store(&self) -> Result<FeStateStoreFiles> {
-        let before = self.stopped_fe_state_store_files()?;
-        ensure!(
-            before.main_bytes.is_some_and(|bytes| bytes > 0),
-            "offline wipe requires an existing nonempty FE SQLite database"
-        );
-        remove_fe_state_store(&self.runtime_dir, &self.fe_config_path)?;
-        ensure!(
-            self.stopped_fe_state_store_files()? == FeStateStoreFiles::default(),
-            "FE SQLite database or sidecars survived offline wipe"
-        );
-        Ok(before)
-    }
-
-    /// Transfer the complete offline SQLite store into a fresh peer runtime.
-    pub fn copy_stopped_fe_state_store_to(&self, destination: &Path) -> Result<FeStateStoreFiles> {
-        let files = self.stopped_fe_state_store_files()?;
-        ensure!(
-            files.main_bytes.is_some_and(|bytes| bytes > 0),
-            "offline copy requires an existing nonempty FE SQLite database"
-        );
-        ensure!(
-            observe_fe_state_store(destination)? == FeStateStoreFiles::default(),
-            "peer SQLite destination already exists"
-        );
-        for (suffix, size) in FE_STATE_STORE_FILE_SUFFIXES.into_iter().zip([
-            files.main_bytes,
-            files.wal_bytes,
-            files.shared_memory_bytes,
-        ]) {
-            if let Some(size) = size {
-                let name = format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}");
-                let copied = fs::copy(self.runtime_dir.join(&name), destination.join(&name))
-                    .with_context(|| format!("copy offline FE SQLite file {name}"))?;
-                ensure!(copied == size, "offline FE SQLite file {name} changed size");
-            }
-        }
-        ensure!(
-            observe_fe_state_store(destination)? == files,
-            "peer SQLite copy differs from the offline source"
-        );
-        Ok(files)
-    }
-
-    /// Restart the FE against a brand-new empty durable store, using this
-    /// handle's startup timeout.
-    pub fn wipe_fe_state_store_and_restart(&mut self) -> Result<()> {
-        self.wipe_fe_state_store_and_restart_until(Instant::now() + self.startup_timeout)
-    }
-
-    /// Stop the FE, destroy its durable StateStore, then start the FE again and
-    /// wait until it is ready, all before `deadline`.
-    ///
-    /// BE processes are deliberately left running, so a caller observes exactly
-    /// one FE that lost every durable record while the lake and the live
-    /// backends stayed where they were. Stop, start and readiness reuse the
-    /// same `TestClusterOwner::kill_fe` / `TestClusterOwner::restart_fe_until` paths an
-    /// ordinary FE restart uses; only the store destruction is new.
-    ///
-    /// The reused restart path ends in the management backend topology barrier.
-    /// Backends self-register, so the restarted FE rebuilds membership from
-    /// their announcements rather than from anything the destroyed store held;
-    /// the barrier therefore converges without the store contributing to it.
-    pub fn wipe_fe_state_store_and_restart_until(&mut self, deadline: Instant) -> Result<()> {
-        TestClusterOwner::kill_fe(self)
-            .context("stop cross-process FE before destroying its durable state store")?;
-        let removed = remove_fe_state_store(&self.runtime_dir, &self.fe_config_path)
-            .context("destroy cross-process FE durable state store")?;
-        println!(
-            "destroyed cross-process FE durable state store {}: removed={:?}",
-            self.fe_state_store_path().display(),
-            removed
-                .iter()
-                .map(|path| path.display().to_string())
-                .collect::<Vec<_>>()
-        );
-        TestClusterOwner::restart_fe_until(self, deadline)
-            .context("restart cross-process FE against an empty durable state store")
-    }
-
     /// SQL principal parsed from the supplied base config.
     pub fn sql_user(&self) -> &str {
         &self.sql_user
@@ -4952,7 +4812,7 @@ impl CrossProcessCluster {
         );
         let body: serde_json::Value = serde_json::from_str(&response.body)?;
         ensure!(
-            body["schema_version"] == 7,
+            body["schema_version"] == 8,
             "unsupported cluster management schema"
         );
         let node_id = body["coordinator"]["node_id"]
@@ -5020,6 +4880,22 @@ impl CrossProcessCluster {
         Ok(())
     }
 
+    /// No stop or kill command is issued before the monitor records the failure.
+    pub fn observe_original_exit(
+        &mut self,
+        worker: Option<usize>,
+        deadline: Instant,
+    ) -> Result<novarocks_test_support::ManagedKillReceipt> {
+        let child = match worker {
+            Some(i) => self
+                .be_processes
+                .get_mut(i)
+                .context("missing target worker")?,
+            None => &mut self.fe_process,
+        };
+        child.observe_exit_until(deadline)
+    }
+
     /// Keep generated config and logs when the handle is dropped.
     pub fn retain_runtime_artifacts(&mut self) {
         self.retain_runtime_artifacts = true;
@@ -5042,6 +4918,19 @@ impl CrossProcessCluster {
     }
     pub fn build_information_evidence(&self) -> Result<serde_json::Value> {
         self.role_build_information.value(&self.runtime_dir)
+    }
+
+    /// Candidate misses are valid only if all original Workers report a
+    /// successful test-session shutdown. Repeated requests pin the same set.
+    pub fn require_successful_worker_exits(&mut self) -> Result<()> {
+        let original = self
+            .required_worker_exits
+            .get_or_insert_with(|| self.be_launch_identities.clone());
+        ensure!(
+            *original == self.be_launch_identities,
+            "selected Worker launches changed"
+        );
+        Ok(())
     }
 
     /// Stop this cluster explicitly. Retained artifacts remain available.
@@ -5070,11 +4959,26 @@ impl CrossProcessCluster {
         if let Err(error) = self.fe_process.stop() {
             failures.push(format!("stop cross-process FE: {error:#}"));
         }
+        let required = self.required_worker_exits.take();
+        if let Some(original) = &required
+            && original != &self.be_launch_identities
+        {
+            self.worker_exit_failures
+                .push("selected Worker launches changed before shutdown".to_string());
+        }
         for (index, process) in self.be_processes.iter_mut().enumerate() {
-            if let Err(error) = process.stop() {
+            if required.is_some() {
+                if let Err(error) = process.stop_requiring_success() {
+                    self.worker_exit_failures.push(format!(
+                        "stop original BE[{index}] pid={}: {error:#}",
+                        process.pid()
+                    ));
+                }
+            } else if let Err(error) = process.stop() {
                 failures.push(format!("stop cross-process BE[{index}]: {error:#}"));
             }
         }
+        failures.extend(self.worker_exit_failures.iter().cloned());
         self.fault_proxies.stop();
         if let Some(mut proxy) = self.announcement_proxy.take()
             && let Err(error) = proxy.stop()
@@ -5244,6 +5148,7 @@ impl CrossProcessCluster {
             .map_or(deadline, |scenario_deadline| {
                 deadline.min(scenario_deadline)
             });
+        self.work_boundary(None, false)?;
         let controller_cleanup = self
             .test_sessions
             .as_mut()
@@ -5315,6 +5220,14 @@ impl CrossProcessCluster {
             self.runtime.fe_trino_port,
             None,
         )?;
+        if self.rpc_trust_fixture.fixture.primary.primary_https() {
+            self.runtime.fe_http_port = self
+                .fe_launch_identity
+                .ready
+                .as_ref()
+                .and_then(|r| r.http_port)
+                .unwrap_or(0);
+        }
         println!(
             "restarted cross-process FE pid={} config={}",
             self.fe_process.pid(),
@@ -5336,11 +5249,36 @@ impl CrossProcessCluster {
             &mut self.be_processes,
         )
         .context("cross-process backend topology barrier after FE restart")?;
+        self.work_boundary(None, true)?;
         Ok(())
     }
 }
 
+fn read_backend_stream(source: ManagedProcessLogSource, max_bytes: usize) -> Result<String> {
+    source.with_bounded_snapshot_reader(max_bytes as u64, |reader, _| {
+        let mut text = String::new();
+        reader.read_to_string(&mut text)?;
+        Ok(text)
+    })
+}
+
+impl CrossProcessCluster {
+    fn forget_fault(&mut self, index: usize, kind: &'static str, token: &str) {
+        if let Some(tokens) = self.query_lifecycle_fault_tokens.get_mut(&(index, kind)) {
+            tokens.remove(token);
+            if tokens.is_empty() {
+                self.query_lifecycle_fault_tokens.remove(&(index, kind));
+            }
+        }
+    }
+}
+
 impl TestClusterOwner for CrossProcessCluster {
+    fn observe_detached_work(&mut self) -> Result<Option<DetachedWorkSnapshot>> {
+        self.work_history.get_or_insert_with(Default::default);
+        self.detached_work().map(Some)
+    }
+
     fn retain_runtime_artifacts(&mut self) {
         CrossProcessCluster::retain_runtime_artifacts(self);
     }
@@ -5392,27 +5330,6 @@ impl TestClusterOwner for CrossProcessCluster {
 
     fn supports_fault_injection(&self) -> bool {
         true
-    }
-
-    fn arm_cleanup_fault(&mut self, kind: &str) -> Result<()> {
-        let files = self.cleanup_fault_files.as_ref().ok_or_else(|| {
-            anyhow::anyhow!(
-                "connector cleanup fault scope was not enabled for this selected SQL case"
-            )
-        })?;
-        files.arm(kind)?;
-        println!(
-            "armed connector cleanup fault {kind} root={}",
-            files.root().display()
-        );
-        Ok(())
-    }
-
-    fn clear_cleanup_faults(&mut self) -> Result<()> {
-        if let Some(files) = &self.cleanup_fault_files {
-            files.clear()?;
-        }
-        Ok(())
     }
 
     fn supports_query_execution_resource_oracle(&self) -> bool {
@@ -5518,7 +5435,10 @@ impl TestClusterOwner for CrossProcessCluster {
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
-                .is_none_or(|original| original == run_token),
+                .is_none_or(|tokens| tokens.contains(run_token)
+                    || kind
+                        == novarocks_dev_controls::QueryLifecycleFaultKind::TaskMemoryHold
+                            .as_str()),
             "prior selected Action must be ended before selecting another token"
         );
         self.test_sessions
@@ -5526,7 +5446,9 @@ impl TestClusterOwner for CrossProcessCluster {
             .expect("checked role session")
             .validate_rpc_fault_target(index, kind, run_token)?;
         self.query_lifecycle_fault_tokens
-            .insert((index, kind), run_token.to_owned());
+            .entry((index, kind))
+            .or_default()
+            .insert(run_token.to_owned());
         Ok(())
     }
     fn end_selected_query_lifecycle_fault(
@@ -5539,14 +5461,14 @@ impl TestClusterOwner for CrossProcessCluster {
         ensure!(
             self.query_lifecycle_fault_tokens
                 .get(&(index, kind))
-                .is_some_and(|token| token == run_token),
+                .is_some_and(|tokens| tokens.contains(run_token)),
             "selected Action end differs from its original armed token"
         );
         self.test_sessions
             .as_ref()
             .context("Action end has no original role session")?
             .end_selected_rpc_fault(index, kind, run_token)?;
-        self.query_lifecycle_fault_tokens.remove(&(index, kind));
+        self.forget_fault(index, kind, run_token);
         Ok(())
     }
     fn activate_selected_deferred_query_lifecycle_fault(
@@ -5573,6 +5495,42 @@ impl TestClusterOwner for CrossProcessCluster {
             .context("Action observation has no role session")?
             .rpc_fault_hit(index, kind, run_token)
     }
+    fn native_fault_evidence(
+        &self,
+        index: usize,
+        kind: &'static str,
+        run_token: &str,
+    ) -> Result<test_sessions::NativeFaultEvidence> {
+        self.ensure_be_index(index)?;
+        ensure!(
+            self.query_lifecycle_fault_tokens
+                .get(&(index, kind))
+                .is_some_and(|tokens| tokens.contains(run_token)),
+            "native fault observation differs from armed submission"
+        );
+        self.test_sessions
+            .as_ref()
+            .context("native fault has no role session")?
+            .read_rpc_evidence(index, kind, run_token, true)
+    }
+    fn selected_split_hold(
+        &self,
+        index: usize,
+        token: &str,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::StatementSplitBinding>> {
+        self.ensure_be_index(index)?;
+        let kind = novarocks_dev_controls::QueryLifecycleFaultKind::SplitConsumptionHold.as_str();
+        ensure!(
+            self.query_lifecycle_fault_tokens
+                .get(&(index, kind))
+                .is_some_and(|tokens| tokens.contains(token)),
+            "scan hold observation differs from armed target"
+        );
+        self.test_sessions
+            .as_ref()
+            .context("scan hold has no role session")?
+            .selected_split_hold(index, token)
+    }
     fn selected_query_lifecycle_fault_task(
         &self,
         index: usize,
@@ -5584,6 +5542,18 @@ impl TestClusterOwner for CrossProcessCluster {
             .as_ref()
             .context("Task observation has no role session")?
             .rpc_fault_task_binding(index, kind, run_token)
+    }
+    fn selected_task_observation(
+        &self,
+        index: usize,
+        run_token: &str,
+        kind: novarocks_dev_controls::target_binding::TaskObservationKind,
+    ) -> Result<Option<novarocks_dev_controls::target_binding::TaskObservationRecord>> {
+        self.ensure_be_index(index)?;
+        self.test_sessions
+            .as_ref()
+            .context("Task observation has no role session")?
+            .selected_task_observation(index, run_token, kind)
     }
     fn selected_execution_observation_binding(
         &self,
@@ -5665,6 +5635,34 @@ impl TestClusterOwner for CrossProcessCluster {
             .context("statement token peek returned no document")?;
         let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
         validate_statement_observation_binding(&observation.token, &observation.target, &wire)
+    }
+
+    fn verify_statement_execution(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        bindings: &[novarocks_dev_controls::target_binding::StatementExecutionBinding],
+        deadline: Instant,
+    ) -> Result<()> {
+        self.selected_statement_execution(observation, bindings, deadline)
+            .map(|_| ())
+    }
+
+    fn statement_planned_statistics_requests(
+        &mut self,
+        observation: &QueryLifecycleStatementObservation,
+        deadline: Instant,
+    ) -> Result<usize> {
+        let value = self
+            .statement_observation_control(
+                "peek",
+                &serde_json::json!({"run_token":observation.token}),
+                deadline,
+            )?
+            .context("statement planning peek returned no document")?;
+        let wire: StatementLifecycleObservationWire = serde_json::from_value(value)?;
+        validate_statement_observation_binding(&observation.token, &observation.target, &wire)?;
+        wire.planned_statistics_requests
+            .context("statement has no completed plan statistics request count")
     }
 
     fn statement_finish_invocations(
@@ -5785,117 +5783,17 @@ impl TestClusterOwner for CrossProcessCluster {
         self.be_processes.len()
     }
 
-    fn arm_terminal_ack_drop(&mut self, index: usize) -> Result<()> {
-        self.ensure_be_index(index)?;
+    fn arm_mv_known_committed(&mut self) -> Result<()> {
         let token = self
             .query_lifecycle_fault_files
-            .publish_terminal_ack_drop(index)?;
-        self.query_lifecycle_fault_tokens
-            .insert((index, "terminal-ack-drop"), token.clone());
+            .publish_mv_known_committed()?;
         println!(
-            "armed TerminalAck drop for cross-process BE[{index}] token={token} trigger={}",
+            "armed MV known-committed publication barrier token={token} trigger={}",
             self.query_lifecycle_fault_files
-                .terminal_ack_drop_path(index)?
+                .mv_known_committed_trigger_path()
                 .display()
         );
         Ok(())
-    }
-
-    fn arm_terminal_snapshot_conflict(&mut self, index: usize) -> Result<()> {
-        self.ensure_be_index(index)?;
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_terminal_snapshot_conflict(index)?;
-        self.query_lifecycle_fault_tokens
-            .insert((index, "terminal-snapshot-conflict"), token.clone());
-        println!(
-            "armed TerminalSnapshot conflict for cross-process BE[{index}] token={token} trigger={}",
-            self.query_lifecycle_fault_files
-                .terminal_snapshot_conflict_path(index)?
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_query_lifecycle_fault(&mut self, index: usize, kind: &'static str) -> Result<()> {
-        self.ensure_be_index(index)?;
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_rfo_8r2_fault(index, kind)?;
-        self.query_lifecycle_fault_tokens
-            .insert((index, kind), token.clone());
-        println!(
-            "armed RFO-8R2 query lifecycle fault kind={kind} for cross-process BE[{index}] token={token} trigger={}",
-            self.query_lifecycle_fault_files
-                .rfo_8r2_fault_path(index, kind)?
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_kill_query_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_kill_query_at_phase(phase)?;
-        println!(
-            "armed KILL QUERY at lifecycle phase={} token={token} trigger={}",
-            phase.as_str(),
-            self.query_lifecycle_fault_files
-                .kill_query_at_phase_path(phase)
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_mv_known_committed_before_projector_cas(&mut self) -> Result<()> {
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_mv_known_committed_before_projector_cas()?;
-        println!(
-            "armed MV known-committed projector barrier token={token} trigger={}",
-            self.query_lifecycle_fault_files
-                .mv_known_committed_before_projector_cas_trigger_path()
-                .display()
-        );
-        Ok(())
-    }
-
-    fn arm_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        // `record_lifecycle_phase_marker_for_execution` is a shared FE-owned
-        // barrier. Its kill-query trigger name describes the historical
-        // consumer, not the runner action; this caller kills a BE after the
-        // same immutable phase marker and releases that trigger itself.
-        let token = self
-            .query_lifecycle_fault_files
-            .publish_kill_query_at_phase(phase)?;
-        println!(
-            "armed BE kill at lifecycle phase={} token={token} trigger={}",
-            phase.as_str(),
-            self.query_lifecycle_fault_files
-                .kill_query_at_phase_path(phase)
-                .display()
-        );
-        Ok(())
-    }
-
-    fn release_query_lifecycle_phase_fault(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        let path = self
-            .query_lifecycle_fault_files
-            .kill_query_at_phase_path(phase);
-        remove_fragment_failure_file(&path).with_context(|| {
-            format!(
-                "release KILL QUERY lifecycle phase fault {}",
-                phase.as_str()
-            )
-        })
-    }
-
-    fn release_be_kill_at_lifecycle_phase(&mut self, phase: QueryLifecyclePhase) -> Result<()> {
-        let path = self
-            .query_lifecycle_fault_files
-            .kill_query_at_phase_path(phase);
-        remove_fragment_failure_file(&path)
-            .with_context(|| format!("release BE kill lifecycle phase barrier {}", phase.as_str()))
     }
 
     fn worker_process_id(&self, index: usize) -> Result<novarocks_cluster_types::WorkerProcessId> {
@@ -6017,13 +5915,12 @@ impl TestClusterOwner for CrossProcessCluster {
 
     fn be_stdout_contents(&self, index: usize, max_bytes: usize) -> Result<String> {
         self.ensure_be_index(index)?;
-        self.be_processes[index]
-            .stdout_log_source()
-            .with_bounded_snapshot_reader(max_bytes as u64, |reader, _| {
-                let mut text = String::new();
-                reader.read_to_string(&mut text)?;
-                Ok(text)
-            })
+        read_backend_stream(self.be_processes[index].stdout_log_source(), max_bytes)
+    }
+
+    fn be_stderr_contents(&self, index: usize, max_bytes: usize) -> Result<String> {
+        self.ensure_be_index(index)?;
+        read_backend_stream(self.be_processes[index].stderr_log_source(), max_bytes)
     }
 
     fn be_current_log_contents(&self, index: usize) -> Result<String> {
@@ -6091,17 +5988,24 @@ impl TestClusterOwner for CrossProcessCluster {
     }
 
     fn clear_query_lifecycle_faults(&mut self) -> Result<()> {
-        if let Some(plan) = &self.test_sessions {
+        if self.test_sessions.is_some() {
             let selected = self
                 .query_lifecycle_fault_tokens
                 .iter()
-                .map(|(&(index, kind), token)| (index, kind, token.clone()))
+                .flat_map(|(&(index, kind), tokens)| {
+                    tokens.iter().map(move |token| (index, kind, token.clone()))
+                })
                 .collect::<Vec<_>>();
             let mut failures = Vec::new();
             for (index, kind, token) in selected {
-                match plan.end_selected_rpc_fault(index, kind, &token) {
+                match self
+                    .test_sessions
+                    .as_ref()
+                    .expect("live role session")
+                    .end_selected_rpc_fault(index, kind, &token)
+                {
                     Ok(()) => {
-                        self.query_lifecycle_fault_tokens.remove(&(index, kind));
+                        self.forget_fault(index, kind, &token);
                     }
                     Err(error) => failures.push(format!("end BE[{index}] {kind}: {error:#}")),
                 }
@@ -6109,6 +6013,8 @@ impl TestClusterOwner for CrossProcessCluster {
             if !failures.is_empty() {
                 bail!(failures.join("; "));
             }
+            self.query_lifecycle_fault_files
+                .release_mv_known_committed()?;
             // Retain binding/hit/end records with their role session; future
             // predeclared tokens are independent of the actions just ended.
             return Ok(());
@@ -6123,10 +6029,14 @@ impl TestClusterOwner for CrossProcessCluster {
         kind: &'static str,
     ) -> Result<Option<String>> {
         self.ensure_be_index(index)?;
-        Ok(self
-            .query_lifecycle_fault_tokens
-            .get(&(index, kind))
-            .cloned())
+        let Some(tokens) = self.query_lifecycle_fault_tokens.get(&(index, kind)) else {
+            return Ok(None);
+        };
+        ensure!(
+            tokens.len() == 1,
+            "multiple live Actions require an explicit statement token"
+        );
+        Ok(tokens.first().cloned())
     }
 
     fn kill_be(&mut self, index: usize) -> Result<()> {
@@ -6134,6 +6044,7 @@ impl TestClusterOwner for CrossProcessCluster {
         // Keep the original fault hold live until process loss is observed.
         // Closing its session first can return a control error before the
         // abrupt crash this operation is meant to inject.
+        self.work_boundary(Some(index), false)?;
         let stopped = self.be_processes[index]
             .kill_now()
             .with_context(|| format!("kill cross-process BE[{index}]"));
@@ -6179,6 +6090,7 @@ impl TestClusterOwner for CrossProcessCluster {
                 Err(anyhow::anyhow!("{identity:#}; capture prior log: {log:#}"))
             }
         };
+        self.work_boundary(Some(index), false)?;
         // Preserve live fault holds until the old process has actually exited.
         // Ending its session first can return an RPC rejection before the
         // process loss that this restart is meant to inject.
@@ -6320,6 +6232,7 @@ impl TestClusterOwner for CrossProcessCluster {
                     .min(Duration::from_millis(100)),
             );
         }
+        self.work_boundary(Some(index), true)?;
         Ok(())
     }
 
@@ -6367,6 +6280,7 @@ impl TestClusterOwner for CrossProcessCluster {
         // Keep the original fault hold live until process loss is observed.
         // Closing its session first can return a control error over MySQL
         // before the abrupt crash this operation is meant to inject.
+        self.work_boundary(None, false)?;
         let stopped = self.fe_process.kill_now().context("kill cross-process FE");
         let cleanup = self
             .test_sessions
@@ -6448,7 +6362,7 @@ fn process_runtime_diagnostics_with_drained_backends(
         "FE",
         &format!(
             "{}://127.0.0.1:{}/v1/statement",
-            if runtime.fe_http_port == 0 {
+            if runtime.fe_http_port != runtime.fe_trino_port {
                 "https"
             } else {
                 "http"
@@ -6522,7 +6436,6 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
         "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
-        "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
         "NOVAROCKS_SQL_TEST_RPC_REGISTRY_HOLD_TOKEN",
         "NOVAROCKS_SQL_TEST_TASK_PREPARATION_HOLD_TOKEN",
         "NOVAROCKS_SQL_TEST_EMIT_GRPC_FRAGMENT_MARKER",
@@ -6543,8 +6456,6 @@ fn apply_launch_profile(command: &mut ManagedCommand, _launch_profile: LaunchPro
     for name in TEST_ENVIRONMENT {
         command.env_remove(name);
     }
-    command.env_remove(novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV);
-    command.env_remove(novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV);
 }
 
 struct ProcessLaunch<'a> {
@@ -7133,83 +7044,6 @@ fn is_bind_conflict(stderr: &str) -> bool {
         || (stderr.contains("bind") && stderr.contains("in use"))
 }
 
-/// Destroy the FE durable SQLite StateStore of one launch runtime directory and
-/// return the files that were actually removed.
-///
-/// Every candidate path is `runtime_dir` joined with a literal file name, so
-/// this can never reach outside the launch it was handed. A file that is
-/// already absent is already destroyed and is not an error.
-fn remove_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<Vec<PathBuf>> {
-    require_local_fe_state_store(runtime_dir, fe_config_path)?;
-    let mut removed = Vec::new();
-    for suffix in FE_STATE_STORE_FILE_SUFFIXES {
-        let path = runtime_dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}"));
-        match fs::remove_file(&path) {
-            Ok(()) => removed.push(path),
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
-            Err(error) => {
-                return Err(error).with_context(|| {
-                    format!("remove FE durable state store file {}", path.display())
-                });
-            }
-        }
-    }
-    Ok(removed)
-}
-
-fn require_local_fe_state_store(runtime_dir: &Path, fe_config_path: &Path) -> Result<()> {
-    // A wipe that destroys nothing is indistinguishable from a wipe that
-    // worked, so a caller asserting "the FE lost every durable record" would
-    // pass while the records were still there. Only the SQLite provider keeps
-    // its store in this directory; refuse rather than quietly no-op if the
-    // launched FE owns its durable state somewhere this function cannot reach.
-    let sidecar = fe_config_path.join("novarocks.properties");
-    let rendered =
-        fs::read_to_string(&sidecar).with_context(|| format!("read {}", sidecar.display()))?;
-    let expected = preconfigured_catalog::java_properties(&BTreeMap::from([(
-        "novarocks.state-store.path".to_owned(),
-        runtime_dir
-            .join(COORDINATOR_STATE_STORE_FILE_NAME)
-            .to_str()
-            .context("SQLite path must be UTF-8")?
-            .to_owned(),
-    )]));
-    let configured = rendered
-        .lines()
-        .rev()
-        .find(|line| line.starts_with("novarocks.state-store.path="));
-    ensure!(
-        configured == Some(expected.trim_end()),
-        "FE SQLite config {} does not name its launch-owned database",
-        fe_config_path.display()
-    );
-    Ok(())
-}
-
-fn observe_fe_state_store(runtime_dir: &Path) -> Result<FeStateStoreFiles> {
-    let [main, wal, shared_memory] = FE_STATE_STORE_FILE_SUFFIXES.map(|suffix| {
-        let path = runtime_dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}{suffix}"));
-        match fs::symlink_metadata(&path) {
-            Ok(metadata) => {
-                ensure!(
-                    metadata.is_file(),
-                    "FE SQLite file is not regular: {}",
-                    path.display()
-                );
-                Ok(Some(metadata.len()))
-            }
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
-            Err(error) => Err(error)
-                .with_context(|| format!("observe offline FE SQLite file {}", path.display())),
-        }
-    });
-    Ok(FeStateStoreFiles {
-        main_bytes: main?,
-        wal_bytes: wal?,
-        shared_memory_bytes: shared_memory?,
-    })
-}
-
 fn create_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
@@ -7222,6 +7056,51 @@ fn create_runtime_dir(runtime_root: &Path) -> Result<PathBuf> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn read_only_topology_is_explicit_and_keeps_process_and_deadline_checks() {
+        assert!(
+            super::CrossProcessConfigOverlay::default()
+                .read_only_topology
+                .is_none()
+        );
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(5);
+        let mut checks = 0;
+        let mut observations = 0;
+        super::wait_for_read_only_topology(
+            deadline,
+            || {
+                checks += 1;
+                Ok(())
+            },
+            || {
+                observations += 1;
+                Ok(observations == 2)
+            },
+        )
+        .unwrap();
+        assert_eq!((checks, observations), (3, 2));
+        assert!(
+            super::wait_for_read_only_topology(
+                deadline,
+                || anyhow::bail!("role exited"),
+                || panic!()
+            )
+            .is_err()
+        );
+        assert!(
+            super::wait_for_read_only_topology(std::time::Instant::now(), || Ok(()), || panic!())
+                .is_err()
+        );
+        assert!(
+            super::wait_for_read_only_topology(
+                deadline,
+                || Ok(()),
+                || anyhow::bail!("management allowed")
+            )
+            .is_err()
+        );
+    }
+
     #[test]
     fn actual_role_build_output_survives_successful_runtime_removal() {
         let runtime = tempfile::tempdir().unwrap();
@@ -7462,9 +7341,6 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
-            "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             command.env(name, "must-be-removed");
         }
@@ -7475,9 +7351,6 @@ mod tests {
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
             "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
             "NOVAROCKS_SQL_TEST_FRAGMENT_FAILURE_TRIGGER_FILE",
-            "NOVAROCKS_SQL_TEST_QUERY_LIFECYCLE_BACKEND_INDEX",
-            novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-            novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         ] {
             let is_set = command
                 .get_envs()
@@ -7609,7 +7482,7 @@ mod tests {
         );
         value["failure_detail"] = serde_json::json!("original bounded author detail");
         value["failure_site"] = serde_json::json!({"kind":"coordinator"});
-        value["worker_participations_converged"] = serde_json::json!(true);
+        value["worker_node_executions_converged"] = serde_json::json!(true);
         let observed = decode_lifecycle_debug_json(value.clone());
         assert_eq!(observed.failure_fact, Some(fact));
         assert_eq!(
@@ -7620,7 +7493,7 @@ mod tests {
             observed.failure_detail.as_deref(),
             Some("original bounded author detail")
         );
-        assert!(observed.worker_participations_converged);
+        assert!(observed.worker_node_executions_converged);
         for field in ["failure_fact", "failure_detail", "failure_site"] {
             let mut missing = value.clone();
             missing.as_object_mut().unwrap().remove(field);
@@ -8322,7 +8195,6 @@ mod tests {
             grpc_port: Some(grpc_port),
             state: state.to_string(),
             alive,
-            scheduled_fragments: 0,
             build_identity: Some("test-build-identity".to_string()),
             node_version: Some("novarocks-test".to_string()),
             version_status: "Match".to_string(),
@@ -8435,7 +8307,7 @@ mod tests {
     #[test]
     fn coordinator_backend_projection_parses_membership_diagnostics_by_name() {
         let wire = serde_json::from_value(serde_json::json!({
-            "schema_version": 4,
+            "schema_version": 5,
             "conflicts": [],
             "workers": [{
                 "node_id": "worker-west",
@@ -8446,7 +8318,7 @@ mod tests {
                 "consecutive_heartbeat_failures": 0, "last_heartbeat_result": "Success",
                 "identity_verified": true, "reported_state": "Running",
                 "endpoint_owned": true, "eligible": true,
-                "scheduled_fragments": 41, "last_heartbeat_ms": 1001,
+                "last_heartbeat_ms": 1001,
                 "build_identity": "test-build-identity", "node_version": "novarocks-test", "version_status": "Match",
                 "diagnostic_status": "Live", "status_detail": ""
             }]
@@ -8461,7 +8333,6 @@ mod tests {
         assert_eq!(row.grpc_port, Some(19070));
         assert_eq!(row.state, "Live");
         assert!(row.alive);
-        assert_eq!(row.scheduled_fragments, 41);
         assert_eq!(row.build_identity.as_deref(), Some("test-build-identity"));
         assert_eq!(row.node_version.as_deref(), Some("novarocks-test"));
         assert_eq!(row.version_status, "Match");
@@ -8487,6 +8358,9 @@ mod tests {
                     Err(error) => panic!("accept management request: {error}"),
                 }
             };
+            // Accepted sockets can inherit the listener's nonblocking mode
+            // on macOS. The request reader relies on the socket timeouts.
+            stream.set_nonblocking(false).unwrap();
             stream
                 .set_read_timeout(Some(Duration::from_secs(2)))
                 .unwrap();
@@ -8507,7 +8381,7 @@ mod tests {
                     .unwrap()
                     .starts_with("GET /novarocks/v1/workers HTTP/1.1\r\n")
             );
-            let body = r#"{"schema_version":4,"workers":[],"conflicts":[]}"#;
+            let body = r#"{"schema_version":5,"workers":[],"conflicts":[]}"#;
             write!(stream, "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}", body.len(), body).unwrap();
         });
         let rows =
@@ -8524,8 +8398,8 @@ mod tests {
         };
         assert!(decode_coordinator_worker_topology(schema).is_err());
         assert!(serde_json::from_value::<CoordinatorWorkerTopologyWire>(serde_json::json!({
-            "schema_version":4,"workers":[{"node_id":null,"process_id":"p","endpoint":"127.0.0.1:1",
-            "eligible":"true","scheduled_fragments":0,"build_identity":"b","node_version":"v","version_status":"Match",
+            "schema_version":5,"workers":[{"node_id":null,"process_id":"p","endpoint":"127.0.0.1:1",
+            "eligible":"true","build_identity":"b","node_version":"v","version_status":"Match",
             "diagnostic_status":"Live","status_detail":""}]
         })).is_err());
     }
@@ -8766,7 +8640,7 @@ mod tests {
     }
 
     #[test]
-    fn query_lifecycle_fault_files_publish_isolated_tokens_and_clean_up_on_drop() {
+    fn mv_publication_trigger_is_exclusive_until_release_and_cleans_up_on_drop() {
         let root = std::env::temp_dir().join(format!(
             "novarocks-query-lifecycle-fault-test-{}",
             next_fragment_failure_token(99)
@@ -8775,94 +8649,28 @@ mod tests {
         let trigger_dir = root.join("query-lifecycle-faults");
         let paths = QueryLifecycleFaultFiles::new(&trigger_dir, 3)
             .expect("create query lifecycle fault paths");
-        let snapshot_conflict_token = paths
-            .publish_terminal_snapshot_conflict(1)
-            .expect("publish terminal snapshot conflict token");
-        let terminal_ack_token = paths
-            .publish_terminal_ack_drop(2)
-            .expect("publish terminal ack token");
-        let phase_token = paths
-            .publish_kill_query_at_phase(QueryLifecyclePhase::Starting)
-            .expect("publish phase fault");
-
-        assert_ne!(snapshot_conflict_token, terminal_ack_token);
-        assert_eq!(
-            fs::read_to_string(
-                paths
-                    .terminal_snapshot_conflict_path(1)
-                    .expect("snapshot conflict path")
-            )
-            .expect("read snapshot conflict token"),
-            format!("token={snapshot_conflict_token}\nbackend_index=1\n")
-        );
-        assert!(
-            !paths
-                .terminal_snapshot_conflict_path(0)
-                .expect("snapshot conflict path 0")
-                .exists()
-        );
-        assert!(
-            !paths
-                .terminal_ack_drop_path(1)
-                .expect("terminal ack path 1")
-                .exists()
-        );
-        assert_eq!(
-            fs::read_to_string(paths.terminal_ack_drop_path(2).expect("terminal ack path"))
-                .expect("read terminal ack token"),
-            format!("token={terminal_ack_token}\nbackend_index=2\n")
-        );
-        assert_eq!(
-            fs::read_to_string(paths.kill_query_at_phase_path(QueryLifecyclePhase::Starting))
-                .expect("read phase token"),
-            format!("token={phase_token}\nphase=starting\n")
-        );
-
+        let token = paths
+            .publish_mv_known_committed()
+            .expect("publish MV trigger");
+        let trigger = paths.mv_known_committed_trigger_path();
+        let contents = format!("token={token}\nphase=known-committed\n");
+        assert_eq!(fs::read_to_string(&trigger).unwrap(), contents);
         let duplicate = paths
-            .publish_terminal_snapshot_conflict(1)
+            .publish_mv_known_committed()
             .expect_err("an armed trigger must not be clobbered");
         assert!(
             format!("{duplicate:#}").contains("publish query lifecycle fault trigger"),
             "unexpected duplicate error: {duplicate:#}"
         );
-
+        assert_eq!(fs::read_to_string(&trigger).unwrap(), contents);
+        paths.release_mv_known_committed().unwrap();
+        assert!(!trigger.exists());
+        assert_ne!(paths.publish_mv_known_committed().unwrap(), token);
         drop(paths);
         assert!(
             !trigger_dir.exists(),
             "dropping the runner-owned fault scope must remove every trigger"
         );
-        fs::remove_dir(&root).expect("remove empty temp root");
-    }
-
-    #[test]
-    fn rfo_8r2_fault_arm_uses_the_same_tokenized_scope_and_rejects_unknown_kinds() {
-        let root = std::env::temp_dir().join(format!(
-            "novarocks-rfo-8r2-fault-test-{}",
-            next_fragment_failure_token(99)
-        ));
-        fs::create_dir_all(&root).expect("create temp root");
-        let trigger_dir = root.join("query-lifecycle-faults");
-        let paths = QueryLifecycleFaultFiles::new(&trigger_dir, 3).expect("create fault paths");
-        let token = paths
-            .publish_rfo_8r2_fault(2, "runtime-filter-contribution-ack-drop")
-            .expect("publish RFO-8R2 arm");
-        assert_eq!(
-            fs::read_to_string(
-                paths
-                    .rfo_8r2_fault_path(2, "runtime-filter-contribution-ack-drop")
-                    .expect("fault path"),
-            )
-            .expect("read fault arm"),
-            format!("token={token}\nbackend_index=2\n")
-        );
-        let error = paths
-            .publish_rfo_8r2_fault(0, "not-a-rfo-8r2-fault")
-            .expect_err("unknown fault kind must not publish a file");
-        assert!(
-            format!("{error:#}").contains("unsupported RFO-8R2 query lifecycle fault kind"),
-            "unexpected error: {error:#}"
-        );
-        drop(paths);
         fs::remove_dir(&root).expect("remove empty temp root");
     }
 
@@ -8932,91 +8740,6 @@ mod tests {
                 );
             }
         }
-    }
-
-    #[test]
-    fn remove_fe_state_store_destroys_sidecars_keeps_other_artifacts_and_tolerates_absence() {
-        let repo_root = std::env::current_dir().expect("current dir");
-        let runtime_root = repo_root.join("tests/cluster-harness/.test-runtime");
-        fs::create_dir_all(&runtime_root).expect("create runtime root");
-        let dir = runtime_root.join(format!(
-            "remove_fe_state_store_{}_{}",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .expect("clock before unix epoch")
-                .as_nanos()
-        ));
-        fs::create_dir_all(&dir).expect("create wipe test dir");
-
-        let store = dir.join(COORDINATOR_STATE_STORE_FILE_NAME);
-        let wal = dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}-wal"));
-        let shm = dir.join(format!("{COORDINATOR_STATE_STORE_FILE_NAME}-shm"));
-        // The wipe must not touch anything else the launch keeps in the same
-        // runtime directory: the lake warehouse and the process logs live here.
-        let unrelated = dir.join("fe.log");
-        for path in [&store, &wal, &shm, &unrelated] {
-            fs::write(path, b"x").expect("create fixture file");
-        }
-        let fe_config = dir.join("fe.toml");
-        fs::create_dir(&fe_config).expect("create SQLite FE role directory");
-        fs::write(
-            fe_config.join("novarocks.properties"),
-            preconfigured_catalog::java_properties(&BTreeMap::from([(
-                "novarocks.state-store.path".to_owned(),
-                store.to_str().unwrap().to_owned(),
-            )])),
-        )
-        .expect("write SQLite role properties");
-        assert_eq!(
-            observe_fe_state_store(&dir).expect("observe offline file sizes"),
-            FeStateStoreFiles {
-                main_bytes: Some(1),
-                wal_bytes: Some(1),
-                shared_memory_bytes: Some(1),
-            }
-        );
-
-        let removed = remove_fe_state_store(&dir, &fe_config).expect("remove FE state store");
-        assert_eq!(
-            removed,
-            vec![store.clone(), wal.clone(), shm.clone()],
-            "the main database and both WAL sidecars must be destroyed"
-        );
-        assert!(!store.exists(), "main database must be gone");
-        assert!(!wal.exists(), "WAL journal must be gone");
-        assert!(!shm.exists(), "shared-memory index must be gone");
-        assert_eq!(
-            observe_fe_state_store(&dir).expect("observe after wipe"),
-            FeStateStoreFiles::default()
-        );
-        assert!(
-            unrelated.exists(),
-            "wiping the durable store must not remove unrelated runtime artifacts"
-        );
-
-        let removed_again =
-            remove_fe_state_store(&dir, &fe_config).expect("absent store is not an error");
-        assert!(
-            removed_again.is_empty(),
-            "a second wipe removes nothing and still succeeds: {removed_again:?}"
-        );
-
-        // A provider that keeps its store outside this directory must fail
-        // loudly: a silent no-op would let a caller assert "the FE lost every
-        // durable record" while every record was still readable.
-        let outside_config = dir.join("outside");
-        fs::create_dir(&outside_config).unwrap();
-        fs::write(
-            outside_config.join("novarocks.properties"),
-            "novarocks.state-store.path=/elsewhere.sqlite\n",
-        )
-        .unwrap();
-        let refusal = remove_fe_state_store(&dir, &outside_config)
-            .expect_err("a SQLite store outside the launch must refuse the wipe");
-        assert!(format!("{refusal:#}").contains("launch-owned database"));
-
-        fs::remove_dir_all(&dir).expect("cleanup wipe test dir");
     }
 
     #[test]

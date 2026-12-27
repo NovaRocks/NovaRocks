@@ -14,26 +14,25 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! ONE original analytic gathering, regrouping and output splitting.
+//! Original analytic gathering and output splitting.
 //! Scope ownership is supplied by the caller. Observing a source or a Layout
 //! grants no capacity; the legacy adapter supplies only its original lifetime.
 use super::analytic_failure;
-use super::{
-    AnalyticKeyType, ArrayRef, Chunk, ChunkSchemaRef, Ordering, UInt32Builder, compare_at, take,
-};
+use super::{ArrayRef, Chunk, ChunkSchemaRef};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
-use arrow::array::{Array, RecordBatch, RecordBatchOptions, UInt32Array};
+use arrow::array::{RecordBatch, RecordBatchOptions};
 use arrow::compute::concat;
 use arrow::datatypes::SchemaRef;
 use arrow::error::ArrowError;
 #[cfg(test)]
 use std::collections::VecDeque;
-use std::{convert::Infallible, sync::Arc};
+use std::convert::Infallible;
+#[cfg(test)]
+use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum AnalyticInputStage {
     Gather,
-    Regroup,
     #[cfg(test)]
     OutputSplit,
 }
@@ -44,12 +43,6 @@ pub(crate) enum AnalyticInputSource<'a> {
         chunks: &'a [Chunk],
         #[cfg(not(test))]
         _lifetime: std::marker::PhantomData<&'a ()>,
-    },
-    Regroup {
-        #[cfg(test)]
-        chunk: &'a Chunk,
-        #[cfg(test)]
-        keys: &'a [ArrayRef],
     },
     #[cfg(test)]
     OutputSplit {
@@ -63,7 +56,6 @@ impl AnalyticInputSource<'_> {
     pub(crate) fn stage(&self) -> AnalyticInputStage {
         match self {
             Self::Gather { .. } => AnalyticInputStage::Gather,
-            Self::Regroup { .. } => AnalyticInputStage::Regroup,
             Self::OutputSplit { .. } => AnalyticInputStage::OutputSplit,
         }
     }
@@ -123,20 +115,6 @@ pub(crate) trait AnalyticInputWork {
         )
         .map_err(AnalyticCopyFailure::original_arrow)
     }
-    fn take_column(
-        &mut self,
-        _scope: &mut Self::Scope,
-        source: &Chunk,
-        ordinal: usize,
-        indices: &Arc<UInt32Array>,
-    ) -> Result<ArrayRef, AnalyticCopyFailure<Self::Failure>> {
-        take(
-            source.record_batch().column(ordinal).as_ref(),
-            indices.as_ref(),
-            None,
-        )
-        .map_err(AnalyticCopyFailure::original_arrow)
-    }
     #[cfg(test)]
     fn slice_column(
         &mut self,
@@ -160,6 +138,7 @@ pub(crate) trait AnalyticInputWork {
     }
 
     /// ONE original actual-column construction, including reconciliation/retag.
+    #[cfg(test)]
     fn construct_columns_chunk(
         &mut self,
         _scope: &mut Self::Scope,
@@ -314,196 +293,6 @@ pub(crate) fn gather<W: AnalyticInputWork>(
             cause,
             _scope: scope,
         }),
-    }
-}
-
-// ONE original key loop. The parent legacy comparator delegates here too.
-// The original comparator, NULL order and key order are unchanged.
-pub(crate) fn compare_keys<W: AnalyticInputWork>(
-    keys: &[ArrayRef],
-    key_types: Option<&[AnalyticKeyType]>,
-    left: usize,
-    right: usize,
-    work: &mut W,
-) -> Result<Ordering, Result<ExecutionFailure, W::Failure>> {
-    for (index, array) in keys.iter().enumerate() {
-        work.step().map_err(Err)?;
-        if let Some(key_types) = key_types
-            && let Some(order) = key_types[index]
-                .temporal_order(array.as_ref(), left, right)
-                .map_err(Ok)?
-        {
-            if !order.is_eq() {
-                return Ok(order);
-            }
-            continue;
-        }
-        match (array.is_null(left), array.is_null(right)) {
-            (true, true) => continue,
-            (true, false) => return Ok(Ordering::Less),
-            (false, true) => return Ok(Ordering::Greater),
-            (false, false) => {
-                work.boundary().map_err(Err)?;
-                let order = compare_at(array.as_ref(), left, right).map_err(Ok)?;
-                work.boundary().map_err(Err)?;
-                if !order.is_eq() {
-                    return Ok(order);
-                }
-            }
-        }
-    }
-    Ok(Ordering::Equal)
-}
-#[cfg(test)]
-pub(crate) fn unscoped_compare(
-    keys: &[ArrayRef],
-    left: usize,
-    right: usize,
-) -> ExecutionResult<Ordering> {
-    match compare_keys(keys, None, left, right, &mut UnscopedWork) {
-        Ok(order) => Ok(order),
-        Err(Ok(message)) => Err(message),
-        Err(Err(cause)) => match cause {},
-    }
-}
-
-pub(crate) fn regroup<W: AnalyticInputWork>(
-    chunk: &Chunk,
-    keys: &[ArrayRef],
-    key_types: Option<&[AnalyticKeyType]>,
-    work: &mut W,
-) -> AnalyticStageOperationResult<W> {
-    let stage = AnalyticInputStage::Regroup;
-    let mut scope = work
-        .admit(AnalyticInputSource::Regroup {
-            #[cfg(test)]
-            chunk,
-            #[cfg(test)]
-            keys,
-        })
-        .map_err(|e| controlled(stage, e))?;
-    let rows = chunk.len();
-    if rows <= 1 || keys.is_empty() {
-        work.boundary().map_err(|e| controlled(stage, e))?;
-        return Ok(AnalyticStageResult {
-            #[cfg(test)]
-            stage,
-            value: chunk.clone(),
-            _scope: scope,
-        });
-    }
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    let mut perm = Vec::with_capacity(rows);
-    for row in 0..rows {
-        work.step().map_err(|e| controlled(stage, e))?;
-        perm.push(row);
-    }
-    let mut sort_error: Option<Result<ExecutionFailure, W::Failure>> = None;
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    perm.sort_by(|left, right| {
-        if sort_error.is_some() {
-            return Ordering::Equal;
-        }
-        match compare_keys(keys, key_types, *left, *right, work) {
-            Ok(order) => {
-                if order.is_eq() {
-                    left.cmp(right)
-                } else {
-                    order
-                }
-            }
-            Err(error) => {
-                sort_error = Some(error);
-                Ordering::Equal
-            }
-        }
-    });
-    if let Some(error) = sort_error {
-        return Err(match error {
-            Ok(cause) => AnalyticStageFailure::Operation {
-                #[cfg(test)]
-                stage,
-                cause,
-                _scope: scope,
-            },
-            Err(cause) => controlled(stage, cause),
-        });
-    }
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    let mut unchanged = true;
-    for (index, row) in perm.iter().enumerate() {
-        work.step().map_err(|e| controlled(stage, e))?;
-        if index != *row {
-            unchanged = false;
-            break;
-        }
-    }
-    if unchanged {
-        work.boundary().map_err(|e| controlled(stage, e))?;
-        return Ok(AnalyticStageResult {
-            #[cfg(test)]
-            stage,
-            value: chunk.clone(),
-            _scope: scope,
-        });
-    }
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    let mut indices = UInt32Builder::with_capacity(rows);
-    for row in perm {
-        work.step().map_err(|e| controlled(stage, e))?;
-        let index = match analytic_failure::row_index(row) {
-            Ok(index) => index,
-            Err(cause) => {
-                return Err(AnalyticStageFailure::Operation {
-                    #[cfg(test)]
-                    stage,
-                    cause,
-                    _scope: scope,
-                });
-            }
-        };
-        indices.append_value(index);
-    }
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    let indices = Arc::new(indices.finish());
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    let mut columns = Vec::with_capacity(chunk.record_batch().num_columns());
-    for ordinal in 0..chunk.record_batch().num_columns() {
-        work.boundary().map_err(|e| controlled(stage, e))?;
-        let value = match work.take_column(&mut scope, chunk, ordinal, &indices) {
-            Ok(value) => value,
-            #[cfg(test)]
-            Err(AnalyticCopyFailure::Control(cause)) => return Err(controlled(stage, cause)),
-            Err(AnalyticCopyFailure::OriginalArrow { source, .. }) => {
-                return Err(AnalyticStageFailure::Operation {
-                    #[cfg(test)]
-                    stage,
-                    cause: analytic_failure::arrow(source),
-                    _scope: scope,
-                });
-            }
-        };
-        work.boundary().map_err(|e| controlled(stage, e))?;
-        columns.push(value);
-    }
-    work.boundary().map_err(|e| controlled(stage, e))?;
-    match work.construct_columns_chunk(&mut scope, chunk.chunk_schema_ref(), columns) {
-        Ok(value) => {
-            work.boundary().map_err(|e| controlled(stage, e))?;
-            Ok(AnalyticStageResult {
-                #[cfg(test)]
-                stage,
-                value,
-                _scope: scope,
-            })
-        }
-        Err(Ok(error)) => Err(AnalyticStageFailure::Operation {
-            #[cfg(test)]
-            stage,
-            cause: analytic_failure::stage("build reordered analytic batch", error),
-            _scope: scope,
-        }),
-        Err(Err(cause)) => Err(controlled(stage, cause)),
     }
 }
 

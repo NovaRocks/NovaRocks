@@ -1,0 +1,579 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# HTTP、身份文件和日志
+
+[按完整键名查找](keys.md) · [配置预检](roles.md) · [配置总览](README.md) · [认证入口和条件缺省](../security/README.md#选择客户端入口)
+
+本页的监听、认证、日志键来自 `config.properties`，插件选项位于各自文件。示例用于单项查阅。预检通过后重启受影响的角色，证书和身份文件内容按各自刷新规则处理。
+
+## 不在键表中的两个文件
+
+环境凭据引用可在每个角色的 `secrets.toml` 中选择提供方。按[起步步骤](../getting-started/README.md#2-创建两个角色目录)向启动进程传入环境变量，保持 properties 文件中的引用文本不被终端提前展开。
+
+```toml
+[env]
+secrets-provider.name = "env"
+```
+
+默认日志级别文件为角色目录的 `log.properties`，每行按日志名称指定级别。例如 `novarocks=INFO`。级别可写 OFF、ERROR、WARN、INFO、DEBUG、TRACE。检查格式通过后还要确认具体日志名称和实际输出，避免在共享环境持续输出敏感诊断。
+
+## 主监听和转发
+
+至少留一个可用入口。FE 的主监听处理 SQL、公告与管理请求，BE 的主监听提供角色信息和管理读取。启用 HTTPS 时同时核对证书、客户端身份和公告协议。端口 0 交给系统分配，连接使用启动日志的实际端口。
+
+### `http-server.http.enabled`
+
+<!-- doc:config config.properties -->
+
+开启明文主监听。关闭前先配置能被客户端和 worker 访问的 HTTPS 入口。
+
+`config.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `http-server.http.enabled=false`。
+
+### `http-server.http.port`
+
+<!-- doc:config config.properties -->
+
+HTTP 监听端口。同机多角色需要避开占用，在就绪行核对 http_port。
+
+`config.properties` · FE、BE · 0 至 65535 的端口 · 默认值为 `8080`。示例为 `http-server.http.port=8040`。
+
+### `http-server.https.enabled`
+
+<!-- doc:config config.properties -->
+
+开启 HTTPS 主监听，需要可加载的 PEM。分别验证客户端连接和服务间公告。
+
+`config.properties` · FE、BE · 布尔 · 默认值为 `false`。示例为 `http-server.https.enabled=true`。
+
+### `http-server.https.port`
+
+<!-- doc:config config.properties -->
+
+HTTPS 监听端口，生效时与 HTTP 使用不同套接字。检查客户端 URL 中的协议。
+
+`config.properties` · FE、BE · 0 至 65535 的端口 · 默认值为 `8443`。示例为 `http-server.https.port=8443`。
+
+### `http-server.https.keystore.path`
+
+<!-- doc:config config.properties -->
+
+HTTPS 使用的证书链与私钥 PEM 文件。核对角色读权限、主机名和有效期，切勿记录文件内容。
+
+`config.properties` · FE、BE · 非空文件路径 · 使用公开 PEM 时指定。仅用[自动证书](../security/cluster-tls.md)时可省略。示例为 `http-server.https.keystore.path=/etc/novarocks/public.pem`。
+
+### `http-server.https.ssl-context.refresh-time`
+
+<!-- doc:config config.properties -->
+
+仅用于已启用的 HTTPS。更新 PEM 后用新连接核对加载的证书，避免从已有连接推断已刷新。
+
+`config.properties` · FE、BE · 时长，至少 1 秒 · 默认值为 `1m`。示例为 `http-server.https.ssl-context.refresh-time=1m`。
+
+### `http-server.net.max-idle-time`
+
+<!-- doc:config config.properties -->
+
+主监听连接的空闲时限。与查询结果的拉取超时分别计算，排查时对照代理和客户端连接时限。
+
+`config.properties` · FE、BE · 非负时长 · 默认值为 `200s`。示例为 `http-server.net.max-idle-time=200s`。
+
+### `http-server.process-forwarded`
+
+<!-- doc:config config.properties -->
+
+依次表示拒绝、忽略或使用代理转发头。ACCEPT 只用于可控制来源且清洗转发头的边界，核对 nextUri 和外部访问地址。
+
+`config.properties` · FE、BE · REJECT、IGNORE、ACCEPT，亦接受布尔拼写 · 默认值为 `REJECT`。示例为 `http-server.process-forwarded=REJECT`。
+
+## 身份、管理读和映射
+
+先按[客户端入口](../security/README.md#选择客户端入口)选协议，再决定认证方式。显式文件路径要对服务进程可读。同一种认证方式的映射文件和正则至多选一个，规则见[用户映射规则](#用户映射规则)。变更后比较新连接的 current_user 与管理读，并验证错误身份的响应。
+
+### `http-server.authentication.type`
+
+<!-- doc:config config.properties -->
+
+按配置顺序在有效 HTTPS 上尝试认证。PASSWORD 使用文件或 LDAP 插件。只启用 JWT 时无需安装密码插件。自报模式只适用于受信环境。
+
+`config.properties` · FE、BE · 有序方法列表，可选 INSECURE、PASSWORD、JWT · 默认值为 `insecure`。示例为 `http-server.authentication.type=PASSWORD,JWT`。
+
+### `http-server.authentication.allow-insecure-over-http`
+
+<!-- doc:config config.properties -->
+
+控制明文入口是否接受自报身份。纯 HTTP 默认场景允许，双协议若需明文自报应明确配置。禁用时检查 HTTP 请求是否返回 403。
+
+`config.properties` · FE、BE · 布尔 · 缺省时由 HTTPS、转发和认证方式决定。示例为 `http-server.authentication.allow-insecure-over-http=false`。
+
+### `http-server.authentication.insecure.user-mapping.file`
+
+<!-- doc:config config.properties -->
+
+处理自报身份的[映射规则](#用户映射规则)，适用于要区分多条规则的情况。先用允许和拒绝的测试名核对。
+
+`config.properties` · FE、BE · 非空规则文件路径 · 没有默认值。示例为 `http-server.authentication.insecure.user-mapping.file=/etc/novarocks/insecure-mapping.json`。
+
+### `http-server.authentication.insecure.user-mapping.pattern`
+
+<!-- doc:config config.properties -->
+
+按正则映射自报名字。用捕获组取目标用户名，核对不匹配输入。需要文件规则时删除此项。
+
+`config.properties` · FE、BE · 正则文本 · 没有默认值。示例为 `http-server.authentication.insecure.user-mapping.pattern=([a-z]+)`。
+
+### `http-server.authentication.password.user-mapping.file`
+
+<!-- doc:config config.properties -->
+
+对通过密码认证的身份应用映射。规则文件和密码散列文件是两类不同文件。
+
+`config.properties` · FE、BE · 非空规则文件路径 · 没有默认值。示例为 `http-server.authentication.password.user-mapping.file=/etc/novarocks/password-mapping.json`。
+
+### `http-server.authentication.password.user-mapping.pattern`
+
+<!-- doc:config config.properties -->
+
+从通过密码验证的主体取用户名。比较认证使用的名称和 SQL 中的有效身份。
+
+`config.properties` · FE、BE · 正则文本 · 没有默认值。示例为 `http-server.authentication.password.user-mapping.pattern=([a-z]+)`。
+
+## 用户映射规则
+
+每种认证方式可以用 `user-mapping.pattern` 写一条正则，或用 `user-mapping.file` 指向 JSON 规则文件。只写正则时，替换文本固定为 `$1`，正则至少要有一个捕获组。两者都不设置时用户名不变。
+
+规则文件从上往下取第一条匹配的规则，没有匹配就拒绝登录。
+
+| 字段 | 含义 |
+|---|---|
+| `pattern` | 必填。匹配整个登录名，写法见[配置文件里的正则](patterns.md) |
+| `user` | 替换文本，默认 `$1`。`$1`、`${name}` 引用捕获组，`\$` 表示美元符号本身 |
+| `allow` | 设为 `false` 时拒绝匹配的登录名，默认 `true` |
+| `case` | `keep`、`lower` 或 `upper`，不区分大小写，默认 `keep` |
+
+下例拒绝 `test@example.com`，将 `alice@example.com` 映射为 `alice`，将 `bob@uk.example.com` 映射为 `bob_uk`，并把 `carol@uppercase.com` 映射为 `CAROL`。
+
+```json
+{
+  "rules": [
+    {"pattern": "test@example\\.com", "allow": false},
+    {"pattern": "(.+)@example\\.com"},
+    {"pattern": "(?<user>.+)@(?<region>.+)\\.example\\.com", "user": "${user}_${region}"},
+    {"pattern": "(.*)@uppercase.com", "case": "upper"}
+  ]
+}
+```
+
+**替换会作用于每一处匹配。** 规则匹配整个登录名后，再从头查找 `pattern` 并逐处替换，这与 Trino 相同。`(.*)` 在末尾还能匹配一次空串，因此带固定文字的替换文本会多出一份：
+
+| `pattern` | `user` | 登录名 | 结果 |
+|---|---|---|---|
+| `(.*)` | `$1_ops` | `alice` | `alice_ops_ops` |
+| `.*` | `guest` | `alice` | `guestguest` |
+| `(.+)` 或 `^(.*)$` | `$1_ops` | `alice` | `alice_ops` |
+
+替换文本含固定文字时，用 `+` 代替 `*`，或在两端写 `^` 和 `$`。
+
+错误会指出规则中的字段，例如 `rules[1].pattern`。先做[配置预检](roles.md)，再用允许、拒绝和不匹配的登录名各试一次，用 `current_user` 核对结果。
+
+## JWT 验签和用户映射
+
+在启用 JWT 的角色上配置以下选项。换钥时逐个角色检查新令牌和旧令牌，见 [Bearer JWT 与撤钥](../security/README.md#bearer-jwt-与撤钥)。
+
+### `http-server.authentication.jwt.key-file`
+
+<!-- doc:config config.properties -->
+
+指定固定密钥文件、含 `${KID}` 的路径模板或 HTTP(S) JWKS 地址。固定密钥和已加载的模板密钥会保留到角色重启。远程首取失败阻止启动，后续刷新失败保留上次成功的集合。
+
+`config.properties` · FE、BE · 启用 JWT 时必填。示例为 `http-server.authentication.jwt.key-file=https://issuer.example/keys`。
+
+### `http.authentication.jwt.key-file`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.key-file`](#http-serverauthenticationjwtkey-file) 的别名。两个拼写只能选一个。
+
+### `http-server.authentication.jwt.principal-field`
+
+<!-- doc:config config.properties -->
+
+从已验证令牌读取字符串主体，再应用用户映射。字段缺失或类型不符时拒绝登录。
+
+`config.properties` · FE、BE · 默认 `sub`。示例为 `http-server.authentication.jwt.principal-field=preferred_username`。
+
+### `http-server.authentication.jwt.required-issuer`
+
+<!-- doc:config config.properties -->
+
+要求 `iss` 字符串与配置值完全一致。核对签发方是否包含结尾斜杠。
+
+`config.properties` · FE、BE · 省略时不限制签发方。示例为 `http-server.authentication.jwt.required-issuer=https://issuer.example`。
+
+### `http.authentication.jwt.required-issuer`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.required-issuer`](#http-serverauthenticationjwtrequired-issuer) 的别名。两个拼写只能选一个。
+
+### `http-server.authentication.jwt.required-audience`
+
+<!-- doc:config config.properties -->
+
+要求 `aud` 字符串等于配置值，或受众数组包含该值。启用后，缺少受众的令牌不能登录。
+
+`config.properties` · FE、BE · 省略时不限制受众。示例为 `http-server.authentication.jwt.required-audience=analytics`。
+
+### `http.authentication.jwt.required-audience`
+
+<!-- doc:config config.properties -->
+
+[`http-server.authentication.jwt.required-audience`](#http-serverauthenticationjwtrequired-audience) 的别名。两个拼写只能选一个。
+
+### `http-server.authentication.jwt.user-mapping.file`
+
+<!-- doc:config config.properties -->
+
+用规则文件将 JWT 主体映射为 SQL 用户。与下方的正则选项互斥。用允许和拒绝的主体分别验证。
+
+`config.properties` · FE、BE · 可选，规则文件路径。示例为 `http-server.authentication.jwt.user-mapping.file=/etc/novarocks/jwt-mapping.json`。
+
+### `http-server.authentication.jwt.user-mapping.pattern`
+
+<!-- doc:config config.properties -->
+
+从正则捕获组取得用户名。下例将 `alice@corp` 映射为 `alice`，客户端应以 `alice` 提交 SQL。
+
+`config.properties` · FE、BE · 可选，正则文本。示例为 `http-server.authentication.jwt.user-mapping.pattern=([^@]+)@corp`。
+
+## 管理身份和密码认证器
+
+### `management.user`
+
+<!-- doc:config config.properties -->
+
+为 HTTP 管理请求配置固定用户，包括管理读取和[远程下线 worker](../administration/lifecycle.md#平滑下线一台-worker)。该用户不会自动成为 SQL 用户，先核对可访问管理入口的网络。不要给它 `system_information` 的写权限，否则能访问该端口的人都能让 worker 下线。
+
+`config.properties` · FE、BE · 非空用户名 · 没有默认值。示例为 `management.user=monitor`。
+
+### `management.user.https-enabled`
+
+<!-- doc:config config.properties -->
+
+将已设的固定管理用户用于 HTTPS 管理请求。核对该入口实际身份，避免用管理读成功推断 SQL 认证成功。
+
+`config.properties` · FE、BE · 布尔 · 默认值为 `false`。示例为 `management.user.https-enabled=true`。
+
+### `password-authenticator.config-files`
+
+<!-- doc:config config.properties -->
+
+采用 PASSWORD 时按顺序列出认证器文件，以逗号分隔。每个文件选择一个插件。目录明确拒绝凭据时可以继续尝试后续插件，目录失联或超时则停止并返回 401。
+
+`config.properties` · FE、BE · 认证器属性文件列表 · 省略时按角色目录查找 password-authenticator.properties。示例为 `password-authenticator.config-files=/etc/novarocks/password-authenticator.properties`。
+
+## 文件认证器和用户组
+
+密码选项写入 password-authenticator.properties，组提供器和组文件选项写入 group-provider.properties。刷新周期可分别设置。选用组件时核对文件所有者、格式和刷新后的新请求，错误时先查报告中的插件文件路径。
+
+### `password-authenticator.name`
+
+<!-- doc:config plugin properties -->
+
+选择本地密码文件或 [LDAP 目录](../security/README.md#ldap-登录)。两个插件的配置分别写入各自的文件。
+
+`plugin properties` · FE、BE · `file` 或 `ldap` · 每份密码认证器配置必填。示例为 `password-authenticator.name=ldap`。
+
+## LDAP 目录认证
+
+以下选项写入选择 `password-authenticator.name=ldap` 的插件文件。直接绑定和服务账号搜索的完整示例见 [LDAP 登录](../security/README.md#ldap-登录)。
+
+### `ldap.url`
+
+<!-- doc:config plugin properties -->
+
+指定目录地址。先验证每个角色都能连接目录并信任其证书，再测试登录。
+
+`plugin properties` · FE、BE · 启用 LDAP 时必填。示例为 `ldap.url=ldaps://directory.example:636`。
+
+### `ldap.allow-insecure`
+
+<!-- doc:config plugin properties -->
+
+显式允许 `ldap://`。明文连接会传输密码，优先使用 `ldaps://`。
+
+`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.allow-insecure=false`。
+
+### `ldap.user-bind-pattern`
+
+<!-- doc:config plugin properties -->
+
+按冒号分隔候选 DN。每个生效的非空候选都须包含字面量 `${USER}`。服务账号模式忽略这些候选。
+
+`plugin properties` · FE、BE · 直接绑定时必填。示例为 `ldap.user-bind-pattern=uid=${USER},ou=people,dc=example`。
+
+### `ldap.bind-dn`
+
+<!-- doc:config plugin properties -->
+
+指定搜索用户的服务账号。必须同时提供绑定密码、搜索起点和过滤器。查到唯一用户 DN 后，再用用户密码绑定。
+
+`plugin properties` · FE、BE · 服务账号模式必填。示例为 `ldap.bind-dn=uid=lookup,ou=service,dc=example`。
+
+### `ldap.bind-password`
+
+<!-- doc:config plugin properties -->
+
+提供与 `ldap.bind-dn` 配对的服务账号密码。使用密钥引用，并确保角色进程能读取相应环境变量。
+
+`plugin properties` · FE、BE · 服务账号模式必填。示例为 `ldap.bind-password=${ENV:LDAP_BIND_PASSWORD}`。
+
+### `ldap.user-base-dn`
+
+<!-- doc:config plugin properties -->
+
+指定用户搜索的起点，范围需覆盖目标用户。直接绑定且不检查登录组时无需搜索。
+
+`plugin properties` · FE、BE · 配置搜索过滤器时必填。示例为 `ldap.user-base-dn=ou=people,dc=example`。
+
+### `ldap.group-auth-pattern`
+
+<!-- doc:config plugin properties -->
+
+过滤器须包含 `${USER}`。直接绑定时用于检查登录资格，服务账号模式下用于查找唯一 DN。SQL 用户组仍由组提供器决定。
+
+`plugin properties` · FE、BE · 直接绑定时可选，服务账号模式必填。示例为 `ldap.group-auth-pattern=(&(uid=${USER})(description=member))`。
+
+### `ldap.ignore-referrals`
+
+<!-- doc:config plugin properties -->
+
+默认跟随目录转介，需信任转介目标。设为 true 后只检查本次搜索返回的本地条目。
+
+`plugin properties` · FE、BE · 布尔，默认 `false`。示例为 `ldap.ignore-referrals=true`。
+
+### `ldap.cache-ttl`
+
+<!-- doc:config plugin properties -->
+
+相同凭据命中成功缓存时不会延长有效期。改密或撤销资格后，旧凭据在到期前仍可能登录。设为 `0s` 可禁用缓存。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 小时。示例为 `ldap.cache-ttl=5m`。
+
+### `ldap.timeout.connect`
+
+<!-- doc:config plugin properties -->
+
+分别限制建连和每次绑定等待。设为 `0s` 关闭此计时器。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.connect=5s`。
+
+### `ldap.timeout.read`
+
+<!-- doc:config plugin properties -->
+
+分别限制启动搜索和等待下一条目录响应的时间。设为 `0s` 关闭此计时器。
+
+`plugin properties` · FE、BE · 非负时长，默认 1 分钟。示例为 `ldap.timeout.read=10s`。
+
+### `ldap.ssl.truststore.path`
+
+<!-- doc:config plugin properties -->
+
+指定用于校验目录服务器的 PEM CA 文件。显式设置时只信任该文件中的根证书。
+
+`plugin properties` · FE、BE · 可选，默认使用系统信任根。示例为 `ldap.ssl.truststore.path=/etc/novarocks/directory-ca.pem`。
+
+### `ldap.ssl.keystore.path`
+
+<!-- doc:config plugin properties -->
+
+目录要求客户端证书时，提供包含证书链和未加密私钥的 PEM 文件。限制文件读取权限。
+
+`plugin properties` · FE、BE · 可选，默认不提供客户端证书。示例为 `ldap.ssl.keystore.path=/etc/novarocks/directory-client.pem`。
+
+## 密码文件和组文件
+
+### `file.password-file`
+
+<!-- doc:config plugin properties -->
+
+密码文件每行用户名、冒号及支持的散列编码。按[示例](../security/README.md)建立仅服务身份可读的文件。
+
+`plugin properties` · FE、BE · 非空文件路径 · 选用此模式时必填。示例为 `file.password-file=/etc/novarocks/password.db`。
+
+### `file.auth-token-cache.max-size`
+
+<!-- doc:config plugin properties -->
+
+每代密码文件的认证结果缓存容量，0 关闭。修改认证输入后用新请求检查，不要复用旧连接推断。
+
+`plugin properties` · FE、BE · 非负整数，条 · 默认值为 `1000`。示例为 `file.auth-token-cache.max-size=0`。
+
+### `file.refresh-period`
+
+<!-- doc:config plugin properties -->
+
+文件认证器或组提供器重新检查本地文件的周期。文件内容可刷新，已登记查询仍沿用当时的身份。
+
+`plugin properties` · FE、BE · 时长，至少 1 毫秒 · 默认值为 `5s`。示例为 `file.refresh-period=5s`。
+
+### `group-provider.name`
+
+<!-- doc:config plugin properties -->
+
+组提供器使用本地文件，核对加载结果以及 current_groups() 的返回值。
+
+`plugin properties` · FE、BE · 仅 file · 选用此模式时必填。示例为 `group-provider.name=file`。
+
+### `file.group-file`
+
+<!-- doc:config plugin properties -->
+
+组文件每行采用 `analysts:alice,bob` 形式。记录新的组后等刷新再发起新语句。
+
+`plugin properties` · FE、BE · 非空文件路径 · 选用此模式时必填。示例为 `file.group-file=/etc/novarocks/groups.txt`。
+
+### `group-provider.group-case`
+
+<!-- doc:config plugin properties -->
+
+保留、转小写或转大写组名。核对的是组名，用户名映射另行配置。
+
+`plugin properties` · FE、BE · KEEP、LOWER、UPPER · 默认值为 `KEEP`。示例为 `group-provider.group-case=LOWER`。
+
+## 系统授权
+
+主 HTTP 和 HTTPS 共用本角色的规则。先核对[授权顺序和失败处理](../security/access.md#部署两层规则)。
+
+### `access-control.config-files`
+
+<!-- doc:config config.properties -->
+
+按逗号分隔列出系统插件文件。显式非空列表替换默认选择，按顺序检查，任一拒绝即失败。缺省文件也不存在时使用 default。
+
+`config.properties` · FE、BE · 路径列表 · 省略时按角色目录查找 access-control.properties。示例为 `access-control.config-files=/etc/novarocks/access-control.properties`。
+
+### `access-control.name`
+
+<!-- doc:config plugin properties -->
+
+default 拒绝冒充及系统信息写。allow-all 全放行。read-only 限制写操作且拒绝系统信息读。file 从 JSON 加载策略。
+
+`plugin properties` · FE、BE · default、allow-all、read-only、file · 插件文件中必填。示例为 `access-control.name=file`。
+
+### `security.config-file`
+
+<!-- doc:config plugin properties -->
+
+选择 file 的系统规则。部署者控制该来源，使用受信目录或 HTTPS。规则与[披露示例](../security/access.md#核对列和清单)对应。
+
+`plugin properties` · FE、BE · 本地路径或 HTTP(S) URL · file 必填。示例为 `security.config-file=/etc/novarocks/system.json`。
+
+### `security.json-pointer`
+
+<!-- doc:config plugin properties -->
+
+从该 JSON 文档选择规则对象。指向缺失字段或非对象会导致加载失败。
+
+`plugin properties` · FE、BE · JSON Pointer · 默认取根对象。示例为 `security.json-pointer=/system`。
+
+### `security.refresh-period`
+
+<!-- doc:config plugin properties -->
+
+期限从成功加载起算。到期后首次检查等待刷新，读取失败时该检查报错，后续检查可重试。
+
+`plugin properties` · FE、BE · 时长，至少 1ms · 默认沿用初装版本。示例为 `security.refresh-period=1m`。
+
+## 其他插件选择器
+
+### `cache-manager.config-files`
+
+<!-- doc:config config.properties -->
+
+选择缓存管理器文件，已选性能插件没有运行效果。需要当前文件缓存时查 BE 的 page-cache-capacity。
+
+`config.properties` · FE、BE · 路径列表 · 默认值为 `空列表`。示例为 `cache-manager.config-files=/etc/novarocks/cache-manager.properties`。
+
+### `event-listener.config-files`
+
+<!-- doc:config config.properties -->
+
+选中事件监听文件只影响检查记录。未提供外部事件投递，排查请求请查查询记录和日志。
+
+`config.properties` · FE · 路径列表 · 省略时按角色目录查找 event-listener.properties。示例为 `event-listener.config-files=/etc/novarocks/event-listener.properties`。
+
+### `exchange-manager.config-file`
+
+<!-- doc:config config.properties -->
+
+示例用于识别部署残留。选中的外部持久化交换插件不受支持，预检拒绝时不要用空文件绕过。
+
+`config.properties` · FE、BE · 非空路径 · 省略时按角色目录查找 exchange-manager.properties。示例为 `exchange-manager.config-file=/etc/novarocks/exchange-manager.properties`。
+
+## 日志
+
+先确定前台 run 还是后台 start。后台应用日志还受启动器输出文件参数控制，详见[启动器](../administration/launcher.md)。检查新进程的实际日志位置、轮转和磁盘可用量。
+
+### `log.enable-console`
+
+<!-- doc:config config.properties -->
+
+前台是否向控制台输出。后台应用日志关闭控制台，另查启动器和服务日志。
+
+`config.properties` · FE、BE · 布尔 · 默认值为 `true`。示例为 `log.enable-console=true`。
+
+### `log.path`
+
+<!-- doc:config config.properties -->
+
+应用日志目标。选择文件时先确保父目录可写，并为同机的多个角色分开设置。
+
+`config.properties` · FE、BE · console 或文件路径 · 默认值为 `console`。示例为 `log.path=/var/log/novarocks/server.log`。
+
+### `log.output-file`
+
+<!-- doc:config config.properties -->
+
+[`log.path`](#logpath) 的别名。两个拼写只能选一个。
+
+### `log.levels-file`
+
+<!-- doc:config config.properties -->
+
+选择日志级别文件。使用不存在的显式路径或无效等级会使预检失败。
+
+`config.properties` · FE、BE · 非空文件路径 · 省略时按角色目录查找 log.properties。示例为 `log.levels-file=/etc/novarocks/log.properties`。
+
+### `log.max-size`
+
+<!-- doc:config config.properties -->
+
+活动日志文件的滚动大小。核对文件输出是否启用及实际轮转记录。
+
+`config.properties` · FE、BE · 正数据量 · 默认值为 `100MB`。示例为 `log.max-size=100MB`。
+
+### `log.max-total-size`
+
+<!-- doc:config config.properties -->
+
+活动文件和保留文件的总量限制。按角色合计本机磁盘需求，不能当成整机上限。
+
+`config.properties` · FE、BE · 正数据量 · 默认值为 `1GB`。示例为 `log.max-total-size=1GB`。

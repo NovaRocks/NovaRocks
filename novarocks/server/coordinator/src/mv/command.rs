@@ -18,9 +18,12 @@
 //! Closed typed executor for Iceberg MV statements.
 
 mod trino;
-pub(crate) use trino::TrinoMvPropertyPreparation;
 #[cfg(test)]
-pub(crate) use trino::{create_query_source, resolve_trino_target};
+pub(crate) use trino::create_query_source;
+pub(crate) use trino::{TrinoMvPropertyPreparation, resolve_trino_target};
+
+pub(crate) const CROSS_CATALOG_MV_RENAME: &str =
+    "Materialized View rename across catalogs is not supported";
 
 use crate::mv::domain::application::{
     MvAlterAction, MvAlterStatement, MvCreateStatement, MvDropStatement, MvRefreshRequest,
@@ -110,6 +113,7 @@ impl MvCommandExecutor {
         &self,
         refresh: novarocks_sql_parser::ast::TrinoRefreshMaterializedView,
         explain: bool,
+        statement_started_at: std::time::SystemTime,
         context: &RequestContext,
         command_context: &CommandContext,
     ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
@@ -136,6 +140,7 @@ impl MvCommandExecutor {
         self.prepare_command_request(
             crate::query::mv_action::MvCommandRequest::Refresh {
                 statement,
+                statement_started_at,
                 requested: novarocks_sql::planning::mv::SqlMvTarget {
                     catalog: Some(target.catalog),
                     database: target.namespace,
@@ -217,6 +222,66 @@ impl MvCommandExecutor {
         )
     }
 
+    pub(crate) fn prepare_trino_mv_authorization(
+        &self,
+        node: novarocks_sql_parser::ast::TrinoSetAuthorization,
+        context: &RequestContext,
+        command_context: &CommandContext,
+    ) -> Result<Box<dyn novarocks_query::session_control::GovernedStatementAction>, CommandError>
+    {
+        use crate::query::mv_action::{MvCommandRequest, MvControlRequest, PublicMvDdl};
+        use novarocks_sql::analyze_error::AnalyzeError;
+        use novarocks_sql_parser::ast::StatementPrincipalKind;
+        let (_, target) = trino::resolve_trino_target(
+            &node.source,
+            context.session().current_catalog(),
+            context.session().current_database(),
+        )
+        .map_err(crate::query::procedure_command_error)?;
+        // A system table is never a materialized view. The shared preparation
+        // would report it as read-only instead of missing.
+        if novarocks_sql::system_table::is_system_table_name(&target.catalog, &target.namespace) {
+            let missing = novarocks_connector_types::ConnectorError::from_domain(
+                novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
+                novarocks_failure_types::connector_reason::CatalogDdlFailure::RelationNotFound(
+                    format!(
+                        "Materialized view '{}.{}.{}' does not exist",
+                        target.catalog, target.namespace, target.table
+                    ),
+                ),
+            )
+            .with_public_failure_detail();
+            return Err(CommandError::from_failure_cause(
+                crate::mv::domain::application::connector_failure_cause(missing),
+            ));
+        }
+        let principal = node.principal;
+        let owner = if principal.kind == StatementPrincipalKind::Role {
+            Err(Box::new(AnalyzeError::unsupported_query_shape(
+                "Materialized view authorization cannot be set to a role",
+                principal.name.span,
+            )))
+        } else if principal.name.value.trim().is_empty() {
+            Err(Box::new(AnalyzeError::invalid_argument(
+                "Materialized view owner must not be blank",
+                principal.name.span,
+            )))
+        } else {
+            Ok(Arc::from(principal.name.value))
+        };
+        self.prepare_command_request(
+            MvCommandRequest::Control(MvControlRequest::PublicView {
+                target: sql_mv_target(target),
+                action: PublicMvDdl::SetOwner {
+                    owner,
+                    span: node.span,
+                },
+            }),
+            context,
+            command_context,
+        )
+    }
+
     pub(crate) fn prepare_trino_drop(
         &self,
         drop: novarocks_sql_parser::ast::TrinoDropMaterializedView,
@@ -257,8 +322,24 @@ impl MvCommandExecutor {
         novarocks_connector_api::connector::ConnectorControlPlanningPin,
         novarocks_query::session_error::QueryServiceError,
     > {
+        self.trino_target_planning(name, context, source)
+            .map(|(_, pin)| pin)
+    }
+
+    pub(crate) fn trino_target_planning(
+        &self,
+        name: &ObjectName,
+        context: &RequestContext,
+        source: &str,
+    ) -> Result<
+        (
+            crate::mv::domain::refresh::target::IcebergMvTarget,
+            novarocks_connector_api::connector::ConnectorControlPlanningPin,
+        ),
+        novarocks_query::session_error::QueryServiceError,
+    > {
         use novarocks_connector_api::connector::ConnectorControlResolver;
-        use novarocks_connector_types::ConnectorInstanceId;
+        use novarocks_connector_types::CatalogName;
         use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
         let (_, target) = trino::resolve_trino_target(
             name,
@@ -280,12 +361,13 @@ impl MvCommandExecutor {
                 "MV execution services are unavailable",
             )
         })?;
-        let instance = ConnectorInstanceId::parse(&target.catalog).map_err(|error| {
+        let selected_catalog_name = CatalogName::parse(&target.catalog).map_err(|error| {
             QueryServiceError::new(QueryServiceErrorKind::InvalidValue, error.to_string())
         })?;
         services
             .connector_control
-            .acquire_current(&instance)
+            .acquire_current(&selected_catalog_name)
+            .map(|pin| (target, pin))
             .map_err(|error| {
                 QueryServiceError::from_failure_cause(
                     novarocks_failure_types::SharedFailureCause::new(error),
@@ -326,6 +408,18 @@ impl MvCommandExecutor {
     {
         let request = alter_command_for_target(target, statement)?;
         self.prepare_command_request(request, context, command_context)
+    }
+
+    pub(crate) fn begin_maintenance(
+        &self,
+    ) -> Result<novarocks_mv::activity::MvActivityPermit, CommandError> {
+        let (product, _) = self.refresh_service.original_refresh_ports();
+        product.begin_activity().map_err(|_| {
+            CommandError::new(
+                CommandErrorKind::Rejected,
+                "MV activity admission is closed",
+            )
+        })
     }
 
     fn prepare_command_request(
@@ -411,8 +505,12 @@ impl MvCommandExecutor {
         #[cfg(novarocks_dev_controls)]
         return crate::mv::domain::execute_typed_novarocks_imv_stateless_rebuild(
             self.ports.connector_control(),
-            self.ports.readiness().as_ref(),
-            self.refresh_service.product_service(),
+            self.execution_services.as_ref().ok_or_else(|| {
+                CommandError::new(
+                    CommandErrorKind::Unsupported,
+                    "MV execution services are unavailable",
+                )
+            })?,
             statement,
             request,
             connector_context.clone(),
@@ -443,7 +541,7 @@ pub(crate) fn mv_application_command_error(
         _ => None,
     };
     let command = if let Some(cause) = error.original_failure() {
-        // A Provider source is not a compiler failure. Retain a compile
+        // A Connector source is not a compiler failure. Retain a compile
         // sidecar only when the actual compiler already supplied one.
         novarocks_query::api::CommandError::from_failure_cause(cause.clone())
             .with_compile_control(error.compile_control_error())
@@ -546,7 +644,7 @@ fn alter_command_for_target(
     Ok(if let Some(fields) = fields {
         MvCommandRequest::Repartition {
             statement: MvRefreshRequest {
-                name_parts: statement.name_parts,
+                name_parts: vec![target.database.clone(), target.name.clone()],
                 mode: crate::mv::domain::application::MvRefreshRequestMode::IncrementalAllowed,
             },
             target,
@@ -599,11 +697,14 @@ mod tests {
             registry
                 .prepare_sql(
                     "novarocks_explain_detail",
-                    SessionPropertyValue::Varchar("LOGICAL_COSTS".into()),
+                    SessionPropertyValue::Varchar("LOGICAL_VERBOSE".into()),
                 )
                 .unwrap(),
         );
-        assert_eq!(refresh_explain_level(&inputs).unwrap(), ExplainLevel::Costs);
+        assert_eq!(
+            refresh_explain_level(&inputs).unwrap(),
+            ExplainLevel::Verbose
+        );
         inputs.insert(
             registry
                 .prepare_sql(
@@ -668,7 +769,7 @@ mod refresh_refusal_projection_tests {
 
     #[test]
     fn definition_errors_retain_original_identity_through_refresh_and_product_bridges() {
-        use novarocks_mv::ports::{MvProviderFailure, MvProviderFailureKind};
+        use novarocks_mv::ports::{MvConnectorFailure, MvConnectorFailureKind};
         for original in [
             AnalyzeError::missing_column_name("missing position 1", None),
             AnalyzeError::duplicate_column_name("duplicate a", None),
@@ -685,7 +786,7 @@ mod refresh_refusal_projection_tests {
                 .0;
             assert_eq!(prepared.analyze_error(), Some(&original));
             let product =
-                MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, prepared.message())
+                MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, prepared.message())
                     .with_analyze_error(prepared.analyze_error().cloned())
                     .into_product_error();
             let application =
@@ -808,10 +909,11 @@ mod original_publication_effect_tests {
     use novarocks_query::api::StatementExternalEffectDisposition;
 
     #[test]
-    fn original_publication_fact_survives_the_independent_provider_failure() {
-        let source = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original provider operation failed",
-        ));
+    fn original_publication_fact_survives_the_independent_connector_failure() {
+        let source =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original connector operation failed",
+            ));
         let original_fact = source.failure_fact();
         for (kind, effect) in [
             (

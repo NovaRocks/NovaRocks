@@ -23,7 +23,7 @@ use novarocks_execution_types::QueryExecutionId;
 /// move-only permit, so copying an identity cannot create authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct AttemptActivationIdentity {
-    actor_instance_id: u64,
+    actor_catalog_name: u64,
     execution: QueryExecutionId,
     generation: u64,
 }
@@ -46,19 +46,19 @@ impl LogicalExecutionActorId {
 impl AttemptActivationIdentity {
     /// Constructs correlation data only; transitions still require issued permits.
     pub const fn from_parts(
-        actor_instance_id: u64,
+        actor_catalog_name: u64,
         execution: QueryExecutionId,
         generation: u64,
     ) -> Self {
         Self {
-            actor_instance_id,
+            actor_catalog_name,
             execution,
             generation,
         }
     }
 
     pub const fn actor(self) -> LogicalExecutionActorId {
-        LogicalExecutionActorId(self.actor_instance_id)
+        LogicalExecutionActorId(self.actor_catalog_name)
     }
 
     pub const fn execution(self) -> QueryExecutionId {

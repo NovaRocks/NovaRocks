@@ -15,173 +15,295 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::fixtures::*;
-use novarocks_control_runtime_core::identity::InputId;
+use super::fixtures::{at, bytes, node_execution, task};
+use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, AdmissionTicketId, AttemptId, LeaseValidFor,
-    OperationOutcome, ParticipationRef, QueryExecutionId, QueryId,
+    AbortCause, AttemptId, NodeExecutionRef, NodeExecutionState, OperationOutcome,
+    QueryExecutionId, QueryId,
 };
 use novarocks_worker_decisions::{
-    control::{ControlInput, ControlReplyBody},
-    creation::RequestReplyTag,
-    participation::RequestResult,
+    control::ControlReplyBody,
+    control::{ControlCore, Effect, Input, Instance, Report, Request},
+    node_execution::{CoreError, NodeExecutionReplyBody, RequestResult},
 };
 use std::time::Duration;
 
-fn request(ordinal: u64, operation_number: u8, deadline: u64) -> RequestReplyTag {
-    let token = InputId::new(ordinal).unwrap();
-    RequestReplyTag {
-        author: model_request_author(token),
-        token,
-        operation: operation(operation_number),
-        deadline: at(deadline),
+fn core() -> ControlCore {
+    ControlCore::new(
+        node_execution().worker_process_id(),
+        Duration::from_secs(10),
+        at(0),
+    )
+    .unwrap()
+}
+
+fn apply(core: &mut ControlCore, now: u64, input: Input) -> Vec<Effect> {
+    let mut effects = Vec::new();
+    core.handle(at(now), input, &mut effects).unwrap();
+    effects
+}
+
+fn miss(node: NodeExecutionRef, request: Request) -> Input {
+    Input::Miss {
+        node,
+        request,
+        deadline: at(100),
     }
 }
 
-#[test]
-fn existing_routes_keep_independent_tokens_before_and_after_materialization() {
-    for materialized in [false, true] {
-        let mut root = control();
-        let mut port = Port::default();
-        let ticket = grant(&mut root, &mut port);
-        let original = request(1, 2, 100);
-        let first = root
-            .handle_request(
-                at(0),
-                original,
-                active_establish_input(ticket, 1),
-                &mut port,
-            )
-            .unwrap();
-        assert!(first.requests.is_empty());
-        let (participation, decision) = active_decision_from_original_materialization(&first);
-        let finish = || ControlInput::EstablishmentDecided {
-            participation,
-            decision: decision.clone(),
-        };
-        let mut routes = Vec::new();
-        if materialized {
-            let reply = root.handle(at(0), finish(), &mut port).unwrap();
-            assert_eq!(reply.requests.len(), 1);
-            assert_eq!(reply.requests[0].request, original);
-            assert_eq!(
-                reply.requests[0].result,
-                RequestResult::Outcome(OperationOutcome::Accepted)
-            );
-            routes.push(3);
-        }
-        routes.push(4);
-        let mut pending = Vec::new();
-        for ordinal in routes {
-            let tag = request(ordinal, 2, 100);
-            let step = root
-                .handle_request(
-                    at(0),
-                    tag,
-                    active_establish_input(ticket, ordinal),
-                    &mut port,
-                )
-                .unwrap();
-            assert_eq!(routed_establish_request(&step).1.request, tag);
-            pending.push((tag, step));
-        }
-        for (tag, step) in pending.into_iter().rev() {
-            let reply = finish_routed_establish(
-                &mut root,
-                &mut port,
-                &step,
-                0,
-                0,
-                Ok(OperationOutcome::Idempotent),
-            );
-            assert_eq!(reply.requests.len(), 1);
-            assert_eq!(reply.requests[0].request, tag);
-            assert_eq!(
-                reply.requests[0].result,
-                RequestResult::Outcome(OperationOutcome::Idempotent)
-            );
-        }
-        if !materialized {
-            let reply = root.handle(at(0), finish(), &mut port).unwrap();
-            assert_eq!(reply.requests.len(), 1);
-            assert_eq!(reply.requests[0].request, original);
-        }
-        assert_eq!(port.calls.len(), 1);
+fn elect(core: &mut ControlCore, now: u64, node: NodeExecutionRef) -> Instance {
+    match apply(core, now, miss(node, Request::Header)).as_slice() {
+        [Effect::Establish(instance)] => *instance,
+        other => panic!("unexpected establishment: {other:?}"),
     }
 }
 
-#[test]
-fn routed_waiters_do_not_block_another_acquire_or_establish() {
-    for acquire in [false, true] {
-        let mut root = control();
-        let mut port = Port::default();
-        let ticket = grant(&mut root, &mut port);
-        let original = request(2, 2, 100);
-        let first = root
-            .handle_request(
-                at(0),
-                original,
-                active_establish_input(ticket, 1),
-                &mut port,
-            )
-            .unwrap();
-        assert!(first.requests.is_empty());
-        let second = request(3, 2, 20);
-        let routed = root
-            .handle_request(at(2), second, active_establish_input(ticket, 1), &mut port)
-            .unwrap();
-        assert_eq!(routed_establish_request(&routed).1.request, second);
-
-        let next = request(4, if acquire { 8 } else { 2 }, 20);
-        let another_ticket = AdmissionTicketId::try_from_bytes(bytes(8)).unwrap();
-        let input = if acquire {
-            let another = ParticipationRef::new(
-                QueryExecutionId::new(QueryId::new(7002, 8002), AttemptId::new(1).unwrap())
-                    .unwrap(),
-                participation().coordinator_process_id(),
-                participation().worker_process_id(),
-            );
-            ControlInput::Acquire {
-                request: AcquireParticipationAdmissionTicket::new(
-                    next.operation,
-                    another,
-                    LeaseValidFor::new(Duration::from_secs(5)).unwrap(),
-                    root.admission().capability(),
-                ),
-                ticket: another_ticket,
-            }
-        } else {
-            active_establish_input(ticket, 1)
-        };
-        let step = root.handle_request(at(3), next, input, &mut port).unwrap();
-        if acquire {
-            assert_eq!(step.requests.len(), 1);
-            assert_eq!(step.requests[0].request, next);
-            assert!(matches!(
-                &step.requests[0].body,
-                ControlReplyBody::Admission(Ok(receipt)) if receipt.ticket_id() == another_ticket
-            ));
-        } else {
-            assert_eq!(routed_establish_request(&step).1.request, next);
-            let reply = finish_routed_establish(
-                &mut root,
-                &mut port,
-                &step,
-                3,
-                3,
-                Ok(OperationOutcome::Idempotent),
-            );
-            assert_eq!(reply.requests[0].request, next);
+fn answer(effects: &[Effect]) -> OperationOutcome {
+    match effects {
+        [Effect::Reply(ControlReplyBody::Verdict(RequestResult::Outcome(outcome)))] => *outcome,
+        [Effect::Reply(ControlReplyBody::CreateNodeExecution(body))] => {
+            let NodeExecutionReplyBody::Verdict(RequestResult::Outcome(outcome)) = body.as_ref()
+            else {
+                panic!("expected a create refusal")
+            };
+            *outcome
         }
-        let reply = finish_routed_establish(
-            &mut root,
-            &mut port,
-            &routed,
-            4,
-            2,
-            Ok(OperationOutcome::Idempotent),
+        other => panic!("unexpected reply: {other:?}"),
+    }
+}
+
+fn assert_abort(effects: &[Effect], expected: OperationOutcome) {
+    let [Effect::Reply(ControlReplyBody::NodeExecution(ack))] = effects else {
+        panic!("missing early abort: {effects:?}")
+    };
+    assert_eq!(ack.outcome, expected);
+    assert_eq!(ack.receipt.node_execution(), node_execution());
+    assert_eq!(ack.receipt.state(), NodeExecutionState::TerminalRetained);
+    assert_eq!(
+        ack.receipt.termination_cause(),
+        Some(AbortCause::QueryFailed)
+    );
+}
+
+#[test]
+fn a_header_published_after_lookup_wins_the_recheck_for_all_four_requests() {
+    let mut c = core();
+    let node = node_execution();
+    let instance = elect(&mut c, 0, node);
+    for request in [
+        Request::Create(task(1)),
+        Request::Abort(AbortCause::QueryFailed),
+        Request::Release,
+        Request::Header,
+    ] {
+        assert_eq!(
+            apply(&mut c, 1, miss(node, request)),
+            [Effect::Forward(instance)]
         );
-        assert_eq!(reply.requests[0].request, second);
-        assert_eq!(port.calls.len(), 1);
     }
+    assert!(c.next_due().is_none());
+}
+
+#[test]
+fn release_then_abort_then_release_retains_one_cause_until_the_original_deadline() {
+    let mut c = core();
+    let node = node_execution();
+    for request in [Request::Create(task(1)), Request::Release] {
+        assert_eq!(
+            answer(&apply(&mut c, 1, miss(node, request))),
+            OperationOutcome::NodeExecutionNotEstablished
+        );
+        assert!(c.next_due().is_none());
+    }
+    assert_abort(
+        &apply(
+            &mut c,
+            2,
+            miss(node, Request::Abort(AbortCause::QueryFailed)),
+        ),
+        OperationOutcome::Accepted,
+    );
+    for request in [
+        Request::Release,
+        Request::Header,
+        Request::Abort(AbortCause::PeerTaskFailed),
+    ] {
+        assert_abort(
+            &apply(&mut c, 11, miss(node, request)),
+            OperationOutcome::NodeExecutionTerminalReceipt,
+        );
+    }
+    assert_eq!(
+        answer(&apply(&mut c, 11, miss(node, Request::Create(task(1))))),
+        OperationOutcome::NodeExecutionTerminalReceipt
+    );
+    assert_eq!(c.next_due(), Some(at(12)));
+    elect(&mut c, 12, node);
+    assert!(c.next_due().is_none());
+}
+
+#[test]
+fn a_drain_publishes_its_flag_before_notifying_nodes_and_refuses_further_headers() {
+    let node = node_execution();
+    let mut c = core();
+    let instance = elect(&mut c, 1, node);
+    assert_eq!(
+        apply(&mut c, 1, Input::Drain),
+        [Effect::PublishDrain, Effect::Drain(instance)]
+    );
+    assert_eq!(
+        answer(&apply(&mut c, 1, miss(node, Request::Header))),
+        OperationOutcome::Gone
+    );
+    assert_eq!(
+        apply(&mut c, 1, miss(node, Request::Release)),
+        [Effect::Forward(instance)]
+    );
+    let mut c = core();
+    assert_eq!(apply(&mut c, 1, Input::Drain), [Effect::PublishDrain]);
+    assert_eq!(
+        answer(&apply(&mut c, 1, miss(node, Request::Header))),
+        OperationOutcome::Gone
+    );
+    assert!(apply(&mut c, 1, Input::Drain).is_empty());
+}
+
+#[test]
+fn only_a_decided_header_real_retirement_and_expiry_remove_the_original_instance() {
+    use Report::{
+        HeaderDecided as Header, ResourcesRetired as Retired, RetentionExpired as Expired,
+    };
+    for order in [
+        [Header, Retired, Expired],
+        [Header, Expired, Retired],
+        [Retired, Header, Expired],
+        [Expired, Header, Retired],
+        [Retired, Expired, Header],
+        [Expired, Retired, Header],
+    ] {
+        let node = node_execution();
+        let mut c = core();
+        let old = elect(&mut c, 1, node);
+        assert_eq!(
+            apply(&mut c, 2, Input::Report(old, Report::WriterFailed)),
+            [Effect::Invalidate(old)]
+        );
+        for report in &order[..2] {
+            assert!(apply(&mut c, 2, Input::Report(old, *report)).is_empty());
+            assert_eq!(
+                apply(&mut c, 2, miss(node, Request::Release)),
+                [Effect::Forward(old)]
+            );
+        }
+        assert_eq!(
+            apply(&mut c, 3, Input::Report(old, order[2])),
+            [Effect::Remove(old)]
+        );
+        let new = elect(&mut c, 4, node);
+        assert_ne!(old, new);
+        for report in order {
+            assert!(apply(&mut c, 4, Input::Report(old, report)).is_empty());
+        }
+        assert_eq!(
+            apply(&mut c, 4, miss(node, Request::Release)),
+            [Effect::Forward(new)]
+        );
+    }
+}
+
+#[test]
+fn listener_shutdown_only_replaces_expiry_and_never_implies_physical_exit() {
+    let node = node_execution();
+    for retired in [false, true] {
+        let mut c = core();
+        let id = elect(&mut c, 1, node);
+        apply(&mut c, 1, Input::Report(id, Report::HeaderDecided));
+        if retired {
+            assert!(apply(&mut c, 2, Input::Report(id, Report::ResourcesRetired)).is_empty());
+        }
+        apply(&mut c, 2, Input::Drain);
+        let closed = apply(&mut c, 2, Input::IngressClosed);
+        if retired {
+            assert_eq!(closed, [Effect::IngressClosed(id), Effect::Remove(id)]);
+        } else {
+            assert_eq!(closed, [Effect::IngressClosed(id)]);
+            assert_eq!(
+                apply(&mut c, 3, Input::Report(id, Report::ResourcesRetired)),
+                [Effect::Remove(id)]
+            );
+        }
+        assert_eq!(
+            answer(&apply(&mut c, 3, miss(node, Request::Release))),
+            OperationOutcome::Gone
+        );
+    }
+}
+
+#[test]
+fn identity_fences_deadlines_and_administrative_order_are_independent() {
+    let node = node_execution();
+    let mut c = core();
+    assert_eq!(
+        c.handle(at(0), Input::IngressClosed, &mut Vec::new()),
+        Err(CoreError::IllegalFact)
+    );
+    for request in [
+        Request::Header,
+        Request::Abort(AbortCause::QueryFailed),
+        Request::Release,
+        Request::Create(task(1)),
+    ] {
+        assert_eq!(
+            answer(&apply(
+                &mut c,
+                1,
+                Input::Miss {
+                    node,
+                    deadline: at(1),
+                    request
+                }
+            )),
+            OperationOutcome::OperationTimedOut
+        );
+    }
+    assert!(c.next_due().is_none());
+    let id = elect(&mut c, 1, node);
+    let owner = CoordinatorProcessId::try_from_bytes(bytes(3)).unwrap();
+    let foreign = NodeExecutionRef::new(node.query_execution_id(), owner, node.worker_process_id());
+    let other_worker = NodeExecutionRef::new(
+        node.query_execution_id(),
+        node.coordinator_process_id(),
+        WorkerProcessId::try_from_bytes(bytes(4)).unwrap(),
+    );
+    let other_query = NodeExecutionRef::new(
+        QueryExecutionId::new(QueryId::new(9, 8), AttemptId::new(1).unwrap()).unwrap(),
+        owner,
+        node.worker_process_id(),
+    );
+    for input in [
+        miss(foreign, Request::Header),
+        miss(other_worker, Request::Release),
+        miss(other_query, Request::Create(task(1))),
+    ] {
+        assert_eq!(
+            answer(&apply(&mut c, 1, input)),
+            OperationOutcome::IdentityMismatch
+        );
+    }
+    let other = elect(&mut c, 2, other_query);
+    let fence = Input::Fence(node.coordinator_process_id());
+    assert_eq!(apply(&mut c, 2, fence), [Effect::OwnerFenced(id)]);
+    assert!(apply(&mut c, 2, fence).is_empty());
+    assert_eq!(
+        answer(&apply(&mut c, 2, miss(node, Request::Header))),
+        OperationOutcome::Gone
+    );
+    assert_eq!(
+        apply(&mut c, 2, miss(other_query, Request::Header)),
+        [Effect::Forward(other)]
+    );
+    assert_eq!(
+        c.handle(at(1), Input::Tick, &mut Vec::new()),
+        Err(CoreError::TimeRegressed)
+    );
 }

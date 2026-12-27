@@ -66,7 +66,7 @@ impl<K> Frame<K> {
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<(), KernelFailure> {
         for error in child.value.row_errors() {
-            let parent = *child
+            let parent = child
                 .ordinals
                 .get(error.selected_ordinal())
                 .ok_or_else(|| invalid("IN source error has no original row"))?;
@@ -86,9 +86,9 @@ impl<K> Frame<K> {
                 &mut |event| in_event(event, work),
             ))?;
             self.remaining.clear();
-            for (local, &parent) in child.ordinals.iter().enumerate() {
+            for (local, parent) in child.ordinals.iter().enumerate() {
                 if !self.errors.contains_key(&parent) {
-                    let probe = row_value(&child, local, self.rows[parent])?;
+                    let probe = row_value(&child, local, self.rows.at(parent))?;
                     let is_null = match probe {
                         Some((argument, row)) => novarocks_functions::inspect_logical_null(
                             argument.array().as_ref(),
@@ -98,7 +98,7 @@ impl<K> Frame<K> {
                         None => true,
                     };
                     if !is_null {
-                        self.remaining.push(parent);
+                        self.remaining.keep(parent, work)?;
                     } else {
                         equality.record_equality(parent, None)?;
                     }
@@ -118,16 +118,16 @@ impl<K> Frame<K> {
             .candidate_group
             .as_mut()
             .ok_or_else(|| internal("IN candidate completed without its probe"))?;
-        let mut live = 0;
-        for index in 0..self.remaining.len() {
-            let parent = self.remaining[index];
-            if !self.errors.contains_key(&parent) {
-                self.remaining[live] = parent;
-                live += 1;
+        if !self.errors.is_empty() {
+            let mut live = Positions::default();
+            for parent in self.remaining.iter() {
+                if !self.errors.contains_key(&parent) {
+                    live.keep(parent, work)?;
+                }
+                work.step()?;
             }
-            work.step()?;
+            self.remaining = live;
         }
-        self.remaining.truncate(live);
         let Some(recipe) = prepared.comparison().streaming_equality() else {
             if !self.remaining.is_empty() {
                 state.retain_candidate(child, allocator, work)?;
@@ -144,9 +144,9 @@ impl<K> Frame<K> {
             .children
             .first()
             .ok_or_else(|| internal("IN lost its probe"))?;
-        for (local, &parent) in child.ordinals.iter().enumerate() {
+        for (local, parent) in child.ordinals.iter().enumerate() {
             if !self.errors.contains_key(&parent) && state.equality.needs_comparison(parent)? {
-                let batch_row = self.rows[parent];
+                let batch_row = self.rows.at(parent);
                 let probe_local = probe
                     .ordinals
                     .binary_search(&parent)
@@ -181,7 +181,7 @@ impl<K> Frame<K> {
     pub(super) fn complete_candidate_group(
         &mut self,
         prepared: &PreparedMembership,
-        original_rows: &[usize],
+        original_rows: &Positions,
         selection: Selection<'_>,
         demand: EvaluationDemand,
         json_constants: &mut JsonConstantKeyCache,
@@ -244,7 +244,7 @@ impl<K> Frame<K> {
         state: &mut GroupRows,
         probe: Child,
         prepared: &PreparedMembership,
-        original_rows: &[usize],
+        original_rows: &Positions,
         selection: Selection<'_>,
         json_constants: &mut JsonConstantKeyCache,
         allocator: Option<&Arc<dyn AggregateStateAllocator>>,
@@ -259,16 +259,14 @@ impl<K> Frame<K> {
             .ok_or(KernelFailure::ResourceExhausted)?;
         let _scratch =
             super::mapped::reserve(allocator, super::mapped::bytes::<usize>(scratch_rows)?)?;
-        let mut parents = super::mapped::buffer(self.remaining.len())?;
-        let mut rows = super::mapped::buffer(self.remaining.len())?;
+        let mut parents = Positions::default();
         let mut json_probe = None;
         for candidate in state.deferred.drain(..) {
             parents.clear();
-            rows.clear();
-            for &parent in &self.remaining {
+
+            for parent in self.remaining.iter() {
                 if !self.errors.contains_key(&parent) && state.equality.needs_comparison(parent)? {
-                    parents.push(parent);
-                    rows.push(original_rows[parent]);
+                    parents.keep(parent, work)?;
                 }
                 work.step()?;
             }
@@ -277,7 +275,10 @@ impl<K> Frame<K> {
                 break;
             }
             let batch_rows = selection.batch_rows();
-            let selected = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
+            parents.finish_subset(selection.len(), work)?;
+            let relative = parents.selection(selection.len(), || work.step())?;
+            let rows = original_rows.select(&parents, work)?;
+            let selected = rows.selection(batch_rows, || work.step())?;
             let constant = match candidate.value.uncontinued() {
                 OwnedValue::Constant(value) => Some(value.clone()),
                 OwnedValue::ConstantView(value) => Some(value.original.clone()),
@@ -330,7 +331,7 @@ impl<K> Frame<K> {
                     comparison.json_equalities_observed(
                         probe_keys,
                         right,
-                        &parents,
+                        relative,
                         constant
                             .as_ref()
                             .map(|constant| (constant, &mut *json_constants)),
@@ -360,11 +361,11 @@ impl<K> Frame<K> {
             };
             in_observed(equalities.apply_to_selected_observed(
                 &mut state.equality,
-                &parents,
+                relative,
                 &mut |event| in_event(event, work),
             ))?;
             for error in equalities.errors() {
-                let parent = *parents
+                let parent = parents
                     .get(error.selected_ordinal())
                     .ok_or_else(|| internal("IN comparison error has no original row"))?;
                 self.errors

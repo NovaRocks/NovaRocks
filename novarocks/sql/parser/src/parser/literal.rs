@@ -325,22 +325,3 @@ fn function_definition_value(raw: &str) -> Option<&str> {
         content.strip_prefix('\n')
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::function_definition_value;
-
-    #[test]
-    fn external_definition_strips_exactly_the_required_first_line_break() {
-        assert_eq!(
-            function_definition_value("$$\nbody''\\\n$$"),
-            Some("body''\\\n")
-        );
-        assert_eq!(function_definition_value("$$\r\nbody$$"), Some("body"));
-        assert_eq!(function_definition_value("$$\rbody$$"), Some("body"));
-        assert_eq!(function_definition_value("$$\n$$"), Some(""));
-        assert_eq!(function_definition_value("$$$$"), None);
-        assert_eq!(function_definition_value("$$body$$"), None);
-        assert_eq!(function_definition_value("$$ \nbody$$"), None);
-    }
-}

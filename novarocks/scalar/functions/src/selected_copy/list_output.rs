@@ -55,7 +55,7 @@ impl CopyInputBacking for Sources {
 
 /// Construct compact List rows from the original selected ranges. The same
 /// copy traversal preflights the child format and authors the backing envelope.
-pub(crate) fn list_from_segments_in(
+pub fn list_from_segments_in(
     field: &FieldRef,
     sources: &[ArrayRef],
     segments: &[ExtendSegment],
@@ -77,7 +77,7 @@ pub(crate) fn list_from_segments_in(
 }
 
 /// Exact child gather for callers whose result is the selected element, not a List.
-pub(crate) fn array_from_segments_in(
+pub fn array_from_segments_in(
     sources: &[ArrayRef],
     segments: &[ExtendSegment],
     total: usize,
@@ -91,7 +91,7 @@ pub(crate) fn array_from_segments_in(
 /// Construct one exact, input-free empty child. The null constructor has the
 /// same buffer and wrapper geometry as Arrow's empty author. Settlement uses
 /// that geometry and counts only newly retained buffers and custody metadata.
-pub(crate) fn empty_array_in(
+pub fn empty_array_in(
     ty: &DataType,
     host: &Arc<dyn AggregateStateAllocator>,
     allocator: &HostAggregateAllocator,
@@ -246,7 +246,7 @@ fn observe_sources(
 
 /// Assemble compact MAP rows from the original, already funded entry columns.
 /// Only the MAP offsets/validity and the all-valid entry structure are new.
-pub(crate) fn map_from_struct_children_in(
+pub fn map_from_struct_children_in(
     target: &DataType,
     children: [ArrayRef; 2],
     row_lengths: &[Option<usize>],

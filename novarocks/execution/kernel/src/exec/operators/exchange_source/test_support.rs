@@ -27,7 +27,7 @@ pub(crate) fn runtime_with_transport_timeout(timeout: Duration) -> Arc<Execution
         ExecutionRuntime::new_with_exchange_flow_limits(
             base.config().clone(),
             base.function_set().clone(),
-            base.memory_authority().clone(),
+            crate::runtime::execution_runtime::test_memory_manager(),
             ExchangeFlowLimits::try_new(
                 limits.receive_window_bytes(),
                 timeout,

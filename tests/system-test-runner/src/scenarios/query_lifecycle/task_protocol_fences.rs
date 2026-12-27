@@ -247,7 +247,7 @@ impl Scenario for ForeignCreateReceipt {
 /// The verdict is genuinely different, and this case now asserts the new one
 /// rather than the old one: `SubscriptionState::ProcessMismatch` is fatal by
 /// design, and `TaskRound::turn` reads it through `settled_fatally` and fails
-/// the attempt with `TaskExecutionError::ParticipantUnobservable` naming the
+/// the attempt with `TaskExecutionError::NodeExecutionUnobservable` naming the
 /// backend. Asserting the old success would now be asserting the opposite of
 /// what the protocol does.
 ///

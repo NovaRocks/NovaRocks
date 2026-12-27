@@ -26,7 +26,7 @@ use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{
     ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationEffect,
-    ExternalMutationEvidence, ExternalMutationFinalization,
+    ExternalMutationFinalization,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId};
 use novarocks_failure_types::{
@@ -48,22 +48,6 @@ use novarocks_sql::semantic::ObjectName;
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncateCommand {
     pub target_parts: Vec<String>,
-    pub target: TruncateTarget,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum TruncateTarget {
-    Main,
-    WholeBranch(String),
-}
-
-impl TruncateTarget {
-    fn ref_name(&self) -> &str {
-        match self {
-            Self::Main => "main",
-            Self::WholeBranch(name) => name,
-        }
-    }
 }
 
 pub struct PlanTruncateRequest {
@@ -132,28 +116,13 @@ pub enum TruncatePlanError {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct TruncatePlanSummary {
-    pub file_count: u32,
-    pub row_count: u64,
-    pub total_bytes: u64,
-}
-
-/// Provider-neutral facts that the coordinator persists before execute.
+/// Target of the statement publication attempt.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TruncatePlanFacts {
     pub catalog: String,
     pub namespace: String,
     pub table: String,
     pub target_ref: String,
-    pub provider_id: String,
-    pub instance_id: String,
-    pub incarnation: [u8; 16],
-    pub mutation_operation_id: [u8; 16],
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
-    pub summary: TruncatePlanSummary,
 }
 
 pub trait TruncatePrepared: Send + Sync {
@@ -172,44 +141,15 @@ pub enum TruncateEffect {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TruncateReceipt {
-    pub provider_id: String,
-    pub instance_id: String,
-    pub incarnation: [u8; 16],
-    pub mutation_operation_id: [u8; 16],
-    pub operation_kind: String,
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
-    pub summary: TruncatePlanSummary,
-    pub opaque_payload: Vec<u8>,
-    pub opaque_payload_digest: [u8; 32],
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
 pub enum TruncateFinalization {
     Complete,
     Failed(TruncateFailure),
 }
 
-/// Lossless SPI-owned evidence encoding. Coordinator persists these opaque bytes
-/// and returns them unchanged; it never parses provider-private payloads.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct TruncateEvidence {
-    pub schema_version: u16,
-    pub digest: [u8; 32],
-    pub wire_bytes: Vec<u8>,
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-#[expect(
-    clippy::large_enum_variant,
-    reason = "The external TRUNCATE outcome retains its direct typed payload contract."
-)]
 pub enum TruncateOutcome {
     KnownCommitted {
         effect: TruncateEffect,
-        receipt: TruncateReceipt,
         finalization: TruncateFinalization,
     },
     KnownUncommitted {
@@ -217,7 +157,6 @@ pub enum TruncateOutcome {
     },
     CommitUnknown {
         failure: TruncateFailure,
-        evidence: TruncateEvidence,
     },
     ContractFailure {
         failure: TruncateFailure,
@@ -234,11 +173,7 @@ pub trait TruncateEngine: Send + Sync {
 
     fn execute_truncate(&self, prepared: &dyn TruncatePrepared) -> TruncateOutcome;
 
-    fn adjudicate_truncate(
-        &self,
-        prepared: &dyn TruncatePrepared,
-        evidence: &TruncateEvidence,
-    ) -> TruncateOutcome;
+    fn adjudicate_truncate(&self, prepared: &dyn TruncatePrepared) -> TruncateOutcome;
 }
 
 struct CorePreparedTruncate {
@@ -256,12 +191,6 @@ impl TruncateEngine for DmlExecutionKernel {
         &self,
         request: PlanTruncateRequest,
     ) -> Result<PreparedTruncate, TruncatePlanError> {
-        if request.command.target.ref_name().is_empty() {
-            return Err(TruncatePlanError::KnownUncommitted(TruncateFailure {
-                kind: TruncateFailureKind::InvalidRequest,
-                message: "TRUNCATE target ref must not be empty".to_string(),
-            }));
-        }
         let target = crate::catalog_application::resolver::resolve_existing_table_target(
             self,
             &ObjectName {
@@ -278,7 +207,7 @@ impl TruncateEngine for DmlExecutionKernel {
                 plan_connector_failure(error)
             }
         })?;
-        if target.provider_id.as_str() != "iceberg" {
+        if target.connector_name.as_str() != "iceberg" {
             return Err(plan_string_failure(format!(
                 "TRUNCATE TABLE only supports iceberg tables: {}.{}",
                 target.namespace, target.table
@@ -293,50 +222,31 @@ impl TruncateEngine for DmlExecutionKernel {
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_ports(
             self.connector_control().as_ref(),
             self.mv_storage_observation().as_ref(),
-            self.mv_readiness().as_ref(),
             &target,
             crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Truncate,
             connector_context.clone(),
         )
         .map_err(plan_string_failure)?;
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+        let catalog_name = novarocks_connector_types::CatalogName::parse(&target.catalog)
             .map_err(|error| plan_connector_failure(error.into()))?;
         let session = DataMutationSession::plan(
             self.connector_control().as_ref(),
-            &instance_id,
+            &catalog_name,
             ConnectorMutationOperationId::from_bytes(request.mutation_operation_id),
             novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: target.namespace.clone().into(),
                 table: target.table.clone().into(),
             },
-            match &request.command.target {
-                TruncateTarget::Main => DataMutationIntent::TruncateMain,
-                TruncateTarget::WholeBranch(name) => DataMutationIntent::truncate(name.as_str()),
-            },
+            DataMutationIntent::TruncateMain,
             connector_context,
         )
         .map_err(project_plan_error)?;
-        let descriptor = session.descriptor_ref();
-        let plan = session.plan_ref();
-        let summary = plan.summary();
         let facts = TruncatePlanFacts {
             catalog: target.catalog,
             namespace: target.namespace,
             table: target.table,
-            target_ref: request.command.target.ref_name().to_owned(),
-            provider_id: descriptor.provider_id.as_str().to_string(),
-            instance_id: descriptor.instance_id.as_str().to_string(),
-            incarnation: plan.owner().incarnation.to_bytes(),
-            mutation_operation_id: plan.operation_id().to_bytes(),
-            request_digest: plan.request_digest(),
-            plan_digest: plan.plan_digest(),
-            state_digest: plan.state_digest(),
-            summary: TruncatePlanSummary {
-                file_count: summary.file_count(),
-                row_count: summary.row_count(),
-                total_bytes: summary.total_bytes(),
-            },
+            target_ref: "main".to_owned(),
         };
         Ok(PreparedTruncate {
             facts,
@@ -358,43 +268,19 @@ impl TruncateEngine for DmlExecutionKernel {
         project_outcome(session.execute_once())
     }
 
-    fn adjudicate_truncate(
-        &self,
-        prepared: &dyn TruncatePrepared,
-        evidence: &TruncateEvidence,
-    ) -> TruncateOutcome {
+    fn adjudicate_truncate(&self, prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         let prepared = match downcast_prepared(prepared) {
             Ok(prepared) => prepared,
             Err(outcome) => return outcome,
-        };
-        let evidence = match ExternalMutationEvidence::try_from_wire_v1(&evidence.wire_bytes) {
-            Ok(decoded)
-                if decoded.schema_version() == evidence.schema_version
-                    && decoded.digest() == evidence.digest =>
-            {
-                decoded
-            }
-            Ok(_) => {
-                return contract_outcome(
-                    TruncateFailureKind::CorruptData,
-                    "TRUNCATE evidence digest or schema version does not match its wire bytes",
-                    TruncateSendState::ConfirmedNotSent,
-                );
-            }
-            Err(error) => return project_contract_error(error, false),
         };
         let mut session = match prepared.session.lock() {
             Ok(session) => session,
             Err(_) => return poisoned_session(),
         };
-        project_outcome(session.adjudicate_once(evidence))
+        project_outcome(session.adjudicate_once())
     }
 }
 
-#[expect(
-    clippy::result_large_err,
-    reason = "The externally visible TRUNCATE outcome preserves its typed failure payload."
-)]
 fn downcast_prepared(
     prepared: &dyn TruncatePrepared,
 ) -> Result<&CorePreparedTruncate, TruncateOutcome> {
@@ -460,19 +346,9 @@ fn project_outcome(outcome: ResolvedDataMutation) -> TruncateOutcome {
                 failure: project_uncommitted(failure, cleanup),
             }
         }
-        ResolvedDataMutation::CommitUnknown { failure, evidence } => {
-            match evidence.try_to_wire_v1() {
-                Ok(wire) => TruncateOutcome::CommitUnknown {
-                    failure: project_mutation_failure(failure),
-                    evidence: TruncateEvidence {
-                        schema_version: evidence.schema_version(),
-                        digest: evidence.digest(),
-                        wire_bytes: wire.to_vec(),
-                    },
-                },
-                Err(error) => project_contract_error(error, true),
-            }
-        }
+        ResolvedDataMutation::CommitUnknown { failure } => TruncateOutcome::CommitUnknown {
+            failure: project_mutation_failure(failure),
+        },
         ResolvedDataMutation::ContractFailure { error, send_state } => {
             TruncateOutcome::ContractFailure {
                 failure: project_connector_error(error),
@@ -483,40 +359,11 @@ fn project_outcome(outcome: ResolvedDataMutation) -> TruncateOutcome {
 }
 
 fn project_committed(completed: CompletedDataMutation) -> TruncateOutcome {
-    let summary = completed.receipt.summary();
-    let receipt = TruncateReceipt {
-        provider_id: completed
-            .receipt
-            .descriptor()
-            .provider_id
-            .as_str()
-            .to_string(),
-        instance_id: completed
-            .receipt
-            .descriptor()
-            .instance_id
-            .as_str()
-            .to_string(),
-        incarnation: completed.receipt.incarnation().to_bytes(),
-        mutation_operation_id: completed.receipt.operation_id().to_bytes(),
-        operation_kind: completed.receipt.operation_kind().to_string(),
-        request_digest: completed.receipt.request_digest(),
-        plan_digest: completed.receipt.plan_digest(),
-        state_digest: completed.receipt.state_digest(),
-        summary: TruncatePlanSummary {
-            file_count: summary.file_count(),
-            row_count: summary.row_count(),
-            total_bytes: summary.total_bytes(),
-        },
-        opaque_payload: completed.receipt.provider_payload().to_vec(),
-        opaque_payload_digest: completed.receipt.provider_payload_digest(),
-    };
     TruncateOutcome::KnownCommitted {
         effect: match completed.effect {
             ExternalMutationEffect::Applied => TruncateEffect::Applied,
             ExternalMutationEffect::NoOp => TruncateEffect::NoOp,
         },
-        receipt,
         finalization: match completed.finalization {
             ExternalMutationFinalization::Complete => TruncateFinalization::Complete,
             ExternalMutationFinalization::Failed(failure) => {
@@ -532,7 +379,7 @@ fn project_uncommitted(
 ) -> TruncateFailure {
     let mut projected = match failure {
         KnownUncommittedDataMutation::Planning(error) => project_connector_error(error),
-        KnownUncommittedDataMutation::Provider(failure) => project_mutation_failure(failure),
+        KnownUncommittedDataMutation::Connector(failure) => project_mutation_failure(failure),
     };
     if projected.authored_commit_cause().is_some()
         && let ExternalMutationFinalization::Failed(error) = &cleanup
@@ -616,17 +463,6 @@ fn project_send_state(send_state: DataMutationSendState) -> TruncateSendState {
     }
 }
 
-fn project_contract_error(error: ConnectorError, possibly_sent: bool) -> TruncateOutcome {
-    TruncateOutcome::ContractFailure {
-        failure: project_connector_error(error),
-        send_state: if possibly_sent {
-            TruncateSendState::PossiblySent
-        } else {
-            TruncateSendState::ConfirmedNotSent
-        },
-    }
-}
-
 fn contract_outcome(
     kind: TruncateFailureKind,
     message: impl Into<String>,
@@ -656,7 +492,7 @@ mod tests {
         let outcome = ResolvedDataMutation::KnownUncommitted {
             failure: KnownUncommittedDataMutation::Planning(ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
-                "Iceberg TRUNCATE evidence exceeds durable wire cap",
+                "Iceberg TRUNCATE planning ran out of memory",
             )),
             cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
         };

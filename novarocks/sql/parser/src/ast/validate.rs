@@ -169,7 +169,7 @@ fn validate_select(select: &Select) -> Result<(), ValidateError> {
     }
     let mut names = HashSet::with_capacity(select.windows.len());
     for window in &select.windows {
-        if !names.insert(identifier_key(&window.name.value, window.name.quoted)) {
+        if !names.insert(window.name.canonical_window_name()) {
             return Err(ValidateError::duplicate_window_name(
                 window.name.value.clone(),
                 window.name.span,
@@ -707,6 +707,18 @@ fn validate_expr(expression: &Expr) -> Result<(), ValidateError> {
         Expr::Identifier(_) | Expr::Literal(_) | Expr::AllRows(_) | Expr::Parameter(_) => {}
     }
     Ok(())
+}
+
+impl super::Ident {
+    /// Window declarations and references share the SQL identifier namespace.
+    /// Delimited names preserve case, while regular names fold to upper case.
+    pub fn canonical_window_name(&self) -> String {
+        if self.quoted {
+            self.value.clone()
+        } else {
+            self.value.to_uppercase()
+        }
+    }
 }
 
 fn identifier_key(value: &str, quoted: bool) -> String {

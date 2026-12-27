@@ -15,7 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual required signed source binding; no name-based re-resolution or fake provider.
+//! Actual required signed source binding; no name-based re-resolution or fake connector.
+use crate::programs::programs_with_catalogue;
 use arrow::array::{Array, Decimal128Array, Int64Array};
 use arrow::datatypes::DataType;
 use arrow::record_batch::RecordBatch;
@@ -26,8 +27,7 @@ use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_expression_types::{ExprKind, RootOrdinal};
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope};
-use novarocks_sql_testkit::sql_source;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
+use novarocks_sql_testkit::sql_source_in;
 
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, TrinoCastMode,
@@ -52,7 +52,8 @@ impl KernelEvaluationControl for Control {
 #[test]
 fn integral_decimal128_actual_sql_required_i64_to_four_zero_bound_source_and_frame() {
     let target = DataType::Decimal128(4, 0);
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT CAST(k AS DECIMAL(4,0)) FROM fixture.source",
         DataType::Int64,
     );

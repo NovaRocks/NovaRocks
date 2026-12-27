@@ -1,0 +1,12 @@
+-- query 6
+-- types	varchar	varchar
+operation	parent_operation
+overwrite	append
+
+-- query 7
+-- types	bigint	date	bigint
+id	d	value
+1	1995-01-01	11
+2	1995-07-02	21
+3	1996-01-01	30
+4	1996-10-11	40

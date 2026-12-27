@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 //! Actual SQL roots, package, LocalCompiler and the ordered Filter consumer.
+use crate::compiler_results::compiler_results;
 use arrow::{
     array::{ArrayRef, BooleanArray, Float64Array, Int32Array, Int64Array},
     record_batch::RecordBatch,
@@ -29,8 +30,7 @@ use novarocks_local_program::{
 };
 use novarocks_physical_plan::{FragmentId, NodeKind};
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::ndv_sql_source;
-use novarocks_test_compile_to_execute::compiler_results::compiler_results;
+use novarocks_sql_testkit::ndv_sql_source_in;
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {
@@ -50,7 +50,7 @@ struct Fixture {
     node: ProgramNodeId,
 }
 fn fixture(sql: &str) -> Fixture {
-    let source = ndv_sql_source(sql);
+    let source = ndv_sql_source_in(crate::fixtures::product_functions(), sql);
     let functions = installed_builtin_owner_catalogue();
     let mut results = compiler_results(&source, &functions);
     let mut found = None;
@@ -76,8 +76,7 @@ fn fixture(sql: &str) -> Fixture {
                             && matches!(node.kind(), ProgramNodeKind::Filter { .. })
                     })
                     .unwrap()
-                    .local_id()
-                    .unwrap();
+                    .local_id();
                 let ProgramNodeKind::Filter {
                     predicates: local, ..
                 } = program.graph().nodes()[node.index()].kind()
@@ -354,3 +353,10 @@ fn filter_conjunction_actual_nested_not_is_null_keeps_value_demand() {
         vec![Some(false), Some(false), Some(true)]
     );
 }
+
+mod ndv;
+
+mod frame;
+
+#[cfg(debug_assertions)]
+mod shared_limit;

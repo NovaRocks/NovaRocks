@@ -16,7 +16,8 @@
 // under the License.
 
 // Public results cannot distinguish a quadratic range scan from a merge.
-// Count only comparisons between range heads and probe lower-bound checks.
+// Count only comparisons between range heads, probe lower-bound checks and
+// the iterations that locate a statistics bound.
 use super::*;
 use std::cell::Cell;
 
@@ -53,5 +54,54 @@ fn sorted_set_operations_advance_without_rescanning() {
         STEPS.set(0);
         even.contains_value(&ConnectorValue::BigInt(v)).unwrap();
         assert!(STEPS.get() <= n.ilog2() as usize + 2);
+    }
+}
+
+#[test]
+fn merged_ranges_release_the_capacity_of_their_inputs() {
+    let n = MAX_VALUE_SET_RANGES as i64;
+    let closed = |low, high| {
+        Range::try_new(
+            ConnectorValueType::BigInt,
+            Bound::Inclusive(ConnectorValue::BigInt(low)),
+            Bound::Inclusive(ConnectorValue::BigInt(high)),
+        )
+        .unwrap()
+    };
+    let touching = (0..n).map(|i| closed(i, i + 1)).collect();
+    let merged = ValueSet::of_ranges(ConnectorValueType::BigInt, touching).unwrap();
+    assert_eq!(merged.ranges(), [closed(0, n)]);
+    assert_eq!(merged.ranges.capacity(), 1);
+    let split = ValueSet::of_values(
+        ConnectorValueType::BigInt,
+        (0..n).map(ConnectorValue::BigInt).collect(),
+    )
+    .unwrap();
+    let union = split.union(&merged).unwrap();
+    assert_eq!((union.ranges.len(), union.ranges.capacity()), (1, 1));
+}
+
+#[test]
+fn judging_bounds_locates_the_candidate_range_once() {
+    for n in [1, 16, 1024, MAX_VALUE_SET_RANGES] {
+        let values = ValueSet::of_values(
+            ConnectorValueType::BigInt,
+            (0..n as i64)
+                .map(|i| ConnectorValue::BigInt(2 * i))
+                .collect(),
+        )
+        .unwrap();
+        let limit = n.ilog2() as usize + 1;
+        for null_allowed in [false, true] {
+            let domain = Domain::new(values.clone(), null_allowed);
+            for probe in [-1, 0, 1, n as i64, 2 * n as i64 - 2, 2 * n as i64] {
+                let bound = Some(ConnectorValueRef::BigInt(probe));
+                // A matching NULL must not hide whether the values are covered,
+                // so this input still has to locate the candidate range.
+                STEPS.set(0);
+                domain.judge_bounds(true, true, bound, bound).unwrap();
+                assert!((1..=limit).contains(&STEPS.get()), "{n} ranges at {probe}");
+            }
+        }
     }
 }

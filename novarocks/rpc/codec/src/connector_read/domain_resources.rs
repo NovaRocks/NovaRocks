@@ -189,15 +189,16 @@ fn decode_scalar(raw: &dto::Value, f: &mut DomainResourceFacts) -> Result<bool, 
     Ok(nan)
 }
 /// The original value-type decoder receives one fresh static root. Its longest
-/// failing branch evaluates clone().field(): temporary clone, field clone and
-/// growth, in addition to that root. One original short diagnostic is possible.
+/// failing branch evaluates clone().field(). Count the root, the two
+/// single-segment clones and their two-segment result separately.
 /// No type metadata or parameter grammar is interpreted by this inventory.
 pub fn value_type_decode_resource_facts() -> Result<DomainResourceFacts, DomainCodecError> {
     let mut facts = DomainResourceFacts {
         cumulative_work_upper_bound: 64,
         ..Default::default()
     };
-    facts.request::<FieldPathSegment>(16, 4)?;
+    facts.request::<FieldPathSegment>(1, 3)?;
+    facts.request::<FieldPathSegment>(2, 1)?;
     facts.request::<u8>(256, 1)?;
     Ok(facts)
 }
@@ -213,7 +214,8 @@ pub fn value_decode_resource_facts(
         cumulative_work_upper_bound: 64,
         ..Default::default()
     };
-    facts.request::<FieldPathSegment>(16, 7)?;
+    facts.request::<FieldPathSegment>(1, 5)?;
+    facts.request::<FieldPathSegment>(2, 2)?;
     facts.request::<u8>(256, 1)?;
     decode_scalar(raw, &mut facts)?;
     Ok(facts)
@@ -222,13 +224,11 @@ pub fn value_decode_resource_facts(
 /// This author uses the current original decoder/normalizer call inventory:
 ///
 /// * A fresh static root has no MapKey Strings. Root/prologue/final ordinary
-///   paths require at most twelve clone/grow Vec requests; each range requires
-///   at most twenty-four (range path, low/high paths and scalar error paths).
-///   There are at most eight segments, and a push after clone requests at most
-///   sixteen. These count clone and growth as distinct real requests.
-/// * decode_value_set owns its input Range Vec; normalize owns a merged Vec.
-///   Rust 1.92 stable sort requests at most max(N,48) Range slots, once. This
-///   remains conservative when the original insertion/stack path requests none.
+///   paths require at most twelve clone/append operations. Each range
+///   requires at most twenty-four for its low/high bounds and scalar errors.
+///   The longest such path contains at most eight segments.
+/// * decode_value_set owns its input Range Vec and normalize owns a merged
+///   Vec. Sorting contributes comparison work on those same records.
 /// * The original only dynamically retained scalar buffers are three Arc arms.
 ///   Decimal/Uuid are inline; their wire lengths still contribute real work.
 /// * Ordinary diagnostics are bounded original strings. NaN comparator errors
@@ -241,7 +241,7 @@ pub fn domain_decode_resource_facts(
 ) -> Result<DomainResourceFacts, DomainCodecError> {
     decode_facts_core(raw, &mut |_| Ok(()), &mut || Ok(()))
 }
-/// Admit original path/range/sort requests from O(1) lengths before traversal;
+/// Admit path and range payloads plus sorting work from O(1) lengths before traversal;
 /// each actual optional bound capture then admits its scalar/Arc/work prefix.
 pub fn domain_decode_resource_facts_admitted(
     raw: &dto::Domain,
@@ -255,11 +255,6 @@ fn decode_facts_core(
     admit: &mut impl FnMut(&DomainResourceFacts) -> Result<(), CompileControlError>,
     observe: &mut impl FnMut() -> Result<(), CompileControlError>,
 ) -> Result<DomainResourceFacts, DomainCodecError> {
-    if !novarocks_scalar_types::owned_resources::profile::LOCKED_TOOLCHAIN {
-        return Err(DomainCodecError::SourceModel(
-            "Domain sort source profile is unsupported",
-        ));
-    }
     let ranges = raw.values.as_ref().map_or(&[][..], |v| v.ranges.as_slice());
     let n = ranges.len();
     let mut f = DomainResourceFacts {
@@ -267,11 +262,8 @@ fn decode_facts_core(
         cumulative_work_upper_bound: 128,
         ..Default::default()
     };
-    f.request::<FieldPathSegment>(16, add(12, mul(n, 24)?)?)?;
+    f.request::<FieldPathSegment>(8, add(12, mul(n, 24)?)?)?;
     f.request::<Range>(n, 2)?;
-    if n > 1 {
-        f.request::<Range>(n.max(48), 1)?;
-    }
     // The same original comparison upper bound is incremented by each newly
     // captured scalar byte, so it is not delayed until after that observation.
     let comparisons = mul(mul(n, add(n, 1)?)?, 8)?;

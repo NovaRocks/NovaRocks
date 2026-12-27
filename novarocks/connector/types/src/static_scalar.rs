@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral scalar vocabulary shared by connector contracts.
+//! Connector-neutral scalar vocabulary shared by connector contracts.
 
 use std::cmp::Ordering;
 

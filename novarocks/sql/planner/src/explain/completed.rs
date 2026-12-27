@@ -27,15 +27,15 @@ use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDis
 use novarocks_connector_types::{Bound, ConnectorValue, ValueSet};
 use novarocks_expression_types::{ExprId, RootOrdinal};
 use novarocks_physical_plan::{
-    AnnotationSubject, Edge, Fragment, FragmentCuts, FragmentId, FragmentSink, NodeId, NodeKind,
-    PhysicalNode, PhysicalPlan, PlanAnnotation, PlanVersionId, SortExpr, ValueId,
-    WriteTargetOrdinal, WriterGroupedUnpivotSpec,
+    AnnotationSubject, Edge, Fragment, FragmentCutDerivation, FragmentId, FragmentSink, NodeId,
+    NodeKind, PhysicalNode, PhysicalPlan, PlanAnnotation, PlanVersionId, SortExpr, ValueId,
+    WriteTargetOrdinal, WriterStatisticsTarget,
 };
 use sha2::{Digest, Sha256};
 
-use crate::common::negation::{is_negation, write_negation};
+use crate::common::negation::{NegatedOperand, is_negation, write_negation};
 use crate::compiler::{
-    ProviderFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
+    ConnectorFilterDisplays, SqlCompileError, SqlCompletedPlan, SqlDisplayAnnotation,
     SqlDisplayIntent,
 };
 use crate::explain::ExplainLevel;
@@ -254,7 +254,7 @@ impl SqlExplainNodeKey {
 pub struct SqlExplainOperatorMetrics {
     output_rows: i64,
     total_time_ns: i64,
-    peak_mem_bytes: i64,
+    peak_mem_bytes: Option<u64>,
     total_time_max_ns: i64,
     total_time_min_ns: i64,
     build_ht_ns: i64,
@@ -271,7 +271,7 @@ pub struct SqlExplainOperatorMetrics {
 }
 
 impl SqlExplainOperatorMetrics {
-    pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: i64) -> Self {
+    pub const fn new(output_rows: i64, total_time_ns: i64, peak_mem_bytes: Option<u64>) -> Self {
         Self {
             output_rows,
             total_time_ns,
@@ -807,19 +807,26 @@ pub fn render_completed_plan(
     budget: ExplainRenderBudget,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Vec<String>, SqlCompileError> {
-    let mut context = RenderContext::new(plan, level, profile)?;
-    context.provider_filters = display_annotations
-        .iter()
-        .find_map(SqlDisplayAnnotation::provider_filters);
     let mut lines = ExplainRenderOutput::new_observed(budget, control)?;
+    lines.ensure_prefix_fits("PHYSICAL PLAN version=".len())?;
+    let mut context = RenderContext::new(plan, level, profile, &mut lines)?;
+    for annotation in display_annotations {
+        lines.observe()?;
+        if let Some(filters) = annotation.connector_filters() {
+            context.connector_filters = Some(filters);
+            break;
+        }
+    }
     lines.push(format_args!(
         "PHYSICAL PLAN version={}",
         format_hex(plan.version().as_bytes())
     ))?;
     render_result_schema(plan, &mut lines)?;
     render_display_annotations(display_annotations, &mut lines)?;
-    if is_detailed(level) {
+    if shows_annotations(level) {
         render_annotations(&context, AnnotationSubject::Plan, "", &mut lines)?;
+    }
+    if is_detailed(level) {
         render_edges(&context, &mut lines)?;
         render_runtime_filters(&context, &mut lines)?;
     }
@@ -847,7 +854,7 @@ pub fn render_completed_plan(
         ))?;
         render_cut_attachments(&context, *fragment_id, &mut lines)?;
         render_sink(&context, *fragment_id, fragment, &mut lines)?;
-        if is_detailed(level) {
+        if shows_annotations(level) {
             render_annotations(
                 &context,
                 AnnotationSubject::Fragment(*fragment_id),
@@ -855,10 +862,10 @@ pub fn render_completed_plan(
                 &mut lines,
             )?;
             for (value, annotations) in context.annotations.values_for_fragment(*fragment_id) {
-                for annotation in annotations.iter().filter(|annotation| {
-                    !annotation_is_internal_display(&annotation.key)
-                        && annotation_visible(level, &annotation.key)
-                }) {
+                for annotation in annotations
+                    .iter()
+                    .filter(|annotation| !annotation_is_internal_display(&annotation.key))
+                {
                     lines.push(format_args!(
                         "  value {}: {}={}",
                         value.get(),
@@ -889,7 +896,10 @@ struct AnnotationIndex<'a> {
 }
 
 impl<'a> AnnotationIndex<'a> {
-    fn new(plan: &'a PhysicalPlan) -> Self {
+    fn new(
+        plan: &'a PhysicalPlan,
+        lines: &mut ExplainRenderOutput<'_>,
+    ) -> Result<Self, SqlCompileError> {
         let mut index = Self {
             plan: Vec::new(),
             fragments: BTreeMap::new(),
@@ -901,6 +911,7 @@ impl<'a> AnnotationIndex<'a> {
             value_values: BTreeMap::new(),
         };
         for annotation in plan.annotations() {
+            lines.observe()?;
             match annotation.subject {
                 AnnotationSubject::Plan => {
                     index.plan.push(annotation);
@@ -950,7 +961,7 @@ impl<'a> AnnotationIndex<'a> {
                 }
             }
         }
-        index
+        Ok(index)
     }
 
     fn get(&self, subject: AnnotationSubject) -> &[&'a PlanAnnotation] {
@@ -1010,10 +1021,8 @@ struct RenderContext<'a> {
     level: ExplainLevel,
     profile: Option<&'a SqlCompletedExplainProfile>,
     annotations: AnnotationIndex<'a>,
-    provider_filters: Option<&'a ProviderFilterDisplays>,
-    inbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
-    outbound_edges: BTreeMap<FragmentId, Vec<&'a Edge>>,
-    cuts: BTreeMap<FragmentId, FragmentCuts>,
+    connector_filters: Option<&'a ConnectorFilterDisplays>,
+    cuts: FragmentCutDerivation<'a>,
 }
 
 impl<'a> RenderContext<'a> {
@@ -1021,30 +1030,29 @@ impl<'a> RenderContext<'a> {
         plan: &'a PhysicalPlan,
         level: ExplainLevel,
         profile: Option<&'a SqlCompletedExplainProfile>,
+        lines: &mut ExplainRenderOutput<'_>,
     ) -> Result<Self, SqlCompileError> {
-        let mut inbound_edges: BTreeMap<FragmentId, Vec<&Edge>> = BTreeMap::new();
-        let mut outbound_edges: BTreeMap<FragmentId, Vec<&Edge>> = BTreeMap::new();
-        for edge in plan.edges().values() {
-            inbound_edges
-                .entry(edge.destination.fragment)
-                .or_default()
-                .push(edge);
-            outbound_edges
-                .entry(edge.source.fragment)
-                .or_default()
-                .push(edge);
-        }
-        let cuts = novarocks_physical_plan::derive_fragment_cuts(plan).ok_or_else(|| {
-            invalid_request("completed physical plan cannot derive fragment cut contracts")
+        let cuts = FragmentCutDerivation::try_new_observed(
+            plan,
+            lines
+                .work
+                .as_mut()
+                .expect("completed plan rendering owns its control"),
+        )
+        .map_err(|error| match error {
+            novarocks_physical_plan::FragmentCutDerivationError::Control(cause) => {
+                SqlCompileError::from(cause)
+            }
+            novarocks_physical_plan::FragmentCutDerivationError::Binding(cause) => {
+                invalid_request(&cause.to_string())
+            }
         })?;
         Ok(Self {
             plan,
             level,
             profile,
-            annotations: AnnotationIndex::new(plan),
-            provider_filters: None,
-            inbound_edges,
-            outbound_edges,
+            annotations: AnnotationIndex::new(plan, lines)?,
+            connector_filters: None,
             cuts,
         })
     }
@@ -1127,16 +1135,8 @@ fn render_cut_attachments(
     fragment_id: FragmentId,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
-    let inbound = context
-        .inbound_edges
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let outbound = context
-        .outbound_edges
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
+    let inbound = context.cuts.inbound(fragment_id);
+    let outbound = context.cuts.outbound(fragment_id);
     lines.push(format_args!(
         "  CUT ATTACHMENTS inbound=[{}], outbound=[{}]",
         joined(
@@ -1154,45 +1154,65 @@ fn render_cut_attachments(
             }
         )
     ))?;
-    let cuts = context.cuts.get(&fragment_id).ok_or_else(|| {
-        invalid_request("completed physical plan omitted a derived fragment cut contract")
-    })?;
-    for cut in &cuts.inbound {
+    for cut in inbound {
+        let source = context
+            .plan
+            .fragments()
+            .get(&cut.source.fragment)
+            .ok_or_else(|| invalid_request("missing inbound source fragment"))?;
         lines.push(format_args!(
             "    inbound edge{} kind={} source=f{} destination=n{} imports=[{}] source-distribution={} source-multiplicity={} destination-distribution={} destination-multiplicity={} change-stream-writer={} writer-result={}",
-            cut.edge.get(),
+            cut.id.get(),
             edge_kind(cut.kind),
-            cut.source_fragment.get(),
-            cut.destination_node.get(),
-            joined(&cut.imports, ",", |import: &novarocks_physical_plan::CutImport, output: &mut fmt::Formatter<'_>| write!(output, "v{}:{}->v{}", import.source.value.get(), format_value_type(&import.source.ty), import.destination.get())),
-            format_distribution_complete(context, cut.source_fragment, &cut.partitioning.source),
+            cut.source.fragment.get(),
+            cut.destination.node.get(),
+            render_imports(source,cut),
+            format_distribution_complete(context, cut.source.fragment, &cut.partitioning.source),
             row_multiplicity(cut.partitioning.source_multiplicity),
             format_distribution_complete(context, fragment_id, &cut.partitioning.destination),
             row_multiplicity(cut.partitioning.destination_multiplicity),
-            ChangeStreamWriterCutDisplay(cut.change_stream_writer()),
-            WriterResultCutDisplay(cut.writer_result())
+            ChangeStreamWriterCutDisplay(context.cuts.change_stream_writer(cut.id)),
+            WriterResultCutDisplay(context.cuts.writer_result(cut.id))
         ))?;
     }
-    for cut in &cuts.outbound {
+    for cut in outbound {
         lines.push(format_args!(
             "    outbound edge{} kind={} destination=f{} projection=[{}] destination-imports=[{}] source-distribution={} source-multiplicity={} destination-distribution={} destination-multiplicity={} change-stream-writer={} writer-result={}",
-            cut.edge.get(),
+            cut.id.get(),
             edge_kind(cut.kind),
-            cut.destination_fragment.get(),
-            joined(&cut.projection, ",", |value: &novarocks_physical_plan::CutValue, output: &mut fmt::Formatter<'_>| write!(output, "v{}:{}", value.value.get(), format_value_type(&value.ty))),
-            joined(&cut.destination_imports, ",", |import: &novarocks_physical_plan::CutImport, output: &mut fmt::Formatter<'_>| write!(output, "v{}:{}->v{}", import.source.value.get(), format_value_type(&import.source.ty), import.destination.get())),
+            cut.destination.fragment.get(),
+            joined(&cut.source.projection,",", |value: &ValueId, output: &mut fmt::Formatter<'_>| write!(output,"v{}:{}",value.get(),format_value_type(&context.plan.fragments()[&fragment_id].values()[value].ty))),
+            render_imports(&context.plan.fragments()[&fragment_id],cut),
             format_distribution_complete(context, fragment_id, &cut.partitioning.source),
             row_multiplicity(cut.partitioning.source_multiplicity),
-            format_distribution_complete(context, cut.destination_fragment, &cut.partitioning.destination),
+            format_distribution_complete(context, cut.destination.fragment, &cut.partitioning.destination),
             row_multiplicity(cut.partitioning.destination_multiplicity),
-            ChangeStreamWriterCutDisplay(cut.change_stream_writer()),
-            WriterResultCutDisplay(cut.writer_result())
+            ChangeStreamWriterCutDisplay(context.cuts.change_stream_writer(cut.id)),
+            WriterResultCutDisplay(context.cuts.writer_result(cut.id))
         ))?;
     }
     Ok(())
 }
 
-struct ChangeStreamWriterCutDisplay<'a>(Option<&'a novarocks_physical_plan::ChangeStreamWriterCut>);
+fn render_imports<'a>(source: &'a Fragment, edge: &'a Edge) -> impl fmt::Display + 'a {
+    joined(
+        &edge.destination.receive_mapping,
+        ",",
+        move |&(value, destination): &(ValueId, ValueId), output: &mut fmt::Formatter<'_>| {
+            write!(
+                output,
+                "v{}:{}->v{}",
+                value.get(),
+                format_value_type(&source.values()[&value].ty),
+                destination.get()
+            )
+        },
+    )
+}
+
+struct ChangeStreamWriterCutDisplay<'a>(
+    Option<novarocks_physical_plan::ChangeStreamWriterCutRef<'a>>,
+);
 
 impl fmt::Display for ChangeStreamWriterCutDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1201,26 +1221,27 @@ impl fmt::Display for ChangeStreamWriterCutDisplay<'_> {
         };
         write!(
             formatter,
-            "{{route={}, target={}, fields=[{}]}}",
+            "{{route={}, target={}, fields=[",
             format_hex(&proof.route_id.to_bytes()),
-            proof.write_target_ordinal.get(),
-            joined(
-                &proof.fields,
-                ",",
-                |field: &novarocks_physical_plan::ChangeStreamWriterCutField,
-                 output: &mut fmt::Formatter<'_>| write!(
-                    output,
-                    "{}:v{}->v{}",
-                    format_hex(&field.token.to_bytes()),
-                    field.source.get(),
-                    field.destination.get()
-                )
-            )
-        )
+            proof.write_target_ordinal.get()
+        )?;
+        for (i, field) in proof.fields().enumerate() {
+            if i != 0 {
+                formatter.write_str(",")?;
+            }
+            write!(
+                formatter,
+                "{}:v{}->v{}",
+                format_hex(&field.token.to_bytes()),
+                field.source.get(),
+                field.destination.get()
+            )?;
+        }
+        formatter.write_str("]}")
     }
 }
 
-struct WriterResultCutDisplay<'a>(Option<&'a novarocks_physical_plan::WriterResultCut>);
+struct WriterResultCutDisplay<'a>(Option<novarocks_physical_plan::WriterResultCutRef<'a>>);
 
 impl fmt::Display for WriterResultCutDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -1229,24 +1250,25 @@ impl fmt::Display for WriterResultCutDisplay<'_> {
         };
         write!(
             formatter,
-            "{{target={}, schema-revision={}, fields=[{}]}}",
+            "{{target={}, schema-revision={}, fields=[",
             proof.write_target_ordinal.get(),
-            proof.schema_revision,
-            joined(
-                &proof.fields,
-                ";",
-                |field: &novarocks_physical_plan::WriterResultCutField,
-                 output: &mut fmt::Formatter<'_>| write!(
-                    output,
-                    "v{}->v{}:{}:{}:{}",
-                    field.source.get(),
-                    field.destination.get(),
-                    quote_text(&field.name),
-                    format_value_type(&field.ty),
-                    writer_relation_field_role(field.role)
-                )
-            )
-        )
+            proof.schema_revision
+        )?;
+        for (i, field) in proof.fields().enumerate() {
+            if i != 0 {
+                formatter.write_str(";")?;
+            }
+            write!(
+                formatter,
+                "v{}->v{}:{}:{}:{}",
+                field.source.get(),
+                field.destination.get(),
+                quote_text(field.name),
+                format_value_type(field.ty),
+                writer_relation_field_role(field.role)
+            )?;
+        }
+        formatter.write_str("]}")
     }
 }
 
@@ -1407,10 +1429,10 @@ impl fmt::Display for ValueOriginDisplay<'_> {
             ValueOrigin::Summary { field } => {
                 write!(formatter, "summary({}: {})", field.kind(), field.name())
             }
-            ValueOrigin::ProviderField { scan_node, field } => {
+            ValueOrigin::ConnectorField { scan_node, field } => {
                 write!(
                     formatter,
-                    "provider-field(scan=n{}, column={})",
+                    "connector-field(scan=n{}, column={})",
                     scan_node.get(),
                     ConnectorPayloadDisplay(&field.column_payload)
                 )
@@ -1482,7 +1504,6 @@ fn writer_derived_kind(kind: novarocks_physical_plan::WriterDerivedKind) -> &'st
         WriterDerivedKind::ChangeEvent => "change-event",
         WriterDerivedKind::RelationAuxiliary => "relation-auxiliary",
         WriterDerivedKind::WriteTargetOrdinal => "write-target-ordinal",
-        WriterDerivedKind::GroupingKey => "grouping-key",
         WriterDerivedKind::ProjectedInput => "projected-input",
     }
 }
@@ -1641,8 +1662,8 @@ impl fmt::Display for ConnectorPayloadDisplay<'_> {
         let header = self.0.header();
         write!(
             formatter,
-            "{{provider={}, catalog={}, catalog-version={}, category={}, bytes={}, digest={}}}",
-            header.provider_id().as_str(),
+            "{{connector={}, catalog={}, catalog-version={}, category={}, bytes={}, digest={}}}",
+            header.connector_name().as_str(),
             header.catalog().catalog_name().as_str(),
             header.catalog().version().short_hex(),
             connector_codec_category(header.category()),
@@ -1652,18 +1673,16 @@ impl fmt::Display for ConnectorPayloadDisplay<'_> {
     }
 }
 
-struct ProviderReadDisplay<'a>(&'a novarocks_physical_plan::ProviderReadReference);
+struct ConnectorReadDisplay<'a>(&'a novarocks_physical_plan::ConnectorReadReference);
 
-impl fmt::Display for ProviderReadDisplay<'_> {
+impl fmt::Display for ConnectorReadDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         let read = self.0;
-        let descriptor = read.binding.descriptor();
         let catalog = read.binding.catalog_handle();
         write!(
             formatter,
-            "{{provider={}, instance={}, catalog={}, catalog-version={}, input-version={{bytes={}, digest={}}}, relation-kind={}, table={}, view={}}}",
-            descriptor.provider_id.as_str(),
-            descriptor.instance_id.as_str(),
+            "{{connector={}, catalog={}, catalog-version={}, input-version={{bytes={}, digest={}}}, relation-kind={}, table={}, view={}}}",
+            read.binding.connector_name().as_str(),
             catalog.catalog_name().as_str(),
             catalog.version().short_hex(),
             read.input_version.as_bytes().len(),
@@ -1675,10 +1694,10 @@ impl fmt::Display for ProviderReadDisplay<'_> {
     }
 }
 
-fn format_provider_read(
-    read: &novarocks_physical_plan::ProviderReadReference,
-) -> ProviderReadDisplay<'_> {
-    ProviderReadDisplay(read)
+fn format_connector_read(
+    read: &novarocks_physical_plan::ConnectorReadReference,
+) -> ConnectorReadDisplay<'_> {
+    ConnectorReadDisplay(read)
 }
 
 fn connector_codec_category(
@@ -1808,7 +1827,9 @@ impl fmt::Display for ExprDefinitionDisplay<'_> {
                     return Err(fmt::Error);
                 };
                 formatter.write_str("(")?;
-                write_negation(formatter, false, |out| write!(out, "{}", expr(*operand)))?;
+                write_negation(formatter, NegatedOperand::Leaf, |out| {
+                    write!(out, "{}", expr(*operand))
+                })?;
                 formatter.write_str(")")
             }
             ExprKind::FunctionCall { function, args }
@@ -1978,19 +1999,11 @@ fn format_window_bound(bound: &novarocks_physical_plan::WindowBound) -> String {
             "UNBOUNDED PRECEDING".to_string()
         }
         novarocks_physical_plan::WindowBound::Preceding(expression) => {
-            format!(
-                "constant-reference(pool={}, ordinal={}) PRECEDING",
-                expression.pool.get(),
-                expression.ordinal
-            )
+            format!("{expression:?} PRECEDING")
         }
         novarocks_physical_plan::WindowBound::CurrentRow => "CURRENT ROW".to_string(),
         novarocks_physical_plan::WindowBound::Following(expression) => {
-            format!(
-                "constant-reference(pool={}, ordinal={}) FOLLOWING",
-                expression.pool.get(),
-                expression.ordinal
-            )
+            format!("{expression:?} FOLLOWING")
         }
         novarocks_physical_plan::WindowBound::UnboundedFollowing => {
             "UNBOUNDED FOLLOWING".to_string()
@@ -2001,15 +2014,9 @@ fn format_window_bound(bound: &novarocks_physical_plan::WindowBound) -> String {
 fn aggregate_phase(phase: novarocks_physical_plan::AggregatePhase) -> String {
     match phase {
         novarocks_physical_plan::AggregatePhase::Single => "single".to_string(),
-        novarocks_physical_plan::AggregatePhase::Partial { sequence } => {
-            format!("partial(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::AggregatePhase::Intermediate { sequence } => {
-            format!("intermediate(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::AggregatePhase::Final { sequence } => {
-            format!("final(sequence={})", sequence.get())
-        }
+        novarocks_physical_plan::AggregatePhase::Partial => "partial".to_string(),
+        novarocks_physical_plan::AggregatePhase::Intermediate => "intermediate".to_string(),
+        novarocks_physical_plan::AggregatePhase::Final => "final".to_string(),
     }
 }
 
@@ -2053,70 +2060,40 @@ fn render_runtime_filter(
     filter: &novarocks_physical_plan::RuntimeFilter,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
-    if context.level == ExplainLevel::Analyze {
+    if matches!(context.level, ExplainLevel::Analyze { .. }) {
         lines.push(format_args!(
             "  {} channel {}",
             super::runtime_filter_purpose(filter),
             filter.id.get(),
         ))?;
     }
-    lines.push(format_args!(
-        "  RF{} kind={}, lifecycle={}, reduction={}",
-        filter.id.get(),
-        runtime_filter_kind(filter.kind),
-        runtime_filter_lifecycle(filter.lifecycle),
-        runtime_filter_reduction(filter.reduction)
-    ))?;
+    lines.push(format_args!("  RF{}", filter.id.get()))?;
     lines.push(format_args!(
         "    domain = {}",
         runtime_filter_domain(&filter.domain)
     ))?;
     lines.push(format_args!(
-        "    availability-coverage={}, terminal-coverage={}, policy={{contribution-bytes={}, artifact-bytes={}, deadline-ms={}, retries={}}}",
-        runtime_filter_coverage(&filter.availability_coverage),
-        runtime_filter_coverage(&filter.terminal_coverage),
-        filter.policy.max_contribution_bytes,
-        filter.policy.max_artifact_bytes,
-        filter.policy.deadline_ms,
-        filter.policy.max_retries
+        "    policy={{contribution-bytes={}, artifact-bytes={}}}",
+        filter.policy.max_contribution_bytes, filter.policy.max_artifact_bytes
     ))?;
-    for witness in &filter.equality_witnesses {
-        lines.push(format_args!(
-            "    equality-witness ew{} fragment={} join=n{} key-ordinal={} domain-side={}",
-            witness.id.get(),
-            witness.fragment.get(),
-            witness.join.get(),
-            witness.key_ordinal,
-            join_side(witness.domain_side)
-        ))?;
-    }
-    for producer in &filter.producers {
-        lines.push(format_args!(
-            "    producer binding witness=w{} fragment={} node={} apply={} values=[{}]",
-            producer.witness.get(),
-            producer.endpoint.fragment.get(),
-            producer.endpoint.node.get(),
-            runtime_filter_apply_point(producer.apply_point),
-            joined(
-                &producer.endpoint.values,
-                ", ",
-                |value: &ValueId, output: &mut fmt::Formatter<'_>| context
-                    .value_name(producer.endpoint.fragment, *value)
-                    .fmt(output)
-            )
-        ))?;
-        lines.push(format_args!(
-            "      target = {}",
-            runtime_filter_producer_target(producer.target)
-        ))?;
-        lines.push(format_args!(
-            "      contribution=[{}], completion={}, progress={{build-edges=[{}], non-build-edges=[{}]}}",
-            joined(&producer.contribution_kinds, ",", |kind: &novarocks_physical_plan::RuntimeFilterContributionKind, output: &mut fmt::Formatter<'_>| output.write_str(runtime_filter_contribution(*kind))),
-            runtime_filter_completion(producer.completion),
-            format_edge_ids(&producer.progress.build_edges),
-            format_edge_ids(&producer.progress.non_build_edges)
-        ))?;
-    }
+    let producer = &filter.producer;
+    lines.push(format_args!(
+        "    producer binding fragment={} node={} apply={} values=[{}]",
+        producer.endpoint.fragment.get(),
+        producer.endpoint.node.get(),
+        runtime_filter_apply_point(producer.apply_point),
+        joined(
+            &producer.endpoint.values,
+            ", ",
+            |value: &ValueId, output: &mut fmt::Formatter<'_>| context
+                .value_name(producer.endpoint.fragment, *value)
+                .fmt(output)
+        )
+    ))?;
+    lines.push(format_args!(
+        "      target = {}",
+        runtime_filter_producer_target(producer.target)
+    ))?;
     for consumer in &filter.consumers {
         lines.push(format_args!(
             "    consumer binding fragment={} node={} apply={} values=[{}]",
@@ -2183,35 +2160,6 @@ fn runtime_filter_domain(
     RuntimeFilterDomainDisplay(domain)
 }
 
-fn runtime_filter_kind(kind: novarocks_physical_plan::RuntimeFilterKind) -> &'static str {
-    match kind {
-        novarocks_physical_plan::RuntimeFilterKind::Bloom => "bloom",
-        novarocks_physical_plan::RuntimeFilterKind::MinMax => "min-max",
-        novarocks_physical_plan::RuntimeFilterKind::InList => "in-list",
-    }
-}
-
-fn runtime_filter_lifecycle(
-    lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle,
-) -> &'static str {
-    match lifecycle {
-        novarocks_physical_plan::RuntimeFilterLifecycle::CompleteOnce => "complete-once",
-        novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates => "monotonic-updates",
-    }
-}
-
-fn runtime_filter_reduction(
-    reduction: novarocks_physical_plan::RuntimeFilterReduction,
-) -> &'static str {
-    match reduction {
-        novarocks_physical_plan::RuntimeFilterReduction::SetUnion => "set-union",
-        novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound => {
-            "tighten-ordered-bound"
-        }
-        novarocks_physical_plan::RuntimeFilterReduction::UnionOrderedHull => "union-ordered-hull",
-    }
-}
-
 fn runtime_filter_null_semantics(
     semantics: novarocks_physical_plan::RuntimeFilterNullSemantics,
 ) -> &'static str {
@@ -2221,60 +2169,12 @@ fn runtime_filter_null_semantics(
     }
 }
 
-struct RuntimeFilterCoverageDisplay<'a>(&'a novarocks_physical_plan::RuntimeFilterCoverage);
-
-impl fmt::Display for RuntimeFilterCoverageDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(formatter, "{{root=c{}, nodes=[", self.0.root)?;
-        for (index, node) in self.0.nodes.iter().enumerate() {
-            if index != 0 {
-                formatter.write_str(";")?;
-            }
-            match node {
-                novarocks_physical_plan::RuntimeFilterCoverageNode::Witness(witness) => {
-                    write!(formatter, "c{index}:w{}", witness.get())?;
-                }
-                novarocks_physical_plan::RuntimeFilterCoverageNode::AllOf { children }
-                | novarocks_physical_plan::RuntimeFilterCoverageNode::AnyOf { children } => {
-                    let operation = if matches!(
-                        node,
-                        novarocks_physical_plan::RuntimeFilterCoverageNode::AllOf { .. }
-                    ) {
-                        "all"
-                    } else {
-                        "any"
-                    };
-                    write!(
-                        formatter,
-                        "c{index}:{operation}({})",
-                        joined(
-                            children,
-                            ",",
-                            |child: &u32, output: &mut fmt::Formatter<'_>| write!(
-                                output,
-                                "c{child}"
-                            )
-                        )
-                    )?;
-                }
-            }
-        }
-        formatter.write_str("]}")
-    }
-}
-
-fn runtime_filter_coverage(
-    coverage: &novarocks_physical_plan::RuntimeFilterCoverage,
-) -> RuntimeFilterCoverageDisplay<'_> {
-    RuntimeFilterCoverageDisplay(coverage)
-}
-
 fn runtime_filter_producer_target(
     target: novarocks_physical_plan::RuntimeFilterProducerTarget,
 ) -> String {
     match target {
-        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { equality } => {
-            format!("JoinBuildKey(equality={})", equality.get())
+        novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal } => {
+            format!("JoinBuildKey(key-ordinal={key_ordinal})")
         }
         novarocks_physical_plan::RuntimeFilterProducerTarget::JoinBuildPresence => {
             "JoinBuildPresence".to_string()
@@ -2308,41 +2208,21 @@ struct RuntimeFilterConsumerTargetDisplay<'a>(
 impl fmt::Display for RuntimeFilterConsumerTargetDisplay<'_> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0 {
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey { equality } => {
-                write!(formatter, "JoinProbeKey(equality={})", equality.get())
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::JoinProbeKey => {
+                formatter.write_str("JoinProbeKey")
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan {
-                producer,
-            } => {
-                write!(formatter, "RequiredScopeScan(producer={})", producer.get())
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::RequiredScopeScan => {
+                formatter.write_str("RequiredScopeScan")
             }
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField {
-                equality,
-                lineage,
-            } => write!(
-                formatter,
-                "ScanField(equality={}, lineage=[{}])",
-                equality.get(),
-                format_runtime_filter_lineage(lineage)
-            ),
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                producer,
-                lineage,
-            } => write!(
-                formatter,
-                "AggregateTopNScanField(producer={}, lineage=[{}])",
-                producer.get(),
-                format_runtime_filter_lineage(lineage)
-            ),
-            novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScanField {
-                producer,
-                lineage,
-            } => write!(
-                formatter,
-                "ContentDemandScanField(producer={}, lineage=[{}])",
-                producer.get(),
-                format_runtime_filter_lineage(lineage)
-            ),
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ScanField => {
+                formatter.write_str("ScanField")
+            }
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScan => {
+                formatter.write_str("AggregateTopNScan")
+            }
+            novarocks_physical_plan::RuntimeFilterConsumerTarget::ContentDemandScan => {
+                formatter.write_str("ContentDemandScan")
+            }
         }
     }
 }
@@ -2379,37 +2259,6 @@ fn runtime_filter_apply_point(point: novarocks_physical_plan::RuntimeFilterApply
         }
         novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput => "node-output".to_string(),
         novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource => "scan-source".to_string(),
-    }
-}
-
-fn runtime_filter_contribution(
-    kind: novarocks_physical_plan::RuntimeFilterContributionKind,
-) -> &'static str {
-    match kind {
-        novarocks_physical_plan::RuntimeFilterContributionKind::ValueDomainDelta => {
-            "value-domain-delta"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::FinalDomainShard => {
-            "final-domain-shard"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::OrderedBoundUpdate => {
-            "ordered-bound-update"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::FinalOrderedHullShard => {
-            "final-ordered-hull-shard"
-        }
-        novarocks_physical_plan::RuntimeFilterContributionKind::ProducerClosed => "producer-closed",
-    }
-}
-
-fn runtime_filter_completion(
-    completion: novarocks_physical_plan::RuntimeFilterCompletion,
-) -> &'static str {
-    match completion {
-        novarocks_physical_plan::RuntimeFilterCompletion::ProducerClosed => "producer-closed",
-        novarocks_physical_plan::RuntimeFilterCompletion::FencedCommittedDomain => {
-            "fenced-committed-domain"
-        }
     }
 }
 
@@ -2452,12 +2301,8 @@ fn null_ordering(ordering: novarocks_physical_plan::NullOrdering) -> &'static st
 fn topn_phase(phase: novarocks_physical_plan::TopNPhase) -> String {
     match phase {
         novarocks_physical_plan::TopNPhase::Single => "single".to_string(),
-        novarocks_physical_plan::TopNPhase::Partial { sequence } => {
-            format!("partial(sequence={})", sequence.get())
-        }
-        novarocks_physical_plan::TopNPhase::Final { sequence } => {
-            format!("final(sequence={})", sequence.get())
-        }
+        novarocks_physical_plan::TopNPhase::Partial => "partial".to_string(),
+        novarocks_physical_plan::TopNPhase::Final => "final".to_string(),
     }
 }
 
@@ -2468,10 +2313,10 @@ fn join_side(side: novarocks_physical_plan::JoinSide) -> &'static str {
     }
 }
 
-fn predicate_guarantee_kind(kind: novarocks_physical_plan::PredicateGuaranteeKind) -> &'static str {
+fn scan_filter_decision(kind: crate::compiler::ScanFilterDecision) -> &'static str {
     match kind {
-        novarocks_physical_plan::PredicateGuaranteeKind::Exact => "exact",
-        novarocks_physical_plan::PredicateGuaranteeKind::PruningOnly => "pruning-only",
+        crate::compiler::ScanFilterDecision::Exact => "exact",
+        crate::compiler::ScanFilterDecision::PruningOnly => "pruning-only",
     }
 }
 
@@ -2613,110 +2458,6 @@ fn format_edge_ids(edges: &[novarocks_physical_plan::EdgeId]) -> EdgeIdsDisplay<
     EdgeIdsDisplay(edges)
 }
 
-struct RuntimeFilterLineageDisplay<'a>(&'a [novarocks_physical_plan::RuntimeFilterLineageStep]);
-
-impl fmt::Display for RuntimeFilterLineageDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (index, step) in self.0.iter().enumerate() {
-            if index != 0 {
-                formatter.write_str(" -> ")?;
-            }
-            match step {
-                novarocks_physical_plan::RuntimeFilterLineageStep::FilterPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "filter-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::SortPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "sort-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::ProjectIdentity {
-                    fragment,
-                    node,
-                    output_ordinal,
-                } => write!(
-                    formatter,
-                    "project-identity(f{},n{},output={output_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::JoinOutputPassThrough {
-                    fragment,
-                    node,
-                    input_ordinal,
-                } => write!(
-                    formatter,
-                    "join-pass(f{},n{},input={input_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::JoinEquality {
-                    fragment,
-                    node,
-                    key_ordinal,
-                    source_side,
-                    target_side,
-                } => write!(
-                    formatter,
-                    "join-equality(f{},n{},key={key_ordinal},source={},target={})",
-                    fragment.get(),
-                    node.get(),
-                    join_side(*source_side),
-                    join_side(*target_side)
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::AggregateGroupKey {
-                    fragment,
-                    node,
-                    group_key_ordinal,
-                } => write!(
-                    formatter,
-                    "aggregate-group(f{},n{},key={group_key_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::UnionAllBranch {
-                    fragment,
-                    node,
-                    input_ordinal,
-                    output_ordinal,
-                } => write!(
-                    formatter,
-                    "union-all(f{},n{},input={input_ordinal},output={output_ordinal})",
-                    fragment.get(),
-                    node.get()
-                )?,
-                novarocks_physical_plan::RuntimeFilterLineageStep::ExchangeMapping {
-                    edge,
-                    mapping_ordinal,
-                } => write!(
-                    formatter,
-                    "exchange(edge{},mapping={mapping_ordinal})",
-                    edge.get()
-                )?,
-            }
-        }
-        Ok(())
-    }
-}
-
-fn format_runtime_filter_lineage(
-    lineage: &[novarocks_physical_plan::RuntimeFilterLineageStep],
-) -> RuntimeFilterLineageDisplay<'_> {
-    RuntimeFilterLineageDisplay(lineage)
-}
-
 fn render_nodes_iterative(
     context: &RenderContext<'_>,
     fragment_id: FragmentId,
@@ -2744,17 +2485,19 @@ fn render_nodes_iterative(
             fragment_id.get(),
             node.id.get()
         ))?;
+        let subject = AnnotationSubject::Node(fragment_id, node.id);
+        super::estimates::render_estimates(
+            context.level,
+            |key| context.annotations.value(subject, key),
+            &pad,
+            lines,
+        )?;
         let mut contract = NodeContractLines::new(lines);
         render_node_contract(context, fragment_id, fragment, node, &pad, &mut contract);
         contract.finish()?;
         render_expression_unit(context, fragment_id, node, &pad, lines)?;
-        if is_detailed(context.level) {
-            render_annotations(
-                context,
-                AnnotationSubject::Node(fragment_id, node.id),
-                &format!("{pad}  "),
-                lines,
-            )?;
+        if shows_annotations(context.level) {
+            render_annotations(context, subject, &format!("{pad}  "), lines)?;
         }
         if let Some(observation) = context.profile.and_then(|profile| {
             profile
@@ -2773,6 +2516,17 @@ fn render_nodes_iterative(
     Ok(())
 }
 
+struct OperatorPeak(Option<u64>);
+
+impl fmt::Display for OperatorPeak {
+    fn fmt(&self, output: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self.0 {
+            Some(bytes) => write!(output, "{bytes}B"),
+            None => output.write_str("unavailable"),
+        }
+    }
+}
+
 fn render_operator_profile(
     observation: &SqlExplainObservation<SqlExplainOperatorMetrics>,
     pad: &str,
@@ -2780,12 +2534,12 @@ fn render_operator_profile(
 ) -> Result<(), SqlCompileError> {
     match observation {
         SqlExplainObservation::Available(metrics) => lines.push(format_args!(
-            "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}B, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
+            "{pad}  act={{rows={}, time={}ns, min={}ns, max={}ns, peak-mem={}, build-ht={}ns, search={}ns, out-build={}ns, out-probe={}ns, dict={{in_rows={}, kept_rows={}, hydrated_rows={}, in_cols={}, kept_cols={}, hydrated_cols={}, unsupported_cols={}}}}}",
             metrics.output_rows,
             metrics.total_time_ns,
             metrics.total_time_min_ns,
             metrics.total_time_max_ns,
-            metrics.peak_mem_bytes,
+            OperatorPeak(metrics.peak_mem_bytes),
             metrics.build_ht_ns,
             metrics.search_ns,
             metrics.out_build_ns,
@@ -2844,10 +2598,7 @@ fn render_node_contract(
 ) {
     let plan = context.plan;
     let level = context.level;
-    if matches!(
-        level,
-        ExplainLevel::Verbose | ExplainLevel::Costs | ExplainLevel::Analyze
-    ) {
+    if matches!(level, ExplainLevel::Verbose | ExplainLevel::Analyze { .. }) {
         lines.push(format_args!(
             "{pad}  output values: [{}]",
             joined(
@@ -2905,7 +2656,7 @@ fn render_node_contract(
         NodeKind::Scan {
             occurrence,
             relation,
-            provider_outputs,
+            connector_outputs,
             residuals,
             ..
         } => {
@@ -2916,13 +2667,13 @@ fn render_node_contract(
                 }
             };
             lines.push(format_args!(
-                "{pad}  occurrence=pr{}, relation={relation_kind}, schema-fields={}",
+                "{pad}  occurrence=cr{}, relation={relation_kind}, schema-fields={}",
                 occurrence.get(),
                 relation.schema().len(),
             ));
             lines.push(format_args!(
-                "{pad}  provider-read={}",
-                format_provider_read(relation.read())
+                "{pad}  connector-read={}",
+                format_connector_read(relation.read())
             ));
             match relation.as_ref() {
                 novarocks_physical_plan::Relation::Data(data) => lines.push(format_args!(
@@ -2943,31 +2694,24 @@ fn render_node_contract(
                     format_value_type(&field.ty)
                 ));
             }
-            for (ordinal, (column, value)) in provider_outputs.iter().enumerate() {
+            for (ordinal, (column, value)) in connector_outputs.iter().enumerate() {
                 if let Some(ty) = fragment.values().get(value).map(|value| &value.ty) {
                     lines.push(format_args!(
-                        "{pad}  provider-output[{ordinal}] column={} -> {} type={}",
+                        "{pad}  connector-output[{ordinal}] column={} -> {} type={}",
                         format_connector_payload!(&column.column_payload),
                         context.value_name(fragment_id, *value),
                         format_value_type(ty)
                     ));
                 } else {
                     lines.push(format_args!(
-                        "{pad}  provider-output[{ordinal}] column={} -> {} type=unknown",
+                        "{pad}  connector-output[{ordinal}] column={} -> {} type=unknown",
                         format_connector_payload!(&column.column_payload),
                         context.value_name(fragment_id, *value)
                     ));
                 }
             }
             if lines.error.is_none() {
-                lines.error = render_provider_filter(context.provider_filters, *occurrence, format_args!("{pad}  "), lines.output).err();
-            }
-            for guarantee in relation.predicate_guarantees() {
-                lines.push(format_args!(
-                    "{pad}  provider-guarantee root={} kind={}",
-                    RootRef(node.id, guarantee.predicate),
-                    predicate_guarantee_kind(guarantee.kind)
-                ));
+                lines.error = render_connector_filter(context.connector_filters, *occurrence, format_args!("{pad}  "), lines.output).err();
             }
             for residual in residuals {
                 lines.push(format_args!("{pad}  residual root={}", RootRef(node.id, *residual)));
@@ -2985,9 +2729,8 @@ fn render_node_contract(
                 lines.push(format_args!("{pad}  mv rewrite provenance: {provenance}"));
             }
             lines.push(format_args!(
-                "{pad}  provider-outputs=[{}], guarantees=[{}], residuals=[{}]",
-                joined(provider_outputs, ", ", |(_, value): &(novarocks_physical_plan::ProviderColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
-                joined(relation.predicate_guarantees(), ", ", |guarantee: &novarocks_physical_plan::PredicateGuarantee, output: &mut fmt::Formatter<'_>| write!(output, "{}:{}", RootRef(node.id, guarantee.predicate), predicate_guarantee_kind(guarantee.kind))),
+                "{pad}  connector-outputs=[{}], residuals=[{}]",
+                joined(connector_outputs, ", ", |(_, value): &(novarocks_physical_plan::ConnectorColumnReference, ValueId), output: &mut fmt::Formatter<'_>| write!(output, "v{}", value.get())),
                 format_root_refs(node.id, residuals)
             ));
         }
@@ -3189,20 +2932,7 @@ condition,
                     output.output.get()
                 ))
         )),
-        NodeKind::Unpivot { spec } => lines.push(format_args!(
-            "{pad}  passthrough=[{}], value-output=v{}, literal-outputs=[{}], mappings=[{}], limits={{rows={}, bytes={}}}",
-            joined(&spec.passthrough, ", ", |(input, output): &(ValueId, ValueId), formatter: &mut fmt::Formatter<'_>| write!(formatter, "v{}->v{}", input.get(), output.get())),
-            spec.value_output.get(),
-            format_value_ids(&spec.literal_outputs),
-            joined(&spec.mappings, ", ", |mapping: &novarocks_physical_plan::UnpivotValueMapping, formatter: &mut fmt::Formatter<'_>| write!(
-                    formatter,
-                    "v{}:[{}]",
-                    mapping.input.get(),
-                    format_unpivot_constants(plan, fragment_id, fragment, node.id, &mapping.constants)
-                )),
-            spec.max_output_rows,
-            spec.max_output_bytes
-        )),
+
         NodeKind::GenerateSeries { start, stop, step } => lines.push(format_args!(
             "{pad}  start={}, stop={}, step={}",
             format_root(plan, fragment_id, fragment, node.id, *start),
@@ -3291,7 +3021,7 @@ condition,
             format_writer_aggregates(&target.partial_aggregates)
         )),
         NodeKind::TableFinish(spec) => lines.push(format_args!(
-            "{pad}  targets=[{}], count-mode={}, writer-results-input={}, summary-inputs={:?}, input-schema={}, output-schema={}, final-aggregates=[{}], grouped-unpivot={}",
+            "{pad}  targets=[{}], count-mode={}, writer-results-input={}, summary-inputs={:?}, input-schema={}, output-schema={}, final-aggregates=[{}], statistics-targets=[{}]",
             joined(&spec.expected_target_ordinals, ", ", |ordinal: &WriteTargetOrdinal, formatter: &mut fmt::Formatter<'_>| ordinal.get().fmt(formatter)),
             finish_count_mode_name(spec.count_mode),
             spec.inputs.writer_results,
@@ -3299,7 +3029,7 @@ condition,
             format_writer_schema(&spec.input_schema),
             format_writer_schema(&spec.output_schema),
             format_writer_aggregates(&spec.final_aggregates),
-            GroupedUnpivotDisplay { plan, fragment_id, fragment, node: node.id, value: spec.grouped_unpivot.as_ref() }
+            joined(&spec.statistics_targets,", ", |target:&WriterStatisticsTarget, formatter:&mut fmt::Formatter<'_>|write!(formatter,"target={} outputs=[{}]", target.write_target_ordinal.get(),format_value_ids(&target.final_outputs)))
         )),
     }
 }
@@ -3519,16 +3249,29 @@ fn partition_topn_label(kind: novarocks_physical_plan::PartitionTopNType) -> &'s
     }
 }
 
-fn aggregate_phase_label(calls: &[novarocks_physical_plan::AggregateCall]) -> &'static str {
-    let Some(call) = calls.first() else {
-        return "SINGLE";
+pub(super) fn aggregate_phase_label(
+    calls: &[novarocks_physical_plan::AggregateCall],
+    grouping: novarocks_physical_plan::AggregateGrouping,
+) -> &'static str {
+    use novarocks_physical_plan::{AggregateGrouping, AggregatePhase};
+    let Some(first) = calls.first() else {
+        return match grouping {
+            AggregateGrouping::Partial => "LOCAL",
+            AggregateGrouping::Complete => "DISTINCT_GLOBAL",
+        };
     };
-    match call.binding.phase {
-        novarocks_physical_plan::AggregatePhase::Single => "SINGLE",
-        novarocks_physical_plan::AggregatePhase::Partial { .. } => "LOCAL",
-        novarocks_physical_plan::AggregatePhase::Intermediate { .. } => "INTERMEDIATE",
-        novarocks_physical_plan::AggregatePhase::Final { .. } if call.distinct => "DISTINCT_GLOBAL",
-        novarocks_physical_plan::AggregatePhase::Final { .. } => "GLOBAL",
+    if calls
+        .iter()
+        .any(|call| call.binding.phase != first.binding.phase)
+    {
+        return "MIXED";
+    }
+    match first.binding.phase {
+        AggregatePhase::Single => "SINGLE",
+        AggregatePhase::Partial if grouping == AggregateGrouping::Complete => "DISTINCT_GLOBAL",
+        AggregatePhase::Partial => "LOCAL",
+        AggregatePhase::Intermediate => "INTERMEDIATE",
+        AggregatePhase::Final => "GLOBAL",
     }
 }
 
@@ -3593,117 +3336,6 @@ fn format_writer_schema(
     WriterSchemaDisplay(schema)
 }
 
-struct UnpivotConstantsDisplay<'a> {
-    plan: &'a PhysicalPlan,
-    fragment_id: FragmentId,
-    fragment: &'a Fragment,
-    node: NodeId,
-    constants: &'a [novarocks_physical_plan::UnpivotConstant],
-}
-
-impl fmt::Display for UnpivotConstantsDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        joined(
-            self.constants,
-            ", ",
-            |constant: &novarocks_physical_plan::UnpivotConstant,
-             output: &mut fmt::Formatter<'_>| {
-                match constant {
-                    novarocks_physical_plan::UnpivotConstant::Scalar(expression) => format_root(
-                        self.plan,
-                        self.fragment_id,
-                        self.fragment,
-                        self.node,
-                        *expression,
-                    )
-                    .fmt(output),
-                    novarocks_physical_plan::UnpivotConstant::Int32List(reference) => write!(
-                        output,
-                        "int32-constant-reference(pool={}, ordinal={})",
-                        reference.pool.get(),
-                        reference.ordinal,
-                    ),
-                    novarocks_physical_plan::UnpivotConstant::Utf8Map(reference) => write!(
-                        output,
-                        "utf8-map-constant-reference(pool={}, ordinal={})",
-                        reference.pool.get(),
-                        reference.ordinal,
-                    ),
-                }
-            },
-        )
-        .fmt(formatter)
-    }
-}
-
-fn format_unpivot_constants<'a>(
-    plan: &'a PhysicalPlan,
-    fragment_id: FragmentId,
-    fragment: &'a Fragment,
-    node: NodeId,
-    constants: &'a [novarocks_physical_plan::UnpivotConstant],
-) -> UnpivotConstantsDisplay<'a> {
-    UnpivotConstantsDisplay {
-        plan,
-        fragment_id,
-        fragment,
-        node,
-        constants,
-    }
-}
-
-struct GroupedUnpivotDisplay<'a> {
-    plan: &'a PhysicalPlan,
-    fragment_id: FragmentId,
-    fragment: &'a Fragment,
-    node: NodeId,
-    value: Option<&'a WriterGroupedUnpivotSpec>,
-}
-
-impl fmt::Display for GroupedUnpivotDisplay<'_> {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let Some(unpivot) = self.value else {
-            return formatter.write_str("none");
-        };
-        write!(
-            formatter,
-            "targets=[{}] group=v{}->v{} passthrough=v{} value=v{} literal-outputs=[{}] mappings={} limits={{rows={}, bytes={}}}",
-            joined(
-                &unpivot.statistics_target_ordinals,
-                ", ",
-                |ordinal: &WriteTargetOrdinal, output: &mut fmt::Formatter<'_>| ordinal
-                    .get()
-                    .fmt(output)
-            ),
-            unpivot.grouping_input.get(),
-            unpivot.grouping_output.get(),
-            unpivot.passthrough_output.get(),
-            unpivot.value_output.get(),
-            format_value_ids(&unpivot.literal_outputs),
-            joined(
-                &unpivot.mappings,
-                "; ",
-                |mapping: &novarocks_physical_plan::WriterGroupedUnpivotMapping,
-                 output: &mut fmt::Formatter<'_>| write!(
-                    output,
-                    "target={} v{}:[{}]",
-                    mapping.write_target_ordinal.get(),
-                    mapping.input.get(),
-                    format_unpivot_constants(
-                        self.plan,
-                        self.fragment_id,
-                        self.fragment,
-                        self.node,
-                        &mapping.constants
-                    )
-                )
-            ),
-            unpivot.max_output_rows,
-            unpivot.max_output_bytes
-        )
-    }
-}
-
 fn format_hex(bytes: &[u8]) -> Hex<'_> {
     Hex(bytes)
 }
@@ -3718,29 +3350,17 @@ fn render_annotations(
         .annotations
         .get(subject)
         .iter()
-        .filter(|annotation| {
-            !annotation_is_internal_display(&annotation.key)
-                && annotation_visible(context.level, &annotation.key)
-        })
+        .filter(|annotation| !annotation_is_internal_display(&annotation.key))
     {
-        if matches!(subject, AnnotationSubject::Node(_, _))
-            && matches!(
-                annotation.key.as_ref(),
-                "optimizer.statistics" | "optimizer.broadcast"
-            )
-        {
-            continue;
-        }
         lines.push(format_args!("{pad}{}={}", annotation.key, annotation.value))?;
     }
     Ok(())
 }
 
-/// Both display paths use the same public SQL domains, including offers that
-/// have no corresponding physical guarantee because the whole root is residual.
-pub(super) fn render_provider_filter(
-    filters: Option<&ProviderFilterDisplays>,
-    scan: novarocks_physical_plan::ProviderReadOccurrenceId,
+/// Both display paths use the same public SQL domains and FE decisions.
+pub(super) fn render_connector_filter(
+    filters: Option<&ConnectorFilterDisplays>,
+    scan: novarocks_physical_plan::ConnectorReadOccurrenceId,
     pad: impl fmt::Display,
     lines: &mut ExplainRenderOutput,
 ) -> Result<(), SqlCompileError> {
@@ -3749,7 +3369,7 @@ pub(super) fn render_provider_filter(
     };
     let filter = filters
         .get(&scan)
-        .ok_or_else(|| invalid_request("EXPLAIN scan has no matching provider filter display"))?;
+        .ok_or_else(|| invalid_request("EXPLAIN scan has no matching connector filter display"))?;
     let disposition = match filter.disposition {
         Some(ReadPushdownDisposition::Unsupported) => "unsupported",
         Some(ReadPushdownDisposition::PruningOnly) => "pruning-only",
@@ -3758,29 +3378,30 @@ pub(super) fn render_provider_filter(
         None => "unavailable",
     };
     lines.push(format_args!(
-        "{pad}provider-filter scan=pr{} disposition={disposition}",
+        "{pad}connector-filter scan=cr{} disposition={disposition}",
         scan.get()
     ))?;
     for (position, predicate) in &filter.predicates {
         let occurrence = position.get();
+        let extracted = predicate.extraction_exact;
         let exact = predicate.exact_eligible;
-        let guarantee = predicate_guarantee_kind(predicate.guarantee);
+        let guarantee = scan_filter_decision(predicate.guarantee);
         let summary = predicate.constraint.summary();
         if summary.is_none() || summary.is_all() {
             let kind = if summary.is_none() { "none" } else { "all" };
             lines.push(format_args!(
-                "{pad}  provider-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee}"
+                "{pad}  connector-constraint occurrence={occurrence} summary={kind} exact_eligible={exact} sql_guarantee={guarantee} extraction_exact={extracted}"
             ))?;
             continue;
         }
         for (&ordinal, domain) in summary.domains().expect("non-empty tuple domain") {
             let name = filter.columns.get(ordinal as usize).ok_or_else(|| {
                 invalid_request(
-                    "EXPLAIN provider constraint references an absent projection column",
+                    "EXPLAIN connector constraint references an absent projection column",
                 )
             })?;
             lines.push(format_args!(
-                "{pad}  provider-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee}",
+                "{pad}  connector-constraint occurrence={occurrence} column={} ordinal={ordinal} values={} null_allowed={} exact_eligible={exact} sql_guarantee={guarantee} extraction_exact={extracted}",
                 ConstraintColumn(name), ConstraintValues(domain.values()), domain.null_allowed(),
             ))?;
         }
@@ -3873,7 +3494,7 @@ fn render_display_annotations(
 ) -> Result<(), SqlCompileError> {
     let mut annotations = annotations
         .iter()
-        .filter(|annotation| annotation.provider_filters().is_none())
+        .filter(|annotation| annotation.connector_filters().is_none())
         .peekable();
     if annotations.peek().is_none() {
         return Ok(());
@@ -3892,27 +3513,22 @@ fn render_display_annotations(
 const fn is_detailed(level: ExplainLevel) -> bool {
     matches!(
         level,
-        ExplainLevel::Verbose
-            | ExplainLevel::Costs
-            | ExplainLevel::Analyze
-            | ExplainLevel::Contract
+        ExplainLevel::Verbose | ExplainLevel::Analyze { .. } | ExplainLevel::Contract
     )
 }
 
-fn annotation_visible(level: ExplainLevel, key: &str) -> bool {
-    match level {
-        ExplainLevel::Normal => false,
-        ExplainLevel::Verbose => {
-            matches!(key, "optimizer.statistics" | "optimizer.broadcast")
-        }
-        ExplainLevel::Costs | ExplainLevel::Analyze | ExplainLevel::Contract => true,
-    }
+/// The operator tree of `VERBOSE` states what it needs from an annotation in its
+/// own words.
+const fn shows_annotations(level: ExplainLevel) -> bool {
+    matches!(level, ExplainLevel::Analyze { .. } | ExplainLevel::Contract)
 }
 
 fn annotation_is_internal_display(key: &str) -> bool {
     matches!(
         key,
-        "sql.display_name"
+        super::estimates::ESTIMATES_KEY
+            | super::estimates::REORDER_COST_KEY
+            | "sql.display_name"
             | "sql.relation"
             | "sql.mv_rewritten_from"
             | "sql.system.required_columns"
@@ -3942,10 +3558,12 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::Filter { .. } => formatter.write_str("FILTER")?,
             NodeKind::Project { .. } => formatter.write_str("PROJECT")?,
-            NodeKind::Aggregate { calls, .. } => write!(
+            NodeKind::Aggregate {
+                calls, grouping, ..
+            } => write!(
                 formatter,
                 "HASH AGGREGATE ({})",
-                aggregate_phase_label(calls)
+                aggregate_phase_label(calls, *grouping)
             )?,
             NodeKind::HashJoin {
                 kind, distribution, ..
@@ -3983,7 +3601,7 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             }
             NodeKind::Values { .. } => formatter.write_str("VALUES")?,
             NodeKind::Repeat { .. } => formatter.write_str("REPEAT")?,
-            NodeKind::Unpivot { .. } => formatter.write_str("UNPIVOT")?,
+
             NodeKind::GenerateSeries { .. } => formatter.write_str("GENERATE SERIES")?,
             NodeKind::TableFunction { function, .. } => write!(
                 formatter,
@@ -4018,19 +3636,6 @@ impl fmt::Display for NodeHeaderDisplay<'_> {
             NodeKind::TableWriter { .. } => formatter.write_str("TABLE WRITER")?,
             NodeKind::TableFinish(_) => formatter.write_str("TABLE FINISH")?,
         }
-        if is_detailed(context.level) {
-            let subject = AnnotationSubject::Node(self.fragment_id, node.id);
-            if let Some(verdict) = context
-                .annotations
-                .value(subject, "optimizer.broadcast")
-                .and_then(|value| value.split(',').next())
-            {
-                write!(formatter, " bcast_{verdict}")?;
-            }
-            if let Some(statistics) = context.annotations.value(subject, "optimizer.statistics") {
-                write!(formatter, " stats={{{statistics}}}")?;
-            }
-        }
         Ok(())
     }
 }
@@ -4048,2016 +3653,4 @@ fn node_header<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn explicit_interval_literal_display_preserves_all_three_components() {
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let ty = novarocks_scalar_types::FunctionValueType::new(
-            arrow::datatypes::DataType::Interval(arrow::datatypes::IntervalUnit::MonthDayNano),
-            false,
-        );
-        let value = novarocks_constant_types::ConstantValue::from_interval_month_day_nano(
-            std::sync::Arc::new(ty.try_to_field("interval original").unwrap()),
-            ty,
-            (-7, 23, i64::MIN),
-            crate::constant::test_constant_policy(),
-            novarocks_scalar_types::CompilePhase::Validate,
-            &control,
-        )
-        .unwrap();
-        assert_eq!(
-            value.try_interval_month_day_nano().unwrap(),
-            Some((-7, 23, i64::MIN))
-        );
-        let diagnostic = super::RenderDiagnostic::new(&control);
-        let mut rendered = String::new();
-        diagnostic.constant(&value, &mut rendered).unwrap();
-        assert!(diagnostic.take_error().is_none());
-        assert_eq!(
-            rendered,
-            "INTERVAL(months=-7, days=23, nanoseconds=-9223372036854775808)"
-        );
-        assert_eq!(
-            crate::constant::format_constant_observed(&value, &control).unwrap(),
-            rendered
-        );
-        use arrow::array::Array as _;
-        let array = arrow::array::IntervalMonthDayNanoArray::from(vec![
-            Some(arrow::datatypes::IntervalMonthDayNano::new(99, 99, 99)),
-            Some(arrow::datatypes::IntervalMonthDayNano::new(
-                i32::MIN,
-                i32::MAX,
-                i64::MAX,
-            )),
-            Some(arrow::datatypes::IntervalMonthDayNano::new(0, 0, 0)),
-            None,
-        ]);
-        let ty = novarocks_scalar_types::FunctionValueType::new(array.data_type().clone(), true);
-        let pool = novarocks_constant_types::ConstantPool::try_new(
-            std::sync::Arc::new(ty.try_to_field("original interval pool").unwrap()),
-            ty,
-            array.to_data(),
-            crate::constant::test_constant_policy(),
-            novarocks_scalar_types::CompilePhase::Validate,
-            &control,
-        )
-        .unwrap();
-        for (ordinal, expected) in [
-            (
-                1,
-                "INTERVAL(months=-2147483648, days=2147483647, nanoseconds=9223372036854775807)",
-            ),
-            (2, "INTERVAL(months=0, days=0, nanoseconds=0)"),
-            (3, "NULL"),
-        ] {
-            let value = pool.value(ordinal).unwrap();
-            assert_eq!(value.ordinal(), ordinal);
-            let mut rendered = String::new();
-            diagnostic.constant(&value, &mut rendered).unwrap();
-            assert!(diagnostic.take_error().is_none());
-            assert_eq!(rendered, expected);
-            assert_eq!(
-                crate::constant::format_constant_observed(&value, &control).unwrap(),
-                expected
-            );
-        }
-    }
-
-    use arrow::datatypes::DataType;
-    use novarocks_connector_types::ConnectorReadBinding;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadRelationPayload,
-    };
-    use novarocks_physical_plan::{
-        ExactInputVersion, PipelineDopDomain, PlanVersionId, PredicateGuaranteeKind,
-        ProviderColumnReference, ProviderReadReference,
-    };
-
-    use super::*;
-    use crate::binding::SqlTableBindingId;
-    use crate::catalog::ResolvedAnalyzerTable;
-    use crate::compiler::{
-        CatalogRelationFact, CatalogRelationNeed, DEFAULT_COMPLETION_LIMITS,
-        ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact, ProviderReadPredicateFact,
-        ProviderReadProperties, ProviderReadRequestBinding, SessionOptimizerSettings,
-        SqlCompilation, SqlCompileControl, SqlCompileIntent, SqlCompileProgress,
-        SqlCompileProgressError, SqlCompiler, SqlFactBatch, SqlFinalPlanCompileRequest,
-        SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput, StatisticsFact,
-        builtin_sql_function_catalog,
-    };
-    use crate::planner::table::{
-        ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
-    };
-    use crate::planning::dml::DmlStatisticsEvidence;
-
-    fn request(
-        sql: &str,
-        intent: SqlCompileIntent,
-        version_byte: u8,
-    ) -> SqlFinalPlanCompileRequest {
-        SqlFinalPlanCompileRequest::new(
-            PlanVersionId::try_new([version_byte; 16]).expect("plan version"),
-            SqlStatementInput::parsed_query(crate::compiler::test_query(sql)),
-            intent,
-            SqlSessionContext {
-                sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
-                current_catalog: Some("iceberg".to_string()),
-                current_database: "db".to_string(),
-                optimizer_settings: SessionOptimizerSettings {
-                    enable_materialized_view_rewrite: Some(false),
-                    ..SessionOptimizerSettings::default()
-                },
-            },
-            SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-            crate::constant::test_constant_policy(),
-            SqlCompileControl::unbounded(),
-            PipelineDopDomain {
-                min: 1,
-                max: 8,
-                requires_power_of_two: true,
-            },
-            DEFAULT_COMPLETION_LIMITS,
-        )
-    }
-
-    fn completed(intent: SqlCompileIntent, version_byte: u8) -> SqlCompletedPlan {
-        completed_sql("select 1", intent, version_byte)
-    }
-
-    fn completed_sql(sql: &str, intent: SqlCompileIntent, version_byte: u8) -> SqlCompletedPlan {
-        let SqlCompileProgress::Complete(completed) =
-            complete_sql_progress(sql, intent, version_byte).expect("completed values plan")
-        else {
-            panic!("VALUES must not require external facts");
-        };
-        completed
-    }
-
-    fn complete_sql_progress(
-        sql: &str,
-        intent: SqlCompileIntent,
-        version_byte: u8,
-    ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
-        let request = request(sql, intent, version_byte)
-            .try_into_completion()
-            .map_err(SqlCompileProgressError::Compile)?;
-        SqlCompiler::start(request, &SqlCompileControl::unbounded())
-    }
-
-    /// Deep legal source must exit through the original compiler result or its
-    /// existing physical expression-depth admission, including ordinary drop.
-    #[test]
-    fn deep_scalar_source_returns_a_plan_or_the_existing_physical_depth_error() {
-        use crate::compiler::CompletionProtocolError;
-        use novarocks_expression_types::UnitError;
-        use novarocks_failure_types::{FailureClass, FailureProjection, domain};
-        use novarocks_physical_plan::{ValidationErrorCategory, ValidationErrors};
-        use novarocks_scalar_types::ExpressionControlFlowError;
-
-        fn original_depth_rejection(message: &str) -> bool {
-            let prefix = "physical plan retains 1 validation error(s); [resource-limit] fragments[";
-            let Some(rest) = message.strip_prefix(prefix) else {
-                return false;
-            };
-            let Some((fragment, detail)) = rest.split_once("].expressions: ") else {
-                return false;
-            };
-            !fragment.is_empty()
-                && fragment.bytes().all(|byte| byte.is_ascii_digit())
-                && detail
-                    == format!(
-                        "expression semantic depth exceeds {}",
-                        novarocks_physical_plan::PlanLimits::FROZEN.expression_semantic_depth
-                    )
-        }
-
-        const DEPTH: usize = 5_000;
-        let baseline = completed_sql(
-            "SELECT abs(x) AS result FROM (VALUES (1)) AS t(x)",
-            SqlCompileIntent::Query,
-            7,
-        );
-        let expected = baseline.plan().result_port().expect("baseline result port");
-        assert_eq!(expected.fields.len(), 1);
-        assert_eq!(expected.fields[0].alias.as_deref(), Some("result"));
-        let sql = format!(
-            "SELECT {}x{} AS result FROM (VALUES (1)) AS t(x)",
-            "abs(".repeat(DEPTH),
-            ")".repeat(DEPTH),
-        );
-        // A self-contained query can reach physical validation while preparing
-        // the first completion step, before start consumes that step.
-        let result = complete_sql_progress(&sql, SqlCompileIntent::Query, 7);
-        match result {
-            Ok(SqlCompileProgress::Complete(completed)) => {
-                let actual = completed.plan().result_port().expect("deep result port");
-                assert_eq!(actual.fields.len(), expected.fields.len());
-                assert_eq!(actual.fields[0].alias, expected.fields[0].alias);
-                assert_eq!(actual.fields[0].ty, expected.fields[0].ty);
-                eprintln!(
-                    "Deep source completed with {} fragment(s)",
-                    completed.plan().fragments().len()
-                );
-                drop(completed);
-            }
-            Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(source))) => {
-                let unit_depth = ExpressionControlFlowError::TooDeep.failure_fact();
-                if source.failure_fact() == unit_depth {
-                    return;
-                }
-                if matches!(
-                    source.downcast_ref::<UnitError>(),
-                    Some(UnitError::Resource(
-                        "expression semantic depth exceeds the caller limit"
-                    ))
-                ) {
-                    assert_eq!(source.failure_fact().class(), FailureClass::Resource);
-                    assert_eq!(
-                        source.failure_fact().reason().domain(),
-                        domain::EXPRESSION_CONTRACT.get()
-                    );
-                    return;
-                }
-                let errors = source
-                    .downcast_ref::<ValidationErrors>()
-                    .unwrap_or_else(|| panic!("unexpected deep-source compiler cause: {source:?}"));
-                let [error] = errors.errors() else {
-                    panic!("expected one original physical depth refusal: {errors}");
-                };
-                assert_eq!(error.category(), ValidationErrorCategory::ResourceLimit);
-                assert_eq!(source.failure_fact().class(), FailureClass::Resource);
-                assert_eq!(
-                    source.failure_fact().reason().domain(),
-                    domain::PHYSICAL_PLAN.get()
-                );
-                assert!(original_depth_rejection(&errors.to_string()), "{errors}");
-            }
-            Err(SqlCompileProgressError::Protocol(CompletionProtocolError::PlanValidation(
-                message,
-            ))) => {
-                assert!(original_depth_rejection(&message), "{message}");
-                eprintln!("Deep source rejected at original physical admission: {message}");
-            }
-            Ok(SqlCompileProgress::Incomplete(_)) => {
-                panic!("self-contained source requires no external facts")
-            }
-            Err(error) => panic!("unexpected deep-source compiler error: {error}"),
-        }
-        drop(baseline);
-    }
-
-    /// Shapes that generated SQL actually produces at scale.
-    ///
-    /// Every structural bound that can refuse a plan needs the symmetric
-    /// evidence: not only that it rejects what it should, but that no
-    /// legitimate query trips it. A dashboard filter panel, an ORM `IN`
-    /// expansion and a wide `UNION ALL` are ordinary queries, and a bound that
-    /// refuses one is a user-visible loss of function rather than a slow path.
-    fn generated_sql_corpus() -> Vec<(&'static str, String)> {
-        let conjuncts = (0..512)
-            .map(|i| format!("c0 <> {i}"))
-            .collect::<Vec<_>>()
-            .join(" AND ");
-        let disjuncts = (0..512)
-            .map(|i| format!("(c0 = {i} AND c1 = {i})"))
-            .collect::<Vec<_>>()
-            .join(" OR ");
-        let in_list = (0..4096)
-            .map(|i| i.to_string())
-            .collect::<Vec<_>>()
-            .join(", ");
-        let union_all = (0..256)
-            .map(|i| format!("SELECT {i} AS c0"))
-            .collect::<Vec<_>>()
-            .join(" UNION ALL ");
-        let wide_projection = (0..1024)
-            .map(|i| format!("c0 + {i} AS p{i}"))
-            .collect::<Vec<_>>()
-            .join(", ");
-        let mut nested = "SELECT c0 FROM (VALUES (1)) AS t(c0)".to_string();
-        for _ in 0..64 {
-            nested = format!("SELECT c0 FROM ({nested}) AS s");
-        }
-        vec![
-            (
-                "wide filter panel",
-                format!("SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1) WHERE {conjuncts}"),
-            ),
-            (
-                "generated disjunction",
-                format!("SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1) WHERE {disjuncts}"),
-            ),
-            (
-                "orm in expansion",
-                format!("SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1) WHERE c0 IN ({in_list})"),
-            ),
-            ("wide union all", union_all),
-            (
-                "wide projection",
-                format!("SELECT {wide_projection} FROM (VALUES (1, 2)) AS t(c0, c1)"),
-            ),
-            ("deeply nested subqueries", nested),
-        ]
-    }
-
-    /// Ordinary wide AND/OR chains complete on a bounded planning stack.
-    /// The 20,000-term witness also reaches the original typed control limit
-    /// when its physical expression unit exceeds the reference budget.
-    #[test]
-    fn wide_boolean_chains_compile_through_the_original_complete_pipeline() {
-        std::thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
-            .spawn(check_wide_boolean_chains_compile)
-            .expect("spawn")
-            .join()
-            .expect("wide Boolean compilation thread");
-    }
-
-    fn check_wide_boolean_chains_compile() {
-        use novarocks_failure_types::FailureProjection;
-        use novarocks_scalar_types::ExpressionControlFlowError;
-
-        let baseline = completed_sql(
-            "SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1)",
-            SqlCompileIntent::Query,
-            7,
-        );
-        let expected = baseline.plan().result_port().expect("baseline result port");
-        assert_eq!(expected.fields.len(), 1);
-        for (keyword, count) in [("AND", 4_097), ("OR", 4_097), ("OR", 20_000)] {
-            let conditions = (0..count)
-                .map(|index| format!("c0 <> {index}"))
-                .collect::<Vec<_>>()
-                .join(&format!(" {keyword} "));
-            let sql = format!("SELECT c0 FROM (VALUES (1, 2)) AS t(c0, c1) WHERE {conditions}");
-            let completed = match complete_sql_progress(&sql, SqlCompileIntent::Query, 7) {
-                Ok(SqlCompileProgress::Complete(completed)) => completed,
-                Err(SqlCompileProgressError::Compile(SqlCompileError::CompilationSource(
-                    source,
-                ))) if count == 20_000 => {
-                    assert_eq!(
-                        source.failure_fact(),
-                        ExpressionControlFlowError::TooManyItems.failure_fact()
-                    );
-                    continue;
-                }
-                _ => panic!("expected a completed {keyword} plan at {count} terms"),
-            };
-            let physical = completed.plan();
-            assert!(!physical.fragments().is_empty(), "{keyword}");
-            let actual = physical.result_port().expect("wide result port");
-            assert_eq!(actual.fields.len(), expected.fields.len(), "{keyword}");
-            assert_eq!(actual.fields[0].name, expected.fields[0].name, "{keyword}");
-            assert_eq!(actual.fields[0].ty, expected.fields[0].ty, "{keyword}");
-            // Both the completed product and its intermediate owners must exit.
-            drop(completed);
-        }
-    }
-
-    #[test]
-    fn generated_sql_shapes_are_not_refused_by_a_structural_bound() {
-        // Match a bounded production planning stack instead of masking deep
-        // recursive walks with the former 64 MiB test-only stack.
-        std::thread::Builder::new()
-            .stack_size(8 * 1024 * 1024)
-            .spawn(check_generated_sql_shapes)
-            .expect("spawn")
-            .join()
-            .expect("corpus thread");
-    }
-
-    fn check_generated_sql_shapes() {
-        for (name, sql) in generated_sql_corpus() {
-            let plan = completed_sql(&sql, SqlCompileIntent::Query, 7);
-            let physical = plan.plan();
-            // Record the headroom, so a future bound change shows which shape
-            // is closest to it rather than only that something broke.
-            let nodes = physical
-                .fragments()
-                .values()
-                .map(|fragment| fragment.nodes().len())
-                .max()
-                .unwrap_or(0);
-            let expressions = physical
-                .fragments()
-                .values()
-                .map(|fragment| {
-                    fragment
-                        .nodes()
-                        .values()
-                        .filter_map(|node| node.expressions.as_ref())
-                        .map(|unit| unit.definitions().len())
-                        .sum::<usize>()
-                })
-                .max()
-                .unwrap_or(0);
-            let values = physical
-                .fragments()
-                .values()
-                .map(|fragment| fragment.values().len())
-                .max()
-                .unwrap_or(0);
-            println!(
-                "{name}: fragments={}, max_nodes={nodes}, max_values={values}, max_expressions={expressions}",
-                physical.fragments().len(),
-            );
-            assert!(
-                nodes <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_nodes,
-                "{name}: {nodes} nodes"
-            );
-            assert!(
-                values <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_values,
-                "{name}: {values} values"
-            );
-            assert!(
-                expressions <= novarocks_physical_plan::PlanLimits::FROZEN.fragment_expressions,
-                "{name}: {expressions} expressions"
-            );
-        }
-    }
-
-    fn incomplete(progress: SqlCompileProgress) -> SqlCompilation {
-        match progress {
-            SqlCompileProgress::Incomplete(compilation) => compilation,
-            SqlCompileProgress::Complete(_) => panic!("expected an external fact need"),
-        }
-    }
-
-    fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
-        let relation = need.relation();
-        ResolvedAnalyzerTable::from_planner(
-            Some(&relation.catalog),
-            &relation.namespace,
-            TableDef {
-                name: relation.table.clone(),
-                columns: vec![novarocks_catalog_types::schema::ColumnDef {
-                    name: "order_key".to_string(),
-                    data_type: DataType::Int64,
-                    nullable: false,
-                    write_default: None,
-                    logical_type: None,
-                }],
-                iceberg_row_lineage_metadata_columns: Vec::new(),
-                source: ScanSource::Sql(SqlScanSource::new(
-                    SqlTableBindingId::new_for_test(41),
-                    SqlTableIdentity::try_new(
-                        relation.catalog.clone(),
-                        relation.namespace.clone(),
-                        relation.table.clone(),
-                    )
-                    .expect("table identity"),
-                    SqlScanKind::Data {
-                        version: SqlTableVersionSelector::Current,
-                    },
-                )),
-            },
-        )
-    }
-
-    fn connector_binding() -> ConnectorReadBinding {
-        let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-        let instance_id = ConnectorInstanceId::parse("lakehouse").expect("instance id");
-        ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id,
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
-        )
-    }
-
-    fn encoded(
-        binding: &ConnectorReadBinding,
-        category: ConnectorCodecCategory,
-    ) -> ConnectorEncodedPayload {
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
-                binding.catalog_handle().clone(),
-                category,
-            ),
-            vec![category as u8 + 1].into(),
-        )
-    }
-
-    fn provider_contract(
-        need: &crate::compiler::ProviderReadNeed,
-        guarantee: PredicateGuaranteeKind,
-    ) -> crate::compiler::ProviderReadStaticContract {
-        let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
-            guarantee
-        } else {
-            PredicateGuaranteeKind::PruningOnly
-        };
-        let binding = connector_binding();
-        crate::compiler::ProviderReadStaticContract {
-            sql_binding: need.binding(),
-            request: ProviderReadRequestBinding::from_need(need),
-            read: ProviderReadReference {
-                binding: binding.clone(),
-                input_version: ExactInputVersion::try_new([9]).expect("input version"),
-                relation: ConnectorReadRelationPayload::new(
-                    need.relation().relation_kind(),
-                    encoded(&binding, ConnectorCodecCategory::ReadTable),
-                    encoded(&binding, ConnectorCodecCategory::ReadView),
-                ),
-            },
-            metadata_kind: matches!(
-                need.relation(),
-                crate::compiler::ProviderReadRelationNeed::Metadata { .. }
-            )
-            .then(|| {
-                novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
-                    .expect("fixture metadata kind")
-            }),
-            selection_digest: [8; 32],
-            schema: need
-                .columns()
-                .iter()
-                .map(|column| {
-                    ProviderReadColumnFact::new(
-                        column.ordinal(),
-                        ProviderColumnReference {
-                            column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
-                        },
-                        column.engine_type().clone(),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            predicates: need
-                .predicates()
-                .iter()
-                .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            limit: need.limit().map_or(
-                ProviderReadLimitFact::NotRequested,
-                ProviderReadLimitFact::Exact,
-            ),
-            provided_properties: ProviderReadProperties::unconstrained(),
-            coverage_evidence: Box::default(),
-        }
-    }
-
-    fn completed_external_sql(
-        sql: &str,
-        version_byte: u8,
-        guarantee: PredicateGuaranteeKind,
-    ) -> SqlCompletedPlan {
-        completed_external_sql_with_tables(
-            sql,
-            version_byte,
-            guarantee,
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            resolved_table,
-        )
-    }
-
-    fn completed_external_sql_with_tables(
-        sql: &str,
-        version_byte: u8,
-        guarantee: PredicateGuaranteeKind,
-        intent: SqlCompileIntent,
-        table: fn(&CatalogRelationNeed) -> ResolvedAnalyzerTable,
-    ) -> SqlCompletedPlan {
-        let seed = request(sql, intent, version_byte)
-            .try_into_completion()
-            .expect("completion request");
-        let catalog = incomplete(
-            SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-                .expect("catalog need"),
-        );
-        let catalog_needs = match catalog.needs() {
-            crate::compiler::SqlNeedBatch::CatalogRelations(needs) => needs,
-            other => panic!("expected catalog needs, got {other:?}"),
-        };
-        let catalog_facts = catalog_needs
-            .iter()
-            .map(|need| {
-                CatalogRelationFact::resolved(need, table(need)).expect("catalog relation fact")
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let statistics = incomplete(
-            SqlCompiler::finish(
-                catalog,
-                SqlFactBatch::CatalogRelations(catalog_facts),
-                &SqlCompileControl::unbounded(),
-            )
-            .expect("catalog round"),
-        );
-        let statistics_needs = match statistics.needs() {
-            crate::compiler::SqlNeedBatch::Statistics(needs) => needs,
-            other => panic!("expected statistics needs, got {other:?}"),
-        };
-        let statistics_facts = statistics_needs
-            .iter()
-            .map(|need| {
-                StatisticsFact::try_new(
-                    need,
-                    need.metrics().to_vec(),
-                    DmlStatisticsEvidence::Missing {
-                        binding: need.binding(),
-                        label: "iceberg.db.orders".to_string(),
-                        reason: "test fixture has no statistics".to_string(),
-                    },
-                )
-                .expect("statistics fact")
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let provider = incomplete(
-            SqlCompiler::finish(
-                statistics,
-                SqlFactBatch::Statistics(statistics_facts),
-                &SqlCompileControl::unbounded(),
-            )
-            .expect("statistics round"),
-        );
-        let provider_needs = match provider.needs() {
-            crate::compiler::SqlNeedBatch::ProviderReads(needs) => needs,
-            other => panic!("expected provider needs, got {other:?}"),
-        };
-        let provider_facts = provider_needs
-            .iter()
-            .map(|need| {
-                ProviderReadFact::negotiated(need, provider_contract(need, guarantee))
-                    .expect("provider read fact")
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice();
-        let SqlCompileProgress::Complete(completed) = SqlCompiler::finish(
-            provider,
-            SqlFactBatch::ProviderReads(provider_facts),
-            &SqlCompileControl::unbounded(),
-        )
-        .expect("provider round") else {
-            panic!("provider facts must complete the plan");
-        };
-        completed
-    }
-
-    #[test]
-    fn original_cte_join_on_in_subquery_resolves_optional_runtime_filter_waits() {
-        let original = include_str!(concat!(
-            env!("CARGO_MANIFEST_DIR"),
-            "/../../../tests/sql/correctness/cte/sql/cte_in_where_subquery.sql"
-        ));
-        let sql = original
-            .split("-- query 6\n")
-            .nth(1)
-            .expect("original query 6")
-            .split("-- query 7\n")
-            .next()
-            .unwrap()
-            .replace("${case_db}", "db");
-        let sql = sql
-            .trim()
-            .strip_suffix(';')
-            .expect("one terminated suite query");
-        fn table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
-            let relation = need.relation();
-            let (binding, names) = match relation.table.as_str() {
-                "t_cte_0" => (101, ["v1", "v2", "v3"]),
-                "t_cte_1" => (102, ["v4", "v5", "v6"]),
-                other => panic!("unexpected original query relation: {other}"),
-            };
-            ResolvedAnalyzerTable::from_planner(
-                Some(&relation.catalog),
-                &relation.namespace,
-                TableDef {
-                    name: relation.table.clone(),
-                    columns: names
-                        .into_iter()
-                        .map(|name| novarocks_catalog_types::schema::ColumnDef {
-                            name: name.to_owned(),
-                            data_type: DataType::Int64,
-                            nullable: true,
-                            write_default: None,
-                            logical_type: None,
-                        })
-                        .collect(),
-                    iceberg_row_lineage_metadata_columns: Vec::new(),
-                    source: ScanSource::Sql(SqlScanSource::new(
-                        SqlTableBindingId::new_for_test(binding),
-                        SqlTableIdentity::try_new(
-                            relation.catalog.clone(),
-                            relation.namespace.clone(),
-                            relation.table.clone(),
-                        )
-                        .unwrap(),
-                        SqlScanKind::Data {
-                            version: SqlTableVersionSelector::Current,
-                        },
-                    )),
-                },
-            )
-        }
-        let completed = completed_external_sql_with_tables(
-            sql,
-            85,
-            PredicateGuaranteeKind::Exact,
-            SqlCompileIntent::Query,
-            table,
-        );
-        let plan = completed.plan();
-        let shared = plan
-            .fragments()
-            .values()
-            .filter_map(|fragment| match fragment.sink() {
-                FragmentSink::Multicast { edges } => Some(edges),
-                _ => None,
-            })
-            .collect::<Vec<_>>();
-        assert_eq!(shared.len(), 1, "the original CTE remains shared");
-        assert_eq!(
-            shared[0].len(),
-            3,
-            "IN null semantics use three CTE branches"
-        );
-        for edge in shared[0].iter() {
-            let branch = &plan.fragments()[&plan.edges()[edge].destination.fragment];
-            assert!(
-                branch
-                    .nodes()
-                    .values()
-                    .any(|node| matches!(node.kind, NodeKind::Aggregate { .. })),
-                "each shared branch drains its CTE input before publishing output"
-            );
-        }
-        assert!(
-            !plan.runtime_filters().is_empty(),
-            "the original equijoins must retain their optional runtime filters"
-        );
-        for filter in plan.runtime_filters().values() {
-            for consumer in &filter.consumers {
-                assert_eq!(
-                    consumer.activation,
-                    novarocks_physical_plan::RuntimeFilterConsumerActivation::BlockingSnapshot,
-                    "absorbing all shared branches lets the filter build finish independently"
-                );
-                assert_eq!(
-                    consumer.apply_point,
-                    novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource
-                );
-            }
-        }
-    }
-
-    fn exact_profile(
-        completed: &SqlCompletedPlan,
-        operator_metrics: SqlExplainObservation<SqlExplainOperatorMetrics>,
-        fragment_metrics: SqlExplainObservation<SqlExplainFragmentMetrics>,
-    ) -> SqlCompletedExplainProfile {
-        let operators = completed
-            .plan()
-            .fragments()
-            .iter()
-            .flat_map(|(fragment_id, fragment)| {
-                fragment.nodes().keys().map(|node_id| {
-                    (
-                        SqlExplainNodeKey::new(*fragment_id, *node_id),
-                        operator_metrics,
-                    )
-                })
-            })
-            .collect();
-        let fragments = completed
-            .plan()
-            .fragments()
-            .keys()
-            .map(|fragment_id| (*fragment_id, fragment_metrics))
-            .collect();
-        SqlCompletedExplainProfile::try_new(completed.plan().version(), operators, fragments)
-            .expect("exact profile")
-    }
-
-    #[test]
-    fn relation_explain_publishes_completion_needs_before_rendering() {
-        let request = request(
-            "select order_key from orders",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Normal,
-                analyze: false,
-            },
-            30,
-        )
-        .try_into_completion()
-        .expect("completion request");
-
-        assert!(matches!(
-            SqlCompiler::start(request, &crate::compiler::SqlCompileControl::unbounded())
-                .expect("catalog need"),
-            SqlCompileProgress::Incomplete(_)
-        ));
-    }
-
-    #[test]
-    fn verbose_scan_reports_min_max_eligibility_for_canonical_byte_views() {
-        fn table_with_views(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
-            let relation = need.relation();
-            let mut planner = resolved_table(need).planner;
-            planner.columns.extend(
-                [("pad", DataType::Utf8View), ("raw", DataType::BinaryView)]
-                    .into_iter()
-                    .map(
-                        |(name, data_type)| novarocks_catalog_types::schema::ColumnDef {
-                            name: name.to_owned(),
-                            data_type,
-                            nullable: false,
-                            write_default: None,
-                            logical_type: None,
-                        },
-                    ),
-            );
-            ResolvedAnalyzerTable::from_planner(
-                Some(&relation.catalog),
-                &relation.namespace,
-                planner,
-            )
-        }
-
-        let completed = completed_external_sql_with_tables(
-            "select order_key, pad, raw from orders",
-            86,
-            PredicateGuaranteeKind::Exact,
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            table_with_views,
-        );
-        let contract = completed.render_explain_lines().unwrap();
-        assert!(contract.iter().any(|line| line.contains("type=Utf8View")));
-        assert!(contract.iter().any(|line| line.contains("type=BinaryView")));
-        let lines = crate::compiler::render_completed_plan_tree(
-            completed.plan(),
-            ExplainLevel::Verbose,
-            &SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        assert!(
-            lines.iter().any(|line| line.trim() == "min-max stats"),
-            "{lines:#?}"
-        );
-    }
-
-    #[test]
-    fn ordinary_explain_renders_only_after_completion() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            31,
-        );
-
-        let rendered = completed
-            .render_explain_lines()
-            .expect("complete EXPLAIN")
-            .join("\n");
-
-        assert!(rendered.contains("RESULT PORT"), "{rendered}");
-        assert_eq!(
-            rendered.lines().next().unwrap(),
-            format!("PHYSICAL PLAN version={}", "1f".repeat(16))
-        );
-        assert!(rendered.contains("type=Int32, NOT NULL"), "{rendered}");
-        assert!(rendered.contains("VALUE DEFINITIONS"), "{rendered}");
-        assert!(rendered.contains("origin="), "{rendered}");
-        assert!(rendered.contains("required-input["), "{rendered}");
-        assert!(rendered.contains("multiplicity="), "{rendered}");
-        assert!(rendered.contains("ordering=["), "{rendered}");
-        assert!(rendered.contains("VALUES"), "{rendered}");
-        assert!(rendered.contains("stats={rows="), "{rendered}");
-    }
-
-    #[test]
-    fn completed_display_annotations_are_rendered_explicitly() {
-        let annotation = SqlDisplayAnnotation::try_new("optimizer", "stable").expect("annotation");
-        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
-
-        render_display_annotations(&[annotation], &mut lines).expect("display annotations");
-        let rendered = lines.finish().join("\n");
-
-        assert!(rendered.contains("DISPLAY ANNOTATIONS"), "{rendered}");
-        assert!(rendered.contains("optimizer=stable"), "{rendered}");
-    }
-
-    #[test]
-    fn completed_renderer_uses_final_node_contract_semantics() {
-        let completed = completed_sql(
-            "select sum(x) as total from (values (1), (2)) t(x) where x > 0 order by total limit 1",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            37,
-        );
-
-        let rendered = completed
-            .render_explain_lines()
-            .expect("completed explain")
-            .join("\n");
-
-        assert!(rendered.contains("EXPRESSION DEFINITIONS"), "{rendered}");
-        let (filter, predicate) = completed
-            .plan()
-            .fragments()
-            .values()
-            .flat_map(|fragment| fragment.nodes().values())
-            .find_map(|node| match &node.kind {
-                novarocks_physical_plan::NodeKind::Filter { predicates } => {
-                    Some((node.id, predicates[0]))
-                }
-                _ => None,
-            })
-            .expect("actual Filter root");
-        assert!(
-            rendered.contains(&format!(
-                "predicates[0]: n{}:r{}",
-                filter.get(),
-                predicate.get()
-            )),
-            "{rendered}"
-        );
-        assert!(rendered.contains("HASH AGGREGATE"), "{rendered}");
-        assert!(rendered.contains("builtin.aggregate/sum/v1"), "{rendered}");
-        let (sort, key) = completed
-            .plan()
-            .fragments()
-            .values()
-            .flat_map(|fragment| fragment.nodes().values())
-            .find_map(|node| match &node.kind {
-                novarocks_physical_plan::NodeKind::Sort { order_by, .. }
-                | novarocks_physical_plan::NodeKind::TopN { order_by, .. }
-                    if !order_by.is_empty() =>
-                {
-                    Some((node.id, order_by[0].expr))
-                }
-                _ => None,
-            })
-            .expect("actual ordering root");
-        assert!(
-            rendered.contains(&format!("order-by=[n{}:r{}", sort.get(), key.get())),
-            "{rendered}"
-        );
-        assert!(rendered.contains("limit=1"), "{rendered}");
-    }
-
-    #[test]
-    fn completed_renderer_exposes_final_runtime_filter_bindings() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            38,
-        );
-        let (&fragment_id, fragment) = completed
-            .plan()
-            .fragments()
-            .first_key_value()
-            .expect("fragment");
-        let value = fragment.nodes()[&fragment.root()].output.columns[0];
-        let witness = novarocks_physical_plan::RuntimeFilterWitnessId::new(1);
-        let coverage = novarocks_physical_plan::RuntimeFilterCoverage {
-            nodes: Box::from(
-                [novarocks_physical_plan::RuntimeFilterCoverageNode::Witness(
-                    witness,
-                )],
-            ),
-            root: 0,
-        };
-        let endpoint = novarocks_physical_plan::RuntimeFilterEndpoint {
-            fragment: fragment_id,
-            node: fragment.root(),
-            values: Box::from([value]),
-        };
-        let filter = novarocks_physical_plan::RuntimeFilter {
-            id: novarocks_physical_plan::RuntimeFilterId::new(7),
-            kind: novarocks_physical_plan::RuntimeFilterKind::MinMax,
-            domain: novarocks_physical_plan::RuntimeFilterDomain::Ordered {
-                key: novarocks_physical_plan::RuntimeFilterOrderKey {
-                    ty: novarocks_physical_plan::ValueType::new(DataType::Int64, false),
-                    direction: novarocks_physical_plan::SortDirection::Ascending,
-                    null_ordering: novarocks_physical_plan::NullOrdering::Last,
-                },
-                inclusive: true,
-                comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
-            },
-            lifecycle: novarocks_physical_plan::RuntimeFilterLifecycle::MonotonicUpdates,
-            reduction: novarocks_physical_plan::RuntimeFilterReduction::TightenOrderedBound,
-            availability_coverage: coverage.clone(),
-            terminal_coverage: coverage,
-            equality_witnesses: Box::default(),
-            producers: Box::from([novarocks_physical_plan::RuntimeFilterProducer {
-                witness,
-                endpoint: endpoint.clone(),
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::NodeOutput,
-                contribution_kinds: Box::from([
-                    novarocks_physical_plan::RuntimeFilterContributionKind::OrderedBoundUpdate,
-                    novarocks_physical_plan::RuntimeFilterContributionKind::ProducerClosed,
-                ]),
-                completion: novarocks_physical_plan::RuntimeFilterCompletion::ProducerClosed,
-                progress: novarocks_physical_plan::RuntimeFilterProducerProgress {
-                    build_edges: Box::default(),
-                    non_build_edges: Box::default(),
-                },
-                target: novarocks_physical_plan::RuntimeFilterProducerTarget::AggregateTopNKey {
-                    group_key_ordinal: 0,
-                    topn: fragment.root(),
-                    phase: novarocks_physical_plan::TopNPhase::Single,
-                    order_key_ordinal: 0,
-                    limit: 2,
-                    offset: 0,
-                    direction: novarocks_physical_plan::SortDirection::Ascending,
-                    null_ordering: novarocks_physical_plan::NullOrdering::Last,
-                },
-            }]),
-            consumers: Box::from([novarocks_physical_plan::RuntimeFilterConsumer {
-                endpoint,
-                apply_point: novarocks_physical_plan::RuntimeFilterApplyPoint::ScanSource,
-                capabilities: Box::from([
-                    novarocks_physical_plan::RuntimeFilterArtifactCapability::OrderedRange,
-                ]),
-                activation:
-                    novarocks_physical_plan::RuntimeFilterConsumerActivation::NonBlockingLive {
-                        late_apply: novarocks_physical_plan::LateApplyGranularity::Batch,
-                    },
-                target:
-                    novarocks_physical_plan::RuntimeFilterConsumerTarget::AggregateTopNScanField {
-                        producer: witness,
-                        lineage: Box::default(),
-                    },
-            }]),
-            policy: novarocks_physical_plan::RuntimeFilterPolicy {
-                max_contribution_bytes: 1024,
-                max_artifact_bytes: 4096,
-                deadline_ms: 100,
-                max_retries: 1,
-            },
-        };
-        let context = RenderContext::new(completed.plan(), ExplainLevel::Verbose, None)
-            .expect("render context");
-        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
-
-        render_runtime_filter(&context, &filter, &mut lines).expect("runtime filter");
-        let rendered = lines.finish().join("\n");
-
-        assert!(
-            rendered.contains("domain = OrderedBound(key=Int64 ASC NULLS LAST, inclusive=true, comparator=novarocks.scalar-order.v1)"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("producer binding"), "{rendered}");
-        assert!(rendered.contains("consumer binding"), "{rendered}");
-        assert!(
-            rendered.contains("target = AggregateTopNKey(group_key_ordinal=0, topn=n"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("activation = NonBlockingLive(batch)"),
-            "{rendered}"
-        );
-        assert!(
-            !rendered.contains("top-N ordered bound channel"),
-            "{rendered}"
-        );
-
-        let analyze = RenderContext::new(completed.plan(), ExplainLevel::Analyze, None)
-            .expect("analyze render context");
-        let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
-        render_runtime_filter(&analyze, &filter, &mut lines).expect("runtime filter");
-        let analyzed = lines.finish().join("\n");
-        assert!(
-            analyzed.contains("top-N ordered bound channel 7"),
-            "{analyzed}"
-        );
-        assert!(analyzed.contains(&rendered), "{analyzed}");
-    }
-
-    #[test]
-    fn completed_renderer_preserves_hash_join_shape_tokens() {
-        let completed = completed_sql(
-            "select l.k from (values (1), (2)) l(k) join (values (1), (3)) r(k) on l.k = r.k",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            39,
-        );
-
-        let rendered = completed
-            .render_explain_lines()
-            .expect("completed explain")
-            .join("\n");
-
-        assert!(rendered.contains("HASH JOIN ("), "{rendered}");
-        assert!(rendered.contains("kind=INNER"), "{rendered}");
-        assert!(rendered.contains("keys=["), "{rendered}");
-        assert!(rendered.contains(" = "), "{rendered}");
-        assert!(rendered.contains("stats={rows="), "{rendered}");
-
-        assert!(!completed.plan().edges().is_empty(), "{rendered}");
-        assert!(rendered.contains("EDGE GRAPH"), "{rendered}");
-        assert!(rendered.contains("source={fragment=f"), "{rendered}");
-        assert!(rendered.contains("mapping=["), "{rendered}");
-        assert!(rendered.contains("CUT ATTACHMENTS"), "{rendered}");
-        assert!(rendered.contains("change-stream-writer=none"), "{rendered}");
-        assert!(rendered.contains("writer-result=none"), "{rendered}");
-        assert!(rendered.contains("SINK stream edge=edge"), "{rendered}");
-        assert!(!completed.plan().runtime_filters().is_empty(), "{rendered}");
-        assert!(rendered.contains("RUNTIME FILTER GRAPH"), "{rendered}");
-        assert!(rendered.contains("availability-coverage="), "{rendered}");
-        assert!(rendered.contains("producer binding witness="), "{rendered}");
-        assert!(
-            rendered.contains("consumer binding fragment="),
-            "{rendered}"
-        );
-
-        let tree = super::super::completed_tree::render_completed_plan_tree(
-            completed.plan(),
-            ExplainLevel::Verbose,
-            &SqlCompileControl::unbounded(),
-        )
-        .expect("operator tree");
-        for filter in completed.plan().runtime_filters().values() {
-            assert!(tree.contains(&format!("  dynamic filter channel {}", filter.id.get())));
-            assert!(tree.iter().any(|line| {
-                line.starts_with(&format!("    producer binding {},", filter.id.get()))
-            }));
-            assert!(tree.iter().any(|line| {
-                line.starts_with(&format!("    consumer binding {},", filter.id.get()))
-            }));
-        }
-    }
-
-    #[test]
-    fn completed_renderer_defines_expression_dag_once_with_explicit_grouping() {
-        let completed = completed_sql(
-            "select x * (y + z) as answer from (values (1, 2, 3), (4, 5, 6)) t(x, y, z)",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            40,
-        );
-        let rendered = completed
-            .render_explain_lines()
-            .expect("completed explain")
-            .join("\n");
-        let expression_count = completed
-            .plan()
-            .fragments()
-            .values()
-            .map(|fragment| {
-                fragment
-                    .nodes()
-                    .values()
-                    .filter_map(|node| node.expressions.as_ref())
-                    .map(|unit| unit.definitions().len())
-                    .sum::<usize>()
-            })
-            .sum::<usize>();
-        let definition_count = rendered
-            .lines()
-            .filter(|line| {
-                let line = line.trim_start();
-                line.starts_with('n')
-                    && line.contains(":e")
-                    && line.contains(" = ")
-                    && line.contains(" : ")
-            })
-            .count();
-        assert_eq!(definition_count, expression_count, "{rendered}");
-        // Local definition zero in two real node units must remain distinct
-        // in the contract listing; the DAG itself is never flattened.
-        let (first, second) = completed
-            .plan()
-            .fragments()
-            .values()
-            .find_map(|fragment| {
-                let mut owners = fragment
-                    .nodes()
-                    .values()
-                    .filter(|node| {
-                        node.expressions.as_ref().is_some_and(|unit| {
-                            unit.definitions()
-                                .first()
-                                .is_some_and(|definition| definition.id == ExprId::new(0))
-                        })
-                    })
-                    .map(|node| node.id);
-                Some((owners.next()?, owners.next()?))
-            })
-            .expect("VALUES and its Project retain separate expression units");
-        for owner in [first, second] {
-            let label = format!("{} = ", DefinitionRef(owner, ExprId::new(0)));
-            assert!(
-                rendered
-                    .lines()
-                    .any(|line| line.trim_start().starts_with(&label)),
-                "{rendered}"
-            );
-        }
-
-        use novarocks_expression_types::ExprKind;
-        use novarocks_scalar_types::{
-            FunctionArgumentType, FunctionIntrinsicRowError, OperatorFunction,
-        };
-
-        let (owner, unit, multiply) = completed
-            .plan()
-            .fragments()
-            .values()
-            .find_map(|fragment| {
-                fragment.nodes().values().find_map(|node| {
-                    let unit = node.expressions.as_ref()?;
-                    let multiply = unit.definitions().iter().find(|expression| {
-                        matches!(&expression.kind, ExprKind::FunctionCall { function, .. }
-                            if function.function_id == OperatorFunction::Multiply.function_id())
-                    })?;
-                    Some((node.id, unit, multiply))
-                })
-            })
-            .expect("multiply expression");
-        let ExprKind::FunctionCall {
-            function: multiply_binding,
-            args,
-        } = &multiply.kind
-        else {
-            unreachable!("multiply is a function call");
-        };
-        let [x, add_id] = args.as_ref() else {
-            panic!("multiply must consume x and the grouped addition");
-        };
-        let add = unit.definition(*add_id).expect("grouped addition");
-        let ExprKind::FunctionCall {
-            function: add_binding,
-            args,
-        } = &add.kind
-        else {
-            panic!("the right multiply operand must be an addition");
-        };
-        assert_eq!(add_binding.function_id, OperatorFunction::Add.function_id());
-        let [y, z] = args.as_ref() else {
-            panic!("addition must consume y and z");
-        };
-        let [input] = unit.ports() else {
-            panic!("the projection must retain its original input port");
-        };
-        let [(input_x, _), (input_y, _), (input_z, _)] = input.values.as_ref() else {
-            panic!("the projection input must expose x, y, and z");
-        };
-        for (operand, expected) in [(x, input_x), (y, input_y), (z, input_z)] {
-            assert_eq!(
-                unit.definition(*operand)
-                    .expect("input definition")
-                    .kind
-                    .input_value(),
-                Some(*expected),
-            );
-        }
-        for (definition, binding, left, right) in [
-            (add, add_binding, y, z),
-            (multiply, multiply_binding, x, add_id),
-        ] {
-            assert_eq!(definition.ty, binding.result_type);
-            let [
-                FunctionArgumentType::Value(left_type),
-                FunctionArgumentType::Value(right_type),
-            ] = &binding.argument_types[..]
-            else {
-                panic!("arithmetic must retain two selected value types");
-            };
-            assert_eq!(left_type, &unit.definition(*left).expect("left operand").ty);
-            assert_eq!(
-                right_type,
-                &unit.definition(*right).expect("right operand").ty
-            );
-            let use_id = unit
-                .control_flow()
-                .uses()
-                .iter()
-                .find_map(|(id, invocation)| (invocation.definition == definition.id).then_some(id))
-                .expect("arithmetic call use");
-            assert_eq!(
-                unit.claims()[use_id].effects.own_row_error,
-                FunctionIntrinsicRowError::MayRaise
-            );
-        }
-        for (definition, left, op, right) in
-            [(add.id, *y, "+", *z), (multiply.id, *x, "*", *add_id)]
-        {
-            assert!(
-                rendered.contains(&format!(
-                    "{} = ({} {op} {})",
-                    DefinitionRef(owner, definition),
-                    DefinitionRef(owner, left),
-                    DefinitionRef(owner, right)
-                )),
-                "{rendered}"
-            );
-        }
-    }
-
-    #[test]
-    fn result_aliases_are_bound_only_to_result_port_occurrences() {
-        let completed = completed_sql(
-            "select x as left_alias, x as right_alias from (values (1), (2)) t(x)",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            41,
-        );
-        let rendered = completed
-            .render_explain_lines()
-            .expect("completed explain")
-            .join("\n");
-
-        assert_eq!(
-            rendered
-                .lines()
-                .filter(|line| line.contains("alias=\"left_alias\""))
-                .count(),
-            1,
-            "{rendered}"
-        );
-        assert_eq!(
-            rendered
-                .lines()
-                .filter(|line| line.contains("alias=\"right_alias\""))
-                .count(),
-            1,
-            "{rendered}"
-        );
-        // An alias names a result field, not the value behind it: one value
-        // read twice under two aliases is still one value with one name.
-        assert!(!rendered.contains("{left_alias}"), "{rendered}");
-        assert!(!rendered.contains("{right_alias}"), "{rendered}");
-        assert!(rendered.contains("value=v"), "{rendered}");
-        assert!(rendered.contains("EXPRESSION DEFINITIONS"), "{rendered}");
-    }
-
-    #[test]
-    fn result_alias_does_not_hide_internal_value_rendering_with_the_same_name() {
-        let completed = completed_sql(
-            "select y as x from (values (1, 2), (3, 4)) t(x, y) where x > 0",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            45,
-        );
-        // The value the result field aliases `x`: the alias belongs to the
-        // field, and the value keeps whatever the statement calls it.
-        let aliased = completed
-            .plan()
-            .result_port()
-            .and_then(|port| port.fields.first())
-            .map(|field| field.value)
-            .expect("a result field");
-        let rendered = completed
-            .render_explain_lines()
-            .expect("completed explain")
-            .join("\n");
-
-        assert!(
-            rendered.contains(&format!("v{}{{", aliased.get())),
-            "the aliased value keeps a display name of its own: {rendered}"
-        );
-        assert_eq!(
-            rendered
-                .lines()
-                .filter(|line| line.contains("alias=\"x\""))
-                .count(),
-            1,
-            "{rendered}"
-        );
-    }
-
-    #[test]
-    fn completed_renderer_enforces_checked_line_and_byte_budgets() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            42,
-        );
-        assert!(matches!(
-            ExplainRenderBudget::try_new(0, 1),
-            Err(SqlCompileError::InvalidRequest(_))
-        ));
-        assert!(matches!(
-            completed.render_explain_lines_with_budget(
-                ExplainRenderBudget::try_new(1, 1024).expect("line budget")
-            ),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("exceeds budget")
-        ));
-        assert!(matches!(
-            completed.render_explain_lines_with_budget(
-                ExplainRenderBudget::try_new(1024, 8).expect("byte budget")
-            ),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("exceeds budget")
-        ));
-    }
-
-    #[test]
-    fn bounded_writer_rejects_large_single_fields_wide_hex_and_coverage() {
-        let huge = "x".repeat(1024 * 1024);
-        let mut text =
-            ExplainRenderOutput::new(ExplainRenderBudget::try_new(4, 128).expect("small budget"));
-        assert!(text.push(format_args!("{}", quote_text(&huge))).is_err());
-
-        let bytes = vec![0xab; 128 * 1024];
-        let mut hex =
-            ExplainRenderOutput::new(ExplainRenderBudget::try_new(4, 128).expect("small budget"));
-        assert!(hex.push(format_args!("{}", format_hex(&bytes))).is_err());
-
-        let coverage = novarocks_physical_plan::RuntimeFilterCoverage {
-            nodes: (0..32_768)
-                .map(|index| {
-                    novarocks_physical_plan::RuntimeFilterCoverageNode::Witness(
-                        novarocks_physical_plan::RuntimeFilterWitnessId::new(index),
-                    )
-                })
-                .collect::<Vec<_>>()
-                .into_boxed_slice(),
-            root: 32_767,
-        };
-        let mut coverage_output =
-            ExplainRenderOutput::new(ExplainRenderBudget::try_new(4, 128).expect("small budget"));
-        assert!(
-            coverage_output
-                .push(format_args!("{}", runtime_filter_coverage(&coverage)))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn wide_values_and_deep_join_chains_remain_budgeted_and_iterative() {
-        let values = (0..256).map(|_| "1").collect::<Vec<_>>().join(",");
-        let completed = completed_sql(
-            &format!("select * from (values ({values})) t"),
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Verbose,
-                analyze: false,
-            },
-            46,
-        );
-        assert!(matches!(
-            completed.render_explain_lines_with_budget(
-                ExplainRenderBudget::try_new(4096, 512).expect("small budget")
-            ),
-            Err(SqlCompileError::InvalidRequest(message)) if message.contains("exceeds budget")
-        ));
-
-        let seed = completed_sql(
-            "select 1 limit 1",
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Normal,
-                analyze: false,
-            },
-            47,
-        );
-        let fragment_id = FragmentId::new(0);
-        let mut builder = novarocks_physical_plan::FragmentBuilder::new(fragment_id);
-        let root = builder.reserve_node_id().expect("values node id");
-        let ty = novarocks_physical_plan::ValueType::new(DataType::Int64, false);
-        let mut constants = novarocks_physical_plan::ConstantPools::empty();
-        let kind =
-            crate::test_constants::insert(&mut constants, crate::test_constants::i64(1)(&ty));
-        let expression = builder
-            .unit(root)
-            .unwrap()
-            .add(None, ty.clone(), kind)
-            .expect("constant expression");
-        let expression = builder
-            .unit(root)
-            .unwrap()
-            .root(
-                expression,
-                novarocks_scalar_types::EvaluationDemand::Value,
-                novarocks_expression_types::RootScope::AllPorts,
-            )
-            .unwrap();
-        let value = builder
-            .add_value(
-                ty.clone(),
-                novarocks_physical_plan::ValueOrigin::NodeOutput {
-                    node: root,
-                    output_ordinal: 0,
-                },
-            )
-            .expect("values output");
-        let properties = novarocks_physical_plan::PhysicalProperties {
-            distribution: novarocks_physical_plan::Distribution::Singleton,
-            row_multiplicity: novarocks_physical_plan::RowMultiplicity::SingleCopy,
-            ordering: Box::default(),
-        };
-        builder
-            .insert_node_unchecked(PhysicalNode {
-                expressions: None,
-                id: root,
-                inputs: Box::default(),
-                required_inputs: Box::default(),
-                output_properties: properties.clone(),
-                output: novarocks_physical_plan::OutputPort {
-                    node: root,
-                    columns: Box::from([value]),
-                },
-                kind: NodeKind::Values {
-                    rows: Box::from([Box::from([expression])]),
-                },
-            })
-            .expect("values node");
-        let ports = builder.node_ports(root).unwrap();
-        let draft = builder.take_unit_builder(root).unwrap();
-        let control = crate::compiler::SqlCompileControl::unbounded();
-        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
-            &control,
-            novarocks_scalar_types::CompilePhase::Validate,
-        )
-        .unwrap();
-        let unit = draft
-            .seal(ports, &mut work)
-            .unwrap()
-            .finish(BTreeMap::new(), &mut work)
-            .unwrap();
-        work.finish().unwrap();
-        builder
-            .install_unit(root, std::sync::Arc::new(unit))
-            .unwrap();
-        let mut root = root;
-        let mut output = novarocks_physical_plan::OutputPort {
-            node: root,
-            columns: Box::from([value]),
-        };
-        for _ in 0..4_000 {
-            let node = builder.reserve_node_id().expect("deep node id");
-            builder
-                .insert_node_unchecked(PhysicalNode {
-                    expressions: None,
-                    id: node,
-                    inputs: Box::from([root]),
-                    required_inputs: Box::from([properties.clone()]),
-                    output_properties: properties.clone(),
-                    output: novarocks_physical_plan::OutputPort {
-                        node,
-                        columns: output.columns.clone(),
-                    },
-                    kind: NodeKind::Limit {
-                        limit: Some(1),
-                        offset: 0,
-                        phase: novarocks_physical_plan::LimitPhase::Single,
-                    },
-                })
-                .expect("deep limit node");
-            root = node;
-            output.node = node;
-        }
-        let deep_fragment = builder
-            .finish_definition(
-                root,
-                FragmentSink::Result,
-                PipelineDopDomain {
-                    min: 1,
-                    max: 1,
-                    requires_power_of_two: false,
-                },
-                novarocks_physical_plan::StagePlacementPolicy::Singleton,
-            )
-            .expect("deep fragment");
-        let mut plan = novarocks_physical_plan::PlanBuilder::new(seed.plan().version())
-            .with_constant_pools(constants);
-        plan.add_fragment(deep_fragment)
-            .expect("deep fragment in plan");
-        plan.set_result_port(novarocks_physical_plan::ResultPort {
-            fragment: fragment_id,
-            output,
-            fields: Box::from([novarocks_physical_plan::ResultField {
-                domain: novarocks_physical_plan::ResultValueDomain::Plain,
-                name: "one".into(),
-                alias: None,
-                value,
-                ty,
-            }]),
-        })
-        .expect("deep result port");
-        let deep = plan
-            .finish_observed(&crate::compiler::SqlCompileControl::unbounded())
-            .expect("deep complete plan");
-        let rendered = render_plan(
-            &seed,
-            &deep,
-            ExplainLevel::Normal,
-            None,
-            ExplainRenderBudget::default(),
-        )
-        .expect("iterative deep render");
-        assert!(rendered.len() > 4_000, "deep chain must be fully rendered");
-    }
-
-    #[test]
-    fn cyclic_cte_has_the_same_delivery_in_query_and_explain() {
-        use novarocks_physical_plan::CteDeliveryMode;
-
-        let sql = "with c(x) as (values (1), (2)) select a.x from c a join c b on a.x = b.x";
-        let mut modes_from_query = None;
-        for intent in [
-            SqlCompileIntent::Query,
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Contract,
-                analyze: false,
-            },
-        ] {
-            let is_explain = matches!(&intent, SqlCompileIntent::Explain { .. });
-            let completed = completed_sql(sql, intent, 49);
-            let modes: Vec<_> = completed
-                .plan()
-                .edges()
-                .values()
-                .filter_map(|edge| edge.kind.cte_delivery_mode().map(|mode| (edge.id, mode)))
-                .collect();
-            if is_explain {
-                assert_eq!(modes_from_query.as_ref(), Some(&modes));
-                let rendered = completed.render_explain_lines().unwrap().join("\n");
-                for mode in ["coupled", "retained"] {
-                    assert!(rendered.contains(&format!("kind=cte-multicast delivery={mode}")));
-                }
-            } else {
-                assert_eq!(modes.len(), 2);
-                assert!(
-                    modes
-                        .iter()
-                        .any(|(_, mode)| *mode == CteDeliveryMode::Retained)
-                );
-                assert!(
-                    modes
-                        .iter()
-                        .any(|(_, mode)| *mode == CteDeliveryMode::Coupled)
-                );
-                modes_from_query = Some(modes);
-            }
-        }
-    }
-
-    #[test]
-    fn cte_outer_join_and_set_operation_publish_distinct_complete_structures() {
-        let cases = [
-            (
-                // UNION ALL drains both shared branches without a build gate.
-                "with c(x) as (values (1), (2)) select a.x from c a union all select b.x from c b",
-                "cte-multicast",
-            ),
-            (
-                "select l.x from (values (1)) l(x) left join (values (2)) r(x) on l.x = r.x",
-                "kind=LEFT OUTER",
-            ),
-            ("select 1 union all select 2", "kind=union-all"),
-        ];
-        let mut outputs = Vec::new();
-        for (ordinal, (sql, token)) in cases.into_iter().enumerate() {
-            let completed = completed_sql(
-                sql,
-                SqlCompileIntent::Explain {
-                    level: ExplainLevel::Verbose,
-                    analyze: false,
-                },
-                50 + ordinal as u8,
-            );
-            if ordinal == 0 {
-                let plan = completed.plan();
-                let cte_edges = plan
-                    .edges()
-                    .values()
-                    .filter(|edge| edge.kind.cte_delivery_mode().is_some())
-                    .collect::<Vec<_>>();
-                assert_eq!(
-                    cte_edges.len(),
-                    2,
-                    "both CTE occurrences must remain shared"
-                );
-                assert_eq!(cte_edges[0].source.fragment, cte_edges[1].source.fragment);
-                let producer = &plan.fragments()[&cte_edges[0].source.fragment];
-                let FragmentSink::Multicast { edges } = producer.sink() else {
-                    panic!("the shared CTE must retain its multicast producer");
-                };
-                assert_eq!(edges.len(), 2);
-                assert!(plan.fragments().values().any(|fragment| {
-                    fragment.nodes().values().any(|node| {
-                        matches!(
-                            &node.kind,
-                            NodeKind::SetOp {
-                                kind: novarocks_physical_plan::SetOperationKind::UnionAll,
-                                ..
-                            }
-                        )
-                    })
-                }));
-            }
-            let rendered = completed
-                .render_explain_lines()
-                .expect("completed structural explain")
-                .join("\n");
-            assert!(rendered.contains(token), "missing {token}: {rendered}");
-            outputs.push(rendered);
-        }
-        assert_ne!(outputs[0], outputs[1]);
-        assert_ne!(outputs[1], outputs[2]);
-        assert_ne!(outputs[0], outputs[2]);
-    }
-
-    #[test]
-    fn provider_guarantee_and_residual_facts_change_the_complete_explain() {
-        // Use a BIGINT literal to isolate provider negotiation from cast folding.
-        let sql = "select order_key from orders where order_key > 2147483648";
-        let exact = completed_external_sql(sql, 60, PredicateGuaranteeKind::Exact)
-            .render_explain_lines()
-            .expect("exact provider explain")
-            .join("\n");
-        let pruning = completed_external_sql(sql, 60, PredicateGuaranteeKind::PruningOnly)
-            .render_explain_lines()
-            .expect("pruning provider explain")
-            .join("\n");
-
-        assert_ne!(exact, pruning);
-        assert!(exact.contains("provider-guarantee root=n"), "{exact}");
-        assert!(exact.contains("kind=exact"), "{exact}");
-        assert!(pruning.contains("kind=pruning-only"), "{pruning}");
-        assert!(pruning.contains("residual root=n"), "{pruning}");
-        assert!(pruning.contains("relation-field[0] column="), "{pruning}");
-        assert!(pruning.contains("provider-output[0] column="), "{pruning}");
-        assert!(
-            pruning.contains("provider-read={provider=iceberg"),
-            "{pruning}"
-        );
-        assert!(
-            pruning.contains("input-version={bytes=1, digest="),
-            "{pruning}"
-        );
-        assert!(
-            pruning.contains(&format!("selection-digest={}", "08".repeat(32))),
-            "{pruning}"
-        );
-    }
-
-    #[test]
-    fn connector_diagnostics_render_binding_category_and_payload_facts() {
-        let binding = connector_binding();
-        let payload = encoded(&binding, ConnectorCodecCategory::ReadColumn);
-        let description = format!(
-            "{{provider=iceberg, catalog=lakehouse, catalog-version=0303030303030303, category=read-column, bytes=1, digest={}}}",
-            digest_bytes(payload.payload())
-        );
-        assert_eq!(ConnectorPayloadDisplay(&payload).to_string(), description);
-
-        let origin = novarocks_physical_plan::ValueOrigin::ProviderField {
-            scan_node: NodeId::new(7),
-            field: ProviderColumnReference {
-                column_payload: payload,
-            },
-        };
-        assert_eq!(
-            ValueOriginDisplay(&origin).to_string(),
-            format!("provider-field(scan=n7, column={description})")
-        );
-    }
-
-    #[test]
-    fn execute_intent_cannot_enter_the_explain_renderer() {
-        let completed = completed(SqlCompileIntent::Query, 32);
-
-        assert!(matches!(
-            completed.render_explain_lines(),
-            Err(SqlCompileError::InvalidRequest(_))
-        ));
-    }
-
-    #[test]
-    fn costs_are_read_from_completed_plan_annotations() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Costs,
-                analyze: false,
-            },
-            35,
-        );
-
-        let rendered = completed
-            .render_explain_lines()
-            .expect("completed cost explain")
-            .join("\n");
-
-        assert!(rendered.contains("stats={rows="), "{rendered}");
-    }
-
-    #[test]
-    fn analyze_profile_is_bound_to_plan_version_and_exact_node_key() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Analyze,
-                analyze: true,
-            },
-            33,
-        );
-        let profile = exact_profile(
-            &completed,
-            SqlExplainOperatorMetrics::new(1, 7, 8).into(),
-            SqlExplainFragmentMetrics::new(7, 2).into(),
-        );
-        let rendered =
-            explain_completed_plan_analyze(&completed, &profile, ExplainRenderBudget::default())
-                .expect("version-bound profile")
-                .join("\n");
-        assert!(rendered.contains("act={rows=1"), "{rendered}");
-        assert!(rendered.contains("Profile: active=7ns"), "{rendered}");
-
-        let mismatched = SqlCompletedExplainProfile::try_new(
-            PlanVersionId::try_new([34; 16]).expect("other version"),
-            profile
-                .operators
-                .iter()
-                .map(|(key, metrics)| (*key, *metrics))
-                .collect(),
-            profile
-                .fragments
-                .iter()
-                .map(|(fragment, metrics)| (*fragment, *metrics))
-                .collect(),
-        )
-        .expect("mismatched profile");
-        assert!(matches!(
-            explain_completed_plan_analyze(&completed, &mismatched, ExplainRenderBudget::default()),
-            Err(SqlCompileError::InvalidRequest(_))
-        ));
-    }
-
-    #[test]
-    fn analyze_profile_requires_exact_fragment_and_operator_coverage() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Analyze,
-                analyze: true,
-            },
-            43,
-        );
-        let mut missing_operator = exact_profile(
-            &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
-            SqlExplainFragmentMetrics::new(4, 5).into(),
-        );
-        missing_operator
-            .operators
-            .pop_first()
-            .expect("operator fact");
-        assert!(matches!(
-            completed.render_explain_analyze_lines(&missing_operator),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("operator coverage mismatch") && message.contains("missing=[")
-        ));
-
-        let mut extra_fragment = exact_profile(
-            &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
-            SqlExplainFragmentMetrics::new(4, 5).into(),
-        );
-        extra_fragment.fragments.insert(
-            FragmentId::new(u32::MAX),
-            SqlExplainFragmentMetrics::new(0, 0).into(),
-        );
-        assert!(matches!(
-            completed.render_explain_analyze_lines(&extra_fragment),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("fragment coverage mismatch") && message.contains("extra=[")
-        ));
-
-        let mut missing_fragment = exact_profile(
-            &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
-            SqlExplainFragmentMetrics::new(4, 5).into(),
-        );
-        missing_fragment
-            .fragments
-            .pop_first()
-            .expect("fragment fact");
-        assert!(matches!(
-            completed.render_explain_analyze_lines(&missing_fragment),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("fragment coverage mismatch") && message.contains("missing=[")
-        ));
-
-        let mut extra_operator = exact_profile(
-            &completed,
-            SqlExplainOperatorMetrics::new(1, 2, 3).into(),
-            SqlExplainFragmentMetrics::new(4, 5).into(),
-        );
-        let fragment = *completed
-            .plan()
-            .fragments()
-            .keys()
-            .next()
-            .expect("fragment");
-        extra_operator.operators.insert(
-            SqlExplainNodeKey::new(fragment, NodeId::new(u32::MAX)),
-            SqlExplainOperatorMetrics::new(0, 0, 0).into(),
-        );
-        assert!(matches!(
-            completed.render_explain_analyze_lines(&extra_operator),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("operator coverage mismatch") && message.contains("extra=[")
-        ));
-
-        let key = *extra_operator
-            .operators
-            .keys()
-            .next()
-            .expect("operator key");
-        assert!(matches!(
-            SqlCompletedExplainProfile::try_new(
-                completed.plan().version(),
-                vec![
-                    (key, SqlExplainOperatorMetrics::new(0, 0, 0).into()),
-                    (key, SqlExplainOperatorMetrics::new(0, 0, 0).into())
-                ],
-                Vec::new()
-            ),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("repeats a fragment/node key")
-        ));
-        assert!(matches!(
-            SqlCompletedExplainProfile::try_new(
-                completed.plan().version(),
-                Vec::new(),
-                vec![
-                    (fragment, SqlExplainFragmentMetrics::new(0, 0).into()),
-                    (fragment, SqlExplainFragmentMetrics::new(0, 0).into())
-                ]
-            ),
-            Err(SqlCompileError::InvalidRequest(message))
-                if message.contains("repeats a fragment key")
-        ));
-    }
-
-    #[test]
-    fn analyze_profile_preserves_unavailable_and_legacy_metric_dimensions() {
-        let completed = completed(
-            SqlCompileIntent::Explain {
-                level: ExplainLevel::Analyze,
-                analyze: true,
-            },
-            44,
-        );
-        let unavailable = exact_profile(
-            &completed,
-            SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::RuntimeDidNotReport),
-            SqlExplainObservation::Unavailable(SqlExplainUnavailableReason::NotScheduled),
-        );
-        let rendered = completed
-            .render_explain_analyze_lines(&unavailable)
-            .expect("typed unavailable profile")
-            .join("\n");
-        assert!(
-            rendered.contains("act={unavailable=runtime-did-not-report}"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("Profile: unavailable=not-scheduled"),
-            "{rendered}"
-        );
-
-        let metrics = SqlExplainOperatorMetrics::new(11, 12, 13)
-            .with_time_range(14, 15)
-            .with_hash_join_times(16, 17, 18, 19)
-            .with_dictionary_counts(20, 21, 22, 23, 24, 25, 26);
-        let fragment_metrics =
-            SqlExplainFragmentMetrics::new(27, 28).with_wait_times(29, 30, 31, 32);
-        let available = exact_profile(&completed, metrics.into(), fragment_metrics.into());
-        let rendered = completed
-            .render_explain_analyze_lines(&available)
-            .expect("full metrics profile")
-            .join("\n");
-        assert!(
-            rendered.contains("rows=11, time=12ns, min=14ns, max=15ns, peak-mem=13B"),
-            "{rendered}"
-        );
-        assert!(
-            rendered.contains("build-ht=16ns, search=17ns, out-build=18ns, out-probe=19ns"),
-            "{rendered}"
-        );
-        assert!(rendered.contains("in_rows=20, kept_rows=22, hydrated_rows=24, in_cols=21, kept_cols=23, hydrated_cols=25, unsupported_cols=26"), "{rendered}");
-        assert!(rendered.contains("active=27ns, blocked=28ns, dependency-wait=29ns, exchange-wait=30ns, network=31ns, scan-io=32ns"), "{rendered}");
-    }
-}
+mod tests;

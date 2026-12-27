@@ -55,11 +55,11 @@ impl WriteStatementFamily for InsertFamily {
             input.planning_pin.binding().metadata().as_ref(),
             ConnectorTableRequest {
                 table: ConnectorTableIdentity {
-                    instance_id: input
+                    catalog_name: input
                         .planning_pin
                         .binding()
                         .descriptor()
-                        .instance_id
+                        .catalog_name
                         .clone(),
                     namespace: Arc::from(input.target.namespace.as_str()),
                     table: Arc::from(input.target.table.as_str()),
@@ -72,7 +72,7 @@ impl WriteStatementFamily for InsertFamily {
         .map_err(|e| e.to_string())?;
         crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
             input.kernel.mv_storage_observation().as_ref(), &input.planning_pin,
-            input.kernel.mv_readiness().as_ref(), &input.target,
+            &input.target,
             crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Insert, context.clone(),
         ).await?;
         let resolved = crate::connector::backend::ResolvedTable {
@@ -83,9 +83,8 @@ impl WriteStatementFamily for InsertFamily {
         iceberg_writer::prepare_iceberg_write_async(
             &input.kernel,
             &input.target,
-            &resolved,
-            &input.command.columns,
-            &input.command.source,
+            resolved,
+            Arc::clone(&input.command),
             &input.reference,
             input.execution.clone(),
             &context,
@@ -94,7 +93,6 @@ impl WriteStatementFamily for InsertFamily {
         )
         .await
         .map(Arc::new)
-        .map_err(Into::into)
     }
     async fn compile(
         prepared: Arc<PreparedIcebergWrite>,
@@ -147,7 +145,7 @@ pub(crate) async fn describe(
         pin.binding().metadata().as_ref(),
         ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: pin.binding().descriptor().instance_id.clone(),
+                catalog_name: pin.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
@@ -176,7 +174,7 @@ pub(crate) async fn describe(
         }
     })?;
     crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
-        kernel.mv_storage_observation().as_ref(), &pin, kernel.mv_readiness().as_ref(), &target,
+        kernel.mv_storage_observation().as_ref(), &pin, &target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Insert, context.clone(),
     )
     .await
@@ -202,6 +200,22 @@ pub(crate) async fn describe(
         ));
     }
     let write_target = crate::connector::write_target::ConnectorWriteTargetBinding::new(table, pin);
+    use crate::query_execution::dml::target_policy::{self, Operation};
+    let project = |error: crate::dml::error::DmlExecutionError| {
+        routed_execution_service_error(
+            dml_result::<()>(Err(error.into_dml_error(Some(&input.source)))).unwrap_err(),
+        )
+    };
+    let policies = target_policy::select(
+        kernel,
+        &target,
+        &write_target,
+        input.request.execution(),
+        &context,
+        Operation::Insert,
+    )
+    .await
+    .map_err(project)?;
     let write_lease = write_target.derive_write_lease().map_err(internal)?;
     let target_ref = match &input.reference {
         crate::dml::insert::InsertTargetRef::Main => "main",
@@ -239,15 +253,35 @@ pub(crate) async fn describe(
             .map_err(|cause| internal(cause.to_string()))
         })
         .collect::<Result<Vec<_>, _>>()?;
-    let assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
+    let mut assignments = SqlWriteAssignments::try_new(sites.into_boxed_slice(), &input.control)
         .map_err(|cause| internal(cause.to_string()))?;
+    if !policies.filters.is_empty() {
+        let bindings =
+            crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
+                .map_err(internal)?;
+        if let Some(policy) = iceberg_writer::insert_policy(
+            kernel,
+            &target,
+            &write_target,
+            input.request.execution(),
+            &context,
+            target_ref,
+            policies,
+            &bindings,
+            fields.iter().map(|f| f.field().name().clone()).collect(),
+        )
+        .map_err(project)?
+        {
+            assignments.set_insert_policy(policy);
+        }
+    }
     Ok(PreparedInsertDescription { query, assignments })
 }
 
 struct PreparationInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    command: crate::dml::insert::command::InsertCommand,
-    target: crate::catalog_application::resolver::TargetBackend,
+    command: Arc<crate::dml::insert::command::InsertCommand>,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     context: ConnectorRequestContext,
     execution: novarocks_query::admitted_query_context::QueryExecutionContext,
@@ -284,14 +318,12 @@ pub(crate) fn prepare(
         &target.catalog,
     )?;
     let stack = kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())
         .map_err(|e| e.to_string())?;
-    let profile = kernel
-        .snapshot_io_profile(stack.session().io_profile().map_err(|e| e.to_string())?)
-        .map_err(|e| e.to_string())?;
+    let profile = stack.session().io_profile().map_err(|e| e.to_string())?;
     drop(stack);
-    // Use the existing Provider profile for this source metadata backing.
+    // Use the existing Connector profile for this source metadata backing.
     // Retained payload and Root admission keep their original owners.
     let source_bytes = profile.geometry().metadata_bytes().get();
     let io =
@@ -315,6 +347,14 @@ pub(crate) fn prepare(
         )
         .map_err(|e| e.to_string())?
         .with_io_admission(io.clone());
+    #[cfg(novarocks_dev_controls)]
+    if let Some(hold) = input
+        .observation
+        .as_ref()
+        .and_then(|handle| handle.selected_work_hold())
+    {
+        context.request_scope_extension_or_insert_with(|| hold);
+    }
     let session_receiving = Arc::new(Mutex::new(None));
     let begin_receiving = WriteBeginReceiving::for_statement(
         Arc::clone(&session_receiving),
@@ -337,7 +377,7 @@ pub(crate) fn prepare(
     );
     let original = Arc::new(PreparationInput {
         kernel: kernel.clone(),
-        command,
+        command: Arc::new(command),
         target,
         reference,
         context: context.clone(),
@@ -358,6 +398,7 @@ pub(crate) fn prepare(
         sql: input.sql,
         query_options: input.query_options,
         attempt,
+        workers: Arc::clone(input.context.execution().workers()),
         launcher: input.launcher,
         #[cfg(novarocks_dev_controls)]
         observation: input.observation,

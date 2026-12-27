@@ -46,15 +46,12 @@ use novarocks_connector_types::{
 pub(super) async fn run(
     input: Input,
     context: ConnectorRequestContext,
-    requests: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     effects: Arc<Mutex<Effects>>,
 ) -> Result<(), CommandError> {
     match &input.target {
-        Target::PrivateTable(target) => {
-            drop_private(&input, target, &context, requests, &effects).await
-        }
+        Target::PrivateTable(target) => drop_private(&input, target, &context, &effects).await,
         Target::CascadeNamespace(namespace) => {
-            drop_namespace(&input, namespace, context, requests, &effects).await
+            drop_namespace(&input, namespace, context, &effects).await
         }
         Target::RestrictNamespace(_) => unreachable!("restrictive DROP has its own path"),
     }
@@ -85,12 +82,7 @@ fn require_no_known_write(
     table: &ConnectorTableIdentity,
     object: &ConnectorTableObjectId,
 ) -> Result<(), CommandError> {
-    if input
-        .executor
-        .mv_readiness()
-        .activity()
-        .protects(table, object)
-    {
+    if input.executor.mv_activity().protects(table, object) {
         return Err(CommandError::new(
             CommandErrorKind::Conflict,
             "The MV storage object has locally observed activity",
@@ -103,7 +95,6 @@ async fn drop_private(
     input: &Input,
     target: &ConnectorTableIdentity,
     context: &ConnectorRequestContext,
-    requests: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
     let expected = match captured_id(&input.pin, target, context).await {
@@ -139,30 +130,11 @@ async fn drop_private(
         })?;
         ConnectorMvTablePurgeCondition::ManagedAggregateOwner(owner.clone())
     };
-    let retire_projection = matches!(condition, ConnectorMvTablePurgeCondition::ManagedResult(_));
     let operation = documents
         .prepare_mv_table_purge(observed.table, observed.object_id, condition)
         .map_err(command_error_from_connector)?;
     let operation_id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
-    let committed =
-        invoke_identified(input, operation_id, operation, context.clone(), effects).await?;
-    if retire_projection
-        && committed.effect == ExternalMutationEffect::Applied
-        && let Some(requests) = requests
-        && let Err(error) = input
-            .executor
-            .mv_readiness()
-            .in_requests(requests)
-            .retire_storage_projection(
-                uuid::Uuid::from_bytes(operation_id.to_bytes()),
-                target,
-                &expected,
-                None,
-            )
-            .await
-    {
-        tracing::warn!(table = ?target, %error, "Iceberg DROP could not retire the orphan MV storage projection");
-    }
+    invoke_identified(input, operation_id, operation, context.clone(), effects).await?;
     drop_local_table_registration_if_exists(&input.executor, &target.namespace, &target.table)?;
     Ok(())
 }
@@ -171,7 +143,6 @@ async fn drop_namespace(
     input: &Input,
     namespace: &ConnectorNamespaceIdentity,
     context: ConnectorRequestContext,
-    requests: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
     let children = prepare_namespace_cascade(
@@ -189,14 +160,13 @@ async fn drop_namespace(
     else {
         return Ok(());
     };
-    let readiness = requests.map(|requests| input.executor.mv_readiness().in_requests(requests));
     for child in children {
         context
             .check_active()
             .map_err(command_error_from_connector)?;
         match child {
             IcebergCascadeChild::MaterializedView(view) => {
-                drop_public_view(input, *view, &context, readiness.as_ref(), effects).await?
+                drop_public_view(input, *view, &context, effects).await?
             }
             IcebergCascadeChild::View { identity, version } => {
                 let observed =
@@ -271,7 +241,7 @@ fn changed_child() -> CommandError {
     )
 }
 
-fn public_storage_error(error: novarocks_mv::ports::MvProviderFailure) -> CommandError {
+fn public_storage_error(error: novarocks_mv::ports::MvConnectorFailure) -> CommandError {
     let result = match error.original_failure() {
         Some(cause) => CommandError::from_failure_cause(cause.clone()),
         None => CommandError::new(CommandErrorKind::Failed, error.message().to_owned()),
@@ -283,20 +253,14 @@ async fn drop_public_view(
     input: &Input,
     original: ConnectorCurrentView,
     context: &ConnectorRequestContext,
-    readiness: Option<&crate::mv::domain::readiness::MvReadinessExecution>,
     effects: &Mutex<Effects>,
 ) -> Result<(), CommandError> {
-    let activity = input
-        .executor
-        .mv_readiness()
-        .activity()
-        .begin()
-        .map_err(|_| {
-            CommandError::new(
-                CommandErrorKind::Conflict,
-                "MV activity admission is closed",
-            )
-        })?;
+    let activity = input.executor.mv_activity().begin().map_err(|_| {
+        CommandError::new(
+            CommandErrorKind::Conflict,
+            "MV activity admission is closed",
+        )
+    })?;
     let Some(view) =
         observe_public_view(&input.pin, original.identity.clone(), context.clone(), None)
             .await
@@ -353,18 +317,6 @@ async fn drop_public_view(
     {
         return Ok(());
     }
-    if let Some(readiness) = readiness
-        && let Err(error) = readiness
-            .retire_storage_projection(
-                uuid::Uuid::now_v7(),
-                &storage.result,
-                &storage.object,
-                Some(view.version.uuid),
-            )
-            .await
-    {
-        tracing::warn!(table = ?storage.result, %error, "Iceberg CASCADE could not retire an MV storage projection");
-    }
     let documents = input
         .pin
         .derive_document_storage_lease()
@@ -378,7 +330,12 @@ async fn drop_public_view(
         let operation = documents
             .prepare_mv_table_purge(table, object, condition)
             .map_err(command_error_from_connector)?;
-        invoke(input, operation, cleanup_context.clone(), effects).await?;
+        let id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let context = cleanup_context
+            .clone()
+            .for_original_mv_cleanup(id, &operation)
+            .map_err(command_error_from_connector)?;
+        invoke_identified(input, id, operation, context, effects).await?;
     }
     Ok(())
 }
@@ -420,6 +377,16 @@ async fn invoke_identified(
         effects.completed = effects.disposition();
         effects.current = Some(receiving.clone());
     }
+    let public_drop = match &operation {
+        ConnectorCatalogMutationOperation::MaterializedView(
+            ConnectorMaterializedViewMutation::Drop {
+                view,
+                expected_uuid,
+                ..
+            },
+        ) => Some((view.clone(), *expected_uuid)),
+        _ => None,
+    };
     let call = crate::connector::mutation::invoke_catalog_mutation_once_with_lease_async_in(
         &input.lease,
         operation_id,
@@ -429,10 +396,10 @@ async fn invoke_identified(
     )
     .await;
     let observed = receiving.observation();
-    if observed.provider_call_started() && !observed.provider_exited() {
+    if observed.connector_call_started() && !observed.connector_call_exited() {
         return Err(CommandError::new(
             CommandErrorKind::Failed,
-            "Original Iceberg DROP provider exit is unproven",
+            "Original Iceberg DROP connector exit is unproven",
         ));
     }
     let result = match observed.validated_outcome() {
@@ -460,7 +427,7 @@ async fn invoke_identified(
         }
         Some(Err(error)) => ResolvedCatalogMutation::ContractFailure {
             error: error.clone(),
-            send_state: if observed.provider_call_started() {
+            send_state: if observed.connector_call_started() {
                 MutationSendState::PossiblySent
             } else {
                 MutationSendState::ConfirmedNotSent
@@ -473,7 +440,7 @@ async fn invoke_identified(
                     "Original Iceberg DROP did not return a validated outcome",
                 )
             }),
-            send_state: if observed.provider_call_started() {
+            send_state: if observed.connector_call_started() {
                 MutationSendState::PossiblySent
             } else {
                 MutationSendState::ConfirmedNotSent
@@ -482,6 +449,20 @@ async fn invoke_identified(
     };
     let finalization = observed.finalization_context().cloned();
     drop(observed);
+    // The public effect survives a later finalization or private cleanup failure.
+    if let Some((view, uuid)) = public_drop
+        && matches!(&result, ResolvedCatalogMutation::KnownCommitted(completed) if completed.effect == ExternalMutationEffect::Applied)
+    {
+        input.executor.mv_index().clear_if_view(
+            crate::mv::domain::rewrite_prep::admitted_runtime(
+                input.executor.original_catalog_application().as_deref(),
+                &view.catalog_name,
+            ),
+            input.pin.control_runtime_id(),
+            &view,
+            uuid,
+        );
+    }
     let completed = present_catalog_mutation_command_result(result)?;
     Ok(Committed {
         effect: completed.effect,

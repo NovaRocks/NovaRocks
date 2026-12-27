@@ -64,10 +64,11 @@ async fn info_uses_real_lifecycle_and_shutdown_belongs_to_the_service() {
         "test-version".into(),
         "blue_".into(),
         true,
+        "process".into(),
         started_at,
     );
     let lifecycle = admission.clone();
-    let routes = info.routes(access, move || {
+    let observe = move || {
         let phase = lifecycle.phase();
         NodeInfoLifecycle {
             started: phase.ever_ready,
@@ -76,7 +77,8 @@ async fn info_uses_real_lifecycle_and_shutdown_belongs_to_the_service() {
                 CoordinatorServingState::Draining | CoordinatorServingState::Stopping
             ),
         }
-    });
+    };
+    let routes = info.routes(access, observe, None);
     let mut listener = TrinoService::start(
         tokio::runtime::Handle::current(),
         &TrinoServiceSettings::default(),
@@ -191,7 +193,7 @@ fn query_driver_and_last_page_survive_listener_runtime_shutdowns() {
         ForwardedPolicy::Reject,
     );
     let (fixture, factory, control) =
-        fe.block_on(async { crate::registry_tests::Fixture::service_inputs() });
+        fe.block_on(async { crate::fixtures::Fixture::service_inputs() });
     let mut service = TrinoService::start(
         fe.handle().clone(),
         &TrinoServiceSettings::default(),
@@ -264,6 +266,7 @@ fn client_timer_and_history_expiry_run_without_a_listener() {
             ClientQueryHistoryConfig {
                 max_history: 0,
                 min_expire_age: Duration::from_millis(250),
+                ..Default::default()
             },
         ),
     ));

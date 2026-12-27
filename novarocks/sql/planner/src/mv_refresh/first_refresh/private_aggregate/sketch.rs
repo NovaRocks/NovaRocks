@@ -25,22 +25,15 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::ValueLogicalType;
 
-pub(super) const TRINO_APPROX_DISTINCT: &str = "builtin.aggregate/approx_distinct/v1";
-
 pub(super) fn supports(call: &SqlMvAggregateStateCall) -> bool {
-    call.ordinary.function.as_str() == TRINO_APPROX_DISTINCT
+    matches!(call.contract.semantics(), novarocks_functions::AggregateSemantics::ApproximateDistinct {
+        input: novarocks_functions::SketchInput::Hll, explicit
+    } if explicit == call.sketch_accuracy.is_some())
         && call.contract.admission() == AggregateMaintenanceAdmission::Supported
         && call.contract.input().is_some_and(|input| {
             input.data_type() == &DataType::Int64
                 && input.logical_type() == ValueLogicalType::Physical
         })
-        && match call.ordinary.overload.as_str() {
-            "builtin.aggregate/approx_distinct/default-hll-v1" => call.sketch_accuracy.is_none(),
-            "builtin.aggregate/approx_distinct/explicit-error-hll-v1" => {
-                call.sketch_accuracy.is_some()
-            }
-            _ => false,
-        }
         && matches!(call.contract.components(), [component]
         if component.role == AggregateMaintenanceRole::Sketch
             && component.value_type.data_type() == &DataType::BinaryView

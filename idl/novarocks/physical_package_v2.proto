@@ -31,7 +31,7 @@ import "call_request.proto";
 import "result.proto";
 
 // One immutable, task-independent local package. This does not carry remote
-// execution graphs, prepared handles, live providers, placement or capabilities.
+// execution graphs, prepared handles, live connectors, placement or capabilities.
 // Tables are sparse definition namespaces: zero/MAX IDs are valid; entry count,
 // not maximum ID, bounds storage. Singular references require presence and all
 // ordered occurrences/repeated references survive. Duplicate definitions fail.
@@ -48,24 +48,24 @@ message FragmentPackage {
   repeated novarocks.call_request.IpcConstantPool constants = 6;
   repeated FunctionBindingDefinition function_bindings = 7;
   repeated AggregateBindingDefinition aggregate_bindings = 8;
-  repeated ProviderBindingDefinition provider_bindings = 9;
-  repeated ConnectorPayloadDefinition provider_payloads = 10;
-  repeated ProviderReadReferenceDefinition read_references = 11;
+  repeated ConnectorBindingDefinition connector_bindings = 9;
+  repeated ConnectorPayloadDefinition connector_payloads = 10;
+  repeated ConnectorReadReferenceDefinition read_references = 11;
   repeated RelationDefinition relations = 12;
   reserved 13;
   reserved "expression_control";
   novarocks.physical_semantics_v2.FrozenCalls calls = 14;
-  novarocks.physical_semantics_v2.FrozenPruning pruning = 15;
+  reserved 15, 21;
+  reserved "pruning", "annotations";
   novarocks.physical_semantics_v2.SemanticParameters parameters = 16;
   FragmentCuts cuts = 17;
   ResultPort result = 18;
   repeated FrozenReadScan scans = 19;
   repeated FrozenWriterRecipe writes = 20;
-  repeated PlanAnnotation annotations = 21;
-  // Provider public residual expressions use this separate real vocabulary;
+  // Connector public residual expressions use this separate real vocabulary;
   // these IDs do not name engine expressions or engine function overloads.
   repeated ConnectorExpressionDefinition connector_expressions = 22;
-  // Provider-authored source facts have a separate sparse namespace.
+  // Connector-authored source facts have a separate sparse namespace.
   repeated PublicSourceSchemaFactsDefinition public_source_schemas = 23;
   novarocks.physical_type_v2.SourceFieldTable source_fields = 24;
   repeated SystemRelationUnits system_relation_units = 25;
@@ -178,33 +178,38 @@ message AggregateStateOrderKey {
 }
 
 message AggregatePhase {
+  reserved 2, 3, 4;
+  reserved "partial_sequence_id", "intermediate_sequence_id", "final_sequence_id";
   oneof kind {
     novarocks.physical_control_v2.Empty single = 1;
-    uint32 partial_sequence_id = 2;
-    uint32 intermediate_sequence_id = 3;
-    uint32 final_sequence_id = 4;
+    novarocks.physical_control_v2.Empty partial = 5;
+    novarocks.physical_control_v2.Empty intermediate = 6;
+    novarocks.physical_control_v2.Empty final = 7;
   }
 }
 message TopNPhase {
+  reserved 2, 3;
+  reserved "partial_sequence_id", "final_sequence_id";
   oneof kind {
     novarocks.physical_control_v2.Empty single = 1;
-    uint32 partial_sequence_id = 2;
-    uint32 final_sequence_id = 3;
+    novarocks.physical_control_v2.Empty partial = 4;
+    novarocks.physical_control_v2.Empty final = 5;
   }
 }
-message ProviderBindingDefinition {
+message ConnectorBindingDefinition {
   uint32 id = 1;
-  string provider_id = 2;
-  string instance_id = 3;
+  string connector_name = 2;
+  reserved 3;
+  reserved "instance_id";
   novarocks.catalog.CatalogHandle catalog = 4;
 }
 message ConnectorPayloadDefinition {
   uint32 id = 1;
   novarocks.connector_common.ConnectorEncodedPayload payload = 2;
 }
-message ProviderReadReferenceDefinition {
+message ConnectorReadReferenceDefinition {
   uint32 id = 1;
-  optional uint32 provider_binding_id = 2;
+  optional uint32 connector_binding_id = 2;
   bytes input_version = 3;
   ConnectorRelationKind kind = 4;
   optional uint32 table_payload_id = 5;
@@ -233,7 +238,8 @@ message DataRelation {
   reserved "work_source";
   bytes selection_digest = 3; // Exactly 32 bytes.
   repeated RelationField schema = 4;
-  repeated PredicateGuarantee predicate_guarantees = 5;
+  reserved 5;
+  reserved "predicate_guarantees";
   PhysicalProperties provided_properties = 6;
 }
 message MetadataRelation {
@@ -243,24 +249,14 @@ message MetadataRelation {
   reserved "work_source";
   bytes selection_digest = 4;
   repeated RelationField schema = 5;
-  repeated PredicateGuarantee predicate_guarantees = 6;
+  reserved 6;
+  reserved "predicate_guarantees";
   PhysicalProperties provided_properties = 7;
   bytes coverage_evidence = 8;
 }
 message RelationField {
   optional uint32 column_payload_id = 1;
   optional uint32 value_type_id = 2;
-}
-message PredicateGuarantee {
-  reserved 1;
-  reserved "predicate_expr_id";
-  optional uint32 predicate_root = 3;
-  PredicateGuaranteeKind kind = 2;
-}
-enum PredicateGuaranteeKind {
-  PREDICATE_GUARANTEE_KIND_UNSPECIFIED = 0;
-  PREDICATE_GUARANTEE_KIND_EXACT = 1;
-  PREDICATE_GUARANTEE_KIND_PRUNING_ONLY = 2;
 }
 message ValueDefinition {
   uint32 id = 1;
@@ -271,7 +267,7 @@ message ValueOrigin {
   reserved 10;
   reserved "logical_summary";
   oneof kind {
-    ProviderFieldOrigin provider_field = 1;
+    ConnectorFieldOrigin connector_field = 1;
     ExpressionOrigin expression = 2;
     NullExtendedOrigin null_extended = 3;
     AggregateStateOrigin aggregate_state = 4;
@@ -325,7 +321,7 @@ enum DeliveryRequirement {
   DELIVERY_REQUIREMENT_DEMAND_DRIVEN = 1;
   DELIVERY_REQUIREMENT_MUST_DRAIN = 2;
 }
-message ProviderFieldOrigin {
+message ConnectorFieldOrigin {
   optional uint32 scan_node_id = 1;
   optional uint32 column_payload_id = 2;
 }
@@ -368,7 +364,8 @@ enum WriterDerivedKind {
   WRITER_DERIVED_KIND_CHANGE_EVENT = 4;
   WRITER_DERIVED_KIND_RELATION_AUXILIARY = 5;
   WRITER_DERIVED_KIND_WRITE_TARGET_ORDINAL = 6;
-  WRITER_DERIVED_KIND_GROUPING_KEY = 7;
+  reserved 7;
+  reserved "WRITER_DERIVED_KIND_GROUPING_KEY";
   WRITER_DERIVED_KIND_PROJECTED_INPUT = 8;
 }
 message ExpressionDefinition {
@@ -476,15 +473,21 @@ message WindowFrame {
   WindowBound end = 3;
   WindowFrameExclusion exclusion = 4;
 }
+message WindowRangeOffset {
+  optional uint32 boundary_root = 1;
+  optional uint32 comparison_key_root = 2;
+}
 message WindowBound {
-  reserved 2, 4;
-  reserved "preceding_expr_id", "following_expr_id";
+  reserved 2, 4, 6, 7;
+  reserved "preceding_expr_id", "following_expr_id", "preceding", "following";
   oneof kind {
     novarocks.physical_control_v2.Empty unbounded_preceding = 1;
-    novarocks.call_request.ConstantReference preceding = 6;
     novarocks.physical_control_v2.Empty current_row = 3;
-    novarocks.call_request.ConstantReference following = 7;
     novarocks.physical_control_v2.Empty unbounded_following = 5;
+    uint32 preceding_count_root = 8;
+    uint32 following_count_root = 9;
+    WindowRangeOffset preceding_range = 10;
+    WindowRangeOffset following_range = 11;
   }
 }
 enum WindowFrameUnits {
@@ -595,15 +598,8 @@ message ExpressionUnit {
   novarocks.physical_control_v2.ExpressionControl control = 4;
   novarocks.physical_semantics_v2.ExpressionClaims claims = 5;
   repeated novarocks.call_request.UnitCallRequest requests = 6;
-  repeated SourceControlExpansion control_expansions = 7;
-}
-// Authored control wrappers sharing one source position in the depth budget.
-message SourceControlExpansion {
-  optional uint32 root_expr_id = 1;
-  optional uint32 positive_expr_id = 2;
-  optional uint32 conjunction_expr_id = 3;
-  optional uint32 first_branch_expr_id = 4;
-  optional uint32 second_branch_expr_id = 5;
+  reserved 7;
+  reserved "control_expansions";
 }
 message ExpressionPort { repeated ExpressionInput values = 1; }
 message ExpressionInput {
@@ -620,11 +616,14 @@ message RootScope {
   oneof kind {
     uint32 port = 1;
     novarocks.physical_control_v2.Empty all_ports = 2;
+    uint32 aggregate_callback = 3;
   }
 }
 message RootOrdinals { repeated uint32 ordinals = 1; }
 
 message PhysicalNode {
+  reserved 19;
+  reserved "unpivot";
   uint32 id = 1;
   ExpressionUnit expressions = 30;
   repeated uint32 input_node_ids = 2;
@@ -645,7 +644,6 @@ message PhysicalNode {
     SetOperationNode set_operation = 16;
     ValuesNode values = 17;
     RepeatNode repeat = 18;
-    UnpivotNode unpivot = 19;
     GenerateSeriesNode generate_series = 20;
     TableFunctionNode table_function = 21;
     RowCountAssertionNode assert_one_row = 22;
@@ -686,14 +684,14 @@ message ScanNode {
   optional uint32 relation_id = 2;
   reserved 3;
   reserved "read_budget";
-  repeated ProviderOutput provider_outputs = 4;
+  repeated ConnectorOutput connector_outputs = 4;
   reserved 5;
   reserved "residual_expr_ids";
   repeated uint32 residual_roots = 7;
   reserved 6;
   reserved "derived_value_ids";
 }
-message ProviderOutput {
+message ConnectorOutput {
   optional uint32 column_payload_id = 1;
   optional uint32 value_id = 2;
 }
@@ -897,29 +895,6 @@ message GroupingOutput {
   optional uint32 output_value_id = 1;
   repeated uint32 argument_value_ids = 2;
 }
-// Real existing constant variants. Special list/map constants use the same
-// typed IPC pool without inventing a scalar ExprId or losing their exact kind.
-message UnpivotConstant {
-  reserved 1;
-  reserved "scalar_expr_id";
-  oneof kind {
-    uint32 scalar_root = 4;
-    novarocks.call_request.ConstantReference int32_list = 2;
-    novarocks.call_request.ConstantReference utf8_map = 3;
-  }
-}
-message UnpivotMapping {
-  optional uint32 input_value_id = 1;
-  repeated UnpivotConstant constants = 2;
-}
-message UnpivotNode {
-  repeated ValueMapping passthrough = 1;
-  optional uint32 value_output_id = 2;
-  repeated uint32 literal_output_ids = 3;
-  repeated UnpivotMapping mappings = 4;
-  uint64 max_output_rows = 5;
-  uint64 max_output_bytes = 6;
-}
 message GenerateSeriesNode {
   reserved 1, 2, 3;
   reserved "start_expr_id", "stop_expr_id", "step_expr_id";
@@ -1050,7 +1025,7 @@ message WriterTarget {
   repeated WriterAggregateCall partial_aggregates = 7;
 }
 message WriterTargetField {
-  bytes token = 1; // Exact32bytes provider field identity.
+  bytes token = 1; // Exact32bytes connector field identity.
   string provider_name = 2;
   optional uint32 input_value_id = 3;
   optional uint32 value_type_id = 4;
@@ -1094,33 +1069,23 @@ message WriterFinish {
   WriterRelationSchema input_schema = 2;
   WriterRelationSchema output_schema = 3;
   repeated WriterAggregateCall final_aggregates = 4;
-  WriterGroupedUnpivot grouped_unpivot = 5;
+  reserved 5;
+  reserved "grouped_unpivot";
   FinishCountMode count_mode = 6;
   optional uint32 writer_results_input = 7;
   reserved 8, 9;
   reserved "logical_summary_input", "logical_summary";
   repeated SummaryFinishInput summaries = 10;
+  repeated WriterStatisticsTarget statistics_targets = 11;
 }
 message SummaryFinishInput {
   SummaryKind kind = 1;
   optional uint32 input = 2;
   SummaryColumns columns = 3;
 }
-message WriterGroupedUnpivot {
-  repeated uint32 statistics_target_ordinals = 1;
-  optional uint32 grouping_input_value_id = 2;
-  optional uint32 grouping_output_value_id = 3;
-  optional uint32 passthrough_output_value_id = 4;
-  optional uint32 value_output_id = 5;
-  repeated uint32 literal_output_ids = 6;
-  repeated WriterGroupedUnpivotMapping mappings = 7;
-  uint64 max_output_rows = 8;
-  uint64 max_output_bytes = 9;
-}
-message WriterGroupedUnpivotMapping {
+message WriterStatisticsTarget {
   uint32 write_target_ordinal = 1;
-  optional uint32 input_value_id = 2;
-  repeated UnpivotConstant constants = 3;
+  repeated uint32 final_output_value_ids = 2; // Manifest order.
 }
 message FragmentSink {
   oneof kind {
@@ -1185,51 +1150,25 @@ enum ResultValueDomain {
   RESULT_VALUE_DOMAIN_PLAIN = 0;
   RESULT_VALUE_DOMAIN_JSON = 1;
   RESULT_VALUE_DOMAIN_VARIANT = 2;
-  RESULT_VALUE_DOMAIN_HLL = 3;
-  RESULT_VALUE_DOMAIN_BITMAP = 4;
+  reserved 3, 4;
+  reserved "RESULT_VALUE_DOMAIN_HLL", "RESULT_VALUE_DOMAIN_BITMAP";
   RESULT_VALUE_DOMAIN_OBJECT = 5;
   RESULT_VALUE_DOMAIN_PERCENTILE = 6;
-}
-message PlanAnnotation {
-  AnnotationSubject subject = 1;
-  string key = 2;
-  string value = 3;
-}
-// A global Plan subject is invalid in this local package and has no branch.
-message AnnotationSubject {
-  oneof kind {
-    uint32 fragment_id = 1;
-    FragmentNodeSubject node = 2;
-    FragmentValueSubject value = 3;
-  }
-}
-message FragmentNodeSubject {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-}
-message FragmentValueSubject {
-  optional uint32 fragment_id = 1;
-  optional uint32 value_id = 2;
+  RESULT_VALUE_DOMAIN_HYPER_LOG_LOG = 7;
+  RESULT_VALUE_DOMAIN_Q_DIGEST_BIGINT = 8;
+  RESULT_VALUE_DOMAIN_Q_DIGEST_REAL = 9;
+  RESULT_VALUE_DOMAIN_Q_DIGEST_DOUBLE = 10;
+  RESULT_VALUE_DOMAIN_T_DIGEST = 11;
+  RESULT_VALUE_DOMAIN_SET_DIGEST = 12;
+  RESULT_VALUE_DOMAIN_COLOR = 13;
 }
 
 message FragmentCuts {
   repeated InboundFragmentCut inbound = 1;
   repeated OutboundFragmentCut outbound = 2;
   repeated RuntimeFilter runtime_filters = 3;
-  // This fragment's slice of the plan-global runtime-filter binding
-  // numbering, one entry per local endpoint in numbering order. A package
-  // cannot recompute it: the numbering depends on every other fragment.
-  repeated RuntimeFilterBindingCut runtime_filter_bindings = 4;
-}
-// One local runtime-filter endpoint and its plan-global binding identity. The
-// index is into that filter's own producers or consumers.
-message RuntimeFilterBindingCut {
-  optional uint32 binding_id = 1;
-  optional uint32 runtime_filter_id = 2;
-  oneof role {
-    uint32 producer_index = 3;
-    uint32 consumer_index = 4;
-  }
+  reserved 4;
+  reserved "runtime_filter_bindings";
 }
 enum EdgeKind {
   EDGE_KIND_UNSPECIFIED = 0;
@@ -1343,26 +1282,16 @@ message OutboundFragmentCut {
   optional CteDeliveryMode cte_delivery_mode = 17;
 }
 
-// Runtime-filter remote endpoints are immutable contract facts, not remote
-// execution graphs. The local decoder validates local obligations and cuts.
+// Each endpoint carries its binding ID. Only local endpoints are defined here.
+// The producer is absent where the filter is only consumed.
 message RuntimeFilter {
   optional uint32 id = 1;
-  RuntimeFilterKind kind = 2;
+  reserved 2, 4, 5, 6, 7, 8, 9, 11;
+  reserved "kind", "lifecycle", "reduction", "availability_coverage", "terminal_coverage",
+      "equality_witnesses", "producers", "policy";
   RuntimeFilterDomain domain = 3;
-  RuntimeFilterLifecycle lifecycle = 4;
-  RuntimeFilterReduction reduction = 5;
-  RuntimeFilterCoverage availability_coverage = 6;
-  RuntimeFilterCoverage terminal_coverage = 7;
-  repeated RuntimeFilterEqualityWitness equality_witnesses = 8;
-  repeated RuntimeFilterProducer producers = 9;
   repeated RuntimeFilterConsumer consumers = 10;
-  RuntimeFilterPolicy policy = 11;
-}
-enum RuntimeFilterKind {
-  RUNTIME_FILTER_KIND_UNSPECIFIED = 0;
-  RUNTIME_FILTER_KIND_BLOOM = 1;
-  RUNTIME_FILTER_KIND_MIN_MAX = 2;
-  RUNTIME_FILTER_KIND_IN_LIST = 3;
+  RuntimeFilterProducer producer = 12;
 }
 enum RuntimeFilterNullSemantics {
   RUNTIME_FILTER_NULL_SEMANTICS_UNSPECIFIED = 0;
@@ -1389,47 +1318,6 @@ message RuntimeFilterOrderKey {
   SortDirection direction = 2;
   NullOrdering null_ordering = 3;
 }
-enum RuntimeFilterContributionKind {
-  RUNTIME_FILTER_CONTRIBUTION_KIND_UNSPECIFIED = 0;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_VALUE_DOMAIN_DELTA = 1;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_FINAL_DOMAIN_SHARD = 2;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_ORDERED_BOUND_UPDATE = 3;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_FINAL_ORDERED_HULL_SHARD = 4;
-  RUNTIME_FILTER_CONTRIBUTION_KIND_PRODUCER_CLOSED = 5;
-}
-enum RuntimeFilterLifecycle {
-  RUNTIME_FILTER_LIFECYCLE_UNSPECIFIED = 0;
-  RUNTIME_FILTER_LIFECYCLE_COMPLETE_ONCE = 1;
-  RUNTIME_FILTER_LIFECYCLE_MONOTONIC_UPDATES = 2;
-}
-enum RuntimeFilterReduction {
-  RUNTIME_FILTER_REDUCTION_UNSPECIFIED = 0;
-  RUNTIME_FILTER_REDUCTION_SET_UNION = 1;
-  RUNTIME_FILTER_REDUCTION_TIGHTEN_ORDERED_BOUND = 2;
-  RUNTIME_FILTER_REDUCTION_UNION_ORDERED_HULL = 3;
-}
-enum RuntimeFilterCompletion {
-  RUNTIME_FILTER_COMPLETION_UNSPECIFIED = 0;
-  RUNTIME_FILTER_COMPLETION_PRODUCER_CLOSED = 1;
-  RUNTIME_FILTER_COMPLETION_FENCED_COMMITTED_DOMAIN = 2;
-}
-message RuntimeFilterCoverage {
-  repeated RuntimeFilterCoverageNode nodes = 1;
-  optional uint32 root_index = 2;
-}
-message RuntimeFilterCoverageNode {
-  oneof kind {
-    uint32 witness_id = 1;
-    CoverageChildren all_of = 2;
-    CoverageChildren any_of = 3;
-  }
-}
-// Indices are strictly increasing and precede the containing parent node.
-message CoverageChildren { repeated uint32 node_indices = 1; }
-message RuntimeFilterProducerProgress {
-  repeated uint32 build_edge_ids = 1;
-  repeated uint32 non_build_edge_ids = 2;
-}
 message RuntimeFilterApplyPoint {
   oneof kind {
     uint32 node_input_ordinal = 1;
@@ -1439,11 +1327,13 @@ message RuntimeFilterApplyPoint {
 }
 message RuntimeFilterProducerTarget {
   oneof kind {
-    uint32 join_build_equality_id = 1;
     RuntimeFilterAggregateTopNKey aggregate_topn_key = 2;
     uint32 content_demand_ordinal = 3;
     novarocks.physical_control_v2.Empty join_build_presence = 4;
+    uint32 join_build_key_ordinal = 5;
   }
+  reserved 1;
+  reserved "join_build_equality_id";
 }
 message RuntimeFilterAggregateTopNKey {
   uint32 group_key_ordinal = 1;
@@ -1478,84 +1368,22 @@ message RuntimeFilterConsumerActivation {
 }
 message RuntimeFilterConsumerTarget {
   oneof kind {
-    uint32 join_probe_equality_id = 1;
-    RuntimeFilterScanField scan_field = 2;
-    RuntimeFilterAggregateTopNScanField aggregate_topn_scan_field = 3;
-    RuntimeFilterContentDemandScanField content_demand_scan_field = 4;
-    uint32 required_scope_scan_witness_id = 5;
+    novarocks.physical_control_v2.Empty aggregate_topn_scan = 6;
+    novarocks.physical_control_v2.Empty content_demand_scan = 7;
+    novarocks.physical_control_v2.Empty required_scope_scan = 8;
+    novarocks.physical_control_v2.Empty join_probe_key = 9;
+    novarocks.physical_control_v2.Empty join_key_scan = 10;
   }
-}
-message RuntimeFilterScanField {
-  optional uint32 equality_id = 1;
-  repeated RuntimeFilterLineageStep lineage = 2;
-}
-message RuntimeFilterAggregateTopNScanField {
-  optional uint32 producer_witness_id = 1;
-  repeated RuntimeFilterLineageStep lineage = 2;
-}
-message RuntimeFilterContentDemandScanField {
-  optional uint32 producer_witness_id = 1;
-  repeated RuntimeFilterLineageStep lineage = 2;
-}
-message RuntimeFilterLineageStep {
-  oneof kind {
-    FragmentInputLineage filter_pass_through = 1;
-    FragmentInputLineage sort_pass_through = 2;
-    ProjectIdentityLineage project_identity = 3;
-    JoinEqualityLineage join_equality = 4;
-    FragmentInputLineage join_output_pass_through = 5;
-    AggregateGroupKeyLineage aggregate_group_key = 6;
-    UnionAllBranchLineage union_all_branch = 7;
-    ExchangeMappingLineage exchange_mapping = 8;
-  }
-}
-message FragmentInputLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 input_ordinal = 3;
-}
-message ProjectIdentityLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 output_ordinal = 3;
-}
-message JoinEqualityLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 key_ordinal = 3;
-  JoinSide source_side = 4;
-  JoinSide target_side = 5;
-}
-message AggregateGroupKeyLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 group_key_ordinal = 3;
-}
-message UnionAllBranchLineage {
-  optional uint32 fragment_id = 1;
-  optional uint32 node_id = 2;
-  uint32 input_ordinal = 3;
-  uint32 output_ordinal = 4;
-}
-message ExchangeMappingLineage {
-  optional uint32 edge_id = 1;
-  uint32 mapping_ordinal = 2;
-}
-message RuntimeFilterEqualityWitness {
-  optional uint32 id = 1;
-  optional uint32 fragment_id = 2;
-  optional uint32 join_node_id = 3;
-  uint32 key_ordinal = 4;
-  JoinSide domain_side = 5;
+  reserved 1, 2, 3, 4, 5;
+  reserved "join_probe_equality_id", "scan_field", "aggregate_topn_scan_field", "content_demand_scan_field", "required_scope_scan_witness_id";
 }
 message RuntimeFilterProducer {
-  optional uint32 witness_id = 1;
   RuntimeFilterEndpoint endpoint = 2;
   RuntimeFilterApplyPoint apply_point = 3;
-  repeated RuntimeFilterContributionKind contribution_kinds = 4;
-  RuntimeFilterCompletion completion = 5;
-  RuntimeFilterProducerProgress progress = 6;
+  reserved 1, 4, 5, 6;
+  reserved "witness_id", "contribution_kinds", "completion", "progress";
   RuntimeFilterProducerTarget target = 7;
+  optional uint32 binding_id = 8;
 }
 message RuntimeFilterEndpoint {
   optional uint32 fragment_id = 1;
@@ -1568,16 +1396,10 @@ message RuntimeFilterConsumer {
   repeated RuntimeFilterArtifactCapability capabilities = 3;
   RuntimeFilterConsumerActivation activation = 4;
   RuntimeFilterConsumerTarget target = 5;
+  optional uint32 binding_id = 6;
 }
-message RuntimeFilterPolicy {
-  uint64 max_contribution_bytes = 1;
-  uint64 max_artifact_bytes = 2;
-  uint64 deadline_ms = 3;
-  uint32 max_retries = 4;
-}
-
-// Complete public provider input paired with one actual physical scan node.
-// Provider-private canonicalization authenticates this whole input separately;
+// Complete public connector input paired with one actual physical scan node.
+// Connector-private canonicalization authenticates this whole input separately;
 // opaque payload bytes never stand in for these public facts.
 message FrozenReadScan {
   optional uint32 node_id = 1;
@@ -1586,7 +1408,7 @@ message FrozenReadScan {
   ConnectorReadPublicFacts public_facts = 4;
 }
 message ConnectorReadRecipe {
-  optional uint32 provider_binding_id = 1;
+  optional uint32 connector_binding_id = 1;
   ConnectorRelationKind kind = 2;
   optional uint32 table_payload_id = 3;
   optional uint32 view_payload_id = 4;
@@ -1595,14 +1417,31 @@ message ConnectorReadRecipe {
 }
 message ConnectorScanFacts {
   repeated StaticScanAssignment assignments = 1;
-  ScanTupleDomain enforced_predicate = 2;
-  ScanTupleDomain unenforced_predicate = 3;
+  reserved 2, 3;
+  reserved "enforced_predicate", "unenforced_predicate";
+  ScanPredicate enforced = 9;
+  ScanPredicate unenforced = 10;
   optional uint32 remaining_connector_expression_id = 4;
   repeated StaticScanDynamicFilter dynamic_filters = 5;
   reserved 6, 7;
   reserved "max_batch_rows", "max_batch_bytes";
   reserved 8;
   reserved "work_source";
+}
+// Only the full variant carries the endpoint values of this side.
+// The other variants describe bindings only, never proof of any value.
+message ScanPredicate {
+  oneof kind {
+    novarocks.physical_control_v2.Empty all = 1;
+    novarocks.physical_control_v2.Empty none = 2;
+    ScanColumnBindings columns = 3;
+    ScanTupleDomain full = 4;
+  }
+}
+message ScanColumnBindings { repeated ScanColumnBinding entries = 1; }
+message ScanColumnBinding {
+  uint32 column_ordinal = 1;
+  novarocks.connector_read.ValueType value_type = 2;
 }
 message StaticScanAssignment {
   string variable = 1;
@@ -1630,14 +1469,14 @@ message ConnectorReadPublicFacts {
   ConnectorReadStaticFacts source = 1;
   optional string metadata_kind = 2;
   // Retired single-schema and root-label execution authors. Complete value
-  // meaning and provider source facts occupy distinct mandatory namespaces.
+  // meaning and connector source facts occupy distinct mandatory namespaces.
   reserved 3, 4;
   reserved "schema_id", "logical_types";
   // Distinct execution and source owners; neither reference substitutes for the other.
   optional uint32 execution_schema_id = 5;
   optional uint32 source_schema_id = 6;
 }
-// A shape is an ordered metadata-free SchemaDefinition, with provider names
+// A shape is an ordered metadata-free SchemaDefinition, with connector names
 // and physical structure. It is never a declaration of execution semantics.
 message PublicSourceSchemaFactsDefinition {
   optional uint32 id = 1;
@@ -1655,7 +1494,7 @@ message PublicSourceFieldFactsDefinition {
   repeated novarocks.arrow_type.ArrowFieldMetadataEntry attributes = 4;
 }
 message SourceInitialDefault {
-  // Provider-authored canonical JSON; the generic contract does not derive it
+  // Connector-authored canonical JSON; the generic contract does not derive it
   // by interpreting an arbitrary metadata key or supply an absent default.
   optional string json = 1;
 }
@@ -1667,7 +1506,7 @@ message ConnectorReadStaticFacts {
   ConnectorReadArtifactCoverage artifact_coverage = 4;
   bytes coverage_evidence = 5;
 }
-// This existing provider public evidence remains distinct from the retired
+// This existing connector public evidence remains distinct from the retired
 // physical-plan sealed artifact placeholder graph.
 message ConnectorReadArtifactCoverage {
   oneof kind {
@@ -1684,7 +1523,7 @@ message ConnectorReadProperties {
   ConnectorReadDistribution distribution = 1;
   repeated ConnectorReadOrderingKey ordering = 2;
 }
-// The provider's existing distribution vocabulary has its own algorithms and
+// The connector's existing distribution vocabulary has its own algorithms and
 // bucket proof domain. It is not an engine exchange Distribution.
 message ConnectorReadDistribution {
   oneof kind {
@@ -1730,8 +1569,8 @@ message ConnectorReadOrderingKey {
   NullOrdering null_ordering = 3;
 }
 
-// Flat form of the existing provider residual-expression algebra. Names here
-// are provider public ConnectorFunctionName, never engine function resolution.
+// Flat form of the existing connector residual-expression algebra. Names here
+// are connector public ConnectorFunctionName, never engine function resolution.
 // IDs are a package-wide namespace separate from engine ExpressionDefinition.
 message ConnectorExpressionDefinition {
   uint32 id = 1;
@@ -1763,18 +1602,18 @@ message ConnectorCallExpression {
 
 message FrozenWriteLayoutRecipe {
   optional uint32 node_id = 1;
-  optional uint32 provider_binding_id = 2;
+  optional uint32 connector_binding_id = 2;
   optional uint32 recipe_payload_id = 3;
   // Concatenated 32-byte field tokens, in the node's key input order.
   bytes input_field_tokens = 4;
 }
 message FrozenWriterRecipe {
   optional uint32 node_id = 1;
-  optional uint32 provider_binding_id = 2;
+  optional uint32 connector_binding_id = 2;
   optional uint32 handle_payload_id = 3;
   ConnectorWriteInputShape input = 4;
 }
-// All five existing provider roles retain ordered, exact Arrow Field references.
+// All five existing connector roles retain ordered, exact Arrow Field references.
 // No coarse comparable type, packed role guess or runtime writer is encoded.
 // Writer schema depth/aggregate-byte bounds belong to its existing owner; the
 // decoder must not apply the read owner's unrelated per-type node-count gate.

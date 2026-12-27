@@ -21,21 +21,15 @@ use super::*;
 use novarocks_functions::PreparedScalarKernel;
 
 impl<K> Frame<K> {
-    pub(super) fn attach_ordered_null(
+    pub(super) fn attach_ordered_null<R>(
         &mut self,
         child: Child,
         rejects_null: bool,
         batch_rows: usize,
-        work: &mut Work<'_, '_, impl Sized>,
+        work: &mut Work<'_, '_, R>,
     ) -> Result<(), KernelFailure> {
-        let mut rows = Vec::new();
-        rows.try_reserve_exact(child.ordinals.len())
-            .map_err(|_| KernelFailure::ResourceExhausted)?;
-        for &parent in &child.ordinals {
-            rows.push(self.rows[parent]);
-            work.step()?;
-        }
-        let selection = Selection::try_sparse_observed(batch_rows, &rows, || work.step())?;
+        let rows = self.rows.select(&child.ordinals, work)?;
+        let selection = rows.selection(batch_rows, || work.step())?;
         let value = child.value.into_value_mapped(selection, work)?;
         if let Value::Mapped(value) = value.uncontinued()
             && value.len() != selection.len()
@@ -44,8 +38,9 @@ impl<K> Frame<K> {
         }
         let mut errors = value.errors().iter().peekable();
         self.remaining.clear();
-        let mut apply = |ordinal: usize, is_null: bool| {
-            let parent = child.ordinals[ordinal];
+        let control = work.control;
+        let mut apply = |ordinal: usize, is_null: bool, work: &mut Work<'_, '_, R>| {
+            let parent = child.ordinals.at(ordinal);
             if errors
                 .peek()
                 .is_some_and(|error| error.selected_ordinal() == ordinal)
@@ -56,18 +51,18 @@ impl<K> Frame<K> {
                 self.errors
                     .insert(parent, error.with_selected_ordinal(parent));
             } else if !is_null {
-                self.remaining.push(parent);
+                self.remaining.keep(parent, work)?;
             }
             Ok::<_, KernelFailure>(())
         };
         if !rejects_null {
             for ordinal in 0..selection.len() {
-                apply(ordinal, false)?;
+                apply(ordinal, false, work)?;
                 work.step()?;
             }
         } else if let Value::Mapped(value) = value.uncontinued() {
             for ordinal in 0..selection.len() {
-                apply(ordinal, value.is_null(ordinal, work)?)?;
+                apply(ordinal, value.is_null(ordinal, work)?, work)?;
                 work.step()?;
             }
         } else {
@@ -75,8 +70,8 @@ impl<K> Frame<K> {
             visit_selected_nulls(
                 value.argument()?,
                 selection,
-                work.control,
-                |ordinal, _, is_null| apply(ordinal, is_null),
+                control,
+                |ordinal, _, is_null| apply(ordinal, is_null, work),
             )?;
         }
         if self.remaining.is_empty() {
@@ -121,7 +116,7 @@ impl<K: Ord + Clone> Frame<K> {
                 active_rows
                     .try_reserve_exact(self.remaining.len())
                     .map_err(|_| KernelFailure::ResourceExhausted)?;
-                for &ordinal in &self.remaining {
+                for ordinal in self.remaining.iter() {
                     active_rows.push(selection.row(ordinal).ok_or_else(|| {
                         internal("ordered argument row is outside its original selection")
                     })?);
@@ -144,7 +139,7 @@ impl<K: Ord + Clone> Frame<K> {
                         &child.ordinals,
                         &self.remaining,
                         selection,
-                        &active_rows,
+                        active,
                         work,
                     )?
                 };
@@ -167,7 +162,7 @@ impl<K: Ord + Clone> Frame<K> {
             }
             let (_, array, leaf_errors) = output.into_parts();
             for error in leaf_errors {
-                let parent = self.remaining[error.selected_ordinal()];
+                let parent = self.remaining.at(error.selected_ordinal());
                 self.errors
                     .insert(parent, error.with_selected_ordinal(parent));
                 work.step()?;
@@ -180,7 +175,7 @@ impl<K: Ord + Clone> Frame<K> {
                 indices.push(None);
                 work.step()?;
             }
-            for (compact, parent) in self.remaining.iter().copied().enumerate() {
+            for (compact, parent) in self.remaining.iter().enumerate() {
                 indices[parent] =
                     Some(u64::try_from(compact).map_err(|_| KernelFailure::ResourceExhausted)?);
                 work.step()?;
@@ -205,19 +200,19 @@ impl<K: Ord + Clone> Frame<K> {
     }
 }
 
-fn project_argument(
+pub(super) fn project_argument(
     value: OwnedValue,
-    previous_ordinals: &[usize],
-    active_ordinals: &[usize],
+    previous_ordinals: &Positions,
+    active_ordinals: &Positions,
     selection: Selection<'_>,
-    active_rows: &[usize],
+    active_rows: Selection<'_>,
     work: &mut Work<'_, '_, impl Sized>,
 ) -> Result<OwnedValue, KernelFailure> {
     match value {
         OwnedValue::Mapped(mut value) => {
             let positions = active_ordinals.iter().map(|parent| {
                 previous_ordinals
-                    .binary_search(parent)
+                    .binary_search(&parent)
                     .map_err(|_| internal("active ordered argument row was never evaluated"))
             });
             value.retain_successful_positions(positions, work)?;
@@ -239,7 +234,7 @@ fn project_argument(
             previous_rows
                 .try_reserve_exact(previous_ordinals.len())
                 .map_err(|_| KernelFailure::ResourceExhausted)?;
-            for &ordinal in previous_ordinals {
+            for ordinal in previous_ordinals.iter() {
                 previous_rows.push(selection.row(ordinal).ok_or_else(|| {
                     internal("ordered argument row is outside its original selection")
                 })?);
@@ -247,7 +242,7 @@ fn project_argument(
             }
             project_owned(
                 value,
-                &previous_rows,
+                &Positions::Sparse(previous_rows),
                 active_rows,
                 selection.batch_rows(),
                 work,

@@ -25,11 +25,7 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorTableObjectId};
-use novarocks_sql_parser::ast::{
-    Expr, FunctionCall, Ident, Literal, LiteralKind, ObjectName, Query, Select, SelectItem,
-    SetExpr, TypeName, Visit, WindowSpecification, walk_expr, walk_function_call, walk_object_name,
-    walk_query, walk_type_name,
-};
+use novarocks_sql_parser::ast::Query;
 
 use crate::binding::SqlTableBindingId;
 use crate::catalog::PlannerTableProvider;
@@ -40,7 +36,7 @@ use crate::optimizer::cascades_rules::mv_rewrite::{
 use crate::planner::logical::LogicalPlanNode;
 
 /// One syntactic relation in a particular immutable MV definition revision.
-/// This is not a query binding, provider read occurrence, or vector offset.
+/// This is not a query binding, connector read occurrence, or vector offset.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct SqlMvRelationOccurrenceId(u32);
 
@@ -111,7 +107,7 @@ impl SqlMvRewritePublicationInput {
         self
     }
 
-    /// Attach the statement's observation when the Provider proved that it
+    /// Attach the statement's observation when the Connector proved that it
     /// represents the same relation content as the publication input.
     pub fn with_equivalent_observed_revision(
         mut self,
@@ -198,8 +194,8 @@ impl SqlMvRewriteSelectionFacts {
     ) -> Result<Self, String> {
         use bytes::Bytes;
 
-        let provider = novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .map_err(|error| format!("construct test MV provider: {error}"))?;
+        let connector = novarocks_connector_types::ConnectorName::parse("iceberg")
+            .map_err(|error| format!("construct test MV connector: {error}"))?;
         let publication_inputs = publication_inputs
             .into_iter()
             .map(|(occurrence_id, table_fqn)| {
@@ -213,7 +209,7 @@ impl SqlMvRewriteSelectionFacts {
                     SqlMvRewritePublicationRelation::new(
                         table_fqn,
                         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                            provider.clone(),
+                            connector.clone(),
                             &object,
                             Some(101),
                         )
@@ -229,12 +225,12 @@ impl SqlMvRewriteSelectionFacts {
             definition_fingerprint,
             [11; 32],
             [12; 32],
-            Arc::from("test-provider-provenance"),
+            Arc::from("test-connector-provenance"),
             publication_inputs,
             SqlMvRewritePublicationRelation::new(
                 publication_target,
                 ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                    provider,
+                    connector,
                     &target_object,
                     Some(201),
                 )
@@ -260,7 +256,7 @@ impl SqlMvRewriteSelectionFacts {
             return Err("MV rewrite selection identity cannot be zero".to_string());
         }
         if publication_provenance.is_empty() {
-            return Err("MV rewrite selection has no provider provenance".to_string());
+            return Err("MV rewrite selection has no connector provenance".to_string());
         }
         if publication_inputs.is_empty() {
             return Err("MV rewrite selection must name every publication input".to_string());
@@ -314,11 +310,11 @@ impl SqlMvRewriteSelectionFacts {
 }
 use crate::planner::table::ScanSource;
 
-use super::{SqlCompileError, SqlFunctionCatalog, SqlStatisticsPlan, SqlStatisticsSnapshot};
+use super::{SqlFunctionCatalog, SqlStatisticsPlan, SqlStatisticsSnapshot};
 
 /// Immutable base-snapshot facts submitted by the application to an IMV
 /// rewrite snapshot builder.  This is deliberately a value-only boundary:
-/// it contains neither a provider table nor a request lifecycle capability.
+/// it contains neither a connector table nor a request lifecycle capability.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlImvBaseSnapshotFacts {
     occurrence_id: SqlMvRelationOccurrenceId,
@@ -373,7 +369,7 @@ impl SqlImvBaseSnapshotFacts {
 }
 
 /// Immutable target-column facts copied from the admitted target schema.
-/// Defaults and provider metadata are intentionally absent.
+/// Defaults and connector metadata are intentionally absent.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlImvTargetColumnsFacts {
     columns: Arc<[novarocks_catalog_types::schema::ColumnDef]>,
@@ -409,7 +405,6 @@ impl SqlImvTargetColumnsFacts {
 pub struct SqlImvRewriteSnapshotBuilder {
     target: novarocks_catalog_types::naming::TableIdentity,
     target_binding: SqlTableBindingId,
-    mv_id: i64,
     base_snapshots: Vec<SqlImvBaseSnapshotFacts>,
     target_columns: Option<SqlImvTargetColumnsFacts>,
     refresh_history: Option<SqlImvRefreshHistoryFacts>,
@@ -418,24 +413,19 @@ pub struct SqlImvRewriteSnapshotBuilder {
 }
 
 impl SqlImvRewriteSnapshotBuilder {
-    pub fn try_new(
+    pub fn new(
         target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,
-        mv_id: i64,
-    ) -> Result<Self, String> {
-        if mv_id < 0 {
-            return Err("IMV rewrite snapshot has an invalid MV identity".to_string());
-        }
-        Ok(Self {
+    ) -> Self {
+        Self {
             target,
             target_binding,
-            mv_id,
             base_snapshots: Vec::new(),
             target_columns: None,
             refresh_history: None,
             schema_contract: None,
             aggregate_execution: None,
-        })
+        }
     }
 
     pub fn add_base_snapshot(&mut self, base: SqlImvBaseSnapshotFacts) -> Result<(), String> {
@@ -459,10 +449,6 @@ impl SqlImvRewriteSnapshotBuilder {
 
     pub fn target_binding(&self) -> SqlTableBindingId {
         self.target_binding
-    }
-
-    pub fn mv_id(&self) -> i64 {
-        self.mv_id
     }
 
     pub fn base_count(&self) -> usize {
@@ -537,7 +523,6 @@ impl SqlImvRewriteSnapshotBuilder {
         let snapshot = SqlImvRewriteSnapshot::from_frozen_parts(
             self.target,
             self.target_binding,
-            self.mv_id,
             base_snapshots,
             history.previous_snapshot_ids,
             history.previous_table_object_ids,
@@ -760,7 +745,7 @@ impl SqlImvRefreshHistoryFacts {
 /// One base-table snapshot admitted for an incremental MV refresh.
 ///
 /// The compiler identifies a base by its canonical identity and never asks a
-/// connector for a newer snapshot.  The application converts its provider
+/// connector for a newer snapshot.  The application converts its connector
 /// lease into this value before calling the compiler.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvBaseSnapshot {
@@ -901,7 +886,7 @@ pub(crate) enum SqlImvAggregateStateRoleContract {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlImvAggregateStateColumnContract {
     pub(crate) column_name: String,
-    pub(crate) source_type: novarocks_connector_types::ProviderSourceType,
+    pub(crate) source_type: novarocks_connector_types::ConnectorSourceType,
     pub(crate) role: SqlImvAggregateStateRoleContract,
 }
 
@@ -909,10 +894,10 @@ impl SqlImvAggregateStateColumnContract {
     pub(crate) fn iceberg_primitive(
         &self,
     ) -> Option<novarocks_connector_types::IcebergSourcePrimitive> {
-        use novarocks_connector_types::{IcebergSourceTypeNode, ProviderSourceType};
+        use novarocks_connector_types::{ConnectorSourceType, IcebergSourceTypeNode};
 
         match &self.source_type {
-            ProviderSourceType::Iceberg(source) => match source.nodes() {
+            ConnectorSourceType::Iceberg(source) => match source.nodes() {
                 [IcebergSourceTypeNode::Primitive(primitive)] => Some(*primitive),
                 _ => None,
             },
@@ -923,9 +908,11 @@ impl SqlImvAggregateStateColumnContract {
 #[cfg(test)]
 pub(crate) fn test_iceberg_source_primitive(
     primitive: novarocks_connector_types::IcebergSourcePrimitive,
-) -> novarocks_connector_types::ProviderSourceType {
-    use novarocks_connector_types::{IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType};
-    ProviderSourceType::Iceberg(
+) -> novarocks_connector_types::ConnectorSourceType {
+    use novarocks_connector_types::{
+        ConnectorSourceType, IcebergSourceType, IcebergSourceTypeNode,
+    };
+    ConnectorSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(primitive)])
             .expect("a primitive is a complete Iceberg source type"),
     )
@@ -1031,7 +1018,7 @@ impl From<SqlImvExpressionKindFacts> for SqlImvExpressionKind {
 }
 
 /// A qualified base field recorded at MV creation.  Its identity is copied as
-/// strings and an id; it cannot be used to resolve a current provider table.
+/// strings and an id; it cannot be used to resolve a current connector table.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SqlImvQualifiedFieldFacts {
     inner: SqlImvQualifiedFieldLineage,
@@ -1269,7 +1256,7 @@ pub struct SqlImvAggregateStateColumnFacts {
 impl SqlImvAggregateStateColumnFacts {
     pub fn try_new(
         column_name: String,
-        source_type: novarocks_connector_types::ProviderSourceType,
+        source_type: novarocks_connector_types::ConnectorSourceType,
         role: SqlImvAggregateStateRoleFacts,
     ) -> Result<Self, String> {
         if column_name.trim().is_empty() {
@@ -1705,11 +1692,6 @@ pub(crate) struct SqlImvRewriteSnapshot {
     /// target-locator scan produced by the rewrite carries this token, so
     /// preparation cannot silently reacquire a newer target generation.
     pub(crate) target_binding: SqlTableBindingId,
-    #[allow(
-        dead_code,
-        reason = "Retained for staged SQL planner migration consumers and test helpers."
-    )]
-    pub(crate) mv_id: i64,
     pub(crate) base_snapshots: Arc<[SqlImvBaseSnapshot]>,
     pub(crate) previous_snapshot_ids: BTreeMap<SqlMvRelationOccurrenceId, i64>,
     #[allow(
@@ -1736,14 +1718,9 @@ pub(crate) struct SqlImvRewriteSnapshot {
 }
 
 impl SqlImvRewriteSnapshot {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "The constructor validates each frozen field against occurrence identity before publishing the snapshot; a bundle would obscure those cross-field checks."
-    )]
     pub(crate) fn from_frozen_parts(
         target: novarocks_catalog_types::naming::TableIdentity,
         target_binding: SqlTableBindingId,
-        mv_id: i64,
         base_snapshots: Arc<[SqlImvBaseSnapshot]>,
         previous_snapshot_ids: BTreeMap<SqlMvRelationOccurrenceId, i64>,
         previous_table_object_ids: BTreeMap<SqlMvRelationOccurrenceId, ConnectorTableObjectId>,
@@ -1801,7 +1778,6 @@ impl SqlImvRewriteSnapshot {
         Ok(Self {
             target,
             target_binding,
-            mv_id,
             base_snapshots,
             previous_snapshot_ids,
             previous_table_object_ids,
@@ -1877,7 +1853,6 @@ pub(crate) fn test_incremental_snapshot() -> Arc<SqlImvRewriteSnapshot> {
         SqlImvRewriteSnapshot::from_frozen_parts(
             target,
             test_target_binding(),
-            1,
             Arc::from(vec![SqlImvBaseSnapshot {
                 occurrence_id: SqlMvRelationOccurrenceId::new(7),
                 table: base,
@@ -2197,7 +2172,7 @@ pub(crate) fn test_aggregate_snapshot(
     Arc::new(snapshot)
 }
 
-/// SQL-owned join fixture for rewrite rules. It has no persistence, provider,
+/// SQL-owned join fixture for rewrite rules. It has no persistence, connector,
 /// or application-context dependency.
 #[cfg(test)]
 pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> {
@@ -2417,7 +2392,6 @@ pub(crate) fn test_join_snapshot(aggregate: bool) -> Arc<SqlImvRewriteSnapshot> 
         SqlImvRewriteSnapshot::from_frozen_parts(
             novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv"),
             test_target_binding(),
-            42,
             Arc::from(vec![
                 SqlImvBaseSnapshot {
                     occurrence_id: SqlMvRelationOccurrenceId::new(7),
@@ -2603,16 +2577,12 @@ pub(crate) fn test_region_join_snapshot() -> Arc<SqlImvRewriteSnapshot> {
     Arc::new(snapshot)
 }
 
-/// The maximum number of successfully prepared candidates considered by one
-/// statement. Failed or stale definitions do not consume this budget.
-pub(crate) const MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES: usize = 16;
-
 /// An optional-rewrite failure recorded by the SQL kernel. The application
 /// owns logging policy and may render these diagnostics without handing the
 /// compiler an ambient logger.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct SqlMvRewriteDiagnostic {
-    pub(crate) mv_id: Option<i64>,
+    pub(crate) identity: super::MvIdentity,
     pub(crate) message: String,
 }
 
@@ -2644,7 +2614,7 @@ impl SqlMvRewriteBaseTableFacts {
         }
     }
 
-    /// The original provider proved that an exact earlier input and the
+    /// The original connector proved that an exact earlier input and the
     /// statement's exact source revision differ by a replace-only chain.
     pub fn resolved_replace_only(
         current: ConnectorExactSemanticRevision,
@@ -2734,7 +2704,7 @@ impl SqlMvRewriteSourceOccurrenceFacts {
 /// receipts remain a separate query-owned proof, never persisted in this value.
 #[derive(Clone, Debug)]
 pub struct SqlMvRewriteDefinitionFacts {
-    mv_id: i64,
+    identity: super::MvIdentity,
     definition_revision: [u8; 32],
     select_query: Query,
     resolution: SqlMvDefinitionResolutionContext,
@@ -2751,13 +2721,12 @@ pub struct SqlMvRewriteDefinitionFacts {
 struct PublicMvOutputMapping {
     name: String,
     target_ordinals: Box<[usize]>,
-    definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
     requested_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
 }
 
 impl SqlMvRewriteDefinitionFacts {
     pub fn try_new(
-        mv_id: i64,
+        identity: super::MvIdentity,
         definition_revision: [u8; 32],
         select_query: Query,
         resolution: SqlMvDefinitionResolutionContext,
@@ -2765,10 +2734,7 @@ impl SqlMvRewriteDefinitionFacts {
         target: Option<novarocks_catalog_types::naming::TableIdentity>,
         sources: Vec<SqlMvRewriteSourceOccurrenceFacts>,
     ) -> Result<Self, String> {
-        if mv_id < 0
-            || definition_revision == [0; 32]
-            || storage_engine.trim().is_empty()
-            || sources.is_empty()
+        if definition_revision == [0; 32] || storage_engine.trim().is_empty() || sources.is_empty()
         {
             return Err("MV rewrite definition facts are incomplete".to_string());
         }
@@ -2787,7 +2753,7 @@ impl SqlMvRewriteDefinitionFacts {
             return Err("MV rewrite target identity is incomplete".to_string());
         }
         Ok(Self {
-            mv_id,
+            identity,
             definition_revision,
             select_query,
             resolution,
@@ -2840,7 +2806,7 @@ impl SqlMvRewriteDefinitionFacts {
     }
 
     /// Install the independently materialized SQL scan for this publication.
-    /// The application retains the corresponding exact Provider binding.
+    /// The application retains the corresponding exact Connector binding.
     pub fn with_frozen_target(
         mut self,
         target: crate::catalog::ResolvedAnalyzerTable,
@@ -2881,7 +2847,6 @@ impl SqlMvRewriteDefinitionFacts {
         mut self,
         name: String,
         storage_names: &[String],
-        definition_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
         requested_relations: Vec<novarocks_catalog_types::naming::TableIdentity>,
     ) -> Result<Self, String> {
         let target = self
@@ -2893,7 +2858,6 @@ impl SqlMvRewriteDefinitionFacts {
         self.public_output_mapping = Some(PublicMvOutputMapping {
             name,
             target_ordinals,
-            definition_relations,
             requested_relations,
         });
         Ok(self)
@@ -2918,837 +2882,17 @@ impl SqlMvRewriteDefinitionFacts {
         self
     }
 
-    pub(super) fn completion_retained_bytes(&self) -> Result<u64, SqlCompileError> {
-        let mut bytes = CompletionRetainedBytes::default();
-        bytes.add(std::mem::size_of::<Self>());
-        bytes.add_query(&self.select_query);
-        bytes.add(self.resolution.default_catalog.capacity());
-        bytes.add(self.resolution.default_namespace.capacity());
-        bytes.add(self.storage_engine.capacity());
-        if let Some(target) = &self.target {
-            bytes.add_table_identity(target);
-        }
-        bytes.add_vec_capacity::<SqlMvRewriteSourceOccurrenceFacts>(self.sources.capacity());
-        for source in &self.sources {
-            bytes.add_table_identity(&source.table);
-            bytes.add(source.qualifier_at_binding.capacity());
-            if let Some(revision) = &source.published_revision {
-                bytes.add_revision(revision);
-            }
-            if let Some(revision) = &source.observed_state.replace_only_from {
-                bytes.add_revision(revision);
-            }
-            match &source.observed_state.state {
-                SqlMvRewriteBaseTableFactsState::Resolved(revision) => bytes.add_revision(revision),
-                SqlMvRewriteBaseTableFactsState::Unavailable(message) => {
-                    bytes.add(message.capacity())
-                }
-            }
-        }
-        if let Some(selection) = &self.selection {
-            bytes.add(selection.publication_provenance.len());
-            bytes.add_vec_capacity::<SqlMvRewritePublicationInput>(
-                selection.publication_inputs.capacity(),
-            );
-            for input in &selection.publication_inputs {
-                bytes.add(input.relation.table_fqn.capacity());
-                bytes.add_revision(&input.relation.revision);
-                if let Some(revision) = &input.equivalent_observed_revision {
-                    bytes.add_revision(revision);
-                }
-            }
-            bytes.add(selection.publication_target.table_fqn.capacity());
-            bytes.add_revision(&selection.publication_target.revision);
-        }
-        if let Some(message) = &self.selection_unavailable {
-            bytes.add(message.capacity());
-        }
-        if let Some(target) = &self.target_scan {
-            bytes.add(
-                target
-                    .completion_retained_bytes()
-                    .and_then(|size| usize::try_from(size).ok())
-                    .ok_or(SqlCompileError::ResourceExhausted)?,
-            );
-        }
-        if let Some(mapping) = &self.public_output_mapping {
-            bytes.add(mapping.name.capacity());
-            bytes.add(
-                mapping
-                    .target_ordinals
-                    .len()
-                    .saturating_mul(std::mem::size_of::<usize>()),
-            );
-            bytes.add_vec_capacity::<novarocks_catalog_types::naming::TableIdentity>(
-                mapping.definition_relations.capacity(),
-            );
-            bytes.add_vec_capacity::<novarocks_catalog_types::naming::TableIdentity>(
-                mapping.requested_relations.capacity(),
-            );
-            for relation in mapping
-                .definition_relations
-                .iter()
-                .chain(&mapping.requested_relations)
-            {
-                bytes.add_table_identity(relation);
-            }
-        }
-        bytes.finish()
+    pub fn identity(&self) -> &super::MvIdentity {
+        &self.identity
     }
 
-    pub(super) const fn completion_mv_id(&self) -> i64 {
-        self.mv_id
-    }
-
-    pub(super) fn completion_base_table_refs(&self) -> Vec<String> {
-        if let Some(mapping) = &self.public_output_mapping {
-            return mapping
-                .requested_relations
-                .iter()
-                .map(novarocks_catalog_types::naming::TableIdentity::fqn)
-                .collect();
-        }
-        self.sources
-            .iter()
-            .map(|source| source.table.fqn())
-            .collect()
-    }
-
-    pub(super) fn completion_query_semantics_supported(&self) -> bool {
-        // This is the existing default replay policy, not inferred durable
-        // metadata. Visible unsupported hints make this optional candidate
-        // ineligible before completion requests any of its catalog relations.
-        crate::sql_mode::validate_persisted_query_semantics(
-            &self.select_query,
-            &crate::sql_mode::SqlSemanticSettings::default(),
-        )
-        .is_ok()
-    }
-
-    pub(super) fn completion_catalog_relations(
+    pub(super) fn completion_base_table_refs(
         &self,
-    ) -> Vec<novarocks_catalog_types::naming::TableIdentity> {
+    ) -> Vec<&novarocks_catalog_types::naming::TableIdentity> {
         if let Some(mapping) = &self.public_output_mapping {
-            return mapping.definition_relations.clone();
+            return mapping.requested_relations.iter().collect();
         }
-        self.sources
-            .iter()
-            .map(|source| source.table.clone())
-            .collect()
-    }
-}
-
-/// A checked, conservative memory ledger for parser-owned AST values. Each
-/// visited semantic node is charged its inline representation and every
-/// owned string is charged by capacity, so deeply nested or sparsely named
-/// queries cannot evade the completion budget.
-#[derive(Default)]
-struct CompletionRetainedBytes {
-    bytes: u64,
-    overflowed: bool,
-}
-
-impl CompletionRetainedBytes {
-    fn add_table_identity(&mut self, table: &novarocks_catalog_types::naming::TableIdentity) {
-        self.add(table.catalog.capacity());
-        self.add(table.namespace.capacity());
-        self.add(table.table.capacity());
-    }
-
-    fn add_revision(&mut self, revision: &ConnectorExactSemanticRevision) {
-        for fact in [revision.object_identity(), revision.data_version()] {
-            self.add(fact.provider().as_str().len());
-            self.add(fact.format().len());
-            self.add(fact.value().len());
-        }
-    }
-
-    fn add(&mut self, bytes: usize) {
-        if self.overflowed {
-            return;
-        }
-        let Some(bytes) = u64::try_from(bytes).ok() else {
-            self.overflowed = true;
-            return;
-        };
-        let Some(total) = self.bytes.checked_add(bytes) else {
-            self.overflowed = true;
-            return;
-        };
-        self.bytes = total;
-    }
-
-    fn add_vec_capacity<T>(&mut self, capacity: usize) {
-        self.add(capacity.saturating_mul(std::mem::size_of::<T>()));
-    }
-
-    fn add_query(&mut self, query: &Query) {
-        self.visit_query(query);
-    }
-
-    fn add_query_containers(&mut self, query: &Query) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::FunctionSpecification>(
-            query.functions.capacity(),
-        );
-        self.add_vec_capacity::<novarocks_sql_parser::ast::SessionProperty>(
-            query.session_properties.capacity(),
-        );
-        for property in &query.session_properties {
-            self.add_vec_capacity::<Ident>(property.name.parts.capacity());
-        }
-        self.add_order_by_containers(&query.modifiers.order_by);
-        if let Some(with) = &query.with {
-            self.add_vec_capacity::<novarocks_sql_parser::ast::Cte>(with.ctes.capacity());
-            for cte in &with.ctes {
-                if let Some(columns) = &cte.columns {
-                    self.add_vec_capacity::<Ident>(columns.capacity());
-                }
-            }
-        }
-        self.add_set_expr_containers(&query.body);
-    }
-
-    #[recursive::recursive]
-    fn add_set_expr_containers(&mut self, set_expr: &SetExpr) {
-        self.add(std::mem::size_of::<SetExpr>());
-        match set_expr {
-            SetExpr::Select(select) => self.add_select_containers(select),
-            SetExpr::Values(values) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::Values>());
-                self.add_vec_capacity::<Expr>(values.rows.capacity());
-            }
-            SetExpr::Query(_) | SetExpr::Table(_) => {}
-            SetExpr::SetOperation(operation) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::SetOperation>());
-                self.add_vec_capacity::<SetExpr>(operation.inputs.capacity());
-                if let Some(corresponding) = &operation.corresponding {
-                    self.add_vec_capacity::<Ident>(corresponding.columns.capacity());
-                }
-                for input in &operation.inputs {
-                    self.add_set_expr_containers(input);
-                }
-            }
-        }
-    }
-
-    fn add_select_containers(&mut self, select: &Select) {
-        self.add_order_by_containers(&select.modifiers.order_by);
-        self.add(std::mem::size_of::<Select>());
-        self.add_vec_capacity::<SelectItem>(select.projection.capacity());
-        for item in &select.projection {
-            match item {
-                SelectItem::SingleColumn(_) => {
-                    self.add(std::mem::size_of::<novarocks_sql_parser::ast::SingleColumn>())
-                }
-                SelectItem::AllColumns(columns) => {
-                    self.add(std::mem::size_of::<novarocks_sql_parser::ast::AllColumns>());
-                    self.add_vec_capacity::<Ident>(columns.aliases.capacity());
-                }
-            }
-        }
-        self.add_vec_capacity::<novarocks_sql_parser::ast::WindowDefinition>(
-            select.windows.capacity(),
-        );
-        for window in &select.windows {
-            self.add_window_spec_containers(&window.specification);
-        }
-    }
-
-    fn add_order_by_containers(&mut self, order_by: &Option<novarocks_sql_parser::ast::OrderBy>) {
-        if let Some(order_by) = order_by {
-            self.add_vec_capacity::<novarocks_sql_parser::ast::SortItem>(order_by.items.capacity());
-        }
-    }
-
-    fn add_window_spec_containers(&mut self, window: &WindowSpecification) {
-        self.add_vec_capacity::<Expr>(window.partition_by.capacity());
-        self.add_order_by_containers(&window.order_by);
-        if let Some(frame) = &window.window_frame {
-            self.add_vec_capacity::<novarocks_sql_parser::ast::MeasureDefinition>(
-                frame.measures.capacity(),
-            );
-            self.add_vec_capacity::<novarocks_sql_parser::ast::SubsetDefinition>(
-                frame.subsets.capacity(),
-            );
-            self.add_vec_capacity::<novarocks_sql_parser::ast::VariableDefinition>(
-                frame.variable_definitions.capacity(),
-            );
-        }
-    }
-
-    fn add_window_containers(&mut self, window: &novarocks_sql_parser::ast::Window) {
-        if let novarocks_sql_parser::ast::Window::Specification(specification) = window {
-            self.add(std::mem::size_of::<WindowSpecification>());
-            self.add_window_spec_containers(specification);
-        }
-    }
-
-    fn finish(self) -> Result<u64, SqlCompileError> {
-        if self.overflowed {
-            return Err(SqlCompileError::InvalidRequest(
-                "materialized-view completion fact memory accounting overflowed".to_string(),
-            ));
-        }
-        Ok(self.bytes)
-    }
-}
-
-impl Visit for CompletionRetainedBytes {
-    fn visit_subset_definition(&mut self, subset: &novarocks_sql_parser::ast::SubsetDefinition) {
-        self.add_vec_capacity::<Ident>(subset.identifiers.capacity());
-        novarocks_sql_parser::ast::walk_subset_definition(self, subset);
-    }
-
-    fn visit_pattern_integer(&mut self, value: &novarocks_sql_parser::ast::PatternInteger) {
-        self.add(value.lexeme.capacity());
-        novarocks_sql_parser::ast::walk_pattern_integer(self, value);
-    }
-
-    fn visit_row_pattern(&mut self, pattern: &novarocks_sql_parser::ast::RowPattern) {
-        use novarocks_sql_parser::ast::RowPattern;
-        match pattern {
-            RowPattern::Alternation { patterns, .. }
-            | RowPattern::Concatenation { patterns, .. }
-            | RowPattern::Permutation { patterns, .. } => {
-                self.add_vec_capacity::<RowPattern>(patterns.capacity())
-            }
-            RowPattern::Excluded { .. } | RowPattern::Quantified { .. } => {
-                self.add(std::mem::size_of::<RowPattern>())
-            }
-            RowPattern::Variable { .. } | RowPattern::Empty { .. } | RowPattern::Anchor { .. } => {}
-        }
-        novarocks_sql_parser::ast::walk_row_pattern(self, pattern);
-    }
-
-    fn visit_function_specification(
-        &mut self,
-        function: &novarocks_sql_parser::ast::FunctionSpecification,
-    ) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::FunctionParameter>(
-            function.parameters.capacity(),
-        );
-        self.add_vec_capacity::<novarocks_sql_parser::ast::RoutineCharacteristic>(
-            function.characteristics.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_function_specification(self, function);
-    }
-
-    fn visit_routine_characteristic(
-        &mut self,
-        characteristic: &novarocks_sql_parser::ast::RoutineCharacteristic,
-    ) {
-        use novarocks_sql_parser::ast::RoutineCharacteristic;
-        match characteristic {
-            RoutineCharacteristic::Comment { comment, .. } => self.add(comment.capacity()),
-            RoutineCharacteristic::Properties { properties, .. } => {
-                self.add_vec_capacity::<novarocks_sql_parser::ast::RoutineProperty>(
-                    properties.capacity(),
-                );
-            }
-            _ => {}
-        }
-        novarocks_sql_parser::ast::walk_routine_characteristic(self, characteristic);
-    }
-
-    fn visit_routine_body(&mut self, body: &novarocks_sql_parser::ast::RoutineBody) {
-        if let novarocks_sql_parser::ast::RoutineBody::External { definition, .. } = body {
-            self.add(definition.capacity());
-        }
-        novarocks_sql_parser::ast::walk_routine_body(self, body);
-    }
-
-    fn visit_variable_declaration(
-        &mut self,
-        declaration: &novarocks_sql_parser::ast::VariableDeclaration,
-    ) {
-        self.add_vec_capacity::<Ident>(declaration.names.capacity());
-        novarocks_sql_parser::ast::walk_variable_declaration(self, declaration);
-    }
-
-    fn visit_else_clause(&mut self, clause: &novarocks_sql_parser::ast::ElseClause) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::ControlStatement>(
-            clause.statements.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_else_clause(self, clause);
-    }
-
-    fn visit_else_if_clause(&mut self, clause: &novarocks_sql_parser::ast::ElseIfClause) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::ControlStatement>(
-            clause.statements.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_else_if_clause(self, clause);
-    }
-
-    fn visit_case_statement_when_clause(
-        &mut self,
-        clause: &novarocks_sql_parser::ast::CaseStatementWhenClause,
-    ) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::ControlStatement>(
-            clause.statements.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_case_statement_when_clause(self, clause);
-    }
-
-    fn visit_control_statement(&mut self, statement: &novarocks_sql_parser::ast::ControlStatement) {
-        use novarocks_sql_parser::ast::{ControlStatement, VariableDeclaration};
-        let statements = match statement {
-            ControlStatement::Case(node) => {
-                self.add_vec_capacity::<novarocks_sql_parser::ast::CaseStatementWhenClause>(
-                    node.when_clauses.capacity(),
-                );
-                None
-            }
-            ControlStatement::If(node) => {
-                self.add_vec_capacity::<novarocks_sql_parser::ast::ElseIfClause>(
-                    node.else_if_clauses.capacity(),
-                );
-                Some(&node.statements)
-            }
-            ControlStatement::Compound(node) => {
-                self.add_vec_capacity::<VariableDeclaration>(node.variable_declarations.capacity());
-                Some(&node.statements)
-            }
-            ControlStatement::Loop(node) => Some(&node.statements),
-            ControlStatement::While(node) => Some(&node.statements),
-            ControlStatement::Repeat(node) => Some(&node.statements),
-            ControlStatement::Return(_)
-            | ControlStatement::Assignment(_)
-            | ControlStatement::Iterate(_)
-            | ControlStatement::Leave(_)
-            | ControlStatement::VariableDeclaration(_) => None,
-        };
-        if let Some(statements) = statements {
-            self.add_vec_capacity::<ControlStatement>(statements.capacity());
-        }
-        novarocks_sql_parser::ast::walk_control_statement(self, statement);
-    }
-
-    fn visit_json_path_string(&mut self, path: &novarocks_sql_parser::ast::JsonPathString) {
-        self.add(path.value.capacity());
-    }
-    fn visit_json_path_invocation(&mut self, node: &novarocks_sql_parser::ast::JsonPathInvocation) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonPathParameter>(
-            node.path_parameters.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_json_path_invocation(self, node);
-    }
-    fn visit_json_object(&mut self, node: &novarocks_sql_parser::ast::JsonObject) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonObjectMember>(
-            node.members.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_json_object(self, node);
-    }
-    fn visit_json_array(&mut self, node: &novarocks_sql_parser::ast::JsonArray) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonArrayElement>(
-            node.elements.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_json_array(self, node);
-    }
-    fn visit_json_table(&mut self, node: &novarocks_sql_parser::ast::JsonTable) {
-        self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonTable>());
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableColumn>(
-            node.columns.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_json_table(self, node);
-    }
-    fn visit_json_table_nested_columns(
-        &mut self,
-        node: &novarocks_sql_parser::ast::JsonTableNestedColumns,
-    ) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableColumn>(
-            node.columns.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_json_table_nested_columns(self, node);
-    }
-    fn visit_json_table_plan_siblings(
-        &mut self,
-        node: &novarocks_sql_parser::ast::JsonTablePlanSiblings,
-    ) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::JsonTableSpecificPlan>(
-            node.siblings.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_json_table_plan_siblings(self, node);
-    }
-
-    fn visit_json_table_plan_parent_child(
-        &mut self,
-        node: &novarocks_sql_parser::ast::JsonTablePlanParentChild,
-    ) {
-        self.add(std::mem::size_of::<
-            novarocks_sql_parser::ast::JsonTableSpecificPlan,
-        >());
-        novarocks_sql_parser::ast::walk_json_table_plan_parent_child(self, node);
-    }
-
-    #[recursive::recursive]
-    fn visit_query(&mut self, query: &Query) {
-        self.add(std::mem::size_of::<Query>());
-        self.add_query_containers(query);
-        walk_query(self, query);
-    }
-
-    #[recursive::recursive]
-    fn visit_expr(&mut self, expression: &Expr) {
-        self.add(std::mem::size_of::<Expr>());
-        match expression {
-            Expr::JsonConstructor(_) => self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::JsonConstructor,
-            >()),
-            Expr::JsonExists(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonExists>())
-            }
-            Expr::JsonValue(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonValue>())
-            }
-            Expr::JsonQuery(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonQuery>())
-            }
-            Expr::JsonSerialize(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonSerialize>())
-            }
-            Expr::JsonObject(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonObject>())
-            }
-            Expr::JsonArray(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::JsonArray>())
-            }
-
-            Expr::Dereference(_) => self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::DereferenceExpr,
-            >()),
-            Expr::Subscript(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::SubscriptExpr>())
-            }
-            Expr::ArrayWildcardSubscript(_) => self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::ArrayWildcardSubscriptExpr,
-            >()),
-            Expr::Logical(expression) => {
-                self.add_vec_capacity::<Expr>(expression.terms.capacity());
-            }
-            Expr::Predicated(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::PredicatedExpr>())
-            }
-            Expr::InList(expression) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::InListExpr>());
-                self.add_vec_capacity::<Expr>(expression.values.capacity());
-            }
-            Expr::SearchedCase(expression) => {
-                self.add(std::mem::size_of::<
-                    novarocks_sql_parser::ast::SearchedCaseExpr,
-                >());
-                self.add_vec_capacity::<novarocks_sql_parser::ast::WhenClause>(
-                    expression.when_clauses.capacity(),
-                );
-            }
-            Expr::SimpleCase(expression) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::SimpleCaseExpr>());
-                self.add_vec_capacity::<novarocks_sql_parser::ast::WhenClause>(
-                    expression.when_clauses.capacity(),
-                );
-            }
-            Expr::AtLocal(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::AtLocal>()),
-            Expr::AtTimeZone(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::AtTimeZone>())
-            }
-            Expr::Trim(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::Trim>()),
-            Expr::Overlay(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::Overlay>()),
-            Expr::IntervalValueExpression(_) => self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::IntervalValueExpression,
-            >()),
-            Expr::GroupingOperation(node) => {
-                self.add(std::mem::size_of::<
-                    novarocks_sql_parser::ast::GroupingOperation,
-                >());
-                self.add_vec_capacity::<Expr>(node.grouping_columns.capacity());
-            }
-            Expr::MethodCall(node) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::MethodCall>());
-                self.add_vec_capacity::<novarocks_sql_parser::ast::CallArgument>(
-                    node.arguments.capacity(),
-                );
-            }
-            Expr::StaticMethodCall(node) => {
-                self.add(std::mem::size_of::<
-                    novarocks_sql_parser::ast::StaticMethodCall,
-                >());
-                self.add_vec_capacity::<novarocks_sql_parser::ast::CallArgument>(
-                    node.arguments.capacity(),
-                );
-            }
-            Expr::CurrentCatalog(_)
-            | Expr::CurrentDate(_)
-            | Expr::CurrentPath(_)
-            | Expr::CurrentSchema(_)
-            | Expr::CurrentUser(_)
-            | Expr::CurrentTime(_)
-            | Expr::CurrentTimestamp(_)
-            | Expr::LocalTime(_)
-            | Expr::LocalTimestamp(_) => {}
-            Expr::Extract(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::ExtractExpr>())
-            }
-            Expr::If(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::IfExpr>()),
-            Expr::NullIf(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::NullIfExpr>())
-            }
-            Expr::Coalesce(node) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::CoalesceExpr>());
-                self.add_vec_capacity::<Expr>(node.operands.capacity());
-            }
-            Expr::Try(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::TryExpr>()),
-            Expr::Format(node) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::FormatExpr>());
-                self.add_vec_capacity::<Expr>(node.arguments.capacity());
-            }
-            Expr::Cast(_) => self.add(std::mem::size_of::<novarocks_sql_parser::ast::CastExpr>()),
-            Expr::Exists(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::ExistsExpr>())
-            }
-            Expr::Unique(_) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::UniqueExpr>())
-            }
-            Expr::WindowOperation(operation) => {
-                self.add(std::mem::size_of::<
-                    novarocks_sql_parser::ast::WindowOperation,
-                >());
-                self.add_window_containers(&operation.window);
-            }
-            Expr::Array(expression) => {
-                self.add_vec_capacity::<Expr>(expression.values.capacity());
-            }
-            Expr::Row(expression) => {
-                self.add_vec_capacity::<novarocks_sql_parser::ast::RowField>(
-                    expression.fields.capacity(),
-                );
-            }
-            Expr::Lambda(expression) => {
-                self.add(std::mem::size_of::<novarocks_sql_parser::ast::LambdaExpr>());
-                self.add_vec_capacity::<novarocks_sql_parser::ast::LambdaArgumentDeclaration>(
-                    expression.arguments.capacity(),
-                );
-            }
-            Expr::AllRows(_)
-            | Expr::Parameter(_)
-            | Expr::Identifier(_)
-            | Expr::Literal(_)
-            | Expr::FunctionCall(_)
-            | Expr::Unary(_)
-            | Expr::Binary(_)
-            | Expr::Subquery(_) => {}
-        }
-        walk_expr(self, expression);
-    }
-
-    fn visit_ident(&mut self, ident: &Ident) {
-        self.add(std::mem::size_of::<Ident>());
-        self.add(ident.value.capacity());
-    }
-
-    fn visit_object_name(&mut self, name: &ObjectName) {
-        self.add(std::mem::size_of::<ObjectName>());
-        self.add_vec_capacity::<Ident>(name.parts.capacity());
-        walk_object_name(self, name);
-    }
-
-    fn visit_type_name(&mut self, type_name: &TypeName) {
-        self.add(std::mem::size_of::<TypeName>());
-        walk_type_name(self, type_name);
-    }
-
-    fn visit_generic_data_type(&mut self, node: &novarocks_sql_parser::ast::GenericDataType) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::DataTypeParameter>(
-            node.arguments.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_generic_data_type(self, node);
-    }
-    fn visit_row_data_type(&mut self, node: &novarocks_sql_parser::ast::RowDataType) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::RowDataTypeField>(
-            node.fields.capacity(),
-        );
-        novarocks_sql_parser::ast::walk_row_data_type(self, node);
-    }
-    fn visit_date_time_data_type(&mut self, node: &novarocks_sql_parser::ast::DateTimeDataType) {
-        if node.precision.is_some() {
-            self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::DataTypeParameter,
-            >());
-        }
-        novarocks_sql_parser::ast::walk_date_time_data_type(self, node);
-    }
-    fn visit_numeric_parameter(&mut self, node: &novarocks_sql_parser::ast::NumericParameter) {
-        self.add(node.spelling.capacity());
-    }
-    fn visit_array_length(&mut self, node: &novarocks_sql_parser::ast::ArrayLength) {
-        self.add(node.spelling.capacity());
-    }
-    fn visit_simple_interval_qualifier(
-        &mut self,
-        node: &novarocks_sql_parser::ast::SimpleIntervalQualifier,
-    ) {
-        if node.precision.is_some() {
-            self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::DataTypeParameter,
-            >());
-        }
-        novarocks_sql_parser::ast::walk_simple_interval_qualifier(self, node);
-    }
-    fn visit_composite_interval_qualifier(
-        &mut self,
-        node: &novarocks_sql_parser::ast::CompositeIntervalQualifier,
-    ) {
-        if node.precision.is_some() {
-            self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::DataTypeParameter,
-            >());
-        }
-        novarocks_sql_parser::ast::walk_composite_interval_qualifier(self, node);
-    }
-    fn visit_interval_qualifier_field(
-        &mut self,
-        node: &novarocks_sql_parser::ast::IntervalQualifierField,
-    ) {
-        if matches!(
-            node,
-            novarocks_sql_parser::ast::IntervalQualifierField::Second {
-                fractional_precision: Some(_)
-            }
-        ) {
-            self.add(std::mem::size_of::<
-                novarocks_sql_parser::ast::DataTypeParameter,
-            >());
-        }
-        novarocks_sql_parser::ast::walk_interval_qualifier_field(self, node);
-    }
-
-    fn visit_literal(&mut self, literal: &Literal) {
-        self.add(std::mem::size_of::<Literal>());
-        match &literal.kind {
-            LiteralKind::Long {
-                spelling: value, ..
-            }
-            | LiteralKind::Decimal(value)
-            | LiteralKind::String(value) => self.add(value.capacity()),
-            LiteralKind::Binary(value) => self.add(value.capacity()),
-            LiteralKind::Generic(value) => {
-                self.add(value.type_name.capacity());
-                self.add(value.value.capacity());
-            }
-            LiteralKind::Interval(value) => self.add(value.value.capacity()),
-            LiteralKind::Null | LiteralKind::Boolean(_) | LiteralKind::Double(_) => {}
-        }
-        novarocks_sql_parser::ast::walk_literal(self, literal);
-    }
-
-    fn visit_function_call(&mut self, call: &FunctionCall) {
-        self.add(std::mem::size_of::<FunctionCall>());
-        self.add_vec_capacity::<novarocks_sql_parser::ast::CallArgument>(call.arguments.capacity());
-        self.add_order_by_containers(&call.order_by);
-        if let Some(window) = &call.window {
-            self.add_window_containers(window);
-        }
-        walk_function_call(self, call);
-    }
-
-    #[recursive::recursive]
-    fn visit_relation(&mut self, relation: &novarocks_sql_parser::ast::Relation) {
-        use novarocks_sql_parser::ast;
-        self.add(std::mem::size_of::<ast::Relation>());
-        match relation {
-            ast::Relation::Table(_) | ast::Relation::TableSubquery(_) => {}
-            ast::Relation::Aliased(node) => {
-                self.add(std::mem::size_of::<ast::AliasedRelation>());
-                if let Some(columns) = &node.column_names {
-                    self.add_vec_capacity::<Ident>(columns.capacity());
-                }
-            }
-            ast::Relation::Lateral(_) => self.add(std::mem::size_of::<ast::Lateral>()),
-            ast::Relation::Unnest(node) => {
-                self.add(std::mem::size_of::<ast::Unnest>());
-                self.add_vec_capacity::<Expr>(node.expressions.capacity());
-            }
-            ast::Relation::Join(node) => {
-                self.add(std::mem::size_of::<ast::Join>());
-                if let Some(ast::JoinCriteria::Using(using)) = &node.criteria {
-                    self.add_vec_capacity::<Ident>(using.columns.capacity());
-                }
-            }
-            ast::Relation::Sampled(_) => self.add(std::mem::size_of::<ast::SampledRelation>()),
-            ast::Relation::Pivot(node) => {
-                self.add(std::mem::size_of::<ast::Pivot>());
-                self.add_vec_capacity::<ast::PivotAggregation>(node.aggregations.capacity());
-                self.add_vec_capacity::<Expr>(node.pivot_columns.capacity());
-                self.add_vec_capacity::<ast::PivotValueGroup>(node.value_groups.capacity());
-            }
-            ast::Relation::Nearest(_) => self.add(std::mem::size_of::<ast::Nearest>()),
-            ast::Relation::TableFunction(node) => {
-                self.add(std::mem::size_of::<ast::TableFunctionInvocation>());
-                self.add_vec_capacity::<ast::TableFunctionArgument>(node.arguments.capacity());
-                self.add_vec_capacity::<Vec<ObjectName>>(node.copartitioning.capacity());
-                for group in &node.copartitioning {
-                    self.add_vec_capacity::<ObjectName>(group.capacity());
-                }
-            }
-            ast::Relation::JsonTable(_) => {}
-            ast::Relation::PatternRecognition(node) => {
-                self.add(std::mem::size_of::<ast::PatternRecognitionRelation>());
-                self.add_vec_capacity::<Expr>(node.partition_by.capacity());
-                self.add_order_by_containers(&node.order_by);
-                self.add_vec_capacity::<ast::MeasureDefinition>(node.measures.capacity());
-                self.add_vec_capacity::<ast::SubsetDefinition>(node.subsets.capacity());
-                self.add_vec_capacity::<ast::VariableDefinition>(
-                    node.variable_definitions.capacity(),
-                );
-            }
-        }
-        ast::walk_relation(self, relation);
-    }
-    fn visit_table(&mut self, table: &novarocks_sql_parser::ast::Table) {
-        self.add(std::mem::size_of::<novarocks_sql_parser::ast::Table>());
-        novarocks_sql_parser::ast::walk_table(self, table);
-    }
-    fn visit_table_subquery(&mut self, node: &novarocks_sql_parser::ast::TableSubquery) {
-        self.add(std::mem::size_of::<novarocks_sql_parser::ast::TableSubquery>());
-        novarocks_sql_parser::ast::walk_table_subquery(self, node);
-    }
-    fn visit_group_by(&mut self, group_by: &novarocks_sql_parser::ast::GroupBy) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::GroupingElement>(
-            group_by.elements.capacity(),
-        );
-        for element in &group_by.elements {
-            match element {
-                novarocks_sql_parser::ast::GroupingElement::Simple(simple) => {
-                    self.add_vec_capacity::<Expr>(simple.columns.capacity())
-                }
-                novarocks_sql_parser::ast::GroupingElement::Sets(sets) => {
-                    self.add_vec_capacity::<novarocks_sql_parser::ast::AstVec<Expr>>(
-                        sets.sets.capacity(),
-                    );
-                    for group in &sets.sets {
-                        self.add_vec_capacity::<Expr>(group.capacity());
-                    }
-                }
-                novarocks_sql_parser::ast::GroupingElement::Auto(_) => {}
-            }
-        }
-        novarocks_sql_parser::ast::walk_group_by(self, group_by);
-    }
-    fn visit_pivot_value_group(&mut self, node: &novarocks_sql_parser::ast::PivotValueGroup) {
-        self.add_vec_capacity::<Expr>(node.values.capacity());
-        novarocks_sql_parser::ast::walk_pivot_value_group(self, node);
-    }
-    fn visit_table_function_table_argument(
-        &mut self,
-        node: &novarocks_sql_parser::ast::TableFunctionTableArgument,
-    ) {
-        if let Some(partition) = &node.partition_by {
-            self.add_vec_capacity::<Expr>(partition.capacity());
-        }
-        self.add_order_by_containers(&node.order_by);
-        novarocks_sql_parser::ast::walk_table_function_table_argument(self, node);
-    }
-    fn visit_descriptor(&mut self, node: &novarocks_sql_parser::ast::Descriptor) {
-        self.add_vec_capacity::<novarocks_sql_parser::ast::DescriptorField>(node.fields.capacity());
-        novarocks_sql_parser::ast::walk_descriptor(self, node);
+        self.sources.iter().map(|source| &source.table).collect()
     }
 }
 
@@ -3812,20 +2956,42 @@ impl SqlMvRewriteAnalysis {
     }
 }
 
-pub(super) fn completion_statistics_tables(
-    analysis: &SqlMvRewriteAnalysis,
-) -> Vec<(String, crate::planner::table::TableDef)> {
-    analysis
-        .entries
-        .iter()
-        .filter_map(|entry| match entry {
-            SqlMvRewriteAnalysisEntry::Candidate(candidate) => Some((
-                candidate.target_database.clone(),
-                candidate.target_table.clone(),
-            )),
-            SqlMvRewriteAnalysisEntry::Diagnostic(_) | SqlMvRewriteAnalysisEntry::Ignored => None,
-        })
-        .collect()
+/// Keep the attachment set and the statistics round identical. Diagnostics
+/// survive even when another candidate has no eligible physical source.
+pub(super) fn completion_statistics_tables<'a>(
+    analysis: &mut SqlMvRewriteAnalysis,
+    enabled: bool,
+    scans: impl Iterator<Item = (&'a crate::planner::table::TableDef, bool)> + Clone,
+    control: &crate::compiler::SqlCompileControl,
+) -> Result<
+    Vec<(SqlTableBindingId, crate::planner::table::TableDef)>,
+    crate::compiler::SqlCompileError,
+> {
+    use crate::optimizer::cascades_rules::mv_rewrite::rule::{accepts_selection, accepts_shape};
+    let mut inputs = Vec::new();
+    for entry in &mut analysis.entries {
+        control.check()?;
+        let SqlMvRewriteAnalysisEntry::Candidate(candidate) = entry else {
+            continue;
+        };
+        let mut eligible = false;
+        if enabled && let Some(selection) = &candidate.selection {
+            for (table, may_aggregate) in scans.clone() {
+                control.check()?;
+                let crate::planner::table::ScanSource::Sql(source) = &table.source;
+                if accepts_shape(table, may_aggregate, &candidate.mv)
+                    && accepts_selection(source, selection)
+                {
+                    inputs.push((source.binding, candidate.target_table.clone()));
+                    eligible = true;
+                }
+            }
+        }
+        if !eligible {
+            *entry = SqlMvRewriteAnalysisEntry::Ignored;
+        }
+    }
+    Ok(inputs)
 }
 
 pub(super) struct SqlMvCandidateNormalization {
@@ -3834,7 +3000,7 @@ pub(super) struct SqlMvCandidateNormalization {
     pub(super) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
 }
 
-/// Prepare optional MV rewrite candidates from one immutable, repository-order
+/// Prepare optional MV rewrite candidates from one immutable, public-name ordered
 /// definition index. This is deliberately SQL-owned: application admission
 /// freezes definitions and base-table observations, while parse/analyze,
 /// descriptor construction and catalog materialization happen before the
@@ -3863,20 +3029,8 @@ pub(super) fn analyze_candidates(
 
     let mut entries = Vec::with_capacity(definitions.definitions().len());
     let mut candidate_factory = factory.clone();
-    let mut materialized_candidates = 0usize;
     for definition in definitions.definitions() {
         control.check()?;
-        if materialized_candidates >= MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES {
-            entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
-                SqlMvRewriteDiagnostic {
-                    mv_id: None,
-                    message: format!(
-                        "mv rewrite: candidate cap {MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES} reached, rest skipped"
-                    ),
-                },
-            ));
-            break;
-        }
         if definition.storage_engine != "iceberg"
             || !definition
                 .sources
@@ -3890,7 +3044,7 @@ pub(super) fn analyze_candidates(
         // the consumer before analyzing any optional candidate.
         if consumer_has_non_default_computation_semantics {
             entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(SqlMvRewriteDiagnostic {
-                mv_id: Some(definition.mv_id),
+                identity: definition.identity.clone(),
                 message: "mv rewrite: persisted definition is ineligible with non-default computation semantics".to_string(),
             }));
             continue;
@@ -3901,7 +3055,7 @@ pub(super) fn analyze_candidates(
         ) {
             entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
                 SqlMvRewriteDiagnostic {
-                    mv_id: Some(definition.mv_id),
+                    identity: definition.identity.clone(),
                     message: format!("mv rewrite: ineligible persisted definition: {error}"),
                 },
             ));
@@ -3910,7 +3064,7 @@ pub(super) fn analyze_candidates(
         let Some(_) = definition.selection.as_ref() else {
             entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
                 SqlMvRewriteDiagnostic {
-                    mv_id: Some(definition.mv_id),
+                    identity: definition.identity.clone(),
                     message: format!(
                         "mv rewrite: skipping frozen candidate without publication proof: {}",
                         definition
@@ -3933,7 +3087,6 @@ pub(super) fn analyze_candidates(
         ) {
             Ok(Some(candidate)) => {
                 candidate_factory = candidate.factory_after_analysis.clone();
-                materialized_candidates += 1;
                 entries.push(SqlMvRewriteAnalysisEntry::Candidate(candidate));
             }
             Ok(None) => entries.push(SqlMvRewriteAnalysisEntry::Ignored),
@@ -3944,7 +3097,7 @@ pub(super) fn analyze_candidates(
             ) => return Err(error),
             Err(error) => entries.push(SqlMvRewriteAnalysisEntry::Diagnostic(
                 SqlMvRewriteDiagnostic {
-                    mv_id: Some(definition.mv_id),
+                    identity: definition.identity.clone(),
                     message: format!("mv rewrite: skipping frozen candidate: {error}"),
                 },
             )),
@@ -4060,6 +3213,7 @@ fn build_candidate(
     };
     use std::{cell::RefCell, rc::Rc};
     let arena = Rc::new(RefCell::new(mv_scalars));
+    let factory = Rc::new(RefCell::new(returned));
     let mv_opt_expr = {
         let mut context = RewriteContext::for_query_with_settings(
             normalization.settings.clone(),
@@ -4069,9 +3223,13 @@ fn build_candidate(
         context.set_function_catalog(Arc::clone(functions));
         context.set_sealed_functions(Arc::clone(&normalization.sealed_functions));
         context.set_scalar_arena(Rc::clone(&arena));
+        context.set_column_ref_factory(Rc::clone(&factory));
         RewritePipeline::from_stages(vec![query_constant_fold_stage()])
             .rewrite(mv_opt_expr, &mut context)?
     };
+    let returned = Rc::try_unwrap(factory)
+        .expect("candidate normalization released its column factory")
+        .into_inner();
     let mut mv_scalars = Rc::try_unwrap(arena)
         .expect("candidate folding released its scalar arena")
         .into_inner();
@@ -4197,6 +3355,10 @@ struct DefinitionResolutionCatalog<'a> {
 }
 
 impl PlannerTableProvider for DefinitionResolutionCatalog<'_> {
+    fn view_owner(&self, owner: &str) -> Option<&novarocks_access_control::AccessSubject> {
+        self.inner.view_owner(owner)
+    }
+
     fn resolve_table_version_for_analysis(
         &self,
         catalog: Option<&str>,
@@ -4274,7 +3436,7 @@ impl crate::catalog::IcebergMetadataTableProvider for DefinitionResolutionCatalo
     ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
         self.inner
             .iceberg_metadata_provider()
-            .ok_or_else(|| "MV definition catalog has no metadata table provider".to_string())?
+            .ok_or_else(|| "MV definition catalog has no metadata table connector".to_string())?
             .get_iceberg_metadata_table(
                 Some(catalog.unwrap_or(self.default_catalog)),
                 database,
@@ -4324,8 +3486,7 @@ mod tests {
         SqlMvCandidateNormalization {
             settings: crate::optimizer::options::SessionOptimizerSettings::default(),
             decimal_overflow_policy: crate::sql_mode::SqlMode::default().decimal_overflow_policy(),
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installed![Text, Value, Aggregate],
         }
     }
 
@@ -4339,7 +3500,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4373,7 +3534,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Value].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -4385,161 +3546,6 @@ mod tests {
             catalog.resolutions.load(Ordering::Acquire),
             resolutions_before
         );
-    }
-
-    #[test]
-    fn completion_accounting_grows_on_twenty_thousand_real_set_operations() {
-        use novarocks_sql_parser::ast::{SetOperation, SetOperator, Values};
-        use novarocks_sql_parser::{SYNTHETIC, build};
-        use std::mem::size_of;
-        fn values(row_capacity: usize, rows_capacity: usize) -> SetExpr {
-            let mut row = Vec::with_capacity(row_capacity);
-            let expression = build::boolean(true);
-            row.push(novarocks_sql_parser::ast::RowField {
-                name: None,
-                span: expression.span(),
-                expression,
-            });
-            let mut rows = Vec::with_capacity(rows_capacity);
-            rows.push(Expr::Row(novarocks_sql_parser::ast::RowExpr {
-                fields: row.into(),
-                span: SYNTHETIC,
-            }));
-            SetExpr::Values(Values {
-                rows: rows.into(),
-                span: SYNTHETIC,
-            })
-        }
-        let mut definition = SqlMvRewriteDefinitionFacts::try_new(
-            1,
-            [11; 32],
-            build::query(values(1, 1)),
-            test_resolution(),
-            "iceberg".to_string(),
-            None,
-            vec![test_source(SqlMvRewriteBaseTableFacts::unavailable(
-                "not published".to_string(),
-            ))],
-        )
-        .unwrap();
-        // Freeze the unchanged definition metadata and original leaf separately.
-        // Every newly owned buffer below is measured from its actual capacity.
-        let baseline = definition.completion_retained_bytes().unwrap();
-        let original_body = std::mem::replace(
-            &mut definition.select_query.body,
-            novarocks_sql_parser::ast::AstBox::new(values(1, 1)),
-        );
-        let mut body = original_body.into_inner();
-        let mut added_buffer_bytes = 0_u64;
-        const DEPTH: usize = 20_000;
-        for index in 0..DEPTH {
-            let side = values(3 + index % 3, 2 + index % 2);
-            let SetExpr::Values(side_values) = &side else {
-                unreachable!()
-            };
-            let Expr::Row(row) = &side_values.rows[0] else {
-                unreachable!()
-            };
-            added_buffer_bytes += (side_values.rows.capacity() * size_of::<Expr>()
-                + row.fields.capacity() * size_of::<novarocks_sql_parser::ast::RowField>())
-                as u64;
-            let mut inputs = Vec::with_capacity(5 + index % 3);
-            inputs.push(body);
-            inputs.push(side);
-            added_buffer_bytes += (inputs.capacity() * size_of::<SetExpr>()) as u64;
-            body = SetExpr::SetOperation(SetOperation {
-                inputs: inputs.into(),
-                operator: if index % 2 == 0 {
-                    SetOperator::Union
-                } else {
-                    SetOperator::Intersect
-                },
-                distinct: true,
-                corresponding: None,
-                span: SYNTHETIC,
-            });
-        }
-        definition.select_query.body = novarocks_sql_parser::ast::AstBox::new(body);
-        // Each binary operation adds itself and one VALUES sibling. The sibling's
-        // boolean has no heap string and is visited once by the real AST walk.
-        let inline_per_layer = 2 * size_of::<SetExpr>()
-            + size_of::<SetOperation>()
-            + size_of::<Values>()
-            + 2 * size_of::<Expr>()
-            + size_of::<Literal>();
-        let expected = baseline + added_buffer_bytes + (DEPTH * inline_per_layer) as u64;
-        assert_eq!(definition.completion_retained_bytes().unwrap(), expected);
-        // Dropping the real graph also consumes the existing AstVec owning edge.
-        drop(definition);
-    }
-
-    #[test]
-    fn completion_accounting_charges_spare_ast_vector_capacity() {
-        const COMPLETION_LIMIT: usize = 32 * 1024 * 1024;
-        let mut query = test_query("select 1");
-        let item_size = std::mem::size_of::<novarocks_sql_parser::ast::SortItem>();
-        let capacity = COMPLETION_LIMIT / item_size + 1;
-        let SetExpr::Select(select) = query.body.as_mut() else {
-            panic!("SELECT")
-        };
-        let mut items = Vec::with_capacity(capacity);
-        items.push(novarocks_sql_parser::build::sort_item(
-            novarocks_sql_parser::build::number("1").unwrap(),
-            novarocks_sql_parser::ast::SortOrdering::Ascending,
-            novarocks_sql_parser::ast::NullOrdering::Undefined,
-        ));
-        select.modifiers.order_by = Some(novarocks_sql_parser::build::order_by(items).unwrap());
-        let definition = SqlMvRewriteDefinitionFacts::try_new(
-            1,
-            [11; 32],
-            query,
-            test_resolution(),
-            "iceberg".to_string(),
-            None,
-            vec![test_source(SqlMvRewriteBaseTableFacts::unavailable(
-                "not published".to_string(),
-            ))],
-        )
-        .unwrap();
-
-        assert!(definition.completion_retained_bytes().unwrap() > COMPLETION_LIMIT as u64);
-    }
-
-    #[test]
-    fn completion_accounting_charges_json_member_capacity() {
-        const LIMIT: usize = 32 * 1024 * 1024;
-        let mut query = test_query("SELECT 1");
-        let SetExpr::Select(select) = query.body.as_mut() else {
-            panic!("SELECT")
-        };
-        let capacity =
-            LIMIT / std::mem::size_of::<novarocks_sql_parser::ast::JsonObjectMember>() + 1;
-        select.projection[0] = novarocks_sql_parser::build::item(
-            Expr::JsonObject(novarocks_sql_parser::ast::AstBox::new(
-                novarocks_sql_parser::ast::JsonObject {
-                    members: Vec::with_capacity(capacity),
-                    null_on_null: true,
-                    unique_keys: false,
-                    returned_type: None,
-                    output_format: None,
-                    span: novarocks_sql_parser::SYNTHETIC,
-                },
-            )),
-            None,
-        );
-        let definition = SqlMvRewriteDefinitionFacts::try_new(
-            1,
-            [11; 32],
-            query,
-            test_resolution(),
-            "iceberg".to_string(),
-            None,
-            vec![test_source(SqlMvRewriteBaseTableFacts::unavailable(
-                "not published".to_string(),
-            ))],
-        )
-        .unwrap();
-        assert!(definition.completion_retained_bytes().unwrap() > LIMIT as u64);
     }
 
     struct CandidateCatalog {
@@ -4616,6 +3622,88 @@ mod tests {
         }
     }
 
+    #[test]
+    fn rewrite_definition_resolves_a_definer_through_the_candidate_catalog() {
+        use crate::catalog::{SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin};
+        struct Catalog {
+            view: SqlViewDefinition,
+            owner: novarocks_access_control::AccessSubject,
+            base: CandidateCatalog,
+        }
+        impl PlannerTableProvider for Catalog {
+            fn view_owner(&self, user: &str) -> Option<&novarocks_access_control::AccessSubject> {
+                (user == "etl").then_some(&self.owner)
+            }
+            fn resolve_view_for_analysis(
+                &self,
+                catalog: Option<&str>,
+                db: &str,
+                name: &str,
+            ) -> Result<Option<&SqlViewDefinition>, crate::analyze_error::AnalyzeError>
+            {
+                Ok((catalog == Some("iceberg") && db == "db" && name == "v").then_some(&self.view))
+            }
+            fn resolve_table_for_analysis(
+                &self,
+                catalog: Option<&str>,
+                db: &str,
+                name: &str,
+            ) -> Result<crate::catalog::ResolvedAnalyzerTable, String> {
+                self.base.resolve_table_for_analysis(catalog, db, name)
+            }
+        }
+        let inner = Catalog {
+            owner: novarocks_access_control::AccessSubject::new("etl", vec!["writers".into()])
+                .unwrap(),
+            base: CandidateCatalog::new(),
+            view: SqlViewDefinition {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
+                    owner: "etl".into(),
+                },
+                identity: novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "v"),
+                origin: SqlViewOrigin::Iceberg {
+                    uuid: [8; 16],
+                    version_id: 1,
+                },
+                dialect: SqlViewDialect::Trino,
+                version: "1".into(),
+                raw_sql: "SELECT k FROM base".into(),
+                default_catalog: "iceberg".into(),
+                default_database: "db".into(),
+                columns: [SqlViewColumn {
+                    name: "k".into(),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
+                        arrow::datatypes::DataType::Int64,
+                        false,
+                    ),
+                }]
+                .into(),
+            },
+        };
+        let catalog = DefinitionResolutionCatalog {
+            inner: &inner,
+            default_catalog: "iceberg",
+        };
+        let (_, _, mut factory, _) = crate::analyzer::analyze_mv_definition_with_factory(
+            &test_query("SELECT k FROM v"),
+            &catalog,
+            "db",
+            ColumnRefFactory::new(),
+            sql_catalog![Value],
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+        )
+        .unwrap()
+        .into_parts();
+        let reads = factory.access.take();
+        assert_eq!(reads.len(), 2);
+        assert_eq!(
+            reads[1].context.subject,
+            crate::compiler::CheckSubject::Explicit(inner.owner)
+        );
+        assert!(reads[1].context.delegated);
+    }
+
     fn candidate_index() -> MvRewriteDefinitionIndex {
         let selection = SqlMvRewriteSelectionFacts::try_new_for_target(
             [7; 16],
@@ -4644,7 +3732,10 @@ mod tests {
         };
         MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
-                1,
+                crate::compiler::MvIdentity::new(
+                    novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
+                    [1; 16],
+                ),
                 [11; 32],
                 test_query("select k from iceberg.db.base"),
                 test_resolution(),
@@ -4678,7 +3769,7 @@ mod tests {
             &query,
             catalog,
             "db",
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Value],
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
@@ -4699,7 +3790,7 @@ mod tests {
 
     fn test_revision(object: &str, snapshot: i64) -> ConnectorExactSemanticRevision {
         ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             &test_object_id(object),
             Some(snapshot),
         )
@@ -4733,7 +3824,10 @@ mod tests {
             })
             .collect();
         SqlMvRewriteDefinitionFacts::try_new(
-            1,
+            crate::compiler::MvIdentity::new(
+                novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
+                [1; 16],
+            ),
             [11; 32],
             test_query("select k from iceberg.db.base"),
             test_resolution(),
@@ -4942,7 +4036,7 @@ mod tests {
             Arc::make_mut(stored.target_scan.as_mut().unwrap()).columns = target_columns;
             for fold in [false, true] {
                 let control = crate::compiler::SqlCompileControl::unbounded();
-                let functions = crate::functions::test_function_catalog_snapshot();
+                let functions = sql_catalog![Text, Value, Aggregate].snapshot();
                 let policy = crate::constant::test_constant_policy();
                 let (resolved, ctes, mut factory) = crate::analyzer::analyze_with_function_catalog(
                     &test_query(query),
@@ -5034,7 +4128,64 @@ mod tests {
     }
 
     #[test]
+    fn calendar_candidate_returns_its_normalized_lexical_scope() {
+        use crate::optimizer::scalar::ScalarNode;
+        let catalog = CandidateCatalog::new();
+        let (query, factory) = main_candidate_query(&catalog);
+        let mut index = candidate_index();
+        index.definitions[0].select_query = test_query(
+            "SELECT k FROM iceberg.db.base WHERE year(CASE WHEN k > 0 THEN DATE '1995-01-01' ELSE DATE '1994-12-31' END) = 1995",
+        );
+        let functions = sql_catalog![Temporal, Conversion, Text, Numeric, Value].snapshot();
+        for disabled in [true, false] {
+            let mut normalization = test_candidate_normalization();
+            normalization.sealed_functions = installed![Temporal, Conversion, Text, Numeric, Value];
+            if disabled {
+                normalization
+                    .settings
+                    .disabled_rules
+                    .push("RewriteCalendarPreimage".into());
+            }
+            let analysis = analyze_candidates(
+                &index,
+                &catalog,
+                &query,
+                &factory,
+                &functions,
+                &normalization,
+                crate::constant::test_constant_policy(),
+                &crate::compiler::SqlCompileControl::unbounded(),
+                false,
+            )
+            .unwrap();
+            let [SqlMvRewriteAnalysisEntry::Candidate(candidate)] = analysis.entries.as_slice()
+            else {
+                panic!("expected a normalized candidate")
+            };
+            let [predicate] = candidate.mv.predicates.as_slice() else {
+                panic!("expected a single candidate predicate")
+            };
+            let predicate = candidate.mv_scalars.node(*predicate);
+            if disabled {
+                assert!(matches!(predicate, ScalarNode::FunctionCall { .. }));
+            } else {
+                let ScalarNode::Let { binding, .. } = predicate else {
+                    panic!("expected a single initialization for the CASE expression")
+                };
+                let next = candidate
+                    .factory_after_analysis
+                    .clone()
+                    .create_local_binding()
+                    .unwrap();
+                assert_ne!(*binding, next);
+            }
+        }
+    }
+
+    #[test]
     fn candidate_and_query_signed_integer_ranges_survive_fold_policy() {
+        let installation = installation![Value];
+
         use crate::compiler::{
             SqlAnalyzeRequest, SqlAuthoredScalarUnit, SqlCompiler, SqlFoldDependencyObserver,
             SqlPlannerTableSnapshot, SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
@@ -5130,9 +4281,8 @@ mod tests {
                     },
                     SqlPlanningEnvironment::Distributed,
                     &snapshot,
-                    crate::functions::builtin_sql_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    installation.metadata(),
+                    installation.clone(),
                     Some(&definitions),
                     crate::constant::test_constant_policy(),
                     control.clone(),
@@ -5243,7 +4393,7 @@ mod tests {
             &catalog,
             &definition,
             &ColumnRefFactory::new(),
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5263,7 +4413,7 @@ mod tests {
                 &catalog,
                 &definition,
                 &ColumnRefFactory::new(),
-                &crate::functions::test_function_catalog_snapshot(),
+                &sql_catalog![Identity].snapshot(),
                 &test_candidate_normalization(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
@@ -5277,7 +4427,10 @@ mod tests {
     fn sqlx1_mv_rewrite_definition_index_preserves_application_order() {
         let index = MvRewriteDefinitionIndex::try_new(vec![
             SqlMvRewriteDefinitionFacts::try_new(
-                7,
+                crate::compiler::MvIdentity::new(
+                    novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
+                    [7; 16],
+                ),
                 [11; 32],
                 test_query("select 1"),
                 test_resolution(),
@@ -5289,7 +4442,10 @@ mod tests {
             )
             .expect("valid first frozen definition"),
             SqlMvRewriteDefinitionFacts::try_new(
-                3,
+                crate::compiler::MvIdentity::new(
+                    novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
+                    [3; 16],
+                ),
                 [11; 32],
                 test_query("select 2"),
                 test_resolution(),
@@ -5307,15 +4463,10 @@ mod tests {
             index
                 .definitions()
                 .iter()
-                .map(|definition| definition.mv_id)
+                .map(|definition| definition.identity.view_uuid)
                 .collect::<Vec<_>>(),
-            vec![7, 3]
+            vec![[7; 16], [3; 16]]
         );
-    }
-
-    #[test]
-    fn sqlx2_mv_candidate_limit_is_sixteen_successes() {
-        assert_eq!(MAX_SUCCESSFUL_MV_REWRITE_CANDIDATES, 16);
     }
 
     #[test]
@@ -5324,7 +4475,7 @@ mod tests {
 
         let catalog = CandidateCatalog::new();
         let control = crate::compiler::SqlCompileControl::unbounded();
-        let functions = crate::functions::test_function_catalog_snapshot();
+        let functions = sql_catalog![Value].snapshot();
         let constant_policy = crate::constant::test_constant_policy();
         // This test gives both descriptors their original, unfolded query trees.
         let mut normalization = test_candidate_normalization();
@@ -5407,7 +4558,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             constant_policy,
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5466,7 +4617,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5499,6 +4650,53 @@ mod tests {
     }
 
     #[test]
+    fn one_bad_definition_does_not_truncate_the_eleven_remaining_candidates() {
+        let catalog = CandidateCatalog::new();
+        let (logical, factory) = main_candidate_query(&catalog);
+        let template = candidate_index().definitions()[0].clone();
+        let mut index = candidate_index();
+        index.definitions = (5..=16)
+            .map(|position| {
+                let mut item = template.clone();
+                item.identity.view_uuid = [position; 16];
+                if position == 5 {
+                    item.select_query = test_query("select missing_column from iceberg.db.base");
+                }
+                item
+            })
+            .collect();
+        let analysis = analyze_candidates(
+            &index,
+            &catalog,
+            &logical,
+            &factory,
+            &sql_catalog![Identity].snapshot(),
+            &test_candidate_normalization(),
+            crate::constant::test_constant_policy(),
+            &crate::compiler::SqlCompileControl::unbounded(),
+            false,
+        )
+        .unwrap();
+        let statistics = crate::planning::dml::DmlStatisticsSnapshot::from_evidence([
+            crate::planning::dml::DmlStatisticsEvidence::Missing {
+                binding: SqlTableBindingId::new_for_test(2),
+                label: "iceberg.db.mv_target".to_string(),
+                reason: "target statistics unavailable".to_string(),
+            },
+        ]);
+        let (prepared, _) = attach_candidate_statistics(
+            analysis,
+            &statistics,
+            &mut SqlStatisticsPlan::empty(),
+            factory,
+        )
+        .unwrap();
+        assert_eq!(prepared.diagnostics.len(), 1);
+        assert_eq!(prepared.diagnostics[0].identity.view_uuid, [5; 16]);
+        assert_eq!(prepared.candidates.len(), 11);
+    }
+
+    #[test]
     fn missing_publication_proof_is_diagnostic_and_never_materializes_a_candidate() {
         let catalog = CandidateCatalog::new();
         let (logical, factory) = main_candidate_query(&catalog);
@@ -5512,7 +4710,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5591,7 +4789,7 @@ mod tests {
             &catalog,
             &logical,
             &factory,
-            &crate::functions::test_function_catalog_snapshot(),
+            &sql_catalog![Identity].snapshot(),
             &test_candidate_normalization(),
             crate::constant::test_constant_policy(),
             &crate::compiler::SqlCompileControl::unbounded(),
@@ -5651,8 +4849,7 @@ mod tests {
         );
 
         let mut builder =
-            SqlImvRewriteSnapshotBuilder::try_new(target, SqlTableBindingId::new_for_test(1), 7)
-                .expect("valid sealed snapshot builder");
+            SqlImvRewriteSnapshotBuilder::new(target, SqlTableBindingId::new_for_test(1));
         builder
             .add_base_snapshot(
                 SqlImvBaseSnapshotFacts::try_new(
@@ -5687,9 +4884,7 @@ mod tests {
     fn sealed_snapshot_builder_accepts_complete_value_only_facts() {
         let target = novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "mv");
         let base = novarocks_catalog_types::naming::TableIdentity::new("iceberg", "db", "base");
-        let mut builder =
-            SqlImvRewriteSnapshotBuilder::try_new(target.clone(), test_target_binding(), 7)
-                .expect("builder");
+        let mut builder = SqlImvRewriteSnapshotBuilder::new(target.clone(), test_target_binding());
         builder
             .add_base_snapshot(
                 SqlImvBaseSnapshotFacts::try_new(

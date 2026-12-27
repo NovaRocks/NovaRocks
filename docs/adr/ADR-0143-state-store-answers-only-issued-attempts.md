@@ -2,9 +2,13 @@
 id: ADR-0143
 title: "StateStore answers only about attempts its own instance issued"
 domain: [provider-spi, frontend-durable-records]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
+superseded-by: ADR-0343
+partially-superseded-by:
+  - id: ADR-0338
+    scope: "FE scheduling and draining abandoned attempts. Provider attempt semantics remain in force."
+    link: "ADR-0338-verify-mv-rewrites-against-the-lake-without-frontend-storage.md"
 date: 2026-09-09
 provenance:
   - "discussion: 2026-09-09 StateStore commit-resolution scope and the attempt contract"

@@ -9,7 +9,7 @@ use novarocks_user_error::{
     ErrorCodeDescriptor, ErrorCodeId, ErrorCodeStatus, ErrorPhase, RetryClass, UserError,
 };
 
-use novarocks_sql::semantic::{CatalogSqlCommand, ObjectName, StatisticsSqlCommand};
+use novarocks_sql::semantic::{CatalogSqlCommand, StatisticsSqlCommand};
 use novarocks_sql::sql_mode::{self, SqlSemanticSettings};
 
 use super::{
@@ -21,6 +21,7 @@ use super::{
 };
 
 mod prepared;
+mod query_type;
 pub use prepared::{
     AdmittedTrinoStatement, TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource,
     admit_trino_statement_request, admit_trino_statement_request_in_namespace,
@@ -249,7 +250,7 @@ pub enum TrinoQueryAction {
     Read(ast::Query),
     Show(TrinoShowAction),
     Explain(ast::Query),
-    ExplainAnalyze(ast::Query),
+    ExplainAnalyze { query: ast::Query, verbose: bool },
 }
 
 #[derive(Debug)]
@@ -312,6 +313,7 @@ pub enum TrinoStatementPreparation {
     CommentTable(ast::TrinoComment),
     CommentColumn(ast::TrinoComment),
     TableExecute(ast::TrinoTableExecute),
+    MaterializedViewExecute(ast::TrinoMaterializedViewExecute),
     Analyze(ast::TrinoAnalyze),
     CreateBranch(ast::TrinoCreateBranch),
     DropBranch(ast::TrinoDropBranch),
@@ -319,15 +321,13 @@ pub enum TrinoStatementPreparation {
     ShowBranches(ast::TrinoShowBranches),
     Insert(ast::TrinoInsert),
     Delete(ast::TrinoDelete),
-    DeleteEntireBranch {
-        table: ObjectName,
-        branch: String,
-    },
     Update(ast::TrinoUpdate),
     Merge(ast::TrinoMerge),
     Call(ast::TrinoCall),
     KillQuery(Box<KillQueryCall>),
     CreateView(ast::TrinoCreateView),
+    SetViewAuthorization(ast::TrinoSetAuthorization),
+    SetMaterializedViewAuthorization(ast::TrinoSetAuthorization),
     DropView(ast::TrinoDropView),
     ShowCreateView(ast::TrinoShowCreate),
     ShowCreateMaterializedView(ast::TrinoShowCreate),
@@ -426,7 +426,7 @@ pub fn admit_persisted_definition_semantics(
     ))
 }
 
-/// Select an ordinary statement owner before any provider or session effects.
+/// Select an ordinary statement owner before any connector or session effects.
 /// Request dispatch uses `admit_trino_statement_request` to retain source and bindings.
 pub fn admit_trino_statement(
     source: &str,
@@ -473,9 +473,10 @@ fn select_trino_statement_owner(
             span,
         }),
         Statement::Explain(node) => return admit_trino_explain(source, node),
-        Statement::ExplainAnalyze(node) => Query(TrinoQueryAction::ExplainAnalyze(
-            admit_trino_explain_analyze(source, node)?,
-        )),
+        Statement::ExplainAnalyze(node) => Query(TrinoQueryAction::ExplainAnalyze {
+            verbose: node.verbose,
+            query: admit_trino_explain_analyze(source, node)?,
+        }),
         Statement::Commit(_) | Statement::Rollback(_) => {
             return Err(no_transaction_in_progress());
         }
@@ -588,17 +589,7 @@ fn select_trino_statement_owner(
                 super::dml_admission::admit_delete_predicate(source, predicate)
                     .map_err(QueryServiceError::from_user_error)?;
             }
-            if node.predicate.is_none()
-                && node.table.query_period.is_none()
-                && let Some(branch) = &node.table.branch
-            {
-                Prepare(Preparation::DeleteEntireBranch {
-                    table: lower_object_name(&node.table.name),
-                    branch: branch.value.clone(),
-                })
-            } else {
-                Prepare(Preparation::Delete(node))
-            }
+            Prepare(Preparation::Delete(node))
         }
         Statement::Update(node) => Prepare(Preparation::Update(node)),
         Statement::Merge(node) => Prepare(Preparation::Merge(node)),
@@ -657,8 +648,8 @@ fn select_trino_statement_owner(
             }
             Prepare(Preparation::RenameMaterializedView(node))
         }
-        Statement::MaterializedViewExecute(_) => {
-            return unsupported("ALTER MATERIALIZED VIEW EXECUTE");
+        Statement::MaterializedViewExecute(node) => {
+            Prepare(Preparation::MaterializedViewExecute(node))
         }
         Statement::ShowCreate(node) => match node.kind {
             ast::ShowCreateKind::Table => catalog(CatalogSqlCommand::ShowCreateTable {
@@ -695,6 +686,12 @@ fn select_trino_statement_owner(
         Statement::ShowGrants(_) => return unsupported("SHOW GRANTS"),
         Statement::ShowRoles(_) => return unsupported("SHOW ROLES"),
         Statement::ShowRoleGrants(_) => return unsupported("SHOW ROLE GRANTS"),
+        Statement::SetAuthorization(node) if node.owned_entity_kind == "VIEW" => {
+            Prepare(Preparation::SetViewAuthorization(node))
+        }
+        Statement::SetAuthorization(node) if node.owned_entity_kind == "MATERIALIZED VIEW" => {
+            Prepare(Preparation::SetMaterializedViewAuthorization(node))
+        }
         Statement::SetAuthorization(node) => {
             return Err(unsupported_statement(
                 source,
@@ -807,27 +804,9 @@ fn admit_trino_explain_analyze(
 }
 
 #[cfg(test)]
-mod retired_ddl_tests {
+mod tests {
     use super::*;
     use novarocks_sql_parser::parser::parse_statement;
-
-    #[test]
-    fn retired_statement_spelling_has_a_syntax_error() {
-        for source in [
-            "SHOW PROCESSLIST",
-            "SHOW FULL PROCESSLIST",
-            "CREATE TABLE IF NOT EXISTS ice.db.orders (id INT NOT NULL DEFAULT 7 COMMENT 'key') PRIMARY KEY(id) PARTITION BY day(id) DISTRIBUTED BY HASH(id) BUCKETS 4 COMMENT 'orders' PROPERTIES('format-version'='3')",
-            "CREATE TABLE ice.db.measures (id BIGINT SUM NOT NULL DEFAULT 7 COMMENT 'id') AGGREGATE KEY(id) DISTRIBUTED BY HASH(id) BUCKETS 4 COMMENT 'table' PROPERTIES('format-version'='3')",
-            "ALTER TABLE ice.db.orders ADD COLUMN address.zip INT DEFAULT 94107 AFTER address.city",
-        ] {
-            let error = parse_statement(source).unwrap_err().to_user_error(source);
-            assert_eq!(
-                error.code().as_str(),
-                "sql.parse.unexpected_token",
-                "{source}"
-            );
-        }
-    }
 
     #[test]
     fn current_catalog_add_column_and_show_commands_retain_their_owners() {
@@ -848,12 +827,6 @@ mod retired_ddl_tests {
         ));
         assert!(crate::statement_kind::StatementKind::ShowStats.is_row_kind());
     }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_sql_parser::parser::parse_statement;
 
     fn admit(source: &str) -> Result<TrinoStatementAction, QueryServiceError> {
         let statement = parse_statement(source).unwrap_or_else(|error| panic!("{source}: {error}"));
@@ -948,16 +921,18 @@ mod tests {
     }
 
     #[test]
-    fn only_the_unfiltered_explicit_branch_selects_whole_branch_delete() {
-        let TrinoStatementAction::Prepare(TrinoStatementPreparation::DeleteEntireBranch {
-            table,
-            branch,
-        }) = admit(r#"DELETE FROM lake."schema.with.dot".t @"Audit-Ref""#).unwrap()
+    fn delete_retains_target_until_policy_selection() {
+        let TrinoStatementAction::Prepare(TrinoStatementPreparation::Delete(node)) =
+            admit(r#"DELETE FROM lake."schema.with.dot".t @"Audit-Ref""#).unwrap()
         else {
-            panic!("expected whole-branch delete");
+            panic!("expected DELETE")
         };
-        assert_eq!(table.parts, ["lake", "schema.with.dot", "t"]);
-        assert_eq!(branch, "Audit-Ref");
+        assert_eq!(
+            lower_object_name(&node.table.name).parts,
+            ["lake", "schema.with.dot", "t"]
+        );
+        assert_eq!(node.table.branch.unwrap().value, "Audit-Ref");
+        assert!(node.predicate.is_none());
 
         for sql in [
             "DELETE FROM lake.db.t",
@@ -1004,8 +979,10 @@ mod tests {
             ));
         }
         let sql = "EXPLAIN ANALYZE VERBOSE WITH SESSION query_timeout = 1 + 1 SELECT 1";
-        let TrinoStatementAction::Query(TrinoQueryAction::ExplainAnalyze(query)) =
-            admit(sql).unwrap()
+        let TrinoStatementAction::Query(TrinoQueryAction::ExplainAnalyze {
+            query,
+            verbose: true,
+        }) = admit(sql).unwrap()
         else {
             panic!("EXPLAIN ANALYZE query");
         };
@@ -1291,14 +1268,10 @@ mod tests {
             let error = admit(&sql).unwrap_err();
             assert_eq!(error.user_error().unwrap().code(), ErrorCodeId::new(code));
         }
-        for procedure in ["rebuild", "rebuild(1)", "rebuild WHERE x > 1", "optimize"] {
-            let error =
-                admit(&format!("ALTER MATERIALIZED VIEW mv EXECUTE {procedure}")).unwrap_err();
-            assert_eq!(
-                error.user_error().unwrap().code(),
-                ErrorCodeId::new("sql.admit.unsupported_statement")
-            );
-        }
+        assert!(matches!(
+            admit("ALTER MATERIALIZED VIEW mv EXECUTE optimize").unwrap(),
+            TrinoStatementAction::Prepare(TrinoStatementPreparation::MaterializedViewExecute(_))
+        ));
         assert!(matches!(
             admit("ALTER MATERIALIZED VIEW mv SET PROPERTIES primary_key = ARRAY['v']").unwrap(),
             TrinoStatementAction::Prepare(

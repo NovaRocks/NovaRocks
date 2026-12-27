@@ -35,6 +35,7 @@ use crate::column_id::ColumnId;
 
 #[derive(Debug)]
 pub struct SqlPreparedDescription {
+    pub relation_access: Vec<super::AccessRecord>,
     /// Parameters are ordered by their original zero-based source ordinal.
     pub parameters: Vec<FunctionValueType>,
     /// The original visible fields, in output occurrence order.
@@ -96,6 +97,7 @@ impl SqlDescribedColumn {
                 }
             }
             ValueKind::Nominal(ValueLogicalType::Uuid) => 16,
+            ValueKind::Nominal(ValueLogicalType::Color) => 4,
             ValueKind::Temporal(TemporalType::Time(_)) => 8,
             ValueKind::Temporal(TemporalType::TimeWithTimeZone(precision)) => {
                 if precision.digits() <= 9 { 8 } else { 12 }
@@ -248,6 +250,7 @@ impl DescriptionAnalysis {
     pub(crate) fn into_description(
         self,
         fields: Vec<crate::analysis::AnalyzedOutputField>,
+        relation_access: Vec<super::AccessRecord>,
     ) -> SqlPreparedDescription {
         let columns = fields
             .into_iter()
@@ -262,6 +265,7 @@ impl DescriptionAnalysis {
             })
             .collect();
         SqlPreparedDescription {
+            relation_access,
             parameters: self.parameter_types,
             columns,
         }

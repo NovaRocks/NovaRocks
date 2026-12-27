@@ -86,6 +86,7 @@ fn compare(
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let full = input(p, s, raw.clone());
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(full.data_type().clone(), true),
             FunctionValueType::new(target.clone(), true),
             Source::Column,
@@ -146,6 +147,7 @@ fn compare(
             }
         }
         let constant = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(full.data_type().clone(), false),
             FunctionValueType::new(target.clone(), true),
             Source::Constant,
@@ -232,6 +234,7 @@ fn decimal128_rescale_actual_compiler_rejects_malformed_source_in_both_modes() {
     );
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(source.data_type().clone(), true),
             FunctionValueType::new(DataType::Decimal128(2, 1), true),
             Source::Column,
@@ -342,6 +345,7 @@ fn decimal128_rescale_actual_compiler_every_seven_callback_causes_stop_and_latch
     ] {
         let source = input(p, s, vec![Some(1), Some(99), None, Some(-1)]);
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(source.data_type().clone(), true),
             FunctionValueType::new(DataType::Decimal128(tp, ts), true),
             Source::Column,

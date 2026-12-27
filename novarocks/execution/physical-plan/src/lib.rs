@@ -19,7 +19,7 @@
 //!
 //! This crate owns the semantic boundary between planning and execution. It
 //! intentionally contains no SQL IR, generated wire DTO, application owner,
-//! provider implementation, runtime object, or I/O capability.
+//! connector implementation, runtime object, or I/O capability.
 
 mod builder;
 mod call_requests;
@@ -28,15 +28,12 @@ mod definition_sources;
 mod expression;
 mod failure_projection;
 mod frozen_calls;
-mod frozen_pruning;
 mod identity;
 mod join_condition;
 mod node_roots;
 mod package;
 
 mod plan;
-mod predicate;
-mod pruning_structure;
 mod relation;
 mod resource;
 mod runtime_filter_binding;
@@ -54,7 +51,6 @@ pub use definition_sources::{FragmentDefinitionSource, visit_fragment_definition
 pub use expression::*;
 
 pub use frozen_calls::*;
-pub use frozen_pruning::*;
 pub use identity::*;
 pub use join_condition::*;
 pub use novarocks_connector_types::{ConnectorWriteRouteId, WriteTargetOrdinal};
@@ -76,14 +72,7 @@ pub use novarocks_scalar_types::{
 pub use package::*;
 
 pub use plan::*;
-pub use predicate::*;
-pub use pruning_structure::*;
 pub use relation::*;
-pub use resource::{
-    MAX_ANNOTATION_BYTES, MAX_ANNOTATION_KEY_BYTES, MAX_ANNOTATION_VALUE_BYTES, MAX_ANNOTATIONS,
-    MAX_FRAGMENT_DYNAMIC_BYTES, MAX_FRAGMENT_DYNAMIC_ITEMS, MAX_PLAN_DERIVED_CUT_BYTES,
-    MAX_PLAN_DERIVED_CUT_ITEMS, MAX_PLAN_DYNAMIC_BYTES, MAX_PLAN_DYNAMIC_ITEMS,
-};
 pub use runtime_filter_binding::*;
 pub use structure_input::FragmentStructureInput;
 pub use validation::*;
@@ -99,7 +88,7 @@ pub fn grouped_state_topn_key_supported(
     comparator: OrderedComparisonAlgorithm,
     ty: &FunctionValueType,
 ) -> bool {
-    comparator.supports_value_type(ty)
+    comparator.supports_grouped_state_key(ty)
         && PartitionHashAlgorithm::ExchangeV1.supports_partition_value_type(ty)
 }
 
@@ -145,6 +134,16 @@ pub fn supports_result_content_key(data_type: &arrow_schema::DataType) -> bool {
     }
 }
 
+// The testkit and the development build must agree on availability.
+#[cfg(any(
+    all(novarocks_dev_controls, not(debug_assertions)),
+    all(not(novarocks_dev_controls), debug_assertions)
+))]
+compile_error!("novarocks_dev_controls must match debug_assertions");
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
+
 #[cfg(test)]
 mod tests;
 
@@ -152,7 +151,7 @@ mod tests;
 // ExprId/ValueId remain re-exported by the plan's identity vocabulary.
 use novarocks_expression_types::{
     BoundExprSet, BoundExprSetBuilder, BoundFunction, ExprKind, ExprNode, ExprPort, ExprRoot,
-    MissingLegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope, UnitLimits,
+    MissingLegacyBindingMetadata, PhysicalCallRequest, RootOrdinal, RootScope,
 };
 
 // Internal fixtures name the same neutral expression vocabulary directly.

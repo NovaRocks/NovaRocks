@@ -15,7 +15,6 @@
 
 use super::*;
 use crate::compiler::SqlCompileControl;
-use novarocks_builtin_functions::build_builtin_engine_function_catalog;
 use novarocks_functions::{ConstantValidation, ConstantValue};
 use novarocks_scalar_types::{CompilePhase, FunctionValueType, ValueLogicalType};
 use std::sync::Arc;
@@ -126,7 +125,7 @@ fn singleton_values_selects_a_view_without_replacing_the_original_cell() {
         &query,
         &crate::planning::catalog::PlannerMemoryCatalog::default(),
         "db",
-        &build_builtin_engine_function_catalog().unwrap(),
+        &test_metadata![Identity].clone(),
         &Default::default(),
         policy,
         &control,
@@ -174,7 +173,7 @@ fn actual_analyzer_preserves_encoded_json_null_and_original_sql_null() {
     let source =
         MaterializedValues::try_new_expressions(&query, constants(value), &control).unwrap();
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Numeric].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -287,7 +286,7 @@ fn logical_term_paths_borrow_only_the_authored_occurrence_and_reject_wrong_edges
         );
     }
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Identity].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -537,7 +536,7 @@ fn actual_in_predicate_preserves_nonzero_constant_sources_on_both_sides() {
         &query,
         &crate::planning::catalog::PlannerMemoryCatalog::default(),
         "db",
-        &build_builtin_engine_function_catalog().unwrap(),
+        &test_metadata![Value].clone(),
         &crate::sql_mode::SqlSemanticSettings::default(),
         policy,
         &control,
@@ -838,7 +837,7 @@ fn dereference_borrows_its_original_interior_constant_before_name_resolution() {
         );
     }
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Collection].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -905,7 +904,7 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
     )
     .unwrap();
     let retained = pool.value(1).unwrap();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Window, Aggregate].clone();
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
     for (sql, site, path, ascending, nulls_first) in [
         (
@@ -920,7 +919,7 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
             Site::SelectOrderByKey { index: 0 },
             Vec::new(),
             true,
-            true,
+            false,
         ),
         (
             "SELECT array_agg(1 ORDER BY only_original_sort ASC NULLS LAST)",
@@ -1058,25 +1057,24 @@ fn order_key_loans_keep_their_exact_owner_field_ordinal_and_null_rules() {
             Some(&source),
         )
         .unwrap();
-        let sort = if let Some(sort) = resolved.order_by.first() {
-            sort
+        let (key, direction) = if let Some(sort) = resolved.order_by.first() {
+            (resolved.sort_key_expr(sort), (sort.asc, sort.nulls_first))
         } else {
             let crate::analysis::QueryBody::Select(select) = &resolved.body else {
                 panic!("select");
             };
             match &select.projection[0].expr.kind {
                 crate::analysis::ExprKind::AggregateCall { order_by, .. }
-                | crate::analysis::ExprKind::WindowCall { order_by, .. } => &order_by[0],
+                | crate::analysis::ExprKind::WindowCall { order_by, .. } => (
+                    std::borrow::Cow::Borrowed(&order_by[0].expr),
+                    (order_by[0].asc, order_by[0].nulls_first),
+                ),
                 _ => panic!("ordered call"),
             }
         };
-        assert_eq!(
-            (sort.asc, sort.nulls_first),
-            (ascending, nulls_first),
-            "{sql}"
-        );
-        assert_eq!(sort.expr.value_type, ty);
-        let crate::analysis::ExprKind::Constant(actual) = &sort.expr.kind else {
+        assert_eq!(direction, (ascending, nulls_first), "{sql}");
+        assert_eq!(key.value_type, ty);
+        let crate::analysis::ExprKind::Constant(actual) = &key.kind else {
             panic!("original key constant");
         };
         assert_eq!(actual.ordinal(), 1);
@@ -1173,7 +1171,7 @@ fn function_argument_value_borrows_original_nonzero_full_field_and_refuses_forei
         );
     }
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Numeric].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -1309,7 +1307,7 @@ fn dedicated_control_children_keep_mixed_original_pool_occurrences() {
         .is_err()
     );
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Value].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -1429,7 +1427,7 @@ fn extract_input_borrows_original_nonzero_date_pool_and_refuses_foreign_edges() 
         );
     }
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Temporal].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -1538,7 +1536,7 @@ fn row_field_expression_keeps_original_nonzero_full_field_pool() {
         );
     }
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Collection].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -1668,7 +1666,7 @@ fn actual_relation_path_keeps_right_derived_nonzero_pool_and_full_field() {
         );
     }
     let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-    let functions = build_builtin_engine_function_catalog().unwrap();
+    let functions = test_metadata![Identity].clone();
     let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
         &query,
         &catalog,
@@ -1790,7 +1788,7 @@ fn values_and_single_column_sites_keep_original_nonzero_full_field_sources() {
             );
         }
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-        let functions = build_builtin_engine_function_catalog().unwrap();
+        let functions = test_metadata![Identity].clone();
         let (resolved, _, _) = crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
             &query,
             &catalog,
@@ -1806,7 +1804,7 @@ fn values_and_single_column_sites_keep_original_nonzero_full_field_sources() {
             crate::analysis::QueryBody::Values(values) => &values.rows[0][1],
             crate::analysis::QueryBody::Select(select) => {
                 assert_eq!(
-                    select.projection[1].field_name.as_deref(),
+                    resolved.output_columns[1].field_name.as_deref(),
                     Some("preserved_alias")
                 );
                 &select.projection[1].expr
@@ -1952,7 +1950,7 @@ fn dedicated_trim_and_grouping_edges_keep_actual_nonzero_source_fields() {
         }
         if trim {
             let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
-            let functions = build_builtin_engine_function_catalog().unwrap();
+            let functions = test_metadata![Text].clone();
             let (resolved, _, _) =
                 crate::analyzer::analyze_with_materialized_values_and_sql_semantics(
                     &query,

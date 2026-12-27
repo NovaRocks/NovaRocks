@@ -16,10 +16,12 @@
 // under the License.
 
 use super::{ExecutionFailure, sink_failure};
-use crate::exec::fragment::sink::DataStreamSinkFactoryInput;
+use crate::exec::fragment::sink::DataStreamSinkOperatorFactoryInput;
 use crate::exec::operators::StreamOutputPolicy;
 use crate::exec::operators::compiled_multicast::{CompiledMulticastFactory, RetainedMulticast};
-use crate::exec::operators::{CompiledPartitionKeys, DataStreamSinkFactory, NoopSinkFactory};
+use crate::exec::operators::{
+    CompiledPartitionKeys, DataStreamSinkOperatorFactory, NoopSinkOperatorFactory,
+};
 use crate::exec::pipeline::{
     builder::IndependentSinkPipeline, driver_step::WorkPages, operator_factory::OperatorFactory,
 };
@@ -36,6 +38,25 @@ use novarocks_local_program::{
     StaticMulticastInput, StaticRetainedOutput, StaticSinkProgram, StaticStreamBranch,
 };
 use std::{num::NonZeroUsize, sync::Arc};
+
+pub(crate) fn output_branch_count(
+    root: usize,
+    summaries: usize,
+) -> Result<usize, LocalTaskLaunchError> {
+    root.checked_add(summaries)
+        .ok_or_else(|| materialization_contract("output branch count exceeds usize"))
+}
+
+fn reserve_outputs<T>(storage: &mut Vec<T>, count: usize) -> Result<(), LocalTaskLaunchError> {
+    storage.try_reserve_exact(count).map_err(|source| {
+        materialization_error(ExecutionFailure::from_domain(
+            novarocks_functions::allocation_failure::AllocationRefusal::new(
+                "reserve Task output bindings",
+                source,
+            ),
+        ))
+    })
+}
 
 /// Materialize the root sink of one compiled LocalProgram (local-compiler
 /// output).
@@ -72,19 +93,17 @@ pub(crate) fn materialize_compiled_sink(
             TaskSinkAssignment::None,
         ) => result_sink
             .ok_or_else(|| materialization_contract("compiled RESULT_SINK requires a result sink")),
-        (StaticSinkProgram::Noop, TaskSinkAssignment::None) => Ok(Box::new(NoopSinkFactory::new())),
+        (StaticSinkProgram::Noop, TaskSinkAssignment::None) => {
+            Ok(Box::new(NoopSinkOperatorFactory::new()))
+        }
         (
             StaticSinkProgram::DataStream { branch, .. },
-            TaskSinkAssignment::StreamDestinations {
-                destinations,
-                sender_id,
-            },
+            TaskSinkAssignment::StreamDestinations { destinations },
         ) => materialize_stream_branch(
             program,
             graph.nodes()[graph.root().index()].output_layout(),
             branch,
             destinations,
-            *sender_id,
             task_key,
             transmitter,
             edge_gates,
@@ -145,18 +164,17 @@ fn materialize_stream_branch(
     output_layout: &novarocks_local_program::StaticLayout,
     branch: &StaticStreamBranch,
     destinations: &[crate::runtime::endpoint::TaskDestination],
-    sender_id: Option<i32>,
     task_key: novarocks_cluster_types::UniqueId,
     transmitter: std::sync::Arc<dyn ExchangeFrameTransmitter>,
     edge_gates: Option<std::sync::Arc<ExchangeEdgeGates>>,
     send_buffer: Arc<ExchangeSendBuffer>,
     work_pages: WorkPages,
-) -> Result<DataStreamSinkFactory, LocalTaskLaunchError> {
+) -> Result<DataStreamSinkOperatorFactory, LocalTaskLaunchError> {
     let partition_keys = compiled_partition_keys(program, branch)?;
     let graph = program.graph();
     let root = graph.root().index();
     let plan_node_id = sink_failure::root_identity(root).map_err(materialization_error)?;
-    let input = DataStreamSinkFactoryInput::try_from_static_program(
+    let input = DataStreamSinkOperatorFactoryInput::try_from_static_program(
         branch.dest_node_id(),
         branch.partition_type(),
         branch.contract().delivery,
@@ -164,14 +182,13 @@ fn materialize_stream_branch(
         destinations.to_vec(),
     )
     .map_err(materialization_error)?;
-    let factory = DataStreamSinkFactory::new(
+    let factory = DataStreamSinkOperatorFactory::new(
         input,
         task_key,
-        sender_id,
         plan_node_id,
         transmitter,
         send_buffer,
-        StreamOutputPolicy::new(work_pages, branch.contract().order, graph),
+        StreamOutputPolicy::new(work_pages, branch, graph),
     )
     .with_frozen_output(output_layout)
     .with_profile_sources(graph.nodes()[root].physical_sources());
@@ -216,13 +233,6 @@ impl AssignedStreams<'_> {
             }
         }
     }
-    fn sender_id(&self) -> Option<i32> {
-        match self.assignment {
-            TaskSinkAssignment::None => None,
-            TaskSinkAssignment::StreamDestinations { sender_id, .. }
-            | TaskSinkAssignment::DestinationGroups { sender_id, .. } => *sender_id,
-        }
-    }
 }
 
 struct MulticastRetention<'a> {
@@ -260,9 +270,9 @@ fn materialize_multicast(
     let retained_reader_count = branches
         .iter()
         .filter(|branch| {
-            branch.multicast().is_some_and(|multicast| {
-                matches!(multicast.input(), StaticMulticastInput::Retained { .. })
-            })
+            branch
+                .multicast()
+                .is_some_and(|multicast| matches!(multicast, StaticMulticastInput::Retained { .. }))
         })
         .count();
     if retention.is_some() != (retained_reader_count > 0) {
@@ -282,8 +292,10 @@ fn materialize_multicast(
         })
         .transpose()
         .map_err(materialization_error)?;
-    let mut factories = Vec::with_capacity(branches.len());
-    let mut independent = Vec::with_capacity(retained_reader_count);
+    let mut factories = Vec::new();
+    reserve_outputs(&mut factories, branches.len())?;
+    let mut independent = Vec::new();
+    reserve_outputs(&mut independent, retained_reader_count)?;
     let mut coupled_buffer = None;
     for (index, branch) in branches.iter().enumerate() {
         if branch.contract().delivery
@@ -295,14 +307,14 @@ fn materialize_multicast(
             ));
         }
         let multicast = branch.multicast().ok_or_else(|| {
-            materialization_contract("compiled multicast branch has no frozen edge identity")
+            materialization_contract("compiled multicast branch has no input mode")
         })?;
         let destinations = assigned
             .get(index)
             .ok_or_else(|| materialization_contract("multicast branch assignment is absent"))?;
         // The frozen retention decision already determines which readers can
         // exert backpressure on the producer. Bind the same domains here.
-        let send_buffer = match multicast.input() {
+        let send_buffer = match multicast {
             StaticMulticastInput::Coupled => coupled_buffer
                 .get_or_insert_with(|| runtime.new_exchange_send_buffer())
                 .clone(),
@@ -313,7 +325,6 @@ fn materialize_multicast(
             root_layout,
             branch,
             destinations,
-            assigned.sender_id(),
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
@@ -321,7 +332,7 @@ fn materialize_multicast(
             work_pages,
         )?
         .for_multicast_branch();
-        match multicast.input() {
+        match multicast {
             StaticMulticastInput::Coupled => {
                 factories.push(Box::new(factory) as Box<dyn OperatorFactory>)
             }
@@ -332,7 +343,7 @@ fn materialize_multicast(
                     dop: retention.dop,
                     source: state.reader_factory(
                         independent.len(),
-                        multicast.edge(),
+                        branch.edge(),
                         retention.output.root_ordinals().len(),
                     ),
                     sink: Box::new(
@@ -368,7 +379,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
 ) -> Result<MaterializedCompiledSink, LocalTaskLaunchError> {
     use crate::exec::operators::{
         compiled_change_router::CompiledChangeRouterFactory,
-        logical_change_summary::SummarySourceFactory,
+        logical_change_summary::SummarySourceOperatorFactory,
     };
     use novarocks_local_program::StaticSummaryAuthor;
     use novarocks_result_types::SummaryKind;
@@ -404,7 +415,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
     }
     let assigned = AssignedStreams { assignment };
     let root_branches = sink.branches().len();
-    if assigned.len() != graph.stream_branches().count() {
+    if assigned.len() != output_branch_count(root_branches, graph.summaries().len())? {
         return Err(materialization_contract(
             "compiled output assignment differs from its exact branch set",
         ));
@@ -426,7 +437,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 materialization_contract("compiled RESULT_SINK requires a result sink")
             })?
         }
-        StaticSinkProgram::Noop => Box::new(NoopSinkFactory::new()),
+        StaticSinkProgram::Noop => Box::new(NoopSinkOperatorFactory::new()),
         StaticSinkProgram::DataStream { branch, .. } => Box::new(materialize_stream_branch(
             program,
             root_layout,
@@ -434,7 +445,6 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             assigned
                 .get(0)
                 .ok_or_else(|| materialization_contract("root stream assignment is absent"))?,
-            assigned.sender_id(),
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
@@ -449,37 +459,33 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         } => {
             let state =
                 if authors.declares(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink) {
-                    let tracker = runtime_state.mem_tracker().ok_or_else(|| {
-                        materialization_contract("summary author has no original Task tracker")
-                    })?;
                     Some(
                         authors
                             .claim(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink)
-                            .and_then(|obligation| {
-                                obligation.declare_units(actual_root_dop.get(), tracker)
-                            })
+                            .and_then(|obligation| obligation.declare_units(actual_root_dop.get()))
                             .map_err(materialization_error)?,
                     )
                 } else {
                     None
                 };
-            let mut factories: Vec<Arc<dyn OperatorFactory>> = Vec::with_capacity(routes.len());
-            let mut dense_routes = Vec::with_capacity(routes.len());
+            let mut factories: Vec<Arc<dyn OperatorFactory>> = Vec::new();
+            reserve_outputs(&mut factories, routes.len())?;
+            let mut dense_routes = Vec::new();
+            reserve_outputs(&mut dense_routes, routes.len())?;
             let send_buffer = runtime.new_exchange_send_buffer();
             for (dense, route) in routes.iter().enumerate() {
                 let index = usize::try_from(route.branch)
                     .map_err(|_| materialization_contract("router branch index exceeds usize"))?;
                 let branch = branches
                     .get(index)
-                    .ok_or_else(|| materialization_contract("router provider branch is absent"))?;
+                    .ok_or_else(|| materialization_contract("router connector branch is absent"))?;
                 factories.push(Arc::new(materialize_stream_branch(
                     program,
                     root_layout,
                     branch,
                     assigned.get(index).ok_or_else(|| {
-                        materialization_contract("router provider assignment is absent")
+                        materialization_contract("router connector assignment is absent")
                     })?,
-                    assigned.sender_id(),
                     task_key,
                     transmitter.clone(),
                     edge_gates.clone(),
@@ -488,7 +494,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
                 )?));
                 let mut dense_route = route.clone();
                 dense_route.branch = u32::try_from(dense)
-                    .map_err(|_| materialization_contract("router provider count exceeds u32"))?;
+                    .map_err(|_| materialization_contract("router connector count exceeds u32"))?;
                 dense_routes.push(dense_route);
             }
             Box::new(
@@ -529,7 +535,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         }
     };
     let states = authors.seal().map_err(materialization_error)?;
-    independent.reserve(graph.summaries().len());
+    reserve_outputs(&mut independent, graph.summaries().len())?;
     for (ordinal, output) in graph.summaries().iter().enumerate() {
         let index = root_branches
             .checked_add(ordinal)
@@ -544,7 +550,6 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
             assigned
                 .get(index)
                 .ok_or_else(|| materialization_contract("summary assignment is absent"))?,
-            assigned.sender_id(),
             task_key,
             transmitter.clone(),
             edge_gates.clone(),
@@ -554,7 +559,7 @@ pub(crate) fn materialize_compiled_sink_for_pipeline(
         independent.push(IndependentSinkPipeline {
             dop: NonZeroUsize::MIN,
             source: Box::new(
-                SummarySourceFactory::new(state.clone(), output.layout().clone())
+                SummarySourceOperatorFactory::new(state.clone(), output.layout().clone())
                     .map_err(materialization_error)?,
             ),
             sink: summary_sink,

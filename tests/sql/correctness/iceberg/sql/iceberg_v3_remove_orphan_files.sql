@@ -59,7 +59,7 @@ ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(r
 -- JSON files, and two Puffin statistics files. Scan those plus one orphan.
 -- The fixture is installed before the step. The session statement completes
 -- before EXECUTE freezes its cutoff. The strict equal-time boundary is
--- verified with independent file times in the Provider tests.
+-- verified with independent file times in the Connector tests.
 SET SESSION ice_rest.remove_orphan_files_min_retention = '0s';
 ALTER TABLE ice_rest.${case_db}.orphan_gc_disabled EXECUTE remove_orphan_files(retention_threshold => '0s');
 

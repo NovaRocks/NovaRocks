@@ -3,17 +3,20 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 4, expr = (b.k)
-    consumer binding 1, fragment = 1, node = 5, expr = (a.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 1, node = 3, expr = (b.k)
+    consumer binding 1, fragment = 1, node = 4, expr = (a.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
-    aggregations: count(*)
-    2:GATHER stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (SINGLE)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    aggregations: count()
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -22,29 +25,31 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
-  aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k]) bcast_verdict=feasible stats={rows=1}
-    5:SCAN ${case_db}.t_agg_pd_neg_a (alias=a) stats={rows=2}
-         TABLE: ${case_db}.t_agg_pd_neg_a
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-         columns: k
-         min-max stats
-         predicates: a.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=1}
+3:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k])
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  4:SCAN ${case_db}.t_agg_pd_neg_a (alias=a)
+      Estimates: {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+       TABLE: ${case_db}.t_agg_pd_neg_a
+       connector-filter scan=cr0 disposition=pruning-only
+         connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       columns: k
+       min-max stats
+       predicates: a.k IS NOT NULL
+  5:BROADCAST EXCHANGE
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 6
+    EXCHANGE ID: 5
     PARTITION: BROADCAST
-7:SCAN ${case_db}.t_agg_pd_neg_b (alias=b) stats={rows=1}
+6:SCAN ${case_db}.t_agg_pd_neg_b (alias=b)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.t_agg_pd_neg_b
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL

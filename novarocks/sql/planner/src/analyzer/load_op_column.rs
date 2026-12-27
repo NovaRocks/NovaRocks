@@ -50,25 +50,4 @@ pub fn is_load_op_column(name: &str) -> bool {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn constant_matches_starrocks_protocol() {
-        assert_eq!(LOAD_OP_COLUMN, "__op");
-    }
-
-    #[test]
-    fn reserved_variants_have_starrocks_aligned_numeric_values() {
-        assert_eq!(LoadOp::Upsert.as_i8(), 0);
-        assert_eq!(LoadOp::Delete.as_i8(), 1);
-    }
-
-    #[test]
-    fn helper_recognizes_load_op_column() {
-        assert!(is_load_op_column("__op"));
-        assert!(!is_load_op_column("_op"));
-        assert!(!is_load_op_column("__op_v2"));
-        assert!(!is_load_op_column(""));
-    }
-}
+mod tests;

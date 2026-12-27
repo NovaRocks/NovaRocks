@@ -19,13 +19,7 @@
 //! Physical send generations select original host receipts and never cross the port.
 
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptAuthorizationRef, AttemptConvergenceClosure,
-    AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection, AttemptStopReason,
-    ResultParticipationWithdrawal, RuntimeFilterDiagnostic,
-};
-use novarocks_execution_types::{
-    AcquireParticipationAdmissionTicket, OperationOutcome, ParticipationAdmissionTicketReceipt,
-    ParticipationRef, TaskOperationId,
+    AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRootProjection, AttemptStopReason,
 };
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -40,88 +34,25 @@ pub enum AttemptTerminal<F> {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptAuthorization {
-    BeginAdmission(AcquireParticipationAdmissionTicket),
-    SettleAdmission {
-        /// Resolve this same original QA receipt; identity grants no access.
-        issue: AttemptAuthorizationRef,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        outcome: Option<OperationOutcome>,
-        receipt: Option<ParticipationAdmissionTicketReceipt>,
-        prior_transport_unknown: bool,
-    },
-    /// The original request allocation is held by the host under this exact identity.
-    Establish {
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    },
-    ReauthorizeEstablish {
-        participation: ParticipationRef,
-        /// Expected original request, checked against the returned submission.
-        operation_id: TaskOperationId,
-    },
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AbortIssueSettlement {
-    DefinitelyUnsent,
-    TransportUnknown,
-    Worker(OperationOutcome),
-    FailedClosed,
-}
-
 #[derive(Clone, Debug)]
 pub struct AttemptToLogical<F> {
     pub activation: AttemptActivationIdentity,
-    pub action: AttemptActionId,
     pub body: AttemptToLogicalBody<F>,
 }
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody<F> {
-    AuthorizationRequest {
-        token: AttemptRequestToken,
-        request: AttemptAuthorization,
-    },
-    EstablishSettlement {
-        token: AttemptRequestToken,
-        /// AP selects current/oldest-late/all-late order, not the host lookup.
-        authorization: AttemptAuthorizationRef,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        settlement: AttemptIssueSettlement,
-    },
-    AbortSettlement {
-        /// Original actor submission and its corresponding Backend admission.
-        abort_action: AttemptActionId,
-        generation: AttemptActionId,
-        /// The canonical positive receipt can come from a different generation.
-        receipt_generation: Option<AttemptActionId>,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        settlement: AbortIssueSettlement,
-    },
+    HeadersReady,
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
-        token: AttemptRequestToken,
-        result: Result<std::sync::Arc<[ResultParticipationWithdrawal]>, F>,
+        result: Result<(), F>,
     },
     TerminalControlResult {
-        token: AttemptRequestToken,
         result: Result<(), F>,
     },
     AttemptTerminal(AttemptTerminal<F>),
-    /// The failed core is never read to reconstruct this host-authored fact.
-    AttemptLost {
-        failure: F,
-        unknown_participations: Box<[ParticipationRef]>,
-        unresolved_actions: Box<[AttemptActionId]>,
-    },
     ConvergenceProgress {
         local_exited: bool,
         closure: Option<std::sync::Arc<AttemptConvergenceClosure>>,
-        lifecycle_runtime_filters: Option<std::sync::Arc<RuntimeFilterDiagnostic>>,
     },
 }

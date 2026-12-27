@@ -207,3 +207,6 @@ fn fresh_push<T>(
     )?;
     Ok(())
 }
+
+#[cfg(test)]
+mod tests;

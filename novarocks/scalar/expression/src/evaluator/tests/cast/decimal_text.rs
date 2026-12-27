@@ -43,6 +43,7 @@ fn decimal_to_varchar_cast_preserves_declared_scale_and_selected_nulls() {
         let expected = [Some(five), None, Some(minus_one)];
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let program = compiled_cast(
+                crate::test_catalogue::numeric(),
                 FunctionValueType::new(input.data_type().clone(), true),
                 FunctionValueType::new(DataType::Utf8, true),
                 Source::Column,

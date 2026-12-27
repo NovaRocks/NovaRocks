@@ -62,11 +62,6 @@ impl PureCompileControl for Control {
         Ok(())
     }
 }
-pub fn limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: MAX_CONTROL_DEPTH,
-    }
-}
 pub fn boolean(nullable: bool) -> ValueType {
     ValueType::new(DataType::Boolean, nullable)
 }
@@ -185,7 +180,6 @@ pub fn claim(context: ExpressionEffectContext, control: ArgumentControl) -> Expr
                     | ArgumentControl::Coalesce
                     | ArgumentControl::SimpleCase
                     | ArgumentControl::SearchedCase
-                    | ArgumentControl::TemporalSource(_)
                     | ArgumentControl::HigherOrder { .. }
             ) {
                 FunctionNullBehavior::ControlDefined
@@ -199,7 +193,6 @@ pub fn claim(context: ExpressionEffectContext, control: ArgumentControl) -> Expr
             proof_scope: CallProofScope::Region(context.region),
         },
         decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-        temporal_source: None,
     }
 }
 pub fn no_calls(
@@ -242,4 +235,72 @@ pub fn with_call_claims(
         .map(|(&id, u)| (id, claim(u.context, control)))
         .collect();
     sealed.finish(claims, work)
+}
+
+pub fn boolean_connective(
+    shape: ControlShape,
+    middle: ValueType,
+    result: ValueType,
+) -> Result<BoundExprSet, UnitError> {
+    let mut b = BoundExprSetBuilder::new();
+    let values = [
+        (ValueId::new(3), boolean(true)),
+        (ValueId::new(100), middle),
+        (ValueId::new(u32::MAX - 32), boolean(true)),
+    ];
+    let [first, second, third] = values
+        .each_ref()
+        .map(|(id, ty)| b.add(None, ty.clone(), ExprKind::input(*id)).unwrap());
+    // Argument order differs from both input identities and definition order.
+    let args = Box::new([third, first, second]);
+    let kind = match shape {
+        ControlShape::Conjunction => ExprKind::Conjunction { args },
+        ControlShape::Disjunction => ExprKind::Disjunction { args },
+        _ => unreachable!(),
+    };
+    let root = b.add(None, result, kind)?;
+    b.root(root, EvaluationDemand::Value, RootScope::Port(0))?;
+    no_calls(
+        b,
+        vec![ExprPort {
+            values: Box::new(values),
+        }],
+        &Control::good(),
+    )
+}
+
+pub fn add_literal(
+    b: &mut BoundExprSetBuilder,
+    pools: &mut ConstantPools,
+    value: ConstantValue,
+) -> ExprId {
+    let pool = ConstantPoolId::new(pools.entries().len().try_into().unwrap());
+    pools.insert(pool, value.pool().clone()).unwrap();
+    b.add(
+        None,
+        value.value_type().clone(),
+        ExprKind::Constant(ConstantReference {
+            pool,
+            ordinal: value.ordinal(),
+        }),
+    )
+    .unwrap()
+}
+
+pub fn boolean_literal(
+    b: &mut BoundExprSetBuilder,
+    pools: &mut ConstantPools,
+    value: bool,
+) -> ExprId {
+    let ty = boolean(false);
+    let literal = ConstantValue::from_boolean(
+        Arc::new(ty.try_to_field("fixture").unwrap()),
+        ty,
+        value,
+        policy(),
+        CompilePhase::Validate,
+        &Control::good(),
+    )
+    .unwrap();
+    add_literal(b, pools, literal)
 }

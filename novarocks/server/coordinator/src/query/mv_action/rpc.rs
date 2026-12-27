@@ -25,12 +25,12 @@ use crate::query_execution::{
     mv_write::PreparedMvWriteAssembly,
     write_session::ConnectorWriteSession,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::WorkScope;
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -53,7 +53,6 @@ pub(super) struct MvPhase {
     assembly_installed: bool,
     ready_received: bool,
     ready_local_exit: bool,
-    coverage: Arc<crate::query_execution::logical_execution::SplitCoverageReceiving>,
     delete_verification: Option<novarocks_result_types::DeleteVerificationCounts>,
 }
 impl MvPhase {
@@ -72,8 +71,9 @@ impl MvPhase {
             .or_else(|| self.computation.poll_supervision_failure(cx))
     }
     pub(super) fn new(
-        root: WorkScope,
+        root: StatementContext,
         initial: InitialComputationReservation,
+        workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
         launcher: Arc<dyn LogicalExecutionLauncher>,
         assembly: PreparedMvWriteAssembly,
         #[cfg(novarocks_dev_controls)] observation: Option<
@@ -81,11 +81,11 @@ impl MvPhase {
         >,
     ) -> Self {
         let session = assembly.write_session().clone();
-        let coverage = initial.credentials().require_split_coverage();
         Self {
             computation: StatementComputation::new(
                 root,
                 initial,
+                workers,
                 launcher,
                 #[cfg(novarocks_dev_controls)]
                 observation,
@@ -98,14 +98,9 @@ impl MvPhase {
             assembly_installed: false,
             ready_received: false,
             ready_local_exit: false,
-            coverage,
             delete_verification: None,
         }
     }
-    pub(super) fn verified_coverage(&self) -> bool {
-        self.coverage.complete()
-    }
-
     pub(super) fn delete_verification(
         &self,
     ) -> Option<novarocks_result_types::DeleteVerificationCounts> {
@@ -220,22 +215,6 @@ impl MvPhase {
                 }
             }
             self.ready_local_exit = true;
-        }
-        if !self.coverage.complete() {
-            if let Some(error) = self.poll_supervision_failure(cx) {
-                self.fail(novarocks_query::session_outcome::governed_query_execution_error(error));
-                return Poll::Ready(self.selected.as_ref().unwrap().clone());
-            }
-            if let Some(tail) = self.tail.as_mut() {
-                match tail.poll_exit(cx) {
-                    Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Err(health)) => {
-                        self.health = Some(health);
-                        return Poll::Pending;
-                    }
-                    Poll::Ready(Ok(())) => {}
-                }
-            }
         }
         self.selected = Some(Ok(()));
         Poll::Ready(Ok(()))

@@ -22,10 +22,9 @@ use allocator_api2::alloc::{Allocator, Global};
 use allocator_api2::vec::Vec as AllocatedVec;
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Date32Array, Decimal128Array, Decimal256Array,
-    FixedSizeBinaryArray, FixedSizeListArray, Float32Array, Float64Array, Int8Array, Int16Array,
-    Int32Array, Int64Array, LargeBinaryArray, LargeListArray, ListArray, MapArray, StructArray,
-    TimestampMicrosecondArray, TimestampMillisecondArray, TimestampNanosecondArray,
-    TimestampSecondArray,
+    FixedSizeBinaryArray, Float32Array, Float64Array, Int8Array, Int16Array, Int32Array,
+    Int64Array, LargeBinaryArray, MapArray, StructArray, TimestampMicrosecondArray,
+    TimestampMillisecondArray, TimestampNanosecondArray, TimestampSecondArray,
 };
 use arrow_schema::{DataType, TimeUnit};
 use novarocks_scalar_types::{
@@ -46,8 +45,11 @@ use crate::{
 };
 
 mod canonical;
+pub(crate) mod order;
+mod probe;
 mod retained;
 pub use canonical::{KeyWriter, VariantLeafWriter};
+pub use probe::{ProbeLeaf, ProbeLeafHash, trino_map_slot};
 pub use retained::{RetainedKeyChild, RetainedKeyContents, RetainedKeyValue};
 
 #[derive(Debug)]
@@ -82,18 +84,18 @@ pub struct BoundKeyArray<'a> {
 /// A reachable non-NULL JSON leaf in the caller's current input scope.
 #[derive(Clone, Copy)]
 pub struct JsonKeyInput<'a> {
-    array: &'a LargeBinaryArray,
-    row: usize,
+    location: (usize, usize),
+    bytes: &'a [u8],
 }
 
 impl<'a> JsonKeyInput<'a> {
     /// Use this coordinate only while the input arrays remain in scope.
     pub fn location(self) -> (usize, usize) {
-        (std::ptr::from_ref(self.array).addr(), self.row)
+        self.location
     }
 
     pub fn bytes(self) -> &'a [u8] {
-        self.array.value(self.row)
+        self.bytes
     }
 }
 
@@ -183,6 +185,25 @@ impl PreparedKeyOperations {
     ) -> Result<Self, KeyPreparationFailure<E>> {
         let has_json = relation
             .validate_with_json_and_variant_leaves_observed(declaration.value_type(), &mut *work)
+            .map_err(KeyPreparationFailure::Caller)?
+            .map_err(KeyPreparationFailure::Unsupported)?;
+        Ok(Self {
+            declaration: declaration.clone(),
+            relation,
+            has_json,
+            variant_leaves: true,
+        })
+    }
+
+    /// Collection indexes also hash the keys of nested MAPs. Their callers
+    /// supply both nominal leaf operations and the actual scratch allocator.
+    pub fn prepare_collection_key_observed<E>(
+        declaration: &FunctionValueType,
+        relation: KeyRelation,
+        work: &mut Work<'_, E>,
+    ) -> Result<Self, KeyPreparationFailure<E>> {
+        let has_json = relation
+            .validate_collection_key_observed(declaration.value_type(), &mut *work)
             .map_err(KeyPreparationFailure::Caller)?
             .map_err(KeyPreparationFailure::Unsupported)?;
         Ok(Self {
@@ -332,6 +353,32 @@ impl PreparedKeyOperations {
             .compare_in_with_json_and_variant(rows, allocator, json, work, compare_variant)
     }
 
+    /// Compare one pair, using the same leaf hash for recursive MAP lookups.
+    #[allow(clippy::too_many_arguments)]
+    pub fn compare_collection_keys<A: Allocator + Clone, E>(
+        &self,
+        left: &BoundKeyArray<'_>,
+        right: &BoundKeyArray<'_>,
+        rows: (usize, usize),
+        allocator: &A,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        self.check_pair(left, right, work)?;
+        ComparisonWork {
+            relation: self.relation,
+            growth: &mut |_| Ok(()),
+            work,
+            allocator,
+            json,
+            compare_variant,
+            hash: MapHash::Collection(hash_variant),
+        }
+        .compare(left.position(rows.0)?, right.position(rows.1)?)
+    }
+
     /// Results stay in the supplied pair order, including repeated coordinates.
     pub fn compare_pairs_observed<E>(
         &self,
@@ -351,6 +398,7 @@ impl PreparedKeyOperations {
             allocator: &Global,
             json: None,
             compare_variant: &mut unsupported_variant_comparison,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         };
         for (&(left_row, right_row), output) in pairs.iter().zip(&mut output) {
             *output = comparison.compare(left.position(left_row)?, right.position(right_row)?)?;
@@ -377,9 +425,10 @@ impl PreparedKeyOperations {
             allocator: &Global,
             json: None,
             compare_variant: &mut unsupported_variant_comparison,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         };
         let mut uncertain = false;
-        let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, '_, '_, E, Global>,
+        let mut scan = |operation: &mut ComparisonWork<'_, '_, '_, '_, '_, '_, E, Global>,
                         row|
          -> Result<Option<KeyLookup>, ValueFailure<E>> {
             let candidate = candidates.position(row)?;
@@ -460,6 +509,19 @@ impl PreparedKeyOperations {
         hash(values.position(row)?, Some(json), work)
     }
 
+    /// Hash one selected column position with its caller's nominal leaf operations.
+    pub fn hash_collection_key<E>(
+        &self,
+        values: &BoundKeyArray<'_>,
+        row: usize,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyHash, ValueFailure<E>> {
+        self.check_input(values, work)?;
+        collection_hash(values.position(row)?, json, work, hash_variant)
+    }
+
     pub fn hash_with_variant<E>(
         &self,
         values: &BoundKeyArray<'_>,
@@ -481,6 +543,49 @@ impl PreparedKeyOperations {
     ) -> Result<bool, ValueFailure<E>> {
         self.check_input(values, work)?;
         determinate(values.position(row)?, work)
+    }
+
+    /// Use the same leaf operations as the column path. JSON storage must
+    /// be scoped to these live values, including any recursive children.
+    pub fn hash_retained_collection<E>(
+        &self,
+        value: &dyn RetainedKeyValue,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyHash, ValueFailure<E>> {
+        collection_hash(
+            Position::retained(self.declaration.value_type(), Some(value)),
+            json,
+            work,
+            hash_variant,
+        )
+    }
+
+    pub fn compare_retained_collection<A: Allocator + Clone, E>(
+        &self,
+        left: &dyn RetainedKeyValue,
+        right: &dyn RetainedKeyValue,
+        allocator: &A,
+        json: Option<&mut dyn JsonKeyStorage<E>>,
+        work: &mut Work<'_, E>,
+        compare_variant: &mut VariantLeafComparison<'_, E>,
+        hash_variant: &mut VariantLeafHash<'_, E>,
+    ) -> Result<KeyComparison, ValueFailure<E>> {
+        let declaration = self.declaration.value_type();
+        ComparisonWork {
+            relation: self.relation,
+            growth: &mut |_| Ok(()),
+            work,
+            allocator,
+            json,
+            compare_variant,
+            hash: MapHash::Collection(hash_variant),
+        }
+        .compare(
+            Position::retained(declaration, Some(left)),
+            Position::retained(declaration, Some(right)),
+        )
     }
 
     pub fn hash_retained_observed<E>(
@@ -543,6 +648,7 @@ impl PreparedKeyOperations {
             allocator,
             json: None,
             compare_variant,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         }
         .compare(
             Position::retained(declaration, Some(left)),
@@ -646,6 +752,7 @@ impl BoundKeyPair<'_> {
             allocator: &Global,
             json: None,
             compare_variant: &mut unsupported_variant_comparison,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         }
         .compare(left, right)
     }
@@ -665,6 +772,7 @@ impl BoundKeyPair<'_> {
             allocator,
             json,
             compare_variant,
+            hash: MapHash::Collection(&mut unsupported_variant_hash),
         }
         .compare(self.left.position(rows.0)?, self.right.position(rows.1)?)
     }
@@ -772,10 +880,13 @@ impl<'a> Position<'a> {
                 Value::Bytes(downcast::<FixedSizeBinaryArray>(array)?.value(row))
             }
             Some(KeyLeaf::Number) => Value::Number(number_key(primitive!(LargeBinaryArray))?),
-            Some(KeyLeaf::Json) => Value::Json(JsonKeyInput {
-                array: downcast(array)?,
-                row,
-            }),
+            Some(KeyLeaf::Json) => {
+                let values = downcast::<LargeBinaryArray>(array)?;
+                Value::Json(JsonKeyInput {
+                    location: (std::ptr::from_ref(values).addr(), row),
+                    bytes: values.value(row),
+                })
+            }
             Some(KeyLeaf::Variant) => Value::Variant(
                 VariantRef::from_serialized(primitive!(arrow_array::LargeBinaryArray))
                     .map_err(ValueError::Variant)?,
@@ -818,11 +929,15 @@ impl<'a> Position<'a> {
                     Value::Map(MapValue {
                         position: self,
                         source: MapSource::Arrow(value),
-                        rows: child_range(value.value_offsets(), row, value.keys().len())?,
+                        rows: crate::access::child_range(
+                            value.value_offsets(),
+                            row,
+                            value.keys().len(),
+                        )?,
                     })
                 }
                 ValueKind::List(_) | ValueKind::FixedSizeList { .. } => {
-                    let (values, range) = list_values(array, row)?;
+                    let (values, range) = crate::list_values(array, row)?;
                     Value::Sequence(Sequence::List {
                         position: self,
                         array: values,
@@ -873,54 +988,6 @@ fn signed_value(array: &ArrayRef, row: usize) -> Result<i64, ValueError> {
         }
         DataType::Timestamp(TimeUnit::Nanosecond, _) => {
             downcast::<TimestampNanosecondArray>(array)?.value(row)
-        }
-        _ => return Err(invalid(ValueViolation::Carrier)),
-    })
-}
-
-fn child_range<T: Copy + TryInto<usize>>(
-    offsets: &[T],
-    row: usize,
-    len: usize,
-) -> Result<Range<usize>, ValueError> {
-    let start = offsets.get(row).and_then(|value| (*value).try_into().ok());
-    let end = offsets
-        .get(row + 1)
-        .and_then(|value| (*value).try_into().ok());
-    match (start, end) {
-        (Some(start), Some(end)) if start <= end && end <= len => Ok(start..end),
-        _ => Err(invalid(ValueViolation::Bounds)),
-    }
-}
-
-fn list_values(array: &ArrayRef, row: usize) -> Result<(&ArrayRef, Range<usize>), ValueError> {
-    Ok(match array.data_type() {
-        DataType::List(_) => {
-            let value: &ListArray = downcast(array)?;
-            let values = value.values();
-            (
-                values,
-                child_range(value.value_offsets(), row, values.len())?,
-            )
-        }
-        DataType::LargeList(_) => {
-            let value: &LargeListArray = downcast(array)?;
-            let values = value.values();
-            (
-                values,
-                child_range(value.value_offsets(), row, values.len())?,
-            )
-        }
-        DataType::FixedSizeList(_, length) => {
-            let value: &FixedSizeListArray = downcast(array)?;
-            let values = value.values();
-            let length = usize::try_from(*length).map_err(|_| invalid(ValueViolation::Bounds))?;
-            let end = row
-                .checked_add(1)
-                .and_then(|row| row.checked_mul(length))
-                .filter(|&end| end <= values.len())
-                .ok_or(invalid(ValueViolation::Bounds))?;
-            (values, end - length..end)
         }
         _ => return Err(invalid(ValueViolation::Carrier)),
     })
@@ -1089,6 +1156,7 @@ fn prepare_json_leaves<E>(
         }
         Value::Map(map) => {
             for row in map.rows.clone() {
+                prepare_json_leaves(map.key(row), json, work)?;
                 prepare_json_leaves(map.value(row), json, work)?;
             }
         }
@@ -1112,6 +1180,20 @@ fn hash<E>(
     work: &mut Work<'_, E>,
 ) -> Result<u64, ValueFailure<E>> {
     hash_key(position, json, work, &mut unsupported_variant_hash).map(|facts| facts.hash)
+}
+
+fn collection_hash<E>(
+    position: Position<'_>,
+    json: Option<&mut dyn JsonKeyStorage<E>>,
+    work: &mut Work<'_, E>,
+    hash_variant: &mut VariantLeafHash<'_, E>,
+) -> Result<KeyHash, ValueFailure<E>> {
+    if let Some(storage) = json {
+        prepare_json_leaves(position, storage, work)?;
+        hash_key(position, Some(storage), work, hash_variant)
+    } else {
+        hash_key(position, None, work, hash_variant)
+    }
 }
 
 fn hash_key<E>(
@@ -1142,7 +1224,7 @@ fn hash_key<E>(
         Value::Map(map) => {
             let mut state = mix(HASH_SEED, map.rows.len() as u64);
             for row in map.rows.clone() {
-                let key = hash_key(map.key(row), None, work, hash_variant)?;
+                let key = hash_key(map.key(row), json, work, hash_variant)?;
                 let value = hash_key(map.value(row), json, work, hash_variant)?;
                 // Order-independent accumulation over directional key-value pairs.
                 state = state.wrapping_add(mix(key.hash, value.hash));
@@ -1154,13 +1236,19 @@ fn hash_key<E>(
     Ok(KeyHash { hash, matchable })
 }
 
-struct ComparisonWork<'a, 'g, 'w, 'json, 'v, E, A> {
+enum MapHash<'a, 'h, E> {
+    Collection(&'a mut VariantLeafHash<'h, E>),
+    Probe(&'a mut ProbeLeafHash<'h, E>),
+}
+
+struct ComparisonWork<'a, 'g, 'w, 'json, 'v, 'h, E, A> {
     relation: KeyRelation,
     growth: &'a mut Growth<'g, E>,
     work: &'a mut Work<'w, E>,
     allocator: &'a A,
     json: Option<&'json mut dyn JsonKeyStorage<E>>,
     compare_variant: &'a mut VariantLeafComparison<'v, E>,
+    hash: MapHash<'a, 'h, E>,
 }
 
 fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
@@ -1173,7 +1261,7 @@ fn merge(left: KeyComparison, right: KeyComparison) -> KeyComparison {
     }
 }
 
-impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
+impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, '_, E, A> {
     fn compare(
         &mut self,
         left: Position<'_>,
@@ -1239,7 +1327,10 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
         let mut result = KeyComparison::True;
         for (left, right) in pairs {
             result = merge(result, self.compare(left, right)?);
-            if result == KeyComparison::False {
+            if result == KeyComparison::False
+                || (matches!(self.hash, MapHash::Probe(_))
+                    && result == KeyComparison::Indeterminate)
+            {
                 break;
             }
         }
@@ -1258,12 +1349,26 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
             return Ok(KeyComparison::True);
         }
         let result = self.match_map_entries(&left, &right, true)?;
-        if result == KeyComparison::False || self.relation == KeyRelation::Identical {
+        if matches!(self.hash, MapHash::Probe(_))
+            || result == KeyComparison::False
+            || self.relation == KeyRelation::Identical
+        {
             return Ok(result);
         }
         // A left key could have UNKNOWN against all right keys even though
         // another right key is deterministically missing on the left.
         Ok(merge(result, self.match_map_entries(&right, &left, false)?))
+    }
+
+    fn map_key_hash(&mut self, key: Position<'_>) -> Result<u64, ValueFailure<E>> {
+        let json = self
+            .json
+            .as_mut()
+            .map(|storage| &mut **storage as &mut dyn JsonKeyStorage<E>);
+        match &mut self.hash {
+            MapHash::Collection(hash) => Ok(collection_hash(key, json, self.work, hash)?.hash),
+            MapHash::Probe(hash) => probe::probe_hash(key, self.work, hash),
+        }
     }
 
     fn match_map_entries(
@@ -1272,7 +1377,7 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
         right: &MapValue<'_>,
         compare_values: bool,
     ) -> Result<KeyComparison, ValueFailure<E>> {
-        let index = MatchIndex::new(right, self.relation, self.growth, self.work, self.allocator)?;
+        let index = MatchIndex::new(right, self)?;
         let mut result = KeyComparison::True;
         for row in left.rows.clone() {
             let part = match self.lookup(left.key(row), right, &index)? {
@@ -1283,8 +1388,14 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
                 KeyLookup::Missing => return Ok(KeyComparison::False),
                 KeyLookup::Indeterminate => KeyComparison::Indeterminate,
             };
+            if part == KeyComparison::Indeterminate && index.probe {
+                return Ok(part);
+            }
             result = merge(result, part);
-            if result == KeyComparison::False {
+            if result == KeyComparison::False
+                || (matches!(self.hash, MapHash::Probe(_))
+                    && result == KeyComparison::Indeterminate)
+            {
                 break;
             }
         }
@@ -1297,11 +1408,19 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
         map: &MapValue<'_>,
         index: &MatchIndex<A>,
     ) -> Result<KeyLookup, ValueFailure<E>> {
-        let hash = hash(key, None, self.work)?;
+        let hash = self.map_key_hash(key)?;
         let mut slot = index.slot(hash);
         while let Some(candidate) = index.slots[slot] {
             (self.work)(1).map_err(ValueFailure::Caller)?;
-            if candidate.hash == hash {
+            if index.probe {
+                match self.compare(map.key(candidate.row), key)? {
+                    KeyComparison::True => return Ok(KeyLookup::Found(candidate.row)),
+                    KeyComparison::False => {}
+                    KeyComparison::Unknown | KeyComparison::Indeterminate => {
+                        return Ok(KeyLookup::Indeterminate);
+                    }
+                }
+            } else if candidate.hash == hash {
                 match self.compare(key, map.key(candidate.row))? {
                     KeyComparison::True => return Ok(KeyLookup::Found(candidate.row)),
                     KeyComparison::False
@@ -1311,7 +1430,8 @@ impl<E, A: Allocator + Clone> ComparisonWork<'_, '_, '_, '_, '_, E, A> {
             }
             slot = index.next(slot);
         }
-        if self.relation == KeyRelation::Identical
+        if index.probe
+            || self.relation == KeyRelation::Identical
             || (index.determinate && determinate(key, self.work)?)
         {
             return Ok(KeyLookup::Missing);
@@ -1373,26 +1493,31 @@ struct Candidate {
 struct MatchIndex<A: Allocator> {
     slots: AllocatedVec<Option<Candidate>, A>,
     determinate: bool,
+    probe: bool,
 }
 
 impl<A: Allocator + Clone> MatchIndex<A> {
     fn new<E>(
         keys: &MapValue<'_>,
-        relation: KeyRelation,
-        growth: &mut Growth<'_, E>,
-        work: &mut Work<'_, E>,
-        allocator: &A,
+        operation: &mut ComparisonWork<'_, '_, '_, '_, '_, '_, E, A>,
     ) -> Result<Self, ValueFailure<E>> {
+        let probe = matches!(operation.hash, MapHash::Probe(_));
         let capacity = keys
             .rows
             .len()
             .checked_mul(2)
-            .and_then(usize::checked_next_power_of_two)
+            .and_then(|size| {
+                if probe {
+                    Some(size)
+                } else {
+                    size.checked_next_power_of_two()
+                }
+            })
             .ok_or(invalid(ValueViolation::Bounds))?;
         let layout = std::alloc::Layout::array::<Option<Candidate>>(capacity)
             .map_err(|_| invalid(ValueViolation::Bounds))?;
-        growth(layout).map_err(ValueFailure::Caller)?;
-        let mut slots = AllocatedVec::new_in(allocator.clone());
+        (operation.growth)(layout).map_err(ValueFailure::Caller)?;
+        let mut slots = AllocatedVec::new_in(operation.allocator.clone());
         slots
             .try_reserve_exact(capacity)
             .map_err(|source| ValueError::Allocator {
@@ -1402,23 +1527,24 @@ impl<A: Allocator + Clone> MatchIndex<A> {
         let block = (BYTE_BLOCK / std::mem::size_of::<Option<Candidate>>()).max(1);
         while slots.len() < capacity {
             let end = (slots.len() + block).min(capacity);
-            work((end - slots.len()) * std::mem::size_of::<Option<Candidate>>())
+            (operation.work)((end - slots.len()) * std::mem::size_of::<Option<Candidate>>())
                 .map_err(ValueFailure::Caller)?;
             slots.resize(end, None);
         }
         let mut index = Self {
             slots,
             determinate: true,
+            probe,
         };
         for row in keys.rows.clone() {
             let key = keys.key(row);
-            if relation == KeyRelation::Equal && index.determinate {
-                index.determinate = determinate(key, work)?;
+            if !probe && operation.relation == KeyRelation::Equal && index.determinate {
+                index.determinate = determinate(key, operation.work)?;
             }
-            let hash = hash(key, None, work)?;
+            let hash = operation.map_key_hash(key)?;
             let mut slot = index.slot(hash);
             while index.slots[slot].is_some() {
-                work(1).map_err(ValueFailure::Caller)?;
+                (operation.work)(1).map_err(ValueFailure::Caller)?;
                 slot = index.next(slot);
             }
             index.slots[slot] = Some(Candidate { hash, row });
@@ -1427,12 +1553,19 @@ impl<A: Allocator + Clone> MatchIndex<A> {
     }
 
     fn slot(&self, hash: u64) -> usize {
+        if self.probe {
+            return trino_map_slot(hash, self.slots.len());
+        }
         // Mix high bits down before the power-of-two reduction.
         novarocks_scalar_types::avalanche_hash_u64(hash) as usize & (self.slots.len() - 1)
     }
 
     fn next(&self, slot: usize) -> usize {
-        (slot + 1) & (self.slots.len() - 1)
+        if slot + 1 == self.slots.len() {
+            0
+        } else {
+            slot + 1
+        }
     }
 }
 

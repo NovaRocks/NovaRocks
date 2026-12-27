@@ -38,8 +38,8 @@ also accepts compatible newer versions.
 ```bash
 tools/ci/dev-test.sh test
 tools/ci/dev-test.sh list -E 'package(novarocks-test-support)'
-tools/ci/dev-test.sh test -E 'package(novarocks-test-support) & test(caller_exit)'
-tools/ci/dev-test.sh test -E 'binary(process_monitor)'
+tools/ci/dev-test.sh test -E 'package(=novarocks-test-support) & binary(=it) & test(=process_monitor::caller_death_is_cleaned_by_an_independent_monitor_with_original_record)'
+tools/ci/dev-test.sh test -E 'package(=novarocks-test-support) & binary(=it) & test(/^process_monitor::/)'
 tools/ci/dev-test.sh test -E 'rdeps(novarocks-test-support)' --test-threads 2
 tools/ci/dev-test.sh doc
 tools/ci/dev-test.sh check --target-dir target/ide
@@ -189,10 +189,9 @@ to an owner domain or the full Workspace. SQL and System use the plan's declared
 functionality plus exact members selected by changed native inputs and explicit
 container explanations. The native runners list every selection reason and retain
 paused members. Use the version 1 `novarocks-verification` declaration format in
-the [test governance guide](../../docs/guides/development/test-governance.md#功能声明发现与开发入口).
+the [test governance guide](../../docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口).
 
-Admission uses its own enabled regular collection and current-attempt merge-group
-evidence. Joint full verification owns regression discovery outside the declared
+Manual default regression uses the regular collection. Joint full verification owns regression discovery outside the declared
 development scope. Its scheduling and shared registration remain separate deliveries.
 
 ```bash
@@ -219,8 +218,7 @@ same frozen dispatch arguments and batch order.
 
 On a dedicated local-full CI machine, `--reset-exclusive-fixture` enables one
 exclusive Compose reset before an invocation whose native declarations include
-an MV isolation member. The two SQL suite loops use their actual selection
-arguments. Other invocations consume the supplied endpoints. The shared
+an MV isolation member. The SQL loop uses the actual selection arguments once per suite. Other invocations consume the supplied endpoints. The shared
 project uses ordinary `up -d --wait --no-recreate` and persists across runs.
 See the [fixture setup](../../docker/iceberg-rest/README.md).
 
@@ -232,10 +230,10 @@ an older run using `--run-id`. A successful nonempty verification reports
 with exit 0. Read the result status to claim verification. Record joint full
 verification as `NOT_RUN` until its own results are available.
 
-Use `run-mode memory-model:loom` or `run-mode memory-model:miri` to execute a
-declared independent stage. Cite the result with
-`compose --independent-result <result.json>`. The delivery status includes
-these references. The ordinary run's coverage still comes from its own attempts.
+Development and regular nextest skip embedded Loom tests. Development
+records model matches as deferred to full regression after expanding the impact
+selection. Non-model heavy items still participate. The frozen selection is
+schema 8. Interpret older records with their original version.
 
 System discovery reports default, explicit, and paused scenarios. The full and
 development entrypoints launch selected scenarios with the bound Server via a
@@ -248,8 +246,7 @@ inputs. Keep the target and prepared programs stable during execution.
 
 Development selection retains individual Rust test and workspace doctest
 obligations. The `workspace nextest and doctests` stage remains in the
-inventory as an admission/full obligation; its development projection is
-explicitly deferred to admission before reading results. Deferred stage failures
+inventory as a manual regression obligation. Development defers the aggregate before reading results. Deferred stage failures
 and unresolved cleanup remain visible in `deferred_scopes` and can still block
 the development conclusion. Individual passes never manufacture a stage PASS.
 
@@ -262,11 +259,6 @@ scope enter the normal conflict rules; old cancellation and cleanup facts remain
 With no eligible regular scope, or another unmet target, the gap stays `not_run`.
 This exception never uses helpers/manual/heavy tests to fill an empty selection,
 creates no doctest executor/index, and does not retry the batch in a loop.
-The CLI's `compose --layer admission` is labelled `local-rehearsal`, never a
-formal admission receipt. A wrapper's formal process-registration context does
-not establish a trusted formal source. Full-layer composition and registration
-are library interfaces for G17; this entry does not schedule full runs.
-
 System invocations use `--role-template-dir` with the repository's
 `tools/ci/fixtures/system-scenarios-base` FE/BE template by default. Development
 verification can select another template with `--system-role-template-dir`.
@@ -292,114 +284,128 @@ subsequent invocation checks its actual template against those inputs.
 [dispositions.json](baselines/dispositions.json) supplies expiring, owned exact SQL
 failure fingerprints and quarantine records. It does not rewrite raw failures or
 excuse missing execution, diagnostic-only verification or cleanup violations.
-[Layer rules](../../docs/guides/development/test-governance.md#三层验证与证据组合)
-define eligible evidence and conclusion wording. Local paths and local admission
-rehearsals remain local. Formal current-attempt evidence comes only from the
-Admission workflow and its GitHub check; cross-run formal reuse is not enabled.
+See the [workflow guide](../../docs/guides/zh/developer-guide/testing/workflow.md)
+for inputs, examples and result interpretation.
 
-## PR admission
+## PR checks and manual regression
 
-```bash
-tools/ci/admission.sh --output /absolute/new/admission-output
-```
-
-The output must be an absent absolute directory. This entry runs the existing
-cargo-only validation chain once, then composes its current attempt. Exit 0 means the
-enabled scope passed; 1 means it did not; 2 means an entry/configuration error.
-The exit is retained independently, including when no attempt directory
-was produced. Failed preparation/enumeration writes a blocking composition with
-explicit unavailable kinds and preserves observations obtained before failure.
-
-`summary.md`, `composition.json` and `entry.json` retain the verdict, current
-attempt path, raw exit, scope declaration digest and run provenance. Original logs
-remain in `logs/ci-full/<attempt>`; composition never rewrites them. The workflow
-uploads both roots, including hidden diagnostics, under a run/attempt-specific
-artifact with a configured 90-day retention. Arrange recoverable handoff before
-expiry for unresolved failures and formally referenced evidence.
-
-`baselines/admission-scope.json` activates named stages and regular Rust test /
-workspace doctest scopes. It keeps the declared unit identities. SQL suites and
-System scenarios initially remain pending. Unknown names are rejected against
-fresh owner declarations; pending scopes and enumeration gaps remain visible.
-Deleting the file restores the original complete regular admission collection.
-To enable a unit, first establish its main baseline in the admission environment
-or obtain a valid disposition, then submit the declaration change through PR.
-
-`verification.admission.compose_attempt` has formal and rehearsal modes. Formal
-mode requires a clean start record at the exact head SHA,
-and a run identity supplied by the designated hosted Admission workflow on
-`merge_group` or a main dispatch. Only the current attempt is read. Other GitHub
-contexts are diagnostic; local calls are rehearsal and never acquire formal
-provenance. Environment fields in downloaded materials do not grant authority.
-The existing `dev-verify.sh compose --layer admission` interface remains local.
-
-Admission/full derive the Rust aggregate verdict from member outcomes plus
-complete, uncancelled batch and cleanup facts, retaining its exit.
-Admission quarantine can exclude member assertions; full still gates every
-member. Nextest exit 100 can represent ordinary test failure. Cargo doctest
-nonzero exits cannot distinguish assertions from infrastructure and therefore
-cannot establish aggregate success. Development's deferred aggregate is unchanged.
-The original preparation retains Cargo and build-info observations. The native
-error-manifest stage retains its own exit.
-
-The workflow runs `admission` for merge groups and dispatches and skips that job
-on PRs. On `pull_request`, the independent `pr-validation` check runs the same
-cargo-only entry, pinned tools, environment, summary publication and raw-material
-upload through shared YAML anchors. Default checkout tests the PR merge SHA;
-its evidence is `diagnostic`, even when every enabled scope passes. A separate
-`precheck` supplies fast repository feedback. Each PR check has its own
-PR-number concurrency group that cancels superseded runs without cancelling
-merge-group or main-dispatch admission.
-
-`pr-validation` is intentionally non-required: its real pending, running,
-success, failure or cancelled state appears in the PR Checks box. No job or
-step ignores a failure. Keep it out of required-check settings so its failure
-does not itself block merging. This early feedback costs an additional complete
-cargo-only run per PR update, alongside any later formal admission. See
-[ADR-0188](../../docs/adr/ADR-0188-optional-pr-validation-and-formal-admission.md).
-
-Shared admission/PR preparation restores two separate caches. Cargo download
-paths are limited to `~/.cargo/registry/index`, `registry/cache` and `git/db`;
-their key includes OS/architecture, lockfiles and pinned tool versions, with an
-OS/architecture prefix fallback to reuse existing packages after dependency
-changes. Tools are installed under `$RUNNER_TEMP/admission-tools`, including
-their Cargo installation metadata. That cache requires an exact match for
-OS/architecture, runner image label, Rust toolchain configuration and all three tool
-versions (cargo-deny, cargo-nextest and cargo-machete); restored tool versions
-are checked before use. The separate tool directory is added to PATH without caching rustup shims or credentials.
-
-The workflow explicitly saves successfully prepared tools immediately after
-version verification, then fetches locked workspace dependencies for the actual
-Rust host and saves their download cache before running admission. Later test
-failures do not prevent these saves. Exact cache hits are not saved again;
-misses use normal installation/fetching. GitHub cache scope and eviction still
-apply: PRs can restore base-branch caches, but their own saved caches are scoped
-to that PR merge ref. There is no project `target/` or verification-result cache;
-validation runs on every invocation. Cache hit rates and speedups require
-observation across actual runs.
-
-Required-check/merge-queue settings
-need explicit rollout authorization after a successful formal main baseline.
-Real successful, rejected and repaired/re-enqueued PRs are required activation
-evidence; local validation alone does not mean the gate is active.
-The entry and composition tests run in the existing `verification-*-test.py`
-CI stage. For focused validation:
+The [PR workflow](../../.github/workflows/admission.yml) runs `precheck` (formatting)
+and `rust-checks` (locked metadata, dependency policy, unused dependencies,
+Clippy). Each cancels previous jobs of its own kind on the same PR. Tool caches
+are separate from Cargo downloads. Both tool versions are checked on hits and
+misses. The [documentation workflow](../../.github/workflows/docs-links.yml) has its own
+triggers. `docs-links` checks committed Markdown. `docs-reference` builds the
+product and runs `docs-reference.sh check` against its declarations.
 
 ```bash
-for test in tools/ci/tests/verification-*-test.py; do python3 "$test" || exit 1; done
+tools/ci/local-full-ci.sh --scope default
+tools/ci/local-full-ci.sh --scope default --collect-all
+tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG"
+tools/ci/local-full-ci.sh --scope full --sql-config "$NOVAROCKS_SQL_TEST_CONFIG" --collect-all
 ```
+
+Before either full command, load the prepared roles, endpoints and
+[HMS environment](../../tests/sql/fixtures/iceberg-hms/README.md). Use a fresh
+namespace pair and a TOML file with its receipt. Specifying the file explicitly
+authorizes this run to consume and clean up that pair. Paths inside it stay
+relative to the TOML. This skips local provisioning and config generation.
+System uses the original environment. Without the flag, ordinary preparation
+runs and the HMS suite stops even if an old receipt is readable.
+
+Default is implicit for whole runs. Keep cross-process 1FE+3BE and native
+profiles. For partial diagnostics omit scope and collection. `--cargo-only`
+ends after regular Rust and declaration checks. Both scopes reuse the same
+run's preparation for `check-declarations`. Full also runs the ignored Loom
+selection with that preparation and dedicated Loom and Miri stages with their
+own toolchains. Unset external `LOOM_*` controls. Prepare offline dependencies,
+nightly, Miri, rust-src and its offline standard library first.
+
+Read `logs/ci-full/<run>/summary.md`, `declarations.json`, `invocations/`,
+`collection/` and the native results together. Collection continues only after
+complete, safely terminated assertions. Applicable default dispositions retain
+the original failure. Full blocks on every raw failure. A connected scope in
+`request.json` identifies available dispatch support. Only the original
+`outcome.json` and same-run member records establish completion. `--from <run-directory>` writes only a fresh SQL report under
+`logs/ci-reclassify/`. Preserve the original directory for triage.
+
+The manual System stage selects the native default or, for full, every
+unpaused scenario in registration order. Check `system/dispatch.json` for the
+ordered plan, profile batches and individual calls. A single read-only
+`--check-run-inputs` must bind the entire selection before the first child.
+Inspect `system/input-issues.json` on refusal. Supply the prepared images,
+receipts and mounts described in the [System guide](../../tests/system-test-runner/README.md).
+Each child receives its own bindings and one `--only` under
+`test-run.py functional-side`. Inspect the journal, original failure sources,
+executor wait, wrapper exit, registration closure and teardown together.
+Only confirmed assertions with successful cleanup can continue collection.
+A later cleanup retry cannot erase the initial failure.
+
+History rechecks the raw attachment and invocation materials under the saved
+run. It compares the separate harness `history_sha256`, template, declared
+environment, platform and member inputs. Fixed endpoints, role connections,
+image identities and client versions remain significant. Retain the original
+tree privately. Unknown conditions cannot establish a passing ancestor.
+
+The SQL loop checks discovery and each invocation against the unfiltered
+declaration. Default includes regular cases. Full includes every active case
+once, with HMS serialized. See `sql/dispatch.json` for finished calls and
+`sql/input-issues/` for refusals. In a dedicated window only, an explicit
+`--reset-exclusive-fixture` allows one reset for each selected MV invocation
+after native preflight confirms the exclusive project. A changed binding
+stops execution. Resolve missing Spark files, local Trino images, and READY
+publications with the input owner before retrying. If HMS cleanup did not
+finish, the preparer must reconcile the original names before another run.
+
+### Reading a manual run
+
+Start with the printed `summary.md` and its link to `coverage.json`. The latter
+joins `inventory/`, `declarations.json`, native invocation records and the
+original decisions. For a unit in `members`, check `required`, `selected`,
+`state` and each observation. Follow its `invocation_id` into `calls` for the
+exit, batch plan, completion and relative `refs`. An unknown count means
+enumeration was unavailable. A failed assertion can have complete evidence.
+Setup failures can leave many failed rows without executing any of those tests.
+The workspace doctest is one batch. Missing coverage output is reported
+separately and leaves the manual exit unchanged.
+
+Service and preparation failures leave coverage gaps and stop collection.
+Read the first assertion failure separately from the final stop and cleanup.
+History checks the original effective config and native evidence before
+comparing member inputs, sessions and expected assertions. Query IDs, observed
+row counts and temporary READY schemas are observations. Missing bindings
+or unknown failure origins cannot establish a first product failure.
+
+Keep the complete directory and its access restrictions. SQL row differences
+are registered under the failing observation's `attachments`. Explicit external
+directories need separate handling. Logs, queries and actual rows can contain
+sensitive data. Never publish the raw tree just because the summary is safe.
+
+```bash
+# Supply paths to retained runs. The output directory must be new.
+tools/ci/regression-report.sh --run "$original" --output "$new_directory"
+tools/ci/regression-report.sh --run "$original" --history "$earlier" \
+  --history "$archive" --retest "$rerun" --fix "$fix_commit"
+```
+
+Read the independent `summary.md` and `comparison.json`. Only supply histories
+you intend to inspect. The command checks same-name observations against
+recorded definitions, inputs, effective conditions and native evidence. Run
+from a checkout containing the commits for ancestry checks. Without local
+Git objects it can still display observations. The interval excludes the last
+comparable passing commit and includes the first visible failing commit on
+the target ancestry. A retest preserves the original failure. A successful
+report command only confirms reading and writing the report.
 
 ## Dependency and lint policy
 
 Dependency direction belongs to crate structure and review, following the
-[SPI](../../docs/guides/development/spi-boundary.md),
-[StateStore](../../docs/guides/development/state-store-boundary.md) and
-[Memory](../../docs/guides/development/memory-boundary.md) guides and
+[SPI](../../docs/guides/zh/developer-guide/development/spi-boundary.md) and
+[Memory](../../docs/guides/zh/developer-guide/development/memory-boundary.md) guides and
 [ADR-0190](../../docs/adr/ADR-0190-dependency-direction-by-structure-and-review.md). CI does not add dependency-boundary,
 source-shape or product-prerequisite checks.
 
 `Cargo dependency policy` runs `cargo deny --locked check bans licenses sources`
-under the root `deny.toml`. It remains an admission stage in the fail-fast
+under the root `deny.toml`. It also runs in the fail-fast
 `--cargo-only` chain. It does not fetch the advisory database or check registry
 index yanked status. Versions remain owned by the root manifest and `Cargo.lock`.
 This supply-chain policy does not establish architectural direction, reject local
@@ -407,7 +413,7 @@ path replacements or prove product compatibility; source requirements outside
 its coverage need review and behavioral evidence.
 
 Advisory discovery is a manual local check. A maintainer runs it on a regular
-cadence. It is not a PR check, not an admission stage, not a dev-verify
+cadence. It is not a PR check, not a dev-verify
 selection, and not part of any verification layer. See
 [ADR-0240](../../docs/adr/ADR-0240-advisory-discovery-is-a-manual-local-check.md).
 
@@ -459,11 +465,10 @@ A fix is an ordinary PR. Use `cargo update -p <crate>` for a compatible
 candidate. When a major bump or an exception is required, add an exact
 `deny.toml` exception that names the inbound edge, the owner and the exit
 path. Delete exceptions the summary lists as removable. Put the before and
-after summaries in the PR description. Admission does not check advisories.
+after summaries in the PR description. Run advisory discovery manually.
 
 The next two stages, in order, are `unused dependencies` and
-`unused dependencies tests`. They run in local full CI, admission and
-`pr-validation`. The first uses **cargo-machete 0.9.2** with `--with-metadata`,
+`unused dependencies tests`. Manual regression runs both. PR checks run the first. The first uses **cargo-machete 0.9.2** with `--with-metadata`,
 scanning only top-level directories containing root-workspace members derived
 from locked Cargo metadata. The virtual root and `vendor/` packages with
 independent workspaces/locks are excluded. The stage checks that `Cargo.lock`

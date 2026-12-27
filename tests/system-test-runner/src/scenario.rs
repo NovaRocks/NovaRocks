@@ -3,7 +3,7 @@ use novarocks_cluster_harness::reference_inputs::{ReferenceInput, ResolvedRefere
 use novarocks_cluster_harness::{
     CrossProcessChildEnvironment, CrossProcessCluster, CrossProcessConfigOverlay,
     CrossProcessRootReplyFaultConfig, CrossProcessRpcFaultProxyConfig, LaunchProfile,
-    PrelaunchConfigCheck, RpcTrustFixture, TestClusterOwner,
+    RpcTrustFixture, TestClusterOwner,
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use serde::Serialize;
@@ -18,6 +18,12 @@ pub trait Scenario: Send + Sync {
     fn name(&self) -> &'static str;
 
     fn features(&self) -> ScenarioFeatures;
+
+    /// Concurrent fixture bytes outside the already running host workload.
+    /// Logical reservations are not allocations and must not be counted.
+    fn memory_trial_inputs(&self) -> Result<Vec<(&'static str, u64)>> {
+        Ok(Vec::new())
+    }
 
     /// Native input and execution declarations published by the scenario owner.
     fn declaration(&self) -> ScenarioDeclaration {
@@ -43,6 +49,14 @@ pub trait Scenario: Send + Sync {
     /// program. Ordinary launch remains responsible for I/O and ownership.
     fn check_static_run_inputs(&self, _cluster_size: usize) -> Result<()> {
         Ok(())
+    }
+
+    /// Inspect a scenario-owned receipt and retain the resolved input for startup.
+    fn bind_run_inputs(
+        &self,
+        _inspect: &mut dyn FnMut(&str) -> Result<(String, String)>,
+    ) -> Result<serde_json::Value> {
+        Ok(serde_json::json!({}))
     }
 
     /// A scenario may opt into the managed-runtime scope only when every
@@ -141,6 +155,8 @@ pub struct ScenarioDeclaration {
     pub heavy: Option<ScenarioHeavyReason>,
     #[serde(skip)]
     pub paused_reason: Option<&'static str>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub(crate) programs: Vec<&'static str>,
     pub fixture: ScenarioFixture,
     pub conditions: ScenarioConditions,
     pub observations: Vec<ScenarioObservation>,
@@ -163,7 +179,43 @@ impl ScenarioDeclaration {
     }
 
     pub fn with_fixture(mut self, fixture: ScenarioFixture) -> Self {
+        // The Spark clients are host-side Bash scripts. Their JVM is in
+        // the Spark container. spark-sql users additionally declare Python.
+        if matches!(fixture, ScenarioFixture::PrivateRestWithSpark) {
+            self.programs.push("bash");
+        }
+        if fixture.uses_selected_object_store() {
+            for path in [
+                "tests/system-test-runner/src/scenarios/mv_uea7.rs",
+                "docker/iceberg-rest/oss_ops.py",
+            ] {
+                self.owned_inputs.push(OwnedInput {
+                    path: path.into(),
+                    kind: InputKind::Container,
+                });
+            }
+            self = self.with_environment(&[
+                ScenarioEnv::optional_value(
+                    "NOVA_ENV_OBJECT_STORE_KIND",
+                    "object store for the private REST catalog",
+                ),
+                ScenarioEnv::new(
+                    "NOVA_ENV_OBJECT_STORE_CONFIG",
+                    "file-content",
+                    ScenarioEnvRequirement::Optional,
+                    "task OSS configuration",
+                ),
+                ScenarioEnv::optional_value("NOVA_OSS_OPS_PYTHON", "OSS SDK interpreter"),
+                ScenarioEnv::optional_value("NOVA_OSS_REGION", "OSS region"),
+                ScenarioEnv::optional_value("NOVA_OSS_ROLE_NAME", "ECS RAM role"),
+            ]);
+        }
         self.fixture = fixture;
+        self
+    }
+
+    pub fn with_programs(mut self, programs: &[&'static str]) -> Self {
+        self.programs.extend_from_slice(programs);
         self
     }
 
@@ -231,12 +283,35 @@ pub enum ScenarioFixture {
     LocalFilesystem,
     InProcessRest,
     PrivateRest,
+    PrivateMvRest,
+    PrivateAggregateRest,
+    PrivateWarehouseRest,
     PrivateLocalWarehouseRest,
     PrivateRestWithSpark,
+    PublicationRest,
+    PrivateLocalMvRest,
     PublishedRest,
     PublishedDataset,
     PublishedDatasetWithPrivateLocalWarehouseRest,
     PrivatePaimonWithSpark,
+}
+
+impl ScenarioFixture {
+    pub(crate) fn uses_selected_object_store(self) -> bool {
+        matches!(
+            self,
+            Self::PrivateMvRest | Self::PrivateAggregateRest | Self::PrivateWarehouseRest
+        )
+    }
+
+    /// Whether the fixture starts Spark or needs a Spark image. The default
+    /// scenarios must run without either.
+    pub(crate) fn uses_spark(self) -> bool {
+        matches!(
+            self,
+            Self::PrivateRestWithSpark | Self::PrivatePaimonWithSpark
+        )
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -435,9 +510,12 @@ pub struct ScenarioLaunchConfig {
 }
 
 pub struct ScenarioContext {
+    pub(crate) memory_peer: Option<crate::runner::memory_trials::Peer>,
+    pub(crate) memory_warm: bool,
     reference: ResolvedReference,
     build: crate::build_information::BuildInformation,
     name: &'static str,
+    work_baseline: Option<novarocks_cluster_harness::DetachedWorkSnapshot>,
     handle: CrossProcessCluster,
     scenario_root: PathBuf,
     deadline: Instant,
@@ -458,7 +536,7 @@ pub struct ScenarioContext {
 /// scenario. The evidence therefore belongs to the scenario artifact root,
 /// not the disposable runtime directory. Failure diagnostics come from the
 /// harness's redacted log collector; arbitrary error chains are deliberately
-/// not persisted because a provider error can carry credential material.
+/// not persisted because a connector error can carry credential material.
 #[derive(Debug, Serialize)]
 struct ScenarioEvidence<'a> {
     schema_version: u32,
@@ -515,7 +593,7 @@ pub struct ScenarioPhaseObservation {
     logical_read_ordinal: u64,
     attempt_ordinal: u64,
     capability_path: &'static str,
-    provider_call_sequence: u64,
+    connector_call_sequence: u64,
     outcome: &'static str,
     counters: BTreeMap<&'static str, u64>,
 }
@@ -557,6 +635,9 @@ impl ScenarioContext {
             name,
             handle,
             scenario_root,
+            work_baseline: None,
+            memory_peer: None,
+            memory_warm: false,
             deadline: original_deadline,
             actions: Vec::new(),
             phase_observations: Vec::new(),
@@ -625,11 +706,91 @@ impl ScenarioContext {
         self.handle.sql_user()
     }
 
+    fn record_work(
+        &self,
+        step: &str,
+        sample: &novarocks_cluster_harness::DetachedWorkSnapshot,
+    ) -> Result<()> {
+        use std::io::Write;
+        let mut log = fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(self.scenario_root.join("detached-work.jsonl"))?;
+        writeln!(
+            log,
+            "{}",
+            serde_json::json!({"step":step,"observation":sample})
+        )?;
+        Ok(())
+    }
+
+    pub fn detached_work(
+        &self,
+        step: &str,
+    ) -> Result<novarocks_cluster_harness::DetachedWorkSnapshot> {
+        let sample = self.handle.detached_work()?;
+        self.record_work(step, &sample)?;
+        Ok(sample)
+    }
+
+    pub(crate) fn start_work_audit(&mut self) -> Result<()> {
+        self.work_baseline = Some(self.audit_work("before")?);
+        Ok(())
+    }
+
+    // Some scenes own the first shutdown. Consume the baseline at that
+    // boundary while the original endpoints can still be sampled.
+    pub(crate) fn finish_work_audit(&mut self) -> Result<()> {
+        if let Some(before) = self.work_baseline.take() {
+            before.assert_unchanged(&self.audit_work("after")?)?;
+        }
+        Ok(())
+    }
+
+    fn audit_work(
+        &mut self,
+        step: &str,
+    ) -> Result<novarocks_cluster_harness::DetachedWorkSnapshot> {
+        let sample = self
+            .handle
+            .observe_detached_work()?
+            .context("missing cross-process work observation")?;
+        self.record_work(step, &sample)?;
+        Ok(sample)
+    }
+
+    pub fn wait_detached_work(
+        &self,
+        step: &str,
+        baseline: &novarocks_cluster_harness::DetachedWorkSnapshot,
+        worker: Option<usize>,
+        kind: &str,
+        current: u64,
+        total_delta: u64,
+    ) -> Result<()> {
+        let end = self.deadline.min(Instant::now() + Duration::from_secs(30));
+        loop {
+            let sample = self.handle.detached_work()?;
+            let result = baseline.assert_delta(&sample, worker, kind, current, total_delta);
+            if result.is_ok() || Instant::now() >= end {
+                self.record_work(step, &sample)?;
+                return result.with_context(|| format!("detached work at {step}"));
+            }
+            std::thread::sleep(
+                end.saturating_duration_since(Instant::now())
+                    .min(Duration::from_millis(100)),
+            );
+        }
+    }
+
     pub fn deadline(&self) -> Instant {
         self.deadline
     }
 
     pub fn remaining(&self, operation: &str) -> Result<Duration> {
+        if let Some(peer) = &self.memory_peer {
+            peer.check()?;
+        }
         let remaining = self.deadline.saturating_duration_since(Instant::now());
         if remaining.is_zero() {
             bail!("scenario {} timed out before {operation}", self.name);
@@ -637,6 +798,12 @@ impl ScenarioContext {
         Ok(remaining)
     }
 
+    pub(crate) fn paired_work(&self, step: &str, live: impl FnMut() -> Result<()>) -> Result<()> {
+        if let Some(peer) = &self.memory_peer {
+            peer.overlap(step, self.deadline, live)?;
+        }
+        Ok(())
+    }
     pub fn action(&mut self, action: impl Into<String>) {
         self.actions.push(action.into());
     }
@@ -654,7 +821,7 @@ impl ScenarioContext {
         logical_read_ordinal: u64,
         attempt_ordinal: u64,
         capability_path: &'static str,
-        provider_call_sequence: u64,
+        connector_call_sequence: u64,
         outcome: &'static str,
         counters: BTreeMap<&'static str, u64>,
     ) -> Result<()> {
@@ -677,7 +844,7 @@ impl ScenarioContext {
             logical_read_ordinal,
             attempt_ordinal,
             capability_path,
-            provider_call_sequence,
+            connector_call_sequence,
             outcome,
             counters,
         });
@@ -793,7 +960,12 @@ impl ScenarioContext {
     }
 
     pub fn shutdown(&mut self) -> Result<()> {
-        TestClusterOwner::shutdown(&mut self.handle)
+        let audit = self.finish_work_audit();
+        let shutdown = TestClusterOwner::shutdown(&mut self.handle);
+        match (audit, shutdown) {
+            (Err(a), Err(b)) => Err(a.context(format!("additional cluster shutdown error: {b:#}"))),
+            (result, Ok(())) | (Ok(()), result) => result,
+        }
     }
 
     /// Launch a peer cluster for a focused multi-cluster scenario.
@@ -804,7 +976,7 @@ impl ScenarioContext {
         name: &str,
         launch_config: ScenarioLaunchConfig,
     ) -> Result<CrossProcessCluster> {
-        self.launch_peer_cluster_inner(name, launch_config, None, None)
+        self.launch_peer_cluster_inner(name, launch_config, None)
     }
 
     pub fn launch_peer_cluster_with_test_session(
@@ -813,26 +985,7 @@ impl ScenarioContext {
         launch_config: ScenarioLaunchConfig,
         plan: novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan,
     ) -> Result<CrossProcessCluster> {
-        self.launch_peer_cluster_inner(name, launch_config, Some(plan), None)
-    }
-
-    pub fn launch_peer_cluster_with_offline_fe_store(
-        &self,
-        name: &str,
-        launch_config: ScenarioLaunchConfig,
-    ) -> Result<CrossProcessCluster> {
-        let import_store = |evidence: &novarocks_cluster_harness::EffectiveLaunchConfigEvidence| {
-            let copied = self
-                .handle
-                .copy_stopped_fe_state_store_to(evidence.runtime_dir())?;
-            fs::write(
-                self.scenario_root
-                    .join(format!("{name}-imported-offline-fe-store.json")),
-                serde_json::to_vec_pretty(&copied)?,
-            )?;
-            Ok(())
-        };
-        self.launch_peer_cluster_inner(name, launch_config, None, Some(&import_store))
+        self.launch_peer_cluster_inner(name, launch_config, Some(plan))
     }
 
     fn launch_peer_cluster_inner(
@@ -840,7 +993,6 @@ impl ScenarioContext {
         name: &str,
         launch_config: ScenarioLaunchConfig,
         plan: Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>,
-        prelaunch_check: Option<PrelaunchConfigCheck<'_>>,
     ) -> Result<CrossProcessCluster> {
         anyhow::ensure!(
             Instant::now() < self.deadline,
@@ -870,7 +1022,7 @@ impl ScenarioContext {
             plan,
             CrossProcessRpcFaultProxyConfig::default(),
             None,
-            prelaunch_check,
+            None,
             None,
             self.deadline,
         )?;

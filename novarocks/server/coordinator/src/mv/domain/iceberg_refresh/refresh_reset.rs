@@ -44,10 +44,7 @@ pub(super) fn requires_result_reset(
         .view
         .as_ref()
         .ok_or_else(|| RefreshError::user("S root has no public definition proof"))?;
-    if definition
-        .view_uuid
-        .is_some_and(|uuid| uuid != public.version.uuid)
-    {
+    if definition.view_uuid != Some(public.version.uuid) {
         return Err(RefreshError::user(
             "MV storage is bound to a different public view",
         ));
@@ -79,9 +76,9 @@ pub(super) async fn reset_to_current_view(
     let resolution = &current.definition.query.resolution;
     let sql = &current.definition.query.effective_sql;
     let identity = novarocks_catalog_types::naming::TableIdentity::new(
-        &target.catalog,
-        &target.namespace,
-        &target.table,
+        public.identity.catalog_name.as_str(),
+        &public.identity.namespace,
+        &public.identity.view,
     );
     let query = read_stored_mv_query(sql, &identity)
         .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?;
@@ -90,6 +87,7 @@ pub(super) async fn reset_to_current_view(
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
     );
+    let definition_error = |error| stored_analysis_failure(error, &identity, sql);
     let (mut analysis, bindings) = capture_visible_refresh_analysis(
         io,
         source,
@@ -97,13 +95,17 @@ pub(super) async fn reset_to_current_view(
         &resolution.default_namespace,
         &canonical,
         Some(&current.versions.binding_document),
+        Some(&public),
         context,
     )
-    .await?;
+    .await
+    .map_err(definition_error)?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()
-        .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
+        .map_err(|error| {
+            definition_error(novarocks_sql::compiler::SqlCompileError::from(error).into())
+        })?;
     let nested = bindings.mv_nested_view_reads();
     let observed = observe_mv_view_binding(
         source.storage_observation(),
@@ -118,7 +120,8 @@ pub(super) async fn reset_to_current_view(
             },
             nested: &nested,
         },
-    )?;
+    )
+    .map_err(|error| definition_error(error.into()))?;
     analysis.resolved_refs = observed
         .document
         .occurrences
@@ -147,13 +150,12 @@ pub(super) async fn reset_to_current_view(
         replace: true,
         comment: None,
         policy: Default::default(),
-        refresh: Default::default(),
         select_sql: sql.clone(),
         select_query: query,
         storage: crate::mv::domain::application::MvCreateStorage {
             target: target.clone(),
-            binding: ConnectorProviderBindingKey {
-                instance_id: binding.identity().instance_id.clone(),
+            binding: LocalConnectorBindingKey {
+                catalog_name: binding.identity().catalog_name.clone(),
                 incarnation: planning.binding().incarnation(),
             },
             properties: properties.into(),
@@ -188,6 +190,9 @@ pub(super) async fn reset_to_current_view(
         false,
         context,
     )?;
+    // The definition is analyzed and nothing is written yet, so an unavailable
+    // worker cannot leave a half-reset result.
+    io.wait_for_workers().await?;
     let aggregate = prepare_aggregate_layout(
         io,
         source,
@@ -299,6 +304,13 @@ async fn prepare_aggregate_layout(
         return Ok(None);
     };
     let planning = result.planning_pin();
+    let staged = planning.derive_staged_create_lease()?;
+    let result_locations = staged.mv_storage_locations(planning, result.metadata(), context)?;
+    let view_metadata = result
+        .require_public_view()?
+        .metadata_location
+        .as_ref()
+        .ok_or_else(|| RefreshError::user("MV reset lacks the public metadata location"))?;
     let prior = current
         .root_aggregate_state_binding()
         .map_err(|error| RefreshError::user(error.to_string()))?;
@@ -308,6 +320,7 @@ async fn prepare_aggregate_layout(
                 source,
                 planning,
                 &current.view,
+                (result_locations, view_metadata.clone()),
                 layout,
                 operation,
                 Arc::new(session_properties.cloned().unwrap_or_default()),
@@ -320,6 +333,8 @@ async fn prepare_aggregate_layout(
     let metadata = io
         .source_table_metadata(planning, context.clone(), &table.namespace, &table.table)
         .await?;
+    let peer = staged.mv_storage_locations(planning, &metadata, context)?;
+    staged.validate_mv_storage_locations(&result_locations, Some(&peer), Some(view_metadata))?;
     let documents = planning.derive_document_storage_lease()?;
     let observed = documents
         .project_keyed_documents_from_observed(&metadata, context.clone())

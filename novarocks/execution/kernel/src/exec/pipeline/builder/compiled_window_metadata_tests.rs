@@ -112,11 +112,10 @@ fn hosted_window_factory(
     error: Arc<RuntimeErrorState>,
     host: &mut Scope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
-    let factory = CompiledWindowProcessorFactory::try_new(program, node, error)?;
+    let factory = WindowOperatorFactory::try_new(program, node, error)?;
     let mut operator = factory.create(1, 0);
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("Window schema observer fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("Window schema observer fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
         Arc::new(RuntimeErrorState::default()),
@@ -137,16 +136,14 @@ fn graph(
     host: &mut Scope,
 ) -> ExecutionResult<crate::exec::pipeline::executor::PreparedPipelineExecution> {
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("Window pipeline observer fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        crate::runtime::layout_probe::LayoutProbe::new("Window pipeline observer fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     let state = Arc::new(
         crate::runtime::runtime_state::RuntimeState::for_local_execution(
             None,
             None,
             None,
             None,
-            None,
-            Some(tracker),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         ),
     );
@@ -183,10 +180,9 @@ fn analytic_schema_original_precheck_preserves_message_before_host() {
     let (program, _) = program();
     let missing = ProgramNodeId::new(usize::MAX);
     let error = Arc::new(RuntimeErrorState::default());
-    let direct =
-        CompiledWindowProcessorFactory::try_new(Arc::clone(&program), missing, Arc::clone(&error))
-            .err()
-            .unwrap();
+    let direct = WindowOperatorFactory::try_new(Arc::clone(&program), missing, Arc::clone(&error))
+        .err()
+        .unwrap();
     let mut host = scope(&program, None);
     let hosted = hosted_window_factory(Arc::clone(&program), missing, error, &mut host)
         .err()
@@ -216,7 +212,7 @@ fn analytic_metadata_host_actual_builder_consumes_each_original_occurrence() {
 fn analytic_metadata_host_actual_builder_preserves_nominal_refusal_without_body() {
     let (program, node) = program();
     let original = ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
-        novarocks_execution_types::AbortCause::LeaseExpired,
+        novarocks_execution_types::AbortCause::Abandoned,
     ));
     let mut host = scope(&program, Some(original.clone()));
     let failure = graph(&program, &mut host).err().unwrap();

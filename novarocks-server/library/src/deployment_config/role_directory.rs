@@ -30,15 +30,15 @@ use novarocks_connector_types::CatalogManagementMode;
 
 use crate::launch::{LaunchLocation, role_name};
 
-use super::declarations::{Domain, InventoryKey, KeyKind, retired_role_key};
+use super::declarations::{Domain, InventoryKey, KeyKind};
 use super::properties::{self, RawProperty};
 use super::references::{EnvNamespaces, ReferenceShape, References, WholeReferenceIdentity};
 use super::report::property_report;
 use super::value::ResolvedText;
 use super::{
-    DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose,
-    Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState, Source,
-    node_properties, public_declaration, roles_include,
+    ContentOrigin, DeclarationRegistry, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport,
+    FilePurpose, Policy, PropertyDeclaration, PropertyStatus, ReferenceUse, Roles, RuntimeState,
+    Source, node_properties, public_declaration, roles_include,
 };
 
 pub(crate) const DEFAULT_COORDINATOR_HINT: &str =
@@ -221,6 +221,11 @@ impl RolePath {
         } else {
             RuntimeState::Effective(self.path.to_string_lossy().into_owned())
         }
+    }
+
+    /// The path for a message, unless it comes from a sensitive reference.
+    pub(super) fn public_path(&self) -> Option<PathBuf> {
+        (!self.sensitive).then(|| self.path.clone())
     }
 
     pub(crate) fn read_optional(
@@ -407,28 +412,6 @@ impl RoleDirectory {
             )?,
         };
         input.record_data_directory(path, source);
-        for (key, entry) in &input.sidecar {
-            if let Some(replacement) = retired_role_key(key) {
-                return Err(input
-                    .error(&entry.source, DiagnosticKind::DefunctKey, Some(replacement))
-                    .into());
-            }
-            if let Some(declaration) = registry.declaration(FilePurpose::Sidecar, key)
-                && let Policy::Unsupported(impact) = declaration.policy
-            {
-                return Err(input
-                    .error(
-                        &entry.source,
-                        DiagnosticKind::Unsupported(impact),
-                        Some(
-                            declaration
-                                .recovery
-                                .map_or(declaration.description, |recovery| recovery.0),
-                        ),
-                    )
-                    .into());
-            }
-        }
         let mut published_sources = BTreeMap::new();
         let registrations = input
             .sidecar
@@ -553,6 +536,20 @@ impl RoleDirectory {
         failure
     }
 
+    /// Report an error inside the file or expression that `source` selects.
+    pub(crate) fn content_error(
+        &self,
+        source: &Source,
+        kind: DiagnosticKind,
+        basis: Option<&'static str>,
+        content: ContentOrigin,
+    ) -> Diagnostic {
+        Diagnostic {
+            content: Some(content),
+            ..self.error(source, kind, basis)
+        }
+    }
+
     pub(crate) fn loader_path(&self, value: &str) -> PathBuf {
         let path = Path::new(value);
         let path = path.strip_prefix(".").unwrap_or(path);
@@ -564,10 +561,6 @@ impl RoleDirectory {
 
     pub(crate) fn resolve_loader_path(&self, value: &RoleValue) -> RolePath {
         self.resolve_path(self.loader_path(value.as_str()), value)
-    }
-
-    pub(crate) fn resolve_data_path(&self, value: &RoleValue) -> RolePath {
-        self.resolve_path(self.data_dir.join(value.as_str()), value)
     }
 
     pub(crate) fn resolve_etc_path(&self, value: &RoleValue) -> RolePath {
@@ -662,15 +655,17 @@ impl RoleDirectory {
         source: Source,
         raw: RawProperty,
     ) -> Result<RoleValue, Diagnostic> {
-        self.resolve(
-            key,
-            RoleEntry {
-                source,
-                raw,
-                metadata: None,
-            },
-            false,
-        )
+        self.resolve(key, plugin_entry(source, raw), false)
+    }
+
+    /// Read a plugin property that Trino consumes before resolving references.
+    pub(super) fn resolve_plugin_literal(
+        &mut self,
+        key: &str,
+        source: Source,
+        raw: RawProperty,
+    ) -> Result<RoleValue, Diagnostic> {
+        self.resolve(key, plugin_entry(source, raw), true)
     }
 
     fn resolve(
@@ -959,6 +954,18 @@ impl RoleDirectory {
         Ok(Some(levels))
     }
 
+    pub(super) fn disable_default_group_limits(&mut self) {
+        for row in &mut self.report.properties {
+            if matches!(
+                row.property.as_str(),
+                "query.max-concurrent-queries" | "query.max-queued-queries"
+            ) {
+                row.runtime = RuntimeState::AcceptedNoEffect;
+                row.status = PropertyStatus::AcceptedNoEffect;
+            }
+        }
+    }
+
     pub(crate) fn report_mut(&mut self) -> &mut EffectiveReport {
         &mut self.report
     }
@@ -1054,21 +1061,9 @@ impl RoleDirectory {
         self.report.properties.push(row);
     }
 
+    // Design: ADR-0346 (docs/adr/ADR-0346-retire-pre-release-inputs-at-their-owning-boundaries.md)
     pub(crate) fn finish(mut self) -> Result<EffectiveReport, Diagnostic> {
-        if let Some((key, entry)) = self.sidecar.first_key_value() {
-            if let Some(declaration) = self.declaration(FilePurpose::Sidecar, key)
-                && let Policy::Unsupported(impact) = declaration.policy
-            {
-                return Err(self.error(
-                    &entry.source,
-                    DiagnosticKind::Unsupported(impact),
-                    Some(
-                        declaration
-                            .recovery
-                            .map_or(declaration.description, |recovery| recovery.0),
-                    ),
-                ));
-            }
+        if let Some(entry) = self.sidecar.values().next() {
             return Err(self.error(
                 &entry.source,
                 DiagnosticKind::UnknownKey,
@@ -1168,7 +1163,16 @@ fn diagnostic(
         source: source.clone(),
         kind,
         basis,
+        content: None,
         defaulted_coordinator: false,
+    }
+}
+
+fn plugin_entry(source: Source, raw: RawProperty) -> RoleEntry {
+    RoleEntry {
+        source,
+        raw,
+        metadata: None,
     }
 }
 

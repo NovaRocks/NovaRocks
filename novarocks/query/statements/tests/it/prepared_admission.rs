@@ -30,6 +30,7 @@ use novarocks_query::{
     },
     statement_kind::StatementKind,
 };
+use novarocks_resource_group_types::QueryType;
 
 fn admit(
     sql: &str,
@@ -55,6 +56,105 @@ fn error_code(error: &QueryServiceError) -> &str {
 }
 
 #[test]
+fn resource_group_query_types_follow_trino_484_statements() {
+    let empty = PreparedStatementSnapshot::default();
+    for (sql, expected) in [
+        ("SELECT 1", QueryType::Select),
+        ("VALUES 1", QueryType::Select),
+        (
+            "WITH SESSION query_priority = 7 SELECT 1",
+            QueryType::Select,
+        ),
+        (
+            "EXPLAIN WITH SESSION query_priority = 7 SELECT 1",
+            QueryType::Explain,
+        ),
+        (
+            "EXPLAIN ANALYZE WITH SESSION query_priority = 7 SELECT 1",
+            QueryType::Select,
+        ),
+        ("EXPLAIN DELETE FROM t", QueryType::Explain),
+        ("EXPLAIN REFRESH MATERIALIZED VIEW mv", QueryType::Explain),
+        ("SHOW CATALOGS", QueryType::Describe),
+        ("SHOW SCHEMAS", QueryType::Describe),
+        ("SHOW TABLES", QueryType::Describe),
+        ("SHOW COLUMNS FROM t", QueryType::Describe),
+        ("SHOW FUNCTIONS", QueryType::Describe),
+        ("SHOW SESSION", QueryType::Describe),
+        ("SHOW BRANCHES FROM TABLE t", QueryType::Describe),
+        ("SHOW CREATE TABLE t", QueryType::Describe),
+        ("SHOW CREATE VIEW v", QueryType::Describe),
+        ("SHOW CREATE MATERIALIZED VIEW mv", QueryType::Describe),
+        ("SHOW STATS FOR t", QueryType::Describe),
+        ("INSERT INTO t VALUES (1)", QueryType::Insert),
+        ("CREATE TABLE t AS SELECT 1", QueryType::Insert),
+        ("REFRESH MATERIALIZED VIEW mv", QueryType::Insert),
+        ("UPDATE t SET x = 1", QueryType::Update),
+        (
+            "EXECUTE IMMEDIATE 'UPDATE t SET x = ?' USING 1",
+            QueryType::Update,
+        ),
+        ("DELETE FROM t", QueryType::Delete),
+        (
+            "MERGE INTO dst USING src ON TRUE WHEN MATCHED THEN DELETE",
+            QueryType::Merge,
+        ),
+        ("ANALYZE t", QueryType::Analyze),
+        (
+            "ALTER TABLE t EXECUTE optimize",
+            QueryType::AlterTableExecute,
+        ),
+        (
+            "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
+            QueryType::AlterTableExecute,
+        ),
+        ("CREATE TABLE t (x BIGINT)", QueryType::DataDefinition),
+        ("TRUNCATE TABLE t", QueryType::DataDefinition),
+        ("CALL lake.system.proc()", QueryType::DataDefinition),
+        ("SET SESSION query_priority = 7", QueryType::DataDefinition),
+        ("RESET SESSION query_priority", QueryType::DataDefinition),
+    ] {
+        let admitted = admit(sql, &empty).unwrap_or_else(|error| panic!("{sql}: {error:?}"));
+        assert_eq!(admitted.query_type, Some(expected), "{sql}");
+    }
+}
+
+#[test]
+fn execution_classifies_the_bound_statement_and_preserves_both_sources() {
+    let stored = "WITH SESSION query_priority = 7 SELECT 1";
+    let snapshot = one_definition("p", stored);
+    for request in [
+        "EXECUTE p",
+        "EXECUTE p  ",
+        "EXECUTE p\n",
+        "/* comment */ EXECUTE p",
+        "EXECUTE IMMEDIATE 'WITH SESSION query_priority = 7 SELECT 1'",
+    ] {
+        let admitted = admit(request, &snapshot).unwrap();
+        assert_eq!(admitted.query_type, Some(QueryType::Select), "{request}");
+        assert_eq!(admitted.source.request_sql().as_ref(), request);
+        assert_eq!(admitted.source.sql().as_ref(), stored);
+    }
+
+    let request = "EXECUTE IMMEDIATE 'WITH SESSION query_priority = ? SELECT 1' USING 7";
+    let admitted = admit(request, &snapshot).unwrap();
+    assert_eq!(admitted.query_type, Some(QueryType::Select));
+    assert_eq!(admitted.source.request_sql().as_ref(), request);
+    let effective = admitted.source.sql();
+    assert_eq!(
+        effective.as_ref(),
+        "WITH SESSION query_priority = ? SELECT 1"
+    );
+    let parameters = admitted.parameters.unwrap();
+    let [position] = parameters.positions() else {
+        panic!("expected the priority parameter")
+    };
+    assert_eq!(&effective[position.start()..position.end()], "?");
+    let value = parameters.argument_at(*position).unwrap();
+    assert_eq!(&request[value.span().start()..value.span().end()], "7");
+}
+
+#[test]
 fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() {
     let original = one_definition("a,=+é", "SELECT 11");
     let admitted = admit(
@@ -62,6 +162,7 @@ fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() 
         &original,
     )
     .unwrap();
+    assert_eq!(admitted.query_type, Some(QueryType::DataDefinition));
     let TrinoStatementAction::Session(TrinoSessionAction::Prepare { name, sql }) = admitted.action
     else {
         panic!("expected PREPARE session action");
@@ -81,6 +182,7 @@ fn prepare_and_deallocate_publish_the_original_name_and_replayable_definition() 
     );
 
     let deallocate = admit(r#"DEALLOCATE PREPARE "a,=+é""#, &original).unwrap();
+    assert_eq!(deallocate.query_type, Some(QueryType::DataDefinition));
     let TrinoStatementAction::Session(TrinoSessionAction::DeallocatePrepare { name }) =
         deallocate.action
     else {
@@ -109,6 +211,7 @@ fn named_execution_uses_an_exact_request_snapshot_and_the_effective_owner() {
         ));
     }
     let result = admit("EXECUTE p USING CAST(NULL AS BIGINT)", &insertion).unwrap();
+    assert_eq!(result.query_type, Some(QueryType::Insert));
     assert_eq!(
         result.source.sql().as_ref(),
         "INSERT INTO test_table VALUES (?)"
@@ -149,6 +252,7 @@ fn description_keeps_unbound_parameters_and_the_original_target_action() {
         ("DESCRIBE OUTPUT p", TrinoDescriptionKind::Output),
     ] {
         let result = admit(sql, &write).unwrap();
+        assert_eq!(result.query_type, Some(QueryType::Describe), "{sql}");
         let parameters = result.parameters.unwrap();
         assert!(parameters.is_description());
         assert_eq!(parameters.positions().len(), 1);
@@ -164,6 +268,7 @@ fn description_keeps_unbound_parameters_and_the_original_target_action() {
 
     let sql = "DESCRIBE OUTPUT (WITH t(x) AS (VALUES ?) SELECT x, ? FROM t)";
     let result = admit(sql, &PreparedStatementSnapshot::default()).unwrap();
+    assert_eq!(result.query_type, Some(QueryType::Describe));
     assert_eq!(result.source.sql().as_ref(), sql);
     let parameters = result.parameters.unwrap();
     assert!(parameters.is_description());
@@ -218,12 +323,17 @@ fn application_distinguishes_bad_bindings_and_persistent_definitions() {
             "sql.admit.unsupported_statement",
         ),
         ("SET PATH lake.s", "sql.admit.unsupported_statement"),
+        (
+            "EXPLAIN ANALYZE DELETE FROM t",
+            "sql.admit.unsupported_statement",
+        ),
     ] {
         assert_eq!(error_code(&admit(sql, &empty).unwrap_err()), code, "{sql}");
     }
     for sql in [
         "CREATE VIEW v AS SELECT 1",
         "CREATE MATERIALIZED VIEW v AS SELECT 1",
+        "ALTER MATERIALIZED VIEW mv EXECUTE optimize",
         "EXECUTE IMMEDIATE 'SELECT ?' USING CAST(NULL AS BIGINT)",
     ] {
         admit(sql, &empty).unwrap();
@@ -301,4 +411,110 @@ fn selected_named_source_retains_only_its_definition_after_snapshot_exit() {
     assert!(selected_text.upgrade().is_some());
     drop(error_alias);
     assert!(selected_text.upgrade().is_none());
+}
+
+#[test]
+fn stored_sql_keeps_with_session_assignments_for_each_current_execution_or_description() {
+    let sql = "WITH SESSION enable_dynamic_filtering = false SELECT 1";
+    let prepare = admit(
+        &format!("PREPARE p FROM {sql}"),
+        &PreparedStatementSnapshot::default(),
+    )
+    .unwrap();
+    let TrinoStatementAction::Session(TrinoSessionAction::Prepare { sql: stored, .. }) =
+        prepare.action
+    else {
+        panic!("expected an unevaluated definition")
+    };
+    let snapshot = one_definition("p", &stored);
+    for source in [
+        "EXECUTE p",
+        "DESCRIBE INPUT p",
+        "DESCRIBE OUTPUT p",
+        &format!("EXECUTE IMMEDIATE '{sql}'"),
+    ] {
+        let statement = admit(source, &snapshot).unwrap();
+        let target = match statement.action {
+            TrinoStatementAction::Describe(description) => *description.target,
+            action => action,
+        };
+        let TrinoStatementAction::Query(TrinoQueryAction::Read(query)) = target else {
+            panic!("expected original query for {source}")
+        };
+        assert_eq!(query.session_properties.len(), 1);
+        assert_eq!(
+            query.session_properties[0].name.parts[0].value,
+            "enable_dynamic_filtering"
+        );
+    }
+}
+
+#[tokio::test]
+async fn an_execute_grant_does_not_freeze_the_later_table_decision() {
+    use novarocks_access_control::{AccessError, CatalogAction, SystemAction, TableName};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::{
+        identity::StatementIdentity, session::StatementSessionRequest, session_value::SessionValue,
+    };
+    let (_, service, _) = super::fixtures::governed_control();
+    let policy = Arc::new(TestPolicy::default());
+    let id = service.mint_client_query_id();
+    let value = SessionValue::try_new(
+        None,
+        None,
+        vec![],
+        None,
+        novarocks_result_types::ClientPresentationFamily::TrinoJson(
+            novarocks_result_types::TrinoJsonFacts::default(),
+        ),
+    )
+    .unwrap()
+    .with_prepared_statements(one_definition("p", "SELECT amount FROM lake.sales.orders"));
+    let request = StatementSessionRequest::new(
+        id.clone(),
+        StatementIdentity::declared("alice").unwrap(),
+        value,
+        policy.clone(),
+    );
+    let access = request.access();
+    request
+        .execution_authorization()
+        .check(&access, &Default::default())
+        .await
+        .unwrap();
+    let (_, _, value) = request.into_parts();
+    let prepared = admit("EXECUTE p", value.prepared_statements()).unwrap();
+    assert_eq!(
+        prepared.source.sql().as_ref(),
+        "SELECT amount FROM lake.sales.orders"
+    );
+    policy.decide(|_, _| Err(AccessError::Denied("revoked".into())));
+    let table = TableName::new("sales", "orders");
+    let columns = std::collections::BTreeSet::from(["amount".to_owned()]);
+    assert_eq!(
+        access
+            .check_select_from_columns("lake", table.clone(), None, columns.clone())
+            .await,
+        Err(AccessError::Denied("revoked".into()))
+    );
+    assert_eq!(
+        policy.calls(),
+        [
+            (
+                access.subject.clone(),
+                Call::System(SystemAction::ExecuteQuery(id.as_str().into()))
+            ),
+            (
+                access.subject,
+                Call::Catalog(
+                    "lake".into(),
+                    CatalogAction::SelectFromColumns {
+                        table,
+                        branch: None,
+                        columns
+                    }
+                )
+            ),
+        ]
+    );
 }

@@ -18,7 +18,9 @@
 //! Root scratch probes borrow the ACTUAL production opaque/tracker adapter.
 //! These assertions cover root plan vectors only, not all recursive scratch,
 //! Arrow output, RSS, or formal query memory settlement.
-use super::MemTracker;
+
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
 use arrow::array::{ArrayRef, Int32Array, StringArray};
 use novarocks_functions::selected_copy::{
@@ -33,12 +35,12 @@ use std::{
 };
 
 struct Control {
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     trace: Mutex<Vec<(u32, i64)>>,
     refusal: Option<(usize, KernelFailure)>,
 }
 impl Control {
-    fn new(tracker: Arc<MemTracker>, refusal: Option<(usize, KernelFailure)>) -> Self {
+    fn new(tracker: Arc<LayoutProbe>, refusal: Option<(usize, KernelFailure)>) -> Self {
         Self {
             tracker,
             trace: Mutex::new(Vec::new()),
@@ -92,9 +94,8 @@ fn indices() -> Vec<Option<u64>> {
         })
         .collect()
 }
-fn new_tracker() -> Arc<MemTracker> {
-    let parent = MemTracker::new_root("by-copy-root-scratch-actual-parent");
-    MemTracker::new_child("by-copy-root-scratch-actual-child", &parent)
+fn new_tracker() -> Arc<LayoutProbe> {
+    LayoutProbe::new("by-copy-root-scratch-actual-child")
 }
 
 #[test]
@@ -196,9 +197,7 @@ fn by_copy_root_scratch_host_actual_capacity_refusal_is_not_layout_permission() 
     let indices = indices();
     let facts = TakeRootScratchFacts::try_new(indices.len()).unwrap();
     let tracker = new_tracker();
-    tracker
-        .install_limit_once(i64::try_from(facts.bytes() - 1).unwrap())
-        .unwrap();
+    tracker.reject_above(i64::try_from(facts.bytes() - 1).unwrap());
     let control = Control::new(Arc::clone(&tracker), None);
     let Err(CopyError::Control(refusal)) = preflight_take_root_scratch_in(
         array.as_ref(),

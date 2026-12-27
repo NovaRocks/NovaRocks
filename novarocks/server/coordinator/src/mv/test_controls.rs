@@ -19,7 +19,6 @@
 
 use novarocks_dev_controls::scope::{ActionClaim, GrantHandle, ProcessBinding};
 use novarocks_dev_controls::target_binding::{StatementInputNomination, StatementWorkNomination};
-use novarocks_mv::state_family::MV_ACCELERATOR_STATE_FAMILY;
 use novarocks_sql_parser::ast::Query;
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
@@ -36,7 +35,6 @@ struct Target {
 
 #[derive(Debug, Eq, PartialEq)]
 enum Action {
-    Wipe,
     DocumentExpiry {
         target: Target,
         token: String,
@@ -50,14 +48,6 @@ enum Action {
         target: Target,
         phase: String,
         directory: PathBuf,
-        token: String,
-    },
-    ContentTargetEnumerationClose {
-        target: Target,
-        token: String,
-    },
-    OmitAggregateStateSummary {
-        target: Target,
         token: String,
     },
     KnownCommitted {
@@ -177,25 +167,9 @@ impl DocumentExpiryClaim {
     }
 }
 
-/// An original one-shot FE grant carried to the selected source operation.
-pub(crate) struct ContentTargetEnumerationClose {
-    claim: ActionClaim,
-    token: String,
-}
-
-impl ContentTargetEnumerationClose {
-    pub(crate) fn is_active(&self) -> bool {
-        self.claim.cancellation().is_active()
-    }
-
-    pub(crate) fn record_hit(mut self) -> std::io::Result<String> {
-        self.claim.record_hit()?;
-        Ok(self.token)
-    }
-}
-
 pub struct MvTestControls {
     process: ProcessBinding,
+    pub(crate) index: Option<std::sync::Arc<super::reconciliation::test_controls::Controls>>,
     actions: Vec<AuthorizedAction>,
 }
 
@@ -212,6 +186,7 @@ impl MvTestControls {
         let session_id = grants[0].cancellation().session_id().to_string();
         let launch_id = grants[0].cancellation().launch_id().to_string();
         let mut actions: Vec<AuthorizedAction> = Vec::new();
+        let mut index_grants = Vec::new();
         for grant in grants {
             if grant.domain() != DOMAIN
                 || grant.cancellation().process() != process
@@ -220,16 +195,18 @@ impl MvTestControls {
             {
                 return Err("MV controls cannot combine FE launches".into());
             }
+            if grant.parameters()["action"]
+                .as_str()
+                .is_some_and(|a| a.starts_with("index-"))
+            {
+                index_grants.push(grant);
+                continue;
+            }
             let action = parse_action(grant.parameters())?;
             if actions.iter().any(|old| {
                 same_selection(&old.action, &action) && !matches!(action, Action::Observe { .. })
             }) {
                 return Err("duplicate or conflicting MV control action".into());
-            }
-            if matches!(action, Action::Wipe)
-                && actions.iter().any(|old| matches!(old.action, Action::Wipe))
-            {
-                return Err("MV family wipe permits only one claim per FE launch".into());
             }
             actions.push(AuthorizedAction {
                 grant,
@@ -238,7 +215,12 @@ impl MvTestControls {
                 frozen_nomination: Mutex::new(None),
             });
         }
-        Ok(Self { process, actions })
+        let index = super::reconciliation::test_controls::Controls::parse(process, index_grants)?;
+        Ok(Self {
+            process,
+            actions,
+            index,
+        })
     }
 
     /// Pin only predeclared Rewrite inputs. Journal reuse cannot replace the
@@ -358,7 +340,6 @@ impl MvTestControls {
         level: &str,
     ) -> Result<ActionClaim, String> {
         let selected = self.actions.iter().filter(|action| match &action.action {
-            Action::Wipe => level == "wipe",
             Action::Observe {
                 target,
                 level: expected,
@@ -374,48 +355,6 @@ impl MvTestControls {
             "MV test action has no active unclaimed authorization for this FE launch and target"
                 .into(),
         )
-    }
-
-    pub(crate) fn omit_aggregate_state_summary(
-        &self,
-        catalog: &str,
-        namespace: &str,
-        mv: &str,
-    ) -> Result<bool, String> {
-        for authorized in &self.actions {
-            if let Action::OmitAggregateStateSummary { target, token } = &authorized.action
-                && target.matches(catalog, namespace, mv)
-                && let Ok(mut claim) = authorized.grant.claim_once(self.process)
-            {
-                claim.record_hit().map_err(|error| error.to_string())?;
-                eprintln!(
-                    "{} catalog={catalog} namespace={namespace} mv={mv} token={token}",
-                    novarocks_observation_markers::MV_AGGREGATE_STATE_SUMMARY_OMITTED
-                );
-                return Ok(true);
-            }
-        }
-        Ok(false)
-    }
-
-    pub(crate) fn claim_content_target_enumeration_close(
-        &self,
-        catalog: &str,
-        namespace: &str,
-        mv: &str,
-    ) -> Option<ContentTargetEnumerationClose> {
-        self.actions.iter().find_map(|authorized| {
-            let Action::ContentTargetEnumerationClose { target, token } = &authorized.action else {
-                return None;
-            };
-            if !target.matches(catalog, namespace, mv) {
-                return None;
-            }
-            Some(ContentTargetEnumerationClose {
-                claim: authorized.grant.claim_once(self.process).ok()?,
-                token: token.clone(),
-            })
-        })
     }
 
     pub(crate) fn claim_document_expiry(
@@ -549,8 +488,7 @@ impl MvTestControls {
         if !target.matches(catalog, namespace, mv) {
             return Ok(None);
         }
-        let trigger =
-            novarocks_dev_controls::mv_known_committed_before_projector_cas_trigger_path(directory);
+        let trigger = novarocks_dev_controls::mv_known_committed_trigger_path(directory);
         if !trigger.exists() {
             return Ok(None);
         }
@@ -558,20 +496,19 @@ impl MvTestControls {
             Ok(claim) => claim,
             Err(_) => return Ok(None),
         };
-        let marker =
-            novarocks_dev_controls::mv_known_committed_before_projector_cas_marker_path(directory);
+        let marker = novarocks_dev_controls::mv_known_committed_marker_path(directory);
         std::fs::write(
             marker,
             format!(
-                "publication_id={}\nphase=known-committed-before-projector-cas\n",
+                "publication_id={}\nphase=known-committed\n",
                 publication_id.as_uuid()
             ),
         )
-        .map_err(|error| format!("write authorized MV projector marker: {error}"))?;
+        .map_err(|error| format!("write authorized MV publication marker: {error}"))?;
         claim.record_hit().map_err(|error| error.to_string())?;
         eprintln!(
-            "{} publication_id={} phase=known-committed-before-projector-cas action=kill_fe",
-            novarocks_observation_markers::MV_PROJECTOR_PHASE,
+            "{} publication_id={} phase=known-committed action=kill_fe",
+            novarocks_observation_markers::MV_PUBLICATION_CONFIRMED,
             publication_id.as_uuid()
         );
         Ok(Some(AuthorizedBarrier { claim, trigger }))
@@ -716,7 +653,6 @@ impl MvTestControls {
 
 fn same_selection(left: &Action, right: &Action) -> bool {
     match (left, right) {
-        (Action::Wipe, Action::Wipe) => true,
         (
             Action::DocumentExpiry {
                 target: a,
@@ -751,15 +687,7 @@ fn same_selection(left: &Action, right: &Action) -> bool {
                 ..
             },
         ) => a == b && x == y,
-        (
-            Action::ContentTargetEnumerationClose { target: a, .. },
-            Action::ContentTargetEnumerationClose { target: b, .. },
-        )
-        | (
-            Action::OmitAggregateStateSummary { target: a, .. },
-            Action::OmitAggregateStateSummary { target: b, .. },
-        )
-        | (Action::KnownCommitted { target: a, .. }, Action::KnownCommitted { target: b, .. }) => {
+        (Action::KnownCommitted { target: a, .. }, Action::KnownCommitted { target: b, .. }) => {
             a == b
         }
         (
@@ -797,12 +725,8 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
     };
     let action = text("action")?;
     let allowed: &[&str] = match action {
-        "accelerator-wipe" => &["action", "family"],
         "document-observation" => &["action", "catalog", "namespace", "mv", "level"],
         "document-expiry" => &["action", "catalog", "namespace", "mv", "token", "directory"],
-        "mv-omit-aggregate-state-summary" | "mv-content-target-enumeration-close" => {
-            &["action", "catalog", "namespace", "mv", "token"]
-        }
         "recovery-hold" => &[
             "action",
             "catalog",
@@ -826,12 +750,6 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
     };
     if object.keys().any(|key| !allowed.contains(&key.as_str())) {
         return Err("unknown MV control parameter".into());
-    }
-    if action == "accelerator-wipe" {
-        if text("family")? != MV_ACCELERATOR_STATE_FAMILY.prefix() {
-            return Err("MV wipe names another Accelerator family".into());
-        }
-        return Ok(Action::Wipe);
     }
     let directory = || -> Result<PathBuf, String> {
         let path = PathBuf::from(text("directory")?);
@@ -864,26 +782,6 @@ fn parse_action(value: &serde_json::Value) -> Result<Action, String> {
         mv: text("mv")?.into(),
     };
     Ok(match action {
-        "mv-omit-aggregate-state-summary" => {
-            let token = text("token")?;
-            if token.contains(['\n', '\r']) {
-                return Err("MV aggregate state token contains a line break".into());
-            }
-            Action::OmitAggregateStateSummary {
-                target,
-                token: token.into(),
-            }
-        }
-        "mv-content-target-enumeration-close" => {
-            let token = text("token")?;
-            if token.contains(['\n', '\r']) {
-                return Err("MV content target enumeration token contains a line break".into());
-            }
-            Action::ContentTargetEnumerationClose {
-                target,
-                token: token.into(),
-            }
-        }
         "document-expiry" => {
             let token = text("token")?;
             if token.contains(['\n', '\r']) {
@@ -1081,9 +979,6 @@ pub(crate) mod tests {
         }
     }
 
-    pub(crate) fn wipe_grant() -> Value {
-        json!({"action":"accelerator-wipe","family":MV_ACCELERATOR_STATE_FAMILY.prefix()})
-    }
     fn observation() -> Value {
         json!({"action":"document-observation","catalog":"ice","namespace":"sales","mv":"orders","level":"package"})
     }
@@ -1124,42 +1019,13 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn mv_wipe_is_bound_to_fe_family_and_only_one_claim() {
-        assert!(MvTestControls::from_grants(Vec::new()).is_err());
-        assert!(
-            parse_action(&json!({"action":"accelerator-wipe","family":"catalog/desired-state"}))
-                .is_err()
-        );
-        let be = TestSession::new(vec![wipe_grant()], SessionRole::Worker, 3000);
-        assert!(be.controls().is_err());
-        let fe = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
-        let controls = fe.controls().unwrap();
-        drop(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .unwrap(),
-        );
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
-        let duplicate = TestSession::new(
-            vec![wipe_grant(), wipe_grant()],
-            SessionRole::Coordinator,
-            3000,
-        );
-        assert!(duplicate.controls().is_err());
-    }
-
-    #[test]
     fn closing_fe_session_rejects_remaining_mv_actions() {
-        let mut session = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
+        let mut session = TestSession::new(vec![observation()], SessionRole::Coordinator, 3000);
         let controls = session.controls().unwrap();
         session.close();
         assert!(
             controls
-                .claim_call("ice", "sales", "orders", "wipe")
+                .claim_call("ice", "sales", "orders", "package")
                 .is_err()
         );
     }
@@ -1167,7 +1033,7 @@ pub(crate) mod tests {
     #[test]
     fn mv_grant_parameters_are_closed_and_actions_are_not_interchangeable() {
         assert!(parse_action(&json!({"action":"document-observation","catalog":"ice","namespace":"sales","mv":"orders","level":"wipe"})).is_err());
-        assert!(parse_action(&json!({"action":"accelerator-wipe","family":MV_ACCELERATOR_STATE_FAMILY.prefix(),"extra":true})).is_err());
+        assert!(parse_action(&json!({"action":"accelerator-wipe","family":"mv"})).is_err());
         assert!(parse_action(&json!({"action":"start-empty"})).is_err());
     }
 
@@ -1521,7 +1387,7 @@ pub(crate) mod tests {
     #[test]
     fn mv_controls_reject_foreign_domain_and_mixed_actual_fe_processes() {
         let first = TestSession::new(vec![observation()], SessionRole::Coordinator, 3000);
-        let second = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
+        let second = TestSession::new(vec![observation()], SessionRole::Coordinator, 3000);
         assert_ne!(first.role.scope().process(), second.role.scope().process());
         let mut mixed = first.role.scope().grants_for(DOMAIN);
         mixed.extend(second.role.scope().grants_for(DOMAIN));
@@ -1530,7 +1396,7 @@ pub(crate) mod tests {
         assert!(second.role.scope().observations().is_empty());
 
         let foreign = TestSession::new_in_domain(
-            vec![wipe_grant()],
+            vec![observation()],
             SessionRole::Coordinator,
             3000,
             "foreign-mv",
@@ -1591,65 +1457,6 @@ pub(crate) mod tests {
             0
         );
         drop((package, provenance));
-    }
-
-    #[test]
-    fn mv_family_wipe_does_not_renew_by_changing_mv_or_rebuilding_owner() {
-        let mut first = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
-        let controls = first.controls().unwrap();
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "package")
-                .is_err()
-        );
-        let claim = controls
-            .claim_call("ice", "sales", "orders", "wipe")
-            .unwrap();
-        let reconstructed = first.controls().unwrap();
-        // Wipe is one whole-family authorization, not one authorization per MV.
-        assert!(
-            reconstructed
-                .claim_call("other", "other", "other", "wipe")
-                .is_err()
-        );
-        drop(claim);
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
-        assert_eq!(
-            first
-                .role
-                .scope()
-                .observations()
-                .iter()
-                .filter(|event| event.event == "hit")
-                .count(),
-            0,
-        );
-        first.close();
-        let replacement = TestSession::new(vec![wipe_grant()], SessionRole::Coordinator, 3000);
-        assert_ne!(
-            first.role.scope().process(),
-            replacement.role.scope().process()
-        );
-        assert!(
-            controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
-        let new_controls = replacement.controls().unwrap();
-        drop(
-            new_controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .unwrap(),
-        );
-        assert!(
-            new_controls
-                .claim_call("ice", "sales", "orders", "wipe")
-                .is_err()
-        );
     }
 
     #[test]
@@ -1837,9 +1644,7 @@ pub(crate) mod tests {
             3000,
         );
         let controls = session.controls().unwrap();
-        let trigger = novarocks_dev_controls::mv_known_committed_before_projector_cas_trigger_path(
-            &directory,
-        );
+        let trigger = novarocks_dev_controls::mv_known_committed_trigger_path(&directory);
         std::fs::write(&trigger, "hold").unwrap();
         let publication = novarocks_connector_types::testkit::lake_publication_id();
         let wake = Arc::new(CountWake(AtomicUsize::new(0)));
@@ -1848,12 +1653,11 @@ pub(crate) mod tests {
         let mut waiter =
             Box::pin(controls.known_committed_async("ice", "sales", "orders", &publication));
         assert!(waiter.as_mut().poll(&mut cx).is_pending());
-        let marker =
-            novarocks_dev_controls::mv_known_committed_before_projector_cas_marker_path(&directory);
+        let marker = novarocks_dev_controls::mv_known_committed_marker_path(&directory);
         assert_eq!(
             std::fs::read_to_string(marker).unwrap(),
             format!(
-                "publication_id={}\nphase=known-committed-before-projector-cas\n",
+                "publication_id={}\nphase=known-committed\n",
                 publication.as_uuid()
             )
         );
@@ -2005,9 +1809,7 @@ pub(crate) mod tests {
     fn expiry_context() -> novarocks_connector_api::connector::ConnectorRequestContext {
         novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(2),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1024,
-            4096,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -2177,7 +1979,8 @@ pub(crate) mod tests {
 
     #[tokio::test(flavor = "current_thread")]
     async fn document_expiry_planned_barrier_exits_on_original_stop_or_deadline() {
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
 
         let directory = std::env::temp_dir().join(format!("nrmvexpiry-{}", uuid::Uuid::now_v7()));
         std::fs::create_dir(&directory).unwrap();
@@ -2196,12 +1999,10 @@ pub(crate) mod tests {
             let mut claim = controls
                 .claim_document_expiry("ice", "sales", "orders", token)
                 .unwrap();
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + budget,
                 stop.view(),
-                1024,
-                4096,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();

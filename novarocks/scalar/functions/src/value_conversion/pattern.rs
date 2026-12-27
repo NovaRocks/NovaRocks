@@ -18,6 +18,32 @@
 use super::{FunctionBindingError, FunctionValueType};
 use novarocks_scalar_types::{CompileCheckpoints, SemanticParameterKey};
 
+/// Nominal sketches whose public encoding can cross a VARBINARY boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SketchDomain {
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
+}
+
+impl SketchDomain {
+    fn for_value(value: &novarocks_scalar_types::ValueLogicalType) -> Option<Self> {
+        use novarocks_scalar_types::ValueLogicalType as Type;
+        Some(match value {
+            Type::HyperLogLog => Self::HyperLogLog,
+            Type::QDigestBigint => Self::QDigestBigint,
+            Type::QDigestReal => Self::QDigestReal,
+            Type::QDigestDouble => Self::QDigestDouble,
+            Type::TDigest => Self::TDigest,
+            Type::SetDigest => Self::SetDigest,
+            _ => return None,
+        })
+    }
+}
+
 /// Parameterized conversion relations, independent of the installed catalogue.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Conversion {
@@ -44,11 +70,48 @@ pub enum Conversion {
     ArrayCommon,
     TemporalWriteAssignment,
     OperatorDecimalFloat,
+    TextJsonPath,
+    TryTextJsonPath,
+    BinaryToSketch(SketchDomain),
+    TryBinaryToSketch(SketchDomain),
+    SketchToBinary(SketchDomain),
+    TrySketchToBinary(SketchDomain),
+    SetDigestToHll,
+    TrySetDigestToHll,
 }
 
 impl Conversion {
     pub(crate) fn canonical(self) -> &'static str {
+        use SketchDomain::*;
         match self {
+            Self::SetDigestToHll => "cast(setdigest)->hyperloglog",
+            Self::TrySetDigestToHll => "try_cast(setdigest)->hyperloglog",
+            Self::BinaryToSketch(HyperLogLog) => "cast(varbinary)->hyperloglog",
+            Self::TryBinaryToSketch(HyperLogLog) => "try_cast(varbinary)->hyperloglog",
+            Self::SketchToBinary(HyperLogLog) => "cast(hyperloglog)->varbinary",
+            Self::TrySketchToBinary(HyperLogLog) => "try_cast(hyperloglog)->varbinary",
+            Self::BinaryToSketch(QDigestBigint) => "cast(varbinary)->qdigest(bigint)",
+            Self::TryBinaryToSketch(QDigestBigint) => "try_cast(varbinary)->qdigest(bigint)",
+            Self::SketchToBinary(QDigestBigint) => "cast(qdigest(bigint))->varbinary",
+            Self::TrySketchToBinary(QDigestBigint) => "try_cast(qdigest(bigint))->varbinary",
+            Self::BinaryToSketch(QDigestReal) => "cast(varbinary)->qdigest(real)",
+            Self::TryBinaryToSketch(QDigestReal) => "try_cast(varbinary)->qdigest(real)",
+            Self::SketchToBinary(QDigestReal) => "cast(qdigest(real))->varbinary",
+            Self::TrySketchToBinary(QDigestReal) => "try_cast(qdigest(real))->varbinary",
+            Self::BinaryToSketch(QDigestDouble) => "cast(varbinary)->qdigest(double)",
+            Self::BinaryToSketch(TDigest) => "cast(varbinary)->tdigest",
+            Self::BinaryToSketch(SetDigest) => "cast(varbinary)->setdigest",
+            Self::TryBinaryToSketch(QDigestDouble) => "try_cast(varbinary)->qdigest(double)",
+            Self::TryBinaryToSketch(TDigest) => "try_cast(varbinary)->tdigest",
+            Self::TryBinaryToSketch(SetDigest) => "try_cast(varbinary)->setdigest",
+            Self::SketchToBinary(QDigestDouble) => "cast(qdigest(double))->varbinary",
+            Self::SketchToBinary(TDigest) => "cast(tdigest)->varbinary",
+            Self::SketchToBinary(SetDigest) => "cast(setdigest)->varbinary",
+            Self::TrySketchToBinary(QDigestDouble) => "try_cast(qdigest(double))->varbinary",
+            Self::TrySketchToBinary(TDigest) => "try_cast(tdigest)->varbinary",
+            Self::TrySketchToBinary(SetDigest) => "try_cast(setdigest)->varbinary",
+            Self::TextJsonPath => "cast(character(x))->jsonpath",
+            Self::TryTextJsonPath => "try_cast(character(x))->jsonpath",
             Self::OpaqueBinary => "erase(opaque_tree)->binary_tree",
             Self::SignedLargeInt => "cast(signed)->largeint",
             Self::BooleanLargeInt => "cast(boolean)->largeint",
@@ -78,7 +141,14 @@ impl Conversion {
     pub(crate) fn automatic(self) -> bool {
         !matches!(
             self,
-            Self::TryTemporal
+            Self::TryTextJsonPath
+                | Self::BinaryToSketch(_)
+                | Self::TryBinaryToSketch(_)
+                | Self::SketchToBinary(_)
+                | Self::TrySketchToBinary(_)
+                | Self::SetDigestToHll
+                | Self::TrySetDigestToHll
+                | Self::TryTemporal
                 | Self::TryTemporalZone
                 | Self::TryTemporalClock
                 | Self::ArrayCommon
@@ -89,6 +159,29 @@ impl Conversion {
 
     pub fn dependencies(self) -> &'static [SemanticParameterKey] {
         self.temporal_mode().map_or(&[], |(deps, _)| deps.keys())
+    }
+
+    /// Only an explicit SQL cast may cross this nominal boundary.
+    pub fn sketch(
+        source: &FunctionValueType,
+        target: &FunctionValueType,
+        safe: bool,
+    ) -> Option<Self> {
+        use novarocks_scalar_types::{
+            ValueKind::{Binary, Nominal},
+            ValueLogicalType as L,
+        };
+        Some(
+            match (source.value_type().kind(), target.value_type().kind(), safe) {
+                (Nominal(L::SetDigest), Nominal(L::HyperLogLog), false) => Self::SetDigestToHll,
+                (Nominal(L::SetDigest), Nominal(L::HyperLogLog), true) => Self::TrySetDigestToHll,
+                (Binary, Nominal(t), false) => Self::BinaryToSketch(SketchDomain::for_value(t)?),
+                (Binary, Nominal(t), true) => Self::TryBinaryToSketch(SketchDomain::for_value(t)?),
+                (Nominal(t), Binary, false) => Self::SketchToBinary(SketchDomain::for_value(t)?),
+                (Nominal(t), Binary, true) => Self::TrySketchToBinary(SketchDomain::for_value(t)?),
+                _ => return None,
+            },
+        )
     }
 
     pub(crate) fn matches(

@@ -26,17 +26,19 @@ use super::super::{
 use super::frame::CompiledJoinFrame;
 use super::*;
 use crate::exec::pipeline::{
-    operator::{ExitFailure, ExitObservation, FinishWatch, OperatorLifecycle},
+    operator::ExitReason,
+    operator_exit::ExitWait,
     shape::{ControlStep, Source, SourceKernel},
 };
 use novarocks_functions::KernelEvaluationControl;
+use std::task::{Context, Poll};
 
-pub(crate) struct CompiledJoinFinalizeSourceFactory {
+pub(crate) struct JoinFinalizeSourceOperatorFactory {
     name: String,
     frame: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledJoinFinalizeSourceFactory {
+impl JoinFinalizeSourceOperatorFactory {
     pub(crate) fn new(frame: Arc<CompiledJoinFrame>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_JOIN_FINALIZE (node={})", frame.node().index()),
@@ -45,7 +47,7 @@ impl CompiledJoinFinalizeSourceFactory {
         }
     }
 }
-impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
+impl OperatorFactory for JoinFinalizeSourceOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -66,7 +68,7 @@ impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
                 .is_ok_and(|id| id < self.frame.participants.finalizers.get()))
             .then(|| build_contract("join finalizer driver has no installed F slot"))
         });
-        Box::new(Source::new(JoinFinalizeSource {
+        Box::new(Source::new(JoinFinalizeSourceOperator {
             name: self.name.clone(),
             declaration: Arc::clone(&self.frame),
             frame: None,
@@ -74,11 +76,10 @@ impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error)),
             construction: None,
             schema: None,
-            tracker: None,
+
             worker: Some(FinalizeWorker::new()),
             prepare_failure: invalid,
-            exit_wait: false,
-            exit_failure: None,
+            exit_wait: ExitWait::default(),
             profiles: None,
             key_counters: None,
             reports_partitions: driver_id == 0,
@@ -88,7 +89,7 @@ impl OperatorFactory for CompiledJoinFinalizeSourceFactory {
         }))
     }
 }
-struct JoinFinalizeSource {
+struct JoinFinalizeSourceOperator {
     #[cfg(novarocks_dev_controls)]
     test_control: Option<Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
     name: String,
@@ -98,11 +99,10 @@ struct JoinFinalizeSource {
     control: RuntimeKernelControl,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     schema: Option<ChunkSchemaRef>,
-    tracker: Option<Arc<MemTracker>>,
+
     worker: Option<FinalizeWorker>,
     prepare_failure: Option<ExecutionFailure>,
-    exit_wait: bool,
-    exit_failure: Option<ExecutionFailure>,
+    exit_wait: ExitWait,
     profiles: Option<crate::runtime::profile::OperatorProfiles>,
     key_counters: Option<[crate::runtime::profile::CounterRef; 3]>,
     // Count the shared artifact once in the original additive task projection.
@@ -110,7 +110,7 @@ struct JoinFinalizeSource {
     reports_partitions: bool,
     partitions_recorded: bool,
 }
-impl JoinFinalizeSource {
+impl JoinFinalizeSourceOperator {
     fn record_key_work(&mut self) {
         if let (Some(worker), Some(counters)) = (&self.worker, &self.key_counters) {
             let (calls, progress) = worker.key_work_facts();
@@ -184,6 +184,7 @@ impl JoinFinalizeSource {
             .as_ref()
             .ok_or_else(|| ConstructionFailure::MissingOwner.into())
     }
+    /// `false` means that a sibling is still withdrawing the shared build.
     fn cleanup(&mut self) -> ExecutionResult<bool> {
         let Some(frame) = &self.frame else {
             self.worker = None;
@@ -214,13 +215,12 @@ impl JoinFinalizeSource {
             Err(cause) => {
                 let first = frame.fail(cause);
                 self.worker = None;
-                self.exit_failure.get_or_insert(first);
-                Ok(true)
+                Err(first)
             }
         }
     }
 }
-impl OperatorLifecycle for JoinFinalizeSource {
+impl OperatorLifecycle for JoinFinalizeSourceOperator {
     fn set_profiles(&mut self, profiles: crate::runtime::profile::OperatorProfiles) {
         self.key_counters = Some([
             profiles.unique.add_unit_counter("JoinKAdvanceCalls"),
@@ -239,10 +239,7 @@ impl OperatorLifecycle for JoinFinalizeSource {
         self.control.bind_construction_factory(Arc::clone(&factory));
         self.construction = Some(factory);
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn prepare(&mut self) -> ExecutionResult<()> {
         if let Some(cause) = &self.prepare_failure {
             return Err(cause.clone());
@@ -257,13 +254,10 @@ impl OperatorLifecycle for JoinFinalizeSource {
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let schema = factory.create_compiled_chunk_schema(self.declaration.build_layout())?;
             let owner = self.control.construction_owner(&schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()
@@ -313,66 +307,34 @@ impl OperatorLifecycle for JoinFinalizeSource {
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = self.control.construction_owner(schema)?;
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
-        frame.activate(&work).map_err(|cause| frame.fail(cause))
+        frame
+            .activate(&work, self.control.query_memory())
+            .map_err(|cause| frame.fail(cause))
     }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.error.error()
-            && let Some(frame) = &self.frame
-        {
-            frame.fail(cause);
-        }
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
+        self.cleanup().map(drop)
     }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.exit_wait = !self.cleanup()?;
-        Ok(())
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        if self.exit_wait {
-            match self.cleanup() {
-                Ok(true) => self.exit_wait = false,
-                Ok(false) => {}
-                Err(cause) => {
-                    self.exit_failure.get_or_insert(cause);
-                    self.worker = None;
-                    self.exit_wait = false;
-                }
-            }
-        }
-        let mut observation = if self.exit_wait {
-            ExitObservation::pending(FinishWatch::Notify(
-                self.frame
-                    .as_ref()
-                    .expect("pending original frame")
-                    .completion
-                    .observable(),
-            ))
-        } else {
-            ExitObservation::exited()
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let Some(changed) = self.control_observable() else {
+            return Poll::Ready(Ok(()));
         };
-        observation.failure = self.exit_failure.take().map(ExitFailure::Required);
-        observation
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
+        let mut wait = std::mem::take(&mut self.exit_wait);
+        let exit = wait.poll(&changed, cx, || self.cleanup());
+        self.exit_wait = wait;
+        exit
     }
 }
-impl SourceKernel for JoinFinalizeSource {
+impl SourceKernel for JoinFinalizeSourceOperator {
     fn control_observable(&self) -> Option<Arc<crate::runtime::observable::Observable>> {
         self.frame
             .as_ref()
@@ -407,13 +369,10 @@ impl SourceKernel for JoinFinalizeSource {
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = self.control.construction_owner(schema)?;
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()
@@ -421,14 +380,19 @@ impl SourceKernel for JoinFinalizeSource {
             control: &self.control,
         };
         let pages = ctx.pages();
-        let publication = ctx.publication_memory();
-        let result = self
+        let publication = frame.publication();
+        let work = frame.build_work(work);
+        let worker = self
             .worker
             .as_mut()
-            .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?
-            .step_with_delivery(&frame, pages, ctx.step_work(), &work, publication);
+            .ok_or_else(|| build_contract("join finalizer polled after its real exit"))?;
+        let result = publication.run(|| {
+            ctx.with_growth(frame.context(), |step, gate| {
+                worker.step_with_growth(&frame, pages, step, &work, publication, gate)
+            })
+        });
         self.record_key_work();
-        let step = match result {
+        let (step, wait) = match result {
             Ok(step) => step,
             Err(cause) => {
                 let cause = self.control.project_required_failure(cause);
@@ -436,6 +400,9 @@ impl SourceKernel for JoinFinalizeSource {
                 return Err(cause);
             }
         };
+        if let Some(wait) = wait {
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
         let next = match step {
             FinalizeStep::Finished | FinalizeStep::Retired => NextStep::Finished,
             FinalizeStep::Progressed => NextStep::Runnable,

@@ -51,7 +51,7 @@ pub(crate) fn projection_error(e: projection::Error<OriginalResultCheckError>) -
 pub(super) fn own_error(e: own::Failure<OriginalResultCheckError>) -> Cause {
     match e {
         own::Failure::Original(e) => e.into(),
-        own::Failure::Provider(e) => e.into(),
+        own::Failure::Connector(e) => e.into(),
         own::Failure::Projection(e) => projection_error(e),
         own::Failure::Overflow => overflow(),
         own::Failure::ShapeChanged => ConnectorError::new(

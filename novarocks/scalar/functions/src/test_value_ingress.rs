@@ -23,7 +23,7 @@ use arrow_array::{ArrayRef, make_array};
 use arrow_data::ArrayData;
 use arrow_schema::{ArrowError, DataType};
 
-pub(crate) fn array_for_binding(
+pub fn array_for_binding(
     source: &ArrayRef,
     target: &FunctionValueType,
 ) -> Result<ArrayRef, ArrowError> {

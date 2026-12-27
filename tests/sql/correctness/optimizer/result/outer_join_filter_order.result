@@ -1,0 +1,27 @@
+-- query 10
+-- types	bigint	bigint	bigint	bigint
+k	x	k	w
+
+-- query 11
+-- types	bigint	bigint	bigint	bigint
+k	x	k	w
+
+-- query 12
+-- types	bigint	bigint	bigint	bigint
+k	x	k	w
+NULL	NULL	5	5
+
+-- query 13
+-- types	bigint	bigint	bigint	bigint
+k	x	k	w
+NULL	NULL	5	5
+
+-- query 16
+-- types	bigint	bigint	bigint
+k	x	w
+5	1	0
+
+-- query 17
+-- types	bigint	bigint	bigint
+k	x	w
+6	1	NULL

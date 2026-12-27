@@ -18,15 +18,14 @@
 use super::*;
 use crate::{
     physical_connector_payload_v2::{
-        ConnectorPayloadProjectionLimits, bytes_shared_upper, decode_connector_payloads,
-        encode_connector_payloads,
+        ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
     },
     physical_type_v2::{TypeProjectionLimits, decode_type_table, encode_type_table_sources},
 };
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName,
 };
 use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
 use std::sync::{Arc, Mutex};
@@ -118,16 +117,16 @@ fn nested() -> FunctionValueType {
         .into(),
     ))
 }
-fn provider() -> p::ValueOrigin {
+fn connector() -> p::ValueOrigin {
     // Projection preserves this neutral category; purpose is Fragment-owned.
-    p::ValueOrigin::ProviderField {
+    p::ValueOrigin::ConnectorField {
         scan_node: p::NodeId::new(0),
-        field: p::ProviderColumnReference {
+        field: p::ConnectorColumnReference {
             column_payload: ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    ConnectorProviderId::parse("iceberg").unwrap(),
+                    ConnectorName::parse("iceberg").unwrap(),
                     CatalogHandle::new(
-                        ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                        CatalogName::try_from_canonical("lake").unwrap(),
                         CatalogVersion::from_bytes([5; 32]),
                     ),
                     ConnectorCodecCategory::ReadTable,
@@ -139,8 +138,8 @@ fn provider() -> p::ValueOrigin {
 }
 fn payload(value: &p::ValueDef) -> &ConnectorEncodedPayload {
     match &value.origin {
-        p::ValueOrigin::ProviderField { field, .. } => &field.column_payload,
-        _ => panic!("fixture requires actual provider origin"),
+        p::ValueOrigin::ConnectorField { field, .. } => &field.column_payload,
+        _ => panic!("fixture requires actual connector origin"),
     }
 }
 fn def(id: u32, ty: FunctionValueType, origin: p::ValueOrigin) -> p::ValueDef {
@@ -169,8 +168,8 @@ fn expected(id: u32, type_id: u32, kind: wire::value_origin::Kind) -> wire::Valu
 fn all_origins() -> Vec<(p::ValueOrigin, wire::value_origin::Kind)> {
     vec![
         (
-            provider(),
-            wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+            connector(),
+            wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
                 scan_node_id: Some(0),
                 column_payload_id: Some(u32::MAX),
             }),
@@ -195,14 +194,14 @@ fn all_origins() -> Vec<(p::ValueOrigin, wire::value_origin::Kind)> {
         (
             p::ValueOrigin::AggregateState {
                 call: p::AggregateCallId::new(0),
-                phase: p::AggregatePhase::Final {
-                    sequence: p::AggregateSequenceId::new(u32::MAX),
-                },
+                phase: p::AggregatePhase::Final,
             },
             wire::value_origin::Kind::AggregateState(wire::AggregateStateOrigin {
                 call_id: Some(0),
                 phase: Some(wire::AggregatePhase {
-                    kind: Some(wire::aggregate_phase::Kind::FinalSequenceId(u32::MAX)),
+                    kind: Some(wire::aggregate_phase::Kind::Final(
+                        novarocks_proto::physical_control_v2::Empty {},
+                    )),
                 }),
             }),
         ),
@@ -247,11 +246,11 @@ fn all_origins() -> Vec<(p::ValueOrigin, wire::value_origin::Kind)> {
         (
             p::ValueOrigin::WriterDerived {
                 writer_node: p::NodeId::new(u32::MAX),
-                kind: p::WriterDerivedKind::GroupingKey,
+                kind: p::WriterDerivedKind::ProjectedInput,
             },
             wire::value_origin::Kind::WriterDerived(wire::WriterDerivedOrigin {
                 writer_node_id: Some(u32::MAX),
-                kind: 7,
+                kind: 8,
             }),
         ),
     ]
@@ -431,7 +430,7 @@ fn value_namespace_exact_type_and_source_binding_refuse_foreign_or_missing_facts
         )
         .is_err()
     );
-    let original = def(1, ty(DataType::LargeBinary), provider());
+    let original = def(1, ty(DataType::LargeBinary), connector());
     let foreign = original.clone();
     let raw_payloads = [(0, payload(&foreign))];
     let foreign_namespace =
@@ -488,7 +487,7 @@ fn value_namespace_exact_type_and_source_binding_refuse_foreign_or_missing_facts
     invalids.push(expected(
         0,
         0,
-        wire::value_origin::Kind::ProviderField(wire::ProviderFieldOrigin {
+        wire::value_origin::Kind::ConnectorField(wire::ConnectorFieldOrigin {
             scan_node_id: Some(0),
             column_payload_id: Some(0),
         }),
@@ -581,7 +580,7 @@ fn value_namespace_all_six_caps_aggregate_dictionary_and_origin_requests_before_
             Box::new(DataType::Int8),
             Box::new(DataType::Utf8),
         )),
-        provider(),
+        connector(),
     );
     let roots = [(u32::MAX, source.ty.clone())];
     let types = encode_type_table_sources(&roots, &[], type_limits(), &control).unwrap();
@@ -605,10 +604,10 @@ fn value_namespace_all_six_caps_aggregate_dictionary_and_origin_requests_before_
     )
     .unwrap();
     let f = *received.facts();
-    assert_eq!(f.allocation_requests_upper_bound, 3); // index, values, potential Bytes Shared; binding clones share both owners.
+    assert_eq!(f.allocation_requests_upper_bound, 2); // Index and values.
     assert_eq!(
         f.allocation_request_bytes_upper_bound,
-        size_of::<usize>() + size_of::<p::ValueDef>() + bytes_shared_upper().unwrap()
+        size_of::<usize>() + size_of::<p::ValueDef>()
     );
     assert_eq!(f.origin_reference_count, 2);
     assert_eq!(encoded.facts().allocation_requests_upper_bound, 2);
@@ -648,7 +647,7 @@ fn value_namespace_all_six_caps_aggregate_dictionary_and_origin_requests_before_
         );
     }
     let mut l = limits();
-    l.origins.max_allocation_requests = 0;
+    l.origins.max_work = 0;
     assert!(
         decode_values(
             encoded.as_wire(),
@@ -905,5 +904,4 @@ fn value_namespace_empty_and_full_fvt_receiving_do_not_guess_source_metadata() {
     assert_eq!(decoded.facts().allocation_requests_upper_bound, 2); // shared nested FieldRef, no Dictionary box.
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;

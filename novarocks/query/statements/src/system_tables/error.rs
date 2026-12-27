@@ -20,20 +20,28 @@ use std::fmt;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum SystemTableError {
-    Provider(ConnectorError),
+    Connector(ConnectorError),
+    Access(novarocks_access_control::AccessError),
     InvalidRequest(String),
     Internal(String),
 }
 
+impl From<novarocks_access_control::AccessError> for SystemTableError {
+    fn from(error: novarocks_access_control::AccessError) -> Self {
+        Self::Access(error)
+    }
+}
+
 impl From<ConnectorError> for SystemTableError {
     fn from(error: ConnectorError) -> Self {
-        Self::Provider(error)
+        Self::Connector(error)
     }
 }
 impl fmt::Display for SystemTableError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Provider(error) => error.fmt(f),
+            Self::Connector(error) => error.fmt(f),
+            Self::Access(error) => error.fmt(f),
             Self::InvalidRequest(message) | Self::Internal(message) => f.write_str(message),
         }
     }
@@ -41,7 +49,8 @@ impl fmt::Display for SystemTableError {
 impl std::error::Error for SystemTableError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
-            Self::Provider(error) => Some(error),
+            Self::Connector(error) => Some(error),
+            Self::Access(error) => Some(error),
             _ => None,
         }
     }
@@ -93,12 +102,12 @@ mod tests {
     use super::*;
     use novarocks_connector_types::ConnectorErrorKind;
     #[test]
-    fn provider_errors_keep_the_original_typed_fact() {
+    fn connector_errors_keep_the_original_typed_fact() {
         let original = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "view listing is unsupported",
         );
         let wrapped = SystemTableError::from(original.clone());
-        assert_eq!(wrapped, SystemTableError::Provider(original));
+        assert_eq!(wrapped, SystemTableError::Connector(original));
     }
 }

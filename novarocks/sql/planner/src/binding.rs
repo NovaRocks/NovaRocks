@@ -96,6 +96,8 @@ pub enum SqlResultConstraintOrigin {
     },
     /// An operand target selected by an installed numeric operator overload.
     OperatorDecimalFloatCoercion,
+    /// An explicit CAST or TRY_CAST with a direct, fully declared result.
+    ExplicitValueConversion,
     ValueDomainConversion {
         /// The original full final assignment/CAST target, before the one
         /// conversion owner chose its explicit intermediate contract.
@@ -115,6 +117,7 @@ struct SqlFunctionCallFacts {
 
     statement_start: Option<novarocks_scalar_types::StatementStartUtc>,
     time_zone: Option<novarocks_scalar_types::TimeZoneKey>,
+    locale: Option<novarocks_scalar_types::TemporalLocale>,
     aggregate_state_source: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
     json_path_identity: Option<JsonPathIdentity>,
 }
@@ -187,6 +190,7 @@ impl SqlFunctionBinding {
                 result_constraint_origin,
                 statement_start: None,
                 time_zone: None,
+                locale: None,
                 aggregate_state_source: None,
                 json_path_identity: None,
             },
@@ -291,7 +295,8 @@ impl SqlFunctionBinding {
         use novarocks_scalar_types::SemanticParameterKey as K;
         let start = dependencies.contains(&K::StatementStartUtc);
         let zone = dependencies.contains(&K::TimeZone);
-        if start || zone {
+        let locale = dependencies.contains(&K::Locale);
+        if start || zone || locale {
             let environment = environment.ok_or_else(|| {
                 novarocks_functions::FunctionBindingError::UnavailableImplementation(
                     self.selected.overload.clone(),
@@ -300,13 +305,32 @@ impl SqlFunctionBinding {
             let facts = &mut Arc::make_mut(&mut self.0).facts;
             facts.statement_start = start.then_some(environment.start);
             facts.time_zone = zone.then_some(environment.zone);
+            facts.locale = locale.then_some(environment.locale);
         }
         Ok(self)
     }
 
-    /// IDs 0–3 were reserved for retired parameter sources. A statement
-    /// body has one original instant and one effective time zone; required
-    /// property constants use their own environment and parameter table.
+    /// Bind in declaration order. Each optional slot is a frozen fact of
+    /// this call, independent of which other values the statement carries.
+    fn statement_time_slots(
+        &self,
+    ) -> [Option<(
+        novarocks_scalar_types::SemanticParameterRef,
+        novarocks_scalar_types::SemanticParameterValue,
+    )>; 3] {
+        use novarocks_scalar_types::{SemanticParameterRef as R, SemanticParameterValue as V};
+        let facts = &self.0.facts;
+        [
+            facts
+                .statement_start
+                .map(|v| (R::STATEMENT_START, V::StatementStartUtc(v))),
+            facts
+                .time_zone
+                .map(|v| (R::STATEMENT_TIME_ZONE, V::TimeZone(v))),
+            facts.locale.map(|v| (R::STATEMENT_LOCALE, V::Locale(v))),
+        ]
+    }
+
     pub(crate) fn statement_time_parameters(
         &self,
     ) -> impl Iterator<
@@ -315,27 +339,26 @@ impl SqlFunctionBinding {
             novarocks_scalar_types::SemanticParameterValue,
         ),
     > {
-        use novarocks_scalar_types::{
-            SemanticParameterId as I, SemanticParameterRef as R, SemanticParameterValue as V,
-        };
-        [
-            self.0
-                .facts
-                .statement_start
-                .map(|start| (4, V::StatementStartUtc(start))),
-            self.0.facts.time_zone.map(|zone| (5, V::TimeZone(zone))),
-        ]
-        .into_iter()
-        .flatten()
-        .map(|(id, value)| {
-            (
-                R {
-                    id: I::new(id),
-                    expected_key: value.key(),
-                },
-                value,
-            )
-        })
+        self.statement_time_slots().into_iter().flatten()
+    }
+
+    /// Lend only the occupied slots without allocating a vector for every call.
+    pub(crate) fn with_statement_time_references<T>(
+        &self,
+        visit: impl FnOnce(&[novarocks_scalar_types::SemanticParameterRef]) -> T,
+    ) -> T {
+        let slots = self.statement_time_slots();
+        let mut references = slots
+            .each_ref()
+            .map(|_| novarocks_scalar_types::SemanticParameterRef::STATEMENT_START);
+        let len = slots
+            .into_iter()
+            .flatten()
+            .fold(0, |index, (reference, _)| {
+                references[index] = reference;
+                index + 1
+            });
+        visit(&references[..len])
     }
 
     pub fn result_constraint(&self) -> Option<&novarocks_functions::FunctionValueType> {
@@ -429,7 +452,7 @@ impl SqlTableBindingId {
 ///
 /// The application owns the globally unique nonzero seed. SQL owns conversion
 /// of that seed into binding tokens, so consumers cannot construct a token
-/// from a scope and ordinal independently. Tokens retain no provider, plan,
+/// from a scope and ordinal independently. Tokens retain no connector, plan,
 /// wire, or lifecycle data.
 pub struct SqlTableBindingAllocator {
     scope: SqlTableBindingScopeId,
@@ -444,7 +467,7 @@ impl SqlTableBindingAllocator {
     pub fn new_unique() -> Result<Self, String> {
         static NEXT_SCOPE: AtomicU64 = AtomicU64::new(1);
         let scope = NEXT_SCOPE
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(1)
             })
             .map_err(|_| "SQL table binding scope space is exhausted".to_string())?;
@@ -483,41 +506,7 @@ impl SqlTableBindingAllocator {
 }
 
 #[cfg(test)]
-mod tests {
-    use std::num::NonZeroU64;
-
-    use arrow::datatypes::DataType;
-
-    use super::SqlTableBindingAllocator;
-
-    #[test]
-    fn function_binding_clones_share_one_immutable_selection() {
-        let binding = crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false);
-        let clone = binding.clone();
-
-        assert!(std::ptr::eq(binding.resolved(), clone.resolved()));
-    }
-
-    #[test]
-    fn sqlx2_binding_token_is_scoped_and_nonzero() {
-        let mut first = SqlTableBindingAllocator::try_new_for_test(NonZeroU64::new(17).unwrap())
-            .expect("first allocator");
-        let second = SqlTableBindingAllocator::try_new_for_test(NonZeroU64::new(18).unwrap())
-            .expect("second allocator");
-        let first_scope = first.scope();
-        let second_scope = second.scope();
-        let binding = first.allocate().expect("first binding");
-
-        assert_eq!(binding.scope(), first_scope);
-        assert_eq!(binding.ordinal().get(), 1);
-        assert!(binding.belongs_to(first_scope));
-        assert!(!binding.belongs_to(second_scope));
-        assert_eq!(first_scope.get(), NonZeroU64::new(17).unwrap());
-    }
-}
-
-#[cfg(test)]
-mod aggregate_identity_tests;
+mod tests;
 
 /// A known SQL NULL in a strict position can decide the scalar before any
 /// runtime argument demand. Dedicated regexp control also rejects every NULL.
@@ -528,6 +517,9 @@ pub(crate) fn strict_null_argument(
     use novarocks_scalar_types::ArgumentControl;
     match effects.argument_control {
         ArgumentControl::OrderedRegexp => true,
+        // A typed, known NULL decides the call before runtime demand. The
+        // lambda is a separate input, never a strict collection position.
+        ArgumentControl::HigherOrder { layout } => layout.is_strict(position),
         ArgumentControl::OrderedNull => effects.null_behavior.rejects_null_at(position),
         _ => false,
     }

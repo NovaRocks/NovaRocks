@@ -187,7 +187,7 @@ impl Scenario for OptimizeTargetReplacement {
                 "replaced optimize target lost its public binding failure: {error:?}"
             );
             assert_dispatch_count(context, &paths, 0)?;
-            context.action("verified the original statement failed TARGET_REPLACED with zero provider dispatch");
+            context.action("verified the original statement failed TARGET_REPLACED with zero connector dispatch");
             let (second, paths) = execute_held_optimize(
                 context,
                 &mut conn,
@@ -555,19 +555,19 @@ fn assert_dispatch_count(
 ) -> Result<()> {
     let raw = fs::read_to_string(&paths.dispatch_count).with_context(|| {
         format!(
-            "read provider dispatch counter {}",
+            "read connector dispatch counter {}",
             paths.dispatch_count.display()
         )
     })?;
     let actual = raw.trim().parse::<u64>().with_context(|| {
         format!(
-            "parse provider dispatch counter {}",
+            "parse connector dispatch counter {}",
             paths.dispatch_count.display()
         )
     })?;
     if actual != expected {
         bail!(
-            "optimize statement work {} provider dispatch count was {actual}, expected {expected}; {}",
+            "optimize statement work {} connector dispatch count was {actual}, expected {expected}; {}",
             paths.work_id,
             context.diagnostics()
         );

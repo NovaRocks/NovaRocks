@@ -26,7 +26,7 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorChangeWindowNegativeWeight, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, IcebergSourcePrimitive, IcebergSourceTypeNode, ProviderSourceType,
+    ConnectorCanonicalReadPoint, ConnectorSourceType, IcebergSourcePrimitive, IcebergSourceTypeNode,
 };
 use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_connector_types::{
@@ -101,7 +101,7 @@ pub(crate) struct PreparedAppendOnlyAggregate {
     pub(crate) kind: AppendOnlyAggregateKind,
 }
 
-/// A single source's original signed provider window and the fixed T head.
+/// A single source's original signed connector window and the fixed T head.
 /// Each candidate keeps the same captured To and its original window facts.
 #[derive(Clone)]
 pub(crate) struct PreparedPrivateAggregateSourceWindow {
@@ -217,11 +217,13 @@ pub(crate) struct AggregateScopedRepairEstimate {
 }
 
 pub(crate) struct PrivateAggregateRefreshRequest {
+    pub(crate) candidate: Box<RefreshBindingCandidate>,
+    pub(crate) unchanged: bool,
     pub(crate) target: MvTarget,
     pub(crate) target_binding: MvTargetBinding,
     pub(crate) target_schema_observation: MvSchemaValidationObservation,
-    pub(crate) target_binding_key: ConnectorProviderBindingKey,
-    pub(crate) mv_definition: StoredKeyedMvProjection,
+    pub(crate) target_binding_key: LocalConnectorBindingKey,
+    pub(crate) mv_definition: MvKeyedDocumentProjection,
     pub(crate) observed_current: MvKeyedObservedCurrentDocuments,
     pub(crate) binding: AggregateStateBinding,
     pub(crate) result_baseline: RefreshStateBaseline,
@@ -239,23 +241,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
 ) -> Result<PlannedRequestedRefresh, RefreshError> {
     use crate::query_execution::mv_assembly::refresh_preparation::io_gate::document_error;
 
-    let candidate = prepare_refresh_binding_candidate(
-        io,
-        source,
-        &input.mv_definition,
-        &input.target_binding,
-        &input.target_schema_observation,
-        context,
-    )
-    .await;
-    let unchanged = super::current_binding(&input.observed_current, &candidate)?
-        == novarocks_mv::persistence::rebuild_classification::CurrentBinding::Unchanged;
-    let candidate = candidate?;
-    let RefreshBindingObservation::Complete(mut candidate) = candidate else {
-        return Err(RefreshError::user(
-            "Aggregate MV definition no longer binds to its exact result storage",
-        ));
-    };
+    let mut candidate = input.candidate;
+    let unchanged = input.unchanged;
     let binding = &candidate.observed.document;
     let sources = io.captured_sources();
     let mut bases = Vec::new();
@@ -279,7 +266,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
         return Ok(PlannedRequestedRefresh {
             plan: RefreshPlan {
                 contract: RefreshPlanContract {
-                    mv_id: Some(input.mv_definition.mv_id),
+                    identity: input.mv_definition.identity(),
                     target: input.target,
                     storage_engine: MvStorageEngine::Iceberg,
                     decision,
@@ -300,7 +287,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
             full_overwrite: false,
             can_incrementally_refresh: false,
             nonaggregate_definition: Some(input.mv_definition),
-            rebuild: None,
+            nonaggregate_candidate: None,
             aggregate_state: None,
         });
     }
@@ -322,66 +309,52 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let state_table = input.binding.state_table(&result_view.table);
     let state_object =
         ConnectorTableObjectId::try_new(bytes::Bytes::from(input.binding.table_uuid.to_string()))?;
-    let observation = io
-        .observe_aggregate_state(
-            &documents,
+    // Use one full-history observation for the baseline, the From→To window
+    // and the original state handle, including progress-only publications.
+    let planning = input.target_binding.planning_pin();
+    let metadata = io
+        .source_table_metadata(
+            planning,
+            context.clone(),
+            &state_table.namespace,
+            &state_table.table,
+        )
+        .await
+        .map_err(|error| {
+            let error = if error.kind() == ConnectorErrorKind::NotFound
+                && !error.is_table_object_binding_failure()
+            {
+                ConnectorError::table_object_binding(
+                    novarocks_connector_types::ConnectorTableObjectBindingFailure::Missing,
+                    "Aggregate state table no longer resolves for its durable object binding",
+                )
+            } else {
+                error
+            };
+            document_error(MvDocumentError::KeyedStorage(error.into()))
+        })?;
+    let exact_state = crate::mv::domain::refresh::target_binding::complete_target_binding(
+        source.storage_observation(),
+        planning.clone(),
+        metadata,
+        context,
+    )?;
+    let observation = documents
+        .project_aggregate_state(
             crate::mv::domain::staged_create::keyed_request(
                 &documents,
-                state_table.clone(),
+                state_table,
                 state_object,
                 context.clone(),
             ),
-            result_view.object_id.clone(),
+            exact_state.metadata(),
+            &result_view.object_id,
             publication.and_then(|publication| publication.state_snapshot),
         )
-        .await
         .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
+    io.protect(&observation.current.table, &observation.current.object_id);
     let mut baseline =
         AggregateRefreshBaseline::observe(target, &observation).map_err(document_error)?;
-    let exact_state = {
-        io.protect(&observation.current.table, &observation.current.object_id);
-        let observed = &observation;
-        let planning = input.target_binding.planning_pin();
-        // The original T binding also supplies reads of the held From→To
-        // window. Prepare the historical snapshots before freezing that binding.
-        let metadata = io
-            .source_table_metadata(
-                planning,
-                context.clone(),
-                &state_table.namespace,
-                &state_table.table,
-            )
-            .await?;
-        let state = crate::mv::domain::refresh::target_binding::complete_target_binding(
-            source.storage_observation(),
-            planning.clone(),
-            metadata,
-            context,
-        )?;
-        let documents = documents
-            .project_keyed_documents_from_observed(state.metadata(), context.clone())
-            .map_err(|error| document_error(MvDocumentError::KeyedStorage(error)))?;
-        if documents.object_id != observed.current.object_id
-            || documents.table != observed.current.table
-        {
-            return Err(RefreshError(MvApplicationError::new(
-                MvApplicationErrorKind::BindingInvalidated,
-                "Aggregate state main changed during refresh preparation",
-            )));
-        }
-        crate::mv::domain::staged_create::check_publication_base(
-            true,
-            observed.current.current_snapshot,
-            documents.current_snapshot,
-        )?;
-        if documents.metadata_version != observed.current.metadata_version {
-            return Err(RefreshError(MvApplicationError::new(
-                MvApplicationErrorKind::BindingInvalidated,
-                "Aggregate state metadata changed during refresh preparation",
-            )));
-        }
-        state
-    };
     #[cfg(novarocks_dev_controls)]
     io.aggregate_state_observed().await?;
     let replace_state_layout;
@@ -465,69 +438,104 @@ pub(crate) async fn plan_private_aggregate_refresh(
             first_view_publication,
             current_version,
             published_version,
+            unchanged,
         )
         .map_err(document_error)?;
-    let requires_view_replacement = replace_state_layout
-        || (!first_view_publication
-            && !super::refresh_row_visibility_proven(&input.observed_current, &candidate.observed));
     let binding = &candidate.observed.document;
     let layout = candidate
         .aggregate_sql_layout
         .as_ref()
         .ok_or_else(|| RefreshError::user("Aggregate refresh has no SQL state layout"))?;
+    let functions = source.function_catalog().as_ref();
     let availability =
         novarocks_sql::planning::mv::first_refresh::private_aggregate_plan_availability(
+            functions,
             candidate.canonical_query(),
             layout,
         );
-    let join_available =
-        private_aggregate_join_incremental_available(candidate.canonical_query(), layout);
+    let join_available = private_aggregate_join_incremental_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    );
     let union_available = private_aggregate_union_incremental_available(
+        functions,
         candidate.canonical_query(),
         layout,
         &candidate.aggregate_union_branches,
     );
-    let fan_in_available =
-        private_aggregate_fan_in_incremental_available(candidate.canonical_query(), layout);
-    let join_repair_operand =
-        private_aggregate_distinct_join_repair_operand(candidate.canonical_query(), layout);
+    let fan_in_available = private_aggregate_fan_in_incremental_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    );
+    let join_repair_operand = private_aggregate_distinct_join_repair_operand(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    );
     let (repair_kind, null_proof_operand) = if let Some(operand) =
-        private_aggregate_distinct_repair_operand_column(candidate.canonical_query(), layout)
-    {
+        private_aggregate_distinct_repair_operand_column(
+            functions,
+            candidate.canonical_query(),
+            layout,
+        ) {
         (Some(AggregateScopedRepairKind::Distinct), Some(operand))
-    } else if private_aggregate_scoped_extrema_available(candidate.canonical_query(), layout) {
+    } else if private_aggregate_scoped_extrema_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
         (Some(AggregateScopedRepairKind::IntegralExtrema), None)
-    } else if let Some(operand) =
-        private_aggregate_scoped_bigint_average_operand_column(candidate.canonical_query(), layout)
-    {
+    } else if let Some(operand) = private_aggregate_scoped_bigint_average_operand_column(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
         (
             Some(AggregateScopedRepairKind::BigintAverage),
             Some(operand),
         )
-    } else if private_aggregate_scoped_sketch_available(candidate.canonical_query(), layout) {
+    } else if private_aggregate_scoped_sketch_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
         (Some(AggregateScopedRepairKind::Sketch), None)
     } else {
         (None, None)
     };
-    let append_kind =
-        if private_aggregate_append_only_extrema_available(candidate.canonical_query(), layout) {
-            Some(AppendOnlyAggregateKind::Extrema)
-        } else if private_aggregate_append_only_sketch_available(
-            candidate.canonical_query(),
-            layout,
-        ) {
-            Some(AppendOnlyAggregateKind::Sketch)
-        } else {
-            None
-        };
-    let inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
+    let append_kind = if private_aggregate_append_only_extrema_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
+        Some(AppendOnlyAggregateKind::Extrema)
+    } else if private_aggregate_append_only_sketch_available(
+        functions,
+        candidate.canonical_query(),
+        layout,
+    ) {
+        Some(AppendOnlyAggregateKind::Sketch)
+    } else {
+        None
+    };
+    let mut inputs = MvPublicationInputs::freeze(binding, &candidate.observed.revisions)
         .map_err(RefreshError::user)?;
+    if let Some(policies) = sources.policies() {
+        inputs.set_policy_sources(policies.sources.clone(), policies.freshness);
+    }
     let same_source_endpoints = baseline.from.as_deref() == Some(inputs.inputs());
     let predecessor = baseline.from.as_deref();
     let source_baseline =
         with_source_baseline(input.result_baseline.clone(), binding, predecessor)?;
     let mut incremental_source_bytes = None;
-    let mut write = if input.force_source || requires_view_replacement || baseline.from.is_none() {
+    let mut write = if input.force_source
+        || input.observed_current.publication_policy_applied()
+        || candidate.policy_requires_full
+        || replace_state_layout
+        || baseline.from.is_none()
+    {
         AggregateStateWrite::Complete
     } else if same_source_endpoints {
         AggregateStateWrite::None
@@ -555,14 +563,6 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut effects = baseline
         .effects(write, same_source_endpoints, input.ordinary_refresh)
         .map_err(document_error)?;
-    let state_target = if matches!(
-        effects,
-        AggregateResultPublication::ApplyChanges { .. } | AggregateResultPublication::Replace
-    ) {
-        Some(exact_state)
-    } else {
-        None
-    };
     let mut scan_costs = None;
     let mut partition_replace = None;
     let mut partition_scan_bytes = None;
@@ -574,9 +574,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
     let mut append_only = None;
     let mut scoped_repair_estimate = None;
     if write == AggregateStateWrite::Incremental {
-        let state = state_target
-            .as_ref()
-            .ok_or_else(|| RefreshError::user("Aggregate incremental cost has no state target"))?;
+        let _comparison = io.compare_refresh_costs();
+        let state = &exact_state;
         let original_delta_volume = incremental_source_bytes.is_some();
         let scoped = if original_delta_volume {
             crate::query_execution::mv_assembly::partition_replace::prepare_aggregate_partition_replace(
@@ -776,7 +775,8 @@ pub(crate) async fn plan_private_aggregate_refresh(
         }
         scan_costs = Some((costs.delta, costs.complete));
         partition_scan_bytes = costs.partition;
-        tracing::debug!(catalog = %state_table.instance_id.as_str(), table = %state_table.table,
+        let state_table = exact_state.identity();
+        tracing::debug!(catalog = %state_table.catalog_name.as_str(), table = %state_table.table,
             delta_scan_bytes = ?costs.delta, complete_scan_bytes = ?costs.complete, partition_scan_bytes = ?costs.partition,
             partition_replace = partition_replace.is_some(), append_only = ?append_only.as_ref().map(|plan| plan.kind),
             ?scoped_repair_estimate, strategy = ?write,
@@ -804,7 +804,7 @@ pub(crate) async fn plan_private_aggregate_refresh(
     Ok(PlannedRequestedRefresh {
         plan: RefreshPlan {
             contract: RefreshPlanContract {
-                mv_id: Some(input.mv_definition.mv_id),
+                identity: input.mv_definition.identity(),
                 target: input.target,
                 storage_engine: MvStorageEngine::Iceberg,
                 decision,
@@ -825,12 +825,12 @@ pub(crate) async fn plan_private_aggregate_refresh(
         full_overwrite: effects == AggregateResultPublication::Replace,
         can_incrementally_refresh: write == AggregateStateWrite::Incremental,
         nonaggregate_definition: None,
-        rebuild: None,
+        nonaggregate_candidate: None,
         aggregate_state: Some(PlannedPrivateAggregateRefresh {
             result: input.mv_definition,
             result_target: input.target_binding,
             result_schema: input.target_schema_observation.exact_schema().clone(),
-            state_target,
+            state_target: Some(exact_state),
             binding: input.binding,
             observation,
             baseline,
@@ -1080,7 +1080,12 @@ async fn prepare_join_windows(
                 revision.clone(),
             );
             let historical = io
-                .source_read(source, &right_source.planning_pin, request, context.clone())
+                .historical_cost_source(
+                    source,
+                    &right_source.planning_pin,
+                    request,
+                    context.clone(),
+                )
                 .await?;
             if historical.request().to_revision() != revision
                 || historical.request().object_id() != original.object_id()
@@ -1359,7 +1364,7 @@ async fn exact_null_rows_at_to(
     };
     if occurrence.occurrence_id != window.occurrence.get()
         || observed.occurrence_id != occurrence.occurrence_id
-        || observed.provider_object_id.as_ref() != occurrence.object_id.as_bytes()
+        || observed.connector_object_id.as_ref() != occurrence.object_id.as_bytes()
     {
         return Ok(None);
     }
@@ -1374,11 +1379,11 @@ async fn exact_null_rows_at_to(
         return Ok(None);
     };
     if fields.next().is_some()
-        || !matches!(&field.source_type, ProviderSourceType::Iceberg(iceberg)
+        || !matches!(&field.source_type, ConnectorSourceType::Iceberg(iceberg)
             if iceberg.nodes() == [IcebergSourceTypeNode::Primitive(IcebergSourcePrimitive::Long)])
         || !occurrence.paths.iter().any(|path| {
             matches!(&path.nodes[..], [node] if node.kind == SourceNodeKind::Scalar
-                && node.field_id.as_bytes() == field.provider_field_id.as_ref())
+                && node.field_id.as_bytes() == field.connector_field_id.as_ref())
                 && path.leaf_type == field.source_type
         })
     {
@@ -1414,8 +1419,8 @@ async fn exact_null_rows_at_to(
         )
         .into());
     }
-    // The statistics metric keys use a provider-normalized name. Verify that
-    // this name still selects exactly one field and that its typed provider ID
+    // The statistics metric keys use a connector-normalized name. Verify that
+    // this name still selects exactly one field and that its typed connector name
     // agrees with the original SQL-bound operand at the original ordinal.
     let mut exact_fields = schema
         .fields()
@@ -1426,7 +1431,7 @@ async fn exact_null_rows_at_to(
     };
     if exact_fields.next().is_some()
         || exact.ordinal != field.field_ordinal
-        || exact.field_id.as_bytes() != field.provider_field_id.as_ref()
+        || exact.field_id.as_bytes() != field.connector_field_id.as_ref()
         || exact.source_type != field.source_type
     {
         return Ok(None);
@@ -1466,7 +1471,6 @@ fn prove_all_null_rows(
             return None;
         };
         if observed.basis_version() != version
-            || !observed.describes_queried_rows()
             || observed.source() != &StatisticsMetricSource::CurrentManifest
             || observed.numeric_nature() != StatisticsNumericNature::Exact
         {
@@ -1636,7 +1640,7 @@ async fn prepare_source_window(
             }
             None => {
                 return Err(RefreshError::user(
-                    "Aggregate refresh lacks provider change facts",
+                    "Aggregate refresh lacks connector change facts",
                 ));
             }
         }
@@ -1651,14 +1655,12 @@ async fn prepare_source_window(
 #[cfg(test)]
 mod distinct_repair_cost_tests {
     use super::*;
-    use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsEvidenceRevision, StatisticsMetricObservation,
-    };
+    use novarocks_connector_types::{StatisticsEvidenceRevision, StatisticsMetricObservation};
 
     #[test]
     fn exact_to_manifest_count_requires_both_metrics_over_all_queried_rows() {
-        let current = StatisticsDataVersion::try_new(b"To".as_slice().into()).unwrap();
-        let stale = StatisticsDataVersion::try_new(b"From".as_slice().into()).unwrap();
+        let current = StatisticsDataVersion::new(b"To".as_slice().into());
+        let stale = StatisticsDataVersion::new(b"From".as_slice().into());
         let nulls = StatisticsMetric::NullCount {
             column: Arc::from("operand"),
         };
@@ -1668,7 +1670,6 @@ mod distinct_repair_cost_tests {
                 basis,
                 source,
                 nature,
-                StatisticsBasisRelation::Identical,
             ))
         };
         let prove = |coverage, null_observation| {
@@ -1686,7 +1687,7 @@ mod distinct_repair_cost_tests {
             }
             let evidence = StatisticsEvidence::try_new(
                 current.clone(),
-                StatisticsEvidenceRevision::try_new(b"metrics".as_slice().into()).unwrap(),
+                StatisticsEvidenceRevision::new(b"metrics".as_slice().into()),
                 coverage,
                 metrics,
             )
@@ -1725,7 +1726,7 @@ mod distinct_repair_cost_tests {
             (
                 17,
                 current.clone(),
-                StatisticsMetricSource::ProviderArtifact,
+                StatisticsMetricSource::ConnectorArtifact,
                 StatisticsNumericNature::Exact,
             ),
         ] {

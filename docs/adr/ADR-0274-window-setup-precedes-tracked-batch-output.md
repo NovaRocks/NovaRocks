@@ -5,6 +5,10 @@ domain: [sql-compiler, pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0364
+    scope: "Rule 1 only. A window aggregate may discard independent ordering keys after validation when the selected overload ignores input order."
+    link: "ADR-0364-preserve-grouping-before-pruning-aggregate-order.md"
 date: 2026-11-26
 provenance:
   - "Discussion: 2026-11-26, window aggregate admission and batch output"

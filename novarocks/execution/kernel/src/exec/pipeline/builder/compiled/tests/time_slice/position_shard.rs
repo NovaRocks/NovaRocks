@@ -106,17 +106,11 @@ fn checked_program(
     requirements: Vec<BindingRequirement>,
     facts: CompiledProgramFacts,
 ) -> Arc<LocalProgram> {
-    let layout_identity = nodes[root.index()].output_layout().identity().unwrap();
     let graph = LocalProgramGraph::try_new_with_sink(
         nodes,
         root,
         &[],
-        CompileProfile::new(
-            NonZeroUsize::MIN,
-            None,
-            layout_identity,
-            KernelAbiVersion::CURRENT,
-        ),
+        CompileProfile::new(NonZeroUsize::MIN, None, KernelAbiVersion::CURRENT),
         BindingRequirements::try_new(requirements).unwrap(),
         Some(sink),
     )
@@ -129,7 +123,7 @@ fn checked_program(
             (0..layout.slots().len()).map(move |ordinal| {
                 (
                     ProgramChannelSite::Layout {
-                        node: node.local_id().unwrap(),
+                        node: node.local_id(),
                         role: ProgramChannelLayoutRole::NodeOutput,
                         ordinal: ordinal as u32,
                     },
@@ -145,7 +139,7 @@ fn checked_program(
         .nodes()
         .iter()
         .map(|node| {
-            let local = node.local_id().unwrap();
+            let local = node.local_id();
             let id = LocalOperatorId::new(local.index() as u32);
             LocalOperatorProvenance {
                 id,
@@ -233,6 +227,7 @@ fn programs() -> [Arc<LocalProgram>; 2] {
     let root = ProgramNodeId::new(1);
     let sender_sink = StaticSinkProgram::try_data_stream(
         StaticStreamBranch::try_new(
+            novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
             RECEIVER as i32,
             DataStreamPartitionType::Unpartitioned,
             vec![],
@@ -329,7 +324,7 @@ fn delivered(programs: &[Arc<LocalProgram>; 2], slice: Duration) -> Vec<RecordBa
     let [sender, receiver] = programs;
     let runtime = test_execution_runtime_with_slice(slice);
     let fixture = Fixture::with_runtime(runtime.clone());
-    let bindings = register(&fixture, receiver, DESTINATION, &[SOURCE], &fixture.port);
+    let bindings = register(&fixture, receiver, DESTINATION, &[SOURCE]);
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
     let output = DeliveryBuffer::default();
     let state = Arc::new(Arc::unwrap_or_clone(fixture.state(DESTINATION)).with_test_query_memory());
@@ -360,7 +355,7 @@ fn delivered(programs: &[Arc<LocalProgram>; 2], slice: Duration) -> Vec<RecordBa
         &fixture,
         sender,
         SOURCE,
-        vec![destination(DESTINATION, SOURCE, 0, 1)],
+        vec![destination(&fixture, DESTINATION, 0, 1)],
         &transmitter,
     );
     try_run_with_scans(

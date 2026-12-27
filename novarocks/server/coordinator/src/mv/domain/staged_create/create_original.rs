@@ -15,11 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original Provider custody borrowed by the existing CREATE product transition.
+//! Original Connector custody borrowed by the existing CREATE product transition.
 
-use super::{CurrentProjectionCapture, CurrentProjectionMetadataCpu};
 use crate::mv::domain::{
-    application::{MvApplicationError, MvApplicationErrorKind, MvCreateProjectionSeed},
+    application::{MvApplicationError, MvApplicationErrorKind, MvCreateDocumentSeed},
     iceberg_refresh::{IcebergMvCorePorts, IcebergMvCreatePlan},
 };
 use crate::query_execution::{
@@ -67,7 +66,6 @@ use novarocks_query::{
     cancellation::QueryCancellationView,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_state_store::StateStoreExecutionRequests;
 use std::{
     future::{Future, poll_fn},
     mem::ManuallyDrop,
@@ -81,6 +79,8 @@ use std::{
 #[path = "private_aggregate_create.rs"]
 pub(crate) mod private_aggregate_create;
 use private_aggregate_create::{PrivateAggregateCreate, PrivateAggregateCreateReceiving};
+#[path = "bind_created_view.rs"]
+mod bind_created_view;
 #[path = "replace_original.rs"]
 mod replace_original;
 
@@ -90,7 +90,7 @@ pub(crate) struct CreateOriginalInput {
     pub(crate) replacement:
         Option<Arc<crate::query_execution::mv_assembly::create_preparation::ObservedMvReplacement>>,
     pub(crate) plan: Arc<IcebergMvCreatePlan>,
-    pub(crate) seed: Arc<MvCreateProjectionSeed>,
+    pub(crate) seed: Arc<MvCreateDocumentSeed>,
     pub(crate) ports: IcebergMvCorePorts,
     pub(crate) planning: ConnectorControlPlanningPin,
     pub(crate) session_properties:
@@ -98,7 +98,6 @@ pub(crate) struct CreateOriginalInput {
     pub(crate) operation_id: uuid::Uuid,
     pub(crate) context: ConnectorRequestContext,
     pub(crate) cancellation: QueryCancellationView,
-    pub(crate) name_metadata_cpu: Arc<CurrentProjectionMetadataCpu>,
     pub(crate) io: Arc<MetadataIoAdmission>,
     pub(crate) cpu: MvRefreshTurnCustody,
 }
@@ -124,7 +123,6 @@ enum Phase {
     Stage,
     Publish,
     Abort,
-    Project,
     Register,
 }
 type OriginalFuture = Pin<Box<dyn Future<Output = ()> + Send>>;
@@ -157,13 +155,13 @@ struct State {
     abort_raw: Mutex<Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>>,
     adjudication_raw:
         Mutex<Option<Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError>>>,
+    create_binding: ConnectorCatalogMutationReceiving,
     public_view: ConnectorCatalogMutationReceiving,
     view_compensation: ConnectorCatalogMutationReceiving,
     result_compensation: ConnectorCatalogMutationReceiving,
     aggregate_compensation: ConnectorCatalogMutationReceiving,
     reset: ConnectorCatalogMutationReceiving,
     reset_committed: AtomicBool,
-    current: CurrentProjectionCapture,
     observed_create_receipt:
         Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreateReceipt>>,
 }
@@ -191,12 +189,6 @@ struct Body {
     publication_result: Option<Result<ConnectorStagedCreatePublishOutcome, ConnectorError>>,
     committed_public_view: Option<novarocks_connector_types::ConnectorCurrentView>,
     abort_result: Option<Result<ConnectorStagedCreateAbortOutcome, ConnectorError>>,
-    project: Option<ProjectInput>,
-    projected: bool,
-}
-struct ProjectInput {
-    requests: Arc<dyn StateStoreExecutionRequests>,
-    metadata_cpu: Arc<CurrentProjectionMetadataCpu>,
 }
 struct BodyLoan<'a> {
     state: &'a State,
@@ -239,7 +231,6 @@ impl State {
             Phase::Stage => body.stage(self).await,
             Phase::Publish => body.publish(self).await,
             Phase::Abort => body.abort(self).await,
-            Phase::Project => body.project(self).await,
             Phase::Register => body.register(),
         }
     }
@@ -298,8 +289,8 @@ impl std::error::Error for OriginalExitUnproven {}
 impl CreateOriginal {
     pub(crate) fn new(mut input: CreateOriginalInput) -> Result<Arc<Self>, MvApplicationError> {
         let descriptor = input.planning.binding().descriptor();
-        if descriptor.instance_id.as_str() != input.plan.target.catalog
-            || descriptor.provider_id.as_str() != "iceberg"
+        if descriptor.catalog_name.as_str() != input.plan.target.catalog
+            || descriptor.connector_name.as_str() != "iceberg"
         {
             return Err(invalid(
                 "CREATE plan does not name the selected Iceberg generation",
@@ -309,10 +300,10 @@ impl CreateOriginal {
             .planning
             .binding()
             .catalog_handle()
-            .map_err(provider)?
+            .map_err(connector)?
             .clone();
         let table = ConnectorTableIdentity {
-            instance_id: descriptor.instance_id.clone(),
+            catalog_name: descriptor.catalog_name.clone(),
             namespace: input.public.as_ref().map_or_else(
                 || Arc::from(input.plan.target.namespace.as_str()),
                 |public| public.storage().namespace[0].clone(),
@@ -332,11 +323,11 @@ impl CreateOriginal {
         let document_storage = input
             .planning
             .derive_document_storage_lease()
-            .map_err(provider)?;
+            .map_err(connector)?;
         let staged_session = input
             .planning
             .derive_staged_create_lease()
-            .map_err(provider)?;
+            .map_err(connector)?;
         if staged_session.owner() != &input.plan.storage.binding {
             return Err(MvApplicationError::new(
                 MvApplicationErrorKind::BindingInvalidated,
@@ -344,7 +335,7 @@ impl CreateOriginal {
             ));
         }
         input.context = input.context.with_io_admission(input.io.clone());
-        // All rejection above precedes installing any management or Provider work.
+        // All rejection above precedes installing any management or Connector work.
         let empty = EmptyCreateWrite::new(Arc::clone(&input.session_properties));
         let private_state = input
             .plan
@@ -377,8 +368,6 @@ impl CreateOriginal {
                     publication_result: None,
                     committed_public_view: None,
                     abort_result: None,
-                    project: None,
-                    projected: false,
                 }))),
                 response: Mutex::new(None),
                 publication: ConnectorStagedCreatePublicationReceiving::default(),
@@ -386,13 +375,13 @@ impl CreateOriginal {
                 stage_raw: Mutex::new(None),
                 abort_raw: Mutex::new(None),
                 adjudication_raw: Mutex::new(None),
+                create_binding: ConnectorCatalogMutationReceiving::new(),
                 public_view: ConnectorCatalogMutationReceiving::new(),
                 view_compensation: ConnectorCatalogMutationReceiving::new(),
                 result_compensation: ConnectorCatalogMutationReceiving::new(),
                 aggregate_compensation: ConnectorCatalogMutationReceiving::new(),
                 reset: ConnectorCatalogMutationReceiving::new(),
                 reset_committed: AtomicBool::new(false),
-                current: CurrentProjectionCapture::new(),
                 observed_create_receipt: Mutex::new(None),
             }),
             call: Mutex::new(OriginalCall::default()),
@@ -450,21 +439,6 @@ impl CreateOriginal {
     }
     pub(crate) fn register(self: &Arc<Self>) -> CreatePhaseFuture {
         self.phase(Phase::Register)
-    }
-    pub(crate) fn project(
-        self: &Arc<Self>,
-        requests: Arc<dyn StateStoreExecutionRequests>,
-        metadata_cpu: Arc<CurrentProjectionMetadataCpu>,
-    ) -> CreatePhaseFuture {
-        {
-            let mut body = self.state.loan();
-            assert!(body.project.is_none(), "one CREATE Current invocation");
-            body.project = Some(ProjectInput {
-                requests,
-                metadata_cpu,
-            });
-        }
-        self.phase(Phase::Project)
     }
     pub(crate) fn poll_progress(&self, cx: &mut Context<'_>) -> Poll<()> {
         let future = {
@@ -550,18 +524,6 @@ impl CreateOriginal {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
             .is_some()
     }
-    pub(crate) fn observed_projection_cpu(
-        &self,
-    ) -> Result<Option<Arc<CurrentProjectionMetadataCpu>>, MvApplicationError> {
-        let body = self
-            .state
-            .try_loan()
-            .ok_or_else(|| invalid("CREATE Body is still borrowed"))?;
-        Ok(
-            (self.observed_create_publication() || body.input.replacement.is_some())
-                .then(|| Arc::clone(&body.input.name_metadata_cpu)),
-        )
-    }
     pub(crate) fn created_target(&self) -> Result<Option<MvCreatedTarget>, MvApplicationError> {
         if let Some(body) = self.state.try_loan()
             && let Some(replacement) = &body.input.replacement
@@ -630,11 +592,6 @@ impl CreateOriginal {
     ) -> Option<Result<ConnectorStagedCreatePublishOutcome, ConnectorError>> {
         self.state.publication.observation().raw_outcome()
     }
-    pub(crate) fn existing_finalization_context(
-        &self,
-    ) -> Option<Result<ConnectorRequestContext, ConnectorError>> {
-        self.state.publication.observation().finalization_context()
-    }
     pub(crate) fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
         use StatementExternalEffectDisposition as Effect;
         let mut effects = Effect::combine(
@@ -643,6 +600,7 @@ impl CreateOriginal {
         );
         for receiving in [
             &self.state.public_view,
+            &self.state.create_binding,
             &self.state.view_compensation,
             &self.state.result_compensation,
             &self.state.aggregate_compensation,
@@ -660,7 +618,7 @@ impl CreateOriginal {
                     Some(Effect::CommitUnknown)
                 }
                 Some(Ok(_)) => None,
-                _ if observed.provider_call_started() => Some(Effect::CommitUnknown),
+                _ if observed.connector_call_started() => Some(Effect::CommitUnknown),
                 _ => None,
             };
             effects = Effect::combine(effects, effect);
@@ -703,6 +661,7 @@ impl CreateOriginal {
         if self.poisoned.load(Ordering::Acquire)
             || [
                 &self.state.public_view,
+                &self.state.create_binding,
                 &self.state.view_compensation,
                 &self.state.result_compensation,
                 &self.state.aggregate_compensation,
@@ -722,9 +681,6 @@ impl CreateOriginal {
             .as_ref()
             .cloned()
         {
-            return Some(health);
-        }
-        if let Some(health) = self.state.current.local_health_failure() {
             return Some(health);
         }
         let body = self.state.body.lock().unwrap_or_else(|p| p.into_inner());
@@ -774,9 +730,6 @@ impl CreateOriginal {
         {
             return Poll::Pending;
         }
-        if self.state.current.poll_capture_closed(cx).is_pending() {
-            return Poll::Pending;
-        }
         match body.input.cpu.poll_closed(cx) {
             Poll::Ready(Ok(())) => {}
             Poll::Ready(Err(health)) => {
@@ -797,7 +750,7 @@ impl CreateOriginal {
             }
             Poll::Pending => return Poll::Pending,
         }
-        // Release actual CPU/gate/MIO resources even if the original Provider
+        // Release actual CPU/gate/MIO resources even if the original Connector
         // graph remains Unknown. Retained graph/payload is a separate lifetime.
         match body.input.io.poll_actual_quiescent_continuing(cx) {
             Poll::Ready(Ok(_)) => {}
@@ -835,7 +788,7 @@ impl CreateOriginal {
         }
         // Current may retain its original catalog mutation inventory after its
         // physical children exit. It still belongs to this same Source.
-        // The exact same Map has received the aggregate before provider_exited,
+        // The exact same Map has received the aggregate before connector_call_exited,
         // but its generation can retire when the last lease disappears. Keep
         // THIS Source/lease in the existing Root residual until disposed; never
         // use current-generation presence as an independent owner or add a cycle.
@@ -887,7 +840,7 @@ impl Body {
             .context
             .original_operation_control()
             .check_active()
-            .map_err(provider)?;
+            .map_err(connector)?;
         if self.input.cancellation.reason().is_some() {
             return Err(MvApplicationError::new(
                 MvApplicationErrorKind::ShutdownCancelled,
@@ -910,9 +863,9 @@ impl Body {
                         ConnectorDocumentManagementOperation::Create,
                         self.input.context.clone(),
                     )
-                    .map_err(provider)?,
+                    .map_err(connector)?,
                 )
-                .map_err(provider)?,
+                .map_err(connector)?,
         );
         Ok(())
     }
@@ -989,7 +942,7 @@ impl Body {
                 admission,
                 self.input.context.clone(),
             )
-            .map_err(provider)?;
+            .map_err(connector)?;
         self.request = Some(request);
         self.mutation
             .mark_send_possible(self.operation.to_bytes())
@@ -1070,11 +1023,15 @@ impl Body {
                         .create(
                             &private_aggregate_create::PrivateAggregateCreateInput {
                                 activity: &self.input.activity,
-                                host: self.input.ports.typed_connector_control(),
+                                host: self.input.ports.connector_control_host(),
                                 planning: &self.input.planning,
                                 origin: LakePublicationId::try_from_uuid(self.input.operation_id)
                                     .map_err(|error| invalid(error.to_string()))?,
                                 context: &self.input.context,
+                                result_locations: storage.locations().ok_or_else(|| {
+                                    invalid("Result stage has no storage locations")
+                                })?,
+                                view_metadata: None,
                                 result_table: storage.target(),
                                 result_object: storage.object_id(),
                             },
@@ -1125,7 +1082,7 @@ impl Body {
         };
         self.keyed = Some(intent);
         self.documents = Some(documents);
-        let host = self.input.ports.typed_connector_control().clone();
+        let host = self.input.ports.connector_control_host().clone();
         if let Err(error) = self
             .empty
             .seal(
@@ -1150,7 +1107,7 @@ impl Body {
             .proof()
             .ok_or_else(|| invalid("CREATE empty write has no original proof"))?
             .clone();
-        // The caller-owned receiving installs the strong Provider Source
+        // The caller-owned receiving installs the strong Connector Source
         // before any original publish Future can be polled.
         self.publication = Some(
             self.staged_session
@@ -1166,12 +1123,12 @@ impl Body {
                     },
                     &state.publication,
                 )
-                .map_err(provider)?,
+                .map_err(connector)?,
         );
         let result = poll_fn(|cx| self.publication.as_mut().unwrap().poll_result(cx)).await;
         self.publication_result = Some(result);
         // Only these small immutable receipts/failures are cloned. All unique
-        // stage/session/input/Provider custody remains in its original fields.
+        // stage/session/input/Connector custody remains in its original fields.
         match self.publication_result.as_ref().unwrap().clone() {
             Ok(ConnectorStagedCreatePublishOutcome::Applied {
                 receipt,
@@ -1270,7 +1227,7 @@ impl Body {
             .input
             .planning
             .derive_mutation_lease()
-            .map_err(provider)?;
+            .map_err(connector)?;
         let submission = lease
             .execute_async_in(
                 public.request(
@@ -1281,15 +1238,16 @@ impl Body {
                 &state.public_view,
             )
             .await;
-        let (outcome, provider_call_started) = {
+        let (outcome, connector_call_started) = {
             let observation = state.public_view.observation();
             (
                 observation
                     .validated_outcome()
                     .map(|result| result.cloned().map_err(Clone::clone)),
-                observation.provider_call_started(),
+                observation.connector_call_started(),
             )
         };
+        let noop = matches!(&outcome, Some(Ok(ExternalMutationOutcome::KnownCommitted { effect, .. })) if *effect != ExternalMutationEffect::Applied);
         let current = match outcome {
             Some(Ok(ExternalMutationOutcome::KnownCommitted {
                 effect,
@@ -1353,7 +1311,12 @@ impl Body {
                     })
                     .await
                 {
-                    Ok(Some(current)) if public.verify_observation(&current).is_ok() => current,
+                    Ok(Some(current))
+                        if current.creation_operation == Some(self.operation)
+                            && public.verify_observation(&current).is_ok() =>
+                    {
+                        current
+                    }
                     _ => {
                         return Err(
                             mutation(MvApplicationErrorKind::CommitUnknown, &failure).into()
@@ -1362,7 +1325,7 @@ impl Body {
                 }
             }
             _ => {
-                let kind = if provider_call_started {
+                let kind = if connector_call_started {
                     MvApplicationErrorKind::CommitUnknown
                 } else {
                     if !public.replaces_existing() {
@@ -1379,6 +1342,37 @@ impl Body {
                 return Err(MvApplicationError::from_connector(kind, error).into());
             }
         };
+        // Both an exact receipt and successful adjudication of the original
+        // CREATE reach here. B can precede allocation of the public UUID.
+        if !noop {
+            if !public.replaces_existing() {
+                self.finish_creation_binding(state, current.version.uuid)
+                    .await?;
+            }
+            let storage = match &self.input.replacement {
+                Some(replacement) => Some(replacement.current.view.object_id.clone()),
+                None => self
+                    .exact_staged_target()
+                    .ok()
+                    .map(|target| target.object_id().clone()),
+            };
+            if let Some(storage) = storage {
+                let candidate = novarocks_mv::rewrite_index::Candidate::from_binding(
+                    &current.identity,
+                    current.version.uuid,
+                    &storage,
+                    &self.input.plan.binding_document,
+                );
+                self.input.ports.rewrite().index.write(
+                    crate::mv::domain::rewrite_prep::admitted_runtime(
+                        self.input.ports.catalog_application(),
+                        &current.identity.catalog_name,
+                    ),
+                    self.input.planning.control_runtime_id(),
+                    candidate,
+                );
+            }
+        }
         self.committed_public_view = Some(current);
         Ok(())
     }
@@ -1415,7 +1409,7 @@ impl Body {
                     context,
                 })
                 .await
-                .map_err(provider)?;
+                .map_err(connector)?;
             Ok::<_, MvApplicationError>(
                 current.is_none_or(|current| current.version.uuid != unexpected.version.uuid),
             )
@@ -1447,7 +1441,7 @@ impl Body {
                     target.object_id().clone(),
                     ConnectorMvTablePurgeCondition::ManagedResult(root),
                 )
-                .map_err(provider)?;
+                .map_err(connector)?;
             Self::apply_create_compensation(
                 &self.input.planning,
                 operation,
@@ -1468,11 +1462,11 @@ impl Body {
         let result = async {
             let object =
                 ConnectorTableObjectId::try_new(bytes::Bytes::from(binding.table_uuid.to_string()))
-                    .map_err(provider)?;
+                    .map_err(connector)?;
             let documents = novarocks_connector_api::connector::aggregate_state_create_documents(
                 target.object_id(),
             )
-            .map_err(provider)?;
+            .map_err(connector)?;
             let slot = documents
                 .slots
                 .into_values()
@@ -1488,7 +1482,7 @@ impl Body {
                         writer: None,
                     }),
                 )
-                .map_err(provider)?;
+                .map_err(connector)?;
             Self::apply_create_compensation(
                 &self.input.planning,
                 operation,
@@ -1518,16 +1512,15 @@ impl Body {
         context: ConnectorRequestContext,
         receiving: &ConnectorCatalogMutationReceiving,
     ) -> Result<(), MvApplicationError> {
-        let lease = planning.derive_mutation_lease().map_err(provider)?;
+        let lease = planning.derive_mutation_lease().map_err(connector)?;
+        let id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+        let context = context
+            .for_original_mv_cleanup(id, &operation)
+            .map_err(connector)?;
         lease
-            .execute_operation_async_in(
-                ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
-                operation,
-                context,
-                receiving,
-            )
+            .execute_operation_async_in(id, operation, context, receiving)
             .await
-            .map_err(provider)?;
+            .map_err(connector)?;
         match receiving.observation().validated_outcome() {
             Some(Ok(ExternalMutationOutcome::KnownCommitted {
                 finalization: ExternalMutationFinalization::Complete,
@@ -1544,7 +1537,7 @@ impl Body {
                 MvApplicationErrorKind::KnownCommittedFinalizeFailed,
                 failure,
             )),
-            Some(Err(error)) => Err(provider(error.clone())),
+            Some(Err(error)) => Err(connector(error.clone())),
             None => Err(invalid(
                 "MV CREATE compensation did not return a terminal receipt",
             )),
@@ -1555,7 +1548,7 @@ impl Body {
         &self,
         receipt: &novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
     ) -> Result<(), CreatePhaseFailure> {
-        if receipt.owner().instance_id != self.table.instance_id
+        if receipt.owner().catalog_name != self.table.catalog_name
             || receipt.phase()
                 != novarocks_connector_api::connector::ConnectorStagedCreateReceiptPhase::Published
             || receipt.effect() != ExternalMutationEffect::Applied
@@ -1656,113 +1649,31 @@ impl Body {
             }
             Err(error) => {
                 self.record_terminal(EffectDisposition::CommitUnknown)?;
-                Err(provider(error).into())
-            }
-        }
-    }
-    async fn project(&mut self, state: &State) -> Result<(), CreatePhaseFailure> {
-        let observed_publication = state
-            .observed_create_receipt
-            .lock()
-            .unwrap_or_else(|poisoned| poisoned.into_inner())
-            .is_some();
-        let observation = state.publication.observation();
-        let replacement = self.input.replacement.is_some();
-        if !observed_publication && !replacement {
-            let needed = observation
-                .needed_committed()
-                .ok_or_else(|| invalid("CREATE Current requires actual Needed"))?;
-            if needed.effect != ExternalMutationEffect::Applied
-                || observation.applied_receipt().is_none()
-            {
-                return Err(invalid("CREATE NoOp or Unknown cannot install Current").into());
-            }
-        }
-        if !replacement {
-            self.record_applied_terminal().map_err(committed_failure)?;
-        }
-        let context = if observed_publication || replacement {
-            // Adjudication proves publication. Its subsequent Current read
-            // uses the original live business scope.
-            self.input.context.clone().after_external_effect()
-        } else {
-            observation
-                .finalization_context()
-                .ok_or_else(|| invalid("CREATE has no original finite finalization Context"))?
-                .map_err(provider)?
-        };
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| invalid("CREATE Current has no original observation borrower"))?;
-        let view = self
-            .input
-            .ports
-            .readiness()
-            .in_requests(project.requests.clone());
-        let expected = match &self.input.replacement {
-            Some(replacement) => replacement.current.view.object_id.clone(),
-            None => self.exact_staged_target()?.object_id().clone(),
-        };
-        let result = super::install_current_projection_async_in(
-            super::CurrentProjectionServices {
-                readiness: &view,
-                connector_control: self.input.ports.connector_control(),
-                metadata_cpu: &project.metadata_cpu,
-                registration: &state.current,
-            },
-            self.catalog.clone(),
-            MvTarget::from_parts(
-                Some(self.table.instance_id.as_str()),
-                &self.table.namespace,
-                &self.table.table,
-            ),
-            self.input.operation_id,
-            context,
-            self.committed_public_view.as_ref(),
-            &expected,
-        )
-        .await;
-        match result {
-            Ok(()) => {
-                self.projected = true;
-                Ok(())
-            }
-            Err(error) => {
-                let mut failure = MvApplicationError::new(
-                    MvApplicationErrorKind::KnownCommittedFinalizeFailed,
-                    error.to_string(),
-                );
-                if let Some(cause) = error.original_failure() {
-                    failure = failure.with_original_failure(cause.clone())
-                }
-                Err(failure.into())
+                Err(connector(error).into())
             }
         }
     }
     fn register(&self) -> Result<(), CreatePhaseFailure> {
-        if !self.projected {
-            return Err(
-                invalid("CREATE registration precedes its actual Current installation").into(),
-            );
+        if self.committed_public_view.is_none() {
+            return Err(invalid("CREATE registration requires the confirmed public view").into());
         }
         // The existing registration author only confirms that the catalog's
         // current generation is published; it does not mutate a table cache.
-        let instance =
-            novarocks_connector_types::ConnectorInstanceId::parse(&self.input.plan.target.catalog)
+        let selected_catalog_name =
+            novarocks_connector_types::CatalogName::parse(&self.input.plan.target.catalog)
                 .map_err(|e| invalid(e.to_string()))?;
         novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
             self.input.ports.connector_control(),
-            &instance,
+            &selected_catalog_name,
         )
         .map(|_| ())
-        .map_err(|e| provider(e).into())
+        .map_err(|e| connector(e).into())
     }
 }
 fn invalid(message: impl Into<String>) -> MvApplicationError {
     MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
 }
-fn provider(error: ConnectorError) -> MvApplicationError {
+fn connector(error: ConnectorError) -> MvApplicationError {
     MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
 }
 fn mutation(
@@ -1821,7 +1732,7 @@ mod original_call_tests {
     use std::sync::atomic::AtomicUsize;
 
     // Exercise the actual header/loan/Drop author only. This fixture has no
-    // Body and grants no Root, Provider, CPU, management or publication rights.
+    // Body and grants no Root, Connector, CPU, management or publication rights.
     struct Probe {
         state: Arc<State>,
         ready: Arc<AtomicBool>,
@@ -1861,13 +1772,13 @@ mod original_call_tests {
             aggregate_create: PrivateAggregateCreateReceiving::default(),
             stage_raw: Mutex::new(None),
             abort_raw: Mutex::new(None),
+            create_binding: ConnectorCatalogMutationReceiving::new(),
             public_view: ConnectorCatalogMutationReceiving::new(),
             view_compensation: ConnectorCatalogMutationReceiving::new(),
             result_compensation: ConnectorCatalogMutationReceiving::new(),
             aggregate_compensation: ConnectorCatalogMutationReceiving::new(),
             reset: ConnectorCatalogMutationReceiving::new(),
             reset_committed: AtomicBool::new(false),
-            current: CurrentProjectionCapture::new(),
             adjudication_raw: Mutex::new(None),
             observed_create_receipt: Mutex::new(None),
         });
@@ -1967,36 +1878,17 @@ mod original_stage_tests {
     use bytes::Bytes;
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::{
-        CatalogVersion, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderBindingKey, ConnectorReadSelector, ConnectorTablePlanningFacts,
-        ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, CatalogVersion, ConnectorErrorKind,
+        ConnectorReadSelector, ConnectorTablePlanningFacts, LocalConnectorBindingEpoch,
+        LocalConnectorBindingKey,
     };
     use novarocks_sql::column_value_type::ColumnValueType;
-    use novarocks_state_store::{
-        StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreReadExecution,
-    };
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         collections::BTreeMap,
         sync::atomic::AtomicUsize,
         time::{Duration, Instant},
     };
 
-    struct NoRepositoryIo;
-    impl StateStoreReadExecution for NoRepositoryIo {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("CREATE staging does not perform a repository read");
-        }
-    }
-    impl StateStoreExecutionRequests for NoRepositoryIo {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("CREATE staging does not perform a repository write");
-        }
-    }
     #[derive(Default)]
     struct Wake(futures::task::AtomicWaker);
     impl std::fmt::Debug for Wake {
@@ -2016,17 +1908,17 @@ mod original_stage_tests {
     }
 
     struct RefusingStage {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         activity: novarocks_mv::activity::MvActivityGate,
         mode: u8,
         prepares: Arc<AtomicUsize>,
     }
     impl ConnectorStagedCreate for RefusingStage {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
         fn prepare_async(
@@ -2060,7 +1952,7 @@ mod original_stage_tests {
                     }),
                     1 => Err(ConnectorError::new(
                         ConnectorErrorKind::Unavailable,
-                        "injected provider call failure",
+                        "injected connector call failure",
                     )),
                     2 => Ok(ConnectorStagedCreatePrepareOutcome::Conflict { failure }),
                     3 => Ok(ConnectorStagedCreatePrepareOutcome::KnownUncommitted { failure }),
@@ -2109,8 +2001,8 @@ mod original_stage_tests {
 
     fn plan(
         context: &ConnectorRequestContext,
-        binding: ConnectorProviderBindingKey,
-    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateProjectionSeed>) {
+        binding: LocalConnectorBindingKey,
+    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateDocumentSeed>) {
         let sql = "SELECT id, count(*) AS n FROM iceberg.db.orders GROUP BY id";
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let statement = crate::mv::domain::application::MvCreateStatement {
@@ -2118,12 +2010,11 @@ mod original_stage_tests {
             replace: false,
             comment: None,
             policy: Default::default(),
-            refresh: novarocks_mv::repository::InitialMvRefreshConfiguration::default(),
             select_sql: sql.into(),
             select_query: query,
             storage: crate::mv::domain::application::MvCreateStorage {
                 target: crate::mv::domain::refresh::target::IcebergMvTarget {
-                    catalog: binding.instance_id.as_str().into(),
+                    catalog: binding.catalog_name.as_str().into(),
                     namespace: "db".into(),
                     table: "new_mv".into(),
                 },
@@ -2139,7 +2030,7 @@ mod original_stage_tests {
         statement: &crate::mv::domain::application::MvCreateStatement,
         current_catalog: &str,
         current_database: &str,
-    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateProjectionSeed>) {
+    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateDocumentSeed>) {
         plan_from_statement_with_id_carrier(
             context,
             statement,
@@ -2155,7 +2046,7 @@ mod original_stage_tests {
         current_catalog: &str,
         current_database: &str,
         carrier: arrow::datatypes::DataType,
-    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateProjectionSeed>) {
+    ) -> (Arc<IcebergMvCreatePlan>, Arc<MvCreateDocumentSeed>) {
         use crate::mv::domain::iceberg_refresh::{
             finish_mv_create_preparation, prepare_mv_create_properties, prepare_mv_create_shape,
         };
@@ -2210,14 +2101,17 @@ mod original_stage_tests {
         .unwrap();
         let fact = CatalogRelationFact::resolved(need, table.into_resolved_table()).unwrap();
         let captured = preparation.capture(&[fact]).unwrap();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         let analysis =
             crate::mv::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
                 Some(current_catalog),
                 &captured,
                 current_database,
                 &query,
-                novarocks_sql::compiler::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_sql::compiler::CheckSubject::Statement,
+                sealed.metadata(),
+                sealed.clone(),
                 crate::application::test_constant_policy(),
                 control.clone(),
             )
@@ -2232,7 +2126,7 @@ mod original_stage_tests {
         let object_id =
             ConnectorTableObjectId::try_new(Bytes::from_static(b"orders-object")).unwrap();
         let exact = novarocks_connector_types::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             &object_id,
             Some(1),
         ).unwrap();
@@ -2247,7 +2141,7 @@ mod original_stage_tests {
         let observation = crate::mv::domain::storage_observation::source_schema_from_spi(
             novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse(current_catalog).unwrap(),
+                    catalog_name: CatalogName::parse(current_catalog).unwrap(),
                     namespace: Arc::from(current_database),
                     table: Arc::from("orders"),
                 },
@@ -2295,12 +2189,12 @@ mod original_stage_tests {
         let source_fields = vec![
             novarocks_mv::persistence::aggregate_bindings::MvCreateRelationObservation {
                 occurrence_id: 0,
-                provider_object_id: Bytes::copy_from_slice(persisted_object.as_bytes()),
+                connector_object_id: Bytes::copy_from_slice(persisted_object.as_bytes()),
                 fields: vec![
                     novarocks_mv::persistence::aggregate_bindings::MvCreateSourceFieldObservation {
                         field_ordinal: 0,
                         field_name: "id".into(),
-                        provider_field_id: Bytes::from_static(b"id-1"),
+                        connector_field_id: Bytes::from_static(b"id-1"),
                         source_type: novarocks_mv::persistence::test_support::fixture_type(
                             source_type,
                         ),
@@ -2321,7 +2215,7 @@ mod original_stage_tests {
             view: None,
         };
         // Pure captured facts use the same CREATE authors as the active reader.
-        // These values grant neither Provider permission nor a management admission.
+        // These values grant neither Connector permission nor a management admission.
         let plan = finish_mv_create_preparation(
             shape,
             statement,
@@ -2336,7 +2230,7 @@ mod original_stage_tests {
         )
         .unwrap();
         let seed = Arc::new(
-            plan.projection_seed(statement, Some(current_catalog), current_database)
+            plan.document_seed(statement, Some(current_catalog), current_database)
                 .unwrap(),
         );
         (plan, seed)
@@ -2350,12 +2244,10 @@ mod original_stage_tests {
         use novarocks_connector_types::ConnectorDataType;
         use novarocks_connector_types::DdlPropertyValue;
 
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2374,7 +2266,6 @@ mod original_stage_tests {
             replace: false,
             comment: None,
             policy: Default::default(),
-            refresh: Default::default(),
             select_sql: sql.into(),
             select_query: query,
             storage: MvCreateStorage {
@@ -2383,19 +2274,16 @@ mod original_stage_tests {
                     namespace: "db".into(),
                     table: "new_mv".into(),
                 },
-                binding: ConnectorProviderBindingKey {
-                    instance_id: ConnectorInstanceId::parse("iceberg").unwrap(),
-                    incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+                binding: LocalConnectorBindingKey {
+                    catalog_name: CatalogName::parse("iceberg").unwrap(),
+                    incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(
+                    ),
                 },
                 properties: Arc::clone(&properties),
             },
         };
         let (plan, _) = plan_from_statement(&context, &statement, "iceberg", "db");
-        let expected_outputs = plan
-            .stateless_output_declarations()
-            .iter()
-            .map(|output| output.value_type().clone())
-            .collect::<Vec<_>>();
+        let expected_outputs = plan.create_persistence_facts.outputs().to_vec();
         let state = plan.aggregate_state_layout.as_ref().unwrap();
         assert!(
             state
@@ -2419,7 +2307,19 @@ mod original_stage_tests {
             panic!("typed stage declarations");
         };
         assert!(Arc::ptr_eq(&properties, &staged_properties));
-        assert_eq!(stateless_output_declarations, Some(expected_outputs));
+        let staged_types = stateless_output_declarations.unwrap();
+        assert_eq!(staged_types.len(), expected_outputs.len());
+        for (staged, logical) in staged_types.iter().zip(&expected_outputs) {
+            assert!(staged.nullable());
+            assert_eq!(
+                staged,
+                logical
+                    .function_value_type()
+                    .with_nullable(true)
+                    .unwrap()
+                    .value_type()
+            );
+        }
         let visible = visible_partition_sources
             .iter()
             .map(AsRef::as_ref)
@@ -2432,7 +2332,7 @@ mod original_stage_tests {
                 .collect::<Vec<_>>(),
             [
                 ("id", &ConnectorDataType::BigInt, true),
-                ("n", &ConnectorDataType::BigInt, false),
+                ("n", &ConnectorDataType::BigInt, true),
             ]
         );
         assert!(!application_properties.contains_key("format-version"));
@@ -2441,16 +2341,16 @@ mod original_stage_tests {
     fn fixture_document_target(
         plan: &IcebergMvCreatePlan,
     ) -> ConnectorPreparedCreateDocumentTarget {
-        let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
+        let catalog_name = CatalogName::parse("iceberg").unwrap();
         ConnectorPreparedCreateDocumentTarget::try_new(
-            ConnectorProviderBindingKey {
-                instance_id: instance_id.clone(),
-                incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+            LocalConnectorBindingKey {
+                catalog_name: catalog_name.clone(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
             },
-            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([2; 32])),
+            CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([2; 32])),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: plan.target.namespace.clone().into(),
                 table: plan.target.table.clone().into(),
             },
@@ -2518,14 +2418,13 @@ mod original_stage_tests {
         use novarocks_mv::persistence::codec::{
             encode_definition, encode_interpretation, keyed::encode_binding,
         };
-        let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
+        let catalog_name = CatalogName::parse("iceberg").unwrap();
         let sql = "SELECT id, count(*) AS n FROM iceberg.db.orders GROUP BY id";
         let statement = MvCreateStatement {
             if_not_exists: false,
             replace: false,
             comment: None,
             policy: Default::default(),
-            refresh: Default::default(),
             select_sql: sql.into(),
             select_query: novarocks_sql_parser::parser::parse_query(sql).unwrap(),
             storage: MvCreateStorage {
@@ -2534,19 +2433,17 @@ mod original_stage_tests {
                     namespace: "db".into(),
                     table: "new_mv".into(),
                 },
-                binding: ConnectorProviderBindingKey {
-                    instance_id,
-                    incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+                binding: LocalConnectorBindingKey {
+                    catalog_name,
+                    incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
                 },
                 properties: Arc::from([]),
             },
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2648,24 +2545,22 @@ mod original_stage_tests {
             replace: create.replace,
             comment: create.comment,
             policy: Default::default(),
-            refresh: Default::default(),
             select_sql: select_sql.into(),
             select_query: create.query,
             storage: crate::mv::domain::application::MvCreateStorage {
                 target,
-                binding: ConnectorProviderBindingKey {
-                    instance_id: ConnectorInstanceId::parse("iceberg").unwrap(),
-                    incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+                binding: LocalConnectorBindingKey {
+                    catalog_name: CatalogName::parse("iceberg").unwrap(),
+                    incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(
+                    ),
                 },
                 properties: Arc::from([]),
             },
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2678,7 +2573,7 @@ mod original_stage_tests {
         assert_eq!(plan.base_refs[0].namespace, "session_db");
         let target = fixture_document_target(&plan);
         // Exercise the exact author called by CreatePublicationInput::run. No
-        // stage, publication, repository write, or execution is claimed.
+        // stage, publication, or execution is claimed.
         let documents =
             crate::mv::domain::iceberg_refresh::build_create_documents_for_prepared_target(
                 &plan, &seed, &target,
@@ -2721,14 +2616,11 @@ mod original_stage_tests {
         assert!(reread.syntax_eq(&statement.select_query));
         // Decode the actual CREATE documents as a keyed Current, then call the
         // same stored-source author used by refresh preparation and EXPLAIN.
-        // This remains a component test, not Provider publication or a
+        // This remains a component test, not Connector publication or a
         // REFRESH execution.
-        let projection = novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: create_projection(&plan, &target, &documents, &reloaded),
-        };
+        let projection = create_projection(&plan, &target, &documents, &reloaded);
         assert_eq!(
-            projection.facts.definition().query.effective_sql.as_bytes(),
+            projection.definition().query.effective_sql.as_bytes(),
             expected_source.as_bytes()
         );
         let refreshed =
@@ -2772,13 +2664,11 @@ mod original_stage_tests {
         for mode in 0..4 {
             let mut cpu = InternalResultCpuOwner::try_new_for_test().unwrap();
             let control = root_control(&mut cpu);
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Management))
-                .unwrap();
-            let scope = root.owner.scope();
-            let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+            let root = control.test_query();
+            let scope = root.statement.clone();
+            let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
             component_watchdog(poll_fn(|cx| {
-                if io.poll_progress(&root.owner, cx).unwrap() {
+                if io.poll_progress(&root.statement, cx).unwrap() {
                     Poll::Ready(())
                 } else {
                     Poll::Pending
@@ -2789,22 +2679,20 @@ mod original_stage_tests {
             let window = capacity.try_window_alias().unwrap();
             let context = ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(5),
-                ConnectorStopOwner::new().view(),
-                4096,
-                65536,
+                novarocks_resource_api::stop::StopSource::new().view(),
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap()
             .with_io_admission(io.clone());
-            let instance_id = ConnectorInstanceId::parse("iceberg").unwrap();
+            let catalog_name = CatalogName::parse("iceberg").unwrap();
             let base =
-                novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8);
+                novarocks_catalog::test_support::test_control_binding_for(catalog_name.clone(), 8);
             let descriptor = base.descriptor().clone();
             let incarnation = base.incarnation();
             let (plan, seed) = plan(
                 &context,
-                ConnectorProviderBindingKey {
-                    instance_id: instance_id.clone(),
+                LocalConnectorBindingKey {
+                    catalog_name: catalog_name.clone(),
                     incarnation,
                 },
             );
@@ -2843,18 +2731,12 @@ mod original_stage_tests {
                 None,
             )
             .unwrap()
-            .with_catalog_properties(catalog_properties(&instance_id))
+            .with_catalog_properties(catalog_properties(&catalog_name))
             .unwrap()
             .try_with_document_storage(Some(documents))
             .unwrap();
             let planning = ConnectorControlPlanningPin::new(Arc::new(binding), || {});
             let operation_id = uuid::Uuid::now_v7();
-            let (_, repository) = crate::mv::domain::test_admission::keyed_product().await;
-            let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-                novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
-                tokio::runtime::Handle::current(),
-                activity.clone(),
-            ));
             let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
             let ports = {
                 let trc_catalog = Arc::new(
@@ -2865,36 +2747,34 @@ mod original_stage_tests {
                     novarocks_query::system_tables::SystemTableRegistry::try_new([])
                         .expect("sealed declaration fixture"),
                 );
+                use crate::fixtures::functions::{Aggregate, installed};
+                let sealed = installed(&[&Aggregate]);
                 IcebergMvCorePorts::new(
-                    Arc::new(
-                        novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                            .unwrap(),
-                    ),
+                    Arc::new(sealed.metadata().clone()),
                     trc_catalog.clone(),
                     None,
                     trc_controls.clone(),
                     host,
-                    readiness,
+                    Default::default(),
                     Arc::new(UnavailableMvStorageObservationPort),
                     crate::application::test_constant_policy(),
                     Arc::new(novarocks_query::view::QueryViewService::new()),
                     trc_system_relations,
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    sealed,
                 )
             };
             let wake = Arc::new(Wake::default());
-            let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
-            let requests = Arc::new(NoRepositoryIo);
+            let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
             let gate = Arc::new(MvRefreshPreparationIo::new(
                 MvRefreshPreparationServices {
+                    workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+                    view_owners: Default::default(),
                     cpu: cpu.runtime(),
                     scope: scope.clone(),
                     window: window.clone(),
                     cancellation: cancellation.clone(),
                     runtime: tokio::runtime::Handle::current(),
                     wake: wake.clone(),
-                    requests: requests.clone(),
                 },
                 io.original_result_scope(&context).unwrap(),
             ));
@@ -2918,14 +2798,6 @@ mod original_stage_tests {
                 session_properties: Arc::default(),
                 operation_id,
                 context,
-                name_metadata_cpu: Arc::new(CurrentProjectionMetadataCpu::business(
-                    cpu.runtime(),
-                    scope.clone(),
-                    window.clone(),
-                    cancellation.clone(),
-                    tokio::runtime::Handle::current(),
-                    wake.clone(),
-                )),
                 cancellation,
                 io: io.clone(),
                 cpu: turn,
@@ -2968,8 +2840,8 @@ mod original_stage_tests {
             drop(capacity);
             drop(io);
             drop(scope);
-            root.owner.complete();
-            root.business.release();
+            root.statement.settle();
+
             drop(control);
             cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
                 .await

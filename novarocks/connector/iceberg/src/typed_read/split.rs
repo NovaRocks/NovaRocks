@@ -20,8 +20,8 @@
 //! A split is self-contained: it carries its full applicable delete closure,
 //! its partition values, its statistics domain, and its sequence facts, so a
 //! worker never consults the catalog, a remote dictionary, or a sibling split
-//! to read it. That costs bounded duplication of delete descriptors and buys
-//! a scheduler with no cross-split lifetime to manage.
+//! to read it. The scheduler pays for repeated descriptors in the request
+//! and the queue. A scan can still share the underlying equality index.
 
 use std::sync::Arc;
 
@@ -30,8 +30,7 @@ use novarocks_connector_api::connector::read_stack::{ConnectorSplit, HostAddress
 use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_rpc_codec::connector_read::{
-    MAX_AFFINITY_KEY_BYTES, MAX_DELETES_PER_SPLIT, MAX_ENCRYPTION_MATERIAL_BYTES,
-    MAX_EQUALITY_FIELD_IDS, MAX_JSON_BYTES, MAX_PATH_BYTES,
+    MAX_AFFINITY_KEY_BYTES, MAX_ENCRYPTION_MATERIAL_BYTES, MAX_PATH_BYTES,
 };
 
 use crate::delete_semantics::{PinnedEndpointFacts, ReadDomain, ReadObservationId};
@@ -68,20 +67,17 @@ pub(crate) fn encode_read_domain(domain: &ReadDomain) -> dto::IcebergReadDomain 
 pub(crate) fn decode_read_domain(
     raw: &dto::IcebergReadDomain,
 ) -> Result<Arc<ReadDomain>, ConnectorError> {
-    if raw.schema_json.len() > MAX_JSON_BYTES
-        || raw.metadata_identity.len() > MAX_PATH_BYTES
-        || raw.partition_type_jsons.len() > MAX_EQUALITY_FIELD_IDS
-        || raw
-            .partition_type_jsons
-            .values()
-            .any(|json| json.len() > MAX_JSON_BYTES)
-        || raw.partition_spec_jsons.len() > MAX_EQUALITY_FIELD_IDS
-        || raw
-            .partition_spec_jsons
-            .values()
-            .any(|json| json.len() > MAX_JSON_BYTES)
-    {
-        return Err(invalid("Iceberg read domain exceeds its field limits"));
+    decode_read_domain_checked(raw, &mut || Ok(()))
+}
+
+pub(crate) fn decode_read_domain_checked(
+    raw: &dto::IcebergReadDomain,
+    check: &mut dyn FnMut() -> Result<(), ConnectorError>,
+) -> Result<Arc<ReadDomain>, ConnectorError> {
+    if raw.metadata_identity.len() > MAX_PATH_BYTES {
+        return Err(invalid(
+            "Iceberg read domain metadata identity exceeds the path limit",
+        ));
     }
     let observation = ReadObservationId::try_new(
         raw.observation_id
@@ -92,14 +88,18 @@ pub(crate) fn decode_read_domain(
     .map_err(|e| invalid(e.to_string()))?;
     let table_uuid = uuid::Uuid::from_slice(&raw.table_uuid)
         .map_err(|_| invalid("Iceberg read table UUID must contain 16 bytes"))?;
+    check()?;
     let schema: Schema =
         crate::metadata_json::from_str(&raw.schema_json).map_err(|e| invalid(e.to_string()))?;
+    check()?;
     let specs = raw
         .partition_spec_jsons
         .iter()
         .map(|(id, json)| {
+            check()?;
             let spec: PartitionSpec =
                 crate::metadata_json::from_str(json).map_err(|e| invalid(e.to_string()))?;
+            check()?;
             if spec.spec_id() != *id {
                 return Err(invalid(
                     "Iceberg domain spec key differs from its definition",
@@ -112,12 +112,16 @@ pub(crate) fn decode_read_domain(
         .partition_type_jsons
         .iter()
         .map(|(id, json)| {
-            crate::metadata_json::from_str(json)
+            check()?;
+            let value = crate::metadata_json::from_str(json)
                 .map(|ty| (*id, ty))
-                .map_err(|e| invalid(format!("invalid partition storage type: {e}")))
+                .map_err(|e| invalid(format!("invalid partition storage type: {e}")));
+            check()?;
+            value
         })
         .collect::<Result<std::collections::BTreeMap<_, _>, ConnectorError>>()?;
-    let endpoint = PinnedEndpointFacts::try_new_with_partition_types(
+    check()?;
+    let endpoint = PinnedEndpointFacts::try_new_with_partition_types_checked(
         table_uuid,
         raw.metadata_identity.clone(),
         raw.snapshot_id
@@ -125,8 +129,13 @@ pub(crate) fn decode_read_domain(
         &schema,
         &specs,
         &partition_types,
+        &mut *check,
     )
-    .map_err(|e| invalid(e.to_string()))?;
+    .map_err(|e| match e {
+        crate::delete_semantics::ConstructionFailure::Original(cause) => cause,
+        crate::delete_semantics::ConstructionFailure::Semantic(cause) => invalid(cause.to_string()),
+    })?;
+    check()?;
     Ok(Arc::new(ReadDomain::new(observation, endpoint)))
 }
 
@@ -415,10 +424,8 @@ impl IcebergDeleteFile {
             decryption_data,
         } = params;
 
-        if partition_data_json.is_empty() || partition_data_json.len() > MAX_JSON_BYTES {
-            return Err(invalid(
-                "Iceberg delete partition tuple must be present and bounded",
-            ));
+        if partition_data_json.is_empty() {
+            return Err(invalid("Iceberg delete partition tuple must be present"));
         }
         if path.is_empty() || path.len() > MAX_PATH_BYTES {
             return Err(invalid(
@@ -435,12 +442,6 @@ impl IcebergDeleteFile {
         if record_count < 0 || file_size_in_bytes < 0 || data_sequence_number < 0 {
             return Err(invalid(
                 "iceberg delete file counts, sizes, and sequence numbers must be nonnegative",
-            ));
-        }
-        if equality_field_ids.len() > MAX_EQUALITY_FIELD_IDS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg equality field id count exceeds the hard limit",
             ));
         }
         match content {
@@ -692,6 +693,29 @@ impl IcebergSplitDeletes {
             .map(|member| member.map(std::borrow::Cow::into_owned))
             .collect()
     }
+    /// Both window endpoints and ordinary data splits advertise the
+    /// expanded descriptor footprint, even for shared planning views.
+    pub(crate) fn expanded_descriptor_bytes(&self) -> usize {
+        match self {
+            IcebergSplitDeletes::Planned(view) => {
+                view.expanded_descriptor_bytes(size_of::<IcebergDeleteFile>())
+            }
+            IcebergSplitDeletes::Decoded(members) => members
+                .iter()
+                .map(IcebergDeleteFile::retained_size_in_bytes)
+                .sum(),
+        }
+    }
+
+    pub(super) fn decoded_members(&self) -> Result<Arc<[IcebergDeleteFile]>, ConnectorError> {
+        match self {
+            Self::Decoded(members) => Ok(Arc::clone(members)),
+            Self::Planned(_) => Err(invalid(
+                "Iceberg page source requires decoded delete descriptors",
+            )),
+        }
+    }
+
     fn cost_shape(&self) -> (bool, usize) {
         match self {
             Self::Planned(view) => (
@@ -727,7 +751,6 @@ impl<'a> IntoIterator for &'a IcebergSplitDeletes {
 /// The exact facts one Iceberg data split carries.
 #[derive(Clone, Debug)]
 pub struct IcebergSplitParams {
-    pub read_domain: Arc<ReadDomain>,
     pub path: String,
     pub start: i64,
     pub length: i64,
@@ -750,7 +773,6 @@ pub struct IcebergSplitParams {
 /// One byte range of one Iceberg data file.
 #[derive(Clone, Debug)]
 pub struct IcebergSplit {
-    read_domain: Arc<ReadDomain>,
     path: Arc<str>,
     start: i64,
     length: i64,
@@ -772,7 +794,6 @@ pub struct IcebergSplit {
 impl IcebergSplit {
     pub fn try_new(params: IcebergSplitParams) -> Result<Self, ConnectorError> {
         let IcebergSplitParams {
-            read_domain,
             path,
             start,
             length,
@@ -809,15 +830,9 @@ impl IcebergSplit {
         if end > file_size {
             return Err(invalid("iceberg split byte range exceeds its file size"));
         }
-        if partition_data_json.is_empty() || partition_data_json.len() > MAX_JSON_BYTES {
+        if partition_data_json.is_empty() {
             return Err(invalid(
-                "iceberg split partition data json must be non-empty and bounded",
-            ));
-        }
-        if deletes.len() > MAX_DELETES_PER_SPLIT {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg split delete count exceeds the hard limit",
+                "iceberg split partition data json must be non-empty",
             ));
         }
         if data_sequence_number.is_some_and(|value| value < 0) {
@@ -837,7 +852,6 @@ impl IcebergSplit {
         }
 
         let mut split = Self {
-            read_domain,
             path: Arc::from(path.as_str()),
             start,
             length,
@@ -857,10 +871,6 @@ impl IcebergSplit {
         };
         split.retained_size_in_bytes = split.compute_retained_size_in_bytes();
         Ok(split)
-    }
-
-    pub fn read_domain(&self) -> &Arc<ReadDomain> {
-        &self.read_domain
     }
 
     pub(super) fn path_arc(&self) -> Arc<str> {
@@ -926,7 +936,6 @@ impl IcebergSplit {
 
     fn compute_retained_size_in_bytes(&self) -> u64 {
         let mut retained = size_of::<Self>()
-            + self.read_domain.expanded_descriptor_bytes()
             + self.path.len()
             + self.partition_data_json.len()
             + self.affinity_key.as_ref().map_or(0, |key| key.len())
@@ -936,15 +945,7 @@ impl IcebergSplit {
                 .map_or(0, ParquetFileDecryptionData::retained_size_in_bytes);
         // This public scheduling charge is the canonical expanded descriptor
         // footprint. FE's shared suffix representation may retain less memory.
-        retained += match &self.deletes {
-            IcebergSplitDeletes::Planned(view) => {
-                view.expanded_descriptor_bytes(size_of::<IcebergDeleteFile>())
-            }
-            IcebergSplitDeletes::Decoded(members) => members
-                .iter()
-                .map(IcebergDeleteFile::retained_size_in_bytes)
-                .sum(),
-        };
+        retained += self.deletes.expanded_descriptor_bytes();
         if let Some(domains) = self.file_statistics_domain.domains() {
             for (column, domain) in domains {
                 retained += size_of::<IcebergColumnHandle>()
@@ -968,7 +969,6 @@ impl IcebergSplit {
 
     pub fn to_proto(&self) -> Result<dto::IcebergSplit, ConnectorError> {
         Ok(dto::IcebergSplit {
-            read_domain: Some(encode_read_domain(&self.read_domain)),
             path: self.path.to_string(),
             start: self.start,
             length: self.length,
@@ -1007,11 +1007,6 @@ impl IcebergSplit {
             .ok_or_else(|| invalid("iceberg split requires a file statistics domain"))?;
 
         Self::try_new(IcebergSplitParams {
-            read_domain: decode_read_domain(
-                raw.read_domain
-                    .as_ref()
-                    .ok_or_else(|| invalid("Iceberg split requires its read domain"))?,
-            )?,
             path: raw.path.clone(),
             start: raw.start,
             length: raw.length,
@@ -1204,7 +1199,6 @@ pub(crate) mod tests {
 
     fn split_params(path: &str, start: i64, length: i64, file_size: i64) -> IcebergSplitParams {
         IcebergSplitParams {
-            read_domain: read_domain(),
             path: path.to_string(),
             start,
             length,
@@ -1367,7 +1361,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn domain_charge_covers_full_private_binding_and_survives_planned_wire_roundtrip() {
+    fn a_split_costs_the_same_however_wide_its_table_is() {
         use crate::delete_semantics::*;
         use crate::iceberg::spec::{NestedField, PrimitiveType, Struct, Transform, Type};
         use prost::Message;
@@ -1439,49 +1433,34 @@ pub(crate) mod tests {
                 .unwrap()
                 .load_view(StatisticsPolicy::Disabled);
             let mut params = split_params("data.parquet", 0, 128, 128);
-            params.read_domain = domain;
             params.partition_data_json = data.partition().to_json_string();
             params.deletes = IcebergSplitDeletes::Planned(view);
             IcebergSplit::try_new(params).unwrap()
         }
         let short = split_with_binding("short");
         let long = split_with_binding(&"x".repeat(2048));
-        assert!(
-            long.retained_size_in_bytes() > short.retained_size_in_bytes() + 8_000,
-            "schema, spec, result-type and metadata strings all contribute to the expanded charge"
+        // The schema and its partition specs travel once, with the scan's handle.
+        assert_eq!(
+            short.to_proto().unwrap().encoded_len(),
+            long.to_proto().unwrap().encoded_len()
+        );
+        assert_eq!(
+            short.retained_size_in_bytes(),
+            long.retained_size_in_bytes()
         );
         for planned in [short, long] {
-            let encoded = planned.to_proto().unwrap();
-            assert_eq!(
-                encoded
-                    .read_domain
-                    .as_ref()
-                    .unwrap()
-                    .partition_type_jsons
-                    .len(),
-                2
-            );
-            let bytes = encoded.encode_to_vec();
-            let decoded_dto = dto::IcebergSplit::decode(bytes.as_slice()).unwrap();
+            let bytes = planned.to_proto().unwrap().encode_to_vec();
             let decoded = IcebergSplit::from_proto(
-                &decoded_dto,
+                &dto::IcebergSplit::decode(bytes.as_slice()).unwrap(),
                 planned.split_weight(),
                 planned.affinity_key().map(str::to_owned),
             )
             .unwrap();
             assert!(matches!(decoded.deletes(), IcebergSplitDeletes::Decoded(_)));
-            assert_eq!(planned.read_domain(), decoded.read_domain());
             assert_eq!(
                 planned.retained_size_in_bytes(),
                 decoded.retained_size_in_bytes()
             );
-            assert!(
-                planned.retained_size_in_bytes()
-                    >= encoded.read_domain.as_ref().unwrap().encoded_len() as u64
-            );
-            let charge = planned.retained_size_in_bytes();
-            let _shared = vec![planned.read_domain().clone(); 32];
-            assert_eq!(planned.clone().retained_size_in_bytes(), charge);
         }
     }
 

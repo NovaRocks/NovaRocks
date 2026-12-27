@@ -109,7 +109,7 @@ impl Scenario for DrainAndReplacement {
         let body: Value = serde_json::from_str(&management.body)?;
         ensure!(
             management.status == 200
-                && body["schema_version"] == 4
+                && body["schema_version"] == 5
                 && body["conflicts"] == json!([]),
             "the retired process appeared as a name conflict: {body}"
         );

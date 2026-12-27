@@ -19,6 +19,7 @@
 //! Observation, source references and complete frame semantics belong to the caller.
 
 use super::ExpressionCodecError;
+use novarocks_expression_types::RootOrdinal;
 use novarocks_physical_plan as p;
 use novarocks_proto::physical_package_v2 as wire;
 
@@ -57,18 +58,23 @@ pub(crate) fn decode_window_exclusion(
     })
 }
 
-fn decode_constant(
-    value: &wire::ConstantReference,
-) -> Result<p::ConstantReference, ExpressionCodecError> {
-    Ok(p::ConstantReference {
-        pool: p::ConstantPoolId::new(
+fn decode_range(
+    value: &wire::WindowRangeOffset,
+) -> Result<p::WindowFrameOffset, ExpressionCodecError> {
+    Ok(p::WindowFrameOffset::Range {
+        boundary: RootOrdinal::new(
             value
-                .pool_id
-                .ok_or_else(|| shape("window constant pool is absent"))?,
+                .boundary_root
+                .ok_or_else(|| shape("window RANGE boundary root is absent"))?,
         ),
-        ordinal: value.row_ordinal,
+        comparison_key: RootOrdinal::new(
+            value
+                .comparison_key_root
+                .ok_or_else(|| shape("window RANGE comparison key root is absent"))?,
+        ),
     })
 }
+
 pub(crate) fn decode_window_bound(
     bound: &wire::WindowBound,
 ) -> Result<p::WindowBound, ExpressionCodecError> {
@@ -80,9 +86,15 @@ pub(crate) fn decode_window_bound(
             .ok_or_else(|| shape("window bound kind is absent"))?
         {
             K::UnboundedPreceding(_) => p::WindowBound::UnboundedPreceding,
-            K::Preceding(value) => p::WindowBound::Preceding(decode_constant(value)?),
+            K::PrecedingCountRoot(root) => {
+                p::WindowBound::Preceding(p::WindowFrameOffset::Count(RootOrdinal::new(*root)))
+            }
+            K::PrecedingRange(value) => p::WindowBound::Preceding(decode_range(value)?),
             K::CurrentRow(_) => p::WindowBound::CurrentRow,
-            K::Following(value) => p::WindowBound::Following(decode_constant(value)?),
+            K::FollowingCountRoot(root) => {
+                p::WindowBound::Following(p::WindowFrameOffset::Count(RootOrdinal::new(*root)))
+            }
+            K::FollowingRange(value) => p::WindowBound::Following(decode_range(value)?),
             K::UnboundedFollowing(_) => p::WindowBound::UnboundedFollowing,
         },
     )
@@ -115,179 +127,4 @@ pub(crate) fn decode_window_frame(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_proto::physical_control_v2::Empty;
-
-    fn error<T>(result: Result<T, ExpressionCodecError>, expected: &'static str) {
-        assert!(
-            matches!(result, Err(ExpressionCodecError::InvalidShape(actual)) if actual == expected)
-        );
-    }
-    fn bound(kind: wire::window_bound::Kind) -> wire::WindowBound {
-        wire::WindowBound { kind: Some(kind) }
-    }
-
-    #[test]
-    fn receiving_frames_cover_units_exclusions_and_all_sparse_raw_bounds() {
-        use wire::window_bound::Kind as K;
-        for (wire, expected) in [
-            (wire::WindowFrameUnits::Rows, p::WindowFrameUnits::Rows),
-            (wire::WindowFrameUnits::Range, p::WindowFrameUnits::Range),
-            (wire::WindowFrameUnits::Groups, p::WindowFrameUnits::Groups),
-        ] {
-            assert_eq!(decode_window_units(wire as i32).unwrap(), expected);
-        }
-        for (wire, expected) in [
-            (
-                wire::WindowFrameExclusion::NoOthers,
-                p::WindowFrameExclusion::NoOthers,
-            ),
-            (
-                wire::WindowFrameExclusion::CurrentRow,
-                p::WindowFrameExclusion::CurrentRow,
-            ),
-            (
-                wire::WindowFrameExclusion::Group,
-                p::WindowFrameExclusion::Group,
-            ),
-            (
-                wire::WindowFrameExclusion::Ties,
-                p::WindowFrameExclusion::Ties,
-            ),
-        ] {
-            assert_eq!(decode_window_exclusion(wire as i32).unwrap(), expected);
-        }
-        for (wire, expected) in [
-            (
-                K::UnboundedPreceding(Empty {}),
-                p::WindowBound::UnboundedPreceding,
-            ),
-            (
-                K::Preceding(wire::ConstantReference {
-                    pool_id: Some(0),
-                    row_ordinal: 0,
-                }),
-                p::WindowBound::Preceding(p::ConstantReference {
-                    pool: p::ConstantPoolId::new(0),
-                    ordinal: 0,
-                }),
-            ),
-            (
-                K::Preceding(wire::ConstantReference {
-                    pool_id: Some(u32::MAX),
-                    row_ordinal: u32::MAX,
-                }),
-                p::WindowBound::Preceding(p::ConstantReference {
-                    pool: p::ConstantPoolId::new(u32::MAX),
-                    ordinal: u32::MAX,
-                }),
-            ),
-            (K::CurrentRow(Empty {}), p::WindowBound::CurrentRow),
-            (
-                K::Following(wire::ConstantReference {
-                    pool_id: Some(0),
-                    row_ordinal: 0,
-                }),
-                p::WindowBound::Following(p::ConstantReference {
-                    pool: p::ConstantPoolId::new(0),
-                    ordinal: 0,
-                }),
-            ),
-            (
-                K::Following(wire::ConstantReference {
-                    pool_id: Some(u32::MAX),
-                    row_ordinal: u32::MAX,
-                }),
-                p::WindowBound::Following(p::ConstantReference {
-                    pool: p::ConstantPoolId::new(u32::MAX),
-                    ordinal: u32::MAX,
-                }),
-            ),
-            (
-                K::UnboundedFollowing(Empty {}),
-                p::WindowBound::UnboundedFollowing,
-            ),
-        ] {
-            assert_eq!(decode_window_bound(&bound(wire)).unwrap(), expected);
-        }
-        let raw = wire::WindowFrame {
-            units: wire::WindowFrameUnits::Groups as i32,
-            exclusion: wire::WindowFrameExclusion::Ties as i32,
-            start: Some(bound(K::Following(wire::ConstantReference {
-                pool_id: Some(u32::MAX),
-                row_ordinal: u32::MAX,
-            }))),
-            end: Some(bound(K::Preceding(wire::ConstantReference {
-                pool_id: Some(0),
-                row_ordinal: 0,
-            }))),
-        };
-        assert_eq!(
-            decode_window_frame(&raw).unwrap(),
-            p::WindowFrame {
-                units: p::WindowFrameUnits::Groups,
-                exclusion: p::WindowFrameExclusion::Ties,
-                start: p::WindowBound::Following(p::ConstantReference {
-                    pool: p::ConstantPoolId::new(u32::MAX),
-                    ordinal: u32::MAX
-                }),
-                end: p::WindowBound::Preceding(p::ConstantReference {
-                    pool: p::ConstantPoolId::new(0),
-                    ordinal: 0
-                })
-            }
-        );
-        // This projection deliberately preserves bounds the semantic owner may
-        // reject; it does not infer offsets or reorder start/end.
-    }
-
-    #[test]
-    fn receiving_frame_presence_and_closed_errors_keep_original_order() {
-        use wire::window_bound::Kind as K;
-        for raw in [0, -1, i32::MAX] {
-            error(
-                decode_window_units(raw),
-                "window frame unit or exclusion is unknown or unspecified",
-            );
-            error(
-                decode_window_exclusion(raw),
-                "window frame unit or exclusion is unknown or unspecified",
-            );
-        }
-        error(
-            decode_window_bound(&wire::WindowBound { kind: None }),
-            "window bound kind is absent",
-        );
-        error(
-            decode_window_bound(&bound(K::Preceding(wire::ConstantReference {
-                pool_id: None,
-                row_ordinal: 0,
-            }))),
-            "window constant pool is absent",
-        );
-        let mut frame = wire::WindowFrame {
-            units: 0,
-            exclusion: 0,
-            start: None,
-            end: None,
-        };
-        error(decode_window_frame(&frame), "window frame bound is absent");
-        frame.start = Some(wire::WindowBound { kind: None });
-        error(decode_window_frame(&frame), "window bound kind is absent");
-        frame.start = Some(bound(K::CurrentRow(Empty {})));
-        error(decode_window_frame(&frame), "window frame bound is absent");
-        frame.end = Some(wire::WindowBound { kind: None });
-        error(decode_window_frame(&frame), "window bound kind is absent");
-        frame.end = Some(bound(K::UnboundedFollowing(Empty {})));
-        error(
-            decode_window_frame(&frame),
-            "window frame unit or exclusion is unknown or unspecified",
-        );
-        frame.units = wire::WindowFrameUnits::Rows as i32;
-        error(
-            decode_window_frame(&frame),
-            "window frame unit or exclusion is unknown or unspecified",
-        );
-    }
-}
+mod tests;

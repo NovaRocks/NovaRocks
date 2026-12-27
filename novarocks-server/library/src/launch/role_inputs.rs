@@ -46,6 +46,7 @@ pub(crate) struct RoleHttpConfig {
     pub reference_host: ReferenceHost,
     pub bind_ip: IpAddr,
     pub forwarded: ForwardedPolicy,
+    pub access_control: Vec<novarocks_access_control_rules::SystemPolicy>,
     pub authentication: novarocks_http_security::PreparedAuthentication,
     pub http_port: Option<u16>,
     pub https_port: Option<u16>,
@@ -120,13 +121,11 @@ pub(super) fn apply_endpoints(
         "Deployment JWT, RPC key derivation and membership domain",
     );
     let policy = crate::deployment_config::http::http_policy(input)?;
+    let access_control = input.system_access_control()?;
     let address = select_address(input, policy.internal_https)?;
     let worker_rpc = worker_rpc_endpoints(input, &address)?;
     coordinator_scheduling(input)?;
-    if role == ClusterRole::Coordinator {
-        config.prepared_session_defaults =
-            Some(apply_query_settings(input, &mut config.query_settings)?);
-    }
+    config.prepared_session_defaults = apply_query_settings(input, &mut config.query_settings)?;
     let shared_secret = required_public(input, "internal-communication.shared-secret")?;
     if shared_secret.as_str().len() < 32 {
         return Err(invalid(
@@ -227,6 +226,7 @@ pub(super) fn apply_endpoints(
             reference_host: address.reference_host,
             bind_ip: address.http_bind_ip,
             forwarded: policy.forwarded,
+            access_control,
             authentication: policy.authentication,
             http_port: policy.http_port,
             https_port: policy.https_port,

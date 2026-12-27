@@ -27,8 +27,8 @@ use uuid::Uuid;
 ///
 /// A sender resolving an unknown transport outcome must replay its original
 /// immutable request and retain this identity for receipt correlation.
-/// Receiver replay decisions follow each entity, domain and lease contract;
-/// this identity alone promises no request-content check or result cache.
+/// Receiver replay decisions follow each entity and domain contract.
+/// This identity alone promises no request-content check or result cache.
 /// Observation RPCs without a wire operation id use a local correlation id.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub struct TaskOperationId(Uuid);
@@ -78,144 +78,6 @@ impl TaskOperationId {
 impl fmt::Display for TaskOperationId {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         self.0.fmt(formatter)
-    }
-}
-
-/// Opaque identity of one worker-local query-context admission grant.
-///
-/// The identity carries no capacity, ownership, or expiry facts by itself.
-/// Those facts are bound by the acquisition receipt and retained by the
-/// worker that issued it.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct AdmissionTicketId([u8; 16]);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AdmissionTicketIdError {
-    Zero,
-}
-
-impl fmt::Display for AdmissionTicketIdError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Zero => "admission ticket id must not be all zeroes",
-        })
-    }
-}
-
-impl std::error::Error for AdmissionTicketIdError {}
-
-impl AdmissionTicketId {
-    pub fn try_from_bytes(value: [u8; 16]) -> Result<Self, AdmissionTicketIdError> {
-        if value == [0; 16] {
-            return Err(AdmissionTicketIdError::Zero);
-        }
-        Ok(Self(value))
-    }
-
-    pub const fn to_bytes(self) -> [u8; 16] {
-        self.0
-    }
-}
-
-impl fmt::Debug for AdmissionTicketId {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("AdmissionTicketId([redacted])")
-    }
-}
-
-// Design: ADR-0152 (docs/adr/ADR-0152-admission-capability-is-a-ledger-frontier.md)
-/// Opaque capability naming how far a worker's admission ledger had advanced
-/// when it published this.
-///
-/// A worker publishes its current capability through the authenticated
-/// heartbeat, and an acquisition request freezes that exact value. It carries
-/// two facts, and they are checked differently:
-///
-/// * the **issuer**, a nonce the worker mints once per process. A capability
-///   from another process is refused outright: its ledger is not this one's,
-///   and nothing in it says anything about what this worker has decided.
-/// * the **stamp**, a counter the worker advances as it admits operations. It
-///   is compared against how far the worker has reclaimed, not for equality:
-///   what the request has to prove is that its operation was created after
-///   everything the worker has forgotten, and a stamp above the reclaim
-///   frontier proves exactly that.
-///
-/// Comparing the stamp rather than the whole value is what makes the
-/// capability usable at all. A worker reclaims continuously once its retention
-/// window starts expiring, while a coordinator only learns the capability from
-/// heartbeats; if any reclaim invalidated the published value, the coordinator's
-/// copy would be stale from the moment it arrived and could never be made
-/// current. The reclaim frontier instead trails the published stamp by the
-/// whole retention window, so an ordinary request clears it by that margin and
-/// only a coordinator that has been out of touch for longer than the window is
-/// refused -- which is precisely the case the check exists for.
-#[derive(Copy, Clone, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct AdmissionEpochCapability([u8; 16]);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AdmissionEpochCapabilityError {
-    Zero,
-}
-
-impl fmt::Display for AdmissionEpochCapabilityError {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str(match self {
-            Self::Zero => "admission epoch capability must not be all zeroes",
-        })
-    }
-}
-
-impl std::error::Error for AdmissionEpochCapabilityError {}
-
-impl AdmissionEpochCapability {
-    pub fn try_from_bytes(value: [u8; 16]) -> Result<Self, AdmissionEpochCapabilityError> {
-        if value == [0; 16] {
-            return Err(AdmissionEpochCapabilityError::Zero);
-        }
-        Ok(Self(value))
-    }
-
-    /// Builds the capability a worker publishes: which worker, and how far its
-    /// admission ledger had advanced.
-    ///
-    /// The issuer must be nonzero, which is what keeps the whole value nonzero
-    /// at stamp 0.
-    pub fn try_from_issuer_and_stamp(
-        issuer: [u8; 8],
-        stamp: u64,
-    ) -> Result<Self, AdmissionEpochCapabilityError> {
-        if issuer == [0; 8] {
-            return Err(AdmissionEpochCapabilityError::Zero);
-        }
-        let mut value = [0u8; 16];
-        value[..8].copy_from_slice(&issuer);
-        value[8..].copy_from_slice(&stamp.to_be_bytes());
-        Ok(Self(value))
-    }
-
-    /// Which worker process published this. Two processes never share one.
-    pub fn issuer(self) -> [u8; 8] {
-        let mut issuer = [0u8; 8];
-        issuer.copy_from_slice(&self.0[..8]);
-        issuer
-    }
-
-    /// How far that worker's ledger had advanced. Meaningful only against a
-    /// stamp from the same issuer.
-    pub fn stamp(self) -> u64 {
-        let mut stamp = [0u8; 8];
-        stamp.copy_from_slice(&self.0[8..]);
-        u64::from_be_bytes(stamp)
-    }
-
-    pub const fn to_bytes(self) -> [u8; 16] {
-        self.0
-    }
-}
-
-impl fmt::Debug for AdmissionEpochCapability {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("AdmissionEpochCapability([redacted])")
     }
 }
 
@@ -359,6 +221,12 @@ impl TaskIdentity {
         self.worker_process_id
     }
 
+    /// Only for local consumers that have already selected the query.
+    pub const fn task_key(self) -> novarocks_cluster_types::UniqueId {
+        self.query_execution_id
+            .task_key(self.stage_id, self.task_id)
+    }
+
     pub const fn stage_ref(self) -> StageRef {
         StageRef::new(self.query_execution_id, self.stage_id)
     }
@@ -390,14 +258,14 @@ impl TaskIdentity {
     /// The coordinator process id is deliberately not part of a task identity, so
     /// it is not compared here: a query context reference carries it, and the
     /// backend fences it against the context it owns.
-    pub fn verify_participation(
+    pub fn verify_node_execution(
         self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), IdentityMismatch> {
-        if self.query_execution_id != participation.query_execution_id() {
+        if self.query_execution_id != node_execution.query_execution_id() {
             return Err(IdentityMismatch::new(IdentityField::QueryExecution));
         }
-        if self.worker_process_id != participation.worker_process_id() {
+        if self.worker_process_id != node_execution.worker_process_id() {
             return Err(IdentityMismatch::new(IdentityField::BackendProcess));
         }
         Ok(())
@@ -417,20 +285,18 @@ impl fmt::Display for TaskIdentity {
     }
 }
 
-/// Exact reference to the shared execution context of one query on one
-/// backend process.
-///
-/// A backend holds at most one query context per reference. Zero-task backends
-/// never establish one, so the participant set of a query is exactly the set
-/// of backends carrying at least one scheduled task.
+// Design: ADR-0352 (docs/adr/ADR-0352-name-node-execution-connector-bindings-and-operators.md)
+/// Identity of one query execution's shared protocol state on a Worker process.
+/// Tasks across stages can share this reference. A creation header can arrive
+/// before the first Task, and an abort can precede creation.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct ParticipationRef {
+pub struct NodeExecutionRef {
     query_execution_id: QueryExecutionId,
     coordinator_process_id: CoordinatorProcessId,
     worker_process_id: WorkerProcessId,
 }
 
-impl ParticipationRef {
+impl NodeExecutionRef {
     pub const fn new(
         query_execution_id: QueryExecutionId,
         coordinator_process_id: CoordinatorProcessId,
@@ -470,7 +336,7 @@ impl ParticipationRef {
     }
 }
 
-impl fmt::Display for ParticipationRef {
+impl fmt::Display for NodeExecutionRef {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(
             formatter,
@@ -485,9 +351,8 @@ impl fmt::Display for ParticipationRef {
 #[cfg(test)]
 mod tests {
     use super::{
-        AdmissionEpochCapability, AdmissionEpochCapabilityError, AdmissionTicketId,
-        AdmissionTicketIdError, IdentityField, IdentityMismatch, ParticipationRef, TaskIdentity,
-        TaskOperationId, TaskOperationIdError,
+        IdentityField, IdentityMismatch, NodeExecutionRef, TaskIdentity, TaskOperationId,
+        TaskOperationIdError,
     };
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use novarocks_cluster_types::WorkerProcessId;
@@ -530,32 +395,6 @@ mod tests {
     }
 
     #[test]
-    fn admission_ticket_id_accepts_any_nonzero_nonce_without_exposing_it() {
-        assert_eq!(
-            AdmissionTicketId::try_from_bytes([0; 16]),
-            Err(AdmissionTicketIdError::Zero)
-        );
-        let arbitrary = AdmissionTicketId::try_from_bytes([0x5a; 16]).expect("nonzero nonce");
-        assert_eq!(arbitrary.to_bytes(), [0x5a; 16]);
-        assert_eq!(format!("{arbitrary:?}"), "AdmissionTicketId([redacted])");
-    }
-
-    #[test]
-    fn admission_epoch_accepts_any_nonzero_capability_without_exposing_it() {
-        assert_eq!(
-            AdmissionEpochCapability::try_from_bytes([0; 16]),
-            Err(AdmissionEpochCapabilityError::Zero)
-        );
-        let capability =
-            AdmissionEpochCapability::try_from_bytes([0x6a; 16]).expect("nonzero capability");
-        assert_eq!(capability.to_bytes(), [0x6a; 16]);
-        assert_eq!(
-            format!("{capability:?}"),
-            "AdmissionEpochCapability([redacted])"
-        );
-    }
-
-    #[test]
     fn task_identity_reports_the_first_mismatching_component() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let base = identity(execution(1), 2, 3, backend);
@@ -585,19 +424,19 @@ mod tests {
     }
 
     #[test]
-    fn create_requires_a_participation_ref_matching_query_and_backend_exactly() {
+    fn create_requires_a_node_execution_ref_matching_query_and_backend_exactly() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let task = identity(execution(1), 2, 3, backend);
-        let participation = ParticipationRef::new(execution(1), coordinator, backend);
+        let node_execution = NodeExecutionRef::new(execution(1), coordinator, backend);
 
-        assert_eq!(task.verify_participation(participation), Ok(()));
+        assert_eq!(task.verify_node_execution(node_execution), Ok(()));
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(execution(2), coordinator, backend)),
+            task.verify_node_execution(NodeExecutionRef::new(execution(2), coordinator, backend)),
             Err(IdentityMismatch::new(IdentityField::QueryExecution))
         );
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(
+            task.verify_node_execution(NodeExecutionRef::new(
                 execution(1),
                 coordinator,
                 novarocks_cluster_types::testkit::worker_process_id()
@@ -607,7 +446,7 @@ mod tests {
         // A different coordinator incarnation is fenced by the context owner, not
         // by the task identity: the task tuple never carries it.
         assert_eq!(
-            task.verify_participation(ParticipationRef::new(
+            task.verify_node_execution(NodeExecutionRef::new(
                 execution(1),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend
@@ -617,14 +456,14 @@ mod tests {
     }
 
     #[test]
-    fn participation_ref_fences_the_coordinator_incarnation() {
+    fn node_execution_ref_fences_the_coordinator_incarnation() {
         let backend = novarocks_cluster_types::testkit::worker_process_id();
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
-        let base = ParticipationRef::new(execution(1), coordinator, backend);
+        let base = NodeExecutionRef::new(execution(1), coordinator, backend);
 
         assert_eq!(base.verify_matches(base), Ok(()));
         assert_eq!(
-            base.verify_matches(ParticipationRef::new(
+            base.verify_matches(NodeExecutionRef::new(
                 execution(1),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 backend

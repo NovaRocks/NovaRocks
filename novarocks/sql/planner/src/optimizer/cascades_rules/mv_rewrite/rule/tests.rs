@@ -27,7 +27,7 @@ use crate::optimizer::scalar::ScalarArena;
 
 fn test_memo() -> Memo {
     let mut memo = Memo::new();
-    memo.function_catalog = Some(crate::functions::test_function_catalog_snapshot());
+    memo.function_catalog = Some(sql_catalog![Value, Aggregate].snapshot());
     memo
 }
 use crate::planner::logical::{
@@ -514,7 +514,7 @@ fn rollup_candidate_miss_stops_before_a_later_binding_control_failure() {
     );
 
     let mut builder = EngineFunctionCatalogBuilder::new();
-    for definition in novarocks_builtin_functions::builtin_engine_function_catalog().definitions() {
+    for definition in test_metadata![Value, Aggregate].definitions() {
         if definition.canonical_name() != "sum" || definition.kind() != FunctionKind::Aggregate {
             builder.register(definition.clone()).unwrap();
         }
@@ -918,7 +918,12 @@ fn direct_rewrite_uses_layout_when_group_key_output_pruned() {
     };
     assert_eq!(project.items.len(), 1);
     assert_eq!(project.items[0].output_column_id, s.column_id);
-    let expr = materialize(&memo.scalars, project.items[0].expr);
+    let expr = materialize(
+        &memo.scalars,
+        project.items[0].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::ColumnRef { column, .. } = &expr.kind else {
         panic!("expected aggregate output column ref, got {:?}", expr.kind);
     };
@@ -1267,7 +1272,9 @@ fn spj_query_on_spj_mv_injects_project_only_if_compensation_preserves_obligation
         None,
     );
 
-    let mut memo = test_memo();
+    let functions = test_metadata![Value, System];
+    let mut memo = Memo::with_scalar_arena(ScalarArena::with_test_catalog(functions));
+    memo.function_catalog = Some(crate::compiler::SqlFunctionCatalog::snapshot(functions));
     let root = logical_plan_to_memo_for_test(&query_plan, &mut memo);
     advance_factory(&mut memo, 200);
     let mut root_expr = memo.groups[root].logical_exprs[0].clone();
@@ -1335,12 +1342,7 @@ fn spj_query_on_spj_mv_injects_project_only_if_compensation_preserves_obligation
     let guard = filter.predicate;
     let argument =
         crate::optimizer::scalar::function_argument(&memo.scalars, guard, control).unwrap();
-    let selected = crate::functions::bind_assert_true(
-        novarocks_builtin_functions::builtin_engine_function_catalog(),
-        &[argument],
-        control,
-    )
-    .unwrap();
+    let selected = crate::functions::bind_assert_true(functions, &[argument], control).unwrap();
     let assertion = memo.scalars.intern(
         ScalarNode::FunctionCall {
             name: "assert_true".into(),
@@ -1773,7 +1775,12 @@ fn scalar_count_rollup_and_coalesce_keep_original_decimal_policy() {
     };
     assert_eq!(p.items.len(), 1);
     assert_eq!(p.items[0].output_column_id, cnt.column_id);
-    let project_expr = materialize(&memo.scalars, p.items[0].expr);
+    let project_expr = materialize(
+        &memo.scalars,
+        p.items[0].expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     let ExprKind::FunctionCall {
         name,
         args,
@@ -1827,7 +1834,7 @@ fn scalar_count_rollup_and_coalesce_keep_original_decimal_policy() {
 }
 
 // These tests share the real logical-plan and catalogue fixture authors.
-include!("../rule_output_type_tests.rs");
+mod output_type;
 
 #[test]
 fn aggregate_mv_column_mapping_renews_actual_revision_and_keeps_original_binding() {

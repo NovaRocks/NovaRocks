@@ -15,14 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Arrow 60.1.0 locked-operation logical observations. Private Bytes owners,
-//! ArrayData reconstruction and validation scratch are explicitly upper bounds,
-//! never exact Layout invoices or retained foreign backing estimates.
-//! Source anchors: arrow-select/take.rs::{take_bytes,take_nulls};
-//! arrow-buffer/buffer/immutable.rs::Buffer::from_vec;
-//! arrow-array/array/{struct_array,map_array,union_array,run_array}.rs;
-//! arrow-data/data.rs::{ArrayData,ArrayDataBuilder}. The shared private-buffer
-//! owner bound is the existing root_array_storage contract, not a new mirror.
+//! Logical construction demand from the Arrow shape, public payloads and
+//! descriptors. The execution owner measures retained storage separately.
 
 use super::{ArrayNormalizationStep, ArrayProjectionFailure, ArrayProjectionViolation};
 
@@ -59,11 +53,6 @@ use arrow_data::ArrayData;
 use arrow_schema::{DataType, Field, FieldRef};
 use novarocks_scalar_types::{ArrowTypeDepth, ArrowTypeProfile};
 use std::alloc::Layout;
-
-/// Original private immutable Buffer-owner bound, pinned by Execution's
-/// counting-allocator root_capacity_introspection regression (pool disabled).
-/// This is an opaque bound; it grants no capacity and is not an exact Layout.
-pub const ARROW_BUFFER_OWNER_METADATA_BOUND: usize = 96;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ArrayProjectionOpaqueBound {
@@ -105,11 +94,6 @@ fn arc<T, E: From<ArrayProjectionFailure>>(request: &mut Request<'_, E>) -> Resu
             .map_err(|error| E::from(ArrayProjectionFailure::Layout(error)))?,
     )
 }
-fn bitmap_bound(rows: usize) -> Result<usize, ArrayProjectionFailure> {
-    // MutableBuffer's locked source rounds a nonzero bitmap payload to 64 B.
-    let bytes = add(rows, 7)? / 8;
-    mul(add(bytes, 63)? / 64, 64)
-}
 fn clone_parameters<E: From<ArrayProjectionFailure>>(
     ty: &DataType,
     request: &mut Request<'_, E>,
@@ -145,26 +129,14 @@ pub fn observe_array_normalization_construction<E: From<ArrayProjectionFailure>>
             use novarocks_value_arrays::{ByteLayout, control::ValueStructure};
             match event {
                 ValueStructure::SharedOwner(layout) => request(layout),
-                ValueStructure::ByteArray {
-                    layout,
-                    new_buffer_owners,
-                } => {
-                    match layout {
-                        ByteLayout::Utf8 => arc::<arrow_array::StringArray, E>(request)?,
-                        ByteLayout::LargeUtf8 => arc::<arrow_array::LargeStringArray, E>(request)?,
-                        ByteLayout::Binary => arc::<arrow_array::BinaryArray, E>(request)?,
-                        ByteLayout::LargeBinary => {
-                            arc::<arrow_array::LargeBinaryArray, E>(request)?
-                        }
-                        ByteLayout::Utf8View => arc::<arrow_array::StringViewArray, E>(request)?,
-                        ByteLayout::BinaryView => arc::<arrow_array::BinaryViewArray, E>(request)?,
-                    }
-                    opaque(ArrayProjectionOpaqueBound {
-                        requests_upper: new_buffer_owners,
-                        bytes_upper: mul(new_buffer_owners, ARROW_BUFFER_OWNER_METADATA_BOUND)?,
-                        work_upper: new_buffer_owners,
-                    })
-                }
+                ValueStructure::ByteArray { layout, .. } => match layout {
+                    ByteLayout::Utf8 => arc::<arrow_array::StringArray, E>(request),
+                    ByteLayout::LargeUtf8 => arc::<arrow_array::LargeStringArray, E>(request),
+                    ByteLayout::Binary => arc::<arrow_array::BinaryArray, E>(request),
+                    ByteLayout::LargeBinary => arc::<arrow_array::LargeBinaryArray, E>(request),
+                    ByteLayout::Utf8View => arc::<arrow_array::StringViewArray, E>(request),
+                    ByteLayout::BinaryView => arc::<arrow_array::BinaryViewArray, E>(request),
+                },
             }
         }
 
@@ -206,9 +178,7 @@ fn type_bound<E: From<ArrayProjectionFailure>>(
 ) -> Result<(), E> {
     work(1)?;
     if let DataType::Union(fields, _) = ty {
-        // Arrow60.1 FromIterator unzips two Vecs before try_new's pair Vec.
-        // Reuse the common source author, preserving the actual constructor
-        // and distinguishing its opaque growth from the final public Arc.
+        // Keep the shared projection of the public fields and field IDs.
         work(mul(fields.len(), 3)?)?;
         let requests =
             novarocks_scalar_types::owned_resources::arrow_union::from_iterator_requests(
@@ -221,21 +191,17 @@ fn type_bound<E: From<ArrayProjectionFailure>>(
             work_upper: mul(fields.len(), 3)?,
         });
     }
-    let (elements, width, extra) = match ty {
-        DataType::Struct(fields) => (fields.len(), std::mem::size_of::<FieldRef>(), 1),
-        DataType::Dictionary(_, _) => (2, std::mem::size_of::<DataType>(), 0),
-        _ => (0, 0, 0),
+    let (elements, width) = match ty {
+        DataType::Struct(fields) => (fields.len(), std::mem::size_of::<FieldRef>()),
+        DataType::Dictionary(_, _) => (2, std::mem::size_of::<DataType>()),
+        _ => (0, 0),
     };
     if elements == 0 {
         return Ok(());
     }
-    // Result-shunt/UnionFields collections can grow from Vec::new. Their
-    // doubling capacities and the final Arc conversion are covered, rather
-    // than claiming a foreign private collection has an exact layout.
-    let bytes = mul(add(mul(elements.max(4), 4)?, extra)?, width)?;
     opaque(ArrayProjectionOpaqueBound {
-        requests_upper: add(elements, 4)?,
-        bytes_upper: add(bytes, mul(extra, ARROW_BUFFER_OWNER_METADATA_BOUND)?)?,
+        requests_upper: elements,
+        bytes_upper: mul(elements, width)?,
         work_upper: elements,
     })
 }
@@ -277,6 +243,7 @@ fn array_bound<E: From<ArrayProjectionFailure>>(
         }
         let mut scratch_rows = 0usize;
         let mut scratch_masks = 0usize;
+        let mut scratch_bytes = 0usize;
         let mut inspect_required = |field: &Field, array: &ArrayRef| -> Result<(), E> {
             work(1)?;
             if !field.is_nullable() {
@@ -284,6 +251,7 @@ fn array_bound<E: From<ArrayProjectionFailure>>(
                     if dict.values().null_count() != 0 {
                         scratch_rows = add(scratch_rows, array.len())?;
                         scratch_masks = add(scratch_masks, 1)?;
+                        scratch_bytes = add(scratch_bytes, array.len().div_ceil(8))?;
                     }
                 } else if matches!(
                     array.data_type(),
@@ -298,6 +266,7 @@ fn array_bound<E: From<ArrayProjectionFailure>>(
                     )?;
                     scratch_rows = add(scratch_rows, mul(nodes, span)?)?;
                     scratch_masks = add(scratch_masks, nodes)?;
+                    scratch_bytes = add(scratch_bytes, mul(nodes, span.div_ceil(8))?)?;
                 }
             }
             Ok(())
@@ -373,15 +342,9 @@ fn array_bound<E: From<ArrayProjectionFailure>>(
         }
         if scratch_masks != 0 {
             opaque(ArrayProjectionOpaqueBound {
-                requests_upper: mul(scratch_masks, 4)?,
-                bytes_upper: add(
-                    mul(
-                        add(bitmap_bound(scratch_rows)?, mul(scratch_masks, 64)?)?,
-                        4,
-                    )?,
-                    mul(scratch_masks, ARROW_BUFFER_OWNER_METADATA_BOUND)?,
-                )?,
-                work_upper: mul(scratch_rows, 4)?,
+                requests_upper: scratch_masks,
+                bytes_upper: scratch_bytes,
+                work_upper: scratch_rows,
             })?;
         }
         return Ok(());
@@ -399,65 +362,24 @@ fn metadata_fallback<E: From<ArrayProjectionFailure>>(
     let target_geometry = datatype_geometry(target, work)?;
     let nodes = source_geometry.nodes.max(target_geometry.nodes);
     let span = borrowed_array_span(source.as_ref(), ArrowTypeDepth::ROOT, &mut 0, work)?;
-    // Slice visits its retained child wrappers; the ArrayData Union/REE branch
-    // can repeatedly reconstruct child subtrees along their actual depth.
-    let factor = if slice {
-        4
+    // Project the public descriptors visited at each nesting level and
+    // one logical validity mask per node.
+    let layers = if slice {
+        1
     } else {
-        add(
-            source_geometry
-                .physical_depth
-                .max(target_geometry.physical_depth),
-            2,
-        )?
+        source_geometry
+            .physical_depth
+            .max(target_geometry.physical_depth)
     };
-    let repeats = mul(nodes, factor)?;
-    let node_bytes = add(
-        mul(std::mem::size_of::<ArrayData>(), 8)?,
-        mul(ARROW_BUFFER_OWNER_METADATA_BOUND, 8)?,
-    )?;
-    let null_scratch = mul(
-        nodes,
-        add(
-            mul(bitmap_bound(span)?, 4)?,
-            ARROW_BUFFER_OWNER_METADATA_BOUND,
-        )?,
-    )?;
-    // Arrow60.1 validate_values now constructs a fixed 128-slot child-length
-    // lookup for a Union root. The fallback's existing bounded constructor
-    // repetitions conservatively cover that actual validation scratch too;
-    // this is separate from ArrayData/wrapper metadata and bitmap scratch.
-    let union_validation = if matches!(target, DataType::Union(..)) {
-        mul(
-            repeats,
-            Layout::array::<Option<usize>>(128)
-                .map_err(|source| ArrayProjectionFailure::ArrayLayout {
-                    count: 128,
-                    width: std::mem::size_of::<Option<usize>>(),
-                    source,
-                })?
-                .size(),
-        )?
-    } else {
-        0
-    };
+    let descriptors = mul(nodes, layers)?;
+    let null_scratch = mul(nodes, span.div_ceil(8))?;
     opaque(ArrayProjectionOpaqueBound {
-        requests_upper: add(
-            mul(repeats, 12)?,
-            if union_validation != 0 { repeats } else { 0 },
-        )?,
+        requests_upper: add(descriptors, nodes)?,
         bytes_upper: add(
-            add(mul(repeats, node_bytes)?, null_scratch)?,
-            union_validation,
+            mul(descriptors, std::mem::size_of::<ArrayData>())?,
+            null_scratch,
         )?,
-        work_upper: add(
-            add(repeats, mul(nodes, span)?)?,
-            if union_validation != 0 {
-                mul(repeats, 128)?
-            } else {
-                0
-            },
-        )?,
+        work_upper: add(descriptors, mul(nodes, span)?)?,
     })
 }
 

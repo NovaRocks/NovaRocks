@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The Iceberg side of the role-facing typed connector read boundary.
+//! The Iceberg side of the role-facing connector read boundary.
 //!
 //! This module adapts the concrete Iceberg control model in [`crate::typed_read`]
-//! onto the coordinator-side provider read-runtime traits. Role code sees
+//! onto the coordinator-side connector read-runtime traits. Role code sees
 //! opaque SPI handles through `ReadRuntimeAdapter`; concrete Iceberg values
 //! remain in this module and the dedicated codec.
 //!
@@ -39,15 +39,24 @@
 //! untouched and keeps its own resolution rules.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
+mod file_metrics;
+pub(crate) mod file_selector;
+#[cfg(test)]
+pub(crate) use file_metrics::tests::projected_file_stats;
 mod row_mutation_current;
+use file_selector::FileSelector;
+#[cfg(test)]
+pub(crate) mod tests;
 
+use crate::change_planning::SourceSchema;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadColumnBinding, ProviderReadFilterApplication, ProviderReadLimitApplication,
-    ProviderReadRuntime, ProviderReadSplitSource, ProviderReadSystemTablePlan,
+    TypedConnectorReadColumnBinding, TypedConnectorReadFilterApplication,
+    TypedConnectorReadLimitApplication, TypedConnectorReadRuntime,
+    TypedConnectorReadSystemTablePlan, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::read_stack::{
     Assignment, ConnectorDeleteConditionOutcome, ConnectorDeleteTargetFacts,
@@ -55,9 +64,8 @@ use novarocks_connector_api::connector::read_stack::{
     ConnectorReadAttemptAccessReacquirer, ConnectorReadAttemptAccessSealer,
     ConnectorReadAttemptAccessSource, ConnectorReadAttemptRuntime, ConnectorReadPublicSchema,
     ConnectorReadRequestControl, ConnectorReadRequestControlFactory, ConnectorReadTableHandle,
-    ConnectorSession, ConnectorSplitBatch, ConnectorSplitSource, ConnectorTableHandle as _,
-    DynamicFilterSnapshot, OrderedAssignments, SchemaTableName, SplitPruningBasis,
-    SplitPruningLedger, SystemTableUnitHint,
+    ConnectorSession, ConnectorSplitBatch, ConnectorSplitEnumerator, ConnectorTableHandle as _,
+    DynamicFilterSnapshot, OrderedAssignments, SchemaTableName, SystemTableUnitHint,
 };
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, MvExactPartitionTransform,
@@ -65,51 +73,54 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::ConnectorReadChangeWindow;
 use novarocks_connector_types::ConnectorReadRelationVersion;
 use novarocks_connector_types::{
-    Bound, ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
-    ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, Constraint, Domain, Range,
-    TupleDomain, ValueSet,
+    ConnectorError, ConnectorErrorKind, ConnectorPinnedFileSet, ConnectorTableObjectId,
+    LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorPinnedFileSet,
-    ConnectorTableObjectId, ProviderBindingEpoch,
+    ConnectorExpression, ConnectorReadMetadataRequest, ConnectorReadMetadataVersion,
+    ConnectorReadStaticFacts, Constraint, TupleDomain,
 };
 
-use crate::file_pruning::file_may_satisfy_physical_predicates;
 #[cfg(test)]
 use crate::iceberg::spec::DataFileFormat;
 use crate::iceberg::spec::{
-    Datum, FormatVersion, Literal, ManifestFile, NestedField, PartitionSpec, PrimitiveLiteral,
+    FormatVersion, Literal, ManifestFile, NestedField, PartitionSpec, PrimitiveLiteral,
     PrimitiveType, Schema, SchemaRef, Struct, StructType, TableMetadata, Transform, Type,
 };
 use crate::iceberg::table::Table;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
+use crate::manifest::scan_pruning::PartitionProjections;
 use crate::metadata_context::IcebergMetadataContext;
 use crate::read_model::{IcebergReadFile, IcebergReadSnapshot};
-use crate::read_snapshot::PreparedReadManifestList;
+use crate::read_snapshot::manifest_scan::PinnedScan;
+use crate::read_snapshot::owned_backing::ScanBacking;
+use crate::read_snapshot::{ObservationSource, PreparedReadManifestList};
 use crate::ref_snapshot::resolve_branch_head_snapshot_id;
-use crate::scan_model::{
-    IcebergDataFileInfo, IcebergPartitionFieldValue, IcebergPartitionValue,
-    IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
-    IcebergPhysicalPredicateValue,
-};
+use crate::scalar_integer_domain::ScalarIntegerDomains;
 use crate::schema_facts::row_lineage_enabled;
 use crate::typed_read::codec::public_read_schema;
 use crate::typed_read::column_handle::{corrupt, invalid, unsupported};
+use crate::typed_read::manifest_split_source::{
+    FileSelection, ManifestSplitSource, ManifestSplitSourceParams,
+};
 #[cfg(test)]
 use crate::typed_read::read_static_facts::decode_sha256_hex;
 use crate::typed_read::read_static_facts::iceberg_final_static_facts;
 use crate::typed_read::{
     ALWAYS_BOUND_METADATA_COLUMNS, HiveTransactionHandle, ICEBERG_CHANGE_OP_COLUMN,
     IcebergChangeSplit, IcebergChangeWindowEndpoints, IcebergChangeWindowHandle,
-    IcebergChangeWindowHandleParams, IcebergChangeWindowSplitSource, IcebergColumnHandle,
+    IcebergChangeWindowHandleParams, IcebergChangeWindowSplitEnumerator, IcebergColumnHandle,
     IcebergFileFormat, IcebergMetadataColumn, IcebergPinnedDataFileSet, IcebergPlannedDataFile,
-    IcebergSplit, IcebergSplitSource, IcebergSplitSourceOptions, IcebergSystemTableReference,
-    IcebergTableHandle, IcebergTableHandleParams, ROW_LINEAGE_METADATA_COLUMNS,
-    SystemManifestSplit, SystemManifestSplitSource, SystemRelationSplit, SystemTableScan,
-    TrinoManifestFile, change_op_column_handle, plan_change_window_splits,
+    IcebergSplit, IcebergSplitEnumerator, IcebergSplitEnumeratorOptions,
+    IcebergSystemTableReference, IcebergTableHandle, IcebergTableHandleParams,
+    ROW_LINEAGE_METADATA_COLUMNS, SplitCutter, SystemManifestSplit, SystemManifestSplitEnumerator,
+    SystemRelationSplit, SystemTableScan, TrinoManifestFile, change_op_column_handle,
+    plan_change_window_splits,
 };
 #[cfg(test)]
-use novarocks_connector_types::{ConnectorReadArtifactCoverage, ConnectorReadDistribution};
+use novarocks_connector_types::{
+    ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorValueType,
+};
 
 /// The Iceberg table property carrying the default name mapping.
 const NAME_MAPPING_PROPERTY: &str = "schema.name-mapping.default";
@@ -131,7 +142,7 @@ const READER_VISIBLE_TABLE_PROPERTIES: [&str; 4] = [
 
 /// One Iceberg system relation reachable as `<table>$<suffix>`.
 ///
-/// Every relation is assigned through the runtime provider split source.
+/// Every relation is assigned through the runtime connector split source.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum IcebergSystemRelation {
     Files,
@@ -203,9 +214,9 @@ type PreparedSourceAccesses = Arc<Mutex<Vec<PreparedSourceAccess>>>;
 /// it.
 #[derive(Clone)]
 pub struct IcebergTypedBoundary {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
-    catalog_handle: novarocks_connector_types::CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
+    incarnation: LocalConnectorBindingEpoch,
+
     transaction: HiveTransactionHandle,
     runtime: Arc<IcebergMetadataContext>,
     /// Query-attempt-local control capability. The installed control template
@@ -217,7 +228,7 @@ pub struct IcebergTypedBoundary {
     /// capability process-local while ensuring split enumeration does not
     /// reopen REST metadata after the attempt's credential manifest is sealed.
     request_pinned_physical_tables: Option<RequestPinnedPhysicalTables>,
-    split_source_options: IcebergSplitSourceOptions,
+    split_enumerator_options: IcebergSplitEnumeratorOptions,
     prepared_source_accesses: Option<PreparedSourceAccesses>,
 }
 
@@ -243,21 +254,21 @@ impl IcebergTypedBoundary {
     /// [`crate::metadata::IcebergMetadata`] holds, so both paths
     /// observe one catalog client and one physical-table cache.
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
-        catalog_handle: novarocks_connector_types::CatalogHandle,
+        binding: novarocks_connector_types::ConnectorReadBinding,
+        incarnation: LocalConnectorBindingEpoch,
+
         transaction: HiveTransactionHandle,
         runtime: Arc<IcebergMetadataContext>,
     ) -> Self {
         Self {
-            descriptor,
+            binding,
             incarnation,
-            catalog_handle,
+
             transaction,
             runtime,
             request_context: None,
             request_pinned_physical_tables: None,
-            split_source_options: IcebergSplitSourceOptions::default(),
+            split_enumerator_options: IcebergSplitEnumeratorOptions::default(),
             prepared_source_accesses: None,
         }
     }
@@ -267,14 +278,13 @@ impl IcebergTypedBoundary {
     /// handle, codec payload, or wire value.
     fn for_request(&self, request_context: ConnectorRequestContext) -> Self {
         Self {
-            descriptor: self.descriptor.clone(),
+            binding: self.binding.clone(),
             incarnation: self.incarnation,
-            catalog_handle: self.catalog_handle.clone(),
             transaction: self.transaction,
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
             request_pinned_physical_tables: Some(Arc::new(Mutex::new(HashMap::new()))),
-            split_source_options: self.split_source_options,
+            split_enumerator_options: self.split_enumerator_options,
             prepared_source_accesses: Some(Arc::new(Mutex::new(Vec::new()))),
         }
     }
@@ -287,14 +297,13 @@ impl IcebergTypedBoundary {
     ) -> Self {
         let tables = Arc::new(Mutex::new(HashMap::from([(name, table)])));
         Self {
-            descriptor: self.descriptor.clone(),
+            binding: self.binding.clone(),
             incarnation: self.incarnation,
-            catalog_handle: self.catalog_handle.clone(),
             transaction: self.transaction,
             runtime: Arc::clone(&self.runtime),
             request_context: Some(request_context),
             request_pinned_physical_tables: Some(tables),
-            split_source_options: self.split_source_options,
+            split_enumerator_options: self.split_enumerator_options,
             prepared_source_accesses: Some(Arc::new(Mutex::new(Vec::new()))),
         }
     }
@@ -319,13 +328,13 @@ impl IcebergTypedBoundary {
         original_source: &'a novarocks_connector_api::connector::ConnectorProcessLocalPayload,
         selector: OriginalTargetSnapshot,
     ) -> Result<(&'a IcebergObservedSourceReadFacts, SchemaRef), ConnectorError> {
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         original_source.validate_owner(&owner)?;
-        if table.owner() != &owner.instance_id {
-            return Err(invalid("frozen write target belongs to another provider"));
+        if table.owner() != &owner.catalog_name {
+            return Err(invalid("frozen write target belongs to another connector"));
         }
         let payload: crate::metadata::IcebergTablePayload =
             crate::file_reader::execution_payload::decode_payload(
@@ -337,7 +346,7 @@ impl IcebergTypedBoundary {
             | OriginalTargetSnapshot::MutationMatch { .. }
             | OriginalTargetSnapshot::Statement(_) => {
                 original_source
-                    .value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?
+                    .value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?
             }
             OriginalTargetSnapshot::Current => IcebergObservedSourceReadFacts::current_all(
                 original_source,
@@ -627,20 +636,23 @@ impl IcebergTypedBoundary {
 
     /// Session knobs that change how files are cut, never what they contain.
     #[must_use]
-    pub const fn with_split_source_options(mut self, options: IcebergSplitSourceOptions) -> Self {
-        self.split_source_options = options;
+    pub const fn with_split_enumerator_options(
+        mut self,
+        options: IcebergSplitEnumeratorOptions,
+    ) -> Self {
+        self.split_enumerator_options = options;
         self
     }
 
-    pub const fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
+    pub const fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
-    /// Build the provider-only bridge retained by an exact role installation.
+    /// Build the connector-only bridge retained by an exact role installation.
     /// Roles receive its SPI trait objects, never this adapter or its concrete
     /// Iceberg payload accessors.
     pub fn read_runtime_adapter(
@@ -888,26 +900,6 @@ impl IcebergTypedBoundary {
         Ok(Some(table))
     }
 
-    /// The visible files of one change-window endpoint.
-    ///
-    /// No predicate is applied: a change window is a difference of two endpoint
-    /// row sets, and pruning one endpoint's files without pruning the other's
-    /// identically would turn a survived file into a spurious add or removal.
-    async fn change_window_endpoint_files(
-        &self,
-        table: &Table,
-        domain: Arc<crate::delete_semantics::ReadDomain>,
-    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
-        self.check_request_active()?;
-        let projection = ChangeWindowEndpointProjection::new(table.metadata(), &domain)?;
-        let table = table.clone();
-        let control = self.request_context.clone();
-        let result = plan_pinned_snapshot(table, domain, control.as_ref(), None).await;
-        self.check_request_active()?;
-        let read_snapshot = result?;
-        projection.plan(read_snapshot.files, self.request_context.as_ref())
-    }
-
     /// Whether this relation's rows carry Iceberg v3 row lineage.
     ///
     /// The format version in the exact pinned metadata determines availability;
@@ -973,53 +965,54 @@ impl IcebergTypedBoundary {
     }
 
     /// Enumerate one frozen change window as the difference of its endpoints.
-    async fn change_window_split_source(
+    async fn change_window_split_enumerator(
         &self,
         handle: &IcebergChangeWindowHandle,
-    ) -> Result<IcebergChangeWindowSplitSource, ConnectorError> {
+    ) -> Result<IcebergChangeWindowSplitEnumerator, ConnectorError> {
         let physical = self
             .load_pinned_relation_async(handle.schema_table_name())
             .await?;
         let partition_types = change_window_partition_types(handle.to_read_domain())?;
-        let from_visible = self
-            .change_window_endpoint_files(&physical.table, handle.from_read_domain().clone())
-            .await?;
-        let to_visible = self
-            .change_window_endpoint_files(&physical.table, handle.to_read_domain().clone())
-            .await?;
-        let plan = plan_change_window_splits(
+        let domains = [
+            handle.from_read_domain().clone(),
+            handle.to_read_domain().clone(),
+        ];
+        let [from, to] = crate::read_snapshot::change_window::WindowRead {
+            table: &physical.table,
+            source: self.observation_source(),
+            original: None,
+        }
+        .observe(domains, false)
+        .await
+        .map_err(crate::read_snapshot::scoped_capture::ReadFailure::into_connector)?;
+        plan_change_window_splits(
             handle,
             IcebergChangeWindowEndpoints {
-                from_visible: &from_visible,
-                to_visible: &to_visible,
+                from_visible: &from.files,
+                to_visible: &to.files,
             },
             &partition_types,
-            self.split_source_options,
-        )?;
-        Ok(IcebergChangeWindowSplitSource::new(plan))
+            self.split_enumerator_options,
+            self.request_context.as_ref(),
+        )
     }
 }
 
-/// Frozen interpretation prepared before the original complete endpoint walk.
-/// Both legacy ordinary planning and prepared execution use this same author.
-struct ChangeWindowEndpointProjection {
-    schema: Schema,
-    integers: crate::scalar_integer_domain::ScalarIntegerDomains,
+/// Interpret each window file in the pinned domain at its manifest position.
+pub(crate) struct ChangeWindowEndpointProjection {
+    integers: ScalarIntegerDomains,
     specs: BTreeMap<i32, PartitionSpec>,
 }
 impl ChangeWindowEndpointProjection {
-    fn new(
-        metadata: &TableMetadata,
+    pub(crate) fn new(
         domain: &crate::delete_semantics::ReadDomain,
+        declarations: &ScalarIntegerDomains,
     ) -> Result<Self, ConnectorError> {
         let schema = domain
             .endpoint()
             .schema()
             .map_err(|e| corrupt(e.to_string()))?;
-        let integers = crate::scalar_integer_domain::of_schema(
-            &schema,
-            &crate::scalar_integer_domain::metadata_declarations(metadata)?,
-        )?;
+        let integers = crate::scalar_integer_domain::project_domains(&schema, declarations);
         let specs = domain
             .endpoint()
             .partition_spec_jsons()
@@ -1032,66 +1025,41 @@ impl ChangeWindowEndpointProjection {
                     })
             })
             .collect::<Result<BTreeMap<_, _>, ConnectorError>>()?;
-        Ok(Self {
-            schema,
-            integers,
-            specs,
-        })
+        Ok(Self { integers, specs })
     }
-    fn plan(
-        self,
-        files: Vec<IcebergReadFile>,
-        control: Option<&ConnectorRequestContext>,
-    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
-        files
-            .into_iter()
-            .map(|read_file| {
-                if let Some(control) = control {
-                    control.check_active()?;
-                }
-                let spec = read_file
-                    .partition_spec_id
-                    .map(|id| {
-                        self.specs.get(&id).ok_or_else(|| {
-                            corrupt("iceberg change-window file names an absent partition spec")
-                        })
-                    })
-                    .transpose()?;
-                validate_scalar_integer_manifest_facts(
-                    &self.integers,
-                    read_file.manifest.as_ref(),
-                    spec,
-                    read_file.partition_values.as_ref(),
-                )?;
-                planned_data_file(read_file, &self.schema, spec, &BTreeSet::new())
+    pub(crate) fn plan(
+        &self,
+        read_file: IcebergReadFile,
+    ) -> Result<IcebergPlannedDataFile, ConnectorError> {
+        let spec = read_file
+            .partition_spec_id
+            .map(|id| {
+                self.specs.get(&id).ok_or_else(|| {
+                    corrupt("iceberg change-window file names an absent partition spec")
+                })
             })
-            .collect()
+            .transpose()?;
+        validate_scalar_integer_manifest_facts(
+            &self.integers,
+            read_file.manifest.as_ref(),
+            spec,
+            read_file.partition_values.as_ref(),
+        )?;
+        planned_data_file(read_file, TupleDomain::all())
     }
 }
 
 /// Project complete facts without a second manifest walk or path-based join.
 fn planned_data_file(
     read_file: IcebergReadFile,
-    schema: &Schema,
-    partition_spec: Option<&PartitionSpec>,
-    dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+    file_statistics_domain: TupleDomain<IcebergColumnHandle>,
 ) -> Result<IcebergPlannedDataFile, ConnectorError> {
     let data_facts = read_file.manifest.as_ref();
     Ok(IcebergPlannedDataFile {
         file_format: IcebergFileFormat::from_data_file_format(data_facts.file_format)?,
         split_offsets: data_facts.split_offsets.clone(),
         key_metadata: data_facts.key_metadata.clone(),
-        // File statistics are reconstructed at the pinned-manifest boundary
-        // from field IDs and the frozen current schema.  Only declared dynamic
-        // filter columns are materialized: carrying every file metric to each
-        // BE would turn an optimization hint into unbounded split payload.
-        file_statistics_domain: manifest_statistics_domain(
-            schema,
-            partition_spec,
-            &read_file,
-            data_facts,
-            dynamic_filter_columns,
-        )?,
+        file_statistics_domain,
         decryption_data: None,
         read_file,
     })
@@ -1101,9 +1069,9 @@ impl std::fmt::Debug for IcebergTypedBoundary {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter
             .debug_struct("IcebergTypedBoundary")
-            .field("instance_id", &self.descriptor.instance_id)
+            .field("catalog_name", self.binding.catalog_handle().catalog_name())
             .field("runtime", &self.runtime)
-            .field("split_source_options", &self.split_source_options)
+            .field("split_enumerator_options", &self.split_enumerator_options)
             .finish()
     }
 }
@@ -1122,10 +1090,10 @@ impl IcebergTypedRequestControlFactory {
     }
 }
 
-/// Fixed first-party headers of the actual serial FE read program. Metadata
-/// files are awaited one at a time by build_read_snapshot_in_domain; one
-/// additional slot covers its actual nested credential/authorization phase.
-/// SDK graphs and retained variable payload are admitted where they form.
+/// Fixed first-party headers of the FE read program. The I/O count describes
+/// one metadata read and its nested credential or authorization request. It is
+/// a declaration, not a limit: parallel manifest reads take their slots from
+/// the catalog generation. SDK graphs and retained variable payload are admitted where they form.
 pub fn read_io_geometry() -> Result<
     novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoGeometry,
     ConnectorError,
@@ -1370,6 +1338,7 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             if context.io_admission().is_some() {
                 let owned_list = table
                     .prepared_manifest_list()
+                    .map(Arc::as_ref)
                     .map_or(0, PreparedReadManifestList::owned_bytes);
                 let sealed = delete_seal_backing(
                     schema,
@@ -1415,8 +1384,13 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             proof.update(digest);
             let retention = context.retain_owned_metadata()?;
             self.boundary.check_request_active()?;
-            let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.boundary.descriptor.instance_id.clone(),
+            let owner = novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self
+                    .boundary
+                    .binding
+                    .catalog_handle()
+                    .catalog_name()
+                    .clone(),
                 incarnation: self.boundary.incarnation,
             };
             let payload = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
@@ -1463,8 +1437,13 @@ impl ConnectorReadAttemptAccessSealer for IcebergAttemptAccessSealer {
             table.enforced_predicate(),
             table.unenforced_predicate(),
         )?;
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: self.boundary.descriptor.instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: self
+                .boundary
+                .binding
+                .catalog_handle()
+                .catalog_name()
+                .clone(),
             incarnation: self.boundary.incarnation,
         };
         Ok(
@@ -1514,7 +1493,7 @@ struct AttemptReacquiredTableKey {
     table_changes_metadata: Option<[u8; 32]>,
 }
 
-/// Provider-private, resource-free access facts for one admitted attempt.
+/// Connector-private, resource-free access facts for one admitted attempt.
 ///
 /// Attempt initialization opens sources serially. The original reacquisition
 /// registers its lease once; repeated frozen scans reuse those exact facts.
@@ -1573,7 +1552,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
             let request = request.request();
             // The enclosing SPI source checks this before dispatching us. Repeat
             // it here because a cache hit must retain the same cancellation and
-            // deadline boundary as a provider reacquisition.
+            // deadline boundary as a connector reacquisition.
             if request.is_cancelled() {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::Cancelled,
@@ -1589,7 +1568,7 @@ impl ConnectorReadAttemptAccessReacquirer for IcebergAttemptAccessReacquirer {
             let cache = request
                 .request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
             let key = AttemptReacquiredTableKey {
-                catalog: self.template.catalog_handle.clone(),
+                catalog: self.template.binding.catalog_handle().clone(),
                 table: self.name.clone(),
                 metadata_identity: self.access.access().request_cache_identity(),
                 table_changes_metadata: self.table_changes_metadata,
@@ -1647,31 +1626,26 @@ fn iceberg_request_control(
         boundary,
         adapter: Arc::clone(&adapter),
     });
-    ConnectorReadRequestControl::provider_reacquire_attempt_access(
+    ConnectorReadRequestControl::connector_reacquire_attempt_access(
         Arc::clone(&adapter)
             as Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorReadMetadata>,
-        adapter
-            as Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitManager>,
+        adapter as Arc<dyn novarocks_connector_api::connector::read_stack::ConnectorSplitManager>,
         sealer,
     )
 }
 
-/// The provider type family is entirely Iceberg-owned.  The generic SPI
+/// The connector type family is entirely Iceberg-owned.  The generic SPI
 /// adapter stores these values behind opaque handles; it is intentionally the
 /// codec, rather than an FE or BE role, that can recover them again.
-impl ProviderReadRuntime for IcebergTypedBoundary {
+impl TypedConnectorReadRuntime for IcebergTypedBoundary {
     type Table = crate::typed_read::IcebergRuntimeRelation;
     type Execution = crate::typed_read::runtime::IcebergReadExecution;
     type Column = IcebergColumnHandle;
     type Transaction = HiveTransactionHandle;
     type Split = crate::typed_read::IcebergReadSplit;
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &novarocks_connector_types::CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorReadBinding {
+        &self.binding
     }
 
     fn transaction(&self) -> Self::Transaction {
@@ -1725,7 +1699,7 @@ pub struct IcebergPreparedRelation {
         novarocks_connector_api::connector::read_stack::ConnectorReadRelationPreparationRequest,
 }
 
-impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata
+impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata
     for IcebergTypedBoundary
 {
     type PreparedSourceRead = Arc<IcebergPreparedSourceRead>;
@@ -1734,18 +1708,18 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &'a self,
         _session: &'a ConnectorSession,
         request: &'a ConnectorReadSourcePreparationRequest,
-        cpu: &'a Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        cpu: &'a Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
         original: &'a novarocks_connector_api::connector::ConnectorOriginalResultScope,
         owner: &'a mut Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
     ) -> futures::future::BoxFuture<
         'a,
         Result<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead<
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPreparedSourceRead<
                 Self::PreparedSourceRead,
             >,
             ConnectorError,
         >,
-    > {
+    >{
         Box::pin(async move {
             let context = self
                 .request_context
@@ -1756,13 +1730,13 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                 return Err(invalid("source preparation owner slot is occupied"));
             }
             let source = crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal::prepared_source(
-                self.descriptor.clone(), self.incarnation, self.catalog_handle.clone(),
+                self.binding.clone(), self.incarnation,
                 Arc::clone(&self.runtime), request.clone(), context.clone(), original.clone(),
             );
             *owner = Some(
                 novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-                    novarocks_connector_types::ConnectorProviderBindingKey {
-                        instance_id: self.descriptor.instance_id.clone(),
+                    novarocks_connector_types::LocalConnectorBindingKey {
+                        catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                         incarnation: self.incarnation,
                     },
                     Arc::clone(&source),
@@ -1780,15 +1754,16 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         source: &Self::PreparedSourceRead,
         projection: ConnectorReadSourceProjection,
     ) -> Result<Self::Table, ConnectorError> {
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         if source.owner != owner
-            || source.catalog != self.catalog_handle
+            || &source.catalog != self.binding.catalog_handle()
             || request.name() != source.request.name()
             || request.object_id() != source.request.object_id()
             || request.selection() != source.request.selection()
+            || request.uses_current_schema() != source.request.uses_current_schema()
             || request.from_revision() != source.request.from_revision()
             || request.to_revision() != source.request.to_revision()
             || request.exact_partition_slice() != source.request.exact_partition_slice()
@@ -1801,13 +1776,17 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         request.observed_source_facts().validate_owner(&owner)?;
         let supplied = request
             .observed_source_facts()
-            .value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
+            .value::<IcebergObservedSourceReadFacts>(
+                self.binding.catalog_handle().catalog_name().as_str(),
+            )?;
         if supplied.access.request_cache_identity() != source.access.request_cache_identity()
             || supplied.snapshots
                 != source
                     .request
                     .observed_source_facts()
-                    .value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?
+                    .value::<IcebergObservedSourceReadFacts>(
+                        self.binding.catalog_handle().catalog_name().as_str(),
+                    )?
                     .snapshots
         {
             return Err(invalid(
@@ -2021,9 +2000,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                         crate::read_snapshot::validate_mv_content_target_snapshot(
                             &physical.table,
                             *snapshot_id,
-                            self.request_context
-                                .as_ref()
-                                .map(|control| control as &dyn ConnectorOperationControl),
+                            self.observation_source(),
                         )
                         .await?;
                         self.check_request_active()?;
@@ -2132,12 +2109,10 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                     None
                 } else {
                     self.check_request_active()?;
-                    let snapshot = crate::read_snapshot::build_read_snapshot_at_with_control(
+                    let snapshot = crate::read_snapshot::build_read_snapshot_at_from(
                         &physical.table,
                         selection.snapshot_id(),
-                        self.request_context
-                            .as_ref()
-                            .map(|c| c as &dyn ConnectorOperationControl),
+                        self.observation_source(),
                     )
                     .await;
                     self.check_request_active()?;
@@ -2160,12 +2135,12 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         prepared: Self::PreparedRelation,
     ) -> Result<
         Option<
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation<
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation<
                 Self::Table,
             >,
         >,
         ConnectorError,
-    > {
+    >{
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPurpose,
         };
@@ -2257,40 +2232,9 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                     match_handle,
                 ))
             }
-            K::PinnedFileSet { pinned } => {
-                let metadata = physical.table.metadata();
-                let snapshot_id = pinned.version_ordinal();
-                if metadata.snapshot_by_id(snapshot_id).is_none() {
-                    return Err(corrupt(format!(
-                        "iceberg relation {}.{} no longer holds snapshot {snapshot_id}, which a pinned read was frozen at",
-                        name.schema_name(),
-                        name.table_name()
-                    )));
-                }
-                let files = IcebergPinnedDataFileSet::for_data_rewrite(pinned.files())?;
-                if files.len() != pinned.files().len() {
-                    return Err(invalid(
-                        "iceberg pinned read was offered the same data file more than once",
-                    ));
-                }
-                // A pinned file set freezes row visibility, not a spelling of stable
-                // Iceberg fields. When the current schema has exactly the same field
-                // identities as the pinned snapshot, project the frozen files through
-                // that current schema so a refresh rebind (for example `region` ->
-                // `area`) and the connector bindings name the same field. Any
-                // structural evolution remains on the historical schema and therefore
-                // cannot be silently reinterpreted by this compatibility path.
-                let schema = projection_schema_for_pinned_snapshot(metadata, snapshot_id)?;
-                Some(crate::typed_read::IcebergRuntimeRelation::Table(
-                    pinned_table_handle_with_schema(
-                        name,
-                        metadata,
-                        Some(snapshot_id),
-                        schema,
-                        Some(files),
-                    )?,
-                ))
-            }
+            K::PinnedFileSet { pinned } => Some(crate::typed_read::IcebergRuntimeRelation::Table(
+                rewrite_file_set_handle(name, physical.table.metadata(), pinned)?,
+            )),
             K::FrozenMvContentTarget {
                 object_id,
                 snapshot_id,
@@ -2396,7 +2340,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             },
         )?;
                 return Ok(Some(
-                    novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+                    novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation::new(
                         crate::typed_read::IcebergRuntimeRelation::SystemTable(
                             SystemTableScan::from_metadata(reference, metadata)?,
                         ),
@@ -2406,7 +2350,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             }
         };
         Ok(table.map(|table| {
-            novarocks_connector_api::connector::read_stack::adapter::ProviderReadOpenedRelation::new(
+            novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadOpenedRelation::new(
                 table, None,
             )
         }))
@@ -2442,37 +2386,8 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         let Some(physical) = self.load_relation(name)? else {
             return Ok(None);
         };
-        let metadata = physical.table.metadata();
-        let snapshot_id = pinned.version_ordinal();
-        if metadata.snapshot_by_id(snapshot_id).is_none() {
-            return Err(corrupt(format!(
-                "iceberg relation {}.{} no longer holds snapshot {snapshot_id}, which a pinned read was frozen at",
-                name.schema_name(),
-                name.table_name()
-            )));
-        }
-        let files = IcebergPinnedDataFileSet::for_data_rewrite(pinned.files())?;
-        if files.len() != pinned.files().len() {
-            return Err(invalid(
-                "iceberg pinned read was offered the same data file more than once",
-            ));
-        }
-        // A pinned file set freezes row visibility, not a spelling of stable
-        // Iceberg fields. When the current schema has exactly the same field
-        // identities as the pinned snapshot, project the frozen files through
-        // that current schema so a refresh rebind (for example `region` ->
-        // `area`) and the connector bindings name the same field. Any
-        // structural evolution remains on the historical schema and therefore
-        // cannot be silently reinterpreted by this compatibility path.
-        let schema = projection_schema_for_pinned_snapshot(metadata, snapshot_id)?;
         Ok(Some(crate::typed_read::IcebergRuntimeRelation::Table(
-            pinned_table_handle_with_schema(
-                name,
-                metadata,
-                Some(snapshot_id),
-                schema,
-                Some(files),
-            )?,
+            rewrite_file_set_handle(name, physical.table.metadata(), pinned)?,
         )))
     }
 
@@ -2522,17 +2437,16 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             let table = physical.table.clone();
             let snapshot_id = selection.snapshot_id();
             let control = self.request_context.clone();
+            let jobs = self.runtime.scan_manifest_jobs().cloned();
             let result = self
                 .runtime
                 .resources()
                 .catalog_runtime()
                 .block_on(async move {
-                    crate::read_snapshot::build_read_snapshot_at_with_control(
+                    crate::read_snapshot::build_read_snapshot_at_from(
                         &table,
                         snapshot_id,
-                        control
-                            .as_ref()
-                            .map(|control| control as &dyn ConnectorOperationControl),
+                        ObservationSource::request(control.as_ref(), jobs.as_ref()),
                     )
                     .await
                 });
@@ -2555,7 +2469,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &self,
         _session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
-    ) -> Result<Vec<ProviderReadColumnBinding<IcebergColumnHandle>>, ConnectorError> {
+    ) -> Result<Vec<TypedConnectorReadColumnBinding<IcebergColumnHandle>>, ConnectorError> {
         let columns: Vec<(String, IcebergColumnHandle, bool)> = match table {
             crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) => {
                 let mut columns = Vec::with_capacity(handle.columns().len() + 1);
@@ -2661,7 +2575,9 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         };
         Ok(columns
             .into_iter()
-            .map(|(name, column, hidden)| ProviderReadColumnBinding::new(name, column, hidden))
+            .map(|(name, column, hidden)| {
+                TypedConnectorReadColumnBinding::new(name, column, hidden)
+            })
             .collect())
     }
 
@@ -2683,7 +2599,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         >,
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         match table {
             crate::typed_read::IcebergRuntimeRelation::SystemTable(scan) => {
@@ -2704,8 +2620,10 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         _session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
         constraint: &Constraint<IcebergColumnHandle>,
-    ) -> Result<Option<ProviderReadFilterApplication<Self::Table, Self::Column>>, ConnectorError>
-    {
+    ) -> Result<
+        Option<TypedConnectorReadFilterApplication<Self::Table, Self::Column>>,
+        ConnectorError,
+    > {
         let crate::typed_read::IcebergRuntimeRelation::Table(handle) = table else {
             return Ok(None);
         };
@@ -2724,7 +2642,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                 .unwrap_or_else(ConnectorExpression::constant_true),
             constraint.assignments().clone(),
         )?;
-        Ok(Some(ProviderReadFilterApplication::new(
+        Ok(Some(TypedConnectorReadFilterApplication::new(
             crate::typed_read::IcebergRuntimeRelation::Table(applied.into_handle()),
             remaining_constraint,
             remaining_expression,
@@ -2755,11 +2673,14 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         _session: &ConnectorSession,
         table: &crate::typed_read::IcebergRuntimeRelation,
         limit: u64,
-    ) -> Result<Option<ProviderReadLimitApplication<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadLimitApplication<Self::Table>>, ConnectorError> {
         let crate::typed_read::IcebergRuntimeRelation::Table(handle) = table else {
             return Ok(None);
         };
-        if !handle.accepts_pushdown() {
+        if !handle.accepts_pushdown()
+            || handle.is_mv_refresh_input()
+            || self.prepared_source_access(table)?.is_some()
+        {
             return Ok(None);
         }
         let applied = handle.apply_limit(limit)?;
@@ -2767,7 +2688,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
             return Ok(None);
         }
         let guaranteed = applied.limit_guaranteed();
-        Ok(Some(ProviderReadLimitApplication::new(
+        Ok(Some(TypedConnectorReadLimitApplication::new(
             crate::typed_read::IcebergRuntimeRelation::Table(applied.into_handle()),
             guaranteed,
         )))
@@ -2777,7 +2698,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         &self,
         _session: &ConnectorSession,
         name: &SchemaTableName,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError> {
         let Some((base_table, relation)) = system_relation_of(name.table_name()) else {
             return Ok(None);
         };
@@ -2805,7 +2726,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
                 snapshot_id: metadata.current_snapshot_id(),
             },
         )?;
-        Ok(Some(ProviderReadSystemTablePlan::new(
+        Ok(Some(TypedConnectorReadSystemTablePlan::new(
             crate::typed_read::IcebergRuntimeRelation::SystemTable(SystemTableScan::from_metadata(
                 reference, metadata,
             )?),
@@ -2818,7 +2739,7 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
         session: &ConnectorSession,
         name: &SchemaTableName,
         request: &ConnectorReadMetadataRequest,
-    ) -> Result<Option<ProviderReadSystemTablePlan<Self::Table>>, ConnectorError> {
+    ) -> Result<Option<TypedConnectorReadSystemTablePlan<Self::Table>>, ConnectorError> {
         let Some((_, relation)) = system_relation_of(name.table_name()) else {
             return Ok(None);
         };
@@ -2866,18 +2787,15 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetada
 /// Only an exact successful None predicate proves emptiness; neither a policy
 /// label nor an unavailable observation is a substitute for that proof.
 fn known_empty_prepared_table_source(
-    request: &novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<
+    request: &novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<
         IcebergTypedBoundary,
     >,
-    options: IcebergSplitSourceOptions,
-) -> Result<Option<Box<dyn ProviderReadSplitSource<IcebergTypedBoundary>>>, ConnectorError> {
+    options: IcebergSplitEnumeratorOptions,
+) -> Result<Option<Box<dyn TypedConnectorSplitSource<IcebergTypedBoundary>>>, ConnectorError> {
     let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref() else {
         return Ok(None);
     };
-    if request.enumeration_coverage
-        || handle.is_mv_content_target()
-        || handle.pinned_data_files().is_some()
-    {
+    if handle.is_mv_content_target() || handle.pinned_data_files().is_some() {
         return Ok(None);
     }
     let predicate = handle.split_pruning_predicate(request.constraint.summary(), None);
@@ -2907,35 +2825,29 @@ fn known_empty_prepared_table_source(
     } else {
         std::time::Duration::from_secs(1)
     };
-    let mut pruning = SplitPruningLedger::default();
-    if handle.snapshot_id().is_some() {
-        pruning.mark_unenumerated_unsatisfiable();
-    }
     Ok(Some(Box::new(
-        IcebergRuntimeSplitSource::new(IcebergSplitSource::with_pruning(
+        IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::try_new(
             &enumeration,
             Vec::new(),
             options,
-            pruning,
-            false,
         )?)
         .with_initial_dynamic_filter_wait(wait),
     )))
 }
 
-impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitManager
+impl novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitManager
     for IcebergTypedBoundary
 {
     fn begin_get_splits(
         self: Arc<Self>,
-        request: novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<Self>,
+        request: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         original_owner: &mut Option<
             novarocks_connector_api::connector::ConnectorProcessLocalPayload,
         >,
     ) -> Result<
         futures::future::BoxFuture<
             'static,
-            Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError>,
+            Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
         >,
         ConnectorError,
     > {
@@ -2967,23 +2879,21 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
                         frozen.table,
                         &handle,
                         context,
-                        self.split_source_options,
+                        self.split_enumerator_options,
                         preparation,
                         self.as_ref(),
                     )
                     .await?;
-                Ok(Box::new(source) as Box<dyn ProviderReadSplitSource<Self>>)
+                Ok(Box::new(source) as Box<dyn TypedConnectorSplitSource<Self>>)
             }));
         }
-        if request.enumeration_coverage
-            && let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
-            && handle.limit().is_some()
-        {
-            return Err(unsupported(
-                "A pushed scan limit cannot prove complete MV enumeration",
-            ));
-        }
         let receipt = self.prepared_source_access(request.table.as_ref())?;
+        if let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
+            && handle.limit().is_some()
+            && (receipt.is_some() || handle.is_mv_refresh_input())
+        {
+            return Err(unsupported("A refresh scan cannot use a pushed limit"));
+        }
         let Some(receipt) = receipt else {
             return Ok(Box::pin(async move {
                 self.open_runtime_splits(
@@ -2991,7 +2901,6 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
                     &request.columns,
                     &request.dynamic_filter_columns,
                     &request.constraint,
-                    request.enumeration_coverage,
                 )
                 .await
             }));
@@ -3010,22 +2919,20 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
                 Some(novarocks_connector_api::connector::ConnectorChangeWindowFacts::NetZero(_))
             )
         {
-            let crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) =
-                request.table.as_ref()
+            let crate::typed_read::IcebergRuntimeRelation::ChangeWindow(_) = request.table.as_ref()
             else {
                 return Err(invalid("net-zero Delta lost its exact typed window"));
             };
-            let plan =
-                crate::typed_read::IcebergChangeWindowPlan::try_plan(handle.clone(), Vec::new())?;
+            let plan = IcebergChangeWindowSplitEnumerator::empty();
             // Exact original receipt is the proof of zero contribution. No
             // fresh loader, CPU job, Source owner or retention guard is created.
             return Ok(Box::pin(async move {
-                Ok(Box::new(IcebergRuntimeSplitSource::new(
-                    IcebergChangeWindowSplitSource::new(plan),
-                )) as Box<dyn ProviderReadSplitSource<Self>>)
+                Ok(Box::new(IcebergRuntimeSplitSource::new(plan))
+                    as Box<dyn TypedConnectorSplitSource<Self>>)
             }));
         }
-        if let Some(empty) = known_empty_prepared_table_source(&request, self.split_source_options)?
+        if let Some(empty) =
+            known_empty_prepared_table_source(&request, self.split_enumerator_options)?
         {
             return Ok(Box::pin(async move { Ok(empty) }));
         }
@@ -3034,8 +2941,8 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
         )?;
         *original_owner = Some(
             novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-                novarocks_connector_types::ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
+                novarocks_connector_types::LocalConnectorBindingKey {
+                    catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                     incarnation: self.incarnation,
                 },
                 Arc::clone(&source),
@@ -3056,22 +2963,10 @@ impl novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitM
         constraint: &'a Constraint<IcebergColumnHandle>,
     ) -> futures::future::BoxFuture<
         'a,
-        Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError>,
+        Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError>,
     > {
-        Box::pin(self.open_runtime_splits(
-            table,
-            columns,
-            dynamic_filter_columns,
-            constraint,
-            false,
-        ))
+        Box::pin(self.open_runtime_splits(table, columns, dynamic_filter_columns, constraint))
     }
-}
-
-#[derive(Default)]
-struct PlannedReadFileSet {
-    files: Vec<IcebergPlannedDataFile>,
-    pruning: SplitPruningLedger,
 }
 
 impl IcebergTypedBoundary {
@@ -3081,22 +2976,20 @@ impl IcebergTypedBoundary {
         columns: &[Assignment<IcebergColumnHandle>],
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
         constraint: &Constraint<IcebergColumnHandle>,
-        enumeration_coverage: bool,
-    ) -> Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> {
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         if self.prepared_source_access(table)?.is_some() {
             return Err(invalid(
                 "prepared source must open through its original closed split source",
             ));
         }
-        let result: Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> = match table {
+        let result: Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> = match table {
             crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) => Ok(Box::new(
-                IcebergRuntimeSplitSource::new(self.change_window_split_source(handle).await?),
+                IcebergRuntimeSplitSource::new(self.change_window_split_enumerator(handle).await?),
             )),
             crate::typed_read::IcebergRuntimeRelation::SystemTable(scan) => {
                 self.system_relation_runtime_split_source(scan).await
             }
             crate::typed_read::IcebergRuntimeRelation::Table(handle) => {
-                let enumeration_coverage = enumeration_coverage || handle.is_mv_content_target();
                 let enumeration_handle = if columns.is_empty() {
                     handle.clone()
                 } else {
@@ -3104,31 +2997,46 @@ impl IcebergTypedBoundary {
                         .apply_projection(&OrderedAssignments::try_new(columns.to_vec())?)?
                         .into_handle()
                 };
+                let initial_dynamic_filter_wait = if dynamic_filter_columns.is_empty() {
+                    Duration::ZERO
+                } else {
+                    Duration::from_secs(1)
+                };
                 let planned = match handle.snapshot_id() {
-                    None => PlannedReadFileSet::default(),
-                    Some(snapshot_id) => {
+                    None => Vec::new(),
+                    // These reads need every file before their first split.
+                    Some(snapshot_id)
+                        if handle.is_mv_refresh_input() || handle.pinned_data_files().is_some() =>
+                    {
                         self.planned_files_runtime(
                             handle,
                             snapshot_id,
                             constraint,
                             dynamic_filter_columns,
-                            enumeration_coverage,
                         )
                         .await?
                     }
-                };
-                let initial_dynamic_filter_wait = if !dynamic_filter_columns.is_empty() {
-                    std::time::Duration::from_secs(1)
-                } else {
-                    std::time::Duration::default()
+                    Some(_) => {
+                        let source = self
+                            .manifest_split_source(
+                                handle,
+                                &enumeration_handle,
+                                constraint,
+                                dynamic_filter_columns,
+                                initial_dynamic_filter_wait,
+                            )
+                            .await?;
+                        if let Some(source) = source {
+                            return Ok(Box::new(source));
+                        }
+                        Vec::new()
+                    }
                 };
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergSplitSource::with_pruning(
+                    IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::try_new(
                         &enumeration_handle,
-                        planned.files,
-                        self.split_source_options,
-                        planned.pruning,
-                        enumeration_coverage,
+                        planned,
+                        self.split_enumerator_options,
                     )?)
                     .with_initial_dynamic_filter_wait(initial_dynamic_filter_wait),
                 ))
@@ -3145,7 +3053,7 @@ impl IcebergTypedBoundary {
 
     pub(crate) fn plan_prepared_source_endpoint(
         &self,
-        request: &novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<Self>,
+        request: &novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         domain: &Arc<crate::delete_semantics::ReadDomain>,
         snapshot: crate::catalog_control::statistics::scoped_cpu::scoped_snapshot::ScopedReadSnapshot,
     ) -> Result<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint, ConnectorError>{
@@ -3155,14 +3063,6 @@ impl IcebergTypedBoundary {
             ..
         } = snapshot;
         let planned = match request.table.as_ref() {
-            crate::typed_read::IcebergRuntimeRelation::ChangeWindow(_) => {
-                let frozen = self.pinned_table_for_attempt(request.table.schema_table_name())?;
-                PlannedReadFileSet {
-                    files: ChangeWindowEndpointProjection::new(frozen.table.metadata(), domain)?
-                        .plan(files, self.request_context.as_ref())?,
-                    pruning: SplitPruningLedger::default(),
-                }
-            }
             crate::typed_read::IcebergRuntimeRelation::Table(handle) => {
                 if handle.read_domain() != Some(domain) {
                     return Err(invalid(
@@ -3181,50 +3081,31 @@ impl IcebergTypedBoundary {
             _ => return Err(invalid("prepared source has an unsupported relation kind")),
         };
         Ok(crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint {
-            files: planned.files,
-            pruning: planned.pruning,
+            files: planned,
             retention: retention_guard,
         })
     }
 
+    pub(crate) fn open_prepared_delta(
+        &self,
+        window: Arc<crate::typed_read::WindowFiles>,
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
+        self.check_request_active()?;
+        let cursor =
+            IcebergChangeWindowSplitEnumerator::open(window, self.split_enumerator_options)?;
+        Ok(Box::new(IcebergRuntimeSplitSource::new(cursor)))
+    }
+
     pub(crate) fn finish_prepared_source_splits(
         &self,
-        request: novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest<Self>,
-        from: Option<crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint>,
+        request: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorSplitOpenRequest<Self>,
         selected: crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint,
-    ) -> Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> {
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_split::PreparedSplitEndpoint;
         self.check_request_active()?;
-        let PreparedSplitEndpoint {
-            files,
-            pruning,
-            retention,
-        } = selected;
+        let PreparedSplitEndpoint { files, retention } = selected;
         match request.table.as_ref() {
-            crate::typed_read::IcebergRuntimeRelation::ChangeWindow(handle) => {
-                let PreparedSplitEndpoint {
-                    files: from_files,
-                    retention: from_retention,
-                    pruning: _,
-                } = from.ok_or_else(|| invalid("prepared Delta has no original From endpoint"))?;
-                let plan = plan_change_window_splits(
-                    handle,
-                    IcebergChangeWindowEndpoints {
-                        from_visible: &from_files,
-                        to_visible: &files,
-                    },
-                    &change_window_partition_types(handle.to_read_domain())?,
-                    self.split_source_options,
-                )?;
-                Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergChangeWindowSplitSource::new(plan))
-                        .with_source_retention([Some(from_retention), Some(retention)]),
-                ))
-            }
             crate::typed_read::IcebergRuntimeRelation::Table(handle) => {
-                if from.is_some() {
-                    return Err(invalid("prepared Table received two endpoint projections"));
-                }
                 let enumeration_handle = if request.columns.is_empty() {
                     handle.clone()
                 } else {
@@ -3238,12 +3119,10 @@ impl IcebergTypedBoundary {
                     std::time::Duration::from_secs(1)
                 };
                 Ok(Box::new(
-                    IcebergRuntimeSplitSource::new(IcebergSplitSource::with_pruning(
+                    IcebergRuntimeSplitSource::new(IcebergSplitEnumerator::for_prepared_source(
                         &enumeration_handle,
                         files,
-                        self.split_source_options,
-                        pruning,
-                        request.enumeration_coverage || handle.is_mv_content_target(),
+                        self.split_enumerator_options,
                     )?)
                     .with_initial_dynamic_filter_wait(wait)
                     .with_source_retention([None, Some(retention)]),
@@ -3253,26 +3132,89 @@ impl IcebergTypedBoundary {
         }
     }
 
+    /// Complete observations of this request share the scan slots.
+    fn observation_source(&self) -> ObservationSource<'_> {
+        ObservationSource::request(
+            self.request_context.as_ref(),
+            self.runtime.scan_manifest_jobs(),
+        )
+    }
+
+    /// Open a scan that reads its manifests while it hands out splits. `None`
+    /// means that planning already proved the scan empty.
+    async fn manifest_split_source(
+        &self,
+        handle: &IcebergTableHandle,
+        enumeration_handle: &IcebergTableHandle,
+        constraint: &Constraint<IcebergColumnHandle>,
+        dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+        initial_dynamic_filter_wait: Duration,
+    ) -> Result<Option<ManifestSplitSource>, ConnectorError> {
+        let schema = Arc::new(handle.parse_table_schema()?);
+        let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
+        let cutter = SplitCutter::try_new(enumeration_handle, self.split_enumerator_options)?;
+        if predicate.is_none() || enumeration_handle.reads_nothing()? {
+            return Ok(None);
+        }
+        let context = Arc::new(self.request_context.clone().ok_or_else(|| {
+            invalid("Iceberg table scan reads manifests only for an actual request")
+        })?);
+        let physical = self
+            .load_pinned_relation_async(handle.schema_table_name())
+            .await?;
+        context.check_active()?;
+        let domain = handle
+            .read_domain()
+            .cloned()
+            .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
+        let governed = context.io_admission().is_some().then_some(&context);
+        let projections = PartitionProjections::new(
+            Arc::clone(&schema),
+            physical.table.metadata().format_version(),
+            Arc::new(predicate),
+            ScanBacking::new(governed),
+        );
+        let scan = PinnedScan::try_new(
+            physical.table.clone(),
+            domain,
+            Arc::clone(&context),
+            Arc::clone(&schema),
+            handle.prepared_manifest_list().cloned(),
+        )?;
+        ManifestSplitSource::try_new(ManifestSplitSourceParams {
+            scan,
+            projections,
+            selection: FileSelection {
+                handle: handle.clone(),
+                schema,
+                dynamic_filter_columns: dynamic_filter_columns.clone(),
+            },
+            cutter,
+            context,
+            runtime: self.runtime.resources().catalog_runtime().clone(),
+            jobs: self.runtime.scan_manifest_jobs().cloned(),
+            initial_dynamic_filter_wait,
+        })
+        .map(Some)
+    }
+
     async fn planned_files_runtime(
         &self,
         handle: &IcebergTableHandle,
         snapshot_id: i64,
         constraint: &Constraint<IcebergColumnHandle>,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-        enumeration_coverage: bool,
-    ) -> Result<PlannedReadFileSet, ConnectorError> {
+    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
         // Keep the original schema validation before predicate pruning and I/O.
-        let schema = handle.parse_table_schema()?;
-        let predicate = (!enumeration_coverage && handle.pinned_data_files().is_none())
+        let schema = Arc::new(handle.parse_table_schema()?);
+        let predicate = (!handle.is_mv_content_target() && handle.pinned_data_files().is_none())
             .then(|| handle.split_pruning_predicate(constraint.summary(), Some(&schema)))
             .transpose()?;
         if predicate
             .as_ref()
             .is_some_and(|predicate| predicate.is_none())
         {
-            let mut planned = PlannedReadFileSet::default();
-            planned.pruning.mark_unenumerated_unsatisfiable();
-            return Ok(planned);
+            return Ok(Vec::new());
         }
         let physical = self
             .load_pinned_relation_async(handle.schema_table_name())
@@ -3284,47 +3226,57 @@ impl IcebergTypedBoundary {
             .read_domain()
             .cloned()
             .ok_or_else(|| corrupt("snapshot handle has no read domain"))?;
-        let result = if let Some(predicate) = predicate.as_ref()
-            && !predicate.is_all()
+        let selects_manifests = predicate
+            .as_ref()
+            .is_some_and(|predicate| !predicate.is_all())
             && handle.allows_static_manifest_pruning()
             && handle.exact_source_slice().is_none()
-            && !handle.has_mv_partition_selection()
-        {
+            && !handle.has_mv_partition_selection();
+        // Files reuse the projections made while manifests were selected. Only
+        // that selection runs after the request admitted metadata backing.
+        let mut projections = predicate.as_ref().map(|predicate| {
+            let admitted =
+                control.filter(|context| selects_manifests && context.io_admission().is_some());
+            PartitionProjections::new(
+                Arc::clone(&schema),
+                table.metadata().format_version(),
+                Arc::new(predicate.clone()),
+                ScanBacking::new(admitted.map(|context| Arc::new(context.clone())).as_ref()),
+            )
+        });
+        let result = if selects_manifests && let Some(projections) = projections.as_mut() {
             crate::read_snapshot::scan_candidates(
                 table,
                 domain,
                 control,
-                handle.prepared_manifest_list(),
-                predicate,
+                self.runtime.scan_manifest_jobs(),
+                handle.prepared_manifest_list().map(Arc::as_ref),
+                projections,
             )
             .await
-            .map(|result| (result.files, result.skipped_data_manifest))
         } else {
             plan_pinned_snapshot(
                 table.clone(),
                 domain,
-                control,
-                handle.prepared_manifest_list(),
+                self.observation_source(),
+                handle.prepared_manifest_list().map(Arc::as_ref),
             )
             .await
-            .map(|result| (result.files, false))
+            .map(|result| result.files)
         };
         self.check_request_active()?;
-        let (files, skipped_data_manifest) = result?;
-        let mut planned = self.planned_files_from_observation(
+        let files = result?;
+        self.planned_files_from_observation(
             handle,
             snapshot_id,
             files,
             constraint,
             dynamic_filter_columns,
-            predicate.as_ref(),
-        )?;
-        if skipped_data_manifest {
-            planned.pruning.mark_static_file_sources_unenumerated();
-        }
-        Ok(planned)
+            projections.as_mut(),
+        )
     }
 
+    // Design: ADR-0348 (docs/adr/ADR-0348-prune-iceberg-files-with-typed-domains.md)
     fn planned_files_from_observation(
         &self,
         handle: &IcebergTableHandle,
@@ -3332,40 +3284,79 @@ impl IcebergTypedBoundary {
         read_files: Vec<IcebergReadFile>,
         constraint: &Constraint<IcebergColumnHandle>,
         dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-        frozen_predicate: Option<&TupleDomain<IcebergColumnHandle>>,
-    ) -> Result<PlannedReadFileSet, ConnectorError> {
-        use crate::typed_read::split_source::record_pruned_data_file;
-        let mut pruning = SplitPruningLedger::default();
-        let schema = handle.parse_table_schema()?;
-        let pinned = handle.pinned_data_files();
-        let predicates = if pinned.is_some() {
-            Vec::new()
-        } else {
-            let computed_predicate;
-            let predicate = match frozen_predicate {
-                Some(predicate) => predicate,
-                None => {
-                    computed_predicate =
-                        handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
-                    &computed_predicate
-                }
-            };
-            if predicate.is_none() {
-                for read_file in &read_files {
-                    self.check_request_active()?;
-                    record_pruned_data_file(
-                        &mut pruning,
-                        SplitPruningBasis::UnsatisfiablePredicate,
-                        read_file,
-                    )?;
-                }
-                return Ok(PlannedReadFileSet {
-                    files: Vec::new(),
-                    pruning,
-                });
-            }
-            physical_predicates(predicate, &schema)
+        projections: Option<&mut PartitionProjections>,
+    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
+        let schema = Arc::new(handle.parse_table_schema()?);
+        if handle.pinned_data_files().is_some() {
+            return self.select_planned_files(
+                handle,
+                snapshot_id,
+                read_files,
+                &schema,
+                dynamic_filter_columns,
+                None,
+            );
+        }
+        if let Some(projections) = projections {
+            return self.select_planned_files(
+                handle,
+                snapshot_id,
+                read_files,
+                &schema,
+                dynamic_filter_columns,
+                Some(projections),
+            );
+        }
+        let predicate = handle.split_pruning_predicate(constraint.summary(), Some(&schema))?;
+        let version = match handle.format_version() {
+            1 => FormatVersion::V1,
+            2 => FormatVersion::V2,
+            _ => FormatVersion::V3,
         };
+        let mut projections = PartitionProjections::new(
+            Arc::clone(&schema),
+            version,
+            Arc::new(predicate),
+            ScanBacking::new(None),
+        );
+        self.select_planned_files(
+            handle,
+            snapshot_id,
+            read_files,
+            &schema,
+            dynamic_filter_columns,
+            Some(&mut projections),
+        )
+    }
+
+    /// Only a read of explicitly named files has no projections.
+    fn select_planned_files(
+        &self,
+        handle: &IcebergTableHandle,
+        snapshot_id: i64,
+        read_files: Vec<IcebergReadFile>,
+        schema: &Schema,
+        dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
+        projections: Option<&mut PartitionProjections>,
+    ) -> Result<Vec<IcebergPlannedDataFile>, ConnectorError> {
+        let pinned = handle.pinned_data_files();
+        if projections
+            .as_ref()
+            .is_some_and(|projections| projections.predicate().is_none())
+        {
+            self.check_request_active()?;
+            return Ok(Vec::new());
+        }
+        let projections = projections.filter(|projections| !projections.predicate().is_all());
+        let predicate = projections
+            .as_ref()
+            .map(|projections| Arc::clone(projections.predicate()));
+        // Only a handle built by hand has no endpoint to resolve partition
+        // types, and then partition values prove nothing.
+        let mut projections = projections.zip(handle.read_domain());
+        let mut parsed_specs = BTreeMap::new();
+        let selector =
+            FileSelector::try_new(handle, schema, predicate.as_deref(), dynamic_filter_columns)?;
         let mut planned = Vec::with_capacity(read_files.len());
         let mut pinned_seen = 0_usize;
         for read_file in read_files {
@@ -3373,59 +3364,37 @@ impl IcebergTypedBoundary {
             if let Some(slice) = handle.exact_source_slice()
                 && !slice.includes(&read_file)?
             {
-                record_pruned_data_file(
-                    &mut pruning,
-                    SplitPruningBasis::PartitionSelection,
-                    &read_file,
-                )?;
                 continue;
             }
             if let Some(pinned) = pinned {
                 if !pinned.contains(&read_file.path) {
-                    if handle.has_mv_partition_selection() {
-                        record_pruned_data_file(
-                            &mut pruning,
-                            SplitPruningBasis::PartitionSelection,
-                            &read_file,
-                        )?;
-                    }
                     continue;
                 }
                 pinned_seen += 1;
             }
-            let partition_spec = read_file
-                .partition_spec_id
-                .map(|spec_id| handle.parse_partition_spec(spec_id))
-                .transpose()?;
-            let data_facts = read_file.manifest.as_ref();
-            // Validate supplied narrow-domain facts before they can prove that
-            // a file is prunable. Missing bounds remain conservative.
-            validate_scalar_integer_manifest_facts(
-                handle.scalar_integer_domains(),
-                data_facts,
-                partition_spec.as_ref(),
-                read_file.partition_values.as_ref(),
-            )?;
-            if pinned.is_none()
-                && !predicates.is_empty()
-                && !file_may_satisfy_physical_predicates(
-                    &pruning_view(handle, &schema, &read_file)?,
-                    &predicates,
-                )
-            {
-                record_pruned_data_file(
-                    &mut pruning,
-                    SplitPruningBasis::StaticPredicate,
-                    &read_file,
-                )?;
-                continue;
-            }
-            planned.push(planned_data_file(
-                read_file,
-                &schema,
-                partition_spec.as_ref(),
-                dynamic_filter_columns,
-            )?);
+            let mut projection = None;
+            let partition_spec = match (read_file.partition_spec_id, projections.as_mut()) {
+                (None, _) => None,
+                (Some(spec_id), Some((projections, domain))) => {
+                    let spec = projections.for_files(spec_id, || {
+                        let spec = handle.parse_partition_spec(spec_id)?;
+                        let partition_type = domain
+                            .endpoint()
+                            .partition_type(spec_id)
+                            .map_err(|error| corrupt(error.to_string()))?;
+                        Ok((spec, partition_type))
+                    })?;
+                    projection = Some(spec);
+                    Some(spec.spec())
+                }
+                (Some(spec_id), None) => Some(&*match parsed_specs.entry(spec_id) {
+                    std::collections::btree_map::Entry::Occupied(spec) => spec.into_mut(),
+                    std::collections::btree_map::Entry::Vacant(slot) => {
+                        slot.insert(handle.parse_partition_spec(spec_id)?)
+                    }
+                }),
+            };
+            planned.extend(selector.select(read_file, partition_spec, projection)?);
         }
         if let Some(pinned) = pinned
             && pinned_seen != pinned.len()
@@ -3437,10 +3406,7 @@ impl IcebergTypedBoundary {
                 pinned.len(),
             )));
         }
-        Ok(PlannedReadFileSet {
-            files: planned,
-            pruning,
-        })
+        Ok(planned)
     }
 }
 
@@ -3482,9 +3448,9 @@ impl<S> IcebergRuntimeSplitSource<S> {
     }
 }
 
-impl<S> ProviderReadSplitSource<IcebergTypedBoundary> for IcebergRuntimeSplitSource<S>
+impl<S> TypedConnectorSplitSource<IcebergTypedBoundary> for IcebergRuntimeSplitSource<S>
 where
-    S: ConnectorSplitSource<Column = IcebergColumnHandle> + Send,
+    S: ConnectorSplitEnumerator<Column = IcebergColumnHandle> + Send,
     S::Split: IntoIcebergRuntimeSplit,
 {
     fn profile_snapshot(
@@ -3503,7 +3469,7 @@ where
         dynamic_filter: &DynamicFilterSnapshot<IcebergColumnHandle>,
     ) -> Result<ConnectorSplitBatch<crate::typed_read::IcebergReadSplit>, ConnectorError> {
         if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
+            return Ok(ConnectorSplitBatch::finished());
         }
         self.inner
             .next_batch(max_size, dynamic_filter)
@@ -3547,7 +3513,7 @@ struct RuntimeSystemRelationSource {
     closed: bool,
 }
 
-impl ProviderReadSplitSource<IcebergTypedBoundary> for RuntimeSystemRelationSource {
+impl TypedConnectorSplitSource<IcebergTypedBoundary> for RuntimeSystemRelationSource {
     fn next_batch(
         &mut self,
         max_size: usize,
@@ -3557,7 +3523,7 @@ impl ProviderReadSplitSource<IcebergTypedBoundary> for RuntimeSystemRelationSour
             return Err(invalid("connector split batch size must be positive"));
         }
         if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
+            return Ok(ConnectorSplitBatch::finished());
         }
         if dynamic_filter.current_predicate().is_none() {
             self.split = None;
@@ -3587,7 +3553,7 @@ impl IcebergTypedBoundary {
     async fn system_relation_runtime_split_source(
         &self,
         scan: &SystemTableScan,
-    ) -> Result<Box<dyn ProviderReadSplitSource<Self>>, ConnectorError> {
+    ) -> Result<Box<dyn TypedConnectorSplitSource<Self>>, ConnectorError> {
         let reference = scan.reference();
         if reference.system_table_type().unit_hint() == SystemTableUnitHint::SingleUnit {
             return Ok(Box::new(RuntimeSystemRelationSource {
@@ -3602,7 +3568,7 @@ impl IcebergTypedBoundary {
             }));
         }
         let manifests = self.pinned_snapshot_manifests(reference).await?;
-        let source = SystemManifestSplitSource::try_new(scan, manifests)?;
+        let source = SystemManifestSplitEnumerator::try_new(scan, manifests)?;
         Ok(Box::new(IcebergRuntimeSplitSource::new(source)))
     }
 }
@@ -3611,7 +3577,7 @@ impl IcebergTypedBoundary {
 // ---------------------------------------------------------------------------
 
 /// Validate the persisted target identity and ordered partition contract
-/// against one provider metadata generation before any file can be excluded.
+/// against one connector metadata generation before any file can be excluded.
 pub(crate) fn validate_mv_target_partition_selection(
     metadata: &TableMetadata,
     selection: &ConnectorMvTargetPartitionSelection,
@@ -3650,6 +3616,41 @@ pub(crate) fn validate_mv_target_partition_selection(
         }
     }
     Ok(())
+}
+
+// OPTIMIZE pins files at the base snapshot but reads them through the schema
+// of the planned rewrite. Metadata-only evolution can leave the snapshot on
+// an older schema, and a later lookup can already see a newer one.
+fn rewrite_file_set_handle(
+    name: &SchemaTableName,
+    metadata: &TableMetadata,
+    pinned: &ConnectorPinnedFileSet,
+) -> Result<IcebergTableHandle, ConnectorError> {
+    if pinned.object_id().as_bytes().as_ref() != metadata.uuid().to_string().as_bytes() {
+        return Err(invalid("Iceberg rewrite names a different table object"));
+    }
+    let snapshot_id = pinned.version_ordinal();
+    if metadata.snapshot_by_id(snapshot_id).is_none() {
+        return Err(corrupt(format!(
+            "iceberg relation {}.{} no longer holds snapshot {snapshot_id}, which a pinned read was frozen at",
+            name.schema_name(),
+            name.table_name()
+        )));
+    }
+    let schema = metadata.schema_by_id(pinned.schema_id()).ok_or_else(|| {
+        corrupt(format!(
+            "Iceberg rewrite schema {} is no longer present",
+            pinned.schema_id()
+        ))
+    })?;
+    let files = IcebergPinnedDataFileSet::for_data_rewrite(pinned.files())?;
+    pinned_table_handle_with_schema(
+        name,
+        metadata,
+        Some(snapshot_id),
+        schema.clone(),
+        Some(files),
+    )
 }
 
 fn validate_mv_target_pin(
@@ -3964,7 +3965,7 @@ pub(crate) fn projection_schema_for_pinned_snapshot(
     )
 }
 
-fn pinned_table_handle_with_schema(
+pub(crate) fn pinned_table_handle_with_schema(
     name: &SchemaTableName,
     metadata: &TableMetadata,
     snapshot_id: Option<i64>,
@@ -3978,6 +3979,12 @@ fn pinned_table_handle_with_schema(
         snapshot_id,
         schema.clone(),
         pinned_data_files,
+        || {
+            Ok(crate::scalar_integer_domain::project_domains(
+                &schema,
+                &crate::scalar_integer_domain::metadata_declarations(metadata)?,
+            ))
+        },
         || {
             snapshot_id
                 .map(|id| crate::read_snapshot::mint_read_domain(metadata, id, &schema))
@@ -3993,6 +4000,7 @@ fn pinned_table_handle_with_schema_and_domain(
     snapshot_id: Option<i64>,
     schema: SchemaRef,
     pinned_data_files: Option<IcebergPinnedDataFileSet>,
+    integer_domains: impl FnOnce() -> Result<ScalarIntegerDomains, ConnectorError>,
     read_domain: impl FnOnce()
         -> Result<Option<Arc<crate::delete_semantics::ReadDomain>>, ConnectorError>,
 ) -> Result<IcebergTableHandle, ConnectorError> {
@@ -4015,8 +4023,7 @@ fn pinned_table_handle_with_schema_and_domain(
     let table_schema_json = serde_json::to_string(schema.as_ref())
         .map_err(|error| corrupt(format!("iceberg table schema cannot be encoded: {error}")))?;
 
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let domains = integer_domains()?;
     let read_domain = read_domain()?;
     let mutation_partition_type = crate::metadata::mutation_metadata_schema(metadata, &schema)?
         .map(|mutation| serde_json::to_string(mutation.partition_type()))
@@ -4045,16 +4052,7 @@ fn pinned_table_handle_with_schema_and_domain(
         crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
     )?
     .with_mutation_partition_type(mutation_partition_type)?
-    .with_scalar_integer_domains(crate::scalar_integer_domain::of_schema(
-        &schema,
-        &document.integers,
-    )?)?
-    .with_nominal_declarations(
-        crate::schema_mapping::nominal_declaration::restrict_to_schema(
-            &schema,
-            &document.nominals,
-        )?,
-    )
+    .with_projected_domains(domains)
 }
 
 /// Freeze one worker-visible change-window relation handle.
@@ -4110,11 +4108,16 @@ fn pinned_change_window_handle_with_fallback(
     }
 
     let to_schema = compatible_change_window_endpoint_schema(metadata, window, fallback_schema_id)?;
-    change_window_handle_with_frozen_schema(name, metadata, window, to_schema).map(Some)
+    let domains = crate::scalar_integer_domain::project_domains(
+        &to_schema,
+        &crate::scalar_integer_domain::metadata_declarations(metadata)?,
+    );
+    change_window_handle_with_frozen_schema(name, metadata, window, to_schema, &domains, None)
+        .map(Some)
 }
 
-/// Preserve the endpoint schema and nominal-domain checks for an executable
-/// difference. Prepared windows already proved their exact parent history.
+/// Matching top-level IDs and types imply the same integer projection for both ends.
+/// Prepared windows already proved their exact parent history.
 fn compatible_change_window_endpoint_schema(
     metadata: &TableMetadata,
     window: ConnectorReadChangeWindow,
@@ -4133,16 +4136,6 @@ fn compatible_change_window_endpoint_schema(
         )));
     }
 
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
-    let domains = &document.integers;
-    let from_domains = crate::scalar_integer_domain::of_schema(&from_schema, domains)?;
-    let to_domains = crate::scalar_integer_domain::of_schema(&to_schema, domains)?;
-    if from_domains != to_domains {
-        return Err(unsupported(
-            "Iceberg change-window endpoints have different declared scalar integer domains",
-        ));
-    }
     Ok(to_schema)
 }
 
@@ -4154,12 +4147,11 @@ fn change_window_handle_with_frozen_schema(
     metadata: &TableMetadata,
     window: ConnectorReadChangeWindow,
     to_schema: SchemaRef,
+    to_domains: &ScalarIntegerDomains,
+    original_domains: Option<[Arc<crate::delete_semantics::ReadDomain>; 2]>,
 ) -> Result<IcebergChangeWindowHandle, ConnectorError> {
     let from = window.from_snapshot_id();
     let to = window.to_snapshot_id();
-    let document =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
-    let to_domains = crate::scalar_integer_domain::of_schema(&to_schema, &document.integers)?;
     let columns = change_window_columns(to_schema.as_ref(), row_lineage_enabled(metadata))?
         .into_iter()
         .map(|column| {
@@ -4184,6 +4176,13 @@ fn change_window_handle_with_frozen_schema(
         partition_spec_jsons.insert(spec.spec_id(), json);
     }
 
+    let [from_read_domain, to_read_domain] = match original_domains {
+        Some(pair) => pair,
+        None => [
+            crate::read_snapshot::mint_read_domain(metadata, from, &to_schema).map_err(corrupt)?,
+            crate::read_snapshot::mint_read_domain(metadata, to, &to_schema).map_err(corrupt)?,
+        ],
+    };
     IcebergChangeWindowHandle::try_new(IcebergChangeWindowHandleParams {
         schema_table_name: name.clone(),
         table_schema_json,
@@ -4191,20 +4190,12 @@ fn change_window_handle_with_frozen_schema(
         name_mapping_json: metadata.properties().get(NAME_MAPPING_PROPERTY).cloned(),
         from_snapshot_id_exclusive: from,
         to_snapshot_id_inclusive: to,
-        from_read_domain: crate::read_snapshot::mint_read_domain(metadata, from, &to_schema)
-            .map_err(corrupt)?,
-        to_read_domain: crate::read_snapshot::mint_read_domain(metadata, to, &to_schema)
-            .map_err(corrupt)?,
+        from_read_domain,
+        to_read_domain,
         partition_spec_jsons,
     })?
     .with_aggregate_state_owner(
         crate::document_storage::keyed::aggregate_state::read_storage_owner(metadata)?,
-    )?
-    .with_nominal_declarations(
-        crate::schema_mapping::nominal_declaration::restrict_to_schema(
-            &to_schema,
-            &document.nominals,
-        )?,
     )
 }
 
@@ -4221,15 +4212,37 @@ pub(crate) fn frozen_prepared_source_relations(
     metadata: &TableMetadata,
     selection: ConnectorReadSourceSelection,
     to_schema: SchemaRef,
-    fallback_schema_id: i32,
+    projection: SourceSchema,
     window_facts: Option<&novarocks_connector_api::connector::ConnectorChangeWindowFacts>,
+    original_domains: Option<[Arc<crate::delete_semantics::ReadDomain>; 2]>,
+    integer_domains: &ScalarIntegerDomains,
 ) -> Result<PreparedRelations, ConnectorError> {
     let to = selection.to_snapshot_id();
     let Some(facts) =
         window_facts.filter(|facts| facts.permits(ConnectorReadSourceProjection::Delta))
     else {
         return Ok(PreparedRelations {
-            to: pinned_table_handle_with_schema(name, metadata, Some(to), to_schema, None)?,
+            to: pinned_table_handle_with_schema_and_domain(
+                name,
+                metadata,
+                Some(to),
+                to_schema.clone(),
+                None,
+                || {
+                    Ok(crate::scalar_integer_domain::project_domains(
+                        &to_schema,
+                        integer_domains,
+                    ))
+                },
+                || {
+                    if let Some([_, domain]) = original_domains {
+                        return Ok(Some(domain));
+                    }
+                    crate::read_snapshot::mint_read_domain(metadata, to, &to_schema)
+                        .map(Some)
+                        .map_err(corrupt)
+                },
+            )?,
             from: None,
             delta: None,
         });
@@ -4252,21 +4265,39 @@ pub(crate) fn frozen_prepared_source_relations(
         ));
     }
     let permits_from = facts.permits(ConnectorReadSourceProjection::From);
-    if permits_from
-        && compatible_change_window_endpoint_schema(metadata, window, fallback_schema_id)?
-            != to_schema
-    {
-        return Err(corrupt(
-            "change-window endpoint schema differs from its frozen To observation",
-        ));
+    if permits_from {
+        let expected = match projection {
+            SourceSchema::Current => crate::change_planning::current_window_schema(
+                metadata,
+                window.from_snapshot_id(),
+                to,
+            )?,
+            SourceSchema::Snapshot(fallback) => {
+                compatible_change_window_endpoint_schema(metadata, window, fallback)?
+            }
+        };
+        if expected != to_schema {
+            return Err(corrupt(
+                "change-window endpoint schema differs from its frozen To observation",
+            ));
+        }
     }
-    let delta = change_window_handle_with_frozen_schema(name, metadata, window, to_schema.clone())?;
+    let domains = crate::scalar_integer_domain::project_domains(&to_schema, integer_domains);
+    let delta = change_window_handle_with_frozen_schema(
+        name,
+        metadata,
+        window,
+        to_schema.clone(),
+        &domains,
+        original_domains,
+    )?;
     let to = pinned_table_handle_with_schema_and_domain(
         name,
         metadata,
         Some(to),
         to_schema.clone(),
         None,
+        || Ok(domains.clone()),
         || Ok(Some(Arc::clone(delta.to_read_domain()))),
     )?;
     let from = if permits_from {
@@ -4276,6 +4307,7 @@ pub(crate) fn frozen_prepared_source_relations(
             Some(window.from_snapshot_id()),
             to_schema,
             None,
+            || Ok(domains),
             || Ok(Some(Arc::clone(delta.from_read_domain()))),
         )?)
     } else {
@@ -4360,7 +4392,7 @@ fn types_share_field_identities(previous: &Type, next: &Type) -> bool {
 /// Enumeration needs these to encode a data file's frozen partition values;
 /// the change-window handle itself carries no spec, so they are resolved from
 /// the same metadata the endpoints were pinned from.
-fn change_window_partition_types(
+pub(crate) fn change_window_partition_types(
     domain: &crate::delete_semantics::ReadDomain,
 ) -> Result<BTreeMap<i32, Type>, ConnectorError> {
     domain
@@ -4504,17 +4536,11 @@ use crate::read_model::IcebergDataFileMetadata as DataFileManifestFacts;
 async fn plan_pinned_snapshot(
     table: Table,
     domain: Arc<crate::delete_semantics::ReadDomain>,
-    control: Option<&ConnectorRequestContext>,
+    source: ObservationSource<'_>,
     prepared: Option<&PreparedReadManifestList>,
 ) -> Result<IcebergReadSnapshot, ConnectorError> {
-    let operation_control = control.map(|control| control as &dyn ConnectorOperationControl);
-    crate::read_snapshot::build_read_snapshot_with_prepared_list(
-        &table,
-        domain,
-        operation_control,
-        prepared,
-    )
-    .await
+    crate::read_snapshot::build_read_snapshot_with_prepared_list(&table, domain, source, prepared)
+        .await
 }
 
 /// The manifest-list entries of one pinned snapshot.
@@ -4546,15 +4572,6 @@ fn check_manifest_control(control: Option<&dyn ConnectorOperationControl>) -> Re
     Ok(())
 }
 
-/// Reconstruct the file-local dynamic-filter domain from one pinned manifest
-/// entry.  Manifest metrics are keyed by Iceberg field ID, while the read
-/// stack is keyed by frozen column handles; binding through the current schema
-/// is what makes a rename or a reordered schema unable to retarget a bound.
-///
-/// An absent, unsupported, or non-total metric is deliberately omitted.  That
-/// widens the domain to `ALL` and keeps the file.  In contrast, mutually
-/// impossible metrics are corruption: accepting them as a pruning proof could
-/// silently discard rows, so the query must fail rather than guess.
 /// Narrow logical declarations constrain every supplied physical INT fact,
 /// including facts used to discard a file before any rows are materialized.
 fn validate_scalar_integer_manifest_facts(
@@ -4600,940 +4617,12 @@ fn validate_scalar_integer_manifest_facts(
     Ok(())
 }
 
-fn manifest_statistics_domain(
-    schema: &Schema,
-    partition_spec: Option<&PartitionSpec>,
-    read_file: &IcebergReadFile,
-    facts: &DataFileManifestFacts,
-    dynamic_filter_columns: &BTreeSet<IcebergColumnHandle>,
-) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
-    let mut domains = BTreeMap::new();
-    for column in dynamic_filter_columns {
-        // Manifest metrics and partition constants describe whole top-level
-        // fields.  A nested path has no independently addressable metric.
-        if !column.is_base_column() {
-            continue;
-        }
-        let Some(field) = schema.field_by_id(column.base_field_id()) else {
-            continue;
-        };
-        let Type::Primitive(primitive) = field.field_type.as_ref() else {
-            continue;
-        };
-        let Some(value_type) = connector_value_type(primitive) else {
-            continue;
-        };
-
-        let metric_domain = manifest_metric_domain(
-            column.base_field_id(),
-            primitive,
-            value_type,
-            read_file.record_count,
-            facts,
-        )?;
-        let partition_domain = identity_partition_domain(
-            column.base_field_id(),
-            primitive,
-            value_type,
-            partition_spec,
-            read_file.partition_values.as_ref(),
-        )?;
-        let domain = match (metric_domain, partition_domain) {
-            (Some(metrics), Some(partition)) => {
-                let intersection = metrics.intersect(&partition)?;
-                if intersection.is_none() {
-                    return Err(corrupt(format!(
-                        "iceberg data file {} has contradictory metric and identity-partition facts for field id {}",
-                        read_file.path,
-                        column.base_field_id()
-                    )));
-                }
-                intersection
-            }
-            (Some(domain), None) | (None, Some(domain)) => domain,
-            (None, None) => Domain::all(value_type),
-        };
-        let domain = match column.scalar_integer_domain() {
-            Some(declaration) => declaration.domain(&domain)?,
-            None => domain,
-        };
-        if !domain.is_all() {
-            domains.insert(column.clone(), domain);
-        }
-    }
-    TupleDomain::with_column_domains(domains)
-}
-
-/// A domain from a data-file metric. `None` means the metric cannot safely
-/// prove anything and must be treated as `ALL` by the caller.
-fn manifest_metric_domain(
-    field_id: i32,
-    primitive: &PrimitiveType,
-    value_type: ConnectorValueType,
-    file_record_count: Option<i64>,
-    facts: &DataFileManifestFacts,
-) -> Result<Option<Domain>, ConnectorError> {
-    let value_count = facts.value_counts.get(&field_id).copied();
-    let null_count = facts.null_value_counts.get(&field_id).copied().unwrap_or(0);
-    let nan_count = facts.nan_value_counts.get(&field_id).copied().unwrap_or(0);
-
-    if let Some(record_count) = file_record_count {
-        let record_count = u64::try_from(record_count).map_err(|_| {
-            corrupt("iceberg data file record count is negative while decoding manifest metrics")
-        })?;
-        if value_count.is_some_and(|count| count > record_count) {
-            return Err(corrupt(format!(
-                "iceberg manifest value count for field id {field_id} exceeds the data-file record count"
-            )));
-        }
-    }
-    if let Some(value_count) = value_count
-        && (null_count > value_count
-            || nan_count > value_count
-            || null_count + nan_count > value_count)
-    {
-        return Err(corrupt(format!(
-            "iceberg manifest null or NaN count for field id {field_id} exceeds its value count"
-        )));
-    }
-
-    // A complete null count is a stronger proof than bounds, including the
-    // all-null case where writers correctly omit both bounds.
-    if value_count.is_some_and(|count| count == null_count) {
-        return Ok(Some(Domain::only_null(value_type)));
-    }
-    // NaN deliberately has no position in ConnectorValue ordering.  A metric
-    // carrying it can still be read, but cannot be used to eliminate a file.
-    if nan_count > 0 {
-        return Ok(None);
-    }
-
-    let (Some(lower), Some(upper)) = (
-        facts.lower_bounds.get(&field_id),
-        facts.upper_bounds.get(&field_id),
-    ) else {
-        return Ok(None);
-    };
-    let (Some(lower), Some(upper)) = (
-        datum_as_connector_value(lower, primitive),
-        datum_as_connector_value(upper, primitive),
-    ) else {
-        return Ok(None);
-    };
-    let Some(ordering) = lower.try_compare_same_type(&upper) else {
-        return Ok(None);
-    };
-    if ordering.is_gt() {
-        return Err(corrupt(format!(
-            "iceberg manifest lower bound is above upper bound for field id {field_id}"
-        )));
-    }
-    // Boolean only admits an equality range. A false-to-true metric is sound
-    // but not expressible in the shared algebra, so it remains fail-open.
-    if !value_type.is_orderable() && ordering.is_ne() {
-        return Ok(None);
-    }
-    let range = Range::try_new(value_type, Bound::Inclusive(lower), Bound::Inclusive(upper))
-        .map_err(|error| {
-            corrupt(format!(
-                "iceberg manifest bounds for field id {field_id} cannot form a typed range: {error}"
-            ))
-        })?;
-    Ok(Some(Domain::new(
-        ValueSet::of_ranges(value_type, vec![range])?,
-        // A missing value count cannot prove that nulls are absent.
-        value_count.is_none_or(|_| null_count > 0),
-    )))
-}
-
-/// A singleton domain from an identity partition value.  As with manifest
-/// metrics, a missing or unsupported value is not an error: it simply cannot
-/// prune this file.
-fn identity_partition_domain(
-    field_id: i32,
-    primitive: &PrimitiveType,
-    value_type: ConnectorValueType,
-    partition_spec: Option<&PartitionSpec>,
-    partition_values: Option<&Struct>,
-) -> Result<Option<Domain>, ConnectorError> {
-    let (Some(spec), Some(values)) = (partition_spec, partition_values) else {
-        return Ok(None);
-    };
-    let Some((index, _)) =
-        spec.fields().iter().enumerate().find(|(_, field)| {
-            field.source_id == field_id && field.transform == Transform::Identity
-        })
-    else {
-        return Ok(None);
-    };
-    let Some(value) = values.fields().get(index) else {
-        return Ok(None);
-    };
-    let Some(value) = value.as_ref() else {
-        return Ok(Some(Domain::only_null(value_type)));
-    };
-    let Literal::Primitive(value) = value else {
-        return Ok(None);
-    };
-    let Some(value) = primitive_literal_as_connector_value(value, primitive) else {
-        return Ok(None);
-    };
-    Ok(Some(Domain::single_value(value)?))
-}
-
-fn connector_value_type(primitive: &PrimitiveType) -> Option<ConnectorValueType> {
-    Some(match primitive {
-        PrimitiveType::Boolean => ConnectorValueType::Boolean,
-        PrimitiveType::Int => ConnectorValueType::Integer,
-        PrimitiveType::Long => ConnectorValueType::BigInt,
-        PrimitiveType::Float => ConnectorValueType::Real,
-        PrimitiveType::Double => ConnectorValueType::Double,
-        PrimitiveType::Decimal { precision, scale }
-            if *precision <= 38 && *scale <= *precision && *scale <= u32::from(i8::MAX as u8) =>
-        {
-            ConnectorValueType::Decimal {
-                precision: u8::try_from(*precision).ok()?,
-                scale: i8::try_from(*scale).ok()?,
-            }
-        }
-        PrimitiveType::Date => ConnectorValueType::Date,
-        PrimitiveType::Time => ConnectorValueType::TimeMicros,
-        PrimitiveType::Timestamp => ConnectorValueType::TimestampMicros,
-        PrimitiveType::Timestamptz => ConnectorValueType::TimestampTzMicros,
-        PrimitiveType::TimestampNs => ConnectorValueType::TimestampNanos,
-        PrimitiveType::TimestamptzNs => ConnectorValueType::TimestampTzNanos,
-        PrimitiveType::String => ConnectorValueType::Varchar,
-        PrimitiveType::Uuid => ConnectorValueType::Uuid,
-        PrimitiveType::Fixed(length) if *length <= u64::from(u32::MAX) => {
-            ConnectorValueType::Fixed {
-                length: u32::try_from(*length).ok()?,
-            }
-        }
-        PrimitiveType::Binary => ConnectorValueType::Varbinary,
-        PrimitiveType::Decimal { .. } | PrimitiveType::Fixed(_) => {
-            return None;
-        }
-    })
-}
-
-/// Decode a metric under the current schema type, rather than trusting the
-/// historical type that happened to be attached while its manifest was read.
-/// This makes legal Iceberg type promotion explicit and rejects a metric that
-/// cannot be interpreted under the scan's frozen schema.
-fn datum_as_connector_value(datum: &Datum, primitive: &PrimitiveType) -> Option<ConnectorValue> {
-    let bytes = datum.to_bytes().ok()?;
-    let decoded = Datum::try_from_bytes(bytes.as_ref(), primitive.clone()).ok()?;
-    primitive_literal_as_connector_value(decoded.literal(), primitive)
-}
-
-fn primitive_literal_as_connector_value(
-    literal: &PrimitiveLiteral,
-    primitive: &PrimitiveType,
-) -> Option<ConnectorValue> {
-    match (primitive, literal) {
-        (PrimitiveType::Boolean, PrimitiveLiteral::Boolean(value)) => {
-            Some(ConnectorValue::Boolean(*value))
-        }
-        (PrimitiveType::Int, PrimitiveLiteral::Int(value)) => Some(ConnectorValue::Integer(*value)),
-        (PrimitiveType::Long, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::BigInt(*value))
-        }
-        (PrimitiveType::Float, PrimitiveLiteral::Float(value)) if !value.is_nan() => {
-            Some(ConnectorValue::Real(value.0))
-        }
-        (PrimitiveType::Double, PrimitiveLiteral::Double(value)) if !value.is_nan() => {
-            Some(ConnectorValue::Double(value.0))
-        }
-        (PrimitiveType::Decimal { precision, scale }, PrimitiveLiteral::Int128(value)) => {
-            ConnectorValue::try_decimal(
-                *value,
-                u8::try_from(*precision).ok()?,
-                i8::try_from(*scale).ok()?,
-            )
-            .ok()
-        }
-        (PrimitiveType::Date, PrimitiveLiteral::Int(value)) => Some(ConnectorValue::Date(*value)),
-        (PrimitiveType::Time, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimeMicros(*value))
-        }
-        (PrimitiveType::Timestamp, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampMicros(*value))
-        }
-        (PrimitiveType::Timestamptz, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampTzMicros(*value))
-        }
-        (PrimitiveType::TimestampNs, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampNanos(*value))
-        }
-        (PrimitiveType::TimestamptzNs, PrimitiveLiteral::Long(value)) => {
-            Some(ConnectorValue::TimestampTzNanos(*value))
-        }
-        (PrimitiveType::String, PrimitiveLiteral::String(value)) => {
-            Some(ConnectorValue::Varchar(value.clone().into()))
-        }
-        (PrimitiveType::Uuid, PrimitiveLiteral::UInt128(value)) => {
-            Some(ConnectorValue::Uuid(value.to_be_bytes()))
-        }
-        (PrimitiveType::Fixed(expected), PrimitiveLiteral::Binary(value))
-            if usize::try_from(*expected).ok() == Some(value.len()) =>
-        {
-            Some(ConnectorValue::Fixed(value.clone().into()))
-        }
-        (PrimitiveType::Binary, PrimitiveLiteral::Binary(value)) => {
-            Some(ConnectorValue::Varbinary(value.clone().into()))
-        }
-        _ => None,
-    }
-}
-
-// ---------------------------------------------------------------------------
-// Static file pruning
-// ---------------------------------------------------------------------------
-
-/// The manifest-only view `file_pruning` judges.
-///
-/// Only the facts pruning reads are filled in: identity partition values and
-/// column statistics. Everything else stays absent so no consumer can mistake
-/// this for a planning record.
-fn pruning_view(
-    handle: &IcebergTableHandle,
-    schema: &Schema,
-    read_file: &IcebergReadFile,
-) -> Result<IcebergDataFileInfo, ConnectorError> {
-    let partition_values = match (
-        read_file.partition_spec_id,
-        read_file.partition_values.as_ref(),
-    ) {
-        (Some(spec_id), Some(values)) => {
-            let spec = handle.parse_partition_spec(spec_id)?;
-            let mut decoded = Vec::with_capacity(spec.fields().len());
-            for (index, field) in spec.fields().iter().enumerate() {
-                let source_column = schema
-                    .field_by_id(field.source_id)
-                    .map(|source| source.name.clone())
-                    .unwrap_or_else(|| format!("#{}", field.source_id));
-                decoded.push(IcebergPartitionFieldValue {
-                    source_field_id: Some(field.source_id),
-                    source_column,
-                    field_name: field.name.clone(),
-                    transform: partition_transform_name(&field.transform),
-                    value: values
-                        .fields()
-                        .get(index)
-                        .and_then(|literal| literal.as_ref())
-                        .and_then(partition_value_of),
-                });
-            }
-            decoded
-        }
-        // Without both a spec and its values, identity-partition pruning cannot
-        // judge anything; statistics pruning still applies.
-        _ => Vec::new(),
-    };
-
-    Ok(IcebergDataFileInfo {
-        path: read_file.path.clone(),
-        size: read_file.size,
-        row_count: read_file.record_count,
-        column_stats: read_file.column_stats.clone(),
-        partition_spec_id: read_file.partition_spec_id,
-        partition_key: read_file.partition_key.clone(),
-        partition_values,
-        // Nothing below is read by pruning. Each stays absent so this value
-        // cannot be mistaken for a planning record of the file.
-        first_row_id: None,
-        data_sequence_number: None,
-        ivm_change_op: None,
-        included_positions: None,
-        delete_files: Vec::new(),
-        manifest_path: None,
-    })
-}
-
-fn partition_transform_name(transform: &crate::iceberg::spec::Transform) -> String {
-    match transform {
-        crate::iceberg::spec::Transform::Identity => "identity".to_string(),
-        other => format!("{other:?}").to_ascii_lowercase(),
-    }
-}
-
-fn partition_value_of(literal: &Literal) -> Option<IcebergPartitionValue> {
-    let Literal::Primitive(value) = literal else {
-        return None;
-    };
-    match value {
-        PrimitiveLiteral::Boolean(value) => Some(IcebergPartitionValue::Boolean(*value)),
-        PrimitiveLiteral::Int(value) => Some(IcebergPartitionValue::Int32(*value)),
-        PrimitiveLiteral::Long(value) => Some(IcebergPartitionValue::Int64(*value)),
-        PrimitiveLiteral::Float(value) => Some(IcebergPartitionValue::Float(value.0)),
-        PrimitiveLiteral::Double(value) => Some(IcebergPartitionValue::Double(value.0)),
-        PrimitiveLiteral::String(value) => Some(IcebergPartitionValue::String(value.clone())),
-        PrimitiveLiteral::Binary(value) => Some(IcebergPartitionValue::Binary(value.clone())),
-        // A decimal, a sentinel, or an unsigned 128-bit literal has no
-        // comparable projection here, and "cannot judge" must keep the file.
-        PrimitiveLiteral::Int128(_)
-        | PrimitiveLiteral::UInt128(_)
-        | PrimitiveLiteral::AboveMax
-        | PrimitiveLiteral::BelowMin => None,
-    }
-}
-
-/// Project a frozen predicate onto the physical predicates `file_pruning` reads.
-///
-/// Pruning must be sound, so every column this cannot express contributes
-/// nothing and the file is kept. Two conditions in particular bar a column:
-/// a nested or non-primitive column has no manifest statistics of its own, and
-/// a domain that admits NULL cannot be judged from bounds -- a NULL partition
-/// value would satisfy it while comparing as no value at all.
-fn physical_predicates(
-    predicate: &TupleDomain<IcebergColumnHandle>,
-    schema: &Schema,
-) -> Vec<IcebergPhysicalPredicate> {
-    let Some(domains) = predicate.domains() else {
-        return Vec::new();
-    };
-    let mut predicates = Vec::new();
-    for (column, domain) in domains {
-        if !column.is_base_column() || domain.null_allowed() {
-            continue;
-        }
-        let Some(field) = schema.field_by_id(column.base_field_id()) else {
-            continue;
-        };
-        if !matches!(field.field_type.as_ref(), Type::Primitive(_)) {
-            continue;
-        }
-        for physical_domain in physical_domains(domain) {
-            predicates.push(IcebergPhysicalPredicate {
-                field_id: column.base_field_id(),
-                column: field.name.clone(),
-                domain: physical_domain,
-            });
-        }
-    }
-    predicates
-}
-
-/// The conjunction of physical domains one column domain implies.
-fn physical_domains(domain: &Domain) -> Vec<IcebergPhysicalPredicateDomain> {
-    if let Some(values) = domain.values().discrete_values() {
-        let mut discrete = Vec::with_capacity(values.len());
-        for value in values {
-            let Some(value) = physical_value(value) else {
-                return Vec::new();
-            };
-            discrete.push(value);
-        }
-        if discrete.is_empty() {
-            return Vec::new();
-        }
-        return vec![IcebergPhysicalPredicateDomain::DiscreteSet { values: discrete }];
-    }
-
-    let ranges = domain.values().ranges();
-    // A union of two or more ranges is not a conjunction of bounds, so nothing
-    // sound can be emitted from it without widening it into something weaker.
-    let [range] = ranges else {
-        return Vec::new();
-    };
-    let mut result = Vec::with_capacity(2);
-    for (bound, inclusive_op, exclusive_op) in [
-        (
-            range.low(),
-            IcebergPhysicalPredicateOp::Ge,
-            IcebergPhysicalPredicateOp::Gt,
-        ),
-        (
-            range.high(),
-            IcebergPhysicalPredicateOp::Le,
-            IcebergPhysicalPredicateOp::Lt,
-        ),
-    ] {
-        let (op, value) = match bound {
-            Bound::Unbounded => continue,
-            Bound::Inclusive(value) => (inclusive_op, value),
-            Bound::Exclusive(value) => (exclusive_op, value),
-        };
-        let Some(value) = physical_value(value) else {
-            continue;
-        };
-        result.push(IcebergPhysicalPredicateDomain::Range { op, value });
-    }
-    result
-}
-
-/// Project one typed value onto the literal domain manifest pruning compares in.
-///
-/// ADR-0018 limits that domain to boolean, int32, int64 and date; every other
-/// type is "cannot judge", which keeps the file.
-fn physical_value(value: &ConnectorValue) -> Option<IcebergPhysicalPredicateValue> {
-    match value {
-        ConnectorValue::Boolean(value) => Some(IcebergPhysicalPredicateValue::Boolean(*value)),
-        ConnectorValue::Integer(value) => Some(IcebergPhysicalPredicateValue::Int32(*value)),
-        ConnectorValue::BigInt(value) => Some(IcebergPhysicalPredicateValue::Int64(*value)),
-        ConnectorValue::Date(value) => Some(IcebergPhysicalPredicateValue::Date32(*value)),
-        ConnectorValue::TinyInt(value) => {
-            Some(IcebergPhysicalPredicateValue::Int32(i32::from(*value)))
-        }
-        ConnectorValue::SmallInt(value) => {
-            Some(IcebergPhysicalPredicateValue::Int32(i32::from(*value)))
-        }
-        ConnectorValue::TimeMicros(value)
-        | ConnectorValue::TimestampMicros(value)
-        | ConnectorValue::TimestampTzMicros(value)
-        | ConnectorValue::TimestampNanos(value)
-        | ConnectorValue::TimestampTzNanos(value) => {
-            Some(IcebergPhysicalPredicateValue::Temporal(*value))
-        }
-        ConnectorValue::Real(_)
-        | ConnectorValue::Double(_)
-        | ConnectorValue::Decimal { .. }
-        | ConnectorValue::TimestampMillis(_)
-        | ConnectorValue::Temporal { .. }
-        | ConnectorValue::Varchar(_)
-        | ConnectorValue::Varbinary(_)
-        | ConnectorValue::Uuid(_)
-        | ConnectorValue::Fixed(_) => None,
-    }
-}
-
 fn not_found(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::NotFound, message)
 }
 
 fn unavailable(message: impl Into<String>) -> ConnectorError {
     ConnectorError::new(ConnectorErrorKind::Unavailable, message)
-}
-
-#[cfg(test)]
-mod mv_target_selection_tests {
-    use super::*;
-    use bytes::Bytes;
-
-    fn fixture() -> (
-        TableMetadata,
-        ConnectorMvTargetPartitionSelection,
-        IcebergReadSnapshot,
-    ) {
-        let schema = Arc::new(
-            Schema::builder()
-                .with_fields(vec![Arc::new(NestedField::required(
-                    1,
-                    "region",
-                    Type::Primitive(PrimitiveType::String),
-                ))])
-                .build()
-                .expect("schema"),
-        );
-        let spec = PartitionSpec::builder(schema.clone())
-            .with_spec_id(7)
-            .add_partition_field("region", "region_part", Transform::Identity)
-            .expect("partition field")
-            .build()
-            .expect("partition spec");
-        let builder = crate::iceberg::spec::TableMetadataBuilder::new(
-            schema.as_ref().clone(),
-            spec,
-            crate::iceberg::spec::SortOrder::unsorted_order(),
-            "file:///mv-target-selection".to_string(),
-            FormatVersion::V2,
-            HashMap::new(),
-        )
-        .expect("metadata builder");
-        let snapshot = crate::iceberg::spec::Snapshot::builder()
-            .with_snapshot_id(41)
-            .with_parent_snapshot_id(None)
-            .with_sequence_number(1)
-            .with_timestamp_ms(1_700_000_000_000)
-            .with_manifest_list("file:///mv-target-selection/metadata/snap-41.avro".to_string())
-            .with_summary(crate::iceberg::spec::Summary {
-                operation: crate::iceberg::spec::Operation::Append,
-                additional_properties: HashMap::new(),
-            })
-            .build();
-        let metadata = builder
-            .add_snapshot(snapshot)
-            .expect("snapshot")
-            .build()
-            .expect("metadata")
-            .metadata;
-        let spec = metadata
-            .partition_spec_by_id(metadata.default_partition_spec_id())
-            .expect("default spec");
-        let field = &spec.fields()[0];
-        let selection = ConnectorMvTargetPartitionSelection::try_new(
-            novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from(
-                metadata.uuid().to_string(),
-            ))
-            .expect("object id"),
-            crate::storage_inspector::exact_partition_spec_version(spec.spec_id()),
-            vec![
-                novarocks_connector_api::connector::MvExactPartitionField::try_new(
-                    Bytes::copy_from_slice(&field.field_id.to_be_bytes()),
-                    Bytes::copy_from_slice(&field.source_id.to_be_bytes()),
-                    MvExactPartitionTransform::Identity,
-                )
-                .expect("field"),
-            ],
-            vec![vec![ConnectorMvPartitionValue::String(Arc::from("emea"))]],
-            41,
-        )
-        .expect("selection");
-        let domain = crate::read_snapshot::mint_read_domain(&metadata, 41, &schema).unwrap();
-        let index = crate::delete_semantics::DeleteCandidateIndex::try_new(
-            domain,
-            crate::delete_semantics::DeleteObservation::from_manifests([]).unwrap(),
-        )
-        .unwrap();
-        let file = |path: &str, value: Option<Literal>, spec_id: i32| {
-            let values = Struct::from_iter([value]);
-            let data = crate::delete_semantics::DataFileFact::try_new(
-                path,
-                crate::delete_semantics::DataSequenceNumber::try_new(1).unwrap(),
-                crate::delete_semantics::TypedPartition::bind(spec, &schema, &values).unwrap(),
-                1,
-                crate::delete_semantics::FileMetrics::default(),
-            )
-            .unwrap();
-            IcebergReadFile {
-                path: path.to_string(),
-                size: 1,
-                record_count: Some(1),
-                column_stats: None,
-                partition_spec_id: Some(spec_id),
-                partition_key: None,
-                partition_values: Some(values),
-                manifest_path: None,
-                first_row_id: None,
-                data_sequence_number: Some(1),
-                manifest: Arc::new(DataFileManifestFacts {
-                    file_format: DataFileFormat::Parquet,
-                    split_offsets: Vec::new(),
-                    key_metadata: Vec::new(),
-                    value_counts: HashMap::new(),
-                    null_value_counts: HashMap::new(),
-                    nan_value_counts: HashMap::new(),
-                    lower_bounds: HashMap::new(),
-                    upper_bounds: HashMap::new(),
-                }),
-                deletes: index
-                    .for_data(&data)
-                    .unwrap()
-                    .load_view(crate::delete_semantics::StatisticsPolicy::Disabled),
-            }
-        };
-        let snapshot = IcebergReadSnapshot {
-            snapshot_id: Some(41),
-            files: vec![
-                file(
-                    "file:///emea.parquet",
-                    Some(Literal::string("emea")),
-                    spec.spec_id(),
-                ),
-                file(
-                    "file:///apac.parquet",
-                    Some(Literal::string("apac")),
-                    spec.spec_id(),
-                ),
-            ],
-        };
-        (metadata, selection, snapshot)
-    }
-
-    #[test]
-    fn same_observation_delete_explain_resolves_branch_instead_of_current() {
-        use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
-
-        let (metadata, _, _) = fixture();
-        let metadata = metadata
-            .into_builder(None)
-            .upgrade_format_version(FormatVersion::V3)
-            .unwrap()
-            .set_ref(
-                "dev",
-                SnapshotReference::new(41, SnapshotRetention::branch(None, None, None)),
-            )
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata;
-        assert_eq!(metadata.current_snapshot_id(), None);
-        let (snapshot_id, schema) = super::read_only_delete_ref(&metadata, "dev").unwrap();
-        assert_eq!(snapshot_id, Some(41));
-        assert_eq!(schema.schema_id(), metadata.current_schema_id());
-        assert!(super::read_only_delete_ref(&metadata, "missing").is_err());
-    }
-
-    #[test]
-    fn exact_target_partition_selection_pins_only_matching_files() {
-        let (metadata, selection, snapshot) = fixture();
-        validate_mv_target_partition_selection(&metadata, &selection).expect("exact target");
-        let pinned = select_mv_target_files(&metadata, &snapshot, &selection).expect("pinned");
-        assert_eq!(pinned.len(), 1);
-        assert!(pinned.contains("file:///emea.parquet"));
-        assert!(!pinned.contains("file:///apac.parquet"));
-    }
-
-    #[test]
-    fn partition_replacement_source_slice_prunes_complete_to_and_rejects_unaligned_spec() {
-        use crate::typed_read::exact_source_slice::IcebergExactSourcePartitionSlice;
-        use novarocks_connector_types::{
-            ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
-        };
-        use novarocks_connector_types::{
-            ConnectorExactSourcePartitionField, ConnectorExactSourcePartitionSlice,
-        };
-
-        let (_executor, _warehouse, boundary, _) =
-            super::prepared_source_relation_tests::inventory_fixture();
-        let (metadata, selection, snapshot) = fixture();
-        let context = ConnectorRequestContext::try_new(
-            std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1024,
-            16 * 1024,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .unwrap();
-        let predicate = |transform| {
-            ConnectorExactSourcePartitionSlice::try_new(
-                vec![ConnectorExactSourcePartitionField {
-                    source_field_id: selection.partition_fields()[0]
-                        .source_target_field_id()
-                        .clone(),
-                    transform,
-                }],
-                vec![vec![ConnectorChangePartitionValue::String("emea".into())]].into(),
-            )
-            .unwrap()
-        };
-        let exact = IcebergExactSourcePartitionSlice::prove(
-            predicate(ConnectorChangePartitionTransform::Identity),
-            &metadata,
-            &snapshot.files,
-            &context,
-        )
-        .unwrap();
-        assert_eq!(exact.volume().record_count, 1);
-        assert_eq!(exact.volume().file_size_in_bytes, 1);
-        let schema = projection_schema_for_pinned_snapshot(&metadata, 41).unwrap();
-        let name = SchemaTableName::try_new("db", "source").unwrap();
-        let handle = pinned_table_handle_with_schema(&name, &metadata, Some(41), schema, None)
-            .unwrap()
-            .with_exact_source_slice(exact);
-        let planned = boundary
-            .planned_files_from_observation(
-                &handle,
-                41,
-                snapshot.files.clone(),
-                &Constraint::of_summary(TupleDomain::all()),
-                &BTreeSet::new(),
-                None,
-            )
-            .unwrap();
-        assert_eq!(planned.files.len(), 1);
-        assert_eq!(planned.files[0].read_file.path, "file:///emea.parquet");
-        let (basis, files) = planned.pruning.entries().next().unwrap();
-        assert_eq!(basis, SplitPruningBasis::PartitionSelection);
-        assert_eq!(files.file_count, 1);
-        let rejected = IcebergExactSourcePartitionSlice::prove(
-            predicate(ConnectorChangePartitionTransform::Bucket {
-                buckets: 16.try_into().unwrap(),
-            }),
-            &metadata,
-            &snapshot.files,
-            &context,
-        )
-        .unwrap_err();
-        assert_eq!(rejected.kind(), ConnectorErrorKind::Unsupported);
-    }
-
-    #[test]
-    fn planning_attributes_partition_selection_and_static_empty_to_their_exact_inventory() {
-        let (_executor, _warehouse, boundary, _) =
-            super::prepared_source_relation_tests::inventory_fixture();
-        let (metadata, selection, snapshot) = fixture();
-        let name = SchemaTableName::try_new("db", "target").unwrap();
-        let schema = projection_schema_for_pinned_snapshot(&metadata, 41).unwrap();
-        let pinned = select_mv_target_files(&metadata, &snapshot, &selection).unwrap();
-        let partitioned = pinned_table_handle_with_schema(
-            &name,
-            &metadata,
-            Some(41),
-            schema.clone(),
-            Some(pinned),
-        )
-        .unwrap()
-        .with_mv_partition_selection();
-        let planned = boundary
-            .planned_files_from_observation(
-                &partitioned,
-                41,
-                snapshot.files.clone(),
-                &Constraint::of_summary(TupleDomain::all()),
-                &BTreeSet::new(),
-                None,
-            )
-            .unwrap();
-        assert_eq!(planned.files.len(), 1);
-        assert_eq!(planned.files[0].read_file.path, "file:///emea.parquet");
-        let (basis, files) = planned.pruning.entries().next().unwrap();
-        assert_eq!(basis, SplitPruningBasis::PartitionSelection);
-        assert_eq!(files.file_count, 1);
-        assert_ne!(files.identity_digest, [0; 32]);
-
-        let full =
-            pinned_table_handle_with_schema(&name, &metadata, Some(41), schema, None).unwrap();
-        let planned = boundary
-            .planned_files_from_observation(
-                &full,
-                41,
-                snapshot.files,
-                &Constraint::of_summary(TupleDomain::none()),
-                &BTreeSet::new(),
-                None,
-            )
-            .unwrap();
-        assert!(planned.files.is_empty());
-        assert!(planned.pruning.complete_file_inventory());
-        let (basis, files) = planned.pruning.entries().next().unwrap();
-        assert_eq!(basis, SplitPruningBasis::UnsatisfiablePredicate);
-        assert_eq!(files.file_count, 2);
-        assert_ne!(files.identity_digest, [0; 32]);
-    }
-
-    #[test]
-    fn frozen_target_requires_exact_object_snapshot_and_empty_state() {
-        let (metadata, selection, _) = fixture();
-        assert_eq!(metadata.current_snapshot_id(), None);
-        validate_mv_target_pin(&metadata, selection.object_id(), None).unwrap();
-        validate_mv_target_pin(&metadata, selection.object_id(), Some(41)).unwrap();
-        let missing =
-            validate_mv_target_pin(&metadata, selection.object_id(), Some(42)).unwrap_err();
-        assert_eq!(missing.kind(), ConnectorErrorKind::NotFound);
-        assert!(
-            missing
-                .to_string()
-                .contains("not present in this refs observation")
-        );
-        let other = ConnectorTableObjectId::try_new(Bytes::from_static(b"other-object")).unwrap();
-        assert_eq!(
-            validate_mv_target_pin(&metadata, &other, Some(41))
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::InvalidRequest
-        );
-        let metadata = metadata
-            .into_builder(None)
-            .set_ref(
-                "main",
-                crate::iceberg::spec::SnapshotReference::new(
-                    41,
-                    crate::iceberg::spec::SnapshotRetention::branch(None, None, None),
-                ),
-            )
-            .unwrap()
-            .build()
-            .unwrap()
-            .metadata;
-        assert_eq!(metadata.current_snapshot_id(), Some(41));
-        assert_eq!(
-            validate_mv_target_pin(&metadata, selection.object_id(), None)
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::InvalidRequest
-        );
-        validate_mv_target_pin(&metadata, selection.object_id(), Some(41)).unwrap();
-    }
-
-    #[test]
-    fn target_partition_selection_rejects_different_object_spec_or_field() {
-        let (metadata, selection, _) = fixture();
-        let make = |object_id, spec_version, fields| {
-            ConnectorMvTargetPartitionSelection::try_new(
-                object_id,
-                spec_version,
-                fields,
-                selection.keys().to_vec(),
-                selection.snapshot_id(),
-            )
-            .expect("selection shape")
-        };
-        let other_object = make(
-            novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from_static(
-                b"different-object",
-            ))
-            .expect("other object"),
-            selection.partition_spec_version().clone(),
-            selection.partition_fields().to_vec(),
-        );
-        assert!(validate_mv_target_partition_selection(&metadata, &other_object).is_err());
-
-        let other_spec = make(
-            selection.object_id().clone(),
-            Bytes::copy_from_slice(&999_i32.to_le_bytes()),
-            selection.partition_fields().to_vec(),
-        );
-        assert!(validate_mv_target_partition_selection(&metadata, &other_spec).is_err());
-
-        let other_field = make(
-            selection.object_id().clone(),
-            selection.partition_spec_version().clone(),
-            vec![
-                novarocks_connector_api::connector::MvExactPartitionField::try_new(
-                    Bytes::copy_from_slice(&999_i32.to_be_bytes()),
-                    selection.partition_fields()[0]
-                        .source_target_field_id()
-                        .clone(),
-                    MvExactPartitionTransform::Identity,
-                )
-                .expect("other field"),
-            ],
-        );
-        assert!(validate_mv_target_partition_selection(&metadata, &other_field).is_err());
-    }
-
-    #[test]
-    fn empty_known_target_partition_selection_pins_no_files() {
-        let (metadata, selection, snapshot) = fixture();
-        let empty = ConnectorMvTargetPartitionSelection::try_new(
-            selection.object_id().clone(),
-            selection.partition_spec_version().clone(),
-            selection.partition_fields().to_vec(),
-            Vec::new(),
-            selection.snapshot_id(),
-        )
-        .expect("empty selection");
-        let pinned = select_mv_target_files(&metadata, &snapshot, &empty).expect("pinned empty");
-        assert!(pinned.is_empty());
-    }
-
-    #[test]
-    fn target_partition_selection_abandons_oversized_file_set() {
-        let (metadata, selection, mut snapshot) = fixture();
-        let seed = snapshot.files.remove(0);
-        snapshot.files = (0..=crate::typed_read::table_handle::MAX_PINNED_DATA_FILES)
-            .map(|ordinal| {
-                let mut file = seed.clone();
-                file.path = format!("file:///emea-{ordinal}.parquet");
-                file
-            })
-            .collect();
-        assert!(select_mv_target_files(&metadata, &snapshot, &selection).is_none());
-    }
-
-    #[test]
-    fn historical_or_uncomparable_file_abandons_entire_target_selection() {
-        let (metadata, selection, mut snapshot) = fixture();
-        snapshot.files[1].partition_spec_id = Some(metadata.default_partition_spec_id() - 1);
-        assert!(select_mv_target_files(&metadata, &snapshot, &selection).is_none());
-
-        snapshot.files[1].partition_spec_id = Some(metadata.default_partition_spec_id());
-        snapshot.files[1].partition_values = Some(Struct::from_iter([Some(Literal::Primitive(
-            PrimitiveLiteral::Binary(vec![1, 2, 3]),
-        ))]));
-        assert!(select_mv_target_files(&metadata, &snapshot, &selection).is_none());
-    }
 }
 
 #[cfg(test)]
@@ -5639,9 +4728,7 @@ mod public_read_schema_tests {
 
     use novarocks_connector_api::connector::read_stack::ConnectorReadMetadata;
     use novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
@@ -5666,7 +4753,7 @@ mod public_read_schema_tests {
         columns: &[IcebergColumnHandle],
     ) -> Result<
         ConnectorReadPublicSchema,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let columns: Vec<_> = columns.iter().collect();
         with_creation(|creation| {
@@ -5698,14 +4785,13 @@ mod public_read_schema_tests {
             )
             .expect("metadata context"),
         );
-        let catalog_id = ConnectorInstanceId::parse("ice").expect("catalog ID");
+        let catalog_id = CatalogName::parse("ice").expect("catalog ID");
         Arc::new(IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).expect("provider ID"),
-                instance_id: catalog_id.clone(),
-            },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse(crate::CONNECTOR_NAME).expect("connector name"),
+            ),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             HiveTransactionHandle::new(true, [2; 16]),
             metadata_context,
         ))
@@ -5718,9 +4804,9 @@ mod public_read_schema_tests {
     }
 
     /// What the installed metadata publishes through the type-erased boundary
-    /// is exactly the provider author's schema for the same frozen read.
+    /// is exactly the connector author's schema for the same frozen read.
     #[test]
-    fn installed_read_metadata_publishes_the_provider_authored_schema() {
+    fn installed_read_metadata_publishes_the_connector_authored_schema() {
         let runtime = tokio::runtime::Runtime::new().expect("runtime");
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let adapter = installed_adapter(&runtime, &warehouse);
@@ -5728,7 +4814,7 @@ mod public_read_schema_tests {
         let schema = handle.parse_table_schema().expect("schema");
         let columns = vec![IcebergColumnHandle::base_column_of(&schema, 1).expect("id"); 2];
         let relation = crate::typed_read::IcebergRuntimeRelation::Table(handle);
-        let expected = public_read_schema(&relation, &columns).expect("provider schema");
+        let expected = public_read_schema(&relation, &columns).expect("connector schema");
 
         let table = adapter.wrap_table(relation);
         let columns = columns
@@ -5760,7 +4846,7 @@ mod public_read_schema_tests {
 
     /// A hidden metadata column is planned with the field the table metadata
     /// states to SQL, and its frozen read publishes the field of the handle
-    /// the read binding mints. Both are this provider's statement about the
+    /// the read binding mints. Both are this connector's statement about the
     /// same column, and the package law compares them exactly: logical type,
     /// NULL contract and Arrow data type.
     #[test]
@@ -5827,7 +4913,7 @@ mod public_read_schema_tests {
         })
         .expect_err("a merge relation has no public read schema");
         assert!(
-            matches!(error,novarocks_connector_types::PureProviderCompileError::Provider(cause) if cause.kind()==ConnectorErrorKind::Unsupported)
+            matches!(error,novarocks_connector_types::PureConnectorCompileError::Connector(cause) if cause.kind()==ConnectorErrorKind::Unsupported)
         );
     }
 }
@@ -5839,10 +4925,7 @@ mod attempt_access_tests {
     use std::sync::{Arc, Weak};
     use std::time::{Duration, Instant};
 
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::*;
@@ -5851,13 +4934,13 @@ mod attempt_access_tests {
     struct AttemptScopeMarker(u8);
 
     struct TrackedAttemptResources {
-        stop: novarocks_connector_api::connector::ConnectorStopOwner,
+        stop: novarocks_resource_api::stop::StopSource,
     }
 
     impl TrackedAttemptResources {
         fn new() -> Arc<Self> {
             Arc::new(Self {
-                stop: novarocks_connector_api::connector::ConnectorStopOwner::new(),
+                stop: novarocks_resource_api::stop::StopSource::new(),
             })
         }
     }
@@ -5866,8 +4949,6 @@ mod attempt_access_tests {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             resources.stop.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("attempt context")
@@ -5914,7 +4995,7 @@ mod attempt_access_tests {
 
     #[test]
     fn mv_target_refs_observation_stays_request_local_and_historical_reads_use_all() {
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         let executor = tokio::runtime::Runtime::new().unwrap();
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let configuration = crate::catalog_config::parse_catalog_configuration(
@@ -5934,7 +5015,7 @@ mod attempt_access_tests {
             crate::resources::IcebergMetadataResources::new(binding, executor.handle().clone()),
         )
         .unwrap();
-        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let table = executor.block_on(
             crate::catalog::admission_test_support::create_static_fixture_table(
                 &original,
@@ -5966,14 +5047,13 @@ mod attempt_access_tests {
             original.resources().clone(),
             owner,
         ));
-        let catalog_id = ConnectorInstanceId::parse("ice").unwrap();
+        let catalog_id = CatalogName::parse("ice").unwrap();
         let template = IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: catalog_id.clone(),
-            },
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
             incarnation,
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
             HiveTransactionHandle::new(true, [2; 16]),
             context.clone(),
         );
@@ -6201,14 +5281,13 @@ mod attempt_access_tests {
             )
             .expect("metadata context"),
         );
-        let catalog_id = ConnectorInstanceId::parse("ice").expect("catalog ID");
+        let catalog_id = CatalogName::parse("ice").expect("catalog ID");
         let template = IcebergTypedBoundary::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-                instance_id: catalog_id.clone(),
-            },
-            novarocks_connector_types::testkit::provider_binding_epoch(),
-            CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+            novarocks_connector_types::ConnectorReadBinding::new(
+                CatalogHandle::new(catalog_id, CatalogVersion::from_bytes([1; 32])),
+                ConnectorName::parse("iceberg").expect("connector name"),
+            ),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             HiveTransactionHandle::new(true, [2; 16]),
             Arc::clone(&metadata_context),
         );
@@ -6245,7 +5324,7 @@ mod attempt_access_tests {
         let cache =
             attempt.request_scope_extension_or_insert_with(AttemptReacquiredTableCache::default);
         let key = AttemptReacquiredTableKey {
-            catalog: template.catalog_handle.clone(),
+            catalog: template.binding.catalog_handle().clone(),
             table: name.clone(),
             metadata_identity: access.request_cache_identity(),
             table_changes_metadata: None,
@@ -6336,86 +5415,9 @@ mod attempt_access_tests {
 mod manifest_statistics_tests {
     use super::*;
 
-    fn facts_for_int_bounds(lower: i32, upper: i32) -> DataFileManifestFacts {
-        DataFileManifestFacts {
-            file_format: DataFileFormat::Parquet,
-            split_offsets: Vec::new(),
-            key_metadata: Vec::new(),
-            value_counts: HashMap::from([(1, 10)]),
-            null_value_counts: HashMap::from([(1, 0)]),
-            nan_value_counts: HashMap::new(),
-            lower_bounds: HashMap::from([(1, Datum::int(lower))]),
-            upper_bounds: HashMap::from([(1, Datum::int(upper))]),
-        }
-    }
+    use super::file_metrics::tests::facts_for_int_bounds;
+    use crate::iceberg::spec::Datum;
 
-    #[test]
-    fn manifest_metric_reconstructs_a_non_null_current_schema_range() {
-        let domain = manifest_metric_domain(
-            1,
-            &PrimitiveType::Int,
-            ConnectorValueType::Integer,
-            Some(10),
-            &facts_for_int_bounds(10, 20),
-        )
-        .expect("valid metrics")
-        .expect("metrics are usable");
-
-        assert!(!domain.null_allowed());
-        assert_eq!(
-            domain.values().ranges(),
-            &[Range::try_new(
-                ConnectorValueType::Integer,
-                Bound::Inclusive(ConnectorValue::Integer(10)),
-                Bound::Inclusive(ConnectorValue::Integer(20)),
-            )
-            .expect("range")]
-        );
-    }
-
-    #[test]
-    fn manifest_nan_or_missing_bounds_do_not_claim_a_pruning_proof() {
-        let mut nan = facts_for_int_bounds(10, 20);
-        nan.nan_value_counts.insert(1, 1);
-        assert!(
-            manifest_metric_domain(
-                1,
-                &PrimitiveType::Int,
-                ConnectorValueType::Integer,
-                Some(10),
-                &nan,
-            )
-            .expect("NaN is fail-open")
-            .is_none()
-        );
-
-        let mut missing = facts_for_int_bounds(10, 20);
-        missing.upper_bounds.clear();
-        assert!(
-            manifest_metric_domain(
-                1,
-                &PrimitiveType::Int,
-                ConnectorValueType::Integer,
-                Some(10),
-                &missing,
-            )
-            .expect("missing bound is fail-open")
-            .is_none()
-        );
-    }
-
-    #[test]
-    fn contradictory_manifest_bounds_fail_the_query() {
-        let error = manifest_metric_domain(
-            1,
-            &PrimitiveType::Int,
-            ConnectorValueType::Integer,
-            Some(10),
-            &facts_for_int_bounds(20, 10),
-        )
-        .expect_err("inverted bounds are corruption");
-        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
-    }
     #[test]
     fn scalar_integer_change_window_freezes_the_current_stable_id_domain_on_both_endpoints() {
         use crate::scalar_integer_domain::ScalarIntegerDomain;
@@ -6455,6 +5457,7 @@ mod manifest_statistics_tests {
         }
         let metadata = builder.build().unwrap().metadata;
         let window = ConnectorReadChangeWindow::new(41, 42);
+        super::tests::check_integer_window_identities(&metadata, window);
         let handle = pinned_change_window_handle(
             &SchemaTableName::try_new("db", "tiny").unwrap(),
             &metadata,
@@ -6870,21 +5873,19 @@ mod prepared_source_relation_tests {
             )
             .unwrap(),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse(crate::PROVIDER_ID)
+        let descriptor = novarocks_connector_types::CatalogConnectorBinding {
+            connector_name: novarocks_connector_types::ConnectorName::parse(crate::CONNECTOR_NAME)
                 .unwrap(),
-            instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: novarocks_connector_types::CatalogName::parse("ice").unwrap(),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([0x67; 16]);
+        let incarnation = LocalConnectorBindingEpoch::from_bytes([0x67; 16]);
         let catalog = CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([0x45; 32]),
         );
         let context = ConnectorRequestContext::try_new(
             Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -6916,7 +5917,7 @@ mod prepared_source_relation_tests {
                     incarnation,
                     request: novarocks_connector_api::connector::ConnectorTableRequest {
                         table: novarocks_connector_types::ConnectorTableIdentity {
-                            instance_id: descriptor.instance_id.clone(),
+                            catalog_name: descriptor.catalog_name.clone(),
                             namespace: "db".into(),
                             table: "t".into(),
                         },
@@ -6941,7 +5942,7 @@ mod prepared_source_relation_tests {
         .unwrap();
         let revision = |id| {
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                descriptor.provider_id.clone(),
+                descriptor.connector_name.clone(),
                 &object,
                 Some(id),
             )
@@ -6964,13 +5965,15 @@ mod prepared_source_relation_tests {
             &metadata,
             request.selection(),
             snapshot_schema.clone(),
-            snapshot_schema.schema_id(),
+            SourceSchema::Snapshot(snapshot_schema.schema_id()),
             Some(&window_facts),
+            None,
+            &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
         .unwrap();
         let source = Arc::new(IcebergPreparedSourceRead {
-            owner: novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            owner: novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             catalog: catalog.clone(),
@@ -6978,13 +5981,16 @@ mod prepared_source_relation_tests {
             access: Arc::new(IcebergAttemptTableAccess::freeze(physical)),
             relations,
             window_facts: Some(window_facts),
+            window: None,
             to_metadata: Arc::new(observed),
         });
         let boundary = Arc::new(
             IcebergTypedBoundary::new(
-                descriptor,
+                novarocks_connector_types::ConnectorReadBinding::new(
+                    catalog,
+                    descriptor.connector_name,
+                ),
                 incarnation,
-                catalog,
                 HiveTransactionHandle::new(true, [0x72; 16]),
                 runtime,
             )
@@ -7013,7 +6019,7 @@ mod prepared_source_relation_tests {
 
     #[test]
     fn write_target_relation_uses_original_metadata_and_keeps_an_empty_head() {
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadRelationPreparationKind as K, ConnectorReadRelationPreparationRequest as R,
         };
@@ -7049,7 +6055,6 @@ mod prepared_source_relation_tests {
                 crate::file_reader::execution_payload::encode_payload(
                     &match_source,
                     "test match source",
-                    novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
                 )
                 .unwrap(),
             )
@@ -7095,14 +6100,14 @@ mod prepared_source_relation_tests {
             let rewritten =
                 adapter.wrap_table(crate::typed_read::IcebergRuntimeRelation::Table(optimized));
             let fact = request_control.rewritten_target_fact(&rewritten).unwrap();
-            let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: boundary.descriptor.instance_id.clone(),
+            let owner = novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: boundary.binding.catalog_handle().catalog_name().clone(),
                 incarnation: boundary.incarnation,
             };
             fact.validate_owner(&owner).unwrap();
             assert_eq!(
                 fact.value::<crate::commit::conflict_scope::IcebergRewrittenTargetFact>(
-                    owner.instance_id(),
+                    owner.catalog_name(),
                 )
                 .unwrap()
                 .binding,
@@ -7189,7 +6194,7 @@ mod prepared_source_relation_tests {
 
     #[test]
     fn statement_snapshot_scan_consumes_the_held_observation() {
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
             ConnectorReadRelationPreparationRequest as R, ConnectorReadRelationPurpose,
@@ -7287,7 +6292,7 @@ mod prepared_source_relation_tests {
         use crate::iceberg::spec::{SnapshotReference, SnapshotRetention};
         use crate::typed_read::IcebergRuntimeRelation;
         use arrow::datatypes::DataType;
-        use novarocks_connector_api::connector::read_stack::adapter::ProviderReadMetadata;
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
         use novarocks_connector_api::connector::read_stack::{
             ConnectorReadOriginalTableObservation, ConnectorReadRelationPreparationKind as K,
             ConnectorReadRelationPreparationRequest as R, ConnectorReadRelationPurpose,
@@ -7434,6 +6439,36 @@ mod prepared_source_relation_tests {
     }
 
     #[test]
+    fn current_and_historical_prepared_windows_cannot_exchange_receipts() {
+        use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadMetadata;
+        let (_executor, _warehouse, boundary, source) = inventory_fixture();
+        let original = &source.request;
+        let current = ConnectorReadSourcePreparationRequest::current_change_window(
+            original.name().clone(),
+            original.observed_table().clone(),
+            original.observed_source_facts().clone(),
+            original.object_id().clone(),
+            ConnectorReadChangeWindow::new(41, 42),
+            original.from_revision().unwrap().clone(),
+            original.to_revision().clone(),
+        );
+        assert_eq!(original.selection(), current.selection());
+        let session =
+            ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
+                .unwrap();
+        for projection in [
+            ConnectorReadSourceProjection::To,
+            ConnectorReadSourceProjection::From,
+            ConnectorReadSourceProjection::Delta,
+        ] {
+            let error = boundary
+                .project_prepared_source_read(&session, &current, &source, projection)
+                .expect_err("a window cannot change its original projection");
+            assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
+        }
+    }
+
+    #[test]
     fn prepared_inventory_checks_all_occurrence_projections_before_refusal() {
         let (_executor, _warehouse, boundary, source) = inventory_fixture();
         install_inventory(&boundary, &source);
@@ -7483,7 +6518,7 @@ mod prepared_source_relation_tests {
     #[test]
     fn same_name_unknown_domain_and_window_cannot_fall_back_to_original_split_opening() {
         use novarocks_connector_api::connector::read_stack::adapter::{
-            ProviderReadSplitManager, ProviderReadSplitOpenRequest,
+            TypedConnectorSplitManager, TypedConnectorSplitOpenRequest,
         };
         let (_executor, _warehouse, boundary, source) = inventory_fixture();
         install_inventory(&boundary, &source);
@@ -7508,8 +6543,7 @@ mod prepared_source_relation_tests {
             let mut owner = None;
             // Synchronous refusal cannot yield a foreign F or install/take Source.
             let result = Arc::clone(&boundary).begin_get_splits(
-                ProviderReadSplitOpenRequest {
-                    enumeration_coverage: false,
+                TypedConnectorSplitOpenRequest {
                     session: ConnectorSession::try_new(
                         "q",
                         "u",
@@ -7653,8 +6687,10 @@ mod prepared_source_relation_tests {
             &private,
             ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(41, 42)),
             private.current_schema().clone(),
-            private.current_schema_id(),
+            SourceSchema::Snapshot(private.current_schema_id()),
             Some(&append_window_facts()),
+            None,
+            &crate::scalar_integer_domain::metadata_declarations(&private).unwrap(),
         )
         .unwrap();
         assert_eq!(relations.from.as_ref().unwrap().snapshot_id(), Some(41));
@@ -7743,8 +6779,10 @@ mod prepared_source_relation_tests {
             &metadata,
             ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(41, 42)),
             metadata.current_schema().clone(),
-            metadata.current_schema_id(),
+            SourceSchema::Snapshot(metadata.current_schema_id()),
             Some(&append_window_facts()),
+            None,
+            &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
         .unwrap();
         let delta = relations.delta.unwrap();
@@ -7782,8 +6820,10 @@ mod prepared_source_relation_tests {
                 &metadata,
                 selection,
                 metadata.current_schema().clone(),
-                metadata.current_schema_id(),
+                SourceSchema::Snapshot(metadata.current_schema_id()),
                 admission.as_ref(),
+                None,
+                &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
             .unwrap();
             assert_eq!(relations.to.snapshot_id(), Some(42));
@@ -7806,8 +6846,10 @@ mod prepared_source_relation_tests {
                     from, 42,
                 )),
                 metadata.current_schema().clone(),
-                metadata.current_schema_id(),
+                SourceSchema::Snapshot(metadata.current_schema_id()),
                 Some(&ConnectorChangeWindowFacts::NetZero(basis)),
+                None,
+                &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
             .unwrap();
             assert!(relations.from.is_none());
@@ -7819,9 +6861,8 @@ mod prepared_source_relation_tests {
                 IcebergChangeWindowHandle::from_proto(&delta.to_proto()).unwrap(),
                 delta
             );
-            let plan =
-                crate::typed_read::IcebergChangeWindowPlan::try_plan(delta, Vec::new()).unwrap();
-            assert!(plan.into_splits().is_empty());
+            let empty = IcebergChangeWindowSplitEnumerator::empty();
+            assert!(novarocks_connector_api::connector::read_stack::ConnectorSplitEnumerator::is_finished(&empty));
         }
         assert!(
             frozen_prepared_source_relations(
@@ -7829,10 +6870,12 @@ mod prepared_source_relation_tests {
                 &metadata,
                 ConnectorReadSourceSelection::ChangeWindow(ConnectorReadChangeWindow::new(999, 42)),
                 metadata.current_schema().clone(),
-                metadata.current_schema_id(),
+                SourceSchema::Snapshot(metadata.current_schema_id()),
                 Some(&ConnectorChangeWindowFacts::NetZero(
                     ConnectorChangeWindowNetZeroBasis::EqualEndpoints
                 )),
+                None,
+                &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
             )
             .is_err()
         );
@@ -7841,7 +6884,7 @@ mod prepared_source_relation_tests {
     #[test]
     fn metadata_only_delta_rejects_another_exact_window_before_empty_opening() {
         use novarocks_connector_api::connector::read_stack::adapter::{
-            ProviderReadSplitManager, ProviderReadSplitOpenRequest,
+            TypedConnectorSplitManager, TypedConnectorSplitOpenRequest,
         };
         let (_executor, _warehouse, boundary, mut source) = inventory_fixture();
         let metadata = source.access.metadata().clone();
@@ -7850,10 +6893,12 @@ mod prepared_source_relation_tests {
             &metadata,
             source.request.selection(),
             metadata.current_schema().clone(),
-            metadata.current_schema_id(),
+            SourceSchema::Snapshot(metadata.current_schema_id()),
             Some(&ConnectorChangeWindowFacts::NetZero(
                 ConnectorChangeWindowNetZeroBasis::EqualEndpoints,
             )),
+            None,
+            &crate::scalar_integer_domain::metadata_declarations(&metadata).unwrap(),
         )
         .unwrap();
         let original = Arc::get_mut(&mut source).unwrap();
@@ -7870,8 +6915,7 @@ mod prepared_source_relation_tests {
         );
         let mut owner = None;
         let result = Arc::clone(&boundary).begin_get_splits(
-            ProviderReadSplitOpenRequest {
-                enumeration_coverage: false,
+            TypedConnectorSplitOpenRequest {
                 session: ConnectorSession::try_new(
                     "q",
                     "u",
@@ -7900,6 +6944,57 @@ mod prepared_source_relation_tests {
     }
 
     #[test]
+    fn optimize_projects_the_planned_schema_between_two_metadata_only_additions() {
+        let mut raw = serde_json::to_value(metadata()).unwrap();
+        for snapshot in raw["snapshots"].as_array_mut().unwrap() {
+            snapshot["schema-id"] = serde_json::json!(0);
+        }
+        for (id, column) in [(1, "unused"), (2, "later")] {
+            let mut schema = raw["schemas"][id - 1].clone();
+            schema["schema-id"] = serde_json::json!(id);
+            schema["fields"]
+                .as_array_mut()
+                .unwrap()
+                .push(serde_json::json!({
+                    "id": id + 1, "name": column, "type": "int", "required": false
+                }));
+            raw["schemas"].as_array_mut().unwrap().push(schema);
+        }
+        raw["current-schema-id"] = serde_json::json!(2);
+        raw["last-column-id"] = serde_json::json!(3);
+        let table: TableMetadata = serde_json::from_value(raw).unwrap();
+        let name = SchemaTableName::try_new("db", "t").unwrap();
+        let make = |uuid: String, version, schema| {
+            ConnectorPinnedFileSet::try_new(
+                "db",
+                "t",
+                ConnectorTableObjectId::try_new(uuid.into()).unwrap(),
+                version,
+                schema,
+                ["memory://prepared-source/part.parquet"],
+            )
+            .unwrap()
+        };
+        let uuid = table.uuid().to_string();
+        let read = |pin| rewrite_file_set_handle(&name, &table, &pin);
+        let handle = read(make(uuid.clone(), 42, 1)).unwrap();
+        assert_eq!(handle.snapshot_id(), Some(42));
+        assert_eq!(
+            &handle.parse_table_schema().unwrap(),
+            table.schema_by_id(1).unwrap().as_ref()
+        );
+        assert_eq!(
+            projection_schema_for_pinned_snapshot(&table, 42)
+                .unwrap()
+                .schema_id(),
+            0
+        );
+        assert!(read(make(uuid.clone(), 42, 3)).is_err());
+        assert!(read(make(uuid, 43, 1)).is_err());
+        assert!(read(make("different".into(), 42, 1)).is_err());
+    }
+
+    #[test]
     fn prepared_snapshot_missing_schema_id_uses_only_the_original_pin_fallback() {
         let metadata = metadata();
         let schema = crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema(
@@ -7908,204 +7003,5 @@ mod prepared_source_relation_tests {
         assert_eq!(schema.as_ref(), metadata.current_schema().as_ref());
         assert!(crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema(&metadata, 42, i32::MAX).is_err());
         assert!(crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::frozen_snapshot_schema(&metadata, 999, metadata.current_schema_id()).is_err());
-    }
-}
-
-#[cfg(test)]
-mod manifest_scan_pruning_tests {
-    use super::*;
-    use crate::read_snapshot::manifest_scan_pruning_tests::{
-        pruning_predicate, scan_pruning_table,
-    };
-    use novarocks_connector_api::connector::read_stack::adapter::{
-        ProviderReadSplitManager, ProviderReadSplitOpenRequest,
-    };
-    use novarocks_connector_api::connector::read_stack::{DynamicFilterSnapshot, SplitEnumeration};
-
-    #[test]
-    fn natural_end_after_all_data_sources_were_skipped_cannot_prove_file_coverage() {
-        let (executor, _warehouse, template, _) =
-            super::prepared_source_relation_tests::inventory_fixture();
-        let physical = executor.block_on(scan_pruning_table(3));
-        let metadata = physical.metadata();
-        let name = SchemaTableName::try_new("db", "t").unwrap();
-        let handle = pinned_table_handle_with_schema(
-            &name,
-            metadata,
-            Some(77),
-            metadata.current_schema().clone(),
-            None,
-        )
-        .unwrap()
-        .with_static_manifest_pruning();
-        let predicate = pruning_predicate(&physical);
-        let context = template.prepared_source_request_context().unwrap();
-        let boundary = Arc::new(template.for_request(context));
-        boundary
-            .request_pinned_physical_tables
-            .as_ref()
-            .unwrap()
-            .lock()
-            .unwrap()
-            .insert(name, IcebergPhysicalTable::new(physical.clone()));
-        let session =
-            ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH)
-                .unwrap();
-        let open = |enumeration_coverage, predicate: TupleDomain<IcebergColumnHandle>| {
-            let mut owner = None;
-            let future = Arc::clone(&boundary)
-                .begin_get_splits(
-                    ProviderReadSplitOpenRequest {
-                        session: session.clone(),
-                        table: Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
-                            handle.clone(),
-                        )),
-                        columns: Vec::new(),
-                        dynamic_filter_columns: BTreeSet::new(),
-                        constraint: Constraint::of_summary(predicate),
-                        preparation: None,
-                        enumeration_coverage,
-                    },
-                    &mut owner,
-                )
-                .unwrap();
-            assert!(owner.is_none());
-            executor.block_on(future)
-        };
-
-        let mut ordinary = open(false, predicate.clone()).unwrap();
-        let batch = ordinary
-            .next_batch(64, &DynamicFilterSnapshot::all_complete())
-            .unwrap();
-        let (splits, SplitEnumeration::NaturalEnd(receipt)) = batch.into_parts() else {
-            panic!("ordinary pruning should finish its candidate range naturally");
-        };
-        assert!(splits.is_empty());
-        assert!(receipt.static_file_sources_unenumerated());
-        assert!(!receipt.complete_file_inventory());
-        assert_eq!(receipt.entries().count(), 0);
-        ordinary.close().unwrap();
-
-        let mut coverage = open(true, TupleDomain::all()).unwrap();
-        let batch = coverage
-            .next_batch(64, &DynamicFilterSnapshot::all_complete())
-            .unwrap();
-        let (splits, SplitEnumeration::NaturalEnd(receipt)) = batch.into_parts() else {
-            panic!("complete enumeration should finish naturally");
-        };
-        assert_eq!(splits.len(), 3);
-        assert!(receipt.complete_file_inventory());
-        coverage.close().unwrap();
-
-        executor
-            .block_on(physical.file_io().delete("memory:///manifest-0.avro"))
-            .unwrap();
-        let error = open(true, predicate.clone()).err().unwrap();
-        assert!(error.message().contains("load manifest"));
-        let mut ordinary = open(false, predicate).unwrap();
-        ordinary.close().unwrap();
-    }
-}
-
-#[cfg(test)]
-mod known_empty_prepared_source_tests {
-    use super::*;
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadSplitOpenRequest;
-
-    fn request(
-        summary: TupleDomain<IcebergColumnHandle>,
-    ) -> ProviderReadSplitOpenRequest<IcebergTypedBoundary> {
-        ProviderReadSplitOpenRequest {
-            enumeration_coverage: false,
-            session: ConnectorSession::try_new(
-                "q",
-                "u",
-                "UTC",
-                "en_US",
-                std::time::SystemTime::UNIX_EPOCH,
-            )
-            .unwrap(),
-            table: Arc::new(crate::typed_read::IcebergRuntimeRelation::Table(
-                super::final_static_facts_tests::table_handle(),
-            )),
-            columns: Vec::new(),
-            dynamic_filter_columns: BTreeSet::new(),
-            constraint: Constraint::of_summary(summary),
-            preparation: None,
-        }
-    }
-    #[test]
-    fn exact_none_uses_empty_source_but_nonempty_still_requires_the_original_open() {
-        let request = request(TupleDomain::none());
-        let mut source =
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
-                .unwrap()
-                .expect("exact None has no read");
-        let batch = source
-            .next_batch(1, &DynamicFilterSnapshot::all_complete())
-            .unwrap();
-        assert!(batch.no_more_splits());
-        assert!(batch.into_splits().is_empty());
-        source.close().unwrap();
-        assert!(
-            known_empty_prepared_table_source(
-                &self::request(TupleDomain::all()),
-                IcebergSplitSourceOptions::default()
-            )
-            .unwrap()
-            .is_none()
-        );
-    }
-    #[test]
-    fn complete_cover_does_not_authorize_the_unenumerated_empty_fast_path() {
-        use novarocks_connector_api::connector::read_stack::SplitEnumeration;
-
-        let mut request = request(TupleDomain::none());
-        let mut source =
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
-                .unwrap()
-                .expect("ordinary exact None keeps its short path");
-        let (_, enumeration) = source
-            .next_batch(1, &DynamicFilterSnapshot::all_complete())
-            .unwrap()
-            .into_parts();
-        let SplitEnumeration::NaturalEnd(pruning) = enumeration else {
-            panic!("predicate proof should finish the ordinary source");
-        };
-        assert!(!pruning.complete_file_inventory());
-        assert_eq!(
-            pruning.entries().next().unwrap().0,
-            SplitPruningBasis::UnsatisfiablePredicate
-        );
-        request.enumeration_coverage = true;
-        assert!(
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
-                .unwrap()
-                .is_none(),
-            "the complete-cover request keeps its original file inventory"
-        );
-    }
-
-    #[test]
-    fn known_empty_does_not_hide_the_original_projection_refusal() {
-        let mut request = request(TupleDomain::none());
-        let crate::typed_read::IcebergRuntimeRelation::Table(handle) = request.table.as_ref()
-        else {
-            unreachable!();
-        };
-        let column =
-            IcebergColumnHandle::base_column_of(&handle.parse_table_schema().unwrap(), 1).unwrap();
-        let assignment = Assignment::try_new("same", column, ConnectorValueType::BigInt).unwrap();
-        request.columns = vec![assignment.clone(), assignment];
-        let Err(error) =
-            known_empty_prepared_table_source(&request, IcebergSplitSourceOptions::default())
-        else {
-            panic!("known-empty read skipped original projection validation");
-        };
-        assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        assert_eq!(
-            error.message(),
-            "connector assignment variables must be unique"
-        );
     }
 }

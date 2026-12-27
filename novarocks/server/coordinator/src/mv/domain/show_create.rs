@@ -29,7 +29,7 @@ use novarocks_sql_parser::{
     Span, ast::MaterializedViewWhenStale, build, printer::print_create_materialized_view_definition,
 };
 
-use super::readiness::{
+use super::application::{
     application_error, connector_application_error, document_application_error,
 };
 use crate::catalog_application::query_catalog::relation::{
@@ -49,7 +49,7 @@ pub(crate) async fn execute(
     let view = observe_public_view(
         &planning,
         ConnectorViewIdentity {
-            instance_id: target.instance_id.clone(),
+            catalog_name: target.catalog_name.clone(),
             namespace: target.namespace.clone(),
             view: target.table.clone(),
         },
@@ -60,7 +60,7 @@ pub(crate) async fn execute(
     .map_err(connector_application_error)?;
     let name = format!(
         "{}.{}.{}",
-        target.instance_id.as_str(),
+        target.catalog_name.as_str(),
         target.namespace,
         target.table
     );
@@ -139,7 +139,7 @@ pub(crate) async fn execute(
     };
     let name = build::object_name(
         [
-            target.instance_id.as_str(),
+            target.catalog_name.as_str(),
             &target.namespace,
             &target.table,
         ]

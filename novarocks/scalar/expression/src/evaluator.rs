@@ -23,6 +23,9 @@
 //! memory grant. Nested body frames borrow the original host at their use.
 
 use input_source::FrameInput;
+use novarocks_functions::kernel_input::{
+    RequiredValueCheck, required_value_check, validate_non_null_input_observed,
+};
 
 use crate::{CompiledExprSet, StaticExprKind};
 use arrow::{
@@ -33,7 +36,7 @@ use arrow::{
 use novarocks_expression_types::{RootOrdinal, RootScope};
 use novarocks_functions::{
     EvaluatedArgument, FunctionArgumentType, KernelDiagnostic, KernelEvaluationControl,
-    KernelFailure, PreparedPureKernel, RowDataError, ScalarInvocationScope,
+    KernelFailure, PreparedPureKernel, RegexpPhase, RowDataError, ScalarInvocationScope,
     ScopedExpressionEffects, SelectedValues, Selection, validate_evaluated_argument_observed,
     validate_required_input_rows_observed, visit_selected_nulls,
 };
@@ -124,15 +127,30 @@ impl KernelEvaluationControl for ObservedControl<'_> {
         }
         result
     }
-    fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
-        let result = self.original.regexp_search_progress(offset);
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        let result = self.original.monotonic_host_seconds();
         if result.is_err() {
             self.refused.store(true, Ordering::Relaxed);
         }
         result
     }
-    fn regexp_search_stopped(&self, offset: usize) {
-        self.original.regexp_search_stopped(offset);
+    #[cfg(novarocks_dev_controls)]
+    fn before_regexp_flush(&self, phase: RegexpPhase, offset: usize) -> bool {
+        self.original.before_regexp_flush(phase, offset)
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_flush_refused(&self, phase: RegexpPhase, offset: usize, pending: u32) {
+        self.original.regexp_flush_refused(phase, offset, pending);
+    }
+    fn regexp_progress(&self, phase: RegexpPhase, offset: usize) -> Result<(), KernelFailure> {
+        let result = self.original.regexp_progress(phase, offset);
+        if result.is_err() {
+            self.refused.store(true, Ordering::Relaxed);
+        }
+        result
+    }
+    fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
+        self.original.regexp_stopped(phase, offset);
     }
 }
 struct Work<'a, 'scope, R = std::convert::Infallible> {
@@ -148,6 +166,25 @@ impl<R> Work<'_, '_, R> {
         }
         Ok(())
     }
+    /// Each operation covers at most one word. End the previous quantum
+    /// before starting a word that would straddle its boundary.
+    fn bitmap_word<T>(
+        &mut self,
+        rows: usize,
+        apply: impl FnOnce() -> T,
+    ) -> Result<T, KernelFailure> {
+        let rows = rows as u32;
+        if self.pending + rows > novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK {
+            self.flush()?;
+        }
+        let result = apply();
+        self.pending += rows;
+        if self.pending == novarocks_functions::MAX_UNOBSERVED_KERNEL_WORK {
+            self.flush()?;
+        }
+        Ok(result)
+    }
+
     fn flush(&mut self) -> Result<(), KernelFailure> {
         self.control.checkpoint(self.pending)?;
         self.pending = 0;
@@ -357,6 +394,79 @@ fn materialized_source_values<'a>(
     SelectedValues::try_new_observed(selection, &actual, array, errors, || work.step())
 }
 
+/// Per-driver state and original column coordinates of one Project root.
+pub struct ProjectRoot {
+    instance: CompiledExpressionInstance,
+    columns: Arc<InputColumnProjection>,
+}
+
+impl ProjectRoot {
+    pub fn try_new(
+        program: Arc<CompiledExprSet>,
+        root: RootOrdinal,
+        control: &dyn KernelEvaluationControl,
+        allocator: Option<Arc<dyn novarocks_functions::AggregateStateAllocator>>,
+    ) -> Result<Self, KernelFailure> {
+        let observed = ObservedControl {
+            original: control,
+            refused: AtomicBool::new(false),
+            operation_aborted: AtomicBool::new(false),
+        };
+        observed.checkpoint(0)?;
+        let mut work: Work<'_, '_> = Work {
+            control: &observed,
+            pending: 0,
+            scalar_host: None,
+        };
+        let result = (|| {
+            let mut referenced = BTreeSet::new();
+            let mut instance = CompiledExpressionInstance::prepare(
+                program,
+                root,
+                Some(&mut referenced),
+                &mut work,
+            )?;
+            instance.allocator = allocator;
+            let mut ordinals = Vec::with_capacity(referenced.len());
+            for ordinal in referenced {
+                work.step()?;
+                ordinals.push(ordinal);
+            }
+            let columns = Arc::new(InputColumnProjection::from_owned(
+                ordinals,
+                novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
+            ));
+            Ok(Self { instance, columns })
+        })();
+        work.finish(result)
+    }
+
+    pub fn evaluate<R>(
+        &mut self,
+        batch: &ProjectBatch<'_>,
+        allow_dictionary: bool,
+        control: &dyn KernelEvaluationControl,
+        host: &mut dyn ScalarCallHost<Refusal = R>,
+    ) -> Result<EvaluatedProjection<'static>, ExprEvaluationFailure<R>> {
+        use novarocks_functions::ScalarInvocationActivation;
+        let rows = Selection::all(batch.shared.input.batch().num_rows());
+        let activation = if rows.is_empty() {
+            ScalarInvocationActivation::ValidateOnly
+        } else {
+            ScalarInvocationActivation::Activated
+        };
+        self.instance.evaluate_input_controlled(
+            FrameInput::project(batch, &self.columns),
+            rows,
+            rows,
+            activation,
+            control,
+            host,
+            allow_dictionary,
+        )
+    }
+}
+
 impl CompiledExpressionInstance {
     /// Validate the complete actual root before creating any mutable kernel
     /// instance. Static signatures are not reselected or guessed here.
@@ -376,7 +486,7 @@ impl CompiledExpressionInstance {
             pending: 0,
             scalar_host: None,
         };
-        let result = Self::prepare(program, root, &mut work);
+        let result = Self::prepare(program, root, None, &mut work);
         work.finish(result)
     }
     pub fn try_new_with_allocator(
@@ -392,15 +502,18 @@ impl CompiledExpressionInstance {
     fn prepare(
         program: Arc<CompiledExprSet>,
         root: RootOrdinal,
+        mut columns: Option<&mut BTreeSet<usize>>,
         work: &mut Work<'_, '_, impl Sized>,
     ) -> Result<Self, KernelFailure> {
         let compiled_root = program
             .root(root)
             .ok_or_else(|| invalid("missing actual compiled expression root"))?;
         let input = compiled_root.scope;
-        program
-            .scope(input)
-            .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
+        if !matches!(input, RootScope::AggregateCallback(_)) {
+            program
+                .scope(input)
+                .ok_or_else(|| invalid("root input scope has no frozen layout"))?;
+        }
         let root_use = compiled_root.use_id;
         let flow = program.control_flow();
         let definitions = program.definitions();
@@ -498,6 +611,11 @@ impl CompiledExpressionInstance {
             if !seen.insert(use_id) {
                 return Err(invalid("expression occurrence is shared or cyclic"));
             }
+            if let Some(columns) = &mut columns
+                && let Some(ordinal) = input_ordinal(&program, input, occurrence)
+            {
+                columns.insert(ordinal);
+            }
             let node = definitions
                 .node(invocation.definition)
                 .ok_or_else(|| invalid("missing actual expression definition"))?;
@@ -567,6 +685,67 @@ impl CompiledExpressionInstance {
             dictionary_dependencies: None,
         })
     }
+    /// Aggregate callbacks have their own one-row invocation domain. Only
+    /// the two checked lambda parameters are visible, including in Final.
+    pub fn evaluate_aggregate_callback<R>(
+        &mut self,
+        parameters: &novarocks_functions::LambdaBodyBatch,
+        control: &dyn KernelEvaluationControl,
+        host: &mut dyn ScalarCallHost<Refusal = R>,
+    ) -> Result<SelectedValues<'static>, ExprEvaluationFailure<R>> {
+        if self.failed {
+            return Err(KernelFailure::InstanceFailed.into());
+        }
+        let observed = ObservedControl {
+            original: control,
+            refused: AtomicBool::new(false),
+            operation_aborted: AtomicBool::new(false),
+        };
+        let mut work = Work {
+            control: &observed,
+            pending: 0,
+            scalar_host: Some(host),
+        };
+        let result = (|| {
+            observed.checkpoint(0)?;
+            let batch = arrow::record_batch::RecordBatch::try_new_with_options(
+                Arc::new(arrow::datatypes::Schema::empty()),
+                vec![],
+                &arrow::record_batch::RecordBatchOptions::new().with_row_count(Some(1)),
+            )
+            .map_err(|_| invalid("invalid callback domain"))?;
+            let input = FrameInput::new(EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            });
+            let selection = Selection::all(1);
+            let result = guarded::evaluate_tree(
+                &self.program,
+                self.root,
+                input,
+                self.input,
+                selection,
+                selection,
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &mut self.instances,
+                &mut self.json_constants,
+                self.allocator.as_ref(),
+                None,
+                Some(parameters),
+                &mut work,
+            )?;
+            match result {
+                guarded::TreeOutput::Value(Value::Selected(output)) => Ok(output),
+                _ => Err(invalid("aggregate callback did not return selected values").into()),
+            }
+        })();
+        let result = work.finish_evaluation(result);
+        if result.is_err() {
+            self.failed = true;
+        }
+        result
+    }
+
     /// Evaluate a checked root in the actual domain authored by its caller.
     /// Selected output carries only the independent demand lifetime.
     pub fn evaluate<'a, R>(
@@ -737,65 +916,41 @@ impl CompiledExpressionInstance {
                 work,
             );
         }
-        let frozen = layout.schema();
-        let shared = input.shared_structure();
-        let checked = match shared {
-            Some(batch) => batch.has_structure(frozen, || work.step())?,
-            None => false,
-        };
-        if !checked {
-            work.flush()?;
-            let schema = input.schema();
-            // The original exact Field author checks all names, metadata, encoding
-            // attributes and parameters; only physical NULL flags may widen. Active
-            // logical requiredness is checked below against the frozen channel FVT.
-            let same_metadata = schema.metadata() == frozen.metadata();
-            work.flush()?;
-            if !same_metadata || schema.fields().len() != frozen.fields().len() {
-                return Err(invalid("actual input fields differ from the frozen root port").into());
-            }
-            for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
-                if !self::input::match_input_field_observed(expected, actual, || work.step())? {
-                    return Err(
-                        invalid("actual input fields differ from the frozen root port").into(),
-                    );
-                }
-            }
-            if let Some(batch) = shared {
-                batch.record_structure(frozen);
-            }
-        }
-        if input.is_projected() {
-            for ordinal in self.required_input_columns() {
+        check_structure(input, layout, work)?;
+        if let Some((_, columns)) = input.project {
+            for &ordinal in columns.ordinals() {
                 work.step()?;
                 if !input.has_materialized_column(ordinal) {
-                    return Err(
-                        invalid("projected root input omits a required frozen column").into(),
-                    );
+                    return Err(invalid("slot source ordinal is absent").into());
                 }
             }
-        }
-        // Whole inputs still validate every column. An explicit projected port
-        // validates every materialized column at its original frozen ordinal;
-        // its complete logical declaration was checked above. Missing Slot
-        // materialization remains an error, including under empty selection.
-        for (ordinal, array) in input.columns_with_ordinals() {
-            let ty = layout
-                .ordinal_type(ordinal)
-                .ok_or_else(|| invalid("missing exact incoming scope type"))?;
-            work.flush()?;
-            if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
-                let argument = EvaluatedArgument::Column(array);
-                visit_selected_nulls(argument, selection, work.control, |_, _, is_null| {
-                    if is_null && !ty.nullable() {
-                        return Err(invalid("non-null slot contains a selected SQL NULL"));
+        } else if let Some(columns) = input.filter_columns {
+            check_columns(input, columns.ordinals().iter().copied(), work)?;
+            for &ordinal in columns.ordinals() {
+                let array = input
+                    .original_column(ordinal)
+                    .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+                let ty = layout
+                    .ordinal_type(ordinal)
+                    .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+                match required_value_check(array, ty.typed_binding()) {
+                    RequiredValueCheck::None => work.step()?,
+                    RequiredValueCheck::TopLevel => {
+                        work.flush()?;
+                        validate_non_null_input_observed(array, selection, work.control)?;
                     }
-                    Ok(())
-                })?;
-            } else {
-                validate_required_input_rows_observed(array, selection, ty, work.control)?;
+                    RequiredValueCheck::Complete => validate_column(ty, array, selection, work)?,
+                }
             }
-            work.step()?;
+        } else {
+            // Standalone roots keep the complete materialized input contract.
+            check_columns(input, self.required_input_columns(), work)?;
+            for (ordinal, array) in input.columns_with_ordinals() {
+                let ty = layout
+                    .ordinal_type(ordinal)
+                    .ok_or_else(|| invalid("missing exact incoming scope type"))?;
+                validate_column(ty, array, selection, work)?;
+            }
         }
         if allow_dictionary
             && activation == novarocks_functions::ScalarInvocationActivation::Activated
@@ -842,12 +997,9 @@ impl CompiledExpressionInstance {
     /// occurrences may name one ordinal; consumers deduplicate coordinates.
     /// This exposes no evaluator, value algorithm or resource authority.
     pub fn required_input_columns(&self) -> impl Iterator<Item = usize> + '_ {
-        self.effects.keys().filter_map(|occurrence| {
-            self.program
-                .input(*occurrence)
-                .filter(|source| source.scope == self.input)
-                .map(|source| source.ordinal as usize)
-        })
+        self.effects
+            .keys()
+            .filter_map(|&id| input_ordinal(&self.program, self.input, id))
     }
     fn evaluate_root<'a, R>(
         &mut self,
@@ -859,12 +1011,45 @@ impl CompiledExpressionInstance {
         work: &mut Work<'_, '_, R>,
     ) -> Result<EvaluatedProjection<'a>, ExprEvaluationFailure<R>> {
         self.dictionary_cache.release_inactive();
-        let dictionary_batch = input.shared_structure().filter(|_| {
-            !selection.is_empty()
-                && input
-                    .columns_with_ordinals()
-                    .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))
-        });
+        let mut dictionary_batch = None;
+        if let Some(batch) = input.shared_structure().filter(|_| !selection.is_empty()) {
+            if let Some(columns) = input.filter_columns {
+                for &ordinal in columns.ordinals() {
+                    work.step()?;
+                    let array = input
+                        .original_column(ordinal)
+                        .ok_or_else(|| invalid("slot source ordinal is absent"))?;
+                    if matches!(array.data_type(), DataType::Dictionary(..)) {
+                        dictionary_batch = Some(batch);
+                        break;
+                    }
+                }
+            } else if let Some((project, _)) = input.project {
+                let present = if let Some(present) = project.has_dictionary.get() {
+                    present
+                } else {
+                    let mut present = false;
+                    for array in input.batch().columns() {
+                        work.step()?;
+                        if matches!(array.data_type(), DataType::Dictionary(..)) {
+                            present = true;
+                            break;
+                        }
+                    }
+                    work.flush()?;
+                    project.has_dictionary.set(Some(present));
+                    present
+                };
+                if present {
+                    dictionary_batch = Some(batch);
+                }
+            } else if input
+                .columns_with_ordinals()
+                .any(|(_, array)| matches!(array.data_type(), DataType::Dictionary(..)))
+            {
+                dictionary_batch = Some(batch);
+            }
+        }
         if dictionary_batch.is_some() && !self.dictionary_cache.has_allocator() {
             work.flush()?;
             if let Some(host) = work.scalar_host.as_deref_mut()
@@ -909,6 +1094,7 @@ impl CompiledExpressionInstance {
             &mut self.json_constants,
             self.allocator.as_ref(),
             dictionary,
+            None,
             work,
         )?;
         let result = match result {
@@ -933,6 +1119,116 @@ impl CompiledExpressionInstance {
             .map(EvaluatedProjection::Ordinary)
             .map_err(Into::into)
     }
+}
+
+fn input_ordinal(
+    program: &CompiledExprSet,
+    scope: RootScope,
+    id: ExpressionUseId,
+) -> Option<usize> {
+    program
+        .input(id)
+        .filter(|source| source.scope == scope)
+        .map(|source| source.ordinal as usize)
+}
+
+fn check_structure(
+    input: FrameInput<'_>,
+    layout: &crate::ScopeLayout,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<(), KernelFailure> {
+    let frozen = layout.schema();
+    let shared = input.shared_structure();
+    let checked = match shared {
+        Some(batch) => batch.has_structure(frozen, || work.step())?,
+        None => false,
+    };
+    if !checked {
+        work.flush()?;
+        let schema = input.schema();
+        // The original exact Field author checks all names, metadata, encoding
+        // attributes and parameters; only physical NULL flags may widen. Active
+        // logical requiredness is checked below against the frozen channel FVT.
+        let same_metadata = schema.metadata() == frozen.metadata();
+        work.flush()?;
+        if !same_metadata || schema.fields().len() != frozen.fields().len() {
+            return Err(invalid(
+                "actual input fields differ from the frozen root port",
+            ));
+        }
+        for (actual, expected) in schema.fields().iter().zip(frozen.fields()) {
+            if !self::input::match_input_field_observed(expected, actual, || work.step())? {
+                return Err(invalid(
+                    "actual input fields differ from the frozen root port",
+                ));
+            }
+        }
+        // LocalProgram already bound each root to the same direct child.
+        // Compare its actual bindings once, including duplicate positions.
+        if let Some((batch, _)) = input.project
+            && !batch.bindings_checked.get()
+        {
+            for (ordinal, ty) in layout.ordinal_types().iter().enumerate() {
+                work.step()?;
+                let actual = batch.source.binding(ordinal);
+                let expected = ty.typed_binding();
+                if !(actual.value_type().shares_storage(expected.value_type())
+                    && actual.layout().shares_storage(expected.layout()))
+                    && !actual
+                        .borrowed()
+                        .exactly_equals_observed(expected.borrowed(), || work.step())?
+                {
+                    return Err(invalid(
+                        "actual Project binding differs from its frozen input port",
+                    ));
+                }
+            }
+            batch.bindings_checked.set(true);
+        }
+        if let Some(batch) = shared {
+            batch.record_structure(frozen);
+        }
+    }
+    Ok(())
+}
+
+fn check_columns(
+    input: FrameInput<'_>,
+    ordinals: impl Iterator<Item = usize>,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<(), KernelFailure> {
+    if input.is_projected() {
+        for ordinal in ordinals {
+            work.step()?;
+            if !input.has_materialized_column(ordinal) {
+                return Err(invalid(
+                    "projected root input omits a required frozen column",
+                ));
+            }
+        }
+    }
+    Ok(())
+}
+
+fn validate_column(
+    ty: &novarocks_functions::FunctionValueType,
+    array: &ArrayRef,
+    selection: Selection<'_>,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<(), KernelFailure> {
+    work.flush()?;
+    if self::input::is_direct_string_dictionary(ty.data_type(), array.data_type()) {
+        let argument = EvaluatedArgument::Column(array);
+        visit_selected_nulls(argument, selection, work.control, |_, _, is_null| {
+            if is_null && !ty.nullable() {
+                return Err(invalid("non-null slot contains a selected SQL NULL"));
+            }
+            Ok(())
+        })?;
+    } else {
+        validate_required_input_rows_observed(array, selection, ty, work.control)?;
+    }
+    work.step()
 }
 
 fn finish_root_value<'a>(
@@ -982,11 +1278,11 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     allocator: Option<&Arc<dyn novarocks_functions::AggregateStateAllocator>>,
     work: &mut Work<'_, '_, R>,
 ) -> Result<SelectedValues<'a>, ExprEvaluationFailure<R>> {
-    let mut blocked = Vec::with_capacity(selection.len());
-    for _ in 0..selection.len() {
-        blocked.push(false);
-        work.step()?;
-    }
+    // Keep a dense exclusion bitmap only after a real row is excluded.
+    let mut blocked = None;
+    let mut exclude = |ordinal: usize| {
+        blocked.get_or_insert_with(|| vec![false; selection.len()])[ordinal] = true;
+    };
     let mut inherited = BTreeMap::<usize, RowDataError>::new();
     let effects = prepared.contract().effects();
     // Ordered arguments arrive on the leaf's already narrowed selection.
@@ -995,15 +1291,17 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     for (position, child) in children.iter().enumerate() {
         for error in child.errors() {
             let ordinal = error.selected_ordinal();
-            blocked[ordinal] = true;
+            exclude(ordinal);
             // Ordered required children give stable first-error precedence.
             inherited.entry(ordinal).or_insert_with(|| error.clone());
             work.step()?;
         }
         if !arguments_already_screened && effects.null_behavior.rejects_null_at(position) {
             if let Value::Mapped(value) = child.uncontinued() {
-                for (ordinal, blocked) in blocked.iter_mut().enumerate() {
-                    *blocked |= value.is_null(ordinal, work)?;
+                for ordinal in 0..selection.len() {
+                    if value.is_null(ordinal, work)? {
+                        exclude(ordinal);
+                    }
                 }
                 continue;
             }
@@ -1014,23 +1312,29 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
                 work.control,
                 |ordinal, _, is_null| {
                     if is_null {
-                        blocked[ordinal] = true;
+                        exclude(ordinal);
                     }
                     Ok(())
                 },
             )?;
         }
     }
-    let mut active_rows = Vec::new();
-    let mut active_ordinals = Vec::new();
-    for (ordinal, row) in selection.iter().enumerate() {
-        if !blocked[ordinal] {
-            active_rows.push(row);
-            active_ordinals.push(ordinal);
+    let mut survivors = Vec::new();
+    let active_ordinals = if let Some(blocked) = blocked {
+        survivors
+            .try_reserve_exact(selection.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for (ordinal, excluded) in blocked.into_iter().enumerate() {
+            if !excluded {
+                survivors.push(ordinal);
+            }
+            work.step()?;
         }
-        work.step()?;
-    }
-    if active_rows.is_empty()
+        Selection::try_sparse_observed(selection.len(), &survivors, || work.step())?
+    } else {
+        Selection::all(selection.len())
+    };
+    if active_ordinals.is_empty()
         && !(prepared.is_invocation()
             && selection.is_empty()
             && activation == novarocks_functions::ScalarInvocationActivation::Activated)
@@ -1056,28 +1360,33 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
         .map_err(ExprEvaluationFailure::Kernel);
     }
     let replay = if parent_row.is_none() {
-        scalar_groups::EqualMappedRows::plan(prepared, children, &active_ordinals, allocator, work)?
+        scalar_groups::EqualMappedRows::plan(prepared, children, active_ordinals, allocator, work)?
     } else {
         None
     };
     let active_ordinals = if let Some(replay) = &replay {
-        active_rows.clear();
-        for &ordinal in replay.representatives() {
+        Selection::try_sparse_observed(selection.len(), replay.representatives(), || work.step())?
+    } else {
+        active_ordinals
+    };
+    let full_call = active_ordinals.is_all();
+    let mut active_rows = Vec::new();
+    let call_selection = if full_call {
+        selection
+    } else if selection.is_all() {
+        active_ordinals
+    } else {
+        active_rows
+            .try_reserve_exact(active_ordinals.len())
+            .map_err(|_| KernelFailure::ResourceExhausted)?;
+        for ordinal in active_ordinals.iter() {
             active_rows.push(
                 selection
                     .row(ordinal)
-                    .ok_or_else(|| internal("replayed scalar representative is outside demand"))?,
+                    .ok_or_else(|| internal("active scalar row is outside demand"))?,
             );
             work.step()?;
         }
-        replay.representatives()
-    } else {
-        &active_ordinals
-    };
-    let full_call = active_rows.len() == selection.len();
-    let call_selection = if full_call {
-        selection
-    } else {
         Selection::try_sparse_observed(selection.batch_rows(), &active_rows, || work.step())?
     };
     let groups = scalar_groups::Groups::plan(
@@ -1091,9 +1400,12 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
     )?;
     let mut narrowed = Vec::new();
     if groups.is_none() {
-        let mut indices = Vec::with_capacity(active_ordinals.len());
+        let mut indices = Vec::new();
         if !full_call {
-            for &ordinal in active_ordinals {
+            indices
+                .try_reserve_exact(active_ordinals.len())
+                .map_err(|_| KernelFailure::ResourceExhausted)?;
+            for ordinal in active_ordinals.iter() {
                 indices.push(Some(
                     u64::try_from(ordinal).map_err(|_| KernelFailure::ResourceExhausted)?,
                 ));
@@ -1102,9 +1414,13 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
         }
         for child in children {
             let output = match child.uncontinued() {
-                Value::Mapped(value) => {
-                    Some(value.materialize(active_ordinals.iter().copied(), work)?)
-                }
+                Value::Mapped(value) => Some(
+                    value.materialize(
+                        (0..active_ordinals.len())
+                            .map(|i| active_ordinals.row(i).expect("active ordinal in range")),
+                        work,
+                    )?,
+                ),
                 Value::Selected(child_values) if !full_call => Some(gather_continued(
                     child_values.values(),
                     &indices,
@@ -1207,7 +1523,9 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
             mapped::take_rows(&array, indices.into_iter(), allocator, work)?
         } else {
             for error in own_errors {
-                let original = active_ordinals[error.selected_ordinal()];
+                let original = active_ordinals
+                    .row(error.selected_ordinal())
+                    .ok_or_else(|| internal("scalar error is outside the active demand"))?;
                 inherited.insert(original, error.with_selected_ordinal(original));
                 work.step()?;
             }
@@ -1219,7 +1537,7 @@ fn evaluate_scalar<'a, R, K: Ord + Clone>(
                     indices.push(None);
                     work.step()?;
                 }
-                for (call_ordinal, &original) in active_ordinals.iter().enumerate() {
+                for (call_ordinal, original) in active_ordinals.iter().enumerate() {
                     indices[original] = Some(
                         u64::try_from(call_ordinal)
                             .map_err(|_| KernelFailure::ResourceExhausted)?,
@@ -1310,8 +1628,7 @@ fn admit_call_protocol(
             ControlShape::If
             | ControlShape::Coalesce
             | ControlShape::Try
-            | ControlShape::JsonPath(_)
-            | ControlShape::TemporalSource(_),
+            | ControlShape::JsonPath(_),
             PreparedPureKernel::ControlIntrinsic(_),
         ) => {
             call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined
@@ -1328,15 +1645,8 @@ fn admit_call_protocol(
             call.call_contract().effects().null_behavior == FunctionNullBehavior::ControlDefined
                 && guarded::supports_result(result)
         }
-        (
-            ControlShape::HigherOrder {
-                body_ordinal,
-                body_demand,
-            },
-            PreparedPureKernel::HigherOrder(prepared),
-        ) => {
-            prepared.contract().body_ordinal() == body_ordinal as usize
-                && prepared.contract().body_demand() == body_demand
+        (ControlShape::HigherOrder { layout }, PreparedPureKernel::HigherOrder(prepared)) => {
+            prepared.contract().layout() == layout
                 && call.call_contract().effects().null_behavior
                     == FunctionNullBehavior::ControlDefined
         }
@@ -1363,7 +1673,7 @@ pub use host::{
 };
 pub use input::{
     EvaluationBatch, EvaluationInput, InputColumnProjection, InputSourceStorage,
-    InputStorageFailure,
+    InputStorageFailure, ProjectBatch, ProjectSource,
 };
 
 mod boolean_region;
@@ -1373,6 +1683,8 @@ mod dictionary_reuse;
 mod filter_conjunction;
 mod guarded;
 mod input_source;
+mod positions;
+use positions::Positions;
 mod mapped;
 mod node_recipes;
 mod scalar_groups;

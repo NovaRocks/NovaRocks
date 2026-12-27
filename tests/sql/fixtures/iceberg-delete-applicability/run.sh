@@ -35,10 +35,10 @@ while [[ $# -gt 0 ]]; do
     --namespace) namespace="$2"; shift 2 ;;
     --prefix) prefix="$2"; shift 2 ;;
     --output) output="$2"; shift 2 ;;
-    *) echo "usage: $0 --output DIR [--mode anomalies|positive|corpus|promotion|manifest-pruning|lineage|mutation-seed|mutation-check] [--lineage-phase mixed|historical|historical-check] [--lineage-seed-receipt FILE] [--mutation-seed-receipt FILE] [--namespace NAME] [--prefix NAME]" >&2; exit 2 ;;
+    *) echo "usage: $0 --output DIR [--mode anomalies|positive|corpus|promotion|manifest-pruning|large-default|large-expanded|large-replay|lineage|mutation-seed|mutation-check] [--lineage-phase mixed|historical|historical-check] [--lineage-seed-receipt FILE] [--mutation-seed-receipt FILE] [--namespace NAME] [--prefix NAME]" >&2; exit 2 ;;
   esac
 done
-[[ "$mode" == anomalies || "$mode" == positive || "$mode" == corpus || "$mode" == manifest-pruning || "$mode" == promotion || "$mode" == lineage || "$mode" == mutation-seed || "$mode" == mutation-check ]] || { echo "Invalid mode: $mode" >&2; exit 2; }
+[[ "$mode" == anomalies || "$mode" == positive || "$mode" == corpus || "$mode" == large-default || "$mode" == large-expanded || "$mode" == large-replay || "$mode" == manifest-pruning || "$mode" == promotion || "$mode" == lineage || "$mode" == mutation-seed || "$mode" == mutation-check ]] || { echo "Invalid mode: $mode" >&2; exit 2; }
 if [[ "$mode" == lineage ]]; then
   case "$lineage_phase" in
     mixed|historical|historical-check) ;;
@@ -89,6 +89,8 @@ if mode == "lineage":
     body += "\n" + (root / "row_lineage.scala").read_text()
 elif mode in ("mutation-seed", "mutation-check"):
     body += "\n" + (root / "mutation.scala").read_text()
+elif mode.startswith("large-"):
+    body += "\n" + (root / "large-read.scala").read_text()
 elif mode in ("anomalies", "corpus", "manifest-pruning", "promotion"):
     body += "\n" + (root / (mode + ".scala")).read_text()
 body += "\ntry {\n"
@@ -97,6 +99,8 @@ if mode in ("anomalies", "positive"):
     body += '  val seeds = Seq("position", "equality", "dv").map(kind => DeleteApplicabilityFixture.sameCommit(kind))\n'
 if mode == "anomalies":
     body += "  DeleteApplicabilityAnomalies.run(seeds)\n"
+elif mode.startswith("large-"):
+    body += f"  LargeReadFixture.run({json.dumps(mode[6:])})\n"
 elif mode == "corpus":
     body += "  DeleteApplicabilityCorpus.run()\n"
 elif mode == "manifest-pruning":

@@ -16,7 +16,7 @@
 // under the License.
 
 //! Aggregate definitions borrowed from the same type and function emissions.
-//! Occurrence effects, sequence closure and whole-package coverage remain with
+//! Occurrence effects and whole-package coverage remain with
 //! their existing owners. Numerical envelopes are not formal MEM grants.
 
 use crate::physical_binding_v2::owner_admission::{Admit, Policy};
@@ -44,6 +44,8 @@ use std::{alloc::Layout, mem::size_of};
 mod materialize;
 mod read;
 mod signature_copy;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 pub use materialize::{
     MaterializedAggregateBindings, PreparedAggregateBindingsMaterialization,
     materialize_aggregate_bindings, materialize_aggregate_bindings_in,
@@ -815,9 +817,4 @@ fn encode(
 }
 
 #[cfg(test)]
-#[path = "physical_aggregate_binding_v2/tests.rs"]
 mod tests;
-
-#[cfg(test)]
-#[path = "physical_aggregate_binding_v2/state_interpretation_tests.rs"]
-mod state_interpretation_tests;

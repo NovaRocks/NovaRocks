@@ -67,33 +67,18 @@ impl BoundTableFunction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregatePhase {
     Single,
-    Partial {
-        sequence: crate::AggregateSequenceId,
-    },
-    Intermediate {
-        sequence: crate::AggregateSequenceId,
-    },
-    Final {
-        sequence: crate::AggregateSequenceId,
-    },
+    Partial,
+    Intermediate,
+    Final,
 }
 
 impl AggregatePhase {
-    pub const fn sequence(self) -> Option<crate::AggregateSequenceId> {
-        match self {
-            Self::Single => None,
-            Self::Partial { sequence }
-            | Self::Intermediate { sequence }
-            | Self::Final { sequence } => Some(sequence),
-        }
-    }
-
     pub const fn consumes_logical_arguments(self) -> bool {
-        matches!(self, Self::Single | Self::Partial { .. })
+        matches!(self, Self::Single | Self::Partial)
     }
 
     pub const fn produces_final_result(self) -> bool {
-        matches!(self, Self::Single | Self::Final { .. })
+        matches!(self, Self::Single | Self::Final)
     }
 }
 
@@ -109,6 +94,35 @@ pub struct AggregateBinding {
 }
 
 impl AggregateBinding {
+    // Design: ADR-0376 (docs/adr/ADR-0376-bind-aggregate-callbacks-by-logical-position.md)
+    /// Callbacks follow the value parameters and retain their original SQL
+    /// ordinals even when a merge reads a single intermediate column.
+    pub fn callbacks(&self) -> &[crate::FunctionArgumentType] {
+        let args = &self.function.argument_types;
+        let first = args
+            .iter()
+            .position(|arg| matches!(arg, crate::FunctionArgumentType::Lambda { .. }))
+            .unwrap_or(args.len());
+        &args[first..]
+    }
+
+    pub fn argument_scope(&self, index: usize) -> novarocks_expression_types::RootScope {
+        use novarocks_expression_types::RootScope;
+        let ordinal = if self.phase.consumes_logical_arguments() {
+            index
+        } else if index == 0 {
+            return RootScope::Port(0);
+        } else {
+            self.function.argument_types.len() - self.callbacks().len() + index - 1
+        };
+        match self.function.argument_types.get(ordinal) {
+            Some(crate::FunctionArgumentType::Lambda { .. }) => {
+                RootScope::AggregateCallback(ordinal as u32)
+            }
+            _ => RootScope::Port(0),
+        }
+    }
+
     pub fn state_interpretation(
         &self,
     ) -> Option<&novarocks_scalar_types::AggregateStateInterpretation> {
@@ -171,8 +185,27 @@ pub struct SortExpr {
 }
 
 pub use novarocks_scalar_types::{WindowFrameExclusion, WindowFrameUnits};
-pub type WindowBound = novarocks_scalar_types::WindowBound<crate::ConstantReference>;
-pub type WindowFrame = novarocks_scalar_types::WindowFrame<crate::ConstantReference>;
+pub type WindowFrameOffset = novarocks_scalar_types::WindowFrameOffset<RootOrdinal>;
+pub type WindowBound = novarocks_scalar_types::WindowBound<WindowFrameOffset>;
+pub type WindowFrame = novarocks_scalar_types::WindowFrame<WindowFrameOffset>;
+
+/// Window roots follow the call's arguments and aggregate ordering. Each
+/// RANGE bound consumes its own boundary first, then its comparison key.
+pub fn window_frame_roots(frame: &WindowFrame) -> impl Iterator<Item = RootOrdinal> {
+    [frame.start, frame.end]
+        .into_iter()
+        .flat_map(|bound| match bound {
+            WindowBound::Preceding(offset) | WindowBound::Following(offset) => match offset {
+                WindowFrameOffset::Count(count) => [Some(count), None],
+                WindowFrameOffset::Range {
+                    boundary,
+                    comparison_key,
+                } => [Some(boundary), Some(comparison_key)],
+            },
+            _ => [None, None],
+        })
+        .flatten()
+}
 
 /// Read one direct input value through this node's exact root.
 pub fn expression_value(
@@ -188,6 +221,7 @@ pub fn join_key_source_value(
     node: crate::NodeId,
     root: RootOrdinal,
 ) -> Option<crate::ValueId> {
+    #[recursive::recursive]
     fn read(unit: &crate::BoundExprSet, id: crate::ExprId) -> Option<crate::ValueId> {
         let definition = unit.definition(id)?;
         if let Some(value) = definition.kind.input_value() {

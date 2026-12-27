@@ -18,49 +18,50 @@
 //! Owned driver for the final physical-plan completion protocol.
 //!
 //! Every pending state in this module contains SQL values only. Catalog and
-//! provider capabilities remain with the application that answers a typed
+//! connector capabilities remain with the application that answers a typed
 //! need batch. The optimizer is run only after the corresponding immutable
 //! catalog, MV and statistics facts have been installed.
 
 use crate::column_value_type::ColumnValueType;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::Arc;
 
+mod statistics_demand;
+#[cfg(test)]
 use arrow::datatypes::DataType;
-use novarocks_connector_types::StatisticsMetric;
-use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId, ProviderReadOccurrenceId};
+use novarocks_physical_plan::{ConnectorReadOccurrenceId, PipelineDopDomain, PlanVersionId};
 
 use super::completion::{
     CatalogRelationFact, CatalogRelationNeed, CompileNeedId, CompilerContinuation, CompilerStep,
-    CompletionLimits, MaterializedViewFact, MaterializedViewNeed, MaterializedViewOutcome,
-    ProviderReadColumnNeed, ProviderReadFact, ProviderReadNeed, ProviderReadStaticContract,
-    SqlCompileRequest, SqlDisplayIntent, SqlNeedBatch, StatisticsFact, StatisticsNeed,
-    provider_relation_need_from_sql_scan,
+    CompletionLimits, ConnectorReadColumnNeed, ConnectorReadFact, ConnectorReadNeed,
+    ConnectorReadStaticContract, MaterializedViewFact, MaterializedViewNeed,
+    MaterializedViewOutcome, SqlCompileRequest, SqlDisplayIntent, SqlNeedBatch, StatisticsFact,
+    StatisticsNeed, connector_relation_need_from_sql_scan,
 };
 use super::completion_catalog::CatalogCompletionState;
-use super::completion_predicate::{ProviderPredicateColumn, lower_provider_predicates};
+use super::completion_predicate::{ConnectorPredicateColumn, lower_connector_predicates};
 use super::mv_rewrite::{MvRewriteDefinitionIndex, SqlMvRewriteDefinitionFacts};
 use super::table_sequence::{
     TableSequenceArgumentFact, TableSequenceOccurrence, TableSequencePass,
 };
 use super::{
-    SqlAnalyzeOutput, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlCompileControl, SqlCompileError,
-    SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot,
+    OptimizerWorkerCount, SqlAnalyzeRequest, SqlAnalyzedQuery, SqlBoundQuery, SqlCompileControl,
+    SqlCompileError, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot,
     SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
 };
 use crate::binding::SqlTableBindingId;
 use crate::catalog::TableLookupMode;
-use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
+use crate::planner::logical::LogicalPlanKind;
 use crate::planner::physical::PhysicalPlanNode;
-use crate::planner::table::{ScanSource, TableDef};
+use crate::planner::table::ScanSource;
 use crate::planning::dml::DmlStatisticsSnapshot;
 
 /// Fully owned SQL input for producing one immutable final physical plan.
 ///
 /// The function catalog is snapshotted at construction. The constant evaluator
-/// is the existing pure optimizer port; it cannot resolve catalog or provider
-/// state. Neither a catalog nor a provider callback is accepted here.
+/// is the existing pure optimizer port; it cannot resolve catalog or connector
+/// state. Neither a catalog nor a connector callback is accepted here.
 pub struct SqlFinalPlanCompileRequest {
     version: PlanVersionId,
     statement: SqlStatementInput,
@@ -74,6 +75,8 @@ pub struct SqlFinalPlanCompileRequest {
     control: SqlCompileControl,
     dop_domain: PipelineDopDomain,
     limits: CompletionLimits,
+    require_relation_access: bool,
+    is_show: bool,
     catalog_qualifications: super::CatalogQualifications,
 }
 
@@ -123,8 +126,24 @@ impl SqlFinalPlanCompileRequest {
             control,
             dop_domain,
             limits,
+            require_relation_access: false,
+            is_show: false,
             catalog_qualifications: super::CatalogQualifications::default(),
         }
+    }
+
+    /// SHOW is lowered to a query but retains its own statistics requirements.
+    pub fn for_show(mut self) -> Self {
+        self.is_show = true;
+        self
+    }
+
+    /// The coordinator requires a decision for every original relation,
+    /// including when the incoming session has no identity. The step is always
+    /// published, and logical planning starts only after it is answered.
+    pub fn require_relation_access(mut self) -> Self {
+        self.require_relation_access = true;
+        self
     }
 
     pub fn with_catalog_qualifications(
@@ -137,7 +156,7 @@ impl SqlFinalPlanCompileRequest {
 
     pub fn quoted_metadata_catalogs(
         &self,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, SqlCompileError> {
+    ) -> Result<Vec<novarocks_connector_types::CatalogName>, SqlCompileError> {
         self.statement
             .quoted_metadata_catalogs(&self.session, &self.control)
     }
@@ -165,6 +184,8 @@ impl SqlFinalPlanCompileRequest {
             control,
             dop_domain,
             limits,
+            require_relation_access,
+            is_show,
             catalog_qualifications,
         } = self;
         control.check()?;
@@ -217,47 +238,26 @@ impl SqlFinalPlanCompileRequest {
             root_session_admitted,
             consumer_has_default_computation_semantics,
             statement_relation,
+            require_relation_access,
+            is_show,
             catalog_qualifications,
+            // `SqlCompilation::with_worker_count` replaces it before planning.
+            workers: OptimizerWorkerCount::UNKNOWN,
         };
 
-        // MV computation uses the default semantics. Decide before publishing
-        // discovery needs so an optional candidate cannot affect the base query.
-        let mv_enabled = common.session.optimizer_settings.mv_rewrite_enabled()
-            && consumer_has_default_computation_semantics;
         let initial_catalog =
             CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
-                query.clone(),
+                query,
                 &[],
                 &[],
                 common.session.current_catalog.as_deref(),
                 &common.session.current_database,
                 TableLookupMode::SchemaOnly,
-                if mv_enabled { 1 } else { 0 },
+                0,
                 common.catalog_qualifications.clone(),
                 common.statement_relation.is_some(),
             )?;
-        let mut seen_relations = HashSet::new();
-        let referenced_relations = initial_catalog
-            .needs()
-            .iter()
-            .map(|need| need.relation().clone())
-            .filter(|relation| seen_relations.insert(relation.clone()))
-            .collect::<Vec<_>>();
-
-        let step = if mv_enabled && !referenced_relations.is_empty() {
-            let need = MaterializedViewNeed::try_new(CompileNeedId::new(0), referenced_relations)
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?
-                .with_relation_needs(&query_catalog_needs(&common, &initial_catalog));
-            CompilerStep::need(
-                SqlNeedBatch::MaterializedViews(vec![need].into_boxed_slice()),
-                CompilerContinuation::materialized_view(SqlMaterializedViewCompletionState {
-                    common,
-                    query: Box::new(query),
-                }),
-            )
-        } else {
-            catalog_or_analyze_step(common, initial_catalog, None, &control)?
-        };
+        let step = catalog_or_analyze_step(common, initial_catalog, &control)?;
         Ok(SqlCompileRequest::pending(step, limits))
     }
 }
@@ -323,18 +323,31 @@ struct FinalPlanCommon {
     prepared_parameters: Option<Arc<super::SqlPreparedParameters>>,
     root_session_admitted: bool,
     consumer_has_default_computation_semantics: bool,
+    require_relation_access: bool,
+    is_show: bool,
     catalog_qualifications: super::CatalogQualifications,
+    workers: OptimizerWorkerCount,
 }
 
-pub(crate) struct SqlMaterializedViewCompletionState {
-    common: FinalPlanCommon,
-    query: Box<novarocks_sql_parser::ast::Query>,
+pub(crate) struct SqlPostAnalysisState<A = SqlAnalyzedQuery> {
+    catalog: SqlCatalogCompletionState,
+    analyzed: A,
+    next_need_ordinal: u32,
+}
+
+impl SqlPostAnalysisState<SqlBoundQuery> {
+    pub(super) fn bound_query(&self) -> &SqlBoundQuery {
+        &self.analyzed
+    }
+
+    pub(super) fn set_worker_count(&mut self, workers: OptimizerWorkerCount) {
+        self.catalog.common.workers = workers;
+    }
 }
 
 pub(crate) struct SqlCatalogCompletionState {
     common: FinalPlanCommon,
     catalog: CatalogCompletionState,
-    mv_definitions: Option<MvRewriteDefinitionIndex>,
 }
 impl SqlCatalogCompletionState {
     pub(super) fn is_discovery_round(&self) -> bool {
@@ -352,43 +365,43 @@ pub(crate) struct SqlStatisticsCompletionState {
     common: FinalPlanCommon,
     analyzed: SqlAnalyzedQuery,
     needs: Box<[StatisticsNeed]>,
+    unrequested: Vec<(SqlTableBindingId, String)>,
     next_need_ordinal: u32,
 }
 
-pub(crate) struct SqlProviderReadCompletionState {
+pub(crate) struct SqlConnectorReadCompletionState {
     common: FinalPlanCommon,
     root_semantics: super::root_output::RootOutputSemantics,
     physical: PhysicalPlanNode,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
-    needs: Box<[ProviderReadNeed]>,
+    needs: Box<[ConnectorReadNeed]>,
     system_needs: Box<[super::completion::SystemTableSnapshotNeed]>,
 }
 
-impl SqlProviderReadCompletionState {
+impl SqlConnectorReadCompletionState {
     pub(super) const fn kind(&self) -> super::completion::NeedKind {
         if self.system_needs.is_empty() {
-            super::completion::NeedKind::ProviderRead
+            super::completion::NeedKind::ConnectorRead
         } else {
-            super::completion::NeedKind::ProviderInputs
+            super::completion::NeedKind::ConnectorInputs
         }
     }
 }
 
-/// Exact provider results paired with the scan occurrences that requested
+/// Exact connector results paired with the scan occurrences that requested
 /// them. The lowering visitor consumes every entry once. A binding alone is
 /// insufficient because a self join has two independently negotiated reads.
-pub(crate) struct FinalizedProviderReadSet {
-    entries: BTreeMap<ProviderReadOccurrenceId, FinalizedProviderRead>,
+pub(crate) struct FinalizedConnectorReadSet {
+    entries: BTreeMap<ConnectorReadOccurrenceId, FinalizedConnectorRead>,
 }
 
-pub(crate) struct FinalizedProviderRead {
+pub(crate) struct FinalizedConnectorRead {
     pub(crate) binding: SqlTableBindingId,
-    pub(crate) contract: ProviderReadStaticContract,
+    pub(crate) contract: ConnectorReadStaticContract,
 }
 
-impl FinalizedProviderReadSet {
+impl FinalizedConnectorReadSet {
     pub(crate) fn try_from_facts(
-        facts: impl IntoIterator<Item = ProviderReadFact>,
+        facts: impl IntoIterator<Item = ConnectorReadFact>,
     ) -> Result<Self, SqlCompileError> {
         let mut entries = BTreeMap::new();
         for fact in facts {
@@ -397,7 +410,7 @@ impl FinalizedProviderReadSet {
             if entries
                 .insert(
                     occurrence,
-                    FinalizedProviderRead {
+                    FinalizedConnectorRead {
                         binding,
                         contract: fact.into_contract(),
                     },
@@ -405,7 +418,7 @@ impl FinalizedProviderReadSet {
                 .is_some()
             {
                 return Err(SqlCompileError::Compilation(format!(
-                    "finalized provider reads repeat scan occurrence {}",
+                    "finalized connector reads repeat scan occurrence {}",
                     occurrence.get()
                 )));
             }
@@ -417,16 +430,17 @@ impl FinalizedProviderReadSet {
         self.entries.is_empty()
     }
 
-    pub(crate) fn single_occurrence(&self) -> Result<ProviderReadOccurrenceId, SqlCompileError> {
+    pub(crate) fn single_occurrence(&self) -> Result<ConnectorReadOccurrenceId, SqlCompileError> {
         let mut occurrences = self.entries.keys().copied();
         let occurrence = occurrences.next().ok_or_else(|| {
             SqlCompileError::Compilation(
-                "single-scan final plan requires one finalized provider read".to_string(),
+                "single-scan final plan requires one finalized connector read".to_string(),
             )
         })?;
         if occurrences.next().is_some() {
             return Err(SqlCompileError::Compilation(
-                "single-scan final plan received more than one finalized provider read".to_string(),
+                "single-scan final plan received more than one finalized connector read"
+                    .to_string(),
             ));
         }
         Ok(occurrence)
@@ -435,28 +449,28 @@ impl FinalizedProviderReadSet {
     #[cfg(test)]
     pub(crate) fn single_for_test(
         binding: SqlTableBindingId,
-        occurrence: ProviderReadOccurrenceId,
-        contract: ProviderReadStaticContract,
+        occurrence: ConnectorReadOccurrenceId,
+        contract: ConnectorReadStaticContract,
     ) -> Self {
         Self {
-            entries: BTreeMap::from([(occurrence, FinalizedProviderRead { binding, contract })]),
+            entries: BTreeMap::from([(occurrence, FinalizedConnectorRead { binding, contract })]),
         }
     }
 
     pub(crate) fn take(
         &mut self,
         binding: SqlTableBindingId,
-        occurrence: ProviderReadOccurrenceId,
-    ) -> Result<FinalizedProviderRead, SqlCompileError> {
+        occurrence: ConnectorReadOccurrenceId,
+    ) -> Result<FinalizedConnectorRead, SqlCompileError> {
         let read = self.entries.remove(&occurrence).ok_or_else(|| {
                 SqlCompileError::Compilation(format!(
-                    "physical scan occurrence {} for binding {binding:?} has no finalized provider read",
+                    "physical scan occurrence {} for binding {binding:?} has no finalized connector read",
                     occurrence.get()
                 ))
             })?;
         if read.binding != binding {
             return Err(SqlCompileError::Compilation(format!(
-                "physical scan occurrence {} expects binding {binding:?} but its finalized provider read carries {:?}",
+                "physical scan occurrence {} expects binding {binding:?} but its finalized connector read carries {:?}",
                 occurrence.get(),
                 read.binding
             )));
@@ -469,14 +483,14 @@ impl FinalizedProviderReadSet {
             return Ok(());
         }
         Err(SqlCompileError::Compilation(format!(
-            "{} finalized provider reads were not consumed by physical lowering",
+            "{} finalized connector reads were not consumed by physical lowering",
             self.entries.len()
         )))
     }
 }
 
 pub(super) fn resume_materialized_view(
-    state: SqlMaterializedViewCompletionState,
+    state: SqlPostAnalysisState,
     facts: Box<[MaterializedViewFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -490,31 +504,106 @@ pub(super) fn resume_materialized_view(
             MaterializedViewOutcome::Missing { .. } => {}
         }
     }
-    let additional_relations = definitions
-        .iter()
-        // Keep rejected definitions for the late eligibility diagnostic.
-        // Eligible definitions already carry their exact target scan and
-        // only contribute source relations to catalog completion.
-        .filter(|definition| definition.completion_query_semantics_supported())
-        .flat_map(SqlMvRewriteDefinitionFacts::completion_catalog_relations)
-        .collect::<Vec<_>>();
-    let mv_definitions = MvRewriteDefinitionIndex::try_new(definitions)
-        .map_err(|error| SqlCompileError::Compilation(format!("MV completion facts: {error}")))?;
-    // This continuation was issued only after collecting a relation of the
-    // same executable query. Complete those needs before the optional inputs.
-    let catalog = CatalogCompletionState::try_new_with_qualifications_and_statement_relation(
-        *state.query,
-        &[],
-        &[],
-        state.common.session.current_catalog.as_deref(),
-        &state.common.session.current_database,
-        TableLookupMode::SchemaOnly,
-        1,
-        state.common.catalog_qualifications.clone(),
-        state.common.statement_relation.is_some(),
-    )?
-    .with_deferred_rewrite_relations(additional_relations);
-    catalog_or_analyze_step(state.common, catalog, Some(mv_definitions), control)
+    let SqlPostAnalysisState {
+        catalog,
+        mut analyzed,
+        next_need_ordinal,
+    } = state;
+    if !definitions.is_empty() {
+        let definitions = MvRewriteDefinitionIndex::try_new(definitions).map_err(|error| {
+            SqlCompileError::Compilation(format!("MV completion facts: {error}"))
+        })?;
+        analyzed.mv_rewrite = super::mv_rewrite::analyze_candidates(
+            &definitions,
+            &catalog.catalog.rewrite_catalog()?,
+            &analyzed.logical_plan,
+            &analyzed.factory,
+            &analyzed.function_catalog,
+            &super::mv_rewrite::SqlMvCandidateNormalization {
+                settings: analyzed.settings.clone(),
+                decimal_overflow_policy: analyzed.decimal_overflow_policy,
+                sealed_functions: Arc::clone(&analyzed.sealed_functions),
+            },
+            analyzed.constant_policy,
+            control,
+            false,
+        )?;
+    }
+    statistics_or_optimize_step(catalog.common, analyzed, next_need_ordinal, control)
+}
+
+fn authorize_step(
+    catalog: SqlCatalogCompletionState,
+    mut analyzed: SqlBoundQuery,
+    ordinal: u32,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    control.check()?;
+    let relations = analyzed.take_relation_access();
+    // A consumer that requires this step also separates binding from planning
+    // with it, so it is published even without a relation to check.
+    if !catalog.common.require_relation_access
+        && (relations.is_empty() || analyzed.session.sql_semantics.statement_session().is_none())
+    {
+        return rewrite_or_statistics_step(catalog, analyzed.plan()?, ordinal, control);
+    }
+    let next_need_ordinal = ordinal.checked_add(1).ok_or_else(|| {
+        SqlCompileError::InvalidRequest("Relation access completion ordinal overflow".into())
+    })?;
+    Ok(CompilerStep::need(
+        SqlNeedBatch::RelationAccess {
+            id: CompileNeedId::new(ordinal),
+            relations: relations.into_boxed_slice(),
+        },
+        CompilerContinuation::RelationAccess(Box::new(SqlPostAnalysisState {
+            catalog,
+            analyzed,
+            next_need_ordinal,
+        })),
+    ))
+}
+
+pub(super) fn resume_relation_access(
+    mut state: SqlPostAnalysisState<SqlBoundQuery>,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    control.check()?;
+    state.analyzed.control = control.clone();
+    rewrite_or_statistics_step(
+        state.catalog,
+        state.analyzed.plan()?,
+        state.next_need_ordinal,
+        control,
+    )
+}
+
+fn rewrite_or_statistics_step(
+    catalog: SqlCatalogCompletionState,
+    analyzed: SqlAnalyzedQuery,
+    ordinal: u32,
+    control: &SqlCompileControl,
+) -> Result<CompilerStep, SqlCompileError> {
+    if catalog.common.consumer_has_default_computation_semantics
+        && analyzed.settings.mv_rewrite_enabled()
+    {
+        let relations = catalog.catalog.rewrite_relations();
+        if !relations.is_empty() {
+            let need = MaterializedViewNeed::try_new(CompileNeedId::new(ordinal), relations)
+                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
+            let next_need_ordinal = ordinal.checked_add(1).ok_or_else(|| {
+                SqlCompileError::InvalidRequest("MV completion ordinal overflow".into())
+            })?;
+            return Ok(CompilerStep::need(
+                SqlNeedBatch::MaterializedViews(Box::from([need])),
+                CompilerContinuation::materialized_view(SqlPostAnalysisState {
+                    catalog,
+                    analyzed,
+                    next_need_ordinal,
+                }),
+            ));
+        }
+    }
+    statistics_or_optimize_step(catalog.common, analyzed, ordinal, control)
 }
 
 pub(super) fn resume_catalog(
@@ -539,7 +628,7 @@ fn query_catalog_needs(
     catalog: &CatalogCompletionState,
 ) -> Box<[CatalogRelationNeed]> {
     let needs = catalog.needs().iter().cloned();
-    if common.consumer_has_default_computation_semantics && catalog.is_query_catalog_round() {
+    if common.consumer_has_default_computation_semantics {
         needs
             .map(CatalogRelationNeed::with_fresh_mv_storage)
             .collect()
@@ -551,30 +640,18 @@ fn query_catalog_needs(
 fn catalog_or_analyze_step(
     common: FinalPlanCommon,
     catalog: CatalogCompletionState,
-    mv_definitions: Option<MvRewriteDefinitionIndex>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     if !catalog.needs().is_empty() {
         let needs = query_catalog_needs(&common, &catalog);
-        let state = SqlCatalogCompletionState {
-            common,
-            catalog,
-            mv_definitions,
-        };
+        let state = SqlCatalogCompletionState { common, catalog };
         return Ok(CompilerStep::need(
             SqlNeedBatch::CatalogRelations(needs),
             CompilerContinuation::catalog(state),
         ));
     }
 
-    analyze_completed_catalog(
-        SqlCatalogCompletionState {
-            common,
-            catalog,
-            mv_definitions,
-        },
-        control,
-    )
+    analyze_completed_catalog(SqlCatalogCompletionState { common, catalog }, control)
 }
 
 fn analyze_completed_catalog(
@@ -633,7 +710,7 @@ fn analyze_catalog_relations(
         let analyzed = analyzed.ok_or_else(|| {
             SqlCompileError::InvalidRequest("Catalog analysis did not publish a plan".into())
         })?;
-        return statistics_or_optimize_step(state.common, analyzed, next_need_ordinal, control);
+        return authorize_step(state, analyzed, next_need_ordinal, control);
     }
     let needs = TableSequencePass::needs(&occurrences);
     Ok(CompilerStep::need(
@@ -657,25 +734,19 @@ pub(super) fn resume_table_sequence(
             SqlCompileError::InvalidRequest("Table sequence analysis still needs arguments".into())
         })?;
     pass.check_consumed()?;
-    statistics_or_optimize_step(
-        state.catalog.common,
-        analyzed,
-        state.next_need_ordinal,
-        control,
-    )
+    authorize_step(state.catalog, analyzed, state.next_need_ordinal, control)
 }
 
 fn analyze_with_completed_catalog(
     state: &SqlCatalogCompletionState,
     pass: &TableSequencePass,
     control: &SqlCompileControl,
-) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
+) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
     let fact_catalog = state.catalog.completed_catalog()?;
     analyze_with_catalog(
         &state.common,
         state.catalog.query().clone(),
         &fact_catalog,
-        state.mv_definitions.as_ref(),
         Some(pass),
         control,
     )
@@ -685,10 +756,9 @@ fn analyze_with_catalog(
     common: &FinalPlanCommon,
     query: novarocks_sql_parser::ast::Query,
     catalog: &dyn crate::catalog::PlannerTableProvider,
-    mv_definitions: Option<&MvRewriteDefinitionIndex>,
     table_sequence: Option<&TableSequencePass>,
     control: &SqlCompileControl,
-) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
+) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
     let catalog = SqlPlannerTableSnapshot::new(catalog);
     let query = Box::new(query);
     let mut statement = match (&common.statement_relation, &common.materialized_source) {
@@ -726,37 +796,34 @@ fn analyze_with_catalog(
         &catalog,
         common.functions.as_ref(),
         Arc::clone(&common.sealed_functions),
-        mv_definitions,
+        None,
         common.constant_policy,
         control.clone(),
     );
     request.table_sequence = table_sequence;
-    let analyzed = SqlCompiler::analyze_with_table_sequence(request);
+    let analyzed = SqlCompiler::bind_query(request);
     if !matches!(analyzed, Ok(None)) {
         control.observe_final_plan(super::SqlFinalPlanEvent::AnalysisFinished);
     }
-    match analyzed? {
-        None => Ok(None),
-        Some(SqlAnalyzeOutput::Pending(analyzed)) => Ok(Some(analyzed)),
-        Some(SqlAnalyzeOutput::Complete(_)) => Err(SqlCompileError::InvalidRequest(
-            "final physical-plan analysis terminated before optimization".to_string(),
-        )),
-    }
+    analyzed
 }
 
 fn statistics_or_optimize_step(
     common: FinalPlanCommon,
-    analyzed: SqlAnalyzedQuery,
+    mut analyzed: SqlAnalyzedQuery,
     first_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
-    let (needs, next_need_ordinal) = collect_statistics_needs(&analyzed, first_need_ordinal)?;
+    let statistics_demand::Completion {
+        needs,
+        unrequested,
+        next_need_ordinal,
+    } = statistics_demand::collect(&common, &mut analyzed, first_need_ordinal, control)?;
     if needs.is_empty() {
-        return optimize_and_prepare_provider(
+        return optimize_and_prepare_connector(
             common,
             analyzed,
-            DmlStatisticsSnapshot::empty(),
+            DmlStatisticsSnapshot::from_completion([], unrequested),
             next_need_ordinal,
             control,
         );
@@ -767,6 +834,7 @@ fn statistics_or_optimize_step(
             common,
             analyzed,
             needs,
+            unrequested,
             next_need_ordinal,
         }),
     ))
@@ -793,146 +861,34 @@ pub(super) fn resume_statistics(
         }
         evidence.push(fact.into_evidence());
     }
-    optimize_and_prepare_provider(
+    optimize_and_prepare_connector(
         state.common,
         state.analyzed,
-        DmlStatisticsSnapshot::from_evidence(evidence),
+        DmlStatisticsSnapshot::from_completion(evidence, state.unrequested),
         state.next_need_ordinal,
         control,
     )
 }
 
-fn collect_statistics_needs(
-    analyzed: &SqlAnalyzedQuery,
-    mut next_need_ordinal: u32,
-) -> Result<(Box<[StatisticsNeed]>, u32), SqlCompileError> {
-    let mut tables = BTreeMap::<SqlTableBindingId, TableDef>::new();
-    collect_logical_scan_tables(&analyzed.logical_plan, &mut tables)?;
-    for (_, table) in super::mv_rewrite::completion_statistics_tables(&analyzed.mv_rewrite) {
-        insert_statistics_table(&mut tables, table)?;
-    }
-    let mut needs = Vec::with_capacity(tables.len());
-    for (binding, table) in tables {
-        let id = CompileNeedId::new(next_need_ordinal);
-        next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
-            SqlCompileError::Compilation("statistics completion need identity overflow".to_string())
-        })?;
-        needs.push(
-            StatisticsNeed::try_new(id, binding, statistics_metrics(&table.columns))
-                .map_err(|error| SqlCompileError::Compilation(error.to_string()))?,
-        );
-    }
-    Ok((needs.into_boxed_slice(), next_need_ordinal))
-}
-
-fn collect_logical_scan_tables(
-    plan: &LogicalPlanNode,
-    output: &mut BTreeMap<SqlTableBindingId, TableDef>,
-) -> Result<(), SqlCompileError> {
-    let mut pending = vec![plan];
-    while let Some(node) = pending.pop() {
-        if let LogicalPlanKind::Scan(scan) = &node.kind {
-            insert_statistics_table(output, scan.table.clone())?;
-        }
-        pending.extend(node.children.iter().rev());
-    }
-    Ok(())
-}
-
-fn insert_statistics_table(
-    output: &mut BTreeMap<SqlTableBindingId, TableDef>,
-    table: TableDef,
-) -> Result<(), SqlCompileError> {
-    let ScanSource::Sql(source) = &table.source;
-    if matches!(
-        source.kind,
-        crate::planner::table::SqlScanKind::TableChanges { .. }
-    ) {
-        return Ok(());
-    }
-    match output.get(&source.binding) {
-        Some(existing) if !same_statistics_table(existing, &table) => {
-            Err(SqlCompileError::Compilation(format!(
-                "SQL table binding {:?} identifies conflicting statistics inputs",
-                source.binding
-            )))
-        }
-        Some(_) => Ok(()),
-        None => {
-            output.insert(source.binding, table);
-            Ok(())
-        }
-    }
-}
-
-fn same_statistics_table(left: &TableDef, right: &TableDef) -> bool {
-    let (ScanSource::Sql(left_source), ScanSource::Sql(right_source)) =
-        (&left.source, &right.source);
-    left_source.binding == right_source.binding
-        && left_source.table == right_source.table
-        && left.columns == right.columns
-}
-
-fn statistics_metrics(
-    columns: &[novarocks_catalog_types::schema::ColumnDef],
-) -> Box<[StatisticsMetric]> {
-    let mut metrics = Vec::with_capacity(1 + columns.len().saturating_mul(5));
-    metrics.push(StatisticsMetric::RowCount);
-    for column in columns {
-        let name = Arc::<str>::from(column.name.as_str());
-        metrics.push(StatisticsMetric::NullCount {
-            column: Arc::clone(&name),
-        });
-        if statistics_scalar_bounds_supported(&column.data_type) {
-            metrics.push(StatisticsMetric::Minimum {
-                column: Arc::clone(&name),
-            });
-            metrics.push(StatisticsMetric::Maximum {
-                column: Arc::clone(&name),
-            });
-        }
-        metrics.push(StatisticsMetric::AverageSize {
-            column: Arc::clone(&name),
-        });
-        metrics.push(StatisticsMetric::ThetaNdv { column: name });
-    }
-    metrics.into_boxed_slice()
-}
-
-fn statistics_scalar_bounds_supported(data_type: &DataType) -> bool {
-    matches!(
-        data_type,
-        DataType::Int8
-            | DataType::Int16
-            | DataType::Int32
-            | DataType::Int64
-            | DataType::UInt8
-            | DataType::UInt16
-            | DataType::UInt32
-            | DataType::UInt64
-            | DataType::Float32
-            | DataType::Float64
-    ) || novarocks_scalar_types::is_largeint_data_type(data_type)
-}
-
-fn optimize_and_prepare_provider(
+fn optimize_and_prepare_connector(
     common: FinalPlanCommon,
     analyzed: SqlAnalyzedQuery,
     statistics_snapshot: DmlStatisticsSnapshot,
     next_need_ordinal: u32,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
-    let optimized = optimize_to_physical(analyzed, &statistics_snapshot, control)?;
-    provider_or_ready_step(common, optimized, next_need_ordinal, control)
+    let optimized = optimize_to_physical(analyzed, &statistics_snapshot, common.workers, control)?;
+    connector_or_ready_step(common, optimized, next_need_ordinal, control)
 }
 
 impl SqlCompiler {
     /// Complete an already captured aggregate MV verification query through
-    /// the normal statistics, exact provider, and authored-plan owners.
+    /// the normal statistics, exact connector, and authored-plan owners.
     pub fn prepare_mv_content_verification(
         analyzed: SqlAnalyzedQuery,
         session: SqlSessionContext,
         statistics: DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         version: PlanVersionId,
         dop_domain: PipelineDopDomain,
         control: &SqlCompileControl,
@@ -966,10 +922,12 @@ impl SqlCompiler {
             prepared_parameters: None,
             root_session_admitted: true,
             consumer_has_default_computation_semantics: false,
+            require_relation_access: false,
+            is_show: false,
             catalog_qualifications: super::CatalogQualifications::default(),
+            workers,
         };
-        control.observe_final_plan(super::SqlFinalPlanEvent::PlanningStarted);
-        let step = optimize_and_prepare_provider(common, analyzed, statistics, 0, control)?;
+        let step = optimize_and_prepare_connector(common, analyzed, statistics, 0, control)?;
         Ok(SqlCompileRequest::pending(
             step,
             super::DEFAULT_COMPLETION_LIMITS,
@@ -978,17 +936,17 @@ impl SqlCompiler {
 }
 
 /// The optimizer result and the immutable base-table facts it consumed travel
-/// together until final-plan completion. Provider negotiation cannot replace them.
+/// together until final-plan completion. Connector negotiation cannot replace them.
 struct OptimizedPhysicalPlan {
     functions: Arc<dyn SqlFunctionCatalog>,
     physical: PhysicalPlanNode,
     root_semantics: super::root_output::RootOutputSemantics,
-    query_statistics: crate::optimizer::stats_input::QueryStatsSnapshot,
 }
 
 fn optimize_to_physical(
     analyzed: SqlAnalyzedQuery,
     statistics_snapshot: &DmlStatisticsSnapshot,
+    workers: OptimizerWorkerCount,
     control: &SqlCompileControl,
 ) -> Result<OptimizedPhysicalPlan, SqlCompileError> {
     let SqlAnalyzedQuery {
@@ -1043,12 +1001,13 @@ fn optimize_to_physical(
     };
     let environment = crate::optimizer::OptimizerEnvironment::new(
         &settings,
+        workers,
         Arc::clone(&function_catalog),
         Arc::clone(&sealed_functions),
         decimal_overflow_policy,
         control,
     )
-    .with_fold_services(control);
+    .with_statement_services(control);
     let optimized = match root_distribution {
         Some(distribution) => crate::optimizer::optimize_with_root_distribution(
             optimizer_expr,
@@ -1068,8 +1027,7 @@ fn optimize_to_physical(
         ),
     }?;
     control.check()?;
-    let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized)
-        .map_err(SqlCompileError::Compilation)?;
+    let physical = crate::planner::optimizer_bridge::to_physical_plan(&optimized, control)?;
     root_semantics
         .domains(&physical.output_columns)
         .map_err(SqlCompileError::Compilation)?;
@@ -1077,11 +1035,10 @@ fn optimize_to_physical(
         functions: function_catalog,
         root_semantics,
         physical,
-        query_statistics: statistics.snapshot,
     })
 }
 
-fn provider_or_ready_step(
+fn connector_or_ready_step(
     mut common: FinalPlanCommon,
     optimized: OptimizedPhysicalPlan,
     next_need_ordinal: u32,
@@ -1091,7 +1048,6 @@ fn provider_or_ready_step(
         functions,
         mut physical,
         root_semantics,
-        query_statistics,
     } = optimized;
     // Retain the exact catalogue snapshot that authored optimizer bindings,
     // rather than the earlier request snapshot whose outer owner may differ.
@@ -1104,16 +1060,16 @@ fn provider_or_ready_step(
         &mut physical,
         &common.session.optimizer_settings,
         &effects,
+        control,
     )?;
     let offer_predicates = common
         .session
         .optimizer_settings
         .connector_static_predicate_pushdown_enabled();
-    let (physical, needs, system_needs) = collect_provider_inputs(
+    let (physical, needs, system_needs) = collect_connector_inputs(
         physical,
         next_need_ordinal,
         offer_predicates,
-        None,
         !matches!(
             common.display_intent,
             SqlDisplayIntent::Explain { analyze: false, .. }
@@ -1123,38 +1079,34 @@ fn provider_or_ready_step(
     if !needs.is_empty() || !system_needs.is_empty() {
         return Ok(CompilerStep::need(
             if system_needs.is_empty() {
-                SqlNeedBatch::ProviderReads(needs.clone())
+                SqlNeedBatch::ConnectorReads(needs.clone())
             } else {
-                SqlNeedBatch::ProviderInputs {
+                SqlNeedBatch::ConnectorInputs {
                     reads: needs.clone(),
                     system_tables: system_needs.clone(),
                 }
             },
-            CompilerContinuation::provider_read(SqlProviderReadCompletionState {
+            CompilerContinuation::connector_read(SqlConnectorReadCompletionState {
                 common,
                 physical,
                 root_semantics,
-                query_statistics,
                 needs,
                 system_needs,
             }),
         ));
     }
-    let mut draft =
-        crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
-            &physical,
-            common.version,
-            common.dop_domain,
-            None,
-            root_semantics,
-            common.functions,
-            Arc::clone(&common.sealed_functions),
-            common.constant_policy,
-            control,
-        )
-        .map_err(SqlCompileError::from)?;
-    query_statistics.annotate_final_plan(&mut draft);
-    control.observe_final_plan(super::SqlFinalPlanEvent::PlanningFinished);
+    let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
+        &physical,
+        common.version,
+        common.dop_domain,
+        None,
+        root_semantics,
+        common.functions,
+        Arc::clone(&common.sealed_functions),
+        common.constant_policy,
+        control,
+    )
+    .map_err(SqlCompileError::from)?;
     Ok(CompilerStep::ready(
         common.version,
         draft,
@@ -1163,34 +1115,28 @@ fn provider_or_ready_step(
     ))
 }
 
-type CollectedProviderInputs = (
+type CollectedConnectorInputs = (
     PhysicalPlanNode,
-    Box<[ProviderReadNeed]>,
+    Box<[ConnectorReadNeed]>,
     Box<[super::completion::SystemTableSnapshotNeed]>,
 );
 
-/// State every provider read one physical plan performs, and address each of
+/// State every connector read one physical plan performs, and address each of
 /// its scans by the occurrence that read will be accounted for under.
 ///
 /// A statement reaches this through the completion protocol. A write reaches
 /// it directly, because a write is compiled by the owner that sealed its
 /// target rather than driven need-by-need -- but it states the same needs, so
 /// it states them the same way.
-pub(crate) fn collect_provider_inputs(
+pub(crate) fn collect_connector_inputs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     materialize_system_tables: bool,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
-) -> Result<CollectedProviderInputs, SqlCompileError> {
-    let (physical, reads, mut next_need) = collect_provider_needs_with_next(
-        plan,
-        next_need_ordinal,
-        offer_predicates,
-        row_mutation_match,
-        effects,
-    )?;
+) -> Result<CollectedConnectorInputs, SqlCompileError> {
+    let (physical, reads, mut next_need) =
+        collect_connector_needs_with_next(plan, next_need_ordinal, offer_predicates, effects)?;
     let (physical, system_tables) = super::system_table_completion::collect(
         physical,
         &mut next_need,
@@ -1200,38 +1146,31 @@ pub(crate) fn collect_provider_inputs(
     Ok((physical, reads, system_tables))
 }
 
-pub(crate) fn collect_provider_needs(
+pub(crate) fn collect_connector_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
-) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
-    let (plan, needs, _) = collect_provider_needs_with_next(
-        plan,
-        next_need_ordinal,
-        offer_predicates,
-        row_mutation_match,
-        effects,
-    )?;
+) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
+    let (plan, needs, _) =
+        collect_connector_needs_with_next(plan, next_need_ordinal, offer_predicates, effects)?;
     Ok((plan, needs))
 }
 
-fn collect_provider_needs_with_next(
+fn collect_connector_needs_with_next(
     plan: PhysicalPlanNode,
     mut next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     effects: &crate::analysis::scalar_effects::ScalarEffectQuery<'_>,
-) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>, u32), SqlCompileError> {
+) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>, u32), SqlCompileError> {
     #[derive(Default)]
-    struct ProviderReadOccurrenceAllocator {
+    struct ConnectorReadOccurrenceAllocator {
         next: u32,
     }
 
-    impl ProviderReadOccurrenceAllocator {
-        fn mint(&mut self) -> Result<ProviderReadOccurrenceId, SqlCompileError> {
-            let occurrence = ProviderReadOccurrenceId::new(self.next);
+    impl ConnectorReadOccurrenceAllocator {
+        fn mint(&mut self) -> Result<ConnectorReadOccurrenceId, SqlCompileError> {
+            let occurrence = ConnectorReadOccurrenceId::new(self.next);
             self.next = self.next.checked_add(1).ok_or_else(|| {
                 SqlCompileError::Compilation("physical scan occurrence overflow".to_string())
             })?;
@@ -1242,9 +1181,8 @@ fn collect_provider_needs_with_next(
     fn walk(
         plan: PhysicalPlanNode,
         next_need_ordinal: &mut u32,
-        occurrence_allocator: &mut ProviderReadOccurrenceAllocator,
-        needs: &mut Vec<ProviderReadNeed>,
-        row_mutation_match: Option<crate::binding::SqlTableBindingId>,
+        occurrence_allocator: &mut ConnectorReadOccurrenceAllocator,
+        needs: &mut Vec<ConnectorReadNeed>,
         predicate_effects: Option<&crate::analysis::scalar_effects::ScalarEffectQuery<'_>>,
         work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
     ) -> Result<PhysicalPlanNode, SqlCompileError> {
@@ -1264,7 +1202,6 @@ fn collect_provider_needs_with_next(
                     next_need_ordinal,
                     occurrence_allocator,
                     needs,
-                    row_mutation_match,
                     predicate_effects,
                     work,
                 )
@@ -1276,11 +1213,11 @@ fn collect_provider_needs_with_next(
                 let id = CompileNeedId::new(*next_need_ordinal);
                 *next_need_ordinal = next_need_ordinal.checked_add(1).ok_or_else(|| {
                     SqlCompileError::Compilation(
-                        "provider completion need identity overflow".to_string(),
+                        "connector completion need identity overflow".to_string(),
                     )
                 })?;
                 let occurrence = occurrence_allocator.mint()?;
-                let relation = provider_relation_need_from_sql_scan(
+                let relation = connector_relation_need_from_sql_scan(
                     id,
                     novarocks_catalog_types::naming::TableIdentity::new(
                         &source.table.catalog,
@@ -1290,23 +1227,17 @@ fn collect_provider_needs_with_next(
                     &source.kind,
                 )
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
-                let (columns, predicate_columns) = provider_columns(&output_columns, &scan, work)?;
+                let (columns, predicate_columns) = connector_columns(&output_columns, &scan, work)?;
                 let predicates = if let Some(effects) = predicate_effects
                     && !matches!(
                         source.kind,
                         crate::planner::table::SqlScanKind::TableChanges { .. }
                     ) {
-                    lower_provider_predicates(
-                        &scan,
-                        &predicate_columns,
-                        row_mutation_match == Some(source.binding),
-                        effects,
-                        work,
-                    )?
+                    lower_connector_predicates(&scan, &predicate_columns, effects, work)?
                 } else {
                     Box::default()
                 };
-                let need = ProviderReadNeed::try_new(
+                let need = ConnectorReadNeed::try_new(
                     id,
                     occurrence,
                     source.binding,
@@ -1318,7 +1249,7 @@ fn collect_provider_needs_with_next(
                 .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
                 needs.push(need);
                 crate::planner::physical::PhysicalPlanKind::Scan(
-                    scan.finalize_provider_read_occurrence(occurrence)
+                    scan.finalize_connector_read_occurrence(occurrence)
                         .map_err(SqlCompileError::Compilation)?,
                 )
             }
@@ -1335,16 +1266,15 @@ fn collect_provider_needs_with_next(
 
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         effects.control,
-        novarocks_scalar_types::CompilePhase::ProviderValidation,
+        novarocks_scalar_types::CompilePhase::ConnectorValidation,
     )?;
     let mut needs = Vec::new();
-    let mut occurrence_allocator = ProviderReadOccurrenceAllocator::default();
+    let mut occurrence_allocator = ConnectorReadOccurrenceAllocator::default();
     let plan = walk(
         plan,
         &mut next_need_ordinal,
         &mut occurrence_allocator,
         &mut needs,
-        row_mutation_match,
         offer_predicates.then_some(effects),
         &mut work,
     )?;
@@ -1352,21 +1282,21 @@ fn collect_provider_needs_with_next(
     Ok((plan, needs.into_boxed_slice(), next_need_ordinal))
 }
 
-enum ProviderColumnProjectionError {
+enum ConnectorColumnProjectionError {
     Source(crate::column_value_type::ColumnValueTypeError),
     Control(novarocks_scalar_types::CompileControlError),
 }
-impl From<crate::column_value_type::ColumnValueTypeError> for ProviderColumnProjectionError {
+impl From<crate::column_value_type::ColumnValueTypeError> for ConnectorColumnProjectionError {
     fn from(error: crate::column_value_type::ColumnValueTypeError) -> Self {
         Self::Source(error)
     }
 }
-impl From<novarocks_scalar_types::ValueTypeError> for ProviderColumnProjectionError {
+impl From<novarocks_scalar_types::ValueTypeError> for ConnectorColumnProjectionError {
     fn from(error: novarocks_scalar_types::ValueTypeError) -> Self {
         Self::Source(error.into())
     }
 }
-impl ProviderColumnProjectionError {
+impl ConnectorColumnProjectionError {
     fn into_compile_error(self) -> SqlCompileError {
         match self {
             Self::Control(error) => SqlCompileError::from(error),
@@ -1375,12 +1305,12 @@ impl ProviderColumnProjectionError {
     }
 }
 
-pub(super) type ProviderColumnProjection = (
-    Box<[ProviderReadColumnNeed]>,
-    BTreeMap<crate::column_id::ColumnId, ProviderPredicateColumn>,
+pub(super) type ConnectorColumnProjection = (
+    Box<[ConnectorReadColumnNeed]>,
+    BTreeMap<crate::column_id::ColumnId, ConnectorPredicateColumn>,
 );
 
-fn preflight_provider_value_type(
+fn preflight_connector_value_type(
     value_type: &novarocks_scalar_types::FunctionValueType,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), SqlCompileError> {
@@ -1395,11 +1325,11 @@ fn preflight_provider_value_type(
     })
 }
 
-pub(super) fn provider_columns(
+pub(super) fn connector_columns(
     output_columns: &[crate::analysis::OutputColumn],
     scan: &crate::planner::payload::PlanScanNode,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<ProviderColumnProjection, SqlCompileError> {
+) -> Result<ConnectorColumnProjection, SqlCompileError> {
     let ScanSource::Sql(source) = &scan.table.source;
     let table_changes = matches!(
         source.kind,
@@ -1418,7 +1348,7 @@ pub(super) fn provider_columns(
             .or_default()
             .push((index, column));
     }
-    // A scan names the provider fields it reads, which need not be all of
+    // A scan names the connector fields it reads, which need not be all of
     // them: a statement rewritten onto a materialized view reads the columns
     // that view was matched for. So each one is found by the name it carries
     // rather than by standing at the field's position.
@@ -1431,7 +1361,7 @@ pub(super) fn provider_columns(
                 .is_some()
             {
                 return Err(SqlCompileError::Compilation(format!(
-                    "provider schema repeats the column name '{}'",
+                    "connector schema repeats the column name '{}'",
                     column.name
                 )));
             }
@@ -1461,37 +1391,37 @@ pub(super) fn provider_columns(
         }
         .ok_or_else(|| {
             SqlCompileError::Compilation(format!(
-                "scan source column '{}' is not a field of the provider schema",
+                "scan source column '{}' is not a field of the connector schema",
                 logical.name
             ))
         })?;
         let source_value_type = source
             .declared_value_type_observed(|| {
-                work.step().map_err(ProviderColumnProjectionError::Control)
+                work.step().map_err(ConnectorColumnProjectionError::Control)
             })
-            .map_err(ProviderColumnProjectionError::into_compile_error)?;
+            .map_err(ConnectorColumnProjectionError::into_compile_error)?;
         // Validate the three complete execution types before comparing them.
-        // Independent provider attributes do not establish execution identity.
+        // Independent connector attributes do not establish execution identity.
         for value_type in [&source_value_type, &logical.value_type, &output.value_type] {
-            preflight_provider_value_type(value_type, work)?;
+            preflight_connector_value_type(value_type, work)?;
         }
         if logical.name != source.name
             || !logical
                 .value_type
                 .exactly_equals_observed(&source_value_type, || {
-                    work.step().map_err(ProviderColumnProjectionError::Control)
+                    work.step().map_err(ConnectorColumnProjectionError::Control)
                 })
-                .map_err(ProviderColumnProjectionError::into_compile_error)?
+                .map_err(ConnectorColumnProjectionError::into_compile_error)?
             || output.name != source.name
             || !output
                 .value_type
                 .exactly_equals_observed(&source_value_type, || {
-                    work.step().map_err(ProviderColumnProjectionError::Control)
+                    work.step().map_err(ConnectorColumnProjectionError::Control)
                 })
-                .map_err(ProviderColumnProjectionError::into_compile_error)?
+                .map_err(ConnectorColumnProjectionError::into_compile_error)?
         {
             return Err(SqlCompileError::Compilation(format!(
-                "scan output '{}' differs from its exact provider schema column",
+                "scan output '{}' differs from its exact connector schema column",
                 output.name
             )));
         }
@@ -1499,14 +1429,14 @@ pub(super) fn provider_columns(
             novarocks_connector_types::connector_type_for_value_type(&source_value_type)
                 .ok_or_else(|| {
                     SqlCompileError::Compilation(format!(
-                        "scan output '{}' has no exact provider value type",
+                        "scan output '{}' has no exact connector value type",
                         output.name,
                     ))
                 })?;
         let ordinal = u32::try_from(columns.len()).map_err(|_| {
-            SqlCompileError::Compilation("provider projection exceeds u32".to_string())
+            SqlCompileError::Compilation("connector projection exceeds u32".to_string())
         })?;
-        let mut need = ProviderReadColumnNeed::try_new(
+        let mut need = ConnectorReadColumnNeed::try_new(
             ordinal,
             source.name.clone(),
             source_value_type,
@@ -1523,7 +1453,7 @@ pub(super) fn provider_columns(
         if predicate_columns
             .insert(
                 output.column_id,
-                ProviderPredicateColumn {
+                ConnectorPredicateColumn {
                     ordinal,
                     value_type: connector_type,
                 },
@@ -1531,7 +1461,7 @@ pub(super) fn provider_columns(
             .is_some()
         {
             return Err(SqlCompileError::Compilation(format!(
-                "scan output column id {} is repeated in the provider projection",
+                "scan output column id {} is repeated in the connector projection",
                 output.column_id
             )));
         }
@@ -1539,9 +1469,9 @@ pub(super) fn provider_columns(
     Ok((columns.into_boxed_slice(), predicate_columns))
 }
 
-pub(super) fn resume_provider_inputs(
-    mut state: SqlProviderReadCompletionState,
-    facts: Box<[ProviderReadFact]>,
+pub(super) fn resume_connector_inputs(
+    mut state: SqlConnectorReadCompletionState,
+    facts: Box<[ConnectorReadFact]>,
     system_facts: Box<[super::completion::SystemTableSnapshotFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
@@ -1551,12 +1481,12 @@ pub(super) fn resume_provider_inputs(
         system_facts,
         control,
     )?;
-    resume_provider_read(state, facts, control)
+    resume_connector_read(state, facts, control)
 }
 
-pub(super) fn resume_provider_read(
-    state: SqlProviderReadCompletionState,
-    facts: Box<[ProviderReadFact]>,
+pub(super) fn resume_connector_read(
+    state: SqlConnectorReadCompletionState,
+    facts: Box<[ConnectorReadFact]>,
     control: &SqlCompileControl,
 ) -> Result<CompilerStep, SqlCompileError> {
     control.check()?;
@@ -1568,7 +1498,7 @@ pub(super) fn resume_provider_read(
     for fact in &facts {
         if expected.get(&fact.id()).copied() != Some((fact.binding(), fact.occurrence())) {
             return Err(SqlCompileError::Compilation(format!(
-                "provider completion fact {} does not match the requested binding and occurrence",
+                "connector completion fact {} does not match the requested binding and occurrence",
                 fact.id().get()
             )));
         }
@@ -1578,7 +1508,7 @@ pub(super) fn resume_provider_read(
         SqlDisplayIntent::Explain { .. }
     ) && !state.needs.is_empty()
     {
-        vec![super::SqlDisplayAnnotation::for_provider_filters(
+        vec![super::SqlDisplayAnnotation::for_connector_filters(
             state.needs,
             &facts,
             control,
@@ -1586,22 +1516,19 @@ pub(super) fn resume_provider_read(
     } else {
         Vec::new()
     };
-    let reads = FinalizedProviderReadSet::try_from_facts(facts.into_vec())?;
-    let mut draft =
-        crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
-            &state.physical,
-            state.common.version,
-            state.common.dop_domain,
-            Some(reads),
-            state.root_semantics,
-            state.common.functions,
-            Arc::clone(&state.common.sealed_functions),
-            state.common.constant_policy,
-            control,
-        )
-        .map_err(SqlCompileError::from)?;
-    state.query_statistics.annotate_final_plan(&mut draft);
-    control.observe_final_plan(super::SqlFinalPlanEvent::PlanningFinished);
+    let reads = FinalizedConnectorReadSet::try_from_facts(facts.into_vec())?;
+    let draft = crate::planner::distributed::build::lower_final_physical_plan_with_root_semantics(
+        &state.physical,
+        state.common.version,
+        state.common.dop_domain,
+        Some(reads),
+        state.root_semantics,
+        state.common.functions,
+        Arc::clone(&state.common.sealed_functions),
+        state.common.constant_policy,
+        control,
+    )
+    .map_err(SqlCompileError::from)?;
     Ok(CompilerStep::ready(
         state.common.version,
         draft,
@@ -1617,22 +1544,11 @@ mod tests;
 pub(crate) use tests::complete_with_catalog_for_test;
 
 #[cfg(test)]
-pub(crate) fn compile_authored_aggregate_for_test(sql: &str) -> super::SqlAuthoredPhysicalPlan {
-    tests::complete_with_exact_statistics(sql, SqlCompileIntent::Query, 13).into_plan()
+pub(crate) fn compile_authored_aggregate_for_test(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> super::SqlAuthoredPhysicalPlan {
+    // Give Partial aggregation room to reduce the input even when every
+    // intermediate aggregate column contributes to the exchanged width.
+    tests::complete_with_exact_statistics(authors, sql, SqlCompileIntent::Query, 13_000).into_plan()
 }
-
-#[cfg(test)]
-#[path = "owned_plan_movement_tests.rs"]
-mod owned_plan_movement_tests;
-
-#[cfg(test)]
-#[path = "package_semantics_tests.rs"]
-mod package_semantics_tests;
-
-#[cfg(test)]
-#[path = "catalogue_retention_tests.rs"]
-mod catalogue_retention_tests;
-
-#[cfg(test)]
-#[path = "view_completion_tests.rs"]
-mod view_completion_tests;

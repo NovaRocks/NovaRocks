@@ -19,45 +19,13 @@ use std::collections::BTreeSet;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum MvStorageEngine {
-    /// Legacy persisted state only. DDL rejects this value; future
-    /// StarRocks support must be represented by an external connector.
-    #[cfg(test)]
-    StarRocks,
     Iceberg,
 }
 
 impl MvStorageEngine {
     pub(crate) fn as_sql_str(self) -> &'static str {
         match self {
-            #[cfg(test)]
-            Self::StarRocks => "starrocks",
             Self::Iceberg => "iceberg",
-        }
-    }
-
-    #[allow(
-        dead_code,
-        reason = "Retained for staged materialized-view integration and recovery wiring."
-    )]
-    pub(crate) fn backend_name(self) -> &'static str {
-        match self {
-            #[cfg(test)]
-            Self::StarRocks => "starrocks",
-            Self::Iceberg => "iceberg",
-        }
-    }
-
-    #[cfg(test)]
-    pub(crate) fn from_sql_str(value: &str) -> Result<Self, String> {
-        match value.to_ascii_lowercase().as_str() {
-            "starrocks" => Err(
-                "materialized view storage_engine='starrocks' is no longer supported; use storage_engine='iceberg'"
-                    .to_string(),
-            ),
-            "iceberg" => Ok(Self::Iceberg),
-            _ => Err(format!(
-                "unknown materialized view storage_engine `{value}`"
-            )),
         }
     }
 }
@@ -294,21 +262,5 @@ mod tests {
         ));
         let known = AffectedTargetPartitions::known(std::iter::empty());
         assert_eq!(known.to_target_partition_filter().allow_list_len(), Some(0));
-    }
-
-    #[test]
-    fn mv_storage_engine_errors_remain_exact() {
-        assert_eq!(
-            MvStorageEngine::from_sql_str("ICEBERG"),
-            Ok(MvStorageEngine::Iceberg)
-        );
-        assert_eq!(
-            MvStorageEngine::from_sql_str("starrocks").unwrap_err(),
-            "materialized view storage_engine='starrocks' is no longer supported; use storage_engine='iceberg'"
-        );
-        assert_eq!(
-            MvStorageEngine::from_sql_str("other").unwrap_err(),
-            "unknown materialized view storage_engine `other`"
-        );
     }
 }

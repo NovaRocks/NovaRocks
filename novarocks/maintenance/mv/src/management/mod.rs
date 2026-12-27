@@ -50,7 +50,7 @@ pub enum EffectDisposition {
     CommitUnknown,
 }
 
-/// Local send state. The original provider call owns any passive
+/// Local send state. The original connector call owns any passive
 /// evidence until actual exit. Nothing is carried into another statement.
 #[derive(Debug)]
 pub struct StatementMutation {
@@ -86,3 +86,11 @@ impl StatementMutation {
 }
 #[cfg(test)]
 mod tests;
+
+/// Management status for a public view in a lake inventory.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum MvListedManageability {
+    Manageable,
+    ReadOnly(String),
+    Unavailable(String),
+}

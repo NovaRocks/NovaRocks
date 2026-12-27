@@ -366,7 +366,7 @@
           "project": "trino"
         }
       ],
-      "owner": "novarocks-workload-control",
+      "owner": "novarocks-query-admission",
       "path_key": null,
       "path_selection": "fixed",
       "roles": [
@@ -1472,11 +1472,68 @@
         }
       ],
       "scope": "catalog-rest-oauth2"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(JwtAuthenticatorConfig.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/jwt/JwtAuthenticatorSupportModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.server.security.jwt.JwtAuthenticatorConfig",
+      "domain": "server",
+      "scope": "server-jwt"
+    },
+    {
+      "annotation": "io.trino.server.security.jwt.ForJwt",
+      "binding": {
+        "anchor": "bindHttpClient(\"jwk\", ForJwt.class)",
+        "path": "core/trino-main/src/main/java/io/trino/server/security/jwt/JwtAuthenticatorSupportModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "server",
+      "prefix": "jwk",
+      "scope": "server-jwt-remote"
+    },
+    {
+      "binding": {
+        "anchor": "bindConfig(FileBasedAccessControlConfig.class)",
+        "path": "lib/trino-plugin-toolkit/src/main/java/io/trino/plugin/base/security/FileBasedAccessControlModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.trino.plugin.base.security.FileBasedAccessControlConfig",
+      "domain": "catalog",
+      "scope": "catalog-file"
+    },
+    {
+      "annotation": "io.trino.plugin.base.security.ForAccessControlRules",
+      "binding": {
+        "anchor": "bindHttpClient(\"access-control\", ForAccessControlRules.class)",
+        "path": "lib/trino-plugin-toolkit/src/main/java/io/trino/plugin/base/security/FileBasedAccessControlModule.java",
+        "project": "trino"
+      },
+      "binding_class": "io.airlift.http.client.HttpClientConfig",
+      "domain": "catalog",
+      "prefix": "access-control",
+      "scope": "catalog-file-http"
     }
   ],
   "scopes": {
     "catalog": {
       "domain": "catalog"
+    },
+    "catalog-file": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.security": "FILE"
+      }
+    },
+    "catalog-file-http": {
+      "domain": "catalog",
+      "selectors": {
+        "iceberg.security": "FILE",
+        "security.config-file": "http://127.0.0.1:1/rules"
+      }
     },
     "catalog-hms": {
       "domain": "catalog",
@@ -1521,6 +1578,19 @@
       "domain": "server",
       "selectors": {
         "http-server.https.enabled": "true"
+      }
+    },
+    "server-jwt": {
+      "domain": "server",
+      "selectors": {
+        "http-server.authentication.type": "JWT"
+      }
+    },
+    "server-jwt-remote": {
+      "domain": "server",
+      "selectors": {
+        "http-server.authentication.jwt.key-file": "https://localhost/keys",
+        "http-server.authentication.type": "JWT"
       }
     },
     "server-password-authenticator": {

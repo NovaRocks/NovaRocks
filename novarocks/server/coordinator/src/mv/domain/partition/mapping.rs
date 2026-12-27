@@ -21,7 +21,7 @@ use crate::mv::domain::storage_observation::MvSourceSchemaObservation;
 use novarocks_connector_api::connector::ConnectorChangePartition;
 use novarocks_connector_types::{ConnectorChangePartitionTransform, ConnectorChangePartitionValue};
 use novarocks_mv::persistence::codec::TargetPartitionTransform;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::schema::{MvPartitionContract, MvPartitionTransformContract};
 
 use crate::mv::domain::model::AffectedTargetPartitions;
@@ -64,7 +64,7 @@ impl std::fmt::Display for PartitionMappingFailure {
 
 /// The only production impact entry: a copied admission cannot claim a source/spec author.
 pub(crate) fn plan_prepared_source_partitions(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     source_occurrence_id: u32,
     source: &MvSourceSchemaObservation,
     planning: &ConnectorControlPlanningPin,
@@ -73,12 +73,12 @@ pub(crate) fn plan_prepared_source_partitions(
     direct: Option<&MvDirectOutputSources>,
 ) -> Result<AffectedTargetPartitions, ConnectorError> {
     prepared.request().observed_source_facts().validate_owner(
-        &novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+        &novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             incarnation: planning.binding().incarnation(),
         },
     )?;
-    if prepared.binding().descriptor() != planning.binding().descriptor()
+    if &prepared.binding().catalog_binding() != planning.binding().descriptor()
         || prepared.binding().catalog_handle() != planning.binding().catalog_handle()?
         || prepared.request().object_id() != source.table_object_id()
         || &prepared.to_metadata().identity != source.table()
@@ -90,7 +90,6 @@ pub(crate) fn plan_prepared_source_partitions(
         ));
     }
     let occurrence = projection
-        .facts
         .binding()
         .occurrences
         .iter()
@@ -101,7 +100,7 @@ pub(crate) fn plan_prepared_source_partitions(
                 "partition impact names no D occurrence",
             )
         })?;
-    if occurrence.catalog_at_binding != source.table().instance_id.as_str()
+    if occurrence.catalog_at_binding != source.table().catalog_name.as_str()
         || !novarocks_mv::persistence::exact_revision::persisted_object_names(
             &occurrence.object_id,
             source.table_object_id(),
@@ -145,7 +144,7 @@ pub(crate) fn plan_prepared_source_partitions(
 
 /// Pure derivation kernel; its production caller borrows impact only from the validated receipt above.
 fn derive_prepared_partition_impact(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     source_occurrence_id: u32,
     source: &MvSourceSchemaObservation,
     target_partition: &MvPartitionContract,
@@ -198,9 +197,9 @@ fn derive_prepared_partition_impact(
 
 /// Derive one target key only when D's output lineage and L's exact partition
 /// binding prove that each target field is the same source field and transform
-/// as the provider's per-file impact. Any weaker relation requires a full scan.
+/// as the connector's per-file impact. Any weaker relation requires a full scan.
 fn map_partition_fields(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     source_occurrence_id: u32,
     source_observation: &MvSourceSchemaObservation,
     target_partition: &MvPartitionContract,
@@ -219,7 +218,7 @@ fn map_partition_fields(
             ).into());
         }
     }
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     let Some(direct) = direct else {
         return Err(PartitionMappingFailure::NotDerived(
             "target partition output has no analyzed direct source field",
@@ -267,7 +266,7 @@ fn map_partition_fields(
 
 /// Invert the same direct lineage used to derive the affected target keys.
 pub(crate) fn exact_source_partition_fields(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     source_occurrence_id: u32,
     source: &MvSourceSchemaObservation,
     target_partition: &MvPartitionContract,
@@ -287,20 +286,19 @@ pub(crate) fn exact_source_partition_fields(
 }
 
 fn source_partition_fields(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     source_occurrence_id: u32,
     source_observation: &MvSourceSchemaObservation,
     target_partition: &MvPartitionContract,
     direct: &MvDirectOutputSources,
 ) -> Result<Vec<ConnectorExactSourcePartitionField>, PartitionMappingFailure> {
     let occurrence = projection
-        .facts
         .binding()
         .occurrences
         .iter()
         .find(|occurrence| occurrence.occurrence_id == source_occurrence_id)
         .ok_or("connector partition impact names no D source occurrence")?;
-    if occurrence.catalog_at_binding != source_observation.table().instance_id.as_str()
+    if occurrence.catalog_at_binding != source_observation.table().catalog_name.as_str()
         || !novarocks_mv::persistence::exact_revision::persisted_object_names(
             &occurrence.object_id,
             source_observation.table_object_id(),
@@ -311,7 +309,7 @@ fn source_partition_fields(
             "connector partition impact does not belong to an exact D source occurrence".into(),
         );
     }
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     let canonical = &interpretation.target.partition_fields;
     if canonical.len() != target_partition.fields.len() || canonical.is_empty() {
         return Err("target partition observation disagrees with canonical L".into());
@@ -410,15 +408,15 @@ mod tests {
         ConnectorChangePartition, ConnectorChangePartitionField, ConnectorRequestContext,
         MvObservedSourceField,
     };
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
     use novarocks_connector_types::{
         ConnectorChangePartitionTransform, ConnectorChangePartitionValue,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
     use novarocks_mv::persistence::codec::{
         PhysicalFieldLogicalIdentity, SourceFieldReference, TargetPartitionFieldBinding,
     };
     use novarocks_mv::persistence::identity::FieldIdentity;
-    use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+    use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
     use novarocks_mv::persistence::schema::MvPartitionFieldContract;
     use novarocks_mv::persistence::test_support::{
         fixture_mapping, fixture_type, source_object_identity,
@@ -429,24 +427,16 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1024,
-            16 * 1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::new(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                Some(11),
-            )
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), Some(11))
             .build()
-            .unwrap(),
-        }
+            .unwrap()
     }
 
     fn observation(object: u8) -> MvSourceSchemaObservation {
@@ -458,7 +448,7 @@ mod tests {
         crate::mv::domain::storage_observation::source_schema_from_spi(
             novarocks_connector_api::connector::MvSourceSchemaObservation::try_new(
                 ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+                    catalog_name: CatalogName::parse("ice").unwrap(),
                     namespace: Arc::from("sales"),
                     table: Arc::from("orders"),
                 },
@@ -500,7 +490,7 @@ mod tests {
         .unwrap()
     }
 
-    fn partitioned_projection() -> StoredKeyedMvProjection {
+    fn partitioned_projection() -> MvKeyedDocumentProjection {
         let mut fixture =
             ProjectionFixture::new(MvTarget::from_parts(Some("ice"), "sales", "mv"), None);
         fixture.definition.query.effective_sql = "SELECT o.order_id FROM ice.sales.orders o".into();
@@ -528,10 +518,7 @@ mod tests {
             transform: TargetPartitionTransform::Identity,
         }];
         fixture.mapping = fixture_mapping(&fixture.binding, &fixture.interpretation);
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().unwrap(),
-        }
+        fixture.build().unwrap()
     }
 
     fn target_partition() -> MvPartitionContract {
@@ -547,8 +534,8 @@ mod tests {
         }
     }
 
-    fn direct_source(projection: &StoredKeyedMvProjection) -> MvDirectOutputSources {
-        let output = &projection.facts.binding().outputs[0];
+    fn direct_source(projection: &MvKeyedDocumentProjection) -> MvDirectOutputSources {
+        let output = &projection.binding().outputs[0];
         [(output.identity(), output.source_fields[0].clone())].into()
     }
 
@@ -567,7 +554,6 @@ mod tests {
             .unwrap(),
             Some(MvPartitionKey::new(
                 projection
-                    .facts
                     .interpretation()
                     .target
                     .partition_spec_version
@@ -702,7 +688,6 @@ mod tests {
         let impact =
             novarocks_connector_api::connector::ConnectorChangeWindowPartitionImpactBuilder::new(
                 true,
-                &context(),
             )
             .finish();
         let result = derive_prepared_partition_impact(

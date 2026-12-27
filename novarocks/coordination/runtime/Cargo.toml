@@ -1,0 +1,22 @@
+[package]
+name = "novarocks-coordination-runtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[features]
+test-support = []
+
+[dependencies]
+novarocks-resource-api.workspace = true
+tokio = { workspace = true, features = ["rt-multi-thread", "time", "net", "sync"] }
+
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "test-util"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

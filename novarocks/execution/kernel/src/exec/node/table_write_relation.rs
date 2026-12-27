@@ -32,6 +32,8 @@
 //!
 //! [`Chunk`]: crate::exec::chunk::Chunk
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::mem::size_of;
 
 use arrow::datatypes::Schema;
@@ -42,7 +44,7 @@ use novarocks_scalar_types::owned_resources::layout::LayoutResourceError;
 
 use crate::exec::pipeline::operator::ConstructionFailure;
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorCommitFragment, ROOT_WRITE_RESULT_COLUMN_COUNT, RootWriteResultSchema,
+    ConnectorCommitFragment, ROOT_WRITE_RESULT_PREFIX_COLUMNS, RootWriteResultSchema,
     WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_INDEX,
     WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel,
     WriterMultiplexSchema, write_relation_column_id,
@@ -99,7 +101,7 @@ fn relation_connector(source: ConnectorError) -> ExecutionFailure {
 
 /// Exact ordinary-aggregate boundary inside the composite write dataflow.
 ///
-/// The enum is deliberately provider-neutral: it names only execution work,
+/// The enum is deliberately connector-neutral: it names only execution work,
 /// while the application-owned guard decides whether a query-scoped test fault
 /// rejects that work. A guard may reject; it cannot manufacture a partial or
 /// final value and therefore cannot become a data fallback.
@@ -166,7 +168,25 @@ fn fragment_batch_layout_overflow() -> ExecutionFailure {
     ConstructionFailure::Resource(LayoutResourceError::Arithmetic).into()
 }
 
-fn fragment_batch_bytes(schema: &Schema, rows: usize, payload: usize) -> ExecutionResult<usize> {
+/// Count independently allocated buffers. Finish pads all statistics columns
+/// with one array. Writer allocates each intermediate array independently.
+#[derive(Clone, Copy)]
+pub(crate) enum FragmentBatchLayout<'a> {
+    Writer(&'a Schema),
+    Finish(&'a Schema),
+}
+fn fragment_batch_bytes(
+    layout: FragmentBatchLayout<'_>,
+    rows: usize,
+    payload: usize,
+) -> ExecutionResult<usize> {
+    let fields = match layout {
+        FragmentBatchLayout::Writer(schema) => schema.fields().as_ref(),
+        FragmentBatchLayout::Finish(schema) => &schema.fields()[..schema
+            .fields()
+            .len()
+            .min(ROOT_WRITE_RESULT_PREFIX_COLUMNS + 1)],
+    };
     // Kind and target are dense, and every fragment has a value. Row count
     // and all trailing columns are emitted as Arrow null arrays.
     let fixed = rows
@@ -174,8 +194,7 @@ fn fragment_batch_bytes(schema: &Schema, rows: usize, payload: usize) -> Executi
         .and_then(|bytes| bytes.checked_add(size_of::<i32>()))
         .and_then(|bytes| bytes.checked_add(payload))
         .ok_or_else(fragment_batch_layout_overflow)?;
-    schema
-        .fields()
+    fields
         .iter()
         .enumerate()
         .filter(|(index, _)| {
@@ -193,7 +212,7 @@ fn fragment_batch_bytes(schema: &Schema, rows: usize, payload: usize) -> Executi
 /// Pick the longest representable prefix before building any output arrays.
 /// An indivisible first fragment can exceed the grouping target.
 pub(crate) fn fragment_batch_prefix(
-    schema: &Schema,
+    layout: FragmentBatchLayout<'_>,
     mut lengths: impl Iterator<Item = usize> + Clone,
     target_bytes: usize,
     offset_failure: impl FnOnce(ArrowError) -> ExecutionFailure,
@@ -215,7 +234,7 @@ pub(crate) fn fragment_batch_prefix(
         upper += 1;
         upper_payload = payload;
     }
-    let upper_bytes = fragment_batch_bytes(schema, upper, upper_payload)?;
+    let upper_bytes = fragment_batch_bytes(layout, upper, upper_payload)?;
     if upper == 1 || upper_bytes <= target_bytes {
         return Ok((upper, upper_payload));
     }
@@ -229,7 +248,7 @@ pub(crate) fn fragment_batch_prefix(
         let next = rows + (upper - rows).div_ceil(2);
         let mut tail = lengths.clone();
         let next_payload = payload + tail.by_ref().take(next - rows).sum::<usize>();
-        if fragment_batch_bytes(schema, next, next_payload)? <= target_bytes {
+        if fragment_batch_bytes(layout, next, next_payload)? <= target_bytes {
             rows = next;
             payload = next_payload;
             lengths = tail;
@@ -465,13 +484,10 @@ impl WriterMultiplexRelationTemplate {
                 "compiled writer relation requires complete bindings",
             ));
         }
-        if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT
-            || layout.slots().len() - WRITE_RELATION_COLUMN_COUNT
-                > novarocks_connector_api::connector::write_stack::MAX_WRITER_AUXILIARY_CHANNELS
-        {
+        if layout.slots().len() < WRITE_RELATION_COLUMN_COUNT {
             return Err(relation_failure(
                 WriteRelationViolation::Layout,
-                "writer relation column count exceeds its frozen contract",
+                "writer relation lacks its fixed prefix",
             ));
         }
         novarocks_connector_api::connector::write_stack::relation::validate_writer_prefix_schema(
@@ -674,6 +690,27 @@ impl WriterRelationPreparation {
 #[derive(Clone, Debug)]
 pub(crate) struct RootWriteResultRelationTemplate {
     layout: novarocks_local_program::StaticLayout,
+    contract: RootWriteResultSchema,
+}
+
+fn root_contract(
+    layout: &novarocks_local_program::StaticLayout,
+) -> ExecutionResult<RootWriteResultSchema> {
+    let width = layout
+        .slots()
+        .len()
+        .checked_sub(ROOT_WRITE_RESULT_PREFIX_COLUMNS)
+        .ok_or_else(|| {
+            relation_failure(
+                WriteRelationViolation::Layout,
+                "root write result is missing fixed fields",
+            )
+        })?;
+    let contract = RootWriteResultSchema::new(width);
+    contract
+        .validate_exact_arrow_schema(layout.schema())
+        .map_err(relation_connector)?;
+    Ok(contract)
 }
 
 impl RootWriteResultRelationTemplate {
@@ -684,10 +721,7 @@ impl RootWriteResultRelationTemplate {
                 "compiled root write result requires a complete typed layout",
             ));
         }
-        novarocks_connector_api::connector::write_stack::relation::validate_root_write_result_schema(
-            layout.schema(),
-        )
-        .map_err(relation_connector)?;
+        let contract = root_contract(layout)?;
         for ordinal in 0..layout.slots().len() {
             let binding = layout.value_binding_at(ordinal).ok_or_else(|| {
                 relation_failure(
@@ -703,6 +737,7 @@ impl RootWriteResultRelationTemplate {
             }
         }
         Ok(Self {
+            contract,
             layout: layout.clone(),
         })
     }
@@ -735,7 +770,7 @@ impl RootWriteResultRelationTemplate {
             }
         }
         Ok(RootWriteResultRelationSchema {
-            contract: RootWriteResultSchema::new(),
+            contract: self.contract,
             chunk_schema: schema,
         })
     }
@@ -755,10 +790,7 @@ impl RootWriteResultRelationSchema {
     pub(crate) fn try_from_compiled_layout(
         layout: &novarocks_local_program::StaticLayout,
     ) -> ExecutionResult<Self> {
-        let contract = RootWriteResultSchema::new();
-        contract
-            .validate_exact_arrow_schema(layout.schema())
-            .map_err(relation_connector)?;
+        let contract = root_contract(layout)?;
         Ok(Self {
             contract,
             chunk_schema: ChunkSchema::from_compiled_layout(layout)?,
@@ -766,13 +798,13 @@ impl RootWriteResultRelationSchema {
     }
 
     pub fn try_new(contract: RootWriteResultSchema) -> ExecutionResult<Self> {
-        let slot_ids = contract.slot_ids().map(SlotId::new);
+        let slot_ids = contract.prefix_slot_ids().map(SlotId::new);
         let chunk_schema = ChunkSchema::try_ref_from_schema_and_slot_ids(
             contract.arrow_schema().as_ref(),
             &slot_ids,
         )
         .map_err(ExecutionFailure::from)?;
-        debug_assert_eq!(slot_ids.len(), ROOT_WRITE_RESULT_COLUMN_COUNT);
+        debug_assert_eq!(slot_ids.len(), ROOT_WRITE_RESULT_PREFIX_COLUMNS);
         Self::try_new_with_chunk_schema(contract, chunk_schema)
     }
 
@@ -797,7 +829,11 @@ impl RootWriteResultRelationSchema {
         contract
             .validate_exact_arrow_schema(chunk_schema.arrow_schema_ref().as_ref())
             .map_err(relation_connector)?;
-        if contract.slot_ids().map(SlotId::new).as_slice() != chunk_schema.slot_ids() {
+        if chunk_schema
+            .slot_ids()
+            .get(..ROOT_WRITE_RESULT_PREFIX_COLUMNS)
+            != Some(contract.prefix_slot_ids().map(SlotId::new).as_slice())
+        {
             return Err(relation_failure(
                 WriteRelationViolation::SlotBinding,
                 "root write result slot order differs from supplied chunk schema",
@@ -810,7 +846,7 @@ impl RootWriteResultRelationSchema {
     }
 
     pub fn fixed() -> Self {
-        Self::try_new(RootWriteResultSchema::new()).expect("fixed root write result")
+        Self::try_new(RootWriteResultSchema::new(0)).expect("fixed root write result")
     }
 
     pub const fn contract(&self) -> &RootWriteResultSchema {
@@ -824,7 +860,7 @@ impl RootWriteResultRelationSchema {
 
 /// Canonical commit-fragment egress port.
 ///
-/// `TableWriter` hands one finished provider fragment to its owner and receives
+/// `TableWriter` hands one finished connector fragment to its owner and receives
 /// the canonical carrier bytes back. The execution layer never performs that
 /// encoding itself: it cannot reach the generated wire crates, so the backend
 /// installs the implementation for the exact catalog generation this query
@@ -843,14 +879,14 @@ pub trait ConnectorCommitFragmentEncoder: Send + Sync {
 ///
 /// `TableFinish` receives opaque canonical bytes from many senders. It must
 /// reject a foreign, truncated, or non-canonical carrier before it enters the
-/// prepared write set, but it must not decode one into a provider domain
-/// object: that happens only in the coordinator, on the provider's own control
+/// prepared write set, but it must not decode one into a connector domain
+/// object: that happens only in the coordinator, on the connector's own control
 /// binding. The implementation therefore performs a structural check and
 /// nothing more.
 pub trait ConnectorCommitFragmentCarrierValidator: Send + Sync {
     /// Structurally verify that `encoded` is a canonical, in-bounds commit
-    /// fragment carrier of the provider expected for `target`, without
-    /// decoding it into a provider value.
+    /// fragment carrier of the connector expected for `target`, without
+    /// decoding it into a connector value.
     fn validate(&self, target: WriteTargetOrdinal, encoded: &[u8]) -> Result<(), ConnectorError>;
 }
 
@@ -868,7 +904,7 @@ mod tests {
         let root = RootWriteResultRelationSchema::fixed();
         assert_eq!(
             root.contract().arrow_schema().as_ref(),
-            RootWriteResultSchema::new().arrow_schema().as_ref()
+            RootWriteResultSchema::new(0).arrow_schema().as_ref()
         );
     }
 
@@ -882,7 +918,7 @@ mod tests {
             );
         }
         let root = RootWriteResultRelationSchema::fixed();
-        for (index, slot_id) in root.contract().slot_ids().into_iter().enumerate() {
+        for (index, slot_id) in root.contract().prefix_slot_ids().into_iter().enumerate() {
             assert_eq!(
                 root.chunk_schema().index_of(SlotId::new(slot_id)),
                 Some(index)
@@ -913,29 +949,6 @@ mod tests {
             FunctionValueType::new(DataType::Int32, true),
             FunctionValueType::new(DataType::Int64, true),
             FunctionValueType::new(DataType::Binary, true),
-            FunctionValueType::new(
-                DataType::List(Arc::new(Field::new("item", DataType::Int32, false))),
-                true,
-            ),
-            FunctionValueType::new(DataType::Utf8, true),
-            FunctionValueType::new(DataType::Binary, true),
-            FunctionValueType::new(
-                DataType::Map(
-                    Arc::new(Field::new(
-                        "entries",
-                        DataType::Struct(
-                            vec![
-                                Arc::new(Field::new("key", DataType::Utf8, false)),
-                                Arc::new(Field::new("value", DataType::Utf8, false)),
-                            ]
-                            .into(),
-                        ),
-                        false,
-                    )),
-                    false,
-                ),
-                true,
-            ),
             FunctionValueType::new(DataType::Int64, true),
             FunctionValueType::new(DataType::Int64, true),
             FunctionValueType::new(DataType::Int64, true),
@@ -973,14 +986,18 @@ mod tests {
             [3, 4, 5, 6].map(SlotId::new).as_slice()
         );
         assert!(writer.contract().auxiliary_channels().is_empty());
-        let root_layout = layout(RootWriteResultSchema::new().arrow_schema(), &root_types, 20)
-            .expect("complete root layout");
+        let root_layout = layout(
+            RootWriteResultSchema::new(0).arrow_schema(),
+            &root_types,
+            20,
+        )
+        .expect("complete root layout");
         let root = RootWriteResultRelationSchema::try_from_compiled_layout(&root_layout)
             .expect("root relation");
         assert_eq!(root.chunk_schema().slot_ids()[0], SlotId::new(20));
         assert_eq!(
             root.chunk_schema().arrow_schema_ref().as_ref(),
-            RootWriteResultSchema::new().arrow_schema().as_ref()
+            RootWriteResultSchema::new(0).arrow_schema().as_ref()
         );
         for (relation, declarations) in [
             (writer.chunk_schema(), &writer_types),
@@ -993,17 +1010,13 @@ mod tests {
         }
         // A noncanonical list role remains refused at the typed author gate;
         // no invalid layout is fabricated to reach the downstream relation.
-        let mut drifted = RootWriteResultSchema::new()
+        let mut drifted = RootWriteResultSchema::new(0)
             .arrow_schema()
             .fields()
             .iter()
             .map(|field| field.as_ref().clone())
             .collect::<Vec<_>>();
-        drifted[4] = Field::new(
-            "input_fields",
-            DataType::List(Arc::new(Field::new("element", DataType::Int32, false))),
-            true,
-        );
+        drifted[4] = Field::new("requested", DataType::Int32, true);
         assert!(layout(Arc::new(Schema::new(drifted)), &root_types, 20).is_err());
         // A legal complete but nullable kind is still a different writer
         // relation. It reaches the real SPI validator with its own promise.
@@ -1050,7 +1063,7 @@ mod tests {
         let root = RootWriteResultRelationSchema::fixed();
         assert_eq!(
             root.chunk_schema().slots().len(),
-            ROOT_WRITE_RESULT_COLUMN_COUNT
+            ROOT_WRITE_RESULT_PREFIX_COLUMNS
         );
     }
 }
@@ -1060,7 +1073,6 @@ mod writer_template_creator_tests {
     use super::*;
     use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
     use crate::exec::pipeline::pipeline::representation_construction_profile;
-    use crate::runtime::mem_tracker::MemTracker;
     fn genuine_template() -> (
         WriterMultiplexRelationTemplate,
         crate::runtime::runtime_state::RuntimeState,
@@ -1092,7 +1104,7 @@ mod writer_template_creator_tests {
     #[test]
     fn actual_compiled_writer_template_creates_schema_only_after_owner_and_keeps_last_projection() {
         let (template, state) = genuine_template();
-        let tracker = MemTracker::new_root("compiled writer relation last field");
+        let tracker = LayoutProbe::new("compiled writer relation last field");
         let factory = try_runtime_input_construction_factory(
             representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -1125,7 +1137,7 @@ mod writer_template_creator_tests {
     #[test]
     fn actual_compiled_writer_template_first_limit_refusal_never_publishes_schema() {
         let (template, state) = genuine_template();
-        let tracker = MemTracker::new_root("compiled writer relation first refusal");
+        let tracker = LayoutProbe::new("compiled writer relation first refusal");
         let factory = try_runtime_input_construction_factory(
             representation_construction_profile().unwrap(),
             tracker.clone(),
@@ -1133,7 +1145,7 @@ mod writer_template_creator_tests {
         )
         .unwrap();
         let installed = tracker.current();
-        tracker.install_limit_once(installed + 1).unwrap();
+        tracker.reject_above(installed + 1);
         let mut relation = WriterRelationPreparation::compiled(template);
         let error = relation.prepare(Some(&factory)).unwrap_err();
         assert!(matches!(

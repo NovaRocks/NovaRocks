@@ -15,28 +15,27 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::compiler_results::compile_options;
 use arrow::{array::Int64Array, datatypes::DataType};
 use novarocks_connector_api::{
-    ConnectorWriteLayoutRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorWriteLayoutRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderId, ConnectorWriteBinding, ConnectorWriteFieldToken,
-    ConnectorWriteLayoutRecipeDraft, PureProviderCompileError,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorError, ConnectorName, ConnectorWriteBinding,
+    ConnectorWriteFieldToken, ConnectorWriteLayoutRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_execution::exec::pipeline::executor::run_compiled_write_layout_component_for_test;
 use novarocks_expression::StaticExprKind;
 use novarocks_expression_types::{ExprKind, RootScope};
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::{DataStreamPartitionType, ProgramNodeKind, StaticSinkProgram};
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
     SemanticParameters,
 };
-use novarocks_test_compile_to_execute::compiler_results::compile_options;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;
@@ -55,8 +54,8 @@ impl ConnectorWriteLayoutRecipeCompiler for LayoutCompiler {
         &self,
         draft: &ConnectorWriteLayoutRecipeDraft,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteLayoutRecipeDraft, PureProviderCompileError<Self::Error>> {
-        control.checkpoint(CompilePhase::ProviderValidation, 0)?;
+    ) -> Result<ConnectorWriteLayoutRecipeDraft, PureConnectorCompileError<Self::Error>> {
+        control.checkpoint(CompilePhase::ConnectorValidation, 0)?;
         assert_eq!(draft.payload().payload().as_ref(), b"layout-fixture");
         assert_eq!(
             draft.inputs(),
@@ -162,7 +161,6 @@ fn sender_package() -> FragmentPackage {
         .unwrap();
 
     let control = &Control;
-    let pruning = FrozenFragmentPruning::try_new(source_id, vec![], control).unwrap();
 
     let projected = columns.map(|value| CutValue {
         value,
@@ -220,18 +218,15 @@ fn sender_package() -> FragmentPackage {
         }]),
         ..FragmentCuts::default()
     };
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = ConnectorInstanceId::parse("layout_fixture").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([4; 32]));
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = CatalogName::parse("layout_fixture").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([4; 32]),
     );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let header =
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteLayout);
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteLayout);
     let layout = ConnectorWriteLayoutRecipeDraft::try_new(
         binding,
         ConnectorEncodedPayload::new(header, b"layout-fixture".to_vec().into()),
@@ -244,17 +239,14 @@ fn sender_package() -> FragmentPackage {
             version: PlanVersionId::try_new([11; 16]).unwrap(),
             fragment,
 
-            pruning,
             cuts,
             result: None,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
             layouts: BTreeMap::from([(root, layout)]),
-            annotations: Box::default(),
         },
         FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
             source_retained_bytes: 1 << 20,
             property_projection_limits: PropertyProofProjectionLimits {
                 max_request_bytes: 1 << 20,
@@ -283,17 +275,17 @@ fn compiled_write_layout_sends_exact_keys_beside_the_logical_write_inputs() {
             .all(|value| value.destination != *destination)
     );
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
-    let providers = PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(provider.clone(), false, false).with_write_layout()],
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let connectors = PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(connector.clone(), false, false).with_write_layout()],
         vec![
-            PureProviderProgramDefinition::new(provider, None, None)
+            PureConnectorProgramDefinition::new(connector, None, None)
                 .with_write_layout(Arc::new(LayoutCompiler)),
         ],
         &Control,
     )
     .unwrap();
-    let validated = validate_fragment_providers(package, &providers, &Control).unwrap();
+    let validated = validate_fragment_connectors(package, &connectors, &Control).unwrap();
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     let program =
         Arc::new(compile_fragment(validated, &functions, compile_options(), &Control).unwrap());
@@ -326,7 +318,12 @@ fn compiled_write_layout_sends_exact_keys_beside_the_logical_write_inputs() {
     assert_eq!(branch.output_columns(), root.output_layout().slots());
     assert_eq!(branch.output_columns().last(), Some(output_key));
 
-    let chunks = run_compiled_write_layout_component_for_test(program, |batch| {
+    let mut execution =
+        novarocks_execution::runtime::function_set::ExecutionFunctionSetBuilder::new();
+    novarocks_builtin_functions::contribute_builtin_functions(execution.catalog_builder_mut())
+        .unwrap();
+    let functions = Arc::new(execution.seal().unwrap());
+    let chunks = run_compiled_write_layout_component_for_test(program, functions, |batch| {
         assert_eq!(batch.num_columns(), 1);
         let partition = batch
             .column(0)

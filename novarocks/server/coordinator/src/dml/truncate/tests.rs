@@ -22,13 +22,11 @@ use std::time::{Duration, Instant};
 
 use super::*;
 use crate::query_execution::dml::truncate::{
-    PreparedTruncate, TruncateEffect, TruncateEvidence, TruncateFailureKind, TruncatePlanSummary,
-    TruncatePrepared, TruncateReceipt,
+    PreparedTruncate, TruncateEffect, TruncateFailureKind, TruncatePrepared,
 };
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::LakePublicationDisposition;
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;
 
 #[derive(Clone, Copy)]
@@ -69,12 +67,11 @@ impl FakeTruncateEngine {
         }
     }
 
-    fn outcome(&self, mode: Mode, facts: &TruncatePlanFacts) -> TruncateOutcome {
+    fn outcome(&self, mode: Mode) -> TruncateOutcome {
         match mode {
             Mode::Committed | Mode::CommittedFinalizationFailed => {
                 TruncateOutcome::KnownCommitted {
                     effect: TruncateEffect::Applied,
-                    receipt: receipt(facts),
                     finalization: if matches!(mode, Mode::CommittedFinalizationFailed) {
                         TruncateFinalization::Failed(failure("cache invalidation failed"))
                     } else {
@@ -91,11 +88,6 @@ impl FakeTruncateEngine {
                 } else {
                     failure("catalog response lost")
                 },
-                evidence: TruncateEvidence {
-                    schema_version: 1,
-                    digest: [7; 32],
-                    wire_bytes: vec![1, 2, 3],
-                },
             },
             Mode::KnownUncommitted => TruncateOutcome::KnownUncommitted {
                 failure: failure("catalog rejected mutation"),
@@ -107,7 +99,7 @@ impl FakeTruncateEngine {
 impl TruncateEngine for FakeTruncateEngine {
     fn plan_truncate(
         &self,
-        request: PlanTruncateRequest,
+        _request: PlanTruncateRequest,
     ) -> Result<PreparedTruncate, TruncatePlanError> {
         self.plan_calls.fetch_add(1, Ordering::SeqCst);
         Ok(PreparedTruncate {
@@ -115,22 +107,7 @@ impl TruncateEngine for FakeTruncateEngine {
                 catalog: "ice".to_string(),
                 namespace: "db".to_string(),
                 table: "orders".to_string(),
-                target_ref: match request.command.target {
-                    TruncateTarget::Main => "main".into(),
-                    TruncateTarget::WholeBranch(name) => name,
-                },
-                provider_id: "iceberg".to_string(),
-                instance_id: "ice".to_string(),
-                incarnation: [1; 16],
-                mutation_operation_id: request.mutation_operation_id,
-                request_digest: [2; 32],
-                plan_digest: [3; 32],
-                state_digest: [4; 32],
-                summary: TruncatePlanSummary {
-                    file_count: 3,
-                    row_count: 5,
-                    total_bytes: 8,
-                },
+                target_ref: "main".into(),
             },
             handle: Arc::new(FakePrepared),
         })
@@ -138,53 +115,12 @@ impl TruncateEngine for FakeTruncateEngine {
 
     fn execute_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         self.execute_calls.fetch_add(1, Ordering::SeqCst);
-        self.outcome(self.execute, &facts())
+        self.outcome(self.execute)
     }
 
-    fn adjudicate_truncate(
-        &self,
-        _prepared: &dyn TruncatePrepared,
-        _evidence: &TruncateEvidence,
-    ) -> TruncateOutcome {
+    fn adjudicate_truncate(&self, _prepared: &dyn TruncatePrepared) -> TruncateOutcome {
         self.adjudicate_calls.fetch_add(1, Ordering::SeqCst);
-        self.outcome(self.adjudicate, &facts())
-    }
-}
-
-fn facts() -> TruncatePlanFacts {
-    TruncatePlanFacts {
-        catalog: "ice".to_string(),
-        namespace: "db".to_string(),
-        table: "orders".to_string(),
-        target_ref: "main".to_string(),
-        provider_id: "iceberg".to_string(),
-        instance_id: "ice".to_string(),
-        incarnation: [1; 16],
-        mutation_operation_id: [0; 16],
-        request_digest: [2; 32],
-        plan_digest: [3; 32],
-        state_digest: [4; 32],
-        summary: TruncatePlanSummary {
-            file_count: 3,
-            row_count: 5,
-            total_bytes: 8,
-        },
-    }
-}
-
-fn receipt(facts: &TruncatePlanFacts) -> TruncateReceipt {
-    TruncateReceipt {
-        provider_id: facts.provider_id.clone(),
-        instance_id: facts.instance_id.clone(),
-        incarnation: facts.incarnation,
-        mutation_operation_id: facts.mutation_operation_id,
-        operation_kind: "truncate".to_string(),
-        request_digest: facts.request_digest,
-        plan_digest: facts.plan_digest,
-        state_digest: facts.state_digest,
-        summary: facts.summary,
-        opaque_payload: vec![9],
-        opaque_payload_digest: [10; 32],
+        self.outcome(self.adjudicate)
     }
 }
 
@@ -201,7 +137,7 @@ fn context() -> RequestContext {
         Some("ice".to_string()),
         "db".to_string(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(1),
+        novarocks_query::statement_workers::testkit::statement_workers(0),
         Some(Instant::now() + Duration::from_secs(30)),
         cancellation.view(),
         Default::default(),
@@ -221,7 +157,6 @@ fn context() -> RequestContext {
 fn command() -> TruncateCommand {
     TruncateCommand {
         target_parts: vec!["ice".to_string(), "db".to_string(), "orders".to_string()],
-        target: TruncateTarget::Main,
     }
 }
 
@@ -293,41 +228,22 @@ fn finalization_failure_preserves_known_committed_terminal() {
 }
 
 #[test]
-fn known_uncommitted_truncate_is_definite_and_full_branch_delete_stays_conservative() {
-    let cases = [
-        (
-            TruncateTarget::Main,
-            LakePublicationDisposition::KnownUncommitted,
-        ),
-        (
-            TruncateTarget::WholeBranch("main".into()),
-            LakePublicationDisposition::CommitUnknown,
-        ),
-    ];
+fn truncate_preserves_definite_rejections() {
     let service = DmlService::new();
-    for (target, disposition) in cases {
-        let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
-        let prepared = service
-            .prepare_truncate(
-                &engine,
-                TruncateCommand {
-                    target,
-                    ..command()
-                },
-                &context(),
-                None,
-            )
-            .expect("prepare");
-        let error = service
-            .execute_prepared_truncate(&engine, prepared)
-            .unwrap_err();
-        assert_eq!(
-            error.publication_terminal().unwrap().disposition(),
-            disposition
-        );
-        assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 0);
-    }
+    let disposition = LakePublicationDisposition::KnownUncommitted;
+    let engine = FakeTruncateEngine::new(Mode::KnownUncommitted, Mode::Committed);
+    let prepared = service
+        .prepare_truncate(&engine, command(), &context(), None)
+        .expect("prepare");
+    let error = service
+        .execute_prepared_truncate(&engine, prepared)
+        .unwrap_err();
+    assert_eq!(
+        error.publication_terminal().unwrap().disposition(),
+        disposition
+    );
+    assert_eq!(engine.execute_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(engine.adjudicate_calls.load(Ordering::SeqCst), 0);
 }
 
 fn authored_unknown() -> novarocks_failure_types::SharedFailureCause {

@@ -22,6 +22,7 @@
 //! target schema and contract persistence; refresh execution is gated later.
 
 pub(crate) mod async_original;
+pub(crate) mod definition_access;
 pub(crate) mod io_gate;
 pub(crate) mod turn_custody;
 
@@ -67,11 +68,9 @@ use crate::query_execution::mv_assembly::refresh_handoff::{
     MvRefreshPreparationRequest, PreparedMvRefresh, PreparedMvRefreshWork, PreparedMvRefreshWrite,
 };
 use novarocks_connector_api::connector::ConnectorManagedPartitionSpecPreviewRequest;
-use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorTableObjectId,
-};
+use novarocks_connector_types::{CatalogName, ConnectorTableObjectId, LocalConnectorBindingKey};
 use novarocks_mv::persistence::exact_revision::persist_exact_connector_revision;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::product::MvRefreshAttemptIdentity;
 use novarocks_mv::product::{
     MvIncrementalJoinMode, MvIncrementalRewriteEvidence, MvIncrementalWriteMode,
@@ -104,8 +103,8 @@ pub(crate) fn validate_retained_target_identity(
         .map_err(|error| error.to_string())?
         .identity;
     let expected_instance =
-        ConnectorInstanceId::parse(&target.catalog).map_err(|error| error.to_string())?;
-    if identity.instance_id != expected_instance
+        CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
+    if identity.catalog_name != expected_instance
         || identity.namespace.as_ref() != target.namespace
         || identity.view.as_ref() != target.table
     {
@@ -119,9 +118,9 @@ pub(crate) fn validate_retained_target_identity(
 
 fn execution_binding_key_for_target(
     lease: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
-) -> ConnectorProviderBindingKey {
-    ConnectorProviderBindingKey {
-        instance_id: lease.binding().descriptor().instance_id.clone(),
+) -> LocalConnectorBindingKey {
+    LocalConnectorBindingKey {
+        catalog_name: lease.binding().descriptor().catalog_name.clone(),
         incarnation: lease.binding().incarnation(),
     }
 }
@@ -169,19 +168,19 @@ fn retained_target_field_id_by_name(
 /// Reparse D's immutable effective SQL under its own frozen resolution context.
 /// The session that happens to issue the statement never resolves these names.
 pub(crate) fn canonical_mv_select_query(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
 ) -> Result<novarocks_sql_parser::ast::Query, PreparationError> {
-    let effective_sql = projection.facts.definition().query.effective_sql.clone();
+    let effective_sql = projection.definition().query.effective_sql.clone();
     canonical_mv_select_query_from_source(projection, &effective_sql)
 }
 
 /// Same canonical resolution, applied to the SQL an occurrence-aware rebind
 /// produced for this attempt. The rebind never changes name resolution.
 fn canonical_mv_select_query_from_source(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     effective_sql: &str,
 ) -> Result<novarocks_sql_parser::ast::Query, PreparationError> {
-    let resolution = &projection.facts.definition().query.resolution;
+    let resolution = &projection.definition().query.resolution;
     Ok(canonicalize_iceberg_mv_select_query(
         &read_stored_mv_query(effective_sql, &stored_mv_identity(projection))
             .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?,

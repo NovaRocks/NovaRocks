@@ -21,25 +21,25 @@
 //! - Used by drivers to orchestrate cooperative operator execution steps.
 //!
 //! Key exported interfaces:
-//! - Types: `BlockedReason`, `FinishWatch`, `OperatorLifecycle`, `Operator`.
+//! - Types: `BlockedReason`, `ExitReason`, `OperatorLifecycle`, `Operator`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-use crate::runtime::task::{ExecutionFailure, ExecutionResult};
+use crate::runtime::task::ExecutionResult;
 
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::dependency::DependencyHandle;
 use crate::exec::pipeline::schedule::observer::Observable;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::profile::OperatorProfiles;
 use crate::runtime::runtime_state::RuntimeState;
 use crate::runtime::task::io::TaskEventSink;
 use arrow::datatypes::DataType;
 use novarocks_local_program::SlotId;
 use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::task::{Context, Poll};
+use std::time::Instant;
 
 #[path = "input_construction.rs"]
 pub mod input_construction;
@@ -50,7 +50,7 @@ pub use input_construction::{
 #[derive(Clone, Debug, PartialEq, Eq)]
 /// The execution engine uses cooperative scheduling.
 ///
-/// Operators are driven by a [`PipelineDriver`](crate::exec::pipeline::driver::PipelineDriver)
+/// Operators are driven by a [`Driver`](crate::exec::pipeline::driver::Driver)
 /// which repeatedly tries to move data from upstream to downstream.
 /// When a driver cannot make progress without blocking, it records a [`BlockedReason`]
 /// and yields.
@@ -86,112 +86,23 @@ impl DriverBlockDeadline {
     }
 }
 
-/// How a driver learns that an operator's pending finish work may have ended.
-///
-/// An operator can only report pending finish work together with a watch, so
-/// a driver never has to guess when to look again.
-#[derive(Clone)]
-pub enum FinishWatch {
-    /// Notified whenever the pending work may have ended. The observable keeps
-    /// its identity for the operator's lifetime.
-    Notify(Arc<Observable>),
-    /// Nothing announces the end of the pending work; the driver checks again
-    /// after this interval. Only for owners without a completion event: every
-    /// recheck costs a scheduling turn.
-    RecheckAfter(Duration),
-}
-
-impl std::fmt::Debug for FinishWatch {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::Notify(observable) => f
-                .debug_tuple("Notify")
-                .field(&observable.generation())
-                .finish(),
-            Self::RecheckAfter(interval) => f.debug_tuple("RecheckAfter").field(interval).finish(),
-        }
-    }
-}
-
-/// Physical exit is independent of data EOS and the accepted Task conclusion.
-/// Neither an error nor a stop request certifies that an owner has exited.
-#[derive(Debug)]
-pub enum ExitProgress {
-    Pending(FinishWatch),
-    Exited,
-    Unresolved(FinishWatch),
-}
-
-/// The author identifies which obligation failed. A caller never infers this
-/// role from the error class, component, message, or accepted Task conclusion.
-#[derive(Debug)]
-pub enum ExitFailure {
-    Required(ExecutionFailure),
-    Cleanup(ExecutionFailure),
-}
-
-/// The worker consumes each failure once and may read physical progress again.
-/// Authors that already reported an event through the bound runtime port leave
-/// `failure` empty; repeated observations cannot submit the same event again.
-#[derive(Debug)]
-pub struct ExitObservation {
-    pub progress: ExitProgress,
-    pub failure: Option<ExitFailure>,
-    /// A newly observed physical-exit fault, consumed once by the same worker.
-    /// This is health evidence and grants no Task conclusion authority.
-    pub unresolved_exit: Option<ExecutionFailure>,
-}
-impl ExitObservation {
-    pub fn pending(watch: FinishWatch) -> Self {
-        Self {
-            progress: ExitProgress::Pending(watch),
-            failure: None,
-            unresolved_exit: None,
-        }
-    }
-    pub fn exited() -> Self {
-        Self {
-            progress: ExitProgress::Exited,
-            failure: None,
-            unresolved_exit: None,
-        }
-    }
-    pub fn unresolved(watch: FinishWatch) -> Self {
-        Self {
-            progress: ExitProgress::Unresolved(watch),
-            failure: None,
-            unresolved_exit: None,
-        }
-    }
-    pub fn with_failure(mut self, failure: ExitFailure) -> Self {
-        self.failure = Some(failure);
-        self
-    }
-    pub fn with_unresolved_exit(mut self, failure: ExecutionFailure) -> Self {
-        self.unresolved_exit = Some(failure);
-        self
-    }
-    pub(crate) fn report_to(
-        mut self,
-        control: &crate::runtime::runtime_state::RuntimeErrorState,
-    ) -> ExitProgress {
-        if let Some(failure) = self.unresolved_exit.take() {
-            control.report_unresolved_exit(&failure);
-        }
-        match self.failure.take() {
-            Some(ExitFailure::Required(failure)) => control.set_error(failure),
-            Some(ExitFailure::Cleanup(failure)) => control.report_cleanup(&failure),
-            None => {}
-        }
-        self.progress
-    }
+/// Why an operator leaves. The driver selects it once.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ExitReason {
+    /// The dataflow completed.
+    Finished,
+    /// The downstream needs no more data while the driver continues.
+    DemandEnded,
+    Canceled,
+    /// The driver failed. The originating failure is already submitted.
+    Failed,
 }
 
 /// Base operator contract implemented by source/processor/sink operator implementations.
 pub trait OperatorLifecycle: Send {
     fn name(&self) -> &str;
 
-    /// Install the provider's cooperation handle and the host's observation
+    /// Install the connector's cooperation handle and the host's observation
     /// before activation. Only the driver can begin a new turn.
     fn bind_connector_turn(
         &mut self,
@@ -201,10 +112,6 @@ pub trait OperatorLifecycle: Send {
     }
 
     fn on_downstream_backpressure(&mut self, _paused: bool) {}
-
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        let _ = tracker;
-    }
 
     /// The preparation owner installs construction observations before any
     /// source or processor can create independently retained typed storage.
@@ -234,6 +141,15 @@ pub trait OperatorLifecycle: Send {
         None
     }
 
+    /// Preparation that needs independent storage may open this instance's
+    /// scope before allocation. Ordinary preparation remains Task-attributed.
+    fn prepare_with_memory(
+        &mut self,
+        _memory: Option<&Arc<crate::runtime::query_memory::OperatorMemoryContext>>,
+    ) -> ExecutionResult<()> {
+        self.prepare()
+    }
+
     fn prepare(&mut self) -> ExecutionResult<()> {
         Ok(())
     }
@@ -243,59 +159,28 @@ pub trait OperatorLifecycle: Send {
     }
 
     /// Start task-owned activity after the driver has been admitted for execution.
-    /// Preparation and binding must leave providers and subscriptions dormant.
+    /// Preparation and binding must leave connectors and subscriptions dormant.
     fn activate(&mut self, _state: &RuntimeState) -> ExecutionResult<()> {
         Ok(())
     }
 
     fn set_task_event_sink(&mut self, _sink: Arc<dyn TaskEventSink>) {}
 
-    /// End production and start outstanding owner exits exactly once. Errors
-    /// from this cleanup request are diagnostics, never required-output events.
-    /// It may initiate asynchronous closure but cannot certify actual exit.
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    // Design: ADR-0387 (docs/adr/ADR-0387-runners-own-operator-exit-and-stop-waits-only-for-local-work.md)
+    /// Stop local work and settle shared state. Called at most once, before
+    /// the first [`Self::poll_exit`]. An error is a cleanup error: the driver
+    /// reports it and still polls the exit.
+    fn begin_exit(&mut self, _reason: ExitReason) -> ExecutionResult<()> {
         Ok(())
     }
 
-    fn observe_exit(&mut self) -> ExitObservation {
-        match self.pending_finish() {
-            Some(watch) => ExitObservation::pending(watch),
-            None => ExitObservation::exited(),
-        }
-    }
-
-    /// Composite owners expose each real exit separately. An error from one
-    /// child must not hide a sibling which still owns asynchronous work.
-    fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
-        visit(self.observe_exit());
-    }
-
-    /// Release resources after production has ended. Required output and
-    /// external commit belong to the normal step/finish continuation. An error
-    /// here is a cleanup diagnostic; physical exit is observed independently.
-    fn close(&mut self) -> ExecutionResult<()> {
-        Ok(())
-    }
-
-    fn cancel(&mut self) {
-        // Default: nothing to cancel.
-    }
-
-    /// Handles a driver execution failure before the operator is closed.
-    ///
-    /// The default preserves the existing cleanup behavior for operators that do not distinguish
-    /// execution failure from cancellation.
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-
-    /// Asynchronous work this operator still owns after its driver reached a
-    /// terminal state, as the way to learn that the work may have ended.
-    ///
-    /// While this is `Some`, the driver cannot complete: it parks on the watch
-    /// and asks again when the watch fires.
-    fn pending_finish(&self) -> Option<FinishWatch> {
-        None
+    /// Wait until no local work of this operator is running. `Ready` ends the
+    /// operator even with an error, and the driver then drops it. `Pending`
+    /// must have registered the waker. A Task stop that arrives here is
+    /// observed through the runtime binding, `begin_exit` is not called again.
+    /// Never wait for a remote peer.
+    fn poll_exit(&mut self, _cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        Poll::Ready(Ok(()))
     }
 }
 
@@ -926,7 +811,7 @@ mod tests {
     fn fixture_factory() -> Arc<dyn super::InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            crate::runtime::mem_tracker::MemTracker::new_root("typed receiver fixture"),
+            crate::runtime::layout_probe::LayoutProbe::new("typed receiver fixture"),
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         )
         .unwrap()

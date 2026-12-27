@@ -16,6 +16,7 @@
 // under the License.
 
 mod avg_conformance;
+mod binding;
 mod conformance;
 
 pub(super) use conformance::AggregateConformance;
@@ -29,6 +30,7 @@ mod l3_cold;
 pub(super) use l3_cold::AggregateResetColdRecovery;
 mod scoped_extrema;
 
+use super::physical_table::Compaction;
 use super::*;
 use crate::scenarios::mv_uea7_documents::wire::{
     AGGREGATE_STATE_RECORD, RECORD, ROOT, Version, aggregate_state_evidence,
@@ -39,7 +41,7 @@ use serde_json::Value;
 
 pub(super) const RESULT: &str = "aggregate_orders_mv";
 const REFRESH: &str = "REFRESH MATERIALIZED VIEW system_mv_external.ns.aggregate_orders_mv";
-pub(super) const COLD_STOPS: [(&str, &str); 9] = [
+pub(super) const COLD_STOPS: [(&str, &str); 15] = [
     ("first-full", "aggregate-state-committed"),
     ("incremental", "aggregate-state-committed"),
     ("before-state", "aggregate-state-precommit"),
@@ -49,22 +51,22 @@ pub(super) const COLD_STOPS: [(&str, &str); 9] = [
     ("rewrite-expire-drop-proof", "aggregate-state-committed"),
     ("leading-plus-seven", "aggregate-state-committed"),
     ("published-plus-seven", "publication-committed"),
+    ("mapping-b", "aggregate-state-committed"),
+    ("mapping-c", "aggregate-state-committed"),
+    ("mapping-a", "aggregate-state-committed"),
+    ("group-field", "aggregate-state-committed"),
+    ("mapping-twice", "aggregate-state-committed"),
+    ("mapping-resume", "data-prepared"),
 ];
 
 pub(super) fn hold_directory(root: &Path, phase: &str) -> PathBuf {
     root.join(format!("aggregate-cold-{phase}"))
 }
 
-pub(super) fn cold_token(phase: &str, erase_store: bool) -> String {
-    let mode = if erase_store { "empty" } else { "retained" };
-    format!("{phase}-{mode}")
-}
-
-fn with_successor<T>(
+pub(super) fn with_successor<T>(
     context: &mut ScenarioContext,
     fixture: &ManagedMvRestFixture,
     token: &str,
-    erase_store: bool,
     incremental_default: Option<bool>,
     run: impl FnOnce(
         &mut ScenarioContext,
@@ -74,16 +76,10 @@ fn with_successor<T>(
         &S3WriteFault,
     ) -> Result<T>,
 ) -> Result<T> {
-    let store = context.handle().stopped_fe_state_store_files()?;
-    ensure!(
-        store.main_bytes.is_some(),
-        "original A FE has no offline SQLite store"
-    );
     let peer_name = format!("aggregate-cold-b-{token}");
     let mut catalog =
         TwoStagePublicationProxy::start(fixture.rest_uri(), context.scenario_root(), &peer_name)?;
-    let mut objects =
-        S3WriteFault::start(fixture.object_store_endpoint(), Duration::from_secs(30))?;
+    let mut objects = fixture.object_proxy()?;
     let outcome = (|| -> Result<T> {
         let proxy = catalog.entry.control()?;
         let mut launch = fixture.static_launch_with_properties(
@@ -101,16 +97,11 @@ fn with_successor<T>(
                 .into_iter()
                 .collect(),
         )?;
-        disable_aggregate_observation_caches(&mut launch);
+        disable_observation_caches(&mut launch);
         launch.rpc_trust_fixture = launch
             .rpc_trust_fixture
             .with_deployment_id(&peer_name.replace('-', "_"))?;
-        let mut peer = if erase_store {
-            context.handle().remove_stopped_fe_state_store()?;
-            context.launch_peer_cluster(&peer_name, launch)?
-        } else {
-            context.launch_peer_cluster_with_offline_fe_store(&peer_name, launch)?
-        };
+        let mut peer = context.launch_peer_cluster(&peer_name, launch)?;
         let run_result = (|| {
             let mut sql = SqlSession::new(
                 peer.sql_user(),
@@ -136,10 +127,7 @@ pub(super) fn verify_cold(
     objects: &S3WriteFault,
 ) -> Result<SqlSession> {
     calibrate(context, &mut conn, fixture, proxy, objects)?;
-    for erase_store in [false, true] {
-        conn = verify_cold_store(context, conn, fixture, proxy, objects, erase_store)?;
-    }
-    Ok(conn)
+    verify_cold_successors(context, conn, fixture, proxy, objects)
 }
 
 fn calibrate(
@@ -179,12 +167,16 @@ fn calibrate(
         "calibrate the initial state and result",
         REFRESH,
     )?;
+    let prior_s = load_metadata(context, rest, "ns", &storage)?;
+    let prior_t = load_metadata(context, rest, "ns", &state)?;
+    let from = window_snapshot(&load_metadata(context, rest, "ns", "aggregate_orders")?)?;
+    binding::reorder(context, rest, "aggregate_orders", "amount")?;
     let append_start = objects.events().len();
     execute(
         context,
         conn,
         "calibrate an independent appended window",
-        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
+        "INSERT INTO system_mv_external.ns.aggregate_orders (region, amount) VALUES ('east', 30)",
     )?;
     let delta = written_files(&objects.events()[append_start..], &source)?;
     ensure!(!delta.is_empty() && delta.is_disjoint(&historical));
@@ -217,7 +209,16 @@ fn calibrate(
             .collect();
     ensure!(files == delta);
     let current_t = load_metadata(context, rest, "ns", &state)?;
-    ensure!(state_update(&current_t, window_snapshot(&current_t)?)? == [1]);
+    let current_s = load_metadata(context, rest, "ns", &storage)?;
+    let current_source = load_metadata(context, rest, "ns", "aggregate_orders")?;
+    let to = window_snapshot(&current_source)?;
+    let t = window_snapshot(&current_t)?;
+    ensure!(t != window_snapshot(&prior_t)? && state_update(&current_t, t)? == [1]);
+    ensure!(
+        state_window(&current_t, t, distinct_fixture::uuid(&current_source)?)? == (Some(from), to)
+    );
+    ensure!(publication_points(summary(&current_s, window_snapshot(&current_s)?)?)? == (t, to));
+    require_delta(&current_s, window_snapshot(&prior_s)?)?;
     require_content_commit_count(t_count, proxy.mutation_counts("ns", &state), 1)?;
     require_content_commit_count(s_count, proxy.mutation_counts("ns", &storage), 1)?;
     fs::write(
@@ -234,13 +235,12 @@ fn calibrate(
     drop_case(context, conn, rest, &state)
 }
 
-fn verify_cold_store(
+fn verify_cold_successors(
     context: &mut ScenarioContext,
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     proxy: &FixtureControl,
     objects: &S3WriteFault,
-    erase_store: bool,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
     require_incremental_default(&mut conn, true)?;
@@ -250,7 +250,6 @@ fn verify_cold_store(
     let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
 
     for (phase, add) in [("first-full", false), ("incremental", true)] {
-        let phase = &cold_token(phase, erase_store);
         let mut selected_delta = None;
         if add {
             let delta_offset = objects.events().len();
@@ -326,7 +325,6 @@ fn verify_cold_store(
             context,
             fixture,
             phase,
-            erase_store,
             add.then_some(false),
             |context, peer, conn, proxy, successor_objects| {
                 let t_before = proxy.mutation_counts("ns", &state);
@@ -430,7 +428,7 @@ fn verify_cold_store(
                         .scenario_root()
                         .join(format!("private-aggregate-{phase}.json")),
                     serde_json::to_vec_pretty(&serde_json::json!({
-                        "erased_store": erase_store, "state_table": state, "state_uuid": uuid,
+                        "state_table": state, "state_uuid": uuid,
                         "state_snapshot": t, "result_snapshot": s, "source_snapshot": source,
                         "t_generation": aggregate_generation(&ahead, t, distinct_fixture::uuid(&source_table)?)?,
                         "catalog_requests": requests, "tasks_before_nochange": before,
@@ -444,7 +442,7 @@ fn verify_cold_store(
                         "successor_incremental_default": !add,
                     }))?,
                 )?;
-                if add && !erase_store {
+                if add {
                     verify_fresh_full_refresh(context, peer, conn, rest, proxy, &state)?;
                 }
                 Ok(())
@@ -454,11 +452,23 @@ fn verify_cold_store(
         conn = connect(context)?;
     }
     drop_case(context, &mut conn, rest, &state)?;
-    let conn = verify_pre_state_and_confirmed_result(context, conn, fixture, objects, erase_store)?;
-    let conn = verify_maintenance(context, conn, fixture, objects, erase_store)?;
-    let conn = verify_new_window(context, conn, fixture, objects, erase_store)?;
-    let conn = verify_compacted_progress(context, conn, fixture, objects, erase_store, false)?;
-    verify_compacted_progress(context, conn, fixture, objects, erase_store, true)
+    let conn = verify_pre_state_and_confirmed_result(context, conn, fixture, objects)?;
+    let conn = verify_maintenance(context, conn, fixture, objects)?;
+    let conn = verify_new_window(context, conn, fixture, objects)?;
+    let mut conn = binding::interrupted(context, conn, fixture, proxy)?;
+    for expire_parent in [false, true] {
+        for progress in [false, true] {
+            conn = verify_compacted_progress(
+                context,
+                conn,
+                fixture,
+                objects,
+                expire_parent,
+                progress,
+            )?;
+        }
+    }
+    Ok(conn)
 }
 
 fn require_incremental_default(conn: &mut SqlSession, enabled: bool) -> Result<()> {
@@ -555,6 +565,23 @@ fn seed_source(
     objects: &S3WriteFault,
     cold_key: &str,
 ) -> Result<(Value, std::collections::BTreeSet<String>)> {
+    let history = seed_history(context, conn, rest, objects, cold_key)?;
+    execute(
+        context,
+        conn,
+        "seed independent east orders",
+        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
+    )?;
+    Ok(history)
+}
+
+pub(super) fn seed_history(
+    context: &mut ScenarioContext,
+    conn: &mut SqlSession,
+    rest: &str,
+    objects: &S3WriteFault,
+    cold_key: &str,
+) -> Result<(Value, std::collections::BTreeSet<String>)> {
     execute(
         context,
         conn,
@@ -577,12 +604,6 @@ fn seed_source(
         !historical_files.is_empty(),
         "no historical source file write reached the object proxy"
     );
-    execute(
-        context,
-        conn,
-        "seed independent east orders",
-        "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 10), ('east', 20)",
-    )?;
     Ok((source_storage, historical_files))
 }
 
@@ -678,7 +699,6 @@ fn verify_maintenance(
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     original_objects: &S3WriteFault,
-    erase_store: bool,
 ) -> Result<SqlSession> {
     use super::private_aggregate_maintenance::{MaintenanceCase, prepare_case};
     let rest = fixture.rest_uri();
@@ -698,9 +718,9 @@ fn verify_maintenance(
             "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
         )?;
         let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
-        let token = cold_token(case.label(), erase_store);
+        let token = case.label();
         let (trigger, original) =
-            hold_original_refresh(context, &token, "aggregate-state-committed")?;
+            hold_original_refresh(context, token, "aggregate-state-committed")?;
         let ahead = load_metadata(context, rest, "ns", &state)?;
         ensure!(before_s == load_mv_storage_metadata(context, rest, "ns", RESULT)?);
         drop(conn);
@@ -715,8 +735,7 @@ fn verify_maintenance(
         with_successor(
             context,
             fixture,
-            &token,
-            erase_store,
+            token,
             None,
             |context, peer, conn, proxy, objects| {
                 let t_writes = proxy.mutation_counts("ns", &state);
@@ -814,7 +833,6 @@ fn verify_pre_state_and_confirmed_result(
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     objects: &S3WriteFault,
-    erase_store: bool,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
     for (token, phase) in [
@@ -836,7 +854,6 @@ fn verify_pre_state_and_confirmed_result(
         )?;
         let source = load_metadata(context, rest, "ns", "aggregate_orders")?;
         let expected_files = written_files(&objects.events()[seed_offset..], &source)?;
-        let token = &cold_token(token, erase_store);
         let (trigger, original) = hold_original_refresh(context, token, phase)?;
         let held_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let held_t = load_metadata(context, rest, "ns", state)?;
@@ -856,7 +873,6 @@ fn verify_pre_state_and_confirmed_result(
             context,
             fixture,
             token,
-            erase_store,
             None,
             |context, peer, conn, proxy, objects| {
                 let s_count = proxy.mutation_counts("ns", &storage);
@@ -970,14 +986,15 @@ fn verify_new_window(
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     original_objects: &S3WriteFault,
-    erase_store: bool,
 ) -> Result<SqlSession> {
     let rest = fixture.rest_uri();
+    // The mapping stops belong to binding::interrupted. Only these two
+    // windows publish a second source batch while the first FE is down.
     for (label, gate) in [
         ("leading-plus-seven", "aggregate-state-committed"),
         ("published-plus-seven", "publication-committed"),
     ] {
-        let token = cold_token(label, erase_store);
+        let token = label;
         let leading = label == "leading-plus-seven";
         let (state, _) = publish_case(context, &mut conn, rest, original_objects)?;
         let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
@@ -989,7 +1006,7 @@ fn verify_new_window(
             "insert the first source batch",
             "INSERT INTO system_mv_external.ns.aggregate_orders VALUES ('east', 30)",
         )?;
-        let (trigger, original) = hold_original_refresh(context, &token, gate)?;
+        let (trigger, original) = hold_original_refresh(context, token, gate)?;
         let held_s = load_mv_storage_metadata(context, rest, "ns", RESULT)?;
         let held_t = load_metadata(context, rest, "ns", &state)?;
         ensure!((held_s == before_result) == leading && held_t != before_t);
@@ -1009,7 +1026,6 @@ fn verify_new_window(
             context,
             fixture,
             &format!("seed-{token}"),
-            false,
             None,
             |context, _peer, conn, _proxy, objects| {
                 execute(
@@ -1030,8 +1046,7 @@ fn verify_new_window(
         with_successor(
             context,
             fixture,
-            &token,
-            erase_store,
+            token,
             None,
             |context, peer, conn, proxy, objects| {
                 let s_count = proxy.mutation_counts("ns", &storage);
@@ -1109,7 +1124,7 @@ fn verify_new_window(
     Ok(conn)
 }
 
-fn require_full(metadata: &Value, parent: i64) -> Result<()> {
+pub(super) fn require_full(metadata: &Value, parent: i64) -> Result<()> {
     super::private_aggregate_concurrent::verify_result_topology(
         metadata,
         parent,
@@ -1118,7 +1133,7 @@ fn require_full(metadata: &Value, parent: i64) -> Result<()> {
     )?;
     Ok(())
 }
-fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
+pub(super) fn require_delta(metadata: &Value, parent: i64) -> Result<()> {
     let current = window_snapshot(metadata)?;
     super::private_aggregate_concurrent::verify_result_topology(
         metadata,
@@ -1147,21 +1162,20 @@ fn verify_compacted_progress(
     mut conn: SqlSession,
     fixture: &ManagedMvRestFixture,
     original_objects: &S3WriteFault,
-    erase_store: bool,
+    expire_parent: bool,
     progress: bool,
 ) -> Result<SqlSession> {
-    use super::private_aggregate_maintenance::spark_rewrite;
+    use super::private_aggregate_maintenance::compact_state;
     use crate::scenarios::mv_uea7_documents::commit_updates;
 
     let rest = fixture.rest_uri();
-    let token = cold_token(
-        if progress {
-            "compacted-progress"
-        } else {
-            "compacted-delta"
-        },
-        erase_store,
-    );
+    let continuation = if progress { "progress" } else { "delta" };
+    let parent = if expire_parent {
+        "expired-t5"
+    } else {
+        "present-t5"
+    };
+    let token = format!("compacted-{continuation}-{parent}");
     let (state, _) = publish_case_with_cold_key(
         context,
         &mut conn,
@@ -1205,7 +1219,8 @@ fn verify_compacted_progress(
     context.handle().wait_fe_exit_until(deadline)?;
     let artifacts = context.scenario_root().join(format!("aggregate-{token}"));
     fs::create_dir_all(&artifacts)?;
-    let replacement = spark_rewrite(context, fixture, "ns", &state, t5, &artifacts)?;
+    let compaction = compact_state(context, fixture, "ns", &state, t5, &artifacts)?;
+    let replacement = compaction.after;
     ensure!(load_mv_storage_metadata(context, rest, "ns", RESULT)? == current);
     let expired = commit_updates(
         context,
@@ -1217,7 +1232,7 @@ fn verify_compacted_progress(
         &format!("expire-source-{token}"),
     )?;
     ensure!(window_snapshot(&expired)? == w10 && summary(&expired, w8).is_err());
-    if erase_store {
+    if expire_parent {
         let t6 = load_metadata(context, rest, "ns", &state)?;
         let pruned = commit_updates(
             context,
@@ -1245,7 +1260,6 @@ fn verify_compacted_progress(
             context,
             fixture,
             &format!("progress-{token}"),
-            false,
             None,
             |context, _peer, conn, proxy, objects| {
                 let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
@@ -1287,7 +1301,7 @@ fn verify_compacted_progress(
                 let physical = CapturedStorage::capture(context, rest, RESULT)?;
                 physical.assert_aggregate_rows(
                     context,
-                    &StorageRowOracle::new(fixture)?,
+                    &StorageRowOracle::new(fixture),
                     &s,
                     "orders",
                     &[
@@ -1315,9 +1329,9 @@ fn verify_compacted_progress(
         context,
         fixture,
         &token,
-        erase_store,
         &state,
-        (source_uuid, [w8, from, t5, replacement]),
+        (source_uuid, [w8, from]),
+        &compaction,
         &artifacts,
     )?;
     restart_coordinator(context, "start the next original aggregate process")?;
@@ -1328,21 +1342,21 @@ fn prove_compacted_successor(
     context: &mut ScenarioContext,
     fixture: &ManagedMvRestFixture,
     token: &str,
-    erase_store: bool,
     state: &str,
-    (source_uuid, [w8, w10, t5, replacement]): (&str, [i64; 4]),
+    (source_uuid, [w8, w10]): (&str, [i64; 2]),
+    compaction: &Compaction,
     artifacts: &Path,
 ) -> Result<()> {
     use super::private_aggregate_concurrent::rewrite_oracle::{
         COMPACTION_COLD_KEY, CompactionOracle, prove_positions,
     };
+    let replacement = compaction.after;
     let rest = fixture.rest_uri();
     let storage = current_mv_storage_name(context, rest, "ns", RESULT)?;
     let (source, expected_files) = with_successor(
         context,
         fixture,
         &format!("seed-{token}"),
-        false,
         None,
         |context, _peer, conn, _proxy, objects| {
             execute(
@@ -1363,7 +1377,6 @@ fn prove_compacted_successor(
         context,
         fixture,
         token,
-        erase_store,
         None,
         |context, peer, conn, proxy, objects| {
             let t_count = proxy.mutation_counts("ns", state);
@@ -1424,8 +1437,7 @@ fn prove_compacted_successor(
                 CompactionOracle {
                     state,
                     result: &storage,
-                    old_state: t5,
-                    compacted_state: replacement,
+                    compaction,
                     applied_state: t_head,
                     result_snapshot: s_head,
                     count_column: "orders",
@@ -1438,7 +1450,7 @@ fn prove_compacted_successor(
                 artifacts,
             )?;
             let location = strict_replay_marker_field(&proof, "file")
-                .context("Spark DV proof has no data path")?;
+                .context("the position proof has no data path")?;
             ensure!(
                 io.iter().any(|event| event.completed_get_for(location)),
                 "B did not complete a read of the exact compacted T data file"
@@ -1463,7 +1475,7 @@ fn task_counts(cluster: &novarocks_cluster_harness::CrossProcessCluster) -> Resu
         .collect()
 }
 
-fn require_strategy(
+pub(super) fn require_strategy(
     cluster: &novarocks_cluster_harness::CrossProcessCluster,
     expected: &str,
 ) -> Result<String> {
@@ -1536,7 +1548,7 @@ fn require_no_change_object_io(events: &[S3WriteEvent], storage: [&Value; 3]) ->
     Ok(())
 }
 
-fn written_files(
+pub(super) fn written_files(
     events: &[S3WriteEvent],
     storage: &Value,
 ) -> Result<std::collections::BTreeSet<String>> {
@@ -1593,7 +1605,7 @@ pub(in crate::scenarios) fn state_binding(storage: &Value) -> Result<(String, St
             .context("S binding version is absent")?,
     )?;
     let body = version.bytes()?;
-    ensure!(version.id == root && version.identity()? == root && version.format.version == 5);
+    ensure!(version.id == root && version.identity()? == root && version.format.version == 6);
     binding_view_anchor(&body)?;
     let nested = proto_fields(&body)?
         .into_iter()

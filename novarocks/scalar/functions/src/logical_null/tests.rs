@@ -16,9 +16,8 @@
 // under the License.
 
 use super::{NullVisitError, logical_is_null_observed};
-use crate::builtin::aggregate_count_core::{self as count, CountValue, CountVisitError};
 use arrow_array::types::{Int8Type, Int16Type};
-use arrow_array::{Array, ArrayRef, DictionaryArray, Int8Array, Int16Array, Int64Array, NullArray};
+use arrow_array::{Array, ArrayRef, DictionaryArray, Int8Array, Int16Array, Int64Array};
 use std::sync::Arc;
 
 fn representations() -> (ArrayRef, ArrayRef) {
@@ -89,100 +88,6 @@ fn consecutive_dictionary_is_rejected_and_keeps_the_original_refusal() {
         assert_eq!(seen, stop);
     }
 }
-#[test]
-fn count_value_and_count_window_follow_plain_dictionary_equivalence() {
-    let (plain, dictionary) = representations();
-    for array in [plain, dictionary] {
-        let mut total = 0;
-        for row in 0..array.len() {
-            total += i64::from(
-                count::contributes_observed(
-                    CountValue {
-                        array: array.as_ref(),
-                        row,
-                    },
-                    &mut |_| Ok::<(), &'static str>(()),
-                )
-                .unwrap(),
-            );
-        }
-        assert_eq!(total, 2);
-        let source = |row| CountValue {
-            array: array.as_ref(),
-            row,
-        };
-        let mut output = Vec::new();
-        count::window_partition_observed(
-            Some(&source),
-            0,
-            4,
-            [(0, 4), (0, 1), (1, 3), (3, 4)].into_iter(),
-            &mut |count| {
-                output.push(count);
-                Ok::<(), &'static str>(())
-            },
-            &mut |_| Ok(()),
-        )
-        .unwrap();
-        assert_eq!(output, [2, 0, 1, 1]);
-    }
-}
-#[test]
-fn bare_null_values_contribute_zero_and_count_star_reads_only_rows() {
-    let array = NullArray::new(3);
-    for row in 0..3 {
-        assert!(
-            !count::contributes_observed(CountValue { array: &array, row }, &mut |_| Ok::<
-                (),
-                &'static str,
-            >(
-                ()
-            ))
-            .unwrap()
-        );
-    }
-    let mut output = Vec::new();
-    count::window_partition_observed(
-        None,
-        0,
-        3,
-        [(0, 3); 3].into_iter(),
-        &mut |count| {
-            output.push(count);
-            Ok::<(), &'static str>(())
-        },
-        &mut |_| Ok(()),
-    )
-    .unwrap();
-    assert_eq!(output, [3, 3, 3]);
-}
-#[test]
-fn count_null_inspection_preserves_control_failure_and_rejects_bad_address() {
-    let (_, array) = representations();
-    assert_eq!(
-        count::contributes_observed(
-            CountValue {
-                array: array.as_ref(),
-                row: 0
-            },
-            &mut |_| Err("original refusal")
-        ),
-        Err(CountVisitError::Control("original refusal"))
-    );
-    assert_eq!(
-        count::contributes_observed(
-            CountValue {
-                array: array.as_ref(),
-                row: 99
-            },
-            &mut |_| Ok::<(), &'static str>(())
-        ),
-        Err(CountVisitError::Invalid(
-            super::NullAddressViolation::NestedAddress
-        ))
-    );
-}
-
 #[test]
 fn invalid_row_address_keeps_the_source_without_input_ownership() {
     use novarocks_failure_types::{FailureClass, FailureProjection};

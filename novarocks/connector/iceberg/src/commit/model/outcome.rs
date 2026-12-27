@@ -94,7 +94,7 @@ pub enum PublicationOutcome<Proof, Evidence> {
         failure: ConnectorMutationFailure,
         #[expect(
             dead_code,
-            reason = "Retains exact provider evidence for later adjudication of an unknown publication."
+            reason = "Retains exact connector evidence for later adjudication of an unknown publication."
         )]
         evidence: Evidence,
         #[cfg_attr(

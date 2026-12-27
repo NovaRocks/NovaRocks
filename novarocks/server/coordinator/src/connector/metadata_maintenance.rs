@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral application bridge for one FE-only metadata maintenance operation.
+//! Connector-neutral application bridge for one FE-only metadata maintenance operation.
 //!
 //! The bridge owns the exact-generation lease, send certainty and original
-//! terminal outcome. Provider-specific maintenance planning, durable
+//! terminal outcome. Connector-specific maintenance planning, durable
 //! artifacts, markers and external mutation all remain behind the SPI.
 
 use std::fmt;
@@ -26,119 +26,115 @@ use std::future::Future;
 use std::pin::Pin;
 use std::task::{Context, Poll};
 
-#[cfg(test)]
-use novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesRequest;
 use novarocks_connector_api::connector::{
     ConnectorExpireSnapshotsExecute, ConnectorMetadataMaintenanceExecuteRequest,
     ConnectorMetadataMaintenanceExecution, ConnectorMetadataMaintenanceOperation,
     ConnectorMetadataMaintenanceOutcome, ConnectorMetadataMaintenancePlan,
-    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceResolver,
-    ConnectorMetadataMaintenanceSession, ConnectorMutationFailure, ConnectorMutationFailureKind,
-    ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
-    ExternalMutationEffect, ExternalMutationFinalization, ExternalMutationOutcome,
+    ConnectorMetadataMaintenanceReceipt, ConnectorMetadataMaintenanceSession,
+    ConnectorMutationFailure, ConnectorMutationFailureKind, ConnectorRequestContext,
+    ConnectorTableRequest, ConnectorTableResolution, ExternalMutationEffect,
+    ExternalMutationFinalization, ExternalMutationOutcome,
+};
+#[cfg(test)]
+use novarocks_connector_api::connector::{
+    ConnectorMaxCompactableDataFilesRequest, ConnectorMetadataMaintenanceResolver,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorMutationOperationId,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorMutationOperationId,
     ConnectorTableHandle, ConnectorTableIdentity,
 };
 
+#[cfg(test)]
 use novarocks_query::engine_error::EngineError;
 
-/// Statement-level intent before loading a provider-owned table handle on the
+/// Statement-level intent before loading a connector-owned table handle on the
 /// exact maintenance lease.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MetadataMaintenanceIntent {
-    TrinoOptimizeManifests,
+    RefreshSnapshotExpiry {
+        handle: ConnectorTableHandle,
+        target: novarocks_connector_api::connector::ConnectorMvMaintenanceTarget,
+        older_than_ms: i64,
+        max_snapshots_to_expire: u32,
+    },
+    TrinoOptimizeManifests {
+        mv_target: Option<novarocks_connector_api::connector::ConnectorMvMaintenanceTarget>,
+    },
     TrinoExpireSnapshots {
+        mv_target: Option<novarocks_connector_api::connector::ConnectorMvMaintenanceTarget>,
         older_than_ms: i64,
         retain_last: Option<u32>,
         inputs: ConnectorExpireSnapshotsExecute,
     },
-    RewriteMetadataLayout,
-    ExpireTableVersions {
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    },
 }
 
 impl MetadataMaintenanceIntent {
-    pub const fn rewrite_metadata_layout() -> Self {
-        Self::RewriteMetadataLayout
-    }
-
-    pub const fn expire_table_versions(
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    ) -> Self {
-        Self::ExpireTableVersions {
-            older_than_ms,
-            retain_last,
-        }
-    }
-
     fn into_operation(
         self,
         table: ConnectorTableHandle,
     ) -> Result<ConnectorMetadataMaintenanceOperation, ConnectorError> {
         match self {
-            Self::TrinoOptimizeManifests => Ok(
-                ConnectorMetadataMaintenanceOperation::optimize_manifests(table),
-            ),
-            Self::TrinoExpireSnapshots {
+            Self::RefreshSnapshotExpiry {
+                target,
                 older_than_ms,
-                retain_last,
-                inputs,
-            } => ConnectorMetadataMaintenanceOperation::expire_snapshots(
+                max_snapshots_to_expire,
+                ..
+            } => ConnectorMetadataMaintenanceOperation::refresh_snapshot_expiry(
                 table,
+                target,
                 older_than_ms,
-                retain_last,
-                inputs,
+                max_snapshots_to_expire,
             ),
-            Self::RewriteMetadataLayout => {
-                ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(table)
+            Self::TrinoOptimizeManifests { mv_target } => {
+                let operation = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
+                Ok(match mv_target {
+                    Some(target) => operation.with_mv_target(target),
+                    None => operation,
+                })
             }
-            Self::ExpireTableVersions {
+            Self::TrinoExpireSnapshots {
+                mv_target,
                 older_than_ms,
                 retain_last,
-            } => ConnectorMetadataMaintenanceOperation::expire_table_versions(
-                table,
-                older_than_ms,
-                retain_last,
-            ),
+                inputs,
+            } => {
+                let operation = ConnectorMetadataMaintenanceOperation::expire_snapshots(
+                    table,
+                    older_than_ms,
+                    retain_last,
+                    inputs,
+                )?;
+                Ok(match mv_target {
+                    Some(target) => operation.with_mv_target(target),
+                    None => operation,
+                })
+            }
         }
     }
 }
 
 #[derive(Clone, Debug)]
 pub struct CompletedMetadataMaintenance {
-    #[allow(dead_code)]
     pub effect: ExternalMutationEffect,
     pub receipt: ConnectorMetadataMaintenanceReceipt,
     pub finalization: ExternalMutationFinalization,
     /// Diagnostic cleanup, independent of necessary business finalization.
-    #[cfg_attr(
-        not(test),
-        expect(
-            dead_code,
-            reason = "Retains the independent cleanup diagnostic in the committed outcome"
-        )
-    )]
     pub cleanup: ExternalMutationFinalization,
 }
 
-/// Planning never crosses the send boundary, whereas an explicit provider
+/// Planning never crosses the send boundary, whereas an explicit connector
 /// outcome did. Preserve this distinction for the durable operation owner.
 #[derive(Clone, Debug)]
 pub enum KnownUncommittedMetadataMaintenance {
     Planning(ConnectorError),
-    Provider(ConnectorMutationFailure),
+    Connector(ConnectorMutationFailure),
 }
 
 impl fmt::Display for KnownUncommittedMetadataMaintenance {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Planning(error) => write!(formatter, "{error}"),
-            Self::Provider(failure) => write!(formatter, "{failure}"),
+            Self::Connector(failure) => write!(formatter, "{failure}"),
         }
     }
 }
@@ -196,25 +192,38 @@ pub struct MetadataMaintenanceCall {
 impl MetadataMaintenanceCall {
     /// Pure lease/identity validation and stable future construction. No I/O is
     /// polled until this value has been installed in the caller's original row.
+    #[cfg(test)]
     pub fn try_new(
         resolver: &dyn ConnectorMetadataMaintenanceResolver,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
         operation_id: ConnectorMutationOperationId,
         table: ConnectorTableIdentity,
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedMetadataMaintenance> {
-        if &table.instance_id != instance_id {
+        if matches!(
+            intent,
+            MetadataMaintenanceIntent::RefreshSnapshotExpiry { .. }
+        ) {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "connector metadata maintenance table does not belong to requested instance",
+                    "refresh expiry requires the original maintenance session",
+                ),
+                MetadataMaintenanceSendState::ConfirmedNotSent,
+            ));
+        }
+        if &table.catalog_name != catalog_name {
+            return Err(contract_failure(
+                ConnectorError::new(
+                    ConnectorErrorKind::InvalidRequest,
+                    "connector metadata maintenance table does not belong to requested catalog",
                 ),
                 MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
         }
         let maintenance_session = resolver
-            .acquire_current_metadata_maintenance(instance_id)
+            .acquire_current_metadata_maintenance(catalog_name)
             .map_err(|error| {
                 contract_failure(error, MetadataMaintenanceSendState::ConfirmedNotSent)
             })?;
@@ -228,11 +237,11 @@ impl MetadataMaintenanceCall {
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedMetadataMaintenance> {
-        if maintenance_session.descriptor().instance_id != table.instance_id {
+        if maintenance_session.descriptor().catalog_name != table.catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "connector metadata maintenance table does not belong to retained instance",
+                    "connector metadata maintenance table does not belong to retained catalog",
                 ),
                 MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
@@ -260,7 +269,7 @@ impl MetadataMaintenanceCall {
     pub(crate) fn has_applied_publication(&self) -> bool {
         self.session
             .as_ref()
-            .and_then(|session| session.provider_outcome.as_ref())
+            .and_then(|session| session.connector_outcome.as_ref())
             .is_some_and(|outcome| {
                 matches!(
                     outcome,
@@ -320,9 +329,61 @@ impl MetadataMaintenanceCall {
 
     pub(crate) fn trino_execute(&self) -> Option<&MetadataMaintenanceIntent> {
         match &self.intent {
-            MetadataMaintenanceIntent::TrinoOptimizeManifests
-            | MetadataMaintenanceIntent::TrinoExpireSnapshots { .. } => Some(&self.intent),
-            _ => None,
+            MetadataMaintenanceIntent::RefreshSnapshotExpiry { .. } => None,
+            intent => Some(intent),
+        }
+    }
+
+    pub(crate) fn interrupted_refresh_outcome(
+        &self,
+        error: ConnectorError,
+    ) -> ResolvedMetadataMaintenance {
+        if let Some(Ok(outcome)) = self.retained_outcome() {
+            return project_terminal_outcome(outcome_after_frame_failure(outcome, &error));
+        }
+        let sent = self
+            .session
+            .as_ref()
+            .is_some_and(|session| session.execution.is_some() || session.execution_begin_unproven);
+        contract_failure(
+            error,
+            if sent {
+                MetadataMaintenanceSendState::PossiblySent
+            } else {
+                MetadataMaintenanceSendState::ConfirmedNotSent
+            },
+        )
+    }
+
+    /// A business receipt cannot close an outstanding execution. Resume the
+    /// original source directly, bypassing the cached business projection. A
+    /// poisoned frame has already failed and must never be polled again.
+    pub(crate) fn poll_refresh_exit(
+        &mut self,
+        cx: &mut Context<'_>,
+    ) -> Poll<Result<(), ConnectorError>> {
+        use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
+        if self.cleanup_responsibility() == R::Disposed {
+            return Poll::Ready(Ok(()));
+        }
+        let unproven = || {
+            ConnectorError::new(
+                ConnectorErrorKind::Internal,
+                "MV snapshot expiry returned without disposal or a live execution wait",
+            )
+        };
+        let session = self.session.as_mut().ok_or_else(unproven)?;
+        if let Some(Err(error)) = &session.connector_outcome {
+            return Poll::Ready(Err(error.clone()));
+        }
+        let execution = session.execution.as_mut().ok_or_else(unproven)?;
+        std::task::ready!(execution.poll_result(cx))?;
+        if execution.cleanup_responsibility() == R::Disposed {
+            Poll::Ready(Ok(()))
+        } else {
+            // Pending is the only progress registration on this source.
+            // A second terminal response with retained custody is not a wait.
+            Poll::Ready(Err(unproven()))
         }
     }
 
@@ -332,12 +393,12 @@ impl MetadataMaintenanceCall {
 
     pub fn matches(
         &self,
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
         operation_id: ConnectorMutationOperationId,
         table: &ConnectorTableIdentity,
         intent: &MetadataMaintenanceIntent,
     ) -> bool {
-        self.maintenance_session.descriptor().instance_id == *instance
+        self.maintenance_session.descriptor().catalog_name == *selected_catalog_name
             && self.operation_id == operation_id
             && self.table == *table
             && self.intent == *intent
@@ -400,7 +461,7 @@ impl MetadataMaintenanceCall {
             .await
     }
 
-    /// Original provider facts remain inspectable after an interrupted owner frame. They never authorize another physical send.
+    /// Original connector facts remain inspectable after an interrupted owner frame. They never authorize another physical send.
     pub fn retained_outcome(
         &self,
     ) -> Option<Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>> {
@@ -408,7 +469,7 @@ impl MetadataMaintenanceCall {
             .as_ref()
             .and_then(MetadataMaintenanceSession::retained_outcome)
     }
-    /// Publication classification from the original retained provider fact.
+    /// Publication classification from the original retained connector fact.
     /// It grants no cleanup/exit proof and never sends another operation.
     pub fn publication_disposition(
         &self,
@@ -421,7 +482,7 @@ impl MetadataMaintenanceCall {
                 ExternalMutationOutcome::CommitUnknown { .. } => D::CommitUnknown,
             });
         }
-        // Retained provider terminal above wins even after frame/Drop failure.
+        // Retained connector terminal above wins even after frame/Drop failure.
         // Installed execution or an interrupted begin is possibly sent.
         if self
             .session
@@ -453,12 +514,14 @@ pub async fn resolve_metadata_maintenance(
     call.resolve().await
 }
 
+#[cfg(test)]
 pub async fn execute_metadata_maintenance(
     call: &mut MetadataMaintenanceCall,
 ) -> Result<CompletedMetadataMaintenance, String> {
     completed_projection(call.resolve().await)
 }
 
+#[cfg(test)]
 fn completed_projection(
     result: ResolvedMetadataMaintenance,
 ) -> Result<CompletedMetadataMaintenance, String> {
@@ -495,7 +558,7 @@ pub async fn execute_planned_metadata_maintenance(
 }
 
 /// The original background source already formed this exact metadata
-/// handle on its selected Provider metadata CPU. This constructor borrows
+/// handle on its selected Connector metadata CPU. This constructor borrows
 /// that same generation; it does not load or create another schema.
 #[cfg(test)]
 pub(crate) fn begin_captured_max_compactable_data_files(
@@ -503,15 +566,15 @@ pub(crate) fn begin_captured_max_compactable_data_files(
     planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     metadata: &novarocks_connector_api::connector::ConnectorTableMetadata,
     context: ConnectorRequestContext,
-    cpu: std::sync::Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    cpu: std::sync::Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
 ) -> Result<
     novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesExecution,
     ConnectorError,
 > {
     let maintenance_session =
         resolver.acquire_exact_metadata_maintenance(planning.control_runtime_id())?;
-    if metadata.identity.instance_id != maintenance_session.descriptor().instance_id
-        || metadata.table.owner() != &maintenance_session.descriptor().instance_id
+    if metadata.identity.catalog_name != maintenance_session.descriptor().catalog_name
+        || metadata.table.owner() != &maintenance_session.descriptor().catalog_name
         || planning.control_runtime_id() != maintenance_session.control_runtime_id()
     {
         return Err(ConnectorError::new(
@@ -530,7 +593,7 @@ pub struct MetadataMaintenanceSession {
     context: ConnectorRequestContext,
     execution: Option<ConnectorMetadataMaintenanceExecution>,
     execution_begin_unproven: bool,
-    provider_outcome: Option<Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>>,
+    connector_outcome: Option<Result<ConnectorMetadataMaintenanceOutcome, ConnectorError>>,
     resolved: Option<ResolvedMetadataMaintenance>,
 }
 
@@ -538,7 +601,7 @@ impl MetadataMaintenanceSession {
     #[cfg(test)]
     pub(crate) async fn plan(
         resolver: &dyn ConnectorMetadataMaintenanceResolver,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
         operation_id: ConnectorMutationOperationId,
         table: ConnectorTableIdentity,
         intent: MetadataMaintenanceIntent,
@@ -546,7 +609,7 @@ impl MetadataMaintenanceSession {
     ) -> Result<Self, ResolvedMetadataMaintenance> {
         let mut call = MetadataMaintenanceCall::try_new(
             resolver,
-            instance_id,
+            catalog_name,
             operation_id,
             table,
             intent,
@@ -562,21 +625,36 @@ impl MetadataMaintenanceSession {
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> Result<Self, ResolvedMetadataMaintenance> {
-        let metadata = crate::connector::schema_creation::load_coordinator_table_async(
-            session.metadata().as_ref(),
-            ConnectorTableRequest {
-                table: table.clone(),
-                resolution: ConnectorTableResolution::StrictBaseTable,
-                context: context.clone(),
-            },
-        )
-        .await
-        .map_err(|error| ResolvedMetadataMaintenance::KnownUncommitted {
-            failure: KnownUncommittedMetadataMaintenance::Planning(error),
-            cleanup: ExternalMutationFinalization::Complete,
-        })?;
-        if metadata.identity != table || metadata.table.owner() != &session.descriptor().instance_id
+        let handle = if let MetadataMaintenanceIntent::RefreshSnapshotExpiry { handle, .. } =
+            &intent
         {
+            handle.clone()
+        } else {
+            let metadata = crate::connector::schema_creation::load_coordinator_table_async(
+                session.metadata().as_ref(),
+                ConnectorTableRequest {
+                    table: table.clone(),
+                    resolution: ConnectorTableResolution::StrictBaseTable,
+                    context: context.clone(),
+                },
+            )
+            .await
+            .map_err(|error| ResolvedMetadataMaintenance::KnownUncommitted {
+                failure: KnownUncommittedMetadataMaintenance::Planning(error),
+                cleanup: ExternalMutationFinalization::Complete,
+            })?;
+            if metadata.identity != table {
+                return Err(contract_failure(
+                    ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "connector metadata returned a different table identity",
+                    ),
+                    MetadataMaintenanceSendState::ConfirmedNotSent,
+                ));
+            }
+            metadata.table
+        };
+        if handle.owner() != &session.descriptor().catalog_name {
             return Err(contract_failure(
                 ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
@@ -585,7 +663,7 @@ impl MetadataMaintenanceSession {
                 MetadataMaintenanceSendState::ConfirmedNotSent,
             ));
         }
-        let operation = intent.into_operation(metadata.table).map_err(|error| {
+        let operation = intent.into_operation(handle).map_err(|error| {
             ResolvedMetadataMaintenance::KnownUncommitted {
                 failure: KnownUncommittedMetadataMaintenance::Planning(error),
                 cleanup: ExternalMutationFinalization::Complete,
@@ -604,7 +682,7 @@ impl MetadataMaintenanceSession {
             context,
             execution: None,
             execution_begin_unproven: false,
-            provider_outcome: None,
+            connector_outcome: None,
             resolved: None,
         })
     }
@@ -618,9 +696,9 @@ impl MetadataMaintenanceSession {
         self.execution
             .as_ref()
             .and_then(|execution| execution.retained_result())
-            .or_else(|| self.provider_outcome.clone())
+            .or_else(|| self.connector_outcome.clone())
     }
-    /// Installs the original provider execution handle before the first wait.
+    /// Installs the original connector execution handle before the first wait.
     /// Re-entry resumes this exact handle; it never constructs another request.
     pub(crate) async fn execute(&mut self) -> ResolvedMetadataMaintenance {
         if let Some(resolved) = &self.resolved {
@@ -665,17 +743,17 @@ impl MetadataMaintenanceSession {
                 }
             }
         }
-        if self.provider_outcome.is_none() {
+        if self.connector_outcome.is_none() {
             let result = self
                 .execution
                 .as_mut()
                 .expect("execution is stable")
                 .wait()
                 .await;
-            self.provider_outcome = Some(result);
+            self.connector_outcome = Some(result);
         }
         let outcome = match self
-            .provider_outcome
+            .connector_outcome
             .as_ref()
             .expect("outcome is stable")
             .clone()
@@ -757,7 +835,7 @@ fn project_terminal_outcome(
         }
         ExternalMutationOutcome::KnownUncommitted { failure, cleanup } => {
             ResolvedMetadataMaintenance::KnownUncommitted {
-                failure: KnownUncommittedMetadataMaintenance::Provider(failure),
+                failure: KnownUncommittedMetadataMaintenance::Connector(failure),
                 cleanup,
             }
         }
@@ -789,8 +867,8 @@ mod tests {
         ConnectorNamespaceRequest, ConnectorTableMetadata, ExternalMutationEvidence,
     };
     use novarocks_connector_types::{
-        ConnectorControlRuntimeId, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorTablePlanningFacts, ProviderBindingEpoch,
+        CatalogConnectorBinding, ConnectorControlRuntimeId, ConnectorName,
+        ConnectorTablePlanningFacts, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
 
     use super::*;
@@ -802,7 +880,7 @@ mod tests {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         // This fixture explicitly declares a zero-column table.
         let schema = creation.arc(Schema::empty())?;
@@ -815,11 +893,11 @@ mod tests {
                 storage,
                 |layout| {
                     request(layout)
-                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
                 },
                 |units| {
                     work(units)
-                        .map_err(novarocks_connector_types::PureProviderCompileError::Control)
+                        .map_err(novarocks_connector_types::PureConnectorCompileError::Control)
                 },
             )?
         };
@@ -836,9 +914,9 @@ mod tests {
         BeginPanic,
     }
 
-    struct FakeProvider {
-        descriptor: ConnectorInstanceDescriptor,
-        key: ConnectorProviderBindingKey,
+    struct FakeConnector {
+        descriptor: CatalogConnectorBinding,
+        key: LocalConnectorBindingKey,
         mode: Mode,
         metadata_calls: AtomicUsize,
         plan_calls: AtomicUsize,
@@ -847,17 +925,17 @@ mod tests {
         execution_ready: Arc<std::sync::atomic::AtomicBool>,
     }
 
-    impl FakeProvider {
+    impl FakeConnector {
         fn new(mode: Mode) -> Arc<Self> {
-            let instance_id = ConnectorInstanceId::parse("catalog.maintenance").unwrap();
+            let catalog_name = CatalogName::parse("catalog.maintenance").unwrap();
             Arc::new(Self {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("fake-maintenance").unwrap(),
-                    instance_id: instance_id.clone(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("fake-maintenance").unwrap(),
+                    catalog_name: catalog_name.clone(),
                 },
-                key: ConnectorProviderBindingKey {
-                    instance_id,
-                    incarnation: ProviderBindingEpoch::from_bytes([5; 16]),
+                key: LocalConnectorBindingKey {
+                    catalog_name,
+                    incarnation: LocalConnectorBindingEpoch::from_bytes([5; 16]),
                 },
                 mode,
                 metadata_calls: AtomicUsize::new(0),
@@ -902,14 +980,14 @@ mod tests {
         }
     }
 
-    impl FakeProvider {
+    impl FakeConnector {
         fn create_test_table(
             &self,
             request: ConnectorTableRequest,
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             empty_table_metadata(
                 novarocks_connector_api::connector::ConnectorTableMetadataHeader {
@@ -920,7 +998,7 @@ mod tests {
                     version: None,
                     statistics_data_version: None,
                     table: ConnectorTableHandle::try_new(
-                        self.descriptor.instance_id.clone(),
+                        self.descriptor.catalog_name.clone(),
                         Bytes::from_static(b"table"),
                     )?,
                 },
@@ -929,9 +1007,9 @@ mod tests {
         }
     }
 
-    impl ConnectorMetadata for FakeProvider {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.descriptor.instance_id
+    impl ConnectorMetadata for FakeConnector {
+        fn catalog_name(&self) -> &CatalogName {
+            &self.descriptor.catalog_name
         }
         fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
             unreachable!()
@@ -953,7 +1031,7 @@ mod tests {
                 self.metadata_calls.fetch_add(1, Ordering::SeqCst);
                 Ok(
                     novarocks_connector_api::connector::ConnectorTablePreparation::new(
-                        self.descriptor.instance_id.clone(),
+                        self.descriptor.catalog_name.clone(),
                         request,
                     ),
                 )
@@ -965,10 +1043,10 @@ mod tests {
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             let request: ConnectorTableRequest =
-                prepared.into_facts(&self.descriptor.instance_id)?;
+                prepared.into_facts(&self.descriptor.catalog_name)?;
             self.create_test_table(request, creation)
         }
         fn load_table(
@@ -977,14 +1055,14 @@ mod tests {
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             self.metadata_calls.fetch_add(1, Ordering::SeqCst);
             self.create_test_table(request, creation)
         }
     }
 
-    impl FakeProvider {
+    impl FakeConnector {
         fn test_outcome(
             &self,
             request: ConnectorMetadataMaintenanceExecuteRequest,
@@ -999,7 +1077,7 @@ mod tests {
                     evidence: self.evidence(&request.plan),
                 });
             }
-            self.events.lock().unwrap().push("provider");
+            self.events.lock().unwrap().push("connector");
             Ok(ExternalMutationOutcome::KnownCommitted {
                 cleanup: if matches!(self.mode, Mode::CommittedCleanupFailed) {
                     ExternalMutationFinalization::Failed(ConnectorMutationFailure::new(
@@ -1015,11 +1093,11 @@ mod tests {
             })
         }
     }
-    impl ConnectorMetadataMaintenance for FakeProvider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorMetadataMaintenance for FakeConnector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.key
         }
         fn plan_maintenance(
@@ -1076,19 +1154,7 @@ mod tests {
             if !self.ready.load(Ordering::SeqCst) {
                 return R::Retained;
             }
-            match &self.result {
-                Ok(
-                    ExternalMutationOutcome::KnownCommitted {
-                        cleanup: ExternalMutationFinalization::Complete,
-                        ..
-                    }
-                    | ExternalMutationOutcome::KnownUncommitted {
-                        cleanup: ExternalMutationFinalization::Complete,
-                        ..
-                    },
-                ) => R::Disposed,
-                _ => R::Retained,
-            }
+            R::Disposed
         }
         fn poll_result(
             &self,
@@ -1113,28 +1179,39 @@ mod tests {
     async fn execute_metadata_maintenance(
         resolver: &dyn ConnectorMetadataMaintenanceResolver,
 
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
         operation: ConnectorMutationOperationId,
         table: ConnectorTableIdentity,
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> Result<CompletedMetadataMaintenance, String> {
-        let mut call =
-            MetadataMaintenanceCall::try_new(resolver, instance, operation, table, intent, context)
-                .map_err(|failure| format!("{failure:?}"))?;
+        let mut call = MetadataMaintenanceCall::try_new(
+            resolver,
+            selected_catalog_name,
+            operation,
+            table,
+            intent,
+            context,
+        )
+        .map_err(|failure| format!("{failure:?}"))?;
         super::execute_metadata_maintenance(&mut call).await
     }
     async fn resolve_metadata_maintenance(
         resolver: &dyn ConnectorMetadataMaintenanceResolver,
 
-        instance: &ConnectorInstanceId,
+        selected_catalog_name: &CatalogName,
         operation: ConnectorMutationOperationId,
         table: ConnectorTableIdentity,
         intent: MetadataMaintenanceIntent,
         context: ConnectorRequestContext,
     ) -> ResolvedMetadataMaintenance {
         let mut call = match MetadataMaintenanceCall::try_new(
-            resolver, instance, operation, table, intent, context,
+            resolver,
+            selected_catalog_name,
+            operation,
+            table,
+            intent,
+            context,
         ) {
             Ok(call) => call,
             Err(failure) => return failure,
@@ -1142,13 +1219,13 @@ mod tests {
         super::resolve_metadata_maintenance(&mut call).await
     }
     struct Resolver {
-        provider: Arc<FakeProvider>,
+        connector: Arc<FakeConnector>,
         releases: Arc<AtomicUsize>,
     }
     impl Resolver {
-        fn new(provider: Arc<FakeProvider>) -> Self {
+        fn new(connector: Arc<FakeConnector>) -> Self {
             Self {
-                provider,
+                connector,
                 releases: Arc::new(AtomicUsize::new(0)),
             }
         }
@@ -1157,11 +1234,11 @@ mod tests {
         ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
             let releases = self.releases.clone();
             ConnectorMetadataMaintenanceSession::new(
-                self.provider.descriptor.clone(),
+                self.connector.descriptor.clone(),
                 ConnectorControlRuntimeId::from_bytes([8; 16]),
-                self.provider.key.incarnation,
-                self.provider.clone(),
-                self.provider.clone(),
+                self.connector.key.incarnation,
+                self.connector.clone(),
+                self.connector.clone(),
                 move || {
                     releases.fetch_add(1, Ordering::SeqCst);
                 },
@@ -1171,7 +1248,7 @@ mod tests {
     impl ConnectorMetadataMaintenanceResolver for Resolver {
         fn acquire_current_metadata_maintenance(
             &self,
-            _: &ConnectorInstanceId,
+            _: &CatalogName,
         ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
             self.maintenance_session()
         }
@@ -1193,32 +1270,30 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1024,
-            1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
-    fn table(instance_id: &ConnectorInstanceId) -> ConnectorTableIdentity {
+    fn table(catalog_name: &CatalogName) -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: instance_id.clone(),
+            catalog_name: catalog_name.clone(),
             namespace: Arc::from("db"),
             table: Arc::from("orders"),
         }
     }
 
     #[tokio::test]
-    async fn exact_lease_plans_executes_once_and_retains_provider_finalization() {
-        let provider = FakeProvider::new(Mode::Committed);
-        let resolver = Resolver::new(provider.clone());
+    async fn exact_lease_plans_executes_once_and_retains_connector_finalization() {
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = Resolver::new(connector.clone());
 
         let mut session = MetadataMaintenanceSession::plan(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([9; 16]),
-            table(&provider.descriptor.instance_id),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            table(&connector.descriptor.catalog_name),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .await
@@ -1232,25 +1307,87 @@ mod tests {
             session.execute().await,
             ResolvedMetadataMaintenance::KnownCommitted(_)
         ));
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
         drop(session);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.events.lock().unwrap().as_slice(), ["provider"]);
+        assert_eq!(connector.events.lock().unwrap().as_slice(), ["connector"]);
+    }
+
+    #[tokio::test]
+    async fn manual_execute_must_match_the_original_call_before_any_io() {
+        use crate::query_execution::maintenance::iceberg::execute_action_with_ports;
+        use novarocks_table_maintenance::{MaintenanceActionRequest, MaintenanceTarget};
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = Resolver::new(connector.clone());
+        let target = table(&connector.descriptor.catalog_name);
+        let request = |cutoff| MaintenanceActionRequest::ExpireSnapshots {
+            target: MaintenanceTarget {
+                catalog: target.catalog_name.as_str().to_owned(),
+                namespace: target.namespace.to_string(),
+                table: target.table.to_string(),
+            },
+            older_than_ms: Some(cutoff),
+            retain_last: Some(1),
+        };
+        let mut pending = None;
+        let missing = execute_action_with_ports(&mut pending, request(42))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            missing.effect,
+            Some(novarocks_coordination_types::ExecutionEffect::None)
+        );
+        let exact = resolver
+            .acquire_exact_metadata_maintenance(ConnectorControlRuntimeId::from_bytes([8; 16]))
+            .unwrap();
+        pending = Some(
+            MetadataMaintenanceCall::try_new_on_session(
+                exact,
+                ConnectorMutationOperationId::from_bytes([9; 16]),
+                target.clone(),
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target: None,
+                    older_than_ms: 42,
+                    retain_last: Some(1),
+                    inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                        retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                            requested:
+                                novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                            session_minimum: None,
+                        },
+                        clean_expired_metadata: false,
+                    },
+                },
+                context(),
+            )
+            .unwrap(),
+        );
+        let changed = execute_action_with_ports(&mut pending, request(43))
+            .await
+            .unwrap_err();
+        assert_eq!(
+            changed.effect,
+            Some(novarocks_coordination_types::ExecutionEffect::None)
+        );
+        assert!(pending.is_some());
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn original_call_consumes_the_exact_maintenance_session() {
-        let provider = FakeProvider::new(Mode::Committed);
-        let resolver = Resolver::new(provider.clone());
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = Resolver::new(connector.clone());
 
         let exact = resolver
             .acquire_exact_metadata_maintenance(ConnectorControlRuntimeId::from_bytes([8; 16]))
             .unwrap();
-        let target = table(&provider.descriptor.instance_id);
+        let target = table(&connector.descriptor.catalog_name);
         let operation = ConnectorMutationOperationId::from_bytes([9; 16]);
-        let intent = MetadataMaintenanceIntent::rewrite_metadata_layout();
+        let intent = MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None };
         let mut call = MetadataMaintenanceCall::try_new_on_session(
             exact,
             operation,
@@ -1259,30 +1396,85 @@ mod tests {
             context(),
         )
         .unwrap();
-        assert!(call.matches(&target.instance_id, operation, &target, &intent));
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 0);
+        assert!(call.matches(&target.catalog_name, operation, &target, &intent));
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 0);
         assert!(matches!(
             super::resolve_metadata_maintenance(&mut call).await,
             ResolvedMetadataMaintenance::KnownCommitted(_)
         ));
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
         drop(call);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
+    async fn refresh_expiry_uses_the_bound_handle_without_a_trino_lookup() {
+        use novarocks_connector_api::connector::{
+            ConnectorMvMaintenanceTarget, ConnectorMvStorageRole,
+        };
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = Resolver::new(connector.clone());
+        let session = resolver.maintenance_session().unwrap();
+        let table = table(&connector.descriptor.catalog_name);
+        let handle = ConnectorTableHandle::try_new(
+            table.catalog_name.clone(),
+            Bytes::from_static(b"original-state-handle"),
+        )
+        .unwrap();
+        let target = ConnectorMvMaintenanceTarget {
+            role: ConnectorMvStorageRole::AggregateState,
+            object: novarocks_connector_types::ConnectorTableObjectId::try_new(Bytes::from_static(
+                b"original-object",
+            ))
+            .unwrap(),
+        };
+        let intent = MetadataMaintenanceIntent::RefreshSnapshotExpiry {
+            handle: handle.clone(),
+            target: target.clone(),
+            older_than_ms: 0,
+            max_snapshots_to_expire: 12,
+        };
+        let expected =
+            ConnectorMetadataMaintenanceOperation::refresh_snapshot_expiry(handle, target, 0, 12)
+                .unwrap();
+        let id = ConnectorMutationOperationId::from_bytes([6; 16]);
+        let digest = ConnectorMetadataMaintenancePlanningRequest::try_new(
+            id,
+            connector.key.clone(),
+            expected,
+            context(),
+        )
+        .unwrap()
+        .request_digest();
+        let mut call =
+            MetadataMaintenanceCall::try_new_on_session(session, id, table, intent, context())
+                .unwrap();
+        assert!(call.trino_execute().is_none());
+        assert!(!call.is_trino_expiry());
+        let ResolvedMetadataMaintenance::KnownCommitted(done) = call.resolve().await else {
+            panic!("refresh expiry did not complete")
+        };
+        assert_eq!(done.receipt.operation_id(), id);
+        assert_eq!(done.receipt.request_digest(), digest);
+        assert_eq!(done.effect, ExternalMutationEffect::Applied);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+    }
+
+    #[tokio::test]
     async fn unknown_execute_is_not_reexecuted() {
-        let provider = FakeProvider::new(Mode::UnknownStaysUnknown);
-        let resolver = Resolver::new(provider.clone());
+        let connector = FakeConnector::new(Mode::UnknownStaysUnknown);
+        let resolver = Resolver::new(connector.clone());
 
         let mut session = MetadataMaintenanceSession::plan(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             ConnectorMutationOperationId::from_bytes([7; 16]),
-            table(&provider.descriptor.instance_id),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            table(&connector.descriptor.catalog_name),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .await
@@ -1291,26 +1483,26 @@ mod tests {
             session.execute().await,
             ResolvedMetadataMaintenance::CommitUnknown { .. }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
     async fn unknown_maintenance_strings_preserve_the_canonical_outcome_without_reexecution() {
         for planned in [false, true] {
-            let provider = FakeProvider::new(Mode::UnknownStaysUnknown);
-            let resolver = Resolver::new(provider.clone());
+            let connector = FakeConnector::new(Mode::UnknownStaysUnknown);
+            let resolver = Resolver::new(connector.clone());
 
             let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
             let outcome = if planned {
                 let mut session = MetadataMaintenanceSession::plan(
                     &resolver,
-                    &provider.descriptor.instance_id,
+                    &connector.descriptor.catalog_name,
                     operation,
-                    table(&provider.descriptor.instance_id),
-                    MetadataMaintenanceIntent::rewrite_metadata_layout(),
+                    table(&connector.descriptor.catalog_name),
+                    MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
                     context(),
                 )
                 .await
@@ -1319,10 +1511,10 @@ mod tests {
             } else {
                 execute_metadata_maintenance(
                     &resolver,
-                    &provider.descriptor.instance_id,
+                    &connector.descriptor.catalog_name,
                     operation,
-                    table(&provider.descriptor.instance_id),
-                    MetadataMaintenanceIntent::rewrite_metadata_layout(),
+                    table(&connector.descriptor.catalog_name),
+                    MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
                     context(),
                 )
                 .await
@@ -1331,25 +1523,25 @@ mod tests {
                 outcome.unwrap_err(),
                 "[CommitUnknown] Unavailable: response lost"
             );
-            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-            assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+            assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 1);
             assert_eq!(resolver.releases.load(Ordering::SeqCst), 1);
-            assert!(provider.events.lock().unwrap().is_empty());
+            assert!(connector.events.lock().unwrap().is_empty());
         }
     }
 
-    /// A provider that only answers the read-only observation. Everything a
+    /// A connector that only answers the read-only observation. Everything a
     /// mutation would need stays unreachable, which is exactly the point: the
     /// observation must not travel the operation path.
-    struct ObservingProvider {
-        inner: Arc<FakeProvider>,
+    struct ObservingConnector {
+        inner: Arc<FakeConnector>,
         observation: Option<u64>,
     }
 
-    impl ConnectorMetadata for ObservingProvider {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            self.inner.instance_id()
+    impl ConnectorMetadata for ObservingConnector {
+        fn catalog_name(&self) -> &CatalogName {
+            self.inner.catalog_name()
         }
         fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
             unreachable!()
@@ -1379,7 +1571,7 @@ mod tests {
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             self.inner.create_prepared_table(prepared, creation)
         }
@@ -1389,7 +1581,7 @@ mod tests {
             creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             assert_eq!(
                 request.resolution,
@@ -1399,11 +1591,11 @@ mod tests {
         }
     }
 
-    impl ConnectorMetadataMaintenance for ObservingProvider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorMetadataMaintenance for ObservingConnector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.inner.descriptor
         }
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.inner.key
         }
         fn plan_maintenance(
@@ -1424,12 +1616,12 @@ mod tests {
         fn begin_read_max_compactable_data_files(
             &self,
             request: ConnectorMaxCompactableDataFilesRequest,
-            _cpu: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+            _cpu: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
         ) -> Result<
             novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesExecution,
             ConnectorError,
         > {
-            assert_eq!(request.table.owner(), &self.inner.descriptor.instance_id);
+            assert_eq!(request.table.owner(), &self.inner.descriptor.catalog_name);
             Ok(
                 novarocks_connector_api::connector::ConnectorMaxCompactableDataFilesExecution::from_source(
                     Arc::new(FiniteObservationSource {
@@ -1441,7 +1633,7 @@ mod tests {
         }
     }
 
-    // This finite Provider fixture starts no Work, CPU input or foreign future.
+    // This finite Connector fixture starts no Work, CPU input or foreign future.
     // Its close means no work existed; it does not model a production footer.
     struct FiniteObservationSource {
         _request: ConnectorMaxCompactableDataFilesRequest,
@@ -1467,10 +1659,10 @@ mod tests {
     // Neither the finite value Source nor the default refusal creates CPU work.
     // Any send or exit observation through this port is a fixture error.
     struct UnusedObservationCpu;
-    impl novarocks_connector_api::connector::ProviderMetadataCpuPort for UnusedObservationCpu {
+    impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for UnusedObservationCpu {
         fn submit_metadata_in(
             &self,
-            _: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+            _: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             panic!("the observation fixture starts no CPU work")
         }
@@ -1487,24 +1679,24 @@ mod tests {
 
     struct ObservingResolver {
         planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
-        provider: Arc<dyn ConnectorMetadataMaintenance>,
+        connector: Arc<dyn ConnectorMetadataMaintenance>,
     }
     impl ObservingResolver {
         fn new(
             metadata: Arc<dyn ConnectorMetadata>,
-            provider: Arc<dyn ConnectorMetadataMaintenance>,
+            connector: Arc<dyn ConnectorMetadataMaintenance>,
         ) -> Self {
             use novarocks_connector_api::connector::ConnectorControlResolver;
-            let descriptor = provider.descriptor().clone();
+            let descriptor = connector.descriptor().clone();
             // The existing catalog fixture supplies unused planning/distribution
-            // facets. Metadata capture uses this observation Provider itself.
+            // facets. Metadata capture uses this observation Connector itself.
             let unused = novarocks_catalog::test_support::test_control_binding_for(
-                descriptor.instance_id.clone(),
+                descriptor.catalog_name.clone(),
                 5,
             );
             let binding = novarocks_connector_api::connector::ConnectorControlBinding::try_new(
                 descriptor.clone(),
-                provider.binding_key().incarnation,
+                connector.binding_key().incarnation,
                 novarocks_connector_types::testkit::connector_control_runtime_id(),
                 metadata,
                 unused.planning().clone(),
@@ -1516,19 +1708,22 @@ mod tests {
             registry.register_fixture_control(binding);
             let controls = crate::connector::fixture::FixtureControlResolver::new(registry);
             let planning = controls
-                .acquire_current(&descriptor.instance_id)
+                .acquire_current(&descriptor.catalog_name)
                 .expect("current observation generation");
-            Self { planning, provider }
+            Self {
+                planning,
+                connector,
+            }
         }
         fn maintenance_session(
             &self,
         ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
             ConnectorMetadataMaintenanceSession::new(
-                self.provider.descriptor().clone(),
+                self.connector.descriptor().clone(),
                 self.planning.control_runtime_id(),
-                self.provider.binding_key().incarnation,
+                self.connector.binding_key().incarnation,
                 self.planning.binding().metadata().clone(),
-                self.provider.clone(),
+                self.connector.clone(),
                 || {},
             )
         }
@@ -1536,9 +1731,9 @@ mod tests {
     impl ConnectorMetadataMaintenanceResolver for ObservingResolver {
         fn acquire_current_metadata_maintenance(
             &self,
-            instance: &ConnectorInstanceId,
+            selected_catalog_name: &CatalogName,
         ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError> {
-            if instance != &self.provider.descriptor().instance_id {
+            if selected_catalog_name != &self.connector.descriptor().catalog_name {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::NotFound,
                     "observation generation not registered",
@@ -1561,19 +1756,19 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observation_reads_the_provider_scalar_without_planning() {
-        let inner = FakeProvider::new(Mode::Committed);
-        let instance_id = inner.descriptor.instance_id.clone();
-        let provider = Arc::new(ObservingProvider {
+    async fn observation_reads_the_connector_scalar_without_planning() {
+        let inner = FakeConnector::new(Mode::Committed);
+        let catalog_name = inner.descriptor.catalog_name.clone();
+        let connector = Arc::new(ObservingConnector {
             inner: inner.clone(),
             observation: Some(7),
         });
-        let resolver = ObservingResolver::new(provider.clone(), provider);
+        let resolver = ObservingResolver::new(connector.clone(), connector);
         let context = context();
         let metadata = crate::connector::schema_creation::load_coordinator_table_async(
             resolver.planning.binding().metadata().as_ref(),
             ConnectorTableRequest {
-                table: table(&instance_id),
+                table: table(&catalog_name),
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: context.clone(),
             },
@@ -1603,14 +1798,14 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn observation_is_unsupported_when_the_provider_does_not_implement_it() {
-        let provider = FakeProvider::new(Mode::Committed);
-        let resolver = ObservingResolver::new(provider.clone(), provider.clone());
+    async fn observation_is_unsupported_when_the_connector_does_not_implement_it() {
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = ObservingResolver::new(connector.clone(), connector.clone());
         let context = context();
         let metadata = crate::connector::schema_creation::load_coordinator_table_async(
             resolver.planning.binding().metadata().as_ref(),
             ConnectorTableRequest {
-                table: table(&provider.descriptor.instance_id),
+                table: table(&connector.descriptor.catalog_name),
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 context: context.clone(),
             },
@@ -1628,22 +1823,22 @@ mod tests {
         .expect("default observation must fail closed");
 
         assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.plan_calls.load(Ordering::SeqCst), 0);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.plan_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn observation_rejects_a_table_from_another_instance() {
-        let provider = FakeProvider::new(Mode::Committed);
-        let resolver = ObservingResolver::new(provider.clone(), provider.clone());
-        let foreign = ConnectorInstanceId::parse("catalog.other").unwrap();
+        let connector = FakeConnector::new(Mode::Committed);
+        let resolver = ObservingResolver::new(connector.clone(), connector.clone());
+        let foreign = CatalogName::parse("catalog.other").unwrap();
         let context = context();
         // Author the same foreign identity without metadata I/O, then use the
-        // real captured-helper owner gate before asking the Provider for a Source.
+        // real captured-helper owner gate before asking the Connector for a Source.
         let metadata =
             crate::connector::schema_creation::with_schema_creation(&context, |creation| {
-                provider.create_test_table(
+                connector.create_test_table(
                     ConnectorTableRequest {
                         table: table(&foreign),
                         resolution: ConnectorTableResolution::StrictBaseTable,
@@ -1661,23 +1856,35 @@ mod tests {
             Arc::new(UnusedObservationCpu),
         )
         .err()
-        .expect("foreign instance must fail closed");
+        .expect("foreign catalog must fail closed");
 
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
-        assert_eq!(provider.metadata_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.metadata_calls.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
-    async fn cleanup_failure_is_retained_with_provider_finalization() {
-        let provider = FakeProvider::new(Mode::CommittedCleanupFailed);
-        let resolver = Resolver::new(provider.clone());
+    async fn cleanup_failure_is_retained_with_connector_finalization() {
+        let connector = FakeConnector::new(Mode::CommittedCleanupFailed);
+        let resolver = Resolver::new(connector.clone());
 
         let ResolvedMetadataMaintenance::KnownCommitted(completed) = resolve_metadata_maintenance(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            table(&provider.descriptor.instance_id),
-            MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
+            table(&connector.descriptor.catalog_name),
+            MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                mv_target: None,
+                older_than_ms: i64::MAX,
+                retain_last: Some(1),
+                inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                    retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                        requested:
+                            novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                        session_minimum: None,
+                    },
+                    clean_expired_metadata: false,
+                },
+            },
             context(),
         )
         .await
@@ -1691,29 +1898,40 @@ mod tests {
         assert!(
             matches!(completed.cleanup, ExternalMutationFinalization::Failed(ref error) if error.message() == "retired objects remain")
         );
-        assert_eq!(*provider.events.lock().unwrap(), vec!["provider"]);
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(*connector.events.lock().unwrap(), vec!["connector"]);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     }
 
     #[tokio::test]
-    async fn original_cleanup_observation_keeps_failed_and_unknown_responsibility_without_reexecution()
-     {
+    async fn exited_original_releases_failed_and_unknown_calls_without_reexecution() {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         for (mode, expected, calls) in [
             (Mode::Committed, R::Disposed, 1),
-            (Mode::CommittedCleanupFailed, R::Retained, 1),
-            (Mode::UnknownStaysUnknown, R::Retained, 1),
+            (Mode::CommittedCleanupFailed, R::Disposed, 1),
+            (Mode::UnknownStaysUnknown, R::Disposed, 1),
             (Mode::PlanningFailure, R::Disposed, 0),
         ] {
-            let provider = FakeProvider::new(mode);
-            let resolver = Resolver::new(provider.clone());
+            let connector = FakeConnector::new(mode);
+            let resolver = Resolver::new(connector.clone());
 
             let mut call = MetadataMaintenanceCall::try_new(
                 &resolver,
-                &provider.descriptor.instance_id,
+                &connector.descriptor.catalog_name,
                 novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                table(&provider.descriptor.instance_id),
-                MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
+                table(&connector.descriptor.catalog_name),
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target: None,
+                    older_than_ms: i64::MAX,
+                    retain_last: Some(1),
+                    inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                        retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                            requested:
+                                novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                            session_minimum: None,
+                        },
+                        clean_expired_metadata: false,
+                    },
+                },
                 context(),
             )
             .unwrap_or_else(|_| panic!("original Call construction"));
@@ -1722,22 +1940,38 @@ mod tests {
             for _ in 0..3 {
                 assert_eq!(call.cleanup_responsibility(), expected);
             }
-            assert_eq!(provider.execute_calls.load(Ordering::SeqCst), calls);
+            crate::query_execution::maintenance::command::check_cleanup_disposition(
+                call,
+                expected == R::Retained,
+            );
+            assert_eq!(connector.execute_calls.load(Ordering::SeqCst), calls);
         }
     }
 
     #[tokio::test]
     async fn planning_failure_is_known_uncommitted_without_send() {
-        let provider = FakeProvider::new(Mode::PlanningFailure);
-        let resolver = Resolver::new(provider.clone());
+        let connector = FakeConnector::new(Mode::PlanningFailure);
+        let resolver = Resolver::new(connector.clone());
 
         assert!(matches!(
             resolve_metadata_maintenance(
                 &resolver,
-                &provider.descriptor.instance_id,
+                &connector.descriptor.catalog_name,
                 ConnectorMutationOperationId::from_bytes([6; 16]),
-                table(&provider.descriptor.instance_id),
-                MetadataMaintenanceIntent::expire_table_versions(None, Some(1)),
+                table(&connector.descriptor.catalog_name),
+                MetadataMaintenanceIntent::TrinoExpireSnapshots {
+                    mv_target: None,
+                    older_than_ms: i64::MAX,
+                    retain_last: Some(1),
+                    inputs: novarocks_connector_api::connector::ConnectorExpireSnapshotsExecute {
+                        retention: novarocks_connector_types::ConnectorMaintenanceRetention {
+                            requested:
+                                novarocks_connector_types::ConnectorMaintenanceDuration::SEVEN_DAYS,
+                            session_minimum: None
+                        },
+                        clean_expired_metadata: false
+                    }
+                },
                 context()
             )
             .await,
@@ -1746,19 +1980,19 @@ mod tests {
                 cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete
             }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 0);
     }
     #[tokio::test]
     async fn cancelled_execution_wait_resumes_same_installed_session_without_resend() {
-        let provider = FakeProvider::new(Mode::Pending);
-        let resolver = Resolver::new(provider.clone());
+        let connector = FakeConnector::new(Mode::Pending);
+        let resolver = Resolver::new(connector.clone());
 
         let mut session = MetadataMaintenanceSession::plan(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            table(&provider.descriptor.instance_id),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            table(&connector.descriptor.catalog_name),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .await
@@ -1767,10 +2001,10 @@ mod tests {
         assert!(futures::poll!(&mut wait).is_pending());
         drop(wait);
         assert!(session.execution.is_some());
-        assert!(session.provider_outcome.is_none());
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert!(session.connector_outcome.is_none());
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
-        provider.execution_ready.store(true, Ordering::SeqCst);
+        connector.execution_ready.store(true, Ordering::SeqCst);
         assert!(matches!(
             session.execute().await,
             ResolvedMetadataMaintenance::KnownCommitted(_)
@@ -1779,8 +2013,8 @@ mod tests {
             session.execute().await,
             ResolvedMetadataMaintenance::KnownCommitted(_)
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.events.lock().unwrap().as_slice(), ["provider"]);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.events.lock().unwrap().as_slice(), ["connector"]);
         drop(session);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 1);
     }
@@ -1788,15 +2022,15 @@ mod tests {
     #[tokio::test]
     async fn interrupted_begin_keeps_unknown_fact_and_never_begins_again() {
         use futures::FutureExt;
-        let provider = FakeProvider::new(Mode::BeginPanic);
-        let resolver = Resolver::new(provider.clone());
+        let connector = FakeConnector::new(Mode::BeginPanic);
+        let resolver = Resolver::new(connector.clone());
 
         let mut call = MetadataMaintenanceCall::try_new(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            table(&provider.descriptor.instance_id),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            table(&connector.descriptor.catalog_name),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .unwrap();
@@ -1818,21 +2052,21 @@ mod tests {
                 ..
             }
         ));
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
         assert_eq!(resolver.releases.load(Ordering::SeqCst), 0);
     }
 
     #[tokio::test]
     async fn pending_execution_publication_fact_becomes_actual_terminal_without_resend() {
-        let provider = FakeProvider::new(Mode::Pending);
-        let resolver = Resolver::new(provider.clone());
+        let connector = FakeConnector::new(Mode::Pending);
+        let resolver = Resolver::new(connector.clone());
 
         let mut call = MetadataMaintenanceCall::try_new(
             &resolver,
-            &provider.descriptor.instance_id,
+            &connector.descriptor.catalog_name,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
-            table(&provider.descriptor.instance_id),
-            MetadataMaintenanceIntent::rewrite_metadata_layout(),
+            table(&connector.descriptor.catalog_name),
+            MetadataMaintenanceIntent::TrinoOptimizeManifests { mv_target: None },
             context(),
         )
         .unwrap();
@@ -1843,7 +2077,7 @@ mod tests {
             call.publication_disposition(),
             Some(novarocks_connector_types::LakePublicationDisposition::CommitUnknown)
         );
-        provider.execution_ready.store(true, Ordering::SeqCst);
+        connector.execution_ready.store(true, Ordering::SeqCst);
         assert!(matches!(
             call.resolve().await,
             ResolvedMetadataMaintenance::KnownCommitted(_)
@@ -1852,6 +2086,6 @@ mod tests {
             call.publication_disposition(),
             Some(novarocks_connector_types::LakePublicationDisposition::KnownCommitted)
         );
-        assert_eq!(provider.execute_calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.execute_calls.load(Ordering::SeqCst), 1);
     }
 }

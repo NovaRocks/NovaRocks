@@ -89,23 +89,112 @@ FROM ice_rest.information_schema.tables
 WHERE table_schema = '${case_db}' AND substr(table_name, 1, 15) = '__novarocks_mv_';
 
 -- query 13
+-- A transfer keeps the served result and leaves nothing to refresh.
 -- @skip_result_check=true
-DROP MATERIALIZED VIEW lifecycle_report;
+-- @result_contains=MV refresh: NoChange
+ALTER MATERIALIZED VIEW lifecycle_report SET AUTHORIZATION USER NewOwner;
+EXPLAIN REFRESH MATERIALIZED VIEW lifecycle_report;
 
 -- query 14
+SELECT id FROM lifecycle_report ORDER BY id;
+
+-- query 15
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
+ALTER MATERIALIZED VIEW missing_lifecycle_mv SET AUTHORIZATION NewOwner;
+
+-- query 16
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
+ALTER MATERIALIZED VIEW lifecycle_source SET AUTHORIZATION NewOwner;
+
+-- query 17
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
+ALTER MATERIALIZED VIEW system.metadata.materialized_views SET AUTHORIZATION NewOwner;
+
+-- query 18
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+ALTER MATERIALIZED VIEW lifecycle_report SET AUTHORIZATION ROLE reader;
+
+-- query 19
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+ALTER MATERIALIZED VIEW lifecycle_report SET AUTHORIZATION " ";
+
+-- query 20
+-- A view over current stored results.
+-- @skip_result_check=true
+CREATE VIEW lifecycle_stored_view AS SELECT id FROM lifecycle_report;
+
+-- query 21
+-- @expect_trino_error=TABLE_NOT_FOUND,USER_ERROR
+ALTER MATERIALIZED VIEW lifecycle_stored_view SET AUTHORIZATION NewOwner;
+
+-- query 22
+SELECT id FROM lifecycle_stored_view ORDER BY id;
+
+-- query 23
+DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_report);
+
+-- query 24
+-- The stored result is now outdated, so both statements use the definition.
+-- @skip_result_check=true
+INSERT INTO lifecycle_source VALUES ROW(3);
+CREATE VIEW lifecycle_expanded_view AS SELECT id FROM lifecycle_report;
+
+-- query 25
+SELECT id FROM lifecycle_expanded_view ORDER BY id;
+
+-- query 26
+DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_report);
+
+-- query 27
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW lifecycle_strict WHEN STALE FAIL AS SELECT id FROM lifecycle_source;
+REFRESH MATERIALIZED VIEW lifecycle_strict;
+CREATE VIEW lifecycle_strict_view AS SELECT id FROM lifecycle_strict;
+
+-- query 28
+DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_strict);
+
+-- query 29
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR,2
+INSERT INTO lifecycle_source VALUES ROW(4);
+CREATE VIEW lifecycle_refused_view AS SELECT id FROM lifecycle_strict;
+
+-- query 30
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+DESCRIBE OUTPUT (SELECT id + 1 AS next_id FROM lifecycle_strict);
+
+-- query 31
+SELECT table_name FROM ice_rest.information_schema.views
+WHERE table_schema = '${case_db}' AND table_name LIKE 'lifecycle%'
+ORDER BY table_name;
+
+-- query 32
+-- @skip_result_check=true
+DROP VIEW lifecycle_stored_view;
+DROP VIEW lifecycle_expanded_view;
+DROP VIEW lifecycle_strict_view;
+DROP MATERIALIZED VIEW lifecycle_strict;
+DROP MATERIALIZED VIEW lifecycle_report;
+
+-- query 33
 SELECT count(*) AS public_views
 FROM system.metadata.materialized_views
 WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
   AND name IN ('lifecycle_mv', 'lifecycle_report');
 
--- query 15
+-- query 34
 -- @cleanup=true
 -- @skip_result_check=true
+DROP VIEW IF EXISTS lifecycle_refused_view;
+DROP VIEW IF EXISTS lifecycle_strict_view;
+DROP VIEW IF EXISTS lifecycle_expanded_view;
+DROP VIEW IF EXISTS lifecycle_stored_view;
+DROP MATERIALIZED VIEW IF EXISTS lifecycle_strict;
 DROP MATERIALIZED VIEW IF EXISTS lifecycle_report;
 DROP MATERIALIZED VIEW IF EXISTS lifecycle_mv;
 DROP TABLE IF EXISTS lifecycle_source;
 
--- query 16
+-- query 35
 -- @cleanup=true
 -- @skip_result_check=true
 shell: rm -f -- "${TMPDIR:-/tmp}/novarocks-lifecycle-storage-${uuid0}"

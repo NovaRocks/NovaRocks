@@ -1,0 +1,5 @@
+-- query 3
+-- types	bigint	row(flag integer, absent varchar, initialized varchar)	array(row(value integer))	map(varchar, integer)
+id	details	items	codes
+1	[7,null,"seed"]	[[17],null]	{"x":91}
+2	NULL	NULL	NULL

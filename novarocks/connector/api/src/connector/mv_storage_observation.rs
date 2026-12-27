@@ -15,13 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Sealed, provider-neutral observations for materialized-view storage facts.
+//! Sealed, connector-neutral observations for materialized-view storage facts.
 //!
 //! A caller supplies a retained exact planning pin and the metadata loaded
 //! through that lease. Implementations must project that already-sealed value;
 //! they must not acquire a current generation, resolve a second table, or turn
-//! this read-only observation into provider runtime IO. The consumer owns
-//! durable decoding and policy. Providers own their handles and provenance
+//! this read-only observation into connector runtime IO. The consumer owns
+//! durable decoding and policy. Connectors own their handles and provenance
 //! encodings.
 
 use std::collections::{BTreeMap, HashSet};
@@ -30,9 +30,9 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ConnectorCommittedVersion, ConnectorControlPlanningPin, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorRequestContext, ConnectorTableIdentity, ConnectorTableMetadata,
-    ConnectorTableObjectId, ProviderSourceType,
+    CatalogName, ConnectorCommittedVersion, ConnectorControlPlanningPin, ConnectorError,
+    ConnectorErrorKind, ConnectorRequestContext, ConnectorSourceType, ConnectorTableIdentity,
+    ConnectorTableMetadata, ConnectorTableObjectId,
 };
 
 pub const MAX_MV_OBSERVATION_FIELDS: usize = 4_096;
@@ -40,11 +40,6 @@ pub const MAX_MV_OBSERVATION_PARTITION_FIELDS: usize = 4_096;
 pub const MAX_MV_OBSERVATION_REFS: usize = 1_024;
 pub const MAX_MV_OBSERVATION_SNAPSHOTS: usize = 100_000;
 
-const FIELD_FIXED_BYTES: usize = 32;
-const PARTITION_FIELD_FIXED_BYTES: usize = 48;
-const SNAPSHOT_BYTES: usize = 16;
-const REF_FIXED_BYTES: usize = 16;
-const MARKER_FIXED_BYTES: usize = 24;
 const MAX_MV_SOURCE_FIELD_ID_BYTES: usize = 1024;
 
 /// One coordinate in the analyzed source schema. The name verifies that the
@@ -82,7 +77,7 @@ pub enum MvSourceFieldKind {
 /// count. Exact leaf parameters and any consumed subtree are in `leaf_type`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSourceFieldBinding {
-    pub provider_field_id: Bytes,
+    pub connector_field_id: Bytes,
     pub required: bool,
     pub kind: MvSourceFieldKind,
 }
@@ -90,7 +85,7 @@ pub struct MvSourceFieldBinding {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSourcePathBinding {
     pub fields: Vec<MvSourceFieldBinding>,
-    pub leaf_type: ProviderSourceType,
+    pub leaf_type: ConnectorSourceType,
     pub whole_subtree: bool,
     pub read_declaration: MvSourceBindingFact,
 }
@@ -103,7 +98,7 @@ pub enum MvSourceEndpointVisibility {
     Unproven { snapshot_id: i64 },
 }
 
-/// The original Provider authors the domain, version and bytes. The digest
+/// The original Connector authors the domain, version and bytes. The digest
 /// always describes these exact bytes.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSourceBindingFact {
@@ -129,11 +124,19 @@ impl MvSourceBindingFact {
     }
 }
 
+/// Whether the change in complete name mappings can affect published rows.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum MvSourceMappingComparison {
+    Same,
+    Changed,
+    NeedHistory,
+}
+
 /// A1–A4 for one source occurrence. Response paths correspond exactly to the
-/// request order. The Provider separately canonicalizes the unordered set.
+/// request order. The Connector separately canonicalizes the unordered set.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSourceBindingObservation {
-    pub catalog_instance: ConnectorInstanceId,
+    pub catalog_instance: CatalogName,
     pub object_id: ConnectorTableObjectId,
     pub object_kind: MvSourceObjectKind,
     pub paths: Vec<MvSourcePathBinding>,
@@ -141,24 +144,24 @@ pub struct MvSourceBindingObservation {
     pub path_fact: MvSourceBindingFact,
     pub type_fact: MvSourceBindingFact,
     pub read_declarations_fact: MvSourceBindingFact,
-    /// The complete Provider mapping, including hidden equality-delete keys.
+    /// The complete Connector mapping, including hidden equality-delete keys.
     pub complete_name_mapping: Option<MvSourceBindingFact>,
     pub endpoint_visibility: MvSourceEndpointVisibility,
 }
 
-/// One source-schema field whose provider-owned identity is safe to persist
+/// One source-schema field whose connector-owned identity is safe to persist
 /// only through a consumer-owned document. The field's position in the
 /// enclosing observation is a CREATE-time join coordinate, never an identity.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvObservedSourceField {
-    provider_field_id: Bytes,
+    connector_field_id: Bytes,
     name: String,
-    source_type: ProviderSourceType,
+    source_type: ConnectorSourceType,
     nullable: bool,
 }
 
-/// One partition field from the same exact provider metadata generation as
-/// the physical schema. Both identities remain provider-opaque to consumers.
+/// One partition field from the same exact connector metadata generation as
+/// the physical schema. Both identities remain connector-opaque to consumers.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvExactPartitionField {
     partition_field_id: Bytes,
@@ -220,13 +223,13 @@ pub enum MvExactPartitionTransform {
 
 impl MvObservedSourceField {
     pub fn try_new(
-        provider_field_id: Bytes,
+        connector_field_id: Bytes,
         name: String,
-        source_type: ProviderSourceType,
+        source_type: ConnectorSourceType,
         nullable: bool,
     ) -> Result<Self, ConnectorError> {
-        if provider_field_id.is_empty()
-            || provider_field_id.len() > MAX_MV_SOURCE_FIELD_ID_BYTES
+        if connector_field_id.is_empty()
+            || connector_field_id.len() > MAX_MV_SOURCE_FIELD_ID_BYTES
             || name.trim().is_empty()
         {
             return corrupt(
@@ -234,27 +237,23 @@ impl MvObservedSourceField {
             );
         }
         Ok(Self {
-            provider_field_id,
+            connector_field_id,
             name,
             source_type,
             nullable,
         })
     }
 
-    pub const fn provider_field_id(&self) -> &Bytes {
-        &self.provider_field_id
+    pub const fn connector_field_id(&self) -> &Bytes {
+        &self.connector_field_id
     }
 
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn source_type(&self) -> &ProviderSourceType {
+    pub fn source_type(&self) -> &ConnectorSourceType {
         &self.source_type
-    }
-
-    fn retained_type_bytes(&self) -> usize {
-        self.source_type.retained_bytes()
     }
 
     pub const fn nullable(&self) -> bool {
@@ -262,7 +261,7 @@ impl MvObservedSourceField {
     }
 }
 
-/// Exact table format observed by the source provider.
+/// Exact table format observed by the source connector.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum MvSourceFormatVersion {
     V1,
@@ -270,10 +269,10 @@ pub enum MvSourceFormatVersion {
     V3,
 }
 
-/// A provider projection from the same exact planning pin and metadata
+/// A connector projection from the same exact planning pin and metadata
 /// generation and its selected source schema. Target partition layout and OCC
 /// are separate observations. Coordinator stamps SQL relation occurrences onto
-/// these fields; providers never receive or infer SQL aliases.
+/// these fields; connectors never receive or infer SQL aliases.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSourceSchemaObservation {
     table: ConnectorTableIdentity,
@@ -312,30 +311,13 @@ impl MvSourceSchemaObservation {
         if fields.len() > MAX_MV_OBSERVATION_FIELDS {
             return exhausted("MV CREATE source observation exceeds the field limit");
         }
-        let mut used = 0usize;
-        reserve(
-            &mut used,
-            object_id.as_bytes().len(),
-            context,
-            "MV CREATE source",
-        )?;
-        reserve(&mut used, schema_version.len(), context, "MV CREATE source")?;
         let mut identities = HashSet::with_capacity(fields.len());
         for field in &fields {
-            if !identities.insert(field.provider_field_id().as_ref()) {
+            if !identities.insert(field.connector_field_id().as_ref()) {
                 return corrupt(
-                    "MV CREATE source observation has duplicate provider field identities",
+                    "MV CREATE source observation has duplicate connector field identities",
                 );
             }
-            reserve(
-                &mut used,
-                FIELD_FIXED_BYTES
-                    .saturating_add(field.provider_field_id().len())
-                    .saturating_add(field.name().len())
-                    .saturating_add(field.retained_type_bytes()),
-                context,
-                "MV CREATE source",
-            )?;
         }
         validate_context(context)?;
         Ok(Self {
@@ -380,12 +362,12 @@ impl MvSourceSchemaObservation {
     }
 }
 
-/// One target-schema field projected from sealed provider metadata.
+/// One target-schema field projected from sealed connector metadata.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvObservedField {
     field_id: i32,
     name: String,
-    source_type: ProviderSourceType,
+    source_type: ConnectorSourceType,
     nullable: bool,
 }
 
@@ -393,7 +375,7 @@ impl MvObservedField {
     pub fn new(
         field_id: i32,
         name: String,
-        source_type: ProviderSourceType,
+        source_type: ConnectorSourceType,
         nullable: bool,
     ) -> Self {
         Self {
@@ -412,12 +394,8 @@ impl MvObservedField {
         &self.name
     }
 
-    pub fn source_type(&self) -> &ProviderSourceType {
+    pub fn source_type(&self) -> &ConnectorSourceType {
         &self.source_type
-    }
-
-    fn retained_type_bytes(&self) -> usize {
-        self.source_type.retained_bytes()
     }
 
     pub const fn nullable(&self) -> bool {
@@ -425,7 +403,7 @@ impl MvObservedField {
     }
 }
 
-/// Provider-neutral partition transform consumed by the coordinator converter.
+/// Connector-neutral partition transform consumed by the coordinator converter.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MvObservedPartitionTransform {
     Identity,
@@ -537,7 +515,7 @@ impl MvCreatedTargetObservation {
         if schema_id < 0 {
             return corrupt("created MV target observation has a negative schema ID");
         }
-        validate_fields_and_partition(&fields, &partition, context, "created MV target")?;
+        validate_fields_and_partition(&fields, &partition, "created MV target")?;
         Ok(Self {
             table,
             table_uuid,
@@ -565,8 +543,8 @@ impl MvCreatedTargetObservation {
 }
 
 /// Exact physical layout facts from one retained metadata handle. Opaque
-/// identities must use the same provider encoding as CREATE source bindings.
-/// Each field carries its provider physical ordinal; consumers must not infer
+/// identities must use the same connector encoding as CREATE source bindings.
+/// Each field carries its connector physical ordinal; consumers must not infer
 /// identity or ordinal from a name, numeric field ID, or enumeration order.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct MvSchemaValidationObservation {
@@ -612,21 +590,11 @@ impl MvSchemaValidationObservation {
         if partition_fields.len() > MAX_MV_OBSERVATION_PARTITION_FIELDS {
             return exhausted("MV exact schema observation exceeds the partition field limit");
         }
-        let mut used = 0;
-        for size in [
-            object_id.as_bytes().len(),
-            metadata_version.payload().len(),
-            schema_version.len(),
-            partition_spec_version.len(),
-            sort_order_version.len(),
-        ] {
-            reserve(&mut used, size, context, "MV exact schema")?;
-        }
         let mut ids = HashSet::new();
         let mut ordinals = HashSet::new();
         let mut names = HashSet::new();
         for (ordinal, field) in &fields {
-            if !ids.insert(field.provider_field_id())
+            if !ids.insert(field.connector_field_id())
                 || !ordinals.insert(*ordinal)
                 || !names.insert(field.name().to_ascii_lowercase())
             {
@@ -634,15 +602,6 @@ impl MvSchemaValidationObservation {
                     "MV exact schema observation has duplicate field identity, ordinal, or name",
                 );
             }
-            reserve(
-                &mut used,
-                FIELD_FIXED_BYTES
-                    .saturating_add(field.provider_field_id().len())
-                    .saturating_add(field.name().len())
-                    .saturating_add(field.retained_type_bytes()),
-                context,
-                "MV exact schema",
-            )?;
         }
         let mut partition_ids = HashSet::with_capacity(partition_fields.len());
         for partition_field in &partition_fields {
@@ -653,14 +612,6 @@ impl MvSchemaValidationObservation {
                     "MV exact schema observation has a duplicate partition identity or missing source field",
                 );
             }
-            reserve(
-                &mut used,
-                PARTITION_FIELD_FIXED_BYTES
-                    .saturating_add(partition_field.partition_field_id().len())
-                    .saturating_add(partition_field.source_target_field_id().len()),
-                context,
-                "MV exact schema",
-            )?;
         }
         validate_context(context)?;
         Ok(Self {
@@ -790,7 +741,6 @@ impl MvRefreshTargetObservation {
         {
             return exhausted("MV refresh target observation exceeds a collection bound");
         }
-        let mut used = 0;
         let mut ids = HashSet::with_capacity(field_ids.len());
         for field_id in &field_ids {
             if !ids.insert(*field_id) {
@@ -802,29 +752,16 @@ impl MvRefreshTargetObservation {
             if *snapshot_id < 0 {
                 return corrupt("MV refresh target ref has a negative snapshot ID");
             }
-            reserve(
-                &mut used,
-                REF_FIXED_BYTES + name.len(),
-                context,
-                "MV refresh target refs",
-            )?;
         }
         for snapshot_id in &main_ancestor_snapshot_ids {
             if *snapshot_id < 0 {
                 return corrupt("MV refresh target lineage has a negative snapshot ID");
             }
-            reserve(&mut used, 8, context, "MV refresh target lineage")?;
         }
         for snapshot_id in snapshot_markers.keys() {
             if *snapshot_id < 0 {
                 return corrupt("MV refresh target marker has a negative snapshot ID");
             }
-            reserve(
-                &mut used,
-                MARKER_FIXED_BYTES,
-                context,
-                "MV refresh target markers",
-            )?;
         }
         Ok(Self {
             table,
@@ -868,7 +805,7 @@ impl MvRefreshTargetObservation {
 
     /// All refresh markers carried by this bounded observation.
     ///
-    /// The coordinator converts these provider-neutral facts into its durable
+    /// The coordinator converts these connector-neutral facts into its durable
     /// refresh application representation; it does not resolve any additional
     /// metadata while doing so.
     pub fn snapshot_markers(&self) -> &BTreeMap<i64, MvObservedRefreshMarker> {
@@ -882,7 +819,7 @@ pub struct MvObservedSnapshot {
     pub timestamp_ms: i64,
 }
 
-/// Exact declared values. The consumer, never a provider projection, supplies
+/// Exact declared values. The consumer, never a connector projection, supplies
 /// defaults and policy clamping.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct MvObservedMaintenancePolicy {
@@ -922,17 +859,10 @@ impl MvMaintenanceMetadataObservation {
             return corrupt("MV maintenance observation has a negative current snapshot ID");
         }
         let mut ids = HashSet::with_capacity(snapshots.len());
-        let mut used = 0;
         for snapshot in &snapshots {
             if snapshot.snapshot_id < 0 || !ids.insert(snapshot.snapshot_id) {
                 return corrupt("MV maintenance observation has an invalid snapshot ID");
             }
-            reserve(
-                &mut used,
-                SNAPSHOT_BYTES,
-                context,
-                "MV maintenance observation",
-            )?;
         }
         if let Some(id) = current_snapshot_id
             && !ids.contains(&id)
@@ -1013,6 +943,20 @@ pub trait MvStorageObservationPort: Send + Sync {
         _columns: &[novarocks_connector_types::MvStorageColumnRequest],
         _context: ConnectorRequestContext,
     ) -> Result<novarocks_connector_types::MvCurrentStorageMapping, ConnectorError> {
+        Err(unavailable())
+    }
+
+    /// Compare the two canonical mapping facts at the original pin. Only the
+    /// caller can complete a partial observation and repeat the comparison.
+    fn compare_source_mapping(
+        &self,
+        _pin: &ConnectorControlPlanningPin,
+        _metadata: &ConnectorTableMetadata,
+        _published: &[u8],
+        _current: &[u8],
+        _from: Option<i64>,
+        _context: &ConnectorRequestContext,
+    ) -> Result<MvSourceMappingComparison, ConnectorError> {
         Err(unavailable())
     }
 
@@ -1157,7 +1101,6 @@ fn validate_table(table: &ConnectorTableIdentity, subject: &str) -> Result<(), C
 fn validate_fields_and_partition(
     fields: &[MvObservedField],
     partition: &MvObservedPartitionSpec,
-    context: &ConnectorRequestContext,
     subject: &str,
 ) -> Result<(), ConnectorError> {
     if fields.is_empty() {
@@ -1171,7 +1114,6 @@ fn validate_fields_and_partition(
     if partition.spec_id < 0 {
         return corrupt(format!("{subject} partition has a negative spec ID"));
     }
-    let mut used = 0;
     let mut ids = HashSet::with_capacity(fields.len());
     let mut names = HashSet::with_capacity(fields.len());
     for field in fields {
@@ -1179,14 +1121,6 @@ fn validate_fields_and_partition(
         if !ids.insert(field.field_id) || !names.insert(field.name.to_ascii_lowercase()) {
             return corrupt(format!("{subject} observation has duplicate schema fields"));
         }
-        reserve(
-            &mut used,
-            FIELD_FIXED_BYTES
-                .saturating_add(field.name.len())
-                .saturating_add(field.retained_type_bytes()),
-            context,
-            subject,
-        )?;
     }
     let mut partition_ids = HashSet::with_capacity(partition.fields.len());
     let mut partition_names = HashSet::with_capacity(partition.fields.len());
@@ -1213,14 +1147,6 @@ fn validate_fields_and_partition(
             }
             _ => {}
         }
-        reserve(
-            &mut used,
-            PARTITION_FIELD_FIXED_BYTES
-                + field.partition_field_name.len()
-                + field.source_column_name.len(),
-            context,
-            subject,
-        )?;
     }
     Ok(())
 }
@@ -1228,26 +1154,6 @@ fn validate_fields_and_partition(
 fn require_non_empty(value: &str, subject: &str) -> Result<(), ConnectorError> {
     if value.trim().is_empty() {
         corrupt(format!("{subject} is empty"))
-    } else {
-        Ok(())
-    }
-}
-fn reserve(
-    used: &mut usize,
-    additional: usize,
-    context: &ConnectorRequestContext,
-    subject: &str,
-) -> Result<(), ConnectorError> {
-    *used = used.checked_add(additional).ok_or_else(|| {
-        ConnectorError::new(
-            ConnectorErrorKind::ResourceExhausted,
-            format!("{subject} payload accounting overflowed"),
-        )
-    })?;
-    if *used > context.max_total_payload_bytes() {
-        exhausted(format!(
-            "{subject} exceeds the connector request payload budget"
-        ))
     } else {
         Ok(())
     }
@@ -1267,9 +1173,9 @@ fn corrupt<T>(message: impl Into<String>) -> Result<T, ConnectorError> {
 
 #[cfg(test)]
 mod tests {
-    fn long_source_type() -> ProviderSourceType {
+    fn long_source_type() -> ConnectorSourceType {
         use crate::connector::{IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode};
-        ProviderSourceType::Iceberg(
+        ConnectorSourceType::Iceberg(
             IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(
                 IcebergSourcePrimitive::Long,
             )])
@@ -1283,21 +1189,19 @@ mod tests {
     use bytes::Bytes;
 
     use super::*;
-    use crate::connector::ConnectorInstanceId;
+    use crate::connector::CatalogName;
 
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            crate::connector::ConnectorStopOwner::new().view(),
-            1024,
-            4096,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
     fn table() -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("iceberg.rest").unwrap(),
+            catalog_name: CatalogName::parse("iceberg.rest").unwrap(),
             namespace: Arc::from("db"),
             table: Arc::from("mv"),
         }
@@ -1328,6 +1232,32 @@ mod tests {
     }
 
     #[test]
+    fn target_retains_complete_ordered_field_names_and_schema_identity() {
+        let name = "n".repeat(66 << 20);
+        let mut columns = fields();
+        columns.push(MvObservedField::new(
+            2,
+            name.clone(),
+            long_source_type(),
+            true,
+        ));
+        let target = MvCreatedTargetObservation::try_new(
+            table(),
+            "uuid".into(),
+            7,
+            columns,
+            partition(),
+            &context(),
+        )
+        .unwrap();
+        assert_eq!(target.table_uuid(), "uuid");
+        assert_eq!(target.schema_id(), 7);
+        assert_eq!(target.fields()[0].name(), "id");
+        assert_eq!(target.fields()[1].field_id(), 2);
+        assert!(target.fields()[1].name() == name.as_str());
+    }
+
+    #[test]
     fn target_rejects_inconsistent_partition_and_cancelled_context() {
         let bad = MvObservedPartitionSpec::new(
             0,
@@ -1352,13 +1282,11 @@ mod tests {
             .kind(),
             ConnectorErrorKind::CorruptData
         );
-        let stop = crate::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         stop.request_stop();
         let cancelled = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
             stop.view(),
-            1024,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -1396,7 +1324,7 @@ mod tests {
             vec![field.clone(), field],
             &context(),
         )
-        .expect_err("duplicate provider identity must reject");
+        .expect_err("duplicate connector identity must reject");
         assert_eq!(err.kind(), ConnectorErrorKind::CorruptData);
     }
 

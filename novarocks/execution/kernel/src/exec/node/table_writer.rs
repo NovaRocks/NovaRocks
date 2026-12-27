@@ -17,8 +17,8 @@
 
 //! Runtime binding and value obligations of a compiled TableWriter.
 //!
-//! `TableWriter` is an ordinary unary processor *with output*, not a terminal
-//! sink. Every pipeline driver opens, owns, appends to, and finishes or aborts
+//! `TableWriter` is an ordinary unary operator *with output*, not a terminal
+//! sink. Every driver opens, owns, appends to, and finishes or aborts
 //! its own [`ConnectorBatchWriter`]. Nothing about the writer is shared between
 //! drivers, so this node carries no driver count, no writer mutex, and no
 //! "last driver finishes" protocol: only an immutable logical recipe plus the
@@ -35,10 +35,10 @@ use novarocks_scalar_types::{BorrowedTypedValueBinding, TypedValueBinding, Value
 use novarocks_value_arrays::{ValueError, ValueFailure, ValueViolation};
 
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorPositionShardSource, ConnectorWriteExecution, ConnectorWriterHandle,
-    ConnectorWriterPhysicalContext,
+    ConnectorPositionShardSource, ConnectorPreparedWriter, ConnectorWriteExecution,
+    ConnectorWriterHandle, ConnectorWriterPhysicalContext,
 };
-use novarocks_connector_api::connector::{ConnectorExecutionResources, ConnectorRequestContext};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorResourceLedger};
 use novarocks_connector_types::ConnectorMutationContributionGroupId;
 use novarocks_execution_types::descriptor::ExchangeSource;
 
@@ -596,8 +596,8 @@ mod required_value_source_properties {
     ) -> Box<dyn crate::exec::pipeline::operator::InputConstructionOwner> {
         use arrow::datatypes::{Field, Schema};
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("checked assignment materializer");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+            crate::runtime::layout_probe::LayoutProbe::new("checked assignment materializer");
+        tracker.reject_above(64 * 1024 * 1024);
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker,
             Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
@@ -955,13 +955,24 @@ mod required_value_source_properties {
     }
 }
 
-/// Provider and attempt capabilities moved out of the transient decoder node.
+/// The Worker supplies a fresh ledger for each physical writer. Only the
+/// operator sees the binding port. The connector receives the ledger alone.
+pub trait WriterResourceView: ConnectorResourceLedger {
+    fn bind_memory(
+        &self,
+        context: &novarocks_memory::MemoryTrackingContext,
+    ) -> crate::runtime::task::ExecutionResult<()>;
+}
+
+pub type WriterResourceFactory = fn() -> Arc<dyn WriterResourceView>;
+
+/// Connector and attempt capabilities moved out of the transient decoder node.
 /// A pure local program never owns any of these values.
 pub struct TableWriterRuntimeBinding {
-    pub(crate) resources: Option<ConnectorExecutionResources>,
+    pub(crate) resource_factory: Option<WriterResourceFactory>,
     pub(crate) physical_written_bytes: Option<novarocks_connector_api::connector::ConnectorIoBytes>,
     pub(crate) position_shards: Option<Arc<PositionShardWriterSources>>,
-    pub(crate) handle: ConnectorWriterHandle,
+    pub(crate) prepared: ConnectorPreparedWriter,
     pub(crate) execution: Arc<dyn ConnectorWriteExecution>,
     pub(crate) physical_template: TableWriterPhysicalContextTemplate,
     pub(crate) request_context: ConnectorRequestContext,
@@ -976,23 +987,23 @@ impl TableWriterRuntimeBinding {
     /// attempt-local physical template, the request context and the
     /// commit-fragment encoder.
     pub fn try_new(
-        handle: ConnectorWriterHandle,
+        prepared: ConnectorPreparedWriter,
         execution: Arc<dyn ConnectorWriteExecution>,
         physical_template: TableWriterPhysicalContextTemplate,
         request_context: ConnectorRequestContext,
         fragment_encoder: Arc<dyn ConnectorCommitFragmentEncoder>,
     ) -> Result<Self, ExecPlanBuildError> {
-        if execution.catalog_handle() != handle.binding().catalog_handle() {
+        if execution.catalog_handle() != prepared.handle().binding().catalog_handle() {
             return Err(ExecPlanBuildError::new(
                 ExecPlanInvariant::Node,
                 "table writer catalog handle does not match its query-leased write execution",
             ));
         }
         Ok(Self {
-            resources: None,
+            resource_factory: None,
             physical_written_bytes: None,
             position_shards: None,
-            handle,
+            prepared,
             execution,
             physical_template,
             request_context,
@@ -1033,7 +1044,7 @@ impl TableWriterRuntimeBinding {
     }
 
     pub const fn handle(&self) -> &ConnectorWriterHandle {
-        &self.handle
+        self.prepared.handle()
     }
 
     pub const fn physical_template(&self) -> TableWriterPhysicalContextTemplate {
@@ -1054,6 +1065,12 @@ pub(crate) struct PositionShardWriterSources {
 pub(crate) struct PositionShardChunkSource {
     roster: Arc<PositionShardWriterSources>,
     sender_ordinal: usize,
+}
+
+impl PartialEq for PositionShardChunkSource {
+    fn eq(&self, other: &Self) -> bool {
+        self.sender_ordinal == other.sender_ordinal && Arc::ptr_eq(&self.roster, &other.roster)
+    }
 }
 
 impl PositionShardWriterSources {
@@ -1094,7 +1111,7 @@ impl PositionShardWriterSources {
             .filter(|source| Arc::ptr_eq(&source.roster, self))
             .and_then(|source| self.sources.get(source.sender_ordinal))
             .ok_or_else(Self::invalid_source)?;
-        let key = source.task_key();
+        let key = source.task().task_key();
         let mut bytes = [0; 16];
         bytes[..8].copy_from_slice(&key.high().to_be_bytes());
         bytes[8..].copy_from_slice(&key.low().to_be_bytes());
@@ -1110,73 +1127,15 @@ impl PositionShardWriterSources {
 }
 
 #[cfg(test)]
-mod position_shard_source_tests {
-    use super::*;
-    use crate::exec::chunk::Chunk;
-    use novarocks_cluster_types::UniqueId;
-    use novarocks_execution_types::identity::TaskIdentity;
-    use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-
-    #[test]
-    fn compact_source_retains_exact_roster_through_chunk_slice() {
-        assert_eq!(
-            std::mem::size_of::<Option<PositionShardChunkSource>>(),
-            2 * std::mem::size_of::<usize>()
-        );
-        let task = |process| {
-            TaskIdentity::new(
-                QueryExecutionId::new(QueryId::new(1, 2), AttemptId::new(1).unwrap()).unwrap(),
-                StageId::new(1).unwrap(),
-                TaskId::new(1).unwrap(),
-                process,
-            )
-        };
-        let key = UniqueId::new(3, 4);
-        let source = ExchangeSource::new(
-            task(novarocks_cluster_types::testkit::worker_process_id()),
-            key,
-            0,
-        );
-        let other_process = ExchangeSource::new(
-            task(novarocks_cluster_types::testkit::worker_process_id()),
-            key,
-            0,
-        );
-        let group = ConnectorMutationContributionGroupId::from_bytes([1; 32]);
-        let width = NonZeroU32::new(4).unwrap();
-        let roster = || {
-            Arc::new(PositionShardWriterSources {
-                group,
-                receiver_node: 7,
-                sources: vec![(source, width)],
-            })
-        };
-        let original = roster();
-        assert!(original.matches_receiver(7, group, 1));
-        assert!(!original.matches_receiver(8, group, 1));
-        assert!(original.authenticate(other_process).is_err());
-        assert!(original.bind(None).is_err());
-
-        let mut chunk = Chunk::default();
-        chunk.set_position_shard_source(original.authenticate(source).unwrap());
-        let slice = chunk.slice(0, 0);
-        drop(chunk);
-        assert!(roster().bind(slice.position_shard_source()).is_err());
-        let admitted = original.bind(slice.position_shard_source()).unwrap();
-        assert_eq!(admitted.group(), group);
-        assert_eq!(admitted.driver_count(), width);
-        assert_eq!(admitted.task_key()[..8], key.high().to_be_bytes());
-        assert_eq!(admitted.task_key()[8..], key.low().to_be_bytes());
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod runtime_projection_tests {
 
     use crate::exec::chunk::Chunk;
     use crate::exec::pipeline::operator::ConstructionFailure;
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use crate::runtime::task::ExecutionFailure;
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
     use arrow::array::{Array, ArrayRef, BooleanArray, LargeBinaryArray};
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
@@ -1184,7 +1143,9 @@ mod runtime_projection_tests {
 
     #[test]
     fn typed_writer_projection_keeps_nominal_input_through_freeze_and_last_output_exit() {
-        let tracker = MemTracker::new_root("typed compiled writer projection output");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new(
+            "typed compiled writer projection output",
+        );
         let errors = Arc::new(RuntimeErrorState::default());
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),errors.clone(),
@@ -1195,7 +1156,7 @@ mod runtime_projection_tests {
             ValueLogicalType::Json,
         )
         .unwrap();
-        let provider_schema = Arc::new(Schema::new(vec![Field::new(
+        let connector_schema = Arc::new(Schema::new(vec![Field::new(
             "document",
             DataType::LargeBinary,
             false,
@@ -1203,11 +1164,11 @@ mod runtime_projection_tests {
         let (frozen, projection, input_layout) =
             crate::exec::operators::table_writer::tests::compiled_projection(
                 ty.clone(),
-                provider_schema,
+                connector_schema,
                 errors.clone(),
             );
         let mut runtime = projection.create();
-        runtime.set_mem_tracker(tracker.clone());
+
         runtime.prepare(Some(&factory)).unwrap();
         let source_schema = factory.create_compiled_chunk_schema(&input_layout).unwrap();
         assert!(source_schema.is_typed());
@@ -1276,7 +1237,7 @@ mod runtime_projection_tests {
         let first = Arc::new(RuntimeErrorState::default());
         let sibling = Arc::new(RuntimeErrorState::default());
         let ty = FunctionValueType::new(DataType::Boolean, false);
-        let provider_schema = Arc::new(Schema::new(vec![Field::new(
+        let connector_schema = Arc::new(Schema::new(vec![Field::new(
             "value",
             DataType::Boolean,
             false,
@@ -1284,23 +1245,23 @@ mod runtime_projection_tests {
         let (_frozen, projection, input_layout) =
             crate::exec::operators::table_writer::tests::compiled_projection(
                 ty.clone(),
-                provider_schema.clone(),
+                connector_schema.clone(),
                 first.clone(),
             );
         let (_sibling_frozen, sibling_projection, _) =
             crate::exec::operators::table_writer::tests::compiled_projection(
                 ty.clone(),
-                provider_schema,
+                connector_schema,
                 sibling,
             );
-        let tracker = MemTracker::new_root("writer projection runtime fixture");
+        let tracker =
+            crate::runtime::layout_probe::LayoutProbe::new("writer projection runtime fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),Arc::new(RuntimeErrorState::default()),
         ).unwrap();
         let mut projection = projection.create();
         let mut sibling_projection = sibling_projection.create();
-        projection.set_mem_tracker(tracker.clone());
-        sibling_projection.set_mem_tracker(tracker);
+
         projection.prepare(Some(&factory)).unwrap();
         sibling_projection.prepare(Some(&factory)).unwrap();
         let batch = arrow::record_batch::RecordBatch::try_new(

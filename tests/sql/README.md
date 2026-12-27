@@ -19,13 +19,13 @@ under the License.
 
 # SQL correctness entrypoint
 
-原生 runner 仅发现 `tests/sql/correctness/`。当前阶段只维护功能与数据正确性，SQL benchmark binary、专用 workload、比较/采样协议及隐藏参数已退出；普通 elapsed 输出是运行说明。资产准入、失败保留和批准例外见 [测试治理](../../docs/guides/development/test-governance.md)，suite 覆盖见 [correctness map](correctness/README.md)。
+原生 runner 仅发现 `tests/sql/correctness/`。当前阶段只维护功能与数据正确性，SQL benchmark binary、专用 workload、比较/采样协议及隐藏参数已退出；普通 elapsed 输出是运行说明。资产准入、失败保留和批准例外见 [测试治理](../../docs/guides/zh/developer-guide/testing/test-governance.md)，suite 覆盖见 [correctness map](correctness/README.md)。
 
 ## 原生运行与输入
 
 生产验收使用 cross-process 1FE+3BE。runner 从仓库的 [FE 和 BE 角色模板](../../tools/ci/fixtures/system-scenarios-base/) 为本次运行生成角色目录，通过显式 `NOVAROCKS_BIN` 启动 Server。角色目录接收本次准入的 catalog 文件与各角色的运行参数。`--config` 指定 SQL runner 及其 fixture 输入。`all-in-one` 只作 smoke。原生 owner 为实际选中有限动作建立准确授权并拥有 spawn、READY、执行和实际 shutdown。标准 dev 的能力由实际 cfg 编入，能力不授予控制权。
 
-先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
+先用规范 [dev-test.sh](../../tools/ci/dev-test.sh) 同次准备 workspace tests/bins，真实 Cargo JSON 绑定路径、自报和 hash。CLI 保留原 `tests/sql/runner/Cargo.toml` 与包身份，库位于其子目录；裸 `cargo run --manifest-path tests/sql/runner/Cargo.toml -- ...` 仍明确运行 SQL CLI。日常/CI 使用已准备程序，退出次级构建。完整合同见 [构建选择](../../docs/guides/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 
 按 [共享 Compose 说明](../../docker/iceberg-rest/README.md) 启动服务，再读取本工作树配置。
 
@@ -50,27 +50,39 @@ runner 根据选中成员从 `[env]` 和 `[exclusive_fixture]` 检查端点，�
 
 SQL 结果旁的 `*.effective-config.json` 记录角色模板目录摘要，以及 runner 配置与 SQL corpus 输入的摘要。
 
+预检与正式运行共用选中成员的输入检查。用相同的 `--config`、选集和拓扑追加 `--check-run-inputs`，检查成功也不生成用例结果。只读列举不查询 Docker。
+
+- 默认范围不使用 Spark。需要其他写入方才能产生的输入，先用 [`iceberg_table.py`](fixtures/iceberg_table.py) 经 REST 建表或改元数据，用 [`object_store.py`](fixtures/object_store.py) 放置已提交的文件。只有由 Spark 或 Iceberg Java 写出、读回本身就是被测性质时才调用 Spark，见 [ADR-0404](../../docs/adr/ADR-0404-keep-the-default-regression-free-of-spark.md)。
+- 直接或间接调用 Spark 的成员声明 `spark = true` 和 `explicit_only = true`，缺后者时 runner 拒绝该声明。按该批次重载环境后检查 Compose 项目、网络、端点、defaults 和附加文件。HMS 另核对两份 defaults、回执的名称对、仓库和准备环境。主机的 `127.0.0.1:28005` 与容器的 `hms:9083` 可由同一项目映射。
+- Trino 通过本机镜像检查取得不可变 ID，子进程按该 ID 启动并核对容器。缺镜像和 Docker 故障分列，不拉取。数据集沿用已有 READY 发布，按数据集及比例在每次调用中绑定一次。
+- 手动整轮只有 `--scope full --sql-config PATH` 明确指向本轮配置才授权使用 HMS 回执，按 `-j 1` 执行。最后的清理会删除该名称对下的测试表。预检拒绝或未完成清理时，由准备者核实原名称并收尾。仅在专用窗口允许用 `--reset-exclusive-fixture` 重置已核实归属的 MV 项目。
+- 对照原生记录的 `failure.source`、附加失败和收尾。服务故障阻断处置和续收。纠正输入后用原选集在新目录复验，HMS 重新准备并授权。历史比较保留实际绑定与稳定判据，原始错误行或更新行数差异仍可与先前通过对照。
+
 用 `--list-declarations` 查看成员的有效条件、来源与批次要求。`--suite` 与 `--suite all` 默认选择普通成员，`--include-explicit` 扩大该范围；`--feature` 和 `--member` 可直接选择显式成员。`--check-run-inputs` 使用实际调用参数，只读检查完整选集。运行先按默认 worker 池执行普通成员，等它们及其清理退出后逐个执行整集群独占成员。`-j` 可调整普通段的 worker 数。
 
 `--selection-group smoke`、`--selection-group targeted` 和 `--selection-group cross-process-core` 将 suite 选择限制到对应组。组归属由 suite manifest 的 `selection_groups` 与 `case_selection_groups.<stem>` 声明，逐例声明覆盖整个默认集合。`--include-explicit` 只扩大组内的资格。`--list-suites` 保留实际有命中的目录，`--list-declarations` 显示所选成员及其有效组。
 
 suite 在 `suite.toml` 的 `[conditions]` 声明默认条件，在 `[case_conditions.<stem>]` 写逐例覆盖。声明的 `catalogs` 是该成员完整的用途集合。runner 按批次选集把用途、物理端点、warehouse 和角色凭据引用写入启动快照。每个成员用原 run 和 ordinal 分配 schema。清理入口按准确 catalog 与 schema 核对资源，FE 重启复用本批快照。
 
+`query-lifecycle` 在独立批次启动角色。该套件在每个用例前检查进程没有分离工作，用例后核对累计计数及换进程记录。其他套件的失败写入可能仍持有清理责任，不能共用这些进程。
+
 `fixture_case_local_views` 声明该 case 在内置 `default_catalog` 中实际需要的 schema、视图名与操作。runner 在绑定 case 变量后只允许对应视图操作。普通视图支持创建、替换和删除。明确声明的 `create-materialized-view` 让原负例到达 FE 做产品准入。这些声明只授予对象级操作，原 schema 清理仍受 catalog 和 schema 归属检查约束。
 
 依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。runner 为该 suite 生成 `iceberg.catalog.type=hive_metastore` 和本次运行的 HMS warehouse 扩展。列举准入资源上界由默认 connector 组件测试保护。
 
-HMS 的 `iceberg-hms` suite 以封闭的 `hms-read-only-compatibility-v1` case 输入合同声明准备工作。runner 先做纯定义读取和 case 选择，由同一运行的 owner 在最终 SQL 绑定前准备真实表并冻结首个 append snapshot ID；只读发现入口不启动 producer，也不补造 snapshot ID。准备沿原 run 身份、namespace、storage 和截止时间执行，cloneable 的 SQL case 不携带清理权限。
+HMS 的 `iceberg-hms` suite 使用封闭的 `hms-read-only-compatibility-v1` 输入。按 [HMS 准备说明](fixtures/iceberg-hms/README.md) 在独立命名空间用 Spark 建表，向本次配置提供准备回执。runner 只读列举和选择不启动 Spark。实际绑定从回执取得首个 append snapshot ID、命名空间及数据位置。清理权限随原准备记录保管。
 
-固定 recipe 的 q1 核验 Spark 准备回执，q2 观察已预置的 `ice_hms`。q11 以 metadata 查询和独立行断言核验冻结 ID，q12 保留 numeric `VERSION AS OF` 和原三行期望。q40 仍使用同一 binding 的 catalog、namespace、warehouse 和 V1 源文件。现有资产包括 60 步和 40 个拒绝断言。q53 和 q54 核对已存在和缺失 schema 的 RESTRICT 只读拒绝，q55 比较变更前后的库存。q57 观察 MV，q58 列举库中的表，q59 核对 HMS 没有视图列举能力时的空结果。q60 由 Spark owner 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
+58 步配方的 q1 核验回执，q2 观察预置的 `ice_hms`。q11 核对首次快照，q12 用同一 ID 执行数字形式的 `VERSION AS OF` 并检查三行结果。q40 复用该 catalog、命名空间、warehouse 和 V1 源文件。q51、q52 核对已存在与缺失 schema 的 RESTRICT 只读拒绝，q53 比较操作前后库存。q55 查看 MV，q56 列表，q57 检查 VIEW 空结果。q58 由 Spark 清理。准备回执、实际 SQL 和输入的摘要保存在 `tests/sql/.runtime/hms-evidence/<namespace>/`。
 
 该 owner 在公共收尾中保管失败、取消和未使用的准备结果；清理首次派发前持久登记，同一次失败或 Unknown 不自动重派。远端 Spark settlement、原 host 进程组及 Server 的真实退出分别取证，未知状态保留原 intent，截止时间不续期。具体 fixture 操作见 [HMS fixture](fixtures/iceberg-hms/README.md)。
 
 `--list-suites` 列出注册套件，包括 explicit-only。`--list-declarations` 输出 schema 1，包含成员及其功能、自有输入、环境输入、重项依据和暂停原因。列举不启动集群。`--suite all` 按原生 manifest 排除 explicit-only 和 DISABLED，构成常规 SQL 集合。`--list-extensions` 列出 runner 指令。执行前提供选中套件所需配置与 fixture，隔离 REST 套件仍由 runner 启停私有 fixture。 [SQL 文法扩展](../../docs/adr/ADR-0241-sole-trino-sql-dialect-and-closed-syntax-extensions.md) · [fixture 操作](../../docker/iceberg-rest/README.md)
 
-一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务，要求 READY 或私有 MV 的成员在预检时给出准确拒绝。
+一次调用固定拓扑和对象存储。同一实际 fixture 变体和启动配置的成员共享一批，上一批角色、代理及 fixture 真正退出后才启动下一批。MinIO 普通 REST 使用私有 REST 和私有 MinIO。READY 批次在私有 REST 登记已核对的表并继续读原共享 MinIO。声明私有 MV 隔离的成员使用专用 REST。发布代理只替换引擎的 REST 端点，Spark 等同批 producer 沿用物理端点。OSS 的普通 REST 使用机器级服务。独占 MV 成员可使用 [OSS 独占项目](../../docker/iceberg-rest/README.md#阿里云-oss-开发机)，例如 `iceberg-ivm/iceberg_mv_demand_filter`。此时按独占配置绑定角色凭据和存储类型。要求 READY 数据集、静态 MinIO 凭据或发布 hook 的成员仍需相应输入。
 
-能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/development/tst-g2-validation-status.md)。
+`-- @tags=test-capability:mv-index-first-scan-hold` 仅用于本用例明确重启的 FE。runner 在该代启动前授权，首轮在读取目录名单前等待。把标签放在需要冷索引或独占前台故障的首、末步骤上，单步只标一次。该代最后一个标记步骤后释放，下一代须独立声明。自动发现和后台发布顺序由 System 场景验证。
+
+能力需求来自 merge/过滤后真正选中的有限步骤、已有指令与原生 capability tag；普通 SQL 仍使用同一主产物，内部断言不能因缺测试产物而跳过。feature 编入、profile、suite 名或旧环境不授予控制，裸测试 CALL 也没有自动权限。`test-capability:mv-document-observation` 只声明非破坏观察，不授予 wipe；未知 `test-capability:` 值明确拒绝。`mv_storage_contract_shared_document_revisions.sql` query 5/6 已就近声明此 tag，并保留原六个普通标签；两步只请求非破坏观察，SQL/expected/oracle 不变。G2 的完整 storage-contract 十个 case 已通过，验证范围与未运行项见 [G2 验证记录](../../docs/guides/zh/developer-guide/testing/history/tst-g2-validation-status.md)。
 
 每次 FE/BE launch/restart 在 spawn 前读真实产物自报，保存原双流、实际退出和角色映射；会话绑定实际 Process 与准确 statement/动作目标。自报的 profile 声明、binary cfg、package 局部事实及 null/unknown 分列，明确不作发布认证。缺授权、错误产物、原期限到期和实际资源/进程清理失败都保留原始失败，不能用未命中注入的正常结果代替通过。
 
@@ -99,6 +111,23 @@ CREATE TABLE ${case_db}.missing_name AS SELECT CAST(1 AS integer);
 两项必填，去掉参数周围空白后，分别精确比较本次实际 Trino 错误的 `errorName` 与 `errorType`。默认步骤包含一条可执行 SQL。多语句步骤必须给出第三个字段，形如 `@expect_trino_error=SYNTAX_ERROR,USER_ERROR,2`。一基序号须指向步骤末条可执行 SQL，前面的语句均须按序提交并成功完成。注释和引号内分号沿原词法 splitter 处理。空步骤、shell、同一步其他报错指令和未显式指定序号的多语句步骤均拒绝。该断言不进行外层重试或 transient commit 重试；成功、HTTP／transport／本地控制失败、额外错误和任一字段不符都失败，消息文本不能替代结构化错误。
 
 verify、record 与 conversion 共用同一判定和 `expected_error` oracle。执行调用返回本次所有 attempt／statement 的实际提交、完成、typed result 与失败；后续查询不改写前次事实。普通多语句 conversion 仍保留成功 suffix 与全部失败，基础设施失败停止普通后继；多个错误不能被首个匹配错误变成通过。解析与 HTTP 边界回归属于原 runner 常规 Rust 测试，复用其本地独占 peer 与退出 owner，不需额外 fixture。
+
+## 计划中的估算行
+
+结果文件保存整段计划时，runner 把 `Estimates` 和 `Reorder joins cost` 两种行里的字节数和成本换成占位符，保留行数和 `?`。这些数字随数据文件的列宽和计价节点数变化，与计划是否正确无关。
+
+```text
+Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: ?}
+```
+
+录制和比较都会替换本次输出，不会改动已有的结果文件。整行不符合格式时原样保留，比较因此失败。`@explain_contains` 和 `@result_contains` 检查替换前的文本，可以断言具体数字。
+
+```sql
+-- @exact_explain_estimates=true
+EXPLAIN SELECT k FROM ${case_db}.fixed_width;
+```
+
+`@exact_explain_estimates=true` 关闭替换，结果文件保存真实数字。只用于所有列都定长、并且固定了 `cost_estimation_worker_count` 的用例。目前由 `optimizer/cost_model_explain` 使用。
 
 ## Trino 更新计数断言
 
@@ -245,7 +274,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 ## 开发选择与逐 case 证据
 
-开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/guides/development/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
+开发入口按功能与自有输入选择。多个 `--feature <id>` 与 `--member sql-case:<suite>/<stem>` 可取并集，列举和执行使用同一选择。源文件与规范 golden 是成员输入，suite 配置和钩子是容器输入。删除仍由存活成员使用的 golden 会留下验证义务。显式重项、暂停、不稳定和已知失败各有独立语义。 [开发声明格式与入口](../../docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口) · [处置登记](../../tools/ci/baselines/dispositions.json)
 
 `--check-run-inputs` 使用执行选择和配置，只读校验可在启动前确认的 profile、拓扑、fixture、数据集和参考输入。实际运行只有一次原生调用，按所选成员的 profile 和 fixture 条件分批。各操作使用自身期限。旧的 `--suite/--only` 仍用于具名执行或直接诊断。
 
@@ -253,7 +282,7 @@ U 只在迁移账中标 `NOT_EXECUTED`，保留 authoring 的完整实际结果�
 
 case的`diagnostics`独立保存publication故障中原查询的错误、部分执行和保留状态，不进入`oracle.required/executed`。保留诊断不授予正确性断言或完整`R_old`输入资格；真实保留失败仍使原case失败，不能靠诊断字段伪造PASS。
 
-开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。正式准入与全量按 suite 归组。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
+开发结论要求固定选择中的全部活动成员在同一次完整侧调用中通过 verify 并实际收束。手动回归按 suite 归组，逐批核验计划成员、执行、退出与清理。`--scope full` 包含所有活动 SQL 成员，显式 System 仍有缺口，`--from` 只在新目录生成 SQL 报告。见[测试流程](../../docs/guides/zh/developer-guide/testing/workflow.md)。`--no-verify`、record/update、自定义 epsilon、关闭 oracle 或改变断言策略的结果保留为诊断。结束确认输入改变、失败、取消和清理违约分别保留。
 
 ## 受管进程与原始双流
 
@@ -271,9 +300,9 @@ cluster-harness 继续拥有 FE/BE 的应用生命周期、1FE+NBE 拓扑、read
 字符串列在全部非空行组都有完整字典编码证据时发布字典，证据不足时发布 view。普通变长
 二进制与聚合物化视图私有状态表的字符串沿各自的 view 声明发布。
 
-Iceberg reader 的首批行数、字节上限和列载体由原 Provider、Coordinator 和 Worker 的 Rust 测试验证。
+Iceberg reader 的首批行数、字节上限和列载体由原 Connector、Coordinator 和 Worker 的 Rust 测试验证。
 `NOVAROCKS_CONNECTOR_SCAN_FIRST_CHUNK` 仍记录每个已调度 split 实际发布首个非空 Chunk 的
-provider、plan node、split 序号与行数。需要检查不同 BE 各自产生 Chunk 的用例继续使用
+connector、plan node、split 序号与行数。需要检查不同 BE 各自产生 Chunk 的用例继续使用
 `@be_log_be_count_at_least`，由进程日志窗口保持独占。
 
 ## SSB/TPC 数据正确性

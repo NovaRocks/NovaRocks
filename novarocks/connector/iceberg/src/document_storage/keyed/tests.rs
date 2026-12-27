@@ -25,7 +25,7 @@ use novarocks_connector_api::connector::*;
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
     CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorErrorKind,
-    ConnectorProviderBinding, ConnectorTableIdentity, ConnectorTableObjectId,
+    ConnectorTableIdentity, ConnectorTableObjectId, LocalConnectorBinding,
 };
 use std::collections::{BTreeMap, HashMap};
 
@@ -98,9 +98,9 @@ fn with_snapshots(
     serde_json::from_value(json).unwrap()
 }
 fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
-    let binding = ConnectorProviderBinding::try_new(
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("valid static provider identity"),
+    let binding = LocalConnectorBinding::try_new(
+        novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("valid static connector identity"),
         "test",
         [1; 16],
         "test",
@@ -109,11 +109,11 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
     KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(
-            binding.binding_key().instance_id.clone(),
+            binding.binding_key().catalog_name.clone(),
             CatalogVersion::from_bytes([2; 32]),
         ),
         target: ConnectorTableIdentity {
-            instance_id: binding.binding_key().instance_id.clone(),
+            catalog_name: binding.binding_key().catalog_name.clone(),
             namespace: "ns".into(),
             table: "table".into(),
         },
@@ -121,9 +121,7 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
             .unwrap(),
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            ConnectorStopOwner::default().view(),
-            1024,
-            4096,
+            novarocks_resource_api::stop::StopSource::default().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -666,7 +664,7 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
         props.insert(root_key("novarocks.mv"), root.identity().to_hex());
         props
     };
-    let current = binding(5, mapping.identity());
+    let current = binding(6, mapping.identity());
     let id = current.identity();
     let mut dangling = graph(current.clone());
     dangling.insert(root_key("novarocks.mv"), GOLDEN_ID.into());
@@ -711,8 +709,8 @@ pub(crate) fn mv_write_guard_cases() -> Vec<(TableMetadata, Option<DocumentIdent
             Some(id),
         ),
         (metadata(dangling), None),
-        (metadata(graph(binding(5, interpretation.identity()))), None),
-        (metadata(graph(binding(6, mapping.identity()))), None),
+        (metadata(graph(binding(6, interpretation.identity()))), None),
+        (metadata(graph(binding(7, mapping.identity()))), None),
     ]
 }
 

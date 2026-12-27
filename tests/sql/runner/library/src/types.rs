@@ -29,16 +29,6 @@ pub struct QueryLifecycleFaultDirective {
     pub be_index: usize,
 }
 
-/// A runner-owned BE process fault released only after the coordinator reaches a
-/// stable lifecycle barrier. The phase trigger is deliberately separate from
-/// the BE action: the coordinator owns the phase marker while the harness owns
-/// process lifetime.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct KillBeAtLifecyclePhaseDirective {
-    pub be_index: usize,
-    pub phase: QueryLifecyclePhase,
-}
-
 /// A runner-owned BE process kill released once a runner-owned BE log shows a
 /// new matching line.
 ///
@@ -207,20 +197,6 @@ impl ImvStatelessLevel {
     }
 }
 
-/// One `novarocks_mv_resume_management` declaration, made the way an operator
-/// makes it.
-///
-/// The challenge and the isolated incarnation are only knowable at run time,
-/// from the status this process just issued, so a case cannot spell them out.
-/// The directive reads them back and then runs the real command; it invents
-/// nothing the operator would not have typed.
-#[derive(Debug, Clone)]
-pub struct MvResumeManagementDirective {
-    pub mv: String,
-    pub catalog: String,
-    pub database: String,
-}
-
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ImvStatelessDirective {
     pub mv: String,
@@ -317,7 +293,6 @@ pub struct QueryMeta {
     /// Declarative NovaRocks-only syntax label. It is consumed only by the
     /// extension-manifest listing path and never changes execution behavior.
     pub nova_extension: Option<String>,
-    pub query_stats_contract: Option<crate::query_stats_contract::QueryStatsContract>,
     pub statement_stats: Vec<crate::statement_stats_directive::StatementStatsDirective>,
     pub statement_detail: Vec<crate::statement_detail_directive::StatementDetailDirective>,
     pub result_contains: Vec<String>,
@@ -337,6 +312,9 @@ pub struct QueryMeta {
     pub explain_contains: Vec<String>,
     pub explain_not_contains: Vec<String>,
     pub normalize_explain_timing: bool,
+    /// Compare the sizes and costs of plan estimates instead of the
+    /// placeholders that stand for them by default.
+    pub exact_explain_estimates: bool,
     pub tags: Vec<String>,
     pub skip_result_check: bool,
     /// A teardown step, run even after an earlier step failed.
@@ -360,8 +338,6 @@ pub struct QueryMeta {
     /// Kill the original runner-owned coordinator after this statement completes,
     /// observe its exit, and launch its successor.
     pub kill_fe_after_step: bool,
-    /// One runner-owned, coordinator-only connector-cleanup fault token.
-    pub cleanup_fault: Option<String>,
     /// One bounded runner-owned fault for the next matching standard Iceberg
     /// REST publication request. The SQL case never names an operation id.
     pub publication_catalog_fault: Option<PublicationCatalogFaultDirective>,
@@ -378,10 +354,10 @@ pub struct QueryMeta {
     pub publication_catalog_concurrent_shell: Option<String>,
     /// Kill and restart FE after an MV lake publication is known committed but
     /// before the Accelerator projector can CAS its local projection.
-    pub kill_fe_after_mv_known_committed_before_projector_cas: bool,
-    /// Replace one BE process after its task-protocol `EstablishParticipation`
+    pub kill_fe_after_mv_known_committed: bool,
+    /// Replace one BE process after its task-protocol `NodeExecutionCreationHeader`
     /// has been applied.
-    pub restart_be_after_establish_participation_index: Option<usize>,
+    pub restart_be_after_node_execution_creation_header_index: Option<usize>,
     /// Execute KILL QUERY after a new matching line is observed in a runner-owned BE log.
     pub cancel_query_after_be_log_contains: Option<String>,
     /// Kill one BE after a new matching line is observed in a runner-owned BE
@@ -395,9 +371,6 @@ pub struct QueryMeta {
     /// the coordinator to die at, instead of a phase whose marker belongs to
     /// one protocol.
     pub kill_fe_after_be_log_contains: Option<String>,
-    /// Inject a second valid-but-different participant snapshot at FE ingress
-    /// before ACK, proving same-identity conflicts fail closed.
-    pub terminal_snapshot_conflict_be_index: Option<usize>,
     /// One RFO-8R2 owner-local lifecycle fault. The first field names the
     /// stable arm and the second scopes it to one runner-owned BE.
     pub query_lifecycle_fault: Option<QueryLifecycleFaultDirective>,
@@ -405,15 +378,11 @@ pub struct QueryMeta {
     /// legacy scalar remains for existing programmatic callers and for the
     /// primary BE-log token, while parsed SQL directives populate this list.
     pub query_lifecycle_faults: Vec<QueryLifecycleFaultDirective>,
-    /// Keep the selected ACK-drop input unconsumed until its exact live replay.
-    pub task_update_replay_barrier: Option<bool>,
+    /// Defer terminal status delivery until the selected RPC is retried.
+    pub hold_task_status_until_replay: Option<bool>,
     /// Typed outcome/source assertion for RFO-8R2 resilience cases. It is
     /// intentionally separate from `expect_error` and log assertions.
     pub query_lifecycle_structured_assertion: Option<QueryLifecycleStructuredAssertion>,
-    pub kill_query_at_lifecycle_phase: Option<QueryLifecyclePhase>,
-    /// Kill one BE only after FE has retained an immutable participant outcome
-    /// for the requested lifecycle phase.
-    pub kill_be_at_lifecycle_phase: Option<KillBeAtLifecyclePhaseDirective>,
     /// Before this step, resolve a REST-catalog table and write one real,
     /// deliberately unreferenced MinIO object below its data directory.
     pub iceberg_orphan_fixture: Option<String>,
@@ -434,15 +403,6 @@ pub struct QueryMeta {
     /// `Package`) — i.e. its lake-metadata is sufficient to reproduce
     /// current contents without relying on in-process incremental state.
     pub imv_stateless_rebuild: Option<ImvStatelessDirective>,
-    /// Test-only destructive Accelerator wipe followed immediately by a
-    /// runner-owned cold FE restart. This is intentionally distinct from the
-    /// in-process `full` stateless rebuild check.
-    pub imv_accelerator_wipe_restart: Option<ImvStatelessDirective>,
-    /// Retire a target's management barrier the way an operator does: read the
-    /// status this process issues, then declare the incarnation it names
-    /// isolated. It asserts the barrier was there, so a case cannot pass by
-    /// resuming a target nothing had closed.
-    pub mv_resume_management: Option<MvResumeManagementDirective>,
     /// Inspect the isolated REST target after publication and prove that every
     /// retained publication resolves B/D/L in current properties; count carried
     /// slot snapshots separately and reject document sidecar objects.
@@ -491,8 +451,6 @@ impl SqlErrorTier {
         }
     }
 }
-
-pub use novarocks_cluster_harness::QueryLifecyclePhase;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum PublicationCatalogAction {

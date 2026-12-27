@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 
 impl IcebergTypedBoundary {
     pub(super) fn prepare_row_mutation_current(
@@ -24,8 +24,8 @@ impl IcebergTypedBoundary {
         name: &SchemaTableName,
         source: &novarocks_connector_api::connector::ConnectorRowMutationCurrent,
     ) -> Result<IcebergPhysicalTable, ConnectorError> {
-        let owner = ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         if name.schema_name() != source.identity().namespace.as_ref()

@@ -153,12 +153,6 @@ impl CompiledRuntimeFilterKeys {
     ) {
         self.control.bind_runtime_memory(state);
     }
-    pub(crate) fn bind_mem_tracker(
-        &mut self,
-        tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
-    ) {
-        self.control.bind_mem_tracker(tracker);
-    }
 }
 impl RuntimeFilterKeyProvider for CompiledRuntimeFilterKeys {
     fn apply_snapshot(

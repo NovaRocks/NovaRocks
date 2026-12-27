@@ -32,33 +32,20 @@ use crate::typed_read::{
     IcebergSystemTableType, IcebergTableHandle, TableChangesColumnRole, change_op_column_handle,
 };
 use arrow::datatypes::{DataType, Field, FieldRef, TimeUnit};
-use novarocks_connector_api::connector::read_stack::{
-    ConnectorReadPublicSchema, ConnectorTableHandle, SchemaTableName,
-};
+use novarocks_connector_api::connector::read_stack::ConnectorReadPublicSchema;
 use novarocks_connector_types::{
     ConnectorCodecError, ConnectorCodecErrorKind, ConnectorError, ConnectorFieldPath,
 };
-use novarocks_connector_types::{ConnectorReadPublicFacts, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorReadPublicFacts, PureConnectorCompileError};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, ValueLogicalType,
 };
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 use std::{collections::BTreeMap, sync::Arc};
 
-type Failure = PureProviderCompileError<ConnectorCodecError>;
+type Failure = PureConnectorCompileError<ConnectorCodecError>;
 mod typed_compare;
 mod typed_source;
-
-fn sql_table_name(relation: &IcebergRuntimeRelation) -> Option<&SchemaTableName> {
-    match relation {
-        IcebergRuntimeRelation::Table(table) if !table.is_data_rewrite_read() => {
-            Some(table.schema_table_name())
-        }
-        IcebergRuntimeRelation::ChangeWindow(window) => Some(window.schema_table_name()),
-        IcebergRuntimeRelation::TableFunction(function) => Some(function.schema_table_name()),
-        _ => None,
-    }
-}
 
 /// Complete-input correspondence only. Public source properties/coverage and
 /// unsupported relation kinds are also checked by the enclosing source owner.
@@ -153,8 +140,8 @@ pub(super) fn validate_program_columns(
                         work,
                     )
                     .map_err(|cause| match cause {
-                        PureProviderCompileError::Control(cause) => Failure::Control(cause),
-                        PureProviderCompileError::Provider(cause) => source_error(cause),
+                        PureConnectorCompileError::Control(cause) => Failure::Control(cause),
+                        PureConnectorCompileError::Connector(cause) => source_error(cause),
                     })?;
                     if !crate::temporal::contains_temporal(&declaration.field_type) {
                         typed_compare::shape(field.data_type(), shape.data_type(), work)?;
@@ -212,14 +199,14 @@ pub(super) fn validate_program_columns(
 /// defaults and nested domains included. A metadata relation's fields come from
 /// its frozen system schema instead; see `system_public_read_schema`.
 ///
-/// The relation carries its exact provider-authored field-ID declarations;
+/// The relation carries its exact connector-authored field-ID declarations;
 /// generic Arrow annotations cannot establish a missing value domain.
 pub(crate) fn public_read_schema(
     relation: &IcebergRuntimeRelation,
     columns: &[&IcebergColumnHandle],
 
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<ConnectorError>> {
     typed_source::publish(relation, columns, creation)
 }
 
@@ -236,7 +223,7 @@ pub(crate) fn system_public_read_schema(
     schema: &Schema,
     specs: &[&crate::iceberg::spec::PartitionSpec],
     creation: &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
-) -> Result<ConnectorReadPublicSchema, PureProviderCompileError<ConnectorError>> {
+) -> Result<ConnectorReadPublicSchema, PureConnectorCompileError<ConnectorError>> {
     crate::typed_read::system_page_source::publish_read_schema(
         kind, columns, schema, specs, creation,
     )
@@ -388,8 +375,8 @@ fn check_system_column(
         kind, column, field, logical, work,
     )
     .map_err(|failure| match failure {
-        PureProviderCompileError::Control(cause) => Failure::Control(cause),
-        PureProviderCompileError::Provider(error) => source_error(error),
+        PureConnectorCompileError::Control(cause) => Failure::Control(cause),
+        PureConnectorCompileError::Connector(error) => source_error(error),
     })?;
     let expected = opaque_source(work, || IcebergColumnHandle::base_column(&mirrored))?;
     compare_handle(column, &expected, work)?;
@@ -723,37 +710,11 @@ fn compare_public(
         return typed_compare::source_facts(column, declaration, input_work, source, &path, work);
     }
     let value_declaration = opaque_source(work, || parse_type(column.type_json(), "type_json"))?;
-    let empty_nominals = Default::default();
-    let nominals = if crate::typed_read::schema_binding::mutation_partition::is_file_metadata(
-        column.base_field_id(),
-    ) {
-        &empty_nominals
-    } else {
-        typed_compare::nominal_declarations(relation).unwrap_or(&empty_nominals)
-    };
-    let value_id = column
-        .field_id_path()
-        .last()
-        .copied()
-        .unwrap_or(column.base_field_id());
-    if let (Some(table), Some(declaration)) = (sql_table_name(relation), declaration)
-        && let Some(field) = crate::schema_mapping::nominal_declaration::retired_largeint_field(
-            declaration,
-            nominals,
-            &mut || work.step(),
-        )?
-    {
-        return Err(source_error(
-            crate::schema_mapping::nominal_declaration::retired_largeint_error(table, field),
-        ));
-    }
     typed_compare::value(
         &value_declaration,
         actual.value_type(),
         actual.data_type(),
-        nominals.get(&value_id).map(|domain| domain.logical_type()),
         column.scalar_integer_domain(),
-        nominals,
         relation
             .read_projection()
             .for_column(column.base_field_id()),
@@ -790,20 +751,20 @@ fn opaque_source<T>(
     Ok(value)
 }
 fn source_error(error: ConnectorError) -> Failure {
-    Failure::Provider(ConnectorCodecError::from_domain(
+    Failure::Connector(ConnectorCodecError::from_domain(
         ConnectorFieldPath::root("read_columns"),
         error,
     ))
 }
 fn invalid(message: impl AsRef<str>) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("read_columns"),
         ConnectorCodecErrorKind::InconsistentFields,
         message,
     ))
 }
 fn unsupported(message: &'static str) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("read_columns"),
         ConnectorCodecErrorKind::Unsupported,
         message,
@@ -815,6 +776,8 @@ pub(crate) mod test_ingress;
 
 #[cfg(test)]
 mod tests {
+    mod carriers;
+
     use super::*;
     use crate::iceberg::spec::{PartitionSpec, PrimitiveType, StructType, Type};
     use crate::scalar_integer_domain::{ScalarIntegerDomain, ScalarIntegerDomains};
@@ -841,7 +804,7 @@ mod tests {
     }
     impl PureCompileControl for Control {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             assert!(units <= 256);
             let mut trace = self.trace.lock().unwrap();
             let index = trace.len();
@@ -968,7 +931,6 @@ mod tests {
                             &declaration,
                             field.is_nullable(),
                             None,
-                            None,
                             &mut creation,
                         )
                         .unwrap()
@@ -1026,7 +988,7 @@ mod tests {
         public: &ConnectorReadPublicFacts,
         control: &Control,
     ) -> Result<(), Failure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         validate_program_columns(relation, columns, public, &mut work)
     }
     fn rejected(
@@ -1036,7 +998,7 @@ mod tests {
     ) {
         assert!(matches!(
             run(relation, columns, public, &Control::default()),
-            Err(Failure::Provider(_))
+            Err(Failure::Connector(_))
         ));
     }
     #[test]
@@ -1068,7 +1030,7 @@ mod tests {
         ] {
             let control = Control::default();
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             assert_eq!(
                 typed_compare::declared_shape(&declaration, &actual, None, &mut work).is_ok(),
                 accepted
@@ -1302,262 +1264,6 @@ mod tests {
     }
 
     #[test]
-    fn exact_uuid_variant_and_legacy_declared_nominal_storage_are_distinct() {
-        let schema = schema(vec![
-            NestedField::required(1, "u", Type::Primitive(PrimitiveType::Uuid)),
-            NestedField::required(2, "v", Type::Variant(crate::iceberg::spec::VariantType)),
-            NestedField::required(3, "raw", Type::Primitive(PrimitiveType::Fixed(16))),
-            NestedField::required(4, "sketch", Type::Primitive(PrimitiveType::Binary)),
-            NestedField::required(5, "text", Type::Primitive(PrimitiveType::String)),
-        ]);
-        let arrow = annotated_read_schema(&schema).unwrap();
-        assert_eq!(
-            arrow.fields()[1]
-                .metadata()
-                .get("ARROW:extension:name")
-                .map(String::as_str),
-            Some("arrow.parquet.variant")
-        );
-        assert!(
-            !arrow.fields()[1]
-                .metadata()
-                .contains_key("ARROW:extension:metadata"),
-            "the actual SDK field author preserves absent extension metadata"
-        );
-        let columns = (1..=5)
-            .map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap())
-            .collect::<Vec<_>>();
-        let relation = IcebergRuntimeRelation::Table(table(&schema, BTreeMap::new()));
-        let unprojected = public(
-            arrow.fields().iter().cloned().collect(),
-            vec![
-                ValueLogicalType::Uuid,
-                ValueLogicalType::Variant,
-                ValueLogicalType::Physical,
-                ValueLogicalType::Physical,
-                ValueLogicalType::Physical,
-            ],
-        );
-        use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
-        use novarocks_scalar_types::ValueTypeStorageLifetime;
-        let storage = ValueTypeStorageLifetime::pure();
-        let mut request = |_| Ok(());
-        let mut observe = |_| Ok(());
-        let mut creation =
-            ConnectorReadSchemaCreation::new(storage.clone(), &mut request, &mut observe);
-        let (execution, source) = public_read_schema(
-            &relation,
-            &columns.iter().collect::<Vec<_>>(),
-            &mut creation,
-        )
-        .unwrap()
-        .into_typed_parts()
-        .unwrap();
-        assert_eq!(
-            execution.binding(2).unwrap().data_type(),
-            &DataType::BinaryView
-        );
-        assert_eq!(
-            execution.binding(3).unwrap().data_type(),
-            &DataType::BinaryView
-        );
-        assert_eq!(
-            execution.binding(4).unwrap().data_type(),
-            &DataType::Utf8View
-        );
-        assert_eq!(
-            source.shape().schema().field(2).data_type(),
-            &DataType::FixedSizeBinary(16)
-        );
-        let original = ConnectorReadPublicFacts::try_new_typed(
-            unprojected.source().clone(),
-            None,
-            execution,
-            source,
-            storage,
-        )
-        .unwrap();
-        assert_eq!(original.logical_types()[0], ValueLogicalType::Uuid);
-        assert_eq!(original.logical_types()[1], ValueLogicalType::Variant);
-        assert_eq!(original.logical_types()[2], ValueLogicalType::Physical);
-        run(&relation, &columns, &original, &Control::default()).unwrap();
-        rejected(&relation, &columns, &unprojected);
-        // Same physical shape and complete value declaration cannot repair a
-        // changed known source attribute. Empty is not the SDK's absent key.
-        let mut variant_attrs = arrow.fields()[1].metadata().clone();
-        variant_attrs.insert("ARROW:extension:metadata".to_string(), String::new());
-        let mut wrong_source = arrow.fields().iter().cloned().collect::<Vec<_>>();
-        wrong_source[1] = Arc::new(
-            arrow.fields()[1]
-                .as_ref()
-                .clone()
-                .with_metadata(variant_attrs),
-        );
-        rejected(
-            &relation,
-            &columns,
-            &public(wrong_source, original.logical_types().to_vec()),
-        );
-        let mut logical = original.logical_types().to_vec();
-        logical[2] = ValueLogicalType::LargeInt;
-        logical[3] = ValueLogicalType::Hll;
-        let authored = public(arrow.fields().iter().cloned().collect(), logical.clone());
-        rejected(&relation, &columns, &authored);
-        logical[3] = ValueLogicalType::Bitmap;
-        rejected(
-            &relation,
-            &columns,
-            &public(arrow.fields().iter().cloned().collect(), logical),
-        );
-        // Erasing the SDK's actual UUID label to Physical cannot pass merely
-        // because both values occupy exactly sixteen bytes.
-        let uuid_without_label = Arc::new(
-            arrow.fields()[0].as_ref().clone().with_metadata(
-                [(PARQUET_FIELD_ID_META_KEY.into(), "1".into())]
-                    .into_iter()
-                    .collect::<std::collections::HashMap<String, String>>(),
-            ),
-        );
-        rejected(
-            &relation,
-            &columns,
-            &public(
-                vec![
-                    uuid_without_label,
-                    Arc::clone(&arrow.fields()[1]),
-                    Arc::clone(&arrow.fields()[2]),
-                    Arc::clone(&arrow.fields()[3]),
-                    Arc::clone(&arrow.fields()[4]),
-                ],
-                vec![
-                    ValueLogicalType::Physical,
-                    ValueLogicalType::Variant,
-                    ValueLogicalType::Physical,
-                    ValueLogicalType::Physical,
-                    ValueLogicalType::Physical,
-                ],
-            ),
-        );
-        let mut logical = original.logical_types().to_vec();
-        logical[4] = ValueLogicalType::Json;
-        let mut json_in_place_of_text = arrow.fields().to_vec();
-        json_in_place_of_text[4] = Arc::new(
-            json_in_place_of_text[4]
-                .as_ref()
-                .clone()
-                .with_data_type(DataType::LargeBinary),
-        );
-        rejected(&relation, &columns, &public(json_in_place_of_text, logical));
-    }
-
-    #[test]
-    fn pinned_data_rewrites_preserve_fixed_and_nominal_storage_without_exposing_it_in_sql() {
-        use crate::iceberg::spec::StructType;
-        use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
-        use crate::typed_read::IcebergPinnedDataFileSet;
-        use novarocks_scalar_types::ValueKind;
-        let schema = schema(vec![NestedField::optional(
-            1,
-            "pair",
-            Type::Struct(StructType::new(vec![
-                Arc::new(NestedField::required(
-                    2,
-                    "legacy",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-                Arc::new(NestedField::optional(
-                    3,
-                    "raw",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-            ])),
-        )]);
-        let table = table(&schema, BTreeMap::new())
-            .with_nominal_declarations(BTreeMap::from([(2, NominalSourceDomain::LargeInt)]))
-            .unwrap();
-        // MV partition reads pin files too. Their SQL projection and the
-        // retirement rule are independent of that restriction.
-        let files = ["s3://warehouse/db/events/data/file.parquet"];
-        let mut wire = table.to_proto();
-        wire.pinned_data_files = Some(IcebergPinnedDataFileSet::try_new(files).unwrap().to_proto());
-        let query = IcebergRuntimeRelation::Table(IcebergTableHandle::from_proto(&wire).unwrap());
-        wire.pinned_data_files = Some(
-            IcebergPinnedDataFileSet::for_data_rewrite(files)
-                .unwrap()
-                .to_proto(),
-        );
-        let rewrite = IcebergRuntimeRelation::Table(IcebergTableHandle::from_proto(&wire).unwrap());
-        let pair = IcebergColumnHandle::base_column_of(&schema, 1).unwrap();
-        let legacy = pair.dereference(&[2]).unwrap();
-        let raw = pair.dereference(&[3]).unwrap();
-        let mut request = |_| Ok(());
-        let mut observe = |_| Ok(());
-        let storage = novarocks_scalar_types::ValueTypeStorageLifetime::pure();
-        let mut creation =
-            novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation::new(
-                storage.clone(),
-                &mut request,
-                &mut observe,
-            );
-        let mut publish = |relation: &IcebergRuntimeRelation, column: &IcebergColumnHandle| {
-            public_read_schema(relation, &[column], &mut creation)
-        };
-        let sql = IcebergRuntimeRelation::Table(table);
-        for relation in [&sql, &query] {
-            let projected = publish(relation, &raw).unwrap();
-            assert_eq!(
-                projected.schema().field(0).data_type(),
-                &DataType::BinaryView
-            );
-            for selected in [&legacy, &pair] {
-                let error = publish(relation, selected).unwrap_err();
-                let PureProviderCompileError::Provider(error) = error else {
-                    panic!("expected typed provider rejection");
-                };
-                assert_eq!(
-                    error.kind(),
-                    novarocks_connector_types::ConnectorErrorKind::Unsupported
-                );
-                assert!(error.message().contains("db.events field legacy (ID 2)"));
-            }
-        }
-
-        let (execution, source) = publish(&rewrite, &pair)
-            .unwrap()
-            .into_typed_parts()
-            .unwrap();
-        let value = execution.binding(0).unwrap();
-        let DataType::Struct(fields) = value.data_type() else {
-            panic!("expected the stored pair");
-        };
-        assert_eq!(fields[0].data_type(), &DataType::FixedSizeBinary(16));
-        assert_eq!(fields[1].data_type(), &DataType::FixedSizeBinary(16));
-        assert!(!fields[0].is_nullable());
-        assert!(fields[1].is_nullable());
-        assert!(value.nullable());
-        assert_eq!(
-            value.value_type().child_type_at(0).unwrap().kind(),
-            &ValueKind::Nominal(ValueLogicalType::LargeInt)
-        );
-        let exact = ConnectorReadPublicFacts::try_new_typed(
-            public(vec![], vec![]).source().clone(),
-            None,
-            execution,
-            source,
-            storage,
-        )
-        .unwrap();
-        run(
-            &rewrite,
-            std::slice::from_ref(&pair),
-            &exact,
-            &Control::default(),
-        )
-        .unwrap();
-        rejected(&query, &[pair], &exact);
-    }
-
-    #[test]
     fn metadata_target_uses_the_real_pure_rules_without_runtime_lineage_defaults() {
         let schema = schema(vec![NestedField::required(
             1,
@@ -1617,8 +1323,8 @@ mod tests {
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
-        let Failure::Provider(error) = error else {
-            panic!("expected the original provider Unsupported refusal");
+        let Failure::Connector(error) = error else {
+            panic!("expected the original connector Unsupported refusal");
         };
         assert_eq!(error.path(), &ConnectorFieldPath::root("read_columns"));
         let source = std::error::Error::source(&error)
@@ -1875,8 +1581,8 @@ mod tests {
         use novarocks_failure_types::{
             FailureClass, FailureFact, FailureProjection, FailureReason, SharedFailureCause, domain,
         };
-        let Failure::Provider(error) = error else {
-            panic!("expected the original provider Unsupported refusal");
+        let Failure::Connector(error) = error else {
+            panic!("expected the original connector Unsupported refusal");
         };
         assert_eq!(error.path(), &ConnectorFieldPath::root("read_columns"));
         let source = std::error::Error::source(&error)
@@ -2062,7 +1768,7 @@ mod tests {
                 .collect(),
         );
         let baseline = Control::default();
-        let Err(Failure::Provider(original)) = run(&relation, &[], &public, &baseline) else {
+        let Err(Failure::Connector(original)) = run(&relation, &[], &public, &baseline) else {
             panic!("ordinary field correspondence must reject");
         };
         assert_eq!(original.failure_fact().class(), FailureClass::Invariant);
@@ -2088,7 +1794,7 @@ mod tests {
                 trace: Mutex::default(),
                 stop: Some((trace.len(), cause)),
             };
-            let Err(Failure::Provider(actual)) = run(&relation, &[], &public, &control) else {
+            let Err(Failure::Connector(actual)) = run(&relation, &[], &public, &control) else {
                 panic!("late callback must not replace the original field error");
             };
             assert_eq!(actual, original);
@@ -2109,16 +1815,17 @@ mod tests {
         let raw = ledger.charge_raw(2).unwrap_err();
         let fact = raw.failure_fact();
         let original = ConnectorError::from_domain(ConnectorErrorKind::Internal, raw.clone())
-            .with_cleanup_context("original provider cleanup context");
+            .with_cleanup_context("original connector cleanup context");
         for cause in causes() {
             let control = Control {
                 trace: Mutex::default(),
                 stop: Some((2, cause)),
             };
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             let result = opaque_source(&mut work, || Err::<(), _>(original.clone()));
-            let Err(Failure::Provider(codec)) = work.finish_result(result, Failure::Control) else {
+            let Err(Failure::Connector(codec)) = work.finish_result(result, Failure::Control)
+            else {
                 panic!("original source error must remain first");
             };
             assert!(matches!(codec.kind(), ConnectorCodecErrorKind::Domain(_)));
@@ -2152,7 +1859,7 @@ mod tests {
                     stop: Some((at, cause.clone())),
                 };
                 let mut work =
-                    CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation)
+                    CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation)
                         .unwrap();
                 let called = Cell::new(false);
                 let result = opaque_source(&mut work, || {

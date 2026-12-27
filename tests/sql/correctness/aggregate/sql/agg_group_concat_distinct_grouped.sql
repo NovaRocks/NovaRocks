@@ -39,5 +39,5 @@ SELECT
     MOD(k, 2) AS g,
     LISTAGG(DISTINCT CAST(s AS VARCHAR), ',') WITHIN GROUP (ORDER BY CAST(s AS VARCHAR)) AS gc
 FROM ${case_db}.t_agg_group_concat_distinct_grouped
-GROUP BY g
+GROUP BY 1
 ORDER BY g;

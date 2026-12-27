@@ -26,6 +26,8 @@ use crate::optimizer::{
 use arrow::datatypes::DataType;
 
 fn compile(score_type: DataType, predicate: &str) -> SqlOptimizedOutput {
+    let installation = installation![Value];
+
     let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
     catalog.create_database("db").unwrap();
     let mut evidence = Vec::new();
@@ -89,8 +91,8 @@ fn compile(score_type: DataType, predicate: &str) -> SqlOptimizedOutput {
         },
         SqlPlanningEnvironment::Distributed,
         &snapshot,
-        crate::functions::builtin_sql_function_catalog(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installation.metadata(),
+        installation.clone(),
         None,
         crate::constant::test_constant_policy(),
         control.clone(),
@@ -98,10 +100,15 @@ fn compile(score_type: DataType, predicate: &str) -> SqlOptimizedOutput {
     .unwrap()
     .into_pending()
     .unwrap();
-    SqlCompiler::optimize(SqlOptimizeRequest::new(analyzed, &statistics, control))
-        .unwrap()
-        .into_optimized_output()
-        .unwrap()
+    SqlCompiler::optimize(SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        OptimizerWorkerCount::UNKNOWN,
+        control,
+    ))
+    .unwrap()
+    .into_optimized_output()
+    .unwrap()
 }
 const ORIGINAL: &str = "(l.score=r.score AND l.score BETWEEN 10 AND 20) OR (l.score=r.score AND l.score BETWEEN 30 AND 40)";
 

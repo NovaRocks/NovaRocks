@@ -17,12 +17,14 @@
 
 //! Inputs and their derived overrides share one session owner.
 use super::*;
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 
 #[derive(Clone, Debug, Default)]
 pub struct SessionPropertyInputs {
     system: BTreeMap<String, ValidatedSessionProperty>,
     catalogs: BTreeMap<String, BTreeMap<String, ValidatedSessionProperty>>,
+    // Set only on the local state returned by a successful WITH SESSION batch.
+    pub(super) statement_priority: bool,
 }
 #[derive(Clone, Debug, PartialEq)]
 pub struct SessionPropertyMetadata {
@@ -44,6 +46,48 @@ pub struct VisibleSessionProperty<'a> {
 }
 
 impl SessionPropertyInputs {
+    pub async fn check_access(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+    ) -> novarocks_access_control::AccessResult {
+        for value in self
+            .system
+            .values()
+            .chain(self.catalogs.values().flat_map(|values| values.values()))
+        {
+            value.check_access(access).await?;
+        }
+        Ok(())
+    }
+
+    /// Only the assignments validated in this WITH SESSION phase require
+    /// decisions. Already checked header properties are inherited unchanged.
+    pub async fn check_query_properties<'a>(
+        &self,
+        access: &novarocks_access_control::StatementAccess,
+        properties: impl Iterator<Item = &'a novarocks_sql_parser::ast::SessionProperty>,
+    ) -> Result<(), QueryServiceError> {
+        for property in properties {
+            let parts = super::sql_entry::sql_parts(&property.name);
+            let value = match parts.as_slice() {
+                [name] => self.system.get(name),
+                [catalog, name] => self
+                    .catalogs
+                    .get(catalog)
+                    .and_then(|values| values.get(name)),
+                _ => None,
+            }
+            .ok_or_else(|| {
+                QueryServiceError::new(
+                    crate::session_error::QueryServiceErrorKind::Internal,
+                    "Validated session assignment was not staged",
+                )
+            })?;
+            value.check_access(access).await?;
+        }
+        Ok(())
+    }
+
     /// This mutates only the owner's prepared inputs. The application commits
     /// the whole staged state once, after CPU exit and cancellation checks.
     pub fn insert(&mut self, mut value: ValidatedSessionProperty) {
@@ -53,6 +97,9 @@ impl SessionPropertyInputs {
         drop(value.constant_source.take());
         match &value.scope {
             SessionPropertyScope::System => {
+                if value.name() == QUERY_PRIORITY {
+                    self.statement_priority = false;
+                }
                 self.system.insert(value.name().to_owned(), value);
             }
             SessionPropertyScope::Catalog { catalog, .. } => {
@@ -111,6 +158,23 @@ impl SessionPropertyInputs {
     pub fn read_override(&self, name: &str) -> Option<&SessionPropertyValue> {
         self.system.get(name).map(ValidatedSessionProperty::value)
     }
+
+    /// An explicit assignment retains its origin even if the value is unchanged.
+    pub fn query_priority(&self) -> Result<QueryPriority, SessionPropertyError> {
+        match self.read_override(QUERY_PRIORITY) {
+            None => Ok(QueryPriority::DEFAULT),
+            Some(SessionPropertyValue::Integer(value)) => Ok(QueryPriority {
+                value: *value,
+                origin: if self.statement_priority {
+                    PriorityOrigin::Statement
+                } else {
+                    PriorityOrigin::Session
+                },
+            }),
+            Some(_) => Err(SessionPropertyError::ProjectionInvariant),
+        }
+    }
+
     pub fn read_catalog_override(
         &self,
         metadata: &CatalogPropertyMetadata,
@@ -127,13 +191,13 @@ impl SessionPropertyInputs {
         }
     }
     /// Borrow an admitted override using the key of an already selected
-    /// Provider binding. A same-name replacement cannot inherit the value.
+    /// Connector binding. A same-name replacement cannot inherit the value.
     pub fn read_catalog_override_for_binding(
         &self,
-        binding: &ConnectorProviderBindingKey,
+        binding: &LocalConnectorBindingKey,
         property: &str,
     ) -> Option<&SessionPropertyValue> {
-        let value = self.catalogs.get(binding.instance_id())?.get(property)?;
+        let value = self.catalogs.get(binding.catalog_name())?.get(property)?;
         match &value.scope {
             SessionPropertyScope::Catalog {
                 identity: Some(identity),
@@ -154,10 +218,10 @@ impl SessionPropertyInputs {
 
     pub fn connector_catalog_overrides_for_binding(
         &self,
-        binding: &ConnectorProviderBindingKey,
+        binding: &LocalConnectorBindingKey,
         runtime: novarocks_connector_types::ConnectorControlRuntimeId,
     ) -> novarocks_connector_api::connector::read_stack::ConnectorCatalogSession {
-        self.project_connector_overrides(binding.instance_id(), |identity| {
+        self.project_connector_overrides(binding.catalog_name(), |identity| {
             &identity.binding_key == binding && identity.control_runtime_id == runtime
         })
     }

@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Inline document vocabulary. Applications own payloads; providers own storage.
+//! Inline document vocabulary. Applications own payloads; connectors own storage.
 
 use super::document::invalid;
 use crate::connector::{
-    ConnectorCommittedVersion, ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey,
-    ConnectorTableIdentity, ConnectorTableObjectId, DdlPropertyChange,
+    ConnectorCommittedVersion, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
+    ConnectorTableObjectId, DdlPropertyChange, LocalConnectorBindingKey,
 };
 use bytes::Bytes;
 use novarocks_connector_types::ConnectorDocumentFormat;
@@ -325,11 +325,11 @@ impl KeyedPublication {
     }
 }
 
-/// Provider-owned representation of one full load. The payload must retain the
+/// Connector-owned representation of one full load. The payload must retain the
 /// exact loaded metadata; expiry must not reload or substitute a newer base.
 #[derive(Clone, Eq, PartialEq)]
 pub struct FullObservationToken {
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     table: ConnectorTableIdentity,
     object_id: ConnectorTableObjectId,
     metadata_version: ConnectorCommittedVersion,
@@ -346,7 +346,7 @@ impl std::fmt::Debug for FullObservationToken {
 }
 impl FullObservationToken {
     pub fn try_new(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         table: ConnectorTableIdentity,
         object_id: ConnectorTableObjectId,
         metadata_version: ConnectorCommittedVersion,
@@ -354,7 +354,7 @@ impl FullObservationToken {
     ) -> Result<Self, ConnectorError> {
         super::observation::validate_table(&table)?;
         metadata_version.validate()?;
-        if table.instance_id != owner.instance_id || payload.is_empty() {
+        if table.catalog_name != owner.catalog_name || payload.is_empty() {
             return Err(invalid(
                 "full document observation owner or payload is invalid",
             ));
@@ -379,7 +379,7 @@ impl FullObservationToken {
         }
         Ok(())
     }
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub fn table(&self) -> &ConnectorTableIdentity {
@@ -418,13 +418,13 @@ pub struct KeyedDocumentRoot {
 }
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct KeyedDocumentView {
-    pub owner: ConnectorProviderBindingKey,
+    pub owner: LocalConnectorBindingKey,
     pub table: ConnectorTableIdentity,
     pub object_id: ConnectorTableObjectId,
     pub metadata_version: ConnectorCommittedVersion,
     pub current_snapshot: Option<i64>,
     pub current_snapshot_file_totals: SnapshotFileTotals,
-    /// Provider proof that the object has no data publication in its history.
+    /// Connector proof that the object has no data publication in its history.
     /// An empty current snapshot alone cannot establish this fact.
     pub before_first_data_publication: bool,
     pub slots: BTreeMap<ConnectorSlotName, ConnectorObservedSlot>,
@@ -441,11 +441,85 @@ pub struct KeyedSnapshotObservation {
     pub refresh_state: Result<Option<super::ConnectorMvRefreshState>, ConnectorError>,
     pub refresh_state_digest: Option<[u8; 32]>,
     pub records: Vec<ConnectorSnapshotRecord>,
-    /// Immutable provider witness on a combined slot and table-property snapshot.
+    /// Immutable connector witness on a combined slot and table-property snapshot.
     pub slot_storage_effect_digest: Option<[u8; 32]>,
     pub full_refresh_stage_witness: Option<String>,
     pub managed_repartition_effect: Option<String>,
 }
+fn check_publication_pair(standard: bool, private: bool) -> Result<(), ConnectorError> {
+    if standard == private {
+        return Ok(());
+    }
+    Err(invalid(if standard {
+        "MV refresh-state has no matching private publication record"
+    } else {
+        "MV private publication record has no matching refresh-state"
+    }))
+}
+
+pub struct MvPublicationRecords<'a> {
+    pub publication: Option<&'a ConnectorSnapshotRecord>,
+    pub reset: Option<DocumentIdentity>,
+}
+
+/// Only the native publication pair and the empty reset boundary participate
+/// in this lookup. Other records retain their own owners and semantics.
+pub fn mv_publication_records(
+    snapshot: Option<i64>,
+    snapshot_records: &[ConnectorSnapshotRecord],
+    has_standard: bool,
+) -> Result<MvPublicationRecords<'_>, ConnectorError> {
+    let mut publication = None;
+    let mut reset = None;
+    for record in snapshot_records {
+        if record.owner != super::MV_RESULT_DOCUMENT_OWNER {
+            continue;
+        }
+        let slot = match record.name.as_str() {
+            "publication" => &mut publication,
+            super::MV_STORAGE_RESET_RECORD_NAME => &mut reset,
+            _ => continue,
+        };
+        if slot.replace(record).is_some() {
+            return Err(invalid("duplicate MV record on one snapshot"));
+        }
+    }
+    check_publication_pair(has_standard, publication.is_some())?;
+    if (publication.is_some() || reset.is_some()) && snapshot.is_none() {
+        return Err(invalid("MV publication or reset has no carrier snapshot"));
+    }
+    let reset = if let Some(record) = reset {
+        if publication.is_some() {
+            return Err(invalid("MV reset snapshot carries an active publication"));
+        }
+        if !record.payload.is_empty() || record.binding.is_none() {
+            return Err(invalid(
+                "MV storage reset requires a binding and an empty payload",
+            ));
+        }
+        record.binding
+    } else {
+        None
+    };
+    Ok(MvPublicationRecords { publication, reset })
+}
+
+impl KeyedSnapshotObservation {
+    /// Both a lazy read and a complete retention walk stop at the first
+    /// content change, reset, publication, or record requiring validation.
+    pub fn continues_mv_history(&self) -> bool {
+        self.operation == super::ConnectorSnapshotOperation::Replace
+            && matches!(self.refresh_state, Ok(None))
+            && !self.records.iter().any(|record| {
+                record.owner == super::MV_RESULT_DOCUMENT_OWNER
+                    && matches!(
+                        record.name.as_str(),
+                        "publication" | super::MV_STORAGE_RESET_RECORD_NAME
+                    )
+            })
+    }
+}
+
 pub struct KeyedMvPublicationObservation {
     pub view: KeyedDocumentView,
     pub snapshot_path: Vec<KeyedSnapshotObservation>,
@@ -543,9 +617,19 @@ pub struct ConnectorMvVersionCarry {
     pub refresh_state: super::ConnectorMvRefreshState,
 }
 
+/// A single new binding for the unpublished result table of this CREATE.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct KeyedMvCreateBinding {
+    pub target: crate::connector::ConnectorPreparedCreateDocumentTarget,
+    pub create_operation: crate::connector::ConnectorMutationOperationId,
+    pub initial: ConnectorDocumentVersion,
+    pub bound: ConnectorDocumentVersion,
+}
+
 /// The exact admission remains attached to every catalog mutation.
 #[derive(Clone, Debug, PartialEq)]
 pub enum KeyedMutation {
+    BindMvCreate(Box<KeyedMvCreateBinding>),
     SlotChange(KeyedSlotChange),
     /// A single admitted slot change and evaluated user property update.
     SlotChangeWithTableProperties {
@@ -578,7 +662,7 @@ impl KeyedMutationIntent {
 
     pub fn validate_for(
         &self,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         operation_id: crate::connector::ConnectorMutationOperationId,
     ) -> Result<(), ConnectorError> {
         self.admission.validate()?;
@@ -592,6 +676,32 @@ impl KeyedMutationIntent {
             ));
         }
         match &self.mutation {
+            KeyedMutation::BindMvCreate(binding) => {
+                let target = &binding.target;
+                if target.operation_id() != binding.create_operation
+                    || binding.create_operation == operation_id
+                    || binding.initial.name() != "binding"
+                    || binding.initial.format().name() != "binding"
+                    || binding.initial.format().owner() != super::MV_RESULT_DOCUMENT_OWNER
+                    || target.owner() != owner
+                    || target.catalog_handle() != self.admission.catalog_handle()
+                    || target.target() != self.admission.target()
+                    || Some(target.object_id()) != self.admission.expected_object_id()
+                    || self.expected_snapshot.is_some()
+                    || self.expected_metadata.snapshot_id().is_some()
+                    || binding.initial.owner() != super::MV_RESULT_DOCUMENT_OWNER
+                    || binding.initial.owner() != binding.bound.owner()
+                    || binding.initial.name() != binding.bound.name()
+                    || binding.initial.format() != binding.bound.format()
+                    || binding.initial.references() != binding.bound.references()
+                    || binding.initial.identity() == binding.bound.identity()
+                {
+                    return Err(invalid(
+                        "MV creation binding differs from its original storage or documents",
+                    ));
+                }
+                Ok(())
+            }
             KeyedMutation::SlotChange(change) => change.validate(),
             KeyedMutation::SlotChangeWithTableProperties { change, properties } => {
                 change.validate()?;
@@ -766,7 +876,7 @@ impl KeyedPublicationIntent {
 
 #[derive(Clone)]
 pub struct KeyedDocumentObservationRequest {
-    pub owner: ConnectorProviderBindingKey,
+    pub owner: LocalConnectorBindingKey,
     pub catalog_handle: crate::connector::CatalogHandle,
     pub target: ConnectorTableIdentity,
     pub object_id: ConnectorTableObjectId,
@@ -781,7 +891,7 @@ impl KeyedDocumentObservationRequest {
 /// Observe the current named object's documents and declared table properties
 /// from one metadata version. This request carries no management authority.
 pub struct KeyedDocumentDefinitionRequest {
-    pub owner: ConnectorProviderBindingKey,
+    pub owner: LocalConnectorBindingKey,
     pub catalog_handle: crate::connector::CatalogHandle,
     pub target: ConnectorTableIdentity,
     pub context: crate::connector::ConnectorRequestContext,
@@ -799,13 +909,13 @@ pub struct KeyedDocumentDefinition {
 }
 
 fn validate_keyed_observation(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     catalog_handle: &crate::connector::CatalogHandle,
     target: &ConnectorTableIdentity,
 ) -> Result<(), ConnectorError> {
     super::observation::validate_table(target)?;
-    if owner.instance_id != target.instance_id
-        || catalog_handle.catalog_name() != &owner.instance_id
+    if owner.catalog_name != target.catalog_name
+        || catalog_handle.catalog_name() != &owner.catalog_name
     {
         return Err(invalid(
             "keyed observation does not match its catalog owner",

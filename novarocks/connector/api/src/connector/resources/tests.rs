@@ -156,3 +156,62 @@ fn split_output_retains_the_source_and_settles_new_storage_independently() {
     );
     assert_eq!(retained.load(Ordering::Acquire), 0);
 }
+
+#[test]
+fn required_reserve_restores_the_original_refusal_only_in_its_own_scope() {
+    use allocator_api2::alloc::{AllocError, Allocator};
+    struct Refuse;
+    impl ConnectorResourceLedger for Refuse {
+        fn checkpoint(&self) -> Result<ConnectorResourceCheckpoint, ConnectorError> {
+            unreachable!()
+        }
+        fn try_reserve(
+            &self,
+            _: ConnectorResourceClass,
+            _: u64,
+        ) -> Result<Box<dyn ConnectorReservationBackend>, ConnectorError> {
+            unreachable!()
+        }
+        fn allocate_required(
+            &self,
+            layout: Layout,
+            _: &mut dyn FnMut() -> bool,
+        ) -> Result<(), ConnectorError> {
+            Err(ConnectorError::new(
+                ConnectorErrorKind::Interrupted,
+                format!("refused {}", layout.size()),
+            ))
+        }
+    }
+    let allocator = ConnectorAllocator::new(ConnectorExecutionResources::from_admitted_ledger(
+        Arc::new(Refuse),
+    ));
+    let fallback = |_: AllocError| {
+        ConnectorError::new(ConnectorErrorKind::ResourceExhausted, "layout overflow")
+    };
+    std::thread::scope(|threads| {
+        for size in [64, 512, 1024] {
+            let a = allocator.clone();
+            threads.spawn(move || {
+                for n in [size, size + 1] {
+                    let error = a
+                        .reserve(
+                            || {
+                                let result = a.allocate(Layout::from_size_align(n, 8).unwrap());
+                                a.reserve(|| Ok(()), fallback).unwrap();
+                                result.map(drop)
+                            },
+                            fallback,
+                        )
+                        .unwrap_err();
+                    assert_eq!(error.kind(), ConnectorErrorKind::Interrupted);
+                    assert!(error.to_string().contains(&format!("refused {n}")));
+                    assert_eq!(
+                        a.reserve(|| Err(AllocError), fallback).unwrap_err().kind(),
+                        ConnectorErrorKind::ResourceExhausted
+                    );
+                }
+            });
+        }
+    });
+}

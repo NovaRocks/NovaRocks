@@ -22,14 +22,9 @@
 CREATE SCHEMA IF NOT EXISTS ice_rest.${case_db};
 
 -- query 2
--- @result_contains=IRU9_EMPTY_INT_OK
-shell: set -eu
-receipt_parent="${XDG_STATE_HOME:-$HOME/.local/state}/novarocks/experiments/iceberg-variant"
-mkdir -p "$receipt_parent"
-receipt_dir="$(mktemp -d "$receipt_parent/$(date -u +%Y%m%dT%H%M%SZ)-XXXXXX")"
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-variant/run.sh" --mode empty-int --namespace ${case_db} --table t_v3_variant --output "$receipt_dir" >"$receipt_dir/run.log"
-cat "$receipt_dir/run.log" >&2
-grep -E '^IRU9_(EMPTY_INT_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
+-- @result_contains=ICEBERG_TABLE_CHANGED
+-- NovaRocks does not create Variant columns. The table has no snapshot.
+shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' 't_v3_variant' create id int v variant --property format-version=3
 
 -- query 3
 -- @expect_error_tier=drift

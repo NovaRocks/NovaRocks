@@ -10,8 +10,10 @@ date: 2026-11-27
 provenance:
   - "discussion: 2026-11-27, allocation observation at actual query execution boundaries"
 code-anchors:
-  - "novarocks/worker/src/control_runtime/participation_host/work_issuer.rs (InstanceWorkIssuer, QueryMemoryRetirementObligation)"
-  - "novarocks/worker/src/control_runtime/participation_host/teardown.rs (try_detach_execution)"
+  - "novarocks/execution/worker/src/query_resources.rs (QueryResources::prepare_task_memory)"
+  - "novarocks/execution/kernel/src/runtime/task/resources.rs (LocalTaskResources::retire)"
+  - "novarocks/worker/src/coordination/shared.rs (Shared::release)"
+  - "novarocks/execution/worker/src/worker_task_execution/node_execution_host.rs (WorkerNodeExecutionHost::tear_down)"
   - "novarocks/execution/src/runtime/query_memory.rs (QueryMemoryBinding)"
   - "novarocks/native-adapter/src/native_server.rs (TransportExecutor)"
 ---

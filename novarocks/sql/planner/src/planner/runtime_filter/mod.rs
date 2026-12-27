@@ -15,28 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Runtime-filter vocabulary retained by SQL's physical planner.
-//!
-//! Production uses the null-semantics and ordering declarations in `contract`.
-//! The richer graph, activation, and progress models are available only to
-//! unit tests.
+//! Null and ordering semantics that SQL states on its runtime-filter intents.
 
-#[cfg(test)]
-pub(crate) mod activation;
-#[cfg(test)]
-pub(crate) mod comparator;
 pub(crate) mod contract;
-#[cfg(test)]
-pub(crate) mod coverage;
-#[cfg(test)]
-pub(crate) mod graph;
-#[cfg(test)]
-pub(crate) mod policy;
-#[cfg(test)]
-pub(crate) mod progress;
-#[cfg(test)]
-pub(crate) mod sealed;
-#[cfg(test)]
-pub(crate) mod validation;
-#[cfg(test)]
-pub(crate) mod wait_graph;

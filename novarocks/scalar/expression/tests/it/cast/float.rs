@@ -33,6 +33,7 @@ fn nonnullable_double_cast_preserves_failure_and_try_returns_null() {
     ] {
         for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(DataType::Float64, false),
                 FunctionValueType::new(target.clone(), mode == TrinoCastMode::Try),
                 Source::Column,
@@ -92,6 +93,7 @@ fn nonnullable_double_cast_preserves_failure_and_try_returns_null() {
 #[test]
 fn float_cast_runtime_every_original_callback_cause_latches_without_retry_including_error_rows() {
     let program = compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Float64, true),
         FunctionValueType::new(DataType::Int8, true),
         Source::Column,

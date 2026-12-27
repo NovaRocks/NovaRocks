@@ -84,9 +84,6 @@ fn normalized_results(step: &SqlStep, actual: &[StatementResult]) -> Result<Vec<
     // transformation. Normalization never supplies a type or changes a shape.
     blocks_from_results(actual)?;
     let mut normalized = actual.to_vec();
-    if !step.meta.normalize_explain_timing {
-        return Ok(normalized);
-    }
     for result in &mut normalized {
         let text_rows = result
             .rows
@@ -100,7 +97,7 @@ fn normalized_results(step: &SqlStep, actual: &[StatementResult]) -> Result<Vec<
                     .collect::<Vec<_>>()
             })
             .collect::<Vec<_>>();
-        let text_rows = crate::results::normalize_explain_timing_rows(&text_rows);
+        let text_rows = crate::results::normalize_explain_output_rows(step, &text_rows);
         for (row, text_row) in result.rows.iter_mut().zip(text_rows) {
             for (value, normalized) in row.iter_mut().zip(text_row) {
                 if let TrinoValue::Text(text) = value {

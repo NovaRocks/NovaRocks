@@ -244,6 +244,52 @@ impl<A: Allocator + Clone + 'static> ValueBuilder<A> {
     pub fn len(&self) -> usize {
         self.rows
     }
+    /// Borrow a committed view row. The loan ends before any subsequent
+    /// append or rollback and never exposes uncommitted row storage.
+    pub fn view_value(&self, row: usize) -> Result<Option<&[u8]>, ValueError> {
+        if !self.layout.is_view() {
+            return Err(ValueError::Invariant(ValueViolation::Layout));
+        }
+        let raw = self
+            .views
+            .get(row)
+            .ok_or(ValueError::Invariant(ValueViolation::Bounds))?;
+        if self.validity[row / 8] & (1 << (row % 8)) == 0 {
+            return Ok(None);
+        }
+        arrow_raw::view_value(raw, |index| {
+            self.regions.get(index).map(|region| match region {
+                Region::Owned(bytes) => bytes.as_slice(),
+                Region::Shared(buffer) => buffer.as_slice(),
+            })
+        })
+        .map(Some)
+    }
+
+    /// Copy a private view for a concurrent immutable reader. A refused
+    /// snapshot leaves every committed row in the original builder intact.
+    pub fn copy_view_observed<E>(
+        &self,
+        growth: &mut Growth<'_, E>,
+        work: &mut Work<'_, E>,
+    ) -> Result<ValueBuilder, WriteFailure<E>> {
+        if !self.layout.is_view() {
+            return Err(ValueError::Invariant(ValueViolation::Layout).into());
+        }
+        let mut copy = ValueBuilder::new(self.layout);
+        for row in 0..self.len() {
+            if let Some(value) = self.view_value(row)? {
+                let mut writer = copy.begin_row();
+                // The source and destination share the same admitted layout.
+                writer.write_admitted(value, growth, work)?;
+                writer.commit(growth, work)?;
+            } else {
+                copy.append_null(growth, work)?;
+            }
+        }
+        Ok(copy)
+    }
+
     pub fn is_empty(&self) -> bool {
         self.rows == 0
     }

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::ListingAccess;
 use super::construction::RowStage;
 
 #[path = "metadata_provider.rs"]
@@ -23,7 +24,6 @@ use super::source::{StatementSystemTableSource, SystemValueRef};
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ConnectorOperationControl;
 use novarocks_connector_types::ConnectorErrorKind;
-use novarocks_mv::freshness::mv_publication_freshness;
 use novarocks_query::system_tables::{
     SystemTableError, SystemTableProvider, SystemTableRegistry, SystemTableRequest,
     SystemTableSnapshot,
@@ -71,9 +71,9 @@ pub(crate) fn materialized_view_states_registration()
     }
 }
 fn manageability_parts(
-    manageability: &novarocks_mv::readiness::MvListedManageability,
+    manageability: &novarocks_mv::management::MvListedManageability,
 ) -> (&'static str, Option<&str>) {
-    use novarocks_mv::readiness::MvListedManageability as R;
+    use novarocks_mv::management::MvListedManageability as R;
     match manageability {
         R::ReadOnly(reason) => ("READ_ONLY", Some(reason)),
         R::Unavailable(reason) => ("UNAVAILABLE", Some(reason)),
@@ -105,17 +105,22 @@ pub(super) struct Batches<'a> {
     provider: &'a CoordinatorSystemTableProvider,
     request: &'a SystemTableRequest<'a>,
     rows: usize,
+    access: novarocks_access_control::StatementAccess,
 }
 impl<'a> Batches<'a> {
     fn new(
         provider: &'a CoordinatorSystemTableProvider,
         request: &'a SystemTableRequest<'a>,
-    ) -> Self {
-        Self {
+    ) -> Result<Self, SystemTableError> {
+        Ok(Self {
+            access: provider.source.access()?,
             provider,
             request,
             rows: 0,
-        }
+        })
+    }
+    fn listing(&self) -> ListingAccess<'_> {
+        ListingAccess::new(&self.access, self.request.context)
     }
     async fn push<const N: usize>(
         &mut self,
@@ -173,7 +178,7 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
             .check_active()?;
         self.source
             .begin_snapshot(Arc::clone(&request.declaration), &request.required_columns)?;
-        let mut batches = Batches::new(self, request);
+        let mut batches = Batches::new(self, request)?;
         if request.key_constraint.is_none() {
             return batches.finish().await;
         }
@@ -200,24 +205,14 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                         continue;
                     }
                     let freshness = if request.requires(6) {
-                        if let Some(freshness) = facts.qualified_freshness {
-                            Some(freshness)
-                        } else if facts.unavailable {
+                        if facts.unavailable {
                             Some("UNKNOWN")
                         } else {
-                            let observed = self
-                                .source
-                                .current_sources(&facts.occurrences, request.context)
-                                .await?;
-                            Some(
-                                mv_publication_freshness(
-                                    facts.publication.as_deref(),
-                                    &facts.occurrences,
-                                    &observed,
+                            Some(facts.qualified_freshness.ok_or_else(|| {
+                                SystemTableError::Internal(
+                                    "MV inventory omitted requested freshness".into(),
                                 )
-                                .map_err(|error| SystemTableError::Internal(error.to_string()))?
-                                .as_str(),
-                            )
+                            })?)
                         }
                     } else {
                         None
@@ -320,10 +315,10 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                     let (manageability, reason) = manageability_parts(&state.manageability);
                     let reason = reason.or_else(|| {
                         use novarocks_mv::persistence::keyed_documents::MvCurrentDataEligibility as E;
-                        projection.data_eligibility().and_then(|state| match state {
+                        match projection.data_eligibility() {
                             E::Servable | E::NeverPublished => None,
                             state => Some(state.as_str()),
-                        })
+                        }
                     });
                     let mut bases = Vec::new();
                     if request.requires(7) {
@@ -367,33 +362,31 @@ impl SystemTableProvider for CoordinatorSystemTableProvider {
                                 .as_deref()
                                 .map_or(SystemValueRef::Null, SystemValueRef::Utf8List),
                             facts.target_uuid.as_deref().into(),
-                            projection
-                                .data_eligibility()
-                                .map(|value| value.as_str())
-                                .into(),
+                            Some(projection.data_eligibility().as_str()).into(),
                         ])
                         .await?;
                 }
             }
-            (SystemTableBinding::System, "runtime", "nodes" | "queries") => {
+            (
+                SystemTableBinding::System,
+                "runtime",
+                "nodes" | "queries" | "optimizer_rule_stats",
+            ) => {
                 let observation = self.source.runtime_metadata().ok_or_else(|| {
                     SystemTableError::Internal("runtime observation owner is not installed".into())
                 })?;
-                if request.declaration.table == "nodes" {
-                    observation
-                        .metadata
-                        .nodes(&mut batches, request, observation.capacity)
-                        .await?;
-                } else {
-                    let principal = observation.principal.ok_or_else(|| {
-                        SystemTableError::Internal(
-                            "runtime queries require an admitted observer".into(),
-                        )
-                    })?;
-                    observation
-                        .metadata
-                        .queries(&mut batches, request, principal)
-                        .await?;
+                let metadata = observation.metadata;
+                match &*request.declaration.table {
+                    "nodes" => {
+                        metadata
+                            .nodes(&mut batches, request, observation.capacity)
+                            .await?
+                    }
+                    "queries" => {
+                        let access = batches.access.clone();
+                        metadata.queries(&mut batches, request, &access).await?
+                    }
+                    _ => metadata.optimizer_rules(&mut batches, request).await?,
                 }
             }
             (_, "information_schema", _) | (SystemTableBinding::System, "jdbc", _) => {

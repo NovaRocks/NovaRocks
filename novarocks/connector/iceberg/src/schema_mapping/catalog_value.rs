@@ -23,9 +23,9 @@ use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{Field, Schema as ArrowSchema};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureProviderCompileError,
+    ConnectorError, ConnectorErrorKind, ConnectorReadExecutionSchema, PureConnectorCompileError,
 };
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 fn bad() -> Failure {
     ConnectorError::new(
         ConnectorErrorKind::CorruptData,
@@ -40,7 +40,7 @@ pub(crate) fn table(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
     creation.work(1)?;
-    let document = super::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let document = super::nominal_declaration::from_metadata(metadata)?;
     table_from_document(&document, declaration, pseudo_columns, None, None, creation)
 }
 
@@ -50,7 +50,7 @@ pub(crate) fn statistics_read_projection(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
     creation.work(1)?;
-    let document = super::nominal_declaration::TableNominalDocument::from_metadata(metadata)?;
+    let document = super::nominal_declaration::from_metadata(metadata)?;
     table_read_projection(
         &document,
         declaration,
@@ -65,7 +65,7 @@ pub(crate) fn statistics_read_projection(
 
 /// Reuse the same validated document for catalog schema and planning facts.
 pub(crate) fn table_with_document(
-    document: &super::nominal_declaration::TableNominalDocument,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
     declaration: &Schema,
     pseudo_columns: &[String],
     mutation: Option<&crate::typed_read::schema_binding::MutationMetadataSchema>,
@@ -83,7 +83,7 @@ pub(crate) fn table_with_document(
 }
 
 pub(crate) fn table_read_projection(
-    document: &super::nominal_declaration::TableNominalDocument,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
     declaration: &Schema,
     pseudo_columns: &[String],
     mutation: Option<&crate::typed_read::schema_binding::MutationMetadataSchema>,
@@ -101,15 +101,13 @@ pub(crate) fn table_read_projection(
 }
 
 fn table_from_document(
-    document: &super::nominal_declaration::TableNominalDocument,
+    document: &crate::scalar_integer_domain::ScalarIntegerDomains,
     declaration: &Schema,
     pseudo_columns: &[String],
     mutation: Option<&crate::typed_read::schema_binding::MutationMetadataSchema>,
     projection: Option<IcebergReadProjection>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadExecutionSchema, Failure> {
-    let integers = crate::scalar_integer_domain::of_schema(declaration, &document.integers)?;
-    let nominals = &document.nominals;
     creation.work(1)?;
     let count = declaration
         .as_struct()
@@ -120,18 +118,16 @@ fn table_from_document(
     let mut fields = creation.reserve(count)?;
     let mut bindings = creation.reserve(count)?;
     for field in declaration.as_struct().fields() {
-        let integer = integers.get(&field.id).copied();
+        let integer = document.get(&field.id).copied();
         let value = if let Some(projection) = projection {
-            super::typed_value::from_field(
+            super::typed_value::from_field(field, !field.required, integer, projection, creation)?
+        } else {
+            super::typed_value::from_storage_field(
                 field,
-                !field.required,
-                nominals,
                 integer,
-                projection,
+                super::typed_value::StoragePurpose::Catalog,
                 creation,
             )?
-        } else {
-            super::typed_value::from_storage_field(field, nominals, integer, creation)?
         }
         .binding;
         let name = creation.text(&field.name)?;
@@ -208,5 +204,5 @@ fn metadata_column_with_nullability(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<novarocks_scalar_types::FunctionValueType, Failure> {
     let ty = Type::Primitive(column.declared_type());
-    Ok(super::typed_value::from_declaration(&ty, nullable, None, None, creation)?.binding)
+    Ok(super::typed_value::from_declaration(&ty, nullable, None, creation)?.binding)
 }

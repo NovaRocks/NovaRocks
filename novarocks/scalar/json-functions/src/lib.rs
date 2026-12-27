@@ -19,8 +19,13 @@
 
 mod constructors;
 mod encoding;
+mod legacy;
 mod scalar;
 
+mod document;
+mod json_canonical_owner;
+mod json_canonical_selected;
+mod json_path_owner;
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest,
     FunctionBundleContributor, FunctionCatalogError, FunctionFailureBehavior,
@@ -48,6 +53,14 @@ impl FunctionBundleContributor for JsonFunctions {
         &self,
         builder: &mut EngineFunctionCatalogBuilder,
     ) -> Result<(), FunctionCatalogError> {
+        legacy::register(builder)?;
+        document::register(builder)?;
+        json_path_owner::register(builder)?;
+        json_canonical_owner::register(builder)?;
+        builder.register_name_diagnostic(
+            "json_extract",
+            novarocks_functions::NameDiagnostic::Unavailable,
+        )?;
         for &(operation, name) in FUNCTIONS {
             let facts = ScalarFunctionFacts {
                 name,
@@ -164,13 +177,14 @@ fn declaration(
         environment_dependencies: Box::new([]),
     };
     Ok(ScalarOverload {
+        dependencies: Vec::new(),
+        may_raise_invocation_data: false,
         signature,
         effects,
         implementation_id: PureImplementationId::try_new(format!(
             "builtin.scalar/{}/json-value-v1",
             operation.name()
         ))?,
-        support_version: "json-value-row-v1",
         result_type: if operation.constructs() {
             Some(|_, _, _| Ok(ScalarResultType::Declared { nullable: false }))
         } else if operation.null_on_error() {
@@ -183,6 +197,7 @@ fn declaration(
             })
         },
         static_row_error: None,
+        preimage: None,
         refine_effects: None,
         implementation: ScalarImplementation::Row(factory),
     })

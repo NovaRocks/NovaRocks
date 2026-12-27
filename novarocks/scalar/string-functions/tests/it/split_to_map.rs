@@ -56,7 +56,7 @@ fn ordered_delimiters_empty_entries_and_duplicate_keys_keep_original_diagnostics
             Some("甲：α※乙：※"),
             Some("甲：α※※"),
             Some(""),
-            Some("a:1|a:2"),
+            Some("a:1|a:2|bad"),
             Some("x:1:2"),
             None,
             Some("a"),
@@ -303,4 +303,127 @@ fn duplicate_rows_publish_no_pairs_or_sources_and_success_borrows_the_long_regio
 fn split_to_map_checks_control_while_scanning_one_long_entry() {
     let entry = format!("x={}", "y".repeat(4096));
     cancel_long_call(NAME, &[text(&entry), text(","), text("=")]);
+}
+
+const MULTI: &str = "split_to_multimap";
+
+#[test]
+fn multimap_keeps_interleaved_values_and_rejects_whole_bad_rows() {
+    use arrow_array::builder::ListBuilder;
+    let inputs = [
+        column(StringViewArray::from(vec![
+            Some("猫:1,b:0,猫:2,猫:2,"),
+            Some("x:1,x:2,bad"),
+            Some("猫=>三||猫=>四"),
+            Some("aaa"),
+            Some("aaaa"),
+            Some(""),
+            Some(":,k:"),
+            Some(""),
+            Some(""),
+            Some(""),
+            None,
+        ])),
+        column(StringViewArray::from(vec![
+            ",", ",", "||", ",", ",", ",", ",", "", ",", ",", "",
+        ])),
+        column(StringViewArray::from(vec![
+            ":", ":", "=>", "aa", "aa", ":", ":", "", "", ",", "",
+        ])),
+    ];
+    let malformed = invalid_row("Key-value delimiter must appear exactly once in each entry");
+    let rows = [
+        Value,
+        malformed.clone(),
+        Value,
+        Value,
+        malformed,
+        Value,
+        Value,
+        invalid_row("entryDelimiter is empty"),
+        invalid_row("keyValueDelimiter is empty"),
+        invalid_row("entryDelimiter and keyValueDelimiter must not be the same"),
+        SqlNull,
+    ];
+    let mut output = MapBuilder::new(
+        None,
+        StringViewBuilder::new(),
+        ListBuilder::new(StringViewBuilder::new()),
+    );
+    for (i, row) in rows.iter().enumerate() {
+        let entries: &[(&str, &[&str])] = match i {
+            0 => &[("猫", &["1", "2", "2"]), ("b", &["0"])],
+            2 => &[("猫", &["三", "四"])],
+            3 => &[("", &["a"])],
+            6 => &[("", &[""]), ("k", &[""])],
+            _ => &[],
+        };
+        for &(key, items) in entries {
+            output.keys().append_value(key);
+            for value in items {
+                output.values().values().append_value(value);
+            }
+            output.values().append(true);
+        }
+        output.append(matches!(row, Value)).unwrap();
+    }
+    let expected = column(output.finish());
+    let args = arguments(&inputs);
+    let runtime = inputs.each_ref().map(|v| EvaluatedArgument::Column(&v.1));
+    let call = CallCase::scalar(MULTI, catalogue(), binding(MULTI), &args);
+    let mut case = ScalarCase::new(
+        call,
+        rows.len(),
+        &runtime,
+        &expected.0,
+        Some(&expected.1),
+        &rows,
+    );
+    case.broadcast_sources = &[(0, 0), (1, 0), (2, 0)];
+    case.additional_selection = Some(&[0, 1, 2, 5, 10]);
+    assert!(check_scalar(&case).unwrap().skipped.is_empty());
+}
+
+#[test]
+fn multimap_borrows_values_and_propagates_allocation_failure_and_cancellation() {
+    use arrow_array::ListArray;
+    let source = format!("key={};other=1;key=end", "界".repeat(128));
+    let inputs = [text(&source), text(";"), text("=")];
+    let args = inputs.each_ref().map(|v| EvaluatedArgument::Column(&v.1));
+    let prepared = prepare(MULTI, &inputs);
+    for budget in [usize::MAX, 0] {
+        let host = Arc::new(CountingAllocator::new(budget));
+        let mut instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            prepared.clone(),
+            Some(host.clone()),
+        )
+        .unwrap();
+        let output = instance.evaluate(
+            Selection::try_sparse(5, &[0]).unwrap(),
+            &args,
+            &EvaluationRecorder::new(false, None),
+        );
+        if budget == 0 {
+            assert!(matches!(output, Err(KernelFailure::ResourceExhausted)));
+        } else {
+            let output = output.unwrap();
+            let lists = map(output.values())
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            let values = views(lists.values());
+            assert_eq!(
+                values.value(0).as_ptr(),
+                views(&inputs[0].1).value(0)[4..].as_ptr()
+            );
+            assert_eq!(values.value(1), "end");
+        }
+        drop(instance);
+        assert_eq!(host.outstanding(), 0);
+    }
+    cancel_long_call(
+        MULTI,
+        &[text(&"a:1,b:2,".repeat(512)), text(","), text(":")],
+    );
 }

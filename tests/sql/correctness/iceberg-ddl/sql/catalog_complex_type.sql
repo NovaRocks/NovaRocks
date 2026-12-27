@@ -16,7 +16,7 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Validate Iceberg complex-type readback and the frozen provider schema.
+-- Validate Iceberg complex-type readback and the frozen connector schema.
 -- query 1
 CREATE SCHEMA ice_rest.iceberg_db_${uuid0};
 CREATE TABLE ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0} (
@@ -38,7 +38,7 @@ FROM ice_rest.iceberg_db_${uuid0}.ice_tbl_${uuid0};
 -- Assert the admitted ARRAY/STRUCT schema in the level that exposes types.
 -- @skip_result_check=true
 -- @result_contains=relation-field[0] column=
--- @result_contains=provider-output[0] column=
+-- @result_contains=connector-output[0] column=
 -- @result_contains=type=List(Struct(
 -- @result_contains="user": Utf8
 -- @result_contains="family": Utf8

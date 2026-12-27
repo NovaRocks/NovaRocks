@@ -18,8 +18,8 @@
 //! Ordered root observations and the single in-flight root control request.
 
 use novarocks_coordination_types::{
-    AttemptRequestToken, AttemptRootFailure, AttemptRootProjection, ExecutionFailure,
-    ExecutionFailureInput, ObservedTaskTransition, StatusObservation, classify_observation,
+    AttemptRootFailure, AttemptRootProjection, ExecutionFailure, ExecutionFailureInput,
+    ObservedTaskTransition, StatusObservation, classify_observation,
     classify_observed_task_transition,
 };
 use novarocks_execution_types::{TaskIdentity, TaskState};
@@ -33,7 +33,6 @@ pub(crate) enum RootControlKind {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct RootControlRequest {
     pub kind: RootControlKind,
-    pub token: AttemptRequestToken,
     pub root: TaskIdentity,
 }
 
@@ -122,10 +121,7 @@ impl RootControl {
         }
     }
 
-    pub(crate) fn next_request(
-        &mut self,
-        token: AttemptRequestToken,
-    ) -> Option<RootControlRequest> {
+    pub(crate) fn next_request(&mut self) -> Option<RootControlRequest> {
         if self.in_flight.is_some() {
             return None;
         }
@@ -138,7 +134,6 @@ impl RootControl {
         };
         let request = RootControlRequest {
             kind,
-            token,
             root: self.root,
         };
         match kind {
@@ -154,13 +149,9 @@ impl RootControl {
     pub(crate) fn settle(
         &mut self,
         kind: RootControlKind,
-        token: AttemptRequestToken,
         succeeded: bool,
     ) -> Result<(), RootControlRefusal> {
-        if !self
-            .in_flight
-            .is_some_and(|r| r.kind == kind && r.token == token)
-        {
+        if self.in_flight.is_none_or(|r| r.kind != kind) {
             return Err(RootControlRefusal::UnexpectedReply);
         }
         if succeeded && kind == RootControlKind::Seal && !self.finished() {

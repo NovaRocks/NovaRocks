@@ -30,7 +30,7 @@ use bytes::Bytes;
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 
-use novarocks_connector_api::connector::ConnectorOperationControl;
+use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::{FsAccessHandle, FsAccessResolver, FsScheme};
 
@@ -1231,6 +1231,18 @@ pub(crate) async fn resolve_request_access_for_location(
         .map(IcebergFsAccess::new)
 }
 
+/// Resolve a complete group before any of its deletion batches are authorized.
+pub(crate) async fn resolve_request_access_for_locations(
+    locations: &[String],
+    binding: &IcebergReadBinding,
+    request: &ConnectorRequestContext,
+) -> std::result::Result<IcebergFsAccess, ConnectorError> {
+    binding
+        .resolve_group_for_request(locations, request)
+        .await
+        .map(IcebergFsAccess::new)
+}
+
 pub fn resolve_access_for_locations<I, S>(
     locations: I,
     binding: &IcebergReadBinding,
@@ -1309,10 +1321,7 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{
-        ConnectorError, ConnectorErrorKind, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
 
     use super::{
@@ -1893,13 +1902,11 @@ mod tests {
 
     fn request(
         deadline: Instant,
-        cancellation: Arc<novarocks_connector_api::connector::ConnectorStopOwner>,
+        cancellation: Arc<novarocks_resource_api::stop::StopSource>,
     ) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             deadline,
             cancellation.view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request")
@@ -1919,7 +1926,7 @@ mod tests {
         std::fs::write(&file, b"manifest").expect("file");
         let location = format!("file://{}", file.display());
         let binding = local_test_binding(None, tokio::runtime::Handle::current());
-        let cancelled = Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new());
+        let cancelled = Arc::new(novarocks_resource_api::stop::StopSource::new());
         let first = build_file_io_for_location(
             &location,
             binding.for_request(request(
@@ -1960,7 +1967,7 @@ mod tests {
             &location,
             binding.for_request(request(
                 Instant::now() + Duration::from_secs(30),
-                Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new()),
+                Arc::new(novarocks_resource_api::stop::StopSource::new()),
             )),
         );
         assert_eq!(
@@ -1984,7 +1991,7 @@ mod tests {
             &location,
             local_test_binding(None, tokio::runtime::Handle::current()).for_request(request(
                 Instant::now() - Duration::from_millis(1),
-                Arc::new(novarocks_connector_api::connector::ConnectorStopOwner::new()),
+                Arc::new(novarocks_resource_api::stop::StopSource::new()),
             )),
         );
         let input = file_io.new_input(&location).expect("input");

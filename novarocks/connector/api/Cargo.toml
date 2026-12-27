@@ -11,6 +11,8 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-access-control.workspace = true
+allocator-api2.workspace = true
 arrow-array.workspace = true
 arrow-schema.workspace = true
 novarocks-resource-api.workspace = true
@@ -35,5 +37,5 @@ tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 connector-conformance = []
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["docs/testing/mem-1-m07/profile-v1.json"]
+runtime-inputs = ["tests/system-test-runner/fixtures/mem-1-m07/profile-v1.json"]
 env-inputs = []

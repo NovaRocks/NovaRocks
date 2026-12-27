@@ -256,3 +256,5 @@ fn cancel_long_call(name: &str, inputs: &[Column]) {
     );
     assert_eq!(host.outstanding(), 0);
 }
+
+mod ordered_regexp;

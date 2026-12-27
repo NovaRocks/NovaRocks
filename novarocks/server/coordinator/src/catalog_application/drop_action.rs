@@ -23,20 +23,19 @@ use super::{
     statement::CatalogDropContext,
 };
 use crate::{
-    connector::mutation::command_error_from_connector,
-    query::product_command_service_error,
+    connector::mutation::command_error_from_connector, query::product_command_service_error,
     query_execution::maintenance::io_admission::MetadataIoAdmission,
-    state_store::execution::{StateStoreOriginalBinding, StateStoreOriginalOwner},
-    task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-    wake::StatusIntakeWake,
+    task_execution::blocking_io::ConnectorBlockingIoSupervisor, wake::StatusIntakeWake,
 };
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationReceiving, ConnectorCatalogMutationSession,
-    ConnectorControlPlanningPin, ConnectorRequestContext, ExternalMutationEffect,
-    ExternalMutationOutcome, ProviderMetadataCpuPort, is_private_mv_table_name,
+    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorRequestContext,
+    ExternalMutationEffect, ExternalMutationOutcome, is_private_mv_table_name,
 };
 use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorTableIdentity};
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::RequestContext,
     api::{
@@ -51,7 +50,6 @@ use novarocks_query::{
     session_error::QueryServiceError,
 };
 use novarocks_sql::semantic::CatalogSqlCommand;
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -80,7 +78,6 @@ struct Input {
 
 pub(crate) fn prepare(
     executor: &CatalogCommandExecutor,
-    state_store: Option<&StateStoreOriginalBinding>,
     connector_io: &ConnectorBlockingIoSupervisor,
     command: &CatalogSqlCommand,
     request: &RequestContext,
@@ -88,7 +85,7 @@ pub(crate) fn prepare(
 ) -> Result<Option<Box<dyn GovernedStatementAction>>, CommandError> {
     let catalog = request.session().current_catalog();
     let database = request.session().current_database();
-    let (provider_id, catalog, namespace, table, if_exists, cascade) = match command {
+    let (connector_name, catalog, namespace, table, if_exists, cascade) = match command {
         CatalogSqlCommand::DropDatabase {
             name,
             if_exists,
@@ -96,7 +93,7 @@ pub(crate) fn prepare(
         } if !(catalog.is_none() && name.parts.len() == 1) => {
             let target = resolve_namespace_target(executor, name, catalog)?;
             (
-                target.provider_id,
+                target.connector_name,
                 target.catalog,
                 target.namespace,
                 None,
@@ -112,7 +109,7 @@ pub(crate) fn prepare(
         {
             match resolve_existing_table_target(executor, name, catalog, database) {
                 Ok(target) => (
-                    target.provider_id,
+                    target.connector_name,
                     target.catalog,
                     target.namespace,
                     Some(target.table),
@@ -129,7 +126,7 @@ pub(crate) fn prepare(
         }
         _ => return Ok(None),
     };
-    if provider_id.as_str() != "iceberg" {
+    if connector_name.as_str() != "iceberg" {
         return Ok(None);
     }
     let pin =
@@ -137,11 +134,11 @@ pub(crate) fn prepare(
     let lease = pin
         .derive_mutation_lease()
         .map_err(command_error_from_connector)?;
-    let instance_id = pin.binding().descriptor().instance_id.clone();
+    let catalog_name = pin.binding().descriptor().catalog_name.clone();
     let target = match table {
         None => {
             let identity = ConnectorNamespaceIdentity {
-                instance_id,
+                catalog_name,
                 namespace: namespace.into(),
             };
             if cascade {
@@ -151,7 +148,7 @@ pub(crate) fn prepare(
             }
         }
         Some(table) => Target::PrivateTable(ConnectorTableIdentity {
-            instance_id,
+            catalog_name,
             namespace: namespace.into(),
             table: table.into(),
         }),
@@ -167,10 +164,8 @@ pub(crate) fn prepare(
             cancellation: request.execution().cancellation().clone(),
             if_exists,
         }),
-        binding: state_store.filter(|_| !restrictive).cloned(),
         connector_io: restrictive.then(|| connector_io.clone()),
         metadata_cpu: None,
-        store: None,
         io: None,
         future: None,
         outcome: None,
@@ -206,7 +201,7 @@ impl Effects {
             }
             Some(Ok(ExternalMutationOutcome::CommitUnknown { .. })) => Some(Effect::CommitUnknown),
             Some(Err(_)) | None
-                if observed.provider_call_started() && observed.provider_exited() =>
+                if observed.connector_call_started() && observed.connector_call_exited() =>
             {
                 Some(Effect::CommitUnknown)
             }
@@ -214,13 +209,13 @@ impl Effects {
         }
     }
 
-    fn provider_exit_unproven(&self) -> bool {
+    fn connector_exit_unproven(&self) -> bool {
         self.current
             .iter()
             .chain(&self.reconciliation)
             .any(|receiving| {
                 let observed = receiving.observation();
-                observed.provider_call_started() && !observed.provider_exited()
+                observed.connector_call_started() && !observed.connector_call_exited()
             })
     }
 
@@ -254,16 +249,14 @@ impl StatusIntakeWake for MetadataCpuWake {
 
 struct MetadataCpu {
     wake: Arc<MetadataCpuWake>,
-    port: Arc<dyn ProviderMetadataCpuPort>,
+    port: Arc<dyn ConnectorMetadataCpuPort>,
 }
 
 struct State {
     command: CommandContext,
     input: Option<Input>,
-    binding: Option<StateStoreOriginalBinding>,
     connector_io: Option<ConnectorBlockingIoSupervisor>,
     metadata_cpu: Option<MetadataCpu>,
-    store: Option<StateStoreOriginalOwner>,
     io: Option<Arc<MetadataIoAdmission>>,
     future: Option<Business>,
     outcome: Option<Result<(), CommandError>>,
@@ -275,7 +268,7 @@ struct State {
 struct Action(Option<State>);
 struct Residual(State);
 
-fn work_error(error: WorkError) -> QueryServiceError {
+fn work_error(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
 }
 
@@ -297,12 +290,6 @@ impl State {
     fn poll_body(&mut self, cx: &mut Context<'_>) {
         if let Some(cpu) = &self.metadata_cpu {
             cpu.wake.0.register(cx.waker());
-        }
-        if let Some(store) = &self.store
-            && let Err(error) = store.poll_progress(cx)
-        {
-            self.progress_failure
-                .get_or_insert_with(|| QueryServiceError::from_failure_cause(error));
         }
         if let Some(io) = &self.io
             && let Err(error) = io.poll_actual_progress_continuing(cx)
@@ -330,9 +317,11 @@ impl State {
             .effects
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-            .provider_exit_unproven()
+            .connector_exit_unproven()
         {
-            return Poll::Ready(Err(health(SharedFailureCause::new(WorkError::Conflict))));
+            return Poll::Ready(Err(health(SharedFailureCause::new(
+                StatementError::Conflict,
+            ))));
         }
         if let Some(cpu) = &self.metadata_cpu {
             std::task::ready!(cpu.port.poll_closed(cx)).map_err(|cause| {
@@ -342,10 +331,6 @@ impl State {
                 )
             })?;
             self.metadata_cpu = None;
-        }
-        if let Some(store) = &mut self.store {
-            std::task::ready!(store.poll_closed(cx)).map_err(health)?;
-            self.store = None;
         }
         if let Some(io) = &self.io {
             if self.outcome.is_none()
@@ -378,12 +363,12 @@ impl State {
         let work = owner
             .execution_owner_slot()
             .as_ref()
-            .ok_or_else(|| work_error(WorkError::NotReady))?;
-        if !work.is_for_scope(self.command.scope()) {
-            return Poll::Ready(Err(work_error(WorkError::Conflict)));
+            .ok_or_else(|| work_error(StatementError::NotReady))?;
+        if !work.same_statement(self.command.scope()) {
+            return Poll::Ready(Err(work_error(StatementError::Conflict)));
         }
         if self.io.is_none() {
-            let mut dependencies = self
+            let dependencies = self
                 .input
                 .as_ref()
                 .unwrap()
@@ -391,9 +376,6 @@ impl State {
                 .initial_dependencies()
                 .map_err(command_error_from_connector)
                 .map_err(product_command_service_error)?;
-            if let Some(binding) = &self.binding {
-                dependencies.extend_from_slice(binding.blocking_dependency_facts());
-            }
             self.io = Some(
                 MetadataIoAdmission::for_original_source(work, dependencies).map_err(work_error)?,
             );
@@ -431,10 +413,10 @@ impl State {
             let window = self
                 .command
                 .result_window_alias()
-                .ok_or_else(|| work_error(WorkError::NotReady))?;
+                .ok_or_else(|| work_error(StatementError::NotReady))?;
             let wake = Arc::new(MetadataCpuWake::default());
             let cpu = blocking
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .and_then(|cpu| {
                     cpu.planning_metadata_cpu_port(
                         scope,
@@ -456,23 +438,8 @@ impl State {
             }));
             return Poll::Ready(Ok(()));
         }
-        let requests = if let Some(binding) = &self.binding {
-            let store = binding
-                .for_root(self.command.scope().clone())
-                .map_err(QueryServiceError::from_failure_cause)?;
-            let request = store.context(context.deadline());
-            self.store = Some(store);
-            Some(Arc::new(request)
-                as Arc<
-                    dyn novarocks_state_store::StateStoreExecutionRequests,
-                >)
-        } else {
-            None
-        };
         let effects = self.effects.clone();
-        self.future = Some(Box::pin(async move {
-            run(input, context, requests, effects).await
-        }));
+        self.future = Some(Box::pin(async move { run(input, context, effects).await }));
         Poll::Ready(Ok(()))
     }
 }
@@ -500,13 +467,6 @@ impl GovernedStatementAction for Action {
                         )
                     })
             })
-            .or_else(|| {
-                state
-                    .store
-                    .as_ref()
-                    .and_then(|store| store.local_health_failure())
-                    .map(health)
-            })
     }
 
     fn poll_action(
@@ -516,6 +476,13 @@ impl GovernedStatementAction for Action {
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         let state = self.0.as_mut().expect("same Iceberg DROP action");
         std::task::ready!(state.start(owner, cx))?;
+        if let Some(Err(error)) = &state.outcome {
+            owner
+                .query_cancellation()
+                .fail(&product_command_service_error(error.clone()));
+        } else if let Some(error) = &state.progress_failure {
+            owner.query_cancellation().fail(error);
+        }
         if let Err(failure) = std::task::ready!(state.poll_close(cx)) {
             state.health = Some(failure);
             return Poll::Pending;
@@ -542,7 +509,7 @@ impl GovernedStatementAction for Action {
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(health(SharedFailureCause::new(WorkError::Conflict)));
+            return Err(health(SharedFailureCause::new(StatementError::Conflict)));
         }
         if let Some(state) = self.0.take() {
             *target = Some(Box::new(Residual(state)));
@@ -552,10 +519,15 @@ impl GovernedStatementAction for Action {
 }
 
 impl GovernedStatementResidual for Residual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.0.poll_close(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.0
+            .poll_close(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }

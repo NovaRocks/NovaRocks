@@ -25,7 +25,7 @@ use crate::catalog::publication_send::{
 };
 use crate::commit::publication_descriptor::PublicationDescriptor;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 use std::sync::Arc;
 
 #[async_trait]
@@ -75,7 +75,7 @@ pub(crate) trait PublicationPreparer: Send + Sync + 'static {
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication>;
 }
@@ -172,7 +172,7 @@ impl PublicationPreparer for CatalogPublisher {
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         preparation.check_active()?;
@@ -241,7 +241,7 @@ impl PublicationPreparer for PinnedExpiryPreparer {
         self: Arc<Self>,
         request: FrozenRequest,
         descriptor: PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> PreparationResult<PreparedPublication> {
         Arc::clone(&self.inner)

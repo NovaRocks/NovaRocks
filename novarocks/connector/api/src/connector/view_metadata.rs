@@ -24,8 +24,9 @@ use novarocks_connector_types::{
 use std::sync::Arc;
 
 use super::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorNamespaceIdentity,
-    ConnectorRequestContext, ConnectorViewDefinition, ConnectorViewIdentity, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorNamespaceIdentity,
+    ConnectorRequestContext, ConnectorViewDefinition, ConnectorViewIdentity,
+    LocalConnectorBindingEpoch,
 };
 
 #[derive(Clone)]
@@ -34,7 +35,7 @@ pub struct ConnectorViewRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// Enumerate one namespace's views. The provider returns the complete listing
+/// Enumerate one namespace's views. The connector returns the complete listing
 /// and uses `page_size` only as a pagination request.
 #[derive(Clone)]
 pub struct ConnectorListViewsRequest {
@@ -91,10 +92,20 @@ impl PartialEq for ConnectorMvViewVersionChange {
 
 impl Eq for ConnectorMvViewVersionChange {}
 
+/// Discovery can tolerate a moving page boundary. A destructive operation
+/// needs one complete response and must reject any continuation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorListingMode {
+    /// None starts pagination. Some replays the connector's opaque token.
+    Page(Option<Arc<str>>),
+    /// Request the whole list without pagination parameters.
+    Complete,
+}
+
 #[derive(Clone)]
 pub struct ConnectorMvInventoryTablePageRequest {
     pub listing: super::ConnectorListTablesRequest,
-    pub page_token: Option<Arc<str>>,
+    pub mode: ConnectorListingMode,
 }
 
 #[derive(Clone)]
@@ -106,20 +117,20 @@ pub struct ConnectorMvStorageReferenceRequest {
 #[derive(Clone)]
 pub struct ConnectorViewPageRequest {
     pub listing: ConnectorListViewsRequest,
-    pub page_token: Option<Arc<str>>,
+    pub mode: ConnectorListingMode,
 }
 
 /// One completed view observation, fenced to its original control generation.
 /// No future, schema observer, callback, or capacity author crosses this value.
 pub struct ConnectorViewPreparation {
-    owner: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    owner: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     facts: Box<dyn std::any::Any + Send + Sync>,
 }
 impl ConnectorViewPreparation {
     pub fn new<T: std::any::Any + Send + Sync>(
-        owner: &ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        owner: &CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         facts: T,
     ) -> Self {
         Self {
@@ -130,8 +141,8 @@ impl ConnectorViewPreparation {
     }
     pub fn into_facts<T: std::any::Any + Send + Sync>(
         self,
-        owner: &ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        owner: &CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
     ) -> Result<T, ConnectorError> {
         if &self.owner != owner || self.incarnation != incarnation {
             return Err(ConnectorError::new(
@@ -142,7 +153,7 @@ impl ConnectorViewPreparation {
         self.facts.downcast::<T>().map(|facts| *facts).map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "view preparation belongs to another provider author",
+                "view preparation belongs to another connector author",
             )
         })
     }
@@ -160,9 +171,9 @@ pub type ConnectorViewPreparationFuture<'a> =
     futures::future::BoxFuture<'a, Result<ConnectorViewPreparation, ConnectorError>>;
 
 pub trait ConnectorViewMetadata: Send + Sync {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
 
-    fn incarnation(&self) -> ProviderBindingEpoch;
+    fn incarnation(&self) -> LocalConnectorBindingEpoch;
 
     fn view_capabilities(
         &self,
@@ -227,8 +238,8 @@ pub trait ConnectorViewMetadata: Send + Sync {
         Box::pin(async { Err(unsupported_view_observation()) })
     }
 
-    /// The provider visits the actual complete namespace and view domains of
-    /// the original catalog binding. Provider, pagination, authorization, or
+    /// The connector visits the actual complete namespace and view domains of
+    /// the original catalog binding. Connector, pagination, authorization, or
     /// identification failure cannot yield CompleteNoReference.
     fn find_mv_storage_reference(
         &self,
@@ -247,6 +258,14 @@ pub trait ConnectorViewMetadata: Send + Sync {
         request: ConnectorViewRequest,
     ) -> Result<Option<ConnectorObjectKind>, ConnectorError>;
 
+    /// Identify the original object for an ownership change without interpreting its SQL.
+    fn identify_view(
+        &self,
+        _request: ConnectorViewRequest,
+    ) -> Result<Option<(ConnectorObjectKind, [u8; 16])>, ConnectorError> {
+        Err(unsupported_view_observation())
+    }
+
     /// Enumerate and classify all views in the namespace before returning any.
     fn list_classified_views(
         &self,
@@ -259,10 +278,10 @@ pub trait ConnectorViewMetadata: Send + Sync {
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorViewMetadataValue,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     >;
 
-    /// Await only the original provider I/O. Synchronous creation observers
+    /// Await only the original connector I/O. Synchronous creation observers
     /// are borrowed after this completes, never across an await or sync fallback.
     fn prepare_view(&self, request: ConnectorViewRequest) -> ConnectorViewPreparationFuture<'_> {
         Box::pin(async move {
@@ -280,7 +299,7 @@ pub trait ConnectorViewMetadata: Send + Sync {
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorViewMetadataValue,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let _ = (preparation, creation);
         Err(ConnectorError::new(
@@ -295,7 +314,7 @@ pub trait ConnectorViewMetadata: Send + Sync {
         &self,
         _request: ConnectorViewRequest,
         _projection: super::DiscoveryProjection,
-        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> futures::future::BoxFuture<'_, Result<super::DiscoveredRelation, ConnectorError>> {
         Box::pin(async {
             Err(ConnectorError::new(
@@ -314,17 +333,17 @@ pub trait ConnectorViewMetadata: Send + Sync {
     fn namespace_occupancy_async(
         &self,
         _request: ConnectorListViewsRequest,
-        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> futures::future::BoxFuture<'_, Result<ConnectorNamespaceOccupancy, ConnectorError>> {
         Box::pin(async { Err(unsupported_view_observation()) })
     }
 
     /// Enumerate with the same request facts without a synchronous bridge.
-    /// Providers must explicitly support this path; there is no sync fallback.
+    /// Connectors must explicitly support this path; there is no sync fallback.
     fn list_views_async(
         &self,
         request: ConnectorListViewsRequest,
-        cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> futures::future::BoxFuture<'_, Result<Vec<ConnectorViewIdentity>, ConnectorError>> {
         Box::pin(async move {
             let _ = (request, cpu);
@@ -344,8 +363,8 @@ fn unsupported_view_observation() -> ConnectorError {
 }
 
 pub(crate) fn validate_view_metadata_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     capability: &dyn ConnectorViewMetadata,
 ) -> Result<(), ConnectorError> {
     if capability.descriptor() != descriptor || capability.incarnation() != incarnation {
@@ -363,11 +382,11 @@ mod tests {
     use std::time::{Duration, Instant};
 
     use super::*;
-    use crate::connector::{ConnectorInstanceId, ConnectorProviderId, ConnectorViewDialect};
+    use crate::connector::{CatalogName, ConnectorName, ConnectorViewDialect};
 
     struct ViewCapability {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         list_calls: std::sync::atomic::AtomicUsize,
     }
 
@@ -391,11 +410,11 @@ mod tests {
             })
         }
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -409,7 +428,7 @@ mod tests {
             _: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorViewMetadataValue,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             Err(ConnectorError::new(ConnectorErrorKind::NotFound, "missing view").into())
         }
@@ -424,19 +443,17 @@ mod tests {
         }
     }
 
-    pub(super) fn descriptor() -> ConnectorInstanceDescriptor {
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-            instance_id: ConnectorInstanceId::parse("catalog").expect("instance ID"),
+    pub(super) fn descriptor() -> CatalogConnectorBinding {
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+            catalog_name: CatalogName::parse("catalog").expect("catalog name"),
         }
     }
 
     pub(super) fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            crate::connector::ConnectorStopOwner::new().view(),
-            1024,
-            1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid connector request context")
@@ -444,7 +461,7 @@ mod tests {
 
     pub(super) fn identity() -> ConnectorViewIdentity {
         ConnectorViewIdentity {
-            instance_id: ConnectorInstanceId::parse("catalog").expect("instance ID"),
+            catalog_name: CatalogName::parse("catalog").expect("catalog name"),
             namespace: Arc::from("db"),
             view: Arc::from("v"),
         }
@@ -470,6 +487,7 @@ mod tests {
     #[test]
     fn spi5b_view_metadata_canonicalizes_properties() {
         let value = ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             identity(),
             definition(),
             "same-observed-version".into(),
@@ -479,7 +497,6 @@ mod tests {
                 (Arc::from("z"), Arc::from("2")),
                 (Arc::from("a"), Arc::from("1")),
             ],
-            context().max_total_payload_bytes(),
         )
         .expect("valid view metadata");
 
@@ -490,6 +507,7 @@ mod tests {
     #[test]
     fn spi5b_view_metadata_rejects_duplicate_properties() {
         let error = ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             identity(),
             definition(),
             "same-observed-version".into(),
@@ -499,9 +517,8 @@ mod tests {
                 (Arc::from("a"), Arc::from("1")),
                 (Arc::from("a"), Arc::from("2")),
             ],
-            context().max_total_payload_bytes(),
         )
-        .expect_err("duplicate properties are corrupt provider data");
+        .expect_err("duplicate properties are corrupt connector data");
 
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
     }
@@ -511,13 +528,13 @@ mod tests {
         let mut definition = definition();
         definition.default_catalog = None;
         let value = ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             identity(),
             definition,
             "same-observed-version".into(),
             None,
             None,
             Vec::new(),
-            context().max_total_payload_bytes(),
         )
         .expect("standard view metadata may omit its default catalog");
 
@@ -527,10 +544,11 @@ mod tests {
     #[test]
     fn spi5b_view_metadata_rejects_a_different_generation_owner() {
         let descriptor = descriptor();
-        let expected_incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let expected_incarnation =
+            novarocks_connector_types::testkit::local_connector_binding_epoch();
         let capability = ViewCapability {
             descriptor: descriptor.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
             list_calls: std::sync::atomic::AtomicUsize::new(0),
         };
 
@@ -541,10 +559,10 @@ mod tests {
     }
 
     struct NoListingCpu;
-    impl crate::connector::ProviderMetadataCpuPort for NoListingCpu {
+    impl crate::connector::ConnectorMetadataCpuPort for NoListingCpu {
         fn submit_metadata_in(
             &self,
-            _: &mut Option<crate::connector::ProviderMetadataCpuInput>,
+            _: &mut Option<crate::connector::ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             panic!("the unsupported default cannot submit a CPU phase")
         }
@@ -566,15 +584,15 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn asynchronous_view_listing_requires_explicit_provider_support() {
+    async fn asynchronous_view_listing_requires_explicit_connector_support() {
         let capability = ViewCapability {
             descriptor: descriptor(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
             list_calls: std::sync::atomic::AtomicUsize::new(0),
         };
         let request = ConnectorListViewsRequest {
             namespace: ConnectorNamespaceIdentity {
-                instance_id: capability.descriptor.instance_id.clone(),
+                catalog_name: capability.descriptor.catalog_name.clone(),
                 namespace: Arc::from("db"),
             },
             page_size: crate::connector::ConnectorListingPageSize::DEFAULT,
@@ -590,7 +608,7 @@ mod tests {
                 .list_calls
                 .load(std::sync::atomic::Ordering::SeqCst),
             0,
-            "the default must not call a synchronous provider or fabricate an empty listing"
+            "the default must not call a synchronous connector or fabricate an empty listing"
         );
     }
 }
@@ -606,13 +624,13 @@ mod declaration_tests {
         version: &str,
     ) -> Result<ConnectorViewMetadataValue, ConnectorError> {
         ConnectorViewMetadataValue::try_new(
+            novarocks_connector_types::ViewExecutionMode::Invoker,
             super::tests::identity(),
             definition,
             version.into(),
             None,
             None,
             Vec::new(),
-            super::tests::context().max_total_payload_bytes(),
         )
     }
 
@@ -658,7 +676,7 @@ mod declaration_tests {
     }
 
     #[test]
-    fn original_payload_budget_includes_complete_nested_type_backing() {
+    fn view_metadata_preserves_large_definitions_and_nested_types() {
         let mut definition = super::tests::definition();
         let value_type = FunctionValueType::new(
             DataType::Struct(
@@ -676,16 +694,21 @@ mod declaration_tests {
             value_type,
         }]
         .into();
+        definition.raw_sql = format!("SELECT 1 /*{}*/", "a".repeat(66 << 20)).into();
+        let original = definition.clone();
+        let result = metadata(definition, "v").unwrap();
+        assert_eq!(result.definition.raw_sql, original.raw_sql);
         assert_eq!(
-            metadata(definition, "v").unwrap_err().kind(),
-            ConnectorErrorKind::ResourceExhausted
+            result.definition.columns[0].value_type,
+            original.columns[0].value_type
         );
+        assert_eq!(result.version.as_ref(), "v");
     }
 
     #[test]
-    fn prepared_facts_cannot_cross_a_control_generation_or_provider_author() {
+    fn prepared_facts_cannot_cross_a_control_generation_or_connector_author() {
         let owner = super::tests::descriptor();
-        let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
+        let epoch = novarocks_connector_types::testkit::local_connector_binding_epoch();
         assert_eq!(
             ConnectorViewPreparation::new(&owner, epoch, 42_u64)
                 .into_facts::<u64>(&owner, epoch)
@@ -696,7 +719,7 @@ mod declaration_tests {
             ConnectorViewPreparation::new(&owner, epoch, 42_u64)
                 .into_facts::<u64>(
                     &owner,
-                    novarocks_connector_types::testkit::provider_binding_epoch()
+                    novarocks_connector_types::testkit::local_connector_binding_epoch()
                 )
                 .unwrap_err()
                 .kind(),

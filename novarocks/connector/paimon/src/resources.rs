@@ -19,19 +19,20 @@ use std::time::Instant;
 
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorOutputMemoryToken, ConnectorRequestContext,
-    ConnectorResourceClass, ConnectorResourceReservation, ConnectorStopView,
+    ConnectorResourceClass, ConnectorResourceReservation,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_resource_api::stop::StopToken;
 
 /// Request liveness shared by FE planning and BE execution. It owns no ledger.
 #[derive(Clone)]
 pub struct PaimonRequestControl {
-    stop: ConnectorStopView,
+    stop: StopToken,
     deadline: Instant,
 }
 
 impl PaimonRequestControl {
-    pub fn new(stop: ConnectorStopView, deadline: Instant) -> Self {
+    pub fn new(stop: StopToken, deadline: Instant) -> Self {
         Self { stop, deadline }
     }
 

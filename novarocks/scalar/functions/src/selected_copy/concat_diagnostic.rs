@@ -75,12 +75,8 @@ fn debug_bytes<W: TypeFormatWork>(
     work.flush()?;
     Ok(count.0)
 }
-fn string_peak(bytes: usize) -> Result<usize, CopyError> {
-    // The original format! hint is <=2*rendered bytes. RawVec reserve grows
-    // to max(required,2*previous,8); old and replacement can coexist. This
-    // covers one original String construction, not an arbitrary message cap.
-    mul(3, bytes.max(8))
-}
+// Count each temporary formatted payload once. Admission depends on
+// the message structure, independently of the String growth policy.
 #[derive(Default)]
 struct TypeFormatGeometry {
     bytes: usize,
@@ -96,7 +92,7 @@ impl TypeFormatGeometry {
         // Its actual format! String remains; no sorting table is constructed.
         Ok(Self {
             bytes,
-            temporary: string_peak(bytes)?,
+            temporary: bytes,
         })
     }
     fn field<W: TypeFormatWork>(field: &Field, work: &mut W) -> Result<Self, W::Error> {
@@ -115,10 +111,7 @@ impl TypeFormatGeometry {
         )?;
         Ok(Self {
             bytes,
-            temporary: add(
-                add(child.temporary, metadata.temporary)?,
-                string_peak(bytes)?,
-            )?,
+            temporary: add(add(child.temporary, metadata.temporary)?, bytes)?,
         })
     }
     fn list<W: TypeFormatWork>(
@@ -141,7 +134,7 @@ impl TypeFormatGeometry {
                 }
             }
             let name = add(", field: ''".len(), escaped)?;
-            (name, add(string_peak(escaped)?, string_peak(name)?)?)
+            (name, add(escaped, name)?)
         };
         let nullable = if field.is_nullable() {
             0
@@ -183,7 +176,7 @@ impl TypeFormatGeometry {
                 }
                 bytes = add(bytes, joined)?;
                 if !fields.is_empty() {
-                    temporary = add(temporary, string_peak(joined)?)?;
+                    temporary = add(temporary, joined)?;
                 }
                 Ok(Self { bytes, temporary })
             }
@@ -198,11 +191,11 @@ impl TypeFormatGeometry {
                         joined = add(joined, ", ".len())?;
                     }
                     joined = add(joined, wrapped)?;
-                    temporary = add(temporary, add(field.temporary, string_peak(wrapped)?)?)?;
+                    temporary = add(temporary, add(field.temporary, wrapped)?)?;
                 }
                 if !fields.is_empty() {
                     bytes = add(bytes, add(", ".len(), joined)?)?;
-                    temporary = add(temporary, string_peak(joined)?)?;
+                    temporary = add(temporary, joined)?;
                 }
                 Ok(Self { bytes, temporary })
             }
@@ -302,10 +295,7 @@ pub(super) fn original_take_validation_diagnostic_observed<E: From<CopyError>>(
         add(mul(2, geometry.bytes)?, mul(4, add(digits, 1)?)?)?,
     )?;
     let display = add(description, "Invalid argument error: ".len())?;
-    let peak = add(
-        mul(2, geometry.temporary)?,
-        add(string_peak(description)?, string_peak(display)?)?,
-    )?;
+    let peak = add(mul(2, geometry.temporary)?, add(description, display)?)?;
     Ok(Some((display, peak)))
 }
 
@@ -354,17 +344,12 @@ impl OriginalConcatDiagnosticFacts {
             .max(validation)
             .max("concat requires input of at least one array".len());
         let display = add(description, "Invalid argument error: ".len())?;
-        // std HashSet::with_capacity(11) has sixteen buckets at its 7/8 load
-        // factor. Each original key is &DataType. The pinned std hashbrown
-        // group width is at most 16 on x86_64/aarch64; include exact bucket
-        // control bytes plus the largest group/padding, not another set.
-        let mismatch_table = add(mul(16, size_of::<&DataType>())?, 2 * 16)?;
+        // Arrow's mismatch formatter keeps at most ten displayed types and
+        // one lookahead. The set is temporary and grants no retained bytes.
+        let mismatch_table = mul(11, size_of::<&DataType>())?;
         let peak = add(
             add(mul(3, type_temporary)?, mismatch_table)?,
-            add(
-                add(string_peak(description)?, string_peak(display)?)?,
-                string_peak(maximum_type)?,
-            )?,
+            add(add(description, display)?, maximum_type)?,
         )?;
         buffer_extent(peak, 1)?;
         Ok(Self {
@@ -385,5 +370,4 @@ impl OriginalConcatDiagnosticFacts {
 }
 
 #[cfg(test)]
-#[path = "concat_diagnostic_tests.rs"]
 mod tests;

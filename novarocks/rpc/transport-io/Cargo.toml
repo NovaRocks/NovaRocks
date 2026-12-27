@@ -15,6 +15,9 @@ tokio = { workspace = true, features = ["io-util", "time", "net"] }
 libc.workspace = true
 tracing.workspace = true
 
+[dev-dependencies]
+tokio = { workspace = true, features = ["macros", "rt"] }
+
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []

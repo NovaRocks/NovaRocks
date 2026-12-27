@@ -15,37 +15,25 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual SQLite/ordinary-QB/closed-CPU composition of the prepared Explain Source.
+//! Original metadata admission and CPU composition of the prepared Explain Source.
 use super::*;
-use crate::mv::domain::{iceberg_refresh::IcebergMvCorePorts, readiness::MvReadinessPort};
+use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
-use crate::state_store::executor::StateStoreExecutor;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
 use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-use novarocks_state_store::StateStoreProviderFactory;
-use novarocks_state_store_runtime::{
-    StateStoreHost, StateStoreHostInput, StateStoreProviderRegistration,
-    StateStoreProviderRegistry, StateStoreRunPolicy,
-};
-use novarocks_state_store_sqlite::{
-    SQLITE_STATE_STORE_PROVIDER_ID, SqliteStateStoreProviderFactory,
-};
-use novarocks_workload_control::{
-    ResultWindowGrant, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::ResultWindowGrant;
 use std::{
     num::NonZeroUsize,
     time::{Duration, Instant},
 };
 
 struct Fixture {
-    _directory: tempfile::TempDir,
-    host: StateStoreHost,
-    readiness_service: Option<novarocks_mv::readiness::MvKeyedReadinessService>,
     explain_ports: Option<IcebergMvCorePorts>,
-    ordinary: StateStoreExecutor,
     cpu: InternalResultCpuOwner,
-    control: WorkloadControl,
-    root: RootWork,
+    control: StatementService,
+    root: AdmittedQuery,
     local: Option<ResultWindowGrant>,
     state: Option<State>,
 }
@@ -57,83 +45,14 @@ impl Fixture {
         level: Option<novarocks_sql::compiler::ExplainLevel>,
         source: Option<Arc<source_projection_tests::SourceFixture>>,
     ) -> Self {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("explain-original.sqlite");
-        let mut registry = StateStoreProviderRegistry::new();
-        registry
-            .register(StateStoreProviderRegistration::new(
-                SqliteStateStoreProviderFactory::new(path.clone())
-                    .descriptor()
-                    .to_owned(),
-                move |_| Ok(Box::new(SqliteStateStoreProviderFactory::new(path.clone()))),
-            ))
-            .unwrap();
-        let ordinary = StateStoreExecutor::new();
-        let executor = ordinary.executor();
-        let mut prepared = StateStoreHost::prepare_original_open(
-            &registry,
-            StateStoreHostInput {
-                cluster_id: "show-original-component".into(),
-                provider_id: SQLITE_STATE_STORE_PROVIDER_ID,
-                limits: novarocks_state_store_sqlite::SQLITE_STATE_STORE_CAPACITY.limits(),
-                run_policy: StateStoreRunPolicy::default(),
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
             },
-            Instant::now() + Duration::from_secs(5),
+            std::task::Waker::wake,
         )
         .unwrap();
-        let mut opening = StateStoreOriginalOwner::opening(
-            &executor,
-            prepared.vocabulary(),
-            prepared.run_policy(),
-        );
-        let opening_context = opening.context(prepared.deadline());
-        prepared.start_in(&opening_context).unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            std::future::poll_fn(|cx| {
-                opening.poll_progress(cx).unwrap();
-                prepared.poll_ready(cx)
-            }),
-        )
-        .await
-        .unwrap()
-        .unwrap();
-        let mut ready = None;
-        prepared.install_ready_in(&mut ready).unwrap();
-        std::future::poll_fn(|cx| opening.poll_closed(cx))
-            .await
-            .unwrap();
-        drop(opening);
-        drop(prepared);
-        let host = ready.unwrap();
-        let (vocabulary, instance) = host.original_blocking_sources().unwrap();
-        let binding = StateStoreOriginalBinding {
-            transaction_deadline: host.state_store().unwrap().limits().transaction_deadline,
-            dependencies: host.original_blocking_dependency_facts().unwrap().to_vec(),
-            vocabulary,
-            instance,
-            executor,
-            policy: host.run_policy(),
-        };
-        let repository = novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-            host.state_store().unwrap(),
-            host.run_policy(),
-        )
-        .await
-        .unwrap(); // This constructor stores its two inputs and performs no I/O.
-        let readiness_service =
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default());
-        let readiness = Arc::new(MvReadinessPort::from_product(
-            readiness_service.clone(),
-            tokio::runtime::Handle::current(),
-            Default::default(),
-        ));
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
 
         let cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -143,15 +62,9 @@ impl Fixture {
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let (root, local) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let scope = root.owner.scope();
+        control.admission.open();
+        let (root, local) = control.test_window(ResultWindowClass::Local);
+        let scope = root.statement.clone();
         let origin = local.retain_alias();
         let producer = LocalResultProducer::try_new(
             &scope,
@@ -167,15 +80,11 @@ impl Fixture {
             ),
         )
         .unwrap();
-        let io = MetadataIoAdmission::for_original_source(
-            &root.owner,
-            binding.blocking_dependency_facts().to_vec(),
-        )
-        .unwrap();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
             std::future::poll_fn(|cx| {
-                let ready = io.poll_progress(&root.owner, cx).unwrap();
+                let ready = io.poll_progress(&root.statement, cx).unwrap();
                 if ready {
                     Poll::Ready(())
                 } else {
@@ -188,7 +97,7 @@ impl Fixture {
         let input = {
             let level = level.expect("Explain fixture requires an explicit level");
             let ports = if let Some(source) = &source {
-                source.ports(readiness.clone())
+                source.ports()
             } else {
                 let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
                 {
@@ -200,23 +109,21 @@ impl Fixture {
                         novarocks_query::system_tables::SystemTableRegistry::try_new([])
                             .expect("sealed declaration fixture"),
                     );
+                    let sealed = crate::fixtures::functions::identity_only();
                     IcebergMvCorePorts::new(
-                        Arc::new(
-                            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                                .unwrap(),
-                        ),
+                        Arc::new(sealed.metadata().clone()),
                         trc_catalog.clone(),
                         None,
                         trc_controls.clone(),
                         host,
-                        readiness.clone(),
+                        Default::default(),
                         Arc::new(
                             novarocks_connector_api::connector::UnavailableMvStorageObservationPort,
                         ),
                         crate::application::test_constant_policy(),
                         Arc::new(novarocks_query::view::QueryViewService::new()),
                         trc_system_relations,
-                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                        sealed,
                     )
                 }
             };
@@ -239,9 +146,7 @@ impl Fixture {
                 level,
                 context: novarocks_connector_api::connector::ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(5),
-                    novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-                    4096,
-                    64 * 1024,
+                    novarocks_resource_api::stop::StopSource::new().view(),
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -249,6 +154,9 @@ impl Fixture {
         };
         let explain_ports = input.ports.clone();
         let mut state = State {
+            statement_time: None,
+            view_owners: Default::default(),
+            workers: novarocks_query::statement_workers::testkit::statement_workers(1),
             family: novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
                     parametric_datetime: true,
@@ -258,22 +166,18 @@ impl Fixture {
                     number: false,
                 },
             ),
-            binding,
             runtime: tokio::runtime::Handle::current(),
-            cancellation: QueryCancellationView::governed(scope.cancellation().unwrap(), None),
-            deadline: None,
+            cancellation: QueryCancellationView::governed(scope.cancellation(), None),
             scope,
             origin: Some(origin),
             producer: Some(producer),
             input: Some(input),
             explain: None,
             io: Some(io),
-            store: None,
             original: None,
             job: None,
             marker: None,
             cpu: cpu.runtime(),
-            refusal: None,
             raw_health: None,
             ordinary_io: None,
             wake: Arc::new(Wake::default()),
@@ -281,15 +185,9 @@ impl Fixture {
             selected: false,
             closed: false,
         };
-        // The same production constructor requires MIO positive Root data and
-        // installs the strong SS owner before the first weak request or F.
         state.install_original().unwrap();
         Self {
-            _directory: directory,
-            host,
-            readiness_service: Some(readiness_service),
             explain_ports: Some(explain_ports),
-            ordinary,
             cpu,
             control,
             root,
@@ -307,67 +205,24 @@ impl Fixture {
             }),
         )
         .await
-        .expect("actual QB1 SS and closed CPU authors must make progress")
+        .expect("original metadata and CPU owners must make progress")
     }
-    async fn close(mut self, cancelled: bool) {
+    async fn close(mut self) {
         let state = self.state.as_mut().unwrap();
         tokio::time::timeout(
             Duration::from_secs(5),
             std::future::poll_fn(|cx| state.poll_close(cx)),
         )
         .await
-        .expect("same original SS/CPU/MIO close")
+        .expect("same original CPU/MIO close")
         .unwrap();
         drop(self.state.take());
-        // The fixture's seed-only alias is not a live SQLite consumer after
-        // the original State has closed. Release it before the host's exact
-        // single-owner close checks its repository/store strong references.
         drop(self.explain_ports.take());
-        drop(self.readiness_service.take());
         drop(self.local.take());
-        if cancelled {
-            self.root.owner.complete_after_terminal_cancel_settled();
-        } else {
-            self.root.owner.complete();
-        }
-        self.root.business.release();
-        let (vocabulary, instance) = self.host.original_blocking_sources().unwrap();
-        let mut closing = StateStoreOriginalOwner::closing_instance(
-            &self.ordinary.executor(),
-            vocabulary,
-            instance,
-            self.host.run_policy(),
-        );
-        let mut original = None;
-        self.host
-            .prepare_original_close_in(
-                &closing.context(Instant::now() + Duration::from_secs(5)),
-                &mut original,
-            )
-            .unwrap();
-        tokio::time::timeout(
-            Duration::from_secs(5),
-            std::future::poll_fn(|cx| {
-                closing.poll_progress(cx).unwrap();
-                self.host
-                    .poll_original_closed(original.as_deref_mut().unwrap(), cx)
-            }),
-        )
-        .await
-        .expect("exact SQLite instance close uses ordinary QB")
-        .unwrap();
-        std::future::poll_fn(|cx| closing.poll_closed(cx))
-            .await
-            .unwrap();
-        drop(original);
-        drop(closing);
-        drop(self.host);
+        self.root.statement.settle();
+
         drop(self.control);
         self.cpu
-            .shutdown_until(Instant::now() + Duration::from_secs(5))
-            .await
-            .unwrap();
-        self.ordinary
             .shutdown_until(Instant::now() + Duration::from_secs(5))
             .await
             .unwrap();
@@ -377,7 +232,7 @@ impl Fixture {
 #[tokio::test(flavor = "current_thread")]
 async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() {
     let mut fixture =
-        Fixture::for_explain(Some(novarocks_sql::compiler::ExplainLevel::Costs)).await;
+        Fixture::for_explain(Some(novarocks_sql::compiler::ExplainLevel::Verbose)).await;
     let original = fixture
         .state
         .as_ref()
@@ -414,14 +269,10 @@ async fn explain_original_keeps_the_same_reader_and_its_named_catalog_failure() 
     assert!(state.job.is_none());
     drop(fixture.state.as_mut().unwrap().origin.take());
     drop(fixture.local.take());
-    assert_eq!(
-        fixture.control.snapshot().result_windows.held_positions,
-        [0; 4]
-    );
-    assert_eq!(fixture.control.snapshot().root_responsibilities, 1);
+    assert_eq!(fixture.control.results.snapshot().held_positions, [0; 4]);
     let weak = Arc::downgrade(&original);
     drop(original);
-    fixture.close(false).await;
+    fixture.close().await;
     assert!(
         weak.upgrade().is_none(),
         "the same reader/gate closes with its original owner"
@@ -479,4 +330,4 @@ fn explain_domain_projection_preserves_actual_connector_cause_and_missing_pure_i
 }
 
 #[path = "tests/source_projection_tests.rs"]
-mod source_projection_tests;
+pub(crate) mod source_projection_tests;

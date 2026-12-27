@@ -17,7 +17,8 @@
 
 //! Ordered original Scan residuals use the existing conjunction consumer.
 //! This isolated required predicate preserves an explicit optimizer variant;
-//! it does not claim whole-case or provider execution acceptance.
+//! it does not claim whole-case or connector execution acceptance.
+use crate::programs::programs_with_catalogue_and_original_inlist_source;
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array},
     record_batch::RecordBatch,
@@ -28,8 +29,7 @@ use novarocks_expression::EvaluationInput;
 use novarocks_expression::testkit::PassThroughCallHost;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_local_program::ProgramNodeKind;
-use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source};
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source;
+use novarocks_sql_testkit::{inspect_ordered_scan_source, ordered_scan_source_in};
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {
@@ -43,7 +43,7 @@ impl KernelEvaluationControl for Control {
 }
 #[test]
 fn scan_ordered_required_compiler_conjunction_preserves_true_only_null_and_boundaries() {
-    let source = ordered_scan_source();
+    let source = ordered_scan_source_in(crate::fixtures::product_functions());
     inspect_ordered_scan_source(&source);
     let functions = installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&source, &functions);
@@ -51,7 +51,7 @@ fn scan_ordered_required_compiler_conjunction_preserves_true_only_null_and_bound
     for program in programs.values() {
         for node in program.graph().nodes() {
             if matches!(node.kind(), ProgramNodeKind::Scan { .. }) {
-                scans.push((program.clone(), node.local_id().unwrap()));
+                scans.push((program.clone(), node.local_id()));
             }
         }
     }
@@ -122,7 +122,7 @@ fn prepared_scan() -> (
     Arc<novarocks_local_program::LocalProgram>,
     novarocks_local_program::ProgramNodeId,
 ) {
-    let original = ordered_scan_source();
+    let original = ordered_scan_source_in(crate::fixtures::product_functions());
     let count = inspect_ordered_scan_source(&original);
     let functions = installed_builtin_owner_catalogue();
     let programs = programs_with_catalogue_and_original_inlist_source(&original, &functions);
@@ -132,7 +132,7 @@ fn prepared_scan() -> (
             if let ProgramNodeKind::Scan { residuals, .. } = node.kind() {
                 assert_eq!(residuals.len(), count);
                 assert!(result.is_none());
-                result = Some((program.clone(), node.local_id().unwrap()));
+                result = Some((program.clone(), node.local_id()));
             }
         }
     }
@@ -207,16 +207,17 @@ fn scan_ordered_required_actual_indexed_roots_and_sparse_empty_slices() {
 }
 
 #[test]
-fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
+fn decimal_join_omits_the_absorbed_scan_equality_and_hashes_the_division() {
     use arrow::datatypes::{DataType, Field};
     use novarocks_expression_types::ExprKind;
     use novarocks_physical_plan::NodeKind;
     use novarocks_scalar_types::OperatorFunction;
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
-    use novarocks_test_compile_to_execute::compiler_results::source_packages;
+    use novarocks_sql_testkit::packages::source_packages;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
     let decimal = DataType::Decimal128(2, 1);
-    let source = sql_source_with_declared_fields(
+    let source = sql_source_with_declared_fields_in(
+        crate::fixtures::product_functions(),
         "SELECT l.id AS left_id, r.id AS right_id \
          FROM (SELECT id, k FROM fixture WHERE id = 0) l \
          JOIN fixture r ON l.k = r.n / r.d",
@@ -232,7 +233,6 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
 
     let mut joins = 0;
     let mut divisions = 0;
-    let mut exact_guarantees = 0;
     for fragment in source.plan().fragments().values() {
         for node in fragment.nodes().values() {
             if let Some(unit) = fragment.unit(node.id) {
@@ -258,22 +258,16 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
                     assert!(!keys[0].null_safe);
                     joins += 1;
                 }
-                NodeKind::Scan { relation, .. } => {
-                    for guarantee in relation.predicate_guarantees() {
-                        assert_eq!(
-                            guarantee.kind,
-                            novarocks_physical_plan::PredicateGuaranteeKind::Exact
-                        );
-                        let root = guarantee.predicate;
+                NodeKind::Scan { residuals, .. } => {
+                    for &root in residuals {
                         let unit = fragment.unit(node.id).unwrap();
                         let expression = unit
                             .definition(unit.root(root).unwrap().definition)
                             .unwrap();
-                        if matches!(&expression.kind, ExprKind::FunctionCall { function, .. }
+                        assert!(
+                            !matches!(&expression.kind, ExprKind::FunctionCall { function, .. }
                             if function.function_id == OperatorFunction::Equal.function_id())
-                        {
-                            exact_guarantees += 1;
-                        }
+                        );
                     }
                 }
                 _ => {}
@@ -282,7 +276,6 @@ fn decimal_join_keeps_the_exact_scan_equality_and_hashes_the_division() {
     }
     assert_eq!(joins, 1);
     assert_eq!(divisions, 1);
-    assert_eq!(exact_guarantees, 1);
 }
 
 #[derive(Default)]
@@ -315,9 +308,9 @@ fn scan_and_filter(
     with_second_wait: bool,
     expected_scan_residuals: usize,
 ) -> ScanAndFilter {
+    use crate::compiler_results::compiler_results_with_declared_read_fields;
     use arrow::datatypes::{DataType, Field};
-    use novarocks_sql_testkit::sql_source_with_declared_fields;
-    use novarocks_test_compile_to_execute::compiler_results::compiler_results_with_declared_read_fields;
+    use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 
     let mut fields = vec![
         Field::new("id", DataType::Int8, false),
@@ -328,7 +321,8 @@ fn scan_and_filter(
         fields.push(Field::new("second_delay", DataType::Int16, false));
     }
     fields.push(Field::new("enabled", DataType::Boolean, true));
-    let source = sql_source_with_declared_fields(sql, &fields);
+    let source =
+        sql_source_with_declared_fields_in(crate::fixtures::product_functions(), sql, &fields);
     let functions = installed_builtin_owner_catalogue();
     let programs = compiler_results_with_declared_read_fields(&source, &fields, &functions);
     let mut scan = None;
@@ -339,17 +333,10 @@ fn scan_and_filter(
             match node.kind() {
                 ProgramNodeKind::Scan { residuals, .. } => {
                     assert_eq!(residuals.len(), expected_scan_residuals);
-                    assert!(
-                        scan.replace((program.clone(), node.local_id().unwrap()))
-                            .is_none()
-                    );
+                    assert!(scan.replace((program.clone(), node.local_id())).is_none());
                 }
                 ProgramNodeKind::Filter { .. } => {
-                    assert!(
-                        filter
-                            .replace((program.clone(), node.local_id().unwrap()))
-                            .is_none()
-                    );
+                    assert!(filter.replace((program.clone(), node.local_id())).is_none());
                 }
                 _ => {}
             }

@@ -65,7 +65,7 @@ pub fn build_storage_mapping(
                 || actual.logical_type != requested.logical_type
             {
                 return Err(MvDocumentError::Contract(
-                    "MV provider mapping differs from the exact output request".into(),
+                    "MV connector mapping differs from the exact output request".into(),
                 ));
             }
             let declaration = actual.declaration;
@@ -76,7 +76,7 @@ pub fn build_storage_mapping(
                 logical_type_identity: Bytes::copy_from_slice(output.canonical_bytes()),
                 storage_type: actual.storage_type,
                 storage_nullable: actual.storage_nullable,
-                provider_storage_declaration: declaration.provider_declaration,
+                connector_storage_declaration: declaration.connector_declaration,
                 storage_format_version: declaration.storage_format_version,
                 encode_identity: declaration.encode_identity,
                 decode_identity: declaration.decode_identity,

@@ -21,13 +21,13 @@
 -- Builds a real REST-catalog Iceberg table with 1000 rows where k1 = 1..1000,
 -- then asserts that a range predicate (k1 < 100) drives the scan/filter
 -- row-count estimate strictly below the full-table row count via the
--- stats={rows=N} trailer that EXPLAIN VERBOSE emits on every physical node.
+-- Estimates line that EXPLAIN VERBOSE emits below each physical node.
 --
 -- Observed numbers (NovaRocks debug build, REST catalog, 2026-05):
---   full table .................. stats={rows=1000}
---   WHERE k1 < 100 .............. stats={rows=99}
+--   full table .................. rows: 1000
+--   WHERE k1 < 100 .............. rows: 99
 -- The reduction proves the selectivity chain (predicate -> LogicalProperties
--- -> stats trailer) is wired end-to-end on a real Iceberg table.
+-- -> Estimates line) is wired end-to-end on a real Iceberg table.
 --
 -- The post-filter estimate is the real range selectivity, not the 0.5
 -- fallback: for k1 = 1..1000, `k1 < 100` matches the 99 values 1..99. This
@@ -63,7 +63,7 @@ SELECT COUNT(*) AS n, MIN(k1) AS lo, MAX(k1) AS hi
 -- query 5
 -- Full-table scan estimate is the real row count.
 -- @skip_result_check=true
--- @explain_contains=stats={rows=1000}
+-- @explain_contains=Estimates: {rows: 1000 (
 SELECT k1 FROM ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
 
 -- query 6
@@ -71,7 +71,7 @@ SELECT k1 FROM ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0};
 -- the 1000 rows, i.e. k1 in 1..99), proving finite min/max bounds reach the
 -- cost model rather than the 0.5 fallback.
 -- @skip_result_check=true
--- @explain_contains=stats={rows=99}
+-- @explain_contains=Estimates: {rows: 99 (
 SELECT k1 FROM ice_rest.iceberg_rest_card_db_${uuid0}.t_card_${uuid0}
   WHERE k1 < 100;
 

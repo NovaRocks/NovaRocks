@@ -28,19 +28,23 @@ const SAMPLE_INTERVAL_NS: i64 = 100_000_000;
 
 use novarocks_connector_api::connector::ConnectorIoBytes;
 use novarocks_execution_types::{
-    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
+    FINAL_TASK_INFO_MAX_OPERATORS, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats,
     PlanNodeId, SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskExecutionCounters, TaskResourceFacts,
     result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
 };
+use novarocks_functions::{KernelDiagnostic, KernelFailure};
 
 pub struct TaskExecutionMeasurements {
     counters: Mutex<TaskExecutionCounters>,
+    cpu_time_nanos: AtomicU64,
+    #[cfg(test)]
+    cpu_readings: OnceLock<Mutex<std::collections::VecDeque<Option<u64>>>>,
     physical_input: ConnectorIoBytes,
     physical_written: ConnectorIoBytes,
     last_sample_ns: AtomicI64,
     operators: Mutex<TaskOperators>,
     multicast_sink: OnceLock<PlanNodeId>,
-    memory: OnceLock<novarocks_memory::MemoryScopeObservation>,
+    memory: OnceLock<novarocks_memory::MemoryTrackingObservation>,
     memory_samples: Mutex<MemorySamples>,
 }
 
@@ -48,6 +52,9 @@ impl Default for TaskExecutionMeasurements {
     fn default() -> Self {
         Self {
             counters: Mutex::new(TaskExecutionCounters::no_work()),
+            cpu_time_nanos: AtomicU64::new(0),
+            #[cfg(test)]
+            cpu_readings: OnceLock::new(),
             physical_input: ConnectorIoBytes::default(),
             physical_written: ConnectorIoBytes::default(),
             last_sample_ns: AtomicI64::new(-SAMPLE_INTERVAL_NS),
@@ -89,8 +96,76 @@ impl MemorySamples {
     }
 }
 
+// Design: ADR-0416 (docs/adr/ADR-0416-accumulate-task-cpu-and-physical-input-on-the-original-statement.md)
+/// Time one synchronous invocation, including its existing unwind boundary.
+/// Never hold a start reading across suspension. Returning the two outcomes
+/// separately lets the owner finish cleanup and retain its original failure.
+pub(crate) fn measure_cpu<T>(
+    measurements: Option<&TaskExecutionMeasurements>,
+    body: impl FnOnce() -> T,
+) -> (T, Result<(), KernelFailure>) {
+    let Some(measurements) = measurements else {
+        return (body(), Ok(()));
+    };
+    let start = measurements.thread_cpu_nanos();
+    let outcome = body();
+    let timing = start.and_then(|start| {
+        let elapsed = measurements
+            .thread_cpu_nanos()?
+            .checked_sub(start)
+            .ok_or_else(|| {
+                KernelFailure::Operational(KernelDiagnostic::new(
+                    "thread CPU clock moved backwards",
+                ))
+            })?;
+        measurements.add_cpu_time(elapsed)
+    });
+    (outcome, timing)
+}
+
 impl TaskExecutionMeasurements {
-    pub fn bind_memory(&self, memory: novarocks_memory::MemoryScopeObservation) {
+    fn thread_cpu_nanos(&self) -> Result<u64, KernelFailure> {
+        #[cfg(test)]
+        if let Some(readings) = self.cpu_readings.get() {
+            return readings
+                .lock()
+                .unwrap()
+                .pop_front()
+                .expect("unexpected thread CPU clock call")
+                .ok_or_else(|| {
+                    KernelFailure::Operational(KernelDiagnostic::new(
+                        "injected thread CPU clock failure",
+                    ))
+                });
+        }
+        super::host_clock::thread_cpu_nanos()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn set_cpu_readings(&self, readings: impl IntoIterator<Item = Option<u64>>) {
+        self.cpu_readings
+            .set(Mutex::new(readings.into_iter().collect()))
+            .unwrap();
+    }
+
+    fn add_cpu_time(&self, nanos: u64) -> Result<(), KernelFailure> {
+        self.cpu_time_nanos
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |sum| {
+                sum.checked_add(nanos)
+            })
+            .map(drop)
+            .map_err(|_| {
+                KernelFailure::Operational(KernelDiagnostic::new("Task CPU time overflow"))
+            })
+    }
+
+    /// Advance the original Task counters at a controlled retirement boundary.
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub fn add_cpu_time_for_test(&self, nanos: u64) -> Result<(), KernelFailure> {
+        self.add_cpu_time(nanos)
+    }
+
+    pub fn bind_memory(&self, memory: novarocks_memory::MemoryTrackingObservation) {
         assert!(
             self.memory.set(memory).is_ok(),
             "one memory observer per Task"
@@ -130,6 +205,7 @@ impl TaskExecutionMeasurements {
 
     pub fn snapshot(&self) -> TaskExecutionCounters {
         let mut counters = *self.counters.lock().expect("Task execution counters");
+        counters.cpu_time_nanos = Some(self.cpu_time_nanos.load(Ordering::Relaxed));
         counters.physical_input_bytes = self.physical_input.snapshot();
         counters.physical_written_bytes = self.physical_written.snapshot();
         counters
@@ -245,7 +321,7 @@ impl TaskExecutionMeasurements {
 
     /// Attach optional diagnostics produced by the original requested profile.
     /// No profile counter supplies the independently measured row positions.
-    pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStatistics>) {
+    pub fn attach_profile_diagnostics(&self, rows: Vec<OperatorStats>) {
         let mut operators = self.operators.lock().expect("Task operator inventory");
         let mut projected: BTreeMap<_, _> = rows
             .into_iter()
@@ -290,13 +366,15 @@ impl TaskExecutionMeasurements {
 
     /// The original Task completion owner calls this after its work actually
     /// stopped. Only the kept physical operator prefix is copied out.
-    pub fn operator_snapshot(&self) -> (Vec<OperatorStatistics>, bool) {
+    pub fn operator_snapshot(&self) -> (Vec<OperatorStats>, bool) {
         let operators = self.operators.lock().expect("Task operator inventory");
-        // Reserve the envelope and every base row before admitting optional
-        // profile counters. Base counter names are static and shorter than
-        // 24 bytes. The per-counter allowance covers the two nested protobuf
-        // length-delimited fields and the largest signed value encoding.
-        const BASE_ROW_BOUND: usize = SAFE_DETAIL_MAX_BYTES + 64 + 4 * (24 + 24);
+        // Protobuf base row: one-byte tags, up to ten bytes per varint
+        // (signed node ID, input/output rows, time and peak), label with
+        // two-byte length, counter truncation flag, and the row's own tag
+        // and up to three length bytes at the 64-counter limit. Static
+        // counter names fit in 24 bytes. Each counter's additional 24 bytes
+        // cover both nested headers and the largest signed value.
+        const BASE_ROW_BOUND: usize = 5 * 11 + (3 + SAFE_DETAIL_MAX_BYTES) + 2 + 4 + 4 * (24 + 24);
         let mut diagnostic_bytes = RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
             .saturating_sub(1024 + FINAL_TASK_INFO_MAX_OPERATORS * BASE_ROW_BOUND);
         let statistics = operators
@@ -318,7 +396,7 @@ impl TaskExecutionMeasurements {
 struct TaskOperators {
     entries: BTreeMap<(i32, SafeDetail), Arc<OperatorMeasurement>>,
     truncated: bool,
-    profile_diagnostics: BTreeMap<(i32, SafeDetail), OperatorStatistics>,
+    profile_diagnostics: BTreeMap<(i32, SafeDetail), OperatorStats>,
 }
 
 /// A label and node have one set of accumulators per original Task. Driver
@@ -332,13 +410,14 @@ pub struct OperatorMeasurement {
     published: Counter,
     received: Counter,
     profile_alias: OnceLock<SafeDetail>,
+    instances: Mutex<Option<Vec<novarocks_memory::MemoryTrackingObservation>>>,
 }
 
 fn attach_diagnostics(
-    mut row: OperatorStatistics,
-    profile: &OperatorStatistics,
+    mut row: OperatorStats,
+    profile: &OperatorStats,
     remaining_bytes: &mut usize,
-) -> OperatorStatistics {
+) -> OperatorStats {
     if let Some(wall_time) = profile.wall_time() {
         row = row.with_wall_time(wall_time);
     }
@@ -382,7 +461,7 @@ impl Counter {
     fn add(&self, amount: u64) {
         if self
             .value
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
                 value.checked_add(amount)
             })
             .is_err()
@@ -403,6 +482,22 @@ impl Counter {
 }
 
 impl OperatorMeasurement {
+    pub(crate) fn register_instance(&self) {
+        self.instances
+            .lock()
+            .expect("operator instances")
+            .get_or_insert_with(Vec::new);
+    }
+
+    pub(crate) fn observe_instance(&self, sample: novarocks_memory::MemoryTrackingObservation) {
+        self.instances
+            .lock()
+            .expect("operator instances")
+            .as_mut()
+            .expect("registered operator instance")
+            .push(sample);
+    }
+
     pub(crate) fn input_rows(&self, rows: u64) {
         self.input.add(rows);
     }
@@ -427,8 +522,16 @@ impl OperatorMeasurement {
         self.received.add(rows);
     }
 
-    fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStatistics {
-        let mut row = OperatorStatistics::new(node, label);
+    fn snapshot(&self, node: i32, label: SafeDetail) -> OperatorStats {
+        let mut row = OperatorStats::new(node, label);
+        if let Some(instances) = self.instances.lock().expect("operator instances").as_ref() {
+            let peak = instances
+                .iter()
+                .map(|scope| scope.peak_bytes())
+                .max()
+                .unwrap_or(0);
+            row = row.with_peak_memory_bytes(peak);
+        }
         if let Ok(Some(value)) = self.input.final_value() {
             row = row.with_input_rows(value);
         }
@@ -501,8 +604,9 @@ mod tests {
 
         let (without_profile, _) = task.operator_snapshot();
         task.attach_profile_diagnostics(vec![
-            OperatorStatistics::new(2, SafeDetail::new("ScanSource").unwrap())
+            OperatorStats::new(2, SafeDetail::new("ScanSource").unwrap())
                 .with_rows(99, 99)
+                .with_peak_memory_bytes(99)
                 .with_counters(vec![
                     counter("readerOpens", 99),
                     counter("ConnectorWholeFilesPruned", 3),
@@ -511,6 +615,10 @@ mod tests {
         let (with_profile, truncated) = task.operator_snapshot();
         assert!(!truncated);
         assert_eq!(without_profile[0].input_rows(), Some(0));
+        assert_eq!(
+            with_profile[0].peak_memory_bytes(),
+            without_profile[0].peak_memory_bytes()
+        );
         assert_eq!(without_profile[0].output_rows(), Some(9));
         assert_eq!(
             with_profile[0].input_rows(),
@@ -528,6 +636,37 @@ mod tests {
                 counter("readerOpens", 1),
             ]
         );
+    }
+
+    #[test]
+    fn auxiliary_registration_cannot_invent_an_instance_peak() {
+        let task = TaskExecutionMeasurements::default();
+        task.receiver_measurement(1).unwrap().received_rows(7);
+        task.register_profile_operator(&crate::runtime::profile::CompiledOperatorProfile {
+            label: "profile".to_owned(),
+            sources: Box::from([novarocks_local_program::DiagnosticSourceNodeId::new(2)]),
+        });
+        task.attach_profile_diagnostics(vec![
+            OperatorStats::new(2, SafeDetail::new("profile").unwrap()).with_peak_memory_bytes(12),
+        ]);
+        let (rows, truncated) = task.operator_snapshot();
+        assert!(!truncated);
+        assert_eq!(rows.len(), 2);
+        assert!(rows.iter().all(|row| row.peak_memory_bytes().is_none()));
+    }
+
+    #[test]
+    fn counter_clipping_preserves_the_independently_measured_peak() {
+        let sample =
+            OperatorStats::new(1, SafeDetail::new("scan").unwrap()).with_peak_memory_bytes(64);
+        let diagnostics = OperatorStats::new(1, SafeDetail::new("scan").unwrap())
+            .with_peak_memory_bytes(128)
+            .with_counters(vec![counter("optional", 7)]);
+        let mut remaining = 0;
+        let actual = attach_diagnostics(sample, &diagnostics, &mut remaining);
+        assert_eq!(actual.peak_memory_bytes(), Some(64));
+        assert!(actual.counters().is_empty());
+        assert!(actual.counters_truncated());
     }
 
     #[test]
@@ -551,3 +690,6 @@ mod tests {
         );
     }
 }
+
+#[cfg(test)]
+mod instance_tests;

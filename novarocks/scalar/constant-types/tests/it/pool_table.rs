@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Sparse table address tests, not package, allocator or provider closure.
+//! Sparse table address tests, not package, allocator or connector closure.
 use arrow_array::types::Int8Type;
 use arrow_array::{
     Array, ArrayRef, DictionaryArray, Float32Array, Int8Array, Int64Array, StringArray,
@@ -540,7 +540,7 @@ fn source_metadata_is_retained_without_semantic_projection_copy_and_controls_pre
     let child = Arc::new(
         Field::new("child", DataType::Int64, true).with_metadata(
             (0..320)
-                .map(|i| (format!("provider.{i:04}"), "kept".into()))
+                .map(|i| (format!("connector.{i:04}"), "kept".into()))
                 .collect::<std::collections::HashMap<String, String>>(),
         ),
     );

@@ -7,13 +7,16 @@ failure reporting. `novarocks-cluster-harness` remains the only application owne
 Shared test-support owns the exact OS Child/process-group/wait mechanics through
 its independent payload monitor.
 
-Follow [test governance](../../docs/guides/development/test-governance.md) for
+Follow [test governance](../../docs/guides/zh/developer-guide/testing/test-governance.md) for
 asset admission, approval snapshots, new exclusive attempt roots, retention and
 report interpretation. Pass a fresh root through the existing `--artifact-root`;
 the runner's `create_dir_all` does not enforce exclusive ownership. Existing
 ignored report directories and the commands below remain supported. Preserve
 unresolved failure materials and record the actual output location; a local
 path is not a shared evidence handoff.
+
+结果交付和外部列表的固定输入及自检命令见[有界结果交付测试资产](fixtures/mem-1-m07/README.md)。
+[Root 结果协议样例](fixtures/trc-3/)由结果交付场景在编译时加载。
 
 先准备主图并绑定真实程序：
 
@@ -37,7 +40,7 @@ Iceberg 私有场景拥有自己的 Compose 项目及 MinIO。vended 场景在�
 真实双 STS identity。使用共享服务的参照场景从所选 `runtime/local/env.sh` 和明确提供的
 角色目录或参照回执读取输入。
 
-CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production provider 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
+CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test-runner` 为库，保留原 `CARGO_MANIFEST_DIR`。完整 `--list` 包括显式与暂停场景；默认 `--list-default` 与无 selector 使用同一集合，排除显式专项与暂停场景。Paimon 及 mixed UEA4 暂停项继续显示 DISABLED 并在 fixture/launch 前拒绝显式选择，production connector 仍注册。`performance` launch profile 选择 clean harness 配置，不表示测量实验。
 
 ## 声明与收束材料
 
@@ -51,9 +54,26 @@ CLI package 为 `novarocks-system-test-cli`，原 package `novarocks-system-test
 
 借用 Iceberg 表驱动 SQL、执行或故障的场景按需启动运行独占的 REST 服务和仓库。需要静态目录的场景先启动 REST，再生成角色目录和启动角色。采用本地仓库的场景要求可用的 Docker 和准备好的 `image:iceberg-rest` fixture 输入。静态凭据和缓存隔离场景为两个有独立请求审计的 S3 域各启动一个 REST 服务。迁移后的 writer 场景查询 REST loadTable 返回的 `metadata-location`，从实际文件核对提交和统计。
 
-`coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/catalog-attachment-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
+`coordinator-lifecycle/static-file-disposable-carrier` 验证预置绑定、FE 重启和数据读回。`catalog-state/dev-memory-restart` 验证普通 FE 重启后开发目录消失，同名重建使用新 reader version 且读回原数据。`membership/catalog-manifest-pages` 检查实际控制端点的清单分页、旧 BE 身份请求的拒绝及 FE 重启后的清单重建。`connector/static-catalog-placement` 检查按角色目录放置、分区写入及无匹配时零派发。`connector/role-local-rest-identity` 记录公开的角色请求计数，覆盖 1FE+3BE 中不同本机身份和真实 STS 写入与读回。
 
-`catalog/real-rest-listing` 验证真实 REST 的零枚举注册、SQL 精确计数、独立余量核对和清理。冻结 producer 配方使用 Linux arm64 的 REST 容器镜像，NovaRocks 角色可原生运行在 macOS arm64。CFG-3c 的静态 listing 对照使用独立 READY 数据，保留在原验证材料中。
+`catalog/real-rest-listing` 支持原生 `linux/arm64` 和 `linux/amd64` REST 容器。前台分页、计数和 CASCADE 完成后，原 FE 仍在等待首轮扫描，独立读取余下的 31,744 个对象。功能证据写出后再排空 FE、确认真实退出和观察器静默，最后回收私有环境。两平台各自核验，详见[列举协议](fixtures/mem-1-m07/README.md)。
+
+认证专项在同一开发构建上用 `--cluster-size 3 --timeout-secs 900`，先执行 `--check-run-inputs`。通过 `docker/fixture-inputs/provision.sh --consumer image:ldap --result "$NOVA_AUTH_LDAP_RESULT"` 准备独立镜像回执，另为 JDBC 提供 Trino 484 镜像和 `NOVA_REFERENCE_TRINO_JDBC_RESULT`。每次运行创建独占临时角色目录、证书与凭据，用开发会话控制提前唤醒真实刷新任务。正式构建的 15 分钟周期另行验收。
+
+| 显式成员 | 需要的外部输入 | 验证对象 |
+|---|---|---|
+| `auth-2/ldap-bind` | OpenLDAP、Trino JDBC | 两种绑定、组撤销、缓存到期、转介、超时、按 ID 重新认证和原分页权限 |
+| `auth-2/ldap-concurrency` | OpenLDAP | FE 与一台 BE 各自的跨插件 200 个许可、撤回和同凭据共享 |
+| `auth-2/jwt-keys` | Trino JDBC | 两类本地密钥、HTTP 与 HTTPS 签发方、连续失败及成功撤钥 |
+| `auth-2/mixed-identity` | OpenLDAP | 挑战顺序、协议与用户映射、双监听共用刷新、登录期间的公告和分页进展 |
+
+Iceberg 大读载荷使用独立的 1FE+3BE 和私有 REST、Spark。变更读取、投递、队列或生产夹具时，以及每周的领域验证中，显式选择下列三组和 `scan/multi-split-dop`。先按下面的 `--check-run-inputs` 核对本轮程序和权限，执行时使用 `--cluster-size 3 --timeout-secs 900`。每次使用独占材料目录。
+
+- `connector/iceberg-large-schema-statements` 用 Spark 建立带大字段说明的表，核对默认配置下的 SQL 写入、独立读回与窄投影。宽投影触及默认请求上限后，在调大上限的另一组角色中读取同一表。结果见 `large-schema-statements.json`。
+- `connector/iceberg-large-read-default` 依次核对静态大包的消息边界拒绝、单个约 49 MiB split 的读回，以及超过 1,024 个删除文件时暂停、出队与续发。按每步的 `large-read-steps.json` 和清理结果判读。
+- `connector/iceberg-static-read-expanded` 使用相同的字段说明、列序和内容，按本次真实表版本核对 `static-read.json` 中的摘要、完整请求、角色配置和行袋。
+- `connector/iceberg-split-replay` 在 40 MiB 上限下核对同一目标的两项首段和非空末段。比对丢 ACK 前后的操作、指纹和序号，并核对只入队一次、只封口一次。
+- `scan/multi-split-dop` 分别核对 DOP 1 和 4 的结果、BE 真实出队和 FE 最后采纳的水位。读取请求次数与等值索引的实际打开次数分开统计。
 
 UEA-5F 的六个 `exchange/` 场景在真实 1FE+3BE 上覆盖 gather/broadcast/shuffle 的有序背压、多查询 probe/build 进展、接纳后丢 Unit 应答与准确重放、grant 订阅新 generation、超传输期限的真实 Source 停泊、以及压力下短查询和 KILL QUERY。它们使用本次运行独占的 REST Iceberg warehouse 和普通 SQL 写入种子数据，不调用共享 fixture 维护或 benchmark producer。
 
@@ -65,7 +85,9 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 `--list-declarations` 无需启动 fixture 或集群。schema 1 的注册集合保留 default、explicit、paused/paused_reason、环境输入、重项依据及主次功能，并在各成员下列出 `owned_inputs`。专有场景定义文件是 `member`，含多场景、公共逻辑或注册的定义模块是 `container`。用途由定义处声明。纯注册表与纯 helper 不授予成员归属。
 
-`--check-run-inputs` 对整次选中的活动批次执行只读检查。普通执行先完成同样的检查，再写一份 `system-invocation.json`，随后才取得参照构件、准备 fixture 和启动场景。空侧和只读检查不写调用记录。预检允许 Trino 镜像、JDBC JAR 和 Helm 派生目录处于冷缓存，正式运行经共用 resolver 取得准确引用。场景共享原调用预算，各自保留原 timeout、断言和真实退出。
+`--check-run-inputs` 在启动前按所选活动实例核对程序、已供应的业务输入和参照，输出一个含 selection 与 bindings 或 issue 的 JSON。空侧和只读检查均不写调用记录。预检不拉取镜像、不创建环境。缺项时查看 unit 和 input，按[准备说明](../../docker/fixture-inputs/README.md)补齐相应回执。健康场景要求四份实际角色目录均只读，缺省发布目录与 `NOVA_CFG3D_NOVAROCKS_ROLE_MOUNT` 替代挂载都要核对。准备方维护和回收挂载。
+
+手动默认或全量先检查整组选集。全量按注册顺序包含全部未暂停实例，逐项使用 `functional-side` 监督。调用前写入 `native_argv`、外层命令和三个验证 ID。子进程只读取本次 `NOVA_SYSTEM_INPUT_BINDINGS` 指明的成员引用，若现场已变化则停止。开发验证仍按 profile 在一次原生调用内分批。各入口保留原 timeout。检查 `system-invocation.json` 的成员状态、输入及失败来源，再分别核对进程监督目录中的 `executor.json`、`cleanup-summary.json` 和场景收尾。退出 1 无法区分断言、驱动、服务和清理问题。首次清理失败即使随后回收成功仍保留。
 
 每个场景在 cluster shutdown 和 fixture teardown 后另写 schema 1 `scenario-teardown.json`，无论断言通过还是失败；`scenario-evidence.json` schema 6 记录角色模板路径和摘要。`scenario-effective-launch-config.json` 保留完整有效配置附件，每个角色在启动前由 Server 的 `--print-config --format json` 生成脱敏的准备结果。收束材料分别给出 fixture launch_config、teardown 状态/错误、外部 resources，cluster launch、shutdown、error 和 partial_cleanup。部分 cluster 启动失败会注明由 monitor 补证，不能由一次总退出码推断清理。缺记录或缺必需 monitor/资源终态一律未知。`tools/ci` 调用 owner 在执行前后写 invocation 和范围身份，关联这两份材料；直接 CLI 的本地输出仍需完整材料才能组合。
 
@@ -73,11 +95,11 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 
 新增不随进程退出消失的资源 owner 时，必须在产生首个外部副作用前调用 cluster-harness 的 `resource_registration::register(root, owner, id, label)`，并在所有成功、失败和 shutdown 路径用 `Registration::settle` 写出实际清理结果。`list/collect` 递归观察本次 PID 新登记的资源；损坏/未知 owner 和未 settlement 保持 unsettled，cleanup_failed 不得被幂等 shutdown 覆盖。句柄 Drop 不代表释放。现有隔离 REST/MinIO 的登记覆盖 Compose 项目和私有 runtime；hook 镜像构建纳入登记范围，但释放记录不证明构建镜像已回收，也不新增镜像删除权。
 
-登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+登记记录 owner 事实。人工或工具后续确认只观察准确资源并保存独立确认，原清理违约继续保留。`dev-verify.sh confirm-cleanup` 是只读入口。 [测试治理](../../docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)
 
 ## 产物与有限授权
 
-普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/guides/development/test-governance.md#构建选择与控制授权)。
+普通与受控步骤使用唯一显式 `--binary` 主 Server，原生 owner 按实际选中动作冻结角色需求、会话和 statement。dev 编入能力但不授予动作，标准 release 排除能力；缺能力/授权在 spawn 前失败。无授权角色也可运行同一 dev Server。各角色启动及重启都从主 Server 读取实际 build-info，并继续按准确角色与 grants 绑定。路径、identity、runner profile 不代替实际 FE/BE 自报，unknown 保留；原始 stdout/stderr、退出、清理失败和重跑材料分开保留。详见 [构建与授权](../../docs/guides/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)。
 
 ## 受管角色、诊断与材料
 
@@ -94,6 +116,9 @@ Slot 指标中的 `in_use` 含已授予未送达的位置，不等于 payload �
 `membership/self-registration` 核对三个独立 BE 的进程身份、FE 与 SQL 节点版本和主 Server 自报。
 `membership/drain-and-replacement` 观察可调度 BE 从三个降到零，用同一程序在原地址重启一台
 BE，再核对新进程、集群就绪与分布式 SQL。版本不符的放置判断由 FE 拓扑测试覆盖。
+`membership/remote-shutdown` 用 Trino chart 的请求让一台 BE 平滑下线，核对它离开放置、在途查询逐行完整、
+退出晚于查询结束。`membership/remote-shutdown-identity` 核对三种认证方式下谁能触发下线，
+`membership/remote-shutdown-signal` 核对下线途中的 SIGTERM 立即停机，以及默认策略拒绝请求。
 `exchange/unit-replay` 继续检查原生 BE 数据面的未知路由拒绝和有序重放。
 
 Most scenarios build their Iceberg warehouse on the local filesystem under
@@ -103,8 +128,7 @@ and MinIO fixture and require the prepared fixture inputs and Docker service.
 Target replacement uses REST because it deliberately overlaps a held
 OPTIMIZE statement with another writer. OPTIMIZE and ANALYZE finish inside
 ordinary statements on all supported writable catalogs; no job polling is needed.
-The base runner config supplies inputs for its own FE/BE role directories and
-the FE SQLite StateStore. The fixture's generated
+The base runner config supplies inputs for its own FE/BE role directories. The fixture's generated
 `$NOVAROCKS_COORDINATOR_ETC_DIR` / `$NOVAROCKS_WORKER_ETC_DIR` pair also works
 when started through the exact `all-in-one --coordinator-etc-dir ... --worker-etc-dir
 ...` command; it adds object-store settings that local-filesystem scenarios
@@ -122,6 +146,29 @@ process diagnostics, the retained runtime/log directory and an exact rerun
 command. Successful scenarios explicitly stop their own process group and
 remove the generated runtime directory.
 
+## 行过滤与列掩码的显式对照
+
+`auth-g4/` 的成员均需 1FE+3BE 和私有 REST 湖。使用 `--list-declarations` 查看各自的输入和选择名。共享读写、权限错误和刷新结果以已供应的 Trino 484 为对照。物化视图在对照端使用独立的 `mv` Catalog。变更区间由两次 INSERT 生成，无需 Spark。
+
+`policy-rewrite`、`policy-nested` 和 `policy-state` 仅检查 NovaRocks。最后一项在状态表提交后中断原 FE，再用新 FE 核对原发布和状态快照，并反向切换刷新身份。只有这个成员申请对应的停点和后继启动。执行记录保留在各场景的私有目录中，沿用授权场景的角色退出、容器和湖数据清理。
+
+## 受保护部署的显式验收
+
+`auth-g5/` 下的 `remote-auth`、`proxy`、`objects`、`views-mv`、`policies`、`nodes`、`gateway` 和 `errors` 都使用[四机指南](../../docs/guides/zh/user-guide/deployment/linux-cluster.md#四台主机启用密码与加密)的角色目录。每组独立创建临时凭据和私有 REST 湖。通过 `--list-declarations` 确认输入，先逐组加 `--check-run-inputs` 预检，再以相同选择和独立的空目录运行。例如在仓库根目录执行下面的代理检查，`runner` 指向开发构建的 System runner，`server` 指向解包后的正式程序。
+
+```bash
+args=(--binary "$server" --cluster-size 3 --timeout-secs 900
+      --role-template-dir docs/guides/zh/user-guide/security/security-example
+      --only auth-g5/proxy)
+"$runner" "${args[@]}" --check-run-inputs
+"$runner" "${args[@]}" --artifact-root "$attempt/proxy"
+```
+
+- `remote-auth` 需要已供应的 LDAP 镜像回执 `NOVA_AUTH_LDAP_RESULT`、Trino 484 和 JDBC 驱动。缺省 `NOVA_AUTH_G5_JWKS_SEQUENCE=initial` 只检查首次加载和短流程。正式运行设为 `loss-and-removal`，并为两次真实刷新留足时间，建议使用 `--timeout-secs 3600`。
+- `objects`、`views-mv` 和 `policies` 使用独立的 Trino 484，只有 `objects` 的变更区间需要 Spark。
+- `gateway` 使用两套集群和[单独供应的 Gateway 与数据库](../../docker/fixture-inputs/README.md)。`auth-8/gateway-startup` 只在支持启动停点的开发程序上运行，单列两次启动状态观察。
+- 核对本次程序身份、每组角色记录、保密检查 `confidentiality.json`、场景结论和清理记录。单独的预检、开发对照或短流程都不能证明正式验收通过。
+
 ## In CI
 
 默认场景 `query-cancel/client-abandonment` 在无数据 fixture 的真实 1FE+3BE
@@ -130,6 +177,12 @@ continuation 过期，以及同一执行中查询持续取页超过短时限、�
 `ABANDONED_QUERY` 错误和原 FE/三台 BE 的资源回到各自基线。场景按查询和 BE
 进程身份核对远端 Task 参与，时序和脱敏的 continuation 证据写入
 `abandonment-clock.json`。生产默认 300 秒由 Trino HTTP 的配置测试单独核对。
+
+`result-delivery/small-window-ack-progress` 独立启动 1 FE 和 3 BE，只把各 BE 的
+`sink.max-buffer-size` 设为 32768B。按同一个 Root 对齐 FE 交付回执、BE 读取请求、
+接纳的累计确认、队列容量与实际退队。首次交付时尚无 End，继续读取至成功终页并核对
+全部内容和退出。保留 `small-window.json`。提前返回未就绪必须有该次请求到达水位的证据。
+慢读和不读场景沿用各自的正文读取量，按未确认段的实际容量验证生产暂停与取消清理。
 
 两个按需期限场景为 `result-delivery/producer-wait-query-deadline-separation`
 与 `result-delivery/original-query-deadline-cancels-producer-wait`。分别用正常
@@ -147,20 +200,20 @@ query owner 计数与双零 FE/BE barrier 分别证明实际排空；typed 错�
 固定宽度整数与长度前缀字符串的值摘要在 `result_delivery_trino_rows.rs` 声明；逐页检查
 原查询 ID、续页、值及摘要，计数命令不能冒充结果集。旧 U24 packet 输入保留为历史材料。
 每项还要求真实 BE Task 创建，并保留前后两次连续零值的 FE window/governance
-和 BE reservation/ingress 快照。这里只证明结果正确性与公开资源收敛；精确 alias 退出、
+和 BE Root/ingress 快照。这里只证明结果正确性与公开资源收敛；精确 alias 退出、
 全部 W=2 容量矩阵和 transport 测量仍是独立验收。
 
-`result-delivery/producer-exit-participation-retention` 在真实 Trino 查询下按独立 Installed
-身份持有原根结果 RPC 响应。一个合法 1 MiB 字符串形成 S+8 行字节，要求
+`result-delivery/producer-exit-node-execution-retention` 在真实 Trino 查询下按独立 Installed
+身份持有原根结果 RPC 响应。一个合法 1 MiB 字符串形成 1 MiB 加 8 字节的行，要求
 连续两次观测同一个仍由 context 持有的 root：两个 Data position、End 已发布、
 producer guard 已退出且 task 已为退休记录、最终 End 尚未 ACK。准确释放后核对
 原 Trino 列声明、独立字符串长度/内容与根结果 ACK，并等待原 actor/proxy 实际 Join
 及公开 owner 收敛。输入由 `result_delivery_inputs.rs` 声明。BE ownership 指标只在
 1024 个 context/root 扫描位置内作非阻塞 census；锁忙或覆盖不完整时明确
-不可用并省略 ownership family。它不包含移出 context 的固定 backing 或其它
+不可用并省略 ownership family。它不包含移出 context 的原段存储 或其它
 Arc 尾部，归零不证明 allocator dealloc。显式 `result-delivery/held-response-late-ack`
 单独保护原 tonic 编码响应。seal 后原 Worker segment 归零，受原 H2 actor 流控的响应
-继续持有交付与动态元数据。生产者退出后的 `retained_reservations` 始终为零。场景分别
+仍持有交付。场景核对生产者已退出、原段和排队字节归零，并分别
 核对原响应、FE proxy 副本与实际 Join 后的资源收束。
 
 `tools/ci/local-full-ci.sh` runs this registry as its own stable stage,
@@ -170,44 +223,34 @@ invocation, so every scenario gets an independent summary row, log and
 artifact directory. It selects and reports only — `tools/ci/lib/system_scenarios.sh`
 holds no cluster lifecycle of its own.
 
-The same `task-lifecycle/distributed-baseline` scenario is reused by the
-FoundationDB and MySQL StateStore provider gates as a feature-binary
-coexistence smoke. Read it narrowly: it proves a feature-enabled binary still
-completes a standard FE/BE topology, query and cleanup, not that any query
-used that provider.
+The `rpc-ingress/*` scenarios require 1FE+3BE. Authenticated raw gRPC
+requests check header-stage refusal, pre-prost resource checks and message
+boundaries. The current-gate case reads the BE management
+`/metrics?type=json` surface before, during and after an asynchronous
+ordinary request. Node resources come from the original Node snapshot.
 
-The `rpc-ingress/*` scenarios require the real 1FE+3BE launch. They send
-authenticated raw gRPC requests to a BE to check header-stage refusal,
-pre-prost resource checks, and the ordinary/control message boundaries. The
-current-gate case reads the BE management `/metrics?type=json` surface before,
-during, and after a runner-held original asynchronous ordinary RPC request,
-so an available gate can be distinguished from an unknown source. Actual Node
-resources are read only from an available original Node snapshot; protocol
-Context/ticket counts do not become capacity limits. The explicit
-`blocking-saturation-control` case holds all eight original ordinary running
-permits before Worker transfer and proves a ninth ordinary request waits.
-Control Cancel and a real Context's Quiesce/Release must still complete. A second
-Context uses its declared short lease: management must observe its actual
-execution custody retire before any application probe, followed by the exact
-LeaseExpired receipt. This validates independent timer progress without letting
-the probing RPC itself trigger expiry. The hold awaits the original test-role
-socket/cancellation asynchronously and does not fill a blocking thread pool.
+`blocking-saturation-control` holds 8 and 16 requests and checks that the
+same BE can independently accept another creation. A separate round checks
+cancellation, release with a subscriber, and abandonment without one.
+`concurrent-short-statements` runs the same short query with one client
+and then 17 clients. Each client starts its first GET at the barrier. A
+first Apply must overlap another query's Apply or live Task status stream
+on the same Worker. Each query returns one BIGINT value and a final page.
+`concurrent-frame-receive` withholds a final DATA byte from each stream,
+checks the Worker receipt times against two fresh allocator epochs, then
+verifies completion, reset and deadline outcomes in separate rounds.
+`execution-failure/pool-drain` 在同一条真实增长等待期间核对远端首个 Unit 的授信与接收、已接收 Root 输入的受限续写、发布和客户端确认。另在接收端同时持有九个未收全的首批请求时重复排空。校正阶段在另一 Worker 触碰独立的真实分配页。
+
 `async-scheduling-pressure` runs four distributed SQL queries, waits for real
 Exchange shuffle bytes while one remains active, and checks a small control
 receipt; it is a liveness check under ordinary async work, not proof that all
 async worker threads can be saturated safely.
 `partial-body-deadline` leaves a gRPC request body half open and checks bounded
-termination, the `running_deadline` counter, holder release, and a later
+termination, the `entry_deadline` counter, holder release, and a later
 control receipt. HTTP/2 may end that half-open stream with a reset, leaving no
 readable gRPC status; a fully received unary request has separate status checks.
-`registry-contention-control` retains its existing scenario name but now
-holds one exact Context's Accepted preparation in the existing supervised
-RPC host action. While that original action remains held, another Context
-on the same BE must establish, renew its exact next lease, fence and Release.
-The held Task must still replay as Planned and not Installed before release;
-afterwards its real installation, covered stop, release and owner-idle barrier
-must complete. The runner uses the existing preparation-hold rendezvous; the
-poller stays free and no global registry mutex or lock-wait metric is involved.
+`registry-contention-control` 暂停同一 BE 上一个已接管 Task 的准备，核对重放仍是
+Planned，安装尚未发生。另一参与仍能接受创建与关闭。放行后验证原安装、停止与实际退出。
 Each selected case records its individual probes in `scenario-evidence.json`;
 the scenario must execute at least one probe to count as passed. These are
 correctness and coarse regression checks, not throughput benchmarks.
@@ -218,41 +261,36 @@ proves Worker ownership; Installed is a separate runtime-installation fact.
 The `accepted-preparation-control-races` case checks preparation/control races
 and authenticated covered-observation refusals. RPC subscriptions require
 nonzero generations; cursor-only requests cannot enter the production stream.
-Preparation count, byte and per-context position charges remain until the job
-actually exits. FE deployment positions remain occupied after Accepted or an
-unknown RPC outcome, and its window W must fit the exact backend's advertised
-per-context preparation capacity P. These are scenario and implementation
-contracts; a listed scenario does not establish a passing acceptance gate.
+已接管的输入保留到实际准备工作退出。准备线程决定本地进度，FE 不预领 BE 准备位置。
+首批普通 Apply 可以同时携带创建头和多个 Task，逐项核对接管、拒绝和重放。
 默认场景 `task-creation/normal-close-retention` 在两个独立接收端核对实际
 wire bytes、帧序号、EOS 与 typed normal-close。释放原 Context 后，在同集群
 观察另一个 Context 的新 Task 达到 Accepted 和 Installed，再读回两条旧事实。
 真实 Worker Node 的手动时钟测试推进原退休横距，核对路由与请求账本回收。
 接收能力测试分别按原 sender、kernel、node 和序号核对两组流的选择性遗忘。
 
-显式场景 `execution-failure/participation-owner-panic-retained-isolation` 继续在
-真实集群中检查同一失败 Participation 与同 BE 上 sibling 的隔离以及原角色退出。
-原 Participation 在 owner 失败后的到期由真实 Worker Node 测试推进至原截止时刻，
+显式场景 `execution-failure/node-execution-owner-panic-retained-isolation` 继续在
+真实集群中检查同一失败 NodeExecution 与同 BE 上 sibling 的隔离以及原角色退出。
+原 NodeExecution 在 owner 失败后的到期由真实 Worker Node 测试推进至原截止时刻，
 在 Node 关闭前读取可用目录并见证遗忘。
 
 `frozen-replay-and-membership` sends authenticated raw creates to one BE: a
 legal create, the identical request, and the same task identity with every
 body fact changed. Both replays must retain the winner's exact entity and
-return its current monotonic status, with no second apply marker and no lease
-renewal. Creates under another
+return its current monotonic status, with no second apply marker. Creates under another
 frontend process, another attempt or another backend's identity must read no
-receipt. An initial domain naming an edge the descriptor never froze fails
-preparation after Accepted; that spent identity remains retained, so a later
-legal body cannot replace it. A replay after the context is released must
-apply nothing.
+receipt. A replay after the context is released must apply nothing.
+`accepted-preparation-control-races` submits a deployment whose DOP is outside
+the compiled package's domain. The Worker accepts the Task before preparation
+fails. A later legal body for that identity returns the retained failure.
 `creation-payload-lifetime` reads the FE task-creation gauges, which fall only
 when a payload's last holder drops it. An answered create must release its FE
 replay payload while its statement still runs, and the static plans must stay until
 the statement ends. With `create-task-ack-drop` armed, the lost
 acknowledgement must be resent as the same frozen create and answered by
 identity; every task must be priced, frozen and applied exactly once. A
-cancelled statement must release everything it froze. BE preparation input and
-its P/count/bytes charge remain owned until the actual preparation job exits;
-these FE gauges do not prove BE budget release.
+cancelled statement must release everything it froze. BE preparation input remains owned until the actual preparation job exits.
+These FE gauges do not prove BE resource release.
 A worker exit after admission ends the original computation. The
 `query-recovery/no-effect-read-after-worker-exit` and
 `query-recovery/write-after-worker-exit` scenarios check the participating
@@ -263,10 +301,11 @@ row once. The startup controls are `membership/pre-ready-read-worker-replaced`
 and `membership/pre-ready-dml-no-recovery`. A new worker at the same address
 has a new process identity and can serve future placements.
 
-A full per-target transport window cannot be
-produced at the default task transport budget without a capacity probe. That
-cross-target admission is therefore checked by the frontend's real admission
-pass and transport supervisor composition tests, not by these scenarios.
+`query-concurrency/subscription-liveness` 分开检查同一目标满流扩连接、同连接单流重置及
+双向暂停 Data 代理。保活超时、当前流退出和 BE 放弃各有独立观测。
+`query-concurrency/success-before-release-ack` 在正常关闭确认受阻时检查成功页、
+许可归还与原进程替换。`runtime-filter/final-node-execution-diagnostics` 核对每个参与的
+关闭确认、最终计数、RF 封存及同一份按需短读，保留无需求、超时和失败分支。
 
 ### 内存归属观测
 
@@ -279,21 +318,43 @@ pass and transport supervisor composition tests, not by these scenarios.
 | 性质 | 原生selector | 输入/实际退出 |
 |---|---|---|
 | 慢读与完全不读客户端 | `result-delivery/slow-client-progress`、`result-delivery/unread-client-progress` | 真实 Trino body 慢读/不读与暂停 GET 分开，独立行/字节预期，进展/取消与 owner 收敛分开 |
+| 小窗口确认与预取 | `result-delivery/small-window-ack-progress` | 真实交付、捎带确认、成功终页和物理退出 |
 | 独立并发结果 | `result-delivery/concurrent-results-drain` | 有限actors，失败取消其他live peers、实际join，保留primary及cleanup错误 |
 | range/短查询 | `iceberg/multi-file-range-reads`、`iceberg/short-range-concurrent` | 私有 REST/MinIO/Spark 在运行内生成 24 文件和 4096 行单文件；核对准确行序、算术、LIMIT、并发、持有 GET 与退出 |
-| 同provider排队进展 | `catalog/provider-read-queued-progress` | held真实Parquet读、同provider waiting，释放后两个查询正确并退出 |
-| planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-provider-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
+| 同connector排队进展 | `catalog/connector-read-queued-progress` | held真实Parquet读、同connector waiting，释放后两个查询正确并退出 |
+| planning责任与取消 | `catalog-planning/independent-progress-during-held-read`、`catalog-planning/worker-memory-refusal-and-recovery`、`query-cancel/held-iceberg-read`、`catalog-planning/direct-and-proxied-connector-rows` | Iceberg/Paimon真实READY；FE/BE责任、held请求精确终态及公开收敛 |
+| Iceberg 边发现边读取 | `connector/iceberg-progressive-discovery` | 私有 REST/MinIO 与 S3 代理按住一份清单，核对 BE 已读完另一份清单的数据文件；另核对动态过滤不读被排除的清单、清单丢失后不提交、取消后被按住的读取退出 |
 | warm异质delete | `connector/iceberg-delete-warm-concurrent` | 私有 Spark 现场生成 typed Java corpus；核对固定旧/latest snapshot、私有 DELETE、有限并发及真实退出 |
 | cold delete | `connector/iceberg-delete-applicability` | 私有 Spark 现场生成 corpus/anomaly，核对独立 Java 行袋、适用性、原始 manifest 与实际退出。旧手工规模矩阵退役 |
-| manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查五组边界行袋 |
+| manifest 裁剪 | `connector/iceberg-manifest-pruning` | 私有 REST/MinIO/Spark 与 `fault-scenario` 的 FE 阶段授权。按路径核对 current、历史、PROFILE、删摘要必读和取消退出。配置 JDK 21+ 与 Maven，使用声明的 Trino 484 镜像和 Iceberg 1.12.0 作者复查八张表的边界行袋 |
 
 range/planning输入准备与校验见保留的 [range fixture](../benchmarks/uea4a2/README.md) 和 [planning fixture](../benchmarks/uea4a4/README.md)。原目录名不赋予测量责任。正常held转发仍要求真正forward完成；取消路径按同request精确connection的上游终态观察，不能把其他连接关闭或ERR当退出。
 
-结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按provider/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
+结果owner相关writer/buffer/ACK/取消/helper改动必跑对应场景；range/delete/planning/DOP由Connector/scan领域按connector/cache/range/admission/fixture改动必跑。高成本显式组每周由维护者手工相关领域轮次，记录缺输入与raw FAIL，不扩默认registry选择。周期调度与共享存储尚未交付；G7a/G7b已取消，不作为未来服务承诺。FE statement observation/auth保留，运行级计时collector退出；实际能力/profile见每次产物自报，未运行范围不能据接口存在宣称通过。
 
-常规 Rust 使用唯一 workspace/tests/bins/dev 主图和 nextest 逐测试进程；不再维护 normal/control 七包串行分图。实际开发 cfg 决定能力是否编入，准确有限授权继续逐角色生效。旧 MySQL exact/closing 与 HMS binding 专属 feature 已退出；保留保护的默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行；外部 MySQL StateStore provider gate 与 fixture 保留。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/development/test-governance.md#原生-rust-执行进程回收与原始结果)。
+常规 Rust 使用 workspace/tests/bins 的 dev 构建和 nextest 逐测试进程。开发 cfg 决定能力是否编入，实际授权按角色和动作分别检查。默认或 explicit 选择以原生声明为准，`held-response-late-ack` 等具名专项显式选择。依赖 HMS fixture 的功能测试只维护在 `iceberg-hms` suite，除非明确要求，否则不运行。默认主图结果不代替专用输入的完整矩阵。维护命令及独立 doctest 见 [测试治理](../../docs/guides/zh/developer-guide/testing/test-governance.md#原生-rust-执行进程回收与原始结果)。
+
+### MV 改写候选对账
+
+使用 `--cluster-size 3` 和下列 `--member`，需要私有 Java REST 和 MinIO。每个读端与同湖对端独立启动，保留代理请求、同一启动代的发布记录和关闭证据。命中与未命中都核对 EXPLAIN 及关闭改写后的独立查询结果。
+
+- `system-scenario:mv/rewrite-index-restart-and-shutdown` 核对重启后首轮在途与发布后查询，以及休眠和响应未完时的 SIGTERM。
+- `system-scenario:mv/rewrite-index-external-changes` 核对外部增删、两种 DROP 顺序、Java REST 原名与 UUID，以及聚合状态表的归属保护。
+- `system-scenario:mv/rewrite-index-partial-discovery` 使用两个私有目录核对单目录重试、晚准入和 namespace 或对象读取被拒后的恢复。
+
+### MV 聚合恢复的 OSS 环境
+
+在已配置 OSS 的 ECS 上加载 [共享项目的 env.sh](../../docker/iceberg-rest/README.md#阿里云-oss)。
+`private-aggregate-rest` 场景按 `NOVA_ENV_OBJECT_STORE_KIND=aliyun-oss` 选择已安装的 MV REST 镜像和 OSS SDK。
+每个场景独占 REST 容器、SQLite 目录和任务前缀下的 `system/<运行标识>/warehouse/`。
+同一场景重启前后的 FE 和对端共享该目录。角色使用 ECS RAM 身份，测试代理记录对象请求，
+独立 SDK 复核文件。场景收尾关闭私有 REST，清理本场景前缀下的对象和未完成分片上传。
+不需要启动独占 SQL 项目。未配置 OSS 的本地环境继续使用原有 Compose 服务。
 
 ### MV 刷新与条件发布
+
+`mv/lake-restart` 从湖上读回 MV，重启 FE 后再次刷新并创建第二个 MV。
+显式重项 `catalog-state/drop-with-mv-reference` 在同一仓库核对目录移除前后的湖上对象和重建后的数据。
 
 使用私有 Iceberg REST、对象存储与 1FE+3BE。并发用例还会启动对端 FE。先取得精确请求或原语句授权命中，再触发后续操作。按表 UUID、父头、实际转发和提交、文件与独立查询核实效果，保留终页、Worker 和原 Action 退出证据。
 
@@ -346,6 +407,16 @@ default suite. Select each exact name with a fresh `--artifact-root`:
   boundary, adds a tag pointing to an exact candidate snapshot externally,
   observes the original CAS conflict, and requires reprepare to retain that
   ref, snapshot, and manifest-list object. Exact source rows remain readable.
+  Manual expiration also checks all four data files from `$files` and five
+  manifest lists from REST metadata against MinIO. The tag keeps rows 1 and 2,
+  main keeps row 4, and the unreferenced file for row 3 disappears.
+  A second 1FE+3BE cluster then shares the same REST proxy and warehouse for
+  an untagged table. Its commit waits until the first FE finishes expiration
+  and the scenario verifies the objects. After release, both clusters must
+  read row 4 without a cleanup warning from either expiration. The scenario
+  records the held request's actual REST status and whether it committed or
+  encountered a conflict and reloaded the table in `expiry-peer-branch.json`.
+  Separate FE logs and object inventories are kept with the scenario evidence.
 - `catalog-publication/manifest-reprepare` freezes rewrite manifests, appends
   through a separate logical catalog, observes a real CAS conflict, then
   requires successful reprepare to preserve the append snapshot, its exact
@@ -358,7 +429,7 @@ come from the scenario inputs and the competitor's real REST result, not the
 maintenance candidate planner. Object checks sign independent HEAD requests
 against the owned MinIO bucket. These cases do not claim coverage for every
 expiry interleaving, all protection roots, or cross-generation coordination;
-those have additional provider/application tests and separate acceptance rows.
+those have additional connector/application tests and separate acceptance rows.
 A before-forward proxy hold cannot substitute for the late-request scene.
 
 
@@ -395,3 +466,29 @@ Expected row values follow the fixed integer-key three-valued oracle in
 SQL NULL and checks supported/rejected clauses. These are functional lifecycle
 assets, not performance evidence. Scenario evidence and independent teardown must
 both be inspected; a successful SQL prefix cannot discharge unfinished cleanup.
+
+### 集群查询内存
+
+`execution-failure/cluster-memory-pressure` 和 `execution-failure/cluster-memory-limits` 为显式 1FE+3BE 场景。每次独占三个本地 REST 仓库，需要 Docker 和启动前的语句观察授权。前者要求只有 A 满池，Q1 在 A 上占用较多，Q2 的集群占用更大。后者要求单节点占用低于会话限额，跨节点合计超过限额，撤销覆盖后读完全部结果。
+
+场景用独立 Control 读取核对实际放置和余额，再按同一 FE 版本重算集群合计及满池合计。材料目录的 `effective-memory.json` 记录节点池容量、上限和进程身份，`memory-*.json` 保存客户端结果、原查询详情、独立取样、仲裁轮及退出观察。单独运行时使用 `--cluster-size 3` 和相应的 `--only`。
+
+#### 内存压力的受控运行
+
+使用开发构建、独立产物目录和一次明确的 `--only` 选择。保持原来的成员注册与依赖。下表中的短名均位于 `execution-failure/`，另有 `memory-attribution/observation-families`。先用相同参数执行 `--check-run-inputs`。运行时使用 `--launch-profile fault-scenario --cluster-size 3`。不要用多次重试替代一次失败的证据。
+
+| 成员 | 核对内容 |
+|---|---|
+| `pool-drain` | 同一等待区间内的真实排空，撤出持有者后原查询获准继续 |
+| `pool-arbitration` | 两条原查询同时等待，按同一 FE 报告重算选择，保留另一条的最终结果 |
+| `cluster-memory-pressure`、`cluster-memory-limits` | 跨节点排名、单机与集群上限和会话恢复 |
+| `process-memory` | 真实进程保护、慢退出期间重选和自然竞争 |
+| `resource-recovery-policy`、`heterogeneous-query-memory-limits-per-node` | JOIN 接管、失败归属、不同 Worker 上限与恢复 |
+
+- `--memory-trial warm` 在同一集群先完成一次读取和资源收束。`--memory-trial pair` 在两个独立集群运行同一成员，保留 `left/`、`right/` 和父级 `memory-pair.json`。父级要求两侧原工作均在运行并再次确认，任一侧失败都保留双方结果。CTE 查询限额成员尚未提供这两个模式。
+- `--memory-high second` 只用于单独的 `pool-arbitration`，交换两条语句的增长量。不能与预热或成对运行合用。
+- `--measure-pool-reclaim` 只用于 `pool-arbitration`，核对同一 Worker 双等待期间的真实回收。`--measure-process-rise` 只用于 `process-memory`，核对首次提交后第三条原工作的实占净增、第二次取样及进程驻留量上升。两项均依赖真实分配器。启动前检查本机和容器余量。触页前按尚未分配的物理页和描述符重新核算。双集群须双方到达同一阶段，父进程按两份用量核算后才允许启动。检查不预留内存，其他进程仍可能消耗余量。
+- `memory-inputs.json` 的 `budget_scope=declared_inputs` 只计声明的输入。排空报告的 `drain_budget.scope=observed_window` 限于同一次原等待。首个 Unit 在选中时的实际占用必须在竞争预算内，提交时还要核对原接收容量。单次结果不能证明所有分批方式或全机常驻开销，专项须另核静态上界。
+- 在 `memory-*.json` 中分别检查 `failure`、原观察与 `physical_coverage`。只有 `covered` 且执行、结果、退出和清理均成功才能计为专项通过。`not-covered` 表示联合条件未出现，空值不能证明覆盖。日常仲裁通过不能推出物理联合条件成立。
+
+设计与开销见 [ADR-0409](../../docs/adr/ADR-0409-control-memory-tests-at-original-work-boundaries.md)。

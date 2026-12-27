@@ -1,0 +1,53 @@
+-- query 2
+-- types	integer	boolean
+id	r
+1	true
+2	true
+3	NULL
+4	false
+5	NULL
+
+-- query 4
+-- types	integer	boolean
+id	r
+1	true
+2	true
+3	NULL
+4	false
+5	NULL
+
+-- query 5
+-- types	integer	boolean
+id	r
+1	true
+2	true
+3	NULL
+4	false
+5	NULL
+6	false
+
+-- query 6
+-- types	integer	integer
+id	r
+1	301
+2	NULL
+4	NULL
+5	NULL
+
+-- query 8
+-- types	integer	integer
+id	r
+1	10
+2	5
+3	NULL
+4	7
+5	NULL
+
+-- query 10
+-- types	integer	integer
+id	r
+1	111
+2	105
+3	NULL
+4	NULL
+5	NULL

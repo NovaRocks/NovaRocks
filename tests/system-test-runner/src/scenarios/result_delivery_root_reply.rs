@@ -37,7 +37,6 @@ use novarocks_cluster_types::{CoordinatorProcessId, WorkerProcessId};
 use novarocks_execution_types::identity::TaskIdentity;
 use novarocks_observation_markers::ObservationAction;
 use novarocks_rpc_codec::FieldPath;
-use novarocks_rpc_codec::budget::TransportBudget;
 use novarocks_rpc_codec::identity::decode_task_identity;
 use novarocks_test_trino_client::{Column, TrinoError, TypeArgument};
 use serde::Deserialize;
@@ -55,7 +54,7 @@ const CLIENT: Duration = Duration::from_secs(20);
 const LOG_CAP: usize = 2 * 1024 * 1024;
 const METRIC_CAP: usize = 1024 * 1024;
 const CREATE: &str = novarocks_observation_markers::TASK_CREATE_APPLIED;
-const ESTABLISH: &str = novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+const HEADER_APPLIED: &str = novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED;
 const PREPARED_ROOT: &str = novarocks_observation_markers::TASK_PREPARED_CLIENT_ROOT;
 // Observation storage bound only; this does not change TaskGraph or admission caps.
 const MARKERS_PER_BACKEND: usize = 8;
@@ -72,7 +71,7 @@ enum Case {
 impl Case {
     fn mutation(self) -> RootReplyMutation {
         match self {
-            Self::Profile => RootReplyMutation::ProfileTwo,
+            Self::Profile => RootReplyMutation::UnsupportedProfile,
             Self::Kind => RootReplyMutation::ClientRowsFalse,
             Self::Prefix => RootReplyMutation::FourBytePrefixOnly,
             Self::PrefixSuffix => RootReplyMutation::ValidRowPrefixOnlySuffix,
@@ -81,15 +80,15 @@ impl Case {
     fn freeze(self) -> &'static str {
         match self {
             Self::Profile => {
-                include_str!("../../../../docs/testing/trc-3/root-reply-profile-v2.json")
+                include_str!("../../fixtures/trc-3/root-reply-profile-v2.json")
             }
-            Self::Kind => include_str!("../../../../docs/testing/trc-3/root-reply-kind-v2.json"),
+            Self::Kind => include_str!("../../fixtures/trc-3/root-reply-kind-v2.json"),
             Self::Prefix => {
-                include_str!("../../../../docs/testing/trc-3/root-reply-prefix-only-v2.json")
+                include_str!("../../fixtures/trc-3/root-reply-prefix-only-v2.json")
             }
-            Self::PrefixSuffix => include_str!(
-                "../../../../docs/testing/trc-3/root-reply-valid-row-prefix-suffix-v2.json"
-            ),
+            Self::PrefixSuffix => {
+                include_str!("../../fixtures/trc-3/root-reply-valid-row-prefix-suffix-v2.json")
+            }
         }
     }
 }
@@ -519,8 +518,6 @@ impl Scenario for RootReplyRefusal {
                         let root = roots[*backend].as_ref().unwrap();
                         if root["channels"] == 1
                             && root["terminal_task_records"] == 1
-                            && root["producers_running"] == 0
-                            && root["producers_exited"] == 1
                             && root["ends_published"] == 1
                             && root["ends_acknowledged"] == 0
                             && root["sealed"] == 0
@@ -555,7 +552,7 @@ impl Scenario for RootReplyRefusal {
                                 evidence["exact_target"] = json!({"backend_index":backend,"worker_process":processes[*backend].to_string(),
                                     "task":task.to_string(),"coordinator_process":coordinator.to_string(),"client_query_id":query_id,
                                     "installed_status_version":installed.status_version.get(),"independent_markers":appended_markers(&before,&after)?,
-                                    "known_root_profile":1,"known_root_kind":"ClientRows","independent_value_length":64,
+                                    "known_root_profile":novarocks_result_types::RootProfileId::V1.get(),"known_root_kind":"ClientRows","independent_value_length":64,
                                     "candidate_request_sha256":candidate.request_sha256});
                                 control.arm_exact(
                                     task,
@@ -783,7 +780,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
         .as_ref()
         .context("no emitted mutation evidence")?;
     ensure!(
-        old["profile"] == 1
+        old["profile"] == novarocks_result_types::RootProfileId::V1.get()
             && old["kind"] == "ClientRows"
             && old["sequence"] == 1
             && old["accepted_consumed"] == 0
@@ -804,7 +801,11 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
     }
     match case {
         Case::Profile => ensure!(
-            new["profile"] == 2
+            new["profile"]
+                .as_u64()
+                .and_then(|n| u32::try_from(n).ok())
+                .is_some_and(|id| id != 0
+                    && novarocks_result_types::RootProfileId::try_from_wire(id).is_err())
                 && new["output_kind"]
                     .as_str()
                     .is_some_and(|s| s.contains("ClientRows(true)"))
@@ -812,7 +813,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
             "profile mutation differs"
         ),
         Case::Kind => ensure!(
-            new["profile"] == 1
+            new["profile"] == novarocks_result_types::RootProfileId::V1.get()
                 && new["output_kind"]
                     .as_str()
                     .is_some_and(|s| s.contains("ClientRows(false)"))
@@ -820,7 +821,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
             "kind mutation differs"
         ),
         Case::Prefix => ensure!(
-            new["profile"] == 1
+            new["profile"] == novarocks_result_types::RootProfileId::V1.get()
                 && new["output_kind"]
                     .as_str()
                     .is_some_and(|s| s.contains("ClientRows(true)"))
@@ -831,7 +832,7 @@ fn check_fault(obs: &RootReplyFaultObservation, freeze: &Freeze, case: Case) -> 
         Case::PrefixSuffix => {
             validate_suffix_freeze(freeze, case)?;
             ensure!(
-                new["profile"] == 1
+                new["profile"] == novarocks_result_types::RootProfileId::V1.get()
                     && new["output_kind"]
                         .as_str()
                         .is_some_and(|s| s.contains("ClientRows(true)"))
@@ -900,7 +901,7 @@ fn appended_markers(before: &[String], after: &[String]) -> Result<Vec<Vec<Strin
             );
             let mut markers = Vec::with_capacity(MARKERS_PER_BACKEND);
             for line in delta.lines().filter(|l| {
-                l.contains(CREATE) || l.contains(ESTABLISH) || l.contains(PREPARED_ROOT)
+                l.contains(CREATE) || l.contains(HEADER_APPLIED) || l.contains(PREPARED_ROOT)
             }) {
                 ensure!(
                     markers.len() < MARKERS_PER_BACKEND && line.len() <= 384,
@@ -1004,23 +1005,23 @@ fn independent_target(
         task.worker_process_id() == processes[occupied] && tasks.contains(&(occupied, task)),
         "prepared root is not an exact created task on its actual backend"
     );
-    let participation_markers: Vec<_> = markers
+    let node_execution_markers: Vec<_> = markers
         .iter()
         .enumerate()
         .flat_map(|(be, lines)| {
             lines
                 .iter()
-                .filter(|line| line.contains(ESTABLISH))
+                .filter(|line| line.contains(HEADER_APPLIED))
                 .map(move |line| (be, line))
         })
         .collect();
     ensure!(
-        participation_markers.len()
+        node_execution_markers.len()
             == participating
                 .iter()
                 .filter(|participates| **participates)
                 .count(),
-        "participating backends lack exactly one fresh participation each"
+        "participating backends lack exactly one fresh node execution each"
     );
     let expected = format!(
         "execution_id={}:{}:{}",
@@ -1028,18 +1029,18 @@ fn independent_target(
         execution.query_id().low(),
         execution.attempt_id().get()
     );
-    let mut seen_participations = [false; 3];
+    let mut seen_node_executions = [false; 3];
     let mut coordinator = None;
-    for (be, line) in participation_markers {
+    for (be, line) in node_execution_markers {
         ensure!(
-            participating[be] && !seen_participations[be],
-            "duplicate participation or participation outside participating backend"
+            participating[be] && !seen_node_executions[be],
+            "duplicate node execution or node execution outside participating backend"
         );
-        seen_participations[be] = true;
+        seen_node_executions[be] = true;
         let fields: Vec<_> = line.split(' ').collect();
         ensure!(
-            fields.len() == 4 && fields[0] == ESTABLISH && fields[1] == expected,
-            "participation establish execution differs from SQL task execution"
+            fields.len() == 4 && fields[0] == HEADER_APPLIED && fields[1] == expected,
+            "node execution header execution differs from SQL task execution"
         );
         let coordinator_text = fields[2]
             .strip_prefix("coordinator=")
@@ -1048,24 +1049,24 @@ fn independent_target(
         ensure!(
             observed_coordinator.to_string() == coordinator_text
                 && fields[3] == format!("backend={}", processes[be]),
-            "participation establish has noncanonical coordinator or different backend UUID"
+            "node execution header has noncanonical coordinator or different backend UUID"
         );
         if let Some(coordinator) = coordinator {
             ensure!(
                 coordinator == observed_coordinator,
-                "fresh participations span multiple coordinator UUIDs"
+                "fresh node executions span multiple coordinator UUIDs"
             );
         } else {
             coordinator = Some(observed_coordinator);
         }
     }
     ensure!(
-        seen_participations == participating,
-        "fresh participation membership differs from task membership"
+        seen_node_executions == participating,
+        "fresh node execution membership differs from task membership"
     );
     Ok((
         task,
-        coordinator.context("missing independent coordinator participation identity")?,
+        coordinator.context("missing independent coordinator node execution identity")?,
     ))
 }
 fn census(
@@ -1159,30 +1160,38 @@ fn check_effective(context: &ScenarioContext, evidence: &mut Value) -> Result<()
     let [coordinator] = coordinators.as_slice() else {
         anyhow::bail!("effective coordinator config is not unique");
     };
-    let key = "novarocks.runtime.task-operation-queue-residence-ms";
+    let key = "query.remote-task.max-error-duration";
     let row = crate::scenario::effective_property(coordinator, key)?;
-    let millis = crate::scenario::effective_unsigned(coordinator, key)?;
-    let source = match row["origin"].as_str() {
+    ensure!(
+        row["value"]["state"] == "effective",
+        "missing effective {key}"
+    );
+    let text = row["value"]["text"]
+        .as_str()
+        .context("missing duration text")?;
+    let (millis, source) = match row["origin"].as_str() {
         Some("default") => {
             ensure!(
-                u128::from(millis)
-                    == TransportBudget::DEFAULT
-                        .coordinator_queue_residence()
-                        .as_millis(),
-                "effective FE RPC queue grace differs from the Transport budget default"
+                text == "1m",
+                "unexpected FE remote operation default {text}"
             );
-            "server-serde-default"
+            (60_000_u64, "server-default")
         }
-        Some("explicit") => "effective-explicit-config",
-        _ => anyhow::bail!("invalid effective FE RPC queue grace origin"),
+        Some("explicit") => (
+            text.strip_suffix("ms")
+                .context("expected effective duration in milliseconds")?
+                .parse::<u64>()?,
+            "effective-explicit-config",
+        ),
+        _ => anyhow::bail!("invalid effective {key} origin"),
     };
     ensure!(
         millis >= 5000,
-        "effective FE RPC queue grace cannot cover original five-second capture"
+        "effective FE remote operation timeout cannot cover original five-second capture"
     );
     evidence["effective_launch"] = actual;
     evidence["effective_capture_grace"] =
-        json!({"queue_residence_millis":millis,"source":source,"capture_millis":5000});
+        json!({"remote_task_max_error_millis":millis,"source":source,"capture_millis":5000});
     Ok(())
 }
 
@@ -1247,7 +1256,7 @@ mod root_reply_predicate_tests {
         for be in 0..3 {
             if !after[be].is_empty() {
                 after[be].push_str(&format!(
-                    "{ESTABLISH} execution_id=-7:23:2 coordinator=01900000-0000-7000-8000-000000000004 backend={}\n",
+                    "{HEADER_APPLIED} execution_id=-7:23:2 coordinator=01900000-0000-7000-8000-000000000004 backend={}\n",
                     processes[be]
                 ));
             }
@@ -1344,7 +1353,7 @@ mod root_reply_predicate_tests {
     #[test]
     fn backend_and_occupied_census_mismatches_fail_identity_oracle() {
         let (before, after, processes) = identity_oracle_fixture(false);
-        for prefix in [CREATE, PREPARED_ROOT, ESTABLISH] {
+        for prefix in [CREATE, PREPARED_ROOT, HEADER_APPLIED] {
             let changed = replace_marker(
                 &after,
                 prefix,
@@ -1356,25 +1365,25 @@ mod root_reply_predicate_tests {
         assert!(independent_target(&before, &after, 0, &processes).is_err());
     }
     #[test]
-    fn participation_membership_execution_and_full_coordinator_must_match() {
+    fn node_execution_membership_execution_and_full_coordinator_must_match() {
         let (before, after, processes) = identity_oracle_fixture(true);
         for mode in 0..5 {
             let mut changed = after.clone();
-            let participation_marker = changed[2]
+            let node_execution_marker = changed[2]
                 .lines()
-                .find(|line| line.starts_with(ESTABLISH))
-                .expect("participation marker")
+                .find(|line| line.starts_with(HEADER_APPLIED))
+                .expect("node execution marker")
                 .to_owned();
             match mode {
-                0 => changed[2] = changed[2].replace(&(participation_marker.clone() + "\n"), ""),
-                1 => changed[2].push_str(&(participation_marker.clone() + "\n")),
+                0 => changed[2] = changed[2].replace(&(node_execution_marker.clone() + "\n"), ""),
+                1 => changed[2].push_str(&(node_execution_marker.clone() + "\n")),
                 2 => changed[0].push_str(
-                    &(participation_marker
+                    &(node_execution_marker
                         .replace(&processes[2].to_string(), &processes[0].to_string())
                         + "\n"),
                 ),
                 3 => changed[2] = changed[2].replace("8000-000000000004", "8000-000000000005"),
-                _ => changed = replace_marker(&after, ESTABLISH, "-7:23:2", "-7:24:2"),
+                _ => changed = replace_marker(&after, HEADER_APPLIED, "-7:23:2", "-7:24:2"),
             }
             assert!(independent_target(&before, &changed, 1, &processes).is_err());
         }
@@ -1382,7 +1391,7 @@ mod root_reply_predicate_tests {
     #[test]
     fn marker_slots_line_bound_and_full_newline_fail_closed() {
         let (before, after, processes) = identity_oracle_fixture(false);
-        for prefix in [CREATE, ESTABLISH, PREPARED_ROOT] {
+        for prefix in [CREATE, HEADER_APPLIED, PREPARED_ROOT] {
             let mut overflow = after.clone();
             overflow[0] = (0..=MARKERS_PER_BACKEND)
                 .map(|_| format!("{prefix} invalid\n"))
@@ -1476,10 +1485,10 @@ mod root_reply_predicate_tests {
     // These immutable observations test the runner predicate only. They do
     // not assert that a real FE consumed the RPC payload bytes or establish identity.
     fn data_fixture(end: Value, freeze: &Freeze) -> RootReplyFaultObservation {
-        let original = json!({"task":"test-only-task","profile":1,"kind":"ClientRows","sequence":1,
+        let original = json!({"task":"test-only-task","profile":novarocks_result_types::RootProfileId::V1.get(),"kind":"ClientRows","sequence":1,
             "accepted_consumed":0,"body_bytes":72,"body_sha256":freeze.expected_body_sha256,"end_after_data":end});
-        let mutated = json!({"task":"test-only-task","profile":2,"output_kind":"Some(ClientRows(true))","sequence":1,
-            "accepted_consumed":0,"mutation":"ProfileTwo","body_sha256":freeze.expected_body_sha256,
+        let mutated = json!({"task":"test-only-task","profile":(1..=u32::MAX).rev().find(|id|novarocks_result_types::RootProfileId::try_from_wire(*id).is_err()).expect("unsupported Root profile"),"output_kind":"Some(ClientRows(true))","sequence":1,
+            "accepted_consumed":0,"mutation":"UnsupportedProfile","body_sha256":freeze.expected_body_sha256,
             "end_after_data":original["end_after_data"]});
         RootReplyFaultObservation {
             active_listeners: 3,
@@ -1497,6 +1506,7 @@ mod root_reply_predicate_tests {
             frozen_request: None,
             target_requests: 1,
             target_consumed_positive_requests: 0,
+            target_last_ack_consumed: None,
             joined_connections: 0,
             joined_children: 0,
             pressure_listeners: 0,
@@ -1548,7 +1558,7 @@ mod root_reply_predicate_tests {
             let mut observed = data_fixture(end, &freeze);
             let mutated = observed.mutated.as_mut().unwrap();
             mutated["mutation"] = json!("ValidRowPrefixOnlySuffix");
-            mutated["profile"] = json!(1);
+            mutated["profile"] = json!(novarocks_result_types::RootProfileId::V1.get());
             mutated["output_kind"] = json!("ClientRows(true)");
             mutated["body_bytes"] = json!(76);
             mutated["body_sha256"] = json!(digest);

@@ -19,7 +19,7 @@
 //!
 //! The proof compares complete validated value bindings. ValueLayout's original
 //! author has already normalized layout names and removed raw annotations;
-//! original Provider Field attributes and metadata namespaces must be compared
+//! original Connector Field attributes and metadata namespaces must be compared
 //! exactly by their connector binding owner. This proof neither reads those
 //! raw annotations nor infers a nominal domain or a permission from them.
 
@@ -51,7 +51,7 @@ pub enum WriteInputLeafProjection {
 /// W and, only for an explicit projection, original storage T. It grants no
 /// value access, capacity, metadata authority or runtime NULL promise. Required
 /// values must still be checked on the actual selected assignment rows before
-/// constructing W. The Provider separately authors the canonical W policy.
+/// constructing W. The Connector separately authors the canonical W policy.
 #[derive(Clone, Copy)]
 pub struct CheckedWriteInputProjection<'a> {
     source: BorrowedTypedValueBinding<'a>,
@@ -65,7 +65,7 @@ impl<'a> CheckedWriteInputProjection<'a> {
     /// plain Fixed-to-Binary leaf while preserving all NULL declarations.
     /// V may supply Fixed(m) only where T is plain physical Fixed. Width m is
     /// checked against the supplied array, and storage width n belongs to the
-    /// Provider to check against the actual selected bytes.
+    /// Connector to check against the actual selected bytes.
     /// Only the original observer error can fail; a rejected relation is None.
     pub fn try_new_observed<E>(
         source: BorrowedTypedValueBinding<'a>,

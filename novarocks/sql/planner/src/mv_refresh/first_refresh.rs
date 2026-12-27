@@ -29,12 +29,13 @@ use crate::analyzer::QueryAnalysisPurpose;
 use crate::binding::SqlTableBindingId;
 use crate::column_id::ColumnRefFactory;
 use crate::compiler::RootDistributionRequirement;
+use crate::mv_refresh::VisibleAggregateOutput;
+use crate::mv_refresh::aggregate_shape::StateCombinator;
 use crate::mv_refresh::aggregate_shape::{
     SQL_MV_AGG_RETRACTION_COUNT_STATE_COLUMN, SQL_MV_ROW_ID_COLUMN, SqlAggregateCalls,
     avg_count_state_column_name, avg_sum_state_column_name, rewrite_select_sql_for_state,
     state_column_name,
 };
-use crate::mv_refresh::{AggregateFunctionKind, VisibleAggregateOutput};
 use crate::planner::logical::LogicalPlanNode;
 use crate::planner::vocabulary::BRANCH_ID_COLUMN_NAME;
 use arrow::datatypes::{DataType, Schema, SchemaRef};
@@ -87,7 +88,7 @@ pub(crate) struct SqlMvFirstRefreshPlannerInput {
 
 /// A first-refresh artifact before it becomes an immutable plan.  The logical
 /// variant contains only SQL planner values; it intentionally has no refresh
-/// context or provider authority.
+/// context or connector authority.
 #[expect(
     clippy::large_enum_variant,
     reason = "The inline SQL plan payload avoids an allocation at the compiler handoff boundary."
@@ -328,8 +329,7 @@ impl SqlMvFirstRefreshArtifact {
         current_catalog: Option<&str>,
         current_database: &str,
         control: &crate::compiler::SqlCompileControl,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, crate::compiler::SqlCompileError>
-    {
+    ) -> Result<Vec<novarocks_connector_types::CatalogName>, crate::compiler::SqlCompileError> {
         crate::compiler::quoted_metadata_catalogs(
             self.query(),
             current_catalog,
@@ -394,7 +394,7 @@ pub struct SqlMvPrivateAggregateWindowAnalyzeContext<'a> {
     pub control: crate::compiler::SqlCompileControl,
 }
 
-/// Freeze the state window's visible tuples and the original provider sign.
+/// Freeze the state window's visible tuples and the original connector sign.
 /// The result can feed either a read-only prefix probe or final content apply.
 pub fn analyze_private_aggregate_result_window(
     artifact: SqlMvFirstRefreshArtifact,
@@ -460,7 +460,7 @@ pub fn analyze_private_aggregate_state_incremental(
 }
 
 /// Compute fixed-head T events with exact integral extremum witnesses from a
-/// provider-qualified insert-only source window.
+/// connector-qualified insert-only source window.
 pub fn analyze_private_aggregate_state_append_only_extrema(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
@@ -481,7 +481,7 @@ pub fn analyze_private_aggregate_state_append_only_extrema(
 }
 
 /// Compute fixed-head T events with the original durable Trino sketch from a
-/// provider-qualified insert-only source window.
+/// connector-qualified insert-only source window.
 pub fn analyze_private_aggregate_state_append_only_sketch(
     artifact: SqlMvFirstRefreshArtifact,
     source: &SqlMvPrivateAggregateSourceWindow,
@@ -558,7 +558,7 @@ fn analyze_private_aggregate_state_append_only(
         )
     {
         return Err(crate::compiler::SqlCompileError::InvalidRequest(format!(
-            "append-only {} requires its exact provider window with no negative weights",
+            "append-only {} requires its exact connector window with no negative weights",
             family.name()
         )));
     }
@@ -591,7 +591,7 @@ fn analyze_private_aggregate_state_append_only(
 }
 
 /// Author a checked scoped repair from the original pinned aggregate.
-/// The caller supplies the provider-qualified source window and runs the
+/// The caller supplies the connector-qualified source window and runs the
 /// finalized plan with its required scope feedback. A sliced To binding must
 /// cover every exact group possibly invalidated by the original signed window.
 pub fn analyze_private_aggregate_distinct_repair(
@@ -743,7 +743,7 @@ pub fn analyze_private_aggregate_scoped_bigint_average(
 }
 
 /// Compute exact signed extremum events, repairing only exhausted witnesses.
-/// The caller supplies the Provider's original qualified Difference and
+/// The caller supplies the Connector's original qualified Difference and
 /// any compatible To slice, and runs the required feedback during execution.
 pub fn analyze_private_aggregate_scoped_extrema(
     artifact: SqlMvFirstRefreshArtifact,
@@ -987,7 +987,7 @@ pub fn analyze_private_aggregate_state_fan_in_incremental(
     analyze_mv_preweighted_content_change_stream(analyzed, state_target, routes, &control)
 }
 
-/// Original SQL and provider facts for one identity-partition rebuild.
+/// Original SQL and connector facts for one identity-partition rebuild.
 pub struct SqlMvPrivateAggregatePartitionReplaceInput<'a> {
     pub source_slices: &'a [SqlMvPartitionSourceBinding],
     pub state_target: &'a crate::compiler::SqlMvContentApplyTarget,
@@ -1153,6 +1153,7 @@ pub fn analyze_mv_first_refresh_connector_write(
 pub fn compile_final_mv_first_refresh_connector_write_plan(
     analyzed: SqlMvFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
@@ -1160,7 +1161,7 @@ pub fn compile_final_mv_first_refresh_connector_write_plan(
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::compile_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1173,19 +1174,20 @@ pub fn compile_final_mv_first_refresh_connector_write_plan(
 pub fn begin_final_mv_first_refresh_connector_write_plan(
     analyzed: SqlMvFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::begin_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1300,6 +1302,7 @@ pub fn analyze_join_first_refresh_connector_write(
 pub fn compile_final_join_first_refresh_connector_write_plan(
     analyzed: SqlMvJoinFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
@@ -1307,7 +1310,7 @@ pub fn compile_final_join_first_refresh_connector_write_plan(
 ) -> Result<crate::compiler::SqlAuthoredPhysicalPlan, crate::compiler::SqlCompileError> {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::compile_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1320,19 +1323,20 @@ pub fn compile_final_join_first_refresh_connector_write_plan(
 pub fn begin_final_join_first_refresh_connector_write_plan(
     analyzed: SqlMvJoinFirstRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     required_aggregations: &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
     write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal,
 ) -> Result<
     (
         crate::planning::dml::DmlWriteCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
     crate::planning::dml::begin_final_connector_write_plan(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control),
+        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, workers, control),
         analyzed.sink.require_input_drain(),
         write_target_ordinal,
         required_aggregations,
@@ -1342,7 +1346,7 @@ pub fn begin_final_join_first_refresh_connector_write_plan(
 }
 
 /// SQL-only change shape for an incremental join refresh.  The application
-/// selects this from frozen provider observations; it cannot attach a planner
+/// selects this from frozen connector observations; it cannot attach a planner
 /// graph or mutate the sealed snapshot.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SqlMvJoinIncrementalRefreshMode {
@@ -1389,7 +1393,7 @@ fn incremental_target_read_requirement(
 }
 
 /// Immutable inputs for the join-incremental change-stream terminal.  The
-/// route facts are provider-signed values and the rewrite snapshot is opaque;
+/// route facts are connector-signed values and the rewrite snapshot is opaque;
 /// no logical/optimized plan, factory, mutable DAG, lease, or lifecycle state
 /// can cross this API.
 pub struct SqlMvJoinIncrementalRefreshAnalyzeContext<'a> {
@@ -1444,6 +1448,7 @@ pub fn analyze_join_incremental_refresh_change_stream(
 pub fn compile_final_join_incremental_refresh_change_stream(
     analyzed: SqlMvJoinIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
@@ -1452,6 +1457,7 @@ pub fn compile_final_join_incremental_refresh_change_stream(
     compile_final_mv_incremental_refresh_change_stream(
         analyzed,
         statistics,
+        workers,
         control,
         statistics_targets,
         shape,
@@ -1462,19 +1468,21 @@ pub fn compile_final_join_incremental_refresh_change_stream(
 pub fn begin_final_join_incremental_refresh_change_stream(
     analyzed: SqlMvJoinIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
 ) -> Result<
     (
         crate::planning::dml::DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
     begin_final_mv_incremental_refresh_change_stream(
         analyzed,
         statistics,
+        workers,
         control,
         statistics_targets,
         shape,
@@ -1483,7 +1491,7 @@ pub fn begin_final_join_incremental_refresh_change_stream(
 
 /// Immutable inputs for the canonical incremental-MV change-stream terminal.
 /// The rewrite snapshot remains sealed inside [`SqlImvPlanningInput`], while
-/// provider-signed route facts are bound only after SQL has produced the
+/// connector-signed route facts are bound only after SQL has produced the
 /// complete change-stream producer.
 pub struct SqlMvIncrementalRefreshAnalyzeContext<'a> {
     pub canonical_query: Box<ast::Query>,
@@ -1530,7 +1538,7 @@ pub fn analyze_mv_preweighted_content_change_stream(
 /// Compile a canonical incremental MV query all the way to a sealed
 /// change-stream plan. The canonical request keeps its former sealed
 /// `ChangeStreamWrite` rewrite semantics: the SQL compiler consumes the IMV
-/// input directly, then this terminal installs the provider effect projection
+/// input directly, then this terminal installs the connector effect projection
 /// and writer topology before returning only a sealed distributed plan.
 pub fn analyze_mv_incremental_refresh_change_stream(
     context: SqlMvIncrementalRefreshAnalyzeContext<'_>,
@@ -1578,6 +1586,7 @@ pub fn analyze_mv_incremental_refresh_change_stream(
 pub fn compile_final_mv_incremental_refresh_change_stream(
     analyzed: SqlMvIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
@@ -1585,18 +1594,22 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
 ) -> Result<crate::planning::dml::DmlFinalChangeStreamPlan, crate::compiler::SqlCompileError> {
     if analyzed.required_repair_scope.is_some() {
         return Err(crate::compiler::SqlCompileError::InvalidRequest(
-            "Scoped repair requires staged provider preparation".into(),
+            "Scoped repair requires staged connector preparation".into(),
         ));
     }
     let constant_policy = analyzed.analyzed.constant_policy();
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
-    let compiled = crate::compiler::SqlCompiler::optimize(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control.clone()),
-    )?
-    .into_optimized_output()
-    .map_err(|_| {
-        "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
-    })?;
+    let compiled =
+        crate::compiler::SqlCompiler::optimize(crate::compiler::SqlOptimizeRequest::new(
+            analyzed.analyzed,
+            statistics,
+            workers,
+            control.clone(),
+        ))?
+        .into_optimized_output()
+        .map_err(|_| {
+            "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
+        })?;
     let function_catalog = std::sync::Arc::clone(&compiled.function_catalog);
     let producer = add_join_incremental_change_stream_effect(
         compiled.optimized_tree,
@@ -1613,7 +1626,6 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
         .ok_or_else(|| "incremental MV change-stream producer has no effect output".to_string())?;
     crate::planning::dml::seal_final_change_stream_producer_with_effect_ordinal(
         producer,
-        compiled.statistics.snapshot,
         analyzed.routes,
         statistics_targets,
         effect_output_ordinal,
@@ -1634,25 +1646,30 @@ pub fn compile_final_mv_incremental_refresh_change_stream(
 pub fn begin_final_mv_incremental_refresh_change_stream(
     analyzed: SqlMvIncrementalRefreshAnalyzed,
     statistics: &crate::planning::dml::DmlStatisticsSnapshot,
+    workers: crate::compiler::OptimizerWorkerCount,
     control: crate::compiler::SqlCompileControl,
     statistics_targets: Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
     shape: crate::planning::dml::DmlWritePlanShape,
 ) -> Result<
     (
         crate::planning::dml::DmlChangeStreamCompletion,
-        Box<[crate::compiler::ProviderReadNeed]>,
+        Box<[crate::compiler::ConnectorReadNeed]>,
     ),
     crate::compiler::SqlCompileError,
 > {
     let constant_policy = analyzed.analyzed.constant_policy();
     let decimal_overflow_policy = analyzed.analyzed.decimal_overflow_policy();
-    let compiled = crate::compiler::SqlCompiler::optimize(
-        crate::compiler::SqlOptimizeRequest::new(analyzed.analyzed, statistics, control.clone()),
-    )?
-    .into_optimized_output()
-    .map_err(|_| {
-        "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
-    })?;
+    let compiled =
+        crate::compiler::SqlCompiler::optimize(crate::compiler::SqlOptimizeRequest::new(
+            analyzed.analyzed,
+            statistics,
+            workers,
+            control.clone(),
+        ))?
+        .into_optimized_output()
+        .map_err(|_| {
+            "canonical incremental MV intent did not produce an optimized SQL plan".to_string()
+        })?;
     let producer = add_join_incremental_change_stream_effect(
         compiled.optimized_tree,
         &compiled.change_stream,
@@ -1668,8 +1685,6 @@ pub fn begin_final_mv_incremental_refresh_change_stream(
         .ok_or_else(|| "incremental MV change-stream producer has no effect output".to_string())?;
     crate::planning::dml::begin_final_change_stream_producer_with_scope(
         producer,
-        None,
-        compiled.statistics.snapshot,
         analyzed.routes,
         statistics_targets,
         effect_output_ordinal,
@@ -1937,8 +1952,8 @@ fn add_join_incremental_change_stream_effect(
         .as_ref()
         .clone();
 
-    // The old change-op column selects an event but is not a provider input.
-    // Keep the signed input occurrences in their original order so provider
+    // The old change-op column selects an event but is not a connector input.
+    // Keep the signed input occurrences in their original order so connector
     // route ordinals still name the same fields after expansion.
     let mut routed_outputs = output_columns
         .iter()
@@ -2330,11 +2345,11 @@ pub(crate) enum MvFirstRefreshShape {
 
 /// Target facts frozen before a first-refresh writer is admitted.  It carries
 /// Arrow schema and field identities, never an Iceberg table/client or a
-/// provider decoder.
+/// connector decoder.
 /// Opaque, value-only target facts for first-refresh SQL shaping.
 ///
 /// This is deliberately not an IMV planner graph: Core may construct it from
-/// already frozen target facts, but it contains neither provider authority nor
+/// already frozen target facts, but it contains neither connector authority nor
 /// a mutable planner tree.
 #[derive(Clone)]
 pub struct MvFirstRefreshTargetContract {
@@ -2383,9 +2398,9 @@ impl MvFirstRefreshTargetContract {
         &self.hidden_hash_key
     }
 
-    /// Verify provider-observed target facts before a deferred writer is
+    /// Verify connector-observed target facts before a deferred writer is
     /// activated. This is value-only so the SQL contract retains neither a
-    /// catalog handle nor a provider codec.
+    /// catalog handle nor a connector codec.
     pub(crate) fn validate_observed(
         &self,
         schema: &Schema,
@@ -2426,7 +2441,7 @@ impl MvFirstRefreshTargetContract {
 /// Closed source-shaping choices for a first-refresh SQL artifact.
 ///
 /// These values contain copied SQL syntax and Arrow type facts only.  They
-/// cannot carry a planner tree, catalog/provider handle, lease, or lifecycle
+/// cannot carry a planner tree, catalog/connector handle, lease, or lifecycle
 /// state into the SQL compiler.
 pub enum SqlMvFirstRefreshArtifactShape {
     Projection,
@@ -2518,7 +2533,7 @@ impl SqlMvFirstRefreshArtifactBuilder {
                 calls,
                 aggregate_input_types,
             } => {
-                let calls = private_aggregate_calls(calls);
+                let calls = private_aggregate_calls(calls)?;
                 prepare_aggregate_first_refresh_write_sql_with_target_schema_and_input_types(
                     &self.select_query,
                     &calls,
@@ -2533,7 +2548,7 @@ impl SqlMvFirstRefreshArtifactBuilder {
                 calls,
                 aggregate_input_types,
             } => {
-                let calls = private_aggregate_calls(calls);
+                let calls = private_aggregate_calls(calls)?;
                 prepare_fan_in_aggregate_first_refresh_write_sql_with_target_schema_and_input_types(
                     &self.select_query,
                     &calls,
@@ -2548,7 +2563,7 @@ impl SqlMvFirstRefreshArtifactBuilder {
                 branch_count,
                 calls,
             } => {
-                let calls = private_aggregate_calls(calls);
+                let calls = private_aggregate_calls(calls)?;
                 prepare_branch_union_aggregate_first_refresh_write_sql_with_target_schema(
                     &self.select_query,
                     *branch_count,
@@ -2570,13 +2585,15 @@ impl SqlMvFirstRefreshArtifactBuilder {
     }
 }
 
-fn private_aggregate_calls(calls: &crate::planning::mv::SqlMvAggregateCalls) -> SqlAggregateCalls {
+fn private_aggregate_calls(
+    calls: &crate::planning::mv::SqlMvAggregateCalls,
+) -> Result<SqlAggregateCalls, String> {
     use crate::mv_refresh::aggregate_shape::{
         SqlAggregateCall, SqlAggregateGroupKey, SqlAggregateInput,
     };
     use crate::planning::mv::AggregateInput;
 
-    SqlAggregateCalls {
+    Ok(SqlAggregateCalls {
         group_keys: calls
             .group_keys
             .iter()
@@ -2588,17 +2605,19 @@ fn private_aggregate_calls(calls: &crate::planning::mv::SqlMvAggregateCalls) -> 
         aggregates: calls
             .aggregates
             .iter()
-            .map(|aggregate| SqlAggregateCall {
-                output_name: aggregate.output_name.clone(),
-                function: aggregate.function,
-                input: match &aggregate.input {
-                    AggregateInput::Star => SqlAggregateInput::Star,
-                    AggregateInput::Expr(expr) => SqlAggregateInput::Expr(expr.clone()),
-                },
+            .map(|aggregate| {
+                Ok(SqlAggregateCall {
+                    output_name: aggregate.output_name.clone(),
+                    function: aggregate.function.try_into()?,
+                    input: match &aggregate.input {
+                        AggregateInput::Star => SqlAggregateInput::Star,
+                        AggregateInput::Expr(expr) => SqlAggregateInput::Expr(expr.clone()),
+                    },
+                })
             })
-            .collect(),
+            .collect::<Result<Vec<_>, String>>()?,
         visible_outputs: calls.visible_outputs.clone(),
-    }
+    })
 }
 
 pub(crate) fn prepare_projection_first_refresh_write_sql(
@@ -2928,7 +2947,7 @@ fn aggregate_physical_query(
             + calls
                 .aggregates
                 .iter()
-                .filter(|aggregate| aggregate.function == AggregateFunctionKind::Avg)
+                .filter(|aggregate| aggregate.function == StateCombinator::Avg)
                 .count()
             + usize::from(branch_id.is_some()),
     );
@@ -2962,9 +2981,7 @@ fn aggregate_physical_query(
                 })?;
                 let witness = if matches!(
                     aggregate.function,
-                    AggregateFunctionKind::Sum
-                        | AggregateFunctionKind::Min
-                        | AggregateFunctionKind::Max
+                    StateCombinator::Sum | StateCombinator::Min | StateCombinator::Max
                 ) {
                     target_schema
                         .and_then(|schema| {
@@ -2978,7 +2995,7 @@ fn aggregate_physical_query(
                 } else {
                     None
                 };
-                let arguments = if aggregate.function == AggregateFunctionKind::Avg {
+                let arguments = if aggregate.function == StateCombinator::Avg {
                     let mut arguments = vec![
                         qualified_column(
                             "state",
@@ -3038,7 +3055,7 @@ fn aggregate_physical_query(
         }
     }
     for aggregate in &calls.aggregates {
-        let state_names = if aggregate.function == AggregateFunctionKind::Avg {
+        let state_names = if aggregate.function == StateCombinator::Avg {
             vec![
                 avg_sum_state_column_name(&aggregate.output_name),
                 avg_count_state_column_name(&aggregate.output_name),
@@ -3150,17 +3167,16 @@ fn validate_branch_aggregate_contract(
     Ok(())
 }
 
-fn aggregate_visible_function(kind: AggregateFunctionKind) -> &'static str {
+fn aggregate_visible_function(kind: StateCombinator) -> &'static str {
     match kind {
-        AggregateFunctionKind::Count => "count_state_visible",
-        AggregateFunctionKind::Sum => "sum_state_visible",
-        AggregateFunctionKind::Avg => "avg_state_visible",
-        AggregateFunctionKind::Min => "min_state_visible",
-        AggregateFunctionKind::Max => "max_state_visible",
-        AggregateFunctionKind::BoolOr => "bool_or_state_visible",
-        AggregateFunctionKind::BoolAnd => "bool_and_state_visible",
-        AggregateFunctionKind::CountDistinct => "count_distinct_state_visible",
-        AggregateFunctionKind::ApproxCountDistinct => "approx_count_distinct_state_visible",
+        StateCombinator::Count => "count_state_visible",
+        StateCombinator::Sum => "sum_state_visible",
+        StateCombinator::Avg => "avg_state_visible",
+        StateCombinator::Min => "min_state_visible",
+        StateCombinator::Max => "max_state_visible",
+        StateCombinator::BoolOr => "bool_or_state_visible",
+        StateCombinator::BoolAnd => "bool_and_state_visible",
+        StateCombinator::CountDistinct => "count_distinct_state_visible",
     }
 }
 
@@ -3180,6 +3196,7 @@ mod tests {
         fn(
             SqlMvJoinFirstRefreshAnalyzed,
             &crate::planning::dml::DmlStatisticsSnapshot,
+            crate::compiler::OptimizerWorkerCount,
             crate::compiler::SqlCompileControl,
             &[novarocks_connector_api::connector::StatisticsRequiredAggregation],
             novarocks_connector_types::WriteTargetOrdinal,
@@ -3190,6 +3207,7 @@ mod tests {
     type FinalJoinIncrementalCompile = fn(
         SqlMvJoinIncrementalRefreshAnalyzed,
         &crate::planning::dml::DmlStatisticsSnapshot,
+        crate::compiler::OptimizerWorkerCount,
         crate::compiler::SqlCompileControl,
         Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
         crate::planning::dml::DmlWritePlanShape,
@@ -3202,6 +3220,7 @@ mod tests {
     type FinalMvIncrementalCompile = fn(
         SqlMvIncrementalRefreshAnalyzed,
         &crate::planning::dml::DmlStatisticsSnapshot,
+        crate::compiler::OptimizerWorkerCount,
         crate::compiler::SqlCompileControl,
         Vec<crate::planning::dml::DmlChangeStreamStatisticsTarget>,
         crate::planning::dml::DmlWritePlanShape,
@@ -3305,7 +3324,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
@@ -3332,7 +3351,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::sql_mode::SqlSemanticSettings::default(),
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
@@ -3363,7 +3382,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::constant::test_constant_policy(),
             crate::compiler::SqlCompileControl::unbounded(),
         );
@@ -3385,6 +3404,8 @@ mod tests {
 
     #[test]
     fn incremental_analysis_consumes_captured_canonical_occurrence_identity() {
+        let installation = installation![Identity];
+
         use crate::compiler::{
             CatalogRelationFact, SqlCapturedCatalogPreparation, SqlCompileControl,
         };
@@ -3488,10 +3509,10 @@ mod tests {
                     current_database: "db".into(),
                     environment: crate::compiler::SqlPlanningEnvironment::Distributed,
                     catalog: &catalog,
-                    functions: crate::functions::builtin_sql_function_catalog(),
+                    functions: (installation.metadata()
+                        as &dyn crate::compiler::SqlFunctionCatalog),
 
-                    sealed_functions:
-                        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    sealed_functions: installation.clone(),
                     constant_policy: crate::constant::test_constant_policy(),
                     control: SqlCompileControl::unbounded(),
                 },
@@ -3510,6 +3531,7 @@ mod tests {
                 crate::compiler::SqlCompiler::optimize(crate::compiler::SqlOptimizeRequest::new(
                     analyzed.analyzed,
                     &statistics,
+                    crate::compiler::OptimizerWorkerCount::UNKNOWN,
                     SqlCompileControl::unbounded(),
                 ))
                 .unwrap()
@@ -3528,7 +3550,11 @@ mod tests {
                 incremental_events(&producer),
                 vec![ConnectorRowMutationEffect::Insert]
             );
-            let physical = crate::planner::optimizer_bridge::to_physical_plan(&producer).unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &producer,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             fn check(plan: &crate::planner::physical::PhysicalPlanNode, sources: &mut usize) {
                 use crate::planner::physical::PhysicalPlanKind;
                 if let PhysicalPlanKind::Scan(scan) = &plan.kind {
@@ -3632,7 +3658,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::FastAppend,
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Identity],
             crate::optimizer::test_optimizer_control(),
         )
         .expect("an append-only producer expands");
@@ -3674,7 +3700,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::RowDelta,
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Text, Value],
             crate::optimizer::test_optimizer_control(),
         )
         .expect("a row-delta producer expands");
@@ -3738,7 +3764,7 @@ mod tests {
             &crate::planner::imv_rewrite::change_stream::ImvChangeStreamDescriptor::default(),
             SqlMvIncrementalWriteMode::RowDelta,
             novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::functions::builtin_sql_function_catalog(),
+            sql_catalog![Text, Value],
             crate::optimizer::test_optimizer_control(),
         )
         .expect("content application binds the managed writer layout");
@@ -3967,7 +3993,8 @@ mod tests {
     }
 
     fn aggregate_calls(sql: &str) -> crate::planning::mv::SqlMvAggregateCalls {
-        crate::planning::mv::extract_aggregate_sql_calls(&parse_query(sql)).unwrap()
+        crate::planning::mv::extract_aggregate_sql_calls(sql_catalog![Aggregate], &parse_query(sql))
+            .unwrap()
     }
 
     fn aggregate_target_contract() -> MvFirstRefreshTargetContract {
@@ -4543,7 +4570,7 @@ mod tests {
                     ),
                     SqlMvIncrementalWriteMode::FastAppend,
                     novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                    crate::functions::builtin_sql_function_catalog(),
+                    sql_catalog![Identity],
                     &control,
                 );
                 assert!(
@@ -4569,6 +4596,8 @@ mod tests {
 
     #[test]
     fn join_two_phase_analysis_keeps_root_decimal_policy_in_the_consumed_request() {
+        let installation = installation![Value];
+
         use novarocks_scalar_types::DecimalOverflowPolicy;
 
         let query = parse_query("WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT 1");
@@ -4582,7 +4611,7 @@ mod tests {
         assert_eq!(policy, DecimalOverflowPolicy::ReportError);
         let tables = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = crate::compiler::SqlPlannerTableSnapshot::new(&tables);
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let functions = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let control = crate::compiler::SqlCompileControl::unbounded();
         let constant_policy = crate::constant::test_constant_validation(37);
         let request = plain_join_first_refresh_logical_request(
@@ -4593,7 +4622,7 @@ mod tests {
             crate::compiler::SqlPlanningEnvironment::Distributed,
             &catalog,
             functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             effective.clone(),
             constant_policy,
             control.clone(),
@@ -4616,7 +4645,7 @@ mod tests {
                 optimizer_settings: crate::planning::dml::dml_change_stream_optimizer_settings(),
             },
             crate::compiler::SqlPlanningEnvironment::NotApplicable,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             constant_policy,
             control.clone(),
         )
@@ -4628,7 +4657,12 @@ mod tests {
         assert_eq!(analyzed.decimal_overflow_policy(), policy);
         assert_eq!(analyzed.constant_policy(), constant_policy);
         let statistics = crate::planning::dml::DmlStatisticsSnapshot::empty();
-        let optimize = crate::compiler::SqlOptimizeRequest::new(analyzed, &statistics, control);
+        let optimize = crate::compiler::SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            crate::compiler::OptimizerWorkerCount::UNKNOWN,
+            control,
+        );
         assert_eq!(optimize.decimal_overflow_policy(), policy);
         assert_eq!(optimize.constant_policy(), constant_policy);
     }

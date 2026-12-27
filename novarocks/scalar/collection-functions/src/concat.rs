@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_concat::{ConcatLength, concat_ws_length_observed, emit_concat_ws_observed};
 use novarocks_functions::{
     DataFailureReason, EngineFunctionCatalogBuilder, FunctionBindingRequest, FunctionCatalogError,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
@@ -28,9 +29,6 @@ use novarocks_functions::{
             kernel_reason::INVALID_FUNCTION_ARGUMENT,
         },
     },
-    builtin::string_concat_core::{
-        ConcatLength, concat_ws_length_observed, emit_concat_ws_observed,
-    },
 };
 
 use crate::Profile;
@@ -38,7 +36,7 @@ use crate::Profile;
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let concat = Profile::new("concat", "string-concat-profile-v1")?;
+    let concat = Profile::new("concat")?;
     let item = TypeSpec::Any("T");
     let array = TypeSpec::List(Box::new(item.clone()));
     let mut arrays = concat.row(
@@ -71,7 +69,7 @@ pub(super) fn register(
         PureImplementationId::try_new("builtin.scalar/concat/prepend-selected-v1")?;
     concat.install(builder, Public, vec![arrays, append, prepend])?;
 
-    let ws = Profile::new("concat_ws", "string-concat-ws-profile-v1")?;
+    let ws = Profile::new("concat_ws")?;
     let separated = ws.row(
         Signature::new(
             vec![TypeSpec::Utf8, TypeSpec::List(Box::new(TypeSpec::Utf8))],

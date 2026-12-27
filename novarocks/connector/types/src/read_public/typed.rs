@@ -61,7 +61,7 @@ impl ConnectorReadPublicFacts {
         source_retained_bytes: usize,
         admit: &mut impl FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
         let mut context = ObservedCopy::new(source_retained_bytes, admit, work)?;
         Self::try_new_typed_core(
             source,
@@ -107,8 +107,8 @@ impl ConnectorReadPublicFacts {
         execution: &ConnectorReadExecutionSchema,
         source_schema: &ConnectorSourceSchemaFacts,
         control: &dyn PureCompileControl,
-    ) -> Result<Self, PureProviderCompileError<ConnectorError>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<Self, PureConnectorCompileError<ConnectorError>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let mut copy = PureControlledCopy { work: &mut work };
         let result = Self::try_new_typed_core(
             source,
@@ -118,7 +118,7 @@ impl ConnectorReadPublicFacts {
             novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
             &mut copy,
         );
-        if matches!(result, Err(PureProviderCompileError::Control(_))) {
+        if matches!(result, Err(PureConnectorCompileError::Control(_))) {
             return result;
         }
         work.finish()?;
@@ -230,7 +230,7 @@ impl ConnectorReadPublicFacts {
                 context.step()?;
             }
             if let Some(default) = field.initial_default() {
-                // Provider has already validated/serialized this typed JSON.
+                // Connector has already validated/serialized this typed JSON.
                 // Visit the real spelling under the original control meter.
                 for _ in default.as_json().as_bytes().chunks(256) {
                     context.step()?;
@@ -328,14 +328,14 @@ struct PureControlledCopy<'a, 'control> {
     work: &'a mut CompileCheckpoints<'control>,
 }
 impl OwnedCopy for PureControlledCopy<'_, '_> {
-    type Error = PureProviderCompileError<ConnectorError>;
+    type Error = PureConnectorCompileError<ConnectorError>;
     fn work(&mut self, mut units: usize) -> Result<(), Self::Error> {
         self.work.flush()?;
         while units != 0 {
             let quantum = units.min(256) as u32;
             self.work
                 .control()
-                .checkpoint(CompilePhase::ProviderValidation, quantum)?;
+                .checkpoint(CompilePhase::ConnectorValidation, quantum)?;
             units -= quantum as usize;
         }
         Ok(())
@@ -372,7 +372,7 @@ impl OwnedCopy for PureControlledCopy<'_, '_> {
             64
         } else {
             bound.ok_or_else(|| {
-                Self::Error::Provider(ConnectorError::new(
+                Self::Error::Connector(ConnectorError::new(
                     ConnectorErrorKind::Unsupported,
                     "pure source metadata inspection has no declared work bound",
                 ))
@@ -391,7 +391,7 @@ impl OwnedCopy for PureControlledCopy<'_, '_> {
 #[derive(Debug)]
 pub enum TypedReadCreationFailure<H> {
     Creator(H),
-    Contract(PureProviderCompileError<ConnectorError>),
+    Contract(PureConnectorCompileError<ConnectorError>),
 }
 impl<H> From<ConnectorError> for TypedReadCreationFailure<H> {
     fn from(error: ConnectorError) -> Self {

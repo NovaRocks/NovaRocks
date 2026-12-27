@@ -45,10 +45,10 @@ impl Scenario for AggregateResetColdRecovery {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::member(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(ScenarioFixture::PrivateAggregateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(WORKERS)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the aggregate reset and cold continuation phases",
             ))
@@ -59,16 +59,16 @@ impl Scenario for AggregateResetColdRecovery {
         root: &Path,
         deadline: std::time::Instant,
     ) -> Result<ScenarioLaunchConfig> {
-        let rest = ManagedMvRestFixture::start_unbound(root, deadline)?;
+        let rest = ManagedMvRestFixture::start_with_selected_storage(root, deadline)?;
         let proxy = TwoStagePublicationProxy::start(rest.rest_uri(), root, "l3-cold-a")?;
-        let objects = S3WriteFault::start(rest.object_store_endpoint(), Duration::from_secs(30))?;
+        let objects = rest.object_proxy()?;
         let mut launch = rest.static_launch_with_s3(
             &root.join("l3-catalog-snapshot"),
             MvExternallyTriggeredRefresh::CATALOG,
             proxy.entry.uri(),
             objects.endpoint(),
         )?;
-        disable_aggregate_observation_caches(&mut launch);
+        disable_observation_caches(&mut launch);
         *self.fixture.lock().unwrap() = Some((rest, proxy, objects));
         Ok(launch)
     }
@@ -256,9 +256,10 @@ fn binding(s: &Value, id: &str) -> Result<(Version, ViewBindingAnchor)> {
             && b.identity()? == id
             && b.owner == "novarocks.mv"
             && b.name == "binding"
-            && b.format.version == 5
+            && b.format.version == 6
     );
     let anchor = binding_view_anchor(&b.bytes()?)?;
+    ensure!(!anchor.policy_applied, "unexpected policy on reset fixture");
     Ok((b, anchor))
 }
 
@@ -497,7 +498,6 @@ fn run_arm(
             "confirmed T6 submitted no actual T data write"
         );
     }
-    let offline_a_store = context.handle().stopped_fe_state_store_files()?;
     fs::write(
         context
             .scenario_root()
@@ -505,7 +505,7 @@ fn run_arm(
         serde_json::to_vec_pretty(&serde_json::json!({
             "before_v":before.view,"before_s":before.s,"before_t":before.t,"reset_v":reset.view,"reset_s":reset.s,"reset_t":reset.t,
             "stopped_s":stopped.s,"stopped_t":stopped.t,"a_exit_s":after_a.s,"a_exit_t":after_a.t,
-            "a_store_before_offline_clear":offline_a_store,"a_catalog_after_hold_arm":&a_requests[a_request_offset..],
+            "a_catalog_after_hold_arm":&a_requests[a_request_offset..],
             "a_object_after_hold_arm":a_io,"a_current_t":existing_t,"reset_operation_id":anchor.reset_operation_id,
         }))?,
     )?;
@@ -513,16 +513,9 @@ fn run_arm(
         context,
         lake,
         arm.name(),
-        true,
         None,
         |context, peer, conn, cold_proxy, objects| {
             ensure!(peer.be_count() == 3);
-            let erased = context.handle().stopped_fe_state_store_files()?;
-            ensure!(
-                erased.main_bytes.is_none()
-                    && erased.wal_bytes.is_none()
-                    && erased.shared_memory_bytes.is_none()
-            );
             let s_commits = cold_proxy.mutation_counts("ns", &s_name);
             let t_commits = cold_proxy.mutation_counts("ns", &t_name);
             let request_offset = cold_proxy.request_observations()?.len();
@@ -642,7 +635,7 @@ fn run_arm(
                     .scenario_root()
                     .join(format!("l3-{}-b.json", arm.name())),
                 serde_json::to_vec_pretty(&serde_json::json!({
-                    "cold_a_store_absent":erased,"native_backend_count":peer.be_count(),"terminal_pages":terminal.pages,"update_count":terminal.update_count,
+                    "native_backend_count":peer.be_count(),"terminal_pages":terminal.pages,"update_count":terminal.update_count,
                     "source_snapshot":source_snapshot,"source_data_get_attempts":attempts,"strategy":strategy,"object_requests":refresh_io,
                     "catalog_requests":refresh_catalog,"new_s":final_s.s,"new_t":final_s.t,"new_v":final_s.view,"p_binding":p_binding,
                     "t_binding":t_b.id,"reset_operation_id":anchor.reset_operation_id,"s_snapshot":published_s,"t_snapshot":expected_t,

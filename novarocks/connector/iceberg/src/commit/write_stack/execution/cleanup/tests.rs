@@ -15,20 +15,20 @@
 
 //! Original journal/files and control projection; no external service required.
 use super::*;
-use novarocks_connector_api::connector::ConnectorStopOwner;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorPayloadRetentionGuard,
     ConnectorStorageResolver, ConnectorVendedCredentialLeaseSink, ResolvedVendedS3Access,
     StorageAccessRequest, VendedS3CredentialLeaseContribution,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
     ConnectorRangeScope,
 };
 use novarocks_fs::{
     FsAccessResolver, ObjectStoreConfig, SecretValue, TokioFileIoRuntime, TokioFileIoSpawner,
 };
 use novarocks_resource_api::SharedDependency;
+use novarocks_resource_api::stop::StopSource;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Weak};
 use std::time::{Duration, Instant};
@@ -43,12 +43,10 @@ fn binding(config: Option<ObjectStoreConfig>) -> IcebergReadBinding {
         Arc::new(TokioFileIoSpawner::new(runtime)),
     )
 }
-fn request(deadline: Instant, stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+fn request(deadline: Instant, stop: &StopSource) -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         deadline,
         stop.view(),
-        1024,
-        2048,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -86,7 +84,7 @@ fn staged_file() -> (
 #[tokio::test]
 async fn original_cleanup_retains_its_phase_after_work_cancel_or_expiry() {
     for expired in [false, true] {
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let work_deadline = if expired {
             Instant::now() - Duration::from_secs(1)
         } else {
@@ -112,7 +110,7 @@ async fn original_cleanup_retains_its_phase_after_work_cancel_or_expiry() {
 
 #[tokio::test]
 async fn cleanup_uses_the_original_s3_pool_after_work_stops_without_object_io() {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let work = request(Instant::now() + Duration::from_secs(60), &stop);
     let bound = binding(Some(object_store())).for_request(work.clone());
     let path = "s3://warehouse/owned/staged.parquet";
@@ -171,7 +169,7 @@ impl ConnectorIoAdmissionPort for Io {
 
 #[tokio::test]
 async fn real_cleanup_admission_denial_keeps_path_and_same_phase_on_reentry() {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let io = Arc::new(Io(AtomicUsize::new(0)));
     let work =
         request(Instant::now() + Duration::from_secs(60), &stop).with_io_admission(io.clone());
@@ -210,7 +208,7 @@ async fn real_cleanup_admission_denial_keeps_path_and_same_phase_on_reentry() {
 
 #[tokio::test]
 async fn cleanup_yields_without_capping_the_original_journal() {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let directory = tempfile::tempdir().unwrap();
     let journal = StagedPathJournal::default();
     let total = 1500;
@@ -261,17 +259,17 @@ impl ConnectorVendedCredentialLeaseSink for Sink {
 
 #[tokio::test]
 async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictions() {
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let resolver: Arc<dyn ConnectorStorageResolver> = Arc::new(DenyResolver);
     let sink: Arc<dyn ConnectorVendedCredentialLeaseSink> = Arc::new(Sink);
     let io: Arc<dyn ConnectorIoAdmissionPort> = Arc::new(Io(AtomicUsize::new(0)));
     let range = ConnectorRangeScope::for_test(1, 2, 3, 4, 5, 6).unwrap();
     let properties = CatalogProperties::new(
         CatalogHandle::new(
-            ConnectorInstanceId::parse("cleanup").unwrap(),
+            CatalogName::parse("cleanup").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         ),
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         1,
         vec![],
         vec![],
@@ -314,12 +312,4 @@ async fn cleanup_projection_preserves_original_scope_capabilities_and_restrictio
     assert!(projected.deadline() > cap);
     assert_eq!(projected.initiation(), original.initiation());
     assert_eq!(projected.identity(), original.identity());
-    assert_eq!(
-        projected.max_handle_payload_bytes(),
-        original.max_handle_payload_bytes()
-    );
-    assert_eq!(
-        projected.max_total_payload_bytes(),
-        original.max_total_payload_bytes()
-    );
 }

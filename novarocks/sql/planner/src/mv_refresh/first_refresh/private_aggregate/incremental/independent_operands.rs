@@ -174,7 +174,7 @@ impl OperandBindings {
             value_type: bigint(),
         };
         if require_append {
-            // Validate each provider event before cancellation can hide a
+            // Validate each connector event before cancellation can hide a
             // negative weight. This transition has zero old rows and takes
             // the physical action as insertion multiplicity.
             let absent = TypedExpr {
@@ -352,7 +352,7 @@ impl NormalizedDelta {
 
         for (declaration, operand) in declarations.iter().zip(operands) {
             let Some(value) = *operand else { continue };
-            if declaration.ordinary.function.as_str() == "builtin.aggregate/count/v1" {
+            if declaration.contract.semantics() == AggregateSemantics::Count {
                 if let Entry::Vacant(entry) = count_bounds.entry(value) {
                     let predicate = is_null(column(self.value(value)), true);
                     let (positive, negative) = self.value_weights(author, value, predicate)?;

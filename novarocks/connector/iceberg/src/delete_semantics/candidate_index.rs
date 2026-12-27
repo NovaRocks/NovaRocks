@@ -38,6 +38,24 @@ pub enum BucketKind {
     PathPositions(Arc<str>),
 }
 
+impl BucketKind {
+    fn for_member(fact: &DeleteFact) -> Self {
+        match fact.kind() {
+            DeleteKind::Equality(fields) => Self::Equality(EqualityBucketKey {
+                scope: fact.equality_scope(),
+                fields: fields.clone(),
+            }),
+            DeleteKind::Position {
+                exact_target: Some(path),
+            } => Self::PathPositions(Arc::clone(path)),
+            DeleteKind::Position { exact_target: None } => {
+                Self::PartitionPositions(fact.partition().clone())
+            }
+            DeleteKind::DeletionVector { .. } => unreachable!("DVs have no bucket"),
+        }
+    }
+}
+
 /// One immutable sequence-sorted allocation shared by all file suffixes.
 #[derive(Debug)]
 pub struct FrozenBucket {
@@ -47,6 +65,35 @@ pub struct FrozenBucket {
 }
 
 impl FrozenBucket {
+    /// The union of all referenced suffixes starts at the smallest offset.
+    /// Exclusion indices are relative to each view, so member order must stay
+    /// intact. Borrow the key's shared payloads from a surviving member.
+    pub(super) fn for_window<E>(
+        &self,
+        start: usize,
+        project: impl FnMut(&Arc<DeleteFact>) -> std::result::Result<Arc<DeleteFact>, E>,
+    ) -> std::result::Result<Self, E> {
+        let members = self.members[start..]
+            .iter()
+            .map(project)
+            .collect::<std::result::Result<Box<[_]>, E>>()?;
+        let base = self.descriptor_variable_prefix[start];
+        Ok(Self {
+            kind: BucketKind::for_member(&members[0]),
+            members,
+            descriptor_variable_prefix: self.descriptor_variable_prefix[start..]
+                .iter()
+                .map(|bytes| bytes - base)
+                .collect(),
+        })
+    }
+
+    pub(super) fn window_storage_bytes(&self) -> usize {
+        size_of::<Self>()
+            .saturating_add(size_of_val(self.members.as_ref()))
+            .saturating_add(size_of_val(self.descriptor_variable_prefix.as_ref()))
+    }
+
     fn new(kind: BucketKind, mut members: Vec<Arc<DeleteFact>>) -> Arc<Self> {
         members.sort_by(|a, b| {
             a.sequence()
@@ -260,6 +307,18 @@ impl DeleteCandidateIndex {
     pub(crate) fn from_observed_facts_checked<E>(
         domain: Arc<ReadDomain>,
         facts: impl IntoIterator<Item = Arc<DeleteFact>>,
+        active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, super::ConstructionFailure<E>> {
+        Self::from_observed_facts_for_projection(domain, facts, None, active)
+    }
+
+    /// The planning-only From observation may establish that a historical
+    /// key is needed. Such an index cannot authorize a scan. It still closes
+    /// the complete observation, including duplicates and applicability.
+    pub(crate) fn from_observed_facts_for_projection<E>(
+        domain: Arc<ReadDomain>,
+        facts: impl IntoIterator<Item = Arc<DeleteFact>>,
+        mut history: Option<(&crate::iceberg::spec::Schema, &mut Option<i32>)>,
         mut active: impl FnMut() -> std::result::Result<(), E>,
     ) -> std::result::Result<Self, super::ConstructionFailure<E>> {
         active().map_err(super::ConstructionFailure::Original)?;
@@ -271,21 +330,19 @@ impl DeleteCandidateIndex {
         for fact in facts {
             active().map_err(super::ConstructionFailure::Original)?;
             validate_partition_binding(&partition_bindings, fact.partition())?;
-            let kind = match fact.kind() {
-                DeleteKind::Equality(fields) => {
-                    if validated_groups.insert(fields.clone()) {
-                        fields.validate_schema(&schema)?;
+            match fact.kind() {
+                DeleteKind::Equality(fields) if validated_groups.insert(fields.clone()) => {
+                    let (binding, missing) = EqualityFieldGroup::binding_schema(
+                        fields.fields().iter().map(|&(id, _)| id),
+                        &schema,
+                        history.as_ref().map(|(schema, _)| *schema),
+                    );
+                    fields.validate_schema(binding)?;
+                    if let Some(id) = missing
+                        && let Some((_, first)) = &mut history
+                    {
+                        first.get_or_insert(id);
                     }
-                    BucketKind::Equality(EqualityBucketKey {
-                        scope: fact.equality_scope(),
-                        fields: fields.clone(),
-                    })
-                }
-                DeleteKind::Position {
-                    exact_target: Some(path),
-                } => BucketKind::PathPositions(Arc::clone(path)),
-                DeleteKind::Position { exact_target: None } => {
-                    BucketKind::PartitionPositions(fact.partition().clone())
                 }
                 DeleteKind::DeletionVector { exact_target } => {
                     if deletion_vectors
@@ -300,8 +357,12 @@ impl DeleteCandidateIndex {
                     }
                     continue;
                 }
-            };
-            groups.entry(kind).or_default().push(fact);
+                DeleteKind::Equality(_) | DeleteKind::Position { .. } => {}
+            }
+            groups
+                .entry(BucketKind::for_member(&fact))
+                .or_default()
+                .push(fact);
         }
         let mut result = Self {
             domain,
@@ -528,7 +589,6 @@ pub enum ValidatedPositionSource {
 
 #[derive(Clone, Debug)]
 pub struct ValidatedClosure {
-    pub domain: Arc<ReadDomain>,
     pub position: ValidatedPositionSource,
     pub equality: Vec<Arc<DeleteFact>>,
 }
@@ -538,19 +598,12 @@ pub struct ValidatedClosure {
 /// repairs a mixed closure, re-plans statistics, or silently drops a member
 /// that fails scope/sequence/target binding. Exact normalized recall is safe.
 pub fn validate_normalized_closure(
-    expected_domain: &ReadDomain,
-    received_domain: Arc<ReadDomain>,
+    domain: &ReadDomain,
     data: &DataFileFact,
     members: impl IntoIterator<Item = Arc<DeleteFact>>,
 ) -> Result<ValidatedClosure> {
-    if expected_domain != received_domain.as_ref() {
-        return Err(Error::new(
-            Kind::DomainMismatch,
-            "delete closure does not belong to the pinned read domain",
-        ));
-    }
-    let schema = received_domain.endpoint().schema()?;
-    let partition_bindings = received_domain.endpoint().bind_partition_specs()?;
+    let schema = domain.endpoint().schema()?;
+    let partition_bindings = domain.endpoint().bind_partition_specs()?;
     validate_partition_binding(&partition_bindings, data.partition())?;
     let mut seen = HashSet::new();
     let mut validated_groups = HashSet::new();
@@ -597,9 +650,5 @@ pub fn validate_normalized_closure(
         (None, false) => ValidatedPositionSource::Files(positions),
         (None, true) => ValidatedPositionSource::None,
     };
-    Ok(ValidatedClosure {
-        domain: received_domain,
-        position,
-        equality,
-    })
+    Ok(ValidatedClosure { position, equality })
 }

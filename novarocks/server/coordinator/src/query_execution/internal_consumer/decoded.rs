@@ -18,15 +18,16 @@
 //! Statistics consumers; domain algorithms remain with their original authors.
 
 use novarocks_connector_api::connector::{ConnectorPayloadRetentionGuard, StatisticsArtifactDraft};
+use novarocks_coordination::PlanSeal;
+use novarocks_coordination::delivery::{
+    ComputationReadySource, ComputationReadyToken, InternalConsumerActivation,
+    InternalResultDelivery, InternalResultStream, ResultRowCarrier,
+};
 use novarocks_coordination_types::{AttemptActivationIdentity, ExecutionEffect};
 use novarocks_execution_types::{TaskIdentity, root_result::RootResultEnd};
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding,
-    api::{
-        ComputationReadySource, ComputationReadyToken, InternalComputationConsumer,
-        InternalConsumerActivation, InternalConsumerFuture, InternalResultDelivery,
-        InternalResultStream, PlanSeal, QueryExecutionError, ResultRowCarrier,
-    },
+    api::{InternalComputationConsumer, InternalConsumerFuture, QueryExecutionError},
     cancellation::{QueryCancellationReason, QueryCancellationView},
     preparation::{ExecutionFinishBoundary, FrozenExecutionDescription},
 };
@@ -48,7 +49,6 @@ use crate::{
         },
     },
     rpc::data_runtime::CoordinatorDataRuntime,
-    task_execution::protocol_facts::AttemptProtocolFactsReceiver,
 };
 
 /// The stable statement owner retains this exact CPU custody alongside the
@@ -152,7 +152,7 @@ pub(crate) struct StatisticsComputationOutput {
 pub(crate) struct ReadyStatisticsComputation {
     pub(crate) _binding: QueryResultCapacityBinding,
     pub(crate) artifacts: Vec<StatisticsArtifactDraft>,
-    // The original publication owner keeps this credit while the Provider
+    // The original publication owner keeps this credit while the Connector
     // borrows or moves the admitted directory into its publication session.
     _artifact_index: Option<ConnectorPayloadRetentionGuard>,
     pub(crate) _credentials: Option<Arc<AttemptCredentialStorage>>,
@@ -403,7 +403,7 @@ impl InternalComputationConsumer for DecodedComputationConsumer {
                 // Only the actual claimed source can reserve this receiving slot.
                 holder.reserve(binding)?;
                 owns_activation = true;
-                let (mut protocol, credentials, _profile) = handoff.into_parts();
+                let (mut protocol, credentials, _profile) = handoff.into_resources().into_parts();
                 let initial = protocol
                     .changed(binding.activation, binding.root, binding.plan)
                     .await
@@ -587,6 +587,11 @@ async fn wait_read_only_completion(
 }
 
 pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError {
+    if matches!(reason, QueryCancellationReason::ClusterMemory(_)) {
+        return QueryExecutionError::from_execution(
+            novarocks_query::session_outcome::cancellation_failure_input(reason),
+        );
+    }
     use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
     use novarocks_query::execution_error::{
         ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
@@ -594,6 +599,7 @@ pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError 
     QueryExecutionError::from_execution(ExecutionFailureInput::new(
         match reason {
             QueryCancellationReason::DeadlineExceeded { .. }
+            | QueryCancellationReason::PlanningTimeExceeded { .. }
             | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
                 QueryFailureReason::DeadlineExceeded
             }
@@ -604,3 +610,17 @@ pub(super) fn cancelled(reason: QueryCancellationReason) -> QueryExecutionError 
         ExecutionFailureSite::Coordinator,
     ))
 }
+
+#[test]
+fn cluster_memory_failure_survives_decoded_consumer_cancellation() {
+    use novarocks_query::execution_error::ClusterMemoryFailure::*;
+    for reason in [UserLimit(20), TotalLimit(17), Pressure] {
+        let error = cancelled(QueryCancellationReason::ClusterMemory(reason));
+        assert_eq!(
+            error.execution_failure().unwrap().cluster_memory_failure(),
+            Some(reason)
+        );
+    }
+}
+
+use novarocks_coordination::protocol_facts::AttemptProtocolFactsReceiver;

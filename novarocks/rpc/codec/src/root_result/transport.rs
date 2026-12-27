@@ -175,9 +175,6 @@ pub fn decode_response(
                 Some(Reason::ReadHoldersBusy(r)) => RootReadDeferral::ReadHoldersBusy(
                     decode_resource_facts(&r, p.field("read_holders_busy"))?,
                 ),
-                Some(Reason::SendMetadataBusy(r)) => RootReadDeferral::SendMetadataBusy(
-                    decode_resource_facts(&r, p.field("send_metadata_busy"))?,
-                ),
                 _ => return Err(invalid(p, "deferred root read requires a closed reason")),
             };
             return Ok(RootReadResponse::Deferred(RootReadDeferred::for_request(
@@ -293,9 +290,6 @@ pub fn encode_response(
                 RootReadDeferral::ReadHoldersBusy(r) => {
                     Reason::ReadHoldersBusy(encode_resource_facts(r))
                 }
-                RootReadDeferral::SendMetadataBusy(r) => {
-                    Reason::SendMetadataBusy(encode_resource_facts(r))
-                }
             };
             WireResult::Deferred(wire::RootReadDeferred {
                 reason: Some(reason),
@@ -374,7 +368,9 @@ mod tests {
         wire.max_wait_millis = 1001;
         assert!(decode_read(&wire, FieldPath::root("read")).is_err());
         wire = encode_read(&request);
-        wire.profile_id = 2;
+        wire.profile_id = (1..=u32::MAX)
+            .find(|id| RootProfileId::try_from_wire(*id).is_err())
+            .unwrap();
         assert!(decode_read(&wire, FieldPath::root("read")).is_err());
     }
     #[test]
@@ -412,7 +408,9 @@ mod tests {
         wire.root_task = Some(encode_task_identity(read(Some(1), 0).root_task()));
         assert!(decode_reply(wire, &request, 0, FieldPath::root("reply")).is_err());
         let mut wire = encode_reply(&reply).unwrap();
-        wire.profile_id = 2;
+        wire.profile_id = (1..=u32::MAX)
+            .find(|id| RootProfileId::try_from_wire(*id).is_err())
+            .unwrap();
         assert!(decode_reply(wire, &request, 0, FieldPath::root("reply")).is_err());
         let mut wire = encode_reply(&reply).unwrap();
         wire.output_kind = Some(encode_kind(RootOutputKind::CountOnly));
@@ -602,7 +600,6 @@ mod tests {
         for reason in [
             RootReadDeferral::Preparing,
             RootReadDeferral::ReadHoldersBusy(facts),
-            RootReadDeferral::SendMetadataBusy(facts),
         ] {
             results.push(RootReadResponse::Deferred(RootReadDeferred::for_request(
                 &request, reason,

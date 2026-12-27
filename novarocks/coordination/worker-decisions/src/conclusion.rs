@@ -24,6 +24,8 @@ pub struct ConclusionPublication {
     pub generation: u64,
     pub conclusion: TaskConclusion,
     pub source: Option<SourceId>,
+    /// The conclusion was decided by a cleanup error.
+    pub cleanup: bool,
     pub released: Vec<SourceId>,
 }
 pub fn adjudicate(
@@ -44,6 +46,7 @@ pub fn adjudicate(
                 .clone()
                 .expect("accepted generation has a conclusion"),
             source: current.source,
+            cleanup: current.cleanup,
             released: result.released,
         })
     } else if !result.released.is_empty() {
@@ -57,6 +60,7 @@ pub fn adjudicate(
                 generation: current.generation,
                 conclusion,
                 source: current.source,
+                cleanup: current.cleanup,
                 released: result.released,
             })
     } else {

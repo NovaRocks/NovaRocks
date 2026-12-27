@@ -1,0 +1,403 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Check private index reuse, and diagnostic clipping.
+
+use super::super::*;
+#[cfg(test)]
+use crate::testkit::unit_fixture::DefinitionFixture;
+
+use std::sync::Arc;
+
+use arrow_schema::DataType;
+
+use crate::{
+    Distribution, ExprKind, FragmentCuts, FragmentId, FragmentSink, NodeKind, PhysicalNode,
+    RowMultiplicity, ValueId, ValueOrigin, ValueType,
+};
+
+#[test]
+fn validation_diagnostics_have_a_fixed_cardinality_and_display_bound() {
+    let mut collector = ValidationContext::new();
+    for ordinal in 0..(MAX_VALIDATION_ERRORS * 4) {
+        collector.push(ValidationError::new(
+            format!("expressions[{ordinal}]"),
+            "invalid expression",
+        ));
+    }
+    let errors = ValidationErrors::from_collector(collector);
+    assert_eq!(errors.errors().len(), MAX_VALIDATION_ERRORS);
+    assert!(errors.diagnostics_truncated());
+    assert!(
+        errors
+            .errors()
+            .iter()
+            .all(|error| error.category() == ValidationErrorCategory::StructuralInvariant)
+    );
+    assert!(errors.to_string().len() < 16 * 1024);
+}
+
+#[test]
+fn occurrence_indexes_preserve_duplicate_mapping_semantics() {
+    let source = ValueId::new(1);
+    let other_source = ValueId::new(2);
+    let destination = ValueId::new(3);
+    let repeated = ValueMappingIndex::from_pairs(&[(source, destination), (source, destination)]);
+    assert_eq!(repeated.by_destination[&destination][&Some(source)], 2);
+    assert!(repeated.contains(source, destination));
+    let conflicting =
+        ValueMappingIndex::from_pairs(&[(source, destination), (other_source, destination)]);
+    assert_eq!(conflicting.by_destination[&destination].len(), 2);
+
+    let port = ValuePortIndex::new(&[source, source, other_source]);
+    assert_eq!(port.occurrences.get(&source), Some(&2));
+    assert!(port.contains(&other_source));
+}
+
+#[test]
+fn runtime_filter_indexes_build_one_large_port_per_shared_site() {
+    let mut builder = crate::FragmentBuilder::new(FragmentId::new(901));
+    let node = builder.reserve_node_id().unwrap();
+    let values = (0..4096)
+        .map(|ordinal| {
+            builder
+                .add_value(
+                    ValueType::new(DataType::Int64, false),
+                    ValueOrigin::NodeOutput {
+                        node,
+                        output_ordinal: ordinal,
+                    },
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: node,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties: crate::PhysicalProperties {
+                distribution: Distribution::Singleton,
+                row_multiplicity: RowMultiplicity::SingleCopy,
+                ordering: Box::default(),
+            },
+            output: crate::OutputPort {
+                node,
+                columns: values.clone().into_boxed_slice(),
+            },
+            kind: NodeKind::Values {
+                rows: Box::default(),
+            },
+        })
+        .unwrap();
+    let fragment = builder
+        .finish_fixture_definition(
+            node,
+            FragmentSink::Noop,
+            crate::PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            crate::StagePlacementPolicy::Singleton,
+        )
+        .unwrap();
+    let node = fragment.nodes().get(&node).unwrap();
+    let mut indexes = RuntimeFilterIndexes::default();
+
+    assert_eq!(
+        indexes.apply_port_contains_all(
+            &fragment,
+            node,
+            crate::RuntimeFilterApplyPoint::NodeOutput,
+            &[values[0], values[4095]],
+        ),
+        Some(true)
+    );
+    assert_eq!(
+        indexes.apply_port_contains_all(
+            &fragment,
+            node,
+            crate::RuntimeFilterApplyPoint::NodeOutput,
+            &[values[2048]],
+        ),
+        Some(true)
+    );
+    assert_eq!(indexes.apply_ports.len(), 1);
+}
+
+#[test]
+fn wide_identity_project_semantics_remain_valid() {
+    let mut builder = crate::FragmentBuilder::new(FragmentId::new(902));
+    let input = builder.reserve_node_id().unwrap();
+    let value_type = ValueType::new(DataType::Int64, false);
+    let input_values = (0..4096)
+        .map(|ordinal| {
+            builder
+                .add_value(
+                    value_type.clone(),
+                    ValueOrigin::NodeOutput {
+                        node: input,
+                        output_ordinal: ordinal,
+                    },
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let singleton = crate::PhysicalProperties {
+        distribution: Distribution::Singleton,
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::default(),
+    };
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: input,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties: singleton.clone(),
+            output: crate::OutputPort {
+                node: input,
+                columns: input_values.clone().into_boxed_slice(),
+            },
+            kind: NodeKind::Values {
+                rows: Box::default(),
+            },
+        })
+        .unwrap();
+    let project = builder.reserve_node_id().unwrap();
+    let expressions = input_values
+        .iter()
+        .map(|input_value| {
+            let expression = builder
+                .define(project, value_type.clone(), ExprKind::input(*input_value))
+                .unwrap();
+            let expression = builder.root_definition(
+                project,
+                expression,
+                novarocks_scalar_types::EvaluationDemand::Value,
+                crate::RootScope::Port(0),
+            );
+            (expression, *input_value)
+        })
+        .collect::<Vec<_>>();
+    let output_values = input_values.clone();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: project,
+            inputs: Box::from([input]),
+            required_inputs: Box::from([singleton.clone()]),
+            output_properties: singleton,
+            output: crate::OutputPort {
+                node: project,
+                columns: output_values.clone().into_boxed_slice(),
+            },
+            kind: NodeKind::Project {
+                expressions: expressions.clone().into_boxed_slice(),
+            },
+        })
+        .unwrap();
+    let fragment = builder
+        .finish_fixture_definition(
+            project,
+            FragmentSink::Noop,
+            crate::PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            crate::StagePlacementPolicy::Singleton,
+        )
+        .expect("a wide identity project is semantically valid");
+    validate_fragment(&fragment, &FragmentCuts::default())
+        .expect("independent validation accepts the wide identity project");
+}
+
+#[test]
+fn wide_hash_distribution_keys_validate_one_exact_colocation_mapping() {
+    let source_keys = (1..=4096).map(ValueId::new).collect::<Vec<_>>();
+    let destination_keys = (5001..=9096).map(ValueId::new).collect::<Vec<_>>();
+    let mapping = source_keys
+        .iter()
+        .copied()
+        .zip(destination_keys.iter().copied())
+        .collect::<Vec<_>>();
+    let scheme = crate::HashPartitionScheme {
+        space: novarocks_scalar_types::PartitionSpaceId::try_new([17; 32]).unwrap(),
+        count: crate::PartitionCountParameter {
+            id: novarocks_scalar_types::PartitionCountParameterId::try_new([18; 32]).unwrap(),
+            admissible: crate::PartitionCountDomain {
+                min: 1,
+                max: 4096,
+                requires_power_of_two: true,
+            },
+        },
+        definition: crate::HashDefinition::exchange(),
+    };
+    let partitioning = crate::EdgePartitioning {
+        source: Distribution::Hash {
+            keys: source_keys.clone().into_boxed_slice(),
+            scheme: scheme.clone(),
+        },
+        source_multiplicity: RowMultiplicity::SingleCopy,
+        destination: Distribution::Hash {
+            keys: destination_keys.clone().into_boxed_slice(),
+            scheme,
+        },
+        destination_multiplicity: RowMultiplicity::SingleCopy,
+        routing_only: Box::default(),
+    };
+    let mut errors = ValidationContext::new();
+
+    validate_mapped_partitioning(&partitioning, &mapping, "wide_hash", &mut errors);
+
+    assert!(errors.is_empty());
+    assert!(mapped_partition_keys_match(
+        &source_keys,
+        &destination_keys,
+        &mapping
+    ));
+    assert!(distribution_colocates_by(
+        &partitioning.source,
+        &source_keys
+    ));
+}
+
+#[test]
+fn fragment_validation_indexes_share_one_wide_child_port_across_project_fanout() {
+    let mut builder = crate::FragmentBuilder::new(FragmentId::new(904));
+    let source = builder.reserve_node_id().unwrap();
+    let value_type = ValueType::new(DataType::Int64, false);
+    let source_values = (0..4096)
+        .map(|ordinal| {
+            builder
+                .add_value(
+                    value_type.clone(),
+                    ValueOrigin::NodeOutput {
+                        node: source,
+                        output_ordinal: ordinal,
+                    },
+                )
+                .unwrap()
+        })
+        .collect::<Vec<_>>();
+    let singleton = crate::PhysicalProperties {
+        distribution: Distribution::Singleton,
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::default(),
+    };
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: source,
+            inputs: Box::default(),
+            required_inputs: Box::default(),
+            output_properties: singleton.clone(),
+            output: crate::OutputPort {
+                node: source,
+                columns: source_values.clone().into_boxed_slice(),
+            },
+            kind: NodeKind::Values {
+                rows: Box::default(),
+            },
+        })
+        .unwrap();
+
+    let mut projects = Vec::new();
+    let mut mappings = Vec::new();
+    for value in source_values.iter().take(256) {
+        let project = builder.reserve_node_id().unwrap();
+        let expression = builder
+            .define(project, value_type.clone(), ExprKind::input(*value))
+            .unwrap();
+        let expression = builder.root_definition(
+            project,
+            expression,
+            novarocks_scalar_types::EvaluationDemand::Value,
+            crate::RootScope::Port(0),
+        );
+        builder
+            .insert_node_unchecked(PhysicalNode {
+                expressions: None,
+                id: project,
+                inputs: Box::from([source]),
+                required_inputs: Box::from([singleton.clone()]),
+                output_properties: singleton.clone(),
+                output: crate::OutputPort {
+                    node: project,
+                    columns: Box::from([*value]),
+                },
+                kind: NodeKind::Project {
+                    expressions: Box::from([(expression, *value)]),
+                },
+            })
+            .unwrap();
+        projects.push(project);
+        mappings.push(Box::from([*value]));
+    }
+
+    let union = builder.reserve_node_id().unwrap();
+    let union_output = builder
+        .add_value(
+            value_type,
+            ValueOrigin::NodeOutput {
+                node: union,
+                output_ordinal: 0,
+            },
+        )
+        .unwrap();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            expressions: None,
+            id: union,
+            inputs: projects.clone().into_boxed_slice(),
+            required_inputs: vec![singleton.clone(); projects.len()].into_boxed_slice(),
+            output_properties: singleton,
+            output: crate::OutputPort {
+                node: union,
+                columns: Box::from([union_output]),
+            },
+            kind: NodeKind::SetOp {
+                kind: crate::SetOperationKind::UnionAll,
+                input_mappings: mappings.into_boxed_slice(),
+            },
+        })
+        .unwrap();
+    let fragment = builder
+        .finish_fixture_definition(
+            union,
+            FragmentSink::Noop,
+            crate::PipelineDopDomain {
+                min: 1,
+                max: 1,
+                requires_power_of_two: false,
+            },
+            crate::StagePlacementPolicy::Singleton,
+        )
+        .expect("the wide shared-child project fanout is semantically valid");
+
+    let indexes = FragmentValidationIndexes::new(&fragment);
+    let source_output = indexes.output_ports.get(&source).unwrap();
+    assert!(projects.iter().all(|project| {
+        matches!(
+            indexes.visible_inputs.get(project),
+            Some(VisibleInputIndex::One(port)) if Arc::ptr_eq(port, source_output)
+        )
+    }));
+}

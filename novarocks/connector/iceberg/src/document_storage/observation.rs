@@ -23,8 +23,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind,
+    ConnectorTableObjectBindingFailure, ConnectorTableObjectId, LocalConnectorBindingEpoch,
 };
 #[derive(Debug, serde::Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -56,7 +56,7 @@ pub(crate) fn committed_version(
     committed_version_from_metadata(table.metadata(), table.metadata_location())
 }
 
-/// The metadata and catalog pointer must come from one frozen provider read.
+/// The metadata and catalog pointer must come from one frozen connector read.
 pub(crate) fn committed_version_from_metadata(
     metadata: &crate::iceberg::spec::TableMetadata,
     metadata_location: Option<&str>,
@@ -200,6 +200,35 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         )
     }
 
+    fn project_aggregate_state(
+        &self,
+        request: &KeyedDocumentObservationRequest,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        storage: &ConnectorTableObjectId,
+        published: Option<i64>,
+    ) -> Result<
+        novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+        KeyedDocumentReadError,
+    > {
+        let observed = original_document_observation(
+            self,
+            &KeyedDocumentDefinitionRequest {
+                owner: request.owner.clone(),
+                catalog_handle: request.catalog_handle.clone(),
+                target: request.target.clone(),
+                context: request.context.clone(),
+            },
+            table,
+        )?;
+        project_aggregate_original(
+            observed.access.metadata(),
+            observed.access.metadata_location(),
+            request,
+            storage,
+            published,
+        )
+    }
+
     fn observe_aggregate_state<'a>(
         &'a self,
         request: &'a KeyedDocumentObservationRequest,
@@ -271,10 +300,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
             novarocks_connector_api::connector::KeyedDocumentReadError,
         >,
     > {
-        use novarocks_connector_api::connector::{
-            ConnectorSnapshotOperation, KeyedMvPublicationObservation, MV_RESULT_DOCUMENT_OWNER,
-            MV_STORAGE_RESET_RECORD_NAME,
-        };
+        use novarocks_connector_api::connector::KeyedMvPublicationObservation;
         Box::pin(async move {
             use crate::catalog::SnapshotLoading;
 
@@ -324,18 +350,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                     break;
                 };
                 let projected = super::keyed::view::project_snapshot_scope(snapshot, true, true)?;
-                let stop = projected.operation != ConnectorSnapshotOperation::Replace
-                    || projected
-                        .refresh_state
-                        .as_ref()
-                        .map_or(true, Option::is_some)
-                    || projected.records.iter().any(|record| {
-                        record.owner == MV_RESULT_DOCUMENT_OWNER
-                            && matches!(
-                                record.name.as_str(),
-                                "publication" | MV_STORAGE_RESET_RECORD_NAME
-                            )
-                    });
+                let stop = !projected.continues_mv_history();
                 if stop {
                     for record in &projected.records {
                         super::keyed::view::validate_record_binding(metadata, record)?;
@@ -364,12 +379,12 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         use novarocks_connector_api::connector::{
             ConnectorMvPartitionRemoval, ConnectorProcessLocalPayload,
         };
-        use novarocks_connector_types::ConnectorProviderBindingKey;
+        use novarocks_connector_types::LocalConnectorBindingKey;
 
         Box::pin(async move {
             super::context::check_context(&context)?;
-            let owner = ConnectorProviderBindingKey {
-                instance_id: self.descriptor().instance_id.clone(),
+            let owner = LocalConnectorBindingKey {
+                catalog_name: self.descriptor().catalog_name.clone(),
                 incarnation: self.incarnation(),
             };
             let source = table.source_read_facts().ok_or_else(|| {
@@ -424,19 +439,19 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         KeyedDocumentReadError,
     > {
         use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
-        use novarocks_connector_types::ConnectorProviderBindingKey;
+        use novarocks_connector_types::LocalConnectorBindingKey;
 
         super::context::check_context(context)?;
-        let owner = ConnectorProviderBindingKey {
-            instance_id: self.descriptor().instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: self.descriptor().catalog_name.clone(),
             incarnation: self.incarnation(),
         };
-        if table.identity.instance_id != owner.instance_id
-            || table.table.owner() != &owner.instance_id
+        if table.identity.catalog_name != owner.catalog_name
+            || table.table.owner() != &owner.catalog_name
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg snapshot projection belongs to another connector instance",
+                "Iceberg snapshot projection belongs to another catalog",
             )
             .into());
         }
@@ -448,7 +463,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         })?;
         source.validate_owner(&owner)?;
         let observed =
-            source.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+            source.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
         let identifier = observed.access.identifier();
         if identifier.namespace().to_url_string() != table.identity.namespace.as_ref()
             || identifier.name() != table.identity.table.as_ref()
@@ -504,12 +519,12 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     > {
         Box::pin(async move {
             request.validate()?;
-            if request.owner.instance_id != self.descriptor().instance_id
+            if request.owner.catalog_name != self.descriptor().catalog_name
                 || request.owner.incarnation != self.incarnation()
             {
                 return Err(ConnectorError::new(
                     ConnectorErrorKind::InvalidRequest,
-                    "keyed definition belongs to a different provider generation",
+                    "keyed definition belongs to a different connector generation",
                 )
                 .into());
             }
@@ -539,7 +554,7 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
                             ConnectorErrorKind::Unsupported,
                             format!(
                                 "Relation '{}.{}.{}' is a view, not a materialized view",
-                                request.target.instance_id.as_str(),
+                                request.target.catalog_name.as_str(),
                                 request.target.namespace,
                                 request.target.table,
                             ),
@@ -627,17 +642,17 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
         if evidence.descriptor() != self.descriptor()
             || evidence.incarnation() != self.incarnation()
-            || request.owner.instance_id != self.descriptor().instance_id
+            || request.owner.catalog_name != self.descriptor().catalog_name
             || request.owner.incarnation != self.incarnation()
             || evidence.schema_version()
                 != crate::reconcile_payload::ICEBERG_MUTATION_EVIDENCE_VERSION
             || evidence.operation_kind() != "keyed-documents"
         {
             return Err(invalid(
-                "MV storage reset evidence belongs to another provider or operation",
+                "MV storage reset evidence belongs to another connector or operation",
             ));
         }
-        let payload = decode_mutation_evidence(evidence.provider_payload())
+        let payload = decode_mutation_evidence(evidence.connector_payload())
             .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
         let IcebergMutationEvidenceTarget::KeyedStorageReset {
             namespace,
@@ -754,11 +769,11 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
         })
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -770,18 +785,34 @@ impl ConnectorDocumentStorageObservation for super::create::IcebergDocumentStora
     }
 }
 
-fn project_keyed_original(
+fn project_aggregate_original(
+    metadata: &crate::iceberg::spec::TableMetadata,
+    location: Option<&str>,
+    request: &KeyedDocumentObservationRequest,
+    storage: &ConnectorTableObjectId,
+    published: Option<i64>,
+) -> Result<
+    novarocks_connector_api::connector::ConnectorAggregateStateObservation,
+    KeyedDocumentReadError,
+> {
+    validate_expected_object(&request.object_id, metadata)?;
+    let version = committed_version_from_metadata(metadata, location)?;
+    let current = super::keyed::project_view(metadata, request, version)?;
+    super::keyed::aggregate_state::observe(metadata, current, storage, published, &request.context)
+}
+
+fn original_document_observation<'a>(
     storage: &super::create::IcebergDocumentStorage,
     request: &KeyedDocumentDefinitionRequest,
-    table: &novarocks_connector_api::connector::ConnectorTableMetadata,
-) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
+    table: &'a novarocks_connector_api::connector::ConnectorTableMetadata,
+) -> Result<&'a crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts, KeyedDocumentReadError>{
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
     request.validate()?;
-    if request.owner.instance_id != storage.descriptor().instance_id
+    if request.owner.catalog_name != storage.descriptor().catalog_name
         || request.owner.incarnation != storage.incarnation()
         || request.target != table.identity
-        || table.table.owner() != &request.owner.instance_id
+        || table.table.owner() != &request.owner.catalog_name
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -802,6 +833,15 @@ fn project_keyed_original(
         &request.target.namespace,
         &request.target.table,
     )?;
+    Ok(observed)
+}
+
+fn project_keyed_original(
+    storage: &super::create::IcebergDocumentStorage,
+    request: &KeyedDocumentDefinitionRequest,
+    table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+) -> Result<novarocks_connector_api::connector::KeyedDocumentView, KeyedDocumentReadError> {
+    let observed = original_document_observation(storage, request, table)?;
     let metadata = observed.access.metadata();
     let (view, _) = super::keyed::view::project_observed_view(
         metadata,
@@ -825,7 +865,7 @@ fn original_layout_observation<'a>(
 ) -> Result<&'a crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts, ConnectorError>{
     use crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts;
 
-    if admission.owner().instance_id != storage.descriptor().instance_id
+    if admission.owner().catalog_name != storage.descriptor().catalog_name
         || admission.owner().incarnation != storage.incarnation()
         || admission.target() != &table.identity
     {
@@ -861,18 +901,17 @@ fn decode_keyed_slot_evidence(
     let invalid = |message| ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
     if evidence.descriptor() != storage.descriptor()
         || evidence.incarnation() != storage.incarnation()
-        || request.owner.instance_id != storage.descriptor().instance_id
+        || request.owner.catalog_name != storage.descriptor().catalog_name
         || request.owner.incarnation != storage.incarnation()
         || evidence.schema_version() != crate::reconcile_payload::ICEBERG_MUTATION_EVIDENCE_VERSION
         || evidence.operation_kind() != "keyed-documents"
     {
         return Err(invalid(
-            "slot evidence belongs to a different provider or operation kind",
+            "slot evidence belongs to a different connector or operation kind",
         ));
     }
-    let payload =
-        crate::reconcile_payload::decode_mutation_evidence(evidence.provider_payload())
-            .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
+    let payload = crate::reconcile_payload::decode_mutation_evidence(evidence.connector_payload())
+        .map_err(|message| ConnectorError::new(ConnectorErrorKind::CorruptData, message))?;
     use crate::reconcile_payload::IcebergMutationEvidenceTarget;
     let (
         namespace,
@@ -993,30 +1032,12 @@ fn load_keyed_table(
     request: &novarocks_connector_api::connector::KeyedDocumentObservationRequest,
     mode: crate::catalog::SnapshotLoading,
 ) -> Result<crate::iceberg::table::Table, ConnectorError> {
-    request.validate()?;
-    if request.owner.instance_id != storage.descriptor().instance_id
-        || request.owner.incarnation != storage.incarnation()
-    {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::InvalidRequest,
-            "keyed observation belongs to a different provider generation",
-        ));
-    }
-    super::context::check_context(&request.context)?;
-    // Both scopes are fresh observations. A cached All load cannot adjudicate
-    // an unknown commit, and a partial load must never enter that cache.
-    let table = storage
+    storage
         .runtime()
-        .observe_table_classified_for_request_with_snapshots(
-            &request.target.namespace,
-            &request.target.table,
-            &request.context,
-            mode,
-        )
-        .map_err(|(kind, message)| ConnectorError::new(kind, message))?
-        .into_table();
-    validate_expected_object(&request.object_id, table.metadata())?;
-    Ok(table)
+        .resources()
+        .catalog_runtime()
+        .block_on(load_keyed_table_async(storage, request, mode))
+        .map_err(|message| ConnectorError::new(ConnectorErrorKind::Unavailable, message))?
 }
 
 async fn load_keyed_table_async(
@@ -1025,12 +1046,12 @@ async fn load_keyed_table_async(
     mode: crate::catalog::SnapshotLoading,
 ) -> Result<crate::iceberg::table::Table, ConnectorError> {
     request.validate()?;
-    if request.owner.instance_id != storage.descriptor().instance_id
+    if request.owner.catalog_name != storage.descriptor().catalog_name
         || request.owner.incarnation != storage.incarnation()
     {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
-            "keyed observation belongs to a different provider generation",
+            "keyed observation belongs to a different connector generation",
         ));
     }
     super::context::check_context(&request.context)?;
@@ -1038,7 +1059,7 @@ async fn load_keyed_table_async(
     // an unknown commit, and a partial load must never enter that cache.
     let table = storage
         .runtime()
-        .observe_table_original_for_request_with_snapshots_async(
+        .observe_discovery_table_with_snapshots(
             &request.target.namespace,
             &request.target.table,
             &request.context,
@@ -1103,6 +1124,158 @@ mod tests {
             let original = ConnectorError::new(kind, "table load reports another failure");
             assert_eq!(aggregate_state_load_error(original.clone()), original);
         }
+    }
+
+    #[test]
+    fn state_projection_keeps_the_original_t7_observation_after_t6_expires() {
+        use crate::iceberg::TableUpdate;
+        use crate::iceberg::spec::{
+            FormatVersion, Operation, PartitionSpec, Schema, Snapshot, SnapshotReference,
+            SnapshotRetention, SortOrder, Summary, TableMetadata, TableMetadataBuilder,
+        };
+        use novarocks_connector_api::connector::{
+            ConnectorAggregateStateHistory, ConnectorRequestContext,
+            aggregate_state_create_documents,
+        };
+        use novarocks_connector_types::{
+            CatalogHandle, CatalogVersion, ConnectorTableIdentity, LocalConnectorBinding,
+        };
+
+        fn apply(metadata: TableMetadata, updates: Vec<TableUpdate>) -> TableMetadata {
+            let mut builder = metadata.into_builder(None);
+            for update in updates {
+                builder = update.apply(builder).unwrap();
+            }
+            builder.build().unwrap().metadata
+        }
+
+        fn rewrite(metadata: TableMetadata, id: i64, operation: Operation) -> TableMetadata {
+            let snapshot = Snapshot::builder()
+                .with_snapshot_id(id)
+                .with_parent_snapshot_id(metadata.current_snapshot_id())
+                .with_sequence_number(metadata.next_sequence_number())
+                .with_timestamp_ms(metadata.last_updated_ms() + 1)
+                .with_manifest_list(format!("memory://warehouse/snap-{id}.avro"))
+                .with_schema_id(metadata.current_schema_id())
+                .with_row_range(metadata.next_row_id(), 0)
+                .with_summary(Summary {
+                    operation,
+                    additional_properties: Default::default(),
+                })
+                .build();
+            apply(
+                metadata,
+                vec![
+                    TableUpdate::AddSnapshot { snapshot },
+                    TableUpdate::SetSnapshotRef {
+                        ref_name: "main".into(),
+                        reference: SnapshotReference::new(
+                            id,
+                            SnapshotRetention::Branch {
+                                min_snapshots_to_keep: None,
+                                max_snapshot_age_ms: None,
+                                max_ref_age_ms: None,
+                            },
+                        ),
+                    },
+                ],
+            )
+        }
+
+        let storage = ConnectorTableObjectId::try_new(Bytes::from_static(
+            b"00000000-0000-0000-0000-000000000003",
+        ))
+        .unwrap();
+        let properties = crate::document_storage::keyed::write::create_properties(
+            &aggregate_state_create_documents(&storage).unwrap(),
+        )
+        .unwrap();
+        let original = TableMetadataBuilder::new(
+            Schema::builder().build().unwrap(),
+            PartitionSpec::unpartition_spec(),
+            SortOrder::unsorted_order(),
+            "memory://warehouse/state".into(),
+            FormatVersion::V3,
+            properties,
+        )
+        .unwrap()
+        .build()
+        .unwrap()
+        .metadata;
+        let six = rewrite(original, 6, Operation::Replace);
+        let seven = rewrite(six, 7, Operation::Replace);
+        let expired = apply(
+            seven.clone(),
+            vec![TableUpdate::RemoveSnapshots {
+                snapshot_ids: vec![6],
+            }],
+        );
+        let binding = LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            "test",
+            [1; 16],
+            "test",
+        )
+        .unwrap();
+        let mut request = KeyedDocumentObservationRequest {
+            owner: binding.binding_key().clone(),
+            catalog_handle: CatalogHandle::new(
+                binding.binding_key().catalog_name.clone(),
+                CatalogVersion::from_bytes([2; 32]),
+            ),
+            target: ConnectorTableIdentity {
+                catalog_name: binding.binding_key().catalog_name.clone(),
+                namespace: "ns".into(),
+                table: "__novarocks_mv_state_test".into(),
+            },
+            object_id: table_object_id(&seven).unwrap(),
+            context: ConnectorRequestContext::try_new(
+                std::time::Instant::now() + std::time::Duration::from_secs(60),
+                novarocks_resource_api::stop::StopSource::default().view(),
+                novarocks_connector_types::testkit::statement_operation_identity(),
+            )
+            .unwrap(),
+        };
+        let before = project_aggregate_original(
+            &seven,
+            Some("memory://before"),
+            &request,
+            &storage,
+            Some(6),
+        )
+        .unwrap();
+        assert_eq!(before.current.current_snapshot, Some(7));
+        assert_eq!(
+            metadata_location(&before.current.metadata_version).unwrap(),
+            "memory://before"
+        );
+        assert_eq!(before.history, ConnectorAggregateStateHistory::Unchanged);
+        assert!(expired.snapshot_by_id(6).is_none());
+        let after = project_aggregate_original(
+            &expired,
+            Some("memory://after"),
+            &request,
+            &storage,
+            Some(5),
+        )
+        .unwrap();
+        assert_eq!(after.history, ConnectorAggregateStateHistory::Incomplete);
+        assert_ne!(
+            after.current.metadata_version,
+            before.current.metadata_version
+        );
+        let damaged = rewrite(expired, 8, Operation::Append);
+        assert!(
+            matches!(project_aggregate_original(&damaged, Some("memory://damaged"), &request, &storage, Some(7)),
+                Err(KeyedDocumentReadError::Invalid(error)) if error.kind() == ConnectorErrorKind::CorruptData
+            )
+        );
+        request.object_id = storage.clone();
+        assert!(
+            matches!(project_aggregate_original(&seven, Some("memory://before"), &request, &storage, Some(6)),
+                Err(KeyedDocumentReadError::Invalid(error)) if error.table_object_binding_failure() == Some(ConnectorTableObjectBindingFailure::Replaced)
+            )
+        );
     }
 
     #[test]

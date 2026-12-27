@@ -26,7 +26,7 @@ CREATE TABLE ${case_db}.dictionary_seed (id INT NOT NULL, label VARCHAR) WITH (f
 INSERT INTO ${case_db}.dictionary_seed VALUES
     ROW(7,'Brighton Marina'),ROW(19,'Brighton Marina'),ROW(27,'Björk Harbour'),ROW(35,NULL);
 
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- query 2
 -- @statement_stats=nodes>=1,processedRows>0
@@ -38,7 +38,7 @@ ORDER BY l.id;
 
 -- query 3
 -- @skip_result_check=true
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 1073741824;
+RESET SESSION join_distribution_type;
 
 -- query 4
 -- @statement_stats=nodes>=1,processedRows>0

@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::programs::programs_with_catalogue_and_nullable_source;
 use arrow::array::{ArrayRef, Float32Array, Float64Array, Int64Array};
 use arrow::datatypes::Field;
 use arrow::record_batch::RecordBatch;
@@ -27,8 +28,7 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_scalar_types::ControlShape;
-use novarocks_sql_testkit::sql_source_with_single_field;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_nullable_source;
+use novarocks_sql_testkit::sql_source_with_single_field_in;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -62,8 +62,11 @@ fn evaluate_case_with_errors(
     ieee_float_equality: bool,
     arms: u32,
 ) -> (Vec<Option<i64>>, Vec<novarocks_functions::RowDataError>) {
-    let source =
-        sql_source_with_single_field(sql, Field::new("k", input.data_type().clone(), true));
+    let source = sql_source_with_single_field_in(
+        crate::fixtures::product_functions(),
+        sql,
+        Field::new("k", input.data_type().clone(), true),
+    );
     let programs =
         programs_with_catalogue_and_nullable_source(&source, &installed_builtin_owner_catalogue());
     let mut site = None;

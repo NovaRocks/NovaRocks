@@ -21,11 +21,9 @@ mod cuts;
 mod error;
 mod expr;
 mod graph;
-mod guarantee;
 mod index;
 mod io_cuts;
 mod limit;
-mod limits;
 mod node;
 mod node_units;
 mod package;
@@ -36,14 +34,12 @@ mod summary;
 #[cfg(test)]
 mod tests;
 
-pub(crate) use aggregate::*;
 pub use cuts::*;
 pub use error::*;
 pub(crate) use expr::*;
 pub(crate) use graph::*;
 pub(crate) use index::*;
 pub use io_cuts::*;
-pub use limits::*;
 pub(crate) use node::*;
 use node_units::validate_node_unit_in;
 pub(crate) use package::*;
@@ -59,38 +55,30 @@ pub(crate) use summary::*;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::resource::{
-    MAX_ANNOTATION_BYTES, MAX_ANNOTATION_KEY_BYTES, MAX_ANNOTATION_VALUE_BYTES, MAX_ANNOTATIONS,
-    MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS, validate_fragment_cut_resources,
-    validate_fragment_resources, validate_plan_resources,
-};
+use crate::resource::{validate_cut_types, validate_fragment_types, validate_plan_types};
 use crate::{
     AnnotationSubject, Fragment, FragmentCuts, FragmentId, NodeId, NodeKind, PhysicalPlan, ValueId,
 };
 
 // Guard rails, not operational bounds: these fence off values no
 // legitimate plan produces. Counting them as structural protection would
-// overstate what is actually bounded. Real bounds live in `PlanLimits`.
-pub const MAX_RUNTIME_FILTER_ARTIFACT_BYTES: u64 = 1 << 30;
-pub const MAX_RUNTIME_FILTER_DEADLINE_MS: u64 = 86_400_000;
-pub const MAX_RUNTIME_FILTER_RETRIES: u32 = 100;
-pub const MAX_PROVIDER_PRIVATE_PAYLOAD_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_METADATA_COVERAGE_EVIDENCE_BYTES: usize = 1024 * 1024;
+// overstate what is actually bounded.
 pub const MAX_ARTIFACT_REFERENCE_BYTES: u32 = 16 * 1024 * 1024;
-pub const MAX_UNPIVOT_LITERAL_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_UNPIVOT_OUTPUT_ROWS: u64 = 1 << 30;
-pub const MAX_UNPIVOT_OUTPUT_BYTES: u64 = 1 << 30;
 pub const MAX_PARTITION_COUNT: u32 = 1 << 20;
 pub const MAX_PIPELINE_DOP: u32 = 1 << 20;
 
 pub fn validate_fragment(fragment: &Fragment, cuts: &FragmentCuts) -> Result<(), ValidationErrors> {
     let mut errors = ValidationContext::new();
     validate_fragment_into(fragment, &mut errors);
-    validate_fragment_cut_resources(fragment, cuts, &mut errors);
+    validate_cut_types(fragment, cuts, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors));
     }
-    validate_fragment_cuts_into(fragment, cuts, &mut errors);
+    let mut work = plain_validation_work();
+    validate_fragment_cuts_into(fragment, cuts, &mut errors, &mut work)
+        .expect("plain validation control cannot refuse");
+    work.finish()
+        .expect("plain validation control cannot refuse");
     validate_fragment_partition_identities(fragment, cuts, &mut errors);
     if errors.is_empty() {
         Ok(())
@@ -115,9 +103,8 @@ pub(crate) fn validate_fragment_definition(fragment: &Fragment) -> Result<(), Va
 /// that resource walk after the array has been installed.
 pub(crate) fn validate_fragment_construction_after_admission(
     fragment: &Fragment,
-    limits: PlanLimits,
 ) -> Result<(), ValidationErrors> {
-    let mut errors = ValidationContext::for_construction(limits);
+    let mut errors = ValidationContext::for_construction();
     validate_fragment_structure_into(fragment, &mut errors);
     validate_fragment_partition_identities(fragment, &FragmentCuts::default(), &mut errors);
     if errors.is_empty() {
@@ -131,14 +118,13 @@ pub(crate) fn validate_fragment_construction_after_admission(
 /// counter and meter. Other expression/type/diagnostic owners remain separate.
 pub(crate) fn validate_fragment_construction_after_admission_in(
     fragment: &Fragment,
-    limits: PlanLimits,
     resources: &mut novarocks_scalar_types::ControlResourceCounter,
     admit: &mut dyn FnMut(
         &novarocks_scalar_types::ControlOwnedResourceFacts,
     ) -> Result<(), novarocks_scalar_types::CompileControlError>,
     work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
 ) -> Result<(), FragmentPropertyError> {
-    let mut errors = ValidationContext::for_construction(limits);
+    let mut errors = ValidationContext::for_construction();
     validate_fragment_structure_into_in(fragment, &mut errors, resources, admit, work)?;
     validate_fragment_partition_identities(fragment, &FragmentCuts::default(), &mut errors);
     if errors.is_empty() {
@@ -151,37 +137,22 @@ pub(crate) fn validate_fragment_construction_after_admission_in(
 }
 
 pub fn validate_plan(plan: &PhysicalPlan) -> Result<(), ValidationErrors> {
-    validate_plan_with_limits(plan, PlanLimits::FROZEN)
+    let mut work = plain_validation_work();
+    match validate_plan_in(plan, &mut work) {
+        Ok(()) => work
+            .finish()
+            .map_err(|_| unreachable!("plain validation control cannot refuse")),
+        Err(crate::PlanConstructionError::Structure(errors)) => Err(errors),
+        Err(_) => unreachable!("plain structural validation has no bindings or caller control"),
+    }
 }
 
-/// Validates against caller-supplied bounds.
-///
-/// A refused plan is a user-visible refusal, so the bounds that produce one
-/// are a deployment decision rather than a property of this build.
-pub fn validate_plan_with_limits(
-    plan: &PhysicalPlan,
-    limits: PlanLimits,
-) -> Result<(), ValidationErrors> {
-    validate_plan_with_limits_core(plan, limits, &mut PlainPlanWaitValidation)
-}
-
-/// Only the shared wait stage is cooperative inside the legacy structural
-/// traversal. The original caller retains its control and work scope.
-pub(crate) fn validate_plan_with_limits_in(
-    plan: &PhysicalPlan,
-    limits: PlanLimits,
-    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
-) -> Result<(), crate::PlanConstructionError> {
-    validate_plan_with_limits_core(plan, limits, &mut CallerPlanWaitValidation { work })
-}
-
-trait PlanWaitValidation {
-    type Error: From<ValidationErrors>;
-    fn validate(
-        &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
-    ) -> Result<(), Self::Error>;
+pub(crate) fn plain_validation_work() -> novarocks_scalar_types::CompileCheckpoints<'static> {
+    novarocks_scalar_types::CompileCheckpoints::try_new(
+        &PlainValidationControl,
+        novarocks_scalar_types::CompilePhase::Validate,
+    )
+    .expect("plain validation control cannot refuse")
 }
 
 // The public plain validator has no caller control. This closed adapter is
@@ -196,72 +167,36 @@ impl novarocks_scalar_types::PureCompileControl for PlainValidationControl {
         Ok(())
     }
 }
-struct PlainPlanWaitValidation;
-impl PlanWaitValidation for PlainPlanWaitValidation {
-    type Error = ValidationErrors;
-    fn validate(
-        &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
-    ) -> Result<(), Self::Error> {
-        let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
-            &PlainValidationControl,
-            novarocks_scalar_types::CompilePhase::Validate,
-        )
-        .expect("plain validation control cannot refuse");
-        validate_runtime_filter_wait_graph_in(plan, errors, &mut work)
-            .expect("plain validation control cannot refuse");
-        work.finish()
-            .expect("plain validation control cannot refuse");
-        Ok(())
-    }
-}
-
-struct CallerPlanWaitValidation<'work, 'control> {
-    work: &'work mut novarocks_scalar_types::CompileCheckpoints<'control>,
-}
-impl PlanWaitValidation for CallerPlanWaitValidation<'_, '_> {
-    type Error = crate::PlanConstructionError;
-    fn validate(
-        &mut self,
-        plan: &PhysicalPlan,
-        errors: &mut ValidationContext,
-    ) -> Result<(), Self::Error> {
-        validate_runtime_filter_wait_graph_in(plan, errors, self.work)
-            .map_err(crate::ConstantReferenceError::from)?;
-        Ok(())
-    }
-}
-
-fn validate_plan_with_limits_core<V: PlanWaitValidation>(
+pub(crate) fn validate_plan_in(
     plan: &PhysicalPlan,
-    limits: PlanLimits,
-    waits: &mut V,
-) -> Result<(), V::Error> {
-    let mut errors = ValidationContext::with_limits(limits);
-    validate_plan_resources(plan, &mut errors);
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), crate::PlanConstructionError> {
+    validate_plan_structure_in(plan, CallValidation::Plain, work)
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum CallValidation {
+    Plain,
+    /// Publication has already checked calls with the caller's control.
+    AlreadyObserved,
+}
+
+pub(crate) fn validate_plan_structure_in(
+    plan: &PhysicalPlan,
+    calls: CallValidation,
+    work: &mut novarocks_scalar_types::CompileCheckpoints<'_>,
+) -> Result<(), crate::PlanConstructionError> {
+    let mut errors = ValidationContext::new();
+    validate_plan_types(plan, &mut errors);
     if !errors.is_empty() {
         return Err(ValidationErrors::from_collector(errors).into());
     }
-    bounded_count(
-        &mut errors,
-        "fragments",
-        plan.fragments().len(),
-        limits.plan_fragments,
-    );
-    bounded_count(&mut errors, "edges", plan.edges().len(), limits.plan_edges);
-    bounded_count(
-        &mut errors,
-        "runtime_filters",
-        plan.runtime_filters().len(),
-        limits.plan_runtime_filters,
-    );
     if plan.fragments().is_empty() {
         errors.push(ValidationError::new("fragments", "plan has no fragments"));
     }
 
     for fragment in plan.fragments().values() {
-        validate_fragment_into(fragment, &mut errors);
+        validate_fragment_structure_and_calls(fragment, &mut errors, calls);
         for reference in fragment.calls().parameter_references().chain(
             fragment
                 .nodes()
@@ -303,6 +238,13 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
         }};
     }
     run_validation_stage!(validate_fragment_graph(plan, &mut errors));
+    if !errors.is_empty() {
+        return Err(ValidationErrors::from_collector(errors).into());
+    }
+    run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
+    if !errors.is_empty() {
+        return Err(ValidationErrors::from_collector(errors).into());
+    }
     run_validation_stage!(validate_sinks(plan, &mut errors));
     run_validation_stage!(validate_writer_flows(plan, &mut errors));
     for fragment in plan.fragments().values() {
@@ -325,60 +267,42 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
         ));
     }
     run_validation_stage!(validate_result(plan, &mut errors));
-    run_validation_stage!(validate_runtime_filters(plan, &mut errors));
     if errors.is_empty() {
-        run_validation_stage!(waits.validate(plan, &mut errors)?);
+        validate_runtime_filters(plan, &mut errors, work)
+            .map_err(crate::ConstantReferenceError::from)?;
+    }
+    if errors.is_empty() {
+        validate_runtime_filter_wait_graph_in(plan, &mut errors, work)
+            .map_err(crate::ConstantReferenceError::from)?;
     }
     run_validation_stage!(validate_annotations(plan, &mut errors));
-    run_validation_stage!(validate_cross_fragment_value_origins(plan, &mut errors));
-    run_validation_stage!(validate_json_join_key_lineage(plan, &mut errors));
-    run_validation_stage!(validate_provider_read_occurrences(plan, &mut errors));
+    run_validation_stage!(validate_connector_read_occurrences(plan, &mut errors));
     run_validation_stage!(validate_partition_identities(plan, &mut errors));
-    run_validation_stage!(validate_aggregate_sequences(plan, &mut errors));
-    run_validation_stage!(validate_topn_reductions(plan, &mut errors));
 
     if errors.is_empty() {
-        let Some(derivation) = FragmentCutDerivation::new(plan, errors.limits()) else {
-            errors.push(ValidationError::new(
-                "fragments.cuts",
-                "cannot index the complete fragment cut graph",
-            ));
-            return Err(ValidationErrors::from_collector(errors).into());
+        let derivation = match FragmentCutDerivation::try_new_observed(plan, work) {
+            Ok(index) => index,
+            Err(FragmentCutDerivationError::Control(cause)) => {
+                return Err(crate::ConstantReferenceError::from(cause).into());
+            }
+            Err(FragmentCutDerivationError::Binding(cause)) => {
+                errors.push(ValidationError::new("fragments.cuts", cause.to_string()));
+                return Err(ValidationErrors::from_collector(errors).into());
+            }
         };
-        run_validation_stage!(limit::validate_limit_pairs(plan, &derivation, &mut errors));
-        let mut total_cut_items = 0usize;
-        let mut total_cut_bytes = 0usize;
         for fragment in plan.fragments().values() {
-            let Some(usage) =
-                preflight_fragment_cut_resources(plan, fragment.id(), &derivation, &mut errors)
+            let Some(cuts) = derivation
+                .export(fragment.id(), work)
+                .map_err(crate::ConstantReferenceError::from)?
             else {
-                errors.push(ValidationError::new(
-                    format!("fragments[{}].cuts", fragment.id().get()),
-                    "cannot preflight the complete fragment cuts",
-                ));
-                return Err(ValidationErrors::from_collector(errors).into());
-            };
-            total_cut_items = total_cut_items.saturating_add(usage.items);
-            total_cut_bytes = total_cut_bytes.saturating_add(usage.bytes);
-            if total_cut_items > MAX_PLAN_DERIVED_CUT_ITEMS
-                || total_cut_bytes > MAX_PLAN_DERIVED_CUT_BYTES
-            {
-                errors.push(ValidationError::resource_limit(
-                    "fragments.cuts.resources",
-                    "aggregate derived fragment cuts exceed the plan publication budget",
-                ));
-            }
-            if !errors.is_empty() {
-                return Err(ValidationErrors::from_collector(errors).into());
-            }
-            let Some(cuts) = derivation.derive_preflighted(plan, fragment.id()) else {
                 errors.push(ValidationError::new(
                     format!("fragments[{}].cuts", fragment.id().get()),
                     "cannot derive complete fragment cuts",
                 ));
                 return Err(ValidationErrors::from_collector(errors).into());
             };
-            validate_fragment_cuts_into(fragment, &cuts, &mut errors);
+            validate_fragment_cuts_into(fragment, &cuts, &mut errors, work)
+                .map_err(crate::ConstantReferenceError::from)?;
             validate_fragment_partition_identities(fragment, &cuts, &mut errors);
             if !errors.is_empty() {
                 return Err(ValidationErrors::from_collector(errors).into());
@@ -393,7 +317,7 @@ fn validate_plan_with_limits_core<V: PlanWaitValidation>(
     }
 }
 
-pub(crate) fn validate_provider_read_occurrences(
+pub(crate) fn validate_connector_read_occurrences(
     plan: &PhysicalPlan,
     errors: &mut ValidationContext,
 ) {
@@ -413,7 +337,7 @@ pub(crate) fn validate_provider_read_occurrences(
                         node.id.get()
                     ),
                     format!(
-                        "provider read occurrence {} is already owned by fragment {} node {}",
+                        "connector read occurrence {} is already owned by fragment {} node {}",
                         occurrence.get(),
                         first_fragment.get(),
                         first_node.get()
@@ -424,14 +348,23 @@ pub(crate) fn validate_provider_read_occurrences(
     }
 }
 
-pub(crate) fn validate_fragment_into(fragment: &Fragment, errors: &mut ValidationContext) {
+fn validate_fragment_into(fragment: &Fragment, errors: &mut ValidationContext) {
     let previous_errors = errors.len();
-    validate_fragment_resources(fragment, errors);
+    validate_fragment_types(fragment, errors);
     if errors.len() != previous_errors {
         return;
     }
+    validate_fragment_structure_and_calls(fragment, errors, CallValidation::Plain);
+}
+// Whole plans check all declarations before inspecting structure. The
+// standalone entry point checks this fragment's declarations above.
+fn validate_fragment_structure_and_calls(
+    fragment: &Fragment,
+    errors: &mut ValidationContext,
+    calls: CallValidation,
+) {
     validate_fragment_structure_into(fragment, errors);
-    if errors.checks_output_and_effect_proofs()
+    if matches!(calls, CallValidation::Plain)
         && let Err(error) = fragment
             .calls()
             .validate_fragment(fragment, &PlainValidationControl)
@@ -572,29 +505,6 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
     scratch: &mut S,
 ) -> Result<(), S::Error> {
     let prefix = format!("fragments[{}]", fragment.id().get());
-    bounded_count(
-        errors,
-        &format!("{prefix}.nodes"),
-        fragment.nodes().len(),
-        errors.limits().fragment_nodes,
-    );
-    bounded_count(
-        errors,
-        &format!("{prefix}.values"),
-        fragment.values().len(),
-        errors.limits().fragment_values,
-    );
-    bounded_count(
-        errors,
-        &format!("{prefix}.expressions"),
-        fragment
-            .nodes()
-            .values()
-            .filter_map(|n| n.expressions.as_ref())
-            .map(|u| u.definitions().len())
-            .sum(),
-        errors.limits().fragment_expressions,
-    );
     if !fragment.nodes().contains_key(&fragment.root()) {
         errors.push(ValidationError::new(
             format!("{prefix}.root"),
@@ -705,9 +615,8 @@ fn validate_fragment_structure_into_core<S: FragmentStructureScratch>(
 }
 
 pub(crate) fn validate_annotations(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    validate_annotation_table(
-        plan.annotations(),
-        |subject| match subject {
+    for (index, annotation) in plan.annotations().iter().enumerate() {
+        let valid = match annotation.subject {
             AnnotationSubject::Plan => true,
             AnnotationSubject::Fragment(fragment) => plan.fragments().contains_key(&fragment),
             AnnotationSubject::Node(fragment, node) => plan
@@ -718,32 +627,7 @@ pub(crate) fn validate_annotations(plan: &PhysicalPlan, errors: &mut ValidationC
                 .fragments()
                 .get(&fragment)
                 .is_some_and(|fragment| fragment.values().contains_key(&value)),
-        },
-        errors,
-    );
-}
-
-pub(crate) fn validate_annotation_table(
-    annotations: &[crate::PlanAnnotation],
-    valid_subject: impl Fn(AnnotationSubject) -> bool,
-    errors: &mut ValidationContext,
-) {
-    bounded_count(errors, "annotations", annotations.len(), MAX_ANNOTATIONS);
-    let total_bytes = annotations.iter().fold(0_usize, |total, annotation| {
-        total
-            .saturating_add(annotation.key.len())
-            .saturating_add(annotation.value.len())
-    });
-    if total_bytes > MAX_ANNOTATION_BYTES {
-        errors.push(ValidationError::resource_limit(
-            "annotations",
-            format!("contains {total_bytes} bytes, exceeding {MAX_ANNOTATION_BYTES}"),
-        ));
-    }
-    for (index, annotation) in annotations.iter().enumerate() {
-        let valid = valid_subject(annotation.subject);
-        // Four different faults read alike once they are one message, and an
-        // annotation names a subject the reader has to go and find.
+        };
         let fault = if !valid {
             Some(format!(
                 "names a subject this plan does not have: {:?}",
@@ -751,16 +635,6 @@ pub(crate) fn validate_annotation_table(
             ))
         } else if annotation.key.is_empty() {
             Some("has an empty key".to_string())
-        } else if annotation.key.len() > MAX_ANNOTATION_KEY_BYTES {
-            Some(format!(
-                "key is {} bytes, exceeding {MAX_ANNOTATION_KEY_BYTES}",
-                annotation.key.len()
-            ))
-        } else if annotation.value.len() > MAX_ANNOTATION_VALUE_BYTES {
-            Some(format!(
-                "value is {} bytes, exceeding {MAX_ANNOTATION_VALUE_BYTES}",
-                annotation.value.len()
-            ))
         } else {
             None
         };
@@ -868,12 +742,3 @@ fn value_binding_is_primitive(
             _ => false,
         }
 }
-
-fn value_has_plain_string_map_semantics(value: &crate::ValueType) -> bool {
-    use novarocks_scalar_types::ValueKind;
-    matches!(value.value_type().kind(),ValueKind::Map{key,value}
-        if matches!(key.kind(),ValueKind::String) && matches!(value.kind(),ValueKind::String))
-}
-
-#[cfg(test)]
-mod mark_join_tests;

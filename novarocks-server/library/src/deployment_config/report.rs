@@ -68,9 +68,10 @@ pub enum DiagnosticKind {
     UnsupportedLegacyConversion,
     Unsupported(Impact),
     InvalidValue,
+    InvalidTemplateCandidate(usize),
     MissingValue,
     UnsupportedPlugin(Impact),
-    ProviderConfiguration,
+    ConnectorConfiguration,
     UnfulfilledProtection,
     MissingDefaultProtection,
 }
@@ -108,6 +109,32 @@ impl From<ResolveError> for DiagnosticKind {
     }
 }
 
+/// The place and reason of an error inside the file or expression that a
+/// property selects.
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct ContentOrigin {
+    /// Absent when the path comes from a sensitive reference, or when the
+    /// property already identifies the file.
+    pub file: Option<PathBuf>,
+    /// A field such as `rules[1].pattern`.
+    pub path: Option<String>,
+    pub line: Option<usize>,
+    pub column: Option<usize>,
+    pub reason: String,
+}
+
+impl ContentOrigin {
+    /// Describe the place without the reason. Empty when no place is known.
+    pub(crate) fn location(&self) -> String {
+        let mut parts = Vec::new();
+        parts.extend(self.path.clone());
+        parts.extend(self.line.map(|line| format!("line {line}")));
+        parts.extend(self.column.map(|column| format!("column {column}")));
+        parts.extend(self.file.as_ref().map(|file| format!("in {file:?}")));
+        parts.join(" ")
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Diagnostic {
     pub node: String,
@@ -117,6 +144,7 @@ pub struct Diagnostic {
     pub kind: DiagnosticKind,
     /// Frozen declaration or loader evidence. User-supplied value text is never used here.
     pub basis: Option<&'static str>,
+    pub content: Option<ContentOrigin>,
 }
 
 impl fmt::Display for Diagnostic {
@@ -135,12 +163,19 @@ impl fmt::Display for Diagnostic {
         if let Some(line) = self.source.line {
             write!(formatter, ", line {line}")?;
         }
-        write!(formatter, ": {:?}", self.kind)?;
+        match self.kind {
+            DiagnosticKind::InvalidTemplateCandidate(index) => {
+                write!(formatter, ": invalid template candidate {index}")?
+            }
+            _ => write!(formatter, ": {:?}", self.kind)?,
+        }
         if let Some(basis) = self.basis {
-            if self.kind == DiagnosticKind::DefunctKey && basis.starts_with("novarocks.") {
-                write!(formatter, " (Use {basis})")?;
-            } else {
-                write!(formatter, " ({basis})")?;
+            write!(formatter, " ({basis})")?;
+        }
+        if let Some(content) = &self.content {
+            match content.location().as_str() {
+                "" => write!(formatter, ": {}", content.reason)?,
+                location => write!(formatter, ": {location}: {}", content.reason)?,
             }
         }
         if self.defaulted_coordinator {
@@ -430,3 +465,6 @@ pub(super) fn property_report(
         launcher_override: None,
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -24,23 +24,17 @@ use std::time::{Duration, Instant};
 
 pub const EVIDENCE_TIMEOUT: &str = "novarocks.publication.evidence-timeout-ms";
 pub(crate) const FINALIZATION_TIMEOUT: &str = "novarocks.publication.finalization-timeout-ms";
-pub(crate) const RECLAMATION_TIMEOUT: &str = "novarocks.publication.reclamation-timeout-ms";
-pub(crate) const RECLAMATION_FRESHNESS: &str = "novarocks.publication.reclamation-freshness-ms";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CatalogEvidencePolicy {
     pub evidence: Duration,
     pub finalization: Duration,
-    pub reclamation: Duration,
-    pub freshness: Duration,
 }
 impl Default for CatalogEvidencePolicy {
     fn default() -> Self {
         Self {
             evidence: Duration::from_secs(300),
             finalization: Duration::from_secs(30),
-            reclamation: Duration::from_secs(300),
-            freshness: Duration::from_secs(60),
         }
     }
 }
@@ -53,8 +47,6 @@ impl CatalogEvidencePolicy {
             let slot = match key.as_str() {
                 EVIDENCE_TIMEOUT => &mut policy.evidence,
                 FINALIZATION_TIMEOUT => &mut policy.finalization,
-                RECLAMATION_TIMEOUT => &mut policy.reclamation,
-                RECLAMATION_FRESHNESS => &mut policy.freshness,
                 _ => continue,
             };
             *slot = parse_publication_budget(key, value)?;
@@ -80,9 +72,6 @@ impl CatalogEvidencePolicy {
     pub(crate) fn begin_finalization(&self) -> Result<EvidenceContext, ConnectorError> {
         EvidenceContext::new(self.finalization, EvidencePhase::Finalization)
     }
-    pub(crate) fn begin_reclamation(&self) -> Result<EvidenceContext, ConnectorError> {
-        EvidenceContext::new(self.reclamation, EvidencePhase::Reclamation)
-    }
 }
 
 pub(crate) fn parse_publication_budget(key: &str, value: &str) -> Result<Duration, String> {
@@ -103,7 +92,6 @@ pub(crate) fn parse_publication_budget(key: &str, value: &str) -> Result<Duratio
 pub(super) enum EvidencePhase {
     Evidence,
     Finalization,
-    Reclamation,
 }
 
 /// No statement cancellation view is retained: this capability only observes
@@ -155,21 +143,23 @@ impl EvidenceContext {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     #[test]
     fn grants_are_independent_and_stop_only_prevents_starting_evidence() {
         let policy = CatalogEvidencePolicy::default();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let preparation = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             stop.view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let evidence = policy.begin_evidence(&preparation).unwrap();
         assert!(evidence.deadline() > preparation.deadline());
+        assert_eq!(
+            evidence.deadline().duration_since(evidence.started()),
+            Duration::from_secs(300)
+        );
         stop.request_stop();
         assert!(!evidence.expired());
         assert!(policy.begin_evidence(&preparation).is_err());
@@ -179,11 +169,6 @@ mod tests {
                 .deadline()
                 .duration_since(finalization.started()),
             Duration::from_secs(30)
-        );
-        let reclamation = policy.begin_reclamation().unwrap();
-        assert_eq!(
-            reclamation.deadline().duration_since(reclamation.started()),
-            Duration::from_secs(300)
         );
     }
     #[test]
@@ -321,41 +306,41 @@ mod tests {
     }
 }
 
-/// Bound once by the provider materializer before a generation is exposed.
+/// Bound once by the connector materializer before a generation is exposed.
 /// A caller's epoch is never authority to relabel an existing client/session.
 #[derive(Debug, Default)]
 pub(crate) struct PublicationGeneration(
-    std::sync::OnceLock<novarocks_connector_types::ProviderBindingEpoch>,
+    std::sync::OnceLock<novarocks_connector_types::LocalConnectorBindingEpoch>,
 );
 impl PublicationGeneration {
     pub(crate) fn bind(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let bound = self.0.get_or_init(|| generation);
         self.validate(*bound, generation)
     }
     fn validate(
         &self,
-        bound: novarocks_connector_types::ProviderBindingEpoch,
-        actual: novarocks_connector_types::ProviderBindingEpoch,
+        bound: novarocks_connector_types::LocalConnectorBindingEpoch,
+        actual: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         if bound != actual {
             return Err(novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                "Publication client belongs to another provider generation",
+                "Publication client belongs to another connector generation",
             ));
         }
         Ok(())
     }
     pub(crate) fn require(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), novarocks_connector_types::ConnectorError> {
         let bound = self.0.get().ok_or_else(|| {
             novarocks_connector_types::ConnectorError::new(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
-                "Publication client has no materialized provider generation",
+                "Publication client has no materialized connector generation",
             )
         })?;
         self.validate(*bound, generation)

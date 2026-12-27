@@ -42,29 +42,15 @@ fn limit(code: u16, dimension: ResourceDimension, maximum: usize) -> FailureFact
     })
 }
 
+// Retired local program reasons 22, 23, 27, 204, 241, 245, 246 and 310 stay reserved.
 impl FailureProjection for StaticSinkError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::InvalidDestinationNode => fact(FailureClass::Invariant, 20),
             Self::DuplicateOutputColumn => fact(FailureClass::Invariant, 21),
-            Self::TooManyColumns => limit(
-                22,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_COLUMNS,
-            ),
-            Self::TooManyExpressions => limit(
-                23,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_EXPRESSIONS,
-            ),
             Self::InvalidPartitionExpressions => fact(FailureClass::Invariant, 24),
             Self::InvalidExpression => fact(FailureClass::Invariant, 25),
             Self::EmptyBranches => fact(FailureClass::Invariant, 26),
-            Self::TooManyBranches => limit(
-                27,
-                ResourceDimension::Items,
-                crate::sink::MAX_STATIC_SINK_BRANCHES,
-            ),
             Self::SplitArityMismatch => fact(FailureClass::Invariant, 28),
             Self::InvalidRouter => fact(FailureClass::Invariant, 29),
             Self::InvalidSummaryLayout => fact(FailureClass::Invariant, 30),
@@ -87,87 +73,6 @@ impl OuterFailureProjection for StaticSinkError {}
 
 impl OuterFailureProjection for SinkCompileError {}
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::SlotId;
-    use crate::StaticStreamBranch;
-    use novarocks_execution_types::DataStreamPartitionType;
-
-    #[test]
-    fn actual_sink_shape_and_support_limit_keep_distinct_facts() {
-        let duplicate = StaticStreamBranch::try_new(
-            1,
-            DataStreamPartitionType::Unpartitioned,
-            vec![],
-            vec![SlotId::new(7), SlotId::new(7)],
-            crate::StaticStreamContract {
-                order: crate::ExchangeInputOrder::Unordered,
-                role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                routing: crate::StaticStreamRouting::Ordinary,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(duplicate, StaticSinkError::DuplicateOutputColumn);
-        assert_eq!(duplicate.failure_fact().class(), FailureClass::Invariant);
-        let oversized = StaticStreamBranch::try_new(
-            1,
-            DataStreamPartitionType::Unpartitioned,
-            vec![],
-            vec![SlotId::new(7); crate::sink::MAX_STATIC_SINK_COLUMNS + 1],
-            crate::StaticStreamContract {
-                order: crate::ExchangeInputOrder::Unordered,
-                role: crate::ProgramOutputRole::Relational,
-                delivery: novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
-                routing: crate::StaticStreamRouting::Ordinary,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(oversized, StaticSinkError::TooManyColumns);
-        let facts = oversized.failure_fact();
-        assert_eq!(facts.class(), FailureClass::Resource);
-        assert_eq!(facts.representation(), None);
-        let resource = facts.resource().unwrap();
-        assert_eq!(
-            resource.limit,
-            Some(crate::sink::MAX_STATIC_SINK_COLUMNS as u64)
-        );
-        assert_eq!(resource.requested, None);
-        assert_eq!(resource.committed, None);
-        assert_eq!(SinkCompileError::Sink(oversized).failure_fact(), facts);
-    }
-
-    #[test]
-    fn compile_wrappers_forward_original_control_without_a_static_reason() {
-        for source in [
-            novarocks_scalar_types::CompileControlError::Cancelled,
-            novarocks_scalar_types::CompileControlError::DeadlineExceeded,
-            novarocks_scalar_types::CompileControlError::ResourceExhausted,
-        ] {
-            assert_eq!(
-                SinkCompileError::Control(source.clone()).failure_fact(),
-                source.failure_fact()
-            );
-            struct Stop(novarocks_scalar_types::CompileControlError);
-            impl novarocks_scalar_types::PureCompileControl for Stop {
-                fn checkpoint(
-                    &self,
-                    _: novarocks_scalar_types::CompilePhase,
-                    _: u32,
-                ) -> Result<(), novarocks_scalar_types::CompileControlError> {
-                    Err(self.0.clone())
-                }
-            }
-            let error = crate::StaticSinkProgram::Result
-                .validate_for_compile(&[], &Stop(source.clone()))
-                .unwrap_err();
-            assert_eq!(error, SinkCompileError::Control(source.clone()));
-            assert_eq!(error.failure_fact(), source.failure_fact());
-        }
-    }
-}
-
 use crate::*;
 
 #[derive(Clone, Copy)]
@@ -175,7 +80,7 @@ use crate::*;
 enum ProgramReason {
     FilterEmptyOrderedKeys = 410,
     FilterKindContractMismatch = 411,
-    FilterReductionContractMismatch = 412,
+    // 412 is retired and stays unassigned.
     FilterBlockingOrderedConsumer = 413,
     AggregateMissing = 420,
     AggregateNonScalarResult = 421,
@@ -184,8 +89,6 @@ enum ProgramReason {
     LayoutDuplicateSlot = 201,
     LayoutUnknownSlot = 202,
     LayoutTooDeep = 203,
-    LayoutTooManyMetadataNodes = 204,
-    LayoutEncode = 205,
     LayoutMetadataOwnerConflict = 206,
     LayoutValueBindingMismatch = 207,
     LayoutTypedProjectionRequiresOwner = 208,
@@ -197,20 +100,15 @@ enum ProgramReason {
     StaticValuesColumnCoverage = 225,
     BindingRequirementsDuplicate = 230,
     LocalProgramEmpty = 240,
-    LocalProgramTooManyNodes = 241,
     LocalProgramInvalidRoot = 242,
     LocalProgramInvalidChild = 243,
     LocalProgramUnreachableNode = 244,
-    LocalProgramTooDeep = 245,
-    LocalProgramExpandedLimit = 246,
-    LocalProgramDuplicateNode = 247,
     LocalProgramInvalidExpression = 248,
     LocalProgramInvalidNodeShape = 249,
     LocalProgramLayoutMismatch = 250,
     LocalProgramInvalidRequirement = 251,
     LocalProgramInvalidSink = 252,
     LocalProgramUnsupportedKernelAbi = 253,
-    ProgramResolvedCallsTooManyItems = 280,
     ProgramResolvedCallsInvalidSite = 281,
     ProgramResolvedCallsDuplicateSite = 282,
     ProgramResolvedCallsMissingSite = 283,
@@ -225,13 +123,14 @@ enum ProgramReason {
     ProgramResolvedCallsTypeMismatch = 296,
     ProgramResolvedCallsInvalidType = 297,
     ProgramResolvedCallsDuplicateRelationCall = 298,
-    ProgramChannelTypeTooManyChannels = 310,
     ProgramChannelTypeDuplicateSite = 311,
     ProgramChannelTypeMissingSite = 312,
     ProgramChannelTypeInvalidSite = 313,
     ProgramChannelTypeWrongShape = 314,
     ProgramChannelTypeWrongKind = 315,
     ProgramChannelTypeTypeMismatch = 316,
+    ChannelPositionOverflow = 317,
+    ChannelCountOverflow = 318,
     ProvenanceEmpty = 340,
     ProvenanceDuplicateOperator = 341,
     ProvenanceInvalidLoweredNode = 342,
@@ -245,17 +144,15 @@ enum ProgramReason {
     ProvenanceMissingCostOwner = 350,
     ProvenanceIndirectCostOwner = 351,
     ProvenanceCostMetricMismatch = 352,
-    CompiledOriginsInvalidLocalIdentity = 360,
     CompiledOriginsSourceMismatch = 361,
-    ProviderLinkLegacyScan = 370,
-    ProviderLinkMissingWriterRecipe = 371,
-    ProviderLinkUnexpectedWriterRecipe = 372,
-    ProviderLinkColumnCount = 373,
-    ProviderLinkSchemaMetadata = 374,
-    ProviderLinkFieldMismatch = 375,
-    ProviderLinkMissingChannel = 376,
-    ProviderLinkTypeMismatch = 377,
-    ProviderLinkOrdinalOverflow = 378,
+    ConnectorLinkMissingWriterRecipe = 371,
+    ConnectorLinkUnexpectedWriterRecipe = 372,
+    ConnectorLinkColumnCount = 373,
+    ConnectorLinkSchemaMetadata = 374,
+    ConnectorLinkFieldMismatch = 375,
+    ConnectorLinkMissingChannel = 376,
+    ConnectorLinkTypeMismatch = 377,
+    ConnectorLinkOrdinalOverflow = 378,
     LocalProgramCompileMissingSink = 390,
     LocalProgramCompileExchangeInputMismatch = 391,
     LocalProgramCompileDuplicateExchangeReceiver = 392,
@@ -270,7 +167,6 @@ impl FailureProjection for LayoutError {
         match self {
             Self::ValueType(source) => source.failure_fact(),
             Self::Resource(source) => source.failure_fact(),
-            Self::Encoding(source) => source.failure_fact(),
             Self::ArityMismatch => fact(
                 FailureClass::Invariant,
                 ProgramReason::LayoutArityMismatch as u16,
@@ -288,12 +184,6 @@ impl FailureProjection for LayoutError {
                 ResourceDimension::Items,
                 crate::layout::MAX_SLOT_METADATA_DEPTH,
             ),
-            Self::TooManyMetadataNodes => limit(
-                ProgramReason::LayoutTooManyMetadataNodes as u16,
-                ResourceDimension::Items,
-                crate::layout::MAX_SLOT_METADATA_NODES,
-            ),
-            Self::Encode => fact(FailureClass::Invariant, ProgramReason::LayoutEncode as u16),
             Self::MetadataOwnerConflict => fact(
                 FailureClass::Invariant,
                 ProgramReason::LayoutMetadataOwnerConflict as u16,
@@ -362,11 +252,6 @@ impl FailureProjection for LocalProgramError {
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramEmpty as u16,
             ),
-            Self::TooManyNodes => limit(
-                ProgramReason::LocalProgramTooManyNodes as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_NODES,
-            ),
             Self::InvalidRoot => fact(
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramInvalidRoot as u16,
@@ -378,20 +263,6 @@ impl FailureProjection for LocalProgramError {
             Self::UnreachableNode => fact(
                 FailureClass::Invariant,
                 ProgramReason::LocalProgramUnreachableNode as u16,
-            ),
-            Self::TooDeep => limit(
-                ProgramReason::LocalProgramTooDeep as u16,
-                ResourceDimension::Items,
-                crate::MAX_RECURSIVE_PIPELINE_BUILD_DEPTH,
-            ),
-            Self::ExpandedLimit => limit(
-                ProgramReason::LocalProgramExpandedLimit as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_EXPANDED_OCCURRENCES,
-            ),
-            Self::DuplicateNode => fact(
-                FailureClass::Invariant,
-                ProgramReason::LocalProgramDuplicateNode as u16,
             ),
             Self::InvalidExpression => fact(
                 FailureClass::Invariant,
@@ -425,10 +296,6 @@ impl FailureProjection for ProgramResolvedCallsError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
-            Self::TooManyItems => fact(
-                FailureClass::Resource,
-                ProgramReason::ProgramResolvedCallsTooManyItems as u16,
-            ),
             Self::InvalidSite => fact(
                 FailureClass::Invariant,
                 ProgramReason::ProgramResolvedCallsInvalidSite as u16,
@@ -489,17 +356,32 @@ impl FailureProjection for ProgramResolvedCallsError {
     }
 }
 
+fn channel_overflow(reason: ProgramReason) -> FailureFact {
+    use novarocks_failure_types::{
+        RepresentationBoundary, RepresentationFacts, RepresentationLayout,
+    };
+    let code = reason as u16;
+    fact(FailureClass::Representation, code).with_representation(RepresentationFacts {
+        boundary: RepresentationBoundary::MinimumUnit,
+        layout: RepresentationLayout {
+            domain: domain::LOCAL_PROGRAM,
+            code: NonZeroU16::new(code).unwrap(),
+        },
+        required: None,
+        extent_limit: u64::try_from(usize::MAX).ok(),
+        representable_prefix: None,
+    })
+}
+
 impl FailureProjection for ProgramChannelTypeError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
             Self::Kernel(source) => source.failure_fact(),
-            Self::TooManyChannels => limit(
-                ProgramReason::ProgramChannelTypeTooManyChannels as u16,
-                ResourceDimension::Items,
-                crate::MAX_PROGRAM_TYPED_CHANNELS,
-            ),
+            Self::Ordinal(source) => source.failure_fact(),
+            Self::PositionOverflow => channel_overflow(ProgramReason::ChannelPositionOverflow),
+            Self::CountOverflow => channel_overflow(ProgramReason::ChannelCountOverflow),
             Self::DuplicateSite => fact(
                 FailureClass::Invariant,
                 ProgramReason::ProgramChannelTypeDuplicateSite as u16,
@@ -593,10 +475,6 @@ impl FailureProjection for CompiledOriginsError {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Provenance(source) => source.failure_fact(),
-            Self::InvalidLocalIdentity => fact(
-                FailureClass::Invariant,
-                ProgramReason::CompiledOriginsInvalidLocalIdentity as u16,
-            ),
             Self::SourceMismatch => fact(
                 FailureClass::Invariant,
                 ProgramReason::CompiledOriginsSourceMismatch as u16,
@@ -605,46 +483,42 @@ impl FailureProjection for CompiledOriginsError {
     }
 }
 
-impl FailureProjection for ProviderLinkError {
+impl FailureProjection for ConnectorLinkError {
     fn failure_fact(&self) -> FailureFact {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::ValueType(source) => source.failure_fact(),
-            Self::LegacyScan(_) => fact(
-                FailureClass::Invariant,
-                ProgramReason::ProviderLinkLegacyScan as u16,
-            ),
             Self::MissingWriterRecipe(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkMissingWriterRecipe as u16,
+                ProgramReason::ConnectorLinkMissingWriterRecipe as u16,
             ),
             Self::UnexpectedWriterRecipe(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkUnexpectedWriterRecipe as u16,
+                ProgramReason::ConnectorLinkUnexpectedWriterRecipe as u16,
             ),
             Self::ColumnCount(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkColumnCount as u16,
+                ProgramReason::ConnectorLinkColumnCount as u16,
             ),
             Self::SchemaMetadata(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkSchemaMetadata as u16,
+                ProgramReason::ConnectorLinkSchemaMetadata as u16,
             ),
             Self::FieldMismatch { .. } => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkFieldMismatch as u16,
+                ProgramReason::ConnectorLinkFieldMismatch as u16,
             ),
             Self::MissingChannel(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkMissingChannel as u16,
+                ProgramReason::ConnectorLinkMissingChannel as u16,
             ),
             Self::TypeMismatch(_) => fact(
                 FailureClass::Invariant,
-                ProgramReason::ProviderLinkTypeMismatch as u16,
+                ProgramReason::ConnectorLinkTypeMismatch as u16,
             ),
             Self::OrdinalOverflow(_) => fact(
                 FailureClass::Resource,
-                ProgramReason::ProviderLinkOrdinalOverflow as u16,
+                ProgramReason::ConnectorLinkOrdinalOverflow as u16,
             ),
         }
     }
@@ -655,15 +529,10 @@ impl FailureProjection for LocalProgramCompileError {
         match self {
             Self::Control(source) => source.failure_fact(),
             Self::Origins(source) => source.failure_fact(),
-            Self::Provider(source) => source.failure_fact(),
+            Self::Connector(source) => source.failure_fact(),
             Self::Calls(source) => source.failure_fact(),
             Self::Channels(source) => source.failure_fact(),
             Self::Sink(source) => source.failure_fact(),
-            Self::TooManyDefinitions => limit(
-                300,
-                ResourceDimension::Items,
-                novarocks_expression::MAX_STATIC_EXPRESSIONS,
-            ),
             Self::InvalidExpression => LocalProgramError::InvalidExpression.failure_fact(),
             Self::MissingSink => fact(
                 FailureClass::Invariant,
@@ -734,62 +603,6 @@ impl FailureProjection for ProgramCompileError {
     }
 }
 
-#[cfg(test)]
-mod compiled_owner_tests {
-    use super::*;
-    use novarocks_scalar_types::{
-        CompileControlError, ExecutionValueTypeError, owned_resources::layout::LayoutResourceError,
-    };
-    use std::error::Error;
-    #[test]
-    fn actual_layout_conversion_keeps_type_depth_and_geometry_instead_of_mismatch() {
-        let depth = LayoutCompileError::from(ExecutionValueTypeError::Depth);
-        assert_eq!(
-            depth.failure_fact(),
-            ExecutionValueTypeError::Depth.failure_fact()
-        );
-        assert!(
-            depth
-                .source()
-                .unwrap()
-                .source()
-                .unwrap()
-                .is::<ExecutionValueTypeError>()
-        );
-        for original in [
-            LayoutResourceError::SourceModel,
-            LayoutResourceError::Arithmetic,
-            LayoutResourceError::ArcBacking,
-        ] {
-            let converted = LayoutCompileError::from(original);
-            assert_eq!(converted.failure_fact(), original.failure_fact());
-            assert!(
-                converted
-                    .source()
-                    .unwrap()
-                    .source()
-                    .unwrap()
-                    .is::<LayoutResourceError>()
-            );
-        }
-    }
-    #[test]
-    fn program_compilation_preserves_control_and_configured_support_bound() {
-        let stopped = LayoutCompileError::Control(CompileControlError::Cancelled);
-        assert_eq!(
-            stopped.failure_fact(),
-            CompileControlError::Cancelled.failure_fact()
-        );
-        let wide = ProgramCompileError::Program(LocalProgramError::TooManyNodes);
-        assert_eq!(wide.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(
-            wide.failure_fact().resource().unwrap().limit,
-            Some(crate::MAX_PROGRAM_NODES as u64)
-        );
-        assert!(wide.source().unwrap().is::<LocalProgramError>());
-    }
-}
-
 impl FailureProjection for crate::StaticFilterError {
     fn failure_fact(&self) -> FailureFact {
         match self {
@@ -800,10 +613,6 @@ impl FailureProjection for crate::StaticFilterError {
             Self::KindContractMismatch => fact(
                 FailureClass::Invariant,
                 ProgramReason::FilterKindContractMismatch as u16,
-            ),
-            Self::ReductionContractMismatch => fact(
-                FailureClass::Invariant,
-                ProgramReason::FilterReductionContractMismatch as u16,
             ),
             Self::BlockingOrderedConsumer => fact(
                 FailureClass::Invariant,

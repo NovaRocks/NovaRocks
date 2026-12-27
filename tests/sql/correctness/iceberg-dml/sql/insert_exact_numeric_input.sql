@@ -145,8 +145,8 @@ SELECT a, b FROM ${case_db}.t_insert_exact_source_order ORDER BY a, b;
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ${case_db}.t_insert_exact_having;
 CREATE TABLE ${case_db}.t_insert_exact_having (d DECIMAL(3,0));
--- HAVING must resolve x to the source 1.4, before the sink narrows it to 1.
-INSERT INTO ${case_db}.t_insert_exact_having SELECT 1.4 AS x HAVING x = 1.4;
+-- The filter must read the source 1.4, before the sink narrows it to 1.
+INSERT INTO ${case_db}.t_insert_exact_having SELECT x FROM (SELECT 1.4 AS x) s WHERE x = 1.4;
 
 -- query 19
 SELECT d FROM ${case_db}.t_insert_exact_having ORDER BY d;

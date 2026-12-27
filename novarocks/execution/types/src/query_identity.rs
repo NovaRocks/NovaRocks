@@ -121,6 +121,13 @@ impl QueryExecutionId {
     pub const fn attempt_id(self) -> AttemptId {
         self.attempt_id
     }
+
+    /// Compact key for consumers already scoped to this query. A process-wide
+    /// lookup must use TaskIdentity, since another query can reuse all three IDs.
+    pub const fn task_key(self, stage: StageId, task: TaskId) -> novarocks_cluster_types::UniqueId {
+        let low = ((stage.get() as u64) << 32) | task.get() as u64;
+        novarocks_cluster_types::UniqueId::new(self.attempt_id.get() as i64, low as i64)
+    }
 }
 
 impl Ord for QueryExecutionId {
@@ -167,7 +174,8 @@ impl fmt::Display for StageId {
 
 /// Nonzero, never-reused task identity inside one stage.
 ///
-/// The owning `StageExecution` allocates task ids. They are stable for the
+/// The scheduler allocates task ids across stages while building the graph.
+/// Task ids are distinct from fragment instance indices and stable for the
 /// lifetime of the query execution and are never reused, so a late request can
 /// always be matched against exactly one task.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]

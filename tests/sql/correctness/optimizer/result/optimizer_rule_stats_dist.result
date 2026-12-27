@@ -1,0 +1,24 @@
+-- query 7
+-- types	bigint
+_col0
+2
+
+-- query 8
+-- types	varchar	varchar
+column_name	data_type
+rule_name	varchar
+invocations	bigint
+matches	bigint
+failures	bigint
+average_time	double
+time_distribution_percentiles	map(double, double)
+
+-- query 9
+-- types	varchar	boolean	boolean	bigint	bigint	boolean
+rule_name	ran	changed	failures	percentiles	same_time
+ReorderJoins	true	true	0	100	true
+
+-- query 10
+-- types	bigint
+steps
+0

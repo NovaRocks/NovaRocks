@@ -15,36 +15,42 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use arrow::array::RecordBatch;
 use std::sync::{Arc, Mutex};
 
 use novarocks_connector_api::connector::{ConnectorOutputMemoryToken, SharedSourceHold};
-
-use super::memory::ChunkAccounting;
 
 /// Borrows only the authorities actually attached to one Chunk. Construction
 /// stays beside its private owner fields; no byte or buffer identity is used.
 #[derive(Clone, Copy)]
 pub(crate) struct ChunkSourceAuthorityRef<'a> {
-    accounting: Option<&'a Arc<ChunkAccounting>>,
-    provider: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
-    shared_provider: Option<&'a Arc<Vec<SharedSourceHold>>>,
+    scan: Option<&'a Arc<RecordBatch>>,
+    connector: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
+    shared_connector: Option<&'a Arc<Vec<SharedSourceHold>>>,
 }
 
 impl<'a> ChunkSourceAuthorityRef<'a> {
     pub(super) fn from_attached(
-        accounting: Option<&'a Arc<ChunkAccounting>>,
-        provider: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
-        shared_provider: Option<&'a Arc<Vec<SharedSourceHold>>>,
+        connector: Option<&'a Arc<Mutex<ConnectorOutputMemoryToken>>>,
+        shared_connector: Option<&'a Arc<Vec<SharedSourceHold>>>,
     ) -> Self {
         Self {
-            accounting,
-            provider,
-            shared_provider,
+            scan: None,
+            connector,
+            shared_connector,
+        }
+    }
+
+    pub(super) fn for_scan(batch: &'a Arc<RecordBatch>) -> Self {
+        Self {
+            scan: Some(batch),
+            connector: None,
+            shared_connector: None,
         }
     }
 
     pub(crate) fn is_attached(self) -> bool {
-        self.accounting.is_some() || self.provider.is_some() || self.shared_provider.is_some()
+        self.scan.is_some() || self.connector.is_some() || self.shared_connector.is_some()
     }
 
     /// Shares the original charge without allocation, transfer or a new
@@ -56,25 +62,26 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     )]
     pub(crate) fn capture(self) -> Option<ChunkSourceAuthority> {
         self.is_attached().then(|| ChunkSourceAuthority {
-            _accounting: self.accounting.map(Arc::clone),
-            _provider: self.provider.map(Arc::clone),
-            _shared_provider: self.shared_provider.map(Arc::clone),
+            scan: self.scan.cloned(),
+            _connector: self.connector.map(Arc::clone),
+            _shared_connector: self.shared_connector.map(Arc::clone),
         })
     }
 
     #[cfg(test)]
     pub(crate) fn strong_counts(self) -> (Option<usize>, Option<usize>) {
         (
-            self.accounting.map(Arc::strong_count),
-            self.provider.map(Arc::strong_count),
+            self.shared_connector.map(Arc::strong_count),
+            self.connector.map(Arc::strong_count),
         )
     }
 
     #[cfg(test)]
     pub(crate) fn owner_identity(self) -> (Option<usize>, Option<usize>) {
         (
-            self.accounting.map(|owner| Arc::as_ptr(owner) as usize),
-            self.provider.map(|owner| Arc::as_ptr(owner) as usize),
+            self.shared_connector
+                .map(|owner| Arc::as_ptr(owner) as usize),
+            self.connector.map(|owner| Arc::as_ptr(owner) as usize),
         )
     }
 }
@@ -87,17 +94,19 @@ impl<'a> ChunkSourceAuthorityRef<'a> {
     reason = "Prepared capture handle; not installed on production output buffers"
 )]
 pub(crate) struct ChunkSourceAuthority {
-    _accounting: Option<Arc<ChunkAccounting>>,
-    _provider: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
-    _shared_provider: Option<Arc<Vec<SharedSourceHold>>>,
+    scan: Option<Arc<RecordBatch>>,
+    _connector: Option<Arc<Mutex<ConnectorOutputMemoryToken>>>,
+    _shared_connector: Option<Arc<Vec<SharedSourceHold>>>,
 }
 
 impl ChunkSourceAuthority {
     pub(super) fn borrowed(&self) -> ChunkSourceAuthorityRef<'_> {
+        if let Some(batch) = &self.scan {
+            return ChunkSourceAuthorityRef::for_scan(batch);
+        }
         ChunkSourceAuthorityRef::from_attached(
-            self._accounting.as_ref(),
-            self._provider.as_ref(),
-            self._shared_provider.as_ref(),
+            self._connector.as_ref(),
+            self._shared_connector.as_ref(),
         )
     }
 }

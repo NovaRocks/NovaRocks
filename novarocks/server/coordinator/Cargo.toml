@@ -13,6 +13,12 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-resource-group-types.workspace = true
+novarocks-access-control.workspace = true
+novarocks-coordination-runtime.workspace = true
+parking_lot.workspace = true
+novarocks-rpc-transport.workspace = true
+novarocks-node-management.workspace = true
 tower = { workspace = true, features = ["util"] }
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
@@ -21,13 +27,12 @@ novarocks-http-security.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-logical-execution.workspace = true
-novarocks-control-runtime.workspace = true
-novarocks-control-runtime-core.workspace = true
 novarocks-attempt.workspace = true
 novarocks-local-compiler.workspace = true
 novarocks-local-program.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-resource-api.workspace = true
+novarocks-coordination.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-scalar-types.workspace = true
 novarocks-value-arrays.workspace = true
@@ -42,7 +47,6 @@ bytes.workspace = true
 chrono.workspace = true
 futures.workspace = true
 hex.workspace = true
-h2.workspace = true
 mime = "0.3"
 novarocks-catalog.workspace = true
 novarocks-connector-types.workspace = true
@@ -52,6 +56,7 @@ novarocks-execution.workspace = true
 novarocks-execution-types.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
+novarocks-process-stop.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-rpc-trust.workspace = true
 novarocks-rpc-codec.workspace = true
@@ -63,42 +68,56 @@ novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-plan-codec.workspace = true
 novarocks-connector-api.workspace = true
-novarocks-state-store.workspace = true
-novarocks-state-store-runtime.workspace = true
 novarocks-mv.workspace = true
 novarocks-trino-http.workspace = true
-novarocks-native-adapter.workspace = true
+novarocks-coordinator-rpc.workspace = true
 novarocks-table-maintenance.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
-novarocks-workload-control.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
 prost.workspace = true
+recursive.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 sha2.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "signal"] }
 tokio-stream.workspace = true
-tonic = { workspace = true, features = ["transport"] }
 tracing.workspace = true
 uuid = { workspace = true, features = ["v7", "serde"] }
 
 [dev-dependencies]
 loom.workspace = true
-novarocks-builtin-functions.workspace = true
+novarocks-coordination = { workspace = true, features = ["test-support"] }
+uuid = { workspace = true, features = ["v4"] }
+novarocks-access-control-rules.workspace = true
+novarocks-access-control-testkit.workspace = true
+novarocks-plan-codec-testkit.workspace = true
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
+tonic = { workspace = true, features = ["transport"] }
+h2.workspace = true
+novarocks-aggregate-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-conversion-functions.workspace = true
+novarocks-json-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-attempt = { workspace = true, features = ["test-support"] }
 novarocks-plan-codec = { workspace = true }
 novarocks-mv = { workspace = true }
 novarocks-catalog = { workspace = true }
-novarocks-query = { workspace = true }
+novarocks-query = { workspace = true, features = ["test-support"] }
 novarocks-secret.workspace = true
-novarocks-state-store-sqlite.workspace = true
-novarocks-state-store-testkit.workspace = true
 novarocks-sql = { workspace = true }
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "test-util"] }
 url.workspace = true
 
 [package.metadata.novarocks.test]
+ignored = [
+    { filter = "test(=server::tests::reconciliation::loom_drain_observes_transfer_to_first_terminal_delivery)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]
 runtime-inputs = []
 env-inputs = []

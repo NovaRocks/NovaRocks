@@ -1,0 +1,357 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Exact drain membership and immutable publication cuts are internal execution facts.
+
+use super::*;
+mod publication;
+mod split;
+mod status;
+#[test]
+fn normal_drain_waits_for_both_sides_of_the_strict_input() {
+    let mut e = crate::test_support::execution_with_strict_input();
+    assert!(!e.strict_pending.is_empty());
+    e.begin_normal_drain();
+    assert!(!e.normal_drain_started());
+    assert!(!e.root_seal_facts(false).normal_drain_can_start);
+}
+
+use crate::start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef};
+use novarocks_execution_types::{
+    ExchangeDeliveryRequirement, ExchangeEdgeId, PlanNodeId, TaskOutputFacts, TaskStatusVersion,
+    descriptor::FragmentNodeId,
+};
+fn many_tasks(count: u32) -> QueryTaskExecution {
+    many_tasks_with_split_node(count, None)
+}
+fn many_tasks_with_split_node(count: u32, node: Option<PlanNodeId>) -> QueryTaskExecution {
+    let seed = crate::test_support::remote(1);
+    let mut tasks = BTreeMap::new();
+    let mut stages = BTreeMap::new();
+    let mut identities = Vec::new();
+    for n in 1..=count {
+        let id = TaskId::new(n).unwrap();
+        let stage = StageId::new(n).unwrap();
+        let identity = TaskIdentity::new(
+            seed.identity().query_execution_id(),
+            stage,
+            id,
+            seed.identity().worker_process_id(),
+        );
+        tasks.insert(
+            id,
+            FrozenTask {
+                identity,
+                node_execution: seed.node_execution(),
+                fragment_id: n,
+                split_plan_nodes: node.into_iter().collect(),
+                creation: FrozenCreation {
+                    resource: PayloadRef(NonZeroU64::new(u64::from(n)).unwrap()),
+                    size: crate::start::OperationSize {
+                        request: 256,
+                        reply: 256,
+                    },
+                },
+            },
+        );
+        stages.insert(stage, Box::from([identity]));
+        identities.push(identity);
+    }
+    let edges = if count >= 2 {
+        let edge = ExchangeEdgeId::new(1).unwrap();
+        BTreeMap::from([(
+            edge,
+            FrozenExchangeEdge {
+                edge,
+                producer_stage: identities[1].stage_id(),
+                consumer_stage: identities[0].stage_id(),
+                destination_node: FragmentNodeId::new(1),
+                delivery: ExchangeDeliveryRequirement::DemandDriven,
+                producers: Box::from([identities[1]]),
+                destinations: Box::from([identities[0]]),
+            },
+        )])
+    } else {
+        BTreeMap::new()
+    };
+    crate::test_support::execution_with_graph(
+        TaskGraph::from_frozen(FrozenTaskGraph {
+            root: identities[0],
+            tasks,
+            stages,
+            edges,
+        })
+        .unwrap(),
+    )
+}
+fn identity(execution: &QueryTaskExecution, value: u32) -> TaskIdentity {
+    execution
+        .task(TaskId::new(value).unwrap())
+        .unwrap()
+        .identity()
+}
+fn finish(execution: &mut QueryTaskExecution, identity: TaskIdentity) {
+    let status = TaskStatus::try_new(
+        identity,
+        TaskStatusVersion::new(3).unwrap(),
+        TaskState::Finished,
+        None,
+        TaskOutputFacts::new(true),
+    )
+    .unwrap();
+    execution
+        .apply_published(&status, &mut StatusReport::default())
+        .unwrap();
+}
+#[test]
+fn final_counters_before_a_required_task_terminal_keep_status_observation_live() {
+    use novarocks_execution_types::{TaskExecutionCounters, TaskFinalCounters, TaskStopVersion};
+    for required in [false, true] {
+        let mut execution = many_tasks(2);
+        if required {
+            execution.require_all_task_terminals();
+        }
+        let p = *execution.graph().node_executions().next().unwrap();
+        execution
+            .begin_covered_subscription(p, NonZeroU64::MIN)
+            .unwrap();
+        let root = identity(&execution, 1);
+        let peer = identity(&execution, 2);
+        if required {
+            execution.stand_down_task_normally(peer).unwrap();
+            assert!(
+                !execution
+                    .task(peer.task_id())
+                    .unwrap()
+                    .normally_stood_down()
+            );
+        }
+        apply(&mut execution, peer, 1, TaskState::Running);
+        finish(&mut execution, root);
+        execution.stand_down_task_normally(peer).unwrap();
+        assert!(
+            execution
+                .task(peer.task_id())
+                .unwrap()
+                .normally_stood_down()
+        );
+        let counters = TaskFinalCounters::actual_stopped(
+            peer,
+            TaskStopVersion::FIRST,
+            TaskExecutionCounters::no_work(),
+        );
+        execution
+            .apply_covered_frame(
+                p,
+                1,
+                CoveredStatusStreamEvent {
+                    source_revision: None,
+                    fact: CoveredStatusStreamFact::FinalCounters(counters),
+                },
+                &mut StatusReport::default(),
+            )
+            .unwrap();
+        assert_eq!(execution.take_counter_changes(), vec![counters]);
+        execution.begin_normal_drain();
+        assert_eq!(execution.normal_drain_started(), !required);
+        assert_eq!(execution.requires_task_observation(p), required);
+        finish(&mut execution, peer);
+        execution.try_begin_normal_drain();
+        assert!(execution.normal_drain_started());
+        assert!(!execution.requires_task_observation(p));
+    }
+}
+
+#[test]
+fn resume_uses_only_the_current_generation_applied_bookmark() {
+    let mut execution = many_tasks(1);
+    let node_execution = *execution.graph().node_executions().next().unwrap();
+    let generation = |n| NonZeroU64::new(n).unwrap();
+    let request = execution
+        .begin_covered_subscription(node_execution, generation(1))
+        .unwrap();
+    assert_eq!(request.resume, 0);
+
+    let complete = |generation, initial_cut| CoveredStatusStreamFact::CatchUpComplete {
+        generation,
+        initial_cut,
+    };
+    let bookmark =
+        |generation, sequence, covered_prefix, source_cut| CoveredStatusStreamFact::Bookmark {
+            generation,
+            sequence,
+            covered_prefix,
+            source_cut,
+        };
+    let apply = |execution: &mut QueryTaskExecution, generation, fact| {
+        execution.apply_covered_frame(
+            node_execution,
+            generation,
+            CoveredStatusStreamEvent {
+                source_revision: None,
+                fact,
+            },
+            &mut StatusReport::default(),
+        )
+    };
+    apply(&mut execution, 1, complete(1, 5)).unwrap();
+    assert_eq!(
+        execution.covered_observation[&node_execution].applied_prefix,
+        0
+    );
+    apply(&mut execution, 1, bookmark(1, 1, 5, 7)).unwrap();
+    let request = execution
+        .begin_covered_subscription(node_execution, generation(2))
+        .unwrap();
+    assert_eq!(request.resume, 5);
+    apply(&mut execution, 1, bookmark(1, 2, 7, 7)).unwrap();
+    apply(&mut execution, 2, bookmark(2, 1, 5, 10)).unwrap();
+    assert!(apply(&mut execution, 2, bookmark(2, 2, 6, 10)).is_err());
+    apply(&mut execution, 2, complete(2, 8)).unwrap();
+    assert_eq!(
+        execution.covered_observation[&node_execution].applied_prefix,
+        5
+    );
+    assert!(apply(&mut execution, 2, bookmark(2, 2, 8, 9)).is_err());
+    apply(&mut execution, 2, bookmark(2, 2, 8, 10)).unwrap();
+    assert_eq!(
+        execution
+            .begin_covered_subscription(node_execution, generation(3))
+            .unwrap()
+            .resume,
+        8,
+    );
+}
+
+#[test]
+fn bookmark_cannot_cover_rejected_entity_fact() {
+    let mut execution = many_tasks(1);
+    let node_execution = *execution.graph().node_executions().next().unwrap();
+    execution
+        .begin_covered_subscription(node_execution, NonZeroU64::MIN)
+        .unwrap();
+    execution
+        .apply_covered_frame(
+            node_execution,
+            1,
+            CoveredStatusStreamEvent {
+                source_revision: None,
+                fact: CoveredStatusStreamFact::CatchUpComplete {
+                    generation: 1,
+                    initial_cut: 1,
+                },
+            },
+            &mut StatusReport::default(),
+        )
+        .unwrap();
+    let bookmark = |sequence| CoveredStatusStreamEvent {
+        source_revision: None,
+        fact: CoveredStatusStreamFact::Bookmark {
+            generation: 1,
+            sequence,
+            covered_prefix: sequence,
+            source_cut: sequence,
+        },
+    };
+    execution
+        .apply_covered_frame(node_execution, 1, bookmark(1), &mut StatusReport::default())
+        .unwrap();
+
+    let original = identity(&execution, 1);
+    let foreign_task = TaskIdentity::new(
+        original.query_execution_id(),
+        original.stage_id(),
+        TaskId::new(2).unwrap(),
+        original.worker_process_id(),
+    );
+    assert!(matches!(
+        execution.apply_covered_frame(
+            node_execution,
+            1,
+            CoveredStatusStreamEvent {
+                source_revision: Some(2),
+                fact: CoveredStatusStreamFact::Status(TaskStatus::created(foreign_task)),
+            },
+            &mut StatusReport::default(),
+        ),
+        Err(TaskExecutionError::UnknownOperation)
+    ));
+    execution
+        .apply_covered_frame(node_execution, 1, bookmark(2), &mut StatusReport::default())
+        .unwrap();
+    let request = execution
+        .begin_covered_subscription(node_execution, NonZeroU64::new(2).unwrap())
+        .unwrap();
+    assert_eq!(request.resume, 1);
+}
+
+#[test]
+fn strict_live_gate_waits_for_actual_primary_terminals_without_empty_timer_continuation() {
+    let mut execution = crate::test_support::execution_with_strict_input();
+    execution.begin_normal_drain();
+    assert!(!execution.normal_drain_started());
+
+    let strict = identity(&execution, 2);
+
+    execution.stand_down_task_normally(strict).unwrap();
+    assert!(
+        !execution
+            .task(strict.task_id())
+            .unwrap()
+            .normally_stood_down()
+    );
+    assert!(
+        execution
+            .task(strict.task_id())
+            .unwrap()
+            .creation_size()
+            .is_some()
+    );
+    let other = identity(&execution, 3);
+    finish(&mut execution, strict);
+    execution.try_begin_normal_drain();
+    assert!(!execution.normal_drain_started());
+    finish(&mut execution, other);
+    let root = identity(&execution, 1);
+    finish(&mut execution, root);
+    execution.try_begin_normal_drain();
+    assert!(execution.normal_drain_started());
+}
+
+use novarocks_execution_types::AbortCause;
+fn apply(execution: &mut QueryTaskExecution, task: TaskIdentity, version: u64, state: TaskState) {
+    let termination = match state {
+        TaskState::Aborting | TaskState::Aborted => {
+            Some(TerminationDetail::Aborted(AbortCause::QueryFailed))
+        }
+        TaskState::Canceling | TaskState::Canceled => Some(TerminationDetail::Canceled(
+            CancelReason::UpstreamNoLongerNeeded,
+        )),
+        _ => None,
+    };
+    let status = TaskStatus::try_new(
+        task,
+        TaskStatusVersion::new(version).unwrap(),
+        state,
+        termination,
+        TaskOutputFacts::new(state == TaskState::Finished),
+    )
+    .unwrap();
+    execution
+        .apply_published(&status, &mut StatusReport::default())
+        .unwrap();
+}

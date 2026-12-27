@@ -61,7 +61,6 @@ class Scope:
     tier: str = "regular"
     suspended: bool = False
     deferred: Optional[Dict[str, str]] = None
-    executor: str = "prepared"
 
     def __post_init__(self):
         self.units = tuple(UnitKey.parse(unit) for unit in self.units)
@@ -71,8 +70,6 @@ class Scope:
             raise ValueError("unknown initial-state contract")
         if self.tier not in ("regular", "heavy"):
             raise ValueError("unknown verification tier")
-        if self.executor not in {"prepared", "independent"}:
-            raise ValueError("unknown verification executor")
         if self.deferred and not all(self.deferred.get(key) for key in ("reason", "backstop")):
             raise ValueError("deferred scope needs reason and backstop")
 
@@ -115,7 +112,6 @@ class Attempt:
     id: str
     run_id: str
     observations: List[Observation] = field(default_factory=list)
-    formal: bool = False
     current: bool = False
     source: Dict[str, Any] = field(default_factory=dict)
     errors: List[str] = field(default_factory=list)

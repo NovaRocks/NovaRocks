@@ -19,15 +19,24 @@
 
 use std::sync::{Arc, OnceLock};
 
+pub use novarocks_statement_context::deadlines;
+mod decision;
+mod planning;
+pub use decision::{
+    CommandReturn, FirstFailure, PublicationOperation, StatementCut, StatementDecision,
+    StatementFailure,
+};
+
 #[derive(Default)]
 struct QueryCancellationState {
     reason: OnceLock<QueryCancellationReason>,
-    changed: tokio::sync::Notify,
+    stop: novarocks_resource_api::stop::StopSource,
 }
 
 /// The actor that first requested cancellation for a statement.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum QueryCancellationReason {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     ExecutionCancellationRequested,
     ExecutionOwnerDropped,
     ExplicitKill {
@@ -40,6 +49,10 @@ pub enum QueryCancellationReason {
     ClientDisconnected,
     DeadlineExceeded {
         timeout_ms: u64,
+    },
+    /// One planning segment reached the statement's planning limit.
+    PlanningTimeExceeded {
+        limit: novarocks_query_admission::PlanningTimeLimit,
     },
     /// The bounded FE-local drain deadline expired before the attempt
     /// completed. This remains distinct from an ordinary statement deadline.
@@ -69,16 +82,26 @@ impl QueryCancellationSource {
 
     pub fn view(&self) -> QueryCancellationView {
         QueryCancellationView {
+            decision: None,
             inner: QueryCancellationViewInner::Legacy(Arc::clone(&self.state)),
         }
     }
 
     pub fn request(&self, reason: QueryCancellationReason) -> QueryCancellationRequestResult {
+        let outcome = self.record(reason);
+        if outcome == QueryCancellationRequestResult::Requested {
+            self.notify();
+        }
+        outcome
+    }
+
+    pub(crate) fn notify(&self) {
+        self.state.stop.request_stop();
+    }
+
+    pub(crate) fn record(&self, reason: QueryCancellationReason) -> QueryCancellationRequestResult {
         match self.state.reason.set(reason) {
-            Ok(()) => {
-                self.state.changed.notify_waiters();
-                QueryCancellationRequestResult::Requested
-            }
+            Ok(()) => QueryCancellationRequestResult::Requested,
             Err(_) => QueryCancellationRequestResult::AlreadyRequested(
                 self.state
                     .reason
@@ -98,6 +121,7 @@ impl QueryCancellationSource {
 /// it. Those consumers leave with CLS-R5 and CLS-R4 respectively.
 #[derive(Clone)]
 pub struct QueryCancellationView {
+    decision: Option<Arc<StatementDecision>>,
     inner: QueryCancellationViewInner,
 }
 
@@ -105,32 +129,68 @@ pub struct QueryCancellationView {
 enum QueryCancellationViewInner {
     Legacy(Arc<QueryCancellationState>),
     Governed {
-        view: novarocks_workload_control::CancellationView,
+        view: crate::cancellation::deadlines::CancellationView,
         timeout_ms: Option<u64>,
     },
 }
 
 impl QueryCancellationView {
     pub fn governed(
-        view: novarocks_workload_control::CancellationView,
+        view: crate::cancellation::deadlines::CancellationView,
         timeout_ms: Option<u64>,
     ) -> Self {
         Self {
+            decision: None,
             inner: QueryCancellationViewInner::Governed { view, timeout_ms },
         }
     }
 
+    pub fn for_statement(decision: Arc<StatementDecision>, timeout_ms: Option<u64>) -> Self {
+        let mut view = Self::governed(decision.cancellation().clone(), timeout_ms);
+        view.decision = Some(decision);
+        view
+    }
+
+    /// The business author has selected a final failure. Report it before
+    /// any close or residual poll, without waiting for the HTTP observer.
+    pub fn fail(&self, error: &crate::session_error::QueryServiceError) {
+        if let Some(decision) = &self.decision {
+            decision.fail(error.clone());
+        }
+    }
+
+    pub fn decision(&self) -> Option<&Arc<StatementDecision>> {
+        self.decision.as_ref()
+    }
+
+    /// Internal work without a registered statement reports to nobody.
+    pub fn rule_statistics_observer(
+        &self,
+    ) -> Option<Arc<novarocks_sql::compiler::SqlRuleStatisticsObserver>> {
+        self.decision
+            .as_ref()
+            .map(StatementDecision::rule_statistics_observer)
+    }
+
+    /// Only registered SQL contexts carry an original publication authority.
+    /// A replacement stop source cannot create one.
+    pub fn publication(&self) -> Option<crate::api::StatementPublication> {
+        self.decision
+            .as_ref()
+            .map(Arc::downgrade)
+            .map(crate::api::StatementPublication)
+    }
+
+    #[cfg(test)]
     pub(crate) fn governed_timeout_for_scope(
         &self,
-        scope: &novarocks_workload_control::WorkScope,
-    ) -> Result<Option<u64>, novarocks_workload_control::WorkError> {
+        scope: &crate::cancellation::deadlines::StatementContext,
+    ) -> Result<Option<u64>, crate::statement_error::StatementError> {
         match &self.inner {
-            QueryCancellationViewInner::Governed { view, timeout_ms }
-                if view.is_for_scope(scope) =>
-            {
+            QueryCancellationViewInner::Governed { view, timeout_ms } if view.belongs_to(scope) => {
                 Ok(governed_timeout_ms(view, *timeout_ms))
             }
-            _ => Err(novarocks_workload_control::WorkError::Conflict),
+            _ => Err(crate::statement_error::StatementError::Conflict),
         }
     }
 
@@ -141,6 +201,13 @@ impl QueryCancellationView {
             QueryCancellationViewInner::Governed { view, .. } => {
                 view.deadline().map(tokio::time::Instant::into_std)
             }
+        }
+    }
+
+    pub fn stop_token(&self) -> novarocks_resource_api::stop::StopToken {
+        match &self.inner {
+            QueryCancellationViewInner::Legacy(state) => state.stop.view(),
+            QueryCancellationViewInner::Governed { view, .. } => view.stop_token(),
         }
     }
 
@@ -171,15 +238,17 @@ impl QueryCancellationView {
     /// subscription setup.
     pub async fn cancelled(&self) -> QueryCancellationReason {
         match &self.inner {
-            QueryCancellationViewInner::Legacy(state) => loop {
-                let changed = state.changed.notified();
-                tokio::pin!(changed);
-                changed.as_mut().enable();
-                if let Some(reason) = state.reason.get().cloned() {
-                    return reason;
+            QueryCancellationViewInner::Legacy(state) => {
+                if let Some(reason) = state.reason.get() {
+                    return reason.clone();
                 }
-                changed.await;
-            },
+                state.stop.view().stopped().await;
+                state
+                    .reason
+                    .get()
+                    .expect("reason precedes stop delivery")
+                    .clone()
+            }
             QueryCancellationViewInner::Governed { view, timeout_ms } => governed_reason(
                 view.cancelled().await,
                 governed_timeout_ms(view, *timeout_ms),
@@ -189,7 +258,7 @@ impl QueryCancellationView {
 }
 
 pub(crate) fn governed_timeout_ms(
-    view: &novarocks_workload_control::CancellationView,
+    view: &crate::cancellation::deadlines::CancellationView,
     fixed_timeout_ms: Option<u64>,
 ) -> Option<u64> {
     view.configured_timeout()
@@ -198,45 +267,51 @@ pub(crate) fn governed_timeout_ms(
 }
 
 fn governed_reason(
-    reason: novarocks_workload_control::CancellationReason,
+    reason: novarocks_query_admission::CancellationReason,
     timeout_ms: Option<u64>,
 ) -> QueryCancellationReason {
     match reason {
-        novarocks_workload_control::CancellationReason::ExplicitKill { requester_session } => {
+        novarocks_query_admission::CancellationReason::ClusterMemory(reason) => {
+            QueryCancellationReason::ClusterMemory(reason)
+        }
+        novarocks_query_admission::CancellationReason::ExplicitKill { requester_session } => {
             QueryCancellationReason::ExplicitKill {
                 requester_session: crate::session_control::ClientSessionKey::new(requester_session)
                     .expect("registered requester session is nonzero"),
             }
         }
-        novarocks_workload_control::CancellationReason::ExplicitKillConnection {
+        novarocks_query_admission::CancellationReason::ExplicitKillConnection {
             requester_session,
         } => QueryCancellationReason::ExplicitKillConnection {
             requester_session: crate::session_control::ClientSessionKey::new(requester_session)
                 .expect("registered requester session is nonzero"),
         },
-        novarocks_workload_control::CancellationReason::ClientCancelRequested => {
+        novarocks_query_admission::CancellationReason::ClientCancelRequested => {
             QueryCancellationReason::ClientCancelRequested
         }
-        novarocks_workload_control::CancellationReason::ClientDisconnected => {
+        novarocks_query_admission::CancellationReason::ClientDisconnected => {
             QueryCancellationReason::ClientDisconnected
         }
-        novarocks_workload_control::CancellationReason::DeadlineExceeded => {
+        novarocks_query_admission::CancellationReason::DeadlineExceeded => {
             QueryCancellationReason::DeadlineExceeded {
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
         }
-        novarocks_workload_control::CancellationReason::CoordinatorDrainDeadlineExceeded => {
+        novarocks_query_admission::CancellationReason::PlanningTimeExceeded { limit } => {
+            QueryCancellationReason::PlanningTimeExceeded { limit }
+        }
+        novarocks_query_admission::CancellationReason::CoordinatorDrainDeadlineExceeded => {
             QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
                 timeout_ms: timeout_ms.unwrap_or(0),
             }
         }
-        novarocks_workload_control::CancellationReason::ServerShutdown => {
+        novarocks_query_admission::CancellationReason::ServerShutdown => {
             QueryCancellationReason::ServerShutdown
         }
-        novarocks_workload_control::CancellationReason::Requested => {
+        novarocks_query_admission::CancellationReason::Requested => {
             QueryCancellationReason::ExecutionCancellationRequested
         }
-        novarocks_workload_control::CancellationReason::OwnerDropped => {
+        novarocks_query_admission::CancellationReason::StatementAbandoned => {
             QueryCancellationReason::ExecutionOwnerDropped
         }
     }

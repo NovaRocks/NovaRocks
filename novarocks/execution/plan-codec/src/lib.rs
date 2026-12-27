@@ -17,7 +17,7 @@
 
 //! Deterministic final-physical-plan-to-protobuf encoding for the FE/BE
 //! boundary. The encoder consumes a completed physical plan and exact frozen
-//! provider facts. It has no SQL compiler or Coordinator runtime dependency.
+//! connector facts. It has no SQL compiler or Coordinator runtime dependency.
 
 mod allocation_exit_v2;
 mod arrow_metadata_v2;
@@ -34,7 +34,6 @@ pub mod ipc_flat_stream_v2;
 pub(crate) mod ipc_recursive_batch_v2;
 pub mod ipc_recursive_pool_v2;
 pub mod ipc_recursive_stream_v2;
-mod library_profile_v2;
 pub mod physical_aggregate_binding_v2;
 pub mod physical_aggregate_node_v2;
 pub mod physical_assert_rows_v2;
@@ -52,9 +51,9 @@ pub mod physical_package_metadata_v2;
 pub mod physical_package_v2;
 pub(crate) mod physical_summary_v2;
 pub use physical_package_v2::PhysicalEncodeError;
+pub mod physical_connector_binding_v2;
+pub mod physical_connector_read_v2;
 pub mod physical_properties_v2;
-pub mod physical_provider_binding_v2;
-pub mod physical_provider_read_v2;
 pub mod physical_public_source_schema_v2;
 pub mod physical_read_scan_v2;
 pub mod physical_relation_v2;
@@ -69,22 +68,14 @@ pub mod physical_table_function_node_v2;
 pub mod physical_table_write_nodes_v2;
 pub mod physical_topn_node_v2;
 pub mod physical_type_v2;
-pub mod physical_unpivot_v2;
 pub mod physical_value_origin_v2;
 pub mod physical_value_v2;
-pub mod physical_writer_grouped_unpivot_v2;
 pub mod physical_writer_recipe_v2;
 pub mod physical_writer_schema_v2;
 pub mod resource_preflight_v2;
-mod resource_source_model;
 mod runtime_filter_facts;
-#[cfg(test)]
-mod runtime_filter_test_support;
-mod sealed_write_targets;
 pub use runtime_filter_facts::runtime_filter_comparator_digest;
 pub mod value_type_table;
-
-pub use sealed_write_targets::SealedWriteTargets;
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(

@@ -148,14 +148,14 @@ impl<'a> super::AnalyzerContext<'a> {
         &self,
         join: &ast::Join,
         current_rel: Relation,
-        mut current_scope: AnalyzerScope,
+        current_scope: AnalyzerScope,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         self.check_control()?;
-        let (right_rel, mut right_scope) =
+        let (right_rel, right_scope) =
             self.analyze_from_with_outer(&join.right, Some(&current_scope))?;
         let (join_kind, constraint) = parse_join_operator(join.kind, join.criteria.as_ref());
 
-        let mut using_output = Vec::new();
+        let mut using = Vec::new();
         let condition = match constraint {
             Some(ast::JoinCriteria::On(on)) => {
                 // Build a merged scope for analyzing the ON condition
@@ -197,42 +197,16 @@ impl<'a> super::AnalyzerContext<'a> {
                         current_scope.resolve_at(None, &col_name, col_obj.span)?;
                     let (right_id, right_type) =
                         right_scope.resolve_at(None, &col_name, col_obj.span)?;
-                    // After a previous FULL OUTER USING the left side
-                    // carries a synthetic COALESCE for this column —
-                    // `coalesce(prev_left.id, prev_right.id)` — because
-                    // either side may be NULL-padded. The bare
-                    // `left.id` reference returned by
-                    // `current_scope.resolve` only sees ONE specific
-                    // side's binding, so a row whose id originated on
-                    // the other side compares as `NULL = right.id`
-                    // and never joins. Use the computed column when it
-                    // exists so the chained join matches on the merged
-                    // value (`coalesce(coalesce(t1.id, t2.id), t3.id)`,
-                    // and so on).
-                    let left_ref = if let Some(expr) = current_scope.computed_column_for(&col_name)
-                    {
-                        expr.clone()
-                    } else {
-                        TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: left_id,
-                                qualifier: None,
-                                column: col_name.clone(),
-                            },
-                            value_type: left_type,
-                        }
+                    let side = |column_id, value_type| TypedExpr {
+                        kind: ExprKind::ColumnRef {
+                            column_id,
+                            qualifier: None,
+                            column: col_name.clone(),
+                        },
+                        value_type,
                     };
-                    let right_ref = right_scope
-                        .computed_column_for(&col_name)
-                        .cloned()
-                        .unwrap_or(TypedExpr {
-                            kind: ExprKind::ColumnRef {
-                                column_id: right_id,
-                                qualifier: None,
-                                column: col_name.clone(),
-                            },
-                            value_type: right_type,
-                        });
+                    let left_ref = side(left_id, left_type);
+                    let right_ref = side(right_id, right_type);
                     let common = self.require_common_trino_type(
                         &left_ref.value_type,
                         &right_ref.value_type,
@@ -241,7 +215,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     let coerce = |value| self.coerce_common_value(value, &common, col_obj.span);
                     let (left_key, right_key) =
                         (coerce(left_ref.clone())?, coerce(right_ref.clone())?);
-                    let output = match join_kind {
+                    let value = match join_kind {
                         JoinKind::FullOuter => {
                             let padded = |mut expr: TypedExpr| {
                                 expr.value_type =
@@ -261,7 +235,32 @@ impl<'a> super::AnalyzerContext<'a> {
                         }
                         _ => left_key.clone(),
                     };
-                    using_output.push((col_name, left_id, right_id, output));
+                    let column_id = match &value.kind {
+                        // A described column that merges two inputs names no
+                        // origin table, so it needs an identity of its own.
+                        ExprKind::ColumnRef { column_id, .. }
+                            if self.factory.borrow().prepared_description.is_none() =>
+                        {
+                            *column_id
+                        }
+                        _ => {
+                            let id = self.alloc_column_id(
+                                None,
+                                col_name.clone(),
+                                value.value_type.clone(),
+                            );
+                            let logical = self.logical_output_type(None, &value, &current_scope)?;
+                            self.factory.borrow_mut().set_logical_type(id, logical);
+                            id
+                        }
+                    };
+                    using.push(UsingColumn {
+                        name: col_name,
+                        left: left_id,
+                        right: right_id,
+                        column_id,
+                        value,
+                    });
                     conds.push(self.analyze_binary_operator(
                         novarocks_scalar_types::OperatorFunction::Equal,
                         left_key,
@@ -300,33 +299,14 @@ impl<'a> super::AnalyzerContext<'a> {
             None => None,
         };
 
-        let prefer_right = matches!(join_kind, JoinKind::RightOuter);
-        match join_kind {
-            JoinKind::LeftSemi | JoinKind::LeftAnti => {}
-            JoinKind::RightSemi | JoinKind::RightAnti => current_scope = right_scope,
-            _ => {
-                match join_kind {
-                    JoinKind::LeftOuter => right_scope.mark_all_nullable(),
-                    JoinKind::RightOuter => current_scope.mark_all_nullable(),
-                    JoinKind::FullOuter => {
-                        current_scope.mark_all_nullable();
-                        right_scope.mark_all_nullable();
-                    }
-                    _ => {}
-                }
-                current_scope.merge(&right_scope);
-            }
-        }
-        if !using_output.is_empty() {
-            current_scope.apply_using_layout(&using_output, prefer_right);
-            current_scope.publish_using_columns(using_output);
-        }
+        let current_scope = AnalyzerScope::join(current_scope, right_scope, join_kind, &using);
         let current_rel = Relation::Join(novarocks_sql_parser::ast::AstBox::new(JoinRelation {
             naa_author: None,
             left: current_rel,
             right: right_rel,
             join_type: join_kind,
             condition,
+            using,
         }));
 
         Ok((current_rel, current_scope))
@@ -415,6 +395,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     .map(|part| part.value.as_str())
                     .unwrap_or(&source.declaration.table),
                 Some(source.kind),
+                node.name.span,
             );
         }
         let name = &node.name;
@@ -497,7 +478,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     catalog_override.as_deref(),
                     &db_lower,
                     &tbl_lower,
-                    metadata_ty.provider_kind(),
+                    metadata_ty.connector_kind(),
                 )
                 .map_err(|error| AnalyzeError::unknown_table(error, name_span))?;
             if metadata_ty == MetadataTableKind::Partitions {
@@ -514,6 +495,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 db_lower,
                 table_def.planner,
                 metadata_ty,
+                name.span,
+                format!("{tbl_lower}${}", metadata.value.to_lowercase()),
                 alias.map(|a| a.name.value.clone()),
             );
         }
@@ -591,6 +574,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 metadata.relation.namespace,
                 table.planner,
                 metadata.kind,
+                name.span,
+                tbl_lower,
                 Some(qualifier),
             );
         }
@@ -607,7 +592,7 @@ impl<'a> super::AnalyzerContext<'a> {
                     version.span,
                 ));
             }
-            return self.analyze_system_table(declaration.clone(), alias, &tbl, None);
+            return self.analyze_system_table(declaration.clone(), alias, &tbl, None, name.span);
         }
 
         let resolved_table = if let Some(version) = version {
@@ -651,6 +636,10 @@ impl<'a> super::AnalyzerContext<'a> {
         // Build scope
         let mut scope = self.new_scope();
         let crate::planner::table::ScanSource::Sql(source) = &mut table_def.source;
+        self.factory
+            .borrow_mut()
+            .access
+            .policy_source(Some(source.binding));
         let mv_view_columns = source.mv_view.take().map(|view| view.storage_ordinals);
         let qualifier = alias_name.as_deref().unwrap_or_else(|| {
             if mv_view_columns.is_some() {
@@ -664,6 +653,41 @@ impl<'a> super::AnalyzerContext<'a> {
             &resolved_table.catalog.columns,
             self.control,
         )?;
+        // Authorize the SQL relation and public columns, never a private
+        // materialized storage layout or its helper fields.
+        let mut identity = resolved_table.catalog.identity.clone();
+        if mv_view_columns.is_some() {
+            identity.namespace.clone_from(&db_lower);
+            identity.table.clone_from(&tbl_lower);
+        }
+        let occurrence = self.factory.borrow_mut().access.bind(
+            identity,
+            name.span,
+            column_ids
+                .iter()
+                .zip(&resolved_table.catalog.columns)
+                .map(|(&id, column)| (id, column.name.as_str())),
+        );
+        if source.mv_read_selection() == crate::planner::table::SqlMvReadSelection::Branch
+            && let Some(crate::planning::catalog::SqlTimeTravelSelection::NamedReference(branch)) =
+                source.mv_read_selection_key()
+        {
+            self.factory
+                .borrow_mut()
+                .access
+                .set_branch(occurrence, branch);
+        }
+        if (self.purpose == super::QueryAnalysisPurpose::WriteSource
+            || self
+                .prepared_parameters
+                .is_some_and(|parameters| parameters.is_description()))
+            && name.span == novarocks_sql_parser::SYNTHETIC
+        {
+            self.factory
+                .borrow_mut()
+                .access
+                .generated_target(occurrence);
+        }
         if let Some(ordinals) = &mv_view_columns {
             let mut physical = vec![None; table_def.columns.len()];
             for (ordinal, column) in ordinals.iter().zip(column_ids) {
@@ -689,12 +713,6 @@ impl<'a> super::AnalyzerContext<'a> {
                 .collect::<Result<Vec<_>, AnalyzeError>>()?;
         }
         self.describe_table_origin(&column_ids, &resolved_table.catalog.identity);
-        self.register_retired_fields(
-            &column_ids,
-            &table_def.columns,
-            &resolved_table.catalog.identity,
-            &source.retired_read_fields,
-        )?;
         // Register Iceberg V3 row-lineage pseudo-columns (_row_id,
         // _last_updated_sequence_number) when the table carries them.
         // These are hidden from SELECT * but resolvable by explicit name.
@@ -704,6 +722,13 @@ impl<'a> super::AnalyzerContext<'a> {
                 &resolved_table.catalog.hidden_columns,
                 self.control,
             )?;
+            self.factory.borrow_mut().access.extend(
+                occurrence,
+                meta_ids
+                    .iter()
+                    .zip(&resolved_table.catalog.hidden_columns)
+                    .map(|(&id, column)| (id, column.name.as_str())),
+            );
             self.describe_table_origin(&meta_ids, &resolved_table.catalog.identity);
             column_ids.extend(meta_ids);
         }
@@ -713,9 +738,10 @@ impl<'a> super::AnalyzerContext<'a> {
             .map(|alias| alias.columns.to_vec())
             .unwrap_or_default();
         let alias_span = alias.map(|alias| alias.span).unwrap_or(name_span);
-        scope.apply_column_aliases(&column_aliases, alias_span)?;
+        let qualifier = qualifier.to_owned();
+        self.factory.borrow_mut().access.bind_ordinary_table();
         let relation = Relation::Scan(ScanRelation {
-            column_aliases,
+            column_aliases: column_aliases.clone(),
             alias_span,
             database: if mv_view_columns.is_some() {
                 source.table.namespace.clone()
@@ -727,31 +753,10 @@ impl<'a> super::AnalyzerContext<'a> {
             column_ids,
         });
 
+        let (relation, mut scope) =
+            self.protect_relation(relation, scope, occurrence, name.span, &qualifier)?;
+        scope.apply_column_aliases(&column_aliases, alias_span)?;
         Ok((relation, scope))
-    }
-
-    fn register_retired_fields(
-        &self,
-        column_ids: &[ColumnId],
-        columns: &[novarocks_catalog_types::schema::ColumnDef],
-        origin: &novarocks_catalog_types::naming::TableIdentity,
-        retired: &[novarocks_connector_types::ConnectorRetiredReadField],
-    ) -> Result<(), AnalyzeError> {
-        for field in retired {
-            self.check_control()?;
-            if let Some((ordinal, _)) = columns
-                .iter()
-                .enumerate()
-                .find(|(_, column)| column.name == field.field_path[0])
-            {
-                self.factory.borrow_mut().register_retired_read_field(
-                    column_ids[ordinal],
-                    origin.fqn(),
-                    field.clone(),
-                );
-            }
-        }
-        Ok(())
     }
 
     pub(super) fn describe_table_origin(
@@ -772,6 +777,8 @@ impl<'a> super::AnalyzerContext<'a> {
         database: String,
         table: TableDef,
         metadata_table_type: MetadataTableKind,
+        span: novarocks_sql_parser::Span,
+        relation_name: String,
         alias: Option<String>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let mut scope = self.new_scope();
@@ -782,8 +789,24 @@ impl<'a> super::AnalyzerContext<'a> {
             .iter()
             .map(|column| scope.add_table_column(Some(qualifier), column, self.control))
             .collect::<Result<Vec<_>, AnalyzeError>>()?;
+        let crate::planner::table::ScanSource::Sql(source) = &table.source;
+        self.factory
+            .borrow_mut()
+            .access
+            .policy_source(Some(source.binding));
+        let occurrence = self.factory.borrow_mut().access.bind(
+            novarocks_catalog_types::naming::TableIdentity::new(
+                &source.table.catalog,
+                &database,
+                &relation_name,
+            ),
+            span,
+            column_ids
+                .iter()
+                .zip(&table.columns)
+                .map(|(&id, column)| (id, column.name.as_str())),
+        );
         if self.factory.borrow().prepared_description.is_some() {
-            let crate::planner::table::ScanSource::Sql(source) = &table.source;
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 &source.table.catalog,
                 &database,
@@ -791,6 +814,7 @@ impl<'a> super::AnalyzerContext<'a> {
             );
             self.describe_table_origin(&column_ids, &origin);
         }
+        let qualifier = qualifier.to_owned();
         let relation = Relation::IcebergMetadataScan(IcebergMetadataScanRelation {
             database,
             table,
@@ -798,7 +822,7 @@ impl<'a> super::AnalyzerContext<'a> {
             alias,
             column_ids,
         });
-        Ok((relation, scope))
+        self.protect_relation(relation, scope, occurrence, span, &qualifier)
     }
 
     pub(super) fn bind_cte_reference(
@@ -868,6 +892,16 @@ impl<'a> super::AnalyzerContext<'a> {
             self.check_control()?;
             scope.add_field(Some(&alias_name), col);
         }
+        // A CTE consume owns new IDs. Recheck visible names after aliases
+        // so star retains occurrences but a single reference stays ambiguous.
+        if producer_column_ids.iter().any(|id| {
+            self.factory
+                .borrow()
+                .ambiguous_table_function_columns()
+                .contains(id)
+        }) {
+            scope.mark_table_function_name_collisions();
+        }
         Ok((
             Relation::CTEConsume {
                 cte_id: entry_id,
@@ -885,6 +919,7 @@ impl<'a> super::AnalyzerContext<'a> {
         alias: Option<RelationAlias<'_>>,
         qualifier: &str,
         statement_relation: Option<StatementSystemRelation>,
+        span: novarocks_sql_parser::Span,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         let alias_name =
             alias.map_or_else(|| qualifier.to_owned(), |alias| alias.name.value.clone());
@@ -892,9 +927,6 @@ impl<'a> super::AnalyzerContext<'a> {
         let mut required_columns = Vec::new();
         for (ordinal, column) in declaration.columns.iter().enumerate() {
             self.check_control()?;
-            if column.hidden && alias.is_some_and(|alias| !alias.columns.is_empty()) {
-                continue;
-            }
             output_columns.push(OutputColumn {
                 aliased: false,
                 column_id: self.alloc_column_id(
@@ -911,13 +943,25 @@ impl<'a> super::AnalyzerContext<'a> {
             });
             required_columns.push(ordinal);
         }
-        if let Some(alias) = alias {
-            crate::analysis::schema::apply_column_aliases(
-                &mut output_columns,
-                alias.columns,
-                alias.span,
-            )?;
-        }
+        let occurrence = if statement_relation.is_none() {
+            self.factory.borrow_mut().access.policy_source(None);
+            let origin = novarocks_catalog_types::naming::TableIdentity::new(
+                declaration.binding.catalog_name(),
+                &declaration.schema,
+                &declaration.table,
+            );
+            Some(
+                self.factory.borrow_mut().access.bind(
+                    origin,
+                    span,
+                    output_columns
+                        .iter()
+                        .map(|field| (field.column_id, field.name.as_str())),
+                ),
+            )
+        } else {
+            None
+        };
         if self.factory.borrow().prepared_description.is_some() {
             let origin = novarocks_catalog_types::naming::TableIdentity::new(
                 declaration.binding.catalog_name(),
@@ -938,16 +982,21 @@ impl<'a> super::AnalyzerContext<'a> {
             &output_columns,
             &required_columns,
         )?;
-        Ok((
-            Relation::SystemTable {
-                declaration,
-                alias: alias_name,
-                output_columns,
-                required_columns,
-                statement_relation,
-            },
-            scope,
-        ))
+        let relation = Relation::SystemTable {
+            declaration,
+            alias: alias_name.clone(),
+            output_columns,
+            required_columns,
+            statement_relation,
+        };
+        let (relation, mut scope) = match occurrence {
+            Some(id) => self.protect_relation(relation, scope, id, span, &alias_name)?,
+            None => (relation, scope),
+        };
+        if let Some(alias) = alias {
+            scope.apply_system_column_aliases(alias.columns, alias.span)?;
+        }
+        Ok((relation, scope))
     }
 
     pub(super) fn add_system_table_scope_fields(
@@ -1151,7 +1200,12 @@ impl<'a> super::AnalyzerContext<'a> {
         alias: Option<RelationAlias<'_>>,
     ) -> Result<(Relation, AnalyzerScope), AnalyzeError> {
         if crate::compiler::table_changes::is_table_changes(&invocation.name) {
-            let resolved = self.catalog.resolve_table_changes(invocation, None, None)?;
+            let context = self.factory.borrow().access.context();
+            let resolved =
+                self.catalog
+                    .resolve_table_changes(invocation, None, None, &context.subject)?;
+            self.factory.borrow_mut().access.policy_source(None);
+            self.factory.borrow_mut().access.table_changes(&resolved);
             let alias_name = alias.map(|alias| alias.name.value.clone());
             let column_aliases = alias
                 .map(|alias| alias.columns.to_vec())
@@ -1164,7 +1218,8 @@ impl<'a> super::AnalyzerContext<'a> {
                 self.control,
             )?;
             scope.apply_column_aliases(&column_aliases, alias_span)?;
-            scope.mark_table_changes_name_collisions();
+            scope.mark_table_function_name_collisions();
+            self.factory.borrow_mut().access.bind_ordinary_table();
             return Ok((
                 Relation::Scan(ScanRelation {
                     database: resolved.catalog.identity.namespace,
@@ -1176,6 +1231,9 @@ impl<'a> super::AnalyzerContext<'a> {
                 }),
                 scope,
             ));
+        }
+        if let Some(entry) = super::table_expansion::Expansion::lookup(&invocation.name)? {
+            return self.expand_table_function(entry, invocation, alias);
         }
         if !invocation.copartitioning.is_empty() {
             return Err(AnalyzeError::unsupported_expression(
@@ -1437,19 +1495,13 @@ impl<'a> super::AnalyzerContext<'a> {
             &resolved_table.catalog.columns,
             self.control,
         )?;
-        let crate::planner::table::ScanSource::Sql(source) = &table_def.source;
-        self.register_retired_fields(
-            &column_ids,
-            &table_def.columns,
-            &resolved_table.catalog.identity,
-            &source.retired_read_fields,
-        )?;
         let meta_ids = scope.add_iceberg_metadata_columns(
             qualifier,
             &resolved_table.catalog.hidden_columns,
             self.control,
         )?;
         column_ids.extend(meta_ids);
+        self.factory.borrow_mut().access.bind_ordinary_table();
 
         let relation = Relation::IcebergDeltaScan(IcebergDeltaScanRelation {
             catalog,

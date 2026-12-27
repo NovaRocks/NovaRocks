@@ -34,7 +34,6 @@ enum Cause {
     Base64(base64::DecodeError),
     #[cfg(test)]
     DecimalParameters(arrow::error::ArrowError),
-    Bitmap(novarocks_functions::bitmap_value::BitmapValueFailure),
 }
 impl LiteralFailure {
     #[cfg(test)]
@@ -59,11 +58,6 @@ impl LiteralFailure {
         Self(Box::new(Cause::Base64(source)))
     }
 }
-impl From<novarocks_functions::bitmap_value::BitmapValueFailure> for LiteralFailure {
-    fn from(source: novarocks_functions::bitmap_value::BitmapValueFailure) -> Self {
-        Self(Box::new(Cause::Bitmap(source)))
-    }
-}
 impl fmt::Display for LiteralFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self.0.as_ref() {
@@ -75,7 +69,6 @@ impl fmt::Display for LiteralFailure {
                 write!(f, "invalid literal DECIMAL parameters: {source}")
             }
             Cause::Base64(source) => write!(f, "to_binary encode64 decode failed: {source}"),
-            Cause::Bitmap(source) => source.fmt(f),
         }
     }
 }
@@ -86,7 +79,6 @@ impl Error for LiteralFailure {
             Cause::Base64(source) => Some(source),
             #[cfg(test)]
             Cause::DecimalParameters(source) => Some(source),
-            Cause::Bitmap(source) => Some(source),
             _ => None,
         }
     }
@@ -103,7 +95,6 @@ impl FailureProjection for LiteralFailure {
             Cause::Hex { .. } | Cause::Base64(_) => {
                 return novarocks_functions::DataFailureReason::InvalidEncoding.failure_fact();
             }
-            Cause::Bitmap(source) => return source.failure_fact(),
         };
         FailureFact::new(
             class,

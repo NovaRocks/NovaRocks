@@ -19,13 +19,16 @@
 -- Keep the Local AVG intermediate-state layout intact across a hash exchange.
 DROP TABLE IF EXISTS ${case_db}.materialized_output_layout_dist_t;
 CREATE TABLE ${case_db}.materialized_output_layout_dist_t (dept INT, score INT);
+-- Repeat a group to exercise partial aggregation with the full state width.
 INSERT INTO ${case_db}.materialized_output_layout_dist_t VALUES
     ROW(1, 10),
     ROW(1, 20),
     ROW(1, 30),
     ROW(2, 5),
     ROW(2, 15),
-    ROW(2, 25);
+    ROW(2, 25)
+UNION ALL
+SELECT 1, 20 FROM TABLE(sequence(1, 10000)) AS copies(i);
 ANALYZE ${case_db}.materialized_output_layout_dist_t;
 
 -- @skip_result_check=true

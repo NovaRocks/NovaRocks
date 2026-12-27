@@ -37,9 +37,9 @@ use tokio::runtime::Runtime;
 use tokio::task::JoinHandle;
 
 use crate::runtime::execution_runtime::ExecutionRuntimeConfig;
+use crate::runtime::runtime_state::RuntimeErrorState;
 use crate::runtime::task::ExecutionFailure;
 use crate::runtime::task::io::{TaskIoError, TaskIoErrorKind, TaskIoOperation};
-use crate::runtime::task_control::TaskExecutionControl;
 
 // Deep SQL planning and fragment building need more than the platform default stack.
 const WORKER_STACK_SIZE_BYTES: usize = 16 * 1024 * 1024;
@@ -132,9 +132,7 @@ impl From<IoSpawnRefused> for ExecutionFailure {
 }
 
 fn task_actor_memory_failure(cause: novarocks_memory::lane::CoverageError) -> ExecutionFailure {
-    ExecutionFailure::from_domain(novarocks_memory_failure::PooledFundingFailure(
-        novarocks_memory::PooledFundingError::Coverage(cause),
-    ))
+    ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
 }
 
 /// Waiting stopped at the existing shutdown deadline. The original live actor
@@ -302,7 +300,7 @@ impl IoExecutor {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Process sink-IO dispatch requires the original task control entry; see ADR-0218."
+        reason = "Only the bound sink actor can submit work and its writer retains the JoinHandle."
     )]
     fn spawn_on<F>(&self, fut: F) -> JoinHandle<F::Output>
     where
@@ -316,11 +314,7 @@ impl IoExecutor {
 
     /// Submit one Task-owned actor to this service. The Task owner joins its
     /// actor; this process-level count is only the shutdown wait inventory.
-    pub fn spawn<F>(
-        &self,
-        _owner: &TaskExecutionControl,
-        fut: F,
-    ) -> Result<JoinHandle<F::Output>, IoSpawnRefused>
+    fn spawn<F>(&self, fut: F) -> Result<JoinHandle<F::Output>, IoSpawnRefused>
     where
         F: Future + Send + 'static,
         F::Output: Send + 'static,
@@ -338,9 +332,8 @@ impl IoExecutor {
         }))
     }
 
-    pub(crate) fn spawn_with_memory_observation<F>(
+    fn spawn_with_memory_observation<F>(
         &self,
-        owner: &TaskExecutionControl,
         observation: Option<&novarocks_memory::lane::LaneShards>,
         make: impl FnOnce() -> F,
     ) -> Result<JoinHandle<F::Output>, IoSpawnRefused>
@@ -350,33 +343,45 @@ impl IoExecutor {
     {
         match observation {
             Some(memory) => self.spawn(
-                owner,
                 novarocks_memory::attribution::future::AttributedFuture::new(memory.clone(), make),
             ),
-            None => self.spawn(owner, make()),
+            None => self.spawn(make()),
         }
     }
 
     pub(crate) fn spawn_task_actor<F>(
         &self,
-        owner: &TaskExecutionControl,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        binding: &Arc<RuntimeErrorState>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
         make: impl FnOnce() -> F,
     ) -> Result<JoinHandle<()>, ExecutionFailure>
     where
         F: Future<Output = ()> + Send + 'static,
     {
+        let owner = binding.task_execution_control();
+        #[cfg(not(test))]
+        let owner = owner.ok_or_else(|| {
+            ExecutionFailure::from_domain(crate::runtime::task_control::MissingTaskExecutionControl)
+        })?;
         let Some(memory) = memory else {
-            return Ok(self.spawn_with_memory_observation(owner, observation, make)?);
+            return Ok(self.spawn_with_memory_observation(observation, make)?);
         };
         let future = novarocks_memory::attribution::future::TaskAttributedFuture::try_new(
             memory.clone(),
             make,
         )
         .map_err(task_actor_memory_failure)?;
-        let reporter = owner.in_phase(novarocks_execution_types::TaskFailurePhase::Execution);
-        Ok(self.spawn(owner, async move {
+        let phase = novarocks_execution_types::TaskFailurePhase::Execution;
+        #[cfg(not(test))]
+        let reporter = owner.in_phase(phase);
+        // A local fixture owns its error state directly and has no Worker identity.
+        #[cfg(test)]
+        let reporter: Arc<dyn crate::runtime::task::ExecutionFailureReporter> = match owner {
+            Some(owner) => Arc::new(owner.in_phase(phase)),
+            None => binding.clone(),
+        };
+        Ok(self.spawn(async move {
             if let Err(cause) = future.await {
                 reporter.report_failure(task_actor_memory_failure(cause));
             }
@@ -428,20 +433,16 @@ impl IoExecutor {
         }
     }
 
-    /// Submit a fallible test actor through the same Task-qualified entry.
+    /// Submit a fallible test actor through the same private admission path.
     #[cfg(test)]
-    fn spawn_fallible<F, T, E>(
-        &self,
-        owner: &TaskExecutionControl,
-        fut: F,
-    ) -> Result<JoinHandle<Result<T, E>>, IoSpawnRefused>
+    fn spawn_fallible<F, T, E>(&self, fut: F) -> Result<JoinHandle<Result<T, E>>, IoSpawnRefused>
     where
         F: Future<Output = Result<T, E>> + Send + 'static,
         T: Send + 'static,
         E: Send + 'static,
     {
         let metrics = self.metrics.clone();
-        self.spawn(owner, async move {
+        self.spawn(async move {
             let out = fut.await;
             if out.is_err() {
                 metrics.errors.fetch_add(1, Ordering::Relaxed);
@@ -499,15 +500,6 @@ fn build_runtime(
     }))
 }
 
-/// Unit tests may exercise a deliberately local error/health domain. Their
-/// service submission still uses the explicit development-only Task token;
-/// this adapter is absent from ordinary dev and release library targets.
-#[cfg(test)]
-pub(crate) fn test_io_control() -> TaskExecutionControl {
-    crate::runtime::task_control::test_support::Owner::new()
-        .view(novarocks_execution_types::TaskFailurePhase::Execution)
-}
-
 #[cfg(test)]
 pub(crate) fn test_attributed_allocation() -> novarocks_memory::lane::RecordRef {
     use novarocks_memory::attribution::AttributingAllocator;
@@ -537,9 +529,7 @@ mod tests {
             exchange_send_buffer_bytes: 1,
             partitioning_buffer_bytes:
                 crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            operator_buffer_chunks: 1,
-            local_exchange_buffer_mem_limit_per_driver: 1,
-            local_exchange_max_buffered_rows: 1,
+            local_exchange_buffer_bytes: 1,
             runtime_filter_scan_wait_time_ms_override: None,
             runtime_filter_wait_timeout_ms_override: None,
             sink_io_worker_threads: 1,
@@ -553,7 +543,7 @@ mod tests {
         let services = services();
         let handle = services
             .sink_io()
-            .spawn(&test_io_control(), async {
+            .spawn(async {
                 std::thread::current()
                     .name()
                     .map(|s| s.to_string())
@@ -571,9 +561,7 @@ mod tests {
     fn spawn_accounts_submit_start_complete() {
         let executor = services().sink_io().with_isolated_metrics();
         let before = executor.metrics().snapshot();
-        let handle = executor
-            .spawn(&test_io_control(), async { 42_u32 })
-            .unwrap();
+        let handle = executor.spawn(async { 42_u32 }).unwrap();
         let value = futures::executor::block_on(handle).expect("join");
         assert_eq!(value, 42);
         let after = executor.metrics().snapshot();
@@ -587,9 +575,7 @@ mod tests {
         let executor = services().sink_io().with_isolated_metrics();
         let before = executor.metrics().snapshot();
         let handle = executor
-            .spawn_fallible(&test_io_control(), async {
-                Err::<(), String>("boom".to_string())
-            })
+            .spawn_fallible(async { Err::<(), String>("boom".to_string()) })
             .unwrap();
         let out = futures::executor::block_on(handle).expect("join");
         assert!(out.is_err());
@@ -605,10 +591,7 @@ mod tests {
             .expect("test runtime");
         runtime.block_on(async {
             let services = services();
-            let handle = services
-                .sink_io()
-                .spawn(&test_io_control(), async { 7_u8 })
-                .unwrap();
+            let handle = services.sink_io().spawn(async { 7_u8 }).unwrap();
             assert_eq!(handle.await.expect("join"), 7);
             drop(services);
         });
@@ -620,7 +603,7 @@ mod tests {
         let executor = services.sink_io();
         executor.close_admission();
         let before = executor.metrics().snapshot();
-        let result = executor.spawn(&test_io_control(), async {});
+        let result = executor.spawn(async {});
         assert!(matches!(result, Err(IoSpawnRefused)));
         assert_eq!(executor.metrics().snapshot(), before);
         assert_eq!(executor.lifecycle.state.lock().unwrap().live, 0);
@@ -655,14 +638,11 @@ mod tests {
         let (release, released) = std::sync::mpsc::channel();
         let destroyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let handle = executor
-            .spawn(
-                &test_io_control(),
-                ReadyAfterCapture(Capture {
-                    entered: Some(entered),
-                    release: released,
-                    destroyed: destroyed.clone(),
-                }),
-            )
+            .spawn(ReadyAfterCapture(Capture {
+                entered: Some(entered),
+                release: released,
+                destroyed: destroyed.clone(),
+            }))
             .unwrap();
         at_drop.recv_timeout(Duration::from_secs(5)).unwrap();
         executor.close_admission();
@@ -682,10 +662,8 @@ mod tests {
 
     #[test]
     fn m03a_sink_io_observes_actual_construction_poll_and_unstarted_drop() {
+        use novarocks_memory::LaneShards;
         use novarocks_memory::lane::RecordRef;
-        use novarocks_memory::{
-            AccountKind, AuthorityConfig, ExternalRef, LaneShards, MemoryAuthority,
-        };
         struct Captures {
             seen: Arc<Mutex<Vec<(RecordRef, RecordRef)>>>,
             owner: LaneShards,
@@ -703,26 +681,19 @@ mod tests {
             }
         }
 
-        let authority =
-            MemoryAuthority::new(AuthorityConfig::new(1 << 30, 1 << 29, 1 << 29)).unwrap();
-        let account = || {
-            authority
-                .create_account(AccountKind::Work, ExternalRef::NONE)
-                .unwrap()
-        };
-        let a = account().create_lane_shards();
-        let b = account().create_lane_shards();
+        let manager = crate::runtime::execution_runtime::test_memory_manager();
+        let a = manager.create_service_observation();
+        let b = manager.create_service_observation();
         let seen = Arc::new(Mutex::new(Vec::new()));
         let services = services();
         let executor = services.sink_io();
-        let task = test_io_control();
         let capture = || Captures {
             seen: seen.clone(),
             owner: a.clone(),
         };
         let handle = b
             .run(|| {
-                executor.spawn_with_memory_observation(&task, Some(&a), || {
+                executor.spawn_with_memory_observation(Some(&a), || {
                     let captured = capture();
                     captured.observe();
                     async move { captured.observe() }
@@ -736,7 +707,7 @@ mod tests {
         b.run(|| {
             assert_eq!(
                 executor
-                    .spawn_with_memory_observation(&task, Some(&a), || {
+                    .spawn_with_memory_observation(Some(&a), || {
                         let captured = capture();
                         async move {
                             std::hint::black_box(&captured);
@@ -762,7 +733,7 @@ mod tests {
         let executor = services.sink_io();
         let (release, released) = tokio::sync::oneshot::channel::<()>();
         let handle = executor
-            .spawn(&test_io_control(), async {
+            .spawn(async {
                 let _ = released.await;
             })
             .unwrap();
@@ -776,7 +747,7 @@ mod tests {
             }
         );
         assert_eq!(executor.lifecycle.state.lock().unwrap().live, 1);
-        assert!(executor.spawn(&test_io_control(), async {}).is_err());
+        assert!(executor.spawn(async {}).is_err());
         release.send(()).unwrap();
         futures::executor::block_on(handle).unwrap();
         executor.wait_live_exit(Duration::ZERO).unwrap();
@@ -871,18 +842,15 @@ mod tests {
         let destroyed = Arc::new(std::sync::atomic::AtomicBool::new(false));
         let (entered, started) = std::sync::mpsc::channel();
         let handle = executor
-            .spawn(
-                &test_io_control(),
-                ProbeFuture {
-                    capture: ExitProbe {
-                        lifecycle: executor.lifecycle.clone(),
-                        destroyed: destroyed.clone(),
-                        panic: false,
-                    },
-                    pending: true,
-                    entered: Some(entered),
+            .spawn(ProbeFuture {
+                capture: ExitProbe {
+                    lifecycle: executor.lifecycle.clone(),
+                    destroyed: destroyed.clone(),
+                    panic: false,
                 },
-            )
+                pending: true,
+                entered: Some(entered),
+            })
             .unwrap();
         started.recv_timeout(Duration::from_secs(5)).unwrap();
         handle.abort();
@@ -941,10 +909,7 @@ mod tests {
         let runtime = crate::runtime::execution_runtime::test_execution_runtime();
         let executor = runtime.services().sink_io().clone();
         runtime.shutdown_sink_io().unwrap();
-        assert!(matches!(
-            executor.spawn(&test_io_control(), async {}),
-            Err(IoSpawnRefused)
-        ));
+        assert!(matches!(executor.spawn(async {}), Err(IoSpawnRefused)));
         runtime.shutdown_sink_io().unwrap();
         assert_eq!(executor.lifecycle.state.lock().unwrap().live, 0);
     }

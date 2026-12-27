@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{ConnectorError, ConnectorInstanceId};
+use crate::{CatalogName, ConnectorError};
 use arrow_schema::SchemaRef;
 use bytes::Bytes;
 use serde::de::{SeqAccess, Visitor};
@@ -29,7 +29,7 @@ use std::{fmt, sync::Arc};
 /// admission omits it from SQL-owned write shaping.
 pub const CONNECTOR_FIELD_HIDDEN_FROM_SQL: &str = "novarocks.connector.hidden_from_sql";
 
-/// Upper bounds for the provider-neutral facts returned together with one
+/// Upper bounds for the connector-neutral facts returned together with one
 /// connector table schema. These facts are request-local metadata, not a
 /// durable connector contract or a table-handle payload.
 pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_COLUMNS: usize = 4_096;
@@ -38,31 +38,32 @@ pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_FOREIGN_KEY_CONSTRAINTS: usize = 1_0
 pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_CONSTRAINT_COLUMNS: usize = 256;
 pub const MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS: usize = 256;
 
-const TABLE_PLANNING_FACT_COLUMN_BYTES: usize = 16;
-const TABLE_PLANNING_FACT_CONSTRAINT_BYTES: usize = 16;
-const TABLE_DEFINITION_COLUMN_BYTES: usize = 24;
-const TABLE_DEFINITION_TYPE_NODE_BYTES: usize = 16;
-const COLUMN_DEFAULT_NODE_BYTES: usize = 24;
-
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorNamespaceIdentity {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub namespace: Arc<str>,
+}
+
+/// One catalog's visible root namespaces and its original opaque continuation.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorNamespaceListPage {
+    pub namespaces: Vec<ConnectorNamespaceIdentity>,
+    pub next_page_token: Option<Arc<str>>,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct ConnectorTableIdentity {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub namespace: Arc<str>,
     pub table: Arc<str>,
 }
 
-/// Maximum durable payload size for one provider-owned physical table object
+/// Maximum durable payload size for one connector-owned physical table object
 /// identifier. This is deliberately far below a coordinator durable record budget
 /// and is independent from table-handle wire bounds.
 pub const MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES: usize = 256;
 
-/// Opaque provider-owned identity for one physical table object.
+/// Opaque connector-owned identity for one physical table object.
 ///
 /// Unlike [`ConnectorTableIdentity`], which is a logical name triplet used for
 /// catalog lookup, this value answers whether a lookup still denotes the same
@@ -162,7 +163,7 @@ impl<'de> Deserialize<'de> for ConnectorTableObjectId {
 /// Selects which table version a physical-object binding resolves.
 ///
 /// STAT-2B supports only the current version. New variants must be handled
-/// explicitly by every provider, so an implementation can never silently
+/// explicitly by every connector, so an implementation can never silently
 /// reinterpret an unknown selector as current.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -179,17 +180,6 @@ pub enum ConnectorTableColumnVisibility {
     Hidden,
 }
 
-/// SQL semantic kind whose meaning cannot be recovered from the Arrow storage
-/// type alone.
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum ConnectorTableColumnSemanticKind {
-    #[default]
-    None,
-    Bitmap,
-    Hll,
-}
-
 /// Connector-owned role of one field in the frozen Arrow schema.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[non_exhaustive]
@@ -199,11 +189,11 @@ pub enum ConnectorTableColumnRole {
     RowLineageSystem,
 }
 
-/// Provider-neutral value a connector applies to one column when a write omits
+/// Connector-neutral value a connector applies to one column when a write omits
 /// it.
 ///
-/// This is a sealed literal tree, not a provider payload: it carries no field
-/// id, no table-format encoding, and no handle bytes. Providers that cannot
+/// This is a sealed literal tree, not a connector payload: it carries no field
+/// id, no table-format encoding, and no handle bytes. Connectors that cannot
 /// express a column default return `None` on the owning fact, and generic write
 /// admission then behaves exactly as it does for a column with no default.
 ///
@@ -259,26 +249,15 @@ pub enum ConnectorColumnDefault {
     Map(Vec<(ConnectorColumnDefault, ConnectorColumnDefault)>),
 }
 
-/// A persisted field that the provider can identify but SQL may no longer read.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct ConnectorRetiredReadField {
-    /// Exact path beginning with the corresponding Arrow top-level field.
-    pub field_path: Vec<String>,
-    pub field_id: i32,
-    pub sql_type: &'static str,
-}
-
-/// Provider-neutral planning facts for one Arrow schema field. The ordinal is
+/// Connector-neutral planning facts for one Arrow schema field. The ordinal is
 /// deliberately explicit so Core can project facts without inspecting a
-/// provider-private table-handle payload.
+/// connector-private table-handle payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableColumnPlanningFact {
     field_ordinal: u32,
     visibility: ConnectorTableColumnVisibility,
-    semantic_kind: ConnectorTableColumnSemanticKind,
     role: ConnectorTableColumnRole,
     write_default: Option<ConnectorColumnDefault>,
-    retired_read_fields: Vec<ConnectorRetiredReadField>,
     write_input: Option<super::ConnectorWriteFieldRequest>,
 }
 
@@ -286,16 +265,13 @@ impl ConnectorTableColumnPlanningFact {
     pub const fn new(
         field_ordinal: u32,
         visibility: ConnectorTableColumnVisibility,
-        semantic_kind: ConnectorTableColumnSemanticKind,
         role: ConnectorTableColumnRole,
     ) -> Self {
         Self {
             field_ordinal,
             visibility,
-            semantic_kind,
             role,
             write_default: None,
-            retired_read_fields: Vec::new(),
             write_input: None,
         }
     }
@@ -319,15 +295,11 @@ impl ConnectorTableColumnPlanningFact {
         self.visibility
     }
 
-    pub const fn semantic_kind(&self) -> ConnectorTableColumnSemanticKind {
-        self.semantic_kind
-    }
-
     pub const fn role(&self) -> ConnectorTableColumnRole {
         self.role
     }
 
-    /// Preserve a complete Provider-authored writer input separately from the
+    /// Preserve a complete Connector-authored writer input separately from the
     /// read schema. None explicitly retains the complete read declaration.
     #[must_use]
     pub fn with_write_input(
@@ -336,16 +308,6 @@ impl ConnectorTableColumnPlanningFact {
     ) -> Self {
         self.write_input = write_input;
         self
-    }
-
-    #[must_use]
-    pub fn with_retired_read_fields(mut self, fields: Vec<ConnectorRetiredReadField>) -> Self {
-        self.retired_read_fields = fields;
-        self
-    }
-
-    pub fn retired_read_fields(&self) -> &[ConnectorRetiredReadField] {
-        &self.retired_read_fields
     }
 
     pub const fn write_input(&self) -> Option<&super::ConnectorWriteFieldRequest> {
@@ -376,7 +338,7 @@ impl ConnectorTableUniqueConstraint {
 
 /// A canonical foreign-key declaration. Local columns are schema ordinals;
 /// the referenced table is a connector identity and its column names are
-/// canonical SQL names. Provider-private IDs never cross this boundary.
+/// canonical SQL names. Connector-private IDs never cross this boundary.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTableForeignKeyConstraint {
     local_column_ordinals: Vec<u32>,
@@ -410,8 +372,8 @@ impl ConnectorTableForeignKeyConstraint {
     }
 }
 
-/// Bounded provider-neutral facts needed by Core to materialize SQL table
-/// columns and optimizer UK/FK facts. Providers that have no additional facts
+/// Bounded connector-neutral facts needed by Core to materialize SQL table
+/// columns and optimizer UK/FK facts. Connectors that have no additional facts
 /// return [`Self::empty`].
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorTablePlanningFacts {
@@ -445,7 +407,6 @@ impl ConnectorTablePlanningFacts {
         unique_constraints: Vec<ConnectorTableUniqueConstraint>,
         foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
         partition_source_column_ordinals: Vec<u32>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_projection(
             schema,
@@ -453,7 +414,6 @@ impl ConnectorTablePlanningFacts {
             unique_constraints,
             foreign_key_constraints,
             Some(partition_source_column_ordinals),
-            max_total_payload_bytes,
         )
     }
 
@@ -464,7 +424,6 @@ impl ConnectorTablePlanningFacts {
         column_facts: Vec<ConnectorTableColumnPlanningFact>,
         unique_constraints: Vec<ConnectorTableUniqueConstraint>,
         foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         Self::try_new_projection(
             schema,
@@ -472,7 +431,6 @@ impl ConnectorTablePlanningFacts {
             unique_constraints,
             foreign_key_constraints,
             None,
-            max_total_payload_bytes,
         )
     }
 
@@ -482,29 +440,12 @@ impl ConnectorTablePlanningFacts {
         mut unique_constraints: Vec<ConnectorTableUniqueConstraint>,
         mut foreign_key_constraints: Vec<ConnectorTableForeignKeyConstraint>,
         mut partition_source_column_ordinals: Option<Vec<u32>>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
-        let write_default_bytes = validate_column_facts(schema, &column_facts)?;
+        validate_column_facts(schema, &column_facts)?;
         validate_unique_constraints(schema, &mut unique_constraints)?;
         validate_foreign_key_constraints(schema, &mut foreign_key_constraints)?;
         if let Some(ordinals) = &mut partition_source_column_ordinals {
             validate_partition_source_columns(schema, ordinals)?;
-        }
-
-        let bytes = planning_facts_bytes(
-            &column_facts,
-            &unique_constraints,
-            &foreign_key_constraints,
-            partition_source_column_ordinals
-                .as_deref()
-                .unwrap_or_default(),
-        )
-        .saturating_add(write_default_bytes);
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::ResourceExhausted,
-                "connector table planning facts exceed request total payload budget",
-            ));
         }
 
         Ok(Self {
@@ -527,13 +468,13 @@ impl ConnectorTablePlanningFacts {
         &self.foreign_key_constraints
     }
 
-    /// Ascending, de-duplicated schema ordinals of the columns the provider
+    /// Ascending, de-duplicated schema ordinals of the columns the connector
     /// currently derives its partitioning from.
     ///
     /// This is a membership fact only: it says which columns participate, never
-    /// how they are transformed. An empty slice means the provider declares no
+    /// how they are transformed. An empty slice means the connector declares no
     /// partition source columns, which is not the same as "unknown" — a
-    /// provider that cannot state this fact must fail its current metadata
+    /// connector that cannot state this fact must fail its current metadata
     /// request rather than return an empty list. None explicitly identifies a
     /// frozen snapshot source for which current write-layout membership is not
     /// applicable; it does not describe that snapshot's file partition specs.
@@ -542,14 +483,12 @@ impl ConnectorTablePlanningFacts {
     }
 }
 
-/// Validate the per-column facts against the frozen schema and return the byte
-/// cost contributed by their write-default trees.
 fn validate_column_facts(
     schema: &SchemaRef,
     column_facts: &[ConnectorTableColumnPlanningFact],
-) -> Result<usize, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if column_facts.is_empty() {
-        return Ok(0);
+        return Ok(());
     }
     if column_facts.len() > MAX_CONNECTOR_TABLE_PLANNING_FACT_COLUMNS {
         return Err(ConnectorError::new(
@@ -563,7 +502,6 @@ fn validate_column_facts(
             "connector table planning facts do not cover the frozen schema",
         ));
     }
-    let mut write_default_bytes = 0usize;
     for (expected, fact) in column_facts.iter().enumerate() {
         let expected = u32::try_from(expected).map_err(|_| {
             ConnectorError::new(
@@ -576,20 +514,6 @@ fn validate_column_facts(
                 super::ConnectorErrorKind::CorruptData,
                 "connector table planning facts contain a duplicate or misaligned schema ordinal",
             ));
-        }
-        for retired in fact.retired_read_fields() {
-            if retired.field_id <= 0
-                || retired.sql_type.is_empty()
-                || !retired
-                    .field_path
-                    .first()
-                    .is_some_and(|field| field == schema.field(expected as usize).name())
-                || retired.field_path.iter().any(String::is_empty)
-            {
-                return Err(corrupt_definition(
-                    "connector retired read field differs from its source declaration",
-                ));
-            }
         }
         if let Some(input) = &fact.write_input {
             let field = schema.field(expected as usize);
@@ -617,13 +541,6 @@ fn validate_column_facts(
             crate::validate_write_input_projection_observed(value, input.storage_type(), || {
                 Ok::<_, ConnectorError>(())
             })?;
-            let bytes = write_input_representation_bytes(input).ok_or_else(|| {
-                ConnectorError::new(
-                    super::ConnectorErrorKind::ResourceExhausted,
-                    "connector planning write input representation overflowed",
-                )
-            })?;
-            write_default_bytes = write_default_bytes.saturating_add(bytes);
         }
         if let Some(write_default) = fact.write_default.as_ref() {
             if matches!(write_default, ConnectorColumnDefault::Null) {
@@ -632,14 +549,13 @@ fn validate_column_facts(
                     "connector column write default cannot be NULL at the top level",
                 ));
             }
-            write_default_bytes =
-                write_default_bytes.saturating_add(validate_column_default(write_default, 1)?);
+            validate_column_default(write_default, 1)?;
         }
     }
-    Ok(write_default_bytes)
+    Ok(())
 }
 
-/// Validate one write-default subtree and account its actual bytes.
+/// Validate one write-default subtree.
 ///
 /// The invariants mirror the neutral column-default vocabulary this value is
 /// projected to: a FIXED default must match its declared width, a map key can
@@ -648,7 +564,7 @@ fn validate_column_facts(
 fn validate_column_default(
     value: &ConnectorColumnDefault,
     depth: usize,
-) -> Result<usize, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(corrupt_column_default(format!(
             "connector column write default: {}",
@@ -656,14 +572,8 @@ fn validate_column_default(
         )));
     }
 
-    let mut bytes = COLUMN_DEFAULT_NODE_BYTES;
     match value {
-        ConnectorColumnDefault::String(text) => {
-            bytes = bytes.saturating_add(text.len());
-        }
-        ConnectorColumnDefault::Binary(payload) => {
-            bytes = bytes.saturating_add(payload.len());
-        }
+        ConnectorColumnDefault::String(_) | ConnectorColumnDefault::Binary(_) => {}
         ConnectorColumnDefault::Decimal {
             precision, scale, ..
         } => {
@@ -690,18 +600,15 @@ fn validate_column_default(
                     "connector column write default FIXED size does not match its byte length",
                 ));
             }
-            bytes = bytes.saturating_add(fixed_bytes.len());
         }
         ConnectorColumnDefault::Struct(fields) => {
-            for (name, field_value) in fields {
-                bytes = bytes
-                    .saturating_add(name.len())
-                    .saturating_add(validate_column_default(field_value, depth + 1)?);
+            for (_, field_value) in fields {
+                validate_column_default(field_value, depth + 1)?;
             }
         }
         ConnectorColumnDefault::Array(elements) => {
             for element in elements {
-                bytes = bytes.saturating_add(validate_column_default(element, depth + 1)?);
+                validate_column_default(element, depth + 1)?;
             }
         }
         ConnectorColumnDefault::Map(entries) => {
@@ -717,9 +624,8 @@ fn validate_column_default(
                         "connector column write default contains a duplicate map key",
                     ));
                 }
-                bytes = bytes
-                    .saturating_add(validate_column_default(key, depth + 1)?)
-                    .saturating_add(validate_column_default(map_value, depth + 1)?);
+                validate_column_default(key, depth + 1)?;
+                validate_column_default(map_value, depth + 1)?;
                 keys.push(key);
             }
         }
@@ -737,7 +643,7 @@ fn validate_column_default(
         | ConnectorColumnDefault::TimestamptzNanos { .. }
         | ConnectorColumnDefault::Uuid(_) => {}
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn corrupt_column_default(message: impl Into<String>) -> ConnectorError {
@@ -874,7 +780,7 @@ fn validate_local_constraint_columns(
 /// Canonicalize and validate the partition source ordinals against the frozen
 /// schema. Duplicates and out-of-range ordinals fail closed rather than being
 /// silently dropped, because a caller cannot tell a pruned list apart from a
-/// provider that genuinely has fewer partition columns.
+/// connector that genuinely has fewer partition columns.
 fn validate_partition_source_columns(
     schema: &SchemaRef,
     ordinals: &mut [u32],
@@ -910,8 +816,8 @@ fn compare_foreign_key_constraints(
         .cmp(&right.local_column_ordinals)
         .then_with(|| {
             left.referenced_table
-                .instance_id
-                .cmp(&right.referenced_table.instance_id)
+                .catalog_name
+                .cmp(&right.referenced_table.catalog_name)
         })
         .then_with(|| {
             left.referenced_table
@@ -929,93 +835,14 @@ fn compare_foreign_key_constraints(
         })
 }
 
-fn write_input_representation_bytes(input: &super::ConnectorWriteFieldRequest) -> Option<usize> {
-    use novarocks_scalar_types::owned_resources::type_representation as representation;
-    let mut bytes = std::mem::size_of::<super::ConnectorWriteFieldRequest>().checked_add(
-        representation::arrow_field_value_retained_bytes(input.field())?,
-    )?;
-    for value in [input.execution_type(), input.storage_type()]
-        .into_iter()
-        .flatten()
-    {
-        bytes = bytes.checked_add(representation::function_value_type_retained_bytes(value)?)?;
-    }
-    Some(bytes)
-}
-
-pub fn planning_facts_bytes(
-    column_facts: &[ConnectorTableColumnPlanningFact],
-    unique_constraints: &[ConnectorTableUniqueConstraint],
-    foreign_key_constraints: &[ConnectorTableForeignKeyConstraint],
-    partition_source_column_ordinals: &[u32],
-) -> usize {
-    column_facts
-        .len()
-        .saturating_mul(TABLE_PLANNING_FACT_COLUMN_BYTES)
-        .saturating_add(
-            column_facts
-                .iter()
-                .flat_map(|fact| fact.retired_read_fields())
-                .fold(0usize, |bytes, field| {
-                    field.field_path.iter().fold(
-                        bytes.saturating_add(std::mem::size_of::<ConnectorRetiredReadField>()),
-                        |bytes, name| {
-                            bytes
-                                .saturating_add(std::mem::size_of::<String>())
-                                .saturating_add(name.len())
-                        },
-                    )
-                }),
-        )
-        .saturating_add(
-            partition_source_column_ordinals
-                .len()
-                .saturating_mul(std::mem::size_of::<u32>()),
-        )
-        .saturating_add(unique_constraints.iter().fold(0usize, |bytes, constraint| {
-            bytes
-                .saturating_add(TABLE_PLANNING_FACT_CONSTRAINT_BYTES)
-                .saturating_add(
-                    constraint
-                        .column_ordinals
-                        .len()
-                        .saturating_mul(std::mem::size_of::<u32>()),
-                )
-        }))
-        .saturating_add(
-            foreign_key_constraints
-                .iter()
-                .fold(0usize, |bytes, constraint| {
-                    bytes
-                        .saturating_add(TABLE_PLANNING_FACT_CONSTRAINT_BYTES)
-                        .saturating_add(
-                            constraint
-                                .local_column_ordinals
-                                .len()
-                                .saturating_mul(std::mem::size_of::<u32>()),
-                        )
-                        .saturating_add(constraint.referenced_table.instance_id.as_str().len())
-                        .saturating_add(constraint.referenced_table.namespace.len())
-                        .saturating_add(constraint.referenced_table.table.len())
-                        .saturating_add(
-                            constraint
-                                .referenced_column_names
-                                .iter()
-                                .map(|name| name.len())
-                                .sum::<usize>(),
-                        )
-                }),
-        )
-}
-
-/// Provider-neutral declared type facts for table-definition rendering.
+/// Connector-neutral declared type facts for table-definition rendering.
 ///
 /// The query catalog may also retain an exact declared Variant identity after
 /// validating its read carrier. It must not derive query types generally from
-/// these display spellings: a provider may narrow an integer read carrier.
+/// these display spellings: a connector may narrow an integer read carrier.
 /// This deliberately does not reuse the catalog-mutation type vocabulary:
 /// display metadata must retain fixed-binary width, while mutation inputs own
-/// defaults, aggregation semantics, and provider admission rules.
+/// defaults, aggregation semantics, and connector admission rules.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorTableDefinitionType {
     Boolean,
@@ -1112,7 +939,7 @@ impl ConnectorTableDefinitionColumn {
 
 /// Bounded definition metadata returned with one exact table load.
 ///
-/// Empty facts mean the provider does not expose definition metadata. A
+/// Empty facts mean the connector does not expose definition metadata. A
 /// populated value is sealed against the same Arrow schema and planning facts
 /// returned by [`ConnectorTableMetadata`].
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
@@ -1131,7 +958,6 @@ impl ConnectorTableDefinitionFacts {
         planning_facts: &ConnectorTablePlanningFacts,
         columns: Vec<ConnectorTableDefinitionColumn>,
         table_comment: Option<Arc<str>>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         let expected_ordinals = if planning_facts.column_facts().is_empty() {
             (0..schema.fields().len()).collect::<Vec<_>>()
@@ -1149,10 +975,6 @@ impl ConnectorTableDefinitionFacts {
             ));
         }
 
-        let mut bytes = columns
-            .len()
-            .saturating_mul(TABLE_DEFINITION_COLUMN_BYTES)
-            .saturating_add(table_comment.as_ref().map_or(0, |value| value.len()));
         for (column, expected_ordinal) in columns.iter().zip(expected_ordinals) {
             let expected_ordinal = u32::try_from(expected_ordinal).map_err(|_| {
                 corrupt_definition("connector table definition schema ordinal does not fit u32")
@@ -1168,14 +990,7 @@ impl ConnectorTableDefinitionFacts {
                     "connector table definition nullability does not match the frozen schema",
                 ));
             }
-            bytes = bytes.saturating_add(column.comment.as_ref().map_or(0, |value| value.len()));
-            bytes = bytes.saturating_add(validate_definition_type(&column.data_type, 1)?);
-        }
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                super::ConnectorErrorKind::ResourceExhausted,
-                "connector table definition exceeds the request total payload budget",
-            ));
+            validate_definition_type(&column.data_type, 1)?;
         }
 
         Ok(Self {
@@ -1200,7 +1015,7 @@ impl ConnectorTableDefinitionFacts {
 fn validate_definition_type(
     data_type: &ConnectorTableDefinitionType,
     depth: usize,
-) -> Result<usize, ConnectorError> {
+) -> Result<(), ConnectorError> {
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
         return Err(corrupt_definition(format!(
             "connector table definition: {}",
@@ -1208,7 +1023,6 @@ fn validate_definition_type(
         )));
     }
 
-    let mut bytes = TABLE_DEFINITION_TYPE_NODE_BYTES;
     match data_type {
         ConnectorTableDefinitionType::Decimal { precision, scale } => {
             if !(1..=38).contains(precision) || scale > precision {
@@ -1225,12 +1039,11 @@ fn validate_definition_type(
             ));
         }
         ConnectorTableDefinitionType::Array(element) => {
-            bytes = bytes.saturating_add(validate_definition_type(element, depth + 1)?);
+            validate_definition_type(element, depth + 1)?;
         }
         ConnectorTableDefinitionType::Map(key, value) => {
-            bytes = bytes
-                .saturating_add(validate_definition_type(key, depth + 1)?)
-                .saturating_add(validate_definition_type(value, depth + 1)?);
+            validate_definition_type(key, depth + 1)?;
+            validate_definition_type(value, depth + 1)?;
         }
         ConnectorTableDefinitionType::Struct(fields) => {
             let mut names = std::collections::BTreeSet::new();
@@ -1241,14 +1054,12 @@ fn validate_definition_type(
                         "connector table definition contains an empty or duplicate struct field",
                     ));
                 }
-                bytes = bytes
-                    .saturating_add(field.name.len())
-                    .saturating_add(validate_definition_type(&field.data_type, depth + 1)?);
+                validate_definition_type(&field.data_type, depth + 1)?;
             }
         }
         _ => {}
     }
-    Ok(bytes)
+    Ok(())
 }
 
 fn corrupt_definition(message: impl Into<String>) -> ConnectorError {

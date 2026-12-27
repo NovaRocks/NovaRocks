@@ -18,7 +18,7 @@
 //! Start and stop one exact role while its final installation step is held.
 
 use crate::scenario::ScenarioObservation;
-use std::fs::{self, OpenOptions};
+use std::fs;
 use std::io::{ErrorKind, Read};
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::PathBuf;
@@ -37,7 +37,7 @@ use novarocks_dev_controls::{
 use novarocks_observation_markers::{
     READY, ROLE_LIFECYCLE_HELD, ROLE_TERMINATION_OBSERVED, WORKER_FIRST_RUNNING_ANNOUNCE,
 };
-use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort, capture_command_until};
+use novarocks_test_support::{ManagedProcess, ReadyMarker, ReservedTcpPort};
 use serde_json::{Value, json};
 
 use crate::actors::trino_protocol::TrinoClient;
@@ -62,7 +62,7 @@ impl Scenario for RoleStartupSigterm {
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
-        ScenarioDeclaration::member(file!())
+        ScenarioDeclaration::container(file!())
             .with_heavy(crate::scenarios::declarations::EXPLICIT_DISTRIBUTED)
             .with_observation(ScenarioObservation::DuringExecution(
                 "Freeze a role startup observation before each owned role process launches",
@@ -74,152 +74,14 @@ impl Scenario for RoleStartupSigterm {
             (SessionRole::Coordinator, "fe"),
             (SessionRole::Worker, "be"),
         ] {
-            exercise_role(context, role, label, false)?;
-            exercise_role(context, role, label, true)?;
+            exercise_role(context, role, label, false, None)?;
+            exercise_role(context, role, label, true, None)?;
         }
         context.action(
             "observed startup-first and SIGTERM-first outcomes on exact FE and BE processes",
         );
-        refuse_unrepresentable_root_pool(context)?;
         Ok(())
     }
-}
-
-fn refuse_unrepresentable_root_pool(context: &mut ScenarioContext) -> Result<()> {
-    let root = context.scenario_root().join("root-pool-layout-refusal");
-    let private = tempfile::Builder::new().prefix("nr-root-pool-").tempdir()?;
-    let etc = private.path().join("etc");
-    fs::create_dir(&root)?;
-    fs::create_dir(&etc)?;
-    let http = ReservedTcpPort::new()?;
-    let rpc = ReservedTcpPort::new()?;
-    let status = ReservedTcpPort::new()?;
-    let discovery = ReservedTcpPort::new()?;
-    let discovery_port = discovery.port();
-    let deadline = context.deadline();
-    let secret = ClusterTestSessionPlan::new(deadline)?.fresh_domain_secret()?;
-    let coordinator_etc = private.path().join("coordinator-etc");
-    fs::create_dir(&coordinator_etc)?;
-    fs::write(
-        coordinator_etc.join("node.properties"),
-        format!(
-            "node.environment=role_startup_test\nnode.id=root-pool-observer\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
-            root.join("coordinator-data").display(),
-        ),
-    )?;
-    fs::write(
-        coordinator_etc.join("config.properties"),
-        format!(
-            "coordinator=true\nhttp-server.http.port={discovery_port}\ninternal-communication.shared-secret={secret}\n",
-        ),
-    )?;
-    fs::write(
-        etc.join("node.properties"),
-        format!(
-            "node.environment=role_startup_test\nnode.id=root-pool-layout-refusal\nnode.internal-address=127.0.0.1\nnode.bind-ip=127.0.0.1\nnode.data-dir={}\n",
-            root.join("data").display(),
-        ),
-    )?;
-    fs::write(
-        etc.join("config.properties"),
-        format!(
-            "coordinator=false\nhttp-server.http.port={}\ninternal-communication.shared-secret={secret}\ndiscovery.uri=http://127.0.0.1:{}\n",
-            http.port(),
-            discovery_port,
-        ),
-    )?;
-    fs::write(
-        etc.join("novarocks.properties"),
-        format!(
-            "novarocks.internal-communication.port={}\nnovarocks.internal-communication.control-port={}\nnovarocks.runtime.root-result-producer-positions={}\n",
-            rpc.port(),
-            status.port(),
-            i64::MAX,
-        ),
-    )?;
-    let mut command = build_novarocks_command(context.primary_binary(), &etc);
-    command
-        .current_dir(&root)
-        .observe_group_exit_until(deadline);
-    drop((http, rpc, status));
-    let log = |kind: &str| {
-        OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .open(root.join(kind))
-    };
-    let mut coordinator_command =
-        build_novarocks_command(context.primary_binary(), &coordinator_etc);
-    coordinator_command.current_dir(&root);
-    discovery.release();
-    let mut coordinator = ManagedProcess::spawn(
-        "root-pool-observer".to_owned(),
-        coordinator_command,
-        ReadyMarker::StdoutContains(READY.to_owned()),
-        deadline.saturating_duration_since(Instant::now()),
-        root.join("coordinator.log"),
-    )?;
-    let observation = (|| -> Result<_> {
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .timeout(Duration::from_secs(2))
-            .build()?;
-        let roster = || -> Result<Value> {
-            Ok(client
-                .get(format!(
-                    "http://127.0.0.1:{discovery_port}/novarocks/v1/workers"
-                ))
-                .header("X-Trino-User", STARTUP_SQL_USER)
-                .send()?
-                .error_for_status()?
-                .json()?)
-        };
-        let before = roster()?;
-        let run = capture_command_until(command, log("stdout")?, log("stderr")?, deadline)?;
-        let after = roster()?;
-        fs::write(
-            root.join("worker-roster.json"),
-            serde_json::to_vec_pretty(&json!({
-                "before": before, "after": after,
-            }))?,
-        )?;
-        ensure!(
-            before["workers"].as_array().is_some_and(Vec::is_empty)
-                && after["workers"].as_array().is_some_and(Vec::is_empty),
-            "Coordinator roster changed after the rejected Worker start"
-        );
-        Ok(run)
-    })();
-    let stopped = coordinator.request_termination().and_then(|()| {
-        coordinator
-            .wait_for_successful_exit_until(deadline)
-            .map(|_| ())
-    });
-    let run = observation?;
-    stopped?;
-    let stdout = String::from_utf8_lossy(&run.output.stdout);
-    let stderr = String::from_utf8_lossy(&run.output.stderr);
-    ensure!(
-        run.group_exit_observed()
-            && !run.timed_out
-            && run.failures.is_empty()
-            && !run.output.status.success(),
-        "unrepresentable Root pool did not return an observed startup failure"
-    );
-    ensure!(
-        stderr.contains("root producer pool") && stderr.contains("layout overflow"),
-        "unexpected Root pool startup refusal: {stderr}"
-    );
-    ensure!(
-        !stdout.contains(READY) && !stdout.contains(WORKER_FIRST_RUNNING_ANNOUNCE),
-        "failed Root pool allowed startup publication or a running announcement"
-    );
-    run.release_diagnostics()?;
-    context.action(
-        "observed worker exit on Root pool layout overflow before readiness, with the live Coordinator roster unchanged",
-    );
-    Ok(())
 }
 
 pub(super) struct RoleRendezvous {
@@ -250,6 +112,9 @@ impl RoleRendezvous {
             );
             match self.listener.accept() {
                 Ok((mut socket, _)) => {
+                    // The accepted socket can inherit nonblocking mode. Wait
+                    // for the token and EOF under the existing read timeout.
+                    socket.set_nonblocking(false)?;
                     socket.set_read_timeout(Some(remaining))?;
                     let mut received = vec![0; self.token.len()];
                     socket.read_exact(&mut received)?;
@@ -313,15 +178,28 @@ fn coordinator_starting_refusal(
     Ok(error)
 }
 
+type StartupObserver<'a> = &'a dyn Fn(u16, bool) -> Result<()>;
+
+pub(super) fn observe_coordinator(
+    context: &ScenarioContext,
+    observer: StartupObserver<'_>,
+) -> Result<()> {
+    exercise_role(
+        context,
+        SessionRole::Coordinator,
+        "fe",
+        true,
+        Some(observer),
+    )
+}
+
 fn exercise_role(
     context: &ScenarioContext,
     role: SessionRole,
     label: &str,
     startup_first: bool,
+    observer: Option<StartupObserver<'_>>,
 ) -> Result<()> {
-    let deadline = context
-        .deadline()
-        .min(Instant::now() + Duration::from_secs(30));
     let ordering = if startup_first {
         "startup-first"
     } else {
@@ -331,6 +209,26 @@ fn exercise_role(
     fs::create_dir(&root)?;
     let root = root.canonicalize()?;
     let fe = role == SessionRole::Coordinator;
+    let owner = if fe {
+        "novarocks-coordinator"
+    } else {
+        "novarocks-worker-server"
+    };
+    novarocks_cluster_harness::test_sessions::check_binary(
+        context.primary_binary(),
+        true,
+        &["novarocks-server", owner, "novarocks-node-management"]
+            .map(|name| (name.into(), "test-controls".into())),
+        context.deadline(),
+        &root.join("role-build-info.json"),
+    )?;
+    let deadline = if observer.is_some() {
+        context.deadline()
+    } else {
+        context
+            .deadline()
+            .min(Instant::now() + Duration::from_secs(30))
+    };
     let http = ReservedTcpPort::new()?;
     let worker_ports = (!fe)
         .then(|| {
@@ -441,6 +339,9 @@ internal-communication.shared-secret={}
             .transpose()?;
         let mut stopping_refusal = None;
         let after_ready = if startup_first {
+            if let Some(observe) = observer {
+                observe(port, true)?;
+            }
             drop(held);
             process
                 .wait_for_log_contains(READY, deadline.saturating_duration_since(Instant::now()))?;
@@ -452,6 +353,9 @@ internal-communication.shared-secret={}
             }
             let ready = info(&client, port)?;
             ensure!(ready["starting"] == false && ready["state"] == "ACTIVE");
+            if let Some(observe) = observer {
+                observe(port, false)?;
+            }
             process.request_termination()?;
             Some(ready)
         } else {

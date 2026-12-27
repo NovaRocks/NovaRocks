@@ -278,10 +278,11 @@ impl FunctionEffectOwner for Owner {
         Ok(self.frozen())
     }
 }
-impl PureScalarImplementation for Owner {
+impl ScalarRegistration for Owner {
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        _: Option<&crate::CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
@@ -373,8 +374,7 @@ fn argument_summary(input: CallEffectInput<'_>) -> ScopedExpressionEffects {
                 | crate::CallArgumentUses::MaterializedInput { .. } => {
                     panic!("scalar fixture has aggregate merge channels")
                 }
-                crate::CallArgumentUses::TemporalSources { .. }
-                | crate::CallArgumentUses::JsonPath { .. }
+                crate::CallArgumentUses::JsonPath { .. }
                 | crate::CallArgumentUses::CandidateGroup { .. } => {
                     panic!("eager scalar fixture has dedicated source channels")
                 }

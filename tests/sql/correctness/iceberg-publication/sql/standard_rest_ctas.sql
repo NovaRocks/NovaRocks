@@ -89,9 +89,9 @@ SELECT COUNT(*) AS n, COUNT(_row_id) AS assigned_ids,
   FROM ice_rest.ns_${uuid0}.restart_after_success;
 
 -- query 9
--- Seed a current-snapshot parent sketch. The held append below freezes this
--- snapshot and its ordinary aggregate result before the cross-engine DELETE
--- advances the table.
+-- Seed a sketch of both columns on the first append. The held append below
+-- freezes this snapshot and its ordinary aggregate result before the
+-- cross-engine DELETE advances the table.
 -- @skip_result_check=true
 CREATE TABLE ice_rest.ns_${uuid0}.concurrent_append_mutation (
   id BIGINT,
@@ -120,9 +120,10 @@ ORDER BY id;
 
 -- query 12
 -- The current snapshot is the append rebased on top of Spark's DELETE. The
--- mutation invalidates the original incremental parent: the fresh attempt must
--- not relabel that sketch as current-snapshot evidence. The original ancestor
--- statistics remain readable with their original basis.
+-- DELETE wrote no sketch, so the fresh attempt looks each column up again in the
+-- new history, finds the sketch of the first append and merges its own values:
+-- {1, 2} with {3}, and {10, 20} with {30}. A deleted row does not lower the count.
+-- The statistics of the first append remain readable with their original basis.
 -- @result_contains=CONCURRENT_APPEND_MUTATION_OK
 shell: set -eu
 tmp_scala="$(mktemp "${TMPDIR:-/tmp}/novarocks-concurrent-append-mutation-XXXXXX")"
@@ -139,16 +140,23 @@ require(current.operation() == "append", "current snapshot is not the rebased No
 require(parent.operation() == "overwrite", "Nova append did not rebase on the concurrent copy-on-write DELETE")
 require(table.snapshots().asScala.size == 3, "conflict created an extra committed snapshot")
 val statistics = table.statisticsFiles().asScala.toSeq
-require(statistics.forall(_.snapshotId() != current.snapshotId()), "mutation conflict produced false current-snapshot statistics")
-require(statistics.size == 1, "original ancestor StatisticsFile was not preserved exactly once")
-val measured = table.snapshot(statistics.head.snapshotId())
-val theta = statistics.head.blobMetadata().asScala
-  .filter(_.`type`() == StandardBlobTypes.APACHE_DATASKETCHES_THETA_V1)
-  .toSeq
-require(theta.size == 2, "ancestor StatisticsFile did not preserve both Theta fields")
-require(theta.forall(_.sourceSnapshotId() == measured.snapshotId()), "Theta blob lost its ancestor snapshot basis")
-require(theta.forall(_.sourceSnapshotSequenceNumber() == measured.sequenceNumber()), "Theta blob lost its ancestor sequence basis")
-require(theta.forall(_.properties().get("ndv") == "2"), "ancestor NDV was changed by the conflicting append")
+require(statistics.size == 2, "expected the statistics of the first append and of the rebased append")
+require(statistics.forall(_.snapshotId() != parent.snapshotId()), "Spark DELETE must not carry statistics")
+def checkTheta(snapshotId: Long, ndv: String): Unit = {
+  val measured = table.snapshot(snapshotId)
+  val files = statistics.filter(_.snapshotId() == snapshotId)
+  require(files.size == 1, "expected exactly one StatisticsFile on snapshot " + snapshotId)
+  val theta = files.head.blobMetadata().asScala
+    .filter(_.`type`() == StandardBlobTypes.APACHE_DATASKETCHES_THETA_V1)
+    .toSeq
+  require(theta.map(_.fields().asScala.map(_.intValue()).toSeq).toSet == Set(Seq(1), Seq(2)), "StatisticsFile does not hold one Theta blob for each column")
+  require(theta.size == 2, "StatisticsFile holds a duplicate Theta blob")
+  require(theta.forall(_.sourceSnapshotId() == measured.snapshotId()), "Theta blob has the wrong snapshot basis")
+  require(theta.forall(_.sourceSnapshotSequenceNumber() == measured.sequenceNumber()), "Theta blob has the wrong sequence basis")
+  require(theta.forall(_.properties().get("ndv") == ndv), "expected NDV " + ndv + ", found " + theta.map(_.properties().get("ndv")))
+}
+checkTheta(parent.parentId(), "2")
+checkTheta(current.snapshotId(), "3")
 println("CONCURRENT_APPEND_MUTATION_OK")
 SPARK_SCALA
 spark_out="$("${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-shell.sh" "$tmp_scala" 2>&1)"

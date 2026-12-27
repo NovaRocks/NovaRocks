@@ -218,7 +218,7 @@ fn commit_reasons_keep_their_publication_and_effect_diagnostic_paths() {
         ICEBERG_COMMIT_STATE_UNKNOWN,
         ICEBERG_COMMIT_ERROR,
     ] {
-        let detail = "Provider-authored commit diagnostic";
+        let detail = "Connector-authored commit diagnostic";
         let (disposition, next_action, effect) = if reason == ICEBERG_COMMIT_STATE_UNKNOWN {
             (
                 LakePublicationDisposition::CommitUnknown,
@@ -266,7 +266,7 @@ fn commit_reasons_keep_their_publication_and_effect_diagnostic_paths() {
 }
 
 #[test]
-fn retained_provider_detail_preserves_the_full_original_utf8_body_and_suffixes() {
+fn retained_connector_detail_preserves_the_full_original_utf8_body_and_suffixes() {
     use novarocks_connector_types::{
         ConnectorError, ConnectorErrorKind, LakePublicationDisposition, LakePublicationFamily,
         LakePublicationMarkerHeader, LakePublicationNextAction, LakePublicationTarget,
@@ -275,17 +275,17 @@ fn retained_provider_detail_preserves_the_full_original_utf8_body_and_suffixes()
     use novarocks_failure_types::{BoundedDetail, SharedFailureCause};
 
     #[derive(Debug)]
-    struct ProviderOrigin;
+    struct ConnectorOrigin;
 
-    impl std::fmt::Display for ProviderOrigin {
+    impl std::fmt::Display for ConnectorOrigin {
         fn fmt(&self, _: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
             panic!("an explicit public diagnostic must not call its origin formatter")
         }
     }
 
-    impl std::error::Error for ProviderOrigin {}
+    impl std::error::Error for ConnectorOrigin {}
 
-    impl FailureProjection for ProviderOrigin {
+    impl FailureProjection for ConnectorOrigin {
         fn failure_fact(&self) -> FailureFact {
             FailureFact::new(FailureClass::Dependency, ICEBERG_COMMIT_STATE_UNKNOWN)
         }
@@ -298,14 +298,14 @@ fn retained_provider_detail_preserves_the_full_original_utf8_body_and_suffixes()
     let marker = "[CommitUnknown] ";
     let expected = format!("{prefix}{marker}{bounded_body}");
     let cause = SharedFailureCause::from_prefixed_public_detail(
-        ProviderOrigin,
+        ConnectorOrigin,
         prefix,
         marker,
         bounded_body,
     );
     assert_eq!(cause.prefixed_public_detail(), Some(expected.as_str()));
     assert!(cause.detail().len() <= 512);
-    assert!(cause.downcast_ref::<ProviderOrigin>().is_some());
+    assert!(cause.downcast_ref::<ConnectorOrigin>().is_some());
     let connector = ConnectorError::from_domain(ConnectorErrorKind::Unavailable, cause.clone())
         .with_public_failure_detail();
     let original = std::error::Error::source(&connector)

@@ -20,7 +20,7 @@
 //! running two drivers; each instance keeps its own top `limit + offset` rows
 //! and a gather stream carries both prefixes to one Final TopN, which
 //! publishes the frozen window. The whole three-fragment plan is validated, so
-//! the sequence pairing is a checked physical fact.
+//! the two phases retain their own local windows.
 //!
 //! The frames travel unmodified through the real compiled stream sinks and
 //! positional receivers, which present each receiver's frozen fields.
@@ -39,40 +39,34 @@ use std::time::Duration;
 
 use arrow::array::{Array, Int64Array};
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LimitScope, LocalProgram, ProgramNodeKind};
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering,
-    PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
-    PhysicalPlan, PipelineDopDomain, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, RowMultiplicity, SortDirection, SortExpr, TopNPhase, TopNSequenceId,
-    ValueId, ValueOrigin, extract_fragment_packages,
+    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, HashDefinition,
+    HashPartitionScheme, LimitPhase, LimitSequenceId, NodeId, NullOrdering, PartitionCountDomain,
+    PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalPlan,
+    PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    RowMultiplicity, SortDirection, SortExpr, TopNPhase, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::EvaluationDemand;
 
-use super::aggregate_fixture::PreparedUnitRecording;
+use super::aggregate_fixture::{PreparedUnitRecording, register};
 use super::family_fixture::{FixtureControl, cell, constant_policy, int64, values};
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
+use crate::runtime::task::instance::TaskSinkAssignment;
 use crate::runtime::task::io::exchange::test_support::{Fixture, UnitLoopback};
-use crate::runtime::task::io::{ExchangeFrameTransmitter, ExchangeReceiverPort, NoopTaskEventSink};
+use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
 use crate::runtime::task::sink::materialize_compiled_sink;
 
 const SOURCE: FragmentId = FragmentId::new(1);
@@ -80,7 +74,6 @@ const PARTIAL: FragmentId = FragmentId::new(2);
 const FINAL: FragmentId = FragmentId::new(3);
 const HASH_EDGE: EdgeId = EdgeId::new(5);
 const GATHER_EDGE: EdgeId = EdgeId::new(6);
-const SEQUENCE: TopNSequenceId = TopNSequenceId::new(9);
 /// Drivers of each partial instance before its local reduction.
 const PARTIAL_DOP: usize = 2;
 
@@ -346,7 +339,7 @@ fn edge(
 
 /// `Values(a, b) -> Stream(Hash[b])` | `ExchangeSource -> Partial ->
 /// Stream(Gather)` | `ExchangeSource -> Final -> Result`.
-fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
+fn plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> PhysicalPlan {
     let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
 
     let mut source = crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
@@ -384,6 +377,48 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
     let partial_columns = receive(&mut partial, partial_receiver, HASH_EDGE, columns, |c| {
         hash(c[1])
     });
+    let imported = partial_columns;
+    let (partial_input, partial_columns) = if filtered {
+        use super::family_fixture::{boolean, constant_sources};
+        let filter = partial.reserve_node_id().unwrap();
+        let truth = partial.constant(filter, boolean(false), constant_sources::boolean(true));
+        let predicate = partial
+            .unit(filter)
+            .unwrap()
+            .root(truth, EvaluationDemand::TruthOnly, RootScope::Port(0))
+            .unwrap();
+        partial
+            .add_filter(filter, partial_receiver, Box::from([predicate]))
+            .unwrap();
+        let project = partial.reserve_node_id().unwrap();
+        let expressions = [0, 1].map(|i| {
+            let ty = int64(i == 0);
+            let unit = partial.unit(project).unwrap();
+            let input = unit
+                .add(None, ty.clone(), ExprKind::input(imported[i]))
+                .unwrap();
+            let root = unit
+                .root(input, EvaluationDemand::Value, RootScope::Port(0))
+                .unwrap();
+            let value = partial
+                .add_value(
+                    ty,
+                    ValueOrigin::Expr {
+                        node: project,
+                        root,
+                    },
+                )
+                .unwrap();
+            (root, value)
+        });
+        let output = expressions.map(|(_, id)| id);
+        partial
+            .add_project(project, filter, Box::from(expressions), Box::from(output))
+            .unwrap();
+        (project, output)
+    } else {
+        (partial_receiver, imported)
+    };
     let partial_root = partial.reserve_node_id().unwrap();
     // A partial carries the whole final window as its row budget, no offset.
     match keys {
@@ -396,14 +431,14 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
                     order,
                     limit + offset,
                     0,
-                    TopNPhase::Partial { sequence: SEQUENCE },
+                    TopNPhase::Partial,
                 )
                 .unwrap();
         }
         None => partial
             .add_limit(
                 partial_root,
-                partial_receiver,
+                partial_input,
                 Some(limit + offset),
                 0,
                 LimitPhase::Partial {
@@ -444,7 +479,7 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
                 order,
                 limit,
                 offset,
-                TopNPhase::Final { sequence: SEQUENCE },
+                TopNPhase::Final,
             )
             .unwrap();
         }
@@ -485,9 +520,9 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
     plan.add_edge(edge(
         HASH_EDGE,
         (SOURCE, columns),
-        (PARTIAL, partial_receiver, partial_columns),
+        (PARTIAL, partial_receiver, imported),
         hash(columns[1]),
-        hash(partial_columns[1]),
+        hash(imported[1]),
     ))
     .unwrap();
     // Gather: the edge carries every partial row to the one Final.
@@ -527,7 +562,6 @@ fn plan(keys: Option<&[Key]>, limit: u64, offset: u64) -> PhysicalPlan {
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -538,16 +572,6 @@ fn admission() -> FragmentPackageAdmission {
 }
 
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -557,7 +581,6 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
@@ -565,12 +588,12 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
 }
 
 fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<LocalProgram> {
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let functions = crate::test_catalogue::random();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(package), &connectors, &FixtureControl).unwrap();
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
         // Only a Result root has a frozen placement; a stream sink has none.
@@ -584,17 +607,30 @@ fn compile(package: FragmentPackage, pipeline_dop: usize, result: bool) -> Arc<L
     )
 }
 
-/// Delivers every encoded frame to the receiver port, as the data plane
+/// Delivers every encoded frame to the receive endpoint, as the data plane
 /// does after its wire hop, and records the rows each frame carried between
 /// each sender and destination instance.
 struct RecordingTransmitter {
     unit: Arc<UnitLoopback>,
-    rows: Mutex<BTreeMap<(UniqueId, UniqueId), Vec<Row>>>,
-    recordings: Mutex<BTreeMap<(UniqueId, i32), Arc<PreparedUnitRecording>>>,
+    rows: Mutex<
+        BTreeMap<
+            (
+                novarocks_execution_types::TaskIdentity,
+                novarocks_execution_types::TaskIdentity,
+            ),
+            Vec<Row>,
+        >,
+    >,
+    recordings:
+        Mutex<BTreeMap<(novarocks_execution_types::TaskIdentity, i32), Arc<PreparedUnitRecording>>>,
 }
 
 impl RecordingTransmitter {
-    fn rows(&self, sender: UniqueId, destination: UniqueId) -> Vec<Row> {
+    fn rows(
+        &self,
+        sender: novarocks_execution_types::TaskIdentity,
+        destination: novarocks_execution_types::TaskIdentity,
+    ) -> Vec<Row> {
         self.rows
             .lock()
             .unwrap()
@@ -622,12 +658,12 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
         let key = (
-            frame.receiver.stream.source().task_key(),
+            frame.receiver.stream.source().task(),
             frame.receiver.stream.destination_node().get(),
         );
         let recording = self
@@ -647,8 +683,8 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
             .lock()
             .unwrap()
             .entry((
-                frame.receiver.stream.source().task_key(),
-                frame.receiver.stream.destination_task_key(),
+                frame.receiver.stream.source().task(),
+                frame.receiver.stream.destination(),
             ))
             .or_default()
             .extend(carried);
@@ -658,7 +694,7 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
     ) {
@@ -670,18 +706,18 @@ impl ExchangeFrameTransmitter for RecordingTransmitter {
         destination: RuntimeEndpoint,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
+    ) -> Result<
+        crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+        novarocks_failure_types::FailureFact,
+    > {
         self.unit.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
-        self.unit.forget_unit_facts(stream)
     }
     fn schedule_unit_retry(
         &self,
         delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.unit.schedule_unit_retry(delay, activity, task)
     }
 }
@@ -725,53 +761,13 @@ fn run(
     .join()
     .expect("compiled split fragment runs");
 }
-
-/// The single receiver of `program`, registered for `instance` with
-/// `senders` expected senders.
-fn register(
-    fixture: &Fixture,
-    program: &LocalProgram,
+fn destination(
+    fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     instance: UniqueId,
-    sources: &[UniqueId],
-    port: &Arc<dyn ExchangeReceiverPort>,
-) -> ExchangeBindings {
-    let (_, input) = program
-        .exchange_inputs()
-        .iter()
-        .next()
-        .expect("one compiled exchange input");
-    let receiver = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        program,
-        instance,
-        &ExchangeInputAssignments::new(BTreeMap::from([(
-            receiver,
-            ExchangeInputAssignment::new(NonZeroUsize::new(sources.len()).unwrap()),
-        )])),
-        Arc::clone(port),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers");
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, sources);
-    }
-    bindings
-}
-
-fn destination(instance: UniqueId, sender: UniqueId, ordinal: u32, count: u32) -> TaskDestination {
-    TaskDestination::new(
-        instance,
-        RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-        sender,
-        ordinal,
-        count,
-    )
-    .expect("destination")
+    ordinal: u32,
+    count: u32,
+) -> TaskDestination {
+    fixture.destination(instance, ordinal, count)
 }
 
 fn stream_sink(
@@ -787,17 +783,14 @@ fn stream_sink(
             .recordings
             .lock()
             .unwrap()
-            .insert((instance, node), Arc::new(recording))
+            .insert((fixture.task(instance), node), Arc::new(recording))
             .is_none(),
         "each source branch has one original recording declaration"
     );
     fixture
         .sink(
             program,
-            &TaskSinkAssignment::StreamDestinations {
-                destinations,
-                sender_id: None,
-            },
+            &TaskSinkAssignment::StreamDestinations { destinations },
             instance,
             Arc::clone(transmitter) as Arc<dyn ExchangeFrameTransmitter>,
             None,
@@ -817,7 +810,16 @@ struct SplitRun {
 }
 
 fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
-    let plan = plan(keys, limit, offset);
+    run_plan(keys, limit, offset, false)
+}
+
+pub(super) fn filtered_limit_stages() -> ([Vec<Row>; 2], [Vec<Row>; 2], Vec<Row>) {
+    let run = run_plan(None, 2, 1, true);
+    (run.partial_inputs, run.partial_outputs, run.result)
+}
+
+fn run_plan(keys: Option<&[Key]>, limit: u64, offset: u64, filtered: bool) -> SplitRun {
+    let plan = plan(keys, limit, offset, filtered);
     let mut packages = packages(&plan);
     let source = compile(packages.remove(&SOURCE).unwrap(), 1, false);
     let partial = compile(packages.remove(&PARTIAL).unwrap(), PARTIAL_DOP, false);
@@ -861,16 +863,15 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
     assert_eq!(partial.graph().profile().pipeline_dop().get(), PARTIAL_DOP);
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = Arc::new(RecordingTransmitter {
         unit: fixture.transport.clone(),
         rows: Mutex::default(),
         recordings: Mutex::default(),
     });
-    let partial_bindings = PARTIAL_FINSTS
-        .map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST], &port));
+    let partial_bindings =
+        PARTIAL_FINSTS.map(|instance| register(&fixture, &partial, instance, &[SOURCE_FINST]));
     // Both partial instances send to the one Final.
-    let final_bindings = register(&fixture, &last, FINAL_FINST, &PARTIAL_FINSTS, &port);
+    let final_bindings = register(&fixture, &last, FINAL_FINST, &PARTIAL_FINSTS);
 
     if keys.is_none() {
         assert_limit_pipeline_dop(
@@ -888,7 +889,7 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
         SOURCE_FINST,
         PARTIAL_FINSTS
             .iter()
-            .map(|instance| destination(*instance, SOURCE_FINST, 0, 1))
+            .map(|instance| destination(&fixture, *instance, 0, 1))
             .collect(),
         &transmitter,
     );
@@ -908,8 +909,8 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
             &partial,
             instance,
             vec![destination(
+                &fixture,
                 FINAL_FINST,
-                instance,
                 u32::try_from(ordinal).unwrap(),
                 u32::try_from(PARTIAL_FINSTS.len()).unwrap(),
             )],
@@ -933,8 +934,10 @@ fn run_split(keys: Option<&[Key]>, limit: u64, offset: u64) -> SplitRun {
     run(&fixture, &last, sink, final_bindings, FINAL_FINST);
 
     SplitRun {
-        partial_inputs: PARTIAL_FINSTS.map(|instance| transmitter.rows(SOURCE_FINST, instance)),
-        partial_outputs: PARTIAL_FINSTS.map(|instance| transmitter.rows(instance, FINAL_FINST)),
+        partial_inputs: PARTIAL_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(SOURCE_FINST), fixture.task(instance))),
+        partial_outputs: PARTIAL_FINSTS
+            .map(|instance| transmitter.rows(fixture.task(instance), fixture.task(FINAL_FINST))),
         result: output.take_chunks().iter().flat_map(rows_of).collect(),
     }
 }

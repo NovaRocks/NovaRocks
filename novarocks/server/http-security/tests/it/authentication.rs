@@ -37,6 +37,7 @@ fn config() -> AuthenticationConfig {
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        jwt: None,
         passwords: vec![],
         groups: None,
     }
@@ -59,7 +60,9 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     let empty = HeaderMap::new();
     assert_eq!(
         role.authenticate(&empty, false, Statement).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&empty, false, ManagementRead)
@@ -70,12 +73,16 @@ async fn plaintext_and_fixed_management_never_grant_password_identity() {
     );
     assert_eq!(
         role.authenticate(&empty, true, ManagementRead).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&basic(b"alice:pw"), false, Statement)
             .await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&basic(b"jos\xe9:"), true, Statement)
@@ -122,11 +129,14 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     let mut cfg = config();
     cfg.https_methods = vec![Method::Password, Method::Insecure];
     cfg.password_mapping = Mapping::File(map);
-    cfg.passwords.push(PasswordFile {
-        path,
-        refresh: Duration::from_secs(30),
-        cache_size: 10,
-    });
+    cfg.passwords.push(
+        PasswordFile {
+            path,
+            refresh: Duration::from_secs(30),
+            cache_size: 10,
+        }
+        .into(),
+    );
     let prepared = PreparedAuthentication::prepare(cfg).unwrap();
     assert!(!format!("{prepared:?}").contains("acme"));
     let role = prepared.start(1).unwrap();
@@ -134,11 +144,15 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     headers.insert("x-trino-user", "ALICE@acme".parse().unwrap());
     let alice = role.authenticate(&headers, true, Statement).await.unwrap();
     assert_eq!(alice.user, "alice_ops");
+    assert_eq!(alice.mapped_user, "alice_ops");
+    assert_eq!(alice.original_user, "alice_ops");
     assert_eq!(alice.principal, "ALICE@acme");
     assert_eq!(alice.method, Method::Password);
     assert_eq!(
         role.authenticate(&headers, false, Statement).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     headers.insert("x-trino-original-user", "ALICE@acme".parse().unwrap());
     assert_eq!(
@@ -160,7 +174,9 @@ async fn password_mapping_is_method_local_and_rewrites_only_the_selected_echo() 
     assert_eq!(
         role.authenticate(&basic(b"bob:wrong"), true, Statement)
             .await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     assert_eq!(
         role.authenticate(&basic(b"bob:"), true, Statement)
@@ -180,11 +196,14 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
     let mut cfg = config();
     cfg.https_methods = vec![Method::Password];
     let refresh = Duration::from_millis(1);
-    cfg.passwords.push(PasswordFile {
-        path: path.clone(),
-        refresh,
-        cache_size: 3,
-    });
+    cfg.passwords.push(
+        PasswordFile {
+            path: path.clone(),
+            refresh,
+            cache_size: 3,
+        }
+        .into(),
+    );
     cfg.groups = Some(GroupFile {
         path: group.clone(),
         refresh,
@@ -232,7 +251,9 @@ async fn expired_security_files_fail_closed_and_recover_without_changing_admitte
     tokio::time::sleep(refresh).await;
     assert_eq!(
         role.authenticate(&login, true, Statement).await,
-        Err(Error::Unauthorized)
+        Err(Error::Unauthorized(
+            novarocks_http_access::Challenges::Basic
+        ))
     );
     role.shutdown().await;
 }
@@ -248,10 +269,13 @@ async fn ordered_files_distinguish_rejection_from_a_service_failure() {
     cfg.https_methods = vec![Method::Insecure, Method::Password];
     cfg.passwords = [first.clone(), second.clone()]
         .into_iter()
-        .map(|path| PasswordFile {
-            path,
-            refresh: Duration::from_millis(1),
-            cache_size: 0,
+        .map(|path| {
+            PasswordFile {
+                path,
+                refresh: Duration::from_millis(1),
+                cache_size: 0,
+            }
+            .into()
         })
         .collect();
     let (source, _) = PreparedAuthentication::prepare_with_source(cfg.clone()).unwrap_err();
@@ -306,4 +330,760 @@ async fn insecure_mapping_preserves_original_header_and_rejects_unsupported_patt
         cfg.insecure_mapping = Mapping::Pattern(pattern.into());
         assert!(PreparedAuthentication::prepare(cfg.clone()).is_err());
     }
+}
+
+async fn login(mapping: Mapping, principal: &str) -> Option<String> {
+    let mut cfg = config();
+    cfg.insecure_mapping = mapping;
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let headers = basic(principal.as_bytes());
+    let result = role.authenticate(&headers, false, Statement).await;
+    role.shutdown().await;
+    result.ok().map(|identity| identity.user)
+}
+
+fn mapping_file(dir: &tempfile::TempDir, rules: serde_json::Value) -> Mapping {
+    let path = dir.path().join("mapping.json");
+    write(&path, serde_json::json!({ "rules": rules }).to_string()).unwrap();
+    Mapping::File(path)
+}
+
+fn mapping_refusal(mapping: Mapping) -> novarocks_http_security::MappingError {
+    use novarocks_http_security::AuthenticationSource;
+    let mut cfg = config();
+    cfg.insecure_mapping = mapping;
+    match PreparedAuthentication::prepare_with_source(cfg) {
+        Err((AuthenticationSource::InsecureMapping(error), _)) => error,
+        Err((source, _)) => panic!("unexpected source {source:?}"),
+        Ok(_) => panic!("the mapping was accepted"),
+    }
+}
+
+#[tokio::test]
+async fn mapping_templates_replace_every_occurrence_like_trino() {
+    let dir = tempfile::tempdir().unwrap();
+    for (pattern, user, principal, expected) in [
+        ("(.*)@corp", None, "alice@corp", Some("alice")),
+        ("([^@]+)(?:@corp)?", None, "alice@corp", Some("alice")),
+        // `(.*)` also matches the empty text at the end.
+        ("(.*)", Some("$1_ops"), "alice", Some("alice_ops_ops")),
+        (".*", Some("guest"), "alice", Some("guestguest")),
+        ("(.+?).", None, "alice", Some("aie")),
+        ("(.+)", Some("$1_ops"), "alice", Some("alice_ops")),
+        ("^(.*)$", Some("$1_ops"), "alice", Some("alice_ops")),
+        ("([a-z])([a-z]*)", Some("$2$1"), "alice", Some("licea")),
+        ("(a)|(.+)", Some("[$1$2]"), "bob", Some("[bob]")),
+        ("(.+)", Some(" \t$1 "), "alice", Some("alice")),
+        ("(.*?)@.*", None, "@corp", None),
+        ("(.*?)@.*", Some("  "), "alice@corp", None),
+        ("(.+)@corp", None, "alice", None),
+    ] {
+        let rules = serde_json::json!([{ "pattern": pattern, "user": user }]);
+        assert_eq!(
+            login(mapping_file(&dir, rules), principal).await.as_deref(),
+            expected,
+            "{pattern} {user:?}"
+        );
+    }
+}
+
+/// Copied from `docs/src/main/sphinx/security/user-mapping.json` of Trino 484,
+/// commit e2d50bb733e193607c44be84ad80ce2430ba1d01, Apache License 2.0.
+const TRINO_MAPPING_EXAMPLE: &str = r#"{
+    "rules": [
+        {
+            "pattern": "test@example\\.com",
+            "allow": false
+        },
+        {
+            "pattern": "(.+)@example\\.com"
+        },
+        {
+            "pattern": "(?<user>.+)@(?<region>.+)\\.example\\.com",
+            "user": "${user}_${region}"
+        },
+        {
+            "pattern": "(.*)@uppercase.com",
+            "case": "upper"
+        }
+    ]
+}
+"#;
+
+#[tokio::test]
+async fn documented_trino_mapping_example_gives_the_documented_users() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("user-mapping.json");
+    write(&path, TRINO_MAPPING_EXAMPLE).unwrap();
+    for (principal, expected) in [
+        ("alice@example.com", Some("alice")),
+        ("bob@uk.example.com", Some("bob_uk")),
+        ("Eve@uppercase.com", Some("EVE")),
+        ("test@example.com", None),
+        ("alice@unknown.com", None),
+    ] {
+        assert_eq!(
+            login(Mapping::File(path.clone()), principal)
+                .await
+                .as_deref(),
+            expected,
+            "{principal}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn mapping_case_names_ignore_case_and_unknown_names_are_located() {
+    let dir = tempfile::tempdir().unwrap();
+    for (case, expected) in [
+        (serde_json::json!(null), "Alice"),
+        (serde_json::json!("Keep"), "Alice"),
+        (serde_json::json!("lower"), "alice"),
+        (serde_json::json!("LOWER"), "alice"),
+        (serde_json::json!(" uPPer "), "ALICE"),
+    ] {
+        let rules = serde_json::json!([{ "pattern": "(.+)", "case": case }]);
+        assert_eq!(
+            login(mapping_file(&dir, rules), "Alice").await.as_deref(),
+            Some(expected),
+            "{case}"
+        );
+    }
+    for case in ["", "title"] {
+        let rules = serde_json::json!([{ "pattern": "(.+)" }, { "pattern": "(.+)", "case": case }]);
+        let error = mapping_refusal(mapping_file(&dir, rules));
+        assert_eq!(error.path.as_deref(), Some("rules[1].case"), "{case:?}");
+    }
+    let rules = serde_json::json!([{ "pattern": "(.+)", "case": 1 }]);
+    let error = mapping_refusal(mapping_file(&dir, rules));
+    assert!(error.line.is_some() && error.column.is_some(), "{error}");
+}
+
+#[test]
+fn refused_mappings_name_the_field_and_the_reason_without_the_expression() {
+    let dir = tempfile::tempdir().unwrap();
+    for (pattern, user, field, reason) in [
+        ("abc)|(?:def", None, "pattern", "near index 3"),
+        ("(a$)\\n", None, "pattern", "near index"),
+        ("(.*)*", None, "pattern", "empty string"),
+        ("([a-z])+", None, "pattern", "repetition"),
+        ("private", None, "user", "capturing group"),
+        ("(.+)", Some("${missing}"), "user", "Unknown group name"),
+        ("(.+)", Some("${1}"), "user", "Unknown group name"),
+        ("(.+)", Some("${"), "user", "Incomplete group reference"),
+        ("(.+)", Some("$2"), "user", "Unknown group number"),
+        ("(.+)", Some("$1\\"), "user", "Incomplete escape"),
+    ] {
+        let rules = serde_json::json!([{ "pattern": "(x)" }, { "pattern": pattern, "user": user }]);
+        let error = mapping_refusal(mapping_file(&dir, rules));
+        assert_eq!(
+            error.path.as_deref(),
+            Some(format!("rules[1].{field}").as_str()),
+            "{pattern}: {error}"
+        );
+        assert!(error.reason.contains(reason), "{pattern}: {error}");
+        assert!(!error.to_string().contains(pattern), "{error}");
+    }
+    let error = mapping_refusal(Mapping::Pattern("private[".into()));
+    assert_eq!((error.path.as_deref(), error.line), (None, None));
+    assert!(error.reason.contains("near index 7"), "{error}");
+    assert!(!error.to_string().contains("private"), "{error}");
+
+    let path = dir.path().join("broken.json");
+    write(&path, "{\"rules\": [\n  private]}").unwrap();
+    let error = mapping_refusal(Mapping::File(path.clone()));
+    assert_eq!((error.path.as_deref(), error.line), (None, Some(2)));
+    assert!(!error.to_string().contains("private"), "{error}");
+    write(&path, "{\"rules\": []}").unwrap();
+    let error = mapping_refusal(Mapping::File(path));
+    assert_eq!(error.path.as_deref(), Some("rules"));
+}
+
+#[tokio::test]
+async fn a_denying_rule_can_repeat_a_group_and_ignores_its_template() {
+    let dir = tempfile::tempdir().unwrap();
+    let mapping = mapping_file(
+        &dir,
+        serde_json::json!([
+            { "pattern": "(tmp|test)+", "user": "${missing}", "allow": false },
+            { "pattern": "(.+)" },
+        ]),
+    );
+    assert_eq!(login(mapping.clone(), "tmptest").await, None);
+    assert_eq!(login(mapping, "alice").await.as_deref(), Some("alice"));
+}
+
+fn jwt_config(path: &std::path::Path) -> (JwtConfig, HeaderMap) {
+    use base64::engine::general_purpose::URL_SAFE_NO_PAD as url;
+    use ring::hmac;
+    let bytes = [31; 32];
+    write(path, STANDARD.encode(bytes)).unwrap();
+    let data = format!(
+        "{}.{}",
+        url.encode(br#"{"alg":"HS256"}"#),
+        url.encode(br#"{"sub":"alice@corp"}"#)
+    );
+    let signature = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &bytes), data.as_bytes());
+    let mut bearer = HeaderMap::new();
+    bearer.insert(
+        "authorization",
+        format!("Bearer {data}.{}", url.encode(signature))
+            .parse()
+            .unwrap(),
+    );
+    (
+        JwtConfig {
+            key: JwtKeySource::Static(path.into()),
+            mapping: Mapping::Pattern("(.*)@corp".into()),
+            required_issuer: None,
+            required_audience: None,
+            principal_field: "sub".into(),
+        },
+        bearer,
+    )
+}
+
+#[tokio::test]
+async fn jwt_is_independently_mapped_and_never_rewrites_the_password_echo() {
+    let dir = tempfile::tempdir().unwrap();
+    let (jwt, mut bearer) = jwt_config(&dir.path().join("key"));
+    let mut cfg = config();
+    cfg.jwt = Some(jwt);
+    cfg.https_methods = vec![Method::Jwt, Method::Insecure];
+    cfg.password_mapping = Mapping::Pattern("(.*)@other".into());
+    let role = PreparedAuthentication::prepare(cfg.clone())
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let id = role.authenticate(&bearer, true, Statement).await.unwrap();
+    assert_eq!(id.mapped_user, "alice");
+    assert_eq!(id.original_user, "alice");
+    assert_eq!(
+        (id.principal.as_str(), id.user.as_str(), id.method),
+        ("alice@corp", "alice", Method::Jwt)
+    );
+    bearer.insert("x-trino-user", "alice@corp".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    bearer.insert("x-trino-user", "alice".parse().unwrap());
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Jwt
+    );
+    assert_eq!(
+        role.authenticate(&bearer, false, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Insecure
+    );
+    role.shutdown().await;
+    cfg.https_methods.reverse();
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    assert_eq!(
+        role.authenticate(&bearer, true, Statement)
+            .await
+            .unwrap()
+            .method,
+        Method::Insecure
+    );
+    role.shutdown().await;
+}
+
+fn directory(address: std::net::SocketAddr) -> LdapConfig {
+    LdapConfig {
+        url: format!("ldap://{address}").parse().unwrap(),
+        allow_insecure: true,
+        ignore_referrals: true,
+        bind: LdapBind::Direct {
+            patterns: vec!["uid=${USER}".into()],
+            group: None,
+        },
+        connect_timeout: Duration::from_secs(2),
+        read_timeout: Duration::from_secs(2),
+        cache_ttl: Duration::from_secs(60),
+        tls: None,
+    }
+}
+
+// A single short-form BindResponse with the same message ID as the request.
+async fn bind_once(listener: &tokio::net::TcpListener, code: u8) {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    let (mut socket, _) = listener.accept().await.unwrap();
+    let mut header = [0; 2];
+    socket.read_exact(&mut header).await.unwrap();
+    assert_eq!(header[0], 0x30);
+    let mut data = vec![0; header[1] as usize];
+    socket.read_exact(&mut data).await.unwrap();
+    assert_eq!(&data[..2], &[2, 1]);
+    assert_eq!(data[3], 0x60);
+    socket
+        .write_all(&[0x30, 12, 2, 1, data[2], 0x61, 7, 10, 1, code, 4, 0, 4, 0])
+        .await
+        .unwrap();
+    let _ = socket.read(&mut header).await;
+}
+
+#[tokio::test]
+async fn only_explicit_service_account_rejection_advances_to_the_password_file() {
+    use novarocks_http_access::Challenges::*;
+    let dir = tempfile::tempdir().unwrap();
+    let (jwt, bearer) = jwt_config(&dir.path().join("key"));
+    let path = dir.path().join("passwords");
+    write(&path, format!("alice:{PBKDF}\n")).unwrap();
+    for (methods, all, attempted) in [
+        (
+            vec![Method::Jwt, Method::Password],
+            BearerThenBasic,
+            BearerThenBasic,
+        ),
+        (vec![Method::Password, Method::Jwt], BasicThenBearer, Basic),
+    ] {
+        let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+        let mut ldap = directory(listener.local_addr().unwrap());
+        ldap.bind = LdapBind::Service {
+            dn: "uid=service".into(),
+            password: novarocks_secret::SecretValue::new("wrong"),
+            search: LdapSearch {
+                base: "dc=test".into(),
+                filter: "(uid=${USER})".into(),
+            },
+        };
+        let mut cfg = config();
+        cfg.jwt = Some(jwt.clone());
+        cfg.https_methods = methods;
+        cfg.passwords = vec![
+            PasswordConfig::Ldap(Box::new(ldap)),
+            PasswordFile {
+                path: path.clone(),
+                refresh: Duration::from_secs(30),
+                cache_size: 1,
+            }
+            .into(),
+        ];
+        let prepared = PreparedAuthentication::prepare(cfg).unwrap();
+        assert!(prepared.start(0).is_err());
+        let role = prepared.start(1).unwrap();
+        for headers in [HeaderMap::new(), basic(b"unknown")] {
+            assert_eq!(
+                role.authenticate(&headers, true, Statement).await,
+                Err(Error::Unauthorized(all))
+            );
+        }
+        assert_eq!(
+            role.authenticate(&bearer, true, Statement)
+                .await
+                .unwrap()
+                .method,
+            Method::Jwt
+        );
+        let login = basic(b"alice:password");
+        let ((), id) = tokio::join!(
+            bind_once(&listener, 49),
+            role.authenticate(&login, true, Statement)
+        );
+        assert_eq!(id.unwrap().method, Method::Password);
+        drop(listener);
+        assert_eq!(
+            role.authenticate(&login, true, Statement).await,
+            Err(Error::Unauthorized(attempted))
+        );
+        role.stop();
+        assert_eq!(
+            role.authenticate(&login, true, Statement).await,
+            Err(Error::Unavailable)
+        );
+        role.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn shared_and_cached_directory_logins_authorize_each_header_pair_independently() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let mut cfg = config();
+    cfg.https_methods = vec![Method::Password];
+    cfg.passwords = vec![PasswordConfig::Ldap(Box::new(directory(
+        listener.local_addr().unwrap(),
+    )))];
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .start(0)
+        .unwrap();
+    let login = basic(b"alice:password");
+    let mut other = login.clone();
+    other.insert("x-trino-user", "bob".parse().unwrap());
+    let ((), ok, bad) = tokio::join!(
+        bind_once(&listener, 0),
+        role.authenticate(&login, true, Statement),
+        role.authenticate(&other, true, Statement)
+    );
+    assert_eq!(ok.unwrap().user, "alice");
+    assert_eq!(bad, Err(Error::PermissionDenied));
+    drop(listener);
+    assert_eq!(
+        role.authenticate(&other, true, Statement).await,
+        Err(Error::PermissionDenied)
+    );
+    assert_eq!(
+        role.authenticate(&login, true, Statement)
+            .await
+            .unwrap()
+            .user,
+        "alice"
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn each_username_and_impersonation_check_uses_its_original_subject() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let dir = tempfile::tempdir().unwrap();
+    let groups = dir.path().join("groups");
+    write(&groups, "Staff:alice\nSales:bob\nAudit:carol").unwrap();
+    let mut cfg = config();
+    cfg.groups = Some(GroupFile {
+        path: groups,
+        refresh: Duration::from_secs(30),
+        case: GroupCase::Lower,
+    });
+    let policy = std::sync::Arc::new(TestPolicy::default());
+    let role = PreparedAuthentication::prepare(cfg)
+        .unwrap()
+        .with_access_control(policy.clone())
+        .start(1)
+        .unwrap();
+    let mut headers = basic(b"alice:");
+    headers.insert("x-trino-original-user", "bob".parse().unwrap());
+    headers.insert("x-trino-user", "carol".parse().unwrap());
+    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    assert_eq!(identity.user, "carol");
+    assert_eq!(identity.original_user, "bob");
+    assert_eq!(identity.groups, ["audit"]);
+    let set = |name: &str| SystemAction::SetUser {
+        principal: "alice".into(),
+        user: name.into(),
+    };
+    let calls = policy.calls();
+    let expected = [
+        ("alice", "staff", set("bob")),
+        ("alice", "staff", SystemAction::Impersonate("bob".into())),
+        ("bob", "sales", set("carol")),
+        ("bob", "sales", SystemAction::Impersonate("carol".into())),
+    ];
+    assert_eq!(calls.len(), expected.len());
+    for (index, (actor, group, action)) in expected.into_iter().enumerate() {
+        let (subject, call) = &calls[index];
+        assert_eq!(subject.user().as_ref(), actor);
+        assert_eq!(subject.groups(), &[group]);
+        assert_eq!(call, &Call::System(action));
+        let forbidden = call.clone();
+        policy.decide(move |_, call| {
+            if call == &forbidden {
+                Err(AccessError::Denied("denied".into()))
+            } else {
+                Ok(())
+            }
+        });
+        let before = policy.calls().len();
+        assert_eq!(
+            role.authenticate(&headers, false, Statement).await,
+            Err(Error::PermissionDenied)
+        );
+        assert_eq!(policy.calls().len() - before, index + 1);
+    }
+    policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
+    assert_eq!(
+        role.authenticate(&headers, false, Statement).await,
+        Err(Error::Unavailable)
+    );
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn management_reads_and_writes_share_one_identity_and_check_their_own_permission() {
+    use novarocks_access_control::{AccessError, SystemAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_http_access::IdentityUse::ManagementWrite;
+    use std::sync::Arc;
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("password.db");
+    write(&path, format!("bob:{PBKDF}\n")).unwrap();
+    let start = |fixed: Option<&str>, allow_http: bool, policy: &Arc<TestPolicy>| {
+        let mut cfg = config();
+        cfg.management_user = fixed.map(Into::into);
+        cfg.allow_insecure_http = allow_http;
+        cfg.https_methods = vec![Method::Password, Method::Insecure];
+        cfg.passwords.push(
+            PasswordFile {
+                path: path.clone(),
+                refresh: Duration::from_secs(30),
+                cache_size: 2,
+            }
+            .into(),
+        );
+        PreparedAuthentication::prepare(cfg)
+            .unwrap()
+            .with_access_control(policy.clone())
+            .start(1)
+            .unwrap()
+    };
+    let requested = |user: &str| {
+        let mut headers = HeaderMap::new();
+        headers.insert("x-trino-user", user.parse().unwrap());
+        headers
+    };
+    let monitor = Some("monitor");
+    for (fixed, allow_http, secure, headers, expected) in [
+        (
+            monitor,
+            true,
+            false,
+            HeaderMap::new(),
+            Ok(("monitor", Method::FixedManagement)),
+        ),
+        (
+            monitor,
+            true,
+            false,
+            requested("ops"),
+            Ok(("ops", Method::FixedManagement)),
+        ),
+        (
+            monitor,
+            false,
+            false,
+            HeaderMap::new(),
+            Ok(("monitor", Method::FixedManagement)),
+        ),
+        (
+            monitor,
+            true,
+            true,
+            basic(b"bob:password"),
+            Ok(("bob", Method::Password)),
+        ),
+        (
+            None,
+            true,
+            false,
+            requested("ops"),
+            Ok(("ops", Method::Insecure)),
+        ),
+        (
+            None,
+            true,
+            true,
+            basic(b"bob:password"),
+            Ok(("bob", Method::Password)),
+        ),
+        (None, false, false, requested("ops"), Err(Error::Disabled)),
+    ] {
+        let policy = Arc::new(TestPolicy::default());
+        let role = start(fixed, allow_http, &policy);
+        let read = role.authenticate(&headers, secure, ManagementRead).await;
+        let reads = policy.calls();
+        let written = role.authenticate(&headers, secure, ManagementWrite).await;
+        assert_eq!(read, written);
+        assert_eq!(
+            written.as_ref().map(|id| (id.user.as_str(), id.method)),
+            expected.as_ref().copied()
+        );
+        let mut calls = policy.calls().split_off(reads.len());
+        if written.is_ok() {
+            let last = calls.last_mut().unwrap();
+            assert_eq!(last.1, Call::System(SystemAction::WriteSystemInformation));
+            last.1 = Call::System(SystemAction::ReadSystemInformation);
+        }
+        assert_eq!(calls, reads);
+
+        // Every check up to the final permission applies to both uses alike.
+        if fixed.is_some() && written.is_ok_and(|id| id.user == "ops") {
+            policy.decide(|_, call| match call {
+                Call::System(SystemAction::Impersonate(_)) => {
+                    Err(AccessError::Denied("impersonation".into()))
+                }
+                _ => Ok(()),
+            });
+            for purpose in [ManagementRead, ManagementWrite] {
+                assert_eq!(
+                    role.authenticate(&headers, secure, purpose).await,
+                    Err(Error::PermissionDenied)
+                );
+            }
+        }
+        role.shutdown().await;
+    }
+
+    let policy = Arc::new(TestPolicy::default());
+    let role = start(None, true, &policy);
+    let credentials = basic(b"bob:password");
+    for (denied, granted, refused) in [
+        (
+            SystemAction::ReadSystemInformation,
+            ManagementWrite,
+            ManagementRead,
+        ),
+        (
+            SystemAction::WriteSystemInformation,
+            ManagementRead,
+            ManagementWrite,
+        ),
+    ] {
+        policy.decide(move |_, call| {
+            if call == &Call::System(denied.clone()) {
+                Err(AccessError::Denied("management".into()))
+            } else {
+                Ok(())
+            }
+        });
+        assert!(role.authenticate(&credentials, true, granted).await.is_ok());
+        assert_eq!(
+            role.authenticate(&credentials, true, refused).await,
+            Err(Error::PermissionDenied)
+        );
+    }
+    policy.decide(|_, _| Err(AccessError::SourceUnavailable("offline".into())));
+    for purpose in [ManagementRead, ManagementWrite] {
+        assert_eq!(
+            role.authenticate(&credentials, true, purpose).await,
+            Err(Error::Unavailable)
+        );
+    }
+    role.shutdown().await;
+}
+
+#[tokio::test]
+async fn owner_groups_are_available_only_while_the_role_runs() {
+    use novarocks_access_control::{AccessError, UserGroups};
+    let source = PreparedAuthentication::prepare(config()).unwrap();
+    assert!(matches!(
+        source.subject("Owner").await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+    let role = source.clone().start(0).unwrap();
+    let owner = source.subject("Owner").await.unwrap();
+    assert_eq!(owner.user().as_ref(), "Owner");
+    assert!(owner.groups().is_empty());
+    role.shutdown().await;
+    assert!(matches!(
+        source.subject("Owner").await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+}
+
+#[tokio::test]
+async fn owner_refresh_uses_the_login_snapshot_from_a_regular_thread() {
+    use novarocks_access_control::{AccessError, UserGroups};
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("groups");
+    let refresh = Duration::from_millis(100);
+    let mut cfg = config();
+    cfg.groups = Some(GroupFile {
+        path: path.clone(),
+        refresh,
+        case: GroupCase::Lower,
+    });
+    write(&path, "Staff:Owner").unwrap();
+    let source = PreparedAuthentication::prepare(cfg).unwrap();
+    let role = source.start(0).unwrap();
+    let headers = basic(b"Owner:");
+    let identity = role.authenticate(&headers, false, Statement).await.unwrap();
+    assert_eq!(identity.groups, ["staff"]);
+    assert_eq!(
+        source.subject("Owner").await.unwrap().groups(),
+        identity.groups
+    );
+    write(&path, "Loaders:Owner").unwrap();
+    tokio::time::sleep(refresh).await;
+    let owner = std::thread::scope(|threads| {
+        threads
+            .spawn(|| {
+                assert!(tokio::runtime::Handle::try_current().is_err());
+                futures::executor::block_on(source.subject("Owner"))
+            })
+            .join()
+            .unwrap()
+            .unwrap()
+    });
+    assert_eq!(owner.groups(), ["loaders"]);
+    assert_eq!(identity.groups, ["staff"]);
+    let (login, other) = tokio::join!(
+        role.authenticate(&headers, false, Statement),
+        source.subject("Owner")
+    );
+    assert_eq!(login.unwrap().groups, owner.groups());
+    assert_eq!(other.unwrap(), owner);
+    std::fs::remove_file(&path).unwrap();
+    tokio::time::sleep(refresh).await;
+    let (login, other) = tokio::join!(
+        role.authenticate(&headers, false, Statement),
+        source.subject("Owner")
+    );
+    assert_eq!(login, Err(Error::Unavailable));
+    assert!(matches!(other, Err(AccessError::SourceUnavailable(_))));
+    write(&path, "Recovered:Owner").unwrap();
+    assert_eq!(
+        source.subject("Owner").await.unwrap().groups(),
+        ["recovered"]
+    );
+    role.shutdown().await;
+    assert!(matches!(
+        source.subject("Owner").await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+}
+
+#[test]
+fn concurrent_login_and_owner_lookup_share_one_expired_group_read() {
+    use novarocks_access_control::UserGroups;
+    // Queue a file change between the two calls on the only file worker.
+    // A second read would see "later" even though both waiters started together.
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .max_blocking_threads(1)
+        .build()
+        .unwrap();
+    runtime.block_on(async {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("groups");
+        let mut cfg = config();
+        cfg.groups = Some(GroupFile {
+            path: path.clone(),
+            refresh: Duration::ZERO,
+            case: GroupCase::Lower,
+        });
+        write(&path, "initial:etl").unwrap();
+        let source = PreparedAuthentication::prepare(cfg).unwrap();
+        let role = source.start(0).unwrap();
+        let files = role.files();
+        let (release, wait) = std::sync::mpsc::channel();
+        let mut blocked = Box::pin(files.run(move || wait.recv().unwrap()));
+        assert!(futures::poll!(&mut blocked).is_pending());
+        write(&path, "now:etl").unwrap();
+        let headers = basic(b"etl:");
+        let mut login = Box::pin(role.authenticate(&headers, false, Statement));
+        assert!(futures::poll!(&mut login).is_pending());
+        let mut change = Box::pin(files.run(move || write(path, "later:etl").unwrap()));
+        assert!(futures::poll!(&mut change).is_pending());
+        let mut lookup = Box::pin(source.subject("etl"));
+        assert!(futures::poll!(&mut lookup).is_pending());
+        release.send(()).unwrap();
+        blocked.await.unwrap();
+        change.await.unwrap();
+        assert_eq!(login.await.unwrap().groups, ["now"]);
+        assert_eq!(lookup.await.unwrap().groups(), ["now"]);
+        assert_eq!(source.subject("etl").await.unwrap().groups(), ["later"]);
+        role.shutdown().await;
+    });
 }

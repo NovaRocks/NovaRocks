@@ -23,18 +23,18 @@
 
 use std::sync::Arc;
 
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_connector_types::ConnectorCodecError;
 use novarocks_execution::runtime::function_set::SealedExecutionFunctionSet;
 use novarocks_functions::{
     CheckedPureInstallation, EngineFunctionCatalog, EngineFunctionCatalogBuilder,
     PureEngineFunctionCatalog, validate_installed_operator_functions,
 };
-use novarocks_native_adapter::worker_application::CompiledStaticPlan;
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
 use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+use novarocks_worker_server::worker_application::CompiledStaticPlan;
 
-use crate::provider_manifest::ServerProviderManifest;
+use crate::connector_manifest::ConnectorManifest;
 use crate::static_plan::CompositionControl;
 
 /// Everything the production backend interpreter is composed from.
@@ -43,13 +43,13 @@ pub(crate) struct CompiledPackage {
     decode_model: Arc<FragmentDecodeResourceModel>,
 
     functions: Arc<PureEngineFunctionCatalog>,
-    providers: Arc<PureProviderProgramCatalog<ConnectorCodecError>>,
+    connectors: Arc<PureConnectorProgramCatalog<ConnectorCodecError>>,
 }
 
 impl CompiledPackage {
     pub(crate) fn compose(
         function_set: &SealedExecutionFunctionSet,
-        provider_manifest: &ServerProviderManifest,
+        connector_manifest: &ConnectorManifest,
     ) -> anyhow::Result<Self> {
         let seal = seal_pure_catalog(function_set.catalog())?;
         tracing::info!(
@@ -64,14 +64,13 @@ impl CompiledPackage {
             decode_model: Arc::new(FragmentDecodeResourceModel::try_new(&CompositionControl)?),
 
             functions: Arc::new(seal.catalog),
-            providers: Arc::new(provider_manifest.compose_pure_program_catalog()?),
+            connectors: Arc::new(connector_manifest.compose_pure_program_catalog()?),
         })
     }
 
     /// The coordinator freezes packages under the receiver's own admission.
     pub(crate) fn coordinator_carrier(&self) -> novarocks_coordinator::CompiledPackageCarrier {
         novarocks_coordinator::CompiledPackageCarrier::new(
-            self.decode_limits.plan_limits,
             Arc::clone(&self.decode_model),
             self.decode_limits.wire,
         )
@@ -82,7 +81,7 @@ impl CompiledPackage {
             Arc::clone(&self.decode_model),
             self.decode_limits.clone(),
             Arc::clone(&self.functions),
-            Arc::clone(&self.providers),
+            Arc::clone(&self.connectors),
         )
     }
 
@@ -182,6 +181,11 @@ mod tests {
             ("filter", FunctionIntrinsicRowError::NoRowError),
             ("any_match", FunctionIntrinsicRowError::NoRowError),
             ("all_match", FunctionIntrinsicRowError::NoRowError),
+            ("none_match", FunctionIntrinsicRowError::NoRowError),
+            ("array_first", FunctionIntrinsicRowError::NoRowError),
+            ("reduce", FunctionIntrinsicRowError::NoRowError),
+            ("zip_with", FunctionIntrinsicRowError::NoRowError),
+            ("map_zip_with", FunctionIntrinsicRowError::MayRaise),
             ("array_sort", FunctionIntrinsicRowError::MayRaise),
             ("map_filter", FunctionIntrinsicRowError::NoRowError),
             ("transform_keys", FunctionIntrinsicRowError::MayRaise),
@@ -189,10 +193,18 @@ mod tests {
         ] {
             let definition = catalog.definition(name, FunctionKind::Scalar).unwrap();
             let declaration = definition.binding_declaration().unwrap();
-            let comparator_or_lambda = novarocks_functions::FunctionOverloadId::try_new(format!(
-                "builtin.scalar/{name}/lambda-v1"
-            ))
-            .unwrap();
+            let comparator_or_lambda = declaration
+                .overloads()
+                .iter()
+                .find(|d| {
+                    matches!(
+                        d.effects.as_ref().map(|effects| &effects.argument_control),
+                        Some(ArgumentControl::HigherOrder { .. })
+                    )
+                })
+                .unwrap()
+                .identity
+                .clone();
             let installed = catalog
                 .pure_overload_declaration_observed(
                     declaration.function_id(),
@@ -210,8 +222,23 @@ mod tests {
             assert_eq!(
                 installed.effects().argument_control,
                 ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: if name == "reduce" {
+                        novarocks_scalar_types::HigherOrderLayout {
+                            strict_inputs: 1,
+                            first_body: 2,
+                            first_demand: EvaluationDemand::Value,
+                            second_demand: Some(EvaluationDemand::Value),
+                        }
+                    } else {
+                        novarocks_scalar_types::HigherOrderLayout::strict_single(
+                            if matches!(name, "zip_with" | "map_zip_with") {
+                                2
+                            } else {
+                                1
+                            },
+                            EvaluationDemand::Value,
+                        )
+                    },
                 }
             );
             assert!(seal.catalog.public_function_overloads().any(|entry| {
@@ -219,12 +246,12 @@ mod tests {
                     && entry.function_id == declaration.function_id()
                     && entry.overload_id == &comparator_or_lambda
             }));
-            if name == "array_sort" {
+            if matches!(name, "array_sort" | "array_first") {
                 let natural = seal
                     .catalog
                     .public_function_overloads()
                     .find(|entry| entry.name == name && entry.overload_id != &comparator_or_lambda)
-                    .expect("natural and comparator sort use one public definition");
+                    .expect("scalar and lambda overloads share a public definition");
                 assert_eq!(natural.function_id, declaration.function_id());
                 let installed = catalog
                     .pure_overload_declaration_observed(
@@ -454,7 +481,7 @@ mod tests {
 
     #[cfg(novarocks_dev_controls)]
     #[test]
-    fn pure_seal_digest_tracks_installed_lifecycle_support() {
+    fn pure_seal_checks_scalar_admission_and_preserves_installation_order_independence() {
         use novarocks_functions::{
             FunctionArgument, FunctionBindingError, FunctionBindingRequest, FunctionKind,
             FunctionValueType, FunctionVisibility, PureCallLifecycle,
@@ -509,19 +536,23 @@ mod tests {
                     &CompositionControl,
                 )
                 .unwrap();
-            let (record, version) = entry.checked_installation().unwrap();
+            let installation = entry.checked_installation().unwrap();
+            assert_eq!(
+                installation.support(),
+                novarocks_functions::InstallationSupport::RegisteredScalar
+            );
+            let record = installation.identity();
             let admission = entry.admit_selected_lifecycle_observed(
                 &selected.selected,
                 selected.logical_argument_count,
                 PureCallLifecycle::Scalar,
                 &CompositionControl,
             );
-            (record.clone(), version, admission)
+            (record.clone(), admission)
         };
-        let (supported_record, supported_version, admitted) = lookup(&supported_seal);
-        let (other_record, other_version, refused) = lookup(&other_seal);
+        let (supported_record, admitted) = lookup(&supported_seal);
+        let (other_record, refused) = lookup(&other_seal);
         assert_eq!(supported_record, other_record);
-        assert_ne!(supported_version, other_version);
         assert!(admitted.is_ok());
         assert!(matches!(
             refused,
@@ -549,13 +580,13 @@ mod tests {
                 novarocks_functions::KernelFailure::InvalidProgram(_)
             ))
         ));
-        assert_eq!(lookup(&reordered_seal).1, supported_version);
+        assert_eq!(lookup(&reordered_seal).0, supported_record);
 
         assert_eq!(
             supported_seal.catalog.digest(),
             reordered_seal.catalog.digest()
         );
-        assert_ne!(supported_seal.catalog.digest(), other_seal.catalog.digest());
+        assert_eq!(supported_seal.catalog.digest(), other_seal.catalog.digest());
     }
 
     /// The production seal holds exactly the definitions with installed pure

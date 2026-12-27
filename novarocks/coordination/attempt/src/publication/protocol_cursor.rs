@@ -15,19 +15,15 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! A charged continuation at the original protocol-publication point, before
-//! the same round's covered reconciliation, ordinary pumps and queue expiry.
-//! The original QExec remains the sole accepted-status owner. While the dirty
-//! root is borrowed, the Core must select only independent control/custody and
-//! this publication's continuation; it must not mutate primary protocol facts.
-//! Actual host apply, not effect handoff or actual job exit, releases the turn.
-//! Failed/removed Core state (including an assembled batch) stays retained for
-//! credentialed host removal off the poller; it must not be reset or cloned.
+//! The writer publishes each immutable protocol batch locally, before
+//! continuing the round's ordinary sends. The original execution owns
+//! accepted statuses. Advance the published revision only when the
+//! matching batch has been applied, preserving any failure for the core.
 
 use super::{ProtocolMembership, ProtocolPublication, ProtocolTaskChange};
 use crate::{
-    capacity::StepContext, error::TaskExecutionError, execution::QueryTaskExecution,
-    failure::AttemptFailure, graph::TaskGraph,
+    error::TaskExecutionError, execution::QueryTaskExecution, failure::AttemptFailure,
+    graph::TaskGraph,
 };
 use novarocks_coordination_types::AttemptActionId;
 use novarocks_execution_types::TaskId;
@@ -37,7 +33,6 @@ use std::{collections::BTreeSet, sync::Arc};
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum PublicationProgress {
     Idle,
-    Yield,
     Ready,
     AwaitingApply,
     Failed,
@@ -102,26 +97,17 @@ impl ProtocolPublicationCursor {
     pub(crate) fn permits_protocol_turn(&self) -> bool {
         !self.has_pending_apply() && !self.failed
     }
+    #[cfg(test)]
     pub(crate) fn failed(&self) -> bool {
         self.failed
     }
     pub(crate) fn has_pending_apply(&self) -> bool {
         self.cut.is_some() || self.flight.is_some()
     }
-    /// Only unfinished charged traversal can request an immediate continuation.
-    /// A ready batch waits for real Source credit; an in-flight batch waits for
-    /// its actual apply result. Neither is a reason to poll an idle actor.
-    #[cfg(test)]
-    pub(crate) fn needs_continuation(&self) -> bool {
-        !self.failed
-            && self
-                .cut
-                .as_ref()
-                .is_some_and(|cut| !cut.remaining.is_empty())
+    pub(crate) fn is_applying(&self, effect: AttemptActionId) -> bool {
+        self.flight.is_some_and(|flight| flight.effect == effect)
     }
-    /// Call only at a real old publication point, including initial drive
-    /// binding. A dormant/unbound drive must not call this method. No automatic
-    /// finally/after-every-input publication is introduced here.
+    /// Select the initial or changed revision at the protocol publication point.
     pub(crate) fn select(
         &mut self,
         execution: &mut QueryTaskExecution,
@@ -135,10 +121,7 @@ impl ProtocolPublicationCursor {
         if self.last_applied == Some((revision, sealed)) {
             return Ok(false);
         }
-        // Reserve the exact dirty count once, before any charged push. Vec
-        // allocation does not initialize rows or copy an accumulated prefix.
-        // The original actor metadata declaration must price this one batch;
-        // this passive component grants neither bytes nor an extra wallet.
+        // Reserve the changed rows once, without copying the accumulated prefix.
         let changes = Vec::with_capacity(execution.accepted_protocol_task_changes().len());
         let selected_failure = execution.selected_task_failure().cloned();
         self.cut = Some(Cut {
@@ -159,7 +142,6 @@ impl ProtocolPublicationCursor {
     pub(crate) fn advance(
         &mut self,
         execution: &QueryTaskExecution,
-        context: &mut dyn StepContext,
     ) -> Result<PublicationProgress, TaskExecutionError> {
         self.verify_execution(execution)?;
         if self.failed {
@@ -179,20 +161,16 @@ impl ProtocolPublicationCursor {
             ));
         }
         while let Some(&task_id) = cut.remaining.first() {
-            if !context.charge(1) {
-                return Ok(PublicationProgress::Yield);
-            }
             let task = execution
                 .task(task_id)
                 .ok_or_else(|| error("changed accepted Task is absent from its frozen graph"))?;
-            // TaskStatus has no rich writer/provider payload. Its sole dynamic
-            // value is one bounded SafeDetail (at most 512 content bytes).
-            // Both copies are bounded by that existing contract per paid row.
+            // The status copies share immutable per-node progress. Cloning
+            // does not expand the node array or copy any split payload.
             let row = ProtocolTaskChange {
                 identity: task.identity(),
                 create_ownership_proven: task.create_ownership_proven(),
                 create_rejected: task.create_rejected(),
-                convergence: execution.accepted_task_convergence(task.identity()),
+                counters: execution.accepted_task_counters(task.identity()),
                 status: task.status().cloned(),
                 first_writer_witness: execution
                     .accepted_protocol_writer_witness(task_id)
@@ -203,8 +181,7 @@ impl ProtocolPublicationCursor {
         }
         Ok(PublicationProgress::Ready)
     }
-    /// Full leaves this same immutable allocation and cut in place. The host
-    /// must prepay its original result Source before taking the ready value.
+    /// The ready batch remains owned here until the writer takes it.
     pub(crate) fn ready(&self) -> Option<&ProtocolPublication> {
         self.cut
             .as_ref()

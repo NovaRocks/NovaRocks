@@ -93,9 +93,6 @@ impl std::ops::Deref for Definitions {
     }
 }
 impl ExpressionDefinitionMembership<ExprId> for Definitions {
-    fn definition_count(&self) -> usize {
-        self.nodes.len()
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         (id.get() as usize) < self.nodes.len()
     }
@@ -569,25 +566,26 @@ fn every_control_and_guard_variant_roundtrips() {
             has_else: true,
         },
         ControlShape::HigherOrder {
-            body_ordinal: u32::MAX,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                u32::MAX,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         ControlShape::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
+        },
+        ControlShape::HigherOrder {
+            layout: novarocks_scalar_types::HigherOrderLayout {
+                strict_inputs: 1,
+                first_body: 2,
+                first_demand: EvaluationDemand::Value,
+                second_demand: Some(EvaluationDemand::TruthOnly),
+            },
         },
     ] {
-        assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
-    }
-    for shape in [
-        novarocks_scalar_types::TemporalSourceShape::FormatOrdinary,
-        novarocks_scalar_types::TemporalSourceShape::FormatUtf8Override,
-        novarocks_scalar_types::TemporalSourceShape::SecondsDirect,
-        novarocks_scalar_types::TemporalSourceShape::SecondsCastString,
-        novarocks_scalar_types::TemporalSourceShape::SecondsCastOther,
-        novarocks_scalar_types::TemporalSourceShape::SecondsRoundtrip,
-    ] {
-        let shape = ControlShape::TemporalSource(shape);
         assert_eq!(decode_shape(&encode_shape(shape)).unwrap(), shape);
     }
     for owner in [0, u32::MAX] {
@@ -597,8 +595,6 @@ fn every_control_and_guard_variant_roundtrips() {
             GuardKind::CaseElse,
             GuardKind::TryBody,
             GuardKind::LambdaInvocation,
-            GuardKind::TemporalInvocationNull,
-            GuardKind::TemporalAfterSource { ordinal: u32::MAX },
             GuardKind::LetBody,
             GuardKind::CandidateAfterSource { ordinal: u32::MAX },
             GuardKind::OrderedRegexpAfterArgument { ordinal: 0 },
@@ -685,8 +681,10 @@ fn unspecified_and_unknown_enums_fail_closed() {
         let higher = wire::ControlShape {
             kind: Some(wire::control_shape::Kind::HigherOrder(
                 wire::HigherOrderControl {
-                    body_ordinal: 0,
-                    body_demand: unknown,
+                    strict_inputs: Some(0),
+                    first_body: Some(0),
+                    first_demand: unknown,
+                    second_demand: None,
                 },
             )),
         };
@@ -788,60 +786,8 @@ fn each_projection_and_validation_phase_observes_midwork_typed_control_failures(
 }
 
 #[test]
-fn count_and_edge_limits_are_checked_before_malformed_dto_projection() {
-    let (definitions, _) = eager_pair_fixture();
-    let too_many = ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems);
-    for count in [MAX_CONTROL_USE_REFERENCES, MAX_CONTROL_USE_REFERENCES + 1] {
-        let dto = wire::ExpressionControl {
-            uses: vec![wire::ExpressionUse::default(); count],
-            ..Default::default()
-        };
-        let error = decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err();
-        if count > MAX_CONTROL_USE_REFERENCES {
-            assert_eq!(error, too_many);
-        } else {
-            assert_eq!(
-                error,
-                ControlCodecError::InvalidShape("use region is missing")
-            );
-        }
-    }
-    for dto in [
-        wire::ExpressionControl {
-            regions: vec![wire::EvaluationRegion::default(); MAX_CONTROL_DEFINITIONS + 1],
-            ..Default::default()
-        },
-        wire::ExpressionControl {
-            uses: vec![wire::ExpressionUse {
-                argument_use_ids: vec![0; MAX_CONTROL_USE_REFERENCES],
-                ..Default::default()
-            }],
-            ..Default::default()
-        },
-    ] {
-        assert_eq!(
-            decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err(),
-            too_many
-        );
-    }
-    // Equality at the reference bound reaches mandatory-field validation. This
-    // malformed probe does not assert that its graph is a valid program.
-    let dto = wire::ExpressionControl {
-        uses: vec![wire::ExpressionUse {
-            argument_use_ids: vec![0; MAX_CONTROL_USE_REFERENCES - 1],
-            ..Default::default()
-        }],
-        ..Default::default()
-    };
-    assert_eq!(
-        decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err(),
-        ControlCodecError::InvalidShape("use region is missing")
-    );
-}
-
-#[test]
-fn valid_reference_budget_boundary_roundtrips_and_one_more_edge_fails_before_projection() {
-    let count = MAX_CONTROL_USE_REFERENCES / 2 - 1;
+fn wide_argument_edges_round_trip_and_an_unowned_edge_is_rejected() {
+    let count = 40_000;
     let mut builder = Definitions::default();
     let leaf = builder.boolean(true);
     let root = builder.add(ExprKind::Conjunction {
@@ -867,7 +813,7 @@ fn valid_reference_budget_boundary_roundtrips_and_one_more_edge_fails_before_pro
             &[],
         )
     }));
-    // A second independent root makes uses + edges exactly the even bound.
+    // A second independent root whose use ID is not adjacent to the others.
     uses.push(invocation(
         u32::MAX,
         leaf,
@@ -876,7 +822,7 @@ fn valid_reference_budget_boundary_roundtrips_and_one_more_edge_fails_before_pro
         ControlShape::Eager,
         &[],
     ));
-    assert_eq!(uses.len() + arguments.len(), MAX_CONTROL_USE_REFERENCES);
+    assert_eq!(uses.len() + arguments.len(), 80_002);
     let flow = ExpressionControlFlow::try_new(
         vec![ExpressionEvaluationRegion {
             id: region,
@@ -897,61 +843,43 @@ fn valid_reference_budget_boundary_roundtrips_and_one_more_edge_fails_before_pro
                 .iter()
                 .map(|item| item.argument_use_ids.len())
                 .sum::<usize>(),
-        MAX_CONTROL_USE_REFERENCES
+        80_002
     );
     assert_eq!(
         decode_expression_control(&builder, &encoded, &Control::default()).unwrap(),
         flow
     );
-    encoded.uses[0].argument_use_ids.push(u32::MAX);
-    let control = Control::default();
+    encoded.uses[0].argument_use_ids.push(u32::MAX - 1);
     assert_eq!(
-        decode_expression_control(&builder, &encoded, &control).unwrap_err(),
-        ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems)
-    );
-    assert_eq!(
-        *control.observations.lock().unwrap(),
-        [(CompilePhase::Decode, 0), (CompilePhase::Decode, 0)]
+        decode_expression_control(&builder, &encoded, &Control::default()).unwrap_err(),
+        ControlCodecError::Flow(ExpressionControlFlowError::InvalidReference)
     );
 }
 
 #[test]
-fn region_count_equality_reaches_shape_checks_but_overflow_does_not_project() {
+fn malformed_control_items_are_rejected_whatever_their_count() {
     let (definitions, _) = eager_pair_fixture();
-    let dto = wire::ExpressionControl {
-        regions: vec![wire::EvaluationRegion::default(); MAX_CONTROL_DEFINITIONS],
-        ..Default::default()
-    };
-    assert_eq!(
-        decode_expression_control(&definitions, &dto, &Control::default()).unwrap_err(),
-        ControlCodecError::Flow(ExpressionControlFlowError::DuplicateIdentity)
-    );
-    // These equality probes are malformed DTOs, not accepted programs. Each
-    // over-limit count must reject before projecting a single dynamic item.
-    for dto in [
-        wire::ExpressionControl {
-            regions: vec![wire::EvaluationRegion::default(); MAX_CONTROL_DEFINITIONS + 1],
+    for count in [1, 70_000] {
+        let missing = wire::ExpressionControl {
+            uses: vec![wire::ExpressionUse::default(); count],
             ..Default::default()
-        },
-        wire::ExpressionControl {
-            uses: vec![wire::ExpressionUse::default(); MAX_CONTROL_USE_REFERENCES + 1],
-            ..Default::default()
-        },
-    ] {
-        let control = Control::default();
+        };
         assert_eq!(
-            decode_expression_control(&definitions, &dto, &control).unwrap_err(),
-            ControlCodecError::Flow(ExpressionControlFlowError::TooManyItems)
+            decode_expression_control(&definitions, &missing, &Control::default()).unwrap_err(),
+            ControlCodecError::InvalidShape("use region is missing")
         );
+        let duplicate = wire::ExpressionControl {
+            regions: vec![wire::EvaluationRegion::default(); count + 1],
+            ..Default::default()
+        };
         assert_eq!(
-            *control.observations.lock().unwrap(),
-            [(CompilePhase::Decode, 0), (CompilePhase::Decode, 0)]
+            decode_expression_control(&definitions, &duplicate, &Control::default()).unwrap_err(),
+            ControlCodecError::Flow(ExpressionControlFlowError::DuplicateIdentity)
         );
     }
 }
 
-#[path = "failure_tail_tests.rs"]
-mod failure_tail_tests;
+mod failure_tail;
 
 #[test]
 fn json_path_control_keeps_input_count_and_both_guarded_defaults() {
@@ -981,3 +909,36 @@ fn json_path_control_keeps_input_count_and_both_guarded_defaults() {
     path.inputs = 0;
     assert!(decode_shape(&bad).is_err());
 }
+
+#[test]
+fn higher_order_layout_rejects_absent_positions_and_invalid_second_demand() {
+    let original = wire::HigherOrderControl {
+        first_body: Some(2),
+        strict_inputs: Some(1),
+        first_demand: encode_demand(EvaluationDemand::Value),
+        second_demand: Some(encode_demand(EvaluationDemand::Value)),
+    };
+    for input in [
+        wire::HigherOrderControl {
+            strict_inputs: None,
+            ..original
+        },
+        wire::HigherOrderControl {
+            first_body: None,
+            ..original
+        },
+        wire::HigherOrderControl {
+            strict_inputs: Some(3),
+            ..original
+        },
+        wire::HigherOrderControl {
+            second_demand: Some(0),
+            ..original
+        },
+    ] {
+        assert!(decode_higher_order(&input).is_err());
+    }
+}
+
+mod created_parts;
+mod owned;

@@ -57,6 +57,7 @@ pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
         RenameMaterializedView => "RENAME MATERIALIZED VIEW",
         RefreshMaterializedView => "REFRESH MATERIALIZED VIEW",
         CreateView => "CREATE VIEW",
+        SetViewAuthorization | SetMaterializedViewAuthorization => "SET AUTHORIZATION",
         DropView => "DROP VIEW",
         Insert => "INSERT",
         Delete => "DELETE",
@@ -82,6 +83,7 @@ pub(crate) fn update_type(kind: StatementKind) -> Option<&'static str> {
         AddFiles | Optimize | RewriteManifests | ExpireSnapshots | RemoveOrphanFiles => {
             "ALTER TABLE EXECUTE"
         }
+        MaterializedViewExecute => "ALTER MATERIALIZED VIEW EXECUTE",
         AlterMaterializedViewRefresh => "ALTER MATERIALIZED VIEW REFRESH",
         PauseMaterializedViewRefresh => "PAUSE MATERIALIZED VIEW REFRESH",
         ResumeMaterializedViewRefresh => "RESUME MATERIALIZED VIEW REFRESH",

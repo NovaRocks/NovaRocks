@@ -29,23 +29,32 @@ use novarocks_query::{
     query_control::{ClientQueryRegistration, ClientQueryText},
     session_effects::SessionEffects,
 };
-use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
+use novarocks_query_results::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
 };
 use tokio::sync::{Notify, watch};
 
-pub(crate) struct Page {
+pub(crate) struct QueryResultsResponse {
     pub(crate) chunks: Vec<Bytes>,
     pub(crate) headers: HeaderMap,
     pub(crate) status: StatusCode,
     // A response body may outlive acknowledgement and must retain the original window.
     pub(crate) _window: Option<ResultWindowAlias>,
-    pub(crate) wire: Option<novarocks_workload_control::ResponseBytes>,
+    pub(crate) wire: Option<novarocks_query_results::ResponseBytes>,
 }
+pub(crate) struct StreamProgress {
+    pub(crate) decision: Arc<novarocks_query::cancellation::StatementDecision>,
+    pub(crate) seen_end: bool,
+    pub(crate) finished: bool,
+}
+
 #[derive(Default)]
 pub(crate) struct Production {
+    pub(crate) closed: bool,
+    pub(crate) delivering: bool,
+    pub(crate) stream: Option<StreamProgress>,
     pub(crate) pipeline: Option<PagePipeline>,
     pub(crate) columns: Option<Bytes>,
     pub(crate) outcome: Option<Outcome>,
@@ -56,29 +65,55 @@ pub(crate) struct Production {
     pub(crate) update_count: Option<u64>,
 }
 impl Production {
-    // A successful Outcome includes the original End (or local input completion)
-    // and the business result. Rows still in the pipeline are not a published page.
-    pub(crate) fn terminal_ready(&self) -> bool {
-        self.outcome.as_ref().is_some_and(|outcome| {
-            outcome.error.is_some()
-                || !self.pipeline.as_ref().is_some_and(PagePipeline::has_rows)
-                || outcome
-                    .settlement
-                    .as_ref()
-                    .is_some_and(|s| s.owner.cancellation_reason().is_some())
-        })
+    /// An available prefix, or the last partial page once the producer ended.
+    pub(crate) fn data_ready(&self) -> bool {
+        self.pipeline
+            .as_ref()
+            .is_some_and(|pipeline| pipeline.ready() || (!self.producing() && pipeline.has_rows()))
     }
 
-    pub(crate) fn take_terminal(&mut self) -> Option<(Option<Bytes>, Outcome)> {
+    pub(crate) fn stream_failed(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.decision.first().is_some())
+    }
+
+    pub(crate) fn producing(&self) -> bool {
+        self.outcome.is_none() || self.stream.as_ref().is_some_and(|stream| !stream.finished)
+    }
+
+    // Streaming settlement is installed before schema delivery. Only a completed
+    // End and the last published page permit success. Failure needs neither.
+    pub(crate) fn terminal_ready(&self) -> bool {
+        let Some(outcome) = &self.outcome else {
+            return false;
+        };
+        let consumed = !self.pipeline.as_ref().is_some_and(PagePipeline::has_rows);
+        if let Some(stream) = &self.stream {
+            return stream.decision.first().is_some() || (stream.finished && consumed);
+        }
+        outcome.error.is_some()
+            || consumed
+            || outcome
+                .settlement
+                .as_ref()
+                .is_some_and(|s| s.owner.cancellation_reason().is_some())
+    }
+
+    pub(crate) fn take_terminal(
+        &mut self,
+    ) -> Option<(Option<Bytes>, Outcome, Option<PagePipeline>)> {
         if !self.terminal_ready() {
             return None;
         }
         let mut outcome = self.outcome.take().expect("original terminal outcome");
-        if let Some(pipeline) = self.pipeline.take() {
+        self.closed = true;
+        let pipeline = self.pipeline.take();
+        if let Some(pipeline) = &pipeline {
             outcome.replay_usage = Some(pipeline.window.replay_usage());
         }
         self.retained = false;
-        Some((self.columns.take(), outcome))
+        Some((self.columns.take(), outcome, pipeline))
     }
 }
 
@@ -99,18 +134,23 @@ pub(crate) enum Phase {
     },
     Settled {
         token: u64,
-        page: Arc<Page>,
+        page: Arc<QueryResultsResponse>,
         abandoned: bool,
     },
 }
 pub(crate) struct EntryState {
     pub(crate) phase: Phase,
     pub(crate) next_token: u64,
-    pub(crate) retained: Option<(u64, Arc<Page>)>,
+    pub(crate) retained: Option<(u64, Arc<QueryResultsResponse>)>,
 }
 impl EntryState {
     /// Publish under the request lock before testing the production frontier.
-    pub(crate) fn publish_page(&mut self, production: &mut Production, next: u64, page: Arc<Page>) {
+    pub(crate) fn publish_page(
+        &mut self,
+        production: &mut Production,
+        next: u64,
+        page: Arc<QueryResultsResponse>,
+    ) {
         production.retained = true;
         self.retained = Some((self.next_token, page));
         self.next_token = next;
@@ -120,6 +160,12 @@ impl EntryState {
 pub(crate) struct RegisteredQueryRequest {
     pub(crate) request: ParsedStatementRequest,
     pub(crate) unclaimed: crate::observation::UnclaimedQueryObservation,
+}
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ReaderStop {
+    pub(crate) deadline: Option<tokio::time::Instant>,
+    pub(crate) stopping: bool,
 }
 
 pub(crate) struct QueryEntry {
@@ -138,13 +184,16 @@ pub(crate) struct QueryEntry {
     pub(crate) external_effect:
         Mutex<Option<novarocks_query::api::StatementExternalEffectDisposition>>,
     #[cfg(test)]
+    pub(crate) reader_test: crate::registry::tests::stream::ReaderControl,
+    #[cfg(test)]
     pub(crate) delivery_panic:
         Mutex<Option<(Arc<tokio::sync::Barrier>, Arc<tokio::sync::Barrier>)>>,
     pub(crate) progress: Arc<Notify>,
-    pub(crate) touched: Mutex<Instant>,
+    pub(crate) delivery: Mutex<crate::delivery::Delivery>,
     pub(crate) created: Instant,
     pub(crate) started: Mutex<Option<Instant>>,
     pub(crate) command: watch::Sender<Option<Disposition>>,
+    pub(crate) reader_stop: Mutex<ReaderStop>,
     pub(crate) driver: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) finisher: Mutex<Option<tokio::task::JoinHandle<()>>>,
     pub(crate) terminal_envelope: Mutex<Option<BoundedJsonBytes>>,
@@ -182,6 +231,10 @@ impl QueryEntry {
         &self,
         effect: Option<novarocks_query::api::StatementExternalEffectDisposition>,
     ) {
+        let production = self.production.lock().expect("query pipeline");
+        if production.closed {
+            return;
+        }
         let mut retained = self
             .external_effect
             .lock()
@@ -196,10 +249,5 @@ impl QueryEntry {
             .external_effect
             .lock()
             .unwrap_or_else(|p| p.into_inner())
-    }
-
-    pub(crate) fn touch(&self) {
-        *self.touched.lock().expect("query request clock") = Instant::now();
-        self.requests.notify_one();
     }
 }

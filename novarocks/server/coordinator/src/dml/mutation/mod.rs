@@ -155,6 +155,7 @@ pub(crate) fn prepare_trino_merge_shape(
     let input = match input {
         ast::Relation::Table(table) if table.query_period.is_none() && table.branch.is_none() => {
             PreparedMutationSource::Table {
+                span: table.name.span,
                 name: novarocks_sql::semantic::ObjectName {
                     parts: table
                         .into_inner()

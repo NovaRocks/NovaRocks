@@ -231,10 +231,9 @@ pub(in crate::commit::write_stack) fn observation_target_bytes(
     use crate::delete_semantics::CanonicalScalar;
     use crate::iceberg::spec::{Literal, PrimitiveType};
 
-    let arc_headers = 4 * std::mem::size_of::<std::sync::atomic::AtomicUsize>();
     let fields = 2 * std::mem::size_of::<(i32, PrimitiveType)>()
         + 2 * std::mem::size_of::<Option<CanonicalScalar>>();
-    let fixed = std::mem::size_of::<(String, TypedPartition)>() + arc_headers;
+    let fixed = std::mem::size_of::<(String, TypedPartition)>();
     let field_bytes = std::mem::size_of::<Option<Literal>>() + fields;
     let bytes = partition
         .descriptor()

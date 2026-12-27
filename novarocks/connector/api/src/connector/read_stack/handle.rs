@@ -17,10 +17,10 @@
 
 //! Trino-named marker interfaces for connector-owned handles.
 //!
-//! Each provider defines its own concrete handle types and implements these
-//! markers. The SPI never names a provider, never carries opaque bytes, and
+//! Each connector defines its own concrete handle types and implements these
+//! markers. The SPI never names a connector, never carries opaque bytes, and
 //! never downcasts: code that must interpret a concrete handle lives in the
-//! provider that produced it, or in a role adapter over the closed wire
+//! connector that produced it, or in a role adapter over the closed wire
 //! carrier.
 
 use std::fmt::Debug;

@@ -43,7 +43,7 @@ impl ConnectorPartitionKeyEvaluator for Keys {
 }
 
 #[test]
-fn evaluates_only_the_original_data_route_and_propagates_provider_refusal() {
+fn evaluates_only_the_original_data_route_and_propagates_connector_refusal() {
     let writers = NonZeroU32::new(3).unwrap();
     let fixture = |effect: ConnectorRowMutationEffect| {
         RecordBatch::try_new(

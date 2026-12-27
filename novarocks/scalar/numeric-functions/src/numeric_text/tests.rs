@@ -107,7 +107,7 @@ fn setup<F: RowFunction<Output = Text, State = ()>>(
         probe: probe.clone(),
         repetitions,
     };
-    let profile = Profile::new("text_extent", "test-v1").unwrap();
+    let profile = Profile::new("text_extent").unwrap();
     let types = inputs
         .iter()
         .map(|arg| match arg.array().data_type() {

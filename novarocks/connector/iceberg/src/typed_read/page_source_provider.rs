@@ -30,7 +30,7 @@
 use std::sync::Arc;
 
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderPreparationStart, ProviderPreparedPageSource,
+    TypedConnectorPreparationStart, TypedConnectorPreparedPageSource,
 };
 use novarocks_connector_api::connector::read_stack::{
     ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorSession, ConnectorTurn,
@@ -107,6 +107,13 @@ pub struct IcebergPageSourceProvider {
 }
 
 struct IcebergPreparedPageSource {
+    verification: Option<
+        futures::future::BoxFuture<
+            'static,
+            Result<super::delete_manager::VerifiedDeletes, ConnectorError>,
+        >,
+    >,
+    verified: Option<super::delete_manager::VerifiedDeletes>,
     table: super::table_handle::IcebergTableHandle,
     split: super::split::IcebergSplit,
     columns: Vec<IcebergColumnHandle>,
@@ -196,6 +203,11 @@ impl IcebergPreparedPageSource {
             .as_ref()
             .ok_or_else(|| invalid("iceberg preparation planned data without its parsed footer"))?;
         let planned = plan_iceberg_prepared_input(PreparedInputRequest {
+            hidden: &self
+                .verified
+                .as_ref()
+                .expect("prepared split verified")
+                .hidden,
             relation: &relation,
             split: &self.split,
             columns: &self.columns,
@@ -209,7 +221,6 @@ impl IcebergPreparedPageSource {
             budget: self.sizing,
             reader_options: self.options.reader_options,
             parquet_policy: self.parquet_policy,
-            row_group_ordinal: None,
         })?;
         let Some(planned) = planned else {
             self.phase = FuturePreparationPhase::Ready;
@@ -227,6 +238,31 @@ impl IcebergPreparedPageSource {
     fn advance_stages(&mut self, remaining: u64) -> ConnectorPreparationProgress {
         if self.failure.is_some() {
             return ConnectorPreparationProgress::Ready;
+        }
+        if self.verified.is_none() {
+            use futures::FutureExt;
+            let verification = self.verification.get_or_insert_with(|| {
+                let split = self.split.clone();
+                let table = self.table.clone();
+                let mut context = self.context.clone();
+                // Preparation is advanced by a synchronous host step. Yield
+                // back to it between chunks even for fully cached metadata.
+                context.turn = Some(Arc::new(|| Some(tokio::task::yield_now().boxed())));
+                async move {
+                    let relation =
+                        IcebergReadRelation::of_table(&table, split.partition_spec_id())?;
+                    relation.prepare_deletes(&split, &context).await
+                }
+                .boxed()
+            });
+            match verification.as_mut().now_or_never() {
+                None => return ConnectorPreparationProgress::Deferred,
+                Some(Err(error)) => return self.fail(error),
+                Some(Ok(verified)) => {
+                    self.verification = None;
+                    self.verified = Some(verified);
+                }
+            }
         }
         let epoch = self.control.reclaim_epoch();
         if epoch != self.observed_reclaim_epoch {
@@ -396,9 +432,9 @@ impl IcebergPreparedPageSource {
     }
 }
 
-impl<P> ProviderPreparedPageSource<P> for IcebergPreparedPageSource
+impl<P> TypedConnectorPreparedPageSource<P> for IcebergPreparedPageSource
 where
-    P: novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime<
+    P: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -431,9 +467,11 @@ where
             input,
             control,
         } = self.promotion()?;
-        create_iceberg_page_stream(
+        let verified = self.verified.take();
+        super::page_source::create_verified_stream(
             self.promoted_request(&relation, dynamic_filter, input, control),
             turn,
+            verified,
         )
     }
 }
@@ -519,7 +557,11 @@ impl IcebergPageSourceProvider {
         options: IcebergPageSourceProviderOptions,
         resources: Option<novarocks_connector_api::connector::ConnectorExecutionResources>,
     ) -> Self {
-        let delete_manager = Arc::new(DeleteManager::new(access_binding.clone(), context.clone()));
+        let delete_manager = Arc::new(DeleteManager::with_resources(
+            access_binding.clone(),
+            context.clone(),
+            resources.clone(),
+        ));
         let system_tables = Arc::new(
             super::system_page_source::IcebergSystemTableProvider::new(
                 access_binding.clone(),
@@ -554,10 +596,10 @@ impl IcebergPageSourceProvider {
     }
 }
 
-impl<P> novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider<P>
+impl<P> novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider<P>
     for IcebergPageSourceProvider
 where
-    P: novarocks_connector_api::connector::read_stack::adapter::ProviderReadRuntime<
+    P: novarocks_connector_api::connector::read_stack::adapter::TypedConnectorReadRuntime<
             Table = IcebergRuntimeRelation,
             Execution = IcebergReadExecution,
             Column = IcebergColumnHandle,
@@ -576,16 +618,16 @@ where
             IcebergColumnHandle,
         >],
         _dynamic_filter: &Arc<dyn DynamicFilter<IcebergColumnHandle>>,
-    ) -> Result<ProviderPreparationStart<P>, ConnectorError> {
+    ) -> Result<TypedConnectorPreparationStart<P>, ConnectorError> {
         let execution =
             execution.ok_or_else(|| invalid("Iceberg read has no frozen execution settings"))?;
         let settings = self.reader_settings(table, execution)?;
         let (IcebergRuntimeRelation::Table(table), IcebergReadSplit::Data(split)) = (table, split)
         else {
-            return Ok(ProviderPreparationStart::Unsupported);
+            return Ok(TypedConnectorPreparationStart::Unsupported);
         };
         if split.file_format() != super::split::IcebergFileFormat::Parquet {
-            return Ok(ProviderPreparationStart::Unsupported);
+            return Ok(TypedConnectorPreparationStart::Unsupported);
         }
         let table = table.clone();
         let split = split.clone();
@@ -596,9 +638,9 @@ where
         let binding = self.access_binding.clone();
         let footers = Arc::clone(&self.footers);
         if self.context.range.is_none() {
-            return Ok(ProviderPreparationStart::Unsupported);
+            return Ok(TypedConnectorPreparationStart::Unsupported);
         }
-        Ok(ProviderPreparationStart::Prepared(Box::new(
+        Ok(TypedConnectorPreparationStart::Prepared(Box::new(
             IcebergPreparedPageSource {
                 table,
                 split,
@@ -614,6 +656,8 @@ where
                 sizing: settings.sizing,
                 footers,
                 delete_manager: Arc::clone(&self.delete_manager),
+                verified: None,
+                verification: None,
                 phase: FuturePreparationPhase::Unstarted,
                 footer: None,
                 failure: None,

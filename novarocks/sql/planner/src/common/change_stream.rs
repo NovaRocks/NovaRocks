@@ -17,7 +17,7 @@
 
 //! SQL-owned row-mutation vocabulary.
 //!
-//! SQL emits only the logical effect selected by a statement. Provider
+//! SQL emits only the logical effect selected by a statement. Connector
 //! strategy, identity encoding and the opaque sink route are sealed by the
 //! connector admission contract and are never reconstructed from SQL values.
 

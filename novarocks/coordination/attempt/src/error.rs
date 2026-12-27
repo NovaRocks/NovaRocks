@@ -21,35 +21,49 @@
 //! a hint to try something weaker: there is no fallback path, no guessed
 //! default, and no message-text classification anywhere in this module.
 
-#[cfg(test)]
-use novarocks_execution_types::OperationOutcome;
+pub use novarocks_coordination_types::CapacityBound;
+use std::fmt;
 use std::time::Duration;
-use std::{fmt, num::NonZeroU64};
 
 use crate::operation::OperationDispatchResult;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_coordination_types::StatusObservation;
 use novarocks_execution_types::{
-    DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, OperationKind,
-    ParticipationRef, RequestError, TaskIdentity, TaskOperationId, TaskState,
+    DescriptorError, DomainConflict, ExchangeEdgeId, IdentityMismatch, NodeExecutionRef,
+    OperationKind, RequestError, TaskIdentity, TaskOperationId, TaskState,
 };
 
 /// Why a task-status subscription can no longer represent its frozen
-/// participant. Identity violations are not transport uncertainty and must
+/// node execution. Identity violations are not transport uncertainty and must
 /// never select attempt recovery.
 #[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum ParticipantObservationFailure {
+pub enum NodeExecutionObservationFailure {
     Transport(&'static str),
+    /// A remote failure whose safe detail remains with the original reader's host.
+    Subscription(
+        crate::failure::HostFailureRef,
+        crate::input::ObservationFailureKind,
+    ),
     /// Original typed connection loss survived the bounded covered reconnect.
     ConnectionLost,
     IdentityViolation(&'static str),
 }
 
-impl ParticipantObservationFailure {
+impl NodeExecutionObservationFailure {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Transport(state) | Self::IdentityViolation(state) => state,
             Self::ConnectionLost => "connection_lost",
+            Self::Subscription(_, crate::input::ObservationFailureKind::ForeignProcess) => {
+                "foreign_process"
+            }
+            Self::Subscription(
+                _,
+                crate::input::ObservationFailureKind::RecoverableTransport {
+                    observed_connection_loss: true,
+                },
+            ) => "connection_lost",
+            Self::Subscription(..) => "subscription_failed",
         }
     }
 }
@@ -66,7 +80,6 @@ pub enum TaskExecutionError {
     /// and normal stop observation instead of reconstructing it from text.
     Actor(crate::failure::HostProjectedFailure),
     RpcTransport(crate::failure::HostProjectedFailure),
-    Establish(crate::failure::HostProjectedFailure),
     /// The static schedule cannot be turned into a legal task graph.
     Schedule(String),
     /// A descriptor built from the static schedule is not a legal value.
@@ -75,23 +88,22 @@ pub enum TaskExecutionError {
     Request(RequestError),
     /// A capacity bound of the operation transport was reached.
     Capacity(CapacityBound),
-    /// A locally queued operation reached its residence deadline before any
-    /// transport accepted it. No Worker receipt is fabricated for this
-    /// coordinator-owned failure.
-    QueueResidenceExpired {
+    OperationDeadlineExpired {
         operation_id: TaskOperationId,
         kind: OperationKind,
         waited: Duration,
     },
-    /// Establish for this frozen backend process exhausted its bounded exact
+    /// creation header for this frozen backend process exhausted its bounded exact
     /// replay authorization while every Worker outcome remained unknown.
-    PreReadyEstablishTransportUnknown {
+    PreReadyHeaderTransportUnknown {
         backend: WorkerProcessId,
     },
-    /// The Worker definitively rejected the original Establish. Preserve
+    /// The Worker definitively rejected the original creation header. Preserve
     /// the exact operation and rejection through terminal projection.
-    PreReadyEstablishRejected {
-        participation: ParticipationRef,
+    PreReadyHeaderRejected {
+        /// A previous send of the same header had an unknown transport result.
+        prior_unknown: bool,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
     },
@@ -103,19 +115,6 @@ pub enum TaskExecutionError {
     /// A Worker receipt did not settle the immutable domain intent that this
     /// query coordinator released.
     DomainReceipt(String),
-    QuiesceFenceConflict {
-        participation: ParticipationRef,
-        expected: (NonZeroU64, u64),
-        observed: (NonZeroU64, u64),
-    },
-    QuiesceAcceptedCount {
-        participation: ParticipationRef,
-        expected: u64,
-        observed: u64,
-    },
-    QuiesceAcceptedWithoutStatus {
-        task: TaskIdentity,
-    },
     /// A receipt addressed a different task, stage, query, or process.
     Identity(IdentityMismatch),
     /// An update would move one of a task's domains backwards.
@@ -149,7 +148,7 @@ pub enum TaskExecutionError {
         /// The original Create ACK rejected this Task and no earlier send
         /// could already have put it in Worker custody.
         create_rejected_without_custody: bool,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
         rejection: novarocks_execution_types::operation::OperationResult<std::convert::Infallible>,
@@ -162,148 +161,10 @@ pub enum TaskExecutionError {
     /// A backend's status subscription settled somewhere resubscribing cannot
     /// repair, so this attempt has no observation of that backend left.
     ///
-    /// This is the transport evidence that decides an attempt whose backend
-    /// process is gone. Nothing else in the attempt is obliged to notice one:
-    /// a lease renewal that cannot reach the process classifies as a
-    /// retryable transport unknown and is retried, an exchange peer fails only
-    /// if it happens to have one, and a root task on a surviving backend
-    /// simply blocks. Measured before this existed: killing one of three
-    /// backends left a distributed SELECT hanging until its statement
-    /// deadline whenever the killed process did not host the root task.
-    ParticipantUnobservable {
+    NodeExecutionUnobservable {
         backend: WorkerProcessId,
-        state: ParticipantObservationFailure,
+        state: NodeExecutionObservationFailure,
     },
-}
-
-/// Which transport capacity bound was reached.
-#[derive(Copy, Clone, Debug, Eq, PartialEq)]
-pub enum CapacityBound {
-    /// This query's queued operations for one backend.
-    QueryBackendOperations { limit: usize },
-    /// This query's queued bytes for one backend.
-    QueryBackendBytes { limit: usize },
-    /// Queued operations across every backend of this query.
-    BackendOperations { limit: usize },
-    /// Queued bytes across every backend of this query.
-    BackendBytes { limit: usize },
-    /// One operation's queue-side carrier.
-    OperationBytes { limit: usize, actual: usize },
-    /// Edge-open versions one producer task can mint.
-    ///
-    /// A task mints one per edge-open decision and never reuses one, so this
-    /// bound is the version space itself. It fails closed rather than wrapping
-    /// because a wrapped version would claim to be the request that opened a
-    /// different edge set.
-    EdgeOpenVersions { limit: u32 },
-}
-
-#[cfg(test)]
-impl CapacityBound {
-    pub const fn as_operation_outcome(self) -> OperationOutcome {
-        OperationOutcome::ResourceExhausted
-    }
-}
-
-/// Facts belong to the exact FE bound that refused this request. A numeric
-/// limit alone does not reveal the request size or the aggregate live usage.
-impl novarocks_execution_types::failure::FailureProjection for CapacityBound {
-    fn failure_fact(&self) -> novarocks_execution_types::failure::FailureFact {
-        use novarocks_execution_types::failure::{
-            FailureClass, FailureFact, FailureReason, ResourceDimension as D, ResourceFacts,
-            ResourceScope as S, domain,
-        };
-        let (code, request_scope, constraint_scope, dimension, requested, limit) = match *self {
-            Self::QueryBackendOperations { limit } => (
-                40,
-                Some(S::Request),
-                Some(S::Query),
-                D::Items,
-                None,
-                u64::try_from(limit).ok(),
-            ),
-            Self::QueryBackendBytes { limit } => (
-                41,
-                Some(S::Request),
-                Some(S::Query),
-                D::Bytes,
-                None,
-                u64::try_from(limit).ok(),
-            ),
-            Self::BackendOperations { limit } => (
-                42,
-                Some(S::Request),
-                Some(S::Query),
-                D::Items,
-                None,
-                u64::try_from(limit).ok(),
-            ),
-            Self::BackendBytes { limit } => (
-                43,
-                Some(S::Request),
-                Some(S::Query),
-                D::Bytes,
-                None,
-                u64::try_from(limit).ok(),
-            ),
-            Self::OperationBytes { limit, actual } => (
-                47,
-                Some(S::Request),
-                Some(S::Request),
-                D::Bytes,
-                u64::try_from(actual).ok(),
-                u64::try_from(limit).ok(),
-            ),
-            Self::EdgeOpenVersions { limit } => (
-                49,
-                Some(S::Task),
-                Some(S::Task),
-                D::Items,
-                None,
-                Some(u64::from(limit)),
-            ),
-        };
-        FailureFact::new(
-            FailureClass::Resource,
-            FailureReason::new(domain::QUERY, std::num::NonZeroU16::new(code).unwrap()),
-        )
-        .with_resource(ResourceFacts {
-            request_scope,
-            constraint_scope,
-            dimension,
-            requested,
-            limit,
-            required_growth: None,
-            live: None,
-            committed: None,
-        })
-    }
-}
-
-impl fmt::Display for CapacityBound {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::QueryBackendOperations { limit } => write!(
-                formatter,
-                "queued operations for one backend of this query reached {limit}"
-            ),
-            Self::QueryBackendBytes { limit } => write!(
-                formatter,
-                "queued bytes for one backend of this query reached {limit}"
-            ),
-            Self::BackendOperations { limit } => {
-                write!(formatter, "queued operations reached {limit}")
-            }
-            Self::BackendBytes { limit } => write!(formatter, "queued bytes reached {limit}"),
-            Self::OperationBytes { limit, actual } => write!(
-                formatter,
-                "operation queue carrier is {actual} bytes, limit is {limit}"
-            ),
-            Self::EdgeOpenVersions { limit } => {
-                write!(formatter, "edge-open versions for one task reached {limit}")
-            }
-        }
-    }
 }
 
 impl fmt::Display for TaskExecutionError {
@@ -321,10 +182,6 @@ impl fmt::Display for TaskExecutionError {
                 formatter,
                 "logical execution actor refused Task protocol work: {error}"
             ),
-            Self::Establish(error) => write!(
-                formatter,
-                "logical execution actor Establish gate failed: {error}"
-            ),
             Self::Schedule(detail) => write!(
                 formatter,
                 "static schedule is not schedulable as a task graph: {detail}"
@@ -337,7 +194,7 @@ impl fmt::Display for TaskExecutionError {
                 "task protocol request is not a legal value: {error}"
             ),
             Self::Capacity(bound) => write!(formatter, "task protocol capacity bound: {bound}"),
-            Self::QueueResidenceExpired {
+            Self::OperationDeadlineExpired {
                 operation_id,
                 kind,
                 waited,
@@ -345,17 +202,18 @@ impl fmt::Display for TaskExecutionError {
                 formatter,
                 "{kind} operation {operation_id} waited {waited:?} in the coordinator queue and expired before transport acceptance"
             ),
-            Self::PreReadyEstablishTransportUnknown { backend } => write!(
+            Self::PreReadyHeaderTransportUnknown { backend } => write!(
                 formatter,
-                "EstablishParticipation for backend {backend} exhausted its exact replay budget with unknown Worker outcomes"
+                "CreationHeader for backend {backend} exhausted its exact replay budget with unknown Worker outcomes"
             ),
-            Self::PreReadyEstablishRejected {
-                participation,
+            Self::PreReadyHeaderRejected {
+                node_execution,
                 operation_id,
                 rejection,
+                ..
             } => write!(
                 formatter,
-                "EstablishParticipation {operation_id} for participation {participation:?} was rejected before ControlReady with {:?}",
+                "CreationHeader {operation_id} for node execution {node_execution:?} was rejected before ControlReady with {:?}",
                 rejection.outcome()
             ),
             Self::UnknownOperation => {
@@ -364,26 +222,6 @@ impl fmt::Display for TaskExecutionError {
             Self::MissingReceipt(kind) => {
                 write!(formatter, "{kind} was accepted without its receipt")
             }
-            Self::QuiesceFenceConflict {
-                participation,
-                expected,
-                observed,
-            } => write!(
-                formatter,
-                "Quiesce fence for {participation:?} changed from {expected:?} to {observed:?}"
-            ),
-            Self::QuiesceAcceptedCount {
-                participation,
-                expected,
-                observed,
-            } => write!(
-                formatter,
-                "Quiesce fence for {participation:?} accepted {expected} tasks but covered {observed} statuses"
-            ),
-            Self::QuiesceAcceptedWithoutStatus { task } => write!(
-                formatter,
-                "Quiesce fence covered no status for previously accepted task {task}"
-            ),
             Self::DomainReceipt(detail) => {
                 write!(
                     formatter,
@@ -426,9 +264,9 @@ impl fmt::Display for TaskExecutionError {
                     "{kind} failed before a Worker receipt: {result:?}"
                 )
             }
-            Self::ParticipantUnobservable { backend, state } => write!(
+            Self::NodeExecutionUnobservable { backend, state } => write!(
                 formatter,
-                "backend {backend} is no longer observable: task status subscription {}",
+                "node execution on worker {backend} is no longer observable: task status subscription {}",
                 state.as_str()
             ),
         }
@@ -441,7 +279,6 @@ impl std::error::Error for TaskExecutionError {
             Self::Workload(error) | Self::HostExecution(error) => Some(error),
             Self::RpcTransport(error) => Some(error),
             Self::Actor(error) => Some(error),
-            Self::Establish(error) => Some(error),
             _ => None,
         }
     }
@@ -487,7 +324,6 @@ pub(crate) fn dispatch_rejection(
             K::SplitAssignment => TaskExecutionError::SplitAssignment(*input),
             K::LogicalActor => TaskExecutionError::Actor(*input),
             K::RpcTransport => TaskExecutionError::RpcTransport(*input),
-            K::EstablishAuthorization => TaskExecutionError::Establish(*input),
         };
     }
     TaskExecutionError::DispatchRejected {

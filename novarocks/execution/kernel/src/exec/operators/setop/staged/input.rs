@@ -30,7 +30,8 @@ use crate::{
             driver_step::DriverStep,
             input::{PreparedInput, RawInput},
             operator::{
-                InputConstructionFactory, InputEncodingPolicy, Operator, OperatorLifecycle,
+                ExitReason, InputConstructionFactory, InputEncodingPolicy, Operator,
+                OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
             shape::{ControlStep, SinkKernel, SinkStep, Transform},
@@ -39,7 +40,6 @@ use crate::{
         shared_stage::{funded_vec, stage_completion::RemainingDemand},
     },
     runtime::{
-        mem_tracker::MemTracker,
         observable::Observable,
         profile::{CounterRef, OperatorProfiles},
         runtime_state::{RuntimeErrorState, RuntimeState},
@@ -59,7 +59,7 @@ enum Role {
     Probe { lane: usize, offset: usize },
 }
 
-pub(crate) struct SetOpInputFactory {
+pub(crate) struct SetOpInputOperatorFactory {
     name: String,
     declaration: Arc<SetOpDeclaration>,
     error: Arc<RuntimeErrorState>,
@@ -67,7 +67,7 @@ pub(crate) struct SetOpInputFactory {
     dop: usize,
 }
 
-impl SetOpInputFactory {
+impl SetOpInputOperatorFactory {
     pub(crate) fn build(declaration: Arc<SetOpDeclaration>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_SET_BUILD (node={})", declaration.node.index()),
@@ -99,7 +99,7 @@ impl SetOpInputFactory {
     }
 }
 
-impl OperatorFactory for SetOpInputFactory {
+impl OperatorFactory for SetOpInputOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -118,31 +118,29 @@ impl OperatorFactory for SetOpInputFactory {
                 .filter(|&slot| slot < self.declaration.participants.probes)
                 .ok_or_else(|| contract("set operation probe position is outside its roster")),
         });
-        Box::new(Transform::hydrating(InputSink {
+        Box::new(Transform::hydrating(SetOpInputOperator {
             name: self.name.clone(),
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
             role: self.role,
             slot,
             capture: None,
             finished: false,
-            exited: false,
             hits: None,
         }))
     }
 }
 
-struct InputSink {
+struct SetOpInputOperator {
     name: String,
     ports: OperatorPorts,
     role: Role,
     slot: ExecutionResult<usize>,
     capture: Option<CaptureBuilder>,
     finished: bool,
-    exited: bool,
     hits: Option<CounterRef>,
 }
 
-impl InputSink {
+impl SetOpInputOperator {
     fn retain_failure(&self, cause: ExecutionFailure) -> ExecutionFailure {
         let Ok(prep) = self.ports.prepared() else {
             return cause;
@@ -165,9 +163,6 @@ impl InputSink {
     }
 
     fn exit(&mut self) -> ExecutionResult<()> {
-        if self.exited {
-            return Ok(());
-        }
         let result = (|| {
             let Ok(prep) = self.ports.prepared() else {
                 return Ok(());
@@ -195,21 +190,18 @@ impl InputSink {
             Ok(())
         })();
         self.release();
-        self.exited = true;
         result
     }
 }
 
-impl OperatorLifecycle for InputSink {
+impl OperatorLifecycle for SetOpInputOperator {
     fn name(&self) -> &str {
         &self.name
     }
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.ports.set_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.ports.set_factory(factory);
     }
@@ -239,23 +231,12 @@ impl OperatorLifecycle for InputSink {
         })();
         result.map_err(|cause| self.retain_failure(cause))
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.exit()
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.exit()
-    }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.ports.error.error() {
-            self.retain_failure(cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
     }
 }
 
-impl InputEncodingPolicy for InputSink {
+impl InputEncodingPolicy for SetOpInputOperator {
     fn retains_encoded_column(
         &self,
         _: novarocks_local_program::SlotId,
@@ -266,7 +247,7 @@ impl InputEncodingPolicy for InputSink {
     }
 }
 
-impl SinkKernel for InputSink {
+impl SinkKernel for SetOpInputOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         self.ports.observable()
     }
@@ -316,7 +297,7 @@ impl SinkKernel for InputSink {
     ) -> ExecutionResult<SinkStep> {
         let result = (|| {
             ctx.checkpoint()?;
-            let chunk = input.into_uncovered_chunk()?;
+            let chunk = input.into_chunk();
             let prep = self.ports.prepared()?;
             let expected = prep.schema.slots();
             let actual = chunk.chunk_schema().slots();

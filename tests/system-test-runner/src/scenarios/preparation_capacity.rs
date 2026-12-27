@@ -36,8 +36,8 @@ use super::direct_execution_controls::{
 use super::rpc::raw_apply_task_operations_until;
 use super::task_creation::{
     RawBackendSession, RawCreate, await_installed, ensure_accepted,
-    observe_all_canceled_and_stopped, outcome, quiesce_session, raw_create_identity,
-    receipt_verdict,
+    observe_all_canceled_and_stopped, observe_task_terminal_and_stopped, outcome,
+    raw_create_identity, receipt_verdict, release_session, session_control,
 };
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 
@@ -124,12 +124,6 @@ impl Scenario for PreparationCapacity {
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         launch.config_overlay.set(
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.task-dispatch-create-permits",
-            "2",
-        );
-        launch.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Sidecar,
             "novarocks.runtime.task-preparation-max-workers",
@@ -191,7 +185,7 @@ impl Scenario for PreparationInterleaving {
         deadline: Instant,
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         let targets = if self.same_batch {
-            vec![(0, 0, Some(1)), (0, 1, Some(2))]
+            vec![(0, 0, Some(1)), (0, 0, Some(2))]
         } else {
             vec![
                 (0, 0, Some(1)),
@@ -202,7 +196,7 @@ impl Scenario for PreparationInterleaving {
         };
         Ok(Some(self.intent.freeze(
             "preparation-hold",
-            2,
+            if self.same_batch { 1 } else { 2 },
             &targets,
             true,
             cluster_size,
@@ -212,12 +206,6 @@ impl Scenario for PreparationInterleaving {
 
     fn launch_config(&self, _root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
-        launch.config_overlay.set(
-            RoleTarget::Fe,
-            RoleFile::Sidecar,
-            "novarocks.runtime.task-dispatch-create-permits",
-            "2",
-        );
         launch.config_overlay.set(
             RoleTarget::AllBe,
             RoleFile::Sidecar,
@@ -247,7 +235,7 @@ impl Scenario for PreparationInterleaving {
     }
 }
 
-fn establish_declared(
+fn connect_declared(
     context: &mut ScenarioContext,
     intent: &DirectIntent,
     query_index: usize,
@@ -257,16 +245,25 @@ fn establish_declared(
         .queries
         .get(query_index)
         .context("query outside frozen Preparation set")?;
-    let session = RawBackendSession::establish_declared(
+    let session = RawBackendSession::connect(
         context,
         backend_index,
-        query.query_id,
-        query.coordinator,
+        Some((query.query_id, query.coordinator)),
+        None,
     )?;
     intent.verify_worker(backend_index, session.backend)?;
     Ok(session)
 }
 
+fn first_receiver(session: &RawBackendSession, create: &RawCreate) -> Result<()> {
+    let receipt = session.first_create(create.operation())?;
+    ensure!(
+        outcome(&receipt)? == proto::TaskOperationOutcome::Accepted
+            && matches!(&receipt_verdict(&receipt)?.ack,Some(proto::task_operation_verdict::Ack::CreateTask(ack)) if ack.identity==Some(raw_create_identity(create))),
+        "wrong first receiver: {receipt:?}"
+    );
+    Ok(())
+}
 fn assert_still_preparing(session: &RawBackendSession, create: &RawCreate) -> Result<()> {
     let receipt = session.apply(create.operation(), "replay held preparation identity")?;
     ensure!(
@@ -295,8 +292,8 @@ fn cross_backend(
     // Exercise both target orders. The later target finishes before the first
     // target releases its preparation worker, without bypassing either FIFO.
     for (query_index, order) in [[0, 1], [1, 0]].into_iter().enumerate() {
-        let slow = establish_declared(context, intent, query_index, order[0])?;
-        let fast = establish_declared(context, intent, query_index, order[1])?;
+        let slow = connect_declared(context, intent, query_index, order[0])?;
+        let fast = connect_declared(context, intent, query_index, order[1])?;
         let slow_create = receiver(&slow, 1);
         let fast_create = receiver(&fast, 2);
         let (slow_gate, fast_gate) = if order[0] == 0 {
@@ -304,9 +301,9 @@ fn cross_backend(
         } else {
             (&mut *gate1, &mut *gate0)
         };
-        ensure_accepted(&slow, &slow_create)?;
+        first_receiver(&slow, &slow_create)?;
         slow_gate.await_entered(context, &slow, &slow_create)?;
-        ensure_accepted(&fast, &fast_create)?;
+        first_receiver(&fast, &fast_create)?;
         fast_gate.await_entered(context, &fast, &fast_create)?;
         fast_gate.release()?;
         await_installed(context, &fast, &fast_create)?;
@@ -332,12 +329,18 @@ fn same_batch(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    // Worker intentionally serializes preparation within one Participation. Two
-    // Contexts on the same BE allow its two workers to progress independently.
-    let slow = establish_declared(context, intent, 0, 0)?;
-    let fast = establish_declared(context, intent, 1, 0)?;
-    let slow_create = receiver(&slow, 1);
-    let fast_create = receiver(&fast, 2);
+    let session = connect_declared(context, intent, 0, 0)?;
+    let slow_create = receiver(&session, 1);
+    let fast_create = receiver(&session, 2);
+    let header = session
+        .creation_header
+        .clone()
+        .context("missing preparation header")?;
+    let receipt = session.apply_header(header, "admit one NodeExecution for both Tasks")?;
+    ensure!(
+        outcome(&receipt)? == proto::TaskOperationOutcome::Accepted,
+        "unexpected NodeExecution header receipt: {receipt:?}"
+    );
     let operations = vec![slow_create.operation(), fast_create.operation()];
     let operation_ids = operations
         .iter()
@@ -349,8 +352,8 @@ fn same_batch(
         })
         .collect::<Vec<_>>();
     let response = raw_apply_task_operations_until(
-        &slow.connector,
-        &slow.authorization,
+        &session.connector,
+        &session.authorization,
         operations,
         intent.deadline,
     )?;
@@ -396,10 +399,10 @@ fn same_batch(
     let mut held_fast = None;
     for _ in 0..2 {
         let (marker, stream) = gate.capture(context)?;
-        if marker == gate.marker(&slow, &slow_create) {
+        if marker == gate.marker(&session, &slow_create) {
             ensure!(held_slow.is_none(), "slow preparation entered twice");
             held_slow = Some(PreparationHold(Some(stream), context.deadline()));
-        } else if marker == gate.marker(&fast, &fast_create) {
+        } else if marker == gate.marker(&session, &fast_create) {
             ensure!(held_fast.is_none(), "fast preparation entered twice");
             held_fast = Some(PreparationHold(Some(stream), context.deadline()));
         } else {
@@ -408,25 +411,32 @@ fn same_batch(
     }
     let mut held_slow = held_slow.context("slow batch item did not enter")?;
     let mut held_fast = held_fast.context("fast batch item did not enter")?;
+    // The two exact preparation threads are inside the gate at the same
+    // time. The order in which the listener accepted them is immaterial.
     let full = await_snapshot(context, 2, 0, 2)?;
+    context.action(format!(
+        "BE {} query {}:{}:1 held Tasks 1 and 2 in preparation concurrently with {full:?}",
+        session.backend, session.query_id.hi, session.query_id.lo
+    ));
     ensure!(
         full.worker_limit == 2 && full.bytes > 0,
         "same batch did not use two charged workers: {full:?}"
     );
     held_fast.release()?;
-    await_installed(context, &fast, &fast_create)?;
-    assert_still_preparing(&slow, &slow_create)?;
+    await_installed(context, &session, &fast_create)?;
+    assert_still_preparing(&session, &slow_create)?;
     let remaining = await_snapshot(context, 1, 0, 1)?;
     ensure!(
         remaining.bytes > 0 && remaining.bytes < full.bytes,
         "fast exit returned the wrong input charges: full={full:?}, remaining={remaining:?}"
     );
-    context.action(format!("S3 one authenticated ApplyBatch returned two ordered Accepted receipts before either held preparation exited; fast sibling Installed while slow remained Preparing, charged positions/workers 2->1 and bytes {}->{}", full.bytes, remaining.bytes));
+    context.action(format!("The batch accepted both Tasks in order. Task 2 installed while Task 1 was still preparing. Charged positions and workers fell from two to one and bytes from {} to {}.", full.bytes, remaining.bytes));
     held_slow.release()?;
-    await_installed(context, &slow, &slow_create)?;
+    await_installed(context, &session, &slow_create)?;
     await_snapshot(context, 0, 0, 0)?;
-    finish(context, &slow, &[slow_create])?;
-    finish(context, &fast, &[fast_create])?;
+    finish(context, &session, &[slow_create, fast_create])?;
+    context
+        .action("Both Tasks installed and reported Canceled with final counters after one Release");
     gate.ensure_no_pending()?;
     Ok(())
 }
@@ -464,22 +474,22 @@ fn fifo_capacity(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    let a = establish_declared(context, intent, 0, 0)?;
-    let b = establish_declared(context, intent, 1, 0)?;
+    let a = connect_declared(context, intent, 0, 0)?;
+    let b = connect_declared(context, intent, 1, 0)?;
     let a1 = receiver(&a, 1);
     let a2 = receiver(&a, 2);
     let b1 = receiver(&b, 1);
-    ensure_accepted(&a, &a1)?;
+    first_receiver(&a, &a1)?;
     gate.await_entered(context, &a, &a1)?;
     ensure_accepted(&a, &a2)?;
-    ensure_accepted(&b, &b1)?;
+    first_receiver(&b, &b1)?;
     let a3 = receiver(&a, 3);
     let b2 = receiver(&b, 2);
     ensure_accepted(&a, &a3)?;
     ensure_accepted(&b, &b2)?;
     let full = await_snapshot(context, 5, 4, 1)?;
     ensure!(
-        full.worker_limit == 1 && full.bytes > 0 && full.waiting == 0,
+        full.worker_limit == 1 && full.bytes > 0 && full.waiting == full.queued,
         "incorrect held and queued jobs: {full:?}"
     );
     let mut bytes = full.bytes;
@@ -505,39 +515,66 @@ fn fifo_capacity(
     }
     finish(context, &a, &[a1, a2, a3])?;
     finish(context, &b, &[b1, b2])?;
-    context.action("One physical worker accepted five jobs across two Participations and installed A1, A2, B1, A3, B2 in order. Input bytes decreased at each real exit.");
+    context.action("One physical worker accepted five jobs across two NodeExecutions and installed A1, A2, B1, A3, B2 in order. Input bytes decreased at each real exit.");
 
-    let canceled = establish_declared(context, intent, 2, 0)?;
+    let canceled = connect_declared(context, intent, 2, 0)?;
     let first = receiver(&canceled, 1);
     let queued = receiver(&canceled, 2);
-    ensure_accepted(&canceled, &first)?;
+    first_receiver(&canceled, &first)?;
     gate.await_entered(context, &canceled, &first)?;
+    let running = await_snapshot(context, 1, 0, 1)?;
     ensure_accepted(&canceled, &queued)?;
     let held = await_snapshot(context, 2, 1, 1)?;
-    let fence = quiesce_session(&canceled)?;
-    let identities = vec![raw_create_identity(&first), raw_create_identity(&queued)];
+    let identities = [raw_create_identity(&first), raw_create_identity(&queued)];
+    let cancel = session_control(
+        &canceled,
+        proto::task_control_operation::Control::CancelTask(proto::CancelTaskRequest {
+            identity: Some(identities[1].clone()),
+            reason: proto::TaskCancelReason::UpstreamNoLongerNeeded as i32,
+        }),
+    )?;
     ensure!(
-        fence.accepted_count == identities.len() as u64,
-        "Quiesce omitted exact Accepted/queued membership"
+        outcome(&cancel)? == proto::TaskOperationOutcome::Accepted
+            && matches!(receipt_verdict(&cancel)?.ack.as_ref(),
+                Some(proto::task_operation_verdict::Ack::CancelTask(status))
+                if status.identity.as_ref() == Some(&identities[1])),
+        "queued Task cancellation was not accepted: {cancel:?}"
     );
-    let after_quiesce = await_snapshot(context, 2, 1, 1)?;
+    let after_cancel = await_snapshot(context, 1, 0, 1)?;
     ensure!(
-        after_quiesce.bytes == held.bytes,
-        "Quiesce returned held preparation bytes before real exit"
+        after_cancel.bytes == running.bytes && running.bytes < held.bytes,
+        "canceling Task 2 must return only its queued input: {running:?}, {held:?}, {after_cancel:?}"
+    );
+    observe_task_terminal_and_stopped(
+        context,
+        &canceled,
+        &identities[1],
+        proto::TaskState::Canceled,
+    )?;
+    assert_still_preparing(&canceled, &first)?;
+    context.action(format!("Queued Task 2 stopped before Release with Task 1 still held. Preparation changed from {held:?} to {after_cancel:?}"));
+    let closure = release_session(&canceled)?;
+    ensure!(
+        closure.0 == proto::TaskOperationOutcome::Accepted,
+        "Release failed to seal the remaining preparation"
+    );
+    let after_release = await_snapshot(context, 1, 0, 1)?;
+    ensure!(
+        after_release.bytes == running.bytes,
+        "Release refunded the running input while its worker remained held"
     );
     ensure!(
         outcome(&canceled.apply(
             receiver(&canceled, 3).operation(),
-            "Create after held Quiesce"
-        )?)? == proto::TaskOperationOutcome::ParticipationTerminalReceipt,
-        "Quiesce reopened preparation admission"
+            "Create after held Release"
+        )?)? == proto::TaskOperationOutcome::NodeExecutionTerminalReceipt,
+        "Release reopened preparation admission"
     );
     gate.release()?;
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
-    observe_all_canceled_and_stopped(context, &canceled, &fence, &identities)?;
-    canceled.release_when_ready(context)?;
-    context.action("Quiesce during post-Accepted preparation retained exact P/count/bytes until job exit; queued canceled task never entered host; covered stream proved Canceled and actual_stopped for both identities before Release");
+    observe_all_canceled_and_stopped(context, &canceled, &identities)?;
+    context.action("Release preserved the running input until actual exit. Both Tasks stopped and the queued Task never entered the host.");
     Ok(())
 }
 
@@ -546,10 +583,11 @@ fn byte_capacity(
     gate: &mut PreparationRendezvous,
     intent: &DirectIntent,
 ) -> Result<()> {
-    let session = establish_declared(context, intent, 0, 0)?;
+    let session = connect_declared(context, intent, 0, 0)?;
     let first = receiver(&session, 1);
-    ensure_accepted(&session, &first)?;
+    first_receiver(&session, &first)?;
     gate.await_entered(context, &session, &first)?;
+    let running = await_snapshot(context, 1, 0, 1)?;
     let mut accepted = vec![first];
     for number in 2..=32 {
         let next = receiver(&session, number);
@@ -558,26 +596,26 @@ fn byte_capacity(
     }
     let full = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
     ensure!(
-        full.bytes > 2048 && full.waiting == 0,
-        "queued input must exceed the former byte ceiling: {full:?}"
+        full.bytes > running.bytes && running.bytes > 0 && full.waiting == full.queued,
+        "queued inputs must add to the held preparation charge: {full:?}"
     );
-    let fence = quiesce_session(&session)?;
+    let closure = release_session(&session)?;
     let identities = accepted.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        fence.accepted_count == identities.len() as u64,
-        "Quiesce omitted accepted identities"
+        closure.0 == proto::TaskOperationOutcome::Accepted,
+        "Release failed to seal accepted identities"
     );
-    let canceled = await_snapshot(context, accepted.len(), accepted.len() - 1, 1)?;
+    let canceled = await_snapshot(context, 1, 0, 1)?;
     ensure!(
-        canceled.bytes == full.bytes,
-        "normal stop prematurely returned byte charges"
+        canceled.bytes == running.bytes && running.bytes < full.bytes,
+        "queued input charges outlived withdrawal or running input was released too early"
     );
+    context.action(format!("Release withdrew all {} queued Tasks while Task 1 retained its original {} bytes. Preparation changed from {full:?} to {canceled:?}", accepted.len() - 1, running.bytes));
     gate.release()?;
     await_snapshot(context, 0, 0, 0)?;
     gate.ensure_no_pending()?;
-    observe_all_canceled_and_stopped(context, &session, &fence, &identities)?;
-    session.release_when_ready(context)?;
-    context.action(format!("Accepted {} jobs retaining {} bytes behind one blocked worker. Cancellation preserved input until exit and no queued job entered the host.", accepted.len(), full.bytes));
+    observe_all_canceled_and_stopped(context, &session, &identities)?;
+    context.action(format!("All {} Tasks reported cancellation and actual stop. The original {} input bytes were returned.", accepted.len(), full.bytes));
     Ok(())
 }
 
@@ -586,14 +624,13 @@ fn finish(
     session: &RawBackendSession,
     creates: &[RawCreate],
 ) -> Result<()> {
-    let fence = quiesce_session(session)?;
+    let closure = release_session(session)?;
     let identities = creates.iter().map(raw_create_identity).collect::<Vec<_>>();
     ensure!(
-        fence.accepted_count == identities.len() as u64,
-        "normal receiver fence changed membership"
+        closure.0 == proto::TaskOperationOutcome::Accepted,
+        "receiver was not closed"
     );
-    observe_all_canceled_and_stopped(context, session, &fence, &identities)?;
-    session.release_when_ready(context)?;
+    observe_all_canceled_and_stopped(context, session, &identities)?;
     Ok(())
 }
 
@@ -681,7 +718,7 @@ pub(super) fn await_snapshot_at(
 ) -> Result<Snapshot> {
     loop {
         if let Some(snapshot) = scrape(context, index)?
-            && snapshot.waiting == 0
+            && snapshot.waiting == queued
             && (snapshot.positions, snapshot.queued, snapshot.workers)
                 == (positions, queued, workers)
         {
@@ -692,7 +729,7 @@ pub(super) fn await_snapshot_at(
             if positions == 0 {
                 ensure!(
                     snapshot.bytes == 0 && snapshot.waiting == 0,
-                    "exited jobs leaked temporary byte/Participation charges: {snapshot:?}"
+                    "exited jobs leaked temporary byte/NodeExecution charges: {snapshot:?}"
                 );
             }
             return Ok(snapshot);

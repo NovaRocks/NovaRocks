@@ -24,6 +24,13 @@ use crate::{
     AggregateOrderKey, AggregateStateFormatIdentity, EvaluatedArgument, FunctionArgumentType,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure, Selection,
 };
+use crate::{
+    AggregateOverloadIdentity, EngineFunctionCatalog, FunctionArgument, FunctionBindingError,
+    FunctionBindingRequest, FunctionResolutionError, ResolvedAggregateSignature,
+    ResolvedFunctionBinding,
+};
+use arrow_schema::DataType;
+use novarocks_scalar_types::ValueLogicalType;
 use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompilePhase, FunctionKind, FunctionValueType,
     PureCompileControl,
@@ -32,8 +39,7 @@ use std::sync::Arc;
 mod encoding;
 pub use encoding::AggregateArgumentEncoding;
 
-/// Per-call phase; a node may mix update and merge calls. Sequence identity and
-/// complete/partial responsibility remain in the checked program lineage.
+/// Each call selects its own update or merge lifecycle. A node can mix both.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AggregateKernelPhase {
     Single,
@@ -115,6 +121,7 @@ pub(crate) fn validate_aggregate_merge_state_observed<'a>(
 pub struct AggregateCallContract {
     call: Arc<FunctionCallContract>,
     phase: AggregateKernelPhase,
+    value_count: usize,
     distinct: bool,
     order_keys: Arc<[AggregateOrderKey]>,
     state_input_type: Option<FunctionValueType>,
@@ -201,6 +208,13 @@ impl AggregateCallContract {
         } = options;
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
             .map_err(compile_failure)?;
+        let value_count = call
+            .selected()
+            .argument_types
+            .iter()
+            .take(call.logical_argument_count())
+            .take_while(|arg| matches!(arg, FunctionArgumentType::Value(_)))
+            .count();
         let result = (|| {
             if call.kind() != FunctionKind::Aggregate
                 || call.effects().argument_control != ArgumentControl::Aggregate
@@ -224,14 +238,16 @@ impl AggregateCallContract {
             }
             let channels = &call.selected().argument_types;
             let logical = call.logical_argument_count();
-            if logical > channels.len() || order_keys.len() > crate::MAX_CALL_EFFECT_ARGUMENTS {
+            if logical > channels.len() {
                 return Err(invalid("aggregate logical/order channel shape differs"));
             }
-            for channel in channels {
-                if !matches!(channel, FunctionArgumentType::Value(_)) {
-                    return Err(invalid("aggregate channel cannot be a lambda"));
-                }
+            for (index, channel) in channels.iter().enumerate() {
                 work.step().map_err(compile_failure)?;
+                match channel {
+                    FunctionArgumentType::Value(_) if index < value_count || index >= logical => {}
+                    FunctionArgumentType::Lambda { .. } if index < logical => {}
+                    _ => return Err(invalid("aggregate argument has an invalid channel role")),
+                }
             }
             if let Some(original) = &state_interpretation {
                 if original.order_keys.len() != channels.len() - logical {
@@ -307,6 +323,7 @@ impl AggregateCallContract {
         }
         Ok(Self {
             call,
+            value_count,
             phase,
             distinct,
             order_keys,
@@ -369,7 +386,7 @@ impl AggregateCallContract {
         &self.order_keys
     }
     pub fn logical_argument_types(&self) -> impl ExactSizeIterator<Item = &FunctionValueType> {
-        self.call.selected().argument_types[..self.call.logical_argument_count()]
+        self.call.selected().argument_types[..self.value_count]
             .iter()
             .map(value_type)
     }
@@ -675,4 +692,100 @@ impl crate::EngineFunctionCatalog {
                         .is_some_and(|state| state.state_format == contract.state_format)
             })
     }
+}
+
+pub fn resolved_aggregate_signature_from_binding(
+    binding: ResolvedFunctionBinding,
+) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
+    let FunctionResultType::Scalar(output) = binding.selected.result_type else {
+        return Err(FunctionResolutionError::BadSignature(
+            "aggregate function selected a relation result".into(),
+        ));
+    };
+    let aggregate = binding.selected.aggregate.ok_or_else(|| {
+        FunctionResolutionError::BadSignature(
+            "aggregate function selected no intermediate state".into(),
+        )
+    })?;
+    let argument_types = binding
+        .selected
+        .argument_types
+        .into_iter()
+        .filter_map(|argument| match argument {
+            FunctionArgumentType::Value(value) => Some(Ok(value.data_type().clone())),
+            FunctionArgumentType::Lambda { .. } => None,
+            FunctionArgumentType::CandidateGroup { .. } => {
+                Some(Err(FunctionResolutionError::BadSignature(
+                    "aggregate update channel requires a value".into(),
+                )))
+            }
+        })
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(ResolvedAggregateSignature {
+        overload: AggregateOverloadIdentity::from(&binding.selected.overload),
+        argument_types,
+        intermediate_type: aggregate.intermediate_type.data_type().clone(),
+        output_type: output.data_type().clone(),
+        state_format: aggregate.state_format,
+    })
+}
+
+pub fn resolve_bound_aggregate(
+    catalog: &EngineFunctionCatalog,
+    name: &str,
+    logical_arg_types: &[DataType],
+    update_arg_types: &[DataType],
+    trusted: bool,
+    control: &dyn PureCompileControl,
+) -> Result<ResolvedAggregateSignature, FunctionResolutionError> {
+    let mut work = CompileCheckpoints::try_new(
+        control,
+        novarocks_scalar_types::CompilePhase::FunctionSpecialization,
+    )?;
+    let result = (|| {
+        let mut arguments = Vec::with_capacity(update_arg_types.len());
+        for data_type in update_arg_types {
+            work.step()?;
+            arguments.push(FunctionArgument::Value {
+                value_type: FunctionValueType::try_with_logical_type(
+                    data_type.clone(),
+                    true,
+                    ValueLogicalType::Physical,
+                )
+                .map_err(|error| FunctionResolutionError::BadSignature(error.to_string()))?,
+                constant: None,
+            });
+        }
+        let request = FunctionBindingRequest {
+            expected_result_type: None,
+            arguments: &arguments,
+            logical_argument_count: logical_arg_types.len(),
+        };
+        work.flush()?;
+        let binding = if trusted {
+            catalog.resolve_bound_trusted(name, FunctionKind::Aggregate, request, work.control())
+        } else {
+            catalog.resolve_bound_user(name, FunctionKind::Aggregate, request, work.control())
+        }
+        .map_err(|error| match error {
+            FunctionBindingError::Control(error) => FunctionResolutionError::Control(error),
+            FunctionBindingError::UnknownFunction => FunctionResolutionError::UnknownFunction,
+            FunctionBindingError::HiddenFunction => FunctionResolutionError::HiddenFunction,
+            FunctionBindingError::NoMatchingOverload => {
+                FunctionResolutionError::NoMatchingSignature { candidates: 1 }
+            }
+            other => FunctionResolutionError::BadSignature(other.to_string()),
+        })?;
+        // Projection preserves the legacy carrier result; its returned channels
+        // are visited here, while deep Arrow clones remain library operations.
+        for _ in &binding.selected.argument_types {
+            work.step()?;
+        }
+        resolved_aggregate_signature_from_binding(binding)
+    })();
+    if matches!(result, Err(FunctionResolutionError::Control(_))) {
+        return result;
+    }
+    work.finish()?;
+    result
 }

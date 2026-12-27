@@ -21,10 +21,107 @@ fn generated_dtos_and_descriptor_match_the_schema_contract() {
         pool.get_message_by_name("novarocks.plan.PlanFragment")
             .is_none()
     );
-    assert!(
-        pool.get_service_by_name("novarocks.NovaRocksGrpc")
-            .is_some()
-    );
+    let service = pool
+        .get_service_by_name("novarocks.WorkerService")
+        .expect("worker RPC service");
+    for (name, request, reply, server_stream) in [
+        (
+            "DeliverExchangeUnit",
+            "novarocks.DeliverExchangeUnitRequest",
+            "novarocks.DeliverExchangeUnitResponse",
+            false,
+        ),
+        (
+            "RegisterExchangeDemand",
+            "novarocks.RegisterExchangeDemandRequest",
+            "novarocks.RegisterExchangeDemandResponse",
+            false,
+        ),
+        (
+            "SubscribeExchangeGrants",
+            "novarocks.SubscribeExchangeGrantsRequest",
+            "novarocks.ExchangeGrantBatch",
+            true,
+        ),
+        (
+            "TransmitRuntimeFilterEnvelope",
+            "novarocks.filter.RuntimeFilterEnvelope",
+            "novarocks.filter.RuntimeFilterEnvelopeResponse",
+            false,
+        ),
+        (
+            "PruneCatalogs",
+            "novarocks.catalog.PruneCatalogsRequest",
+            "novarocks.catalog.PruneCatalogsResponse",
+            false,
+        ),
+        (
+            "Heartbeat",
+            "novarocks.HeartbeatRequest",
+            "novarocks.HeartbeatResponse",
+            false,
+        ),
+        (
+            "FetchCatalogManifestPage",
+            "novarocks.FetchCatalogManifestPageRequest",
+            "novarocks.FetchCatalogManifestPageResponse",
+            false,
+        ),
+        (
+            "GetMemoryInfo",
+            "novarocks.GetMemoryInfoRequest",
+            "novarocks.GetMemoryInfoResponse",
+            false,
+        ),
+        (
+            "ApplyTaskOperations",
+            "novarocks.ApplyTaskOperationsRequest",
+            "novarocks.ApplyTaskOperationsResponse",
+            false,
+        ),
+        (
+            "ApplyTaskControlOperations",
+            "novarocks.ApplyTaskControlOperationsRequest",
+            "novarocks.ApplyTaskOperationsResponse",
+            false,
+        ),
+        (
+            "SubscribeTaskStatus",
+            "novarocks.SubscribeTaskStatusRequest",
+            "novarocks.TaskStatusStreamEvent",
+            true,
+        ),
+        (
+            "FetchTaskDynamicFilters",
+            "novarocks.FetchTaskDynamicFiltersRequest",
+            "novarocks.FetchTaskDynamicFiltersResponse",
+            false,
+        ),
+        (
+            "GetFinalTaskInfo",
+            "novarocks.GetFinalTaskInfoRequest",
+            "novarocks.GetFinalTaskInfoResponse",
+            false,
+        ),
+        (
+            "GetFinalNodeExecutionInfo",
+            "novarocks.GetFinalNodeExecutionInfoRequest",
+            "novarocks.GetFinalNodeExecutionInfoResponse",
+            false,
+        ),
+        (
+            "FetchRootResult",
+            "novarocks.FetchRootResultRequest",
+            "novarocks.FetchRootResultResponse",
+            false,
+        ),
+    ] {
+        let method = service.methods().find(|m| m.name() == name).expect(name);
+        assert_eq!(method.input().full_name(), request, "{name}");
+        assert_eq!(method.output().full_name(), reply, "{name}");
+        assert!(!method.is_client_streaming(), "{name}");
+        assert_eq!(method.is_server_streaming(), server_stream, "{name}");
+    }
 }
 
 #[test]
@@ -35,7 +132,7 @@ fn connector_common_envelope_has_an_exact_purpose_and_catalog_generation() {
         .get_message_by_name("novarocks.connector_common.ConnectorEnvelopeHeader")
         .expect("connector envelope header descriptor");
     assert_eq!(header.fields().count(), 3);
-    for (name, number) in [("provider_id", 1), ("catalog", 2), ("category", 3)] {
+    for (name, number) in [("connector_name", 1), ("catalog", 2), ("category", 3)] {
         assert_eq!(header.get_field_by_name(name).expect(name).number(), number);
     }
     assert!(header.reserved_ranges().any(|range| range.contains(&4)));
@@ -45,6 +142,20 @@ fn connector_common_envelope_has_an_exact_purpose_and_catalog_generation() {
         .expect("connector encoded payload descriptor");
     assert_eq!(payload.get_field_by_name("header").unwrap().number(), 1);
     assert_eq!(payload.get_field_by_name("payload").unwrap().number(), 2);
+}
+
+#[test]
+fn connector_binding_uses_the_versioned_catalog_as_its_only_catalog_identity() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let binding = pool
+        .get_message_by_name("novarocks.physical_package_v2.ConnectorBindingDefinition")
+        .unwrap();
+    assert_eq!(binding.fields().count(), 3);
+    for (name, number) in [("id", 1), ("connector_name", 2), ("catalog", 4)] {
+        assert_eq!(binding.get_field_by_name(name).unwrap().number(), number);
+    }
+    assert!(binding.reserved_ranges().any(|range| range.contains(&3)));
+    assert!(binding.reserved_names().any(|name| name == "instance_id"));
 }
 
 #[test]
@@ -180,13 +291,13 @@ fn write_relation_contracts_are_versioned_append_only_fields() {
 /// rather than left declared with no carrier: a `Loading` state nothing can
 /// send is a second, unreachable catalog authority.
 #[test]
-fn the_catalog_contribution_is_carried_only_by_a_participation() {
+fn the_catalog_contribution_is_carried_only_by_a_node_execution() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
     for (message_name, field_number) in [
-        ("novarocks.EstablishParticipationRequest", 9u32),
-        ("novarocks.ParticipationCatalogDomain", 3),
+        ("novarocks.NodeExecutionCreationHeader", 9u32),
+        ("novarocks.NodeExecutionCatalogDomain", 3),
     ] {
         let message = pool
             .get_message_by_name(message_name)
@@ -199,16 +310,16 @@ fn the_catalog_contribution_is_carried_only_by_a_participation() {
             assignment
                 .kind()
                 .as_message()
-                .expect("ParticipationCatalogAssignment message")
+                .expect("NodeExecutionCatalogAssignment message")
                 .full_name(),
-            "novarocks.catalog.ParticipationCatalogAssignment"
+            "novarocks.catalog.NodeExecutionCatalogAssignment"
         );
         assert!(message.reserved_ranges().any(|range| range.contains(&2)));
         assert!(message.reserved_names().any(|name| name == "catalog_set"));
     }
 
     let service = pool
-        .get_service_by_name("novarocks.NovaRocksGrpc")
+        .get_service_by_name("novarocks.WorkerService")
         .expect("service descriptor");
     assert!(
         service
@@ -241,8 +352,7 @@ fn node_version_is_optional_on_the_wire_and_retired_identity_tags_are_reserved()
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     for (message_name, retired_tag) in [
         ("novarocks.WorkerProcessDescriptor", 5),
-        ("novarocks.AcquireParticipationAdmissionTicketRequest", 3),
-        ("novarocks.EstablishParticipationRequest", 7),
+        ("novarocks.NodeExecutionCreationHeader", 7),
     ] {
         let message = pool.get_message_by_name(message_name).unwrap();
         assert!(
@@ -420,7 +530,7 @@ fn retired_request_self_attestation_fields_remain_reserved() {
 }
 
 #[test]
-fn typed_connector_read_handles_use_provider_owned_payloads() {
+fn connector_read_handles_use_connector_owned_payloads() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
@@ -443,11 +553,11 @@ fn typed_connector_read_handles_use_provider_owned_payloads() {
             .unwrap_or_else(|| panic!("{message_name} descriptor"));
         assert!(
             message.oneofs().next().is_none(),
-            "{message_name} must not select a provider in public IDL"
+            "{message_name} must not select a connector in public IDL"
         );
         let payload = message
-            .get_field_by_name("provider_payload")
-            .unwrap_or_else(|| panic!("{message_name}.provider_payload descriptor"));
+            .get_field_by_name("connector_payload")
+            .unwrap_or_else(|| panic!("{message_name}.connector_payload descriptor"));
         assert_eq!(payload.number(), 1);
         assert_eq!(
             payload.kind().as_message().unwrap().full_name(),
@@ -564,7 +674,7 @@ fn typed_connector_read_handles_use_provider_owned_payloads() {
         let full_name = format!("novarocks.connector_read.{private_message}");
         assert!(
             pool.get_message_by_name(&full_name).is_none(),
-            "provider-private read message {full_name} must not return to public IDL"
+            "connector-private read message {full_name} must not return to public IDL"
         );
     }
     for private_enum in [
@@ -578,13 +688,13 @@ fn typed_connector_read_handles_use_provider_owned_payloads() {
         let full_name = format!("novarocks.connector_read.{private_enum}");
         assert!(
             pool.get_enum_by_name(&full_name).is_none(),
-            "provider-private read enum {full_name} must not return to public IDL"
+            "connector-private read enum {full_name} must not return to public IDL"
         );
     }
 }
 
 #[test]
-fn the_typed_connector_scan_source_carries_no_split_list_or_private_payload() {
+fn the_connector_scan_source_carries_no_split_list_or_private_payload() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
@@ -661,7 +771,7 @@ fn the_typed_connector_scan_source_carries_no_split_list_or_private_payload() {
         assert!(descriptor.reserved_names().any(|name| name == retired_name));
     }
 
-    // The whole point of the typed source: no eager split list, no provider
+    // The whole point of the typed source: no eager split list, no connector
     // payload, or Arrow IPC schema crossing the boundary. All reads use runtime splits.
     for forbidden in [
         "splits",
@@ -751,35 +861,21 @@ fn runtime_split_assignment_messages_carry_sequence_and_terminal_facts() {
         ]
     );
 
-    // Split assignments reach an admitted task as a task domain, applied
-    // through `ApplyTaskOperations`. The retired `TaskUpdate` RPC and its
-    // request message carried the same `SplitAssignment` list addressed by
-    // execution id and fragment instance instead.
-    let domain = pool
-        .get_message_by_name("novarocks.TaskSplitAssignmentDomain")
-        .expect("TaskSplitAssignmentDomain descriptor");
-    assert_eq!(
-        domain
-            .fields()
-            .map(|field| (field.number(), field.name().to_owned()))
-            .collect::<Vec<_>>(),
-        vec![(1, "assignment".to_owned())]
-    );
-
+    let update = pool
+        .get_message_by_name("novarocks.UpdateTaskRequest")
+        .unwrap();
+    let split = update.get_field_by_name("split_assignment").unwrap();
+    assert_eq!(split.number(), 3);
+    assert_eq!(split.kind(), prost_reflect::Kind::Message(assignment));
+    assert!(!split.is_list());
     let service = pool
-        .get_service_by_name("novarocks.NovaRocksGrpc")
+        .get_service_by_name("novarocks.WorkerService")
         .expect("service descriptor");
     assert!(
         service
             .methods()
             .any(|method| method.name() == "ApplyTaskOperations"),
         "the runtime split-assignment entry point must exist"
-    );
-    assert!(
-        service
-            .methods()
-            .all(|method| method.name() != "TaskUpdate"),
-        "the retired runtime split-assignment RPC must not return"
     );
 }
 
@@ -807,24 +903,20 @@ fn the_retired_participant_role_vocabulary_stays_off_the_wire() {
 }
 
 #[test]
-fn the_connector_write_carriers_use_provider_owned_payloads() {
+fn the_connector_write_carriers_use_connector_owned_payloads() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    for message_name in [
-        "novarocks.connector_write.ConnectorWriterHandle",
-        "novarocks.connector_write.ConnectorCommitFragment",
-    ] {
-        let message = pool
-            .get_message_by_name(message_name)
-            .unwrap_or_else(|| panic!("{message_name} descriptor"));
-        assert!(message.oneofs().next().is_none());
-        let payload = message.get_field_by_name("provider_payload").unwrap();
-        assert_eq!(payload.number(), 1);
-        assert_eq!(
-            payload.kind().as_message().unwrap().full_name(),
-            "novarocks.connector_common.ConnectorEncodedPayload"
-        );
-    }
+    let message_name = "novarocks.connector_write.ConnectorCommitFragment";
+    let message = pool
+        .get_message_by_name(message_name)
+        .unwrap_or_else(|| panic!("{message_name} descriptor"));
+    assert!(message.oneofs().next().is_none());
+    let payload = message.get_field_by_name("connector_payload").unwrap();
+    assert_eq!(payload.number(), 1);
+    assert_eq!(
+        payload.kind().as_message().unwrap().full_name(),
+        "novarocks.connector_common.ConnectorEncodedPayload"
+    );
 
     for private_message in [
         "IcebergPartitionValueDescriptor",
@@ -851,7 +943,7 @@ fn the_connector_write_carriers_use_provider_owned_payloads() {
         let full_name = format!("novarocks.connector_write.{private_message}");
         assert!(
             pool.get_message_by_name(&full_name).is_none(),
-            "provider-private write message {full_name} must not return to public IDL"
+            "connector-private write message {full_name} must not return to public IDL"
         );
     }
     for private_enum in [
@@ -863,7 +955,7 @@ fn the_connector_write_carriers_use_provider_owned_payloads() {
         let full_name = format!("novarocks.connector_write.{private_enum}");
         assert!(
             pool.get_enum_by_name(&full_name).is_none(),
-            "provider-private write enum {full_name} must not return to public IDL"
+            "connector-private write enum {full_name} must not return to public IDL"
         );
     }
 }
@@ -872,7 +964,7 @@ fn the_connector_write_carriers_use_provider_owned_payloads() {
 /// Neither the old typed outer fields nor their wire tags may return: a second
 /// query context or descriptor there would be another creation authority.
 #[test]
-fn task_creation_has_two_bytes_sections_and_reserves_the_old_outer_fields() {
+fn task_creation_has_two_required_byte_sections() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let create = pool
@@ -886,212 +978,75 @@ fn task_creation_has_two_bytes_sections_and_reserves_the_old_outer_fields() {
     assert_eq!(
         fields,
         [
-            (4, "frozen_fragment".to_owned()),
-            (5, "creation_metadata".to_owned())
+            (6, "fragment_package".to_owned()),
+            (7, "deployment".to_owned())
         ]
     );
-    for name in ["frozen_fragment", "creation_metadata"] {
+    for name in ["fragment_package", "deployment"] {
         let field = create.get_field_by_name(name).expect(name);
         assert!(matches!(field.kind(), prost_reflect::Kind::Bytes));
         assert!(!field.is_list() && !field.is_map());
     }
     // The generated Rust fields must retain shared byte backing, not Vec<u8>.
     let generated_create = novarocks::CreateTaskRequest::default();
-    let _: bytes::Bytes = generated_create.frozen_fragment;
-    let _: bytes::Bytes = generated_create.creation_metadata;
+    let _: bytes::Bytes = generated_create.fragment_package;
+    let _: bytes::Bytes = generated_create.deployment;
 
-    for (tag, name) in [
-        (1, "query_context"),
-        (2, "descriptor"),
-        (3, "initial_domains"),
-    ] {
+    for tag in 1..=5 {
         assert!(create.reserved_ranges().any(|range| range.contains(&tag)));
-        assert!(create.reserved_names().any(|reserved| reserved == name));
     }
 }
 
 #[test]
-fn frozen_fragment_and_creation_metadata_keep_their_exact_fact_owners() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    let frozen = pool
-        .get_message_by_name("novarocks.FrozenFragment")
-        .expect("FrozenFragment descriptor");
-    for (name, tag) in [
-        ("plan_version", 1),
-        ("plan_contract_revision", 2),
-        ("fragment_contract_version", 3),
-        ("pipeline_dop_domain", 4),
-        ("plan", 5),
+fn deployment_and_receipt_have_only_their_task_facts() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    for (name, fields, reserved) in [
+        (
+            "novarocks.TaskDescriptor",
+            vec![
+                (1, "identity"),
+                (3, "pipeline_dop"),
+                (5, "topology"),
+                (8, "coordinator_process_id"),
+            ],
+            vec![2, 4, 6, 7],
+        ),
+        (
+            "novarocks.CreateTaskAck",
+            vec![(1, "identity"), (3, "current_status")],
+            vec![2],
+        ),
     ] {
-        assert!(frozen.get_field_by_name(name).is_none());
-        assert!(frozen.reserved_ranges().any(|range| range.contains(&tag)));
-        assert!(frozen.reserved_names().any(|reserved| reserved == name));
+        let message = pool.get_message_by_name(name).unwrap();
+        assert_eq!(message.fields().count(), fields.len());
+        for (tag, name) in fields {
+            let field = message.get_field_by_name(name).unwrap();
+            assert_eq!(field.number(), tag);
+            assert!(!field.is_list() && !field.is_map());
+        }
+        for tag in reserved {
+            assert!(message.reserved_ranges().any(|range| range.contains(&tag)));
+        }
     }
-    assert_eq!(frozen.fields().count(), 1);
-    // The compiled-package carrier is opaque bytes, never a nested message:
-    // decoding it must wait for the receiver's generated resource preflight.
-    let package = frozen.get_field_by_name("package").expect("package");
-    assert_eq!(package.number(), 7);
-    assert!(matches!(package.kind(), prost_reflect::Kind::Bytes));
-    assert!(frozen.get_field_by_name("instance_params").is_none());
-    // The empty provider requirement placeholder is retired with its number
-    // and name. A later requirement carrier must use a new field.
-    assert!(frozen.get_field_by_name("required_providers").is_none());
-    assert!(frozen.reserved_ranges().any(|range| range.contains(&6)));
-    assert!(
-        frozen
-            .reserved_names()
-            .any(|name| name == "required_providers")
-    );
-    assert!(
-        pool.get_message_by_name("novarocks.ProviderComponentRequirement")
-            .is_none()
-    );
-
-    assert!(
-        pool.get_message_by_name("novarocks.PipelineDopDomain")
-            .is_none()
-    );
-    let metadata = pool
-        .get_message_by_name("novarocks.CreationMetadata")
-        .expect("CreationMetadata descriptor");
-    for (name, tag, type_name) in [
-        ("participation", 1, "novarocks.ParticipationRef"),
-        ("descriptor", 2, "novarocks.TaskDescriptor"),
-        ("initial_domains", 4, "novarocks.TaskDomainUpdate"),
-        ("assignment", 5, "novarocks.TaskAssignment"),
+    let descriptor = pool
+        .get_message_by_name("novarocks.TaskDescriptor")
+        .unwrap();
+    for (field, ty) in [
+        ("identity", "novarocks.TaskIdentity"),
+        ("topology", "novarocks.TaskExchangeTopology"),
+        ("coordinator_process_id", "novarocks.CoordinatorProcessId"),
     ] {
-        let field = metadata.get_field_by_name(name).expect(name);
-        assert_eq!(field.number(), tag);
         assert_eq!(
-            field
+            descriptor
+                .get_field_by_name(field)
+                .unwrap()
                 .kind()
                 .as_message()
-                .expect("typed metadata field")
+                .unwrap()
                 .full_name(),
-            type_name
-        );
-        assert_eq!(field.is_list(), name == "initial_domains");
-    }
-    // A complete per-instance parameter copy no longer travels: identity,
-    // parallelism and topology have one owner in the descriptor, and query-wide
-    // options one owner in the established context.
-    assert!(metadata.get_field_by_name("instance_params").is_none());
-    assert!(metadata.reserved_ranges().any(|range| range.contains(&3)));
-    assert!(
-        metadata
-            .reserved_names()
-            .any(|name| name == "instance_params")
-    );
-
-    let assignment = pool
-        .get_message_by_name("novarocks.TaskAssignment")
-        .expect("TaskAssignment descriptor");
-    for (name, tag) in [
-        ("instance_ordinal", 1),
-        ("initial_scan_ranges", 2),
-        ("sink_edge_ids", 3),
-    ] {
-        assert_eq!(
-            assignment.get_field_by_name(name).expect(name).number(),
-            tag
+            ty
         );
     }
-    assert_eq!(
-        assignment.fields().count(),
-        3,
-        "the assignment owns only these facts"
-    );
-    for absent in [
-        "query_id",
-        "task_key",
-        "query_options",
-        "per_exch_num_senders",
-    ] {
-        assert!(
-            assignment.get_field_by_name(absent).is_none(),
-            "{absent} has another owner and must not be repeated"
-        );
-    }
-    let scan = pool
-        .get_message_by_name("novarocks.TaskScanRanges")
-        .expect("TaskScanRanges descriptor");
-    assert_eq!(
-        scan.get_field_by_name("plan_node_id")
-            .expect("node")
-            .number(),
-        1
-    );
-    let ranges = scan.get_field_by_name("ranges").expect("ranges");
-    assert_eq!(ranges.number(), 2);
-    assert!(ranges.is_list());
-    assert_eq!(
-        ranges
-            .kind()
-            .as_message()
-            .expect("range message")
-            .full_name(),
-        "novarocks.ScanRangeParams"
-    );
-    assert!(metadata.get_field_by_name("plan").is_none());
-
-    let descriptor = pool
-        .get_message_by_name("novarocks.TaskDescriptor")
-        .expect("TaskDescriptor descriptor");
-    assert!(descriptor.get_field_by_name("fragment").is_none());
-    assert!(descriptor.reserved_ranges().any(|range| range.contains(&6)));
-    assert!(descriptor.reserved_names().any(|name| name == "fragment"));
-    let catalogs = descriptor.get_field_by_name("catalog_handles").unwrap();
-    assert_eq!(catalogs.number(), 7);
-    assert!(catalogs.supports_presence());
-    let handles = catalogs
-        .kind()
-        .as_message()
-        .unwrap()
-        .get_field_by_name("handles")
-        .unwrap();
-    assert_eq!(handles.number(), 1);
-    assert!(handles.is_list());
-    assert_eq!(
-        handles.kind().as_message().unwrap().full_name(),
-        "novarocks.catalog.CatalogHandle"
-    );
-}
-
-#[test]
-fn dynamic_sink_destinations_cannot_return_to_the_static_plan() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-    // Destinations stay out of the static plan because the task assignment
-    // binds each static sink position to a topology edge instead.
-    let assignment = pool
-        .get_message_by_name("novarocks.TaskAssignment")
-        .expect("TaskAssignment descriptor");
-    assert!(assignment.get_field_by_name("destinations").is_none());
-    let sink_edges = assignment
-        .get_field_by_name("sink_edge_ids")
-        .expect("task-local sink edge mapping");
-    assert_eq!(sink_edges.number(), 3);
-    assert!(sink_edges.is_list());
-    assert!(matches!(sink_edges.kind(), prost_reflect::Kind::Uint32));
-    assert!(
-        pool.get_message_by_name("novarocks.InstanceParams")
-            .is_none(),
-        "no carrier states a copied per-instance parameter set"
-    );
-
-    let descriptor = pool
-        .get_message_by_name("novarocks.TaskDescriptor")
-        .expect("TaskDescriptor descriptor");
-    let topology = descriptor
-        .get_field_by_name("topology")
-        .expect("task topology");
-    assert_eq!(topology.number(), 5);
-    assert_eq!(
-        topology.kind().as_message().unwrap().full_name(),
-        "novarocks.TaskExchangeTopology"
-    );
 }
 
 #[test]
@@ -1099,7 +1054,7 @@ fn small_control_method_has_a_closed_input_schema() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let service = pool
-        .get_service_by_name("novarocks.NovaRocksGrpc")
+        .get_service_by_name("novarocks.WorkerService")
         .expect("RPC service descriptor");
     let method = service
         .methods()
@@ -1135,10 +1090,9 @@ fn small_control_method_has_a_closed_input_schema() {
         .get_message_by_name("novarocks.TaskControlOperation")
         .expect("closed control item");
     for (name, tag) in [
-        ("renew_lease", 2),
         ("cancel_task", 3),
-        ("abort_participation", 4),
-        ("release_participation", 5),
+        ("abort_node_execution", 4),
+        ("release_node_execution", 5),
     ] {
         assert_eq!(control.get_field_by_name(name).expect(name).number(), tag);
     }
@@ -1147,48 +1101,19 @@ fn small_control_method_has_a_closed_input_schema() {
     assert!(control.get_field_by_name("advance_domain").is_none());
 }
 
-/// The inner sections keep static plan facts and task-local facts separate.
-/// A descriptor has exactly one home in CreationMetadata, so update requests
-/// cannot smuggle one in under another field name.
 #[test]
-fn the_task_protocol_separates_create_from_update_on_the_descriptor() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-
-    let metadata = pool
-        .get_message_by_name("novarocks.CreationMetadata")
-        .expect("CreationMetadata descriptor");
-    let descriptor = metadata
-        .get_field_by_name("descriptor")
-        .expect("creation metadata carries a descriptor");
-    assert_eq!(
-        descriptor
-            .kind()
-            .as_message()
-            .expect("TaskDescriptor message")
-            .full_name(),
-        "novarocks.TaskDescriptor"
-    );
-    assert!(
-        !descriptor.is_list() && !descriptor.is_map(),
-        "a task is created from exactly one descriptor"
-    );
-    assert!(
-        metadata.get_field_by_name("participation").is_some(),
-        "creation metadata must address the query context of its own backend"
-    );
-
+fn updates_never_include_a_task_descriptor() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
     // Nothing that updates may carry a descriptor, under that name or any
     // other. Checking the field type as well as the name is what makes this a
     // contract rather than a naming convention.
     for message_name in [
         "novarocks.UpdateTaskRequest",
-        "novarocks.AdvanceParticipationDomainRequest",
-        "novarocks.RenewParticipationLeaseRequest",
-        "novarocks.EstablishParticipationRequest",
+        "novarocks.AdvanceNodeExecutionDomainRequest",
+        "novarocks.NodeExecutionCreationHeader",
         "novarocks.CancelTaskRequest",
-        "novarocks.AbortParticipationRequest",
-        "novarocks.ReleaseParticipationRequest",
+        "novarocks.AbortNodeExecutionRequest",
+        "novarocks.ReleaseNodeExecutionRequest",
     ] {
         let message = pool
             .get_message_by_name(message_name)
@@ -1211,10 +1136,10 @@ fn the_task_protocol_separates_create_from_update_on_the_descriptor() {
     }
 }
 
-/// Only an establish may create a query context, and the command set that can
+/// Only a creation header may create a query context, and the command set that can
 /// reach a context is closed.
 #[test]
-fn the_task_operation_and_participation_command_sets_are_closed() {
+fn the_task_operation_and_node_execution_command_sets_are_closed() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
@@ -1225,24 +1150,20 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             &[
                 "create_task",
                 "update_task",
-                "update_participation",
+                "update_node_execution",
                 "cancel_task",
-                "abort_participation",
-                "release_participation",
-                "acquire_participation_admission_ticket",
-                "quiesce_participation",
+                "abort_node_execution",
+                "release_node_execution",
             ][..],
         ),
         (
             "novarocks.TaskControlOperation",
             "control",
             &[
-                "renew_lease",
                 "cancel_task",
-                "abort_participation",
-                "release_participation",
-                "quiesce_participation",
-                "close_exchange_destinations",
+                "abort_node_execution",
+                "release_node_execution",
+                "withdraw_exchange_destinations",
             ][..],
         ),
         (
@@ -1256,30 +1177,17 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             &[
                 "create_task",
                 "update_task",
-                "participation",
-                "release_participation",
+                "node_execution",
                 "cancel_task",
-                "participation_admission_ticket",
-                "quiesce_participation",
             ][..],
         ),
         (
-            "novarocks.UpdateParticipationRequest",
-            "command",
-            &["establish", "advance_domain", "renew_lease"][..],
+            "novarocks.UpdateTaskRequest",
+            "update",
+            &["split_assignment", "open_exchange_edges", "dynamic_filter"][..],
         ),
         (
-            "novarocks.TaskDomainUpdate",
-            "domain",
-            &[
-                "split_assignment",
-                "dynamic_filter",
-                "open_exchange_edges",
-                "close_exchange_destination",
-            ][..],
-        ),
-        (
-            "novarocks.ParticipationDomainUpdate",
+            "novarocks.NodeExecutionDomainUpdate",
             "domain",
             &["catalog_binding", "shared_dynamic_filter", "credential"][..],
         ),
@@ -1293,25 +1201,23 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
             "event",
             &[
                 "task_status",
-                "participation_convergence",
-                "task_convergence",
-                "quiesce",
+                "final_counters",
                 "catch_up_complete",
                 "bookmark",
             ][..],
         ),
         (
-            "novarocks.TaskDomainReceipt",
+            "novarocks.UpdateTaskAck",
             "receipt",
             &[
                 "split_assignment",
-                "dynamic_filter",
                 "open_exchange_edges",
+                "dynamic_filter",
                 "close_exchange_destination",
             ][..],
         ),
         (
-            "novarocks.ParticipationDomainReceipt",
+            "novarocks.NodeExecutionDomainReceipt",
             "receipt",
             &["catalog_binding", "shared_dynamic_filter", "credential"][..],
         ),
@@ -1340,15 +1246,12 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
         .fields()
         .map(|field| (field.number(), field.name().to_owned()))
         .collect::<Vec<_>>();
-    assert_eq!(
-        edge_receipt_fields,
-        vec![
-            (1, "opened_edge_ids".to_owned()),
-            (2, "accepted_version".to_owned()),
-        ],
-        "an edge-open receipt must identify both retained edges and their exact version"
+    assert_eq!(edge_receipt_fields, vec![(1, "opened_edge_ids".to_owned())]);
+    assert!(
+        edge_receipt
+            .reserved_ranges()
+            .any(|range| range.contains(&2))
     );
-
     let subscription = pool
         .get_message_by_name("novarocks.SubscribeTaskStatusRequest")
         .expect("SubscribeTaskStatusRequest descriptor");
@@ -1392,29 +1295,30 @@ fn the_task_operation_and_participation_command_sets_are_closed() {
         assert!(event.reserved_ranges().any(|range| range.contains(&tag)));
         assert!(event.reserved_names().any(|reserved| reserved == name));
     }
-    for message_name in [
-        "novarocks.QuiesceParticipationAck",
-        "novarocks.QuiesceParticipationObservation",
+    for (tag, name) in [
+        (3, "participation_convergence"),
+        (4, "task_convergence"),
+        (5, "quiesce"),
     ] {
-        let quiesce = pool.get_message_by_name(message_name).unwrap();
-        for (name, tag) in [("fence_revision", 5), ("accepted_count", 6)] {
-            let field = quiesce.get_field_by_name(name).unwrap();
-            assert_eq!(field.number(), tag);
-            assert_eq!(field.kind(), prost_reflect::Kind::Uint64);
-        }
-        for (tag, name) in [(2, "fence_version"), (3, "accepted_tasks")] {
-            assert!(quiesce.reserved_ranges().any(|range| range.contains(&tag)));
-            assert!(quiesce.reserved_names().any(|reserved| reserved == name));
-        }
+        assert!(event.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(event.reserved_names().any(|reserved| reserved == name));
     }
+    assert_eq!(
+        event.get_field_by_name("final_counters").unwrap().number(),
+        12
+    );
+    let counters = pool
+        .get_message_by_name("novarocks.TaskExecutionCounters")
+        .unwrap();
+    let cpu = counters.get_field_by_name("cpu_time_nanos").unwrap();
+    assert_eq!(cpu.number(), 9);
+    assert_eq!(cpu.kind(), prost_reflect::Kind::Uint64);
+    assert!(cpu.supports_presence());
 }
 
-/// A frozen exchange endpoint carries both addresses. The task identity is the
-/// process fence; the fragment instance id is what an actual exchange frame
-/// carries. A source also freezes the sender ordinal used for receiver
-/// completion. Losing any of these facts makes a frame uncheckable.
+/// All exchange frames and topology members name the original Tasks.
 #[test]
-fn the_task_exchange_topology_freezes_both_addresses() {
+fn exchange_streams_and_topology_share_exact_task_identities() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
 
@@ -1436,17 +1340,26 @@ fn the_task_exchange_topology_freezes_both_addresses() {
             "novarocks.TaskIdentity",
             "{message_name} must be fenced by an exact task identity"
         );
-        assert_eq!(
-            message
-                .get_field_by_name("task_key")
-                .expect("the kernel key")
-                .kind()
-                .as_message()
-                .expect("UniqueId message")
-                .full_name(),
-            "novarocks.common.UniqueId",
-            "{message_name} must carry the kernel key an exchange frame uses"
-        );
+        assert!(message.reserved_ranges().any(|r| r.contains(&2)));
+    }
+    let stream = pool
+        .get_message_by_name("novarocks.ExchangeStreamIdentity")
+        .unwrap();
+    let fields = stream
+        .fields()
+        .map(|f| (f.number(), f.name().to_owned()))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        fields,
+        [
+            (1, "source_task".into()),
+            (4, "sender_ordinal".into()),
+            (5, "destination_task".into()),
+            (8, "destination_node_id".into())
+        ]
+    );
+    for tag in [2, 3, 6, 7] {
+        assert!(stream.reserved_ranges().any(|r| r.contains(&tag)));
     }
 
     let source = pool
@@ -1565,8 +1478,7 @@ fn final_task_info_carries_no_result_credential_or_commit_payload() {
         assert!(matches!(version.kind(), prost_reflect::Kind::Uint64));
     }
     assert!(
-        info.get_field_by_name("operator_statistics_truncated")
-            .is_some(),
+        info.get_field_by_name("operator_stats_truncated").is_some(),
         "truncation is reported explicitly, never silently"
     );
     for field in info.fields() {
@@ -1578,7 +1490,7 @@ fn final_task_info_carries_no_result_credential_or_commit_payload() {
         if let Some(message) = field.kind().as_message() {
             for forbidden in [
                 "novarocks.CredentialLeaseDescriptor",
-                "novarocks.FetchResultResponse",
+                "novarocks.FetchRootResultResponse",
             ] {
                 assert_ne!(
                     message.full_name(),
@@ -1625,32 +1537,6 @@ fn the_root_result_poll_is_addressed_by_task_identity() {
             number
         );
     }
-    // The retired request remains decodable with its original field tags.
-    let retired = pool
-        .get_message_by_name("novarocks.FetchTaskResultRequest")
-        .expect("retired request descriptor");
-    assert_eq!(
-        retired
-            .descriptor_proto()
-            .options
-            .as_ref()
-            .and_then(|options| options.deprecated),
-        Some(true)
-    );
-    for (name, number) in [
-        ("root_task", 1),
-        ("max_wait_millis", 2),
-        ("acknowledged_packet_sequence", 3),
-        ("max_result_bytes", 4),
-    ] {
-        assert_eq!(
-            retired
-                .get_field_by_name(name)
-                .expect("retired field")
-                .number(),
-            number
-        );
-    }
 }
 
 /// A credential rotation announces scopes and carries no material at all.
@@ -1663,8 +1549,8 @@ fn a_credential_domain_announces_scopes_and_carries_no_material() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let domain = pool
-        .get_message_by_name("novarocks.ParticipationCredentialDomain")
-        .expect("ParticipationCredentialDomain descriptor");
+        .get_message_by_name("novarocks.NodeExecutionCredentialDomain")
+        .expect("NodeExecutionCredentialDomain descriptor");
     assert!(
         domain
             .get_field_by_name("descriptors")
@@ -1694,8 +1580,8 @@ fn a_credential_domain_announces_scopes_and_carries_no_material() {
     assert!(domain.get_field_by_name("epoch").is_some());
 
     let receipt = pool
-        .get_message_by_name("novarocks.ParticipationCredentialReceipt")
-        .expect("ParticipationCredentialReceipt descriptor");
+        .get_message_by_name("novarocks.NodeExecutionCredentialReceipt")
+        .expect("NodeExecutionCredentialReceipt descriptor");
     let reported = receipt
         .fields()
         .map(|field| field.name().to_owned())
@@ -1736,6 +1622,14 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
             .reserved_names()
             .any(|name| name == "TASK_OPERATION_OUTCOME_COMPATIBILITY_MISMATCH")
     );
+    for (tag, name) in [
+        (9, "TASK_OPERATION_OUTCOME_LEASE_EXPIRED"),
+        (10, "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY"),
+        (18, "TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE"),
+    ] {
+        assert!(outcome.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(outcome.reserved_names().any(|value| value == name));
+    }
     // Every remaining value is a real category a backend can report.
     for expected in [
         "TASK_OPERATION_OUTCOME_ACCEPTED",
@@ -1743,11 +1637,9 @@ fn the_operation_outcome_enum_reserves_the_client_only_category() {
         "TASK_OPERATION_OUTCOME_OPERATION_TIMED_OUT",
         "TASK_OPERATION_OUTCOME_IDENTITY_MISMATCH",
         "TASK_OPERATION_OUTCOME_DOMAIN_CONFLICT",
-        "TASK_OPERATION_OUTCOME_LEASE_EXPIRED",
-        "TASK_OPERATION_OUTCOME_RELEASE_NOT_READY",
         "TASK_OPERATION_OUTCOME_GONE",
+        "TASK_OPERATION_OUTCOME_NOT_READY",
         "TASK_OPERATION_OUTCOME_RESOURCE_EXHAUSTED",
-        "TASK_OPERATION_OUTCOME_ADMISSION_TICKET_STILL_ACTIVE",
     ] {
         assert!(
             outcome.values().any(|value| value.name() == expected),
@@ -1790,7 +1682,10 @@ fn an_operation_batch_has_no_batch_global_outcome() {
         .fields()
         .map(|field| field.name().to_owned())
         .collect::<Vec<_>>();
-    assert_eq!(request_fields, ["operations", "response_max_bytes"]);
+    assert_eq!(
+        request_fields,
+        ["operations", "response_max_bytes", "creation_header"]
+    );
     let limit = request.get_field_by_name("response_max_bytes").unwrap();
     assert_eq!(limit.number(), 2);
     assert_eq!(limit.kind(), prost_reflect::Kind::Uint64);
@@ -1804,7 +1699,7 @@ fn an_operation_batch_has_no_batch_global_outcome() {
         .collect::<Vec<_>>();
     assert_eq!(
         response_fields,
-        vec!["receipts".to_owned()],
+        vec!["receipts".to_owned(), "header_receipt".to_owned()],
         "a batch response has no shared outcome, revision, or digest"
     );
 
@@ -1825,28 +1720,28 @@ fn an_operation_batch_has_no_batch_global_outcome() {
     );
 }
 
-/// Establish installs the shared facts and the initial lease together, and it
+/// The creation header installs the shared facts together, and it
 /// deliberately does not carry an expected task manifest or a task set digest.
 #[test]
-fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
+fn creation_header_installs_shared_facts_without_a_task_manifest_or_digest() {
     let pool =
         DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
     let establish = pool
-        .get_message_by_name("novarocks.EstablishParticipationRequest")
-        .expect("EstablishParticipationRequest descriptor");
+        .get_message_by_name("novarocks.NodeExecutionCreationHeader")
+        .expect("NodeExecutionCreationHeader descriptor");
     for required in [
-        "participation",
+        "node_execution",
         "statement",
         "background",
         "catalog_assignment",
         "initial_runtime_filter",
         "initial_credential",
-        "initial_lease",
-        "admission_ticket_id",
+        "envelope",
+        "query_options",
     ] {
         assert!(
             establish.get_field_by_name(required).is_some(),
-            "establish must install {required} atomically"
+            "header must install {required} atomically"
         );
     }
     for forbidden in [
@@ -1866,90 +1761,50 @@ fn establish_installs_shared_facts_without_a_task_manifest_or_digest() {
     }
 
     let release = pool
-        .get_message_by_name("novarocks.ReleaseParticipationRequest")
-        .expect("ReleaseParticipationRequest descriptor");
+        .get_message_by_name("novarocks.ReleaseNodeExecutionRequest")
+        .expect("ReleaseNodeExecutionRequest descriptor");
     let release_fields = release
         .fields()
         .map(|field| field.name().to_owned())
         .collect::<Vec<_>>();
     assert_eq!(
         release_fields,
-        vec!["participation".to_owned()],
+        vec!["node_execution".to_owned()],
         "release is the coordinator's closure statement, not a manifest"
     );
 }
 
 #[test]
-fn admission_ticket_contract_is_exact_and_append_only() {
-    let pool =
-        DescriptorPool::decode(FILE_DESCRIPTOR_SET).expect("protocol descriptor set must decode");
-
-    let ticket_id = pool
-        .get_message_by_name("novarocks.AdmissionTicketId")
-        .expect("admission ticket identity descriptor");
-    assert_eq!(ticket_id.fields().count(), 1);
-    let nonce = ticket_id.get_field_by_name("value").expect("nonce bytes");
-    assert_eq!(nonce.number(), 1);
-    assert!(matches!(nonce.kind(), prost_reflect::Kind::Bytes));
-
-    let request = pool
-        .get_message_by_name("novarocks.AcquireParticipationAdmissionTicketRequest")
-        .expect("admission ticket request descriptor");
-    assert_eq!(request.fields().count(), 3);
+fn retired_operation_fields_stay_reserved_and_receipts_remain_correlated() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    for (message, tag, name) in [
+        ("NodeExecutionCreationHeader", 5, "initial_lease"),
+        ("NodeExecutionCreationHeader", 8, "admission_ticket_id"),
+        ("UpdateNodeExecutionRequest", 1, "establish"),
+        ("UpdateNodeExecutionRequest", 3, "renew_lease"),
+        ("TaskOperation", 8, "acquire_participation_admission_ticket"),
+        ("TaskOperation", 9, "quiesce_participation"),
+        ("TaskControlOperation", 2, "renew_lease"),
+        ("TaskControlOperation", 6, "quiesce_participation"),
+        ("TaskOperationVerdict", 10, "participation_admission_ticket"),
+        ("TaskOperationVerdict", 11, "quiesce_participation"),
+    ] {
+        let message = pool
+            .get_message_by_name(&format!("novarocks.{message}"))
+            .unwrap();
+        assert!(message.reserved_ranges().any(|range| range.contains(&tag)));
+        assert!(message.reserved_names().any(|reserved| reserved == name));
+    }
+    let advance = pool
+        .get_message_by_name("novarocks.UpdateNodeExecutionRequest")
+        .unwrap();
+    assert_eq!(advance.fields().count(), 1);
     assert_eq!(
-        request
-            .get_field_by_name("participation")
-            .expect("query context")
-            .number(),
-        1
-    );
-    assert_eq!(
-        request
-            .get_field_by_name("valid_for_millis")
-            .expect("validity")
+        advance
+            .get_field_by_name("advance_domain")
+            .unwrap()
             .number(),
         2
-    );
-    let admission_epoch = request
-        .get_field_by_name("admission_epoch_capability")
-        .expect("admission epoch capability");
-    assert_eq!(admission_epoch.number(), 4);
-    assert!(matches!(
-        admission_epoch.kind(),
-        prost_reflect::Kind::Message(_)
-    ));
-
-    let ack = pool
-        .get_message_by_name("novarocks.ParticipationAdmissionTicketAck")
-        .expect("admission ticket acknowledgement descriptor");
-    for (name, number) in [
-        ("ticket_id", 1),
-        ("participation", 2),
-        ("valid_for_millis", 3),
-    ] {
-        assert_eq!(ack.get_field_by_name(name).expect(name).number(), number);
-    }
-
-    let establish = pool
-        .get_message_by_name("novarocks.EstablishParticipationRequest")
-        .expect("establish descriptor");
-    assert_eq!(
-        establish
-            .get_field_by_name("admission_ticket_id")
-            .expect("establish admission ticket")
-            .number(),
-        8
-    );
-
-    let operation = pool
-        .get_message_by_name("novarocks.TaskOperation")
-        .expect("task operation descriptor");
-    assert_eq!(
-        operation
-            .get_field_by_name("acquire_participation_admission_ticket")
-            .expect("admission ticket operation")
-            .number(),
-        8
     );
     let receipt = pool
         .get_message_by_name("novarocks.TaskOperationReceipt")
@@ -1973,33 +1828,6 @@ fn admission_ticket_contract_is_exact_and_append_only() {
             "result"
         );
     }
-    let verdict = pool
-        .get_message_by_name("novarocks.TaskOperationVerdict")
-        .expect("task operation verdict descriptor");
-    assert_eq!(
-        verdict
-            .get_field_by_name("participation_admission_ticket")
-            .expect("admission ticket receipt")
-            .number(),
-        10
-    );
-}
-
-#[test]
-fn root_result_revocation_has_a_distinct_control_wait_status() {
-    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
-    let status = pool
-        .get_enum_by_name("novarocks.FetchResultResponse.Status")
-        .unwrap();
-    assert_eq!(
-        status
-            .get_value_by_name("AWAIT_TERMINAL_CONTROL")
-            .unwrap()
-            .number(),
-        5
-    );
-    assert_eq!(status.get_value_by_name("NOT_READY").unwrap().number(), 2);
-    assert_eq!(status.get_value_by_name("ERROR").unwrap().number(), 4);
 }
 
 #[test]
@@ -2074,4 +1902,72 @@ fn membership_and_create_outcomes_reserve_retired_names_and_numbers() {
             .reserved_names()
             .any(|name| name == "TASK_OPERATION_OUTCOME_PREPARATION_BUSY")
     );
+}
+
+#[test]
+fn split_progress_is_per_node_and_independent_of_the_delivery_receipt() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let status = pool.get_message_by_name("novarocks.TaskStatus").unwrap();
+    let progress = status.get_field_by_name("split_progress").unwrap();
+    assert!(progress.is_list());
+    let node = pool.get_message_by_name("novarocks.SplitProgress").unwrap();
+    for name in ["received_through", "dequeued_through"] {
+        assert!(node.get_field_by_name(name).unwrap().supports_presence());
+    }
+    let resources = pool
+        .get_message_by_name("novarocks.TaskResourceFacts")
+        .unwrap();
+    assert!(resources.reserved_ranges().any(|range| range.contains(&1)));
+    assert!(
+        resources
+            .reserved_names()
+            .any(|name| name == "queued_splits")
+    );
+    let ack = pool
+        .get_message_by_name("novarocks.TaskSplitPlanNodeReceipt")
+        .unwrap();
+    assert!(ack.reserved_ranges().any(|r| r.contains(&4)));
+    assert_eq!(
+        ack.fields()
+            .map(|f| f.name().to_owned())
+            .collect::<Vec<_>>(),
+        [
+            "plan_node_id",
+            "accepted_through_sequence",
+            "no_more_splits",
+            "no_demand"
+        ]
+    );
+}
+
+#[test]
+fn shared_runtime_filter_diagnostics_do_not_travel_on_release_or_subscription() {
+    let pool = DescriptorPool::decode(FILE_DESCRIPTOR_SET).unwrap();
+    let service = pool.get_service_by_name("novarocks.WorkerService").unwrap();
+    let read = service
+        .methods()
+        .find(|method| method.name() == "GetFinalNodeExecutionInfo")
+        .unwrap();
+    assert!(!read.is_client_streaming());
+    assert!(!read.is_server_streaming());
+    assert_eq!(
+        read.input().full_name(),
+        "novarocks.GetFinalNodeExecutionInfoRequest"
+    );
+    assert_eq!(
+        read.output().full_name(),
+        "novarocks.GetFinalNodeExecutionInfoResponse"
+    );
+    for name in ["NodeExecutionAck", "TaskStatusStreamEvent"] {
+        let message = pool
+            .get_message_by_name(&format!("novarocks.{name}"))
+            .unwrap();
+        assert!(
+            message.fields().all(|field| field
+                .kind()
+                .as_message()
+                .is_none_or(|value| value.full_name()
+                    != "novarocks.QueryTerminalProfileContributionTelemetry"))
+        );
+    }
 }

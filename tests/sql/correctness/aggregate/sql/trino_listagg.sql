@@ -78,3 +78,17 @@ FROM (VALUES (1,''), (2,rpad('é',524288,'é'))) t(ord,v);
 -- query 14
 SELECT LISTAGG(v) WITHIN GROUP (ORDER BY v) FILTER (WHERE false) AS value
 FROM (VALUES 'a') t(v);
+
+-- query 15
+SELECT listagg(tag,'') WITHIN GROUP (ORDER BY k ASC NULLS FIRST) AS v1,
+       listagg(tag,'') WITHIN GROUP (ORDER BY k ASC NULLS LAST) AS v2,
+       listagg(tag,'') WITHIN GROUP (ORDER BY k DESC NULLS FIRST) AS v3,
+       listagg(tag,'') WITHIN GROUP (ORDER BY k DESC NULLS LAST) AS v4
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k);
+
+-- query 16
+SELECT listagg(tag,'') WITHIN GROUP (ORDER BY k ASC NULLS FIRST) OVER () AS v1,
+       listagg(tag,'') WITHIN GROUP (ORDER BY k ASC NULLS LAST) OVER () AS v2,
+       listagg(tag,'') WITHIN GROUP (ORDER BY k DESC NULLS FIRST) OVER () AS v3,
+       listagg(tag,'') WITHIN GROUP (ORDER BY k DESC NULLS LAST) OVER () AS v4
+FROM (VALUES ('n',CAST(NULL AS DOUBLE)),('a',nan()),('p',1e0),('m',-1e0)) t(tag,k);

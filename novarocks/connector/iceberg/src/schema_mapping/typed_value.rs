@@ -22,18 +22,37 @@ use crate::iceberg::spec::{PrimitiveType, Type};
 use crate::typed_read::runtime::IcebergReadProjection;
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, PureProviderCompileError};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, PureConnectorCompileError};
 use novarocks_scalar_types::{
     FunctionValueType, ValueField, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
 };
 use std::sync::Arc;
 
-pub(crate) type Failure = PureProviderCompileError<ConnectorError>;
+pub(crate) type Failure = PureConnectorCompileError<ConnectorError>;
+#[derive(Clone, Copy)]
+pub(crate) enum StoragePurpose {
+    Catalog,
+    Discovery,
+}
+
 #[derive(Clone, Copy)]
 enum DeclarationPurpose {
     Read(IcebergReadProjection),
-    Storage,
+    Storage(StoragePurpose),
     CanonicalWriteInput,
+}
+
+impl DeclarationPurpose {
+    fn invalid_source(self, message: impl Into<String>) -> Failure {
+        let error = ConnectorError::new(ConnectorErrorKind::InvalidRequest, message);
+        match self {
+            Self::Storage(StoragePurpose::Discovery) => {
+                crate::table_definition::column_definition_error(error)
+            }
+            _ => error,
+        }
+        .into()
+    }
 }
 
 pub(crate) struct DeclaredValue {
@@ -55,7 +74,6 @@ pub(crate) fn plain_fixed_width(
 
 pub(crate) fn contains_sql_read_projection(
     fields: &[Arc<crate::iceberg::spec::NestedField>],
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     projection: IcebergReadProjection,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<bool, Failure> {
@@ -63,29 +81,25 @@ pub(crate) fn contains_sql_read_projection(
         creation.work(1)?;
         let contains = match field.field_type.as_ref() {
             Type::Primitive(primitive) => {
-                (matches!(primitive, PrimitiveType::String | PrimitiveType::Binary)
+                matches!(primitive, PrimitiveType::String | PrimitiveType::Binary)
                     || (matches!(primitive, PrimitiveType::Fixed(_))
-                        && projection.projects_fixed_as_binary()))
-                    && !nominals.contains_key(&field.id)
+                        && projection.projects_fixed_as_binary())
             }
             Type::Struct(fields) => {
-                contains_sql_read_projection(fields.fields(), nominals, projection, creation)?
+                contains_sql_read_projection(fields.fields(), projection, creation)?
             }
             Type::List(list) => contains_sql_read_projection(
                 std::slice::from_ref(&list.element_field),
-                nominals,
                 projection,
                 creation,
             )?,
             Type::Map(map) => {
                 contains_sql_read_projection(
                     std::slice::from_ref(&map.key_field),
-                    nominals,
                     projection,
                     creation,
                 )? || contains_sql_read_projection(
                     std::slice::from_ref(&map.value_field),
-                    nominals,
                     projection,
                     creation,
                 )?
@@ -116,17 +130,14 @@ fn resource() -> Failure {
 pub(crate) fn from_declaration(
     declaration: &Type,
     nullable: bool,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         declaration,
         nullable,
-        nominal,
         integer,
-        &Default::default(),
-        DeclarationPurpose::Storage,
+        DeclarationPurpose::Storage(StoragePurpose::Catalog),
         creation,
     )
 }
@@ -136,12 +147,10 @@ pub(crate) fn from_system_read_declaration(
     nullable: bool,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         declaration,
         nullable,
         None,
-        None,
-        &Default::default(),
         DeclarationPurpose::Read(IcebergReadProjection::Sql),
         creation,
     )
@@ -150,17 +159,14 @@ pub(crate) fn from_system_read_declaration(
 pub(crate) fn from_field(
     field: &crate::iceberg::spec::NestedField,
     nullable: bool,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     projection: IcebergReadProjection,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         &field.field_type,
         nullable,
-        nominals.get(&field.id).map(|domain| domain.logical_type()),
         integer,
-        nominals,
         DeclarationPurpose::Read(projection),
         creation,
     )
@@ -168,17 +174,15 @@ pub(crate) fn from_field(
 
 pub(crate) fn from_storage_field(
     field: &crate::iceberg::spec::NestedField,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
+    purpose: StoragePurpose,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         &field.field_type,
         !field.required,
-        nominals.get(&field.id).map(|domain| domain.logical_type()),
         integer,
-        nominals,
-        DeclarationPurpose::Storage,
+        DeclarationPurpose::Storage(purpose),
         creation,
     )
 }
@@ -189,40 +193,27 @@ pub(crate) fn from_storage_field(
 pub(crate) fn from_write_field(
     field: &crate::iceberg::spec::NestedField,
     nullable: bool,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    from_declaration_with_nominals(
+    declare_value(
         &field.field_type,
         nullable,
-        nominals.get(&field.id).map(|domain| domain.logical_type()),
         integer,
-        nominals,
         DeclarationPurpose::CanonicalWriteInput,
         creation,
     )
 }
 
-fn from_declaration_with_nominals(
+fn declare_value(
     declaration: &Type,
     nullable: bool,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     purpose: DeclarationPurpose,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<DeclaredValue, Failure> {
-    let (source_layout, layout, semantic) = author(
-        declaration,
-        nullable,
-        nominal,
-        integer,
-        nominals,
-        purpose,
-        1,
-        creation,
-    )?;
+    let (source_layout, layout, semantic) =
+        author(declaration, nullable, integer, purpose, 1, creation)?;
     creation.request(ValueLayout::storage_allocation_layout().map_err(|_| resource())?)?;
     let storage = creation.storage();
     let layout = ValueLayout::try_from_normalized_arrow_observed(layout, storage, |units| {
@@ -230,37 +221,39 @@ fn from_declaration_with_nominals(
     })
     .map_err(LayoutFailure::into_failure)?;
     creation.work(1)?;
-    let binding = FunctionValueType::try_from_value(semantic, layout).map_err(|_| {
-        invalid("Iceberg complete declaration differs from its exact execution layout")
-    })?;
+    let binding = bind_layout(semantic, layout)?;
     Ok(DeclaredValue {
         source_layout,
         binding,
     })
 }
 
+fn bind_layout(semantic: ValueTypeRef, layout: ValueLayout) -> Result<FunctionValueType, Failure> {
+    // Both values are already authored by this engine. A disagreement
+    // between them is an internal failure, independent of the source.
+    FunctionValueType::try_from_value(semantic, layout).map_err(|_| {
+        invalid("Iceberg complete declaration differs from its exact execution layout")
+    })
+}
+
 fn author(
     declaration: &Type,
     nullable: bool,
-    nominal: Option<ValueLogicalType>,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
-    nominals: &super::nominal_declaration::NominalSourceDeclarations,
     purpose: DeclarationPurpose,
     depth: usize,
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<(DataType, DataType, ValueTypeRef), Failure> {
     creation.work(1)?;
     if depth > novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::InvalidRequest,
-            novarocks_scalar_types::ValueTypeError::TooDeep.to_string(),
-        )
-        .into());
+        return Err(
+            purpose.invalid_source(novarocks_scalar_types::ValueTypeError::TooDeep.to_string())
+        );
     }
     let storage = creation.storage();
     let (source, layout, kind) = match declaration {
         Type::Primitive(primitive) if crate::temporal::declaration(primitive).is_some() => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid(
                     "Iceberg temporal field carries an unrelated domain",
                 ));
@@ -275,11 +268,11 @@ fn author(
         Type::Primitive(_) | Type::Variant(_) => {
             let (source, domain) = match declaration {
                 Type::Primitive(primitive) => (
-                    primitive_layout(primitive, integer)?,
-                    nominal.unwrap_or(match primitive {
+                    primitive_layout_for(primitive, integer, purpose)?,
+                    match primitive {
                         PrimitiveType::Uuid => ValueLogicalType::Uuid,
                         _ => ValueLogicalType::Physical,
-                    }),
+                    },
                 ),
                 Type::Variant(_) => {
                     if integer.is_some() {
@@ -289,10 +282,7 @@ fn author(
                     }
                     // This is the existing SQL declaration carrier, not an SDK
                     // physical Variant/shredding conversion or writer capability.
-                    (
-                        DataType::LargeBinary,
-                        nominal.unwrap_or(ValueLogicalType::Variant),
-                    )
+                    (DataType::LargeBinary, ValueLogicalType::Variant)
                 }
                 _ => unreachable!("scalar declaration arm"),
             };
@@ -305,7 +295,7 @@ fn author(
             };
             let projects_fixed_as_binary = match purpose {
                 DeclarationPurpose::Read(projection) => projection.projects_fixed_as_binary(),
-                DeclarationPurpose::Storage => false,
+                DeclarationPurpose::Storage(_) => false,
                 DeclarationPurpose::CanonicalWriteInput => true,
             };
             let data_type = if raw_fixed && projects_fixed_as_binary {
@@ -331,7 +321,7 @@ fn author(
             (source, layout, kind)
         }
         Type::Struct(fields) => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid("Iceberg scalar declaration targets a struct"));
             }
             let mut source = creation.reserve::<Arc<Field>>(fields.fields().len())?;
@@ -341,9 +331,7 @@ fn author(
                 let (source_type, layout_type, child) = author(
                     &field.field_type,
                     !field.required,
-                    nominals.get(&field.id).map(|domain| domain.logical_type()),
                     None,
-                    nominals,
                     purpose,
                     depth + 1,
                     creation,
@@ -369,16 +357,14 @@ fn author(
             )
         }
         Type::List(list) => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid("Iceberg scalar declaration targets a list"));
             }
             let item = &list.element_field;
             let (source_type, layout_type, child) = author(
                 &item.field_type,
                 !item.required,
-                nominals.get(&item.id).map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 purpose,
                 depth + 1,
                 creation,
@@ -396,7 +382,7 @@ fn author(
             )
         }
         Type::Map(map) => {
-            if nominal.is_some() || integer.is_some() {
+            if integer.is_some() {
                 return Err(invalid("Iceberg scalar declaration targets a map"));
             }
             let mut sources = creation.reserve::<Arc<Field>>(2)?;
@@ -404,11 +390,7 @@ fn author(
             let (key_source, key_layout, key) = author(
                 &map.key_field.field_type,
                 !map.key_field.required,
-                nominals
-                    .get(&map.key_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 purpose,
                 depth + 1,
                 creation,
@@ -416,11 +398,7 @@ fn author(
             let (value_source, value_layout, value) = author(
                 &map.value_field.field_type,
                 !map.value_field.required,
-                nominals
-                    .get(&map.value_field.id)
-                    .map(|domain| domain.logical_type()),
                 None,
-                nominals,
                 purpose,
                 depth + 1,
                 creation,
@@ -457,14 +435,39 @@ fn author(
     };
     creation.request(ValueTypeRef::storage_allocation_layout().map_err(|_| resource())?)?;
     creation.work(1)?;
-    let semantic = ValueTypeRef::try_new(kind, nullable, storage)
-        .map_err(|_| invalid("Iceberg source has an invalid complete semantic declaration"))?;
+    let semantic = ValueTypeRef::try_new(kind, nullable, storage).map_err(|error| {
+        const MESSAGE: &str = "Iceberg source has an invalid complete semantic declaration";
+        // Decimal parameters and key nullability come from the table. Other
+        // construction failures (including work overflow) stay with the engine.
+        if matches!(
+            error,
+            novarocks_scalar_types::ExecutionValueTypeError::Invalid(_)
+        ) && (matches!(declaration, Type::Primitive(PrimitiveType::Decimal { .. }))
+            || matches!(declaration, Type::Map(map) if !map.key_field.required))
+        {
+            purpose.invalid_source(MESSAGE)
+        } else {
+            invalid(MESSAGE)
+        }
+    })?;
     Ok((source, layout, semantic))
 }
 
 pub(crate) fn primitive_layout(
     primitive: &PrimitiveType,
     integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
+) -> Result<DataType, Failure> {
+    primitive_layout_for(
+        primitive,
+        integer,
+        DeclarationPurpose::Storage(StoragePurpose::Catalog),
+    )
+}
+
+fn primitive_layout_for(
+    primitive: &PrimitiveType,
+    integer: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
+    purpose: DeclarationPurpose,
 ) -> Result<DataType, Failure> {
     if let Some(integer) = integer {
         if primitive != &PrimitiveType::Int {
@@ -481,10 +484,11 @@ pub(crate) fn primitive_layout(
         PrimitiveType::Float => DataType::Float32,
         PrimitiveType::Double => DataType::Float64,
         PrimitiveType::Decimal { precision, scale } => DataType::Decimal128(
-            u8::try_from(*precision)
-                .map_err(|_| invalid("Iceberg decimal precision exceeds its carrier"))?,
+            u8::try_from(*precision).map_err(|_| {
+                purpose.invalid_source("Iceberg decimal precision exceeds its carrier")
+            })?,
             i8::try_from(*scale)
-                .map_err(|_| invalid("Iceberg decimal scale exceeds its carrier"))?,
+                .map_err(|_| purpose.invalid_source("Iceberg decimal scale exceeds its carrier"))?,
         ),
         PrimitiveType::Date => DataType::Date32,
         PrimitiveType::Time => DataType::Time64(TimeUnit::Microsecond),
@@ -496,10 +500,11 @@ pub(crate) fn primitive_layout(
         }
         PrimitiveType::String => DataType::Utf8,
         PrimitiveType::Uuid => DataType::FixedSizeBinary(16),
-        PrimitiveType::Fixed(width) => DataType::FixedSizeBinary(
-            i32::try_from(*width)
-                .map_err(|_| invalid("Iceberg fixed width exceeds its exact carrier"))?,
-        ),
+        PrimitiveType::Fixed(width) => {
+            DataType::FixedSizeBinary(i32::try_from(*width).map_err(|_| {
+                purpose.invalid_source("Iceberg fixed width exceeds its exact carrier")
+            })?)
+        }
         PrimitiveType::Binary => DataType::Binary,
     })
 }
@@ -521,3 +526,6 @@ impl LayoutFailure {
         }
     }
 }
+
+#[cfg(test)]
+mod tests;

@@ -17,7 +17,7 @@
 
 //! Lower one admitted stream receiver into the existing ExchangeSource owner.
 //! The receiver's layout ordinal `i` is the cut's import `i`; the address is
-//! taken from the exact inbound cut, never from a legacy node ID.
+//! taken from the exact inbound cut.
 
 use crate::{assert_rows::reserve_vec, lowering::FragmentCompileError};
 use novarocks_local_program::SlotId;
@@ -269,7 +269,7 @@ fn lower_core_with_creation<H>(
                     .ok_or(FragmentCompileError::Invalid("missing route writer root"))?;
                 let NodeKind::TableWriter { target } = &root.kind else {
                     return Err(FragmentCompileError::Invalid(
-                        "provider route receiver has no writer",
+                        "connector route receiver has no writer",
                     )
                     .into());
                 };
@@ -278,11 +278,11 @@ fn lower_core_with_creation<H>(
                         .target_fields
                         .get(ordinal)
                         .ok_or(FragmentCompileError::Invalid(
-                            "provider route field is absent",
+                            "connector route field is absent",
                         ))?;
                 if field.input != *value {
                     return Err(FragmentCompileError::Invalid(
-                        "provider route field occurrence differs",
+                        "connector route field occurrence differs",
                     )
                     .into());
                 }

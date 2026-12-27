@@ -38,9 +38,10 @@ pub(crate) use canonical_json::{
 pub use facts::*;
 pub use metrics::*;
 pub use partition_codec::*;
+pub(crate) use set_view::window::project_window_deletes;
 pub use set_view::*;
 
-/// Stable categories that the provider boundary maps to its own error contract.
+/// Stable categories that the connector boundary maps to its own error contract.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DeleteSemanticsErrorKind {
     MissingSequence,

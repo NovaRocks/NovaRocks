@@ -15,9 +15,14 @@
 // specific language governing permissions and limitations
 // under the License.
 
+mod ast;
 mod corpus;
 mod coverage;
+mod fixtures;
+mod json_path;
 mod lexer;
+mod recursion;
+mod script;
 
 mod build;
 mod order_by;

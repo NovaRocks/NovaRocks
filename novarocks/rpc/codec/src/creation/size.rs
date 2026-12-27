@@ -18,11 +18,10 @@
 //! Allocation-free sizes of the original creation grammar. These helpers
 //! create no DTO, buffer, request, resource allowance or authority.
 use super::*;
-use novarocks_cluster_types::UniqueId;
+use novarocks_execution_types::NodeExecutionRef;
 use novarocks_execution_types::task_execution::identity::TaskIdentity;
-use novarocks_execution_types::{
-    CatalogHandle, DataStreamPartitionType, ExchangeDeliveryRequirement,
-};
+use novarocks_execution_types::{DataStreamPartitionType, ExchangeDeliveryRequirement};
+use prost::Message;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CreationSizeOverflow;
@@ -55,9 +54,6 @@ pub fn packed(tag: u32, value_bytes: usize) -> Result<usize, CreationSizeOverflo
         message(tag, value_bytes)
     }
 }
-pub fn unique(value: UniqueId) -> usize {
-    int(1, value.high()) + int(2, value.low())
-}
 pub fn task(value: TaskIdentity) -> Result<usize, CreationSizeOverflow> {
     // QueryExecutionId's original codec creates only inline scalar messages.
     let query = crate::lifecycle::identity::encode_query_execution_id(value.query_execution_id())
@@ -68,7 +64,7 @@ pub fn task(value: TaskIdentity) -> Result<usize, CreationSizeOverflow> {
         add(uint(3, value.task_id().get() as u64), message(4, process)?)?,
     )
 }
-pub fn participation(value: ParticipationRef) -> Result<usize, CreationSizeOverflow> {
+pub fn node_execution(value: NodeExecutionRef) -> Result<usize, CreationSizeOverflow> {
     let query = crate::lifecycle::identity::encode_query_execution_id(value.query_execution_id())
         .encoded_len();
     let process = message(1, 16)?;
@@ -79,7 +75,6 @@ pub fn participation(value: ParticipationRef) -> Result<usize, CreationSizeOverf
 }
 pub fn destination(
     task_id: TaskIdentity,
-    key: UniqueId,
     host: &str,
     port: u16,
     node: i32,
@@ -93,19 +88,12 @@ pub fn destination(
         uint(2, port as u64),
     )?;
     add(
-        add(message(1, task(task_id)?)?, message(2, unique(key))?)?,
+        message(1, task(task_id)?)?,
         add(message(3, endpoint)?, int(4, node as i64))?,
     )
 }
-pub fn source(
-    task_id: TaskIdentity,
-    key: UniqueId,
-    ordinal: u32,
-) -> Result<usize, CreationSizeOverflow> {
-    add(
-        add(message(1, task(task_id)?)?, message(2, unique(key))?)?,
-        uint(3, ordinal as u64),
-    )
+pub fn source(task_id: TaskIdentity, ordinal: u32) -> Result<usize, CreationSizeOverflow> {
+    add(message(1, task(task_id)?)?, uint(3, ordinal as u64))
 }
 pub fn edge_header(
     edge: u32,
@@ -136,46 +124,14 @@ pub fn inbound_header(node: i32, delivery: ExchangeDeliveryRequirement) -> usize
             },
         )
 }
-pub fn catalog_handles(handles: &[CatalogHandle]) -> Result<usize, CreationSizeOverflow> {
-    handles.iter().try_fold(0, |size, handle| {
-        let handle = add(
-            message(1, handle.catalog_name().as_str().len())?,
-            message(2, handle.version().as_bytes().len())?,
-        )?;
-        add(size, message(1, handle)?)
-    })
-}
-
 pub fn descriptor(
     identity: TaskIdentity,
-    key: UniqueId,
     dop: usize,
-    split_bytes: usize,
     topology: usize,
-    catalogs: Option<&[CatalogHandle]>,
 ) -> Result<usize, CreationSizeOverflow> {
-    let mut size = add(
-        add(message(1, task(identity)?)?, message(2, unique(key))?)?,
-        add(
-            add(uint(3, dop as u64), packed(4, split_bytes)?)?,
-            message(5, topology)?,
-        )?,
-    )?;
-    if let Some(catalogs) = catalogs {
-        size = add(size, message(7, catalog_handles(catalogs)?)?)?;
-    }
-    Ok(size)
-}
-pub fn metadata(
-    participation_ref: ParticipationRef,
-    descriptor: usize,
-    assignment: usize,
-) -> Result<usize, CreationSizeOverflow> {
+    let coordinator = message(1, 16)?;
     add(
-        add(
-            message(1, participation(participation_ref)?)?,
-            message(2, descriptor)?,
-        )?,
-        message(5, assignment)?,
+        add(message(1, task(identity)?)?, uint(3, dop as u64))?,
+        add(message(5, topology)?, message(8, coordinator)?)?,
     )
 }

@@ -18,9 +18,9 @@
 //! Transport-neutral connector write runtime values.
 //!
 //! The public values here reveal only an exact binding and neutral facts. Their
-//! provider payloads are private to this crate: a role host, the SQL planner,
+//! connector payloads are private to this crate: a role host, the SQL planner,
 //! and the execution engine can move them, count them, and hand them back to
-//! their owning provider, but they cannot read or construct them. A provider
+//! their owning connector, but they cannot read or construct them. A connector
 //! supplies concrete associated types to the generic adapter in the sibling
 //! module.
 //!
@@ -33,9 +33,9 @@
 //! * [`ConnectorWriterHandle`] is an immutable logical write recipe. It *is*
 //!   `Clone`, because one logical target is copied to every physical writer
 //!   placement that serves it.
-//! * [`ConnectorCommitFragment`] describes one provider artifact produced by
+//! * [`ConnectorCommitFragment`] describes one connector artifact produced by
 //!   one finished writer. It travels backend to coordinator as canonical bytes and
-//!   becomes a provider value again only inside the coordinator control binding.
+//!   becomes a connector value again only inside the coordinator control binding.
 
 use std::any::Any;
 use std::fmt::{Debug, Formatter};
@@ -44,7 +44,7 @@ use std::sync::Arc;
 use novarocks_connector_types::ConnectorWriteBinding;
 
 // Both fields occupy the same Arc pointee. Field order destroys the actual
-// Provider value before returning its original caller-owned retention.
+// Connector value before returning its original caller-owned retention.
 struct WritePayloadOwner<T> {
     value: T,
     retention: Option<crate::connector::ConnectorPayloadRetentionGuard>,
@@ -98,9 +98,9 @@ impl OpaqueWritePayload {
         let owner = self
             .0
             .downcast::<WritePayloadOwner<T>>()
-            .unwrap_or_else(|_| unreachable!("checked provider write payload type"));
+            .unwrap_or_else(|_| unreachable!("checked connector write payload type"));
         let owner = Arc::try_unwrap(owner)
-            .unwrap_or_else(|_| unreachable!("checked unique provider write payload"));
+            .unwrap_or_else(|_| unreachable!("checked unique connector write payload"));
         (
             owner.value,
             owner
@@ -110,10 +110,10 @@ impl OpaqueWritePayload {
     }
 }
 
-/// A coordinator-only provider write transaction or session.
+/// A coordinator-only connector write transaction or session.
 ///
 /// It is deliberately not `Clone` and has no accessor for its payload. The
-/// only ways to use it are the terminal calls on the provider's own control
+/// only ways to use it are the terminal calls on the connector's own control
 /// binding, which borrow it.
 ///
 /// ```compile_fail
@@ -210,11 +210,11 @@ impl Debug for ConnectorWriterHandle {
     }
 }
 
-/// One provider artifact produced by one finished writer.
+/// One connector artifact produced by one finished writer.
 ///
 /// A commit fragment is a single written data or delete artifact description,
 /// not a per-writer report document. A writer emits zero or more of them, each
-/// independently encodable, so the transport never has to split one provider
+/// independently encodable, so the transport never has to split one connector
 /// document across frames.
 ///
 /// ```compile_fail

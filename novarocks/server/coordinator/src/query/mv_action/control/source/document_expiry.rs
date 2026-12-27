@@ -30,12 +30,10 @@ use novarocks_connector_api::connector::{
     ConnectorDocumentManagementOperation, ConnectorOperationControl,
     KeyedDocumentObservationRequest, KeyedExpiry, KeyedMutation, KeyedMutationIntent,
 };
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use novarocks_connector_types::{ConnectorCurrentView, ConnectorViewIdentity};
 use novarocks_failure_types::BoundedDetail;
-use novarocks_mv::persistence::{
-    documents::MvDocumentError, keyed_documents::resolve_current_view_documents_with_history,
-};
+use novarocks_mv::persistence::keyed_documents::resolve_current_view_documents_with_history;
 use novarocks_sql::planning::mv::SqlMvTarget;
 
 impl ControlSource {
@@ -45,30 +43,31 @@ impl ControlSource {
         target: &SqlMvTarget,
         keep_last: usize,
         token: &str,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         let catalog_name = target
             .catalog
             .as_deref()
             .ok_or_else(|| invalid("MV document expiry requires a catalog"))?;
-        // Claim the exact authored target before performing any Provider work.
+        // Claim the exact authored target before performing any Connector work.
         let mut claim = body
             .input
             .ports
-            .readiness()
-            .test_controls()
+            .rewrite()
+            .controls
+            .as_deref()
             .ok_or_else(|| invalid("MV document expiry requires an active finite test grant"))?
             .claim_document_expiry(catalog_name, &target.database, &target.name, token)
             .map_err(invalid)?;
-        let instance = ConnectorInstanceId::parse(catalog_name)
-            .map_err(|e| shared(SharedFailureCause::new(e)))?;
+        let selected_catalog_name =
+            CatalogName::parse(catalog_name).map_err(|e| shared(SharedFailureCause::new(e)))?;
         let identity = ConnectorViewIdentity {
-            instance_id: instance.clone(),
+            catalog_name: selected_catalog_name.clone(),
             namespace: Arc::from(target.database.as_str()),
             view: Arc::from(target.name.as_str()),
         };
         let planning = ConnectorControlResolver::acquire_current(
             body.input.ports.connector_control(),
-            &instance,
+            &selected_catalog_name,
         )
         .map_err(connector)?;
         let catalog = planning
@@ -76,7 +75,7 @@ impl ControlSource {
             .catalog_handle()
             .map_err(connector)?
             .clone();
-        let metadata_cpu = CurrentProjectionMetadataCpu::business(
+        let metadata_cpu = CurrentBindingMetadataCpu::business(
             self.cpu.clone(),
             self.root.clone(),
             self.window.clone(),
@@ -123,7 +122,7 @@ impl ControlSource {
             .map_err(connector)?;
         self.check_business_refusal()?;
         claim.ensure_active(&context).map_err(invalid)?;
-        // Confirm the exact public version and capture history before the provider call.
+        // Confirm the exact public version and capture history before the connector call.
         let context = context.after_external_effect();
         if observe(&planning, &identity, context.clone()).await? != public {
             return Err(invalid(
@@ -224,26 +223,22 @@ async fn observe(
     planning: &ConnectorControlPlanningPin,
     identity: &ConnectorViewIdentity,
     context: ConnectorRequestContext,
-) -> Result<ConnectorCurrentView, MvProviderFailure> {
+) -> Result<ConnectorCurrentView, MvConnectorFailure> {
     observe_public_view(planning, identity.clone(), context, None)
         .await
         .map_err(connector)?
         .ok_or_else(|| invalid("MV document expiry public view does not exist"))
 }
 
-fn document_failure(error: MvDocumentError) -> MvProviderFailure {
-    projection_failure(error.into())
-}
-
 pub(super) fn uncommitted(
     failure: ConnectorMutationFailure,
     cleanup: &ExternalMutationFinalization,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     let detail = crate::connector::mutation::known_uncommitted_message(&failure, cleanup);
     let detail = format!("MV document expiry did not commit: {detail}");
     let cause =
         SharedFailureCause::from_bounded_detail(failure, BoundedDetail::truncating(&detail));
-    MvProviderFailure::new(MvProviderFailureKind::KnownUncommitted, detail)
+    MvConnectorFailure::new(MvConnectorFailureKind::KnownUncommitted, detail)
         .with_original_failure(cause)
 }
 

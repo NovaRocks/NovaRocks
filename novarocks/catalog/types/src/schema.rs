@@ -23,11 +23,8 @@ pub struct ColumnDef {
     pub data_type: arrow_schema::DataType,
     pub nullable: bool,
     pub write_default: Option<ColumnDefault>,
-    /// Logical (StarRocks) type when the Arrow `data_type` collapses several
-    /// distinct logical kinds onto the same storage representation. Today the
-    /// consumers are logical types such as JSON, BITMAP, and HLL when they
-    /// materialise as generic Arrow storage. The analyzer uses this side table
-    /// to preserve StarRocks semantics that are not encoded in Arrow alone.
+    /// Explicit declaration for logical domains sharing an Arrow carrier,
+    /// such as JSON and Variant.
     /// `None` means "the Arrow type is the authoritative type".
     pub logical_type: Option<SqlType>,
 }
@@ -162,9 +159,15 @@ pub enum SqlType {
     String,
     BoundedCharacter(novarocks_scalar_types::CharacterType),
     Json,
+    JsonPath,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
+    Color,
     Binary,
-    Bitmap,
-    Hll,
     /// Internal opaque value facts. These do not admit public SQL type names.
     Object,
     Percentile,
@@ -395,8 +398,8 @@ mod tests {
             SqlType::String,
             SqlType::Json,
             SqlType::Binary,
-            SqlType::Bitmap,
-            SqlType::Hll,
+            SqlType::Object,
+            SqlType::Percentile,
             SqlType::Boolean,
             SqlType::Date,
             SqlType::DateTime,

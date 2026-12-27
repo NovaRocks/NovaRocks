@@ -40,6 +40,7 @@ pub(super) fn validate_insert_source(
 }
 
 /// Classify literal projections by syntax, without evaluating values or CASTs.
+#[recursive::recursive]
 pub(crate) fn is_literal_expr(expr: &ast::Expr) -> bool {
     match expr {
         ast::Expr::Literal(_) => true,
@@ -68,7 +69,7 @@ pub(crate) fn is_literal_expr(expr: &ast::Expr) -> bool {
                     printer::print_object_name(&function.name)
                         .to_ascii_lowercase()
                         .as_str(),
-                    "array" | "map" | "row" | "named_struct" | "json_parse"
+                    "array" | "map" | "row" | "json_parse"
                 )
                 && function
                     .arguments
@@ -139,6 +140,7 @@ enum LiteralShape {
     Other,
 }
 
+#[recursive::recursive]
 fn admission_literal_shape(expr: &ast::Expr) -> Option<LiteralShape> {
     use LiteralShape::{Float, Integer, Other, String};
     match expr {
@@ -201,9 +203,8 @@ fn admission_literal_shape(expr: &ast::Expr) -> Option<LiteralShape> {
                     && admission_literal_shape(&function.arguments[0].value) == Some(String))
                 .then_some(String);
             }
-            if !matches!(name.as_str(), "array" | "row" | "map" | "named_struct")
-                || (matches!(name.as_str(), "map" | "named_struct")
-                    && function.arguments.len() % 2 != 0)
+            if !matches!(name.as_str(), "array" | "row" | "map")
+                || (name == "map" && !function.arguments.len().is_multiple_of(2))
             {
                 return None;
             }
@@ -293,6 +294,7 @@ fn validate_literal_set_operations(body: &ast::SetExpr) -> Result<(), String> {
 
 #[cfg(test)]
 mod tests {
+    mod source;
     use super::*;
 
     fn convert(sql: &str) -> Result<InsertCommand, String> {
@@ -304,6 +306,27 @@ mod tests {
         super::super::prepare_trino_insert_shape(insert, sql)
             .map(|(command, _)| command)
             .map_err(|error| error.to_string())
+    }
+
+    #[test]
+    fn deep_insert_values_are_classified_on_a_small_stack() {
+        const DEPTH: usize = 5_000;
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                for (open, close) in [("", " + 1"), ("CAST(", " AS BIGINT)"), ("abs(", ")")] {
+                    let value = format!("{}1{}", open.repeat(DEPTH), close.repeat(DEPTH));
+                    let command = convert(&format!("INSERT INTO t VALUES ({value}), (2)")).unwrap();
+                    let ast::SetExpr::Values(values) = command.source.body.as_ref() else {
+                        panic!("VALUES");
+                    };
+                    let cells = ast::ValuesRowCells::new(&values.rows[0]);
+                    assert_eq!(is_literal_expr(cells.get(0).unwrap()), open != "abs(");
+                }
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -326,26 +349,6 @@ mod tests {
             ast::ValuesRowCells::new(&values.rows[1]).get(0).unwrap(),
             ast::Expr::Cast(_)
         ));
-    }
-
-    #[test]
-    fn retains_source_filters_limits_and_union_branches() {
-        for sql in [
-            "INSERT INTO t SELECT 40 + 2 WHERE false",
-            "INSERT INTO t SELECT DISTINCT 1 LIMIT 0",
-            "INSERT INTO t SELECT 1 UNION ALL SELECT 2",
-            "INSERT INTO t SELECT 1 UNION ALL SELECT 2 UNION ALL SELECT 3",
-            "INSERT INTO t SELECT 1 UNION ALL (SELECT 2 UNION ALL SELECT 3)",
-            "INSERT INTO t SELECT id FROM src ORDER BY id LIMIT 3",
-            "INSERT INTO t VALUES (to_bitmap(11), hll_hash(5))",
-        ] {
-            let ast::TrinoStatement::Insert(insert) =
-                novarocks_sql_parser::parser::parse_statement(sql).unwrap()
-            else {
-                panic!("INSERT");
-            };
-            assert_eq!(*convert(sql).unwrap().source, *insert.query.as_ref());
-        }
     }
 
     #[test]
@@ -422,8 +425,8 @@ mod tests {
             .unwrap_err();
         assert!(error.contains("requires UNION ALL"), "{error}");
 
-        let old = convert("INSERT INTO t SELECT parse_json('42')").unwrap();
-        assert!(!literal_query(&old.source));
-        assert!(!admission_literal_query(&old.source));
+        let ordinary = convert("INSERT INTO t SELECT lower('A')").unwrap();
+        assert!(!literal_query(&ordinary.source));
+        assert!(!admission_literal_query(&ordinary.source));
     }
 }

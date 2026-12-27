@@ -789,5 +789,4 @@ fn map(
 }
 
 #[cfg(test)]
-#[path = "decode_tests.rs"]
 mod tests;

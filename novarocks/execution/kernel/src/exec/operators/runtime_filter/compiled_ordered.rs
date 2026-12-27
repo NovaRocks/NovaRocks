@@ -35,8 +35,8 @@ use novarocks_functions::{
     KernelDiagnostic, KernelEvaluationControl, KernelFailure, SourceBackingOwner,
 };
 use novarocks_local_program::{
-    FilterConsumerActivation, FilterLateApplyGranularity, FilterReduction, LocalProgram,
-    ProgramNodeId, ProgramNodeKind, ProgramRootRef, StaticFilterContract,
+    FilterConsumerActivation, FilterLateApplyGranularity, LocalProgram, ProgramNodeId,
+    ProgramNodeKind, ProgramRootRef, StaticFilterContract,
 };
 use std::sync::Arc;
 
@@ -73,11 +73,6 @@ impl CompiledOrderedScanFactory {
         if !matches!(binding.contract(), StaticFilterContract::Ordered { .. }) {
             return Err(invalid(
                 "compiled ordered Scan requires its frozen ordered contract",
-            ));
-        }
-        if binding.reduction() != FilterReduction::TightenOrderedBound {
-            return Err(invalid(
-                "compiled ordered Scan does not support this frozen reduction; TightenOrderedBound is required",
             ));
         }
         if binding.activation()
@@ -223,12 +218,6 @@ pub(crate) struct CompiledOrderedScanEvaluator {
     failed: Option<ExecutionFailure>,
 }
 impl CompiledOrderedScanEvaluator {
-    pub(crate) fn bind_mem_tracker(
-        &mut self,
-        tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
-    ) {
-        self.control.bind_mem_tracker(tracker);
-    }
     pub(crate) fn bind_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.control.bind_construction_factory(factory);
     }
@@ -390,6 +379,9 @@ impl CompiledOrderedScanEvaluator {
         chunk: Chunk,
         event_sink: &Arc<dyn TaskEventSink>,
     ) -> ExecutionResult<Option<Chunk>> {
+        if let Some(binding) = self.control.query_memory() {
+            binding.check_live_limit()?;
+        }
         self.poll()?;
         if !chunk.chunk_schema().is_typed() || !chunk.source_authority().is_attached() {
             return Err(invalid(

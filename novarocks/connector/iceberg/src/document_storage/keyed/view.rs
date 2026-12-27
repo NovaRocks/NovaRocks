@@ -197,7 +197,7 @@ pub(crate) fn mv_binding_root(
             .copied()
             .ok_or_else(|| corrupt(&key, format!("missing MV {name} reference")))
     };
-    if binding.format().version() != 5 {
+    if binding.format().version() != 6 {
         return Err(corrupt(&key, "unsupported MV binding version").into());
     }
     let interpretation = document(reference("interpretation")?, "interpretation")?;
@@ -488,7 +488,7 @@ pub(crate) fn project_full_view(
 }
 
 /// Exact same-load metadata retained by a full token. Admission validates its
-/// provider/table scope before use; this function never fetches a newer base.
+/// connector/table scope before use; this function never fetches a newer base.
 pub(crate) fn metadata_from_token(
     token: &FullObservationToken,
 ) -> Result<TableMetadata, ConnectorError> {

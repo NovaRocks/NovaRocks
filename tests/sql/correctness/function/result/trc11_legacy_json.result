@@ -1,0 +1,297 @@
+-- query 1
+-- types	boolean	bigint	boolean	boolean	boolean	boolean	varchar	varchar(35)	bigint
+_col0	_col1	_col2	_col3	_col4	_col5	_col6	_col7	_col8
+false	7	true	true	true	true	"\"x\""	9	2
+
+-- query 2
+-- types	boolean	bigint	boolean	boolean	boolean	boolean	varchar	varchar	bigint
+_col0	_col1	_col2	_col3	_col4	_col5	_col6	_col7	_col8
+false	7	true	true	true	true	"\"x\""	9	2
+
+-- query 3
+-- types	json	varchar(35)	bigint	bigint	json	json
+_col0	_col1	_col2	_col3	_col4	_col5
+NULL	NULL	0	NULL	NULL	{"a":9}
+
+-- query 4
+-- types	json	varchar	bigint	bigint	json	json
+_col0	_col1	_col2	_col3	_col4	_col5
+NULL	NULL	0	NULL	NULL	{"a":9}
+
+-- query 5
+-- types	varchar(11)	bigint	varchar
+_col0	_col1	_col2
+2	2	"\"x\""
+
+-- query 6
+-- types	boolean	boolean	bigint	bigint
+_col0	_col1	_col2	_col3
+false	true	0	NULL
+
+-- query 8
+-- types	varchar(3)	varchar
+_col0	_col1
+9	JsonPath
+
+-- query 9
+-- types	bigint	bigint
+_col0	_col1
+NULL	NULL
+
+-- query 11
+-- types	varchar(3)
+_col0
+7
+
+-- query 12
+-- types	varchar	json	json
+_col0	_col1	_col2
+1	NULL	33
+
+-- query 13
+-- types	boolean	boolean	boolean	boolean
+_col0	_col1	_col2	_col3
+false	false	NULL	false
+
+-- query 14
+-- types	boolean	boolean	boolean
+_col0	_col1	_col2
+true	true	true
+
+-- query 15
+-- types	boolean
+_col0
+true
+
+-- query 16
+-- types	bigint	varchar(13)
+_col0	_col1
+2	1
+
+-- query 17
+-- types	bigint	bigint	varchar(9)
+_col0	_col1	_col2
+0	0	3
+
+-- query 18
+-- types	varchar(3)	varchar(3)	varchar(3)
+_col0	_col1	_col2
+NULL	7	7
+
+-- query 19
+-- types	bigint	bigint
+_col0	_col1
+9	NULL
+
+-- query 20
+-- types	varchar	varchar	boolean
+_col0	_col1	_col2
+JsonPath	JsonPath	true
+
+-- query 21
+-- types	bigint	varchar(5)
+_col0	_col1
+NULL	1
+
+-- query 25
+-- types	bigint
+_col0
+0
+
+-- query 27
+-- types	bigint
+_col0
+0
+
+-- query 28
+-- types	bigint
+_col0
+NULL
+
+-- query 29
+-- types	boolean
+_col0
+true
+
+-- query 31
+-- types	varchar(3)
+_col0
+123
+
+-- query 32
+-- types	bigint
+_col0
+NULL
+
+-- query 33
+-- types	bigint
+_col0
+NULL
+
+-- query 34
+-- types	bigint
+_col0
+NULL
+0
+
+-- query 35
+-- types	bigint
+_col0
+NULL
+0
+
+-- query 36
+-- types	boolean
+_col0
+false
+
+-- query 37
+-- types	bigint
+_col0
+1
+
+-- query 38
+-- types	varchar	varchar	varchar	boolean	bigint	boolean
+_col0	_col1	_col2	_col3	_col4	_col5
+-0	-0	0	true	0	true
+
+-- query 39
+-- types	varchar	varchar	varchar	boolean	bigint	boolean
+_col0	_col1	_col2	_col3	_col4	_col5
+1e+0099	1e+0099	1.0E99	true	0	true
+
+-- query 40
+-- types	varchar	varchar	varchar	boolean	bigint	boolean
+_col0	_col1	_col2	_col3	_col4	_col5
+1.00000000000000000000000000000000000000000000000000000000000000000000	1.00000000000000000000000000000000000000000000000000000000000000000000	1	true	0	true
+
+-- query 41
+-- types	varchar
+_col0
+1.00000000000000000000000000000000000000000000000000000000000000000001
+
+-- query 42
+-- types	varchar
+_col0
+1.00000000000000000000000000000000000000000000000000000000000000000001
+
+-- query 43
+-- types	varchar
+_col0
+[1.0E99]
+
+-- query 44
+-- types	varchar	varchar	varchar	boolean
+_col0	_col1	_col2	_col3
+999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999	999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999999	1E+210	true
+
+-- query 50
+-- types	json	boolean
+_col0	_col1
+NULL	true
+
+-- query 51
+-- types	bigint	bigint	bigint	bigint	bigint
+direct_length	scalar_length	parsed_length	elements	size_at_root
+200	200	200	1	1
+201	201	202	1	1
+210	210	211	1	1
+1000	1000	1001	1	1
+NULL	1001	1002	1	1
+
+-- query 52
+-- types	bigint
+_col0
+NULL
+
+-- query 54
+-- types	boolean
+_col0
+NULL
+
+-- query 57
+-- types	varchar(3)
+_col0
+7
+
+-- query 58
+-- types	varchar	bigint
+_col0	_col1
+1	2
+
+-- query 59
+-- types	boolean	boolean	boolean
+_col0	_col1	_col2
+false	false	true
+
+-- query 60
+-- types	varchar(3)	varchar(3)
+_col0	_col1
+9	9
+
+-- query 61
+-- types	varchar(6)
+_col0
+1
+
+-- query 62
+-- types	boolean	bigint	json
+_col0	_col1	_col2
+NULL	NULL	NULL
+
+-- query 63
+-- types	varchar(5)	bigint	varchar(2)
+_col0	_col1	_col2
+NULL	NULL	NULL
+
+-- query 64
+-- types	boolean	boolean	json
+_col0	_col1	_col2
+NULL	true	NULL
+
+-- query 65
+-- types	varchar(3)	bigint	bigint
+_col0	_col1	_col2
+1	0	NULL
+
+-- query 66
+-- types	varchar
+_col0
+1.000
+
+-- query 67
+-- types	bigint
+_col0
+1
+
+-- query 68
+-- types	boolean
+_col0
+true
+
+-- query 69
+-- types	varchar(3)
+_col0
+0
+
+-- query 70
+-- types	varchar	varchar	varchar	varchar	varchar	varchar
+_col0	_col1	_col2	_col3	_col4	_col5
+NULL	1	0	42	1.5	NULL
+
+-- query 73
+-- types	varchar	varchar
+_col0	_col1
+1.2	1.2
+
+-- query 80
+-- types	varchar(4)
+_col0
+42
+42
+
+-- query 84
+-- types	bigint
+_col0
+NULL
+0

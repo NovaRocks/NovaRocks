@@ -11,27 +11,25 @@ workspace = true
 doctest = false
 
 [dependencies]
-novarocks-builtin-functions.workspace = true
+novarocks-process-stop.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-expression.workspace = true
 novarocks-connector-types.workspace = true
+recursive.workspace = true
 roaring.workspace = true
 novarocks-arrow-batch-codec.workspace = true
 novarocks-observation-markers.workspace = true
-novarocks-control-runtime.workspace = true
-novarocks-control-runtime-core.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-result-types.workspace = true
 arrow.workspace = true
 arrow-buffer.workspace = true
-arrow-data.workspace = true
 async-trait.workspace = true
-base64.workspace = true
 bytes.workspace = true
-datasketches = { workspace = true, features = ["hll"] }
 futures.workspace = true
 hashbrown.workspace = true
+libc.workspace = true
 xxhash-rust.workspace = true
 rand.workspace = true
 allocator-api2.workspace = true
@@ -48,34 +46,26 @@ once_cell.workspace = true
 sha2.workspace = true
 prometheus.workspace = true
 tokio = { workspace = true, features = ["macros", "net", "rt-multi-thread", "sync", "time"] }
-tokio-util.workspace = true
 tracing.workspace = true
 
 [dev-dependencies]
-novarocks-catalog-types.workspace = true
+datasketches = { workspace = true, features = ["theta"] }
+novarocks-aggregate-functions.workspace = true
+novarocks-window-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-json-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-string-functions.workspace = true
+novarocks-value-functions.workspace = true
 novarocks-iceberg = { workspace = true, features = ["reader-test-fixture"] }
-novarocks-test-compile-to-execute.workspace = true
-novarocks-sql-testkit.workspace = true
-chrono.workspace = true
 hex.workspace = true
-serde = { workspace = true, features = ["derive"] }
-uuid = { workspace = true, features = ["v4", "v7", "serde"] }
-prost.workspace = true
-novarocks-workload-control.workspace = true
-novarocks-query.workspace = true
+uuid = { workspace = true, features = ["v7"] }
 novarocks-local-compiler.workspace = true
 novarocks-physical-plan.workspace = true
+novarocks-local-program-testkit.workspace = true
+novarocks-execution-testkit.workspace = true
 novarocks-iceberg-functions.workspace = true
-novarocks-plan-codec = { workspace = true }
-novarocks-sql = { workspace = true }
-novarocks-sql-parser.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []
-
-[package.metadata.cargo-machete]
-ignored = [
-    # Private tests include the FE dependency_artifact_storage.rs module via #[path].
-    "serde",
-]

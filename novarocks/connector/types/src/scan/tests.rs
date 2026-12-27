@@ -19,28 +19,24 @@ use crate::ConnectorReadRelationKind;
 use std::collections::BTreeMap;
 
 use crate::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadRelationPayload, ConnectorReadRelationRecipeDraft,
-    ConnectorValue, Domain, ValueSet,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationPayload,
+    ConnectorReadRelationRecipeDraft, ConnectorValue, Domain, ValueSet,
 };
 use bytes::Bytes;
 
 use super::*;
 
 fn recipe() -> ConnectorReadRelationRecipeDraft {
-    let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+    let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
     let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([1; 32])),
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse("iceberg").unwrap(),
     );
     let payload = |category| {
         ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 category,
             ),
@@ -90,7 +86,7 @@ fn frozen_expression_trims_unused_call_capacity() {
 }
 
 #[test]
-fn rejects_aggregate_predicate_backing_over_scan_cap() {
+fn counts_large_aggregate_predicate_backing() {
     let values = (0..512u16)
         .map(|index| {
             let mut bytes = vec![0u8; 32 * 1024];
@@ -104,20 +100,19 @@ fn rejects_aggregate_predicate_backing_over_scan_cap() {
     );
     let predicate =
         TupleDomain::with_column_domains(BTreeMap::from([(ScanColumnId::new(0), domain)])).unwrap();
-    assert!(matches!(
-        FrozenConnectorScan::try_new(
-            recipe(),
-            vec![StaticScanAssignment::new(
-                Arc::from("v"),
-                ConnectorValueType::Varbinary,
-            )],
-            predicate,
-            TupleDomain::all(),
-            None,
-            vec![],
-        ),
-        Err(StaticConnectorScanError::TooManyRetainedBytes)
-    ));
+    let scan = FrozenConnectorScan::try_new(
+        recipe(),
+        vec![StaticScanAssignment::new(
+            Arc::from("v"),
+            ConnectorValueType::Varbinary,
+        )],
+        predicate,
+        TupleDomain::all(),
+        None,
+        vec![],
+    )
+    .unwrap();
+    assert!(scan.retained_bytes() > 16 * 1024 * 1024);
 }
 
 #[test]

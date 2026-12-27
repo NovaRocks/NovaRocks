@@ -19,18 +19,18 @@
 //! The read owner supplies the original control. TypeTable currently retains
 //! original type sources but does NOT capture an original control; borrowing
 //! it here is type authority, not a fabricated control-origin attestation.
-//! Full Fragment reference/predicate/provider/property validation remains
+//! Full Fragment reference/predicate/connector/property validation remains
 //! mandatory. Source invoices cover all backing; checked floors are LOWER only.
 use crate::{
     allocation_exit_v2::reserve_exit,
     binding_index_v2::BindingIndex,
     borrowed_type_resources::verify_type_binding,
     physical_binding_v2::BindingCodecError,
-    physical_connector_payload_v2::{ConnectorPayloadCodecError, bytes_shared_upper},
-    physical_properties_v2::{self, PhysicalPropertyCodecError, PhysicalPropertyProjectionLimits},
-    physical_provider_read_v2::{
-        DecodedProviderReads, EncodedProviderReads, ProviderReadCodecError,
+    physical_connector_payload_v2::ConnectorPayloadCodecError,
+    physical_connector_read_v2::{
+        DecodedConnectorReads, EncodedConnectorReads, PlanConnectorReadCodecError,
     },
+    physical_properties_v2::{self, PhysicalPropertyCodecError, PhysicalPropertyProjectionLimits},
     physical_type_v2::{self, DecodedTypeTable, EncodedTypeTable, TypeCodecError},
 };
 use novarocks_physical_plan as p;
@@ -50,7 +50,6 @@ pub struct RelationSource<'a> {
 pub struct RelationProjectionLimits {
     pub max_definitions: usize,
     pub max_schema_fields: usize,
-    pub max_predicate_guarantees: usize,
     pub max_metadata_kind_bytes: usize,
     pub max_coverage_bytes: usize,
     pub max_allocation_requests: usize,
@@ -63,7 +62,6 @@ pub struct RelationProjectionLimits {
 pub struct RelationProjectionFacts {
     pub definition_count: usize,
     pub schema_field_count: usize,
-    pub predicate_guarantee_count: usize,
     pub metadata_kind_bytes: usize,
     pub coverage_bytes: usize,
     pub allocation_requests_upper_bound: usize,
@@ -74,7 +72,7 @@ pub struct RelationProjectionFacts {
 #[derive(Debug)]
 pub enum RelationCodecError {
     Control(CompileControlError),
-    Read(ProviderReadCodecError),
+    Read(PlanConnectorReadCodecError),
     Payload(ConnectorPayloadCodecError),
     Type(TypeCodecError),
     Properties(PhysicalPropertyCodecError),
@@ -87,10 +85,10 @@ impl From<CompileControlError> for RelationCodecError {
         Self::Control(e)
     }
 }
-impl From<ProviderReadCodecError> for RelationCodecError {
-    fn from(e: ProviderReadCodecError) -> Self {
+impl From<PlanConnectorReadCodecError> for RelationCodecError {
+    fn from(e: PlanConnectorReadCodecError) -> Self {
         match e {
-            ProviderReadCodecError::Control(c) => Self::Control(c),
+            PlanConnectorReadCodecError::Control(c) => Self::Control(c),
             e => Self::Read(e),
         }
     }
@@ -218,10 +216,7 @@ fn individual_relation_floor_in(
     };
     let mut known = add(
         size_of::<p::Relation>(),
-        add(
-            bytes::<p::RelationField>(relation.schema().len())?,
-            bytes::<p::PredicateGuarantee>(relation.predicate_guarantees().len())?,
-        )?,
+        bytes::<p::RelationField>(relation.schema().len())?,
     )?;
     known = add(
         known,
@@ -290,30 +285,10 @@ fn required(id: Option<u32>, w: &mut CompileCheckpoints<'_>) -> Result<u32, Erro
     w.step()?;
     id.ok_or_else(|| invalid("relation required reference is absent"))
 }
-const fn encode_guarantee(v: p::PredicateGuaranteeKind) -> wire::PredicateGuaranteeKind {
-    match v {
-        p::PredicateGuaranteeKind::Exact => wire::PredicateGuaranteeKind::Exact,
-        p::PredicateGuaranteeKind::PruningOnly => wire::PredicateGuaranteeKind::PruningOnly,
-    }
-}
-fn decode_guarantee(v: i32) -> Result<p::PredicateGuaranteeKind, Error> {
-    Ok(
-        match wire::PredicateGuaranteeKind::try_from(v)
-            .map_err(|_| invalid("unknown predicate guarantee kind"))?
-        {
-            wire::PredicateGuaranteeKind::Exact => p::PredicateGuaranteeKind::Exact,
-            wire::PredicateGuaranteeKind::PruningOnly => p::PredicateGuaranteeKind::PruningOnly,
-            wire::PredicateGuaranteeKind::Unspecified => {
-                return Err(invalid("unspecified predicate guarantee kind"));
-            }
-        },
-    )
-}
 #[derive(Default)]
 struct Model<'a> {
     admission: Option<Admission<'a>>,
     fields: usize,
-    guarantees: usize,
     kinds: usize,
     coverage: usize,
     requests: usize,
@@ -361,7 +336,6 @@ impl Model<'_> {
                 for (value, maximum) in [
                     (facts.definition_count, l.max_definitions),
                     (facts.schema_field_count, l.max_schema_fields),
-                    (facts.predicate_guarantee_count, l.max_predicate_guarantees),
                     (facts.metadata_kind_bytes, l.max_metadata_kind_bytes),
                     (facts.coverage_bytes, l.max_coverage_bytes),
                     (
@@ -394,7 +368,6 @@ impl Model<'_> {
         Ok(RelationProjectionFacts {
             definition_count: n,
             schema_field_count: self.fields,
-            predicate_guarantee_count: self.guarantees,
             metadata_kind_bytes: self.kinds,
             coverage_bytes: self.coverage,
             allocation_requests_upper_bound: self.requests,
@@ -415,15 +388,7 @@ impl Model<'_> {
         types: usize,
     ) -> Result<(), Error> {
         if self.observed() {
-            let next = own_work_mode(
-                n,
-                self.fields,
-                self.guarantees,
-                reads,
-                payloads,
-                types,
-                true,
-            )?;
+            let next = own_work_mode(n, self.fields, reads, payloads, types, true)?;
             self.work = self.sum(
                 self.work,
                 next.checked_sub(self.base_work)
@@ -540,11 +505,6 @@ impl Model<'_> {
         }
         cap(self.fields, l.map(|limits| limits.max_schema_fields), w)?;
         cap(
-            self.guarantees,
-            l.map(|limits| limits.max_predicate_guarantees),
-            w,
-        )?;
-        cap(
             self.kinds,
             l.map(|limits| limits.max_metadata_kind_bytes),
             w,
@@ -574,7 +534,6 @@ impl Model<'_> {
         Ok(RelationProjectionFacts {
             definition_count: n,
             schema_field_count: self.fields,
-            predicate_guarantee_count: self.guarantees,
             metadata_kind_bytes: self.kinds,
             coverage_bytes: self.coverage,
             allocation_requests_upper_bound: self.requests,
@@ -587,25 +546,15 @@ impl Model<'_> {
 fn own_work(
     n: usize,
     fields: usize,
-    guarantees: usize,
     read_count: usize,
     payload_count: usize,
     type_count: usize,
 ) -> Result<usize, Error> {
-    own_work_mode(
-        n,
-        fields,
-        guarantees,
-        read_count,
-        payload_count,
-        type_count,
-        false,
-    )
+    own_work_mode(n, fields, read_count, payload_count, type_count, false)
 }
 fn own_work_mode(
     n: usize,
     fields: usize,
-    guarantees: usize,
     read_count: usize,
     payload_count: usize,
     type_count: usize,
@@ -643,7 +592,7 @@ fn own_work_mode(
                     fields,
                     sum(128, product(sum(payload_count, type_count)?, 4)?)?,
                 )?,
-                sum(product(guarantees, 16)?, product(read_count, 16)?)?,
+                product(read_count, 16)?,
             )?,
         )?,
     )
@@ -651,7 +600,7 @@ fn own_work_mode(
 
 pub struct EncodedRelations<'loan, 'source, 'control> {
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     wire: Vec<wire::RelationDefinition>,
     indices: BindingIndex,
@@ -671,7 +620,7 @@ impl<'loan, 'source, 'control> EncodedRelations<'loan, 'source, 'control> {
     pub fn source_count(&self) -> usize {
         self.inputs.len()
     }
-    pub fn reads(&self) -> &EncodedProviderReads<'source, 'control> {
+    pub fn reads(&self) -> &EncodedConnectorReads<'source, 'control> {
         self.reads
     }
     pub fn types(&self) -> &EncodedTypeTable<'source> {
@@ -771,7 +720,7 @@ impl<'loan, 'source, 'control> EncodedRelations<'loan, 'source, 'control> {
 }
 pub struct DecodedRelations<'loan, 'wire, 'control> {
     wire: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     relations: Vec<p::Relation>,
     indices: BindingIndex,
@@ -788,7 +737,7 @@ impl<'loan, 'wire, 'control> DecodedRelations<'loan, 'wire, 'control> {
     pub fn source_count(&self) -> usize {
         self.wire.len()
     }
-    pub fn reads(&self) -> &DecodedProviderReads<'wire, 'control> {
+    pub fn reads(&self) -> &DecodedConnectorReads<'wire, 'control> {
         self.reads
     }
     pub fn types(&self) -> &DecodedTypeTable {
@@ -850,13 +799,7 @@ impl<'loan, 'wire, 'control> DecodedRelations<'loan, 'wire, 'control> {
         )?;
         w.step()?;
         for relation in &self.relations {
-            n = add(
-                n,
-                add(
-                    bytes::<p::RelationField>(relation.schema().len())?,
-                    bytes::<p::PredicateGuarantee>(relation.predicate_guarantees().len())?,
-                )?,
-            )?;
+            n = add(n, bytes::<p::RelationField>(relation.schema().len())?)?;
             if let p::Relation::Metadata(v) = relation {
                 n = add(n, add(v.kind.as_str().len(), v.coverage_evidence.len())?)?;
             }
@@ -870,8 +813,6 @@ struct Raw<'a> {
     digest: &'a Vec<u8>,
     schema: &'a [wire::RelationField],
     schema_capacity: usize,
-    guarantees: &'a [wire::PredicateGuarantee],
-    guarantee_capacity: usize,
     properties: &'a Option<wire::PhysicalProperties>,
     metadata: Option<(&'a String, &'a Vec<u8>)>,
 }
@@ -879,10 +820,7 @@ impl Raw<'_> {
     fn known_backing(&self) -> Result<usize, Error> {
         let mut n = add(
             self.digest.capacity(),
-            add(
-                bytes::<wire::RelationField>(self.schema_capacity)?,
-                bytes::<wire::PredicateGuarantee>(self.guarantee_capacity)?,
-            )?,
+            bytes::<wire::RelationField>(self.schema_capacity)?,
         )?;
         if let Some((kind, coverage)) = self.metadata {
             n = add(n, add(kind.capacity(), coverage.capacity())?)?;
@@ -909,8 +847,6 @@ fn raw_source(d: &wire::RelationDefinition) -> Result<Raw<'_>, Error> {
             digest: &v.selection_digest,
             schema: &v.schema,
             schema_capacity: v.schema.capacity(),
-            guarantees: &v.predicate_guarantees,
-            guarantee_capacity: v.predicate_guarantees.capacity(),
             properties: &v.provided_properties,
             metadata: None,
         },
@@ -919,8 +855,6 @@ fn raw_source(d: &wire::RelationDefinition) -> Result<Raw<'_>, Error> {
             digest: &v.selection_digest,
             schema: &v.schema,
             schema_capacity: v.schema.capacity(),
-            guarantees: &v.predicate_guarantees,
-            guarantee_capacity: v.predicate_guarantees.capacity(),
             properties: &v.provided_properties,
             metadata: Some((&v.kind, &v.coverage_evidence)),
         },
@@ -962,7 +896,7 @@ fn check_control(
 /// original union once. Allocation/host execution admission remains external.
 pub fn encode_relations_in<'loan, 'source, 'control>(
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -976,10 +910,10 @@ pub fn encode_relations_in<'loan, 'source, 'control>(
     encode_core(inputs, reads, types, source, limits, Some(admit), work)
 }
 /// Receiving uses the same mapper and checked namespaces, without a private
-/// entry/footer, guessed provider facts, or reconstruction of type authority.
+/// entry/footer, guessed connector facts, or reconstruction of type authority.
 pub fn decode_relations_in<'loan, 'wire, 'control>(
     definitions: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -994,7 +928,7 @@ pub fn decode_relations_in<'loan, 'wire, 'control>(
 }
 pub fn encode_relations<'loan, 'source, 'control>(
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -1006,7 +940,7 @@ pub fn encode_relations<'loan, 'source, 'control>(
 }
 fn encode_core<'loan, 'source, 'control, 'admit>(
     inputs: &'loan [RelationSource<'source>],
-    reads: &'loan EncodedProviderReads<'source, 'control>,
+    reads: &'loan EncodedConnectorReads<'source, 'control>,
     types: &'loan EncodedTypeTable<'source>,
     source: usize,
     l: Option<RelationProjectionLimits>,
@@ -1045,12 +979,10 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
             return Err(invalid("relation schema type ID count differs"));
         }
         m.fields = m.sum(m.fields, r.schema().len())?;
-        m.guarantees = m.sum(m.guarantees, r.predicate_guarantees().len())?;
         // Different root entries may borrow the SAME ID slice. This is a
         // known lower floor, not a per-occurrence source backing charge.
         largest_ids = largest_ids.max(bytes::<u32>(input.value_type_ids.len())?);
         m.request(m.buffer_bytes::<wire::RelationField>(r.schema().len())?)?;
-        m.request(m.buffer_bytes::<wire::PredicateGuarantee>(r.predicate_guarantees().len())?)?;
         m.request(32)?;
         if let p::Relation::Metadata(v) = r {
             m.kinds = m.sum(m.kinds, v.kind.as_str().len())?;
@@ -1087,7 +1019,6 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
             own_work(
                 inputs.len(),
                 m.fields,
-                m.guarantees,
                 reads.source_count(),
                 reads.payloads().source_count(),
                 types.source_counts().0,
@@ -1180,14 +1111,6 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
             });
             w.step()?;
         }
-        let mut guarantees = reserve(r.predicate_guarantees().len(), w)?;
-        for g in r.predicate_guarantees() {
-            guarantees.push(wire::PredicateGuarantee {
-                predicate_root: Some(g.predicate.get()),
-                kind: encode_guarantee(g.kind) as i32,
-            });
-            w.step()?;
-        }
         let (props, _) = physical_properties_v2::encode_observed(
             r.provided_properties(),
             source,
@@ -1201,7 +1124,6 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
 
                 selection_digest: digest,
                 schema,
-                predicate_guarantees: guarantees,
                 provided_properties: Some(props),
             }),
             p::Relation::Metadata(v) => {
@@ -1216,7 +1138,6 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
 
                     selection_digest: digest,
                     schema,
-                    predicate_guarantees: guarantees,
                     provided_properties: Some(props),
                     coverage_evidence: copy(&v.coverage_evidence, w)?,
                 })
@@ -1240,7 +1161,7 @@ fn encode_core<'loan, 'source, 'control, 'admit>(
 }
 pub fn decode_relations<'loan, 'wire, 'control>(
     defs: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     source: usize,
     limits: impl Into<Option<RelationProjectionLimits>>,
@@ -1252,7 +1173,7 @@ pub fn decode_relations<'loan, 'wire, 'control>(
 }
 fn preflight_decode_observed<'admit>(
     defs: &[wire::RelationDefinition],
-    reads: &DecodedProviderReads<'_, '_>,
+    reads: &DecodedConnectorReads<'_, '_>,
     types: &DecodedTypeTable,
     source: usize,
     l: Option<RelationProjectionLimits>,
@@ -1289,19 +1210,8 @@ fn preflight_decode_observed<'admit>(
         }
         let r = result?;
         m.fields = m.sum(m.fields, r.schema.len())?;
-        m.guarantees = m.sum(m.guarantees, r.guarantees.len())?;
         known = add(known, r.known_backing()?)?;
         m.twice::<p::RelationField>(r.schema.len())?;
-        m.twice::<p::PredicateGuarantee>(r.guarantees.len())?;
-        if m.observed() {
-            // Promotable Bytes sharing is bounded before namespace lookup:
-            // each column plus table/view can request at most one Shared.
-            // Empty payloads need no request, but this conservative bound
-            // avoids moving an already-known ceiling past a lookup callback.
-            for _ in 0..m.sum(r.schema.len(), 2)? {
-                m.request(bytes_shared_upper()?)?;
-            }
-        }
         if let Some((kind, cov)) = r.metadata {
             m.kinds = m.sum(m.kinds, kind.len())?;
             m.coverage = m.sum(m.coverage, cov.len())?;
@@ -1341,7 +1251,6 @@ fn preflight_decode_observed<'admit>(
         m.work = own_work(
             defs.len(),
             m.fields,
-            m.guarantees,
             reads.source_count(),
             reads.payloads().source_count(),
             types.value_types().len(),
@@ -1354,7 +1263,7 @@ fn preflight_decode_observed<'admit>(
     for def in defs {
         let r = raw(def, w)?;
         let id = required(r.read, w)?;
-        let read = reads
+        reads
             .read_observed(id, w)?
             .ok_or_else(|| invalid("relation read reference ID is unknown"))?;
         let valid = r.digest.len() == 32;
@@ -1364,13 +1273,10 @@ fn preflight_decode_observed<'admit>(
         }
         for f in r.schema {
             let id = required(f.column_payload_id, w)?;
-            let payload = reads
+            reads
                 .payloads()
                 .payload_observed(id, w)?
                 .ok_or_else(|| invalid("relation column payload ID is unknown"))?;
-            if !m.observed() && !payload.payload().is_empty() {
-                m.request(bytes_shared_upper()?)?;
-            }
             let id = required(f.value_type_id, w)?;
             let ty = typed(types, id, w)?;
             if !m.observed() {
@@ -1381,20 +1287,9 @@ fn preflight_decode_observed<'admit>(
             }
             w.step()?;
         }
-        // Cloning a checked read shares its version Arc and binding Arcs. Only
-        // two promotable Bytes clones can request new Shared blocks.
-        for payload in [read.relation.table(), read.relation.view()] {
-            if !m.observed() && !payload.payload().is_empty() {
-                m.request(bytes_shared_upper()?)?;
-            }
-            w.step()?;
-        }
-        for g in r.guarantees {
-            required(g.predicate_root, w)?;
-            let kind = decode_guarantee(g.kind);
-            w.step()?;
-            kind?;
-        }
+        // Keep the two reference observations for the shared read payloads.
+        w.step()?; // Table
+        w.step()?; // View
         let pf = physical_properties_v2::preflight_decode_observed(
             properties(&r, w)?,
             source,
@@ -1411,7 +1306,7 @@ fn preflight_decode_observed<'admit>(
 }
 fn decode_core<'loan, 'wire, 'control, 'admit>(
     defs: &'wire [wire::RelationDefinition],
-    reads: &'loan DecodedProviderReads<'wire, 'control>,
+    reads: &'loan DecodedConnectorReads<'wire, 'control>,
     types: &'loan DecodedTypeTable,
     source: usize,
     l: Option<RelationProjectionLimits>,
@@ -1442,7 +1337,7 @@ fn decode_core<'loan, 'wire, 'control, 'admit>(
                 w,
             )?;
             w.flush()?;
-            let column = p::ProviderColumnReference {
+            let column = p::ConnectorColumnReference {
                 column_payload: column.clone(),
             };
             w.flush()?;
@@ -1450,18 +1345,6 @@ fn decode_core<'loan, 'wire, 'control, 'admit>(
             w.step()?;
         }
         let schema = boxed(schema, w)?;
-        let mut guarantees = reserve(r.guarantees.len(), w)?;
-        for g in r.guarantees {
-            guarantees.push(p::PredicateGuarantee {
-                predicate: novarocks_expression_types::RootOrdinal::new(required(
-                    g.predicate_root,
-                    w,
-                )?),
-                kind: decode_guarantee(g.kind)?,
-            });
-            w.step()?;
-        }
-        let guarantees = boxed(guarantees, w)?;
         let (provided_properties, _) = physical_properties_v2::decode_observed(
             properties(&r, w)?,
             source,
@@ -1482,7 +1365,6 @@ fn decode_core<'loan, 'wire, 'control, 'admit>(
 
                 selection_digest: digest,
                 schema,
-                predicate_guarantees: guarantees,
                 provided_properties,
                 coverage_evidence: boxed(copy(cov, w)?, w)?,
             })
@@ -1492,7 +1374,6 @@ fn decode_core<'loan, 'wire, 'control, 'admit>(
 
                 selection_digest: digest,
                 schema,
-                predicate_guarantees: guarantees,
                 provided_properties,
             })
         };

@@ -20,7 +20,6 @@
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_dev_controls::scope::{GrantHandle, ProcessBinding};
 use novarocks_dev_controls::target_binding::StatementWorkNomination;
-use novarocks_execution::task_execution::FinalTaskInfoKey;
 use novarocks_execution_types::{QueryExecutionId, TaskIdentity, TaskOperationId};
 use novarocks_observation_markers as markers;
 use serde::Deserialize;
@@ -35,7 +34,9 @@ use std::{
 #[serde(rename_all = "kebab-case")]
 enum Action {
     RefuseCreate,
+    AttemptPanic,
     HoldDial,
+    SubscriptionLiveness,
     Observe,
 }
 #[derive(Deserialize)]
@@ -46,14 +47,14 @@ struct Target {
     barrier: Option<PathBuf>,
 }
 struct Grant {
+    probe: Option<novarocks_dev_controls::scope::ActionClaim>,
     permission: GrantHandle,
     target: Target,
     execution: OnceLock<QueryExecutionId>,
-    statistics: OnceLock<FinalTaskInfoKey>,
-    replay: OnceLock<WorkerProcessId>,
+    /// The worker whose short dial was held, decided by the first such dial.
+    held: OnceLock<Option<WorkerProcessId>>,
 }
-mod pool;
-pub(crate) struct ControlRpc(BTreeMap<String, Grant>, OnceLock<Box<dyn pool::Probe>>);
+pub(crate) struct ControlRpc(BTreeMap<String, Grant>);
 fn execution_id(execution: QueryExecutionId) -> String {
     format!(
         "{}:{}:{}",
@@ -85,15 +86,24 @@ impl ControlRpc {
             {
                 return Err("Invalid control RPC authorization".into());
             }
+            let probe = if target.action == Action::SubscriptionLiveness {
+                let mut claim = permission
+                    .claim_once(scope.process())
+                    .map_err(|e| e.to_string())?;
+                claim.record_hit().map_err(|e| e.to_string())?;
+                Some(claim)
+            } else {
+                None
+            };
             if actions
                 .insert(
                     target.token.clone(),
                     Grant {
+                        probe,
                         permission,
                         target,
                         execution: OnceLock::new(),
-                        statistics: OnceLock::new(),
-                        replay: OnceLock::new(),
+                        held: OnceLock::new(),
                     },
                 )
                 .is_some()
@@ -101,7 +111,31 @@ impl ControlRpc {
                 return Err("Duplicate control RPC statement".into());
             }
         }
-        Ok(Some(Arc::new(Self(actions, OnceLock::new()))))
+        Ok(Some(Arc::new(Self(actions))))
+    }
+    pub(crate) fn subscription_scope(
+        &self,
+    ) -> Option<novarocks_dev_controls::scope::ControlCancellation> {
+        self.0
+            .values()
+            .find_map(|grant| grant.probe.as_ref().map(|probe| probe.cancellation()))
+    }
+    /// Make the nominated statement dial its short reads again. Setup
+    /// statements can leave warm connections behind.
+    pub(crate) fn retire_short_reads<'a>(
+        &self,
+        execution: QueryExecutionId,
+        clients: impl IntoIterator<Item = &'a crate::rpc::transport::Client>,
+    ) -> Result<(), String> {
+        if self
+            .grant(execution)
+            .is_some_and(|grant| grant.target.action == Action::HoldDial)
+        {
+            for client in clients {
+                client.retire_short_probe_channel()?;
+            }
+        }
+        Ok(())
     }
     pub(crate) fn bind(&self, execution: QueryExecutionId, nomination: &StatementWorkNomination) {
         let Some(grant) = self.0.get(&nomination.statement_run_token) else {
@@ -122,6 +156,75 @@ impl ControlRpc {
             grant.execution.get() == Some(&execution) && grant.permission.cancellation().is_active()
         })
     }
+    pub(crate) fn observe_exchange_open(
+        &self,
+        receipt: &novarocks_execution_types::UpdateTaskReceipt,
+        operation: TaskOperationId,
+    ) {
+        use novarocks_execution_types::TaskDomainReceipt;
+        let task = receipt.identity();
+        let execution = task.query_execution_id();
+        if self
+            .grant(execution)
+            .is_some_and(|grant| grant.target.action == Action::SubscriptionLiveness)
+            && matches!(receipt.receipt(),TaskDomainReceipt::OpenExchangeEdges{opened} if !opened.is_empty())
+        {
+            eprintln!(
+                "{} execution_id={} backend={} operation_id={operation}",
+                markers::TASK_EXCHANGE_OPEN_ACK,
+                execution_id(execution),
+                task.worker_process_id()
+            );
+        }
+    }
+    pub(crate) fn panic_after_acceptance(
+        &self,
+        observation: &novarocks_attempt::input::OperationObservation,
+    ) {
+        use novarocks_attempt::input::AckPayload;
+        use novarocks_execution_types::{OperationKind, OperationOutcome};
+        let reply = &observation.reply;
+        let AckPayload::Create(receipt) = reply.payload() else {
+            return;
+        };
+        if observation.reply_contract_violation
+            || reply.kind() != OperationKind::CreateTask
+            || reply.worker_outcome() != Some(OperationOutcome::Accepted)
+            || receipt.current_status().is_terminal()
+        {
+            return;
+        }
+        let task = receipt.identity();
+        let execution = task.query_execution_id();
+        let Some(grant) = self
+            .grant(execution)
+            .filter(|g| g.target.action == Action::AttemptPanic)
+        else {
+            return;
+        };
+        let scope = grant.permission.cancellation();
+        let ProcessBinding::Coordinator(coordinator) = scope.process() else {
+            return;
+        };
+        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
+            return;
+        };
+        if claim.record_hit().is_err() {
+            return;
+        }
+        eprintln!(
+            "{} token={} execution_id={} coordinator={coordinator} backend={} operation={} stage={} task={}",
+            markers::CONTROL_RPC_ATTEMPT_PANIC,
+            grant.target.token.escape_default(),
+            execution_id(execution),
+            task.worker_process_id(),
+            reply.operation_id(),
+            task.stage_id().get(),
+            task.task_id().get(),
+        );
+        panic!("injected attempt failure after Worker acceptance");
+    }
+
     pub(crate) fn close_create_gate(
         &self,
         identity: TaskIdentity,
@@ -142,64 +245,49 @@ impl ControlRpc {
             return false;
         }
         eprintln!(
-            "{} token={} execution_id={} backend={} operation={operation}",
+            "{} token={} execution_id={} backend={} operation={operation} stage={} task={}",
             markers::CONTROL_RPC_CREATE_REFUSAL,
             grant.target.token.escape_default(),
             execution_id(execution),
-            identity.worker_process_id()
+            identity.worker_process_id(),
+            identity.stage_id().get(),
+            identity.task_id().get(),
         );
         true
     }
-    pub(crate) fn remember_statistics(&self, key: FinalTaskInfoKey) {
-        if let Some(grant) = self.grant(key.identity().query_execution_id())
-            && grant.target.action == Action::HoldDial
-        {
-            let _ = grant.statistics.set(key);
-        }
-    }
-
-    // The original attempt issues diagnostics serially. Replay one actual
-    // retained key while it requests diagnostics from a different worker.
-    pub(crate) fn replay_for(&self, identity: TaskIdentity) -> Option<FinalTaskInfoKey> {
-        let grant = self.grant(identity.query_execution_id())?;
-        let key = *grant.statistics.get()?;
-        let peer = key.identity().worker_process_id();
-        if peer == identity.worker_process_id() {
-            return None;
-        }
-        grant.replay.set(peer).ok()?;
-        Some(key)
-    }
-
+    /// Hold the first short dial of the statement. Its other dials go on once
+    /// that hold has been announced, so they are observed to pass a held one.
     pub(crate) async fn before_dial(&self, execution: QueryExecutionId, backend: WorkerProcessId) {
         let Some(grant) = self.grant(execution) else {
             return;
         };
-        eprintln!(
-            "{} token={} execution_id={} backend={backend}",
-            markers::CONTROL_RPC_SHORT_DIAL,
-            grant.target.token.escape_default(),
-            execution_id(execution)
-        );
-        if grant.replay.get() != Some(&backend) {
-            return;
-        }
+        let announce = |marker: &str| {
+            eprintln!(
+                "{marker} token={} execution_id={} backend={backend}",
+                grant.target.token.escape_default(),
+                execution_id(execution)
+            );
+        };
         let Some(barrier) = &grant.target.barrier else {
+            announce(markers::CONTROL_RPC_SHORT_DIAL);
             return;
         };
         let scope = grant.permission.cancellation();
-        let Ok(mut claim) = grant.permission.claim_once(scope.process()) else {
-            return;
-        };
-        if claim.record_hit().is_err() {
+        let mut first = false;
+        let held = *grant.held.get_or_init(|| {
+            first = true;
+            announce(markers::CONTROL_RPC_SHORT_DIAL);
+            let mut claim = grant.permission.claim_once(scope.process()).ok()?;
+            claim.record_hit().ok()?;
+            announce(markers::CONTROL_RPC_DIAL_HELD);
+            Some(backend)
+        });
+        if !first {
+            announce(markers::CONTROL_RPC_SHORT_DIAL);
+        }
+        if held != Some(backend) {
             return;
         }
-        eprintln!(
-            "{} token={} execution_id={} backend={backend}",
-            markers::CONTROL_RPC_DIAL_HELD,
-            grant.target.token.escape_default(),
-            execution_id(execution)
-        );
         while scope.is_active() {
             if std::fs::read_to_string(barrier).is_ok_and(|text| text == grant.target.token) {
                 let _ = std::fs::write(barrier.with_extension("resumed"), &grant.target.token);
@@ -211,6 +299,146 @@ impl ControlRpc {
             }
         }
     }
+    fn split_label(
+        &self,
+        task: TaskIdentity,
+        node: novarocks_execution_types::PlanNodeId,
+    ) -> Option<String> {
+        let execution = task.query_execution_id();
+        let grant = self
+            .grant(execution)
+            .filter(|grant| grant.target.action == Action::Observe)?;
+        Some(format!(
+            "token={} execution_id={} backend={} stage={} task={} attempt={} plan_node={}",
+            grant.target.token.escape_default(),
+            execution_id(execution),
+            task.worker_process_id(),
+            task.stage_id().get(),
+            task.task_id().get(),
+            execution.attempt_id().get(),
+            node.get()
+        ))
+    }
+
+    pub(crate) fn split_window(
+        &self,
+        marker: &'static str,
+        progress: &novarocks_attempt::split_delivery::TaskSplitSnapshot,
+        queue: novarocks_execution_types::SplitProgress,
+        decision: Option<&novarocks_coordination::split::WindowDecision>,
+        response_bytes: usize,
+    ) {
+        let Some(label) = self.split_label(progress.task, queue.plan_node_id) else {
+            return;
+        };
+        let detail = decision
+            .map(|decision| {
+                let held = &decision.occupancy;
+                let ledger = format!(
+                    " uncovered_items={} uncovered_bytes={} used_items={} used_bytes={} used_weight={} suffix={}",
+                    held.used_items - queue.queued_items,
+                    held.used_bytes - queue.queued_bytes,
+                    held.used_items,
+                    held.used_bytes,
+                    held.used_weight,
+                    held.suffix,
+                );
+                match &decision.send {
+                    Some(send) => format!(
+                        "{ledger} quote_bytes={} remaining={} selected={} retained_bytes={} first={} last={} sealed={}",
+                        send.operation_bytes + response_bytes,
+                        held.pending_items,
+                        send.selected,
+                        send.retained_bytes,
+                        send.first,
+                        send.last,
+                        send.sealed,
+                    ),
+                    None => format!(
+                        "{ledger} pending_items={} pending_bytes={}",
+                        held.pending_items, held.pending_bytes,
+                    ),
+                }
+            })
+            .unwrap_or_default();
+        Self::emit_split_progress(marker, &label, progress.version, queue, &detail);
+    }
+
+    pub(crate) fn terminal_split_progress(&self, status: &novarocks_execution_types::TaskStatus) {
+        for queue in status.split_progress().iter() {
+            if let Some(label) = self.split_label(status.identity(), queue.plan_node_id) {
+                Self::emit_split_progress(
+                    markers::TASK_SPLIT_WINDOW_ADOPT,
+                    &label,
+                    status.version(),
+                    *queue,
+                    " source=terminal_publication",
+                );
+            }
+        }
+    }
+
+    fn emit_split_progress(
+        marker: &'static str,
+        label: &str,
+        version: novarocks_execution_types::TaskStatusVersion,
+        queue: novarocks_execution_types::SplitProgress,
+        detail: &str,
+    ) {
+        eprintln!(
+            "{marker} {label} version={} queued_bytes={} queued_items={} received_through={:?} dequeued_through={:?} window_bytes={} closed={}{detail}",
+            version.get(),
+            queue.queued_bytes,
+            queue.queued_items,
+            queue.received_through,
+            queue.dequeued_through,
+            queue.window_bytes,
+            queue.closed
+        );
+    }
+
+    /// Capture the original Apply payload after admission for each physical
+    /// attempt. A replay is established by comparing observations for the
+    /// same operation, never inferred from a timeout or local retry decision.
+    pub(crate) fn split_request(
+        &self,
+        intent: &novarocks_coordination::intent::OperationIntent,
+        request_bytes: usize,
+    ) {
+        use novarocks_coordination::intent::OperationIntent;
+        use novarocks_execution_types::TaskDomainUpdate;
+        let OperationIntent::UpdateTask(update) = intent else {
+            return;
+        };
+        {
+            let domain = update.domain();
+            let TaskDomainUpdate::SplitAssignment(split) = domain else {
+                return;
+            };
+            let Some(label) = self.split_label(update.identity(), split.node()) else {
+                return;
+            };
+            let Some((first, last)) = split.offer().range() else {
+                return;
+            };
+            use novarocks_rpc_codec::operation::wire_size;
+            let Ok(operation_bytes) =
+                wire_size::update(update, false).and_then(wire_size::batch_item)
+            else {
+                return;
+            };
+            eprintln!(
+                "{} {label} operation={} fingerprint={} request_bytes={request_bytes} operation_bytes={operation_bytes} first={} last={} sealed={}",
+                markers::TASK_SPLIT_WINDOW_WIRE,
+                intent.operation_id(),
+                split.payload().fingerprint(),
+                first.get(),
+                last.get(),
+                split.offer().no_more_splits()
+            );
+        }
+    }
+
     pub(crate) fn read(&self, identity: TaskIdentity, method: &str, records: usize) {
         let execution = identity.query_execution_id();
         if let Some(grant) = self.grant(execution) {
@@ -222,5 +450,15 @@ impl ControlRpc {
                 identity.worker_process_id()
             );
         }
+    }
+}
+
+impl novarocks_coordinator_rpc::data_runtime::ShortReadProbe for ControlRpc {
+    fn before_dial(
+        &self,
+        execution: QueryExecutionId,
+        backend: WorkerProcessId,
+    ) -> futures::future::BoxFuture<'_, ()> {
+        Box::pin(self.before_dial(execution, backend))
     }
 }

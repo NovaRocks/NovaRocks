@@ -19,7 +19,7 @@
 //! they do not construct or claim the parent Graph's immutable Ready state.
 use super::*;
 use crate::runtime::{
-    mem_tracker::MemTracker, tracked_state_allocator::expression_allocation_host,
+    layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host,
 };
 use arrow::array::{Int8Array, Int16Array, Int32Array, Int64Array};
 use novarocks_failure_types::FailureProjection;
@@ -36,8 +36,8 @@ impl KernelEvaluationControl for Control {
         panic!("direct read never waits")
     }
 }
-fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("direct read original owner");
+fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("direct read original owner");
     let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
     let layout = crate::exec::chunk::typed_fixture::layout(
         Arc::new(arrow::datatypes::Schema::empty()),
@@ -47,7 +47,7 @@ fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
     let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
     (factory.begin_typed_construction(&schema).unwrap(), tracker)
 }
-fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: &Arc<MemTracker>) -> DirectWork<'a> {
+fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: &Arc<LayoutProbe>) -> DirectWork<'a> {
     DirectWork {
         owner,
         allocator: AggregateAllocator::new(tracker.clone()),

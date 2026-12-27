@@ -18,7 +18,7 @@
 //! The driver lends one page per call and preserves data at slice boundaries.
 
 use crate::exec::pipeline::{
-    driver::{DriverState, PipelineDriver},
+    driver::{Driver, DriverState},
     driver_step::{DriverStep, WorkPages},
     input::{AcceptedInput, InputPreparationFailure, PreparedInput, RawInput},
     operator::{InputEncodingPolicy, Operator, OperatorLifecycle},
@@ -98,7 +98,7 @@ impl<K: Send> InputPreparation<K> for IdentityPreparation {
         self.observed.receivers[self.index]
             .accepted
             .fetch_add(1, Ordering::SeqCst);
-        input.accept(None)
+        input.accept()
     }
     fn prepare(
         &mut self,
@@ -198,7 +198,7 @@ impl TransformKernel for NestedPass {
             observe(&mut outer, &self.observed, "outer.reborrow_returned");
         }
         observe(ctx, &self.observed, "first.after");
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = chunk.len() as u64;
         Ok(StepResult::new(Some(chunk), NextStep::NeedInput, rows))
     }
@@ -240,7 +240,7 @@ impl DeferredPass {
             .input
             .take()
             .expect("continue the original prepared input")
-            .into_uncovered_chunk()?;
+            .into_chunk();
         let rows = chunk.len() as u64;
         Ok(StepResult::new(Some(chunk), NextStep::NeedInput, rows))
     }
@@ -309,7 +309,7 @@ impl SinkKernel for Collect {
         self.observed.receivers[2]
             .apply
             .fetch_add(1, Ordering::SeqCst);
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let values = chunk.column_by_slot_id(SlotId::new(1)).unwrap();
         self.observed.output.lock().unwrap().extend_from_slice(
             values
@@ -368,7 +368,7 @@ fn actual_driver_resumes_each_owned_step_without_repreparing_or_splitting_the_ba
         )),
     ];
     let state = Arc::new(RuntimeState::default());
-    let mut driver = PipelineDriver::new(71, operators, None, vec![], state.clone(), None);
+    let mut driver = Driver::new(71, operators, None, vec![], state.clone(), None);
 
     assert_eq!(driver.process(Duration::ZERO), DriverState::Ready);
     assert_eq!(observed.source_calls.load(Ordering::SeqCst), 1);

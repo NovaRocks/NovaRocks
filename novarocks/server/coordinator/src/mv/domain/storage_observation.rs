@@ -17,10 +17,10 @@
 
 //! Coordinator-owned conversion and discovery for MV storage observations.
 //!
-//! SPI owns the provider-facing observation port and its neutral values. This
+//! SPI owns the connector-facing observation port and its neutral values. This
 //! module converts those sealed values into Coordinator schema and refresh
 //! contracts. No conversion resolves a current generation or
-//! performs provider runtime IO.
+//! performs connector runtime IO.
 
 use std::collections::BTreeMap;
 #[cfg(test)]
@@ -162,7 +162,7 @@ pub(crate) fn source_schema_from_spi(
         .enumerate()
         .map(|(ordinal, field)| {
             Ok(MvPhysicalFieldFacts {
-                field_id: FieldIdentity::try_new(field.provider_field_id().to_vec()).map_err(
+                field_id: FieldIdentity::try_new(field.connector_field_id().to_vec()).map_err(
                     |error| ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()),
                 )?,
                 name: field.name().to_owned(),
@@ -189,7 +189,7 @@ pub(crate) fn source_schema_from_spi(
     })
 }
 
-/// Exact provider-owned schema facts used by canonical D/L validation.
+/// Exact connector-owned schema facts used by canonical D/L validation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvSchemaValidationObservation {
     table: ConnectorTableIdentity,
@@ -219,7 +219,7 @@ impl MvSchemaValidationObservation {
 pub(crate) struct MvObservedTargetField {
     pub field_id: i32,
     pub name: String,
-    pub source_type: novarocks_connector_types::ProviderSourceType,
+    pub source_type: novarocks_connector_types::ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -228,7 +228,7 @@ pub(crate) struct MvObservedTargetField {
 /// The object ID and current snapshot come from the same sealed metadata value
 /// loaded through `table`'s retained exact connector generation. Keeping this
 /// observation narrow prevents base pinning from becoming a general-purpose
-/// provider metadata surface.
+/// connector metadata surface.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvRefreshBaseObservation {
     table: ConnectorTableIdentity,
@@ -283,12 +283,12 @@ const MAX_MV_REFRESH_TARGET_REFS: usize = 1_024;
 /// apply needs snapshot and ref identity, which contract validation does not,
 /// and does not need the per-field schema payload, which contract validation
 /// does. Keeping them separate stops either observation from growing into a
-/// general-purpose provider metadata dump.
+/// general-purpose connector metadata dump.
 ///
 /// Core owns MV watermark and staging-branch semantics, so snapshot and ref
 /// identity are legitimate neutral facts. Storage layout facts that only the
 /// physical writer needs — table location, sequence numbers, partition spec
-/// objects — are deliberately absent: they belong to the Provider's own write
+/// objects — are deliberately absent: they belong to the Connector's own write
 /// preparation, not to a Core-visible observation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvRefreshTargetObservation {
@@ -305,7 +305,7 @@ pub(crate) struct MvRefreshTargetObservation {
 
 /// The MV refresh identity a target snapshot records.
 ///
-/// The Provider decodes it from its own provenance encoding; Core only ever
+/// The Connector decodes it from its own provenance encoding; Core only ever
 /// compares it against the identity in its own refresh ledger.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) struct MvObservedRefreshMarker {
@@ -510,7 +510,7 @@ pub(crate) fn schema_validation_from_spi(
         .iter()
         .map(|(ordinal, field)| {
             Ok(MvPhysicalFieldFacts {
-                field_id: FieldIdentity::try_new(field.provider_field_id().to_vec()).map_err(
+                field_id: FieldIdentity::try_new(field.connector_field_id().to_vec()).map_err(
                     |error| ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()),
                 )?,
                 name: field.name().to_owned(),
@@ -770,9 +770,7 @@ mod tests {
         MvObservedPartitionSpec as SpiObservedPartitionSpec,
         MvObservedPartitionTransform as SpiObservedPartitionTransform,
     };
-    use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorTableIdentity, ConnectorTableObjectId,
-    };
+    use novarocks_connector_types::{CatalogName, ConnectorTableIdentity, ConnectorTableObjectId};
 
     use super::{
         BTreeMap, ConnectorErrorKind, MvObservedTargetField, MvRefreshBaseObservation,
@@ -785,7 +783,7 @@ mod tests {
 
     fn table() -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("iceberg.rest").unwrap(),
+            catalog_name: CatalogName::parse("iceberg.rest").unwrap(),
             namespace: Arc::from("db"),
             table: Arc::from("mv_target"),
         }
@@ -804,12 +802,10 @@ mod tests {
         }]
     }
 
-    fn context(total_payload_bytes: usize) -> ConnectorRequestContext {
+    fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(60),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1,
-            total_payload_bytes,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -818,7 +814,7 @@ mod tests {
     #[test]
     fn source_projection_preserves_the_selected_snapshot_and_its_row_range_fact() {
         for has_row_range in [false, true] {
-            let context = context(4096);
+            let context = context();
             let field = novarocks_connector_api::connector::MvObservedSourceField::try_new(
                 Bytes::from_static(b"field-id"),
                 "value".into(),
@@ -925,8 +921,8 @@ mod tests {
             )
         };
         let observed = schema_validation_from_spi(
-            build(vec![(3, field.clone())], &context(1024)).unwrap(),
-            &context(1024),
+            build(vec![(3, field.clone())], &context()).unwrap(),
+            &context(),
         )
         .unwrap();
         assert_eq!(
@@ -954,13 +950,7 @@ mod tests {
         assert_eq!(observed.exact_schema().fields[0].name, "physical_name");
         assert!(observed.is_format_v3());
         assert_eq!(
-            build(vec![(3, field.clone())], &context(1))
-                .unwrap_err()
-                .kind(),
-            ConnectorErrorKind::ResourceExhausted
-        );
-        assert_eq!(
-            build(vec![(3, field.clone()), (4, field)], &context(1024))
+            build(vec![(3, field.clone()), (4, field)], &context())
                 .unwrap_err()
                 .kind(),
             ConnectorErrorKind::CorruptData
@@ -990,7 +980,7 @@ mod tests {
                 false,
             )],
             partition,
-            &context(4096),
+            &context(),
         )
         .unwrap();
 
@@ -1023,7 +1013,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
-            &context(4096),
+            &context(),
         )
     }
 
@@ -1033,7 +1023,7 @@ mod tests {
             table(),
             object_id(b"base-object"),
             Some(7),
-            &context(4096),
+            &context(),
         )
         .unwrap();
         assert_eq!(observed.table(), &table());
@@ -1045,7 +1035,7 @@ mod tests {
             table(),
             object_id(b"base-object"),
             Some(-1),
-            &context(4096),
+            &context(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1068,7 +1058,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
-            &context(4096),
+            &context(),
         )
         .unwrap_err();
         assert_eq!(
@@ -1086,7 +1076,7 @@ mod tests {
             Vec::new(),
             Vec::new(),
             BTreeMap::new(),
-            &context(4096),
+            &context(),
         )
         .unwrap_err();
         assert_eq!(

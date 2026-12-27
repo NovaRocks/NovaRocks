@@ -19,6 +19,19 @@ set -euo pipefail
 source_dir="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 artifacts="${1:?verified artifact directory is required}"
 output="${2:?new output directory is required}"
+kind="${3:?service kind is required}"
+main_sources=("$source_dir/src/main/java")
+test_sources=("$source_dir/src/test/java")
+compile_jars=(iceberg-aws-bundle-1.11.0.jar)
+case "$kind" in
+  rest) ;;
+  spark)
+    main_sources+=("$source_dir/src/spark/main/java")
+    test_sources+=("$source_dir/src/spark/test/java")
+    compile_jars+=(aws-java-sdk-bundle-1.12.262.jar)
+    ;;
+  *) echo 'Expected rest or spark' >&2; exit 2 ;;
+esac
 mkdir "$output"
 temporary="$(mktemp -d)"
 trap 'rm -rf "$temporary"' EXIT
@@ -29,18 +42,21 @@ while IFS= read -r name; do
   cp "$artifacts/$name" "$output/$name"
   classpath="${classpath:+$classpath:}$artifacts/$name"
 done < "$source_dir/runtime-jars.txt"
-for name in iceberg-aws-bundle-1.11.0.jar aws-java-sdk-bundle-1.12.262.jar; do
+for name in "${compile_jars[@]}"; do
   test -f "$artifacts/$name"
   classpath="$classpath:$artifacts/$name"
 done
-find "$source_dir/src/main/java" -name '*.java' -print > "$temporary/main-sources"
+find "${main_sources[@]}" -name '*.java' -print > "$temporary/main-sources"
 mkdir "$temporary/classes"
 javac --release 11 -cp "$classpath" -d "$temporary/classes" @"$temporary/main-sources"
 jar --create --file "$output/novarocks-aliyun-credentials.jar" -C "$temporary/classes" .
-if [[ "${3:-}" == --test ]]; then
-  find "$source_dir/src/test/java" -name '*.java' -print > "$temporary/test-sources"
+if [[ "${4:-}" == --test ]]; then
+  find "${test_sources[@]}" -name '*.java' -print > "$temporary/test-sources"
   javac --release 11 -cp "$classpath:$temporary/classes" -d "$temporary/classes" @"$temporary/test-sources"
   java -cp "$classpath:$temporary/classes" org.novarocks.fixture.auth.ProviderContractTest
+  if [[ "$kind" == spark ]]; then
+    java -cp "$classpath:$temporary/classes" org.novarocks.fixture.auth.SparkProviderContractTest
+  fi
   java -cp "$output/*:$artifacts/iceberg-aws-bundle-1.11.0.jar:$temporary/classes" \
     org.novarocks.fixture.auth.V2OnlyContractTest
 fi

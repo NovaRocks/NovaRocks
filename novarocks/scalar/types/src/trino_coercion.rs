@@ -102,6 +102,11 @@ pub fn trino_common_scalar_kind(left: &ValueKind, right: &ValueKind) -> Option<V
 /// Directional SQL coercion. In the default character mode CHAR can coerce
 /// to VARCHAR, and a declared target width must fit the common declaration.
 pub fn trino_can_coerce_scalar(from: &ValueKind, to: &ValueKind) -> bool {
+    if matches!(to, ValueKind::Nominal(crate::ValueLogicalType::JsonPath))
+        && matches!(from, ValueKind::String | ValueKind::BoundedCharacter(_))
+    {
+        return true;
+    }
     if matches!(
         (from, to),
         (ValueKind::BoundedCharacter(from), ValueKind::BoundedCharacter(to))

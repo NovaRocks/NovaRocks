@@ -24,9 +24,12 @@ CREATE TABLE ${case_db}.rf_topn_source (
     v INT
 ) WITH (format_version = 3);
 
+-- Repeat a group to exercise partial aggregation with the full state width.
 INSERT INTO ${case_db}.rf_topn_source VALUES
     ROW(5, 10), ROW(5, 20), ROW(20, 1), ROW(20, 2),
-    ROW(40, 3), ROW(60, 4), ROW(80, 5), ROW(100, 6);
+    ROW(40, 3), ROW(60, 4), ROW(80, 5), ROW(100, 6)
+UNION ALL
+SELECT 5, 0 FROM TABLE(sequence(1, 10000)) AS copies(i);
 
 SET SESSION enable_dynamic_filtering = false;
 SELECT k, SUM(v) AS total

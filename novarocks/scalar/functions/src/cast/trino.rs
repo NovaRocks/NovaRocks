@@ -992,11 +992,26 @@ pub(super) fn number_input_text(
     row: usize,
     ty: Numeric,
 ) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
+    numeric_text(read_number(array, row, ty)?)
+}
+
+pub(super) fn json_float_number_text(
+    value: crate::json_value::Scalar<'_>,
+) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
+    use crate::json_value::Scalar;
+    numeric_text(match value {
+        Scalar::Real(value) => Number::Real(value),
+        Scalar::Double(value) => Number::Double(value),
+        _ => return Err(internal("Expected a floating JSON scalar")),
+    })
+}
+
+fn numeric_text(value: Number) -> Result<crate::json_value::FixedText<64>, KernelFailure> {
     use crate::json_value::{FixedText, java_double_decimal, java_real_decimal};
     use std::fmt::Write as _;
 
     let mut text = FixedText::new();
-    let decimal = match read_number(array, row, ty)? {
+    let decimal = match value {
         Number::Integer(value) => (i128::from(value), 0),
         Number::Decimal(value, scale) => (value, i32::from(scale)),
         Number::Real(value) if value.is_finite() => {
@@ -1037,31 +1052,27 @@ fn convert_character(
     work: &mut EvaluationCheckpoints<'_>,
 ) -> Result<String, ConversionFailure> {
     let limit = target.length().unwrap_or(u32::MAX) as usize;
-    let mut end = value.len();
-    let mut content_end = 0;
-    for (index, (byte, ch)) in value.char_indices().enumerate() {
+    let (stored, tail) = crate::character_value::character_prefix(
+        value,
+        limit,
+        matches!(target, TextKind::Char(_)),
+        || work.step(),
+    )?;
+    for ch in tail.chars() {
         work.step()?;
-        if index >= limit {
-            end = end.min(byte);
-            if !check_truncation {
-                break;
-            }
-            if ch != ' ' {
-                return Err(ConversionFailure::Truncation);
-            }
-        } else if ch != ' ' {
-            content_end = byte + ch.len_utf8();
+        if !check_truncation {
+            break;
         }
-    }
-    if matches!(target, TextKind::Char(_)) {
-        end = content_end;
+        if ch != ' ' {
+            return Err(ConversionFailure::Truncation);
+        }
     }
     let mut output = String::new();
     work.flush()?;
     output
-        .try_reserve_exact(end)
+        .try_reserve_exact(stored.len())
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    output.push_str(&value[..end]);
+    output.push_str(stored);
     work.flush()?;
     Ok(output)
 }
@@ -1224,7 +1235,14 @@ pub(crate) fn json_path_double_text(
     work: &mut impl crate::json_value::JsonWork,
 ) -> Result<Option<f64>, KernelFailure> {
     let mut work = crate::json_value::build::WorkStep(work);
-    match parse_float(value, Numeric::Double, &mut work) {
+    parse_double_text(value, &mut work)
+}
+
+pub(crate) fn parse_double_text(
+    value: &str,
+    work: &mut dyn array_json::LexWork,
+) -> Result<Option<f64>, KernelFailure> {
+    match parse_float(value, Numeric::Double, work) {
         Ok(CastRowResult::Float64(value)) => Ok(Some(value)),
         Ok(_) => Err(internal(
             "DOUBLE text conversion returned a different carrier",

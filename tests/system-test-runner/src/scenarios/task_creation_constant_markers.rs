@@ -26,13 +26,14 @@ use std::{
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::TestClusterOwner;
 use novarocks_observation_markers::{
-    ObservationAction, PARTICIPATION_ABORT_APPLIED, TASK_CONSTANT_IPC_RECORD, TASK_CREATE_APPLIED,
+    NODE_EXECUTION_ABORT_APPLIED, ObservationAction, TASK_CONSTANT_IPC_RECORD, TASK_CREATE_APPLIED,
     TASK_TERMINAL_RETAINED, TASK_VALUES_BACKING, TASK_VALUES_SOURCE,
 };
 use serde::Serialize;
 
 use crate::scenario::ScenarioContext;
 use crate::scenarios::sql_execution_controls::SelectedStatement;
+use crate::scenarios::task_evidence::ended_normally;
 
 use super::{Case, GROUPED_ROWS, MIB};
 
@@ -80,7 +81,7 @@ struct ValuesSource {
 
 impl TaskEvidence {
     fn witness(&self, case: Case, require_layout: bool) -> Result<bool> {
-        if self.terminal.as_deref() != Some("FINISHED") {
+        if !self.terminal.as_deref().is_some_and(ended_normally) {
             return Ok(false);
         }
         // The preserved expression and the materialized optional-fold product
@@ -225,15 +226,14 @@ pub(super) fn await_refused_attempt_tasks(
     execution: &str,
 ) -> Result<Vec<TaskEvidence>> {
     use crate::scenarios::task_evidence::{
-        PARTICIPATION_ESTABLISH_APPLIED, RELEASE_APPLIED, backends_with_marker,
+        NODE_EXECUTION_HEADER_APPLIED, RELEASE_APPLIED, backends_with_marker,
     };
 
     let action = ObservationAction::TaskProtocol.as_str();
     loop {
-        let established =
-            backends_with_marker(context, PARTICIPATION_ESTABLISH_APPLIED, execution)?;
+        let established = backends_with_marker(context, NODE_EXECUTION_HEADER_APPLIED, execution)?;
         let released = backends_with_marker(context, RELEASE_APPLIED, execution)?;
-        let aborted = backends_with_marker(context, PARTICIPATION_ABORT_APPLIED, execution)?;
+        let aborted = backends_with_marker(context, NODE_EXECUTION_ABORT_APPLIED, execution)?;
         let mut tasks = Vec::new();
         for index in 0..context.handle().be_count() {
             ensure!(
@@ -274,7 +274,7 @@ pub(super) fn await_refused_attempt_tasks(
         }
         // TaskTerminalRetained is emitted by the original disposal worker
         // after it drops the physical Task payload. AbortApplied identifies
-        // the failed participation's cleanup operation.
+        // the failed node execution's cleanup operation.
         if tasks.iter().all(|task| {
             task.created
                 && task.terminal.is_some()
@@ -286,7 +286,7 @@ pub(super) fn await_refused_attempt_tasks(
             return Ok(tasks);
         }
         let remaining = context.remaining(&format!(
-            "observe terminal Tasks and actual participation exits for {execution}; established={established:?}, released={released:?}, aborted={aborted:?}, tasks={tasks:?}",
+            "observe terminal Tasks and actual node execution exits for {execution}; established={established:?}, released={released:?}, aborted={aborted:?}, tasks={tasks:?}",
         ))?;
         thread::sleep(remaining.min(Duration::from_millis(25)));
     }
@@ -472,5 +472,19 @@ mod tests {
             1
         );
         assert!(read_tasks(&log, 0, "process", "2:3:11").unwrap().is_empty());
+        // The Task may lose its consumer after the last row. Its own failure or
+        // a failed peer still proves nothing.
+        for (state, accepted) in [("CANCELED", 1), ("FAILED", 0), ("ABORTED", 0)] {
+            let log = log.replace("task=2 state=FINISHED", &format!("task=2 state={state}"));
+            let tasks = read_tasks(&log, 0, "process", "2:3:1").unwrap();
+            assert_eq!(
+                tasks
+                    .iter()
+                    .filter(|task| task.witness(Case::Grid, true).unwrap())
+                    .count(),
+                accepted,
+                "{state}"
+            );
+        }
     }
 }

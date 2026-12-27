@@ -26,6 +26,15 @@ from .ports import APIError
 TERMINAL = frozenset(('Success', 'Failed', 'Error', 'Timeout', 'Cancelled', 'Terminated', 'Invalid', 'Aborted'))
 
 
+def receipt_script(command, guard=''):
+    # Cloud Assistant merges both streams. Forward diagnostics only on failure
+    # so a successful command returns its complete, unmodified JSON document.
+    return ('set -eu\n' + guard
+            + 'diagnostics=$(mktemp)\n'
+              'trap \'rm -f -- "$diagnostics"\' EXIT\n'
+            + command + ' 2>"$diagnostics" || { rc=$?; cat "$diagnostics" >&2; exit "$rc"; }\n')
+
+
 def dispatch(config, ecs, instance_id, script, deadline, *, persist, now=None, sleep=time.sleep):
     now = now or (lambda: datetime.now(timezone.utc))
     timeout = int((parse_time(deadline) - now()).total_seconds())
@@ -80,6 +89,7 @@ def observe(config, ecs, command):
     terminal = row.get('InvocationStatus') in TERMINAL
     output = base64.b64decode(row.get('Output', ''), validate=True).decode() if terminal else None
     return {'terminal': terminal, 'status': row.get('InvocationStatus'), 'exit_code': row.get('ExitCode'),
+            'error_code': row.get('ErrorCode'),
             'invoke_id': invocation, 'instance_id': instance, 'dropped': row.get('Dropped', 0), 'output': output}
 
 

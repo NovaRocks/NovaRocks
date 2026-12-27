@@ -17,14 +17,14 @@
 
 //! Composition of actual Coordinator runtime configuration, without a solver profile.
 use super::*;
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
+use novarocks_coordinator_rpc::CoordinatorTaskTransportBudget;
 
 impl CoordinatorWorkloadCapacityProfile {
     pub fn try_for(
         inputs: CoordinatorCapacityInputs,
-        workload: &WorkloadConfig,
+        workload: &AdmissionConfig,
         transport: CoordinatorTaskTransportBudget,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         Self::from_configuration(inputs, workload, Some(transport))
     }
 }

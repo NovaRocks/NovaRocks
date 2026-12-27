@@ -18,7 +18,7 @@
 //! Explicit SQL declaration author for recursive execution value semantics.
 //!
 //! The declaration authors logical domains and named Struct children. Arrow
-//! contributes only exact layout parameters and child NULL contracts. Provider
+//! contributes only exact layout parameters and child NULL contracts. Connector
 //! annotations are neither a semantic source nor a fallback in this author.
 
 use std::fmt;
@@ -173,13 +173,19 @@ pub fn sql_type_from_execution_value_observed<E: From<ExecutionColumnTypeError>>
             ValueKind::Nominal(domain) => match domain {
                 ValueLogicalType::Json => SqlType::Json,
                 ValueLogicalType::Variant => SqlType::Variant,
-                ValueLogicalType::Hll => SqlType::Hll,
-                ValueLogicalType::Bitmap => SqlType::Bitmap,
                 ValueLogicalType::Object => SqlType::Object,
                 ValueLogicalType::Percentile => SqlType::Percentile,
+                ValueLogicalType::HyperLogLog => SqlType::HyperLogLog,
+                ValueLogicalType::QDigestBigint => SqlType::QDigestBigint,
+                ValueLogicalType::QDigestReal => SqlType::QDigestReal,
+                ValueLogicalType::QDigestDouble => SqlType::QDigestDouble,
+                ValueLogicalType::TDigest => SqlType::TDigest,
+                ValueLogicalType::SetDigest => SqlType::SetDigest,
+                ValueLogicalType::Color => SqlType::Color,
                 ValueLogicalType::LargeInt => SqlType::LargeInt,
                 ValueLogicalType::Uuid => SqlType::Uuid,
                 ValueLogicalType::Number => SqlType::Number,
+                ValueLogicalType::JsonPath => SqlType::JsonPath,
                 ValueLogicalType::Physical => {
                     return Err(ExecutionColumnTypeError::UnrepresentableValue(
                         "Physical is not an authored semantic domain",
@@ -258,13 +264,19 @@ fn nominal_domain(declaration: &SqlType) -> Option<ValueLogicalType> {
     match declaration {
         SqlType::Json => Some(ValueLogicalType::Json),
         SqlType::Variant => Some(ValueLogicalType::Variant),
-        SqlType::Hll => Some(ValueLogicalType::Hll),
-        SqlType::Bitmap => Some(ValueLogicalType::Bitmap),
         SqlType::Object => Some(ValueLogicalType::Object),
         SqlType::Percentile => Some(ValueLogicalType::Percentile),
+        SqlType::HyperLogLog => Some(ValueLogicalType::HyperLogLog),
+        SqlType::QDigestBigint => Some(ValueLogicalType::QDigestBigint),
+        SqlType::QDigestReal => Some(ValueLogicalType::QDigestReal),
+        SqlType::QDigestDouble => Some(ValueLogicalType::QDigestDouble),
+        SqlType::TDigest => Some(ValueLogicalType::TDigest),
+        SqlType::SetDigest => Some(ValueLogicalType::SetDigest),
+        SqlType::Color => Some(ValueLogicalType::Color),
         SqlType::LargeInt => Some(ValueLogicalType::LargeInt),
         SqlType::Uuid => Some(ValueLogicalType::Uuid),
         SqlType::Number => Some(ValueLogicalType::Number),
+        SqlType::JsonPath => Some(ValueLogicalType::JsonPath),
         _ => None,
     }
 }
@@ -426,8 +438,6 @@ mod tests {
                 DataType::LargeBinary,
                 ValueLogicalType::Variant,
             ),
-            (SqlType::Bitmap, DataType::Binary, ValueLogicalType::Bitmap),
-            (SqlType::Hll, DataType::Binary, ValueLogicalType::Hll),
             (
                 SqlType::Object,
                 DataType::LargeBinary,
@@ -700,8 +710,6 @@ mod tests {
             (SqlType::Uuid, DataType::FixedSizeBinary(16)),
             (SqlType::LargeInt, DataType::FixedSizeBinary(16)),
             (SqlType::Variant, DataType::LargeBinary),
-            (SqlType::Bitmap, DataType::Binary),
-            (SqlType::Hll, DataType::LargeBinary),
             (SqlType::Object, DataType::Binary),
             (SqlType::Percentile, DataType::LargeBinary),
         ];

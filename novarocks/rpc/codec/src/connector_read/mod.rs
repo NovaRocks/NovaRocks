@@ -1,9 +1,9 @@
-//! Structural validation for the typed connector read wire.
+//! Structural validation for the connector read wire.
 //!
 //! This module owns bounds, required presence, known enums, uniqueness,
 //! cross-field consistency, and closed-carrier bounds. It does
-//! not own connector semantics: a provider variant is carried and validated
-//! structurally, and only the provider that produced it interprets it.
+//! not own connector semantics: a connector variant is carried and validated
+//! structurally, and only the connector that produced it interprets it.
 // Design: ADR-0123 (docs/adr/ADR-0123-task-update-watermark-retry-delivery.md)
 
 mod domain_resources;
@@ -33,11 +33,11 @@ pub use predicate::{
 };
 pub use runtime_codec::{
     ConnectorReadCodecError, ConnectorReadDecoder, ConnectorReadEncoder, DecodedConnectorReadScan,
-    DecodedScheduledReadSplit, ReceivedScheduledSplit,
+    DecodedScheduledReadSplit, ReceivedScheduledSplit, SplitQuote, quote_target,
 };
 pub use scan::{ConnectorTableScanSource, DynamicFilterBinding, ScanAssignment};
 pub use split::{SplitCategory, ValidatedConnectorSplit};
-pub use task_update::{ScheduledSplit, SplitAssignment, parse_task_update_assignments};
+pub use task_update::{ScheduledSplit, SplitAssignment};
 pub use value::{
     decode_temporal_value, decode_value, decode_value_type, encode_temporal_value, encode_value,
     encode_value_type,
@@ -47,16 +47,10 @@ use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 // Hard bounds. Every one of these is a wire-visible budget: exceeding it is a
 // typed rejection before any connector I/O or side effect.
-pub const MAX_SPLIT_ENCODED_BYTES: usize = 16 * 1024 * 1024;
-pub const MAX_ASSIGNMENT_ENCODED_BYTES: usize = 48 * 1024 * 1024;
-pub const MAX_ASSIGNMENT_RETAINED_BYTES: u64 = 64 * 1024 * 1024;
-pub const MAX_SPLITS_PER_ASSIGNMENT: usize = 4096;
-pub const MAX_ASSIGNMENTS_PER_TASK_UPDATE: usize = 64;
+pub const SPLIT_QUEUE_WINDOW_BYTES: u64 = 64 * 1024 * 1024;
 pub const MAX_PATH_BYTES: usize = 16 * 1024;
 pub const MAX_AFFINITY_KEY_BYTES: usize = 4 * 1024;
 pub const MAX_PARTITION_VALUES: usize = 4096;
-pub const MAX_DELETES_PER_SPLIT: usize = 1024;
-pub const MAX_EQUALITY_FIELD_IDS: usize = 4096;
 pub const MAX_TUPLE_DOMAIN_COLUMNS: usize = 4096;
 pub const MAX_VALUE_SET_RANGES: usize = 4096;
 pub const MAX_EXPRESSION_NODES: usize = 16_384;

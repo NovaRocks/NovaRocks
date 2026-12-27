@@ -140,7 +140,7 @@ pub(super) fn author_candidate(
     let minus = author.sum("sum", removed)?;
     let needs_repair = bound_aggregate(
         author,
-        "bool_or",
+        MvReduction::BoolOr,
         &[is_null(column(normalized.value(0)), true)],
     )?;
     let (plus_column, minus_column, repair_column) =
@@ -276,15 +276,21 @@ fn stitch(
         value_type: value_type.clone(),
     };
     let lanes = [
-        ("touched", int(1), empty(&ints), &ints, "count"),
-        ("repaired", empty(&ints), int(1), &ints, "count"),
-        ("old_rows", column(old_rows), empty(&ints), &ints, "min"),
+        ("touched", int(1), empty(&ints), &ints, MvReduction::Count),
+        ("repaired", empty(&ints), int(1), &ints, MvReduction::Count),
+        (
+            "old_rows",
+            column(old_rows),
+            empty(&ints),
+            &ints,
+            MvReduction::Min,
+        ),
         (
             "expected_rows",
             column(expected_rows),
             empty(&ints),
             &ints,
-            "min",
+            MvReduction::Min,
         ),
         (
             "repair_demand",
@@ -296,14 +302,14 @@ fn stitch(
             ),
             empty(&ints),
             &ints,
-            "min",
+            MvReduction::Min,
         ),
         (
             "repair_rows",
             empty(&ints),
             column(&repair_columns[relation.row_count_column]),
             &ints,
-            "min",
+            MvReduction::Min,
         ),
         // The row receipt rejects duplicates independently. A singleton value
         // projection must retain ordinary DOUBLE bits and SQL NULL.
@@ -312,14 +318,14 @@ fn stitch(
             column(old_value),
             empty(average),
             average,
-            "any_value",
+            MvReduction::AnyValue,
         ),
         (
             "repair_value",
             empty(average),
             column(&repair_columns[state_slot]),
             average,
-            "any_value",
+            MvReduction::AnyValue,
         ),
     ];
     let mut reductions = Vec::new();

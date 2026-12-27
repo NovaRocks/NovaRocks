@@ -20,12 +20,10 @@ use crate::{
     cancel::cancellation_decision,
     convergence::{CleanupIntent, CleanupPoll},
     ready::ConvergenceSnapshot,
-    stand_down::{AbortPoll, ParticipationStandDownCause, StandDownMode},
     state::ExecutionPhase,
 };
 use novarocks_coordination_types::ExecutionFailure;
 use novarocks_coordination_types::logical_port::LogicalToAttemptBody;
-use std::ops::Bound::{Excluded, Unbounded};
 impl LogicalExecutionCore {
     pub(super) fn cancel(&mut self, reason: LogicalCancellationReason) {
         if self.cancellation.is_some() {
@@ -111,24 +109,10 @@ impl LogicalExecutionCore {
         if attempt.closing.is_some() {
             return;
         }
-        attempt.establish.close_authority();
         attempt.closing = Some(mode);
         let deadline = attempt
             .remote_deadline
             .expect("convergence has its original terminal cut");
-        let stand_down = if mode == AttemptConvergenceMode::Normal {
-            StandDownMode::SuccessfulCleanup
-        } else {
-            StandDownMode::Abort(if self.cancellation.is_some() {
-                ParticipationStandDownCause::LogicalExecutionCancelled
-            } else {
-                ParticipationStandDownCause::LogicalExecutionFailed
-            })
-        };
-        attempt
-            .stand_down
-            .begin(stand_down, deadline)
-            .expect("one original stand-down begins once");
         attempt.convergence.begin(mode, deadline);
         if !attempt.relay_issued {
             attempt.convergence.observe_relay_stopped(true);
@@ -145,49 +129,29 @@ impl LogicalExecutionCore {
         attempt.relay_stopping = true;
         self.queue(LogicalEffectBody::Relay(RelayEffect::Stop { activation }));
     }
-    fn drive_read_seal(&mut self) -> Result<(), CoreFault> {
-        use novarocks_execution_types::root_lifetime::RootReadConvergence;
-        let attempt = &mut self.attempt;
-        if !attempt.activated
-            || !attempt.read_owner
-            || attempt.read_seal_issued
-            || attempt.closing.is_none()
-        {
-            return Ok(());
-        }
-        let root = attempt.root.as_ref().ok_or(CoreFault::UnexpectedInput)?;
-        let mut read = RootReadConvergence::new(root.root());
-        let terminated = attempt.read_termination_authorized || self.logical_failure.is_some();
-        let sealed = if terminated {
-            read.seal_terminated()
-        } else {
-            let Some(summary) = self.visibility.end(attempt.activation) else {
-                return Ok(());
-            };
-            if !root.finished() || attempt.relay_end_handoff != Some(summary.end) {
-                return Ok(());
+    /// Whether the nodes can be closed now. A failure or cancellation closes
+    /// them at once. After a normal conclusion the result must first be read to
+    /// its End and the Root must have finished. A relay that failed after the
+    /// success will never read End, so it does not hold the nodes open either.
+    fn may_begin_closing(&self) -> bool {
+        let attempt = &self.attempt;
+        match attempt.closing {
+            None => false,
+            Some(AttemptConvergenceMode::Cleanup) => true,
+            Some(AttemptConvergenceMode::Normal) => {
+                self.start.policy.output == LogicalOutputMode::CompletionOnly
+                    || attempt.read_termination_authorized
+                    || (attempt.root.as_ref().is_some_and(RootControl::finished)
+                        && self
+                            .visibility
+                            .end(attempt.activation)
+                            .is_some_and(|end| attempt.relay_end_handoff == Some(end.end)))
             }
-            read.consume_end(summary.end)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-            read.observe_root_finished();
-            read.seal_normal().map_err(|_| CoreFault::UnexpectedInput)?
-        };
-        attempt.read_seal_issued = true;
-        let activation = attempt.activation;
-        self.queue(LogicalEffectBody::Backend(BackendEffect::SealRootRead {
-            activation,
-            sealed,
-        }));
-        Ok(())
+        }
     }
     fn notify_convergence(&mut self) {
         let cancelled = self.cancellation.map(cancellation_decision);
-        let cut = self
-            .ready
-            .as_ref()
-            .and_then(InternalReady::accepted)
-            .map(|a| a.cut);
-        let retain_diagnostics = self.start.policy.retain_diagnostics;
+        let may_begin = self.may_begin_closing();
         let attempt = &mut self.attempt;
         if !attempt.activated || attempt.closing.is_none() {
             return;
@@ -201,7 +165,7 @@ impl LogicalExecutionCore {
             } else {
                 None
             };
-        let begin = if !attempt.closing_notified && (!attempt.read_owner || attempt.read_sealed) {
+        let begin = if !attempt.closing_notified && may_begin {
             attempt.closing_notified = true;
             Some((attempt.closing.unwrap(), attempt.remote_deadline.unwrap()))
         } else {
@@ -228,34 +192,25 @@ impl LogicalExecutionCore {
                 LogicalToAttemptBody::BeginConvergence {
                     mode,
                     remote_deadline,
-                    computation_ready: cut.filter(|c| c.activation == activation),
-                    retain_diagnostics,
                 },
             );
         }
     }
-    pub(super) fn drive(&mut self, budget: &mut dyn StepBudget) -> Result<(), CoreFault> {
-        if self.supervision_failure.is_some() {
-            return Ok(());
-        }
+    pub(super) fn drive(&mut self) -> Result<(), CoreFault> {
         if self.shortening_pass {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
             self.shortening_pass = false;
             let bound = self
                 .close_deadline
                 .expect("registry close has its original monotonic bound");
             let attempt = &mut self.attempt;
-            if !attempt.diagnostic_emitted
+            if !attempt.cleanup_complete()
                 && let Some(old) = attempt.remote_deadline
                 && bound < old
             {
                 attempt.remote_deadline = Some(bound);
                 if let Some(mode) = attempt.closing {
                     attempt.convergence.begin(mode, bound);
-                    attempt.stand_down.shorten_remote_deadline(bound);
+
                     attempt.closing_notified = false;
                 }
                 let activation = attempt.activation;
@@ -272,10 +227,6 @@ impl LogicalExecutionCore {
             }
         }
         if self.closing_pass {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
             let activation = self.attempt.activation;
             let mode = if matches!(
                 self.state.conclusion(),
@@ -295,44 +246,17 @@ impl LogicalExecutionCore {
             self.preparation_retiring = true;
             self.queue(LogicalEffectBody::Backend(BackendEffect::RetirePreparation));
         }
-        self.drive_attempt(budget)?;
+        self.drive_attempt()?;
         if !self.outbox.is_empty() {
-            self.continuation = true;
             return Ok(());
         }
-        self.drive_results(budget)?;
+        self.drive_results()?;
         self.drive_observations();
         self.drive_final();
         Ok(())
     }
-    fn drive_attempt(&mut self, budget: &mut dyn StepBudget) -> Result<(), CoreFault> {
+    fn drive_attempt(&mut self) -> Result<(), CoreFault> {
         let attempt = &mut self.attempt;
-        if let Some((withdrawals, index)) = attempt.pending_withdrawals.as_mut() {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
-            if let Some(withdrawal) = withdrawals.get(*index) {
-                if withdrawal.activation() != attempt.activation
-                    || attempt
-                        .root
-                        .as_ref()
-                        .is_none_or(|r| r.root() != withdrawal.root())
-                    || withdrawal.participation().worker_process_id()
-                        == withdrawal.root().worker_process_id()
-                {
-                    return Err(CoreFault::UnexpectedInput);
-                }
-                attempt
-                    .establish
-                    .record_result_withdrawal(withdrawal.participation())
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-                *index += 1;
-                self.continuation = true;
-                return Ok(());
-            }
-            attempt.pending_withdrawals = None;
-        }
         if attempt.closing.is_none() {
             if self.state.conclusion().is_none()
                 && attempt.activated
@@ -348,144 +272,26 @@ impl LogicalExecutionCore {
             self.drive_root_control();
             return Ok(());
         }
-        if !attempt.initialized {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
-            let next = match attempt.initialization_cursor {
-                Some(p) => attempt
-                    .establish
-                    .required_participations()
-                    .range((Excluded(p), Unbounded))
-                    .next()
-                    .copied(),
-                None => attempt.establish.required_participations().first().copied(),
-            };
-            if let Some(p) = next {
-                let fact = attempt
-                    .establish
-                    .stand_down_fact(p)
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-                attempt
-                    .stand_down
-                    .initialize_participation(p, fact)
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-                attempt.initialization_cursor = Some(p);
-                self.continuation = true;
-                return Ok(());
-            }
-            attempt
-                .stand_down
-                .finish_initialization()
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-            attempt.initialized = true;
-        }
-        if let Some((p, fact)) = attempt.pending_registry.pop_first() {
-            if !budget.charge(1) {
-                attempt.pending_registry.insert(p, fact);
-                self.continuation = true;
-                return Ok(());
-            }
-            attempt
-                .stand_down
-                .observe_registry(self.now, p, fact)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-            self.continuation = true;
+        // An issued activation can still return a live attempt. Its original
+        // result decides whether to close its nodes or retire a dormant owner.
+        if !attempt.activated
+            && self.actions.values().any(|action| {
+                !action.result_received
+                    && matches!(action.tag, ActionTag::Backend(BackendAction::Activate(_)))
+            })
+        {
             return Ok(());
         }
-        if attempt.closure.is_some() {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
-            Self::advance_closure(attempt, self.now)?;
-            if attempt.closure.is_some() {
-                self.continuation = true;
-                return Ok(());
-            }
-        }
-        let deadline = attempt
-            .remote_deadline
-            .expect("closing attempt retains its original observation bound");
-        if self.now >= deadline
-            && !attempt.tracking_pass_done
-            && !attempt.stand_down.progress().tracking_complete
-        {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
-            let next = match attempt.tracking_cursor {
-                Some(p) => attempt
-                    .establish
-                    .required_participations()
-                    .range((Excluded(p), Unbounded))
-                    .next()
-                    .copied(),
-                None => attempt.establish.required_participations().first().copied(),
+        if !attempt.activated {
+            attempt.remote = RemoteProgress {
+                closure_confirmed: true,
+                tracking_complete: true,
             };
-            if let Some(p) = next {
-                // This explicitly ends finite tracking after the original bound.
-                // It is Unknown, never a positive Worker or local-exit proof.
-                attempt
-                    .stand_down
-                    .observe_registry(
-                        self.now,
-                        p,
-                        RegistryParticipationConvergence::RemoteTrackingEnded,
-                    )
-                    .map_err(|_| CoreFault::UnexpectedInput)?;
-                attempt.tracking_cursor = Some(p);
-                self.continuation = true;
-                return Ok(());
-            }
-            attempt.tracking_pass_done = true;
         }
-        self.drive_read_seal()?;
         self.notify_convergence();
-        if self.attempt.read_owner && !self.attempt.read_sealed {
+        // Without an activation there is no node to close and no notification.
+        if self.attempt.activated && !self.attempt.closing_notified {
             return Ok(());
-        }
-        let reserved = self.fresh_action();
-        let abort_action = AttemptActionId::new(NonZeroU64::new(reserved.get()).unwrap());
-        let attempt = &mut self.attempt;
-        match attempt
-            .stand_down
-            .poll_next_abort(self.now, abort_action, &mut self.ids, budget)
-        {
-            Ok(AbortPoll::Issued(dispatch)) => {
-                let activation = attempt.activation;
-                let action = self.issue_action();
-                assert_eq!(action, reserved);
-                self.queue_reserved(
-                    action,
-                    LogicalEffectBody::AttemptPort(Box::new(
-                        novarocks_coordination_types::logical_port::LogicalToAttempt {
-                            activation,
-                            body: LogicalToAttemptBody::Abort {
-                                action: dispatch.action,
-                                request: dispatch.request,
-                            },
-                        },
-                    )),
-                );
-                self.continuation = true;
-                return Ok(());
-            }
-            Ok(AbortPoll::Progressed) => {
-                self.continuation = true;
-                return Ok(());
-            }
-            Ok(AbortPoll::Yielded) => {
-                self.continuation = true;
-                return Ok(());
-            }
-            Ok(AbortPoll::Idle) => {}
-            Err(error) => {
-                self.conclude_failure(Self::local_error(&error));
-                return Ok(());
-            }
         }
         let reserved = self.fresh_action();
         let attempt = &mut self.attempt;
@@ -497,22 +303,20 @@ impl LogicalExecutionCore {
         if ready_needs_record {
             return Ok(());
         }
-        match attempt.convergence.poll_cleanup(
-            self.now,
-            attempt.stand_down.progress(),
-            reserved,
-            budget,
-        ) {
+        match attempt
+            .convergence
+            .poll_cleanup(self.now, attempt.remote, reserved)
+        {
             Ok(CleanupPoll::Issued(cleanup)) => {
                 let activation = attempt.activation;
                 let body = match cleanup.intent {
-                    CleanupIntent::ResolveObligation => {
-                        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation {
+                    CleanupIntent::SettleRemoteTracking => {
+                        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking {
                             activation,
                         })
                     }
-                    CleanupIntent::EndRemoteTracking => {
-                        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTracking {
+                    CleanupIntent::EndRemoteTrackingUnknown => {
+                        LogicalEffectBody::Governance(GovernanceEffect::EndRemoteTrackingUnknown {
                             activation,
                         })
                     }
@@ -527,99 +331,14 @@ impl LogicalExecutionCore {
                 assert_eq!(action, reserved);
                 self.queue_reserved(action, body);
             }
-            Ok(CleanupPoll::Yielded) => self.continuation = true,
             Ok(CleanupPoll::Idle) => {}
             Err(error) => {
                 self.report_supervision_failure(Self::local_error(&error));
                 return Ok(());
             }
         }
-        let attempt = &mut self.attempt;
-        if !attempt.diagnostic_emitted
-            && attempt
-                .convergence
-                .cleanup_complete(attempt.stand_down.progress())
-        {
-            attempt.diagnostic_emitted = true;
-            let activation = attempt.activation;
-            let all_participations_closed = attempt.stand_down.residual_resource_settled();
-            let runtime_filters = attempt.runtime_filters.clone();
-            let accepted_failure = self.state.accepted_failure().cloned();
-            self.queue(LogicalEffectBody::AttemptLifecycleDiagnostic(Box::new(
-                crate::effect::AttemptLifecycleDiagnostic {
-                    activation,
-                    accepted_failure,
-                    all_participations_closed,
-                    runtime_filters,
-                },
-            )));
-        }
         Ok(())
     }
-    fn advance_closure(attempt: &mut Attempt, now: MonotonicInstant) -> Result<(), CoreFault> {
-        let pass = attempt.closure.as_mut().unwrap();
-        if pass.retiring {
-            if pass.seen.pop_first().is_none() {
-                attempt.closure = None;
-            }
-            return Ok(());
-        }
-        let len = match pass.original.as_ref() {
-            AttemptConvergenceClosure::Evidence(rows) => rows.len(),
-            AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations,
-            } => exact_participations.len(),
-        };
-        if len != attempt.establish.required_participations().len() {
-            return Err(CoreFault::UnexpectedInput);
-        }
-        if pass.index == len {
-            if pass.validating {
-                pass.validating = false;
-                pass.index = 0;
-            } else {
-                pass.retiring = true;
-            }
-            return Ok(());
-        }
-        let (p, fact) = match pass.original.as_ref() {
-            AttemptConvergenceClosure::Evidence(rows) => {
-                let (p, f) = rows[pass.index];
-                use novarocks_coordination_types::AttemptParticipationConvergence as F;
-                (
-                    p,
-                    match f {
-                        F::NeverEstablished => RegistryParticipationConvergence::NeverEstablished,
-                        F::WorkerStoppedAndParticipationFenced => {
-                            RegistryParticipationConvergence::WorkerStoppedAndParticipationFenced
-                        }
-                        F::WorkerProcessReplaced => {
-                            RegistryParticipationConvergence::WorkerProcessReplaced
-                        }
-                    },
-                )
-            }
-            AttemptConvergenceClosure::RemoteTrackingEnded {
-                exact_participations,
-            } => (
-                exact_participations[pass.index],
-                RegistryParticipationConvergence::RemoteTrackingEnded,
-            ),
-        };
-        if pass.validating {
-            if !attempt.establish.required_participations().contains(&p) || !pass.seen.insert(p) {
-                return Err(CoreFault::UnexpectedInput);
-            }
-        } else {
-            attempt
-                .stand_down
-                .observe_registry(now, p, fact)
-                .map_err(|_| CoreFault::UnexpectedInput)?;
-        }
-        pass.index += 1;
-        Ok(())
-    }
-
     fn drive_observations(&mut self) {
         let Some(accepted) = self.ready.as_ref().and_then(InternalReady::accepted) else {
             return;
@@ -632,81 +351,36 @@ impl LogicalExecutionCore {
             return;
         }
         let snapshot = ConvergenceSnapshot {
-            all_participations_closed: attempt.stand_down.residual_resource_settled(),
-            remote_tracking_ended: attempt.stand_down.remote_tracking_ended(),
-            local_resources_exited: attempt
-                .convergence
-                .cleanup_complete(attempt.stand_down.progress()),
+            all_node_executions_closed: attempt.remote.closure_confirmed,
+            remote_tracking_ended: attempt.remote.tracking_complete,
+            local_resources_exited: attempt.cleanup_complete(),
         };
-        let diagnostics_complete =
-            attempt.runtime_filters.is_some() || !self.start.policy.retain_diagnostics;
         let ready = self.ready.as_mut().unwrap();
-        let diagnostics = ready.begin_diagnostics(self.now, diagnostics_complete);
-        let convergence = ready.begin_convergence(self.now, snapshot);
-        if diagnostics {
-            self.queue(LogicalEffectBody::Consumer(
-                ConsumerEffect::PublishDiagnostics {
-                    activation: accepted.cut.activation,
-                    deadline: accepted.cut.diagnostic_deadline,
-                },
-            ));
-        }
-        if convergence {
+        if ready.begin_convergence(self.now, snapshot) {
             self.queue(LogicalEffectBody::Consumer(
                 ConsumerEffect::PublishConvergence {
                     activation: accepted.cut.activation,
-                    all_participations_closed: snapshot.all_participations_closed,
+                    all_node_executions_closed: snapshot.all_node_executions_closed,
                     remote_tracking_ended: snapshot.remote_tracking_ended,
                     local_resources_exited: snapshot.local_resources_exited,
                 },
             ));
         }
     }
+    fn publication_finished(&self) -> bool {
+        let stream = self.start.policy.output == LogicalOutputMode::ResultStream;
+        (!stream
+            || (self.output_exposed
+                && (self.state.conclusion() != Some(LogicalConclusion::Succeeded)
+                    || self.end_settled)))
+            && !self.ready.as_ref().is_some_and(|r| {
+                r.accepted().is_some()
+                    && r.convergence() != crate::ready::PublicationState::Published
+            })
+    }
+
     fn drive_final(&mut self) {
-        if self.state.conclusion().is_none()
-            || self.closing_pass
-            || !self.attempt.diagnostic_emitted
-            || !self.actions.is_empty()
-            || !self.outbox.is_empty()
-        {
-            return;
-        }
-        if self.start.policy.output == LogicalOutputMode::ResultStream {
-            if !self.output_exposed {
-                return;
-            }
-            if self.state.conclusion() == Some(LogicalConclusion::Succeeded) && !self.end_settled {
-                return;
-            }
-        }
-        if self.ready.as_ref().is_some_and(|r| {
-            r.accepted().is_some()
-                && (r.diagnostics() != crate::ready::PublicationState::Published
-                    || r.convergence() != crate::ready::PublicationState::Published)
-        }) {
-            return;
-        }
-        if !self.preparation_retired {
-            return;
-        }
-        if !self.stage_releasing {
-            self.stage_releasing = true;
-            self.queue(LogicalEffectBody::Governance(
-                GovernanceEffect::ReleaseExecutionStage,
-            ));
-            return;
-        }
-        if !self.stage_released {
-            return;
-        }
-        if !self.owner_completing {
-            self.owner_completing = true;
-            self.queue(LogicalEffectBody::Governance(
-                GovernanceEffect::CompleteWorkOwner,
-            ));
-            return;
-        }
-        if !self.owner_completed {
+        if self.closing_pass || !self.outbox.is_empty() || !self.protocol_join_ready() {
             return;
         }
         if self.close.is_some() && self.ingress_closed && !self.retirable {
@@ -716,17 +390,14 @@ impl LogicalExecutionCore {
     }
     pub(super) fn protocol_join_ready(&self) -> bool {
         self.state.conclusion().is_some()
-            && self.attempt.diagnostic_emitted
+            && self.attempt.cleanup_complete()
             && self.preparation_retired
-            && self.stage_released
-            && self.owner_completed
+            && self.publication_finished()
             && self.actions.is_empty()
             && self.outbox.iter().all(|effect| {
                 matches!(
                     effect.body,
-                    LogicalEffectBody::RegistryJoinReply { .. }
-                        | LogicalEffectBody::SnapshotReply { .. }
-                        | LogicalEffectBody::Retirable
+                    LogicalEffectBody::RegistryJoinReply { .. } | LogicalEffectBody::Retirable
                 )
             })
     }
@@ -734,37 +405,13 @@ impl LogicalExecutionCore {
         if self.supervision_failure.is_some() {
             return (!self.outbox.is_empty()).then_some(self.now);
         }
-        if self.continuation || !self.outbox.is_empty() || self.closing_pass || self.shortening_pass
-        {
+        if !self.outbox.is_empty() || self.closing_pass || self.shortening_pass {
             return Some(self.now);
         }
         let mut next = None;
         let mut offer = |at: MonotonicInstant| {
             next = Some(next.map_or(at, |old: MonotonicInstant| old.min(at)));
         };
-        let attempt = &self.attempt;
-        if attempt.closing.is_some() && !attempt.diagnostic_emitted {
-            if !attempt.initialized
-                || !attempt.pending_registry.is_empty()
-                || attempt.closure.is_some()
-            {
-                offer(self.now);
-            }
-            // Abort dispatch waits for the original read-close result. An
-            // eligible retry time is not runnable work while that action is
-            // still pending; its actual result supplies the next wake.
-            if (!attempt.read_owner || attempt.read_sealed)
-                && let Some(at) = attempt.stand_down.next_abort_at(self.now)
-            {
-                offer(at);
-            }
-            if !attempt.tracking_pass_done
-                && !attempt.stand_down.progress().tracking_complete
-                && let Some(at) = attempt.remote_deadline
-            {
-                offer(at);
-            }
-        }
         if let Some(at) = self
             .ready
             .as_ref()
@@ -785,10 +432,7 @@ impl LogicalExecutionCore {
         {
             return Err(InvariantViolation::Activation);
         }
-        if self.state.conclusion().is_some()
-            && !self.closing_pass
-            && attempt.establish.authority_open()
-        {
+        if self.state.conclusion().is_some() && !self.closing_pass && attempt.closing.is_none() {
             return Err(InvariantViolation::OpenAuthorityAfterConclusion);
         }
         if self.start.policy.output == LogicalOutputMode::ResultStream
@@ -805,7 +449,9 @@ impl LogicalExecutionCore {
             return Err(InvariantViolation::State);
         }
         if self.retirable
-            && (!self.owner_completed || !self.attempt.diagnostic_emitted || !self.ingress_closed)
+            && (!self.preparation_retired
+                || !self.attempt.cleanup_complete()
+                || !self.ingress_closed)
         {
             return Err(InvariantViolation::PrematureRetirement);
         }

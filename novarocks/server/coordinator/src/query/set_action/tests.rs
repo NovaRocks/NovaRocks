@@ -22,16 +22,16 @@ use super::super::{
 use super::*;
 use crate::task_execution::blocking_io::tests::OriginalExecutorsFixture;
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::sql::session::registry::{
     SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyValue,
 };
 use novarocks_query::sql::trino_admission::{TrinoStatementAction, admit_trino_statement};
 use novarocks_query::statement_kind::StatementKind;
-use novarocks_sql::compiler::{SqlCancellationObservation, SqlFunctionCatalog};
-use novarocks_workload_control::{
-    ResultWindowAlias, ResultWindowClass, RootWork, WorkClass, WorkRequest, WorkloadConfig,
-    WorkloadControl,
-};
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::AdmissionConfig;
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
+use novarocks_sql::compiler::SqlCancellationObservation;
 use std::sync::{
     Condvar, RwLock,
     atomic::{AtomicBool, Ordering},
@@ -103,8 +103,8 @@ impl Drop for ReleaseGate {
 struct Fixture {
     executors: OriginalExecutorsFixture,
     cpu: Arc<CoordinatorPlanningCpuSource>,
-    workload: WorkloadControl,
-    root: RootWork,
+    workload: StatementService,
+    root: AdmittedQuery,
     window: ResultWindowAlias,
     registry: Arc<SessionPropertyRegistry>,
     live: SessionSqlState,
@@ -116,18 +116,11 @@ impl Fixture {
                 tokio::runtime::Handle::current(),
             );
         let cpu = CoordinatorPlanningCpuSource::new(executors.dispatcher());
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        workload.mark_ready().unwrap();
-        let (root, window) = workload
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        workload.admission.open();
+        let (root, window) = workload.test_window(ResultWindowClass::Local);
         let window = window.retain_alias();
         let registry = Arc::new(SessionPropertyRegistry::new().unwrap());
         let mut live = SessionSqlState::default();
@@ -168,20 +161,21 @@ impl Fixture {
         mutation: SessionPropertyMutation,
         control: SqlCompileControl,
     ) -> SessionPropertyCpuInput {
-        let functions: Arc<dyn SqlFunctionCatalog> =
-            Arc::new(novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap());
+        use crate::fixtures::functions::{Numeric, Text};
+        let (interpreter, functions) =
+            crate::query_execution::required_constant_eval::test_constant_functions(&[
+                &Numeric, &Text,
+            ]);
+
         SessionPropertyCpuInput {
             source,
             mutation,
             staged: self.live.clone(),
             statement_time: crate::application::test_statement_time(),
             registry: Arc::clone(&self.registry),
-            interpreter: Arc::new(
-                crate::query_execution::required_constant_eval::test_required_constant_interpreter(
-                ),
-            ),
+            interpreter: Arc::new(interpreter),
             control,
-            scope: self.root.owner.scope(),
+            scope: self.root.statement.clone(),
             window: self.window.clone(),
             catalog: Arc::new(RwLock::new(
                 novarocks_sql::planning::catalog::PlannerMemoryCatalog::default(),
@@ -209,9 +203,8 @@ impl Fixture {
             "output/source backing really dropped independently of CPU exit"
         );
         drop(self.window);
-        self.root.owner.complete();
-        self.root.business.release();
-        assert_eq!(self.workload.snapshot().root_responsibilities, 0);
+        self.root.statement.settle();
+        self.workload.assert_idle();
     }
 }
 fn poll_context() -> Context<'static> {
@@ -350,7 +343,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
             else {
                 panic!("original Root resource refusal remains in the compile-control port");
             };
-            assert!(source.downcast_ref::<WorkError>().is_some());
+            assert!(source.downcast_ref::<StatementError>().is_some());
             assert_eq!(source.failure_fact().class(), FailureClass::Resource);
         } else {
             assert_eq!(
@@ -375,7 +368,7 @@ async fn set_whole_cpu_business_failure_is_atomic_and_resource_source_is_not_pro
 #[tokio::test(flavor = "current_thread")]
 async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
     use novarocks_connector_types::{
-        ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId, ProviderBindingEpoch,
+        CatalogName, ConnectorName, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use novarocks_mv::session_properties::{
         INCREMENTAL_REFRESH_ENABLED, incremental_refresh_enabled_declaration,
@@ -385,9 +378,9 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         PropertyDeclaration, SessionPropertyError,
     };
 
-    struct IcebergDeclarations(ConnectorProviderId);
+    struct IcebergDeclarations(ConnectorName);
     impl CatalogPropertyDeclarationFactory for IcebergDeclarations {
-        fn provider_id(&self) -> &ConnectorProviderId {
+        fn connector_name(&self) -> &ConnectorName {
             &self.0
         }
         fn declarations(
@@ -410,25 +403,25 @@ async fn scoped_set_and_reset_use_the_same_catalog_key_and_original_cpu() {
         }
     }
 
-    let provider_id = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector_name = ConnectorName::parse("iceberg").unwrap();
     let registry = Arc::new(
         SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(IcebergDeclarations(
-            provider_id.clone(),
+            connector_name.clone(),
         ))])
         .unwrap(),
     );
-    let instance_id = ConnectorInstanceId::parse("lake").unwrap();
-    let binding_key = ConnectorProviderBindingKey {
-        instance_id: instance_id.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+    let catalog_name = CatalogName::parse("lake").unwrap();
+    let binding_key = LocalConnectorBindingKey {
+        catalog_name: catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
     };
     let identity = CatalogPropertyIdentity {
-        attachment_id: uuid::Uuid::from_u128(1),
+        source_entry_id: uuid::Uuid::from_u128(1),
         control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId::from_bytes(
             [1; 16],
         ),
-        instance_id,
-        provider_id,
+        catalog_name,
+        connector_name,
         generation: 1,
         binding_key: binding_key.clone(),
     };
@@ -680,11 +673,12 @@ async fn trino_system_set_and_reset_do_not_consult_the_catalog() {
 
 #[tokio::test(flavor = "current_thread")]
 async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
     use novarocks_query::session_error::QueryServiceErrorKind;
     use novarocks_query::sql::catalog::{SessionCatalogPort, SessionCatalogService};
     use novarocks_query::sql::trino_admission::UseAdmitError;
+    use novarocks_resource_api::stop::StopSource;
 
     #[derive(Default)]
     struct NamespaceCatalog(Mutex<Vec<String>>);
@@ -728,9 +722,9 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
                 .push(format!("external:{catalog}.{database}"));
             match database {
                 "missing" => Ok(false),
-                "provider_offline" => Err(QueryServiceError::new(
+                "connector_offline" => Err(QueryServiceError::new(
                     QueryServiceErrorKind::Unavailable,
-                    "original provider failure",
+                    "original connector failure",
                 )),
                 "cancelled" => Err(QueryServiceError::new(
                     QueryServiceErrorKind::Interrupted,
@@ -744,10 +738,12 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
     let observations = Arc::new(NamespaceCatalog::default());
     let resolver: SessionCatalogService = observations.clone();
     let fixture = Fixture::new();
-    let capacity =
-        QueryResultCapacityBinding::try_new(&fixture.root.owner.scope(), fixture.window.clone())
-            .unwrap();
-    let stop = ConnectorStopOwner::new();
+    let capacity = QueryResultCapacityBinding::try_new(
+        &fixture.root.statement.clone(),
+        fixture.window.clone(),
+    )
+    .unwrap();
+    let stop = StopSource::new();
     for (source, current, expected, calls) in [
         (
             r#"USE "LAKE"."MiXeD""#,
@@ -816,10 +812,10 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
             &["ready:forbidden"][..],
         ),
         (
-            "USE lake.provider_offline",
+            "USE lake.connector_offline",
             None,
             Err((QueryServiceErrorKind::Unavailable, None)),
-            &["ready:lake", "external:lake.provider_offline"][..],
+            &["ready:lake", "external:lake.connector_offline"][..],
         ),
         (
             "USE lake.cancelled",
@@ -840,26 +836,32 @@ async fn trino_use_preserves_identifiers_and_resolves_the_actual_namespace() {
             panic!("expected an admitted USE");
         };
         assert_eq!(kind, StatementKind::Use);
-        let result = resolve_database_context(
-            &resolver,
-            current,
-            SessionNamespace {
-                catalog: catalog.as_ref(),
-                schema: &schema,
-                source,
-                span,
-            },
-            ConnectorRequestContext::try_new(
-                Instant::now() + Duration::from_secs(30),
-                stop.view(),
-                1024,
-                2048,
-                novarocks_connector_types::testkit::statement_operation_identity(),
+        let result =
+            resolve_database_context(
+                &resolver,
+                &novarocks_access_control::StatementAccess {
+                    subject: novarocks_access_control::AccessSubject::new("test", vec![]).unwrap(),
+                    policy: std::sync::Arc::new(
+                        novarocks_access_control_testkit::TestPolicy::default(),
+                    ),
+                },
+                &novarocks_query::cancellation::QueryCancellationSource::new().view(),
+                current,
+                SessionNamespace {
+                    catalog: catalog.as_ref(),
+                    schema: &schema,
+                    source,
+                    span,
+                },
+                ConnectorRequestContext::try_new(
+                    Instant::now() + Duration::from_secs(30),
+                    stop.view(),
+                    novarocks_connector_types::testkit::statement_operation_identity(),
+                )
+                .unwrap(),
+                &capacity,
             )
-            .unwrap(),
-            &capacity,
-        )
-        .await;
+            .await;
         match expected {
             Ok((catalog, database)) => {
                 let context = result.unwrap();
@@ -942,7 +944,7 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     let Fixture {
         mut executors,
         cpu,
-        workload,
+        workload: _,
         root,
         window,
         ..
@@ -955,7 +957,5 @@ async fn set_original_cpu_worker_panic_health_never_becomes_property_data() {
     executors.shutdown().await;
     assert_eq!(window.retained_payload_bytes(), 0);
     drop(window);
-    root.owner.complete();
-    root.business.release();
-    assert_eq!(workload.snapshot().root_responsibilities, 0);
+    root.statement.settle();
 }

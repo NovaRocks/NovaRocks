@@ -30,7 +30,8 @@ use novarocks_connector_types::{
 use novarocks_sql::{
     binding::SqlTableBindingId,
     compiler::{
-        SessionOptimizerSettings, SqlImvPlanningInput, SqlImvRewriteValidation, SqlSessionContext,
+        OptimizerWorkerCount, SessionOptimizerSettings, SqlImvPlanningInput,
+        SqlImvRewriteValidation, SqlSessionContext,
     },
     planning::{
         dml::DmlStatisticsSnapshot,
@@ -68,10 +69,11 @@ pub(crate) async fn cost_candidate(
     target: &MvTargetBinding,
     context: &ConnectorRequestContext,
     settings: &SessionOptimizerSettings,
+    workers: OptimizerWorkerCount,
     strategy: &RefreshStrategy,
     partition: Option<&PreparedPartitionReplacement>,
 ) -> Result<f64, PreparationError> {
-    let bindings = Arc::new(QueryTableBindingStore::try_new()?);
+    let bindings = io.captured_sources().execution_bindings()?;
     let sources = io.captured_sources();
     if let Some(views) = sources.views() {
         bindings.retain_statement_views(views).await;
@@ -81,8 +83,10 @@ pub(crate) async fn cost_candidate(
         .transpose()?;
     let overlays = freeze_captured_source_overlays(&sources)?;
     let query = Box::new((*rewrite.canonical_select_query).clone());
-    let control =
-        crate::query_execution::planning::sql_compile_control_from_connector_request(context);
+    let control = crate::query_execution::planning::sql_compile_control_from_statement(
+        context,
+        io.cancellation(),
+    );
     let imv = if matches!(
         strategy,
         RefreshStrategy::AppendOnly | RefreshStrategy::ContentLocate(_)
@@ -113,7 +117,7 @@ pub(crate) async fn cost_candidate(
     } else {
         None
     };
-    let capture = capture_catalog(
+    let mut capture = capture_catalog(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(query.clone()),
             ports: ports.clone(),
@@ -127,6 +131,8 @@ pub(crate) async fn cost_candidate(
         io,
     )
     .await?;
+    io.captured_sources()
+        .inherit_policies(&mut capture.catalog)?;
 
     let mut volumes = HashMap::new();
     if let (Some(proof), Some(bound)) = (partition, partition_bindings.as_deref()) {
@@ -211,7 +217,7 @@ pub(crate) async fn cost_candidate(
                             revision.clone(),
                         );
                         let retained = io
-                            .source_read(ports, &read.planning, request, context.clone())
+                            .historical_cost_source(ports, &read.planning, request, context.clone())
                             .await?;
                         if retained.request().selection().to_snapshot_id() != from_exclusive
                             || retained.request().to_revision() != revision
@@ -250,6 +256,7 @@ pub(crate) async fn cost_candidate(
         sealed_functions: Arc::clone(ports.sealed_functions()),
         constant_policy: ports.constant_policy(),
         statistics,
+        workers,
         control,
     })
     .map_err(|error| {
@@ -412,7 +419,6 @@ fn manifest_count(
     upper_bound: bool,
 ) -> Result<(u64, bool), String> {
     if let Some(StatisticsMetricState::Available(observed)) = evidence.metrics().get(metric)
-        && observed.describes_queried_rows()
         && observed.basis_version() == evidence.data_version()
         && observed.source() == &StatisticsMetricSource::CurrentManifest
         && let StatisticsMetricValue::U64(count) = observed.value()

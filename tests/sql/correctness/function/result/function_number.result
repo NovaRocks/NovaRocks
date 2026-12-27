@@ -42,3 +42,17 @@ probe_id	build_id	number_text
 5	6	1
 8	9	NaN
 10	10	NULL
+
+-- query 13
+-- types	integer	boolean	boolean	boolean
+id	finite	infinite	not_a_number
+1	false	true	false
+2	true	false	false
+3	true	false	false
+4	true	false	false
+5	true	false	false
+6	true	false	false
+7	false	true	false
+8	false	false	true
+9	false	false	true
+10	NULL	NULL	NULL

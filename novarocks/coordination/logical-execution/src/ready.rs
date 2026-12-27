@@ -70,7 +70,7 @@ pub(crate) enum PublicationState {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct ConvergenceSnapshot {
-    pub all_participations_closed: bool,
+    pub all_node_executions_closed: bool,
     pub remote_tracking_ended: bool,
     pub local_resources_exited: bool,
 }
@@ -93,7 +93,6 @@ pub(crate) struct InternalReady {
     budgets: ObservationBudgets,
     source: Option<ConsumerSource>,
     accepted: Option<ReadyAcceptance>,
-    diagnostics: PublicationState,
     convergence: PublicationState,
 }
 
@@ -121,15 +120,11 @@ impl InternalReady {
             budgets,
             source: None,
             accepted: None,
-            diagnostics: PublicationState::Waiting,
             convergence: PublicationState::Waiting,
         }
     }
     pub(crate) const fn accepted(&self) -> Option<ReadyAcceptance> {
         self.accepted
-    }
-    pub(crate) const fn diagnostics(&self) -> PublicationState {
-        self.diagnostics
     }
     pub(crate) const fn convergence(&self) -> PublicationState {
         self.convergence
@@ -209,7 +204,7 @@ impl InternalReady {
         }
     }
 
-    /// A valid proposal may wait for the exact root/seal/Establish facts.
+    /// A valid proposal may wait for the exact root, seal and header facts.
     pub(crate) fn propose(
         &mut self,
         proposal: ReadyProposal,
@@ -258,7 +253,7 @@ impl InternalReady {
         current: AttemptActivationIdentity,
         root_finished: bool,
         success_sealed: bool,
-        establish_ready: bool,
+        headers_ready: bool,
         consumed_end: Option<RootResultEnd>,
         delivery_failed_or_pending: bool,
         concluded: bool,
@@ -268,7 +263,7 @@ impl InternalReady {
             || delivery_failed_or_pending
             || !root_finished
             || !success_sealed
-            || !establish_ready
+            || !headers_ready
         {
             return Ok(None);
         }
@@ -301,7 +296,6 @@ impl InternalReady {
             activation: current,
             root: record.root,
             cut: now,
-            diagnostic_deadline: now.saturating_add(self.budgets.diagnostics),
             convergence_deadline: now.saturating_add(self.budgets.convergence),
             end: proposal.end,
         };
@@ -357,27 +351,8 @@ impl InternalReady {
         }))
     }
 
-    /// Independent publication machines. Deadline yields an honest partial
-    /// snapshot; it never marks missing diagnostics or work exit complete.
-    pub(crate) fn begin_diagnostics(&mut self, now: MonotonicInstant, complete: bool) -> bool {
-        let Some(accepted) = self.accepted else {
-            return false;
-        };
-        if self.diagnostics != PublicationState::Waiting
-            || (!complete && now < accepted.cut.diagnostic_deadline)
-        {
-            return false;
-        }
-        self.diagnostics = PublicationState::InFlight;
-        true
-    }
-    pub(crate) fn diagnostics_published(&mut self) -> bool {
-        if self.diagnostics != PublicationState::InFlight {
-            return false;
-        }
-        self.diagnostics = PublicationState::Published;
-        true
-    }
+    /// The deadline publishes an honest partial snapshot. It never marks work
+    /// exit complete.
     pub(crate) fn begin_convergence(
         &mut self,
         now: MonotonicInstant,
@@ -387,7 +362,7 @@ impl InternalReady {
             return false;
         };
         let complete = snapshot.local_resources_exited
-            && (snapshot.all_participations_closed || snapshot.remote_tracking_ended);
+            && (snapshot.all_node_executions_closed || snapshot.remote_tracking_ended);
         if self.convergence != PublicationState::Waiting
             || (!complete && now < accepted.cut.convergence_deadline)
         {
@@ -405,14 +380,7 @@ impl InternalReady {
     }
     pub(crate) fn pending_observation_deadline(&self) -> Option<MonotonicInstant> {
         let cut = self.accepted?.cut;
-        match (self.diagnostics, self.convergence) {
-            (PublicationState::Waiting, PublicationState::Waiting) => {
-                Some(cut.diagnostic_deadline.min(cut.convergence_deadline))
-            }
-            (PublicationState::Waiting, _) => Some(cut.diagnostic_deadline),
-            (_, PublicationState::Waiting) => Some(cut.convergence_deadline),
-            _ => None,
-        }
+        (self.convergence == PublicationState::Waiting).then_some(cut.convergence_deadline)
     }
     pub(crate) fn original_consumer_exited(&self) -> bool {
         self.source.as_ref().is_some_and(|s| s.exited)

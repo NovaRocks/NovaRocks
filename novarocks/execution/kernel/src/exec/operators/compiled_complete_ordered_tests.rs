@@ -20,8 +20,14 @@
 //! or partition width. Literal group results and recorded public port requests
 //! are independent oracles. This component owns no external service/process.
 
-use super::super::super::super::{Event, session_for};
+use super::super::super::{Event, session_for};
 use super::*;
+use crate::exec::operators::scan::StreamScanSourceOperatorFactory;
+use crate::exec::operators::scan::ordered_source_fixture::{BoundOp, Pages, Source};
+use crate::exec::pipeline::operator::ExitReason;
+use crate::exec::pipeline::operator_exit::test_support::exit_now;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::ArrayRef;
 
 #[derive(Clone, Copy, Debug)]
@@ -89,7 +95,7 @@ fn complete_fixture_with_types(
             &fixture_sources,
         );
     let source = builder.reserve_node_id().unwrap();
-    let (columns, read) = crate::runtime::task::scan::compiled_fixture::add_typed_scan(
+    let (columns, read) = crate::runtime::task::scan::compiled_fixture::add_connector_scan(
         &mut builder,
         source,
         &types,
@@ -98,7 +104,6 @@ fn complete_fixture_with_types(
             Arc::from("v0"),
         )],
     );
-    let sequence = |ordinal: usize| AggregateSequenceId::new(41 + ordinal as u32);
     let (input, calls) = match mode {
         CompleteMode::ZeroCalls => (source, vec![]),
         CompleteMode::Single => (
@@ -125,9 +130,7 @@ fn complete_fixture_with_types(
                 .enumerate()
                 .map(|(ordinal, bound)| CallSpec {
                     bound,
-                    phase: AggregatePhase::Partial {
-                        sequence: sequence(ordinal),
-                    },
+                    phase: AggregatePhase::Partial,
                     id: AggregateCallId::new(10 + ordinal as u32),
                     arguments: if ordinal == 0 {
                         vec![]
@@ -151,9 +154,7 @@ fn complete_fixture_with_types(
                     .enumerate()
                     .map(|(ordinal, bound)| CallSpec {
                         bound,
-                        phase: AggregatePhase::Final {
-                            sequence: sequence(ordinal),
-                        },
+                        phase: AggregatePhase::Final,
                         id: AggregateCallId::new(20 + ordinal as u32),
                         arguments: vec![states[ordinal + 1]],
                         distinct: false,
@@ -222,7 +223,7 @@ fn complete_fixture_with_types(
             ty: definition.values()[value].ty.clone(),
         })
         .collect();
-    let mut filter = physical_filter(
+    let filter = physical_filter(
         fragment,
         producer,
         source,
@@ -234,16 +235,6 @@ fn complete_fixture_with_types(
         NullOrdering::First,
         2,
     );
-    if matches!(mode, CompleteMode::FinalMerge) {
-        filter.consumers[0].target = RuntimeFilterConsumerTarget::AggregateTopNScanField {
-            producer: filter.producers[0].witness,
-            lineage: Box::from([RuntimeFilterLineageStep::AggregateGroupKey {
-                fragment,
-                node: input,
-                group_key_ordinal: 0,
-            }]),
-        };
-    }
     let mut plan = crate::exec::operators::family_fixture::constant_sources::PlanBuilder::new(
         PlanVersionId::try_new([122; 16]).unwrap(),
         &fixture_sources,
@@ -260,16 +251,16 @@ fn complete_fixture_with_types(
     let plan = plan.finish_observed(&FixtureControl).unwrap();
     let package = packages_with_reads(
         &plan,
-        &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+        &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
     )
     .remove(&fragment)
     .unwrap();
-    let program = compile_with_providers(
+    let program = compile_with_connectors(
         package,
         &catalog,
         dop,
         true,
-        &crate::runtime::task::scan::compiled_fixture::providers(),
+        &crate::runtime::task::scan::compiled_fixture::connectors(),
     );
     let producer = program.graph().nodes().iter().enumerate().find_map(|(id, node)| {
         matches!(node.kind(), ProgramNodeKind::Aggregate { topn_filters, .. } if !topn_filters.is_empty())
@@ -317,9 +308,9 @@ fn run_complete_typed(
     key_type: FunctionValueType,
 ) {
     let mut f = complete_fixture_with_types(mode, dop, key_type.clone(), int64(true));
-    let tracker = MemTracker::new_root("complete-ordered-pipeline");
-    tracker.install_limit_once(64 << 20).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-pipeline");
+    tracker.reject_above(64 << 20);
+    f.input.attach_test_source(&tracker);
     let producer = session_for(&f.program, f.producer);
     let (scan, input) = f.program.scan_inputs().iter().next().unwrap();
     let ProgramNodeKind::Scan {
@@ -501,7 +492,7 @@ fn run_complete_typed(
 }
 
 #[test]
-fn compiled_ordered_complete_actual_final_processors_preserve_results_partitions_and_last_projection()
+fn compiled_ordered_complete_actual_final_operators_preserve_results_partitions_and_last_projection()
  {
     for mode in [
         CompleteMode::Single,
@@ -524,16 +515,14 @@ fn compiled_ordered_complete_preparation_releases_refused_final_stage_before_bin
         KernelFailure::ResourceExhausted,
     ] {
         let f = complete_fixture(CompleteMode::Single, 2);
-        let tracker = MemTracker::new_root("complete-ordered-final-refusal");
-        tracker
-            .install_limit_once(if cause == KernelFailure::ResourceExhausted {
-                1
-            } else {
-                64 << 20
-            })
-            .unwrap();
+        let tracker = LayoutProbe::new("complete-ordered-final-refusal");
+        tracker.reject_above(if cause == KernelFailure::ResourceExhausted {
+            1
+        } else {
+            64 << 20
+        });
         let runtime = state(tracker.clone());
-        let factory = CompiledAggregateProcessorFactory::prepare_ordered(
+        let factory = AggregationOperatorFactory::prepare_ordered(
             f.program.clone(),
             f.producer,
             runtime.error_state(),
@@ -544,7 +533,7 @@ fn compiled_ordered_complete_preparation_releases_refused_final_stage_before_bin
         let session = session_for(&f.program, f.producer);
         let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
         let mut control = RuntimeKernelControl::new(runtime.error_state());
-        control.bind_mem_tracker(tracker.clone());
+        control.observe_allocations(tracker.clone());
         if cause != KernelFailure::ResourceExhausted {
             runtime.error_state().set_error(cause.clone());
         }
@@ -577,14 +566,14 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     )
     .unwrap();
     let mut f = complete_fixture_with_payload(CompleteMode::ZeroCalls, 1, ty.clone());
-    let tracker = MemTracker::new_root("complete-ordered-largeint-source");
-    tracker.install_limit_once(64 << 20).unwrap();
-    f.input.try_transfer_to(&tracker).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-largeint-source");
+    tracker.reject_above(64 << 20);
+    f.input.attach_test_source(&tracker);
     let runtime = state(tracker.clone());
     let creation = construction(&tracker, &runtime);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let mut control = RuntimeKernelControl::new(runtime.error_state());
-    control.bind_mem_tracker(tracker.clone());
+    control.observe_allocations(tracker.clone());
     let producer = session_for(&f.program, f.producer);
     let (&scan_id, _) = f.program.scan_inputs().iter().next().unwrap();
     let ProgramNodeKind::Scan {
@@ -638,7 +627,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
     });
     source.pages.push(f.input.clone());
     source.pages.end();
-    let factory = StreamScanSourceFactory::new_compiled_ordered(
+    let factory = StreamScanSourceOperatorFactory::new_compiled_ordered(
         7,
         Arc::new(BoundOp(source.clone())),
         None,
@@ -654,7 +643,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
         crate::exec::pipeline::driver_step::ConnectorTurnControl::new();
     connector_host.begin(std::time::Instant::now() + std::time::Duration::from_secs(30));
     operator.bind_connector_turn(turn, connector_host.observation());
-    operator.set_mem_tracker(tracker.clone());
+
     operator.set_construction_factory(creation.clone());
     operator.set_task_event_sink(effects.clone());
     operator.prepare().unwrap();
@@ -686,15 +675,8 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
         crate::exec::pipeline::step::NextStep::Finished
     ));
     drop(processor);
-    operator.close().unwrap();
+    exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
     assert!(source.pages.exit.is_exited());
-    let exit = operator.observe_exit();
-    assert!(matches!(
-        exit.progress,
-        crate::exec::pipeline::operator::ExitProgress::Exited
-    ));
-    assert!(exit.failure.is_none());
-    assert!(exit.unresolved_exit.is_none());
     assert_eq!(source.claims.load(Ordering::SeqCst), 1);
     assert_eq!(source.pages.closes.load(Ordering::SeqCst), 1);
     assert_eq!(source.pages.consumed.load(Ordering::SeqCst), 1);
@@ -746,7 +728,7 @@ fn compiled_ordered_complete_largeint_payload_keeps_real_source_and_last_buffer_
 }
 
 #[test]
-fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_processor() {
+fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_operator() {
     let mut types = vec![
         DataType::Int8,
         DataType::Int16,
@@ -756,7 +738,7 @@ fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_pro
         DataType::Decimal128(20, 3),
     ];
     // Connector assignments declare these three units. Second is protected by
-    // the shared core/type tests; this provider has no seconds assignment ABI.
+    // the shared core/type tests; this connector has no seconds assignment ABI.
     for unit in [
         TimeUnit::Millisecond,
         TimeUnit::Microsecond,
@@ -786,11 +768,11 @@ fn compiled_ordered_complete_numeric_keys_use_the_actual_host_scan_and_final_pro
 #[test]
 fn compiled_ordered_complete_pending_endpoint_cannot_run_or_bind_on_the_local_partial() {
     let f = complete_fixture(CompleteMode::Single, 2);
-    let tracker = MemTracker::new_root("complete-ordered-pending-endpoint");
-    tracker.install_limit_once(64 << 20).unwrap();
+    let tracker = LayoutProbe::new("complete-ordered-pending-endpoint");
+    tracker.reject_above(64 << 20);
     let runtime = state(tracker.clone());
     let creation = construction(&tracker, &runtime);
-    let factory = CompiledAggregateProcessorFactory::prepare_ordered(
+    let factory = AggregationOperatorFactory::prepare_ordered(
         f.program.clone(),
         f.producer,
         runtime.error_state(),
@@ -813,7 +795,7 @@ fn compiled_ordered_complete_pending_endpoint_cannot_run_or_bind_on_the_local_pa
     drop(pending);
     let mut local = partial.create(2, 0);
     initialize(local.as_mut(), &tracker, &creation, &runtime);
-    local.close().unwrap();
+    exit_now(local.as_mut(), ExitReason::Finished).unwrap();
     let producer = session_for(&f.program, f.producer);
     let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
     let control = RuntimeKernelControl::new(runtime.error_state());

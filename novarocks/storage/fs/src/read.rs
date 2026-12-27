@@ -28,7 +28,7 @@ use novarocks_connector_types::StorageAccessDomainId;
 
 use crate::{
     BoundFile, DataCachePolicy, FileCancellation, FileError, FileErrorKind, FileIdentity,
-    FileIoRuntime, FileIoSpawner, FileResult, PhysicalPruning, ScanPredicate,
+    FileIoRuntime, FileIoSpawner, FileResult, ParquetLeafPredicate,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -240,8 +240,12 @@ pub struct FileReadRequest {
     pub range: FileReadRange,
     pub projection: FileProjection,
     pub sizing: ReaderSizing,
-    pub predicates: Vec<ScanPredicate>,
-    pub pruning: PhysicalPruning,
+    /// Leaf domains every returned row group may still satisfy. They narrow
+    /// what is read and never replace the caller's own row check.
+    pub predicates: Arc<[ParquetLeafPredicate]>,
+    /// The only row groups this read may use, by file ordinal. `None` leaves
+    /// the choice to the byte range.
+    pub row_groups: Option<Vec<usize>>,
     pub options: FileReaderOptions,
     pub cache: Option<DataCachePolicy>,
     pub prepared_input: Option<PreparedFileInput>,
@@ -251,8 +255,8 @@ pub struct FileReadRequest {
 /// How a file reader interprets optional Arrow schema metadata in a Parquet footer.
 ///
 /// Table formats select this policy explicitly; it never changes raw physical
-/// facts, including field IDs or ordered key/value metadata. The version is part
-/// of the interpretation cache identity.
+/// facts, including field IDs or ordered key/value metadata. Scan-local reuse requires
+/// the same interpretation policy.
 // Design: ADR-0213 (docs/adr/ADR-0213-iceberg-read-interpretation-and-current-write-authority.md)
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ParquetInterpretationPolicy {
@@ -265,19 +269,6 @@ pub enum ParquetInterpretationPolicy {
 }
 
 impl ParquetInterpretationPolicy {
-    pub(crate) fn cache_identity(self) -> &'static [u8] {
-        match self {
-            Self::UseArrowHint => b"arrow-hint/use/v1",
-            Self::SkipArrowHint => b"arrow-hint/skip/v1",
-            Self::DerivedByteRepresentation {
-                preserve_top_level_dictionary: false,
-            } => b"derived-byte-representation/view/v1",
-            Self::DerivedByteRepresentation {
-                preserve_top_level_dictionary: true,
-            } => b"derived-byte-representation/view-and-dictionary/v1",
-        }
-    }
-
     pub(crate) fn arrow_options(self) -> parquet::arrow::arrow_reader::ArrowReaderOptions {
         parquet::arrow::arrow_reader::ArrowReaderOptions::new()
             .with_skip_arrow_metadata(self != Self::UseArrowHint)

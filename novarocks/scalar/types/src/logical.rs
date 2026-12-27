@@ -24,13 +24,19 @@ pub enum ValueLogicalType {
     Physical,
     Json,
     Variant,
-    Hll,
-    Bitmap,
     Object,
     Percentile,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
     LargeInt,
     Uuid,
+    Color,
     Number,
+    JsonPath,
 }
 
 pub const NR_LOGICAL_TYPE_KEY: &str = "nr_logical_type";
@@ -42,13 +48,19 @@ impl ValueLogicalType {
             Self::Physical => None,
             Self::Json => Some("json"),
             Self::Variant => Some("variant"),
-            Self::Hll => Some("hll"),
-            Self::Bitmap => Some("bitmap"),
             Self::Object => Some("object"),
             Self::Percentile => Some("percentile"),
+            Self::HyperLogLog => Some("hyperloglog"),
+            Self::QDigestBigint => Some("qdigest(bigint)"),
+            Self::QDigestReal => Some("qdigest(real)"),
+            Self::QDigestDouble => Some("qdigest(double)"),
+            Self::TDigest => Some("tdigest"),
+            Self::SetDigest => Some("setdigest"),
             Self::LargeInt => Some("largeint"),
             Self::Uuid => Some("uuid"),
+            Self::Color => Some("color"),
             Self::Number => Some("number"),
+            Self::JsonPath => Some("jsonpath"),
         }
     }
 
@@ -56,47 +68,37 @@ impl ValueLogicalType {
         match value {
             "json" => Ok(Self::Json),
             "variant" => Ok(Self::Variant),
-            "hll" => Ok(Self::Hll),
-            "bitmap" => Ok(Self::Bitmap),
             "object" => Ok(Self::Object),
             "percentile" => Ok(Self::Percentile),
+            "hyperloglog" => Ok(Self::HyperLogLog),
+            "qdigest(bigint)" => Ok(Self::QDigestBigint),
+            "qdigest(real)" => Ok(Self::QDigestReal),
+            "qdigest(double)" => Ok(Self::QDigestDouble),
+            "tdigest" => Ok(Self::TDigest),
+            "setdigest" => Ok(Self::SetDigest),
             "largeint" => Ok(Self::LargeInt),
             "uuid" => Ok(Self::Uuid),
+            "color" => Ok(Self::Color),
             "number" => Ok(Self::Number),
+            "jsonpath" => Ok(Self::JsonPath),
             _ => Err(ValueTypeError::UnknownLogicalMetadata),
         }
-    }
-
-    /// Borrow the complete marker grammar while preserving the original
-    /// final-result spelling contract for the five legacy domains only.
-    /// Carrier qualification remains with the caller's exact boundary.
-    pub fn from_legacy_compatible_metadata_value(value: &str) -> Result<Self, ValueTypeError> {
-        if let Ok(logical) = Self::from_metadata_value(value) {
-            return Ok(logical);
-        }
-        let value = value.trim();
-        for logical in [
-            Self::Json,
-            Self::Hll,
-            Self::Bitmap,
-            Self::Object,
-            Self::Percentile,
-        ] {
-            if logical
-                .metadata_value()
-                .is_some_and(|name| value.eq_ignore_ascii_case(name))
-            {
-                return Ok(logical);
-            }
-        }
-        Err(ValueTypeError::UnknownLogicalMetadata)
     }
 
     pub fn validate_carrier(self, data_type: &DataType) -> Result<(), ValueTypeError> {
         let valid = match self {
             Self::Physical => true,
-            Self::Json | Self::Variant | Self::Number => matches!(data_type, DataType::LargeBinary),
-            Self::Hll | Self::Bitmap | Self::Object | Self::Percentile => {
+            Self::Json | Self::Variant | Self::JsonPath | Self::Number => {
+                matches!(data_type, DataType::LargeBinary)
+            }
+            Self::HyperLogLog => matches!(data_type, DataType::Binary),
+            Self::QDigestBigint => matches!(data_type, DataType::Binary),
+            Self::QDigestReal => matches!(data_type, DataType::Binary),
+            Self::QDigestDouble => matches!(data_type, DataType::Binary),
+            Self::TDigest => matches!(data_type, DataType::Binary),
+            Self::SetDigest => matches!(data_type, DataType::Binary),
+            Self::Color => matches!(data_type, DataType::Int32),
+            Self::Object | Self::Percentile => {
                 matches!(data_type, DataType::Binary | DataType::LargeBinary)
             }
             Self::LargeInt | Self::Uuid => matches!(data_type, DataType::FixedSizeBinary(16)),
@@ -620,50 +622,17 @@ mod tests {
     use std::sync::Arc;
 
     #[test]
-    fn complete_marker_grammar_preserves_only_original_legacy_spellings() {
-        for logical in [
-            ValueLogicalType::Json,
-            ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
-            ValueLogicalType::Object,
-            ValueLogicalType::Percentile,
-            ValueLogicalType::LargeInt,
-            ValueLogicalType::Uuid,
-            ValueLogicalType::Number,
-        ] {
-            let canonical = logical.metadata_value().unwrap();
+    fn json_path_metadata_requires_the_canonical_spelling() {
+        let path = ValueLogicalType::JsonPath;
+        assert_eq!(path.metadata_value(), Some("jsonpath"));
+        assert_eq!(ValueLogicalType::from_metadata_value("jsonpath"), Ok(path));
+        for value in ["JSONPATH", " jsonpath ", "json_path"] {
             assert_eq!(
-                ValueLogicalType::from_legacy_compatible_metadata_value(canonical),
-                Ok(logical)
-            );
-            let decorated = format!(" {} ", canonical.to_ascii_uppercase());
-            let expected = if matches!(
-                logical,
-                ValueLogicalType::LargeInt
-                    | ValueLogicalType::Variant
-                    | ValueLogicalType::Uuid
-                    | ValueLogicalType::Number
-            ) {
-                Err(ValueTypeError::UnknownLogicalMetadata)
-            } else {
-                Ok(logical)
-            };
-            assert_eq!(
-                ValueLogicalType::from_legacy_compatible_metadata_value(&decorated),
-                expected
-            );
-            assert_eq!(
-                ValueLogicalType::from_metadata_value(&decorated),
+                ValueLogicalType::from_metadata_value(value),
                 Err(ValueTypeError::UnknownLogicalMetadata)
             );
         }
-        for value in ["", "   ", "unknown", "physical"] {
-            assert_eq!(
-                ValueLogicalType::from_legacy_compatible_metadata_value(value),
-                Err(ValueTypeError::UnknownLogicalMetadata)
-            );
-        }
+        assert!(path.validate_carrier(&DataType::Binary).is_err());
     }
 
     #[test]
@@ -672,10 +641,16 @@ mod tests {
             (ValueLogicalType::Json, DataType::LargeBinary),
             (ValueLogicalType::Variant, DataType::LargeBinary),
             (ValueLogicalType::Number, DataType::LargeBinary),
-            (ValueLogicalType::Hll, DataType::Binary),
-            (ValueLogicalType::Bitmap, DataType::Binary),
+            (ValueLogicalType::JsonPath, DataType::LargeBinary),
             (ValueLogicalType::Object, DataType::LargeBinary),
             (ValueLogicalType::Percentile, DataType::Binary),
+            (ValueLogicalType::HyperLogLog, DataType::Binary),
+            (ValueLogicalType::QDigestBigint, DataType::Binary),
+            (ValueLogicalType::QDigestReal, DataType::Binary),
+            (ValueLogicalType::QDigestDouble, DataType::Binary),
+            (ValueLogicalType::TDigest, DataType::Binary),
+            (ValueLogicalType::SetDigest, DataType::Binary),
+            (ValueLogicalType::Color, DataType::Int32),
             (ValueLogicalType::LargeInt, DataType::FixedSizeBinary(16)),
             (ValueLogicalType::Uuid, DataType::FixedSizeBinary(16)),
         ] {

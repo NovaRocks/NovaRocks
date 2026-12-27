@@ -22,7 +22,7 @@ use crate::exec::pipeline::{
     step::NextStep,
     test_driver::TestDriver,
 };
-use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+use crate::runtime::runtime_state::RuntimeState;
 use std::sync::{
     Mutex,
     atomic::{AtomicBool, Ordering},
@@ -94,7 +94,6 @@ fn input(values: Vec<Option<i8>>) -> Chunk {
     )
 }
 fn prepare(operator: &mut dyn Operator, state: &RuntimeState) {
-    operator.set_mem_tracker(MemTracker::new_root("router test"));
     operator.set_construction_factory(super::super::logical_change_summary::tests::creator(state));
     operator.bind_runtime_state(state).unwrap();
     operator.prepare().unwrap();
@@ -103,12 +102,10 @@ fn routes() -> Arc<[StaticRouterRoute]> {
     vec![
         StaticRouterRoute {
             branch: 0,
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             accepted_effects: Arc::from([Effect::Insert, Effect::Replace]),
         },
         StaticRouterRoute {
             branch: 1,
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             accepted_effects: Arc::from([Effect::Delete, Effect::Replace]),
         },
     ]
@@ -117,12 +114,8 @@ fn routes() -> Arc<[StaticRouterRoute]> {
 #[test]
 fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_boundaries() {
     for dop in [1, 3, 4] {
-        let summary = TaskSummaryState::new(
-            novarocks_result_types::SummaryKind::WriteCounts,
-            dop,
-            MemTracker::new_root("task contributors"),
-        )
-        .unwrap();
+        let summary =
+            TaskSummaryState::new(novarocks_result_types::SummaryKind::WriteCounts, dop).unwrap();
         let data = Arc::new(Mutex::new(Vec::new()));
         let deletes = Arc::new(Mutex::new(Vec::new()));
         let factory = CompiledChangeRouterFactory::new(
@@ -164,11 +157,19 @@ fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_bo
             calls.signal_eos().unwrap();
             calls.collect_until_finished().unwrap();
         }
-        assert_eq!(data.lock().unwrap().len(), 5);
-        assert_eq!(deletes.lock().unwrap().len(), 7);
-        // The real summary source, independent of all provider counters.
+        let ordered = (0..dop).flat_map(|driver| events.iter().copied().skip(driver).step_by(dop));
+        let inserts_and_replacements = ordered
+            .clone()
+            .filter(|&effect| effect == 3 || effect == 2)
+            .collect::<Vec<_>>();
+        let deletes_and_replacements = ordered
+            .filter(|&effect| effect == 1 || effect == 2)
+            .collect::<Vec<_>>();
+        assert_eq!(*data.lock().unwrap(), inserts_and_replacements);
+        assert_eq!(*deletes.lock().unwrap(), deletes_and_replacements);
+        // The real summary source, independent of all connector counters.
         let state = RuntimeState::default();
-        let mut source = super::super::logical_change_summary::SummarySourceFactory::new(
+        let mut source = super::super::logical_change_summary::SummarySourceOperatorFactory::new(
             summary,
             super::super::logical_change_summary::tests::summary_layout(),
         )
@@ -194,12 +195,8 @@ fn change_router_logical_nine_physical_five_and_seven_across_driver_and_batch_bo
 fn change_router_validates_the_complete_effect_block_before_any_branch_side_effect() {
     for bad in [None, Some(0), Some(4)] {
         let state = RuntimeState::default();
-        let summary = TaskSummaryState::new(
-            novarocks_result_types::SummaryKind::WriteCounts,
-            1,
-            MemTracker::new_root("invalid effect summary"),
-        )
-        .unwrap();
+        let summary =
+            TaskSummaryState::new(novarocks_result_types::SummaryKind::WriteCounts, 1).unwrap();
         let recorded = Arc::new(Mutex::new(Vec::new()));
         let factory = CompiledChangeRouterFactory::new(
             SlotId(301),
@@ -230,12 +227,8 @@ fn change_router_validates_the_complete_effect_block_before_any_branch_side_effe
 #[test]
 fn change_router_required_branch_withdrawal_is_an_error_even_before_the_first_batch() {
     let state = RuntimeState::default();
-    let summary = TaskSummaryState::new(
-        novarocks_result_types::SummaryKind::WriteCounts,
-        1,
-        MemTracker::new_root("strict summary"),
-    )
-    .unwrap();
+    let summary =
+        TaskSummaryState::new(novarocks_result_types::SummaryKind::WriteCounts, 1).unwrap();
     let factory = CompiledChangeRouterFactory::new(
         SlotId(301),
         routes(),
@@ -275,7 +268,6 @@ fn insert_only_routes_refuse_a_delete_effect() {
         SlotId(301),
         Arc::from([StaticRouterRoute {
             branch: 0,
-            layout: novarocks_local_program::ProgramWriteLayoutPreference::None,
             accepted_effects: Arc::from([Effect::Insert]),
         }]),
         vec![Arc::new(RecordFactory {
@@ -305,7 +297,7 @@ fn insert_only_routes_refuse_a_delete_effect() {
     assert_eq!(binding.kind(), FragmentBindingErrorKind::InvalidAssignment);
     assert_eq!(
         binding.detail(),
-        "change router effect has no accepting provider route"
+        "change router effect has no accepting connector route"
     );
     assert_eq!(*recorded.lock().unwrap(), [Effect::Insert as i8]);
 }

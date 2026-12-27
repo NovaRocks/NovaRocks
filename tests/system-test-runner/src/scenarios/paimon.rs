@@ -814,7 +814,7 @@ struct IcebergPaimonRead {
     rest_catalogs: StaticRestCatalogs,
 }
 
-fn cross_provider_sql() -> String {
+fn cross_connector_sql() -> String {
     "SELECT p.id, p.note, i.label FROM paimon_cross.fixture.pk_default p JOIN iceberg_cross.fixture.dim i ON p.id = i.id ORDER BY p.id".into()
 }
 
@@ -832,7 +832,7 @@ impl Scenario for IcebergPaimonRead {
             .with_environment(&SHARED_PAIMON_INPUTS)
             .with_environment(DOCKER_ENVIRONMENT)
             .with_observation(ScenarioObservation::Prelaunch(
-                "original mixed-provider distributed scan",
+                "original mixed-connector distributed scan",
             ))
     }
 
@@ -869,7 +869,7 @@ impl Scenario for IcebergPaimonRead {
     ) -> Result<Option<novarocks_cluster_harness::test_sessions::ClusterTestSessionPlan>> {
         Ok(Some(self.intent.freeze(
             vec![StatementSpec {
-                sql: cross_provider_sql(),
+                sql: cross_connector_sql(),
                 faults: vec![],
                 observations: (0..cluster_size)
                     .map(|index| (index, ObservationAction::TaskProtocol.as_str(), None))
@@ -890,19 +890,19 @@ impl Scenario for IcebergPaimonRead {
         control
             .execute(format!("CREATE SCHEMA {ICEBERG}.fixture"))
             .map(|_| ())
-            .context("create Iceberg cross-provider database")?;
+            .context("create Iceberg cross-connector database")?;
         control
             .execute(format!(
                 "CREATE TABLE {ICEBERG}.fixture.dim (id BIGINT, label VARCHAR)"
             ))
             .map(|_| ())
-            .context("create Iceberg cross-provider table")?;
+            .context("create Iceberg cross-connector table")?;
         control
             .execute(format!(
                 "INSERT INTO {ICEBERG}.fixture.dim VALUES (1, 'ice-a'), (4, 'ice-d'), (9, 'ice-x')"
             ))
             .map(|_| ())
-            .context("write Iceberg cross-provider rows")?;
+            .context("write Iceberg cross-connector rows")?;
 
         let selected = self.intent.take(0)?;
         let (joined_result, observation) = run_selected(context, &mut control, &selected)?;
@@ -914,7 +914,7 @@ impl Scenario for IcebergPaimonRead {
                     (1, "new-a".to_string(), "ice-a".to_string()),
                     (4, "new-d".to_string(), "ice-d".to_string()),
                 ],
-            "cross-provider join returned {joined:?}"
+            "cross-connector join returned {joined:?}"
         );
 
         let deadline = context.deadline();
@@ -926,7 +926,7 @@ impl Scenario for IcebergPaimonRead {
         control
             .execute(format!("DROP TABLE {ICEBERG}.fixture.dim"))
             .map(|_| ())
-            .context("drop Iceberg cross-provider table")?;
+            .context("drop Iceberg cross-connector table")?;
 
         Ok(())
     }
@@ -1237,7 +1237,7 @@ fn selected_rows<T>(
 
 type QueryActor = ScanActor<Vec<i64>>;
 
-/// Catalog source retained for the paused Paimon test scenarios. Provider
+/// Catalog source retained for the paused Paimon test scenarios. Connector
 /// support and these scenarios must be restored together.
 pub(super) fn dormant_paimon_catalog(
     name: &str,

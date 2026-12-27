@@ -269,20 +269,23 @@ impl HashLayout {
     /// layout, including the private group trailer and padding. The allocator
     /// deliberately refuses the request before any backing is acquired.
     pub(super) fn fresh_table_bytes<T>(items: usize) -> Option<(usize, u128)> {
-        use hashbrown::{HashTable, TryReserveError};
-
         let geometry = Self::table_cost::<T>(items)?;
-        let mut table = HashTable::<T, _>::new_in(LayoutOnly);
-        let bytes = match table.try_reserve(items, |_| unreachable!("fresh table has no entries")) {
-            Ok(()) if items == 0 => 0,
-            Err(TryReserveError::AllocError { layout }) => layout.size() as u128,
-            _ => return None,
-        };
+        let bytes = Self::fresh_layout::<T>(items)?.size() as u128;
         (bytes
             >= geometry
                 .entry_slot_bytes
                 .checked_add(geometry.control_byte_minimum)?)
         .then_some((geometry.buckets, bytes))
+    }
+
+    pub(super) fn fresh_layout<T>(items: usize) -> Option<std::alloc::Layout> {
+        use hashbrown::{HashTable, TryReserveError};
+        let mut table = HashTable::<T, _>::new_in(LayoutOnly);
+        match table.try_reserve(items, |_| unreachable!("fresh table has no entries")) {
+            Ok(()) if items == 0 => Some(std::alloc::Layout::new::<()>()),
+            Err(TryReserveError::AllocError { layout }) => Some(layout),
+            _ => None,
+        }
     }
 }
 

@@ -8,13 +8,22 @@ license.workspace = true
 workspace = true
 
 [features]
+test-support = ["novarocks-coordination/test-support"]
 
 [dependencies]
+novarocks-query-admission.workspace = true
+novarocks-statement-context.workspace = true
+novarocks-query-results.workspace = true
+novarocks-resource-group-types.workspace = true
+novarocks-access-control.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 novarocks-logical-execution.workspace = true
+novarocks-observation-markers.workspace = true
 novarocks-failure-types.workspace = true
+novarocks-coordination.workspace = true
 novarocks-coordination-types.workspace = true
 novarocks-function-types.workspace = true
 novarocks-dev-controls = { workspace = true, features = ["typed"] }
@@ -28,10 +37,10 @@ novarocks-result-types.workspace = true
 novarocks-result-render.workspace = true
 novarocks-sql-parser.workspace = true
 novarocks-physical-plan.workspace = true
+novarocks-process-stop.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-sql.workspace = true
 novarocks-user-error.workspace = true
-novarocks-workload-control.workspace = true
 chrono.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,7 +51,15 @@ tracing.workspace = true
 uuid.workspace = true
 
 [dev-dependencies]
-novarocks-builtin-functions.workspace = true
+novarocks-coordination = { workspace = true, features = ["test-support"] }
+loom.workspace = true
+novarocks-access-control-testkit.workspace = true
+novarocks-aggregate-functions.workspace = true
+novarocks-collection-functions.workspace = true
+novarocks-functions.workspace = true
+novarocks-json-functions.workspace = true
+novarocks-numeric-functions.workspace = true
+novarocks-value-functions.workspace = true
 novarocks-expression-types.workspace = true
 novarocks-sql-testkit.workspace = true
 novarocks-connector-types.workspace = true
@@ -52,3 +69,9 @@ tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
 [package.metadata.novarocks.test]
 runtime-inputs = []
 env-inputs = []
+ignored = [
+    { filter = "test(=attempt_handoff::tests::loom_claim_and_retirement_move_the_original_payload_exactly_once)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=query_control::tests::command_progress::loom_command_cut_and_return_share_the_original_decision)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=query_control::tests::command_progress::loom_expiry_rechecks_phase_and_takeover_waits_for_turn_return)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+    { filter = "test(=query_control::tests::command_progress::loom_last_removal_after_subscription_wakes_drain)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]

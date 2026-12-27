@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Correctness contract maintained by the Iceberg provider. The original
+//! Correctness contract maintained by the Iceberg connector. The original
 //! SDK writer/reader is the independent oracle for the SDK capability edge.
 //! All files are owned by a per-test memory FileIO and disappear with it.
 

@@ -26,21 +26,21 @@ use novarocks_connector_api::connector::{
     ConnectorTableMetadata, ConnectorTableRequest,
 };
 use novarocks_connector_types::{
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle,
-    ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorName, ConnectorScanHandle, ConnectorTableHandle,
+    LocalConnectorBinding, LocalConnectorBindingEpoch,
 };
 
 use crate::ConnectorWriteStackPin;
 
 struct TestControl {
-    instance_id: ConnectorInstanceId,
-    incarnation: ProviderBindingEpoch,
+    catalog_name: CatalogName,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorMetadata for TestControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn namespace_exists(
@@ -69,15 +69,15 @@ impl ConnectorMetadata for TestControl {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
-        Err(novarocks_connector_types::PureProviderCompileError::Provider(unsupported()))
+        Err(novarocks_connector_types::PureConnectorCompileError::Connector(unsupported()))
     }
 }
 
 impl ConnectorScanPlanning for TestControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn begin_scan(
@@ -102,11 +102,11 @@ impl ConnectorExecutionDistribution for TestControl {
     fn declaration(
         &self,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
-            self.instance_id.as_str(),
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
+            self.catalog_name.as_str(),
             self.incarnation.to_bytes(),
             "default",
         )
@@ -114,33 +114,33 @@ impl ConnectorExecutionDistribution for TestControl {
     }
 }
 
-/// Builds a minimal control binding for a test-only provider factory.
+/// Builds a minimal control binding for a test-only connector factory.
 pub fn test_control_binding(incarnation: u8) -> ConnectorControlBinding {
     test_control_binding_for(
-        ConnectorInstanceId::parse("catalog.analytics").expect("static instance ID"),
+        CatalogName::parse("catalog.analytics").expect("static catalog name"),
         incarnation,
     )
 }
 
 /// Builds a minimal control binding for an arbitrary test catalog identity.
 pub fn test_control_binding_for(
-    instance_id: ConnectorInstanceId,
+    catalog_name: CatalogName,
     incarnation: u8,
 ) -> ConnectorControlBinding {
-    let provider = Arc::new(TestControl {
-        instance_id,
-        incarnation: ProviderBindingEpoch::from_bytes([incarnation; 16]),
+    let connector = Arc::new(TestControl {
+        catalog_name,
+        incarnation: LocalConnectorBindingEpoch::from_bytes([incarnation; 16]),
     });
     ConnectorControlBinding::try_new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("static provider ID"),
-            instance_id: provider.instance_id.clone(),
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("static connector name"),
+            catalog_name: connector.catalog_name.clone(),
         },
-        provider.incarnation,
+        connector.incarnation,
         novarocks_connector_types::testkit::connector_control_runtime_id(),
-        provider.clone(),
-        provider.clone(),
-        provider,
+        connector.clone(),
+        connector.clone(),
+        connector,
         None,
     )
     .expect("test control binding")
@@ -161,4 +161,115 @@ fn unsupported() -> ConnectorError {
         ConnectorErrorKind::Unsupported,
         "test-only control capability",
     )
+}
+
+#[derive(Default)]
+pub struct MemoryPublication {
+    pub opened: std::sync::atomic::AtomicUsize,
+    pub authorized: std::sync::atomic::AtomicUsize,
+    pub committed: std::sync::atomic::AtomicUsize,
+}
+
+/// Supply the same authority interface used by an original statement.
+pub fn memory_mutation(allowed: bool) -> (crate::DevelopmentMutation, Arc<MemoryPublication>) {
+    use novarocks_connector_api::connector::{
+        ConnectorPublicationAuthority, ConnectorPublicationOperation, ConnectorRequestContext,
+    };
+    use novarocks_connector_types::LakePublicationDisposition;
+    use novarocks_resource_api::stop::StopSource;
+    use std::sync::atomic::Ordering;
+
+    #[derive(Clone)]
+    struct Gate {
+        allowed: bool,
+        events: Arc<MemoryPublication>,
+    }
+    impl ConnectorPublicationAuthority for Gate {
+        fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+            self.events.opened.fetch_add(1, Ordering::SeqCst);
+            Some(Arc::new(self.clone()))
+        }
+    }
+    impl ConnectorPublicationOperation for Gate {
+        fn authorize(&self) -> bool {
+            self.events.authorized.fetch_add(1, Ordering::SeqCst);
+            self.allowed
+        }
+        fn observe(
+            &self,
+            effect: Option<LakePublicationDisposition>,
+            deleted: bool,
+            finished: bool,
+        ) {
+            assert!(self.allowed && finished && !deleted);
+            assert_eq!(effect, Some(LakePublicationDisposition::KnownCommitted));
+            self.events.committed.fetch_add(1, Ordering::SeqCst);
+        }
+    }
+
+    let events = Arc::new(MemoryPublication::default());
+    let context = ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        StopSource::new().view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap()
+    .with_statement_publication(Some(Arc::new(Gate {
+        allowed,
+        events: events.clone(),
+    })));
+    (
+        crate::DevelopmentMutation {
+            request: context,
+            deadline: None,
+            cancelled: Box::pin(std::future::pending()),
+        },
+        events,
+    )
+}
+
+fn published_catalog(binding: &ConnectorControlBinding) -> crate::control_host::PublishedCatalog {
+    static NEXT_GENERATION: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+    let descriptor = binding.descriptor();
+    let configuration = crate::CatalogLogicalConfig::try_new(
+        descriptor.catalog_name.clone(),
+        descriptor.connector_name.clone(),
+        descriptor.catalog_name.as_str(),
+        vec![],
+        vec![],
+        1,
+    )
+    .expect("valid test catalog configuration");
+    crate::control_host::PublishedCatalog {
+        observation: crate::CatalogRuntimeObservation {
+            source_entry_id: uuid::Uuid::now_v7(),
+            catalog_name: descriptor.catalog_name.clone(),
+            connector_name: descriptor.connector_name.clone(),
+            generation: NEXT_GENERATION.fetch_add(1, std::sync::atomic::Ordering::Relaxed),
+        },
+        configuration: Arc::new(configuration),
+    }
+}
+
+pub fn register_binding(
+    host: &crate::ConnectorControlHost,
+    binding: ConnectorControlBinding,
+) -> Result<(), ConnectorError> {
+    let published = published_catalog(&binding);
+    host.register_test_binding(binding, published)
+}
+
+pub fn register_role_binding(
+    host: &crate::ConnectorControlHost,
+    binding: novarocks_connector_api::connector::ConnectorControlRoleBinding,
+) -> Result<(), ConnectorError> {
+    let published = published_catalog(binding.control());
+    host.register_role_binding(binding, published)
+}
+
+pub fn retire_current(
+    host: &crate::ConnectorControlHost,
+    name: &CatalogName,
+) -> Result<(), ConnectorError> {
+    host.retire_current(name).map(drop)
 }

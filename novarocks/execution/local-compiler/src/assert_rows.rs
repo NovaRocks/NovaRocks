@@ -219,3 +219,6 @@ fn copy_text(
     work.flush()?;
     Ok(copied)
 }
+
+#[cfg(test)]
+mod tests;

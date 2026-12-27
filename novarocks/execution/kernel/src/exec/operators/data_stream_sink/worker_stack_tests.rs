@@ -24,21 +24,19 @@ use crate::exec::pipeline::{
     global_driver_executor::{DriverGroupCompletion, DriverRunner, GlobalDriverExecutor},
     operator::{Operator, OperatorLifecycle},
     operator_factory::OperatorFactory,
-    pipeline::Pipeline,
+    pipeline::DriverFactory,
     schedule::observer::Observable,
     shape::{Source, SourceKernel},
     step::{StepResult, WaitFact, WaitReason},
     task_context::TaskContext,
 };
-use crate::runtime::{
-    execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig},
-    mem_tracker::MemTracker,
-};
+use crate::runtime::execution_runtime::{ExecutionRuntime, ExecutionRuntimeConfig};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+use crate::runtime::task_control::{TaskConclusionPort, TaskConclusionProposal};
 use arrow::array::{Int64Array, ListArray, MapArray, StructArray};
 use arrow::buffer::{Buffer, OffsetBuffer, ScalarBuffer};
-use novarocks_execution_types::{
-    CancelReason, TaskConclusion, TaskConclusionPort, TaskConclusionProposal, TerminationDetail,
-};
+use novarocks_execution_types::{CancelReason, TaskConclusion, TerminationDetail};
 use novarocks_failure_types::FailureProjection;
 use novarocks_scalar_types::{FunctionValueType, ValueTypeStorageLifetime};
 use std::ptr::NonNull;
@@ -198,11 +196,6 @@ impl OperatorLifecycle for OneSource {
     fn name(&self) -> &str {
         "A04 real worker source"
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        if let Some(chunk) = &mut self.chunk {
-            chunk.transfer_to(&tracker);
-        }
-    }
 }
 impl SourceKernel for OneSource {
     fn poll_output(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -259,16 +252,14 @@ fn runtime() -> Arc<ExecutionRuntime> {
                 // Seal a nonempty payload on append so the driver can publish
                 // it while the source waits to exercise real cancellation.
                 partitioning_buffer_bytes: 1,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
             crate::runtime::execution_runtime::test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .unwrap(),
     )
@@ -583,10 +574,10 @@ fn run_worker_with_input(
     let runtime = runtime();
     let (fixture, task_owner) = Fixture::with_runtime(runtime.clone());
     let state = Arc::new(fixture.state());
-    let tracker = state.mem_tracker().expect("real runtime query tracker");
+    let runtime = state.execution_runtime().unwrap().clone();
     let (decoded_input_tracker, decoded_source) = if decoded_input {
         assert!(matches!(shape, Shape::Map) && compiled_hash && deep_column == 1);
-        let decoded_tracker = MemTracker::new_root("A02 actual permissive Driver input");
+        let decoded_tracker = LayoutProbe::new("A02 actual permissive Driver input");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             decoded_tracker.clone(), state.error_state(),
@@ -641,24 +632,23 @@ fn run_worker_with_input(
     };
     let transport = fixture.transport();
     let dests = (0..destinations)
-        .map(|i| destination_with_task_key(&fixture, 90 + i as i64))
+        .map(|i| destination_with_task_id(&fixture, 90 + i as i64))
         .collect::<Vec<_>>();
     let gates = ExchangeEdgeGates::try_new(dests.iter().enumerate().map(|(i, d)| {
         (
             edge_id(i as u32 + 1),
-            vec![ExchangeDestinationKey::new(*d.task_key(), 1)],
+            vec![ExchangeDestinationKey::new(d.task_identity(), 1)],
         )
     }))
     .unwrap();
     gates
         .open(
-            crate::task_execution::domain::EdgeOpenVersion::FIRST,
             &(0..destinations)
                 .map(|i| edge_id(i as u32 + 1))
                 .collect::<Vec<_>>(),
         )
         .unwrap();
-    let input = DataStreamSinkFactoryInput::try_from_static_program(
+    let input = DataStreamSinkOperatorFactoryInput::try_from_static_program(
         1,
         partition,
         novarocks_execution_types::ExchangeDeliveryRequirement::DemandDriven,
@@ -666,10 +656,9 @@ fn run_worker_with_input(
         dests,
     )
     .unwrap();
-    let mut sink = DataStreamSinkFactory::new(
+    let mut sink = DataStreamSinkOperatorFactory::new(
         input,
         UniqueId::new(1, 2),
-        Some(11),
         1,
         transport.clone(),
         runtime.new_exchange_send_buffer(),
@@ -683,7 +672,7 @@ fn run_worker_with_input(
             .expect("nonempty compiled Hash root");
     }
     let sender_group = sink.send_group.clone();
-    let pipeline = Pipeline::new(
+    let driver_factory = DriverFactory::new(
         1,
         vec![
             Box::new(OneSourceFactory {
@@ -701,9 +690,8 @@ fn run_worker_with_input(
         Some((1, 2)),
         None,
         None,
-        Some(0),
     ));
-    let drivers = pipeline
+    let drivers = driver_factory
         .instantiate_drivers(&context)
         .expect("real runtime-created sink preparation");
     let completion = DriverGroupCompletion::new(drivers.len(), state.error_state());
@@ -726,7 +714,7 @@ fn run_worker_with_input(
         task_owner,
         joined: false,
     };
-    assert!(executor.submit(tasks));
+    executor.submit_all(tasks);
     let deadline = Instant::now() + Duration::from_secs(5);
     let expected_units = if compiled_hash { 1 } else { destinations };
     let normal_eos = matches!(shape, Shape::CountOnly) && !expect_key_rejection;
@@ -774,9 +762,9 @@ fn run_worker_with_input(
             );
             let ended = ends
                 .iter()
-                .map(|(stream, _)| stream.destination_task_key().low())
+                .map(|(stream, _)| stream.destination().task_id().get())
                 .collect::<std::collections::BTreeSet<_>>();
-            assert_eq!(ended, (0..destinations).map(|i| 90 + i as i64).collect());
+            assert_eq!(ended, (0..destinations).map(|i| 90 + i as u32).collect());
             for (stream, end) in &ends {
                 let nonempty = frames.iter().any(|frame| frame.receiver.stream == *stream);
                 assert_eq!(end.sequence.get(), if nonempty { 2 } else { 1 });
@@ -799,10 +787,13 @@ fn run_worker_with_input(
             );
         }
         assert!(
-            tracker.current() > 0,
-            "real retained payload custody remains charged"
+            frames
+                .iter()
+                .flat_map(|frame| &frame.receiver.units)
+                .all(|unit| !unit.payload.is_empty()),
+            "the transport holds each acknowledged payload after sender credit returns"
         );
-        let decode_tracker = MemTracker::new_root("A04 actual receiver creator");
+        let decode_tracker = LayoutProbe::new("A04 actual receiver creator");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
             decode_tracker.clone(),state.error_state()).unwrap();
@@ -816,7 +807,7 @@ fn run_worker_with_input(
         for frame in &frames {
             if compiled_hash {
                 assert_eq!(
-                    frame.receiver.stream.destination_task_key().low(),
+                    frame.receiver.stream.destination().task_id().get(),
                     90,
                     "the frozen odd Int64 key takes FNV partition0; an empty-key seed would take1"
                 );
@@ -883,7 +874,7 @@ fn run_worker_with_input(
     drop(transport.take_frames());
     assert!(sender_group.is_idle());
     assert_eq!(sender_group.retained_payload_bytes(), 0);
-    drop(pipeline);
+    drop(driver_factory);
     drop(context);
     drop(completion);
     drop(frozen);
@@ -908,9 +899,9 @@ fn run_worker_with_input(
         );
     }
     assert_eq!(
-        tracker.current(),
+        runtime.exchange_send_buffer_retained_bytes(),
         0,
-        "sender source/schema/payload actual exits refund tracker"
+        "sender exit releases outstanding send obligations"
     );
     let trace = trace.lock().unwrap();
     assert!(trace.iter().any(|(kind, _)| *kind == "source.poll"));

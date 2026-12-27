@@ -283,7 +283,6 @@ fn window_fragment(count: u32) -> Fragment {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             StagePlacementPolicy::Singleton,
         )
@@ -386,151 +385,6 @@ fn two_real_window_calls_cannot_share_a_relational_identity() {
     ));
 }
 
-fn scan_with_guarantee(residual: bool, scope: RootScope) -> (FragmentBuilder, NodeId) {
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorReadBinding, ConnectorReadRelationKind,
-        ConnectorReadRelationPayload,
-    };
-    let instance = ConnectorInstanceId::parse("fixture").unwrap();
-    let binding = ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
-        },
-        CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
-    );
-    let payload = |category, byte| {
-        ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
-                binding.catalog_handle().clone(),
-                category,
-            ),
-            vec![byte].into(),
-        )
-    };
-    let column = ProviderColumnReference {
-        column_payload: payload(ConnectorCodecCategory::ReadColumn, 33),
-    };
-    let mut builder = FragmentBuilder::new(FragmentId::new(0));
-    let node = builder.reserve_node_id().unwrap();
-    let value = builder
-        .add_value(
-            boolean(false),
-            ValueOrigin::ProviderField {
-                scan_node: node,
-                field: column.clone(),
-            },
-        )
-        .unwrap();
-    let draft = builder.unit(node).unwrap();
-    let definition = draft
-        .add(None, boolean(false), ExprKind::input(value))
-        .unwrap();
-    let root = draft
-        .root(definition, EvaluationDemand::TruthOnly, scope)
-        .unwrap();
-    let properties = PhysicalProperties {
-        distribution: Distribution::Unconstrained,
-        row_multiplicity: RowMultiplicity::SingleCopy,
-        ordering: Box::default(),
-    };
-    let relation = Relation::Metadata(MetadataRelation {
-        kind: MetadataRelationKind::try_new("iceberg.manifest.entries").unwrap(),
-        read: ProviderReadReference {
-            binding: binding.clone(),
-            input_version: ExactInputVersion::try_new(vec![9]).unwrap(),
-            relation: ConnectorReadRelationPayload::new(
-                ConnectorReadRelationKind::SystemTable,
-                payload(ConnectorCodecCategory::ReadTable, 1),
-                payload(ConnectorCodecCategory::ReadView, 2),
-            ),
-        },
-        selection_digest: [8; 32],
-        schema: Box::new([RelationField {
-            column: column.clone(),
-            ty: boolean(false),
-        }]),
-        predicate_guarantees: Box::new([PredicateGuarantee {
-            predicate: root,
-            kind: PredicateGuaranteeKind::Exact,
-        }]),
-        provided_properties: properties.clone(),
-        coverage_evidence: Box::new([4]),
-    });
-    builder
-        .insert_node_unchecked(PhysicalNode {
-            id: node,
-            inputs: Box::default(),
-            required_inputs: Box::default(),
-            output_properties: properties,
-            output: OutputPort {
-                node,
-                columns: Box::new([value]),
-            },
-            kind: NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
-                relation: Box::new(relation),
-                provider_outputs: Box::new([(column, value)]),
-                residuals: if residual {
-                    Box::new([root])
-                } else {
-                    Box::default()
-                },
-            },
-            expressions: None,
-        })
-        .unwrap();
-    let ports = builder.node_ports(node).unwrap();
-    install(&mut builder, node, ports);
-    (builder, node)
-}
-#[test]
-fn exact_scan_guarantee_can_reference_metadata_root_without_recomputation() {
-    let (builder, node) = scan_with_guarantee(false, RootScope::Port(0));
-    let fragment = finish(builder, node).unwrap();
-    let NodeKind::Scan {
-        residuals,
-        relation,
-        ..
-    } = &fragment.nodes()[&node].kind
-    else {
-        unreachable!()
-    };
-    assert!(residuals.is_empty());
-    assert_eq!(relation.predicate_guarantees().len(), 1);
-    assert_eq!(fragment.unit(node).unwrap().roots().len(), 1);
-}
-#[test]
-fn scan_guarantee_can_reference_the_existing_residual_root() {
-    let (builder, node) = scan_with_guarantee(true, RootScope::Port(0));
-    let fragment = finish(builder, node).unwrap();
-    let NodeKind::Scan {
-        residuals,
-        relation,
-        ..
-    } = &fragment.nodes()[&node].kind
-    else {
-        unreachable!()
-    };
-    assert_eq!(
-        residuals.as_ref(),
-        [relation.predicate_guarantees()[0].predicate]
-    );
-    assert_eq!(fragment.unit(node).unwrap().roots().len(), 1);
-}
-#[test]
-fn metadata_guarantee_root_still_requires_exact_provider_scope() {
-    let (builder, node) = scan_with_guarantee(false, RootScope::AllPorts);
-    rejects_with(
-        builder,
-        node,
-        "scan guarantee requires a TruthOnly root over the provider port",
-    );
-}
-
 fn fixture_policy() -> ConstantPolicy {
     ConstantPolicy {
         max_rows: 1024,
@@ -563,48 +417,7 @@ fn complete_pure_plan(builder: FragmentBuilder, node: NodeId) -> PhysicalPlan {
     plan.finish().unwrap()
 }
 #[test]
-fn fragment_checks_the_callers_semantic_depth_against_an_already_sealed_unit() {
-    let mut builder = FragmentBuilder::new(FragmentId::new(0));
-    let input = builder.reserve_node_id().unwrap();
-    let value = source(&mut builder, input, &[boolean(false)])[0];
-    let node = builder.reserve_node_id().unwrap();
-    let draft = builder.unit(node).unwrap();
-    let mut definition = draft
-        .add(None, boolean(false), ExprKind::input(value))
-        .unwrap();
-    for _ in 0..2 {
-        definition = draft
-            .add(
-                None,
-                boolean(false),
-                ExprKind::IsNull {
-                    negated: true,
-                    expr: definition,
-                },
-            )
-            .unwrap();
-    }
-    let root = draft
-        .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
-        .unwrap();
-    builder.add_filter(node, input, Box::new([root])).unwrap();
-    let ports = builder.node_ports(node).unwrap();
-    install(&mut builder, node, ports);
-    let plan = complete_pure_plan(builder, node);
-    let errors = validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            expression_semantic_depth: 2,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .unwrap_err();
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
-    assert!(errors.to_string().contains("semantic depth"));
-}
-#[test]
-fn fragment_definition_limit_is_the_sum_of_its_node_units() {
+fn adjacent_filter_units_bind_their_own_definitions() {
     let (mut builder, first, _) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
     let ports = builder.node_ports(first).unwrap();
     install(&mut builder, first, ports);
@@ -624,16 +437,8 @@ fn fragment_definition_limit_is_the_sum_of_its_node_units() {
     let fragment = &plan.fragments()[&FragmentId::new(0)];
     assert_eq!(fragment.unit(first).unwrap().definitions().len(), 1);
     assert_eq!(fragment.unit(second).unwrap().definitions().len(), 1);
-    let errors = validate_plan_with_limits(
-        &plan,
-        PlanLimits {
-            fragment_expressions: 1,
-            ..PlanLimits::FROZEN
-        },
-    )
-    .unwrap_err();
-    assert!(errors.has(ValidationErrorCategory::ResourceLimit));
-    assert!(!errors.is_producer_defect());
+    validate_plan(&plan).unwrap();
+    validate_plan_observed(&plan, &Control).unwrap();
 }
 
 #[test]
@@ -789,7 +594,6 @@ fn window_request_keeps_logical_arguments_separate_from_function_order_channels(
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             StagePlacementPolicy::Singleton,
         )
@@ -859,6 +663,13 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
     source(&mut builder, input, &[]);
     let node = builder.reserve_node_id().unwrap();
     let result = ValueType::new(DataType::Int64, false);
+    let draft = builder.unit(node).unwrap();
+    let definition = draft
+        .add(None, result.clone(), ExprKind::Constant(reference))
+        .unwrap();
+    let root = draft
+        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
     let output = builder
         .add_value(
             result.clone(),
@@ -897,7 +708,7 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
                     order_by: Box::default(),
                     frame: Some(WindowFrame {
                         units: WindowFrameUnits::Rows,
-                        start: WindowBound::Preceding(reference),
+                        start: WindowBound::Preceding(WindowFrameOffset::Count(root)),
                         end: WindowBound::CurrentRow,
                         exclusion: WindowFrameExclusion::NoOthers,
                     }),
@@ -908,6 +719,8 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
             }),
         })
         .unwrap();
+    let ports = builder.node_ports(node).unwrap();
+    install(&mut builder, node, ports);
     let source_fragment = builder
         .finish_structure(
             node,
@@ -917,7 +730,6 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
                 max: 1,
                 requires_power_of_two: false,
             },
-            PlanLimits::FROZEN,
             &Control,
             StagePlacementPolicy::Singleton,
         )
@@ -941,11 +753,9 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
         .unwrap();
     validate_fragment(&fragment, &FragmentCuts::default()).unwrap();
     assert!(
-        fragment
-            .nodes()
-            .values()
-            .all(|node| node.expressions.is_none())
+        matches!(fragment.root_expression(node, root).unwrap().kind, ExprKind::Constant(id) if id == reference)
     );
+    assert!(fragment.nodes()[&input].expressions.is_none());
     let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
     let local = project_fragment_constants_observed(&pools, &fragment, &mut work).unwrap();
     work.finish().unwrap();
@@ -960,30 +770,13 @@ fn window_offset_only_pool_is_in_the_complete_plan_constant_closure() {
     let mut plan =
         PlanBuilder::new(PlanVersionId::try_new([19; 16]).unwrap()).with_constant_pools(pools);
     plan.add_fragment(fragment.clone()).unwrap();
-    // Red before R1: PlanConstructionError::Constants(UnusedPools). The pool
-    // has one real consumer, the frame, even though no scalar unit names it.
+    // The distance root is the sole consumer of the original sparse pool.
     let plan = plan.finish_observed(&Control).unwrap();
-    let pruning = BTreeMap::from([(
-        fragment.id(),
-        FrozenFragmentPruning::try_new(fragment.id(), vec![], &Control).unwrap(),
-    )]);
-    let admissions = BTreeMap::from([(
-        fragment.id(),
-        FragmentPackageAdmission {
-            plan_limits: PlanLimits::FROZEN,
-            source_retained_bytes: 64 * 1024 * 1024,
-            property_projection_limits: PropertyProofProjectionLimits {
-                max_request_bytes: 16 * 1024 * 1024,
-                max_coexisting_bytes: 256 * 1024 * 1024,
-                max_projection_work: 16 * 1024 * 1024,
-            },
-        },
-    )]);
+    let admissions = novarocks_physical_plan::testkit::package::package_admissions(&plan);
     let packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )
@@ -1163,4 +956,238 @@ fn completed_relation_table_moves_without_copy_and_rechecks_actual_source_and_co
         assert_eq!(control.1.load(std::sync::atomic::Ordering::SeqCst), 1);
     }
     assert_eq!(retained.entries().len(), 1);
+}
+
+#[derive(Clone, Copy)]
+enum AggregateFilterDefinition {
+    BooleanInput,
+    ComputedBoolean,
+    IntegerInput,
+    WrongScope,
+}
+
+fn aggregate_filter(
+    phase: AggregatePhase,
+    predicate: AggregateFilterDefinition,
+) -> Result<Fragment, FragmentStructureError> {
+    use novarocks_expression_types::BoundFunction;
+    use novarocks_scalar_types::{AggregateStateArgumentContract, TypedFactSlice};
+
+    let mut builder = FragmentBuilder::new(FragmentId::new(773));
+    let input = builder.reserve_node_id().unwrap();
+    let value_type = ValueType::new(DataType::Int64, false);
+    let state_type = ValueType::new(DataType::Binary, false);
+    let argument_type = if phase.consumes_logical_arguments() {
+        value_type.clone()
+    } else {
+        state_type.clone()
+    };
+    let filter_type = match predicate {
+        AggregateFilterDefinition::IntegerInput => value_type.clone(),
+        _ => boolean(true),
+    };
+    let input_values = source(
+        &mut builder,
+        input,
+        &[filter_type.clone(), argument_type.clone()],
+    );
+    let node = builder.reserve_node_id().unwrap();
+    let draft = builder.unit(node).unwrap();
+    let filter_input = draft
+        .add(None, filter_type.clone(), ExprKind::input(input_values[0]))
+        .unwrap();
+    let filter_definition = match predicate {
+        AggregateFilterDefinition::ComputedBoolean => draft
+            .add(
+                None,
+                boolean(false),
+                ExprKind::IsNull {
+                    negated: true,
+                    expr: filter_input,
+                },
+            )
+            .unwrap(),
+        _ => filter_input,
+    };
+    let filter_demand = match predicate {
+        // The unit itself rejects non-Boolean TruthOnly roots. Seal a valid
+        // Value root here so the aggregate field checks the wrong source.
+        AggregateFilterDefinition::IntegerInput => EvaluationDemand::Value,
+        _ => EvaluationDemand::TruthOnly,
+    };
+    let filter_scope = match predicate {
+        AggregateFilterDefinition::WrongScope => RootScope::AllPorts,
+        _ => RootScope::Port(0),
+    };
+    let filter_root = draft
+        .root(filter_definition, filter_demand, filter_scope)
+        .unwrap();
+    let argument = draft
+        .add(None, argument_type, ExprKind::input(input_values[1]))
+        .unwrap();
+    let argument_root = draft
+        .root(argument, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let call = AggregateCallId::new(0);
+    let (output_type, origin, grouping) = if phase.produces_final_result() {
+        (
+            value_type.clone(),
+            ValueOrigin::AggregateResult { call },
+            AggregateGrouping::Complete,
+        )
+    } else {
+        (
+            state_type.clone(),
+            ValueOrigin::AggregateState { call, phase },
+            AggregateGrouping::Partial,
+        )
+    };
+    let output = builder.add_value(output_type, origin).unwrap();
+    let properties = builder.node_output_properties(input).unwrap().clone();
+    builder
+        .insert_node_unchecked(PhysicalNode {
+            id: node,
+            inputs: Box::new([input]),
+            required_inputs: Box::new([properties.clone()]),
+            output_properties: properties,
+            output: OutputPort {
+                node,
+                columns: Box::new([output]),
+            },
+            kind: NodeKind::Aggregate {
+                group_by: Box::default(),
+                calls: Box::new([AggregateCall {
+                    id: call,
+                    binding: AggregateBinding {
+                        function: BoundFunction::from_exact_signature(
+                            FunctionId::try_new("fixture/aggregate/count").unwrap(),
+                            FunctionOverloadId::try_new("fixture/aggregate/count/i64").unwrap(),
+                            FunctionKind::Aggregate,
+                            TypedFactSlice::from_pure_boxed(Box::new([
+                                FunctionArgumentType::Value(value_type.clone()),
+                            ])),
+                            value_type,
+                        ),
+                        phase,
+                        logical_argument_count: 1,
+                        merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
+                            intermediate_type: state_type,
+                            state_format: AggregateStateFormatId::try_new(
+                                "fixture/aggregate/state",
+                            )
+                            .unwrap(),
+                            state_argument_contract: AggregateStateArgumentContract::ExactSignature,
+                            state_interpretation: None,
+                        }),
+                    },
+                    arguments: Box::new([argument_root]),
+                    distinct: false,
+                    order_by: Box::default(),
+                    filter_root: Some(filter_root),
+                    output,
+                }]),
+                grouping,
+            },
+            expressions: None,
+        })
+        .unwrap();
+    let ports = builder.node_ports(node).unwrap();
+    install(&mut builder, node, ports);
+    builder.finish_structure(
+        node,
+        FragmentSink::Result,
+        PipelineDopDomain {
+            min: 1,
+            max: 1,
+            requires_power_of_two: false,
+        },
+        &Control,
+        StagePlacementPolicy::Singleton,
+    )
+}
+
+#[test]
+fn aggregate_filter_root_reads_the_original_boolean_input_only_on_update() {
+    for phase in [AggregatePhase::Single, AggregatePhase::Partial] {
+        let fragment = aggregate_filter(phase, AggregateFilterDefinition::BooleanInput).unwrap();
+        let node = &fragment.nodes()[&fragment.root()];
+        let NodeKind::Aggregate { calls, .. } = &node.kind else {
+            panic!("expected aggregate update");
+        };
+        let root = calls[0].filter_root.unwrap();
+        assert_eq!(root.get(), 0);
+        let expression = fragment.root_expression(node.id, root).unwrap();
+        let filter_value = fragment.nodes()[&node.inputs[0]].output.columns[0];
+        assert_eq!(expression.kind.input_value(), Some(filter_value));
+        assert_eq!(expression.ty, boolean(true));
+    }
+    for phase in [AggregatePhase::Intermediate, AggregatePhase::Final] {
+        let error = aggregate_filter(phase, AggregateFilterDefinition::BooleanInput).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("state-consuming aggregate phase cannot apply FILTER")
+        );
+    }
+}
+
+#[test]
+fn aggregate_filter_field_rejects_computed_nonboolean_and_out_of_scope_roots() {
+    for (predicate, diagnostic) in [
+        (
+            AggregateFilterDefinition::ComputedBoolean,
+            "aggregate FILTER must directly reference a BOOLEAN input value",
+        ),
+        (
+            AggregateFilterDefinition::IntegerInput,
+            "aggregate FILTER must directly reference a BOOLEAN input value",
+        ),
+        (
+            AggregateFilterDefinition::WrongScope,
+            "unit root demand or scope differs from its node field",
+        ),
+    ] {
+        let error = aggregate_filter(AggregatePhase::Single, predicate).unwrap_err();
+        assert!(error.to_string().contains(diagnostic), "{error}");
+    }
+}
+
+#[test]
+fn installed_unit_keeps_the_exact_source_arc_and_original_hold_after_fragment_drop() {
+    use novarocks_scalar_types::{ValueTypeStorageHold, ValueTypeStorageLifetime};
+    struct Hold;
+    impl ValueTypeStorageHold for Hold {}
+    let hold = Arc::new(Hold);
+    let weak = Arc::downgrade(&hold);
+    let (mut b, node, _) = filter(EvaluationDemand::TruthOnly, RootScope::Port(0));
+    let ports = b.node_ports(node).unwrap();
+    let draft = b
+        .take_unit_builder(node)
+        .unwrap()
+        .with_storage_lifetime(ValueTypeStorageLifetime::held(hold.clone()))
+        .unwrap();
+    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+    let unit = Arc::new(
+        draft
+            .seal(ports, &mut work)
+            .unwrap()
+            .finish(BTreeMap::new(), &mut work)
+            .unwrap(),
+    );
+    work.finish().unwrap();
+    let original = Arc::clone(&unit);
+    b.install_unit(node, unit).unwrap();
+    let fragment = finish(b, node).unwrap();
+    assert!(Arc::ptr_eq(
+        &original,
+        fragment.nodes()[&node].expressions.as_ref().unwrap()
+    ));
+    let late = Arc::clone(fragment.nodes()[&node].expressions.as_ref().unwrap());
+    drop(original);
+    drop(fragment);
+    drop(hold);
+    assert!(weak.upgrade().is_some());
+    assert_eq!(late.root_use_ids().len(), 1);
+    drop(late);
+    assert!(weak.upgrade().is_none());
 }

@@ -18,7 +18,7 @@
 //! Task and query-context domain codec.
 //!
 //! Two domains have no transport-neutral content type: a connector split
-//! batch is provider wire data, and a runtime filter envelope is a generated
+//! batch is connector wire data, and a runtime filter envelope is a generated
 //! message the filter runtime consumes directly. Both therefore travel as a
 //! [`WireContent`] handle, which answers the neutral `CodecOwnedContent`
 //! capability while keeping the typed message reachable for the role that
@@ -30,15 +30,14 @@
 //! answers only whether it is byte-identical to what is installed.
 
 use std::fmt;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use novarocks_execution_types::task_execution::domain::{
     CodecOwnedContent, ConfidentialContent, ContentFingerprint, CredentialDomainId,
-    CredentialEpoch, DomainVersion, EdgeOpenVersion, ExchangeEdgeId, PlanNodeId, SplitOffer,
-    SplitSequence, SplitWatermark,
+    CredentialEpoch, DomainVersion, ExchangeEdgeId, PlanNodeId, SplitSequence, SplitWatermark,
 };
 use novarocks_execution_types::task_execution::operation::{
-    CredentialUpdate, ParticipationDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
+    CredentialUpdate, NodeExecutionDomainUpdate, PlanNodeSplitReceipt, SplitAssignmentIntent,
     TaskDomainUpdate,
 };
 use novarocks_execution_types::{CatalogManagementMode, TaskIdentity};
@@ -46,7 +45,7 @@ use novarocks_proto::{catalog, novarocks};
 use prost::Message;
 use sha2::{Digest, Sha256};
 
-use crate::catalog::ParticipationCatalogAssignment;
+use crate::catalog::NodeExecutionCatalogAssignment;
 use crate::connector_read::SplitAssignment;
 use crate::lifecycle::{
     decode_credential_lease_descriptor, validate_initial_credential_lease_descriptors,
@@ -56,11 +55,8 @@ use crate::{FieldPath, ProtocolError};
 use crate::{invalid, missing, out_of_range};
 use novarocks_connector_api::connector::CredentialLeaseDescriptor;
 
-/// Largest number of domain changes one operation may carry.
-pub const MAX_DOMAIN_UPDATES: usize = 256;
-
-/// Largest number of edges one edge-open may name.
-pub const MAX_OPEN_EDGES: usize = 256;
+/// Maximum shared domain receipts in a NodeExecution acknowledgement.
+pub const MAX_NODE_DOMAIN_RECEIPTS: usize = 256;
 
 /// Largest number of credential descriptors one rotation may carry.
 pub const MAX_CREDENTIAL_DESCRIPTORS: usize = 64;
@@ -80,23 +76,19 @@ pub const MAX_DYNAMIC_FILTER_ENCODED_BYTES: usize = 16 * 1024 * 1024;
 /// the same bytes still compare as different content.
 pub struct WireContent<T> {
     wire: T,
-    fingerprint: ContentFingerprint,
+    domain_tag: &'static [u8],
     encoded_len: usize,
+    /// Computed for the first reader. Most content is never compared.
+    fingerprint: OnceLock<ContentFingerprint>,
 }
 
 impl<T: Message> WireContent<T> {
     pub fn new(domain_tag: &'static [u8], wire: T) -> Self {
-        let encoded = wire.encode_to_vec();
-        let mut hasher = Sha256::new();
-        hasher.update(domain_tag);
-        hasher.update(&encoded);
-        let digest = hasher.finalize();
-        let mut bytes = [0u8; 16];
-        bytes.copy_from_slice(&digest[..16]);
         Self {
-            fingerprint: ContentFingerprint::from_bytes(bytes),
-            encoded_len: encoded.len(),
+            encoded_len: wire.encoded_len(),
             wire,
+            domain_tag,
+            fingerprint: OnceLock::new(),
         }
     }
 
@@ -110,15 +102,23 @@ impl<T> fmt::Debug for WireContent<T> {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter
             .debug_struct("WireContent")
-            .field("fingerprint", &self.fingerprint)
+            .field("fingerprint", &self.fingerprint.get())
             .field("encoded_len", &self.encoded_len)
             .finish()
     }
 }
 
-impl<T: Send + Sync + 'static> CodecOwnedContent for WireContent<T> {
+impl<T: Message + 'static> CodecOwnedContent for WireContent<T> {
     fn fingerprint(&self) -> ContentFingerprint {
-        self.fingerprint
+        *self.fingerprint.get_or_init(|| {
+            let mut hasher = Sha256::new();
+            hasher.update(self.domain_tag);
+            hasher.update(self.wire.encode_to_vec());
+            let digest = hasher.finalize();
+            let mut bytes = [0u8; 16];
+            bytes.copy_from_slice(&digest[..16]);
+            ContentFingerprint::from_bytes(bytes)
+        })
     }
 
     fn encoded_len(&self) -> usize {
@@ -165,17 +165,17 @@ const TASK_FILTER_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.task_dynamic_fi
 pub const MANAGED_CATALOG_DOMAIN_TAG: &[u8] = b"novarocks.task_execution.catalog_assignment.v1";
 
 pub(crate) fn decode_catalog_assignment(
-    assignment: Option<&catalog::ParticipationCatalogAssignment>,
+    assignment: Option<&catalog::NodeExecutionCatalogAssignment>,
     path: FieldPath,
 ) -> Result<(Arc<dyn CodecOwnedContent>, CatalogManagementMode), ProtocolError> {
     let path = path.field("catalog_assignment");
     let assignment = assignment.ok_or_else(|| {
         missing(
             path.clone(),
-            "a participation catalog assignment is required",
+            "a node execution catalog assignment is required",
         )
     })?;
-    let mode = ParticipationCatalogAssignment::from_proto(assignment, path)?.mode();
+    let mode = NodeExecutionCatalogAssignment::from_proto(assignment, path)?.mode();
     Ok((
         Arc::new(WireContent::new(
             MANAGED_CATALOG_DOMAIN_TAG,
@@ -297,133 +297,28 @@ impl WireCredential {
     }
 }
 
-/// One decoded task-scoped domain change, with its typed content retained.
-pub enum DecodedTaskDomain {
-    SplitAssignment {
-        intent: SplitAssignmentIntent,
-        assignment: SplitAssignment,
-    },
-    DynamicFilter {
-        version: DomainVersion,
-        content: Arc<WireContent<novarocks_proto::filter::RuntimeFilterEnvelope>>,
-    },
-    OpenExchangeEdges {
-        version: EdgeOpenVersion,
-        edges: Vec<ExchangeEdgeId>,
-    },
-    CloseExchangeDestination {
-        version: DomainVersion,
-        edge: ExchangeEdgeId,
-        destination: TaskIdentity,
-    },
-}
-
-impl DecodedTaskDomain {
-    /// The neutral view the domain classifier consumes.
-    pub fn as_neutral(&self) -> TaskDomainUpdate {
-        match self {
-            Self::SplitAssignment { intent, .. } => {
-                TaskDomainUpdate::SplitAssignment(intent.clone())
-            }
-            Self::DynamicFilter { version, content } => TaskDomainUpdate::TaskDynamicFilter {
-                version: *version,
-                payload: Arc::clone(content) as Arc<dyn CodecOwnedContent>,
-            },
-            Self::OpenExchangeEdges { version, edges } => TaskDomainUpdate::OpenExchangeEdges {
-                version: *version,
-                edges: edges.clone(),
-            },
-            Self::CloseExchangeDestination {
-                version,
-                edge,
-                destination,
-            } => TaskDomainUpdate::CloseExchangeDestination {
-                version: *version,
-                edge: *edge,
-                destination: *destination,
-            },
-        }
-    }
-}
-
-/// The split-domain offer one wire assignment names.
-///
-/// Both sides of the boundary derive the offer here, from the same message the
-/// coordinator puts on the wire and the backend takes off it. A second derivation
-/// -- however carefully mirrored -- would be a second authority over one wire
-/// fact, and the two sides would then classify the same assignment against
-/// different watermarks.
-///
-/// An assignment carrying no splits is the standalone terminal marker for its
-/// plan node: it names no range, so it decodes to [`SplitOffer::Seal`] rather
-/// than to a placeholder range that a genuine one-split batch could also
-/// produce.
-pub fn split_offer(
-    assignment: &novarocks_proto::connector_read::SplitAssignment,
-    path: FieldPath,
-) -> Result<SplitOffer, ProtocolError> {
-    let (Some(first), Some(last)) = (assignment.splits.first(), assignment.splits.last()) else {
-        if !assignment.no_more_splits {
-            return Err(missing(
-                path.field("splits"),
-                "an assignment with no splits must carry no_more_splits",
-            ));
-        }
-        return Ok(SplitOffer::Seal);
-    };
-    let sequence = |raw: u64| {
-        SplitSequence::new(raw)
-            .map_err(|error| out_of_range(path.clone().field("splits"), error.to_string()))
-    };
-    SplitOffer::batch(
-        sequence(first.sequence_id)?,
-        sequence(last.sequence_id)?,
-        assignment.no_more_splits,
-    )
-    .ok_or_else(|| {
-        invalid(
-            path.field("splits"),
-            "split batch sequences must not descend",
-        )
-    })
-}
-
-/// Decodes one task-scoped domain change.
+/// Decode exactly one ordinary update. Withdrawals have a separate RPC.
 pub fn decode_task_domain(
-    src: &novarocks::TaskDomainUpdate,
+    domain: &novarocks::update_task_request::Update,
     path: FieldPath,
-) -> Result<DecodedTaskDomain, ProtocolError> {
-    let domain = src
-        .domain
-        .as_ref()
-        .ok_or_else(|| missing(path.clone(), "task domain update requires a domain"))?;
+) -> Result<TaskDomainUpdate, ProtocolError> {
     match domain {
-        novarocks::task_domain_update::Domain::SplitAssignment(split) => {
+        novarocks::update_task_request::Update::SplitAssignment(split) => {
             let split_path = path.field("split_assignment");
-            let assignment = split.assignment.as_ref().ok_or_else(|| {
-                missing(
-                    split_path.clone().field("assignment"),
-                    "split domain requires an assignment",
-                )
-            })?;
-            let assignment =
-                SplitAssignment::parse(assignment.clone(), split_path.clone().field("assignment"))?;
+            let assignment = SplitAssignment::parse(split.clone(), split_path.clone())?;
             let node = PlanNodeId::new(assignment.plan_node_id()).map_err(|error| {
-                out_of_range(
-                    split_path.clone().field("assignment").field("plan_node_id"),
-                    error.to_string(),
-                )
+                out_of_range(split_path.field("plan_node_id"), error.to_string())
             })?;
             let content = WireContent::new(SPLIT_DOMAIN_TAG, assignment.as_proto().clone());
-            let offer = split_offer(assignment.as_proto(), split_path.field("assignment"))?;
+            let offer = assignment.offer();
             let intent = SplitAssignmentIntent::new(
                 node,
                 offer,
                 Arc::new(content) as Arc<dyn CodecOwnedContent>,
             );
-            Ok(DecodedTaskDomain::SplitAssignment { intent, assignment })
+            Ok(TaskDomainUpdate::SplitAssignment(intent))
         }
-        novarocks::task_domain_update::Domain::DynamicFilter(filter) => {
+        novarocks::update_task_request::Update::DynamicFilter(filter) => {
             let filter_path = path.field("dynamic_filter");
             let version = DomainVersion::new(filter.version).map_err(|error| {
                 invalid(filter_path.clone().field("version"), error.to_string())
@@ -441,31 +336,17 @@ pub fn decode_task_domain(
                     "dynamic filter payload exceeds what a fetch can return",
                 ));
             }
-            Ok(DecodedTaskDomain::DynamicFilter {
+            Ok(TaskDomainUpdate::TaskDynamicFilter {
                 version,
-                content: Arc::new(content),
+                payload: Arc::new(content),
             })
         }
-        novarocks::task_domain_update::Domain::OpenExchangeEdges(open) => {
+        novarocks::update_task_request::Update::OpenExchangeEdges(open) => {
             let open_path = path.field("open_exchange_edges");
-            // Any nonzero version decodes. One version means one exact edge
-            // set, and a producer whose edges are decided one at a time mints
-            // a fresh version per decision, so pinning the wire to version one
-            // refused every edge after a multi-edge producer's first. Whether
-            // a version is a legal progression is the receiving domain's
-            // question, not this decoder's.
-            let version = EdgeOpenVersion::new(open.version)
-                .map_err(|error| invalid(open_path.clone().field("version"), error.to_string()))?;
             if open.edge_ids.is_empty() {
                 return Err(missing(
                     open_path.clone().field("edge_ids"),
                     "an edge-open must name at least one edge",
-                ));
-            }
-            if open.edge_ids.len() > MAX_OPEN_EDGES {
-                return Err(out_of_range(
-                    open_path.clone().field("edge_ids"),
-                    "edge count exceeds the hard limit",
                 ));
             }
             let mut edges = Vec::with_capacity(open.edge_ids.len());
@@ -477,78 +358,45 @@ pub fn decode_task_domain(
                     )
                 })?);
             }
-            Ok(DecodedTaskDomain::OpenExchangeEdges { version, edges })
-        }
-        novarocks::task_domain_update::Domain::CloseExchangeDestination(close) => {
-            let close_path = path.field("close_exchange_destination");
-            let version = DomainVersion::new(close.version)
-                .map_err(|error| invalid(close_path.clone().field("version"), error.to_string()))?;
-            let edge = ExchangeEdgeId::new(close.edge_id)
-                .map_err(|error| invalid(close_path.clone().field("edge_id"), error.to_string()))?;
-            let destination = close.destination_task.as_ref().ok_or_else(|| {
-                missing(
-                    close_path.clone().field("destination_task"),
-                    "destination close requires a task identity",
-                )
-            })?;
-            let destination = crate::identity::decode_task_identity(
-                destination,
-                close_path.field("destination_task"),
-            )?;
-            Ok(DecodedTaskDomain::CloseExchangeDestination {
-                version,
-                edge,
-                destination,
-            })
+            Ok(TaskDomainUpdate::OpenExchangeEdges { edges })
         }
     }
 }
 
-/// Encodes one task-scoped domain change.
-///
-/// The split and filter variants re-encode from the retained typed message,
-/// which is why the decoded form is what gets encoded rather than the neutral
-/// view: the neutral view holds only a fingerprint of the content.
-pub fn encode_task_domain(value: &DecodedTaskDomain) -> novarocks::TaskDomainUpdate {
-    let domain = match value {
-        DecodedTaskDomain::SplitAssignment { assignment, .. } => {
-            novarocks::task_domain_update::Domain::SplitAssignment(
-                novarocks::TaskSplitAssignmentDomain {
-                    assignment: Some(assignment.as_proto().clone()),
-                },
-            )
-        }
-        DecodedTaskDomain::DynamicFilter { version, content } => {
-            novarocks::task_domain_update::Domain::DynamicFilter(
-                novarocks::TaskDynamicFilterDomain {
-                    version: version.get(),
-                    envelope: Some(content.wire().clone()),
-                },
-            )
-        }
-        DecodedTaskDomain::OpenExchangeEdges { version, edges } => {
-            novarocks::task_domain_update::Domain::OpenExchangeEdges(
-                novarocks::OpenExchangeEdgesDomain {
-                    version: version.get(),
-                    edge_ids: edges.iter().map(|edge| edge.get()).collect(),
-                },
-            )
-        }
-        DecodedTaskDomain::CloseExchangeDestination {
-            version,
-            edge,
-            destination,
-        } => novarocks::task_domain_update::Domain::CloseExchangeDestination(
-            novarocks::CloseExchangeDestinationDomain {
-                version: version.get(),
-                edge_id: edge.get(),
-                destination_task: Some(crate::identity::encode_task_identity(*destination)),
-            },
-        ),
-    };
-    novarocks::TaskDomainUpdate {
-        domain: Some(domain),
+pub(crate) fn decode_destinations(
+    values: &[novarocks::CloseExchangeDestinationDomain],
+    path: FieldPath,
+) -> Result<Vec<(ExchangeEdgeId, TaskIdentity)>, ProtocolError> {
+    if values.is_empty() {
+        return Err(missing(path, "withdrawal names no destinations"));
     }
+    values
+        .iter()
+        .enumerate()
+        .map(|(i, value)| {
+            let path = path.clone().index(i);
+            let edge = ExchangeEdgeId::new(value.edge_id)
+                .map_err(|e| invalid(path.clone().field("edge_id"), e.to_string()))?;
+            let field = path.field("destination_task");
+            let dest = value
+                .destination_task
+                .as_ref()
+                .ok_or_else(|| missing(field.clone(), "withdrawal requires a task identity"))?;
+            Ok((edge, crate::identity::decode_task_identity(dest, field)?))
+        })
+        .collect()
+}
+
+pub(crate) fn encode_destinations(
+    values: &[(ExchangeEdgeId, TaskIdentity)],
+) -> Vec<novarocks::CloseExchangeDestinationDomain> {
+    values
+        .iter()
+        .map(|(edge, task)| novarocks::CloseExchangeDestinationDomain {
+            edge_id: edge.get(),
+            destination_task: Some(crate::identity::encode_task_identity(*task)),
+        })
+        .collect()
 }
 
 /// Encodes one query-context domain change the owner holds neutrally.
@@ -557,28 +405,28 @@ pub fn encode_task_domain(value: &DecodedTaskDomain) -> novarocks::TaskDomainUpd
 /// sibling: its payload is a secret, so it is recovered through the
 /// confidential projection rather than the ordinary one, and the whole lease
 /// table travels with every rotation.
-pub fn encode_neutral_participation_domain(
-    value: &ParticipationDomainUpdate,
+pub fn encode_neutral_node_execution_domain(
+    value: &NodeExecutionDomainUpdate,
     path: FieldPath,
-) -> Result<novarocks::ParticipationDomainUpdate, ProtocolError> {
+) -> Result<novarocks::NodeExecutionDomainUpdate, ProtocolError> {
     let domain = match value {
-        ParticipationDomainUpdate::CatalogBinding { version, payload } => {
+        NodeExecutionDomainUpdate::CatalogBinding { version, payload } => {
             let assignment =
-                stored_message::<catalog::ParticipationCatalogAssignment>(payload.as_ref())
+                stored_message::<catalog::NodeExecutionCatalogAssignment>(payload.as_ref())
                     .ok_or_else(|| {
                         invalid(
                             path.field("catalog_binding"),
                             "catalog binding payload is not codec-produced",
                         )
                     })?;
-            novarocks::participation_domain_update::Domain::CatalogBinding(
-                novarocks::ParticipationCatalogDomain {
+            novarocks::node_execution_domain_update::Domain::CatalogBinding(
+                novarocks::NodeExecutionCatalogDomain {
                     version: version.get(),
                     catalog_assignment: Some(assignment.clone()),
                 },
             )
         }
-        ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
+        NodeExecutionDomainUpdate::SharedDynamicFilter { version, payload } => {
             let contribution =
                 stored_message::<novarocks::RuntimeFilterContribution>(payload.as_ref())
                     .ok_or_else(|| {
@@ -587,22 +435,22 @@ pub fn encode_neutral_participation_domain(
                             "shared filter payload is not a codec-produced contribution",
                         )
                     })?;
-            novarocks::participation_domain_update::Domain::SharedDynamicFilter(
-                novarocks::ParticipationSharedDynamicFilterDomain {
+            novarocks::node_execution_domain_update::Domain::SharedDynamicFilter(
+                novarocks::NodeExecutionSharedDynamicFilterDomain {
                     version: version.get(),
                     contribution: Some(contribution.clone()),
                 },
             )
         }
-        ParticipationDomainUpdate::Credential(update) => {
+        NodeExecutionDomainUpdate::Credential(update) => {
             let material = stored_credential(update.material().as_ref()).ok_or_else(|| {
                 invalid(
                     path.field("credential"),
                     "credential payload is not codec-produced material",
                 )
             })?;
-            novarocks::participation_domain_update::Domain::Credential(
-                novarocks::ParticipationCredentialDomain {
+            novarocks::node_execution_domain_update::Domain::Credential(
+                novarocks::NodeExecutionCredentialDomain {
                     credential_domain_id: update.credential_domain_id().get(),
                     epoch: update.epoch().get(),
                     descriptors: material.descriptors().to_vec(),
@@ -610,7 +458,7 @@ pub fn encode_neutral_participation_domain(
             )
         }
     };
-    Ok(novarocks::ParticipationDomainUpdate {
+    Ok(novarocks::NodeExecutionDomainUpdate {
         domain: Some(domain),
     })
 }
@@ -651,7 +499,7 @@ pub fn wire_task_dynamic_filter(
 pub fn encode_neutral_task_domain(
     value: &TaskDomainUpdate,
     path: FieldPath,
-) -> Result<novarocks::TaskDomainUpdate, ProtocolError> {
+) -> Result<novarocks::update_task_request::Update, ProtocolError> {
     let domain = match value {
         TaskDomainUpdate::SplitAssignment(intent) => {
             let assignment = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
@@ -663,11 +511,7 @@ pub fn encode_neutral_task_domain(
                     "split assignment payload is not a codec-produced assignment",
                 )
             })?;
-            novarocks::task_domain_update::Domain::SplitAssignment(
-                novarocks::TaskSplitAssignmentDomain {
-                    assignment: Some(assignment.clone()),
-                },
-            )
+            novarocks::update_task_request::Update::SplitAssignment(assignment.clone())
         }
         TaskDomainUpdate::TaskDynamicFilter { version, payload } => {
             let envelope = stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(
@@ -679,40 +523,29 @@ pub fn encode_neutral_task_domain(
                     "dynamic filter payload is not a codec-produced runtime filter envelope",
                 )
             })?;
-            novarocks::task_domain_update::Domain::DynamicFilter(
+            novarocks::update_task_request::Update::DynamicFilter(
                 novarocks::TaskDynamicFilterDomain {
                     version: version.get(),
                     envelope: Some(envelope.clone()),
                 },
             )
         }
-        TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-            novarocks::task_domain_update::Domain::OpenExchangeEdges(
+        TaskDomainUpdate::OpenExchangeEdges { edges } => {
+            novarocks::update_task_request::Update::OpenExchangeEdges(
                 novarocks::OpenExchangeEdgesDomain {
-                    version: version.get(),
-                    edge_ids: edges.iter().map(|edge| edge.get()).collect(),
+                    edge_ids: edges.iter().map(|e| e.get()).collect(),
                 },
             )
         }
-        TaskDomainUpdate::CloseExchangeDestination {
-            version,
-            edge,
-            destination,
-        } => novarocks::task_domain_update::Domain::CloseExchangeDestination(
-            novarocks::CloseExchangeDestinationDomain {
-                version: version.get(),
-                edge_id: edge.get(),
-                destination_task: Some(crate::identity::encode_task_identity(*destination)),
-            },
-        ),
+        TaskDomainUpdate::CloseExchangeDestination { .. } => {
+            return Err(invalid(path, "withdrawal requires the control method"));
+        }
     };
-    Ok(novarocks::TaskDomainUpdate {
-        domain: Some(domain),
-    })
+    Ok(domain)
 }
 
 /// One decoded query-context domain change, with its typed content retained.
-pub enum DecodedParticipationDomain {
+pub enum DecodedNodeExecutionDomain {
     CatalogBinding {
         version: DomainVersion,
         content: Arc<dyn CodecOwnedContent>,
@@ -728,24 +561,24 @@ pub enum DecodedParticipationDomain {
     },
 }
 
-impl DecodedParticipationDomain {
+impl DecodedNodeExecutionDomain {
     /// The neutral view the domain classifier consumes.
-    pub fn as_neutral(&self) -> ParticipationDomainUpdate {
+    pub fn as_neutral(&self) -> NodeExecutionDomainUpdate {
         match self {
             Self::CatalogBinding { version, content } => {
-                ParticipationDomainUpdate::CatalogBinding {
+                NodeExecutionDomainUpdate::CatalogBinding {
                     version: *version,
                     payload: Arc::clone(content),
                 }
             }
             Self::SharedDynamicFilter { version, content } => {
-                ParticipationDomainUpdate::SharedDynamicFilter {
+                NodeExecutionDomainUpdate::SharedDynamicFilter {
                     version: *version,
                     payload: Arc::clone(content) as Arc<dyn CodecOwnedContent>,
                 }
             }
             Self::Credential { update, .. } => {
-                ParticipationDomainUpdate::Credential(update.clone())
+                NodeExecutionDomainUpdate::Credential(update.clone())
             }
         }
     }
@@ -753,9 +586,9 @@ impl DecodedParticipationDomain {
 
 /// Decodes a credential rotation.
 pub fn decode_credential_domain(
-    src: &novarocks::ParticipationCredentialDomain,
+    src: &novarocks::NodeExecutionCredentialDomain,
     path: FieldPath,
-) -> Result<DecodedParticipationDomain, ProtocolError> {
+) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
     let epoch = CredentialEpoch::new(src.epoch)
         .map_err(|error| invalid(path.clone().field("epoch"), error.to_string()))?;
     if src.descriptors.len() > MAX_CREDENTIAL_DESCRIPTORS {
@@ -774,7 +607,7 @@ pub fn decode_credential_domain(
         epoch,
         Arc::clone(&material) as Arc<dyn ConfidentialContent>,
     );
-    Ok(DecodedParticipationDomain::Credential {
+    Ok(DecodedNodeExecutionDomain::Credential {
         update,
         descriptors: src.descriptors.clone(),
         material,
@@ -782,27 +615,27 @@ pub fn decode_credential_domain(
 }
 
 /// Decodes one query-context domain change.
-pub fn decode_participation_domain(
-    src: &novarocks::ParticipationDomainUpdate,
+pub fn decode_node_execution_domain(
+    src: &novarocks::NodeExecutionDomainUpdate,
     path: FieldPath,
-) -> Result<DecodedParticipationDomain, ProtocolError> {
+) -> Result<DecodedNodeExecutionDomain, ProtocolError> {
     let domain = src.domain.as_ref().ok_or_else(|| {
         missing(
             path.clone(),
-            "participation domain update requires a domain",
+            "node execution domain update requires a domain",
         )
     })?;
     match domain {
-        novarocks::participation_domain_update::Domain::CatalogBinding(catalog) => {
+        novarocks::node_execution_domain_update::Domain::CatalogBinding(catalog) => {
             let catalog_path = path.field("catalog_binding");
             let version = DomainVersion::new(catalog.version).map_err(|error| {
                 invalid(catalog_path.clone().field("version"), error.to_string())
             })?;
             let (content, _) =
                 decode_catalog_assignment(catalog.catalog_assignment.as_ref(), catalog_path)?;
-            Ok(DecodedParticipationDomain::CatalogBinding { version, content })
+            Ok(DecodedNodeExecutionDomain::CatalogBinding { version, content })
         }
-        novarocks::participation_domain_update::Domain::SharedDynamicFilter(filter) => {
+        novarocks::node_execution_domain_update::Domain::SharedDynamicFilter(filter) => {
             let filter_path = path.field("shared_dynamic_filter");
             let version = DomainVersion::new(filter.version).map_err(|error| {
                 invalid(filter_path.clone().field("version"), error.to_string())
@@ -813,12 +646,12 @@ pub fn decode_participation_domain(
                     "shared dynamic filter requires a contribution",
                 )
             })?;
-            Ok(DecodedParticipationDomain::SharedDynamicFilter {
+            Ok(DecodedNodeExecutionDomain::SharedDynamicFilter {
                 version,
                 content: Arc::new(WireContent::new(SHARED_FILTER_DOMAIN_TAG, contribution)),
             })
         }
-        novarocks::participation_domain_update::Domain::Credential(credential) => {
+        novarocks::node_execution_domain_update::Domain::Credential(credential) => {
             decode_credential_domain(credential, path.field("credential"))
         }
     }
@@ -870,7 +703,21 @@ impl novarocks_execution_types::failure::FailureProjection for DynamicFilterProj
     }
 }
 
-/// Projects one task's retained dynamic filter domain back onto the wire.
+/// Account for the repeated message field, including every tag and length prefix.
+pub fn check_dynamic_filter_list(
+    domains: &[novarocks::TaskDynamicFilterDomain],
+) -> Result<(), DynamicFilterProjectionError> {
+    let actual = prost::encoding::message::encoded_len_repeated(3, domains);
+    if actual > MAX_DYNAMIC_FILTER_ENCODED_BYTES {
+        return Err(DynamicFilterProjectionError::PayloadTooLarge {
+            limit: MAX_DYNAMIC_FILTER_ENCODED_BYTES,
+            actual,
+        });
+    }
+    Ok(())
+}
+
+/// Projects one retained dynamic filter domain back onto the wire.
 ///
 /// This is the read side of [`decode_task_domain`]'s filter branch: the owner
 /// retains what a task advertised as codec-owned content, and this recovers
@@ -911,11 +758,7 @@ pub fn decode_plan_node_split_receipt(
     } else if src.no_more_splits {
         watermark = watermark.apply_no_more();
     }
-    let mut receipt = PlanNodeSplitReceipt::new(node, watermark);
-    if let Some(queued) = src.queued_splits {
-        receipt = receipt.with_queued_splits(queued);
-    }
-    Ok(receipt)
+    Ok(PlanNodeSplitReceipt::new(node, watermark, src.no_demand))
 }
 
 pub fn encode_plan_node_split_receipt(
@@ -928,7 +771,7 @@ pub fn encode_plan_node_split_receipt(
             .accepted_through()
             .map_or(0, SplitSequence::get),
         no_more_splits: value.watermark().no_more_splits(),
-        queued_splits: value.queued_splits(),
+        no_demand: value.no_demand(),
     }
 }
 
@@ -940,10 +783,10 @@ mod tests {
         stored_message,
     };
 
+    use novarocks_execution_types::TaskIdentity;
     use novarocks_execution_types::task_execution::domain::{
         CodecOwnedContent, ConfidentialContent, DomainVersion, ExchangeEdgeId,
     };
-    use novarocks_execution_types::{TaskDomainUpdate, TaskIdentity};
     use novarocks_proto::{catalog, filter, novarocks};
 
     use crate::FieldPath;
@@ -953,7 +796,7 @@ mod tests {
         CredentialRenewalPath, CredentialRoutingContext,
     };
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, StorageAccessDomainId,
+        CatalogHandle, CatalogName, CatalogVersion, StorageAccessDomainId,
         StorageCredentialScopePrefix,
     };
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -967,25 +810,14 @@ mod tests {
             TaskId::new(3).expect("task"),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let update = TaskDomainUpdate::CloseExchangeDestination {
-            version: DomainVersion::FIRST,
-            edge: ExchangeEdgeId::new(7).expect("edge"),
-            destination,
-        };
-        let wire =
-            super::encode_neutral_task_domain(&update, FieldPath::root("domain")).expect("encodes");
-        assert!(matches!(
-            decode_task_domain(&wire, FieldPath::root("domain"))
-                .expect("decodes").as_neutral(),
-            TaskDomainUpdate::CloseExchangeDestination { destination: decoded, .. } if decoded == destination
-        ));
-        let mut missing = wire;
-        if let Some(novarocks::task_domain_update::Domain::CloseExchangeDestination(close)) =
-            missing.domain.as_mut()
-        {
-            close.destination_task = None;
-        }
-        assert!(decode_task_domain(&missing, FieldPath::root("domain")).is_err());
+        let members = [(ExchangeEdgeId::new(7).unwrap(), destination)];
+        let mut wire = super::encode_destinations(&members);
+        assert_eq!(
+            super::decode_destinations(&wire, FieldPath::root("destinations")).unwrap(),
+            members
+        );
+        wire[0].destination_task = None;
+        assert!(super::decode_destinations(&wire, FieldPath::root("destinations")).is_err());
     }
 
     fn descriptor_for(epoch: u64, prefix: &str) -> novarocks::CredentialLeaseDescriptor {
@@ -994,7 +826,7 @@ mod tests {
                 CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
                 epoch,
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("warehouse").expect("instance"),
+                    CatalogName::parse("warehouse").expect("instance"),
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 CredentialLeaseProvider::S3,
@@ -1022,7 +854,7 @@ mod tests {
                 CredentialLeaseId::try_from_bytes([1; 16]).expect("lease"),
                 3,
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("warehouse").expect("instance"),
+                    CatalogName::parse("warehouse").expect("instance"),
                     CatalogVersion::from_bytes([7; 32]),
                 ),
                 CredentialLeaseProvider::S3,
@@ -1173,6 +1005,77 @@ mod tests {
     }
 
     #[test]
+    fn a_changed_task_roster_changes_the_filter_contribution_fingerprint() {
+        // The Worker compares two installs of one version by this fingerprint
+        // alone, so a different roster must never look like a replay.
+        let contribution = |tasks: &[i64]| {
+            WireContent::new(
+                b"contribution",
+                novarocks::RuntimeFilterContribution {
+                    participant_id: 1,
+                    install: Some(filter::RuntimeFilterParticipantInstall {
+                        core_channels: vec![filter::RuntimeFilterChannelDeployment {
+                            channel_id: 11,
+                            producer: Some(filter::RuntimeFilterProducerDeployment {
+                                binding_id: 3,
+                                expected_tasks: tasks
+                                    .iter()
+                                    .map(|&lo| novarocks_proto::common::UniqueId { hi: 4, lo })
+                                    .collect(),
+                            }),
+                            ..Default::default()
+                        }],
+                        ..Default::default()
+                    }),
+                    ..Default::default()
+                },
+            )
+        };
+        let installed = contribution(&[5, 6]);
+        assert_eq!(installed.fingerprint(), contribution(&[5, 6]).fingerprint());
+        assert_ne!(installed.fingerprint(), contribution(&[5, 7]).fingerprint());
+    }
+
+    #[test]
+    fn filter_list_accounts_for_each_length_prefix_at_the_protocol_limit() {
+        use prost::Message;
+        let mut reply = novarocks::FetchTaskDynamicFiltersResponse {
+            version: 2,
+            domains: (1..=2)
+                .map(|version| novarocks::TaskDynamicFilterDomain {
+                    version,
+                    envelope: Some(filter::RuntimeFilterEnvelope {
+                        payload: vec![0; MAX_DYNAMIC_FILTER_ENCODED_BYTES / 2],
+                        ..Default::default()
+                    }),
+                })
+                .collect(),
+            ..Default::default()
+        };
+        let header = novarocks::FetchTaskDynamicFiltersResponse {
+            version: 2,
+            ..Default::default()
+        }
+        .encoded_len();
+        let excess = reply.encoded_len() - header - MAX_DYNAMIC_FILTER_ENCODED_BYTES;
+        reply.domains[0]
+            .envelope
+            .as_mut()
+            .unwrap()
+            .payload
+            .truncate(MAX_DYNAMIC_FILTER_ENCODED_BYTES / 2 - excess);
+        assert_eq!(
+            reply.encode_to_vec().len() - header,
+            MAX_DYNAMIC_FILTER_ENCODED_BYTES
+        );
+        super::check_dynamic_filter_list(&reply.domains).unwrap();
+        reply.domains[1].envelope.as_mut().unwrap().payload.push(1);
+        assert!(
+            matches!(super::check_dynamic_filter_list(&reply.domains),Err(DynamicFilterProjectionError::PayloadTooLarge {actual,..}) if actual==MAX_DYNAMIC_FILTER_ENCODED_BYTES+1)
+        );
+    }
+
+    #[test]
     fn an_advertised_filter_domain_projects_back_to_its_envelope() {
         let envelope = filter::RuntimeFilterEnvelope {
             channel_id: 9,
@@ -1208,15 +1111,12 @@ mod tests {
             payload: vec![0_u8; MAX_DYNAMIC_FILTER_ENCODED_BYTES + 1],
             ..filter::RuntimeFilterEnvelope::default()
         };
-        let update = novarocks::TaskDomainUpdate {
-            domain: Some(novarocks::task_domain_update::Domain::DynamicFilter(
-                novarocks::TaskDynamicFilterDomain {
-                    version: 1,
-                    envelope: Some(oversized),
-                },
-            )),
-        };
-
+        let update = novarocks::update_task_request::Update::DynamicFilter(
+            novarocks::TaskDynamicFilterDomain {
+                version: 1,
+                envelope: Some(oversized),
+            },
+        );
         assert!(decode_task_domain(&update, FieldPath::root("domain")).is_err());
     }
 }

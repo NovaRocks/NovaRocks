@@ -27,6 +27,8 @@ pub use settings::TrinoServiceSettings;
 mod body;
 mod columns;
 pub use columns::{described_type_name, described_type_name_bytes};
+mod delivery;
+pub use delivery::{InterruptResultRequest, ResultRequest};
 mod driver;
 mod entry;
 mod envelope;
@@ -43,8 +45,11 @@ mod observation;
 pub use observation::TrinoProtocolObservation;
 
 #[cfg(test)]
-mod registry_tests;
+mod fixtures;
 
 mod diagnostics;
 
 mod json_bytes;
+
+#[cfg(novarocks_dev_controls)]
+pub mod testkit;

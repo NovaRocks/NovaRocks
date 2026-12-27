@@ -19,7 +19,7 @@ use super::*;
 
 fn handle(name: &str, version_byte: u8) -> CatalogHandle {
     CatalogHandle::new(
-        ConnectorInstanceId::try_from_canonical(name).unwrap(),
+        CatalogName::try_from_canonical(name).unwrap(),
         CatalogVersion::from_bytes([version_byte; CATALOG_VERSION_BYTES]),
     )
 }

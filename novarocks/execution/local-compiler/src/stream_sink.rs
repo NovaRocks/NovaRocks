@@ -30,7 +30,7 @@ use novarocks_scalar_types::{
     PartitionHashAlgorithm, PureCompileControl,
 };
 use std::{
-    collections::{BTreeMap, BTreeSet},
+    collections::{BTreeMap, BTreeSet, HashMap},
     sync::Arc,
 };
 
@@ -41,7 +41,7 @@ pub(crate) struct LoweredStreamSink {
 pub(crate) fn cut_role(payload: &ExchangePayloadContract) -> ProgramOutputRole {
     match payload {
         ExchangePayloadContract::Relational => ProgramOutputRole::Relational,
-        ExchangePayloadContract::ProviderRoute(route) => ProgramOutputRole::ProviderRoute {
+        ExchangePayloadContract::ConnectorRoute(route) => ProgramOutputRole::ConnectorRoute {
             target: route.write_target_ordinal,
         },
         ExchangePayloadContract::PositionContribution { group, route } => {
@@ -84,6 +84,9 @@ enum OutputSelection<'a> {
 pub(crate) struct MulticastOutput<'a> {
     cuts: Vec<&'a OutboundFragmentCut>,
     projections: Vec<Vec<usize>>,
+    // Partition expressions read the first original occurrence, even if
+    // additional aliases were needed for the branch projections.
+    ordinals_by_value: BTreeMap<ValueId, Vec<usize>>,
     /// For each appended alias, the original root occurrence it reads.
     pub(crate) alias_sources: Vec<usize>,
     retained_ordinals: Option<Vec<usize>>,
@@ -127,9 +130,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
     {
         return Err(FragmentCompileError::Invalid("multicast output cut coverage differs").into());
     }
-    if edges.len() > MAX_STATIC_SINK_BRANCHES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     let mut by_edge = BTreeMap::new();
     for cut in package.cuts().outbound.iter() {
         before_tree_insert::<EdgeId, &OutboundFragmentCut, H>(
@@ -161,6 +161,7 @@ pub(crate) fn plan_multicast_output<'a, H>(
     let mut result = MulticastOutput {
         cuts: Vec::new(),
         projections: Vec::new(),
+        ordinals_by_value,
         alias_sources: Vec::new(),
         retained_ordinals: None,
     };
@@ -189,9 +190,6 @@ pub(crate) fn plan_multicast_output<'a, H>(
             &cut.payload,
             &cut.partitioning,
         )?;
-        if cut.projection.len() > MAX_STATIC_SINK_COLUMNS {
-            return Err(CompileControlError::ResourceExhausted.into());
-        }
         let retains = cut.kind.cte_delivery_mode() == Some(CteDeliveryMode::Retained);
         has_retained |= retains;
         let mut used = BTreeMap::<ValueId, usize>::new();
@@ -203,7 +201,7 @@ pub(crate) fn plan_multicast_output<'a, H>(
             work,
         )?;
         for projected in &cut.projection {
-            let ordinals = ordinals_by_value.get_mut(&projected.value).ok_or(
+            let ordinals = result.ordinals_by_value.get_mut(&projected.value).ok_or(
                 FragmentCompileError::Invalid("multicast projected value is outside root"),
             )?;
             if !used.contains_key(&projected.value) {
@@ -231,10 +229,11 @@ pub(crate) fn plan_multicast_output<'a, H>(
                     .len()
                     .checked_add(result.alias_sources.len())
                     .ok_or(CompileControlError::ResourceExhausted)?;
-                if alias_ordinal >= novarocks_scalar_types::MAX_CONTROL_DEFINITIONS {
-                    return Err(CompileControlError::ResourceExhausted.into());
-                }
-                before_vec_push(&result.alias_sources, borrow_scope(&mut temporary), work)?;
+                before_vec_push(
+                    &mut result.alias_sources,
+                    borrow_scope(&mut temporary),
+                    work,
+                )?;
                 result.alias_sources.push(source);
                 before_vec_push(ordinals, borrow_scope(&mut temporary), work)?;
                 ordinals.push(alias_ordinal);
@@ -250,7 +249,8 @@ pub(crate) fn plan_multicast_output<'a, H>(
                     .iter()
                     .map(|(source, _)| *source),
             ) {
-                let source = ordinals_by_value
+                let source = result
+                    .ordinals_by_value
                     .get(&value)
                     .and_then(|positions| {
                         CteRootOccurrences::input_ordinal(positions, 0, root_values.len())
@@ -453,6 +453,15 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         return Err(FragmentCompileError::Invalid("stream root occurrence width differs").into());
     }
     work.flush()?;
+    let mut positions = RootPositions {
+        values: root_values,
+        index: match &selection {
+            OutputSelection::Multicast(multicast) => {
+                RootIndex::Multicast(&multicast.ordinals_by_value)
+            }
+            _ => RootIndex::Pending,
+        },
+    };
     let mut branches = Vec::new();
     let mut requirements = Vec::new();
     let mut router_routes = Vec::new();
@@ -490,28 +499,6 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
             (router_cuts.as_slice(), Some((*effect, routes)))
         }
     };
-    if cuts.len() > MAX_STATIC_SINK_BRANCHES {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    // Preserve the original combined sink-read bound before creating any unit.
-    let mut definitions = 0usize;
-    for cut in cuts {
-        let count = match &cut.partitioning.source {
-            Distribution::ConditionalKey { keys, .. } => keys.len().checked_add(1),
-            Distribution::Hash { keys, .. } | Distribution::BucketShuffle { keys, .. } => {
-                Some(keys.len())
-            }
-            _ => Some(0),
-        }
-        .ok_or(CompileControlError::ResourceExhausted)?;
-        definitions = definitions
-            .checked_add(count)
-            .ok_or(CompileControlError::ResourceExhausted)?;
-        work.step()?;
-    }
-    if definitions > novarocks_expression::MAX_STATIC_EXPRESSIONS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
     if router.is_some() {
         reserve_vec(&mut router_routes, cuts.len(), work)?;
     }
@@ -604,6 +591,25 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     for (branch_index, cut) in cuts.iter().enumerate() {
         let branch_id =
             u32::try_from(branch_index).map_err(|_| CompileControlError::ResourceExhausted)?;
+        let order = match novarocks_physical_plan::ExchangeInputOrder::for_output_role(
+            cut.payload.role(),
+        ) {
+            novarocks_physical_plan::ExchangeInputOrder::Unordered => ExchangeInputOrder::Unordered,
+            novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
+                ExchangeInputOrder::OrderedPerStream
+            }
+        };
+        // Design: ADR-0422 (docs/adr/ADR-0422-seal-unordered-gather-inputs-per-driver.md)
+        // Singleton and Broadcast share a routing representation below.
+        let batching = match (&selection, &cut.partitioning.source, &cut.payload, order) {
+            (
+                OutputSelection::Stream(_),
+                Distribution::Singleton,
+                ExchangePayloadContract::Relational,
+                ExchangeInputOrder::Unordered,
+            ) => StreamBatching::PromptGather,
+            _ => StreamBatching::Coalesce,
+        };
         let mut applies = None;
         let (partition_type, keys, routing) = match &cut.partitioning.source {
             Distribution::Singleton | Distribution::Broadcast => (
@@ -649,7 +655,12 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                     .into());
                 }
                 applies = Some(
-                    first_ordinal(root_values, *condition, work)?
+                    positions
+                        .first_ordinal(
+                            *condition,
+                            crate::creation::borrow_scope(&mut temporary),
+                            work,
+                        )?
                         .ok_or(FragmentCompileError::Invalid("sink read is outside root"))?,
                 );
                 (
@@ -707,7 +718,8 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
             reads.push((ordinal, EvaluationDemand::TruthOnly));
         }
         for value in keys.iter() {
-            let ordinal = first_ordinal(root_values, *value, work)?
+            let ordinal = positions
+                .first_ordinal(*value, crate::creation::borrow_scope(&mut temporary), work)?
                 .ok_or(FragmentCompileError::Invalid("sink read is outside root"))?;
             let ordinal = if let Some(retained) = retained {
                 retained
@@ -763,7 +775,12 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                     .get(&cut.edge)
                     .ok_or(FragmentCompileError::Invalid("missing exact route aliases"))?
                     .to_vec(),
-                OutputSelection::Stream(_) => projected_slots(cut, root_values, root_layout, work)?,
+                OutputSelection::Stream(_) => positions.projected_slots(
+                    cut,
+                    root_layout,
+                    crate::creation::borrow_scope(&mut temporary),
+                    work,
+                )?,
                 OutputSelection::Multicast(multicast) => {
                     let projection = &multicast.projections[branch_index];
                     let mut slots = Vec::new();
@@ -780,8 +797,10 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                 }
             };
             for (source, _) in &cut.partitioning.routing_only {
-                let ordinal = first_ordinal(root_values, *source, work)?.ok_or(
-                    FragmentCompileError::Invalid("routing-only value is outside root"),
+                let ordinal = positions.routing_ordinal(
+                    *source,
+                    crate::creation::borrow_scope(&mut temporary),
+                    work,
                 )?;
                 columns.push(root_layout.slots()[ordinal]);
                 work.step()?;
@@ -810,6 +829,9 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         let role = cut_role(&cut.payload);
         let delivery = cut_delivery(cut.delivery);
         let branch = StaticStreamBranch::try_new(
+            ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
+                FragmentCompileError::Invalid("stream edge exceeds routing range"),
+            )?,
             i32::try_from(cut.destination_node.get()).map_err(|_| {
                 FragmentCompileError::Invalid("stream destination exceeds routing range")
             })?,
@@ -817,27 +839,16 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
             partition_exprs,
             columns,
             StaticStreamContract {
-                order: match novarocks_physical_plan::ExchangeInputOrder::for_output_role(
-                    cut.payload.role(),
-                ) {
-                    novarocks_physical_plan::ExchangeInputOrder::Unordered => {
-                        ExchangeInputOrder::Unordered
-                    }
-                    novarocks_physical_plan::ExchangeInputOrder::OrderedPerStream => {
-                        ExchangeInputOrder::OrderedPerStream
-                    }
-                },
+                order,
                 role,
                 delivery,
                 routing,
             },
         )
-        .map_err(sink_error)?;
+        .map_err(sink_error)?
+        .with_batching(batching);
         let branch = if let (Some(mode), OutputSelection::Multicast(multicast)) = (mode, &selection)
         {
-            let edge = ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
-                FragmentCompileError::Invalid("multicast edge exceeds routing range"),
-            )?;
             let input = match mode {
                 CteDeliveryMode::Coupled => StaticMulticastInput::Coupled,
                 CteDeliveryMode::Retained => {
@@ -863,7 +874,7 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                     }
                 }
             };
-            branch.with_multicast(edge, input)
+            branch.with_multicast(input)
         } else {
             branch
         };
@@ -873,42 +884,8 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
                 .ok_or(FragmentCompileError::Invalid(
                     "router route ordinal differs",
                 ))?;
-            let layout = match &route.requirements.layout {
-                novarocks_physical_plan::WriteLayoutPreference::None => {
-                    ProgramWriteLayoutPreference::None
-                }
-                novarocks_physical_plan::WriteLayoutPreference::ClusterBy(values)
-                | novarocks_physical_plan::WriteLayoutPreference::PartitionAffinity(values) => {
-                    let mut slots = Vec::new();
-                    reserve_vec(&mut slots, values.len(), work)?;
-                    for value in values.iter() {
-                        let mut ordinal = None;
-                        for (index, (_, source)) in route.input_mapping.iter().enumerate() {
-                            work.step()?;
-                            if source == value {
-                                ordinal = Some(index);
-                                break;
-                            }
-                        }
-                        let ordinal = ordinal.ok_or(FragmentCompileError::Invalid(
-                            "layout preference is outside route data",
-                        ))?;
-                        slots.push(branch.output_columns()[ordinal]);
-                        work.step()?;
-                    }
-                    if matches!(
-                        &route.requirements.layout,
-                        novarocks_physical_plan::WriteLayoutPreference::PartitionAffinity(_)
-                    ) {
-                        ProgramWriteLayoutPreference::PartitionAffinity(Arc::from(slots))
-                    } else {
-                        ProgramWriteLayoutPreference::ClusterBy(Arc::from(slots))
-                    }
-                }
-            };
             router_routes.push(StaticRouterRoute {
                 branch: branch_id,
-                layout,
                 accepted_effects: Arc::from(route.accepted_effects.to_vec()),
             });
         }
@@ -923,9 +900,11 @@ fn lower_core<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
     }
     let units = expressions.completed_units(crate::creation::borrow_scope(&mut temporary), work)?;
     let sink = if let Some((effect, _)) = router {
-        let ordinal = first_ordinal(root_values, effect, work)?.ok_or(
-            FragmentCompileError::Invalid("router effect is outside root"),
-        )?;
+        let ordinal = positions
+            .first_ordinal(effect, crate::creation::borrow_scope(&mut temporary), work)?
+            .ok_or(FragmentCompileError::Invalid(
+                "router effect is outside root",
+            ))?;
         StaticSinkProgram::try_change_stream_router(
             branches,
             &units,
@@ -956,62 +935,130 @@ fn retain_static_slice<T: Copy, H>(
     Ok(Arc::from(values))
 }
 
-fn projected_slots(
-    cut: &OutboundFragmentCut,
-    values: &[ValueId],
-    layout: &StaticLayout,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Vec<SlotId>, FragmentCompileError> {
-    let mut positional = cut.projection.len() + cut.partitioning.routing_only.len() == values.len();
-    for (projected, value) in cut.projection.iter().zip(values) {
-        positional &= projected.value == *value;
-        work.step()?;
+/// One temporary index for every actual read of a root. Multicast has
+/// already recorded all occurrences during alias assignment.
+enum RootIndex<'a> {
+    Pending,
+    First(HashMap<ValueId, usize>),
+    Multicast(&'a BTreeMap<ValueId, Vec<usize>>),
+}
+
+struct RootPositions<'a> {
+    values: &'a [ValueId],
+    index: RootIndex<'a>,
+}
+
+impl RootPositions<'_> {
+    fn routing_ordinal<H>(
+        &mut self,
+        value: ValueId,
+        temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<usize, crate::FragmentCreationError<H>> {
+        self.first_ordinal(value, temporary, work)?.ok_or_else(|| {
+            FragmentCompileError::Invalid("routing-only value is outside root").into()
+        })
     }
-    let mut slots = Vec::new();
-    reserve_vec(
-        &mut slots,
-        cut.projection.len() + cut.partitioning.routing_only.len(),
-        work,
-    )?;
-    let mut seen = BTreeSet::new();
-    for (index, projected) in cut.projection.iter().enumerate() {
-        let ordinal = if positional {
-            index
-        } else {
-            first_ordinal(values, projected.value, work)?.ok_or(FragmentCompileError::Invalid(
-                "stream value is outside root",
-            ))?
-        };
-        let slot = layout.slots()[ordinal];
-        if !seen.insert(slot) {
+
+    fn first_ordinal<H>(
+        &mut self,
+        value: ValueId,
+        temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<usize>, crate::FragmentCreationError<H>> {
+        work.step()?;
+        match &self.index {
+            RootIndex::Multicast(all) => {
+                return Ok(all
+                    .get(&value)
+                    .and_then(|positions| positions.first())
+                    .copied());
+            }
+            RootIndex::First(first) => return Ok(first.get(&value).copied()),
+            RootIndex::Pending => {}
+        }
+        if let Some(temporary) = temporary {
+            use novarocks_scalar_types::owned_resources::{hashmap, layout::LayoutResourceError};
+            let entries = hashmap::fresh_table_layout::<ValueId, usize>(self.values.len())
+                .map_err(|error| match error {
+                    hashmap::HashMapResourceError::Arithmetic(_) => LayoutResourceError::Arithmetic,
+                    hashmap::HashMapResourceError::SourceModel(_) => {
+                        LayoutResourceError::SourceModel
+                    }
+                })?;
+            if let Some(layout) = entries.layout {
+                crate::creation::request(layout, temporary, work)?;
+            }
+        }
+        let mut first = HashMap::new();
+        work.flush()?;
+        first
+            .try_reserve(self.values.len())
+            .map_err(|_| CompileControlError::ResourceExhausted)?;
+        work.flush()?;
+        for (ordinal, &candidate) in self.values.iter().enumerate() {
+            work.step()?;
+            first.entry(candidate).or_insert(ordinal);
+        }
+        let ordinal = first.get(&value).copied();
+        self.index = RootIndex::First(first);
+        Ok(ordinal)
+    }
+
+    fn projected_slots<H>(
+        &mut self,
+        cut: &OutboundFragmentCut,
+        layout: &StaticLayout,
+        mut temporary: Option<&mut dyn novarocks_scalar_types::ValueSchemaCreationScope<H>>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Vec<SlotId>, crate::FragmentCreationError<H>> {
+        let values = self.values;
+        let width = cut
+            .projection
+            .len()
+            .checked_add(cut.partitioning.routing_only.len())
+            .ok_or(CompileControlError::ResourceExhausted)?;
+        let mut positional = width == values.len();
+        for (projected, value) in cut.projection.iter().zip(values) {
+            positional &= projected.value == *value;
+            work.step()?;
+        }
+        let mut slots = Vec::new();
+        reserve_vec(&mut slots, width, work)?;
+        let mut seen = BTreeSet::new();
+        for (index, projected) in cut.projection.iter().enumerate() {
+            let ordinal = if positional {
+                index
+            } else {
+                self.first_ordinal(
+                    projected.value,
+                    crate::creation::borrow_scope(&mut temporary),
+                    work,
+                )?
+                .ok_or(FragmentCompileError::Invalid(
+                    "stream value is outside root",
+                ))?
+            };
+            let slot = layout.slots()[ordinal];
+            if !seen.insert(slot) {
+                return Err(FragmentCompileError::Unsupported {
+                    node: None,
+                    feature: "ordinary stream duplicate projection without aliases",
+                }
+                .into());
+            }
+            slots.push(slot);
+            work.step()?;
+        }
+        if slots.is_empty() && !values.is_empty() {
             return Err(FragmentCompileError::Unsupported {
                 node: None,
-                feature: "ordinary stream duplicate projection without aliases",
-            });
+                feature: "empty stream projection of a non-empty root",
+            }
+            .into());
         }
-        slots.push(slot);
-        work.step()?;
+        Ok(slots)
     }
-    if slots.is_empty() && !values.is_empty() {
-        return Err(FragmentCompileError::Unsupported {
-            node: None,
-            feature: "empty stream projection of a non-empty root",
-        });
-    }
-    Ok(slots)
-}
-fn first_ordinal(
-    values: &[ValueId],
-    value: ValueId,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<usize>, FragmentCompileError> {
-    for (ordinal, candidate) in values.iter().enumerate() {
-        work.step()?;
-        if *candidate == value {
-            return Ok(Some(ordinal));
-        }
-    }
-    Ok(None)
 }
 fn sink_error(error: StaticSinkError) -> FragmentCompileError {
     FragmentCompileError::Owner {
@@ -1090,6 +1137,9 @@ pub(crate) fn lower_summary_outputs_with_creation<H>(
             let role = ProgramOutputRole::Summary(summary.kind());
             let delivery = cut_delivery(cut.delivery);
             let branch = StaticStreamBranch::try_new(
+                ExchangeEdgeId::from_physical_ordinal(cut.edge.get()).ok_or(
+                    FragmentCompileError::Invalid("stream edge exceeds routing range"),
+                )?,
                 i32::try_from(cut.destination_node.get()).map_err(|_| {
                     FragmentCompileError::Invalid("summary destination exceeds routing range")
                 })?,
@@ -1123,3 +1173,6 @@ pub(crate) fn lower_summary_outputs_with_creation<H>(
     })();
     crate::creation::finish_attempt(result, work)
 }
+
+#[cfg(test)]
+mod tests;

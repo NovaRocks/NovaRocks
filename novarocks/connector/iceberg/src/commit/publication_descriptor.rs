@@ -88,7 +88,7 @@ pub(crate) enum PositiveAttributionObservation {
         operation_id: String,
     },
 }
-/// The provider's D14 resolver compares this exact selected snapshot and slot
+/// The connector's D14 resolver compares this exact selected snapshot and slot
 /// against a fresh observation of the original table.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct KeyedSlotWriterObservation {

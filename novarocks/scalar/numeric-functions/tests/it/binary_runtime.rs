@@ -42,7 +42,11 @@ fn installed_catalogue() -> &'static PureEngineFunctionCatalog {
         NumericFunctions.contribute(&mut builder).unwrap();
         let metadata = builder.seal_bound().unwrap();
         let mut builder = EngineFunctionCatalogBuilder::new();
-        for definition in metadata.definitions() {
+        for definition in metadata
+            .definitions()
+            .iter()
+            .filter(|d| d.pure_definition_exclusion().is_none())
+        {
             builder.register(definition.clone()).unwrap();
         }
         builder
@@ -122,8 +126,12 @@ fn check_binary(
             &control,
         )
         .unwrap();
-    let (installed, support) = installed.checked_installation().unwrap();
-    assert_eq!(support, "numeric-binary-profile-v1");
+    let installation = installed.checked_installation().unwrap();
+    assert_eq!(
+        installation.support(),
+        novarocks_functions::InstallationSupport::RegisteredScalar
+    );
+    let installed = installation.identity();
     assert_eq!(
         installed.implementation.implementation.as_str(),
         format!("builtin.scalar/{name}/selected-v1")

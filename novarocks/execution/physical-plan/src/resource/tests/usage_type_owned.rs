@@ -1,0 +1,843 @@
+//! Check fragment and cut declarations as the type visitor borrows caller work.
+
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements. See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership. The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License. You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied. See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+use super::super::*;
+use crate::*;
+use novarocks_scalar_types::{
+    CompilePhase, PureCompileControl, owned_resources::copy::copy_string,
+};
+use std::{collections::BTreeMap, sync::Mutex};
+
+const CAUSES: [CompileControlError; 3] = [
+    CompileControlError::Cancelled,
+    CompileControlError::DeadlineExceeded,
+    CompileControlError::ResourceExhausted,
+];
+#[derive(Default)]
+struct Control {
+    trace: Mutex<Vec<u32>>,
+    refusal: Option<(usize, CompileControlError)>,
+}
+impl Control {
+    fn trace(&self) -> Vec<u32> {
+        self.trace.lock().unwrap().clone()
+    }
+}
+impl PureCompileControl for Control {
+    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        assert_eq!(phase, CompilePhase::Decode, "nested type scope");
+        assert!(units <= 256);
+        let mut trace = self.trace.lock().unwrap();
+        let at = trace.len();
+        if let Some((stop, _)) = self.refusal {
+            assert!(at <= stop, "callback after refusal");
+        }
+        trace.push(units);
+        match self.refusal.clone() {
+            Some((stop, cause)) if stop == at => Err(cause),
+            _ => Ok(()),
+        }
+    }
+}
+fn ty() -> ValueType {
+    ValueType::new(DataType::Int64, false)
+}
+fn function(kind: FunctionKind, lambda: bool) -> BoundFunction {
+    let arguments = if lambda {
+        Box::from([
+            FunctionArgumentType::Value(ty()),
+            FunctionArgumentType::Lambda {
+                parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
+                    Box::from([ty(), ty()]),
+                ),
+                result_type: ty(),
+            },
+        ])
+    } else {
+        Box::from([FunctionArgumentType::Value(ty())])
+    };
+    BoundFunction::from_exact_signature(
+        novarocks_scalar_types::FunctionId::try_new("test.resource.signature").unwrap(),
+        novarocks_scalar_types::FunctionOverloadId::try_new("test.resource.overload").unwrap(),
+        kind,
+        novarocks_scalar_types::TypedFactSlice::from_pure_boxed(arguments),
+        ty(),
+    )
+}
+fn binding() -> AggregateBinding {
+    AggregateBinding {
+        function: function(FunctionKind::Aggregate, false),
+        phase: AggregatePhase::Single,
+        logical_argument_count: 1,
+        merge_state: Some(crate::AggregateMergeBinding {
+            state_interpretation: None,
+            state_argument_contract:
+                novarocks_scalar_types::AggregateStateArgumentContract::ExactSignature,
+            intermediate_type: ty(),
+            state_format: novarocks_scalar_types::AggregateStateFormatId::try_new(
+                "test.resource.state",
+            )
+            .unwrap(),
+        }),
+    }
+}
+fn properties() -> PhysicalProperties {
+    PhysicalProperties {
+        distribution: Distribution::Singleton,
+        row_multiplicity: RowMultiplicity::SingleCopy,
+        ordering: Box::default(),
+    }
+}
+fn node(id: u32, kind: NodeKind) -> PhysicalNode {
+    let id = NodeId::new(id);
+    PhysicalNode {
+        expressions: None,
+        id,
+        inputs: Box::default(),
+        required_inputs: Box::default(),
+        output: OutputPort {
+            node: id,
+            columns: Box::default(),
+        },
+        output_properties: properties(),
+        kind,
+    }
+}
+fn schema() -> WriterRelationSchema {
+    WriterRelationSchema {
+        revision: 1,
+        fields: Box::from([WriterRelationField {
+            value: ValueId::new(0),
+            name: "rows".into(),
+            ty: ty(),
+            role: WriterRelationFieldRole::RowCount,
+        }]),
+    }
+}
+// This is an uninstalled resource fixture, never an implementation grant.
+struct UnitControl;
+impl PureCompileControl for UnitControl {
+    fn checkpoint(&self, _phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        assert!(units <= 256);
+        Ok(())
+    }
+}
+fn fixture_policy() -> novarocks_constant_types::ConstantPolicy {
+    novarocks_constant_types::ConstantPolicy {
+        max_rows: 1024,
+        max_array_nodes: 4096,
+        max_logical_elements: 1_000_000,
+        max_retained_buffer_bytes: 16_777_216,
+        max_type_depth: 64,
+        max_type_nodes: 4096,
+        max_dictionary_depth: 16,
+        max_metadata_bytes: 1_048_576,
+        max_library_validation_work: 67_108_864,
+        max_library_validation_bytes: 67_108_864,
+    }
+}
+fn checked_scalar_unit() -> (
+    std::sync::Arc<novarocks_expression_types::BoundExprSet>,
+    ConstantPools,
+) {
+    use novarocks_expression_types::{
+        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, PhysicalCallRequest, RootScope,
+    };
+    use novarocks_scalar_types::{
+        ArgumentControl, CallEffects, CallProofScope, ControlShape, EvaluationDemand,
+        FunctionFailureBehavior, FunctionInstanceState, FunctionIntrinsicRowError,
+        FunctionNullBehavior, FunctionVolatility, ObservableEffects,
+    };
+    let policy = fixture_policy();
+    let value = novarocks_constant_types::ConstantValue::from_i64(
+        std::sync::Arc::new(arrow_schema::Field::new("source", DataType::Int64, false)),
+        ty(),
+        11,
+        policy,
+        CompilePhase::Validate,
+        &UnitControl,
+    )
+    .unwrap();
+    let reference = ConstantReference {
+        pool: ConstantPoolId::new(77),
+        ordinal: value.ordinal(),
+    };
+    let mut pools = ConstantPools::empty();
+    pools.insert(reference.pool, value.pool().clone()).unwrap();
+    let mut builder = BoundExprSetBuilder::new();
+    let lambda = builder.reserve().unwrap();
+    let body = builder
+        .add(
+            Some(lambda),
+            ty(),
+            ExprKind::LambdaParameter { lambda, ordinal: 0 },
+        )
+        .unwrap();
+    builder
+        .insert(
+            lambda,
+            None,
+            ty(),
+            ExprKind::Lambda {
+                parameter_types: Box::new([ty(), ty()]),
+                body,
+            },
+        )
+        .unwrap();
+    let argument = builder
+        .add(None, ty(), ExprKind::Constant(reference))
+        .unwrap();
+    let call_function = function(FunctionKind::Scalar, true);
+    let original = PhysicalCallRequest {
+        json_path: None,
+        arguments: Box::new([
+            novarocks_function_types::FunctionArgument::Value {
+                value_type: ty(),
+                constant: Some(reference),
+            },
+            novarocks_function_types::FunctionArgument::Lambda {
+                parameter_types: match &call_function.argument_types[1] {
+                    FunctionArgumentType::Lambda {
+                        parameter_types, ..
+                    } => parameter_types.clone(),
+                    _ => unreachable!(),
+                },
+                result_type: ty(),
+            },
+        ]),
+        logical_argument_count: 2,
+        expected_result_type: None,
+    };
+    let call = builder
+        .add(
+            None,
+            ty(),
+            ExprKind::FunctionCall {
+                function: call_function,
+                args: Box::new([argument, lambda]),
+            },
+        )
+        .unwrap();
+    builder.request(call, original).unwrap();
+    builder
+        .definition_control(
+            call,
+            DefinitionControl {
+                shape: ControlShape::HigherOrder {
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
+                },
+            },
+        )
+        .unwrap();
+    let cast = builder
+        .add(
+            None,
+            ValueType::new(DataType::Int32, false),
+            ExprKind::Cast {
+                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
+                expr: call,
+                target: DataType::Int32,
+            },
+        )
+        .unwrap();
+    builder
+        .root(call, EvaluationDemand::Value, RootScope::AllPorts)
+        .unwrap();
+    builder
+        .root(cast, EvaluationDemand::Value, RootScope::AllPorts)
+        .unwrap();
+    let mut work = CompileCheckpoints::try_new(&UnitControl, CompilePhase::Validate).unwrap();
+    let sealed = builder.seal(vec![], &mut work).unwrap();
+    let claims = sealed
+        .uses()
+        .iter()
+        .filter(|(_, invocation)| invocation.definition == call)
+        .map(|(&use_id, invocation)| {
+            (
+                use_id,
+                ExpressionCallClaim {
+                    context: invocation.context,
+                    effects: CallEffects {
+                        value_stability: FunctionVolatility::Immutable,
+                        own_row_error: FunctionIntrinsicRowError::NoRowError,
+                        failure_behavior: FunctionFailureBehavior::Propagate,
+                        null_behavior: FunctionNullBehavior::ControlDefined,
+                        argument_control: ArgumentControl::HigherOrder {
+                            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                                1,
+                                EvaluationDemand::Value,
+                            ),
+                        },
+                        instance_state: FunctionInstanceState::None,
+                        observable_effects: ObservableEffects::NONE,
+                        environment: Box::default(),
+                        proof_scope: CallProofScope::Region(invocation.context.region),
+                    },
+                    decimal_overflow_policy:
+                        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
+                },
+            )
+        })
+        .collect();
+    let unit = sealed.finish(claims, &mut work).unwrap();
+    work.finish().unwrap();
+    assert_eq!(unit.definitions().len(), 5);
+    assert_eq!(unit.roots().len(), 2);
+    assert_eq!(unit.requests().len(), 1);
+    assert_eq!(unit.claims().len(), 2);
+    (std::sync::Arc::new(unit), pools)
+}
+
+fn fragment(width: u32, rich: bool, bad: bool) -> (Fragment, ConstantPools) {
+    let mut values = BTreeMap::new();
+    for ordinal in 0..width {
+        let id = ValueId::new(ordinal);
+        values.insert(
+            id,
+            ValueDef {
+                id,
+                ty: if bad && ordinal == 0 {
+                    ValueType::new(DataType::Binary, false)
+                } else {
+                    ty()
+                },
+                origin: ValueOrigin::NodeOutput {
+                    node: NodeId::new(0),
+                    output_ordinal: ordinal,
+                },
+            },
+        );
+    }
+    let mut nodes = BTreeMap::new();
+    nodes.insert(
+        NodeId::new(0),
+        node(
+            0,
+            NodeKind::Values {
+                rows: Box::default(),
+            },
+        ),
+    );
+    let mut pools = ConstantPools::empty();
+    if rich {
+        // Only the outer relation fixture isolates resource laws; every
+        // installed expression unit is genuinely sealed and type-correct.
+        let (unit, actual_pools) = checked_scalar_unit();
+        pools = actual_pools;
+        nodes.get_mut(&NodeId::new(0)).unwrap().expressions = Some(unit);
+        let aggregate = binding();
+        nodes.insert(
+            NodeId::new(1),
+            node(
+                1,
+                NodeKind::Aggregate {
+                    group_by: Box::default(),
+                    calls: Box::from([AggregateCall {
+                        filter_root: None,
+                        id: AggregateCallId::new(0),
+                        binding: aggregate,
+                        arguments: Box::default(),
+                        distinct: false,
+                        order_by: Box::default(),
+                        output: ValueId::new(0),
+                    }]),
+                    grouping: AggregateGrouping::Complete,
+                },
+            ),
+        );
+        let table = BoundTableFunction::from_exact_signature(
+            novarocks_scalar_types::FunctionId::try_new("test.resource.table").unwrap(),
+            novarocks_scalar_types::FunctionOverloadId::try_new("test.resource.table.overload")
+                .unwrap(),
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([
+                FunctionArgumentType::Lambda {
+                    parameter_types: novarocks_scalar_types::TypedFactSlice::from_pure_boxed(
+                        Box::from([ty(), ty()]),
+                    ),
+                    result_type: ty(),
+                },
+            ])),
+            novarocks_scalar_types::TypedFactSlice::from_pure_boxed(Box::from([ty(), ty()])),
+        );
+        nodes.insert(
+            NodeId::new(2),
+            node(
+                2,
+                NodeKind::TableFunction {
+                    function: table,
+                    arguments: Box::default(),
+                    outputs: Box::default(),
+                    left_outer: true,
+                },
+            ),
+        );
+        let aggregate = binding();
+        nodes.insert(
+            NodeId::new(3),
+            node(
+                3,
+                NodeKind::TableFinish(WriterFinishSpec {
+                    count_mode: crate::FinishCountMode::WriterReported,
+                    inputs: crate::FinishInputs {
+                        writer_results: 0,
+                        summaries: Default::default(),
+                    },
+                    summaries: Default::default(),
+                    expected_target_ordinals: Box::default(),
+                    input_schema: schema(),
+                    output_schema: schema(),
+                    final_aggregates: Box::from([WriterAggregateCall {
+                        input: ValueId::new(0),
+                        binding: aggregate,
+                        output: ValueId::new(0),
+                    }]),
+                    statistics_targets: Box::default(),
+                }),
+            ),
+        );
+        // Aggregate OVER is an actual WindowCallSpec, never a scalar ExprKind.
+        let aggregate = binding();
+        let call = aggregate.function.clone();
+        nodes.insert(
+            NodeId::new(4),
+            node(
+                4,
+                NodeKind::Window(WindowSpec {
+                    partition_by: Box::default(),
+                    order_by: Box::default(),
+                    calls: Box::new([WindowCallSpec {
+                        binding: call,
+                        distinct: false,
+                        arguments: Box::default(),
+                        order_by: Box::default(),
+                        frame: None,
+                        ignore_nulls: false,
+                        aggregate_binding: Some(Box::new(aggregate)),
+                        output: ValueId::new(0),
+                    }]),
+                }),
+            ),
+        );
+    }
+
+    let fragment = Fragment::from(crate::plan::FragmentParts {
+        summaries: Box::default(),
+        stage_placement: crate::StagePlacementPolicy::Singleton,
+        input_completion: crate::FragmentInputCompletion::MayShortCircuit,
+        id: FragmentId::new(7),
+        root: NodeId::new(0),
+        values,
+        nodes,
+        sink: FragmentSink::Noop,
+        dop_domain: PipelineDopDomain {
+            min: 1,
+            max: 1,
+            requires_power_of_two: false,
+        },
+        runtime_filters: Box::default(),
+        call_requests: FragmentCallRequests::unpublished_empty(FragmentId::new(7)),
+        calls: FrozenFragmentCalls::unpublished_empty(FragmentId::new(7)),
+    });
+    (fragment, pools)
+}
+#[derive(Debug)]
+struct Outcome {
+    errors: Vec<ValidationError>,
+    facts: ControlOwnedResourceFacts,
+}
+fn run_fragment(fragment: &Fragment, control: &Control) -> Result<Outcome, ControlResourceError> {
+    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
+    let mut counter = ControlResourceCounter::default();
+    let mut errors = ValidationContext::new();
+    validate_fragment_types_in(
+        fragment,
+        &mut errors,
+        &mut counter,
+        &mut |_| Ok(()),
+        &mut work,
+    )?;
+    work.finish()?;
+    Ok(Outcome {
+        errors: errors.into_vec(),
+        facts: counter.facts(),
+    })
+}
+fn assert_plain(fragment: &Fragment, actual: &Outcome) {
+    let mut errors = ValidationContext::new();
+    validate_fragment_types(fragment, &mut errors);
+    assert_eq!(actual.errors, errors.into_vec());
+}
+fn assert_primitives(facts: ControlOwnedResourceFacts, data_roots: usize, logical_roots: usize) {
+    assert_eq!(facts.allocation_requests_upper_bound, 0);
+    assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
+    assert_eq!(
+        facts.cumulative_work_upper_bound,
+        data_roots + logical_roots
+    );
+}
+
+#[test]
+fn actual_fragment_call_lambda_cast_window_aggregate_table_and_writer_types_keep_occurrences() {
+    let (fragment, _pools) = fragment(1, true, false);
+    let actual = run_fragment(&fragment, &Control::default()).unwrap();
+    assert_plain(&fragment, &actual);
+    assert!(actual.errors.is_empty());
+    // Value1 + checked unit13 + Window5 + Aggregate3 + Table5 + Finish5.
+    // Unit: Lambda3 + real body1 + actual constant1 + scalar6 + Cast2.
+    // WindowCallSpec has no fake expression-result FVT; its binding has two
+    // occurrences and aggregate binding has three. Cast target is Arrow only.
+    assert_primitives(actual.facts, 32, 31);
+}
+
+#[test]
+fn actual_wide_fragment_preserves_all_320_original_value_type_occurrences() {
+    let (fragment, _pools) = fragment(320, false, false);
+    let actual = run_fragment(&fragment, &Control::default()).unwrap();
+    assert_plain(&fragment, &actual);
+    assert_primitives(actual.facts, 320, 320);
+}
+
+fn partitioning() -> EdgePartitioning {
+    EdgePartitioning {
+        source: Distribution::Singleton,
+        destination: Distribution::Singleton,
+        source_multiplicity: RowMultiplicity::SingleCopy,
+        destination_multiplicity: RowMultiplicity::SingleCopy,
+        routing_only: Box::default(),
+    }
+}
+fn filter() -> RuntimeFilter {
+    RuntimeFilter {
+        id: RuntimeFilterId::new(0),
+        domain: RuntimeFilterDomain::Membership {
+            ty: ty(),
+            null_semantics: RuntimeFilterNullSemantics::NullSafeEqual,
+        },
+        producer: RuntimeFilterProducer {
+            endpoint: RuntimeFilterEndpoint {
+                fragment: FragmentId::new(0),
+                node: NodeId::new(0),
+                values: Box::default(),
+            },
+            apply_point: RuntimeFilterApplyPoint::NodeOutput,
+            target: RuntimeFilterProducerTarget::JoinBuildPresence,
+        },
+        consumers: Box::default(),
+        policy: RuntimeFilterPolicy {
+            max_contribution_bytes: 1,
+            max_artifact_bytes: 1,
+        },
+    }
+}
+fn cuts() -> FragmentCuts {
+    let cut_value = CutValue {
+        value: ValueId::new(0),
+        ty: ty(),
+    };
+    let import = CutImport {
+        source: cut_value.clone(),
+        destination: ValueId::new(0),
+    };
+    let writer = WriterResultCut {
+        write_target_ordinal: novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap(),
+        schema_revision: 1,
+        fields: Box::from([WriterResultCutField {
+            source: ValueId::new(0),
+            destination: ValueId::new(0),
+            name: "rows".into(),
+            ty: ty(),
+            role: WriterRelationFieldRole::RowCount,
+        }]),
+    };
+    FragmentCuts {
+        inbound: Box::from([InboundFragmentCut {
+            order: crate::ExchangeInputOrder::Unordered,
+            edge: EdgeId::new(0),
+            kind: EdgeKind::Stream,
+            source_fragment: FragmentId::new(1),
+            destination_node: NodeId::new(0),
+            imports: Box::from([import.clone(), import.clone()]),
+            partitioning: partitioning(),
+            source_port: crate::FragmentOutputPort::Root,
+            delivery: crate::DeliveryRequirement::MustDrain,
+            payload: crate::ExchangePayloadContract::WriterResults(writer.clone()),
+        }]),
+        outbound: Box::from([OutboundFragmentCut {
+            edge: EdgeId::new(1),
+            kind: EdgeKind::Stream,
+            destination_fragment: FragmentId::new(2),
+            destination_node: NodeId::new(2),
+            projection: Box::from([cut_value.clone(), cut_value]),
+            destination_imports: Box::from([import]),
+            partitioning: partitioning(),
+            source_port: crate::FragmentOutputPort::Root,
+            delivery: crate::DeliveryRequirement::MustDrain,
+            payload: crate::ExchangePayloadContract::WriterResults(writer),
+        }]),
+        runtime_filters: crate::testkit::plan::fragment_runtime_filters(
+            FragmentId::new(0),
+            &[filter()],
+        ),
+    }
+}
+#[test]
+fn actual_cuts_keep_inbound_writer_and_both_outbound_type_occurrences_and_filter() {
+    let (fragment, _pools) = fragment(0, false, false);
+    let cuts = cuts();
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+    let mut counter = ControlResourceCounter::default();
+    let mut errors = ValidationContext::new();
+    validate_cut_types_in(
+        &fragment,
+        &cuts,
+        &mut errors,
+        &mut counter,
+        &mut |_| Ok(()),
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    let mut plain_errors = ValidationContext::new();
+    validate_cut_types(&fragment, &cuts, &mut plain_errors);
+    assert_eq!(errors.into_vec(), plain_errors.into_vec());
+    assert_primitives(counter.facts(), 8, 8); // inbound2+writer1, outbound2+import1+writer1, RF1.
+}
+
+#[test]
+fn each_actual_small_fragment_type_variant_callback_keeps_caller_cause() {
+    for bad in [false, true] {
+        let (fragment, _pools) = fragment(1, false, bad);
+        let control = Control::default();
+        let actual = run_fragment(&fragment, &control).unwrap();
+        assert_plain(&fragment, &actual);
+        assert!(actual.errors.is_empty());
+        let trace = control.trace();
+        assert_eq!(trace.first(), Some(&0));
+        assert!(trace.last().is_some());
+        for cause in CAUSES {
+            for stop in 0..trace.len() {
+                let control = Control {
+                    trace: Mutex::new(Vec::new()),
+                    refusal: Some((stop, cause.clone())),
+                };
+                let error = run_fragment(&fragment, &control).unwrap_err();
+                assert!(matches!(error, ControlResourceError::Control(actual) if actual == cause));
+                assert_eq!(control.trace(), trace[..=stop]);
+            }
+        }
+    }
+}
+
+#[test]
+fn fragment_cuts_and_filter_type_visits_preserve_pending_late_controls() {
+    let (fragment, _pools) = fragment(1, false, false);
+    let cuts = cuts();
+    let filter = filter();
+    for route in 0..3 {
+        for cause in CAUSES {
+            let control = Control {
+                trace: Mutex::new(Vec::new()),
+                refusal: Some((3, cause.clone())),
+            };
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+            // Real original UTF-8 copy ends with 255 units pending in this caller.
+            copy_string::<ControlResourceError>(&"x".repeat(255), &mut work).unwrap();
+            assert_eq!(control.trace(), [0, 0, 1]);
+            let mut counter = ControlResourceCounter::default();
+            let mut errors = ValidationContext::new();
+            let mut refuse = |facts: &ControlOwnedResourceFacts| {
+                assert_eq!(facts.allocation_requests_upper_bound, 0);
+                assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
+                Ok(())
+            };
+            let result = match route {
+                0 => validate_fragment_types_in(
+                    &fragment,
+                    &mut errors,
+                    &mut counter,
+                    &mut refuse,
+                    &mut work,
+                ),
+                1 => validate_cut_types_in(
+                    &fragment,
+                    &cuts,
+                    &mut errors,
+                    &mut counter,
+                    &mut refuse,
+                    &mut work,
+                ),
+                _ => validate_filter_types_in(
+                    &filter,
+                    "filter",
+                    &mut errors,
+                    &mut counter,
+                    &mut refuse,
+                    &mut work,
+                ),
+            };
+            assert!(matches!(
+                result,
+                Err(ControlResourceError::Control(actual)) if actual == cause
+            ));
+            assert_eq!(control.trace(), [0, 0, 1, 256]);
+        }
+    }
+}
+
+#[test]
+fn actual_scan_relation_schema_and_ordered_runtime_filter_use_the_same_type_author() {
+    use novarocks_connector_types::{
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+        ConnectorEnvelopeHeader, ConnectorName, ConnectorReadBinding, ConnectorReadRelationKind,
+        ConnectorReadRelationPayload,
+    };
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = CatalogName::parse("resource-fixture").unwrap();
+    let binding = ConnectorReadBinding::new(
+        CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+        connector.clone(),
+    );
+    let encoded = |category| {
+        novarocks_connector_types::ConnectorEncodedPayload::new(
+            ConnectorEnvelopeHeader::new(
+                connector.clone(),
+                binding.catalog_handle().clone(),
+                category,
+            ),
+            vec![1].into(),
+        )
+    };
+    let relation = Relation::Data(DataRelation {
+        read: ConnectorReadReference {
+            binding: binding.clone(),
+            input_version: ExactInputVersion::try_new(vec![1]).unwrap(),
+            relation: ConnectorReadRelationPayload::new(
+                ConnectorReadRelationKind::Table,
+                encoded(ConnectorCodecCategory::ReadTable),
+                encoded(ConnectorCodecCategory::ReadView),
+            ),
+        },
+
+        selection_digest: [1; 32],
+        schema: Box::from([RelationField {
+            column: ConnectorColumnReference {
+                column_payload: encoded(ConnectorCodecCategory::ReadColumn),
+            },
+            ty: ty(),
+        }]),
+        provided_properties: properties(),
+    });
+    let (base, _pools) = fragment(0, false, false);
+    let mut parts = base.into_parts();
+    parts.nodes.insert(
+        NodeId::new(0),
+        node(
+            0,
+            NodeKind::Scan {
+                occurrence: ConnectorReadOccurrenceId::new(0),
+                relation: Box::new(relation),
+                connector_outputs: Box::default(),
+                residuals: Box::default(),
+            },
+        ),
+    );
+    let fragment = Fragment::from(parts);
+    let actual = run_fragment(&fragment, &Control::default()).unwrap();
+    assert_plain(&fragment, &actual);
+    assert_primitives(actual.facts, 1, 1);
+
+    let mut filter = filter();
+    filter.domain = RuntimeFilterDomain::Ordered {
+        key: RuntimeFilterOrderKey {
+            ty: ty(),
+            direction: SortDirection::Descending,
+            null_ordering: NullOrdering::Last,
+        },
+        inclusive: false,
+        comparator: novarocks_scalar_types::OrderedComparisonAlgorithm::ScalarOrderV1,
+    };
+    let control = Control::default();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+    let mut counter = ControlResourceCounter::default();
+    let mut errors = ValidationContext::new();
+    validate_filter_types_in(
+        &filter,
+        "filter",
+        &mut errors,
+        &mut counter,
+        &mut |_| Ok(()),
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    let mut plain_errors = ValidationContext::new();
+    validate_runtime_filter_types(
+        &filter,
+        "filter",
+        &mut plain_errors,
+        &mut PlainTypeValidation,
+    )
+    .unwrap();
+    assert_eq!(errors.into_vec(), plain_errors.into_vec());
+    assert_primitives(counter.facts(), 1, 1);
+}
+
+#[test]
+fn actual_fragment_work_accepts_exact_snapshot_and_refuses_one_under() {
+    let (fragment, _pools) = fragment(1, true, false);
+    let complete = run_fragment(&fragment, &Control::default()).unwrap().facts;
+    for under in [false, true] {
+        let cap = complete.cumulative_work_upper_bound - usize::from(under);
+        let control = Control::default();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Decode).unwrap();
+        let mut counter = ControlResourceCounter::default();
+        let mut errors = ValidationContext::new();
+        let result = validate_fragment_types_in(
+            &fragment,
+            &mut errors,
+            &mut counter,
+            &mut |facts| {
+                assert_eq!(facts.allocation_requests_upper_bound, 0);
+                assert_eq!(facts.allocation_request_bytes_upper_bound, 0);
+                if facts.cumulative_work_upper_bound > cap {
+                    Err(CompileControlError::ResourceExhausted)
+                } else {
+                    Ok(())
+                }
+            },
+            &mut work,
+        );
+        if under {
+            assert!(matches!(
+                result,
+                Err(ControlResourceError::Control(
+                    CompileControlError::ResourceExhausted
+                ))
+            ));
+        } else {
+            result.unwrap();
+            work.finish().unwrap();
+            assert_eq!(counter.facts(), complete);
+        }
+    }
+}

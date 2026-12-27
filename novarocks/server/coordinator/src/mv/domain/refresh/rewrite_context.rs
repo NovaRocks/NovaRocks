@@ -40,7 +40,7 @@ use novarocks_connector_api::connector::{
     ConnectorChangeWindowNotIncrementalReason, ConnectorControlRegistry, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorExactSemanticRevision;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::runtime_bindings::MvRuntimeBindings;
 use novarocks_sql::planning::mv::SqlMvAggregateCalls;
 use novarocks_sql::planning::mv_aggregate_layout::SqlMvAggregatePhysicalLayout;
@@ -79,9 +79,10 @@ pub(crate) fn occurrence_window(
 }
 
 /// Assemble the one canonical rewrite value from already frozen D/L/P/C and
-/// provider facts. The caller lends its original target and schema observation.
+/// connector facts. The caller lends its original target and schema observation.
 pub(crate) fn build_neutral_refresh_rewrite_context(
-    projection: Arc<StoredKeyedMvProjection>,
+    functions: &novarocks_functions::EngineFunctionCatalog,
+    projection: Arc<MvKeyedDocumentProjection>,
     rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     current: Vec<MvRewriteSourceSnapshot>,
     previous: Vec<MvRewriteSourceSnapshot>,
@@ -90,6 +91,7 @@ pub(crate) fn build_neutral_refresh_rewrite_context(
     analysis: MvRewriteAnalysisFacts,
 ) -> Result<IcebergMvRewriteContext, String> {
     IcebergMvRewriteContext::from_parts(
+        functions,
         projection,
         rebuild_layout,
         current,
@@ -104,10 +106,14 @@ pub(crate) fn build_neutral_refresh_rewrite_context(
 /// value. The target binding and its schema observation must be the same
 /// generation; no second Current observation is taken here.
 pub(crate) struct RefreshRewriteInputs<'a> {
+    pub functions: &'a novarocks_functions::EngineFunctionCatalog,
     pub connector_control: &'a dyn ConnectorControlRegistry,
     pub storage_observation: &'a dyn MvStorageObservationPort,
     pub connector_context: &'a ConnectorRequestContext,
-    pub projection: Arc<StoredKeyedMvProjection>,
+    pub projection: Arc<MvKeyedDocumentProjection>,
+    /// The retained projection interprets history. Analyze the current source
+    /// fields even when their new names do not require a rebuild.
+    pub current_binding: &'a novarocks_mv::persistence::codec::BindingDocument,
     pub rebuild_layout: Option<Arc<MvRewriteRebuildLayout>>,
     pub pin: &'a RefreshSnapshotPin,
     pub state_baseline: &'a RefreshStateBaseline,
@@ -166,11 +172,12 @@ pub(crate) async fn freeze_refresh_rewrite_context_original(
             "MV refresh target binding and schema observation name different tables".into(),
         );
     }
-    let facts = &inputs.projection.facts;
-    let (binding, interpretation) = inputs.rebuild_layout.as_deref().map_or_else(
-        || (facts.binding(), facts.interpretation()),
-        |layout| (&layout.binding, &layout.interpretation),
-    );
+    let facts = &inputs.projection;
+    let binding = inputs.current_binding;
+    let interpretation = inputs
+        .rebuild_layout
+        .as_deref()
+        .map_or_else(|| facts.interpretation(), |layout| &layout.interpretation);
     let captured = io.captured_sources();
     let analysis = freeze_rewrite_analysis_facts(MvRewriteAnalysisInput {
         definition_revision: facts.source_revision().definition_revision,
@@ -192,6 +199,7 @@ pub(crate) async fn freeze_refresh_rewrite_context_original(
             .ok_or("MV rewrite lacks the original analyzed output lineage")?,
     })?;
     let mut rewrite = build_neutral_refresh_rewrite_context(
+        inputs.functions,
         Arc::clone(&inputs.projection),
         inputs.rebuild_layout,
         rewrite_current_sources(inputs.pin),
@@ -257,11 +265,10 @@ fn freeze_sql_source_fields(
                         .ok_or("MV prepared SQL source lost an admitted field identity")?;
                     let ordinal = usize::try_from(exact.ordinal)
                         .map_err(|_| "MV prepared SQL field ordinal is out of range")?;
-                    let arrow = metadata
-                        .schema()
-                        .fields()
-                        .get(ordinal)
-                        .ok_or("MV prepared SQL source has no field at its Provider ordinal")?;
+                    let arrow =
+                        metadata.schema().fields().get(ordinal).ok_or(
+                            "MV prepared SQL source has no field at its Connector ordinal",
+                        )?;
                     let declaration = metadata
                         .execution_schema()
                         .binding(ordinal)

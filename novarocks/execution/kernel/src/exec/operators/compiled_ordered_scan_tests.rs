@@ -22,6 +22,8 @@ use super::*;
 use crate::exec::operators::runtime_filter::{
     CompiledOrderedScanEvaluator, CompiledOrderedScanFactory,
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::io::{TaskEvent, TaskEventSink};
 use crate::runtime_filter::evaluator::{
     RuntimeFilterArtifactQuery, RuntimeFilterArtifactQueryError, RuntimeFilterControlledQueryError,
@@ -34,18 +36,18 @@ use std::{
     sync::atomic::{AtomicUsize, Ordering},
 };
 
-struct LiteralQuery {
-    calls: AtomicUsize,
-    failure: Option<(usize, KernelFailure)>,
+pub(in crate::exec::operators) struct LiteralQuery {
+    pub(in crate::exec::operators) calls: AtomicUsize,
+    pub(in crate::exec::operators) failure: Option<(usize, KernelFailure)>,
 }
 impl LiteralQuery {
-    fn new() -> Arc<Self> {
+    pub(in crate::exec::operators) fn new() -> Arc<Self> {
         Arc::new(Self {
             calls: AtomicUsize::new(0),
             failure: None,
         })
     }
-    fn check(
+    pub(in crate::exec::operators) fn check(
         &self,
         control: &dyn KernelEvaluationControl,
     ) -> Result<(), RuntimeFilterControlledQueryError> {
@@ -106,9 +108,9 @@ impl RuntimeFilterControlledScalarQuery for LiteralQuery {
         Ok(value == "a")
     }
 }
-struct Cursor {
-    script: Mutex<VecDeque<rf::LivePollOutcome>>,
-    observed: Mutex<Vec<Option<rf::LogicalVersion>>>,
+pub(in crate::exec::operators) struct Cursor {
+    pub(in crate::exec::operators) script: Mutex<VecDeque<rf::LivePollOutcome>>,
+    pub(in crate::exec::operators) observed: Mutex<Vec<Option<rf::LogicalVersion>>>,
 }
 impl rf::NonBlockingLiveSubscription for Cursor {
     fn snapshot(&self) -> Option<Arc<rf::RuntimeFilterSnapshot>> {
@@ -123,7 +125,7 @@ impl rf::NonBlockingLiveSubscription for Cursor {
             .expect("missing explicit live outcome")
     }
 }
-struct Blocking;
+pub(in crate::exec::operators) struct Blocking;
 impl rf::BlockingSnapshotSubscription for Blocking {
     fn try_outcome(&self) -> Option<rf::SnapshotAcquireOutcome> {
         panic!("invalid subscription must not be queried")
@@ -139,17 +141,17 @@ impl rf::BlockingSnapshotSubscription for Blocking {
     }
 }
 #[derive(Clone, Copy)]
-enum Bind {
+pub(in crate::exec::operators) enum Bind {
     Live,
     Unavailable,
     Closed,
     Blocking,
 }
-struct ScanSession {
-    expected: rf::RuntimeFilterConsumerContract,
-    requests: Mutex<Vec<rf::RuntimeFilterSubscriptionRequest>>,
-    cursor: Arc<Cursor>,
-    mode: Bind,
+pub(in crate::exec::operators) struct ScanSession {
+    pub(in crate::exec::operators) expected: rf::RuntimeFilterConsumerContract,
+    pub(in crate::exec::operators) requests: Mutex<Vec<rf::RuntimeFilterSubscriptionRequest>>,
+    pub(in crate::exec::operators) cursor: Arc<Cursor>,
+    pub(in crate::exec::operators) mode: Bind,
 }
 impl rf::RuntimeFilterSession for ScanSession {
     fn open_producer(
@@ -157,15 +159,6 @@ impl rf::RuntimeFilterSession for ScanSession {
         _: rf::RuntimeFilterProducerOpenRequest,
     ) -> Result<
         rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterProducer>,
-        rf::RuntimeFilterContractViolation,
-    > {
-        panic!("consumer-only session")
-    }
-    fn open_final_domain_completion(
-        &self,
-        _: rf::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        rf::RuntimeFilterBindOutcome<rf::SharedRuntimeFilterFinalDomainCompletion>,
         rf::RuntimeFilterContractViolation,
     > {
         panic!("consumer-only session")
@@ -201,7 +194,9 @@ impl rf::RuntimeFilterSession for ScanSession {
     }
 }
 #[derive(Default)]
-struct Effects(Mutex<Vec<rf::RuntimeFilterRowEffect>>);
+pub(in crate::exec::operators) struct Effects(
+    pub(in crate::exec::operators) Mutex<Vec<rf::RuntimeFilterRowEffect>>,
+);
 impl TaskEventSink for Effects {
     fn record(&self, event: TaskEvent) {
         let TaskEvent::RuntimeFilterRowEffect(effect) = event else {
@@ -210,25 +205,25 @@ impl TaskEventSink for Effects {
         self.0.lock().unwrap().push(effect);
     }
 }
-struct Consumer {
-    fixture: Fixture,
-    tracker: Arc<MemTracker>,
-    state: RuntimeState,
-    _creation: Arc<dyn InputConstructionFactory>,
-    _host: rf::OrderedTopNAllocationHost,
-    _control: RuntimeKernelControl,
-    _factory: CompiledOrderedScanFactory,
-    evaluator: CompiledOrderedScanEvaluator,
-    session: Arc<ScanSession>,
-    effects: Arc<Effects>,
+pub(in crate::exec::operators) struct Consumer {
+    pub(in crate::exec::operators) fixture: Fixture,
+    pub(in crate::exec::operators) tracker: Arc<LayoutProbe>,
+    pub(in crate::exec::operators) state: RuntimeState,
+    pub(in crate::exec::operators) _creation: Arc<dyn InputConstructionFactory>,
+    pub(in crate::exec::operators) _host: rf::OrderedTopNAllocationHost,
+    pub(in crate::exec::operators) _control: RuntimeKernelControl,
+    pub(in crate::exec::operators) _factory: CompiledOrderedScanFactory,
+    pub(in crate::exec::operators) evaluator: CompiledOrderedScanEvaluator,
+    pub(in crate::exec::operators) session: Arc<ScanSession>,
+    pub(in crate::exec::operators) effects: Arc<Effects>,
 }
 impl Consumer {
-    fn new(mode: Bind) -> Self {
+    pub(in crate::exec::operators) fn new(mode: Bind) -> Self {
         Self::with_fixture(mode, ordered_fixture())
     }
-    fn with_fixture(mode: Bind, mut fixture: Fixture) -> Self {
-        let tracker = MemTracker::new_root("compiled-ordered-scan-real-owner");
-        fixture.input.try_transfer_to(&tracker).unwrap();
+    pub(in crate::exec::operators) fn with_fixture(mode: Bind, mut fixture: Fixture) -> Self {
+        let tracker = LayoutProbe::new("compiled-ordered-scan-real-owner");
+        fixture.input.attach_test_source(&tracker);
         let state = state(tracker.clone());
         let creation = construction(&tracker, &state);
         let producer = session(&fixture);
@@ -288,7 +283,7 @@ impl Consumer {
         });
         let host = rf::OrderedTopNAllocationHost::new(tracker.clone());
         let mut control = RuntimeKernelControl::new(state.error_state());
-        control.bind_mem_tracker(tracker.clone());
+        control.observe_allocations(tracker.clone());
         let factory = CompiledOrderedScanFactory::try_new(
             fixture.program.clone(),
             scan,
@@ -298,7 +293,7 @@ impl Consumer {
         )
         .unwrap();
         let mut evaluator = factory.for_driver();
-        evaluator.bind_mem_tracker(tracker.clone());
+
         evaluator.bind_construction_factory(creation.clone());
         Self {
             fixture,
@@ -313,7 +308,11 @@ impl Consumer {
             effects: Arc::new(Effects::default()),
         }
     }
-    fn snapshot(&self, version: u64, query: Arc<LiteralQuery>) -> Arc<rf::RuntimeFilterSnapshot> {
+    pub(in crate::exec::operators) fn snapshot(
+        &self,
+        version: u64,
+        query: Arc<LiteralQuery>,
+    ) -> Arc<rf::RuntimeFilterSnapshot> {
         let rf::RuntimeFilterExecutionContract::Ordered(order) = self.session.expected.contract()
         else {
             unreachable!()
@@ -325,24 +324,29 @@ impl Consumer {
             query,
         ))
     }
-    fn script(&self, outcomes: impl IntoIterator<Item = rf::LivePollOutcome>) {
+    pub(in crate::exec::operators) fn script(
+        &self,
+        outcomes: impl IntoIterator<Item = rf::LivePollOutcome>,
+    ) {
         self.session.cursor.script.lock().unwrap().extend(outcomes);
     }
-    fn bind(&mut self) {
-        self.tracker.install_limit_once(64 << 20).unwrap();
+    pub(in crate::exec::operators) fn bind(&mut self) {
+        self.tracker.reject_above(64 << 20);
         self.evaluator.bind(&self.state).unwrap();
     }
-    fn apply(&mut self) -> crate::runtime::task::ExecutionResult<Option<Chunk>> {
+    pub(in crate::exec::operators) fn apply(
+        &mut self,
+    ) -> crate::runtime::task::ExecutionResult<Option<Chunk>> {
         let sink: Arc<dyn TaskEventSink> = self.effects.clone();
         self.evaluator.apply(self.fixture.input.clone(), &sink)
     }
-    fn finish(self) {
+    pub(in crate::exec::operators) fn finish(self) {
         let tracker = self.tracker.clone();
         drop(self);
         assert_eq!(tracker.current(), 0);
     }
 }
-fn rows(output: &Chunk) {
+pub(in crate::exec::operators) fn rows(output: &Chunk) {
     assert_eq!(output.len(), 4);
     assert_eq!(
         output.columns()[0]
@@ -363,7 +367,10 @@ fn rows(output: &Chunk) {
         vec![Some(10), Some(7), Some(2), Some(1)]
     );
 }
-fn contract_error(error: &crate::runtime::task::ExecutionFailure, detail: &str) {
+pub(in crate::exec::operators) fn contract_error(
+    error: &crate::runtime::task::ExecutionFailure,
+    detail: &str,
+) {
     assert!(
         matches!(error.cause(), ExecutionFailureCause::RuntimeFilter(rf::RuntimeFilterFailure::Contract(cause)) if cause.kind() == rf::RuntimeFilterContractViolationKind::ContractMismatch && cause.detail() == detail),
         "{error:?}"
@@ -601,9 +608,7 @@ fn compiled_ordered_scan_query_failure_publishes_no_effect_and_real_bind_refusal
     let mut c = Consumer::new(Bind::Live);
     let before = c.tracker.current();
     assert!(before > 0);
-    c.tracker
-        .install_limit_once(before.checked_add(1).unwrap())
-        .unwrap();
+    c.tracker.reject_above(before.checked_add(1).unwrap());
     let error = c.evaluator.bind(&c.state).unwrap_err();
     assert_eq!(
         error.cause(),
@@ -622,52 +627,5 @@ fn compiled_ordered_scan_query_failure_publishes_no_effect_and_real_bind_refusal
     c.finish();
 }
 
-#[test]
-fn compiled_ordered_scan_guard_refuses_a_legal_topk_reduction_without_rewriting_it() {
-    use novarocks_local_program::{FilterReduction, StaticFilterConsumer};
-    use std::num::NonZeroU32;
-
-    let fixture = ordered_fixture();
-    let scans = fixture
-        .program
-        .graph()
-        .nodes()
-        .iter()
-        .filter_map(|node| match node.kind() {
-            ProgramNodeKind::Scan {
-                runtime_filters, ..
-            } => Some(runtime_filters),
-            _ => None,
-        })
-        .collect::<Vec<_>>();
-    assert_eq!(scans.len(), 1);
-    assert_eq!(scans[0].len(), 1);
-    let original = &scans[0][0].consumer;
-    CompiledOrderedScanFactory::validate_binding(original).unwrap();
-    let reduction = FilterReduction::MergeTopKSummary {
-        k: NonZeroU32::new(2).unwrap(),
-    };
-    // This is a legal frozen consumer declaration, not a forged LocalProgram.
-    // The constructor uses this same guard; this leaf test does not qualify a
-    // TopK producer, subscription or runtime implementation.
-    let topk = StaticFilterConsumer::try_new(
-        original.binding_id(),
-        original.channel_id(),
-        original.activation(),
-        original.contract().clone(),
-        reduction,
-    )
-    .unwrap();
-    assert_eq!(topk.reduction(), reduction);
-    let error = CompiledOrderedScanFactory::validate_binding(&topk).unwrap_err();
-    assert!(matches!(
-        error.cause(),
-        ExecutionFailureCause::Kernel(KernelFailure::InvalidProgram(detail))
-        if detail.message() == "compiled ordered Scan does not support this frozen reduction; TightenOrderedBound is required"
-    ));
-    assert_eq!(topk.reduction(), reduction);
-    assert_eq!(topk.contract(), original.contract());
-}
-
-#[path = "compiled_ordered_source_tests.rs"]
-mod source_tests;
+#[path = "compiled_ordered_pipeline_tests.rs"]
+mod pipeline_tests;

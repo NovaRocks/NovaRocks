@@ -27,7 +27,7 @@ use novarocks_functions::{
         row::{
             BigInt, BorrowedText, Date, Double, FailureClass, FailureFact, FailureProjection,
             RowFailure, RowFunction, RowInputs, RowKernelFactory, RowOutput, RowResult, RowWork,
-            Temporal, kernel_reason,
+            Temporal, Text, TextWriter, kernel_reason,
         },
     },
     temporal_cast::Facts,
@@ -120,6 +120,14 @@ pub(super) fn contribute(
             Signature::new(vec![], TypeSpec::Date),
             RowKernelFactory::new(StatementDate),
             S::CurrentDate.dependencies(),
+        )],
+    )?;
+    public(
+        "current_timezone",
+        vec![(
+            Signature::new(vec![], TypeSpec::Utf8),
+            RowKernelFactory::new(CurrentTimeZone),
+            &[Key::TimeZone],
         )],
     )?;
     public(
@@ -325,6 +333,38 @@ macro_rules! body {
             }
         }
     };
+}
+
+struct CurrentTimeZone;
+impl RowFunction for CurrentTimeZone {
+    type Inputs = ();
+    type Output = Text;
+    type State = &'static str;
+
+    fn prepare(
+        &self,
+        contract: &ScalarCallContract,
+        _: FunctionBindingRequest<'_>,
+        _: &dyn PureCompileControl,
+    ) -> Result<Self::State, KernelFailure> {
+        Facts::from_contract(contract)?
+            .zone
+            .map(TimeZoneKey::name)
+            .ok_or_else(|| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new("Missing statement time zone"))
+            })
+    }
+
+    fn evaluate<'batch, 'row, 'control: 'row>(
+        &self,
+        name: &Self::State,
+        _: (),
+        writer: &mut TextWriter<'row, 'control>,
+        _: &'row RowWork<'control>,
+    ) -> Result<RowResult<()>, RowFailure> {
+        writer.append(name)?;
+        Ok(RowResult::Value(()))
+    }
 }
 
 struct StatementDate;

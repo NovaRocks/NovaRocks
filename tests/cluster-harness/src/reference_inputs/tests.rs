@@ -140,26 +140,54 @@ fn preflight_checks_recipes_without_invoking_the_builder_or_reading_cached_artif
 }
 
 #[test]
-fn mysql_image_preflight_checks_only_its_local_recipe() {
-    let root = tempfile::tempdir().unwrap();
-    let fixture = root.path().join("docker/mysql-state-store");
-    fs::create_dir_all(&fixture).unwrap();
-    let inputs = BTreeSet::from([ReferenceInput::MysqlClientImage]);
-    let error = check_static_inputs(root.path(), &inputs).unwrap_err();
-    assert!(
-        error
-            .to_string()
-            .contains("docker/mysql-state-store/compose.yml")
-    );
-    fs::write(fixture.join("compose.yml"), "intentionally invalid").unwrap();
-    assert!(check_static_inputs(root.path(), &inputs).is_err());
-    fs::write(
-        fixture.join("compose.yml"),
-        format!(
-            "services:\n  mysql:\n    image: mysql:fixture@sha256:{}\n",
-            "0".repeat(64)
-        ),
+fn system_python_requires_prepared_interpreter_and_actual_identity() {
+    let client = PythonEnvironmentRef {
+        path: "/venv/bin/python".into(),
+        version: "0.340.0".into(),
+        platform: "linux/amd64".into(),
+        abi: "cpython-314-x86_64-linux-gnu".into(),
+    };
+    let facts = json!([
+        client.path,
+        "cpython",
+        "3.14",
+        client.platform,
+        client.abi,
+        client.version
+    ]);
+    check_python_identity(&client, "3.14", &facts).unwrap();
+    for index in 0..6 {
+        let mut changed = facts.clone();
+        changed[index] = json!("other");
+        assert!(check_python_identity(&client, "3.14", &changed).is_err());
+    }
+}
+
+#[test]
+fn gateway_database_and_proxy_are_scoped_to_their_consumer() {
+    let root = declaration_root();
+    let inputs = BTreeSet::from([ReferenceInput::GatewayImages]);
+    check_static_inputs(root.path(), &inputs).unwrap();
+    let bound = resolve_with_config(
+        root.path(),
+        &inputs,
+        &ReferenceInputsConfig::default(),
+        root.path(),
     )
     .unwrap();
-    check_static_inputs(root.path(), &inputs).unwrap();
+    assert_eq!(bound.gateway_images.len(), 2);
+    assert_eq!(bound.gateway_images[0].version, "23");
+    assert!(
+        bound
+            .gateway_images
+            .iter()
+            .all(|image| image.bound_id().is_err())
+    );
+    assert!(
+        bound
+            .subset(&BTreeSet::from([ReferenceInput::TrinoImage]))
+            .gateway_images
+            .is_empty()
+    );
+    assert!(bound.trino_image.is_none());
 }

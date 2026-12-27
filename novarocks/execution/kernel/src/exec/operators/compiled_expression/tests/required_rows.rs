@@ -111,7 +111,6 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
         CompileProfile::new(
             NonZeroUsize::new(1).unwrap(),
             None,
-            output.identity().unwrap(),
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(vec![BindingRequirement::ResultSink { layout: output }])
@@ -173,7 +172,11 @@ fn operator_program(source: &Program) -> novarocks_local_program::LocalProgram {
 #[test]
 fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_rows() {
     use crate::exec::operators::compiled_expression::evaluate_selected;
-    let program = program(Shape::Single);
+    let functions = crate::test_catalogue::scalars(
+        &[&novarocks_numeric_functions::NumericFunctions],
+        &["round", "rand"],
+    );
+    let program = program(functions, Shape::Single);
     let max38 = 10_i128.pow(38) - 1;
     let input = batch(
         &program,
@@ -186,7 +189,7 @@ fn operator_selected_evaluation_skips_unselected_row_errors_and_reports_batch_ro
         panic!("the actual caller is a Project")
     };
     let site = exprs[0];
-    let actual_node = node.local_id().unwrap();
+    let actual_node = node.local_id();
     let unit = local.unit(site.unit).unwrap();
     assert!(Arc::ptr_eq(unit, &program.unit));
     assert_eq!(site.root, program.roots[0]);

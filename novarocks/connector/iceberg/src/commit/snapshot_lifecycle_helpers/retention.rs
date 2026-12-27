@@ -22,6 +22,8 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use crate::iceberg::spec::{Snapshot, SnapshotRetention, TableMetadata, TableProperties};
 use crate::iceberg::{Error, ErrorKind, Result, TableRequirement, TableUpdate};
 
+use super::reclamation::FormatHint;
+
 /// One attempt's metadata-only decision at the operation's fixed evaluation time.
 #[derive(Clone, Debug)]
 pub(crate) struct RetentionPlan {
@@ -32,14 +34,11 @@ pub(crate) struct RetentionPlan {
     pub protected_snapshots: BTreeSet<i64>,
     pub requirements: Vec<TableRequirement>,
     pub statistics_removals: Vec<TableUpdate>,
-    pub removed_statistics_lengths: BTreeMap<String, u64>,
-    pub removed_statistics_puffin: BTreeSet<String>,
-    pub removed_statistics_paths: BTreeSet<String>,
+    pub removed_statistics: BTreeMap<String, FormatHint>,
 }
 impl RetentionPlan {
-    /// Upper bound for the first-party retention decision's actual flat owned
-    /// copies and collection replacements, before compute()/journal clone.
-    /// This does not claim ownership or measurement of the borrowed SDK table.
+    /// Project first-party record and text payloads before compute and journal
+    /// cloning. Collection internals and the borrowed SDK table are excluded.
     pub(crate) fn owned_decision_bytes(metadata: &TableMetadata) -> Result<u64> {
         fn add(total: &mut usize, bytes: usize) -> Result<()> {
             *total = total
@@ -47,28 +46,21 @@ impl RetentionPlan {
                 .ok_or_else(|| invalid("retention backing overflow"))?;
             Ok(())
         }
-        fn tree<K, V>(n: usize) -> Result<usize> {
-            // Original ordered containers: worst sparse nodes plus a full
-            // replacement. Eleven K/V slots and twelve child pointers per node.
-            let node = 11usize
-                .checked_mul(std::mem::size_of::<K>() + std::mem::size_of::<V>())
-                .and_then(|v| v.checked_add(16 + 12 * std::mem::size_of::<usize>()))
-                .ok_or_else(|| invalid("retention tree overflow"))?;
-            n.checked_mul(2)
-                .and_then(|n| n.checked_add(2))
-                .and_then(|n| n.checked_mul(node))
-                .ok_or_else(|| invalid("retention tree overflow"))
+        fn records<T>(count: usize) -> Result<usize> {
+            std::alloc::Layout::array::<T>(count)
+                .map(|layout| layout.size())
+                .map_err(|_| invalid("retention tree overflow"))
         }
         let n = metadata.snapshots().len();
         let refs = metadata.refs().len();
         let mut total = std::mem::size_of::<Self>();
         add(
             &mut total,
-            tree::<i64, ()>(n)?
+            records::<i64>(n)?
                 .checked_mul(4)
                 .ok_or_else(|| invalid("retention scratch overflow"))?,
         )?;
-        add(&mut total, tree::<String, ()>(refs)?)?;
+        add(&mut total, records::<String>(refs)?)?;
         add(
             &mut total,
             refs.checked_mul(
@@ -93,7 +85,7 @@ impl RetentionPlan {
                 add(&mut total, key.len())?;
             }
             let properties = &snapshot.summary().additional_properties;
-            add(&mut total, tree::<String, String>(properties.capacity())?)?;
+            add(&mut total, records::<(String, String)>(properties.len())?)?;
             for (key, value) in properties {
                 add(&mut total, key.len())?;
                 add(&mut total, value.len())?;
@@ -102,24 +94,17 @@ impl RetentionPlan {
                 &mut total,
                 2 * std::mem::size_of::<TableUpdate>() + 2 * std::mem::size_of::<i64>(),
             )?;
+            let statistics = metadata.statistics_for_snapshot(snapshot.snapshot_id());
+            let partition = metadata.partition_statistics_for_snapshot(snapshot.snapshot_id());
             for path in [
-                metadata
-                    .statistics_for_snapshot(snapshot.snapshot_id())
-                    .map(|s| s.statistics_path.as_str()),
-                metadata
-                    .partition_statistics_for_snapshot(snapshot.snapshot_id())
-                    .map(|s| s.statistics_path.as_str()),
+                statistics.map(|s| s.statistics_path.as_str()),
+                partition.map(|s| s.statistics_path.as_str()),
             ]
             .into_iter()
             .flatten()
             {
-                add(&mut total, tree::<String, u64>(1)?)?;
-                add(
-                    &mut total,
-                    path.len()
-                        .checked_mul(4)
-                        .ok_or_else(|| invalid("retention statistics overflow"))?,
-                )?;
+                add(&mut total, std::mem::size_of::<(String, FormatHint)>())?;
+                add(&mut total, path.len())?;
             }
         }
         // The current decision, its original journal clone and updates tail
@@ -131,64 +116,28 @@ impl RetentionPlan {
         )
         .map_err(|_| invalid("retention backing overflow"))
     }
-    pub(crate) fn compute(
-        metadata: &TableMetadata,
-        evaluation_time_ms: i64,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    ) -> Result<Self> {
-        Self::compute_in(
-            metadata,
-            evaluation_time_ms,
-            older_than_ms,
-            retain_last,
-            false,
-        )
-    }
-
     pub(crate) fn compute_execute(
         metadata: &TableMetadata,
         evaluation_time_ms: i64,
         older_than_ms: i64,
         retain_last: u32,
+        mut protected: BTreeSet<i64>,
     ) -> Result<Self> {
-        Self::compute_in(
-            metadata,
-            evaluation_time_ms,
-            Some(older_than_ms),
-            Some(retain_last),
-            true,
-        )
-    }
-
-    fn compute_in(
-        metadata: &TableMetadata,
-        evaluation_time_ms: i64,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-        prefix_only: bool,
-    ) -> Result<Self> {
-        if evaluation_time_ms <= 0 || older_than_ms.is_some_and(|time| time < 0) {
+        if evaluation_time_ms <= 0 || older_than_ms < 0 {
             return Err(invalid(
                 "Snapshot expiration requires a valid fixed evaluation time",
             ));
         }
         require_gc(metadata)?;
         let properties = TableProperties::new(metadata.properties());
-        let min_keep = match retain_last {
-            Some(0) => return Err(invalid("Snapshot retention count must be positive")),
-            Some(value) => value as usize,
-            None => properties.min_snapshots_to_keep()?,
-        };
+        let min_keep = retain_last as usize;
         if min_keep == 0 {
             return Err(invalid("Snapshot retention count must be positive"));
         }
-        let snapshot_age = positive(properties.max_snapshot_age_ms()?, "snapshot age")?;
+        positive(properties.max_snapshot_age_ms()?, "snapshot age")?;
         let ref_age = positive(properties.max_ref_age_ms()?, "ref age")?;
-        let cutoff =
-            older_than_ms.unwrap_or_else(|| evaluation_time_ms.saturating_sub(snapshot_age));
+        let cutoff = older_than_ms;
         let mut removed_refs = BTreeSet::new();
-        let mut protected = BTreeSet::new();
         let mut referenced = HashSet::new();
         let mut branches = Vec::new();
         let mut requirements = Vec::new();
@@ -272,7 +221,7 @@ impl RetentionPlan {
                 referenced.insert(id);
                 if prefix_open && (ordinal < keep || snapshot.timestamp_ms() >= branch_cutoff) {
                     protected.insert(id);
-                } else if prefix_only {
+                } else {
                     prefix_open = false;
                 }
                 ordinal += 1;
@@ -291,33 +240,29 @@ impl RetentionPlan {
             .collect::<Vec<_>>();
         removed_snapshots.sort_by_key(Snapshot::snapshot_id);
         let mut statistics_removals = Vec::new();
-        let mut removed_statistics_paths = BTreeSet::new();
-        let mut removed_statistics_puffin = BTreeSet::new();
-        let mut removed_statistics_lengths = BTreeMap::new();
+        let mut removed_statistics = BTreeMap::new();
         for snapshot in &removed_snapshots {
             let id = snapshot.snapshot_id();
             if let Some(statistics) = metadata.statistics_for_snapshot(id) {
                 statistics_removals.push(TableUpdate::RemoveStatistics { snapshot_id: id });
-                removed_statistics_puffin.insert(statistics.statistics_path.clone());
-                removed_statistics_lengths.insert(
-                    statistics.statistics_path.clone(),
-                    u64::try_from(statistics.file_size_in_bytes)
-                        .map_err(|_| invalid("Statistics inline length is negative"))?,
-                );
-                removed_statistics_paths.insert(statistics.statistics_path.clone());
+                if statistics.file_size_in_bytes < 0 {
+                    return Err(invalid("Statistics inline length is negative"));
+                }
+                removed_statistics
+                    .entry(statistics.statistics_path.clone())
+                    .or_insert(FormatHint::Puffin);
             }
             if let Some(statistics) = metadata.partition_statistics_for_snapshot(id) {
                 statistics_removals
                     .push(TableUpdate::RemovePartitionStatistics { snapshot_id: id });
-                removed_statistics_paths.insert(statistics.statistics_path.clone());
+                removed_statistics
+                    .insert(statistics.statistics_path.clone(), FormatHint::MayBeData);
             }
         }
         Ok(Self {
             format_version: metadata.format_version(),
             statistics_removals,
-            removed_statistics_paths,
-            removed_statistics_puffin,
-            removed_statistics_lengths,
+            removed_statistics,
             removed_refs,
             removed_snapshots,
             #[cfg(test)]

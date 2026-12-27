@@ -121,6 +121,9 @@ explicit_only = false
 [case_conditions.b9_window_contract]
 explicit_only = false
 
+[case_conditions.nth_value]
+explicit_only = false
+
 [case_conditions.ranking_window_topn_correctness]
 explicit_only = false
 

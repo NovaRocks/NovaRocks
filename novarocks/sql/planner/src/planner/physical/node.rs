@@ -19,7 +19,7 @@
 
 #[cfg(test)]
 use arrow::datatypes::DataType;
-use novarocks_physical_plan::ProviderReadOccurrenceId;
+use novarocks_physical_plan::ConnectorReadOccurrenceId;
 use std::ops::{Deref, DerefMut};
 
 use crate::analysis::{JoinKind, OutputColumn, SortItem, TypedExpr};
@@ -27,8 +27,7 @@ use crate::column_id::ColumnId;
 use crate::planner::payload::{
     AggregateCall, PlanAssertOneRowNode, PlanCTEAnchorNode, PlanCTEConsumeNode, PlanCTEProduceNode,
     PlanFilterNode, PlanGenerateSeriesNode, PlanLimitNode, PlanProjectNode, PlanRepeatNode,
-    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanUnpivotNode, PlanValuesNode,
-    PlanWindowNode,
+    PlanScanNode, PlanSortNode, PlanTableFunctionNode, PlanValuesNode, PlanWindowNode,
 };
 use crate::planner::physical::runtime_filter::{
     AggregateTopNRuntimeFilterBuildIntent, RuntimeFilterBuildIntent, RuntimeFilterProbeIntent,
@@ -54,7 +53,8 @@ pub(crate) struct PhysicalHashAggregateNode {
     pub mode: AggMode,
     pub group_by: Vec<TypedExpr>,
     pub aggregates: Vec<AggregateCall>,
-    pub is_merge: Vec<bool>,
+    /// Per call, None reads the original rows and Some names the input state column.
+    pub state_inputs: Vec<Option<ColumnId>>,
     pub output_layout: AggregateOutputLayout,
     pub output_columns: Vec<OutputColumn>,
     pub topn_runtime_filter_builds: Vec<AggregateTopNRuntimeFilterBuildIntent>,
@@ -63,6 +63,8 @@ pub(crate) struct PhysicalHashAggregateNode {
 #[allow(dead_code)]
 #[derive(Clone, Debug)]
 pub(crate) struct PhysicalHashJoinNode {
+    /// Hash positions promised by the winning join, before parent enforcement.
+    pub output_hash_keys: Option<Vec<ColumnId>>,
     pub join_type: JoinKind,
     pub condition:
         novarocks_physical_plan::HashJoinCondition<Vec<PhysicalHashJoinEqCondition>, TypedExpr>,
@@ -158,7 +160,7 @@ pub(crate) struct PhysicalPlanNode {
 
 /// A scan after optimizer materialization and before final contract lowering.
 ///
-/// Provider completion freezes the query-local read occurrence directly on
+/// Connector completion freezes the query-local read occurrence directly on
 /// this node. Later stages must read that identity from the scan rather than
 /// reconstructing an association from traversal order or relation identity.
 #[derive(Clone, Debug)]
@@ -170,34 +172,34 @@ pub(crate) enum PhysicalScanNode {
 #[derive(Clone, Debug)]
 pub(crate) struct FinalPhysicalScanNode {
     payload: PlanScanNode,
-    provider_read_occurrence: ProviderReadOccurrenceId,
+    connector_read_occurrence: ConnectorReadOccurrenceId,
 }
 
 impl PhysicalScanNode {
-    pub(crate) fn provider_read_occurrence(&self) -> Option<ProviderReadOccurrenceId> {
+    pub(crate) fn connector_read_occurrence(&self) -> Option<ConnectorReadOccurrenceId> {
         match self {
             Self::Planning(_) => None,
-            Self::Finalized(scan) => Some(scan.provider_read_occurrence),
+            Self::Finalized(scan) => Some(scan.connector_read_occurrence),
         }
     }
 
-    pub(crate) fn finalize_provider_read_occurrence(
+    pub(crate) fn finalize_connector_read_occurrence(
         self,
-        occurrence: ProviderReadOccurrenceId,
+        occurrence: ConnectorReadOccurrenceId,
     ) -> Result<Self, String> {
         let Self::Planning(payload) = self else {
             let existing = self
-                .provider_read_occurrence()
+                .connector_read_occurrence()
                 .expect("finalized physical scan owns an occurrence");
             return Err(format!(
-                "physical scan already owns provider read occurrence {} and cannot be reassigned to {}",
+                "physical scan already owns connector read occurrence {} and cannot be reassigned to {}",
                 existing.get(),
                 occurrence.get()
             ));
         };
         Ok(Self::Finalized(FinalPhysicalScanNode {
             payload,
-            provider_read_occurrence: occurrence,
+            connector_read_occurrence: occurrence,
         }))
     }
 }
@@ -238,7 +240,7 @@ pub enum PhysicalPlanKind {
     Scan(PhysicalScanNode),
     Filter(PlanFilterNode),
     Project(PlanProjectNode),
-    Unpivot(PlanUnpivotNode),
+
     Sort(PlanSortNode),
     Limit(PlanLimitNode),
     Values(PlanValuesNode),
@@ -273,7 +275,6 @@ impl PhysicalPlanKind {
             "Scan",
             "Filter",
             "Project",
-            "Unpivot",
             "Sort",
             "Limit",
             "Values",

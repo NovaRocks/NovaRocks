@@ -18,7 +18,7 @@
 //! Neutral write-target binding for SQL write statements.
 //!
 //! One statement resolves its write target exactly once, against a single
-//! provider generation, and carries:
+//! connector generation, and carries:
 //!
 //!   - the [`ConnectorTableMetadata`] that generation produced (neutral Arrow
 //!     schema, bounded planning facts, opaque table handle);
@@ -27,7 +27,7 @@
 //!
 //! Core never interprets the opaque handle. Physical write facts a writer
 //! needs — staging location, sequence numbers, partition spec objects, commit
-//! vocabulary, abort cleanup — are deliberately absent: they belong to Provider
+//! vocabulary, abort cleanup — are deliberately absent: they belong to Connector
 //! write preparation, reached through the derived write lease.
 //!
 //! This is the write-path sibling of the MV refresh binding in
@@ -49,14 +49,14 @@ use novarocks_connector_types::{
 
 use crate::dml::error::DmlExecutionError;
 
-/// One write target, resolved once against a single provider generation.
+/// One write target, resolved once against a single connector generation.
 ///
 /// Cloning is cheap: the metadata's schema is an `Arc` and the lease is a
 /// handle onto an already-resolved generation.
 ///
 /// Deliberately not `Debug`: neither [`ConnectorTableMetadata`] nor
 /// [`ConnectorControlPlanningPin`] is `Debug`, precisely so an opaque
-/// provider handle and a live generation cannot end up in a log line.
+/// connector handle and a live generation cannot end up in a log line.
 #[derive(Clone)]
 pub struct ConnectorWriteTargetBinding {
     metadata: ConnectorTableMetadata,
@@ -87,7 +87,7 @@ impl ConnectorWriteTargetBinding {
         &self.metadata
     }
 
-    /// Opaque provider handle. Core passes it through and never decodes it.
+    /// Opaque connector handle. Core passes it through and never decodes it.
     pub const fn handle(&self) -> &ConnectorTableHandle {
         &self.metadata.table
     }
@@ -98,9 +98,9 @@ impl ConnectorWriteTargetBinding {
 
     /// SQL-visible columns in the shape row DML must write.
     ///
-    /// Visibility, row-lineage ownership and provider-declared write type
+    /// Visibility, row-lineage ownership and connector-declared write type
     /// overrides are all bounded neutral planning facts. Keeping this
-    /// projection here avoids loading or decoding a concrete provider table in
+    /// projection here avoids loading or decoding a concrete connector table in
     /// statement planning.
     pub fn dml_target_columns(
         &self,
@@ -179,23 +179,23 @@ impl ConnectorWriteTargetBinding {
     }
 }
 
-/// Provider refusals and failed calls retain their original fact through DML.
+/// Connector refusals and failed calls retain their original fact through DML.
 fn row_mutation_preparation(
     outcome: Result<
         ConnectorRowMutationPreparationOutcome,
         novarocks_connector_types::ConnectorError,
     >,
 ) -> Result<ConnectorRowMutationPreparation, DmlExecutionError> {
-    let provider_failure = |error| {
+    let connector_failure = |error| {
         DmlExecutionError::Application(
             novarocks_query::session_error::QueryServiceError::from_failure_cause(
                 novarocks_failure_types::SharedFailureCause::new(error),
             ),
         )
     };
-    match outcome.map_err(provider_failure)? {
+    match outcome.map_err(connector_failure)? {
         ConnectorRowMutationPreparationOutcome::Prepared(preparation) => Ok(preparation),
-        ConnectorRowMutationPreparationOutcome::Denied(error) => Err(provider_failure(error)),
+        ConnectorRowMutationPreparationOutcome::Denied(error) => Err(connector_failure(error)),
     }
 }
 
@@ -214,7 +214,7 @@ pub(crate) fn derive_write_stack_lease(
         .map_err(|error| format!("derive connector write-stack lease: {error}"))
 }
 
-/// Project a provider-signed input shape back into the request that produced
+/// Project a connector-signed input shape back into the request that produced
 /// it.
 ///
 /// A begin session must describe the same input the admission already signed.
@@ -233,7 +233,8 @@ pub(crate) fn write_input_request_for_shape(
             .iter()
             .map(|field| {
                 let value = field.execution_type().ok_or_else(|| {
-                    "provider-signed writer field has no complete execution declaration".to_string()
+                    "connector-signed writer field has no complete execution declaration"
+                        .to_string()
                 })?;
                 ConnectorWriteFieldRequest::try_new_typed(field.field().clone(), value.clone())
                     .map_err(|error| error.to_string())
@@ -281,7 +282,7 @@ mod row_mutation_preparation_tests {
     use novarocks_failure_types::{FailureClass, FailureProjection};
 
     #[test]
-    fn provider_row_mutation_refusal_keeps_its_original_fact_through_dml() {
+    fn connector_row_mutation_refusal_keeps_its_original_fact_through_dml() {
         for denied in [false, true] {
             for kind in [
                 ConnectorErrorKind::InvalidRequest,
@@ -302,7 +303,7 @@ mod row_mutation_preparation_tests {
                     Err(original)
                 };
                 let failure = match row_mutation_preparation(outcome) {
-                    Ok(_) => panic!("scripted provider refusal cannot prepare a mutation"),
+                    Ok(_) => panic!("scripted connector refusal cannot prepare a mutation"),
                     Err(failure) => failure.into_dml_error(None),
                 };
                 let application = failure
@@ -310,11 +311,11 @@ mod row_mutation_preparation_tests {
                     .expect("typed application error");
                 let source = application
                     .failure_cause()
-                    .expect("original provider cause");
-                let provider = source
+                    .expect("original connector cause");
+                let connector = source
                     .downcast_ref::<ConnectorError>()
                     .expect("original ConnectorError remains available");
-                assert_eq!(provider.kind(), kind);
+                assert_eq!(connector.kind(), kind);
                 assert_eq!(source.failure_fact(), fact);
                 assert_eq!(failure.execution_failure().unwrap().fact(), fact);
                 let expected_class = match kind {
@@ -333,7 +334,7 @@ mod row_mutation_preparation_tests {
     }
 
     #[test]
-    fn nonprovider_row_mutation_diagnostics_keep_the_existing_engine_route() {
+    fn nonconnector_row_mutation_diagnostics_keep_the_existing_engine_route() {
         let failure = DmlExecutionError::from(
             "InvalidRequest: UPDATE and MERGE require an Iceberg v3 table".to_owned(),
         )

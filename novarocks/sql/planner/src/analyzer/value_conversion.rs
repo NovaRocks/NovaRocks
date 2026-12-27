@@ -21,6 +21,7 @@
 //! not infer identity from carriers or install execution implementations.
 
 use arrow::datatypes::DataType;
+use novarocks_functions::value_conversion::Conversion;
 #[cfg(test)]
 use novarocks_scalar_types::PureCompileControl;
 use novarocks_scalar_types::{FunctionValueType, preserves_value_domains_observed};
@@ -104,6 +105,52 @@ pub(super) fn cast_with_trino_mode(
 
     super::helpers::validate_value_type(&source.value_type, control)?;
     super::helpers::validate_value_type(&target, control)?;
+    use novarocks_scalar_types::ValueLogicalType::JsonPath;
+    if target.logical_type() == JsonPath || source.value_type.logical_type() == JsonPath {
+        if target.logical_type() == source.value_type.logical_type() {
+            return Ok(source);
+        }
+        if target.logical_type() != JsonPath
+            || !(novarocks_functions::json_sql::is_text(&source.value_type)
+                || source.value_type.data_type() == &DataType::Null)
+        {
+            return Err(AnalyzeError::type_mismatch(
+                "Unsupported JsonPath conversion".to_owned(),
+                span,
+            ));
+        }
+        let safe = mode == novarocks_scalar_types::TrinoCastMode::Try;
+        let target = target
+            .with_nullable(safe || source.value_type.nullable())
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+        return convert_domain(finalizer, source, target, constant_policy, span, safe);
+    }
+    use novarocks_scalar_types::TrinoCastMode;
+    let safe = mode == TrinoCastMode::Try;
+    // An UNKNOWN column has no binary carrier to cast. Lift it into the
+    // selected nominal domain, preserving the source expression for evaluation.
+    if mode == TrinoCastMode::Implicit
+        && source.value_type.data_type() == &DataType::Null
+        && target.logical_type() == novarocks_scalar_types::ValueLogicalType::SetDigest
+    {
+        return cast_to_value_type(source, target, span, finalizer, constant_policy);
+    }
+    if matches!(mode, TrinoCastMode::Explicit | TrinoCastMode::Try)
+        && let Some(op) = Conversion::sketch(&source.value_type, &target, safe)
+    {
+        let target = target
+            .with_nullable(safe || source.value_type.nullable())
+            .map_err(|error| AnalyzeError::internal(error.to_string()))?;
+        return bind_domain_call(
+            finalizer,
+            source,
+            target,
+            constant_policy,
+            span,
+            Origin::ExplicitValueConversion,
+            Some(op),
+        );
+    }
     if mode == novarocks_scalar_types::TrinoCastMode::Implicit
         && target.logical_type() == novarocks_scalar_types::ValueLogicalType::Json
         && matches!(&source.kind, ExprKind::Literal(LiteralValue::Null))
@@ -305,6 +352,17 @@ pub(super) fn convert_value_domain(
     constant_policy: novarocks_functions::ConstantValidation,
     span: Span,
 ) -> Result<TypedExpr, AnalyzeError> {
+    convert_domain(finalizer, source, target, constant_policy, span, false)
+}
+
+fn convert_domain(
+    finalizer: &BindingFinalizer<'_>,
+    source: TypedExpr,
+    target: FunctionValueType,
+    constant_policy: novarocks_functions::ConstantValidation,
+    span: Span,
+    try_path: bool,
+) -> Result<TypedExpr, AnalyzeError> {
     let control = finalizer.control;
     control
         .checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)
@@ -322,37 +380,17 @@ pub(super) fn convert_value_domain(
             "a logical-domain conversion requires an exact admitted implementation",
         )
     })?;
-    let argument = function_argument(&source, constant_policy, control)
-        .map_err(AnalyzeError::function_binding)?;
-    let binding = finalizer
-        .catalog
-        .resolve_value_conversion_binding(&argument, &intermediate, control)
-        .map_err(AnalyzeError::function_binding)?;
-    let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
-    else {
-        return Err(AnalyzeError::internal(
-            "value conversion owner must produce a scalar result",
-        ));
-    };
-    let value_type = result.clone();
-    let converted = TypedExpr {
-        value_type,
-        kind: ExprKind::FunctionCall {
-            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME.to_string(),
-            volatility: binding.semantics.volatility,
-            binding: finalizer.finish_with(
-                binding,
-                "CAST",
-                span,
-                Origin::ValueDomainConversion {
-                    final_target: target.clone(),
-                },
-                Some(intermediate),
-            )?,
-            args: (vec![source]).into(),
-            distinct: false,
+    let converted = bind_domain_call(
+        finalizer,
+        source,
+        intermediate,
+        constant_policy,
+        span,
+        Origin::ValueDomainConversion {
+            final_target: target.clone(),
         },
-    };
+        try_path.then_some(Conversion::TryTextJsonPath),
+    )?;
     if converted
         .value_type
         .exactly_equals_checked_observed(&target, || {
@@ -373,6 +411,58 @@ pub(super) fn convert_value_domain(
             value_type: target,
         })
     }
+}
+
+fn bind_domain_call(
+    finalizer: &BindingFinalizer<'_>,
+    source: TypedExpr,
+    target: FunctionValueType,
+    constant_policy: novarocks_functions::ConstantValidation,
+    span: Span,
+    origin: Origin,
+    exact: Option<Conversion>,
+) -> Result<TypedExpr, AnalyzeError> {
+    let control = finalizer.control;
+    let argument = function_argument(&source, constant_policy, control)
+        .map_err(AnalyzeError::function_binding)?;
+    let binding = if let Some(op) = exact {
+        use novarocks_functions::{FunctionBindingRequest, authoring::ExactPattern};
+        let pattern = ExactPattern::Conversion(op);
+        finalizer.catalog.finish_scalar_binding(
+            &pattern
+                .function_id()
+                .map_err(AnalyzeError::function_binding)?,
+            &pattern.identity().map_err(AnalyzeError::function_binding)?,
+            FunctionBindingRequest {
+                arguments: std::slice::from_ref(&argument),
+                logical_argument_count: 1,
+                expected_result_type: Some(&target),
+            },
+            control,
+        )
+    } else {
+        finalizer
+            .catalog
+            .resolve_value_conversion_binding(&argument, &target, control)
+    }
+    .map_err(AnalyzeError::function_binding)?;
+    let novarocks_functions::FunctionResultType::Scalar(result) = &binding.selected.result_type
+    else {
+        return Err(AnalyzeError::internal(
+            "value conversion owner must produce a scalar result",
+        ));
+    };
+    let value_type = result.clone();
+    Ok(TypedExpr {
+        value_type,
+        kind: ExprKind::FunctionCall {
+            name: novarocks_functions::value_conversion::VALUE_CONVERSION_NAME.to_string(),
+            volatility: binding.semantics.volatility,
+            binding: finalizer.finish_with(binding, "CAST", span, origin, Some(target))?,
+            args: (vec![source]).into(),
+            distinct: false,
+        },
+    })
 }
 
 /// Checked materialized NULLs remain checked values; syntax NULLs retain their
@@ -457,162 +547,4 @@ pub(super) fn convert_value_domain_with_catalog(
 }
 
 #[cfg(test)]
-mod checked_constant_tests {
-    use super::*;
-    use arrow::array::{Array, Int64Array};
-    use arrow::datatypes::DataType;
-    use novarocks_functions::{ConstantPool, ConstantValue};
-    use novarocks_scalar_types::{
-        CompileControlError, CompilePhase, PureCompileControl, ValueLogicalType,
-    };
-    use std::sync::{Arc, Mutex};
-
-    struct Control {
-        trace: Mutex<Vec<(CompilePhase, u32)>>,
-        stop: Option<(usize, CompileControlError)>,
-    }
-    impl PureCompileControl for Control {
-        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            let mut trace = self.trace.lock().unwrap();
-            if let Some((at, _)) = self.stop {
-                assert!(trace.len() < at, "no callback after original refusal");
-            }
-            trace.push((phase, units));
-            match self.stop.clone() {
-                Some((at, error)) if trace.len() == at => Err(error),
-                _ => Ok(()),
-            }
-        }
-    }
-    fn control(stop: Option<(usize, CompileControlError)>) -> Control {
-        Control {
-            trace: Default::default(),
-            stop,
-        }
-    }
-    fn source() -> TypedExpr {
-        let value_type = FunctionValueType::new(DataType::Int64, false);
-        let pool = ConstantPool::try_new(
-            Arc::new(value_type.try_to_field("source").unwrap()),
-            value_type.clone(),
-            Int64Array::from(vec![-99, 42]).to_data(),
-            crate::constant::test_constant_policy(),
-            CompilePhase::FunctionSpecialization,
-            &control(None),
-        )
-        .unwrap();
-        TypedExpr {
-            kind: ExprKind::Constant(pool.value(1).unwrap()),
-            value_type,
-        }
-    }
-    #[test]
-    fn materialized_conversion_binding_retains_original_pool_and_selected_ordinal() {
-        let source = source();
-        let ExprKind::Constant(original) = &source.kind else {
-            panic!("checked source");
-        };
-        let target = FunctionValueType::try_with_logical_type(
-            DataType::FixedSizeBinary(16),
-            false,
-            ValueLogicalType::LargeInt,
-        )
-        .unwrap();
-        let output = convert_value_domain_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
-            source.clone(),
-            target.clone(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &control(None),
-        )
-        .unwrap();
-        assert_eq!(output.value_type, target);
-        let ExprKind::FunctionCall { args, .. } = output.kind else {
-            panic!("actual selected conversion");
-        };
-        let ExprKind::Constant(retained) = &args[0].kind else {
-            panic!("checked source must remain checked");
-        };
-        assert_eq!(retained.try_i64().unwrap(), Some(42));
-        assert_eq!(retained.ordinal(), 1);
-        assert!(Arc::ptr_eq(
-            original.pool().array(),
-            retained.pool().array()
-        ));
-        assert!(Arc::ptr_eq(
-            original.pool().field_ref(),
-            retained.pool().field_ref()
-        ));
-        let baseline = control(None);
-        convert_value_domain_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
-            source.clone(),
-            target.clone(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &baseline,
-        )
-        .unwrap();
-        let trace = baseline.trace.into_inner().unwrap();
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            for at in 1..=trace.len() {
-                let original_control = control(Some((at, error.clone())));
-                let failure = convert_value_domain_with_catalog(
-                    crate::functions::builtin_sql_function_catalog(),
-                    source.clone(),
-                    target.clone(),
-                    novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                    crate::constant::test_constant_policy(),
-                    &original_control,
-                )
-                .unwrap_err();
-                assert_eq!(failure.control_error(), Some(error.clone()));
-                assert_eq!(*original_control.trace.lock().unwrap(), trace[..at]);
-            }
-        }
-    }
-    #[test]
-    fn materialized_typed_null_conversion_never_reconstructs_syntax_literal() {
-        let source_type = FunctionValueType::new(DataType::Int64, true);
-        let value = ConstantValue::null(
-            Arc::new(source_type.try_to_field("source").unwrap()),
-            source_type.clone(),
-            crate::constant::test_constant_policy(),
-            CompilePhase::FunctionSpecialization,
-            &control(None),
-        )
-        .unwrap();
-        let target = FunctionValueType::try_with_logical_type(
-            DataType::LargeBinary,
-            false,
-            ValueLogicalType::Json,
-        )
-        .unwrap();
-        let output = convert_value_domain_with_catalog(
-            crate::functions::builtin_sql_function_catalog(),
-            TypedExpr {
-                kind: ExprKind::Constant(value),
-                value_type: source_type,
-            },
-            target,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &control(None),
-        )
-        .unwrap();
-        assert!(output.value_type.nullable());
-        assert_eq!(output.value_type.logical_type(), ValueLogicalType::Json);
-        let ExprKind::Constant(value) = output.kind else {
-            panic!("materialized NULL retains the checked owner");
-        };
-        assert_eq!(value.value_type(), &output.value_type);
-        assert_eq!(value.try_binary().unwrap(), None);
-        assert!(value.pool().field_ref().metadata().as_arc().is_none());
-        assert!(value.pool().source_metadata_namespace().is_none());
-    }
-}
+mod tests;

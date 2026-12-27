@@ -31,7 +31,7 @@ use super::{
 use std::sync::Arc;
 
 /// Owns the original prepared syntax while the application observes the exact
-/// catalog facts. No application catalog or provider callback crosses this boundary.
+/// catalog facts. No application catalog or connector callback crosses this boundary.
 pub struct SqlDmlCatalogPreparation {
     statement: SqlStatementInput,
     catalog: CatalogCompletionState,
@@ -43,7 +43,7 @@ pub struct SqlDmlCatalogPreparation {
 
 /// The original DML analysis may need statement-scoped table arguments.
 pub enum SqlDmlAnalysisProgress {
-    Ready(Box<SqlAnalyzedQuery>),
+    Ready(Box<super::SqlBoundQuery>),
     TableSequence(Box<SqlDmlTableSequenceAnalysis>),
 }
 
@@ -65,7 +65,7 @@ impl SqlDmlTableSequenceAnalysis {
     pub fn resume(
         self,
         facts: Box<[TableSequenceArgumentFact]>,
-    ) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+    ) -> Result<super::SqlBoundQuery, SqlCompileError> {
         let pass = TableSequencePass::resume(self.occurrences, facts, &self.preparation.control)?;
         let analyzed = self
             .preparation
@@ -156,7 +156,7 @@ impl SqlDmlCatalogPreparation {
             0,
             qualifications,
         )?
-        .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
         // Validate the producer's structural sites against the actual query
         // retained by the original prepass before requesting external facts.
         if let SqlStatementInputKind::MaterializedValuesQuery { source, .. } = &statement.kind {
@@ -182,6 +182,9 @@ impl SqlDmlCatalogPreparation {
             return Err(SqlCompileError::InvalidRequest(
                 "DML source already has write assignments".into(),
             ));
+        }
+        if let Some(target) = &assignments.insert_policy {
+            self.catalog.add_insert_policy(target, &self.control)?;
         }
         self.write_assignments = Some(assignments);
         Ok(self)
@@ -211,7 +214,8 @@ impl SqlDmlCatalogPreparation {
                 SqlCompileError::InvalidRequest(
                     "DML source did not complete its table sequence arguments".into(),
                 )
-            })
+            })?
+            .plan()
     }
 
     pub fn begin_analysis(
@@ -259,7 +263,7 @@ impl SqlDmlCatalogPreparation {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: ConstantValidation,
         pass: Option<&TableSequencePass>,
-    ) -> Result<Option<SqlAnalyzedQuery>, SqlCompileError> {
+    ) -> Result<Option<super::SqlBoundQuery>, SqlCompileError> {
         self.control.check()?;
         let catalog = self.catalog.fact_catalog(facts)?;
         let snapshot = SqlPlannerTableSnapshot::new(&catalog);
@@ -302,9 +306,7 @@ impl SqlDmlCatalogPreparation {
             Some(assignments) => request.with_write_assignments(Arc::clone(assignments))?,
             None => request,
         };
-        SqlCompiler::analyze_with_table_sequence(request)?
-            .map(super::SqlAnalyzeOutput::into_pending)
-            .transpose()
+        SqlCompiler::bind_query(request)
     }
 }
 
@@ -349,10 +351,12 @@ mod tests {
         source: SqlDmlCatalogPreparation,
         facts: &[CatalogRelationFact],
     ) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+        let installation = installation![Collection, Value];
+
         source.analyze(
             facts,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
         )
     }
@@ -402,6 +406,8 @@ mod tests {
 
     #[test]
     fn dml_table_sequence_computed_arguments_resume_the_same_write_source() {
+        let installation = installation![Numeric];
+
         let input = SqlStatementInput::parsed_query(Box::new(query(
             "SELECT n FROM TABLE(sequence(0, 1000 - 1)) AS src(n)",
         )));
@@ -413,11 +419,7 @@ mod tests {
             .unwrap();
         let policy = crate::constant::test_constant_policy();
         let progress = source
-            .begin_analysis(
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                policy,
-            )
+            .begin_analysis(installation.metadata(), installation.clone(), policy)
             .unwrap();
         let SqlDmlAnalysisProgress::TableSequence(pending) = progress else {
             panic!("computed sequence bound must use the original statement fact source");
@@ -443,7 +445,7 @@ mod tests {
                 TableSequenceArgumentFact::from_evaluated(need, value).unwrap()
             })
             .collect();
-        let analyzed = pending.resume(facts).unwrap();
+        let analyzed = pending.resume(facts).unwrap().plan().unwrap();
         assert!(matches!(
             analyzed.intent,
             SqlCompileIntent::IcebergWrite { .. }
@@ -607,6 +609,59 @@ mod tests {
             FunctionValueType::new(arrow::datatypes::DataType::Int64, true),
             None,
         )])
+    }
+
+    #[test]
+    fn insert_checks_the_assigned_row_and_rejects_only_required_hidden_values() {
+        use super::super::{RelationPolicyFacts, SelectedPolicy, SqlInsertPolicy};
+        use arrow::datatypes::DataType;
+        let check = |sql: &str| {
+            let mut write = bigint_assignment();
+            Arc::make_mut(&mut write).set_insert_policy(Arc::new(SqlInsertPolicy {
+                relation: novarocks_catalog_types::naming::TableIdentity::new(
+                    "ice", "db", "orders",
+                ),
+                caller: novarocks_access_control::AccessSubject::new("alice", vec![]).unwrap(),
+                columns: vec!["id".into()],
+                hidden: vec![(
+                    "_file".into(),
+                    FunctionValueType::new(DataType::Utf8, false),
+                )],
+                branch: None,
+                facts: RelationPolicyFacts {
+                    filters: vec![SelectedPolicy {
+                        sql: sql.to_string(),
+                        subject: None,
+                    }],
+                    ..Default::default()
+                },
+            }));
+            let source = prepare(SqlStatementInput::parsed_query(Box::new(query(
+                "VALUES (1), (NULL)",
+            ))))
+            .with_write_assignments(write)?;
+            let installation = installation![Collection, Value, System, Numeric];
+            source.analyze(
+                &[],
+                installation.metadata(),
+                installation.clone(),
+                crate::constant::test_constant_policy(),
+            )
+        };
+        let analyzed = check("id IS NOT NULL").unwrap();
+        assert_eq!(
+            crate::planner::plan_output_columns(&analyzed.logical_plan)
+                .unwrap()
+                .len(),
+            1
+        );
+        let error = check(r#""_file" IS NOT NULL"#)
+            .err()
+            .expect("unavailable target value");
+        assert!(
+            error.to_string().contains("hidden target column"),
+            "{error:?}"
+        );
     }
 
     #[test]

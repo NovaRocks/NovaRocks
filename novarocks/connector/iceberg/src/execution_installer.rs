@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use novarocks_connector_api::connector::{CatalogRuntime, CatalogRuntimeMaterializer};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorProviderId,
+    CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind, ConnectorName,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -56,24 +56,24 @@ impl CatalogRuntime for IcebergCatalogRuntime {
         &self.handle
     }
 
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("iceberg").expect("static connector name")
     }
 }
 
 impl CatalogRuntimeMaterializer for IcebergCatalogRuntimeMaterializer {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("iceberg").expect("static connector name")
     }
 
     fn materialize(
         &self,
         properties: &CatalogProperties,
     ) -> Result<Arc<dyn CatalogRuntime>, ConnectorError> {
-        if properties.provider_id().as_str() != "iceberg" {
+        if properties.connector_name().as_str() != "iceberg" {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Iceberg catalog materializer received another provider kind",
+                "Iceberg catalog materializer received another connector kind",
             ));
         }
         let binding = self.binding.bind_catalog(properties)?;

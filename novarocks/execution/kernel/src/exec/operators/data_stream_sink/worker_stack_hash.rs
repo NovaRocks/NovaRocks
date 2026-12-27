@@ -25,15 +25,29 @@ use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, DeliveryRequirement, Distribution, Edge,
     EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, Fragment, FragmentBuilder,
     FragmentCuts, FragmentId, FragmentOutputPort, FragmentPackage, FragmentPackageAdmission,
-    FragmentPackageInput, FragmentSink, FrozenFragmentPruning, NodeId, OutputRole,
-    PipelineDopDomain, PlanBuilder, PlanLimits, PlanVersionId, PropertyProofProjectionLimits,
-    ResultField, ResultPort, ResultValueDomain, RowMultiplicity, StagePlacementPolicy, ValueOrigin,
-    extract_fragment_packages,
+    FragmentPackageInput, FragmentSink, NodeId, OutputRole, PipelineDopDomain, PlanBuilder,
+    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
+    RowMultiplicity, StagePlacementPolicy, ValueOrigin, extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl, SemanticParameters,
 };
 use std::collections::BTreeMap;
+
+// Use the same limits for the partition-key pool and both compiled key forms.
+const HASH_CONSTANT_POLICY: novarocks_functions::ConstantPolicy =
+    novarocks_functions::ConstantPolicy {
+        max_rows: 4096,
+        max_array_nodes: 4096,
+        max_logical_elements: 65536,
+        max_retained_buffer_bytes: 8 * 1024 * 1024,
+        max_type_depth: 64,
+        max_type_nodes: 4096,
+        max_dictionary_depth: 8,
+        max_metadata_bytes: 65536,
+        max_library_validation_work: 32 * 1024 * 1024,
+        max_library_validation_bytes: 32 * 1024 * 1024,
+    };
 
 struct Control;
 impl PureCompileControl for Control {
@@ -44,7 +58,6 @@ impl PureCompileControl for Control {
 }
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -82,7 +95,7 @@ fn site(program: &LocalProgram) -> ProgramRootRef {
 fn compile(package: FragmentPackage) -> (Arc<LocalProgram>, ProgramRootRef) {
     let program = super::super::conditional_compiled_selection::compile_checked(
         Arc::new(package),
-        novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE.into(),
+        HASH_CONSTANT_POLICY.into(),
     );
     assert_eq!(program.graph().nodes().len(), 2);
     let site = site(&program);
@@ -94,7 +107,7 @@ pub(super) fn constant_key() -> (Arc<LocalProgram>, ProgramRootRef) {
     let input = NodeId::new(10);
     let output = NodeId::new(20);
     let integer = FunctionValueType::new(DataType::Int64, false);
-    let policy = novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
+    let policy = HASH_CONSTANT_POLICY;
     assert_eq!(policy.max_type_depth, 64);
     assert_eq!(policy.max_dictionary_depth, 8);
     let pool = novarocks_functions::ConstantPool::try_new(
@@ -162,20 +175,17 @@ pub(super) fn constant_key() -> (Arc<LocalProgram>, ProgramRootRef) {
             ty: integer,
         }]),
     };
-    let pruning = FrozenFragmentPruning::try_new(fragment_id, vec![], &Control).unwrap();
     let package = FragmentPackage::try_new(
         FragmentPackageInput {
             version: PlanVersionId::try_new([220; 16]).unwrap(),
             constants,
             fragment,
 
-            pruning,
             cuts: FragmentCuts::default(),
             result: Some(result),
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         admission(),
@@ -347,20 +357,14 @@ pub(super) fn id_key(deep: &FunctionValueType) -> (Arc<LocalProgram>, ProgramRoo
         .unwrap();
     builder.set_result_port(result).unwrap();
     let plan = builder.finish().unwrap();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
-        );
         admissions.insert(id, admission());
     }
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )

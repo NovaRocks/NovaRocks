@@ -41,9 +41,9 @@ use crate::dml::attempt::{
     DmlPublicationFinalization,
 };
 use crate::query_execution::kernels::DmlExecutionKernel;
-use crate::task_execution::blocking_io::ConnectorSourceCloseResult;
 
 pub(crate) struct DeleteCommitInput {
+    pub(crate) branch: Option<String>,
     pub(crate) kernel: DmlExecutionKernel,
     pub(crate) target: ConnectorWriteTargetBinding,
     pub(crate) context: ConnectorRequestContext,
@@ -56,7 +56,6 @@ pub(crate) struct DeleteCommitInput {
 impl DeleteCommitInput {
     pub(crate) fn run(
         original: &mut Self,
-        _: &ConnectorSourceCloseResult<'_>,
     ) -> Option<Result<StatementCommandCompletion, QueryServiceError>> {
         Some(original.execute())
     }
@@ -79,10 +78,13 @@ impl DeleteCommitInput {
                     lease,
                     self.operation,
                     self.target.identity().clone(),
-                    DataMutationIntent::DeleteByCondition {
-                        original_table: self.target.handle().clone(),
-                        condition: self.condition,
-                        process_local: self.payload.take(),
+                    match &self.branch {
+                        Some(branch) => DataMutationIntent::truncate(branch.as_str()),
+                        None => DataMutationIntent::DeleteByCondition {
+                            original_table: self.target.handle().clone(),
+                            condition: self.condition,
+                            process_local: self.payload.take(),
+                        },
                     },
                     self.context.clone(),
                 )
@@ -107,14 +109,14 @@ impl DeleteCommitInput {
             .map_err(|error| crate::query::internal_error(error.to_string()))?;
         let result = session.execute_once();
         match result {
-            ResolvedDataMutation::CommitUnknown { evidence, .. } => {
+            ResolvedDataMutation::CommitUnknown { .. } => {
                 let adjudication = self
                     .attempt
                     .lock()
                     .unwrap_or_else(|poison| poison.into_inner())
                     .begin_adjudication()
                     .map_err(|error| crate::query::internal_error(error.to_string()))?;
-                self.finish(session.adjudicate_once(evidence), Some(adjudication))
+                self.finish(session.adjudicate_once(), Some(adjudication))
             }
             other => self.finish(other, None),
         }
@@ -152,7 +154,7 @@ impl DeleteCommitInput {
                 LakePublicationDisposition::KnownUncommitted,
                 DmlPublicationFinalization::NotApplicable,
                 Err(match failure {
-                    KnownUncommittedDataMutation::Provider(error) => {
+                    KnownUncommittedDataMutation::Connector(error) => {
                         QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
                     }
                     KnownUncommittedDataMutation::Planning(error) => connector_error(error),

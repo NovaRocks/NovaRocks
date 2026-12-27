@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::ConnectorControlRegistry;
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::catalog_application::{command as catalog_command, iceberg_ref_command};
 use crate::connector::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvReadinessPort;
+use crate::mv::service::MvRewritePorts;
 use crate::query_execution::dml::{add_files, ctas, delete, insert, mutation, truncate};
 use crate::query_execution::kernels as domain;
 use crate::query_execution::maintenance::TableMaintenanceService;
@@ -37,7 +37,7 @@ use crate::query_execution::maintenance::command as maintenance_command;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_connector_api::connector::MvStorageObservationPort;
-use novarocks_query::api::WorkerTopologyService;
+use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::ViewService;
 
@@ -55,6 +55,7 @@ use novarocks_query::cpu::DispatchExecutor;
 /// no command execution, durable job, or maintenance capability.
 #[derive(Clone)]
 pub(crate) struct QueryCompilerPorts {
+    apply_operations_bytes: usize,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
@@ -62,12 +63,12 @@ pub(crate) struct QueryCompilerPorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     worker_topology: WorkerTopologyService,
     view_service: Arc<dyn ViewService>,
     system_relations: Arc<SystemTableRegistry>,
-    mv_readiness: Arc<MvReadinessPort>,
+    mv_rewrite: Arc<MvRewritePorts>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     dispatch_executor: DispatchExecutor,
     connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -79,16 +80,17 @@ impl QueryCompilerPorts {
         reason = "This constructor binds distinct FE capability owners; a second configuration aggregate would duplicate the authoritative capability shape."
     )]
     pub(crate) fn new(
+        apply_operations_bytes: usize,
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         worker_topology: WorkerTopologyService,
         view_service: Arc<dyn ViewService>,
         system_relations: Arc<SystemTableRegistry>,
-        mv_readiness: Arc<MvReadinessPort>,
+        mv_rewrite: Arc<MvRewritePorts>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         dispatch_executor: DispatchExecutor,
         connector_blocking_io: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -97,6 +99,7 @@ impl QueryCompilerPorts {
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
+            apply_operations_bytes,
             functions,
             sealed_functions,
             constant_policy,
@@ -104,12 +107,12 @@ impl QueryCompilerPorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             worker_topology,
             view_service,
             system_relations,
-            mv_readiness,
+            mv_rewrite,
             mv_storage_observation,
             dispatch_executor,
             connector_blocking_io,
@@ -123,7 +126,7 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
         Arc::clone(&ports.functions),
         Arc::clone(&ports.catalog_service),
         ports.catalog_application.clone(),
-        Arc::clone(&ports.typed_connector_control),
+        Arc::clone(&ports.connector_control_host),
         Arc::clone(&ports.unified_statistics),
         ports.worker_topology.clone(),
         ports.constant_policy,
@@ -132,21 +135,19 @@ pub(crate) fn query_compiler(ports: QueryCompilerPorts) -> CoordinatorQueryCompi
     );
     let view = domain::ViewExecutionKernel::new(
         Arc::clone(&ports.functions),
-        Arc::clone(&ports.catalog_service),
-        ports.catalog_application.clone(),
         Arc::clone(&ports.connector_control),
         ports.view_service,
         ports.constant_policy,
-        ports.system_relations.clone(),
         Arc::clone(&ports.sealed_functions),
     );
     let system_tables = domain::SystemTableQueryKernel::new(ports.system_relations.clone());
     CoordinatorQueryCompiler::new(
+        ports.apply_operations_bytes,
         ports.functions,
         query,
         view,
         system_tables,
-        ports.mv_readiness,
+        ports.mv_rewrite,
         ports.mv_storage_observation,
         (ports.dispatch_executor, ports.connector_blocking_io),
         ports.constant_policy,
@@ -166,12 +167,10 @@ pub struct DmlEnginePorts {
     system_relations: Arc<SystemTableRegistry>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    connector_runtime: tokio::runtime::Handle,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
+    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
         crate::rpc::data_runtime::CoordinatorDataRuntime,
@@ -189,11 +188,10 @@ impl DmlEnginePorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-        connector_runtime: tokio::runtime::Handle,
+        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
         view_service: Arc<dyn ViewService>,
@@ -210,13 +208,11 @@ impl DmlEnginePorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             mv_storage_observation,
-            mv_readiness,
-            connector_runtime,
+            mv_index,
             write_runtime: None,
-            state_store: None,
         }
     }
 
@@ -227,14 +223,6 @@ impl DmlEnginePorts {
         dispatch: DispatchExecutor,
     ) -> Self {
         self.write_runtime = Some((blocking, data, dispatch));
-        self
-    }
-
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
         self
     }
 
@@ -251,13 +239,11 @@ impl DmlEnginePorts {
             ),
             self.catalog_application.clone(),
             Arc::clone(&self.connector_control),
-            Arc::clone(&self.typed_connector_control),
+            Arc::clone(&self.connector_control_host),
             Arc::clone(&self.unified_statistics),
             Arc::clone(&self.mv_storage_observation),
-            Arc::clone(&self.mv_readiness),
-        )
-        .with_connector_runtime(self.connector_runtime.clone())
-        .with_state_store_original(self.state_store.clone());
+            self.mv_index.clone(),
+        );
         match &self.write_runtime {
             Some((blocking, data, dispatch)) => {
                 kernel.with_write_runtime(blocking.clone(), data.clone(), dispatch.clone())
@@ -299,7 +285,8 @@ pub struct CatalogCommandPorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+    activity: novarocks_mv::activity::MvActivityGate,
+    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 }
 
@@ -308,14 +295,16 @@ impl CatalogCommandPorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+        activity: novarocks_mv::activity::MvActivityGate,
+        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
     ) -> Self {
         Self {
             catalog_service,
             catalog_application,
             connector_control,
-            mv_readiness,
+            activity,
+            mv_index,
             mv_storage_observation,
         }
     }
@@ -328,7 +317,8 @@ pub fn catalog_command_executor(
         ports.catalog_service,
         ports.catalog_application,
         ports.connector_control,
-        ports.mv_readiness,
+        ports.activity,
+        ports.mv_index,
         ports.mv_storage_observation,
     )
 }
@@ -347,19 +337,16 @@ pub(crate) fn statistics_command_executor(
 pub struct IcebergRefCommandPorts {
     connector_control: Arc<dyn ConnectorControlRegistry>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
 }
 
 impl IcebergRefCommandPorts {
     pub fn new(
         connector_control: Arc<dyn ConnectorControlRegistry>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     ) -> Self {
         Self {
             connector_control,
             mv_storage_observation,
-            mv_readiness,
         }
     }
 }
@@ -370,7 +357,6 @@ pub fn iceberg_ref_command_executor(
     iceberg_ref_command::IcebergRefCommandExecutor::new(
         ports.connector_control,
         ports.mv_storage_observation,
-        ports.mv_readiness,
     )
 }
 
@@ -385,25 +371,19 @@ pub struct MaintenanceCommandPorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     service: Arc<dyn TableMaintenanceService>,
 }
 
 impl MaintenanceCommandPorts {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "This constructor binds distinct FE capability owners; a second configuration aggregate would duplicate the authoritative capability shape."
-    )]
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         service: Arc<dyn TableMaintenanceService>,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
@@ -418,9 +398,8 @@ impl MaintenanceCommandPorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             mv_storage_observation,
-            mv_readiness,
             service,
         }
     }
@@ -439,9 +418,8 @@ impl MaintenanceCommandPorts {
             Arc::clone(&self.catalog_service),
             self.catalog_application.clone(),
             Arc::clone(&self.connector_control),
-            Arc::clone(&self.typed_connector_control),
+            Arc::clone(&self.connector_control_host),
             Arc::clone(&self.mv_storage_observation),
-            Arc::clone(&self.mv_readiness),
             Arc::clone(&self.service),
             self.constant_policy,
             self.static_plan_carrier.clone(),
@@ -471,8 +449,8 @@ pub struct MvCommandPorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
-    readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
+    rewrite: Arc<crate::mv::service::MvRewritePorts>,
     refresh_service: Arc<CoordinatorMvProductAdapter>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
 }
@@ -487,7 +465,7 @@ impl MvCommandPorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         refresh_service: Arc<CoordinatorMvProductAdapter>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -504,8 +482,8 @@ impl MvCommandPorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
-            readiness: refresh_service.readiness_port(),
+            connector_control_host,
+            rewrite: refresh_service.rewrite_ports(),
             refresh_service,
             storage_observation,
         }
@@ -518,8 +496,8 @@ pub fn mv_command_executor(ports: MvCommandPorts) -> mv_command::MvCommandExecut
         Arc::clone(&ports.catalog_service),
         ports.catalog_application.clone(),
         Arc::clone(&ports.connector_control),
-        Arc::clone(&ports.typed_connector_control),
-        Arc::clone(&ports.readiness),
+        Arc::clone(&ports.connector_control_host),
+        Arc::clone(&ports.rewrite),
         Arc::clone(&ports.storage_observation),
         ports.constant_policy,
         ports.view_service,
@@ -535,33 +513,24 @@ pub struct ViewCommandPorts {
     constant_policy: novarocks_functions::ConstantValidation,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    catalog_service: Arc<QueryCatalogService>,
-    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
     view_service: Arc<dyn ViewService>,
-    system_relations: Arc<SystemTableRegistry>,
 }
 
 impl ViewCommandPorts {
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
-        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
         view_service: Arc<dyn ViewService>,
         constant_policy: novarocks_functions::ConstantValidation,
-        system_relations: Arc<SystemTableRegistry>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
             constant_policy,
             functions,
             sealed_functions,
-            catalog_service,
-            catalog_application,
             connector_control,
             view_service,
-            system_relations,
         }
     }
 }
@@ -569,12 +538,9 @@ impl ViewCommandPorts {
 pub(crate) fn view_command_executor(ports: ViewCommandPorts) -> ViewCommandExecutor {
     ViewCommandExecutor::new(domain::ViewExecutionKernel::new(
         ports.functions,
-        ports.catalog_service,
-        ports.catalog_application,
         ports.connector_control,
         ports.view_service,
         ports.constant_policy,
-        ports.system_relations.clone(),
         ports.sealed_functions,
     ))
 }
@@ -621,26 +587,11 @@ pub fn session_catalog_resolver(
     )
 }
 
-/// Bind the Coordinator-owned publication projection to the query catalog before
-/// any startup restore can resolve externally attached catalog names.
-///
-/// The projection and control registry are distinct startup leaves: this
-/// helper deliberately neither publishes a runtime nor creates a catalog
-/// controller.
-pub fn bind_catalog_runtime_projection(
-    projection: &crate::catalog_application::CatalogRuntimeProjection,
-    catalog_service: Arc<QueryCatalogService>,
-) -> Result<(), String> {
-    projection
-        .bind_query_catalog(catalog_service)
-        .map_err(|error| format!("bind catalog runtime projection failed: {error}"))
-}
-
 /// Exact query and MV leaves needed to activate a previously admitted MV
 /// write.  This is intentionally separate from the interactive MV command
 /// capability: durable refresh activation must not acquire a command router.
 #[derive(Clone)]
-pub(crate) struct MvRefreshProviderActivationPorts {
+pub(crate) struct MvRefreshConnectorActivationPorts {
     view_service: Arc<dyn ViewService>,
     system_relations: Arc<SystemTableRegistry>,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
@@ -654,14 +605,14 @@ pub(crate) struct MvRefreshProviderActivationPorts {
     /// supply the authority rather than defer absence to a request path.
     catalog_application: Arc<dyn CatalogApplicationPort>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     worker_topology: WorkerTopologyService,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+    mv_rewrite: Arc<crate::mv::service::MvRewritePorts>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
 }
 
-impl MvRefreshProviderActivationPorts {
+impl MvRefreshConnectorActivationPorts {
     #[expect(
         clippy::too_many_arguments,
         reason = "This constructor binds distinct FE capability owners; a second configuration aggregate would duplicate the authoritative capability shape."
@@ -671,10 +622,10 @@ impl MvRefreshProviderActivationPorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Arc<dyn CatalogApplicationPort>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         worker_topology: WorkerTopologyService,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+        mv_rewrite: Arc<crate::mv::service::MvRewritePorts>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
@@ -692,26 +643,26 @@ impl MvRefreshProviderActivationPorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             worker_topology,
-            mv_readiness,
+            mv_rewrite,
             mv_storage_observation,
         }
     }
 }
 
-/// Build the provider activation adapter used by the Coordinator-owned MV
+/// Build the connector activation adapter used by the Coordinator-owned MV
 /// refresh controller. The returned trait object retains the exact compiler
-/// authorities used by its provider activation.
-pub(crate) fn mv_refresh_provider_activation(
-    ports: MvRefreshProviderActivationPorts,
-) -> Arc<dyn crate::query_execution::mv_write::MvRefreshProviderActivation> {
+/// authorities used by its connector activation.
+pub(crate) fn mv_refresh_connector_activation(
+    ports: MvRefreshConnectorActivationPorts,
+) -> Arc<dyn crate::query_execution::mv_write::MvRefreshConnectorActivation> {
     let query_kernel = domain::QueryPreparationKernel::new(
         Arc::clone(&ports.functions),
         Arc::clone(&ports.catalog_service),
         Some(Arc::clone(&ports.catalog_application)),
-        Arc::clone(&ports.typed_connector_control),
+        Arc::clone(&ports.connector_control_host),
         ports.unified_statistics,
         ports.worker_topology,
         ports.constant_policy,
@@ -723,8 +674,8 @@ pub(crate) fn mv_refresh_provider_activation(
         ports.catalog_service,
         Some(ports.catalog_application),
         ports.connector_control,
-        ports.typed_connector_control,
-        ports.mv_readiness,
+        ports.connector_control_host,
+        ports.mv_rewrite,
         ports.mv_storage_observation,
         ports.constant_policy,
         ports.view_service,
@@ -732,7 +683,7 @@ pub(crate) fn mv_refresh_provider_activation(
         ports.sealed_functions,
     );
     Arc::new(
-        crate::query_execution::mv_assembly::iceberg_activation::IcebergMvRefreshProviderActivation::new(
+        crate::query_execution::mv_assembly::iceberg_activation::IcebergMvRefreshConnectorActivation::new(
             query_kernel,
             mv_ports,
         ),

@@ -30,6 +30,10 @@ doctest = false
 [features]
 
 [dependencies]
+novarocks-coordination-runtime.workspace = true
+novarocks-access-control-rules.workspace = true
+novarocks-access-control.workspace = true
+novarocks-resource-api.workspace = true
 novarocks-catalog-types.workspace = true
 novarocks-cluster-types.workspace = true
 futures.workspace = true
@@ -37,22 +41,17 @@ hex.workspace = true
 novarocks-connector-api.workspace = true
 novarocks-failure-types.workspace = true
 novarocks-connector-types.workspace = true
-novarocks-state-store.workspace = true
-novarocks-state-store-runtime.workspace = true
-serde = { workspace = true, features = ["derive"] }
-serde_json.workspace = true
 sha2.workspace = true
-tokio = { workspace = true, features = ["sync"] }
+tokio = { workspace = true, features = ["sync", "macros", "time"] }
 tracing.workspace = true
-uuid = { workspace = true, features = ["v7", "serde"] }
+uuid = { workspace = true, features = ["v7"] }
 
 [dev-dependencies]
+novarocks-access-control-testkit.workspace = true
+serde_json.workspace = true
 novarocks-iceberg = { workspace = true, features = ["rest-test-catalog"] }
 novarocks-fs.workspace = true
-arrow.workspace = true
 bytes.workspace = true
-novarocks-starrocks.workspace = true
-novarocks-state-store-testkit.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

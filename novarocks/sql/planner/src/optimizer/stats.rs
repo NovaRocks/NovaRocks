@@ -21,27 +21,27 @@
 //! Memo operators (`MExpr`) and reads child statistics from group logical
 //! properties instead of recursing the `LogicalPlanNode` tree.
 
-#[cfg(test)]
-#[path = "stats/selectivity_constant_tests.rs"]
-mod selectivity_constant_tests;
+// Design: ADR-0385 (docs/adr/ADR-0385-estimate-filters-from-their-original-input.md)
+mod filter;
+mod join;
+mod subset;
 
-#[cfg(test)]
-#[path = "stats/values_constant_tests.rs"]
-mod values_constant_tests;
+pub(crate) use join::{JoinInput, estimate_join};
+pub(crate) use subset::SubsetEstimate;
 
 use crate::compiler::SqlCompileError;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::collections::HashMap;
 
 use super::estimate::ndv::{agg_group_rows, cap_ndv_at_rows};
-use super::estimate::selectivity::{apply_filter, range_column_and_bound};
-use super::memo::{GroupId, JoinTree, MExpr, Memo};
+use super::estimate::selectivity::apply_filter;
+use super::memo::{MExpr, Memo};
 use super::operator::Operator;
 use crate::column_id::ColumnId;
 use crate::common::{BinOp, JoinKind, LiteralValue, OutputColumn};
 use crate::optimizer::estimate::arith::{damped_conjunction, sat_add};
 use crate::optimizer::estimate::cardinality::{
-    JoinCardInput, estimate_join_cardinality, except_rows, intersect_rows, union_all_rows,
+    MatchCardInput, estimate_match_cardinality, except_rows, intersect_rows, union_all_rows,
     union_distinct_rows,
 };
 use crate::optimizer::opt_expr::OptExpr;
@@ -56,25 +56,20 @@ const MISSING_BASE_ROW_COUNT_FALLBACK: f64 = 100_000.0;
 // Public API
 // ---------------------------------------------------------------------------
 
-/// Remap a CTE producer group's column statistics onto a consume's output
-/// columns. Producer and consume output columns line up positionally (the
-/// consume re-exposes the producer's projection under fresh column ids), so a
-/// producer stat at position `i` is rekeyed to the consume column at the same
-/// position. Without this, join keys on a CTE consume carry no NDV and a
-/// self-join of the same CTE (tpc-ds q4/q11/q31/q74) degrades to a
-/// cross-product, exploding the row-count estimate.
+/// Each consumer can prune a different subset of the shared producer's columns.
+/// Its retained producer IDs identify which statistics to rekey to its outputs.
 fn remap_cte_consume_column_statistics(
     props: &super::memo::LogicalProperties,
-    consume_output_columns: &[OutputColumn],
+    consume: &super::operator::CTEConsumeOp,
 ) -> HashMap<ColumnId, ColumnStatistic> {
-    let mut remapped = HashMap::with_capacity(consume_output_columns.len());
-    for (producer_col, consume_col) in props
-        .output_columns
+    let mut remapped = HashMap::with_capacity(consume.output_columns.len());
+    for (producer_id, output) in consume
+        .producer_column_ids
         .iter()
-        .zip(consume_output_columns.iter())
+        .zip(&consume.output_columns)
     {
-        if let Some(stat) = props.column_statistics.get(&producer_col.column_id) {
-            remapped.insert(consume_col.column_id, stat.clone());
+        if let Some(stat) = props.column_statistics.get(producer_id) {
+            remapped.insert(output.column_id, stat.clone());
         }
     }
     remapped
@@ -95,22 +90,20 @@ pub(crate) fn derive_statistics(
     // do not establish their internal work, growth, or host authorization.
     let result: Result<Statistics, SqlCompileError> = (|| {
         Ok(match &expr.op {
-            // -- Leaf operators (no children) --
-            Operator::LogicalScan(scan) => derive_scan(scan, &memo.scalars, stats_input, work)?,
-            // Optimization sees the declaration only; snapshot rows are not statistics.
+            Operator::LogicalScan(scan) | Operator::PhysicalScan(scan) => {
+                derive_scan(scan, &memo.scalars, stats_input, work)?
+            }
             Operator::LogicalSystemTable(table) | Operator::PhysicalSystemTable(table) => {
                 Statistics {
                     output_row_count: MISSING_BASE_ROW_COUNT_FALLBACK,
-                    row_count_confidence: Confidence::Fallback,
-                    column_statistics: table
-                        .columns
-                        .iter()
-                        .map(|column| (column.column_id, ColumnStatistic::unknown()))
-                        .collect(),
+                    grounded_rows: GroundedRows::MissingBase,
+                    ..Default::default()
                 }
+                .with_outputs(&table.columns)
             }
-            Operator::LogicalValues(vals) => Statistics {
+            Operator::LogicalValues(vals) | Operator::PhysicalValues(vals) => Statistics {
                 output_row_count: vals.rows.len() as f64,
+                grounded_rows: GroundedRows::known(vals.rows.len() as f64),
                 row_count_confidence: Confidence::Exact,
                 column_statistics: values_column_statistics_scalar(
                     &memo.scalars,
@@ -119,600 +112,183 @@ pub(crate) fn derive_statistics(
                     control,
                     work,
                 )?,
-            },
-            Operator::LogicalGenerateSeries(gs) => Statistics {
-                output_row_count: generate_series_row_count_f64(gs.start, gs.end, gs.step),
-                row_count_confidence: Confidence::Exact,
-                column_statistics: generate_series_column_statistics(
-                    gs.output_column_id,
-                    gs.start,
-                    gs.end,
-                    gs.step,
-                ),
-            },
-            Operator::LogicalTableFunction(tf) => {
-                derive_table_function_stats(tf.is_left_join, expr, memo)
+                ..Default::default()
             }
-            Operator::LogicalCTEConsume(cte) => {
-                // Look up the CTEProduce group's row count from the memo.
-                if let Some(&produce_group_id) = memo.cte_produce_groups.get(&cte.cte_id) {
-                    if let Some(ref props) = memo.groups[produce_group_id].logical_props {
-                        Statistics {
-                            output_row_count: props.row_count,
-                            row_count_confidence: Confidence::Estimated,
-                            column_statistics: remap_cte_consume_column_statistics(
-                                props,
-                                &cte.output_columns,
-                            ),
-                        }
-                    } else {
-                        // CTEProduce group not yet derived (should not happen in bottom-up order).
-                        Statistics {
-                            output_row_count: 10_000.0,
-                            row_count_confidence: Confidence::Fallback,
-                            column_statistics: HashMap::new(),
-                        }
-                    }
-                } else {
-                    // No mapping found; conservative fallback.
+            .with_outputs(&vals.columns),
+            Operator::LogicalGenerateSeries(gs) | Operator::PhysicalGenerateSeries(gs) => {
+                let rows = generate_series_row_count_f64(gs.start, gs.end, gs.step);
+                Statistics {
+                    output_row_count: rows,
+                    grounded_rows: GroundedRows::known(rows),
+                    row_count_confidence: Confidence::Exact,
+                    row_layout: vec![gs.output_column_id],
+                    column_statistics: generate_series_column_statistics(
+                        gs.output_column_id,
+                        gs.start,
+                        gs.end,
+                        gs.step,
+                    ),
+                    filter: None,
+                }
+            }
+            Operator::LogicalTableFunction(tf) | Operator::PhysicalTableFunction(tf) => {
+                let mut stats = derive_table_function_stats(tf.is_left_join, expr, memo);
+                stats.append_outputs(&tf.output_columns);
+                stats
+            }
+            Operator::LogicalCTEConsume(cte) | Operator::PhysicalCTEConsume(cte) => {
+                let props = memo
+                    .cte_produce_groups
+                    .get(&cte.cte_id)
+                    .and_then(|g| memo.groups[*g].logical_props.as_ref());
+                if let Some(props) = props {
                     Statistics {
-                        output_row_count: 10_000.0,
-                        row_count_confidence: Confidence::Fallback,
-                        column_statistics: HashMap::new(),
-                    }
-                }
-            }
-            Operator::LogicalCTEAnchor(_) => child_statistics(memo, &expr.children, 1),
-
-            // -- Unary operators (single child) --
-            Operator::LogicalFilter(filter) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let selectivity = estimate_selectivity_scalar(
-                    &memo.scalars,
-                    filter.predicate,
-                    &child_stats.column_statistics,
-                    work,
-                )?;
-                let (output_rows, row_count_confidence) = apply_filter(
-                    child_stats.output_row_count,
-                    child_stats.row_count_confidence,
-                    selectivity,
-                );
-                let mut column_statistics = child_stats.column_statistics;
-                for stat in column_statistics.values_mut() {
-                    cap_stat_ndv_at_rows(stat, output_rows);
-                }
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
-            }
-
-            Operator::LogicalProject(proj) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let projected: HashMap<ColumnId, ColumnStatistic> = proj
-                    .items
-                    .iter()
-                    .filter_map(|item| {
-                        extract_column_id_scalar(&memo.scalars, item.expr)
-                            .and_then(|column_id| child_stats.column_statistics.get(&column_id))
-                            .cloned()
-                            .map(|cs| (item.output_column_id, cs))
-                    })
-                    .collect();
-                Statistics {
-                    output_row_count: child_stats.output_row_count,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: projected,
-                }
-            }
-
-            Operator::LogicalAggregate(agg) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                if agg.group_by.is_empty() {
-                    return Ok(Statistics {
-                        output_row_count: 1.0,
+                        output_row_count: props.row_count,
+                        grounded_rows: props.grounded_rows,
                         row_count_confidence: Confidence::Estimated,
-                        column_statistics: HashMap::new(),
-                    });
-                }
-                let group_key_ndvs: Vec<f64> = agg
-                    .group_by
-                    .iter()
-                    .map(|gb_expr| {
-                        get_expr_ndv_scalar(&memo.scalars, *gb_expr, &child_stats.column_statistics)
-                    })
-                    .collect();
-                let output_rows = agg_group_rows(&group_key_ndvs, child_stats.output_row_count);
-                let column_statistics = aggregate_group_column_statistics_scalar(
-                    &memo.scalars,
-                    &agg.group_by,
-                    &agg.output_columns,
-                    &child_stats,
-                    output_rows,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence: Confidence::derive(
-                        &[child_stats.row_count_confidence],
-                        false,
-                    ),
-                    column_statistics,
-                }
-            }
-
-            Operator::LogicalSort(_) => {
-                // Sort preserves row count.
-                child_statistics(memo, &expr.children, 0)
-            }
-
-            Operator::LogicalTopN(topn) => {
-                // TopN limits output rows to at most limit+offset.
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let limit_rows = match (topn.limit, topn.offset) {
-                    (Some(l), Some(o)) => {
-                        ((l as f64) + (o as f64)).min(child_stats.output_row_count)
+                        column_statistics: remap_cte_consume_column_statistics(props, cte),
+                        ..Default::default()
                     }
-                    (Some(l), None) => (l as f64).min(child_stats.output_row_count),
-                    _ => child_stats.output_row_count,
-                };
-                Statistics {
-                    output_row_count: limit_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalLimit(limit) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let output_rows = if let Some(lim) = limit.limit {
-                    (lim as f64).min(child_stats.output_row_count)
                 } else {
-                    child_stats.output_row_count
-                };
-                Statistics {
-                    output_row_count: output_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalWindow(window) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                derive_window_statistics_scalar(
-                    child_stats,
-                    window.window_exprs.len(),
-                    &window.output_columns,
-                )
-            }
-
-            Operator::LogicalRepeat(repeat) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let repeat_times = repeat.repeat_column_ref_list.len() as f64;
-                Statistics {
-                    output_row_count: child_stats.output_row_count * repeat_times,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalChangeEventExpand(expand) => {
-                derive_change_event_expand_statistics(expand, expr, memo)
-            }
-
-            Operator::LogicalCTEProduce(_) => {
-                // Passthrough child stats.
-                child_statistics(memo, &expr.children, 0)
-            }
-
-            // -- Binary / multi-child operators --
-            Operator::LogicalJoin(join) => {
-                let left_stats = child_statistics(memo, &expr.children, 0);
-                let right_stats = child_statistics(memo, &expr.children, 1);
-                derive_join(join, &memo.scalars, &left_stats, &right_stats, work)?
-            }
-
-            Operator::LogicalUnion(union_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &union_op.output_columns,
-                SetOpKind::Union { all: union_op.all },
-            ),
-
-            Operator::LogicalIntersect(intersect_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &intersect_op.output_columns,
-                SetOpKind::Intersect,
-            ),
-
-            Operator::LogicalExcept(except_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &except_op.output_columns,
-                SetOpKind::Except,
-            ),
-
-            // -- Physical operators: derive the same way as their logical counterparts --
-            Operator::PhysicalScan(scan) => derive_scan(scan, &memo.scalars, stats_input, work)?,
-
-            Operator::PhysicalFilter(filter) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let selectivity = estimate_selectivity_scalar(
-                    &memo.scalars,
-                    filter.predicate,
-                    &child_stats.column_statistics,
-                    work,
-                )?;
-                let (output_rows, row_count_confidence) = apply_filter(
-                    child_stats.output_row_count,
-                    child_stats.row_count_confidence,
-                    selectivity,
-                );
-                let mut column_statistics = child_stats.column_statistics;
-                for stat in column_statistics.values_mut() {
-                    cap_stat_ndv_at_rows(stat, output_rows);
-                }
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
-            }
-
-            Operator::PhysicalProject(proj) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let projected: HashMap<ColumnId, ColumnStatistic> = proj
-                    .items
-                    .iter()
-                    .filter_map(|item| {
-                        extract_column_id_scalar(&memo.scalars, item.expr)
-                            .and_then(|column_id| child_stats.column_statistics.get(&column_id))
-                            .cloned()
-                            .map(|cs| (item.output_column_id, cs))
-                    })
-                    .collect();
-                Statistics {
-                    output_row_count: child_stats.output_row_count,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: projected,
-                }
-            }
-
-            Operator::PhysicalHashAggregate(agg) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                if agg.group_by.is_empty() {
-                    return Ok(Statistics {
-                        output_row_count: 1.0,
-                        row_count_confidence: Confidence::Estimated,
-                        column_statistics: HashMap::new(),
-                    });
-                }
-                let group_key_ndvs: Vec<f64> = agg
-                    .group_by
-                    .iter()
-                    .map(|gb_expr| {
-                        get_expr_ndv_scalar(&memo.scalars, *gb_expr, &child_stats.column_statistics)
-                    })
-                    .collect();
-                let output_rows = agg_group_rows(&group_key_ndvs, child_stats.output_row_count);
-                let column_statistics = aggregate_group_column_statistics_scalar(
-                    &memo.scalars,
-                    &agg.group_by,
-                    &agg.output_columns,
-                    &child_stats,
-                    output_rows,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence: Confidence::derive(
-                        &[child_stats.row_count_confidence],
-                        false,
-                    ),
-                    column_statistics,
-                }
-            }
-
-            Operator::PhysicalHashJoin(join) => {
-                let left_stats = child_statistics(memo, &expr.children, 0);
-                let right_stats = child_statistics(memo, &expr.children, 1);
-                #[expect(
-                    clippy::type_complexity,
-                    reason = "The tuple mirrors the independent statistics facts returned to the estimator."
-                )]
-                let eq_key_ndvs: Vec<(
-                    f64,
-                    f64,
-                    Confidence,
-                    Option<(ColumnId, ColumnId)>,
-                )> = join
-                    .condition
-                    .keys()
-                    .iter()
-                    .map(|eq| {
-                        let eq_key_pair = extract_column_id_scalar(&memo.scalars, eq.left)
-                            .zip(extract_column_id_scalar(&memo.scalars, eq.right));
-                        let (left_ndv, left_confidence) = best_join_key_ndv_scalar(
-                            &memo.scalars,
-                            eq.left,
-                            &left_stats.column_statistics,
-                            &right_stats.column_statistics,
-                        );
-                        let (right_ndv, right_confidence) = best_join_key_ndv_scalar(
-                            &memo.scalars,
-                            eq.right,
-                            &right_stats.column_statistics,
-                            &left_stats.column_statistics,
-                        );
-                        (
-                            left_ndv,
-                            right_ndv,
-                            left_confidence.combine(right_confidence),
-                            eq_key_pair,
-                        )
-                    })
-                    .collect();
-                let mut eq_key_ndvs_for_cardinality = Vec::new();
-                let mut eq_key_pairs = Vec::new();
-                for (left_ndv, right_ndv, confidence, pair) in eq_key_ndvs {
-                    eq_key_ndvs_for_cardinality.push((left_ndv, right_ndv, confidence));
-                    if let Some(pair) = pair {
-                        eq_key_pairs.push(pair);
+                    Statistics {
+                        output_row_count: 10_000.,
+                        grounded_rows: GroundedRows::MissingBase,
+                        ..Default::default()
                     }
                 }
-
-                let (output_rows, row_count_confidence) =
-                    estimate_join_cardinality(&JoinCardInput {
-                        left: (left_stats.output_row_count, left_stats.row_count_confidence),
-                        right: (
-                            right_stats.output_row_count,
-                            right_stats.row_count_confidence,
-                        ),
-                        kind: join.join_type,
-                        eq_key_ndvs: eq_key_ndvs_for_cardinality,
-                        non_equi_selectivity: None,
-                    });
-
-                let column_statistics = merge_join_column_statistics(
-                    &left_stats,
-                    &right_stats,
-                    output_rows,
-                    row_count_confidence,
-                    join.join_type,
-                    &eq_key_pairs,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
+                .with_outputs(&cte.output_columns)
             }
-
-            Operator::PhysicalNestLoopJoin(join) => {
-                let left_stats = child_statistics(memo, &expr.children, 0);
-                let right_stats = child_statistics(memo, &expr.children, 1);
-                let non_equi_selectivity = join
-                    .condition
-                    .map(|cond| -> Result<_, SqlCompileError> {
-                        Ok((
-                            estimate_selectivity_scalar(
-                                &memo.scalars,
-                                cond,
-                                &left_stats.column_statistics,
-                                work,
-                            )?,
-                            Confidence::Estimated,
-                        ))
-                    })
-                    .transpose()?;
-                let eq_key_pairs =
-                    collect_equi_join_column_pairs_scalar(&memo.scalars, join.condition);
-
-                let (output_rows, row_count_confidence) =
-                    estimate_join_cardinality(&JoinCardInput {
-                        left: (left_stats.output_row_count, left_stats.row_count_confidence),
-                        right: (
-                            right_stats.output_row_count,
-                            right_stats.row_count_confidence,
-                        ),
-                        kind: join.join_type,
-                        eq_key_ndvs: Vec::new(),
-                        non_equi_selectivity,
-                    });
-
-                let column_statistics = merge_join_column_statistics(
-                    &left_stats,
-                    &right_stats,
-                    output_rows,
-                    row_count_confidence,
-                    join.join_type,
-                    &eq_key_pairs,
-                );
-                Statistics {
-                    output_row_count: output_rows,
-                    row_count_confidence,
-                    column_statistics,
-                }
+            Operator::LogicalCTEAnchor(_) | Operator::PhysicalCTEAnchor(_) => {
+                child_statistics(memo, &expr.children, 1)
             }
-
+            Operator::LogicalCTEProduce(_)
+            | Operator::PhysicalCTEProduce(_)
+            | Operator::PhysicalDistribution(_)
+            | Operator::LogicalSort(_) => child_statistics(memo, &expr.children, 0),
+            Operator::LogicalFilter(filter) | Operator::PhysicalFilter(filter) => {
+                filter_statistics(
+                    &memo.scalars,
+                    child_statistics(memo, &expr.children, 0),
+                    &[filter.predicate],
+                    work,
+                )?
+            }
+            Operator::LogicalProject(proj) | Operator::PhysicalProject(proj) => project_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                &proj.items,
+            ),
+            Operator::LogicalAggregate(agg) => aggregate_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                &agg.group_by,
+                &agg.output_layout.full_output_columns(),
+            ),
+            Operator::PhysicalHashAggregate(agg) => aggregate_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                &agg.group_by,
+                &agg.output_layout.full_output_columns(),
+            ),
             Operator::PhysicalSort(sort) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
+                let mut child = child_statistics(memo, &expr.children, 0);
                 if let Some(k) = sort.partition_limit {
-                    let output_rows = sort_partition_limit_output_rows_scalar(
+                    child.output_row_count = sort_partition_limit_output_rows_scalar(
                         &memo.scalars,
-                        child_stats.output_row_count,
+                        child.output_row_count,
                         &sort.analytic_partition_exprs,
-                        &child_stats.column_statistics,
+                        &child.column_statistics,
                         k,
                     );
-                    Statistics {
-                        output_row_count: output_rows,
-                        row_count_confidence: Confidence::Estimated,
-                        column_statistics: child_stats.column_statistics,
-                    }
-                } else {
-                    child_stats
+                    child.row_count_confidence = Confidence::Estimated;
                 }
+                child
             }
-
-            Operator::PhysicalTopN(topn) => {
-                // TopN limits output rows to at most limit+offset.
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let limit_rows = match (topn.limit, topn.offset) {
-                    (Some(l), Some(o)) => {
-                        ((l as f64) + (o as f64)).min(child_stats.output_row_count)
-                    }
-                    (Some(l), None) => (l as f64).min(child_stats.output_row_count),
-                    _ => child_stats.output_row_count,
-                };
-                Statistics {
-                    output_row_count: limit_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::PhysicalLimit(limit) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let output_rows = if let Some(lim) = limit.limit {
-                    (lim as f64).min(child_stats.output_row_count)
-                } else {
-                    child_stats.output_row_count
-                };
-                Statistics {
-                    output_row_count: output_rows.max(0.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::PhysicalWindow(window) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
+            Operator::LogicalTopN(topn) | Operator::PhysicalTopN(topn) => topn_statistics(
+                &memo.scalars,
+                child_statistics(memo, &expr.children, 0),
+                topn,
+            ),
+            Operator::LogicalLimit(limit) | Operator::PhysicalLimit(limit) => limited_statistics(
+                child_statistics(memo, &expr.children, 0),
+                limit.limit.map(|n| n as f64),
+            ),
+            Operator::LogicalWindow(window) | Operator::PhysicalWindow(window) => {
                 derive_window_statistics_scalar(
-                    child_stats,
+                    child_statistics(memo, &expr.children, 0),
                     window.window_exprs.len(),
                     &window.output_columns,
                 )
             }
-
-            Operator::PhysicalDistribution(_) => {
-                // Distribution enforcer preserves row count.
-                child_statistics(memo, &expr.children, 0)
-            }
-
-            Operator::PhysicalCTEProduce(_) => child_statistics(memo, &expr.children, 0),
-
-            Operator::PhysicalCTEConsume(cte) => {
-                // Look up the CTEProduce group's row count from the memo.
-                if let Some(&produce_group_id) = memo.cte_produce_groups.get(&cte.cte_id) {
-                    if let Some(ref props) = memo.groups[produce_group_id].logical_props {
-                        Statistics {
-                            output_row_count: props.row_count,
-                            row_count_confidence: Confidence::Estimated,
-                            column_statistics: remap_cte_consume_column_statistics(
-                                props,
-                                &cte.output_columns,
-                            ),
-                        }
-                    } else {
-                        Statistics {
-                            output_row_count: 10_000.0,
-                            row_count_confidence: Confidence::Fallback,
-                            column_statistics: HashMap::new(),
-                        }
-                    }
-                } else {
-                    Statistics {
-                        output_row_count: 10_000.0,
-                        row_count_confidence: Confidence::Fallback,
-                        column_statistics: HashMap::new(),
-                    }
+            Operator::LogicalRepeat(repeat) | Operator::PhysicalRepeat(repeat) => {
+                let mut child = child_statistics(memo, &expr.children, 0);
+                let n = repeat.repeat_column_ref_list.len() as f64;
+                child.output_row_count *= n;
+                child.row_count_confidence = Confidence::Estimated;
+                child.grounded_rows = child.grounded_rows.map(|r| r * n);
+                for stat in child.column_statistics.values_mut() {
+                    stat.grounded.nulls = None;
+                    stat.nulls_estimated = false;
                 }
+                let cols =
+                    repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat);
+                child.append_outputs(&cols[child_output_columns(memo, &expr.children, 0).len()..]);
+                child
             }
-
-            Operator::PhysicalCTEAnchor(_) => child_statistics(memo, &expr.children, 1),
-
-            Operator::PhysicalRepeat(repeat) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                let repeat_times = repeat.repeat_column_ref_list.len() as f64;
-                Statistics {
-                    output_row_count: child_stats.output_row_count * repeat_times,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
-            }
-
-            Operator::LogicalPersistentGroupingHash(_)
-            | Operator::PhysicalPersistentGroupingHash(_) => {
-                child_statistics(memo, &expr.children, 0)
-            }
-            Operator::LogicalContentApply(_) | Operator::PhysicalContentApply(_) => {
-                let weighted = child_statistics(memo, &expr.children, 0);
-                Statistics {
-                    output_row_count: weighted.output_row_count,
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: HashMap::new(),
-                }
-            }
-            Operator::PhysicalChangeEventExpand(expand) => {
+            Operator::LogicalChangeEventExpand(expand)
+            | Operator::PhysicalChangeEventExpand(expand) => {
                 derive_change_event_expand_statistics(expand, expr, memo)
             }
-
-            Operator::PhysicalUnion(union_op) => derive_set_op_statistics(
+            Operator::LogicalPersistentGroupingHash(hash)
+            | Operator::PhysicalPersistentGroupingHash(hash) => {
+                child_statistics(memo, &expr.children, 0).with_outputs(&hash.output_columns)
+            }
+            Operator::LogicalContentApply(apply) | Operator::PhysicalContentApply(apply) => {
+                Statistics {
+                    output_row_count: child_statistics(memo, &expr.children, 0).output_row_count,
+                    row_count_confidence: Confidence::Estimated,
+                    ..Default::default()
+                }
+                .with_outputs(&apply.output_columns)
+            }
+            Operator::LogicalJoin(join) => {
+                derive_join(join.join_type, join.condition, expr, memo, work)?
+            }
+            Operator::PhysicalNestLoopJoin(join) => {
+                derive_join(join.join_type, join.condition, expr, memo, work)?
+            }
+            Operator::PhysicalHashJoin(join) => with_join_inputs(memo, expr, |left, right| {
+                if keeps_match_formula(join.join_type) {
+                    physical_hash_statistics(join, &memo.scalars, left.stats, right.stats, work)
+                } else {
+                    join::estimate_hash_join(&memo.scalars, join, left, right, work)
+                }
+            })?,
+            Operator::LogicalUnion(op) | Operator::PhysicalUnion(op) => derive_set_op_statistics(
                 memo,
                 &expr.children,
-                &union_op.output_columns,
-                SetOpKind::Union { all: union_op.all },
+                &op.output_columns,
+                SetOpKind::Union { all: op.all },
             ),
-
-            Operator::PhysicalIntersect(intersect_op) => derive_set_op_statistics(
+            Operator::LogicalIntersect(op) | Operator::PhysicalIntersect(op) => {
+                derive_set_op_statistics(
+                    memo,
+                    &expr.children,
+                    &op.output_columns,
+                    SetOpKind::Intersect,
+                )
+            }
+            Operator::LogicalExcept(op) | Operator::PhysicalExcept(op) => derive_set_op_statistics(
                 memo,
                 &expr.children,
-                &intersect_op.output_columns,
-                SetOpKind::Intersect,
-            ),
-
-            Operator::PhysicalExcept(except_op) => derive_set_op_statistics(
-                memo,
-                &expr.children,
-                &except_op.output_columns,
+                &op.output_columns,
                 SetOpKind::Except,
             ),
-
-            Operator::PhysicalValues(vals) => Statistics {
-                output_row_count: vals.rows.len() as f64,
-                row_count_confidence: Confidence::Exact,
-                column_statistics: values_column_statistics_scalar(
-                    &memo.scalars,
-                    &vals.rows,
-                    &vals.columns,
-                    control,
-                    work,
-                )?,
-            },
-
-            Operator::PhysicalGenerateSeries(gs) => Statistics {
-                output_row_count: generate_series_row_count_f64(gs.start, gs.end, gs.step),
-                row_count_confidence: Confidence::Exact,
-                column_statistics: generate_series_column_statistics(
-                    gs.output_column_id,
-                    gs.start,
-                    gs.end,
-                    gs.step,
-                ),
-            },
-            Operator::PhysicalTableFunction(tf) => {
-                derive_table_function_stats(tf.is_left_join, expr, memo)
-            }
-
             Operator::LogicalAssertOneRow(_) | Operator::PhysicalAssertOneRow(_) => {
-                let child_stats = child_statistics(memo, &expr.children, 0);
-                Statistics {
-                    output_row_count: child_stats.output_row_count.min(1.0),
-                    row_count_confidence: Confidence::Estimated,
-                    column_statistics: child_stats.column_statistics,
-                }
+                let mut child =
+                    limited_statistics(child_statistics(memo, &expr.children, 0), Some(1.0));
+                child.grounded_rows = GroundedRows::Known(1.0);
+                child
             }
 
             // Apply and IMV markers are eliminated by the rewrite stage before
@@ -741,7 +317,194 @@ pub(crate) fn derive_statistics(
     // failure as well as success before publishing any candidate statistics.
     work.flush()?;
     control.checkpoint(CompilePhase::Validate, 0)?;
-    result
+    let mut stats = result?;
+    if !matches!(
+        expr.op,
+        Operator::LogicalFilter(_)
+            | Operator::PhysicalFilter(_)
+            | Operator::LogicalScan(_)
+            | Operator::PhysicalScan(_)
+    ) {
+        stats.filter = None;
+    }
+    let rows = stats.output_row_count.max(1.);
+    let same_rows = keeps_row_origin(&expr.op);
+    for stat in stats.column_statistics.values_mut() {
+        if !same_rows {
+            stat.base_rows = None;
+        }
+        // A new operator that does not pass the size on gets its own output.
+        stat.base_rows.get_or_insert(rows);
+    }
+    stats.cap_grounded_ndvs();
+    Ok(stats)
+}
+
+/// Whether the output columns still describe the relations they came from.
+/// Filters and joins remove rows, but a key's domain is unaffected by that.
+fn keeps_row_origin(op: &Operator) -> bool {
+    match op {
+        Operator::PhysicalSort(sort) => sort.partition_limit.is_none(),
+        Operator::LogicalScan(_)
+        | Operator::PhysicalScan(_)
+        | Operator::LogicalFilter(_)
+        | Operator::PhysicalFilter(_)
+        | Operator::LogicalProject(_)
+        | Operator::PhysicalProject(_)
+        | Operator::LogicalJoin(_)
+        | Operator::PhysicalHashJoin(_)
+        | Operator::PhysicalNestLoopJoin(_)
+        | Operator::LogicalCTEAnchor(_)
+        | Operator::PhysicalCTEAnchor(_)
+        | Operator::LogicalCTEProduce(_)
+        | Operator::PhysicalCTEProduce(_)
+        | Operator::LogicalCTEConsume(_)
+        | Operator::PhysicalCTEConsume(_)
+        | Operator::LogicalSort(_)
+        | Operator::LogicalWindow(_)
+        | Operator::PhysicalWindow(_)
+        | Operator::PhysicalDistribution(_) => true,
+        _ => false,
+    }
+}
+
+impl Statistics {
+    fn append_outputs(&mut self, columns: &[OutputColumn]) {
+        for col in columns {
+            self.row_layout.push(col.column_id);
+            self.column_statistics
+                .entry(col.column_id)
+                .or_insert_with(|| ColumnStatistic::for_type(col.value_type.data_type()));
+        }
+    }
+    fn with_outputs(mut self, columns: &[OutputColumn]) -> Self {
+        self.row_layout.clear();
+        self.append_outputs(columns);
+        self
+    }
+    fn cap_grounded_ndvs(&mut self) {
+        if let Some(n) = self.grounded_rows.value() {
+            for stat in self.column_statistics.values_mut() {
+                stat.grounded.ndv = stat.grounded.ndv.map(|ndv| ndv.min(n.max(1.)));
+            }
+        }
+    }
+}
+
+fn limited_statistics(mut child: Statistics, bound: Option<f64>) -> Statistics {
+    child.filter = None;
+    if let Some(n) = bound {
+        child.apply_row_bound(n.max(0.));
+    }
+    child.row_count_confidence = Confidence::Estimated;
+    child
+}
+
+pub(crate) fn topn_statistics(
+    arena: &ScalarArena,
+    child: Statistics,
+    topn: &super::operator::TopNOp,
+) -> Statistics {
+    let mut child = limited_statistics(
+        child,
+        topn.limit
+            .map(|n| n as f64 + topn.offset.unwrap_or(0) as f64),
+    );
+    for sort in &topn.items {
+        if let Some(id) = grounded_column_id(arena, sort.expr)
+            && let Some(stat) = child.column_statistics.get_mut(&id)
+        {
+            stat.clear_nullable_distribution();
+        }
+    }
+    child.cap_grounded_ndvs();
+    child
+}
+
+fn grounded_column_id(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
+    let col = super::rewrite::rules::utils::nullable_source_column(arena, expr)?;
+    extract_column_id_scalar(arena, col)
+}
+
+fn projected_column(arena: &ScalarArena, expr: ScalarId, child: &Statistics) -> ColumnStatistic {
+    let ty = arena.data_type(expr);
+    let mut stat = extract_column_id_scalar(arena, expr)
+        .and_then(|id| child.column_statistics.get(&id))
+        .cloned()
+        .unwrap_or_else(|| ColumnStatistic::width_only(ty));
+    if grounded_column_id(arena, expr).is_none() {
+        filter::projected(arena, expr, &mut stat);
+        stat.base_rows = join::expression_base_rows(arena, expr, child);
+        stat.width = ColumnWidth::for_type(ty);
+        stat.reported_width_source = None;
+    } else if let Some(n) = fixed_payload_width(ty) {
+        stat.width = ColumnWidth::Fixed(n);
+    }
+    stat
+}
+
+pub(crate) fn project_statistics(
+    arena: &ScalarArena,
+    child: Statistics,
+    items: &[super::operator::ScalarProjectItem],
+) -> Statistics {
+    let mut stats = Statistics {
+        output_row_count: child.output_row_count,
+        grounded_rows: child.grounded_rows,
+        row_count_confidence: Confidence::Estimated,
+        ..Default::default()
+    };
+    for item in items {
+        let id = item.output_column_id;
+        if !matches!(arena.node(item.expr),ScalarNode::ColumnRef(col) if *col==id && !child.row_layout.contains(col))
+        {
+            stats.row_layout.push(id);
+        }
+        stats
+            .column_statistics
+            .insert(id, projected_column(arena, item.expr, &child));
+    }
+    stats
+}
+
+fn aggregate_statistics(
+    arena: &ScalarArena,
+    child: Statistics,
+    keys: &[ScalarId],
+    columns: &[OutputColumn],
+) -> Statistics {
+    if keys.is_empty() {
+        return Statistics {
+            output_row_count: 1.,
+            grounded_rows: GroundedRows::Known(1.),
+            row_count_confidence: Confidence::Estimated,
+            ..Default::default()
+        }
+        .with_outputs(columns);
+    }
+    let ndvs: Vec<_> = keys
+        .iter()
+        .map(|key| get_expr_ndv_scalar(arena, *key, &child.column_statistics))
+        .collect();
+    let output_row_count = agg_group_rows(&ndvs, child.output_row_count);
+    let product = keys.iter().try_fold(1., |n, key| {
+        let facts = child
+            .column_statistics
+            .get(&grounded_column_id(arena, *key)?)?
+            .grounded;
+        Some(n * (facts.ndv? + if facts.nulls == Some(0.) { 0. } else { 1. }))
+    });
+    let grounded_rows = product.map_or(child.grounded_rows, |n| child.grounded_rows.limited(n));
+    let column_statistics =
+        aggregate_group_column_statistics_scalar(arena, keys, columns, &child, output_row_count);
+    Statistics {
+        output_row_count,
+        grounded_rows,
+        column_statistics,
+        row_count_confidence: Confidence::derive(&[child.row_count_confidence], false),
+        ..Default::default()
+    }
+    .with_outputs(columns)
 }
 
 pub(crate) fn derive_opt_expr_statistics(
@@ -763,15 +526,12 @@ pub(crate) fn derive_opt_expr_statistics(
         .groups
         .get(root_group)
         .and_then(|group| group.logical_props.as_ref())
-        .map(|props| Statistics {
-            output_row_count: props.row_count,
-            row_count_confidence: props.row_count_confidence,
-            column_statistics: props.column_statistics.clone(),
-        })
+        .map(|props| props.statistics())
         .unwrap_or_else(|| Statistics {
             output_row_count: 1.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         });
     control.checkpoint(CompilePhase::Validate, 0)?;
     Ok(result)
@@ -783,9 +543,117 @@ const UNKNOWN_JOIN_RESIDUAL_EQ_FILTER: f64 = 0.5;
 
 #[derive(Default)]
 struct ScalarJoinConditionEstimate {
+    grounded_keys: Vec<(f64, f64, Confidence)>,
+    grounded_residual: Option<f64>,
     eq_key_ndvs: Vec<(f64, f64, Confidence)>,
     eq_key_pairs: Vec<(ColumnId, ColumnId)>,
     residual_selectivity: Option<(f64, Confidence)>,
+}
+
+impl ScalarJoinConditionEstimate {
+    fn observe_key(
+        &mut self,
+        arena: &ScalarArena,
+        left: (ScalarId, &ColumnStatistic),
+        right: (ScalarId, &ColumnStatistic),
+        null_safe: bool,
+    ) {
+        let usable = |(id, stat): (ScalarId, &ColumnStatistic)| {
+            grounded_column_id(arena, id)?;
+            Some((
+                stat.grounded.ndv?,
+                !arena.value_type(id).nullable() || stat.grounded.nulls == Some(0.),
+            ))
+        };
+        if let Some((l, ln)) = usable(left)
+            && let Some((r, rn)) = usable(right)
+            && (!null_safe || ln || rn)
+        {
+            self.grounded_keys.push((l, r, Confidence::Exact));
+        }
+    }
+
+    /// Grounded rows of a semi or anti join.
+    fn grounded_rows(&self, kind: JoinKind, left: &Statistics, right: &Statistics) -> GroundedRows {
+        let (a, b) = (left.grounded_rows, right.grounded_rows);
+        let usable = !self.grounded_keys.is_empty();
+        match kind {
+            JoinKind::RightAnti => return b,
+            JoinKind::RightSemi if !usable || a.value().is_none() => return b,
+            JoinKind::LeftSemi if !usable || b.value().is_none() => return a,
+            JoinKind::LeftSemi | JoinKind::RightSemi => {}
+            _ => return a,
+        }
+        a.combine(b, |l, r| {
+            let (rows, confidence) = estimate_match_cardinality(&MatchCardInput {
+                left: (l, Confidence::Exact),
+                right: (r, Confidence::Exact),
+                kind,
+                eq_key_ndvs: self.grounded_keys.clone(),
+                non_equi_selectivity: self.grounded_residual.map(|v| (v, Confidence::Exact)),
+            });
+            if confidence == Confidence::Fallback {
+                f64::INFINITY
+            } else {
+                rows
+            }
+        })
+    }
+}
+
+fn physical_hash_statistics(
+    join: &super::operator::PhysicalHashJoinOp,
+    arena: &ScalarArena,
+    left: &Statistics,
+    right: &Statistics,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Statistics, SqlCompileError> {
+    let mut estimate = ScalarJoinConditionEstimate::default();
+    for eq in join.condition.keys() {
+        let (l, lc) = best_join_key_ndv_scalar(
+            arena,
+            eq.left,
+            &left.column_statistics,
+            &right.column_statistics,
+        );
+        let (r, rc) = best_join_key_ndv_scalar(
+            arena,
+            eq.right,
+            &right.column_statistics,
+            &left.column_statistics,
+        );
+        estimate.eq_key_ndvs.push((l, r, lc.combine(rc)));
+        if let Some((a, b)) =
+            extract_column_id_scalar(arena, eq.left).zip(extract_column_id_scalar(arena, eq.right))
+        {
+            estimate.eq_key_pairs.push((a, b));
+            if let Some(l) = left.column_statistics.get(&a)
+                && let Some(r) = right.column_statistics.get(&b)
+            {
+                estimate.observe_key(arena, (eq.left, l), (eq.right, r), eq.null_safe);
+            }
+        }
+    }
+    if let Some(expr) = *join.condition.residual() {
+        let columns = combined_column_statistics(&left.column_statistics, &right.column_statistics);
+        let residual = estimate_join_residual_selectivity_scalar(
+            arena,
+            expr,
+            &columns,
+            &left.column_statistics,
+            work,
+        )?;
+        estimate.grounded_residual = residual.grounded;
+        estimate.residual_selectivity = Some((residual.cost, Confidence::Estimated));
+    }
+    let grounded = estimate.grounded_rows(join.join_type, left, right);
+    Ok(match_statistics(
+        join.join_type,
+        left,
+        right,
+        estimate,
+        grounded,
+    ))
 }
 
 fn best_join_key_ndv_scalar(
@@ -807,6 +675,7 @@ fn best_join_key_ndv_scalar(
     }
 }
 
+#[recursive::recursive]
 fn extract_column_id_scalar(arena: &ScalarArena, expr: ScalarId) -> Option<ColumnId> {
     match arena.node(expr) {
         ScalarNode::ColumnRef(column_id) if *column_id != ColumnId::UNSET => Some(*column_id),
@@ -843,7 +712,10 @@ fn derive_change_event_expand_statistics(
         output_row_count: output_rows,
         row_count_confidence: Confidence::Estimated,
         column_statistics,
+        grounded_rows: child_stats.grounded_rows.map(|n| n * event_count),
+        ..Default::default()
     }
+    .with_outputs(&expand.output_columns)
 }
 
 fn get_expr_ndv_scalar(
@@ -879,89 +751,133 @@ fn real_expr_ndv_scalar(
     None
 }
 
+#[derive(Debug)]
+struct FilterInput {
+    cost_rows: f64,
+    confidence: Confidence,
+    grounded_rows: GroundedRows,
+    columns: HashMap<ColumnId, ColumnStatistic>,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) struct FilterEvidence {
+    input: std::sync::Arc<FilterInput>,
+    conjuncts: Vec<ScalarId>,
+}
+
+/// Replay one contiguous segment against its original input. In particular,
+/// an implicit IS NOT NULL must not apply a second discount at a scan.
+pub(crate) fn filter_statistics(
+    arena: &ScalarArena,
+    mut stats: Statistics,
+    predicates: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Statistics, SqlCompileError> {
+    use std::sync::Arc;
+    if predicates.is_empty() {
+        cap_column_ndvs(&mut stats.column_statistics, stats.output_row_count);
+        return Ok(stats);
+    }
+    let mut evidence = stats
+        .filter
+        .take()
+        .map(Arc::unwrap_or_clone)
+        .unwrap_or_else(|| FilterEvidence {
+            input: Arc::new(FilterInput {
+                cost_rows: stats.output_row_count,
+                confidence: stats.row_count_confidence,
+                grounded_rows: stats.grounded_rows,
+                columns: std::mem::take(&mut stats.column_statistics),
+            }),
+            conjuncts: Vec::new(),
+        });
+    for &predicate in predicates {
+        flatten_and_scalar(arena, predicate, &mut evidence.conjuncts, work)?;
+    }
+    let mut seen = std::collections::HashSet::new();
+    evidence.conjuncts.retain(|id| seen.insert(*id));
+    let input = &evidence.input;
+    let (cost, grounded) =
+        filter::evaluate(arena, &input.columns, None, &evidence.conjuncts, work)?;
+    stats.output_row_count = input.cost_rows;
+    stats.row_count_confidence = input.confidence;
+    stats.grounded_rows = input.grounded_rows;
+    stats.column_statistics = input.columns.clone();
+    filter::publish(&mut stats, cost, grounded);
+    work.flush()?;
+    stats.filter = Some(Arc::new(evidence));
+    Ok(stats)
+}
+
+/// Project a filter for a statistics display. Costing floors small row
+/// estimates and substitutes a ratio for missing facts. Neither convention
+/// describes the output of a query. Keep only complete grounded estimates.
+pub(crate) fn estimate_output_filter(
+    arena: &ScalarArena,
+    mut input: Statistics,
+    predicates: &[ScalarId],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<Statistics>, SqlCompileError> {
+    if input.grounded_rows.value() == Some(0.) {
+        return Ok(Some(input));
+    }
+    let mut conjuncts = Vec::new();
+    for &predicate in predicates {
+        flatten_and_scalar(arena, predicate, &mut conjuncts, work)?;
+    }
+    let mut ids = Vec::new();
+    for id in conjuncts {
+        if super::scalar_expr::is_true_literal(arena, id, work.control())? {
+            continue;
+        }
+        if matches!(arena.node(id), ScalarNode::Literal(l) if matches!(l.0, LiteralValue::Bool(false) | LiteralValue::Null))
+            || matches!(arena.node(id), ScalarNode::Constant(_))
+        {
+            input.grounded_rows = GroundedRows::Known(0.);
+            return Ok(Some(input));
+        }
+        ids.push(id);
+    }
+    if ids.is_empty() {
+        return Ok(Some(input));
+    }
+    let (_, estimate) = filter::evaluate(arena, &input.column_statistics, None, &ids, work)?;
+    if !estimate.complete {
+        return Ok(None);
+    }
+    input.grounded_rows = input.grounded_rows.map(|rows| rows * estimate.ratio);
+    for (id, stat) in &mut input.column_statistics {
+        work.step()?;
+        if let Some(facts) = estimate.columns.get(id) {
+            stat.grounded = *facts;
+        } else if estimate.ratio < 1. {
+            // A filter on another column does not establish which extrema survive.
+            stat.grounded.bounds = None;
+        }
+    }
+    Ok(Some(input))
+}
+
+struct Selectivity {
+    cost: f64,
+    grounded: Option<f64>,
+    default_eq: bool,
+}
+
 fn estimate_selectivity_scalar(
     arena: &ScalarArena,
     expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
+    columns: &HashMap<ColumnId, ColumnStatistic>,
+    left_columns: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    let node = arena.node(expr);
-    work.step()?;
-    if let Some(operand) = crate::common::negation::scalar_boolean_operand(arena, expr) {
-        return Ok(1.0 - estimate_selectivity_scalar(arena, operand, column_stats, work)?);
-    }
-    if let Some((probe, candidates)) = crate::common::binary_operator::scalar_in_list(arena, expr) {
-        let ndv = extract_column_id_scalar(arena, probe)
-            .and_then(|column_id| column_stats.get(&column_id))
-            .and_then(ColumnStatistic::trusted_ndv_value);
-        return Ok(ndv.map_or(IN_PREDICATE_DEFAULT_FILTER, |ndv| {
-            (candidates.len() as f64 / ndv).min(1.0)
-        }));
-    }
-    if let Some((op, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    {
-        return match op {
-            BinOp::Eq | BinOp::EqForNull => {
-                estimate_eq_selectivity_scalar(arena, left, right, column_stats, work)
-            }
-            BinOp::Ne => {
-                Ok(1.0 - estimate_eq_selectivity_scalar(arena, left, right, column_stats, work)?)
-            }
-            BinOp::Lt | BinOp::Le | BinOp::Gt | BinOp::Ge => {
-                estimate_range_selectivity_scalar(arena, left, right, op, column_stats, work)
-            }
-            _ => Ok(PREDICATE_UNKNOWN_FILTER),
-        };
-    }
-    Ok(match node {
-        ScalarNode::BooleanConnective {
-            left, op, right, ..
-        } => match *op {
-            crate::common::BooleanOp::And => {
-                let mut conjuncts = Vec::new();
-                flatten_and_scalar(arena, expr, &mut conjuncts, work)?;
-                let mut sels = Vec::new();
-                for conjunct in conjuncts {
-                    sels.push(estimate_selectivity_scalar(
-                        arena,
-                        conjunct,
-                        column_stats,
-                        work,
-                    )?);
-                    work.step()?;
-                }
-                observed_damped_conjunction(&sels, work)?
-            }
-            crate::common::BooleanOp::ExpandedConjunction
-            | crate::common::BooleanOp::ExpandedNegatedConjunction => {
-                estimate_selectivity_scalar(arena, *left, column_stats, work)?
-                    * estimate_selectivity_scalar(arena, *right, column_stats, work)?
-            }
-            crate::common::BooleanOp::Or => {
-                let l = estimate_selectivity_scalar(arena, *left, column_stats, work)?;
-                let r = estimate_selectivity_scalar(arena, *right, column_stats, work)?;
-                l + r - l * r
-            }
-        },
-        ScalarNode::IsNull { child, negated } => {
-            let col_id = extract_column_id_scalar(arena, *child);
-            let null_frac = col_id
-                .and_then(|column_id| column_stats.get(&column_id))
-                .map(|cs| {
-                    if cs.nulls_fraction > 0.0 {
-                        cs.nulls_fraction
-                    } else {
-                        IS_NULL_FILTER
-                    }
-                })
-                .unwrap_or(IS_NULL_FILTER);
-            if *negated { 1.0 - null_frac } else { null_frac }
-        }
-        ScalarNode::Nested(inner) => {
-            estimate_selectivity_scalar(arena, *inner, column_stats, work)?
-        }
-        _ => PREDICATE_UNKNOWN_FILTER,
+) -> Result<Selectivity, SqlCompileError> {
+    let mut ids = Vec::new();
+    flatten_and_scalar(arena, expr, &mut ids, work)?;
+    let (cost, evidence) = filter::evaluate(arena, columns, Some(left_columns), &ids, work)?;
+    Ok(Selectivity {
+        cost: cost.ratio,
+        grounded: (evidence.complete || evidence.ratio < 1.).then_some(evidence.ratio),
+        default_eq: cost.default_eq,
     })
 }
 
@@ -987,7 +903,7 @@ fn flatten_and_scalar(
     while let Some(expr) = pending.pop() {
         match arena.node(expr) {
             ScalarNode::BooleanConnective {
-                op: crate::common::BooleanOp::And,
+                op: crate::common::BooleanOp::And | crate::common::BooleanOp::ExpandedConjunction,
                 left,
                 right,
                 ..
@@ -1001,73 +917,6 @@ fn flatten_and_scalar(
         work.step()?;
     }
     Ok(())
-}
-
-fn estimate_eq_selectivity_scalar(
-    arena: &ScalarArena,
-    left: ScalarId,
-    right: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    if let Some((column_id, column_expr, literal_expr)) =
-        extract_column_literal_pair_scalar(arena, left, right, work)?
-        && let Some(cs) = column_stats.get(&column_id)
-    {
-        if let Some(ndv) = cs.trusted_ndv_value() {
-            return Ok(1.0 / ndv);
-        }
-        if let Some(selectivity) =
-            discrete_domain_equality_selectivity_scalar(arena, column_expr, literal_expr, cs, work)?
-        {
-            return Ok(selectivity);
-        }
-    }
-    Ok(PREDICATE_UNKNOWN_FILTER)
-}
-
-fn extract_column_literal_pair_scalar(
-    arena: &ScalarArena,
-    left: ScalarId,
-    right: ScalarId,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<(ColumnId, ScalarId, ScalarId)>, SqlCompileError> {
-    if let Some(column_id) = extract_column_id_scalar(arena, left)
-        && scalar_literal_f64(arena, right, work)?.is_some()
-    {
-        return Ok(Some((column_id, left, right)));
-    }
-    if let Some(column_id) = extract_column_id_scalar(arena, right)
-        && scalar_literal_f64(arena, left, work)?.is_some()
-    {
-        return Ok(Some((column_id, right, left)));
-    }
-    Ok(None)
-}
-
-fn discrete_domain_equality_selectivity_scalar(
-    arena: &ScalarArena,
-    column_expr: ScalarId,
-    literal_expr: ScalarId,
-    stat: &ColumnStatistic,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Option<f64>, SqlCompileError> {
-    if !is_discrete_numeric_domain(arena.data_type(column_expr)) {
-        return Ok(None);
-    }
-    let min = stat.min_value;
-    let max = stat.max_value;
-    if !min.is_finite() || !max.is_finite() || max < min {
-        return Ok(None);
-    }
-    let Some(value) = scalar_literal_f64(arena, literal_expr, work)? else {
-        return Ok(None);
-    };
-    if value < min || value > max {
-        return Ok(Some(0.0));
-    }
-    let domain_width = (max.floor() - min.ceil() + 1.0).max(1.0);
-    Ok(Some((1.0 / domain_width).clamp(0.0, 1.0)))
 }
 
 fn is_discrete_numeric_domain(data_type: &arrow::datatypes::DataType) -> bool {
@@ -1086,35 +935,7 @@ fn is_discrete_numeric_domain(data_type: &arrow::datatypes::DataType) -> bool {
     )
 }
 
-fn estimate_range_selectivity_scalar(
-    arena: &ScalarArena,
-    left: ScalarId,
-    right: ScalarId,
-    op: BinOp,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    let (col_id, literal, op) = range_column_and_bound(arena, left, right, op);
-    let literal_val = scalar_literal_f64(arena, literal, work)?;
-    if let (Some(column_id), Some(val)) = (col_id, literal_val)
-        && let Some(cs) = column_stats.get(&column_id)
-    {
-        let min = cs.min_value;
-        let max = cs.max_value;
-        if min.is_finite() && max.is_finite() && max > min {
-            let range = max - min;
-            return Ok(match op {
-                BinOp::Lt => ((val - min) / range).clamp(0.01, 0.99),
-                BinOp::Le => ((val - min + 1.0) / range).clamp(0.01, 0.99),
-                BinOp::Gt => ((max - val) / range).clamp(0.01, 0.99),
-                BinOp::Ge => ((max - val + 1.0) / range).clamp(0.01, 0.99),
-                _ => 0.5,
-            });
-        }
-    }
-    Ok(0.5)
-}
-
+#[cfg(test)]
 fn scalar_literal_f64(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -1143,10 +964,8 @@ fn aggregate_group_column_statistics_scalar(
         .iter()
         .zip(output_columns.iter())
         .map(|(expr, output)| {
-            let mut stat = extract_column_id_scalar(arena, *expr)
-                .and_then(|column_id| child_stats.column_statistics.get(&column_id))
-                .cloned()
-                .unwrap_or_else(ColumnStatistic::unknown);
+            let mut stat = projected_column(arena, *expr, child_stats);
+            stat.clear_nullable_distribution();
             cap_stat_ndv_at_rows(&mut stat, output_rows);
             (output.column_id, stat)
         })
@@ -1174,9 +993,9 @@ pub(crate) fn derive_group_statistics(
         // while every member appended to an already-derived group has a
         // source_confidence no greater than the current representative's. That
         // holds for every producer today:
-        //   - reorder / join commutativity / associativity append logically-
-        //     equivalent join members with an EQUAL key (same source
-        //     confidence).
+        //   - join commutativity appends logically-equivalent join members with
+        //     an EQUAL key (same source confidence). Join reordering publishes
+        //     the final statistics of its groups itself.
         //   - MvRewrite appends an MV-backed member whose TOP operator is the
         //     same SPJG shape (Project/Aggregate) as the incumbent; that top op
         //     derives `Estimated` (the buried MV-scan `Exact` is capped away by
@@ -1207,11 +1026,10 @@ pub(crate) fn derive_group_statistics(
 
 /// Derive and store [`super::memo::LogicalProperties`] for a single group. The
 /// group's child groups must already have their `logical_props` set (the
-/// bottom-up allocation invariant the bulk pass relies on). Used both by
-/// [`derive_group_statistics`] and by [`copy_in_join_tree`] to stamp each
-/// newly-created join group immediately, before `implement()` runs — otherwise
-/// a bushy join's children have no column ids and `JoinToHashJoin` degrades the
-/// join to a NestLoop.
+/// bottom-up allocation invariant the bulk pass relies on). Used by
+/// [`derive_group_statistics`] and by passes that add groups before
+/// `implement()` runs. Without properties the children of a new join have no
+/// column ids, and `JoinToHashJoin` degrades it to a NestLoop.
 ///
 /// Calling this function is also the **eager re-derive** mechanism: a producer
 /// that appends a strictly-higher-key member to an already-derived group MUST
@@ -1249,7 +1067,7 @@ fn derive_group_candidate(
     // member. The structural properties that DO vary by member shape
     // (equivalence classes, unique columns) are derived from the chosen member
     // inside `derive_for_expr` below.
-    let output_columns = derive_output_columns(memo, group_idx);
+    let output_columns = derive_output_columns(memo, group_idx)?;
 
     // Collapse the group to a single representative member by lexicographic
     // confidence argmax, then derive BOTH statistics and structural properties
@@ -1261,14 +1079,7 @@ fn derive_group_candidate(
     let candidate = if let Some((chosen, stats)) =
         pick_group_representative_observed(memo, group_idx, stats_input, control, work)?
     {
-        super::logical_props::derive_for_expr(
-            &chosen,
-            memo,
-            output_columns,
-            stats.output_row_count,
-            stats.row_count_confidence,
-            stats.column_statistics,
-        )
+        super::logical_props::derive_for_expr(&chosen, memo, output_columns, stats)
     } else {
         // Empty group: keep today's behavior — default statistics plus
         // `derive_for_group`, which handles the no-member case correctly.
@@ -1276,9 +1087,10 @@ fn derive_group_candidate(
             memo,
             group_idx,
             output_columns,
-            1.0,
-            Confidence::Fallback,
-            HashMap::new(),
+            Statistics {
+                output_row_count: 1.0,
+                ..Default::default()
+            },
         )
     };
     // Structural-property derivation is still an opaque existing helper.
@@ -1401,68 +1213,6 @@ fn inner_join_conjunct_count(
     Ok(Some(count))
 }
 
-/// Materialize a [`JoinTree`] candidate order bottom-up into the memo, returning
-/// the group id of its root. Leaves reuse their existing group; each internal
-/// join is deduplicated against `memo.join_group_index` and, when newly
-/// created, has its statistics stamped immediately via
-/// [`derive_group_statistics_for`].
-pub(crate) fn copy_in_join_tree(
-    memo: &mut Memo,
-    tree: &JoinTree,
-    stats_input: &OptimizerStatsInput,
-    control: &dyn PureCompileControl,
-) -> Result<GroupId, SqlCompileError> {
-    let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-    let group = copy_in_join_tree_observed(memo, tree, stats_input, control, &mut work)?;
-    work.finish()?;
-    Ok(group)
-}
-
-fn copy_in_join_tree_observed(
-    memo: &mut Memo,
-    tree: &JoinTree,
-    stats_input: &OptimizerStatsInput,
-    control: &dyn PureCompileControl,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<GroupId, SqlCompileError> {
-    work.step()?;
-    match tree {
-        JoinTree::Leaf(group_id) => Ok(*group_id),
-        JoinTree::Join { left, right, op } => {
-            // Recurse children first so child group ids are always allocated
-            // before the parent (the bottom-up invariant M2 relies on).
-            let left_id = copy_in_join_tree_observed(memo, left, stats_input, control, work)?;
-            let right_id = copy_in_join_tree_observed(memo, right, stats_input, control, work)?;
-            let operator = Operator::LogicalJoin(op.clone());
-            // Dedup: reuse an existing group for the same operator + child
-            // groups, so candidates sharing intermediate sub-joins do not mint
-            // duplicate groups.
-            control.checkpoint(CompilePhase::Validate, 0)?;
-            let key = (format!("{operator:?}"), vec![left_id, right_id]);
-            control.checkpoint(CompilePhase::Validate, 0)?;
-            if let Some(&existing) = memo.join_group_index.get(&key) {
-                return Ok(existing);
-            }
-            let id = super::next_expr_id_observed(memo, work)?;
-            let group_id = memo.new_group(MExpr {
-                id,
-                op: operator,
-                children: vec![left_id, right_id],
-            });
-            debug_assert!(
-                left_id < group_id && right_id < group_id,
-                "copy_in_join_tree must allocate bottom-up (child < parent)"
-            );
-            // Stamp statistics immediately: implement() runs before the bulk
-            // re-derive (mod.rs), and JoinToHashJoin reads child column ids from
-            // logical_props — without this a bushy join degrades to NestLoop (M1).
-            derive_group_statistics_for(memo, group_id, stats_input, control)?;
-            memo.join_group_index.insert(key, group_id);
-            Ok(group_id)
-        }
-    }
-}
-
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
@@ -1478,23 +1228,21 @@ fn child_statistics(memo: &Memo, children: &[super::memo::GroupId], index: usize
             output_row_count: 10_000.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         };
     };
     let group = &memo.groups[group_id];
     if let Some(ref props) = group.logical_props {
         // Column statistics now travel on LogicalProperties, so propagate
         // them so parent operators estimate real selectivity / join NDV.
-        Statistics {
-            output_row_count: props.row_count,
-            row_count_confidence: props.row_count_confidence,
-            column_statistics: props.column_statistics.clone(),
-        }
+        props.statistics()
     } else {
         // Child not yet derived; use conservative default.
         Statistics {
             output_row_count: 10_000.0,
             row_count_confidence: Confidence::Fallback,
             column_statistics: HashMap::new(),
+            ..Default::default()
         }
     }
 }
@@ -1561,6 +1309,18 @@ fn values_column_statistics_scalar(
         if column.column_id == ColumnId::UNSET {
             continue;
         }
+        if matches!(
+            column.value_type.value_type().temporal(),
+            Some(
+                novarocks_scalar_types::TemporalType::Timestamp(_)
+                    | novarocks_scalar_types::TemporalType::TimestampWithTimeZone(_)
+            )
+        ) {
+            if let Some(stat) = filter::timestamps(arena, rows, col_idx, column, work)? {
+                out.insert(column.column_id, stat);
+            }
+            continue;
+        }
         // Vector/hash-map allocation and the original library sort remain
         // opaque. Observation does not authorize growth or prove internal
         // cooperation within those standard-library operations.
@@ -1600,10 +1360,10 @@ fn values_column_statistics_scalar(
             work.step()?;
             distinct.push(value);
         }
-        // Keep the exact old comparator, including its non-total NaN behavior;
-        // substituting a sort algorithm would change that existing oracle.
+        // A NaN cannot compare equal to every finite value. Sorting needs
+        // a total order even though the NDV reduction below uses tolerance.
         control.checkpoint(CompilePhase::Validate, 0)?;
-        distinct.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
+        distinct.sort_by(f64::total_cmp);
         control.checkpoint(CompilePhase::Validate, 0)?;
         // Preserve Vec::dedup_by's comparison with the last retained value and
         // the exact EPSILON predicate, including NaN and signed-zero behavior.
@@ -1637,7 +1397,12 @@ fn values_column_statistics_scalar(
                 min_value: min.unwrap_or(f64::NEG_INFINITY),
                 max_value: max.unwrap_or(f64::INFINITY),
                 nulls_fraction: nulls as f64 / row_count,
-                average_row_size: 8.0,
+                width: ColumnWidth::for_type(column.value_type.data_type()),
+                grounded: GroundedColumn {
+                    ndv: Some(distinct.len().max(1) as f64),
+                    bounds: min.zip(max),
+                    nulls: Some(nulls as f64 / row_count),
+                },
                 confidence: Confidence::Exact,
                 ..ColumnStatistic::unknown()
             }
@@ -1694,6 +1459,29 @@ fn values_literal_f64_observed(
     }
 }
 
+fn validate_constant(
+    arena: &ScalarArena,
+    expr: ScalarId,
+    value: &novarocks_functions::ConstantValue,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), SqlCompileError> {
+    use novarocks_functions::ConstantError;
+    if !arena
+        .value_type(expr)
+        .exactly_equals_observed(value.value_type(), || {
+            work.step().map_err(ConstantError::from)
+        })?
+    {
+        return Err(SqlCompileError::InvalidRequest(
+            "Selected constant source differs from its frozen scalar type".into(),
+        ));
+    }
+    // Flush completed parent work before borrowing the sole logical-NULL
+    // author. This observes only the checked selected value, not other rows.
+    work.flush()?;
+    Ok(())
+}
+
 fn values_constant_f64_observed(
     arena: &ScalarArena,
     expr: ScalarId,
@@ -1702,21 +1490,8 @@ fn values_constant_f64_observed(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ValuesLiteral, SqlCompileError> {
     use arrow::datatypes::DataType;
-    use novarocks_functions::ConstantError;
     use novarocks_scalar_types::ValueLogicalType;
-    if !arena
-        .value_type(expr)
-        .exactly_equals_observed(value.value_type(), || {
-            work.step().map_err(ConstantError::from)
-        })?
-    {
-        return Err(SqlCompileError::InvalidRequest(
-            "VALUES constant source differs from its frozen scalar type".into(),
-        ));
-    }
-    // Flush completed parent work before borrowing the sole logical-NULL
-    // author. This observes only the checked selected value, not other rows.
-    work.flush()?;
+    validate_constant(arena, expr, value, work)?;
     if value.is_null_observed(CompilePhase::Validate, control)? {
         return Ok(ValuesLiteral::Null);
     }
@@ -1778,7 +1553,12 @@ fn generate_series_column_statistics(
             min_value: start.min(end) as f64,
             max_value: start.max(end) as f64,
             nulls_fraction: 0.0,
-            average_row_size: 8.0,
+            width: ColumnWidth::Fixed(8.),
+            grounded: GroundedColumn {
+                ndv: Some(rows.max(1.)),
+                bounds: Some((start.min(end) as f64, start.max(end) as f64)),
+                nulls: Some(0.),
+            },
             confidence: Confidence::Exact,
             ..ColumnStatistic::unknown()
         }
@@ -1797,12 +1577,13 @@ fn derive_table_function_stats(is_left_join: bool, expr: &MExpr, memo: &Memo) ->
     };
     Statistics {
         output_row_count,
+        // The expansion factor models cost only. Even a bounded input can
+        // yield arbitrarily many elements per row and loses its input bound.
+        grounded_rows: GroundedRows::without_bound(&[child.grounded_rows]),
         row_count_confidence: Confidence::Estimated,
-        // Pass through child column statistics; the table function's generated
-        // columns stay unknown (absent). The child columns survive on the
-        // output (see `derive_output_columns`), so without this a left-join
-        // table function silently drops the left side's NDVs.
         column_statistics: child.column_statistics,
+        row_layout: child.row_layout,
+        ..Default::default()
     }
 }
 
@@ -1842,6 +1623,21 @@ fn derive_set_op_statistics(
         kind,
     );
 
+    let mut inputs = child_stats.iter().map(|s| s.grounded_rows);
+    let grounded_rows = match kind {
+        SetOpKind::Union { .. } => inputs
+            .reduce(|l, r| l.combine(r, |a, b| a + b))
+            .unwrap_or_default(),
+        SetOpKind::Except => inputs.next().unwrap_or_default(),
+        SetOpKind::Intersect => inputs
+            .reduce(|l, r| match (l.value(), r.value()) {
+                (Some(n), None) | (None, Some(n)) => {
+                    GroundedRows::without_bound(&[l, r]).limited(n)
+                }
+                _ => l.combine(r, f64::min),
+            })
+            .unwrap_or_default(),
+    };
     Statistics {
         output_row_count: output_rows,
         row_count_confidence: Confidence::derive(
@@ -1849,7 +1645,10 @@ fn derive_set_op_statistics(
             saturated_or_defaulted || defaulted_output_rows,
         ),
         column_statistics,
+        grounded_rows,
+        ..Default::default()
     }
+    .with_outputs(output_columns)
 }
 
 fn merge_set_op_column_statistics(
@@ -1890,8 +1689,54 @@ fn merge_set_op_column_statistics(
 
         let mut min_value = first.min_value;
         let mut max_value = first.max_value;
-        let mut nulls_fraction = first.nulls_fraction;
-        let mut average_row_size = positive_row_size(first.average_row_size);
+        let mut width = first.width;
+        let mut grounded = first.grounded;
+        let nulls_fraction;
+        if matches!(kind, SetOpKind::Union { .. }) {
+            let mut total = 0.;
+            let mut nulls = 0.;
+            let mut grounded_nulls = Some((0., 0.));
+            for (i, (stat, child)) in stats_for_column.iter().zip(child_stats).enumerate() {
+                total += child.output_row_count;
+                nulls += child.output_row_count * stat.nulls_fraction;
+                grounded_nulls = grounded_nulls.and_then(|(sum, rows)| {
+                    let n = child.grounded_rows.value()?;
+                    Some((sum + n * stat.grounded.nulls?, rows + n))
+                });
+                if i > 0 {
+                    grounded.ndv = grounded.ndv.zip(stat.grounded.ndv).map(|(a, b)| a + b);
+                    grounded.bounds = grounded
+                        .bounds
+                        .zip(stat.grounded.bounds)
+                        .map(|((a, b), (c, d))| (a.min(c), b.max(d)));
+                }
+            }
+            nulls_fraction = if !missing_child_stat && total > 0. {
+                nulls / total
+            } else {
+                0.
+            };
+            grounded.nulls =
+                grounded_nulls.and_then(|(sum, rows)| (rows > 0.).then_some(sum / rows));
+            if missing_child_stat {
+                grounded = GroundedColumn::default();
+            }
+        } else {
+            if matches!(kind, SetOpKind::Intersect) {
+                for stat in &stats_for_column {
+                    grounded.ndv = grounded.ndv.zip(stat.grounded.ndv).map(|(a, b)| a.min(b));
+                    grounded.bounds = grounded.bounds.or(stat.grounded.bounds);
+                    if stat.grounded.nulls == Some(0.) {
+                        grounded.nulls = Some(0.);
+                    }
+                }
+            }
+            grounded.nulls = grounded.nulls.filter(|v| *v == 0.);
+            nulls_fraction = stats_for_column
+                .iter()
+                .map(|s| s.nulls_fraction)
+                .fold(0.0, f64::max);
+        }
         let mut confidence = first.confidence;
         let mut union_ndv = 0.0;
         let mut min_ndv: Option<f64> = None;
@@ -1900,8 +1745,9 @@ fn merge_set_op_column_statistics(
         for stat in &stats_for_column {
             min_value = min_value.min(stat.min_value);
             max_value = max_value.max(stat.max_value);
-            nulls_fraction = nulls_fraction.max(stat.nulls_fraction);
-            average_row_size = average_row_size.max(positive_row_size(stat.average_row_size));
+            if stat.width.bytes(0.) > width.bytes(0.) {
+                width = stat.width;
+            }
             confidence = confidence.combine(stat.confidence);
 
             if let Some((stat_ndv, ndv_confidence)) = stat.trusted_ndv() {
@@ -1929,7 +1775,12 @@ fn merge_set_op_column_statistics(
             min_value,
             max_value,
             nulls_fraction,
-            average_row_size,
+            nulls_estimated: !missing_child_stat
+                && stats_for_column
+                    .iter()
+                    .all(|s| s.estimated_null_fraction().is_some()),
+            width,
+            grounded,
             confidence,
             ..ColumnStatistic::unknown()
         };
@@ -1944,14 +1795,6 @@ fn merge_set_op_column_statistics(
     }
 
     merged
-}
-
-fn positive_row_size(size: f64) -> f64 {
-    if size.is_finite() && size > 0.0 {
-        size
-    } else {
-        8.0
-    }
 }
 
 fn bounded_set_op_ndv(ndv: f64, output_rows: f64) -> f64 {
@@ -2001,23 +1844,15 @@ fn merge_join_column_statistics(
         statistics.insert(
             mark,
             ColumnStatistic {
-                average_row_size: 1.0,
+                width: ColumnWidth::Fixed(1.),
                 ..ColumnStatistic::unknown()
             },
         );
         return statistics;
     }
     let mut column_statistics = match join_type {
-        JoinKind::LeftMark { .. }
-        | JoinKind::LeftSemi
-        | JoinKind::LeftAnti
-        | JoinKind::NullAwareLeftAnti => left_stats.column_statistics.clone(),
         JoinKind::RightSemi | JoinKind::RightAnti => right_stats.column_statistics.clone(),
-        _ => {
-            let mut stats = left_stats.column_statistics.clone();
-            stats.extend(right_stats.column_statistics.clone());
-            stats
-        }
+        _ => left_stats.column_statistics.clone(),
     };
 
     for (left_key, right_key) in eq_key_pairs {
@@ -2028,6 +1863,18 @@ fn merge_join_column_statistics(
         };
         let left = &left_stats.column_statistics[&left_key];
         let right = &right_stats.column_statistics[&right_key];
+        if let Some((a, b)) = left.grounded.ndv.zip(right.grounded.ndv) {
+            if join_type == JoinKind::LeftSemi
+                && let Some(stat) = column_statistics.get_mut(&left_key)
+            {
+                stat.grounded.ndv = Some(a.min(b));
+            }
+            if join_type == JoinKind::RightSemi
+                && let Some(stat) = column_statistics.get_mut(&right_key)
+            {
+                stat.grounded.ndv = Some(a.min(b));
+            }
+        }
         let Some((contained_ndv, confidence)) =
             contained_join_key_ndv(left, right, row_count_confidence)
         else {
@@ -2095,50 +1942,6 @@ fn real_column_ndv(stat: &ColumnStatistic) -> Option<f64> {
     stat.trusted_ndv_value()
 }
 
-fn collect_equi_join_column_pairs_scalar(
-    arena: &ScalarArena,
-    condition: Option<ScalarId>,
-) -> Vec<(ColumnId, ColumnId)> {
-    let mut pairs = Vec::new();
-    if let Some(condition) = condition {
-        collect_equi_join_column_pairs_inner_scalar(arena, condition, &mut pairs);
-    }
-    pairs
-}
-
-fn collect_equi_join_column_pairs_inner_scalar(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    pairs: &mut Vec<(ColumnId, ColumnId)>,
-) {
-    if let Some((BinOp::Eq | BinOp::EqForNull, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    {
-        if let (Some(left_id), Some(right_id)) = (
-            extract_column_id_scalar(arena, left),
-            extract_column_id_scalar(arena, right),
-        ) {
-            pairs.push((left_id, right_id));
-        }
-        return;
-    }
-    match arena.node(expr) {
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            collect_equi_join_column_pairs_inner_scalar(arena, *left, pairs);
-            collect_equi_join_column_pairs_inner_scalar(arena, *right, pairs);
-        }
-        ScalarNode::Nested(inner) => {
-            collect_equi_join_column_pairs_inner_scalar(arena, *inner, pairs)
-        }
-        _ => {}
-    }
-}
-
 fn derive_window_statistics_scalar(
     mut child_stats: Statistics,
     window_expr_count: usize,
@@ -2149,11 +1952,7 @@ fn derive_window_statistics_scalar(
         "window output layout must include window result columns"
     );
     let window_output_start = output_columns.len() - window_expr_count;
-    for output_column in output_columns.iter().skip(window_output_start) {
-        child_stats
-            .column_statistics
-            .insert(output_column.column_id, ColumnStatistic::unknown());
-    }
+    child_stats.append_outputs(&output_columns[window_output_start..]);
     child_stats
 }
 
@@ -2164,140 +1963,51 @@ fn derive_scan(
     stats_input: &OptimizerStatsInput,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Statistics, SqlCompileError> {
-    match resolve_scan_table_statistics(scan, stats_input) {
-        ScanStatsResolution::Resolved(resolved) => derive_scan_statistics_scalar(
-            &scan.columns,
-            &scan.predicates,
-            scalars,
-            Some(&resolved.table_stats),
-            resolved.row_count_confidence,
-            MISSING_BASE_ROW_COUNT_FALLBACK,
-            work,
-        ),
-        ScanStatsResolution::MissingBoundRef => derive_scan_statistics_scalar(
-            &scan.columns,
-            &scan.predicates,
-            scalars,
-            None,
-            Confidence::Fallback,
-            MISSING_BASE_ROW_COUNT_FALLBACK,
-            work,
-        ),
-    }
-}
-
-struct ResolvedScanTableStatistics {
-    table_stats: TableStatistics,
-    row_count_confidence: Confidence,
-}
-
-enum ScanStatsResolution {
-    Resolved(ResolvedScanTableStatistics),
-    MissingBoundRef,
-}
-
-fn resolve_scan_table_statistics(
-    scan: &super::operator::ScanOp,
-    stats_input: &OptimizerStatsInput,
-) -> ScanStatsResolution {
-    let Some(stats_ref) = scan.stats_ref else {
-        return ScanStatsResolution::MissingBoundRef;
-    };
-    match stats_input
-        .query_stats()
-        .get(stats_ref)
-        .and_then(TableStatistics::try_from_base_stats_with_confidence)
-    {
-        Some((table_stats, row_count_confidence)) => {
-            ScanStatsResolution::Resolved(ResolvedScanTableStatistics {
-                table_stats,
-                row_count_confidence,
-            })
+    let table = scan
+        .stats_ref
+        .and_then(|r| stats_input.query_stats().get(r))
+        .and_then(|base| TableStatistics::try_from_base_stats_with_confidence(base, &scan.columns));
+    let mut stats = if let Some((table, confidence)) = table {
+        let rows = table.row_count.max(1) as f64;
+        Statistics {
+            output_row_count: rows,
+            row_count_confidence: confidence,
+            grounded_rows: GroundedRows::known(rows),
+            column_statistics: scan
+                .columns
+                .iter()
+                .filter_map(|c| {
+                    table
+                        .column_stats
+                        .get(&c.name.to_ascii_lowercase())
+                        .map(|s| (c.column_id, s.clone()))
+                })
+                .collect(),
+            ..Default::default()
         }
-        None => ScanStatsResolution::MissingBoundRef,
-    }
-}
-
-fn derive_scan_statistics_scalar(
-    columns: &[OutputColumn],
-    predicates: &[ScalarId],
-    scalars: &ScalarArena,
-    table_stats: Option<&TableStatistics>,
-    table_row_count_confidence: Confidence,
-    default_rows: f64,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<Statistics, SqlCompileError> {
-    if let Some(ts) = table_stats {
-        let row_count = ts.row_count.max(1) as f64;
-
-        let mut output_rows = row_count;
-        let mut row_count_confidence = table_row_count_confidence;
-        let table_column_statistics = map_table_column_stats_to_ids(columns, ts);
-        for pred in predicates {
-            let selectivity =
-                estimate_selectivity_scalar(scalars, *pred, &table_column_statistics, work)?;
-            work.step()?;
-            (output_rows, row_count_confidence) =
-                apply_filter(output_rows, row_count_confidence, selectivity);
-        }
-
-        let mut column_statistics: HashMap<ColumnId, ColumnStatistic> = columns
-            .iter()
-            .map(|c| {
-                let col_name = c.name.to_lowercase();
-                let cs = ts
-                    .column_stats
-                    .get(&col_name)
-                    .cloned()
-                    .unwrap_or_else(ColumnStatistic::unknown);
-                (c.column_id, cs)
-            })
-            .collect();
-        cap_column_ndvs(&mut column_statistics, output_rows);
-
-        Ok(Statistics {
-            output_row_count: output_rows,
-            row_count_confidence,
-            column_statistics,
-        })
     } else {
-        let mut column_statistics: HashMap<ColumnId, ColumnStatistic> = columns
-            .iter()
-            .map(|c| (c.column_id, ColumnStatistic::unknown()))
-            .collect();
-        let mut output_rows = default_rows;
-        let mut row_count_confidence = Confidence::Fallback;
-        for pred in predicates {
-            let selectivity =
-                estimate_selectivity_scalar(scalars, *pred, &column_statistics, work)?;
-            work.step()?;
-            (output_rows, row_count_confidence) =
-                apply_filter(output_rows, row_count_confidence, selectivity);
+        Statistics {
+            output_row_count: MISSING_BASE_ROW_COUNT_FALLBACK,
+            grounded_rows: GroundedRows::MissingBase,
+            ..Default::default()
         }
-        cap_column_ndvs(&mut column_statistics, output_rows);
-        Ok(Statistics {
-            output_row_count: output_rows,
-            row_count_confidence,
-            column_statistics,
-        })
     }
-}
-
-fn map_table_column_stats_to_ids(
-    columns: &[OutputColumn],
-    table_stats: &TableStatistics,
-) -> HashMap<ColumnId, ColumnStatistic> {
-    columns
-        .iter()
-        .map(|column| {
-            let stat = table_stats
-                .column_stats
-                .get(&column.name.to_lowercase())
-                .cloned()
-                .unwrap_or_else(ColumnStatistic::unknown);
-            (column.column_id, stat)
-        })
-        .collect()
+    .with_outputs(&scan.columns);
+    let rows = stats.output_row_count;
+    for stat in stats.column_statistics.values_mut() {
+        stat.base_rows = Some(rows);
+    }
+    for col in &scan.columns {
+        if !col.value_type.nullable()
+            && let Some(stat) = stats.column_statistics.get_mut(&col.column_id)
+        {
+            stat.nulls_fraction = 0.;
+            stat.nulls_estimated = true;
+            stat.grounded.nulls = Some(0.);
+        }
+    }
+    stats.row_layout = scan.output_columns()?.iter().map(|c| c.column_id).collect();
+    filter_statistics(scalars, stats, &scan.predicates, work)
 }
 
 /// Derive join statistics from a `LogicalJoinOp` and child stats.
@@ -2329,14 +2039,21 @@ fn estimate_join_condition_scalar(
         let combined_stats = combined_column_statistics(left_stats, right_stats);
         work.flush()?;
         let mut selectivities = Vec::new();
+        let mut grounded = Vec::new();
         for expr in residuals {
-            selectivities.push(estimate_join_residual_selectivity_scalar(
+            let sel = estimate_join_residual_selectivity_scalar(
                 arena,
                 expr,
                 &combined_stats,
+                left_stats,
                 work,
-            )?);
+            )?;
+            selectivities.push(sel.cost);
+            grounded.extend(sel.grounded);
             work.step()?;
+        }
+        if !grounded.is_empty() {
+            estimate.grounded_residual = Some(observed_damped_conjunction(&grounded, work)?);
         }
         estimate.residual_selectivity = Some((
             observed_damped_conjunction(&selectivities, work)?,
@@ -2393,7 +2110,7 @@ fn try_collect_equi_key_scalar(
     right_stats: &HashMap<ColumnId, ColumnStatistic>,
     estimate: &mut ScalarJoinConditionEstimate,
 ) -> bool {
-    let Some((BinOp::Eq | BinOp::EqForNull, [left, right])) =
+    let Some((op @ (BinOp::Eq | BinOp::EqForNull), [left, right])) =
         crate::common::binary_operator::scalar_comparison(arena, expr)
     else {
         return false;
@@ -2426,7 +2143,21 @@ fn try_collect_equi_key_scalar(
         _ => return false,
     };
 
+    estimate.observe_key(
+        arena,
+        (left_expr, &left_stats[&left_key]),
+        (right_expr, &right_stats[&right_key]),
+        op == BinOp::EqForNull,
+    );
     estimate.eq_key_pairs.push((left_key, right_key));
+    // An expression with only a type has no distribution to use for
+    // cardinality. Cost this comparison as a residual while retaining the
+    // key pair so a missing NDV cannot qualify it as a cross product.
+    if !left_stats[&left_key].has_distribution_estimate()
+        || !right_stats[&right_key].has_distribution_estimate()
+    {
+        return false;
+    }
     let (left_ndv, left_confidence) =
         get_join_key_ndv_with_confidence_scalar(arena, left_expr, left_stats);
     let (right_ndv, right_confidence) =
@@ -2443,58 +2174,19 @@ fn estimate_join_residual_selectivity_scalar(
     arena: &ScalarArena,
     expr: ScalarId,
     column_stats: &HashMap<ColumnId, ColumnStatistic>,
+    left_stats: &HashMap<ColumnId, ColumnStatistic>,
     work: &mut CompileCheckpoints<'_>,
-) -> Result<f64, SqlCompileError> {
-    let selectivity = estimate_selectivity_scalar(arena, expr, column_stats, work)?;
-    if (selectivity - PREDICATE_UNKNOWN_FILTER).abs() < f64::EPSILON
-        && is_unknown_column_literal_eq_scalar(arena, expr, column_stats, work)?
+) -> Result<Selectivity, SqlCompileError> {
+    let mut selectivity = estimate_selectivity_scalar(arena, expr, column_stats, left_stats, work)?;
+    if selectivity.default_eq
+        && matches!(
+            crate::common::binary_operator::scalar_comparison(arena, expr),
+            Some((BinOp::Eq | BinOp::EqForNull, _))
+        )
     {
-        Ok(UNKNOWN_JOIN_RESIDUAL_EQ_FILTER)
-    } else {
-        Ok(selectivity)
+        selectivity.cost = UNKNOWN_JOIN_RESIDUAL_EQ_FILTER;
     }
-}
-
-fn is_unknown_column_literal_eq_scalar(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, SqlCompileError> {
-    let Some((BinOp::Eq | BinOp::EqForNull, [left, right])) =
-        crate::common::binary_operator::scalar_comparison(arena, expr)
-    else {
-        return Ok(false);
-    };
-
-    let Some(column_id) =
-        extract_column_id_scalar(arena, left).or_else(|| extract_column_id_scalar(arena, right))
-    else {
-        return Ok(false);
-    };
-    if !(scalar_is_literal_like(arena, left, work)? || scalar_is_literal_like(arena, right, work)?)
-    {
-        return Ok(false);
-    }
-    Ok(column_stats
-        .get(&column_id)
-        .is_none_or(|cs| cs.trusted_ndv().is_none()))
-}
-
-fn scalar_is_literal_like(
-    arena: &ScalarArena,
-    mut expr: ScalarId,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<bool, SqlCompileError> {
-    loop {
-        let node = arena.node(expr);
-        work.step()?;
-        match node {
-            ScalarNode::Literal(_) | ScalarNode::Constant(_) => return Ok(true),
-            ScalarNode::Cast { child, .. } | ScalarNode::Nested(child) => expr = *child,
-            _ => return Ok(false),
-        }
-    }
+    Ok(selectivity)
 }
 
 fn combined_column_statistics(
@@ -2506,27 +2198,91 @@ fn combined_column_statistics(
     combined
 }
 
+/// Semi, anti and mark joins estimate matches per output row.
+fn keeps_match_formula(kind: JoinKind) -> bool {
+    !matches!(
+        kind,
+        JoinKind::Inner
+            | JoinKind::Cross
+            | JoinKind::LeftOuter
+            | JoinKind::RightOuter
+            | JoinKind::FullOuter
+    )
+}
+
+fn with_join_inputs(
+    memo: &Memo,
+    expr: &MExpr,
+    estimate: impl FnOnce(JoinInput<'_>, JoinInput<'_>) -> Result<Statistics, SqlCompileError>,
+) -> Result<Statistics, SqlCompileError> {
+    let none = Default::default();
+    let classes = |slot: usize| {
+        expr.children
+            .get(slot)
+            .and_then(|group| memo.groups[*group].logical_props.as_ref())
+            .map_or(&none, |props| &props.equivalence_classes)
+    };
+    estimate(
+        JoinInput {
+            stats: &child_statistics(memo, &expr.children, 0),
+            classes: classes(0),
+        },
+        JoinInput {
+            stats: &child_statistics(memo, &expr.children, 1),
+            classes: classes(1),
+        },
+    )
+}
+
 fn derive_join(
-    join: &super::operator::LogicalJoinOp,
-    scalars: &ScalarArena,
-    left_stats: &Statistics,
-    right_stats: &Statistics,
+    kind: JoinKind,
+    condition: Option<ScalarId>,
+    expr: &MExpr,
+    memo: &Memo,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Statistics, SqlCompileError> {
-    let join_condition = estimate_join_condition_scalar(
-        scalars,
-        join.condition,
-        &left_stats.column_statistics,
-        &right_stats.column_statistics,
-        work,
-    )?;
-    let (output_rows, row_count_confidence) = estimate_join_cardinality(&JoinCardInput {
+    let arena = &memo.scalars;
+    with_join_inputs(memo, expr, |left, right| {
+        if keeps_match_formula(kind) {
+            let condition = estimate_join_condition_scalar(
+                arena,
+                condition,
+                &left.stats.column_statistics,
+                &right.stats.column_statistics,
+                work,
+            )?;
+            let grounded = condition.grounded_rows(kind, left.stats, right.stats);
+            return Ok(match_statistics(
+                kind,
+                left.stats,
+                right.stats,
+                condition,
+                grounded,
+            ));
+        }
+        let mut conjuncts = Vec::new();
+        if let Some(condition) = condition {
+            flatten_and_scalar(arena, condition, &mut conjuncts, work)?;
+        }
+        estimate_join(arena, kind, left, right, &conjuncts, work)
+    })
+}
+
+fn match_statistics(
+    kind: JoinKind,
+    left_stats: &Statistics,
+    right_stats: &Statistics,
+    join_condition: ScalarJoinConditionEstimate,
+    grounded_rows: GroundedRows,
+) -> Statistics {
+    use JoinKind::*;
+    let (output_rows, row_count_confidence) = estimate_match_cardinality(&MatchCardInput {
         left: (left_stats.output_row_count, left_stats.row_count_confidence),
         right: (
             right_stats.output_row_count,
             right_stats.row_count_confidence,
         ),
-        kind: join.join_type,
+        kind,
         eq_key_ndvs: join_condition.eq_key_ndvs,
         non_equi_selectivity: join_condition.residual_selectivity,
     });
@@ -2536,15 +2292,27 @@ fn derive_join(
         right_stats,
         output_rows,
         row_count_confidence,
-        join.join_type,
+        kind,
         &join_condition.eq_key_pairs,
     );
-
-    Ok(Statistics {
+    let row_layout = match kind {
+        LeftMark { mark } => left_stats
+            .row_layout
+            .iter()
+            .copied()
+            .chain([mark])
+            .collect(),
+        RightSemi | RightAnti => right_stats.row_layout.clone(),
+        _ => left_stats.row_layout.clone(),
+    };
+    Statistics {
+        row_layout,
+        grounded_rows,
+        filter: None,
         output_row_count: output_rows,
         row_count_confidence,
         column_statistics,
-    })
+    }
 }
 
 /// Widen the nullable flags of `left_cols` and `right_cols` according to the
@@ -2556,7 +2324,7 @@ fn derive_join(
 ///  - FullOuter:           widen both sides to nullable
 ///  - LeftSemi, LeftAnti:  only left columns survive; no widening needed
 ///  - RightSemi, RightAnti: only right columns survive; no widening needed
-fn widen_for_join_kind(
+pub(super) fn widen_for_join_kind(
     join_type: crate::common::JoinKind,
     left_cols: Vec<crate::common::OutputColumn>,
     right_cols: Vec<crate::common::OutputColumn>,
@@ -2605,16 +2373,19 @@ fn widen_for_join_kind(
 }
 
 /// Derive output columns for a group from its first expression.
-fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::OutputColumn> {
+fn derive_output_columns(
+    memo: &Memo,
+    group_idx: usize,
+) -> Result<Vec<OutputColumn>, SqlCompileError> {
     let group = &memo.groups[group_idx];
     let expr = group.logical_exprs.first().or(group.physical_exprs.first());
 
     let Some(expr) = expr else {
-        return vec![];
+        return Ok(vec![]);
     };
 
-    match &expr.op {
-        Operator::LogicalScan(s) => s.columns.clone(),
+    Ok(match &expr.op {
+        Operator::LogicalScan(s) => s.output_columns()?,
         Operator::LogicalProject(p) => p
             .items
             .iter()
@@ -2652,7 +2423,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             cols
         }
 
-        Operator::LogicalRepeat(repeat) => repeat_output_columns(memo, &expr.children, repeat),
+        Operator::LogicalRepeat(repeat) => {
+            repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat)
+        }
 
         // Passthrough operators: inherit output columns from first child.
         Operator::LogicalFilter(_)
@@ -2674,6 +2447,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
         // Join: derive output columns with nullable widening per join kind.
         // SEMI/ANTI return only the surviving side; OUTER widens the null-producing side.
         Operator::LogicalJoin(j) => {
+            if let Some(output) = &j.output_columns {
+                return Ok(output.to_vec());
+            }
             let left_cols = expr
                 .children
                 .first()
@@ -2694,7 +2470,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
         Operator::LogicalExcept(op) => op.output_columns.clone(),
 
         // Physical operator counterparts.
-        Operator::PhysicalScan(s) => s.columns.clone(),
+        Operator::PhysicalScan(s) => s.output_columns()?,
         Operator::PhysicalProject(p) => p
             .items
             .iter()
@@ -2736,7 +2512,9 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
             cols.extend(tf.output_columns.clone());
             cols
         }
-        Operator::PhysicalRepeat(repeat) => repeat_output_columns(memo, &expr.children, repeat),
+        Operator::PhysicalRepeat(repeat) => {
+            repeat_output_columns(child_output_columns(memo, &expr.children, 0), repeat)
+        }
         Operator::PhysicalFilter(_)
         | Operator::PhysicalSort(_)
         | Operator::PhysicalLimit(_)
@@ -2798,7 +2576,7 @@ fn derive_output_columns(memo: &Memo, group_idx: usize) -> Vec<crate::common::Ou
                 "IMV marker operators must be eliminated by the IMV rewrite stage before output-column derivation"
             )
         }
-    }
+    })
 }
 
 fn child_output_columns(
@@ -2813,12 +2591,10 @@ fn child_output_columns(
         .unwrap_or_default()
 }
 
-fn repeat_output_columns(
-    memo: &Memo,
-    children: &[usize],
+pub(super) fn repeat_output_columns(
+    mut columns: Vec<crate::common::OutputColumn>,
     repeat: &super::operator::RepeatOp,
 ) -> Vec<crate::common::OutputColumn> {
-    let mut columns = child_output_columns(memo, children, 0);
     for column in &mut columns {
         if repeat.all_rollup_column_ids.contains(&column.column_id)
             && repeat
@@ -2852,4837 +2628,4 @@ fn repeat_output_columns(
 // ---------------------------------------------------------------------------
 
 #[cfg(test)]
-mod tests {
-    fn derive_statistics(
-        expr: &super::MExpr,
-        memo: &super::Memo,
-        input: &super::OptimizerStatsInput,
-    ) -> super::Statistics {
-        let control = crate::optimizer::test_optimizer_control();
-        let mut work =
-            super::CompileCheckpoints::try_new(control, super::CompilePhase::Validate).unwrap();
-        let statistics = super::derive_statistics(expr, memo, input, &mut work, control).unwrap();
-        work.finish().unwrap();
-        statistics
-    }
-    use std::num::{NonZeroU32, NonZeroU64};
-
-    use super::*;
-    use crate::analysis::{ExprKind, JoinKind, LiteralValue, OutputColumn, ProjectItem, TypedExpr};
-    use crate::binding::{SqlTableBindingId, SqlTableBindingScopeId};
-    use crate::optimizer::estimate::selectivity::estimate_selectivity;
-    use crate::optimizer::memo::Memo;
-    use crate::optimizer::operator::AggregateOutputLayout;
-    use crate::optimizer::stats_input::{
-        BaseColumnStatistics, BaseTableStatistics, QueryStatsSnapshot, StatValue,
-        StatsMissingReason, StatsRef, StatsSource,
-    };
-    use crate::planner::logical::*;
-    use crate::planner::optimizer_bridge::scalar::intern_typed;
-    use crate::planner::optimizer_bridge::scalar::{
-        intern_aggregate_calls, intern_exprs, intern_window_exprs,
-    };
-    use crate::planner::payload::*;
-    use crate::planner::table::{
-        ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, TableDef,
-    };
-    use arrow::datatypes::DataType;
-    use novarocks_catalog_types::schema::ColumnDef;
-
-    fn logical_plan_to_memo_for_test(plan: &LogicalPlanNode, memo: &mut Memo) -> GroupId {
-        let mut opt_expr = crate::planner::optimizer_bridge::logical::try_to_optimizer_expr(
-            plan,
-            &mut memo.scalars,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .expect("logical plan to opt expr");
-        bind_test_scan_refs(&mut opt_expr);
-        crate::optimizer::memo_copy::opt_expr_to_memo(
-            &opt_expr,
-            memo,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap()
-    }
-
-    fn bind_test_scan_refs(expr: &mut OptExpr) {
-        match &mut expr.op {
-            Operator::LogicalScan(scan) | Operator::PhysicalScan(scan) => {
-                scan.stats_ref = Some(test_stats_ref_for_table(&scan.table.name));
-            }
-            _ => {}
-        }
-        for child in &mut expr.children {
-            bind_test_scan_refs(child);
-        }
-    }
-
-    fn test_stats_ref_for_table(table: &str) -> StatsRef {
-        let mut hash = 2_166_136_261u32;
-        for byte in table.to_ascii_lowercase().bytes() {
-            hash ^= byte as u32;
-            hash = hash.wrapping_mul(16_777_619);
-        }
-        StatsRef::new(hash)
-    }
-
-    fn estimate_selectivity_for_test(
-        expr: &TypedExpr,
-        column_stats: &HashMap<ColumnId, ColumnStatistic>,
-    ) -> f64 {
-        let mut arena = ScalarArena::new();
-        let id =
-            intern_typed(&mut arena, expr, crate::optimizer::test_optimizer_control()).unwrap();
-        estimate_selectivity(&arena, id, column_stats)
-    }
-
-    fn sql_test_scan_source(table: &str) -> ScanSource {
-        let scope = SqlTableBindingScopeId::new(NonZeroU64::new(1).expect("non-zero scope"));
-        let binding =
-            SqlTableBindingId::new(scope, NonZeroU32::new(1).expect("non-zero binding ordinal"));
-        ScanSource::Sql(SqlScanSource::new(
-            binding,
-            SqlTableIdentity {
-                catalog: "test_catalog".to_string(),
-                namespace: "db".to_string(),
-                table: table.to_string(),
-            },
-            SqlScanKind::Data {
-                version: crate::planner::table::SqlTableVersionSelector::Current,
-            },
-        ))
-    }
-
-    fn make_table_stats(
-        name: &str,
-        row_count: u64,
-        columns: &[(&str, f64)],
-    ) -> (String, TableStatistics) {
-        let mut cs = HashMap::new();
-        for &(col_name, ndv) in columns {
-            cs.insert(
-                col_name.to_string(),
-                ColumnStatistic {
-                    min_value: 0.0,
-                    max_value: row_count as f64,
-                    nulls_fraction: 0.01,
-                    average_row_size: 8.0,
-                    ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-                },
-            );
-        }
-        (
-            name.to_string(),
-            TableStatistics {
-                row_count,
-                column_stats: cs,
-            },
-        )
-    }
-
-    fn query_stats_input_for_test(stats: &HashMap<String, TableStatistics>) -> OptimizerStatsInput {
-        let mut snapshot = QueryStatsSnapshot::empty();
-        for (name, stats) in stats {
-            let stats_ref = test_stats_ref_for_table(name);
-            assert!(
-                snapshot.get(stats_ref).is_none(),
-                "test stats ref collision for table {name}"
-            );
-            snapshot.insert(
-                stats_ref,
-                format!("db.{name}"),
-                base_stats_from_table_statistics(stats),
-            );
-        }
-        OptimizerStatsInput::from_query_stats(&snapshot)
-    }
-
-    fn empty_stats_input() -> OptimizerStatsInput {
-        OptimizerStatsInput::from_query_stats(&QueryStatsSnapshot::empty())
-    }
-
-    fn base_stats_from_table_statistics(stats: &TableStatistics) -> BaseTableStatistics {
-        BaseTableStatistics {
-            row_count: StatValue::known(
-                stats.row_count,
-                Confidence::Exact,
-                StatsSource::TestFixture,
-            ),
-            columns: stats
-                .column_stats
-                .iter()
-                .map(|(name, stat)| {
-                    (
-                        name.to_ascii_lowercase(),
-                        BaseColumnStatistics {
-                            nulls_fraction: StatValue::known(
-                                stat.nulls_fraction,
-                                stat.confidence,
-                                StatsSource::TestFixture,
-                            ),
-                            average_row_size: StatValue::known(
-                                stat.average_row_size,
-                                stat.confidence,
-                                StatsSource::TestFixture,
-                            ),
-                            min_value: StatValue::known(
-                                stat.min_value,
-                                stat.confidence,
-                                StatsSource::TestFixture,
-                            ),
-                            max_value: StatValue::known(
-                                stat.max_value,
-                                stat.confidence,
-                                StatsSource::TestFixture,
-                            ),
-                            ndv: stat.ndv_value().map_or_else(
-                                || {
-                                    StatValue::missing(StatsMissingReason::ColumnNotReported(
-                                        name.to_ascii_lowercase(),
-                                    ))
-                                },
-                                |ndv| {
-                                    StatValue::known(ndv, stat.confidence, StatsSource::TestFixture)
-                                },
-                            ),
-                        },
-                    )
-                })
-                .collect(),
-            source: StatsSource::TestFixture,
-        }
-    }
-
-    fn test_col_id(name: &str) -> ColumnId {
-        let id = match name {
-            "id" | "a" | "base" | "k1" | "filter_col" | "l_key" | "l_k1" | "l_filter"
-            | "l_orderkey" => 1,
-            "status" | "payload" | "rn" | "k2" | "r_key" | "r_k1" | "r_filter" | "o_orderkey" => 2,
-            "missing" | "k3" | "l_payload" | "l_k2" | "count(v)" => 3,
-            "r_payload" | "r_k2" | "count(*)" => 4,
-            "k" => 10,
-            other => {
-                let mut hash = 2_166_136_261u32;
-                for byte in other.bytes() {
-                    hash ^= byte as u32;
-                    hash = hash.wrapping_mul(16_777_619);
-                }
-                1_000 + (hash % 100_000)
-            }
-        };
-        ColumnId::new_for_test(id)
-    }
-
-    fn stat_by_name<'a>(
-        stats: &'a HashMap<ColumnId, ColumnStatistic>,
-        name: &str,
-    ) -> &'a ColumnStatistic {
-        stats.get(&test_col_id(name)).unwrap()
-    }
-
-    fn has_stat(stats: &HashMap<ColumnId, ColumnStatistic>, name: &str) -> bool {
-        stats.contains_key(&test_col_id(name))
-    }
-
-    fn scan_plan(name: &str, cols: &[&str]) -> LogicalPlanNode {
-        let columns: Vec<OutputColumn> = cols
-            .iter()
-            .map(|c| OutputColumn {
-                column_id: test_col_id(c),
-                name: c.to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-
-                is_internal: false,
-            })
-            .collect();
-        let col_defs: Vec<ColumnDef> = cols
-            .iter()
-            .map(|c| ColumnDef {
-                name: c.to_string(),
-                data_type: DataType::Int32,
-                nullable: false,
-                write_default: None,
-                logical_type: None,
-            })
-            .collect();
-        LogicalPlanNode::new(
-            LogicalPlanKind::scan(PlanScanNode {
-                database: "db".to_string(),
-                table: TableDef {
-                    name: name.to_string(),
-                    columns: col_defs,
-                    iceberg_row_lineage_metadata_columns: vec![],
-                    source: sql_test_scan_source(name),
-                },
-                alias: None,
-                columns,
-                predicates: vec![],
-                required_columns: None,
-                mv_rewritten_from: None,
-            }),
-            vec![],
-            None,
-        )
-    }
-
-    fn scan_plan_with_predicates(
-        name: &str,
-        cols: &[&str],
-        predicates: Vec<TypedExpr>,
-    ) -> LogicalPlanNode {
-        let mut plan = scan_plan(name, cols);
-        let LogicalPlanKind::Scan(node) = &mut plan.kind else {
-            unreachable!("scan_plan always returns a Scan");
-        };
-        node.predicates = predicates;
-        plan
-    }
-
-    fn bound_scan_opt_expr(name: &str, cols: &[&str], stats_ref: StatsRef) -> OptExpr {
-        let columns: Vec<OutputColumn> = cols
-            .iter()
-            .map(|c| OutputColumn {
-                column_id: test_col_id(c),
-                name: c.to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-
-                is_internal: false,
-            })
-            .collect();
-        let col_defs: Vec<ColumnDef> = cols
-            .iter()
-            .map(|c| ColumnDef {
-                name: c.to_string(),
-                data_type: DataType::Int32,
-                nullable: false,
-                write_default: None,
-                logical_type: None,
-            })
-            .collect();
-        OptExpr::leaf(Operator::LogicalScan(super::super::operator::ScanOp {
-            database: "db".to_string(),
-            table: TableDef {
-                name: name.to_string(),
-                columns: col_defs,
-                iceberg_row_lineage_metadata_columns: vec![],
-                source: crate::compiler::mv_rewrite::test_scan_source(
-                    crate::planner::table::SqlScanKind::ConnectorRead,
-                ),
-            },
-            alias: None,
-            stats_ref: Some(stats_ref),
-            columns,
-            predicates: vec![],
-            required_columns: None,
-            mv_rewritten_from: None,
-        }))
-    }
-
-    #[test]
-    fn fallback_scan_applies_predicate_selectivity() {
-        // No bound snapshot entry -> derive_scan takes the neutral fallback.
-        // The predicate should still reduce the row count.
-        let table_stats: HashMap<String, TableStatistics> = HashMap::new();
-        let pred = eq_expr(col_ref("a"), int_lit(42));
-        let plan = scan_plan_with_predicates("unknown_tbl", &["a"], vec![pred]);
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Neutral fallback rows = 100000; unknown-column eq selectivity
-        // = PREDICATE_UNKNOWN_FILTER (0.25) -> 100000 * 0.25 = 25000.
-        let props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((props.row_count - 25_000.0).abs() < 1.0);
-        assert_eq!(props.row_count_confidence, Confidence::Fallback);
-    }
-
-    #[test]
-    fn bound_scan_missing_snapshot_ref_uses_neutral_non_name_fallback() {
-        let stats_input = OptimizerStatsInput::from_query_stats(&QueryStatsSnapshot::empty());
-
-        for table_name in ["store_sales", "tiny_dim"] {
-            let stats_ref = StatsRef::new(42);
-            let scan = bound_scan_opt_expr(table_name, &["k"], stats_ref);
-            let stats = derive_opt_expr_statistics(
-                &scan,
-                &ScalarArena::new(),
-                &stats_input,
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-
-            assert!((stats.output_row_count - MISSING_BASE_ROW_COUNT_FALLBACK).abs() < 1.0);
-            assert_eq!(stats.row_count_confidence, Confidence::Fallback);
-        }
-    }
-
-    #[test]
-    fn bound_scan_preserves_snapshot_row_count_despite_misleading_name() {
-        let stats_ref = StatsRef::new(7);
-        let mut snapshot = QueryStatsSnapshot::empty();
-        snapshot.insert(
-            stats_ref,
-            "db.misleading_sales_table",
-            BaseTableStatistics {
-                row_count: StatValue::known(
-                    2,
-                    Confidence::Estimated,
-                    StatsSource::ConnectorEstimate,
-                ),
-                columns: HashMap::new(),
-                source: StatsSource::ConnectorEstimate,
-            },
-        );
-        let scan = bound_scan_opt_expr("misleading_sales_table", &["k"], stats_ref);
-        let stats_input = OptimizerStatsInput::from_query_stats(&snapshot);
-        let stats = derive_opt_expr_statistics(
-            &scan,
-            &ScalarArena::new(),
-            &stats_input,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        assert!((stats.output_row_count - 2.0).abs() < 1.0);
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-    }
-
-    #[test]
-    fn scan_with_table_stats_marks_real_stats_exact_and_missing_columns_fallback() {
-        let (name, mut ts) = make_table_stats("orders", 100_000, &[("id", 100_000.0)]);
-        ts.column_stats.insert(
-            "status".to_string(),
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 100_000.0,
-                nulls_fraction: 0.01,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(5.0, Confidence::Estimated)
-            },
-        );
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-        let plan = scan_plan("orders", &["id", "status", "missing"]);
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((props.row_count - 100_000.0).abs() < 1.0);
-        assert_eq!(props.row_count_confidence, Confidence::Exact);
-        assert_eq!(
-            stat_by_name(&props.column_statistics, "id").confidence,
-            Confidence::Exact
-        );
-        assert_eq!(
-            stat_by_name(&props.column_statistics, "status").confidence,
-            Confidence::Estimated
-        );
-        assert_eq!(
-            stat_by_name(&props.column_statistics, "missing").confidence,
-            Confidence::Fallback
-        );
-    }
-
-    #[test]
-    fn scan_with_table_stats_and_predicate_downgrades_row_confidence() {
-        let (name, ts) = make_table_stats("orders", 100_000, &[("id", 100.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-        let plan =
-            scan_plan_with_predicates("orders", &["id"], vec![eq_expr(col_ref("id"), int_lit(42))]);
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((props.row_count - 1_000.0).abs() < 1.0);
-        assert_eq!(props.row_count_confidence, Confidence::Estimated);
-    }
-
-    #[test]
-    fn scan_with_table_stats_and_predicate_caps_ndv_at_output_rows() {
-        let (name, ts) = make_table_stats("orders", 1_000, &[("id", 1_000_000.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-        let plan =
-            scan_plan_with_predicates("orders", &["id"], vec![eq_expr(col_ref("id"), int_lit(42))]);
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert_eq!(props.row_count, 1.0);
-        assert_eq!(props.row_count_confidence, Confidence::Fallback);
-        assert_eq!(
-            stat_by_name(&props.column_statistics, "id").ndv_or_legacy_unknown_sentinel_for_test(),
-            1.0
-        );
-    }
-
-    #[test]
-    fn physical_scan_uses_same_confidence_rules_as_logical_scan() {
-        use crate::optimizer::memo::MExpr;
-        use crate::optimizer::operator::{Operator, ScanOp};
-
-        let (name, ts) = make_table_stats("orders", 100_000, &[("id", 100.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-        let scan_plan =
-            scan_plan_with_predicates("orders", &["id"], vec![eq_expr(col_ref("id"), int_lit(42))]);
-        let LogicalPlanKind::Scan(scan) = scan_plan.kind else {
-            unreachable!("scan_plan_with_predicates always returns a Scan");
-        };
-        let mut memo = Memo::new();
-        let predicates = intern_exprs(
-            &mut memo.scalars,
-            &scan.predicates,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalScan(ScanOp {
-                database: scan.database,
-                table: scan.table,
-                alias: scan.alias,
-                stats_ref: Some(test_stats_ref_for_table("orders")),
-                columns: scan.columns,
-                predicates,
-                required_columns: scan.required_columns,
-                mv_rewritten_from: None,
-            }),
-            children: vec![],
-        };
-
-        let stats = derive_statistics(&expr, &memo, &query_stats_input_for_test(&table_stats));
-
-        assert!((stats.output_row_count - 1_000.0).abs() < 1.0);
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "id").confidence,
-            Confidence::Exact
-        );
-    }
-
-    #[test]
-    fn child_statistics_preserves_logical_props_row_count_confidence() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let mut memo = Memo::new();
-        let child = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(vec![], 42.0);
-        props.row_count_confidence = Confidence::Fallback;
-        memo.groups[child].logical_props = Some(props);
-
-        let stats = child_statistics(&memo, &[child], 0);
-        assert_eq!(stats.output_row_count, 42.0);
-        assert_eq!(stats.row_count_confidence, Confidence::Fallback);
-    }
-
-    #[test]
-    fn change_event_expand_output_columns_are_declared_schema() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{
-            ChangeEventExpandOp, ChangeEventOutputExpr, ChangeEventSpec, Operator, ValuesOp,
-        };
-
-        fn output_column(id: u32, name: &str) -> OutputColumn {
-            OutputColumn {
-                column_id: ColumnId::new_for_test(id),
-                name: name.to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-                is_internal: name.starts_with('_'),
-            }
-        }
-
-        let mut memo = Memo::new();
-        let child_columns = vec![output_column(1, "payload")];
-        let child = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: child_columns.clone(),
-            }),
-            children: vec![],
-        });
-        memo.groups[child].logical_props = Some(LogicalProperties::new(child_columns, 10.0));
-
-        let output_columns = vec![
-            output_column(101, "_file"),
-            output_column(102, "_pos"),
-            output_column(103, "__change_op"),
-        ];
-        let expand_group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalChangeEventExpand(ChangeEventExpandOp {
-                events: vec![ChangeEventSpec {
-                    predicate: None,
-                    effect: novarocks_connector_types::ConnectorRowMutationEffect::Delete,
-                    assignments: vec![ChangeEventOutputExpr {
-                        write_input: None,
-                        output_column_id: ColumnId::new_for_test(101),
-                        expr: None,
-                    }],
-                }],
-                output_columns: output_columns.clone(),
-                effect_column_id: ColumnId::new_for_test(103),
-            }),
-            children: vec![child],
-        });
-
-        let derived = derive_output_columns(&memo, expand_group);
-        assert_eq!(
-            derived
-                .iter()
-                .map(|column| column.column_id)
-                .collect::<Vec<_>>(),
-            output_columns
-                .iter()
-                .map(|column| column.column_id)
-                .collect::<Vec<_>>()
-        );
-    }
-
-    #[test]
-    fn aggregate_stats_are_independent_of_split_stage_metadata() {
-        use std::collections::HashMap;
-
-        use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
-        use crate::column_id::ColumnId;
-        use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
-        use crate::optimizer::operator::{AggStage, LogicalAggregateOp, Operator, ValuesOp};
-        use crate::optimizer::statistics::ColumnStatistic;
-        use crate::planner::payload::AggregateCall;
-
-        fn col_ref(id: u32, name: &str) -> TypedExpr {
-            TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: ColumnId::new_for_test(id),
-                    qualifier: Some("t".to_string()),
-                    column: name.to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    arrow::datatypes::DataType::Int64,
-                    false,
-                ),
-            }
-        }
-
-        fn output_column(id: u32, name: &str) -> OutputColumn {
-            OutputColumn {
-                column_id: ColumnId::new_for_test(id),
-                name: name.to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    arrow::datatypes::DataType::Int64,
-                    false,
-                ),
-
-                is_internal: false,
-            }
-        }
-
-        fn count_call() -> AggregateCall {
-            AggregateCall {
-                name: "count".to_string(),
-                distinct: false,
-                result_type: novarocks_scalar_types::FunctionValueType::new(
-                    arrow::datatypes::DataType::Int64,
-                    false,
-                ),
-                output_column_id: ColumnId::new_for_test(3),
-                source: crate::binding::AggregateArgumentSource::uncertified(
-                    vec![col_ref(2, "v")],
-                    vec![],
-                    crate::functions::test_resolved_aggregate(
-                        "count",
-                        &[arrow::datatypes::DataType::Int64],
-                        false,
-                    ),
-                ),
-            }
-        }
-
-        fn values_group(memo: &mut Memo) -> usize {
-            let id = memo.next_expr_id();
-            memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            })
-        }
-
-        let mut memo = Memo::new();
-        let child_group = values_group(&mut memo);
-        let mut child_props = LogicalProperties::new(vec![output_column(1, "k")], 10_000.0);
-        child_props.column_statistics.insert(
-            ColumnId::new_for_test(1),
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 10_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(100.0, Confidence::Exact)
-            },
-        );
-        memo.groups[child_group].logical_props = Some(child_props);
-
-        fn aggregate_expr(
-            memo: &mut Memo,
-            child_group: usize,
-            stage: AggStage,
-            is_merge: Vec<bool>,
-            is_split: bool,
-        ) -> MExpr {
-            let group_by = intern_exprs(
-                &mut memo.scalars,
-                &[col_ref(1, "k")],
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            let aggregates = intern_aggregate_calls(
-                &mut memo.scalars,
-                &[count_call()],
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            let output_columns = vec![output_column(1, "k"), output_column(3, "count(v)")];
-            let output_layout = full_aggregate_output_layout(group_by.len(), &output_columns);
-            MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalAggregate(LogicalAggregateOp::staged(
-                    stage,
-                    group_by,
-                    aggregates,
-                    output_layout,
-                    output_columns,
-                    is_merge,
-                    is_split,
-                )),
-                children: vec![child_group],
-            }
-        }
-
-        let single_group_by = intern_exprs(
-            &mut memo.scalars,
-            &[col_ref(1, "k")],
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let single_aggregates = intern_aggregate_calls(
-            &mut memo.scalars,
-            &[count_call()],
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let single_output_columns = vec![output_column(1, "k"), output_column(3, "count(v)")];
-        let single_output_layout =
-            full_aggregate_output_layout(single_group_by.len(), &single_output_columns);
-        let single = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(LogicalAggregateOp::single(
-                single_group_by,
-                single_aggregates,
-                single_output_layout,
-                single_output_columns,
-            )),
-            children: vec![child_group],
-        };
-        let local = aggregate_expr(&mut memo, child_group, AggStage::Local, vec![false], true);
-        let global = aggregate_expr(&mut memo, child_group, AggStage::Global, vec![true], true);
-        let global_without_split =
-            aggregate_expr(&mut memo, child_group, AggStage::Global, vec![true], false);
-
-        let table_stats = HashMap::new();
-        let single_stats =
-            derive_statistics(&single, &memo, &query_stats_input_for_test(&table_stats));
-        for alternative in [&local, &global, &global_without_split] {
-            let alternative_stats = derive_statistics(
-                alternative,
-                &memo,
-                &query_stats_input_for_test(&table_stats),
-            );
-            assert_eq!(
-                single_stats.output_row_count,
-                alternative_stats.output_row_count
-            );
-            assert_eq!(
-                single_stats.column_statistics.len(),
-                alternative_stats.column_statistics.len()
-            );
-        }
-    }
-
-    fn aggregate_expected_three_key_rows() -> f64 {
-        100.0 * 100.0_f64.sqrt() * 100.0_f64.powf(0.25)
-    }
-
-    fn assert_row_count_close(actual: f64, expected: f64) {
-        assert!(
-            (actual - expected).abs() < 0.000_001,
-            "expected row count {expected}, got {actual}"
-        );
-    }
-
-    fn stats_output_column(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId::new_for_test(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }
-    }
-
-    fn set_op_column_stat(
-        min_value: f64,
-        max_value: f64,
-        nulls_fraction: f64,
-        average_row_size: f64,
-        ndv: f64,
-        confidence: Confidence,
-    ) -> ColumnStatistic {
-        ColumnStatistic {
-            min_value,
-            max_value,
-            nulls_fraction,
-            average_row_size,
-            ..ColumnStatistic::for_test_with_ndv(ndv, confidence)
-        }
-    }
-
-    fn set_op_child_group(
-        memo: &mut Memo,
-        rows: f64,
-        row_count_confidence: Confidence,
-        output_name: &str,
-        stat: ColumnStatistic,
-    ) -> usize {
-        use crate::optimizer::memo::LogicalProperties;
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(vec![stats_output_column(1, output_name)], rows);
-        props.row_count_confidence = row_count_confidence;
-        props
-            .column_statistics
-            .insert(ColumnId::new_for_test(1), stat);
-        memo.groups[group].logical_props = Some(props);
-        group
-    }
-
-    fn set_op_child_group_without_column_stat(
-        memo: &mut Memo,
-        rows: f64,
-        row_count_confidence: Confidence,
-        output_name: &str,
-    ) -> usize {
-        use crate::optimizer::memo::LogicalProperties;
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(vec![stats_output_column(1, output_name)], rows);
-        props.row_count_confidence = row_count_confidence;
-        memo.groups[group].logical_props = Some(props);
-        group
-    }
-
-    #[test]
-    fn logical_union_all_saturates_rows_and_caps_merged_column_ndv() {
-        use crate::optimizer::estimate::arith::MAX_ROW_COUNT;
-        use crate::optimizer::operator::{Operator, UnionOp};
-
-        let mut memo = Memo::new();
-        let left = set_op_child_group(
-            &mut memo,
-            9.0e14,
-            Confidence::Exact,
-            "left_k",
-            set_op_column_stat(0.0, 20.0, 0.10, 8.0, 8.0e14, Confidence::Exact),
-        );
-        let right = set_op_child_group(
-            &mut memo,
-            9.0e14,
-            Confidence::Exact,
-            "right_k",
-            set_op_column_stat(-10.0, 10.0, 0.20, 16.0, 8.0e14, Confidence::Estimated),
-        );
-        let union = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalUnion(UnionOp {
-                all: true,
-                output_columns: vec![stats_output_column(10, "k")],
-                child_output_columns: vec![],
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&union, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, MAX_ROW_COUNT);
-        assert_eq!(stats.row_count_confidence, Confidence::Fallback);
-        let col = stat_by_name(&stats.column_statistics, "k");
-        assert_eq!(col.min_value, -10.0);
-        assert_eq!(col.max_value, 20.0);
-        assert_eq!(col.nulls_fraction, 0.20);
-        assert_eq!(col.average_row_size, 16.0);
-        assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), MAX_ROW_COUNT);
-        assert_eq!(col.confidence, Confidence::Estimated);
-    }
-
-    #[test]
-    fn logical_union_distinct_applies_correlation_and_merges_column_ranges() {
-        use crate::optimizer::operator::{Operator, UnionOp};
-
-        let mut memo = Memo::new();
-        let left = set_op_child_group(
-            &mut memo,
-            100.0,
-            Confidence::Exact,
-            "left_k",
-            set_op_column_stat(5.0, 30.0, 0.01, 8.0, 40.0, Confidence::Exact),
-        );
-        let right = set_op_child_group(
-            &mut memo,
-            300.0,
-            Confidence::Exact,
-            "right_k",
-            set_op_column_stat(-5.0, 50.0, 0.15, 12.0, 90.0, Confidence::Estimated),
-        );
-        let union = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalUnion(UnionOp {
-                all: false,
-                output_columns: vec![stats_output_column(10, "k")],
-                child_output_columns: vec![],
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&union, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 300.0);
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        let col = stat_by_name(&stats.column_statistics, "k");
-        assert_eq!(col.min_value, -5.0);
-        assert_eq!(col.max_value, 50.0);
-        assert_eq!(col.nulls_fraction, 0.15);
-        assert_eq!(col.average_row_size, 12.0);
-        assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 130.0);
-        assert_eq!(col.confidence, Confidence::Estimated);
-    }
-
-    #[test]
-    fn logical_union_column_stat_missing_child_degrades_confidence() {
-        use crate::optimizer::operator::{Operator, UnionOp};
-
-        let mut memo = Memo::new();
-        let left = set_op_child_group(
-            &mut memo,
-            100.0,
-            Confidence::Exact,
-            "left_k",
-            set_op_column_stat(5.0, 30.0, 0.01, 8.0, 40.0, Confidence::Exact),
-        );
-        let right =
-            set_op_child_group_without_column_stat(&mut memo, 200.0, Confidence::Exact, "right_k");
-        let union = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalUnion(UnionOp {
-                all: true,
-                output_columns: vec![stats_output_column(10, "k")],
-                child_output_columns: vec![],
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&union, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 300.0);
-        let col = stat_by_name(&stats.column_statistics, "k");
-        assert_eq!(col.min_value, 5.0);
-        assert_eq!(col.max_value, 30.0);
-        assert!(col.ndv_value().is_none());
-        assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 1.0);
-        assert_eq!(col.confidence, Confidence::Fallback);
-    }
-
-    #[test]
-    fn logical_intersect_halves_min_rows_and_uses_min_column_ndv() {
-        use crate::optimizer::operator::{IntersectOp, Operator};
-
-        let mut memo = Memo::new();
-        let left = set_op_child_group(
-            &mut memo,
-            1_000.0,
-            Confidence::Exact,
-            "left_k",
-            set_op_column_stat(0.0, 100.0, 0.10, 8.0, 80.0, Confidence::Exact),
-        );
-        let right = set_op_child_group(
-            &mut memo,
-            200.0,
-            Confidence::Exact,
-            "right_k",
-            set_op_column_stat(-20.0, 80.0, 0.25, 16.0, 30.0, Confidence::Estimated),
-        );
-        let intersect = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalIntersect(IntersectOp {
-                output_columns: vec![stats_output_column(10, "k")],
-                child_output_columns: vec![],
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&intersect, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 100.0);
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        let col = stat_by_name(&stats.column_statistics, "k");
-        assert_eq!(col.min_value, -20.0);
-        assert_eq!(col.max_value, 100.0);
-        assert_eq!(col.nulls_fraction, 0.25);
-        assert_eq!(col.average_row_size, 16.0);
-        assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 30.0);
-        assert_eq!(col.confidence, Confidence::Estimated);
-    }
-
-    #[test]
-    fn logical_except_halves_first_rows_and_merges_column_stats_with_min_ndv() {
-        use crate::optimizer::operator::{ExceptOp, Operator};
-
-        let mut memo = Memo::new();
-        let left = set_op_child_group(
-            &mut memo,
-            1_000.0,
-            Confidence::Exact,
-            "left_k",
-            set_op_column_stat(10.0, 100.0, 0.05, 8.0, 80.0, Confidence::Exact),
-        );
-        let right = set_op_child_group(
-            &mut memo,
-            400.0,
-            Confidence::Exact,
-            "right_k",
-            set_op_column_stat(-10.0, 70.0, 0.20, 16.0, 30.0, Confidence::Estimated),
-        );
-        let except = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalExcept(ExceptOp {
-                output_columns: vec![stats_output_column(10, "k")],
-                child_output_columns: vec![],
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&except, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 500.0);
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        let col = stat_by_name(&stats.column_statistics, "k");
-        assert_eq!(col.min_value, -10.0);
-        assert_eq!(col.max_value, 100.0);
-        assert_eq!(col.nulls_fraction, 0.20);
-        assert_eq!(col.average_row_size, 16.0);
-        assert_eq!(col.ndv_or_legacy_unknown_sentinel_for_test(), 30.0);
-        assert_eq!(col.confidence, Confidence::Estimated);
-    }
-
-    fn aggregate_child_stat(ndv: f64) -> ColumnStatistic {
-        ColumnStatistic {
-            min_value: 0.0,
-            max_value: 1_000_000.0,
-            nulls_fraction: 0.0,
-            average_row_size: 8.0,
-            ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-        }
-    }
-
-    fn aggregate_ndv_child_group(
-        memo: &mut Memo,
-        row_count: f64,
-        row_count_confidence: Confidence,
-    ) -> usize {
-        use crate::optimizer::memo::LogicalProperties;
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let id = memo.next_expr_id();
-        let group = memo.new_group(MExpr {
-            id,
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(
-            vec![
-                stats_output_column(1, "k1"),
-                stats_output_column(2, "k2"),
-                stats_output_column(3, "k3"),
-            ],
-            row_count,
-        );
-        props.row_count_confidence = row_count_confidence;
-        for name in ["k1", "k2", "k3"] {
-            props
-                .column_statistics
-                .insert(test_col_id(name), aggregate_child_stat(100.0));
-        }
-        memo.groups[group].logical_props = Some(props);
-        group
-    }
-
-    fn aggregate_group_keys() -> Vec<TypedExpr> {
-        vec![col_ref("k1"), col_ref("k2"), col_ref("k3")]
-    }
-
-    fn aggregate_group_key_ids(memo: &mut Memo) -> Vec<ScalarId> {
-        intern_exprs(
-            &mut memo.scalars,
-            &aggregate_group_keys(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap()
-    }
-
-    fn aggregate_output_columns() -> Vec<OutputColumn> {
-        vec![
-            stats_output_column(1, "k1"),
-            stats_output_column(2, "k2"),
-            stats_output_column(3, "k3"),
-        ]
-    }
-
-    fn full_aggregate_output_layout(
-        group_by_len: usize,
-        output_columns: &[OutputColumn],
-    ) -> AggregateOutputLayout {
-        AggregateOutputLayout::new(
-            output_columns.iter().take(group_by_len).cloned().collect(),
-            output_columns.iter().skip(group_by_len).cloned().collect(),
-        )
-    }
-
-    fn aggregate_output_layout() -> AggregateOutputLayout {
-        let output_columns = aggregate_output_columns();
-        full_aggregate_output_layout(aggregate_group_keys().len(), &output_columns)
-    }
-
-    #[test]
-    fn logical_aggregate_stats_use_damped_group_ndv_and_child_confidence() {
-        use crate::optimizer::operator::{LogicalAggregateOp, Operator};
-
-        let expected = aggregate_expected_three_key_rows();
-        assert!(expected < 100.0 * 100.0 * 100.0);
-
-        let mut memo = Memo::new();
-        let exact_child = aggregate_ndv_child_group(&mut memo, 1_000_000.0, Confidence::Exact);
-        let fallback_child =
-            aggregate_ndv_child_group(&mut memo, 1_000_000.0, Confidence::Fallback);
-
-        let exact_agg = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(LogicalAggregateOp::single(
-                aggregate_group_key_ids(&mut memo),
-                vec![],
-                aggregate_output_layout(),
-                aggregate_output_columns(),
-            )),
-            children: vec![exact_child],
-        };
-        let fallback_agg = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(LogicalAggregateOp::single(
-                aggregate_group_key_ids(&mut memo),
-                vec![],
-                aggregate_output_layout(),
-                aggregate_output_columns(),
-            )),
-            children: vec![fallback_child],
-        };
-
-        let exact_stats = derive_statistics(&exact_agg, &memo, &empty_stats_input());
-        assert_row_count_close(exact_stats.output_row_count, expected);
-        assert_eq!(exact_stats.row_count_confidence, Confidence::Estimated);
-
-        let fallback_stats = derive_statistics(&fallback_agg, &memo, &empty_stats_input());
-        assert_row_count_close(fallback_stats.output_row_count, expected);
-        assert_eq!(fallback_stats.row_count_confidence, Confidence::Fallback);
-    }
-
-    #[test]
-    fn physical_hash_aggregate_stats_use_damped_group_ndv_and_child_confidence() {
-        use crate::optimizer::operator::{AggMode, Operator, PhysicalHashAggregateOp};
-
-        let expected = aggregate_expected_three_key_rows();
-        assert!(expected < 100.0 * 100.0 * 100.0);
-
-        let mut memo = Memo::new();
-        let exact_child = aggregate_ndv_child_group(&mut memo, 1_000_000.0, Confidence::Exact);
-        let fallback_child =
-            aggregate_ndv_child_group(&mut memo, 1_000_000.0, Confidence::Fallback);
-
-        let exact_agg = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
-                mode: AggMode::Single,
-                group_by: aggregate_group_key_ids(&mut memo),
-                aggregates: vec![],
-                output_layout: aggregate_output_layout(),
-                output_columns: aggregate_output_columns(),
-                is_merge: vec![],
-            }),
-            children: vec![exact_child],
-        };
-        let fallback_agg = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
-                mode: AggMode::Single,
-                group_by: aggregate_group_key_ids(&mut memo),
-                aggregates: vec![],
-                output_layout: aggregate_output_layout(),
-                output_columns: aggregate_output_columns(),
-                is_merge: vec![],
-            }),
-            children: vec![fallback_child],
-        };
-
-        let exact_stats = derive_statistics(&exact_agg, &memo, &empty_stats_input());
-        assert_row_count_close(exact_stats.output_row_count, expected);
-        assert_eq!(exact_stats.row_count_confidence, Confidence::Estimated);
-
-        let fallback_stats = derive_statistics(&fallback_agg, &memo, &empty_stats_input());
-        assert_row_count_close(fallback_stats.output_row_count, expected);
-        assert_eq!(fallback_stats.row_count_confidence, Confidence::Fallback);
-    }
-
-    #[test]
-    fn grouped_aggregate_preserves_group_key_column_statistics() {
-        use crate::optimizer::operator::{
-            AggMode, LogicalAggregateOp, Operator, PhysicalHashAggregateOp,
-        };
-
-        let expected = aggregate_expected_three_key_rows();
-        let mut memo = Memo::new();
-        let child = aggregate_ndv_child_group(&mut memo, 1_000_000.0, Confidence::Fallback);
-
-        let logical = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(LogicalAggregateOp::single(
-                aggregate_group_key_ids(&mut memo),
-                vec![],
-                aggregate_output_layout(),
-                aggregate_output_columns(),
-            )),
-            children: vec![child],
-        };
-        let physical = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
-                mode: AggMode::Single,
-                group_by: aggregate_group_key_ids(&mut memo),
-                aggregates: vec![],
-                output_layout: aggregate_output_layout(),
-                output_columns: aggregate_output_columns(),
-                is_merge: vec![],
-            }),
-            children: vec![child],
-        };
-
-        for stats in [
-            derive_statistics(&logical, &memo, &empty_stats_input()),
-            derive_statistics(&physical, &memo, &empty_stats_input()),
-        ] {
-            assert_row_count_close(stats.output_row_count, expected);
-            assert_eq!(
-                stat_by_name(&stats.column_statistics, "k1")
-                    .ndv_or_legacy_unknown_sentinel_for_test(),
-                100.0
-            );
-            assert_eq!(
-                stat_by_name(&stats.column_statistics, "k2")
-                    .ndv_or_legacy_unknown_sentinel_for_test(),
-                100.0
-            );
-            assert_eq!(
-                stat_by_name(&stats.column_statistics, "k3")
-                    .ndv_or_legacy_unknown_sentinel_for_test(),
-                100.0
-            );
-        }
-    }
-
-    #[test]
-    fn aggregate_stats_empty_group_by_keeps_scalar_behavior() {
-        use crate::optimizer::operator::{
-            AggMode, LogicalAggregateOp, Operator, PhysicalHashAggregateOp,
-        };
-
-        let mut memo = Memo::new();
-        let child = aggregate_ndv_child_group(&mut memo, 1_000_000.0, Confidence::Fallback);
-        let logical = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(LogicalAggregateOp::single(
-                vec![],
-                vec![],
-                AggregateOutputLayout::new(vec![stats_output_column(4, "count(*)")], vec![]),
-                vec![stats_output_column(4, "count(*)")],
-            )),
-            children: vec![child],
-        };
-        let physical = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
-                mode: AggMode::Single,
-                group_by: vec![],
-                aggregates: vec![],
-                output_layout: AggregateOutputLayout::new(
-                    vec![stats_output_column(4, "count(*)")],
-                    vec![],
-                ),
-                output_columns: vec![stats_output_column(4, "count(*)")],
-                is_merge: vec![],
-            }),
-            children: vec![child],
-        };
-
-        let logical_stats = derive_statistics(&logical, &memo, &empty_stats_input());
-        assert_eq!(logical_stats.output_row_count, 1.0);
-        assert_eq!(logical_stats.row_count_confidence, Confidence::Estimated);
-        assert!(logical_stats.column_statistics.is_empty());
-
-        let physical_stats = derive_statistics(&physical, &memo, &empty_stats_input());
-        assert_eq!(physical_stats.output_row_count, 1.0);
-        assert_eq!(physical_stats.row_count_confidence, Confidence::Estimated);
-        assert!(physical_stats.column_statistics.is_empty());
-    }
-
-    #[test]
-    fn derive_statistics_is_child_sensitive_across_groups() {
-        use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
-        use crate::column_id::ColumnId;
-        use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
-        use crate::optimizer::operator::{AggMode, Operator, PhysicalHashAggregateOp, ValuesOp};
-        use crate::optimizer::statistics::ColumnStatistic;
-
-        fn col_ref(id: u32, name: &str) -> TypedExpr {
-            TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: ColumnId::new_for_test(id),
-                    qualifier: Some("t".to_string()),
-                    column: name.to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    arrow::datatypes::DataType::Int64,
-                    false,
-                ),
-            }
-        }
-        fn output_column(id: u32, name: &str) -> OutputColumn {
-            OutputColumn {
-                column_id: ColumnId::new_for_test(id),
-                name: name.to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    arrow::datatypes::DataType::Int64,
-                    false,
-                ),
-
-                is_internal: false,
-            }
-        }
-        // A leaf group with the given row_count and a single group-by column (id=1).
-        fn child_with_stats(memo: &mut Memo, rows: f64, ndv: f64) -> usize {
-            let id = memo.next_expr_id();
-            let g = memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![output_column(1, "k")], rows);
-            props.column_statistics.insert(
-                ColumnId::new_for_test(1),
-                ColumnStatistic {
-                    min_value: 0.0,
-                    max_value: rows,
-                    nulls_fraction: 0.0,
-                    average_row_size: 8.0,
-                    ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-                },
-            );
-            memo.groups[g].logical_props = Some(props);
-            g
-        }
-        fn agg_over(child: usize, memo: &mut Memo) -> MExpr {
-            let group_by = intern_exprs(
-                &mut memo.scalars,
-                &[col_ref(1, "k")],
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            let output_columns = vec![output_column(1, "k")];
-            MExpr {
-                id: memo.next_expr_id(), // id is irrelevant to derive_statistics
-                op: Operator::PhysicalHashAggregate(PhysicalHashAggregateOp {
-                    mode: AggMode::Single,
-                    group_by,
-                    aggregates: vec![],
-                    output_layout: AggregateOutputLayout::new(output_columns.clone(), vec![]),
-                    output_columns,
-                    is_merge: vec![],
-                }),
-                children: vec![child],
-            }
-        }
-
-        let mut memo = Memo::new();
-        // big: rows=200, NDV=100 -> agg_group_rows = min(100, 200) = 100.
-        let big = child_with_stats(&mut memo, 200.0, 100.0);
-        // small: rows=100, NDV=50 -> agg_group_rows = min(50, 100) = 50.
-        let small = child_with_stats(&mut memo, 100.0, 50.0);
-
-        let big_stats = derive_statistics(&agg_over(big, &mut memo), &memo, &empty_stats_input());
-        let small_stats =
-            derive_statistics(&agg_over(small, &mut memo), &memo, &empty_stats_input());
-
-        // Same op, different children -> different derived statistics. These two
-        // aggregates have different children, so they are DIFFERENT memo groups;
-        // this asserts derive_statistics is child-sensitive ACROSS groups. It does
-        // NOT imply within-group per-expr variation: members of one group are
-        // logically equivalent, so the per-group collapsed statistic is correct
-        // (search now reads the per-group stat, not a per-expr derivation).
-        assert!(
-            big_stats.output_row_count > small_stats.output_row_count,
-            "per-expr own_stats must differ: big={} small={}",
-            big_stats.output_row_count,
-            small_stats.output_row_count
-        );
-        assert_ne!(big_stats.output_row_count, small_stats.output_row_count);
-    }
-
-    fn col_ref(name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: test_col_id(name),
-                qualifier: None,
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        }
-    }
-
-    fn int_lit(v: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(crate::analysis::LiteralValue::Int(v)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        }
-    }
-
-    fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        crate::common::binary_operator::test_operator(
-            crate::analysis::BinOp::Eq,
-            left,
-            right,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        )
-    }
-
-    fn selected_comparison(
-        operator: novarocks_scalar_types::OperatorFunction,
-        left: TypedExpr,
-        right: TypedExpr,
-    ) -> TypedExpr {
-        use novarocks_functions::FunctionBindingRequest;
-        use novarocks_scalar_types::DecimalOverflowPolicy;
-
-        let control = crate::optimizer::test_optimizer_control();
-        let policy = crate::constant::test_constant_policy();
-        let arguments = [&left, &right]
-            .map(|argument| crate::analysis::function_argument(argument, policy, control).unwrap());
-        let binding = crate::functions::builtin_sql_function_catalog()
-            .resolve_scalar_operator_binding(
-                operator,
-                FunctionBindingRequest {
-                    arguments: &arguments,
-                    logical_argument_count: arguments.len(),
-                    expected_result_type: None,
-                },
-                control,
-            )
-            .expect("installed comparison for exact fixture arguments");
-        crate::common::binary_operator::typed_call(
-            crate::binding::SqlFunctionBinding::from_plan(
-                crate::binding::PlanBindingAuthority::Optimizer(
-                    crate::optimizer::BindingAuthority(()),
-                ),
-                binding,
-                DecimalOverflowPolicy::OutputNull,
-            ),
-            vec![left, right],
-        )
-    }
-
-    fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::BooleanConnective {
-                left: novarocks_sql_parser::ast::AstBox::new(left),
-                op: crate::common::BooleanOp::And,
-                right: novarocks_sql_parser::ast::AstBox::new(right),
-            },
-        }
-    }
-
-    fn nested_expr(expr: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            value_type: expr.value_type.clone(),
-
-            kind: ExprKind::Nested(novarocks_sql_parser::ast::AstBox::new(expr)),
-        }
-    }
-
-    fn filter_ndv_child_stat(ndv: f64) -> ColumnStatistic {
-        ColumnStatistic {
-            min_value: 7.0,
-            max_value: 77.0,
-            nulls_fraction: 0.0,
-            average_row_size: 8.0,
-            ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-        }
-    }
-
-    fn filter_ndv_child_group(memo: &mut Memo) -> usize {
-        use crate::optimizer::memo::LogicalProperties;
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(vec![], 1_000.0);
-        props.row_count_confidence = Confidence::Exact;
-        props
-            .column_statistics
-            .insert(test_col_id("filter_col"), filter_ndv_child_stat(10.0));
-        props
-            .column_statistics
-            .insert(test_col_id("payload"), filter_ndv_child_stat(1_000.0));
-        memo.groups[group].logical_props = Some(props);
-        group
-    }
-
-    fn assert_filter_caps_payload_ndv(stats: Statistics) {
-        assert!(
-            (stats.output_row_count - 100.0).abs() < 0.000_001,
-            "expected filter output rows 100, got {}",
-            stats.output_row_count
-        );
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        let payload = stat_by_name(&stats.column_statistics, "payload");
-        assert_eq!(payload.ndv_or_legacy_unknown_sentinel_for_test(), 100.0);
-        assert_eq!(payload.min_value, 7.0);
-        assert_eq!(payload.max_value, 77.0);
-    }
-
-    #[test]
-    fn logical_filter_caps_payload_ndv_at_output_rows() {
-        use crate::optimizer::operator::{FilterOp, Operator};
-
-        let mut memo = Memo::new();
-        let child = filter_ndv_child_group(&mut memo);
-        let filter = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalFilter(FilterOp {
-                predicate: intern_typed(
-                    &mut memo.scalars,
-                    &eq_expr(col_ref("filter_col"), int_lit(1)),
-                    crate::optimizer::test_optimizer_control(),
-                )
-                .unwrap(),
-            }),
-            children: vec![child],
-        };
-
-        assert_filter_caps_payload_ndv(derive_statistics(&filter, &memo, &empty_stats_input()));
-    }
-
-    #[test]
-    fn physical_filter_caps_payload_ndv_at_output_rows() {
-        use crate::optimizer::operator::{FilterOp, Operator};
-
-        let mut memo = Memo::new();
-        let child = filter_ndv_child_group(&mut memo);
-        let filter = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalFilter(FilterOp {
-                predicate: intern_typed(
-                    &mut memo.scalars,
-                    &eq_expr(col_ref("filter_col"), int_lit(1)),
-                    crate::optimizer::test_optimizer_control(),
-                )
-                .unwrap(),
-            }),
-            children: vec![child],
-        };
-
-        assert_filter_caps_payload_ndv(derive_statistics(&filter, &memo, &empty_stats_input()));
-    }
-
-    #[test]
-    fn scan_group_stats() {
-        let (name, ts) = make_table_stats("orders", 100_000, &[("id", 100_000.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        let plan = scan_plan("orders", &["id"]);
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((props.row_count - 100_000.0).abs() < 1.0);
-        assert_eq!(props.output_columns.len(), 1);
-        assert_eq!(props.output_columns[0].name, "id");
-    }
-
-    #[test]
-    fn filter_group_stats() {
-        let (name, ts) = make_table_stats("t", 10_000, &[("a", 100.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        let scan = scan_plan("t", &["a"]);
-        let pred = eq_expr(col_ref("a"), int_lit(42));
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Filter(PlanFilterNode { predicate: pred }),
-            vec![scan],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Scan group (0): 10000 rows
-        let scan_props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((scan_props.row_count - 10_000.0).abs() < 1.0);
-
-        // Filter group (1): with column stats now flowing through
-        // child_statistics, `a = 42` uses real NDV(a)=100 -> selectivity
-        // 1/100 = 0.01 -> 10000 * 0.01 = 100 rows.
-        let filter_props = memo.groups[1].logical_props.as_ref().unwrap();
-        assert!((filter_props.row_count - 100.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn physical_hash_join_stats_use_shared_cardinality_estimator() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{
-            JoinDistribution, Operator, PhysicalHashJoinEqCondition, PhysicalHashJoinOp, ValuesOp,
-        };
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, stats: &[(&str, f64)]) -> usize {
-            let id = memo.next_expr_id();
-            let group = memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], 1_000.0);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, &[("l_k1", 100.0), ("l_k2", 100.0)]);
-        let right = values_group(&mut memo, &[("r_k1", 100.0), ("r_k2", 100.0)]);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-                join_type: JoinKind::Inner,
-                build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-                distribution: JoinDistribution::Broadcast,
-                condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-                    keys: vec![
-                        PhysicalHashJoinEqCondition {
-                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                            left: intern_typed(
-                                &mut memo.scalars,
-                                &col_ref("l_k1"),
-                                crate::optimizer::test_optimizer_control(),
-                            )
-                            .unwrap(),
-                            right: intern_typed(
-                                &mut memo.scalars,
-                                &col_ref("r_k1"),
-                                crate::optimizer::test_optimizer_control(),
-                            )
-                            .unwrap(),
-                            null_safe: false,
-                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                        },
-                        PhysicalHashJoinEqCondition {
-                            facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                            left: intern_typed(
-                                &mut memo.scalars,
-                                &col_ref("l_k2"),
-                                crate::optimizer::test_optimizer_control(),
-                            )
-                            .unwrap(),
-                            right: intern_typed(
-                                &mut memo.scalars,
-                                &col_ref("r_k2"),
-                                crate::optimizer::test_optimizer_control(),
-                            )
-                            .unwrap(),
-                            null_safe: false,
-                            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                        },
-                    ],
-                    residual: None,
-                },
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert!(
-            (stats.output_row_count - 1_000.0).abs() < 1.0,
-            "expected shared estimator output, got {}",
-            stats.output_row_count
-        );
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        assert!(has_stat(&stats.column_statistics, "l_k1"));
-        assert!(has_stat(&stats.column_statistics, "r_k1"));
-    }
-
-    #[test]
-    fn physical_hash_join_caps_output_ndv_and_merges_key_equivalence() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{
-            JoinDistribution, Operator, PhysicalHashJoinEqCondition, PhysicalHashJoinOp, ValuesOp,
-        };
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(
-            &mut memo,
-            100.0,
-            &[("l_key", 100.0), ("l_payload", 1_000.0)],
-        );
-        let right = values_group(&mut memo, 40.0, &[("r_key", 20.0), ("r_payload", 500.0)]);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-                join_type: JoinKind::Inner,
-                build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-                distribution: JoinDistribution::Broadcast,
-                condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-                    keys: vec![PhysicalHashJoinEqCondition {
-                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                        left: intern_typed(
-                            &mut memo.scalars,
-                            &col_ref("l_key"),
-                            crate::optimizer::test_optimizer_control(),
-                        )
-                        .unwrap(),
-                        right: intern_typed(
-                            &mut memo.scalars,
-                            &col_ref("r_key"),
-                            crate::optimizer::test_optimizer_control(),
-                        )
-                        .unwrap(),
-                        null_safe: false,
-                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                    }],
-                    residual: None,
-                },
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 40.0);
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_payload")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            40.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_payload")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            40.0
-        );
-    }
-
-    #[test]
-    fn logical_join_stats_use_shared_cardinality_estimator_for_condition() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let id = memo.next_expr_id();
-            let group = memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 1_000.0, &[("l_key", 100.0)]);
-        let right = values_group(&mut memo, 50.0, &[("r_key", 50.0)]);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &selected_comparison(
-                            novarocks_scalar_types::OperatorFunction::Equal,
-                            col_ref("l_key"),
-                            col_ref("r_key"),
-                        ),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert!(
-            (stats.output_row_count - 500.0).abs() < 1.0,
-            "expected shared estimator output, got {}",
-            stats.output_row_count
-        );
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        assert!(has_stat(&stats.column_statistics, "l_key"));
-        assert!(has_stat(&stats.column_statistics, "r_key"));
-    }
-
-    #[test]
-    fn logical_join_condition_merges_key_equivalence_and_caps_payload_ndv() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(
-            &mut memo,
-            10_000.0,
-            &[("l_key", 100.0), ("l_payload", 1_000_000.0)],
-        );
-        let right = values_group(
-            &mut memo,
-            4_000.0,
-            &[("r_key", 20.0), ("r_payload", 500_000.0)],
-        );
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &eq_expr(col_ref("l_key"), col_ref("r_key")),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 400_000.0);
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_payload")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            400_000.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_payload")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            400_000.0
-        );
-    }
-
-    #[test]
-    fn logical_join_applies_only_residual_non_equi_selectivity() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(
-            &mut memo,
-            1_000.0,
-            &[("l_key", 100.0), ("l_payload", 200.0)],
-        );
-        let right = values_group(&mut memo, 100.0, &[("r_key", 100.0)]);
-        let condition = and_expr(
-            eq_expr(col_ref("l_key"), col_ref("r_key")),
-            eq_expr(col_ref("l_payload"), int_lit(7)),
-        );
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &condition,
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 5.0);
-    }
-
-    #[test]
-    fn selected_comparison_keeps_scan_selectivity_and_unknown_join_residual() {
-        use novarocks_scalar_types::{FunctionValueType, OperatorFunction};
-
-        let predicate = selected_comparison(
-            OperatorFunction::Equal,
-            col_ref("l_filter"),
-            TypedExpr {
-                kind: ExprKind::Literal(LiteralValue::Int(7)),
-                value_type: FunctionValueType::new(DataType::Int32, false),
-            },
-        );
-        let control = crate::optimizer::test_optimizer_control();
-        let mut arena = ScalarArena::new();
-        let predicate = intern_typed(&mut arena, &predicate, control).unwrap();
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate).unwrap();
-        let known = HashMap::from([(
-            test_col_id("l_filter"),
-            ColumnStatistic::for_test_with_ndv(20.0, Confidence::Exact),
-        )]);
-        assert_eq!(
-            estimate_selectivity_scalar(&arena, predicate, &known, &mut work).unwrap(),
-            0.05
-        );
-        let unknown = HashMap::from([(test_col_id("l_filter"), ColumnStatistic::unknown())]);
-        let join = estimate_join_condition_scalar(
-            &arena,
-            Some(predicate),
-            &unknown,
-            &HashMap::new(),
-            &mut work,
-        )
-        .unwrap();
-        assert!(join.eq_key_ndvs.is_empty());
-        assert_eq!(
-            join.residual_selectivity,
-            Some((0.5, Confidence::Estimated))
-        );
-        work.finish().unwrap();
-    }
-
-    #[test]
-    fn logical_join_reversed_condition_merges_key_equivalence() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 10_000.0, &[("l_key", 100.0)]);
-        let right = values_group(&mut memo, 4_000.0, &[("r_key", 20.0)]);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &eq_expr(col_ref("r_key"), col_ref("l_key")),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-    }
-
-    #[test]
-    fn logical_join_nested_and_condition_merges_multiple_key_pairs() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 10_000.0, &[("l_k1", 100.0), ("l_k2", 500.0)]);
-        let right = values_group(&mut memo, 4_000.0, &[("r_k1", 20.0), ("r_k2", 50.0)]);
-        let condition = nested_expr(and_expr(
-            nested_expr(selected_comparison(
-                novarocks_scalar_types::OperatorFunction::Equal,
-                col_ref("l_k1"),
-                col_ref("r_k1"),
-            )),
-            nested_expr(selected_comparison(
-                novarocks_scalar_types::OperatorFunction::Identical,
-                col_ref("r_k2"),
-                col_ref("l_k2"),
-            )),
-        ));
-        let condition = intern_typed(
-            &mut memo.scalars,
-            &condition,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        assert_eq!(
-            collect_equi_join_column_pairs_scalar(&memo.scalars, Some(condition)),
-            vec![
-                (test_col_id("l_k1"), test_col_id("r_k1")),
-                (test_col_id("r_k2"), test_col_id("l_k2")),
-            ]
-        );
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(condition),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 8_000.0);
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_k1")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_k1")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_k2")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            50.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_k2")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            50.0
-        );
-    }
-
-    #[test]
-    fn logical_join_unknown_key_ndv_does_not_collapse_real_side_to_one() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn values_group(memo: &mut Memo, rows: f64, name: &str, stat: ColumnStatistic) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            props.column_statistics.insert(test_col_id(name), stat);
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let real_key = ColumnStatistic {
-            min_value: 0.0,
-            max_value: 1_000.0,
-            nulls_fraction: 0.0,
-            average_row_size: 8.0,
-            ..ColumnStatistic::for_test_with_ndv(100.0, Confidence::Exact)
-        };
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 10_000.0, "l_key", real_key);
-        let right = values_group(&mut memo, 4_000.0, "r_key", ColumnStatistic::unknown());
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &selected_comparison(
-                            novarocks_scalar_types::OperatorFunction::Equal,
-                            col_ref("l_key"),
-                            col_ref("r_key"),
-                        ),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            100.0
-        );
-        assert!(
-            stat_by_name(&stats.column_statistics, "r_key")
-                .ndv_value()
-                .is_none()
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_key")
-                .ndv_or_legacy_unknown_sentinel_for_test(),
-            1.0
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "l_key").confidence,
-            Confidence::Exact
-        );
-        assert_eq!(
-            stat_by_name(&stats.column_statistics, "r_key").confidence,
-            Confidence::Fallback
-        );
-    }
-
-    #[test]
-    fn p4_self_join_same_name_columns_keep_distinct_statistics() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{LogicalJoinOp, Operator, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn col_ref_with_id(column_id: ColumnId) -> TypedExpr {
-            TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id,
-                    qualifier: None,
-                    column: "id".to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, column_id: ColumnId, ndv: f64) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            props.column_statistics.insert(column_id, column_stat(ndv));
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let left_id = ColumnId::new_for_test(101);
-        let right_id = ColumnId::new_for_test(201);
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 10_000.0, left_id, 100.0);
-        let right = values_group(&mut memo, 4_000.0, right_id, 20.0);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &eq_expr(col_ref_with_id(left_id), col_ref_with_id(right_id)),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert_eq!(stats.output_row_count, 400_000.0);
-        assert_eq!(
-            stats.column_statistics[&left_id].ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-        assert_eq!(
-            stats.column_statistics[&right_id].ndv_or_legacy_unknown_sentinel_for_test(),
-            20.0
-        );
-    }
-
-    #[test]
-    fn physical_nest_loop_join_stats_use_shared_cardinality_estimator_for_non_equi_semi() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{Operator, PhysicalNestLoopJoinOp, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let id = memo.next_expr_id();
-            let group = memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 1_000.0, &[("l_filter", 100.0)]);
-        let right = values_group(&mut memo, 50.0, &[("r_payload", 50.0)]);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
-                join_type: JoinKind::LeftSemi,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &eq_expr(col_ref("l_filter"), int_lit(7)),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert!(
-            (stats.output_row_count - 10.0).abs() < 1.0,
-            "expected shared estimator output, got {}",
-            stats.output_row_count
-        );
-        assert_eq!(stats.row_count_confidence, Confidence::Estimated);
-        assert!(has_stat(&stats.column_statistics, "l_filter"));
-        assert!(!has_stat(&stats.column_statistics, "r_payload"));
-    }
-
-    #[test]
-    fn physical_nest_loop_right_anti_keeps_only_right_side_stats() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{Operator, PhysicalNestLoopJoinOp, ValuesOp};
-
-        fn column_stat(ndv: f64) -> ColumnStatistic {
-            ColumnStatistic {
-                min_value: 0.0,
-                max_value: 1_000.0,
-                nulls_fraction: 0.0,
-                average_row_size: 8.0,
-                ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-            }
-        }
-
-        fn values_group(memo: &mut Memo, rows: f64, stats: &[(&str, f64)]) -> usize {
-            let id = memo.next_expr_id();
-            let group = memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], rows);
-            props.row_count_confidence = Confidence::Exact;
-            for &(name, ndv) in stats {
-                props
-                    .column_statistics
-                    .insert(test_col_id(name), column_stat(ndv));
-            }
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        let mut memo = Memo::new();
-        let left = values_group(&mut memo, 1_000.0, &[("l_payload", 100.0)]);
-        let right = values_group(&mut memo, 50.0, &[("r_filter", 50.0)]);
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalNestLoopJoin(PhysicalNestLoopJoinOp {
-                join_type: JoinKind::RightAnti,
-                condition: Some(
-                    intern_typed(
-                        &mut memo.scalars,
-                        &eq_expr(col_ref("r_filter"), int_lit(7)),
-                        crate::optimizer::test_optimizer_control(),
-                    )
-                    .unwrap(),
-                ),
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        assert!(
-            (stats.output_row_count - 20.0).abs() < 1.0,
-            "expected right anti output, got {}",
-            stats.output_row_count
-        );
-        assert!(!has_stat(&stats.column_statistics, "l_payload"));
-        assert!(has_stat(&stats.column_statistics, "r_filter"));
-    }
-
-    #[test]
-    fn window_stats_preserve_child_columns_and_mark_window_outputs_fallback() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{Operator, ValuesOp, WindowOp};
-
-        fn window_expr(output_name: &str) -> WindowExpr {
-            WindowExpr {
-                name: "row_number".to_string(),
-                args: vec![],
-                distinct: false,
-                binding: crate::analysis::test_window_binding(
-                    "row_number",
-                    &[],
-                    DataType::Int64,
-                    false,
-                ),
-                function_order_by: vec![],
-                aggregate_binding: None,
-                partition_by: vec![],
-                order_by: vec![],
-                window_frame: None,
-                result_type: DataType::Int64,
-                output_name: output_name.to_string(),
-                output_column_id: test_col_id(output_name),
-                ignore_nulls: false,
-            }
-        }
-
-        fn child_group(memo: &mut Memo) -> usize {
-            let group = memo.new_group(MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![stats_output_column(1, "base")], 25.0);
-            props.row_count_confidence = Confidence::Exact;
-            props.column_statistics.insert(
-                test_col_id("base"),
-                ColumnStatistic {
-                    min_value: 1.0,
-                    max_value: 10.0,
-                    nulls_fraction: 0.0,
-                    average_row_size: 8.0,
-                    ..ColumnStatistic::for_test_with_ndv(10.0, Confidence::Exact)
-                },
-            );
-            memo.groups[group].logical_props = Some(props);
-            group
-        }
-
-        fn assert_window_stats(stats: Statistics) {
-            assert_eq!(stats.output_row_count, 25.0);
-            assert_eq!(stats.row_count_confidence, Confidence::Exact);
-            assert_eq!(
-                stat_by_name(&stats.column_statistics, "base")
-                    .ndv_or_legacy_unknown_sentinel_for_test(),
-                10.0
-            );
-            let row_number = stat_by_name(&stats.column_statistics, "rn");
-            assert_eq!(row_number.confidence, Confidence::Fallback);
-            assert_eq!(row_number.ndv_or_legacy_unknown_sentinel_for_test(), 1.0);
-        }
-
-        let mut memo = Memo::new();
-        let child = child_group(&mut memo);
-        let logical_window_exprs = intern_window_exprs(
-            &mut memo.scalars,
-            &[window_expr("rn")],
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let logical_window = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalWindow(WindowOp {
-                window_exprs: logical_window_exprs,
-                output_columns: vec![stats_output_column(1, "base"), stats_output_column(2, "rn")],
-            }),
-            children: vec![child],
-        };
-        assert_window_stats(derive_statistics(
-            &logical_window,
-            &memo,
-            &empty_stats_input(),
-        ));
-
-        let physical_window_exprs = intern_window_exprs(
-            &mut memo.scalars,
-            &[window_expr("rn")],
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let physical_window = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalWindow(WindowOp {
-                window_exprs: physical_window_exprs,
-                output_columns: vec![stats_output_column(1, "base"), stats_output_column(2, "rn")],
-            }),
-            children: vec![child],
-        };
-        assert_window_stats(derive_statistics(
-            &physical_window,
-            &memo,
-            &empty_stats_input(),
-        ));
-    }
-
-    #[test]
-    fn join_group_stats() {
-        let (ln, lt) = make_table_stats("lineitem", 6_000_000, &[("l_orderkey", 1_500_000.0)]);
-        let (on, ot) = make_table_stats("orders", 1_500_000, &[("o_orderkey", 1_500_000.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(ln, lt);
-        table_stats.insert(on, ot);
-
-        let left = scan_plan("lineitem", &["l_orderkey"]);
-        let right = scan_plan("orders", &["o_orderkey"]);
-        let cond = eq_expr(col_ref("l_orderkey"), col_ref("o_orderkey"));
-
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(cond),
-            }),
-            vec![left, right],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Join group should have stats derived.
-        let join_props = memo.groups[2].logical_props.as_ref().unwrap();
-        assert!(join_props.row_count > 0.0);
-        // Output columns should include both sides.
-        assert_eq!(join_props.output_columns.len(), 2);
-    }
-
-    #[test]
-    fn aggregate_group_stats() {
-        let (name, ts) = make_table_stats("t", 100_000, &[("status", 5.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        let scan = scan_plan("t", &["status"]);
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Aggregate(LogicalAggregateNode {
-                group_by: vec![col_ref("status")],
-                aggregates: vec![],
-                output_columns: vec![OutputColumn {
-                    column_id: ColumnId::UNSET,
-                    name: "status".to_string(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int32,
-                        false,
-                    ),
-
-                    is_internal: false,
-                }],
-                already_pushed: false,
-            }),
-            vec![scan],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Agg group: real NDV(status)=5 now flows through child_statistics,
-        // so output = min(5, 100000) = 5.
-        let agg_props = memo.groups[1].logical_props.as_ref().unwrap();
-        assert!((agg_props.row_count - 5.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn limit_group_stats() {
-        let (name, ts) = make_table_stats("t", 100_000, &[("a", 100.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        let scan = scan_plan("t", &["a"]);
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Limit(PlanLimitNode {
-                limit: Some(10),
-                offset: None,
-            }),
-            vec![scan],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let limit_props = memo.groups[1].logical_props.as_ref().unwrap();
-        assert!((limit_props.row_count - 10.0).abs() < 0.01);
-    }
-
-    #[test]
-    fn cte_consume_propagates_produce_row_count() {
-        // Create a plan: CTEAnchor(CTEProduce(Scan), CTEConsume)
-        // The CTEConsume should inherit the produce group's row count,
-        // not use the old hardcoded 1000.
-        let (name, ts) = make_table_stats("orders", 250_000, &[("id", 100_000.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        let scan = scan_plan("orders", &["id"]);
-        let produce = LogicalPlanNode::new(
-            LogicalPlanKind::CTEProduce(PlanCTEProduceNode {
-                cte_id: 1,
-                output_columns: vec![OutputColumn {
-                    column_id: ColumnId::UNSET,
-                    name: "id".to_string(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int32,
-                        false,
-                    ),
-
-                    is_internal: false,
-                }],
-            }),
-            vec![scan],
-            None,
-        );
-        let consume = LogicalPlanNode::new(
-            LogicalPlanKind::CTEConsume(PlanCTEConsumeNode {
-                cte_id: 1,
-                alias: "cte_orders".to_string(),
-                output_columns: vec![OutputColumn {
-                    column_id: ColumnId::UNSET,
-                    name: "id".to_string(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int32,
-                        false,
-                    ),
-
-                    is_internal: false,
-                }],
-                producer_column_ids: vec![ColumnId::UNSET],
-            }),
-            vec![],
-            None,
-        );
-        let anchor = LogicalPlanNode::new(
-            LogicalPlanKind::CTEAnchor(PlanCTEAnchorNode { cte_id: 1 }),
-            vec![produce, consume],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&anchor, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Group 0: Scan (250000 rows from table stats)
-        let scan_props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((scan_props.row_count - 250_000.0).abs() < 1.0);
-
-        // Group 1: CTEProduce (passthrough from scan = 250000)
-        let produce_props = memo.groups[1].logical_props.as_ref().unwrap();
-        assert!((produce_props.row_count - 250_000.0).abs() < 1.0);
-
-        // Group 2: CTEConsume (should propagate produce group's row count)
-        let consume_props = memo.groups[2].logical_props.as_ref().unwrap();
-        assert!(
-            (consume_props.row_count - 250_000.0).abs() < 1.0,
-            "CTEConsume should propagate produce group's row count (250000), got {}",
-            consume_props.row_count
-        );
-
-        // Group 3: CTEAnchor (passthrough from consumer = 250000)
-        let anchor_props = memo.groups[3].logical_props.as_ref().unwrap();
-        assert!((anchor_props.row_count - 250_000.0).abs() < 1.0);
-    }
-
-    #[test]
-    fn cte_consume_remaps_produce_column_statistics_to_consume_columns() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{CTEConsumeOp, Operator, ValuesOp};
-
-        let cte_id: crate::analysis::cte::CteId = 1;
-        let mut memo = Memo::new();
-
-        // Producer group: output column id 1 ("customer_id"), NDV 50_000, 100_000 rows.
-        let produce_group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut produce_props =
-            LogicalProperties::new(vec![stats_output_column(1, "customer_id")], 100_000.0);
-        produce_props.row_count_confidence = Confidence::Estimated;
-        produce_props.column_statistics.insert(
-            ColumnId::new_for_test(1),
-            set_op_column_stat(0.0, 50_000.0, 0.0, 8.0, 50_000.0, Confidence::Estimated),
-        );
-        memo.groups[produce_group].logical_props = Some(produce_props);
-        memo.cte_produce_groups.insert(cte_id, produce_group);
-
-        // Consume re-exposes the producer column under a DIFFERENT column id (7),
-        // exactly as a second `year_total` reference would in tpc-ds q4.
-        let consume = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalCTEConsume(CTEConsumeOp {
-                cte_id,
-                alias: "t_s_firstyear".to_string(),
-                output_columns: vec![stats_output_column(7, "customer_id")],
-                producer_column_ids: vec![ColumnId::new_for_test(1)],
-            }),
-            children: vec![],
-        };
-
-        let stats = derive_statistics(&consume, &memo, &empty_stats_input());
-
-        assert!(
-            (stats.output_row_count - 100_000.0).abs() < 1.0,
-            "row count should still propagate from producer, got {}",
-            stats.output_row_count
-        );
-
-        // The producer NDV must reach the consume keyed by the CONSUME column id (7).
-        // Without this, a self-join on the CTE key sees no NDV and the join estimator
-        // falls back to a cross-product, exploding cardinality (tpc-ds q4/q11/q31/q74).
-        let stat = stats
-            .column_statistics
-            .get(&ColumnId::new_for_test(7))
-            .expect("consume must carry producer column stats remapped to its own column id");
-        assert!(
-            (stat.ndv_or_legacy_unknown_sentinel_for_test() - 50_000.0).abs() < 1.0,
-            "expected propagated NDV 50000, got {}",
-            stat.ndv_or_legacy_unknown_sentinel_for_test()
-        );
-        // The producer-side column id must not leak into the consume's statistics.
-        assert!(
-            !stats
-                .column_statistics
-                .contains_key(&ColumnId::new_for_test(1)),
-            "producer column id must not leak into consume stats"
-        );
-    }
-
-    #[test]
-    fn cte_self_join_on_key_does_not_explode_to_cross_product() {
-        // Reproduces the tpc-ds q4/q11/q31/q74 shape: a `year_total`-style CTE
-        // consumed twice and self-joined on its grouping key (customer_id).
-        // Before producer column stats reached the consume, the join keys had
-        // no NDV and the estimator cross-producted the two consumes:
-        // 250_000 * 250_000 * 0.25 ~= 1.56e10. With the producer NDV propagated,
-        // the equi-join collapses to |L|*|R|/ndv ~= 694k.
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{
-            CTEConsumeOp, JoinDistribution, Operator, PhysicalHashJoinEqCondition,
-            PhysicalHashJoinOp, ValuesOp,
-        };
-
-        fn col_ref_id(id: u32, name: &str) -> TypedExpr {
-            TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: ColumnId::new_for_test(id),
-                    qualifier: None,
-                    column: name.to_string(),
-                },
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-            }
-        }
-
-        let cte_id: crate::analysis::cte::CteId = 1;
-        let mut memo = Memo::new();
-
-        // Producer: 250_000 rows grouped by customer_id (NDV 90_000), id 100.
-        let produce_group = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut produce_props =
-            LogicalProperties::new(vec![stats_output_column(100, "customer_id")], 250_000.0);
-        produce_props.row_count_confidence = Confidence::Estimated;
-        produce_props.column_statistics.insert(
-            ColumnId::new_for_test(100),
-            set_op_column_stat(0.0, 90_000.0, 0.0, 8.0, 90_000.0, Confidence::Estimated),
-        );
-        memo.groups[produce_group].logical_props = Some(produce_props);
-        memo.cte_produce_groups.insert(cte_id, produce_group);
-
-        // Two consumes re-expose customer_id under distinct ids (701, 801),
-        // each derived through the real consume path then stored on its group.
-        let mut consume_group = |col_id: u32, alias: &str| -> usize {
-            let expr = MExpr {
-                id: memo.next_expr_id(),
-                op: Operator::LogicalCTEConsume(CTEConsumeOp {
-                    cte_id,
-                    alias: alias.to_string(),
-                    output_columns: vec![stats_output_column(col_id, "customer_id")],
-                    producer_column_ids: vec![ColumnId::new_for_test(100)],
-                }),
-                children: vec![],
-            };
-            let derived = derive_statistics(&expr, &memo, &empty_stats_input());
-            let group = memo.new_group(expr);
-            let mut props = LogicalProperties::new(
-                vec![stats_output_column(col_id, "customer_id")],
-                derived.output_row_count,
-            );
-            props.row_count_confidence = derived.row_count_confidence;
-            props.column_statistics = derived.column_statistics;
-            memo.groups[group].logical_props = Some(props);
-            group
-        };
-        let left = consume_group(701, "t_s_firstyear");
-        let right = consume_group(801, "t_s_secyear");
-
-        let join = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::PhysicalHashJoin(PhysicalHashJoinOp {
-                join_type: JoinKind::Inner,
-                build_side: crate::optimizer::operator::HashJoinBuildSide::Right,
-                distribution: JoinDistribution::Broadcast,
-                condition: novarocks_physical_plan::HashJoinCondition::Ordinary {
-                    keys: vec![PhysicalHashJoinEqCondition {
-                        facts: crate::optimizer::operator::HashJoinKeyFacts::new(true),
-                        left: intern_typed(
-                            &mut memo.scalars,
-                            &col_ref_id(701, "customer_id"),
-                            crate::optimizer::test_optimizer_control(),
-                        )
-                        .unwrap(),
-                        right: intern_typed(
-                            &mut memo.scalars,
-                            &col_ref_id(801, "customer_id"),
-                            crate::optimizer::test_optimizer_control(),
-                        )
-                        .unwrap(),
-                        null_safe: false,
-                        match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
-                    }],
-                    residual: None,
-                },
-            }),
-            children: vec![left, right],
-        };
-
-        let stats = derive_statistics(&join, &memo, &empty_stats_input());
-
-        // Bounded: nowhere near the ~1.56e10 cross-product. A loose upper bound
-        // keeps the test robust to estimator-constant tuning while still failing
-        // hard if the cross-product regression returns.
-        assert!(
-            stats.output_row_count < 2_000_000.0,
-            "CTE self-join on a key must not cross-product; got {}",
-            stats.output_row_count
-        );
-        assert!(
-            stats.output_row_count > 100_000.0,
-            "equi-join on the CTE key should stay in a sane range, got {}",
-            stats.output_row_count
-        );
-    }
-
-    #[test]
-    fn cte_consume_propagates_produce_column_statistics_through_real_pipeline() {
-        // End-to-end through logical_plan_to_memo + derive_group_statistics:
-        // the producer's column NDV must reach the consume group, so a join on
-        // the CTE key sees real key statistics instead of a Fallback NDV. The
-        // hand-built unit test exercises the remap directly; this one proves the
-        // real conversion + derivation pipeline populates and forwards the stats.
-        let (name, ts) = make_table_stats("orders", 250_000, &[("id", 100_000.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        let scan = scan_plan("orders", &["id"]);
-        let produce = LogicalPlanNode::new(
-            LogicalPlanKind::CTEProduce(PlanCTEProduceNode {
-                cte_id: 1,
-                output_columns: vec![OutputColumn {
-                    column_id: test_col_id("id"),
-                    name: "id".to_string(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int32,
-                        false,
-                    ),
-
-                    is_internal: false,
-                }],
-            }),
-            vec![scan],
-            None,
-        );
-        let consume = LogicalPlanNode::new(
-            LogicalPlanKind::CTEConsume(PlanCTEConsumeNode {
-                cte_id: 1,
-                alias: "cte_orders".to_string(),
-                output_columns: vec![OutputColumn {
-                    column_id: test_col_id("consume_id"),
-                    name: "id".to_string(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int32,
-                        false,
-                    ),
-
-                    is_internal: false,
-                }],
-                producer_column_ids: vec![test_col_id("id")],
-            }),
-            vec![],
-            None,
-        );
-        let anchor = LogicalPlanNode::new(
-            LogicalPlanKind::CTEAnchor(PlanCTEAnchorNode { cte_id: 1 }),
-            vec![produce, consume],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&anchor, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Group 2: CTEConsume — must now carry the producer's column statistics.
-        let consume_props = memo.groups[2].logical_props.as_ref().unwrap();
-        assert!((consume_props.row_count - 250_000.0).abs() < 1.0);
-        assert!(
-            !consume_props.column_statistics.is_empty(),
-            "consume must carry producer column statistics through the real pipeline"
-        );
-        // The scan caps NDV(id) at its row count: min(100_000, 250_000) = 100_000.
-        let propagated_ndv = consume_props
-            .column_statistics
-            .values()
-            .map(|s| s.ndv_or_legacy_unknown_sentinel_for_test())
-            .fold(0.0_f64, f64::max);
-        assert!(
-            (propagated_ndv - 100_000.0).abs() < 1.0,
-            "consume should see the producer NDV (100000), got {}",
-            propagated_ndv
-        );
-    }
-
-    #[test]
-    fn values_group_stats() {
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Values(PlanValuesNode {
-                rows: vec![vec![], vec![], vec![]],
-                columns: vec![OutputColumn {
-                    column_id: ColumnId::UNSET,
-                    name: "x".to_string(),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int32,
-                        false,
-                    ),
-
-                    is_internal: false,
-                }],
-            }),
-            vec![],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &empty_stats_input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props = memo.groups[0].logical_props.as_ref().unwrap();
-        assert!((props.row_count - 3.0).abs() < 0.01);
-        assert_eq!(props.output_columns.len(), 1);
-    }
-
-    #[test]
-    fn generate_series_synthesizes_exact_column_statistics() {
-        use crate::optimizer::memo::MExpr;
-        use crate::optimizer::operator::{GenerateSeriesOp, Operator};
-
-        let col = ColumnId::new_for_test(42);
-        let memo = Memo::new();
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalGenerateSeries(GenerateSeriesOp {
-                start: 1,
-                end: 1000,
-                step: 1,
-                column_name: "gs".to_string(),
-                alias: None,
-                output_column_id: col,
-            }),
-            children: vec![],
-        };
-
-        let stats = derive_statistics(&expr, &memo, &empty_stats_input());
-
-        assert!((stats.output_row_count - 1000.0).abs() < 1.0);
-        // start=1, end=1000, step=1 -> 1000 distinct values in [1, 1000], all unique.
-        let cs = stats
-            .column_statistics
-            .get(&col)
-            .expect("generate_series output column must carry exact statistics");
-        assert!(
-            (cs.ndv_or_legacy_unknown_sentinel_for_test() - 1000.0).abs() < 1.0,
-            "NDV should equal row count, got {}",
-            cs.ndv_or_legacy_unknown_sentinel_for_test()
-        );
-        assert!((cs.min_value - 1.0).abs() < 1e-9, "min should be start");
-        assert!((cs.max_value - 1000.0).abs() < 1e-9, "max should be end");
-        assert_eq!(cs.confidence, Confidence::Exact);
-    }
-
-    #[test]
-    fn values_synthesizes_exact_column_statistics_from_literals() {
-        use crate::optimizer::memo::MExpr;
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let col = ColumnId::new_for_test(7);
-        let mut memo = Memo::new();
-        let rows = vec![
-            intern_exprs(
-                &mut memo.scalars,
-                &[int_lit(1)],
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap(),
-            intern_exprs(
-                &mut memo.scalars,
-                &[int_lit(2)],
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap(),
-            intern_exprs(
-                &mut memo.scalars,
-                &[int_lit(3)],
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap(),
-        ];
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows,
-                columns: vec![stats_output_column(7, "v")],
-            }),
-            children: vec![],
-        };
-        let stats = derive_statistics(&expr, &memo, &empty_stats_input());
-        assert!((stats.output_row_count - 3.0).abs() < 1e-9);
-        let cs = stats
-            .column_statistics
-            .get(&col)
-            .expect("values column must carry literal-derived statistics");
-        assert!(
-            (cs.ndv_or_legacy_unknown_sentinel_for_test() - 3.0).abs() < 1e-9,
-            "3 distinct literals -> NDV 3, got {}",
-            cs.ndv_or_legacy_unknown_sentinel_for_test()
-        );
-        assert!((cs.min_value - 1.0).abs() < 1e-9);
-        assert!((cs.max_value - 3.0).abs() < 1e-9);
-        assert_eq!(cs.confidence, Confidence::Exact);
-    }
-
-    #[test]
-    fn table_function_passes_through_child_column_statistics() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{Operator, TableFunctionOp, ValuesOp};
-
-        let base = ColumnId::new_for_test(3);
-        let mut memo = Memo::new();
-        let child = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(vec![stats_output_column(3, "base")], 1000.0);
-        props.row_count_confidence = Confidence::Estimated;
-        props.column_statistics.insert(
-            base,
-            set_op_column_stat(0.0, 50.0, 0.0, 8.0, 50.0, Confidence::Estimated),
-        );
-        memo.groups[child].logical_props = Some(props);
-
-        let tf = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalTableFunction(TableFunctionOp {
-                function_name: "unnest".to_string(),
-                args: vec![],
-                binding: crate::optimizer::scalar::test_table_binding(
-                    &ScalarArena::new(),
-                    "unnest",
-                    &[],
-                    &[],
-                ),
-                output_columns: vec![],
-                alias: None,
-                is_left_join: true,
-            }),
-            children: vec![child],
-        };
-        let stats = derive_statistics(&tf, &memo, &empty_stats_input());
-        let cs = stats
-            .column_statistics
-            .get(&base)
-            .expect("table function must pass through child column statistics");
-        assert!(
-            (cs.ndv_or_legacy_unknown_sentinel_for_test() - 50.0).abs() < 1e-9,
-            "child NDV should pass through, got {}",
-            cs.ndv_or_legacy_unknown_sentinel_for_test()
-        );
-    }
-
-    /// Build a leaf memo group exposing one column with the given NDV/row count.
-    fn join_leaf_group(memo: &mut Memo, col_id: u32, ndv: f64, rows: f64) -> usize {
-        use crate::optimizer::memo::{LogicalProperties, MExpr};
-        use crate::optimizer::operator::{Operator, ValuesOp};
-        let g = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        let mut props = LogicalProperties::new(vec![stats_output_column(col_id, "c")], rows);
-        props.row_count_confidence = Confidence::Estimated;
-        props.column_statistics.insert(
-            ColumnId::new_for_test(col_id),
-            set_op_column_stat(0.0, ndv, 0.0, 8.0, ndv, Confidence::Estimated),
-        );
-        memo.groups[g].logical_props = Some(props);
-        g
-    }
-
-    /// `(A join B) join C` over the three leaf groups, inner joins (no explicit
-    /// condition — irrelevant for materialization/dedup tests).
-    fn abc_join_tree(a: usize, b: usize, c: usize) -> crate::optimizer::memo::JoinTree {
-        use crate::optimizer::memo::JoinTree;
-        use crate::optimizer::operator::LogicalJoinOp;
-        let inner = || LogicalJoinOp {
-            naa_author: None,
-            join_type: JoinKind::Inner,
-            condition: None,
-        };
-        JoinTree::Join {
-            left: Box::new(JoinTree::Join {
-                left: Box::new(JoinTree::Leaf(a)),
-                right: Box::new(JoinTree::Leaf(b)),
-                op: inner(),
-            }),
-            right: Box::new(JoinTree::Leaf(c)),
-            op: inner(),
-        }
-    }
-
-    #[test]
-    fn copy_in_join_tree_stamps_stats_on_new_groups() {
-        let mut memo = Memo::new();
-        let a = join_leaf_group(&mut memo, 1, 100.0, 1000.0);
-        let b = join_leaf_group(&mut memo, 2, 100.0, 1000.0);
-        let c = join_leaf_group(&mut memo, 3, 50.0, 500.0);
-        let tree = abc_join_tree(a, b, c);
-
-        let groups_before = memo.groups.len();
-        let root = copy_in_join_tree(
-            &mut memo,
-            &tree,
-            &empty_stats_input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Two new groups materialized: (A join B) and the root.
-        assert_eq!(memo.groups.len(), groups_before + 2);
-        // Each new join group must have stamped logical_props at creation time;
-        // otherwise implement() runs before the re-derive and bushy joins
-        // degrade to NestLoop (M1).
-        for gid in groups_before..memo.groups.len() {
-            let props = memo.groups[gid].logical_props.as_ref();
-            assert!(
-                props.is_some(),
-                "new join group {gid} must have stamped logical_props"
-            );
-            assert!(props.unwrap().row_count > 0.0);
-        }
-        assert!(memo.groups[root].logical_props.is_some());
-    }
-
-    #[test]
-    fn copy_in_join_tree_dedups_repeated_subtrees() {
-        let mut memo = Memo::new();
-        let a = join_leaf_group(&mut memo, 1, 100.0, 1000.0);
-        let b = join_leaf_group(&mut memo, 2, 100.0, 1000.0);
-        let c = join_leaf_group(&mut memo, 3, 50.0, 500.0);
-        let tree = abc_join_tree(a, b, c);
-
-        let r1 = copy_in_join_tree(
-            &mut memo,
-            &tree,
-            &empty_stats_input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let after_first = memo.groups.len();
-        // Re-materializing the identical tree reuses every group: same root,
-        // zero new groups (dedup via join_group_index).
-        let r2 = copy_in_join_tree(
-            &mut memo,
-            &tree,
-            &empty_stats_input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        assert_eq!(r1, r2, "identical tree must dedup to the same root group");
-        assert_eq!(
-            memo.groups.len(),
-            after_first,
-            "re-copying an identical tree must not mint new groups"
-        );
-    }
-
-    #[test]
-    fn project_group_stats_preserve_project_item_output_column_id() {
-        let out_id = ColumnId::new_for_test(42);
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Project(PlanProjectNode {
-                items: vec![ProjectItem {
-                    expr: TypedExpr {
-                        kind: ExprKind::Literal(LiteralValue::Int(1)),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int64,
-                            false,
-                        ),
-                    },
-                    output_name: "col1".to_string(),
-                    output_column_id: out_id,
-                }],
-                output_qualifier: None,
-            }),
-            vec![LogicalPlanNode::new(
-                LogicalPlanKind::Values(PlanValuesNode {
-                    rows: vec![vec![]],
-                    columns: vec![],
-                }),
-                vec![],
-                None,
-            )],
-            None,
-        );
-
-        let mut memo = Memo::new();
-        logical_plan_to_memo_for_test(&plan, &mut memo);
-        derive_group_statistics(
-            &mut memo,
-            &empty_stats_input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props = memo.groups[1].logical_props.as_ref().unwrap();
-        assert_eq!(props.output_columns.len(), 1);
-        assert_eq!(props.output_columns[0].column_id, out_id);
-    }
-
-    fn col_stat(min: f64, max: f64, ndv: f64) -> ColumnStatistic {
-        ColumnStatistic {
-            min_value: min,
-            max_value: max,
-            nulls_fraction: 0.0,
-            average_row_size: 8.0,
-            ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-        }
-    }
-
-    fn between_expr(expr: TypedExpr, low: TypedExpr, high: TypedExpr) -> TypedExpr {
-        crate::common::binary_operator::test_inclusive_range(expr, low, high)
-    }
-
-    #[test]
-    fn between_uses_range_selectivity() {
-        let mut cs = HashMap::new();
-        cs.insert(test_col_id("a"), col_stat(0.0, 100.0, 100.0));
-        // a BETWEEN 0 AND 50 over [0,100]: ge = clamp((100-0+1)/100) = 0.99,
-        // le = (50-0+1)/100 = 0.51, product ≈ 0.5049.
-        let pred = between_expr(col_ref("a"), int_lit(0), int_lit(50));
-        let sel = estimate_selectivity_for_test(&pred, &cs);
-        assert!(sel > 0.45 && sel < 0.56, "between selectivity was {sel}");
-    }
-
-    #[test]
-    fn not_between_is_complement_of_between() {
-        let mut cs = HashMap::new();
-        cs.insert(test_col_id("a"), col_stat(0.0, 100.0, 100.0));
-        // NOT (a BETWEEN 0 AND 10) over [0,100]:
-        //   ge(a >= 0) = clamp((100-0+1)/100) = 0.99
-        //   le(a <= 10) = (10-0+1)/100 = 0.11
-        //   between sel = 0.99 * 0.11 ≈ 0.109
-        //   NOT BETWEEN sel = 1 - 0.109 ≈ 0.891
-        // The negated value (~0.89) is clearly distinct from the positive (~0.11),
-        // so this test genuinely exercises the negated branch.
-        let pred = crate::common::binary_operator::test_predicate(
-            novarocks_scalar_types::OperatorFunction::BooleanNot,
-            vec![crate::common::binary_operator::test_inclusive_range(
-                col_ref("a"),
-                int_lit(0),
-                int_lit(10),
-            )],
-        );
-        let sel = estimate_selectivity_for_test(&pred, &cs);
-        assert!(
-            sel > 0.85 && sel < 0.93,
-            "not-between selectivity was {sel}"
-        );
-    }
-
-    #[test]
-    fn derive_group_statistics_skips_already_computed_groups() {
-        use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
-        use crate::optimizer::operator::{Operator, ValuesOp};
-
-        let mut memo = Memo::new();
-
-        // Group A: simulates a group computed by an earlier derive pass. The
-        // sentinel row_count 999_999 is a value the real derivation would never
-        // produce for an empty LogicalValues (which derives to 0).
-        let group_a = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        memo.groups[group_a].logical_props = Some(LogicalProperties::new(vec![], 999_999.0));
-
-        // Group B: simulates a fresh group minted by implement() — logical_props=None.
-        let group_b = memo.new_group(MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        });
-        assert!(memo.groups[group_b].logical_props.is_none());
-
-        derive_group_statistics(
-            &mut memo,
-            &empty_stats_input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // Group A was memoized/skipped — sentinel preserved (NOT recomputed to 0).
-        assert_eq!(
-            memo.groups[group_a]
-                .logical_props
-                .as_ref()
-                .unwrap()
-                .row_count,
-            999_999.0,
-            "already-computed group must be skipped, not recomputed"
-        );
-        // Group B (None) must still be derived.
-        assert!(
-            memo.groups[group_b].logical_props.is_some(),
-            "fresh (None) group must still be derived"
-        );
-    }
-
-    // -----------------------------------------------------------------------
-    // pick_group_representative — lexicographic confidence argmax collapse
-    // -----------------------------------------------------------------------
-
-    /// Build a leaf-scan `MExpr` for `table` over a single column `col` by
-    /// converting a scan plan into a throwaway memo and extracting its sole
-    /// logical expr. Scans are leaves (`children: vec![]`), so the resulting
-    /// `MExpr` carries no group references and can be inserted into any group.
-    fn scan_mexpr(table: &str, col: &str) -> MExpr {
-        let mut tmp = Memo::new();
-        let g = logical_plan_to_memo_for_test(&scan_plan(table, &[col]), &mut tmp);
-        tmp.groups[g].logical_exprs[0].clone()
-    }
-
-    /// A scan of a table registered with table stats derives `Exact`
-    /// confidence; a scan of an unregistered table derives `Fallback`. This
-    /// confirms two members of the SAME group can derive DIFFERENT confidences
-    /// via the real `derive_statistics` (the precondition for the argmax tests).
-    #[test]
-    fn pick_representative_argmax_picks_higher_source_confidence_not_first() {
-        // Only `with_stats` is registered, so its scan derives Exact; the
-        // `no_stats` scan derives Fallback.
-        let (name, ts) = make_table_stats("with_stats", 1_000, &[("a", 50.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        // Member at index 0 = Fallback (no stats); member at index 1 = Exact
-        // (with stats). Higher confidence is deliberately NOT first, to prove
-        // the pick is argmax and not `first()`.
-        let mut memo = Memo::new();
-        let group = memo.new_group(scan_mexpr("no_stats", "a"));
-        memo.add_expr_to_group(group, scan_mexpr("with_stats", "a"));
-
-        // Sanity: confirm the two members really do derive different confidence.
-        let m0 = memo.groups[group].logical_exprs[0].clone();
-        let m1 = memo.groups[group].logical_exprs[1].clone();
-        assert_eq!(
-            derive_statistics(&m0, &memo, &query_stats_input_for_test(&table_stats))
-                .row_count_confidence,
-            Confidence::Fallback,
-            "index-0 member (unregistered table) must derive Fallback"
-        );
-        assert_eq!(
-            derive_statistics(&m1, &memo, &query_stats_input_for_test(&table_stats))
-                .row_count_confidence,
-            Confidence::Exact,
-            "index-1 member (registered table) must derive Exact"
-        );
-
-        // argmax must pick the Exact member (index 1), not first().
-        let (chosen, stats) = pick_group_representative(
-            &memo,
-            group,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap()
-        .expect("non-empty group");
-        assert_eq!(
-            stats.row_count_confidence,
-            Confidence::Exact,
-            "argmax must pick the higher-confidence (Exact) member"
-        );
-        assert!(
-            (stats.output_row_count - 1_000.0).abs() < 1.0,
-            "stats must come from the with_stats scan (1000 rows), got {}",
-            stats.output_row_count
-        );
-        assert!(
-            matches!(&chosen.op, Operator::LogicalScan(s) if s.table.name == "with_stats"),
-            "chosen member must be the with_stats scan, not first()"
-        );
-
-        // The cached logical_props (Site 1) must reflect the same argmax pick.
-        derive_group_statistics_for(
-            &mut memo,
-            group,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let props = memo.groups[group].logical_props.as_ref().unwrap();
-        assert_eq!(props.row_count_confidence, Confidence::Exact);
-        assert!((props.row_count - 1_000.0).abs() < 1.0);
-    }
-
-    /// An all-equal group (every member same source confidence) must keep the
-    /// lowest index — `logical_exprs[0]` — exactly reproducing today's
-    /// `first()` pick (zero-regression baseline).
-    #[test]
-    fn pick_representative_all_equal_degenerates_to_first() {
-        let (name, ts) = make_table_stats("eq_tbl", 1_000, &[("a", 50.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        // Two scans of the SAME registered table: both Exact → equal key. We
-        // distinguish them by column ("a" vs "b") so we can tell which member
-        // was picked.
-        let mut memo = Memo::new();
-        let group = memo.new_group(scan_mexpr("eq_tbl", "a"));
-        memo.add_expr_to_group(group, scan_mexpr("eq_tbl", "b"));
-
-        let (chosen, _) = pick_group_representative(
-            &memo,
-            group,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap()
-        .expect("non-empty group");
-        // Lowest index wins the tie → the "a" scan (logical_exprs[0]).
-        assert!(
-            matches!(&chosen.op, Operator::LogicalScan(s)
-                if s.columns.iter().any(|c| c.name == "a")),
-            "all-equal group must keep logical_exprs[0] (the 'a' scan)"
-        );
-    }
-
-    /// Member-consistency: after `derive_group_statistics_for`, the cached
-    /// `logical_props` (both row stats AND column stats) must come from the SAME
-    /// member the argmax chose — proving Site 1 calls `derive_for_expr` with the
-    /// chosen member rather than re-picking `first()` via `derive_for_group`.
-    #[test]
-    fn pick_representative_member_consistency_props_match_argmax_member() {
-        // Distinguishing column stat: the Exact member carries a real NDV for
-        // column "a"; the Fallback member carries only `unknown()` stats.
-        let (name, ts) = make_table_stats("consistent_tbl", 1_000, &[("a", 50.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        // Index 0 = Fallback (first()); index 1 = Exact (argmax winner).
-        let mut memo = Memo::new();
-        let group = memo.new_group(scan_mexpr("unregistered_tbl", "a"));
-        memo.add_expr_to_group(group, scan_mexpr("consistent_tbl", "a"));
-
-        derive_group_statistics_for(
-            &mut memo,
-            group,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let props = memo.groups[group].logical_props.as_ref().unwrap();
-
-        // Row-level props come from the argmax (Exact) member.
-        assert_eq!(props.row_count_confidence, Confidence::Exact);
-        assert!((props.row_count - 1_000.0).abs() < 1.0);
-
-        // Column-level props also come from the argmax member: the Exact scan's
-        // column "a" has NDV=50 and Exact confidence. The first() member
-        // (unregistered) would have produced only an `unknown()` column stat
-        // (NDV not 50, Fallback confidence), so this distinguishes the source.
-        let a = stat_by_name(&props.column_statistics, "a");
-        assert!(
-            (a.ndv_or_legacy_unknown_sentinel_for_test() - 50.0).abs() < 1e-9,
-            "column stat NDV must come from the argmax member (50), got {}",
-            a.ndv_or_legacy_unknown_sentinel_for_test()
-        );
-        assert_eq!(
-            a.confidence,
-            Confidence::Exact,
-            "column stat confidence must come from the argmax (Exact) member, not first()"
-        );
-    }
-
-    /// FFewerConj sub-tie-break: two tied inner-join members (same children,
-    /// same source confidence) differing only in the number of join-condition
-    /// conjuncts — the member with FEWER conjuncts wins.
-    #[test]
-    fn pick_representative_ffewerconj_prefers_fewer_join_conjuncts() {
-        use crate::analysis::ExprKind;
-        use crate::optimizer::memo::LogicalProperties;
-        use crate::optimizer::operator::{LogicalJoinOp, ValuesOp};
-
-        let table_stats: HashMap<String, TableStatistics> = HashMap::new();
-
-        let mut memo = Memo::new();
-
-        // Two base leaf children with pre-baked props (so child_statistics reads
-        // them and both join members get the SAME derived stats / source
-        // confidence).
-        let mk_leaf = |memo: &mut Memo| -> GroupId {
-            let id = memo.next_expr_id();
-            let g = memo.new_group(MExpr {
-                id,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![],
-                    columns: vec![],
-                }),
-                children: vec![],
-            });
-            let mut props = LogicalProperties::new(vec![], 1_000.0);
-            props.row_count_confidence = Confidence::Estimated;
-            memo.groups[g].logical_props = Some(props);
-            g
-        };
-        let left = mk_leaf(&mut memo);
-        let right = mk_leaf(&mut memo);
-
-        // Build two AND-tree predicates in the memo's scalar arena: one with a
-        // single conjunct, one with two. The literals are arbitrary — only the
-        // conjunct COUNT matters to FFewerConj.
-        let lit = |v: i64| TypedExpr {
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-
-            kind: ExprKind::Literal(LiteralValue::Int(v)),
-        };
-        let one_conjunct = intern_typed(
-            &mut memo.scalars,
-            &lit(1),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let two_conjuncts = {
-            let and = TypedExpr {
-                value_type: novarocks_scalar_types::FunctionValueType::new(
-                    DataType::Boolean,
-                    false,
-                ),
-
-                kind: ExprKind::BooleanConnective {
-                    op: crate::common::BooleanOp::And,
-                    left: novarocks_sql_parser::ast::AstBox::new(lit(1)),
-                    right: novarocks_sql_parser::ast::AstBox::new(lit(2)),
-                },
-            };
-            intern_typed(
-                &mut memo.scalars,
-                &and,
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap()
-        };
-
-        // Member 0 (first): TWO conjuncts. Member 1: ONE conjunct. Both inner
-        // joins over the same children → tied key; FFewerConj must pick the
-        // one-conjunct member (index 1), beating first().
-        let id0 = memo.next_expr_id();
-        let group = memo.new_group(MExpr {
-            id: id0,
-            op: Operator::LogicalJoin(LogicalJoinOp {
-                naa_author: None,
-                join_type: JoinKind::Inner,
-                condition: Some(two_conjuncts),
-            }),
-            children: vec![left, right],
-        });
-        let id1 = memo.next_expr_id();
-        memo.add_expr_to_group(
-            group,
-            MExpr {
-                id: id1,
-                op: Operator::LogicalJoin(LogicalJoinOp {
-                    naa_author: None,
-                    join_type: JoinKind::Inner,
-                    condition: Some(one_conjunct),
-                }),
-                children: vec![left, right],
-            },
-        );
-
-        let (chosen, _) = pick_group_representative(
-            &memo,
-            group,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap()
-        .expect("non-empty group");
-        match &chosen.op {
-            Operator::LogicalJoin(j) => {
-                let sid = j.condition.expect("join has a condition");
-                let mut conjuncts = Vec::new();
-                let mut work = CompileCheckpoints::try_new(
-                    crate::optimizer::test_optimizer_control(),
-                    CompilePhase::Validate,
-                )
-                .unwrap();
-                flatten_and_scalar(&memo.scalars, sid, &mut conjuncts, &mut work).unwrap();
-                work.finish().unwrap();
-                assert_eq!(
-                    conjuncts.len(),
-                    1,
-                    "FFewerConj must pick the fewer-conjunct member (index 1), not first()"
-                );
-            }
-            other => panic!("expected a LogicalJoin, got {other:?}"),
-        }
-    }
-
-    /// Documents both the hazard and the fix for the per-group argmax guard.
-    ///
-    /// **Hazard**: when a strictly-higher-key member is appended to an already-
-    /// derived group, the bulk `derive_group_statistics` guard SKIPS the group
-    /// and never sees the new member → the cached `logical_props` stays stale.
-    ///
-    /// **Fix (eager re-derive)**: calling `derive_group_statistics_for` directly
-    /// on the group at append time re-runs the argmax over ALL members, picks the
-    /// higher-key one, and keeps `logical_props` `Some` throughout — satisfying
-    /// the M1 invariant that `implement()` requires to read child-group column ids.
-    #[test]
-    fn eager_rederive_picks_late_higher_confidence_member() {
-        // Only "registered_tbl" is in table_stats, so its scan derives Exact.
-        // "unregistered_tbl" is absent, so its scan derives Fallback.
-        let (name, ts) = make_table_stats("registered_tbl", 2_000, &[("a", 100.0)]);
-        let mut table_stats = HashMap::new();
-        table_stats.insert(name, ts);
-
-        // ── Step 1: create a group whose ONLY member is Fallback. ──────────
-        let mut memo = Memo::new();
-        let group = memo.new_group(scan_mexpr("unregistered_tbl", "a"));
-
-        // ── Step 2: derive via the bulk pass (first derivation). ──────────
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        // The group now has cached props — single member is Fallback.
-        let props = memo.groups[group]
-            .logical_props
-            .as_ref()
-            .expect("bulk pass must have stamped logical_props");
-        assert_eq!(
-            props.row_count_confidence,
-            Confidence::Fallback,
-            "initial derivation: only Fallback member present, must cache Fallback"
-        );
-
-        // ── Step 3: append a strictly-higher-key member (Exact). ──────────
-        // This simulates a future producer (e.g. MV-rewrite) adding a member
-        // with a higher source_confidence AFTER the group was already derived.
-        memo.add_expr_to_group(group, scan_mexpr("registered_tbl", "a"));
-
-        // ── Step 4: hazard — bulk pass SKIPS the group. ───────────────────
-        // The guard sees `logical_props.is_some()` and does not re-run argmax.
-        derive_group_statistics(
-            &mut memo,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let props_after_bulk = memo.groups[group]
-            .logical_props
-            .as_ref()
-            .expect("logical_props must remain Some (M1 invariant)");
-        assert_eq!(
-            props_after_bulk.row_count_confidence,
-            Confidence::Fallback,
-            "hazard: bulk pass guard skipped the group — stale Fallback is still cached \
-             even though an Exact member was appended"
-        );
-
-        // ── Step 5: fix — eager re-derive via derive_group_statistics_for. ─
-        // This is what a real producer MUST call at append time.
-        derive_group_statistics_for(
-            &mut memo,
-            group,
-            &query_stats_input_for_test(&table_stats),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-
-        let props_after_eager = memo.groups[group]
-            .logical_props
-            .as_ref()
-            .expect("(a) logical_props must remain Some — eager re-derive MUST NOT go to None");
-        assert_eq!(
-            props_after_eager.row_count_confidence,
-            Confidence::Exact,
-            "(b) argmax must now select the Exact member appended in step 3"
-        );
-        assert!(
-            (props_after_eager.row_count - 2_000.0).abs() < 1.0,
-            "row_count must come from the registered_tbl scan (2000 rows), got {}",
-            props_after_eager.row_count
-        );
-    }
-}
-
-#[cfg(test)]
-mod join_widening_tests {
-    use super::*;
-    use crate::analysis::{JoinKind, OutputColumn};
-    use arrow::datatypes::DataType;
-
-    fn c(name: &str, nullable: bool) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId::UNSET,
-            name: name.into(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, nullable),
-
-            is_internal: false,
-        }
-    }
-
-    #[test]
-    fn inner_preserves_nullability() {
-        let out = widen_for_join_kind(JoinKind::Inner, vec![c("a", false)], vec![c("b", false)]);
-        assert_eq!(out.len(), 2);
-        assert!(!out[0].value_type.nullable());
-        assert!(!out[1].value_type.nullable());
-    }
-
-    #[test]
-    fn left_outer_widens_right() {
-        let out = widen_for_join_kind(
-            JoinKind::LeftOuter,
-            vec![c("a", false)],
-            vec![c("b", false)],
-        );
-        assert!(!out[0].value_type.nullable(), "left side preserved");
-        assert!(out[1].value_type.nullable(), "right side widened");
-    }
-
-    #[test]
-    fn right_outer_widens_left() {
-        let out = widen_for_join_kind(
-            JoinKind::RightOuter,
-            vec![c("a", false)],
-            vec![c("b", false)],
-        );
-        assert!(out[0].value_type.nullable(), "left side widened");
-        assert!(!out[1].value_type.nullable(), "right side preserved");
-    }
-
-    #[test]
-    fn full_outer_widens_both() {
-        let out = widen_for_join_kind(
-            JoinKind::FullOuter,
-            vec![c("a", false)],
-            vec![c("b", false)],
-        );
-        assert!(out[0].value_type.nullable());
-        assert!(out[1].value_type.nullable());
-    }
-
-    #[test]
-    fn left_semi_returns_left_only() {
-        let out = widen_for_join_kind(JoinKind::LeftSemi, vec![c("a", false)], vec![c("b", false)]);
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].name, "a");
-        assert!(!out[0].value_type.nullable());
-    }
-
-    #[test]
-    fn right_anti_returns_right_only() {
-        let out = widen_for_join_kind(
-            JoinKind::RightAnti,
-            vec![c("a", false)],
-            vec![c("b", false)],
-        );
-        assert_eq!(out.len(), 1);
-        assert_eq!(out[0].name, "b");
-    }
-
-    #[test]
-    fn inner_with_nullable_source_column_preserves_flags() {
-        // Inner join does not widen. If the source column was nullable, it stays nullable.
-        // If not, it stays non-nullable. The Inner arm is a pure concatenation.
-        let out = widen_for_join_kind(
-            JoinKind::Inner,
-            vec![c("a", true), c("a2", false)],
-            vec![c("b", false)],
-        );
-        assert_eq!(out.len(), 3);
-        assert!(
-            out[0].value_type.nullable(),
-            "nullable source stays nullable"
-        );
-        assert!(
-            !out[1].value_type.nullable(),
-            "non-nullable source stays non-nullable"
-        );
-        assert!(
-            !out[2].value_type.nullable(),
-            "non-nullable source on right stays non-nullable"
-        );
-    }
-}
-
-#[cfg(test)]
-mod sort_partition_limit_tests {
-    use super::*;
-    use crate::analysis::{ExprKind, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::planner::optimizer_bridge::scalar::intern_typed;
-    use arrow::datatypes::DataType;
-
-    fn intern_col_ref(scalars: &mut ScalarArena, col_id: u32, name: &str) -> ScalarId {
-        let expr = TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId::new_for_test(col_id),
-                qualifier: None,
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        };
-        intern_typed(scalars, &expr, crate::optimizer::test_optimizer_control()).unwrap()
-    }
-
-    fn col_stat_with_ndv(ndv: f64) -> ColumnStatistic {
-        ColumnStatistic {
-            min_value: 0.0,
-            max_value: ndv,
-            nulls_fraction: 0.0,
-            average_row_size: 8.0,
-            ..ColumnStatistic::for_test_with_ndv(ndv, Confidence::Exact)
-        }
-    }
-
-    /// NDV=10 partition key, k=3 → output capped at 10*3=30 (< child_rows=1000).
-    #[test]
-    fn sort_partition_limit_caps_output_rows() {
-        let partition_col_id = 42u32;
-        let mut scalars = ScalarArena::new();
-        let partition_expr = intern_col_ref(&mut scalars, partition_col_id, "pk");
-        let mut col_stats = HashMap::new();
-        col_stats.insert(
-            ColumnId::new_for_test(partition_col_id),
-            col_stat_with_ndv(10.0),
-        );
-
-        let result = sort_partition_limit_output_rows_scalar(
-            &scalars,
-            1000.0,
-            &[partition_expr],
-            &col_stats,
-            3,
-        );
-        // ndv=10 * k=3 = 30, which is less than child_rows=1000.
-        assert!(
-            (result - 30.0).abs() < 1e-9,
-            "expected 30.0 rows, got {result}"
-        );
-    }
-
-    /// No partition_limit (None) → pass-through: child_rows unchanged.
-    #[test]
-    fn sort_without_partition_limit_is_passthrough() {
-        // When partition_limit is None the operator arm returns child_stats directly.
-        // We test this indirectly by verifying the helper is NOT called (i.e., it's
-        // only invoked inside the Some(k) branch). Here we simply confirm that with
-        // an empty partition_exprs and any k, we get child_rows back (the no-partition
-        // fallback path inside the helper itself).
-        let scalars = ScalarArena::new();
-        let result =
-            sort_partition_limit_output_rows_scalar(&scalars, 5000.0, &[], &HashMap::new(), 99);
-        assert!(
-            (result - 5000.0).abs() < 1e-9,
-            "expected passthrough 5000.0, got {result}"
-        );
-    }
-
-    /// cap never exceeds child_rows even when ndv*k > child_rows.
-    #[test]
-    fn sort_partition_limit_never_inflates_above_child_rows() {
-        let partition_col_id = 43u32;
-        let mut scalars = ScalarArena::new();
-        let partition_expr = intern_col_ref(&mut scalars, partition_col_id, "pk2");
-        let mut col_stats = HashMap::new();
-        col_stats.insert(
-            ColumnId::new_for_test(partition_col_id),
-            col_stat_with_ndv(500.0),
-        );
-
-        // ndv=500 * k=10 = 5000, but child_rows=200 → must be capped at 200.
-        let result = sort_partition_limit_output_rows_scalar(
-            &scalars,
-            200.0,
-            &[partition_expr],
-            &col_stats,
-            10,
-        );
-        assert!(
-            (result - 200.0).abs() < 1e-9,
-            "expected cap at child_rows=200.0, got {result}"
-        );
-    }
-
-    /// When no column stats are present, get_expr_ndv returns DEFAULT_EXPR_NDV=10.
-    /// The output is still bounded by child_rows.
-    #[test]
-    fn sort_partition_limit_fallback_default_ndv_when_no_stats() {
-        let mut scalars = ScalarArena::new();
-        let partition_expr = intern_col_ref(&mut scalars, 99, "unknown_col");
-        // No stats → get_expr_ndv returns 10.0 (DEFAULT_EXPR_NDV).
-        // ndv=10 * k=5 = 50, child_rows=1000 → 50.
-        let result = sort_partition_limit_output_rows_scalar(
-            &scalars,
-            1000.0,
-            &[partition_expr],
-            &HashMap::new(),
-            5,
-        );
-        assert!(
-            (result - 50.0).abs() < 1e-9,
-            "expected 50.0 with default NDV, got {result}"
-        );
-    }
-}
-
-#[cfg(test)]
-mod control_tests {
-    use super::*;
-    use crate::optimizer::memo::LogicalProperties;
-    use crate::optimizer::operator::ValuesOp;
-    use novarocks_scalar_types::CompileControlError;
-    use std::sync::Mutex;
-
-    // Explicit fixture driver for the mandatory shared-work production entry.
-    fn derive_statistics(
-        expr: &MExpr,
-        memo: &Memo,
-        input: &OptimizerStatsInput,
-        control: &dyn PureCompileControl,
-    ) -> Result<Statistics, SqlCompileError> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::Validate)?;
-        let statistics = super::derive_statistics(expr, memo, input, &mut work, control)?;
-        work.finish()?;
-        Ok(statistics)
-    }
-
-    struct Control {
-        units: Mutex<Vec<u32>>,
-        fail: Option<CompileControlError>,
-        trigger: u32,
-    }
-    impl PureCompileControl for Control {
-        fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            self.units.lock().unwrap().push(units);
-            if units == self.trigger {
-                self.fail.clone().map_or(Ok(()), Err)
-            } else {
-                Ok(())
-            }
-        }
-    }
-    fn owner(trigger: u32, fail: Option<CompileControlError>) -> Control {
-        Control {
-            units: Mutex::new(vec![]),
-            fail,
-            trigger,
-        }
-    }
-    fn input() -> OptimizerStatsInput {
-        OptimizerStatsInput::from_test_table_statistics(&HashMap::new())
-    }
-    fn values(id: usize, rows: usize) -> MExpr {
-        MExpr {
-            id,
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![vec![]; rows],
-                columns: vec![],
-            }),
-            children: vec![],
-        }
-    }
-    fn assert_class(error: SqlCompileError, expected: CompileControlError) {
-        assert!(matches!(
-            (error, expected),
-            (SqlCompileError::Cancelled, CompileControlError::Cancelled)
-                | (
-                    SqlCompileError::DeadlineExceeded,
-                    CompileControlError::DeadlineExceeded
-                )
-                | (
-                    SqlCompileError::ResourceExhausted,
-                    CompileControlError::ResourceExhausted
-                )
-        ));
-    }
-    #[test]
-    fn statistics_control_entry_preserves_errors_even_for_empty_or_cached_groups() {
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let mut memo = Memo::new();
-            let root = memo.new_group(values(0, 0));
-            memo.groups[root].logical_props = Some(LogicalProperties::new(vec![], 999.0));
-            let control = owner(0, Some(error.clone()));
-            assert_class(
-                derive_group_statistics(&mut memo, &input(), &control).unwrap_err(),
-                error.clone(),
-            );
-            memo.groups[root].logical_exprs.clear();
-            assert_class(
-                pick_group_representative(&memo, root, &input(), &control).unwrap_err(),
-                error.clone(),
-            );
-            assert_class(
-                copy_in_join_tree(&mut memo, &JoinTree::Leaf(root), &input(), &control)
-                    .unwrap_err(),
-                error,
-            );
-            assert_eq!(
-                memo.groups[root].logical_props.as_ref().unwrap().row_count,
-                999.0
-            );
-        }
-    }
-    #[test]
-    fn statistics_control_observes_real_members_and_preserves_canonical_ties() {
-        let mut memo = Memo::new();
-        let root = memo.new_group(values(0, 5));
-        for id in 1..320 {
-            memo.add_expr_to_group(root, values(id, id + 9));
-        }
-        assert_eq!(memo.groups[root].logical_exprs.len(), 320);
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = owner(2, Some(error.clone()));
-            assert_class(
-                pick_group_representative(&memo, root, &input(), &control).unwrap_err(),
-                error,
-            );
-            assert_eq!(
-                control
-                    .units
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .copied()
-                    .filter(|u| *u > 0)
-                    .collect::<Vec<_>>(),
-                vec![2]
-            );
-        }
-        let control = owner(2, None);
-        let (chosen, stats) = pick_group_representative(&memo, root, &input(), &control)
-            .unwrap()
-            .unwrap();
-        assert_eq!(chosen.id, 0);
-        assert_eq!(stats.output_row_count, 5.0);
-        assert_eq!(
-            control
-                .units
-                .lock()
-                .unwrap()
-                .iter()
-                .copied()
-                .filter(|u| *u > 0)
-                .collect::<Vec<_>>(),
-            vec![2; 320]
-        );
-    }
-    #[test]
-    fn statistics_control_late_finish_keeps_previously_published_properties() {
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let mut memo = Memo::new();
-            let root = memo.new_group(values(0, 7));
-            memo.groups[root].logical_props = Some(LogicalProperties::new(vec![], 999.0));
-            // Candidate, member, and actual per-expression derive each charge
-            // one unit; this trigger observes the final completed candidate.
-            let control = owner(3, Some(error.clone()));
-            assert_class(
-                derive_group_statistics_for(&mut memo, root, &input(), &control).unwrap_err(),
-                error,
-            );
-            assert_eq!(
-                memo.groups[root].logical_props.as_ref().unwrap().row_count,
-                999.0
-            );
-            assert_eq!(control.units.lock().unwrap().last(), Some(&3));
-            derive_group_statistics_for(
-                &mut memo,
-                root,
-                &input(),
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            assert_eq!(
-                memo.groups[root].logical_props.as_ref().unwrap().row_count,
-                7.0
-            );
-        }
-    }
-    #[test]
-    fn statistics_control_observes_actual_cached_group_walk_and_short_finish() {
-        let mut memo = Memo::new();
-        for id in 0..320 {
-            let group = memo.new_group(values(id, 0));
-            memo.groups[group].logical_props = Some(LogicalProperties::new(vec![], id as f64));
-        }
-        let control = owner(256, Some(CompileControlError::ResourceExhausted));
-        assert!(matches!(
-            derive_group_statistics(&mut memo, &input(), &control),
-            Err(SqlCompileError::ResourceExhausted)
-        ));
-        let control = owner(256, None);
-        derive_group_statistics(&mut memo, &input(), &control).unwrap();
-        assert_eq!(control.units.lock().unwrap().clone(), vec![0, 256, 64]);
-        assert_eq!(
-            memo.groups[319].logical_props.as_ref().unwrap().row_count,
-            319.0
-        );
-    }
-
-    fn literal_values(
-        memo: &mut Memo,
-        rows: Vec<Vec<LiteralValue>>,
-        types: &[arrow::datatypes::DataType],
-        physical: bool,
-    ) -> MExpr {
-        use crate::optimizer::scalar::HashableLiteral;
-        use arrow::datatypes::DataType;
-        let rows = rows
-            .into_iter()
-            .map(|row| {
-                row.into_iter()
-                    .map(|literal| {
-                        let data_type = match &literal {
-                            LiteralValue::Null => DataType::Null,
-                            LiteralValue::Float(_) => DataType::Float64,
-                            LiteralValue::Int(_) => DataType::Int64,
-                            LiteralValue::String(_) => DataType::Utf8,
-                            _ => panic!("test fixture requires an explicit literal carrier"),
-                        };
-                        let nullable = matches!(&literal, LiteralValue::Null);
-                        memo.scalars.intern(
-                            ScalarNode::Literal(HashableLiteral(literal)),
-                            novarocks_scalar_types::FunctionValueType::new(data_type, nullable),
-                        )
-                    })
-                    .collect()
-            })
-            .collect();
-        let values = ValuesOp {
-            rows,
-            columns: types
-                .iter()
-                .enumerate()
-                .map(|(ordinal, ty)| OutputColumn {
-                    column_id: ColumnId::new_for_test(ordinal as u32 + 1),
-                    name: format!("v{ordinal}"),
-                    value_type: novarocks_scalar_types::FunctionValueType::new(ty.clone(), true),
-
-                    is_internal: false,
-                })
-                .collect(),
-        };
-        MExpr {
-            id: memo.next_expr_id(),
-            op: if physical {
-                Operator::PhysicalValues(values)
-            } else {
-                Operator::LogicalValues(values)
-            },
-            children: vec![],
-        }
-    }
-    fn wide_numeric_values(memo: &mut Memo, physical: bool) -> MExpr {
-        literal_values(
-            memo,
-            (0..320)
-                .map(|row| {
-                    vec![
-                        LiteralValue::Float((row % 16) as f64),
-                        if row % 4 == 0 {
-                            LiteralValue::Null
-                        } else {
-                            LiteralValue::Float((row % 8) as f64)
-                        },
-                    ]
-                })
-                .collect(),
-            &[
-                arrow::datatypes::DataType::Float64,
-                arrow::datatypes::DataType::Float64,
-            ],
-            physical,
-        )
-    }
-    fn positive_units(control: &Control) -> Vec<u32> {
-        control
-            .units
-            .lock()
-            .unwrap()
-            .iter()
-            .copied()
-            .filter(|units| *units > 0)
-            .collect()
-    }
-    #[test]
-    fn values_real_cells_keep_exact_rows_ndv_nulls_and_bounded_batches() {
-        for physical in [false, true] {
-            let mut memo = Memo::new();
-            let expr = wide_numeric_values(&mut memo, physical);
-            let control = owner(256, None);
-            let statistics = derive_statistics(&expr, &memo, &input(), &control).unwrap();
-            assert_eq!(statistics.output_row_count, 320.0);
-            assert_eq!(statistics.row_count_confidence, Confidence::Exact);
-            let first = &statistics.column_statistics[&ColumnId::new_for_test(1)];
-            assert_eq!(first.min_value, 0.0);
-            assert_eq!(first.max_value, 15.0);
-            assert_eq!(first.ndv_or_legacy_unknown_sentinel_for_test(), 16.0);
-            assert_eq!(first.nulls_fraction, 0.0);
-            let nullable = &statistics.column_statistics[&ColumnId::new_for_test(2)];
-            assert_eq!(nullable.min_value, 1.0);
-            assert_eq!(nullable.max_value, 7.0);
-            assert_eq!(nullable.ndv_or_legacy_unknown_sentinel_for_test(), 6.0);
-            assert_eq!(nullable.nulls_fraction, 0.25);
-            assert_eq!(nullable.confidence, Confidence::Exact);
-            // Per-expression entry + columns + rows/cells + scalar reads +
-            // numeric copy/dedup/reduction + emitted column facts: 3525 units.
-            let mut expected = vec![256; 13];
-            expected.push(197);
-            assert_eq!(positive_units(&control), expected);
-            assert!(
-                control
-                    .units
-                    .lock()
-                    .unwrap()
-                    .iter()
-                    .all(|units| *units <= 256)
-            );
-        }
-    }
-    #[test]
-    fn values_typed_control_stops_inside_real_cells_and_postscan_passes() {
-        for physical in [false, true] {
-            let mut memo = Memo::new();
-            let expr = wide_numeric_values(&mut memo, physical);
-            for error in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                for trigger in [0, 256, 197] {
-                    let control = owner(trigger, Some(error.clone()));
-                    assert_class(
-                        derive_statistics(&expr, &memo, &input(), &control).unwrap_err(),
-                        error.clone(),
-                    );
-                    let units = control.units.lock().unwrap();
-                    assert!(units.iter().all(|units| *units <= 256));
-                    assert_eq!(units.last(), Some(&trigger));
-                    if trigger == 0 {
-                        assert_eq!(units.len(), 1);
-                    }
-                }
-            }
-        }
-        // Failure during a complete VALUES derivation must reach the same
-        // representative owner, rather than a surrounding legacy helper.
-        let mut memo = Memo::new();
-        let expr = wide_numeric_values(&mut memo, false);
-        let root = memo.new_group(expr);
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = owner(256, Some(error.clone()));
-            assert_class(
-                pick_group_representative(&memo, root, &input(), &control).unwrap_err(),
-                error,
-            );
-        }
-    }
-    #[test]
-    fn values_all_null_nonnumeric_and_missing_cells_keep_existing_oracle() {
-        use arrow::datatypes::DataType;
-        for physical in [false, true] {
-            let mut memo = Memo::new();
-            let expr = literal_values(
-                &mut memo,
-                vec![vec![LiteralValue::Null]; 320],
-                &[DataType::Float64],
-                physical,
-            );
-            let control = owner(256, None);
-            let stats = derive_statistics(&expr, &memo, &input(), &control).unwrap();
-            assert_eq!(stats.output_row_count, 320.0);
-            let null = &stats.column_statistics[&ColumnId::new_for_test(1)];
-            assert_eq!(null.min_value, f64::NEG_INFINITY);
-            assert_eq!(null.max_value, f64::INFINITY);
-            assert_eq!(null.nulls_fraction, 1.0);
-            assert_eq!(null.ndv_or_legacy_unknown_sentinel_for_test(), 1.0);
-            assert_eq!(positive_units(&control), vec![256, 256, 131]);
-            let expr = literal_values(
-                &mut memo,
-                vec![
-                    vec![LiteralValue::String("first".into()), LiteralValue::Null],
-                    vec![LiteralValue::String("second".into())],
-                ],
-                &[DataType::Utf8, DataType::Float64],
-                physical,
-            );
-            let stats = derive_statistics(
-                &expr,
-                &memo,
-                &input(),
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            assert_eq!(stats.output_row_count, 2.0);
-            assert_eq!(stats.row_count_confidence, Confidence::Exact);
-            assert!(
-                stats.column_statistics.is_empty(),
-                "unknown/missing columns stay absent"
-            );
-            let expr = literal_values(&mut memo, vec![], &[DataType::Float64], physical);
-            let stats = derive_statistics(
-                &expr,
-                &memo,
-                &input(),
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            assert_eq!(stats.output_row_count, 0.0);
-            assert!(stats.column_statistics.is_empty());
-        }
-    }
-    #[test]
-    fn values_float_nan_signed_zero_and_epsilon_match_precontrol_baseline() {
-        use arrow::datatypes::DataType;
-        // This is the old library-sort/reduce oracle, including non-total NaN
-        // comparison. It intentionally does not infer a new total float order.
-        for source in [
-            vec![0.0, -0.0, 0.0, -0.0],
-            vec![f64::NAN, -0.0, 0.0, 1.0, f64::NAN, -1.0],
-            vec![f64::from_bits(0x7ff8_0000_0000_0007)],
-            vec![0.0, f64::EPSILON / 2.0, f64::EPSILON, f64::EPSILON * 2.0],
-        ] {
-            let mut distinct = source.clone();
-            distinct.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
-            distinct.dedup_by(|a, b| (*a - *b).abs() < f64::EPSILON);
-            let expected_ndv = (distinct.len() as f64).max(1.0);
-            let expected_min = source.iter().copied().reduce(f64::min).unwrap();
-            let expected_max = source.iter().copied().reduce(f64::max).unwrap();
-            for physical in [false, true] {
-                let mut memo = Memo::new();
-                let rows = source
-                    .iter()
-                    .copied()
-                    .map(|value| vec![LiteralValue::Float(value)])
-                    .collect();
-                let expr = literal_values(&mut memo, rows, &[DataType::Float64], physical);
-                let stats = derive_statistics(
-                    &expr,
-                    &memo,
-                    &input(),
-                    crate::optimizer::test_optimizer_control(),
-                )
-                .unwrap();
-                let column = &stats.column_statistics[&ColumnId::new_for_test(1)];
-                assert_eq!(column.min_value.to_bits(), expected_min.to_bits());
-                assert_eq!(column.max_value.to_bits(), expected_max.to_bits());
-                assert_eq!(
-                    column.ndv_or_legacy_unknown_sentinel_for_test(),
-                    expected_ndv
-                );
-                assert_eq!(column.nulls_fraction, 0.0);
-            }
-        }
-    }
-    #[test]
-    fn values_actual_scalar_nesting_keeps_literal_and_nested_null_behavior() {
-        use crate::optimizer::scalar::HashableLiteral;
-        use arrow::datatypes::DataType;
-        let mut memo = Memo::new();
-        let literal = memo.scalars.intern(
-            ScalarNode::Literal(HashableLiteral(LiteralValue::Int(7))),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        );
-        let mut nested = literal;
-        for _ in 0..320 {
-            nested = memo.scalars.intern(
-                ScalarNode::Nested(nested),
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            );
-        }
-        let column = OutputColumn {
-            column_id: ColumnId::new_for_test(1),
-            name: "nested".into(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        };
-        let expr = MExpr {
-            id: 0,
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![vec![nested]],
-                columns: vec![column],
-            }),
-            children: vec![],
-        };
-        let control = owner(256, Some(CompileControlError::Cancelled));
-        assert!(matches!(
-            derive_statistics(&expr, &memo, &input(), &control),
-            Err(SqlCompileError::Cancelled)
-        ));
-        let stats = derive_statistics(
-            &expr,
-            &memo,
-            &input(),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let stat = &stats.column_statistics[&ColumnId::new_for_test(1)];
-        assert_eq!(stat.min_value, 7.0);
-        assert_eq!(stat.max_value, 7.0);
-        assert_eq!(stat.ndv_or_legacy_unknown_sentinel_for_test(), 1.0);
-        let null = memo.scalars.intern(
-            ScalarNode::Literal(HashableLiteral(LiteralValue::Null)),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Null, true),
-        );
-        let nested_null = memo.scalars.intern(
-            ScalarNode::Nested(null),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        );
-        let cast_null = memo.scalars.intern(
-            ScalarNode::Cast {
-                cast_mode: None,
-                child: null,
-                target: DataType::Int64,
-                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            },
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        );
-        for wrapped_null in [nested_null, cast_null] {
-            let expr = MExpr {
-                id: 1,
-                op: Operator::LogicalValues(ValuesOp {
-                    rows: vec![vec![wrapped_null]],
-                    columns: vec![OutputColumn {
-                        column_id: ColumnId::new_for_test(1),
-                        name: "wrapped_null".into(),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int64,
-                            true,
-                        ),
-
-                        is_internal: false,
-                    }],
-                }),
-                children: vec![],
-            };
-            let stats = derive_statistics(
-                &expr,
-                &memo,
-                &input(),
-                crate::optimizer::test_optimizer_control(),
-            )
-            .unwrap();
-            assert!(
-                stats.column_statistics.is_empty(),
-                "only a direct NULL literal contributes the old NULL statistic"
-            );
-            assert_eq!(stats.output_row_count, 1.0);
-        }
-    }
-    #[test]
-    fn values_wide_columns_share_one_counter_and_keep_every_exact_fact() {
-        use arrow::datatypes::DataType;
-        let mut memo = Memo::new();
-        let types = vec![DataType::Float64; 320];
-        let row = (0..320)
-            .map(|value| LiteralValue::Float(value as f64))
-            .collect();
-        let expr = literal_values(&mut memo, vec![row], &types, false);
-        let control = owner(256, None);
-        let stats = derive_statistics(&expr, &memo, &input(), &control).unwrap();
-        assert_eq!(stats.output_row_count, 1.0);
-        assert_eq!(stats.column_statistics.len(), 320);
-        let mut expected = vec![256; 10];
-        expected.push(1);
-        assert_eq!(positive_units(&control), expected);
-        for value in 0..320 {
-            let stat = &stats.column_statistics[&ColumnId::new_for_test(value + 1)];
-            assert_eq!(stat.min_value, value as f64);
-            assert_eq!(stat.max_value, value as f64);
-            assert_eq!(stat.ndv_or_legacy_unknown_sentinel_for_test(), 1.0);
-        }
-        for error in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let control = owner(256, Some(error.clone()));
-            assert_class(
-                derive_statistics(&expr, &memo, &input(), &control).unwrap_err(),
-                error,
-            );
-        }
-    }
-    #[test]
-    fn statistics_fixture_driver_and_shared_work_do_not_retain_control() {
-        let mut memo = Memo::new();
-        let expr = wide_numeric_values(&mut memo, false);
-        let control = std::sync::Arc::new(owner(256, None));
-        let weak = std::sync::Arc::downgrade(&control);
-        let stats = derive_statistics(&expr, &memo, &input(), control.as_ref()).unwrap();
-        drop(control);
-        assert!(weak.upgrade().is_none());
-        assert_eq!(stats.output_row_count, 320.0);
-    }
-}
+mod tests;

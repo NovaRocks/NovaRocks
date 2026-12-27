@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::catalogue::{Collection, Conversion, Value, installed};
 use arrow::array::{Array, Decimal128Array, Float64Array};
 use novarocks_expression::{
     EvaluationInput,
@@ -27,7 +28,7 @@ use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Sel
 
 #[test]
 fn strict_null_and_real_decimal_overflow_remap_to_parent_selected_ordinal() {
-    let program = program(Shape::Single);
+    let program = program(crate::catalogue::numeric(), Shape::Single);
     let max38 = 10_i128.pow(38) - 1;
     let input = batch(
         &program,
@@ -81,7 +82,7 @@ fn strict_null_and_real_decimal_overflow_remap_to_parent_selected_ordinal() {
 
 #[test]
 fn nested_round_keeps_required_child_error_and_successful_null_distinct() {
-    let program = program(Shape::Nested);
+    let program = program(crate::catalogue::numeric(), Shape::Nested);
     let input = batch(
         &program,
         vec![Some(15), None, Some(10_i128.pow(38) - 1), Some(25)],
@@ -117,7 +118,7 @@ fn nested_round_keeps_required_child_error_and_successful_null_distinct() {
 
 #[test]
 fn eager_rng_child_keeps_row_errors_when_parent_strict_digits_are_null() {
-    let program = program(Shape::ObservableSibling);
+    let program = program(crate::catalogue::numeric(), Shape::ObservableSibling);
     let mut parent = instance(&program, 0);
     let mut reference = instance(&program, 1);
     let null_digits = batch(&program, vec![Some(1), Some(-1)], vec![None; 2]);
@@ -210,8 +211,7 @@ fn map_projection_compares_large_text_keys_only_when_needed() {
         None,
         false,
     ));
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Collection, &Value, &Conversion]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let columns = [column("m", 1, maps.data_type().clone(), false)];
@@ -287,4 +287,259 @@ fn map_projection_compares_large_text_keys_only_when_needed() {
             }
         }
     }
+}
+
+#[test]
+fn beta_errors_keep_selected_ordinals_and_try_preserves_later_success() {
+    use super::expression_text::{batch, column, compile, context};
+    use crate::catalogue::Numeric;
+    use arrow::datatypes::DataType;
+    use novarocks_expression::{
+        CompiledExpressionInstance, ExprEvaluationFailure, ScopeLayouts,
+        testkit::{CallbackControl, HarnessControl, compile_fixture_unit},
+    };
+    use novarocks_expression_types::RootOrdinal;
+    use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
+    use novarocks_functions::{DataFailureReason, KernelFailure};
+    use std::sync::Arc;
+
+    let functions = installed(&[&Numeric, &Value]);
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let ctx = context(&functions, &parameters);
+    let columns = [column("p", 0, DataType::Float64, false)];
+    let input = batch(
+        &columns,
+        vec![Arc::new(Float64Array::from(vec![0., -1., 0., 0.5, 0., 1.]))],
+    );
+    let clean = batch(
+        &columns,
+        vec![Arc::new(Float64Array::from(vec![0., 1., 0., 0., 0., 1.]))],
+    );
+    let selection = Selection::try_sparse(6, &[1, 3, 5]).unwrap();
+    for (sql, guarded) in [
+        ("beta_cdf(infinity(), 1e0, p)", false),
+        ("TRY(beta_cdf(infinity(), 1e0, p))", true),
+    ] {
+        let typed = compile(sql, &columns, &ctx);
+        let program = compile_fixture_unit(
+            typed.unit(),
+            typed.environment(),
+            ScopeLayouts {
+                ports: std::slice::from_ref(typed.layout().unwrap()),
+                all_ports: None,
+            },
+            ctx.constant_policy,
+            &functions,
+        );
+        let create = || {
+            CompiledExpressionInstance::try_new(
+                Arc::clone(&program),
+                RootOrdinal::new(0),
+                &HarnessControl,
+            )
+            .unwrap()
+        };
+        let mut evaluator = create();
+        let scope = || ScalarInvocationScope::new(selection, selection);
+        for (batch, expected) in [
+            (&input, [None, None, Some(1.)]),
+            (&clean, [Some(1.), Some(0.), Some(1.)]),
+        ] {
+            let output = evaluator
+                .evaluate(
+                    EvaluationInput::Batch {
+                        batch,
+                        source: None,
+                    },
+                    scope(),
+                    ScalarInvocationActivation::Activated,
+                    &Control,
+                    &mut PassThroughCallHost,
+                )
+                .unwrap();
+            let values = output
+                .values()
+                .as_any()
+                .downcast_ref::<Float64Array>()
+                .unwrap();
+            assert_eq!(values.iter().collect::<Vec<_>>(), expected);
+            if !guarded && expected[0].is_none() {
+                assert_eq!(output.errors().len(), 2);
+                for (i, err) in output.errors().iter().enumerate() {
+                    assert_eq!(err.selected_ordinal(), i);
+                    assert_eq!(
+                        err.reason(),
+                        DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+                    );
+                }
+                assert!(output.errors()[0].message().contains("between"));
+                assert!(output.errors()[1].message().contains("finite"));
+            } else {
+                assert!(output.errors().is_empty());
+            }
+        }
+        if guarded {
+            for cause in [KernelFailure::Cancelled, KernelFailure::ResourceExhausted] {
+                let control = CallbackControl::new(cause.clone(), 1);
+                assert!(
+                    matches!(create().evaluate(EvaluationInput::Batch{batch:&input,source:None},scope(),ScalarInvocationActivation::Activated,&control,&mut PassThroughCallHost),Err(ExprEvaluationFailure::Kernel(actual)) if actual==cause)
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn vector_errors_are_local_to_selected_rows_and_reused_instances() {
+    use super::expression_text::{batch, column, compile, context};
+    use crate::catalogue::Numeric;
+    use arrow::{array::ListArray, datatypes::Float64Type};
+    use novarocks_expression::{
+        CompiledExpressionInstance, ScopeLayouts,
+        testkit::{HarnessControl, compile_fixture_unit},
+    };
+    use novarocks_expression_types::RootOrdinal;
+    use novarocks_function_types::kernel_failure::INVALID_FUNCTION_ARGUMENT;
+    use novarocks_functions::DataFailureReason;
+    use std::sync::Arc;
+
+    let functions = installed(&[&Numeric, &Collection, &Conversion, &Value]);
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let ctx = context(&functions, &parameters);
+    let list = |rows| Arc::new(ListArray::from_iter_primitive::<Float64Type, _, _>(rows));
+    let left = list(vec![Some(vec![Some(2.)]); 6]);
+    let mut rows = vec![Some(vec![Some(3.)]); 6];
+    rows[3] = Some(vec![None, Some(1.)]);
+    rows[5] = Some(vec![Some(-3.)]);
+    let right = list(rows);
+    let columns = [
+        column("a", 0, left.data_type().clone(), false),
+        column("b", 1, right.data_type().clone(), false),
+    ];
+    let input = batch(&columns, vec![left, right]);
+    for (name, first, last) in [("dot_product", 6., -6.), ("cosine_distance", 0., 2.)] {
+        let call = format!("{name}(a,b)");
+        for (sql, guarded) in [(&call, false), (&format!("TRY({call})"), true)] {
+            let typed = compile(sql, &columns, &ctx);
+            let program = compile_fixture_unit(
+                typed.unit(),
+                typed.environment(),
+                ScopeLayouts {
+                    ports: std::slice::from_ref(typed.layout().unwrap()),
+                    all_ports: None,
+                },
+                ctx.constant_policy,
+                &functions,
+            );
+            let mut evaluator =
+                CompiledExpressionInstance::try_new(program, RootOrdinal::new(0), &HarnessControl)
+                    .unwrap();
+            for indices in [&[1, 3, 5][..], &[1, 5][..]] {
+                let selection = Selection::try_sparse(6, indices).unwrap();
+                let output = evaluator
+                    .evaluate(
+                        EvaluationInput::Batch {
+                            batch: &input,
+                            source: None,
+                        },
+                        ScalarInvocationScope::new(selection, selection),
+                        ScalarInvocationActivation::Activated,
+                        &Control,
+                        &mut PassThroughCallHost,
+                    )
+                    .unwrap();
+                let values = output
+                    .values()
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap();
+                let includes_error = indices.contains(&3);
+                let expected = if includes_error {
+                    vec![Some(first), None, Some(last)]
+                } else {
+                    vec![Some(first), Some(last)]
+                };
+                assert_eq!(values.iter().collect::<Vec<_>>(), expected);
+                if includes_error && !guarded {
+                    assert_eq!(output.errors().len(), 1);
+                    let err = &output.errors()[0];
+                    assert_eq!(err.selected_ordinal(), 1);
+                    assert_eq!(
+                        err.reason(),
+                        DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+                    );
+                    assert!(err.message().contains("same length"));
+                } else {
+                    assert!(output.errors().is_empty());
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn try_keeps_array_union_host_refusal_outside_the_row_scope() {
+    use super::expression_text::{batch, column, compile, context};
+    use arrow::{array::ListArray, datatypes::Int64Type};
+    use novarocks_expression::{
+        CompiledExpressionInstance, ExprEvaluationFailure, ScopeLayouts,
+        testkit::{CountingAllocator, HarnessControl, compile_fixture_unit},
+    };
+    use novarocks_expression_types::RootOrdinal;
+    use novarocks_functions::KernelFailure;
+    use std::sync::Arc;
+
+    let functions = installed(&[&Collection, &Value, &Conversion]);
+    let parameters = novarocks_scalar_types::SemanticParameters::default();
+    let ctx = context(&functions, &parameters);
+    let arrays = ListArray::from_iter_primitive::<Int64Type, _, _>([
+        Some(vec![Some(1)]),
+        Some((0..8192).map(Some).collect()),
+    ]);
+    let columns = [column("a", 0, arrays.data_type().clone(), false)];
+    let input = batch(&columns, vec![Arc::new(arrays)]);
+    let typed = compile("TRY(array_union(a,a))", &columns, &ctx);
+    let program = compile_fixture_unit(
+        typed.unit(),
+        typed.environment(),
+        ScopeLayouts {
+            ports: std::slice::from_ref(typed.layout().unwrap()),
+            all_ports: None,
+        },
+        ctx.constant_policy,
+        &functions,
+    );
+    let host = Arc::new(CountingAllocator::new(16384));
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        program,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(host.clone()),
+    )
+    .unwrap();
+    for rows in [&[0][..], &[1][..]] {
+        let selected = Selection::try_sparse(2, rows).unwrap();
+        let result = evaluator.evaluate(
+            EvaluationInput::Batch {
+                batch: &input,
+                source: None,
+            },
+            ScalarInvocationScope::new(selected, selected),
+            ScalarInvocationActivation::Activated,
+            &HarnessControl,
+            &mut PassThroughCallHost,
+        );
+        if rows[0] == 0 {
+            assert!(result.unwrap().errors().is_empty())
+        } else {
+            assert!(matches!(
+                result,
+                Err(ExprEvaluationFailure::Kernel(
+                    KernelFailure::ResourceExhausted
+                ))
+            ))
+        }
+    }
+    drop(evaluator);
+    assert_eq!(host.outstanding(), 0);
 }

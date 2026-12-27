@@ -18,12 +18,11 @@
 use crate::exec::{
     chunk::{Chunk, typed_fixture},
     operators::{
-        ExchangeSourceFactory, compiled_expression::RuntimeKernelControl,
+        ExchangeOperatorFactory, compiled_expression::RuntimeKernelControl,
         compiled_multicast::RetainedMulticast,
     },
     pipeline::{
-        binding::ExchangeBinding,
-        driver::{DriverState, PipelineDriver},
+        driver::{Driver, DriverState},
         driver_step::{DriverStep, WorkPages},
         input::RawInput,
         operator::{BlockedReason, OperatorLifecycle},
@@ -34,14 +33,13 @@ use crate::exec::{
     },
 };
 use crate::runtime::{
-    exchange::{ExchangeColumnBinding, ExchangeKey, online_unit},
+    exchange::{EndpointClose, ExchangeKey, ExchangeReceiveEndpoint, online_unit},
     execution_runtime::{component_worker_runtime, test_execution_function_set},
     query_memory::QueryMemoryBinding,
     runtime_state::RuntimeState,
     task::{
         ExecutionResult,
         io::{
-            ExchangeReceiverKey, ExchangeReceiverRegistration,
             exchange::test_support::Fixture,
             exchange_unit::{
                 ExchangeBacklog, ExchangeDemandEntry, ExchangeDemandOperation, ExchangeEnd,
@@ -55,7 +53,7 @@ use crate::task_execution::domain::ExchangeEdgeId;
 use arrow::{array::Int32Array, datatypes::DataType};
 use novarocks_cluster_types::UniqueId;
 use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
-use novarocks_execution_types::{ExchangeInputOrder, ExchangeStreamIdentity};
+use novarocks_execution_types::ExchangeStreamIdentity;
 use novarocks_local_program::SlotId;
 use novarocks_memory::{AttemptMemoryLimit, ExternalRef, LocalMemoryManager, MemoryConsumer};
 use novarocks_scalar_types::FunctionValueType;
@@ -75,6 +73,15 @@ fn single_row(value: i32) -> Chunk {
         &[FunctionValueType::new(DataType::Int32, false)],
         vec![Arc::new(Int32Array::from(vec![value]))],
         1,
+    )
+}
+
+fn single_row_layout() -> novarocks_local_program::StaticLayout {
+    let field = arrow::datatypes::Field::new("row", DataType::Int32, false);
+    typed_fixture::layout(
+        Arc::new(arrow::datatypes::Schema::new(vec![field])),
+        &[SLOT],
+        &[FunctionValueType::new(DataType::Int32, false)],
     )
 }
 
@@ -112,8 +119,7 @@ impl StepOperator for ObservePages {
     }
 
     fn try_push(&mut self, step: &mut DriverStep<'_>, input: RawInput) -> InputResult {
-        let (chunk, permit) = input.into_edge_parts();
-        assert!(permit.is_none());
+        let chunk = input.into_chunk();
         (self.observe)(only_row(&chunk), step.turn_generation().get());
         InputResult::Accepted(Ok(StepResult::new(Some(chunk), NextStep::NeedInput, 1)))
     }
@@ -130,13 +136,13 @@ impl StepOperator for ObservePages {
 }
 
 struct ExchangeCte {
-    fixture: Arc<Fixture>,
-    receiver: ExchangeReceiverKey,
+    _fixture: Arc<Fixture>,
+    input: Arc<ExchangeReceiveEndpoint>,
     stream: ExchangeStreamIdentity,
     state: Arc<RuntimeState>,
     end_offset: u64,
     cte: Arc<RetainedMulticast>,
-    driver: PipelineDriver,
+    driver: Driver,
 }
 
 impl ExchangeCte {
@@ -145,28 +151,17 @@ impl ExchangeCte {
         manager: &LocalMemoryManager,
         observe: impl FnMut(i32, u64) + Send + 'static,
     ) -> Self {
-        let receiver = ExchangeReceiverKey {
-            task_key: UniqueId::new(87_100, 1),
+        let receiver = ExchangeKey {
+            task: fixture.task(UniqueId::new(87_100, 1)),
             node_id: 7,
         };
         let sender = UniqueId::new(87_100, 2);
-        let stream = fixture.stream(sender, receiver.task_key, receiver.node_id, 0);
-        let receiver_state = fixture.state(receiver.task_key);
-        let factory = fixture.creation(receiver.task_key);
+        let stream = fixture.stream(sender, UniqueId::new(87_100, 1), receiver.node_id, 0);
+        let receiver_state = fixture.state(UniqueId::new(87_100, 1));
+        let factory = fixture.creation(UniqueId::new(87_100, 1));
         let chunk = single_row(ROWS[0]);
         let schema = chunk.chunk_schema_ref();
-        fixture
-            .port
-            .register(ExchangeReceiverRegistration {
-                key: receiver,
-                expected_senders: 1,
-                wire_chunk_schema: schema.clone(),
-                expected_chunk_schema: schema.clone(),
-                column_binding: ExchangeColumnBinding::Positional,
-                creation_factory: factory.clone(),
-            })
-            .unwrap();
-        let task = fixture.task(receiver.task_key);
+        let task = fixture.task(UniqueId::new(87_100, 1));
         let execution = task.query_execution_id();
         let query = execution.query_id();
         let query = manager
@@ -176,33 +171,23 @@ impl ExchangeCte {
             )
             .unwrap();
         let scope = query
-            .open_memory_scope(
+            .open_memory_context(
                 &Arc::new(AttemptMemoryLimit::new()),
                 MemoryConsumer::Stage(task.stage_id().get()),
             )
             .unwrap();
-        let memory = QueryMemoryBinding::for_worker_scope(execution, manager, scope).unwrap();
-        fixture
-            .port
-            .bind_unit_receiver_with_memory(
-                receiver,
-                vec![stream],
-                receiver_state.error_state(),
-                novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                    as u64,
-                memory.clone(),
-                ExchangeInputOrder::Unordered,
-            )
-            .unwrap();
+        let memory = QueryMemoryBinding::for_worker_context(execution, manager, scope).unwrap();
+        let input = fixture.receiver_with(receiver, &[sender], &single_row_layout(), |input| {
+            input.creation_factory = factory.clone();
+            input.memory = Some(memory.clone());
+        });
 
         let state = Arc::new(
             RuntimeState::new(
                 None,
                 None,
                 None,
-                Some(receiver.task_key),
-                Some(1),
-                receiver_state.mem_tracker(),
+                Some(UniqueId::new(87_100, 1)),
                 Some(fixture.runtime.clone()),
                 receiver_state.error_state(),
             )
@@ -219,16 +204,7 @@ impl ExchangeCte {
             state.query_memory(),
         )
         .unwrap();
-        let binding = ExchangeBinding {
-            key: ExchangeKey {
-                task_key_hi: receiver.task_key.high(),
-                task_key_lo: receiver.task_key.low(),
-                node_id: receiver.node_id,
-            },
-            expected_senders: 1,
-            receiver_port: fixture.port.clone(),
-        };
-        let mut source = ExchangeSourceFactory::new_compiled(receiver.node_id, binding)
+        let mut source = ExchangeOperatorFactory::new_compiled(receiver.node_id, input.clone())
             .with_output_policy(policy)
             .create(1, 0);
         source.prepare().unwrap();
@@ -239,7 +215,7 @@ impl ExchangeCte {
         append.prepare().unwrap();
         append.bind_runtime_state(&state).unwrap();
 
-        let driver = PipelineDriver::new(
+        let driver = Driver::new(
             0,
             vec![
                 source,
@@ -252,7 +228,10 @@ impl ExchangeCte {
             None,
             Vec::new(),
             state.clone(),
-            Some((receiver.task_key.high(), receiver.task_key.low())),
+            Some((
+                UniqueId::new(87_100, 1).high(),
+                UniqueId::new(87_100, 1).low(),
+            )),
         );
 
         let recipe = online_unit::prepare_recipe(&schema, &[], factory.as_ref()).unwrap();
@@ -268,45 +247,35 @@ impl ExchangeCte {
                 wire_bytes: payload.len() as u64,
             };
             end_offset = range.end_offset().unwrap();
-            let credit = fixture
-                .port
-                .register_unit_demand(
-                    receiver,
-                    ExchangeDemandEntry {
-                        stream,
-                        operation: ExchangeDemandOperation::Register(ExchangeBacklog {
-                            next_sequence: sequence,
-                            start_offset: range.start_offset,
-                            pending_wire_bytes: range.wire_bytes,
-                            head_wire_bytes: range.wire_bytes,
-                            following_wire_lengths: Vec::new(),
-                        }),
-                    },
-                )
+            let credit = input
+                .register(ExchangeDemandEntry {
+                    stream,
+                    operation: ExchangeDemandOperation::Register(ExchangeBacklog {
+                        next_sequence: sequence,
+                        start_offset: range.start_offset,
+                        pending_wire_bytes: range.wire_bytes,
+                        head_wire_bytes: range.wire_bytes,
+                        following_wire_lengths: Vec::new(),
+                    }),
+                })
                 .unwrap();
             assert!(credit.facts.credit_end_offset >= end_offset);
-            fixture
-                .port
-                .receive_unit(
-                    receiver,
-                    ExchangeUnitReceiverFrame {
-                        stream,
-                        sender_count: 1,
-                        sender_id: 0,
-                        backend_number: 0,
-                        units: vec![ExchangeUnitPayload {
-                            range,
-                            payload: bytes::Bytes::from(payload),
-                        }],
-                        terminal_end: None,
-                        backlog: None,
-                    },
-                )
+            input
+                .deliver(ExchangeUnitReceiverFrame {
+                    stream,
+                    sender_count: 1,
+                    units: vec![ExchangeUnitPayload {
+                        range,
+                        payload: bytes::Bytes::from(payload),
+                    }],
+                    terminal_end: None,
+                    backlog: None,
+                })
                 .unwrap();
         }
         Self {
-            fixture,
-            receiver,
+            _fixture: fixture,
+            input,
             stream,
             state,
             end_offset,
@@ -316,31 +285,23 @@ impl ExchangeCte {
     }
 
     fn end_and_verify(mut self) {
-        self.fixture
-            .port
-            .register_unit_demand(
-                self.receiver,
-                ExchangeDemandEntry {
-                    stream: self.stream,
-                    operation: ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
-                        sequence: ExchangeUnitSequence::try_new(ROWS.len() as u64 + 1).unwrap(),
-                        end_offset: self.end_offset,
-                    }),
-                },
-            )
+        self.input
+            .register(ExchangeDemandEntry {
+                stream: self.stream,
+                operation: ExchangeDemandOperation::TerminalEnd(ExchangeEnd {
+                    sequence: ExchangeUnitSequence::try_new(ROWS.len() as u64 + 1).unwrap(),
+                    end_offset: self.end_offset,
+                }),
+            })
             .unwrap();
         assert_eq!(self.driver.process(Duration::MAX), DriverState::Finished);
-        let facts = self
-            .fixture
-            .port
-            .stream_close_facts(self.receiver, &[self.stream])
-            .unwrap();
+        let facts = self.input.stream_closes();
         assert_eq!(facts.len(), 1);
         assert!(matches!(
             facts[0].disposition,
             novarocks_execution_types::ExchangeCloseDisposition::Consumed { .. }
         ));
-        self.fixture.port.cancel(self.receiver);
+        self.input.shut(EndpointClose::Normal);
 
         let mut reader = self
             .cte

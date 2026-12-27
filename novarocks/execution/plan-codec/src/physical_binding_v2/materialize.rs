@@ -138,7 +138,19 @@ impl<'loan, 'source> MaterializedFunctionBindings<'loan, 'source> {
                 "materialized binding lookup has a different original control",
             ));
         }
-        for (candidate, definition) in &self.definitions {
+        // A package numbers its bindings consecutively. Every call looks up its
+        // binding, so a scan from the start would cost the square of the plan.
+        let start = self
+            .definitions
+            .first()
+            .and_then(|(first, _)| usize::try_from(id.checked_sub(*first)?).ok())
+            .filter(|position| {
+                self.definitions
+                    .get(*position)
+                    .is_some_and(|(candidate, _)| *candidate == id)
+            })
+            .unwrap_or(0);
+        for (candidate, definition) in &self.definitions[start..] {
             let matches = *candidate == id;
             if matches {
                 capture(definition, w)?;
@@ -1094,7 +1106,6 @@ pub fn materialize_function_bindings_in<'loan, 'source>(
 }
 
 #[cfg(test)]
-#[path = "materialize_tests.rs"]
 mod tests;
 
 /// Strong consumer of the original token. Numeric facts remain structural

@@ -18,11 +18,11 @@
 use super::*;
 use novarocks_scalar_types::FunctionValueType;
 
-fn owner() -> ConnectorProviderBindingKey {
-    let instance_id = super::super::ConnectorInstanceId::parse("iceberg").unwrap();
-    ConnectorProviderBindingKey {
-        instance_id,
-        incarnation: super::super::ProviderBindingEpoch::from_bytes([7; 16]),
+fn owner() -> LocalConnectorBindingKey {
+    let catalog_name = super::super::CatalogName::parse("iceberg").unwrap();
+    LocalConnectorBindingKey {
+        catalog_name,
+        incarnation: super::super::LocalConnectorBindingEpoch::from_bytes([7; 16]),
     }
 }
 
@@ -49,7 +49,7 @@ fn contract(
 ) -> Result<ConnectorMutationMatchContract, ConnectorError> {
     let owner = owner();
     let table =
-        ConnectorTableHandle::try_new(owner.instance_id.clone(), Bytes::from_static(b"table"))
+        ConnectorTableHandle::try_new(owner.catalog_name.clone(), Bytes::from_static(b"table"))
             .unwrap();
     let base = ConnectorWriteBaseVersion::try_new(Bytes::from_static(b"base")).unwrap();
     let last = u32::try_from(after.len()).unwrap() + 1;

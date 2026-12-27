@@ -16,14 +16,14 @@
 -- under the License.
 
 -- Test Objective:
--- 1. Regression: the JoinReorder rewrite rule used to run its full
+-- 1. Regression: a former join reorder rewrite used to run its full
 --    `reorder_joins_cbo` walk at *every* node visited by the pipeline,
 --    including non-Join nodes (Project, Filter, CTEAnchor, SubqueryAlias,
 --    Scan, …). For plans with deeply-nested CTEs / set ops / correlated
 --    subqueries (the TPC-DS q14 shape), the redundant per-node walks
 --    alone exhausted the 10-second optimizer budget before any of the
 --    real per-join work could finish, surfacing as
---    `optimizer timeout during JoinReorder`.
+--    an optimizer timeout.
 -- 2. This test shapes a small query that hits the same redundancy
 --    pattern (multiple CTEs feeding both an IN-subquery in WHERE and a
 --    scalar subquery in HAVING, plus a derived-table self-join). With
@@ -56,7 +56,7 @@ INSERT INTO ${case_db}.t_jr_dim   VALUES ROW(100, 1), ROW(200, 2), ROW(300, 3);
 -- @order_sensitive=true
 -- TPC-DS q14 shape, miniaturised: two CTEs (one referenced via IN in WHERE,
 -- the other via a scalar in HAVING), plus a derived-table self-join. This
--- compounded into a deeply-nested plan that the old JoinReorder rule
+-- compounded into a deeply-nested plan that the old rewrite
 -- spent the entire 10-second budget walking redundantly.
 WITH allowed_keys AS (
     SELECT k FROM ${case_db}.t_jr_left

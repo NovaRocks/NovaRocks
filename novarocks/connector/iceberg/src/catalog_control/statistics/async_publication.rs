@@ -34,8 +34,8 @@ use publication::{Projection, StatisticsDraftPreparer};
 use std::num::{NonZeroU64, NonZeroUsize};
 
 pub(super) enum PreparedStatisticsPublication {
-    NoOp(ExternalMutationOutcome<StatisticsReceipt>),
-    Active(StatisticsPublicationSource),
+    Settled(Box<ExternalMutationOutcome<()>>),
+    Active(Box<StatisticsPublicationSource>),
 }
 
 pub(super) struct StatisticsPublicationSource {
@@ -44,9 +44,9 @@ pub(super) struct StatisticsPublicationSource {
     prefix: PreparedChange,
     preparer: Arc<dyn Preparer>,
     publisher: Arc<dyn Publisher>,
-    journal: PublicationJournal<StatisticsReceipt>,
+    journal: PublicationJournal<()>,
     policy: RetryPolicy,
-    progress: Box<StatisticsPublicationProgress>,
+    progress: StatisticsPublicationProgress,
 }
 
 struct StatisticsPublicationProgress {
@@ -99,8 +99,8 @@ impl StatisticsPublicationSource {
             .sequence_number
             .ok_or_else(|| corrupt("Statistics session has no measured sequence"))?;
         let projection = Projection {
-            descriptor: session.provider.descriptor().clone(),
-            incarnation: session.provider.incarnation(),
+            descriptor: session.connector.descriptor().clone(),
+            incarnation: session.connector.incarnation(),
             operation_id: session.operation_id,
             target: session.physical_table.identifier().clone(),
             uuid: session.physical_table.metadata().uuid(),
@@ -116,14 +116,14 @@ impl StatisticsPublicationSource {
             intent.token(),
             session.physical_table.metadata().location(),
             session
-                .provider
+                .connector
                 .runtime()
                 .resources()
                 .planning_binding()
                 .clone(),
             session.context.clone(),
             session
-                .provider
+                .connector
                 .runtime()
                 .resources()
                 .catalog_runtime()
@@ -133,12 +133,12 @@ impl StatisticsPublicationSource {
         .map_err(|e| unavailable(e.to_string()))?;
         let journal = PublicationJournal::for_runtime(
             operation.token(),
-            session.provider.runtime().resources().catalog_runtime(),
+            session.connector.runtime().resources().catalog_runtime(),
         );
         let original_publisher = Arc::new(CatalogPublisher {
             expected_table_uuid: None,
             catalog_operation: crate::catalog::admission::CatalogOperation::Statistics,
-            catalog: Arc::clone(session.provider.runtime().novarocks_catalog()),
+            catalog: Arc::clone(session.connector.runtime().novarocks_catalog()),
             ident: projection.target.clone(),
             target_ref: "main".into(),
             operation: operation.token(),
@@ -151,6 +151,11 @@ impl StatisticsPublicationSource {
             cpu: cpu.clone(),
             pending: std::sync::Mutex::new(None),
         }));
+        let reserved = crate::stats_assembler::statistics_publication_owned_bytes(
+            &drafts,
+            &session.physical_table,
+            &session.expectations,
+        )?;
         Ok(Self::from_original(
             operation,
             intent,
@@ -160,9 +165,11 @@ impl StatisticsPublicationSource {
                 drafts: drafts.into(),
                 cpu: Some(cpu),
                 cpu_owner: Some((
-                    session.provider.descriptor().clone(),
-                    session.provider.incarnation(),
+                    session.connector.descriptor().clone(),
+                    session.connector.incarnation(),
                 )),
+                request: session.context.clone(),
+                reserved,
             }),
             Arc::new(publisher),
             journal,
@@ -175,7 +182,7 @@ impl StatisticsPublicationSource {
         intent: OperationIntent,
         preparer: Arc<dyn Preparer>,
         publisher: Arc<dyn Publisher>,
-        journal: PublicationJournal<StatisticsReceipt>,
+        journal: PublicationJournal<()>,
         policy: RetryPolicy,
     ) -> Self {
         Self {
@@ -186,11 +193,11 @@ impl StatisticsPublicationSource {
             publisher,
             journal,
             policy,
-            progress: Box::new(StatisticsPublicationProgress {
+            progress: StatisticsPublicationProgress {
                 started: false,
                 ready: None,
                 close: None,
-            }),
+            },
         }
     }
 
@@ -218,11 +225,10 @@ impl StatisticsPublicationSource {
         let ready = match self.journal.project_retained_committed_frontier(report) {
             RetainedPublicationProjection::Committed {
                 effect,
-                receipt,
+                receipt: (),
                 finalization,
             } => StatisticsPublicationReady::Committed {
                 effect,
-                receipt,
                 finalization,
             },
             RetainedPublicationProjection::Settled(outcome) => {
@@ -279,8 +285,7 @@ impl StatisticsPublicationSource {
                     cleanup: previous,
                 },
             )) => {
-                // The original runner's typed fact, not cancellation or an
-                // empty receipt, proves ownership of the uncommitted objects.
+                // The original verdict proves ownership of the uncommitted objects.
                 let cleanup = self
                     .operation
                     .cleanup_in(crate::commit::model::CleanupScope::EntireOperation, current)
@@ -355,29 +360,26 @@ impl StatisticsPublicationSource {
     }
 }
 
-/// This quotes the actual stable Session/Source and owned Arc allocations.
+/// Count the stable session, source and shared record payloads once.
 /// The two evidence buffers are the bounded encoding and retained projection;
 /// artifact-dependent graphs are admitted separately from actual drafts.
 pub(super) fn geometry(
     future_bytes: usize,
 ) -> Result<ConnectorMetadataMaintenanceIoGeometry, ConnectorError> {
-    let arc = std::mem::size_of::<[usize; 2]>();
     let io = OperationLimits::default().io_requests as usize;
+    // A prepared session holds either a terminal verdict or the active source,
+    // including its progress, in a single allocation.
+    let publication = std::mem::size_of::<StatisticsPublicationSource>()
+        .max(std::mem::size_of::<ExternalMutationOutcome<()>>());
     let headers = std::mem::size_of::<IcebergStatisticsCollectionSession>()
-        .checked_add(std::mem::size_of::<StatisticsPublicationProgress>())
+        .checked_add(publication)
         .and_then(|n| n.checked_add(ConnectorStatisticsSession::session_backing_bytes()))
-        .and_then(|n| n.checked_add(std::mem::size_of::<StatisticsDraftPreparer>() + arc))
-        .and_then(|n| n.checked_add(std::mem::size_of::<CatalogPublisher>() + arc))
+        .and_then(|n| n.checked_add(std::mem::size_of::<StatisticsDraftPreparer>()))
+        .and_then(|n| n.checked_add(std::mem::size_of::<CatalogPublisher>()))
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::prepared_publisher_backing_bytes()))
         .and_then(|n| {
             n.checked_add(
-                PublicationJournal::<StatisticsReceipt>::prepared_publisher_backing_bytes(),
-            )
-        })
-        .and_then(|n| {
-            n.checked_add(
-                std::mem::size_of::<Projection>()
-                    + std::mem::size_of::<PublicationJournal<StatisticsReceipt>>()
-                    + arc,
+                std::mem::size_of::<Projection>() + std::mem::size_of::<PublicationJournal<()>>(),
             )
         })
         .and_then(|n| n.checked_add(future_bytes))
@@ -389,21 +391,12 @@ pub(super) fn geometry(
             }
             n.checked_add(bytes(ScopedStatisticsPublisher::preflight_original))
         })
-        .and_then(|n| {
-            n.checked_add(
-                PublicationJournal::<StatisticsReceipt>::prepared_preflight_future_bytes(),
-            )
-        })
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::prepared_preflight_future_bytes()))
         .and_then(|n| n.checked_add(super::scoped_cpu::known_source_bytes().ok()?))
-        .and_then(|n| n.checked_add(std::mem::size_of::<ScopedStatisticsPublisher>() + arc))
-        .and_then(|n| n.checked_add(if cfg!(target_os = "macos") { 64 } else { 0 }))
+        .and_then(|n| n.checked_add(std::mem::size_of::<ScopedStatisticsPublisher>()))
         .and_then(|n| n.checked_add(IcebergCommitOperation::fixed_backing_bytes().ok()?))
-        .and_then(|n| n.checked_add(PublicationJournal::<StatisticsReceipt>::fixed_backing_bytes()))
-        .and_then(|n| {
-            n.checked_add(
-                PublicationJournal::<StatisticsReceipt>::retained_evidence_backing_bytes(),
-            )
-        })
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::fixed_backing_bytes()))
+        .and_then(|n| n.checked_add(PublicationJournal::<()>::retained_evidence_backing_bytes()))
         .and_then(|n| {
             n.checked_add(
                 crate::fs_io::governed_writer_backing_bytes()
@@ -435,7 +428,7 @@ pub(super) fn geometry(
 struct ScopedStatisticsPublisher {
     inner: Arc<dyn crate::commit::attempt::prepared::PublicationPreparer>,
     projection: Projection,
-    journal: PublicationJournal<StatisticsReceipt>,
+    journal: PublicationJournal<()>,
     cpu: std::sync::Weak<dyn novarocks_connector_api::connector::StatisticsCpuPort>,
     pending: std::sync::Mutex<Option<Arc<super::scoped_cpu::StatisticsCpuOriginal>>>,
 }
@@ -480,7 +473,7 @@ impl crate::commit::attempt::prepared::PublicationPreparer for ScopedStatisticsP
         self: Arc<Self>,
         request: crate::commit::model::FrozenRequest,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: ConnectorRequestContext,
     ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::publication_send::PreparedPublication,

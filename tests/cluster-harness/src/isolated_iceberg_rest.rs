@@ -17,10 +17,13 @@
 
 //! Scenario-owned Iceberg REST services, MinIO, and their exact teardown.
 
+pub mod oss;
 use anyhow::{Context, Result, bail, ensure};
 use hmac::{Hmac, Mac};
 use serde::Serialize;
+use serde_json::Value;
 use sha2::{Digest, Sha256};
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::ffi::{OsStr, OsString};
 use std::fmt;
@@ -74,6 +77,237 @@ pub struct IsolatedIcebergRestEndpoints {
     pub compose_project: String,
 }
 
+/// The private object store of one fixture, addressed by exact `s3://` location.
+#[derive(Clone, Debug)]
+pub struct FixtureObjectStore {
+    endpoint: String,
+    warehouses: [String; 2],
+    identity: IsolatedS3Identity,
+    work_limit: Option<Instant>,
+}
+
+impl FixtureObjectStore {
+    pub fn exists(&self, location: &str) -> Result<bool> {
+        Ok(self
+            .request_exact_object(reqwest::Method::HEAD, location, Vec::new())?
+            .is_some())
+    }
+
+    pub fn read_digest(&self, location: &str) -> Result<Option<FixtureObjectRead>> {
+        let Some(mut object) =
+            self.request_exact_object(reqwest::Method::GET, location, Vec::new())?
+        else {
+            return Ok(None);
+        };
+        let mut digest = Sha256::new();
+        let mut bytes = 0_u64;
+        let mut buffer = [0_u8; 65536];
+        loop {
+            let count = object.read(&mut buffer)?;
+            if count == 0 {
+                break;
+            }
+            digest.update(&buffer[..count]);
+            bytes = bytes
+                .checked_add(count as u64)
+                .context("fixture object is too large")?;
+        }
+        Ok(Some(FixtureObjectRead {
+            bytes,
+            sha256: hex_encode(&digest.finalize()),
+        }))
+    }
+
+    pub fn read(&self, location: &str) -> Result<Option<Vec<u8>>> {
+        self.request_exact_object(reqwest::Method::GET, location, Vec::new())?
+            .map(|response| Ok(response.bytes()?.to_vec()))
+            .transpose()
+    }
+
+    /// Store one object as an engine outside the cluster would.
+    pub fn write(&self, location: &str, bytes: Vec<u8>) -> Result<()> {
+        self.request_exact_object(reqwest::Method::PUT, location, bytes)?
+            .context("fixture object store has no such bucket")?;
+        Ok(())
+    }
+
+    /// Remove one existing object behind the engine's back.
+    pub fn delete(&self, location: &str) -> Result<()> {
+        ensure!(
+            self.exists(location)?,
+            "fixture object to delete does not exist"
+        );
+        self.request_exact_object(reqwest::Method::DELETE, location, Vec::new())?;
+        Ok(())
+    }
+
+    fn request_exact_object(
+        &self,
+        method: reqwest::Method,
+        location: &str,
+        body: Vec<u8>,
+    ) -> Result<Option<reqwest::blocking::Response>> {
+        self.request(method, location, body, "")
+    }
+
+    /// List the direct metadata JSON children of a single private table.
+    /// Request URL-encoded keys so XML escaping cannot change their identity.
+    pub fn metadata_files(
+        &self,
+        table_location: &str,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        self.list_table_files(table_location, true)
+    }
+
+    pub fn table_files(&self, table_location: &str) -> Result<std::collections::BTreeSet<String>> {
+        self.list_table_files(table_location, false)
+    }
+
+    fn list_table_files(
+        &self,
+        table_location: &str,
+        metadata_only: bool,
+    ) -> Result<std::collections::BTreeSet<String>> {
+        let location = table_location.trim_end_matches('/');
+        let (bucket, table) = location
+            .strip_prefix("s3://")
+            .and_then(|s| s.split_once('/'))
+            .context("expected a private S3 table location")?;
+        ensure!(
+            !table.is_empty()
+                && table
+                    .split('/')
+                    .all(|part| !matches!(part, "" | "." | ".."))
+                && self.warehouses.iter().any(|warehouse| location
+                    .starts_with(&format!("{}/", warehouse.trim_end_matches('/')))),
+            "metadata listing requires a table within the private warehouse"
+        );
+        let prefix = if metadata_only {
+            format!("{table}/metadata/")
+        } else {
+            format!("{table}/")
+        };
+        let bucket_uri = format!("s3://{bucket}/");
+        let mut files = std::collections::BTreeSet::new();
+        let mut continuation = String::new();
+        let mut seen = std::collections::BTreeSet::new();
+        loop {
+            let query = format!(
+                "{continuation}encoding-type=url&list-type=2&prefix={}",
+                encode_query_value(&prefix)
+            );
+            let xml = self
+                .request(reqwest::Method::GET, &bucket_uri, Vec::new(), &query)?
+                .context("private bucket not found")?
+                .text()?;
+            for item in xml.split("<Contents>").skip(1) {
+                let key = sts_xml_value(
+                    item.split_once("</Contents>")
+                        .context("missing end of Contents")?
+                        .0,
+                    "Key",
+                )?;
+                let key = percent_encoding::percent_decode_str(&key).decode_utf8()?;
+                if key.strip_prefix(&prefix).is_some_and(|name| {
+                    !metadata_only || (!name.contains('/') && name.ends_with(".metadata.json"))
+                }) {
+                    files.insert(format!("{bucket_uri}{key}"));
+                }
+            }
+            if !sts_xml_value(&xml, "IsTruncated")?.parse::<bool>()? {
+                return Ok(files);
+            }
+            let token = sts_xml_value(&xml, "NextContinuationToken")?;
+            ensure!(
+                !token.is_empty() && seen.insert(token.clone()),
+                "metadata listing did not advance"
+            );
+            continuation = format!("continuation-token={}&", encode_query_value(&token));
+        }
+    }
+
+    fn request(
+        &self,
+        method: reqwest::Method,
+        location: &str,
+        body: Vec<u8>,
+        query: &str,
+    ) -> Result<Option<reqwest::blocking::Response>> {
+        let path = location
+            .strip_prefix("s3://")
+            .context("fixture object oracle requires s3 URI")?;
+        let (bucket, _) = path
+            .split_once('/')
+            .context("fixture object URI lacks key")?;
+        let owns_bucket = self.warehouses.iter().any(|warehouse| {
+            warehouse
+                .strip_prefix("s3://")
+                .is_some_and(|value| value.split('/').next() == Some(bucket))
+        });
+        ensure!(
+            owns_bucket,
+            "object oracle refuses a bucket outside its fixture"
+        );
+        let mut endpoint: reqwest::Url = self.endpoint.parse()?;
+        endpoint.set_path(&format!("/{}", encode_object_path(path)));
+        if !query.is_empty() {
+            endpoint.set_query(Some(query));
+        }
+        ensure!(
+            endpoint.path().starts_with(&format!("/{bucket}/")),
+            "fixture object URI escapes its owned bucket"
+        );
+        let host = endpoint
+            .host_str()
+            .context("fixture object endpoint lacks host")?;
+        let host = endpoint
+            .port()
+            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
+        let timestamp = aws_amz_timestamp()?;
+        let date = &timestamp[..8];
+        let payload_hash = sha256_hex(&body);
+        let headers =
+            format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
+        let signed = "host;x-amz-content-sha256;x-amz-date";
+        let canonical = format!(
+            "{method}\n{}\n{query}\n{headers}\n{signed}\n{payload_hash}",
+            endpoint.path()
+        );
+        let scope = format!("{date}/us-east-1/s3/aws4_request");
+        let to_sign = format!(
+            "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{}",
+            sha256_hex(canonical.as_bytes())
+        );
+        let key = aws_v4_signing_key(&self.identity.secret_access_key, date, "us-east-1", "s3");
+        let signature = hex_encode(&hmac_sha256(&key, to_sign.as_bytes()));
+        let authorization = format!(
+            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
+            self.identity.access_key_id
+        );
+        let response = fixture_http_client()?
+            .request(method, endpoint)
+            .timeout(remaining_command_timeout(
+                FIXTURE_HTTP_TIMEOUT,
+                self.work_limit,
+            )?)
+            .header("host", host)
+            .header("x-amz-date", timestamp)
+            .header("x-amz-content-sha256", payload_hash)
+            .header("authorization", authorization)
+            .body(body)
+            .send()?;
+        let status = response.status();
+        if status == reqwest::StatusCode::NOT_FOUND {
+            return Ok(None);
+        }
+        ensure!(
+            status.is_success(),
+            "fixture object oracle returned HTTP {status}"
+        );
+        Ok(Some(response))
+    }
+}
+
 /// Direct read from the fixture's object store.
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct FixtureObjectRead {
@@ -86,6 +320,7 @@ pub struct FixtureObjectRead {
 pub struct IsolatedIcebergRestImageIdentity {
     pub image_id: String,
     pub image_reference: String,
+    pub platform: String,
 }
 
 /// Provider facts that are safe to place in a benchmark artifact.
@@ -183,6 +418,7 @@ pub struct IsolatedIcebergRestFixture {
     minio_root_identity: IsolatedS3Identity,
     vended_s3_identities: Option<IsolatedVendedS3Identities>,
     hook_service: Option<&'static str>,
+    spark: bool,
     runtime_identity: Option<IsolatedIcebergRestRuntimeIdentity>,
     registration: Registration,
     active: bool,
@@ -191,15 +427,34 @@ pub struct IsolatedIcebergRestFixture {
 
 impl IsolatedIcebergRestFixture {
     pub fn check_private_inputs() -> Result<()> {
-        private_image_inputs(&repository_root()?).map(drop)
+        PrivateRestInputs::Compose
+            .references(&repository_root()?)
+            .map(drop)
     }
 
-    pub fn start(scenario_root: impl AsRef<Path>) -> Result<Self> {
-        Self::start_profile(scenario_root.as_ref(), None, None)
-    }
-
+    /// Start the catalogs and the object store. This fixture has no Spark
+    /// container and does not need a Spark image.
     pub fn start_until(scenario_root: impl AsRef<Path>, deadline: Instant) -> Result<Self> {
-        Self::start_profile(scenario_root.as_ref(), Some(deadline), None)
+        Self::start_profile(
+            scenario_root.as_ref(),
+            Some(deadline),
+            None,
+            PrivateRestInputs::Compose,
+        )
+    }
+
+    /// Start the same services together with the Spark container and the
+    /// client environment that the Spark scripts consume.
+    pub fn start_with_spark_until(
+        scenario_root: impl AsRef<Path>,
+        deadline: Instant,
+    ) -> Result<Self> {
+        Self::start_profile(
+            scenario_root.as_ref(),
+            Some(deadline),
+            None,
+            PrivateRestInputs::ComposeWithSpark,
+        )
     }
 
     pub fn start_with_mv_publication_hook(
@@ -225,7 +480,12 @@ impl IsolatedIcebergRestFixture {
         deadline: Option<Instant>,
         service: &'static str,
     ) -> Result<(Self, String)> {
-        let mut fixture = Self::start_profile(scenario_root, deadline, Some(service))?;
+        let profile = if service == "rest" {
+            PrivateRestInputs::Publication
+        } else {
+            PrivateRestInputs::Compose
+        };
+        let mut fixture = Self::start_profile(scenario_root, deadline, Some(service), profile)?;
         match fixture.observe_publication_hook(service) {
             Ok(uri) => Ok((fixture, uri)),
             Err(error) => Err(fixture.cleanup_after_failure(error)),
@@ -236,26 +496,57 @@ impl IsolatedIcebergRestFixture {
         scenario_root: &Path,
         deadline: Option<Instant>,
         hook_service: Option<&'static str>,
+        profile: PrivateRestInputs,
     ) -> Result<Self> {
         remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, deadline)?;
         let repo_root = repository_root()?;
-        let mut images = private_image_inputs(&repo_root)?;
-        if let Some(service) = hook_service {
-            if service == "rest-mv" {
-                let input = fixture_input_directory(&repo_root).join("compose-exclusive.env");
-                images.insert(
-                    "REST_MV_IMAGE",
-                    read_compose_image(&input, "REST_MV_IMAGE")?,
-                );
-            } else {
-                images.insert(
-                    "REST_IMAGE",
-                    build_publication_hook_image_until(&repo_root, deadline)?,
-                );
+        let mut images = profile.references(&repo_root)?;
+        if hook_service == Some("rest-mv") {
+            let input = fixture_input_directory(&repo_root).join("compose-exclusive.env");
+            images.insert(
+                "REST_MV_IMAGE",
+                read_compose_image(&input, "REST_MV_IMAGE")?,
+            );
+        }
+        let bound = PRIVATE_IMAGES.with_borrow(Option::is_some);
+        if bound {
+            for (key, reference) in &images {
+                resolve_start_image(&repo_root, key, reference, deadline)?;
             }
         }
         let scenario_root = ensure_absolute_directory(scenario_root)?;
         let fixture_id = unique_fixture_id(&scenario_root);
+        // The hook is a fixture output. Freeze its source and build inputs,
+        // then retain the actual build ID independently of the mutable tag.
+        let mut built_hook = None;
+        if profile == PrivateRestInputs::Publication {
+            let digest = publication_hook_digest(&repo_root)?;
+            let target = format!(
+                "novarocks/iceberg-rest-publication-fixture:uea7-{}",
+                &digest[..16]
+            );
+            let output = bound.then(|| scenario_root.join(format!("{fixture_id}-hook.iid")));
+            check_selected("hook_sources_sha256", &digest)?;
+            build_publication_hook_image_until(
+                &repo_root,
+                &target,
+                &images,
+                output.as_deref(),
+                deadline,
+            )?;
+            if let Some(path) = output {
+                let id = fs::read_to_string(path)?;
+                let (alias_id, _) = inspect_image_until(&repo_root, &target, deadline)?;
+                ensure!(
+                    id.trim() == alias_id,
+                    "publication hook tag differs from its build"
+                );
+                built_hook = Some(alias_id);
+            }
+            images.remove("HOOK_REST_IMAGE");
+            images.remove("HOOK_BUILDER_IMAGE");
+            images.insert("REST_IMAGE", target);
+        }
         let compose_project = format!("nr-{fixture_id}");
         let fixture_root = scenario_root.join(&fixture_id);
         let compose_env = fixture_root.join("compose.env");
@@ -285,12 +576,13 @@ impl IsolatedIcebergRestFixture {
             },
             vended_s3_identities: None,
             hook_service,
+            spark: profile == PrivateRestInputs::ComposeWithSpark,
             runtime_identity: None,
             registration,
             active: true,
             work_limit: deadline,
         };
-        if let Err(error) = fixture.open(images) {
+        if let Err(error) = fixture.open(images, built_hook.as_deref()) {
             return Err(fixture.cleanup_after_failure(error));
         }
         Ok(fixture)
@@ -310,7 +602,7 @@ impl IsolatedIcebergRestFixture {
         Ok(name)
     }
 
-    fn open(&mut self, mut images: BTreeMap<&str, String>) -> Result<()> {
+    fn open(&mut self, mut images: BTreeMap<&str, String>, built_hook: Option<&str>) -> Result<()> {
         use std::os::unix::fs::DirBuilderExt;
         fs::DirBuilder::new()
             .mode(0o700)
@@ -350,6 +642,11 @@ impl IsolatedIcebergRestFixture {
         ] {
             images.insert(key, value);
         }
+        if !self.spark {
+            // Compose interpolates every service, including those this
+            // project never starts. No image has this name.
+            images.insert("SPARK_IMAGE", "spark-is-not-part-of-this-fixture".into());
+        }
         write_private_file(
             &self.compose_env,
             images
@@ -367,6 +664,7 @@ impl IsolatedIcebergRestFixture {
         }
         let mut command = self.compose_command();
         command.args(["up", "-d", "--wait", "--no-build", "--pull", "never"]);
+        command.args(self.services());
         let deadline =
             Instant::now() + remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, self.work_limit)?;
         drop(listeners);
@@ -384,12 +682,13 @@ impl IsolatedIcebergRestFixture {
             output.status,
             safe_diagnostics(&output, &[&self.minio_root_identity.secret_access_key]),
         );
-        for (service, binding, expected) in [
-            ("minio", "9000/tcp", ports[0]),
-            ("rest", "8181/tcp", ports[2]),
-            ("rest-mv", "8181/tcp", ports[3]),
-            ("spark", "4040/tcp", ports[4]),
-        ] {
+        for &service in self.services() {
+            let (binding, expected) = match service {
+                "minio" => ("9000/tcp", ports[0]),
+                "rest" => ("8181/tcp", ports[2]),
+                "rest-mv" => ("8181/tcp", ports[3]),
+                _ => ("4040/tcp", ports[4]),
+            };
             ensure!(
                 self.live_port(service, binding)? == expected,
                 "private REST fixture service {service} differs from its requested host binding",
@@ -398,9 +697,28 @@ impl IsolatedIcebergRestFixture {
         self.endpoints.minio_endpoint = format!("http://127.0.0.1:{}", ports[0]);
         self.endpoints.rest_uri = format!("http://127.0.0.1:{}", ports[2]);
         self.endpoints.rest_mv_uri = format!("http://127.0.0.1:{}", ports[3]);
-        self.write_spark_env(&ports)?;
-        self.runtime_identity = Some(self.observe_runtime_identity()?);
+        if self.spark {
+            self.write_spark_env(&ports)?;
+        }
+        let runtime = self.observe_runtime_identity(built_hook)?;
+        if PRIVATE_IMAGES.with_borrow(Option::is_some) {
+            write_private_file(
+                &self.fixture_root.join("private-images.json"),
+                serde_json::to_vec_pretty(&runtime.images)?,
+            )?;
+        }
+        self.runtime_identity = Some(runtime);
         Ok(())
+    }
+
+    /// Long-running services of this project. Compose adds the bucket
+    /// initializer as their dependency.
+    fn services(&self) -> &'static [&'static str] {
+        if self.spark {
+            &["minio", "rest", "rest-mv", "spark"]
+        } else {
+            &["minio", "rest", "rest-mv"]
+        }
     }
 
     fn compose_file(&self) -> PathBuf {
@@ -422,7 +740,7 @@ impl IsolatedIcebergRestFixture {
     }
 
     fn live_port(&self, service: &str, binding: &str) -> Result<u16> {
-        let container = live_service_container_until(
+        let container = service_container_until(
             &self.repo_root,
             &self.endpoints.compose_project,
             service,
@@ -490,6 +808,10 @@ impl IsolatedIcebergRestFixture {
 
     /// The fixture's own environment for Spark clients and observers.
     pub fn runtime_env_file(&self) -> Result<PathBuf> {
+        ensure!(
+            self.spark,
+            "isolated provider was started without its Spark client"
+        );
         let path = self.fixture_root.join("env.sh");
         ensure!(
             self.active && path.is_file(),
@@ -509,10 +831,24 @@ impl IsolatedIcebergRestFixture {
             .context("isolated fixture runtime was not observed")
     }
 
-    fn observe_runtime_identity(&self) -> Result<IsolatedIcebergRestRuntimeIdentity> {
+    fn observe_runtime_identity(
+        &self,
+        built_hook: Option<&str>,
+    ) -> Result<IsolatedIcebergRestRuntimeIdentity> {
         let mut images = BTreeMap::new();
-        for service in ["minio", "rest", "rest-mv", "spark"] {
-            let container = live_service_container_until(
+        for (service, key) in [
+            ("minio", "MINIO_IMAGE"),
+            ("mc-init", "MC_IMAGE"),
+            ("rest", "REST_IMAGE"),
+            ("rest-mv", "REST_MV_IMAGE"),
+            ("spark", "SPARK_IMAGE"),
+        ] {
+            if service == "mc-init" && !PRIVATE_IMAGES.with_borrow(Option::is_some)
+                || service == "spark" && !self.spark
+            {
+                continue;
+            }
+            let container = service_container_until(
                 &self.repo_root,
                 &self.endpoints.compose_project,
                 service,
@@ -537,17 +873,25 @@ impl IsolatedIcebergRestFixture {
                 .trim()
                 .split_once(' ')
                 .context("missing private fixture image identity")?;
+            let (image_id, platform) = inspect_image_until(&self.repo_root, id, self.work_limit)?;
             ensure!(
-                id.starts_with("sha256:") && !reference.is_empty(),
+                id == image_id && !reference.is_empty(),
                 "invalid private {service} image identity"
             );
-            images.insert(
-                service.to_owned(),
-                IsolatedIcebergRestImageIdentity {
-                    image_id: id.into(),
-                    image_reference: reference.into(),
-                },
-            );
+            let observed = IsolatedIcebergRestImageIdentity {
+                image_id,
+                image_reference: reference.into(),
+                platform,
+            };
+            if let Some(expected) = built_hook.filter(|_| service == "rest") {
+                ensure!(
+                    observed.image_id == expected,
+                    "running publication hook differs from its build"
+                );
+            } else {
+                check_selected(key, &observed)?;
+            }
+            images.insert(service.to_owned(), observed);
         }
         let compose_sha256 = hash_named_files(&self.repo_root, &[self.compose_file()])?;
         let rust_source = self
@@ -715,114 +1059,25 @@ impl IsolatedIcebergRestFixture {
     }
 
     pub fn object_exists(&self, location: &str) -> Result<bool> {
-        Ok(self
-            .request_exact_object(reqwest::Method::HEAD, location)?
-            .is_some())
+        self.object_store().exists(location)
     }
 
     pub fn read_object_digest(&self, location: &str) -> Result<Option<FixtureObjectRead>> {
-        let Some(mut object) = self.request_exact_object(reqwest::Method::GET, location)? else {
-            return Ok(None);
-        };
-        let mut digest = Sha256::new();
-        let mut bytes = 0_u64;
-        let mut buffer = [0_u8; 65536];
-        loop {
-            let count = object.read(&mut buffer)?;
-            if count == 0 {
-                break;
-            }
-            digest.update(&buffer[..count]);
-            bytes = bytes
-                .checked_add(count as u64)
-                .context("fixture object is too large")?;
-        }
-        Ok(Some(FixtureObjectRead {
-            bytes,
-            sha256: hex_encode(&digest.finalize()),
-        }))
+        self.object_store().read_digest(location)
     }
 
-    fn request_exact_object(
-        &self,
-        method: reqwest::Method,
-        location: &str,
-    ) -> Result<Option<reqwest::blocking::Response>> {
-        let path = location
-            .strip_prefix("s3://")
-            .context("fixture object oracle requires s3 URI")?;
-        let (bucket, _) = path
-            .split_once('/')
-            .context("fixture object URI lacks key")?;
-        let owns_bucket = [
-            &self.endpoints.rest_warehouse,
-            &self.endpoints.rest_mv_warehouse,
-        ]
-        .iter()
-        .any(|warehouse| {
-            warehouse
-                .strip_prefix("s3://")
-                .is_some_and(|value| value.split('/').next() == Some(bucket))
-        });
-        ensure!(
-            owns_bucket,
-            "object oracle refuses a bucket outside its fixture"
-        );
-        let mut endpoint: reqwest::Url = self.endpoints.minio_endpoint.parse()?;
-        endpoint.set_path(&format!("/{path}"));
-        ensure!(
-            endpoint.path().starts_with(&format!("/{bucket}/")),
-            "fixture object URI escapes its owned bucket"
-        );
-        let host = endpoint
-            .host_str()
-            .context("fixture object endpoint lacks host")?;
-        let host = endpoint
-            .port()
-            .map_or_else(|| host.to_owned(), |port| format!("{host}:{port}"));
-        let timestamp = aws_amz_timestamp()?;
-        let date = &timestamp[..8];
-        let payload_hash = sha256_hex(b"");
-        let headers =
-            format!("host:{host}\nx-amz-content-sha256:{payload_hash}\nx-amz-date:{timestamp}\n");
-        let signed = "host;x-amz-content-sha256;x-amz-date";
-        let canonical = format!(
-            "{method}\n{}\n\n{headers}\n{signed}\n{payload_hash}",
-            endpoint.path()
-        );
-        let scope = format!("{date}/us-east-1/s3/aws4_request");
-        let to_sign = format!(
-            "AWS4-HMAC-SHA256\n{timestamp}\n{scope}\n{}",
-            sha256_hex(canonical.as_bytes())
-        );
-        let key = aws_v4_signing_key(
-            &self.minio_root_identity.secret_access_key,
-            date,
-            "us-east-1",
-            "s3",
-        );
-        let signature = hex_encode(&hmac_sha256(&key, to_sign.as_bytes()));
-        let authorization = format!(
-            "AWS4-HMAC-SHA256 Credential={}/{scope}, SignedHeaders={signed}, Signature={signature}",
-            self.minio_root_identity.access_key_id
-        );
-        let response = fixture_http_client()?
-            .request(method, endpoint)
-            .timeout(self.http_timeout()?)
-            .header("host", host)
-            .header("x-amz-date", timestamp)
-            .header("x-amz-content-sha256", payload_hash)
-            .header("authorization", authorization)
-            .send()?;
-        let status = response.status();
-        if status == reqwest::StatusCode::NOT_FOUND {
-            return Ok(None);
+    /// Direct access to this fixture's objects, past every role and fault
+    /// proxy that a scenario installs in front of the private store.
+    pub fn object_store(&self) -> FixtureObjectStore {
+        FixtureObjectStore {
+            endpoint: self.endpoints.minio_endpoint.clone(),
+            warehouses: [
+                self.endpoints.rest_warehouse.clone(),
+                self.endpoints.rest_mv_warehouse.clone(),
+            ],
+            identity: self.minio_root_identity.clone(),
+            work_limit: self.work_limit,
         }
-        ensure!(
-            status.is_success(),
-            "fixture object oracle returned HTTP {status}"
-        );
-        Ok(Some(response))
     }
 
     /// Creates two distinct, valid MinIO STS identities. The fixture first
@@ -975,6 +1230,10 @@ impl IsolatedIcebergRestFixture {
             // unbounded unique compose-project name.
             secret_access_key: secret_key(prefix, &self.endpoints.compose_project),
         };
+        if PRIVATE_IMAGES.with_borrow(Option::is_some) {
+            let reference = read_compose_image(&self.compose_env, "MC_IMAGE")?;
+            resolve_start_image(&self.repo_root, "MC_IMAGE", &reference, self.work_limit)?;
+        }
         let mut command = self.compose_command();
         command
             .args(["run", "--rm", "--no-deps", "-T"])
@@ -1024,8 +1283,19 @@ pub struct LoopbackS3RestStorage<'a> {
     pub secret_access_key: &'a str,
 }
 
-/// A private, unauthenticated REST catalog whose FileIO and the test roles use
-/// the same absolute local warehouse.
+struct OssRestStorage<'a> {
+    pub warehouse_uri: &'a str,
+    pub region: &'a str,
+    pub role: &'a str,
+}
+
+enum RestStorage<'a> {
+    File,
+    Loopback(LoopbackS3RestStorage<'a>),
+    Oss(OssRestStorage<'a>),
+}
+
+/// A private REST catalog with a dedicated SQLite database and warehouse.
 pub struct LocalWarehouseRestFixture {
     repository: PathBuf,
     warehouse: PathBuf,
@@ -1043,12 +1313,24 @@ pub struct LocalWarehouseRestFixture {
 
 impl LocalWarehouseRestFixture {
     pub fn start(root: &Path, name: &str, deadline: Instant) -> Result<Self> {
-        Self::start_profile(root, name, "images", deadline, None)
+        Self::start_profile(
+            root,
+            name,
+            PrivateRestInputs::Local,
+            deadline,
+            RestStorage::File,
+        )
     }
 
     /// Use the prepared storage-table-capable image with the same local FileIO.
     pub fn start_mv(root: &Path, deadline: Instant) -> Result<Self> {
-        Self::start_profile(root, "w6", "derived_images", deadline, None)
+        Self::start_profile(
+            root,
+            "w6",
+            PrivateRestInputs::LocalMv,
+            deadline,
+            RestStorage::File,
+        )
     }
 
     pub fn start_loopback_s3(
@@ -1057,15 +1339,31 @@ impl LocalWarehouseRestFixture {
         deadline: Instant,
         storage: LoopbackS3RestStorage<'_>,
     ) -> Result<Self> {
-        Self::start_profile(root, name, "images", deadline, Some(storage))
+        Self::start_profile(
+            root,
+            name,
+            PrivateRestInputs::Local,
+            deadline,
+            RestStorage::Loopback(storage),
+        )
+    }
+
+    fn start_mv_oss(root: &Path, deadline: Instant, storage: OssRestStorage<'_>) -> Result<Self> {
+        Self::start_profile(
+            root,
+            "mv-oss",
+            PrivateRestInputs::LocalMv,
+            deadline,
+            RestStorage::Oss(storage),
+        )
     }
 
     fn start_profile(
         root: &Path,
         name: &str,
-        image_group: &str,
+        profile: PrivateRestInputs,
         deadline: Instant,
-        s3: Option<LoopbackS3RestStorage<'_>>,
+        storage: RestStorage<'_>,
     ) -> Result<Self> {
         ensure!(
             !name.is_empty()
@@ -1077,33 +1375,15 @@ impl LocalWarehouseRestFixture {
         remaining_command_timeout(FIXTURE_DOCKER_TIMEOUT, Some(deadline))?;
         let root = root.canonicalize()?;
         let repository = repository_root()?;
-        let images = private_image_inputs(&repository)?;
-        let image_key = if image_group == "images" {
-            "REST_IMAGE"
-        } else {
-            "REST_MV_IMAGE"
-        };
-        let image_reference = &images[image_key];
-        let inspected = run_docker_until(
-            &repository,
-            &["image", "inspect", "--format", "{{.Id}}", image_reference],
-            Some(deadline),
-        )?;
-        ensure!(
-            inspected.status.success(),
-            "inspect prepared local REST image {image_reference}"
-        );
-        let observed = String::from_utf8(inspected.stdout)?;
-        let image = observed.trim();
-        ensure!(
-            image.strip_prefix("sha256:").is_some_and(
-                |hex| hex.len() == 64 && hex.bytes().all(|byte| byte.is_ascii_hexdigit())
-            ),
-            "REST fixture did not resolve an immutable image"
-        );
+        let (key, reference) = profile
+            .references(&repository)?
+            .into_iter()
+            .next()
+            .context("local REST requires one private image")?;
+        let image = resolve_start_image(&repository, key, &reference, Some(deadline))?;
         fs::write(
             root.join(format!("{name}-local-rest-image.json")),
-            serde_json::to_vec_pretty(&serde_json::json!({"image_id": image}))?,
+            serde_json::to_vec_pretty(&image)?,
         )?;
 
         let warehouse = root.join(format!("{name}-local-warehouse"));
@@ -1119,8 +1399,8 @@ impl LocalWarehouseRestFixture {
                 .chain_update(warehouse.as_os_str().as_encoded_bytes())
                 .finalize(),
         );
-        let warehouse_uri = match &s3 {
-            Some(storage) => {
+        let warehouse_uri = match &storage {
+            RestStorage::Loopback(storage) => {
                 let location = reqwest::Url::parse(storage.warehouse_uri)?;
                 ensure!(
                     location.scheme() == "s3"
@@ -1132,7 +1412,8 @@ impl LocalWarehouseRestFixture {
                 );
                 storage.warehouse_uri.to_owned()
             }
-            None => warehouse_uri,
+            RestStorage::File => warehouse_uri,
+            RestStorage::Oss(oss) => oss.warehouse_uri.to_owned(),
         };
         let container = format!("nr-local-rest-{}", &suffix[..32]);
         let network = format!("nr-local-rest-net-{}", &suffix[..32]);
@@ -1152,7 +1433,7 @@ impl LocalWarehouseRestFixture {
             registration,
             closed: false,
         };
-        let start = fixture.open(image, deadline, s3);
+        let start = fixture.open(&image.image_id, deadline, storage);
         if let Err(error) = start {
             return match fixture.shutdown() {
                 Ok(()) => Err(error),
@@ -1164,12 +1445,7 @@ impl LocalWarehouseRestFixture {
         Ok(fixture)
     }
 
-    fn open(
-        &mut self,
-        image: &str,
-        deadline: Instant,
-        s3: Option<LoopbackS3RestStorage<'_>>,
-    ) -> Result<()> {
+    fn open(&mut self, image: &str, deadline: Instant, storage: RestStorage<'_>) -> Result<()> {
         let output = run_docker_until(
             &self.repository,
             &["network", "create", "--label", &self.label, &self.network],
@@ -1179,14 +1455,11 @@ impl LocalWarehouseRestFixture {
             output.status.success(),
             "create the private local REST network"
         );
-        let endpoint_env = s3
-            .as_ref()
-            .map(|storage| self.loopback_s3_endpoint(storage.endpoint, deadline))
-            .transpose()?
-            .map(|endpoint| format!("CATALOG_S3_ENDPOINT={endpoint}"));
+        let mut command = controlled_command("docker");
         let warehouse_env = format!("CATALOG_WAREHOUSE={}", self.warehouse_uri);
-        let mut args = vec![
+        command.args([
             "run",
+            "--pull=never",
             "--detach",
             "--name",
             &self.container,
@@ -1200,55 +1473,84 @@ impl LocalWarehouseRestFixture {
             &warehouse_env,
             "--env",
             "CATALOG_URI=jdbc:sqlite:/tmp/novarocks-local-rest.db",
-        ];
-        let mut command = controlled_command("docker");
+        ]);
         command.current_dir(&self.repository);
-        let local_mount;
-        let local_user;
-        if let (Some(storage), Some(endpoint_env)) = (s3, endpoint_env.as_deref()) {
-            args.extend([
-                "--env",
-                "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
-                "--env",
-                endpoint_env,
-                "--env",
-                "CATALOG_S3_PATH__STYLE__ACCESS=true",
-                "--env",
-                "AWS_REGION=us-east-1",
-                "--env",
-                "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
-                "--env",
-                "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
-                "--env",
-                "AWS_ACCESS_KEY_ID",
-                "--env",
-                "AWS_SECRET_ACCESS_KEY",
-            ]);
-            command
-                .env("AWS_ACCESS_KEY_ID", storage.access_key_id)
-                .env("AWS_SECRET_ACCESS_KEY", storage.secret_access_key);
-        } else {
-            fs::create_dir(&self.warehouse).context("create the private local warehouse")?;
-            self.warehouse_created = true;
-            let path = self
-                .warehouse
-                .to_str()
-                .context("local warehouse path must be UTF-8")?;
-            local_mount = format!("type=bind,source={path},target={path}");
-            args.extend([
-                "--mount",
-                &local_mount,
-                "--env",
-                "CATALOG_IO__IMPL=org.apache.iceberg.hadoop.HadoopFileIO",
-            ]);
-            if cfg!(target_os = "linux") {
-                use std::os::unix::fs::MetadataExt;
-                let owner = fs::metadata(&self.warehouse)?;
-                local_user = format!("{}:{}", owner.uid(), owner.gid());
-                args.extend(["--user", &local_user]);
+        match storage {
+            RestStorage::Oss(oss) => {
+                let region = oss.region;
+                let role = oss.role;
+                let oss_env = [
+                    format!("AWS_REGION={region}"),
+                    format!("CATALOG_S3_ENDPOINT=https://s3.oss-{region}-internal.aliyuncs.com"),
+                    format!("CATALOG_S3_REGION={region}"),
+                    format!("CATALOG_CLIENT_REGION={region}"),
+                    format!("NOVA_OSS_ROLE_NAME={role}"),
+                    format!("CATALOG_CLIENT_CREDENTIALS__PROVIDER_ROLE__NAME={role}"),
+                ];
+                for entry in &oss_env {
+                    command.args(["--env", entry.as_str()]);
+                }
+                for value in [
+                    "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
+                    "CATALOG_S3_PATH__STYLE__ACCESS=false",
+                    // OSS requires Content-MD5 on S3 DeleteObjects, including
+                    // Iceberg's removal of previous metadata after a commit.
+                    "CATALOG_CLIENT_LEGACY__MD5__PLUGIN__ENABLED=true",
+                    "CATALOG_CLIENT_CREDENTIALS__PROVIDER=org.novarocks.fixture.auth.AliyunEcsCredentialsProvider",
+                    "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
+                    "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
+                ] {
+                    command.args(["--env", value]);
+                }
+            }
+            RestStorage::Loopback(storage) => {
+                let endpoint = self.loopback_s3_endpoint(storage.endpoint, deadline)?;
+                let endpoint_env = format!("CATALOG_S3_ENDPOINT={endpoint}");
+                command.args([
+                    "--env",
+                    "CATALOG_IO__IMPL=org.apache.iceberg.aws.s3.S3FileIO",
+                    "--env",
+                    &endpoint_env,
+                    "--env",
+                    "CATALOG_S3_PATH__STYLE__ACCESS=true",
+                    "--env",
+                    "AWS_REGION=us-east-1",
+                    "--env",
+                    "AWS_REQUEST_CHECKSUM_CALCULATION=WHEN_REQUIRED",
+                    "--env",
+                    "AWS_RESPONSE_CHECKSUM_VALIDATION=WHEN_REQUIRED",
+                    "--env",
+                    "AWS_ACCESS_KEY_ID",
+                    "--env",
+                    "AWS_SECRET_ACCESS_KEY",
+                ]);
+                command
+                    .env("AWS_ACCESS_KEY_ID", storage.access_key_id)
+                    .env("AWS_SECRET_ACCESS_KEY", storage.secret_access_key);
+            }
+            RestStorage::File => {
+                fs::create_dir(&self.warehouse).context("create the private local warehouse")?;
+                self.warehouse_created = true;
+                let path = self
+                    .warehouse
+                    .to_str()
+                    .context("local warehouse path must be UTF-8")?;
+                let local_mount = format!("type=bind,source={path},target={path}");
+                command.args([
+                    "--mount",
+                    &local_mount,
+                    "--env",
+                    "CATALOG_IO__IMPL=org.apache.iceberg.hadoop.HadoopFileIO",
+                ]);
+                if cfg!(target_os = "linux") {
+                    use std::os::unix::fs::MetadataExt;
+                    let owner = fs::metadata(&self.warehouse)?;
+                    let local_user = format!("{}:{}", owner.uid(), owner.gid());
+                    command.args(["--user", &local_user]);
+                }
             }
         }
-        command.args(args).arg(image);
+        command.arg(image);
         let output = run_managed_command_until(command, deadline)?;
         ensure!(
             output.status.success(),
@@ -1602,7 +1904,7 @@ fn confirm_fixture_project_cleanup(
     }
 }
 
-fn live_service_container_until(
+fn service_container_until(
     repo_root: &Path,
     compose_project: &str,
     service: &str,
@@ -1610,11 +1912,13 @@ fn live_service_container_until(
 ) -> Result<String> {
     let project_label = format!("label=com.docker.compose.project={compose_project}");
     let service_label = format!("label=com.docker.compose.service={service}");
+    // mc-init completes before the REST containers start.
+    let ps = if service == "mc-init" { "-aq" } else { "-q" };
     let containers = docker_ids_until(
         repo_root,
         &[
             "ps",
-            "-q",
+            ps,
             "--filter",
             &project_label,
             "--filter",
@@ -1624,16 +1928,32 @@ fn live_service_container_until(
     )?;
     ensure!(
         containers.len() == 1,
-        "isolated fixture service {service} has {} live containers",
+        "isolated fixture service {service} has {} containers",
         containers.len()
     );
     Ok(containers[0].clone())
 }
 
-fn build_publication_hook_image_until(
-    repo_root: &Path,
-    deadline: Option<Instant>,
-) -> Result<String> {
+fn publication_hook_digest(repo_root: &Path) -> Result<String> {
+    let hook_root = repo_root.join("tests/fixtures/iceberg-rest-publication");
+    let mut inputs = vec![
+        hook_root.join("Dockerfile"),
+        repo_root.join("docker/fixture-inputs/versions.json"),
+    ];
+    let source_root = hook_root.join("src/main/java/org/apache/iceberg/rest/fixture");
+    for entry in fs::read_dir(&source_root).context("read publication hook sources")? {
+        let path = entry?.path();
+        if path
+            .extension()
+            .is_some_and(|extension| extension == "java")
+        {
+            inputs.push(path);
+        }
+    }
+    hash_named_files(repo_root, &inputs)
+}
+
+fn publication_bases(repo_root: &Path) -> Result<[(&'static str, String); 2]> {
     let recommendation: serde_json::Value = serde_json::from_slice(&fs::read(
         repo_root.join("docker/fixture-inputs/versions.json"),
     )?)
@@ -1650,54 +1970,48 @@ fn build_publication_hook_image_until(
                 .context("hook image version is absent")?
         ))
     };
-    let rest_image = base("iceberg-rest")?;
-    let builder_image = base("iceberg-spark-base")?;
+    Ok([
+        ("HOOK_REST_IMAGE", base("iceberg-rest")?),
+        ("HOOK_BUILDER_IMAGE", base("iceberg-spark-base")?),
+    ])
+}
+
+fn build_publication_hook_image_until(
+    repo_root: &Path,
+    image: &str,
+    bases: &BTreeMap<&str, String>,
+    output_id: Option<&Path>,
+    deadline: Option<Instant>,
+) -> Result<()> {
     let hook_root = repo_root.join("tests/fixtures/iceberg-rest-publication");
-    let mut inputs = vec![
-        hook_root.join("Dockerfile"),
-        repo_root.join("docker/fixture-inputs/versions.json"),
-    ];
-    let source_root = hook_root.join("src/main/java/org/apache/iceberg/rest/fixture");
-    for entry in fs::read_dir(&source_root).context("read publication hook sources")? {
-        let path = entry?.path();
-        if path
-            .extension()
-            .is_some_and(|extension| extension == "java")
-        {
-            inputs.push(path);
+    // Preserve the standalone fixture's existing cached image behavior.
+    if output_id.is_none() {
+        let existing = run_docker_until(repo_root, &["image", "inspect", image], deadline)?;
+        if existing.status.success() {
+            return Ok(());
         }
+        ensure!(
+            inspection_failure(&existing.stderr) == ImageIssue::Missing,
+            "cannot inspect hook build target: {}",
+            safe_diagnostics(&existing, &[])
+        );
     }
-    let source_hash = hash_named_files(repo_root, &inputs)?;
-    let image = format!(
-        "novarocks/iceberg-rest-publication-fixture:uea7-{}",
-        &source_hash[..16]
-    );
-    let existing = run_docker_until(repo_root, &["image", "inspect", &image], deadline)?;
-    if existing.status.success() {
-        return Ok(image);
-    }
-    let error = String::from_utf8_lossy(&existing.stderr).to_ascii_lowercase();
-    ensure!(
-        error
-            .trim_start()
-            .starts_with("error response from daemon: no such image:")
-            || error.trim_start().starts_with("error: no such image:"),
-        "cannot inspect hook build target: {}",
-        safe_diagnostics(&existing, &[])
-    );
+    let rest_image = &bases["HOOK_REST_IMAGE"];
+    let builder_image = &bases["HOOK_BUILDER_IMAGE"];
     let mut command = controlled_command("docker");
-    command
-        .current_dir(repo_root)
-        .args([
-            "build",
-            "-t",
-            &image,
-            "--build-arg",
-            &format!("REST_IMAGE={rest_image}"),
-            "--build-arg",
-            &format!("BUILDER_IMAGE={builder_image}"),
-        ])
-        .arg(&hook_root);
+    command.current_dir(repo_root).args([
+        "build",
+        "-t",
+        image,
+        "--build-arg",
+        &format!("REST_IMAGE={rest_image}"),
+        "--build-arg",
+        &format!("BUILDER_IMAGE={builder_image}"),
+    ]);
+    if let Some(path) = output_id {
+        command.arg("--iidfile").arg(path);
+    }
+    command.arg(&hook_root);
     let output = run_bounded_command(
         command,
         remaining_command_timeout(FIXTURE_SCRIPT_TIMEOUT, deadline)?,
@@ -1709,7 +2023,7 @@ fn build_publication_hook_image_until(
         "build publication hook image {image}: {}",
         safe_diagnostics(&output, &[])
     );
-    Ok(image)
+    Ok(())
 }
 
 fn hash_named_files(repo_root: &Path, paths: &[PathBuf]) -> Result<String> {
@@ -2079,6 +2393,26 @@ fn mint_minio_sts_identity_until(
     })
 }
 
+/// The path of an object request as its signature must spell it. Callers pass
+/// either an Iceberg location (`k=1`) or the path a relay observed (`k%3D1`),
+/// so an existing escape stays as it is.
+fn encode_query_value(value: &str) -> String {
+    encode_object_path(&value.replace('%', "%25")).replace('/', "%2F")
+}
+
+fn encode_object_path(path: &str) -> String {
+    use std::fmt::Write as _;
+    let mut encoded = String::with_capacity(path.len());
+    for byte in path.bytes() {
+        if byte.is_ascii_alphanumeric() || b"-._~/%".contains(&byte) {
+            encoded.push(char::from(byte));
+        } else {
+            write!(encoded, "%{byte:02X}").expect("writing to a String cannot fail");
+        }
+    }
+    encoded
+}
+
 fn aws_amz_timestamp() -> Result<String> {
     let now = OffsetDateTime::now_utc();
     Ok(format!(
@@ -2257,18 +2591,189 @@ fn read_compose_image(path: &Path, key: &str) -> Result<String> {
     Ok(image.to_owned())
 }
 
-fn private_image_inputs(repository: &Path) -> Result<BTreeMap<&'static str, String>> {
-    let path = fixture_input_directory(repository).join("compose.env");
-    [
-        "MINIO_IMAGE",
-        "MC_IMAGE",
-        "REST_IMAGE",
-        "REST_MV_IMAGE",
-        "SPARK_IMAGE",
-    ]
-    .into_iter()
-    .map(|name| Ok((name, read_compose_image(&path, name)?)))
-    .collect()
+/// Supply follows the fixture startup path, independent of scenario labels.
+#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
+pub enum PrivateRestInputs {
+    Local,
+    LocalMv,
+    Compose,
+    ComposeWithSpark,
+    Publication,
+}
+
+impl PrivateRestInputs {
+    fn references(self, repository: &Path) -> Result<BTreeMap<&'static str, String>> {
+        let path = fixture_input_directory(repository).join("compose.env");
+        let keys: &[&str] = match self {
+            Self::Local => &["REST_IMAGE"],
+            Self::LocalMv => &["REST_MV_IMAGE"],
+            Self::Publication => &["MINIO_IMAGE", "MC_IMAGE", "REST_MV_IMAGE"],
+            Self::Compose => &["MINIO_IMAGE", "MC_IMAGE", "REST_IMAGE", "REST_MV_IMAGE"],
+            Self::ComposeWithSpark => &[
+                "MINIO_IMAGE",
+                "MC_IMAGE",
+                "REST_IMAGE",
+                "REST_MV_IMAGE",
+                "SPARK_IMAGE",
+            ],
+        };
+        let mut images = BTreeMap::new();
+        for &key in keys {
+            images.insert(key, read_compose_image(&path, key)?);
+        }
+        if self == Self::Publication {
+            images.extend(publication_bases(repository)?);
+        }
+        Ok(images)
+    }
+
+    /// Read-only. The caller may share an inspection cache across members.
+    pub fn resolve_with(
+        self,
+        mut inspect: impl FnMut(&str) -> Result<(String, String)>,
+    ) -> Result<Value> {
+        let mut images = serde_json::Map::new();
+        let repository = repository_root()?;
+        if self == Self::Publication {
+            images.insert(
+                "hook_sources_sha256".into(),
+                Value::String(publication_hook_digest(&repository)?),
+            );
+        }
+        for (key, image_reference) in self.references(&repository)? {
+            let (image_id, platform) = inspect(&image_reference)
+                .with_context(|| format!("private fixture image {key}"))?;
+            images.insert(
+                key.into(),
+                serde_json::to_value(IsolatedIcebergRestImageIdentity {
+                    image_reference,
+                    image_id,
+                    platform,
+                })?,
+            );
+        }
+        Ok(Value::Object(images))
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageIssue {
+    Missing,
+    Unavailable,
+}
+
+impl fmt::Display for ImageIssue {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter.write_str(match self {
+            Self::Missing => "missing local image",
+            Self::Unavailable => "cannot inspect local image",
+        })
+    }
+}
+
+fn inspection_failure(stderr: &[u8]) -> ImageIssue {
+    let diagnostic = String::from_utf8_lossy(stderr).to_ascii_lowercase();
+    if diagnostic
+        .trim_start()
+        .starts_with("error response from daemon: no such image:")
+        || diagnostic.trim_start().starts_with("error: no such image:")
+    {
+        ImageIssue::Missing
+    } else {
+        ImageIssue::Unavailable
+    }
+}
+
+pub fn inspect_local_image(reference: &str) -> Result<(String, String)> {
+    inspect_image_until(&repository_root()?, reference, None)
+}
+
+fn inspect_image_until(
+    repository: &Path,
+    reference: &str,
+    deadline: Option<Instant>,
+) -> Result<(String, String)> {
+    let result = run_docker_until(
+        repository,
+        &[
+            "image",
+            "inspect",
+            "--format",
+            "{{.Id}} {{.Os}}/{{.Architecture}}",
+            reference,
+        ],
+        deadline,
+    )
+    .context(ImageIssue::Unavailable)?;
+    if !result.status.success() {
+        return Err(anyhow::Error::msg(inspection_failure(&result.stderr)));
+    }
+    parse_image_identity(std::str::from_utf8(&result.stdout).context(ImageIssue::Unavailable)?)
+        .context(ImageIssue::Unavailable)
+}
+
+fn parse_image_identity(output: &str) -> Result<(String, String)> {
+    let (id, platform) = output
+        .trim()
+        .split_once(' ')
+        .context("missing local image ID or platform")?;
+    ensure!(
+        id.strip_prefix("sha256:").is_some_and(|hex| hex.len() == 64
+            && hex
+                .bytes()
+                .all(|byte| byte.is_ascii_hexdigit() && !byte.is_ascii_uppercase()))
+            && platform
+                .split_once('/')
+                .is_some_and(|(os, arch)| !os.is_empty() && !arch.is_empty())
+            && !platform.contains(char::is_whitespace),
+        "invalid local image ID or platform"
+    );
+    Ok((id.into(), platform.into()))
+}
+
+// System starts private fixtures synchronously inside one member. Keep the
+// selection local to that scope, including on panic and nested invocations.
+thread_local! {
+    static PRIVATE_IMAGES: RefCell<Option<Value>> = const { RefCell::new(None) };
+}
+
+pub fn with_private_images<T>(images: Option<&Value>, run: impl FnOnce() -> T) -> T {
+    struct Restore(Option<Value>);
+    impl Drop for Restore {
+        fn drop(&mut self) {
+            PRIVATE_IMAGES.set(self.0.take());
+        }
+    }
+    let _restore = Restore(PRIVATE_IMAGES.replace(images.cloned()));
+    run()
+}
+
+fn check_selected(key: &str, observed: &impl Serialize) -> Result<()> {
+    PRIVATE_IMAGES.with_borrow(|images| {
+        if let Some(images) = images {
+            ensure!(
+                images[key] == serde_json::to_value(observed)?,
+                "private fixture {key} differs from selected input"
+            );
+        }
+        Ok(())
+    })
+}
+
+fn resolve_start_image(
+    repository: &Path,
+    key: &str,
+    reference: &str,
+    deadline: Option<Instant>,
+) -> Result<IsolatedIcebergRestImageIdentity> {
+    let (image_id, platform) = inspect_image_until(repository, reference, deadline)?;
+    let observed = IsolatedIcebergRestImageIdentity {
+        image_id,
+        platform,
+        image_reference: reference.into(),
+    };
+    check_selected(key, &observed)?;
+    Ok(observed)
 }
 
 fn shell_literal(value: &str) -> String {
@@ -2550,6 +3055,105 @@ mod tests {
     }
 
     #[test]
+    fn only_the_spark_supply_requires_the_spark_image() -> Result<()> {
+        let repository = tempfile::tempdir()?;
+        let directory = fixture_input_directory(repository.path());
+        fs::create_dir_all(&directory)?;
+        let env = directory.join("compose.env");
+        for (profile, key) in [
+            (PrivateRestInputs::Local, "REST_IMAGE"),
+            (PrivateRestInputs::LocalMv, "REST_MV_IMAGE"),
+        ] {
+            fs::write(&env, format!("{key}='local:test'\n"))?;
+            assert_eq!(
+                profile.references(repository.path())?,
+                BTreeMap::from([(key, "local:test".into())])
+            );
+        }
+        let complete = "REST_IMAGE=rest\nREST_MV_IMAGE=mv\nMC_IMAGE=mc\nMINIO_IMAGE=minio\nSPARK_IMAGE=spark\n";
+        fs::write(&env, complete)?;
+        assert_eq!(
+            PrivateRestInputs::ComposeWithSpark
+                .references(repository.path())?
+                .len(),
+            5
+        );
+        fs::write(&env, complete.trim_end_matches("SPARK_IMAGE=spark\n"))?;
+        assert_eq!(
+            PrivateRestInputs::Compose.references(repository.path())?,
+            BTreeMap::from([
+                ("MINIO_IMAGE", "minio".into()),
+                ("MC_IMAGE", "mc".into()),
+                ("REST_IMAGE", "rest".into()),
+                ("REST_MV_IMAGE", "mv".into()),
+            ])
+        );
+        assert!(
+            PrivateRestInputs::ComposeWithSpark
+                .references(repository.path())
+                .unwrap_err()
+                .to_string()
+                .contains("SPARK_IMAGE")
+        );
+        assert!(
+            PrivateRestInputs::Local
+                .references(repository.path())
+                .is_ok()
+        );
+        assert!(
+            PrivateRestInputs::LocalMv
+                .references(repository.path())
+                .is_ok()
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn image_inspection_distinguishes_missing_supply_from_daemon_failure() {
+        for (stderr, expected) in [
+            (
+                "Error response from daemon: No such image: example",
+                ImageIssue::Missing,
+            ),
+            ("Error: No such image: example", ImageIssue::Missing),
+            (
+                "Cannot connect to the Docker daemon",
+                ImageIssue::Unavailable,
+            ),
+        ] {
+            let error =
+                anyhow::Error::msg(inspection_failure(stderr.as_bytes())).context("REST_IMAGE");
+            assert_eq!(error.downcast_ref::<ImageIssue>(), Some(&expected));
+        }
+    }
+
+    #[test]
+    fn private_selection_rejects_retargeted_images_and_keeps_runtime_platform() -> Result<()> {
+        let id = format!("sha256:{}", "b".repeat(64));
+        for arch in ["amd64", "arm64"] {
+            let (image_id, platform) = parse_image_identity(&format!("{id} linux/{arch}\n"))?;
+            assert_eq!(platform, format!("linux/{arch}"));
+            let selected = IsolatedIcebergRestImageIdentity {
+                image_reference: "private/rest:local".into(),
+                image_id,
+                platform,
+            };
+            let inputs = serde_json::json!({"REST_IMAGE": selected});
+            let mut changed = selected.clone();
+            changed.image_id = format!("sha256:{}", "a".repeat(64));
+            with_private_images(Some(&inputs), || {
+                assert!(check_selected("REST_IMAGE", &selected).is_ok());
+                assert!(check_selected("REST_IMAGE", &changed).is_err());
+                assert!(check_selected("REST_MV_IMAGE", &selected).is_err());
+            });
+            assert!(check_selected("REST_IMAGE", &changed).is_ok());
+        }
+        assert!(parse_image_identity(&id).is_err());
+        assert!(parse_image_identity("sha256:1 linux/amd64").is_err());
+        Ok(())
+    }
+
+    #[test]
     fn provider_runtime_identity_serialization_is_safe_and_exact() {
         let identity = IsolatedIcebergRestRuntimeIdentity {
             schema_version: 1,
@@ -2558,6 +3162,7 @@ mod tests {
                 IsolatedIcebergRestImageIdentity {
                     image_id: format!("sha256:{}", "a".repeat(64)),
                     image_reference: "apache/iceberg-rest-fixture:1.10.1".to_string(),
+                    platform: "linux/amd64".into(),
                 },
             )]),
             compose_sha256: "b".repeat(64),
@@ -2592,6 +3197,84 @@ mod tests {
     }
 
     #[test]
+    fn object_paths_accept_locations_and_observed_request_paths() {
+        for path in ["warehouse/k=a b/f.parquet", "warehouse/k%3Da%20b/f.parquet"] {
+            assert_eq!(encode_object_path(path), "warehouse/k%3Da%20b/f.parquet");
+        }
+    }
+
+    #[test]
+    fn private_metadata_listing_paginates_empty_pages_and_fails_closed_on_access_errors() {
+        use std::io::{BufRead, BufReader, Write};
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let store = FixtureObjectStore {
+            endpoint: format!("http://{}", listener.local_addr().unwrap()),
+            warehouses: ["s3://owned/root".into(), "s3://other".into()],
+            identity: IsolatedS3Identity {
+                access_key_id: "test".into(),
+                secret_access_key: "secret".into(),
+            },
+            work_limit: Some(Instant::now() + Duration::from_secs(10)),
+        };
+        let server = thread::spawn(move || {
+            for (token, status, page) in [
+                (
+                    "",
+                    "200 OK",
+                    "<Contents><Key>root%2Ft%2Fmetadata%2Fa.metadata.json</Key></Contents><IsTruncated>true</IsTruncated><NextContinuationToken>a+/=</NextContinuationToken>",
+                ),
+                (
+                    "continuation-token=a%2B%2F%3D&",
+                    "200 OK",
+                    "<IsTruncated>true</IsTruncated><NextContinuationToken>b</NextContinuationToken>",
+                ),
+                (
+                    "continuation-token=b&",
+                    "200 OK",
+                    "<Contents><Key>root/tt/metadata/x.metadata.json</Key></Contents><Contents><Key>root/t/metadata/sub/y.metadata.json</Key></Contents><Contents><Key>root/t/metadata/b.metadata.json</Key></Contents><IsTruncated>false</IsTruncated>",
+                ),
+                ("", "200 OK", "<IsTruncated>false</IsTruncated>"),
+                ("", "403 Forbidden", ""),
+            ] {
+                let mut stream = BufReader::new(listener.accept().unwrap().0);
+                let mut line = String::new();
+                stream.read_line(&mut line).unwrap();
+                assert_eq!(
+                    line,
+                    format!(
+                        "GET /owned/?{token}encoding-type=url&list-type=2&prefix=root%2Ft%2Fmetadata%2F HTTP/1.1\r\n"
+                    )
+                );
+                loop {
+                    line.clear();
+                    assert_ne!(stream.read_line(&mut line).unwrap(), 0);
+                    if line == "\r\n" {
+                        break;
+                    }
+                }
+                write!(
+                    stream.get_mut(),
+                    "HTTP/1.1 {status}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{page}",
+                    page.len()
+                )
+                .unwrap();
+            }
+        });
+        assert!(store.metadata_files("s3://owned/root").is_err());
+        let table = "s3://owned/root/t";
+        assert_eq!(
+            store.metadata_files(table).unwrap(),
+            BTreeSet::from([
+                format!("{table}/metadata/a.metadata.json"),
+                format!("{table}/metadata/b.metadata.json")
+            ])
+        );
+        assert!(store.metadata_files(table).unwrap().is_empty());
+        assert!(store.metadata_files(table).is_err());
+        server.join().unwrap();
+    }
+
+    #[test]
     fn publication_object_oracle_restricts_bucket_and_observes_exact_head_status() {
         use std::io::{Read, Write};
         let temp = tempfile::tempdir().unwrap();
@@ -2619,6 +3302,7 @@ mod tests {
             registration: register(&root, "test", "test", "test").unwrap(),
             active: false,
             work_limit: None,
+            spark: false,
         };
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         fixture.endpoints.minio_endpoint = format!("http://{}", listener.local_addr().unwrap());

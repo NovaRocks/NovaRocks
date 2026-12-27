@@ -171,7 +171,7 @@ pub(crate) fn validate_frozen_mv_rewrite_identity(
     target_name: &str,
     facts: &MvFirstRefreshLogicalContext,
 ) -> Result<novarocks_catalog_types::naming::TableIdentity, String> {
-    let persisted_target = facts.mv_definition.facts.target();
+    let persisted_target = facts.mv_definition.target();
     let target_identity = novarocks_catalog_types::naming::TableIdentity {
         catalog: persisted_target
             .catalog()
@@ -196,7 +196,7 @@ pub(crate) fn validate_frozen_mv_rewrite_identity(
 }
 
 /// Resume the frozen activation from its retained exact metadata binding.
-/// Provider failures preserve their original cause.
+/// Connector failures preserve their original cause.
 pub(crate) fn finish_frozen_mv_rewrite_context_original(
     ports: &IcebergMvCorePorts,
     expected_target_snapshot_id: Option<i64>,
@@ -207,7 +207,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
     Arc<crate::mv::domain::rewrite::context::IcebergMvRewriteContext>,
     crate::mv::domain::application::MvApplicationError,
 > {
-    use super::refresh_preparation::io_gate::{contract_error, provider_error};
+    use super::refresh_preparation::io_gate::{connector_error, contract_error};
     if target_binding.table_uuid() != facts.target_table_uuid {
         return Err(contract_error(
             "MV refresh logical artifact target UUID drifted after preparation",
@@ -224,7 +224,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
         target_binding.metadata(),
         connector_context.clone(),
     )
-    .map_err(provider_error)?;
+    .map_err(connector_error)?;
     if target_schema.table() != target_binding.identity() {
         return Err(contract_error(
             "MV first-refresh target schema and retained target binding differ",
@@ -232,6 +232,7 @@ pub(crate) fn finish_frozen_mv_rewrite_context_original(
     }
     let mut rewrite =
         crate::mv::domain::refresh::rewrite_context::build_neutral_refresh_rewrite_context(
+            ports.function_catalog(),
             Arc::new(facts.mv_definition.clone()),
             facts.rebuild_layout.clone(),
             facts.pin.clone(),
@@ -254,10 +255,7 @@ fn validate_frozen_join_base_facts(facts: &MvFirstRefreshLogicalContext) -> Resu
     let occurrences = &facts
         .rebuild_layout
         .as_deref()
-        .map_or_else(
-            || facts.mv_definition.facts.binding(),
-            |layout| &layout.binding,
-        )
+        .map_or_else(|| facts.mv_definition.binding(), |layout| &layout.binding)
         .occurrences;
     if occurrences.len() != facts.pin.len()
         || occurrences
@@ -291,21 +289,15 @@ mod tests {
     use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
     use bytes::Bytes;
     use novarocks_connector_types::{
-        ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
+        ConnectorExactSemanticRevision, ConnectorName, ConnectorTableObjectId,
     };
-    use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+    use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
     use novarocks_mv::product::MvTarget;
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 17,
-            facts: ProjectionFixture::repeated(
-                MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                None,
-            )
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::repeated(MvTarget::from_parts(Some("ice"), "sales", "mv"), None)
             .build()
-            .unwrap(),
-        }
+            .unwrap()
     }
 
     fn source(occurrence_id: u32) -> crate::mv::domain::rewrite::context::MvRewriteSourceSnapshot {
@@ -316,7 +308,7 @@ mod tests {
             snapshot_id: 12,
             table_object_id: object_id.clone(),
             semantic_revision: ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 &object_id,
                 Some(12),
             )
@@ -327,9 +319,9 @@ mod tests {
     #[test]
     fn sql_pin_preserves_sparse_definition_occurrence_order() {
         let projection = projection();
-        let pin = sql_snapshot_pin(projection.facts.binding(), &[source(7), source(8)]).unwrap();
+        let pin = sql_snapshot_pin(projection.binding(), &[source(7), source(8)]).unwrap();
         assert_eq!(pin.occurrences()[0].occurrence_id().get(), 7);
         assert_eq!(pin.occurrences()[1].occurrence_id().get(), 8);
-        assert!(sql_snapshot_pin(projection.facts.binding(), &[source(8), source(7)]).is_err());
+        assert!(sql_snapshot_pin(projection.binding(), &[source(8), source(7)]).is_err());
     }
 }

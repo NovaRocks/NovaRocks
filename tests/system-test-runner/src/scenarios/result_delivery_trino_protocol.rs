@@ -102,11 +102,12 @@ pub(super) fn installed_root_protocol(
                 data.sequence().get() == 2
                     && data.body().as_ref() == expected[1]
                     && reply.accepted_consumed == 0
+                    // Finishing can race the final input. Both encodings still
+                    // require the same independently fetched and validated End.
                     && match data.end_after_data() {
                         None => true,
                         Some(end) => {
-                            matches!(mode, ProtocolMode::OneByte | ProtocolMode::MinimumNewRow)
-                                && end.sequence.get() == 3
+                            end.sequence.get() == 3
                                 && end.output_rows == shape.value_lengths().len() as u64
                         }
                     }
@@ -123,7 +124,7 @@ pub(super) fn installed_root_protocol(
         };
         ensure!(
             matches,
-            "exact Root operation {operation} differs from its independent Trino row literal"
+            "exact Root operation {operation} differs from its independent Trino row literal: {observation}"
         );
         // Replaying Data1 compares bytes but never feeds or counts its row twice.
         if matches!(*operation, "fetch1" | "fetch2") {
@@ -213,8 +214,6 @@ pub(super) fn installed_root_protocol(
         ensure!(
             census["channels"] == 1
                 && census["terminal_task_records"] == 1
-                && census["producers_exited"] == 1
-                && census["producers_running"] == 0
                 && census["ends_published"] == 1
                 && census["sealed"] == 0
                 && census["ends_acknowledged"] == u64::from(retired)
@@ -244,7 +243,7 @@ fn root_request(
 ) -> proto::FetchRootResultRequest {
     proto::FetchRootResultRequest {
         root_task: Some(task.clone()),
-        profile_id: 1,
+        profile_id: novarocks_result_types::RootProfileId::V1.get(),
         output_kind: Some(result_proto::RootOutputKind {
             kind: Some(result_proto::root_output_kind::Kind::ClientRows(true)),
         }),

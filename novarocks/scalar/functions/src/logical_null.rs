@@ -80,7 +80,7 @@ impl<E> From<E> for NullVisitError<E> {
     }
 }
 
-pub(crate) fn logical_is_null_observed<E>(
+pub fn logical_is_null_observed<E>(
     array: &dyn Array,
     row: usize,
     depth: usize,

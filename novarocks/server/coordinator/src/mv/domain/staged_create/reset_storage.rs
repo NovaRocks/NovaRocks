@@ -116,15 +116,12 @@ pub(crate) async fn purge_exact_aggregate_storage(
         ConnectorMvTablePurgeCondition::ManagedAggregateOwner(slot.clone()),
     )?;
     let mutation = planning.derive_mutation_lease()?;
+    let id = novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
+        uuid::Uuid::now_v7().into_bytes(),
+    );
+    let context = context.for_original_mv_cleanup(id, &operation)?;
     mutation
-        .execute_operation_async_in(
-            novarocks_connector_types::ConnectorMutationOperationId::from_bytes(
-                uuid::Uuid::now_v7().into_bytes(),
-            ),
-            operation,
-            context,
-            receiving,
-        )
+        .execute_operation_async_in(id, operation, context, receiving)
         .await?;
     match receiving.observation().validated_outcome() {
         Some(Ok(ExternalMutationOutcome::KnownCommitted {
@@ -174,11 +171,7 @@ pub(crate) fn preflight_result_storage_layout(
         .map(crate::catalog_application::statement::connector_column)
         .collect::<Result<Vec<_>, _>>()
         .map_err(invalid)?;
-    let declarations = plan
-        .stateless_output_declarations()
-        .iter()
-        .map(|output| output.value_type().clone())
-        .collect();
+    let declarations = plan.storage_output_types()?;
     let sort_columns = if replace_properties {
         Some(
             plan.storage
@@ -210,7 +203,7 @@ pub(crate) fn preflight_result_storage_layout(
             },
             context,
         )
-        .map_err(provider)
+        .map_err(connector)
 }
 
 pub(crate) fn prepare_result_storage_reset(
@@ -257,7 +250,7 @@ pub(crate) fn prepare_result_storage_reset(
     let mapping = input
         .storage_observation
         .map_reset_storage(&preview, &outputs, input.context.clone())
-        .map_err(provider)?;
+        .map_err(connector)?;
     let mapping = build_storage_mapping(&plan.create_persistence_facts, &outputs, mapping)
         .map_err(|error| invalid(error.to_string()))?;
     let documents = keyed_view_reset_document_set(
@@ -285,6 +278,6 @@ fn invalid(message: impl Into<String>) -> MvApplicationError {
     MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, message)
 }
 
-fn provider(error: novarocks_connector_types::ConnectorError) -> MvApplicationError {
+fn connector(error: novarocks_connector_types::ConnectorError) -> MvApplicationError {
     MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
 }

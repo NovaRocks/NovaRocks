@@ -108,6 +108,7 @@ fn float_signed_cast_modes_preserve_edges_and_sparse_selected_rows() {
             ];
             for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
                 let program = compiled_cast(
+                    crate::test_catalogue::numeric(),
                     FunctionValueType::new(source.clone(), true),
                     FunctionValueType::new(target.clone(), true),
                     Source::Column,
@@ -179,7 +180,11 @@ fn float_signed_cast_modes_preserve_edges_and_sparse_selected_rows() {
 #[test]
 fn float_cast_inherits_real_round_journal_without_reinterpreting_error_null_or_falling_through() {
     for allow in [false, true] {
-        let program = inherited_round_fixture_with_target(allow, DataType::Int8);
+        let program = inherited_round_fixture_with_target(
+            crate::test_catalogue::numeric(),
+            allow,
+            DataType::Int8,
+        );
         let raw = 10_i128.pow(38) - 1;
         let batch = RecordBatch::try_new(
             program.input_schema().clone(),
@@ -237,6 +242,7 @@ fn float_cast_errors_remain_terminal_under_coalesce_and_is_null_with_full_child_
     for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
         for wrap in [Wrap::Coalesce, Wrap::IsNull] {
             let program = compiled_cast(
+                crate::test_catalogue::numeric(),
                 FunctionValueType::new(DataType::Float64, true),
                 FunctionValueType::new(DataType::Int8, true),
                 Source::Column,

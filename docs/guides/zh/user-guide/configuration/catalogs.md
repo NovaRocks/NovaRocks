@@ -1,0 +1,67 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# Catalog 部署配置
+
+[配置文件和 Session 属性](README.md) · [部署集群](../deployment/README.md) · [数据源](../connectors/README.md)
+
+## 选择 Iceberg Catalog 类型
+
+遇到 `iceberg.catalog.type` 报错时，先核对定义的位置和类型。静态角色文件与开发用 SQL 对 Hive Metastore 使用不同的拼写。
+
+| 定义位置 | Iceberg REST | Hive Metastore |
+|---|---|---|
+| 角色目录的 `catalog/<名称>.properties` | [`rest`](../connectors/iceberg/catalog.md#iceberg-rest-和独立凭据服务) | [`hive_metastore`](../connectors/iceberg/catalog.md#hive-metastore)，只读 |
+| [开发构建的 `CREATE CATALOG`](#开发动态目录) | `rest` | `hive`，只读 |
+
+两种方式都必须显式指定类型。使用静态文件时，把 `connector.name=iceberg` 和 `iceberg.catalog.type` 写在同一份公共定义中。`novarocks/catalog/` 仅用于 [Paimon](../connectors/paimon.md) 定义，不能放置 Iceberg 文件。
+
+## 在各角色安装定义
+
+生产部署的 FE 与各 BE 从各自的角色配置目录安装 catalog。默认目录是角色配置目录下的 `catalog/`。同一角色目录中的 `novarocks/catalog-extensions/` 为同名 Trino 文件补充 NovaRocks 属性。`config.properties` 中的 `catalog.config-dir` 可覆盖公共目录。相对路径以 `node.data-dir` 为基准，其中 `etc/…` 指向本角色的配置目录。显式指定的目录必须存在。
+
+```text
+/etc/novarocks/fe/
+  config.properties
+  node.properties
+  novarocks.properties
+  catalog/lake.properties
+  novarocks/catalog-extensions/lake.properties
+/etc/novarocks/be/
+  config.properties
+  node.properties
+  novarocks.properties
+  catalog/lake.properties
+  novarocks/catalog-extensions/lake.properties
+```
+
+文件名去掉 `.properties` 即准确的 catalog 名。使用小写名称，`system` 和 `default_catalog` 由 NovaRocks 保留。文件中的属性使用 Java Properties 语法。显式设置的 `catalog.disabled-catalogs` 和 `novarocks.catalog.skip-catalogs` 都使用准确的 catalog 名。缺省目录不存在时，角色仍可启动内置目录。
+
+[对象存储](../storage/README.md)的端点、地域和访问权限需要按角色配置。找不到 Catalog 时，先检查文件名、启用状态和预检输出。找不到匹配的计算节点时，再对照各角色的文件及重启记录。能列库但读文件失败时，检查 BE 到存储的路径和权限。见[完整接入与错误对照](../getting-started/first-iceberg-table.md)。
+
+## 开发动态目录
+
+开发构建的 FE 可在 `config.properties` 选择 `catalog.management=dynamic` 与 `catalog.store=memory`。BE 选择 `catalog.management=dynamic` 并省略 `catalog.store`。此模式用 `CREATE CATALOG` 和 `DROP CATALOG` 管理该 FE 进程中的开发目录。FE 重启后重新执行创建。发布构建在启动预检拒绝动态模式。
+
+## 迁移与滚动部署
+
+1. 将需要保留的 catalog 定义导出到各角色的静态属性文件。为实际需要访问 Connector 的角色配置本地身份，保留湖上数据。
+2. 通过同名文件将一致的公共定义、扩展和 scope 内容下发到 FE 与足够的 BE。准确的声明内容决定版本。各角色的访问凭据仍独立发放。
+3. 分批更新时，为仍使用旧版本与开始使用新版本的 fragment 分别预留 BE 容量。某个版本的 catalog 只在声明了该版本并已通过准入的 BE 上放置。
+4. 回退时成套恢复原二进制、角色配置、本地身份及授权范围。提前保留旧配置及重建旧目录所需的输入。

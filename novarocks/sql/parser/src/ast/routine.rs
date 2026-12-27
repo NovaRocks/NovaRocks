@@ -1046,7 +1046,3 @@ impl SyntaxEq for ControlStatement {
         }
     }
 }
-
-#[cfg(test)]
-#[path = "routine_tests.rs"]
-mod tests;

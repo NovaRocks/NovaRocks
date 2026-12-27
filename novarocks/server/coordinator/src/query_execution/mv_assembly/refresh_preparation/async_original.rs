@@ -30,7 +30,7 @@ use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_catalog::CatalogServiceSource;
 use crate::catalog_application::query_materializer::{
     OriginalCatalogLookup, QueryLocalTableOverlay,
-    build_catalog_service_provider_with_bindings_and_query_local_overlays,
+    build_catalog_service_connector_with_bindings_and_query_local_overlays,
 };
 use crate::mv::domain::application::MvApplicationError;
 use crate::mv::domain::iceberg_refresh::IcebergMvCorePorts;
@@ -59,6 +59,7 @@ pub(crate) struct MvCatalogCaptureInput {
 pub(crate) struct MvCatalogCaptureOutput {
     pub(crate) query: MvCatalogCaptureQuery,
     pub(crate) catalog: SqlCapturedCatalog,
+    pub(crate) declaration: Option<SqlCapturedCatalog>,
     pub(crate) bindings: Arc<QueryTableBindingStore>,
 }
 pub(crate) enum MvRefreshPreparationOutput {
@@ -232,7 +233,7 @@ impl MvRefreshPreparationOriginal {
     }
 
     /// The closed InternalResultCpu turn is the only caller. Every suspension
-    /// below is on the named I/O gate, never on an external Provider future.
+    /// below is on the named I/O gate, never on an external Connector future.
     pub(crate) fn run_once(&self) {
         assert!(
             !self.poisoned.swap(true, Ordering::AcqRel),
@@ -330,13 +331,21 @@ pub(crate) async fn capture_catalog(
     input: MvCatalogCaptureInput,
     io: &MvRefreshPreparationIo,
 ) -> Result<MvCatalogCaptureOutput, MvApplicationError> {
-    capture_catalog_with_source_history(input, io, false).await
+    capture_catalog_with_source_history(input, io, CapturePurpose::Generated).await
 }
 
-pub(super) async fn capture_catalog_with_source_history(
-    input: MvCatalogCaptureInput,
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) enum CapturePurpose {
+    Create,
+    Refresh,
+    /// Generated queries inherit the decisions from definition analysis.
+    Generated,
+}
+
+pub(crate) async fn capture_catalog_with_source_history(
+    mut input: MvCatalogCaptureInput,
     io: &MvRefreshPreparationIo,
-    complete_sources: bool,
+    purpose: CapturePurpose,
 ) -> Result<MvCatalogCaptureOutput, MvApplicationError> {
     if let Some(views) = io.captured_sources().views() {
         input.bindings.retain_statement_views(views).await;
@@ -380,28 +389,51 @@ pub(super) async fn capture_catalog_with_source_history(
         ),
     }
     .map_err(MvApplicationError::from_compile)?;
+    let access = input.ports.connector_control_host().access_control();
+    let caller = (purpose != CapturePurpose::Generated)
+        .then(|| {
+            crate::query_execution::completion_facts::caller_access(&input.context, access.clone())
+        })
+        .transpose()
+        .map_err(super::definition_access::access_failure)?;
+    if let Some(caller) = &caller {
+        preparation = preparation.with_policy_subject(
+            novarocks_sql::compiler::CheckSubject::Explicit(caller.subject.clone()),
+        );
+    }
     let local_views = input
         .bindings
         .capture_local_views(|| input.ports.view_service().catalog_snapshot())
         .map_err(MvApplicationError::from_compile)?;
-    let materializer = build_catalog_service_provider_with_bindings_and_query_local_overlays(
+    let materializer = build_catalog_service_connector_with_bindings_and_query_local_overlays(
         input.current_catalog.as_deref(),
         input.ports.catalog_service().as_ref(),
         input.ports.connector_control(),
         input.context.clone(),
         Arc::clone(&input.bindings),
-        input.overlays,
+        std::mem::take(&mut input.overlays),
         input.ports.catalog_application(),
     )
     .with_local_views(local_views)
     .with_system_relations(input.ports.system_relations().clone())
     .with_mv_storage_for_definition(input.ports.storage_observation_port());
     while !preparation.needs().is_empty() {
+        if preparation.needs()[0].policy_request().is_some() {
+            let facts = io
+                .read_policies(preparation.needs(), &input)
+                .await
+                .map_err(super::definition_access::access_failure)?;
+            preparation = preparation
+                .continue_catalog(facts.into_boxed_slice())
+                .map_err(MvApplicationError::from_compile)?;
+            continue;
+        }
         let mut facts = Vec::with_capacity(preparation.needs().len());
         for need in preparation.needs() {
             let fact = if matches!(
                 need.target(),
                 novarocks_sql::compiler::CatalogLookupTarget::Table { .. }
+                    | novarocks_sql::compiler::CatalogLookupTarget::SystemTable
             ) {
                 materializer
                     .resolve_original_relation_fact(
@@ -409,7 +441,7 @@ pub(super) async fn capture_catalog_with_source_history(
                         input.ports.connector_control(),
                         input.context.clone(),
                         io,
-                        complete_sources
+                        purpose == CapturePurpose::Refresh
                             || preparation.needs().iter().any(|candidate| {
                                 candidate.version().is_some()
                                     && candidate.relation() == need.relation()
@@ -437,15 +469,66 @@ pub(super) async fn capture_catalog_with_source_history(
             };
             facts.push(fact);
         }
+        // Most definitions read no DEFINER view and need no owner lookup.
+        if facts.iter().any(|fact| {
+            matches!(
+                fact.outcome(),
+                novarocks_sql::compiler::CatalogRelationOutcome::View(_)
+            )
+        }) {
+            facts = io
+                .complete_view_owners(
+                    facts,
+                    input.ports.connector_control_host().user_groups(),
+                    input.context.stop().clone(),
+                )
+                .await
+                .map_err(super::definition_access::access_failure)?;
+        }
+        if let Some(caller) = &caller {
+            use novarocks_sql::compiler::CatalogRelationOutcome;
+            for fact in &mut facts {
+                if matches!(
+                    fact.outcome(),
+                    CatalogRelationOutcome::View(_)
+                        | CatalogRelationOutcome::Resolved(_)
+                        | CatalogRelationOutcome::SystemTable(Ok(_))
+                ) && access
+                    .may_supply_policies(&fact.relation().catalog)
+                    .map_err(|error| {
+                        MvApplicationError::from_compile(
+                            novarocks_sql::compiler::SqlCompileError::access(
+                                error,
+                                novarocks_sql_parser::SYNTHETIC,
+                            ),
+                        )
+                    })?
+                {
+                    fact.request_read_policies(caller.subject.clone());
+                    break;
+                }
+            }
+        }
         preparation = preparation
             .continue_catalog(facts.into_boxed_slice())
             .map_err(MvApplicationError::from_compile)?;
     }
-    let catalog = preparation
+    let mut catalog = preparation
         .capture(&[])
         .map_err(MvApplicationError::from_compile)?;
+    catalog.set_policy_time(io.statement_time);
+    let declaration = if catalog.policy_applied() {
+        Some(
+            preparation
+                .capture_definition()
+                .map_err(MvApplicationError::from_compile)?,
+        )
+    } else {
+        None
+    };
     input.bindings.seal_catalog_observations().await;
     Ok(MvCatalogCaptureOutput {
+        declaration,
         query: input.query,
         catalog,
         bindings: input.bindings,

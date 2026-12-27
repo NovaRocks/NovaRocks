@@ -20,6 +20,7 @@
 //! The object store remains the source of truth. This proxy delays each real
 //! GET or HEAD, forwards the signed request, and counts the actual requests.
 //! It never records credentials, headers, object names, or response bodies.
+//! Writes pass through at once and are neither delayed, held nor recorded.
 
 use anyhow::{Context, Result, ensure};
 use axum::Router;
@@ -43,7 +44,7 @@ use tokio::task::JoinHandle as TokioJoinHandle;
 use tokio_stream::wrappers::ReceiverStream;
 use tower::{Layer, Service};
 
-const MAX_RESPONSE_BYTES: usize = 64 * 1024 * 1024;
+const MAX_BODY_BYTES: usize = 64 * 1024 * 1024;
 const MAX_EVENT_ENTRIES: usize = 32_768;
 
 /// An opaque fixture label. The path is matched exactly but is never logged.
@@ -72,6 +73,7 @@ pub enum DelayedS3ReadClass {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum DelayedS3EventKind {
     Arrived,
+    ObjectRejected,
     UpstreamStarted,
     UpstreamHeaders,
     BodyPrefixQueued,
@@ -98,6 +100,7 @@ pub struct DelayedS3ConnectionEvent {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct DelayedS3Event {
     pub kind: DelayedS3EventKind,
+    pub status: Option<u16>,
     pub request_id: u64,
     pub connection_id: u64,
     /// Monotonic milliseconds since this proxy was started.
@@ -144,6 +147,7 @@ type ReadClassKey = (String, String, Option<String>);
 struct ProxyState {
     started_at: Instant,
     downstream: reqwest::Url,
+    virtual_bucket: Option<String>,
     delay: Duration,
     client: reqwest::Client,
     gets: AtomicU64,
@@ -165,6 +169,7 @@ struct ProxyState {
     upstream_bytes_read: AtomicU64,
     completed_response_bytes: AtomicU64,
     object_labels: Mutex<BTreeMap<String, String>>,
+    object_gates: Mutex<BTreeMap<String, watch::Sender<ObjectAccess>>>,
     read_classes: Mutex<BTreeMap<ReadClassKey, DelayedS3ReadClass>>,
     holds: Mutex<Vec<std::sync::Weak<ReadHoldState>>>,
     body_tasks: Mutex<Vec<TokioJoinHandle<()>>>,
@@ -317,6 +322,58 @@ enum HoldMatcher {
     Any,
     Suffix(String),
     Exact(DelayedS3ReadMatch),
+}
+
+#[derive(Clone, Copy, Eq, PartialEq)]
+enum ObjectAccess {
+    Held,
+    Forward,
+    Missing,
+}
+
+impl ObjectAccess {
+    fn release(&mut self) -> bool {
+        if *self != Self::Held {
+            return false;
+        }
+        *self = Self::Forward;
+        true
+    }
+}
+
+/// Every body GET for this object subscribes to the same decision, including
+/// retries and ranges that arrive after the decision. HEAD is independent.
+pub struct DelayedS3ObjectGate {
+    proxy: Weak<ProxyState>,
+    path: String,
+    access: watch::Sender<ObjectAccess>,
+}
+
+impl DelayedS3ObjectGate {
+    pub fn in_flight(&self) -> usize {
+        self.access.receiver_count()
+    }
+
+    pub fn release(&self) {
+        self.access.send_if_modified(ObjectAccess::release);
+    }
+
+    pub fn fail(&self) {
+        self.access.send_replace(ObjectAccess::Missing);
+    }
+}
+
+impl Drop for DelayedS3ObjectGate {
+    fn drop(&mut self) {
+        self.release();
+        if let Some(state) = self.proxy.upgrade() {
+            state
+                .object_gates
+                .lock()
+                .expect("S3 gates lock")
+                .remove(&self.path);
+        }
+    }
 }
 
 /// One real GET/HEAD hold. The request remains owned by the proxy until the
@@ -479,13 +536,13 @@ fn wait_for_flag(
 }
 
 impl HoldMatcher {
-    fn matches(&self, request: &Request) -> bool {
+    fn matches(&self, request: &Request, observed_path: &str) -> bool {
         match self {
             Self::Any => true,
-            Self::Suffix(suffix) => request.uri().path().ends_with(suffix),
+            Self::Suffix(suffix) => observed_path.ends_with(suffix),
             Self::Exact(key) => {
                 request.method() == key.method
-                    && request.uri().path() == key.object_path
+                    && observed_path == key.object_path
                     && request
                         .headers()
                         .get(header::RANGE)
@@ -526,6 +583,23 @@ impl DelayedS3Proxy {
             downstream.path() == "/" && downstream.query().is_none(),
             "delayed S3 downstream must have no path or query"
         );
+        Self::bind(downstream, None, config.delay)
+    }
+
+    /// Use the same virtual-host origin and signed path checks as the write proxy.
+    pub fn start_oss(bucket: &str, region: &str, delay: Duration) -> Result<Self> {
+        Self::bind(
+            crate::s3_write_fault::oss_origin(bucket, region)?,
+            Some(bucket.to_owned()),
+            delay,
+        )
+    }
+
+    fn bind(
+        downstream: reqwest::Url,
+        virtual_bucket: Option<String>,
+        delay: Duration,
+    ) -> Result<Self> {
         let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, 0))
             .context("bind delayed S3 proxy listener")?;
         listener
@@ -538,9 +612,11 @@ impl DelayedS3Proxy {
         let state = Arc::new(ProxyState {
             started_at: Instant::now(),
             downstream,
-            delay: config.delay,
+            virtual_bucket,
+            delay,
             client: reqwest::Client::builder()
                 .no_proxy()
+                .redirect(reqwest::redirect::Policy::none())
                 .timeout(Duration::from_secs(30))
                 .connector_layer(UpstreamConnectCounterLayer {
                     attempts: Arc::clone(&upstream_connect_attempts),
@@ -567,6 +643,7 @@ impl DelayedS3Proxy {
             upstream_bytes_read: AtomicU64::new(0),
             completed_response_bytes: AtomicU64::new(0),
             object_labels: Mutex::new(BTreeMap::new()),
+            object_gates: Mutex::new(BTreeMap::new()),
             read_classes: Mutex::new(BTreeMap::new()),
             holds: Mutex::new(Vec::new()),
             body_tasks: Mutex::new(Vec::new()),
@@ -781,6 +858,19 @@ impl DelayedS3Proxy {
         self.arm_hold(HoldMatcher::Any, DelayedS3HoldMode::BeforeForward)
     }
 
+    pub fn gate_object_gets(&self, path: &str, object_id: &str) -> Result<DelayedS3ObjectGate> {
+        self.label_object(path, object_id)?;
+        let mut gates = self.state.object_gates.lock().expect("S3 gates lock");
+        ensure!(!gates.contains_key(path), "S3 object gate is already armed");
+        let (access, _) = watch::channel(ObjectAccess::Held);
+        gates.insert(path.to_owned(), access.clone());
+        Ok(DelayedS3ObjectGate {
+            proxy: Arc::downgrade(&self.state),
+            path: path.to_owned(),
+            access,
+        })
+    }
+
     /// Hold the next matching object read without consuming the hold on
     /// metadata or data objects from another part of the same query.
     pub fn hold_next_read_with_suffix(&self, suffix: &str) -> Result<DelayedS3ReadHold> {
@@ -868,6 +958,10 @@ impl DelayedS3Proxy {
 
 impl Drop for DelayedS3Proxy {
     fn drop(&mut self) {
+        let gates = std::mem::take(&mut *self.state.object_gates.lock().expect("S3 gates lock"));
+        for access in gates.into_values() {
+            access.send_if_modified(ObjectAccess::release);
+        }
         for hold in self
             .state
             .holds
@@ -947,25 +1041,83 @@ fn observed_range(request: &Request) -> Option<String> {
         .map(str::to_owned)
 }
 
+fn downstream_url(state: &ProxyState, request: &Request) -> String {
+    let path_and_query = request
+        .uri()
+        .path_and_query()
+        .map(|value| value.as_str())
+        .unwrap_or("/");
+    format!(
+        "{}{}",
+        state.downstream.as_str().trim_end_matches('/'),
+        path_and_query
+    )
+}
+
+/// Pass one signed write through, so that a cluster behind this proxy can
+/// also create the tables it reads.
+async fn forward_write(state: &ProxyState, request: Request) -> Response {
+    let url = downstream_url(state, &request);
+    let (parts, body) = request.into_parts();
+    let mut headers = parts.headers;
+    headers.remove(header::CONNECTION);
+    headers.remove(header::TRANSFER_ENCODING);
+    let forwarded = async {
+        let body = axum::body::to_bytes(body, MAX_BODY_BYTES).await.ok()?;
+        let response = state
+            .client
+            .request(parts.method, url)
+            .headers(headers)
+            .body(body)
+            .send()
+            .await
+            .ok()?;
+        let mut builder = Response::builder().status(response.status());
+        for (name, value) in response.headers() {
+            if name != header::CONNECTION && name != header::TRANSFER_ENCODING {
+                builder = builder.header(name.clone(), value.clone());
+            }
+        }
+        builder.body(Body::from(response.bytes().await.ok()?)).ok()
+    };
+    match forwarded.await {
+        Some(response) => response,
+        None => {
+            state.upstream_errors.fetch_add(1, Ordering::AcqRel);
+            error_response(StatusCode::BAD_GATEWAY)
+        }
+    }
+}
+
 async fn forward_read(
     State(state): State<Arc<ProxyState>>,
     ConnectInfo(connection): ConnectInfo<ObservedConnection>,
     request: Request,
 ) -> Response {
+    // Match both addressing modes using /bucket/key. Forward only the
+    // original signed path and query, including any percent encoding.
+    let Ok(path) = crate::s3_write_fault::observed_path(
+        &state.downstream,
+        state.virtual_bucket.as_deref(),
+        request.uri(),
+        request.headers(),
+    ) else {
+        return error_response(StatusCode::BAD_REQUEST);
+    };
     let method = request.method().clone();
     if method == Method::GET {
         state.gets.fetch_add(1, Ordering::AcqRel);
     } else if method == Method::HEAD {
         state.heads.fetch_add(1, Ordering::AcqRel);
     } else {
-        return error_response(StatusCode::METHOD_NOT_ALLOWED);
+        return forward_write(&state, request).await;
     }
 
     let hold = {
         let mut next = state.next_hold.lock().expect("S3 next hold lock");
         if next
             .as_ref()
-            .is_some_and(|hold| hold.matcher.matches(&request))
+            .is_some_and(|hold| hold.matcher.matches(&request, &path))
         {
             next.take()
         } else {
@@ -976,6 +1128,7 @@ async fn forward_read(
     let range = observed_range(&request);
     let mut event = DelayedS3Event {
         kind: DelayedS3EventKind::Arrived,
+        status: None,
         request_id,
         connection_id: connection.lifetime.id,
         elapsed_millis: 0,
@@ -985,23 +1138,43 @@ async fn forward_read(
             .object_labels
             .lock()
             .expect("S3 object labels lock")
-            .get(request.uri().path())
+            .get(&path)
             .cloned(),
         read_class: state
             .read_classes
             .lock()
             .expect("S3 read classes lock")
-            .get(&(
-                method.as_str().to_string(),
-                request.uri().path().to_string(),
-                range.clone(),
-            ))
+            .get(&(method.as_str().to_string(), path.clone(), range.clone()))
             .copied(),
         range,
         bytes: 0,
     };
     let _inflight = InflightRead::start(&state);
     state.record(event.clone());
+
+    let mut gate = if method == Method::GET {
+        state
+            .object_gates
+            .lock()
+            .expect("S3 gates lock")
+            .get(&path)
+            .map(watch::Sender::subscribe)
+    } else {
+        None
+    };
+    if let Some(access) = &mut gate {
+        while *access.borrow() == ObjectAccess::Held {
+            if access.changed().await.is_err() {
+                return error_response(StatusCode::BAD_GATEWAY);
+            }
+        }
+        if *access.borrow() == ObjectAccess::Missing {
+            event.kind = DelayedS3EventKind::ObjectRejected;
+            event.status = Some(StatusCode::NOT_FOUND.as_u16());
+            state.record(event);
+            return error_response(StatusCode::NOT_FOUND);
+        }
+    }
 
     if let Some(hold) = &hold {
         *hold.request_identity.lock().expect("S3 hold identity lock") =
@@ -1021,16 +1194,7 @@ async fn forward_read(
     if !state.delay.is_zero() {
         tokio::time::sleep(state.delay).await;
     }
-    let path_and_query = request
-        .uri()
-        .path_and_query()
-        .map(|value| value.as_str())
-        .unwrap_or("/");
-    let url = format!(
-        "{}{}",
-        state.downstream.as_str().trim_end_matches('/'),
-        path_and_query
-    );
+    let url = downstream_url(&state, &request);
     let mut headers = request.headers().clone();
     headers.remove(header::CONNECTION);
     headers.remove(header::TRANSFER_ENCODING);
@@ -1075,6 +1239,7 @@ async fn forward_read(
         }
     }
     event.kind = DelayedS3EventKind::UpstreamHeaders;
+    event.status = Some(response.status().as_u16());
     state.record(event.clone());
 
     if let Some(hold) = hold
@@ -1102,7 +1267,7 @@ async fn forward_read(
                 state
                     .upstream_bytes_read
                     .fetch_add(chunk.len() as u64, Ordering::AcqRel);
-                if bytes.len().saturating_add(chunk.len()) > MAX_RESPONSE_BYTES {
+                if bytes.len().saturating_add(chunk.len()) > MAX_BODY_BYTES {
                     state.upstream_errors.fetch_add(1, Ordering::AcqRel);
                     event.kind = DelayedS3EventKind::UpstreamError;
                     state.record(event);
@@ -1266,722 +1431,4 @@ fn error_response(status: StatusCode) -> Response {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::loopback_s3::{LoopbackS3Config, LoopbackS3Fixture, LoopbackS3Object};
-    use std::time::Instant;
-
-    const SIGNED: &str = "AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log";
-
-    fn fixture_with_object(bytes: &[u8]) -> (LoopbackS3Fixture, DelayedS3Proxy) {
-        let upstream = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
-            .expect("start upstream S3 fixture");
-        upstream
-            .replace_object_for_test(LoopbackS3Object {
-                bucket: "bucket".to_string(),
-                key: "data/file.parquet".to_string(),
-                bytes: bytes.to_vec(),
-            })
-            .expect("install object");
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
-            downstream: upstream.endpoint().to_string(),
-            delay: Duration::ZERO,
-        })
-        .expect("start delayed proxy");
-        (upstream, proxy)
-    }
-
-    #[test]
-    fn cancelled_hold_requires_its_own_request_or_connection_exit() {
-        use std::io::Write;
-        use std::net::{Shutdown, TcpStream};
-
-        let (_upstream, proxy) = fixture_with_object(b"held bytes");
-        let hold = proxy
-            .hold_next_read_with_suffix(".parquet")
-            .expect("arm real hold");
-        let address = proxy
-            .endpoint()
-            .strip_prefix("http://")
-            .expect("loopback HTTP endpoint");
-        let mut held_client = TcpStream::connect(address).expect("connect held client");
-        write!(held_client, "GET /bucket/data/file.parquet HTTP/1.1\r\nHost: {address}\r\nAuthorization: {SIGNED}\r\n\r\n")
-            .expect("send held request");
-        hold.wait_until_entered(Duration::from_secs(5))
-            .expect("held request entered");
-        let held = hold
-            .read_exit_observation()
-            .expect("bound request identity");
-        assert!(!held.upstream_body_complete && !held.exact_connection_closed);
-
-        let unrelated = TcpStream::connect(address).expect("connect another client");
-        unrelated
-            .shutdown(Shutdown::Both)
-            .expect("close unrelated client");
-        drop(unrelated);
-        let deadline = Instant::now() + Duration::from_secs(5);
-        while !proxy.connection_log().iter().any(|event| {
-            event.kind == DelayedS3ConnectionEventKind::Closed
-                && event.connection_id != held.connection_id
-        }) {
-            assert!(
-                Instant::now() < deadline,
-                "unrelated connection did not close"
-            );
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        let unrelated_exit = hold
-            .read_exit_observation()
-            .expect("read exact terminal facts");
-        assert!(!unrelated_exit.upstream_body_complete && !unrelated_exit.exact_connection_closed);
-        assert!(
-            hold.wait_until_cancelled_read_exited(Duration::from_millis(20))
-                .is_err()
-        );
-
-        held_client
-            .shutdown(Shutdown::Both)
-            .expect("cancel exact held connection");
-        drop(held_client);
-        let exact_exit = hold
-            .wait_until_cancelled_read_exited(Duration::from_secs(5))
-            .expect("exact cancelled route physically exited");
-        assert_eq!(exact_exit.request_id, held.request_id);
-        assert_eq!(exact_exit.connection_id, held.connection_id);
-        assert!(exact_exit.exact_connection_closed && !exact_exit.upstream_body_complete);
-        hold.release();
-        // A cancelled route is not proof that the upstream body was read.
-        assert!(
-            hold.wait_until_forwarded(Duration::from_millis(20))
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn repeated_event_drains_preserve_a_full_pilot_window_without_growth() {
-        let (_upstream, proxy) = fixture_with_object(b"x");
-        let event = DelayedS3Event {
-            kind: DelayedS3EventKind::Arrived,
-            request_id: 0,
-            connection_id: 1,
-            elapsed_millis: 0,
-            protocol: "http/1.1".to_string(),
-            method: Method::GET,
-            object_id: Some("data-1".to_string()),
-            read_class: Some(DelayedS3ReadClass::Data),
-            range: Some("bytes=0-1".to_string()),
-            bytes: 0,
-        };
-        let mut drained = 0;
-        // One 120 s window can have at least 240 files per each of 1,000
-        // queries, with several event phases for every request.
-        for index in 0..(240_000 * 3) {
-            let mut event = event.clone();
-            event.request_id = index + 1;
-            proxy.state.record(event);
-            if index % 4_096 == 4_095 {
-                let batch = proxy.take_event_log().expect("complete bounded batch");
-                assert_eq!(batch.len(), 4_096);
-                drained += batch.len();
-            }
-        }
-        drained += proxy.take_event_log().expect("final batch").len();
-        assert_eq!(drained, 720_000);
-        assert!(proxy.event_log().is_empty());
-        assert_eq!(proxy.snapshot().event_overflow, 0);
-    }
-
-    #[test]
-    fn raw_event_overflow_is_sticky_and_fails_closed() {
-        let (_upstream, proxy) = fixture_with_object(b"x");
-        let event = DelayedS3Event {
-            kind: DelayedS3EventKind::Arrived,
-            request_id: 1,
-            connection_id: 1,
-            elapsed_millis: 0,
-            protocol: "http/1.1".to_string(),
-            method: Method::GET,
-            object_id: None,
-            read_class: None,
-            range: None,
-            bytes: 0,
-        };
-        for _ in 0..=MAX_EVENT_ENTRIES {
-            proxy.state.record(event.clone());
-        }
-        assert_eq!(proxy.snapshot().event_overflow, 1);
-        assert!(proxy.take_event_log().is_err());
-        assert!(
-            std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| proxy.event_log())).is_err()
-        );
-        assert_eq!(
-            proxy.state.events.lock().expect("event log").len(),
-            MAX_EVENT_ENTRIES
-        );
-    }
-
-    fn exact_range(range: &str) -> DelayedS3ReadMatch {
-        DelayedS3ReadMatch {
-            method: Method::GET,
-            object_path: "/bucket/data/file.parquet".to_string(),
-            object_id: "data-1".to_string(),
-            range: Some(range.to_string()),
-        }
-    }
-
-    #[test]
-    fn exact_hold_skips_other_method_range_and_object() {
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        proxy
-            .label_read_class(&exact_range("bytes=4-6"), DelayedS3ReadClass::Data)
-            .expect("label data range");
-        let hold = proxy
-            .hold_next_read_matching(exact_range("bytes=4-6"), DelayedS3HoldMode::BeforeForward)
-            .expect("arm exact hold");
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("client");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        assert_eq!(
-            client
-                .head(&url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .send()
-                .expect("HEAD")
-                .status(),
-            StatusCode::OK
-        );
-        assert_eq!(
-            client
-                .get(&url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=4-5")
-                .send()
-                .expect("other range")
-                .bytes()
-                .expect("bytes"),
-            "ef"
-        );
-        assert_eq!(
-            client
-                .get(format!("{}/bucket/other", proxy.endpoint()))
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=4-6")
-                .send()
-                .expect("other object")
-                .status(),
-            StatusCode::NOT_FOUND
-        );
-        let worker = thread::spawn(move || {
-            client
-                .get(url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=4-6")
-                .send()
-                .expect("held GET")
-                .bytes()
-                .expect("held bytes")
-        });
-        hold.wait_until_entered(Duration::from_secs(2))
-            .expect("exact request entered");
-        assert!(!worker.is_finished());
-        hold.release();
-        assert_eq!(worker.join().expect("worker"), "efg");
-        let events = proxy.event_log();
-        let held: Vec<_> = events
-            .iter()
-            .filter(|event| event.object_id.as_deref() == Some("data-1"))
-            .collect();
-        assert!(
-            held.iter()
-                .any(|event| event.kind == DelayedS3EventKind::Arrived
-                    && event.range.as_deref() == Some("bytes=4-6"))
-        );
-        assert!(
-            held.iter()
-                .any(|event| event.kind == DelayedS3EventKind::BodyComplete && event.bytes == 3)
-        );
-        assert_eq!(proxy.snapshot().event_overflow, 0);
-    }
-
-    #[test]
-    fn connection_ids_count_new_connections_not_gets() {
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("client");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        for _ in 0..2 {
-            assert_eq!(
-                client
-                    .get(&url)
-                    .header(header::AUTHORIZATION, SIGNED)
-                    .send()
-                    .expect("GET")
-                    .bytes()
-                    .expect("body"),
-                "abcdefghij"
-            );
-        }
-        let events = proxy.event_log();
-        let arrivals: Vec<_> = events
-            .iter()
-            .filter(|event| event.kind == DelayedS3EventKind::Arrived)
-            .collect();
-        assert_eq!(arrivals.len(), 2);
-        assert_eq!(arrivals[0].connection_id, arrivals[1].connection_id);
-        assert_eq!(arrivals[0].protocol, "http/1.1");
-        assert_eq!(proxy.snapshot().gets, 2);
-        assert_eq!(proxy.snapshot().observed_be_connections, 1);
-        // The loopback fixture closes each response, so the proxy must open
-        // one upstream connection per GET even though its client is reused.
-        assert_eq!(proxy.snapshot().upstream_connect_attempts, 2);
-        assert_eq!(proxy.snapshot().upstream_connections_established, 2);
-        assert_eq!(proxy.snapshot().upstream_http1_responses, 2);
-        assert_eq!(proxy.snapshot().upstream_http2_responses, 0);
-        let accepted = proxy.connection_log()[0];
-        assert_eq!(accepted.kind, DelayedS3ConnectionEventKind::Accepted);
-        assert!(accepted.elapsed_millis <= arrivals[0].elapsed_millis);
-        assert!(arrivals[0].elapsed_millis <= arrivals[1].elapsed_millis);
-        assert!(arrivals[1].elapsed_millis <= proxy.elapsed_millis());
-        for request_id in [arrivals[0].request_id, arrivals[1].request_id] {
-            let phases: Vec<_> = events
-                .iter()
-                .filter(|event| event.request_id == request_id)
-                .collect();
-            assert_eq!(phases[0].kind, DelayedS3EventKind::Arrived);
-            assert_eq!(phases[1].kind, DelayedS3EventKind::UpstreamStarted);
-            assert_eq!(phases[2].kind, DelayedS3EventKind::UpstreamHeaders);
-            assert_eq!(phases[3].kind, DelayedS3EventKind::BodyComplete);
-            assert!(
-                phases
-                    .windows(2)
-                    .all(|pair| { pair[0].elapsed_millis <= pair[1].elapsed_millis })
-            );
-        }
-    }
-
-    #[test]
-    fn accepts_and_closes_idle_be_facing_connection_without_get() {
-        let (_upstream, proxy) = fixture_with_object(b"x");
-        let address = proxy.listener_addr;
-        let socket = std::net::TcpStream::connect(address).expect("connect idle BE-facing socket");
-        let deadline = Instant::now() + Duration::from_secs(2);
-        while proxy.connection_log().is_empty() && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let accepted = proxy.connection_log()[0];
-        assert_eq!(accepted.kind, DelayedS3ConnectionEventKind::Accepted);
-        assert_eq!(accepted.connection_id, 1);
-        assert!(accepted.elapsed_millis <= proxy.elapsed_millis());
-        assert_eq!(proxy.snapshot().gets, 0);
-        drop(socket);
-        while proxy.connection_log().len() < 2 && Instant::now() < deadline {
-            thread::sleep(Duration::from_millis(5));
-        }
-        let closed = proxy.connection_log()[1];
-        assert_eq!(closed.kind, DelayedS3ConnectionEventKind::Closed);
-        assert_eq!(closed.connection_id, 1);
-        assert!(accepted.elapsed_millis <= closed.elapsed_millis);
-        assert!(closed.elapsed_millis <= proxy.elapsed_millis());
-    }
-
-    #[test]
-    fn streaming_prefix_hold_observes_client_close_before_release() {
-        use std::io::Read;
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        let hold = proxy
-            .hold_next_read_matching(
-                exact_range("bytes=0-9"),
-                DelayedS3HoldMode::AfterBodyPrefix { bytes: 3 },
-            )
-            .expect("arm streaming hold");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        let worker = thread::spawn(move || {
-            let mut response = reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("client")
-                .get(url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=0-9")
-                .send()
-                .expect("GET");
-            let mut prefix = [0_u8; 3];
-            response.read_exact(&mut prefix).expect("read prefix");
-            assert_eq!(&prefix, b"abc");
-            drop(response);
-        });
-        hold.wait_until_prefix_queued(Duration::from_secs(2))
-            .expect("prefix queued");
-        worker.join().expect("worker");
-        hold.wait_until_body_closed(Duration::from_secs(2))
-            .expect("body close observed");
-        assert!(
-            hold.wait_until_forwarded(Duration::from_millis(20))
-                .is_err()
-        );
-        let events = proxy.event_log();
-        assert!(events.iter().any(|event| event.kind == DelayedS3EventKind::BodyPrefixQueued && event.bytes == 3));
-        assert!(
-            events
-                .iter()
-                .any(|event| event.kind == DelayedS3EventKind::BodyClosed)
-        );
-        assert!(
-            !events
-                .iter()
-                .any(|event| event.kind == DelayedS3EventKind::BodyComplete)
-        );
-    }
-
-    #[test]
-    fn streaming_prefix_release_completes_exact_body() {
-        use std::io::Read;
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        let hold = proxy
-            .hold_next_read_matching(
-                exact_range("bytes=0-9"),
-                DelayedS3HoldMode::AfterBodyPrefix { bytes: 3 },
-            )
-            .expect("arm streaming hold");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        let worker = thread::spawn(move || {
-            let mut response = reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("client")
-                .get(url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=0-9")
-                .send()
-                .expect("GET");
-            let mut prefix = [0_u8; 3];
-            response.read_exact(&mut prefix).expect("read prefix");
-            let mut tail = Vec::new();
-            response.read_to_end(&mut tail).expect("read tail");
-            (prefix, tail)
-        });
-        hold.wait_until_prefix_queued(Duration::from_secs(2))
-            .expect("prefix queued");
-        assert!(!worker.is_finished());
-        hold.release();
-        let (prefix, tail) = worker.join().expect("worker");
-        assert_eq!(&prefix, b"abc");
-        assert_eq!(tail, b"defghij");
-        hold.wait_until_forwarded(Duration::from_secs(2))
-            .expect("body completed");
-        assert!(
-            proxy
-                .event_log()
-                .iter()
-                .any(|event| event.kind == DelayedS3EventKind::BodyComplete && event.bytes == 10)
-        );
-    }
-
-    #[test]
-    fn short_upstream_body_reports_error_and_does_not_leave_hold() {
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        let hold = proxy
-            .hold_next_read_matching(
-                exact_range("bytes=0-9"),
-                DelayedS3HoldMode::AfterBodyPrefix { bytes: 11 },
-            )
-            .expect("arm oversized prefix");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        let response = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("client")
-            .get(url)
-            .header(header::AUTHORIZATION, SIGNED)
-            .header(header::RANGE, "bytes=0-9")
-            .send()
-            .expect("GET");
-        assert!(response.bytes().is_err());
-        assert!(
-            hold.wait_until_prefix_queued(Duration::from_millis(20))
-                .is_err()
-        );
-        assert_eq!(proxy.snapshot().upstream_errors, 1);
-        assert!(
-            proxy
-                .event_log()
-                .iter()
-                .any(|event| event.kind == DelayedS3EventKind::UpstreamError)
-        );
-    }
-
-    #[test]
-    fn teardown_releases_held_request_and_joins_connection() {
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        let hold = proxy
-            .hold_next_read_matching(exact_range("bytes=0-2"), DelayedS3HoldMode::BeforeForward)
-            .expect("arm hold");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        let worker = thread::spawn(move || {
-            reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("client")
-                .get(url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=0-2")
-                .send()
-                .expect("GET")
-                .bytes()
-                .expect("body")
-        });
-        hold.wait_until_entered(Duration::from_secs(2))
-            .expect("entered hold");
-        drop(proxy);
-        assert_eq!(worker.join().expect("worker"), "abc");
-        hold.wait_until_forwarded(Duration::from_secs(2))
-            .expect("forwarded after teardown");
-    }
-
-    #[test]
-    fn teardown_releases_streaming_body_hold_and_joins_pump() {
-        use std::io::Read;
-        let (_upstream, proxy) = fixture_with_object(b"abcdefghij");
-        let hold = proxy
-            .hold_next_read_matching(
-                exact_range("bytes=0-9"),
-                DelayedS3HoldMode::AfterBodyPrefix { bytes: 3 },
-            )
-            .expect("arm streaming hold");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        let worker = thread::spawn(move || {
-            let mut response = reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("client")
-                .get(url)
-                .header(header::AUTHORIZATION, SIGNED)
-                .header(header::RANGE, "bytes=0-9")
-                .send()
-                .expect("GET");
-            let mut body = Vec::new();
-            response.read_to_end(&mut body).expect("body");
-            body
-        });
-        hold.wait_until_prefix_queued(Duration::from_secs(2))
-            .expect("prefix queued");
-        drop(proxy);
-        assert_eq!(worker.join().expect("worker"), b"abcdefghij");
-        hold.wait_until_forwarded(Duration::from_secs(2))
-            .expect("body forwarded after teardown");
-    }
-
-    #[test]
-    fn forwards_signed_get_and_head_with_a_real_delay() {
-        let upstream = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
-            .expect("start upstream S3 fixture");
-        upstream
-            .replace_object_for_test(LoopbackS3Object {
-                bucket: "bucket".to_string(),
-                key: "data/file".to_string(),
-                bytes: b"abcdef".to_vec(),
-            })
-            .expect("install object");
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
-            downstream: upstream.endpoint().to_string(),
-            delay: Duration::from_millis(25),
-        })
-        .expect("start delayed proxy");
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("create client");
-        let signed = "AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log";
-        let url = format!("{}/bucket/data/file", proxy.endpoint());
-        let start = Instant::now();
-        let get = client
-            .get(&url)
-            .header(header::AUTHORIZATION, signed)
-            .header(header::RANGE, "bytes=2-4")
-            .send()
-            .expect("send signed range GET");
-        assert_eq!(get.status(), StatusCode::PARTIAL_CONTENT);
-        assert_eq!(get.bytes().expect("read range"), "cde");
-        assert!(start.elapsed() >= Duration::from_millis(25));
-        let head = client
-            .head(&url)
-            .header(header::AUTHORIZATION, signed)
-            .send()
-            .expect("send signed HEAD");
-        assert_eq!(head.status(), StatusCode::OK);
-        assert_eq!(proxy.snapshot().gets, 1);
-        assert_eq!(proxy.snapshot().heads, 1);
-        assert_eq!(proxy.snapshot().upstream_errors, 0);
-        assert_eq!(proxy.snapshot().upstream_bytes_read, 3);
-        assert_eq!(proxy.snapshot().completed_response_bytes, 3);
-        assert_eq!(upstream.request_count(), 2);
-    }
-
-    #[test]
-    fn holds_a_real_signed_read_until_explicit_release() {
-        let upstream = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
-            .expect("start upstream S3 fixture");
-        upstream
-            .replace_object_for_test(LoopbackS3Object {
-                bucket: "bucket".to_string(),
-                key: "held".to_string(),
-                bytes: b"real bytes".to_vec(),
-            })
-            .expect("install object");
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
-            downstream: upstream.endpoint().to_string(),
-            delay: Duration::ZERO,
-        })
-        .expect("start proxy");
-        let hold = proxy.hold_next_read().expect("arm real read hold");
-        let url = format!("{}/bucket/held", proxy.endpoint());
-        let request = thread::spawn(move || {
-            reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("create client")
-                .get(url)
-                .header(
-                    header::AUTHORIZATION,
-                    "AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log",
-                )
-                .send()
-                .expect("send signed held GET")
-                .bytes()
-                .expect("read held bytes")
-        });
-        hold.wait_until_entered(Duration::from_secs(2))
-            .expect("real S3 read reached the hold");
-        assert!(!request.is_finished());
-        assert_eq!(upstream.request_count(), 0);
-        hold.release();
-        assert_eq!(request.join().expect("request thread"), "real bytes");
-        assert_eq!(upstream.request_count(), 1);
-    }
-
-    #[test]
-    fn suffix_hold_skips_other_reads_and_releases_on_drop() {
-        let upstream = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
-            .expect("start upstream S3 fixture");
-        for (key, bytes) in [
-            ("metadata/list.avro", b"manifest".as_slice()),
-            ("data/file.parquet", b"data".as_slice()),
-        ] {
-            upstream
-                .replace_object_for_test(LoopbackS3Object {
-                    bucket: "bucket".to_string(),
-                    key: key.to_string(),
-                    bytes: bytes.to_vec(),
-                })
-                .expect("install object");
-        }
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
-            downstream: upstream.endpoint().to_string(),
-            delay: Duration::ZERO,
-        })
-        .expect("start proxy");
-        let hold = proxy
-            .hold_next_read_with_suffix(".parquet")
-            .expect("arm data read hold");
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("create client");
-        let signed = "AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log";
-        let manifest = client
-            .get(format!("{}/bucket/metadata/list.avro", proxy.endpoint()))
-            .header(header::AUTHORIZATION, signed)
-            .send()
-            .expect("read nonmatching metadata");
-        assert_eq!(manifest.status(), StatusCode::OK);
-        assert_eq!(manifest.bytes().expect("metadata bytes"), "manifest");
-        let url = format!("{}/bucket/data/file.parquet", proxy.endpoint());
-        let request = thread::spawn(move || {
-            reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("create client")
-                .get(url)
-                .header(header::AUTHORIZATION, signed)
-                .send()
-                .expect("send held data GET")
-                .bytes()
-                .expect("read held data bytes")
-        });
-        hold.wait_until_entered(Duration::from_secs(2))
-            .expect("data read reached hold");
-        assert_eq!(upstream.request_count(), 1);
-        drop(hold);
-        assert_eq!(request.join().expect("data request thread"), "data");
-        assert_eq!(upstream.request_count(), 2);
-    }
-
-    #[test]
-    fn path_suffix_hold_targets_extensionless_snapshot_metadata() {
-        let upstream = LoopbackS3Fixture::start(LoopbackS3Config::for_access_key("test-key"))
-            .expect("start upstream S3 fixture");
-        for (key, bytes) in [
-            ("fixture.db/table/schema/schema-0", b"schema".as_slice()),
-            ("fixture.db/table/snapshot/LATEST", b"16".as_slice()),
-        ] {
-            upstream
-                .replace_object_for_test(LoopbackS3Object {
-                    bucket: "bucket".to_string(),
-                    key: key.to_string(),
-                    bytes: bytes.to_vec(),
-                })
-                .expect("install object");
-        }
-        let proxy = DelayedS3Proxy::start(DelayedS3Config {
-            downstream: upstream.endpoint().to_string(),
-            delay: Duration::ZERO,
-        })
-        .expect("start proxy");
-        let hold = proxy
-            .hold_next_read_with_path_suffix("/fixture.db/table/snapshot/LATEST")
-            .expect("arm exact snapshot metadata hold");
-        let client = reqwest::blocking::Client::builder()
-            .no_proxy()
-            .build()
-            .expect("create client");
-        let signed = "AWS4-HMAC-SHA256 Credential=test-key/20260829/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=must-not-log";
-        let schema = client
-            .get(format!(
-                "{}/bucket/fixture.db/table/schema/schema-0",
-                proxy.endpoint()
-            ))
-            .header(header::AUTHORIZATION, signed)
-            .send()
-            .expect("read nonmatching schema");
-        assert_eq!(schema.status(), StatusCode::OK);
-        assert_eq!(schema.bytes().expect("schema bytes"), "schema");
-        let url = format!(
-            "{}/bucket/fixture.db/table/snapshot/LATEST",
-            proxy.endpoint()
-        );
-        let request = thread::spawn(move || {
-            reqwest::blocking::Client::builder()
-                .no_proxy()
-                .build()
-                .expect("create client")
-                .get(url)
-                .header(header::AUTHORIZATION, signed)
-                .send()
-                .expect("send held snapshot GET")
-                .bytes()
-                .expect("read held snapshot bytes")
-        });
-        hold.wait_until_entered(Duration::from_secs(2))
-            .expect("snapshot metadata reached hold");
-        assert_eq!(upstream.request_count(), 1);
-        hold.release();
-        hold.wait_until_forwarded(Duration::from_secs(2))
-            .expect("held snapshot forwarding completed");
-        assert_eq!(request.join().expect("snapshot request thread"), "16");
-        assert_eq!(upstream.request_count(), 2);
-    }
-}
+mod tests;

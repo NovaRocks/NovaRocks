@@ -1,7 +1,7 @@
-//! Validated carrier for the typed connector scan source.
+//! Validated carrier for the connector scan source.
 //!
 //! The scan source carries the relation, its ordered output assignments, and
-//! its predicates. It never carries a split list, a provider payload, or an
+//! its predicates. It never carries a split list, a connector payload, or an
 //! Arrow IPC schema: splits arrive at runtime through the task-update path.
 
 use std::collections::{BTreeMap, BTreeSet};

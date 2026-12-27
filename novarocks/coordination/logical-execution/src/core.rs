@@ -26,31 +26,28 @@ mod facts;
 mod results;
 
 use crate::{
-    CoreFault, EffectSink, LogicalActionId, StepBudget,
+    CoreFault, EffectSink, LogicalActionId,
     cancel::LogicalCancellationReason,
     convergence::ConvergenceRecord,
+    convergence::RemoteProgress,
     effect::{
         BackendEffect, ConsumerEffect, GovernanceEffect, LogicalEffect, LogicalEffectBody,
         RelayEffect,
     },
-    establish::EstablishIssueLedger,
-    input::{LogicalInput, RegistryClose, RegistryParticipationConvergence},
+    input::{LogicalInput, RegistryClose},
     ready::InternalReady,
     root_control::RootControl,
-    stand_down::ParticipationStandDownLedger,
     start::{LogicalConclusion, LogicalOutputMode, LogicalStart},
     state::LogicalExecutionState,
     visibility::VisibilityState,
 };
 use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptConvergenceMode,
-    AttemptRequestToken, MonotonicInstant, OperationIds, QueryExecutionError,
+    AttemptActivationIdentity, AttemptConvergenceMode, MonotonicInstant, QueryExecutionError,
 };
-use novarocks_execution_types::ParticipationRef;
+
 use std::{
-    collections::{BTreeMap, BTreeSet, VecDeque},
+    collections::{BTreeMap, VecDeque},
     num::NonZeroU64,
-    sync::Arc,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -62,28 +59,16 @@ pub enum InvariantViolation {
     PrematureRetirement,
 }
 
-struct ClosurePass {
-    original: Arc<AttemptConvergenceClosure>,
-    index: usize,
-    validating: bool,
-    retiring: bool,
-    seen: BTreeSet<ParticipationRef>,
-}
-
 struct Attempt {
     activation: AttemptActivationIdentity,
-    participations: Arc<[ParticipationRef]>,
-    establish: EstablishIssueLedger,
-    stand_down: ParticipationStandDownLedger,
+    headers_ready: bool,
+    remote: RemoteProgress,
     convergence: ConvergenceRecord,
     root: Option<RootControl>,
     activated: bool,
     relay_started: bool,
     relay_issued: bool,
-    read_owner: bool,
     relay_end_handoff: Option<novarocks_execution_types::root_result::RootResultEnd>,
-    read_seal_issued: bool,
-    read_sealed: bool,
     read_termination_authorized: bool,
     backend_run_failed: bool,
     backend_run_failure: Option<crate::input::FailureReport>,
@@ -93,39 +78,20 @@ struct Attempt {
     stop_notified: bool,
     terminal_cut: Option<MonotonicInstant>,
     remote_deadline: Option<MonotonicInstant>,
-    initialization_cursor: Option<ParticipationRef>,
-    initialized: bool,
-    pending_registry: BTreeMap<ParticipationRef, RegistryParticipationConvergence>,
-    closure: Option<ClosurePass>,
-    diagnostic_emitted: bool,
     relay_stopping: bool,
-    runtime_filters: Option<Arc<novarocks_coordination_types::RuntimeFilterDiagnostic>>,
     ready_cut_recorded: bool,
-    tracking_cursor: Option<ParticipationRef>,
-    tracking_pass_done: bool,
-    pending_withdrawals: Option<(
-        Arc<[novarocks_coordination_types::ResultParticipationWithdrawal]>,
-        usize,
-    )>,
 }
 
 impl Attempt {
-    fn new(
-        activation: AttemptActivationIdentity,
-        participations: Arc<[ParticipationRef]>,
-        establish: EstablishIssueLedger,
-        start: &LogicalStart,
-    ) -> Self {
-        let stand_down = ParticipationStandDownLedger::new(
-            activation,
-            establish.shared_required(),
-            start.budgets.abort_per_participation,
-        );
+    /// Remote tracking, delivery and local resources have all ended.
+    fn cleanup_complete(&self) -> bool {
+        self.convergence.cleanup_complete(self.remote)
+    }
+    fn new(activation: AttemptActivationIdentity, start: &LogicalStart) -> Self {
         Self {
             activation,
-            participations,
-            establish,
-            stand_down,
+            headers_ready: false,
+            remote: RemoteProgress::default(),
             convergence: ConvergenceRecord::new(
                 activation,
                 start.policy.output != LogicalOutputMode::CompletionOnly,
@@ -136,10 +102,7 @@ impl Attempt {
             activated: false,
             relay_started: false,
             relay_issued: false,
-            read_owner: false,
             relay_end_handoff: None,
-            read_seal_issued: false,
-            read_sealed: false,
             read_termination_authorized: false,
             backend_run_failed: false,
             backend_run_failure: None,
@@ -149,17 +112,8 @@ impl Attempt {
             stop_notified: false,
             terminal_cut: None,
             remote_deadline: None,
-            initialization_cursor: None,
-            initialized: false,
-            pending_registry: BTreeMap::new(),
-            closure: None,
-            diagnostic_emitted: false,
             relay_stopping: false,
-            runtime_filters: None,
             ready_cut_recorded: false,
-            tracking_cursor: None,
-            tracking_pass_done: false,
-            pending_withdrawals: None,
         }
     }
 }
@@ -168,10 +122,8 @@ impl Attempt {
 enum BackendAction {
     Activate(AttemptActivationIdentity),
     Run(AttemptActivationIdentity),
-    SealRead(AttemptActivationIdentity),
     Resources(AttemptActivationIdentity),
     RecordCut,
-    RecordSuccess,
     RecordReady(AttemptActivationIdentity),
     RetirePreparation,
 }
@@ -184,7 +136,6 @@ enum ConsumerAction {
     Failure,
     InternalReply,
     Ready,
-    Diagnostics,
     Convergence,
 }
 #[derive(Clone, Copy)]
@@ -192,9 +143,7 @@ enum GovernanceAction {
     Register(AttemptActivationIdentity),
     Resolve(AttemptActivationIdentity),
     EndTracking(AttemptActivationIdentity),
-    ReleaseStage,
     Cancel,
-    CompleteOwner,
 }
 #[derive(Clone, Copy)]
 enum ActionTag {
@@ -216,20 +165,17 @@ struct Action {
 }
 
 // Design: ADR-0329 (docs/adr/ADR-0329-start-each-logical-execution-at-most-once.md)
-/// Dynamic state is bounded by the original roster, participations, authorization
-/// budgets and the carrier's prepaid source positions. No independent queue or
-/// topology quota is introduced. Fanout is represented by resumable cursors.
+/// Ordered effects follow the original roster and the live host actions.
 pub struct LogicalExecutionCore {
     start: LogicalStart,
     state: LogicalExecutionState,
     attempt: Attempt,
     visibility: VisibilityState,
     ready: Option<InternalReady>,
-    ids: OperationIds,
+
     actions: BTreeMap<LogicalActionId, Action>,
     outbox: VecDeque<LogicalEffect>,
     next_action: u64,
-    next_request: u64,
     cancellation: Option<LogicalCancellationReason>,
     scope_cancellation_requested: bool,
     logical_failure: Option<QueryExecutionError>,
@@ -246,12 +192,7 @@ pub struct LogicalExecutionCore {
     end_settled: bool,
     preparation_retiring: bool,
     preparation_retired: bool,
-    stage_releasing: bool,
-    stage_released: bool,
-    owner_completing: bool,
-    owner_completed: bool,
     retirable: bool,
-    continuation: bool,
     now: MonotonicInstant,
 }
 
@@ -261,26 +202,14 @@ impl LogicalExecutionCore {
             .validate()
             .expect("logical start facts satisfy the frozen contract");
         let initial = start.first_attempt.activation;
-        let establish = EstablishIssueLedger::new(
-            initial,
-            start.first_attempt.participations.iter().copied().collect(),
-            start.budgets.admission_issues_per_participation,
-            start.budgets.establish_per_participation,
-        )
-        .expect("initial frozen roster is validated before construction");
-        let attempt = Attempt::new(
-            initial,
-            Arc::from(start.first_attempt.participations.clone()),
-            establish,
-            &start,
-        );
+        let attempt = Attempt::new(initial, &start);
         let state = LogicalExecutionState::new(initial, start.policy.output);
         let visibility = VisibilityState::new(start.policy.output, start.policy.root_carrier);
         let ready = start
             .policy
             .internal_plan
             .map(|plan| InternalReady::new(plan, start.budgets.observation));
-        let ids = OperationIds::new(start.id_seed);
+
         let now = start.started_at;
         Self {
             start,
@@ -288,11 +217,10 @@ impl LogicalExecutionCore {
             attempt,
             visibility,
             ready,
-            ids,
+
             actions: BTreeMap::new(),
             outbox: VecDeque::new(),
             next_action: 1,
-            next_request: 1,
             cancellation: None,
             scope_cancellation_requested: false,
             logical_failure: None,
@@ -309,12 +237,7 @@ impl LogicalExecutionCore {
             closing_pass: false,
             preparation_retiring: false,
             preparation_retired: false,
-            stage_releasing: false,
-            stage_released: false,
-            owner_completing: false,
-            owner_completed: false,
             retirable: false,
-            continuation: false,
             now,
         }
     }
@@ -323,7 +246,6 @@ impl LogicalExecutionCore {
         &mut self,
         now: MonotonicInstant,
         input: LogicalInput,
-        budget: &mut dyn StepBudget,
         out: &mut dyn EffectSink,
     ) -> Result<(), CoreFault> {
         assert!(
@@ -331,14 +253,20 @@ impl LogicalExecutionCore {
             "logical monotonic input cannot move backwards"
         );
         self.now = now;
-        self.continuation = false;
         self.apply(input)?;
         if let Some(error) = self.supervision_failure.clone() {
             self.reject_pending_result_requests(error);
         }
-        self.flush(budget, out);
-        self.drive(budget)?;
-        self.flush(budget, out);
+        self.flush(out);
+        // A failed supervisor still receives original settlements, but
+        // cannot drive a subsequent cancellation's closing pass.
+        while self.supervision_failure.is_none() {
+            self.drive()?;
+            if self.outbox.is_empty() && !self.closing_pass {
+                break;
+            }
+            self.flush(out);
+        }
         Ok(())
     }
 
@@ -351,7 +279,7 @@ impl LogicalExecutionCore {
                 self.started = true;
                 let activation = self.start.first_attempt.activation;
                 self.queue(LogicalEffectBody::Governance(
-                    GovernanceEffect::RegisterObligation { activation },
+                    GovernanceEffect::StartRemoteTracking { activation },
                 ));
                 if self.start.policy.output == LogicalOutputMode::ResultStream {
                     self.queue(LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput {
@@ -364,6 +292,7 @@ impl LogicalExecutionCore {
             }
             LogicalInput::AttemptPort(message) => self.apply_attempt(*message)?,
             LogicalInput::ActionResult { action, result } => self.apply_result(action, result)?,
+            LogicalInput::EndHandedOff { action } => self.end_handed_off(action)?,
             LogicalInput::ActionExited { action } => self.apply_exit(action)?,
             LogicalInput::Relay {
                 source,
@@ -377,46 +306,6 @@ impl LogicalExecutionCore {
                 activation,
                 request,
             } => self.apply_internal(source, token, activation, request)?,
-            LogicalInput::RegistryParticipation {
-                activation,
-                participation,
-                convergence,
-            } => {
-                let now = self.now;
-                let attempt = self.attempt_mut(activation)?;
-                if !attempt
-                    .establish
-                    .required_participations()
-                    .contains(&participation)
-                {
-                    return Err(CoreFault::ForeignExecution);
-                }
-                if attempt.initialized {
-                    attempt
-                        .stand_down
-                        .observe_registry(now, participation, convergence)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                } else {
-                    if convergence == RegistryParticipationConvergence::RemoteTrackingEnded
-                        && attempt
-                            .remote_deadline
-                            .is_none_or(|deadline| now < deadline)
-                    {
-                        return Err(CoreFault::UnexpectedInput);
-                    }
-                    // Before initialization this is the same monotonic closure
-                    // join as the live ledger: Unknown cannot retract proof.
-                    attempt
-                        .pending_registry
-                        .entry(participation)
-                        .and_modify(|old| {
-                            if *old == RegistryParticipationConvergence::RemoteTrackingEnded {
-                                *old = convergence;
-                            }
-                        })
-                        .or_insert(convergence);
-                }
-            }
             LogicalInput::Cancelled(reason) => self.cancel(reason),
             LogicalInput::RegistryClose(close) => {
                 self.close_deadline = Some(
@@ -464,9 +353,6 @@ impl LogicalExecutionCore {
                     ));
                 }
             }
-            LogicalInput::Snapshot { source, token } => {
-                self.queue(LogicalEffectBody::SnapshotReply { source, token })
-            }
             LogicalInput::Timer => {}
         }
         Ok(())
@@ -505,30 +391,14 @@ impl LogicalExecutionCore {
             .expect("logical action identity exhausted");
         id
     }
-    fn issue_request(&mut self) -> AttemptRequestToken {
-        let id = AttemptRequestToken::new(
-            NonZeroU64::new(self.next_request).expect("logical request identity remains nonzero"),
-        );
-        self.next_request = self
-            .next_request
-            .checked_add(1)
-            .expect("logical request identity exhausted");
-        id
-    }
-    fn flush(&mut self, budget: &mut dyn StepBudget, out: &mut dyn EffectSink) {
+    fn flush(&mut self, out: &mut dyn EffectSink) {
         while !self.outbox.is_empty() {
-            if !budget.charge(1) {
-                self.continuation = true;
-                break;
-            }
             let mut effect = self
                 .outbox
                 .pop_front()
                 .expect("checked nonempty ordered effect intents");
             let failed_business = self.supervision_failure.is_some()
-                && effect.work_kind() == crate::effect::LogicalWorkKind::Business
-                // The original committed success still owes its End handoff.
-                && !matches!(effect.body, LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. }));
+                && effect.work_kind() == crate::effect::LogicalWorkKind::Business;
             if let Some(error) = self.supervision_failure.as_ref() {
                 Self::reject_unissued_permission(&mut effect.body, error);
             }
@@ -557,31 +427,19 @@ impl LogicalExecutionCore {
             out.emit(LogicalEffect { action, body });
         }
     }
+    /// Whether the writer may put End in the client queue now. It asks right
+    /// before delivering, after every other fact of the same batch.
+    pub fn end_deliverable(&self, activation: AttemptActivationIdentity) -> bool {
+        !self.business_closed()
+            && self.state.current_activation() == Some(activation)
+            && !self.scope_cancellation_requested
+            && !self.visibility.frozen(activation)
+    }
     fn business_closed(&self) -> bool {
         self.state.conclusion().is_some() || self.supervision_failure.is_some()
     }
     fn reject_unissued_permission(body: &mut LogicalEffectBody, error: &QueryExecutionError) {
-        use novarocks_coordination_types::{
-            AttemptAuthorizationDecision,
-            logical_port::{AttemptAuthorizationFailure, LogicalToAttemptBody},
-        };
         match body {
-            LogicalEffectBody::AttemptPort(message) => match &mut message.body {
-                LogicalToAttemptBody::AuthorizationReply { decision, .. }
-                    if matches!(
-                        decision,
-                        Ok(AttemptAuthorizationDecision::AdmissionStarted(_)
-                            | AttemptAuthorizationDecision::EstablishAuthorized(_))
-                    ) =>
-                {
-                    // Retain any ledger reference already allocated. A rejected
-                    // handoff is not a settlement or proof of physical exit.
-                    *decision = Err(AttemptAuthorizationFailure::Rejected(
-                        crate::establish::EstablishIssueError::IssueAuthorityRevoked.failure(),
-                    ));
-                }
-                _ => {}
-            },
             LogicalEffectBody::Relay(RelayEffect::Reply { response, .. })
                 if matches!(
                     response,

@@ -17,8 +17,8 @@
 
 use novarocks_cluster_types::WorkerProcessId;
 pub use novarocks_coordination_types::{
-    AttemptActionId, AttemptActivationIdentity, AttemptConvergenceClosure, AttemptRequestToken,
-    ExecutionEffect, IdSeed, MonotonicInstant, OperationIds,
+    AttemptActivationIdentity, ExecutionEffect, IdSeed, MonotonicInstant, OperationIds,
+    logical_port::RemoteClosure,
     logical_port::{AttemptTerminal, AttemptToLogical, AttemptToLogicalBody, LogicalToAttemptBody},
 };
 use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
@@ -28,12 +28,9 @@ pub use novarocks_execution_types::{
 };
 pub use novarocks_logical_execution::{
     EffectSink, LogicalActionId, LogicalExecutionCore, LogicalRequestToken, LogicalSourceId,
-    StepBudget, effect::*, input::*, start::*,
+    effect::*, input::*, start::*,
 };
-use std::{
-    num::{NonZeroU64, NonZeroUsize},
-    time::Duration,
-};
+use std::{num::NonZeroU64, time::Duration};
 pub fn activation(n: u64) -> AttemptActivationIdentity {
     AttemptActivationIdentity::from_parts(
         71,
@@ -83,41 +80,23 @@ pub fn start(output: LogicalOutputMode) -> LogicalStart {
                 LogicalOutputMode::InternalResultStream => LogicalFinishBoundary::ComputationReady,
                 LogicalOutputMode::CompletionOnly => LogicalFinishBoundary::TaskCompletion,
             },
-            retain_diagnostics: false,
             root_carrier: (output != LogicalOutputMode::CompletionOnly)
                 .then(|| carrier(output == LogicalOutputMode::InternalResultStream)),
             internal_plan: (output == LogicalOutputMode::InternalResultStream).then_some(PLAN),
         },
         budgets: LogicalBudgets {
             remote_cleanup_timeout: Duration::from_millis(100),
-            admission_issues_per_participation: NonZeroUsize::new(2).unwrap(),
-            establish_per_participation: NonZeroUsize::new(2).unwrap(),
-            abort_per_participation: NonZeroUsize::new(2).unwrap(),
             observation: ObservationBudgets {
-                diagnostics: Duration::from_millis(20),
                 convergence: Duration::from_millis(90),
             },
         },
-        // Zero-participation fixtures isolate logical result/exit contracts.
+        // Zero-node-execution fixtures isolate logical result/exit contracts.
         // They do not claim distributed topology or physical runtime validation.
         first_attempt: InitialAttempt {
             activation: activation(1),
-            participations: Box::new([]),
         },
         statement_deadline: None,
-        id_seed: IdSeed::new(7, 100),
         started_at: MonotonicInstant::ORIGIN,
-    }
-}
-pub struct Budget(pub usize);
-impl StepBudget for Budget {
-    fn charge(&mut self, n: usize) -> bool {
-        if self.0 < n {
-            false
-        } else {
-            self.0 -= n;
-            true
-        }
     }
 }
 #[derive(Default)]
@@ -134,8 +113,6 @@ pub struct Fixture {
     pub now: MonotonicInstant,
     pub run: Option<LogicalActionId>,
     token: u64,
-    port_action: u64,
-    pub budget: usize,
     pub steps: usize,
 }
 impl Fixture {
@@ -151,8 +128,6 @@ impl Fixture {
             now: MonotonicInstant::ORIGIN,
             run: None,
             token: 1,
-            port_action: 1,
-            budget: 32,
             steps: 0,
         }
     }
@@ -165,30 +140,14 @@ impl Fixture {
     pub fn send(&mut self, input: LogicalInput) {
         let mut out = Sink::default();
         self.steps += 1;
-        self.core
-            .handle(self.now, input, &mut Budget(self.budget), &mut out)
-            .unwrap();
-        assert!(out.0.len() <= self.budget);
+        self.core.handle(self.now, input, &mut out).unwrap();
         self.effects.extend(out.0);
-        for _ in 0..8192 {
-            self.core.check_invariants().unwrap();
-            if self.core.next_deadline() != Some(self.now) {
-                return;
-            }
-            let mut out = Sink::default();
-            self.steps += 1;
-            self.core
-                .handle(
-                    self.now,
-                    LogicalInput::Timer,
-                    &mut Budget(self.budget),
-                    &mut out,
-                )
-                .unwrap();
-            assert!(out.0.len() <= self.budget);
-            self.effects.extend(out.0);
-        }
-        panic!("immediate work did not quiesce under finite turn budgets")
+        self.core.check_invariants().unwrap();
+        assert_ne!(
+            self.core.next_deadline(),
+            Some(self.now),
+            "immediate work was not drained"
+        );
     }
     pub fn take(&mut self, predicate: impl Fn(&LogicalEffectBody) -> bool) -> LogicalEffect {
         let i = self
@@ -208,42 +167,52 @@ impl Fixture {
         self.result(action, result);
         self.exit(action)
     }
-    pub fn acknowledge_original_read_close(&mut self, activation: AttemptActivationIdentity) {
-        let close = self.take(|body| matches!(body, LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: held, .. }) if *held == activation));
-        let LogicalEffectBody::Backend(BackendEffect::SealRootRead { sealed, .. }) = close.body
-        else {
-            unreachable!()
-        };
-        assert_eq!(sealed.task().query_execution_id(), activation.execution());
-        // A public Core action result, never a real port callback or host exit.
-        self.ack(close.action, ActionResult::Backend(BackendFact::Applied));
-    }
     pub fn begin(&mut self) {
+        self.begin_pending();
+        self.port(AttemptToLogicalBody::HeadersReady);
+    }
+    pub fn began_closing(&self) -> bool {
+        self.effects.iter().any(|effect| {
+            matches!(&effect.body, LogicalEffectBody::AttemptPort(message)
+                if matches!(message.body, LogicalToAttemptBody::BeginConvergence { .. }))
+        })
+    }
+    pub fn all_closed(&mut self) {
+        self.port(AttemptToLogicalBody::ConvergenceProgress {
+            closure: Some(RemoteClosure::AllClosed),
+            local_exited: false,
+        });
+    }
+    pub fn begin_pending(&mut self) {
+        if let Some(expose) = self.begin_unexposed() {
+            self.ack(expose, ActionResult::Consumer(ConsumerFact::OutputExposed));
+        }
+    }
+    /// Start the attempt and leave the statement's output handover pending.
+    pub fn begin_unexposed(&mut self) -> Option<LogicalActionId> {
         self.send(LogicalInput::Started);
         let register = self.take(|b| {
             matches!(
                 b,
-                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
             )
         });
         self.ack(
             register.action,
-            ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
                 activation: activation(1),
             }),
         );
-        if let Some(i) = self.effects.iter().position(|e| {
-            matches!(
-                e.body,
-                LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
-            )
-        }) {
-            let expose = self.effects.remove(i);
-            self.ack(
-                expose.action,
-                ActionResult::Consumer(ConsumerFact::OutputExposed),
-            );
-        }
+        let expose = self
+            .effects
+            .iter()
+            .position(|e| {
+                matches!(
+                    e.body,
+                    LogicalEffectBody::Consumer(ConsumerEffect::ExposeOutput { .. })
+                )
+            })
+            .map(|i| self.effects.remove(i).action);
         let activate = self.take(|b| {
             matches!(
                 b,
@@ -266,13 +235,40 @@ impl Fixture {
             })
             .action,
         );
+        expose
+    }
+    /// Reserve the client position and return the End delivery the core asks for.
+    pub fn end_slot_ready(&mut self) -> LogicalActionId {
+        let slot = self.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Consumer(ConsumerEffect::ReserveEndSlot { .. })
+            )
+        });
+        self.ack(
+            slot.action,
+            ActionResult::Consumer(ConsumerFact::EndSlotReady),
+        );
+        self.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
+            )
+        })
+        .action
+    }
+    /// Report that the client queue accepted End, as the writer does.
+    pub fn hand_off_end(&mut self, action: LogicalActionId) {
+        assert!(self.core.end_deliverable(activation(1)));
+        assert_ne!(
+            self.core.facts().conclusion(),
+            Some(LogicalConclusion::Succeeded)
+        );
+        self.send(LogicalInput::EndHandedOff { action });
     }
     pub fn port(&mut self, body: AttemptToLogicalBody) {
-        let action = self.port_action;
-        self.port_action += 1;
         self.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
             activation: activation(1),
-            action: AttemptActionId::new(NonZeroU64::new(action).unwrap()),
             body,
         })));
     }
@@ -333,26 +329,13 @@ impl Fixture {
         }
     }
     pub fn seal(&mut self) {
-        let effect=self.take(|b|matches!(b,LogicalEffectBody::AttemptPort(p) if matches!(p.body,LogicalToAttemptBody::SealRequest{..})));
+        let effect=self.take(|b|matches!(b,LogicalEffectBody::AttemptPort(p) if matches!(p.body,LogicalToAttemptBody::SealRequest)));
         let LogicalEffectBody::AttemptPort(p) = effect.body else {
             unreachable!()
         };
-        let LogicalToAttemptBody::SealRequest { token } = p.body else {
+        let LogicalToAttemptBody::SealRequest = p.body else {
             unreachable!()
         };
-        self.port(AttemptToLogicalBody::SealResult {
-            token,
-            result: Ok(std::sync::Arc::from([])),
-        });
-    }
-    pub fn send_once(&mut self, input: LogicalInput, budget: usize) {
-        let mut out = Sink::default();
-        self.steps += 1;
-        self.core
-            .handle(self.now, input, &mut Budget(budget), &mut out)
-            .unwrap();
-        self.core.check_invariants().unwrap();
-        assert!(out.0.len() <= budget);
-        self.effects.extend(out.0);
+        self.port(AttemptToLogicalBody::SealResult { result: Ok(()) });
     }
 }

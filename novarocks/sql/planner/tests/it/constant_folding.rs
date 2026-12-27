@@ -30,8 +30,18 @@ use novarocks_sql::compiler::{SqlAuthoredPhysicalPlan, SqlCompileControl};
 use novarocks_sql::sql_mode::{SqlMode, SqlSemanticSettings};
 use std::sync::Arc;
 
-fn compile(sql: &str, probe: &Arc<FoldProbe>) -> SqlAuthoredPhysicalPlan {
-    compile_table_free(sql, session(Default::default(), true), &probe.control()).unwrap()
+fn compile(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    probe: &Arc<FoldProbe>,
+) -> SqlAuthoredPhysicalPlan {
+    compile_table_free(
+        authors,
+        sql,
+        session(Default::default(), true),
+        &probe.control(),
+    )
+    .unwrap()
 }
 
 fn is_null(value: &ConstantValue) -> bool {
@@ -54,7 +64,11 @@ fn binary_operands(kind: &ExprKind, operator: OperatorFunction) -> Option<[ExprI
 #[test]
 fn folds_int32_addition_without_an_integer_carrier_roundtrip() {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile("SELECT CAST(1 AS INT) + CAST(1 AS INT)", &probe);
+    let owner = compile(
+        installed![Numeric],
+        "SELECT CAST(1 AS INT) + CAST(1 AS INT)",
+        &probe,
+    );
     let receipts = probe.receipts.lock().unwrap();
     let (receipt, [left, right]) = receipts
         .iter()
@@ -84,6 +98,7 @@ fn folds_int32_addition_without_an_integer_carrier_roundtrip() {
 fn folds_date_format_and_utf8_to_date32_through_real_kernels() {
     let probe = Arc::new(FoldProbe::default());
     compile(
+        installed![Temporal, Conversion],
         "SELECT date_format(CAST('2020-01-01' AS DATE), '%Y-%m')",
         &probe,
     );
@@ -112,6 +127,7 @@ fn folds_date_format_and_utf8_to_date32_through_real_kernels() {
 fn folds_immutable_text_and_binary_views_with_exact_output_carriers() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile(
+        installed![Text],
         "SELECT upper('MiXeD'), rpad('', 100, 'p'), to_utf8('雪abcdefghijk')",
         &probe,
     );
@@ -163,6 +179,7 @@ fn date_format_folds_representable_output_with_input_derived_validation() {
     let fold = Arc::new(FoldProbe::default());
     let control = fold.control();
     let owner = table_free_request_with_constant_policy(
+        installed![Temporal],
         &sql,
         session(Default::default(), true),
         &control,
@@ -201,6 +218,7 @@ fn decimal_coefficient(value: &ConstantValue) -> i128 {
 fn folds_decimal_multiplication_and_checked_rounding_cast_with_exact_coefficients() {
     let probe = Arc::new(FoldProbe::default());
     compile(
+        installed![Numeric],
         "SELECT CAST(1.25 AS DECIMAL(10,2)) * CAST(4.00 AS DECIMAL(10,2)),
         CAST(CAST(99999.999 AS DECIMAL(8,3)) AS DECIMAL(8,2)),
         TRY_CAST(CAST(99999.999 AS DECIMAL(8,3)) AS DECIMAL(7,2))",
@@ -231,7 +249,11 @@ fn folds_decimal_multiplication_and_checked_rounding_cast_with_exact_coefficient
 #[test]
 fn folds_successful_negation_and_keeps_the_overflowing_call() {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile("SELECT -(7), -(-9223372036854775807 - 1), NOT true", &probe);
+    let owner = compile(
+        installed![Numeric, Text],
+        "SELECT -(7), -(-9223372036854775807 - 1), NOT true",
+        &probe,
+    );
     let receipts = probe.receipts.lock().unwrap();
     let operator = novarocks_scalar_types::OperatorFunction::Negation;
     let is_minus = |kind: &ExprKind| {
@@ -277,6 +299,7 @@ fn folds_successful_negation_and_keeps_the_overflowing_call() {
     let Err(novarocks_sql::compiler::SqlCompileProgressError::Compile(
         novarocks_sql::compiler::SqlCompileError::Analyze(error),
     )) = compile_table_free(
+        installed![Numeric, Text],
         "SELECT no_such_novarocks_function(1)",
         session(Default::default(), true),
         &SqlCompileControl::unbounded(),
@@ -294,7 +317,13 @@ fn standard_decimal_overflow_remains_an_unfolded_call_in_both_sql_modes() {
         let probe = Arc::new(FoldProbe::default());
         let semantics =
             SqlSemanticSettings::default().with_sql_mode(SqlMode::from_assignment(mode));
-        let owner = compile_table_free(sql, session(semantics, true), &probe.control()).unwrap();
+        let owner = compile_table_free(
+            installed![Numeric],
+            sql,
+            session(semantics, true),
+            &probe.control(),
+        )
+        .unwrap();
         let receipts = probe.receipts.lock().unwrap();
         let addition = receipts
             .iter()
@@ -311,16 +340,15 @@ fn standard_decimal_overflow_remains_an_unfolded_call_in_both_sql_modes() {
     }
 }
 
-#[test]
-fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation() {
+fn assert_ordered_regexp_kept(sql: &str, id: &str) {
     let probe = Arc::new(FoldProbe::default());
-    let owner = compile("SELECT regexp_count('test string','[0-9')", &probe);
+    let owner = compile(installed![Text], sql, &probe);
     let receipts = probe.receipts.lock().unwrap();
     let calls = receipts
         .iter()
-        .filter(|receipt| receipt.is_call("builtin.scalar/regexp_count/v1"))
+        .filter(|receipt| receipt.is_call(id))
         .collect::<Vec<_>>();
-    assert_eq!(calls.len(), 1);
+    assert_eq!(calls.len(), 1, "{sql}");
     let receipt = calls[0];
     assert_eq!(
         receipt.unit.claims()[&receipt.root_use()]
@@ -328,19 +356,92 @@ fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation()
             .argument_control,
         ArgumentControl::OrderedRegexp,
     );
-    assert!(receipt.result.is_none());
+    assert!(receipt.result.is_none(), "{sql}");
+    let ExprKind::FunctionCall {
+        function: selected, ..
+    } = &receipt.root().kind
+    else {
+        unreachable!()
+    };
     assert!(
         expression_sources(&owner).any(|(_, _, expression)| matches!(
             &expression.kind, ExprKind::FunctionCall { function, .. }
-                if function.function_id.as_str() == "builtin.scalar/regexp_count/v1"
-        ))
+                if function.signature_matches(selected) && expression.ty == selected.result_type
+        )),
+        "{sql}"
     );
+}
+
+#[test]
+fn regexp_count_fold_preserves_the_original_ordered_call_for_hosted_evaluation() {
+    assert_ordered_regexp_kept(
+        "SELECT regexp_count('test string','[0-9')",
+        "builtin.scalar/regexp_count/v1",
+    );
+}
+
+#[test]
+fn regexp_like_and_split_keep_valid_and_invalid_patterns_for_hosted_evaluation() {
+    for name in ["regexp_like", "regexp_split"] {
+        for pattern in [",", "["] {
+            assert_ordered_regexp_kept(
+                &format!("SELECT {name}('a,b', '{pattern}')"),
+                &format!("builtin.scalar/{name}/v1"),
+            );
+        }
+    }
+}
+
+#[test]
+fn regexp_like_and_split_fold_null_sources_to_typed_nulls_before_pattern_conversion() {
+    use novarocks_scalar_types::{CompileCheckpoints, FunctionValueType};
+
+    let probe = Arc::new(FoldProbe::default());
+    let owner = compile(
+        installed![Text],
+        "SELECT regexp_like(CAST(NULL AS VARCHAR), '['), regexp_split(CAST(NULL AS VARCHAR), '[')",
+        &probe,
+    );
+    assert!(!expression_sources(&owner).any(|(_, _, node)| {
+        matches!(&node.kind, ExprKind::FunctionCall { function, .. }
+            if function.function_id.as_str().starts_with("builtin.scalar/regexp_"))
+    }));
+    let control = SqlCompileControl::unbounded();
+    let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+    let fields = &owner.plan().result_port().unwrap().fields;
+    for (index, ty) in [
+        DataType::Boolean,
+        DataType::List(Arc::new(arrow::datatypes::Field::new_list_field(
+            DataType::Utf8View,
+            true,
+        ))),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let expected = FunctionValueType::new(ty, true);
+        assert_eq!(fields[index].ty, expected);
+        let reference = expression_sources(&owner)
+            .find_map(|(_, _, node)| match node.kind {
+                ExprKind::Constant(reference) if node.ty == expected => Some(reference),
+                _ => None,
+            })
+            .expect("typed NULL constant in the physical plan");
+        let value = owner
+            .plan()
+            .constants()
+            .resolve_observed(reference, &expected, &mut work)
+            .unwrap();
+        assert!(is_null(&value));
+    }
+    work.finish().unwrap();
 }
 
 #[test]
 fn ordered_regexp_folds_known_null_even_with_an_invalid_pattern_or_array_result() {
     let probe = Arc::new(FoldProbe::default());
     let owner = compile(
+        installed![Text],
         "SELECT regexp_replace('a', '[', CAST(NULL AS VARCHAR)), regexp_extract_all(CAST(NULL AS VARCHAR), '[')",
         &probe,
     );
@@ -362,8 +463,13 @@ fn public_sql_map_lookup_rejects_a_probe_that_cannot_coerce_to_the_declared_key(
     let probe = Arc::new(FoldProbe::default());
     let expression = "map_agg(CAST(1 AS INTEGER),'one')[1e0]";
     let sql = format!("SELECT {expression}");
-    let error =
-        compile_table_free(&sql, session(Default::default(), true), &probe.control()).unwrap_err();
+    let error = compile_table_free(
+        installed![Collection, Aggregate],
+        &sql,
+        session(Default::default(), true),
+        &probe.control(),
+    )
+    .unwrap_err();
     let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = error else {
         panic!("expected a typed analysis error: {error}");
     };
@@ -387,7 +493,7 @@ fn public_sql_map_float_probe_keeps_nullable_try_cast_before_optional_folding() 
         ),
     ] {
         let probe = Arc::new(FoldProbe::default());
-        let owner = compile(sql, &probe);
+        let owner = compile(installed![Collection, Aggregate], sql, &probe);
         let receipts = probe.receipts.lock().unwrap();
         let (receipt, argument) = receipts
             .iter()
@@ -454,7 +560,7 @@ fn listagg_original_arguments_keep_child_fold() {
         crate::fixtures::optimize_table_free(
             "SELECT LISTAGG(REVERSE('abc')) WITHIN GROUP (ORDER BY 1)",
             session(semantics, true),
-            novarocks_sql::compiler::builtin_sql_function_catalog(),
+            installed![Text, Collection, Aggregate],
             &probe.control(),
         )
         .unwrap();
@@ -480,9 +586,13 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
     let probe = Arc::new(FoldProbe::default());
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
-    let semantics = SqlSemanticSettings::default()
-        .with_statement_time(StatementTimeEnvironment { start, zone });
+    let semantics = SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+        start,
+        zone,
+        locale: novarocks_scalar_types::TemporalLocale::English,
+    });
     let physical = compile_table_free(
+        installed![Temporal],
         "SELECT CURRENT_TIMESTAMP(12)",
         session(semantics, true),
         &probe.control(),
@@ -519,6 +629,65 @@ fn temporal_fold_reads_the_selected_statement_time_facts() {
 }
 
 #[test]
+fn temporal_template_folds_use_only_the_original_selected_statement_facts() {
+    use novarocks_scalar_types::{
+        SemanticParameterValue as Param, StatementStartUtc, StatementTimeEnvironment,
+        TemporalLocale, TimeZoneKey,
+    };
+    let start = StatementStartUtc::try_new(1_704_067_200, 0).unwrap();
+    for (locale, zone, month) in [
+        (TemporalLocale::English, TimeZoneKey::UTC, "March"),
+        (
+            TemporalLocale::French,
+            TimeZoneKey::parse("Europe/Paris").unwrap(),
+            "mars",
+        ),
+    ] {
+        let probe = Arc::new(FoldProbe::default());
+        let semantics =
+            SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+                start,
+                zone,
+                locale,
+            });
+        compile_table_free(
+            installed![Temporal, Conversion],
+            "SELECT parse_datetime('2024-03-01', 'yyyy-MM-dd'),
+                    format_datetime(TIMESTAMP '2024-03-01 00:00:00', 'MMMM')",
+            session(semantics, true),
+            &probe.control(),
+        )
+        .unwrap();
+        let receipts = probe.receipts.lock().unwrap();
+        let find = |name: &str| {
+            receipts
+                .iter()
+                .find(|receipt| {
+                    matches!(&receipt.root().kind, ExprKind::FunctionCall { function, .. }
+                    if function.function_id.as_str() == name)
+                })
+                .unwrap_or_else(|| panic!("missing fold for {name}"))
+        };
+        let parsed = find("builtin.scalar/parse_datetime/v1");
+        assert_eq!(
+            parsed.parameters.entries().values().collect::<Vec<_>>(),
+            [
+                &Param::StatementStartUtc(start),
+                &Param::TimeZone(zone),
+                &Param::Locale(locale)
+            ]
+        );
+        assert!(parsed.result.is_some());
+        let formatted = find("builtin.scalar/format_datetime/v1");
+        assert_eq!(
+            formatted.parameters.entries().values().collect::<Vec<_>>(),
+            [&Param::Locale(locale)]
+        );
+        assert_eq!(text(formatted.result.as_ref().unwrap()), month);
+    }
+}
+
+#[test]
 fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     use novarocks_scalar_types::{
         SemanticParameterValue, StatementStartUtc, StatementTimeEnvironment, TemporalMicros,
@@ -527,9 +696,13 @@ fn temporal_at_local_fold_keeps_the_original_zone_during_source_admission() {
     let probe = Arc::new(FoldProbe::default());
     let zone = TimeZoneKey::parse("America/New_York").unwrap();
     let start = StatementStartUtc::try_new(1_704_067_200, 123_456_789).unwrap();
-    let semantics = SqlSemanticSettings::default()
-        .with_statement_time(StatementTimeEnvironment { start, zone });
+    let semantics = SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+        start,
+        zone,
+        locale: novarocks_scalar_types::TemporalLocale::English,
+    });
     compile_table_free(
+        installed![Temporal, Conversion],
         "SELECT TIMESTAMP '2024-01-01 00:00:00.000000000001' AT LOCAL",
         session(semantics, true),
         &probe.control(),
@@ -573,7 +746,7 @@ fn nested_scalar_folds_preserve_the_original_error_scope() {
         ("SELECT split('a,b,', '')", "split"),
     ] {
         let probe = Arc::new(FoldProbe::default());
-        let owner = compile(sql, &probe);
+        let owner = compile(installed![Numeric, Text, Collection], sql, &probe);
         let id = format!("builtin.scalar/{name}/v1");
         let receipts = probe.receipts.lock().unwrap();
         let mut attempts = receipts.iter().filter(|r| r.is_call(&id));
@@ -643,7 +816,11 @@ fn nested_operations_on_constant_arrays_require_the_original_evaluation_host() {
         ("array_max", "ARRAY[1, 2]"),
     ] {
         let probe = Arc::new(FoldProbe::default());
-        let owner = compile(&format!("SELECT {name}({arguments})"), &probe);
+        let owner = compile(
+            installed![Collection, Conversion],
+            &format!("SELECT {name}({arguments})"),
+            &probe,
+        );
         let id = format!("builtin.scalar/{name}/v1");
         assert!(
             expression_sources(&owner).any(|(_, _, node)| matches!(
@@ -652,5 +829,101 @@ fn nested_operations_on_constant_arrays_require_the_original_evaluation_host() {
             )),
             "{name}"
         );
+    }
+}
+
+#[test]
+fn strict_null_in_a_zip_collection_removes_the_callback_and_failing_sibling() {
+    for (sql, array) in [
+        (
+            "SELECT zip_with(ARRAY[1/0], CAST(NULL AS ARRAY(INTEGER)), (x,y) -> x+y)",
+            true,
+        ),
+        (
+            "SELECT zip_with(CAST(NULL AS ARRAY(INTEGER)), ARRAY[1/0], (x,y) -> x+y)",
+            true,
+        ),
+        (
+            "SELECT map_zip_with(map(ARRAY[1],ARRAY[1/0]), CAST(NULL AS MAP(INTEGER,INTEGER)), (k,l,r) -> l+r)",
+            false,
+        ),
+        (
+            "SELECT map_zip_with(CAST(NULL AS MAP(INTEGER,INTEGER)), map(ARRAY[1],ARRAY[1/0]), (k,l,r) -> l+r)",
+            false,
+        ),
+    ] {
+        let owner = compile(
+            installed![Collection, Numeric, Value],
+            sql,
+            &Arc::new(FoldProbe::default()),
+        );
+        assert!(
+            !expression_sources(&owner).any(|(_, _, node)| matches!(
+                &node.kind,
+                ExprKind::Lambda { .. } | ExprKind::FunctionCall { .. }
+            )),
+            "{sql}"
+        );
+        assert!(
+            expression_sources(&owner).any(|(_, _, node)| {
+                matches!(node.kind, ExprKind::Constant(_))
+                    && node.ty.nullable()
+                    && matches!(
+                        (array, node.ty.data_type()),
+                        (true, DataType::List(_)) | (false, DataType::Map(_, _))
+                    )
+            }),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn map_lookup_after_map_zip_with_keeps_the_required_value_field_and_nominal_key() {
+    let probe = Arc::new(FoldProbe::default());
+    let owner = compile(
+        installed![Collection, Numeric, Value, Json],
+        "SELECT element_at(map_zip_with(map_from_entries(ARRAY[ROW(JSON '1',2)]), map_from_entries(ARRAY[ROW(JSON '2',3)]), (k,l,r) -> coalesce(l,0)+coalesce(r,0)), JSON '1')",
+        &probe,
+    );
+    assert!(expression_sources(&owner).any(|(_,_,node)|{
+        matches!(&node.kind, ExprKind::FunctionCall{function,..} if function.function_id.as_str()=="builtin.scalar/map_zip_with/v1")
+        && matches!(node.ty.data_type(),DataType::Map(entries,_) if matches!(entries.data_type(),DataType::Struct(fields) if !fields[1].is_nullable()))
+    }));
+}
+
+#[test]
+fn reduce_folds_only_the_strict_array_and_independent_body_subexpressions() {
+    for (sql, callbacks) in [
+        (
+            "SELECT reduce(CAST(NULL AS ARRAY(INTEGER)),1/0,(s,x)->s+x,s->s)",
+            0,
+        ),
+        (
+            "SELECT reduce(CAST(ARRAY[] AS ARRAY(INTEGER)),CAST(NULL AS INTEGER),(s,x)->s+x,s->coalesce(s,7))",
+            2,
+        ),
+        (
+            "SELECT reduce(ARRAY[1,2,3],0,(s,x)->s*(4+6)+x,s->s+(1+2))",
+            2,
+        ),
+    ] {
+        let owner = compile(
+            installed![Collection, Numeric, Value, Conversion],
+            sql,
+            &Arc::new(FoldProbe::default()),
+        );
+        let bodies = expression_sources(&owner)
+            .filter(|(_, _, node)| matches!(node.kind, ExprKind::Lambda { .. }))
+            .count();
+        assert_eq!(bodies, callbacks, "{sql}");
+        assert_eq!(expression_sources(&owner).any(|(_,_,node)|matches!(&node.kind,ExprKind::FunctionCall{function,..} if function.function_id.as_str()=="builtin.scalar/reduce/v1")),callbacks>0);
+        if callbacks == 0 {
+            assert!(expression_sources(&owner).any(|(_, _, node)| matches!(
+                node.kind,
+                ExprKind::Constant(_)
+            ) && node.ty.nullable()
+                && node.ty.data_type() == &DataType::Int32));
+        }
     }
 }

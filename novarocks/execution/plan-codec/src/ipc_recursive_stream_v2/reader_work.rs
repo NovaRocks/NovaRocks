@@ -29,7 +29,7 @@ use crate::ipc_flat_stream_v2::{
 };
 use crate::ipc_recursive_batch_v2::RecursiveNodeGeometry;
 use arrow::datatypes::DataType;
-use novarocks_constant_types::ConstantResourceFacts;
+use novarocks_constant_types::RecursiveConstantResourceBounds;
 use novarocks_scalar_types::NR_LOGICAL_TYPE_KEY;
 
 #[derive(Clone, Copy, Debug)]
@@ -140,7 +140,7 @@ fn extent(n: u64) -> Result<usize, FlatPoolResourceError> {
 pub(super) fn preflight<W: ResourceWork>(
     input: &ReaderInput<'_, '_>,
     payload: &PayloadRequests,
-    pool: &ConstantResourceFacts,
+    pool: &RecursiveConstantResourceBounds,
     structures: &ReaderAllocationRequests,
     diagnostics: &ReaderDiagnosticRequests,
     source: &SourceMetadataWork,

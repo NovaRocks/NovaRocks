@@ -15,8 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{Cell, Files, TableReader, total_bytes, total_rows};
 use super::distinct_fixture::{
-    Publication, integral_k_paths, manifest_paths, require_parent, run_manifest_oracle, uuid,
+    Publication, distinct_by_key, integral_k_paths, long_rows, object_paths, require_parent,
+    retain_proof, uuid,
 };
 use super::*;
 use novarocks_observation_markers::{MV_AGGREGATE_REFRESH_PLANNED, MV_AGGREGATE_SCOPE_RESOLVED};
@@ -371,49 +373,101 @@ fn independent_manifests(
     appended: &BTreeSet<String>,
     quoted_bytes: u64,
 ) -> Result<()> {
-    let scala = publication
-        .render(include_str!("distinct_present.scala"))?
-        .replace("__COLD_ROWS__", &COLD_ROWS.to_string());
-    run_manifest_oracle(
-        context,
-        fixture,
-        "distinct-present-manifests",
-        &scala,
-        |stdout| {
-            let spark_hot = manifest_paths(stdout, "MV_DISTINCT_PRESENT_HOT_HISTORY ")?;
-            let spark_cold = manifest_paths(stdout, "MV_DISTINCT_PRESENT_COLD_HISTORY ")?;
-            let spark_appended = manifest_paths(stdout, "MV_DISTINCT_PRESENT_APPENDED ")?;
-            let witnesses: Vec<_> = stdout
-                .lines()
-                .map(str::trim)
-                .filter(|line| line.starts_with("MV_DISTINCT_PRESENT_MANIFEST_PROVED "))
-                .collect();
-            let [witness] = witnesses.as_slice() else {
-                bail!("Spark did not produce the exact scoped manifest and result witness");
-            };
-            let field = |name| {
-                strict_replay_marker_field(witness, name)
-                    .and_then(|field| field.parse::<u64>().ok())
-            };
-            let hot_bytes =
-                field("hot_to_bytes").context("Spark did not report exact hot data file bytes")?;
-            let cold_bytes =
-                field("cold_bytes").context("Spark did not report exact cold data file bytes")?;
+    retain_proof(context, "distinct-present-manifests", || {
+        let tables = publication.open(context, &TableReader::new(fixture), SOURCE)?;
+        let source = &tables.source;
+        source.require_window(publication.source_to, publication.source_from)?;
+        let key = source.long_field("k")?;
+        source.long_field("operand")?;
+        let history = source.files(publication.source_from)?;
+        let to = source.files(publication.source_to)?;
+        for (path, file) in history.iter().chain(&to) {
             ensure!(
-                integral_k_paths(&spark_hot) == integral_k_paths(hot)
-                    && integral_k_paths(&spark_cold) == integral_k_paths(cold)
-                    && integral_k_paths(&spark_appended) == integral_k_paths(appended)
-                    && hot_bytes == quoted_bytes
-                    && cold_bytes > hot_bytes,
-                "the exact To quote or file calibration disagrees with pinned Spark manifests: witness={witness}"
+                file.deletes.is_empty() && file.rows() > 0 && file.bytes() > 0,
+                "the calibrated pure append must have positive data files and no deletes: {path}"
             );
-            Ok((
-                (),
-                json!({
-                    "witness": witness, "hot_history": spark_hot, "cold_history": spark_cold,
-                    "appended": spark_appended, "hot_to_bytes": hot_bytes, "cold_bytes": cold_bytes,
-                }),
-            ))
-        },
-    )
+        }
+        let partition = |files: &Files, value: i64| -> Result<Files> {
+            let mut selected = Files::new();
+            for (path, file) in files {
+                if file.sole_identity(key)? == Cell::Long(value) {
+                    selected.insert(path.clone(), file.clone());
+                }
+            }
+            Ok(selected)
+        };
+        let old_hot = partition(&history, 1)?;
+        let old_cold = partition(&history, 2)?;
+        let hot_to = partition(&to, 1)?;
+        let mut added = to.clone();
+        added.retain(|path, _| !history.contains_key(path));
+        ensure!(
+            !old_hot.is_empty()
+                && !old_cold.is_empty()
+                && !added.is_empty()
+                && old_hot.len() + old_cold.len() == history.len()
+                && history.keys().all(|path| to.contains_key(path))
+                && added.keys().all(|path| hot_to.contains_key(path)),
+            "independent manifests did not prove exact hot and cold history plus a pure hot append"
+        );
+        ensure!(
+            total_rows(old_hot.values()) == 4
+                && total_rows(old_cold.values()) == u64::try_from(COLD_ROWS)?
+                && total_rows(added.values()) == 2,
+            "independent file coordinates disagree with the authored hot/cold row counts"
+        );
+        let hot_bytes = total_bytes(hot_to.values());
+        let cold_bytes = total_bytes(old_cold.values());
+        ensure!(
+            hot_to.keys().collect::<BTreeSet<_>>() == old_hot.keys().chain(added.keys()).collect()
+                && cold_bytes > hot_bytes,
+            "the real To cost control must have large omitted history and a complete hot partition"
+        );
+
+        const STATE: [&str; 3] = ["_mv_key_0", "_mv_group_count", "_mv_state_0_0"];
+        ensure!(
+            tables.state.bag(publication.state_from, &STATE)?
+                == long_rows(&[[1, 4, 2], [2, COLD_ROWS, 1]])
+                && tables.state.bag(publication.state_to, &STATE)?
+                    == long_rows(&[[1, 6, 3], [2, COLD_ROWS, 1]]),
+            "the physical state did not preserve cold keys and repair the exact hot state"
+        );
+        for (from, result, expected) in [
+            (
+                publication.source_from,
+                publication.result_from,
+                [[1, 2], [2, 1]],
+            ),
+            (
+                publication.source_to,
+                publication.result_to,
+                [[1, 3], [2, 1]],
+            ),
+        ] {
+            let visible = tables.result.bag(result, &["k", "n"])?;
+            ensure!(
+                visible == distinct_by_key(source, from)? && visible == long_rows(&expected),
+                "the grouped bag at {result} differs from the full source at {from}: {visible:?}"
+            );
+        }
+
+        let proved_hot = object_paths(old_hot.keys())?;
+        let proved_cold = object_paths(old_cold.keys())?;
+        let proved_appended = object_paths(added.keys())?;
+        ensure!(
+            integral_k_paths(&proved_hot) == integral_k_paths(hot)
+                && integral_k_paths(&proved_cold) == integral_k_paths(cold)
+                && integral_k_paths(&proved_appended) == integral_k_paths(appended)
+                && hot_bytes == quoted_bytes,
+            "the exact To quote {quoted_bytes} or file calibration disagrees with the pinned manifests: hot {hot_bytes} {proved_hot:?}, cold {proved_cold:?}, appended {proved_appended:?}"
+        );
+        Ok((
+            (),
+            json!({
+                "publication": publication, "hot_history": proved_hot, "cold_history": proved_cold,
+                "appended": proved_appended, "hot_to_bytes": hot_bytes, "cold_bytes": cold_bytes,
+                "full_to_bytes": total_bytes(to.values()),
+            }),
+        ))
+    })
 }

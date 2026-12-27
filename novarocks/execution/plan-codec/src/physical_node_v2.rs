@@ -390,7 +390,7 @@ pub(crate) type NodeAdmit<'a> =
     dyn FnMut(&NodeProjectionFacts) -> Result<(), CompileControlError> + 'a;
 impl Model {
     /// An actual nonzero request Layout supplied by its sole source author.
-    /// Arc slice headers remain requests even when their payload is empty.
+    /// Empty slice payloads have no request.
     pub(crate) fn layout_request(&mut self, layout: Layout, copies: usize) -> Result<(), Error> {
         self.requested = add(self.requested, mul(layout.size(), copies)?)?;
         if layout.size() != 0 {
@@ -702,9 +702,7 @@ pub(crate) fn decode_header(
 }
 
 #[cfg(test)]
-mod error_tests;
-#[cfg(test)]
-mod owner_tests;
+mod tests;
 
 impl From<novarocks_constant_types::ConstantTableError> for NodeCodecError {
     fn from(error: novarocks_constant_types::ConstantTableError) -> Self {

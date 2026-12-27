@@ -16,20 +16,18 @@
 // under the License.
 
 //! Exact higher-order call facts and one-shot element-domain body invocations.
-//! Collection expansion and capture gathering remain in their exact owners.
+//! Collection expansion and outer values remain in their exact owners.
 
 use std::sync::Arc;
 
 use arrow_array::new_empty_array;
 use novarocks_scalar_types::{
-    ArgumentControl, CompileCheckpoints, CompilePhase, EvaluationDemand, ExpressionEffectContext,
-    ExpressionUseId, FunctionKind, FunctionValueType, PureCompileControl,
+    ArgumentControl, CompilePhase, ExpressionEffectContext, ExpressionUseId, FunctionKind,
+    FunctionValueType, PureCompileControl,
 };
 
 use crate::kernel_control::{compile_failure, internal, invalid};
-use crate::kernel_input::{
-    EvaluationCheckpoints, logical_is_null, validate_argument_observed, validate_type_observed,
-};
+use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argument_observed};
 use crate::{
     CallEffectInput, EvaluatedArgument, FunctionArgumentType, FunctionBindingSelection,
     FunctionCallContract, FunctionResultType, KernelEvaluationControl, KernelFailure,
@@ -42,9 +40,8 @@ use crate::{
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct HigherOrderCallContract {
     call: FunctionCallContract,
-    body_ordinal: usize,
-    body_edge_use: ExpressionUseId,
-    body_demand: EvaluationDemand,
+    layout: novarocks_scalar_types::HigherOrderLayout,
+    body_uses: Box<[ExpressionUseId]>,
 }
 impl HigherOrderCallContract {
     pub fn from_refined(
@@ -61,61 +58,41 @@ impl HigherOrderCallContract {
                 "higher-order calls require an exact scalar binding",
             ));
         }
-        let ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } = receipt.facts().argument_control
-        else {
+        let ArgumentControl::HigherOrder { layout } = receipt.facts().argument_control else {
             return Err(invalid("call has no exact higher-order control"));
         };
         let call = FunctionCallContract::from_refined(input, receipt, selected, control)?;
-        let body_ordinal = body_ordinal as usize;
         let crate::CallArgumentUses::SelectedChannels(argument_uses) = input.argument_uses else {
             return Err(invalid(
                 "higher-order calls require selected argument channels",
             ));
         };
-        let body_edge_use = argument_uses
-            .get(body_ordinal)
-            .copied()
-            .flatten()
-            .ok_or_else(|| invalid("higher-order body has no exact argument use"))?;
+        let mut uses = Vec::new();
+        for (ordinal, _) in layout.bodies() {
+            uses.push(
+                argument_uses
+                    .get(ordinal)
+                    .copied()
+                    .flatten()
+                    .ok_or_else(|| invalid("higher-order body has no exact argument use"))?,
+            );
+        }
         Ok(Self {
             call,
-            body_ordinal,
-            body_edge_use,
-            body_demand,
+            layout,
+            body_uses: uses.into_boxed_slice(),
         })
     }
     pub const fn call(&self) -> &FunctionCallContract {
         &self.call
     }
-    pub const fn body_ordinal(&self) -> usize {
-        self.body_ordinal
+    pub const fn layout(&self) -> novarocks_scalar_types::HigherOrderLayout {
+        self.layout
     }
-    pub const fn body_edge_use(&self) -> ExpressionUseId {
-        self.body_edge_use
-    }
-    pub const fn body_demand(&self) -> EvaluationDemand {
-        self.body_demand
-    }
-    pub fn parameter_types(&self) -> &[FunctionValueType] {
-        match &self.call.selected().argument_types[self.body_ordinal] {
-            FunctionArgumentType::Lambda {
-                parameter_types, ..
-            } => parameter_types,
-            FunctionArgumentType::Value(_) | FunctionArgumentType::CandidateGroup { .. } => {
-                unreachable!("refinement checked the lambda channel")
-            }
-        }
-    }
-    pub fn body_result_type(&self) -> &FunctionValueType {
-        match &self.call.selected().argument_types[self.body_ordinal] {
-            FunctionArgumentType::Lambda { result_type, .. } => result_type,
-            FunctionArgumentType::Value(_) | FunctionArgumentType::CandidateGroup { .. } => {
-                unreachable!("refinement checked the lambda channel")
-            }
-        }
+    pub fn body_edge_use(&self, ordinal: usize) -> Option<ExpressionUseId> {
+        self.body_uses
+            .get(ordinal.checked_sub(self.layout.first_body as usize)?)
+            .copied()
     }
     pub fn result_type(&self) -> &FunctionValueType {
         match &self.call.selected().result_type {
@@ -126,30 +103,30 @@ impl HigherOrderCallContract {
 }
 
 /// Immutable body-use facts owned by the expression compiler. The complete
-/// body effects include captures and nested calls in this element domain.
+/// body effects include outer values and nested calls in this element domain.
 /// Its frozen environment belongs to its compiled child implementation; the
 /// parent's own parameter projection is not the body's environment closure.
 ///
 /// The compiler must prove the body edge/root relationship in its checked
-/// control graph and bind ordered captures to their actual sources, including
-/// enclosing lambda parameters. Equal types do not prove capture provenance.
-/// This contract does not repeat the program's source IDs or lookup service.
+/// control graph. A body reads outer values from the host's lexical frames;
+/// this contract does not list them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct LambdaBodyContract {
+    ordinal: usize,
     call: Arc<HigherOrderCallContract>,
     context: ExpressionEffectContext,
     effects: ScopedExpressionEffects,
-    capture_types: Box<[FunctionValueType]>,
 }
 impl LambdaBodyContract {
     pub fn try_new(
         call: Arc<HigherOrderCallContract>,
+        ordinal: usize,
         context: ExpressionEffectContext,
         effects: ScopedExpressionEffects,
-        capture_types: Box<[FunctionValueType]>,
         control: &dyn PureCompileControl,
     ) -> Result<Self, KernelFailure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::FunctionSpecialization)
+        control
+            .checkpoint(CompilePhase::FunctionSpecialization, 0)
             .map_err(compile_failure)?;
         let call_context = call
             .call()
@@ -158,7 +135,7 @@ impl LambdaBodyContract {
             .ok_or_else(|| invalid("higher-order contract has a non-scalar context"))?;
         // The lambda edge and inner body root can have distinct use IDs.
         // Row expansion must not reuse the outer batch's evaluation domain.
-        if context.demand != call.body_demand()
+        if Some(context.demand) != call.layout.demand(ordinal)
             || context.region == call_context.region
             || effects.context() != context
         {
@@ -166,16 +143,11 @@ impl LambdaBodyContract {
                 "lambda body effects differ from its element context",
             ));
         }
-        for capture in &capture_types {
-            validate_type_observed(capture, &mut work)?;
-            work.step().map_err(compile_failure)?;
-        }
-        work.finish().map_err(compile_failure)?;
         Ok(Self {
             call,
+            ordinal,
             context,
             effects,
-            capture_types,
         })
     }
     pub fn call(&self) -> &Arc<HigherOrderCallContract> {
@@ -187,29 +159,39 @@ impl LambdaBodyContract {
     pub const fn effects(&self) -> ScopedExpressionEffects {
         self.effects
     }
+    pub fn ordinal(&self) -> usize {
+        self.ordinal
+    }
     pub fn parameter_types(&self) -> &[FunctionValueType] {
-        self.call.parameter_types()
+        let FunctionArgumentType::Lambda {
+            parameter_types, ..
+        } = &self.call.call.selected().argument_types[self.ordinal]
+        else {
+            unreachable!("refinement checked each lambda channel")
+        };
+        parameter_types
     }
     pub fn result_type(&self) -> &FunctionValueType {
-        self.call.body_result_type()
-    }
-    pub fn capture_types(&self) -> &[FunctionValueType] {
-        &self.capture_types
+        let FunctionArgumentType::Lambda { result_type, .. } =
+            &self.call.call.selected().argument_types[self.ordinal]
+        else {
+            unreachable!("refinement checked each lambda channel")
+        };
+        result_type
     }
 }
 
-/// Borrowed invocation-local parameter and capture carriers. The host owns
+/// Borrowed invocation-local parameter carriers. The host owns
 /// their storage and authorizes expansion bytes/work before gathering them;
 /// outer-row count does not bound array length or comparator pair expansion.
-/// Structural checking is neither a MEM grant nor proof of offsets, capture
-/// sources, collection NULL rules or same-sized frame identity.
+/// Structural checking is neither a MEM grant nor proof of offsets,
+/// collection NULL rules or same-sized frame identity.
 #[derive(Clone, Copy, Debug)]
 pub struct LambdaBodyInput<'contract, 'input> {
     contract: &'contract LambdaBodyContract,
     row_map: LambdaElementRowMap<'input>,
     selection: Selection<'input>,
     parameters: &'input [EvaluatedArgument<'input>],
-    captures: &'input [EvaluatedArgument<'input>],
 }
 impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
     pub fn try_new(
@@ -217,23 +199,16 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
         row_map: LambdaElementRowMap<'input>,
         selection: Selection<'input>,
         parameters: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<Self, KernelFailure> {
         control.checkpoint(0)?;
         row_map.validate_selection(selection)?;
-        if parameters.len() != contract.parameter_types().len()
-            || captures.len() != contract.capture_types().len()
-        {
+        if parameters.len() != contract.parameter_types().len() {
             return Err(invalid(
                 "lambda arguments differ from their exact body shape",
             ));
         }
-        for (value, ty) in parameters
-            .iter()
-            .zip(contract.parameter_types())
-            .chain(captures.iter().zip(contract.capture_types()))
-        {
+        for (value, ty) in parameters.iter().zip(contract.parameter_types()) {
             validate_argument_observed(*value, selection, ty, control)?;
         }
         control.checkpoint(0)?;
@@ -242,7 +217,6 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
             row_map,
             selection,
             parameters,
-            captures,
         })
     }
     pub const fn contract(self) -> &'contract LambdaBodyContract {
@@ -257,14 +231,11 @@ impl<'contract, 'input> LambdaBodyInput<'contract, 'input> {
     pub const fn parameters(self) -> &'input [EvaluatedArgument<'input>] {
         self.parameters
     }
-    pub const fn captures(self) -> &'input [EvaluatedArgument<'input>] {
-        self.captures
-    }
 }
 
 /// One runtime-owned, exactly compiled body use. Mutable body state is private
 /// to its evaluation instance. The interface has no source-row trial, fallback,
-/// SQL-name dispatch or expression lookup operation. Input/capture errors must
+/// SQL-name dispatch or expression lookup operation. Input errors must
 /// be resolved by the host controller before this ordinary body invocation.
 pub trait BoundLambdaBodyEvaluator: Send {
     fn contract(&self) -> &Arc<LambdaBodyContract>;

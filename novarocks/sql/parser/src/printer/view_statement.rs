@@ -6,9 +6,14 @@ use super::*;
 pub fn print_create_view_definition(
     name: &ObjectName,
     comment: Option<&str>,
+    security: ViewSecurity,
     source: &str,
 ) -> Result<String, PrintError> {
-    print_saved_definition("VIEW ", name, comment, &[], source)
+    let mut writer = Writer::default();
+    writer.create_view_head("VIEW ", false, false, name);
+    writer.view_comment(comment);
+    writer.view_security(security);
+    finish_saved_definition(writer, &[], source)
 }
 
 /// Prints the saved materialized view header followed by the original query source.
@@ -52,19 +57,6 @@ pub fn print_create_materialized_view_definition(
     finish_saved_definition(writer, properties, source)
 }
 
-fn print_saved_definition(
-    kind: &str,
-    name: &ObjectName,
-    comment: Option<&str>,
-    properties: &[StatementProperty],
-    source: &str,
-) -> Result<String, PrintError> {
-    let mut writer = Writer::default();
-    writer.create_view_head(kind, false, false, name);
-    writer.view_comment(comment);
-    finish_saved_definition(writer, properties, source)
-}
-
 fn finish_saved_definition(
     mut writer: Writer,
     properties: &[StatementProperty],
@@ -86,10 +78,7 @@ impl Writer {
         self.create_view_head("VIEW ", node.replace, node.not_exists, &node.name);
         self.view_comment(node.comment.as_deref());
         if let Some(security) = node.security {
-            self.text(match security {
-                ViewSecurity::Definer => " SECURITY DEFINER",
-                ViewSecurity::Invoker => " SECURITY INVOKER",
-            });
+            self.view_security(security);
         }
         self.view_query(&node.properties, &node.query)
     }
@@ -131,6 +120,13 @@ impl Writer {
             self.text("IF NOT EXISTS ");
         }
         self.name(name);
+    }
+
+    fn view_security(&mut self, security: ViewSecurity) {
+        self.text(match security {
+            ViewSecurity::Definer => " SECURITY DEFINER",
+            ViewSecurity::Invoker => " SECURITY INVOKER",
+        });
     }
 
     fn view_comment(&mut self, comment: Option<&str>) {

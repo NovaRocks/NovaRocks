@@ -18,7 +18,7 @@
 //! Request-local delegation to the original action's fixed I/O cells.
 //!
 //! These receipts carry custody of an existing cell, never Work authority.
-//! The coordinator drives the same Root's paid proposal outside provider polls.
+//! The coordinator drives the same Root's paid proposal outside connector polls.
 
 use super::{ConnectorError, ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_resource_api::SharedDependency;
@@ -27,7 +27,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Weak};
 use std::task::{Context, Poll};
 
-/// The original action supplies one finite inventory, sized by the provider's
+/// The original action supplies one finite inventory, sized by the connector's
 /// actual maximum concurrent I/O. This port does not create an execution pool.
 pub trait ConnectorIoAdmissionPort: Send + Sync {
     /// Bind the exact running generation's pure factory profile before its
@@ -376,7 +376,7 @@ impl ConnectorOwnedMetadataInventory {
     fn register(&self, additional: u64) -> Result<NonZeroU64, ConnectorError> {
         let previous = self
             .live_bytes
-            .fetch_update(Ordering::AcqRel, Ordering::Acquire, |live| {
+            .try_update(Ordering::AcqRel, Ordering::Acquire, |live| {
                 live.checked_add(additional)
                     .filter(|sum| sum.checked_add(self.initial_bytes).is_some())
             })

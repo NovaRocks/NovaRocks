@@ -7,7 +7,7 @@ supersedes: []
 superseded-by: null
 partially-superseded-by:
   - id: ADR-0333
-    scope: "Cross-statement replay, durable verification and retirement, and the dedicated execution budget. Visible tuples, actual withdrawals and coverage remain in force."
+    scope: "Cross-statement replay, durable verification and retirement, and the dedicated execution budget. Visible tuples, input consumption and actual withdrawal checks remain in force. Source delivery follows ADR-0271 rule 5."
     link: "ADR-0333-verify-materialized-view-refreshes-within-the-statement.md"
   - id: ADR-0329
     scope: "Rule 6 permits rescheduling a failed step within the same statement on temporary shortages. Explicit recovery still verifies the original Pending record."
@@ -35,19 +35,14 @@ symptoms:
   - "物化视图按可见列维护时，怎么确认这次删对了，重启后还能继续？"
   - "ContentApply, DeleteVerification, PendingVerificationRequirement, NOVAROCKS_MV_NAME_STARTUP_GRACE"
 code-anchors:
-  - "novarocks/physical-plan/src/validation/content_apply.rs (validate_content_apply, routes_agree)"
-  - "novarocks/sql/src/planner/distributed/build/contract_lowering.rs (lower_content_apply, check_maintenance_input)"
-  - "novarocks/execution/src/exec/pipeline/builder/compiled_content_apply.rs (assemble)"
-  - "novarocks/execution/src/exec/operators/content_apply/stages.rs (ContentApplyPhase)"
-  - "novarocks/spi/src/connector/read_stack/split_source.rs (SplitPruningBasis, SplitPruningLedger)"
-  - "novarocks/mv-application/src/persistence/resolution.rs (ApplicablePublication, FrozenMvMarkerKeys)"
-  - "novarocks/mv-application/src/persistence/codec/markers.rs (Marker, PendingVerificationRequirement)"
-  - "novarocks/frontend-application/src/mv/domain/refresh/strategy.rs (RefreshStrategy)"
-  - "novarocks/frontend-application/src/mv/domain/refresh/decision.rs (verify_native_refresh)"
-  - "novarocks/frontend-application/src/mv/domain/refresh/recovery.rs (prove_strict_recovery)"
-  - "novarocks/mv-application/src/management/name_lifecycle.rs (NameStartupGrace, NameLifecycle)"
-  - "novarocks/connector/iceberg/src/commit/mv_send.rs (FullRefreshStageWitness, require_full_refresh_marker_keys)"
-  - "novarocks/connector/iceberg/src/commit/retirement.rs (RetirementPreparer)"
+  - "novarocks/execution/physical-plan/src/validation/content_apply.rs (validate_content_apply, routes_agree)"
+  - "novarocks/sql/planner/src/planner/distributed/build/contract_lowering.rs (check_maintenance_input)"
+  - "novarocks/execution/kernel/src/exec/pipeline/builder/compiled_content_apply.rs (assemble)"
+  - "novarocks/execution/kernel/src/exec/operators/content_apply/stages.rs (ContentApplyPhase)"
+  - "novarocks/maintenance/mv/src/persistence/resolution.rs (resolve_standard_publication, resolve_refresh_state)"
+  - "novarocks/server/coordinator/src/mv/domain/refresh/strategy.rs (RefreshStrategy)"
+  - "novarocks/server/coordinator/src/mv/domain/refresh/decision.rs (verify_refresh)"
+  - "novarocks/connector/iceberg/src/commit/mv_send.rs (FullRefreshStageWitness::verify)"
 ---
 
 ## 问题
@@ -92,15 +87,15 @@ code-anchors:
    数据端口进入原 Router、writer，写入计数继续由 Router 出具。节点以 `SummaryAuthor::Node` 另行交付
    `DeleteVerification`，安装前冻结 tail 单位，零贡献的单位也正常闭合。FE 核对准确来源、种类、集合和次数，独立消费
    requested、matched、不足内容与指纹。只有完整核验能授权数据发布或退役。
-3. **全策略共享结构覆盖证据。** 覆盖由同一次尝试的 Provider 枚举、逐输入的排空合同、Root End 和准确参与者完成组成。
-   Provider 枚举必须自然交出末批，每份未读文件归入静态谓词、分区选择、动态过滤、空需求或不可满足谓词。
-   回执按依据记录文件数与身份摘要。冻结 Fragment 的本地输入策略和跨 Fragment 的数据边均使用 `MustDrain`。
+3. **按实际输入消费与完成条件发布。** 同一次计算必须遵守逐输入排空合同，取得 Root End 与准确参与者完成。
+   冻结范围、净零和关源后末批交付遵守 [ADR-0271](ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md) 第 5 条。
+   冻结 Fragment 的本地输入策略和跨 Fragment 的数据边均使用 `MustDrain`。
    白名单的 Scan 及有限 Values 走自然结束，Filter、Project、Unpivot、Repeat 与 ChangeEventExpand 消费全部输入。
    Sort、TopN、Window、HashAggregate、SetOp 与 Redistribute 消费至上游结束再按各自语义产出或完成。
    HashJoin、NestLoopJoin 即使 build 为空也排空 probe，probe 先结束时仍等待 build 完成。
    ContentApply 排空两侧后收尾，其余节点以类型化错误拒绝。
    净零 occurrence 沿冻结窗口依据闭合。全量、首刷、AppendOnly、PartitionReplace 和 ContentLocate 的数据计划共同执行
-   这套检查。需求运行时过滤与内容等值同源，需求中的 NULL 必须放行 NULL。维护计划仍记录实际裁剪依据。
+   这套检查。需求运行时过滤与内容等值同源，需求中的 NULL 必须放行 NULL。实际撤回与当句发布按 [ADR-0333](ADR-0333-verify-materialized-view-refreshes-within-the-statement.md) 第 2 条执行。
 4. **资格与策略沿准确观察决定。** 存储可读性、管理文档可解码性和发布可服务性分别取证。改写使用可服务的 `Bound(P)`。
    直接读取沿现有规则读取当前快照，零文件退役继续引用原数据文件。核验不完整的产物留在原清理作用域。
    未归属时现存 Invalid 阻断，适用的未解除 Pending 进入严格恢复。没有阻断的未归属状态可重算全量。

@@ -18,15 +18,15 @@
 //! Closed pure turns of the original MV write activation.
 //! Actual catalog, statistics and read observations stay in the async driver.
 
-use super::refresh_preparation::io_gate::{contract_error, provider_error};
+use super::refresh_preparation::io_gate::{connector_error, contract_error};
 use crate::mv::domain::application::MvApplicationError;
 use crate::mv::domain::iceberg_refresh::async_preparation::private_aggregate_refresh::{
     AggregateScopedRepairKind, AppendOnlyAggregateKind,
 };
 use crate::query_execution::{
+    connector_read_facts::FrozenConnectorReadAccess,
     mv_write::{PreparedMvWriteAssembly, PreparedMvWriteParts},
     package_freeze::CompiledPackageCarrier,
-    provider_read_facts::FrozenProviderRead,
     write_session::ConnectorWriteSession,
 };
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
@@ -34,8 +34,9 @@ use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_query::preparation::{CompletedPhysicalPlanCandidate, FinalPlanRuntimeAccess};
 use novarocks_sql::{
     compiler::{
-        ProviderReadFact, ProviderReadNeed, SessionOptimizerSettings, SqlCapturedCatalog,
-        SqlCompileControl, SqlCompileError, SqlImvPlanningInput, SqlImvRewriteSnapshotHandle,
+        ConnectorReadFact, ConnectorReadNeed, OptimizerWorkerCount, SessionOptimizerSettings,
+        SqlCapturedCatalog, SqlCompileControl, SqlCompileError, SqlImvPlanningInput,
+        SqlImvRewriteSnapshotHandle,
     },
     planning::{
         dml::{
@@ -146,6 +147,10 @@ pub(crate) enum MvWriteAnalysis {
         SqlMvJoinFirstRefreshAnalyzed,
         Vec<StatisticsRequiredAggregation>,
         WriteTargetOrdinal,
+    ),
+    AggregateDelta(
+        SqlMvIncrementalRefreshAnalyzed,
+        Vec<DmlChangeStreamStatisticsTarget>,
     ),
     Incremental(
         SqlMvIncrementalRefreshAnalyzed,
@@ -295,7 +300,10 @@ impl MvWriteAnalysisInput {
                         )?
                     }
                 };
-                Ok(MvWriteAnalysis::Incremental(analyzed, statistics_targets))
+                Ok(MvWriteAnalysis::AggregateDelta(
+                    analyzed,
+                    statistics_targets,
+                ))
             }
             Self::FirstSql {
                 source,
@@ -420,34 +428,49 @@ pub(crate) enum MvWriteContinuation {
     Incremental(DmlChangeStreamCompletion),
 }
 
-pub(crate) struct MvWriteProviderNeeds {
+pub(crate) struct MvWriteConnectorNeeds {
     pub(crate) continuation: MvWriteContinuation,
-    pub(crate) needs: Box<[ProviderReadNeed]>,
+    pub(crate) needs: Box<[ConnectorReadNeed]>,
 }
 
 impl MvWriteAnalysis {
     fn optimize(
         self,
         statistics: &DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         control: SqlCompileControl,
-    ) -> Result<MvWriteProviderNeeds, SqlCompileError> {
+    ) -> Result<MvWriteConnectorNeeds, SqlCompileError> {
         let (continuation, needs) = match self {
             Self::First(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_mv_first_refresh_connector_write_plan(
-                    analyzed, statistics, control, &required, ordinal,
+                    analyzed, statistics, workers, control, &required, ordinal,
                 )?;
                 (MvWriteContinuation::First(completion), needs)
             }
             Self::FirstJoin(analyzed, required, ordinal) => {
                 let (completion, needs) = begin_final_join_first_refresh_connector_write_plan(
-                    analyzed, statistics, control, &required, ordinal,
+                    analyzed, statistics, workers, control, &required, ordinal,
                 )?;
                 (MvWriteContinuation::First(completion), needs)
             }
+            Self::AggregateDelta(analyzed, targets) => {
+                let (completion, needs) = begin_final_mv_incremental_refresh_change_stream(
+                    analyzed,
+                    statistics,
+                    workers,
+                    control,
+                    targets,
+                    novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
+                )?;
+                (MvWriteContinuation::Incremental(completion), needs)
+            }
+            // The next two change streams are planned under fixed settings that
+            // do not follow the statement's worker count.
             Self::Incremental(analyzed, targets) => {
                 let (completion, needs) = begin_final_mv_incremental_refresh_change_stream(
                     analyzed,
                     statistics,
+                    OptimizerWorkerCount::UNKNOWN,
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
@@ -458,6 +481,7 @@ impl MvWriteAnalysis {
                 let (completion, needs) = begin_final_join_incremental_refresh_change_stream(
                     analyzed,
                     statistics,
+                    OptimizerWorkerCount::UNKNOWN,
                     control,
                     targets,
                     novarocks_sql::planning::dml::DmlWritePlanShape::Dataflow,
@@ -465,7 +489,7 @@ impl MvWriteAnalysis {
                 (MvWriteContinuation::Incremental(completion), needs)
             }
         };
-        Ok(MvWriteProviderNeeds {
+        Ok(MvWriteConnectorNeeds {
             continuation,
             needs,
         })
@@ -475,36 +499,41 @@ impl MvWriteAnalysis {
 pub(crate) struct MvWriteFinishInput {
     pub(crate) capacity: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     pub(crate) continuation: Option<MvWriteContinuation>,
-    pub(crate) facts: Option<Vec<ProviderReadFact>>,
-    pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
+    pub(crate) facts: Option<Vec<ConnectorReadFact>>,
+    pub(crate) access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     pub(crate) session: Arc<ConnectorWriteSession>,
     pub(crate) carrier: CompiledPackageCarrier,
     pub(crate) options: novarocks_rpc_codec::lifecycle::QueryOptions,
     pub(crate) control: SqlCompileControl,
 }
+fn finalized_write_targets(
+    session: &ConnectorWriteSession,
+) -> Result<novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet, MvApplicationError> {
+    use novarocks_sql::planning::dml::{DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet};
+    DmlFinalizedWriteTargetSet::try_new(
+        session
+            .targets()
+            .iter()
+            .map(|target| {
+                Ok(DmlFinalizedWriteTarget {
+                    ordinal: target.ordinal(),
+                    handle: session
+                        .writer_payload(target.ordinal())
+                        .map_err(connector_error)?,
+                })
+            })
+            .collect::<Result<Vec<_>, MvApplicationError>>()?,
+    )
+    .map_err(contract_error)
+}
 impl MvWriteFinishInput {
     fn finish(&mut self) -> Result<PreparedMvWriteParts, MvApplicationError> {
         use novarocks_sql::planning::dml::*;
-        let targets = DmlFinalizedWriteTargetSet::try_new(
-            self.session
-                .targets()
-                .iter()
-                .map(|target| {
-                    Ok(DmlFinalizedWriteTarget {
-                        ordinal: target.ordinal(),
-                        handle: self
-                            .session
-                            .encode_writer_handle_payload(target.handle())
-                            .map_err(provider_error)?,
-                    })
-                })
-                .collect::<Result<Vec<_>, MvApplicationError>>()?,
-        )
-        .map_err(contract_error)?;
+        let targets = finalized_write_targets(&self.session)?;
         let version = crate::query_execution::physical_encoding::mint_plan_version();
         let dop = crate::query_execution::contract::completed_plan_dop_domain(None)
             .map_err(contract_error)?;
-        let reads = novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new(
+        let reads = novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new(
             self.facts.take().expect("original read facts"),
         )
         .map_err(contract_error)?;
@@ -551,7 +580,7 @@ impl MvWriteFinishInput {
                 MvApplicationError::from_compile(compile)
             })?;
         // Encoding and exact mapping checks borrow the original capabilities.
-        // No Provider generation or read Source moves onto the worker stack.
+        // No Connector generation or read Source moves onto the worker stack.
         let access = self.access.as_ref().expect("original MV read access");
         let encoded =
             crate::query_execution::physical_encoding::encode_completed_write_plan_borrowed(
@@ -599,7 +628,7 @@ impl MvWritePreparePublicationInput {
         let change = self
             .session
             .received_mv_row_change(metadata_only, &self.context)
-            .map_err(provider_error)?
+            .map_err(connector_error)?
             .ok_or_else(|| contract_error("MV writer omitted the exact logical row change"))?;
         let change = match (self.admitted.partition_removal(), change) {
             (Some(removal), ConnectorWriteRowChange::Replace(inserted)) => {
@@ -624,7 +653,7 @@ impl MvWritePreparePublicationInput {
             };
         let rows = change
             .apply(self.admitted.previous_logical_rows())
-            .map_err(provider_error)?;
+            .map_err(connector_error)?;
         crate::mv::bind_publication_documents(
             &self.intent,
             self.admitted.as_ref(),
@@ -633,7 +662,7 @@ impl MvWritePreparePublicationInput {
         )?;
         self.session
             .freeze_mv_command_rows(command_rows)
-            .map_err(provider_error)
+            .map_err(connector_error)
     }
 }
 
@@ -646,6 +675,7 @@ pub(crate) enum MvWriteActivationRequest {
     Optimize {
         analysis: Option<MvWriteAnalysis>,
         statistics: DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     },
     Finish(MvWriteFinishInput),
@@ -654,7 +684,7 @@ pub(crate) enum MvWriteActivationRequest {
 }
 pub(crate) enum MvWriteActivationOutput {
     Analyzed(Box<MvWriteAnalysis>),
-    ProviderNeeds(Box<MvWriteProviderNeeds>),
+    ConnectorNeeds(Box<MvWriteConnectorNeeds>),
     Static(Box<PreparedMvWriteParts>),
     PublicationPrepared,
     Create(Box<super::create_publication::CreatePublicationOutput>),
@@ -715,13 +745,14 @@ impl MvWriteActivationOriginal {
             MvWriteActivationRequest::Optimize {
                 analysis,
                 statistics,
+                workers,
                 control,
             } => analysis
                 .take()
                 .expect("original MV analyzed input")
-                .optimize(statistics, control.clone())
+                .optimize(statistics, *workers, control.clone())
                 .map_err(MvApplicationError::from_compile)
-                .map(|needs| MvWriteActivationOutput::ProviderNeeds(Box::new(needs))),
+                .map(|needs| MvWriteActivationOutput::ConnectorNeeds(Box::new(needs))),
             MvWriteActivationRequest::Finish(input) => input
                 .finish()
                 .map(|parts| MvWriteActivationOutput::Static(Box::new(parts))),
@@ -819,5 +850,56 @@ impl MvWriteActivationOriginal {
         }
         *target = body.result.take();
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod original_failure_tests {
+    use super::*;
+    use novarocks_connector_types::ConnectorCodecError;
+    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
+
+    #[test]
+    fn actual_session_encoding_refusal_keeps_its_connector_fact_and_one_received_cause() {
+        let (fixture, original) = crate::query_execution::write_session::tests::refusing_writer();
+        let error = finalized_write_targets(&fixture.session)
+            .err()
+            .expect("the session encoder refuses the payload");
+        let cause = error
+            .original_failure()
+            .expect("actual Connector refusal is retained")
+            .clone();
+        let codec = cause
+            .downcast_ref::<ConnectorCodecError>()
+            .expect("the session preserves the original codec error");
+        assert_eq!(codec, &original);
+        assert_eq!(cause.failure_fact(), original.failure_fact());
+        assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
+        assert_eq!(
+            error.kind(),
+            crate::mv::domain::application::MvApplicationErrorKind::Engine
+        );
+        assert_eq!(error.compile_control_error(), None);
+        let received = error.clone();
+        assert_eq!(received.original_failure(), Some(&cause));
+        assert_eq!(
+            std::error::Error::source(&received)
+                .and_then(|source| source.downcast_ref::<SharedFailureCause>()),
+            Some(&cause)
+        );
+        assert_eq!(
+            received.original_failure().unwrap().failure_fact(),
+            codec.failure_fact()
+        );
+        let recorded = fixture.recorded.lock().unwrap();
+        assert_eq!(recorded.begin, 1);
+        assert_eq!(recorded.finish, 0);
+        assert_eq!(recorded.abort, 0);
+        drop(recorded);
+        fixture
+            .session
+            .abort_for_test(crate::query_execution::write_session::tests::request_context())
+            .expect("retire the same original uncommitted session");
+        assert_eq!(fixture.recorded.lock().unwrap().abort, 1);
     }
 }

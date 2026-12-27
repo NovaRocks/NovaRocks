@@ -23,7 +23,8 @@ use super::{
     ClientQueryHistoryStatus, ClientQueryObservation, ClientQueryState, ClientQueryText,
     ClientQueryTime, LiveQuery, ObservationTimes, StatementDetailStage, StatementExecutionSnapshot,
 };
-use novarocks_workload_control::ResultPayloadBytes;
+use crate::optimizer_rules::OptimizerRuleSummary;
+use novarocks_query_results::ResultPayloadBytes;
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Bound;
 use std::sync::{Arc, Weak};
@@ -34,7 +35,28 @@ type HistoryId = [u8; 27];
 type Finished = (Instant, HistoryId);
 const PENDING_PRUNE_INTERVAL: Duration = Duration::from_secs(1);
 
+/// The protocol chooses the final public rendering after the original
+/// conclusion wins. Pruning can detach this slot before that happens.
+pub(super) struct FailureMessage {
+    tracker: super::ClientQueryTextTracker,
+    text: std::sync::OnceLock<Option<ClientQueryText>>,
+}
+
+impl FailureMessage {
+    pub(super) fn retain(&self, message: &str) {
+        self.text.get_or_init(|| {
+            let mut copy = String::new();
+            copy.try_reserve_exact(message.len()).ok()?;
+            copy.push_str(message);
+            let text = ClientQueryText::new(copy);
+            text.observe_original_backing(&self.tracker);
+            Some(text)
+        });
+    }
+}
+
 pub(super) struct HistoricalQuery {
+    message: Option<Arc<FailureMessage>>,
     pub(super) id: ClientQueryText,
     pub(super) user: ClientQueryText,
     source: Option<ClientQueryText>,
@@ -50,10 +72,15 @@ pub(super) struct HistoricalQuery {
     core: StatementExecutionSnapshot,
     compact_stage: Option<StatementDetailStage>,
     execution: Option<Arc<StatementExecutionInfo>>,
+    rules: Vec<OptimizerRuleSummary>,
 }
 
 impl HistoricalQuery {
-    pub(super) fn observe(&self, columns: ClientQueryColumns) -> ClientQueryObservation {
+    pub(super) fn observe(
+        &self,
+        columns: ClientQueryColumns,
+        now: ClientQueryTime,
+    ) -> ClientQueryObservation {
         let state = if self.error.is_some() {
             ClientQueryState::Failed
         } else {
@@ -61,7 +88,8 @@ impl HistoricalQuery {
         };
         self.times.observation(
             self.id.clone(),
-            state,
+            now,
+            |_| state,
             columns.user.then(|| self.user.clone()),
             self.source.as_ref().filter(|_| columns.source).cloned(),
             self.text.as_ref().filter(|_| columns.query).cloned(),
@@ -70,13 +98,21 @@ impl HistoricalQuery {
         )
     }
 
-    pub(super) fn detail(&self, columns: ClientQueryColumns, pruned: bool) -> ClientQueryDetail {
+    pub(super) fn detail(
+        &self,
+        columns: ClientQueryColumns,
+        now: ClientQueryTime,
+        pruned: bool,
+        rule_limit: usize,
+    ) -> ClientQueryDetail {
         let (execution, attempts, storage_unavailable) = match &self.execution {
             Some(execution) => execution.detail_observation(pruned),
             None => (self.core.clone(), Box::default(), false),
         };
+        let message = self.message.as_ref().and_then(|slot| slot.text.get());
         ClientQueryDetail {
-            observation: self.observe(columns),
+            failure_message: message.filter(|_| !pruned).cloned().flatten(),
+            observation: self.observe(columns, now),
             execution_started: self.execution_started,
             elapsed: self.ended_at.saturating_duration_since(self.created_at),
             execution,
@@ -86,8 +122,15 @@ impl HistoricalQuery {
                 .is_none()
                 .then(|| self.compact_stage.clone())
                 .flatten(),
+            optimizer_rules: if pruned {
+                Vec::new()
+            } else {
+                self.rules.iter().take(rule_limit).cloned().collect()
+            },
             pruned: self.pruned || pruned,
-            storage_unavailable: self.storage_unavailable || storage_unavailable,
+            storage_unavailable: self.storage_unavailable
+                || storage_unavailable
+                || matches!(message, Some(None)),
         }
     }
 
@@ -126,6 +169,7 @@ pub(super) enum HistoryRelease {
 }
 
 pub(super) struct RecentClientQueries {
+    messages: super::ClientQueryTextTracker,
     config: Option<ClientQueryHistoryConfig>,
     rows: BTreeMap<HistoryId, HistoricalQuery>,
     finished: BTreeSet<Finished>,
@@ -136,12 +180,17 @@ pub(super) struct RecentClientQueries {
 impl RecentClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
+            messages: Default::default(),
             config,
             rows: BTreeMap::new(),
             finished: BTreeSet::new(),
             prune_check: None,
             maintenance_wake: tokio::sync::watch::channel(None).0,
         }
+    }
+
+    pub(super) fn reported_rule_stats_limit(&self) -> usize {
+        self.config.unwrap_or_default().reported_rule_stats_limit
     }
 
     pub(super) fn subscribe(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {
@@ -156,17 +205,12 @@ impl RecentClientQueries {
         self.get(id).filter(|row| row.created_at <= now)
     }
 
-    pub(super) fn next(
-        &self,
-        can_view: impl Fn(&str) -> bool,
-        after: Option<&str>,
-        now: Instant,
-    ) -> Option<&HistoricalQuery> {
+    pub(super) fn next(&self, after: Option<&str>, now: Instant) -> Option<&HistoricalQuery> {
         let start = after.map_or(Bound::Unbounded, |id| Bound::Excluded(id.as_bytes()));
         self.rows
             .range::<[u8], _>((start, Bound::Unbounded))
             .map(|(_, row)| row)
-            .find(|row| row.created_at <= now && can_view(row.user.as_str()))
+            .find(|row| row.created_at <= now)
     }
 
     fn next_expiry(&self) -> Option<Instant> {
@@ -194,6 +238,7 @@ impl RecentClientQueries {
 
     pub(super) fn status(&self) -> ClientQueryHistoryStatus {
         ClientQueryHistoryStatus {
+            failure_messages: self.messages.status(),
             rows: self.rows.len(),
             oldest_finished: self.finished.first().map(|(ended_at, _)| *ended_at),
             next_expiry: self.next_expiry(),
@@ -240,6 +285,8 @@ impl RecentClientQueries {
                 };
                 if execution.history_detail_finalized_with_stage(now) {
                     let execution = row.compact_execution();
+                    row.message = None;
+                    row.rules = Vec::new();
                     row.pruned = true;
                     release.push(HistoryRelease::Details {
                         _execution: execution,
@@ -259,10 +306,11 @@ impl RecentClientQueries {
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
         execution: Arc<StatementExecutionInfo>,
+        rules: Vec<OptimizerRuleSummary>,
     ) -> Vec<HistoryRelease> {
         let mut release = Vec::new();
         if self.config.is_some() {
-            self.retain_observation(live, error, time, &execution, &mut release);
+            self.retain_observation(live, error, time, &execution, rules, &mut release);
         }
         release.extend(self.evict_expired(time.monotonic));
         release
@@ -274,6 +322,7 @@ impl RecentClientQueries {
         error: Option<ClientQueryFailure>,
         time: ClientQueryTime,
         execution: &Arc<StatementExecutionInfo>,
+        rules: Vec<OptimizerRuleSummary>,
         release: &mut Vec<HistoryRelease>,
     ) {
         let (history_execution, activity_backing) = execution.retain_history();
@@ -292,7 +341,20 @@ impl RecentClientQueries {
         let id =
             HistoryId::try_from(live.id.as_str().as_bytes()).expect("validated original query ID");
         let times = ObservationTimes::snapshot(&live, time);
+        let message = error.map(|_| {
+            let slot = Arc::new(FailureMessage {
+                tracker: self.messages.clone(),
+                text: Default::default(),
+            });
+            live.registration
+                .0
+                .history_message
+                .set(Arc::downgrade(&slot))
+                .expect("single history handoff");
+            slot
+        });
         let row = HistoricalQuery {
+            message,
             id: live.id,
             user: live.user,
             source: live.source,
@@ -311,6 +373,7 @@ impl RecentClientQueries {
             core,
             compact_stage,
             execution: history_execution,
+            rules,
         };
         assert!(
             self.rows.insert(id, row).is_none(),
@@ -320,5 +383,22 @@ impl RecentClientQueries {
             self.finished.insert((time.monotonic, id)),
             "one original history finish key"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn failed_public_copy_is_final_even_when_a_same_code_replay_arrives() {
+        // Model the private OnceLock state after try_reserve_exact failed.
+        let slot = FailureMessage {
+            tracker: Default::default(),
+            text: std::sync::OnceLock::from(None),
+        };
+        slot.retain("Query exceeded per-node memory limit");
+        assert!(matches!(slot.text.get(), Some(None)));
+        assert_eq!(slot.tracker.status().requested_bytes, 0);
     }
 }

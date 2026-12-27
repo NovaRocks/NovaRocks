@@ -1,0 +1,204 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+#![expect(
+    clippy::disallowed_methods,
+    reason = "The test moves the final alias to a joined thread to observe its original creator's release."
+)]
+
+use novarocks_local_program::*;
+use novarocks_scalar_types::{
+    ValueTypeStorageLifetime, owned_resources::layout::LayoutResourceError,
+};
+use std::{alloc::Layout, sync::Arc};
+
+use novarocks_scalar_types::{
+    CompileControlError, FunctionValueType, ValueLogicalType, ValueSchemaCreationScope,
+    ValueTypeStorageHold,
+};
+use std::sync::{
+    Mutex,
+    atomic::{AtomicUsize, Ordering},
+};
+
+struct ElementLifetime(Arc<Mutex<Vec<&'static str>>>);
+impl ValueTypeStorageHold for ElementLifetime {}
+impl Drop for ElementLifetime {
+    fn drop(&mut self) {
+        self.0.lock().unwrap().push("element");
+    }
+}
+struct CreationLifetime {
+    held: Arc<AtomicUsize>,
+    bytes: AtomicUsize,
+    exits: Arc<Mutex<Vec<&'static str>>>,
+}
+impl ValueTypeStorageHold for CreationLifetime {}
+impl Drop for CreationLifetime {
+    fn drop(&mut self) {
+        self.held
+            .fetch_sub(self.bytes.load(Ordering::SeqCst), Ordering::SeqCst);
+        self.exits.lock().unwrap().push("creator");
+    }
+}
+#[derive(Debug, Eq, PartialEq)]
+enum Refusal {
+    Layout(LayoutResourceError),
+    Host,
+    Control(CompileControlError),
+}
+impl From<LayoutResourceError> for Refusal {
+    fn from(error: LayoutResourceError) -> Self {
+        Self::Layout(error)
+    }
+}
+struct Scope {
+    hold: Arc<CreationLifetime>,
+    remaining: usize,
+    calls: usize,
+    stop: Option<(usize, CompileControlError)>,
+}
+impl Scope {
+    fn new(remaining: usize, exits: Arc<Mutex<Vec<&'static str>>>, held: Arc<AtomicUsize>) -> Self {
+        Self {
+            hold: Arc::new(CreationLifetime {
+                held,
+                bytes: AtomicUsize::new(0),
+                exits,
+            }),
+            remaining,
+            calls: 0,
+            stop: None,
+        }
+    }
+}
+impl ValueSchemaCreationScope<Refusal> for Scope {
+    fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
+        ValueTypeStorageLifetime::held(self.hold.clone())
+    }
+    fn request_layout(&mut self, layout: Layout) -> Result<(), Refusal> {
+        let ordinal = self.calls;
+        self.calls += 1;
+        if let Some((stop, cause)) = self.stop.clone()
+            && stop == ordinal
+        {
+            return Err(Refusal::Control(cause));
+        }
+        if layout.size() > self.remaining {
+            return Err(Refusal::Host);
+        }
+        self.remaining -= layout.size();
+        self.hold.bytes.fetch_add(layout.size(), Ordering::SeqCst);
+        self.hold.held.fetch_add(layout.size(), Ordering::SeqCst);
+        Ok(())
+    }
+    fn observe_opaque_upper_bound(&mut self, _: usize) -> Result<(), Refusal> {
+        panic!("static key construction has exact Layout requests");
+    }
+}
+fn key(exits: Arc<Mutex<Vec<&'static str>>>) -> FilterOrderKey {
+    let storage = ValueTypeStorageLifetime::held(Arc::new(ElementLifetime(exits)));
+    FilterOrderKey {
+        value_type: FunctionValueType::try_with_logical_type_with_construction::<
+            std::convert::Infallible,
+        >(
+            arrow_schema::DataType::Utf8,
+            true,
+            ValueLogicalType::Physical,
+            storage,
+            None,
+        )
+        .unwrap(),
+        direction: FilterSortDirection::Descending,
+        null_order: FilterNullOrder::First,
+    }
+}
+
+#[test]
+fn ordered_static_keys_keep_creator_until_last_alias_and_preserve_legacy_content() {
+    let exits = Arc::new(Mutex::new(Vec::new()));
+    let held = Arc::new(AtomicUsize::new(0));
+    let mut scope = Scope::new(usize::MAX, exits.clone(), held.clone());
+    let keys = FilterOrderKeys::try_single_observed(
+        key(exits.clone()),
+        scope.storage_lifetime(),
+        |layout| scope.request_layout(layout),
+    )
+    .unwrap();
+    assert_eq!(scope.calls, 2);
+    let paid = held.load(Ordering::SeqCst);
+    assert!(paid > std::mem::size_of::<FilterOrderKey>());
+    let legacy: FilterOrderKeys = vec![key(Arc::new(Mutex::new(Vec::new())))].into();
+    assert_eq!(keys, legacy);
+    assert_eq!(format!("{keys:?}"), format!("{legacy:?}"));
+    let legacy_copy = legacy.clone();
+    assert_eq!(legacy.as_ptr(), legacy_copy.as_ptr());
+    let last = keys.clone();
+    assert_eq!(keys.as_ptr(), last.as_ptr());
+    drop(scope);
+    drop(keys);
+    assert_eq!(held.load(Ordering::SeqCst), paid);
+    assert!(exits.lock().unwrap().is_empty());
+    std::thread::spawn(move || {
+        assert_eq!(last, legacy);
+        drop(last);
+    })
+    .join()
+    .unwrap();
+    assert_eq!(held.load(Ordering::SeqCst), 0);
+    assert_eq!(*exits.lock().unwrap(), ["element", "creator"]);
+}
+
+#[test]
+fn ordered_static_keys_preserve_each_request_refusal_and_release_the_prefix() {
+    for stop in 0..2 {
+        for cause in [
+            None,
+            Some(CompileControlError::Cancelled),
+            Some(CompileControlError::DeadlineExceeded),
+            Some(CompileControlError::ResourceExhausted),
+        ] {
+            let exits = Arc::new(Mutex::new(Vec::new()));
+            let held = Arc::new(AtomicUsize::new(0));
+            let limit = if stop == 0 {
+                0
+            } else {
+                std::mem::size_of::<FilterOrderKey>()
+            };
+            let mut scope = Scope::new(
+                if cause.is_some() { usize::MAX } else { limit },
+                exits.clone(),
+                held.clone(),
+            );
+            scope.stop = cause.clone().map(|reason| (stop, reason));
+            let result = FilterOrderKeys::try_single_observed(
+                key(exits.clone()),
+                scope.storage_lifetime(),
+                |layout| scope.request_layout(layout),
+            );
+            assert_eq!(
+                result.unwrap_err(),
+                cause.map(Refusal::Control).unwrap_or(Refusal::Host)
+            );
+            assert_eq!(scope.calls, stop + 1);
+            assert_eq!(*exits.lock().unwrap(), ["element"]);
+            drop(scope);
+            assert_eq!(held.load(Ordering::SeqCst), 0);
+            assert_eq!(*exits.lock().unwrap(), ["element", "creator"]);
+        }
+    }
+}

@@ -3,15 +3,18 @@
 // with this work for additional information regarding copyright ownership.
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
-//! MV binding and compact publication codecs. Payloads never carry provider I/O.
+//! MV binding and compact publication codecs. Payloads never carry connector I/O.
+
+mod policy;
+pub use policy::PolicyFreshness;
 
 use super::*;
 use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::decode_fact;
 use crate::persistence::identity::PublicationIdentity;
 use crate::persistence::publication_facts::MvPublicationInputs;
-use novarocks_connector_api::connector::ConnectorMvRefreshState;
-use novarocks_connector_types::{ConnectorProviderId, ConnectorSemanticFact};
+use novarocks_connector_api::connector::{ConnectorMvRefreshState, ConnectorMvSourceState};
+use novarocks_connector_types::{ConnectorName, ConnectorSemanticFact};
 
 pub const VIEW_INTERPRETATION_FORMAT_VERSION: u32 = 5;
 pub use super::binding_codec::{VIEW_BINDING_FORMAT_VERSION, decode_binding, encode_binding};
@@ -20,23 +23,23 @@ pub const MAX_DATA_VERSION_BYTES: u16 = 256;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct DataVersionFormat {
-    pub provider: String,
+    pub connector: String,
     pub name: String,
     pub version: u16,
     pub max_value_bytes: u16,
 }
 impl DataVersionFormat {
-    /// The bound must come from the provider's format declaration, never the
+    /// The bound must come from the connector's format declaration, never the
     /// observed value length or a guessed global maximum.
     pub fn from_fact(
         fact: &ConnectorSemanticFact,
         declared_max: u16,
     ) -> Result<Self, PersistenceCodecError> {
         if fact.declared_max_value_bytes() != Some(declared_max) {
-            return malformed("data-version maximum differs from the provider format declaration");
+            return malformed("data-version maximum differs from the connector format declaration");
         }
         let value = Self {
-            provider: fact.provider().as_str().into(),
+            connector: fact.connector().as_str().into(),
             name: fact.format().into(),
             version: fact.version(),
             max_value_bytes: declared_max,
@@ -50,14 +53,14 @@ impl DataVersionFormat {
     pub fn from_issued_fact(fact: &ConnectorSemanticFact) -> Result<Self, PersistenceCodecError> {
         let maximum = fact.declared_max_value_bytes().ok_or_else(|| {
             PersistenceCodecError::MalformedWire(
-                "provider data-version format has no declared maximum".into(),
+                "connector data-version format has no declared maximum".into(),
             )
         })?;
         Self::from_fact(fact, maximum)
     }
     pub(super) fn to_proto(&self) -> proto::DataVersionFormat {
         proto::DataVersionFormat {
-            provider: Some(self.provider.clone()),
+            provider: Some(self.connector.clone()),
             name: Some(self.name.clone()),
             version: Some(u32::from(self.version)),
             max_value_bytes: Some(u32::from(self.max_value_bytes)),
@@ -72,7 +75,7 @@ impl DataVersionFormat {
                 .map_err(|_| PersistenceCodecError::MalformedWire(format!("{field} exceeds u16")))
         };
         let format = Self {
-            provider: required(value.provider, "binding.data_version.provider")?,
+            connector: required(value.provider, "binding.data_version.provider")?,
             name: required(value.name, "binding.data_version.name")?,
             version: to_u16(value.version, "binding.data_version.version")?,
             max_value_bytes: to_u16(
@@ -88,7 +91,7 @@ impl DataVersionFormat {
         if self.max_value_bytes == 0 || self.max_value_bytes > MAX_DATA_VERSION_BYTES {
             return malformed("binding data-version maximum must be between 1 and 256");
         }
-        let provider = ConnectorProviderId::parse(&self.provider)
+        let connector = ConnectorName::parse(&self.connector)
             .map_err(|e| PersistenceCodecError::MalformedWire(e.to_string()))?;
         if self.name.is_empty()
             || self.name.len() > 128
@@ -97,7 +100,7 @@ impl DataVersionFormat {
         {
             return malformed("invalid data-version format identity");
         }
-        let _ = provider;
+        let _ = connector;
         Ok(())
     }
 }
@@ -112,6 +115,9 @@ pub struct KeyedPublicationDocument {
     pub definition_revision: DocumentRevision,
     pub interpretation_revision: DocumentRevision,
     pub inputs: Vec<PublicationInput>,
+    /// Actual policy dependencies in evaluation order, outside B's occurrences.
+    pub policy_sources: Vec<ConnectorMvSourceState>,
+    pub policy_freshness: PolicyFreshness,
     pub logical_result_rows: Option<u64>,
     /// The exact T snapshot. Its UUID and layout are pinned by this P's B.
     pub state_snapshot: Option<i64>,
@@ -152,20 +158,21 @@ pub fn decode_view_interpretation(
     Ok(value)
 }
 
-pub fn maximum_publication_payload_bytes(
+const PUBLICATION: u8 = 5;
+const AGGREGATE_PUBLICATION: u8 = 6;
+
+fn payload_bytes(
     binding: &BindingDocument,
+    policy: &proto::PublicationPolicy,
 ) -> Result<usize, PersistenceCodecError> {
     if binding.view.is_none() {
         return malformed("publication requires a public view binding");
     }
-    // Version, publication identity, optional T snapshot and row count.
-    Ok(1 + 16
-        + if binding.aggregate_state.is_some() {
-            8
-        } else {
-            0
-        }
-        + 8)
+    // Tag, publication identity, optional T snapshot, row count and policy facts.
+    let fixed = 1 + 16 + 8 * usize::from(binding.aggregate_state.is_some()) + 8;
+    fixed.checked_add(policy.encoded_len()).ok_or_else(|| {
+        PersistenceCodecError::MalformedWire("publication payload length overflow".into())
+    })
 }
 
 pub fn encode_publication_payload(
@@ -177,7 +184,8 @@ pub fn encode_publication_payload(
     {
         return malformed("publication identity or frozen timestamp is invalid");
     }
-    let mut out = Vec::with_capacity(maximum_publication_payload_bytes(binding)?);
+    let policy = policy::encode(&value.policy_sources, value.policy_freshness)?;
+    let mut out = Vec::with_capacity(payload_bytes(binding, &policy)?);
     let state = value
         .refresh_state
         .as_ref()
@@ -197,8 +205,8 @@ pub fn encode_publication_payload(
         return malformed("private and standard MV publication inputs disagree");
     }
     match (value.state_snapshot, binding.aggregate_state.is_some()) {
-        (None, false) => out.push(3),
-        (Some(snapshot), true) if snapshot > 0 => out.push(4),
+        (None, false) => out.push(PUBLICATION),
+        (Some(snapshot), true) if snapshot > 0 => out.push(AGGREGATE_PUBLICATION),
         _ => return malformed("publication state snapshot does not match its binding layout"),
     }
     out.extend_from_slice(value.publication_id.as_bytes());
@@ -206,6 +214,7 @@ pub fn encode_publication_payload(
         out.extend_from_slice(&snapshot.to_be_bytes());
     }
     out.extend_from_slice(&rows.to_be_bytes());
+    policy.encode(&mut out).expect("Vec has growable capacity");
     Ok(out)
 }
 
@@ -226,7 +235,7 @@ pub(crate) fn validate_publication_inputs(
         }
         let fact = decode_fact(input.native_data_version.as_bytes())
             .map_err(|e| PersistenceCodecError::MalformedWire(e.to_string()))?;
-        if fact.provider != format.provider
+        if fact.connector != format.connector
             || fact.format != format.name
             || fact.version != format.version
             || fact.value.is_empty()
@@ -252,9 +261,9 @@ pub fn decode_publication_payload_with_state(
     }
     let mut cursor = Cursor { bytes, at: 0 };
     let aggregate = match (cursor.take(1)?[0], binding.aggregate_state.is_some()) {
-        (3, false) => false,
-        (4, true) => true,
-        (3 | 4, _) => {
+        (PUBLICATION, false) => false,
+        (AGGREGATE_PUBLICATION, true) => true,
+        (PUBLICATION | AGGREGATE_PUBLICATION, _) => {
             return Err(MvDocumentError::Contract(
                 "publication state snapshot does not match its binding layout".into(),
             ));
@@ -283,12 +292,7 @@ pub fn decode_publication_payload_with_state(
         .into());
     }
     let logical_result_rows = u64::from_be_bytes(cursor.take(8)?.try_into().expect("fixed length"));
-    if cursor.at != bytes.len() {
-        return Err(PersistenceCodecError::MalformedWire(
-            "trailing publication payload bytes".into(),
-        )
-        .into());
-    }
+    let (policy_sources, policy_freshness) = policy::decode(&bytes[cursor.at..])?;
     let inputs = MvPublicationInputs::from_refresh_state(binding, state)?;
     Ok(KeyedPublicationDocument {
         refresh_state: Some(state.clone()),
@@ -297,6 +301,8 @@ pub fn decode_publication_payload_with_state(
         definition_revision,
         interpretation_revision,
         inputs: inputs.inputs().to_vec(),
+        policy_sources,
+        policy_freshness,
         logical_result_rows: Some(logical_result_rows),
         state_snapshot,
     })

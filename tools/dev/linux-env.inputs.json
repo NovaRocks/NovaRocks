@@ -11,6 +11,18 @@
     "sha256": "223ba936714cc861a9cdedad5a8eb664dfdd69d6fbdf6cea6aa8184f523290dc",
     "executable_sha256": "53470cfc9b5cbcd96780db2d348700d76af962467503791f1f8a8824d8967e5c"
   },
+  "cargo-deny": {
+    "version": "0.20.2",
+    "url": "https://github.com/EmbarkStudios/cargo-deny/releases/download/0.20.2/cargo-deny-0.20.2-x86_64-unknown-linux-musl.tar.gz",
+    "sha256": "9f12ed4c49936e09b48bf862b595cde2fe64fcbd9d74dfacac6131ca824c8d5f",
+    "executable_sha256": "b329e25933d01c36dd7c47d84ea5716694f9b7caf53a5003d45674703a8ed54a"
+  },
+  "cargo-machete": {
+    "version": "0.9.2",
+    "url": "https://github.com/bnjbvr/cargo-machete/releases/download/v0.9.2/cargo-machete-v0.9.2-x86_64-unknown-linux-musl.tar.gz",
+    "sha256": "48200087f54c55aabcd4db4af1e25742b49846c02a1b1bfa134711945b35b2e9",
+    "executable_sha256": "5bc25c823f4baa5e2021876b4014552ac9aefca0844fa0467189c51ad0ae99be"
+  },
   "packages": [
     "build-essential",
     "clang",

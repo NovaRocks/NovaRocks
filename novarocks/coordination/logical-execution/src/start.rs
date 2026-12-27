@@ -18,12 +18,12 @@
 //! Frozen logical execution facts. No field grants access to a host resource.
 
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, ExecutionEffect, IdSeed, LogicalExecutionActorId, MonotonicInstant,
+    AttemptActivationIdentity, ExecutionEffect, LogicalExecutionActorId, MonotonicInstant,
 };
-use novarocks_execution_types::ParticipationRef;
+
 use novarocks_execution_types::QueryId;
 use novarocks_result_types::{ClientRowProfile, RootOutputKind};
-use std::{collections::BTreeSet, num::NonZeroUsize, time::Duration};
+use std::time::Duration;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalConclusion {
@@ -71,31 +71,24 @@ pub struct LogicalPolicy {
     pub effect: ExecutionEffect,
     pub output: LogicalOutputMode,
     pub finish: LogicalFinishBoundary,
-    pub retain_diagnostics: bool,
     pub root_carrier: Option<RootCarrier>,
     pub internal_plan: Option<LogicalPlanIdentity>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ObservationBudgets {
-    pub diagnostics: Duration,
     pub convergence: Duration,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct LogicalBudgets {
     pub remote_cleanup_timeout: Duration,
-    /// Admission replay and Establish authorization have independent owners' limits.
-    pub admission_issues_per_participation: NonZeroUsize,
-    pub establish_per_participation: NonZeroUsize,
-    pub abort_per_participation: NonZeroUsize,
     pub observation: ObservationBudgets,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct InitialAttempt {
     pub activation: AttemptActivationIdentity,
-    pub participations: Box<[ParticipationRef]>,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,15 +99,12 @@ pub struct LogicalStart {
     pub budgets: LogicalBudgets,
     pub first_attempt: InitialAttempt,
     pub statement_deadline: Option<MonotonicInstant>,
-    pub id_seed: IdSeed,
     pub started_at: MonotonicInstant,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum StartRefusal {
     ForeignActivation,
-    ForeignParticipation,
-    DuplicateParticipation,
     InvalidLifecyclePolicy,
     InvalidCarrier,
     MissingCarrier,
@@ -129,15 +119,6 @@ impl LogicalStart {
             || activation.execution().query_id() != self.identity
         {
             return Err(StartRefusal::ForeignActivation);
-        }
-        let mut seen = BTreeSet::new();
-        for participation in &self.first_attempt.participations {
-            if participation.query_execution_id() != activation.execution() {
-                return Err(StartRefusal::ForeignParticipation);
-            }
-            if !seen.insert(*participation) {
-                return Err(StartRefusal::DuplicateParticipation);
-            }
         }
         if let Some(carrier) = self.policy.root_carrier {
             carrier.validate()?;
@@ -160,9 +141,7 @@ impl LogicalStart {
             (LogicalOutputMode::CompletionOnly, LogicalFinishBoundary::TaskCompletion) => {}
             _ => return Err(StartRefusal::InvalidLifecyclePolicy),
         }
-        if self.budgets.observation.diagnostics.is_zero()
-            || self.budgets.observation.convergence.is_zero()
-        {
+        if self.budgets.observation.convergence.is_zero() {
             return Err(StartRefusal::EmptyObservationBudget);
         }
         Ok(())

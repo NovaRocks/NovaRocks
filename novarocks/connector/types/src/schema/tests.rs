@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    PureProviderCompileError,
+    PureConnectorCompileError,
     owned_copy::{ObservedCopy, WriterOwnedResourceFacts},
 };
 use arrow_schema::{IntervalUnit, TimeUnit, UnionFields, UnionMode};
@@ -25,9 +25,9 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
 use std::collections::HashMap;
-use std::sync::{Mutex, atomic::AtomicUsize};
+use std::sync::Mutex;
 
-type Error = PureProviderCompileError<ConnectorError>;
+type Error = PureConnectorCompileError<ConnectorError>;
 const SOURCE: usize = 32 * 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -41,7 +41,7 @@ struct Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         assert!(units <= 256);
         let mut trace = self.trace.lock().unwrap();
         let at = trace.len();
@@ -64,12 +64,12 @@ fn execute<A: FnMut(&WriterOwnedResourceFacts) -> Result<(), CompileControlError
     c: &Control,
     admit: &mut A,
 ) -> Result<Field, Error> {
-    let mut work = CompileCheckpoints::try_new(c, CompilePhase::ProviderValidation)?;
+    let mut work = CompileCheckpoints::try_new(c, CompilePhase::ConnectorValidation)?;
     let result = (|| {
         let mut context = ObservedCopy::new(source, admit, &mut work)?;
         assert!(owned_field_core(field, &mut context)?.is_none());
         context.begin_copy()?;
-        owned_field_core(field, &mut context)?.ok_or_else(|| Error::Provider(absent()))
+        owned_field_core(field, &mut context)?.ok_or_else(|| Error::Connector(absent()))
     })();
     if matches!(&result, Err(Error::Control(_))) {
         return result;
@@ -90,12 +90,7 @@ fn observed(
     (result, last)
 }
 fn arc<T>(n: usize) -> usize {
-    Layout::new::<[AtomicUsize; 2]>()
-        .extend(Layout::array::<T>(n).unwrap())
-        .unwrap()
-        .0
-        .pad_to_align()
-        .size()
+    n * size_of::<T>()
 }
 #[allow(deprecated)]
 fn dictionary() -> Field {
@@ -284,17 +279,6 @@ fn owned_schema_count_and_copy_share_independent_dictionary_struct_and_union_req
         assert_eq!(facts.coexistence_bytes, SOURCE + bytes);
     }
     for n in [0, 1, 4, 5, 128] {
-        let mut caps = Vec::new();
-        let mut cap = 4;
-        if n != 0 {
-            loop {
-                caps.push(cap);
-                if cap >= n {
-                    break;
-                }
-                cap *= 2;
-            }
-        }
         let field = union(n);
         let (result, facts) = observed(&field, SOURCE, &Control::default());
         let actual = result.unwrap();
@@ -302,12 +286,12 @@ fn owned_schema_count_and_copy_share_independent_dictionary_struct_and_union_req
             panic!("expected Union")
         };
         assert_eq!(fields.len(), n);
-        let requests = 16 + 1 + usize::from(n != 0) * 2 + caps.len() + 1 + n * 2;
+        let requests = 16 + 1 + usize::from(n != 0) * 3 + 1 + n * 2;
         let names: usize = (0..n).map(|i| format!("u{i}").len()).sum();
         let bytes = 16 * 1024
             + 4
             + n * (size_of::<i8>() + size_of::<Arc<Field>>())
-            + caps.iter().sum::<usize>() * size_of::<(i8, Arc<Field>)>()
+            + n * size_of::<(i8, Arc<Field>)>()
             + arc::<(i8, Arc<Field>)>(n)
             + n * arc::<Field>(1)
             + names;
@@ -343,7 +327,7 @@ fn owned_schema_public_union_identity_rejection_and_valid_max_copy_remain_distin
     // the largest valid identity namespace instead of fabricating an SDK error.
     let source = union(128);
     let c = Control::default();
-    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::ProviderValidation).unwrap();
+    let mut work = CompileCheckpoints::try_new(&c, CompilePhase::ConnectorValidation).unwrap();
     let mut last = WriterOwnedResourceFacts::default();
     let mut admit = |facts: &WriterOwnedResourceFacts| {
         last = *facts;
@@ -410,7 +394,7 @@ fn owned_schema_source_capacity_floor_and_parent_requests_reject_without_late_co
     assert!(copy.name().capacity() < source.name().capacity());
     let (error, _) = observed(&source, minimum - 1, &Control::default());
     assert!(
-        matches!(error,Err(Error::Provider(e)) if e.kind()==ConnectorErrorKind::InvalidRequest&&e.message()=="writer retained source invoice is understated")
+        matches!(error,Err(Error::Connector(e)) if e.kind()==ConnectorErrorKind::InvalidRequest&&e.message()=="writer retained source invoice is understated")
     );
     for axis in 0..3 {
         let invoke = |c: &Control| {

@@ -17,177 +17,26 @@
 pub(crate) mod role_settings;
 
 use anyhow::{Context, Result, bail};
-use serde::Deserialize;
-#[cfg(test)]
-use serde::Deserializer;
-#[cfg(test)]
-use std::path::Path;
 use std::path::PathBuf;
 use std::time::Duration;
 
-#[cfg(test)]
-use crate::deployment_config::CatalogDeploymentConfig;
 use crate::deployment_config::PreparedCatalogDeployment;
-#[cfg(test)]
-use crate::env_reference::resolve_env_references;
-use crate::state_store_config::StateStoreAppConfig;
-#[cfg(test)]
-use crate::state_store_config::StateStoreConfig;
-#[cfg(test)]
-use crate::state_store_limits::StateStoreLimitOverrides;
-use novarocks_attempt::config::{DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET, DispatchBudget};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_execution::runtime::execution_runtime::{
     DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES, DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
     DEFAULT_PARTITIONING_BUFFER_BYTES, ExchangeFlowLimits,
 };
-use novarocks_execution_types::{LeaseValidFor, MaxWait};
+use novarocks_execution_types::MaxWait;
 use novarocks_memory::protection::WorkerMemoryLayout;
-use novarocks_native_adapter::CoordinatorTaskTransportBudget;
 use novarocks_rpc_trust::RpcTransportMode;
 use novarocks_secret::SecretValue;
-use novarocks_state_store_runtime::StateStoreRunPolicy;
-use novarocks_worker::LeaseBounds;
 
 pub use crate::memory_limit::DEFAULT_MEM_LIMIT_SPEC;
 
 pub const DEFAULT_COORDINATOR_DRAIN_TIMEOUT_MS: u64 = 300_000;
 pub const DEFAULT_COORDINATOR_CLEANUP_TIMEOUT_MS: u64 = 30_000;
-#[cfg(test)]
-const RETIRED_STARROCKS_CONFIG_ERROR: &str = "[connector.starrocks] is no longer supported; this binary's sealed providers are `iceberg` and `paimon`";
-#[cfg(test)]
-const RETIRED_MYSQL_PORT_CONFIG_ERROR: &str =
-    "standalone_server.mysql_port is retired; use standalone_server.trino_port";
-#[cfg(test)]
-const RETIRED_CATALOG_SOURCE_ERROR: &str = "[catalog_source] is retired; configure [catalog] and put catalog definitions in the role-local properties directories";
-#[cfg(test)]
-const RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR: &str = "[[connector.credentials]] is retired; configure credentials in each role's catalog properties and same-name extension";
 
-#[cfg(test)]
-fn default_log_level() -> String {
-    "info".to_string()
-}
-
-#[cfg(test)]
-fn default_sys_log_dir() -> String {
-    "log".to_string()
-}
-
-#[cfg(test)]
-fn default_sys_log_roll_mode() -> String {
-    "SIZE-MB-1024".to_string()
-}
-
-#[cfg(test)]
-fn default_sys_log_roll_num() -> usize {
-    10
-}
-
-#[cfg(test)]
-#[derive(Clone, Copy, Deserialize)]
-#[serde(rename_all = "snake_case")]
-enum StateStoreProviderKindWire {
-    Sqlite,
-}
-
-#[cfg(test)]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StateStoreAppConfigWire {
-    provider: StateStoreProviderKindWire,
-    cluster_id: String,
-    path: PathBuf,
-    #[serde(default)]
-    limits: StateStoreLimitOverridesWire,
-}
-
-#[cfg(test)]
-#[derive(Default, Deserialize)]
-#[serde(deny_unknown_fields)]
-struct StateStoreLimitOverridesWire {
-    max_key_bytes: Option<usize>,
-    max_value_bytes: Option<usize>,
-    max_page_size: Option<usize>,
-    max_transaction_operations: Option<usize>,
-    max_transaction_bytes: Option<usize>,
-    /// Ceiling on one physical transaction. A storage property.
-    ///
-    /// How many attempts an operation may make, and how long it may take
-    /// overall, are application decisions and live under `[application]`. The
-    /// two used to share this section, which let storage configuration dictate
-    /// application retry behaviour.
-    transaction_timeout_ms: Option<u64>,
-}
-#[cfg(test)]
-impl From<StateStoreLimitOverridesWire> for StateStoreLimitOverrides {
-    fn from(w: StateStoreLimitOverridesWire) -> Self {
-        Self {
-            max_key_bytes: w.max_key_bytes,
-            max_value_bytes: w.max_value_bytes,
-            max_page_size: w.max_page_size,
-            max_transaction_operations: w.max_transaction_operations,
-            max_transaction_bytes: w.max_transaction_bytes,
-            transaction_timeout_ms: w.transaction_timeout_ms,
-        }
-    }
-}
-
-/// Application-owned policy, as distinct from provider-enforced limits.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct ApplicationConfig {
-    #[serde(default)]
-    pub state_store_policy: StateStoreRunPolicyWire,
-}
-
-/// How hard this application tries against durable storage.
-///
-/// Both fields may tighten the built-in defaults and never relax them, and the
-/// two are validated independently: an operation budget is not required to be
-/// larger or smaller than the provider's per-transaction timeout, because they
-/// bound different things.
-#[derive(Clone, Debug, Default, Deserialize, Eq, PartialEq)]
-#[serde(deny_unknown_fields)]
-pub struct StateStoreRunPolicyWire {
-    pub operation_timeout_ms: Option<u64>,
-    pub max_attempts: Option<usize>,
-}
-
-impl StateStoreRunPolicyWire {
-    pub fn resolve(&self) -> anyhow::Result<StateStoreRunPolicy> {
-        let defaults = StateStoreRunPolicy::default();
-        let timeout = self.operation_timeout_ms.map_or(
-            defaults.operation_timeout(),
-            std::time::Duration::from_millis,
-        );
-        let attempts = self.max_attempts.unwrap_or(defaults.max_attempts());
-        StateStoreRunPolicy::new(attempts, timeout).map_err(|error| {
-            anyhow::anyhow!("InvalidApplicationConfig: state_store_policy.{error}")
-        })
-    }
-}
-
-#[cfg(test)]
-fn state_store_from_wire(wire: StateStoreAppConfigWire) -> StateStoreAppConfig {
-    let StateStoreProviderKindWire::Sqlite = wire.provider;
-    StateStoreAppConfig {
-        store: StateStoreConfig {
-            cluster_id: wire.cluster_id,
-            path: wire.path,
-            limits: wire.limits.into(),
-        },
-    }
-}
-#[cfg(test)]
-fn deserialize_state_store<'de, D: Deserializer<'de>>(
-    d: D,
-) -> std::result::Result<Option<StateStoreAppConfig>, D::Error> {
-    Ok(Option::<StateStoreAppConfigWire>::deserialize(d)?.map(state_store_from_wire))
-}
-
-/// Configuration for the `[cluster]` TOML section.
-#[derive(Clone, Debug, serde::Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct ClusterConfig {
     pub role: ClusterRole,
     pub heartbeat_interval_ms: Option<u64>,
@@ -253,18 +102,6 @@ mod cluster_hb_tests {
         assert_eq!(c.heartbeat_interval_ms(), 1000);
         assert_eq!(c.heartbeat_timeout_retries(), 3);
     }
-
-    #[test]
-    fn cluster_config_parses_heartbeat_overrides() {
-        let toml = r#"
-            role = "coordinator"
-            heartbeat_interval_ms = 2000
-            heartbeat_timeout_retries = 5
-        "#;
-        let c: ClusterConfig = toml::from_str(toml).unwrap();
-        assert_eq!(c.heartbeat_interval_ms(), 2000);
-        assert_eq!(c.heartbeat_timeout_retries(), 5);
-    }
 }
 
 #[derive(Clone, Debug)]
@@ -286,99 +123,22 @@ impl Default for QuerySettings {
     }
 }
 
-#[derive(Clone)]
-#[cfg_attr(test, derive(Deserialize))]
-#[cfg_attr(not(test), derive(Default))]
+#[derive(Clone, Default)]
 pub struct NovaRocksConfig {
-    #[cfg_attr(test, serde(skip))]
     pub query_settings: QuerySettings,
-
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default = "default_log_level"))]
-    pub log_level: String,
-
-    /// Optional full tracing EnvFilter expression.
-    /// If set, this takes precedence over `log_level`.
-    /// Example: "novarocks=debug,h2=off,hyper=off,tonic=off"
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default))]
-    pub log_filter: Option<String>,
-
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default = "default_sys_log_dir"))]
-    pub sys_log_dir: String,
-
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default = "default_sys_log_roll_mode"))]
-    pub sys_log_roll_mode: String,
-
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default = "default_sys_log_roll_num"))]
-    pub sys_log_roll_num: usize,
-
-    #[cfg_attr(test, serde(default))]
     pub server: ServerConfig,
-
-    /// Properties for the role's local catalog directory.
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default))]
-    pub catalog: CatalogDeploymentConfig,
-
-    #[cfg_attr(test, serde(skip))]
+    pub(crate) prepared_resource_groups:
+        Option<std::sync::Arc<dyn novarocks_query_admission::ConfigurationManager>>,
     pub(crate) prepared_catalogs: Option<PreparedCatalogDeployment>,
-    #[cfg_attr(test, serde(skip))]
+    pub(crate) low_memory_killer_policy: novarocks_coordinator::LowMemoryKillerPolicy,
     pub(crate) prepared_session_defaults:
         Option<novarocks_query::sql::session::registry::SessionPropertyBaseline>,
-
-    #[cfg_attr(test, serde(default))]
     pub runtime: RuntimeConfig,
-
-    #[cfg_attr(test, serde(default, deserialize_with = "deserialize_state_store"))]
-    pub state_store: Option<StateStoreAppConfig>,
-
-    /// Decisions this application makes about its own durable operations.
-    ///
-    /// Kept apart from `[state_store]`, which describes what the storage
-    /// provider enforces. Retry counts and operation budgets belong to whoever
-    /// is asking, not to the thing being asked.
-    #[cfg_attr(test, serde(default))]
-    pub application: ApplicationConfig,
-
-    #[cfg(test)]
-    #[cfg_attr(test, serde(default, rename = "foundationdb_client"))]
-    rejected_foundationdb_client: Option<toml::Value>,
-
-    #[cfg_attr(test, serde(default))]
-    pub standalone_server: Option<StandaloneServerConfig>,
-
-    #[cfg(test)]
-    #[cfg_attr(
-        test,
-        serde(
-            default,
-            rename = "connector",
-            deserialize_with = "reject_connector_config"
-        )
-    )]
-    _connector: (),
-
-    #[cfg_attr(test, serde(default))]
     pub cluster: ClusterConfig,
-
-    #[cfg_attr(
-        test,
-        serde(default, deserialize_with = "deserialize_rpc_trust_config")
-    )]
     pub native_trust: Option<RpcTrustConfig>,
 }
 
 impl NovaRocksConfig {
-    // Design: ADR-0107 (docs/adr/ADR-0107-static-startup-secret-resolution.md)
-    #[cfg(test)]
-    fn load_from_file(path: &Path) -> Result<Self> {
-        deserialize_loaded_config(path, load_resolved_config_value(path)?)
-    }
-
     /// Return the immutable role catalog batch admitted by deployable loading.
     pub fn require_prepared_catalogs(&self) -> Result<&PreparedCatalogDeployment> {
         self.prepared_catalogs
@@ -402,120 +162,6 @@ pub struct RpcTrustTransportConfig {
     pub trust_roots_path: Option<PathBuf>,
 }
 
-#[cfg(test)]
-#[derive(Deserialize)]
-#[serde(deny_unknown_fields)]
-struct RpcTrustConfigWire {
-    deployment_id: String,
-    shared_secret: String,
-    #[serde(default)]
-    transport: RpcTrustTransportConfigWire,
-}
-
-#[cfg(test)]
-#[derive(Deserialize)]
-#[serde(default, deny_unknown_fields)]
-#[derive(Default)]
-struct RpcTrustTransportConfigWire {
-    mode: Option<String>,
-    certificate_chain_path: Option<PathBuf>,
-    private_key_path: Option<PathBuf>,
-    trust_roots_path: Option<PathBuf>,
-}
-
-#[cfg(test)]
-fn deserialize_rpc_trust_config<'de, D>(
-    deserializer: D,
-) -> std::result::Result<Option<RpcTrustConfig>, D::Error>
-where
-    D: serde::Deserializer<'de>,
-{
-    let wire = Option::<RpcTrustConfigWire>::deserialize(deserializer)?;
-    wire.map(|wire| {
-        let mode = match wire.transport.mode.as_deref().unwrap_or("disabled") {
-            "disabled" => RpcTransportMode::Disabled,
-            "automatic" => RpcTransportMode::Automatic,
-            "pem" => RpcTransportMode::Pem,
-            _ => return Err(serde::de::Error::custom("native_trust.transport.mode must be disabled, automatic, or pem")),
-        };
-        let transport = RpcTrustTransportConfig {
-            mode,
-            certificate_chain_path: wire.transport.certificate_chain_path,
-            private_key_path: wire.transport.private_key_path,
-            trust_roots_path: wire.transport.trust_roots_path,
-        };
-        let has_pem_paths = transport.certificate_chain_path.is_some()
-            || transport.private_key_path.is_some()
-            || transport.trust_roots_path.is_some();
-        if mode == RpcTransportMode::Pem {
-            if transport.certificate_chain_path.is_none()
-                || transport.private_key_path.is_none()
-                || transport.trust_roots_path.is_none()
-            {
-                return Err(serde::de::Error::custom("native_trust.transport.mode=pem requires certificate_chain_path, private_key_path, and trust_roots_path"));
-            }
-        } else if has_pem_paths {
-            return Err(serde::de::Error::custom("native_trust PEM paths are only valid when transport.mode=pem"));
-        }
-        Ok(RpcTrustConfig {
-            deployment_id: wire.deployment_id,
-            shared_secret: SecretValue::new(wire.shared_secret),
-            transport,
-        })
-    }).transpose()
-}
-
-#[cfg(test)]
-fn load_resolved_config_value(path: &Path) -> Result<toml::Value> {
-    let source = std::fs::read_to_string(path)
-        .with_context(|| format!("read config file: {}", path.display()))?;
-    let mut value: toml::Value = toml::from_str(&source)
-        .with_context(|| format!("parse config TOML: {}", path.display()))?;
-    reject_retired_configuration(&value)
-        .with_context(|| format!("validate retired configuration: {}", path.display()))?;
-    resolve_env_references(&mut value)
-        .with_context(|| format!("resolve config environment references: {}", path.display()))?;
-    Ok(value)
-}
-
-#[cfg(test)]
-fn reject_retired_configuration(value: &toml::Value) -> Result<()> {
-    let connector = value.get("connector").and_then(toml::Value::as_table);
-    anyhow::ensure!(
-        !connector.is_some_and(|table| table.contains_key("starrocks")),
-        RETIRED_STARROCKS_CONFIG_ERROR,
-    );
-    anyhow::ensure!(
-        value.get("catalog_source").is_none(),
-        RETIRED_CATALOG_SOURCE_ERROR
-    );
-    anyhow::ensure!(
-        !connector.is_some_and(|table| table.contains_key("credentials")),
-        RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR,
-    );
-    let has_mysql_port = value
-        .get("standalone_server")
-        .and_then(toml::Value::as_table)
-        .is_some_and(|server| server.contains_key("mysql_port"));
-    anyhow::ensure!(!has_mysql_port, RETIRED_MYSQL_PORT_CONFIG_ERROR);
-    anyhow::ensure!(
-        value.get("mv_management").is_none(),
-        "[mv_management] is retired"
-    );
-    Ok(())
-}
-
-#[cfg(test)]
-fn deserialize_loaded_config(path: &Path, value: toml::Value) -> Result<NovaRocksConfig> {
-    let cfg: NovaRocksConfig = value
-        .try_into()
-        .with_context(|| format!("deserialize config TOML: {}", path.display()))?;
-    validate_state_store_configuration(&cfg)?;
-    validate_application_configuration(&cfg)?;
-    validate_runtime_configuration(&cfg.runtime)?;
-    Ok(cfg)
-}
-
 fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     runtime.native_ingress.validate()?;
     runtime.exchange_flow_limits()?;
@@ -527,8 +173,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
     }
     validate_query_control_config(runtime)?;
     validate_task_execution_config(runtime)?;
-    validate_result_retained_config(runtime)?;
-    validate_root_producer_config(runtime)?;
     validate_scan_io_config(runtime)?;
     #[cfg(not(debug_assertions))]
     reject_fault_injection_environment()?;
@@ -542,8 +186,6 @@ fn validate_runtime_configuration(runtime: &RuntimeConfig) -> Result<()> {
 #[cfg(not(debug_assertions))]
 pub(crate) fn reject_fault_injection_environment() -> Result<()> {
     for name in [
-        novarocks_dev_controls::QUERY_LIFECYCLE_FAULT_DIR_ENV,
-        novarocks_dev_controls::CLEANUP_FAULT_DIR_ENV,
         "NOVAROCKS_SQL_TEST_EMIT_GRPC_FRAGMENT_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_READER_MARKER",
         "NOVAROCKS_SQL_TEST_EMIT_CONNECTOR_WRITER_MARKER",
@@ -560,54 +202,10 @@ pub(crate) fn reject_fault_injection_environment() -> Result<()> {
     Ok(())
 }
 
-#[cfg(test)]
-impl Default for NovaRocksConfig {
-    fn default() -> Self {
-        Self {
-            log_level: default_log_level(),
-            log_filter: None,
-            sys_log_dir: default_sys_log_dir(),
-            sys_log_roll_mode: default_sys_log_roll_mode(),
-            sys_log_roll_num: default_sys_log_roll_num(),
-            server: ServerConfig::default(),
-            catalog: CatalogDeploymentConfig::default(),
-            prepared_catalogs: None,
-            prepared_session_defaults: None,
-            runtime: RuntimeConfig::default(),
-            state_store: None,
-            application: ApplicationConfig::default(),
-            rejected_foundationdb_client: None,
-            query_settings: QuerySettings::default(),
-            standalone_server: None,
-            _connector: (),
-            cluster: ClusterConfig::default(),
-            native_trust: None,
-        }
-    }
-}
-
-#[cfg(test)]
-fn validate_state_store_configuration(config: &NovaRocksConfig) -> Result<()> {
-    if config.rejected_foundationdb_client.is_some() {
-        bail!("InvalidStateStoreConfig: [foundationdb_client] is not supported by the server");
-    }
-    if let Some(state_store) = &config.state_store {
-        state_store.validate()?;
-    }
-    Ok(())
-}
-
-/// Reject an application policy that relaxes a built-in bound, at load.
-///
-/// The policy is resolved again by composition, which is what actually builds
-/// the runner. Doing it here as well is deliberate: a configuration file is
-/// read by more than the startup path, and a value that can never be honoured
-/// should be refused where it is written, not where it is first used.
 fn validate_application_configuration(config: &NovaRocksConfig) -> Result<()> {
     if config.cluster.role == ClusterRole::Coordinator {
         crate::composition::validate_coordinator_workload(&config.runtime)?;
     }
-    config.application.state_store_policy.resolve()?;
     Ok(())
 }
 
@@ -629,13 +227,10 @@ fn validate_coordinator_shutdown_timeouts(config: &NovaRocksConfig) -> Result<()
     Ok(())
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct ServerConfig {
-    #[serde(default = "default_http_port")]
     pub http_port: u16,
-    #[serde(default = "default_coordinator_drain_timeout_ms")]
     pub coordinator_drain_timeout_ms: u64,
-    #[serde(default = "default_coordinator_cleanup_timeout_ms")]
     pub coordinator_cleanup_timeout_ms: u64,
 }
 
@@ -659,351 +254,133 @@ impl Default for ServerConfig {
     }
 }
 
-#[cfg(test)]
-fn reject_connector_config<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> std::result::Result<(), D::Error> {
-    #[derive(Deserialize)]
-    #[serde(deny_unknown_fields)]
-    struct RetiredConnectorConfig {
-        starrocks: Option<toml::Value>,
-        credentials: Option<toml::Value>,
-    }
-
-    let retired = RetiredConnectorConfig::deserialize(deserializer)?;
-    if retired.starrocks.is_some() {
-        return Err(serde::de::Error::custom(RETIRED_STARROCKS_CONFIG_ERROR));
-    }
-    if retired.credentials.is_some() {
-        return Err(serde::de::Error::custom(
-            RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR,
-        ));
-    }
-    Ok(())
-}
-
-#[derive(Clone, Debug, Deserialize, PartialEq, Eq)]
-#[serde(deny_unknown_fields)]
-pub struct StandaloneServerConfig {
-    #[serde(default = "default_trino_port")]
-    pub trino_port: u16,
-    #[serde(default = "default_trino_time_zone")]
-    pub trino_default_time_zone: String,
-    #[serde(default = "default_trino_client_timeout_ms")]
-    pub trino_client_timeout_ms: u64,
-    #[serde(default)]
-    pub trino_query_max_length: novarocks_trino_http::QueryTextLimit,
-    #[serde(default = "default_standalone_server_user")]
-    pub user: String,
-    #[serde(default = "default_standalone_mv_refresh_max_touched_groups")]
-    pub mv_refresh_max_touched_groups: usize,
-    #[serde(default = "default_standalone_mv_refresh_max_affected_partitions")]
-    pub mv_refresh_max_affected_partitions: usize,
-    #[serde(default = "default_standalone_mv_partition_state_max_entries")]
-    pub mv_partition_state_max_entries: usize,
-}
-
-fn default_trino_time_zone() -> String {
-    "UTC".to_owned()
-}
-
-fn default_trino_port() -> u16 {
-    8080
-}
 fn default_trino_client_timeout_ms() -> u64 {
     300_000
 }
 
-fn default_standalone_server_user() -> String {
-    "root".to_string()
-}
-
-fn default_standalone_mv_refresh_max_touched_groups() -> usize {
-    100_000
-}
-
-fn default_standalone_mv_refresh_max_affected_partitions() -> usize {
-    4_096
-}
-
-fn default_standalone_mv_partition_state_max_entries() -> usize {
-    10_000
-}
-
-#[cfg(test)]
-impl StandaloneServerConfig {
-    pub(crate) fn validated_trino_time_zone(
-        &self,
-    ) -> anyhow::Result<novarocks_scalar_types::TimeZoneKey> {
-        novarocks_scalar_types::TimeZoneKey::parse(&self.trino_default_time_zone)
-            .ok_or_else(|| anyhow::anyhow!("invalid standalone_server.trino_default_time_zone"))
-    }
-}
-
-impl Default for StandaloneServerConfig {
-    fn default() -> Self {
-        Self {
-            trino_port: default_trino_port(),
-            trino_default_time_zone: default_trino_time_zone(),
-            trino_client_timeout_ms: default_trino_client_timeout_ms(),
-            trino_query_max_length: novarocks_trino_http::QueryTextLimit::default(),
-            user: default_standalone_server_user(),
-            mv_refresh_max_touched_groups: default_standalone_mv_refresh_max_touched_groups(),
-            mv_refresh_max_affected_partitions:
-                default_standalone_mv_refresh_max_affected_partitions(),
-            mv_partition_state_max_entries: default_standalone_mv_partition_state_max_entries(),
-        }
-    }
-}
-
 /// Explicit FE-local governance bounds. These are Server configuration facts,
 /// not defaults manufactured by the Coordinator application host.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(default, deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct CoordinatorWorkloadRuntimeConfig {
-    #[serde(skip)]
     pub query_history: novarocks_query::query_control::ClientQueryHistoryConfig,
     /// Only the public coordinator properties select the default group limits.
-    #[serde(skip)]
     pub concurrency_limit: usize,
-    #[serde(skip)]
     pub waiting_limit: usize,
-    pub logical_participation_admission_issue_capacity: usize,
-    pub logical_participation_establish_capacity: usize,
     pub logical_rows_delivery_capacity: usize,
-    pub logical_remote_cleanup_timeout_ms: u64,
 }
 
 impl Default for CoordinatorWorkloadRuntimeConfig {
     fn default() -> Self {
         Self {
             query_history: novarocks_query::query_control::ClientQueryHistoryConfig::default(),
-            concurrency_limit: novarocks_workload_control::WorkloadConfig::default()
+            concurrency_limit: novarocks_query_admission::AdmissionConfig::default()
                 .query_concurrency_limit,
-            waiting_limit: novarocks_workload_control::WorkloadConfig::default().waiting_limit,
-            logical_participation_admission_issue_capacity: 16,
-            logical_participation_establish_capacity: 16,
+            waiting_limit: novarocks_query_admission::AdmissionConfig::default().waiting_limit,
             logical_rows_delivery_capacity: 32,
-            logical_remote_cleanup_timeout_ms: 5_000,
         }
     }
 }
 
-#[derive(Clone, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone)]
 pub struct RuntimeConfig {
-    #[serde(default = "default_exchange_receive_window_bytes")]
+    pub task_termination_timeout_ms: u64,
+    /// Zero is allowed: the worker then stops as soon as its work has exited.
+    pub shutdown_grace_period_ms: u64,
+    pub remote_task_max_error_duration_ms: u64,
+    pub task_client_timeout_ms: u64,
+    pub task_info_max_age_ms: u64,
     pub exchange_receive_window_bytes: usize,
-    #[serde(default = "default_exchange_send_buffer_bytes")]
     pub exchange_send_buffer_bytes: usize,
-    #[serde(default = "default_partitioning_buffer_bytes")]
     pub partitioning_buffer_bytes: usize,
-    #[serde(default = "default_exchange_transport_timeout_ms")]
     pub exchange_transport_timeout_ms: u64,
-    #[serde(default = "default_catalog_prune_interval_ms")]
+    pub mv_rewrite_index_reconciliation_interval_ms: u64,
     pub catalog_prune_interval_ms: u64,
-    #[serde(default = "default_catalog_prune_rpc_timeout_ms")]
     pub catalog_prune_rpc_timeout_ms: u64,
-    #[serde(default = "default_catalog_prune_max_inflight")]
     pub catalog_prune_max_inflight: usize,
-    #[serde(default = "default_catalog_materialization_attempt_timeout_ms")]
     pub catalog_materialization_attempt_timeout_ms: u64,
-    #[serde(default = "default_catalog_materialization_retry_initial_backoff_ms")]
     pub catalog_materialization_retry_initial_backoff_ms: u64,
-    #[serde(default = "default_catalog_materialization_retry_max_backoff_ms")]
     pub catalog_materialization_retry_max_backoff_ms: u64,
-    #[serde(default = "default_catalog_materialization_max_inflight")]
     pub catalog_materialization_max_inflight: usize,
-    #[serde(default = "default_catalog_bind_max_failed")]
     pub catalog_bind_max_failed: usize,
-    #[serde(default = "default_catalog_bind_failed_retention_ms")]
     pub catalog_bind_failed_retention_ms: u64,
-    #[serde(default = "default_catalog_bind_transient_retry_cooldown_ms")]
     pub catalog_bind_transient_retry_cooldown_ms: u64,
-    #[serde(default = "default_catalog_bind_provider_max_concurrent")]
-    pub catalog_bind_provider_max_concurrent: usize,
-    #[serde(default = "default_catalog_bind_provider_min_interval_ms")]
-    pub catalog_bind_provider_min_interval_ms: u64,
-    #[serde(default = "default_query_control_pre_start_timeout_ms")]
+    pub catalog_bind_connector_max_concurrent: usize,
+    pub catalog_bind_connector_min_interval_ms: u64,
     pub query_control_pre_start_timeout_ms: u64,
-    #[serde(default = "default_query_control_task_update_rpc_timeout_ms")]
     pub query_control_task_update_rpc_timeout_ms: u64,
-    #[serde(default = "default_query_control_task_update_retry_error_duration_ms")]
-    pub query_control_task_update_retry_error_duration_ms: u64,
-    #[serde(default = "default_query_control_task_update_retry_initial_backoff_ms")]
     pub query_control_task_update_retry_initial_backoff_ms: u64,
-    #[serde(default = "default_query_control_task_update_retry_max_backoff_ms")]
     pub query_control_task_update_retry_max_backoff_ms: u64,
-    #[serde(default = "default_task_dispatch_create_permits")]
-    pub task_dispatch_create_permits: usize,
-    #[serde(default = "default_task_dispatch_update_permits")]
-    pub task_dispatch_update_permits: usize,
-    #[serde(default = "default_task_dispatch_lifecycle_permits")]
-    pub task_dispatch_lifecycle_permits: usize,
-    #[serde(default = "default_task_dispatch_control_permits")]
-    pub task_dispatch_control_permits: usize,
-    #[serde(default = "default_task_operation_max_batch_items")]
-    pub task_operation_max_batch_items: usize,
-    #[serde(default = "default_task_operation_batch_target_encoded_bytes")]
-    pub task_operation_batch_target_encoded_bytes: usize,
-    #[serde(default = "default_task_query_backend_max_queued_operations")]
-    pub task_query_backend_max_queued_operations: usize,
-    #[serde(default = "default_task_query_backend_max_queued_bytes")]
-    pub task_query_backend_max_queued_bytes: usize,
-    #[serde(default = "default_task_backend_max_queued_operations")]
-    pub task_backend_max_queued_operations: usize,
-    #[serde(default = "default_task_backend_max_queued_bytes")]
-    pub task_backend_max_queued_bytes: usize,
-    #[serde(default = "default_task_preparation_max_workers")]
     pub task_preparation_max_workers: usize,
-    #[serde(default = "default_task_operation_queue_residence_ms")]
-    pub task_operation_queue_residence_ms: u64,
-    #[serde(default = "default_task_operation_create_wait_cap_ms")]
     pub task_operation_create_wait_cap_ms: u64,
-    #[serde(default = "default_task_operation_update_wait_cap_ms")]
     pub task_operation_update_wait_cap_ms: u64,
-    #[serde(default = "default_participation_lease_min_ms")]
-    pub participation_lease_min_ms: u64,
-    #[serde(default = "default_participation_lease_max_ms")]
-    pub participation_lease_max_ms: u64,
-    #[serde(default = "default_task_status_subscription_error_budget")]
-    pub task_status_subscription_error_budget: u32,
-    /// Joint Arrow-input plus encoded-output memory allowed per root stream.
-    #[serde(default = "default_result_retained_bytes_per_root")]
-    pub result_retained_bytes_per_root: usize,
-    /// Joint root input/output and producer capacity across the BE. RPC
-    /// connections are bounded by transport admission positions, not by this budget.
-    #[serde(default = "default_result_retained_bytes_per_process")]
-    pub result_retained_bytes_per_process: usize,
-    #[serde(default = "default_mem_limit")]
     pub mem_limit: String,
-    #[serde(default = "default_be_mem_limit_bytes")]
     pub be_mem_limit_bytes: u64,
-    #[serde(default = "default_optimizer_query_mem_limit_bytes")]
     pub optimizer_query_mem_limit_bytes: u64,
-    #[serde(default)]
     pub coordinator_workload: CoordinatorWorkloadRuntimeConfig,
     /// Maximum time a connector split source may wait for its first usable
     /// runtime-filter feedback domain. Zero disables this optimization wait.
-    #[serde(default = "default_connector_split_initial_dynamic_filter_wait_cap_ms")]
     pub connector_split_initial_dynamic_filter_wait_cap_ms: u64,
-    /// `0` means derive the backend count from the live BE registry (the normal path).
-    #[serde(default = "default_optimizer_effective_backend_count")]
-    pub optimizer_effective_backend_count: u64,
-    #[serde(default = "default_local_exchange_buffer_mem_limit_per_driver")]
-    pub local_exchange_buffer_mem_limit_per_driver: usize,
-    #[serde(default = "default_local_exchange_max_buffered_rows")]
-    pub local_exchange_max_buffered_rows: i64,
-    #[serde(default = "default_operator_buffer_chunks")]
-    pub operator_buffer_chunks: usize,
-    #[serde(default = "default_olap_sink_write_buffer_size_bytes")]
-    pub olap_sink_write_buffer_size_bytes: usize,
-    #[serde(default = "default_olap_sink_max_tablet_write_chunk_bytes")]
-    pub olap_sink_max_tablet_write_chunk_bytes: usize,
-    #[serde(default = "default_io_coalesce_read_enable")]
+    pub local_exchange_buffer_bytes: usize,
     pub io_coalesce_read_enable: bool,
-    #[serde(default = "default_io_coalesce_read_max_buffer_size")]
     pub io_coalesce_read_max_buffer_size: u64,
-    #[serde(default = "default_io_coalesce_read_max_distance_size")]
     pub io_coalesce_read_max_distance_size: u64,
-    #[serde(default = "default_pipeline_exec_thread_pool_thread_num")]
     pub pipeline_exec_thread_pool_thread_num: usize,
-    /// Fixed CPU workers for bounded BE root result production.
-    #[serde(default = "default_root_result_producer_threads")]
-    pub root_result_producer_threads: usize,
-    /// Finite root registrations, including dormant and active producers.
-    #[serde(default = "default_root_result_producer_positions")]
-    pub root_result_producer_positions: usize,
-    /// Requested stack bytes for each root CPU worker; zero is rejected.
-    #[serde(default = "default_root_result_producer_stack_bytes")]
-    pub root_result_producer_stack_bytes: usize,
-    #[serde(default = "default_data_runtime_worker_threads")]
+    /// Already resolved separately for each role, including automatic sizing.
+    pub coordination_runtime_worker_threads: std::num::NonZeroUsize,
     pub data_runtime_worker_threads: usize,
-    #[serde(default = "default_data_runtime_max_blocking_threads")]
     pub data_runtime_max_blocking_threads: usize,
     /// BE-local runtime for object-store scan I/O. Zero derives a small worker
     /// count from CPU capacity.
-    #[serde(default = "default_scan_io_worker_threads")]
     pub scan_io_worker_threads: usize,
-    #[serde(default = "default_scan_io_max_blocking_threads")]
     pub scan_io_max_blocking_threads: usize,
     /// Concurrent physical scan range requests across this backend.
-    #[serde(default = "default_scan_range_process_window")]
     pub scan_range_process_window: usize,
     /// Concurrent physical scan range requests from one scan source.
-    #[serde(default = "default_scan_range_source_window")]
     pub scan_range_source_window: usize,
     /// Bounded pending range groups across demand and speculative reads.
-    #[serde(default = "default_scan_range_queue_capacity")]
     pub scan_range_queue_capacity: usize,
     /// Maximum physical input backing retained by one scan's speculative successors.
-    #[serde(default = "default_prefetch_input_bytes_per_stream")]
     pub prefetch_input_bytes_per_stream: usize,
     /// Maximum speculative successor candidates held by one scan stream.
-    #[serde(default = "default_prefetch_max_candidates")]
     pub prefetch_max_candidates: usize,
-    #[serde(default = "default_prefetch_pause_release_ms")]
     pub prefetch_pause_release_ms: u64,
-    #[serde(default = "default_prefetch_rearm_ms")]
     pub prefetch_rearm_ms: u64,
-    #[serde(default = "default_prefetch_progress_bucket_ms")]
     pub prefetch_progress_bucket_ms: u64,
     /// Listener-local runtime and per-method task ingress capacities for both
     /// deployable roles. FE uses the runtime settings; BE also uses the task
     /// ingress settings.
-    #[serde(default)]
     pub native_ingress: RpcIngressRuntimeConfig,
-    #[serde(default = "default_profile_report_interval")]
     pub profile_report_interval: i64,
-    #[serde(default = "default_table_schema_service_max_retries")]
     pub table_schema_service_max_retries: usize,
-    #[serde(default = "default_table_schema_service_cache_capacity")]
     pub table_schema_service_cache_capacity: u64,
-    #[serde(default)]
     pub runtime_filter_scan_wait_time_ms_override: Option<i64>,
-    #[serde(default)]
     pub runtime_filter_wait_timeout_ms_override: Option<i64>,
-    #[serde(default)]
     pub object_storage: ObjectStorageConfig,
-    #[serde(default)]
     pub cache: CacheConfig,
-    #[serde(default)]
     pub memory: RuntimeMemoryConfig,
-    #[serde(default)]
     pub path_rewrite: PathRewriteConfig,
-    #[serde(default)]
     pub execution_services: ExecutionServicesConfig,
 }
 
 /// `[runtime.native_ingress]` is shared by FE and BE role configuration.
 /// The FE listener consumes the runtime sizing; task admission applies only
 /// to the BE listener. Waiting slots are finite and may be zero.
-#[derive(Clone, Debug, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Debug)]
 pub struct RpcIngressRuntimeConfig {
-    #[serde(default = "default_worker_threads")]
     pub worker_threads: usize,
-    #[serde(default = "default_max_blocking_threads")]
     pub max_blocking_threads: usize,
-    #[serde(default = "default_ordinary_running")]
-    pub ordinary_running: usize,
-    #[serde(default = "default_ordinary_waiting")]
-    pub ordinary_waiting: usize,
-    #[serde(default = "default_control_worker_threads")]
     pub control_worker_threads: usize,
-    #[serde(default = "default_ordinary_message_max_bytes")]
+    pub exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits,
     pub ordinary_request_max_bytes: usize,
-    #[serde(default = "default_ordinary_message_max_bytes")]
     pub ordinary_response_max_bytes: usize,
-    #[serde(default = "default_control_request_max_bytes")]
     pub control_request_max_bytes: usize,
-    #[serde(default = "default_ordinary_message_max_bytes")]
     pub control_response_max_bytes: usize,
 }
 
 impl RpcIngressRuntimeConfig {
-    pub fn message_limits(&self) -> novarocks_native_adapter::TransportMessageLimits {
-        novarocks_native_adapter::TransportMessageLimits {
+    pub fn message_limits(&self) -> novarocks_rpc_codec::TransportMessageLimits {
+        novarocks_rpc_codec::TransportMessageLimits {
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -1011,13 +388,12 @@ impl RpcIngressRuntimeConfig {
         }
     }
 
-    pub fn to_adapter_config(&self) -> novarocks_native_adapter::rpc_server::RpcIngressConfig {
-        novarocks_native_adapter::rpc_server::RpcIngressConfig {
+    pub fn to_adapter_config(&self) -> novarocks_worker_rpc::rpc_server::RpcIngressConfig {
+        novarocks_worker_rpc::rpc_server::RpcIngressConfig {
             worker_threads: self.worker_threads,
             max_blocking_threads: self.max_blocking_threads,
-            ordinary_running: self.ordinary_running,
-            ordinary_waiting: self.ordinary_waiting,
             control_worker_threads: self.control_worker_threads,
+            exchange: self.exchange,
             ordinary_request_max_bytes: self.ordinary_request_max_bytes,
             ordinary_response_max_bytes: self.ordinary_response_max_bytes,
             control_request_max_bytes: self.control_request_max_bytes,
@@ -1029,7 +405,6 @@ impl RpcIngressRuntimeConfig {
         for (field, value) in [
             ("worker_threads", self.worker_threads),
             ("max_blocking_threads", self.max_blocking_threads),
-            ("ordinary_running", self.ordinary_running),
             ("control_worker_threads", self.control_worker_threads),
             (
                 "ordinary_request_max_bytes",
@@ -1049,9 +424,6 @@ impl RpcIngressRuntimeConfig {
                 bail!("runtime.native_ingress.{field} must be greater than 0");
             }
         }
-        if self.ordinary_running > self.max_blocking_threads {
-            bail!("runtime.native_ingress.ordinary_running must not exceed max_blocking_threads");
-        }
         if self.control_request_max_bytes > self.ordinary_request_max_bytes {
             bail!(
                 "runtime.native_ingress.control_request_max_bytes must not exceed ordinary_request_max_bytes"
@@ -1062,15 +434,22 @@ impl RpcIngressRuntimeConfig {
                 "runtime.native_ingress.control_response_max_bytes must not exceed ordinary_response_max_bytes"
             );
         }
+        use novarocks_rpc_codec::budget::ExchangeReceiveLimits;
+        if self.exchange.response_size < ExchangeReceiveLimits::MIN_RESPONSE_SIZE {
+            bail!("exchange.max-response-size must be at least 1MB");
+        }
+        if !ExchangeReceiveLimits::content_length_fits_frame(self.exchange.content_length) {
+            bail!(
+                "exchange.http-client.max-response-content-length must fit the gRPC length prefix and frame"
+            );
+        }
         if self.message_limits().validate().is_none() {
             bail!(
                 "runtime.native_ingress message lengths must be nonzero and fit the gRPC 4-byte length prefix"
             );
         }
-        if self.ordinary_running > tokio::sync::Semaphore::MAX_PERMITS
-            || self.ordinary_waiting > tokio::sync::Semaphore::MAX_PERMITS
-        {
-            bail!("runtime.native_ingress ordinary gate exceeds semaphore capacity");
+        if self.max_blocking_threads > tokio::sync::Semaphore::MAX_PERMITS {
+            bail!("runtime.native_ingress.max_blocking_threads exceeds semaphore capacity");
         }
         Ok(())
     }
@@ -1081,9 +460,8 @@ impl Default for RpcIngressRuntimeConfig {
         Self {
             worker_threads: default_worker_threads(),
             max_blocking_threads: default_max_blocking_threads(),
-            ordinary_running: default_ordinary_running(),
-            ordinary_waiting: default_ordinary_waiting(),
             control_worker_threads: default_control_worker_threads(),
+            exchange: novarocks_rpc_codec::budget::ExchangeReceiveLimits::DEFAULT,
             ordinary_request_max_bytes: default_ordinary_message_max_bytes(),
             ordinary_response_max_bytes: default_ordinary_message_max_bytes(),
             control_request_max_bytes: default_control_request_max_bytes(),
@@ -1098,12 +476,6 @@ fn default_worker_threads() -> usize {
 fn default_max_blocking_threads() -> usize {
     64
 }
-fn default_ordinary_running() -> usize {
-    8
-}
-fn default_ordinary_waiting() -> usize {
-    8
-}
 fn default_control_worker_threads() -> usize {
     4
 }
@@ -1115,30 +487,20 @@ fn default_control_request_max_bytes() -> usize {
 }
 
 /// Worker-side settings resolved from the role's deployment inputs.
-#[derive(Clone, Default, Deserialize)]
-#[serde(deny_unknown_fields)]
+#[derive(Clone, Default)]
 pub struct RuntimeMemoryConfig {
-    #[serde(default)]
     pub headroom_bytes: Option<u64>,
-    #[serde(skip)]
     pub(crate) worker_layout: Option<WorkerMemoryLayout>,
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct ObjectStorageConfig {
-    #[serde(default)]
     pub retry_max_times: Option<usize>,
-    #[serde(default)]
     pub retry_min_delay_ms: Option<u64>,
-    #[serde(default)]
     pub retry_max_delay_ms: Option<u64>,
-    #[serde(default)]
     pub timeout_ms: Option<u64>,
-    #[serde(default)]
     pub io_timeout_ms: Option<u64>,
-    #[serde(default = "default_object_storage_retry_log_summary_interval_ms")]
     pub retry_log_summary_interval_ms: u64,
-    #[serde(default = "default_object_storage_retry_log_first_n")]
     pub retry_log_first_n: u32,
 }
 
@@ -1155,6 +517,22 @@ impl ObjectStorageConfig {
     }
 }
 
+fn default_remote_task_max_error_duration_ms() -> u64 {
+    60_000
+}
+fn default_task_client_timeout_ms() -> u64 {
+    120_000
+}
+fn default_task_info_max_age_ms() -> u64 {
+    300_000
+}
+fn default_shutdown_grace_period_ms() -> u64 {
+    120_000
+}
+fn default_task_termination_timeout_ms() -> u64 {
+    novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT.as_millis() as u64
+}
+
 fn default_exchange_receive_window_bytes() -> usize {
     DEFAULT_EXCHANGE_RECEIVE_WINDOW_BYTES
 }
@@ -1169,6 +547,10 @@ fn default_partitioning_buffer_bytes() -> usize {
 
 fn default_exchange_transport_timeout_ms() -> u64 {
     duration_millis(ExchangeFlowLimits::default().transport_timeout())
+}
+
+fn default_mv_rewrite_index_reconciliation_interval_ms() -> u64 {
+    600_000
 }
 
 fn default_catalog_prune_interval_ms() -> u64 {
@@ -1204,10 +586,10 @@ fn default_catalog_bind_failed_retention_ms() -> u64 {
 fn default_catalog_bind_transient_retry_cooldown_ms() -> u64 {
     1_000
 }
-fn default_catalog_bind_provider_max_concurrent() -> usize {
+fn default_catalog_bind_connector_max_concurrent() -> usize {
     4
 }
-fn default_catalog_bind_provider_min_interval_ms() -> u64 {
+fn default_catalog_bind_connector_min_interval_ms() -> u64 {
     0
 }
 
@@ -1217,9 +599,6 @@ fn default_query_control_pre_start_timeout_ms() -> u64 {
 fn default_query_control_task_update_rpc_timeout_ms() -> u64 {
     5_000
 }
-fn default_query_control_task_update_retry_error_duration_ms() -> u64 {
-    30_000
-}
 fn default_query_control_task_update_retry_initial_backoff_ms() -> u64 {
     100
 }
@@ -1227,59 +606,10 @@ fn default_query_control_task_update_retry_max_backoff_ms() -> u64 {
     1_000
 }
 
-/// Every default below is read from the neutral type that owns the frozen
-/// value, so a contract change moves the configuration default with it and the
-/// number is never written down twice.
-fn default_task_dispatch_create_permits() -> usize {
-    DispatchBudget::DEFAULT.create_permits()
-}
-
-fn default_task_dispatch_update_permits() -> usize {
-    DispatchBudget::DEFAULT.update_permits()
-}
-
-fn default_task_dispatch_lifecycle_permits() -> usize {
-    DispatchBudget::DEFAULT.lifecycle_permits()
-}
-
-fn default_task_dispatch_control_permits() -> usize {
-    DispatchBudget::DEFAULT.control_permits()
-}
-
-fn default_task_operation_max_batch_items() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_batch_items()
-}
-
-fn default_task_operation_batch_target_encoded_bytes() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.batch_target_encoded_bytes()
-}
-
-fn default_task_query_backend_max_queued_operations() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_query_backend_queued_operations()
-}
-
-fn default_task_query_backend_max_queued_bytes() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_query_backend_queued_bytes()
-}
-
-fn default_task_backend_max_queued_operations() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_backend_queued_operations()
-}
-
-fn default_task_backend_max_queued_bytes() -> usize {
-    CoordinatorTaskTransportBudget::DEFAULT.max_backend_queued_bytes()
-}
-
 fn default_task_preparation_max_workers() -> usize {
     novarocks_worker::TaskPreparationLimits::default().workers()
 }
 
-fn default_task_operation_queue_residence_ms() -> u64 {
-    duration_millis(CoordinatorTaskTransportBudget::DEFAULT.coordinator_queue_residence())
-}
-
-/// `OperationWaitCaps` exposes no accessor for either cap, so both defaults
-/// come from the `MaxWait` constants its own `DEFAULT` is built from.
 fn default_task_operation_create_wait_cap_ms() -> u64 {
     duration_millis(MaxWait::DEFAULT_CREATE)
 }
@@ -1288,100 +618,21 @@ fn default_task_operation_update_wait_cap_ms() -> u64 {
     duration_millis(MaxWait::DEFAULT_UPDATE)
 }
 
-fn default_participation_lease_min_ms() -> u64 {
-    duration_millis(LeaseBounds::DEFAULT.min())
-}
-
-fn default_participation_lease_max_ms() -> u64 {
-    duration_millis(LeaseBounds::DEFAULT.max())
-}
-
-/// How many times a lost status stream may be reopened from its cursors.
-///
-/// No neutral type owns this number: the protocol requires the budget to be
-/// bounded without fixing its size, so the deployment owns it.
-fn default_task_status_subscription_error_budget() -> u32 {
-    DEFAULT_STATUS_SUBSCRIPTION_ERROR_BUDGET
-}
-
 fn duration_millis(value: Duration) -> u64 {
     u64::try_from(value.as_millis()).unwrap_or(u64::MAX)
 }
 
-/// Validates the task protocol's configured budgets.
-///
-/// Every count and every duration must be positive, and every paired bound
-/// must be ordered: a per-query bound cannot exceed its per-process total, a
-/// descriptor cannot be larger than the batch that would carry it, the
-/// process transport can retain one maximum ordinary and one maximum control
-/// batch in both queue-side and encoded form, and a lease range cannot be
-/// inverted.
 fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
-    let nonzero_counts = [
-        (
-            "runtime.task_dispatch_create_permits",
-            runtime.task_dispatch_create_permits,
-        ),
-        (
-            "runtime.task_dispatch_update_permits",
-            runtime.task_dispatch_update_permits,
-        ),
-        (
-            "runtime.task_dispatch_lifecycle_permits",
-            runtime.task_dispatch_lifecycle_permits,
-        ),
-        (
-            "runtime.task_dispatch_control_permits",
-            runtime.task_dispatch_control_permits,
-        ),
-        (
-            "runtime.task_operation_max_batch_items",
-            runtime.task_operation_max_batch_items,
-        ),
-        (
-            "runtime.task_operation_batch_target_encoded_bytes",
-            runtime.task_operation_batch_target_encoded_bytes,
-        ),
-        (
-            "runtime.task_query_backend_max_queued_operations",
-            runtime.task_query_backend_max_queued_operations,
-        ),
-        (
-            "runtime.task_query_backend_max_queued_bytes",
-            runtime.task_query_backend_max_queued_bytes,
-        ),
-        (
-            "runtime.task_backend_max_queued_operations",
-            runtime.task_backend_max_queued_operations,
-        ),
-        (
-            "runtime.task_backend_max_queued_bytes",
-            runtime.task_backend_max_queued_bytes,
-        ),
-        (
-            "runtime.task_preparation_max_workers",
-            runtime.task_preparation_max_workers,
-        ),
-    ];
-    for (field, value) in nonzero_counts {
-        if value == 0 {
-            bail!("{field} must be greater than 0");
-        }
-    }
-    if runtime.task_operation_max_batch_items > CoordinatorTaskTransportBudget::MAX_BATCH_ITEMS {
-        bail!(
-            "runtime.task_operation_max_batch_items must be between 1 and {}",
-            CoordinatorTaskTransportBudget::MAX_BATCH_ITEMS
-        );
-    }
-    if runtime.task_status_subscription_error_budget == 0 {
-        bail!("runtime.task_status_subscription_error_budget must be greater than 0");
+    if runtime.task_preparation_max_workers == 0 {
+        bail!("runtime.task_preparation_max_workers must be greater than 0");
     }
     let nonzero_durations = [
         (
-            "runtime.task_operation_queue_residence_ms",
-            runtime.task_operation_queue_residence_ms,
+            "query.remote-task.max-error-duration",
+            runtime.remote_task_max_error_duration_ms,
         ),
+        ("task.client.timeout", runtime.task_client_timeout_ms),
+        ("task.info.max-age", runtime.task_info_max_age_ms),
         (
             "runtime.task_operation_create_wait_cap_ms",
             runtime.task_operation_create_wait_cap_ms,
@@ -1389,14 +640,6 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
         (
             "runtime.task_operation_update_wait_cap_ms",
             runtime.task_operation_update_wait_cap_ms,
-        ),
-        (
-            "runtime.participation_lease_min_ms",
-            runtime.participation_lease_min_ms,
-        ),
-        (
-            "runtime.participation_lease_max_ms",
-            runtime.participation_lease_max_ms,
         ),
     ];
     for (field, value) in nonzero_durations {
@@ -1406,70 +649,47 @@ fn validate_task_execution_config(runtime: &RuntimeConfig) -> Result<()> {
     }
     novarocks_worker::TaskPreparationLimits::try_new(runtime.task_preparation_max_workers)
         .map_err(|error| anyhow::anyhow!("invalid preparation limits: {error}"))?;
-    if runtime.participation_lease_max_ms < runtime.participation_lease_min_ms {
-        bail!(
-            "runtime.participation_lease_max_ms must be at least runtime.participation_lease_min_ms"
-        );
+    if runtime.task_client_timeout_ms >= runtime.task_info_max_age_ms {
+        bail!("task.client.timeout must be shorter than task.info.max-age");
     }
-    if runtime.task_query_backend_max_queued_operations > runtime.task_backend_max_queued_operations
-    {
-        bail!(
-            "runtime.task_query_backend_max_queued_operations must not exceed runtime.task_backend_max_queued_operations"
-        );
+    let now = std::time::Instant::now();
+    for (field, millis) in nonzero_durations {
+        if now.checked_add(Duration::from_millis(millis)).is_none() {
+            bail!("{field} exceeds the local monotonic clock range");
+        }
     }
-    if runtime.task_query_backend_max_queued_bytes > runtime.task_backend_max_queued_bytes {
-        bail!(
-            "runtime.task_query_backend_max_queued_bytes must not exceed runtime.task_backend_max_queued_bytes"
-        );
-    }
-    let transport = CoordinatorTaskTransportBudget::try_new(
-        runtime.task_operation_max_batch_items,
-        runtime.task_operation_batch_target_encoded_bytes,
-        runtime.native_ingress.message_limits(),
-        runtime.task_query_backend_max_queued_operations,
-        runtime.task_query_backend_max_queued_bytes,
-        runtime.task_backend_max_queued_operations,
-        runtime.task_backend_max_queued_bytes,
-        Duration::from_millis(runtime.task_operation_queue_residence_ms),
-    )
-    .ok_or_else(|| anyhow::anyhow!("invalid runtime task transport policy"))?;
-    novarocks_coordinator::RequestWindows::for_transport(transport.into_codec())
-        .map_err(|error| anyhow::anyhow!("runtime.task_backend_max_queued_bytes / runtime.task_query_backend_max_queued_bytes: {error}"))?;
     let wait_ceiling = duration_millis(MaxWait::MAX_REPRESENTABLE);
     if runtime.task_operation_create_wait_cap_ms > wait_ceiling
         || runtime.task_operation_update_wait_cap_ms > wait_ceiling
     {
         bail!("task operation wait caps must not exceed {wait_ceiling} ms");
     }
-    let lease_ceiling = duration_millis(LeaseValidFor::MAX_REPRESENTABLE);
-    if runtime.participation_lease_max_ms > lease_ceiling {
-        bail!("runtime.participation_lease_max_ms must not exceed {lease_ceiling} ms");
+    let remote = Duration::from_millis(runtime.remote_task_max_error_duration_ms);
+    let longest = Duration::from_millis(
+        runtime
+            .task_operation_create_wait_cap_ms
+            .max(runtime.task_operation_update_wait_cap_ms),
+    );
+    if now
+        .checked_add(remote)
+        .and_then(|end| end.checked_add(longest))
+        .is_none()
+    {
+        bail!(
+            "query.remote-task.max-error-duration plus the longest operation wait exceeds the local monotonic clock range"
+        );
     }
     Ok(())
 }
 
-fn validate_result_retained_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker::WorkerResultRetainedLimits::try_new(
-        runtime.result_retained_bytes_per_root,
-        runtime.result_retained_bytes_per_process,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("validate result retained-byte limits")?;
-    Ok(())
-}
-
-fn validate_root_producer_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_native_adapter::root_result_session::RootProducerLimits::try_new(
-        runtime.root_result_producer_threads,
-        runtime.root_result_producer_positions,
-        runtime.root_result_producer_stack_bytes,
-    )
-    .map_err(anyhow::Error::msg)
-    .context("validate runtime root result producer limits")?;
-    Ok(())
-}
-
 fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
+    let interval =
+        std::time::Duration::from_millis(runtime.mv_rewrite_index_reconciliation_interval_ms);
+    if interval.is_zero() || std::time::Instant::now().checked_add(interval).is_none() {
+        bail!(
+            "runtime.mv_rewrite_index_reconciliation_interval_ms must be positive and fit the monotonic clock"
+        );
+    }
     let nonzero_durations = [
         (
             "runtime.catalog_prune_interval_ms",
@@ -1480,16 +700,16 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
             runtime.catalog_prune_rpc_timeout_ms,
         ),
         (
+            "runtime.task_termination_timeout_ms",
+            runtime.task_termination_timeout_ms,
+        ),
+        (
             "runtime.query_control_pre_start_timeout_ms",
             runtime.query_control_pre_start_timeout_ms,
         ),
         (
             "runtime.query_control_task_update_rpc_timeout_ms",
             runtime.query_control_task_update_rpc_timeout_ms,
-        ),
-        (
-            "runtime.query_control_task_update_retry_error_duration_ms",
-            runtime.query_control_task_update_retry_error_duration_ms,
         ),
         (
             "runtime.query_control_task_update_retry_initial_backoff_ms",
@@ -1510,7 +730,7 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
     }
     if runtime.catalog_materialization_max_inflight == 0
         || runtime.catalog_bind_max_failed == 0
-        || runtime.catalog_bind_provider_max_concurrent == 0
+        || runtime.catalog_bind_connector_max_concurrent == 0
     {
         bail!("catalog materialization and bind capacities must be greater than 0");
     }
@@ -1533,20 +753,6 @@ fn validate_query_control_config(runtime: &RuntimeConfig) -> Result<()> {
             "runtime.query_control_task_update_retry_initial_backoff_ms must not exceed runtime.query_control_task_update_retry_max_backoff_ms"
         );
     }
-    if runtime.query_control_task_update_rpc_timeout_ms
-        > runtime.query_control_task_update_retry_error_duration_ms
-    {
-        bail!(
-            "runtime.query_control_task_update_rpc_timeout_ms must not exceed runtime.query_control_task_update_retry_error_duration_ms"
-        );
-    }
-    if runtime.query_control_task_update_retry_max_backoff_ms
-        > runtime.query_control_task_update_retry_error_duration_ms
-    {
-        bail!(
-            "runtime.query_control_task_update_retry_max_backoff_ms must not exceed runtime.query_control_task_update_retry_error_duration_ms"
-        );
-    }
     Ok(())
 }
 
@@ -1566,54 +772,12 @@ fn default_connector_split_initial_dynamic_filter_wait_cap_ms() -> u64 {
     1_000
 }
 
-fn default_optimizer_effective_backend_count() -> u64 {
-    0
-}
-
-fn default_local_exchange_buffer_mem_limit_per_driver() -> usize {
+fn default_local_exchange_buffer_bytes() -> usize {
     128 * 1024 * 1024
-}
-
-fn default_local_exchange_max_buffered_rows() -> i64 {
-    -1
-}
-
-fn default_operator_buffer_chunks() -> usize {
-    8
-}
-
-fn default_olap_sink_write_buffer_size_bytes() -> usize {
-    100 * 1024 * 1024 // 100MB, aligned with StarRocks `write_buffer_size`
-}
-
-fn default_olap_sink_max_tablet_write_chunk_bytes() -> usize {
-    512 * 1024 * 1024 // 512MB, aligned with StarRocks `max_tablet_write_chunk_bytes`
-}
-
-fn default_result_retained_bytes_per_root() -> usize {
-    16 * 1024 * 1024
-}
-
-fn default_result_retained_bytes_per_process() -> usize {
-    usize::try_from(novarocks_worker::root_result_channel::ROOT_PROCESS_BYTES)
-        .expect("the frozen Process capacity requires a 64-bit target")
 }
 
 fn default_pipeline_exec_thread_pool_thread_num() -> usize {
     0 // 0 means use CPU cores
-}
-
-fn default_root_result_producer_threads() -> usize {
-    1
-}
-
-fn default_root_result_producer_positions() -> usize {
-    // Both active and overlapping registrations for 320 client and 4 internal roots.
-    648
-}
-
-fn default_root_result_producer_stack_bytes() -> usize {
-    1024 * 1024
 }
 
 fn default_data_runtime_worker_threads() -> usize {
@@ -1665,7 +829,7 @@ fn default_prefetch_progress_bucket_ms() -> u64 {
 }
 
 fn validate_scan_io_config(runtime: &RuntimeConfig) -> Result<()> {
-    novarocks_worker::ScanPreparationConfig::try_new(
+    novarocks_worker_execution::ScanPreparationConfig::try_new(
         runtime.prefetch_input_bytes_per_stream,
         runtime.prefetch_max_candidates,
         std::time::Duration::from_millis(runtime.prefetch_pause_release_ms),
@@ -1733,10 +897,17 @@ fn default_object_storage_retry_log_first_n() -> u32 {
 impl Default for RuntimeConfig {
     fn default() -> Self {
         Self {
+            task_termination_timeout_ms: default_task_termination_timeout_ms(),
+            shutdown_grace_period_ms: default_shutdown_grace_period_ms(),
+            remote_task_max_error_duration_ms: default_remote_task_max_error_duration_ms(),
+            task_client_timeout_ms: default_task_client_timeout_ms(),
+            task_info_max_age_ms: default_task_info_max_age_ms(),
             exchange_receive_window_bytes: default_exchange_receive_window_bytes(),
             exchange_send_buffer_bytes: default_exchange_send_buffer_bytes(),
             partitioning_buffer_bytes: default_partitioning_buffer_bytes(),
             exchange_transport_timeout_ms: default_exchange_transport_timeout_ms(),
+            mv_rewrite_index_reconciliation_interval_ms:
+                default_mv_rewrite_index_reconciliation_interval_ms(),
             catalog_prune_interval_ms: default_catalog_prune_interval_ms(),
             catalog_prune_rpc_timeout_ms: default_catalog_prune_rpc_timeout_ms(),
             catalog_prune_max_inflight: default_catalog_prune_max_inflight(),
@@ -1751,38 +922,19 @@ impl Default for RuntimeConfig {
             catalog_bind_failed_retention_ms: default_catalog_bind_failed_retention_ms(),
             catalog_bind_transient_retry_cooldown_ms:
                 default_catalog_bind_transient_retry_cooldown_ms(),
-            catalog_bind_provider_max_concurrent: default_catalog_bind_provider_max_concurrent(),
-            catalog_bind_provider_min_interval_ms: default_catalog_bind_provider_min_interval_ms(),
+            catalog_bind_connector_max_concurrent: default_catalog_bind_connector_max_concurrent(),
+            catalog_bind_connector_min_interval_ms: default_catalog_bind_connector_min_interval_ms(
+            ),
             query_control_pre_start_timeout_ms: default_query_control_pre_start_timeout_ms(),
             query_control_task_update_rpc_timeout_ms:
                 default_query_control_task_update_rpc_timeout_ms(),
-            query_control_task_update_retry_error_duration_ms:
-                default_query_control_task_update_retry_error_duration_ms(),
             query_control_task_update_retry_initial_backoff_ms:
                 default_query_control_task_update_retry_initial_backoff_ms(),
             query_control_task_update_retry_max_backoff_ms:
                 default_query_control_task_update_retry_max_backoff_ms(),
-            task_dispatch_create_permits: default_task_dispatch_create_permits(),
-            task_dispatch_update_permits: default_task_dispatch_update_permits(),
-            task_dispatch_lifecycle_permits: default_task_dispatch_lifecycle_permits(),
-            task_dispatch_control_permits: default_task_dispatch_control_permits(),
-            task_operation_max_batch_items: default_task_operation_max_batch_items(),
-            task_operation_batch_target_encoded_bytes:
-                default_task_operation_batch_target_encoded_bytes(),
-            task_query_backend_max_queued_operations:
-                default_task_query_backend_max_queued_operations(),
-            task_query_backend_max_queued_bytes: default_task_query_backend_max_queued_bytes(),
-            task_backend_max_queued_operations: default_task_backend_max_queued_operations(),
-            task_backend_max_queued_bytes: default_task_backend_max_queued_bytes(),
             task_preparation_max_workers: default_task_preparation_max_workers(),
-            task_operation_queue_residence_ms: default_task_operation_queue_residence_ms(),
             task_operation_create_wait_cap_ms: default_task_operation_create_wait_cap_ms(),
             task_operation_update_wait_cap_ms: default_task_operation_update_wait_cap_ms(),
-            participation_lease_min_ms: default_participation_lease_min_ms(),
-            participation_lease_max_ms: default_participation_lease_max_ms(),
-            task_status_subscription_error_budget: default_task_status_subscription_error_budget(),
-            result_retained_bytes_per_root: default_result_retained_bytes_per_root(),
-            result_retained_bytes_per_process: default_result_retained_bytes_per_process(),
             mem_limit: default_mem_limit(),
             memory: RuntimeMemoryConfig::default(),
             be_mem_limit_bytes: default_be_mem_limit_bytes(),
@@ -1790,21 +942,13 @@ impl Default for RuntimeConfig {
             coordinator_workload: CoordinatorWorkloadRuntimeConfig::default(),
             connector_split_initial_dynamic_filter_wait_cap_ms:
                 default_connector_split_initial_dynamic_filter_wait_cap_ms(),
-            optimizer_effective_backend_count: default_optimizer_effective_backend_count(),
-            local_exchange_buffer_mem_limit_per_driver:
-                default_local_exchange_buffer_mem_limit_per_driver(),
-            local_exchange_max_buffered_rows: default_local_exchange_max_buffered_rows(),
-            operator_buffer_chunks: default_operator_buffer_chunks(),
-            olap_sink_write_buffer_size_bytes: default_olap_sink_write_buffer_size_bytes(),
-            olap_sink_max_tablet_write_chunk_bytes: default_olap_sink_max_tablet_write_chunk_bytes(
-            ),
+            local_exchange_buffer_bytes: default_local_exchange_buffer_bytes(),
             io_coalesce_read_enable: default_io_coalesce_read_enable(),
             io_coalesce_read_max_buffer_size: default_io_coalesce_read_max_buffer_size(),
             io_coalesce_read_max_distance_size: default_io_coalesce_read_max_distance_size(),
             pipeline_exec_thread_pool_thread_num: default_pipeline_exec_thread_pool_thread_num(),
-            root_result_producer_threads: default_root_result_producer_threads(),
-            root_result_producer_positions: default_root_result_producer_positions(),
-            root_result_producer_stack_bytes: default_root_result_producer_stack_bytes(),
+            coordination_runtime_worker_threads: std::thread::available_parallelism()
+                .unwrap_or(std::num::NonZeroUsize::MIN),
             data_runtime_worker_threads: default_data_runtime_worker_threads(),
             data_runtime_max_blocking_threads: default_data_runtime_max_blocking_threads(),
             scan_io_worker_threads: default_scan_io_worker_threads(),
@@ -1845,33 +989,25 @@ impl Default for ObjectStorageConfig {
     }
 }
 
-#[derive(Clone, Default, Deserialize)]
+#[derive(Clone, Default)]
 pub struct PathRewriteConfig {
-    #[serde(default)]
     pub enable: bool,
-    #[serde(default)]
     pub from_prefix: String,
-    #[serde(default)]
     pub to_prefix: String,
 }
 
 /// Execution-service resource boundaries (IW-1).
 ///
-/// These knobs size the dedicated `sink_io` runtime and the async-sink queue.
+/// These knobs size the dedicated `sink_io` runtime.
 /// Defaults add only a few (mostly idle) threads and do not change all-in-one
 /// behavior. `metadata_io` and `commit` retain their existing runtime owners;
 /// backend filesystem scans use the separately composed scan I/O runtime.
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct ExecutionServicesConfig {
     /// Worker threads for the dedicated sink I/O runtime. 0 = min(4, cores).
-    #[serde(default = "default_sink_io_worker_threads")]
     pub sink_io_worker_threads: usize,
     /// Max blocking threads for the dedicated sink I/O runtime.
-    #[serde(default = "default_sink_io_max_blocking_threads")]
     pub sink_io_max_blocking_threads: usize,
-    /// Bounded queue capacity (chunks) for `AsyncSinkOperator` backpressure.
-    #[serde(default = "default_async_sink_queue_capacity")]
-    pub async_sink_queue_capacity: usize,
 }
 
 fn default_sink_io_worker_threads() -> usize {
@@ -1882,16 +1018,11 @@ fn default_sink_io_max_blocking_threads() -> usize {
     16
 }
 
-fn default_async_sink_queue_capacity() -> usize {
-    8
-}
-
 impl Default for ExecutionServicesConfig {
     fn default() -> Self {
         Self {
             sink_io_worker_threads: default_sink_io_worker_threads(),
             sink_io_max_blocking_threads: default_sink_io_max_blocking_threads(),
-            async_sink_queue_capacity: default_async_sink_queue_capacity(),
         }
     }
 }
@@ -1913,13 +1044,13 @@ impl ExecutionServicesConfig {
 impl RuntimeConfig {
     /// Resolves the exchange structural limits without constructing a runtime.
     pub fn exchange_flow_limits(&self) -> Result<ExchangeFlowLimits> {
-        let unit = novarocks_native_adapter::grantable_delivery_payload_bytes(
-            self.native_ingress.ordinary_request_max_bytes,
+        let unit = novarocks_rpc_codec::exchange_unit_codec::grantable_delivery_payload_bytes(
+            self.native_ingress.exchange.content_length,
         )
         .ok_or_else(|| {
             anyhow::anyhow!(
-                "runtime.native_ingress.ordinary_request_max_bytes must exceed the exchange delivery envelope of {} bytes",
-                novarocks_native_adapter::max_delivery_non_payload_bytes()
+                "exchange.http-client.max-response-content-length must exceed the exchange delivery envelope of {} bytes",
+                novarocks_rpc_codec::exchange_unit_codec::max_delivery_non_payload_bytes()
             )
         })?;
         ExchangeFlowLimits::try_new(
@@ -1939,10 +1070,11 @@ impl RuntimeConfig {
         if let Some(layout) = self.memory.worker_layout {
             return Ok(layout);
         }
-        Ok(WorkerMemoryLayout::new(
+        Ok(WorkerMemoryLayout::with_cache_budget(
             self.effective_process_mem_limit_bytes()?,
             self.memory.headroom_bytes,
             None,
+            self.cache.page_cache_capacity,
         )?)
     }
 
@@ -2003,82 +1135,18 @@ impl RuntimeConfig {
     }
 }
 
-#[derive(Clone, Deserialize)]
+#[derive(Clone)]
 pub struct CacheConfig {
-    #[serde(default = "default_page_cache_enable")]
-    pub page_cache_enable: bool,
-    #[serde(default = "default_page_cache_capacity")]
-    pub page_cache_capacity: usize,
-    #[serde(default = "default_page_cache_evict_probability")]
-    pub page_cache_evict_probability: u32,
-    #[serde(default = "default_parquet_meta_cache_enable")]
-    pub parquet_meta_cache_enable: bool,
-    #[serde(default = "default_parquet_meta_cache_capacity")]
-    pub parquet_meta_cache_capacity: usize,
-    #[serde(default = "default_parquet_meta_cache_ttl_seconds")]
-    pub parquet_meta_cache_ttl_seconds: u64,
-    #[serde(default = "default_parquet_page_cache_enable")]
-    pub parquet_page_cache_enable: bool,
-    #[serde(default = "default_parquet_page_cache_capacity")]
-    pub parquet_page_cache_capacity: usize,
-    #[serde(default = "default_parquet_page_cache_ttl_seconds")]
-    pub parquet_page_cache_ttl_seconds: u64,
-    #[serde(default = "default_parquet_page_cache_decompress_threshold")]
-    pub parquet_page_cache_decompress_threshold: f64,
-    #[serde(default = "default_datacache_enable")]
+    /// Bytes reserved outside the query pool for exact file ranges.
+    pub page_cache_capacity: u64,
+    pub(crate) private_cache_budget: bool,
     pub datacache_enable: bool,
-    #[serde(default = "default_datacache_disk_path")]
     pub datacache_disk_path: String,
-    #[serde(default = "default_datacache_disk_size")]
     pub datacache_disk_size: u64,
-    #[serde(default = "default_datacache_block_size")]
     pub datacache_block_size: u64,
-    #[serde(default = "default_datacache_checksum_enable")]
     pub datacache_checksum_enable: bool,
-    #[serde(default = "default_datacache_direct_io_enable")]
     pub datacache_direct_io_enable: bool,
-    #[serde(default = "default_datacache_io_align_unit_size")]
     pub datacache_io_align_unit_size: u64,
-}
-
-fn default_parquet_meta_cache_enable() -> bool {
-    true
-}
-
-fn default_page_cache_enable() -> bool {
-    true
-}
-
-fn default_page_cache_capacity() -> usize {
-    11_000
-}
-
-fn default_page_cache_evict_probability() -> u32 {
-    100
-}
-
-fn default_parquet_meta_cache_capacity() -> usize {
-    1000 // Cache up to 1000 file metadata entries
-}
-
-fn default_parquet_meta_cache_ttl_seconds() -> u64 {
-    3600 // 1 hour TTL
-}
-
-fn default_parquet_page_cache_enable() -> bool {
-    true
-}
-
-fn default_parquet_page_cache_capacity() -> usize {
-    10000 // Cache up to 10000 page entries (each entry can be several KB to MB)
-}
-
-fn default_parquet_page_cache_ttl_seconds() -> u64 {
-    1800 // 30 minutes TTL (shorter than metadata cache)
-}
-
-fn default_parquet_page_cache_decompress_threshold() -> f64 {
-    2.0 // Cache decompressed data if uncompressed_size <= 2.0 * compressed_size
 }
 
 fn default_datacache_enable() -> bool {
@@ -2112,17 +1180,8 @@ fn default_datacache_io_align_unit_size() -> u64 {
 impl Default for CacheConfig {
     fn default() -> Self {
         Self {
-            page_cache_enable: default_page_cache_enable(),
-            page_cache_capacity: default_page_cache_capacity(),
-            page_cache_evict_probability: default_page_cache_evict_probability(),
-            parquet_meta_cache_enable: default_parquet_meta_cache_enable(),
-            parquet_meta_cache_capacity: default_parquet_meta_cache_capacity(),
-            parquet_meta_cache_ttl_seconds: default_parquet_meta_cache_ttl_seconds(),
-            parquet_page_cache_enable: default_parquet_page_cache_enable(),
-            parquet_page_cache_capacity: default_parquet_page_cache_capacity(),
-            parquet_page_cache_ttl_seconds: default_parquet_page_cache_ttl_seconds(),
-            parquet_page_cache_decompress_threshold:
-                default_parquet_page_cache_decompress_threshold(),
+            page_cache_capacity: 0,
+            private_cache_budget: false,
             datacache_enable: default_datacache_enable(),
             datacache_disk_path: default_datacache_disk_path(),
             datacache_disk_size: default_datacache_disk_size(),
@@ -2135,1483 +1194,7 @@ impl Default for CacheConfig {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::{
-        ClusterConfig, ClusterRole, CoordinatorTaskTransportBudget, DEFAULT_MEM_LIMIT_SPEC,
-        DispatchBudget, LeaseBounds, LeaseValidFor, MaxWait, NovaRocksConfig,
-        RETIRED_STARROCKS_CONFIG_ERROR, RpcIngressRuntimeConfig, RuntimeConfig,
-        StandaloneServerConfig, validate_query_control_config, validate_result_retained_config,
-        validate_root_producer_config, validate_task_execution_config,
-    };
-
-    #[test]
-    fn worker_memory_defaults_use_the_existing_process_bound() {
-        let runtime = RuntimeConfig::default();
-        let bound = runtime.effective_process_mem_limit_bytes().unwrap();
-        let layout = runtime.effective_worker_memory_layout().unwrap();
-        let thirty_percent = (u128::from(bound) * 30 / 100) as u64;
-
-        assert_eq!(layout.process_bound_bytes(), bound);
-        assert_eq!(layout.headroom_bytes(), thirty_percent);
-        assert_eq!(layout.node_query_limit_bytes().get(), thirty_percent);
-        assert_eq!(layout.pool_capacity_bytes(), bound - thirty_percent);
-    }
-
-    #[test]
-    fn retired_worker_memory_keys_are_rejected_by_the_runtime_parser() {
-        for key in [
-            "capacity_bytes",
-            "control_bytes",
-            "query_max_memory_per_node_bytes",
-        ] {
-            let error = toml::from_str::<RuntimeConfig>(&format!("[memory]\n{key}=1\n"))
-                .err()
-                .expect("retired key rejected");
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("unknown field `{key}`")),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn exchange_flow_defaults_parse_and_resolve_to_the_execution_limits() {
-        let absent = toml::from_str::<RuntimeConfig>("").expect("omitted settings use defaults");
-        let resolved = absent.exchange_flow_limits().expect("valid defaults");
-        let explicit = RuntimeConfig::default()
-            .exchange_flow_limits()
-            .expect("valid explicit defaults");
-        assert_eq!(resolved, explicit);
-        let fallback = super::ExchangeFlowLimits::default();
-        assert_eq!(
-            resolved.receive_window_bytes(),
-            fallback.receive_window_bytes()
-        );
-        assert_eq!(resolved.transport_timeout(), fallback.transport_timeout());
-        let envelope = novarocks_native_adapter::max_delivery_non_payload_bytes();
-        assert_eq!(
-            resolved.max_unit_payload_bytes(),
-            novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES
-                - envelope
-        );
-        assert_ne!(
-            resolved.max_unit_payload_bytes(),
-            fallback.max_unit_payload_bytes()
-        );
-        assert_eq!(resolved.receive_window_bytes(), 33_554_432);
-        assert_eq!(absent.exchange_send_buffer_bytes, 33_554_432);
-        assert_eq!(
-            resolved.transport_timeout(),
-            std::time::Duration::from_secs(30)
-        );
-    }
-
-    #[test]
-    fn exchange_unit_bound_refuses_a_request_limit_that_cannot_hold_the_envelope() {
-        let mut runtime = RuntimeConfig::default();
-        runtime.native_ingress.ordinary_request_max_bytes = 128;
-        runtime.native_ingress.ordinary_response_max_bytes = 128;
-        runtime.native_ingress.control_request_max_bytes = 128;
-        runtime.native_ingress.control_response_max_bytes = 128;
-        let error = runtime
-            .exchange_flow_limits()
-            .expect_err("the envelope must fit inside the request limit")
-            .to_string();
-        assert!(
-            error.contains("runtime.native_ingress.ordinary_request_max_bytes"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn retired_exchange_idle_and_thread_settings_are_rejected_as_unknown_fields() {
-        let current = "exchange_transport_timeout_ms = 71\noperator_buffer_chunks = 3\n";
-        let runtime = toml::from_str::<RuntimeConfig>(current).expect("current settings parse");
-        assert_eq!(
-            runtime.exchange_flow_limits().unwrap().transport_timeout(),
-            std::time::Duration::from_millis(71)
-        );
-        assert_eq!(runtime.operator_buffer_chunks, 3);
-        for legacy in ["exchange_wait_ms", "exchange_io_threads"] {
-            let settings = format!("{current}{legacy} = 1\n");
-            let error = match toml::from_str::<RuntimeConfig>(&settings) {
-                Ok(_) => panic!("retired exchange setting was accepted: {legacy}"),
-                Err(error) => error.to_string(),
-            };
-            assert!(
-                error.contains("unknown field") && error.contains(legacy),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn exchange_flow_settings_preserve_explicit_values() {
-        let runtime = toml::from_str::<RuntimeConfig>(
-            "exchange_receive_window_bytes = 1024\n\
-             exchange_send_buffer_bytes = 2048\n\
-             exchange_transport_timeout_ms = 71\n",
-        )
-        .expect("explicit exchange settings parse");
-        let limits = runtime
-            .exchange_flow_limits()
-            .expect("valid explicit limits");
-        assert_eq!(limits.receive_window_bytes(), 1024);
-        assert_eq!(runtime.exchange_send_buffer_bytes, 2048);
-        assert_eq!(
-            limits.transport_timeout(),
-            std::time::Duration::from_millis(71)
-        );
-    }
-
-    #[test]
-    fn exchange_flow_settings_refuse_zero_window_or_timeout_without_clamping() {
-        for (settings, field) in [
-            (
-                "exchange_receive_window_bytes = 0",
-                "exchange_receive_window_bytes",
-            ),
-            (
-                "exchange_transport_timeout_ms = 0",
-                "exchange_transport_timeout_ms",
-            ),
-        ] {
-            let runtime = toml::from_str::<RuntimeConfig>(settings).expect("the raw values parse");
-            let error = runtime
-                .exchange_flow_limits()
-                .expect_err("invalid bounds are refused");
-            assert!(format!("{error:#}").contains(field), "{error:#}");
-        }
-    }
-
-    #[test]
-    fn root_producer_defaults_are_explicit_and_independent_of_other_pools() {
-        for runtime in [
-            RuntimeConfig::default(),
-            toml::from_str::<RuntimeConfig>("").expect("omitted root settings use defaults"),
-            toml::from_str::<RuntimeConfig>(
-                "pipeline_exec_thread_pool_thread_num = 96\ndata_runtime_worker_threads = 32\n",
-            )
-            .expect("unrelated pool settings parse"),
-        ] {
-            assert_eq!(runtime.root_result_producer_threads, 1);
-            assert_eq!(runtime.root_result_producer_positions, 648);
-            assert_eq!(runtime.root_result_producer_stack_bytes, 1_048_576);
-            validate_root_producer_config(&runtime).expect("finite root defaults are valid");
-        }
-    }
-
-    #[test]
-    fn root_producer_settings_preserve_explicit_values() {
-        let runtime = toml::from_str::<RuntimeConfig>(
-            "root_result_producer_threads = 3\n\
-             root_result_producer_positions = 128\n\
-             root_result_producer_stack_bytes = 2097152\n",
-        )
-        .expect("explicit root producer settings parse");
-        assert_eq!(runtime.root_result_producer_threads, 3);
-        assert_eq!(runtime.root_result_producer_positions, 128);
-        assert_eq!(runtime.root_result_producer_stack_bytes, 2_097_152);
-        validate_root_producer_config(&runtime).expect("explicit finite settings are valid");
-    }
-
-    #[test]
-    fn root_producer_settings_reject_invalid_layouts_and_small_stacks() {
-        for (threads, positions, stack_bytes) in [
-            (0, 648, 1_048_576),
-            (usize::MAX, 648, 1_048_576),
-            (1, 0, 1_048_576),
-            (1, usize::MAX, 1_048_576),
-            (1, 648, 0),
-            (1, 648, 1_048_575),
-            (1, 648, usize::MAX),
-        ] {
-            let runtime = RuntimeConfig {
-                root_result_producer_threads: threads,
-                root_result_producer_positions: positions,
-                root_result_producer_stack_bytes: stack_bytes,
-                ..Default::default()
-            };
-            let error = validate_root_producer_config(&runtime)
-                .expect_err("invalid root pool settings must fail before composition");
-            assert!(
-                error.to_string().contains("root result producer"),
-                "{threads}/{positions}/{stack_bytes}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn root_producer_settings_accept_representable_layouts() {
-        for (threads, positions, stack_bytes) in [
-            (1, 1, 1_048_576),
-            (65, 648, 1_048_576),
-            (1, 4097, 1_048_576),
-            (1, 648, 8_388_609),
-        ] {
-            let runtime = RuntimeConfig {
-                root_result_producer_threads: threads,
-                root_result_producer_positions: positions,
-                root_result_producer_stack_bytes: stack_bytes,
-                ..Default::default()
-            };
-            validate_root_producer_config(&runtime).expect("representable local layout");
-        }
-    }
-
-    #[test]
-    fn coordinator_workload_rejects_retired_capacity_switches() {
-        for field in [
-            "root_limit",
-            "business_limit",
-            "preparation_limit",
-            "execution_limit",
-            "executions_per_root",
-            "waiting_bytes",
-            "logical_start_capacity",
-            "result_decode_worker_count",
-            "result_decode_queue_capacity",
-            "logical_result_fetch_wait_ms",
-            "control_bytes",
-            "per_scope_bytes",
-        ] {
-            let document = format!("[runtime.coordinator_workload]\n{field} = 1\n",);
-            let error = match toml::from_str::<NovaRocksConfig>(&document) {
-                Ok(_) => panic!("retired FE capacity configuration must be rejected: {field}"),
-                Err(error) => error.to_string(),
-            };
-            assert!(error.contains(field), "{field}: {error}");
-        }
-        for field in ["query_cpu_worker_threads", "query_cpu_queue_capacity"] {
-            let document = format!("[runtime]\n{field} = 1\n");
-            let error = match toml::from_str::<NovaRocksConfig>(&document) {
-                Ok(_) => panic!("retired planning-pool configuration must be rejected: {field}"),
-                Err(error) => error.to_string(),
-            };
-            assert!(error.contains(field), "{field}: {error}");
-        }
-    }
-
-    #[test]
-    fn starrocks_connector_configuration_is_explicitly_rejected() {
-        for document in [
-            r#"
-[cluster]
-role = "coordinator"
-
-[connector.starrocks]
-"#,
-            r#"
-[cluster]
-role = "worker"
-
-[[connector.starrocks.local_bindings]]
-local_binding = "legacy"
-password = "secret-canary"
-"#,
-        ] {
-            let error = match toml::from_str::<NovaRocksConfig>(document) {
-                Ok(_) => panic!("retired StarRocks configuration must fail"),
-                Err(error) => error.to_string(),
-            };
-            assert!(error.contains(RETIRED_STARROCKS_CONFIG_ERROR), "{error}");
-            assert!(!error.contains("secret-canary"), "{error}");
-        }
-
-        let deployable = tempfile::NamedTempFile::new().expect("temporary config");
-        std::fs::write(
-            deployable.path(),
-            r#"
-[cluster]
-role = "coordinator"
-
-[[connector.starrocks.local_bindings]]
-password = "${ENV:RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED}"
-"#,
-        )
-        .expect("write retired config");
-        let error = match NovaRocksConfig::load_from_file(deployable.path()) {
-            Ok(_) => panic!("deployable retired StarRocks configuration must fail"),
-            Err(error) => format!("{error:#}"),
-        };
-        assert!(error.contains(RETIRED_STARROCKS_CONFIG_ERROR), "{error}");
-        assert!(
-            !error.contains("RETIRED_STARROCKS_SECRET_MUST_NOT_BE_RESOLVED"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn retired_client_port_is_rejected_before_environment_resolution_for_both_roles() {
-        for role in ["coordinator", "worker"] {
-            let document = format!(
-                "[cluster]\nrole = \"{role}\"\n\n[standalone_server]\nmysql_port = 9030\nuser = \"${{ENV:RETIRED_CLIENT_PORT_SECRET_MUST_NOT_BE_RESOLVED}}\"\n"
-            );
-            let deployable = tempfile::NamedTempFile::new().expect("temporary config");
-            std::fs::write(deployable.path(), document).expect("write retired config");
-            let error = match NovaRocksConfig::load_from_file(deployable.path()) {
-                Ok(_) => panic!("retired client listener configuration must fail before startup"),
-                Err(error) => error,
-            };
-            let message = format!("{error:#}");
-            assert!(
-                message.contains(super::RETIRED_MYSQL_PORT_CONFIG_ERROR),
-                "{message}"
-            );
-            assert!(
-                !message.contains("RETIRED_CLIENT_PORT_SECRET_MUST_NOT_BE_RESOLVED"),
-                "{message}"
-            );
-        }
-    }
-
-    #[test]
-    fn retired_catalog_inputs_are_rejected_before_environment_resolution_for_both_roles() {
-        let config = tempfile::NamedTempFile::new().expect("temporary config");
-        for role in ["coordinator", "worker"] {
-            for (section, migration) in [
-                (
-                    "[catalog_source]\nstatic_file_path = '${ENV:RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED}'\n",
-                    super::RETIRED_CATALOG_SOURCE_ERROR,
-                ),
-                (
-                    "[[connector.credentials]]\ntoken = '${ENV:RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED}'\n",
-                    super::RETIRED_CATALOG_CREDENTIAL_REGISTRY_ERROR,
-                ),
-            ] {
-                std::fs::write(
-                    config.path(),
-                    format!("[cluster]\nrole = '{role}'\n{section}"),
-                )
-                .expect("write retired catalog configuration");
-                let error = NovaRocksConfig::load_from_file(config.path())
-                    .err()
-                    .expect("retired catalog configuration must be rejected");
-                let message = format!("{error:#}");
-                assert!(message.contains(migration), "{message}");
-                assert!(!message.contains("RETIRED_CATALOG_SECRET_MUST_NOT_BE_RESOLVED"));
-            }
-        }
-    }
-
-    #[test]
-    fn retired_mv_configuration_is_rejected_by_file_loading() {
-        let config = tempfile::NamedTempFile::new().expect("temporary config");
-        for section in [
-            "[mv_management]\n",
-            "[mv_management.startup_isolation]\n",
-            "[mv_management]\naudit_log = '/var/log/mv.log'\n\
-             [mv_management.startup_isolation]\nevidence_file = '/var/lib/mv.toml'\n",
-        ] {
-            std::fs::write(config.path(), section).expect("write retired config");
-            let error = NovaRocksConfig::load_from_file(config.path())
-                .err()
-                .expect("retired MV configuration must be rejected");
-            assert!(format!("{error:#}").contains("[mv_management] is retired"));
-        }
-
-        for (key, value) in [
-            ("mv_refresh_scheduler_enabled", "true"),
-            ("mv_refresh_scheduler_interval_ms", "1"),
-            ("mv_refresh_scheduler_max_concurrent", "1"),
-            ("mv_refresh_scheduler_failure_backoff_ms", "1"),
-            ("mv_refresh_scheduler_max_failure_backoff_ms", "1"),
-            ("iceberg_maintenance_enabled", "true"),
-            ("iceberg_maintenance_tick_interval_ms", "1"),
-            ("iceberg_maintenance_max_concurrent", "1"),
-            ("iceberg_maintenance_compaction_min_data_files", "1"),
-            ("iceberg_maintenance_action_cooldown_ms", "1"),
-            ("iceberg_maintenance_max_consecutive_failures", "1"),
-        ] {
-            std::fs::write(
-                config.path(),
-                format!("[standalone_server]\n{key} = {value}\n"),
-            )
-            .expect("write retired config key");
-            let error = NovaRocksConfig::load_from_file(config.path())
-                .err()
-                .expect("retired MV configuration must be rejected");
-            let message = format!("{error:#}");
-            assert!(
-                message.contains("unknown field") && message.contains(key),
-                "{message}"
-            );
-        }
-
-        std::fs::write(
-            config.path(),
-            "[standalone_server]\nmv_refresh_max_touched_groups = 2\n",
-        )
-        .expect("write active config");
-        let config = NovaRocksConfig::load_from_file(config.path()).expect("load active config");
-        assert_eq!(
-            config
-                .standalone_server
-                .unwrap()
-                .mv_refresh_max_touched_groups,
-            2
-        );
-    }
-
-    #[test]
-    fn query_control_config_defaults_are_fixed() {
-        let runtime = RuntimeConfig::default();
-
-        assert_eq!(
-            runtime.connector_split_initial_dynamic_filter_wait_cap_ms,
-            1_000
-        );
-
-        assert_eq!(runtime.catalog_prune_interval_ms, 30_000);
-        assert_eq!(runtime.catalog_prune_rpc_timeout_ms, 5_000);
-        assert_eq!(runtime.catalog_prune_max_inflight, 16);
-        assert_eq!(runtime.catalog_materialization_attempt_timeout_ms, 10_000);
-        assert_eq!(
-            runtime.catalog_materialization_retry_initial_backoff_ms,
-            100
-        );
-        assert_eq!(runtime.catalog_materialization_retry_max_backoff_ms, 5_000);
-        assert_eq!(runtime.catalog_materialization_max_inflight, 64);
-        assert_eq!(runtime.catalog_bind_max_failed, 64);
-        assert_eq!(runtime.catalog_bind_failed_retention_ms, 60_000);
-        assert_eq!(runtime.catalog_bind_transient_retry_cooldown_ms, 1_000);
-        assert_eq!(runtime.catalog_bind_provider_max_concurrent, 4);
-        assert_eq!(runtime.query_control_pre_start_timeout_ms, 30_000);
-        assert_eq!(runtime.query_control_task_update_rpc_timeout_ms, 5_000);
-        assert_eq!(
-            runtime.query_control_task_update_retry_error_duration_ms,
-            30_000
-        );
-        assert_eq!(
-            runtime.query_control_task_update_retry_initial_backoff_ms,
-            100
-        );
-        assert_eq!(
-            runtime.query_control_task_update_retry_max_backoff_ms,
-            1_000
-        );
-    }
-
-    #[test]
-    #[expect(
-        clippy::type_complexity,
-        reason = "The table-driven validation fixture keeps each field mutator explicit."
-    )]
-    fn query_control_config_rejects_zero_values() {
-        let cases: [(&str, fn(&mut RuntimeConfig)); 8] = [
-            ("catalog_prune_interval_ms", |runtime| {
-                runtime.catalog_prune_interval_ms = 0;
-            }),
-            ("catalog_prune_rpc_timeout_ms", |runtime| {
-                runtime.catalog_prune_rpc_timeout_ms = 0;
-            }),
-            ("catalog_prune_max_inflight", |runtime| {
-                runtime.catalog_prune_max_inflight = 0;
-            }),
-            ("query_control_pre_start_timeout_ms", |runtime| {
-                runtime.query_control_pre_start_timeout_ms = 0;
-            }),
-            ("query_control_task_update_rpc_timeout_ms", |runtime| {
-                runtime.query_control_task_update_rpc_timeout_ms = 0;
-            }),
-            (
-                "query_control_task_update_retry_error_duration_ms",
-                |runtime| {
-                    runtime.query_control_task_update_retry_error_duration_ms = 0;
-                },
-            ),
-            (
-                "query_control_task_update_retry_initial_backoff_ms",
-                |runtime| {
-                    runtime.query_control_task_update_retry_initial_backoff_ms = 0;
-                },
-            ),
-            (
-                "query_control_task_update_retry_max_backoff_ms",
-                |runtime| {
-                    runtime.query_control_task_update_retry_max_backoff_ms = 0;
-                },
-            ),
-        ];
-
-        for (field, mutate) in cases {
-            let mut runtime = RuntimeConfig::default();
-            mutate(&mut runtime);
-            let error = validate_query_control_config(&runtime)
-                .expect_err("zero query-control values must be rejected");
-            assert!(
-                error.to_string().contains(field),
-                "error must identify {field}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn task_execution_config_uses_frozen_wire_and_server_queue_policy() {
-        let runtime = RuntimeConfig::default();
-        let frozen = CoordinatorTaskTransportBudget::DEFAULT;
-
-        assert_eq!(
-            runtime.task_dispatch_create_permits,
-            DispatchBudget::DEFAULT.create_permits()
-        );
-        assert_eq!(
-            runtime.task_dispatch_update_permits,
-            DispatchBudget::DEFAULT.update_permits()
-        );
-        assert_eq!(
-            runtime.task_dispatch_lifecycle_permits,
-            DispatchBudget::DEFAULT.lifecycle_permits()
-        );
-        assert_eq!(
-            runtime.task_dispatch_control_permits,
-            DispatchBudget::DEFAULT.control_permits()
-        );
-        assert_eq!(
-            runtime.task_operation_max_batch_items,
-            frozen.max_batch_items()
-        );
-        assert_eq!(
-            runtime.task_operation_batch_target_encoded_bytes,
-            frozen.batch_target_encoded_bytes()
-        );
-        assert_eq!(
-            runtime.task_query_backend_max_queued_operations,
-            frozen.max_query_backend_queued_operations()
-        );
-        assert_eq!(
-            runtime.task_query_backend_max_queued_bytes,
-            frozen.max_query_backend_queued_bytes()
-        );
-        assert_eq!(
-            runtime.task_backend_max_queued_operations,
-            frozen.max_backend_queued_operations()
-        );
-        assert_eq!(runtime.task_backend_max_queued_bytes, 512 * 1024 * 1024);
-        assert_eq!(
-            runtime.task_operation_queue_residence_ms,
-            frozen.coordinator_queue_residence().as_millis() as u64
-        );
-        assert_eq!(
-            runtime.task_operation_create_wait_cap_ms,
-            MaxWait::DEFAULT_CREATE.as_millis() as u64
-        );
-        assert_eq!(
-            runtime.task_operation_update_wait_cap_ms,
-            MaxWait::DEFAULT_UPDATE.as_millis() as u64
-        );
-        assert_eq!(
-            runtime.participation_lease_min_ms,
-            LeaseBounds::DEFAULT.min().as_millis() as u64
-        );
-        assert_eq!(
-            runtime.participation_lease_max_ms,
-            LeaseBounds::DEFAULT.max().as_millis() as u64
-        );
-        assert!(runtime.task_status_subscription_error_budget > 0);
-        validate_task_execution_config(&runtime).expect("the frozen defaults are valid");
-        validate_result_retained_config(&runtime)
-            .expect("the default result retained-byte hierarchy is valid");
-    }
-
-    #[test]
-    fn result_retained_config_rejects_zero_and_inverted_limits() {
-        let defaults = RuntimeConfig::default();
-        assert_eq!(defaults.result_retained_bytes_per_root, 16 * 1024 * 1024);
-        assert_eq!(
-            defaults.result_retained_bytes_per_process,
-            4 * 1024 * 1024 * 1024
-        );
-        let mut runtime = RuntimeConfig {
-            result_retained_bytes_per_root: 0,
-            ..Default::default()
-        };
-        let error = validate_result_retained_config(&runtime)
-            .expect_err("a zero per-root retained-byte cap must fail");
-        assert!(format!("{error:#}").contains("per-root"));
-
-        runtime = RuntimeConfig {
-            result_retained_bytes_per_process: 0,
-            ..Default::default()
-        };
-        let error = validate_result_retained_config(&runtime)
-            .expect_err("a zero per-process retained-byte cap must fail");
-        assert!(format!("{error:#}").contains("per-process"));
-
-        runtime = RuntimeConfig {
-            result_retained_bytes_per_root: 33,
-            result_retained_bytes_per_process: 32,
-            ..Default::default()
-        };
-        let error = validate_result_retained_config(&runtime)
-            .expect_err("a per-root cap above the process cap must fail");
-        assert!(format!("{error:#}").contains("must not exceed"));
-
-        runtime = RuntimeConfig {
-            result_retained_bytes_per_root: 256 * 1024 * 1024,
-            ..Default::default()
-        };
-        validate_result_retained_config(&runtime)
-            .expect("retained inputs and outputs are not one wire payload");
-    }
-
-    #[test]
-    #[expect(
-        clippy::type_complexity,
-        reason = "The table-driven validation fixture keeps each field mutator explicit."
-    )]
-    fn task_execution_config_rejects_zero_values() {
-        let cases: [(&str, fn(&mut RuntimeConfig)); 17] = [
-            ("task_dispatch_create_permits", |runtime| {
-                runtime.task_dispatch_create_permits = 0;
-            }),
-            ("task_dispatch_update_permits", |runtime| {
-                runtime.task_dispatch_update_permits = 0;
-            }),
-            ("task_dispatch_lifecycle_permits", |runtime| {
-                runtime.task_dispatch_lifecycle_permits = 0;
-            }),
-            ("task_dispatch_control_permits", |runtime| {
-                runtime.task_dispatch_control_permits = 0;
-            }),
-            ("task_operation_max_batch_items", |runtime| {
-                runtime.task_operation_max_batch_items = 0;
-            }),
-            ("task_operation_batch_target_encoded_bytes", |runtime| {
-                runtime.task_operation_batch_target_encoded_bytes = 0;
-            }),
-            ("task_query_backend_max_queued_operations", |runtime| {
-                runtime.task_query_backend_max_queued_operations = 0;
-            }),
-            ("task_query_backend_max_queued_bytes", |runtime| {
-                runtime.task_query_backend_max_queued_bytes = 0;
-            }),
-            ("task_backend_max_queued_operations", |runtime| {
-                runtime.task_backend_max_queued_operations = 0;
-            }),
-            ("task_backend_max_queued_bytes", |runtime| {
-                runtime.task_backend_max_queued_bytes = 0;
-            }),
-            ("task_preparation_max_workers", |runtime| {
-                runtime.task_preparation_max_workers = 0;
-            }),
-            ("task_status_subscription_error_budget", |runtime| {
-                runtime.task_status_subscription_error_budget = 0;
-            }),
-            ("task_operation_queue_residence_ms", |runtime| {
-                runtime.task_operation_queue_residence_ms = 0;
-            }),
-            ("task_operation_create_wait_cap_ms", |runtime| {
-                runtime.task_operation_create_wait_cap_ms = 0;
-            }),
-            ("task_operation_update_wait_cap_ms", |runtime| {
-                runtime.task_operation_update_wait_cap_ms = 0;
-            }),
-            ("participation_lease_min_ms", |runtime| {
-                runtime.participation_lease_min_ms = 0;
-            }),
-            ("participation_lease_max_ms", |runtime| {
-                runtime.participation_lease_max_ms = 0;
-            }),
-        ];
-
-        for (field, mutate) in cases {
-            let mut runtime = RuntimeConfig::default();
-            mutate(&mut runtime);
-            let error = validate_task_execution_config(&runtime)
-                .expect_err("zero task-protocol values must be rejected");
-            assert!(
-                error.to_string().contains(field),
-                "error must identify {field}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    #[expect(
-        clippy::type_complexity,
-        reason = "The table-driven validation fixture keeps each inverted pair explicit."
-    )]
-    fn task_execution_config_rejects_inverted_bounds() {
-        let cases: [(&str, fn(&mut RuntimeConfig)); 6] = [
-            ("participation_lease_max_ms", |runtime| {
-                runtime.participation_lease_min_ms = 30_000;
-                runtime.participation_lease_max_ms = 29_999;
-            }),
-            ("task_query_backend_max_queued_bytes", |runtime| {
-                runtime.task_query_backend_max_queued_bytes =
-                    runtime.native_ingress.ordinary_request_max_bytes;
-            }),
-            ("task_query_backend_max_queued_operations", |runtime| {
-                runtime.task_backend_max_queued_operations =
-                    runtime.task_query_backend_max_queued_operations - 1;
-            }),
-            ("task_backend_max_queued_operations", |runtime| {
-                runtime.task_query_backend_max_queued_operations =
-                    runtime.task_operation_max_batch_items;
-                runtime.task_backend_max_queued_operations =
-                    runtime.task_operation_max_batch_items - 1;
-            }),
-            ("task_backend_max_queued_bytes", |runtime| {
-                runtime.task_query_backend_max_queued_bytes =
-                    runtime.task_operation_batch_target_encoded_bytes;
-                runtime.task_backend_max_queued_bytes =
-                    runtime.task_operation_batch_target_encoded_bytes * 4 - 1;
-            }),
-            ("participation_lease_max_ms", |runtime| {
-                runtime.participation_lease_max_ms =
-                    (LeaseValidFor::MAX_REPRESENTABLE.as_millis() as u64) + 1;
-            }),
-        ];
-
-        for (field, mutate) in cases {
-            let mut runtime = RuntimeConfig::default();
-            mutate(&mut runtime);
-            let error = validate_task_execution_config(&runtime)
-                .expect_err("an inverted task-protocol bound must be rejected");
-            assert!(
-                error.to_string().contains(field),
-                "error must identify {field}: {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn catalog_materialization_config_rejects_invalid_bounds() {
-        let runtime = RuntimeConfig {
-            catalog_materialization_retry_initial_backoff_ms: 5_001,
-            ..RuntimeConfig::default()
-        };
-        assert!(validate_query_control_config(&runtime).is_err());
-
-        let runtime = RuntimeConfig {
-            catalog_bind_provider_max_concurrent: 0,
-            ..RuntimeConfig::default()
-        };
-        assert!(validate_query_control_config(&runtime).is_err());
-    }
-
-    #[test]
-    fn query_control_config_rejects_invalid_task_update_retry_relationships() {
-        let runtime = RuntimeConfig {
-            query_control_task_update_retry_initial_backoff_ms: 1_001,
-            ..RuntimeConfig::default()
-        };
-        let error = validate_query_control_config(&runtime)
-            .expect_err("initial backoff above max must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("query_control_task_update_retry_initial_backoff_ms")
-        );
-
-        let runtime = RuntimeConfig {
-            query_control_task_update_rpc_timeout_ms: 30_001,
-            ..RuntimeConfig::default()
-        };
-        let error = validate_query_control_config(&runtime)
-            .expect_err("rpc timeout above retry duration must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("query_control_task_update_rpc_timeout_ms")
-        );
-
-        let runtime = RuntimeConfig {
-            query_control_task_update_retry_max_backoff_ms: 30_001,
-            ..RuntimeConfig::default()
-        };
-        let error = validate_query_control_config(&runtime)
-            .expect_err("max backoff above retry duration must fail");
-        assert!(
-            error
-                .to_string()
-                .contains("query_control_task_update_retry_max_backoff_ms")
-        );
-    }
-
-    /// Loading a config file runs the query-control validation, not just
-    /// deserialization. The subject is any key that validation still owns; the
-    /// fact under test is that a file-supplied value reaches it at all.
-    #[test]
-    fn query_control_config_load_rejects_an_invalid_value() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[runtime]
-query_control_task_update_rpc_timeout_ms = 0
-"#,
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("load must validate query-control values"),
-            Err(error) => error,
-        };
-        assert!(
-            error
-                .to_string()
-                .contains("query_control_task_update_rpc_timeout_ms")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_loads_explicit_sqlite_provider() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[state_store]
-provider = "sqlite"
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-"#,
-        )?;
-
-        let cfg = NovaRocksConfig::load_from_file(temp.path())?;
-
-        let state_store = cfg.state_store.expect("state store config");
-        assert_eq!(
-            state_store.store.path,
-            std::path::PathBuf::from("meta/state-store.sqlite")
-        );
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_requires_provider() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[state_store]
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-"#,
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("state_store.provider must be explicit"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("deserialize config TOML"));
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_rejects_cross_provider_fields() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            r#"
-[state_store]
-provider = "mysql"
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-database = "remote_state"
-"#,
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("cross-provider fields must fail closed"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("deserialize config TOML"));
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_rejects_relaxed_key_limit() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        let max_key_bytes =
-            novarocks_state_store_sqlite::SQLITE_STATE_STORE_CAPACITY.max_key_bytes + 1;
-        std::fs::write(
-            temp.path(),
-            format!(
-                r#"
-[state_store]
-provider = "sqlite"
-path = "meta/state-store.sqlite"
-cluster_id = "cluster-a"
-
-[state_store.limits]
-max_key_bytes = {max_key_bytes}
-"#
-            ),
-        )?;
-
-        let error = match NovaRocksConfig::load_from_file(temp.path()) {
-            Ok(_) => panic!("configured limits may only tighten provider capacity"),
-            Err(error) => error,
-        };
-
-        assert!(error.to_string().contains("InvalidStateStoreConfig"));
-        Ok(())
-    }
-
-    #[test]
-    fn state_store_config_is_disabled_when_section_is_absent() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(temp.path(), "log_level = \"info\"\n")?;
-
-        let cfg = NovaRocksConfig::load_from_file(temp.path())?;
-
-        assert!(cfg.state_store.is_none());
-        Ok(())
-    }
-
-    #[test]
-    fn trino_query_text_length_is_validated_during_config_deserialization() {
-        for units in [0, 1_000_000, 1_000_000_000] {
-            let config: NovaRocksConfig = toml::from_str(&format!(
-                "[standalone_server]\ntrino_query_max_length = {units}\n"
-            ))
-            .unwrap();
-            assert_eq!(
-                config
-                    .standalone_server
-                    .unwrap()
-                    .trino_query_max_length
-                    .units(),
-                units
-            );
-        }
-        for invalid in ["-1", "1000000001", "4294967296", "1.5", "\"1000\""] {
-            assert!(
-                toml::from_str::<NovaRocksConfig>(&format!(
-                    "[standalone_server]\ntrino_query_max_length = {invalid}\n"
-                ))
-                .is_err(),
-                "invalid limit {invalid} must fail before application startup"
-            );
-        }
-    }
-
-    #[test]
-    fn test_standalone_server_defaults() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[standalone_server]
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(
-            cfg.standalone_server,
-            Some(StandaloneServerConfig {
-                trino_port: 8080,
-                trino_default_time_zone: "UTC".to_owned(),
-                trino_client_timeout_ms: 300_000,
-                trino_query_max_length: novarocks_trino_http::QueryTextLimit::default(),
-                user: "root".to_string(),
-                mv_refresh_max_touched_groups: 100_000,
-                mv_refresh_max_affected_partitions: 4_096,
-                mv_partition_state_max_entries: 10_000,
-            })
-        );
-    }
-
-    #[test]
-    fn standalone_server_config_validates_the_coordinator_statement_time_zone() {
-        let defaults: StandaloneServerConfig = toml::from_str("").unwrap();
-        assert_eq!(defaults.validated_trino_time_zone().unwrap().name(), "UTC");
-        for (setting, canonical) in [
-            ("Asia/Shanghai", "Asia/Shanghai"),
-            ("+14:00", "+14:00"),
-            ("Z", "UTC"),
-        ] {
-            let config: StandaloneServerConfig =
-                toml::from_str(&format!("trino_default_time_zone = {setting:?}")).unwrap();
-            assert_eq!(
-                config.validated_trino_time_zone().unwrap().name(),
-                canonical
-            );
-        }
-        for invalid in ["+14:01", "+00:00:01", "Not/A_Zone"] {
-            let config: StandaloneServerConfig =
-                toml::from_str(&format!("trino_default_time_zone = {invalid:?}")).unwrap();
-            assert_eq!(
-                config.validated_trino_time_zone().unwrap_err().to_string(),
-                "invalid standalone_server.trino_default_time_zone"
-            );
-        }
-    }
-
-    #[test]
-    fn standalone_server_config_mv_refresh_pruning_defaults() {
-        let cfg: StandaloneServerConfig =
-            toml::from_str("").expect("empty standalone_server section parses");
-        assert_eq!(cfg.mv_refresh_max_touched_groups, 100_000);
-        assert_eq!(cfg.mv_refresh_max_affected_partitions, 4_096);
-        assert_eq!(cfg.mv_partition_state_max_entries, 10_000);
-        assert_eq!(cfg, StandaloneServerConfig::default());
-    }
-
-    #[test]
-    fn standalone_server_config_mv_refresh_pruning_overrides() {
-        let cfg: StandaloneServerConfig = toml::from_str(
-            r#"
-mv_refresh_max_touched_groups = 7
-mv_refresh_max_affected_partitions = 3
-mv_partition_state_max_entries = 11
-"#,
-        )
-        .expect("standalone_server pruning thresholds parse");
-
-        assert_eq!(cfg.mv_refresh_max_touched_groups, 7);
-        assert_eq!(cfg.mv_refresh_max_affected_partitions, 3);
-        assert_eq!(cfg.mv_partition_state_max_entries, 11);
-    }
-
-    #[test]
-    fn test_runtime_olap_sink_threshold_defaults() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.runtime.olap_sink_write_buffer_size_bytes, 104_857_600);
-        assert_eq!(
-            cfg.runtime.olap_sink_max_tablet_write_chunk_bytes,
-            536_870_912
-        );
-    }
-
-    #[test]
-    fn test_runtime_olap_sink_threshold_can_be_overridden() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-olap_sink_write_buffer_size_bytes = 33554432
-olap_sink_max_tablet_write_chunk_bytes = 67108864
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.runtime.olap_sink_write_buffer_size_bytes, 33_554_432);
-        assert_eq!(
-            cfg.runtime.olap_sink_max_tablet_write_chunk_bytes,
-            67_108_864
-        );
-    }
-
-    #[test]
-    fn test_runtime_data_runtime_defaults() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.runtime.data_runtime_worker_threads, 0);
-        assert_eq!(cfg.runtime.data_runtime_max_blocking_threads, 64);
-        assert_eq!(cfg.runtime.scan_io_worker_threads, 0);
-        assert_eq!(cfg.runtime.scan_io_max_blocking_threads, 16);
-        assert_eq!(cfg.runtime.scan_range_process_window, 16);
-        assert_eq!(cfg.runtime.scan_range_source_window, 4);
-        assert_eq!(cfg.runtime.scan_range_queue_capacity, 128);
-        assert_eq!(
-            cfg.runtime.prefetch_input_bytes_per_stream,
-            64 * 1024 * 1024
-        );
-        assert_eq!(cfg.runtime.prefetch_max_candidates, 4);
-        assert_eq!(cfg.runtime.prefetch_pause_release_ms, 500);
-        assert_eq!(cfg.runtime.prefetch_rearm_ms, 500);
-        assert_eq!(cfg.runtime.prefetch_progress_bucket_ms, 100);
-    }
-
-    #[test]
-    fn test_runtime_data_runtime_can_be_overridden() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-data_runtime_worker_threads = 6
-data_runtime_max_blocking_threads = 99
-scan_io_worker_threads = 3
-scan_io_max_blocking_threads = 12
-scan_range_process_window = 10
-scan_range_source_window = 2
-scan_range_queue_capacity = 32
-prefetch_input_bytes_per_stream = 1048576
-prefetch_max_candidates = 2
-prefetch_pause_release_ms = 200
-prefetch_rearm_ms = 300
-prefetch_progress_bucket_ms = 100
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.runtime.data_runtime_worker_threads, 6);
-        assert_eq!(cfg.runtime.data_runtime_max_blocking_threads, 99);
-        assert_eq!(cfg.runtime.actual_scan_io_threads(), 3);
-        assert_eq!(cfg.runtime.scan_io_max_blocking_threads, 12);
-        assert_eq!(cfg.runtime.scan_range_process_window, 10);
-        assert_eq!(cfg.runtime.scan_range_source_window, 2);
-        assert_eq!(cfg.runtime.scan_range_queue_capacity, 32);
-        assert_eq!(cfg.runtime.prefetch_input_bytes_per_stream, 1_048_576);
-        assert_eq!(cfg.runtime.prefetch_max_candidates, 2);
-        assert_eq!(cfg.runtime.prefetch_pause_release_ms, 200);
-        assert_eq!(cfg.runtime.prefetch_rearm_ms, 300);
-        assert_eq!(cfg.runtime.prefetch_progress_bucket_ms, 100);
-    }
-
-    #[test]
-    fn scan_io_configuration_rejects_zero_capacity_and_coalesce_size() {
-        let mut runtime = RuntimeConfig {
-            scan_io_max_blocking_threads: 0,
-            ..RuntimeConfig::default()
-        };
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.scan_io_max_blocking_threads = 16;
-        runtime.scan_range_process_window = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.scan_range_process_window = 16;
-        runtime.scan_range_source_window = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.scan_range_source_window = 17;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.scan_range_source_window = 4;
-        runtime.scan_range_queue_capacity = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.scan_range_queue_capacity = 128;
-        runtime.prefetch_input_bytes_per_stream = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.prefetch_input_bytes_per_stream = 64 * 1024 * 1024;
-        runtime.prefetch_max_candidates = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.prefetch_max_candidates = 4;
-        runtime.prefetch_pause_release_ms = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.prefetch_pause_release_ms = 500;
-        runtime.prefetch_rearm_ms = 150;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.prefetch_rearm_ms = 500;
-        runtime.io_coalesce_read_max_buffer_size = 0;
-        assert!(super::validate_scan_io_config(&runtime).is_err());
-        runtime.io_coalesce_read_max_buffer_size = 1;
-        super::validate_scan_io_config(&runtime).expect("valid scan I/O configuration");
-        let retired = toml::from_str::<NovaRocksConfig>(
-            "[runtime]\nio_coalesce_adaptive_lazy_active = true\n",
-        );
-        assert!(
-            retired.is_err(),
-            "retired lazy/active policy must be rejected"
-        );
-    }
-
-    #[test]
-    fn retired_connector_blocking_capacity_knobs_are_rejected() {
-        for retired in [
-            "connector_blocking_io_max_inflight = 8",
-            "connector_split_blocking_io_max_inflight = 5",
-        ] {
-            let config = format!("[runtime]\n{retired}\n");
-            let error = toml::from_str::<NovaRocksConfig>(&config)
-                .err()
-                .expect("retired FE Connector capacity must not be accepted silently");
-            assert!(error.to_string().contains("unknown field"), "{error}");
-        }
-    }
-
-    #[test]
-    fn retired_lake_publication_settings_are_rejected() {
-        for field in [
-            "lake_publication_safe_gc_age_ms",
-            "lake_publication_max_attempt_duration_ms",
-            "lake_publication_max_clock_skew_ms",
-            "lake_publication_listing_visibility_delay_ms",
-            "lake_publication_scheduler_margin_ms",
-        ] {
-            let config = format!("[runtime]\n{field} = 1\n");
-            let error = toml::from_str::<NovaRocksConfig>(&config)
-                .err()
-                .expect("retired lake publication settings must be rejected");
-            assert!(
-                error
-                    .to_string()
-                    .contains(&format!("unknown field `{field}`")),
-                "{error}"
-            );
-        }
-    }
-
-    #[test]
-    fn rpc_ingress_capacity_defaults_and_override_are_checked_together() {
-        let defaults = RpcIngressRuntimeConfig::default();
-        assert_eq!(
-            defaults.to_adapter_config(),
-            novarocks_native_adapter::rpc_server::RpcIngressConfig::default()
-        );
-        defaults.validate().expect("default RPC ingress capacity");
-
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime.native_ingress]
-worker_threads = 12
-max_blocking_threads = 16
-ordinary_running = 12
-ordinary_waiting = 0
-control_worker_threads = 6
-control_request_max_bytes = 524288
-"#,
-        )
-        .expect("parse RPC ingress config");
-        assert_eq!(cfg.runtime.native_ingress.worker_threads, 12);
-        assert_eq!(cfg.runtime.native_ingress.ordinary_waiting, 0);
-        assert_eq!(
-            cfg.runtime.native_ingress.control_request_max_bytes,
-            512 * 1024
-        );
-        cfg.runtime
-            .native_ingress
-            .validate()
-            .expect("valid override");
-    }
-
-    #[test]
-    fn rpc_ingress_capacity_rejects_invalid_relations_and_overflow() {
-        let mut cfg = RpcIngressRuntimeConfig::default();
-        cfg.ordinary_running = cfg.max_blocking_threads + 1;
-        assert!(
-            cfg.validate()
-                .unwrap_err()
-                .to_string()
-                .contains("ordinary_running")
-        );
-
-        let cfg = RpcIngressRuntimeConfig {
-            worker_threads: 0,
-            ..RpcIngressRuntimeConfig::default()
-        };
-        assert!(
-            cfg.validate()
-                .unwrap_err()
-                .to_string()
-                .contains("worker_threads")
-        );
-
-        let cfg = RpcIngressRuntimeConfig {
-            ordinary_waiting: usize::MAX,
-            ..RpcIngressRuntimeConfig::default()
-        };
-        assert!(
-            cfg.validate()
-                .unwrap_err()
-                .to_string()
-                .contains("semaphore capacity")
-        );
-        let cfg = RpcIngressRuntimeConfig {
-            control_response_max_bytes: usize::MAX,
-            ordinary_response_max_bytes: usize::MAX,
-            ..RpcIngressRuntimeConfig::default()
-        };
-        assert!(
-            cfg.validate()
-                .unwrap_err()
-                .to_string()
-                .contains("4-byte length prefix")
-        );
-    }
-
-    #[test]
-    fn rpc_ingress_accepts_message_lengths_above_the_old_ceiling() {
-        let config = RpcIngressRuntimeConfig {
-            ordinary_request_max_bytes: 64 * 1024 * 1024 + 1,
-            ordinary_response_max_bytes: 128 * 1024 * 1024,
-            ..RpcIngressRuntimeConfig::default()
-        };
-        assert!(config.validate().is_ok());
-        assert_eq!(
-            config.to_adapter_config().ordinary_request_max_bytes,
-            64 * 1024 * 1024 + 1
-        );
-        let unrepresentable = RpcIngressRuntimeConfig {
-            ordinary_request_max_bytes: u32::MAX as usize + 1,
-            ..config
-        };
-        assert!(unrepresentable.validate().is_err());
-    }
-
-    #[test]
-    fn rpc_ingress_invalid_combination_is_rejected_during_config_load() -> anyhow::Result<()> {
-        let temp = tempfile::NamedTempFile::new()?;
-        std::fs::write(
-            temp.path(),
-            "[runtime.native_ingress]\nordinary_running = 65\n",
-        )?;
-        let error = NovaRocksConfig::load_from_file(temp.path())
-            .err()
-            .expect("invalid RPC ingress capacity must fail before role startup");
-        assert!(error.to_string().contains("ordinary_running"), "{error}");
-        Ok(())
-    }
-
-    #[test]
-    fn test_actual_data_runtime_threads_behavior() {
-        let mut runtime = RuntimeConfig {
-            data_runtime_worker_threads: 0,
-            ..Default::default()
-        };
-        let expected = std::thread::available_parallelism()
-            .map(|n| n.get())
-            .unwrap_or(1);
-        assert_eq!(runtime.actual_data_runtime_threads(), expected);
-        runtime.data_runtime_worker_threads = 3;
-        assert_eq!(runtime.actual_data_runtime_threads(), 3);
-    }
-
-    #[test]
-    fn test_runtime_mem_limit_defaults_to_starrocks_spec() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(cfg.runtime.mem_limit, DEFAULT_MEM_LIMIT_SPEC);
-        assert_eq!(cfg.runtime.be_mem_limit_bytes, 0);
-    }
-
-    #[test]
-    fn test_runtime_be_mem_limit_bytes_override_wins() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-mem_limit = "10%"
-be_mem_limit_bytes = 34359738368
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(
-            cfg.runtime
-                .effective_be_mem_limit_bytes_for_visible_memory(128 * 1024 * 1024 * 1024)
-                .expect("resolve mem limit"),
-            32 * 1024 * 1024 * 1024
-        );
-    }
-
-    #[test]
-    fn test_runtime_mem_limit_derives_starrocks_soft_limit_from_percentage() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-mem_limit = "90%"
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(
-            cfg.runtime
-                .effective_be_mem_limit_bytes_for_visible_memory(1000)
-                .expect("resolve mem limit"),
-            810
-        );
-    }
-
-    #[test]
-    fn test_runtime_mem_limit_derives_starrocks_soft_limit_from_units_and_clamps() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-mem_limit = "200G"
-"#,
-        )
-        .expect("parse config");
-        assert_eq!(
-            cfg.runtime
-                .effective_be_mem_limit_bytes_for_visible_memory(100 * 1024 * 1024 * 1024)
-                .expect("resolve mem limit"),
-            100 * 1024 * 1024 * 1024
-        );
-    }
-
-    #[test]
-    fn test_runtime_mem_limit_rejects_zero_effective_limit() {
-        let cfg: NovaRocksConfig = toml::from_str(
-            r#"
-[runtime]
-mem_limit = "0"
-"#,
-        )
-        .expect("parse config");
-        assert!(
-            cfg.runtime
-                .effective_be_mem_limit_bytes_for_visible_memory(100 * 1024 * 1024 * 1024)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn test_cluster_builder_default_is_coordinator_only() {
-        let toml = r#"
-[server]
-host = "127.0.0.1"
-"#;
-        let cfg: NovaRocksConfig = toml::from_str(toml).expect("parse default");
-        assert_eq!(cfg.cluster.role, super::ClusterRole::Coordinator);
-    }
-
-    #[test]
-    fn test_cluster_role_fe_rejects_legacy_backend_seeds() {
-        let toml = r#"
-[cluster]
-role = "coordinator"
-backends = ["127.0.0.1:9070"]
-"#;
-        assert!(toml::from_str::<NovaRocksConfig>(toml).is_err());
-    }
-
-    #[test]
-    fn test_cluster_heartbeat_settings_are_coordinator_only_and_nonzero() {
-        for cluster in [
-            ClusterConfig {
-                role: ClusterRole::Worker,
-                heartbeat_interval_ms: Some(1000),
-                ..ClusterConfig::default()
-            },
-            ClusterConfig {
-                heartbeat_interval_ms: Some(0),
-                ..ClusterConfig::default()
-            },
-            ClusterConfig {
-                heartbeat_timeout_retries: Some(0),
-                ..ClusterConfig::default()
-            },
-        ] {
-            assert!(cluster.validate().is_err());
-        }
-        assert!(
-            ClusterConfig {
-                role: ClusterRole::Worker,
-                ..ClusterConfig::default()
-            }
-            .validate()
-            .is_ok()
-        );
-    }
-
-    #[test]
-    fn test_cluster_role_invalid_rejected() {
-        let toml = r#"
-[cluster]
-role = "leader"
-"#;
-        let result: Result<NovaRocksConfig, _> = toml::from_str(toml);
-        assert!(result.is_err(), "invalid role string should fail parse");
-    }
-
-    #[test]
-    fn execution_services_defaults_are_sane() {
-        let cfg = RuntimeConfig::default();
-        assert_eq!(cfg.execution_services.sink_io_max_blocking_threads, 16);
-        assert_eq!(cfg.execution_services.async_sink_queue_capacity, 8);
-        // 0 means "derive from cores"; resolved value must be >= 1.
-        assert!(cfg.execution_services.actual_sink_io_worker_threads() >= 1);
-        assert!(cfg.execution_services.actual_sink_io_worker_threads() <= 4);
-    }
-}
+mod tests;
 
 #[cfg(test)]
 mod statement_startup_load_tests {
@@ -3634,78 +1217,5 @@ mod statement_startup_load_tests {
         config.runtime.coordinator_workload.concurrency_limit = 257;
         validate_application_configuration(&config)
             .expect("BE load does not apply the coordinator workload policy");
-    }
-}
-
-#[cfg(test)]
-mod frontend_constant_policy_tests {
-    use super::RuntimeConfig;
-
-    #[test]
-    fn runtime_config_rejects_retired_frontend_constant_policy() {
-        assert!(toml::from_str::<RuntimeConfig>("").is_ok());
-        let error = toml::from_str::<RuntimeConfig>("[frontend_constant_policy]\nmax_rows = 4096")
-            .err()
-            .expect("the retired constant policy is an unknown field");
-        assert!(
-            error
-                .to_string()
-                .contains("unknown field `frontend_constant_policy`")
-        );
-    }
-}
-
-#[cfg(test)]
-mod coordinator_workload_runtime_config_tests {
-    use super::*;
-    #[test]
-    fn backend_queue_configuration_is_independent_of_admission() {
-        let configured: RuntimeConfig =
-            toml::from_str("task_backend_max_queued_bytes = 268435456").unwrap();
-        assert_eq!(configured.task_backend_max_queued_bytes, 256 * 1024 * 1024);
-        assert_eq!(
-            RuntimeConfig::default().task_backend_max_queued_bytes,
-            512 * 1024 * 1024
-        );
-        for old in [
-            "concurrency_limit",
-            "waiting_limit",
-            "scope_records_limit",
-            "capacity_wait_timeout_ms",
-        ] {
-            assert!(
-                toml::from_str::<CoordinatorWorkloadRuntimeConfig>(&format!("{old}=1")).is_err()
-            );
-        }
-    }
-    #[test]
-    fn query_history_uses_the_public_trino_defaults() {
-        let default: CoordinatorWorkloadRuntimeConfig = toml::from_str("").expect("default config");
-        assert_eq!(default.query_history.max_history, 100);
-        assert_eq!(
-            default.query_history.min_expire_age,
-            Duration::from_secs(900)
-        );
-        assert!(
-            toml::from_str::<CoordinatorWorkloadRuntimeConfig>(
-                "[query_history]\nmax_bytes = 2048\nmax_age_ms = 5000"
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn retired_class_and_dependency_quota_tables_are_rejected() {
-        for document in [
-            "[scope_slots]\nquery = 20\n",
-            "[dependency_custody]\npublications = 5\n",
-            "max_claims = 99",
-            "work_per_turn = 7",
-        ] {
-            assert!(
-                toml::from_str::<CoordinatorWorkloadRuntimeConfig>(document).is_err(),
-                "{document}"
-            );
-        }
     }
 }

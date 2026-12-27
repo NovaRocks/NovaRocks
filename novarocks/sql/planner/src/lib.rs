@@ -15,13 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-#![cfg_attr(
-    test,
-    expect(
-        clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; the production library is linted separately; see ADR-0218."
-    )
-)]
+#[cfg(test)]
+#[macro_use]
+mod test_catalogue;
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 
 pub mod admission;
 pub(crate) mod agg_mergeability;
@@ -44,7 +43,7 @@ pub mod sql_mode;
 pub mod system_table;
 mod type_syntax;
 pub use novarocks_expression::typing::declaration::{
-    TypeDeclarationError, TypeDeclarationProblem, find_retired_type_in_query, resolve_trino_type,
+    TypeDeclarationError, TypeDeclarationProblem, resolve_trino_type,
 };
 pub use novarocks_expression::typing::declared_temporal_type;
 pub use type_syntax::{TypeSyntaxError, sql_type_syntax};
@@ -53,9 +52,12 @@ pub(crate) mod optimizer;
 
 pub(crate) mod analyzer;
 pub use analyzer::TableNameView;
+pub use analyzer::table_expansion::{StatementFunction, StatementFunctions};
 pub(crate) mod explain;
 pub(crate) mod planner;
 
+#[cfg(test)]
+mod fixtures;
 #[cfg(test)]
 pub(crate) mod test_constants;
 #[cfg(test)]
@@ -94,7 +96,8 @@ mod common_tests {
         };
         assert_eq!(lambda.slot_id, 3);
 
-        let frame = WindowFrame {
+        let frame: WindowFrame = WindowFrame {
+            exclusion: novarocks_scalar_types::WindowFrameExclusion::NoOthers,
             frame_type: WindowFrameType::Rows,
             start: WindowBound::UnboundedPreceding,
             end: WindowBound::CurrentRow,

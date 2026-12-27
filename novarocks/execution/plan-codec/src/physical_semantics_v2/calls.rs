@@ -24,15 +24,14 @@ use super::{SemanticsCodecError, required_id};
 use crate::physical_control_v2::{decode_demand, encode_demand};
 use crate::physical_node_v2::{NodeProjectionFacts, NodeProjectionLimits};
 use novarocks_physical_plan::{
-    Fragment, FrozenFragmentCalls, FrozenPhysicalCall, MAX_PLAN_DERIVED_CUT_ITEMS, NodeId,
-    PhysicalCallSite,
+    Fragment, FrozenFragmentCalls, FrozenPhysicalCall, NodeId, PhysicalCallSite,
 };
 use novarocks_proto::{physical_control_v2 as control_wire, physical_semantics_v2 as wire};
 use novarocks_scalar_types::{
     ArgumentControl, CallEffects, CallProofScope, CompileCheckpoints, DecimalOverflowPolicy,
     EvaluationRegionId, ExpressionEffectContext, ExpressionUseId, FunctionFailureBehavior,
     FunctionInstanceState, FunctionIntrinsicRowError, FunctionNullBehavior, FunctionVolatility,
-    MAX_CONTROL_USE_REFERENCES, MAX_SEMANTIC_PARAMETERS, ObservableEffects, PureCompileControl,
+    MAX_SEMANTIC_PARAMETERS, ObservableEffects, PureCompileControl,
 };
 use novarocks_scalar_types::{CompileControlError, ControlOwnedResourceFacts};
 
@@ -119,13 +118,9 @@ fn encode_argument_control(value: ArgumentControl) -> wire::ArgumentControl {
     use wire::SimpleArgumentControl as W;
     use wire::argument_control::Kind;
     let kind = match value {
-        ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } => Kind::HigherOrder(control_wire::HigherOrderControl {
-            body_ordinal,
-            body_demand: encode_demand(body_demand),
-        }),
+        ArgumentControl::HigherOrder { layout } => {
+            Kind::HigherOrder(crate::physical_control_v2::encode_higher_order(layout))
+        }
         ArgumentControl::Eager => Kind::Simple(W::Eager as i32),
         ArgumentControl::TypeOnly => Kind::Simple(W::TypeOnly as i32),
         ArgumentControl::NoArguments => Kind::Simple(W::NoArguments as i32),
@@ -142,14 +137,6 @@ fn encode_argument_control(value: ArgumentControl) -> wire::ArgumentControl {
         ArgumentControl::Aggregate => Kind::Simple(W::Aggregate as i32),
         ArgumentControl::Window => Kind::Simple(W::Window as i32),
         ArgumentControl::Table => Kind::Simple(W::Table as i32),
-        ArgumentControl::TemporalSource(kind) => Kind::TemporalSource(match kind {
-            novarocks_scalar_types::TemporalSourceKind::TimeToSec => {
-                wire::TemporalSourceKind::TimeToSec
-            }
-            novarocks_scalar_types::TemporalSourceKind::TimeFormat => {
-                wire::TemporalSourceKind::TimeFormat
-            }
-        } as i32),
     };
     wire::ArgumentControl { kind: Some(kind) }
 }
@@ -162,24 +149,8 @@ fn decode_argument_control(input: &wire::ArgumentControl) -> Result<ArgumentCont
             .as_ref()
             .ok_or(E::InvalidShape("missing argument control kind"))?
         {
-            Kind::TemporalSource(value) => {
-                ArgumentControl::TemporalSource(match wire::TemporalSourceKind::try_from(*value) {
-                    Ok(wire::TemporalSourceKind::TimeToSec) => {
-                        novarocks_scalar_types::TemporalSourceKind::TimeToSec
-                    }
-                    Ok(wire::TemporalSourceKind::TimeFormat) => {
-                        novarocks_scalar_types::TemporalSourceKind::TimeFormat
-                    }
-                    _ => {
-                        return Err(E::InvalidShape(
-                            "unknown or missing temporal source owner kind",
-                        ));
-                    }
-                })
-            }
             Kind::HigherOrder(value) => ArgumentControl::HigherOrder {
-                body_ordinal: value.body_ordinal,
-                body_demand: decode_demand(value.body_demand)?,
+                layout: crate::physical_control_v2::decode_higher_order(value)?,
             },
             Kind::Simple(value) => match W::try_from(*value) {
                 Ok(W::Eager) => ArgumentControl::Eager,
@@ -407,15 +378,12 @@ fn decode_null_positions<P: CallProjection>(
         }
         return Ok(decode_null(input.null_behavior)?);
     }
-    validate_strict_position_count(positions.len())?;
     if positions.is_empty() {
         return Err(E::InvalidShape("positional null behavior has no strict ordinal").into());
     }
     let mut output = resources.reserve(positions.len(), work)?;
     for &ordinal in positions {
-        if ordinal as usize >= novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS
-            || output.last().is_some_and(|previous| *previous >= ordinal)
-        {
+        if ordinal == u32::MAX || output.last().is_some_and(|previous| *previous >= ordinal) {
             return Err(E::InvalidShape("invalid strict argument ordinal").into());
         }
         output.push(ordinal);
@@ -424,13 +392,6 @@ fn decode_null_positions<P: CallProjection>(
     Ok(FunctionNullBehavior::StrictPositions(
         resources.boxed(output, work)?,
     ))
-}
-
-fn validate_strict_position_count(count: usize) -> Result<(), E> {
-    if count > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(E::InvalidShape("too many strict argument ordinals"));
-    }
-    Ok(())
 }
 
 fn encode_effects<P: CallProjection>(
@@ -506,20 +467,11 @@ fn decode_effects<P: CallProjection>(
         )?,
     })
 }
-fn count_references(items: usize, environment: usize) -> Result<usize, E> {
-    if environment > MAX_SEMANTIC_PARAMETERS {
+fn validate_environment_length(count: usize) -> Result<(), E> {
+    if count > MAX_SEMANTIC_PARAMETERS {
         return Err(E::InvalidShape("too many call environment references"));
     }
-    count_dynamic_items(items, environment)
-}
-fn count_dynamic_items(items: usize, additional: usize) -> Result<usize, E> {
-    let count = items
-        .checked_add(additional)
-        .ok_or(E::InvalidShape("call reference count overflow"))?;
-    if count > MAX_PLAN_DERIVED_CUT_ITEMS {
-        return Err(E::InvalidShape("too many call dynamic items"));
-    }
-    Ok(count)
+    Ok(())
 }
 
 fn encode_relation_id(id: novarocks_scalar_types::RelationEffectId) -> wire::RelationEffectId {
@@ -633,11 +585,6 @@ fn encode_claim_core<P: CallProjection>(
         context: Some(encode_context(&call.context)),
         effects: Some(encode_effects(&call.effects, resources, work)?),
         decimal_overflow_policy: Some(encode_policy(call.decimal_overflow_policy)),
-        temporal_source: call
-            .temporal_source
-            .as_ref()
-            .map(|source| encode_temporal_source(source, resources, work))
-            .transpose()?,
     })
 }
 fn decode_claim_core<P: CallProjection>(
@@ -662,11 +609,6 @@ fn decode_claim_core<P: CallProjection>(
             resources,
             work,
         )?,
-        temporal_source: call
-            .temporal_source
-            .as_ref()
-            .map(|source| decode_temporal_source(source, resources, work))
-            .transpose()?,
         decimal_overflow_policy: decode_policy(
             call.decimal_overflow_policy
                 .ok_or(E::InvalidShape("missing call decimal overflow policy"))?,
@@ -685,10 +627,6 @@ fn encode_calls_core(
     resources: &mut Projection<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<wire::FrozenCalls, E> {
-    if input.entries().len() > MAX_CONTROL_USE_REFERENCES {
-        return Err(E::InvalidShape("too many call entries"));
-    }
-    let mut count = count_references(input.entries().len(), 0)?;
     resources.items(input.entries().len())?;
     resources.buffers::<wire::FrozenCall>(input.entries().len(), 1)?;
     resources.known::<FrozenFragmentCalls>(1)?;
@@ -696,11 +634,7 @@ fn encode_calls_core(
     // Guard the cumulative component footprint before output allocation.
     for call in input.entries().values() {
         let strict = call.effects.null_behavior.strict_positions().len();
-        validate_strict_position_count(strict)?;
-        count = count_dynamic_items(
-            count_references(count, call.effects.environment.len())?,
-            strict,
-        )?;
+        validate_environment_length(call.effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 1)?;
         resources.items(call.effects.environment.len())?;
@@ -734,10 +668,6 @@ fn prepare_decode_calls_prefix(
     work: &mut CompileCheckpoints<'_>,
     include_final_constructor: bool,
 ) -> Result<ControlOwnedResourceFacts, E> {
-    if input.entries.len() > MAX_CONTROL_USE_REFERENCES {
-        return Err(E::InvalidShape("too many call entries"));
-    }
-    let mut count = count_references(input.entries.len(), 0)?;
     resources.items(input.entries.len())?;
     resources.buffers::<FrozenPhysicalCall>(input.entries.len(), 1)?;
     resources.known::<wire::FrozenCalls>(1)?;
@@ -771,8 +701,7 @@ fn prepare_decode_calls_prefix(
             .as_ref()
             .ok_or(E::InvalidShape("missing call effects"))?;
         let strict = effects.strict_argument_ordinals.len();
-        validate_strict_position_count(strict)?;
-        count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
+        validate_environment_length(effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
         resources.known::<u32>(effects.strict_argument_ordinals.capacity())?;
@@ -1036,36 +965,11 @@ pub(crate) fn encode_expression_claims_in(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(wire::ExpressionClaims, NodeProjectionFacts), E> {
     let mut resources = Projection::observed(source, limits, admit, 0)?;
-    let mut count = count_references(unit.claims().len(), 0)?;
     resources.items(unit.claims().len())?;
     resources.buffers::<wire::ExpressionCallClaim>(unit.claims().len(), 1)?;
     for call in unit.claims().values() {
-        if let Some(source) = &call.temporal_source {
-            count = count_references(
-                count,
-                source
-                    .facts
-                    .cast_chain()
-                    .len()
-                    .checked_add(source.sources.len())
-                    .ok_or(E::InvalidShape("temporal source footprint overflow"))?,
-            )?;
-            resources.items(source.sources.len() + source.facts.cast_chain().len())?;
-            resources.buffers::<wire::TemporalSourceOccurrence>(source.sources.len(), 1)?;
-            resources.buffers::<i32>(source.facts.cast_chain().len(), 1)?;
-            resources.known::<novarocks_scalar_types::TemporalSourceOccurrence<
-                novarocks_physical_plan::ExprId,
-            >>(source.sources.len())?;
-            resources.known::<novarocks_scalar_types::TemporalCastKind>(
-                source.facts.cast_chain().len(),
-            )?;
-        }
         let strict = call.effects.null_behavior.strict_positions().len();
-        validate_strict_position_count(strict)?;
-        count = count_dynamic_items(
-            count_references(count, call.effects.environment.len())?,
-            strict,
-        )?;
+        validate_environment_length(call.effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 1)?;
         resources.items(call.effects.environment.len())?;
@@ -1085,7 +989,6 @@ fn prepare_expression_claims_decode(
     resources: &mut Projection<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), E> {
-    let mut count = count_references(input.entries.len(), 0)?;
     resources.items(input.entries.len())?;
     resources.buffers::<novarocks_expression_types::ExpressionCallClaim>(input.entries.len(), 1)?;
     for call in &input.entries {
@@ -1093,21 +996,8 @@ fn prepare_expression_claims_decode(
             .effects
             .as_ref()
             .ok_or(E::InvalidShape("missing scalar effects"))?;
-        if let Some(source) = &call.temporal_source {
-            validate_wire_source_extent(source)?;
-            count = count_references(count, source.cast_chain.len() + source.sources.len())?;
-            resources.items(source.sources.len() + source.cast_chain.len())?;
-            resources.buffers::<novarocks_scalar_types::TemporalSourceOccurrence<
-                novarocks_physical_plan::ExprId,
-            >>(source.sources.len(), 2)?;
-            resources
-                .buffers::<novarocks_scalar_types::TemporalCastKind>(source.cast_chain.len(), 2)?;
-            resources.known::<wire::TemporalSourceOccurrence>(source.sources.capacity())?;
-            resources.known::<i32>(source.cast_chain.capacity())?;
-        }
         let strict = effects.strict_argument_ordinals.len();
-        validate_strict_position_count(strict)?;
-        count = count_dynamic_items(count_references(count, effects.environment.len())?, strict)?;
+        validate_environment_length(effects.environment.len())?;
         resources.items(strict)?;
         resources.buffers::<u32>(strict, 2)?;
         resources.known::<u32>(effects.strict_argument_ordinals.capacity())?;
@@ -1182,147 +1072,4 @@ pub(crate) fn decode_expression_claims_in<H>(
     Ok((entries, facts))
 }
 #[cfg(test)]
-#[path = "calls/tests.rs"]
 mod tests;
-
-fn validate_wire_source_extent(source: &wire::TemporalSourcePlan) -> Result<(), E> {
-    if source.sources.len() > 3
-        || source.cast_chain.len() > novarocks_scalar_types::MAX_CONTROL_DEPTH
-    {
-        return Err(E::InvalidShape(
-            "temporal source component exceeds exact bounds",
-        ));
-    }
-    Ok(())
-}
-fn encode_temporal_source<P: CallProjection>(
-    source: &novarocks_scalar_types::TemporalSourcePlan<novarocks_physical_plan::ExprId>,
-    resources: &mut P,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<wire::TemporalSourcePlan, P::Error> {
-    use novarocks_scalar_types::{TemporalCastKind as C, TemporalSourceRole as R};
-    source
-        .validate_structure()
-        .map_err(|_| E::InvalidShape("invalid temporal source structure"))?;
-    let mut cast_chain = resources.reserve(source.facts.cast_chain().len(), work)?;
-    for kind in source.facts.cast_chain() {
-        work.step().map_err(E::from)?;
-        cast_chain.push(match kind {
-            C::Ordinary => wire::TemporalCastKind::Ordinary,
-            C::Time => wire::TemporalCastKind::Time,
-            C::TimeFromDatetime => wire::TemporalCastKind::TimeFromDatetime,
-        } as i32);
-    }
-    let mut sources = resources.reserve(source.sources.len(), work)?;
-    for channel in &source.sources {
-        work.step().map_err(E::from)?;
-        let role = match channel.role {
-            R::Normal => wire::TemporalSourceRole::Normal,
-            R::Format => wire::TemporalSourceRole::Format,
-            R::RawOverride => wire::TemporalSourceRole::RawOverride,
-            R::OriginalSeconds => wire::TemporalSourceRole::OriginalSeconds,
-            R::ImmediateCastSource => wire::TemporalSourceRole::ImmediateCastSource,
-            R::DeepestCastSource => wire::TemporalSourceRole::DeepestCastSource,
-        };
-        sources.push(wire::TemporalSourceOccurrence {
-            role: role as i32,
-            use_id: Some(channel.use_id.get()),
-            definition_id: Some(channel.definition.get()),
-        });
-    }
-    Ok(wire::TemporalSourcePlan {
-        shape: crate::physical_control_v2::encode_temporal_shape(source.facts.shape()),
-        cast_chain,
-        sources,
-    })
-}
-fn decode_temporal_source<P: CallProjection>(
-    source: &wire::TemporalSourcePlan,
-    resources: &mut P,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_scalar_types::TemporalSourcePlan<novarocks_physical_plan::ExprId>, P::Error> {
-    use novarocks_scalar_types::{
-        TemporalCastKind as C, TemporalSourceFacts as F, TemporalSourceRole as R,
-        TemporalSourceShape as S,
-    };
-    validate_wire_source_extent(source)?;
-    let shape = crate::physical_control_v2::decode_temporal_shape(source.shape).map_err(E::from)?;
-    if source.sources.len() != shape.source_count() {
-        return Err(P::Error::from(E::InvalidShape(
-            "wrong temporal source channel count",
-        )));
-    }
-    let mut cast_chain = resources.reserve(source.cast_chain.len(), work)?;
-    for kind in &source.cast_chain {
-        work.step().map_err(E::from)?;
-        cast_chain.push(match wire::TemporalCastKind::try_from(*kind) {
-            Ok(wire::TemporalCastKind::Ordinary) => C::Ordinary,
-            Ok(wire::TemporalCastKind::Time) => C::Time,
-            Ok(wire::TemporalCastKind::TimeFromDatetime) => C::TimeFromDatetime,
-            _ => {
-                return Err(P::Error::from(E::InvalidShape(
-                    "unknown or missing temporal cast kind",
-                )));
-            }
-        });
-    }
-    if matches!(shape, S::FormatOrdinary | S::FormatUtf8Override) && !cast_chain.is_empty() {
-        return Err(P::Error::from(E::InvalidShape(
-            "cast trace on TIME_FORMAT source grammar",
-        )));
-    }
-    work.flush().map_err(E::from)?;
-    let cast_chain = resources.boxed(cast_chain, work)?;
-    work.flush().map_err(E::from)?;
-    let facts = match shape {
-        S::FormatOrdinary => F::FormatOrdinary,
-        S::FormatUtf8Override => F::FormatUtf8Override,
-        S::SecondsDirect => F::SecondsDirect { cast_chain },
-        S::SecondsCastString => F::SecondsCastString { cast_chain },
-        S::SecondsCastOther => F::SecondsCastOther { cast_chain },
-        S::SecondsRoundtrip => F::SecondsRoundtrip { cast_chain },
-    };
-    let mut sources = resources.reserve(source.sources.len(), work)?;
-    for channel in &source.sources {
-        work.step().map_err(E::from)?;
-        let role = match wire::TemporalSourceRole::try_from(channel.role) {
-            Ok(wire::TemporalSourceRole::Normal) => R::Normal,
-            Ok(wire::TemporalSourceRole::Format) => R::Format,
-            Ok(wire::TemporalSourceRole::RawOverride) => R::RawOverride,
-            Ok(wire::TemporalSourceRole::OriginalSeconds) => R::OriginalSeconds,
-            Ok(wire::TemporalSourceRole::ImmediateCastSource) => R::ImmediateCastSource,
-            Ok(wire::TemporalSourceRole::DeepestCastSource) => R::DeepestCastSource,
-            _ => {
-                return Err(P::Error::from(E::InvalidShape(
-                    "unknown or missing temporal source role",
-                )));
-            }
-        };
-        sources.push(novarocks_scalar_types::TemporalSourceOccurrence {
-            role,
-            use_id: ExpressionUseId::new(required_id(
-                channel.use_id,
-                "missing temporal source use ID",
-            )?),
-            definition: novarocks_physical_plan::ExprId::new(required_id(
-                channel.definition_id,
-                "missing temporal source definition ID",
-            )?),
-        });
-    }
-    work.flush().map_err(E::from)?;
-    let sources = resources.boxed(sources, work)?;
-    work.flush().map_err(E::from)?;
-    let plan = novarocks_scalar_types::TemporalSourcePlan { facts, sources };
-    plan.validate_structure()
-        .map_err(|_| E::InvalidShape("invalid temporal source structure"))?;
-    Ok(plan)
-}
-
-#[cfg(test)]
-#[path = "temporal_source_codec_tests.rs"]
-mod temporal_source_codec_tests;
-
-#[cfg(test)]
-#[path = "calls/writer_projection_creator_tests.rs"]
-mod writer_projection_creator_tests;

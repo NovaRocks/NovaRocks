@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Parquet field-identity and Iceberg name-mapping helpers.
+//! Connector-owned Parquet field-identity and Iceberg name-mapping helpers.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
@@ -37,7 +37,7 @@ use crate::scan_model::{IcebergSchemaDef, IcebergSchemaFieldDef};
 
 /// Convert one frozen Iceberg schema into its bound source carriers.
 /// The decoder checks widths and field identities in this schema before
-/// the provider projects ordinary Fixed bytes into SQL VARBINARY.
+/// the connector projects ordinary Fixed bytes into SQL VARBINARY.
 pub fn sql_read_schema_from_iceberg(
     iceberg_schema: &crate::iceberg::spec::Schema,
 ) -> Result<SchemaRef, String> {
@@ -64,6 +64,13 @@ fn sql_read_field(
 ) -> Result<Field, String> {
     use crate::iceberg::spec::{PrimitiveType, Type};
     use novarocks_scalar_types::{NR_LOGICAL_TYPE_KEY, ValueLogicalType};
+
+    if field.name() != &iceberg_field.name || field.is_nullable() == iceberg_field.required {
+        return Err(format!(
+            "Iceberg field {} name or nullability differs from its Arrow carrier",
+            iceberg_field.name
+        ));
+    }
 
     // Storage authors the domain. Equal-width FIXED and UUID, or a binary
     // carrier and VARIANT, do not confer the same semantic identity.
@@ -101,7 +108,7 @@ fn sql_read_field(
     if let Some(label) = logical.metadata_value() {
         metadata.insert(NR_LOGICAL_TYPE_KEY, label);
     }
-    // Clone the actual field, including provider annotations and dictionary
+    // Clone the actual field, including connector annotations and dictionary
     // identity; replace only the carrier already authored by this read owner.
     Ok(field
         .clone()
@@ -187,10 +194,13 @@ fn sql_read_data_type(
             // exact NULL contract in the Arrow format projection; downstream
             // value layout normalization cannot authorize nullable map keys.
             let fields = vec![
-                Arc::new(
-                    sql_read_field(arrow_fields[0].as_ref(), &iceberg_map.key_field)?
+                Arc::new(sql_read_field(
+                    &arrow_fields[0]
+                        .as_ref()
+                        .clone()
                         .with_nullable(!iceberg_map.key_field.required),
-                ),
+                    &iceberg_map.key_field,
+                )?),
                 Arc::new(sql_read_field(
                     arrow_fields[1].as_ref(),
                     &iceberg_map.value_field,
@@ -210,7 +220,7 @@ fn sql_read_data_type(
 /// Validates and canonically encodes an Iceberg name mapping.
 ///
 /// Name mappings are physical Iceberg schema facts.  Keeping validation and
-/// canonical serialization with the provider prevents catalog mutation and
+/// canonical serialization with the connector prevents catalog mutation and
 /// write planning callers from each accepting a slightly different mapping.
 pub fn canonical_name_mapping(raw: &str) -> Result<String, String> {
     encode_name_mapping(&parse_name_mapping(raw)?)
@@ -227,6 +237,38 @@ pub(crate) fn parse_name_mapping(raw: &str) -> Result<NameMapping, String> {
 pub(crate) fn encode_name_mapping(mapping: &NameMapping) -> Result<String, String> {
     serde_json::to_string(mapping)
         .map_err(|error| format!("encode canonical schema.name-mapping.default: {error}"))
+}
+
+/// Keep each existing entry under the same parent, in order, with exactly
+/// its published aliases. An added subtree must identify every new field.
+pub(crate) fn added_mapping_ids(previous: &NameMapping, current: &NameMapping) -> Option<Vec<i32>> {
+    fn visit<'a>(
+        previous: impl Iterator<Item = &'a MappedField>,
+        current: impl Iterator<Item = &'a MappedField>,
+        added: &mut Vec<i32>,
+    ) -> Option<()> {
+        let mut old = previous.peekable();
+        for field in current {
+            let children = field.fields().iter().map(Arc::as_ref);
+            if let Some(original) = old.next_if(|entry| entry.field_id() == field.field_id()) {
+                if original.names() != field.names() {
+                    return None;
+                }
+                visit(original.fields().iter().map(Arc::as_ref), children, added)?;
+            } else {
+                added.push(field.field_id()?);
+                visit(std::iter::empty(), children, added)?;
+            }
+        }
+        old.next().is_none().then_some(())
+    }
+    let mut added = Vec::new();
+    visit(
+        previous.fields().iter(),
+        current.fields().iter(),
+        &mut added,
+    )?;
+    Some(added)
 }
 
 fn validate_name_mapping_json(value: &serde_json::Value) -> Result<(), String> {
@@ -324,7 +366,7 @@ pub(crate) fn apply_name_mapping(
     )))
 }
 
-/// Re-annotate a read output schema with the provider-owned field facts carried
+/// Re-annotate a read output schema with the connector-owned field facts carried
 /// by the frozen Iceberg schema: parquet field IDs and each column's
 /// spec-encoded initial default. iceberg-rust's Arrow conversion drops initial
 /// defaults, so without this a data file written before `ADD COLUMN ... DEFAULT`

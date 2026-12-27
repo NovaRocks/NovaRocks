@@ -1,0 +1,21 @@
+-- query 7
+-- types	bigint
+_col0
+400
+
+-- query 8
+-- types	bigint
+_col0
+400
+
+-- query 13
+-- types	bigint	bigint	bigint
+k	s	x
+1	1	10
+2	1	5
+
+-- query 14
+-- types	bigint	bigint	bigint
+k	s	x
+1	1	10
+2	1	5

@@ -21,7 +21,7 @@ use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{CatalogName, LocalConnectorBindingKey};
 use novarocks_functions::{ConstantValidation, ConstantValue, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{CompilePhase, PureCompileControl};
 use novarocks_sql_parser::{
@@ -60,7 +60,7 @@ pub(crate) fn is_table_changes(name: &ast::ObjectName) -> bool {
 pub(super) fn catalog_candidate(
     name: &ast::ObjectName,
     current_catalog: Option<&str>,
-) -> Option<ConnectorInstanceId> {
+) -> Option<CatalogName> {
     let catalog = if is_table_changes(name) {
         match name.parts.as_slice() {
             [catalog, _, _] => Some(catalog.value.as_str()),
@@ -69,7 +69,7 @@ pub(super) fn catalog_candidate(
     } else {
         None
     }?;
-    ConnectorInstanceId::try_from_canonical(&catalog.to_lowercase()).ok()
+    CatalogName::try_from_canonical(&catalog.to_lowercase()).ok()
 }
 
 pub(crate) fn function_not_found(name: &ast::ObjectName) -> AnalyzeError {
@@ -115,7 +115,8 @@ struct TableChangesCall {
 /// Immutable SQL occurrence retained across topology replanning.
 #[derive(Clone, Eq, PartialEq)]
 pub struct TableChangesInvocation {
-    catalog: ConnectorProviderBindingKey,
+    pub(crate) subject: super::CheckSubject,
+    catalog: LocalConnectorBindingKey,
     syntax: Arc<ast::TableFunctionInvocation>,
     stored_view: Option<TableIdentity>,
 }
@@ -139,7 +140,12 @@ impl TableChangesNeed {
         self.call.id
     }
 
-    pub fn catalog_binding(&self) -> &ConnectorProviderBindingKey {
+    /// A stored invocation is authorized in expansion order after analysis.
+    pub fn requires_early_authorization(&self) -> bool {
+        self.invocation().stored_view().is_none()
+    }
+
+    pub fn catalog_binding(&self) -> &LocalConnectorBindingKey {
         &self.call.invocation.catalog
     }
 
@@ -194,7 +200,7 @@ impl TableChangesNeed {
         }
         Ok(TableChangesSelectors {
             relation: TableIdentity {
-                catalog: self.catalog_binding().instance_id.as_str().to_owned(),
+                catalog: self.catalog_binding().catalog_name.as_str().to_owned(),
                 namespace: namespace.to_lowercase(),
                 table: table.to_lowercase(),
             },
@@ -241,7 +247,7 @@ impl TableChangesFact {
         binding: SqlTableBindingId,
         columns: Vec<ColumnDef>,
     ) -> Result<Self, SqlCompileError> {
-        if selectors.relation.catalog != need.catalog_binding().instance_id.as_str() {
+        if selectors.relation.catalog != need.catalog_binding().catalog_name.as_str() {
             return Err(SqlCompileError::InvalidRequest(
                 "table_changes fact changed catalog".into(),
             ));
@@ -279,6 +285,16 @@ impl TableChangesFact {
         self.need.id()
     }
 
+    /// The endpoint declaration includes the four event positions. A same-name
+    /// business field still has its own position in the execution schema.
+    pub fn relation_access(&self) -> super::AccessRecord {
+        super::AccessRecord {
+            context: super::CheckContext::default(),
+            span: self.need.span(),
+            target: super::AccessTarget::Relation(super::RelationRead::table_changes(&self.table)),
+        }
+    }
+
     pub fn resolved(&self) -> &ResolvedAnalyzerTable {
         &self.table
     }
@@ -287,23 +303,18 @@ impl TableChangesFact {
         Arc::ptr_eq(&self.need.call, &need.call)
     }
 
-    pub(super) fn retained_bytes(&self) -> u64 {
-        self.table
-            .planner
-            .completion_retained_bytes()
-            .unwrap_or(u64::MAX)
-    }
-
     pub(crate) fn resolve(
         &self,
         invocation: &ast::TableFunctionInvocation,
-        catalog: &ConnectorInstanceId,
+        catalog: &CatalogName,
         stored_view: Option<&TableIdentity>,
+        subject: &super::CheckSubject,
     ) -> Option<ResolvedAnalyzerTable> {
         let original = self.need.invocation();
         (original.syntax.as_ref() == invocation
-            && &original.catalog.instance_id == catalog
-            && original.stored_view() == stored_view)
+            && &original.catalog.catalog_name == catalog
+            && original.stored_view() == stored_view
+            && &original.subject == subject)
             .then(|| self.table.clone())
     }
 }
@@ -375,12 +386,17 @@ fn bind_arguments(
     Ok(args.map(|arg| arg.expect("all parameters are present")))
 }
 
+pub(super) enum CallSource<'a> {
+    Query(&'a ast::Query),
+    Policy(&'a ast::Expr, &'a TableIdentity, &'a super::CheckSubject),
+}
+
 pub(super) fn prepare_calls(
-    query: &ast::Query,
+    source: CallSource<'_>,
     current_catalog: Option<&str>,
     current_database: &str,
     parameters: Option<&SqlPreparedParameters>,
-    stored_view: Option<&TableIdentity>,
+    view: Option<(&crate::catalog::SqlViewDefinition, &super::CheckSubject)>,
     input: &TableChangesPlanningInput<'_>,
     first_id: u32,
 ) -> Result<Box<[TableChangesNeed]>, SqlCompileError> {
@@ -389,6 +405,8 @@ pub(super) fn prepare_calls(
         current_database: &'a str,
         parameters: Option<&'a SqlPreparedParameters>,
         stored_view: Option<&'a TableIdentity>,
+        subject: super::CheckSubject,
+        semantics: &'a crate::sql_mode::SqlSemanticSettings,
         input: &'a TableChangesPlanningInput<'a>,
         next_id: u32,
         needs: Vec<TableChangesNeed>,
@@ -403,12 +421,12 @@ pub(super) fn prepare_calls(
             input.control.check()?;
             let catalog = catalog_candidate(&invocation.name, self.current_catalog)
                 .ok_or_else(|| function_not_found(&invocation.name))?;
-            let Some(CatalogQualification::Ready { provider, binding }) =
+            let Some(CatalogQualification::Ready { connector, binding }) =
                 input.qualifications.observation(&catalog)
             else {
                 return Err(function_not_found(&invocation.name).into());
             };
-            if provider.as_str() != "iceberg" {
+            if connector.as_str() != "iceberg" {
                 return Err(function_not_found(&invocation.name).into());
             }
             if self.needs.iter().any(|need| {
@@ -442,7 +460,7 @@ pub(super) fn prepare_calls(
                         current_database: self.current_database,
                         functions: Arc::clone(&input.functions),
                         sealed_functions: Arc::clone(&input.sealed_functions),
-                        sql_semantics: input.semantics,
+                        sql_semantics: self.semantics,
                         constant_policy: input.policy,
                         control: input.control,
                     },
@@ -462,6 +480,7 @@ pub(super) fn prepare_calls(
                 call: Arc::new(TableChangesCall {
                     id,
                     invocation: TableChangesInvocation {
+                        subject: self.subject.clone(),
                         catalog: binding.clone(),
                         syntax: Arc::new(invocation.clone()),
                         stored_view: self.stored_view.cloned(),
@@ -486,17 +505,31 @@ pub(super) fn prepare_calls(
             ast::walk_relation(self, relation);
         }
     }
+    let settings =
+        view.map(|(definition, subject)| subject.argument_settings(definition, input.semantics));
+    let (stored_view, subject) = match &source {
+        CallSource::Query(_) => (
+            view.map(|(definition, _)| &definition.identity),
+            view.map(|(_, subject)| subject.clone()).unwrap_or_default(),
+        ),
+        CallSource::Policy(_, relation, subject) => (Some(*relation), (*subject).clone()),
+    };
     let mut discovery = Discovery {
         current_catalog,
         current_database,
         parameters,
         stored_view,
+        subject,
+        semantics: settings.as_ref().unwrap_or(input.semantics),
         input,
         next_id: first_id,
         needs: Vec::new(),
         error: None,
     };
-    discovery.visit_query(query);
+    match source {
+        CallSource::Query(query) => discovery.visit_query(query),
+        CallSource::Policy(expr, ..) => discovery.visit_expr(expr),
+    }
     match discovery.error {
         Some(error) => Err(error),
         None => Ok(discovery.needs.into_boxed_slice()),

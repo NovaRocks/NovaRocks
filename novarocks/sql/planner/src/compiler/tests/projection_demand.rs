@@ -27,6 +27,8 @@ fn compile(sql: &str) -> SqlOptimizedOutput {
 }
 
 fn compile_with_id_type(sql: &str, id_type: DataType) -> SqlOptimizedOutput {
+    let installation = installation![Collection, Value, Json];
+
     let source = crate::planner::table::test_sql_scan_source(
         crate::planner::table::SqlScanKind::ConnectorRead,
     );
@@ -84,8 +86,8 @@ fn compile_with_id_type(sql: &str, id_type: DataType) -> SqlOptimizedOutput {
         },
         SqlPlanningEnvironment::Distributed,
         &snapshot,
-        crate::functions::builtin_sql_function_catalog(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        installation.metadata(),
+        installation.clone(),
         None,
         crate::constant::test_constant_policy(),
         control.clone(),
@@ -93,10 +95,15 @@ fn compile_with_id_type(sql: &str, id_type: DataType) -> SqlOptimizedOutput {
     .unwrap()
     .into_pending()
     .unwrap();
-    SqlCompiler::optimize(SqlOptimizeRequest::new(analyzed, &statistics, control))
-        .unwrap()
-        .into_optimized_output()
-        .unwrap()
+    SqlCompiler::optimize(SqlOptimizeRequest::new(
+        analyzed,
+        &statistics,
+        OptimizerWorkerCount::UNKNOWN,
+        control,
+    ))
+    .unwrap()
+    .into_optimized_output()
+    .unwrap()
 }
 
 fn json_row_error_project(node: &OptimizedOperatorNode) -> bool {

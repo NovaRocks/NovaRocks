@@ -29,7 +29,7 @@ pub(super) struct CatalogManifestPages {
 }
 
 const WORKERS: usize = 3;
-const MANIFEST_PATH: &str = "/novarocks.NovaRocksGrpc/FetchCatalogManifestPage";
+const MANIFEST_PATH: &str = "/novarocks.WorkerService/FetchCatalogManifestPage";
 const PAGE_BYTES: usize = 2048;
 const CATALOG_COUNT: usize = 48;
 

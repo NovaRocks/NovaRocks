@@ -225,6 +225,10 @@ impl KeyBitmapPreparation {
         Ok(true)
     }
 
+    pub(crate) fn backing_bytes(&self) -> ExecutionResult<u64> {
+        super::segment_bytes::<AtomicU64>(words_for_rows(self.rows)?, self.count)
+    }
+
     pub(crate) fn finish(
         self,
         changed: Arc<Observable>,
@@ -236,11 +240,24 @@ impl KeyBitmapPreparation {
         let Self {
             rows,
             count,
-            segments,
+            mut segments,
             storage,
         } = self;
         if segments.len() != count {
             return Err(contract("bitmap directory preparation is incomplete"));
+        }
+        let words = words_for_rows(rows)?;
+        for (id, slot) in segments.iter_mut().enumerate() {
+            control.checkpoint(0)?;
+            let range = segment_words(words, count, id, contract)?;
+            *slot = OnceLock::from(funded_shared(
+                owner,
+                Segment {
+                    words: funded_vec(owner, range.len())?,
+                    range,
+                    _storage: owner.storage_lifetime(),
+                },
+            )?);
         }
         let ranges = funded_shared(
             owner,
@@ -301,11 +318,10 @@ impl KeyBitmapInit {
     pub(crate) fn check(&self) -> ExecutionResult<()> {
         self.ranges.check()
     }
-    /// Allocation is charged to this actual claim worker, not initializer F0.
-    /// It reserves the segment's backing without an O(words) initialization.
+    /// The initializer has reserved every segment. The range owner
+    /// removes its uninitialized backing and installs it after filling.
     pub(crate) fn claim(
         self: &Arc<Self>,
-        creator: &dyn InputConstructionOwner,
         control: &dyn KernelEvaluationControl,
     ) -> ExecutionResult<BitmapInitClaim> {
         let notify = self.changed.defer_notify();
@@ -313,8 +329,8 @@ impl KeyBitmapInit {
             control
                 .checkpoint(0)
                 .map_err(|cause| self.ranges.latch(cause.into()))?;
-            let mut owned = {
-                let state = self.state()?;
+            let owned = {
+                let mut state = self.state()?;
                 self.ranges.check()?;
                 match state.phase {
                     Phase::Retired => return Ok(BitmapInitClaim::Retired),
@@ -331,7 +347,7 @@ impl KeyBitmapInit {
                 // Keep the raw original lease local until pure geometry is
                 // checked. On failure it drops before state is unlocked;
                 // the outer deferred notification then runs after both exit.
-                let directory = state.segments.as_ref().ok_or_else(|| {
+                let directory = state.segments.as_mut().ok_or_else(|| {
                     self.ranges
                         .latch((self.contract)("bitmap directory is absent"))
                 })?;
@@ -340,26 +356,12 @@ impl KeyBitmapInit {
                 let words = segment_words(count, directory.len(), id, self.contract)
                     .map_err(|cause| self.ranges.latch(cause))?;
                 InitObligation {
-                    pending: None,
+                    pending: Some(directory[id].take().expect("unclaimed segment backing")),
                     owner: Arc::clone(self),
                     obligation: Some(lease),
                     words,
                 }
             };
-            // Neither allocator callbacks nor word initialization hold state.
-            let words =
-                funded_vec(creator, owned.words.len()).map_err(|cause| self.ranges.latch(cause))?;
-            owned.pending = Some(
-                funded_shared(
-                    creator,
-                    Segment {
-                        words,
-                        range: owned.words.clone(),
-                        _storage: creator.storage_lifetime(),
-                    },
-                )
-                .map_err(|cause| self.ranges.latch(cause))?,
-            );
             Ok(BitmapInitClaim::Range(owned))
         })();
         if result.is_err() {

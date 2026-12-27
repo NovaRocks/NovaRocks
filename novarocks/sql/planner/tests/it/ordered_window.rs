@@ -1,0 +1,312 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Compare the authored exchanges and complete window signatures.
+use arrow::datatypes::{DataType, Field};
+use novarocks_physical_plan::{Distribution, NodeKind, NullOrdering, SortDirection};
+use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
+
+fn compile(sql: &str) -> SqlAuthoredPhysicalPlan {
+    sql_source_with_declared_fields_in(
+        installed![Window, Aggregate, Numeric, Conversion],
+        sql,
+        &["a", "b", "k"].map(|name| Field::new(name, DataType::Int64, true)),
+    )
+}
+
+fn hash_widths(source: &SqlAuthoredPhysicalPlan) -> Vec<usize> {
+    source
+        .plan()
+        .edges()
+        .values()
+        .filter_map(|edge| match &edge.partitioning.source {
+            Distribution::Hash { keys, .. } => Some(keys.len()),
+            _ => None,
+        })
+        .collect()
+}
+
+#[test]
+fn non_adjacent_calls_share_the_input_order_but_keep_their_frames() {
+    let source = compile(
+        "SELECT sum(k) OVER (PARTITION BY a ORDER BY b),
+        row_number() OVER (PARTITION BY b ORDER BY a DESC),
+        sum(k) OVER (PARTITION BY a ORDER BY b RANGE BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW),
+        rank() OVER (PARTITION BY a ORDER BY b DESC) FROM fixture.source",
+    );
+    assert_eq!(hash_widths(&source), [1, 1]);
+    let mut calls = Vec::new();
+    for node in source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+    {
+        if let NodeKind::Window(w) = &node.kind {
+            calls.push(w.calls.len());
+            assert_eq!(w.partition_by[0].null_ordering, NullOrdering::First);
+            assert_eq!(w.order_by[0].null_ordering, NullOrdering::Last);
+            if w.calls.len() == 2 {
+                assert_eq!(w.order_by[0].direction, SortDirection::Ascending);
+                assert_eq!(
+                    w.calls.iter().filter(|call| call.frame.is_some()).count(),
+                    1
+                );
+            }
+        }
+    }
+    calls.sort_unstable();
+    assert_eq!(calls, [1, 1, 2]);
+}
+
+#[test]
+fn a_partition_prefix_serves_the_longer_group_before_the_global_window() {
+    let source = compile(
+        "SELECT row_number() OVER (), rank() OVER (PARTITION BY a, b ORDER BY k),
+        row_number() OVER (PARTITION BY a ORDER BY b NULLS FIRST) FROM fixture.source",
+    );
+    assert_eq!(hash_widths(&source), [1]);
+    let mut widths = Vec::new();
+    for node in source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+    {
+        if let NodeKind::Window(w) = &node.kind {
+            widths.push(w.partition_by.len());
+            match w.partition_by.len() {
+                0 => assert_eq!(node.output_properties.distribution, Distribution::Singleton),
+                _ => assert!(
+                    matches!(&node.output_properties.distribution, Distribution::Hash {keys,..} if keys.len()==1)
+                ),
+            }
+        }
+    }
+    widths.sort_unstable();
+    assert_eq!(widths, [0, 1, 2]);
+}
+
+#[test]
+fn constant_keys_stay_in_the_partition_prefix_only() {
+    for (keys, width, hashes) in [
+        ("NULL, k", 2, vec![1]),
+        ("7, k", 2, vec![1]),
+        ("NULL", 1, vec![]),
+        ("7", 1, vec![]),
+    ] {
+        let source = compile(&format!(
+            "SELECT rank() OVER (PARTITION BY {keys} ORDER BY b DESC NULLS FIRST) FROM fixture.source"
+        ));
+        assert_eq!(hash_widths(&source), hashes, "{keys}");
+        let node = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|f| f.nodes().values())
+            .find(|n| matches!(n.kind, NodeKind::Window(_)))
+            .unwrap();
+        let NodeKind::Window(w) = &node.kind else {
+            unreachable!()
+        };
+        assert_eq!(w.partition_by.len(), width);
+        assert_eq!(w.order_by[0].direction, SortDirection::Descending);
+        assert_eq!(w.order_by[0].null_ordering, NullOrdering::First);
+        assert_eq!(node.output_properties.ordering.len(), width + 1);
+    }
+}
+
+#[test]
+fn inherited_and_trailing_order_keys_share_the_named_projection() {
+    let source = compile(
+        "SELECT row_number() OVER w AS r FROM fixture.source
+        WINDOW w AS (PARTITION BY a + 1 ORDER BY b + 2), w2 AS (w)
+        ORDER BY rank() OVER w2",
+    );
+    let windows: Vec<_> = source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+        .filter_map(|node| {
+            if let NodeKind::Window(w) = &node.kind {
+                Some(w.calls.len())
+            } else {
+                None
+            }
+        })
+        .collect();
+    assert_eq!(windows, [2]);
+}
+
+#[test]
+fn volatile_order_keys_share_only_the_original_named_occurrence() {
+    for (sql, expected) in [
+        (
+            "SELECT row_number() OVER w, rank() OVER w2 FROM fixture.source WINDOW w AS (ORDER BY random()), w2 AS (w)",
+            vec![2],
+        ),
+        (
+            "SELECT row_number() OVER (ORDER BY random()), rank() OVER (ORDER BY random()) FROM fixture.source",
+            vec![1, 1],
+        ),
+    ] {
+        let source = compile(sql);
+        let calls: Vec<_> = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|f| f.nodes().values())
+            .filter_map(|node| match &node.kind {
+                NodeKind::Window(w) => Some(w.calls.len()),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(calls, expected, "{sql}");
+    }
+}
+
+#[test]
+fn map_payload_is_legal_but_no_ordering_port_accepts_a_map_key() {
+    use novarocks_sql::{
+        analyze_error::AnalyzeErrorKind,
+        compiler::{SqlCompileError, SqlCompileProgressError},
+    };
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
+    let fields = [
+        Field::new("k", DataType::Int64, false),
+        Field::new(
+            "m",
+            DataType::Map(
+                std::sync::Arc::new(Field::new(
+                    "entries",
+                    DataType::Struct(
+                        vec![
+                            Field::new("key", DataType::Int64, false),
+                            Field::new("value", DataType::Int64, true),
+                        ]
+                        .into(),
+                    ),
+                    false,
+                )),
+                false,
+            ),
+            true,
+        ),
+    ];
+    let compile = |sql: &str| {
+        try_sql_source_with_declared_fields_in(installed![Window, Aggregate], sql, &fields)
+    };
+    compile("SELECT m FROM fixture.source ORDER BY k").unwrap();
+    for sql in [
+        "SELECT k FROM fixture.source ORDER BY m",
+        "SELECT rank() OVER (ORDER BY m) FROM fixture.source",
+        "SELECT count(*) OVER (PARTITION BY m) FROM fixture.source",
+        "SELECT array_agg(k ORDER BY m) FROM fixture.source",
+        "SELECT array_agg(k ORDER BY m) OVER () FROM fixture.source",
+        "SELECT sum(k ORDER BY m) FROM fixture.source",
+    ] {
+        let failure = compile(sql).unwrap_err();
+        let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
+            panic!("{sql}: expected an analysis failure, got {failure:?}");
+        };
+        assert_eq!(
+            error.kind(),
+            AnalyzeErrorKind::TypeMismatch,
+            "{sql}: {error}"
+        );
+        assert!(error.message().contains("orderable"), "{sql}: {error}");
+    }
+}
+
+#[test]
+fn window_ordering_reuses_only_the_matching_null_position() {
+    for (inner, sorts) in [("ASC NULLS FIRST", 1), ("ASC", 2)] {
+        let source = compile(&format!(
+            "SELECT sum(k) OVER (ORDER BY a ASC NULLS FIRST ROWS UNBOUNDED PRECEDING)
+             FROM (SELECT a, k FROM fixture.source ORDER BY a {inner}) t"
+        ));
+        let actual: Vec<_> = source
+            .plan()
+            .fragments()
+            .values()
+            .flat_map(|fragment| fragment.nodes().values())
+            .filter_map(|node| match &node.kind {
+                NodeKind::Sort { order_by, .. } => Some(order_by[0].null_ordering),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(actual.len(), sorts, "{inner}: {actual:?}");
+        assert!(actual.contains(&NullOrdering::First));
+        assert_eq!(actual.contains(&NullOrdering::Last), sorts == 2);
+    }
+}
+
+#[test]
+fn opposite_hidden_keys_have_distinct_inputs_and_only_selected_outputs() {
+    let source = compile(
+        "SELECT a, dense_rank() OVER (ORDER BY a + 1), dense_rank() OVER (ORDER BY 0 - a)
+        FROM fixture.source ORDER BY a + 1",
+    );
+    assert_eq!(source.plan().result_port().unwrap().fields.len(), 3);
+    let keys: Vec<_> = source
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values())
+        .filter(|node| matches!(&node.kind, NodeKind::Window(_)))
+        .map(|node| node.required_inputs[0].ordering[0].value)
+        .collect();
+    assert_eq!(keys.len(), 2);
+    assert_ne!(keys[0], keys[1]);
+}
+
+#[test]
+fn partitioned_join_reads_the_original_char_window_key() {
+    use novarocks_physical_plan::{HashJoinCondition, JoinDistribution, expression_value};
+    let source = novarocks_sql_testkit::sql_source_in(
+        installed![Window, Aggregate, Value, Conversion, Text],
+        "WITH l AS (SELECT c, count(*) OVER (PARTITION BY c) n
+                    FROM (SELECT CAST(k AS CHAR(3)) c FROM fixture) s),
+              r AS (SELECT CAST(k AS CHAR(3)) c FROM fixture)
+         SELECT l.n, r.c FROM l FULL JOIN r ON l.c = r.c",
+        DataType::Utf8,
+    );
+    let plan = source.plan();
+    let (fragment, join, key) = plan
+        .fragments()
+        .values()
+        .flat_map(|fragment| fragment.nodes().values().map(move |node| (fragment, node)))
+        .find_map(|(fragment, node)| match &node.kind {
+            NodeKind::HashJoin {
+                distribution: JoinDistribution::Partitioned,
+                condition: HashJoinCondition::Ordinary { keys, .. },
+                ..
+            } => Some((fragment, node, &keys[0])),
+            _ => None,
+        })
+        .expect("full join must retain a partitioned CHAR key");
+    for (root, input) in [key.left, key.right].into_iter().zip(&join.required_inputs) {
+        let value = expression_value(fragment, join.id, root).expect("direct CHAR key");
+        let Distribution::Hash { keys, .. } = &input.distribution else {
+            panic!("expected a partitioned input");
+        };
+        assert_eq!(keys.as_ref(), &[value]);
+    }
+    assert_eq!(hash_widths(&source), [1, 1]);
+}

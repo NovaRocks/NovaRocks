@@ -77,7 +77,7 @@ fn nullable_projection_changes_only_selected_root() {
 #[test]
 fn declared_layout_constructor_does_not_read_nested_annotations() {
     let source = DataType::List(Arc::new(
-        Field::new("provider_item", DataType::Utf8, true).with_metadata(
+        Field::new("connector_item", DataType::Utf8, true).with_metadata(
             std::collections::HashMap::<String, String>::from([(
                 crate::NR_LOGICAL_TYPE_KEY.into(),
                 "unknown-tag".into(),

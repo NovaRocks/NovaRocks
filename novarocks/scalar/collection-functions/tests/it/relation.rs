@@ -23,17 +23,20 @@ use arrow_array::{
 };
 use arrow_buffer::{NullBuffer, OffsetBuffer};
 use arrow_schema::{DataType, Field};
+use novarocks_collection_functions::CollectionFunctions;
 use novarocks_functions::{
     DataFailureReason, EvaluatedArgument, FunctionArgument, FunctionArgumentType,
+    FunctionBindingRequest,
     FunctionIntrinsicRowError::{MayRaise, NoRowError},
-    FunctionValueType, KernelFailure, ScalarEvaluationInstance, Selection,
+    FunctionKind, FunctionValueType, KernelFailure, ScalarEvaluationInstance, Selection,
     authoring::{
         ArgumentControl, FunctionNullBehavior,
         row::kernel_reason::ARRAY_ELEMENT_COMPARISON_INDETERMINATE,
     },
-    json_value,
+    binding_test_control, json_value,
     testkit::{
         CallBinding, CallCase, ControlEvent, CountingAllocator, EvaluationRecorder, Injection,
+        bundle_metadata,
         scalar::{
             ExpectedRow,
             ExpectedRow::{SqlNull, Value},
@@ -48,7 +51,7 @@ use novarocks_scalar_types::{
 use super::{
     catalogue, kernels,
     map::{instance, list, maps},
-    prepare,
+    nullable_argument, prepare, resolve_exact_scalar,
 };
 
 fn ty(array: &ArrayRef) -> FunctionValueType {
@@ -154,6 +157,85 @@ fn check_array_lookup(
         }
     }
 }
+
+#[test]
+fn selected_collection_shapes_preserve_recursive_equality() {
+    let catalog = bundle_metadata(&[&CollectionFunctions]);
+    let list = |ty| DataType::List(Arc::new(Field::new("item", ty, true)));
+    for name in [
+        "contains",
+        "array_position",
+        "array_remove",
+        "array_distinct",
+    ] {
+        let mut arguments = vec![nullable_argument(list(DataType::Decimal256(60, 2)))];
+        if name != "array_distinct" {
+            arguments.push(nullable_argument(DataType::Decimal256(60, 2)));
+        }
+        let bound = resolve_exact_scalar(&catalog, name, &arguments);
+        catalog
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: arguments.len(),
+                },
+                binding_test_control(),
+            )
+            .unwrap();
+    }
+    for name in ["contains", "array_position", "array_remove"] {
+        let item = list(DataType::FixedSizeBinary(16));
+        let arguments = [
+            nullable_argument(list(item.clone())),
+            nullable_argument(item),
+        ];
+        let bound = resolve_exact_scalar(&catalog, name, &arguments);
+        catalog
+            .validate_bound(
+                &bound,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: 2,
+                },
+                binding_test_control(),
+            )
+            .unwrap();
+    }
+    for (name, types) in [
+        ("flatten", vec![list(DataType::Int64)]),
+        ("repeat", vec![DataType::Int64]),
+        ("zip", vec![]),
+        ("zip", vec![DataType::Int64]),
+        ("map_entries", vec![DataType::Int64]),
+    ] {
+        let arguments = types.into_iter().map(nullable_argument).collect::<Vec<_>>();
+        assert!(
+            catalog
+                .resolve_bound_user(
+                    name,
+                    FunctionKind::Scalar,
+                    FunctionBindingRequest {
+                        expected_result_type: None,
+                        arguments: &arguments,
+                        logical_argument_count: arguments.len(),
+                    },
+                    binding_test_control(),
+                )
+                .is_err(),
+            "{name}"
+        );
+    }
+    let arguments = [
+        nullable_argument(list(DataType::Date32)),
+        nullable_argument(list(DataType::Date32)),
+    ];
+    let bound = resolve_exact_scalar(&catalog, "arrays_overlap", &arguments);
+    assert_eq!(bound.semantics.intrinsic_row_error, NoRowError);
+}
+
 #[test]
 fn scalar_broadcast_differential_for_contains_and_array_position() {
     let wide: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int64Type, _, _>([
@@ -590,7 +672,7 @@ fn distinct_checks_identity_across_hash_collisions_and_map_permutations() {
     }
 }
 
-struct JsonInput;
+pub(super) struct JsonInput;
 impl json_value::JsonWork for JsonInput {
     type Reservation = ();
     fn step(&mut self) -> Result<(), KernelFailure> {
@@ -895,5 +977,252 @@ fn map_comparison_scratch_preserves_host_deadline_and_refunds_each_block() {
         for request in 0..requests {
             run(&input, Some(request));
         }
+    }
+}
+
+mod unnest {
+    use arrow_schema::DataType;
+    use novarocks_functions::*;
+    use std::sync::Arc;
+    #[test]
+    fn exact_table_binding_freezes_unnest_relation_columns() {
+        let catalog =
+            testkit::bundle_metadata(&[&novarocks_collection_functions::CollectionFunctions]);
+        let list = DataType::List(Arc::new(arrow_schema::Field::new(
+            "item",
+            DataType::Int64,
+            false,
+        )));
+        let arguments = [FunctionArgument::Value {
+            value_type: FunctionValueType::from_legacy_declared_projection(list.clone(), false),
+            constant: None,
+        }];
+        let binding = catalog
+            .resolve_bound_user(
+                "unnest",
+                FunctionKind::Table,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: 1,
+                },
+                binding_test_control(),
+            )
+            .expect("UNNEST binding");
+        assert_eq!(binding.function_id.as_str(), "builtin.table/unnest/v1");
+        assert_eq!(binding.kind, FunctionKind::Table);
+        assert_eq!(
+            binding.semantics.intrinsic_row_error,
+            novarocks_scalar_types::FunctionIntrinsicRowError::NoRowError
+        );
+        catalog
+            .validate_bound(
+                &binding,
+                FunctionBindingRequest {
+                    expected_result_type: None,
+                    arguments: &arguments,
+                    logical_argument_count: 1,
+                },
+                binding_test_control(),
+            )
+            .expect("exact installed table binding");
+        assert_eq!(
+            binding.selected.argument_types.as_ref(),
+            &[FunctionArgumentType::Value(
+                FunctionValueType::from_legacy_declared_projection(list, false)
+            )]
+        );
+        assert_eq!(
+            binding.selected.result_type,
+            FunctionResultType::Relation(
+                novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
+                    vec![FunctionValueType::new(DataType::Int64, true)].into_boxed_slice()
+                )
+            )
+        );
+    }
+}
+
+#[test]
+fn union_except_and_histogram_keep_the_first_key_and_distinguish_empty_from_null() {
+    let left = lists(vec![
+        vec![Some(1), Some(1)],
+        vec![None, Some(2), None, Some(2), Some(3)],
+        vec![],
+        vec![Some(3), Some(3)],
+    ]);
+    let right = lists(vec![
+        vec![],
+        vec![Some(2), Some(4), None],
+        vec![None],
+        vec![Some(1)],
+    ]);
+    let rows = [Value, Value, Value, Value];
+    run(
+        "array_union",
+        &[left.clone(), right.clone()],
+        &lists(vec![
+            vec![Some(1)],
+            vec![None, Some(2), Some(3), Some(4)],
+            vec![None],
+            vec![Some(3), Some(1)],
+        ]),
+        &rows,
+        &[(0, 1), (1, 1)],
+    );
+    check(
+        "array_except",
+        &[left.clone(), right],
+        lists(vec![
+            vec![Some(1), Some(1)],
+            vec![Some(3)],
+            vec![],
+            vec![Some(3)],
+        ]),
+        &rows,
+    );
+    check(
+        "array_histogram",
+        &[left],
+        maps(
+            integers(vec![Some(1), Some(2), Some(3), Some(3)]),
+            integers(vec![Some(2), Some(2), Some(1), Some(2)]),
+            &[0, 1, 3, 3, 4],
+            None,
+            false,
+        ),
+        &rows,
+    );
+}
+
+#[test]
+fn histogram_combines_json_canonicalization_and_variant_identity_in_one_row() {
+    let columns = [
+        ("j", ValueLogicalType::Json),
+        ("v", ValueLogicalType::Variant),
+    ];
+    let fields = columns.map(|(name, logical)| {
+        ValueField::new(
+            name,
+            FunctionValueType::try_with_logical_type(DataType::LargeBinary, true, logical)
+                .unwrap()
+                .value_type()
+                .clone(),
+            ValueTypeStorageLifetime::pure(),
+        )
+    });
+    let a = [4, 0, 0, 0, 1, 0, 0, 4];
+    let b = [4, 0, 0, 0, 1, 0, 0, 8];
+    let json = ["1", "1", "2", "1.0"].map(|s| json_value::parse(s, &mut JsonInput).unwrap());
+    let keys: ArrayRef = Arc::new(StructArray::new(
+        vec![
+            Field::new("j", DataType::LargeBinary, true),
+            Field::new("v", DataType::LargeBinary, true),
+        ]
+        .into(),
+        vec![
+            Arc::new(LargeBinaryArray::from_iter_values(json.iter())),
+            Arc::new(LargeBinaryArray::from(vec![a.as_slice(), &b, &a, &a])),
+        ],
+        None,
+    ));
+    let key = json_shape(ValueKind::Struct(Box::new(fields)), &keys);
+    let input = list(keys.clone(), &[0, 4], None);
+    let array = json_shape(ValueKind::List(key.value_type().clone()), &input);
+    let args = [EvaluatedArgument::Column(&input)];
+    for kernel in kernels(&prepare("array_histogram", &[array])) {
+        let map_type = kernel.contract().result_type().clone();
+        assert!(!kernel.permits_selected_row_reuse());
+        assert!(!kernel.supports_scalar_broadcast(0));
+        let output = instance(kernel)
+            .evaluate(
+                Selection::all(1),
+                &args,
+                &EvaluationRecorder::new(false, None),
+            )
+            .unwrap();
+        assert!(output.errors().is_empty());
+        assert_eq!(
+            output.values().to_data(),
+            maps(
+                keys.slice(0, 3),
+                integers(vec![Some(2), Some(1), Some(1)]),
+                &[0, 3],
+                None,
+                false
+            )
+            .to_data()
+        );
+        // Reuse the actual histogram declaration. A later representation of
+        // the first key must find the count stored at its original position.
+        let probe = keys.slice(3, 1);
+        for lookup in kernels(&prepare("element_at", &[map_type.clone(), key.clone()])) {
+            assert!(!lookup.permits_selected_row_reuse());
+            let values = [output.values(), &probe].map(EvaluatedArgument::Column);
+            let count = instance(lookup)
+                .evaluate(
+                    Selection::all(1),
+                    &values,
+                    &EvaluationRecorder::new(false, None),
+                )
+                .unwrap();
+            assert!(count.errors().is_empty());
+            assert_eq!(count.values().to_data(), integers(vec![Some(2)]).to_data());
+        }
+        for (name, expected) in [
+            ("map_keys", keys.slice(0, 3)),
+            ("map_values", integers(vec![Some(2), Some(1), Some(1)])),
+        ] {
+            for projection in kernels(&prepare(name, std::slice::from_ref(&map_type))) {
+                assert!(projection.permits_selected_row_reuse());
+                let values = [EvaluatedArgument::Column(output.values())];
+                let rows = instance(projection)
+                    .evaluate(
+                        Selection::all(1),
+                        &values,
+                        &EvaluationRecorder::new(false, None),
+                    )
+                    .unwrap();
+                assert!(rows.errors().is_empty());
+                assert_eq!(
+                    rows.values().to_data(),
+                    list(expected.clone(), &[0, 3], None).to_data()
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn expansion_shuffle_and_indexes_observe_cancellation_and_host_refusal() {
+    let input = lists(vec![vec![Some(2); 4096]]);
+    for name in ["array_histogram", "shuffle"] {
+        cancel_long_row(name, std::slice::from_ref(&input), 1024);
+    }
+    let n = Arc::new(arrow_array::Int32Array::from(vec![1])) as ArrayRef;
+    for name in ["combinations", "ngrams"] {
+        cancel_long_row(name, &[input.clone(), n.clone()], 1024);
+    }
+    let arrays = [input.clone(), input];
+    for name in ["array_union", "array_except"] {
+        cancel_long_row(name, &arrays, 1024);
+    }
+    let args = arrays.each_ref().map(EvaluatedArgument::Column);
+    for kernel in kernels(&prepare("array_union", &arrays.each_ref().map(ty))) {
+        let host = Arc::new(CountingAllocator::new(0));
+        let mut call =
+            ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone()))
+                .unwrap();
+        assert_eq!(
+            call.evaluate(
+                Selection::all(1),
+                &args,
+                &EvaluationRecorder::new(false, None)
+            )
+            .unwrap_err(),
+            KernelFailure::ResourceExhausted
+        );
+        drop(call);
+        assert_eq!(host.outstanding(), 0);
     }
 }

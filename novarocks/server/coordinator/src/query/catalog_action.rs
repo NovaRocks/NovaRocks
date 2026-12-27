@@ -16,12 +16,11 @@
 // under the License.
 
 //! CREATE CATALOG prepares properties on the original planning CPU before
-//! handing the evaluated command to the original StateStore statement action.
+//! handing the evaluated command to the original catalog statement action.
 
 use super::{
-    CoordinatorQuerySession, QueryCancellationView, QueryServiceError, StatementResult,
-    governed_cancellation_error, internal_error, product_command_error,
-    routed_execution_service_error,
+    CoordinatorQuerySession, QueryServiceError, StatementResult, governed_cancellation_error,
+    internal_error, product_command_error, routed_execution_service_error,
 };
 use crate::query::{
     catalog_property_computation::CatalogPropertyCpuInput, compiler::CoordinatorQueryCompiler,
@@ -32,7 +31,7 @@ use crate::query_execution::{
 };
 use novarocks_query::{
     admitted_query_context::RequestContext,
-    api::{CommandContext, StatementBackendHealthFailure, StatementExternalEffectDisposition},
+    api::{CommandContext, StatementBackendHealthFailure},
     session_control::{
         GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
         GovernedStatementResidual, StatementActionValue,
@@ -71,13 +70,6 @@ struct CatalogCreateAction {
     delivered: bool,
 }
 impl GovernedStatementAction for CatalogCreateAction {
-    fn external_effect_disposition(&self) -> Option<StatementExternalEffectDisposition> {
-        self.tail.as_ref().and_then(|tail| {
-            tail.inner
-                .as_ref()
-                .and_then(|action| action.external_effect_disposition())
-        })
-    }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
         self.tail.as_ref().and_then(|tail| tail.local_health())
     }
@@ -99,8 +91,8 @@ impl GovernedStatementAction for CatalogCreateAction {
         if tail.local_health().is_some() {
             return Poll::Pending;
         }
-        // Once transferred, cancellation and effect custody stay with the
-        // original StateStore action until its own real retirement.
+        // Once transferred, cancellation stays with the
+        // original catalog action until its own real retirement.
         if let Some(inner) = tail.inner.as_mut() {
             let result = inner.poll_action(owner, cx);
             self.delivered |= result.is_ready();
@@ -201,17 +193,7 @@ impl CoordinatorQuerySession {
         deadline: Option<Instant>,
         statement: GovernedQueryStatementOwner,
     ) -> Result<StatementResult, QueryServiceError> {
-        if let Err(cause) = crate::catalog_application::statement_action::admit_create_catalog_name(
-            &pending.catalog_name.value,
-        ) {
-            return Ok(
-                self.governed_typed_error(QueryServiceError::from_failure_cause(cause), statement)
-            );
-        }
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
         let action = CatalogCreateAction {
             source,
             pending: Some(pending),
@@ -233,3 +215,75 @@ impl CoordinatorQuerySession {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(all(test, novarocks_dev_controls))]
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn long_catalog_errors_retain_the_direct_cause_through_statement_selection() {
+    use crate::query::QuerySession;
+    use novarocks_catalog::{
+        ConnectorControlHost,
+        test_support::{register_binding, test_control_binding_for},
+    };
+    use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+    let host = std::sync::Arc::new(ConnectorControlHost::new());
+    let existing = "e".repeat(600);
+    let absent = "a".repeat(600);
+    register_binding(
+        &host,
+        test_control_binding_for(
+            novarocks_connector_types::CatalogName::parse(&existing).unwrap(),
+            1,
+        ),
+    )
+    .unwrap();
+    crate::server::with_development_catalogs(host, async |service, workload, request| {
+        for (sql, expected) in [
+            (
+                format!("CREATE CATALOG {existing} USING iceberg"),
+                CatalogDdlFailure::CatalogAlreadyExists(format!(
+                    "Catalog '{existing}' already exists"
+                )),
+            ),
+            (
+                format!("DROP CATALOG {absent}"),
+                CatalogDdlFailure::CatalogNotFound(format!("Catalog '{absent}' not found")),
+            ),
+        ] {
+            let session = service
+                .open_coordinator_statement_session(request(&service.query_control, "root"))
+                .unwrap();
+            let (result, terminal) = session.execute_statement(&sql).await.unwrap().into_parts();
+            assert_eq!(result.external_effect_disposition(), None);
+            let StatementResult::GovernedError(error) = result else {
+                panic!("expected a governed name error, got {result:?}")
+            };
+            let (error, mut protocol) = error.into_parts();
+            let view = protocol.cancellation();
+            let decision = view.decision().unwrap();
+            let novarocks_query::cancellation::StatementFailure::Error(first) =
+                decision.first().expect("statement failure").cause
+            else {
+                panic!("name error must be the original failure")
+            };
+            assert_eq!(first.failure_cause(), error.failure_cause());
+            let selected = decision.select_error(error.clone());
+            for delivered in [error, selected] {
+                let cause = delivered
+                    .failure_cause()
+                    .unwrap()
+                    .downcast_ref::<CatalogDdlFailure>()
+                    .unwrap();
+                assert_eq!(
+                    std::mem::discriminant(cause),
+                    std::mem::discriminant(&expected)
+                );
+                assert_eq!(cause.to_string(), expected.to_string());
+            }
+            let _ = protocol.fail();
+            terminal.complete();
+            session.close();
+            workload.wait_until_idle().await;
+        }
+    })
+    .await;
+}

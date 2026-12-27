@@ -20,7 +20,7 @@
 
 use super::*;
 use crate::catalog::publication::CatalogEvidencePolicy;
-use crate::catalog::publication_send::{PreparationResult, PreparedPublication};
+use crate::catalog::publication_send::{CatalogHandoff, PreparationResult, PreparedPublication};
 use crate::commit::publication_descriptor::RecoveryBinding;
 use std::future::Future;
 
@@ -117,7 +117,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     where
         F: FnOnce(
                 PublicationDescriptor,
-                novarocks_connector_types::ProviderBindingEpoch,
+                novarocks_connector_types::LocalConnectorBindingEpoch,
                 ConnectorRequestContext,
             ) -> Fut
             + Send,
@@ -138,7 +138,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     where
         F: FnOnce(
                 PublicationDescriptor,
-                novarocks_connector_types::ProviderBindingEpoch,
+                novarocks_connector_types::LocalConnectorBindingEpoch,
                 ConnectorRequestContext,
             ) -> Fut
             + Send,
@@ -154,15 +154,31 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
             )
         });
         let entry_ref = JournalEntryRef(claim.key);
+        let handoff = match CatalogHandoff::open(&preparation, self.operation.to_bytes()) {
+            Ok(handoff) => handoff,
+            Err(error) => {
+                let failure = ConnectorMutationFailure::from_connector(error);
+                if let Some(activity) = &self.activity {
+                    activity.preparation_failed(&failure);
+                }
+                claim.refuse(failure);
+                return Ok(PendingPublicationFinalization::settled(
+                    self.clone(),
+                    entry_ref,
+                    policy,
+                ));
+            }
+        };
         let (descriptor, generation, recorded_cap) = {
-            let state = self
+            let mut state = self
                 .state
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
             let entry = state
                 .entries
-                .get(&entry_ref.0)
+                .get_mut(&entry_ref.0)
                 .expect("claimed entry exists");
+            entry.handoff = Some(handoff.clone());
             (
                 entry.checked.descriptor.clone(),
                 entry.checked.evidence.incarnation(),
@@ -279,17 +295,21 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
         self.mark_send_start(entry_ref);
         // The journal has entered its original non-abortable evidence interval;
         // subsequent real requests continue as existing Settlement obligations.
-        preparation
-            .publication_obligation_started()
-            .map_err(|error| {
-                Error::new(
-                    ErrorKind::Unexpected,
-                    "Original publication I/O source is unavailable",
-                )
-                .with_source(error)
-            })?;
+        if let Err(error) = preparation.publication_obligation_started() {
+            self.conclude_entry(
+                entry_ref,
+                CatalogSendEvidence::NotSent {
+                    failure: ConnectorMutationFailure::from_connector(error),
+                },
+            );
+            return Ok(PendingPublicationFinalization::settled(
+                self.clone(),
+                entry_ref,
+                policy,
+            ));
+        }
         // No statement cancellation branch may drop a sent mutation.
-        let mut future = send.send_once(evidence_context);
+        let mut future = send.send_once(evidence_context, handoff);
         let completion = std::future::poll_fn(|cx| future.as_mut().poll(cx)).await;
         // Receive canonical send evidence before the ready child's Drop.
         // The caller may now preserve Applied without invoking foreign code.
@@ -391,7 +411,7 @@ impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
 
 impl<R: Clone + Send + Sync + 'static> PublicationJournal<R> {
     pub(crate) fn prepared_publisher_backing_bytes() -> usize {
-        std::mem::size_of::<PreparedObservedPublisher<R>>() + std::mem::size_of::<[usize; 2]>()
+        std::mem::size_of::<PreparedObservedPublisher<R>>()
     }
     pub(crate) fn observe_prepared(
         &self,
@@ -675,6 +695,11 @@ impl<R> CatalogSendClaim<R> {
         );
         entry.phase = EntryPhase::Concluded(CatalogSendEvidence::NotSent { failure });
         self.completed = true;
+        let handoff = entry.handoff.take();
+        drop(state);
+        if let Some(handoff) = handoff {
+            handoff.observe(Some(LakePublicationDisposition::KnownUncommitted));
+        }
     }
 }
 
@@ -694,7 +719,7 @@ mod tests {
         CatalogSendCompletion, FinalizationWork, PreparationFailure, PreparedCatalogSend,
     };
     use crate::commit::publication_descriptor::RecoveryPrincipalScope;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ProviderBindingEpoch};
+    use novarocks_connector_types::{CatalogConnectorBinding, LocalConnectorBindingEpoch};
     use std::sync::atomic::{AtomicUsize, Ordering};
     use tokio::sync::Notify;
 
@@ -706,7 +731,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for DelayedSend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.sends.fetch_add(1, Ordering::SeqCst);
             self.entered.notify_one();
             self.exit.notified().await;
@@ -748,7 +778,7 @@ mod tests {
     #[tokio::test]
     async fn duplicate_call_and_statement_stop_do_not_replace_the_live_requests_evidence() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -862,8 +892,11 @@ mod tests {
     #[tokio::test]
     async fn preparation_waits_for_started_work_to_exit_and_preserves_cancellation_kind() {
         let (journal, preparation) = super::super::tests::catalog_journal();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
-        let preparation = preparation.with_additional_stop(stop.view());
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        let gate = Arc::new(crate::catalog::publication_send::test_authority::Gate::default());
+        let preparation = preparation
+            .with_statement_publication(Some(gate.clone()))
+            .with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
         let observed = journal.clone();
@@ -887,6 +920,14 @@ mod tests {
                 .await
         });
         entered.notified().await;
+        assert!(matches!(journal.phase(), Phase::Waiting));
+        assert!(!journal.catalog_send_started());
+        assert_eq!(gate.counts(), (1, 0));
+        gate.close();
+        assert_eq!(
+            gate.facts(),
+            (Some(LakePublicationDisposition::KnownUncommitted), false)
+        );
         stop.request_stop();
         tokio::task::yield_now().await;
         assert!(!task.is_finished());
@@ -996,7 +1037,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for ActivitySend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.entered.notify_one();
             self.exit.notified().await;
             CatalogSendCompletion {
@@ -1021,8 +1067,8 @@ mod tests {
     fn activity_scope() -> Arc<crate::activity::CatalogActivity> {
         crate::activity::CatalogActivity::new(
             novarocks_connector_api::connector::CatalogScopeIdentity::new(
-                novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
-                novarocks_connector_types::ConnectorInstanceId::parse("catalog.activity").unwrap(),
+                novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                novarocks_connector_types::CatalogName::parse("catalog.activity").unwrap(),
                 Uuid::now_v7(),
             ),
         )
@@ -1035,7 +1081,7 @@ mod tests {
         let (mut journal, preparation) = super::super::tests::catalog_journal();
         let root = activity_scope();
         journal.activity = Some(root.generation());
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let entered = Arc::new(Notify::new());
         let exit = Arc::new(Notify::new());
@@ -1118,7 +1164,7 @@ mod tests {
             let (mut journal, preparation) = super::super::tests::catalog_journal();
             let root = activity_scope();
             journal.activity = Some(root.generation());
-            let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+            let stop = novarocks_resource_api::stop::StopSource::new();
             let preparation = preparation.with_additional_stop(stop.view());
             if cancelled {
                 stop.request_stop();
@@ -1153,7 +1199,7 @@ mod tests {
         let (mut journal, preparation) = super::super::tests::catalog_journal();
         let root = activity_scope();
         journal.activity = Some(root.generation());
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let claim = journal.claim_send().unwrap();
         let entry = claim
@@ -1185,8 +1231,12 @@ mod tests {
     struct RealRestActivitySend(crate::rest_protocol::mutation::prepared::PreparedRestMutation);
     #[async_trait]
     impl PreparedCatalogSend for RealRestActivitySend {
-        async fn send_once(self: Box<Self>, context: EvidenceContext) -> CatalogSendCompletion {
-            let observed = match self.0.send(context).await {
+        async fn send_once(
+            self: Box<Self>,
+            context: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            let observed = match self.0.send(context, handoff).await {
                 Ok(observed) => observed.send_evidence(),
                 Err(original) => CatalogSendEvidence::NotSent {
                     failure:
@@ -1228,7 +1278,7 @@ mod tests {
             .publication_generation
             .bind(journal.current_checked().unwrap().evidence.incarnation())
             .unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(stop.view());
         let active = journal.clone();
         let task = tokio::spawn(async move {
@@ -1304,7 +1354,12 @@ mod tests {
     struct CapturedGrantFinalization(CapturedGrantSend);
     #[async_trait]
     impl PreparedCatalogSend for CapturedGrantSend {
-        async fn send_once(self: Box<Self>, context: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            context: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             self.grants.lock().unwrap().push(context);
             CatalogSendCompletion {
                 evidence: CatalogSendEvidence::Applied {
@@ -1326,7 +1381,7 @@ mod tests {
     #[tokio::test]
     async fn nested_publication_cannot_extend_the_original_positive_finalization() {
         let (parent, preparation) = super::super::tests::catalog_journal();
-        let business_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let business_stop = novarocks_resource_api::stop::StopSource::new();
         let preparation = preparation.with_additional_stop(business_stop.view());
         let parent_grants = Arc::new(std::sync::Mutex::new(Vec::new()));
         let send = CapturedGrantSend {
@@ -1362,7 +1417,6 @@ mod tests {
         let longer = CatalogEvidencePolicy {
             evidence: std::time::Duration::from_secs(600),
             finalization: std::time::Duration::from_secs(600),
-            ..Default::default()
         };
         let cap = grant.deadline();
         let entry = nested
@@ -1397,25 +1451,20 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn expired_parent_cap_refuses_nested_preparation_even_from_cleanup_projection() {
+    async fn expired_parent_cap_refuses_nested_preparation() {
         let (journal, original) = super::super::tests::catalog_journal();
         let cap = std::time::Instant::now() - std::time::Duration::from_secs(1);
         let necessary = original.with_necessary_finalization_deadline_cap(cap);
-        let cleanup = CatalogEvidencePolicy::default()
-            .begin_reclamation()
-            .unwrap()
-            .for_io(&necessary)
-            .unwrap();
-        assert!(
-            cleanup.check_active().is_ok(),
-            "cleanup retains its independent budget"
-        );
         let entry = journal
-            .publish_once(cleanup, CatalogEvidencePolicy::default(), |_, _, _| async {
-                panic!("expired parent cap must refuse before preparation I/O");
-                #[allow(unreachable_code)]
-                Ok(PreparedPublication::NoOp)
-            })
+            .publish_once(
+                necessary,
+                CatalogEvidencePolicy::default(),
+                |_, _, _| async {
+                    panic!("expired parent cap must refuse before preparation I/O");
+                    #[allow(unreachable_code)]
+                    Ok(PreparedPublication::NoOp)
+                },
+            )
             .await
             .unwrap();
         assert!(
@@ -1450,7 +1499,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for NonAppliedSend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             CatalogSendCompletion {
                 evidence: self.evidence,
                 finalization: Some(Box::new(UnexpectedFinalization(self.polls))),
@@ -1552,7 +1606,12 @@ mod tests {
     }
     #[async_trait]
     impl PreparedCatalogSend for BudgetSend {
-        async fn send_once(self: Box<Self>, _: EvidenceContext) -> CatalogSendCompletion {
+        async fn send_once(
+            self: Box<Self>,
+            _: EvidenceContext,
+            handoff: crate::catalog::publication_send::CatalogHandoff,
+        ) -> CatalogSendCompletion {
+            handoff.authorize().unwrap();
             CatalogSendCompletion {
                 evidence: CatalogSendEvidence::Applied {
                     proof: CommitProof::applied(None),
@@ -1688,10 +1747,12 @@ mod tests {
         fn send_once<'async_trait>(
             self: Box<Self>,
             _: EvidenceContext,
+            handoff: CatalogHandoff,
         ) -> std::pin::Pin<Box<dyn Future<Output = CatalogSendCompletion> + Send + 'async_trait>>
         where
             Self: 'async_trait,
         {
+            handoff.authorize().unwrap();
             Box::pin(CutChild {
                 completion: Some(CatalogSendCompletion {
                     evidence: CatalogSendEvidence::Applied {
@@ -1706,8 +1767,8 @@ mod tests {
     }
 
     struct CatalogCutCapability {
-        descriptor: ConnectorInstanceDescriptor,
-        epoch: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        epoch: LocalConnectorBindingEpoch,
         journal:
             PublicationJournal<novarocks_connector_api::connector::ConnectorCatalogMutationReceipt>,
         child_drops: Arc<AtomicUsize>,
@@ -1716,10 +1777,10 @@ mod tests {
         no_op: bool,
     }
     impl novarocks_connector_api::connector::ConnectorCatalogMutation for CatalogCutCapability {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.epoch
         }
         fn execute(
@@ -1841,7 +1902,7 @@ mod tests {
                         assert!(observed.applied_receipt().is_some());
                         context.request_scope_extension_or_insert_with(|| 593_u64);
                     }
-                    assert!(!observed.provider_exited());
+                    assert!(!observed.connector_call_exited());
                 }
                 let policy = pending.evidence_policy();
                 pending.finish(policy).await.unwrap();
@@ -1864,18 +1925,17 @@ mod tests {
     async fn catalog_applied_receiving_survives_ready_child_drop_and_noop_grants_nothing() {
         use novarocks_connector_api::connector::{
             ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceiving,
-            ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession, ConnectorStopOwner,
+            ConnectorCatalogMutationRequest, ConnectorCatalogMutationSession,
         };
         use novarocks_connector_types::DropPolicy;
-        use novarocks_connector_types::{ConnectorNamespaceIdentity, ConnectorProviderBindingKey};
+        use novarocks_connector_types::{ConnectorNamespaceIdentity, LocalConnectorBindingKey};
+        use novarocks_resource_api::stop::StopSource;
         for (no_op, panic_on_drop) in [(false, false), (false, true), (true, false)] {
-            let descriptor = ConnectorInstanceDescriptor {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("catalog-cut")
-                    .unwrap(),
+            let descriptor = CatalogConnectorBinding {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: novarocks_connector_types::CatalogName::parse("catalog-cut").unwrap(),
             };
-            let epoch = ProviderBindingEpoch::from_bytes([2; 16]);
+            let epoch = LocalConnectorBindingEpoch::from_bytes([2; 16]);
             let operation_id =
                 novarocks_connector_types::testkit::connector_mutation_operation_id();
             let journal = PublicationJournal::new(OperationToken::from_mutation(operation_id));
@@ -1898,21 +1958,19 @@ mod tests {
             .unwrap();
             let context = ConnectorRequestContext::try_new(
                 std::time::Instant::now() + std::time::Duration::from_secs(30),
-                ConnectorStopOwner::new().view(),
-                1024,
-                4096,
+                StopSource::new().view(),
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
             let request = ConnectorCatalogMutationRequest {
                 operation_id,
-                target: ConnectorProviderBindingKey {
-                    instance_id: descriptor.instance_id.clone(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: descriptor.catalog_name.clone(),
                     incarnation: epoch,
                 },
                 operation: ConnectorCatalogMutationOperation::DropNamespace {
                     namespace: ConnectorNamespaceIdentity {
-                        instance_id: descriptor.instance_id.clone(),
+                        catalog_name: descriptor.catalog_name.clone(),
                         namespace: "db".into(),
                     },
                     policy: DropPolicy::NoOpIfMissing,
@@ -1936,7 +1994,7 @@ mod tests {
             // Unwinding may finish the outer child's destructor, but it never
             // turns the original foreign panic into proven healthy exit.
             assert_eq!(receiving.foreign_exit_unproven(), panic_on_drop);
-            assert!(observed.provider_exited());
+            assert!(observed.connector_call_exited());
             if no_op {
                 joined.unwrap().unwrap();
                 assert!(observed.applied_receipt().is_none());

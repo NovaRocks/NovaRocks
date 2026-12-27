@@ -18,10 +18,9 @@
 #[cfg(test)]
 use novarocks_connector_types::{
     ConnectorColumnDefault, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
-    ConnectorTableColumnSemanticKind, ConnectorTableDefinitionColumn,
-    ConnectorTableDefinitionStructField, ConnectorTableDefinitionType,
-    ConnectorTableForeignKeyConstraint, ConnectorTableUniqueConstraint,
-    MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES,
+    ConnectorTableDefinitionColumn, ConnectorTableDefinitionStructField,
+    ConnectorTableDefinitionType, ConnectorTableForeignKeyConstraint,
+    ConnectorTableUniqueConstraint, MAX_CONNECTOR_TABLE_OBJECT_ID_BYTES,
     MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS,
 };
 use std::sync::Arc;
@@ -31,18 +30,15 @@ use bytes::Bytes;
 use novarocks_connector_types::ConnectorReadReferenceFacts;
 
 use super::{
-    ConnectorError, ConnectorInstanceId, ConnectorReadSelector, ConnectorRequestContext,
+    CatalogName, ConnectorError, ConnectorReadSelector, ConnectorRequestContext,
     ConnectorTableHandle, StatisticsDataVersion,
 };
 
+#[cfg(test)]
+use novarocks_connector_types::ConnectorTableColumnVisibility;
 use novarocks_connector_types::{
     ConnectorNamespaceIdentity, ConnectorTableDefinitionFacts, ConnectorTableIdentity,
     ConnectorTableObjectId, ConnectorTableObjectSelector, ConnectorTablePlanningFacts,
-};
-#[cfg(test)]
-use novarocks_connector_types::{
-    ConnectorReadNamedReference, ConnectorReadReferenceKind, ConnectorReadSnapshotLogEntry,
-    ConnectorTableColumnVisibility,
 };
 
 /// Non-type facts published with one exact catalog load. Source IDs, defaults,
@@ -88,7 +84,7 @@ impl ConnectorTableMetadata {
         self.derived_view.as_deref()
     }
 
-    /// Immutable Provider facts from this exact observation, retained only in
+    /// Immutable Connector facts from this exact observation, retained only in
     /// this process. They may describe frozen metadata and non-secret renewal
     /// provenance, but must not hold FileIO, credentials, a running Future or
     /// a resource owner. Facts grant no access; reads obtain their own access.
@@ -113,7 +109,7 @@ impl ConnectorTableMetadata {
         format_schema: SchemaRef,
         execution_schema: novarocks_connector_types::ConnectorReadExecutionSchema,
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
-    ) -> Result<Self, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         Self::try_new_with_read_projection(
             header,
             format_schema,
@@ -125,7 +121,7 @@ impl ConnectorTableMetadata {
     }
 
     /// Check format and writer storage against the original binding. The
-    /// provider proves any format conversion against its declaration. An
+    /// connector proves any format conversion against its declaration. An
     /// original schema also supplies proof of a plain Fixed read projection.
     pub fn try_new_with_read_projection(
         header: ConnectorTableMetadataHeader,
@@ -140,9 +136,9 @@ impl ConnectorTableMetadata {
             &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             bool,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         >,
-    ) -> Result<Self, novarocks_connector_types::PureProviderCompileError<ConnectorError>> {
+    ) -> Result<Self, novarocks_connector_types::PureConnectorCompileError<ConnectorError>> {
         creation.work(1)?;
         let count = format_schema.fields().len();
         if count != execution_schema.bindings().len()
@@ -253,7 +249,7 @@ impl ConnectorTableMetadata {
 }
 #[derive(Debug)]
 enum CatalogLayoutError {
-    Caller(novarocks_connector_types::PureProviderCompileError<ConnectorError>),
+    Caller(novarocks_connector_types::PureConnectorCompileError<ConnectorError>),
     Source(novarocks_scalar_types::ValueTypeError),
 }
 impl From<novarocks_scalar_types::ValueTypeError> for CatalogLayoutError {
@@ -262,7 +258,7 @@ impl From<novarocks_scalar_types::ValueTypeError> for CatalogLayoutError {
     }
 }
 impl CatalogLayoutError {
-    fn into_failure(self) -> novarocks_connector_types::PureProviderCompileError<ConnectorError> {
+    fn into_failure(self) -> novarocks_connector_types::PureConnectorCompileError<ConnectorError> {
         match self {
             Self::Caller(cause) => cause,
             Self::Source(cause) => ConnectorError::new(
@@ -277,7 +273,7 @@ impl CatalogLayoutError {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ConnectorTableResolution {
     StrictBaseTable,
-    ProviderReadAlias,
+    ConnectorReadAlias,
     /// Read-only base-table metadata at one exact snapshot. The selected
     /// snapshot schema must be used before SQL binds columns or expands `*`.
     HistoricalSnapshot(i64),
@@ -309,7 +305,7 @@ pub struct ConnectorTableJobAdmissionRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// A current metadata binding paired with the provider's physical table object
+/// A current metadata binding paired with the connector's physical table object
 /// identity from the same catalog observation.
 #[derive(Clone)]
 pub struct ConnectorTableObjectBinding {
@@ -337,7 +333,7 @@ pub struct ConnectorTableObjectRebindRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// Enumerate one namespace's tables. The provider returns the complete listing
+/// Enumerate one namespace's tables. The connector returns the complete listing
 /// and uses `page_size` only as a pagination request.
 #[derive(Clone)]
 pub struct ConnectorListTablesRequest {
@@ -346,13 +342,20 @@ pub struct ConnectorListTablesRequest {
     pub context: ConnectorRequestContext,
 }
 
-/// Enumerate one catalog's namespaces. The provider returns the complete listing
+/// Enumerate one catalog's namespaces. The connector returns the complete listing
 /// and uses `page_size` only as a pagination request.
 #[derive(Clone)]
 pub struct ConnectorListNamespacesRequest {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub page_size: super::ConnectorListingPageSize,
     pub context: ConnectorRequestContext,
+}
+
+/// One discovery page. Each request carries its own operation deadline.
+#[derive(Clone)]
+pub struct ConnectorNamespacePageRequest {
+    pub listing: ConnectorListNamespacesRequest,
+    pub page_token: Option<Arc<str>>,
 }
 
 #[derive(Clone)]
@@ -362,37 +365,37 @@ pub struct ConnectorReadReferenceFactsRequest {
 }
 
 /// The completed physical observation of one table load. This value contains
-/// provider facts only: no callback, pending I/O future, or schema observer.
-/// It is consumed once by the same provider's synchronous schema author.
+/// connector facts only: no callback, pending I/O future, or schema observer.
+/// It is consumed once by the same connector's synchronous schema author.
 /// Allocating this carrier grants no resource capacity.
 pub struct ConnectorTablePreparation {
-    owner: ConnectorInstanceId,
+    owner: CatalogName,
     facts: Box<dyn std::any::Any + Send + Sync>,
 }
 
 impl ConnectorTablePreparation {
-    pub fn new<T: std::any::Any + Send + Sync>(owner: ConnectorInstanceId, facts: T) -> Self {
+    pub fn new<T: std::any::Any + Send + Sync>(owner: CatalogName, facts: T) -> Self {
         Self {
             owner,
             facts: Box::new(facts),
         }
     }
 
-    /// Providers must also validate their private exact-generation fence.
+    /// Connectors must also validate their private exact-generation fence.
     pub fn into_facts<T: std::any::Any + Send + Sync>(
         self,
-        owner: &ConnectorInstanceId,
+        owner: &CatalogName,
     ) -> Result<T, ConnectorError> {
         if &self.owner != owner {
             return Err(ConnectorError::new(
                 super::ConnectorErrorKind::InvalidRequest,
-                "table preparation belongs to another connector instance",
+                "table preparation belongs to another catalog",
             ));
         }
         self.facts.downcast::<T>().map(|facts| *facts).map_err(|_| {
             ConnectorError::new(
                 super::ConnectorErrorKind::InvalidRequest,
-                "table preparation belongs to another provider author",
+                "table preparation belongs to another connector author",
             )
         })
     }
@@ -483,20 +486,20 @@ pub trait ConnectorMetadata: Send + Sync {
 
     /// Pure selected first-party metadata CPU author, authenticated with the
     /// original planning pin before any closed phase is accepted.
-    fn provider_metadata_cpu_author(
+    fn connector_metadata_cpu_author(
         &self,
-    ) -> Option<(super::ConnectorProviderBindingKey, std::any::TypeId)> {
+    ) -> Option<(super::LocalConnectorBindingKey, std::any::TypeId)> {
         None
     }
 
     /// Capture the binding and current snapshot from ONE original metadata
-    /// observation and selected CPU phase. Snapshot is an actual Provider fact,
+    /// observation and selected CPU phase. Snapshot is an actual Connector fact,
     /// never a second catalog lookup or an interpretation of the opaque token.
     /// The caller keeps the original CPU owner through actual exit.
     fn capture_table_object_with_snapshot_cpu(
         &self,
         _request: ConnectorTableObjectCaptureRequest,
-        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> ConnectorTableObjectSnapshotFuture<'_> {
         Box::pin(async {
             Err(ConnectorError::new(
@@ -513,7 +516,7 @@ pub trait ConnectorMetadata: Send + Sync {
     fn capture_table_object_with_snapshot_cpu_in<'a>(
         &'a self,
         _request: ConnectorTableObjectCaptureRequest,
-        _cpu: &'a Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: &'a Arc<dyn super::ConnectorMetadataCpuPort>,
         _owner: &'a mut Option<super::ConnectorProcessLocalPayload>,
     ) -> ConnectorTableObjectSnapshotFuture<'a> {
         Box::pin(async {
@@ -524,9 +527,9 @@ pub trait ConnectorMetadata: Send + Sync {
         })
     }
 
-    fn instance_id(&self) -> &ConnectorInstanceId;
+    fn catalog_name(&self) -> &CatalogName;
 
-    /// Await the original provider's real I/O before borrowing any synchronous
+    /// Await the original connector's real I/O before borrowing any synchronous
     /// schema-creation observer. No implementation may call the legacy joining
     /// load as an async fallback.
     fn prepare_table(&self, request: ConnectorTableRequest) -> ConnectorTablePreparationFuture<'_> {
@@ -540,7 +543,7 @@ pub trait ConnectorMetadata: Send + Sync {
     }
 
     /// Capability for broad catalog discovery. An exact request still calls
-    /// the original preparation so its provider returns any typed refusal.
+    /// the original preparation so its connector returns any typed refusal.
     fn supports_table_discovery(&self) -> bool {
         false
     }
@@ -557,7 +560,7 @@ pub trait ConnectorMetadata: Send + Sync {
         &self,
         _request: ConnectorTableRequest,
         _projection: super::DiscoveryProjection,
-        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> futures::future::BoxFuture<'_, Result<super::DiscoveredRelation, ConnectorError>> {
         Box::pin(async {
             Err(ConnectorError::new(
@@ -582,19 +585,6 @@ pub trait ConnectorMetadata: Send + Sync {
                 "connector does not support complete source table observation",
             ))
         })
-    }
-
-    /// Complete snapshot preparation for a synchronous catalog caller.
-    /// A supplied observation must be supplemented at its original revision.
-    fn prepare_complete_table_observation_sync(
-        &self,
-        _request: ConnectorTableRequest,
-        _original: Option<&ConnectorTableMetadata>,
-    ) -> Result<ConnectorTablePreparation, ConnectorError> {
-        Err(ConnectorError::new(
-            super::ConnectorErrorKind::Unsupported,
-            "connector has no synchronous complete table observation",
-        ))
     }
 
     /// Reference facts and whether the held observation covers all snapshots.
@@ -634,7 +624,7 @@ pub trait ConnectorMetadata: Send + Sync {
         _creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(ConnectorError::new(
             super::ConnectorErrorKind::Unsupported,
@@ -651,7 +641,7 @@ pub trait ConnectorMetadata: Send + Sync {
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         let _ = (preparation, creation);
         Err(ConnectorError::new(
@@ -673,7 +663,7 @@ pub trait ConnectorMetadata: Send + Sync {
     }
 
     /// Derive a process-independent semantic revision from this exact admitted
-    /// table handle and selector. Providers must not perform another catalog
+    /// table handle and selector. Connectors must not perform another catalog
     /// lookup here: the result has to describe the same metadata observation
     /// carried by `table`.
     fn exact_semantic_revision(
@@ -719,8 +709,8 @@ pub trait ConnectorMetadata: Send + Sync {
             })
     }
 
-    /// Interpret a provider-issued exact revision against the same frozen
-    /// table handle used for scan planning. The provider must reject a stale,
+    /// Interpret a connector-issued exact revision against the same frozen
+    /// table handle used for scan planning. The connector must reject a stale,
     /// foreign, or unreadable revision before returning a typed selector.
     fn read_selector_from_exact_revision(
         &self,
@@ -741,6 +731,19 @@ pub trait ConnectorMetadata: Send + Sync {
             super::ConnectorErrorKind::Unsupported,
             "connector metadata does not support namespace enumeration",
         ))
+    }
+
+    fn list_namespace_page(
+        &self,
+        _request: ConnectorNamespacePageRequest,
+    ) -> futures::future::BoxFuture<'_, Result<super::ConnectorNamespaceListPage, ConnectorError>>
+    {
+        Box::pin(async {
+            Err(ConnectorError::new(
+                super::ConnectorErrorKind::Unsupported,
+                "connector metadata does not support individual namespace pages",
+            ))
+        })
     }
 
     fn list_namespaces_async(
@@ -769,7 +772,7 @@ pub trait ConnectorMetadata: Send + Sync {
 
     fn namespace_exists(&self, request: ConnectorNamespaceRequest) -> Result<bool, ConnectorError>;
 
-    /// Probe the provider's original namespace observation without joining it.
+    /// Probe the connector's original namespace observation without joining it.
     fn namespace_exists_async(
         &self,
         _request: ConnectorNamespaceRequest,
@@ -786,7 +789,7 @@ pub trait ConnectorMetadata: Send + Sync {
 
     fn table_exists(&self, request: ConnectorTableRequest) -> Result<bool, ConnectorError>;
 
-    /// Await the provider's original existence probe without a joining bridge.
+    /// Await the connector's original existence probe without a joining bridge.
     fn table_exists_async(
         &self,
         request: ConnectorTableRequest,
@@ -837,8 +840,8 @@ pub trait ConnectorMetadata: Send + Sync {
         })
     }
 
-    /// Capture a current metadata binding and its provider-owned physical object
-    /// identity. Providers that cannot prove a cross-version-stable identity
+    /// Capture a current metadata binding and its connector-owned physical object
+    /// identity. Connectors that cannot prove a cross-version-stable identity
     /// must reject this explicitly instead of synthesizing one from a logical
     /// name or version token.
     fn capture_table_object_binding(
@@ -905,11 +908,11 @@ pub trait ConnectorMetadata: Send + Sync {
     }
 
     /// Reobserve the current physical object using the caller's original CPU source.
-    /// Missing/replaced facts remain distinct from an ordinary provider error.
+    /// Missing/replaced facts remain distinct from an ordinary connector error.
     fn rebind_table_object_with_cpu(
         &self,
         request: ConnectorTableObjectRebindRequest,
-        cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> std::pin::Pin<
         Box<
             dyn std::future::Future<Output = Result<ConnectorTableObjectBinding, ConnectorError>>
@@ -998,7 +1001,7 @@ pub trait ConnectorMetadata: Send + Sync {
         creation: &mut super::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     >;
 }
 
@@ -1021,8 +1024,8 @@ mod tests {
                 self.0.fetch_add(1, Ordering::SeqCst);
             }
         }
-        let owner = ConnectorInstanceId::parse("prepared-owner").unwrap();
-        let other = ConnectorInstanceId::parse("other-owner").unwrap();
+        let owner = CatalogName::parse("prepared-owner").unwrap();
+        let other = CatalogName::parse("other-owner").unwrap();
         let exits = Arc::new(AtomicUsize::new(0));
         let preparation = ConnectorTablePreparation::new(owner.clone(), Facts(Arc::clone(&exits)));
         assert!(preparation.into_facts::<Facts>(&other).is_err());
@@ -1038,10 +1041,10 @@ mod tests {
     }
 
     fn typed_catalog_header() -> ConnectorTableMetadataHeader {
-        let instance_id = ConnectorInstanceId::parse("typed-catalog").unwrap();
+        let catalog_name = CatalogName::parse("typed-catalog").unwrap();
         ConnectorTableMetadataHeader {
             identity: ConnectorTableIdentity {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 namespace: "db".into(),
                 table: "t".into(),
             },
@@ -1049,7 +1052,7 @@ mod tests {
             definition_facts: ConnectorTableDefinitionFacts::empty(),
             version: None,
             statistics_data_version: None,
-            table: ConnectorTableHandle::try_new(instance_id, Bytes::from_static(b"typed-table"))
+            table: ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"typed-table"))
                 .unwrap(),
         }
     }
@@ -1099,7 +1102,7 @@ mod tests {
             Field::new("payload", DataType::Binary, true).with_metadata(
                 std::collections::HashMap::from([(
                     novarocks_scalar_types::NR_LOGICAL_TYPE_KEY.into(),
-                    "hll".into(),
+                    "object".into(),
                 )]),
             ),
         ]));
@@ -1127,7 +1130,7 @@ mod tests {
         );
         assert_eq!(
             metadata.schema().field(0).metadata()[novarocks_scalar_types::NR_LOGICAL_TYPE_KEY],
-            "hll"
+            "object"
         );
         let independent = metadata.execution_schema().binding(0).unwrap().clone();
         drop((metadata, creation, storage));
@@ -1157,7 +1160,7 @@ mod tests {
                 &mut creation,
             );
             assert!(
-                matches!(result, Err(novarocks_connector_types::PureProviderCompileError::Provider(ref cause)) if cause.kind()==super::super::ConnectorErrorKind::InvalidRequest)
+                matches!(result, Err(novarocks_connector_types::PureConnectorCompileError::Connector(ref cause)) if cause.kind()==super::super::ConnectorErrorKind::InvalidRequest)
             );
         }
     }
@@ -1271,7 +1274,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(8_192).max_total_payload_bytes(),
         )
         .unwrap();
 
@@ -1338,18 +1340,18 @@ mod tests {
                 &mut creation,
             );
             assert!(
-                matches!(result, Err(novarocks_connector_types::PureProviderCompileError::Control(actual)) if actual==cause)
+                matches!(result, Err(novarocks_connector_types::PureConnectorCompileError::Control(actual)) if actual==cause)
             );
         }
     }
 
     struct MetadataWithoutObjectBinding {
-        instance_id: ConnectorInstanceId,
+        catalog_name: CatalogName,
     }
 
     impl ConnectorMetadata for MetadataWithoutObjectBinding {
-        fn instance_id(&self) -> &ConnectorInstanceId {
-            &self.instance_id
+        fn catalog_name(&self) -> &CatalogName {
+            &self.catalog_name
         }
 
         fn namespace_exists(
@@ -1376,7 +1378,7 @@ mod tests {
             _creation: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             Err(ConnectorError::new(
                 super::super::ConnectorErrorKind::Unsupported,
@@ -1387,10 +1389,10 @@ mod tests {
     }
 
     #[test]
-    fn table_job_admission_is_unsupported_unless_the_provider_implements_it() {
-        let instance_id = ConnectorInstanceId::parse("job-admission").expect("instance");
+    fn table_job_admission_is_unsupported_unless_the_connector_implements_it() {
+        let catalog_name = CatalogName::parse("job-admission").expect("instance");
         let metadata = MetadataWithoutObjectBinding {
-            instance_id: instance_id.clone(),
+            catalog_name: catalog_name.clone(),
         };
         assert_eq!(
             metadata
@@ -1404,24 +1406,22 @@ mod tests {
             let error = metadata
                 .admit_table_job(ConnectorTableJobAdmissionRequest {
                     table: ConnectorTableIdentity {
-                        instance_id: instance_id.clone(),
+                        catalog_name: catalog_name.clone(),
                         namespace: Arc::from("db"),
                         table: Arc::from("table"),
                     },
                     job,
-                    context: context(4_096),
+                    context: context(),
                 })
                 .expect_err("default admission must fail closed");
             assert_eq!(error.kind(), super::super::ConnectorErrorKind::Unsupported);
         }
     }
 
-    fn context(total_payload_bytes: usize) -> ConnectorRequestContext {
+    fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            crate::connector::ConnectorStopOwner::new().view(),
-            total_payload_bytes,
-            total_payload_bytes,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid connector request context")
@@ -1476,7 +1476,7 @@ mod tests {
     #[test]
     fn stat2b_optional_object_binding_methods_fail_explicitly() {
         let metadata = MetadataWithoutObjectBinding {
-            instance_id: ConnectorInstanceId::parse("iceberg").expect("valid instance ID"),
+            catalog_name: CatalogName::parse("iceberg").expect("valid catalog name"),
         };
         let table = referenced_table();
         let capture =
@@ -1484,7 +1484,7 @@ mod tests {
                 table: table.clone(),
                 resolution: ConnectorTableResolution::StrictBaseTable,
                 selector: ConnectorTableObjectSelector::Current,
-                context: context(1024),
+                context: context(),
             }) {
                 Ok(_) => panic!("default capture must remain explicitly unsupported"),
                 Err(error) => error,
@@ -1500,88 +1500,12 @@ mod tests {
                 .expect("bounded object ID"),
             resolution: ConnectorTableResolution::StrictBaseTable,
             selector: ConnectorTableObjectSelector::Current,
-            context: context(1024),
+            context: context(),
         }) {
             Ok(_) => panic!("default rebind must remain explicitly unsupported"),
             Err(error) => error,
         };
         assert_eq!(rebind.kind(), super::super::ConnectorErrorKind::Unsupported);
-    }
-
-    #[test]
-    fn spi5b_reference_facts_are_canonicalized_deterministically() {
-        let facts = ConnectorReadReferenceFacts::try_new(
-            vec![30, 10, 20],
-            vec![
-                ConnectorReadSnapshotLogEntry {
-                    snapshot_id: 30,
-                    timestamp_millis: 200,
-                },
-                ConnectorReadSnapshotLogEntry {
-                    snapshot_id: 10,
-                    timestamp_millis: 100,
-                },
-            ],
-            vec![
-                ConnectorReadNamedReference {
-                    name: Arc::from("release"),
-                    kind: ConnectorReadReferenceKind::Tag,
-                    snapshot_id: 30,
-                },
-                ConnectorReadNamedReference {
-                    name: Arc::from("main"),
-                    kind: ConnectorReadReferenceKind::Branch,
-                    snapshot_id: 20,
-                },
-            ],
-            Some(20),
-            context(1024).max_total_payload_bytes(),
-        )
-        .expect("facts are valid");
-
-        assert_eq!(facts.snapshot_ids(), &[10, 20, 30]);
-        assert_eq!(facts.snapshot_log()[0].snapshot_id, 10);
-        assert_eq!(facts.named_references()[0].name.as_ref(), "main");
-        assert_eq!(facts.current_snapshot_id(), Some(20));
-    }
-
-    #[test]
-    fn spi5b_reference_facts_reject_unknown_named_reference_snapshot() {
-        let error = ConnectorReadReferenceFacts::try_new(
-            vec![10],
-            Vec::new(),
-            vec![ConnectorReadNamedReference {
-                name: Arc::from("main"),
-                kind: ConnectorReadReferenceKind::Branch,
-                snapshot_id: 20,
-            }],
-            None,
-            context(1024).max_total_payload_bytes(),
-        )
-        .expect_err("unknown named-reference snapshot is corrupt provider data");
-
-        assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
-    }
-
-    #[test]
-    fn spi5b_reference_facts_enforce_the_request_payload_budget() {
-        let error = ConnectorReadReferenceFacts::try_new(
-            vec![10],
-            Vec::new(),
-            vec![ConnectorReadNamedReference {
-                name: Arc::from("main"),
-                kind: ConnectorReadReferenceKind::Branch,
-                snapshot_id: 10,
-            }],
-            None,
-            context(16).max_total_payload_bytes(),
-        )
-        .expect_err("facts larger than the request budget must fail");
-
-        assert_eq!(
-            error.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
     }
 
     fn planning_schema() -> SchemaRef {
@@ -1594,7 +1518,7 @@ mod tests {
 
     fn referenced_table() -> ConnectorTableIdentity {
         ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("iceberg").expect("valid instance ID"),
+            catalog_name: CatalogName::parse("iceberg").expect("valid catalog name"),
             namespace: Arc::from("analytics"),
             table: Arc::from("customers"),
         }
@@ -1604,7 +1528,6 @@ mod tests {
         ConnectorTableColumnPlanningFact::new(
             field_ordinal,
             ConnectorTableColumnVisibility::Sql,
-            ConnectorTableColumnSemanticKind::None,
             ConnectorTableColumnRole::Ordinary,
         )
     }
@@ -1613,7 +1536,6 @@ mod tests {
     /// first column.
     fn facts_with_write_default(
         write_default: ConnectorColumnDefault,
-        total_payload_bytes: usize,
     ) -> Result<ConnectorTablePlanningFacts, ConnectorError> {
         ConnectorTablePlanningFacts::try_new(
             &planning_schema(),
@@ -1625,7 +1547,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(total_payload_bytes).max_total_payload_bytes(),
         )
     }
 
@@ -1683,7 +1604,7 @@ mod tests {
         ];
 
         for variant in variants {
-            let facts = facts_with_write_default(variant.clone(), 8_192)
+            let facts = facts_with_write_default(variant.clone())
                 .unwrap_or_else(|error| panic!("variant {variant:?} rejected: {error}"));
             assert_eq!(facts.column_facts()[0].write_default(), Some(&variant));
             assert_eq!(facts.column_facts()[1].write_default(), None);
@@ -1692,66 +1613,54 @@ mod tests {
 
     #[test]
     fn spi5g_write_default_rejects_top_level_null() {
-        let error = facts_with_write_default(ConnectorColumnDefault::Null, 4_096)
+        let error = facts_with_write_default(ConnectorColumnDefault::Null)
             .expect_err("top-level NULL default is rejected");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
     fn spi5g_write_default_rejects_fixed_size_mismatch() {
-        let error = facts_with_write_default(
-            ConnectorColumnDefault::Fixed {
-                size: 4,
-                bytes: Bytes::from_static(b"abc"),
-            },
-            4_096,
-        )
+        let error = facts_with_write_default(ConnectorColumnDefault::Fixed {
+            size: 4,
+            bytes: Bytes::from_static(b"abc"),
+        })
         .expect_err("FIXED size must match its byte length");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
     fn spi5g_write_default_rejects_invalid_decimal() {
-        let error = facts_with_write_default(
-            ConnectorColumnDefault::Decimal {
-                unscaled: 1,
-                precision: 2,
-                scale: 5,
-            },
-            4_096,
-        )
+        let error = facts_with_write_default(ConnectorColumnDefault::Decimal {
+            unscaled: 1,
+            precision: 2,
+            scale: 5,
+        })
         .expect_err("decimal scale cannot exceed its precision");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
     fn spi5g_write_default_rejects_null_and_duplicate_map_keys() {
-        let null_key = facts_with_write_default(
-            ConnectorColumnDefault::Map(vec![(
-                ConnectorColumnDefault::Null,
-                ConnectorColumnDefault::Int32(1),
-            )]),
-            4_096,
-        )
+        let null_key = facts_with_write_default(ConnectorColumnDefault::Map(vec![(
+            ConnectorColumnDefault::Null,
+            ConnectorColumnDefault::Int32(1),
+        )]))
         .expect_err("map key cannot be NULL");
         assert_eq!(
             null_key.kind(),
             super::super::ConnectorErrorKind::CorruptData
         );
 
-        let duplicate_key = facts_with_write_default(
-            ConnectorColumnDefault::Map(vec![
-                (
-                    ConnectorColumnDefault::Int32(1),
-                    ConnectorColumnDefault::Int32(1),
-                ),
-                (
-                    ConnectorColumnDefault::Int32(1),
-                    ConnectorColumnDefault::Int32(2),
-                ),
-            ]),
-            4_096,
-        )
+        let duplicate_key = facts_with_write_default(ConnectorColumnDefault::Map(vec![
+            (
+                ConnectorColumnDefault::Int32(1),
+                ConnectorColumnDefault::Int32(1),
+            ),
+            (
+                ConnectorColumnDefault::Int32(1),
+                ConnectorColumnDefault::Int32(2),
+            ),
+        ]))
         .expect_err("duplicate map keys are rejected");
         assert_eq!(
             duplicate_key.kind(),
@@ -1765,38 +1674,17 @@ mod tests {
         for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
             nested = ConnectorColumnDefault::Array(vec![nested]);
         }
-        let error = facts_with_write_default(nested, 1 << 20)
-            .expect_err("value depth beyond the limit is rejected");
+        let error =
+            facts_with_write_default(nested).expect_err("value depth beyond the limit is rejected");
         assert_eq!(error.kind(), super::super::ConnectorErrorKind::CorruptData);
     }
 
     #[test]
-    fn spi5g_write_default_wide_tree_uses_original_payload_budget() {
+    fn wide_write_default_preserves_order() {
         let wide =
             ConnectorColumnDefault::Array((0..=16384).map(ConnectorColumnDefault::Int32).collect());
-        facts_with_write_default(wide.clone(), 1 << 20)
-            .expect("wide value fits the original payload budget");
-        let error = facts_with_write_default(wide, 4096).expect_err("payload budget exceeded");
-        assert_eq!(
-            error.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
-    }
-
-    #[test]
-    fn spi5g_write_default_bytes_are_charged_to_the_request_budget() {
-        // The same default is accepted under a generous budget and rejected
-        // once the budget only covers the fixed per-column cost.
-        let long_text = ConnectorColumnDefault::String(Arc::from("x".repeat(4_096).as_str()));
-        facts_with_write_default(long_text.clone(), 1 << 20)
-            .expect("accepted under a large budget");
-
-        let error = facts_with_write_default(long_text, 256)
-            .expect_err("write-default bytes count toward the request budget");
-        assert_eq!(
-            error.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
+        let facts = facts_with_write_default(wide.clone()).unwrap();
+        assert_eq!(facts.column_facts()[0].write_default(), Some(&wide));
     }
 
     #[test]
@@ -1813,19 +1701,16 @@ mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     1,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::Hll,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     2,
                     ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::RowLineageSystem,
                 ),
             ],
@@ -1839,14 +1724,9 @@ mod tests {
                 vec![Arc::from("CUSTOMER_SKETCH"), Arc::from("CUSTOMER_ID")],
             )],
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("valid facts");
 
-        assert_eq!(
-            facts.column_facts()[1].semantic_kind(),
-            ConnectorTableColumnSemanticKind::Hll
-        );
         assert_eq!(facts.unique_constraints()[0].column_ordinals(), &[0, 1]);
         let foreign_key = &facts.foreign_key_constraints()[0];
         assert_eq!(foreign_key.local_column_ordinals(), &[0, 1]);
@@ -1867,26 +1747,22 @@ mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::Bitmap,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     2,
                     ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::RowLineageSystem,
                 ),
             ],
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("duplicate ordinal must be rejected");
 
@@ -1901,7 +1777,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![2, 0],
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("partition source ordinals must be accepted");
 
@@ -1910,13 +1785,12 @@ mod tests {
 
     #[test]
     fn snapshot_source_preserves_column_facts_without_claiming_current_partition_membership() {
-        let current = facts_with_write_default(ConnectorColumnDefault::Int64(7), 8_192).unwrap();
+        let current = facts_with_write_default(ConnectorColumnDefault::Int64(7)).unwrap();
         let snapshot = ConnectorTablePlanningFacts::try_new_snapshot_source(
             &planning_schema(),
             current.column_facts().to_vec(),
             current.unique_constraints().to_vec(),
             current.foreign_key_constraints().to_vec(),
-            context(8_192).max_total_payload_bytes(),
         )
         .unwrap();
         assert_eq!(snapshot.column_facts(), current.column_facts());
@@ -1934,8 +1808,8 @@ mod tests {
     }
 
     #[test]
-    fn snapshot_source_still_validates_defaults_and_charges_the_original_payload_budget() {
-        let facts = |value, budget| {
+    fn snapshot_source_validates_and_preserves_defaults() {
+        let facts = |value| {
             ConnectorTablePlanningFacts::try_new_snapshot_source(
                 &planning_schema(),
                 vec![
@@ -1945,23 +1819,16 @@ mod tests {
                 ],
                 Vec::new(),
                 Vec::new(),
-                context(budget).max_total_payload_bytes(),
             )
         };
         assert_eq!(
-            facts(ConnectorColumnDefault::Null, 8_192)
-                .unwrap_err()
-                .kind(),
+            facts(ConnectorColumnDefault::Null).unwrap_err().kind(),
             super::super::ConnectorErrorKind::CorruptData
         );
+        let value = ConnectorColumnDefault::String(Arc::from("x".repeat(4096)));
         assert_eq!(
-            facts(
-                ConnectorColumnDefault::String(Arc::from("x".repeat(4_096))),
-                256
-            )
-            .unwrap_err()
-            .kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
+            facts(value.clone()).unwrap().column_facts()[0].write_default(),
+            Some(&value)
         );
     }
 
@@ -1973,7 +1840,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![1, 1],
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("duplicate partition source ordinal must be rejected");
         assert_eq!(
@@ -1987,7 +1853,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             vec![3],
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("out-of-range partition source ordinal must be rejected");
         assert_eq!(
@@ -2001,7 +1866,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             (0..=MAX_CONNECTOR_TABLE_PLANNING_FACT_PARTITION_SOURCE_COLUMNS as u32).collect(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("partition source ordinal count must be bounded");
         assert_eq!(
@@ -2024,7 +1888,7 @@ mod tests {
     }
 
     #[test]
-    fn spi5h_complete_write_input_round_trips_and_is_charged_to_the_budget() {
+    fn spi5h_complete_write_input_round_trips() {
         let facts = ConnectorTablePlanningFacts::try_new(
             &planning_schema(),
             vec![
@@ -2035,7 +1899,6 @@ mod tests {
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("write-target type override must be accepted");
 
@@ -2044,66 +1907,21 @@ mod tests {
             facts.column_facts()[1].write_input(),
             Some(&test_write_input())
         );
-
-        // Same facts, but a budget that only covers the three plain column
-        // facts: the override must be what pushes the request over.
-        let plain_bytes = planning_facts_bytes(
-            &[ordinary_fact(0), ordinary_fact(1), ordinary_fact(2)],
-            &[],
-            &[],
-            &[],
-        );
-        let budget = ConnectorTablePlanningFacts::try_new(
-            &planning_schema(),
-            vec![
-                ordinary_fact(0),
-                ordinary_fact(1).with_write_input(Some(test_write_input())),
-                ordinary_fact(2),
-            ],
-            Vec::new(),
-            Vec::new(),
-            Vec::new(),
-            context(plain_bytes).max_total_payload_bytes(),
-        )
-        .expect_err("write-target type override must count toward the payload budget");
-        assert_eq!(
-            budget.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
     }
 
     #[test]
-    fn spi5ef_table_planning_facts_reject_unknown_constraint_columns_and_budget_overflow() {
+    fn spi5ef_table_planning_facts_reject_unknown_constraint_columns() {
         let unknown_column = ConnectorTablePlanningFacts::try_new(
             &planning_schema(),
             Vec::new(),
             vec![ConnectorTableUniqueConstraint::new(vec![3])],
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("unique constraint must reference a schema field");
         assert_eq!(
             unknown_column.kind(),
             super::super::ConnectorErrorKind::CorruptData
-        );
-
-        let budget = ConnectorTablePlanningFacts::try_new(
-            &planning_schema(),
-            Vec::new(),
-            Vec::new(),
-            vec![ConnectorTableForeignKeyConstraint::new(
-                vec![0],
-                referenced_table(),
-                vec![Arc::from("customer_id")],
-            )],
-            Vec::new(),
-            context(16).max_total_payload_bytes(),
-        )
-        .expect_err("facts must respect request budget");
-        assert_eq!(
-            budget.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
         );
     }
 
@@ -2128,26 +1946,22 @@ mod tests {
                 ConnectorTableColumnPlanningFact::new(
                     0,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     1,
                     ConnectorTableColumnVisibility::Sql,
-                    ConnectorTableColumnSemanticKind::Hll,
                     ConnectorTableColumnRole::Ordinary,
                 ),
                 ConnectorTableColumnPlanningFact::new(
                     2,
                     ConnectorTableColumnVisibility::Hidden,
-                    ConnectorTableColumnSemanticKind::None,
                     ConnectorTableColumnRole::RowLineageSystem,
                 ),
             ],
             Vec::new(),
             Vec::new(),
             Vec::new(),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("planning facts")
     }
@@ -2181,7 +1995,6 @@ mod tests {
                 ),
             ],
             Some(Arc::from("table comment")),
-            context(4_096).max_total_payload_bytes(),
         )
         .expect("valid definition facts");
 
@@ -2211,7 +2024,6 @@ mod tests {
                 ),
             ],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("hidden or misaligned ordinal must fail");
         assert_eq!(
@@ -2232,7 +2044,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("invalid decimal must fail");
         assert_eq!(
@@ -2242,7 +2053,7 @@ mod tests {
     }
 
     #[test]
-    fn spi5ef_table_definition_facts_enforce_depth_and_payload_budget() {
+    fn spi5ef_table_definition_facts_enforce_depth_and_preserve_comments() {
         let schema = Arc::new(Schema::new(vec![Field::new("value", DataType::Utf8, true)]));
         let mut nested = ConnectorTableDefinitionType::String;
         for _ in 0..novarocks_scalar_types::MAX_VALUE_TYPE_DEPTH {
@@ -2253,28 +2064,25 @@ mod tests {
             &ConnectorTablePlanningFacts::empty(),
             vec![ConnectorTableDefinitionColumn::new(0, nested, true, None)],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("excessive type depth must fail");
         assert_eq!(depth.kind(), super::super::ConnectorErrorKind::CorruptData);
 
-        let budget = ConnectorTableDefinitionFacts::try_new(
+        let text: Arc<str> = "metadata".repeat(9 << 20).into();
+        let facts = ConnectorTableDefinitionFacts::try_new(
             &schema,
             &ConnectorTablePlanningFacts::empty(),
             vec![ConnectorTableDefinitionColumn::new(
                 0,
                 ConnectorTableDefinitionType::String,
                 true,
-                Some(Arc::from("a comment larger than the budget")),
+                Some(text.clone()),
             )],
-            None,
-            context(32).max_total_payload_bytes(),
+            Some("table".into()),
         )
-        .expect_err("definition facts must respect the request budget");
-        assert_eq!(
-            budget.kind(),
-            super::super::ConnectorErrorKind::ResourceExhausted
-        );
+        .unwrap();
+        assert_eq!(facts.columns()[0].comment(), Some(text.as_ref()));
+        assert_eq!(facts.table_comment(), Some("table"));
     }
 
     #[test]
@@ -2293,7 +2101,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("missing ordinal must fail");
         assert_eq!(
@@ -2315,7 +2122,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("nullability mismatch must fail");
         assert_eq!(
@@ -2342,7 +2148,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("case-insensitive duplicate struct fields must fail");
         assert_eq!(
@@ -2366,7 +2171,6 @@ mod tests {
                 None,
             )],
             None,
-            context(4_096).max_total_payload_bytes(),
         )
         .expect_err("zero fixed-binary length must fail");
         assert_eq!(fixed.kind(), super::super::ConnectorErrorKind::CorruptData);
@@ -2389,9 +2193,8 @@ mod tests {
                 None,
             )],
             None,
-            context(1 << 22).max_total_payload_bytes(),
         )
-        .expect("wide definition fits the original payload budget");
+        .expect("valid wide definition");
         assert_eq!(wide.columns().len(), 1);
     }
 }

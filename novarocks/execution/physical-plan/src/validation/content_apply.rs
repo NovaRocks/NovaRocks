@@ -18,15 +18,17 @@
 //! Exact content roles and the independent deletion summary of ContentApply.
 
 use super::{
-    FragmentValidationIndexes, ValidationContext, ValidationError,
-    value_bindings_match_ignoring_root_nullability,
+    FragmentValidationIndexes, RuntimeFilterIndexes, ValidationContext, ValidationError,
+    node_has_exact_parent, value_bindings_match_ignoring_root_nullability,
 };
 use crate::{
-    ContentApplySpec, Distribution, Fragment, FragmentSink, PhysicalNode, PhysicalProperties,
-    RowMultiplicity, SummaryAuthor, SummaryKind, ValueId, ValueOrigin,
+    ContentApplySpec, Distribution, EdgeId, EdgeKind, Fragment, FragmentOutputPort, FragmentSink,
+    NodeId, NodeKind, PhysicalNode, PhysicalPlan, PhysicalProperties, RowMultiplicity,
+    RuntimeFilter, RuntimeFilterEndpoint, RuntimeFilterProducerTarget, SummaryAuthor, SummaryKind,
+    ValueId, ValueOrigin,
 };
 use arrow_schema::DataType;
-use novarocks_scalar_types::PartitionHashAlgorithm;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError, PartitionHashAlgorithm};
 use std::collections::BTreeSet;
 
 pub(super) fn validate_content_apply(
@@ -194,4 +196,99 @@ pub(super) fn routes_agree(
                 spec.weighted_content.get(ordinal as usize) == Some(weighted)
                     && spec.target_content.get(ordinal as usize) == Some(target)
             })
+}
+
+/// The producer reads the weighted key. Its ordinal selects a different
+/// value on the target input, wired directly to the requested scan field.
+pub(super) struct ContentDemand<'a> {
+    producer: &'a RuntimeFilterEndpoint,
+    scan: &'a RuntimeFilterEndpoint,
+    ordinal: usize,
+}
+
+impl<'a> ContentDemand<'a> {
+    pub(super) fn from_filter(filter: &'a RuntimeFilter) -> Option<Self> {
+        let RuntimeFilterProducerTarget::ContentDemand { content_ordinal } = filter.producer.target
+        else {
+            return None;
+        };
+        // The filter matrix rejects any other number of consumers.
+        let [consumer] = filter.consumers.as_ref() else {
+            return None;
+        };
+        Some(Self {
+            producer: &filter.producer.endpoint,
+            scan: &consumer.endpoint,
+            ordinal: content_ordinal as usize,
+        })
+    }
+
+    fn target_import(
+        &self,
+        fragment: &Fragment,
+        indexes: &mut RuntimeFilterIndexes,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<(EdgeId, NodeId, ValueId)>, CompileControlError> {
+        let Some(apply) = fragment.nodes().get(&self.producer.node) else {
+            return Ok(None);
+        };
+        let (NodeKind::ContentApply(spec), [_, target], [source]) = (
+            &apply.kind,
+            apply.inputs.as_ref(),
+            self.scan.values.as_ref(),
+        ) else {
+            return Ok(None);
+        };
+        let Some(&destination) = spec.target_content.get(self.ordinal) else {
+            return Ok(None);
+        };
+        let Some(NodeKind::ExchangeSource { edge, imports }) =
+            fragment.nodes().get(target).map(|node| &node.kind)
+        else {
+            return Ok(None);
+        };
+        if imports.get(self.ordinal) != Some(&(*source, destination))
+            || !node_has_exact_parent(&mut indexes.parents, fragment, *target, apply.id, work)?
+        {
+            return Ok(None);
+        }
+        Ok(Some((*edge, *target, destination)))
+    }
+
+    pub(super) fn validate_plan(
+        &self,
+        plan: &PhysicalPlan,
+        indexes: &mut RuntimeFilterIndexes,
+        path: &str,
+        errors: &mut ValidationContext,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<(), CompileControlError> {
+        let valid = if let (Some(apply), Some(scan), [source]) = (
+            plan.fragments().get(&self.producer.fragment),
+            plan.fragments().get(&self.scan.fragment),
+            self.scan.values.as_ref(),
+        ) && let Some((edge, target, destination)) =
+            self.target_import(apply, indexes, work)?
+            && let Some(contract) = plan.edges().get(&edge)
+        {
+            apply.id() != scan.id()
+                && contract.kind == EdgeKind::Stream
+                && contract.destination.fragment == apply.id()
+                && contract.destination.node == target
+                && contract.destination.receive_mapping.get(self.ordinal)
+                    == Some(&(*source, destination))
+                && contract.source.fragment == scan.id()
+                && contract.source.port == FragmentOutputPort::Root
+                && contract.source.projection.get(self.ordinal) == Some(source)
+                && scan.root() == self.scan.node
+                && matches!(scan.sink(), FragmentSink::Stream { edge: id } if *id == edge)
+        } else {
+            false
+        };
+        if !valid {
+            errors.push(ValidationError::new(path,
+                "content demand requires the matching target input ordinal directly from the root scan stream"));
+        }
+        Ok(())
+    }
 }

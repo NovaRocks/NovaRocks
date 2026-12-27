@@ -59,26 +59,54 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             table: op.table.clone(),
             alias: op.alias.clone(),
             columns: op.columns.clone(),
-            predicates: materialize_exprs(arena, &op.predicates),
+            predicates: materialize_exprs(
+                arena,
+                &op.predicates,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
             required_columns: op.required_columns.clone(),
             mv_rewritten_from: None,
         }),
 
         Operator::LogicalFilter(op) => LogicalPlanKind::Filter(PlanFilterNode {
-            predicate: materialize(arena, op.predicate),
+            predicate: materialize(
+                arena,
+                op.predicate,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
         }),
 
         Operator::LogicalProject(op) => LogicalPlanKind::Project(PlanProjectNode {
-            items: materialize_project_items(arena, &op.items),
+            items: materialize_project_items(
+                arena,
+                &op.items,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
             output_qualifier: op.output_qualifier.clone(),
         }),
 
         Operator::LogicalAggregate(op) => {
-            let group_by = materialize_exprs(arena, &op.group_by);
+            let group_by = materialize_exprs(
+                arena,
+                &op.group_by,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let aggregates = op
                 .aggregates
                 .iter()
-                .map(|a| materialize_aggregate_call(arena, a, &op.output_layout))
+                .map(|a| {
+                    materialize_aggregate_call(
+                        arena,
+                        a,
+                        &op.output_layout,
+                        crate::optimizer::test_optimizer_control(),
+                    )
+                    .unwrap()
+                })
                 .collect();
             LogicalPlanKind::Aggregate(LogicalAggregateNode {
                 group_by,
@@ -89,17 +117,27 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         }
 
         Operator::LogicalJoin(op) => LogicalPlanKind::Join(LogicalJoinNode {
-            naa_author: op
-                .naa_author
-                .clone()
-                .map(|facts| Box::new(facts.map(|id| materialize(arena, id)))),
+            naa_author: op.naa_author.clone().map(|facts| {
+                Box::new(facts.map(|id| {
+                    materialize(arena, id, crate::optimizer::test_optimizer_control()).unwrap()
+                }))
+            }),
             join_type: op.join_type,
-            condition: op.condition.map(|id| materialize(arena, id)),
+            condition: op.condition.map(|id| {
+                materialize(arena, id, crate::optimizer::test_optimizer_control()).unwrap()
+            }),
         }),
 
         Operator::LogicalSort(op) => {
-            let items = materialize_sort_keys(arena, &op.items);
-            let analytic_partition_by = materialize_exprs(arena, &op.analytic_partition_exprs);
+            let items =
+                materialize_sort_keys(arena, &op.items, crate::optimizer::test_optimizer_control())
+                    .unwrap();
+            let analytic_partition_by = materialize_exprs(
+                arena,
+                &op.analytic_partition_exprs,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             LogicalPlanKind::Sort(PlanSortNode {
                 items,
                 analytic_partition_by,
@@ -119,7 +157,10 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
             let rows = op
                 .rows
                 .iter()
-                .map(|row| materialize_exprs(arena, row))
+                .map(|row| {
+                    materialize_exprs(arena, row, crate::optimizer::test_optimizer_control())
+                        .unwrap()
+                })
                 .collect();
             LogicalPlanKind::Values(PlanValuesNode {
                 rows,
@@ -128,8 +169,13 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
         }
 
         Operator::LogicalWindow(op) => {
-            let window_exprs =
-                materialize_window_exprs(arena, &op.window_exprs, &op.output_columns);
+            let window_exprs = materialize_window_exprs(
+                arena,
+                &op.window_exprs,
+                &op.output_columns,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             LogicalPlanKind::Window(PlanWindowNode {
                 window_exprs,
                 output_columns: op.output_columns.clone(),
@@ -140,19 +186,33 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
 
         Operator::LogicalApply(op) => LogicalPlanKind::apply(LogicalApplyNode {
             kind: op.kind,
-            subquery_expr: materialize(arena, op.subquery_expr),
+            subquery_expr: materialize(
+                arena,
+                op.subquery_expr,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
             output_column: op.output_column.clone(),
             inner_output_column_id: op.inner_output_column_id,
             correlation_column_ids: op.correlation_column_ids.clone(),
-            correlation_conjuncts: materialize_exprs(arena, &op.correlation_conjuncts),
-            residual_predicate: op.residual_predicate.map(|id| materialize(arena, id)),
+            correlation_conjuncts: materialize_exprs(
+                arena,
+                &op.correlation_conjuncts,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap(),
+            residual_predicate: op.residual_predicate.map(|id| {
+                materialize(arena, id, crate::optimizer::test_optimizer_control()).unwrap()
+            }),
             need_check_max_rows: op.need_check_max_rows,
             use_semi_anti: op.use_semi_anti,
             uncorrelated_outer_predicate_columns: op.uncorrelated_outer_predicate_columns.clone(),
         }),
 
         Operator::LogicalTableFunction(op) => {
-            let args = materialize_exprs(arena, &op.args);
+            let args =
+                materialize_exprs(arena, &op.args, crate::optimizer::test_optimizer_control())
+                    .unwrap();
             LogicalPlanKind::TableFunction(PlanTableFunctionNode {
                 function_name: op.function_name.clone(),
                 args,
@@ -238,86 +298,4 @@ pub(super) fn opt_expr_to_plan(expr: &OptExpr, arena: &ScalarArena) -> LogicalPl
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analysis::OutputColumn;
-    use crate::column_id::ColumnId;
-    use crate::optimizer::operator::{
-        AggregateOutputLayout, LogicalAggregateOp, ScalarAggregateSpec, ValuesOp,
-    };
-    use crate::optimizer::scalar::ScalarNode;
-    use crate::planner::optimizer_bridge::logical::to_optimizer_expr;
-    use arrow::datatypes::DataType;
-
-    fn output_column(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId::new_for_test(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }
-    }
-
-    #[test]
-    fn aggregate_hidden_group_layout_round_trips_through_subquery_bridge() {
-        let mut arena = ScalarArena::new();
-        let group_output = output_column(1, "k");
-        let value_output = output_column(2, "v");
-        let sum_output = output_column(3, "sum_v");
-        let group = arena.intern(
-            ScalarNode::ColumnRef(group_output.column_id),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        );
-        let value = arena.intern(
-            ScalarNode::ColumnRef(value_output.column_id),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        );
-        let aggregate = OptExpr::new(
-            Operator::LogicalAggregate(LogicalAggregateOp::single(
-                vec![group],
-                vec![ScalarAggregateSpec {
-                    output_column_id: sum_output.column_id,
-                    name: "sum".to_string(),
-                    distinct: false,
-                    source: crate::binding::AggregateArgumentSource::uncertified(
-                        vec![value],
-                        vec![],
-                        crate::functions::test_resolved_aggregate("sum", &[DataType::Int64], false),
-                    ),
-                }],
-                AggregateOutputLayout::new(vec![group_output.clone()], vec![sum_output.clone()]),
-                vec![sum_output.clone()],
-            )),
-            vec![OptExpr::leaf(Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![group_output.clone(), value_output],
-            }))],
-        );
-
-        let plan = opt_expr_to_plan(&aggregate, &arena);
-        let mut round_trip_arena = ScalarArena::new();
-        let round_tripped = to_optimizer_expr(&plan, &mut round_trip_arena);
-        let Operator::LogicalAggregate(round_tripped_agg) = round_tripped.op else {
-            panic!("expected LogicalAggregate after round trip");
-        };
-        assert_eq!(
-            round_tripped_agg
-                .output_layout
-                .group_key_columns
-                .iter()
-                .map(|output| output.column_id)
-                .collect::<Vec<_>>(),
-            vec![group_output.column_id]
-        );
-        assert_eq!(
-            round_tripped_agg
-                .output_layout
-                .aggregate_columns
-                .iter()
-                .map(|output| output.column_id)
-                .collect::<Vec<_>>(),
-            vec![sum_output.column_id]
-        );
-    }
-}
+mod tests;

@@ -15,25 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-fn execute_rewrite_plan(
-    key: &ConnectorProviderBindingKey,
-    sql_execute: bool,
-) -> ConnectorMetadataMaintenancePlanningRequest {
-    let legacy = local_planning_request(key, false);
-    if !sql_execute {
-        return legacy;
-    }
-    ConnectorMetadataMaintenancePlanningRequest::try_new(
-        novarocks_connector_types::testkit::connector_mutation_operation_id(),
-        key.clone(),
-        ConnectorMetadataMaintenanceOperation::optimize_manifests(
-            legacy.operation().table().clone(),
-        ),
-        context(),
-    )
-    .unwrap()
-}
-
 #[test]
 fn execute_rewrite_skips_empty_table_and_one_small_data_manifest() {
     let (executor, _warehouse, adapter, key) = adapter();
@@ -52,7 +33,7 @@ fn execute_rewrite_skips_empty_table_and_one_small_data_manifest() {
         };
         let before = load();
         let plan = executor
-            .block_on(adapter.plan_maintenance(execute_rewrite_plan(&key, true)))
+            .block_on(adapter.plan_maintenance(local_planning_request(&key, false)))
             .unwrap();
         let request = ConnectorMetadataMaintenanceExecuteRequest::try_new(plan, context()).unwrap();
         let result = executor.block_on(adapter.execute(request)).unwrap();
@@ -116,7 +97,7 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
             let mapping = document("mapping", 1, vec![]);
             let binding = document(
                 "binding",
-                5,
+                6,
                 vec![
                     ("interpretation".into(), layout.identity()),
                     ("mapping".into(), mapping.identity()),
@@ -206,7 +187,7 @@ fn rewrite_plan_and_commit_use_refs_while_expiry_uses_all() {
             ),
         );
         let receipt_payload: IcebergMetadataMaintenanceReceiptV1 =
-            decode_canonical_json(receipt.provider_payload(), "maintenance receipt")
+            decode_canonical_json(receipt.connector_payload(), "maintenance receipt")
                 .expect("receipt payload");
         assert_eq!(
             receipt_payload.snapshot_id,
@@ -304,7 +285,7 @@ fn original_compaction_scalar_retains_real_manifest_source_until_footer() {
         assert!(cpu.closed.load(Ordering::SeqCst));
         let foreign = ConnectorMaxCompactableDataFilesRequest::try_new(
             ConnectorTableHandle::try_new(
-                ConnectorInstanceId::parse("foreign-observation").unwrap(),
+                CatalogName::parse("foreign-observation").unwrap(),
                 Bytes::from_static(b"not decoded"),
             )
             .unwrap(),
@@ -327,17 +308,9 @@ fn original_compaction_scalar_retains_real_manifest_source_until_footer() {
         "read-only observation"
     );
 }
-#[test]
-fn rewrite_append_conflict_reuses_operation_manifest_and_rebuilds_parent_and_exact_receipt() {
-    run_rewrite_append_conflict(false);
-}
 
 #[test]
 fn execute_rewrite_append_conflict_reuses_outputs_and_counts_concurrent_manifest_as_kept() {
-    run_rewrite_append_conflict(true);
-}
-
-fn run_rewrite_append_conflict(sql_execute: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);
@@ -384,7 +357,7 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     );
     let lease = real_maintenance_lease(adapter);
     let plan = executor
-        .block_on(lease.plan_maintenance(execute_rewrite_plan(&key, sql_execute)))
+        .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let outcome = executor
@@ -404,7 +377,7 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     assert_eq!(finalization, ExternalMutationFinalization::Complete);
     assert_eq!(
         receipt.summary().manifest_rewrite_metrics,
-        sql_execute.then_some(
+        Some(
             novarocks_connector_api::connector::ConnectorManifestRewriteMetrics {
                 rewritten: 2,
                 added: 1,
@@ -432,7 +405,7 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
     let expected =
         serde_json::json!({"identifier":table.identifier(),"requirements":last.0,"updates":last.1});
     let digest = Sha256::digest(serde_json::to_vec(&expected).unwrap());
-    let actual: serde_json::Value = serde_json::from_slice(receipt.provider_payload()).unwrap();
+    let actual: serde_json::Value = serde_json::from_slice(receipt.connector_payload()).unwrap();
     assert_eq!(actual["frozen_request_digest_hex"], hex_encode(digest));
     assert_eq!(actual["attempt_ordinal"], 1);
     assert_eq!(receipt.intent_digest(), plan.intent_digest());
@@ -493,17 +466,9 @@ fn run_rewrite_append_conflict(sql_execute: bool) {
         "only the reused manifest and committed manifest list remain"
     );
 }
-#[test]
-fn rewrite_selected_manifest_replacement_replans_to_noop_and_cleans_unadopted_operation_roots() {
-    run_rewrite_source_replacement(false);
-}
 
 #[test]
 fn execute_rewrite_source_replacement_discards_outputs_and_rechecks_the_skip_rule() {
-    run_rewrite_source_replacement(true);
-}
-
-fn run_rewrite_source_replacement(sql_execute: bool) {
     use std::sync::atomic::{AtomicUsize, Ordering};
     let (executor, _warehouse, base, key) = adapter();
     let table = create_local_table(&executor, &base);
@@ -570,9 +535,9 @@ fn run_rewrite_source_replacement(sql_execute: bool) {
     );
     let lease = real_maintenance_lease(adapter);
     let plan = executor
-        .block_on(lease.plan_maintenance(execute_rewrite_plan(&key, sql_execute)))
+        .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
-    let payload = plan.provider_payload().clone();
+    let payload = plan.connector_payload().clone();
     let intent = plan.intent_digest();
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let outcome = executor
@@ -595,13 +560,13 @@ fn run_rewrite_source_replacement(sql_execute: bool) {
         receipt.summary(),
         ConnectorMetadataMaintenanceReceiptSummary::default()
     );
-    assert_eq!(plan.provider_payload(), &payload);
+    assert_eq!(plan.connector_payload(), &payload);
     assert_eq!(plan.intent_digest(), intent);
     assert_eq!(receipt.intent_digest(), intent);
     assert_eq!(receipt.plan_digest(), plan.plan_digest());
     let (location, bytes, external_head) = installed.lock().unwrap().clone().unwrap();
     let attempt: IcebergMetadataMaintenanceReceiptV1 =
-        decode_canonical_json(receipt.provider_payload(), "actual retry receipt").unwrap();
+        decode_canonical_json(receipt.connector_payload(), "actual retry receipt").unwrap();
     assert_eq!(attempt.attempt_ordinal, 1);
     assert_eq!(attempt.base_snapshot_id, Some(external_head));
     // Independently encode the receipt's specified domain and length frame
@@ -768,7 +733,7 @@ fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_byt
     let plan = executor
         .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
-    let payload = plan.provider_payload().clone();
+    let payload = plan.connector_payload().clone();
     let intent = plan.intent_digest();
     let fixed: IcebergMetadataMaintenancePlanPayloadV1 =
         decode_canonical_json(&payload, "fixed original target").unwrap();
@@ -779,17 +744,13 @@ fn rewrite_uuid_replacement_stops_before_a_second_send_and_keeps_replacement_byt
             ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap(),
         ))
         .unwrap();
-    assert!(
-        matches!(outcome, ExternalMutationOutcome::KnownUncommitted { failure, cleanup }
-        if failure.kind() == ConnectorMutationFailureKind::Conflict
-            && cleanup == ExternalMutationFinalization::Complete)
-    );
+    assert_manual_rewrite_conflict(outcome);
     assert_eq!(
         calls.load(Ordering::SeqCst),
         1,
         "foreign UUID must stop before a second mutation"
     );
-    assert_eq!(plan.provider_payload(), &payload);
+    assert_eq!(plan.connector_payload(), &payload);
     assert_eq!(plan.intent_digest(), intent);
     let (replacement_uuid, location, bytes) = replacement.lock().unwrap().clone().unwrap();
     let after = executor.block_on(
@@ -868,25 +829,31 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     let plan = executor
         .block_on(lease.plan_maintenance(local_planning_request(&key, false)))
         .unwrap();
-    let fixed_payload = plan.provider_payload().clone();
+    let fixed_payload = plan.connector_payload().clone();
     let fixed_intent = plan.intent_digest();
     let operation = OperationToken::from_mutation(plan.operation_id()).path_component();
     let execute =
         || ConnectorMetadataMaintenanceExecuteRequest::try_new(plan.clone(), context()).unwrap();
-    let ExternalMutationOutcome::CommitUnknown { evidence, .. } =
-        executor.block_on(lease.execute(execute())).unwrap()
+    loads.lock().unwrap().clear();
+    let ExternalMutationOutcome::KnownCommitted {
+        effect: ExternalMutationEffect::Applied,
+        receipt,
+        finalization: ExternalMutationFinalization::Complete,
+        ..
+    } = executor.block_on(lease.execute(execute())).unwrap()
     else {
-        panic!("the real Applied reply was lost before its journal observed the proof")
+        panic!("the original execution must reconcile its lost reply");
     };
-    assert_eq!(calls.load(Ordering::SeqCst), 1, "Unknown must not retry");
-    let (journal, entry) = PublicationJournal::<MaintenancePublication>::from_evidence(&evidence)
-        .unwrap()
-        .expect("the actual original journal is retained");
-    let descriptor = journal.entry_descriptor(entry).unwrap();
-    assert!(matches!(
-        journal.catalog_entry_outcome(entry),
-        ExternalMutationOutcome::CommitUnknown { .. }
-    ));
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    assert_eq!(
+        loads
+            .lock()
+            .unwrap()
+            .iter()
+            .filter(|mode| **mode == SnapshotLoading::All)
+            .count(),
+        1
+    );
     let loaded = executor.block_on(
         crate::catalog::admission_test_support::load_static_fixture_table(
             &base.runtime,
@@ -929,7 +896,7 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     assert_eq!(
         private.len(),
         2,
-        "Unknown retains the real Operation manifest and Attempt list"
+        "Reconciliation retains the real Operation manifest and Attempt list"
     );
     let list = executor
         .block_on(crate::manifest::load_manifest_list(
@@ -946,54 +913,19 @@ fn rewrite_real_lost_reply_keeps_one_send_and_reconciles_the_original_journal() 
     let sent = serde_json::json!({"identifier":table.identifier(),"requirements":captured[0].0,"updates":captured[0].1});
     let expected_digest = hex_encode(Sha256::digest(serde_json::to_vec(&sent).unwrap()));
     drop(captured);
-    let mut committed_receipt = None;
-    for replay in 0..2 {
-        loads.lock().unwrap().clear();
-        let ExternalMutationOutcome::KnownCommitted {
-            cleanup: _,
-            effect: ExternalMutationEffect::Applied,
-            receipt,
-            finalization: ExternalMutationFinalization::Complete,
-        } = executor.block_on(lease.execute(execute())).unwrap()
-        else {
-            panic!("read-only marker attribution must refine that original Unknown")
-        };
-        assert_eq!(
-            calls.load(Ordering::SeqCst),
-            1,
-            "reconcile must not republish"
-        );
-        assert_eq!(
-            *loads.lock().unwrap(),
-            if replay == 0 {
-                vec![SnapshotLoading::All]
-            } else {
-                vec![]
-            },
-            "historical attribution requests All once; settled replay performs no new read",
-        );
-        assert_eq!(plan.provider_payload(), &fixed_payload);
+    {
+        assert_eq!(plan.connector_payload(), &fixed_payload);
         assert_eq!(plan.intent_digest(), fixed_intent);
         assert_eq!(receipt.plan_digest(), plan.plan_digest());
         assert_eq!(receipt.intent_digest(), fixed_intent);
         let facts: IcebergMetadataMaintenanceReceiptV1 =
-            decode_canonical_json(receipt.provider_payload(), "retained actual receipt").unwrap();
+            decode_canonical_json(receipt.connector_payload(), "retained actual receipt").unwrap();
         assert_eq!(
             facts.attempt_ordinal, 0,
-            "a positive replay is not a fresh attempt"
+            "a positive reconciliation is not a fresh attempt"
         );
         assert_eq!(facts.snapshot_id, Some(snapshot));
         assert_eq!(facts.frozen_request_digest_hex, expected_digest);
-        assert_eq!(journal.entry_descriptor(entry).unwrap().key, descriptor.key);
-        assert!(matches!(
-            journal.catalog_entry_outcome(entry),
-            ExternalMutationOutcome::KnownCommitted { .. }
-        ));
-        if let Some(expected) = &committed_receipt {
-            assert_eq!(&receipt, expected);
-        } else {
-            committed_receipt = Some(receipt);
-        }
         assert_eq!(
             inventory_without_private_artifacts(std::path::Path::new(root.path())),
             inventory,

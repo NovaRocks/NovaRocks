@@ -22,10 +22,18 @@ use novarocks_http_access::AuthenticationError;
 use std::sync::Mutex;
 use tokio_util::task::TaskTracker;
 
-#[derive(Default)]
 pub struct FileTasks {
+    // A file-free authenticator can be started without a runtime. Actual file
+    // work must always run on the runtime that started the service.
+    runtime: Option<tokio::runtime::Handle>,
     reads: Mutex<TaskTracker>,
     observation: Option<novarocks_memory::LaneShards>,
+}
+
+impl Default for FileTasks {
+    fn default() -> Self {
+        Self::with_observation(None)
+    }
 }
 
 impl FileTasks {
@@ -35,8 +43,9 @@ impl FileTasks {
 
     pub(crate) fn with_observation(observation: Option<novarocks_memory::LaneShards>) -> Self {
         Self {
+            runtime: tokio::runtime::Handle::try_current().ok(),
+            reads: Mutex::default(),
             observation,
-            ..Self::default()
         }
     }
 
@@ -54,10 +63,15 @@ impl FileTasks {
                 return Err(AuthenticationError::Unavailable);
             }
             let observation = self.observation.clone();
-            reads.spawn_blocking(move || match observation {
-                Some(owner) => owner.run_service(read),
-                None => read(),
-            })
+            reads.spawn_blocking_on(
+                move || match observation {
+                    Some(owner) => owner.run_service(read),
+                    None => read(),
+                },
+                self.runtime
+                    .as_ref()
+                    .ok_or(AuthenticationError::Unavailable)?,
+            )
         };
         task.await.map_err(|_| AuthenticationError::Unavailable)
     }

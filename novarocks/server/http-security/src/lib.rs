@@ -21,9 +21,22 @@ mod auth;
 pub mod compute;
 pub mod config;
 pub mod files;
+mod jwt;
+pub use jwt::RefreshStatus;
+mod ldap;
 mod mapping;
+pub mod outbound;
 mod snapshot;
 mod store;
 pub mod tls;
 pub mod transport;
 pub use auth::{AuthenticationSource, PreparedAuthentication, RoleAuthentication};
+pub use mapping::MappingError;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum DirectoryResult {
+    Accept,
+    Reject,
+    DirectoryFailure,
+    LocalUnavailable,
+}

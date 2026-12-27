@@ -16,8 +16,7 @@
 // under the License.
 
 use super::{
-    Fixture, Shape, argument, author, catalogue, compile_project_unit, project_port, round_value,
-    unit_draft,
+    Fixture, argument, author, compile_project_unit, project_port, round_value, unit_draft,
 };
 use crate::testkit::add_call;
 use arrow::{
@@ -44,9 +43,12 @@ pub fn carriers() -> [DataType; 4] {
 
 // Typed NULL definitions author the incoming layout; actual byte values below
 // come from source channels, not a hypothetical string literal compiler.
-pub fn byte_program(carrier: DataType, required_error: bool) -> Fixture {
+pub fn byte_program(
+    functions: novarocks_functions::PureEngineFunctionCatalog,
+    carrier: DataType,
+    required_error: bool,
+) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue(Shape::Decimal);
     let mut builder = unit_draft();
     let boolean = FunctionValueType::new(DataType::Boolean, true);
     let bytes = FunctionValueType::new(carrier, true);

@@ -22,18 +22,19 @@
 
 use std::collections::HashSet;
 
-use arrow::datatypes::DataType;
-use novarocks_scalar_types::{JoinKeyMatch, OperatorFunction, ValueLogicalType};
+use novarocks_scalar_types::JoinKeyMatch;
 
 use crate::column_id::ColumnId;
 use crate::common::{JoinKind, OutputColumn};
+use crate::optimizer::hash_join_key::{
+    KeySource, ScalarHashJoinEqCondition, comparison_key, orient_eq_pair, place_hash_join_key,
+    safe_key_operand,
+};
 use crate::optimizer::memo::{GroupId, MExpr, Memo};
 use crate::optimizer::operator::*;
 use crate::optimizer::rule::{NewExpr, Rule, RuleType};
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr;
-#[cfg(test)]
-use crate::planner::payload::WindowExpr;
 
 pub(super) fn get_group_column_ids(memo: &Memo, group_id: GroupId) -> HashSet<ColumnId> {
     memo.groups
@@ -56,219 +57,6 @@ pub(super) fn expr_has_column_ref(arena: &ScalarArena, expr: ScalarId) -> bool {
     scalar_expr::collect_column_ids_strict(arena, expr).is_some_and(|ids| !ids.is_empty())
 }
 
-#[derive(Clone, Debug)]
-struct ScalarHashJoinEqCondition {
-    left: ScalarId,
-    right: ScalarId,
-    null_safe: bool,
-    match_relation: novarocks_scalar_types::JoinKeyMatch,
-    origin: ScalarId,
-    operator: OperatorFunction,
-}
-
-/// Orient an eq pair so that the first element references the left child's
-/// columns and the second references the right. Returns `None` when either side
-/// has unresolved ids, cannot be assigned exclusively to one child, or both
-/// expressions reference the same child.
-fn orient_eq_pair(
-    pair: ScalarHashJoinEqCondition,
-    arena: &ScalarArena,
-    left_ids: &HashSet<ColumnId>,
-    right_ids: &HashSet<ColumnId>,
-) -> Option<ScalarHashJoinEqCondition> {
-    let (a, b) = (pair.left, pair.right);
-    let a_ids = scalar_expr::collect_column_ids_strict(arena, a)?;
-    let b_ids = scalar_expr::collect_column_ids_strict(arena, b)?;
-    if a_ids.is_empty() || b_ids.is_empty() {
-        return None;
-    }
-
-    let a_in_left = a_ids
-        .iter()
-        .all(|id| left_ids.contains(id) && !right_ids.contains(id));
-    let a_in_right = a_ids
-        .iter()
-        .all(|id| right_ids.contains(id) && !left_ids.contains(id));
-    let b_in_left = b_ids
-        .iter()
-        .all(|id| left_ids.contains(id) && !right_ids.contains(id));
-    let b_in_right = b_ids
-        .iter()
-        .all(|id| right_ids.contains(id) && !left_ids.contains(id));
-
-    // Unambiguous exclusive assignment: a from left only, b from right only.
-    if a_in_left && !a_in_right && b_in_right && !b_in_left {
-        return Some(ScalarHashJoinEqCondition {
-            left: a,
-            right: b,
-            ..pair
-        });
-    }
-    // Unambiguous exclusive swap: a from right only, b from left only.
-    if a_in_right && !a_in_left && b_in_left && !b_in_right {
-        return Some(ScalarHashJoinEqCondition {
-            left: b,
-            right: a,
-            ..pair
-        });
-    }
-    None
-}
-
-fn hash_join_key_type_is_supported(data_type: &DataType) -> bool {
-    !matches!(
-        data_type,
-        DataType::Null
-            | DataType::List(_)
-            | DataType::LargeList(_)
-            | DataType::FixedSizeList(_, _)
-            | DataType::Struct(_)
-            | DataType::Union(_, _)
-            | DataType::Dictionary(_, _)
-            | DataType::Map(_, _)
-            | DataType::RunEndEncoded(_, _)
-    )
-}
-
-impl ScalarHashJoinEqCondition {
-    fn safe_to_derive(&self, arena: &ScalarArena) -> bool {
-        [self.origin, self.left, self.right]
-            .into_iter()
-            .all(|id| safe_key_operand(arena, id))
-    }
-
-    fn physical(self, arena: &ScalarArena) -> PhysicalHashJoinEqCondition {
-        PhysicalHashJoinEqCondition {
-            facts: HashJoinKeyFacts::new(self.safe_to_derive(arena)),
-            left: self.left,
-            right: self.right,
-            null_safe: self.null_safe,
-            match_relation: self.match_relation,
-        }
-    }
-}
-
-#[derive(Clone, Copy)]
-enum KeySource {
-    OrdinaryConjunct,
-    DerivedOrNullAware,
-}
-
-fn place_hash_join_key(
-    arena: &ScalarArena,
-    eq: ScalarHashJoinEqCondition,
-    source: KeySource,
-    left_ids: &HashSet<ColumnId>,
-    right_ids: &HashSet<ColumnId>,
-    control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<Option<ScalarHashJoinEqCondition>, crate::compiler::SqlCompileError> {
-    // Only an original ordinary equality may evaluate a fallible key
-    // before pairing. Keep the stronger proof for every derived use.
-    let admitted = match (source, eq.operator) {
-        (KeySource::OrdinaryConjunct, OperatorFunction::Equal) => {
-            [eq.origin, eq.left, eq.right].into_iter().all(|id| {
-                let effects = arena.effects(id);
-                effects.is_deterministic() && !effects.has_internal_assertion
-            })
-        }
-        _ => eq.safe_to_derive(arena),
-    };
-    if !admitted {
-        return Ok(None);
-    }
-    let Some(eq) = orient_eq_pair(eq, arena, left_ids, right_ids) else {
-        return Ok(None);
-    };
-    let left = arena.value_type(eq.left);
-    let right = arena.value_type(eq.right);
-    control.checkpoint(novarocks_scalar_types::CompilePhase::Validate, 0)?;
-    Ok((left.value_type().kind() == right.value_type().kind()
-        && left.data_type() == right.data_type()
-        && left.logical_type() == right.logical_type()
-        && eq.match_relation.supports_typed(left, eq.null_safe)
-        && hash_join_key_type_is_supported(left.data_type()))
-    .then_some(eq))
-}
-
-fn comparison_key(arena: &ScalarArena, expr: ScalarId) -> Option<ScalarHashJoinEqCondition> {
-    let (operator, [left, right]) = crate::common::binary_operator::scalar_operands(arena, expr)?;
-    let null_safe = match operator {
-        OperatorFunction::Equal | OperatorFunction::SubqueryFloatEqual => false,
-        OperatorFunction::Identical => true,
-        _ => return None,
-    };
-    let ScalarNode::FunctionCall {
-        binding,
-        distinct: false,
-        ..
-    } = arena.node(expr)
-    else {
-        return None;
-    };
-    use novarocks_functions::FunctionResultType;
-    use novarocks_scalar_types::FunctionArgumentType;
-    let (
-        [
-            FunctionArgumentType::Value(selected_left),
-            FunctionArgumentType::Value(selected_right),
-        ],
-        FunctionResultType::Scalar(result),
-    ) = (
-        binding.selected.argument_types.as_ref(),
-        &binding.selected.result_type,
-    )
-    else {
-        return None;
-    };
-    if binding.selected_comparison() != Some(operator)
-        || selected_left != arena.value_type(left)
-        || selected_right != arena.value_type(right)
-        || result != arena.value_type(expr)
-    {
-        return None;
-    };
-    let match_relation = match (selected_left.logical_type(), selected_right.logical_type()) {
-        (ValueLogicalType::Variant, ValueLogicalType::Variant) => JoinKeyMatch::VariantV1,
-        (ValueLogicalType::Json, ValueLogicalType::Json)
-            if operator == OperatorFunction::Equal
-                && selected_left.data_type() == &DataType::LargeBinary
-                && selected_right.data_type() == &DataType::LargeBinary =>
-        {
-            JoinKeyMatch::JsonCanonical
-        }
-        _ if operator == OperatorFunction::Equal
-            && matches!(
-                selected_left.data_type(),
-                DataType::Float32 | DataType::Float64
-            ) =>
-        {
-            JoinKeyMatch::IeeeFloat
-        }
-        _ => JoinKeyMatch::Grouping,
-    };
-    Some(ScalarHashJoinEqCondition {
-        left,
-        right,
-        null_safe,
-        match_relation,
-        origin: expr,
-        operator,
-    })
-}
-
-pub(crate) fn strict_comparison_operands(
-    arena: &ScalarArena,
-    expr: ScalarId,
-) -> Option<[ScalarId; 2]> {
-    let key = comparison_key(arena, expr)?;
-    let operands = [key.left, key.right];
-    (!key.null_safe
-        && operands
-            .iter()
-            .all(|operand| !arena.value_type(*operand).value_type().contains_json_leaf()))
-    .then_some(operands)
-}
-
 /// Recursively flatten top-level AND nodes and classify each conjunct as
 /// either an equality pair or a residual predicate.
 fn collect_conjuncts(
@@ -277,29 +65,16 @@ fn collect_conjuncts(
     eq_pairs: &mut Vec<ScalarHashJoinEqCondition>,
     others: &mut Vec<ScalarId>,
 ) {
-    match arena.node(expr) {
-        // Unwrap parenthesized expressions transparently.
-        ScalarNode::Nested(inner) => {
-            collect_conjuncts(arena, *inner, eq_pairs, others);
-        }
-        ScalarNode::BooleanConnective {
-            left,
-            op: crate::common::BooleanOp::And,
-            right,
-            ..
-        } => {
-            collect_conjuncts(arena, *left, eq_pairs, others);
-            collect_conjuncts(arena, *right, eq_pairs, others);
-        }
-        _ => match comparison_key(arena, expr) {
+    for conjunct in crate::optimizer::scalar_expr::conjuncts(arena, expr) {
+        match comparison_key(arena, conjunct) {
             Some(pair)
                 if expr_has_column_ref(arena, pair.left)
                     && expr_has_column_ref(arena, pair.right) =>
             {
                 eq_pairs.push(pair)
             }
-            _ => others.push(expr),
-        },
+            _ => others.push(conjunct),
+        }
     }
 }
 
@@ -513,10 +288,6 @@ pub(crate) struct JoinToHashJoin;
 
 type ScalarJoinCondition =
     novarocks_physical_plan::HashJoinCondition<Vec<PhysicalHashJoinEqCondition>, ScalarId>;
-
-pub(crate) fn safe_key_operand(arena: &ScalarArena, expression: ScalarId) -> bool {
-    arena.effects(expression).can_share()
-}
 
 /// Admit only the original NOT IN author's complete C, with its Value-demand
 /// prefix intact. A merely orientable equality in E is never a value key.
@@ -771,15 +542,18 @@ fn choose_hash_join(
 fn project_join_side(
     memo: &mut Memo,
     group: GroupId,
-    keys: &mut [PhysicalHashJoinEqCondition],
+    hash: &mut PhysicalHashJoinOp,
     side: novarocks_physical_plan::JoinSide,
     mixed_keys: bool,
+    join_output: Option<&[OutputColumn]>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<GroupId, crate::compiler::SqlCompileError> {
     use crate::optimizer::logical_props::{derive_for_group, make_column_ref_expr};
     use novarocks_physical_plan::JoinSide;
     use novarocks_scalar_types::CompilePhase;
 
+    let residual = *hash.condition.residual();
+    let keys = hash.condition.keys_mut();
     let needs_projection = |key: &PhysicalHashJoinEqCondition, arena: &ScalarArena| {
         let operand = match side {
             JoinSide::Left => key.left,
@@ -796,16 +570,8 @@ fn project_join_side(
             .to_owned()
             .into());
     };
-    let mut items = Vec::new();
-    for column in &props.output_columns {
-        items.push(ScalarProjectItem {
-            expr: make_column_ref_expr(&mut memo.scalars, column, control)?,
-            output_name: column.name.clone(),
-            output_column_id: column.column_id,
-            expr_display: None,
-        });
-    }
-    let mut outputs = props.output_columns;
+    let input_stats = props.statistics();
+    let mut generated = Vec::new();
     for (ordinal, key) in keys.iter_mut().enumerate() {
         control.checkpoint(CompilePhase::Validate, 1)?;
         if !needs_projection(key, &memo.scalars) {
@@ -839,6 +605,45 @@ fn project_join_side(
         };
         *private = Some(column.column_id);
         *operand = make_column_ref_expr(&mut memo.scalars, &column, control)?;
+        generated.push((column, expr));
+    }
+
+    // Key expressions consume their sources below this projection. Above it,
+    // only the actual comparisons, residual and published values need slots.
+    let mut needed: HashSet<_> = match join_output {
+        Some(output) => output.iter().map(|column| column.column_id).collect(),
+        None if matches!(
+            (hash.join_type, side),
+            (JoinKind::LeftSemi | JoinKind::LeftAnti, JoinSide::Right)
+                | (JoinKind::RightSemi | JoinKind::RightAnti, JoinSide::Left)
+        ) =>
+        {
+            HashSet::new()
+        }
+        None => props.row_layout.iter().copied().collect(),
+    };
+    if let Some(predicate) = residual {
+        needed.extend(scalar_expr::collect_column_ids(&memo.scalars, predicate));
+    }
+    for key in keys {
+        let operand = match side {
+            JoinSide::Left => key.left,
+            JoinSide::Right => key.right,
+        };
+        needed.extend(scalar_expr::collect_column_ids(&memo.scalars, operand));
+    }
+    let mut outputs = props.output_columns;
+    outputs.retain(|column| needed.contains(&column.column_id));
+    let mut items = Vec::with_capacity(outputs.len() + generated.len());
+    for column in &outputs {
+        items.push(ScalarProjectItem {
+            expr: make_column_ref_expr(&mut memo.scalars, column, control)?,
+            output_name: column.name.clone(),
+            output_column_id: column.column_id,
+            expr_display: None,
+        });
+    }
+    for (column, expr) in generated {
         items.push(ScalarProjectItem {
             expr,
             output_name: column.name.clone(),
@@ -847,6 +652,8 @@ fn project_join_side(
         });
         outputs.push(column);
     }
+    let mut stats = crate::optimizer::stats::project_statistics(&memo.scalars, input_stats, &items);
+    stats.row_count_confidence = props.row_count_confidence;
     let projected = memo.new_group(MExpr {
         id: memo.next_expr_id(),
         op: Operator::PhysicalProject(ProjectOp {
@@ -855,14 +662,7 @@ fn project_join_side(
         }),
         children: vec![group],
     });
-    memo.groups[projected].logical_props = Some(derive_for_group(
-        memo,
-        projected,
-        outputs,
-        props.row_count,
-        props.row_count_confidence,
-        props.column_statistics,
-    ));
+    memo.groups[projected].logical_props = Some(derive_for_group(memo, projected, outputs, stats));
     Ok(projected)
 }
 
@@ -889,9 +689,7 @@ impl Rule for JoinToHashJoin {
             return Ok(vec![]);
         };
         let mut children = expr.children.clone();
-        if let novarocks_physical_plan::HashJoinCondition::Ordinary { keys, .. } =
-            &mut hash.condition
-        {
+        if let novarocks_physical_plan::HashJoinCondition::Ordinary { keys, .. } = &hash.condition {
             use crate::optimizer::derive::hash_join::shuffle_join_eq_condition_is_supported;
             use novarocks_physical_plan::JoinSide;
             // Only materialize ordinary expressions to preserve an existing
@@ -902,8 +700,15 @@ impl Rule for JoinToHashJoin {
                         || shuffle_join_eq_condition_is_supported(&memo.scalars, key)
                 });
             for (index, side) in [JoinSide::Left, JoinSide::Right].into_iter().enumerate() {
-                children[index] =
-                    project_join_side(memo, children[index], keys, side, mixed_keys, control)?;
+                children[index] = project_join_side(
+                    memo,
+                    children[index],
+                    &mut hash,
+                    side,
+                    mixed_keys,
+                    op.output_columns.as_deref(),
+                    control,
+                )?;
             }
         }
         Ok(vec![NewExpr {
@@ -989,7 +794,7 @@ impl Rule for AggToHashAgg {
                 aggregates: op.aggregates.clone(),
                 output_layout: op.output_layout.clone(),
                 output_columns: op.output_columns.clone(),
-                is_merge: op.is_merge.clone(),
+                state_inputs: op.state_inputs.clone(),
             }),
             children: expr.children.clone(),
         }])
@@ -1172,59 +977,6 @@ impl Rule for TopNToPhysical {
 // 9. WindowToPhysical
 // ---------------------------------------------------------------------------
 
-/// Split a LogicalWindow's expressions into groups sharing the same
-/// (partition_by, order_by, frame) signature. Preserves first-seen order.
-#[cfg(test)]
-#[allow(dead_code)]
-fn split_window_exprs_by_signature(exprs: &[WindowExpr]) -> Vec<Vec<WindowExpr>> {
-    let signature = |expr: &WindowExpr| {
-        format!(
-            "{:?}|{:?}|{:?}",
-            expr.partition_by
-                .iter()
-                .map(|item| format!("{:?}", item.kind))
-                .collect::<Vec<_>>(),
-            expr.order_by
-                .iter()
-                .map(|item| format!("{:?}:{}", item.expr.kind, item.asc))
-                .collect::<Vec<_>>(),
-            expr.window_frame,
-        )
-    };
-    let mut groups: Vec<(String, Vec<WindowExpr>)> = Vec::new();
-    for expr in exprs {
-        let key = signature(expr);
-        if let Some((_, group)) = groups.iter_mut().find(|(existing, _)| *existing == key) {
-            group.push(expr.clone());
-        } else {
-            groups.push((key, vec![expr.clone()]));
-        }
-    }
-    groups.into_iter().map(|(_, group)| group).collect()
-}
-
-/// Derive sort items for a window's partition_by + order_by.
-/// Window sort ordering is: partition_by columns first (ASC, NULLS FIRST),
-/// then order_by columns with their own direction.
-#[cfg(test)]
-#[allow(dead_code)]
-fn sort_items_for_window(
-    win: &crate::planner::payload::WindowExpr,
-) -> Vec<crate::analysis::SortItem> {
-    let mut items = Vec::new();
-    for expr in &win.partition_by {
-        items.push(crate::analysis::SortItem {
-            expr: expr.clone(),
-            asc: true,
-            nulls_first: true,
-        });
-    }
-    for item in &win.order_by {
-        items.push(item.clone());
-    }
-    items
-}
-
 pub(crate) struct WindowToPhysical;
 
 impl Rule for WindowToPhysical {
@@ -1251,24 +1003,12 @@ impl Rule for WindowToPhysical {
         if expr.children.len() != 1 {
             return Ok(vec![]);
         }
-        let child_group = expr.children[0];
-        Ok(
-            // Emit a single PhysicalWindow with all window expressions.
-            // The fragment builder groups expressions by (partition_by, order_by)
-            // signature internally and emits one Sort+Analytic node per group —
-            // all within the same fragment, without cross-group exchanges.
-            // Cascades-level splitting (one PhysicalWindow per signature group)
-            // would cause the CBO to insert distribution enforcers (HASH EXCHANGE)
-            // between window nodes when their partition key sets differ, which
-            // breaks pipelined analytic execution.
-            vec![NewExpr {
-                op: Operator::PhysicalWindow(WindowOp {
-                    window_exprs: op.window_exprs.clone(),
-                    output_columns: op.output_columns.clone(),
-                }),
-                children: vec![child_group],
-            }],
-        )
+        // Logical planning already grouped the calls. Search enforces the
+        // distribution and ordering for this group on its original child.
+        Ok(vec![NewExpr {
+            op: Operator::PhysicalWindow(op.clone()),
+            children: expr.children.clone(),
+        }])
     }
 }
 
@@ -1713,7 +1453,7 @@ impl Rule for ValuesToPhysical {
     }
 }
 
-/// Declaration-only metadata leaf; provider completion supplies data later.
+/// Declaration-only metadata leaf; connector completion supplies data later.
 pub(crate) struct SystemTableToPhysical;
 impl Rule for SystemTableToPhysical {
     fn name(&self) -> &str {
@@ -1824,781 +1564,4 @@ impl Rule for TableFunctionToPhysical {
 }
 
 #[cfg(test)]
-mod top_n_tests {
-    use super::*;
-    use crate::optimizer::memo::{MExpr, Memo};
-    use crate::optimizer::operator::{GenerateSeriesOp, TopNOp, TopNPhase};
-
-    #[test]
-    fn top_n_to_physical_produces_physical_top_n() {
-        let mut memo = Memo::new();
-        let values_mexpr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        };
-        let dummy_child = memo.new_group(values_mexpr);
-
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalTopN(TopNOp {
-                items: vec![],
-                limit: Some(50),
-                offset: Some(10),
-                phase: TopNPhase::Final,
-                is_split: false,
-            }),
-            children: vec![dummy_child],
-        };
-        let rule = TopNToPhysical;
-        let out = rule
-            .apply(
-                &expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert_eq!(out.len(), 1);
-        match &out[0].op {
-            Operator::PhysicalTopN(p) => {
-                assert_eq!(p.limit, Some(50));
-                assert_eq!(p.offset, Some(10));
-            }
-            other => panic!("expected PhysicalTopN, got {:?}", other),
-        }
-        assert_eq!(out[0].children, vec![dummy_child]);
-    }
-
-    #[test]
-    fn generate_series_to_physical_preserves_output_column_id() {
-        let mut memo = Memo::new();
-        let output_column_id = ColumnId::new_for_test(8101);
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalGenerateSeries(GenerateSeriesOp {
-                start: 1,
-                end: 10,
-                step: 2,
-                column_name: "x".to_string(),
-                alias: Some("gs".to_string()),
-                output_column_id,
-            }),
-            children: vec![],
-        };
-
-        let out = GenerateSeriesToPhysical
-            .apply(
-                &expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert_eq!(out.len(), 1);
-        let Operator::PhysicalGenerateSeries(p) = &out[0].op else {
-            panic!("expected PhysicalGenerateSeries");
-        };
-        assert_eq!(p.output_column_id, output_column_id);
-        assert_eq!(p.column_name, "x");
-        assert_eq!(p.alias.as_deref(), Some("gs"));
-    }
-}
-
-#[cfg(test)]
-mod set_op_tests {
-    use super::*;
-    use crate::analysis::OutputColumn;
-    use crate::column_id::ColumnId;
-    use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
-    use crate::optimizer::operator::ValuesOp;
-    use arrow::datatypes::DataType;
-
-    fn output_column(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId::new_for_test(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }
-    }
-
-    fn values_group_with_outputs(memo: &mut Memo, columns: Vec<OutputColumn>) -> usize {
-        let id = memo.next_expr_id();
-        let group = memo.new_group(MExpr {
-            id,
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: columns.clone(),
-            }),
-            children: vec![],
-        });
-        memo.groups[group].logical_props = Some(LogicalProperties::new(columns, 0.0));
-        group
-    }
-
-    #[test]
-    fn union_to_physical_refreshes_child_outputs_from_child_groups() {
-        let mut memo = Memo::new();
-        let left_current = output_column(101, "total");
-        let right_current = output_column(201, "total");
-        let left_group = values_group_with_outputs(&mut memo, vec![left_current.clone()]);
-        let right_group = values_group_with_outputs(&mut memo, vec![right_current.clone()]);
-
-        let logical = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalUnion(UnionOp {
-                all: true,
-                output_columns: vec![output_column(301, "total")],
-                child_output_columns: vec![
-                    vec![output_column(11, "total")],
-                    vec![output_column(21, "total")],
-                ],
-            }),
-            children: vec![left_group, right_group],
-        };
-
-        let out = UnionToPhysical
-            .apply(
-                &logical,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert_eq!(out.len(), 1);
-        let Operator::PhysicalUnion(union) = &out[0].op else {
-            panic!("expected PhysicalUnion");
-        };
-        assert_eq!(union.child_output_columns.len(), 2);
-        assert_eq!(union.child_output_columns[0].len(), 1);
-        assert_eq!(union.child_output_columns[1].len(), 1);
-        assert_eq!(
-            union.child_output_columns[0][0].column_id,
-            left_current.column_id
-        );
-        assert_eq!(union.child_output_columns[0][0].name, left_current.name);
-        assert_eq!(
-            union.child_output_columns[1][0].column_id,
-            right_current.column_id
-        );
-        assert_eq!(union.child_output_columns[1][0].name, right_current.name);
-    }
-}
-
-#[cfg(test)]
-mod eq_pair_tests {
-    use super::*;
-    use crate::analysis::{ExprKind, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::optimizer::scalar::{ScalarArena, ScalarId};
-
-    use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
-    use arrow::datatypes::DataType;
-
-    fn col_id(name: &str, id: u32) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId(id),
-                qualifier: None,
-                column: name.into(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        }
-    }
-
-    fn ids(values: &[u32]) -> HashSet<ColumnId> {
-        values.iter().copied().map(ColumnId).collect()
-    }
-
-    fn eq_pair(
-        arena: &mut ScalarArena,
-        left: TypedExpr,
-        right: TypedExpr,
-    ) -> ScalarHashJoinEqCondition {
-        let expression = crate::common::binary_operator::test_operator(
-            crate::common::BinOp::Eq,
-            left,
-            right,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        let origin = intern_typed(
-            arena,
-            &expression,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        comparison_key(arena, origin).expect("fixture equality")
-    }
-
-    fn assert_column_name(arena: &ScalarArena, expr: ScalarId, expected: &str) {
-        let expr = materialize(arena, expr);
-        match &expr.kind {
-            ExprKind::ColumnRef { column, .. } => assert_eq!(column, expected),
-            _ => panic!("expected ColumnRef"),
-        }
-    }
-
-    fn assert_column_id(arena: &ScalarArena, expr: ScalarId, expected: ColumnId) {
-        let expr = materialize(arena, expr);
-        match &expr.kind {
-            ExprKind::ColumnRef { column_id, .. } => assert_eq!(*column_id, expected),
-            _ => panic!("expected ColumnRef"),
-        }
-    }
-
-    #[test]
-    fn orient_natural_order_keeps_order() {
-        let mut arena = ScalarArena::new();
-        let left_ids = ids(&[10]);
-        let right_ids = ids(&[20]);
-        let pair = eq_pair(&mut arena, col_id("a_id", 10), col_id("b_id", 20));
-        let out = orient_eq_pair(pair, &arena, &left_ids, &right_ids).expect("should orient");
-        assert_column_name(&arena, out.left, "a_id");
-        assert_column_name(&arena, out.right, "b_id");
-    }
-
-    #[test]
-    fn orient_swapped_pair_returns_swapped() {
-        let mut arena = ScalarArena::new();
-        let left_ids = ids(&[10]);
-        let right_ids = ids(&[20]);
-        let pair = eq_pair(&mut arena, col_id("b_id", 20), col_id("a_id", 10));
-        let out = orient_eq_pair(pair, &arena, &left_ids, &right_ids).expect("should orient");
-        assert_column_name(&arena, out.left, "a_id");
-        assert_column_name(&arena, out.right, "b_id");
-    }
-
-    #[test]
-    fn orient_single_side_pair_returns_none() {
-        let mut arena = ScalarArena::new();
-        let left_ids = ids(&[10, 11]);
-        let right_ids = ids(&[20]);
-        let pair = eq_pair(&mut arena, col_id("a_id", 10), col_id("a_name", 11));
-        assert!(orient_eq_pair(pair, &arena, &left_ids, &right_ids).is_none());
-    }
-
-    #[test]
-    fn orient_uses_column_ids_when_names_are_ambiguous() {
-        let mut arena = ScalarArena::new();
-        let left_ids = ids(&[10]);
-        let right_ids = ids(&[20]);
-        let pair = eq_pair(&mut arena, col_id("id", 20), col_id("id", 10));
-        let out = orient_eq_pair(pair, &arena, &left_ids, &right_ids)
-            .expect("column ids should disambiguate the join sides");
-
-        assert_column_id(&arena, out.left, ColumnId(10));
-        assert_column_id(&arena, out.right, ColumnId(20));
-    }
-}
-
-#[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod window_split_tests {
-    use super::*;
-    use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::planner::optimizer_bridge::scalar::intern_window_exprs;
-    use crate::planner::payload::WindowExpr;
-    use arrow::datatypes::DataType;
-
-    fn window_output_id(name: &str) -> ColumnId {
-        let id = match name {
-            "w1" => 1001,
-            "w2" => 1002,
-            "w3" => 1003,
-            "w" => 1004,
-            other => panic!("unexpected window fixture name {other}"),
-        };
-        ColumnId::new_for_test(id)
-    }
-
-    fn mk_window_expr(name: &str, partition: Vec<TypedExpr>) -> WindowExpr {
-        WindowExpr {
-            name: name.into(),
-            args: vec![],
-            distinct: false,
-            binding: crate::analysis::test_window_binding(name, &[], DataType::Int64, true),
-            function_order_by: vec![],
-            aggregate_binding: None,
-            partition_by: partition,
-            order_by: vec![],
-            window_frame: None,
-            result_type: DataType::Int64,
-            output_name: name.into(),
-            output_column_id: window_output_id(name),
-            ignore_nulls: false,
-        }
-    }
-
-    fn window_output_column(name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: window_output_id(name),
-            name: name.into(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-
-            is_internal: false,
-        }
-    }
-
-    fn col(name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId::UNSET,
-                qualifier: None,
-                column: name.into(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        }
-    }
-
-    #[test]
-    fn split_groups_same_signature_together() {
-        let exprs = vec![
-            mk_window_expr("w1", vec![col("a")]),
-            mk_window_expr("w2", vec![col("a")]),
-        ];
-        let groups = split_window_exprs_by_signature(&exprs);
-        assert_eq!(groups.len(), 1);
-        assert_eq!(groups[0].len(), 2);
-    }
-
-    #[test]
-    fn split_separates_different_signatures() {
-        let a1 = mk_window_expr("w1", vec![col("a")]);
-        let b = mk_window_expr("w2", vec![col("b")]);
-        let a2 = mk_window_expr("w3", vec![col("a")]);
-        let groups = split_window_exprs_by_signature(&[a1, b, a2]);
-        assert_eq!(groups.len(), 2);
-        assert_eq!(groups[0].len(), 2);
-        assert_eq!(groups[0][0].name, "w1");
-        assert_eq!(groups[0][1].name, "w3");
-        assert_eq!(groups[1].len(), 1);
-        assert_eq!(groups[1][0].name, "w2");
-    }
-
-    #[test]
-    fn sort_items_for_window_combines_partition_and_order() {
-        use crate::analysis::SortItem;
-        let win = WindowExpr {
-            name: "w".into(),
-            args: vec![],
-            distinct: false,
-            binding: crate::analysis::test_window_binding("w", &[], DataType::Int64, true),
-            function_order_by: vec![],
-            aggregate_binding: None,
-            partition_by: vec![col("a"), col("b")],
-            order_by: vec![SortItem {
-                expr: col("c"),
-                asc: false,
-                nulls_first: false,
-            }],
-            window_frame: None,
-            result_type: DataType::Int64,
-            output_name: "w".into(),
-            output_column_id: window_output_id("w"),
-            ignore_nulls: false,
-        };
-        let items = sort_items_for_window(&win);
-        assert_eq!(items.len(), 3);
-        // partition_by items are ASC NULLS FIRST
-        assert!(items[0].asc);
-        assert!(items[0].nulls_first);
-        assert!(items[1].asc);
-        assert!(items[1].nulls_first);
-        // order_by item preserves its own direction
-        assert!(!items[2].asc);
-        assert!(!items[2].nulls_first);
-    }
-
-    // -----------------------------------------------------------------------
-    // Integration tests: WindowToPhysical.apply
-    // -----------------------------------------------------------------------
-    //
-    // Note: a previous revision of this module decomposed multi-signature
-    // LogicalWindow operators into a chain of single-signature PhysicalWindow
-    // nodes separated by PhysicalSort. That feature was reverted in the Phase
-    // 2 hardening commit because the chain triggered cascades search
-    // recursion into newly-allocated groups whose physical_exprs were not yet
-    // implemented. The deleted test
-    // `window_to_physical_builds_chain_for_multi_group` asserted chain shape
-    // and is therefore obsolete. Multi-group decomposition still happens in
-    // `build_distributed_plan` window lowering
-    // (planner/distributed/build/lowering.rs), rather than at the cascades rule level.
-
-    /// Single window expression with empty partition_by and empty order_by.
-    /// The signature is empty → single group → no PhysicalSort inserted.
-    /// The rule should return a single NewExpr whose child is the original child_group.
-    #[test]
-    fn window_to_physical_skips_sort_when_empty_signature() {
-        let mut memo = Memo::new();
-
-        let values_mexpr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        };
-        let child_group = memo.new_group(values_mexpr);
-
-        // Single window with no partition and no order => single group, no sort.
-        let window_exprs = intern_window_exprs(
-            &mut memo.scalars,
-            &[mk_window_expr("w1", vec![])],
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let logical_window_mexpr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalWindow(WindowOp {
-                window_exprs,
-                output_columns: vec![window_output_column("w1")],
-            }),
-            children: vec![child_group],
-        };
-
-        let rule = WindowToPhysical;
-        let out = rule
-            .apply(
-                &logical_window_mexpr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-
-        assert_eq!(out.len(), 1);
-        let terminal = &out[0];
-        match &terminal.op {
-            Operator::PhysicalWindow(p) => {
-                assert_eq!(
-                    p.window_exprs.len(),
-                    1,
-                    "should have exactly one window expr"
-                );
-            }
-            other => panic!("expected PhysicalWindow, got {:?}", other),
-        }
-        // Single-group path with empty signature: child is the original child_group,
-        // no PhysicalSort inserted.
-        assert_eq!(
-            terminal.children,
-            vec![child_group],
-            "no sort should be inserted for empty signature"
-        );
-    }
-}
-
-#[cfg(test)]
-mod two_phase_agg_tests {
-    use super::*;
-    use crate::analysis::{ExprKind, OutputColumn, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::optimizer::memo::{MExpr, Memo};
-    use crate::planner::optimizer_bridge::scalar::{intern_aggregate_calls, intern_exprs};
-    use crate::planner::payload::AggregateCall;
-    use arrow::datatypes::DataType;
-
-    fn test_col_id(name: &str) -> ColumnId {
-        match name {
-            "k" => ColumnId::new_for_test(1),
-            "v" => ColumnId::new_for_test(2),
-            "city" => ColumnId::new_for_test(4),
-            "id" => ColumnId::new_for_test(5),
-            _ => ColumnId::new_for_test(100),
-        }
-    }
-
-    fn col(name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: test_col_id(name),
-                qualifier: None,
-                column: name.into(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        }
-    }
-
-    fn output_column(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId::new_for_test(id),
-            name: name.into(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }
-    }
-
-    fn count_call(arg: &str, distinct: bool) -> AggregateCall {
-        AggregateCall {
-            name: "count".into(),
-            distinct,
-            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            output_column_id: ColumnId::new_for_test(3),
-            source: crate::binding::AggregateArgumentSource::uncertified(
-                vec![col(arg)],
-                vec![],
-                crate::functions::test_resolved_aggregate("count", &[DataType::Int64], distinct),
-            ),
-        }
-    }
-
-    fn single_agg(
-        memo: &mut Memo,
-        group_by: Vec<TypedExpr>,
-        aggregates: Vec<AggregateCall>,
-        output_columns: Vec<OutputColumn>,
-    ) -> LogicalAggregateOp {
-        let group_by = intern_exprs(
-            &mut memo.scalars,
-            &group_by,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let aggregates = intern_aggregate_calls(
-            &mut memo.scalars,
-            &aggregates,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let output_layout = AggregateOutputLayout::new(
-            output_columns
-                .iter()
-                .take(group_by.len())
-                .cloned()
-                .collect(),
-            output_columns
-                .iter()
-                .skip(group_by.len())
-                .cloned()
-                .collect(),
-        );
-        LogicalAggregateOp::single(group_by, aggregates, output_layout, output_columns)
-    }
-
-    fn staged_agg(
-        memo: &mut Memo,
-        stage: AggStage,
-        group_by: Vec<TypedExpr>,
-        aggregates: Vec<AggregateCall>,
-        output_columns: Vec<OutputColumn>,
-        is_merge: Vec<bool>,
-        is_split: bool,
-    ) -> LogicalAggregateOp {
-        let group_by = intern_exprs(
-            &mut memo.scalars,
-            &group_by,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let aggregates = intern_aggregate_calls(
-            &mut memo.scalars,
-            &aggregates,
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap();
-        let output_layout = AggregateOutputLayout::new(
-            output_columns
-                .iter()
-                .take(group_by.len())
-                .cloned()
-                .collect(),
-            output_columns
-                .iter()
-                .skip(group_by.len())
-                .cloned()
-                .collect(),
-        );
-        LogicalAggregateOp::staged(
-            stage,
-            group_by,
-            aggregates,
-            output_layout,
-            output_columns,
-            is_merge,
-            is_split,
-        )
-    }
-
-    fn values_group(memo: &mut Memo) -> usize {
-        let id = memo.next_expr_id();
-        memo.new_group(MExpr {
-            id,
-            op: Operator::LogicalValues(ValuesOp {
-                rows: vec![],
-                columns: vec![],
-            }),
-            children: vec![],
-        })
-    }
-
-    #[test]
-    fn agg_to_hash_agg_lowers_single_to_one_physical_single() {
-        let mut memo = Memo::new();
-        let child_group = values_group(&mut memo);
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(single_agg(
-                &mut memo,
-                vec![col("k")],
-                vec![count_call("v", false)],
-                vec![output_column(1, "k"), output_column(3, "count(v)")],
-            )),
-            children: vec![child_group],
-        };
-
-        let out = AggToHashAgg
-            .apply(
-                &expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert_eq!(out.len(), 1);
-        let Operator::PhysicalHashAggregate(op) = &out[0].op else {
-            panic!("expected physical hash aggregate");
-        };
-        assert_eq!(op.mode, AggMode::Single);
-        assert_eq!(op.is_merge, vec![false]);
-        assert_eq!(out[0].children, vec![child_group]);
-    }
-
-    #[test]
-    fn agg_to_hash_agg_lowers_split_stages_without_creating_extra_alternatives() {
-        let mut memo = Memo::new();
-        let child_group = values_group(&mut memo);
-        let local_expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(staged_agg(
-                &mut memo,
-                AggStage::Local,
-                vec![col("k")],
-                vec![count_call("v", false)],
-                vec![output_column(1, "k"), output_column(3, "count(v)")],
-                vec![false],
-                true,
-            )),
-            children: vec![child_group],
-        };
-        let local_out = AggToHashAgg
-            .apply(
-                &local_expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert_eq!(local_out.len(), 1);
-        let Operator::PhysicalHashAggregate(local) = &local_out[0].op else {
-            panic!("expected local physical aggregate");
-        };
-        assert_eq!(local.mode, AggMode::Local);
-        assert_eq!(local.is_merge, vec![false]);
-        assert_eq!(local_out[0].children, vec![child_group]);
-
-        let local_group = values_group(&mut memo);
-        let global_expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(staged_agg(
-                &mut memo,
-                AggStage::Global,
-                vec![col("k")],
-                vec![count_call("v", false)],
-                vec![output_column(1, "k"), output_column(3, "count(v)")],
-                vec![true],
-                true,
-            )),
-            children: vec![local_group],
-        };
-        let global_out = AggToHashAgg
-            .apply(
-                &global_expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-        assert_eq!(global_out.len(), 1);
-        let Operator::PhysicalHashAggregate(global) = &global_out[0].op else {
-            panic!("expected global physical aggregate");
-        };
-        assert_eq!(global.mode, AggMode::Global);
-        assert_eq!(global.is_merge, vec![true]);
-        assert_eq!(global_out[0].children, vec![local_group]);
-    }
-
-    #[test]
-    fn agg_to_hash_agg_skips_two_phase_for_distinct() {
-        let mut memo = Memo::new();
-        let child_group = values_group(&mut memo);
-
-        let expr = MExpr {
-            id: memo.next_expr_id(),
-            op: Operator::LogicalAggregate(single_agg(
-                &mut memo,
-                vec![col("city")],
-                vec![AggregateCall {
-                    name: "count".into(),
-                    distinct: true,
-                    result_type: novarocks_scalar_types::FunctionValueType::new(
-                        DataType::Int64,
-                        false,
-                    ),
-                    output_column_id: ColumnId::new_for_test(6),
-                    source: crate::binding::AggregateArgumentSource::uncertified(
-                        vec![col("id")],
-                        vec![],
-                        crate::functions::test_resolved_aggregate(
-                            "count",
-                            &[DataType::Int64],
-                            true,
-                        ),
-                    ),
-                }],
-                vec![
-                    OutputColumn {
-                        column_id: test_col_id("city"),
-                        name: "city".into(),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int32,
-                            false,
-                        ),
-
-                        is_internal: false,
-                    },
-                    OutputColumn {
-                        column_id: ColumnId::new_for_test(6),
-                        name: "count(distinct id)".into(),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int64,
-                            true,
-                        ),
-
-                        is_internal: false,
-                    },
-                ],
-            )),
-            children: vec![child_group],
-        };
-
-        let rule = AggToHashAgg;
-        let out = rule
-            .apply(
-                &expr,
-                &mut memo,
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-
-        assert_eq!(out.len(), 1, "DISTINCT agg should only produce Single");
-        match &out[0].op {
-            Operator::PhysicalHashAggregate(p) => {
-                assert!(matches!(p.mode, AggMode::Single));
-            }
-            other => panic!("expected PhysicalHashAggregate(Single), got {:?}", other),
-        }
-    }
-}

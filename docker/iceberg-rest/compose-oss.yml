@@ -26,6 +26,8 @@ x-rest-environment: &rest-environment
   CATALOG_S3_ENDPOINT: ${NOVA_OSS_S3_ENDPOINT:?source the generated OSS configuration}
   CATALOG_S3_REGION: ${NOVA_OSS_REGION:?source the generated OSS configuration}
   CATALOG_S3_PATH__STYLE__ACCESS: 'false'
+  # OSS requires Content-MD5 on S3 DeleteObjects during metadata rotation.
+  CATALOG_CLIENT_LEGACY__MD5__PLUGIN__ENABLED: 'true'
   CATALOG_CLIENT_REGION: ${NOVA_OSS_REGION:?source the generated OSS configuration}
   CATALOG_CLIENT_CREDENTIALS__PROVIDER: org.novarocks.fixture.auth.AliyunEcsCredentialsProvider
   CATALOG_CLIENT_CREDENTIALS__PROVIDER_ROLE__NAME: ${NOVA_OSS_ROLE_NAME:?source the generated OSS configuration}
@@ -63,7 +65,7 @@ services:
         condition: service_healthy
       rest-mv:
         condition: service_healthy
-    image: ${SPARK_IMAGE:?verified image required}
+    image: ${SPARK_IMAGE:-spark-image-not-provisioned}
     pull_policy: never
     environment:
       <<: *cloud-environment

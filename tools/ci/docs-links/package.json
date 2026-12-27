@@ -1,0 +1,15 @@
+{
+  "name": "novarocks-docs-links",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node references.js && node check.js",
+    "reference": "node references.js write",
+    "gaps": "node references.js report",
+    "test": "node --test check.test.js reference.test.js"
+  },
+  "dependencies": {
+    "github-slugger": "2.0.0",
+    "markdown-it": "15.1.0"
+  }
+}

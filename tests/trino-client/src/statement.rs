@@ -329,12 +329,23 @@ impl PendingStatement {
         self.run_observed(deadline, |_| {})
     }
     pub fn run_observed(
-        mut self,
+        self,
         deadline: Instant,
         observe: impl FnOnce(StatementTrace<'_>),
     ) -> Result<(StatementResult, SessionEffects), StatementFailure> {
+        self.run_with_page_observer(deadline, |_, _| {}, observe)
+    }
+
+    /// A slow reader may pause before a continuation, after normal page
+    /// validation. It retains the same cancellation handle and deadline.
+    pub fn run_with_page_observer(
+        mut self,
+        deadline: Instant,
+        mut before_get: impl FnMut(usize, usize),
+        observe: impl FnOnce(StatementTrace<'_>),
+    ) -> Result<(StatementResult, SessionEffects), StatementFailure> {
         let deadline = deadline.min(self.deadline);
-        let result = self.run_inner(deadline);
+        let result = self.run_inner(deadline, &mut before_get);
         match &result {
             Err(StatementFailure::Deadline) => {
                 // The original request deadline has expired. A bounded cancellation
@@ -361,6 +372,7 @@ impl PendingStatement {
     fn run_inner(
         &mut self,
         deadline: Instant,
+        before_get: &mut impl FnMut(usize, usize),
     ) -> Result<(StatementResult, SessionEffects), StatementFailure> {
         let mut effects = SessionEffects::default();
         let mut columns: Option<Vec<Column>> = None;
@@ -452,6 +464,7 @@ impl PendingStatement {
                 ));
             };
             let target = self.client.continuation(&next)?;
+            before_get(pages, rows.len());
             let response =
                 self.client
                     .request(Method::GET, target, &self.headers, None, deadline)?;

@@ -21,8 +21,8 @@ use crate::query_execution::kernels::MaintenanceExecutionKernel;
 use crate::table_maintenance::result::{MaintenanceReportShape, PreparedMaintenanceReport};
 use novarocks_connector_api::connector::{
     ConnectorCleanupAsyncExecution, ConnectorCleanupAsyncObservation, ConnectorCleanupAsyncStart,
-    ConnectorCleanupMaintenanceSession, ConnectorControlPlanningPin, ConnectorOriginalResultScope,
-    ConnectorRequestContext, ProviderMetadataCpuPort,
+    ConnectorCleanupMaintenanceSession, ConnectorControlPlanningPin, ConnectorMetadataCpuPort,
+    ConnectorOriginalResultScope, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorCleanupOperationId;
 use novarocks_connector_types::{
@@ -30,6 +30,8 @@ use novarocks_connector_types::{
     LakePublicationDisposition,
 };
 use novarocks_failure_types::SharedFailureCause;
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::{LocalResultProducer, StatementBackendHealthFailure},
@@ -39,6 +41,7 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
 use novarocks_resource_api::SharedDependency;
 use novarocks_table_maintenance::{
     MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget, ProcedureMetrics,
@@ -48,7 +51,6 @@ use novarocks_table_maintenance::{
     },
     runtime::TerminalError,
 };
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError};
 use std::{
     future::Future,
     pin::Pin,
@@ -61,6 +63,16 @@ type ProductF =
 struct Wake {
     waker: futures::task::AtomicWaker,
     observation: std::sync::Mutex<Option<ConnectorCleanupAsyncObservation>>,
+}
+impl Wake {
+    fn publication_fact(&self) -> (Option<LakePublicationDisposition>, bool) {
+        let observer = self
+            .observation
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .clone();
+        observer.map_or((None, false), |source| source.publication_fact())
+    }
 }
 impl std::fmt::Debug for Wake {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
@@ -81,7 +93,7 @@ struct Body {
     cleanup_session: ConnectorCleanupMaintenanceSession,
     planning: ConnectorControlPlanningPin,
     context: ConnectorRequestContext,
-    cpu: Option<Arc<dyn ProviderMetadataCpuPort>>,
+    cpu: Option<Arc<dyn ConnectorMetadataCpuPort>>,
     original: Option<ConnectorOriginalResultScope>,
     wake: Arc<Wake>,
     guarded_object: Option<ConnectorTableObjectId>,
@@ -89,17 +101,18 @@ struct Body {
     session: Option<ConnectorCleanupAsyncExecution>,
 }
 struct State {
+    output: Option<crate::table_maintenance::result::StepOutput>,
     family: novarocks_result_types::ClientPresentationFamily,
     body: Arc<tokio::sync::Mutex<Body>>,
     dependencies: Vec<SharedDependency>,
     io: Option<Arc<MetadataIoAdmission>>,
-    cpu: Option<Arc<dyn ProviderMetadataCpuPort>>,
+    cpu: Option<Arc<dyn ConnectorMetadataCpuPort>>,
     origin: Option<ResultWindowAlias>,
     local: Option<PreparedMaintenanceReport>,
     wake: Arc<Wake>,
     future: Option<ProductF>,
     result: Option<Result<MaintenanceActionOutcome, TerminalError>>,
-    ordinary_io_failure: Option<WorkError>,
+    ordinary_io_failure: Option<StatementError>,
     product_exited: bool,
     source_closed: bool,
     selected: bool,
@@ -113,7 +126,7 @@ struct Residual {
 fn service(error: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, error.to_string())
 }
-fn original_service(error: WorkError) -> QueryServiceError {
+fn original_service(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(SharedFailureCause::from_static_detail(
         error,
         "cleanup original admission failed",
@@ -135,6 +148,7 @@ pub(super) fn prepare(
     execution: &QueryExecutionContext,
     connector: &ConnectorRequestContext,
     family: novarocks_result_types::ClientPresentationFamily,
+    mv_step: Option<super::MvMaintenanceStep>,
 ) -> Result<Box<dyn GovernedStatementAction>, TerminalError> {
     let capacity = execution.result_capacity().ok_or_else(|| {
         TerminalError::pre_effect_failed("cleanup has no original result capacity")
@@ -142,14 +156,16 @@ pub(super) fn prepare(
     let origin = capacity
         .try_window_alias()
         .map_err(TerminalError::from_original_cause)?;
-    if origin.class() != ResultWindowClass::Local || !origin.is_for_scope(capacity.root_scope()) {
+    if origin.class() != ResultWindowClass::Local
+        || !origin.belongs_to(capacity.root_scope().results())
+    {
         return Err(TerminalError::pre_effect_failed(
             "cleanup requires its original SQL Local declaration",
         ));
     }
     let identity = RequestScopedMaintenanceEngine::target_identity(&target)
         .map_err(TerminalError::pre_effect_failed)?;
-    if planning.binding().descriptor().instance_id != identity.instance_id {
+    if planning.binding().descriptor().catalog_name != identity.catalog_name {
         return Err(TerminalError::pre_effect_failed(
             "cleanup target differs from its retained generation",
         ));
@@ -167,12 +183,14 @@ pub(super) fn prepare(
         .map_err(TerminalError::pre_effect_failed)?
         .product;
     let wake = Arc::new(Wake::default());
+    let output = mv_step.as_ref().map(|s| s.output.clone());
     let body = Arc::new(tokio::sync::Mutex::new(Body {
         engine: RequestScopedMaintenanceEngine::new(
             kernel.clone(),
             execution.clone(),
             connector.clone(),
-        ),
+        )
+        .with_mv_step(mv_step),
         product,
         target,
         older_than,
@@ -189,6 +207,7 @@ pub(super) fn prepare(
     }));
     Ok(Box::new(Action {
         state: Some(State {
+            output,
             family,
             body,
             dependencies,
@@ -235,14 +254,14 @@ impl State {
         if !self
             .origin
             .as_ref()
-            .is_some_and(|origin| origin.is_for_scope(&scope))
+            .is_some_and(|origin| origin.belongs_to(scope.results()))
         {
             return Poll::Ready(Err(service("cleanup borrowed another original Root")));
         }
         // Freeze the original Local delivery allowance before the first
-        // Provider effect; an observed successful terminal is not cancelled by
+        // Connector effect; an observed successful terminal is not cancelled by
         // trying to acquire a fresh ticket after the commit.
-        if self.local.is_none() {
+        if self.local.is_none() && self.output.is_none() {
             let window = owner
                 .result_window_alias()
                 .ok_or_else(|| service("cleanup original Local result window is absent"))?;
@@ -256,7 +275,7 @@ impl State {
         let work = owner
             .execution_owner_slot()
             .as_ref()
-            .ok_or_else(|| service("cleanup original WorkOwner is absent"))?;
+            .ok_or_else(|| service("cleanup original StatementContext is absent"))?;
         if self.io.is_none() {
             self.io = Some(
                 MetadataIoAdmission::for_original_source(work, self.dependencies.clone())
@@ -289,15 +308,12 @@ impl State {
                 .execution
                 .for_statement_retention(capacity.clone())
                 .map_err(original_service)?;
-            body.engine = RequestScopedMaintenanceEngine::new(
-                body.engine.kernel.clone(),
-                execution,
-                body.context.clone(),
-            );
+            body.engine.execution = execution;
+            body.engine.connector_context = body.context.clone();
             let cpu = runtime
                 .execution
                 .0
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .map_err(service)?
                 .cleanup_metadata_cpu_port(
                     &scope,
@@ -326,6 +342,9 @@ impl State {
             drop(body);
             self.future = Some(Box::pin(run_product(self.body.clone())));
         }
+        if let Some(decision) = owner.decision() {
+            decision.waiting_for_publication(false);
+        }
         if self.poll_product(cx).is_pending() {
             // Physical I/O is progressed even after a business stop. Its
             // ordinary refusal is not an actual-exit/health verdict.
@@ -339,7 +358,7 @@ impl State {
             .take()
             .ok_or_else(|| service("cleanup original Product result is absent"))?;
         self.selected = true;
-        let disposition = self.disposition();
+        let (disposition, _) = self.wake.publication_fact();
         let outcome = result.map_err(|error| {
             let error = match super::iceberg::invalid_procedure_error(&error) {
                 Some(public) => public,
@@ -351,6 +370,9 @@ impl State {
                 None => error,
             }
         })?;
+        if let Some(output) = &self.output {
+            return Poll::Ready(output.complete(outcome));
+        }
         let report = self
             .local
             .take()
@@ -371,15 +393,6 @@ impl State {
         )
     }
 
-    fn disposition(&self) -> Option<LakePublicationDisposition> {
-        let observer = self
-            .wake
-            .observation
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .clone();
-        observer.and_then(|source| source.publication_disposition())
-    }
     fn local_health(&self) -> Option<StatementBackendHealthFailure> {
         self.io
             .as_ref()
@@ -469,7 +482,7 @@ impl GovernedStatementAction for Action {
     ) -> Option<novarocks_query::api::StatementExternalEffectDisposition> {
         self.state
             .as_ref()
-            .and_then(State::disposition)
+            .and_then(|state| state.wake.publication_fact().0)
             .map(crate::query::external_effect_from_lake)
     }
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
@@ -480,7 +493,7 @@ impl GovernedStatementAction for Action {
         target: &mut Option<Box<dyn GovernedStatementResidual>>,
     ) -> Result<(), StatementBackendHealthFailure> {
         if target.is_some() {
-            return Err(health(WorkError::Conflict));
+            return Err(health(StatementError::Conflict));
         }
         if let Some(mut state) = self.state.take() {
             let local_delivery = (state.origin.take(), state.local.take());
@@ -492,11 +505,16 @@ impl GovernedStatementAction for Action {
     }
 }
 impl GovernedStatementResidual for Residual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.state.poll_close(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.state
+            .poll_close(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }
 struct Effects {
@@ -558,8 +576,17 @@ async fn reject_mv(
     target: &MaintenanceTarget,
 ) -> Result<(), TerminalError> {
     let mut body = original.lock().await;
-    let route = crate::catalog_application::resolver::TargetBackend {
-        provider_id: body.cleanup_session.descriptor().provider_id.clone(),
+    if let Some(step) = &body.engine.mv_step {
+        if step.target.table() != &RequestScopedMaintenanceEngine::target_identity(target)? {
+            return Err(TerminalError::pre_effect_failed(
+                "MV cleanup target changed",
+            ));
+        }
+        body.guarded_object = Some(step.target.object().clone());
+        return Ok(());
+    }
+    let route = crate::catalog_application::resolver::ResolvedTableTarget {
+        connector_name: body.cleanup_session.descriptor().connector_name.clone(),
         catalog: target.catalog.clone(),
         namespace: target.namespace.clone(),
         table: target.table.clone(),
@@ -569,7 +596,6 @@ async fn reject_mv(
     })?;
     let guarded = crate::mv::domain::iceberg_guard::guarded_iceberg_table_object_with_cpu(
         &body.planning,
-        body.engine.kernel.mv_readiness().as_ref(),
         &route,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Maintenance,
         body.context.clone(),
@@ -594,6 +620,14 @@ async fn execute_cleanup(
     original: Arc<tokio::sync::Mutex<Body>>,
 ) -> Result<MaintenanceActionOutcome, TerminalError> {
     let mut body = original.lock().await;
+    let cancellation = body.engine.execution.cancellation().clone();
+    let operation_id = ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+    body.engine.trace_mv_operation(operation_id);
+    let mv_scope = body
+        .engine
+        .mv_step
+        .as_ref()
+        .and_then(|step| step.scope.clone());
     let Body {
         context,
         target,
@@ -610,11 +644,12 @@ async fn execute_cleanup(
     } = &mut *body;
     // The Product has admitted this exact target and run the MV guard.
     *start = Some(ConnectorCleanupAsyncStart {
+        mv_scope,
         table: RequestScopedMaintenanceEngine::target_identity(target)?,
         expected_object: guarded_object.take().ok_or_else(|| {
             TerminalError::pre_effect_failed("cleanup requires the original guarded table object")
         })?,
-        operation_id: ConnectorCleanupOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+        operation_id,
         older_than_ms: *older_than,
         retention: *retention,
         context: context.clone(),
@@ -643,18 +678,24 @@ async fn execute_cleanup(
     *wake.observation.lock().unwrap_or_else(|p| p.into_inner()) = Some(source.observation());
 
     let output = std::future::poll_fn(|cx| source.poll_output(cx)).await;
-    // Keep the Product guard through actual source exit. An ordinary business
-    // failure in the output is not proof that its physical future exited.
-    let exit = std::future::poll_fn(|cx| source.poll_closed(cx)).await;
-    let (disposition, applied) = source.publication_fact();
+    let (disposition, applied) = wake.publication_fact();
     let output = output.map_err(|error| {
         super::iceberg::retention_format_error(
             source_terminal(error, disposition, applied),
             "remove_orphan_files",
             target,
         )
-    })?;
-    exit.map_err(TerminalError::from_original_cause)?;
+    });
+    if let Err(error) = &output {
+        let cause = super::iceberg::invalid_procedure_error(error)
+            .unwrap_or_else(|| super::rewrite_job::computation_service_error(error.clone()));
+        cancellation.fail(&cause);
+    }
+    // Keep the Product guard through actual source exit. An ordinary business
+    // failure in the output is not proof that its physical future exited.
+    let exit = std::future::poll_fn(|cx| source.poll_closed(cx)).await;
+    let output = output?;
+    exit.map_err(|error| source_terminal(error, disposition, applied))?;
     let metrics = output
         .metrics
         .map(|metrics| {
@@ -697,18 +738,40 @@ fn source_terminal(
 mod tests {
     use super::*;
     use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
-    use novarocks_workload_control::{
-        WorkClass, WorkRequest, WorkloadConfig, WorkloadControl, WorkloadShutdownError,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
 
     #[test]
     fn partial_cleanup_keeps_external_effect_with_the_original_failure() {
         use novarocks_connector_types::ConnectorErrorKind;
         use novarocks_coordination_types::ExecutionEffect;
 
+        use novarocks_connector_api::connector::{
+            ConnectorCleanupAsyncOutput, ConnectorCleanupAsyncSource,
+        };
+        struct Pending;
+        impl ConnectorCleanupAsyncSource for Pending {
+            fn poll_output(
+                &self,
+                _: &mut Context<'_>,
+            ) -> Poll<Result<ConnectorCleanupAsyncOutput, ConnectorError>> {
+                panic!("observing a partial delete must not drive the source")
+            }
+            fn poll_closed(&self, _: &mut Context<'_>) -> Poll<Result<(), ConnectorError>> {
+                Poll::Pending
+            }
+            fn publication_fact(&self) -> (Option<LakePublicationDisposition>, bool) {
+                (Some(LakePublicationDisposition::CommitUnknown), true)
+            }
+        }
+        let source = ConnectorCleanupAsyncExecution::from_original(Arc::new(Pending));
+        let wake = Wake::default();
+        *wake.observation.lock().unwrap() = Some(source.observation());
+        let (disposition, confirmed) = wake.publication_fact();
+        assert_eq!(disposition, Some(LakePublicationDisposition::CommitUnknown));
+        assert!(confirmed);
         let error = ConnectorError::new(ConnectorErrorKind::Cancelled, "original cleanup stopped");
-        let terminal =
-            source_terminal(error, Some(LakePublicationDisposition::CommitUnknown), true);
+        let terminal = source_terminal(error, disposition, confirmed);
         assert_eq!(terminal.effect, Some(ExecutionEffect::External));
         assert_eq!(
             terminal.selected_failure_fact().unwrap().class(),
@@ -718,31 +781,24 @@ mod tests {
 
     #[test]
     fn cleanup_local_delivery_retires_without_retiring_the_same_root_data() {
-        let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-            .unwrap()
-            .owner;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        control.mark_ready().unwrap();
-        let (root, local) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
-        let occupied = control.snapshot().result_windows.held_positions;
+        control.admission.open();
+        let (root, local) = control.test_window(ResultWindowClass::Local);
+        let occupied = control.results.snapshot().held_positions;
         assert_eq!(occupied.iter().sum::<usize>(), 1);
-        let retained = QueryResultCapacityBinding::from_root_owner(&root.owner).unwrap();
+        let retained = QueryResultCapacityBinding::preparation(&root.statement).unwrap();
         assert!(retained.is_root_backed_internal());
         assert_eq!(
-            control.snapshot().result_windows.held_positions,
+            control.results.snapshot().held_positions,
             occupied,
             "root-only cleanup retention occupies no Internal computation position"
         );
         let allowance = retained.window_alias().track_payload_bytes(16).unwrap();
         let original_bytes = vec![0u8; 16];
         let producer = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             local.retain_alias(),
             novarocks_result_types::ClientPresentationFamily::TrinoJson(
                 novarocks_result_types::TrinoJsonFacts {
@@ -771,23 +827,19 @@ mod tests {
         drop(local);
         drop(result);
         assert_eq!(
-            control.snapshot().result_windows.held_positions,
+            control.results.snapshot().held_positions,
             [0; 4],
             "cleanup residual retention cannot pin the Local delivery window"
         );
         assert_eq!(retained.window_alias().retained_payload_bytes(), 16);
-        root.owner.complete();
-        root.business.release();
-        control.close_admission();
-        let stopped = match control.shutdown() {
-            Err(error) => error,
-            Ok(_) => panic!("original retained data must prevent root drain"),
-        };
-        let (reason, control) = stopped.into_parts();
-        assert_eq!(reason, WorkloadShutdownError::NotDrained);
+        root.statement.settle();
+
+        control.admission.close();
+        assert_eq!(control.admission.snapshot().admitted_queries, 0);
+        assert!(control.results.snapshot().retained_bytes >= 16);
         drop(original_bytes);
         drop(allowance);
         drop(retained);
-        assert!(control.shutdown().is_ok());
+        control.assert_idle();
     }
 }

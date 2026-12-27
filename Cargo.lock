@@ -201,15 +201,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "arc-swap"
-version = "1.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "380962b3d93b99642e50b9febf72c071e97e8b32d86eae9cf4ef582bb960ae6e"
-dependencies = [
- "rustversion",
-]
-
-[[package]]
 name = "array-init"
 version = "2.1.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -416,7 +407,6 @@ version = "60.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "3e7574c4175cc731e0d26a8384bc25d455c5e220250988a772c1af843592444b"
 dependencies = [
- "serde",
  "serde_core",
  "serde_json",
 ]
@@ -458,6 +448,45 @@ name = "as-any"
 version = "0.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "b0f477b951e452a0b6b4a10b53ccd569042d1d01729b519e02074a9c0958a063"
+
+[[package]]
+name = "asn1-rs"
+version = "0.7.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b7f43a50ac4fdca5df8e885c21b835997f0a1cdee65494a6847694a98652d9d8"
+dependencies = [
+ "asn1-rs-derive",
+ "asn1-rs-impl",
+ "displaydoc",
+ "nom",
+ "num-traits",
+ "rusticata-macros",
+ "thiserror 2.0.17",
+ "time",
+]
+
+[[package]]
+name = "asn1-rs-derive"
+version = "0.6.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "3109e49b1e4909e9db6515a30c633684d68cdeaa252f215214cb4fa1a5bfee2c"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+ "synstructure",
+]
+
+[[package]]
+name = "asn1-rs-impl"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b18050c2cd6fe86c3a76584ef5e0baf286d038cda203eb6223df2cc413565f7"
+dependencies = [
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
 
 [[package]]
 name = "async-broadcast"
@@ -626,6 +655,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "base16ct"
+version = "0.2.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4c7f02d4ea65f2c1853089ffd8d2787bdbc63de2f0d29dedbcf8ccdfa0ccd4cf"
+
+[[package]]
 name = "base64"
 version = "0.22.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -675,26 +710,6 @@ name = "bimap"
 version = "0.6.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "230c5f1ca6a325a32553f8640d31ac9b49f2411e901e427570154868b46da4f7"
-
-[[package]]
-name = "bindgen"
-version = "0.72.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "993776b509cfb49c750f11b8f07a46fa23e0a1386ffc01fb1e7d343efc387895"
-dependencies = [
- "bitflags 2.13.2",
- "cexpr",
- "clang-sys",
- "itertools",
- "log",
- "prettyplease",
- "proc-macro2",
- "quote",
- "regex",
- "rustc-hash",
- "shlex",
- "syn 2.0.119",
-]
 
 [[package]]
 name = "bitflags"
@@ -802,15 +817,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "btoi"
-version = "0.5.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3b5ab9db53bcda568284df0fd39f6eac24ad6f7ba7ff1168b9e76eba6576b976"
-dependencies = [
- "num-traits",
-]
-
-[[package]]
 name = "bumpalo"
 version = "3.20.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -856,15 +862,6 @@ dependencies = [
  "jobserver",
  "libc",
  "shlex",
-]
-
-[[package]]
-name = "cexpr"
-version = "0.6.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "6fac387a98bb7c37292057cffc56d62ecb629900026402633ae9160df93a8766"
-dependencies = [
- "nom",
 ]
 
 [[package]]
@@ -933,17 +930,6 @@ dependencies = [
  "block-buffer 0.12.1",
  "crypto-common 0.2.2",
  "inout 0.2.5",
-]
-
-[[package]]
-name = "clang-sys"
-version = "1.8.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0b023947811758c97c59bf9d1c188fd619ad4718dcaa767947df1cadb14f39f4"
-dependencies = [
- "glob",
- "libc",
- "libloading 0.8.9",
 ]
 
 [[package]]
@@ -1152,15 +1138,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "crossbeam-queue"
-version = "0.3.12"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f58bbc28f91df819d0aa2a2c00cd19754769c2fad90579b3592b1c9ba7a3115"
-dependencies = [
- "crossbeam-utils",
-]
-
-[[package]]
 name = "crossbeam-utils"
 version = "0.8.21"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1171,6 +1148,18 @@ name = "crunchy"
 version = "0.2.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "460fbee9c2c2f33933d720630a6a0bac33ba7053db5344fac858d4b8952d77d5"
+
+[[package]]
+name = "crypto-bigint"
+version = "0.5.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0dc92fb57ca44df6db8059111ab3af99a63d5d0f8375d9972e319a379c6bab76"
+dependencies = [
+ "generic-array",
+ "rand_core 0.6.4",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "crypto-common"
@@ -1351,6 +1340,12 @@ dependencies = [
 ]
 
 [[package]]
+name = "data-encoding"
+version = "2.11.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "4583a4551df46e2792f82ceeac45e850d2e2d5debba0b91f102385cda5b11f06"
+
+[[package]]
 name = "datasketches"
 version = "0.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1394,7 +1389,22 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e7c1832837b905bbfb5101e07cc24c8deddf52f93225eee6ead5f4d63d53ddcb"
 dependencies = [
  "const-oid 0.9.6",
+ "pem-rfc7468",
  "zeroize",
+]
+
+[[package]]
+name = "der-parser"
+version = "10.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "07da5016415d5a3c4dd39b11ed26f915f52fc4e0dc197d87908bc916e51bc1a6"
+dependencies = [
+ "asn1-rs",
+ "displaydoc",
+ "nom",
+ "num-bigint 0.4.6",
+ "num-traits",
+ "rusticata-macros",
 ]
 
 [[package]]
@@ -1516,6 +1526,20 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d0881ea181b1df73ff77ffaaf9c7544ecc11e82fba9b5f27b262a3c73a332555"
 
 [[package]]
+name = "ecdsa"
+version = "0.16.9"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "ee27f32b5c5292967d2d4a9d7f1e0b0aed2c15daded5a60300e4abb9d8020bca"
+dependencies = [
+ "der",
+ "digest 0.10.7",
+ "elliptic-curve",
+ "rfc6979",
+ "signature",
+ "spki",
+]
+
+[[package]]
 name = "ed25519"
 version = "2.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1544,6 +1568,27 @@ name = "either"
 version = "1.15.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48c757948c5ede0e46177b7add2e67155f70e33c07fea8284df6576da70b3719"
+
+[[package]]
+name = "elliptic-curve"
+version = "0.13.8"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "b5e6043086bf7973472e0c7dff2142ea0b680d30e18d9cc40f267efbf222bd47"
+dependencies = [
+ "base16ct",
+ "crypto-bigint",
+ "digest 0.10.7",
+ "ff",
+ "generic-array",
+ "group",
+ "hkdf",
+ "pem-rfc7468",
+ "pkcs8",
+ "rand_core 0.6.4",
+ "sec1",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "equivalent"
@@ -1603,18 +1648,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "fallible-iterator"
-version = "0.3.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2acce4a10f12dc2fb14a218589d4f1f62ef011b2d0cc4b3cb1bba8e94da14649"
-
-[[package]]
-name = "fallible-streaming-iterator"
-version = "0.1.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7360491ce676a36bf9bb3c56c1aa791658183a54d2744120f27285738d90465a"
-
-[[package]]
 name = "fastnum"
 version = "0.7.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1642,6 +1675,16 @@ dependencies = [
  "rkyv",
  "serde",
  "simdutf8",
+]
+
+[[package]]
+name = "ff"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c0b50bfb653653f9ca9095b427bed08ab8d75a137839d9ad64eb11810d5b6393"
+dependencies = [
+ "rand_core 0.6.4",
+ "subtle",
 ]
 
 [[package]]
@@ -1702,77 +1745,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "cb4cb245038516f5f85277875cdaa4f7d2c9a0fa0468de06ed190163b1581fcf"
 dependencies = [
  "percent-encoding",
-]
-
-[[package]]
-name = "foundationdb"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c9a0b9e89be4942ad3c6cf76789e7eaf9489fcca2b06b1449b2d9eb015424793"
-dependencies = [
- "async-recursion",
- "async-trait",
- "foundationdb-gen",
- "foundationdb-macros",
- "foundationdb-sys",
- "foundationdb-tuple",
- "futures",
- "rand 0.10.2",
- "serde",
- "serde_bytes",
- "serde_json",
- "static_assertions",
-]
-
-[[package]]
-name = "foundationdb-gen"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "db58c729fca985f56d347e5f8df5c1d3135cc8211e5688eacf695e1365449594"
-dependencies = [
- "xml-rs",
-]
-
-[[package]]
-name = "foundationdb-macros"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f51be872cad567c58cf475749b25b9bb96e9ab6063af8bbe4f965ecf40e13cb"
-dependencies = [
- "proc-macro2",
- "quote",
- "syn 2.0.119",
- "try_map",
-]
-
-[[package]]
-name = "foundationdb-sys"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0bac3aa47fdd7af6ac1b2a8ee4684fe4ed3d6c663c7ff5888e1846a790e6601a"
-dependencies = [
- "bindgen",
- "libc",
-]
-
-[[package]]
-name = "foundationdb-tuple"
-version = "0.11.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "3c5262f7a16bddd129d31d96d09de25dee2295ce7cccaa7ed6b212f391819c64"
-dependencies = [
- "memchr",
- "uuid",
-]
-
-[[package]]
-name = "fs2"
-version = "0.4.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "9564fc758e15025b46aa6643b1b77d047d1a56a1aea6e01002ac0c7026876213"
-dependencies = [
- "libc",
- "winapi",
 ]
 
 [[package]]
@@ -1914,6 +1886,7 @@ checksum = "85649ca51fd72272d7821adaf274ad91c288277713d9c18820d8499a7ff69e9a"
 dependencies = [
  "typenum",
  "version_check",
+ "zeroize",
 ]
 
 [[package]]
@@ -1966,12 +1939,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "glob"
-version = "0.3.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0cc23270f6e1808e30a928bdc84dea0b9b4136a8bc82338574f23baf47bbd280"
-
-[[package]]
 name = "gloo-timers"
 version = "0.3.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1981,6 +1948,17 @@ dependencies = [
  "futures-core",
  "js-sys",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "group"
+version = "0.13.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f0f9ef7462f7c099f518d754361858f86d8a07af53ba9af0fe635bbccb151a63"
+dependencies = [
+ "ff",
+ "rand_core 0.6.4",
+ "subtle",
 ]
 
 [[package]]
@@ -2077,7 +2055,7 @@ dependencies = [
  "hex",
  "hmac 0.13.0",
  "libc",
- "libloading 0.9.0",
+ "libloading",
  "log",
  "md-5 0.11.0",
  "num-traits",
@@ -2117,6 +2095,15 @@ dependencies = [
  "pilota",
  "volo",
  "volo-thrift",
+]
+
+[[package]]
+name = "hkdf"
+version = "0.12.4"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "7b5f8eb2ad728638ea2c7d47a21db23b7b58a72ed6a38256b8a1849f15fbbdf7"
+dependencies = [
+ "hmac 0.12.1",
 ]
 
 [[package]]
@@ -2776,19 +2763,45 @@ dependencies = [
 ]
 
 [[package]]
-name = "keyed_priority_queue"
-version = "0.4.2"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "4ee7893dab2e44ae5f9d0173f26ff4aa327c10b01b06a72b52dd9405b628640d"
-dependencies = [
- "indexmap 2.12.1",
-]
-
-[[package]]
 name = "lazy_static"
 version = "1.5.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "bbd2bcb4c963f2ddae06a2efc7e9f3591312473c50c6685e1f298068316e66fe"
+
+[[package]]
+name = "lber"
+version = "0.5.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cbcf559624bfd9fe8d488329a8959766335a43a9b8b2cdd6a2c379fca02909a5"
+dependencies = [
+ "bytes",
+ "nom",
+]
+
+[[package]]
+name = "ldap3"
+version = "0.12.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "01fe89f5e7cfb7e4701e3a38ff9f00358e026a9aee940355d88ee9d81e5c7503"
+dependencies = [
+ "async-trait",
+ "bytes",
+ "futures",
+ "futures-util",
+ "lber",
+ "log",
+ "nom",
+ "percent-encoding",
+ "rustls",
+ "rustls-native-certs",
+ "thiserror 2.0.17",
+ "tokio",
+ "tokio-rustls",
+ "tokio-stream",
+ "tokio-util",
+ "url",
+ "x509-parser",
+]
 
 [[package]]
 name = "lexical-core"
@@ -2855,16 +2868,6 @@ checksum = "68ab91017fe16c622486840e4c83c9a37afeff978bd239b5293d61ece587de66"
 
 [[package]]
 name = "libloading"
-version = "0.8.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d7c4b02199fee7c5d21a5ae7d8cfa79a6ef5bb2fc834d6e9058e89c825efdc55"
-dependencies = [
- "cfg-if",
- "windows-link",
-]
-
-[[package]]
-name = "libloading"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "754ca22de805bb5744484a5b151a9e1a8e837d5dc232c2d7d8c2e3492edc8b60"
@@ -2886,17 +2889,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "61ff90caf6077a803a240f62fdbe88645a890bbca49ef8174c3cb0404362171d"
 dependencies = [
  "libc",
-]
-
-[[package]]
-name = "libsqlite3-sys"
-version = "0.30.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "2e99fb7a497b1e3339bc746195567ed8d3e24945ecd636e3619d20b9de9e9149"
-dependencies = [
- "cc",
- "pkg-config",
- "vcpkg",
 ]
 
 [[package]]
@@ -3167,63 +3159,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9252111cf132ba0929b6f8e030cac2a24b507f3a4d6db6fb2896f27b354c714b"
 
 [[package]]
-name = "mysql_async"
-version = "0.37.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "40d11da0e2d9fad4640c9f9198ee431c6d68444568f83ef1f10f3367270071e4"
-dependencies = [
- "arc-swap",
- "bytes",
- "crossbeam-queue",
- "crossbeam-utils",
- "flate2",
- "futures-core",
- "futures-sink",
- "futures-util",
- "keyed_priority_queue",
- "lru",
- "mysql_common",
- "percent-encoding",
- "rand 0.10.2",
- "rustls",
- "serde",
- "socket2 0.6.5",
- "thiserror 2.0.17",
- "tokio",
- "tokio-rustls",
- "tokio-util",
- "twox-hash",
- "url",
- "webpki-roots",
-]
-
-[[package]]
-name = "mysql_common"
-version = "0.37.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0f27695f286b461da077b8c2f72f47feaa04ce3c3f9c0976257410e90e21208a"
-dependencies = [
- "base64 0.22.1",
- "bitflags 2.13.2",
- "btoi",
- "byteorder",
- "bytes",
- "crc32fast",
- "flate2",
- "getrandom 0.3.4",
- "num-bigint 0.4.6",
- "num-traits",
- "regex",
- "saturating",
- "serde",
- "serde_json",
- "sha1 0.10.6",
- "sha2 0.10.9",
- "thiserror 2.0.17",
- "uuid",
-]
-
-[[package]]
 name = "nix"
 version = "0.29.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -3244,6 +3179,60 @@ checksum = "d273983c5a657a70a3e8f2a01329822f3b8c8172b73826411a55751e404a0a4a"
 dependencies = [
  "memchr",
  "minimal-lexical",
+]
+
+[[package]]
+name = "novarocks-access-control"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "novarocks-access-control-testkit",
+ "novarocks-connector-types",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-access-control-rules"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "futures",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
+ "novarocks-config-value",
+ "novarocks-java-pattern",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "url",
+]
+
+[[package]]
+name = "novarocks-access-control-testkit"
+version = "0.1.0"
+dependencies = [
+ "async-trait",
+ "novarocks-access-control",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-aggregate-functions"
+version = "0.1.0"
+dependencies = [
+ "allocator-api2",
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-cast",
+ "arrow-schema",
+ "arrow-select",
+ "hashbrown 0.14.5",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+ "novarocks-value-arrays",
+ "serde_json",
 ]
 
 [[package]]
@@ -3288,37 +3277,44 @@ dependencies = [
  "arrow-array",
  "arrow-buffer",
  "arrow-schema",
+ "arrow-select",
+ "novarocks-aggregate-functions",
  "novarocks-collection-functions",
+ "novarocks-color-functions",
  "novarocks-conversion-functions",
+ "novarocks-digest-functions",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-json-functions",
+ "novarocks-mv-functions",
  "novarocks-numeric-functions",
  "novarocks-scalar-types",
  "novarocks-string-functions",
+ "novarocks-system-functions",
  "novarocks-temporal-functions",
  "novarocks-value-functions",
+ "novarocks-window-functions",
 ]
 
 [[package]]
 name = "novarocks-catalog"
 version = "0.1.0"
 dependencies = [
- "arrow",
  "bytes",
  "futures",
  "hex",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination-runtime",
  "novarocks-failure-types",
  "novarocks-fs",
  "novarocks-iceberg",
- "novarocks-starrocks",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-testkit",
- "serde",
+ "novarocks-resource-api",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
@@ -3390,13 +3386,35 @@ dependencies = [
 name = "novarocks-collection-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-buffer",
+ "arrow-cast",
+ "arrow-data",
  "arrow-schema",
+ "arrow-select",
+ "hashbrown 0.14.5",
+ "novarocks-concat",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
+ "rand 0.8.8",
 ]
+
+[[package]]
+name = "novarocks-color-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-concat"
+version = "0.1.0"
 
 [[package]]
 name = "novarocks-config-declaration"
@@ -3410,12 +3428,14 @@ version = "0.1.0"
 name = "novarocks-connector-api"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-ipc",
  "arrow-schema",
  "async-trait",
  "bytes",
  "futures",
+ "novarocks-access-control",
  "novarocks-connector-types",
  "novarocks-failure-types",
  "novarocks-resource-api",
@@ -3458,18 +3478,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-control-runtime"
-version = "0.1.0"
-dependencies = [
- "loom",
- "novarocks-control-runtime-core",
-]
-
-[[package]]
-name = "novarocks-control-runtime-core"
-version = "0.1.0"
-
-[[package]]
 name = "novarocks-conversion-functions"
 version = "0.1.0"
 dependencies = [
@@ -3478,6 +3486,50 @@ dependencies = [
  "arrow-schema",
  "novarocks-functions",
  "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-coordination"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "bytes",
+ "futures",
+ "novarocks-attempt",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination-runtime",
+ "novarocks-coordination-types",
+ "novarocks-dev-controls",
+ "novarocks-execution-types",
+ "novarocks-failure-types",
+ "novarocks-logical-execution",
+ "novarocks-memory",
+ "novarocks-observation-markers",
+ "novarocks-physical-plan",
+ "novarocks-process-stop",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-scalar-types",
+ "novarocks-statement-context",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "tokio",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "novarocks-coordination-runtime"
+version = "0.1.0"
+dependencies = [
+ "novarocks-resource-api",
+ "tokio",
 ]
 
 [[package]]
@@ -3503,17 +3555,23 @@ dependencies = [
  "hex",
  "loom",
  "mime",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
+ "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-attempt",
- "novarocks-builtin-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-control-runtime",
- "novarocks-control-runtime-core",
+ "novarocks-conversion-functions",
+ "novarocks-coordination",
+ "novarocks-coordination-runtime",
  "novarocks-coordination-types",
+ "novarocks-coordinator-rpc",
  "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
@@ -3524,39 +3582,46 @@ dependencies = [
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-iceberg",
+ "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-logical-execution",
  "novarocks-memory",
  "novarocks-mv",
- "novarocks-native-adapter",
+ "novarocks-node-management",
+ "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
+ "novarocks-plan-codec-testkit",
+ "novarocks-process-stop",
  "novarocks-proto",
  "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
  "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-parser",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-sqlite",
- "novarocks-state-store-testkit",
+ "novarocks-string-functions",
  "novarocks-table-maintenance",
  "novarocks-trino-http",
  "novarocks-user-error",
  "novarocks-value-arrays",
- "novarocks-workload-control",
+ "novarocks-value-functions",
  "once_cell",
+ "parking_lot",
  "parquet",
  "prometheus",
  "prost 0.13.5",
+ "recursive",
  "serde",
  "serde_json",
  "sha2 0.10.9",
@@ -3568,6 +3633,39 @@ dependencies = [
  "tracing",
  "url",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-coordinator-rpc"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures",
+ "h2",
+ "loom",
+ "novarocks-attempt",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-coordination",
+ "novarocks-coordination-runtime",
+ "novarocks-coordination-types",
+ "novarocks-dev-controls",
+ "novarocks-execution-types",
+ "novarocks-failure-types",
+ "novarocks-proto",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
+ "novarocks-rpc-trust",
+ "novarocks-secret",
+ "parking_lot",
+ "prost 0.13.5",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower 0.5.2",
+ "tracing",
 ]
 
 [[package]]
@@ -3593,6 +3691,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-digest-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-error-manifest"
 version = "0.1.0"
 dependencies = [
@@ -3609,24 +3717,21 @@ dependencies = [
  "allocator-api2",
  "arrow",
  "arrow-buffer",
- "arrow-data",
  "async-trait",
- "base64 0.22.1",
  "bytes",
- "chrono",
  "datasketches",
  "futures",
  "hashbrown 0.14.5",
  "hex",
+ "libc",
+ "novarocks-aggregate-functions",
  "novarocks-arrow-batch-codec",
  "novarocks-arrow-ipc-frame",
- "novarocks-builtin-functions",
- "novarocks-catalog-types",
  "novarocks-cluster-types",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-control-runtime",
- "novarocks-control-runtime-core",
+ "novarocks-execution-testkit",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
@@ -3634,34 +3739,44 @@ dependencies = [
  "novarocks-functions",
  "novarocks-iceberg",
  "novarocks-iceberg-functions",
+ "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
+ "novarocks-local-program-testkit",
  "novarocks-memory",
  "novarocks-memory-failure",
+ "novarocks-numeric-functions",
  "novarocks-observation-markers",
  "novarocks-physical-plan",
- "novarocks-plan-codec",
- "novarocks-query",
+ "novarocks-process-stop",
+ "novarocks-resource-api",
  "novarocks-result-types",
  "novarocks-scalar-types",
- "novarocks-sql",
- "novarocks-sql-parser",
- "novarocks-sql-testkit",
- "novarocks-test-compile-to-execute",
+ "novarocks-string-functions",
  "novarocks-value-arrays",
- "novarocks-workload-control",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
  "once_cell",
  "prometheus",
- "prost 0.13.5",
  "rand 0.8.8",
+ "recursive",
  "roaring 0.10.12",
- "serde",
  "sha2 0.10.9",
  "tokio",
- "tokio-util",
  "tracing",
  "uuid",
  "xxhash-rust",
+]
+
+[[package]]
+name = "novarocks-execution-testkit"
+version = "0.1.0"
+dependencies = [
+ "novarocks-execution",
+ "novarocks-execution-types",
+ "novarocks-functions",
+ "novarocks-numeric-functions",
+ "novarocks-scalar-types",
 ]
 
 [[package]]
@@ -3682,14 +3797,23 @@ name = "novarocks-expression"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "novarocks-builtin-functions",
+ "novarocks-aggregate-functions",
+ "novarocks-collection-functions",
  "novarocks-constant-types",
+ "novarocks-conversion-functions",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
+ "novarocks-json-functions",
+ "novarocks-numeric-functions",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
+ "novarocks-string-functions",
+ "novarocks-system-functions",
+ "novarocks-temporal-functions",
+ "novarocks-value-functions",
+ "recursive",
 ]
 
 [[package]]
@@ -3702,11 +3826,22 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-scalar-types",
+ "recursive",
 ]
 
 [[package]]
 name = "novarocks-failure-types"
 version = "0.1.0"
+
+[[package]]
+name = "novarocks-file-resource-groups"
+version = "0.1.0"
+dependencies = [
+ "novarocks-config-value",
+ "novarocks-java-pattern",
+ "novarocks-resource-group-types",
+ "serde_json",
+]
 
 [[package]]
 name = "novarocks-fs"
@@ -3717,6 +3852,7 @@ dependencies = [
  "bytes",
  "crc32c",
  "futures",
+ "hashlink",
  "hdfs-native",
  "http",
  "http-body",
@@ -3727,7 +3863,6 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-observation-markers",
  "novarocks-resource-api",
- "novarocks-scalar-types",
  "novarocks-secret",
  "novarocks-test-support",
  "opendal",
@@ -3780,6 +3915,7 @@ dependencies = [
  "hashbrown 0.14.5",
  "hex",
  "icu_properties",
+ "mur3",
  "novarocks-arrow-batch-codec",
  "novarocks-constant-types",
  "novarocks-failure-types",
@@ -3788,8 +3924,8 @@ dependencies = [
  "novarocks-value-arrays",
  "num-bigint 0.5.1",
  "num-traits",
+ "recursive",
  "regex",
- "roaring 0.10.12",
  "ryu",
  "serde",
  "serde_json",
@@ -3803,9 +3939,13 @@ version = "0.1.0"
 dependencies = [
  "async-trait",
  "axum",
+ "futures",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
  "serde",
  "tokio",
  "tower 0.5.2",
+ "tracing",
 ]
 
 [[package]]
@@ -3819,31 +3959,46 @@ dependencies = [
  "futures",
  "hex",
  "http",
+ "hyper",
+ "hyper-util",
+ "ldap3",
  "lru",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-cluster-types",
  "novarocks-http-access",
+ "novarocks-java-pattern",
  "novarocks-memory",
  "novarocks-rpc-trust",
  "novarocks-secret",
+ "p256",
+ "p384",
+ "p521",
+ "pem",
+ "pkcs1",
  "rand 0.8.8",
  "rcgen",
- "regex",
  "ring",
  "rustls",
+ "rustls-native-certs",
  "rustls-webpki",
  "serde",
  "serde_json",
+ "spki",
  "tempfile",
  "tokio",
  "tokio-rustls",
  "tokio-util",
  "tracing",
+ "url",
 ]
 
 [[package]]
 name = "novarocks-iceberg"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "anyhow",
  "apache-avro",
  "arrow",
@@ -3853,11 +4008,13 @@ dependencies = [
  "crc32fast",
  "flate2",
  "futures",
+ "hashbrown 0.14.5",
  "iceberg",
  "iceberg-catalog-hms",
  "iceberg-catalog-rest",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
  "novarocks-catalog-types",
- "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-config-declaration",
  "novarocks-config-value",
@@ -3909,13 +4066,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-java-pattern"
+version = "0.1.0"
+dependencies = [
+ "regex",
+]
+
+[[package]]
 name = "novarocks-json-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
  "arrow-schema",
+ "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
 ]
 
 [[package]]
@@ -3926,18 +4093,23 @@ dependencies = [
  "arrow-schema",
  "arrow-select",
  "bytes",
- "novarocks-builtin-functions",
+ "novarocks-aggregate-functions",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-conversion-functions",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-iceberg-functions",
  "novarocks-local-program",
+ "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-scalar-types",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
 ]
 
 [[package]]
@@ -3947,7 +4119,7 @@ dependencies = [
  "arrow-array",
  "arrow-schema",
  "bytes",
- "novarocks-builtin-functions",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
@@ -3957,10 +4129,26 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
+ "novarocks-numeric-functions",
  "novarocks-result-types",
  "novarocks-scalar-types",
- "serde_json",
  "sha2 0.10.9",
+]
+
+[[package]]
+name = "novarocks-local-program-testkit"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "novarocks-connector-api",
+ "novarocks-expression-types",
+ "novarocks-functions",
+ "novarocks-local-compiler",
+ "novarocks-local-program",
+ "novarocks-numeric-functions",
+ "novarocks-physical-plan",
+ "novarocks-scalar-types",
+ "novarocks-value-functions",
 ]
 
 [[package]]
@@ -3995,13 +4183,10 @@ dependencies = [
 name = "novarocks-mv"
 version = "0.1.0"
 dependencies = [
- "apache-avro",
  "arrow-schema",
- "async-trait",
  "bytes",
- "futures",
  "hex",
- "novarocks-builtin-functions",
+ "novarocks-aggregate-functions",
  "novarocks-catalog",
  "novarocks-catalog-types",
  "novarocks-connector-api",
@@ -4009,90 +4194,58 @@ dependencies = [
  "novarocks-failure-types",
  "novarocks-functions",
  "novarocks-query",
+ "novarocks-resource-api",
  "novarocks-scalar-types",
  "novarocks-sql",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-testkit",
+ "novarocks-sql-testkit",
  "prost 0.13.5",
  "prost-build",
  "protoc-bin-vendored",
  "serde",
- "serde_bytes",
- "serde_json",
  "sha2 0.10.9",
  "tokio",
  "uuid",
 ]
 
 [[package]]
-name = "novarocks-native-adapter"
+name = "novarocks-mv-functions"
 version = "0.1.0"
 dependencies = [
- "arrow",
- "arrow-buffer",
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+ "novarocks-value-arrays",
+]
+
+[[package]]
+name = "novarocks-node-management"
+version = "0.1.0"
+dependencies = [
  "async-trait",
  "axum",
- "bytes",
  "futures",
- "h2",
  "hyper",
  "hyper-util",
  "libc",
- "novarocks-arrow-batch-codec",
- "novarocks-builtin-functions",
  "novarocks-cluster-types",
- "novarocks-connector-api",
- "novarocks-connector-types",
- "novarocks-control-runtime",
  "novarocks-dev-controls",
- "novarocks-execution",
- "novarocks-execution-types",
- "novarocks-expression",
- "novarocks-expression-types",
- "novarocks-functions",
  "novarocks-http-access",
  "novarocks-http-security",
- "novarocks-local-compiler",
- "novarocks-local-program",
  "novarocks-memory",
- "novarocks-memory-failure",
  "novarocks-observation-markers",
- "novarocks-physical-plan",
- "novarocks-plan-codec",
- "novarocks-proto",
- "novarocks-result-render",
- "novarocks-result-types",
- "novarocks-rpc-codec",
- "novarocks-rpc-trust",
- "novarocks-scalar-types",
- "novarocks-secret",
- "novarocks-sql",
- "novarocks-sql-parser",
- "novarocks-test-support",
  "novarocks-transport-io",
- "novarocks-value-arrays",
- "novarocks-worker",
- "novarocks-worker-decisions",
- "once_cell",
  "prometheus",
- "prost 0.13.5",
- "protoc-bin-vendored",
  "rcgen",
- "reqwest",
- "rustls",
- "rustls-native-certs",
  "serde_json",
- "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "tokio-stream",
  "tokio-util",
- "tonic",
- "tonic-build",
  "tower 0.5.2",
  "tracing",
- "uuid",
 ]
 
 [[package]]
@@ -4105,6 +4258,7 @@ dependencies = [
  "novarocks-functions",
  "novarocks-scalar-types",
  "rand 0.8.8",
+ "xsf",
 ]
 
 [[package]]
@@ -4117,9 +4271,11 @@ version = "0.1.0"
 dependencies = [
  "bytes",
  "futures",
+ "novarocks-access-control-rules",
  "novarocks-config-declaration",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-resource-api",
  "novarocks-scalar-types",
  "prost 0.13.5",
  "prost-build",
@@ -4141,6 +4297,7 @@ dependencies = [
  "novarocks-function-types",
  "novarocks-result-types",
  "novarocks-scalar-types",
+ "recursive",
 ]
 
 [[package]]
@@ -4161,11 +4318,33 @@ dependencies = [
  "novarocks-functions",
  "novarocks-local-program",
  "novarocks-physical-plan",
+ "novarocks-plan-codec-testkit",
  "novarocks-proto",
  "novarocks-result-types",
  "novarocks-rpc-codec",
  "novarocks-scalar-types",
  "prost 0.13.5",
+]
+
+[[package]]
+name = "novarocks-plan-codec-testkit"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "arrow-buffer",
+ "novarocks-expression-types",
+ "novarocks-functions",
+ "novarocks-physical-plan",
+ "novarocks-plan-codec",
+ "novarocks-scalar-types",
+]
+
+[[package]]
+name = "novarocks-process-stop"
+version = "0.1.0"
+dependencies = [
+ "novarocks-observation-markers",
+ "tracing",
 ]
 
 [[package]]
@@ -4192,29 +4371,44 @@ dependencies = [
  "bytes",
  "chrono",
  "futures",
- "novarocks-builtin-functions",
+ "loom",
+ "novarocks-access-control",
+ "novarocks-access-control-testkit",
+ "novarocks-aggregate-functions",
  "novarocks-catalog-types",
  "novarocks-cluster-types",
+ "novarocks-collection-functions",
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-coordination",
  "novarocks-coordination-types",
  "novarocks-dev-controls",
  "novarocks-execution-types",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-json-functions",
  "novarocks-logical-execution",
+ "novarocks-numeric-functions",
+ "novarocks-observation-markers",
  "novarocks-physical-plan",
+ "novarocks-process-stop",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-api",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-statement-context",
  "novarocks-user-error",
- "novarocks-workload-control",
+ "novarocks-value-functions",
  "serde",
  "serde_json",
  "tokio",
@@ -4223,10 +4417,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-query-admission"
+version = "0.1.0"
+dependencies = [
+ "loom",
+ "novarocks-failure-types",
+ "novarocks-resource-api",
+ "novarocks-resource-group-types",
+ "rand 0.8.8",
+ "tokio",
+]
+
+[[package]]
+name = "novarocks-query-results"
+version = "0.1.0"
+dependencies = [
+ "novarocks-resource-api",
+]
+
+[[package]]
 name = "novarocks-resource-api"
 version = "0.1.0"
 dependencies = [
+ "loom",
  "url",
+]
+
+[[package]]
+name = "novarocks-resource-group-types"
+version = "0.1.0"
+dependencies = [
+ "indexmap 2.12.1",
 ]
 
 [[package]]
@@ -4265,6 +4486,31 @@ dependencies = [
  "prost 0.13.5",
  "sha2 0.10.9",
  "uuid",
+]
+
+[[package]]
+name = "novarocks-rpc-transport"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "h2",
+ "hyper",
+ "hyper-util",
+ "novarocks-cluster-types",
+ "novarocks-proto",
+ "novarocks-rpc-codec",
+ "novarocks-rpc-trust",
+ "novarocks-transport-io",
+ "prometheus",
+ "prost 0.13.5",
+ "protoc-bin-vendored",
+ "tokio",
+ "tokio-stream",
+ "tokio-util",
+ "tonic",
+ "tonic-build",
+ "tower 0.5.2",
 ]
 
 [[package]]
@@ -4315,7 +4561,6 @@ name = "novarocks-server"
 version = "0.1.0"
 dependencies = [
  "libc",
- "novarocks-dev-controls",
  "novarocks-observation-markers",
  "novarocks-server-application",
  "novarocks-test-support",
@@ -4330,12 +4575,17 @@ dependencies = [
  "anyhow",
  "arrow",
  "arrow-schema",
+ "async-trait",
  "bytes",
  "chrono",
+ "futures",
  "hex",
  "http",
  "iana-time-zone",
  "libc",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-attempt",
  "novarocks-builtin-functions",
  "novarocks-catalog",
@@ -4345,50 +4595,61 @@ dependencies = [
  "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination",
+ "novarocks-coordination-runtime",
  "novarocks-coordinator",
+ "novarocks-coordinator-rpc",
  "novarocks-dev-controls",
  "novarocks-execution",
  "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
+ "novarocks-file-resource-groups",
  "novarocks-fs",
  "novarocks-functions",
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-iceberg",
  "novarocks-iceberg-functions",
+ "novarocks-local-compiler",
  "novarocks-local-program",
  "novarocks-memory",
  "novarocks-mv",
- "novarocks-native-adapter",
+ "novarocks-node-management",
  "novarocks-observation-markers",
  "novarocks-paimon",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
  "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-resource-api",
  "novarocks-result-types",
+ "novarocks-rpc-codec",
  "novarocks-rpc-trust",
  "novarocks-scalar-types",
  "novarocks-secret",
  "novarocks-sql",
  "novarocks-sql-testkit",
- "novarocks-state-store",
- "novarocks-state-store-runtime",
- "novarocks-state-store-sqlite",
- "novarocks-test-compile-to-execute",
  "novarocks-trino-http",
  "novarocks-worker",
- "novarocks-workload-control",
+ "novarocks-worker-execution",
+ "novarocks-worker-rpc",
+ "novarocks-worker-server",
+ "parquet",
  "prost 0.13.5",
+ "rcgen",
+ "reqwest",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "socket2 0.6.5",
  "tempfile",
  "tikv-jemalloc-ctl",
+ "tikv-jemalloc-sys",
  "tikv-jemallocator",
  "tokio",
+ "tokio-rustls",
  "toml",
  "tracing",
  "tracing-subscriber",
@@ -4405,28 +4666,39 @@ dependencies = [
  "bytes",
  "chrono",
  "hex",
- "novarocks-builtin-functions",
+ "novarocks-access-control",
+ "novarocks-aggregate-functions",
  "novarocks-catalog-types",
+ "novarocks-collection-functions",
  "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-constant-types",
+ "novarocks-conversion-functions",
+ "novarocks-digest-functions",
  "novarocks-expression",
  "novarocks-expression-types",
  "novarocks-failure-types",
  "novarocks-function-types",
  "novarocks-functions",
  "novarocks-iceberg-functions",
+ "novarocks-json-functions",
  "novarocks-local-program",
+ "novarocks-mv-functions",
+ "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-string-functions",
+ "novarocks-system-functions",
+ "novarocks-temporal-functions",
  "novarocks-user-error",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
  "recursive",
  "serde",
  "sha2 0.10.9",
- "tracing",
 ]
 
 [[package]]
@@ -4483,12 +4755,13 @@ name = "novarocks-sql-testkit"
 version = "0.1.0"
 dependencies = [
  "arrow",
- "novarocks-builtin-functions",
  "novarocks-catalog-types",
+ "novarocks-connector-api",
  "novarocks-connector-types",
  "novarocks-expression-types",
  "novarocks-functions",
  "novarocks-physical-plan",
+ "novarocks-scalar-types",
  "novarocks-sql",
  "novarocks-sql-parser",
 ]
@@ -4500,8 +4773,10 @@ dependencies = [
  "arrow",
  "bytes",
  "futures",
+ "novarocks-access-control-rules",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-resource-api",
  "reqwest",
  "serde",
  "serde_json",
@@ -4509,114 +4784,24 @@ dependencies = [
 ]
 
 [[package]]
-name = "novarocks-state-store"
+name = "novarocks-statement-context"
 version = "0.1.0"
 dependencies = [
- "async-trait",
- "bytes",
+ "futures",
  "novarocks-failure-types",
+ "novarocks-query-admission",
+ "novarocks-query-results",
  "novarocks-resource-api",
- "sha2 0.10.9",
  "tokio",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-state-store-foundationdb"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bytes",
- "foundationdb",
- "futures",
- "hex",
- "novarocks-secret",
- "novarocks-state-store",
- "novarocks-state-store-testkit",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-state-store-mysql"
-version = "0.1.0"
-dependencies = [
- "anyhow",
- "async-trait",
- "bytes",
- "futures",
- "hex",
- "mysql_async",
- "novarocks-secret",
- "novarocks-state-store",
- "novarocks-state-store-testkit",
- "rustls",
- "serde",
- "serde_json",
- "sha2 0.10.9",
- "tempfile",
- "tokio",
- "tracing",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-state-store-runtime"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "futures",
- "hex",
- "novarocks-failure-types",
- "novarocks-state-store",
- "novarocks-state-store-testkit",
- "serde",
- "serde_json",
- "tokio",
- "tracing",
-]
-
-[[package]]
-name = "novarocks-state-store-sqlite"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "fs2",
- "log",
- "novarocks-failure-types",
- "novarocks-query",
- "novarocks-state-store",
- "novarocks-state-store-testkit",
- "rusqlite",
- "tempfile",
- "tokio",
- "uuid",
-]
-
-[[package]]
-name = "novarocks-state-store-testkit"
-version = "0.1.0"
-dependencies = [
- "async-trait",
- "bytes",
- "novarocks-state-store",
- "tokio",
- "uuid",
 ]
 
 [[package]]
 name = "novarocks-string-functions"
 version = "0.1.0"
 dependencies = [
+ "allocator-api2",
  "arrow-array",
+ "arrow-buffer",
  "arrow-schema",
  "base64 0.22.1",
  "hex",
@@ -4625,12 +4810,26 @@ dependencies = [
  "icu_normalizer",
  "md-5 0.10.6",
  "mur3",
+ "novarocks-concat",
+ "novarocks-failure-types",
+ "novarocks-function-types",
  "novarocks-functions",
  "novarocks-scalar-types",
+ "novarocks-value-arrays",
  "regex-syntax",
  "sha1 0.10.6",
  "sha2 0.10.9",
  "xxhash-rust",
+]
+
+[[package]]
+name = "novarocks-system-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-schema",
+ "novarocks-failure-types",
+ "novarocks-functions",
 ]
 
 [[package]]
@@ -4651,8 +4850,8 @@ dependencies = [
  "bytes",
  "h2",
  "http",
+ "ldap3",
  "libc",
- "novarocks-builtin-functions",
  "novarocks-cluster-harness",
  "novarocks-cluster-types",
  "novarocks-connector-api",
@@ -4677,14 +4876,20 @@ dependencies = [
  "novarocks-test-support",
  "novarocks-test-trino-client",
  "novarocks-transport-io",
+ "p521",
  "parquet",
  "prost 0.13.5",
+ "rand_core 0.6.4",
+ "rcgen",
  "reqwest",
+ "ring",
+ "rustls",
  "serde",
  "serde_json",
  "sha2 0.10.9",
  "tempfile",
  "tokio",
+ "tokio-rustls",
  "toml",
  "tonic",
  "uuid",
@@ -4717,22 +4922,37 @@ name = "novarocks-test-compile-to-execute"
 version = "0.1.0"
 dependencies = [
  "arrow",
+ "novarocks-aggregate-functions",
  "novarocks-builtin-functions",
+ "novarocks-catalog-types",
+ "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-conversion-functions",
  "novarocks-execution",
+ "novarocks-execution-types",
  "novarocks-expression",
  "novarocks-expression-types",
+ "novarocks-failure-types",
  "novarocks-functions",
+ "novarocks-iceberg-functions",
+ "novarocks-json-functions",
  "novarocks-local-compiler",
  "novarocks-local-program",
+ "novarocks-local-program-testkit",
  "novarocks-memory",
+ "novarocks-numeric-functions",
  "novarocks-physical-plan",
  "novarocks-plan-codec",
  "novarocks-proto",
+ "novarocks-result-types",
  "novarocks-scalar-types",
  "novarocks-sql",
+ "novarocks-sql-parser",
  "novarocks-sql-testkit",
+ "novarocks-value-arrays",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
  "prost 0.13.5",
 ]
 
@@ -4743,6 +4963,14 @@ dependencies = [
  "anyhow",
  "serde",
  "toml",
+]
+
+[[package]]
+name = "novarocks-test-resource-group-admission"
+version = "0.1.0"
+dependencies = [
+ "novarocks-query-admission",
+ "novarocks-server-application",
 ]
 
 [[package]]
@@ -4803,20 +5031,27 @@ dependencies = [
  "hmac 0.12.1",
  "hyper",
  "loom",
+ "novarocks-access-control",
+ "novarocks-access-control-rules",
+ "novarocks-access-control-testkit",
  "novarocks-cluster-types",
+ "novarocks-config-value",
  "novarocks-connector-api",
  "novarocks-connector-types",
+ "novarocks-coordination",
  "novarocks-execution-types",
  "novarocks-failure-types",
  "novarocks-http-access",
  "novarocks-http-security",
  "novarocks-query",
+ "novarocks-query-admission",
+ "novarocks-query-results",
+ "novarocks-resource-group-types",
  "novarocks-result-render",
  "novarocks-result-types",
  "novarocks-sql",
  "novarocks-sql-parser",
  "novarocks-user-error",
- "novarocks-workload-control",
  "prometheus",
  "rand 0.8.8",
  "serde",
@@ -4860,38 +5095,37 @@ dependencies = [
 ]
 
 [[package]]
+name = "novarocks-window-functions"
+version = "0.1.0"
+dependencies = [
+ "arrow-array",
+ "arrow-buffer",
+ "arrow-cast",
+ "arrow-schema",
+ "arrow-select",
+ "novarocks-failure-types",
+ "novarocks-function-types",
+ "novarocks-functions",
+ "novarocks-scalar-types",
+]
+
+[[package]]
 name = "novarocks-worker"
 version = "0.1.0"
 dependencies = [
- "arrow",
- "async-trait",
- "bytes",
  "futures",
- "loom",
- "novarocks-builtin-functions",
  "novarocks-cluster-types",
  "novarocks-connector-api",
  "novarocks-connector-types",
- "novarocks-control-runtime",
- "novarocks-control-runtime-core",
- "novarocks-dev-controls",
- "novarocks-execution",
+ "novarocks-coordination-runtime",
  "novarocks-execution-types",
- "novarocks-functions",
- "novarocks-local-compiler",
- "novarocks-local-program",
  "novarocks-memory",
  "novarocks-memory-failure",
  "novarocks-observation-markers",
- "novarocks-physical-plan",
- "novarocks-result-types",
- "novarocks-rpc-codec",
- "novarocks-scalar-types",
+ "novarocks-process-stop",
+ "novarocks-resource-api",
  "novarocks-worker-decisions",
- "prost 0.13.5",
- "sha2 0.10.9",
  "tokio",
- "tokio-util",
  "tracing",
 ]
 
@@ -4900,17 +5134,164 @@ name = "novarocks-worker-decisions"
 version = "0.1.0"
 dependencies = [
  "novarocks-cluster-types",
- "novarocks-control-runtime-core",
  "novarocks-execution-types",
 ]
 
 [[package]]
-name = "novarocks-workload-control"
+name = "novarocks-worker-execution"
 version = "0.1.0"
 dependencies = [
- "loom",
+ "arrow",
+ "arrow-buffer",
+ "async-trait",
+ "bytes",
+ "futures",
+ "novarocks-aggregate-functions",
+ "novarocks-arrow-batch-codec",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination-runtime",
+ "novarocks-dev-controls",
+ "novarocks-execution",
+ "novarocks-execution-testkit",
+ "novarocks-execution-types",
+ "novarocks-expression",
+ "novarocks-expression-types",
  "novarocks-failure-types",
+ "novarocks-functions",
+ "novarocks-iceberg",
+ "novarocks-local-compiler",
+ "novarocks-local-program",
+ "novarocks-memory",
+ "novarocks-memory-failure",
+ "novarocks-observation-markers",
+ "novarocks-physical-plan",
+ "novarocks-plan-codec",
+ "novarocks-proto",
+ "novarocks-resource-api",
+ "novarocks-result-render",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-scalar-types",
+ "novarocks-sql",
+ "novarocks-sql-parser",
+ "novarocks-value-arrays",
+ "novarocks-value-functions",
+ "novarocks-window-functions",
+ "novarocks-worker",
+ "novarocks-worker-decisions",
+ "once_cell",
+ "prometheus",
+ "prost 0.13.5",
+ "serde_json",
+ "sha2 0.10.9",
+ "tempfile",
  "tokio",
+ "tokio-stream",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "novarocks-worker-rpc"
+version = "0.1.0"
+dependencies = [
+ "arrow",
+ "async-trait",
+ "axum",
+ "bytes",
+ "futures",
+ "h2",
+ "hyper",
+ "hyper-util",
+ "libc",
+ "novarocks-cluster-types",
+ "novarocks-connector-types",
+ "novarocks-coordination-runtime",
+ "novarocks-dev-controls",
+ "novarocks-execution",
+ "novarocks-execution-testkit",
+ "novarocks-execution-types",
+ "novarocks-local-program",
+ "novarocks-memory",
+ "novarocks-memory-failure",
+ "novarocks-observation-markers",
+ "novarocks-plan-codec",
+ "novarocks-process-stop",
+ "novarocks-proto",
+ "novarocks-resource-api",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
+ "novarocks-rpc-trust",
+ "novarocks-scalar-types",
+ "novarocks-secret",
+ "novarocks-transport-io",
+ "novarocks-worker",
+ "novarocks-worker-decisions",
+ "novarocks-worker-execution",
+ "once_cell",
+ "prometheus",
+ "prost 0.13.5",
+ "serde_json",
+ "tempfile",
+ "tokio",
+ "tokio-stream",
+ "tonic",
+ "tower 0.5.2",
+ "tracing",
+ "uuid",
+]
+
+[[package]]
+name = "novarocks-worker-server"
+version = "0.1.0"
+dependencies = [
+ "axum",
+ "bytes",
+ "futures",
+ "h2",
+ "hyper",
+ "novarocks-access-control-testkit",
+ "novarocks-cluster-types",
+ "novarocks-connector-api",
+ "novarocks-connector-types",
+ "novarocks-coordination-runtime",
+ "novarocks-dev-controls",
+ "novarocks-execution",
+ "novarocks-execution-testkit",
+ "novarocks-execution-types",
+ "novarocks-functions",
+ "novarocks-http-access",
+ "novarocks-memory",
+ "novarocks-node-management",
+ "novarocks-observation-markers",
+ "novarocks-plan-codec",
+ "novarocks-process-stop",
+ "novarocks-proto",
+ "novarocks-result-types",
+ "novarocks-rpc-codec",
+ "novarocks-rpc-transport",
+ "novarocks-rpc-trust",
+ "novarocks-scalar-types",
+ "novarocks-secret",
+ "novarocks-worker",
+ "novarocks-worker-execution",
+ "novarocks-worker-rpc",
+ "prometheus",
+ "prost 0.13.5",
+ "rcgen",
+ "reqwest",
+ "rustls",
+ "rustls-native-certs",
+ "serde_json",
+ "tokio",
+ "tokio-util",
+ "tonic",
+ "tower 0.5.2",
+ "tracing",
+ "uuid",
 ]
 
 [[package]]
@@ -5024,6 +5405,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "2e5a6c098c7a3b6547378093f5cc30bc54fd361ce711e05293a5cc589562739b"
 dependencies = [
  "memchr",
+]
+
+[[package]]
+name = "oid-registry"
+version = "0.8.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "12f40cff3dde1b6087cc5d5f5d4d65712f34016a03ed60e9c08dcc392736b5b7"
+dependencies = [
+ "asn1-rs",
 ]
 
 [[package]]
@@ -5198,6 +5588,44 @@ dependencies = [
 ]
 
 [[package]]
+name = "p256"
+version = "0.13.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c9863ad85fa8f4460f9c48cb909d38a0d689dba1f6f6988a5e3e0d31071bcd4b"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "p384"
+version = "0.13.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "fe42f1670a52a47d448f14b6a5c61dd78fce51856e68edaa38f7ae3a46b8d6b6"
+dependencies = [
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "sha2 0.10.9",
+]
+
+[[package]]
+name = "p521"
+version = "0.13.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "0fc9e2161f1f215afdfce23677034ae137bbd45016a880c2eb3ba8eb95f085b2"
+dependencies = [
+ "base16ct",
+ "ecdsa",
+ "elliptic-curve",
+ "primeorder",
+ "rand_core 0.6.4",
+ "sha2 0.10.9",
+]
+
+[[package]]
 name = "parking"
 version = "2.2.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5325,6 +5753,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "pem-rfc7468"
+version = "0.7.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "88b39c9bfcfc231068454382784bb460aae594343fb030d46e9f50a645418412"
+dependencies = [
+ "base64ct",
+]
+
+[[package]]
 name = "percent-encoding"
 version = "2.3.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5413,6 +5850,17 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "8b870d8c151b6f2fb93e84a13146138f05d02ed11c7e7c54f8826aaaf7c9f184"
 
 [[package]]
+name = "pkcs1"
+version = "0.7.5"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "c8ffb9f10fa047879315e6625af03c164b16962a5368d724ed16323b68ace47f"
+dependencies = [
+ "der",
+ "pkcs8",
+ "spki",
+]
+
+[[package]]
 name = "pkcs8"
 version = "0.10.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5489,6 +5937,15 @@ checksum = "479ca8adacdd7ce8f1fb39ce9ecccbfe93a3f1344b3d0d97f20bc0196208f62b"
 dependencies = [
  "proc-macro2",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "primeorder"
+version = "0.13.6"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "353e1ca18966c16d9deb1c69278edbc5f194139612772bd9537af60ac231e1e6"
+dependencies = [
+ "elliptic-curve",
 ]
 
 [[package]]
@@ -5992,9 +6449,9 @@ dependencies = [
 
 [[package]]
 name = "regex"
-version = "1.12.2"
+version = "1.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "843bc0191f75f3e22651ae5f1e72939ab2f72a4bc30fa80a066bd66edefc24d4"
+checksum = "f020237b6c8eed93db2e2cb53c00c60a8e1bc73da7d073199a1180401450218d"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -6004,9 +6461,9 @@ dependencies = [
 
 [[package]]
 name = "regex-automata"
-version = "0.4.13"
+version = "0.4.19"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5276caf25ac86c8d810222b3dbb938e512c55c6831a10f3e6ed1c93b84041f1c"
+checksum = "41d60ef07df457506a0a1a2073112eb4aae5733dbd2813c3da77d1b0fd441158"
 dependencies = [
  "aho-corasick",
  "memchr",
@@ -6021,9 +6478,9 @@ checksum = "cab834c73d247e67f4fae452806d17d3c7501756d98c8808d7c9c7aa7d18f973"
 
 [[package]]
 name = "regex-syntax"
-version = "0.8.8"
+version = "0.8.12"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7a2d987857b319362043e95f5353c0535c1f58eec5336fdfcf626430af7def58"
+checksum = "d902046e6a28a1e4c3cab97258a0ce11e994903f01c2d97a9447a0b3df85f4f6"
 
 [[package]]
 name = "rend"
@@ -6189,6 +6646,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "rfc6979"
+version = "0.4.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "f8dd2a808d456c4a54e300a23e9f5a67e122c3024119acbfd73e3bf664491cb2"
+dependencies = [
+ "hmac 0.12.1",
+ "subtle",
+]
+
+[[package]]
 name = "ring"
 version = "0.17.14"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6261,20 +6728,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "rusqlite"
-version = "0.32.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "7753b721174eb8ff87a9a0e799e2d7bc3749323e773db92e0984debb00019d6e"
-dependencies = [
- "bitflags 2.13.2",
- "fallible-iterator",
- "fallible-streaming-iterator",
- "hashlink",
- "libsqlite3-sys",
- "smallvec",
-]
-
-[[package]]
 name = "rust-ini"
 version = "0.21.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6303,6 +6756,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "rusticata-macros"
+version = "4.1.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "faf0c4a6ece9950b9abdb62b1cfcf2a68b3b67a10ba445b3bb85be2a293d0632"
+dependencies = [
+ "nom",
+]
+
+[[package]]
 name = "rustix"
 version = "1.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6321,6 +6783,7 @@ version = "0.23.46"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "48e13bd8c0e9365c43cfa5c9e8f9ad49d3c8444926c9aac819e0e4dc503c8fdf"
 dependencies = [
+ "log",
  "once_cell",
  "ring",
  "rustls-pki-types",
@@ -6375,12 +6838,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "28d3b2b1366ec20994f1fd18c3c594f05c5dd4bc44d8bb0c1c632c8d6829481f"
 
 [[package]]
-name = "saturating"
-version = "0.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ece8e78b2f38ec51c51f5d475df0a7187ba5111b2a28bdc761ee05b075d40a71"
-
-[[package]]
 name = "schannel"
 version = "0.1.30"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -6424,6 +6881,20 @@ name = "scopeguard"
 version = "1.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "94143f37725109f92c262ed2cf5e59bce7498c01bcc1502d7b9afe439a4e9f49"
+
+[[package]]
+name = "sec1"
+version = "0.7.3"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d3e97a565f76233a6003f9f5c54be1d9c5bdfa3eccfb189469f11ec4901c47dc"
+dependencies = [
+ "base16ct",
+ "der",
+ "generic-array",
+ "pkcs8",
+ "subtle",
+ "zeroize",
+]
 
 [[package]]
 name = "security-framework"
@@ -6671,6 +7142,7 @@ version = "2.2.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77549399552de45a898a580c1b41d445bf730df867cc44e6c0233bbc4b8329de"
 dependencies = [
+ "digest 0.10.7",
  "rand_core 0.6.4",
 ]
 
@@ -6802,12 +7274,6 @@ dependencies = [
  "psm",
  "windows-sys 0.61.2",
 ]
-
-[[package]]
-name = "static_assertions"
-version = "1.1.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "a2eb9349b6444b326872e140eb1cf5e7c522154d69e7a0ffb0fb81c06b37543f"
 
 [[package]]
 name = "strsim"
@@ -7363,12 +7829,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "e421abadd41a4225275504ea4d6566923418b7f05506fbc9c0fe86ba7396114b"
 
 [[package]]
-name = "try_map"
-version = "0.3.1"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "fb1626d07cb5c1bb2cf17d94c0be4852e8a7c02b041acec9a8c5bdda99f9d580"
-
-[[package]]
 name = "twox-hash"
 version = "2.1.2"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7505,12 +7965,6 @@ name = "valuable"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "ba73ea9cf16a25df0c8caa16c51acb937d5712a8429db78a3ee29d5dcacd3a65"
-
-[[package]]
-name = "vcpkg"
-version = "0.2.15"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "accd4ea62f7bb7a82fe23066fb0957d48ef677f6eeb8215f372f52e48bb32426"
 
 [[package]]
 name = "version_check"
@@ -7726,28 +8180,6 @@ dependencies = [
  "wasite",
  "web-sys",
 ]
-
-[[package]]
-name = "winapi"
-version = "0.3.9"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "5c839a674fcd7a98952e593242ea400abe93992746761e38641405d28b00f419"
-dependencies = [
- "winapi-i686-pc-windows-gnu",
- "winapi-x86_64-pc-windows-gnu",
-]
-
-[[package]]
-name = "winapi-i686-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "ac3b87c63620426dd9b991e5ce0329eff545bccbbb34f3be09ff6fb6ab51b7b6"
-
-[[package]]
-name = "winapi-x86_64-pc-windows-gnu"
-version = "0.4.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "712e227841d057c1ee1cd2fb22fa7e5a5461ae8e48fa2ca79ec42cfc1931183f"
 
 [[package]]
 name = "windows-core"
@@ -7986,6 +8418,23 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9edde0db4769d2dc68579893f2306b26c6ecfbe0ef499b013d731b7b9247e0b9"
 
 [[package]]
+name = "x509-parser"
+version = "0.18.1"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "d43b0f71ce057da06bc0851b23ee24f3f86190b07203dd8f567d0b706a185202"
+dependencies = [
+ "asn1-rs",
+ "data-encoding",
+ "der-parser",
+ "lazy_static",
+ "nom",
+ "oid-registry",
+ "rusticata-macros",
+ "thiserror 2.0.17",
+ "time",
+]
+
+[[package]]
 name = "xattr"
 version = "1.6.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -7996,18 +8445,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "xml"
-version = "1.3.0"
+name = "xsf"
+version = "0.7.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "636f85e5ca6488e96401b61eb7de54f4e44755c988af0f52cf90230c312a1a89"
-
-[[package]]
-name = "xml-rs"
-version = "1.0.0"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c3a56132a0d6ecbe77352edc10232f788fc4ceefefff4cab784a98e0e16b6b51"
+checksum = "9a79ffbd60b1726955e20c8c01d055849164c739a10628c56e6cb557822e94f5"
 dependencies = [
- "xml",
+ "num-complex",
+ "num-traits",
 ]
 
 [[package]]

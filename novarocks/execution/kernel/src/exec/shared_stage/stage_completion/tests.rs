@@ -17,7 +17,8 @@
 
 //! Protocol tests only. Scalar I/A fixtures do not prove payload/capture wiring.
 use super::*;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_functions::{KernelEvaluationControl, KernelFailure};
 use std::sync::atomic::{AtomicUsize, Ordering};
 pub(crate) struct Control;
@@ -29,8 +30,8 @@ impl KernelEvaluationControl for Control {
         panic!("protocol tests do not sleep")
     }
 }
-pub(crate) fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("join protocol proposal original metadata owner");
+pub(crate) fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("join protocol proposal original metadata owner");
     let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),
         Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default())).unwrap();
@@ -57,10 +58,10 @@ pub(crate) fn completion(
     probes: usize,
     tails: usize,
     owner: &dyn InputConstructionOwner,
-) -> (Arc<StageCompletion<u64>>, Option<Arc<LocalExchanger>>) {
+) -> (Arc<StageCompletion<u64>>, Option<Arc<LocalExchange>>) {
     let p = participants(2, probes, tails);
     let producers = (tails != 0).then(|| probes + tails);
-    let handoff = producers.map(|count| LocalExchanger::new_handoff(count, 1, 4));
+    let handoff = producers.map(|count| LocalExchange::new_handoff(count, 1, 1 << 20));
     let completion = StageCompletion::new(
         p,
         producers,
@@ -101,7 +102,7 @@ fn mixed_normal_and_withdrawn_probe_only_releases_demand_without_tail_or_publica
 
 #[test]
 fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
-    use crate::runtime::query_memory::test_task_memory_scope;
+    use crate::runtime::query_memory::test_task_memory_context;
     use novarocks_execution_types::failure::{FailureClass, FailureProjection};
     use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, AttributingAllocator};
     use novarocks_memory::{MemoryLimitStatus, attribution::ATTRIBUTION_TOKEN_BYTES};
@@ -122,7 +123,7 @@ fn prepared_stage_backing_is_checked_only_when_original_demand_remains() {
 
     let layout = Layout::from_size_align(ATTRIBUTION_THRESHOLD_BYTES * 2, 8).unwrap();
     let limit = ATTRIBUTION_THRESHOLD_BYTES as u64;
-    let scope = test_task_memory_scope(limit);
+    let scope = test_task_memory_context(limit);
     let allocator = AttributingAllocator::new(System);
     let prepare = || {
         // SAFETY: the taggable layout is valid and the artifact owns the allocation.
@@ -221,7 +222,7 @@ fn tail_requires_publication_and_every_probe_normal_under_same_mutex() {
 fn partial_handoff_consumer_exit_does_not_shorten_matching_but_all_exit_does() {
     let (owner, _) = fixture();
     let p = participants(2, 2, 2);
-    let h = LocalExchanger::new_handoff(4, 2, 4);
+    let h = LocalExchange::new_handoff(4, 2, 1 << 20);
     let c = StageCompletion::<u64>::new(
         p,
         Some(4),

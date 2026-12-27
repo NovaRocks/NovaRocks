@@ -5,13 +5,14 @@ use std::time::{Duration, Instant};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
     ConnectorExpireSnapshotsExecute, ConnectorMetadataMaintenanceOperation,
-    ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext, ConnectorStopOwner,
+    ConnectorMetadataMaintenancePlanningRequest, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
-    ConnectorDataSize, ConnectorInstanceId, ConnectorMaintenanceDuration,
-    ConnectorMaintenanceRetention, ConnectorMutationOperationId, ConnectorProviderBindingKey,
-    ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogName, ConnectorDataSize, ConnectorMaintenanceDuration, ConnectorMaintenanceRetention,
+    ConnectorMutationOperationId, ConnectorTableHandle, ConnectorTableObjectId,
+    LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
+use novarocks_resource_api::stop::StopSource;
 
 #[test]
 fn data_size_parser_preserves_the_original_control_failure() {
@@ -35,18 +36,17 @@ fn data_size_parser_preserves_the_original_control_failure() {
 
 #[test]
 fn expire_snapshots_v2_request_digest_retains_original_duration_unit() {
-    let instance = ConnectorInstanceId::parse("maintenance-values").unwrap();
-    let owner = ConnectorProviderBindingKey {
-        instance_id: instance.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+    let selected_catalog_name = CatalogName::parse("maintenance-values").unwrap();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: selected_catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
     };
-    let table = ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table")).unwrap();
-    let stop = ConnectorStopOwner::new();
+    let table =
+        ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table")).unwrap();
+    let stop = StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
         stop.view(),
-        64,
-        128,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -95,4 +95,73 @@ fn expire_snapshots_v2_request_digest_retains_original_duration_unit() {
             "{text}",
         );
     }
+}
+
+#[test]
+fn metadata_request_binds_the_storage_object_and_role() {
+    use novarocks_connector_api::connector::{
+        ConnectorMvMaintenanceTarget, ConnectorMvStorageRole,
+    };
+    let catalog_name = CatalogName::parse("maintenance-values").unwrap();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
+    };
+    let table = ConnectorTableHandle::try_new(catalog_name, Bytes::from_static(b"table")).unwrap();
+    let stop = StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        Instant::now() + Duration::from_secs(30),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    let digest = |operation| {
+        ConnectorMetadataMaintenancePlanningRequest::try_new(
+            ConnectorMutationOperationId::from_bytes([4; 16]),
+            owner.clone(),
+            operation,
+            context.clone(),
+        )
+        .unwrap()
+        .request_digest()
+    };
+    let refresh = |role, id, cutoff, batch| {
+        ConnectorMetadataMaintenanceOperation::refresh_snapshot_expiry(
+            table.clone(),
+            ConnectorMvMaintenanceTarget {
+                role,
+                object: ConnectorTableObjectId::try_new(Bytes::from(vec![id; 16])).unwrap(),
+            },
+            cutoff,
+            batch,
+        )
+    };
+    let storage = ConnectorMvStorageRole::Result;
+    for (time, count) in [(-1, 1), (0, 0), (1, 2147483648)] {
+        assert!(refresh(storage, 1, time, count).is_err());
+    }
+    let original = digest(refresh(storage, 1, 0, 1).unwrap());
+    for variant in [
+        refresh(storage, 2, 0, 1),
+        refresh(storage, 1, 1, 1),
+        refresh(storage, 1, 0, 2),
+        refresh(ConnectorMvStorageRole::AggregateState, 1, 0, 1),
+    ] {
+        assert_ne!(original, digest(variant.unwrap()));
+    }
+    let ordinary = ConnectorMetadataMaintenanceOperation::optimize_manifests(table);
+    let private = |role, id| {
+        digest(
+            ordinary
+                .clone()
+                .with_mv_target(ConnectorMvMaintenanceTarget {
+                    role,
+                    object: ConnectorTableObjectId::try_new(Bytes::from(vec![id; 16])).unwrap(),
+                }),
+        )
+    };
+    let result = private(ConnectorMvStorageRole::Result, 1);
+    assert_ne!(result, digest(ordinary.clone()));
+    assert_ne!(result, private(ConnectorMvStorageRole::AggregateState, 1));
+    assert_ne!(result, private(ConnectorMvStorageRole::Result, 2));
 }

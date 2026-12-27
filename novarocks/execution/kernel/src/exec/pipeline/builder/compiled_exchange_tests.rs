@@ -20,59 +20,54 @@
 //! delivers them to the consumer's positional receiver, and the consumer's
 //! compiled ExchangeSource feeds its Result sink.
 
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::collections::BTreeMap;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
-use std::time::Duration;
 
-use arrow::array::{Array, ArrayRef, Int64Array};
+use arrow::array::ArrayRef;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
+use novarocks_execution_types::{ExchangeDeliveryRequirement, ExchangeInputOrder};
 use novarocks_expression_types::{ExprKind, RootScope};
-use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
-};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
-    DataStreamPartitionType, KernelAbiVersion, LocalProgram, ProgramNodeKind, StaticSinkProgram,
+    DataStreamPartitionType, LocalProgram, ProgramNodeKind, StaticSinkProgram,
 };
 use novarocks_physical_plan::{
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource,
-    FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-    HashDefinition, HashPartitionScheme, NodeId, PartitionCountDomain, PartitionCountParameter,
-    PartitionCountParameterId, PartitionSpaceId, PhysicalPlan, PipelineDopDomain, PlanLimits,
-    PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort, RowMultiplicity,
-    ValueId, ValueOrigin, extract_fragment_packages,
+    FragmentId, FragmentPackage, FragmentSink, HashDefinition, HashPartitionScheme, NodeId,
+    PartitionCountDomain, PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId,
+    PhysicalPlan, PlanVersionId, ResultField, ResultPort, RowMultiplicity, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
-use novarocks_scalar_types::{
-    CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
-};
+use novarocks_scalar_types::{EvaluationDemand, FunctionValueType};
 
 use crate::exec::chunk::{Chunk, ChunkSchema};
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory, partition_chunk_by_hash_arrays};
-use crate::exec::pipeline::binding::{ExchangeBinding, ExchangeBindings};
+use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::exchange::ExchangeKey;
-use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
-use crate::runtime::task::io::exchange::test_support::{Fixture, UnitLoopback};
-use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
+use crate::runtime::task::instance::{ExchangeInputAssignments, TaskSinkAssignment};
+use crate::runtime::task::io::NoopTaskEventSink;
+use crate::runtime::task::io::exchange::test_support::Fixture;
 use crate::runtime::task::sink::materialize_compiled_sink;
+
+use super::tests::exchange_support::{
+    FixtureControl, admission, compile, dop, int64, int64_column, options, run, task_key,
+};
 
 const PRODUCER_FINST: UniqueId = UniqueId::new(0x71, 0x01);
 const CONSUMER_FINST: UniqueId = UniqueId::new(0x72, 0x02);
 /// Literal rows `(a, b)` authored by the producer's Values node.
 const ROWS: [(i64, i64); 3] = [(1, 10), (2, 20), (3, 30)];
 const CONSUMER_FINST_2: UniqueId = UniqueId::new(0x72, 0x03);
+const UPSTREAM_FINST: UniqueId = UniqueId::new(0x70, 0x01);
 const HASH_ROWS: [(i64, i64); 8] = [
     (1, 10),
     (2, 20),
@@ -83,25 +78,6 @@ const HASH_ROWS: [(i64, i64); 8] = [
     (7, 70),
     (8, 80),
 ];
-
-struct FixtureControl;
-impl PureCompileControl for FixtureControl {
-    fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
-        Ok(())
-    }
-}
-
-fn int64() -> FunctionValueType {
-    FunctionValueType::new(DataType::Int64, false)
-}
-
-fn dop() -> PipelineDopDomain {
-    PipelineDopDomain {
-        min: 1,
-        max: 1,
-        requires_power_of_two: false,
-    }
-}
 
 /// Producer `Values(a, b) -> Stream(Gather)` whose edge projects `(b, a)`;
 /// consumer `ExchangeSource(b', a') -> Result`. Both fragments allocate local
@@ -317,30 +293,7 @@ fn plan_with_local_nullability(
     )
 }
 
-// Explicit small-fixture admission; these are test inputs, not defaults.
-fn admission() -> FragmentPackageAdmission {
-    FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
-        source_retained_bytes: 64 * 1024 * 1024,
-        property_projection_limits: PropertyProofProjectionLimits {
-            max_request_bytes: 16 * 1024 * 1024,
-            max_coexisting_bytes: 256 * 1024 * 1024,
-            max_projection_work: 16 * 1024 * 1024,
-        },
-    }
-}
-
 fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
@@ -350,54 +303,10 @@ fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPackage> {
         plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
     .unwrap()
-}
-
-fn options(root_sink_dop: Option<NonZeroUsize>) -> LocalCompileOptions {
-    LocalCompileOptions {
-        pipeline_dop: NonZeroUsize::new(1).unwrap(),
-        root_sink_dop,
-        kernel_abi: KernelAbiVersion::CURRENT,
-        // Explicit fixture admission; these values are not production defaults.
-        constants: novarocks_functions::ConstantValidation::bounded(
-            novarocks_functions::ConstantPolicy {
-                max_rows: 16,
-                max_array_nodes: 128,
-                max_logical_elements: 1024,
-                max_retained_buffer_bytes: 1 << 20,
-                max_type_depth: 64,
-                max_type_nodes: 4096,
-                max_dictionary_depth: 64,
-                max_metadata_bytes: 1 << 20,
-                max_library_validation_work: 1 << 20,
-                max_library_validation_bytes: 1 << 20,
-            },
-        ),
-    }
-}
-
-fn compile(package: FragmentPackage, root_sink_dop: Option<NonZeroUsize>) -> Arc<LocalProgram> {
-    // Literal-only fragments bind no function; the catalog is the real
-    // sealed RAND subset because an empty catalog is refused.
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
-            .unwrap();
-    let validated =
-        validate_fragment_providers(Arc::new(package), &providers, &FixtureControl).unwrap();
-    Arc::new(
-        compile_fragment(
-            validated,
-            &functions,
-            options(root_sink_dop),
-            &FixtureControl,
-        )
-        .unwrap_or_else(|error| panic!("fixture fragment compiles: {error}")),
-    )
 }
 
 struct Programs {
@@ -483,151 +392,36 @@ fn programs_from_plan(plan: PhysicalPlan, receiver: NodeId) -> Programs {
     }
 }
 
-/// Delivers every encoded frame to the receiver port, as the data
-/// plane does after its wire hop.
-struct LoopbackTransmitter {
-    unit: Arc<UnitLoopback>,
-}
-
-impl ExchangeFrameTransmitter for LoopbackTransmitter {
-    fn exchange_delivery_fits(
-        &self,
-        request: crate::runtime::task::io::exchange_unit::ExchangeDeliverySizing<'_>,
-    ) -> bool {
-        self.unit.exchange_delivery_fits(request)
-    }
-    fn exchange_backlog_fits(
-        &self,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-        backlog: &crate::runtime::task::io::exchange_unit::ExchangeBacklog,
-    ) -> bool {
-        self.unit.exchange_backlog_fits(stream, backlog)
-    }
-
-    fn deliver_unit(
-        &self,
-        frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
-    ) {
-        self.unit.deliver_unit(frame, stop, activity, done);
-    }
-    fn register_unit_demands(
-        &self,
-        destination: RuntimeEndpoint,
-        entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
-    ) {
-        self.unit
-            .register_unit_demands(destination, entries, stop, activity, done)
-    }
-    fn watch_unit_facts(
-        &self,
-        destination: RuntimeEndpoint,
-        stream: novarocks_execution_types::ExchangeStreamIdentity,
-        wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
-        self.unit.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
-        self.unit.forget_unit_facts(stream)
-    }
-    fn schedule_unit_retry(
-        &self,
-        delay: Duration,
-        activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
-        self.unit.schedule_unit_retry(delay, activity, task)
-    }
-}
-
-fn runtime_state() -> Arc<RuntimeState> {
-    Arc::new(RuntimeState::for_local_execution(
-        None,
-        None,
-        None,
-        None,
-        None,
-        Some(crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled exchange tests",
-        )),
-        Some(crate::runtime::execution_runtime::test_execution_runtime()),
-    ))
-}
-
-fn task_key(id: UniqueId) -> Option<(i64, i64)> {
-    Some((id.high(), id.low()))
-}
-
-fn assignments(receiver: NodeId) -> ExchangeInputAssignments {
-    ExchangeInputAssignments::new(BTreeMap::from([(
-        FragmentNodeId::new(i32::try_from(receiver.get()).unwrap()),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]))
-}
-
-fn stream_assignment() -> TaskSinkAssignment {
+fn stream_assignment(fixture: &Fixture) -> TaskSinkAssignment {
     TaskSinkAssignment::StreamDestinations {
         destinations: vec![
             TaskDestination::new(
-                CONSUMER_FINST,
+                fixture.task(CONSUMER_FINST),
                 RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-                PRODUCER_FINST,
                 0,
                 1,
             )
             .expect("destination"),
         ],
-        sender_id: None,
     }
 }
 
-fn receivers(programs: &Programs, fixture: &Fixture) -> CompiledExchangeReceivers {
-    receivers_at(programs, fixture, CONSUMER_FINST)
+fn receivers(programs: &Programs, fixture: &Fixture, instance: UniqueId) -> ExchangeBindings {
+    fixture.receivers(&programs.consumer, instance, |_| vec![PRODUCER_FINST])
 }
 
-fn receivers_at(
-    programs: &Programs,
-    fixture: &Fixture,
-    instance: UniqueId,
-) -> CompiledExchangeReceivers {
-    materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        instance,
-        &assignments(programs.receiver),
-        fixture.port.clone(),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers")
-}
-
-fn run(
-    fixture: &Fixture,
-    program: &Arc<LocalProgram>,
-    sink: Box<dyn OperatorFactory>,
-    bindings: ExchangeBindings,
-    instance: UniqueId,
-) {
-    prepare_compiled_program_pipeline_execution(
-        Arc::clone(program),
-        sink,
-        bindings,
-        task_key(instance),
-        1,
-        fixture.state(instance),
-        Arc::new(NoopTaskEventSink),
-    )
-    .expect("compiled program prepares drivers")
-    .start()
-    .join()
-    .expect("compiled program runs");
+/// The one input of `consumer`, fed by the producer.
+fn assignments(programs: &Programs, fixture: &Fixture) -> ExchangeInputAssignments {
+    let receiver = i32::try_from(programs.receiver.get()).unwrap();
+    fixture.assignments(&[(
+        receiver,
+        ExchangeDeliveryRequirement::DemandDriven,
+        &[PRODUCER_FINST],
+    )])
 }
 
 fn prepare_error(
+    fixture: &Fixture,
     program: &Arc<LocalProgram>,
     sink: Box<dyn OperatorFactory>,
     bindings: ExchangeBindings,
@@ -639,23 +433,12 @@ fn prepare_error(
         bindings,
         task_key(instance),
         1,
-        runtime_state(),
+        fixture.state(instance),
         Arc::new(NoopTaskEventSink),
     ) {
         Ok(_) => panic!("compiled program must be refused"),
         Err(error) => error.to_string(),
     }
-}
-
-fn int64_column(chunk: &Chunk, column: usize) -> Vec<i64> {
-    chunk
-        .record_batch()
-        .column(column)
-        .as_any()
-        .downcast_ref::<Int64Array>()
-        .expect("Int64 column")
-        .values()
-        .to_vec()
 }
 
 // Values -> Stream(Gather) | ExchangeSource -> Result, both compiled by
@@ -664,6 +447,62 @@ fn int64_column(chunk: &Chunk, column: usize) -> Vec<i64> {
 #[test]
 fn compiled_gather_stream_reaches_compiled_exchange_source_positionally() {
     assert_gather_stream_positionally(programs(), [false, false]);
+}
+
+#[test]
+fn compiled_gather_hands_off_a_short_batch_before_the_sender_finishes() {
+    use crate::exec::operators::ExchangeOperatorFactory;
+    use crate::exec::pipeline::step::NextStep;
+    use crate::exec::pipeline::test_driver::TestDriver;
+
+    let programs = programs();
+    let fixture = Fixture::new();
+    let node = i32::try_from(programs.receiver.get()).unwrap();
+    let endpoint = receivers(&programs, &fixture, CONSUMER_FINST)
+        .get(node)
+        .unwrap();
+    let mut source = ExchangeOperatorFactory::new_compiled(node, endpoint).create(1, 0);
+    let mut sink = fixture
+        .sink(
+            &programs.producer,
+            &stream_assignment(&fixture),
+            PRODUCER_FINST,
+            fixture.transport.clone(),
+            None,
+            None,
+        )
+        .unwrap()
+        .create(1, 0);
+    for (operator, instance) in [
+        (source.as_mut(), CONSUMER_FINST),
+        (sink.as_mut(), PRODUCER_FINST),
+    ] {
+        operator.set_construction_factory(fixture.creation(instance));
+        operator
+            .bind_runtime_state(&fixture.state(instance))
+            .unwrap();
+        operator.prepare().unwrap();
+    }
+    let mut sender = TestDriver::new(sink.as_mut(), &fixture.state(PRODUCER_FINST));
+    let mut receiver = TestDriver::new(source.as_mut(), &fixture.state(CONSUMER_FINST));
+    sender
+        .input_without_output(producer_chunk(&programs.producer))
+        .unwrap();
+    let step = receiver.advance_to_boundary().unwrap();
+    let chunk = step
+        .output
+        .expect("the compiled source can read before sender EOF");
+    assert_eq!(int64_column(&chunk, 0), [10, 20, 30]);
+    assert_eq!(int64_column(&chunk, 1), [1, 2, 3]);
+    step.exchange_handoff.unwrap().publish().unwrap();
+    assert!(matches!(
+        receiver.advance_to_boundary().unwrap().next,
+        NextStep::Wait(_)
+    ));
+
+    sender.signal_eos().unwrap();
+    assert!(sender.collect_until_finished().unwrap().is_empty());
+    assert!(receiver.collect_until_finished().unwrap().is_empty());
 }
 
 #[test]
@@ -730,25 +569,14 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
     );
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = receivers(&programs, &fixture);
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, &[PRODUCER_FINST]);
-    }
+    let bindings = receivers(&programs, &fixture, CONSUMER_FINST);
 
     let producer_sink = fixture
         .sink(
             &programs.producer,
-            &stream_assignment(),
+            &stream_assignment(&fixture),
             PRODUCER_FINST,
-            Arc::new(LoopbackTransmitter {
-                unit: fixture.transport.clone(),
-            }),
+            fixture.transport.clone(),
             None,
             None,
         )
@@ -812,12 +640,12 @@ fn assert_gather_stream_positionally(programs: Programs, local_nullable: [bool; 
 fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     let programs = programs();
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let result_sink = || -> Box<dyn OperatorFactory> {
         Box::new(ResultSinkFactory::new(ResultSinkBuffer::new()))
     };
 
     let missing = prepare_error(
+        &fixture,
         &programs.consumer,
         result_sink(),
         ExchangeBindings::default(),
@@ -826,69 +654,79 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
     assert!(missing.contains("missing exchange binding"), "{missing}");
 
     let receiver = i32::try_from(programs.receiver.get()).unwrap();
-    let binding = |node_id: i32, instance: UniqueId| ExchangeBinding {
-        key: ExchangeKey {
-            task_key_hi: instance.high(),
-            task_key_lo: instance.low(),
+    let empty = crate::exec::chunk::typed_fixture::layout(
+        Arc::new(arrow::datatypes::Schema::empty()),
+        &[],
+        &[],
+    );
+    let binding = |node_id: i32, instance: UniqueId| {
+        let key = ExchangeKey {
+            task: fixture.task(instance),
             node_id,
-        },
-        expected_senders: 1,
-        receiver_port: Arc::clone(&port),
+        };
+        fixture.receiver(
+            key,
+            &[UPSTREAM_FINST],
+            ExchangeInputOrder::Unordered,
+            &empty,
+        )
     };
 
     let mut extra = ExchangeBindings::default();
     extra.insert(receiver, binding(receiver, CONSUMER_FINST));
     extra.insert(receiver + 97, binding(receiver + 97, CONSUMER_FINST));
-    let extra = prepare_error(&programs.consumer, result_sink(), extra, CONSUMER_FINST);
+    let extra = prepare_error(
+        &fixture,
+        &programs.consumer,
+        result_sink(),
+        extra,
+        CONSUMER_FINST,
+    );
     assert!(extra.contains("has no compiled exchange source"), "{extra}");
 
     let mut miskeyed = ExchangeBindings::default();
     miskeyed.insert(receiver, binding(receiver + 1, CONSUMER_FINST));
-    let miskeyed = prepare_error(&programs.consumer, result_sink(), miskeyed, CONSUMER_FINST);
+    let miskeyed = prepare_error(
+        &fixture,
+        &programs.consumer,
+        result_sink(),
+        miskeyed,
+        CONSUMER_FINST,
+    );
     assert!(miskeyed.contains("is keyed to node"), "{miskeyed}");
 
     let mut foreign = ExchangeBindings::default();
     foreign.insert(receiver, binding(receiver, PRODUCER_FINST));
-    let foreign = prepare_error(&programs.consumer, result_sink(), foreign, CONSUMER_FINST);
-    assert!(
-        foreign.contains("belongs to fragment instance"),
-        "{foreign}"
+    let foreign = prepare_error(
+        &fixture,
+        &programs.consumer,
+        result_sink(),
+        foreign,
+        CONSUMER_FINST,
     );
+    assert!(foreign.contains("names another Task"), "{foreign}");
 
     // The receiver projection itself refuses assignments that do not cover
     // exactly the compiled receivers.
-    let uncovered = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        CONSUMER_FINST,
-        &ExchangeInputAssignments::default(),
-        Arc::clone(&port),
-        Some(&crate::runtime::task::exchange::test_receiver_creation_factory()),
-    ) {
-        Ok(_) => panic!("a receiver without an assignment must be refused"),
-        Err(error) => error,
+    let creation = fixture.creation(CONSUMER_FINST);
+    let refused = |assignments: &ExchangeInputAssignments| {
+        fixture
+            .try_receivers(&programs.consumer, CONSUMER_FINST, assignments, &creation)
+            .expect_err("the assignments do not match the compiled receivers")
     };
+    let uncovered = refused(&ExchangeInputAssignments::default());
     assert!(
         uncovered.detail().contains("missing exchange assignment"),
         "{uncovered}"
     );
-    let mut surplus = BTreeMap::from([(
-        FragmentNodeId::new(receiver),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    )]);
-    surplus.insert(
-        FragmentNodeId::new(receiver + 97),
-        ExchangeInputAssignment::new(NonZeroUsize::new(1).unwrap()),
-    );
-    let surplus = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        CONSUMER_FINST,
-        &ExchangeInputAssignments::new(surplus),
-        Arc::clone(&port),
-        Some(&crate::runtime::task::exchange::test_receiver_creation_factory()),
-    ) {
-        Ok(_) => panic!("an assignment without a receiver must be refused"),
-        Err(error) => error,
+    let roster = |node| {
+        (
+            node,
+            ExchangeDeliveryRequirement::DemandDriven,
+            &[PRODUCER_FINST][..],
+        )
     };
+    let surplus = refused(&fixture.assignments(&[roster(receiver), roster(receiver + 97)]));
     assert!(
         surplus.detail().contains("has no compiled exchange source"),
         "{surplus}"
@@ -897,6 +735,7 @@ fn compiled_exchange_source_requires_exactly_its_own_receiver_binding() {
 
 #[test]
 fn compiled_sink_materialization_refuses_mismatched_capabilities() {
+    let fixture = Fixture::new();
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let programs = programs();
     let transmitter = crate::runtime::task::io::exchange::discard_exchange_transmitter;
@@ -925,7 +764,7 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
 
     let stray_result_sink = detail(materialize_compiled_sink(
         &programs.producer,
-        &stream_assignment(),
+        &stream_assignment(&fixture),
         PRODUCER_FINST,
         transmitter(),
         Some(Box::new(ResultSinkFactory::new(ResultSinkBuffer::new()))),
@@ -954,11 +793,10 @@ fn compiled_sink_materialization_refuses_mismatched_capabilities() {
     );
 }
 
-fn destination(instance: UniqueId) -> TaskDestination {
+fn destination(fixture: &Fixture, instance: UniqueId) -> TaskDestination {
     TaskDestination::new(
-        instance,
+        fixture.task(instance),
         RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-        PRODUCER_FINST,
         0,
         1,
     )
@@ -1030,32 +868,20 @@ fn compiled_hash_stream_places_rows_by_the_exchange_hash_of_its_key_roots() {
     );
 
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let mut consumer_bindings = Vec::new();
-    for instance in [CONSUMER_FINST, CONSUMER_FINST_2] {
-        let CompiledExchangeReceivers {
-            registrations,
-            bindings,
-        } = receivers_at(&programs, &fixture, instance);
-        for registration in registrations {
-            let key = registration.key;
-            port.register(registration).expect("register receiver");
-            fixture.bind(key, &[PRODUCER_FINST]);
-        }
-        consumer_bindings.push((instance, bindings));
-    }
+    let consumer_bindings = [CONSUMER_FINST, CONSUMER_FINST_2]
+        .map(|instance| (instance, receivers(&programs, &fixture, instance)));
 
     let producer_sink = fixture
         .sink(
             &programs.producer,
             &TaskSinkAssignment::StreamDestinations {
-                destinations: vec![destination(CONSUMER_FINST), destination(CONSUMER_FINST_2)],
-                sender_id: None,
+                destinations: vec![
+                    destination(&fixture, CONSUMER_FINST),
+                    destination(&fixture, CONSUMER_FINST_2),
+                ],
             },
             PRODUCER_FINST,
-            Arc::new(LoopbackTransmitter {
-                unit: fixture.transport.clone(),
-            }),
+            fixture.transport.clone(),
             None,
             None,
         )
@@ -1398,12 +1224,12 @@ fn unknown_exchange_source_does_not_gain_project_placement() {
     let (plan, receiver) = drop_distribution_key_project_plan(false, &ROWS);
     let mut checked = packages(&plan);
     let consumer = checked.remove(&FragmentId::new(2)).unwrap();
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let functions = crate::test_catalogue::random();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
     let validated =
-        validate_fragment_providers(Arc::new(consumer), &providers, &FixtureControl).unwrap();
+        validate_fragment_connectors(Arc::new(consumer), &connectors, &FixtureControl).unwrap();
     let result = compile_fragment(
         validated,
         &functions,
@@ -1417,40 +1243,21 @@ fn unknown_exchange_source_does_not_gain_project_placement() {
 
 #[test]
 fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit() {
-    use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     let programs = programs_with_widened_local_roots();
     let weak = Arc::downgrade(&programs.consumer);
-    let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let assignment = assignments(programs.receiver);
-    let missing = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        CONSUMER_FINST,
-        &assignment,
-        port.clone(),
-        None,
-    ) {
-        Ok(_) => panic!("receiver schema needs its actual creator"),
-        Err(cause) => cause,
-    };
-    assert!(matches!(missing, ConstructionFailure::MissingOwner));
-    let tracker = MemTracker::new_root("compiled receiver independent schema");
+    let tracker = LayoutProbe::new("compiled receiver independent schema");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(RuntimeErrorState::default()),
     );
-    let receivers = materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        CONSUMER_FINST,
-        &assignment,
-        port,
-        Some(&factory),
-    )
-    .unwrap();
-    let wire_schema = receivers.registrations[0].wire_chunk_schema.clone();
-    let schema = receivers.registrations[0].expected_chunk_schema.clone();
+    let (&id, input) = programs.consumer.exchange_inputs().iter().next().unwrap();
+    let wire_schema = factory
+        .create_compiled_chunk_schema(&input.wire_layout)
+        .unwrap();
+    let schema = factory
+        .create_compiled_chunk_schema(programs.consumer.graph().nodes()[id.index()].output_layout())
+        .unwrap();
     let wire_slot = wire_schema.slots()[0].clone();
     let slot = schema.slots()[0].clone();
     assert!(wire_schema.is_typed());
@@ -1467,7 +1274,6 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
             .iter()
             .all(|slot| slot.field_ref().metadata().as_arc().is_none())
     );
-    drop(receivers);
     drop(factory);
     drop(programs);
     assert!(weak.upgrade().is_none());
@@ -1484,29 +1290,21 @@ fn compiled_receiver_schema_uses_real_creator_until_last_slot_after_program_exit
 #[test]
 fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration() {
     use crate::exec::pipeline::operator::ConstructionFailure;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     let programs = programs();
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
-    let tracker = MemTracker::new_root("compiled receiver first schema refusal");
+    let tracker = LayoutProbe::new("compiled receiver first schema refusal");
     let factory = super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
         Arc::new(RuntimeErrorState::default()),
     );
     let baseline = tracker.current();
     assert!(baseline > 0);
-    tracker.install_limit_once(baseline + 1).unwrap();
-    let error = match materialize_compiled_exchange_receivers(
-        &programs.consumer,
-        CONSUMER_FINST,
-        &assignments(programs.receiver),
-        port,
-        Some(&factory),
-    ) {
-        Ok(_) => panic!("actual schema allocation crosses its installed tracker limit"),
-        Err(cause) => cause,
-    };
+    tracker.reject_above(baseline + 1);
+    let assignments = assignments(&programs, &fixture);
+    let error = fixture
+        .try_receivers(&programs.consumer, CONSUMER_FINST, &assignments, &factory)
+        .expect_err("actual schema allocation crosses its installed tracker limit");
     assert!(matches!(error, ConstructionFailure::Memory(_)));
     assert_eq!(tracker.current(), baseline);
     drop(factory);
@@ -1518,6 +1316,7 @@ fn compiled_receiver_schema_first_memory_refusal_rolls_back_without_registration
 // with their old evaluator; this uses an actual compiled single-branch sink.
 #[test]
 fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
+    let fixture = Fixture::new();
     let runtime = crate::runtime::execution_runtime::test_execution_runtime();
     let programs = programs();
     let gates =
@@ -1526,7 +1325,7 @@ fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
     for gated in [false, true] {
         let factory = materialize_compiled_sink(
             &programs.producer,
-            &stream_assignment(),
+            &stream_assignment(&fixture),
             PRODUCER_FINST,
             crate::runtime::task::io::exchange::discard_exchange_transmitter(),
             None,
@@ -1544,5 +1343,3 @@ fn compiled_stream_materialization_keeps_its_exact_edge_gate() {
         assert_eq!(factory.create(1, 0).name(), expected);
     }
 }
-
-include!("compiled_router_runtime_tests.rs");

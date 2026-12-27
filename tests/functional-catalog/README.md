@@ -31,7 +31,7 @@ SQL 用例在 `suite.toml` 中继承 `[functional].primary`。用
 
 开发验证用功能 ID 和完整成员 ID 组成选集。两侧原生 `--list-declarations` 提供成员、
 自有输入、执行前提和暂停事实。说明改动本身要验证的功能以及共享测试输入的作用范围。
-[开发验证声明](../../docs/guides/development/test-governance.md#功能声明发现与开发入口)
+[开发验证声明](../../docs/guides/zh/developer-guide/testing/test-governance.md#功能声明发现与开发入口)
 
 使用下面的命令从同一次准备的两个 runner 刷新本页和 SQL suite 表。加上 `--check`
 可检查生成区是否需要更新。
@@ -137,7 +137,6 @@ Group formation, aggregate evaluation, and partial-state merging
 - `sql-case:aggregate/trino_approx_distinct`
 - `sql-case:aggregate/trino_exact_aggregates`
 - `sql-case:aggregate/trino_listagg`
-- `sql-case:aggregate/trino_retired_aggregate_syntax`
 - `sql-case:aggregate/weighted_percentile_cdf_controls`
 - `sql-case:complex-type/complex_any_value`
 - `sql-case:complex-type/complex_group_by`
@@ -153,7 +152,7 @@ Catalog attachment, role-local installation, versions, and restart
 
 **System primary**
 
-- `system-scenario:catalog-state/catalog-attachment-restart` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
+- `system-scenario:catalog-state/dev-memory-restart` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
 - `system-scenario:connector/catalog-fe-restart-cache` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-read-write-runtime` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/catalog-ready-lifecycle` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -176,11 +175,15 @@ Catalog and schema enumeration, metadata visibility, and inspection
 - `sql-case:materialized-view/mv_show_create`
 - `sql-case:materialized-view/mv_show_metadata_shape`
 - `sql-case:materialized-view/system_materialized_views`
+- `sql-case:optimizer/optimizer_rule_stats_dist`
 - `sql-case:sql-reject/iceberg_object_lookup`
+- `sql-case:sql-reject/metadata_admission`
 - `sql-case:sql-reject/system_catalog_contract`
 
 **System primary**
 
+- `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/objects` · [definition](../system-test-runner/src/scenarios/auth_g5/objects.rs)
 - `system-scenario:catalog/opendal-listing-boundary` · [definition](../system-test-runner/src/scenarios/listing.rs)
 - `system-scenario:catalog/real-rest-listing` · [definition](../system-test-runner/src/scenarios/listing_real_rest.rs)
 - `system-scenario:catalog/sdk-listing` · [definition](../system-test-runner/src/scenarios/listing.rs)
@@ -188,6 +191,8 @@ Catalog and schema enumeration, metadata visibility, and inspection
 
 **System secondary**
 
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 
@@ -203,6 +208,7 @@ Task placement against installed or advertised catalog definitions
 
 **System secondary**
 
+- `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 
 ### `catalog.planning`
@@ -211,10 +217,14 @@ Connector metadata planning, admission, and scan preparation
 
 **System primary**
 
-- `system-scenario:catalog-planning/direct-and-proxied-provider-rows` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:catalog/provider-read-queued-progress` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/direct-and-proxied-connector-rows` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/independent-progress-during-held-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog/connector-read-queued-progress` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+
+**System secondary**
+
+- `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 
 ### `catalog.publication`
 
@@ -244,6 +254,19 @@ View definition, replacement, resolution, and removal
 - `sql-case:iceberg-rest/iceberg_rest_view_replace`
 - `sql-case:sort/canonical_view_retention`
 
+**System primary**
+
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/views-mv` · [definition](../system-test-runner/src/scenarios/auth_g5/views_mv.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `collection.array`
 
 Array construction, indexing, ordering, coercion, and value comparison
@@ -270,6 +293,7 @@ Array construction, indexing, ordering, coercion, and value comparison
 - `sql-case:complex-type/complex_test_array_sortby`
 - `sql-case:complex-type/complex_test_arrays_overlap`
 - `sql-case:complex-type/complex_test_arrays_zip`
+- `sql-case:complex-type/single_expression_depth63_map`
 - `sql-case:function/concat_array_family`
 
 ### `collection.lambda`
@@ -307,6 +331,8 @@ Coordinator start, drain, shutdown, and in-flight control
 
 **System primary**
 
+- `system-scenario:auth-8/gateway-startup` · [definition](../system-test-runner/src/scenarios/auth_g5/gateway_startup.rs)
+- `system-scenario:auth-g5/gateway` · [definition](../system-test-runner/src/scenarios/auth_g5/gateway.rs)
 - `system-scenario:coordinator-lifecycle/blue-green-session-cutover` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
 - `system-scenario:coordinator-lifecycle/crash-during-slow-read` · [definition](../system-test-runner/src/scenarios/query_lifecycle/coordinator_crash.rs)
 - `system-scenario:coordinator-lifecycle/crash-with-retained-terminal` · [definition](../system-test-runner/src/scenarios/query_lifecycle/coordinator_crash.rs)
@@ -328,6 +354,7 @@ Common table expression binding, sharing, and consumer execution
 - `sql-case:cte/cte_multicast_evaluated_once`
 - `sql-case:cte/cte_multicast_retained_self_join`
 - `sql-case:cte/cte_recursive`
+- `sql-case:cte/cte_unused_reference_dist`
 
 **System primary**
 
@@ -342,7 +369,6 @@ Decimal precision, arithmetic, storage, and overflow behavior
 
 - `sql-case:decimal/abs_result_width_contract`
 - `sql-case:decimal/decimal_error_policy_contract`
-- `sql-case:decimal/decimal_largeint_add_sub`
 - `sql-case:decimal/decimal_legacy_mul_effect`
 - `sql-case:decimal/decimal_overflow_promotion_contract`
 - `sql-case:decimal/decimal_type_carrier_boundary`
@@ -412,6 +438,10 @@ Exchange flow control, backpressure, and progress
 - `system-scenario:exchange/control-liveness` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 - `system-scenario:exchange/long-wait-without-idle-failure` · [definition](../system-test-runner/src/scenarios/exchange_flow.rs)
 
+**System secondary**
+
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+
 ### `exchange.gather`
 
 Gather exchange delivery from many senders to one receiver
@@ -420,6 +450,7 @@ This entry covers delivery through the gather stage and its use in a distributed
 
 **System secondary**
 
+- `system-scenario:connector/iceberg-cold-projection` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection.rs)
 - `system-scenario:limit/distributed-stages` · [definition](../system-test-runner/src/scenarios/query_lifecycle/distributed_limit.rs)
 
 ### `exchange.layout`
@@ -447,6 +478,10 @@ Exchange identity, route replay, and independently closing delivery edges
 - `system-scenario:task-execution/multicast-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 - `system-scenario:task-execution/same-edge-normal-close-keeps-sibling` · [definition](../system-test-runner/src/scenarios/exchange_normal_close.rs)
 
+**System secondary**
+
+- `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
+
 ### `filter`
 
 Predicate evaluation, coercion, and SQL three-valued filtering
@@ -471,6 +506,16 @@ Predicate evaluation, coercion, and SQL three-valued filtering
 - `sql-case:filter/filter_region_group_by_threshold`
 - `sql-case:filter/test_clone_expr`
 - `sql-case:filter/test_scan_predicate_expr_reuse`
+- `sql-case:filter/wide_predicate_terms`
+
+**System primary**
+
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.ddl`
 
@@ -495,6 +540,11 @@ Iceberg namespace and table definition and property management
 - `sql-case:iceberg-ddl/table_properties_unset_if_exists`
 - `sql-case:iceberg-ddl/trc6c_temporal_storage`
 - `sql-case:iceberg-ddl/trino_reject_provider_contract`
+
+**System secondary**
+
+- `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.defaults`
 
@@ -527,6 +577,10 @@ Iceberg column defaults and their application to existing and new rows
 
 - `system-scenario:connector/iceberg-complex-defaults` · [definition](../system-test-runner/src/scenarios/iceberg_complex_defaults.rs)
 
+**System secondary**
+
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `iceberg.delete`
 
 Iceberg delete planning, applicability, and row removal
@@ -545,18 +599,24 @@ Applying already-published delete records during scans belongs to iceberg.delete
 - `sql-case:iceberg-dml/dv_delete_distributed`
 - `sql-case:iceberg-dml/equality_delete_schema_evolution`
 - `sql-case:iceberg-dml/iceberg_rest_distributed_delete`
+- `sql-case:iceberg-dml/metadata_delete_writer_partitions`
 - `sql-case:iceberg-dml/partition_evolution_delete`
 - `sql-case:iceberg-dml/partition_evolution_v3_delete`
 - `sql-case:iceberg-dml/rwm18_delete_without_where`
 - `sql-case:iceberg-dml/rwm18_explain_delete`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_existing_deletes`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_identity`
+- `sql-case:iceberg-dml/rwm18_metadata_delete_nanosecond_transform`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_null_partition`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_partition_evolution`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_row_level_fallback`
 - `sql-case:iceberg-dml/rwm18_metadata_delete_transforms`
 - `sql-case:iceberg-dml/rwm18_read_absorption`
 - `sql-case:iceberg-dml/sqlx2_delete_unsupported_predicate_rejected`
+
+**System primary**
+
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `iceberg.delete-read`
 
@@ -566,6 +626,9 @@ Application of Iceberg delete records to reads across formats and snapshots
 
 - `system-scenario:connector/iceberg-delete-applicability` · [definition](../system-test-runner/src/scenarios/iceberg_delete_applicability.rs)
 - `system-scenario:connector/iceberg-delete-warm-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_delete_warm.rs)
+- `system-scenario:connector/iceberg-large-read-default` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:connector/iceberg-split-replay` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
+- `system-scenario:connector/iceberg-static-read-expanded` · [definition](../system-test-runner/src/scenarios/iceberg_large_read.rs)
 
 ### `iceberg.dml`
 
@@ -574,6 +637,7 @@ Iceberg insert, update, merge, and write-side value adaptation
 **SQL primary**
 
 - `sql-case:iceberg-dml/connector_data_mutation_add_files`
+- `sql-case:iceberg-dml/connector_data_mutation_add_files_legacy_layouts`
 - `sql-case:iceberg-dml/connector_data_mutation_add_files_nested`
 - `sql-case:iceberg-dml/create_insert_select`
 - `sql-case:iceberg-dml/ctas`
@@ -589,7 +653,6 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `sql-case:iceberg-dml/insert_delete_select`
 - `sql-case:iceberg-dml/insert_exact_numeric_input`
 - `sql-case:iceberg-dml/insert_implicit_varchar_varbinary_rejected`
-- `sql-case:iceberg-dml/insert_overwrite_retired`
 - `sql-case:iceberg-dml/insert_values_select_repeated`
 - `sql-case:iceberg-dml/int_insert_cast`
 - `sql-case:iceberg-dml/merge_insert_row_id_unique`
@@ -625,8 +688,16 @@ Iceberg insert, update, merge, and write-side value adaptation
 - `sql-case:iceberg-rest/trc6c_temporal_ctas`
 - `sql-case:iceberg-rest/trino_prepared_write`
 
+**System primary**
+
+- `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
+
 **System secondary**
 
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-writer-row-level` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 - `system-scenario:connector/distributed-writer-row-level-small-slots` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
 
@@ -636,7 +707,8 @@ Iceberg metadata and data compatibility across engines
 
 **SQL primary**
 
-- `sql-case:iceberg-compatibility/java_timestamptz_write_adaptation`
+- `sql-case:iceberg-compatibility/append_without_sketches_keeps_ndv`
+- `sql-case:iceberg-compatibility/composite_scan_units`
 - `sql-case:iceberg-compatibility/java_uuid_write_rejected`
 - `sql-case:iceberg-compatibility/java_variant_bounds_hint`
 - `sql-case:iceberg-compatibility/java_variant_dv_delete`
@@ -644,10 +716,10 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/java_variant_shredded_read`
 - `sql-case:iceberg-compatibility/java_variant_timestamp_render`
 - `sql-case:iceberg-compatibility/java_variant_unshredded_read`
-- `sql-case:iceberg-compatibility/java_variant_write_rejected`
 - `sql-case:iceberg-compatibility/novarocks_affine_write_read_by_spark`
 - `sql-case:iceberg-compatibility/novarocks_mor_lineage_spark_read`
 - `sql-case:iceberg-compatibility/novarocks_rest_minio_v2_position_delete_read_by_spark`
+- `sql-case:iceberg-compatibility/row_group_scan_units`
 - `sql-case:iceberg-compatibility/rwm16_append_manifests_read_by_spark`
 - `sql-case:iceberg-compatibility/rwm16_row_delta_manifests_read_by_spark`
 - `sql-case:iceberg-compatibility/rwm18_metadata_delete_read_by_spark`
@@ -657,8 +729,6 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_delete_materialization`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_historical_encoding`
 - `sql-case:iceberg-compatibility/spark_rest_manifest_lineage_mixed`
-- `sql-case:iceberg-compatibility/spark_rest_minio_composite_scan_units`
-- `sql-case:iceberg-compatibility/spark_rest_minio_row_group_scan_units`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_complex_nested`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_metadata_tables`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_partition_evolution`
@@ -671,9 +741,11 @@ Iceberg metadata and data compatibility across engines
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_schema_readd`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_timestamp_ns`
 - `sql-case:iceberg-compatibility/spark_rest_minio_v3_update_merge`
-- `sql-case:iceberg-compatibility/spark_v2_upgrade_first_novarocks_write`
 - `sql-case:iceberg-compatibility/spark_v2_upgrade_lineage_mor`
+- `sql-case:iceberg-compatibility/timestamptz_write_adaptation`
 - `sql-case:iceberg-compatibility/trc6c_temporal_add_files_range`
+- `sql-case:iceberg-compatibility/v2_upgrade_first_novarocks_write`
+- `sql-case:iceberg-compatibility/variant_write_rejected`
 - `sql-case:iceberg-compatibility/writer_wide_page`
 - `sql-case:iceberg-hms/iceberg_hms_read_only_compatibility`
 
@@ -698,6 +770,14 @@ Iceberg metadata projections and snapshot or manifest inspection
 - `sql-case:iceberg/novarocks_full_metadata_depth64`
 - `sql-case:iceberg/novarocks_history_future_partition_source`
 
+**System primary**
+
+- `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `iceberg.partitioning`
 
 Iceberg partition specs and evolution of partition transforms
@@ -718,11 +798,19 @@ Iceberg file, manifest, and partition elimination during scans
 - `sql-case:iceberg/iceberg_scan_pruning_correctness`
 - `sql-case:iceberg/runtime_file_pruning`
 
+**SQL secondary**
+
+- `sql-case:tpc-h/lineitem_calendar_pruning`
+
 **System primary**
 
 - `system-scenario:connector/iceberg-manifest-pruning` · [definition](../system-test-runner/src/scenarios/iceberg_manifest_pruning.rs)
 - `system-scenario:connector/predicate-page-index-pruning` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
+
+**System secondary**
+
+- `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
 
 ### `iceberg.publication`
 
@@ -731,6 +819,13 @@ Iceberg commit validation, conflict handling, and snapshot publication
 **SQL primary**
 
 - `sql-case:iceberg-publication/append_reprepare`
+- `sql-case:iceberg-publication/branch_delete_lost_reply`
+- `sql-case:iceberg-publication/calendar_merge_conflict`
+- `sql-case:iceberg-publication/calendar_metadata_append`
+- `sql-case:iceberg-publication/calendar_row_delete_serializable`
+- `sql-case:iceberg-publication/calendar_row_delete_snapshot`
+- `sql-case:iceberg-publication/calendar_update_conflict`
+- `sql-case:iceberg-publication/calendar_update_disjoint`
 - `sql-case:iceberg-publication/ctas_contracts`
 - `sql-case:iceberg-publication/ctas_publication_failures`
 - `sql-case:iceberg-publication/dangling_dv`
@@ -784,9 +879,18 @@ Iceberg scan results, lineage, and data decoding
 
 **System primary**
 
-- `system-scenario:connector/iceberg-typed-read-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:connector/iceberg-cold-projection` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery/cold_projection.rs)
+- `system-scenario:connector/iceberg-progressive-discovery` · [definition](../system-test-runner/src/scenarios/iceberg_progressive_discovery.rs)
+- `system-scenario:connector/iceberg-scan-data` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:iceberg/multi-file-range-reads` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
 - `system-scenario:iceberg/short-range-concurrent` · [definition](../system-test-runner/src/scenarios/iceberg_range_reads.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g2/metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:connector/iceberg-large-schema-statements` · [definition](../system-test-runner/src/scenarios/iceberg_large_schema.rs)
 
 ### `iceberg.refs`
 
@@ -803,13 +907,18 @@ Iceberg branches, tags, and historical snapshot resolution
 - `sql-case:iceberg/time_travel_unreferenced_snapshot_schema`
 - `sql-case:iceberg/update_branch_sequence`
 
+**System secondary**
+
+- `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `iceberg.rest`
 
 Iceberg REST catalog integration and request behavior
 
 **System primary**
 
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:connector/role-local-rest-identity` · [definition](../system-test-runner/src/scenarios/role_local_rest_identity.rs)
 - `system-scenario:connector/vended-credential-late-close` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/vended-credential-read-write` · [definition](../system-test-runner/src/scenarios/connector.rs)
@@ -819,7 +928,16 @@ Iceberg REST catalog integration and request behavior
 
 **System secondary**
 
+- `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/vended-credential-write-outcome` · [definition](../system-test-runner/src/scenarios/connector.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 - `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
@@ -901,6 +1019,7 @@ Join matching, multiplicity, null semantics, and outer row preservation
 - `sql-case:join/join_partition_hash`
 - `sql-case:join/join_predicate_expr_reuse`
 - `sql-case:join/join_predicate_move_around`
+- `sql-case:join/join_pruned_partition`
 - `sql-case:join/join_pruned_right_outer_bucket_shuffle`
 - `sql-case:join/join_range_direct_mapping`
 - `sql-case:join/join_reorder_no_op_invocations`
@@ -933,7 +1052,9 @@ JSON value identity, field and path access, and SQL conversion semantics
 - `sql-case:complex-type/f7_json_relations`
 - `sql-case:complex-type/json_list_semantic_schema`
 - `sql-case:complex-type/json_path_array_lambda`
+- `sql-case:complex-type/trc11_legacy_json_exchange`
 - `sql-case:function/json_path_scalar`
+- `sql-case:function/trc11_legacy_json`
 - `sql-case:sql-reject/json_path_analyze_error`
 
 **System primary**
@@ -977,12 +1098,22 @@ Materialized view definition eligibility and explicit capability rejection
 - `sql-case:materialized-view/iceberg_ivm_union_shape_rejects_unsupported`
 - `sql-case:materialized-view/iceberg_rest_mv_ddl_errors`
 - `sql-case:materialized-view/iceberg_rest_mv_storage_capability_required`
-- `sql-case:materialized-view/reject_starrocks_storage_engine`
 - `sql-case:materialized-view/trino_mv_aggregate_admission`
+- `sql-case:mv-storage/mv_manual_maintenance`
+
+**System primary**
+
+- `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.aggregate`
 
 Incremental aggregate state, repair, and refresh continuation
+
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
 
 **System primary**
 
@@ -997,6 +1128,12 @@ Incremental aggregate state, repair, and refresh continuation
 - `system-scenario:mv/private-aggregate-conformance/join-empty-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 - `system-scenario:mv/private-aggregate-conformance/present-repair-scope` · [definition](../system-test-runner/src/scenarios/mv_recovery/private_aggregate/conformance.rs)
 
+**System secondary**
+
+- `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-state` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `mv.lifecycle`
 
 Materialized view creation, discovery, administration, and dependency lifecycle
@@ -1010,13 +1147,13 @@ Materialized view creation, discovery, administration, and dependency lifecycle
 - `sql-case:materialized-view/materialized_view_states_contract`
 - `sql-case:materialized-view/mv_lifecycle_edges`
 - `sql-case:materialized-view/mv_public_view_lifecycle`
-- `sql-case:materialized-view/mv_retired_management_calls`
 - `sql-case:materialized-view/mv_view_non_current_read_rejected`
 - `sql-case:mv-storage/mv_catalog_discovery_isolation`
 - `sql-case:mv-storage/mv_catalog_isolation`
 
 **System primary**
 
+- `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:catalog-state/drop-with-mv-reference` · [definition](../system-test-runner/src/scenarios/catalog_state.rs)
 - `system-scenario:mv/base-identity-replacement` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 
@@ -1027,7 +1164,6 @@ Materialized view visibility, publication conflicts, and verification
 **SQL primary**
 
 - `sql-case:iceberg-ivm/iceberg_mv_delete_verification_insufficient`
-- `sql-case:iceberg-ivm/iceberg_mv_target_enumeration_incomplete`
 - `sql-case:mv-storage/iceberg_ivm_empty_delta_metadata_only`
 - `sql-case:mv-storage/iceberg_ivm_refresh_policy_metadata`
 - `sql-case:mv-storage/mv_atomic_repartition`
@@ -1043,7 +1179,6 @@ Materialized view visibility, publication conflicts, and verification
 - `sql-case:mv-storage/mv_storage_contract_frozen_external_main`
 - `sql-case:mv-storage/mv_storage_contract_metadata_only_publication`
 - `sql-case:mv-storage/mv_storage_contract_physical_occ_conflict`
-- `sql-case:mv-storage/mv_storage_contract_postcommit_projection_failure`
 - `sql-case:mv-storage/mv_storage_contract_shared_document_revisions`
 - `sql-case:mv-storage/spark_mv_pending_external_maintenance`
 
@@ -1051,6 +1186,15 @@ Materialized view visibility, publication conflicts, and verification
 
 - `system-scenario:mv/current-dependency-recheck` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/first-refresh-staging` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-state` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.recovery`
 
@@ -1069,10 +1213,20 @@ Materialized view reconstruction and recovery after interrupted or lost state
 
 **System primary**
 
+- `system-scenario:auth-g4/policy-state` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/content-deployment-budget` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/lake-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/name-grace-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/staged-published-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
-- `system-scenario:mv/state-store-restart` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+
+**System secondary**
+
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 ### `mv.refresh`
 
@@ -1095,6 +1249,7 @@ Materialized view refresh strategies and incremental result maintenance
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_base_reorder_columns`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_base_type_change_referenced`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_base_uuid_changed`
+- `sql-case:iceberg-ivm/iceberg_ivm_a11_complete_mapping_rebind`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_full_rebuild_after_evolution`
 - `sql-case:iceberg-ivm/iceberg_ivm_a11_target_field_id_mismatch`
 - `sql-case:iceberg-ivm/iceberg_ivm_a1_large_delta_mixed`
@@ -1172,10 +1327,25 @@ Materialized view refresh strategies and incremental result maintenance
 
 **System primary**
 
+- `system-scenario:auth-g3/mv-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-refresh` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/policies` · [definition](../system-test-runner/src/scenarios/auth_g5/policies.rs)
 - `system-scenario:mv/concurrent-external-refresh` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 - `system-scenario:mv/content-late-landing` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/content-unknown-publication` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
 - `system-scenario:mv/external-refresh-and-cold-recovery` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 
 ### `mv.rewrite`
 
@@ -1200,10 +1370,24 @@ Query substitution using materialized views and rewrite eligibility
 - `sql-case:mv-rewrite/mv_rewrite_unordered_alias_expr`
 - `sql-case:mv-rewrite/mv_view_version_blocks_rewrite`
 
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
+
 **System primary**
 
+- `system-scenario:auth-g4/policy-rewrite` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:mv/rewrite-final-target-binding` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+- `system-scenario:mv/rewrite-index-external-changes` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/external.rs)
+- `system-scenario:mv/rewrite-index-partial-discovery` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/partial.rs)
+- `system-scenario:mv/rewrite-index-restart-and-shutdown` · [definition](../system-test-runner/src/scenarios/mv_recovery/reconciliation/restart.rs)
 - `system-scenario:mv/rewrite-pinned-projection` · [definition](../system-test-runner/src/scenarios/mv_recovery.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/mv-transition` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `mv.storage`
 
@@ -1235,50 +1419,30 @@ Materialized view storage identities, layout, and result read contracts
 - `sql-case:mv-storage/spark_rest_minio_v3_mv_direct_read`
 - `sql-case:mv-storage/trino_mv_column_names`
 
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
+
 **System primary**
 
+- `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-append` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/role-local-rest-mv` · [definition](../system-test-runner/src/scenarios/role_local_rest_mv.rs)
 - `system-scenario:mv/document-consistent-read` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
 - `system-scenario:mv/document-expiry-channel` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
 - `system-scenario:mv/document-keyed-writes` · [definition](../system-test-runner/src/scenarios/mv_uea7_documents.rs)
+- `system-scenario:mv/manual-maintenance` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-failures` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
+- `system-scenario:mv/manual-maintenance-files` · [definition](../system-test-runner/src/scenarios/mv_recovery/manual_maintenance.rs)
 - `system-scenario:mv/storage-contract` · [definition](../system-test-runner/src/scenarios/mv_uea7_storage.rs)
 
-### `native.ingress`
+**System secondary**
 
-Native request bounds, admission, and concurrent control
-
-**System primary**
-
-- `system-scenario:control-rpc/observation-isolation` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
-- `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/query-message-bounds` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-
-### `native.trust`
-
-Role-local transport authentication and authorization
-
-**System primary**
-
-- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:rpc-trust/automatic-dns` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/automatic-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:rpc-trust/directional-pem-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:rpc-trust/directional-plaintext-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
-- `system-scenario:rpc-trust/pem-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/pem-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/plaintext-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/reject-automatic-pem-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/reject-jwt-domain-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
-- `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-nested` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:mv/concurrent-refresh-auto-expiry` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
+- `system-scenario:mv/refresh-snapshot-expiration-disabled` · [definition](../system-test-runner/src/scenarios/mv_recovery/snapshot_expiration.rs)
 
 ### `object-storage`
 
@@ -1327,6 +1491,7 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 
 **SQL primary**
 
+- `sql-case:optimizer/broadcast_grounded_build_dist`
 - `sql-case:optimizer/broadcast_risk_backend_count_flip`
 - `sql-case:optimizer/broadcast_risk_fallback_large_build_rejected`
 - `sql-case:optimizer/broadcast_risk_fallback_large_build_rejected_dist`
@@ -1336,20 +1501,26 @@ Distribution choices, reuse, and broadcast admission in optimized plans
 - `sql-case:optimizer/broadcast_risk_single_node`
 - `sql-case:optimizer/broadcast_risk_small_build_kept`
 - `sql-case:optimizer/broadcast_risk_small_build_kept_dist`
-- `sql-case:optimizer/broadcast_risk_wide_build_uncertain_rejected`
-- `sql-case:optimizer/broadcast_risk_wide_build_uncertain_rejected_dist`
 - `sql-case:optimizer/broadcast_risk_zero_stats`
 - `sql-case:optimizer/broadcast_risk_zero_stats_dist`
 - `sql-case:optimizer/distribution_join_broadcast_gate`
 - `sql-case:optimizer/distribution_join_downstream_reuse`
 - `sql-case:optimizer/distribution_join_shuffle_reuse`
+- `sql-case:optimizer/downstream_partition_reporting_dist`
 - `sql-case:optimizer/g3_broadcast_join_output_inherits_left_hash`
 - `sql-case:optimizer/g3_broadcast_right_outer_does_not_inherit`
 - `sql-case:optimizer/g3_passthrough_chain_output_inherits_child`
 - `sql-case:optimizer/g4_hash_distribution_source`
 - `sql-case:optimizer/g7_equivalence_inner_join`
 - `sql-case:optimizer/g7_equivalence_outer_join_guard`
+- `sql-case:optimizer/join_distribution_policy_dist`
+- `sql-case:optimizer/join_equivalent_partition_reuse_dist`
+- `sql-case:optimizer/join_multi_key_partition_order_dist`
 - `sql-case:optimizer/materialized_output_layout_dist`
+
+**SQL secondary**
+
+- `sql-case:session/join_distribution_session_properties`
 
 ### `optimizer.expression`
 
@@ -1365,6 +1536,10 @@ Scalar simplification, constant folding, and expression sharing
 - `sql-case:optimizer/strict_equivalence_facts`
 - `sql-case:optimizer/trino_numeric_operator_folding`
 
+**SQL secondary**
+
+- `sql-case:tpc-h/lineitem_calendar_pruning`
+
 ### `optimizer.plan`
 
 Plan inspection and general optimizer decisions visible in the plan
@@ -1375,11 +1550,19 @@ Plan inspection and general optimizer decisions visible in the plan
 - `sql-case:optimizer/baseline_inner_join`
 - `sql-case:optimizer/column_id_binding_repeat_using`
 - `sql-case:optimizer/cost_model_explain`
+- `sql-case:optimizer/cross_join_elimination_dist`
 - `sql-case:optimizer/disable_join_commutativity`
 - `sql-case:optimizer/explain_analyze_actuals`
 - `sql-case:optimizer/explain_logical`
+- `sql-case:optimizer/join_projection_reordering_dist`
+- `sql-case:optimizer/join_reordering_dist`
+- `sql-case:optimizer/planning_estimates_dist`
 - `sql-case:optimizer/union_distinct_to_aggregate`
 - `sql-case:optimizer/window_ordering_reuses_child_sort`
+
+**SQL secondary**
+
+- `sql-case:optimizer/optimizer_rule_stats_dist`
 
 ### `optimizer.predicate`
 
@@ -1392,6 +1575,7 @@ Predicate derivation, movement, and pushdown in optimized plans
 - `sql-case:optimizer/derive_join_not_null_inner`
 - `sql-case:optimizer/derive_join_not_null_leftsemi`
 - `sql-case:optimizer/join_residual_effects`
+- `sql-case:optimizer/outer_join_filter_order`
 - `sql-case:optimizer/predicate_pushdown_scan_disabled_dist`
 - `sql-case:optimizer/predicate_relation_demand`
 - `sql-case:optimizer/residual_lowest_cover_join`
@@ -1439,21 +1623,21 @@ Paimon catalog admission and query behavior
 
 **SQL primary**
 
-- `sql-case:paimon/append_and_types` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/deduplicate_current_snapshot` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/filter_limit` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/iceberg_paimon_read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/schema_evolution` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
-- `sql-case:paimon/unsupported_capabilities` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/append_and_types` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/deduplicate_current_snapshot` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/filter_limit` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/iceberg_paimon_read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/schema_evolution` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
+- `sql-case:paimon/unsupported_capabilities` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14)
 
 **System primary**
 
-- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-read-data` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
-- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/iceberg-paimon-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-merge-filter-correctness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-read-data` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-snapshot-and-schema` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-unsupported-and-binding` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
 
 ### `plan.capacity`
 
@@ -1463,6 +1647,7 @@ Admission limits for compiled plan packages and constant payloads
 
 - `system-scenario:task-creation/default-optional-fold` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 - `system-scenario:task-creation/default-static-values` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
+- `system-scenario:task-creation/header-only-response-boundary` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 - `system-scenario:task-creation/large-static-values` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 - `system-scenario:task-creation/oversize-fragment-refusal` · [definition](../system-test-runner/src/scenarios/task_creation_constant_capacity.rs)
 
@@ -1472,22 +1657,40 @@ Output expression binding, naming, and row projection
 
 **SQL primary**
 
+- `sql-case:project/deep_expression_results`
+- `sql-case:project/output_alias_scope`
 - `sql-case:project/project_arithmetic_cast`
 - `sql-case:project/project_projection_and_limit_counts`
 - `sql-case:project/trino_output_column_naming`
 
+**System secondary**
+
+- `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 ### `query.admission`
 
 Query concurrency, capacity, and Work admission
+
+**SQL primary**
+
+- `sql-case:session/required_workers`
 
 **System primary**
 
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:query-concurrency/16-64-256-governance` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/257-admitted-statements` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-concurrency/full-queue-management` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
 - `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/warehouse-admission` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 
 ### `query.cancel`
 
@@ -1499,19 +1702,24 @@ Query cancellation and cleanup of canceled execution
 
 **System primary**
 
+- `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/distributed-reader-cancel` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:connector/distributed-reader-kill-connection` · [definition](../system-test-runner/src/scenarios/connector.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
-- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
-- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/held-iceberg-read` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:query-cancel/held-scan-producer` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:query-cancel/unreachable-peer-local-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle/unreachable_peer.rs)
 - `system-scenario:result-delivery/unread-body-cancel` · [definition](../system-test-runner/src/scenarios/result_delivery_closing.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 
 **System secondary**
 
+- `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 - `system-scenario:catalog/sdk-listing-cancellation` · [definition](../system-test-runner/src/scenarios/listing.rs)
-- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:connector/paimon-cancel-and-budget` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/paimon.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:task-execution/cte-retained-cancel` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 ### `query.memory`
@@ -1524,14 +1732,21 @@ Runtime query memory attribution and retention
 
 **System primary**
 
-- `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
+- `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
+- `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:memory-attribution/observation-families` · [definition](../system-test-runner/src/scenarios/memory_attribution.rs)
+- `system-scenario:query-memory/ordered-segments` · [definition](../system-test-runner/src/scenarios/ordered_memory.rs)
 - `system-scenario:task-creation/creation-payload-lifetime` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-execution/cte-retained-query-limit` · [definition](../system-test-runner/src/scenarios/exchange_flow_cte_retained.rs)
 
 **System secondary**
 
-- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:catalog-planning/worker-memory-refusal-and-recovery` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/catalog_planning.rs)
+- `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
 
 ### `query.recovery`
 
@@ -1554,6 +1769,17 @@ Query recovery or explicit failure after execution participants exit
 - `system-scenario:query-recovery/no-effect-read-after-worker-exit` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:query-recovery/write-after-worker-exit` · [definition](../system-test-runner/src/scenarios/write_after_worker_exit.rs)
 
+**System secondary**
+
+- `system-scenario:execution-failure/last-driver-failure-group-stop` · [definition](../system-test-runner/src/scenarios/execution_failure.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
+- `system-scenario:result-delivery/root-data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/root_data_outage.rs)
+- `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+- `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+
 ### `query.result`
 
 Query result layout, delivery, replay, and retention
@@ -1571,14 +1797,16 @@ Query result layout, delivery, replay, and retention
 - `system-scenario:result-delivery/many-small-rows-cross-segment` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_rows.rs)
 - `system-scenario:result-delivery/minimum-new-row-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
 - `system-scenario:result-delivery/one-byte-continuation-normal-wire` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
-- `system-scenario:result-delivery/producer-exit-participation-retention` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
+- `system-scenario:result-delivery/producer-exit-node-execution-retention` · [definition](../system-test-runner/src/scenarios/result_delivery_trino_retention.rs)
 - `system-scenario:result-delivery/producer-wait-query-deadline-separation` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
+- `system-scenario:result-delivery/root-data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/root_data_outage.rs)
 - `system-scenario:result-delivery/root-read-profile-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery.rs)
 - `system-scenario:result-delivery/root-reply-kind-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/root-reply-prefix-only-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/root-reply-profile-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/root-reply-valid-row-prefix-suffix-refusal` · [definition](../system-test-runner/src/scenarios/result_delivery_root_reply.rs)
 - `system-scenario:result-delivery/slow-client-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
+- `system-scenario:result-delivery/small-window-ack-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
 - `system-scenario:result-delivery/unread-client-progress` · [definition](../system-test-runner/src/scenarios/result_delivery_progress.rs)
 
 ### `query.timeout`
@@ -1587,6 +1815,7 @@ Query deadlines, timeout reporting, and cleanup
 
 **SQL primary**
 
+- `sql-case:query-lifecycle/planning-timeout`
 - `sql-case:query-lifecycle/profile-timeout-cleanup`
 - `sql-case:query-lifecycle/timeout-cleanup`
 
@@ -1595,25 +1824,37 @@ Query deadlines, timeout reporting, and cleanup
 - `system-scenario:query-timeout/statement-deadline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
 - `system-scenario:result-delivery/original-query-deadline-cancels-producer-wait` · [definition](../system-test-runner/src/scenarios/result_delivery_deadline.rs)
 
+**System secondary**
+
+- `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+
 ### `role.configuration`
 
 Native role settings, directories, and startup readiness
 
 **System primary**
 
+- `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-errors` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g5/errors` · [definition](../system-test-runner/src/scenarios/auth_g5/errors.rs)
+- `system-scenario:auth-g5/remote-auth` · [definition](../system-test-runner/src/scenarios/auth_g5/remote_auth.rs)
 - `system-scenario:deployment/example-role-directories` · [definition](../system-test-runner/src/scenarios/example_role_directories.rs)
 - `system-scenario:deployment/role-directories-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories.rs)
 - `system-scenario:deployment/role-startup-sigterm` · [definition](../system-test-runner/src/scenarios/role_startup.rs)
 
 **System secondary**
 
+- `system-scenario:auth-2/jwt-keys` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
+- `system-scenario:auth-2/ldap-bind` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
+- `system-scenario:auth-2/mixed-identity` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 
 ### `role.health`
 
@@ -1621,7 +1862,14 @@ Native role health discovery and endpoint behavior
 
 **System primary**
 
+- `system-scenario:auth-2/ldap-concurrency` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:deployment/role-health-trino-484` · [definition](../system-test-runner/src/scenarios/role_directories/health.rs)
+- `system-scenario:work-termination/fe-root-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+- `system-scenario:work-termination/worker-control-panic` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `row-type`
 
@@ -1637,6 +1885,46 @@ ROW fields, nested structure, ordering, and type compatibility
 - `sql-case:complex-type/complex_struct_union_field_order`
 - `sql-case:complex-type/complex_struct_uppercase`
 - `sql-case:complex-type/temporal_nested_grouping`
+
+### `rpc.ingress`
+
+Native request bounds, admission, and concurrent control
+
+**System primary**
+
+- `system-scenario:control-rpc/observation-isolation` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
+- `system-scenario:rpc-ingress/apply-reply-capacity-refusal` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/async-scheduling-pressure` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/blocking-saturation-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
+- `system-scenario:rpc-ingress/concurrent-short-statements` · [definition](../system-test-runner/src/scenarios/result_delivery_concurrency.rs)
+- `system-scenario:rpc-ingress/current-gate-observation` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/outer-preflight-rejection` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/partial-body-deadline` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/query-message-bounds` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+- `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
+
+### `rpc.trust`
+
+Role-local transport authentication and authorization
+
+**System primary**
+
+- `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:rpc-trust/automatic-dns` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/automatic-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/directional-automatic-dns` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-pem-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/directional-plaintext-ip` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:rpc-trust/pem-encoded-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/pem-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/plaintext-ip` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-automatic-pem-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-jwt-domain-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/reject-plaintext-tls-mismatch` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-automatic` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
+- `system-scenario:rpc-trust/vended-credential-transport-parity-pem` · [definition](../system-test-runner/src/scenarios/rpc_trust.rs)
 
 ### `runtime-filter`
 
@@ -1696,6 +1984,7 @@ Runtime filter generation, delivery, and safe application
 - `system-scenario:runtime-filter/cancel-terminal-ack-replay` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-contract-digest-corrupt` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/feedback-unavailable` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
+- `system-scenario:runtime-filter/final-node-execution-diagnostics` · [definition](../system-test-runner/src/scenarios/runtime_filter/final_node_execution.rs)
 - `system-scenario:runtime-filter/foreign-attempt-rejection` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 - `system-scenario:runtime-filter/partitioned-feedback-pruning` · [definition](../system-test-runner/src/scenarios/runtime_filter.rs)
 
@@ -1711,8 +2000,10 @@ Scalar function binding, admission, and general evaluation
 
 **SQL primary**
 
+- `sql-case:function/deep_reentry_results`
 - `sql-case:function/function_binary_functions`
 - `sql-case:function/function_binary_type`
+- `sql-case:function/function_call_visibility`
 - `sql-case:function/function_filter_same_columns`
 - `sql-case:function/function_intrinsic_admission`
 - `sql-case:function/function_named_arguments`
@@ -1720,7 +2011,6 @@ Scalar function binding, admission, and general evaluation
 - `sql-case:function/function_typeof`
 - `sql-case:function/function_typeof_temporal`
 - `sql-case:function/function_uuid`
-- `sql-case:function/legacy_function_calls_retired`
 - `sql-case:function/murmur_numeric_text`
 
 ### `scalar-function.control`
@@ -1778,7 +2068,10 @@ Date and time functions, formatting, and boundary arithmetic
 
 **SQL secondary**
 
+- `sql-case:function/function_to_datetime`
+- `sql-case:function/function_typeof_temporal`
 - `sql-case:join/temporal_zoned_shuffle`
+- `sql-case:materialized-view/b8a_mv_definition_effects`
 
 ### `scan.parallelism`
 
@@ -1787,7 +2080,7 @@ Data-split placement and scan producer execution across pipelines
 **System primary**
 
 - `system-scenario:scan/multi-split-dop` · [definition](../system-test-runner/src/scenarios/connector.rs)
-- `system-scenario:scan/producer-readiness` (paused: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
+- `system-scenario:scan/producer-readiness` (paused: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14) · [definition](../system-test-runner/src/scenarios/scan_readiness.rs)
 
 ### `set-operation`
 
@@ -1827,6 +2120,8 @@ Ordering and ordered Top-N selection, including tie and null behavior
 **SQL primary**
 
 - `sql-case:sort/filter_project_sort_limit_combo`
+- `sql-case:sort/order_by_output_columns`
+- `sql-case:sort/order_by_window_and_distinct`
 - `sql-case:sort/sort_case_non_finite_float_null_semantics`
 - `sql-case:sort/sort_case_non_finite_math_null_semantics`
 - `sql-case:sort/sort_expression_distance`
@@ -1868,6 +2163,17 @@ SQL prepared-statement binding and parameter execution
 
 - `sql-case:project/trino_prepared_statements`
 
+**SQL secondary**
+
+- `sql-case:session/session_prepared_identity`
+
+**System secondary**
+
+- `system-scenario:auth-g2/rule-lifecycle` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+
 ### `sql.session`
 
 SQL session configuration and property semantics
@@ -1875,26 +2181,36 @@ SQL session configuration and property semantics
 **SQL primary**
 
 - `sql-case:session/iceberg_read_block_session_properties`
+- `sql-case:session/join_distribution_session_properties`
+- `sql-case:session/join_reordering_session_properties`
 - `sql-case:session/session_admission_errors`
-- `sql-case:session/session_client_compat_statements`
+- `sql-case:session/session_prepared_identity`
 - `sql-case:session/session_property_registry`
-- `sql-case:session/session_retired_syntax`
 - `sql-case:session/trc5e_trino_session_semantics`
 
 **SQL secondary**
 
 - `sql-case:session/query_memory_per_node`
+- `sql-case:session/required_workers`
 - `sql-case:sql-reject/iceberg_object_lookup`
+
+**System primary**
+
+- `system-scenario:auth-2/mixed-identity` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 
 **System secondary**
 
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 - `system-scenario:connector/static-page-index-defaults` · [definition](../system-test-runner/src/scenarios/connector.rs)
-- `system-scenario:execution-failure/heterogeneous-node-query-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
+- `system-scenario:execution-failure/heterogeneous-query-memory-limits-per-node` · [definition](../system-test-runner/src/scenarios/execution_failure/heterogeneous.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/session-effects` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
@@ -1908,9 +2224,16 @@ SQL parsing, syntax boundaries, and unsupported command forms
 - `sql-case:project/trc5e_deep_nesting`
 - `sql-case:project/trc5e_trino_lexical_semantics`
 - `sql-case:sql-reject/command_family_drift`
-- `sql-case:sql-reject/legacy_statements_retired`
-- `sql-case:sql-reject/metadata_retired_syntax`
 - `sql-case:sql-reject/trailing_token_drift`
+
+**SQL secondary**
+
+- `sql-case:sql-reject/metadata_admission`
+
+**System secondary**
+
+- `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-commands` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `state.lifecycle`
 
@@ -1923,7 +2246,6 @@ Coordinator state lifecycle and restart behavior
 **System primary**
 
 - `system-scenario:coordinator-lifecycle/static-file-disposable-carrier` · [definition](../system-test-runner/src/scenarios/coordinator_lifecycle.rs)
-- `system-scenario:state-family/wipe-start-rebuild` · [definition](../system-test-runner/src/scenarios/state_family.rs)
 
 ### `statistics`
 
@@ -1933,13 +2255,21 @@ Statistics collection, publication, visibility, and cardinality estimation
 
 - `sql-case:statistics/analyze_admission_errors`
 - `sql-case:statistics/analyze_ndv_join`
+- `sql-case:statistics/analyze_reordered_columns`
 - `sql-case:statistics/analyze_synchronous_terminal`
 - `sql-case:statistics/analyze_target_replaced`
 - `sql-case:statistics/ancestor_ndv_survives_table_advance`
 - `sql-case:statistics/collect_on_write_snapshot_truth`
+- `sql-case:statistics/collect_on_write_spark_parent`
 - `sql-case:statistics/iceberg_statistics_puffin_read_by_spark`
+- `sql-case:statistics/insert_updates_only_columns_with_ndv`
+- `sql-case:statistics/ndv_merges_from_separate_snapshots`
+- `sql-case:statistics/ndv_restarts_after_truncate`
+- `sql-case:statistics/ndv_survives_row_level_dml`
 - `sql-case:statistics/optimize_retains_statistics`
+- `sql-case:statistics/partial_analyze_keeps_other_columns`
 - `sql-case:statistics/show_stats_for_contract`
+- `sql-case:statistics/show_stats_with_older_ndv`
 - `sql-case:statistics/stats_aggregate_group_ndv`
 - `sql-case:statistics/stats_catalog_row_count_not_table_name`
 - `sql-case:statistics/stats_multikey_join_ndv`
@@ -1948,6 +2278,7 @@ Statistics collection, publication, visibility, and cardinality estimation
 - `sql-case:statistics/stats_outer_semi_anti_card`
 - `sql-case:statistics/stats_overflow_saturation`
 - `sql-case:statistics/stats_setop_rowcount`
+- `sql-case:statistics/stats_temporal_range`
 - `sql-case:trino-reference/trino_rest_puffin_show_stats`
 
 **SQL secondary**
@@ -1957,6 +2288,11 @@ Statistics collection, publication, visibility, and cardinality estimation
 **System primary**
 
 - `system-scenario:statistics/aggregate-and-collect-on-write` · [definition](../system-test-runner/src/scenarios/distributed_writer.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-metadata` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `subquery`
 
@@ -1968,6 +2304,12 @@ Subquery evaluation, cardinality checks, and correlated results
 - `sql-case:subquery/json_mark_membership`
 - `sql-case:subquery/json_mark_trino_semantics`
 - `sql-case:subquery/scalar_subquery_multi_row_error`
+
+**System secondary**
+
+- `system-scenario:auth-g4/policy-context` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-sources` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `table-function`
 
@@ -1988,6 +2330,12 @@ Table function binding, output rows, and use as a relation
 - `sql-case:table-function/trino_unnest_column_naming`
 - `sql-case:trino-reference/iceberg_table_changes_window`
 
+**System primary**
+
+- `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+
 **System secondary**
 
 - `system-scenario:connector/static-catalog-placement` · [definition](../system-test-runner/src/scenarios/static_catalog_placement.rs)
@@ -2001,8 +2349,6 @@ Snapshot expiration, file compaction, and maintenance procedures
 
 - `sql-case:iceberg-compatibility/spark_v2_upgrade_optimize_unnumbered_history`
 - `sql-case:iceberg-compatibility/spark_v3_optimize_preserves_row_ids`
-- `sql-case:iceberg/iceberg_spark_procedures_basic`
-- `sql-case:iceberg/iceberg_spark_procedures_errors`
 - `sql-case:iceberg/iceberg_v3_expire_snapshots`
 - `sql-case:iceberg/iceberg_v3_optimize_compact_data_files`
 - `sql-case:iceberg/iceberg_v3_optimize_row_lineage`
@@ -2011,9 +2357,20 @@ Snapshot expiration, file compaction, and maintenance procedures
 - `sql-case:iceberg/optimize_parameters`
 - `sql-case:iceberg/optimize_trino_selection`
 
+**SQL secondary**
+
+- `sql-case:mv-storage/mv_manual_maintenance`
+
 **System primary**
 
 - `system-scenario:table-maintenance/target-replacement` · [definition](../system-test-runner/src/scenarios/table_maintenance.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/actions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-mutations` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:catalog-publication/expiry-concurrency` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
 
 ### `task.lifecycle`
 
@@ -2021,35 +2378,41 @@ Native Task creation, progress, retry, and closure
 
 **SQL primary**
 
-- `sql-case:query-lifecycle/task-context-establish-ack-loss`
 - `sql-case:query-lifecycle/task-create-ack-loss`
-- `sql-case:query-lifecycle/task-lease-renewal-ack-loss`
+- `sql-case:query-lifecycle/task-creation-header-ack-loss`
+- `sql-case:query-lifecycle/task-status-subscription-recovery`
 - `sql-case:query-lifecycle/task-update-ack-loss`
 
 **System primary**
 
+- `system-scenario:control-rpc/attempt-panic` · [definition](../system-test-runner/src/scenarios/control_rpc_progress/attempt_panic.rs)
 - `system-scenario:control-rpc/local-refusal` · [definition](../system-test-runner/src/scenarios/control_rpc_progress.rs)
 - `system-scenario:execution-failure/accepted-prepared-failure-delayed-exit` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:execution-failure/participation-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
-- `system-scenario:query-concurrency/late-participation-lease-expiry` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:execution-failure/last-driver-failure-group-stop` · [definition](../system-test-runner/src/scenarios/execution_failure.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-held-prepared-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:execution-failure/node-execution-owner-panic-retained-isolation` · [definition](../system-test-runner/src/scenarios/execution_failure_prepared.rs)
+- `system-scenario:query-concurrency/late-node-execution-abandonment` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:query-concurrency/remote-cleanup-retires` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
+- `system-scenario:query-concurrency/subscription-liveness` · [definition](../system-test-runner/src/scenarios/query_concurrency/subscription_liveness.rs)
 - `system-scenario:rpc-ingress/registry-contention-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
-- `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:task-creation/accepted-preparation-control-races` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
-- `system-scenario:task-creation/backend-cumulative-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/foreign-task-receipt` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-creation/frozen-replay-and-membership` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
+- `system-scenario:task-creation/node-execution-observation-resume` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/normal-close-retention` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
-- `system-scenario:task-creation/participation-beyond-former-count` · [definition](../system-test-runner/src/scenarios/task_creation.rs)
 - `system-scenario:task-creation/rejected-after-apply` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 - `system-scenario:task-lifecycle/distributed-baseline` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:task-status/data-outage-recovers` · [definition](../system-test-runner/src/scenarios/query_lifecycle/data_outage.rs)
 - `system-scenario:task-status/foreign-process` · [definition](../system-test-runner/src/scenarios/query_lifecycle/task_protocol_fences.rs)
 
 **System secondary**
 
+- `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
+- `system-scenario:rpc-ingress/concurrent-frame-receive` · [definition](../system-test-runner/src/scenarios/rpc_ingress/receive.rs)
+- `system-scenario:rpc-ingress/unused-create-disposal-control` · [definition](../system-test-runner/src/scenarios/rpc_ingress.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
+- `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 ### `task.preparation`
 
@@ -2068,10 +2431,15 @@ SQL client session, statement completion, and query control
 
 **System primary**
 
+- `system-scenario:auth-2/ldap-bind` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:tools/trino-query` · [definition](../system-test-runner/src/scenarios/query_tool.rs)
 - `system-scenario:trino-protocol/shared-client-ctas-count` · [definition](../system-test-runner/src/scenarios/sql_client_ctas.rs)
 - `system-scenario:trino-protocol/shared-client-session-and-control` · [definition](../system-test-runner/src/scenarios/sql_client.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `trino.interop`
 
@@ -2082,9 +2450,19 @@ Compatibility with Trino clients and independent Trino oracles
 - `system-scenario:trino-interop/encoding-conformance` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/iceberg-view-roundtrip` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/jdbc-probe` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
-- `system-scenario:trino-interop/mysql-client-refusal` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/official-cli` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
 - `system-scenario:trino-interop/python-dbapi` · [definition](../system-test-runner/src/scenarios/trino_interop.rs)
+
+**System secondary**
+
+- `system-scenario:auth-g2/change-window` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-ownership` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-access` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/view-functions` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-events` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-read` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
 
 ### `trino.protocol`
 
@@ -2092,7 +2470,9 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System primary**
 
+- `system-scenario:auth-2/jwt-keys` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
+- `system-scenario:auth-g5/proxy` · [definition](../system-test-runner/src/scenarios/auth_g5/proxy.rs)
 - `system-scenario:query-output/single-statement-and-effects` · [definition](../system-test-runner/src/scenarios/query_output.rs)
 - `system-scenario:trino-protocol/command-completion-shape` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/ddl-update-type` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2108,7 +2488,19 @@ Trino HTTP statement, metadata, and control protocol behavior
 
 **System secondary**
 
+- `system-scenario:auth-g2/query-visibility` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g3/mv-maintenance` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:auth-g4/policy-insert` · [definition](../system-test-runner/src/scenarios/auth_g2.rs)
+- `system-scenario:catalog-publication/late-commit-observation` · [definition](../system-test-runner/src/scenarios/catalog_publication.rs)
+- `system-scenario:execution-failure/cluster-memory-limits` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_limits.rs)
+- `system-scenario:execution-failure/cluster-memory-pressure` · [definition](../system-test-runner/src/scenarios/execution_failure/cluster_memory_pressure.rs)
+- `system-scenario:execution-failure/pool-arbitration` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_arbitration.rs)
+- `system-scenario:execution-failure/pool-drain` · [definition](../system-test-runner/src/scenarios/execution_failure/pool_drain.rs)
+- `system-scenario:execution-failure/process-memory` · [definition](../system-test-runner/src/scenarios/execution_failure/process_memory.rs)
 - `system-scenario:query-cancel/client-abandonment` · [definition](../system-test-runner/src/scenarios/query_lifecycle.rs)
+- `system-scenario:query-concurrency/file-resource-groups` · [definition](../system-test-runner/src/scenarios/query_concurrency/file_resource_groups.rs)
+- `system-scenario:query-concurrency/success-before-release-ack` · [definition](../system-test-runner/src/scenarios/query_concurrency/success_before_release.rs)
+- `system-scenario:query-concurrency/terminal-releases-slot` · [definition](../system-test-runner/src/scenarios/query_concurrency.rs)
 - `system-scenario:trino-protocol/delete-cancels` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/drain` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
 - `system-scenario:trino-protocol/query-observation-and-kill` · [definition](../system-test-runner/src/scenarios/trino_protocol.rs)
@@ -2162,12 +2554,17 @@ Window partitions, frames, offsets, and ranking results
 - `sql-case:analytic/analytic_test_window_pre_agg_with_rank`
 - `sql-case:analytic/analytic_test_window_with_null_child`
 - `sql-case:analytic/b9_window_contract`
+- `sql-case:analytic/nth_value`
 - `sql-case:analytic/ranking_window_topn_correctness`
 - `sql-case:analytic/topn_dense_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_filter_tie_expand`
 - `sql-case:analytic/topn_rank_partition_filter_tie_expand`
 - `sql-case:analytic/trino_offset_window`
 - `sql-case:analytic/window_result_domain_handoff`
+
+**System primary**
+
+- `system-scenario:window/ordered-inputs` · [definition](../system-test-runner/src/scenarios/ordered_window.rs)
 
 ### `worker.membership`
 
@@ -2179,19 +2576,26 @@ Backend registration, placement eligibility, and process replacement
 
 **System primary**
 
+- `system-scenario:auth-g5/nodes` · [definition](../system-test-runner/src/scenarios/auth_g5/nodes.rs)
 - `system-scenario:membership/discovery-iceberg` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/drain-and-replacement` · [definition](../system-test-runner/src/scenarios/worker_membership/drain_and_replacement.rs)
 - `system-scenario:membership/duplicate-coordinator-installation` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/duplicate-worker-installations` · [definition](../system-test-runner/src/scenarios/worker_membership/node_names.rs)
 - `system-scenario:membership/live-worker-partition` · [definition](../system-test-runner/src/scenarios/query_lifecycle/worker_partition.rs)
+- `system-scenario:membership/remote-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/remote-shutdown-identity` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/remote-shutdown-signal` · [definition](../system-test-runner/src/scenarios/worker_membership/remote_shutdown.rs)
+- `system-scenario:membership/required-workers` · [definition](../system-test-runner/src/scenarios/worker_membership/required_workers.rs)
 - `system-scenario:membership/self-registration` · [definition](../system-test-runner/src/scenarios/worker_membership.rs)
 - `system-scenario:membership/worker-drain-shutdown` · [definition](../system-test-runner/src/scenarios/worker_membership/worker_drain.rs)
+- `system-scenario:work-termination/worker-shutdown-pending-cleanup` · [definition](../system-test-runner/src/scenarios/work_termination.rs)
 
 **System secondary**
 
+- `system-scenario:auth-2/mixed-identity` · [definition](../system-test-runner/src/scenarios/auth_sources.rs)
+- `system-scenario:auth-g1/connector-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/direct-https` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/insecure` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
-- `system-scenario:auth-g1/provider-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/query-identity` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 - `system-scenario:auth-g1/trusted-proxy` · [definition](../system-test-runner/src/scenarios/auth_g1.rs)
 
@@ -2313,6 +2717,7 @@ Result correctness for multi-operator analytical workloads
 - `sql-case:tpc-ds/q97`
 - `sql-case:tpc-ds/q98`
 - `sql-case:tpc-ds/q99`
+- `sql-case:tpc-h/lineitem_calendar_pruning`
 - `sql-case:tpc-h/q1`
 - `sql-case:tpc-h/q10`
 - `sql-case:tpc-h/q11`

@@ -560,11 +560,11 @@ mod tests {
             }
             let control = Control::failing(error.clone(), true);
             assert_eq!(
-                short.int64_observed(CompilePhase::ProviderValidation, &control),
+                short.int64_observed(CompilePhase::ConnectorValidation, &control),
                 Err(ConstantError::Control(error.clone()))
             );
             let calls = control.calls.lock().unwrap();
-            assert_eq!(calls[0], (CompilePhase::ProviderValidation, 0));
+            assert_eq!(calls[0], (CompilePhase::ConnectorValidation, 0));
             assert_eq!(calls.len(), 2);
             assert!(calls[1].1 > 0 && calls[1].1 < 256);
             drop(calls);

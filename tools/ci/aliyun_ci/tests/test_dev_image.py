@@ -25,7 +25,7 @@ from pathlib import Path
 import tarfile
 import tempfile
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_image, dev_storage
 from aliyun_ci.ports import APIError
@@ -77,8 +77,9 @@ class ImageTest(unittest.TestCase):
         end={'exit_code':0,'sdk_probe':'passed','sql':'passed','cleanup':'passed','writers_exited':True}
         uri='s3://bucket/dev/tasks/qualify/1/qualification/123'
         request={'image_id':'m-example','image_mode':'prebaked','instance_id':'i-new','qualify':True,
-                 'sha':'b'*40,'preparation_sha':candidate['preparation_sha'],'qualification_probe_uri':uri}
-        reuse={k:candidate[k] for k in ('home','uid','gid','sdk_python')}
+                 'sha':'b'*40,'preparation_sha':'c'*40,'image_preparation_sha':candidate['preparation_sha'],
+                 'qualification_probe_uri':uri}
+        reuse={k:candidate[k] for k in ('home','uid','gid','sdk_python','preparation_sha')}
         reuse['images']={k:v['id'] for k,v in candidate['images'].items()}
         fixture = {'cargo_build_jobs': '6', 'worker_swap': {
             'path': '/swapfile', 'file_bytes': 16*1024**3, 'swappiness': 60, 'active': True}}
@@ -95,8 +96,12 @@ class ImageTest(unittest.TestCase):
             packed=out.getvalue()
             run={'passed':True,'archive':'verified','evidence':{'key':'remote','sha256':hashlib.sha256(packed).hexdigest()},
                  'instance_id':new,'sha':'b'*40}
-            return dev_image.qualification_proof(packed,candidate,run)
+            return dev_image.qualification_proof(packed, candidate, run, 'c' * 40)
         self.assertEqual(check()['sdk_probe'],'passed')
+        for record, field in ((request, 'preparation_sha'), (request, 'image_preparation_sha'),
+                              (reuse, 'preparation_sha')):
+            with self.subTest(field=field), patch.dict(record, {field: 'e' * 40}), self.assertRaises(ValueError):
+                check()
         with self.assertRaises(ValueError):
             check(b'NOVA_FIXTURE_INPUT {"action":"derived_build"}\n')
         with self.assertRaises(ValueError):
@@ -184,6 +189,41 @@ class CaptureECS(ECS):
         return super().call(action, **params)
 
 
+class BakeUnitTest(unittest.TestCase):
+    def test_cloud_assistant_restart_recovers_the_original_systemd_job(self):
+        guest = Mock()
+        guest.now.return_value = NOW
+        guest._cloud.side_effect = [None, dev_image.AssistantRestarted('ClientRestarted')]
+        guest._upload.return_value = 'd' * 64
+        guest.read_file.return_value = b'log'
+        facts = dict(user='ubuntu', home='/home/ubuntu', architecture='x86_64',
+                     os='ubuntu-24.04', preparation_sha='a'*40)
+        guest._run.side_effect = [
+            b'LoadState=loaded\nActiveState=active\nSubState=running\n',
+            b'LoadState=loaded\nActiveState=active\nSubState=exited\nResult=success\nExecMainStatus=0\n',
+            b'yes', json.dumps(facts).encode()]
+        original = dict(ssh=dict(user='ubuntu', home='/home/ubuntu'), token='b'*64,
+                        preparation_sha='a'*40, deadline='2099-01-01T00:00:00Z')
+        with tempfile.TemporaryDirectory() as temp:
+            result = dev_image.guest_bake(guest, Path('archive'), original, Mock(directory=Path(temp)), Store(), 'key')
+        self.assertEqual(result['preparation_sha'], original['preparation_sha'])
+        self.assertEqual(guest._cloud.call_count, 2)
+        unit = 'novarocks-dev-bake-' + 'b' * 24 + '.service'
+        self.assertIn(unit, guest._cloud.call_args.args[0])
+        self.assertIn('systemd-run', guest._cloud.call_args.args[0])
+        self.assertEqual([call.args[0][-1] for call in guest._run.call_args_list[:2]], [unit, unit])
+
+    def test_missing_bake_is_unknown_and_failed_bake_is_terminal(self):
+        guest = Mock()
+        guest.now.return_value = NOW
+        guest._run.side_effect = [b'LoadState=not-found\n', b'LoadState=loaded\nActiveState=failed\nResult=exit-code\n']
+        with self.assertRaisesRegex(RuntimeError, 'unknown'):
+            dev_image.observe_bake(guest, 'unit', '2099-01-01T00:00:00Z')
+        with self.assertRaisesRegex(ValueError, 'exit-code'):
+            dev_image.observe_bake(guest, 'unit', '2099-01-01T00:00:00Z')
+        guest._cloud.assert_not_called()
+
+
 class BuildRecoveryTest(unittest.TestCase):
     def setUp(self):
         self.deployment = config()
@@ -207,6 +247,18 @@ class BuildRecoveryTest(unittest.TestCase):
         return dev_image.build(self.deployment, self.ecs, self.store, build_id='noble',
                                evidence_root=self.directory, now=lambda: NOW,
                                sleep=lambda _: None)
+
+    def test_observer_error_keeps_machine_and_only_failed_unit_triggers_normal_cleanup(self):
+        dev_image.guest_bake.side_effect = [dev_image.AssistantRestarted('unknown'), dev_image.BakeFailed('failed')]
+        with self.assertRaises(dev_image.AssistantRestarted):
+            self.build()
+        self.assertFalse(self.ecs.calls_for('DeleteInstance'))
+        self.assertFalse(self.ecs.calls_for('StopInstance'))
+        with self.assertRaises(dev_image.BakeFailed):
+            self.build()
+        self.assertEqual(len(self.ecs.calls_for('RunInstances')), 1)
+        self.assertFalse(self.ecs.calls_for('StopInstance')[0]['ForceStop'])
+        self.assertFalse(self.ecs.calls_for('DeleteInstance')[0]['Force'])
 
     def test_lost_snapshot_response_recovers_only_the_original_system_disk(self):
         self.ecs.drop_snapshot_response = True

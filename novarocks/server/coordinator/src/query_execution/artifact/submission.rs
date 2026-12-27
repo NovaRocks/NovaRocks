@@ -42,19 +42,19 @@ fn contract_error(message: impl Into<String>) -> DistributedQueryError {
 /// mutable schedule, connector lease, or payload-construction capability.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct SubmissionKey {
-    backend_idx: usize,
+    worker_index: usize,
     fragment_id: FragmentId,
     task_key: UniqueId,
 }
 
 impl SubmissionKey {
     pub(crate) const fn new(
-        backend_idx: usize,
+        worker_index: usize,
         fragment_id: FragmentId,
         task_key: UniqueId,
     ) -> Self {
         Self {
-            backend_idx,
+            worker_index,
             fragment_id,
             task_key,
         }
@@ -150,7 +150,7 @@ impl<'a> SubmissionEncodingView<'a> {
                 ));
             }
             let key = SubmissionKey::new(
-                submission.backend_idx(),
+                submission.worker_index(),
                 submission.fragment_id(),
                 submission.task_key(),
             );
@@ -168,7 +168,7 @@ impl<'a> SubmissionEncodingView<'a> {
             )));
         }
         let root = SubmissionKey::new(
-            self.root_fetch.backend_idx(),
+            self.root_fetch.worker_index(),
             self.root_fetch.fragment_id(),
             self.root_fetch.task_key(),
         );

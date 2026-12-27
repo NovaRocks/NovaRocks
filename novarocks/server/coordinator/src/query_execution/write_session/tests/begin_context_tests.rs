@@ -26,14 +26,14 @@ impl spi::ConnectorVendedCredentialLeaseSink for BeginSink {
         _: &novarocks_connector_types::CatalogProperties,
         _: spi::VendedS3CredentialLeaseContribution,
     ) -> Result<(), ConnectorError> {
-        panic!("the scripted begin provider contributes no credential response")
+        panic!("the scripted begin connector contributes no credential response")
     }
 }
 
 fn nonempty_properties() -> novarocks_connector_types::CatalogProperties {
     novarocks_connector_types::CatalogProperties::new(
         catalog_handle(),
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
         1,
         vec![
             novarocks_connector_types::CatalogProperty::new("uri", "http://127.0.0.1:12345")
@@ -52,7 +52,7 @@ fn nonempty_properties() -> novarocks_connector_types::CatalogProperties {
 }
 
 fn attempt_context(
-    stop: &spi::ConnectorStopOwner,
+    stop: &novarocks_resource_api::stop::StopSource,
 ) -> (
     ConnectorRequestContext,
     Arc<dyn spi::ConnectorVendedCredentialLeaseSink>,
@@ -61,8 +61,6 @@ fn attempt_context(
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(60),
         stop.view(),
-        4096,
-        65536,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -76,9 +74,9 @@ fn unopened_begin() -> (ConnectorWriteStackPin, Arc<Mutex<Recorded>>) {
     (lease, recorded)
 }
 
-struct BoundLegacyControl(novarocks_connector_types::ConnectorProviderBindingKey);
+struct BoundLegacyControl(novarocks_connector_types::LocalConnectorBindingKey);
 impl LegacyWriteControl for BoundLegacyControl {
-    fn binding_key(&self) -> &novarocks_connector_types::ConnectorProviderBindingKey {
+    fn binding_key(&self) -> &novarocks_connector_types::LocalConnectorBindingKey {
         &self.0
     }
 }
@@ -99,7 +97,7 @@ fn exact_write_lease(
     .unwrap()
 }
 
-fn assert_attempt_at_provider(
+fn assert_attempt_at_connector(
     captured: &ConnectorRequestContext,
     original: &ConnectorRequestContext,
     sink: &Arc<dyn spi::ConnectorVendedCredentialLeaseSink>,
@@ -114,7 +112,7 @@ fn assert_attempt_at_provider(
     assert_eq!(
         captured
             .vended_credential_lease_collection()
-            .expect("provider begin needs the exact attempt collection")
+            .expect("connector begin needs the exact attempt collection")
             .catalog_properties(),
         properties,
     );
@@ -122,12 +120,12 @@ fn assert_attempt_at_provider(
 
 fn property_inputs(
     runtime: novarocks_connector_types::ConnectorControlRuntimeId,
-    binding: &novarocks_connector_types::ConnectorProviderBindingKey,
+    binding: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Arc<novarocks_query::sql::session::registry::SessionPropertyInputs> {
     use novarocks_query::sql::session::registry::*;
-    struct Factory(novarocks_connector_types::ConnectorProviderId);
+    struct Factory(novarocks_connector_types::ConnectorName);
     impl CatalogPropertyDeclarationFactory for Factory {
-        fn provider_id(&self) -> &novarocks_connector_types::ConnectorProviderId {
+        fn connector_name(&self) -> &novarocks_connector_types::ConnectorName {
             &self.0
         }
         fn declarations(
@@ -145,22 +143,22 @@ fn property_inputs(
             )?])
         }
     }
-    let provider_id = novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap();
-    let instance_id = catalog_handle().catalog_name().clone();
+    let connector_name = novarocks_connector_types::ConnectorName::parse("iceberg").unwrap();
+    let catalog_name = catalog_handle().catalog_name().clone();
     let registry = SessionPropertyRegistry::with_catalog_factories(vec![Arc::new(Factory(
-        provider_id.clone(),
+        connector_name.clone(),
     ))])
     .unwrap();
-    let catalog = instance_id.as_str().to_owned();
+    let catalog = catalog_name.as_str().to_owned();
     let metadata = registry
         .bind_catalog(
             &catalog,
             CatalogPropertyIdentity {
-                attachment_id: uuid::Uuid::nil(),
+                source_entry_id: uuid::Uuid::nil(),
                 control_runtime_id: runtime,
                 binding_key: binding.clone(),
-                instance_id,
-                provider_id,
+                catalog_name,
+                connector_name,
                 generation: 1,
             },
             &[],
@@ -184,7 +182,7 @@ fn ordinary_and_pending_begin_bind_exact_catalog_to_original_attempt() {
             Arc::clone(&original_session),
             property_inputs(lease.control_runtime_id(), lease.session().binding_key()),
         );
-        let stop = spi::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let (context, sink) = attempt_context(&stop);
         let original = context.clone();
         let properties = nonempty_properties();
@@ -223,7 +221,7 @@ fn ordinary_and_pending_begin_bind_exact_catalog_to_original_attempt() {
             Some(&spi::read_stack::SessionPropertyValue::Integer(2)),
         );
         let captured = recorded.begin_context.take().unwrap();
-        assert_attempt_at_provider(&captured, &original, &sink, &properties);
+        assert_attempt_at_connector(&captured, &original, &sink, &properties);
         assert!(original.vended_credential_lease_collection().is_none());
         stop.request_stop();
         assert!(captured.is_cancelled());

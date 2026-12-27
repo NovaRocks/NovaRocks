@@ -35,6 +35,9 @@ use novarocks_connector_api::connector::{
     ExternalMutationFinalization,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LakePublicationDisposition};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -42,7 +45,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
     task::{Context, Poll},
@@ -78,7 +80,7 @@ pub(crate) trait WriteStatementFamily: Send + Sync + 'static {
 
 pub(crate) struct WriteStatementStart<P: WriteStatementFamily> {
     pub(crate) kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    pub(crate) root: WorkScope,
+    pub(crate) root: StatementContext,
     pub(crate) io: Arc<MetadataIoAdmission>,
     pub(crate) initial: InitialComputationReservation,
     pub(crate) credentials:
@@ -90,6 +92,7 @@ pub(crate) struct WriteStatementStart<P: WriteStatementFamily> {
     pub(crate) sql: String,
     pub(crate) query_options: QueryOptions,
     pub(crate) attempt: DmlPublicationAttempt,
+    pub(crate) workers: Arc<novarocks_query::statement_workers::StatementWorkers>,
     pub(crate) launcher: Arc<dyn LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
@@ -111,7 +114,7 @@ type Compilation = Pin<
             + Send,
     >,
 >;
-type ProviderClose =
+type ConnectorClose =
     Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteNeededReady, ConnectorWritePublicationCompletion,
@@ -140,6 +143,7 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
         sql,
         query_options,
         attempt,
+        workers,
         launcher,
         #[cfg(novarocks_dev_controls)]
         observation,
@@ -148,6 +152,7 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
     let computation = StatementComputation::new(
         root.clone(),
         initial,
+        workers,
         launcher,
         #[cfg(novarocks_dev_controls)]
         observation.clone(),
@@ -169,9 +174,9 @@ pub(crate) fn prepare<P: WriteStatementFamily>(
         compilation: None,
         assembly: None,
         compilation_error: None,
-        provider: CoordinatorCompletionCustody::new(),
-        provider_close: None,
-        provider_closed: false,
+        connector: CoordinatorCompletionCustody::new(),
+        connector_close: None,
+        connector_closed: false,
         pre_stage_io_closed: false,
         computation,
         assembly_installed: false,
@@ -191,7 +196,7 @@ struct WriteStatementAction<P: WriteStatementFamily> {
     #[cfg(novarocks_dev_controls)]
     finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    root: WorkScope,
+    root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
     _credentials: Arc<crate::query_execution::logical_execution::InitialComputationCredentials>,
     input: Option<Arc<P::Input>>,
@@ -204,9 +209,9 @@ struct WriteStatementAction<P: WriteStatementFamily> {
     compilation: Option<Compilation>,
     assembly: Option<PreparedDmlWriteAssembly>,
     compilation_error: Option<crate::dml::error::DmlExecutionError>,
-    provider: Arc<CoordinatorCompletionCustody>,
-    provider_close: Option<ProviderClose>,
-    provider_closed: bool,
+    connector: Arc<CoordinatorCompletionCustody>,
+    connector_close: Option<ConnectorClose>,
+    connector_closed: bool,
     pre_stage_io_closed: bool,
     computation: StatementComputation<PreparedDmlWriteAssembly>,
     assembly_installed: bool,
@@ -241,6 +246,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(result) => result?,
+            }
+            if let Some(reason) = owner.query_cancellation().reason() {
+                return Poll::Ready(Err(cancellation_error(reason)));
             }
             self.computation
                 .install_assembly(self.assembly.take().ok_or_else(|| {
@@ -315,13 +323,12 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let root_owner = owner
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| internal_error("write statement lost its original Root owner"))?;
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             return Poll::Ready(Err(internal_error(
                 "write statement has a foreign original Root",
             )));
@@ -363,12 +370,12 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
         if let Some(prepared) = self.prepared.as_ref()
             && self.assembly.is_none()
             && self.compilation.is_none()
-            && !self.provider_closed
+            && !self.connector_closed
             && self.selected.is_none()
         {
             self.compilation = Some(Box::pin(P::compile(
                 Arc::clone(prepared),
-                Arc::clone(&self.provider),
+                Arc::clone(&self.connector),
                 self.query_options.clone(),
             )));
         }
@@ -378,7 +385,7 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 Poll::Ready(Ok(value)) => self.assembly = Some(value),
                 Poll::Ready(Err(error)) => self.compilation_error = Some(error),
             }
-            if self.provider.local_health_failure().is_some() {
+            if self.connector.local_health_failure().is_some() {
                 return Poll::Pending;
             }
             drop(self.compilation.take());
@@ -388,17 +395,17 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 dml_result::<()>(Err(error.into_dml_error(Some(&self.sql)))).unwrap_err(),
             ));
         }
-        if self.preparation.is_none() && !self.provider_closed {
-            if self.provider_close.is_none() {
-                self.provider_close = Some(Box::pin(close_original(Arc::clone(&self.provider))));
+        if self.preparation.is_none() && !self.connector_closed {
+            if self.connector_close.is_none() {
+                self.connector_close = Some(Box::pin(close_original(Arc::clone(&self.connector))));
             }
-            let future = self.provider_close.as_mut().unwrap();
+            let future = self.connector_close.as_mut().unwrap();
             match future.as_mut().poll(cx) {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(_)) => return Poll::Pending,
-                Poll::Ready(Ok(())) => self.provider_closed = true,
+                Poll::Ready(Ok(())) => self.connector_closed = true,
             }
-            drop(self.provider_close.take());
+            drop(self.connector_close.take());
         }
         if !self.pre_stage_io_closed {
             // Metadata's old physical actions have actually exited before a
@@ -419,6 +426,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                 Poll::Ready(Err(error)) => self.fail(error),
                 Poll::Ready(Ok(())) => {}
             }
+        }
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
         }
         if self.selected.is_some() && self.ready.is_none() {
             // Refusal retains both actual CPU and observers until
@@ -450,7 +460,13 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
             self.fail(cancellation_error(reason));
         }
         let session = self.session();
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
+        }
         let abort = self.selected.is_some();
+        if let Some(decision) = cancellation.decision() {
+            decision.waiting_for_publication(abort);
+        }
         let context = self.context.as_ref().expect("original write context");
         if self
             .publication
@@ -468,6 +484,9 @@ impl<P: WriteStatementFamily> WriteStatementAction<P> {
                     .unwrap()
                     .select(cancellation.reason()),
             );
+        }
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
         }
         self.publication.as_mut().unwrap().freeze_terminal()?;
         #[cfg(novarocks_dev_controls)]
@@ -533,7 +552,7 @@ pub(super) fn disposition(outcome: &WriteOutcome) -> LakePublicationDisposition 
         }
     }
 }
-/// Keep the originating provider fact and same shared source. A Provider
+/// Keep the originating connector fact and same shared source. A Connector
 /// refusal is not a compiler-control result, even when its cause is control.
 pub(super) fn publication_failure<E>(error: &E) -> QueryServiceError
 where
@@ -607,7 +626,7 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
         self.close_failure
             .clone()
             .or_else(|| self.begin_receiving.local_health_failure())
-            .or_else(|| self.provider.local_health_failure())
+            .or_else(|| self.connector.local_health_failure())
             .or_else(|| self.computation.local_health_failure())
             .or_else(|| {
                 self.backend_tail
@@ -641,10 +660,11 @@ impl<P: WriteStatementFamily> GovernedStatementAction for WriteStatementAction<P
             return Ok(());
         }
         let mut residual = Box::new(WriteCleanupResidual {
+            local_pending: false,
             publication: None,
             backend_tail: None,
             continuation_error: None,
-            health: self.computation.retained_health(),
+            cleanup_refusal: None,
             session: None,
             io: None,
         });
@@ -675,24 +695,31 @@ fn health(detail: &'static str) -> StatementBackendHealthFailure {
     )
 }
 struct WriteCleanupResidual {
+    local_pending: bool,
     // Original stage amount only; never a new grant. Consumed after actual
-    // Action destruction and Provider/MIO retirement, before unknown custody.
+    // Action destruction and Connector/MIO retirement, before unknown custody.
     publication: Option<StatementPublication>,
     backend_tail: Option<StatementTail>,
-    continuation_error: Option<WorkError>,
-    health: StatementBackendHealthFailure,
+    continuation_error: Option<StatementError>,
+    cleanup_refusal: Option<novarocks_connector_types::ConnectorError>,
     session: Option<Arc<ConnectorWriteSession>>,
     io: Option<Arc<MetadataIoAdmission>>,
 }
 impl GovernedStatementResidual for WriteCleanupResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.local_pending
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.local_pending = false;
         if let Some(io) = &self.io {
-            if let Err(error) = io.poll_continuing(cx) {
-                self.continuation_error = Some(error);
-                return Poll::Ready(Err(self.health.clone()));
+            // An ordinary refusal, such as a request stopped by the planning
+            // limit, does not show that the original I/O is still running.
+            // The actual quiescence below decides that.
+            if let Err(error) = io.poll_actual_progress_continuing(cx) {
+                self.continuation_error.get_or_insert(error);
             }
             if let Some(health) = io.health_failure() {
                 return Poll::Ready(Err(health));
@@ -700,7 +727,7 @@ impl GovernedStatementResidual for WriteCleanupResidual {
         }
         let mut pending = false;
         if let Some(publication) = self.publication.as_mut() {
-            pending |= publication.poll_retirement(cx).is_pending();
+            self.local_pending = publication.poll_retirement(cx).is_pending();
             if let Some(health) = publication.local_health_failure() {
                 return Poll::Ready(Err(health));
             }
@@ -713,39 +740,50 @@ impl GovernedStatementResidual for WriteCleanupResidual {
             }
             pending = true;
         }
-        if pending {
+        if self.local_pending {
             return Poll::Pending;
         }
         if let Some(io) = &self.io {
-            match io.poll_quiescent_continuing(cx) {
-                Poll::Pending => return Poll::Pending,
-                Poll::Ready(Err(error)) => {
-                    self.continuation_error = Some(error);
-                    return Poll::Ready(Err(self.health.clone()));
+            match io.poll_actual_exit(cx) {
+                Poll::Pending => {
+                    self.local_pending = true;
+                    return Poll::Pending;
                 }
-                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Err(error)) => {
+                    return Poll::Ready(Err(error));
+                }
+                Poll::Ready(Ok(observed)) => {
+                    if self.continuation_error.is_none() {
+                        self.continuation_error = observed.into_ordinary_failure();
+                    }
+                }
             }
         }
-        match self
-            .session
-            .as_ref()
-            .map(|session| session.cleanup_responsibility())
-        {
-            Some(Ok(ConnectorMetadataCleanupResponsibility::Retained)) => return Poll::Pending,
-            Some(Err(_)) => return Poll::Pending,
-            _ => {}
+        if pending {
+            return Poll::Pending;
+        }
+        if let Some(session) = &self.session {
+            match session.cleanup_responsibility() {
+                Ok(ConnectorMetadataCleanupResponsibility::Disposed) => {}
+                observed => {
+                    self.cleanup_refusal = observed.err();
+
+                    return Poll::Ready(Ok(ResidualDisposition::Retained));
+                }
+            }
         }
         drop(self.publication.take());
         drop(self.backend_tail.take());
         drop(self.session.take());
         drop(self.io.take());
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
+    use crate::query_execution::maintenance::io_admission::fixtures::refused_statement_io;
     use novarocks_connector_api::connector::{
         ConnectorMutationFailure, ConnectorMutationFailureKind, ExternalMutationOutcome,
     };
@@ -756,13 +794,87 @@ pub(super) mod tests {
         tail: StatementTail,
     ) -> Box<dyn GovernedStatementResidual> {
         Box::new(WriteCleanupResidual {
+            local_pending: false,
             publication: None,
             backend_tail: Some(tail),
             continuation_error: None,
-            health: health("original no-session residual health cause"),
+            cleanup_refusal: None,
             session: None,
             io: None,
         })
+    }
+
+    #[test]
+    fn failed_gc_after_commit_keeps_only_undisposed_inventory_without_resending() {
+        use crate::query_execution::{
+            write_result::DecodedPreparedWriteSet,
+            write_session::tests::{
+                commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
+            },
+        };
+        use novarocks_connector_types::WriteTargetOrdinal;
+        for mutation in [false, true] {
+            for retain in [false, true] {
+                let fixture = fixture_with_outcome(1, 16, known_committed());
+                fixture
+                    .session
+                    .receive_for_test(DecodedPreparedWriteSet::for_test(
+                        3,
+                        vec![(
+                            WriteTargetOrdinal::try_new(0).unwrap(),
+                            commit_fragment_bytes(),
+                        )],
+                    ))
+                    .unwrap();
+                {
+                    let mut state = fixture.recorded.lock().unwrap();
+                    state.defer_finish_cleanup = true;
+                    state.enforce_cleanup_responsibility = retain;
+                }
+                let mut publication = StatementPublication::new(
+                    super::super::statement_publication::original_attempt(),
+                );
+                let mut cx = Context::from_waker(std::task::Waker::noop());
+                assert!(
+                    publication
+                        .poll_settle(Some(&fixture.session), &request_context(), false, &mut cx)
+                        .is_ready()
+                );
+                publication.freeze_terminal().unwrap();
+                assert!(publication.select(None).is_ok());
+                let mut residual: Box<dyn GovernedStatementResidual> = if mutation {
+                    super::super::mutation_action::cleanup_for_test(
+                        fixture.session.clone(),
+                        publication,
+                    )
+                } else {
+                    Box::new(WriteCleanupResidual {
+                        local_pending: false,
+                        publication: Some(publication),
+                        backend_tail: None,
+                        continuation_error: None,
+                        cleanup_refusal: None,
+                        session: Some(fixture.session.clone()),
+                        io: None,
+                    })
+                };
+                assert!(residual.poll_retirement(&mut cx).is_pending());
+                assert!(residual.local_cleanup_pending());
+                {
+                    let mut state = fixture.recorded.lock().unwrap();
+                    state.fail_safe_cleanup = true;
+                    state.allow_cleanup_exit = true;
+                }
+                let Poll::Ready(Ok(disposition)) = residual.poll_retirement(&mut cx) else {
+                    panic!("completed GC must leave scheduling");
+                };
+                assert_eq!(matches!(disposition, ResidualDisposition::Retained), retain);
+                let before = Arc::strong_count(&fixture.session);
+                drop(residual);
+                assert_eq!(before > Arc::strong_count(&fixture.session), retain);
+                assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
+            }
+        }
     }
 
     #[test]
@@ -829,7 +941,7 @@ pub(super) mod tests {
     }
 
     #[test]
-    fn residual_keeps_the_actual_session_until_its_provider_disposal_observation() {
+    fn residual_keeps_the_actual_session_until_its_connector_disposal_observation() {
         let fixture = crate::query_execution::write_session::tests::fixture_with_outcome(
             1,
             16,
@@ -837,10 +949,11 @@ pub(super) mod tests {
         );
         let same = Arc::downgrade(&fixture.session);
         let mut residual = WriteCleanupResidual {
+            local_pending: false,
             publication: None,
             backend_tail: None,
             continuation_error: None,
-            health: health("component residual original health cause"),
+            cleanup_refusal: None,
             session: Some(Arc::clone(&fixture.session)),
             io: None,
         };
@@ -852,12 +965,27 @@ pub(super) mod tests {
         let mut cx = Context::from_waker(std::task::Waker::noop());
         assert!(matches!(
             residual.poll_retirement(&mut cx),
-            Poll::Ready(Ok(()))
+            Poll::Ready(Ok(ResidualDisposition::Retired))
         ));
         assert!(
             same.upgrade().is_none(),
             "actual same session exited after its author reported disposed"
         );
+    }
+
+    #[test]
+    fn residual_retires_after_an_ordinary_io_refusal() {
+        refused_statement_io(|io| {
+            Box::new(WriteCleanupResidual {
+                local_pending: false,
+                publication: None,
+                backend_tail: None,
+                continuation_error: None,
+                cleanup_refusal: None,
+                session: None,
+                io: Some(io),
+            })
+        });
     }
 }
 
@@ -869,10 +997,12 @@ mod original_publication_failure_tests {
     use novarocks_failure_types::{FailureProjection, SharedFailureCause};
 
     #[test]
-    fn selected_publication_refusal_preserves_the_actual_provider_source() {
+    fn selected_publication_refusal_preserves_the_actual_connector_source() {
         let error = ConnectorError::from_domain(
             ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("original publication resource"),
+            novarocks_query::statement_error::StatementError::Capacity(
+                "original publication resource",
+            ),
         );
         let source = std::error::Error::source(&error)
             .unwrap()

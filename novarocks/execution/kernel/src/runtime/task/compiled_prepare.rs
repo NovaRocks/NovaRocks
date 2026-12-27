@@ -22,7 +22,6 @@
 //! thaws an expression arena or takes expression semantics from the query
 //! options: those come from the compiled program alone.
 
-use crate::runtime::task::io::ResultPresentation;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
@@ -35,11 +34,12 @@ use crate::exec::fragment::error::{
 use crate::exec::fragment::program::FragmentSinkKind;
 use crate::exec::node::table_finish::TableFinishRuntimeBinding;
 use crate::exec::node::table_writer::TableWriterRuntimeBinding;
-use crate::exec::operators::ResultBufferSinkFactory;
+use crate::exec::pipeline::binding::ExchangeBindings;
 use crate::exec::pipeline::executor::prepare_compiled_program_with_sink_materializer;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::runtime::task::exchange::materialize_compiled_exchange_receivers;
+use crate::runtime::task::exchange::build_compiled_exchange_endpoints;
 use crate::runtime::task::instance::TaskInstanceSpec;
+use crate::runtime::task::resources::TaskExchangeEndpoints;
 use crate::runtime::task::scan::{
     CompiledScanSources, materialize_compiled_scan_bindings, validate_compiled_scan_sources,
 };
@@ -176,12 +176,12 @@ impl CompiledWriterBindings {
         !self.writers.is_empty()
     }
 
-    pub fn install_resources(
+    pub fn install_resource_factory(
         &mut self,
-        resources: novarocks_connector_api::connector::ConnectorExecutionResources,
+        factory: crate::exec::node::table_writer::WriterResourceFactory,
     ) {
         for writer in self.writers.values_mut() {
-            writer.resources = Some(resources.clone());
+            writer.resource_factory = Some(factory);
         }
     }
 
@@ -198,7 +198,7 @@ impl CompiledWriterBindings {
     }
 
     /// The bindings cover exactly the program's writer family: one writer
-    /// capability per TableWriter, which is exactly a node with a provider
+    /// capability per TableWriter, which is exactly a node with a connector
     /// recipe, bound for the recipe's own write binding; one validation
     /// authority per TableFinish; nothing else.
     pub fn validate(&self, program: &LocalProgram) -> crate::runtime::task::ExecutionResult<()> {
@@ -353,7 +353,7 @@ impl CompiledTaskSubmission {
         }
         // A scan without its Task source, or a source or assignment without
         // its scan, is refused before anything is registered.
-        validate_compiled_scan_sources(&program, &scans, &instance)?;
+        validate_compiled_scan_sources(&program, &scans)?;
         writers.validate(&program)?;
         let sink_kind = compiled_sink_kind(program.graph().sink())?;
         Ok(Self {
@@ -446,34 +446,6 @@ fn prepare_compiled_task_in(
             error,
         ));
     }
-    if context.result_identity.is_some() && context.completion_work.is_none() {
-        return Err(LocalTaskLaunchError::from_failure(
-            LocalTaskLaunchStage::ValidateSubmission,
-            LocalTaskLaunchErrorKind::Binding,
-            FragmentBindingError::new(
-                FragmentBindingTarget::Instance,
-                FragmentBindingErrorKind::InvalidAssignment,
-                "Task preparation requires its pre-admitted original completion roles",
-            )
-            .into(),
-        ));
-    }
-    if context
-        .completion_work
-        .as_ref()
-        .is_some_and(|roles| roles.identity() != context.result_identity)
-    {
-        return Err(LocalTaskLaunchError::from_failure(
-            LocalTaskLaunchStage::ValidateSubmission,
-            LocalTaskLaunchErrorKind::Binding,
-            FragmentBindingError::new(
-                FragmentBindingTarget::Instance,
-                FragmentBindingErrorKind::InvalidAssignment,
-                "admitted completion roles do not match the fragment's exact Task identity",
-            )
-            .into(),
-        ));
-    }
     // The write capabilities move into the one pipeline graph that owns them.
     let mut writers = std::mem::take(&mut submission.writers);
     let program = submission.program();
@@ -514,37 +486,31 @@ fn prepare_compiled_task_in(
             ).into(),
         ));
     }
-    let mut resources = LocalTaskResources::new(
-        Arc::clone(&context.exchange_receiver_port),
-        context.cleanup_faults(),
-    );
+    let mut resources = LocalTaskResources::new(context.cleanup_faults());
     resources.hold_query_task(context.query_task.take());
     let prepare_result = (|| {
-        let mut result_spec = context.result_spec.clone().unwrap_or_else(|| {
-            ResultWriteSpec::new(
-                instance_task_key,
-                ResultPresentation::ArrowIpc,
-                None,
-                instance.runtime_options().typed_result_sink(),
-            )
-        });
-        if let Some(identity) = context.result_identity {
-            result_spec = result_spec.with_task_identity(identity);
-        }
-        if let Some(binding) = &context.query_memory {
-            result_spec = result_spec.with_query_memory(binding);
-        }
-        resources.acquire_root_result_for_static(
-            program.graph().sink(),
-            context.root_result_session.clone(),
-            context.result_identity,
-        )?;
-        resources.acquire_result_for_static(
-            program.graph().sink(),
-            &context.result_writer,
-            result_spec,
-        )?;
-        context.fail_if_injected(PrepareFailurePoint::AfterResult)?;
+        let root_writer = match (program.graph().sink(), context.root_result_writer.take()) {
+            (Some(StaticSinkProgram::RootResult(_)), Some(writer)) => Some(writer),
+            (Some(StaticSinkProgram::RootResult(_)), None) => {
+                return Err(root_binding(
+                    FragmentBindingErrorKind::MissingAssignment,
+                    "a frozen bounded root requires its host's writer",
+                ));
+            }
+            (Some(StaticSinkProgram::Result), _) => {
+                return Err(root_binding(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "result sink requires a frozen Root output contract",
+                ));
+            }
+            (_, Some(_)) => {
+                return Err(root_binding(
+                    FragmentBindingErrorKind::InvalidAssignment,
+                    "a root writer was supplied for a different sink",
+                ));
+            }
+            (_, None) => None,
+        };
         let runtime_state = build_runtime_state(RuntimeStateInputs {
             query_options: apply_query_option_overrides(
                 Some(instance.runtime_options().query_options().clone()),
@@ -552,8 +518,7 @@ fn prepare_compiled_task_in(
             ),
             query_id: Some(query_id),
             task_key: Some(instance_task_key),
-            instance_ordinal: Some(instance.instance_ordinal().get()),
-            mem_tracker: context.mem_tracker.clone(),
+
             runtime_filter_session: context.runtime_filter.clone(),
             execution_runtime: context.execution_runtime.clone(),
             query_memory: context.query_memory.clone(),
@@ -572,6 +537,9 @@ fn prepare_compiled_task_in(
         #[cfg(novarocks_dev_controls)]
         let runtime_state = {
             let mut state = runtime_state;
+            Arc::get_mut(&mut state)
+                .expect("newly constructed runtime state has no aliases")
+                .memory_test_control = context.memory_test_control.clone();
             Arc::get_mut(&mut state)
                 .expect("newly constructed runtime state has no aliases")
                 .install_join_build_control(context.join_build_control.clone());
@@ -593,56 +561,34 @@ fn prepare_compiled_task_in(
             }
             state
         };
-        // Both receiver lifetimes use the same tracker, model and creation
-        // author. explicitly retains its stop owner through retirement.
-        let (receiver_creation, receiver_construction_stop) =
-            if program.exchange_inputs().is_empty() {
-                (None, None)
-            } else {
-                let (factory, stop) =
-                    context
-                        .receiver_construction(&runtime_state)
-                        .map_err(|cause| {
-                            LocalTaskLaunchError::from_failure(
-                                LocalTaskLaunchStage::Register,
-                                LocalTaskLaunchErrorKind::ResourceUnavailable,
-                                cause.into(),
-                            )
-                        })?;
-                (Some(factory), stop)
-            };
-        let receivers = materialize_compiled_exchange_receivers(
-            program,
-            instance_task_key,
-            instance.exchange_inputs(),
-            Arc::clone(&context.exchange_receiver_port),
-            receiver_creation.as_ref(),
-        )
-        .map_err(|cause| {
-            let kind = match &cause {
-                crate::exec::pipeline::operator::ConstructionFailure::InvalidSource(_) => {
-                    LocalTaskLaunchErrorKind::Binding
-                }
-                _ => LocalTaskLaunchErrorKind::ResourceUnavailable,
-            };
-            LocalTaskLaunchError::from_failure(LocalTaskLaunchStage::Register, kind, cause.into())
-        })?;
-        resources.acquire_compiled_exchange(receivers.registrations, receiver_construction_stop)?;
+        let mut exchange_bindings = ExchangeBindings::default();
+        if !program.exchange_inputs().is_empty()
+            || !instance.exchange_inputs().inbound().nodes().is_empty()
+        {
+            let (creation, construction_stop) = context
+                .receiver_construction(&runtime_state)
+                .map_err(exchange_launch_error)?;
+            let endpoints = build_compiled_exchange_endpoints(
+                program,
+                context.result_identity,
+                instance.exchange_inputs(),
+                context.execution_runtime.as_deref(),
+                &creation,
+                runtime_state.error_state(),
+                context.query_memory.as_ref(),
+                #[cfg(novarocks_dev_controls)]
+                context.exchange_test_observer.as_ref(),
+            )
+            .map_err(exchange_launch_error)?;
+            for endpoint in &endpoints {
+                exchange_bindings.insert(endpoint.key().node_id, Arc::clone(endpoint));
+            }
+            resources.hold_exchange(TaskExchangeEndpoints::new(endpoints, construction_stop));
+        }
         context.fail_if_injected(PrepareFailurePoint::AfterExchange)?;
 
-        let result_sink = match program.graph().sink() {
-            Some(StaticSinkProgram::RootResult(_)) => {
-                let session = resources.root_result_session().ok_or_else(|| {
-                    LocalTaskLaunchError::from_failure(
-                        LocalTaskLaunchStage::Materialize,
-                        LocalTaskLaunchErrorKind::Materialization,
-                        FragmentBindingError::new(
-                            FragmentBindingTarget::Sink,
-                            FragmentBindingErrorKind::MissingAssignment,
-                            "compiled bounded root requires an opened host-owned RootResult session",
-                        ).into(),
-                    )
-                })?;
+        let result_sink = match root_writer {
+            Some(writer) => {
                 let dop = frozen_root_sink_dop.ok_or_else(|| {
                     LocalTaskLaunchError::from_failure(
                         LocalTaskLaunchStage::Materialize,
@@ -655,37 +601,20 @@ fn prepare_compiled_task_in(
                         .into(),
                     )
                 })?;
-                Some(
-                    crate::exec::operators::RootResultSinkFactory::try_new_boxed(session, dop)
+                let factory =
+                    crate::exec::operators::RootResultSinkOperatorFactory::try_new(writer, dop)
                         .map_err(|error| {
                             LocalTaskLaunchError::from_failure(
                                 LocalTaskLaunchStage::Materialize,
                                 LocalTaskLaunchErrorKind::Materialization,
-                                error.into(),
+                                error,
                             )
-                        })? as Box<dyn OperatorFactory>,
-                )
+                        })?;
+                Some(Box::new(factory) as Box<dyn OperatorFactory>)
             }
-            Some(StaticSinkProgram::Result) => {
-                let session = resources.result_session().ok_or_else(|| {
-                    LocalTaskLaunchError::from_failure(
-                        LocalTaskLaunchStage::Materialize,
-                        LocalTaskLaunchErrorKind::Materialization,
-                        FragmentBindingError::new(
-                            FragmentBindingTarget::Sink,
-                            FragmentBindingErrorKind::MissingAssignment,
-                            "compiled RESULT_SINK requires an opened Fragment result session",
-                        )
-                        .into(),
-                    )
-                })?;
-                Some(Box::new(ResultBufferSinkFactory::new(session, None))
-                    as Box<dyn OperatorFactory>)
-            }
-            _ => None,
+            None => None,
         };
-        let scan_bindings =
-            materialize_compiled_scan_bindings(program, &submission.scans, instance)?;
+        let scan_bindings = materialize_compiled_scan_bindings(program, &submission.scans)?;
         let output_policy = novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY;
         let work_pages = crate::exec::pipeline::driver_step::WorkPages::new(output_policy);
         prepare_compiled_program_with_sink_materializer(
@@ -704,7 +633,7 @@ fn prepare_compiled_task_in(
                     authors,
                 )
             },
-            receivers.bindings,
+            exchange_bindings,
             scan_bindings,
             writers,
             Some((instance_task_key.high(), instance_task_key.low())),
@@ -717,41 +646,42 @@ fn prepare_compiled_task_in(
         )
     })();
     match prepare_result {
-        Ok(prepared) => {
+        Ok(prepared) => Ok(PreparedTaskExecution {
+            prepared,
+            resources,
+            query_id,
+            task_key: instance_task_key,
+            profiler: context.profiler.clone(),
+
             #[cfg(test)]
-            if context.completion_work.is_none() && context.result_identity.is_none() {
-                let (roles, poller) =
-                    crate::runtime::local_completion::LocalCompletionPoller::admit(
-                        prepared.failure_control().exit_health_reporter(),
-                    );
-                context.completion_work = Some(roles);
-                prepared.admit_local_completion_poller(poller);
-            }
-            let roles = context
-                .completion_work
-                .take()
-                .expect("validated Task roles or the original taskless admission");
-            let (finisher, wall_time, publisher) = roles.into_parts();
-            let (permit, work) = finisher.into_parts();
-            prepared.admit_completion_work(work, wall_time);
-            let (settlement, publisher_work) = (permit, publisher);
-            Ok(PreparedTaskExecution {
-                prepared,
-                resources,
-                query_id,
-                task_key: instance_task_key,
-                profiler: context.profiler.clone(),
-                mem_tracker: context.mem_tracker.clone(),
-                start_failure: context.start_failure(),
-                settlement,
-                publisher_work,
-                success_validator: None,
-            })
-        }
+            start_failure: context.start_failure(),
+
+            success_validator: None,
+        }),
         Err(error) => Err(error.with_cleanup_diagnostics(resources.rollback())),
     }
 }
 
+fn root_binding(kind: FragmentBindingErrorKind, detail: &'static str) -> LocalTaskLaunchError {
+    LocalTaskLaunchError::from_failure(
+        LocalTaskLaunchStage::Register,
+        LocalTaskLaunchErrorKind::ResourceUnavailable,
+        FragmentBindingError::new(FragmentBindingTarget::Sink, kind, detail).into(),
+    )
+}
+
+fn exchange_launch_error(
+    cause: crate::exec::pipeline::operator::ConstructionFailure,
+) -> LocalTaskLaunchError {
+    let kind = match &cause {
+        crate::exec::pipeline::operator::ConstructionFailure::InvalidSource(_) => {
+            LocalTaskLaunchErrorKind::Binding
+        }
+        _ => LocalTaskLaunchErrorKind::ResourceUnavailable,
+    };
+    LocalTaskLaunchError::from_failure(LocalTaskLaunchStage::Register, kind, cause.into())
+}
+
 #[cfg(test)]
-#[path = "compiled_prepare_tests.rs"]
+#[path = "compiled_prepare/tests.rs"]
 pub(in crate::runtime::task) mod tests;

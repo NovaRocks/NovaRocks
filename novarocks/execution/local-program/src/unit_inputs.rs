@@ -247,7 +247,6 @@ pub(crate) fn validate<E>(
                     ),
                     ProgramNodeKind::AssertNumRows { input, .. }
                     | ProgramNodeKind::Project { input, .. }
-                    | ProgramNodeKind::Unpivot { input, .. }
                     | ProgramNodeKind::Filter { input, .. }
                     | ProgramNodeKind::Repeat { input, .. }
                     | ProgramNodeKind::ChangeEventExpand { input, .. }
@@ -284,7 +283,7 @@ pub(crate) fn validate<E>(
         );
         for branch in sink.branches() {
             (validation.observe)()?;
-            let input = match (sink, branch.multicast().map(|branch| branch.input())) {
+            let input = match (sink, branch.multicast()) {
                 (
                     StaticSinkProgram::MultiCastDataStream {
                         retained: Some(retained),

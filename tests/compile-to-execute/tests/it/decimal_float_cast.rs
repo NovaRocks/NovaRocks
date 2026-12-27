@@ -16,6 +16,7 @@
 // under the License.
 //! Actual non-NULL Connector SQL source -> owned transaction -> LocalCompiler -> Frame.
 //! SQL-authored decimal casts and their exact evaluator results.
+use crate::programs::{batch, producer_root, programs_with_catalogue};
 use arrow::array::{Array, ArrayRef, Decimal128Array, Float32Array};
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
@@ -29,10 +30,7 @@ use novarocks_functions::ScalarInvocationActivation;
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_sql_testkit::sql_source;
-use novarocks_test_compile_to_execute::programs::{
-    batch, producer_root, programs, programs_with_catalogue,
-};
+use novarocks_sql_testkit::sql_source_in;
 use std::{sync::Arc, time::Duration};
 
 struct Control;
@@ -86,7 +84,10 @@ fn same_source_case(scale: i8) {
     let dtype = DataType::Decimal128(38, scale);
     let sql = "SELECT CAST(k AS REAL) AS original_cast FROM fixture";
     // ColumnDef and Arrow Field are authored false by the existing real connector seam.
-    let source = sql_source(sql, dtype.clone());
+    let functions = Arc::new(novarocks_builtin_functions::testkit::scalar_subset(&[
+        "if", "coalesce",
+    ]));
+    let source = sql_source_in(functions.clone(), sql, dtype.clone());
     let mut casts = 0;
     for fragment in source.plan().fragments().values() {
         for physical in fragment.nodes().values() {
@@ -110,7 +111,7 @@ fn same_source_case(scale: i8) {
         casts > 0,
         "actual SQL must retain the real DECIMAL-to-REAL cast"
     );
-    let programs = programs(&source);
+    let programs = programs_with_catalogue(&source, &functions);
     let (program, root) = producer_root(&programs);
     let values = Arc::new(
         Decimal128Array::from(vec![0_i128, 4, -4, 1])
@@ -198,7 +199,7 @@ fn decimal_real_sql_explicit_cast_uses_standard_precision_boundary_and_unary_fra
             "SELECT CAST({}{literal} AS REAL) AS boundary_literal",
             if negative { "-" } else { "" }
         );
-        let source = sql_source(&sql, DataType::Int8);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int8);
         let mut actual_decimal = 0;
         for fragment in source.plan().fragments().values() {
             for node in fragment.nodes().values() {
@@ -232,7 +233,7 @@ fn decimal_real_sql_explicit_cast_uses_standard_precision_boundary_and_unary_fra
                 if let ProgramNodeKind::Project { exprs, .. } = node.kind() {
                     for &site in exprs {
                         assert!(selected.is_none());
-                        selected = Some((program.clone(), node.local_id().unwrap(), site));
+                        selected = Some((program.clone(), node.local_id(), site));
                     }
                 }
             }
@@ -243,8 +244,7 @@ fn decimal_real_sql_explicit_cast_uses_standard_precision_boundary_and_unary_fra
                     if let ProgramNodeKind::Values { values } = node.kind() {
                         for cell in values.dynamic_cells() {
                             assert!(selected.is_none());
-                            selected =
-                                Some((program.clone(), node.local_id().unwrap(), cell.definition));
+                            selected = Some((program.clone(), node.local_id(), cell.definition));
                         }
                     }
                 }

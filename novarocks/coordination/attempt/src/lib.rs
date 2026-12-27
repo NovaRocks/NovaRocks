@@ -23,24 +23,19 @@
 //! input/effect values, seeded operation identities and synchronous step port.
 //! Concrete state is implemented independently of the FE host. There is no SDK,
 //! generated DTO, clock read, runnable, permit or rich-source custody here.
-//! Payload/grant/reservation references identify original host records only.
+//! Payload references identify original host records only.
 //! They do not grant capacity or access and do not retain a foreign destructor.
 //!
 //! All times use the original process monotonic timeline. Root controls share
-//! the observation source FIFO; a pending seal is reconsidered after each
-//! observation, before applying the next. Read-state confirmation is prepaid
-//! independently of that ingress and describes one consistent snapshot.
-//!
-//! Effect completion records host handoff. Actual work/capture exit is a
-//! separate input authored from the original ExitCustody report.
+//! the observation FIFO. A pending seal is reconsidered after each
+//! observation, before applying the next.
 
 #![forbid(unsafe_code)]
 #![deny(clippy::disallowed_methods, clippy::disallowed_types)]
 
-pub mod capacity;
 pub mod config;
 mod core;
-pub use core::{AttemptStep, Core, InputSelection};
+pub use core::{AttemptStep, Core};
 pub mod effect;
 pub mod failure;
 pub mod ids;
@@ -50,32 +45,24 @@ pub mod start;
 pub mod observation;
 pub mod operation;
 pub mod publication;
+mod remote_operation;
 
 /// The pure protocol surface frozen for host adapters and deterministic worlds.
-/// Implementations must finish application of one bounded input and charge all
-/// derived traversal/effect work. Budget exhaustion retains an explicit cursor;
-/// only a real remaining continuation may schedule an immediate deadline.
 pub trait AttemptCore: Sized {
-    fn new(start: start::AttemptStart) -> Result<Self, failure::AttemptFailure>;
-    fn handle(
-        &mut self,
-        now: novarocks_coordination_types::MonotonicInstant,
-        claim: input::AttemptInputClaim,
-        input: input::AttemptInput,
-        context: &mut dyn capacity::StepContext,
-    ) -> Result<AttemptStep, error::TaskExecutionError>;
+    fn new(
+        start: start::AttemptStart,
+        price: dispatch::TaskPricing,
+    ) -> Result<Self, failure::AttemptFailure>;
     fn next_deadline(&self) -> Option<novarocks_coordination_types::MonotonicInstant>;
 }
 
 pub mod completion;
-pub mod completion_facts;
 pub mod conclusion;
 pub mod domain_tracker;
 pub mod error;
 pub mod graph;
-pub mod lease;
-pub mod participation_owner;
-pub mod participation_state;
+pub mod node_execution_state;
+pub mod remote_node_execution;
 pub mod status_validation;
 #[cfg(test)]
 mod test_support;
@@ -90,13 +77,9 @@ pub mod execution;
 
 pub mod root_control;
 
-pub mod diagnostics;
-
 pub(crate) mod terminal;
 
 pub(crate) mod convergence;
-
-pub(crate) mod authorization;
 
 pub mod port_projection;
 

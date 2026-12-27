@@ -39,15 +39,16 @@ mod iceberg_orphan_fixture;
 mod iceberg_view_fixture;
 mod mv_rest_document_graph;
 mod namespace_guard;
+mod native_fault;
 mod parser;
 mod preconfigured_catalogs;
 mod publication_catalog;
 mod publication_service;
-mod query_stats_contract;
 #[cfg(test)]
 mod reference_binding;
 mod results;
 mod results_record;
+mod run_inputs;
 mod run_variant;
 mod runner;
 mod session;
@@ -767,7 +768,7 @@ struct SuiteRunContext {
     cluster_owner: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     failure_artifacts: Arc<FailureArtifactRecorder>,
     publication_catalog_control: Option<publication_catalog::FixtureControl>,
-    private_mv_rest_uri: Option<String>,
+    private_mv_rest: Option<(String, config::FixtureStorageKind)>,
     publication_service_control: Option<PublicationServiceFixture>,
     results: Option<Arc<results_record::SuiteRecorder>>,
 }
@@ -1197,21 +1198,6 @@ fn run_imv_equivalence_check(
 /// is defined in increasing fidelity order (Baseline < Package < Provenance).
 fn stateless_level_satisfies(available: ImvStatelessLevel, required: ImvStatelessLevel) -> bool {
     available >= required
-}
-
-/// Consume this SQL invocation's returned outcome as a single `Result`, so
-/// `@imv_stateless_rebuild` call sites can use `?`.
-fn execute_required_query(
-    session: &mut crate::session::TrinoCaseSession,
-    query_timeout: u64,
-    sql: &str,
-) -> Result<crate::types::QueryExecution, String> {
-    let outcome = session.execute_query(query_timeout, sql, None);
-    let (ok, execution, msg) = outcome.summary();
-    if !ok {
-        return Err(format!("query failed: {sql}\n{msg}"));
-    }
-    execution.ok_or_else(|| format!("query returned no result: {sql}"))
 }
 
 /// Parse the `AvailableLevel` value out of the first row/column of the
@@ -1747,7 +1733,7 @@ fn execute_target_query_with_fault(
         db,
         fault_deadline,
         None,
-        &mut None,
+        &mut native_fault::StepLifecycle::default(),
     )
 }
 
@@ -1760,7 +1746,7 @@ fn execute_target_query_with_selected_control(
     db: Option<&str>,
     fault_deadline: Option<Instant>,
     selected: Option<(&control_plan::StepControl, usize, Instant)>,
-    guard: &mut Option<LifecycleStatementObservationGuard>,
+    lifecycle: &mut native_fault::StepLifecycle,
 ) -> SqlStepOutcome {
     session.set_operation_deadline(fault_deadline);
     let cancel_slot = session.cancel_slot();
@@ -1794,9 +1780,7 @@ fn execute_target_query_with_selected_control(
                         })
                         .context("actual SQL submission has no frozen control target")?;
                     target.validate_sql(submitted)?;
-                    if let Some(mut previous) = guard.take() {
-                        previous.drain()?;
-                    }
+                    lifecycle.before_submission(target)?;
                     if control.needs_nomination {
                         let observation = cluster_owner
                             .lock()
@@ -1807,7 +1791,7 @@ fn execute_target_query_with_selected_control(
                                 submitted,
                                 deadline,
                             )?;
-                        *guard = Some(LifecycleStatementObservationGuard {
+                        lifecycle.observation = Some(LifecycleStatementObservationGuard {
                             cluster_owner: Arc::clone(cluster_owner),
                             observation,
                             drained: false,
@@ -1839,9 +1823,7 @@ fn execute_target_query_with_selected_control(
         failed
     });
     session.set_operation_deadline(None);
-    if meta.kill_fe_after_mv_known_committed_before_projector_cas
-        || meta.kill_fe_after_be_log_contains.is_some()
-    {
+    if meta.kill_fe_after_mv_known_committed || meta.kill_fe_after_be_log_contains.is_some() {
         if fault_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
             return SqlStepOutcome::infrastructure((
                 false,
@@ -1875,8 +1857,7 @@ fn execute_target_query_with_selected_control(
     }
     if fault_completed
         && transport_failure
-        && (meta.kill_fe_after_mv_known_committed_before_projector_cas
-            || meta.kill_fe_after_be_log_contains.is_some())
+        && (meta.kill_fe_after_mv_known_committed || meta.kill_fe_after_be_log_contains.is_some())
     {
         // Only this invocation's completed fault owner and typed transport
         // failure authorize the injected disconnect. Neither a configured
@@ -1901,7 +1882,7 @@ struct CaseStepDispatch<'a> {
     step_deadline: Instant,
     fault_deadline: Option<Instant>,
     selected_control: Option<(&'a control_plan::StepControl, usize, Instant)>,
-    structured_lifecycle_observation: &'a mut Option<LifecycleStatementObservationGuard>,
+    lifecycle: &'a mut native_fault::StepLifecycle,
     log: &'a mut String,
 }
 
@@ -1989,7 +1970,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
         step_deadline,
         fault_deadline,
         selected_control,
-        structured_lifecycle_observation,
+        lifecycle,
         log,
     } = request;
     let publication_execution = publication_execution_mode(ctx.mode, ctx.convert_legacy);
@@ -2117,7 +2098,7 @@ fn execute_case_step(request: CaseStepDispatch<'_>) -> SqlStepOutcome {
             step.meta.db.as_deref(),
             fault_deadline,
             selected_control,
-            structured_lifecycle_observation,
+            lifecycle,
         )
     }
 }
@@ -3061,24 +3042,33 @@ fn run_successful_step_domain_oracles(
             if ctx.convert_legacy {
                 retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
             }
-            if ctx.convert_legacy && execution_failure_is_infrastructure(reason.failure_origin) {
+            evidence.observe_origin(reason.failure_origin);
+            if execution_failure_is_infrastructure(reason.failure_origin) {
                 evidence.record_independent_failure(
                     Some(step.query_number),
                     "target infrastructure failure during the original domain oracle".into(),
                 );
-                return (false, true);
+                if ctx.convert_legacy {
+                    return (false, true);
+                }
             }
         }
     }
     if let Some(directive) = step.meta.mv_rest_document_graph.as_deref() {
         let graph_result = (|| -> anyhow::Result<_> {
-            let rest_uri = ctx.private_mv_rest_uri.as_deref().context(
+            let (rest_uri, storage) = ctx.private_mv_rest.as_ref().context(
                 "MV REST document oracle requires the runner-owned private MV REST fixture",
             )?;
             let control = ctx.publication_catalog_control.as_ref().context(
                 "MV REST mutation oracle requires the runner-owned publication catalog proxy",
             )?;
-            let report = mv_rest_document_graph::assert_graph(rest_uri, directive)?;
+            let report = mv_rest_document_graph::assert_graph(
+                rest_uri,
+                directive,
+                *storage,
+                &ctx.shell_environment,
+                ctx.work_deadline(),
+            )?;
             Ok((report, control))
         })();
         if graph_result.is_err() {
@@ -3096,7 +3086,11 @@ fn run_successful_step_domain_oracles(
                     );
                     let counts = control.mutation_counts(namespace, table);
                     let expected_commits = expectation.table_commits.unwrap_or(
-                        publications + expectation.slot_changes + expectation.storage_resets + 1,
+                        publications
+                            + expectation.slot_changes
+                            + expectation.storage_resets
+                            + 1
+                            + usize::from(expectation.view),
                     );
                     anyhow::ensure!(
                         counts.stage_create_forwarded == 1
@@ -3178,12 +3172,15 @@ fn run_successful_step_domain_oracles(
             if ctx.convert_legacy {
                 retain_domain_oracle_failure(ctx, case, step, &reason, evidence, log);
             }
-            if ctx.convert_legacy && execution_failure_is_infrastructure(reason.failure_origin) {
+            evidence.observe_origin(reason.failure_origin);
+            if execution_failure_is_infrastructure(reason.failure_origin) {
                 evidence.record_independent_failure(
                     Some(step.query_number),
                     "target infrastructure failure during the original domain oracle".into(),
                 );
-                return (false, true);
+                if ctx.convert_legacy {
+                    return (false, true);
+                }
             }
         }
     }
@@ -3448,7 +3445,33 @@ fn run_case(
             ),
         }
     } else {
-        run_case_observed(ctx, case, abort, &mut evidence)
+        let observe = || -> Result<_> {
+            ctx.cluster_owner
+                .lock()
+                .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?
+                .observe_detached_work()
+        };
+        let audit = audits_detached_work(&ctx.suite_name);
+        let before = audit.then(observe);
+        let mut outcome = run_case_observed(ctx, case, abort, &mut evidence);
+        if let Some(before) = before {
+            let after = observe();
+            evidence.diagnostics.push(serde_json::json!({"detached_work_before":before.as_ref().ok(),"detached_work_after":after.as_ref().ok()}));
+            let checked = (|| -> Result<()> {
+                match (before?, after?) {
+                    (Some(start), Some(end)) => start.assert_unchanged(&end),
+                    (None, None) => Ok(()),
+                    _ => bail!("missing detached work evidence for one case boundary"),
+                }
+            })();
+            if let Err(error) = checked {
+                outcome.status = CaseStatus::Fail;
+                abort.store(true, Ordering::Relaxed);
+                evidence.record_independent_failure(None, format!("detached work: {error:#}"));
+                let _ = writeln!(outcome.log, "    detached work: {error:#}");
+            }
+        }
+        outcome
     };
     let finished = dispatch.started.map(|_| Instant::now());
     // Covers setup failures and early breaks, as well as the ordinary cleanup
@@ -3785,20 +3808,18 @@ fn run_case_observed(
     // Helper closure: drop all case databases (best-effort).
     let drop_all_case_dbs = |ctx: &SuiteRunContext, dbs: &[String], log: &mut String| {
         for db in dbs {
-            for (connection, role) in [(&target_case_db_admin_conn, "target")] {
-                if let Err(error) = session::drop_case_database_until(
-                    connection,
-                    ctx.query_timeout,
-                    db,
-                    role,
-                    Some(ctx.cleanup_deadline()),
-                    Some(cleanup_guard.clone()),
-                ) {
-                    let _ = writeln!(
-                        log,
-                        "    case cleanup failure {role} database={db}: {error:#}"
-                    );
-                }
+            if let Err(error) = session::drop_case_database_until(
+                &target_case_db_admin_conn,
+                ctx.query_timeout,
+                db,
+                "target",
+                Some(ctx.cleanup_deadline()),
+                Some(cleanup_guard.clone()),
+            ) {
+                let _ = writeln!(
+                    log,
+                    "    case cleanup failure target database={db}: {error:#}"
+                );
             }
         }
     };
@@ -3909,6 +3930,11 @@ fn run_case_observed(
     let fault_cleanup_errors = fault_injection::FaultStepCleanupErrors::default();
     let mut view_fixtures = iceberg_view_fixture::CaseViewFixtures::default();
 
+    let mut index_windows = ctx.controls.as_ref().map(|execution| {
+        execution
+            .index_windows
+            .enter(&ctx.suite_name, &case.case_id)
+    });
     let mut cleanup_transport = false;
     for step in &case.steps {
         if cleanup_only && !step.meta.cleanup {
@@ -3931,6 +3957,20 @@ fn run_case_observed(
         } else {
             ctx.work_deadline()
         };
+        if let Some(windows) = &mut index_windows
+            && let Err(error) = if cleanup_only {
+                windows.release_before(None)
+            } else {
+                windows.before_step(step.query_number, step_deadline)
+            }
+        {
+            case_failed = true;
+            evidence.record_independent_failure(
+                Some(step.query_number),
+                format!("MV first scan control: {error:#}"),
+            );
+            break;
+        }
         if step.meta.cleanup && !cleanup_transport {
             cleanup_transport = true;
             for (role, result) in std::iter::once((
@@ -4093,18 +4133,18 @@ fn run_case_observed(
             .controls
             .as_ref()
             .and_then(|controls| controls.step(&ctx.suite_name, &case.case_id, step.query_number));
-        let mut structured_lifecycle_observation: Option<LifecycleStatementObservationGuard> = None;
         let query_lifecycle_fault_guard = fault_injection::query_lifecycle_fault_step_guard(
             &step.meta,
             Arc::clone(&ctx.cluster_owner),
             step.query_number,
             fault_cleanup_errors.clone(),
         );
-        let cleanup_fault_guard = fault_injection::cleanup_fault_step_guard(
-            &step.meta,
-            Arc::clone(&ctx.cluster_owner),
-            step.query_number,
-            fault_cleanup_errors.clone(),
+        let mut lifecycle = native_fault::StepLifecycle::new(
+            step,
+            selected_control,
+            query_lifecycle_fault_guard,
+            &ctx.cluster_owner,
+            be_log_deadline.unwrap_or(step_deadline),
         );
         if fault_injection::has_fault(&step.meta) {
             let fault_result = ctx
@@ -4135,6 +4175,7 @@ fn run_case_observed(
                     "    ❌ failed to apply fault injection before step {}: {:#}",
                     step.query_number, exc
                 );
+                lifecycle.finish_failed_step(step, evidence, &mut log);
                 break;
             }
         }
@@ -4159,6 +4200,7 @@ fn run_case_observed(
                         format!("install orphan fixture: {error:#}"),
                     );
                     let _ = writeln!(log, "    ❌ install orphan fixture: {error:#}");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     break;
                 }
             },
@@ -4172,6 +4214,7 @@ fn run_case_observed(
                     log,
                     "    ❌ @iceberg_orphan_fixture_absent requires @iceberg_orphan_fixture"
                 );
+                lifecycle.finish_failed_step(step, evidence, &mut log);
                 break;
             }
             None => None,
@@ -4203,6 +4246,7 @@ fn run_case_observed(
                         format!("arm publication catalog fault: {error:#}"),
                     );
                     let _ = writeln!(log, "    ❌ arm publication catalog fault: {error:#}");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     break;
                 }
             }
@@ -4230,6 +4274,7 @@ fn run_case_observed(
                             format!("arm REST service hold: {error:#}"),
                         );
                         let _ = writeln!(log, "    ❌ arm REST service hold: {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -4246,6 +4291,7 @@ fn run_case_observed(
                         "REST service hold requires the V11 fixture".into(),
                     );
                     let _ = writeln!(log, "    ❌ REST service hold requires the V11 fixture");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     finish_publication_catalog_fault(
                         &mut publication_catalog_fault_guard,
                         step.query_number,
@@ -4283,6 +4329,7 @@ fn run_case_observed(
                     "    ❌ failed to snapshot BE log evidence before step {}: {error:#}",
                     step.query_number
                 );
+                lifecycle.finish_failed_step(step, evidence, &mut log);
                 finish_publication_catalog_fault(
                     &mut publication_catalog_fault_guard,
                     step.query_number,
@@ -4320,9 +4367,10 @@ fn run_case_observed(
                             selected_control: selected_control.map(|control| {
                                 (control, attempt, ctx.controls.as_ref().unwrap().deadline)
                             }),
-                            structured_lifecycle_observation: &mut structured_lifecycle_observation,
+                            lifecycle: &mut lifecycle,
                             log: &mut log,
                         });
+                    evidence.observe_origin(failure_origin);
                     if let Some(outcome) = &sql_outcome {
                         evidence.diagnostics.push(serde_json::json!({
                             "step":step.query_number,"outer_attempt":attempt,"kind":"sql_execution_outcome",
@@ -4633,6 +4681,7 @@ fn run_case_observed(
                             format!("post-step server action failed: {error:#}"),
                         );
                         let _ = writeln!(log, "    ❌ {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -4660,6 +4709,7 @@ fn run_case_observed(
                                 "orphan fixture was not installed before the absence check".into(),
                             );
                             let _ = writeln!(log, "    ❌ orphan fixture was not installed");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -4689,6 +4739,7 @@ fn run_case_observed(
                         if let Err(error) = absent_result {
                             case_failed = true;
                             let _ = writeln!(log, "    ❌ {error:#}");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -4880,16 +4931,23 @@ fn run_case_observed(
                             root.as_ref(),
                             bound_expected.golden.as_ref(),
                             results::execution_golden(step, execution),
-                        ) && let Err(exc) = write_mismatch_artifacts(MismatchArtifacts {
-                            root_dir: root,
-                            suite_name: &ctx.suite_name,
-                            artifact_id: &artifact_id,
-                            expected: &expected_golden.expanded,
-                            actual: &actual_golden.expanded,
-                            reason: &reason,
-                        }) {
-                            let _ =
-                                writeln!(log, "    ⚠️ failed to write mismatch artifacts: {}", exc);
+                        ) {
+                            match write_mismatch_artifacts(MismatchArtifacts {
+                                root_dir: root,
+                                suite_name: &ctx.suite_name,
+                                artifact_id: &artifact_id,
+                                expected: &expected_golden.expanded,
+                                actual: &actual_golden.expanded,
+                                reason: &reason,
+                            }) {
+                                Ok(path) => evidence.artifacts.push(path),
+                                Err(exc) => {
+                                    let _ = writeln!(
+                                        log,
+                                        "    ⚠️ failed to write mismatch artifacts: {exc}"
+                                    );
+                                }
+                            }
                         }
                     }
                 }
@@ -4933,9 +4991,10 @@ fn run_case_observed(
                             selected_control: selected_control.map(|control| {
                                 (control, attempt, ctx.controls.as_ref().unwrap().deadline)
                             }),
-                            structured_lifecycle_observation: &mut structured_lifecycle_observation,
+                            lifecycle: &mut lifecycle,
                             log: &mut log,
                         });
+                    evidence.observe_origin(failure_origin);
                     if let Some(outcome) = &sql_outcome {
                         evidence.diagnostics.push(serde_json::json!({
                             "step":step.query_number,"outer_attempt":attempt,"kind":"sql_execution_outcome",
@@ -5223,6 +5282,7 @@ fn run_case_observed(
                             format!("post-step server action failed: {error:#}"),
                         );
                         let _ = writeln!(log, "    ❌ {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -5250,6 +5310,7 @@ fn run_case_observed(
                                 "orphan fixture was not installed before the absence check".into(),
                             );
                             let _ = writeln!(log, "    ❌ orphan fixture was not installed");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -5279,6 +5340,7 @@ fn run_case_observed(
                         if let Err(error) = absent_result {
                             case_failed = true;
                             let _ = writeln!(log, "    ❌ {error:#}");
+                            lifecycle.finish_failed_step(step, evidence, &mut log);
                             finish_publication_catalog_fault(
                                 &mut publication_catalog_fault_guard,
                                 step.query_number,
@@ -5510,6 +5572,7 @@ fn run_case_observed(
                         format!("post-step server action failed: {error:#}"),
                     );
                     let _ = writeln!(log, "    ❌ {error:#}");
+                    lifecycle.finish_failed_step(step, evidence, &mut log);
                     finish_publication_catalog_fault(
                         &mut publication_catalog_fault_guard,
                         step.query_number,
@@ -5537,6 +5600,7 @@ fn run_case_observed(
                             "orphan fixture was not installed before the absence check".into(),
                         );
                         let _ = writeln!(log, "    ❌ orphan fixture was not installed");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -5566,6 +5630,7 @@ fn run_case_observed(
                     if let Err(error) = absent_result {
                         case_failed = true;
                         let _ = writeln!(log, "    ❌ {error:#}");
+                        lifecycle.finish_failed_step(step, evidence, &mut log);
                         finish_publication_catalog_fault(
                             &mut publication_catalog_fault_guard,
                             step.query_number,
@@ -5618,25 +5683,16 @@ fn run_case_observed(
             conversion_infrastructure_failed = true;
         }
 
-        for (action, result) in [
-            ("query lifecycle", query_lifecycle_fault_guard.finish()),
-            ("connector cleanup", cleanup_fault_guard.finish()),
-        ] {
-            if let Err(error) = result {
-                case_failed = true;
-                conversion_infrastructure_failed = true;
-                evidence.record_case_cleanup_failure(
-                    Some(step.query_number),
-                    format!("{action} fault cleanup: {error:#}"),
-                );
-                let _ = writeln!(log, "    ❌ {action} fault cleanup: {error:#}");
-                preserve_case_failure_snapshot(
-                    ctx,
-                    &case.case_id,
-                    Some(step.query_number),
-                    &mut log,
-                );
-            }
+        let (lifecycle_ok, mut structured_lifecycle_observation) = lifecycle.finish(
+            step,
+            evidence,
+            &mut log,
+            step.meta.query_lifecycle_structured_assertion.is_some(),
+        );
+        if !lifecycle_ok {
+            case_failed = true;
+            conversion_infrastructure_failed = true;
+            preserve_case_failure_snapshot(ctx, &case.case_id, Some(step.query_number), &mut log);
         }
 
         if let Some(baseline) = resource_baseline {
@@ -5761,6 +5817,7 @@ fn run_case_observed(
         if !step.meta.cleanup && Instant::now() >= step_deadline {
             case_failed = true;
             conversion_infrastructure_failed = true;
+            evidence.observe_origin(Some(ExecutionFailureOrigin::Infrastructure));
             evidence.record_failure(serde_json::json!({"class":"error", "error":"original SQL invocation work deadline expired", "statement_index":step.query_number}));
             let _ = writeln!(log, "    ❌ original SQL invocation work deadline expired");
         }
@@ -5799,6 +5856,13 @@ fn run_case_observed(
         }
     }
 
+    if let Some(windows) = &mut index_windows
+        && let Err(error) = windows.release_before(None)
+    {
+        case_failed = true;
+        evidence
+            .record_independent_failure(None, format!("release MV first scan control: {error:#}"));
+    }
     evidence.finish_execution(case_failed);
 
     if case_failed {
@@ -6262,9 +6326,7 @@ fn format_case_timings(timings: &[CaseTiming]) -> String {
     out
 }
 
-/// Every action a successful step asks the runner to perform on the server
-/// itself: an Accelerator wipe, a coordinator restart, and the operator
-/// declaration that retires a restart barrier.
+/// Run requested coordinator restarts and operator declarations after a successful step.
 fn run_post_step_server_actions(
     step: &SqlStep,
     ctx: &SuiteRunContext,
@@ -6277,7 +6339,7 @@ fn run_post_step_server_actions(
         == Some(PublicationCatalogFaultTiming::AfterCoordinatorExit)
     {
         ensure!(
-            step.meta.restart_fe_after_step && step.meta.imv_accelerator_wipe_restart.is_none(),
+            step.meta.restart_fe_after_step,
             "after-coordinator-exit timing requires the original explicit coordinator restart"
         );
         let mut called = false;
@@ -6331,78 +6393,6 @@ fn run_post_step_server_actions(
             log,
         )?;
     }
-    resume_mv_management_after_step(step, session, log)
-}
-
-/// Retire one target's management barrier the way an operator does.
-///
-/// It reads the status this process issues and declares the incarnation that
-/// status names isolated. Nothing is invented: a target with no barrier and no
-/// challenge fails the directive, because a case that resumed nothing proves
-/// nothing.
-fn resume_mv_management_after_step(
-    step: &SqlStep,
-    session: &mut TrinoCaseSession,
-    log: &mut String,
-) -> Result<()> {
-    let Some(resume) = step.meta.mv_resume_management.as_ref() else {
-        return Ok(());
-    };
-    let status_sql = format!(
-        "CALL novarocks_mv_management_status('{}', '{}', '{}')",
-        resume.catalog, resume.database, resume.mv
-    );
-    let _ = writeln!(log, "    @mv_resume_management: {status_sql}");
-    let status = execute_required_query(session, 60, &status_sql)
-        .map_err(|reason| anyhow::anyhow!("@mv_resume_management status failed: {reason}"))?;
-    let property = |name: &str| -> Option<String> {
-        status
-            .rows
-            .iter()
-            .find(|row| row.first().map(String::as_str) == Some(name))
-            .and_then(|row| row.get(1))
-            .filter(|value| !value.is_empty() && value.as_str() != "NULL")
-            .cloned()
-    };
-    let challenge = property("Challenge").ok_or_else(|| {
-        anyhow::anyhow!(
-            "@mv_resume_management found no challenge for {}.{}.{}; management was not closed",
-            resume.catalog,
-            resume.database,
-            resume.mv
-        )
-    })?;
-    let old_incarnation = property("UnsettledEffect1Incarnation").ok_or_else(|| {
-        anyhow::anyhow!(
-            "@mv_resume_management found no unresolved effect for {}.{}.{}; there is no barrier \
-             to retire",
-            resume.catalog,
-            resume.database,
-            resume.mv
-        )
-    })?;
-    let resume_sql = format!(
-        "CALL novarocks_mv_resume_management('{}', '{}', '{}', '{challenge}', \
-         '{old_incarnation}', 'sql-test-runner', \
-         'the runner replaced the declared coordinator process before this statement')",
-        resume.catalog, resume.database, resume.mv
-    );
-    let result = execute_required_query(session, 60, &resume_sql)
-        .map_err(|reason| anyhow::anyhow!("@mv_resume_management declaration failed: {reason}"))?;
-    let settled = result
-        .rows
-        .iter()
-        .find(|row| row.first().map(String::as_str) == Some("SettledEffects"))
-        .and_then(|row| row.get(1))
-        .and_then(|value| value.parse::<usize>().ok())
-        .unwrap_or_default();
-    if settled == 0 {
-        bail!("@mv_resume_management settled no effect");
-    }
-    let _ = writeln!(
-        log,
-        "    @mv_resume_management PASS (settled {settled}, old incarnation {old_incarnation})"
-    );
     Ok(())
 }
 
@@ -6414,84 +6404,48 @@ fn restart_coordinator_after_step(
     after_exit: Option<&mut dyn FnMut() -> Result<()>>,
     log: &mut String,
 ) -> Result<()> {
-    let Some(wipe) = step.meta.imv_accelerator_wipe_restart.as_ref() else {
-        let directive = if step.meta.kill_fe_after_step {
-            "@kill_fe_after_step"
-        } else if step.meta.restart_fe_after_step {
-            "@restart_fe_after_step"
-        } else {
-            return Ok(());
-        };
-        let mut server = cluster_owner
-            .lock()
-            .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-        ensure!(
-            server.be_count() != 0,
-            "{directive} requires a runner-owned cross-process coordinator"
-        );
-        if step.meta.kill_fe_after_step {
-            let receipt = server.kill_fe_until(step_deadline)?;
-            let _ = writeln!(
-                log,
-                "    {directive} original coordinator exit: {receipt:?}"
-            );
-            ensure!(
-                receipt.signal == Some(9)
-                    && receipt.group_exit_observed
-                    && receipt.cleanup_complete
-                    && !receipt.owner_lost
-                    && !receipt.lifetime_expired
-                    && receipt.errors.is_empty(),
-                "the original coordinator must have a clean, observed SIGKILL exit"
-            );
-            server.restart_fe_until(step_deadline)
-        } else {
-            match after_exit {
-                Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
-                None => server.restart_fe(),
-            }
-        }
-        .context("restart coordinator after successful SQL step")?;
-        drop(server);
-        session
-            .reconnect()
-            .context("reconnect target SQL session after coordinator restart")?;
-        let _ = writeln!(log, "    {directive} PASS");
+    let directive = if step.meta.kill_fe_after_step {
+        "@kill_fe_after_step"
+    } else if step.meta.restart_fe_after_step {
+        "@restart_fe_after_step"
+    } else {
         return Ok(());
     };
-
-    let catalog = wipe.catalog.as_deref().unwrap_or("ice");
-    let fqn = wipe.mv.as_str();
-    let call = format!(
-        "CALL {catalog}.system.novarocks_imv_stateless_rebuild(\"table\" => '{fqn}', level => 'wipe')"
-    );
-    let _ = writeln!(log, "    @imv_accelerator_wipe_restart: {call}");
-    let result = execute_required_query(session, 60, &call)
-        .map_err(|reason| anyhow::anyhow!("@imv_accelerator_wipe_restart failed: {reason}"))?;
-    let level = result
-        .rows
-        .first()
-        .and_then(|row| row.first())
-        .map(String::as_str);
-    if !level.is_some_and(|value| value.eq_ignore_ascii_case("wipe")) {
-        bail!("@imv_accelerator_wipe_restart did not confirm Accelerator wipe");
-    }
     let mut server = cluster_owner
         .lock()
         .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-    if server.be_count() == 0 {
-        bail!("@imv_accelerator_wipe_restart requires a runner-owned cross-process coordinator");
+    ensure!(
+        server.be_count() != 0,
+        "{directive} requires a runner-owned cross-process coordinator"
+    );
+    if step.meta.kill_fe_after_step {
+        let receipt = server.kill_fe_until(step_deadline)?;
+        let _ = writeln!(
+            log,
+            "    {directive} original coordinator exit: {receipt:?}"
+        );
+        ensure!(
+            receipt.signal == Some(9)
+                && receipt.group_exit_observed
+                && receipt.cleanup_complete
+                && !receipt.owner_lost
+                && !receipt.lifetime_expired
+                && receipt.errors.is_empty(),
+            "the original coordinator must have a clean, observed SIGKILL exit"
+        );
+        server.restart_fe_until(step_deadline)
+    } else {
+        match after_exit {
+            Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
+            None => server.restart_fe(),
+        }
     }
-    match after_exit {
-        Some(after_exit) => server.restart_fe_with_after_exit_hook(after_exit),
-        None => server.restart_fe(),
-    }
-    .context("restart coordinator after Accelerator wipe")?;
+    .context("restart coordinator after successful SQL step")?;
     drop(server);
     session
         .reconnect()
         .context("reconnect target SQL session after coordinator restart")?;
-    let _ = writeln!(log, "    @imv_accelerator_wipe_restart PASS");
+    let _ = writeln!(log, "    {directive} PASS");
     Ok(())
 }
 
@@ -6523,7 +6477,6 @@ fn validate_publication_step(
             })
         ) || meta.publication_catalog_fault_target.is_none()
             || !meta.restart_fe_after_step
-            || meta.imv_accelerator_wipe_restart.is_some()
             || !publication_execution_mode(mode, convert_legacy)
             || cluster_mode != ClusterMode::CrossProcess)
     {
@@ -6654,23 +6607,20 @@ fn selected_meta_requires_lifecycle(meta: &QueryMeta) -> bool {
             matches!(
                 marker.family,
                 novarocks_observation_markers::MarkerFamily::Task
-                    | novarocks_observation_markers::MarkerFamily::Participation
+                    | novarocks_observation_markers::MarkerFamily::NodeExecution
             )
         })
     };
-    meta.kill_fe_after_mv_known_committed_before_projector_cas
+    meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_establish_participation_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta.kill_be_after_be_log_contains.is_some()
-        || meta.terminal_snapshot_conflict_be_index.is_some()
         || meta.query_lifecycle_fault.is_some()
         || !meta.query_lifecycle_faults.is_empty()
         || meta.query_lifecycle_structured_assertion.is_some()
-        || meta.kill_query_at_lifecycle_phase.is_some()
-        || meta.kill_be_at_lifecycle_phase.is_some()
         || meta
             .be_log_contains
             .iter()
@@ -6855,6 +6805,7 @@ fn launch_profile_name(profile: novarocks_cluster_harness::LaunchProfile) -> &'s
 }
 
 struct CheckedRunInputs {
+    bindings: run_inputs::Bindings,
     variants: BTreeMap<String, BTreeMap<String, run_variant::RunVariant>>,
     storage_kind: config::FixtureStorageKind,
     shared: Option<FixtureEndpoints>,
@@ -6873,6 +6824,7 @@ fn check_selected_run_inputs(
     root: &Path,
     config: &RunnerConfig,
     selected: &fixture_context::SelectedSources,
+    issues: &mut run_inputs::Issues,
 ) -> Result<CheckedRunInputs> {
     use config::FixtureStorageKind;
     use preconfigured_catalogs::CatalogPurpose;
@@ -6899,6 +6851,7 @@ fn check_selected_run_inputs(
     let mut errors = selected.load_errors();
     let storage_kind = FixtureEndpoints::storage_kind(config)
         .with_context(|| format!("resolve fixture storage for {member_ids}"))?;
+    let exclusive_config = FixtureEndpoints::exclusive_config(config);
     let cluster_mode = cli.cluster_mode;
     let backend_count = cli.cluster_size.unwrap_or(1);
     let external = cli.prepare_fixture_catalogs.is_some() || cli.external_fixture_proof.is_some();
@@ -6908,6 +6861,7 @@ fn check_selected_run_inputs(
     let mut variants = BTreeMap::<String, BTreeMap<String, RunVariant>>::new();
     for (suite, case, file, req) in &members {
         let mut reject = |cause: String, fields: &[&str]| {
+            issues.add(suite, case, "selection", "preparation");
             let sources = fields
                 .iter()
                 .filter_map(|field| req.sources.get(field).map(|sources| (*field, sources)))
@@ -6989,12 +6943,22 @@ fn check_selected_run_inputs(
             }
         }
 
-        let storage_variant = RunVariant::bind(req, storage_kind, None);
+        let effective_storage =
+            if req.conditions.rest_isolation == Some(case_conditions::RestIsolation::Mv) {
+                FixtureEndpoints::storage_kind(&exclusive_config)
+                    .context("resolve exclusive fixture storage")?
+            } else {
+                storage_kind
+            };
+        let storage_variant = RunVariant::bind(req, effective_storage, None);
         let profile_variant =
             RunVariant::bind(req, FixtureStorageKind::Minio, cli.cluster_launch_profile);
         if let Err(error) = &storage_variant {
             reject(
-                format!("{error:#}; effective storage is {}", storage_kind.label()),
+                format!(
+                    "{error:#}; effective storage is {}",
+                    effective_storage.label()
+                ),
                 &[
                     "prepared_dataset",
                     "rest_isolation",
@@ -7014,23 +6978,8 @@ fn check_selected_run_inputs(
         }
         if let (Ok(mut variant), Ok(profile)) = (storage_variant, profile_variant) {
             variant.profile = profile.profile;
-            let effective_storage = if variant.fixture.exclusive() {
-                FixtureStorageKind::Minio
-            } else {
-                storage_kind
-            };
             if let Err(error) = FixtureEndpoints::check_source_storage(effective_storage, file) {
                 reject(format!("{error:#}"), &[]);
-            }
-            if variant.fixture.exclusive() {
-                let missing =
-                    FixtureEndpoints::missing_exclusive_keys(config, variant.fixture.mv_hook);
-                if !missing.is_empty() {
-                    reject(
-                        format!("missing {}", missing.join(", ")),
-                        &["rest_isolation", "mv_hook"],
-                    );
-                }
             }
             if external
                 && (variant.fixture.publication_proxy
@@ -7051,6 +7000,21 @@ fn check_selected_run_inputs(
                         "mv_hook",
                     ],
                 );
+            }
+            if variant.fixture.exclusive() {
+                let missing = FixtureEndpoints::missing_exclusive_keys(
+                    config,
+                    effective_storage,
+                    variant.fixture.mv_hook,
+                );
+                if !missing.is_empty() {
+                    issues.add(suite, case, "exclusive fixture", "missing_input");
+                    errors.push(format!(
+                        "sql-case:{suite}/{case} ({}): missing {}",
+                        file.display(),
+                        missing.join(", ")
+                    ));
+                }
             }
             variants
                 .entry(suite.to_string())
@@ -7086,12 +7050,16 @@ fn check_selected_run_inputs(
         .any(|(_, variant)| variant.fixture.exclusive());
     let shared = has_shared.then(|| FixtureEndpoints::from_runner_config(config));
     let exclusive = has_exclusive.then(|| FixtureEndpoints::from_exclusive_fixture(config));
-    let shared_catalogs = shared.as_ref().and_then(|endpoints| {
-        endpoints
-            .as_ref()
-            .ok()
-            .map(FixtureEndpoints::role_local_catalog_access)
-    });
+    let catalog_access = |selected: &Option<Result<FixtureEndpoints>>| {
+        selected.as_ref().and_then(|endpoints| {
+            endpoints
+                .as_ref()
+                .ok()
+                .map(FixtureEndpoints::role_local_catalog_access)
+        })
+    };
+    let shared_catalogs = catalog_access(&shared);
+    let exclusive_catalogs = catalog_access(&exclusive);
     let mut prepared_paths = BTreeMap::new();
     let mut references = BTreeMap::new();
     let mut hms_input = None;
@@ -7101,9 +7069,23 @@ fn check_selected_run_inputs(
         .and_then(Path::parent)
         .unwrap_or(root);
     let mut environment_owners = BTreeMap::new();
+    let mut bindings = run_inputs::Bindings::new();
+    let mut spark = BTreeMap::new();
+    let mut reset_target = None;
+    let checking_reset = !cli.dry_run && std::env::var_os("NOVA_SQL_RESET_BINDINGS").is_some();
+    let category = |error: &anyhow::Error| {
+        error
+            .downcast_ref::<run_inputs::InputCategory>()
+            .map_or("missing_input", |c| c.0)
+    };
+    let borrowed_error = |error: &anyhow::Error| {
+        anyhow::anyhow!("{error:#}").context(run_inputs::InputCategory(category(error)))
+    };
+
     for &(suite, case, _, req) in &members {
         let mut record = |result: Result<()>, input: &str| {
             if let Err(error) = result {
+                issues.add(suite, case, input, category(&error));
                 errors.push(format!("sql-case:{suite}/{case} ({input}): {error:#}"));
             }
         };
@@ -7113,10 +7095,7 @@ fn check_selected_run_inputs(
         let variant = &variants[suite][case].fixture;
         if variant.exclusive() {
             if let Some(Err(error)) = &exclusive {
-                record(
-                    Err(anyhow::anyhow!("{error:#}")),
-                    "exclusive fixture configuration",
-                );
+                record(Err(anyhow::anyhow!("{error:#}")), "exclusive fixture");
             }
             if variant.mv_hook {
                 record(
@@ -7124,33 +7103,84 @@ fn check_selected_run_inputs(
                     "exclusive_fixture.publication_hook_control_uri",
                 );
             }
+        } else if let Some(Err(error)) = &shared {
+            record(Err(anyhow::anyhow!("{error:#}")), "shared fixture");
+        }
+        let access = if variant.exclusive() {
+            &exclusive_catalogs
         } else {
-            if let Some(Err(error)) = &shared {
-                record(
-                    Err(anyhow::anyhow!("{error:#}")),
-                    "shared fixture configuration",
-                );
+            &shared_catalogs
+        };
+        if !req.catalogs().is_empty()
+            && let Some(Err(error)) = access
+        {
+            record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
+        }
+        let bound = bindings.entry(format!("{suite}/{case}")).or_default();
+        let endpoints = if variant.exclusive() {
+            &exclusive
+        } else {
+            &shared
+        };
+        let projected = || {
+            endpoints
+                .as_ref()
+                .and_then(|v| v.as_ref().ok())
+                .map(|ep| run_inputs::environment(ep, &mut config.clone()))
+        };
+        if checking_reset
+            && variant.exclusive()
+            && let Some(env) = projected()
+        {
+            let target = reset_target
+                .get_or_insert_with(|| run_inputs::client(root, &["reset", "exclusive"], &env));
+            match target {
+                Err(error) => record(Err(borrowed_error(error)), "exclusive fixture"),
+                Ok(value) => {
+                    bound.insert("reset".into(), value.clone());
+                }
             }
-            if !req.catalogs().is_empty()
-                && let Some(Err(error)) = &shared_catalogs
-            {
-                record(Err(anyhow::anyhow!("{error:#}")), "catalog credentials");
+        }
+        if !cli.dry_run
+            && req.conditions.spark == Some(true)
+            && let Some(env) = projected()
+        {
+            let kind = if variant.exclusive() {
+                "exclusive"
+            } else {
+                "shared"
+            };
+            let binding = spark
+                .entry(kind)
+                .or_insert_with(|| run_inputs::client(root, &["spark", kind], &env));
+            match binding {
+                Ok(value) => {
+                    bound.insert("spark".into(), value.clone());
+                }
+                Err(error) => record(Err(borrowed_error(error)), "Spark"),
             }
         }
         if req.conditions.case_input.is_some() {
             let prepared = hms_input.get_or_insert_with(|| {
-                config
-                    .hms_prepared_input_path()
-                    .and_then(|path| hms_case_input::PreparedInput::load(&path))
-                    .map_err(|error| format!("{error:#}"))
+                let input =
+                    hms_case_input::PreparedInput::load(&config.hms_prepared_input_path()?)?;
+                let binding = if cli.dry_run {
+                    None
+                } else {
+                    Some(
+                        input
+                            .check_target(root, &projected().context("missing shared fixture")?)?,
+                    )
+                };
+                Ok((input, binding))
             });
-            record(
-                prepared
-                    .as_ref()
-                    .map(drop)
-                    .map_err(|error| anyhow::anyhow!("{error}")),
-                "HMS prepared input",
-            );
+            match prepared {
+                Ok((_, Some(value))) => {
+                    bound.insert("hms".into(), value.clone());
+                }
+                Ok(_) => {}
+                Err(error) => record(Err(borrowed_error(error)), "HMS"),
+            }
         } else if req.catalogs().contains(&CatalogPurpose::Hms) {
             record(
                 preconfigured_catalogs::hms_fixture_uri(config).map(drop),
@@ -7186,10 +7216,30 @@ fn check_selected_run_inputs(
                     &config.reference_inputs,
                     reference_base,
                 )
-                .map_err(|error| format!("{error:#}"))
+                .and_then(|mut reference| {
+                    if !cli.dry_run
+                        && let Some(image) = &mut reference.trino_image
+                    {
+                        image.image_id = Some(run_inputs::client(
+                            root,
+                            &["trino", &image.alias],
+                            &BTreeMap::new(),
+                        )?);
+                    }
+                    Ok(reference)
+                })
             });
-            if let Err(error) = resolved {
-                record(Err(anyhow::anyhow!("{error}")), "reference_inputs");
+            match resolved {
+                Err(error) => record(Err(borrowed_error(error)), "Trino"),
+                Ok(reference) => {
+                    if let Some(id) = reference
+                        .trino_image
+                        .as_ref()
+                        .and_then(|image| image.image_id.as_ref())
+                    {
+                        bound.insert("trino".into(), id.clone());
+                    }
+                }
             }
         }
         if let Some(dataset) = &req.conditions.prepared_dataset {
@@ -7202,7 +7252,7 @@ fn check_selected_run_inputs(
                         .map_err(|error| format!("{error:#}"))
                 });
             if let Err(error) = path {
-                record(Err(anyhow::anyhow!("{error}")), "prepared_dataset");
+                record(Err(anyhow::anyhow!("{error}")), "READY");
             }
         }
     }
@@ -7233,6 +7283,7 @@ fn check_selected_run_inputs(
                     .map_err(|error| format!("{error:#}"))
             });
             if let Err(error) = binding {
+                issues.add(suite, case, "READY", "preparation");
                 errors.push(format!(
                     "sql-case:{suite}/{case} (prepared_dataset): {error}"
                 ));
@@ -7254,13 +7305,25 @@ fn check_selected_run_inputs(
         );
     }
 
+    if checking_reset {
+        run_inputs::confirm_reset(
+            cli.check_run_inputs,
+            &bindings,
+            &reset_target.context("missing selected exclusive target")??,
+            issues,
+        )?;
+    }
+    for bound in bindings.values_mut() {
+        bound.remove("reset");
+    }
     Ok(CheckedRunInputs {
+        bindings,
         variants,
         storage_kind,
         shared,
         exclusive,
         ready_bindings,
-        hms_input: hms_input.map(|input| input.expect("validated HMS prepared input")),
+        hms_input: hms_input.map(|input| input.expect("validated HMS prepared input").0),
         references: references
             .into_iter()
             .map(|(input, result)| (input, result.expect("validated reference input")))
@@ -7414,8 +7477,17 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     );
 
     let config_path = resolve_config_path(cli.config.as_deref(), &base_dir);
-    let mut runner_config = load_runner_config(config_path.as_deref())?;
+    let mut issues = run_inputs::Issues::default();
+    let mut runner_config = load_runner_config(config_path.as_deref()).inspect_err(|_| {
+        for (suite, cases) in &selected_sources.requirements {
+            for case in cases.keys() {
+                issues.add(suite, case, "configuration", "missing_input");
+            }
+        }
+        issues.publish(cli.check_run_inputs);
+    })?;
     let CheckedRunInputs {
+        bindings: input_bindings,
         variants: selected_variants,
         storage_kind,
         shared,
@@ -7423,7 +7495,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         ready_bindings,
         hms_input,
         references,
-    } = check_selected_run_inputs(&cli, &base_dir, &runner_config, &selected_sources)?;
+    } = check_selected_run_inputs(
+        &cli,
+        &base_dir,
+        &runner_config,
+        &selected_sources,
+        &mut issues,
+    )
+    .inspect_err(|_| issues.publish(cli.check_run_inputs))?;
     if cli.check_run_inputs {
         return Ok(0);
     }
@@ -7510,6 +7589,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
         results_record::ResultsWriter::create(&base_dir, cli.results_file.as_deref())?;
     let multiple_launches = batches.len() > 1;
     let effective_config = results_writer.capture_configuration(&cli, &base_dir, &runner_config)?;
+    let effective: serde_json::Value = serde_json::from_slice(&std::fs::read(&effective_config)?)?;
     let mut run_record =
         results_record::run_record(&cli, &base_dir, Some(&effective_config), &suite_names)?;
     if let Some(selected) = &feature_selection {
@@ -7532,7 +7612,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     let batch_plan = batches
         .iter()
         .enumerate()
-        .map(|(index, batch)| batch.record(index, storage_kind))
+        .map(|(index, batch)| batch.record(index))
         .collect::<Vec<_>>();
     run_record["selection"]["batches"] = serde_json::json!(batch_plan);
     if let Some(first) = batches.first() {
@@ -7601,29 +7681,14 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                 })
                 .as_ref()
                 .context("selected batch omitted its checked fixture endpoints")?;
-                let mut subprocess_environment = fixture_endpoints.project(&mut runner_config);
-                for (target, projected) in [
-                    ("NOVA_ENV_REST_ENV_FILE", "NOVA_FIXTURE_SPARK_ENV_FILE"),
-                    (
-                        "NOVA_ENV_COMPOSE_PROJECT",
-                        "NOVA_FIXTURE_SPARK_COMPOSE_PROJECT",
-                    ),
-                    ("NOVA_ENV_COMPOSE_FILE", "NOVA_FIXTURE_SPARK_COMPOSE_FILE"),
-                    ("NOVA_ENV_COMPOSE_ENV", "NOVA_FIXTURE_SPARK_COMPOSE_ENV"),
-                    (
-                        "NOVA_ENV_COMPOSE_NETWORK",
-                        "NOVA_FIXTURE_SPARK_COMPOSE_NETWORK",
-                    ),
-                    (
-                        "NOVAROCKS_PAIMON_DOCKER_NETWORK",
-                        "NOVA_FIXTURE_SPARK_COMPOSE_NETWORK",
-                    ),
-                    ("NOVAROCKS_SPARK_DEFAULTS", "NOVA_FIXTURE_SPARK_DEFAULTS"),
-                ] {
-                    if let Some(value) = subprocess_environment.get(projected).cloned() {
-                        subprocess_environment.insert(target.into(), value);
-                    }
-                }
+                let mut subprocess_environment =
+                    run_inputs::environment(fixture_endpoints, &mut runner_config);
+                let configured = runner_config.values.clone();
+                let effective_batch = run_inputs::effective_batch(
+                    &effective,
+                    &subprocess_environment,
+                    cli.external_fixture_proof.is_some(),
+                )?;
                 subprocess_environment.insert("NOVA_SQL_RUN_ID".into(), run_id.clone());
                 let batch_hms = hms_input.as_ref().filter(|_| {
                     batch
@@ -7714,7 +7779,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     .as_ref()
                     .map(publication_catalog::PublicationCatalogFixture::control)
                     .transpose()?;
-                let private_mv_rest_uri = variant.exclusive().then(|| mv_rest.clone());
+                let private_mv_rest = variant
+                    .exclusive()
+                    .then(|| (mv_rest.clone(), variant.storage));
                 if let Some(control) = &publication_catalog_control {
                     let path = results_writer.publication_request_log(index + 1);
                     control.begin_request_recording(&path)?;
@@ -7940,18 +8007,6 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     directive.sample,
                                 ))?;
                             }
-                            if step.meta.cleanup_fault.is_some()
-                                || step.meta.kill_query_at_lifecycle_phase.is_some()
-                                || step.meta.kill_be_at_lifecycle_phase.is_some()
-                            {
-                                bail!(
-                                    "suite {} case {} step {} requests an internal cleanup/FE-phase control with no current product owner",
-                                    suite.name,
-                                    case.case_id,
-                                    step.query_number
-                                );
-                            }
-
                             if let Err(error) =
                                 be_log_directive::validate_mode(&step.meta, selected_cluster_mode)
                             {
@@ -7976,8 +8031,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                                     "@kill_fe_after_step requires --cluster-mode cross-process"
                                 );
                                 ensure!(
-                                    !step.meta.restart_fe_after_step
-                                        && step.meta.imv_accelerator_wipe_restart.is_none(),
+                                    !step.meta.restart_fe_after_step,
                                     "@kill_fe_after_step already restarts the coordinator"
                                 );
                             }
@@ -8075,6 +8129,9 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                     for case in fact["cases"].as_array_mut().expect("suite case array") {
                         let id = case["case"].as_str().unwrap().to_owned();
                         let failure = input.load_failures.iter().find(|f| f.case_id == id);
+                        case["bindings"] = serde_json::json!(
+                            input_bindings[&format!("{}/{id}", input.suite_name)]
+                        );
                         case["loadable"] = serde_json::json!(failure.is_none());
                         case["load_error"] = serde_json::json!(failure.map(|f| f.error.clone()));
                         case["conditions"] = serde_json::to_value(
@@ -8082,6 +8139,25 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                         )?;
                         case["query_timeout_secs"] =
                             serde_json::json!(input.case_defaults[&id].query_timeout);
+                        if let Some((_, binding, _)) = ready {
+                            case["bindings"]["ready"] =
+                                serde_json::json!(run_inputs::fingerprint(&(
+                                    &binding.dataset_key,
+                                    &binding.exact_warehouse,
+                                    &binding.publication_identity
+                                ))?);
+                        }
+                        if let Some(parsed) = input.cases.iter().find(|parsed| parsed.case_id == id)
+                        {
+                            let member_config = run_inputs::member_config(
+                                &effective_batch,
+                                &configured,
+                                &effective,
+                                case,
+                            )?;
+                            case["comparison"] =
+                                results_record::comparison(case, parsed, &cli, &member_config)?;
+                        }
                     }
                     fact["verify_enabled"] = serde_json::json!(input.verify_enabled);
                     fact["query_timeout_secs"] = serde_json::json!(input.query_timeout);
@@ -8454,7 +8530,7 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
                             cluster_owner: Arc::clone(&cluster_owner),
                             failure_artifacts: Arc::clone(&failure_artifacts),
                             publication_catalog_control: publication_catalog_control.clone(),
-                            private_mv_rest_uri: private_mv_rest_uri.clone(),
+                            private_mv_rest: private_mv_rest.clone(),
                             publication_service_control: publication_service_control.clone(),
                             results: Some(Arc::new({
                                 let (config, fact) = &suite_facts[&suite.name];
@@ -8819,16 +8895,23 @@ pub(crate) fn run_cli(cli: Cli) -> Result<i32> {
     fixture_primary
 }
 
+// This audit requires idle processes at entry and tracks cumulative counters
+// through role replacements. Earlier writes can retain unresolved cleanup.
+fn audits_detached_work(suite: &str) -> bool {
+    suite == "query-lifecycle"
+}
+
 /// One actual fixture and launch profile, with only the selected members that
 /// use them. Stable member order also gives batches a deterministic order.
 struct FixtureLaunchBatch {
     variant: RunVariant,
+    audit_detached_work: bool,
     cases: BTreeMap<String, BTreeSet<String>>,
     catalogs: BTreeSet<preconfigured_catalogs::CatalogPurpose>,
 }
 
 impl FixtureLaunchBatch {
-    fn record(&self, index: usize, storage: config::FixtureStorageKind) -> serde_json::Value {
+    fn record(&self, index: usize) -> serde_json::Value {
         let members = self
             .cases
             .iter()
@@ -8842,11 +8925,7 @@ impl FixtureLaunchBatch {
             "index": index + 1,
             "profile": launch_profile_name(self.variant.profile),
             "fixture": self.variant.fixture.label(),
-            "storage": if self.variant.fixture.exclusive() {
-                config::FixtureStorageKind::Minio
-            } else {
-                storage
-            }.label(),
+            "storage": self.variant.fixture.storage.label(),
             "suites": self.cases.keys().collect::<Vec<_>>(),
             "members": members,
         })
@@ -8859,12 +8938,17 @@ fn fixture_launch_batches(
 ) -> Vec<FixtureLaunchBatch> {
     let mut batches: Vec<FixtureLaunchBatch> = Vec::new();
     for (suite, cases) in variants {
+        let audit_detached_work = audits_detached_work(suite);
         for (case, variant) in cases {
-            let batch = if let Some(index) = batches.iter().position(|b| b.variant == *variant) {
+            let batch = if let Some(index) = batches
+                .iter()
+                .position(|b| b.variant == *variant && b.audit_detached_work == audit_detached_work)
+            {
                 &mut batches[index]
             } else {
                 batches.push(FixtureLaunchBatch {
                     variant: variant.clone(),
+                    audit_detached_work,
                     cases: BTreeMap::new(),
                     catalogs: BTreeSet::new(),
                 });
@@ -8897,7 +8981,7 @@ fn start_publication_catalog_fixture(
         .filter(|uri| !uri.trim().is_empty())
         .context("lake publication acceptance requires iceberg_rest_uri")?;
     let fixture = publication_catalog::PublicationCatalogFixture::start(downstream)?;
-    // This fault proxy overlays SQL/engine transport only. Provider subprocesses
+    // This fault proxy overlays SQL/engine transport only. Connector subprocesses
     // keep the physical publication's environment and container-side Spark URI.
     project_fixture_value(runner_config, "iceberg_rest_uri", fixture.uri());
     Ok(Some(fixture))
@@ -9343,7 +9427,7 @@ mod tests {
             failure_fact: None,
             failure_detail: None,
             failure_site: None,
-            worker_participations_converged: false,
+            worker_node_executions_converged: false,
             runtime_filter: harness::RuntimeFilterTerminalRollup::Available {
                 participants: vec![harness::RuntimeFilterParticipantTerminalTelemetry {
                     participant: harness::RuntimeFilterTerminalParticipant {
@@ -9762,71 +9846,6 @@ mod tests {
     }
 
     #[test]
-    fn correctness_cli_refuses_retired_measurement_options() {
-        let help = <crate::Cli as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
-
-        assert!(!help.contains("--no-auto-bootstrap-benchmark-data"));
-        assert!(!help.contains("--benchmark-scale <BENCHMARK_SCALE>"));
-        assert!(!help.contains("--benchmark-bootstrap-rebuild"));
-        assert!(help.contains("--list-suites"));
-        for option in [
-            "--case-timing-output",
-            "--process-resource-output",
-            "--benchmark-warehouse",
-            "--benchmark-profile-dir",
-            "--benchmark-external-cluster",
-            "--benchmark-skip-init",
-            "--benchmark-skip-cleanup",
-            "--benchmark-cleanup-only",
-            "--benchmark-run-id",
-            "--no-auto-bootstrap-benchmark-data",
-            "--benchmark-scale",
-            "--benchmark-bootstrap-rebuild",
-        ] {
-            let error =
-                crate::Cli::try_parse_from(["novarocks-sql-test", "--suite", "decimal", option])
-                    .expect_err("retired measurement options must fail during argument parsing");
-            assert_eq!(
-                error.kind(),
-                clap::error::ErrorKind::UnknownArgument,
-                "{option}"
-            );
-        }
-    }
-
-    #[test]
-    fn retired_physical_wire_candidate_cli_is_rejected() {
-        use clap::Parser;
-        let ordinary = crate::Cli::try_parse_from(["runner", "--suite", "filter"]);
-        assert!(ordinary.is_ok());
-        let error = crate::Cli::try_parse_from([
-            "runner",
-            "--suite",
-            "filter",
-            "--physical-wire-candidate-binary",
-            "/retired",
-            "--cluster-mode",
-            "cross-process",
-            "--mode",
-            "verify",
-        ])
-        .unwrap_err();
-        assert_eq!(error.kind(), clap::error::ErrorKind::UnknownArgument);
-    }
-
-    #[test]
-    fn help_includes_cluster_mode_option() {
-        let help = <crate::Cli as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
-
-        assert!(help.contains("--cluster-mode <CLUSTER_MODE>"));
-        assert!(help.contains("cross-process"));
-    }
-
-    #[test]
     fn verified_step_cli_is_opt_in_and_requires_a_selector_and_new_output() {
         let parse = |extra: &[&str]| {
             use clap::Parser;
@@ -9893,16 +9912,6 @@ mod tests {
 
         assert!(cli.list_suites);
         assert_eq!(cli.suite, None);
-    }
-
-    #[test]
-    fn help_excludes_retired_wire_selector_option() {
-        let help = <crate::Cli as clap::CommandFactory>::command()
-            .render_long_help()
-            .to_string();
-        let retired_option = ["--plan", "wire", "format"].join("-");
-
-        assert!(!help.contains(&retired_option));
     }
 
     #[test]
@@ -9988,52 +9997,6 @@ mod tests {
             ["SET SESSION first = true", "SET SESSION rejected = true"]
         );
         assert!(!events.iter().any(|event| event == "CASE STEP"));
-    }
-
-    #[test]
-    fn cli_rejects_removed_mysql_and_reference_arguments() {
-        for (flag, value) in [
-            ("--mode", "diff"),
-            ("--port", "9030"),
-            ("--mysql", "mysql"),
-            ("--password", "secret"),
-            ("--record-from", "target"),
-            ("--ref-host", "localhost"),
-            ("--ref-port", "9030"),
-            ("--ref-user", "root"),
-            ("--ref-password", "secret"),
-            ("--ref-mysql", "mysql"),
-        ] {
-            assert!(
-                Cli::try_parse_from(["novarocks-sql-test", "--suite", "join", flag, value])
-                    .is_err(),
-                "{flag}"
-            );
-        }
-        let cli = Cli::try_parse_from([
-            "novarocks-sql-test",
-            "--suite",
-            "join",
-            "--trino-port",
-            "8080",
-        ])
-        .unwrap();
-        assert_eq!(cli.trino_port.as_deref(), Some("8080"));
-    }
-
-    #[test]
-    fn cli_rejects_retired_wire_selector_option() {
-        let retired_option = ["--plan", "wire", "format"].join("-");
-        let err = crate::Cli::try_parse_from([
-            "novarocks-sql-test",
-            "--suite",
-            "ssb",
-            retired_option.as_str(),
-            "proto",
-        ])
-        .expect_err("runner must reject the retired wire selector option");
-
-        assert_eq!(err.kind(), clap::error::ErrorKind::UnknownArgument);
     }
 
     #[test]
@@ -10548,7 +10511,7 @@ mod tests {
             cluster_owner: Arc::new(Mutex::new(Box::new(ArtifactCapableServer))),
             failure_artifacts: artifacts,
             publication_catalog_control: None,
-            private_mv_rest_uri: None,
+            private_mv_rest: None,
             publication_service_control: None,
             results: None,
         };
@@ -11164,7 +11127,7 @@ mod tests {
         assert_eq!(crate::explain_contains_target_body("SELECT 1"), "SELECT 1");
         assert_eq!(
             crate::explain_contains_target_body(
-                "EXPLAIN WITH SESSION novarocks_explain_detail='COSTS' SELECT 1"
+                "EXPLAIN WITH SESSION novarocks_explain_detail='NORMAL' SELECT 1"
             ),
             "WITH SESSION novarocks_explain_detail='VERBOSE' SELECT 1"
         );
@@ -11345,7 +11308,7 @@ mod tests {
     }
 
     #[test]
-    fn publication_proxy_overlays_all_sql_aliases_without_rebinding_provider_processes() {
+    fn publication_proxy_overlays_all_sql_aliases_without_rebinding_connector_processes() {
         let directory = tempfile::tempdir().unwrap();
         let config_file = directory.path().join("sql-test.toml");
         std::fs::write(

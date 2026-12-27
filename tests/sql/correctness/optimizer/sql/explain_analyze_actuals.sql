@@ -30,6 +30,7 @@ INSERT INTO ${case_db}.explain_analyze_actuals_r VALUES ROW(1, 100), ROW(2, 200)
 -- @result_contains=Profile: tasks=
 -- @result_contains=HASH JOIN (BROADCAST, INNER
 -- @result_contains=act={rows=
+-- @result_contains=peak-mem=
 EXPLAIN ANALYZE
 SELECT COUNT(*)
 FROM ${case_db}.explain_analyze_actuals_l l

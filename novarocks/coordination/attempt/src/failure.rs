@@ -20,7 +20,7 @@
 use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::failure::FailureFact;
 use novarocks_execution_types::{
-    OperationKind, ParticipationRef, SafeDetail, TaskIdentity, TaskOperationId,
+    NodeExecutionRef, OperationKind, SafeDetail, TaskIdentity, TaskOperationId,
 };
 use std::num::NonZeroU64;
 
@@ -36,13 +36,12 @@ pub enum HostFailureKind {
     SplitAssignment,
     LogicalActor,
     RpcTransport,
-    EstablishAuthorization,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttemptFailureSite {
     Attempt,
-    Participation(ParticipationRef),
+    NodeExecution(NodeExecutionRef),
     Task {
         identity: TaskIdentity,
         phase: novarocks_execution_types::TaskFailurePhase,
@@ -57,7 +56,7 @@ pub enum AttemptFailureSite {
         process: novarocks_cluster_types::WorkerProcessId,
     },
     Operation {
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         operation_id: TaskOperationId,
         kind: OperationKind,
     },
@@ -101,14 +100,6 @@ pub enum AttemptFailure {
     TaskProtocol(Box<crate::error::TaskExecutionError>),
     Host(HostProjectedFailure),
     SelectedTask(novarocks_coordination_types::SelectedTaskTermination),
-    /// The original pure gate combines its same-operation transport-unknown
-    /// history with QA's independent typed exhausted-budget reply. The original
-    /// host error remains retained; kind/class/text cannot infer this fact.
-    EstablishReplayExhausted {
-        original: novarocks_coordination_types::ExecutionFailure,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-    },
     /// Positive replacement at the original frozen endpoint. The bridge uses
     /// the existing BackendLost author; this is not heartbeat/admission loss.
     BackendReplaced {

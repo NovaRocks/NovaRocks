@@ -15,23 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Verify the SQL completion protocol with private compiler inputs.
-mod system_keys;
+//! Verify the SQL completion protocol with private compiler inputs.
+//! Check the private physical inputs and original snapshot identities.
 
-fn collect_provider_test_needs(
+mod catalogue_retention;
+mod owned_plan_movement;
+mod package_semantics;
+mod statistics_demand;
+mod system_keys;
+mod view_completion;
+
+fn collect_connector_test_needs(
     plan: PhysicalPlanNode,
     next_need_ordinal: u32,
     offer_predicates: bool,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
-) -> Result<(PhysicalPlanNode, Box<[ProviderReadNeed]>), SqlCompileError> {
-    collect_provider_needs(
+) -> Result<(PhysicalPlanNode, Box<[ConnectorReadNeed]>), SqlCompileError> {
+    collect_connector_needs(
         plan,
         next_need_ordinal,
         offer_predicates,
-        row_mutation_match,
         &crate::analysis::scalar_effects::ScalarEffectQuery {
-            functions: Some(crate::functions::builtin_sql_function_catalog()),
+            functions: Some(sql_catalog![Identity]),
             control,
         },
     )
@@ -40,114 +45,43 @@ fn collect_provider_test_needs(
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
+use crate::compiler::ScanFilterDecision;
 use arrow::datatypes::DataType;
-use novarocks_connector_types::ConnectorReadBinding;
-use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadRelationPayload,
-};
+use novarocks_connector_types::StatisticsMetric;
+use novarocks_physical_plan::NodeKind;
 use novarocks_physical_plan::ValueType;
-use novarocks_physical_plan::{
-    ExactInputVersion, NodeKind, PredicateGuaranteeKind, ProviderColumnReference,
-    ProviderReadReference,
-};
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;
 use crate::compiler::{
-    CatalogRelationFact, CatalogRelationNeed, DEFAULT_COMPLETION_LIMITS, MaterializedViewFact,
-    ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact, ProviderReadPredicateFact,
-    ProviderReadProperties, ProviderReadRequestBinding, SessionOptimizerSettings,
-    SqlCancellationObservation, SqlCompilation, SqlCompileProgress, SqlCompileProgressError,
-    SqlFactBatch, StatisticsFact, builtin_sql_function_catalog,
+    CatalogRelationFact, CatalogRelationNeed, ConnectorReadFact, ConnectorReadPredicateFact,
+    DEFAULT_COMPLETION_LIMITS, MaterializedViewFact, SqlCancellationObservation, SqlCompilation,
+    SqlCompileProgress, SqlCompileProgressError, SqlFactBatch, StatisticsFact,
 };
 use crate::planner::table::{
-    ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector,
+    ScanSource, SqlScanKind, SqlScanSource, SqlTableIdentity, SqlTableVersionSelector, TableDef,
 };
 use crate::planning::dml::DmlStatisticsEvidence;
 
-pub(super) fn request(sql: &str, intent: SqlCompileIntent) -> SqlFinalPlanCompileRequest {
-    request_with_mv(sql, intent, false)
-}
+use crate::testkit::completion::request;
 
 fn request_with_mv(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     intent: SqlCompileIntent,
     mv_enabled: bool,
 ) -> SqlFinalPlanCompileRequest {
-    request_with_control(sql, intent, mv_enabled, SqlCompileControl::unbounded())
-}
-
-fn request_with_control(
-    sql: &str,
-    intent: SqlCompileIntent,
-    mv_enabled: bool,
-    control: SqlCompileControl,
-) -> SqlFinalPlanCompileRequest {
-    let optimizer_settings = SessionOptimizerSettings {
-        enable_materialized_view_rewrite: Some(mv_enabled),
-        disabled_rules: vec!["FoldConstant".into()],
-        ..SessionOptimizerSettings::default()
-    };
-    SqlFinalPlanCompileRequest::new(
-        PlanVersionId::try_new([17; 16]).expect("plan version"),
-        SqlStatementInput::parsed_query(crate::compiler::test_query(sql)),
+    crate::testkit::completion::driver_request(
+        authors,
+        sql,
         intent,
-        SqlSessionContext {
-            sql_semantics: crate::sql_mode::SqlSemanticSettings::default(),
-            current_catalog: Some("iceberg".to_string()),
-            current_database: "db".to_string(),
-            optimizer_settings,
-        },
-        SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        crate::constant::test_constant_policy(),
-        control,
-        PipelineDopDomain {
-            min: 1,
-            max: 8,
-            requires_power_of_two: true,
-        },
+        mv_enabled,
+        SqlCompileControl::unbounded(),
         DEFAULT_COMPLETION_LIMITS,
     )
 }
 
-#[test]
-fn query_observation_timing_reports_only_stages_the_original_compiler_enters() {
-    use super::super::SqlFinalPlanEvent::*;
-    use std::sync::Mutex;
-
-    for (sql, expected) in [
-        (
-            "SELECT 1",
-            &[
-                AnalysisStarted,
-                AnalysisFinished,
-                PlanningStarted,
-                PlanningFinished,
-            ][..],
-        ),
-        (
-            "SELECT unbound_column",
-            &[AnalysisStarted, AnalysisFinished][..],
-        ),
-    ] {
-        let observed = Arc::new(Mutex::new(Vec::new()));
-        let events = Arc::clone(&observed);
-        let control =
-            SqlCompileControl::unbounded().with_final_plan_observer(Arc::new(move |event| {
-                events.lock().unwrap().push(event);
-            }));
-        let result = request_with_control(sql, SqlCompileIntent::Query, false, control)
-            .try_into_completion();
-        assert_eq!(result.is_ok(), expected.len() == 4, "{sql}");
-        assert_eq!(observed.lock().unwrap().as_slice(), expected, "{sql}");
-    }
-}
-
-fn provider_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
+fn connector_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
     use crate::analysis::OutputColumn;
     use crate::binding::SqlTableBindingScopeId;
     use crate::column_id::ColumnId;
@@ -204,31 +138,29 @@ fn provider_type_scan(value_type: ValueType, count: usize) -> PhysicalPlanNode {
         children: vec![],
         output_columns: columns,
         stats: PhysicalPlanStats {
+            row_layout: Vec::new(),
             output_row_count: 0.0,
+            output_size_bytes: Some(0.0),
+            rows_known: true,
             row_count_confidence: PlannerConfidence::Fallback,
             column_statistics: Default::default(),
             cost_estimate: None,
-            broadcast_decision: None,
+            reorder_cost: None,
         },
         probe_runtime_filters: vec![],
     }
 }
 
 #[test]
-fn provider_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery() {
+fn connector_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery() {
     use novarocks_scalar_types::ValueLogicalType;
     for logical in [ValueLogicalType::Uuid, ValueLogicalType::Physical] {
         let value_type =
             ValueType::try_with_logical_type(DataType::FixedSizeBinary(16), true, logical).unwrap();
-        let plan = provider_type_scan(value_type.clone(), 1);
-        let (_, needs) = collect_provider_test_needs(
-            plan.clone(),
-            7,
-            false,
-            None,
-            &SqlCompileControl::unbounded(),
-        )
-        .unwrap();
+        let plan = connector_type_scan(value_type.clone(), 1);
+        let (_, needs) =
+            collect_connector_test_needs(plan.clone(), 7, false, &SqlCompileControl::unbounded())
+                .unwrap();
         assert_eq!(needs[0].columns()[0].engine_type(), &value_type);
         let mut forged = plan;
         forged.output_columns[0].value_type =
@@ -243,14 +175,14 @@ fn provider_completion_keeps_source_uuid_and_rejects_same_carrier_root_forgery()
             )
             .unwrap();
         assert!(matches!(
-            collect_provider_test_needs(forged, 7, false, None, &SqlCompileControl::unbounded()),
+            collect_connector_test_needs(forged, 7, false, &SqlCompileControl::unbounded()),
             Err(SqlCompileError::Compilation(_))
         ));
     }
 }
 
 #[test]
-fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
+fn connector_completion_controls_actual_work_and_never_returns_partial_needs() {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     struct Owner {
         observations: std::sync::Mutex<Vec<u32>>,
@@ -259,7 +191,7 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
     }
     impl PureCompileControl for Owner {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             let mut observations = self.observations.lock().unwrap();
             observations.push(units);
             if observations.len() == self.fail_at
@@ -270,13 +202,13 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
             Ok(())
         }
     }
-    let plan = provider_type_scan(ValueType::new(DataType::Int32, false), 320);
+    let plan = connector_type_scan(ValueType::new(DataType::Int32, false), 320);
     let owner = Owner {
         observations: Default::default(),
         failure: None,
         fail_at: usize::MAX,
     };
-    let (_, needs) = collect_provider_test_needs(plan.clone(), 0, false, None, &owner).unwrap();
+    let (_, needs) = collect_connector_test_needs(plan.clone(), 0, false, &owner).unwrap();
     assert_eq!(needs[0].columns().len(), 320);
     let observations = owner.observations.lock().unwrap().clone();
     assert_eq!(observations[0], 0);
@@ -295,7 +227,7 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
                 failure: Some(error.clone()),
                 fail_at,
             };
-            let result = collect_provider_test_needs(plan.clone(), 0, false, None, &owner);
+            let result = collect_connector_test_needs(plan.clone(), 0, false, &owner);
             assert!(
                 matches!(result, Err(actual) if actual == SqlCompileError::from(error.clone()))
             );
@@ -305,7 +237,7 @@ fn provider_completion_controls_actual_work_and_never_returns_partial_needs() {
 }
 
 #[test]
-fn provider_completion_controls_interior_of_one_nested_column_comparison() {
+fn connector_completion_controls_interior_of_one_nested_column_comparison() {
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
     struct Owner {
         failure: CompileControlError,
@@ -314,7 +246,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
     }
     impl PureCompileControl for Owner {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             let mut observations = self.observations.lock().unwrap();
             observations.push(units);
             if observations.len() == self.fail_at {
@@ -334,7 +266,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
         ),
         false,
     );
-    let mut plan = provider_type_scan(value_type, 1);
+    let mut plan = connector_type_scan(value_type, 1);
     let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut plan.kind else {
         panic!("scan fixture");
     };
@@ -355,7 +287,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
     };
     let mut preflight_work = novarocks_scalar_types::CompileCheckpoints::try_new(
         &counter,
-        CompilePhase::ProviderValidation,
+        CompilePhase::ConnectorValidation,
     )
     .unwrap();
     for value_type in [
@@ -363,7 +295,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
         &scan.columns[0].value_type,
         &plan.output_columns[0].value_type,
     ] {
-        super::preflight_provider_value_type(value_type, &mut preflight_work).unwrap();
+        super::preflight_connector_value_type(value_type, &mut preflight_work).unwrap();
     }
     preflight_work.finish().unwrap();
     let preflight_units = counter.observations.lock().unwrap().iter().sum::<u32>() as usize;
@@ -381,7 +313,7 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
             observations: Default::default(),
         };
         assert!(
-            matches!(collect_provider_test_needs(plan.clone(), 0, false, None, &owner),
+            matches!(collect_connector_test_needs(plan.clone(), 0, false, &owner),
             Err(actual) if actual == SqlCompileError::from(failure))
         );
         let observations = owner.observations.lock().unwrap();
@@ -390,13 +322,13 @@ fn provider_completion_controls_interior_of_one_nested_column_comparison() {
         assert!(observations[1..].iter().all(|units| *units == 256));
     }
     let (_, needs) =
-        collect_provider_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()).unwrap();
+        collect_connector_test_needs(plan, 0, false, &SqlCompileControl::unbounded()).unwrap();
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0].columns().len(), 1);
 }
 
 #[test]
-fn provider_completion_uses_complete_types_without_source_attribute_identity() {
+fn connector_completion_uses_complete_types_without_source_attribute_identity() {
     let near = ValueType::new(
         DataType::Struct(
             vec![arrow::datatypes::Field::new(
@@ -418,11 +350,10 @@ fn provider_completion_uses_complete_types_without_source_attribute_identity() {
         let same = ValueType::new(DataType::Struct(vec![source.clone()].into()), false);
         assert_eq!(same, near);
         assert_eq!(source.metadata()["provider.attribute"].len(), length);
-        let (_, needs) = collect_provider_test_needs(
-            provider_type_scan(same, 1),
+        let (_, needs) = collect_connector_test_needs(
+            connector_type_scan(same, 1),
             0,
             false,
-            None,
             &SqlCompileControl::unbounded(),
         )
         .unwrap();
@@ -440,7 +371,7 @@ fn provider_completion_uses_complete_types_without_source_attribute_identity() {
         false,
     );
     for position in 0..3 {
-        let mut plan = provider_type_scan(near.clone(), 1);
+        let mut plan = connector_type_scan(near.clone(), 1);
         let crate::planner::physical::PhysicalPlanKind::Scan(scan) = &mut plan.kind else {
             panic!("scan fixture")
         };
@@ -451,7 +382,7 @@ fn provider_completion_uses_complete_types_without_source_attribute_identity() {
             _ => unreachable!(),
         }
         assert!(matches!(
-            collect_provider_test_needs(plan, 0, false, None, &SqlCompileControl::unbounded()),
+            collect_connector_test_needs(plan, 0, false, &SqlCompileControl::unbounded()),
             Err(SqlCompileError::Compilation(_))
         ));
     }
@@ -462,14 +393,6 @@ struct CancelOnSecondObservation(AtomicUsize);
 impl SqlCancellationObservation for CancelOnSecondObservation {
     fn is_cancelled(&self) -> bool {
         self.0.fetch_add(1, Ordering::AcqRel) >= 1
-    }
-}
-
-struct NeverCancelled;
-
-impl SqlCancellationObservation for NeverCancelled {
-    fn is_cancelled(&self) -> bool {
-        false
     }
 }
 
@@ -486,35 +409,35 @@ impl SqlCancellationObservation for DelayOnSecondObservation {
 
 pub(super) fn incomplete(progress: SqlCompileProgress) -> SqlCompilation {
     match progress {
-        SqlCompileProgress::Incomplete(compilation) => {
-            assert_eq!(
-                compilation.usage().exchange_bytes,
-                compilation
-                    .needs()
-                    .accounted_bytes()
-                    .expect("need exchange accounting"),
-                "completion must retain only the currently published need batch",
-            );
-            compilation
-        }
+        SqlCompileProgress::Incomplete(compilation) => compilation,
         SqlCompileProgress::Complete(_) => panic!("expected an observation need"),
     }
 }
 
 pub(super) fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTable {
+    resolved_with_columns(
+        need,
+        vec![novarocks_catalog_types::schema::ColumnDef {
+            name: "order_key".to_string(),
+            data_type: DataType::Int64,
+            nullable: false,
+            write_default: None,
+            logical_type: None,
+        }],
+    )
+}
+
+fn resolved_with_columns(
+    need: &CatalogRelationNeed,
+    columns: Vec<novarocks_catalog_types::schema::ColumnDef>,
+) -> ResolvedAnalyzerTable {
     let relation = need.relation();
     ResolvedAnalyzerTable::from_planner(
         Some(&relation.catalog),
         &relation.namespace,
         TableDef {
             name: relation.table.clone(),
-            columns: vec![novarocks_catalog_types::schema::ColumnDef {
-                name: "order_key".to_string(),
-                data_type: DataType::Int64,
-                nullable: false,
-                write_default: None,
-                logical_type: None,
-            }],
+            columns,
             iceberg_row_lineage_metadata_columns: Vec::new(),
             source: ScanSource::Sql(SqlScanSource::new(
                 SqlTableBindingId::new_for_test(41),
@@ -543,94 +466,16 @@ pub(super) fn resolved_table(need: &CatalogRelationNeed) -> ResolvedAnalyzerTabl
     )
 }
 
-fn connector_binding() -> ConnectorReadBinding {
-    let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-    let instance_id = ConnectorInstanceId::parse("lakehouse").expect("instance id");
-    ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id,
-            instance_id: instance_id.clone(),
-        },
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
-    )
-}
-
-fn encoded(
-    binding: &ConnectorReadBinding,
-    category: ConnectorCodecCategory,
-) -> ConnectorEncodedPayload {
-    ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
-            binding.catalog_handle().clone(),
-            category,
-        ),
-        vec![category as u8 + 1].into(),
-    )
-}
-
-pub(super) fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
-    let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
-        PredicateGuaranteeKind::Exact
+pub(super) fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
+    let coverage: Box<[u8]> = if matches!(
+        need.relation(),
+        crate::compiler::ConnectorReadRelationNeed::Metadata { .. }
+    ) {
+        Box::from(*b"fixture-metadata-coverage")
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        Box::default()
     };
-    let binding = connector_binding();
-    ProviderReadStaticContract {
-        sql_binding: need.binding(),
-        request: ProviderReadRequestBinding::from_need(need),
-        read: ProviderReadReference {
-            binding: binding.clone(),
-            input_version: ExactInputVersion::try_new([9]).expect("input version"),
-            relation: ConnectorReadRelationPayload::new(
-                need.relation().relation_kind(),
-                encoded(&binding, ConnectorCodecCategory::ReadTable),
-                encoded(&binding, ConnectorCodecCategory::ReadView),
-            ),
-        },
-        metadata_kind: matches!(
-            need.relation(),
-            crate::compiler::ProviderReadRelationNeed::Metadata { .. }
-        )
-        .then(|| {
-            novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
-                .expect("fixture metadata kind")
-        }),
-        selection_digest: [8; 32],
-        schema: need
-            .columns()
-            .iter()
-            .map(|column| {
-                ProviderReadColumnFact::new(
-                    column.ordinal(),
-                    ProviderColumnReference {
-                        column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
-                    },
-                    column.engine_type().clone(),
-                )
-            })
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        predicates: need
-            .predicates()
-            .iter()
-            .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
-            .collect::<Vec<_>>()
-            .into_boxed_slice(),
-        limit: need.limit().map_or(
-            ProviderReadLimitFact::NotRequested,
-            ProviderReadLimitFact::Exact,
-        ),
-        provided_properties: ProviderReadProperties::unconstrained(),
-        coverage_evidence: if matches!(
-            need.relation(),
-            crate::compiler::ProviderReadRelationNeed::Metadata { .. }
-        ) {
-            Box::from(*b"fixture-metadata-coverage")
-        } else {
-            Box::default()
-        },
-    }
+    crate::fixtures::projected_read_contract(need, ScanFilterDecision::Exact, coverage)
 }
 
 fn catalog_facts(compilation: &SqlCompilation) -> SqlFactBatch {
@@ -670,7 +515,7 @@ pub(crate) fn complete_with_catalog_for_test(
             SqlCompileProgress::Incomplete(compilation) => {
                 progress = match compilation.needs() {
                     SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                    SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
+                    SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
                     other => panic!("unexpected observation for {sql}: {other:?}"),
                 };
             }
@@ -711,31 +556,33 @@ pub(super) fn answer_statistics(compilation: SqlCompilation) -> SqlCompileProgre
     .expect("statistics round")
 }
 
-pub(super) fn answer_provider(compilation: SqlCompilation) -> SqlCompileProgress {
+pub(super) fn answer_connector(compilation: SqlCompilation) -> SqlCompileProgress {
     let needs = match compilation.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs.to_vec(),
-        other => panic!("expected provider needs, got {other:?}"),
+        SqlNeedBatch::ConnectorReads(needs) => needs.to_vec(),
+        other => panic!("expected connector needs, got {other:?}"),
     };
     let facts = needs
         .iter()
         .map(|need| {
-            ProviderReadFact::negotiated(need, provider_contract(need)).expect("provider read fact")
+            ConnectorReadFact::negotiated(need, connector_contract(need))
+                .expect("connector read fact")
         })
         .collect::<Vec<_>>();
     SqlCompiler::finish(
         compilation,
-        SqlFactBatch::ProviderReads(facts.into_boxed_slice()),
+        SqlFactBatch::ConnectorReads(facts.into_boxed_slice()),
         &SqlCompileControl::unbounded(),
     )
-    .expect("provider round")
+    .expect("connector round")
 }
 
 #[test]
-fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual() {
+fn ordinary_connector_read_offers_folded_bigint_bound_and_keeps_pruning_residual() {
     use novarocks_connector_types::{Bound, ConnectorValue};
 
     let control = SqlCompileControl::unbounded();
     let mut request = request(
+        installed![Aggregate, Value],
         "SELECT count(*), sum(order_key) FROM orders WHERE order_key >= 199000",
         SqlCompileIntent::Query,
     );
@@ -749,15 +596,15 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
     let seed = request.try_into_completion().unwrap();
     let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
+    let connector = incomplete(answer_statistics(statistics));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
         panic!("expected the ordinary table read");
     };
     let [read] = needs.as_ref() else {
-        panic!("expected one provider read");
+        panic!("expected one connector read");
     };
     let [predicate] = read.predicates() else {
-        panic!("BIGINT comparison lost its folded bound before provider negotiation");
+        panic!("BIGINT comparison lost its folded bound before connector negotiation");
     };
     assert!(predicate.exact_eligible());
     assert_eq!(predicate.occurrence().get(), 0);
@@ -772,15 +619,15 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
     );
     assert_eq!(range.high(), &Bound::Unbounded);
 
-    let mut offer = provider_contract(read);
-    offer.predicates = Box::from([ProviderReadPredicateFact::new(
+    let mut offer = connector_contract(read);
+    offer.predicates = Box::from([ConnectorReadPredicateFact::new(
         predicate.occurrence(),
-        PredicateGuaranteeKind::PruningOnly,
+        ScanFilterDecision::PruningOnly,
     )]);
-    let fact = ProviderReadFact::negotiated(read, offer).unwrap();
+    let fact = ConnectorReadFact::negotiated(read, offer).unwrap();
     let completed = SqlCompiler::finish(
-        provider,
-        SqlFactBatch::ProviderReads(Box::from([fact])),
+        connector,
+        SqlFactBatch::ConnectorReads(Box::from([fact])),
         &control,
     )
     .unwrap()
@@ -788,27 +635,100 @@ fn ordinary_provider_read_offers_folded_bigint_bound_and_keeps_pruning_residual(
     .unwrap();
     assert!(completed.plan().fragments().values().any(|fragment| {
         fragment.nodes().values().any(|node| {
-            let NodeKind::Scan {
-                relation,
-                residuals,
-                ..
-            } = &node.kind
-            else {
+            let NodeKind::Scan { residuals, .. } = &node.kind else {
                 return false;
             };
-            matches!(
-                relation.predicate_guarantees(),
-                [guarantee] if guarantee.kind == PredicateGuaranteeKind::PruningOnly
-                    && residuals.as_ref() == [guarantee.predicate]
-            )
+            residuals.len() == 1
         })
     }));
 }
 
 #[test]
-fn explain_delta_projection_requests_exact_provider_window_without_private_action() {
+fn connector_answer_keeps_the_entire_set_and_independent_pruning_filters() {
+    use novarocks_connector_types::ConnectorValue;
+
+    let control = SqlCompileControl::unbounded();
+    let mut request = request(
+        installed![Aggregate, Value],
+        "SELECT count(*) FROM orders WHERE order_key IN (1, 3, 7) AND qty = 11",
+        SqlCompileIntent::Query,
+    );
+    request.session.optimizer_settings.disabled_rules.clear();
+    let seed = request.try_into_completion().unwrap();
+    let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
+    let facts = catalog_facts_with(&catalog, |need| {
+        let mut table = resolved_table(need).planner;
+        let mut qty = table.columns[0].clone();
+        qty.name = "qty".into();
+        table.columns.push(qty);
+        let relation = need.relation();
+        ResolvedAnalyzerTable::from_planner(Some(&relation.catalog), &relation.namespace, table)
+    });
+    let stats = incomplete(SqlCompiler::finish(catalog, facts, &control).unwrap());
+    let connector = incomplete(answer_statistics(stats));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
+        panic!("expected connector reads");
+    };
+    let [read] = needs.as_ref() else {
+        panic!("one table read")
+    };
+    let occurrences = read
+        .predicates()
+        .iter()
+        .map(|p| p.occurrence().get())
+        .collect::<Vec<_>>();
+    assert_eq!(occurrences, [0, 1]);
+    for (ordinal, expected) in [(0, &[1, 3, 7][..]), (1, &[11][..])] {
+        let domain = read.filter().summary().domain_for(&ordinal).unwrap();
+        assert!(!domain.null_allowed());
+        let points = domain
+            .values()
+            .ranges()
+            .iter()
+            .map(|range| range.single_value().unwrap().clone())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            points,
+            expected
+                .iter()
+                .copied()
+                .map(ConnectorValue::BigInt)
+                .collect::<Vec<_>>()
+        );
+    }
+    let contract = crate::fixtures::projected_read_contract(
+        read,
+        ScanFilterDecision::PruningOnly,
+        Box::default(),
+    );
+    let fact = ConnectorReadFact::negotiated(read, contract).unwrap();
+    assert_eq!(fact.id(), read.id());
+    let plan = SqlCompiler::finish(
+        connector,
+        SqlFactBatch::ConnectorReads(Box::from([fact])),
+        &control,
+    )
+    .unwrap()
+    .into_complete()
+    .unwrap();
+    let residuals = plan
+        .plan()
+        .fragments()
+        .values()
+        .flat_map(|f| f.nodes().values())
+        .find_map(|node| match &node.kind {
+            NodeKind::Scan { residuals, .. } => Some(residuals),
+            _ => None,
+        })
+        .expect("completed scan");
+    assert_eq!(residuals.len(), 2);
+    assert_ne!(residuals[0], residuals[1]);
+}
+
+#[test]
+fn explain_delta_projection_requests_exact_connector_window_without_private_action() {
     for (from, to) in [(0, 0), (7, 11)] {
-        let seed = request(
+        let seed = request(installed![Value],
             &format!("SELECT order_key FROM TABLE(__nr_ivm_delta('iceberg.db.orders', {from}, {to})) WHERE order_key > 0"),
             SqlCompileIntent::Explain { level: crate::explain::ExplainLevel::Verbose, analyze: false },
         ).try_into_completion().unwrap();
@@ -843,17 +763,17 @@ fn explain_delta_projection_requests_exact_provider_window_without_private_actio
                     .expect("catalog round must admit the ordinary delta TVF")
                 }
                 SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                SqlNeedBatch::ProviderReads(needs) => {
+                SqlNeedBatch::ConnectorReads(needs) => {
                     let [need] = needs.as_ref() else {
-                        panic!("one original Delta scan must request provider facts")
+                        panic!("one original Delta scan must request connector facts")
                     };
                     assert!(
-                        matches!(need.relation(), crate::compiler::ProviderReadRelationNeed::Delta { from_snapshot_id, to_snapshot_id, .. } if (*from_snapshot_id, *to_snapshot_id) == (from, to))
+                        matches!(need.relation(), crate::compiler::ConnectorReadRelationNeed::Delta { from_snapshot_id, to_snapshot_id, .. } if (*from_snapshot_id, *to_snapshot_id) == (from, to))
                     );
                     assert_eq!(need.columns().len(), 1);
                     assert_eq!(need.columns()[0].name(), "order_key");
                     // Even EXPLAIN cannot become Ready until its exact
-                    // provider window is admitted. In particular, 0..0
+                    // connector window is admitted. In particular, 0..0
                     // is not an optimizer-authored empty/no-op window.
                     break;
                 }
@@ -870,12 +790,16 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
         level: crate::explain::ExplainLevel::Verbose,
         analyze: false,
     };
-    let seed = request("select count(*) from \"orders$snapshots\"", intent)
-        .with_catalog_qualifications(crate::compiler::iceberg_metadata_qualifications_for_test(
-            "iceberg",
-        ))
-        .try_into_completion()
-        .unwrap();
+    let seed = request(
+        installed![Aggregate],
+        "select count(*) from \"orders$snapshots\"",
+        intent,
+    )
+    .with_catalog_qualifications(crate::compiler::iceberg_metadata_qualifications_for_test(
+        "iceberg",
+    ))
+    .try_into_completion()
+    .unwrap();
     let mut progress = SqlCompiler::start(seed, &SqlCompileControl::unbounded()).unwrap();
     let completed = loop {
         match progress {
@@ -884,7 +808,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
                 progress = match compilation.needs() {
                     SqlNeedBatch::CatalogRelations(_) => answer_catalog(compilation),
                     SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                    SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
+                    SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
                     other => panic!("unexpected metadata count need {other:?}"),
                 };
             }
@@ -919,7 +843,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
         match &node.kind {
             NodeKind::Aggregate { calls, .. } => calls
                 .iter()
-                .any(|call| matches!(call.binding.phase, AggregatePhase::Partial { .. })),
+                .any(|call| matches!(call.binding.phase, AggregatePhase::Partial)),
             _ => false,
         }
     }));
@@ -936,7 +860,7 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
         match &node.kind {
             NodeKind::Aggregate { calls, .. } => calls
                 .iter()
-                .any(|call| matches!(call.binding.phase, AggregatePhase::Final { .. })),
+                .any(|call| matches!(call.binding.phase, AggregatePhase::Final)),
             _ => false,
         }
     }));
@@ -947,22 +871,14 @@ fn metadata_count_uses_unconstrained_scan_and_plan_dop_with_global_gather() {
 }
 
 #[test]
-fn values_query_completes_without_an_observation_round() {
-    let seed = request("select 1", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
-
-    let progress = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-        .expect("completed values plan");
-
-    assert!(matches!(progress, SqlCompileProgress::Complete(_)));
-}
-
-#[test]
 fn admitted_session_completion_uses_frozen_settings_for_expression_assignments() {
     let source = "WITH SESSION sql_mode = concat('3', '2') SELECT 1 AS a";
     let query = Box::new(novarocks_sql_parser::parser::parse_query(source).unwrap());
-    let mut admitted = request("SELECT 1 AS a", SqlCompileIntent::Query);
+    let mut admitted = request(
+        installed![Identity],
+        "SELECT 1 AS a",
+        SqlCompileIntent::Query,
+    );
     admitted.statement = SqlStatementInput::query_with_admitted_session(query);
     admitted.session.sql_semantics = crate::sql_mode::SqlSemanticSettings::default()
         .with_sql_mode(crate::sql_mode::SqlMode::from_assignment("32"));
@@ -986,7 +902,7 @@ fn complete_root_intrinsic_fixture(
     sql: &str,
     session_mode: &str,
 ) -> super::super::SqlCompletedPlan {
-    let mut input = request(sql, SqlCompileIntent::Query);
+    let mut input = request(installed![Numeric, Value], sql, SqlCompileIntent::Query);
     input.session.sql_semantics = input
         .session
         .sql_semantics
@@ -1004,14 +920,16 @@ fn complete_root_intrinsic_fixture(
                 progress = match compilation.needs() {
                     SqlNeedBatch::CatalogRelations(_) => answer_catalog(compilation),
                     SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-                    SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
+                    SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
                     SqlNeedBatch::MaterializedViews(_) => {
                         panic!("fixture disabled optional MV discovery")
                     }
-                    SqlNeedBatch::ProviderInputs { .. } => {
+                    SqlNeedBatch::ConnectorInputs { .. } => {
                         panic!("root intrinsic fixture has no system tables")
                     }
-                    SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
+                    SqlNeedBatch::RelationAccess { .. }
+                    | SqlNeedBatch::TableSequenceArguments(_)
+                    | SqlNeedBatch::TableChanges(_) => {
                         panic!("root intrinsic fixture has no table arguments")
                     }
                 };
@@ -1125,80 +1043,14 @@ fn completed_plans_without_intrinsic_consumers_do_not_invent_an_allow_parameter(
 }
 
 #[test]
-fn explain_uses_the_same_completion_path_and_records_only_display_intent() {
+fn catalog_resume_observes_invocation_cancellation() {
     let seed = request(
-        "select 1",
-        SqlCompileIntent::Explain {
-            level: crate::explain::ExplainLevel::Verbose,
-            analyze: false,
-        },
-    )
-    .try_into_completion()
-    .expect("completion seed");
-
-    let SqlCompileProgress::Complete(completed) =
-        SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-            .expect("completed explain plan")
-    else {
-        panic!("values explain must not request external observations");
-    };
-    assert_eq!(
-        completed.display_intent(),
-        SqlDisplayIntent::Explain {
-            level: crate::explain::ExplainLevel::Verbose,
-            analyze: false,
-        }
-    );
-}
-
-#[test]
-fn external_read_cannot_complete_without_its_catalog_fact() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
-
-    let progress = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-        .expect("catalog need");
-
-    assert!(matches!(
-        &progress,
-        SqlCompileProgress::Incomplete(compilation)
-            if matches!(compilation.needs(), SqlNeedBatch::CatalogRelations(_))
-    ));
-    assert!(progress.into_complete().is_err());
-}
-
-#[test]
-fn completion_state_does_not_retain_initial_runtime_control() {
-    let cancellation = Arc::new(NeverCancelled);
-    let weak = Arc::downgrade(&cancellation);
-    let seed = request_with_control(
+        installed![Identity],
         "select order_key from orders",
         SqlCompileIntent::Query,
-        false,
-        SqlCompileControl::new(
-            None,
-            Arc::clone(&cancellation) as Arc<dyn SqlCancellationObservation>,
-        ),
     )
     .try_into_completion()
     .expect("completion seed");
-
-    drop(cancellation);
-
-    assert!(
-        weak.upgrade().is_none(),
-        "the completion request must release its initial runtime control"
-    );
-    let _ = SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-        .expect("the pure completion state remains usable");
-}
-
-#[test]
-fn catalog_resume_observes_invocation_cancellation() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
     let compilation = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -1217,9 +1069,13 @@ fn catalog_resume_observes_invocation_cancellation() {
 
 #[test]
 fn catalog_resume_observes_invocation_deadline() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let compilation = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
@@ -1265,11 +1121,13 @@ fn complete_base_query_with_counters(
                 answer_catalog(compilation)
             }
             SqlNeedBatch::Statistics(_) => answer_statistics(compilation),
-            SqlNeedBatch::ProviderReads(_) => answer_provider(compilation),
-            SqlNeedBatch::ProviderInputs { .. } => {
+            SqlNeedBatch::ConnectorReads(_) => answer_connector(compilation),
+            SqlNeedBatch::ConnectorInputs { .. } => {
                 panic!("base query fixture has no system tables")
             }
-            SqlNeedBatch::TableSequenceArguments(_) | SqlNeedBatch::TableChanges(_) => {
+            SqlNeedBatch::RelationAccess { .. }
+            | SqlNeedBatch::TableSequenceArguments(_)
+            | SqlNeedBatch::TableChanges(_) => {
                 panic!("base query fixture has no table arguments")
             }
         };
@@ -1294,7 +1152,7 @@ fn unsupported_caller_never_discovers_optional_mv_definitions() {
             "ERROR_IF_OVERFLOW",
         ),
     ] {
-        let mut request = request_with_mv(sql, SqlCompileIntent::Query, true);
+        let mut request = request_with_mv(installed![Identity], sql, SqlCompileIntent::Query, true);
         request.session.sql_semantics = request
             .session
             .sql_semantics
@@ -1319,6 +1177,21 @@ fn unsupported_caller_never_discovers_optional_mv_definitions() {
 }
 
 #[test]
+fn analysis_failure_precedes_optional_mv_discovery() {
+    let request = request_with_mv(
+        installed![Identity],
+        "SELECT nonexistent FROM orders",
+        SqlCompileIntent::Query,
+        true,
+    );
+    let control = SqlCompileControl::unbounded();
+    let catalog =
+        incomplete(SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap());
+    let facts = catalog_facts(&catalog);
+    assert!(SqlCompiler::finish(catalog, facts, &control).is_err());
+}
+
+#[test]
 fn modern_root_preserves_mv_discovery_across_query_shapes() {
     use crate::sql_mode::SqlMode;
     for (sql, connection_mode) in [
@@ -1339,7 +1212,7 @@ fn modern_root_preserves_mv_discovery_across_query_shapes() {
             "32",
         ),
     ] {
-        let mut request = request_with_mv(sql, SqlCompileIntent::Query, true);
+        let mut request = request_with_mv(installed![Identity], sql, SqlCompileIntent::Query, true);
         request.session.sql_semantics = request
             .session
             .sql_semantics
@@ -1349,6 +1222,7 @@ fn modern_root_preserves_mv_discovery_across_query_shapes() {
         let compilation = incomplete(
             SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded()).unwrap(),
         );
+        let compilation = incomplete(answer_catalog(compilation));
         assert!(matches!(
             compilation.needs(),
             SqlNeedBatch::MaterializedViews(_)
@@ -1363,6 +1237,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
         SqlMvRewriteSourceOccurrenceFacts,
     };
     let seed = request_with_mv(
+        installed![Identity],
         "SELECT order_key FROM orders",
         SqlCompileIntent::Query,
         true,
@@ -1372,6 +1247,7 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
     let mv = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded()).unwrap(),
     );
+    let mv = incomplete(answer_catalog(mv));
     let need = match mv.needs() {
         SqlNeedBatch::MaterializedViews(needs) => needs[0].clone(),
         other => panic!("modern query retains MV discovery, got {other:?}"),
@@ -1388,7 +1264,10 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
     )
     .unwrap();
     let definition = SqlMvRewriteDefinitionFacts::try_new(
-        91,
+        crate::compiler::MvIdentity::new(
+            novarocks_connector_types::CatalogName::parse("iceberg").unwrap(),
+            [91; 16],
+        ),
         [11; 32],
         query,
         SqlMvDefinitionResolutionContext::try_new("iceberg".to_string(), "db".to_string()).unwrap(),
@@ -1433,8 +1312,9 @@ fn stored_unsupported_definition_never_requests_optional_target_catalog() {
 }
 
 #[test]
-fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
+fn materialized_view_enabled_external_read_completes_in_three_exact_rounds() {
     let seed = request_with_mv(
+        installed![Identity],
         "select order_key from orders",
         SqlCompileIntent::Query,
         true,
@@ -1443,13 +1323,14 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
     .expect("completion seed");
     let mv = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
-            .expect("MV need"),
+            .expect("catalog need"),
     );
+    let mv = incomplete(answer_catalog(mv));
     let mv_need = match mv.needs() {
         SqlNeedBatch::MaterializedViews(needs) if needs.len() == 1 => needs[0].clone(),
         other => panic!("expected one MV need, got {other:?}"),
     };
-    let catalog = incomplete(
+    let connector = incomplete(
         SqlCompiler::finish(
             mv,
             SqlFactBatch::MaterializedViews(Box::from([MaterializedViewFact::missing(
@@ -1461,34 +1342,34 @@ fn materialized_view_enabled_external_read_completes_in_four_exact_rounds() {
         )
         .expect("MV round"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-
-    let completed = answer_provider(provider);
-
+    let completed = answer_connector(connector);
     assert!(matches!(completed, SqlCompileProgress::Complete(_)));
 }
 
 #[test]
-fn materialized_view_disabled_external_read_completes_in_three_exact_rounds() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+fn materialized_view_disabled_external_read_completes_in_two_exact_rounds() {
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let catalog = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
+    let connector = incomplete(answer_catalog(catalog));
 
-    let completed = answer_provider(provider);
+    let completed = answer_connector(connector);
 
     assert!(matches!(completed, SqlCompileProgress::Complete(_)));
 }
 
 #[test]
-fn self_join_preserves_two_occurrences_for_one_provider_reference() {
+fn self_join_preserves_two_occurrences_for_one_connector_reference() {
     let seed = request(
+        installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Query,
     )
@@ -1499,35 +1380,35 @@ fn self_join_preserves_two_occurrences_for_one_provider_reference() {
             .expect("catalog need"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let provider_needs = match provider.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs,
-        other => panic!("expected provider needs, got {other:?}"),
+    let connector = incomplete(answer_statistics(statistics));
+    let connector_needs = match connector.needs() {
+        SqlNeedBatch::ConnectorReads(needs) => needs,
+        other => panic!("expected connector needs, got {other:?}"),
     };
-    assert_eq!(provider_needs.len(), 2);
-    assert_eq!(provider_needs[0].binding(), provider_needs[1].binding());
+    assert_eq!(connector_needs.len(), 2);
+    assert_eq!(connector_needs[0].binding(), connector_needs[1].binding());
     assert_ne!(
-        provider_needs[0].occurrence(),
-        provider_needs[1].occurrence(),
+        connector_needs[0].occurrence(),
+        connector_needs[1].occurrence(),
         "self-join reads need distinct query-local occurrence identities"
     );
-    let replayed_occurrences = match provider.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs
+    let replayed_occurrences = match connector.needs() {
+        SqlNeedBatch::ConnectorReads(needs) => needs
             .iter()
-            .map(ProviderReadNeed::occurrence)
+            .map(ConnectorReadNeed::occurrence)
             .collect::<Vec<_>>(),
-        other => panic!("expected provider needs on replay, got {other:?}"),
+        other => panic!("expected connector needs on replay, got {other:?}"),
     };
     assert_eq!(
         replayed_occurrences,
-        provider_needs
+        connector_needs
             .iter()
-            .map(ProviderReadNeed::occurrence)
+            .map(ConnectorReadNeed::occurrence)
             .collect::<Vec<_>>(),
         "replaying the same continuation must preserve occurrence identities"
     );
 
-    let completed = answer_provider(provider)
+    let completed = answer_connector(connector)
         .into_complete()
         .expect("repeated relation completes");
     let scans = completed
@@ -1548,26 +1429,29 @@ fn self_join_preserves_two_occurrences_for_one_provider_reference() {
     assert_ne!(scans[0].0, scans[1].0);
     assert_eq!(
         scans[0].1, scans[1].1,
-        "occurrence identity must not split a reusable provider relation identity"
+        "occurrence identity must not split a reusable connector relation identity"
     );
 }
 
 #[test]
-fn finalized_provider_reads_reject_one_occurrence_across_distinct_bindings() {
-    let seed = request("select order_key from orders", SqlCompileIntent::Query)
-        .try_into_completion()
-        .expect("completion seed");
+fn finalized_connector_reads_reject_one_occurrence_across_distinct_bindings() {
+    let seed = request(
+        installed![Identity],
+        "select order_key from orders",
+        SqlCompileIntent::Query,
+    )
+    .try_into_completion()
+    .expect("completion seed");
     let catalog = incomplete(
         SqlCompiler::start(seed, &crate::compiler::SqlCompileControl::unbounded())
             .expect("catalog need"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let original = match provider.needs() {
-        SqlNeedBatch::ProviderReads(needs) => needs[0].clone(),
-        other => panic!("expected provider needs, got {other:?}"),
+    let connector = incomplete(answer_catalog(catalog));
+    let original = match connector.needs() {
+        SqlNeedBatch::ConnectorReads(needs) => needs[0].clone(),
+        other => panic!("expected connector needs, got {other:?}"),
     };
-    let conflicting = ProviderReadNeed::try_new(
+    let conflicting = ConnectorReadNeed::try_new(
         CompileNeedId::new(99),
         original.occurrence(),
         SqlTableBindingId::new_for_test(99),
@@ -1578,12 +1462,12 @@ fn finalized_provider_reads_reject_one_occurrence_across_distinct_bindings() {
     )
     .expect("conflicting test need");
     let original_fact =
-        ProviderReadFact::negotiated(&original, provider_contract(&original)).unwrap();
+        ConnectorReadFact::negotiated(&original, connector_contract(&original)).unwrap();
     let conflicting_fact =
-        ProviderReadFact::negotiated(&conflicting, provider_contract(&conflicting)).unwrap();
+        ConnectorReadFact::negotiated(&conflicting, connector_contract(&conflicting)).unwrap();
 
     assert!(matches!(
-        FinalizedProviderReadSet::try_from_facts([
+        FinalizedConnectorReadSet::try_from_facts([
             original_fact,
             conflicting_fact,
         ]),
@@ -1601,13 +1485,11 @@ fn available_statistics_evidence_with_average_size(
     average_size: Option<f64>,
 ) -> DmlStatisticsEvidence {
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsDataVersion, StatisticsEvidence,
-        StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-        StatisticsNumericNature, StatisticsRowCoverage,
+        StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
+        StatisticsMetricObservation, StatisticsMetricSource, StatisticsMetricState,
+        StatisticsMetricValue, StatisticsNumericNature, StatisticsRowCoverage,
     };
-    let basis = StatisticsDataVersion::try_new(bytes::Bytes::from_static(b"frozen-data"))
-        .expect("data version");
+    let basis = StatisticsDataVersion::new(bytes::Bytes::from_static(b"frozen-data"));
     let mut metrics = std::collections::BTreeMap::from([(
         StatisticsMetric::RowCount,
         StatisticsMetricState::Available(StatisticsMetricObservation::new(
@@ -1615,7 +1497,6 @@ fn available_statistics_evidence_with_average_size(
             basis.clone(),
             StatisticsMetricSource::CurrentManifest,
             StatisticsNumericNature::Exact,
-            StatisticsBasisRelation::Identical,
         )),
     )]);
     if let Some(width) = average_size {
@@ -1628,7 +1509,6 @@ fn available_statistics_evidence_with_average_size(
                 basis.clone(),
                 StatisticsMetricSource::CurrentManifest,
                 StatisticsNumericNature::TwoSidedApproximate,
-                StatisticsBasisRelation::Identical,
             )),
         );
     }
@@ -1644,8 +1524,7 @@ fn available_statistics_evidence_with_average_size(
         }],
         evidence: StatisticsEvidence::try_new(
             basis.clone(),
-            StatisticsEvidenceRevision::try_new(bytes::Bytes::from_static(b"frozen-revision"))
-                .expect("evidence revision"),
+            StatisticsEvidenceRevision::new(bytes::Bytes::from_static(b"frozen-revision")),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )
@@ -1664,12 +1543,25 @@ fn answer_frozen_statistics(
     compilation: SqlCompilation,
     frozen: DmlStatisticsEvidence,
 ) -> SqlCompileProgress {
-    use novarocks_connector_types::{
-        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
-    };
     let needs = match compilation.needs() {
         SqlNeedBatch::Statistics(needs) => needs.to_vec(),
         other => panic!("expected statistics needs, got {other:?}"),
+    };
+    let facts = needs
+        .iter()
+        .map(|need| frozen_statistics_fact(need, frozen.clone()))
+        .collect::<Vec<_>>();
+    SqlCompiler::finish(
+        compilation,
+        SqlFactBatch::Statistics(facts.into_boxed_slice()),
+        &SqlCompileControl::unbounded(),
+    )
+    .expect("statistics round")
+}
+
+fn frozen_statistics_fact(need: &StatisticsNeed, frozen: DmlStatisticsEvidence) -> StatisticsFact {
+    use novarocks_connector_types::{
+        StatisticsMetricState, StatisticsMissing, StatisticsMissingKind,
     };
     let DmlStatisticsEvidence::Available {
         binding,
@@ -1680,86 +1572,80 @@ fn answer_frozen_statistics(
     else {
         unreachable!()
     };
-    let facts = needs
+    assert_eq!(need.binding(), binding);
+    // Answer exactly the requested metrics; unavailable column metrics
+    // remain missing instead of borrowing defaults from another query.
+    let metrics = need
+        .metrics()
         .iter()
-        .map(|need| {
-            assert_eq!(need.binding(), binding);
-            // Answer exactly the requested metrics; unavailable column metrics
-            // remain missing instead of borrowing defaults from another query.
-            let metrics = need
-                .metrics()
-                .iter()
-                .map(|metric| {
-                    (
-                        metric.clone(),
-                        evidence.metrics().get(metric).cloned().unwrap_or_else(|| {
-                            StatisticsMetricState::Missing(StatisticsMissing {
-                                kind: StatisticsMissingKind::NotCollected,
-                                message: "not part of the frozen fixture".into(),
-                            })
-                        }),
-                    )
-                })
-                .collect();
-            let answer = novarocks_connector_types::StatisticsEvidence::try_new(
-                evidence.data_version().clone(),
-                evidence.evidence_revision().clone(),
-                evidence.row_coverage(),
-                metrics,
+        .map(|metric| {
+            (
+                metric.clone(),
+                evidence.metrics().get(metric).cloned().unwrap_or_else(|| {
+                    StatisticsMetricState::Missing(StatisticsMissing {
+                        kind: StatisticsMissingKind::NotCollected,
+                        message: "not part of the frozen fixture".into(),
+                    })
+                }),
             )
-            .expect("complete requested metrics");
-            StatisticsFact::try_new(
-                need,
-                need.metrics().to_vec(),
-                DmlStatisticsEvidence::Available {
-                    binding,
-                    label: label.clone(),
-                    columns: columns.clone(),
-                    evidence: answer,
-                },
-            )
-            .expect("statistics fact")
         })
-        .collect::<Vec<_>>();
-    SqlCompiler::finish(
-        compilation,
-        SqlFactBatch::Statistics(facts.into_boxed_slice()),
-        &SqlCompileControl::unbounded(),
+        .collect();
+    let answer = novarocks_connector_types::StatisticsEvidence::try_new(
+        evidence.data_version().clone(),
+        evidence.evidence_revision().clone(),
+        evidence.row_coverage(),
+        metrics,
     )
-    .expect("statistics round")
+    .expect("complete requested metrics");
+    StatisticsFact::try_new(
+        need,
+        need.metrics().to_vec(),
+        DmlStatisticsEvidence::Available {
+            binding,
+            label,
+            columns,
+            evidence: answer,
+        },
+    )
+    .expect("statistics fact")
 }
 
 pub(super) fn complete_with_exact_statistics(
+    authors: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     intent: SqlCompileIntent,
     rows: u64,
 ) -> crate::compiler::SqlCompletedPlan {
     let catalog = incomplete(
         SqlCompiler::start(
-            request(sql, intent)
+            request(authors, sql, intent)
                 .try_into_completion()
                 .expect("completion seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("catalog need"),
     );
-    let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_exact_statistics(statistics, rows));
-    answer_provider(provider)
+    let step = incomplete(answer_catalog(catalog));
+    let connector = if matches!(step.needs(), SqlNeedBatch::Statistics(_)) {
+        incomplete(answer_exact_statistics(step, rows))
+    } else {
+        step
+    };
+    answer_connector(connector)
         .into_complete()
         .expect("completed plan")
 }
 
 // SQL owner regression for a real DISTINCT/Rows TopN compilation refusal.
-// The oracle is the existing complete-group/sequence contract, rather than
+// The oracle is the existing complete-group contract, rather than
 // an optimizer node count. Inputs are the original nullable Int8/Int16
 // columns and DOP 2; row count 30_004 follows the original fixture inserts,
-// while uncollected column metrics remain explicitly Missing. Provider
+// while uncollected column metrics remain explicitly Missing. Connector
 // properties are unconstrained. This pure component owns no external
 // resources, needs no cleanup, and runs in the short SQL owner test lane
 // whenever DISTINCT/TopN planning changes. The offset query below is a
 // derived two-column boundary, not the original ten-column query 114.
-fn distinct_rows_topn_sequence_fixture(
+fn distinct_rows_topn_stages_fixture(
     sql: &str,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
     let columns = vec![
@@ -1778,7 +1664,7 @@ fn distinct_rows_topn_sequence_fixture(
             logical_type: None,
         },
     ];
-    let mut input = request(sql, SqlCompileIntent::Query);
+    let mut input = request(installed![Value], sql, SqlCompileIntent::Query);
     input.dop_domain = PipelineDopDomain {
         min: 2,
         max: 2,
@@ -1826,17 +1712,17 @@ fn distinct_rows_topn_sequence_fixture(
     };
     *label = "iceberg.db.all_numbers_t0".into();
     *statistics_columns = columns;
-    let provider = incomplete(answer_frozen_statistics(statistics, frozen));
-    let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
-        panic!("expected provider needs");
+    let connector = incomplete(answer_frozen_statistics(statistics, frozen));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
+        panic!("expected connector needs");
     };
     let facts = needs
         .iter()
-        .map(|need| ProviderReadFact::negotiated(need, provider_contract(need)).unwrap())
+        .map(|need| ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap())
         .collect::<Vec<_>>();
     SqlCompiler::finish(
-        provider,
-        SqlFactBatch::ProviderReads(facts.into_boxed_slice()),
+        connector,
+        SqlFactBatch::ConnectorReads(facts.into_boxed_slice()),
         &control,
     )
 }
@@ -1851,27 +1737,27 @@ fn distinct_rows_topn_sequence_fixture(
 // The oracle checks new Intermediate state identities, unchanged complete
 // keys/bindings, and the same captured producer request; old Rows fixtures
 // cannot exercise this state lifecycle. The runtime owns actual result/exit proof.
-fn grouped_state_topn_sequence_fixture(
+fn grouped_state_topn_stages_fixture(
     sql: &str,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
-    grouped_state_topn_sequence_fixture_with_disabled(sql, false)
+    grouped_state_topn_stages_fixture_with_disabled(sql, false)
 }
 
-fn grouped_state_topn_sequence_fixture_with_disabled(
+fn grouped_state_topn_stages_fixture_with_disabled(
     sql: &str,
     disable_preagg: bool,
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
-    grouped_state_topn_sequence_fixture_with_options(sql, disable_preagg, &[])
+    grouped_state_topn_stages_fixture_with_options(sql, disable_preagg, &[])
 }
 
-fn grouped_state_topn_sequence_fixture_with_observed_metrics(
+fn grouped_state_topn_stages_fixture_with_observed_metrics(
     sql: &str,
     additional_metrics: &[(&str, u64, f64, f64)],
 ) -> Result<SqlCompileProgress, super::super::SqlCompileProgressError> {
-    grouped_state_topn_sequence_fixture_with_options(sql, false, additional_metrics)
+    grouped_state_topn_stages_fixture_with_options(sql, false, additional_metrics)
 }
 
-fn grouped_state_topn_sequence_fixture_with_options(
+fn grouped_state_topn_stages_fixture_with_options(
     sql: &str,
     disable_preagg: bool,
     additional_metrics: &[(&str, u64, f64, f64)],
@@ -1906,7 +1792,7 @@ fn grouped_state_topn_sequence_fixture_with_options(
             logical_type: matches!(ordinal, 4 | 16).then_some(SqlType::LargeInt),
         })
         .collect::<Vec<_>>();
-    let mut input = request(sql, SqlCompileIntent::Query);
+    let mut input = request(installed![Text, Aggregate], sql, SqlCompileIntent::Query);
     if disable_preagg {
         input
             .session
@@ -1972,9 +1858,8 @@ fn grouped_state_topn_sequence_fixture_with_options(
     // before TRC-5d2 retired their SQL projection. These are explicit inputs.
     // Missing bounds and other omitted metrics stay explicitly Missing.
     use novarocks_connector_types::{
-        StatisticsBasisRelation, StatisticsEvidence, StatisticsMetricObservation,
-        StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue,
-        StatisticsNumericNature,
+        StatisticsEvidence, StatisticsMetricObservation, StatisticsMetricSource,
+        StatisticsMetricState, StatisticsMetricValue, StatisticsNumericNature,
     };
     let mut metrics = evidence.metrics().clone();
     for (column, nulls, average_size, ndv) in [
@@ -2007,7 +1892,7 @@ fn grouped_state_topn_sequence_fixture_with_options(
                     column: column.into(),
                 },
                 StatisticsMetricValue::F64(ndv),
-                StatisticsMetricSource::ProviderArtifact,
+                StatisticsMetricSource::ConnectorArtifact,
                 StatisticsNumericNature::TwoSidedApproximate,
             ),
         ] {
@@ -2018,7 +1903,6 @@ fn grouped_state_topn_sequence_fixture_with_options(
                     evidence.data_version().clone(),
                     source,
                     nature,
-                    StatisticsBasisRelation::Identical,
                 )),
             );
         }
@@ -2030,17 +1914,17 @@ fn grouped_state_topn_sequence_fixture_with_options(
         metrics,
     )
     .unwrap();
-    let provider = incomplete(answer_frozen_statistics(statistics, frozen));
-    let SqlNeedBatch::ProviderReads(needs) = provider.needs() else {
-        panic!("expected provider needs");
+    let connector = incomplete(answer_frozen_statistics(statistics, frozen));
+    let SqlNeedBatch::ConnectorReads(needs) = connector.needs() else {
+        panic!("expected connector needs");
     };
     let facts = needs
         .iter()
-        .map(|need| ProviderReadFact::negotiated(need, provider_contract(need)).unwrap())
+        .map(|need| ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap())
         .collect::<Vec<_>>();
     SqlCompiler::finish(
-        provider,
-        SqlFactBatch::ProviderReads(facts.into_boxed_slice()),
+        connector,
+        SqlFactBatch::ConnectorReads(facts.into_boxed_slice()),
         &control,
     )
 }
@@ -2080,7 +1964,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 ("original-140", original),
             ] {
                 let progress =
-                    grouped_state_topn_sequence_fixture_with_observed_metrics(sql, metrics)
+                    grouped_state_topn_stages_fixture_with_observed_metrics(sql, metrics)
                         .unwrap_or_else(|error| {
                             panic!("{statistics} compiled {label}: {error:#?}")
                         });
@@ -2105,9 +1989,8 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 assert!(*inclusive);
                 assert_eq!(key.ty.data_type(), &DataType::Utf8);
                 assert!(key.ty.nullable());
-                assert_eq!(filter.producers.len(), 1);
                 assert_eq!(filter.consumers.len(), 1);
-                let producer = &filter.producers[0];
+                let producer = &filter.producer;
                 let fragment = &plan.fragments()[&producer.endpoint.fragment];
                 let aggregate = &fragment.nodes()[&producer.endpoint.node];
                 let NodeKind::Aggregate {
@@ -2146,7 +2029,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
                 let consumer = &filter.consumers[0];
                 assert!(matches!(
                     consumer.target,
-                    RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
+                    RuntimeFilterConsumerTarget::AggregateTopNScan
                 ));
                 let scan_fragment = &plan.fragments()[&consumer.endpoint.fragment];
                 let scan = &scan_fragment.nodes()[&consumer.endpoint.node];
@@ -2163,7 +2046,7 @@ fn ordered_aggregate_topn_compile_preserves_exact_endpoints() {
     }
 }
 
-fn assert_grouped_state_topn_sequence() {
+fn assert_grouped_state_topn_stages() {
     let queries = [
         (
             "inner",
@@ -2176,7 +2059,7 @@ fn assert_grouped_state_topn_sequence() {
     ];
     let mut failures = Vec::new();
     for (label, sql) in queries {
-        match grouped_state_topn_sequence_fixture(sql) {
+        match grouped_state_topn_stages_fixture(sql) {
             Ok(SqlCompileProgress::Complete(completed)) => {
                 let owner = completed.into_plan();
                 if label == "inner" {
@@ -2206,7 +2089,7 @@ fn assert_complete_group_topn_sources(owner: &super::super::SqlAuthoredPhysicalP
             {
                 topn_count += 1;
                 assert!(matches!(reduction, TopNReduction::Rows));
-                if matches!(phase, TopNPhase::Partial { .. }) {
+                if matches!(phase, TopNPhase::Partial) {
                     let input = &fragment.nodes()[&node.inputs[0]];
                     assert!(
                         matches!(
@@ -2268,10 +2151,10 @@ fn assert_grouped_state_topn_sources(owner: &super::super::SqlAuthoredPhysicalPl
             );
             assert_eq!(calls.len(), originals.len());
             for (ordinal, (call, original)) in calls.iter().zip(originals).enumerate() {
-                let AggregatePhase::Intermediate { sequence } = call.binding.phase else {
+                let AggregatePhase::Intermediate = call.binding.phase else {
                     panic!("expected intermediate state reduction");
                 };
-                assert_eq!(Some(sequence), original.binding.phase.sequence());
+                assert_eq!(original.binding.phase, AggregatePhase::Partial);
                 assert_ne!(call.id, original.id);
                 assert_ne!(call.output, original.output);
                 let mut binding = original.binding.clone();
@@ -2325,9 +2208,9 @@ fn assert_grouped_state_topn_sources(owner: &super::super::SqlAuthoredPhysicalPl
 }
 
 #[test]
-fn grouped_state_topn_sequence_respects_user_disable_for_compiled() {
+fn grouped_state_topn_stages_respects_user_disable_for_compiled() {
     {
-        let completed = grouped_state_topn_sequence_fixture_with_disabled(
+        let completed = grouped_state_topn_stages_fixture_with_disabled(
             "SELECT c1,c2,c3,COUNT(*) AS cnt FROM all_t0 GROUP BY c1,c2,c3 ORDER BY c1,c2,c3 LIMIT 100",true,
         ).unwrap().into_complete().expect("all facts are supplied");
         assert_complete_group_topn_sources(&completed.into_plan());
@@ -2335,14 +2218,14 @@ fn grouped_state_topn_sequence_respects_user_disable_for_compiled() {
 }
 
 #[test]
-fn grouped_state_topn_sequence_candidate() {
-    assert_grouped_state_topn_sequence();
+fn grouped_state_topn_stages_candidate() {
+    assert_grouped_state_topn_stages();
 }
 
 #[test]
-fn grouped_state_topn_sequence_multiple_aggregate_sources() {
+fn grouped_state_topn_stages_multiple_aggregate_sources() {
     let sql = "SELECT c1,c2,c3,COUNT(*) AS cnt,SUM(c4) AS total,MIN(c4) AS lo,MAX(c4) AS hi FROM all_t0 GROUP BY c1,c2,c3 ORDER BY c1,c2,c3 LIMIT 100";
-    let SqlCompileProgress::Complete(completed) = grouped_state_topn_sequence_fixture(sql).unwrap()
+    let SqlCompileProgress::Complete(completed) = grouped_state_topn_stages_fixture(sql).unwrap()
     else {
         panic!("expected complete multi-aggregate state reduction");
     };
@@ -2361,7 +2244,7 @@ fn grouped_state_topn_sequence_multiple_aggregate_sources() {
     assert_grouped_state_topn_sources(&owner);
 }
 
-fn assert_distinct_rows_topn_sequence() {
+fn assert_distinct_rows_topn_stages() {
     let mut failures = Vec::new();
     for (sql, offset) in [
         (
@@ -2373,7 +2256,7 @@ fn assert_distinct_rows_topn_sequence() {
             30,
         ),
     ] {
-        match distinct_rows_topn_sequence_fixture(sql) {
+        match distinct_rows_topn_stages_fixture(sql) {
             Ok(SqlCompileProgress::Complete(completed)) => {
                 let plan = completed.plan();
                 let result = plan.result_port().expect("result port");
@@ -2400,7 +2283,7 @@ fn assert_distinct_rows_topn_sequence() {
                     assert!(matches!(
                         root.kind,
                         NodeKind::TopN {
-                            phase: novarocks_physical_plan::TopNPhase::Final { .. },
+                            phase: novarocks_physical_plan::TopNPhase::Final,
                             reduction: novarocks_physical_plan::TopNReduction::Rows,
                             limit: 1,
                             offset: 0,
@@ -2412,7 +2295,7 @@ fn assert_distinct_rows_topn_sequence() {
                             matches!(
                                 node.kind,
                                 NodeKind::TopN {
-                                    phase: novarocks_physical_plan::TopNPhase::Partial { .. },
+                                    phase: novarocks_physical_plan::TopNPhase::Partial,
                                     reduction: novarocks_physical_plan::TopNReduction::Rows,
                                     ..
                                 }
@@ -2443,102 +2326,176 @@ fn assert_distinct_rows_topn_sequence() {
 }
 
 #[test]
-fn distinct_rows_topn_sequence_candidate() {
-    assert_distinct_rows_topn_sequence();
+fn distinct_rows_topn_stages_candidate() {
+    assert_distinct_rows_topn_stages();
 }
 
-pub(super) fn frozen_table_statistics(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {
+/// The frozen `Estimates` text of the nodes a test selects.
+pub(super) fn node_estimates(
+    plan: &novarocks_physical_plan::PhysicalPlan,
+    select: impl Fn(&NodeKind) -> bool,
+) -> Vec<&str> {
+    use novarocks_physical_plan::AnnotationSubject::Node;
     plan.annotations()
         .iter()
-        .filter_map(|annotation| {
-            (annotation.subject == novarocks_physical_plan::AnnotationSubject::Plan
-                && annotation.key.as_ref()
-                    == crate::optimizer::stats_input::TABLE_STATISTICS_ANNOTATION_KEY)
-                .then_some(annotation.value.as_ref())
+        .filter(|annotation| annotation.key.as_ref() == "optimizer.estimates")
+        .filter(|annotation| {
+            matches!(annotation.subject, Node(fragment, node)
+                if select(&plan.fragments()[&fragment].nodes()[&node].kind))
         })
+        .map(|annotation| annotation.value.as_ref())
         .collect()
 }
 
+fn scan_estimates(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {
+    node_estimates(plan, |kind| matches!(kind, NodeKind::Scan { .. }))
+}
+
+fn broadcast_estimates(plan: &novarocks_physical_plan::PhysicalPlan) -> Vec<&str> {
+    node_estimates(plan, |kind| {
+        matches!(kind, NodeKind::ExchangeSource { edge, .. }
+            if plan.edges()[edge].partitioning.destination
+                == novarocks_physical_plan::Distribution::Broadcast)
+    })
+}
+
+fn temporal_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
+    use novarocks_catalog_types::schema::{ColumnDef, SqlType};
+    use novarocks_scalar_types::{TemporalPrecision, TemporalType};
+    let temporal = |name: &str, t: TemporalType| ColumnDef {
+        name: name.into(),
+        data_type: t.carrier(),
+        logical_type: Some(SqlType::Temporal(t)),
+        nullable: true,
+        write_default: None,
+    };
+    vec![
+        ColumnDef {
+            name: "k".into(),
+            data_type: DataType::Int64,
+            logical_type: None,
+            nullable: true,
+            write_default: None,
+        },
+        ColumnDef {
+            name: "d".into(),
+            data_type: DataType::Date32,
+            logical_type: Some(SqlType::Date),
+            nullable: true,
+            write_default: None,
+        },
+        temporal(
+            "ts",
+            TemporalType::Timestamp(TemporalPrecision::NANOSECONDS),
+        ),
+        temporal(
+            "tz",
+            TemporalType::TimestampWithTimeZone(TemporalPrecision::MICROSECONDS),
+        ),
+    ]
+}
+fn expected_read_metrics() -> Vec<StatisticsMetric> {
+    use StatisticsMetric::*;
+    let mut metrics = vec![RowCount];
+    for name in ["k", "d", "ts", "tz"] {
+        metrics.extend([
+            NullCount {
+                column: name.into(),
+            },
+            Minimum {
+                column: name.into(),
+            },
+            Maximum {
+                column: name.into(),
+            },
+            AverageSize {
+                column: name.into(),
+            },
+            ThetaNdv {
+                column: name.into(),
+            },
+        ]);
+    }
+    metrics
+}
+
 #[test]
-fn select_and_explain_retain_only_the_optimizer_consumed_statistics() {
+fn query_and_explain_read_temporal_bounds_before_optimization() {
+    for intent in [
+        SqlCompileIntent::Query,
+        SqlCompileIntent::Explain {
+            level: crate::explain::ExplainLevel::Verbose,
+            analyze: false,
+        },
+    ] {
+        let control = SqlCompileControl::unbounded();
+        let ordinary = matches!(intent, SqlCompileIntent::Query);
+        let seed = request(
+            installed![Identity],
+            "SELECT k, d, ts, tz FROM orders",
+            intent,
+        )
+        .try_into_completion()
+        .unwrap();
+        let catalog = incomplete(SqlCompiler::start(seed, &control).unwrap());
+        let facts = catalog_facts_with(&catalog, |need| {
+            resolved_with_columns(need, temporal_columns())
+        });
+        let stats = incomplete(SqlCompiler::finish(catalog, facts, &control).unwrap());
+        if ordinary {
+            assert!(matches!(stats.needs(), SqlNeedBatch::ConnectorReads(_)));
+            continue;
+        }
+        let SqlNeedBatch::Statistics(needs) = stats.needs() else {
+            panic!("Expected table statistics")
+        };
+        assert_eq!(needs.len(), 1);
+        assert_eq!(needs[0].metrics(), expected_read_metrics().as_slice());
+    }
+}
+#[test]
+fn select_and_explain_estimate_scans_from_the_supplied_row_count() {
     for rows in [7, 13] {
         let query = complete_with_exact_statistics(
+            installed![Identity],
             "select order_key from orders",
             SqlCompileIntent::Query,
             rows,
         );
         let explain = complete_with_exact_statistics(
+            installed![Identity],
             "select order_key from orders",
             SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Costs,
+                level: crate::explain::ExplainLevel::Verbose,
                 analyze: false,
             },
             rows,
         );
-        let expected = format!(
-            "TABLE STATS ref=0 table=iceberg.db.orders rows={rows} confidence=Exact source=IcebergManifest"
-        );
+        let bytes = rows * 9;
+        let expected =
+            format!("{{rows: {rows} ({bytes}B), cpu: {bytes}, memory: 0B, network: 0B}}");
         assert_eq!(
-            frozen_table_statistics(query.plan()),
-            vec![expected.as_str()]
+            scan_estimates(query.plan()),
+            ["{rows: ? (?), cpu: ?, memory: 0B, network: 0B}"]
         );
-        assert_eq!(
-            frozen_table_statistics(explain.plan()),
-            vec![expected.as_str()]
-        );
-        for plan in [query.plan(), explain.plan()] {
-            // Exact source cardinality must have reached optimization as
-            // well as the final-plan provenance; a second display-only
-            // catalog lookup could not satisfy this relationship.
-            assert!(plan.annotations().iter().any(|annotation| {
-                annotation.key.as_ref() == "optimizer.statistics"
-                    && (annotation.value.as_ref() == format!("rows={rows}")
-                        || annotation.value.starts_with(&format!("rows={rows},")))
-            }));
-            let costs = crate::explain::completed_tree::render_completed_plan_tree(
-                plan,
-                crate::explain::ExplainLevel::Costs,
-                &SqlCompileControl::unbounded(),
-            )
-            .expect("costs text");
-            assert!(costs.iter().any(|line| line == &expected));
-            let contract = crate::explain::completed::render_completed_plan(
-                plan,
-                &[],
-                crate::explain::ExplainLevel::Contract,
-                None,
-                crate::explain::completed::ExplainRenderBudget::default(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .expect("contract text");
-            assert!(contract.iter().any(|line| line.contains(&expected)));
-            let normal = crate::explain::completed_tree::render_completed_plan_tree(
-                plan,
-                crate::explain::ExplainLevel::Normal,
-                &SqlCompileControl::unbounded(),
-            )
-            .expect("normal text");
-            assert!(!normal.iter().any(|line| line.starts_with("TABLE STATS")));
-        }
+        assert_eq!(scan_estimates(explain.plan()), [expected.as_str()]);
     }
 }
 
 #[test]
-fn self_join_keeps_distinct_statistics_refs_and_relation_aliases() {
+fn self_join_estimates_each_scan_and_keeps_relation_aliases() {
     let completed = complete_with_exact_statistics(
+        installed![Value],
         "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
         SqlCompileIntent::Explain {
-            level: crate::explain::ExplainLevel::Costs,
+            level: crate::explain::ExplainLevel::Verbose,
             analyze: false,
         },
         17,
     );
     assert_eq!(
-        frozen_table_statistics(completed.plan()),
-        vec![
-            "TABLE STATS ref=0 table=iceberg.db.orders rows=17 confidence=Exact source=IcebergManifest",
-            "TABLE STATS ref=1 table=iceberg.db.orders rows=17 confidence=Exact source=IcebergManifest",
-        ]
+        scan_estimates(completed.plan()),
+        ["{rows: 17 (153B), cpu: 153, memory: 0B, network: 0B}"; 2]
     );
     let names = completed
         .plan()
@@ -2552,116 +2509,45 @@ fn self_join_keeps_distinct_statistics_refs_and_relation_aliases() {
 }
 
 #[test]
-fn missing_and_source_free_statistics_are_never_fabricated() {
+fn a_missing_row_count_is_never_fabricated() {
     let catalog = incomplete(
         SqlCompiler::start(
-            request("select order_key from orders", SqlCompileIntent::Query)
-                .try_into_completion()
-                .expect("seed"),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("catalog"),
-    );
-    let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_statistics(statistics));
-    let completed = answer_provider(provider)
-        .into_complete()
-        .expect("completed");
-    let provenance = frozen_table_statistics(completed.plan());
-    assert_eq!(provenance.len(), 1);
-    assert!(provenance[0].contains("rows=missing"));
-    assert!(provenance[0].contains("test fixture has no statistics"));
-    assert!(!provenance[0].contains("source=IcebergManifest"));
-    let values = SqlCompiler::start(
-        request("select 1", SqlCompileIntent::Query)
+            request(
+                installed![Identity],
+                "select order_key from orders",
+                SqlCompileIntent::Explain {
+                    level: crate::explain::ExplainLevel::Verbose,
+                    analyze: false,
+                },
+            )
             .try_into_completion()
             .expect("seed"),
-        &crate::compiler::SqlCompileControl::unbounded(),
-    )
-    .expect("values")
-    .into_complete()
-    .expect("complete");
-    assert!(frozen_table_statistics(values.plan()).is_empty());
-}
-
-#[test]
-fn final_broadcast_annotation_uses_the_same_frozen_cardinality_and_byte_formula() {
-    let mut compile_request = request(
-        "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
-        SqlCompileIntent::Query,
-    );
-    compile_request
-        .session
-        .optimizer_settings
-        .effective_backend_count = Some(3.0);
-    compile_request
-        .session
-        .optimizer_settings
-        .cbo_broadcast_node_mem_budget_bytes = Some(268435456.0);
-    let catalog = incomplete(
-        SqlCompiler::start(
-            compile_request.try_into_completion().expect("seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("catalog"),
     );
     let statistics = incomplete(answer_catalog(catalog));
-    let provider = incomplete(answer_exact_statistics(statistics, 10));
-    let completed = answer_provider(provider).into_complete().expect("complete");
-    let provenance = frozen_table_statistics(completed.plan());
-    assert_eq!(provenance.len(), 2);
-    assert!(
-        provenance
-            .iter()
-            .all(|row| row.contains("rows=10 confidence=Exact source=IcebergManifest"))
-    );
-    let decision = completed
-        .plan()
-        .annotations()
-        .iter()
-        .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-        .expect("small exact build has a frozen broadcast decision");
-    let fields = decision
-        .value
-        .split(", ")
-        .map(|part| part.split_once('=').expect("field"))
-        .collect::<std::collections::BTreeMap<_, _>>();
-    let number = |name: &str| fields[name].parse::<f64>().expect("numeric decision fact");
-    assert_eq!(fields["verdict"], "feasible");
-    assert_eq!(number("backends"), 3.0);
-    assert_eq!(number("per_node_budget_bytes"), 268435456.0);
-    // This fixture leaves AverageSize missing: the existing unknown-column
-    // statistics policy supplies eight bytes per row, not a measurement
-    // inferred from Int64. The supplied-width test below replaces it.
-    assert_eq!(number("build_bytes"), 10.0 * 8.0);
-    assert_eq!(number("hash_table_bytes"), 80.0 / 0.75 + 10.0 * 16.0);
+    let connector = incomplete(answer_statistics(statistics));
+    let completed = answer_connector(connector)
+        .into_complete()
+        .expect("completed");
     assert_eq!(
-        number("fanout_bytes"),
-        80.0 * 3.0 * number("risk_multiplier")
-    );
-    assert!(
-        number("hash_table_bytes") * number("risk_multiplier") <= number("per_node_budget_bytes")
+        scan_estimates(completed.plan()),
+        ["{rows: ? (?), cpu: ?, memory: 0B, network: 0B}"]
     );
 }
 
 #[test]
-fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_provenance() {
+fn a_broadcast_is_sized_by_its_fixed_carrier_not_by_file_widths() {
     for supplied_width in [None, Some(20.25), Some(42.5)] {
-        let mut compile_request = request(
+        let compile_request = request(
+            installed![Value],
             "select lhs.order_key from orders lhs join orders rhs on lhs.order_key = rhs.order_key",
             SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Costs,
+                level: crate::explain::ExplainLevel::Verbose,
                 analyze: false,
             },
         );
-        compile_request
-            .session
-            .optimizer_settings
-            .effective_backend_count = Some(3.0);
-        compile_request
-            .session
-            .optimizer_settings
-            .cbo_broadcast_node_mem_budget_bytes = Some(268435456.0);
         let catalog = incomplete(
             SqlCompiler::start(
                 compile_request.try_into_completion().expect("seed"),
@@ -2670,104 +2556,20 @@ fn final_broadcast_consumes_supplied_approximate_width_and_keeps_exact_row_prove
             .expect("catalog"),
         );
         let statistics = incomplete(answer_catalog(catalog));
-        let provider = incomplete(answer_frozen_statistics(
+        let connector = incomplete(answer_frozen_statistics(
             statistics,
             available_statistics_evidence_with_average_size(10, supplied_width),
         ));
         // The owned continuation is the only remaining statistics holder.
         // No catalog object or mutable external evidence exists at finish.
-        let completed = answer_provider(provider).into_complete().expect("complete");
-        let provenance = frozen_table_statistics(completed.plan());
-        assert_eq!(provenance.len(), 2);
-        assert!(
-            provenance
-                .iter()
-                .all(|line| line.contains("rows=10 confidence=Exact source=IcebergManifest"))
-        );
-        let decision = completed
-            .plan()
-            .annotations()
-            .iter()
-            .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-            .expect("frozen broadcast decision");
-        let fields = decision
-            .value
-            .split(", ")
-            .map(|part| part.split_once('=').expect("decision field"))
-            .collect::<std::collections::BTreeMap<_, _>>();
-        let number = |name: &str| fields[name].parse::<f64>().expect("finite decision number");
-        // Missing width keeps the existing ColumnStatistic::unknown(8)
-        // policy. Actual approximate width replaces that policy per metric;
-        // its inexact nature does not turn an exact RowCount into missing.
-        let width = supplied_width.unwrap_or(8.0);
-        let payload = 10.0 * width;
-        assert_eq!(fields["verdict"], "feasible");
-        assert_eq!(fields["forced"], "false");
-        assert_eq!(number("build_bytes"), payload);
-        assert_eq!(number("hash_table_bytes"), payload / 0.75 + 10.0 * 16.0);
-        assert_eq!(
-            number("fanout_bytes"),
-            payload * 3.0 * number("risk_multiplier")
-        );
-        assert_eq!(number("backends"), 3.0);
-        assert_eq!(number("per_node_budget_bytes"), 268435456.0);
-        assert!(number("hash_table_bytes") * number("risk_multiplier") <= 268435456.0);
-        assert!(number("fanout_bytes") <= 268435456.0);
-        let text = crate::explain::completed_tree::render_completed_plan_tree(
-            completed.plan(),
-            crate::explain::ExplainLevel::Costs,
-            &SqlCompileControl::unbounded(),
-        )
-        .expect("completed costs");
-        assert!(
-            text.iter()
-                .any(|line| line.contains(decision.value.as_ref()))
-        );
-    }
-}
-
-#[test]
-fn expression_join_keys_allow_checked_arithmetic_and_casts() {
-    let source =
-        "SELECT TRY_CAST(sequential_number AS INTEGER) AS k FROM TABLE(sequence(1, 10000))";
-    for (predicate, join) in [
-        (
-            "-CAST(lhs.k AS DECIMAL(10, 0)) = CAST(rhs.k AS DECIMAL(10, 0))",
-            "HASH JOIN",
-        ),
-        (
-            "lhs.k = rhs.k AND CAST(lhs.k AS BIGINT) + 1 = CAST(rhs.k AS BIGINT) + 1",
-            "HASH JOIN",
-        ),
-        (
-            "-CAST(lhs.k AS DECIMAL(9, 0)) = CAST(rhs.k AS DECIMAL(9, 0))",
-            "HASH JOIN",
-        ),
-    ] {
-        let sql = format!(
-            "SELECT count(lhs.k), count(rhs.k) FROM ({source}) lhs JOIN ({source}) rhs ON {predicate}"
-        );
-        let request = request(
-            &sql,
-            SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Normal,
-                analyze: false,
-            },
-        );
-        let control = SqlCompileControl::unbounded();
-        let completed = SqlCompiler::start(request.try_into_completion().expect("seed"), &control)
-            .expect("source-free compilation")
+        let completed = answer_connector(connector)
             .into_complete()
-            .expect("no catalog/statistics/provider needs");
-        let text = crate::explain::completed_tree::render_completed_plan_tree(
-            completed.plan(),
-            crate::explain::ExplainLevel::Normal,
-            &control,
-        )
-        .expect("completed physical plan");
-        assert!(
-            text.iter().any(|line| line.contains(join)),
-            "{predicate}: {text:?}"
+            .expect("complete");
+        // Each BIGINT has eight payload bytes and one null flag, and three
+        // workers receive a copy.
+        assert_eq!(
+            broadcast_estimates(completed.plan()),
+            ["{rows: 10 (90B), cpu: 16M, memory: 5B, network: 270B}"]
         );
     }
 }
@@ -2786,56 +2588,35 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
     ];
     for (sql, small_build) in scenarios {
         let mut compile_request = request(
+            installed![Numeric, Value, Aggregate],
             sql,
             SqlCompileIntent::Explain {
-                level: crate::explain::ExplainLevel::Costs,
+                level: crate::explain::ExplainLevel::Verbose,
                 analyze: false,
             },
         );
         // Match the SQL fixtures' fixed probe/build roles. Otherwise join
         // commutativity may legally broadcast the smaller probe relation.
         compile_request.session.optimizer_settings.disabled_rules =
-            vec!["JoinReorder".to_string(), "JoinCommutativity".to_string()];
-        compile_request
-            .session
-            .optimizer_settings
-            .effective_backend_count = Some(3.0);
-        compile_request
-            .session
-            .optimizer_settings
-            .cbo_broadcast_node_mem_budget_bytes = Some(268435456.0);
+            vec!["JoinCommutativity".to_string()];
         let completed = SqlCompiler::start(
             compile_request.try_into_completion().expect("seed"),
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .expect("source-free compilation")
         .into_complete()
-        .expect("no catalog/statistics/provider needs");
-        assert!(frozen_table_statistics(completed.plan()).is_empty());
+        .expect("no catalog/statistics/connector needs");
         let text = crate::explain::completed_tree::render_completed_plan_tree(
             completed.plan(),
-            crate::explain::ExplainLevel::Costs,
+            crate::explain::ExplainLevel::Verbose,
             &SqlCompileControl::unbounded(),
         )
         .expect("completed costs");
         if small_build {
-            let decision = completed
-                .plan()
-                .annotations()
-                .iter()
-                .find(|annotation| annotation.key.as_ref() == "optimizer.broadcast")
-                .expect("ten i64 keys permit broadcast");
-            let fields = decision
-                .value
-                .split(", ")
-                .map(|part| part.split_once('=').expect("decision field"))
-                .collect::<std::collections::BTreeMap<_, _>>();
-            let number = |name: &str| fields[name].parse::<f64>().expect("number");
-            assert_eq!(fields["verdict"], "feasible");
-            assert_eq!(number("risk_multiplier"), 2.0);
-            assert_eq!(number("build_bytes"), 80.0);
-            assert_eq!(number("hash_table_bytes"), 80.0 / 0.75 + 10.0 * 16.0);
-            assert_eq!(number("fanout_bytes"), 480.0);
+            assert_eq!(
+                broadcast_estimates(completed.plan()),
+                ["{rows: 10 (90B), cpu: 16M, memory: 5B, network: 270B}"]
+            );
             assert!(
                 text.iter()
                     .any(|line| line.contains("HASH JOIN (BROADCAST, INNER"))
@@ -2857,73 +2638,122 @@ fn source_free_ctes_do_not_fabricate_base_statistics_or_known_zero_rows() {
                 text.iter()
                     .any(|line| line.contains("GENERATE_SERIES(1, 100000000, 1)"))
             );
-            assert!(completed.plan().annotations().iter().any(|annotation| {
-                annotation.key.as_ref() == "optimizer.statistics"
-                    && annotation.value.starts_with("rows=100000000")
-            }));
+            assert!(
+                node_estimates(completed.plan(), |kind| {
+                    matches!(kind, NodeKind::GenerateSeries { .. })
+                })
+                .iter()
+                .any(|text| text.starts_with("{rows: 100000000 ("))
+            );
         }
     }
 }
 
 #[test]
-fn m07_scalar_root_identity_survives_owned_final_completion() {
-    use novarocks_physical_plan::ResultValueDomain as D;
-    use novarocks_scalar_types::{ValueKind as V, ValueLogicalType as L};
-    for (sql, domain, value) in [
-        (
-            "select json_object('k': 1 RETURNING JSON) as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select coalesce(json_object('k': 1 RETURNING JSON), null) as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select if(true, json_object('k': 1 RETURNING JSON), null) as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select case when true then json_object('k': 1 RETURNING JSON) else null end as j",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "with q as (select json_object('k': 1 RETURNING JSON) as j) select j from q",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-        (
-            "select cast(json_object('k': 1 RETURNING JSON) as varchar) as j",
-            D::Plain,
-            V::String,
-        ),
-        (
-            "select coalesce(cast(json_object('k': 1 RETURNING JSON) as varchar), 'plain') as j",
-            D::Plain,
-            V::String,
-        ),
-        (
-            "select json_object('k': 1 RETURNING JSON) as j union all select null",
-            D::Json,
-            V::Nominal(L::Json),
-        ),
-    ] {
-        let progress = SqlCompiler::start(
-            request(sql, SqlCompileIntent::Query)
-                .try_into_completion()
-                .unwrap(),
-            &crate::compiler::SqlCompileControl::unbounded(),
+fn access_to_an_unused_field_precedes_mv_discovery_and_statistics() {
+    let request = request_with_mv(
+        installed![Identity],
+        "SELECT 1 FROM (SELECT order_key FROM orders) t",
+        SqlCompileIntent::Query,
+        true,
+    )
+    .require_relation_access();
+    let control = SqlCompileControl::unbounded();
+    let catalog =
+        incomplete(SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap());
+    let access = incomplete(answer_catalog(catalog));
+    let SqlNeedBatch::RelationAccess { id, relations } = access.needs() else {
+        panic!("original reads must precede optional planning work");
+    };
+    assert_eq!(relations.len(), 1);
+    let read = &relations[0];
+    assert_eq!(read.relation().unwrap().relation.table, "orders");
+    assert_eq!(
+        read.relation().unwrap().columns,
+        ["order_key".to_owned()].into()
+    );
+    let denied = SqlCompileError::access(
+        novarocks_access_control::AccessError::Denied("Cannot select order_key".into()),
+        read.span,
+    );
+    let SqlCompileError::Analyze(error) = denied else {
+        panic!("expected permission denial")
+    };
+    assert_eq!(
+        error.kind(),
+        crate::analyze_error::AnalyzeErrorKind::PermissionDenied
+    );
+    assert_eq!(error.span(), Some(read.span));
+    let allowed = SqlFactBatch::RelationAccess(*id);
+    let next = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
+    assert!(matches!(next.needs(), SqlNeedBatch::MaterializedViews(_)));
+}
+
+#[test]
+fn same_value_view_fields_survive_access_and_physical_completion() {
+    let control = SqlCompileControl::unbounded();
+    let initial = request_with_mv(
+        installed![Identity],
+        "SELECT b, a FROM v",
+        SqlCompileIntent::Query,
+        false,
+    )
+    .require_relation_access()
+    .try_into_completion()
+    .unwrap();
+    let catalog = incomplete(SqlCompiler::start(initial, &control).unwrap());
+    let SqlNeedBatch::CatalogRelations(needs) = catalog.needs() else {
+        panic!("view lookup")
+    };
+    let need = &needs[0];
+    let mut view = crate::testkit::completion::view_definition(
+        need,
+        "SELECT order_key AS a, order_key AS b FROM orders",
+    );
+    let mut a = view.columns[0].clone();
+    a.name = "a".into();
+    let mut b = a.clone();
+    b.name = "b".into();
+    Arc::make_mut(&mut view).columns = vec![a, b].into();
+    let fact = CatalogRelationFact::view(need, view).unwrap();
+    let base = incomplete(
+        SqlCompiler::finish(
+            catalog,
+            SqlFactBatch::CatalogRelations(vec![fact].into()),
+            &control,
         )
-        .unwrap();
-        let SqlCompileProgress::Complete(completed) = progress else {
-            panic!("source-free scalar unexpectedly needs observations: {sql}");
-        };
-        let result = completed.plan().result_port().unwrap();
-        assert_eq!(result.fields[0].domain, domain, "{sql}");
-        assert_eq!(*result.fields[0].ty.value_type().kind(), value, "{sql}");
-        novarocks_physical_plan::validate_plan(completed.plan()).unwrap();
-    }
+        .unwrap(),
+    );
+    let access = incomplete(answer_catalog(base));
+    let SqlNeedBatch::RelationAccess { id, relations } = access.needs() else {
+        panic!("invoker reads")
+    };
+    assert_eq!(relations.len(), 2);
+    assert_eq!(
+        relations[0].relation().unwrap().columns,
+        ["a", "b"].map(String::from).into()
+    );
+    assert_eq!(
+        relations[1].relation().unwrap().columns,
+        ["order_key".to_owned()].into()
+    );
+    let allowed = SqlFactBatch::RelationAccess(*id);
+    let reads = incomplete(SqlCompiler::finish(access, allowed, &control).unwrap());
+    let SqlNeedBatch::ConnectorReads(needs) = reads.needs() else {
+        panic!("connector reads")
+    };
+    assert_eq!(needs.len(), 1);
+    assert_eq!(needs[0].columns().len(), 1);
+    let SqlCompileProgress::Complete(completed) = answer_connector(reads) else {
+        panic!("physical plan")
+    };
+    let output = completed.plan().result_port().unwrap();
+    assert_eq!(
+        output
+            .fields
+            .iter()
+            .map(|f| f.alias.as_deref().unwrap_or(f.name.as_ref()))
+            .collect::<Vec<_>>(),
+        ["b", "a"]
+    );
 }

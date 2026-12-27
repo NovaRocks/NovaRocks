@@ -15,9 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
+use super::super::*;
 use crate::exec::pipeline::builder::compiled_statistics_writer_fixture;
 use crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionFailureCause;
 use novarocks_local_program::{PreparedWriterAggregateCall, PreparedWriterAggregateCalls};
 
@@ -48,7 +50,7 @@ impl From<novarocks_local_program::PreparedWriterCallsError> for PreparedFixture
 
 struct Source {
     state: RuntimeState,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     factory: Arc<dyn InputConstructionFactory>,
     calls: PreparedWriterAggregateCalls,
     input: StaticLayout,
@@ -56,7 +58,7 @@ struct Source {
 }
 fn source_fixture() -> Source {
     let (program, _binding, state) = compiled_statistics_writer_fixture();
-    let tracker = MemTracker::new_root("prepared-writer-original-owner");
+    let tracker = LayoutProbe::new("prepared-writer-original-owner");
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -90,10 +92,13 @@ fn source_fixture() -> Source {
         else {
             panic!("original frozen compiler prepares each call");
         };
-        let position = ordinal(writer_multiplex_layout, call.intermediate_slot_id).unwrap();
+        let position = writer_multiplex_layout
+            .slot_position(call.intermediate_slot_id)
+            .unwrap();
         calls.push(PreparedWriterAggregateCall::new(
             kernel.clone(),
             call.input_slot_id,
+            projection.layout.slot_position(call.input_slot_id).unwrap(),
             call.intermediate_slot_id,
             position,
             owner.storage_lifetime(),
@@ -136,7 +141,7 @@ fn create(source: &Source) -> Box<dyn Operator> {
         .factory
         .begin_compiled_layout_construction(&source.output)
         .unwrap();
-    let mut operator = CompiledWriterPartialFactory::create_prepared_in(
+    let mut operator = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),
@@ -144,7 +149,7 @@ fn create(source: &Source) -> Box<dyn Operator> {
         owner.as_ref(),
     )
     .unwrap();
-    operator.set_mem_tracker(source.tracker.clone());
+
     operator.set_construction_factory(source.factory.clone());
     operator
 }
@@ -223,7 +228,7 @@ fn plan_tree_prepared_partial_refuses_before_installed_prepare_owner() {
         .factory
         .begin_compiled_layout_construction(&source.output)
         .unwrap();
-    let mut operator = CompiledWriterPartialFactory::create_prepared_in(
+    let mut operator = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),
@@ -253,9 +258,9 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
         .begin_compiled_layout_construction(&source.output)
         .unwrap();
     let baseline = source.tracker.current();
-    source.tracker.install_limit_once(baseline).unwrap();
+    source.tracker.reject_above(baseline);
     let before = source.tracker.allocated();
-    let failure = CompiledWriterPartialFactory::create_prepared_in(
+    let failure = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),
@@ -272,7 +277,7 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
     assert_eq!(
         source.tracker.allocated() - before,
         i64::try_from("COMPILED_WRITER_PARTIAL_AGGREGATE".len()).unwrap(),
-        "no later processor allocation callback"
+        "no later operator allocation callback"
     );
     let tracker = source.tracker.clone();
     drop(owner);
@@ -290,7 +295,7 @@ fn plan_tree_prepared_partial_preserves_first_memory_and_original_caller_without
     .at_operator(2, crate::runtime::task::PipelineOperation::Admission);
     source.state.error_state().set_error(original.clone());
     let before = source.tracker.allocated();
-    let failure = CompiledWriterPartialFactory::create_prepared_in(
+    let failure = WriterPartialOperatorFactory::create_prepared_in(
         source.calls.clone(),
         source.input.clone(),
         source.output.clone(),

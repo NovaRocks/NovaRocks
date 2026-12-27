@@ -103,7 +103,7 @@ fn does_not_fold_side_effecting_sleep_from_catalog_volatility() {
             name,
             vec![ten],
             false,
-            crate::functions::builtin_function_volatility(name),
+            sql_catalog![System].volatility(name),
             DataType::Boolean,
             false,
         );
@@ -258,6 +258,7 @@ fn folds_values_rows_join_condition_and_sort_keys() {
 
     let join = OptExpr::new(
         Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type: JoinKind::Inner,
             condition: Some(sum),
@@ -442,4 +443,234 @@ fn short_circuit_does_not_fold_over_an_unfolded_child() {
             RewriteResult::Unchanged
         ));
     }
+}
+
+#[test]
+fn optional_folding_keeps_an_mv_call_that_requires_an_allocation_host() {
+    use novarocks_functions::{
+        FunctionArgument, FunctionBindingRequest, FunctionResultType, FunctionValueType,
+        MvNumericKernel,
+    };
+    let mut fixture = Fixture::new();
+    let args = vec![
+        fixture.intern(
+            ScalarNode::Literal(HashableLiteral(LiteralValue::Null)),
+            FunctionValueType::new(DataType::Int64, true),
+        ),
+        fixture.int_literal(1),
+        fixture.int_literal(0),
+    ];
+    let arguments = [true, false, false].map(|nullable| FunctionArgument::Value {
+        value_type: FunctionValueType::new(DataType::Int64, nullable),
+        constant: None,
+    });
+    let route = MvNumericKernel::GroupCountApply;
+    let bound = route
+        .bind(
+            test_metadata![Mv],
+            FunctionBindingRequest {
+                arguments: &arguments,
+                logical_argument_count: arguments.len(),
+                expected_result_type: None,
+            },
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+    let FunctionResultType::Scalar(output) = bound.selected.result_type.clone() else {
+        unreachable!()
+    };
+    let call = fixture.intern(
+        ScalarNode::FunctionCall {
+            name: route.name().into(),
+            args,
+            distinct: false,
+            volatility: bound.semantics.volatility,
+            binding: crate::binding::SqlFunctionBinding::from_plan(
+                crate::binding::PlanBindingAuthority::Optimizer(
+                    crate::optimizer::BindingAuthority(()),
+                ),
+                bound,
+                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
+            ),
+        },
+        output,
+    );
+    assert!(matches!(
+        fixture.apply(project(call)),
+        RewriteResult::Unchanged
+    ));
+    assert_eq!(
+        fixture.calls(),
+        1,
+        "the compiled call reaches optional fold admission"
+    );
+}
+
+#[test]
+fn folds_only_constant_arithmetic_inside_a_live_zip_with_lambda() {
+    use arrow::{
+        array::{Array, ListArray},
+        datatypes::Int64Type,
+    };
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType};
+    let mut fixture = Fixture::new();
+    let input = |n| {
+        let array = ListArray::from_iter_primitive::<Int64Type, _, _>([Some(vec![Some(n)])]);
+        let ty = FunctionValueType::new(array.data_type().clone(), false);
+        let pool = novarocks_functions::ConstantPool::try_new(
+            std::sync::Arc::new(ty.try_to_field("array").unwrap()),
+            ty.clone(),
+            array.to_data(),
+            crate::constant::test_constant_policy(),
+            CompilePhase::Validate,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
+        fixture.intern(ScalarNode::Constant(pool.value(0).unwrap()), ty)
+    };
+    let left = input(1);
+    let right = input(2);
+    let int = FunctionValueType::new(DataType::Int64, true);
+    let params = [("x", 1), ("y", 2)].map(|(name, slot_id)| crate::common::LambdaParam {
+        name: name.into(),
+        slot_id,
+        value_type: int.clone(),
+    });
+    let [x, y] = params.each_ref().map(|p| {
+        fixture.intern(
+            ScalarNode::LambdaParamRef {
+                name: p.name.clone(),
+                slot_id: p.slot_id,
+            },
+            int.clone(),
+        )
+    });
+    let pair = fixture.binary(crate::common::BinOp::Add, x, y);
+    let sum = fixture.binary(
+        crate::common::BinOp::Add,
+        fixture.int_literal(3),
+        fixture.int_literal(4),
+    );
+    let body = fixture.binary(crate::common::BinOp::Add, pair, sum);
+    let lambda = fixture.intern(
+        ScalarNode::LambdaFunction {
+            params: params.into(),
+            body,
+        },
+        int,
+    );
+    let call = fixture.function_call(
+        "zip_with",
+        vec![left, right, lambda],
+        false,
+        FunctionVolatility::Immutable,
+        fixture.data_type(left),
+        false,
+    );
+    let folded = project_expr(&changed(fixture.apply(project(call))));
+    let ScalarNode::FunctionCall { args, name, .. } = fixture.node(folded) else {
+        panic!("live callback root")
+    };
+    assert_eq!(name, "zip_with");
+    assert_eq!(&args[..2], &[left, right]);
+    let ScalarNode::LambdaFunction { body, .. } = fixture.node(args[2]) else {
+        panic!("original lambda")
+    };
+    let ScalarNode::FunctionCall { args, .. } = fixture.node(body) else {
+        panic!("body addition")
+    };
+    assert_eq!(args[0], pair);
+    assert_int_literal(&fixture, args[1], 7);
+}
+
+#[test]
+fn reduce_keeps_two_live_bodies_when_their_independent_arithmetic_folds() {
+    use crate::common::{BinOp, LambdaParam};
+    use arrow::{
+        array::{Array, ListArray},
+        datatypes::Int64Type,
+    };
+    use novarocks_scalar_types::{CompilePhase, FunctionValueType};
+    let mut fixture = Fixture::new();
+    let array =
+        ListArray::from_iter_primitive::<Int64Type, _, _>([Some(vec![Some(1), Some(2), Some(3)])]);
+    let ty = FunctionValueType::new(array.data_type().clone(), false);
+    let pool = novarocks_functions::ConstantPool::try_new(
+        std::sync::Arc::new(ty.try_to_field("array").unwrap()),
+        ty.clone(),
+        array.to_data(),
+        crate::constant::test_constant_policy(),
+        CompilePhase::Validate,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
+    let input = fixture.intern(ScalarNode::Constant(pool.value(0).unwrap()), ty);
+    let int = FunctionValueType::new(DataType::Int64, true);
+    let [s, x, r] = [("s", 1), ("x", 2), ("s", 3)].map(|(name, slot_id)| LambdaParam {
+        name: name.into(),
+        slot_id,
+        value_type: int.clone(),
+    });
+    let [state, element, result] = [&s, &x, &r].map(|p| {
+        fixture.intern(
+            ScalarNode::LambdaParamRef {
+                name: p.name.clone(),
+                slot_id: p.slot_id,
+            },
+            int.clone(),
+        )
+    });
+    let sum = |l, r| fixture.binary(BinOp::Add, fixture.int_literal(l), fixture.int_literal(r));
+    let update = fixture.binary(
+        BinOp::Add,
+        fixture.binary(BinOp::Mul, state, sum(4, 6)),
+        element,
+    );
+    let finish = fixture.binary(BinOp::Add, result, sum(1, 2));
+    let first = fixture.intern(
+        ScalarNode::LambdaFunction {
+            params: vec![s, x],
+            body: update,
+        },
+        int.clone(),
+    );
+    let last = fixture.intern(
+        ScalarNode::LambdaFunction {
+            params: vec![r],
+            body: finish,
+        },
+        int,
+    );
+    let call = fixture.function_call(
+        "reduce",
+        vec![input, fixture.int_literal(0), first, last],
+        false,
+        FunctionVolatility::Immutable,
+        DataType::Int64,
+        true,
+    );
+    let folded = project_expr(&changed(fixture.apply(project(call))));
+    let ScalarNode::FunctionCall { args, name, .. } = fixture.node(folded) else {
+        panic!("expected live reduce")
+    };
+    assert_eq!(name, "reduce");
+    let body_args = |id| {
+        let ScalarNode::LambdaFunction { body, .. } = fixture.node(id) else {
+            panic!("expected a lambda")
+        };
+        let ScalarNode::FunctionCall { args, .. } = fixture.node(body) else {
+            panic!("expected an addition")
+        };
+        args
+    };
+    let update = body_args(args[2]);
+    assert_eq!(update[1], element);
+    let ScalarNode::FunctionCall { args: product, .. } = fixture.node(update[0]) else {
+        panic!("expected multiplication")
+    };
+    assert_eq!(product[0], state);
+    assert_int_literal(&fixture, product[1], 10);
+    let final_args = body_args(args[3]);
+    assert_eq!(final_args[0], result);
+    assert_int_literal(&fixture, final_args[1], 3);
 }

@@ -578,8 +578,7 @@ fn specialize_aggregate_once_core<
     let aligned = (|| {
         let phase = options.phase;
         let correct = match input.argument_uses {
-            crate::CallArgumentUses::TemporalSources { .. }
-            | crate::CallArgumentUses::JsonPath { .. }
+            crate::CallArgumentUses::JsonPath { .. }
             | crate::CallArgumentUses::CandidateGroup { .. } => false,
             crate::CallArgumentUses::SelectedChannels(_)
             | crate::CallArgumentUses::MaterializedInput { .. } => {
@@ -599,8 +598,7 @@ fn specialize_aggregate_once_core<
             ));
         }
         match input.argument_uses {
-            crate::CallArgumentUses::TemporalSources { .. }
-            | crate::CallArgumentUses::JsonPath { .. }
+            crate::CallArgumentUses::JsonPath { .. }
             | crate::CallArgumentUses::CandidateGroup { .. } => Err(invalid(
                 "aggregate preparation rejects scalar control channels",
             )),
@@ -1068,7 +1066,7 @@ where
     emit_aggregate_evaluation_in(kernel, states, row_capacity, None, control)
 }
 
-pub(crate) fn emit_aggregate_evaluation_in<'state, K, I>(
+pub fn emit_aggregate_evaluation_in<'state, K, I>(
     kernel: &K,
     states: I,
     row_capacity: usize,
@@ -1080,7 +1078,7 @@ where
     K::State: 'state,
     I: ExactSizeIterator<Item = &'state K::State> + Clone,
 {
-    // Declare the lease first: the observer and its private Mutex backing
+    // Declare the lease first: the observer and its temporary diagnostics
     // must be destroyed before the temporary reservation is released.
     let _helper_lease = if kernel.requires_helper_memory() {
         Some(crate::aggregate_helper_memory::reserve_observation_backing(
@@ -1090,10 +1088,6 @@ where
         None
     };
     let observed = crate::kernel_control::KernelControlObservation::new(control);
-    if _helper_lease.is_some() {
-        // Exclusively initialize the fresh journal without invoking control.
-        observed.finish(Ok(()))?;
-    }
     let result =
         emit_aggregate_evaluation_observed(kernel, states, row_capacity, context, &observed);
     match result {

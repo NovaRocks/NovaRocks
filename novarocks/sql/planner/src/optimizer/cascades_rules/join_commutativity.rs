@@ -49,6 +49,17 @@ fn commute_join_kind(kind: JoinKind) -> JoinKind {
     }
 }
 
+pub(crate) fn can_commute(kind: JoinKind) -> bool {
+    matches!(
+        kind,
+        JoinKind::Inner
+            | JoinKind::Cross
+            | JoinKind::FullOuter
+            | JoinKind::LeftOuter
+            | JoinKind::RightOuter
+    )
+}
+
 impl Rule for JoinCommutativity {
     fn name(&self) -> &str {
         "JoinCommutativity"
@@ -63,10 +74,7 @@ impl Rule for JoinCommutativity {
         // the execution engine.  SEMI/ANTI joins use LEFT variants only;
         // flipping to RIGHT SEMI/ANTI causes tuple/slot mismatches in the
         // fragment builder because the output schema assumptions differ.
-        matches!(op, Operator::LogicalJoin(j)
-            if matches!(j.join_type,
-                JoinKind::Inner | JoinKind::Cross | JoinKind::FullOuter
-                | JoinKind::LeftOuter | JoinKind::RightOuter))
+        matches!(op, Operator::LogicalJoin(j) if can_commute(j.join_type))
     }
 
     fn apply(
@@ -97,6 +105,7 @@ impl Rule for JoinCommutativity {
             // Swap children and adjust the join type.
             vec![NewExpr {
                 op: Operator::LogicalJoin(LogicalJoinOp {
+                    output_columns: op.output_columns.clone(),
                     naa_author: None,
                     join_type: commute_join_kind(op.join_type),
                     condition: op.condition,

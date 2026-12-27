@@ -18,23 +18,27 @@
 //! The private display index can represent widened, sparse, multi-column
 //! offers independently of which shapes the current optimizer extracts.
 
+mod rendering;
+
 use std::collections::BTreeMap;
 
+use crate::compiler::ScanFilterDecision;
 use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;
 use novarocks_connector_types::{ConnectorValue, Constraint, Domain, TupleDomain};
-use novarocks_physical_plan::{PredicateGuaranteeKind, ProviderReadOccurrenceId};
+use novarocks_physical_plan::ConnectorReadOccurrenceId;
 
 use super::{ExplainRenderBudget, ExplainRenderOutput};
-use crate::compiler::{ProviderConstraintDisplay, ProviderFilterDisplay, fixtures};
-use crate::explain::completed::render_provider_filter;
+use crate::compiler::{ConnectorConstraintDisplay, ConnectorFilterDisplay, fixtures};
+use crate::explain::completed::render_connector_filter;
 
 #[test]
 fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
-    let scan = ProviderReadOccurrenceId::new(5);
-    let original = |summary, exact_eligible| ProviderConstraintDisplay {
+    let scan = ConnectorReadOccurrenceId::new(5);
+    let original = |summary, exact_eligible| ConnectorConstraintDisplay {
         constraint: Constraint::of_summary(summary),
+        extraction_exact: true,
         exact_eligible,
-        guarantee: PredicateGuaranteeKind::PruningOnly,
+        guarantee: ScanFilterDecision::PruningOnly,
     };
     let domain = TupleDomain::with_column_domains(BTreeMap::from([
         (
@@ -47,38 +51,36 @@ fn raw_exact_can_retain_every_original_expression_including_an_empty_summary() {
         ),
     ]))
     .unwrap();
-    let display = ProviderFilterDisplay {
+    let display = ConnectorFilterDisplay {
         disposition: Some(ReadPushdownDisposition::Exact),
         columns: Box::from(["c\n".into(), "qty".into()]),
         predicates: BTreeMap::from([
             (
-                fixtures::provider_predicate_occurrence(12),
+                fixtures::connector_predicate_occurrence(12),
                 original(TupleDomain::none(), true),
             ),
             (
-                fixtures::provider_predicate_occurrence(4),
+                fixtures::connector_predicate_occurrence(4),
                 original(domain, false),
             ),
         ]),
     };
     let filters = BTreeMap::from([(scan, display)]);
     let mut lines = ExplainRenderOutput::new(ExplainRenderBudget::default());
-    render_provider_filter(Some(&filters), scan, "", &mut lines).unwrap();
+    render_connector_filter(Some(&filters), scan, "", &mut lines).unwrap();
     let lines = lines.finish();
     assert_eq!(lines.len(), 4);
-    assert_eq!(lines[0], "provider-filter scan=pr5 disposition=exact");
+    assert_eq!(lines[0], "connector-filter scan=cr5 disposition=exact");
     assert!(
         lines[1].contains(r#"occurrence=4 column="c\n" ordinal=0 values=["x\n\"","x\n\""]"#),
         "{lines:?}"
     );
     assert!(lines[2].contains("occurrence=4 column=qty ordinal=1 values=[42,42]"));
-    assert!(
-        lines[1..3]
-            .iter()
-            .all(|line| line.ends_with("exact_eligible=false sql_guarantee=pruning-only"))
-    );
+    assert!(lines[1..3].iter().all(|line| {
+        line.ends_with("exact_eligible=false sql_guarantee=pruning-only extraction_exact=true")
+    }));
     assert!(
         lines[3]
-            .ends_with("occurrence=12 summary=none exact_eligible=true sql_guarantee=pruning-only")
+            .ends_with("occurrence=12 summary=none exact_eligible=true sql_guarantee=pruning-only extraction_exact=true")
     );
 }

@@ -32,19 +32,19 @@ use super::*;
 use crate::exec::{
     operators::compiled_expression::evaluate_chunk_all,
     pipeline::{
-        operator::{ExitFailure, ExitObservation, OperatorLifecycle},
+        operator::{ExitReason, OperatorLifecycle},
         shape::{ControlStep, SinkKernel, SinkStep},
     },
 };
 use novarocks_functions::KernelEvaluationControl;
 
-pub(crate) struct CompiledJoinInputSinkFactory {
+pub(crate) struct JoinInputSinkOperatorFactory {
     name: String,
     declaration: Arc<CompiledJoinFrame>,
     error: Arc<RuntimeErrorState>,
     producers: Option<Arc<WorkerRuntimeFilterProducerFactory>>,
 }
-impl CompiledJoinInputSinkFactory {
+impl JoinInputSinkOperatorFactory {
     pub(crate) fn new(
         declaration: Arc<CompiledJoinFrame>,
         error: Arc<RuntimeErrorState>,
@@ -58,7 +58,7 @@ impl CompiledJoinInputSinkFactory {
         }
     }
 }
-impl OperatorFactory for CompiledJoinInputSinkFactory {
+impl OperatorFactory for JoinInputSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -90,7 +90,7 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
                 }
             }
         });
-        Box::new(Transform::hydrating(JoinInputSink {
+        Box::new(Transform::hydrating(JoinInputSinkOperator {
             name: self.name.clone(),
             #[cfg(novarocks_dev_controls)]
             diagnostics: None,
@@ -104,7 +104,7 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
             error: Arc::clone(&self.error),
             construction: None,
             schema: None,
-            tracker: None,
+
             prepare_failure: invalid,
             writer: None,
             values: None,
@@ -117,13 +117,11 @@ impl OperatorFactory for CompiledJoinInputSinkFactory {
                 .as_ref()
                 .map(|factory| factory.local_partition_count()),
             normal: false,
-            exited: false,
-            exit_failure: None,
             _prepared_storage: None,
         }))
     }
 }
-struct JoinInputSink {
+struct JoinInputSinkOperator {
     #[cfg(novarocks_dev_controls)]
     diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
     #[cfg(novarocks_dev_controls)]
@@ -136,7 +134,7 @@ struct JoinInputSink {
     error: Arc<RuntimeErrorState>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     schema: Option<ChunkSchemaRef>,
-    tracker: Option<Arc<MemTracker>>,
+
     prepare_failure: Option<ExecutionFailure>,
     writer: Option<InputRunWriter>,
     values: Option<Vec<CompiledExpressionInstance>>,
@@ -146,26 +144,28 @@ struct JoinInputSink {
     producers: Option<WorkerRuntimeFilterProducerSet>,
     producer_count: Option<u32>,
     normal: bool,
-    exited: bool,
-    exit_failure: Option<ExecutionFailure>,
     _prepared_storage: Option<ValueTypeStorageLifetime>,
 }
-impl JoinInputSink {
+impl JoinInputSinkOperator {
     /// Closing paths add one last sample so the doubling cadence cannot hide
     /// its final partial interval. This is successful custody before release,
     /// not current memory after failure or an atomic failure-time peak.
     #[cfg(novarocks_dev_controls)]
     fn observe_retained_payload(&self, closing: bool) -> Option<usize> {
         let scope = self.diagnostics.as_ref()?;
-        if !matches!(
-            self.declaration.program.graph().nodes()[self.declaration.node().index()].kind(),
+        let event = match self.declaration.program.graph().nodes()[self.declaration.node().index()]
+            .kind()
+        {
             ProgramNodeKind::Join {
                 join_type: novarocks_local_program::JoinType::LeftMark,
                 ..
-            }
-        ) {
-            return None;
-        }
+            } => "join_build_keys_retained",
+            ProgramNodeKind::Join {
+                join_type: novarocks_local_program::JoinType::Inner,
+                ..
+            } => "inner_join_build_keys_retained",
+            _ => return None,
+        };
         let rows = self.writer.as_ref()?.retained_key_rows()?;
         if rows == 0
             || (!closing
@@ -174,18 +174,42 @@ impl JoinInputSink {
         {
             return None;
         }
-        let memory = self.control.query_memory()?;
-        let query = memory.memory_scope()?.query();
+        // Sample the shared build frame itself. A query-wide consumer ranking
+        // can include other stages, and can omit this particular instance.
+        let build = self.frame.as_ref()?.context()?;
+        let novarocks_memory::MemoryConsumer::Named(consumer) = build.consumer() else {
+            return None;
+        };
+        let query = build.query();
         let task = self.error.task_identity()?;
         let slot = self.slot?;
-        scope.emit("join_build_keys_retained", || {
+        scope.emit(event, || {
+            use arrow::datatypes::DataType;
+            let retained_text = self.declaration.requires_payload()
+                && self.declaration
+                    .build_layout()
+                    .schema()
+                    .fields()
+                    .iter()
+                    .any(|field| {
+                        let data_type = match field.data_type() {
+                            DataType::Dictionary(_, values) => values.as_ref(),
+                            other => other,
+                        };
+                        matches!(
+                            data_type,
+                            DataType::Utf8 | DataType::LargeUtf8 | DataType::Utf8View
+                        )
+                    });
             format!(
-                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} node_query_limit={}",
+                "attempt={} node={} slot={slot} input_slots={} retained_rows={rows} closing={closing} query_generation={} query_memory_limit_per_node={} peak_bytes={} consumer={consumer} builder_bytes={} retained_text={retained_text}",
                 task.query_execution_id().attempt_id().get(),
                 self.declaration.node().index(),
                 self.declaration.participants.inputs,
                 query.generation(),
                 query.limit_bytes(),
+                query.peak_bytes(),
+                build.accounted_bytes(),
             )
         });
         Some(rows)
@@ -287,9 +311,6 @@ impl JoinInputSink {
     }
 
     fn end_owned(&mut self) -> ExecutionResult<()> {
-        if self.exited {
-            return Ok(());
-        }
         let mut reason = RuntimeFilterProducerFailure::UpstreamUnavailable;
         let disposition: ExecutionResult<()> = (|| {
             if let Some(frame) = &self.frame {
@@ -301,18 +322,16 @@ impl JoinInputSink {
                     if self.requires_build_presence()
                         || frame.completion.remaining_demand()? != RemainingDemand::Released
                     {
-                        let cause = self.fail(build_contract(
-                            "join input exited before its normal sealed EOS",
-                        ));
-                        self.exit_failure.get_or_insert(cause);
                         reason = RuntimeFilterProducerFailure::ExecutionFailed;
-                    } else {
-                        frame
-                            .inputs
-                            .withdraw_input_if_pending(self.slot.ok_or_else(|| {
-                                build_contract("join input exit has no installed E slot")
-                            })?)?;
+                        return Err(self.fail(build_contract(
+                            "join input exited before its normal sealed EOS",
+                        )));
                     }
+                    frame
+                        .inputs
+                        .withdraw_input_if_pending(self.slot.ok_or_else(|| {
+                            build_contract("join input exit has no installed E slot")
+                        })?)?;
                 }
             }
             Ok(())
@@ -328,7 +347,6 @@ impl JoinInputSink {
             .producers
             .as_mut()
             .map_or(Ok(()), |set| set.fail(reason));
-        self.exited = true;
         match (disposition, rf) {
             (Err(first), Err(secondary)) => {
                 self.error.report_cleanup(&secondary);
@@ -338,17 +356,14 @@ impl JoinInputSink {
         }
     }
 }
-impl OperatorLifecycle for JoinInputSink {
+impl OperatorLifecycle for JoinInputSinkOperator {
     fn name(&self) -> &str {
         &self.name
     }
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.control.bind_construction_factory(Arc::clone(&factory));
         self.construction = Some(factory);
@@ -367,13 +382,10 @@ impl OperatorLifecycle for JoinInputSink {
                 .ok_or(ConstructionFailure::MissingOwner)?
                 .create_compiled_chunk_schema(self.declaration.build_layout())?;
             let owner = self.control.construction_owner(&schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let work = BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()
@@ -431,49 +443,30 @@ impl OperatorLifecycle for JoinInputSink {
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;
         let owner = self.control.construction_owner(schema)?;
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
+
         let work = BulkWork {
             owner: owner.as_ref(),
-            allocator: AggregateAllocator::new(Arc::clone(tracker)),
+            allocator: AggregateAllocator(self.control.state_host()),
             host: self
                 .control
                 .allocator()
                 .ok_or(ConstructionFailure::MissingOwner)?,
             control: &self.control,
         };
-        frame.activate(&work).map_err(|cause| frame.fail(cause))?;
+        frame
+            .activate(&work, self.control.query_memory())
+            .map_err(|cause| frame.fail(cause))?;
         if let (Some(producers), Some(count)) = (&mut self.producers, self.producer_count) {
             producers.bind(count)?;
         }
         Ok(())
     }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.error.error()
-            && let Some(frame) = &self.frame
-        {
-            frame.fail(cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.end_owned()
-    }
-    fn observe_exit(&mut self) -> ExitObservation {
-        let mut observation = ExitObservation::exited();
-        observation.failure = self.exit_failure.take().map(ExitFailure::Required);
-        observation
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.end_owned()
     }
 }
-impl InputEncodingPolicy for JoinInputSink {}
-impl SinkKernel for JoinInputSink {
+impl InputEncodingPolicy for JoinInputSinkOperator {}
+impl SinkKernel for JoinInputSinkOperator {
     fn admission(
         &self,
         _: &mut DriverStep<'_>,
@@ -505,34 +498,31 @@ impl SinkKernel for JoinInputSink {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len())
             .map_err(|_| build_contract("join input row count exceeds its original u64 counter"))?;
-        let result: ExecutionResult<()> = (|| {
+        let frame = Arc::clone(self.frame()?);
+        let result: ExecutionResult<()> = frame.publication().run(|| {
             if self.normal {
                 return Err(build_contract("join input accepted data after normal EOS"));
             }
-            let frame = Arc::clone(self.frame()?);
             frame.completion.check()?;
             let schema = self
                 .schema
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let owner = self.control.construction_owner(schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
+
             let host = self
                 .control
                 .allocator()
                 .ok_or(ConstructionFailure::MissingOwner)?;
-            let work = BulkWork {
+            let work = frame.build_work(BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host,
                 control: &self.control,
-            };
+            });
             if self.declaration.payload_only() {
                 self.validate_payload(&chunk)?;
                 if self.writer.is_none() {
@@ -632,7 +622,7 @@ impl SinkKernel for JoinInputSink {
                 producers.submit_build_input(&values, chunk.len())?;
             }
             Ok(())
-        })();
+        });
         if let Err(cause) = result {
             let cause = self.fail(cause);
             ctx.report_failure(cause.clone());
@@ -647,26 +637,23 @@ impl SinkKernel for JoinInputSink {
         if self.normal {
             return Ok(SinkStep::new(NextStep::Finished, 0));
         }
-        let result: ExecutionResult<()> = (|| {
-            let frame = Arc::clone(self.frame()?);
+        let frame = Arc::clone(self.frame()?);
+        let result: ExecutionResult<()> = frame.publication().run(|| {
             let schema = self
                 .schema
                 .as_ref()
                 .ok_or(ConstructionFailure::MissingOwner)?;
             let owner = self.control.construction_owner(schema)?;
-            let tracker = self
-                .tracker
-                .as_ref()
-                .ok_or(ConstructionFailure::MissingOwner)?;
-            let work = BulkWork {
+
+            let work = frame.build_work(BulkWork {
                 owner: owner.as_ref(),
-                allocator: AggregateAllocator::new(Arc::clone(tracker)),
+                allocator: AggregateAllocator(self.control.state_host()),
                 host: self
                     .control
                     .allocator()
                     .ok_or(ConstructionFailure::MissingOwner)?,
                 control: &self.control,
-            };
+            });
             if self.writer.is_none() {
                 self.writer = Some(InputRunWriter::new(
                     &frame.domains,
@@ -692,7 +679,7 @@ impl SinkKernel for JoinInputSink {
                 self.slot
                     .ok_or_else(|| build_contract("join input finish has no installed E slot"))?,
                 receipt,
-                ctx.publication_memory(),
+                frame.publication(),
             )?;
             if presence_required && let Some(producers) = &mut self.producers {
                 ctx.check_publication()?;
@@ -701,7 +688,7 @@ impl SinkKernel for JoinInputSink {
             self.writer = None;
             self.normal = true;
             Ok(())
-        })();
+        });
         if let Err(cause) = result {
             let cause = self.fail(cause);
             ctx.report_failure(cause.clone());

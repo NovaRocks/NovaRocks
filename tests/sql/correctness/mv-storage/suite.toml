@@ -51,6 +51,13 @@ sequential_reason = { kind = "cluster", detail = "The scope of the historical se
 explicit_only = false
 catalogs = ["ice_rest", "ice_rest_mv"]
 
+[case_conditions.mv_manual_maintenance]
+explicit_only = false
+real_backends = 3
+catalogs = ["ice_rest"]
+rest_isolation = "mv"
+sequential_reason = { kind = "cluster", detail = "Use the MV REST catalog and session retention overrides for one isolated namespace." }
+
 [case_conditions.mv_actual_storage_mapping]
 explicit_only = true
 real_backends = 3
@@ -66,7 +73,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_backing_table_physical_purge]
@@ -84,7 +91,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_catalog_isolation]
@@ -93,7 +100,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_definition_recovery]
@@ -106,6 +113,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_hidden_equality_key_visibility]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -120,7 +128,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator crash after confirmed publication with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_lake_wipe_rebuild]
@@ -129,7 +137,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Destructive lake wipe and rebuild against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Physical publication recovery after coordinator restart with a private REST Catalog and MinIO." }
 default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
@@ -170,6 +178,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_publication_full_refresh_retry]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -188,6 +197,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_publication_incremental_storage_moved]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -215,6 +225,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_publication_service_occ_conflict]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -229,7 +240,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_runtime_forget_and_fifo]
@@ -238,7 +249,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.mv_storage_contract_configuration_only]
@@ -269,6 +280,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_external_cleanup]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -332,20 +344,12 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_physical_occ_conflict]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 heavy = { reason = "fixture", detail = "Requires a private REST Catalog and MinIO with an external target writer." }
-default_catalog = "default_catalog"
-sequential_reason = { kind = "derived" }
-
-[case_conditions.mv_storage_contract_postcommit_projection_failure]
-explicit_only = true
-real_backends = 3
-catalogs = ["ice_rest"]
-rest_isolation = "mv"
-heavy = { reason = "fixture", detail = "Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation." }
 default_catalog = "default_catalog"
 sequential_reason = { kind = "derived" }
 
@@ -368,6 +372,7 @@ default_catalog = "default_catalog"
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.mv_storage_contract_result_rows]
+spark = true
 explicit_only = true
 real_backends = 3
 catalogs = ["ice_rest"]
@@ -418,7 +423,7 @@ real_backends = 3
 catalogs = ["ice_rest"]
 rest_isolation = "mv"
 env_inputs = []
-heavy = { reason = "fixture", detail = "Accelerator wipe, restart and isolation against a private REST Catalog and MinIO." }
+heavy = { reason = "fixture", detail = "Coordinator restart with a private REST Catalog and MinIO." }
 sequential_reason = { kind = "derived" }
 
 [case_conditions.novarocks_mv_recursive_schema]
@@ -427,24 +432,32 @@ catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
 
 [case_conditions.novarocks_mv_visible_content_encodings]
-explicit_only = false
+spark = true
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark writes the Parquet encodings that the refresh compares" }
 
 [case_conditions.novarocks_rest_minio_mv_table_read_by_spark]
-explicit_only = false
+spark = true
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark reads the MV storage table" }
 
 [case_conditions.spark_mv_pending_external_maintenance]
-explicit_only = false
+spark = true
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "derived" }
+heavy = { reason = "fixture", detail = "Spark maintains the MV storage table from outside" }
 
 [case_conditions.spark_rest_minio_v3_mv_direct_read]
-explicit_only = false
+spark = true
+explicit_only = true
 catalogs = ["ice_rest_add_files", "ice_rest_mv"]
 sequential_reason = { kind = "cluster", detail = "The scope of the historical sequential tag is still under review." }
+heavy = { reason = "fixture", detail = "Spark reads the MV storage table" }
 
 [case_conditions.trino_mv_column_names]
 explicit_only = false
@@ -457,6 +470,10 @@ iceberg_rest_mv_target_catalog = [{ schema = "default", view = "mv_bad_${uuid0}"
 
 [functional]
 primary = "mv.storage"
+
+[case_functions.mv_manual_maintenance]
+primary = "mv.admission"
+secondary = ["mv.storage", "mv.aggregate", "mv.rewrite", "table-maintenance"]
 
 [case_functions.iceberg_ivm_empty_delta_metadata_only]
 primary = "mv.publication"
@@ -528,9 +545,6 @@ primary = "mv.recovery"
 primary = "mv.publication"
 
 [case_functions.mv_storage_contract_physical_occ_conflict]
-primary = "mv.publication"
-
-[case_functions.mv_storage_contract_postcommit_projection_failure]
 primary = "mv.publication"
 
 [case_functions.mv_storage_contract_refresh_commit_unknown]

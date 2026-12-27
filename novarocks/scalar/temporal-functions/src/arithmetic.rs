@@ -176,6 +176,8 @@ impl Operator {
         body: fn(Operation) -> F,
     ) {
         self.part.overloads.push(ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature,
             effects: FunctionEffectDeclaration {
                 value_stability: FunctionVolatility::Immutable,
@@ -188,9 +190,9 @@ impl Operator {
                 environment_dependencies: Box::new([]),
             },
             implementation_id: self.implementation.clone(),
-            support_version: "temporal-arithmetic-profile-v1",
             result_type: Some(result),
             static_row_error: None,
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::new(body(self.operation))),
         });

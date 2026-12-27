@@ -8,6 +8,10 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+novarocks-coordination.workspace = true
+novarocks-resource-group-types.workspace = true
+novarocks-config-value.workspace = true
+novarocks-access-control.workspace = true
 async-trait.workspace = true
 novarocks-connector-types.workspace = true
 novarocks-http-access.workspace = true
@@ -28,7 +32,8 @@ hmac.workspace = true
 sha2.workspace = true
 hex.workspace = true
 tower.workspace = true
-novarocks-workload-control.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
 serde = { workspace = true, features = ["derive"] }
 serde_json.workspace = true
 tokio = { workspace = true, features = ["net", "rt", "sync", "time", "macros"] }
@@ -38,6 +43,8 @@ prometheus.workspace = true
 zstd-safe = "8.2"
 
 [dev-dependencies]
+novarocks-access-control-rules.workspace = true
+novarocks-access-control-testkit.workspace = true
 loom.workspace = true
 tempfile.workspace = true
 novarocks-cluster-types.workspace = true
@@ -47,5 +54,8 @@ novarocks-sql.workspace = true
 tokio = { workspace = true, features = ["test-util", "rt-multi-thread", "io-util"] }
 
 [package.metadata.novarocks.test]
+ignored = [
+    { filter = "test(=registry::tests::settlement::loom_last_page_publication_and_end_take_one_original_outcome)", class = "manual", mode = "loom", reason = "Explore concurrent transitions in full verification" },
+]
 runtime-inputs = []
 env-inputs = []

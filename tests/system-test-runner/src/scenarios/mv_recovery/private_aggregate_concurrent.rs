@@ -479,7 +479,6 @@ fn verify_shifted_same_state_base(
     )?;
     if amount == 30 {
         context.handle().kill_fe()?;
-        context.handle().remove_stopped_fe_state_store()?;
         restart_coordinator(context, "start a cold FE after net-zero T continuation")?;
         *primary = connect(context)?;
         let offset = later_b.offset()?;
@@ -585,7 +584,7 @@ fn verify_compaction_race(
         .scenario_root()
         .join("aggregate-compaction-position-proof");
     fs::create_dir_all(&dir)?;
-    let compacted = super::private_aggregate_maintenance::spark_rewrite(
+    let compaction = super::private_aggregate_maintenance::compact_state(
         context,
         fixture,
         "ns",
@@ -593,6 +592,7 @@ fn verify_compaction_race(
         old_head,
         &dir,
     )?;
+    let compacted = compaction.after;
     let replacement = load_metadata(context, rest, "ns", &race.state)?;
     ensure!(
         window_snapshot(&replacement)? == compacted
@@ -664,8 +664,7 @@ fn verify_compaction_race(
         rewrite_oracle::CompactionOracle {
             state: &race.state,
             result: &race.storage,
-            old_state: old_head,
-            compacted_state: compacted,
+            compaction: &compaction,
             applied_state: published.t,
             result_snapshot: published.s,
             count_column: "n",
@@ -678,7 +677,7 @@ fn verify_compaction_race(
         &dir,
     )?;
     let file = strict_replay_marker_field(&position, "file")
-        .context("Spark DV proof has no referenced data file")?;
+        .context("the position proof has no data file")?;
     ensure!(
         b_trace
             .objects
@@ -692,7 +691,7 @@ fn verify_compaction_race(
         &json!({
             "a": actor_a.trace(a_offset)?, "b": b_trace, "actual_late_a": late.trace(),
             "t_uuid": race.state_uuid, "old_t": old_head, "compacted_t": compacted,
-            "pinned_java_dv_receipt": position, "publication": published,
+            "physical_dv_receipt": position, "publication": published,
             "terminal": {"query_id": terminal.query_id, "pages": terminal.pages, "update_count": terminal.update_count},
         }),
     )?;
@@ -1205,24 +1204,26 @@ fn verify_lost_receipt(
 }
 
 #[derive(Clone, Copy)]
-enum LateFullBasis {
+pub(super) enum LateFullBasis<'a> {
+    AutoExpired(&'a novarocks_cluster_harness::CrossProcessCluster),
     Retained,
     Expired,
     BothExpired,
     BothExpiredFull,
 }
 
-fn verify_late_full(
+pub(super) fn verify_late_full(
     context: &mut ScenarioContext,
     a: &mut SqlSession,
     b: &mut SqlSession,
     oracle: (&str, &StorageRowOracle),
     actor_a: &Actor<'_>,
     actor_b: &Actor<'_>,
-    variant: LateFullBasis,
+    variant: LateFullBasis<'_>,
 ) -> Result<()> {
     let (rest, row_reader) = oracle;
     let label = match variant {
+        LateFullBasis::AutoExpired(_) => "late_auto_expired",
         LateFullBasis::Retained => "late_full",
         LateFullBasis::Expired => "late_expired",
         LateFullBasis::BothExpired => "late_expired_both",
@@ -1289,7 +1290,35 @@ fn verify_late_full(
         one_commit(&first_trace, &race.storage, RetainedMvCommit::Publication)?;
     assert_publication_request(&first_request, &first)?;
 
-    let historical_state = if matches!(variant, LateFullBasis::Expired) {
+    let historical_state = if let LateFullBasis::AutoExpired(peer) = variant {
+        let current = load_metadata(context, rest, "ns", &race.state)?;
+        let removed = super::snapshot_expiration::committed(
+            &peer.fe_log_contents()?,
+            &first_terminal.query_id,
+            &race.state,
+            &current,
+            &first_trace.catalog,
+        )?;
+        let old = snapshot_ids(&state_t6)?
+            .into_iter()
+            .collect::<BTreeSet<_>>();
+        let new = snapshot_ids(&current)?.into_iter().collect::<BTreeSet<_>>();
+        write_json(
+            context,
+            "late-auto-expired-before-release",
+            &json!({
+                "before": state_t6,"after":current,"removed":removed,
+                "query":first_terminal.query_id,"requests":first_trace,
+            }),
+        )?;
+        ensure!(
+            removed == old.difference(&new).copied().collect::<BTreeSet<_>>()
+                && removed.contains(&t6)
+                && new.contains(&first.t)
+                && window_snapshot(&current)? == first.t
+        );
+        Some(&state_t6)
+    } else if matches!(variant, LateFullBasis::Expired) {
         let s = load_metadata(context, rest, "ns", &race.storage)?;
         let old_results = snapshot_ids(&s)?
             .into_iter()
@@ -1404,6 +1433,13 @@ fn verify_late_full(
     if force {
         b.execute(&full)?;
     }
+    let before_repair = if matches!(variant, LateFullBasis::AutoExpired(_)) {
+        snapshot_ids(&storage.load(context, rest)?)?
+            .into_iter()
+            .collect::<BTreeSet<_>>()
+    } else {
+        BTreeSet::new()
+    };
     let after_offset = actor_b.offset()?;
     let plan = mv_text_lines(&b.execute(format!("EXPLAIN {refresh}"))?)?;
     let write = if force { "Complete" } else { "None" };
@@ -1472,6 +1508,29 @@ fn verify_late_full(
         count_commits(&after_trace, &race.state, RetainedMvCommit::AggregateState)
             == usize::from(force)
     );
+    if let LateFullBasis::AutoExpired(peer) = variant {
+        ensure!(
+            after.t == first.t
+                && after.source == to
+                && after.view_version_id == first.view_version_id
+                && after.binding == first.binding
+        );
+        ensure!(count_commits(&after_trace, &race.storage, RetainedMvCommit::Publication) == 1);
+        let removed = super::snapshot_expiration::committed(
+            &peer.fe_log_contents()?,
+            &after_terminal.query_id,
+            &race.storage,
+            &current,
+            &after_trace.catalog,
+        )?;
+        let remaining = snapshot_ids(&current)?.into_iter().collect::<BTreeSet<_>>();
+        ensure!(
+            removed == before_repair
+                && removed.contains(&late.s)
+                && removed.is_disjoint(&remaining),
+            "repair expired {removed:?}, previous S history {before_repair:?}, retained {remaining:?}"
+        );
+    }
     let done = actor_b.offset()?;
     require_no_change_refresh(context, b, &refresh)?;
     require_read_only_catalog_requests(actor_b.proxy, done.catalog)?;
@@ -2194,7 +2253,7 @@ fn verify_retained_objects(
 ) -> Result<()> {
     for path in staged {
         ensure!(
-            object_exists(&format!("s3://{}", path.trim_start_matches('/')))?,
+            object_exists(&S3WriteEvent::object_location(path)?)?,
             "the independent object reader could not locate original staged file {path}"
         );
     }

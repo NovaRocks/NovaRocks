@@ -19,10 +19,14 @@
 -- preconditions. Each sub-case asserts @explain_not_contains=WINDOW [ and
 -- verifies the result rows are correct (ScalarApplyToJoin fallback is sound).
 --
--- Three rejection guards:
+-- Rejection guards:
 --   1. Self-join: outer has two instances of the subquery's table.
 --   2. Predicate mismatch: subquery has an extra residual filter absent from outer.
 --   3. Distinct aggregate: avg(DISTINCT ...) is not window-eligible.
+--   4. The window would read other rows than the subquery: a derived table on
+--      either side filters or groups them, or a repeated key of wm_dup repeats
+--      them.
+--   5. The aggregate reads a column that only the subquery computes.
 -- query 1
 DROP TABLE IF EXISTS ${case_db}.wm_line;
 -- query 2
@@ -90,4 +94,115 @@ SELECT sum(l_ext)
 FROM ${case_db}.wm_line, ${case_db}.wm_part
 WHERE p_partkey = l_partkey
   AND l_quantity < (SELECT avg(DISTINCT l_quantity) FROM ${case_db}.wm_line WHERE l_partkey = p_partkey);
+
 -- query 16
+-- @skip_result_check=true
+CREATE TABLE ${case_db}.wm_rep (l_partkey INT, l_quantity INT);
+CREATE TABLE ${case_db}.wm_dup (p_partkey INT, p_name VARCHAR(16));
+
+-- query 17
+-- @skip_result_check=true
+INSERT INTO ${case_db}.wm_rep VALUES ROW(1,1),ROW(1,1),ROW(1,5),ROW(1,10),ROW(2,3);
+INSERT INTO ${case_db}.wm_dup VALUES ROW(1,'a'),ROW(1,'b'),ROW(2,'a'),ROW(3,'a');
+
+-- query 18
+-- The subquery reads a filtered derived table. The averages are 5, 7.5 and 9.
+-- @explain_not_contains=WINDOW [
+-- @explain_contains=OUTER
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line WHERE l_quantity < 50) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 19
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line WHERE l_quantity < 50) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 20
+-- The outer side reads a filtered derived table. The averages stay 27.5, 7.5 and 9.
+-- @explain_not_contains=WINDOW [
+-- @explain_contains=OUTER
+SELECT l_partkey, l_quantity
+FROM (SELECT * FROM ${case_db}.wm_line WHERE l_quantity < 50) o, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 21
+SELECT l_partkey, l_quantity
+FROM (SELECT * FROM ${case_db}.wm_line WHERE l_quantity < 50) o, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 22
+-- The subquery removes duplicates first. The averages are 16 / 3 and 3.
+-- @explain_not_contains=WINDOW [
+-- @explain_contains=OUTER
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_rep, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT DISTINCT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_rep) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 23
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_rep, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT DISTINCT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_rep) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 24
+-- The subquery computes the aggregated column. The averages are 55, 15 and 18.
+-- @explain_not_contains=WINDOW [
+-- @explain_contains=OUTER
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity * 2 AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 25
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_part
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT avg(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity * 2 AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 26
+-- wm_dup has key 1 twice. The sums stay 55, 15 and 9.
+-- @explain_not_contains=WINDOW [
+-- @explain_contains=OUTER
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_dup
+WHERE p_partkey = l_partkey
+  AND 2 * l_quantity < (SELECT sum(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 27
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_dup
+WHERE p_partkey = l_partkey
+  AND 2 * l_quantity < (SELECT sum(i_quantity) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 28
+-- The same with a count. The counts stay 2, 2 and 1.
+-- @explain_not_contains=WINDOW [
+-- @explain_contains=OUTER
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_dup
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT 3 * count(*) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;
+
+-- query 29
+SELECT l_partkey, l_quantity
+FROM ${case_db}.wm_line, ${case_db}.wm_dup
+WHERE p_partkey = l_partkey
+  AND l_quantity < (SELECT 3 * count(*) FROM (SELECT l_partkey AS i_partkey, l_quantity AS i_quantity FROM ${case_db}.wm_line) i WHERE i_partkey = p_partkey)
+ORDER BY l_partkey, l_quantity;

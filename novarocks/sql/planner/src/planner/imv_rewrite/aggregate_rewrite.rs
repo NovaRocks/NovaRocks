@@ -79,7 +79,9 @@ impl LogicalRewriteRule for RewriteAggregateStateRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         matches!(
             &plan.kind,
             LogicalPlanKind::ImvDelta(delta)
@@ -700,7 +702,7 @@ fn delta_state_with_row_id(
     items.push(ProjectItem {
         expr: TypedExpr {
             kind: ExprKind::FunctionCall {
-                volatility: crate::functions::builtin_function_volatility("mv_group_row_id"),
+                volatility: row_id_binding.semantics.volatility,
                 name: "mv_group_row_id".to_string(),
                 binding: row_id_binding,
                 args: (row_id_args).into(),
@@ -757,7 +759,7 @@ fn merged_state_expr(
             )?;
             Ok(TypedExpr {
                 kind: ExprKind::FunctionCall {
-                    volatility: crate::functions::builtin_function_volatility(name),
+                    volatility: binding.semantics.volatility,
                     name: name.to_string(),
                     args: (args).into(),
                     distinct: false,
@@ -1021,7 +1023,7 @@ fn aggregate_insert_expr_for_output(
         let value_type = result.clone();
         return Ok(TypedExpr {
             kind: ExprKind::FunctionCall {
-                volatility: crate::functions::builtin_function_volatility(name),
+                volatility: binding.semantics.volatility,
                 name: name.to_string(),
                 args: (args).into(),
                 distinct: false,
@@ -1170,9 +1172,9 @@ fn aggregate_change_stream_output_columns(
             true,
         )?);
     }
-    // A row-delta publication's writer input is the provider's signed shape:
+    // A row-delta publication's writer input is the connector's signed shape:
     // the target's own columns and the v3 lineage they carry forward, then the
-    // `_file`/`_pos` row identity. The provider names each branch's columns by
+    // `_file`/`_pos` row identity. The connector names each branch's columns by
     // their position in that shape and the router reads this producer at those
     // positions, so these four must stand in the signed order -- swapping the
     // pairs hands the delete branch a row id where it expects a file path.
@@ -1952,6 +1954,7 @@ fn align_aggregate_call_inputs_to_child(
     Ok(call)
 }
 
+#[recursive::recursive]
 fn align_expr_column_refs_to_child(
     expr: &mut TypedExpr,
     input_columns: &[crate::analysis::OutputColumn],
@@ -2033,7 +2036,8 @@ fn align_expr_column_refs_to_child(
         ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
             align_expr_column_refs_to_child(body, input_columns)
         }
-        ExprKind::LocalValue(_)
+        ExprKind::StaticMark
+        | ExprKind::LocalValue(_)
         | ExprKind::LambdaParamRef { .. }
         | ExprKind::Literal(_)
         | ExprKind::Constant(_)
@@ -2515,9 +2519,6 @@ fn signed_state_input(
     ];
     let function = novarocks_functions::FunctionId::try_new("builtin.scalar/row/v1")
         .expect("frozen IVM row constructor identity");
-    let overload =
-        novarocks_functions::FunctionOverloadId::try_new("builtin.scalar/row/dynamic-v1")
-            .expect("frozen IVM row constructor overload");
     let mut work = novarocks_scalar_types::CompileCheckpoints::try_new(
         control,
         novarocks_scalar_types::CompilePhase::Validate,
@@ -2541,9 +2542,8 @@ fn signed_state_input(
         .collect::<Result<Vec<_>, _>>()?;
     let binding = crate::binding::SqlFunctionBinding::from_plan_with_constraint(
         crate::planner::BINDING_AUTHORITY,
-        function_catalog.finish_scalar_binding(
+        function_catalog.resolve_trusted_scalar_binding(
             &function,
-            &overload,
             novarocks_functions::FunctionBindingRequest {
                 arguments: &arguments,
                 logical_argument_count: arguments.len(),
@@ -2592,6 +2592,7 @@ mod tests {
     };
     use crate::optimizer::rewrite::context::RewriteContext;
     use crate::optimizer::scalar::ScalarArena;
+    use crate::planner::imv_rewrite::action_propagation::expr_contains_function;
     use crate::planner::imv_rewrite::annotation::{ImvExtension, ImvPlanAnnotation};
     use crate::planner::logical::{LogicalAggregateNode, LogicalImvDeltaNode, LogicalPlanKind};
     use crate::planner::optimizer_bridge::logical::{to_logical_plan, to_optimizer_expr};
@@ -2703,7 +2704,9 @@ mod tests {
         );
 
         let mut ctx = RewriteContext::for_mv_refresh(Vec::<String>::new());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+        ctx.set_function_catalog(
+            sql_catalog![Numeric, Text, Collection, Value, Mv, Aggregate].snapshot(),
+        );
         ctx.set_scalar_arena(std::rc::Rc::new(
             std::cell::RefCell::new(ScalarArena::new()),
         ));
@@ -3146,7 +3149,7 @@ mod tests {
         let RewriteResult::Changed(opt) = result else {
             panic!("expected Changed logical plan");
         };
-        to_logical_plan(opt, arena)
+        to_logical_plan(opt, arena, crate::optimizer::test_optimizer_control()).unwrap()
     }
 
     fn find_target_state_scan(plan: &LogicalPlanNode) -> &PlanScanNode {
@@ -3599,10 +3602,13 @@ mod tests {
         };
         assert_eq!(name, "row");
         assert_eq!(binding.function_id.as_str(), "builtin.scalar/row/v1");
-        assert_eq!(
-            binding.selected.overload.as_str(),
-            "builtin.scalar/row/dynamic-v1"
-        );
+        let definition = test_metadata![Numeric, Text, Collection, Value, Mv, Aggregate]
+            .definition_by_id(&binding.function_id)
+            .unwrap();
+        let [registered] = definition.binding_declaration().unwrap().overloads() else {
+            panic!("one ROW constructor overload");
+        };
+        assert_eq!(binding.selected.overload, registered.identity);
         let Some(target) = binding.result_constraint() else {
             panic!("signed input has its original ROW declaration");
         };
@@ -3612,6 +3618,12 @@ mod tests {
         assert_eq!(fields[0].row_name(), Some("value"));
         assert_eq!(fields[1].row_name(), Some("change_op"));
         assert_eq!(struct_args.len(), 2);
+        assert_eq!(fields.len(), 2);
+        assert_eq!(&args[0].value_type, target);
+        assert!(!target.nullable());
+        for (field, argument) in fields.iter().zip(struct_args) {
+            assert_eq!(field.value_type(), argument.value_type.value_type());
+        }
         assert!(matches!(
             &struct_args[1].kind,
             ExprKind::ColumnRef { column, .. } if column == "__change_op"
@@ -3694,7 +3706,7 @@ mod tests {
                 "s",
                 "__agg_state_s",
                 "__agg_state___ivm_row_count",
-                // The provider signs its row-lineage data columns before the
+                // The connector signs its row-lineage data columns before the
                 // `_file`/`_pos` row identity, and names each branch's columns
                 // by their position in that shape.
                 crate::common::ICEBERG_ROW_ID_COL,
@@ -3990,50 +4002,6 @@ mod tests {
             target, expected,
             "CASE arm for {output_name} must cast to the output column type"
         );
-    }
-
-    fn expr_contains_function(expr: &TypedExpr, target: &str) -> bool {
-        match &expr.kind {
-            ExprKind::FunctionCall { name, args, .. }
-            | ExprKind::AggregateCall { name, args, .. }
-            | ExprKind::WindowCall { name, args, .. } => {
-                name.eq_ignore_ascii_case(target)
-                    || args.iter().any(|arg| expr_contains_function(arg, target))
-            }
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => expr_contains_function(left, target) || expr_contains_function(right, target),
-            ExprKind::Cast { expr, .. }
-            | ExprKind::IsNull { expr, .. }
-            | ExprKind::Nested(expr)
-            | ExprKind::Lambda { body: expr, .. }
-            | ExprKind::LambdaFunction { body: expr, .. } => expr_contains_function(expr, target),
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                operand
-                    .as_deref()
-                    .is_some_and(|expr| expr_contains_function(expr, target))
-                    || when_then.iter().any(|(when, then)| {
-                        expr_contains_function(when, target) || expr_contains_function(then, target)
-                    })
-                    || else_expr
-                        .as_deref()
-                        .is_some_and(|expr| expr_contains_function(expr, target))
-            }
-            ExprKind::ColumnRef { .. }
-            | ExprKind::LocalValue(_)
-            | ExprKind::LambdaParamRef { .. }
-            | ExprKind::Literal(_)
-            | ExprKind::Constant(_)
-            | ExprKind::SubqueryPlaceholder { .. } => false,
-        }
     }
 
     #[test]

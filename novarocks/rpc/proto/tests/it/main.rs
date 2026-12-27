@@ -16,4 +16,9 @@
 // under the License.
 
 mod generated_contract;
+mod physical_package_v2_contract;
+mod physical_semantics_v2_contract;
+mod physical_type_v2_contract;
 mod proto_contract;
+mod resource_layout_contract;
+mod resource_layout_generator;

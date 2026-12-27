@@ -240,7 +240,6 @@ impl FragmentBuilder {
         root: p::NodeId,
         sink: p::FragmentSink,
         dop: p::PipelineDopDomain,
-        limits: p::PlanLimits,
         control: &dyn PureCompileControl,
         placement: p::StagePlacementPolicy,
     ) -> Result<Fragment, p::FragmentStructureError> {
@@ -248,7 +247,7 @@ impl FragmentBuilder {
         Ok(Fragment {
             fragment: self
                 .builder
-                .finish_structure(root, sink, dop, limits, control, placement)?,
+                .finish_structure(root, sink, dop, control, placement)?,
             constants: self.constants,
         })
     }

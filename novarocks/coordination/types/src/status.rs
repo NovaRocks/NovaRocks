@@ -27,6 +27,7 @@ pub enum StatusObservation {
     TerminalOverwrite,
     InstallationRegression,
     ConclusionOverwrite,
+    SplitProgressRegression,
 }
 
 impl StatusObservation {
@@ -38,6 +39,7 @@ impl StatusObservation {
                 | Self::TerminalOverwrite
                 | Self::InstallationRegression
                 | Self::ConclusionOverwrite
+                | Self::SplitProgressRegression
         )
     }
 }
@@ -68,6 +70,22 @@ pub fn classify_observation(
     }
     if current.is_terminal() {
         return StatusObservation::TerminalOverwrite;
+    }
+    if current.installed()
+        && (current.split_progress().len() != observed.split_progress().len()
+            || current
+                .split_progress()
+                .iter()
+                .zip(observed.split_progress().iter())
+                .any(|(old, new)| {
+                    old.plan_node_id != new.plan_node_id
+                        || old.window_bytes != new.window_bytes
+                        || old.received_through > new.received_through
+                        || old.dequeued_through > new.dequeued_through
+                        || (old.closed && old != new)
+                }))
+    {
+        return StatusObservation::SplitProgressRegression;
     }
     // A catch-up snapshot may skip lifecycle states, but cannot skip the
     // already accepted cause. This semantic check is independent of adjacent
@@ -119,14 +137,6 @@ pub fn classify_observed_task_transition(
         ),
         TaskState::Running => matches!(
             to,
-            TaskState::Flushing
-                | TaskState::Finished
-                | TaskState::Canceling
-                | TaskState::Aborting
-                | TaskState::Failing
-        ),
-        TaskState::Flushing => matches!(
-            to,
             TaskState::Finished | TaskState::Canceling | TaskState::Aborting | TaskState::Failing
         ),
         TaskState::Canceling => matches!(to, TaskState::Canceled),
@@ -141,6 +151,18 @@ pub fn classify_observed_task_transition(
     } else {
         ObservedTaskTransition::Illegal
     }
+}
+
+/// The original graph supplies the expected contributors. A terminal status alone
+/// does not discharge a contributor's actual-stop counters.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum CounterObservation {
+    Expected(std::sync::Arc<[TaskIdentity]>),
+    Stopped(novarocks_execution_types::TaskFinalCounters),
+    /// A late settlement proves this Task was never taken, including all
+    /// earlier dispatches. Remove it from this graph's expected contributors.
+    NotTaken(TaskIdentity),
+    Unavailable(TaskIdentity),
 }
 
 #[cfg(test)]
@@ -201,7 +223,7 @@ mod accepted_cause_observation_tests {
         let identity = identity();
         for first in [
             TerminationDetail::Canceled(CancelReason::UpstreamNoLongerNeeded),
-            TerminationDetail::Aborted(AbortCause::LeaseExpired),
+            TerminationDetail::Aborted(AbortCause::Abandoned),
             failure("original"),
         ] {
             let held = snapshot(identity, 2, Some(first.clone()), false);
@@ -257,7 +279,7 @@ mod accepted_cause_observation_tests {
                     Some(TerminationDetail::Canceled(
                         CancelReason::UpstreamNoLongerNeeded,
                     )),
-                    Some(TerminationDetail::Aborted(AbortCause::LeaseExpired)),
+                    Some(TerminationDetail::Aborted(AbortCause::Abandoned)),
                     None,
                 ] {
                     assert_eq!(
@@ -304,7 +326,7 @@ mod transition_tests {
             ObservedTaskTransition::TerminalOverwrite
         );
         assert_eq!(
-            classify_observed_task_transition(TaskState::Flushing, TaskState::Running),
+            classify_observed_task_transition(TaskState::Running, TaskState::Planned),
             ObservedTaskTransition::Illegal
         );
     }

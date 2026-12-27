@@ -18,7 +18,11 @@
 //! Design: docs/adr/ADR-0203-client-result-presentation-and-trino-paged-delivery.md
 //! Request serialization decides protocol ownership; socket writes never settle statements.
 use crate::{
-    entry::{EntryState, Outcome, Page, Phase, Production, QueryEntry, RegisteredQueryRequest},
+    delivery::{FirstDelivery, GetError, ResultRequest, WaitingGet},
+    entry::{
+        EntryState, Outcome, Phase, Production, QueryEntry, QueryResultsResponse,
+        RegisteredQueryRequest,
+    },
     envelope::{PageEnvelopeStorage, PageUris, encode_root_stage, envelope, page_chunks},
     error_mapping::{
         TrinoErrorSource, TrinoQueryError, query_error_for_query, query_error_for_query_with_effect,
@@ -42,7 +46,7 @@ use novarocks_query::{
     session_control::QueryControlService,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultReplayUsage, ResultWindowAlias};
+use novarocks_query_results::{ResultReplayUsage, ResultWindowAlias};
 use std::{
     collections::HashMap,
     sync::{
@@ -53,6 +57,8 @@ use std::{
 };
 use tokio::sync::{Notify, watch};
 
+mod observer;
+
 pub(crate) struct TrinoQueryRegistry {
     runtime: tokio::runtime::Handle,
     entries: Mutex<HashMap<String, Arc<QueryEntry>>>,
@@ -60,8 +66,8 @@ pub(crate) struct TrinoQueryRegistry {
     control: QueryControlService,
     pub(crate) draining: AtomicBool,
     timeout: Duration,
-    stopped: AtomicBool,
-    shutdown: Notify,
+    result_requests_closed: AtomicBool,
+    pub(crate) failure: std::sync::OnceLock<String>,
     pub(crate) observation: crate::observation::TrinoProtocolObservation,
 }
 impl TrinoQueryRegistry {
@@ -78,14 +84,34 @@ impl TrinoQueryRegistry {
             control,
             draining: AtomicBool::new(false),
             timeout,
-            stopped: AtomicBool::new(false),
-            shutdown: Notify::new(),
+            result_requests_closed: AtomicBool::new(false),
+            failure: Default::default(),
             observation: crate::observation::TrinoProtocolObservation::new()
                 .expect("fixed protocol metric descriptors"),
         })
     }
+    /// The driver handles original query failures itself. A panic in the
+    /// remaining registry work must be visible to the service before shutdown.
+    fn spawn_supervised(
+        self: &Arc<Self>,
+        failure: &'static str,
+        work: impl std::future::Future<Output = ()> + Send + 'static,
+    ) -> tokio::task::JoinHandle<()> {
+        let registry = Arc::downgrade(self);
+        self.runtime.spawn(async move {
+            if std::panic::AssertUnwindSafe(work)
+                .catch_unwind()
+                .await
+                .is_err()
+                && let Some(registry) = registry.upgrade()
+            {
+                let _ = registry.failure.set(failure.into());
+            }
+        })
+    }
+
     /// Identity refusal is a QueryResults response with no query lifecycle.
-    pub(crate) fn denied(&self, base: &str) -> Arc<Page> {
+    pub(crate) fn denied(&self, base: &str) -> Arc<QueryResultsResponse> {
         let id = self.control.mint_client_query_id();
         let error = query_error_for_query(id.as_str(), TrinoErrorSource::ImpersonationDenied);
         let info = PageUris::info(base, id.as_str());
@@ -93,7 +119,7 @@ impl TrinoQueryRegistry {
         rejected
             .stats
             .apply_execution(&StatementExecutionSnapshot::no_work());
-        Arc::new(Page {
+        Arc::new(QueryResultsResponse {
             wire: None,
             chunks: page_chunks(rejected, None, None, None, PageEnvelopeStorage::Control),
             headers: HeaderMap::new(),
@@ -106,7 +132,7 @@ impl TrinoQueryRegistry {
         self: &Arc<Self>,
         request: ParsedStatementRequest,
         base: String,
-    ) -> Arc<Page> {
+    ) -> Arc<QueryResultsResponse> {
         let id = self.control.mint_client_query_id();
         let uris = PageUris::new(&base, id.as_str());
         let (command, _) = watch::channel(None);
@@ -147,6 +173,13 @@ impl TrinoQueryRegistry {
                 ClientQueryTime::now(),
             ) {
                 Ok(registration) => (Some(registration), None),
+                Err(novarocks_query::session_control::QueryControlError::Draining) => (
+                    None,
+                    Some(query_error_for_query(
+                        id.as_str(),
+                        TrinoErrorSource::CoordinatorDraining,
+                    )),
+                ),
                 Err(error) => (
                     None,
                     Some(registration_error(
@@ -184,12 +217,15 @@ impl TrinoQueryRegistry {
             production: Mutex::new(Production::default()),
             external_effect: Mutex::new(None),
             #[cfg(test)]
+            reader_test: Default::default(),
+            #[cfg(test)]
             delivery_panic: Mutex::new(None),
             progress: Arc::new(Notify::new()),
-            touched: Mutex::new(Instant::now()),
+            delivery: Default::default(),
             created: Instant::now(),
             started: Mutex::new(None),
             command,
+            reader_stop: Default::default(),
             driver: Mutex::new(None),
             finisher: Mutex::new(None),
             terminal_envelope: Mutex::new(None),
@@ -201,97 +237,10 @@ impl TrinoQueryRegistry {
             return terminal_error_page(&entry, error, None);
         }
         let page = ordinary_page(&entry, Some(0), "QUEUED", None, None, None, None, None);
-        let registry = Arc::downgrade(self);
-        let timer_entry = Arc::downgrade(&entry);
-        let timer = self.runtime.spawn(async move {
-            let mut watching_cancellation = true;
-            loop {
-                let Some(registry) = registry.upgrade() else {
-                    break;
-                };
-                let shutdown = registry.shutdown.notified();
-                tokio::pin!(shutdown);
-                shutdown.as_mut().enable();
-                if registry.stopped.load(Ordering::Acquire) {
-                    break;
-                }
-                let timeout = registry.timeout;
-                let Some(entry) = timer_entry.upgrade() else {
-                    break;
-                };
-                let deadline = *entry.touched.lock().expect("query clock") + timeout;
-                let expired = tokio::select! {
-                    _ = tokio::time::sleep_until(tokio::time::Instant::from_std(deadline)) => true,
-                    _ = entry.registration().cancellation_requested(), if watching_cancellation => {
-                        watching_cancellation = false;
-                        false
-                    }
-                    _ = entry.requests.notified() => continue,
-                    _ = &mut shutdown => break,
-                };
-                let mut state = entry.state.lock().await;
-                if !expired {
-                    if matches!(state.phase, Phase::Registered)
-                        && let Some(error) = original_cancellation_error(&registry.control, &entry)
-                    {
-                        registered_terminal(&registry.control, &entry, &mut state, error);
-                    }
-                    continue;
-                }
-                // Recheck under the same request lock: accepted client
-                // activity wins if it reached the entry before the timer.
-                if entry.touched.lock().expect("query clock").elapsed() < timeout {
-                    continue;
-                }
-                reconcile(&registry.control, &entry, &mut state);
-                match state.phase {
-                    Phase::Registered => {
-                        registry.control.request_unstarted_client_cancel(
-                            entry.registration(),
-                            QueryCancellationReason::ClientDisconnected,
-                        );
-                        let error = protocol_cancellation_error(
-                            &entry,
-                            QueryCancellationReason::ClientDisconnected,
-                        );
-                        // The same entry-state lock excludes first GET while
-                        // settlement releases the original request, including
-                        // its prepared snapshot.
-                        registered_terminal(&registry.control, &entry, &mut state, error);
-                        state.phase = Phase::Expired;
-                    }
-                    Phase::Settled { .. } => {
-                        state.retained.take();
-                        state.phase = Phase::Expired;
-                    }
-                    Phase::Finishing { .. } => {
-                        let completed = entry.progress.notified();
-                        tokio::pin!(completed);
-                        completed.as_mut().enable();
-                        drop(state);
-                        tokio::select! {
-                            () = &mut completed => {}
-                            () = &mut shutdown => break,
-                        }
-                        continue;
-                    }
-                    Phase::Executing => {
-                        cancel_locked(&registry.control, &entry, &mut state, Disposition::Abandon)
-                            .await;
-                        entry.touch();
-                        tracing::debug!(query_id = %entry.id, "Trino query abandoned");
-                        continue;
-                    }
-                    Phase::Expired => break,
-                }
-                registry
-                    .entries
-                    .lock()
-                    .expect("query registry")
-                    .remove(entry.id.as_str());
-                break;
-            }
-        });
+        let timer = self.spawn_supervised(
+            "Trino query observer panicked",
+            observer::observe(Arc::downgrade(self), Arc::clone(&entry)),
+        );
         *entry.timer.lock().expect("query timer") = Some(timer);
         entries.insert(entry.id.to_string(), Arc::clone(&entry));
         page
@@ -313,12 +262,6 @@ impl TrinoQueryRegistry {
         &self.control
     }
 
-    fn client_activity(&self, entry: &QueryEntry) {
-        entry.touch();
-        self.control
-            .touch_client_query(entry.registration(), ClientQueryTime::now());
-    }
-
     pub(crate) async fn heartbeat(&self, entry: &QueryEntry, token: u64) -> bool {
         let state = entry.state.lock().await;
         if matches!(state.phase, Phase::Expired)
@@ -330,187 +273,282 @@ impl TrinoQueryRegistry {
         {
             return false;
         }
-        self.client_activity(entry);
+        entry.delivery.lock().expect("result delivery").activity = tokio::time::Instant::now();
+        entry.requests.notify_one();
+        self.control
+            .touch_client_query(entry.registration(), ClientQueryTime::now());
         true
     }
 
+    // Design: ADR-0406 (docs/adr/ADR-0406-settle-http-results-on-the-original-statement-and-drive-commands-independently.md)
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) async fn get(
         self: &Arc<Self>,
         entry: &Arc<QueryEntry>,
         token: u64,
-    ) -> Result<Arc<Page>, StatusCode> {
-        let mut state = entry.state.lock().await;
-        if matches!(state.phase, Phase::Expired) {
-            return Err(StatusCode::NOT_FOUND);
+    ) -> Result<Arc<QueryResultsResponse>, GetError> {
+        self.get_response(entry, token, None, std::convert::identity)
+            .await
+    }
+
+    pub(crate) async fn get_response<T>(
+        self: &Arc<Self>,
+        entry: &Arc<QueryEntry>,
+        token: u64,
+        marker: Option<&ResultRequest>,
+        respond: impl FnOnce(Arc<QueryResultsResponse>) -> T,
+    ) -> Result<T, GetError> {
+        let mut waiting = None;
+        let (page, terminal) = self.get_page(entry, token, marker, &mut waiting).await?;
+        let response = respond(page);
+        if terminal {
+            entry.finish_terminal_delivery(FirstDelivery::Delivered);
         }
-        reconcile(&self.control, entry, &mut state);
-        if let Some((last, page)) = &state.retained {
-            if token == *last {
-                self.client_activity(entry);
-                return Ok(Arc::clone(page));
+        Ok(response)
+    }
+
+    async fn get_page<'a>(
+        self: &Arc<Self>,
+        entry: &'a Arc<QueryEntry>,
+        token: u64,
+        marker: Option<&ResultRequest>,
+        waiting: &mut Option<WaitingGet<'a>>,
+    ) -> Result<(Arc<QueryResultsResponse>, bool), GetError> {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
+        let mut accept = || -> Result<(), GetError> {
+            if waiting.is_none() {
+                // The drain takes this same entry lock after closing the
+                // gate, before inspecting any outstanding readers.
+                if self.result_requests_closed.load(Ordering::Acquire) {
+                    return Err(GetError::Interrupt);
+                }
+                *waiting = Some(WaitingGet::accept(entry, marker));
+                self.control
+                    .touch_client_query(entry.registration(), ClientQueryTime::now());
             }
-            if token < *last {
-                return Err(StatusCode::GONE);
+            Ok(())
+        };
+        loop {
+            let mut state = entry.state.lock().await;
+            entry.check_interrupted()?;
+            if matches!(state.phase, Phase::Expired) {
+                return Err(StatusCode::NOT_FOUND.into());
             }
-        }
-        if let Phase::Finishing {
-            token: terminal_token,
-        } = state.phase
-        {
-            validate_terminal_token(terminal_token, token)?;
-            self.client_activity(entry);
-            state.retained.take();
-            drop(state);
-            return wait_for_terminal_page(entry).await;
-        }
-        if let Phase::Settled {
-            token: terminal_token,
-            page,
-            abandoned,
-        } = &state.phase
-        {
-            if token == *terminal_token || *abandoned {
-                self.client_activity(entry);
+            reconcile(&self.control, entry, &mut state);
+            if let Some((last, page)) = &state.retained {
+                if token == *last {
+                    accept()?;
+                    return Ok((Arc::clone(page), false));
+                }
+                if token < *last {
+                    return Err(StatusCode::GONE.into());
+                }
+            }
+            if let Phase::Finishing {
+                token: terminal_token,
+            } = state.phase
+            {
+                validate_terminal_token(terminal_token, token)?;
+                accept()?;
+                state.retained.take();
+                drop(state);
+                return Ok((wait_for_terminal_page(entry).await?, true));
+            }
+            if let Phase::Settled {
+                token: terminal_token,
+                page,
+                abandoned,
+            } = &state.phase
+            {
+                if !*abandoned {
+                    validate_terminal_token(*terminal_token, token)?;
+                }
+                accept()?;
                 let page = Arc::clone(page);
                 state.retained.take();
-                return Ok(page);
+                return Ok((page, true));
             }
-            return validate_terminal_token(*terminal_token, token).map(|()| Arc::clone(page));
-        }
-        if token != state.next_token {
-            return Err(StatusCode::NOT_FOUND);
-        }
-        self.client_activity(entry);
-        // ACK changes logical retention. In-flight bodies keep their own original backing/window.
-        state.retained.take();
-        entry.production.lock().expect("query pipeline").retained = false;
-        entry.progress.notify_waiters();
-        if matches!(state.phase, Phase::Registered) {
-            if self.draining.load(Ordering::Acquire) {
-                let error =
-                    query_error_for_query(entry.id.as_str(), TrinoErrorSource::CoordinatorDraining);
-                return Ok(registered_terminal(&self.control, entry, &mut state, error));
+            if token != state.next_token {
+                return Err(StatusCode::NOT_FOUND.into());
             }
-            let claim = match self
-                .control
-                .claim_client_query(entry.registration(), ClientQueryTime::now())
-            {
-                ClientQueryStart::Claimed(claim) => claim,
-                ClientQueryStart::Cancelled => {
-                    let error =
-                        original_cancellation_error(&self.control, entry).unwrap_or_else(|| {
-                            registration_error(
-                                entry.id.as_str(),
-                                "client query lost its original cancellation",
-                            )
-                        });
-                    return Ok(registered_terminal(&self.control, entry, &mut state, error));
-                }
-                ClientQueryStart::Unavailable => {
-                    let error = registration_error(
+            accept()?;
+            // ACK changes logical retention. In-flight bodies keep their own original backing/window.
+            if state.retained.take().is_some() {
+                entry.production.lock().expect("query pipeline").retained = false;
+                entry.progress.notify_waiters();
+            }
+            if matches!(state.phase, Phase::Registered) {
+                if self.draining.load(Ordering::Acquire) {
+                    let error = query_error_for_query(
                         entry.id.as_str(),
-                        "registered client query could not be claimed",
+                        TrinoErrorSource::CoordinatorDraining,
                     );
-                    return Ok(registered_terminal(&self.control, entry, &mut state, error));
+                    return Ok((
+                        registered_terminal(&self.control, entry, &mut state, error),
+                        true,
+                    ));
                 }
-            };
-            let RegisteredQueryRequest { request, unclaimed } = entry
-                .request
-                .lock()
-                .expect("registered request")
-                .take()
-                .expect("first GET owns the original request");
-            drop(unclaimed);
-            state.phase = Phase::Executing;
-            entry.observation.start();
-            *entry.started.lock().expect("query start clock") = Some(Instant::now());
-            let task_entry = Arc::clone(entry);
-            let sessions = Arc::clone(&self.sessions);
-            let control = self.control.clone();
-            let join = self.runtime.spawn(async move {
-                let guard_entry = Arc::clone(&task_entry);
-                if std::panic::AssertUnwindSafe(crate::driver::run(
-                    task_entry, sessions, request, claim,
-                ))
-                .catch_unwind()
-                .await
-                .is_err()
+                let claim = match self
+                    .control
+                    .claim_client_query(entry.registration(), ClientQueryTime::now())
                 {
-                    tracing::error!(query_id = %guard_entry.id, "Trino query driver panicked");
-                    crate::driver::publish_panic(&guard_entry);
-                }
-                // The producer has already published and notified the long poll
-                // before competing for its request lock. An interrupted GET
-                // therefore cannot suppress settlement or hold up a command.
-                reconcile_after_production(&control, &guard_entry).await;
-            });
-            *entry.driver.lock().expect("query driver") = Some(join);
-        }
-        let deadline = tokio::time::Instant::now() + Duration::from_secs(1);
-        loop {
+                    ClientQueryStart::Claimed(claim) => claim,
+                    ClientQueryStart::Draining => {
+                        let error = query_error_for_query(
+                            entry.id.as_str(),
+                            TrinoErrorSource::CoordinatorDraining,
+                        );
+                        return Ok((
+                            registered_terminal(&self.control, entry, &mut state, error),
+                            true,
+                        ));
+                    }
+                    ClientQueryStart::Cancelled => {
+                        let error = original_cancellation_error(&self.control, entry)
+                            .unwrap_or_else(|| {
+                                registration_error(
+                                    entry.id.as_str(),
+                                    "client query lost its original cancellation",
+                                )
+                            });
+                        return Ok((
+                            registered_terminal(&self.control, entry, &mut state, error),
+                            true,
+                        ));
+                    }
+                    ClientQueryStart::Unavailable => {
+                        let error = registration_error(
+                            entry.id.as_str(),
+                            "registered client query could not be claimed",
+                        );
+                        return Ok((
+                            registered_terminal(&self.control, entry, &mut state, error),
+                            true,
+                        ));
+                    }
+                };
+                let RegisteredQueryRequest { request, unclaimed } = entry
+                    .request
+                    .lock()
+                    .expect("registered request")
+                    .take()
+                    .expect("first GET owns the original request");
+                drop(unclaimed);
+                state.phase = Phase::Executing;
+                entry.observation.start();
+                *entry.started.lock().expect("query start clock") = Some(Instant::now());
+                let task_entry = Arc::clone(entry);
+                let sessions = Arc::clone(&self.sessions);
+                let control = self.control.clone();
+                let join = self.spawn_supervised("Trino query settlement panicked", async move {
+                    let guard_entry = Arc::clone(&task_entry);
+                    if std::panic::AssertUnwindSafe(crate::driver::run(
+                        task_entry, sessions, request, claim,
+                    ))
+                    .catch_unwind()
+                    .await
+                    .is_err()
+                    {
+                        tracing::error!(query_id = %guard_entry.id, "Trino query driver panicked");
+                        crate::driver::publish_panic(&guard_entry);
+                    }
+                    // The producer has already published and notified the long poll
+                    // before competing for its request lock. An interrupted GET
+                    // therefore cannot suppress settlement or hold up a command.
+                    if guard_entry
+                        .production
+                        .lock()
+                        .expect("query pipeline")
+                        .stream
+                        .is_none()
+                    {
+                        reconcile_after_production(&control, &guard_entry).await;
+                    }
+                });
+                *entry.driver.lock().expect("query driver") = Some(join);
+                entry.requests.notify_one();
+            }
             let progress = entry.progress.notified();
             tokio::pin!(progress);
             progress.as_mut().enable();
-            let should_wait = {
+            let wait = {
                 let production = entry.production.lock().expect("query pipeline");
-                production.outcome.is_none()
-                    && !production.pipeline.as_ref().is_some_and(|p| p.ready())
+                production.producing() && !production.stream_failed() && !production.data_ready()
             };
-            if !should_wait || tokio::time::Instant::now() >= deadline {
-                break;
+            if wait && tokio::time::Instant::now() < deadline {
+                // Release the request lock. Recheck the token and immutable
+                // replay page on every wake, including concurrent DELETE.
+                // Retain this original poll across the wake and reconciliation.
+                // A wake alone does not mean its terminal page was obtained.
+                drop(state);
+                let _ = tokio::time::timeout_at(deadline, progress).await;
+                continue;
             }
-            if tokio::time::timeout_at(deadline, progress).await.is_err() {
-                break;
-            }
-        }
-        let published = {
-            let mut production = entry.production.lock().expect("query pipeline");
-            if production.terminal_ready() {
-                None
-            } else {
-                let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
-                let rows = production
-                    .pipeline
-                    .as_mut()
-                    .and_then(|pipeline| pipeline.take_rows());
-                if rows.is_some()
-                    && let Some(count) = production.selected_count.take()
-                {
-                    production.update_count = Some(count);
+            let published = {
+                let mut production = entry.production.lock().expect("query pipeline");
+                if production.terminal_ready() {
+                    None
+                } else {
+                    let next = token.checked_add(1).ok_or(StatusCode::NOT_FOUND)?;
+                    let rows = production
+                        .pipeline
+                        .as_mut()
+                        .and_then(|pipeline| pipeline.take_rows());
+                    let count = if rows.is_some() {
+                        production.selected_count.or(production.update_count)
+                    } else {
+                        production.update_count
+                    };
+                    let window = production.pipeline.as_ref().map(|p| p.window.clone());
+                    let page = ordinary_page(
+                        entry,
+                        Some(next),
+                        "RUNNING",
+                        production.columns.as_ref(),
+                        rows,
+                        window,
+                        production.admission.and_then(command_update_type),
+                        count,
+                    );
+                    #[cfg(test)]
+                    entry.reader_test.before_publication();
+                    // The final original-decision read is the ordering point.
+                    // From here through the cache and token update nothing yields.
+                    if production.stream_failed() {
+                        drop(production);
+                        drop(page);
+                        None
+                    } else {
+                        if count.is_some() {
+                            production.selected_count = None;
+                            production.update_count = count;
+                        }
+                        state.publish_page(&mut production, next, Arc::clone(&page));
+                        Some(page)
+                    }
                 }
-                let window = production.pipeline.as_ref().map(|p| p.window.clone());
-                let page = ordinary_page(
-                    entry,
-                    Some(next),
-                    "RUNNING",
-                    production.columns.as_ref(),
-                    rows,
-                    window,
-                    production.admission.and_then(command_update_type),
-                    production.update_count,
-                );
-                state.publish_page(&mut production, next, Arc::clone(&page));
-                Some(page)
+            };
+            // The token and immutable page are now reachable together. Observe
+            // the remaining rows only after that publication, never at ACK.
+            reconcile(&self.control, entry, &mut state);
+            if let Some(page) = published {
+                return Ok((page, false));
             }
-        };
-        // The token and immutable page are now reachable together. Observe
-        // the remaining rows only after that publication, never at ACK.
-        reconcile(&self.control, entry, &mut state);
-        if let Some(page) = published {
-            return Ok(page);
+            drop(state);
+            return Ok((wait_for_terminal_page(entry).await?, true));
         }
-        drop(state);
-        wait_for_terminal_page(entry).await
     }
     pub(crate) async fn cancel(&self, entry: &Arc<QueryEntry>) -> bool {
         let mut state = entry.state.lock().await;
         if matches!(state.phase, Phase::Expired) {
             return false;
         }
-        self.client_activity(entry);
+        entry.finish_terminal_delivery(FirstDelivery::Abandoned);
         reconcile(&self.control, entry, &mut state);
         if matches!(state.phase, Phase::Registered | Phase::Executing) {
-            cancel_locked(&self.control, entry, &mut state, Disposition::ClientCancel).await;
+            cancel_locked(&self.control, entry, &mut state, Disposition::ClientCancel);
+            drop(state);
+            wait_for_cancellation(&self.control, entry).await;
             tracing::debug!(query_id = %entry.id, "Trino query canceled by DELETE");
         }
         true
@@ -544,10 +582,70 @@ impl TrinoQueryRegistry {
         let _entries = self.entries.lock().expect("query registry");
         self.draining.store(true, Ordering::Release);
     }
+    pub(crate) fn close_result_requests(&self) {
+        self.result_requests_closed.store(true, Ordering::Release);
+    }
+
+    /// Original cancellations are decided before this call. Fix the immediate
+    /// disposition of each accepted GET before waiting for handlers to leave.
+    pub(crate) async fn drain_readers(&self, cut: tokio::time::Instant) {
+        self.close_result_requests();
+        let entries = self
+            .entries
+            .lock()
+            .expect("query registry")
+            .values()
+            .cloned()
+            .collect::<Vec<_>>();
+        for entry in &entries {
+            observer::shorten(entry, cut, false);
+        }
+        for entry in &entries {
+            let mut state = entry.state.lock().await;
+            reconcile(&self.control, entry, &mut state);
+            if matches!(state.phase, Phase::Executing)
+                && let Some(decision) = entry.registration().decision()
+            {
+                end_delivery(&self.control, entry, &mut state, &decision);
+            }
+            if entry.waiting_gets() == 0 {
+                entry.finish_terminal_delivery(FirstDelivery::Stopped);
+            } else if matches!(state.phase, Phase::Settled { .. })
+                || state.retained.is_some()
+                || entry
+                    .production
+                    .lock()
+                    .expect("query pipeline")
+                    .data_ready()
+            {
+                entry.progress.notify_waiters();
+            } else {
+                // A successful statement waiting for statistics remains
+                // successful. Never revise it or wait for its statistics here.
+                entry.interrupt_requests();
+            }
+        }
+        for entry in entries {
+            loop {
+                let progress = entry.progress.notified();
+                tokio::pin!(progress);
+                progress.as_mut().enable();
+                if entry.waiting_gets() == 0 {
+                    entry.finish_terminal_delivery(FirstDelivery::Stopped);
+                    break;
+                }
+                progress.await;
+            }
+        }
+    }
+
+    #[cfg(test)]
     pub(crate) async fn finalize(&self) {
+        self.finalize_at(tokio::time::Instant::now()).await;
+    }
+    pub(crate) async fn finalize_at(&self, cut: tokio::time::Instant) {
+        use futures::StreamExt;
         self.begin_drain();
-        self.stopped.store(true, Ordering::Release);
-        self.shutdown.notify_waiters();
         let entries = self
             .entries
             .lock()
@@ -555,41 +653,115 @@ impl TrinoQueryRegistry {
             .drain()
             .map(|(_, entry)| entry)
             .collect::<Vec<_>>();
-        for entry in entries {
-            let abort_finisher = {
-                let mut state = entry.state.lock().await;
-                reconcile(&self.control, &entry, &mut state);
-                if matches!(state.phase, Phase::Registered | Phase::Executing) {
-                    cancel_locked(&self.control, &entry, &mut state, Disposition::Abandon).await;
+        futures::stream::iter(entries)
+            .for_each_concurrent(None, |entry| async move {
+                let abort_finisher = {
+                    let mut state = entry.state.lock().await;
+                    observer::shorten(&entry, cut, true);
+                    reconcile(&self.control, &entry, &mut state);
+                    if matches!(state.phase, Phase::Registered | Phase::Executing) {
+                        cancel_locked(&self.control, &entry, &mut state, Disposition::Abandon);
+                    }
+                    let abort = matches!(state.phase, Phase::Finishing { .. });
+                    state.retained.take();
+                    entry.finish_terminal_delivery(FirstDelivery::Stopped);
+                    if abort {
+                        state.phase = Phase::Expired;
+                        entry.interrupt_requests();
+                    }
+                    abort
+                };
+                wait_for_cancellation(&self.control, &entry).await;
+                let finisher = entry.finisher.lock().expect("terminal finisher").take();
+                if let Some(finisher) = finisher {
+                    if abort_finisher {
+                        finisher.abort();
+                    }
+                    let _ = finisher.await;
                 }
-                let abort = matches!(state.phase, Phase::Finishing { .. });
-                state.retained.take();
-                if abort {
-                    state.phase = Phase::Expired;
-                    entry.progress.notify_waiters();
-                }
-                abort
-            };
-            let finisher = entry.finisher.lock().expect("terminal finisher").take();
-            if let Some(finisher) = finisher {
                 if abort_finisher {
-                    finisher.abort();
+                    // Drain has withdrawn the page. Release the original
+                    // counter observers even when no terminal GET arrived.
+                    entry.registration().release_execution_delivery();
                 }
-                let _ = finisher.await;
-            }
-            let timer = entry.timer.lock().expect("query timer").take();
-            if let Some(timer) = timer {
-                let _ = timer.await;
-            }
-            let join = entry.driver.lock().expect("query driver").take();
-            if let Some(join) = join
-                && let Err(error) = join.await
-            {
-                tracing::error!(%error, "Trino query driver failed");
-            }
-        }
+                let timer = entry.timer.lock().expect("query timer").take();
+                if let Some(timer) = timer {
+                    let _ = timer.await;
+                }
+            })
+            .await;
     }
 }
+
+/// Delivery may be blocked in the protocol reader after the application
+/// handed over its result. Never let a late append reopen a settled entry.
+fn end_delivery(
+    control: &QueryControlService,
+    entry: &Arc<QueryEntry>,
+    state: &mut EntryState,
+    decision: &Arc<novarocks_query::cancellation::StatementDecision>,
+) {
+    if decision
+        .cleanup_deadline()
+        .is_none_or(|at| at > tokio::time::Instant::now())
+    {
+        return;
+    }
+    let pipeline = {
+        let mut production = entry.production.lock().expect("query pipeline");
+        if production.closed || !production.delivering || production.outcome.is_some() {
+            return;
+        }
+        production.closed = true;
+        production.retained = false;
+        production.columns.take();
+        production.pipeline.take()
+    };
+    let replay = pipeline.as_ref().map(|pipe| pipe.window.replay_usage());
+    let _ = control.cut_statement(decision, None);
+    let facts = decision.facts();
+    if let Some(effect) = facts.disposition {
+        *entry
+            .external_effect
+            .lock()
+            .unwrap_or_else(|p| p.into_inner()) = Some(effect);
+    }
+    let reason = decision.terminal_error();
+    let error = query_error_for_query_with_effect(
+        entry.id.as_str(),
+        TrinoErrorSource::Service {
+            error: &reason,
+            sql: "",
+        },
+        entry.external_effect_disposition(),
+    );
+    let (error, disposition) = settle_client_result(control, entry, Some(error), Disposition::Fail);
+    let error = error.expect("delivery deadline requires a failure");
+    let abandoned = disposition == Disposition::Abandon;
+    entry.prepare_terminal_envelope();
+    let page = terminal_error_page(entry, error, replay);
+    entry.observation.settle(true, disposition);
+    install_terminal(entry, state, state.next_token, page, abandoned);
+    entry.progress.notify_waiters();
+    drop(pipeline);
+}
+
+async fn wait_for_cancellation(control: &QueryControlService, entry: &Arc<QueryEntry>) {
+    loop {
+        let progress = entry.progress.notified();
+        tokio::pin!(progress);
+        progress.as_mut().enable();
+        {
+            let mut state = entry.state.lock().await;
+            reconcile(control, entry, &mut state);
+            if !matches!(state.phase, Phase::Executing) {
+                return;
+            }
+        }
+        progress.await;
+    }
+}
+
 async fn reconcile_after_production(control: &QueryControlService, entry: &Arc<QueryEntry>) {
     loop {
         let progress = entry.progress.notified();
@@ -625,15 +797,68 @@ fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut
     if !matches!(state.phase, Phase::Executing) {
         return;
     }
-    let terminal = entry
-        .production
-        .lock()
-        .expect("query pipeline")
-        .take_terminal();
-    let Some((columns, mut outcome)) = terminal else {
+    let mut production = entry.production.lock().expect("query pipeline");
+    let requested = *entry.command.borrow();
+    if let Some(requested) = requested
+        && production.stream.is_none()
+    {
+        let ready = production.outcome.is_some();
+        drop(production);
+        if ready {
+            cancel_locked(control, entry, state, requested);
+        }
+        return;
+    }
+    let Some((columns, mut outcome, pipeline)) = production.take_terminal() else {
         return;
     };
-    crate::driver::seal_outcome(entry, &mut outcome);
+    let stream = production
+        .stream
+        .as_ref()
+        .map(|stream| stream.decision.clone());
+    drop(production);
+    drop(pipeline);
+    if let Some(decision) = stream {
+        // A failure racing with seal is resolved by the same cancellation cell.
+        // A real delivery error already has its original wire projection.
+        let delivery_error = outcome.error.is_some();
+        if decision.first().is_none() {
+            crate::driver::seal_outcome(entry, &mut outcome);
+        }
+        if let Some(first) = decision.first() {
+            use novarocks_query::cancellation::StatementFailure;
+            use novarocks_query_admission::CancellationReason;
+            let client = match first.cause {
+                StatementFailure::Cancellation(CancellationReason::ClientCancelRequested) => {
+                    Some(Disposition::ClientCancel)
+                }
+                StatementFailure::Cancellation(CancellationReason::ClientDisconnected) => {
+                    Some(Disposition::Abandon)
+                }
+                _ => None,
+            };
+            if let Some(client) = client {
+                outcome.disposition = client;
+                let reason = if client == Disposition::ClientCancel {
+                    QueryCancellationReason::ClientCancelRequested
+                } else {
+                    QueryCancellationReason::ClientDisconnected
+                };
+                outcome.error = Some(protocol_cancellation_error(entry, reason));
+                if requested == Some(client) {
+                    state.retained.take();
+                }
+            } else if !delivery_error {
+                outcome.error = Some(crate::driver::delivery_error(
+                    entry,
+                    &decision.terminal_error(),
+                ));
+                outcome.disposition = Disposition::Fail;
+            }
+        }
+    } else {
+        crate::driver::seal_outcome(entry, &mut outcome);
+    }
     let delivery = settle_outcome(control, entry, columns, outcome);
     let token = state.next_token;
     let ready = if delivery.error.is_some() {
@@ -646,8 +871,11 @@ fn reconcile(control: &QueryControlService, entry: &Arc<QueryEntry>, state: &mut
             .flatten()
     };
     if let Some(snapshot) = ready {
+        let abandoned = delivery.error.as_ref().is_some_and(|error| {
+            error.failure() == novarocks_query::query_control::ABANDONED_QUERY
+        });
         let page = delivery.encode(entry, &snapshot);
-        install_terminal(entry, state, token, page, false);
+        install_terminal(entry, state, token, page, abandoned);
     } else {
         state.phase = Phase::Finishing { token };
         entry.progress.notify_waiters();
@@ -688,19 +916,8 @@ fn settle_outcome(
     if let Some(settlement) = outcome.settlement.take() {
         settlement.finish(outcome.disposition);
     }
-    let error = settle_client_result(control, entry, outcome.error);
-    let abandoned = error
-        .as_ref()
-        .is_some_and(|error| error.failure() == novarocks_query::query_control::ABANDONED_QUERY);
-    let disposition = if error.as_ref().is_some_and(|error| {
-        error.failure() == novarocks_query::query_control::ADMINISTRATIVELY_KILLED
-    }) {
-        Disposition::Cancelled
-    } else if abandoned {
-        Disposition::Abandon
-    } else {
-        outcome.disposition
-    };
+    let (error, disposition) =
+        settle_client_result(control, entry, outcome.error, outcome.disposition);
     entry.observation.settle(true, disposition);
     let production = entry.production.lock().expect("query pipeline");
     let update = if error.is_none() {
@@ -737,9 +954,9 @@ fn settle_outcome(
         settled_at: Instant::now(),
     }
 }
-async fn cancel_locked(
+fn cancel_locked(
     control: &QueryControlService,
-    entry: &QueryEntry,
+    entry: &Arc<QueryEntry>,
     state: &mut EntryState,
     requested: Disposition,
 ) {
@@ -749,10 +966,15 @@ async fn cancel_locked(
     } else {
         QueryCancellationReason::ClientDisconnected
     };
-    control.request_unstarted_client_cancel(entry.registration(), reason.clone());
-    state.retained.take();
+    if !control.request_unstarted_client_cancel(entry.registration(), reason.clone()) {
+        let reason = if requested == Disposition::ClientCancel {
+            novarocks_query_admission::CancellationReason::ClientCancelRequested
+        } else {
+            novarocks_query_admission::CancellationReason::ClientDisconnected
+        };
+        control.interrupt_client_statement(entry.registration(), reason);
+    }
     entry.request.lock().expect("registered request").take();
-    entry.production.lock().expect("query pipeline").retained = false;
     let executing = matches!(state.phase, Phase::Executing);
     let mut effective = requested;
     let mut selected_error = None;
@@ -767,61 +989,57 @@ async fn cancel_locked(
             }
         });
         entry.progress.notify_waiters();
-        loop {
-            let progress = entry.progress.notified();
-            tokio::pin!(progress);
-            progress.as_mut().enable();
-            let outcome = entry
-                .production
-                .lock()
-                .expect("query pipeline")
-                .outcome
-                .take();
-            if let Some(mut outcome) = outcome {
-                let mut production = entry.production.lock().expect("query pipeline");
-                let pipeline = production.pipeline.take();
-                replay_usage = outcome.replay_usage.take().or_else(|| {
-                    pipeline
-                        .as_ref()
-                        .map(|pipeline| pipeline.window.replay_usage())
-                });
-                production.columns.take();
+        let outcome = {
+            let mut production = entry.production.lock().expect("query pipeline");
+            if production.stream.is_some() {
                 drop(production);
-                drop(pipeline);
-                if outcome.error.is_some() {
-                    // Keep the original typed failure or already reconciled command receipt.
-                    effective = outcome.disposition;
-                    selected_error = outcome.error.take();
-                    if let Some(settlement) = outcome.settlement.take() {
-                        settlement.finish(effective);
-                    }
-                } else if let Some(settlement) = outcome.settlement.take() {
-                    let effect = settlement.owner.external_effect_disposition();
-                    let (finish, reason) = settlement.finish(requested);
-                    let (disposition, error) = crate::driver::command_receipt(
-                        entry.id.as_str(),
-                        requested,
-                        finish,
-                        reason,
-                        effect,
-                    );
-                    effective = disposition;
-                    selected_error = Some(error);
-                }
-                break;
+                reconcile(control, entry, state);
+                return;
             }
-            progress.await;
+            if production.outcome.is_none() {
+                return;
+            }
+            state.retained.take();
+            production.retained = false;
+            production.closed = true;
+            production.outcome.take()
+        };
+        if let Some(mut outcome) = outcome {
+            let mut production = entry.production.lock().expect("query pipeline");
+            let pipeline = production.pipeline.take();
+            replay_usage = outcome.replay_usage.take().or_else(|| {
+                pipeline
+                    .as_ref()
+                    .map(|pipeline| pipeline.window.replay_usage())
+            });
+            production.columns.take();
+            drop(production);
+            drop(pipeline);
+            if outcome.error.is_some() {
+                // Keep the original typed failure or already reconciled command receipt.
+                effective = outcome.disposition;
+                selected_error = outcome.error.take();
+                if let Some(settlement) = outcome.settlement.take() {
+                    settlement.finish(effective);
+                }
+            } else if let Some(settlement) = outcome.settlement.take() {
+                let effect = settlement.owner.external_effect_disposition();
+                let (finish, reason) = settlement.finish(requested);
+                let (disposition, error) = crate::driver::command_receipt(
+                    entry.id.as_str(),
+                    requested,
+                    finish,
+                    reason,
+                    effect,
+                );
+                effective = disposition;
+                selected_error = Some(error);
+            }
         }
     }
     let error = selected_error.unwrap_or_else(|| protocol_cancellation_error(entry, reason));
-    let error =
-        settle_client_result(control, entry, Some(error)).expect("cancel settles as a failure");
-    let failed = error.failure();
-    if failed == novarocks_query::query_control::ADMINISTRATIVELY_KILLED {
-        effective = Disposition::Cancelled;
-    } else if failed == novarocks_query::query_control::ABANDONED_QUERY {
-        effective = Disposition::Abandon;
-    }
+    let (error, effective) = settle_client_result(control, entry, Some(error), effective);
+    let error = error.expect("cancel settles as a failure");
     let page = terminal_error_page(entry, error, replay_usage);
     if executing {
         entry.observation.settle(true, effective);
@@ -877,12 +1095,46 @@ fn settle_client_result(
     control: &QueryControlService,
     entry: &QueryEntry,
     original_error: Option<TrinoQueryError>,
-) -> Option<TrinoQueryError> {
+    disposition: Disposition,
+) -> (Option<TrinoQueryError>, Disposition) {
+    use novarocks_query::cancellation::StatementFailure;
+    use novarocks_query::query_control::{ABANDONED_QUERY, USER_CANCELED};
+    use novarocks_query_admission::CancellationReason;
+
+    // Settlement freezes the winning cause and releases the live registration's
+    // strong reference. Keep it through classification, including late delivery.
+    let decision = entry.registration().decision();
+    // The execution layer can only report a generic interruption. The
+    // original disconnect still owns its distinct protocol identity.
+    let original_error = if original_error
+        .as_ref()
+        .is_some_and(|error| error.failure() == USER_CANCELED)
+        && matches!(
+            decision
+                .as_ref()
+                .and_then(|decision| decision.first())
+                .map(|first| first.cause),
+            Some(StatementFailure::Cancellation(
+                CancellationReason::ClientDisconnected
+            ))
+        ) {
+        Some(protocol_cancellation_error(
+            entry,
+            QueryCancellationReason::ClientDisconnected,
+        ))
+    } else {
+        original_error
+    };
     let proposed = original_error
         .as_ref()
         .map_or(ClientQueryConclusion::Finished, |error| {
             ClientQueryConclusion::Failed(error.failure())
         });
+    // The handoff precedes removal from the application. An unclaimed
+    // registration never required business service or a continuation.
+    if entry.started.lock().expect("query start clock").is_some() {
+        entry.begin_terminal_delivery();
+    }
     let settled =
         control.settle_client_query(entry.registration(), proposed, ClientQueryTime::now());
     entry
@@ -890,7 +1142,11 @@ fn settle_client_result(
         .lock()
         .expect("client query text custody")
         .take();
-    match settled {
+    let management = matches!(
+        settled,
+        Some(ClientQueryConclusion::ManagementCancellation(_))
+    );
+    let error = match settled {
         Some(ClientQueryConclusion::Finished) => None,
         Some(ClientQueryConclusion::Failed(identity))
             if original_error
@@ -920,7 +1176,33 @@ fn settle_client_result(
             entry.id.as_str(),
             "client query lost its original protocol registration",
         )),
+    };
+    if let Some(error) = &error {
+        entry
+            .registration()
+            .retain_public_failure(error.failure(), &error.message);
     }
+    // A management DELETE and a statement DELETE share the wire identity.
+    // Only a winning protocol cancellation counts as a client cancellation.
+    let disposition = match error.as_ref().map(TrinoQueryError::failure) {
+        None => Disposition::Complete,
+        Some(_) if management => Disposition::Cancelled,
+        Some(ABANDONED_QUERY) => Disposition::Abandon,
+        Some(USER_CANCELED) => {
+            match decision
+                .and_then(|decision| decision.first())
+                .map(|first| first.cause)
+            {
+                Some(StatementFailure::Cancellation(CancellationReason::ClientCancelRequested)) => {
+                    Disposition::ClientCancel
+                }
+                Some(_) => Disposition::Fail,
+                None => disposition,
+            }
+        }
+        Some(_) => Disposition::Fail,
+    };
+    (error, disposition)
 }
 
 fn registered_terminal(
@@ -928,12 +1210,12 @@ fn registered_terminal(
     entry: &QueryEntry,
     state: &mut EntryState,
     error: TrinoQueryError,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     entry.prepare_terminal_envelope();
     entry.request.lock().expect("registered request").take();
-    let error =
-        settle_client_result(control, entry, Some(error)).expect("registered terminal failure");
-    let abandoned = error.failure() == novarocks_query::query_control::ABANDONED_QUERY;
+    let (error, disposition) = settle_client_result(control, entry, Some(error), Disposition::Fail);
+    let error = error.expect("registered terminal failure");
+    let abandoned = disposition == Disposition::Abandon;
     let page = terminal_error_page(entry, error, None);
     let token = state.next_token;
     install_terminal(entry, state, token, Arc::clone(&page), abandoned);
@@ -947,7 +1229,7 @@ fn timed_envelope<'a>(
     error: Option<&'a crate::error_mapping::TrinoQueryError>,
     update: Option<&'a str>,
     now: Instant,
-) -> crate::envelope::Envelope<'a> {
+) -> crate::envelope::QueryResultsMetadata<'a> {
     let admission = entry.registration.as_ref().and_then(|r| r.admission());
     // Keep the protocol clock from POST to first GET. The group queue
     // duration is independent and available from the original query detail.
@@ -956,8 +1238,10 @@ fn timed_envelope<'a>(
         .unwrap_or(now)
         .saturating_duration_since(entry.created);
     let state = if state == "RUNNING"
-        && admission.is_some_and(|a| a.queued_at().is_some() && a.dequeued_at().is_none())
-    {
+        && admission.is_some_and(|a| {
+            let facts = a.admission.snapshot();
+            facts.queued_at().is_some() && facts.dequeued_at().is_none()
+        }) {
         "QUEUED"
     } else {
         state
@@ -1015,7 +1299,7 @@ fn ordinary_page(
     window: Option<ResultWindowAlias>,
     update: Option<&str>,
     count: Option<u64>,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     let snapshot = execution_snapshot(entry);
     let mut envelope = timed_envelope(entry, next, state, None, update, Instant::now());
     envelope.stats.apply_execution(&snapshot);
@@ -1030,7 +1314,7 @@ fn ordinary_page(
         None => (None, PageEnvelopeStorage::Control),
     };
     let chunks = page_chunks(envelope, columns, rows, tree, storage);
-    Arc::new(Page {
+    Arc::new(QueryResultsResponse {
         wire: replay.map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
         chunks,
         headers: HeaderMap::new(),
@@ -1043,7 +1327,7 @@ fn terminal_error_page(
     entry: &QueryEntry,
     error: TrinoQueryError,
     replay_usage: Option<ResultReplayUsage>,
-) -> Arc<Page> {
+) -> Arc<QueryResultsResponse> {
     TerminalPage {
         columns: None,
         error: Some(error),
@@ -1072,7 +1356,11 @@ struct TerminalPage {
 }
 
 impl TerminalPage {
-    fn encode(self, entry: &QueryEntry, snapshot: &StatementExecutionSnapshot) -> Arc<Page> {
+    fn encode(
+        self,
+        entry: &QueryEntry,
+        snapshot: &StatementExecutionSnapshot,
+    ) -> Arc<QueryResultsResponse> {
         let state = if self.error.is_some() {
             "FAILED"
         } else {
@@ -1093,7 +1381,7 @@ impl TerminalPage {
             .minimum
             .map_or(PageEnvelopeStorage::Control, PageEnvelopeStorage::Terminal);
         let chunks = page_chunks(envelope, self.columns.as_ref(), None, tree, storage);
-        Arc::new(Page {
+        Arc::new(QueryResultsResponse {
             wire: self
                 .replay_usage
                 .map(|usage| usage.page(chunks.iter().map(|chunk| chunk.len() as u64).sum())),
@@ -1113,15 +1401,19 @@ fn validate_terminal_token(terminal: u64, requested: u64) -> Result<(), StatusCo
     }
 }
 
-async fn wait_for_terminal_page(entry: &QueryEntry) -> Result<Arc<Page>, StatusCode> {
+async fn wait_for_terminal_page(entry: &QueryEntry) -> Result<Arc<QueryResultsResponse>, GetError> {
     loop {
         let progress = entry.progress.notified();
         tokio::pin!(progress);
         progress.as_mut().enable();
-        match &entry.state.lock().await.phase {
-            Phase::Finishing { .. } => {}
-            Phase::Settled { page, .. } => return Ok(Arc::clone(page)),
-            _ => return Err(StatusCode::NOT_FOUND),
+        {
+            let state = entry.state.lock().await;
+            entry.check_interrupted()?;
+            match &state.phase {
+                Phase::Finishing { .. } => {}
+                Phase::Settled { page, .. } => return Ok(Arc::clone(page)),
+                _ => return Err(GetError::Interrupt),
+            }
         }
         progress.await;
     }
@@ -1135,16 +1427,22 @@ fn finish_success_page(
 ) {
     let query = Arc::clone(entry);
     let finish = runtime.spawn(async move {
-        let snapshot = query
-            .registration()
-            .finished_execution_snapshot()
-            .await
-            .expect("terminal statistics wait starts after original success");
-        let page = delivery.encode(&query, &snapshot);
+        let finish = async {
+            let snapshot = query.registration().finished_execution_snapshot().await?;
+            Some(delivery.encode(&query, &snapshot))
+        };
+        let result = std::panic::AssertUnwindSafe(finish).catch_unwind().await;
         let mut state = query.state.lock().await;
         if matches!(state.phase, Phase::Finishing { token: pending } if pending == token) {
-            query.touch();
-            install_terminal(&query, &mut state, token, page, false);
+            if let Ok(Some(page)) = result {
+                install_terminal(&query, &mut state, token, page, false);
+            } else {
+                tracing::error!(query_id = %query.id, "Terminal statistics delivery failed");
+                query.interrupt_requests();
+                query.registration().release_execution_delivery();
+                state.phase = Phase::Expired;
+                query.requests.notify_one();
+            }
         }
     });
     *entry.finisher.lock().expect("terminal finisher") = Some(finish);
@@ -1154,9 +1452,10 @@ fn install_terminal(
     entry: &QueryEntry,
     state: &mut EntryState,
     token: u64,
-    page: Arc<Page>,
+    page: Arc<QueryResultsResponse>,
     abandoned: bool,
 ) {
+    entry.cache_terminal();
     state.phase = Phase::Settled {
         token,
         page,
@@ -1166,6 +1465,7 @@ fn install_terminal(
         registration.release_execution_delivery();
     }
     entry.progress.notify_waiters();
+    entry.requests.notify_one();
 }
 
 fn command_update_type(
@@ -1182,6 +1482,7 @@ fn command_update_type(
                     | StatementKind::Optimize
                     | StatementKind::RewriteManifests
                     | StatementKind::ExpireSnapshots
+                    | StatementKind::MaterializedViewExecute
                     | StatementKind::RemoveOrphanFiles
             ) =>
         {
@@ -1201,6 +1502,13 @@ mod command_update_type_tests {
 
     #[test]
     fn table_execute_metrics_keep_update_type_with_result_set() {
+        assert_eq!(
+            command_update_type(StatementAdmission {
+                kind: StatementKind::MaterializedViewExecute,
+                shape: StatementOutputShape::ResultSet
+            }),
+            Some("ALTER MATERIALIZED VIEW EXECUTE")
+        );
         for kind in [
             StatementKind::AddFiles,
             StatementKind::Optimize,
@@ -1225,3 +1533,6 @@ mod command_update_type_tests {
         );
     }
 }
+
+#[cfg(test)]
+pub(crate) mod tests;

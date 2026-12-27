@@ -21,36 +21,35 @@
 //! - Marks branch completion for source-side termination detection.
 //!
 //! Key exported interfaces:
-//! - Types: `UnionAllSinkFactory`.
+//! - Types: `UnionAllSinkOperatorFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
 use crate::runtime::task::ExecutionResult;
 
 use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
     driver_step::DriverStep,
-    input::{PreparedInput, RawInput},
+    input::PreparedInput,
     shape::{ControlStep, SinkKernel, SinkStep, Transform},
-    step::{AdmissionNext, NextStep, WaitFact, WaitReason},
+    step::{NextStep, WaitFact, WaitReason},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use std::sync::Arc;
 
 use super::union_all_shared::UnionAllSharedState;
 use crate::runtime::runtime_state::RuntimeState;
 
 /// Factory for UNION ALL sink branches that enqueue branch chunks into shared state.
-pub struct UnionAllSinkFactory {
+pub struct UnionAllSinkOperatorFactory {
     name: String,
     state: UnionAllSharedState,
 }
 
-impl UnionAllSinkFactory {
+impl UnionAllSinkOperatorFactory {
     pub(crate) fn new(state: UnionAllSharedState, node_id: i32) -> Self {
         let name = if node_id >= 0 {
             format!("UnionAllSink (id={node_id})")
@@ -61,7 +60,7 @@ impl UnionAllSinkFactory {
     }
 }
 
-impl OperatorFactory for UnionAllSinkFactory {
+impl OperatorFactory for UnionAllSinkOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -70,7 +69,7 @@ impl OperatorFactory for UnionAllSinkFactory {
         Box::new(Transform::hydrating(UnionAllSinkOperator {
             name: self.name.clone(),
             state: self.state.clone(),
-            memory: None,
+            runtime_bound: false,
             producer_finished: false,
         }))
     }
@@ -83,11 +82,8 @@ impl OperatorFactory for UnionAllSinkFactory {
 struct UnionAllSinkOperator {
     name: String,
     state: UnionAllSharedState,
-    memory: Option<QueueInputMemory>,
+    runtime_bound: bool,
     producer_finished: bool,
-}
-struct QueueInputMemory {
-    tracker: Option<Arc<MemTracker>>,
 }
 
 impl UnionAllSinkOperator {
@@ -99,16 +95,9 @@ impl UnionAllSinkOperator {
     }
 }
 impl OperatorLifecycle for UnionAllSinkOperator {
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.abandon_producer();
         Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.abandon_producer();
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.abandon_producer();
     }
 
     fn name(&self) -> &str {
@@ -116,9 +105,7 @@ impl OperatorLifecycle for UnionAllSinkOperator {
     }
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.state.bind_runtime(state)?;
-        self.memory = Some(QueueInputMemory {
-            tracker: self.state.queue_mem_tracker(state),
-        });
+        self.runtime_bound = true;
         Ok(())
     }
 }
@@ -137,20 +124,16 @@ impl SinkKernel for UnionAllSinkOperator {
     ) -> Option<Arc<crate::exec::pipeline::schedule::observer::Observable>> {
         Some(self.state.observable())
     }
-    fn admission(
-        &self,
-        _: &mut DriverStep<'_>,
-        _: &RawInput,
-    ) -> ExecutionResult<Option<AdmissionNext>> {
+    fn upstream_wait(&self) -> ExecutionResult<Option<WaitFact>> {
         let observable = self.state.observable();
         let observed_generation = observable.generation();
         if !self.state.need_input() && !self.state.consumer_closed() {
-            Ok(Some(AdmissionNext::Wait(WaitFact {
+            Ok(Some(WaitFact {
                 reason: WaitReason::Output,
                 observable,
                 observed_generation,
                 deadline: None,
-            })))
+            }))
         } else {
             Ok(None)
         }
@@ -161,18 +144,17 @@ impl SinkKernel for UnionAllSinkOperator {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let memory = self.memory.as_ref().ok_or_else(|| {
+        self.runtime_bound.then_some(()).ok_or_else(|| {
             novarocks_functions::KernelFailure::InvalidProgram(
                 novarocks_functions::KernelDiagnostic::new(
                     "union input runtime binding is missing",
                 ),
             )
         })?;
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
         if !chunk.is_empty() {
-            self.state
-                .publish_chunk(memory.tracker.as_ref(), chunk, Some(ctx))?;
+            self.state.publish_chunk(chunk, Some(ctx))?;
         }
         Ok(SinkStep::new(NextStep::NeedInput, rows))
     }

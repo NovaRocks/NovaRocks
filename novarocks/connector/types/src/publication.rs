@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral identity and diagnostic vocabulary for one lake publication.
+//! Connector-neutral identity and diagnostic vocabulary for one lake publication.
 // Design: ADR-0110 (docs/adr/ADR-0110-lake-publication-crash-only-contract.md)
 
 use std::fmt;
@@ -128,15 +128,15 @@ impl LakePublicationDisposition {
 }
 
 /// The sole caller action following a terminal publication disposition. It is
-/// diagnostic only: it cannot authorize another provider mutation.
+/// diagnostic only: it cannot authorize another connector mutation.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub enum LakePublicationNextAction {
     RetryStatement,
     InspectPublishedState,
 }
 
-/// The provider-neutral header every NovaRocks-owned lake marker must carry.
-/// Family-specific payloads follow this header and remain provider-owned.
+/// The connector-neutral header every NovaRocks-owned lake marker must carry.
+/// Family-specific payloads follow this header and remain connector-owned.
 #[derive(Clone, Copy, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LakePublicationMarkerHeader {
     version: u8,
@@ -259,8 +259,8 @@ impl LakePublicationStatementTag {
     }
 }
 
-/// The public, provider-neutral terminal projection for a lake publication.
-/// Provider receipts and reconciliation evidence retain their codecs.
+/// The public, connector-neutral terminal projection for a lake publication.
+/// Connector receipts and reconciliation evidence retain their codecs.
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
 pub struct LakePublicationTerminal {
     header: LakePublicationMarkerHeader,

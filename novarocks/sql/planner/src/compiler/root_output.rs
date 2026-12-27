@@ -79,9 +79,8 @@ impl RootOutputSemantics {
         if columns.len() != field_names.len() {
             return Err("root name declaration differs from its occurrence count".into());
         }
-        if columns.len() > novarocks_result_types::RootProfileV1::MAX_COLUMNS {
-            return Err("root output occurrence count exceeds its admitted profile".into());
-        }
+        // INSERT and CTAS also bind their input projection here. Only the
+        // client render schema has a result descriptor column limit.
         let private_persistence_domain =
             columns
                 .iter()
@@ -449,8 +448,13 @@ mod tests {
             "SELECT sum(x) AS a, sum(x) AS B FROM (SELECT 1 AS x) AS t",
         ] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
-            let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(query, &catalog, "default").unwrap();
+            let (resolved, ctes, mut factory) = crate::analyzer::analyze(
+                sql_catalog![Numeric, Window, Aggregate],
+                query,
+                &catalog,
+                "default",
+            )
+            .unwrap();
             let fields = resolved.output_columns.clone();
             let plan = crate::planner::plan_query(
                 resolved,
@@ -480,7 +484,8 @@ mod tests {
             let sql = format!("SELECT {expression}, {expression} AS KeptName");
             let query = &novarocks_sql_parser::parser::parse_query(&sql).unwrap();
             let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(query, &catalog, "default").unwrap();
+                crate::analyzer::analyze(sql_catalog![Text, Temporal], query, &catalog, "default")
+                    .unwrap();
             let fields = resolved.output_columns.clone();
             assert_eq!(fields[0].field_name, None, "{sql}");
             assert_eq!(fields[1].field_name.as_deref(), Some("KeptName"), "{sql}");
@@ -501,7 +506,9 @@ mod tests {
             );
             let derived = format!("SELECT q.KeptName FROM (SELECT {expression} AS KeptName) q");
             let query = &novarocks_sql_parser::parser::parse_query(&derived).unwrap();
-            let (resolved, _, _) = crate::analyzer::analyze(query, &catalog, "default").unwrap();
+            let (resolved, _, _) =
+                crate::analyzer::analyze(sql_catalog![Text, Temporal], query, &catalog, "default")
+                    .unwrap();
             assert_eq!(
                 resolved.output_columns[0].field_name.as_deref(),
                 Some("KeptName"),
@@ -519,7 +526,8 @@ mod tests {
         ] {
             let query = &novarocks_sql_parser::parser::parse_query(sql).unwrap();
             let (resolved, ctes, mut factory) =
-                crate::analyzer::analyze(query, &catalog, "default").unwrap();
+                crate::analyzer::analyze(sql_catalog![Numeric], query, &catalog, "default")
+                    .unwrap();
             let fields = resolved.output_columns.clone();
             assert_eq!(fields.len(), 1, "{sql}");
             assert_eq!(fields[0].field_name, None, "{sql}");
@@ -589,8 +597,6 @@ mod tests {
                 ResultValueDomain::Variant,
                 false,
             ),
-            (V::Hll, D::Binary, ResultValueDomain::Hll, false),
-            (V::Bitmap, D::Binary, ResultValueDomain::Bitmap, false),
             (V::Object, D::Binary, ResultValueDomain::Object, true),
             (
                 V::Percentile,
@@ -640,7 +646,7 @@ mod tests {
         let key = ValueTypeRef::try_new(ValueKind::String, false, Hold::pure()).unwrap();
         let value = ValueTypeRef::try_new(
             if nominal {
-                ValueKind::Nominal(ValueLogicalType::Hll)
+                ValueKind::Nominal(ValueLogicalType::Object)
             } else {
                 ValueKind::Binary
             },
@@ -676,7 +682,7 @@ mod tests {
             id,
             Some(SqlType::Map(
                 Box::new(SqlType::String),
-                Box::new(SqlType::Hll),
+                Box::new(SqlType::Object),
             )),
         );
         (
@@ -691,6 +697,8 @@ mod tests {
     }
 
     fn completed(column: OutputColumn, semantics: RootOutputSemantics) -> SqlCompletedPlan {
+        let installation = installation![Identity];
+
         use crate::planner::physical::{PhysicalPlanKind, PhysicalPlanNode};
         let physical = PhysicalPlanNode {
             kind: PhysicalPlanKind::Values(crate::planner::payload::PlanValuesNode {
@@ -700,11 +708,14 @@ mod tests {
             children: vec![],
             output_columns: vec![column],
             stats: crate::planner::physical::PhysicalPlanStats {
+                row_layout: Vec::new(),
                 output_row_count: 0.0,
+                output_size_bytes: Some(0.0),
+                rows_known: true,
                 row_count_confidence: crate::planner::physical::PlannerConfidence::Exact,
                 column_statistics: Default::default(),
                 cost_estimate: None,
-                broadcast_decision: None,
+                reorder_cost: None,
             },
             probe_runtime_filters: vec![],
         };
@@ -719,8 +730,8 @@ mod tests {
                 },
                 None,
                 semantics,
-                crate::functions::test_function_catalog_snapshot(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                std::sync::Arc::new(installation.metadata().clone()),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -767,7 +778,7 @@ mod tests {
             assert_eq!(
                 *value.kind(),
                 if nominal {
-                    ValueKind::Nominal(ValueLogicalType::Hll)
+                    ValueKind::Nominal(ValueLogicalType::Object)
                 } else {
                     ValueKind::Binary
                 }
@@ -779,7 +790,7 @@ mod tests {
     #[test]
     fn m07_scalar_repeated_nested_occurrences_do_not_clone_a_declaration_tree() {
         let (factory, column) = declared_map(true);
-        let repeated = vec![column.clone(); novarocks_result_types::RootProfileV1::MAX_COLUMNS];
+        let repeated = vec![column.clone(); novarocks_result_types::RootProfileV1::MAX_COLUMNS + 1];
         let semantics = RootOutputSemantics::capture(&repeated, &factory).unwrap();
         assert_eq!(semantics.occurrences.len(), repeated.len());
         assert!(
@@ -794,8 +805,6 @@ mod tests {
             }),
             "repeated occurrences retain the original immutable author without cloning its tree"
         );
-        let excessive = vec![column; novarocks_result_types::RootProfileV1::MAX_COLUMNS + 1];
-        assert!(RootOutputSemantics::capture(&excessive, &factory).is_err());
     }
 
     #[test]
@@ -803,8 +812,8 @@ mod tests {
         let (factory, original) = declared_map(true);
         for domain in [
             None,
-            Some(ValueLogicalType::Bitmap),
-            Some(ValueLogicalType::Hll),
+            Some(ValueLogicalType::Percentile),
+            Some(ValueLogicalType::Object),
         ] {
             use novarocks_scalar_types::{
                 ValueKind, ValueLayout, ValueTypeRef, ValueTypeStorageLifetime as Hold,
@@ -832,7 +841,7 @@ mod tests {
                         ..original.clone()
                     }])
                     .is_ok(),
-                domain == Some(ValueLogicalType::Hll)
+                domain == Some(ValueLogicalType::Object)
             );
         }
         let semantics =

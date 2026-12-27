@@ -82,16 +82,11 @@ pub type StructureObserver<'a, E> = dyn FnMut(ValueStructure) -> Result<(), E> +
 pub(crate) fn shared_owner<T, E>(
     observe: &mut StructureObserver<'_, E>,
 ) -> Result<(), crate::ValueFailure<E>> {
-    // Arc's counters precede the aligned public payload. This is authored here
-    // for private value-layer types rather than mirrored by a consumer.
-    let (layout, _) = std::alloc::Layout::new::<[usize; 2]>()
-        .extend(std::alloc::Layout::new::<T>())
-        .map_err(|_| crate::ValueError::Invariant(crate::ValueViolation::Bounds))?;
-    observe(ValueStructure::SharedOwner(layout.pad_to_align())).map_err(crate::ValueFailure::Caller)
+    observe(ValueStructure::SharedOwner(std::alloc::Layout::new::<T>()))
+        .map_err(crate::ValueFailure::Caller)
 }
 
-// This is the actual Arc slice allocated by publication, independent of the
-// temporary Vec table observed through Growth. Empty Arc slices allocate too.
+// The published slice payload is independent of the temporary Vec table.
 pub(crate) fn shared_slice_owner<T, E>(
     count: usize,
     observe: &mut StructureObserver<'_, E>,

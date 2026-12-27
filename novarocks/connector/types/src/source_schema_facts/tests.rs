@@ -119,7 +119,7 @@ fn source_paths_include_map_entries_and_keep_distinct_source_namespace() {
     );
 }
 #[test]
-fn identified_attributes_are_explicitly_disjoint_and_default_is_typed_provider_json() {
+fn identified_attributes_are_explicitly_disjoint_and_default_is_typed_connector_json() {
     let default = ConnectorSourceInitialDefault::json(Arc::from("{\"a\":1}"), pure());
     let fact = ConnectorSourceFieldFacts::try_new(
         vec![0].into(),

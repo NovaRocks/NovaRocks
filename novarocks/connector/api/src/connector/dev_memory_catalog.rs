@@ -22,7 +22,7 @@ use url::Url;
 
 use novarocks_connector_types::{CatalogHandle, CatalogProperties};
 use novarocks_connector_types::{
-    ConnectorMaintenanceDuration, ConnectorProviderId, parse_airlift_data_size,
+    ConnectorMaintenanceDuration, ConnectorName, parse_airlift_data_size,
 };
 use novarocks_resource_api::SelectedThriftServiceOrigin;
 
@@ -37,7 +37,7 @@ const PAIMON_WAREHOUSE: &str = "warehouse";
 
 /// The shared development-only capability boundary. The FE authors a
 /// credential-free definition, and the BE checks its exact handle and shape
-/// before selecting or calling a Provider. Provider normalization still owns
+/// before selecting or calling a Connector. Connector normalization still owns
 /// catalog semantics and actual I/O admission.
 ///
 /// `CatalogProperties` is the transitional execution definition carrier. This
@@ -61,7 +61,7 @@ impl DevMemoryCatalogDefinition {
             .iter()
             .map(|property| (property.key(), property.value()));
         let canonical =
-            canonical_dev_memory_catalog_properties(properties.provider_id(), supplied.clone())?;
+            canonical_dev_memory_catalog_properties(properties.connector_name(), supplied.clone())?;
         if !supplied.eq(canonical
             .iter()
             .map(|(key, value)| (key.as_str(), value.as_str())))
@@ -85,7 +85,7 @@ impl fmt::Debug for DevMemoryCatalogDefinition {
         formatter
             .debug_struct("DevMemoryCatalogDefinition")
             .field("handle", self.0.handle())
-            .field("provider", self.0.provider_id())
+            .field("connector", self.0.connector_name())
             .field("property_count", &self.0.execution_properties().len())
             .finish()
     }
@@ -95,7 +95,7 @@ impl fmt::Debug for DevMemoryCatalogDefinition {
 pub enum DevMemoryCatalogDefinitionError {
     HandleMismatch,
     CredentialBindings,
-    UnsupportedProvider,
+    UnsupportedConnector,
     UnadmittedProperty,
     Reference,
     InvalidValue(&'static str),
@@ -114,8 +114,8 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
             Self::CredentialBindings => {
                 formatter.write_str("Development catalogs do not admit credential bindings")
             }
-            Self::UnsupportedProvider => {
-                formatter.write_str("Provider is unavailable for development catalog definitions")
+            Self::UnsupportedConnector => {
+                formatter.write_str("Connector is unavailable for development catalog definitions")
             }
             Self::UnadmittedProperty => formatter.write_str(
                 "Development catalog property is outside the uncredentialed definition contract",
@@ -124,7 +124,7 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
                 formatter.write_str("Development catalogs do not admit configuration references")
             }
             Self::InvalidValue(ICEBERG_TYPE) | Self::MissingProperty(ICEBERG_TYPE) => formatter
-                .write_str("Development Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/deployment/catalogs.md"),
+                .write_str("Development Iceberg catalog requires iceberg.catalog.type=rest or hive; see docs/guides/zh/user-guide/configuration/catalogs.md"),
             Self::InvalidValue(key) => {
                 write!(formatter, "Invalid development catalog property {key}")
             }
@@ -148,17 +148,17 @@ impl fmt::Display for DevMemoryCatalogDefinitionError {
 
 impl std::error::Error for DevMemoryCatalogDefinitionError {}
 
-/// Admit a CREATE candidate before any environment lookup or Provider action.
+/// Admit a CREATE candidate before any environment lookup or Connector action.
 /// Only an explicitly reviewed uncredentialed key becomes a wire field.
-/// Unknown keys cannot inherit admission if a Provider gains new capabilities.
+/// Unknown keys cannot inherit admission if a Connector gains new capabilities.
 pub fn canonical_dev_memory_catalog_properties<'a>(
-    provider: &ConnectorProviderId,
+    connector: &ConnectorName,
     properties: impl IntoIterator<Item = (&'a str, &'a str)>,
 ) -> Result<Vec<(String, String)>, DevMemoryCatalogDefinitionError> {
-    let specification: fn(&str) -> Option<&'static str> = match provider.as_str() {
+    let specification: fn(&str) -> Option<&'static str> = match connector.as_str() {
         "iceberg" => iceberg_key,
         "paimon" => paimon_key,
-        _ => return Err(Error::UnsupportedProvider),
+        _ => return Err(Error::UnsupportedConnector),
     };
     let mut canonical = BTreeMap::new();
     let mut alias_warehouse_binding = None;
@@ -180,7 +180,7 @@ pub fn canonical_dev_memory_catalog_properties<'a>(
             return Err(Error::ConflictingAlias(key));
         }
     }
-    match provider.as_str() {
+    match connector.as_str() {
         "iceberg" => {
             require(&canonical, ICEBERG_TYPE)?;
             let kind = canonical[ICEBERG_TYPE];
@@ -228,6 +228,8 @@ fn iceberg_key(key: &str) -> Option<&'static str> {
         "iceberg.add-files-procedure.enabled" => Some("iceberg.add-files-procedure.enabled"),
         "iceberg.max-partitions-per-writer" => Some("iceberg.max-partitions-per-writer"),
         "iceberg.target-max-file-size" => Some("iceberg.target-max-file-size"),
+        "iceberg.planning-threads" => Some("iceberg.planning-threads"),
+        "iceberg.split-manager-threads" => Some("iceberg.split-manager-threads"),
         "iceberg.expire-snapshots.min-retention" => Some("iceberg.expire-snapshots.min-retention"),
         "iceberg.remove-orphan-files.min-retention" => {
             Some("iceberg.remove-orphan-files.min-retention")
@@ -285,6 +287,7 @@ fn canonical_value<'a>(key: &str, value: &'a str) -> Option<&'a str> {
             value.trim().parse::<i32>().is_ok_and(|rows| rows > 0)
         }
         "iceberg.target-max-file-size" => target_file_size_literal(value),
+        "iceberg.planning-threads" | "iceberg.split-manager-threads" => thread_count_literal(value),
         "parquet.max-read-block-size" => {
             parse_airlift_data_size(value, || Ok(()), |_, _| ()).is_ok()
         }
@@ -337,6 +340,18 @@ fn uncredentialed_warehouse(value: &str) -> bool {
     }
 }
 
+/// A count, or a multiple of the coordinator's cores such as `2C`. The
+/// connector checks the product, because only it knows the cores.
+fn thread_count_literal(value: &str) -> bool {
+    match value.strip_suffix('C') {
+        Some(multiplier) => multiplier
+            .trim()
+            .parse::<i32>()
+            .is_ok_and(|multiplier| multiplier > 0),
+        None => value.parse::<i32>().is_ok_and(|threads| threads >= 0),
+    }
+}
+
 fn target_file_size_literal(value: &str) -> bool {
     let value = value.trim();
     let size_end = value
@@ -359,18 +374,18 @@ fn target_file_size_literal(value: &str) -> bool {
 mod tests {
     use super::*;
     use crate::connector::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose,
-        ConnectorInstanceId, CredentialConsumerRole,
+        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogName,
+        CredentialConsumerRole,
     };
     use novarocks_connector_types::{CatalogProperty, CatalogVersion};
 
-    fn iceberg() -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").unwrap()
+    fn iceberg() -> ConnectorName {
+        ConnectorName::parse("iceberg").unwrap()
     }
 
     fn handle(version: u8) -> CatalogHandle {
         CatalogHandle::new(
-            ConnectorInstanceId::parse("lake").unwrap(),
+            CatalogName::parse("lake").unwrap(),
             CatalogVersion::from_bytes([version; 32]),
         )
     }
@@ -522,6 +537,28 @@ mod tests {
             .unwrap_err();
             assert_eq!(error, expected);
             assert!(!error.to_string().contains(value));
+        }
+    }
+
+    #[test]
+    fn manifest_read_concurrency_accepts_counts_and_core_multiples() {
+        for key in ["iceberg.planning-threads", "iceberg.split-manager-threads"] {
+            let canonical = |value| {
+                canonical_dev_memory_catalog_properties(
+                    &iceberg(),
+                    [
+                        (ICEBERG_TYPE, "rest"),
+                        (REST_URI, "http://catalog.example"),
+                        (key, value),
+                    ],
+                )
+            };
+            for value in ["0", "16", "2C"] {
+                assert!(canonical(value).is_ok(), "{key}={value}");
+            }
+            for value in ["-1", "0C", "2c", "many"] {
+                assert_eq!(canonical(value).unwrap_err(), Error::InvalidValue(key));
+            }
         }
     }
 

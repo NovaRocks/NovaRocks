@@ -90,10 +90,11 @@ fn file(
     }
 }
 fn facts(metadata: &TableMetadata, files: &[DataFileWithStats]) -> summary::ColumnFacts {
+    let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
     summary::column_facts(
         metadata,
         &metadata.current_schema().as_struct().fields()[0],
-        files,
+        &files,
         || Ok(()),
     )
     .unwrap()
@@ -213,7 +214,7 @@ fn no_data_files_have_no_column_facts() {
 }
 
 #[test]
-fn summary_metadata_aliases_are_classified_by_the_provider_vocabulary() {
+fn summary_metadata_aliases_are_classified_by_the_connector_vocabulary() {
     for name in ["orders$files", "orders$history", "orders$snapshots"] {
         assert!(crate::metadata::is_metadata_table_alias(name));
     }

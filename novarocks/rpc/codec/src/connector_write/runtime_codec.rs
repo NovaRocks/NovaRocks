@@ -15,42 +15,24 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The four directional write codec facets.
-//!
-//! The split is the point. An **encoder** can only create carrier values from
-//! values its own provider already owns; it has no method that turns untrusted
-//! carrier data into a provider value. A **decoder** is the only interface
-//! allowed to do that, and it is reached only through the exact role binding of
-//! the generation that is supposed to own the value.
-//!
-//! Each process role holds one direction of each pair:
-//!
-//! | role | writer handle | commit fragment |
-//! |---|---|---|
-//! | coordinator | encode | decode |
-//! | backend | decode | encode |
-//!
-//! A role therefore structurally cannot forge the carrier it is supposed to
-//! consume, nor interpret the one it is supposed to produce.
+//! Workers encode commit fragments and coordinators decode them with
+//! the connector generation that owns the value.
 
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::write_stack::{
-    ConnectorCommitFragment, ConnectorWriterHandle,
-};
+use novarocks_connector_api::connector::write_stack::ConnectorCommitFragment;
 use novarocks_connector_api::connector::{
     ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
-    ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
 };
 use novarocks_connector_types::{ConnectorCodecError, ConnectorCodecErrorKind};
 use novarocks_proto::connector_write as dto;
 
-use super::{ValidatedCommitFragment, ValidatedWriterHandle};
+use super::ValidatedCommitFragment;
 use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 
 /// A codec error keeps the original wire field path and adds the binding owner
-/// that selected this codec. It never stores a provider payload.
+/// that selected this codec. It never stores a connector payload.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ConnectorWriteCodecError {
     owner: Arc<str>,
@@ -110,78 +92,6 @@ impl novarocks_execution_types::failure::FailureProjection for ConnectorWriteCod
     }
 }
 
-/// Coordinator half: turn one logical write recipe into its carrier.
-pub trait ConnectorWriteHandleEncoder: Send + Sync {
-    fn owner(&self) -> &str;
-
-    fn encode_writer_handle(
-        &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<dto::ConnectorWriterHandle, ConnectorWriteCodecError>;
-
-    /// The canonical encoding a budget is charged against.
-    ///
-    /// It is defined here rather than left to a caller so that the bytes the
-    /// coordinator charges and the bytes it submits are the same bytes.
-    fn canonical_writer_handle_bytes(
-        &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<Vec<u8>, ConnectorWriteCodecError> {
-        use prost::Message;
-        Ok(self.encode_writer_handle(handle)?.encode_to_vec())
-    }
-}
-
-impl<T> ConnectorWriteHandleEncoder for T
-where
-    T: ConnectorWriteHandleWireEncoder + ?Sized,
-{
-    fn owner(&self) -> &str {
-        ConnectorWriteHandleWireEncoder::owner(self)
-    }
-
-    fn encode_writer_handle(
-        &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<dto::ConnectorWriterHandle, ConnectorWriteCodecError> {
-        let payload = self
-            .encode_writer_handle_payload(handle)
-            .map_err(|error| wire_error(self.owner(), error))?;
-        Ok(dto::ConnectorWriterHandle {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &payload,
-            )),
-        })
-    }
-}
-
-/// Backend half: turn a validated carrier back into a provider recipe.
-pub trait ConnectorWriteHandleDecoder: Send + Sync {
-    fn owner(&self) -> &str;
-
-    fn decode_writer_handle(
-        &self,
-        handle: &ValidatedWriterHandle,
-    ) -> Result<ConnectorWriterHandle, ConnectorWriteCodecError>;
-}
-
-impl<T> ConnectorWriteHandleDecoder for T
-where
-    T: ConnectorWriteHandleWireDecoder + ?Sized,
-{
-    fn owner(&self) -> &str {
-        ConnectorWriteHandleWireDecoder::owner(self)
-    }
-
-    fn decode_writer_handle(
-        &self,
-        handle: &ValidatedWriterHandle,
-    ) -> Result<ConnectorWriterHandle, ConnectorWriteCodecError> {
-        self.decode_writer_handle_payload(handle.provider_payload())
-            .map_err(|error| wire_error(self.owner(), error))
-    }
-}
-
 /// Backend half: turn one staged artifact into its carrier.
 pub trait ConnectorWriteFragmentEncoder: Send + Sync {
     fn owner(&self) -> &str;
@@ -216,14 +126,14 @@ where
             .encode_commit_fragment_payload(fragment)
             .map_err(|error| wire_error(self.owner(), error))?;
         Ok(dto::ConnectorCommitFragment {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
         })
     }
 }
 
-/// Coordinator half: turn a validated carrier back into a provider artifact.
+/// Coordinator half: turn a validated carrier back into a connector artifact.
 pub trait ConnectorWriteFragmentDecoder: Send + Sync {
     fn owner(&self) -> &str;
 
@@ -247,7 +157,7 @@ where
         fragment: &ValidatedCommitFragment,
         author: &novarocks_connector_api::connector::ConnectorPayloadRetentionGuard,
     ) -> Result<ConnectorCommitFragment, ConnectorWriteCodecError> {
-        self.decode_commit_fragment_payload(fragment.provider_payload(), author)
+        self.decode_commit_fragment_payload(fragment.connector_payload(), author)
             .map_err(|error| wire_error(self.owner(), error))
     }
 }
@@ -270,14 +180,14 @@ fn wire_error(owner: &str, error: ConnectorCodecError) -> ConnectorWriteCodecErr
         | ConnectorCodecErrorKind::Unsupported => {
             return ConnectorWriteCodecError::new(
                 owner,
-                ProtocolError::from_domain(FieldPath::root("provider_payload"), error),
+                ProtocolError::from_domain(FieldPath::root("connector_payload"), error),
             );
         }
     };
     ConnectorWriteCodecError::new(
         owner,
         ProtocolError::new(
-            FieldPath::root("provider_payload"),
+            FieldPath::root("connector_payload"),
             kind,
             format!("{}: {}", error.path(), error.detail()),
         ),
@@ -290,7 +200,7 @@ mod compile_control_tests {
     use novarocks_scalar_types::CompileControlError;
 
     #[test]
-    fn provider_domain_adapter_keeps_exact_resource_and_original_codec_path() {
+    fn connector_domain_adapter_keeps_exact_resource_and_original_codec_path() {
         use novarocks_connector_types::{
             ConnectorDecodeLedger, ConnectorDecodeLimits, ConnectorFieldPath,
         };
@@ -306,7 +216,7 @@ mod compile_control_tests {
         let fact = original.failure_fact();
         let error = wire_error("iceberg", codec.clone());
         assert_eq!(error.owner(), "iceberg");
-        assert_eq!(error.protocol().path().to_string(), "provider_payload");
+        assert_eq!(error.protocol().path().to_string(), "connector_payload");
         assert!(matches!(
             error.protocol().kind(),
             ProtocolErrorKind::Domain(_)
@@ -353,7 +263,7 @@ mod compile_control_tests {
             let error = wire_error("iceberg", original.clone());
             let protocol = error.protocol();
             assert_eq!(error.owner(), "iceberg");
-            assert_eq!(protocol.path().to_string(), "provider_payload");
+            assert_eq!(protocol.path().to_string(), "connector_payload");
             assert!(matches!(protocol.kind(), ProtocolErrorKind::Domain(_)));
             assert_eq!(protocol.failure_fact(), fact);
             let shared = std::error::Error::source(protocol)
@@ -390,7 +300,7 @@ mod compile_control_tests {
     }
 
     #[test]
-    fn provider_control_adapter_preserves_exact_typed_cause() {
+    fn connector_control_adapter_preserves_exact_typed_cause() {
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,

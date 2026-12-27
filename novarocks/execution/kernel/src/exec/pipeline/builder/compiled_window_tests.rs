@@ -21,7 +21,11 @@
 //! stable sort by the partition and order keys, explicit per-row frame
 //! membership, and each function's SQL definition.
 
-use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
+use crate::exec::pipeline::{
+    operator_exit::test_support::ExitProbe, step::NextStep, test_driver::TestDriver,
+};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::{cmp::Ordering, num::NonZeroU32, sync::Arc};
 
 use arrow::array::{Array, ArrayRef, Float64Array, Int64Array};
@@ -32,9 +36,8 @@ use novarocks_scalar_types::{WindowBound, WindowFrameUnits};
 use super::family_fixture::try_run;
 use super::window_fixture::{Arg, Call, Key, Shape, compile, installed_catalog, package};
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
-use crate::exec::operators::compiled_window::CompiledWindowProcessorFactory;
+use crate::exec::operators::compiled_window::WindowOperatorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 
 type Row = Vec<Option<i64>>;
@@ -196,6 +199,27 @@ fn evaluate_partition(partition: &[Row], shape: &Shape) -> Vec<Vec<Option<String
                         (0..peer_end(row)).collect()
                     };
                 };
+                use novarocks_scalar_types::WindowFrameExclusion as Exclusion;
+                let retained = |r: usize| match frame.exclusion {
+                    Exclusion::NoOthers => true,
+                    Exclusion::CurrentRow => row != r,
+                    Exclusion::Group => !peers(r, row),
+                    Exclusion::Ties => r == row || !peers(r, row),
+                };
+                if frame.units == WindowFrameUnits::Groups {
+                    let group = |r: usize| (1..=r).filter(|&j| !peers(j, j - 1)).count() as i64;
+                    let endpoint = |b| match b {
+                        WindowBound::CurrentRow => group(row),
+                        WindowBound::Preceding(n) => group(row) - n as i64,
+                        WindowBound::Following(n) => group(row) + n as i64,
+                        WindowBound::UnboundedFollowing => i64::MAX,
+                        WindowBound::UnboundedPreceding => i64::MIN,
+                    };
+                    let groups = endpoint(frame.start)..=endpoint(frame.end);
+                    return (0..n)
+                        .filter(|&r| retained(r) && groups.contains(&group(r)))
+                        .collect();
+                }
                 let range = frame.units == WindowFrameUnits::Range;
                 let start = match frame.start {
                     WindowBound::UnboundedPreceding => 0,
@@ -215,6 +239,7 @@ fn evaluate_partition(partition: &[Row], shape: &Shape) -> Vec<Vec<Option<String
                 };
                 (start.max(0)..=last.min(n as i64 - 1))
                     .map(|row| row as usize)
+                    .filter(|&r| retained(r))
                     .collect()
             };
             let column = |arg: &Arg| match arg {
@@ -456,6 +481,36 @@ fn value_and_count_calls_each_keep_their_own_frame() {
 }
 
 #[test]
+fn compiled_window_groups_and_exclusions_share_peers_across_multiple_partitions() {
+    use WindowBound::{Following, Preceding};
+    use novarocks_scalar_types::WindowFrameExclusion::*;
+    let x = [Arg::Column(X)];
+    for exclusion in [NoOthers, CurrentRow, Ties, Group] {
+        let frame = |call: Call| {
+            call.framed(WindowFrameUnits::Groups, Preceding(1), Following(1))
+                .excluding(exclusion)
+        };
+        let calls = vec![
+            frame(Call::window("first_value", &x).ignoring_nulls()),
+            frame(Call::window("last_value", &x)),
+            frame(Call::aggregate("count", &[])),
+            frame(Call::aggregate("sum", &x)),
+            Call::aggregate("count", &x)
+                .framed(WindowFrameUnits::Rows, Preceding(2), Preceding(1))
+                .excluding(exclusion),
+        ];
+        check(
+            &rows(),
+            &Shape {
+                partition: vec![P],
+                order: vec![key(O, false, true)],
+                calls,
+            },
+        );
+    }
+}
+
+#[test]
 fn range_current_row_to_unbounded_following_starts_at_the_first_peer() {
     use WindowBound::{CurrentRow, UnboundedFollowing};
     // One partition ordered by `o`: [10, 10, 30, 30, NULL] (NULLS LAST).
@@ -584,12 +639,12 @@ fn drive(
 fn unprepared_window_operator(
     program: &Arc<LocalProgram>,
     output_rows: NonZeroU32,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     state: &RuntimeState,
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
     let (node, _) = analytic(program);
     let error = state.error_state();
-    let factory = CompiledWindowProcessorFactory::try_new_with_output_batch_rows(
+    let factory = WindowOperatorFactory::try_new_with_output_batch_rows(
         Arc::clone(program),
         node,
         Arc::clone(&error),
@@ -601,7 +656,7 @@ fn unprepared_window_operator(
         Arc::clone(&tracker),
         error,
     ));
-    operator.set_mem_tracker(tracker);
+
     operator.bind_runtime_state(state).unwrap();
     operator
 }
@@ -611,8 +666,8 @@ fn tracked_operator(
     output_rows: NonZeroU32,
     state: &RuntimeState,
 ) -> Box<dyn crate::exec::pipeline::operator::Operator> {
-    let tracker = MemTracker::new_root("window oracle construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("window oracle construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = unprepared_window_operator(program, output_rows, tracker, state);
     operator.prepare().unwrap();
     operator
@@ -640,6 +695,12 @@ fn drive_with_output_rows(
     let mut output = Vec::new();
     let mut offset = 0;
     while offset < batch.num_rows() {
+        processor
+            .input_without_output(
+                Chunk::try_new_with_chunk_schema(batch.slice(offset, 0), Arc::clone(&schema))
+                    .unwrap(),
+            )
+            .unwrap();
         let len = step.min(batch.num_rows() - offset);
         processor
             .accept_without_output(
@@ -704,6 +765,7 @@ fn partitions_and_peer_groups_spanning_chunks_match_one_whole_chunk() {
         calls: vec![
             Call::window("row_number", &[]),
             Call::window("rank", &[]),
+            Call::window("dense_rank", &[]),
             Call::window("cume_dist", &[]),
             Call::aggregate("count", &[]),
             Call::window("first_value", &[x]).framed(
@@ -753,7 +815,7 @@ fn empty_input_emits_no_rows() {
 fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
     use novarocks_functions::{FunctionKind, PureKernelAbi};
     use novarocks_local_compiler::{
-        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        FragmentCompileError, LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
 
     use super::family_fixture::{FixtureControl, constant_policy};
@@ -784,15 +846,16 @@ fn aggregate_over_without_a_window_kernel_is_refused_before_running() {
         order: vec![key(O, true, false)],
         calls: vec![Call::aggregate("any_value", &[Arg::Column(X)])],
     };
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-        &[],
-        vec![],
-        &FixtureControl,
-    )
-    .unwrap();
-    let validated = validate_fragment_providers(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(
+            &[],
+            vec![],
+            &FixtureControl,
+        )
+        .unwrap();
+    let validated = validate_fragment_connectors(
         package(&rows(), 3, &shape, &catalog, 1),
-        &providers,
+        &connectors,
         &FixtureControl,
     )
     .unwrap();
@@ -1062,9 +1125,52 @@ fn compiled_window_owned_partition_uses_batch_target_across_closed_partitions() 
 }
 
 #[test]
-fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() {
+fn compiled_window_nth_value_checks_the_open_partition_only_when_consumed() {
+    use crate::exec::pipeline::operator::ExitReason;
     use novarocks_failure_types::{FailureClass, FailureProjection};
 
+    let rows = vec![
+        vec![Some(1), Some(10), Some(1)],
+        vec![Some(2), Some(20), Some(0)],
+    ];
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![Call::window("nth_value", &[Arg::Column(O), Arg::Column(X)])],
+    };
+    let catalogue = installed_catalog();
+    let program = compile(package(&rows, 3, &shape, &catalogue, 1), &catalogue, 1);
+    let (_, schema) = analytic(&program);
+    let batch = sorted_input(&rows, &shape, schema);
+    for stop in [true, false] {
+        let state = RuntimeState::default();
+        let mut operator = tracked_operator(&program, NonZeroU32::MIN, &state);
+        let mut driver = TestDriver::new(operator.as_mut(), &state);
+        let input =
+            Chunk::try_new_with_chunk_schema(batch.clone(), window_input_schema(&program)).unwrap();
+        let output = driver.input_and_collect(input).unwrap();
+        assert_eq!(output.len(), 1);
+        let first = output[0]
+            .record_batch()
+            .column(3)
+            .as_any()
+            .downcast_ref::<Int64Array>()
+            .unwrap();
+        assert_eq!(first.iter().collect::<Vec<_>>(), [Some(10)]);
+        if stop {
+            operator.begin_exit(ExitReason::DemandEnded).unwrap();
+            assert!(state.error().is_none());
+        } else {
+            driver.signal_eos().unwrap();
+            let failure = driver.advance_to_boundary().unwrap_err();
+            assert_eq!(failure.failure_fact().class(), FailureClass::Data);
+            assert!(failure.to_string().contains("Offset must be at least 1"));
+            assert_eq!(state.error(), Some(failure));
+        }
+    }
+}
+
+fn late_failure() -> (Vec<Row>, Shape) {
     let rows = vec![
         vec![Some(1), Some(10), Some(1)],
         vec![Some(2), Some(20), Some(-1)],
@@ -1078,6 +1184,24 @@ fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() 
             &[Arg::Column(O), Arg::Column(X), Arg::Constant(-1)],
         )],
     };
+    (rows, shape)
+}
+
+pub(super) fn ordered_lag_program(limit: Option<u64>) -> Arc<LocalProgram> {
+    let (rows, shape) = late_failure();
+    let catalogue = installed_catalog();
+    compile(
+        super::window_fixture::package_with_limit(&rows, 3, &shape, &catalogue, 1, limit),
+        &catalogue,
+        1,
+    )
+}
+
+#[test]
+fn compiled_window_late_required_failure_in_one_closed_group_withholds_prefix() {
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+
+    let (rows, shape) = late_failure();
     let catalogue = installed_catalog();
     let program = compile(package(&rows, 3, &shape, &catalogue, 1), &catalogue, 1);
     let (_, schema) = analytic(&program);
@@ -1120,7 +1244,10 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
             ),
         ],
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[
+        &crate::test_catalogue::AggregateFunctions,
+        &novarocks_window_functions::WindowFunctions,
+    ]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
         &[
             ("min_by", FunctionKind::Aggregate),
@@ -1152,6 +1279,61 @@ fn compiled_window_owned_partition_subdivides_true_by_arrival_batches() {
     );
 }
 
+#[test]
+fn compiled_window_whole_invocation_tracks_peers_and_frame_offsets_across_empty_batches() {
+    use novarocks_functions::FunctionKind;
+    let rows = [
+        (1, 1, 10),
+        (1, 1, 20),
+        (1, 2, 30),
+        (2, 1, 40),
+        (2, 1, 50),
+        (2, 3, 60),
+    ]
+    .map(|(p, o, x)| vec![Some(p), Some(o), Some(x)]);
+    let shape = Shape {
+        partition: vec![P],
+        order: vec![key(O, true, false)],
+        calls: vec![
+            Call::aggregate("min_by", &[Arg::Column(X), Arg::Column(X)]).framed(
+                WindowFrameUnits::Rows,
+                WindowBound::Preceding(1),
+                WindowBound::CurrentRow,
+            ),
+            Call::window("rank", &[]),
+            Call::window("dense_rank", &[]),
+        ],
+    };
+    let catalog = super::window_fixture::window_catalog(&[
+        ("min_by", FunctionKind::Aggregate),
+        ("rank", FunctionKind::Window),
+        ("dense_rank", FunctionKind::Window),
+    ]);
+    let program = compile(package(&rows, 3, &shape, &catalog, 1), &catalog, 1);
+    let (_, schema) = analytic(&program);
+    let input = sorted_input(&rows, &shape, schema);
+    for step in [1, 2, 4, rows.len()] {
+        let output = drive(&program, &input, step);
+        let results = table(&output)
+            .into_iter()
+            .map(|row| row[3..].to_vec())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            results,
+            [
+                [10, 1, 1],
+                [10, 1, 1],
+                [20, 3, 2],
+                [40, 1, 1],
+                [40, 1, 1],
+                [50, 3, 2]
+            ]
+            .map(|row| row.map(|v| int(Some(v))).to_vec()),
+            "{step}-row chunks"
+        );
+    }
+}
+
 fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, Chunk) {
     use novarocks_functions::FunctionKind;
     use novarocks_scalar_types::OperatorFunction;
@@ -1160,7 +1342,11 @@ fn failing_mixed_windows(rows: &[Row], calls: Vec<Call>) -> (Arc<LocalProgram>, 
         order: vec![key(O, true, false)],
         calls,
     };
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[
+        &novarocks_numeric_functions::NumericFunctions,
+        &crate::test_catalogue::AggregateFunctions,
+        &novarocks_window_functions::WindowFunctions,
+    ]);
     let catalogue = super::window_fixture::window_catalog_from_actual(
         &[
             ("min_by", FunctionKind::Aggregate),
@@ -1299,8 +1485,8 @@ fn compiled_window_mixed_layout_failure_keeps_actual_by_output_ordinal() {
             None,
         );
         let state = RuntimeState::default();
-        let tracker = MemTracker::new_root("original BY output layout fixture");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("original BY output layout fixture");
+        tracker.reject_above(64 * 1024 * 1024);
         let original = super::aggregate_fixture::runtime_construction_factory(
             Arc::clone(&tracker),
             state.error_state(),
@@ -1360,7 +1546,7 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
     let input_schema = window_input_schema(&program);
     for cancel in [false, true] {
         let state = RuntimeState::default();
-        let tracker = MemTracker::new_root("late owned window batch");
+        let tracker = LayoutProbe::new("late owned window batch");
         let mut operator = unprepared_window_operator(
             &program,
             NonZeroU32::new(2).unwrap(),
@@ -1388,7 +1574,7 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
             state.error_state().set_error(original.clone());
             Some(original)
         } else {
-            tracker.install_limit_once(tracker.current()).unwrap();
+            tracker.reject_above(tracker.current());
             None
         };
         let failure = driver.advance_to_boundary().unwrap_err();
@@ -1405,7 +1591,11 @@ fn compiled_window_later_owned_batch_refusal_cancel_and_last_arrow_alias() {
         }
         assert_eq!(driver.advance_to_boundary().unwrap_err(), failure);
         drop(driver);
-        operator.begin_exit().unwrap();
+        // The failed driver already began this exit.
+        assert_eq!(
+            ExitProbe::new().poll(operator.as_mut()),
+            std::task::Poll::Ready(Ok(()))
+        );
         drop(operator);
         drop(failure);
         drop(state);

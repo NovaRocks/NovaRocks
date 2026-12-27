@@ -19,17 +19,15 @@
 explicit_only = false
 default_catalog = "default_catalog"
 
-[case_conditions.legacy_statements_retired]
-sequential_reason = { kind = "none" }
-
-[case_conditions.metadata_retired_syntax]
-sequential_reason = { kind = "none" }
-
 [functional]
 primary = "sql.syntax"
 
 [case_functions.json_path_analyze_error]
 primary = "json"
+
+[case_functions.metadata_admission]
+primary = "catalog.listing"
+secondary = ["sql.syntax"]
 
 [case_functions.system_catalog_contract]
 primary = "catalog.listing"

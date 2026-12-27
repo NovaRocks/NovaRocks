@@ -36,10 +36,6 @@ pub const RESOURCE_DECODE_MODEL_REVISION: u32 = 1;
 // this is not an independently chosen package-size or work quota.
 pub(crate) const PROST_RECURSION_LIMIT: usize = 100;
 
-// The source proof covers the default Prost recursion model. Feature
-// unification must not silently enable the unbounded alternative.
-const _: () = assert!(std::mem::size_of::<prost::encoding::DecodeContext>() != 0);
-
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ResourceModelError {
     Control(CompileControlError),
@@ -75,6 +71,7 @@ impl std::error::Error for ResourceModelError {
 #[derive(Clone, Copy, Debug)]
 pub struct DecodeProjectionLimits {
     pub max_input_bytes: usize,
+    /// Cumulative generated record and byte payload, including replacements.
     pub max_requested_heap_bytes: usize,
     pub max_message_occurrences: usize,
     pub max_scalar_elements: usize,
@@ -84,6 +81,8 @@ pub struct DecodeProjectionLimits {
     pub max_wire_depth: usize,
 }
 
+/// Heap fields cover logical DTO and error payloads by wire occurrence.
+/// They exclude private container capacity and allocator overhead.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct DecodeResourceUsage {
     pub input_bytes: usize,
@@ -106,7 +105,7 @@ pub struct DecodeResourceUsage {
 pub enum ResourceCursorStatus {
     Complete,
     /// The cursor stopped at malformed input. The accounted prefix bounds the
-    /// DTO allocations before Prost reaches that error; this is not acceptance
+    /// DTO payloads before Prost reaches that error; this is not acceptance
     /// of the encoding or a replacement for Prost's format verdict.
     MalformedPrefix,
 }
@@ -161,7 +160,7 @@ impl FragmentDecodeResourceModel {
         finish(work, result)
     }
 
-    /// Bound requested DTO allocation/copy/initialization from every wire
+    /// Bound DTO payload, copying and initialization from every wire
     /// occurrence. Input backing is reported once; caller stock, schema model,
     /// scanner scratch, decoder call frames and allocator rounding require
     /// their own host accounting. No DTO or IPC payload is decoded here.
@@ -199,14 +198,8 @@ impl FragmentDecodeResourceModel {
     }
 }
 
-#[cfg(test)]
-mod schema_tests;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-mod request_tests;
-
-#[cfg(test)]
-mod owner_tests;

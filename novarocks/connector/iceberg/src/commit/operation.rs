@@ -31,8 +31,9 @@ use crate::iceberg::spec::TableMetadata;
 use crate::iceberg::{Error, ErrorKind, Result};
 use crate::resources::IcebergCatalogRuntime;
 use futures::StreamExt;
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_fs::{FileCancellation, FileIdentity, FileReadRange};
+use novarocks_resource_api::stop::StopSource;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use super::RegisteredNewFiles;
@@ -87,7 +88,7 @@ struct OperationState {
     attempt_ordinal: AtomicU32,
     object_ordinal: AtomicU64,
     // The original payload pin follows retained journal/artifact backing; the
-    // process cache keeps only a value pin, never an admission port/WorkOwner.
+    // process cache keeps only a value pin, never a statement context or admission port.
     _payload: Option<novarocks_connector_api::connector::ConnectorPayloadRetentionGuard>,
 }
 
@@ -589,7 +590,7 @@ impl IcebergCommitOperation {
         let ordinal = self
             .inner
             .attempt_ordinal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("Iceberg attempt ordinal exhausted"))?;
         let token = AttemptToken::new(self.token(), ordinal);
         let admission: Arc<dyn IcebergWriteAdmission> = self.inner.clone();
@@ -620,7 +621,7 @@ impl IcebergCommitOperation {
             ))
     }
 
-    /// The exact provider publication declares this received object outside manifests.
+    /// The exact connector publication declares this received object outside manifests.
     #[cfg(test)]
     pub(crate) fn adopt_operation_reference(&self, object: ObjectIdentity) -> Result<()> {
         self.inner
@@ -784,12 +785,10 @@ impl IcebergCommitOperation {
         let until = tokio::time::Instant::from_std(deadline);
         // The original stop and deadline cannot cancel cleanup. Preserve only the exact storage
         // resolver and request origin, never mint a replacement storage authority.
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let mut request = match ConnectorRequestContext::try_new(
             deadline,
             stop.view(),
-            self.inner.request.max_handle_payload_bytes(),
-            self.inner.request.max_total_payload_bytes(),
             self.inner.request.identity().clone(),
         ) {
             Ok(request) => request,
@@ -965,7 +964,7 @@ impl IcebergCommitAttempt {
             .operation
             .inner
             .object_ordinal
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
+            .try_update(Ordering::Relaxed, Ordering::Relaxed, |n| n.checked_add(1))
             .map_err(|_| invalid("Iceberg object ordinal exhausted"))?;
         let scope = self.token.path_component();
         let object = ObjectIdentity::new(format!(
@@ -1288,17 +1287,8 @@ impl IcebergWriteAdmission for OperationState {
 
 impl IcebergCommitOperation {
     pub(crate) fn fixed_backing_bytes() -> Result<usize> {
-        let arc = std::mem::size_of::<[usize; 2]>();
         std::mem::size_of::<OperationState>()
-            .checked_add(arc)
-            .and_then(|n| n.checked_add(std::mem::size_of::<Semaphore>() + arc))
-            .and_then(|n| {
-                n.checked_add(if cfg!(target_os = "macos") {
-                    4 * 128
-                } else {
-                    0
-                })
-            })
+            .checked_add(std::mem::size_of::<Semaphore>())
             .ok_or_else(|| invalid("original operation backing overflow"))
     }
 }

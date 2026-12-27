@@ -25,12 +25,20 @@
 /// Temporary internal bridge for IMV rule helpers that still operate on
 /// `LogicalPlanNode`. This is not the optimizer main path or an engine
 /// boundary.
+///
+/// A rule's `matches` that cannot finish this answers true, because the rewrite
+/// driver checks the same control before it applies a matched rule and reports
+/// the stop there.
 pub(crate) fn opt_expr_to_plan(
     expr: crate::optimizer::opt_expr::OptExpr,
     ctx: &crate::optimizer::rewrite::context::RewriteContext,
-) -> crate::planner::logical::LogicalPlanNode {
+) -> Result<crate::planner::logical::LogicalPlanNode, crate::compiler::SqlCompileError> {
     let arena = ctx.scalar_arena();
-    crate::planner::optimizer_bridge::logical::to_logical_plan(expr, &arena.borrow())
+    crate::planner::optimizer_bridge::logical::to_logical_plan(
+        expr,
+        &arena.borrow(),
+        &ctx.control_view(),
+    )
 }
 
 /// Intermediate result type used by closures passed to [`bridge_apply_result`].
@@ -86,7 +94,7 @@ where
         &crate::optimizer::rewrite::context::RewriteContext,
     ) -> Result<PlanRewriteResult, crate::compiler::SqlCompileError>,
 {
-    let plan = opt_expr_to_plan(expr, ctx);
+    let plan = opt_expr_to_plan(expr, ctx)?;
     let result = f(plan, ctx)?;
     let arena = ctx.scalar_arena();
     let converted = match result {
@@ -120,7 +128,7 @@ where
         &mut crate::optimizer::rewrite::context::RewriteContext,
     ) -> Result<PlanRewriteResult, crate::compiler::SqlCompileError>,
 {
-    let plan = opt_expr_to_plan(expr, ctx);
+    let plan = opt_expr_to_plan(expr, ctx)?;
     let result = f(plan, ctx)?;
     let arena = ctx.scalar_arena();
     let converted = match result {

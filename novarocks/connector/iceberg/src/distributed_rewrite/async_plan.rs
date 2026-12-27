@@ -22,7 +22,7 @@ use crate::catalog_control::statistics::scoped_cpu::{
     scoped_snapshot::{ScopedReadSnapshot, SnapshotReadKind, drive_read_snapshot},
 };
 use crate::read_snapshot::scoped_capture::{CaptureScope, ReadFailure};
-use novarocks_connector_api::connector::ProviderMetadataCpuPort;
+use novarocks_connector_api::connector::ConnectorMetadataCpuPort;
 use novarocks_connector_api::connector::{
     ConnectorMetadata, ConnectorOriginalResultScope, ConnectorRewritePlanSource,
     ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ConnectorTableRequest,
@@ -66,8 +66,8 @@ struct PlanBody {
     result: Option<Result<Arc<ConnectorDistributedRewritePlan>, ConnectorError>>,
 }
 pub(super) struct RewritePlanOriginal {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     body: Mutex<Option<PlanBody>>,
 }
 struct BodyLoan<'a> {
@@ -93,7 +93,7 @@ pub(crate) fn formation_failure(
 ) -> ConnectorError {
     use novarocks_connector_api::connector::{ConnectorScopedBeginCause, OriginalResultCheckClass};
     let kind = match &cause {
-        ConnectorScopedBeginCause::Provider(error) => error.kind(),
+        ConnectorScopedBeginCause::Connector(error) => error.kind(),
         ConnectorScopedBeginCause::OriginalResult(error) => match error.class() {
             OriginalResultCheckClass::Coverage => ConnectorErrorKind::ResourceExhausted,
             OriginalResultCheckClass::Control => ConnectorErrorKind::Interrupted,
@@ -113,7 +113,7 @@ fn with_original_creation<T>(
         &mut novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation<'_>,
     ) -> Result<
         T,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     >,
 ) -> Result<T, ConnectorError> {
     let capture = body.capture.as_ref().expect("original Rewrite capture");
@@ -130,10 +130,10 @@ fn with_original_creation<T>(
     Ok(value)
 }
 impl RewritePlanCpuSource for RewritePlanOriginal {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     fn run_plan(&self) {
@@ -145,13 +145,13 @@ impl RewritePlanCpuSource for RewritePlanOriginal {
             CpuPhase::Metadata => {
                 body.metadata_result = Some((|| {
                     let metadata = with_original_creation(body, |creation| {
-                        body.control.provider.create_rewrite_table_borrowed(
+                        body.control.connector.create_rewrite_table_borrowed(
                             body.facts.as_ref().expect("original metadata facts"),
                             creation,
                         )
                     })?;
                     if metadata.identity != body.source_request.table
-                        || metadata.table.owner() != &body.control.key.instance_id
+                        || metadata.table.owner() != &body.control.key.catalog_name
                     {
                         return Err(invalid(
                             "Rewrite metadata differs from its selected original target",
@@ -250,7 +250,7 @@ pub(super) fn prepare_source_in(
         .as_ref()
         .ok_or_else(|| invalid("rewrite source request is empty"))?;
     original.validate()?;
-    if original.table.instance_id != control.key.instance_id {
+    if original.table.catalog_name != control.key.catalog_name {
         return Err(invalid("rewrite source request has a foreign generation"));
     }
     let operation = CatalogOperation::RewriteDataFiles;
@@ -301,7 +301,7 @@ impl RewritePlanSource {
     async fn prepare_original(
         &mut self,
         cpu: &dyn RewriteCpuPort,
-        metadata_cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        metadata_cpu: &Arc<dyn ConnectorMetadataCpuPort>,
         capture: &ConnectorOriginalResultScope,
     ) -> Result<(), ConnectorError> {
         let result = self.prepare_steps(cpu, metadata_cpu, capture).await;
@@ -313,7 +313,7 @@ impl RewritePlanSource {
     async fn prepare_steps(
         &mut self,
         cpu: &dyn RewriteCpuPort,
-        metadata_cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        metadata_cpu: &Arc<dyn ConnectorMetadataCpuPort>,
         capture: &ConnectorOriginalResultScope,
     ) -> Result<(), ConnectorError> {
         if self.prepared {
@@ -347,7 +347,7 @@ impl RewritePlanSource {
             .and_then(std::sync::Weak::upgrade)
             .ok_or_else(|| invalid("Rewrite metadata source has no live original MIO"))?;
         let preparation = control
-            .provider
+            .connector
             .prepare_table(ConnectorTableRequest {
                 table: request.table.clone(),
                 resolution: ConnectorTableResolution::StrictBaseTable,
@@ -355,7 +355,7 @@ impl RewritePlanSource {
             })
             .await?;
         let facts = preparation
-            .into_facts::<crate::metadata::IcebergPreparedTableFacts>(&control.key.instance_id)?;
+            .into_facts::<crate::metadata::IcebergPreparedTableFacts>(&control.key.catalog_name)?;
         {
             let mut loan = BodyLoan::take(&self.original);
             let body = loan.body.as_mut().unwrap();
@@ -376,7 +376,7 @@ impl RewritePlanSource {
         };
         if let Some(snapshot) = table.metadata().current_snapshot_id() {
             self.snapshot_source = Some(IcebergMetadataCpuOriginal::read_snapshot_source(
-                control.provider.as_ref().clone(),
+                control.connector.as_ref().clone(),
                 table.clone(),
                 snapshot,
                 request.context.clone(),
@@ -420,7 +420,7 @@ impl ConnectorRewritePlanSource for RewritePlanSource {
     fn prepare<'a>(
         &'a mut self,
         cpu: &'a dyn RewriteCpuPort,
-        metadata_cpu: &'a Arc<dyn ProviderMetadataCpuPort>,
+        metadata_cpu: &'a Arc<dyn ConnectorMetadataCpuPort>,
         capture: &'a ConnectorOriginalResultScope,
     ) -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ConnectorError>> + Send + 'a>>
     {
@@ -453,7 +453,7 @@ impl ConnectorRewritePlanSource for RewritePlanSource {
             .as_ref()
             .ok_or_else(|| invalid("Rewrite original metadata was already received"))?;
         if metadata.identity != self.request.table
-            || metadata.table.owner() != &body.control.key.instance_id
+            || metadata.table.owner() != &body.control.key.catalog_name
         {
             return Err(invalid("Rewrite table differs from its original target"));
         }

@@ -43,8 +43,8 @@ CREATE MATERIALIZED VIEW ${case_db}.trc_l7_bad_min_star AS SELECT k, MIN(*) AS i
 
 -- query 5
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
-CREATE MATERIALIZED VIEW ${case_db}.trc_l7_retired_call AS
-SELECT md5sum(s) AS v FROM ${case_db}.trc_l7_measurements;
+CREATE MATERIALIZED VIEW ${case_db}.trc_l7_unknown_call AS
+SELECT not_registered(s) AS v FROM ${case_db}.trc_l7_measurements;
 
 -- query 6
 -- @skip_result_check=true
@@ -108,7 +108,7 @@ WHERE catalog_name = 'ice_rest'
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_bad_avg_star;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_bad_avg_string;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_bad_min_star;
-DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_retired_call;
+DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_unknown_call;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_count_filtered;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_count_control;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.trc_l7_unnamed_avg;

@@ -21,7 +21,7 @@ use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::{ConnectorReadSelector, ConnectorTablePlanningFacts};
 use novarocks_sql::binding::SqlTableBindingAllocator;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, ProviderReadFact, SqlFactBatch, SqlNeedBatch, StatisticsFact,
+    CatalogRelationFact, ConnectorReadFact, SqlFactBatch, SqlNeedBatch, StatisticsFact,
 };
 use novarocks_sql::planning::catalog::{
     ConnectorReadTableFacts, catalog_table, materialize_connector_read_table,
@@ -33,13 +33,21 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlSessionContext, SqlStatementInput,
 };
 
-pub fn approx_sql_source(sql: &str) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    approx_sql_source_with_semantics(sql, novarocks_sql::sql_mode::SqlSemanticSettings::default())
+pub fn approx_sql_source_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    approx_sql_source_with_semantics(
+        functions,
+        sql,
+        novarocks_sql::sql_mode::SqlSemanticSettings::default(),
+    )
 }
 fn approx_sql_source_with_semantics(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
@@ -60,8 +68,8 @@ fn approx_sql_source_with_semantics(
             },
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Arc::new(functions.metadata().clone()),
+        functions,
         // Explicit fixture admission; neither capacity grant nor defaults.
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
             max_rows: 64,
@@ -169,11 +177,12 @@ fn approx_sql_source_with_semantics(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             ),
-            SqlNeedBatch::ProviderReads(needs) => SqlFactBatch::ProviderReads(
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()
                     .map(|need| {
-                        ProviderReadFact::negotiated(need, crate::provider_contract(need)).unwrap()
+                        ConnectorReadFact::negotiated(need, crate::connector_contract(need))
+                            .unwrap()
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),

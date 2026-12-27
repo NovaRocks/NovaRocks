@@ -94,6 +94,7 @@ fn native_reader_uses_the_scan_head_and_the_carriers_own_binding() {
     let carrier = snapshot(17, ConnectorSnapshotOperation::Append, &view);
     let mut root = published.versions.binding_document.clone();
     root.occurrences[0].paths[0].read_declaration = Some(Bytes::from_static(b"new reading"));
+    root.view.as_mut().unwrap().policy_applied = true;
     let current = build_view_keyed_versions(
         &published.interpretation,
         root,
@@ -129,6 +130,23 @@ fn native_reader_uses_the_scan_head_and_the_carriers_own_binding() {
         current.binding.identity()
     );
     assert_eq!(observed.versions, published.versions);
+    assert!(
+        current
+            .binding_document
+            .view
+            .as_ref()
+            .unwrap()
+            .policy_applied
+    );
+    assert!(
+        !observed
+            .versions
+            .binding_document
+            .view
+            .as_ref()
+            .unwrap()
+            .policy_applied
+    );
     assert_eq!(
         observed.servable_publication(),
         published.publication.as_ref()
@@ -138,7 +156,7 @@ fn native_reader_uses_the_scan_head_and_the_carriers_own_binding() {
     assert_eq!(projection.publication_carrier_snapshot(), Some(17));
     assert_eq!(
         projection.data_eligibility(),
-        Some(MvCurrentDataEligibility::Servable)
+        MvCurrentDataEligibility::Servable
     );
 
     view.versions.remove(&published.versions.binding.identity());
@@ -264,7 +282,7 @@ fn content_changes_and_expired_history_retain_distinct_absence_and_the_visited_p
         let projection = MvKeyedDocumentProjection::try_from_current(observed).unwrap();
         assert_eq!(
             projection.data_eligibility(),
-            Some(MvCurrentDataEligibility::Unattributed)
+            MvCurrentDataEligibility::Unattributed
         );
     }
 }

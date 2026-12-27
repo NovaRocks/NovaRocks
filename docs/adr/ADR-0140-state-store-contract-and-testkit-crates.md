@@ -5,7 +5,9 @@ domain: [crate-boundary, provider-spi]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0190]
+partially-superseded-by: [ADR-0190, ADR-0343]
+partially-superseded-scope:
+  ADR-0343: "Storage API and testkit only. Provider and test isolation remain."
 date: 2026-09-09
 provenance:
   - "discussion: 2026-09-09 StateStore contract package independence and test-mechanics isolation"

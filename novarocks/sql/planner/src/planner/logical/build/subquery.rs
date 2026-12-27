@@ -66,7 +66,6 @@ fn project_mark_key(
     name: String,
     factory: &mut ColumnRefFactory,
     preserve_input: bool,
-    guard: Option<TypedExpr>,
 ) -> Result<(LogicalPlanNode, TypedExpr), SqlCompileError> {
     let novarocks_functions::FunctionResultType::Scalar(value_type) = &binding.selected.result_type
     else {
@@ -78,9 +77,6 @@ fn project_mark_key(
         return Err("JSON key normalization binding must produce ordinary Binary".into());
     }
     let value_type = value_type.clone();
-    if guard.is_some() && !value_type.nullable() {
-        return Err("guarded JSON mark key requires a nullable exact binding".into());
-    }
     let column_id = factory.create(None, name.clone(), value_type.clone());
     let mut items = if preserve_input {
         plan_output_columns(&input)?
@@ -110,10 +106,6 @@ fn project_mark_key(
             args: (vec![source]).into(),
             distinct: false,
         },
-    };
-    let key = match guard {
-        Some(guard) => crate::analyzer::case_for_mark_demand(guard, key),
-        None => key,
     };
     items.push(ProjectItem {
         expr: key,
@@ -186,9 +178,6 @@ pub(super) fn wrap_scalar_applies(
         let right = plan_scoped_query(spec.inner, cte_registry, factory, control)?;
 
         if let Some(mark) = spec.relation_mark {
-            for projection in mark.demand_projections {
-                current = append_mark_projection(current, projection.into_planner())?;
-            }
             let probe = spec
                 .mark_probe
                 .ok_or("relation mark has no materialized probe")?;
@@ -217,15 +206,10 @@ pub(super) fn wrap_scalar_applies(
             let crate::analysis::JsonMarkKeyBindings {
                 keys: [probe_binding, build_binding],
                 equality,
-                demand_projections,
-                demand_column,
                 build_probe,
             } = spec
                 .mark_key_bindings
                 .ok_or("JSON mark join has no authored key bindings")?;
-            for projection in demand_projections {
-                current = append_mark_projection(current, projection.into_planner())?;
-            }
             let probe_type = probe.value_type.clone();
             let probe_name = format!("__in_probe_{}", spec.subquery_id);
             let probe_id = factory.create(None, probe_name.clone(), probe_type.clone());
@@ -251,7 +235,6 @@ pub(super) fn wrap_scalar_applies(
                 format!("__in_probe_key_{}", spec.subquery_id),
                 factory,
                 true,
-                demand_column,
             )?;
             let (build_plan, build_key) = project_mark_key(
                 right,
@@ -260,7 +243,6 @@ pub(super) fn wrap_scalar_applies(
                 format!("__in_build_key_{}", spec.subquery_id),
                 factory,
                 false,
-                None,
             )?;
             let predicate =
                 crate::common::binary_operator::typed_call(equality, vec![probe_key, build_key]);

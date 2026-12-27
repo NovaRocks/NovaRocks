@@ -19,13 +19,13 @@ use super::*;
 use crate::commit::conflict_scope::tests::{metadata, preparation};
 use crate::iceberg::spec::{PrimitiveType, Type};
 use novarocks_connector_api::connector::ConnectorProcessLocalPayload;
-use novarocks_connector_types::ConnectorProviderBinding;
+use novarocks_connector_types::LocalConnectorBinding;
 use novarocks_connector_types::TupleDomain;
 
-pub(super) fn owner(instance: &str, incarnation: [u8; 16]) -> ConnectorProviderBindingKey {
-    ConnectorProviderBinding::try_new(
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("valid static provider identity"),
+pub(super) fn owner(instance: &str, incarnation: [u8; 16]) -> LocalConnectorBindingKey {
+    LocalConnectorBinding::try_new(
+        novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("valid static connector identity"),
         instance,
         incarnation,
         "receiving",
@@ -38,7 +38,7 @@ pub(super) fn owner(instance: &str, incarnation: [u8; 16]) -> ConnectorProviderB
 pub(super) fn sealed(
     metadata: &TableMetadata,
     binding: RewrittenTargetBinding,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
 ) -> ConnectorRewrittenTargetFact {
     let fact = IcebergRewrittenTargetFact::new(
         binding,
@@ -65,7 +65,7 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
         snapshot_id: metadata.current_snapshot_id(),
         preparation_identity: issued.preparation_identity().clone(),
     };
-    let provider = owner("receiving", [2; 16]);
+    let connector = owner("receiving", [2; 16]);
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let targets = [IcebergSealedWriteTarget::new(
         target,
@@ -73,7 +73,7 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
     )];
     let mut receiving = IcebergReceiving::new(None);
     receiving
-        .bind_rewritten_target(provider.clone(), original.clone(), &metadata)
+        .bind_rewritten_target(connector.clone(), original.clone(), &metadata)
         .unwrap();
     let proof = received_write_proof(
         target,
@@ -89,7 +89,7 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
                 table_uuid: uuid::Uuid::nil(),
                 ..original.clone()
             },
-            provider.clone(),
+            connector.clone(),
         )),
         Some(sealed(
             &metadata,
@@ -97,7 +97,7 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
                 snapshot_id: Some(77),
                 ..original.clone()
             },
-            provider.clone(),
+            connector.clone(),
         )),
         Some(sealed(
             &metadata,
@@ -105,7 +105,7 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
                 preparation_identity: independent.preparation_identity().clone(),
                 ..original.clone()
             },
-            provider.clone(),
+            connector.clone(),
         )),
         Some(sealed(
             &metadata,
@@ -113,8 +113,8 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
             owner("receiving", [3; 16]),
         )),
         Some(ConnectorProcessLocalPayload::new(
-            provider.clone(),
-            Arc::new("not a provider fact"),
+            connector.clone(),
+            Arc::new("not a connector fact"),
         )),
     ];
     for wrong in wrong_facts {
@@ -131,7 +131,7 @@ fn rewritten_target_must_come_from_the_exact_admitted_table_snapshot_and_prepara
             preparation_identity: issued.clone().preparation_identity().clone(),
             ..original
         },
-        provider,
+        connector,
     );
     receiving
         .begin_query(query, &[target], &mut production, &targets, Some(&good))

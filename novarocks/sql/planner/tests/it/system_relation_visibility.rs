@@ -52,6 +52,7 @@ fn declarations(need: &CatalogRelationNeed) -> Arc<SystemTableDeclaration> {
 fn start(statement: SqlStatementInput) -> SqlCompileProgress {
     let control = SqlCompileControl::unbounded();
     let request = crate::fixtures::plan_request(
+        installed![Value],
         statement,
         SqlCompileIntent::Query,
         crate::fixtures::session(Default::default(), false),
@@ -94,7 +95,7 @@ fn lookup(sql: &str) -> Result<SqlCompileProgress, SqlCompileProgressError> {
 
 fn fields(progress: SqlCompileProgress) -> Vec<String> {
     let compilation = pending(progress);
-    let SqlNeedBatch::ProviderInputs {
+    let SqlNeedBatch::ConnectorInputs {
         reads,
         system_tables,
     } = compilation.needs()
@@ -111,7 +112,7 @@ fn fields(progress: SqlCompileProgress) -> Vec<String> {
         .collect::<Vec<_>>();
     let completed = SqlCompiler::finish(
         compilation,
-        SqlFactBatch::ProviderInputs {
+        SqlFactBatch::ConnectorInputs {
             reads: Box::default(),
             system_tables: snapshots.into(),
         },
@@ -150,7 +151,7 @@ fn star_and_aliases_use_visible_system_fields_in_declaration_order() {
     }
     let compilation =
         pending(lookup("SELECT a.state FROM system.metadata.fixture a(name, state)").unwrap());
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = compilation.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = compilation.needs() else {
         panic!();
     };
     assert_eq!(system_tables[0].required_columns(), &[2]);
@@ -171,7 +172,7 @@ fn hidden_system_field_is_explicitly_resolvable_and_has_original_ordinal() {
     ] {
         let progress = lookup(sql).unwrap();
         let compilation = pending(progress);
-        let SqlNeedBatch::ProviderInputs { system_tables, .. } = compilation.needs() else {
+        let SqlNeedBatch::ConnectorInputs { system_tables, .. } = compilation.needs() else {
             panic!();
         };
         assert_eq!(system_tables[0].required_columns(), &[1]);
@@ -235,7 +236,7 @@ fn private_system_relation_requires_original_statement_input() {
     .unwrap();
     let progress = start(statement);
     let compilation = pending(progress);
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = compilation.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = compilation.needs() else {
         panic!("private FROM should proceed directly to snapshot collection");
     };
     assert_eq!(system_tables.len(), 1);
@@ -258,4 +259,18 @@ fn private_system_relation_requires_original_statement_input() {
     };
     assert_eq!(needs.len(), 1);
     assert_eq!(needs[0].relation().table, "private_label");
+}
+
+#[test]
+fn exclude_columns_does_not_address_or_return_hidden_fields() {
+    let sql = "SELECT * FROM TABLE(exclude_columns(TABLE(system.metadata.fixture), DESCRIPTOR(public_name)))";
+    assert_eq!(fields(lookup(sql).unwrap()), ["public_state"]);
+    let sql = "SELECT * FROM TABLE(exclude_columns(TABLE(system.metadata.fixture), DESCRIPTOR(hidden_detail)))";
+    let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) = lookup(sql) else {
+        panic!("hidden fields do not belong to the descriptor domain")
+    };
+    assert_eq!(
+        error.kind(),
+        novarocks_sql::analyze_error::AnalyzeErrorKind::InvalidFunctionArgument
+    );
 }

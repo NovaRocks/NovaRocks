@@ -16,23 +16,19 @@
 // under the License.
 
 //! CREATE TABLE and SET PROPERTIES retain the admitted generation through
-//! publication, one permitted observation, and actual Provider/CPU/I/O exit.
+//! publication, one permitted observation, and actual Connector/CPU/I/O exit.
 
 use super::{
     QueryCancellationView, QueryServiceError, governed_cancellation_error,
     product_command_service_error,
 };
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::mutation::{
     CompletedCatalogMutation, MutationSendState, ResolvedCatalogMutation,
     command_error_from_connector, present_catalog_mutation_command_result,
 };
-use crate::mv::domain::{
-    iceberg_guard::{
-        IcebergMvUserMutation,
-        reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async,
-    },
-    readiness::MvReadinessPort,
+use crate::mv::domain::iceberg_guard::{
+    IcebergMvUserMutation, reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async,
 };
 use crate::query_execution::{
     internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
@@ -40,11 +36,13 @@ use crate::query_execution::{
 use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationReceipt,
     ConnectorCatalogMutationReceiving, ConnectorCatalogMutationReconcileRequest,
-    ConnectorCatalogMutationRequest, ConnectorOperationControl, ConnectorRequestContext,
-    ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationOutcome,
-    MvStorageObservationPort, ProviderMetadataCpuPort,
+    ConnectorCatalogMutationRequest, ConnectorMetadataCpuPort, ConnectorOperationControl,
+    ConnectorRequestContext, ExternalMutationEffect, ExternalMutationEvidence,
+    ExternalMutationOutcome, MvStorageObservationPort,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::{
         CatalogNamespacePropertyBinding, CatalogTablePropertyBinding, CommandContext, CommandError,
@@ -56,7 +54,7 @@ use novarocks_query::{
         StatementActionValue, StatementCommandCompletion,
     },
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkError};
+use novarocks_query_results::ResultWindowAlias;
 use std::{
     future::Future,
     pin::Pin,
@@ -69,7 +67,7 @@ type MutationFuture = Pin<Box<dyn Future<Output = CallResult> + Send>>;
 
 enum CallResult {
     GuardRefused(QueryServiceError),
-    Provider(Result<(), ConnectorError>),
+    Connector(Result<(), ConnectorError>),
 }
 
 /// Process-owned inputs to the existing MV mutation guard. A SET borrows
@@ -77,15 +75,11 @@ enum CallResult {
 #[derive(Clone)]
 pub(crate) struct AlterTableMvGuard {
     storage: Arc<dyn MvStorageObservationPort>,
-    readiness: Arc<MvReadinessPort>,
 }
 
 impl AlterTableMvGuard {
-    pub(crate) fn new(
-        storage: Arc<dyn MvStorageObservationPort>,
-        readiness: Arc<MvReadinessPort>,
-    ) -> Self {
-        Self { storage, readiness }
+    pub(crate) fn new(storage: Arc<dyn MvStorageObservationPort>) -> Self {
+        Self { storage }
     }
 
     async fn check(
@@ -94,23 +88,22 @@ impl AlterTableMvGuard {
         context: ConnectorRequestContext,
     ) -> Result<(), QueryServiceError> {
         let MutationBinding::Table(table) = binding else {
-            return Err(work_service(WorkError::Conflict));
+            return Err(work_service(StatementError::Conflict));
         };
         let identity = table.table();
         let cpu = context
             .metadata_cpu()
             .cloned()
-            .ok_or_else(|| work_service(WorkError::Conflict))?;
-        let target = TargetBackend {
-            provider_id: table.mutation().descriptor().provider_id.clone(),
-            catalog: identity.instance_id.as_str().to_owned(),
+            .ok_or_else(|| work_service(StatementError::Conflict))?;
+        let target = ResolvedTableTarget {
+            connector_name: table.mutation().descriptor().connector_name.clone(),
+            catalog: identity.catalog_name.as_str().to_owned(),
             namespace: identity.namespace.to_string(),
             table: identity.table.to_string(),
         };
         reject_if_iceberg_mv_table_with_governed_planning_pin_and_context_async(
             self.storage.as_ref(),
             table.planning(),
-            self.readiness.as_ref(),
             &target,
             IcebergMvUserMutation::AlterTable,
             context.clone(),
@@ -118,7 +111,7 @@ impl AlterTableMvGuard {
         )
         .await?;
         // A cancellation can arrive while the original guard is awaiting
-        // metadata. Observe it before installing the Provider mutation call.
+        // metadata. Observe it before installing the Connector mutation call.
         context
             .check_active()
             .map_err(|error| product_command_service_error(command_error_from_connector(error)))
@@ -156,7 +149,7 @@ impl PreparedTableMutationInput {
             }
         };
         if table != binding.table() {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         Self::checked(MutationBinding::Table(binding), original_request)
     }
@@ -174,7 +167,7 @@ impl PreparedTableMutationInput {
             ));
         };
         if namespace != binding.namespace() {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         Self::checked(MutationBinding::Namespace(binding), original_request)
     }
@@ -183,15 +176,15 @@ impl PreparedTableMutationInput {
         binding: MutationBinding,
         original_request: ConnectorCatalogMutationRequest,
     ) -> Result<Self, CommandError> {
-        if original_request.target.instance_id != binding.mutation().descriptor().instance_id
+        if original_request.target.catalog_name != binding.mutation().descriptor().catalog_name
             || original_request.target.incarnation != binding.planning().binding().incarnation()
         {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         if original_request.context.io_admission().is_some()
             || original_request.context.metadata_cpu().is_some()
         {
-            return Err(work_command(WorkError::Conflict));
+            return Err(work_command(StatementError::Conflict));
         }
         // SPI execute owns a request while reconciliation borrows the
         // original request. This one necessary body copy belongs to the
@@ -264,7 +257,9 @@ impl Call {
         } else {
             assert!(!self.started, "one original catalog execute call");
             self.started = true;
-            self.future = Some(Box::pin(async move { CallResult::Provider(execute.await) }));
+            self.future = Some(Box::pin(
+                async move { CallResult::Connector(execute.await) },
+            ));
         }
     }
     fn start_guarded(
@@ -277,7 +272,7 @@ impl Call {
         self.guarded = true;
         self.future = Some(Box::pin(async move {
             match guard.await {
-                Ok(()) => CallResult::Provider(execute.await),
+                Ok(()) => CallResult::Connector(execute.await),
                 Err(error) => CallResult::GuardRefused(error),
             }
         }));
@@ -308,7 +303,7 @@ impl Call {
                     &receiving,
                 )
                 .await;
-            CallResult::Provider(result)
+            CallResult::Connector(result)
         }));
     }
     fn poll(&mut self, cx: &mut Context<'_>) {
@@ -322,7 +317,7 @@ impl Call {
         let result = future.as_mut().poll(cx);
         self.in_poll = false;
         if let Poll::Ready(result) = result {
-            // SPI kept its raw verdict before Provider Drop. Keep this outer
+            // SPI kept its raw verdict before Connector Drop. Keep this outer
             // result too, before dropping its original future.
             self.result = Some(result);
             self.dropping = true;
@@ -335,7 +330,7 @@ impl Call {
         (self.in_poll || self.dropping || self.receiving.foreign_exit_unproven()).then(|| {
             StatementBackendHealthFailure::actual_exit_unproven(
                 "table mutation original future exit is unproven",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             )
         })
     }
@@ -348,7 +343,7 @@ impl Call {
         // publication happened. It is never an external-effect proof.
         self.exited
             && self.health().is_none()
-            && (!observed.provider_call_started() || observed.provider_exited())
+            && (!observed.connector_call_started() || observed.connector_call_exited())
     }
     fn outcome(&self) -> Result<Outcome, ConnectorError> {
         assert!(
@@ -360,7 +355,7 @@ impl Call {
             Some(Ok(outcome)) => Ok(outcome.clone()),
             Some(Err(error)) => Err(error.clone()),
             None => match self.result.as_ref() {
-                Some(CallResult::Provider(Err(error))) => Err(error.clone()),
+                Some(CallResult::Connector(Err(error))) => Err(error.clone()),
                 _ => Err(ConnectorError::new(
                     ConnectorErrorKind::Internal,
                     "table mutation exited without an original validated outcome",
@@ -382,7 +377,7 @@ struct Source {
     cancellation: QueryCancellationView,
     wake: Arc<Wake>,
     io: Option<Arc<MetadataIoAdmission>>,
-    metadata_cpu: Option<Arc<dyn ProviderMetadataCpuPort>>,
+    metadata_cpu: Option<Arc<dyn ConnectorMetadataCpuPort>>,
     setup_attempted: bool,
     bootstrap_ready: bool,
     execute: Call,
@@ -436,7 +431,7 @@ impl Source {
         }
     }
     fn fail_before_call(&mut self, error: QueryServiceError) {
-        assert!(!self.execute.started, "do not replace a Provider verdict");
+        assert!(!self.execute.started, "do not replace a Connector verdict");
         self.before_call_failure.get_or_insert(error);
     }
     fn setup(&mut self, owner: &mut GovernedActionContext<'_>) {
@@ -454,15 +449,15 @@ impl Source {
             let original = owner
                 .execution_owner_slot()
                 .as_ref()
-                .ok_or_else(|| work_command(WorkError::Conflict))?;
-            if !original.is_for_scope(self.command.scope()) {
-                return Err(work_command(WorkError::Conflict));
+                .ok_or_else(|| work_command(StatementError::Conflict))?;
+            if !original.same_statement(self.command.scope()) {
+                return Err(work_command(StatementError::Conflict));
             }
             if let Some(io) = self.io.as_ref() {
                 io.check_original_positive_owner(original)
                     .map_err(work_command)?;
                 // The original LIKE Source already activated this Root.
-                // The Provider extends that admission when routing each
+                // The Connector extends that admission when routing each
                 // actual target request.
                 self.bootstrap_ready = true;
             } else {
@@ -495,7 +490,7 @@ impl Source {
                     .map_err(work_command)?,
                 ),
                 (MutationBinding::Namespace(_), None) => None,
-                _ => return Err(work_command(WorkError::Conflict)),
+                _ => return Err(work_command(StatementError::Conflict)),
             };
             self.metadata_cpu.clone_from(&port);
             let PreparedTableMutationInput {
@@ -539,7 +534,7 @@ impl Source {
         } else if self.before_call_failure.is_none() {
             match owner.execution_owner_slot().as_ref() {
                 Some(original) => io.poll_progress(original, cx),
-                None => Err(WorkError::Conflict),
+                None => Err(StatementError::Conflict),
             }
         } else {
             return;
@@ -562,7 +557,7 @@ impl Source {
         if let Some(error) = self.execute.guard_refusal() {
             assert!(
                 !self.execute.possible_send(),
-                "guard refusal precedes Provider mutation"
+                "guard refusal precedes Connector mutation"
             );
             self.before_call_failure
                 .get_or_insert_with(|| error.clone());
@@ -616,7 +611,7 @@ impl Source {
                 Poll::Pending => return Poll::Pending,
                 Poll::Ready(Err(error)) => {
                     // A failed close is not an actual-exit receipt, even if
-                    // the Provider business result is already available.
+                    // the Connector business result is already available.
                     self.health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                         "table mutation metadata CPU close is unproven",
                         Arc::new(error),
@@ -681,7 +676,7 @@ impl Source {
             None => Err(self
                 .before_call_failure
                 .take()
-                .expect("pre-call refusal or Provider verdict")),
+                .expect("pre-call refusal or Connector verdict")),
         };
         // Cleanup can fail a successful command without erasing the effect.
         let selected = match primary {
@@ -722,7 +717,7 @@ impl GovernedStatementAction for Action {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "table mutation residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         *target = self
@@ -746,8 +741,8 @@ impl GovernedStatementAction for Action {
             if let Some(reason) = owner.cancellation().reason() {
                 source.fail_before_call(governed_cancellation_error(reason));
             }
-            if !source.window.is_for_scope(owner.scope()) {
-                source.fail_before_call(work_service(WorkError::Conflict));
+            if !source.window.belongs_to(owner.scope().results()) {
+                source.fail_before_call(work_service(StatementError::Conflict));
             }
         }
         source.setup(owner);
@@ -760,7 +755,7 @@ impl GovernedStatementAction for Action {
         source.select();
         source.reconcile.poll(cx);
         source.select();
-        // The Provider poll may have published another request to this SAME
+        // The Connector poll may have published another request to this SAME
         // admission. A borrowed wait cancellation never drops these futures.
         source.progress_io(owner, cx);
         if source.health().is_some() {
@@ -769,6 +764,15 @@ impl GovernedStatementAction for Action {
         if source.resolved.is_none() && source.before_call_failure.is_none() {
             return Poll::Pending;
         }
+        if let Some(error) = &source.before_call_failure {
+            owner.query_cancellation().fail(error);
+        } else if let Some(resolved) = source.resolved.clone()
+            && let Err(error) = present_catalog_mutation_command_result(resolved)
+        {
+            owner
+                .query_cancellation()
+                .fail(&product_command_service_error(error));
+        }
         std::task::ready!(source.poll_closed(cx));
         self.effect = source.effect();
         self.delivered = true;
@@ -776,14 +780,18 @@ impl GovernedStatementAction for Action {
     }
 }
 impl GovernedStatementResidual for Source {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.health() {
             return Poll::Ready(Err(health));
         }
-        self.poll_closed(cx).map(|()| Ok(()))
+        self.poll_closed(cx)
+            .map(|()| Ok(ResidualDisposition::Retired))
     }
 }
 fn select_recovery(
@@ -815,10 +823,10 @@ fn resolve(outcome: Outcome) -> ResolvedCatalogMutation {
         }
     }
 }
-fn work_command(error: WorkError) -> CommandError {
+fn work_command(error: StatementError) -> CommandError {
     CommandError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
-fn work_service(error: WorkError) -> QueryServiceError {
+fn work_service(error: StatementError) -> QueryServiceError {
     product_command_service_error(work_command(error))
 }
 
@@ -892,13 +900,13 @@ fn prepare_mutation_owned(
         ConnectorCatalogMutationOperation::SetTableProperties { .. }
     );
     if requires_guard != alter_guard.is_some() {
-        return Err(work_command(WorkError::Conflict));
+        return Err(work_command(StatementError::Conflict));
     }
     let window = command
         .result_window_alias()
-        .ok_or_else(|| work_command(WorkError::Conflict))?;
-    if !window.is_for_scope(command.scope()) {
-        return Err(work_command(WorkError::Conflict));
+        .ok_or_else(|| work_command(StatementError::Conflict))?;
+    if !window.belongs_to(command.scope().results()) {
+        return Err(work_command(StatementError::Conflict));
     }
     Ok(Action {
         source: Some(Box::new(Source {
@@ -933,18 +941,17 @@ mod recovery_tests {
     use super::*;
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ConnectorProviderId, ConnectorTableIdentity, DdlPropertyChange, DdlPropertyValue,
-        ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorName, ConnectorTableIdentity,
+        DdlPropertyChange, DdlPropertyValue, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use std::{
         sync::atomic::{AtomicBool, AtomicUsize, Ordering},
         task::Waker,
     };
 
-    struct Provider {
-        descriptor: ConnectorInstanceDescriptor,
-        epoch: ProviderBindingEpoch,
+    struct Connector {
+        descriptor: CatalogConnectorBinding,
+        epoch: LocalConnectorBindingEpoch,
         released: AtomicBool,
         calls: AtomicUsize,
         drops: AtomicUsize,
@@ -953,14 +960,14 @@ mod recovery_tests {
         panic_drop: bool,
         effect: ExternalMutationEffect,
     }
-    impl Provider {
+    impl Connector {
         fn new(raw_error: bool, panic_drop: bool) -> Arc<Self> {
             Arc::new(Self {
-                descriptor: ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("c").unwrap(),
+                descriptor: CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("c").unwrap(),
                 },
-                epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
+                epoch: novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 released: AtomicBool::new(false),
                 calls: AtomicUsize::new(0),
                 drops: AtomicUsize::new(0),
@@ -987,15 +994,16 @@ mod recovery_tests {
             .unwrap();
             let request = ConnectorCatalogMutationRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
-                target: ConnectorProviderBindingKey {
-                    instance_id: self.descriptor.instance_id.clone(),
+                target: LocalConnectorBindingKey {
+                    catalog_name: self.descriptor.catalog_name.clone(),
                     incarnation: self.epoch,
                 },
                 operation: if guard.is_some() {
                     ConnectorCatalogMutationOperation::SetTableProperties {
+                        mv_scope: None,
                         expected_mv: None,
                         table: ConnectorTableIdentity {
-                            instance_id: self.descriptor.instance_id.clone(),
+                            catalog_name: self.descriptor.catalog_name.clone(),
                             namespace: Arc::from("db"),
                             table: Arc::from("t"),
                         },
@@ -1008,7 +1016,7 @@ mod recovery_tests {
                 } else {
                     ConnectorCatalogMutationOperation::CreateTable {
                         table: ConnectorTableIdentity {
-                            instance_id: self.descriptor.instance_id.clone(),
+                            catalog_name: self.descriptor.catalog_name.clone(),
                             namespace: Arc::from("db"),
                             table: Arc::from("t"),
                         },
@@ -1020,9 +1028,7 @@ mod recovery_tests {
                 },
                 context: ConnectorRequestContext::try_new(
                     std::time::Instant::now() + std::time::Duration::from_secs(30),
-                    ConnectorStopOwner::new().view(),
-                    1024,
-                    4096,
+                    novarocks_resource_api::stop::StopSource::new().view(),
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -1036,16 +1042,18 @@ mod recovery_tests {
                 call.start_guarded(guard, execute);
             } else {
                 call.started = true;
-                call.future = Some(Box::pin(async move { CallResult::Provider(execute.await) }));
+                call.future = Some(Box::pin(
+                    async move { CallResult::Connector(execute.await) },
+                ));
             }
             call
         }
     }
-    impl ConnectorCatalogMutation for Provider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorCatalogMutation for Connector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.epoch
         }
         fn execute(&self, _: ConnectorCatalogMutationRequest) -> Result<Outcome, ConnectorError> {
@@ -1070,14 +1078,14 @@ mod recovery_tests {
                 ))
                 .unwrap();
             Box::pin(Child {
-                provider: self,
+                connector: self,
                 request,
                 receiving,
             })
         }
     }
     struct Child<'a> {
-        provider: &'a Provider,
+        connector: &'a Connector,
         request: ConnectorCatalogMutationRequest,
         receiving: &'a ConnectorCatalogMutationReceiving,
     }
@@ -1086,27 +1094,28 @@ mod recovery_tests {
         fn poll(self: Pin<&mut Self>, _: &mut Context<'_>) -> Poll<Self::Output> {
             let this = self.get_mut();
             let receipt = ConnectorCatalogMutationReceipt::try_new(
-                this.provider.descriptor.clone(),
-                this.provider.epoch,
+                this.connector.descriptor.clone(),
+                this.connector.epoch,
                 this.request.operation_id,
                 this.request.operation.kind(),
                 None,
             )
             .unwrap();
-            if !this.provider.raw_error && this.provider.effect == ExternalMutationEffect::Applied {
+            if !this.connector.raw_error && this.connector.effect == ExternalMutationEffect::Applied
+            {
                 this.receiving.record_applied_receipt(&receipt).unwrap();
             }
-            if !this.provider.released.load(Ordering::Acquire) {
+            if !this.connector.released.load(Ordering::Acquire) {
                 return Poll::Pending;
             }
-            if this.provider.raw_error {
+            if this.connector.raw_error {
                 return Poll::Ready(Err(ConnectorError::from_domain(
                     ConnectorErrorKind::ResourceExhausted,
-                    WorkError::Capacity("original table call refusal"),
+                    StatementError::Capacity("original table call refusal"),
                 )));
             }
             Poll::Ready(Ok(Outcome::KnownCommitted {
-                effect: this.provider.effect,
+                effect: this.connector.effect,
                 receipt,
                 finalization: ExternalMutationFinalization::Complete,
                 cleanup: ExternalMutationFinalization::Complete,
@@ -1116,17 +1125,17 @@ mod recovery_tests {
     impl Drop for Child<'_> {
         fn drop(&mut self) {
             assert!(self.receiving.observation().raw_outcome().is_some());
-            self.provider.drops.fetch_add(1, Ordering::SeqCst);
+            self.connector.drops.fetch_add(1, Ordering::SeqCst);
             assert!(
-                !self.provider.panic_drop,
-                "actual Provider child destructor failure"
+                !self.connector.panic_drop,
+                "actual Connector child destructor failure"
             );
         }
     }
     #[test]
     fn borrowed_wait_does_not_replace_applied_original_or_certify_exit() {
-        let provider = Provider::new(false, false);
-        let mut call = provider.call();
+        let connector = Connector::new(false, false);
+        let mut call = connector.call();
         let mut cx = Context::from_waker(Waker::noop());
         {
             let mut borrowed = Box::pin(std::future::poll_fn(|cx| {
@@ -1137,15 +1146,15 @@ mod recovery_tests {
         }
         assert!(call.applied());
         assert!(!call.closed());
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.drops.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.drops.load(Ordering::SeqCst), 0);
         {
             let observed = call.receiving.observation();
             let actual = observed.original_owner().unwrap().value::<u8>("c").unwrap();
-            assert!(Arc::ptr_eq(actual, &provider.original));
-            assert!(!observed.provider_exited());
+            assert!(Arc::ptr_eq(actual, &connector.original));
+            assert!(!observed.connector_call_exited());
         }
-        provider.released.store(true, Ordering::Release);
+        connector.released.store(true, Ordering::Release);
         call.poll(&mut cx);
         assert!(call.closed());
         assert!(matches!(
@@ -1155,14 +1164,14 @@ mod recovery_tests {
                 ..
             })
         ));
-        assert_eq!(provider.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.drops.load(Ordering::SeqCst), 1);
     }
     #[test]
-    fn alter_guard_refusal_has_no_provider_call_and_requires_actual_exit() {
-        let provider = Provider::new(false, false);
+    fn alter_guard_refusal_has_no_connector_call_and_requires_actual_exit() {
+        let connector = Connector::new(false, false);
         let guard_ready = Arc::new(AtomicBool::new(false));
         let guard_view = guard_ready.clone();
-        let mut call = provider.call_with_guard(Some(std::future::poll_fn(move |_| {
+        let mut call = connector.call_with_guard(Some(std::future::poll_fn(move |_| {
             if !guard_view.load(Ordering::Acquire) {
                 return Poll::Pending;
             }
@@ -1180,7 +1189,7 @@ mod recovery_tests {
         }
         assert!(!call.possible_send());
         assert!(!call.closed());
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 0);
         guard_ready.store(true, Ordering::Release);
         call.poll(&mut cx);
         assert!(call.closed());
@@ -1189,15 +1198,15 @@ mod recovery_tests {
             call.guard_refusal().unwrap().message(),
             "original MV guard refused"
         );
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
-        assert_eq!(provider.drops.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.drops.load(Ordering::SeqCst), 0);
     }
     #[test]
     fn ordinary_table_proceeds_only_after_the_guard_opens() {
-        let provider = Provider::new(false, false);
+        let connector = Connector::new(false, false);
         let guard_ready = Arc::new(AtomicBool::new(false));
         let guard_view = guard_ready.clone();
-        let mut call = provider.call_with_guard(Some(std::future::poll_fn(move |_| {
+        let mut call = connector.call_with_guard(Some(std::future::poll_fn(move |_| {
             if guard_view.load(Ordering::Acquire) {
                 Poll::Ready(Ok(()))
             } else {
@@ -1207,28 +1216,28 @@ mod recovery_tests {
         let mut cx = Context::from_waker(Waker::noop());
         call.poll(&mut cx);
         assert!(!call.possible_send());
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 0);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 0);
         guard_ready.store(true, Ordering::Release);
         call.poll(&mut cx);
         assert!(call.possible_send());
         assert!(!call.closed());
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-        provider.released.store(true, Ordering::Release);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        connector.released.store(true, Ordering::Release);
         call.poll(&mut cx);
         assert!(call.closed());
         assert!(matches!(call.outcome(), Ok(Outcome::KnownCommitted { .. })));
-        assert_eq!(provider.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.drops.load(Ordering::SeqCst), 1);
     }
     #[test]
     fn actual_noop_is_not_inferred_from_a_missing_applied_receipt() {
-        let mut provider = Provider::new(false, false);
-        Arc::get_mut(&mut provider).unwrap().effect = ExternalMutationEffect::NoOp;
-        let mut call = provider.call();
+        let mut connector = Connector::new(false, false);
+        Arc::get_mut(&mut connector).unwrap().effect = ExternalMutationEffect::NoOp;
+        let mut call = connector.call();
         let mut cx = Context::from_waker(Waker::noop());
         call.poll(&mut cx);
         assert!(!call.applied());
         assert!(!call.closed());
-        provider.released.store(true, Ordering::Release);
+        connector.released.store(true, Ordering::Release);
         call.poll(&mut cx);
         assert!(call.closed());
         assert!(matches!(
@@ -1238,14 +1247,14 @@ mod recovery_tests {
                 ..
             })
         ));
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.drops.load(Ordering::SeqCst), 1);
     }
     #[test]
     fn raw_error_is_not_an_uncommitted_proof_and_keeps_original_typed_cause() {
-        let provider = Provider::new(true, false);
-        let mut call = provider.call();
-        provider.released.store(true, Ordering::Release);
+        let connector = Connector::new(true, false);
+        let mut call = connector.call();
+        connector.released.store(true, Ordering::Release);
         call.poll(&mut Context::from_waker(Waker::noop()));
         assert!(call.closed());
         assert!(!call.applied());
@@ -1274,10 +1283,10 @@ mod recovery_tests {
         assert!(call.receiving.observation().raw_outcome().is_some());
     }
     #[test]
-    fn provider_drop_panic_retains_raw_applied_fact_and_refuses_actual_exit() {
-        let provider = Provider::new(false, true);
-        let mut call = provider.call();
-        provider.released.store(true, Ordering::Release);
+    fn connector_drop_panic_retains_raw_applied_fact_and_refuses_actual_exit() {
+        let connector = Connector::new(false, true);
+        let mut call = connector.call();
+        connector.released.store(true, Ordering::Release);
         let panic = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             call.poll(&mut Context::from_waker(Waker::noop()));
         }));
@@ -1291,16 +1300,16 @@ mod recovery_tests {
             Some(Ok(Outcome::KnownCommitted { .. }))
         ));
         call.poll(&mut Context::from_waker(Waker::noop()));
-        assert_eq!(provider.calls.load(Ordering::SeqCst), 1);
-        assert_eq!(provider.drops.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.calls.load(Ordering::SeqCst), 1);
+        assert_eq!(connector.drops.load(Ordering::SeqCst), 1);
     }
     #[test]
     fn negative_or_failed_observation_keeps_original_unknown_identity() {
-        let provider = Provider::new(false, false);
+        let connector = Connector::new(false, false);
         let evidence = ExternalMutationEvidence::try_new(
             1,
-            provider.descriptor.clone(),
-            provider.epoch,
+            connector.descriptor.clone(),
+            connector.epoch,
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "create-table",
             bytes::Bytes::from_static(b"original"),

@@ -1,41 +1,41 @@
 -- query 13
 -- types	integer	varchar	varchar
 k1	v1	v2
-NULL	NULL	b4
-NULL	NULL	b5
-NULL	a4	NULL
-NULL	a5	NULL
 1	a1	b1
 2	a2	NULL
 3	a3	NULL
 4	NULL	b2
 5	NULL	b3
+NULL	a4	NULL
+NULL	a5	NULL
+NULL	NULL	b4
+NULL	NULL	b5
 
 -- query 14
 -- types	integer	integer	varchar	varchar
 k1	k2	v1	v2
-NULL	NULL	NULL	b5
-NULL	NULL	a5	NULL
-NULL	40	a4	NULL
-NULL	60	NULL	b4
 1	10	a1	b1
 2	20	a2	NULL
 3	NULL	a3	NULL
 4	40	NULL	b2
 5	NULL	NULL	b3
+NULL	40	a4	NULL
+NULL	60	NULL	b4
+NULL	NULL	a5	NULL
+NULL	NULL	NULL	b5
 
 -- query 15
 -- types	integer	integer	varchar	varchar
 k1	k2	v1	v2
-NULL	NULL	NULL	b5
-NULL	NULL	a5	NULL
-NULL	40	a4	NULL
-NULL	60	NULL	b4
 1	10	a1	b1
 2	20	a2	NULL
 3	NULL	a3	NULL
 4	40	NULL	b2
 5	NULL	NULL	b3
+NULL	40	a4	NULL
+NULL	60	NULL	b4
+NULL	NULL	a5	NULL
+NULL	NULL	NULL	b5
 
 -- query 16
 -- types	integer	integer	varchar	varchar
@@ -49,62 +49,62 @@ k1	k2	v1	v2
 -- query 17
 -- types	integer	bigint	bigint	bigint
 k1	cnt	cnt_v1	cnt_v2
-NULL	4	2	2
 1	1	1	1
 2	1	1	0
 3	1	1	0
 4	1	0	1
 5	1	0	1
+NULL	4	2	2
 
 -- query 18
 -- types	integer	bigint
 k1	cnt
-NULL	4
 2	1
 3	1
 4	1
 5	1
+NULL	4
 
 -- query 19
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	NULL	NULL	c5
-NULL	NULL	NULL	b5	NULL
-NULL	NULL	a5	NULL	NULL
-NULL	40	a4	NULL	NULL
-NULL	60	NULL	b4	NULL
-NULL	70	NULL	NULL	c4
 1	10	a1	b1	c1
 2	20	a2	NULL	c2
 3	NULL	a3	NULL	NULL
 4	40	NULL	b2	NULL
 5	NULL	NULL	b3	NULL
 6	60	NULL	NULL	c3
+NULL	40	a4	NULL	NULL
+NULL	60	NULL	b4	NULL
+NULL	70	NULL	NULL	c4
+NULL	NULL	a5	NULL	NULL
+NULL	NULL	NULL	b5	NULL
+NULL	NULL	NULL	NULL	c5
 
 -- query 20
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	NULL	NULL	c5
-NULL	NULL	a5	NULL	NULL
-NULL	40	a4	NULL	NULL
-NULL	70	NULL	NULL	c4
 1	10	a1	b1	c1
 2	20	a2	NULL	c2
 3	NULL	a3	NULL	NULL
 6	60	NULL	NULL	c3
+NULL	40	a4	NULL	NULL
+NULL	70	NULL	NULL	c4
+NULL	NULL	a5	NULL	NULL
+NULL	NULL	NULL	NULL	c5
 
 -- query 21
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	NULL	b5	NULL
-NULL	NULL	a5	NULL	NULL
-NULL	40	a4	NULL	NULL
-NULL	60	NULL	b4	NULL
 1	10	a1	b1	c1
 2	20	a2	NULL	c2
 3	NULL	a3	NULL	NULL
 4	40	NULL	b2	NULL
 5	NULL	NULL	b3	NULL
+NULL	40	a4	NULL	NULL
+NULL	60	NULL	b4	NULL
+NULL	NULL	a5	NULL	NULL
+NULL	NULL	NULL	b5	NULL
 
 -- query 22
 -- types	integer	integer	varchar	varchar	varchar
@@ -115,23 +115,15 @@ k1	k2	v1	v2	v3
 -- query 23
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	NULL	NULL	c5
-NULL	70	NULL	NULL	c4
 1	10	a1	b1	c1
 2	20	NULL	NULL	c2
 6	60	NULL	NULL	c3
+NULL	70	NULL	NULL	c4
+NULL	NULL	NULL	NULL	c5
 
 -- query 24
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	NULL	NULL	b5	NULL	NULL
-NULL	NULL	a5	NULL	NULL	NULL
-NULL	40	a4	NULL	NULL	NULL
-NULL	60	NULL	b4	NULL	NULL
-NULL	70	NULL	NULL	c4	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 3	NULL	a3	NULL	NULL	NULL
@@ -140,78 +132,86 @@ NULL	80	NULL	NULL	NULL	d4
 6	60	NULL	NULL	c3	NULL
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	40	a4	NULL	NULL	NULL
+NULL	60	NULL	b4	NULL	NULL
+NULL	70	NULL	NULL	c4	NULL
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	a5	NULL	NULL	NULL
+NULL	NULL	NULL	b5	NULL	NULL
+NULL	NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 25
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	NULL	a5	NULL	NULL	NULL
-NULL	40	a4	NULL	NULL	NULL
-NULL	70	NULL	NULL	c4	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 3	NULL	a3	NULL	NULL	NULL
 6	60	NULL	NULL	c3	NULL
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	40	a4	NULL	NULL	NULL
+NULL	70	NULL	NULL	c4	NULL
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	a5	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 26
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 27
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 28
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	70	NULL	NULL	c4	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 6	60	NULL	NULL	c3	NULL
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	70	NULL	NULL	c4	NULL
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 29
 -- types	integer	integer	bigint	bigint
 k1	k2	t1_count	t2_count
-NULL	NULL	1	1
-NULL	40	1	0
-NULL	60	0	1
 1	10	1	1
 2	20	1	0
 3	NULL	1	0
 4	40	0	1
 5	NULL	0	1
+NULL	40	1	0
+NULL	60	0	1
+NULL	NULL	1	1
 
 -- query 30
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	70	NULL	NULL	c4	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 6	60	NULL	NULL	c3	NULL
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	70	NULL	NULL	c4	NULL
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 31
 -- types	integer	bigint	bigint	bigint	bigint	bigint
@@ -229,28 +229,28 @@ k1	k2	v1	v2	v3	v4
 3	NULL	a3	NULL	NULL	NULL
 2	20	a2	NULL	c2	NULL
 1	10	a1	b1	c1	d1
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	NULL	NULL	b5	NULL	NULL
-NULL	NULL	a5	NULL	NULL	NULL
 NULL	40	a4	NULL	NULL	NULL
 NULL	60	NULL	b4	NULL	NULL
 NULL	70	NULL	NULL	c4	NULL
 NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	a5	NULL	NULL	NULL
+NULL	NULL	NULL	b5	NULL	NULL
+NULL	NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 33
 -- types	integer	integer
 k1	k2
-NULL	NULL
-NULL	40
-NULL	60
-NULL	70
 1	10
 2	20
 3	NULL
 4	40
 5	NULL
 6	60
+NULL	40
+NULL	60
+NULL	70
+NULL	NULL
 
 -- query 34
 -- types	integer	integer	varchar	varchar	varchar	varchar
@@ -262,27 +262,22 @@ k1	k2	v1	v2	v3	v4
 -- query 35
 -- types	integer	integer	varchar(7)	varchar	varchar	varchar
 k1	k2	k1_category	v1	v2	v3
-NULL	NULL	NULL_K1	a5	NULL	NULL
-NULL	NULL	NULL_K1	NULL	b5	NULL
-NULL	NULL	NULL_K1	NULL	NULL	c5
-NULL	40	NULL_K1	a4	NULL	NULL
-NULL	60	NULL_K1	NULL	b4	NULL
-NULL	70	NULL_K1	NULL	NULL	c4
 1	10	SMALL	a1	b1	c1
 2	20	SMALL	a2	NULL	c2
 3	NULL	LARGE	a3	NULL	NULL
 4	40	LARGE	NULL	b2	NULL
 5	NULL	LARGE	NULL	b3	NULL
 6	60	LARGE	NULL	NULL	c3
+NULL	40	NULL_K1	a4	NULL	NULL
+NULL	60	NULL_K1	NULL	b4	NULL
+NULL	70	NULL_K1	NULL	NULL	c4
+NULL	NULL	NULL_K1	a5	NULL	NULL
+NULL	NULL	NULL_K1	NULL	b5	NULL
+NULL	NULL	NULL_K1	NULL	NULL	c5
 
 -- query 36
 -- types	integer	integer	bigint	bigint	bigint	varchar	varchar
 k1	k2	cnt	dist_v1	dist_v2	max_v3	min_v4
-NULL	NULL	4	1	1	c5	d5
-NULL	40	1	1	0	NULL	NULL
-NULL	60	1	0	1	NULL	NULL
-NULL	70	1	0	0	c4	NULL
-NULL	80	1	0	0	NULL	d4
 1	10	1	1	1	c1	d1
 2	20	1	1	0	c2	NULL
 3	NULL	1	1	0	NULL	NULL
@@ -291,32 +286,29 @@ NULL	80	1	0	0	NULL	d4
 6	60	1	0	0	c3	NULL
 7	70	1	0	0	NULL	d2
 8	NULL	1	0	0	NULL	d3
+NULL	40	1	1	0	NULL	NULL
+NULL	60	1	0	1	NULL	NULL
+NULL	70	1	0	0	c4	NULL
+NULL	80	1	0	0	NULL	d4
+NULL	NULL	4	1	1	c5	d5
 
 -- query 37
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	a5	NULL	NULL	NULL
-NULL	NULL	NULL	b5	NULL	NULL
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	40	a4	NULL	NULL	NULL
-NULL	60	NULL	b4	NULL	NULL
-NULL	70	NULL	NULL	c4	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
+3	NULL	a3	NULL	NULL	NULL
+4	40	NULL	b2	NULL	NULL
+5	NULL	NULL	b3	NULL	NULL
+6	60	NULL	NULL	c3	NULL
+7	70	NULL	NULL	NULL	d2
+8	NULL	NULL	NULL	NULL	d3
+NULL	40	a4	NULL	NULL	NULL
+NULL	60	NULL	b4	NULL	NULL
 
 -- query 38
 -- types	integer	integer	varchar
 k1	k2	value
-NULL	NULL	a5
-NULL	NULL	b5
-NULL	NULL	c5
-NULL	NULL	d5
-NULL	40	a4
-NULL	60	b4
-NULL	70	c4
-NULL	80	d4
 1	10	a1
 2	20	a2
 3	NULL	a3
@@ -325,60 +317,60 @@ NULL	80	d4
 6	60	c3
 7	70	d2
 8	NULL	d3
+NULL	40	a4
+NULL	60	b4
+NULL	70	c4
+NULL	80	d4
+NULL	NULL	a5
+NULL	NULL	b5
+NULL	NULL	c5
+NULL	NULL	d5
 
 -- query 39
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	a5	NULL	NULL	NULL
-NULL	NULL	NULL	b5	NULL	NULL
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	40	a4	NULL	NULL	NULL
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 3	NULL	a3	NULL	NULL	NULL
 4	40	NULL	b2	NULL	NULL
 5	NULL	NULL	b3	NULL	NULL
 8	NULL	NULL	NULL	NULL	d3
+NULL	40	a4	NULL	NULL	NULL
+NULL	NULL	a5	NULL	NULL	NULL
+NULL	NULL	NULL	b5	NULL	NULL
+NULL	NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 40
 -- types	integer	integer	bigint
 k1	k2	cnt
-NULL	NULL	8
-NULL	NULL	16
-NULL	NULL	4
+1	10	1
+1	NULL	1
+2	20	1
+2	NULL	1
+3	NULL	1
+3	NULL	1
+4	40	1
+4	NULL	1
+5	NULL	1
+5	NULL	1
+6	60	1
+6	NULL	1
+7	70	1
+7	NULL	1
+8	NULL	1
+8	NULL	1
 NULL	40	1
 NULL	60	1
 NULL	70	1
 NULL	80	1
-1	NULL	1
-1	10	1
-2	NULL	1
-2	20	1
-3	NULL	1
-3	NULL	1
-4	NULL	1
-4	40	1
-5	NULL	1
-5	NULL	1
-6	NULL	1
-6	60	1
-7	NULL	1
-7	70	1
-8	NULL	1
-8	NULL	1
+NULL	NULL	8
+NULL	NULL	16
+NULL	NULL	4
 
 -- query 41
 -- types	integer	varchar	varchar	varchar	varchar
 k1	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	d4
-NULL	NULL	NULL	NULL	d5
-NULL	NULL	NULL	c4	NULL
-NULL	NULL	NULL	c5	NULL
-NULL	NULL	b4	NULL	NULL
-NULL	NULL	b5	NULL	NULL
-NULL	a4	NULL	NULL	NULL
-NULL	a5	NULL	NULL	NULL
 1	a1	b1	c1	d1
 2	a2	NULL	c2	NULL
 3	a3	NULL	NULL	NULL
@@ -387,22 +379,30 @@ NULL	a5	NULL	NULL	NULL
 6	NULL	NULL	c3	NULL
 7	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	d3
+NULL	a4	NULL	NULL	NULL
+NULL	a5	NULL	NULL	NULL
+NULL	NULL	b4	NULL	NULL
+NULL	NULL	b5	NULL	NULL
+NULL	NULL	NULL	c4	NULL
+NULL	NULL	NULL	c5	NULL
+NULL	NULL	NULL	NULL	d4
+NULL	NULL	NULL	NULL	d5
 
 -- query 42
 -- types	integer	bigint	bigint
 k1	total	non_null_values
-NULL	8	8
 1	1	4
 2	1	2
+NULL	8	8
 
 -- query 43
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	c5	NULL
-NULL	70	NULL	NULL	c4	NULL
 1	10	a1	b1	c1	d1
 2	20	NULL	NULL	c2	NULL
 6	60	NULL	NULL	c3	NULL
+NULL	70	NULL	NULL	c4	NULL
+NULL	NULL	NULL	NULL	c5	NULL
 
 -- query 44
 -- types	integer	integer	varchar	varchar	varchar	varchar
@@ -412,70 +412,70 @@ k1	k2	v1	v2	v3	v4
 -- query 45
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	NULL	NULL	c5
-NULL	NULL	NULL	b5	NULL
-NULL	60	NULL	b4	NULL
-NULL	70	NULL	NULL	c4
 1	10	a1	b1	c1
 2	20	a2	NULL	c2
 3	NULL	a3	NULL	NULL
 4	40	NULL	b2	NULL
 5	NULL	NULL	b3	NULL
 6	60	NULL	NULL	c3
+NULL	60	NULL	b4	NULL
+NULL	70	NULL	NULL	c4
+NULL	NULL	NULL	b5	NULL
+NULL	NULL	NULL	NULL	c5
 
 -- query 46
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	NULL	b5	NULL
-NULL	NULL	a5	NULL	NULL
-NULL	40	a4	NULL	NULL
-NULL	60	NULL	b4	NULL
-NULL	70	NULL	NULL	c4
 1	10	a1	b1	c1
 2	20	a2	NULL	c2
 3	NULL	a3	NULL	NULL
 4	40	NULL	b2	NULL
 5	NULL	NULL	b3	NULL
 6	60	NULL	NULL	c3
+NULL	40	a4	NULL	NULL
+NULL	60	NULL	b4	NULL
+NULL	70	NULL	NULL	c4
+NULL	NULL	a5	NULL	NULL
+NULL	NULL	NULL	b5	NULL
 
 -- query 47
 -- types	integer	integer	varchar	varchar
 k1	k2	v1	v2
-NULL	NULL	a5	NULL
-NULL	NULL	NULL	b5
-NULL	40	a4	NULL
-NULL	60	NULL	b4
 1	10	a1	NULL
 2	20	a2	NULL
 3	NULL	a3	NULL
 4	40	NULL	b2
 5	NULL	NULL	b3
+NULL	40	a4	NULL
+NULL	60	NULL	b4
+NULL	NULL	a5	NULL
+NULL	NULL	NULL	b5
 
 -- query 48
 -- types	integer	integer	varchar	varchar	varchar
 k1	k2	v1	v2	v3
-NULL	NULL	a5	NULL	NULL
-NULL	NULL	NULL	b5	NULL
-NULL	NULL	NULL	NULL	c5
-NULL	40	a4	NULL	NULL
-NULL	60	NULL	b4	NULL
-NULL	70	NULL	NULL	c4
 1	10	a1	b1	c1
 2	20	a2	NULL	c2
 3	NULL	a3	NULL	NULL
 4	40	NULL	b2	NULL
 5	NULL	NULL	b3	NULL
 6	60	NULL	NULL	c3
+NULL	40	a4	NULL	NULL
+NULL	60	NULL	b4	NULL
+NULL	70	NULL	NULL	c4
+NULL	NULL	a5	NULL	NULL
+NULL	NULL	NULL	b5	NULL
+NULL	NULL	NULL	NULL	c5
 
 -- query 49
 -- types	integer	varchar	varchar	double
 k1	max_v1	min_v2	avg_k2
-NULL	a5	b4	56.666666666666664
 1	a1	b1	10.0
 2	a2	NULL	20.0
 3	a3	NULL	NULL
 4	NULL	b2	40.0
 5	NULL	b3	NULL
+NULL	a5	b4	56.666666666666664
 
 -- query 50
 -- types	integer	varchar	varchar
@@ -486,34 +486,30 @@ k1	v1	v2
 -- query 51
 -- types	integer	varchar	varchar	varchar	varchar
 k1	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	d4
-NULL	NULL	NULL	NULL	d5
 1	a1	b1	c1	d1
 2	NULL	NULL	NULL	NULL
 3	NULL	NULL	NULL	NULL
 7	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	d3
+NULL	NULL	NULL	NULL	d4
+NULL	NULL	NULL	NULL	d5
 
 -- query 52
 -- types	integer	integer	varchar	varchar	bigint	bigint
 k1	k2	v1	v2	rn	cnt_per_k1
-NULL	NULL	a5	NULL	1	4
-NULL	NULL	NULL	b5	2	4
-NULL	40	a4	NULL	3	4
-NULL	60	NULL	b4	4	4
 1	10	a1	b1	1	1
 2	20	a2	NULL	1	1
 3	NULL	a3	NULL	1	1
 4	40	NULL	b2	1	1
 5	NULL	NULL	b3	1	1
+NULL	40	a4	NULL	3	4
+NULL	60	NULL	b4	4	4
+NULL	NULL	a5	NULL	1	4
+NULL	NULL	NULL	b5	2	4
 
 -- query 53
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	40	a4	NULL	NULL	NULL
-NULL	60	NULL	b4	NULL	NULL
-NULL	70	NULL	NULL	c4	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 3	NULL	a3	NULL	NULL	NULL
@@ -521,19 +517,23 @@ NULL	80	NULL	NULL	NULL	d4
 5	NULL	NULL	b3	NULL	NULL
 6	60	NULL	NULL	c3	NULL
 7	70	NULL	NULL	NULL	d2
+NULL	40	a4	NULL	NULL	NULL
+NULL	60	NULL	b4	NULL	NULL
+NULL	70	NULL	NULL	c4	NULL
+NULL	80	NULL	NULL	NULL	d4
 
 -- query 54
 -- types	integer	integer	varchar	varchar
 k1	k2	v1	v2
-NULL	NULL	a5	NULL
-NULL	NULL	NULL	b5
-NULL	40	a4	NULL
-NULL	60	NULL	b4
 1	10	a1	b1
 2	20	a2	NULL
 3	NULL	a3	NULL
 4	40	NULL	b2
 5	NULL	NULL	b3
+NULL	40	a4	NULL
+NULL	60	NULL	b4
+NULL	NULL	a5	NULL
+NULL	NULL	NULL	b5
 
 -- query 55
 -- types	integer	integer	varchar	varchar
@@ -542,15 +542,15 @@ k1	k2	v1	v2
 -- query 56
 -- types	integer	integer	varchar(7)	varchar
 k1	k2	match_status	value
-NULL	NULL	T1_ONLY	a5
-NULL	NULL	T2_ONLY	b5
-NULL	40	T1_ONLY	a4
-NULL	60	T2_ONLY	b4
 1	10	BOTH	a1
 2	20	T1_ONLY	a2
 3	NULL	T1_ONLY	a3
 4	40	T2_ONLY	b2
 5	NULL	T2_ONLY	b3
+NULL	40	T1_ONLY	a4
+NULL	60	T2_ONLY	b4
+NULL	NULL	T1_ONLY	a5
+NULL	NULL	T2_ONLY	b5
 
 -- query 57
 -- types	integer	integer	varchar	varchar	varchar	varchar
@@ -575,25 +575,25 @@ k1	k2	v1	v2	v3
 NULL	40	a4	NULL	NULL
 NULL	60	NULL	b4	NULL
 NULL	70	NULL	NULL	c4
+NULL	NULL	a5	NULL	NULL
 NULL	NULL	NULL	b5	NULL
 NULL	NULL	NULL	NULL	c5
-NULL	NULL	a5	NULL	NULL
 
 -- query 60
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	NULL	NULL	NULL	NULL
-NULL	40	NULL	NULL	NULL	NULL
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	c2	NULL
 3	NULL	NULL	NULL	NULL	NULL
+NULL	40	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL	NULL
 
 -- query 61
 -- types	integer	integer	varchar	varchar
 k1	k2	v1	v2
+1	10	a1	b1
 NULL	NULL	a5	NULL
 NULL	NULL	NULL	b5
-1	10	a1	b1
 
 -- query 62
 -- types	integer	bigint	bigint
@@ -625,12 +625,12 @@ k1_coalesced	k2_coalesced	tables_present
 -- query 64
 -- types	integer	integer	varchar	varchar
 k1	k2	v1	v2
-NULL	NULL	a5	NULL
-NULL	NULL	NULL	b5
-NULL	40	a4	NULL
-NULL	60	NULL	b4
 1	10	a1	b1
 2	20	a2	NULL
+NULL	40	a4	NULL
+NULL	60	NULL	b4
+NULL	NULL	a5	NULL
+NULL	NULL	NULL	b5
 
 -- query 65
 -- types	integer	varchar(1)	varchar(1)
@@ -648,10 +648,10 @@ y	x1	z1	x2	z2
 -- query 67
 -- types	integer	integer	integer
 y	x1	x2
-NULL	3	NULL
 1	0	3
 4	NULL	0
 6	3	NULL
+NULL	3	NULL
 
 -- query 68
 -- types	integer	varchar(1)	varchar(1)
@@ -676,21 +676,21 @@ k1	val	k2	v1
 -- query 72
 -- types	integer	integer	varchar	varchar(6)
 k1	k2	v1	val
-NULL	NULL	a5	NULL
-NULL	40	a4	NULL
 1	10	a1	NULL
 2	20	a2	NULL
 3	NULL	a3	NULL
 10	20	NULL	inline
+NULL	40	a4	NULL
+NULL	NULL	a5	NULL
 
 -- query 73
 -- types	integer	integer	varchar	varchar(7)	varchar
 k1	k2	v1	val	v2
-NULL	NULL	a5	NULL	NULL
-NULL	40	a4	NULL	NULL
 1	10	a1	inline1	b1
 2	20	a2	inline2	NULL
 3	NULL	a3	NULL	NULL
+NULL	40	a4	NULL	NULL
+NULL	NULL	a5	NULL	NULL
 
 -- query 74
 -- types	integer	varchar(1)	varchar(1)	varchar(1)
@@ -747,11 +747,11 @@ k	v1	v2
 -- query 81
 -- types	integer	varchar(1)	varchar(1)
 k	v1	v2
-NULL	NULL	y
-NULL	b	NULL
 1	a	x
 2	c	NULL
 3	NULL	z
+NULL	b	NULL
+NULL	NULL	y
 
 -- query 82
 -- types	integer	varchar(1)	varchar(2)	varchar(3)
@@ -763,12 +763,12 @@ k	v1	v2	v3
 -- query 83
 -- types	integer	varchar	integer	varchar
 k1	v1	val	v2
-NULL	a4	NULL	NULL
-NULL	a5	NULL	NULL
 1	a1	100	b1
 2	a2	NULL	NULL
 3	a3	NULL	NULL
 5	NULL	500	b3
+NULL	a4	NULL	NULL
+NULL	a5	NULL	NULL
 
 -- query 84
 -- types	integer	integer	integer
@@ -800,25 +800,25 @@ cherry	NULL	20
 -- query 88
 -- types	integer	varchar	varchar(2)	varchar	varchar(2)
 k1	v1	val1	v2	val2
-NULL	a4	NULL	NULL	NULL
-NULL	a5	NULL	NULL	NULL
 1	a1	V1	b1	V3
 2	a2	V2	NULL	NULL
 3	a3	NULL	NULL	NULL
 5	NULL	NULL	NULL	V5
+NULL	a4	NULL	NULL	NULL
+NULL	a5	NULL	NULL	NULL
 
 -- query 89
 -- types	integer	integer	varchar	varchar	varchar	varchar
 k1	k2	v1	v2	v3	v4
-NULL	NULL	a5	NULL	NULL	NULL
-NULL	NULL	NULL	NULL	NULL	d5
-NULL	40	a4	NULL	NULL	NULL
-NULL	80	NULL	NULL	NULL	d4
 1	10	a1	b1	c1	d1
 2	20	a2	NULL	NULL	NULL
 3	NULL	a3	NULL	NULL	NULL
 7	70	NULL	NULL	NULL	d2
 8	NULL	NULL	NULL	NULL	d3
+NULL	40	a4	NULL	NULL	NULL
+NULL	80	NULL	NULL	NULL	d4
+NULL	NULL	a5	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	NULL	d5
 
 -- query 90
 -- types	integer	integer	integer	integer	varchar	varchar
@@ -847,3 +847,44 @@ k1	cnt	avg_k2
 2	1	20.0
 4	1	40.0
 6	1	60.0
+
+-- query 94
+-- types	integer	integer	bigint
+k1	twice	cnt
+100	200	1
+8	16	1
+7	14	1
+6	12	1
+5	10	1
+4	8	1
+3	6	1
+2	4	1
+
+-- query 95
+-- types	decimal(20, 1)	varchar(1)	varchar(1)	varchar(1)	decimal(21, 1)	varchar
+k	x	y	z	next_k	k_type
+1.0	a	NULL	f	2.0	decimal(20,1)
+2.0	b	c	NULL	3.0	decimal(20,1)
+3.0	NULL	d	NULL	4.0	decimal(20,1)
+3.5	NULL	NULL	e	4.5	decimal(20,1)
+
+-- query 96
+-- types	bigint	varchar(1)	varchar(1)	varchar(1)	varchar
+k	x	y	z	k_type
+2	b	c	NULL	bigint
+3	NULL	d	e	bigint
+
+-- query 97
+-- types	integer	integer
+k	v
+1	10
+3	30
+
+-- query 98
+-- types	integer
+k
+0
+1
+2
+3
+4

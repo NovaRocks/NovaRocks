@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One locked default-Global Vec growth projection from actual length/capacity.
-//! Layouts describe library requests, not allocator CPU, retained stock or a
-//! MEM grant. Element destruction remains with the actual element owner.
+//! Requested element blocks for controlled growth. Use the public capacity
+//! of an existing Vec and ask for the additional slots with try_reserve_exact.
+//! The allocator may return more space. Future calls read capacity again.
 
-use super::{copy::reserve_exit, profile::LOCKED_TOOLCHAIN};
+use super::copy::reserve_exit;
 use crate::{CompileCheckpoints, CompileControlError, ControlResourceError};
 use std::{alloc::Layout, mem::size_of};
 
@@ -35,16 +35,25 @@ fn resource() -> ControlResourceError {
     CompileControlError::ResourceExhausted.into()
 }
 
+/// Target in elements for an explicit reservation. A four-entry first
+/// block and doubling amortize requests even for singleton partitions.
+/// The caller checks the element layout and reads the resulting capacity.
+pub fn requested_capacity(capacity: usize, next_len: usize) -> Result<usize, ControlResourceError> {
+    if next_len <= capacity {
+        return Ok(capacity);
+    }
+    Ok(capacity
+        .checked_mul(2)
+        .ok_or_else(resource)?
+        .max(next_len)
+        .max(4))
+}
+
 fn amortized_geometry<T>(
     len: usize,
     capacity: usize,
     next_len: usize,
 ) -> Result<VecPushGrowthFacts, ControlResourceError> {
-    if !LOCKED_TOOLCHAIN {
-        return Err(ControlResourceError::SourceModel(
-            "Vec growth source model drift",
-        ));
-    }
     if len > capacity {
         return Err(ControlResourceError::SourceModel(
             "Vec length exceeds actual capacity",
@@ -77,20 +86,7 @@ fn amortized_geometry<T>(
             requested_backing: None,
         });
     }
-    // Rust 1.98.1 RawVec::grow_amortized: both push and try_reserve(1)
-    // use this minimum and doubling. No private RawVec fields are borrowed.
-    let minimum = if size == 1 {
-        8
-    } else if size <= 1024 {
-        4
-    } else {
-        1
-    };
-    let requested_capacity = capacity
-        .checked_mul(2)
-        .ok_or_else(resource)?
-        .max(next_len)
-        .max(minimum);
+    let requested_capacity = requested_capacity(capacity, next_len)?;
     let requested_backing = Some(Layout::array::<T>(requested_capacity).map_err(|_| resource())?);
     Ok(VecPushGrowthFacts {
         next_len,
@@ -104,17 +100,11 @@ fn push_geometry<T>(
     len: usize,
     capacity: usize,
 ) -> Result<VecPushGrowthFacts, ControlResourceError> {
-    if !LOCKED_TOOLCHAIN {
-        return Err(ControlResourceError::SourceModel(
-            "Vec growth source model drift",
-        ));
-    }
     amortized_geometry::<T>(len, capacity, len.checked_add(1).ok_or_else(resource)?)
 }
 
-/// The original locked `Vec::resize` operation's reserve, from its actual
-/// previous length/capacity. This only projects the same RawVec amortized
-/// growth body; it supplies no source origin, retained-byte fact or grant.
+/// Target for an authored resize. For opaque library operations this
+/// only estimates growth and cannot establish the returned capacity.
 pub fn original_resize_growth<T>(
     len: usize,
     capacity: usize,
@@ -181,11 +171,6 @@ pub struct PartitionedFreshPushFacts {
 pub fn original_partitioned_fresh_push_request_bound<T>(
     count: usize,
 ) -> Result<PartitionedFreshPushFacts, ControlResourceError> {
-    if !LOCKED_TOOLCHAIN {
-        return Err(ControlResourceError::SourceModel(
-            "Partitioned Vec growth source model drift",
-        ));
-    }
     let element = Layout::new::<T>();
     if element.size() == 0 || count == 0 {
         return Ok(PartitionedFreshPushFacts {
@@ -194,8 +179,7 @@ pub fn original_partitioned_fresh_push_request_bound<T>(
             request_alignment: element.align(),
         });
     }
-    // Obtain the original minimum from the SAME checked push geometry, not
-    // an independently copied RawVec minimum-capacity decision.
+    // Use the same initial request as the push port.
     let minimum = push_geometry::<T>(0, 0)?.requested_capacity;
     let request_bytes_upper_bound = minimum
         .max(4)
@@ -209,7 +193,7 @@ pub fn original_partitioned_fresh_push_request_bound<T>(
     })
 }
 
-/// Capture the next original push request from this actual default-Global Vec.
+/// Compute the next push request using the observed capacity.
 /// A full new layout is a cumulative request contribution; old/new coexistence
 /// and cleanup are separate caller facts. Spare capacity requests no backing.
 pub fn push_growth<T>(source: &Vec<T>) -> Result<VecPushGrowthFacts, ControlResourceError> {
@@ -229,7 +213,7 @@ pub fn reserve_for_push_in<T, E: From<ControlResourceError> + From<CompileContro
     admit(&facts)?;
     if facts.requested_backing.is_some() {
         work.flush().map_err(E::from)?;
-        let reserved = source.try_reserve(1);
+        let reserved = source.try_reserve_exact(facts.requested_capacity - source.len());
         if reserved.is_ok() {
             work.step().map_err(E::from)?;
         }
@@ -246,11 +230,6 @@ pub struct VecBoxFacts {
 }
 
 fn box_geometry<T>(len: usize, capacity: usize) -> Result<VecBoxFacts, ControlResourceError> {
-    if !LOCKED_TOOLCHAIN {
-        return Err(ControlResourceError::SourceModel(
-            "Vec boxing source model drift",
-        ));
-    }
     if len > capacity {
         return Err(ControlResourceError::SourceModel(
             "Vec length exceeds actual capacity",
@@ -262,7 +241,7 @@ fn box_geometry<T>(len: usize, capacity: usize) -> Result<VecBoxFacts, ControlRe
                 "zero-sized Vec capacity source model drift",
             ));
         }
-        // RawVec::current_memory is None for ZSTs, including len==MAX.
+        // No element backing is needed for ZSTs, including len==MAX.
         // Boxing does not append and therefore has no len+1 arithmetic.
         return Ok(VecBoxFacts {
             old_backing: None,
@@ -280,7 +259,7 @@ fn box_geometry<T>(len: usize, capacity: usize) -> Result<VecBoxFacts, ControlRe
     } else {
         Some(Layout::array::<T>(len).map_err(|_| resource())?)
     };
-    // Rust 1.98.1 Vec::shrink_to_fit calls RawVec only when cap>len.
+    // A boxed slice has no spare element capacity.
     // A zero target frees old backing; it requests no zero-byte allocation.
     let requested_backing = if capacity > len { result_backing } else { None };
     Ok(VecBoxFacts {

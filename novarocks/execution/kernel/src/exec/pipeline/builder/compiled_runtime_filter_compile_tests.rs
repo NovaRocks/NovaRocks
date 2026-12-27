@@ -22,7 +22,7 @@
 //! membership filter: the join's build key produces it and the probe scan's
 //! `v0` consumes it as a blocking scan-source filter. It is authored with the
 //! real physical builders, extracted as a checked package whose cuts number
-//! both endpoints, provider-validated and compiled by local-compiler, then
+//! both endpoints, connector-validated and compiled by local-compiler, then
 //! prepared by the compiled pipeline builder.
 //!
 //! The Task's runtime-filter session is a loopback double: it collects what
@@ -30,8 +30,8 @@
 //! that membership to the scan's subscription.
 
 use novarocks_connector_api::{
-    ConnectorReadProgramCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition,
+    ConnectorReadProgramCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition,
 };
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::num::NonZeroUsize;
@@ -44,7 +44,7 @@ use novarocks_connector_types::ConnectorScalarValue;
 use novarocks_connector_types::*;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{
     BindingRequirement, FilterConsumerActivation, KernelAbiVersion, LocalProgram, ProgramNodeKind,
@@ -71,8 +71,6 @@ const SCAN: NodeId = NodeId::new(10);
 const JOIN: NodeId = NodeId::new(13);
 const VALUES: NodeId = NodeId::new(30);
 const FILTER: RuntimeFilterId = RuntimeFilterId::new(31);
-const EQUALITY: RuntimeFilterEqualityWitnessId = RuntimeFilterEqualityWitnessId::new(41);
-const WITNESS: RuntimeFilterWitnessId = RuntimeFilterWitnessId::new(51);
 /// The fragment's slice of the plan numbering: the producer, then the
 /// consumer.
 const PRODUCER_BINDING: u32 = 1;
@@ -95,13 +93,10 @@ fn int64() -> ValueType {
 }
 
 fn binding() -> ConnectorReadBinding {
-    let instance = ConnectorInstanceId::parse("lake").unwrap();
+    let instance = CatalogName::parse("lake").unwrap();
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").unwrap(),
-            instance_id: instance.clone(),
-        },
         CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+        ConnectorName::parse("alpha").unwrap(),
     )
 }
 
@@ -109,7 +104,7 @@ fn payload(category: ConnectorCodecCategory, value: &'static [u8]) -> ConnectorE
     let binding = binding();
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -125,8 +120,8 @@ fn relation_payload() -> ConnectorReadRelationPayload {
     )
 }
 
-fn columns() -> [ProviderColumnReference; 2] {
-    [b"c0" as &'static [u8], b"c1"].map(|bytes| ProviderColumnReference {
+fn columns() -> [ConnectorColumnReference; 2] {
+    [b"c0" as &'static [u8], b"c1"].map(|bytes| ConnectorColumnReference {
         column_payload: payload(ConnectorCodecCategory::ReadColumn, bytes),
     })
 }
@@ -169,7 +164,7 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         builder
             .add_value(
                 int64(),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: SCAN,
                     field,
                 },
@@ -180,9 +175,9 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
         .add_scan(
             SCAN,
             NodeKind::Scan {
-                occurrence: ProviderReadOccurrenceId::new(0),
+                occurrence: ConnectorReadOccurrenceId::new(0),
                 relation: Box::new(Relation::Data(DataRelation {
-                    read: ProviderReadReference {
+                    read: ConnectorReadReference {
                         binding: binding(),
                         input_version: ExactInputVersion::try_new([9]).unwrap(),
                         relation: relation_payload(),
@@ -196,10 +191,9 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                             ty: int64(),
                         })
                         .collect(),
-                    predicate_guarantees: Box::default(),
                     provided_properties: singleton(),
                 })),
-                provider_outputs: columns.iter().cloned().zip(scan).collect(),
+                connector_outputs: columns.iter().cloned().zip(scan).collect(),
                 residuals: Box::default(),
             },
             Box::from(scan),
@@ -326,48 +320,21 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
             .collect(),
     })
     .unwrap();
-    // A singleton join has one build, so one producer witness covers it.
-    let coverage = RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(WITNESS)]),
-        root: 0,
-    };
     plan.add_runtime_filter(RuntimeFilter {
         id: FILTER,
-        kind: RuntimeFilterKind::InList,
         domain: RuntimeFilterDomain::Membership {
             ty: int64(),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
-        equality_witnesses: Box::from([RuntimeFilterEqualityWitness {
-            id: EQUALITY,
-            fragment: FRAGMENT,
-            join: JOIN,
-            key_ordinal: 0,
-            domain_side: JoinSide::Right,
-        }]),
-        producers: Box::from([RuntimeFilterProducer {
-            witness: WITNESS,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
                 node: JOIN,
                 values: Box::from([build]),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([
-                RuntimeFilterContributionKind::ValueDomainDelta,
-                RuntimeFilterContributionKind::ProducerClosed,
-            ]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality: EQUALITY },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: FRAGMENT,
@@ -380,16 +347,11 @@ fn plan() -> (PhysicalPlan, FrozenConnectorRead) {
                 RuntimeFilterArtifactCapability::EmptyDomain,
             ]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality: EQUALITY,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 1 << 20,
             max_artifact_bytes: 1 << 20,
-            deadline_ms: 60_000,
-            max_retries: 1,
         },
     })
     .unwrap();
@@ -477,24 +439,24 @@ impl ConnectorReadProgramCompiler for Port {
         &self,
         input: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorReadRelationRecipeDraft, PureProviderCompileError<ConnectorError>> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<ConnectorReadRelationRecipeDraft, PureConnectorCompileError<ConnectorError>> {
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         work.step()?;
         work.finish()?;
         Ok(input.scan().recipe().clone())
     }
 }
 
-fn providers() -> PureProviderProgramCatalog<ConnectorError> {
-    let provider = ConnectorProviderId::parse("alpha").unwrap();
-    PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+fn connectors() -> PureConnectorProgramCatalog<ConnectorError> {
+    let connector = ConnectorName::parse("alpha").unwrap();
+    PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(Port)
                 as Arc<
                     dyn ConnectorReadProgramCompiler<Error = ConnectorError>,
@@ -509,19 +471,13 @@ fn providers() -> PureProviderProgramCatalog<ConnectorError> {
 /// Extract the one package and compile it for `dop` drivers with local-compiler.
 fn compile(dop: usize) -> Arc<LocalProgram> {
     let (plan, read) = plan();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-        );
         // Conservative retained-source invoice and independent projection
         // ceilings for this small fixture only; not a production default.
         admissions.insert(
             id,
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 64 * 1024 * 1024,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 16 * 1024 * 1024,
@@ -533,16 +489,15 @@ fn compile(dop: usize) -> Arc<LocalProgram> {
     }
     let mut packages = extract_fragment_packages(
         &plan,
-        &BTreeMap::from([(ProviderReadOccurrenceId::new(0), read)]),
+        &BTreeMap::from([(ConnectorReadOccurrenceId::new(0), read)]),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &FixtureControl,
     )
     .unwrap_or_else(|error| panic!("the runtime-filter package extracts: {error:?}"));
     let package = Arc::new(packages.remove(&FRAGMENT).unwrap());
-    let validated = validate_fragment_providers(package, &providers(), &FixtureControl).unwrap();
-    let functions = novarocks_builtin_functions::testkit::rng_subset();
+    let validated = validate_fragment_connectors(package, &connectors(), &FixtureControl).unwrap();
+    let functions = crate::test_catalogue::random();
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(dop).unwrap(),
         // The result is published by one root sink driver.
@@ -649,72 +604,7 @@ impl execution::BlockingSnapshotSubscription for Subscription {
     }
 }
 
-/// The join's producer: the decoded membership it submitted, and whether
-/// its one partition closed.
-#[derive(Default)]
-struct Producer {
-    values: Mutex<BTreeSet<i64>>,
-    submits: Mutex<u64>,
-    closed: Mutex<Option<(u32, u64)>>,
-    failed: Mutex<Vec<execution::RuntimeFilterProducerFailure>>,
-}
-
-impl execution::RuntimeFilterProducer for Producer {
-    fn max_contribution_bytes(&self) -> usize {
-        1 << 20
-    }
-
-    fn submit(
-        &self,
-        _: execution::PartitionId,
-        _: execution::ProducerSequence,
-        contribution: execution::RuntimeFilterContribution,
-    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-    {
-        let digest = contribution.contract_digest();
-        let decoded = execution::contribution::decode_contribution(
-            contribution.canonical_bytes(),
-            &digest,
-            execution::contribution::ContributionCodecExpectation::membership(
-                &DataType::Int64,
-                digest,
-            ),
-            usize::MAX,
-        )
-        .expect("a canonical membership contribution");
-        let execution::contribution::RuntimeFilterContribution::Membership(domain) = decoded else {
-            panic!("a membership producer submits membership: {decoded:?}");
-        };
-        let execution::contribution::MembershipValues::Int64(submitted) = domain.values() else {
-            panic!("an Int64 build key submits Int64 values");
-        };
-        self.values
-            .lock()
-            .expect("values")
-            .extend(submitted.iter().copied());
-        *self.submits.lock().expect("submits") += 1;
-        Ok(execution::RuntimeFilterSubmitOutcome::Applied)
-    }
-
-    fn close_partition(
-        &self,
-        partition: execution::PartitionId,
-        sequence: execution::ProducerSequence,
-    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-    {
-        *self.closed.lock().expect("closed") = Some((partition.get(), sequence.get()));
-        Ok(execution::RuntimeFilterSubmitOutcome::Completed)
-    }
-
-    fn fail(
-        &self,
-        reason: execution::RuntimeFilterProducerFailure,
-    ) -> Result<execution::RuntimeFilterSubmitOutcome, execution::RuntimeFilterContractViolation>
-    {
-        self.failed.lock().expect("failed").push(reason);
-        Ok(execution::RuntimeFilterSubmitOutcome::TerminalNoop)
-    }
-}
+use super::runtime_filter_fixture::Producer;
 
 /// Binds exactly the program's two bindings: the join's producer and the
 /// scan's subscription, and records every contract it was asked for.
@@ -819,18 +709,6 @@ impl execution::RuntimeFilterSession for LoopbackSession {
             ),
         ))
     }
-
-    fn open_final_domain_completion(
-        &self,
-        _: execution::RuntimeFilterFinalDomainOpenRequest,
-    ) -> Result<
-        execution::RuntimeFilterBindOutcome<execution::SharedRuntimeFilterFinalDomainCompletion>,
-        execution::RuntimeFilterContractViolation,
-    > {
-        Err(unauthorized(
-            "the loopback session has no final-domain completion",
-        ))
-    }
 }
 
 /// Every runtime-filter row effect the fragment reported.
@@ -857,10 +735,6 @@ fn state(session: Arc<LoopbackSession>) -> Arc<RuntimeState> {
             None,
             None,
             None,
-            None,
-            Some(crate::runtime::mem_tracker::MemTracker::new_root(
-                "compiled runtime filter compile tests",
-            )),
             Some(crate::runtime::execution_runtime::test_execution_runtime()),
         )
         .with_runtime_filter_session(Some(session as execution::RuntimeFilterSessionRef)),
@@ -912,13 +786,13 @@ fn a_compiled_join_membership_gates_and_filters_its_compiled_probe_scan() {
             .entries()
             .iter()
             .filter_map(|requirement| match requirement {
-                BindingRequirement::RuntimeFilter { binding_id } => Some(*binding_id),
+                BindingRequirement::RuntimeFilter { binding_id } => Some(binding_id.get()),
                 _ => None,
             })
             .collect::<BTreeSet<_>>();
         assert_eq!(
             required,
-            BTreeSet::from([PRODUCER_BINDING as i32, CONSUMER_BINDING as i32])
+            BTreeSet::from([PRODUCER_BINDING, CONSUMER_BINDING])
         );
 
         let op = FixtureScanOp::new(input(&program), false);

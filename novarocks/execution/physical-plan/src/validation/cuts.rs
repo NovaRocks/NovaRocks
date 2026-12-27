@@ -15,7 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+// Design: ADR-0353 (docs/adr/ADR-0353-check-rewrite-semantics-at-plan-construction.md)
+
 use super::*;
+use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 
 pub(crate) fn inbound_cut_output_properties(
     cut: &crate::InboundFragmentCut,
@@ -39,317 +42,283 @@ pub(crate) fn inbound_cut_matches_exchange_source(
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::resource::{
-    CutResourcePreflight, CutResourceUsage, MAX_PLAN_DERIVED_CUT_BYTES, MAX_PLAN_DERIVED_CUT_ITEMS,
-};
 use crate::{
     CutImport, CutValue, Edge, EdgeId, Fragment, FragmentCuts, FragmentId, FragmentSink,
-    InboundFragmentCut, NodeId, NodeKind, OutboundFragmentCut, PhysicalPlan,
-    RuntimeFilterBindingCut, RuntimeFilterBindingRole, ValueOrigin,
+    InboundFragmentCut, NodeId, NodeKind, OutboundFragmentCut, PhysicalPlan, RuntimeFilterBinding,
+    RuntimeFilterBindingIndex, RuntimeFilterBindingRole, ValueOrigin,
 };
 
-/// Derive the explicit cut contract used to validate one fragment without the
-/// rest of the plan graph.
+/// Derive an owned boundary for an independent fragment.
 pub fn fragment_cuts(plan: &PhysicalPlan, fragment_id: FragmentId) -> Option<FragmentCuts> {
-    let derivation = FragmentCutDerivation::new(plan, &PlanLimits::FROZEN)?;
-    derivation.derive(plan, fragment_id)
+    let mut work = super::plain_validation_work();
+    let index = FragmentCutDerivation::try_new_observed(plan, &mut work).ok()?;
+    index.export(fragment_id, &mut work).ok()?
 }
 
-/// Derive every independently verifiable fragment cut in one indexed pass.
+/// Explicit collection for callers that need the complete set of owned boundaries.
 pub fn derive_fragment_cuts(plan: &PhysicalPlan) -> Option<BTreeMap<FragmentId, FragmentCuts>> {
-    let mut errors = ValidationContext::new();
-    let derivation = FragmentCutDerivation::new(plan, &PlanLimits::FROZEN)?;
-    let mut total_items = 0usize;
-    let mut total_bytes = 0usize;
-    for fragment in plan.fragments().keys().copied() {
-        let usage = preflight_fragment_cut_resources(plan, fragment, &derivation, &mut errors)?;
-        total_items = total_items.saturating_add(usage.items);
-        total_bytes = total_bytes.saturating_add(usage.bytes);
-    }
-    if !errors.is_empty()
-        || total_items > MAX_PLAN_DERIVED_CUT_ITEMS
-        || total_bytes > MAX_PLAN_DERIVED_CUT_BYTES
-    {
-        return None;
-    }
+    let mut work = super::plain_validation_work();
+    let index = FragmentCutDerivation::try_new_observed(plan, &mut work).ok()?;
     plan.fragments()
         .keys()
-        .copied()
-        .map(|fragment| Some((fragment, derivation.derive_preflighted(plan, fragment)?)))
+        .map(|&id| Some((id, index.export(id, &mut work).ok()??)))
         .collect()
 }
 
-pub(crate) struct FragmentCutDerivation {
-    pub(crate) inbound: BTreeMap<FragmentId, Vec<EdgeId>>,
-    pub(crate) outbound: BTreeMap<FragmentId, Vec<EdgeId>>,
-    pub(crate) change_stream_writers: BTreeMap<EdgeId, crate::ChangeStreamWriterCut>,
-    /// Each fragment's slice of the plan-global binding numbering.
-    pub(crate) runtime_filter_bindings: BTreeMap<FragmentId, Vec<RuntimeFilterBindingCut>>,
+#[derive(Debug)]
+pub enum FragmentCutDerivationError {
+    Control(CompileControlError),
+    Binding(crate::RuntimeFilterBindingError),
 }
 
-impl FragmentCutDerivation {
-    pub(crate) fn new(plan: &PhysicalPlan, _limits: &PlanLimits) -> Option<Self> {
-        let mut inbound = BTreeMap::<FragmentId, Vec<EdgeId>>::new();
-        let mut outbound = BTreeMap::<FragmentId, Vec<EdgeId>>::new();
+impl From<CompileControlError> for FragmentCutDerivationError {
+    fn from(cause: CompileControlError) -> Self {
+        Self::Control(cause)
+    }
+}
+impl From<crate::RuntimeFilterBindingError> for FragmentCutDerivationError {
+    fn from(cause: crate::RuntimeFilterBindingError) -> Self {
+        Self::Binding(cause)
+    }
+}
+
+/// Associations borrow exactly one immutable graph. Indexing does not clone
+/// schemas, routing projections, filters or writer fields.
+pub struct FragmentCutDerivation<'a> {
+    plan: &'a PhysicalPlan,
+    inbound: BTreeMap<FragmentId, Vec<&'a Edge>>,
+    outbound: BTreeMap<FragmentId, Vec<&'a Edge>>,
+    change_stream_writers: BTreeMap<EdgeId, crate::ChangeStreamWriterCutRef<'a>>,
+    filters: RuntimeFilterBindingIndex,
+}
+
+impl<'a> FragmentCutDerivation<'a> {
+    pub fn try_new_observed(
+        plan: &'a PhysicalPlan,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Self, FragmentCutDerivationError> {
+        work.flush()?;
+        let mut inbound = BTreeMap::<FragmentId, Vec<_>>::new();
+        let mut outbound = BTreeMap::<FragmentId, Vec<_>>::new();
         for edge in plan.edges().values() {
+            work.step()?;
             inbound
                 .entry(edge.destination.fragment)
                 .or_default()
-                .push(edge.id);
-            outbound
-                .entry(edge.source.fragment)
-                .or_default()
-                .push(edge.id);
+                .push(edge);
+            outbound.entry(edge.source.fragment).or_default().push(edge);
         }
         let mut change_stream_writers = BTreeMap::new();
         for fragment in plan.fragments().values() {
-            let FragmentSink::Router { routes, .. } = fragment.sink() else {
-                continue;
-            };
-            for route in routes {
-                let Some(edge) = plan.edges().get(&route.edge) else {
-                    continue;
-                };
-                if edge.kind != crate::EdgeKind::ChangeStreamRouter
-                    || edge.source.fragment != fragment.id()
-                {
-                    continue;
-                }
-                if let Some(proof) = change_stream_writer_cut(route, edge) {
-                    change_stream_writers.insert(edge.id, proof);
+            work.step()?;
+            if let FragmentSink::Router { routes, .. } = fragment.sink() {
+                for route in routes {
+                    work.step()?;
+                    if let Some(edge) = plan.edges().get(&route.edge)
+                        && edge.kind == crate::EdgeKind::ChangeStreamRouter
+                        && edge.source.fragment == fragment.id()
+                        && let Some(proof) =
+                            super::io_cuts::change_stream_writer_cut_ref(route, edge)
+                    {
+                        change_stream_writers.insert(edge.id, proof);
+                    }
                 }
             }
         }
-        // The numbering is plan-global, so it is minted once here and every
-        // fragment's cuts take their own slice of it.
-        let mut runtime_filter_bindings = BTreeMap::<FragmentId, Vec<_>>::new();
-        for binding in crate::runtime_filter_bindings(plan).ok()? {
-            runtime_filter_bindings
-                .entry(binding.fragment)
-                .or_default()
-                .push(binding.cut());
-        }
-        Some(Self {
+        let filters = match RuntimeFilterBindingIndex::derive(plan, &mut || {
+            work.step().map_err(FragmentCutDerivationError::Control)
+        }) {
+            Err(error @ FragmentCutDerivationError::Binding(_)) => {
+                work.flush()?;
+                return Err(error);
+            }
+            other => other?,
+        };
+        work.flush()?;
+        Ok(Self {
+            plan,
             inbound,
             outbound,
             change_stream_writers,
-            runtime_filter_bindings,
+            filters,
         })
     }
 
-    pub(crate) fn derive(
-        &self,
-        plan: &PhysicalPlan,
-        fragment_id: FragmentId,
-    ) -> Option<FragmentCuts> {
-        let mut errors = ValidationContext::new();
-        preflight_fragment_cut_resources(plan, fragment_id, self, &mut errors)?;
-        if !errors.is_empty() {
-            return None;
-        }
-        self.derive_preflighted(plan, fragment_id)
+    pub fn inbound(&self, id: FragmentId) -> &[&'a Edge] {
+        self.inbound.get(&id).map(Vec::as_slice).unwrap_or_default()
     }
-
-    pub(crate) fn derive_preflighted(
-        &self,
-        plan: &PhysicalPlan,
-        fragment_id: FragmentId,
-    ) -> Option<FragmentCuts> {
-        fragment_cuts_from_edges(
-            plan,
-            fragment_id,
-            self.inbound
-                .get(&fragment_id)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            self.outbound
-                .get(&fragment_id)
-                .map(Vec::as_slice)
-                .unwrap_or_default(),
-            self,
-        )
-    }
-
-    pub(crate) fn change_stream_writer(
-        &self,
-        edge: EdgeId,
-    ) -> Option<crate::ChangeStreamWriterCut> {
-        self.change_stream_writers.get(&edge).cloned()
-    }
-
-    pub(crate) fn runtime_filter_bindings(
-        &self,
-        fragment: FragmentId,
-    ) -> &[RuntimeFilterBindingCut] {
-        self.runtime_filter_bindings
-            .get(&fragment)
+    pub fn outbound(&self, id: FragmentId) -> &[&'a Edge] {
+        self.outbound
+            .get(&id)
             .map(Vec::as_slice)
             .unwrap_or_default()
     }
+    pub fn change_stream_writer(
+        &self,
+        edge: EdgeId,
+    ) -> Option<crate::ChangeStreamWriterCutRef<'a>> {
+        self.change_stream_writers.get(&edge).copied()
+    }
+    pub fn writer_result(&self, edge: EdgeId) -> Option<crate::WriterResultCutRef<'a>> {
+        super::io_cuts::writer_result_cut_ref(self.plan, self.plan.edges().get(&edge)?)
+    }
+    pub fn bindings(&self) -> &[RuntimeFilterBinding] {
+        &self.filters.bindings
+    }
+
+    pub(crate) fn into_bindings(self) -> Vec<RuntimeFilterBinding> {
+        self.filters.bindings
+    }
+
+    /// Export only the requested boundary from the indexed graph.
+    pub fn export(
+        &self,
+        id: FragmentId,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<Option<FragmentCuts>, CompileControlError> {
+        work.flush()?;
+        let result = fragment_cuts_from_edges(self.plan, id, self, work)?;
+        work.flush()?;
+        Ok(result)
+    }
 }
 
-pub(crate) fn preflight_fragment_cut_resources(
-    plan: &PhysicalPlan,
-    fragment_id: FragmentId,
-    derivation: &FragmentCutDerivation,
-    errors: &mut ValidationContext,
-) -> Option<CutResourceUsage> {
-    let fragment = plan.fragments().get(&fragment_id)?;
-    let inbound = derivation
-        .inbound
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let outbound = derivation
-        .outbound
-        .get(&fragment_id)
-        .map(Vec::as_slice)
-        .unwrap_or_default();
-    let path = format!("fragments[{}].cuts.preflight", fragment_id.get());
-    let mut usage = CutResourcePreflight::new();
-    usage.add_items(inbound.len() + outbound.len());
-    for (edge_id, is_outbound) in inbound
-        .iter()
-        .map(|edge| (edge, false))
-        .chain(outbound.iter().map(|edge| (edge, true)))
-    {
-        let edge = plan.edges().get(edge_id)?;
-        let source = plan.fragments().get(&edge.source.fragment)?;
-        if let crate::OutputRole::Summary(kind) = edge.role {
-            usage.add_items(kind.fields().len() * 2);
-        }
-        usage.add_items(edge.destination.receive_mapping.len() * if is_outbound { 2 } else { 1 });
-        usage.add_items(edge.partitioning.routing_only.len());
-        usage.add_bytes(std::mem::size_of_val(
-            edge.partitioning.routing_only.as_ref(),
-        ));
-        usage.add_distribution(&edge.partitioning.source);
-        usage.add_distribution(&edge.partitioning.destination);
-        for (source_value, _) in &edge.destination.receive_mapping {
-            let ty = &source.values().get(source_value)?.ty;
-            usage.add_value_type(ty, &path, errors);
-            if is_outbound {
-                usage.add_value_type(ty, &path, errors);
+pub(crate) fn local_filter(
+    source: &crate::RuntimeFilter,
+    bindings: &[RuntimeFilterBinding],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<crate::FragmentRuntimeFilter, CompileControlError> {
+    let mut producer = None;
+    let mut consumers = Vec::new();
+    for binding in bindings {
+        work.step()?;
+        let binding_id = binding.binding_id;
+        match binding.role {
+            RuntimeFilterBindingRole::Producer => {
+                producer = Some(crate::FragmentRuntimeFilterProducer {
+                    binding_id,
+                    endpoint: source.producer.endpoint.clone(),
+                    apply_point: source.producer.apply_point,
+                    target: source.producer.target,
+                });
             }
-        }
-        if let Some(proof) = derivation.change_stream_writer(edge.id) {
-            usage.add_items(proof.fields.len());
-        }
-        if let Some(proof) = writer_result_cut(plan, edge) {
-            usage.add_items(proof.fields.len());
-            for field in &proof.fields {
-                usage.add_bytes(field.name.len());
-                usage.add_value_type(&field.ty, &path, errors);
+            RuntimeFilterBindingRole::Consumer(i) => {
+                consumers.push(crate::FragmentRuntimeFilterConsumer {
+                    binding_id,
+                    consumer: source.consumers[i].clone(),
+                })
             }
         }
     }
-    usage.add_items(fragment.runtime_filters().len());
-    for filter in fragment.runtime_filters() {
-        usage.add_filter(plan.runtime_filters().get(filter)?, &path, errors);
-    }
-    usage.add_items(derivation.runtime_filter_bindings(fragment_id).len());
-    Some(usage.validate(&format!("{path}.resources"), errors))
+    Ok(crate::FragmentRuntimeFilter {
+        id: source.id,
+        domain: source.domain.clone(),
+        producer,
+        consumers: consumers.into_boxed_slice(),
+    })
 }
 
-pub(crate) fn fragment_cuts_from_edges(
+fn fragment_cuts_from_edges(
     plan: &PhysicalPlan,
     fragment_id: FragmentId,
-    inbound_edges: &[EdgeId],
-    outbound_edges: &[EdgeId],
-    derivation: &FragmentCutDerivation,
-) -> Option<FragmentCuts> {
-    let fragment = plan.fragments().get(&fragment_id)?;
-    let inbound = inbound_edges
-        .iter()
-        .map(|edge| plan.edges().get(edge))
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .map(|edge| {
-            let source = plan.fragments().get(&edge.source.fragment)?;
-            let imports = edge
-                .destination
-                .receive_mapping
-                .iter()
-                .map(|(source_value, destination)| {
-                    Some(CutImport {
-                        source: CutValue {
-                            value: *source_value,
-                            ty: source.values().get(source_value)?.ty.clone(),
-                        },
-                        destination: *destination,
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(InboundFragmentCut {
-                edge: edge.id,
-                kind: edge.kind,
-                source_fragment: edge.source.fragment,
-                destination_node: edge.destination.node,
-                imports: imports.into_boxed_slice(),
-                partitioning: edge.partitioning.clone(),
-                source_port: edge.source.port,
-                delivery: edge.delivery,
-                payload: edge_payload(plan, edge, derivation)?,
-                order: crate::ExchangeInputOrder::for_output_role(edge.role),
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let outbound = outbound_edges
-        .iter()
-        .map(|edge| plan.edges().get(edge))
-        .collect::<Option<Vec<_>>>()?
-        .into_iter()
-        .map(|edge| {
-            let projection = edge
-                .source
-                .projection
-                .iter()
-                .map(|value| {
-                    Some(CutValue {
-                        value: *value,
-                        ty: fragment.values().get(value)?.ty.clone(),
-                    })
-                })
-                .collect::<Option<Vec<_>>>()?;
-            Some(OutboundFragmentCut {
-                edge: edge.id,
-                kind: edge.kind,
-                destination_fragment: edge.destination.fragment,
-                destination_node: edge.destination.node,
-                projection: projection.into_boxed_slice(),
-                destination_imports: edge
-                    .destination
-                    .receive_mapping
-                    .iter()
-                    .map(|(source, destination)| {
-                        Some(CutImport {
-                            source: CutValue {
-                                value: *source,
-                                ty: fragment.values().get(source)?.ty.clone(),
-                            },
-                            destination: *destination,
-                        })
-                    })
-                    .collect::<Option<Vec<_>>>()?
-                    .into_boxed_slice(),
-                partitioning: edge.partitioning.clone(),
-                source_port: edge.source.port,
-                delivery: edge.delivery,
-                payload: edge_payload(plan, edge, derivation)?,
-            })
-        })
-        .collect::<Option<Vec<_>>>()?;
-    let runtime_filters = fragment
-        .runtime_filters()
-        .iter()
-        .map(|id| plan.runtime_filters().get(id).cloned())
-        .collect::<Option<Vec<_>>>()?;
-    Some(FragmentCuts {
+    derivation: &FragmentCutDerivation<'_>,
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Option<FragmentCuts>, CompileControlError> {
+    let Some(fragment) = plan.fragments().get(&fragment_id) else {
+        return Ok(None);
+    };
+    let imports = |edge: &Edge,
+                   source: &Fragment,
+                   work: &mut CompileCheckpoints<'_>|
+     -> Result<Option<Box<[CutImport]>>, CompileControlError> {
+        let mut result = Vec::with_capacity(edge.destination.receive_mapping.len());
+        for &(value, destination) in &edge.destination.receive_mapping {
+            work.step()?;
+            let Some(definition) = source.values().get(&value) else {
+                return Ok(None);
+            };
+            result.push(CutImport {
+                source: CutValue {
+                    value,
+                    ty: definition.ty.clone(),
+                },
+                destination,
+            });
+        }
+        Ok(Some(result.into_boxed_slice()))
+    };
+    let mut inbound = Vec::with_capacity(derivation.inbound(fragment_id).len());
+    for edge in derivation.inbound(fragment_id) {
+        work.step()?;
+        let Some(source) = plan.fragments().get(&edge.source.fragment) else {
+            return Ok(None);
+        };
+        let Some(imports) = imports(edge, source, work)? else {
+            return Ok(None);
+        };
+        let Some(payload) = edge_payload(plan, edge, derivation) else {
+            return Ok(None);
+        };
+        inbound.push(InboundFragmentCut {
+            edge: edge.id,
+            kind: edge.kind,
+            source_fragment: edge.source.fragment,
+            destination_node: edge.destination.node,
+            imports,
+            partitioning: edge.partitioning.clone(),
+            source_port: edge.source.port,
+            delivery: edge.delivery,
+            payload,
+            order: crate::ExchangeInputOrder::for_output_role(edge.role),
+        });
+    }
+    let mut outbound = Vec::with_capacity(derivation.outbound(fragment_id).len());
+    for edge in derivation.outbound(fragment_id) {
+        work.step()?;
+        let mut projection = Vec::with_capacity(edge.source.projection.len());
+        for &value in &edge.source.projection {
+            work.step()?;
+            let Some(definition) = fragment.values().get(&value) else {
+                return Ok(None);
+            };
+            projection.push(CutValue {
+                value,
+                ty: definition.ty.clone(),
+            });
+        }
+        let Some(destination_imports) = imports(edge, fragment, work)? else {
+            return Ok(None);
+        };
+        let Some(payload) = edge_payload(plan, edge, derivation) else {
+            return Ok(None);
+        };
+        outbound.push(OutboundFragmentCut {
+            edge: edge.id,
+            kind: edge.kind,
+            destination_fragment: edge.destination.fragment,
+            destination_node: edge.destination.node,
+            projection: projection.into_boxed_slice(),
+            destination_imports,
+            partitioning: edge.partitioning.clone(),
+            source_port: edge.source.port,
+            delivery: edge.delivery,
+            payload,
+        });
+    }
+    let mut runtime_filters = Vec::with_capacity(fragment.runtime_filters().len());
+    for id in fragment.runtime_filters() {
+        work.step()?;
+        let Some(filter) = plan.runtime_filters().get(id) else {
+            return Ok(None);
+        };
+        let bindings = derivation.filters.local(fragment_id, *id);
+        runtime_filters.push(local_filter(filter, bindings, work)?);
+    }
+    Ok(Some(FragmentCuts {
         inbound: inbound.into_boxed_slice(),
         outbound: outbound.into_boxed_slice(),
         runtime_filters: runtime_filters.into_boxed_slice(),
-        runtime_filter_bindings: Box::from(derivation.runtime_filter_bindings(fragment_id)),
-    })
+    }))
 }
 
 fn edge_payload(
@@ -360,11 +329,16 @@ fn edge_payload(
     use crate::ExchangePayloadContract as Payload;
     match edge.role {
         crate::OutputRole::Relational => Some(Payload::Relational),
-        crate::OutputRole::ProviderRoute { target } => {
+        crate::OutputRole::ConnectorRoute { target } => {
             let proof = derivation.change_stream_writer(edge.id)?;
             if proof.write_target_ordinal != target {
                 return None;
             }
+            let proof = crate::ChangeStreamWriterCut {
+                route_id: proof.route_id,
+                write_target_ordinal: proof.write_target_ordinal,
+                fields: proof.fields().collect(),
+            };
             let destination = plan.fragments().get(&edge.destination.fragment)?;
             let root = destination.nodes().get(&destination.root())?;
             match &root.kind {
@@ -372,7 +346,7 @@ fn edge_payload(
                     group: spec.group,
                     route: proof,
                 }),
-                _ => Some(Payload::ProviderRoute(proof)),
+                _ => Some(Payload::ConnectorRoute(proof)),
             }
         }
         crate::OutputRole::PositionShards { group, target } => {
@@ -419,18 +393,6 @@ fn edge_payload(
     }
 }
 
-pub(crate) fn change_stream_writer_cut(
-    route: &crate::ChangeStreamRoute,
-    edge: &Edge,
-) -> Option<crate::ChangeStreamWriterCut> {
-    let proof = super::io_cuts::change_stream_writer_cut_ref(route, edge)?;
-    Some(crate::ChangeStreamWriterCut {
-        route_id: proof.route_id,
-        write_target_ordinal: proof.write_target_ordinal,
-        fields: proof.fields().collect(),
-    })
-}
-
 pub(crate) fn writer_result_cut(
     plan: &PhysicalPlan,
     edge: &Edge,
@@ -456,35 +418,9 @@ pub(crate) fn validate_fragment_cuts_into(
     fragment: &Fragment,
     cuts: &FragmentCuts,
     errors: &mut ValidationContext,
-) {
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let path = format!("fragments[{}].cuts", fragment.id().get());
-    bounded_count(
-        errors,
-        &format!("{path}.inbound"),
-        cuts.inbound.len(),
-        errors.limits().plan_edges,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.outbound"),
-        cuts.outbound.len(),
-        errors.limits().plan_edges,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.runtime_filters"),
-        cuts.runtime_filters.len(),
-        errors.limits().plan_runtime_filters,
-    );
-    bounded_count(
-        errors,
-        &format!("{path}.runtime_filter_bindings"),
-        cuts.runtime_filter_bindings.len(),
-        errors
-            .limits()
-            .plan_runtime_filters
-            .saturating_mul(errors.limits().runtime_filter_endpoints),
-    );
     super::limit::validate_limit_cuts(fragment, cuts, errors);
     let mut inbound_ids = BTreeSet::new();
     for cut in &cuts.inbound {
@@ -516,12 +452,6 @@ pub(crate) fn validate_fragment_cuts_into(
             &cut.imports,
             false,
             errors,
-        );
-        bounded_count(
-            errors,
-            &format!("{path}.inbound.imports"),
-            cut.imports.len(),
-            errors.limits().fragment_values,
         );
         if !inbound_ids.insert(cut.edge) {
             errors.push(ValidationError::new(&path, "duplicate inbound edge"));
@@ -583,7 +513,7 @@ pub(crate) fn validate_fragment_cuts_into(
                 || !matches!(
                     cut.payload,
                     crate::ExchangePayloadContract::Relational
-                        | crate::ExchangePayloadContract::ProviderRoute(_)
+                        | crate::ExchangePayloadContract::ConnectorRoute(_)
                 )
                 || !matches!(
                     cut.kind,
@@ -742,7 +672,7 @@ pub(crate) fn validate_fragment_cuts_into(
                 || !matches!(
                     cut.payload,
                     crate::ExchangePayloadContract::Relational
-                        | crate::ExchangePayloadContract::ProviderRoute(_)
+                        | crate::ExchangePayloadContract::ConnectorRoute(_)
                 )
                 || !matches!(
                     cut.kind,
@@ -777,12 +707,6 @@ pub(crate) fn validate_fragment_cuts_into(
             &cut.destination_imports,
             true,
             errors,
-        );
-        bounded_count(
-            errors,
-            &format!("{path}.outbound.projection"),
-            cut.projection.len(),
-            errors.limits().fragment_values,
         );
         if !outbound_ids.insert(cut.edge) {
             errors.push(ValidationError::new(&path, "duplicate outbound edge"));
@@ -1019,13 +943,8 @@ pub(crate) fn validate_fragment_cuts_into(
     }
     validate_fragment_writer_results(fragment, cuts, &path, errors);
     validate_fragment_summary_inputs(fragment, cuts, errors);
-    validate_fragment_runtime_filter_cuts(fragment, cuts, &path, errors);
-    validate_fragment_runtime_filter_binding_cuts(
-        fragment,
-        cuts,
-        &format!("{path}.runtime_filter_bindings"),
-        errors,
-    );
+    validate_fragment_runtime_filter_cuts(fragment, cuts, &path, errors, work)?;
+    work.flush()
 }
 
 fn validate_inbound_position_contribution(
@@ -1499,25 +1418,11 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
     cuts: &FragmentCuts,
     path: &str,
     errors: &mut ValidationContext,
-) {
-    let mut parent_proof_work = SemanticTraceWorkBudget::new(errors.limits());
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<(), CompileControlError> {
     let mut scope_scans = BTreeSet::new();
-    let inbound = cuts
-        .inbound
-        .iter()
-        .map(|cut| (cut.edge, cut))
-        .collect::<BTreeMap<_, _>>();
-    let outbound = cuts
-        .outbound
-        .iter()
-        .map(|cut| (cut.edge, cut))
-        .collect::<BTreeMap<_, _>>();
-    let mut lineage_indexes = RuntimeFilterLineageIndexes::default();
-    let inbound_edges = cuts
-        .inbound
-        .iter()
-        .map(|cut| cut.edge)
-        .collect::<BTreeSet<_>>();
+    let mut bindings = BTreeSet::new();
+    let mut indexes = RuntimeFilterIndexes::default();
     let expected = fragment
         .runtime_filters()
         .iter()
@@ -1541,35 +1446,28 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
         ));
     }
     for filter in &cuts.runtime_filters {
-        if !validate_runtime_filter_shape(filter, path, errors) {
-            continue;
+        work.step()?;
+        if filter.id.get() == 0 {
+            errors.push(ValidationError::new(
+                path,
+                "runtime filter identity zero is reserved",
+            ));
         }
-        required_scope::validate_local(
-            fragment,
-            filter,
-            &inbound,
-            &outbound,
-            &mut lineage_indexes,
-            &mut parent_proof_work,
-            path,
-            errors,
-        );
-        let witnesses = runtime_filter_witness_index(&filter.equality_witnesses);
-        for witness in &filter.equality_witnesses {
-            if witness.fragment == fragment.id() {
-                validate_runtime_filter_equality_witness(
-                    fragment,
-                    witness,
-                    &filter.domain,
+        validate_runtime_filter_domain(&filter.domain, path, errors);
+        if let Some(producer) = &filter.producer {
+            work.step()?;
+            if !bindings.insert(producer.binding_id) {
+                errors.push(ValidationError::new(
                     path,
-                    errors,
-                );
+                    "duplicate runtime filter endpoint binding id",
+                ));
             }
-        }
-        let mut local_endpoint_count = 0_usize;
-        for producer in &filter.producers {
-            if producer.endpoint.fragment == fragment.id() {
-                local_endpoint_count += 1;
+            if producer.endpoint.fragment != fragment.id() {
+                errors.push(ValidationError::new(
+                    path,
+                    "runtime filter producer belongs to another fragment",
+                ));
+            } else {
                 if producer.target != crate::RuntimeFilterProducerTarget::JoinBuildPresence {
                     validate_runtime_filter_endpoint_in_fragment(
                         fragment,
@@ -1581,7 +1479,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 }
                 validate_apply_point_in_fragment(
                     fragment,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     &producer.endpoint,
                     producer.apply_point,
                     path,
@@ -1589,43 +1487,32 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_producer_target(
                     fragment,
-                    &witnesses,
-                    producer,
+                    &producer.endpoint,
+                    producer.apply_point,
+                    producer.target,
                     &filter.domain,
-                    filter.reduction,
                     path,
                     errors,
-                    &mut parent_proof_work,
-                );
-                validate_runtime_filter_join_coverage(fragment, filter, producer, path, errors);
-                validate_runtime_filter_producer_progress(
-                    fragment,
-                    producer,
-                    &inbound_edges,
-                    &mut lineage_indexes,
-                    path,
-                    errors,
-                );
+                    work,
+                )?;
             }
         }
-        for consumer in &filter.consumers {
-            validate_local_runtime_filter_consumer_lineage(
-                fragment,
-                &inbound,
-                &outbound,
-                &witnesses,
-                &filter.producers,
-                consumer,
-                path,
-                &mut lineage_indexes,
-                errors,
-            );
-            if consumer.endpoint.fragment == fragment.id() {
-                local_endpoint_count += 1;
-                if matches!(
-                    consumer.target,
-                    crate::RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-                ) {
+        for bound in &filter.consumers {
+            work.step()?;
+            if !bindings.insert(bound.binding_id) {
+                errors.push(ValidationError::new(
+                    path,
+                    "duplicate runtime filter endpoint binding id",
+                ));
+            }
+            let consumer = &bound.consumer;
+            if consumer.endpoint.fragment != fragment.id() {
+                errors.push(ValidationError::new(
+                    path,
+                    "runtime filter consumer belongs to another fragment",
+                ));
+            } else {
+                if consumer.is_required_scope_scan() {
                     if !scope_scans.insert(consumer.endpoint.node) {
                         errors.push(ValidationError::new(
                             path,
@@ -1643,7 +1530,7 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 }
                 validate_apply_point_in_fragment(
                     fragment,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     &consumer.endpoint,
                     consumer.apply_point,
                     path,
@@ -1651,244 +1538,24 @@ pub(crate) fn validate_fragment_runtime_filter_cuts(
                 );
                 validate_runtime_filter_consumer_semantics(
                     fragment,
-                    &witnesses,
-                    &filter.producers,
+                    filter
+                        .producer
+                        .as_ref()
+                        .map(|producer| (&producer.endpoint, producer.target)),
                     &filter.domain,
                     consumer,
-                    &mut lineage_indexes,
+                    &mut indexes,
                     path,
                     errors,
                 );
             }
         }
-        if local_endpoint_count == 0 {
+        if filter.producer.is_none() && filter.consumers.is_empty() {
             errors.push(ValidationError::new(
                 path,
                 "attached runtime filter has no endpoint in this fragment",
             ));
         }
     }
-}
-
-/// Refuse a binding table that is not exactly this fragment's slice of the
-/// plan-global runtime-filter numbering.
-///
-/// The identities are plan-global and cannot be recomputed here. The
-/// numbering, however, mints one fragment's bindings as consecutive
-/// identities in the order of its attachments, producers before consumers,
-/// each role in endpoint order. So every local endpoint must have exactly one
-/// binding, no binding may name anything else, and the table must list them
-/// in that order under consecutive nonzero identities: any other table names
-/// an endpoint by an identity the plan never gave it.
-pub(crate) fn validate_fragment_runtime_filter_binding_cuts(
-    fragment: &Fragment,
-    cuts: &FragmentCuts,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    let filters = cuts
-        .runtime_filters
-        .iter()
-        .map(|filter| (filter.id, filter))
-        .collect::<BTreeMap<_, _>>();
-    let mut attached = BTreeSet::new();
-    let mut local = Vec::new();
-    for id in fragment.runtime_filters() {
-        // Duplicate or unsupplied attachments are refused by the
-        // runtime-filter cut law; each attached filter is expected once here.
-        if !attached.insert(*id) {
-            continue;
-        }
-        let Some(filter) = filters.get(id) else {
-            continue;
-        };
-        for (index, producer) in filter.producers.iter().enumerate() {
-            if producer.endpoint.fragment == fragment.id() {
-                local.push((filter.id, RuntimeFilterBindingRole::Producer(index)));
-            }
-        }
-        for (index, consumer) in filter.consumers.iter().enumerate() {
-            if consumer.endpoint.fragment == fragment.id() {
-                local.push((filter.id, RuntimeFilterBindingRole::Consumer(index)));
-            }
-        }
-    }
-    let previous_errors = errors.len();
-    let mut identities = BTreeSet::new();
-    let mut bound = BTreeSet::new();
-    for (ordinal, binding) in cuts.runtime_filter_bindings.iter().enumerate() {
-        let entry = format!("{path}[{ordinal}]");
-        if binding.binding_id == 0 {
-            errors.push(ValidationError::new(
-                &entry,
-                "runtime-filter binding identity 0 is never numbered",
-            ));
-        }
-        if !identities.insert(binding.binding_id) {
-            errors.push(ValidationError::new(
-                &entry,
-                format!(
-                    "runtime-filter binding identity {} is not unique",
-                    binding.binding_id
-                ),
-            ));
-        }
-        let endpoint = filters
-            .get(&binding.filter)
-            .and_then(|filter| match binding.role {
-                RuntimeFilterBindingRole::Producer(index) => filter
-                    .producers
-                    .get(index)
-                    .map(|producer| &producer.endpoint),
-                RuntimeFilterBindingRole::Consumer(index) => filter
-                    .consumers
-                    .get(index)
-                    .map(|consumer| &consumer.endpoint),
-            });
-        match endpoint {
-            None => errors.push(ValidationError::new(
-                &entry,
-                format!(
-                    "runtime-filter binding names {} of runtime filter {}, which the fragment cuts do not define",
-                    binding_role_text(binding.role),
-                    binding.filter.get()
-                ),
-            )),
-            Some(endpoint) if endpoint.fragment != fragment.id() => {
-                errors.push(ValidationError::new(
-                    &entry,
-                    format!(
-                        "runtime-filter binding names remote {} of runtime filter {} in fragment {}",
-                        binding_role_text(binding.role),
-                        binding.filter.get(),
-                        endpoint.fragment.get()
-                    ),
-                ))
-            }
-            Some(_) => {
-                if !bound.insert((binding.filter, binding.role)) {
-                    errors.push(ValidationError::new(
-                        &entry,
-                        format!(
-                            "local {} of runtime filter {} has more than one binding",
-                            binding_role_text(binding.role),
-                            binding.filter.get()
-                        ),
-                    ));
-                }
-            }
-        }
-        if errors.is_saturated() {
-            errors.mark_truncated();
-            return;
-        }
-    }
-    for (filter, role) in &local {
-        if !bound.contains(&(*filter, *role)) {
-            errors.push(ValidationError::new(
-                path,
-                format!(
-                    "local {} of runtime filter {} has no binding",
-                    binding_role_text(*role),
-                    filter.get()
-                ),
-            ));
-            if errors.is_saturated() {
-                errors.mark_truncated();
-                return;
-            }
-        }
-    }
-    if errors.len() != previous_errors {
-        return;
-    }
-    // The table is now a bijection onto the local endpoints. Only the
-    // numbering order and consecutive identities remain to be proven.
-    let first = cuts
-        .runtime_filter_bindings
-        .first()
-        .map(|binding| binding.binding_id);
-    for (ordinal, (binding, (filter, role))) in
-        cuts.runtime_filter_bindings.iter().zip(&local).enumerate()
-    {
-        let expected_id = first.and_then(|first| {
-            u32::try_from(ordinal)
-                .ok()
-                .and_then(|offset| first.checked_add(offset))
-        });
-        if binding.filter != *filter || binding.role != *role {
-            errors.push(ValidationError::new(
-                format!("{path}[{ordinal}]"),
-                format!(
-                    "runtime-filter binding is out of numbering order: expected {} of runtime filter {}",
-                    binding_role_text(*role),
-                    filter.get()
-                ),
-            ));
-            return;
-        }
-        if expected_id != Some(binding.binding_id) {
-            errors.push(ValidationError::new(
-                format!("{path}[{ordinal}]"),
-                "runtime-filter binding identities of one fragment are not consecutive",
-            ));
-            return;
-        }
-    }
-}
-
-fn binding_role_text(role: RuntimeFilterBindingRole) -> String {
-    match role {
-        RuntimeFilterBindingRole::Producer(index) => format!("producer {index}"),
-        RuntimeFilterBindingRole::Consumer(index) => format!("consumer {index}"),
-    }
-}
-
-pub(crate) fn validate_runtime_filter_join_coverage(
-    fragment: &Fragment,
-    filter: &crate::RuntimeFilter,
-    producer: &crate::RuntimeFilterProducer,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if !matches!(
-        producer.target,
-        crate::RuntimeFilterProducerTarget::JoinBuildKey { .. }
-    ) || producer.contribution_kinds.as_ref()
-        != [
-            crate::RuntimeFilterContributionKind::ValueDomainDelta,
-            crate::RuntimeFilterContributionKind::ProducerClosed,
-        ]
-    {
-        return;
-    }
-    let Some(node) = fragment.nodes().get(&producer.endpoint.node) else {
-        return;
-    };
-    let NodeKind::HashJoin { distribution, .. } = node.kind else {
-        return;
-    };
-    let matches_shape = |coverage: &crate::RuntimeFilterCoverage| match distribution {
-        crate::JoinDistribution::BroadcastBuild => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness), crate::RuntimeFilterCoverageNode::AnyOf { children }]
-                if *witness == producer.witness && children.as_ref() == [0] && coverage.root == 1
-        ),
-        crate::JoinDistribution::Partitioned => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness), crate::RuntimeFilterCoverageNode::AllOf { children }]
-                if *witness == producer.witness && children.as_ref() == [0] && coverage.root == 1
-        ),
-        crate::JoinDistribution::Colocated | crate::JoinDistribution::Singleton => matches!(
-            coverage.nodes.as_ref(),
-            [crate::RuntimeFilterCoverageNode::Witness(witness)]
-                if *witness == producer.witness && coverage.root == 0
-        ),
-    };
-    if !matches_shape(&filter.availability_coverage) || !matches_shape(&filter.terminal_coverage) {
-        errors.push(ValidationError::new(
-            path,
-            "runtime filter coverage shape differs from its exact join execution mode",
-        ));
-    }
+    work.flush()
 }

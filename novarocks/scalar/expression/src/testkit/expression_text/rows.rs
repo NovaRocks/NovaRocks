@@ -17,7 +17,7 @@
 
 //! Evaluate the authored batch and each applicable constant substitution.
 
-use super::{TextError, TypedText, compile, freeze, unit_limits};
+use super::{TextError, TypedText, compile, freeze};
 use crate::{
     CompiledExprSet, CompiledExpressionInstance, EvaluationEnvironment, EvaluationInput,
     testkit::{PassThroughCallHost, register_constant},
@@ -254,7 +254,7 @@ impl TypedText<'_> {
             .zip(replacements)
             .map(|((value, _), constant)| (*value, register_constant(&mut constants, &constant)))
             .collect();
-        let mut draft = BoundExprSetBuilder::new(unit_limits());
+        let mut draft = BoundExprSetBuilder::new();
         for definition in self.unit.definitions() {
             work.step()?;
             let kind = match &definition.kind {
@@ -337,13 +337,16 @@ fn call_inapplicability(
                 PreparedPureKernel::Scalar(_) => Some(CallInapplicability::InstanceState),
                 PreparedPureKernel::ControlIntrinsic(_) => None,
                 PreparedPureKernel::HigherOrder(kernel) => {
-                    let body = kernel.body_contract();
-                    let effects = body
-                        .effects()
-                        .for_use(body.context())
-                        .map_err(|_| TextError::Layout("lambda body effects lost their scope"))?;
-                    (!effects.permits_same_row_kernel_replay())
-                        .then_some(CallInapplicability::WholeInvocation)
+                    let mut reason = None;
+                    for body in kernel.body_contracts().iter() {
+                        let effects = body.effects().for_use(body.context()).map_err(|_| {
+                            TextError::Layout("lambda body effects lost their scope")
+                        })?;
+                        if !effects.permits_same_row_kernel_replay() {
+                            reason = Some(CallInapplicability::WholeInvocation);
+                        }
+                    }
+                    reason
                 }
                 _ => Some(CallInapplicability::WholeInvocation),
             }

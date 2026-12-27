@@ -1,0 +1,56 @@
+[package]
+name = "novarocks-coordination"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[features]
+test-support = []
+
+[dependencies]
+uuid = { workspace = true, features = ["v7"] }
+novarocks-logical-execution.workspace = true
+novarocks-scalar-types.workspace = true
+arrow.workspace = true
+
+novarocks-connector-api.workspace = true
+novarocks-failure-types.workspace = true
+novarocks-observation-markers.workspace = true
+novarocks-query-admission.workspace = true
+novarocks-query-results.workspace = true
+novarocks-dev-controls = {workspace=true,features=["typed"]}
+serde_json.workspace = true
+novarocks-statement-context.workspace = true
+novarocks-result-types.workspace = true
+novarocks-attempt.workspace = true
+novarocks-resource-api.workspace = true
+novarocks-coordination-runtime.workspace = true
+novarocks-process-stop.workspace = true
+futures.workspace = true
+parking_lot.workspace = true
+tracing.workspace = true
+serde.workspace = true
+novarocks-cluster-types.workspace = true
+novarocks-connector-types.workspace = true
+novarocks-coordination-types.workspace = true
+novarocks-execution-types.workspace = true
+novarocks-physical-plan.workspace = true
+tokio = { workspace = true, features = ["macros", "rt", "sync", "time"] }
+
+[dev-dependencies]
+novarocks-memory.workspace = true
+bytes.workspace = true
+novarocks-coordination-runtime = { workspace = true, features = ["test-support"] }
+novarocks-rpc-codec.workspace = true
+tokio = { workspace = true, features = ["test-util", "rt-multi-thread"] }
+
+[package.metadata.novarocks.test]
+ignored = []
+runtime-inputs = []
+env-inputs = []

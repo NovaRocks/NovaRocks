@@ -49,7 +49,7 @@ pub(crate) fn resolve_create_mv_dependencies(
                 base_refs.push(base);
                 // These are occurrence-preserving locators, not exact object
                 // facts. CREATE classifies dependencies only after D has been
-                // bound to provider identities in the product transaction.
+                // bound to connector identities in the product transaction.
                 let upstream = MvDependencyObjectRef {
                     catalog: Some(catalog.clone()),
                     database_or_namespace: namespace.clone(),

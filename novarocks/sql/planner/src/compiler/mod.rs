@@ -29,15 +29,24 @@ use std::time::Instant;
 
 use crate::analyze_error::AnalyzeError;
 use crate::analyzer::QueryAnalysisPurpose;
+pub use crate::analyzer::access_columns::{
+    AccessRecord, AccessTarget, CheckContext, CheckSubject, RelationRead,
+};
 pub use crate::explain::ExplainLevel;
-pub use crate::functions::builtin_sql_function_catalog;
-pub use crate::optimizer::options::SessionOptimizerSettings;
+pub use crate::optimizer::options::{
+    JoinDistributionType, JoinReorderingStrategy, OptimizerWorkerCount, SessionOptimizerSettings,
+};
+pub use crate::optimizer::{is_known_rule_name, optimizer_rule_names};
 mod prepared_description;
 pub(crate) use prepared_description::DescriptionAnalysis;
 pub use prepared_description::{SqlDescribedColumn, SqlPreparedDescription};
 mod prepared_parameters;
 pub use prepared_parameters::{PreparedContextNeed, PreparedParameterError, SqlPreparedParameters};
 mod required_constant;
+pub(crate) mod rule_statistics;
+pub use rule_statistics::{
+    SqlOptimizerTimeout, SqlRuleRecord, SqlRuleStatistics, SqlRuleStatisticsObserver, SqlRuleTimes,
+};
 pub(crate) mod table_changes;
 pub(crate) mod table_sequence;
 pub use required_constant::{
@@ -59,8 +68,10 @@ mod delete_absorption;
 mod dml_catalog;
 pub use delete_absorption::DeleteAbsorption;
 mod write_assignment;
-pub use write_assignment::{SqlWriteAssignmentSite, SqlWriteAssignments};
+pub use write_assignment::{SqlInsertPolicy, SqlWriteAssignmentSite, SqlWriteAssignments};
 mod logical_explain;
+mod mv_identity;
+pub use mv_identity::MvIdentity;
 mod scalar_presence_catalog;
 mod statement_system_relation;
 pub use crate::planner::distributed::build::{
@@ -80,7 +91,7 @@ pub(crate) use completion_driver::{
 pub use dml_catalog::{
     SqlDmlAnalysisProgress, SqlDmlCatalogPreparation, SqlDmlTableSequenceAnalysis,
 };
-pub use logical_explain::SqlLogicalExplainCatalog;
+pub use logical_explain::{SqlColumnEstimates, SqlLogicalExplainCatalog, SqlOutputEstimates};
 pub use mv_rewrite::{
     MvRewriteDefinitionIndex, SqlImvAggregateContractFacts, SqlImvAggregateExecutionFacts,
     SqlImvAggregateExecutionStateColumnFacts, SqlImvAggregateStateColumnFacts,
@@ -115,7 +126,7 @@ pub trait SqlCancellationObservation: Send + Sync {
 /// A narrow catalog capability available to one compiler request.
 ///
 /// Concrete connector clients and registry mutation APIs are intentionally not
-/// part of this contract. The provider is a query-scoped snapshot and owns the
+/// part of this contract. The connector is a query-scoped snapshot and owns the
 /// one binding store shared by analysis, statistics, and scan preparation.
 pub trait SqlCatalogSnapshot {
     fn planner_table_provider(&self) -> &dyn crate::catalog::PlannerTableProvider;
@@ -126,23 +137,23 @@ pub trait SqlCatalogSnapshot {
 /// It exposes only the catalog vocabulary required by `SqlAnalyzeRequest` and
 /// cannot construct or mutate planner tables itself.
 pub struct SqlPlannerTableSnapshot<'a> {
-    provider: &'a dyn crate::catalog::PlannerTableProvider,
+    connector: &'a dyn crate::catalog::PlannerTableProvider,
 }
 
 impl<'a> SqlPlannerTableSnapshot<'a> {
-    pub fn new(provider: &'a dyn crate::catalog::PlannerTableProvider) -> Self {
-        Self { provider }
+    pub fn new(connector: &'a dyn crate::catalog::PlannerTableProvider) -> Self {
+        Self { connector }
     }
 }
 
 impl SqlCatalogSnapshot for SqlPlannerTableSnapshot<'_> {
     fn planner_table_provider(&self) -> &dyn crate::catalog::PlannerTableProvider {
-        self.provider
+        self.connector
     }
 }
 
 /// Query statistics facts collected during one compilation.  This is a SQL
-/// value: it contains no provider, control host, or mutable cache handle.
+/// value: it contains no connector, control host, or mutable cache handle.
 pub(crate) struct SqlStatisticsPlan {
     pub(crate) snapshot: crate::optimizer::stats_input::QueryStatsSnapshot,
     next_stats_ref: u32,
@@ -364,6 +375,11 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
         self.admit_bound_lifecycle_observed(binding, lifecycle, control)
     }
 
+    /// Name diagnostics neither publish a scalar nor authorize a call.
+    fn name_diagnostic(&self, _name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        None
+    }
+
     /// Scalars bound to a caller are evaluated by the analyzer from this
     /// statement's environment before producing a plan constant.
     fn session_scalar(&self, _name: &str) -> Option<&novarocks_functions::SessionScalar> {
@@ -551,10 +567,9 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
     fn begin_higher_order_binding(
         &self,
         _name: &str,
-        _ordinary_ordinal: usize,
-        _ordinary: &novarocks_functions::FunctionArgument,
+        _ordinary: &[novarocks_functions::FunctionArgument],
         _lambda_ordinal: usize,
-        _lambda_arity: usize,
+        _lambda_arities: &[usize],
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
         novarocks_functions::HigherOrderBindingCandidate,
@@ -792,7 +807,7 @@ pub trait SqlFunctionCatalog: Send + Sync + std::fmt::Debug {
 
     fn resolve_distinct_aggregate(
         &self,
-        _aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
+        _name: &str,
         _request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
@@ -1035,7 +1050,7 @@ impl SqlStatementInput {
         &self,
         session: &SqlSessionContext,
         control: &SqlCompileControl,
-    ) -> Result<Vec<novarocks_connector_types::ConnectorInstanceId>, SqlCompileError> {
+    ) -> Result<Vec<novarocks_connector_types::CatalogName>, SqlCompileError> {
         match &self.kind {
             SqlStatementInputKind::ParsedQuery(query)
             | SqlStatementInputKind::AdmittedSessionQuery(query)
@@ -1179,6 +1194,7 @@ pub struct SqlCompileControl {
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
     json_path_fold_allocator: Option<Arc<SqlJsonPathFoldAllocator>>,
     final_plan_observer: Option<Arc<SqlFinalPlanObserver>>,
+    rule_statistics_observer: Option<Arc<SqlRuleStatisticsObserver>>,
 }
 
 struct SqlNeverCancelled;
@@ -1200,6 +1216,7 @@ impl SqlCompileControl {
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
             final_plan_observer: None,
+            rule_statistics_observer: None,
         }
     }
 
@@ -1213,6 +1230,7 @@ impl SqlCompileControl {
             fold_dependency_observer: None,
             json_path_fold_allocator: None,
             final_plan_observer: None,
+            rule_statistics_observer: None,
         }
     }
 
@@ -1243,10 +1261,30 @@ impl SqlCompileControl {
         self.json_path_fold_allocator.as_ref()
     }
 
+    /// Receive what each planning call recorded about its rules and steps. One
+    /// statement may hand over several times, also after a failure.
+    pub fn with_rule_statistics_observer(
+        mut self,
+        observer: Arc<SqlRuleStatisticsObserver>,
+    ) -> Self {
+        self.rule_statistics_observer = Some(observer);
+        self
+    }
+
+    pub(crate) fn rule_statistics_observer(&self) -> Option<&Arc<SqlRuleStatisticsObserver>> {
+        self.rule_statistics_observer.as_ref()
+    }
+
     fn observe_final_plan(&self, event: SqlFinalPlanEvent) {
         if let Some(observer) = &self.final_plan_observer {
             observer(event);
         }
+    }
+
+    /// The planning owner reports the end after it has encoded the package or
+    /// rendered the text, because the compiler never sees that work.
+    pub fn observe_planning_finished(&self) {
+        self.observe_final_plan(SqlFinalPlanEvent::PlanningFinished);
     }
 
     pub(crate) fn fold_dependency_observer(&self) -> Option<&Arc<dyn SqlFoldDependencyObserver>> {
@@ -1767,8 +1805,8 @@ impl SqlAnalyzeOutput {
 pub struct SqlOptimizeRequest<'a> {
     analyzed: SqlAnalyzedQuery,
     statistics: &'a crate::planning::dml::DmlStatisticsSnapshot,
+    workers: OptimizerWorkerCount,
     control: SqlCompileControl,
-    row_mutation_match: Option<crate::binding::SqlTableBindingId>,
 }
 
 impl<'a> SqlOptimizeRequest<'a> {
@@ -1795,28 +1833,15 @@ impl<'a> SqlOptimizeRequest<'a> {
     pub fn new(
         analyzed: SqlAnalyzedQuery,
         statistics: &'a crate::planning::dml::DmlStatisticsSnapshot,
+        workers: OptimizerWorkerCount,
         control: SqlCompileControl,
     ) -> Self {
         Self {
             analyzed,
             statistics,
+            workers,
             control,
-            row_mutation_match: None,
         }
-    }
-
-    /// Scope folded predicate offers to the original target already admitted
-    /// by the application. The binding itself is unchanged.
-    pub fn with_row_mutation_match(
-        mut self,
-        binding: Option<crate::binding::SqlTableBindingId>,
-    ) -> Self {
-        self.row_mutation_match = binding;
-        self
-    }
-
-    pub(crate) fn row_mutation_match(&self) -> Option<crate::binding::SqlTableBindingId> {
-        self.row_mutation_match
     }
 }
 
@@ -1894,13 +1919,52 @@ pub struct SqlMvRefreshAnalysisContext<'a> {
     pub sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub constant_policy: novarocks_functions::ConstantValidation,
     pub control: SqlCompileControl,
+    /// Who reads the relations the definition names. It never supplies a value
+    /// to an expression: definitions reject session-dependent expressions.
+    pub subject: CheckSubject,
+}
+
+/// Reads and refresh eligibility for an already admitted MV definition.
+#[derive(Debug, Clone, Default)]
+pub struct SqlMvPolicyAnalysis {
+    pub access: Box<[AccessRecord]>,
+    pub bindings: Vec<crate::binding::SqlTableBindingId>,
+    pub views: Vec<crate::planning::mv::SqlMvViewDependency>,
+    pub unversioned: bool,
+    pub non_deterministic: bool,
+    pub simple_scan: bool,
+}
+
+pub fn analyze_mv_policy_input(
+    context: SqlMvRefreshAnalysisContext<'_>,
+) -> Result<SqlMvPolicyAnalysis, SqlCompileError> {
+    context.control.check()?;
+    let functions = context
+        .functions
+        .snapshot_with_execution(context.sealed_functions);
+    Ok(crate::analyzer::analyze_mv_policies(
+        &context.query,
+        context.catalog.planner_table_provider(),
+        &context.current_database,
+        context.subject,
+        functions.as_ref(),
+        context.constant_policy,
+        &context.control,
+    )?)
+}
+
+/// A checked MV definition and the reads its authorization must cover.
+#[derive(Debug)]
+pub struct SqlMvDefinitionAnalysis {
+    pub refresh_input: crate::planning::mv::SqlResolvedMvRefreshInput,
+    pub access: Box<[AccessRecord]>,
 }
 
 /// Analyze a prepared MV query without exposing analyzer nodes, CTE state, or
 /// the column-id factory to application code.
 pub fn analyze_mv_refresh_input(
     context: SqlMvRefreshAnalysisContext<'_>,
-) -> Result<crate::planning::mv::SqlResolvedMvRefreshInput, SqlCompileError> {
+) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> {
     let SqlMvRefreshAnalysisContext {
         query,
         current_database,
@@ -1909,6 +1973,7 @@ pub fn analyze_mv_refresh_input(
         sealed_functions,
         constant_policy,
         control,
+        subject,
     } = context;
     control.check()?;
     // Keep typed analysis/control failures intact at the compiler boundary.
@@ -1919,16 +1984,24 @@ pub fn analyze_mv_refresh_input(
     .map_err(SqlCompileError::Compilation)?;
     let scoped_functions = functions.snapshot_with_execution(sealed_functions);
     let functions = scoped_functions.as_ref();
-    let admitted = crate::analyzer::analyze_mv_definition(
+    let mut admitted = crate::analyzer::analyze_mv_definition(
         &query,
         catalog.planner_table_provider(),
         &current_database,
+        subject,
         functions,
         constant_policy,
         &control,
     )
     .map_err(SqlCompileError::from)?;
-    crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(admitted, &query)
+    let access = admitted.take_access().into();
+    let refresh_input = crate::planning::mv::SqlResolvedMvRefreshInput::from_admitted_definition(
+        functions, admitted, &query,
+    )?;
+    Ok(SqlMvDefinitionAnalysis {
+        refresh_input,
+        access,
+    })
 }
 
 /// Compile and render an IMV refresh EXPLAIN request without exposing its
@@ -2197,6 +2270,22 @@ impl std::fmt::Display for SqlCompileError {
 }
 
 impl SqlCompileError {
+    pub fn access(
+        error: novarocks_access_control::AccessError,
+        span: novarocks_sql_parser::Span,
+    ) -> Self {
+        use novarocks_access_control::AccessError;
+        match error {
+            AccessError::Denied(_) => {
+                AnalyzeError::permission_denied(error.to_string(), span).into()
+            }
+            AccessError::NotSupported(reason) => {
+                AnalyzeError::unsupported_query_shape(reason, span).into()
+            }
+            AccessError::SourceUnavailable(reason) => Self::Compilation(reason),
+        }
+    }
+
     pub fn source_failure(&self) -> Option<&novarocks_failure_types::SharedFailureCause> {
         match self {
             Self::CompilationSource(source) => Some(source),
@@ -2238,12 +2327,12 @@ pub(crate) use catalog_qualification::{
 pub use completion_catalog::{quoted_metadata_catalogs, quoted_metadata_catalogs_for_view};
 pub use completion_driver::SqlFinalPlanCompileRequest;
 pub(crate) use completion_driver::{
-    FinalizedProviderRead, FinalizedProviderReadSet, collect_provider_inputs,
-    collect_provider_needs,
+    FinalizedConnectorRead, FinalizedConnectorReadSet, collect_connector_inputs,
+    collect_connector_needs,
 };
 use completion_driver::{
-    SqlCatalogCompletionState, SqlMaterializedViewCompletionState, SqlProviderReadCompletionState,
-    SqlStatisticsCompletionState, resume_catalog, resume_materialized_view, resume_provider_read,
+    SqlCatalogCompletionState, SqlConnectorReadCompletionState, SqlPostAnalysisState,
+    SqlStatisticsCompletionState, resume_catalog, resume_connector_read, resume_materialized_view,
     resume_statistics,
 };
 pub(crate) use system_table_completion::install as install_system_table_snapshots;
@@ -2261,98 +2350,216 @@ pub(crate) fn admit_owned_function_catalog(
     scalar_presence_catalog::scope_execution(functions, Arc::clone(installed))
 }
 
+/// The bound statement owns the exact expressions and declarations produced
+/// by analysis. No catalog borrow, planner or policy provider crosses the wait.
+pub struct SqlBoundQuery {
+    body: BoundBody,
+    factory: crate::column_id::ColumnRefFactory,
+    intent: SqlCompileIntent,
+    session: SqlSessionContext,
+    environment: SqlPlanningEnvironment,
+    functions: Option<Arc<dyn SqlFunctionCatalog>>,
+    sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    constant_policy: novarocks_functions::ConstantValidation,
+    control: SqlCompileControl,
+    consumer_requires_semantic_snapshot: bool,
+    decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy,
+    reads_ordinary_table: bool,
+    policy_applied: bool,
+}
+
+enum BoundBody {
+    Query(
+        Box<(
+            crate::analysis::ResolvedQuery,
+            crate::analysis::cte::CTERegistry,
+            novarocks_sql_parser::Span,
+        )>,
+    ),
+    Logical(
+        Box<(
+            crate::planner::logical::LogicalPlanNode,
+            root_output::RootOutputSemantics,
+        )>,
+    ),
+}
+
+impl SqlBoundQuery {
+    pub fn take_relation_access(&mut self) -> Vec<AccessRecord> {
+        self.factory.access.take()
+    }
+
+    /// Whether binding met a table scan that workers execute, directly or
+    /// inside a view, a CTE or a subquery. System and metadata relations alone
+    /// answer `false`.
+    pub fn policy_applied(&self) -> bool {
+        self.policy_applied
+    }
+
+    pub fn reads_ordinary_table(&self) -> bool {
+        self.reads_ordinary_table
+    }
+
+    pub fn plan(self) -> Result<SqlAnalyzedQuery, SqlCompileError> {
+        self.control
+            .observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
+        SqlCompiler::plan_bound(self, None, None, None)?.into_pending()
+    }
+
+    pub fn explain(self, level: ExplainLevel) -> Result<Vec<String>, SqlCompileError> {
+        let control = self.control.clone();
+        control.observe_final_plan(SqlFinalPlanEvent::PlanningStarted);
+        SqlCompiler::plan_bound(self, None, None, None)?
+            .into_complete()?
+            .into_explain_lines(level, true, &control)
+    }
+}
+
 impl SqlCompiler {
     pub fn analyze(request: SqlAnalyzeRequest<'_>) -> Result<SqlAnalyzeOutput, SqlCompileError> {
-        Self::analyze_with_table_sequence(request)?.ok_or_else(|| {
+        let (catalog, mv_rewrite, imv_rewrite) =
+            (request.catalog, request.mv_rewrite, request.imv_rewrite);
+        let bound = Self::bind_query(request)?.ok_or_else(|| {
             SqlCompileError::InvalidRequest(
                 "Original table arguments are required before analysis can publish a plan".into(),
             )
-        })
+        })?;
+        Self::plan_bound(bound, catalog, mv_rewrite, imv_rewrite)
     }
 
-    fn analyze_with_table_sequence(
+    fn bind_query(
         mut request: SqlAnalyzeRequest<'_>,
-    ) -> Result<Option<SqlAnalyzeOutput>, SqlCompileError> {
+    ) -> Result<Option<SqlBoundQuery>, SqlCompileError> {
         request.check_control()?;
         request.freeze_scalar_presence_scope();
-        let (
-            mut logical_plan,
-            mut factory,
-            mut root_semantics,
-            logical_input,
+        let (body, factory, consumer_requires_semantic_snapshot, decimal_overflow_policy) =
+            match &request.statement.kind {
+                SqlStatementInputKind::LogicalPlan {
+                    plan,
+                    factory,
+                    root_semantics,
+                } => (
+                    BoundBody::Logical(Box::new((plan.clone(), root_semantics.clone()))),
+                    factory.clone(),
+                    !request
+                        .session
+                        .sql_semantics
+                        .has_default_computation_semantics(),
+                    request
+                        .session
+                        .sql_semantics
+                        .sql_mode()
+                        .decimal_overflow_policy(),
+                ),
+                _ => {
+                    let query = parse_query(&request.statement)?;
+                    let catalog = request
+                        .catalog
+                        .ok_or_else(|| {
+                            SqlCompileError::InvalidRequest(
+                                "SQL analysis requires a catalog snapshot".to_string(),
+                            )
+                        })?
+                        .planner_table_provider();
+                    let functions = request.function_catalog().ok_or_else(|| {
+                        SqlCompileError::InvalidRequest(
+                            "SQL analysis requires a function catalog".to_string(),
+                        )
+                    })?;
+                    let (resolved, ctes, factory) =
+                        crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
+                            &query,
+                            catalog,
+                            &request.session.current_database,
+                            functions,
+                            &request.session.sql_semantics,
+                            request.constant_policy,
+                            &request.control,
+                            match &request.statement.kind {
+                                SqlStatementInputKind::MaterializedValuesQuery {
+                                    source, ..
+                                } => Some(source),
+                                _ => None,
+                            },
+                            request.write_assignments.as_deref(),
+                            request.statement.root_session_admitted(),
+                            match &request.statement.kind {
+                                SqlStatementInputKind::StatementSystemRelationQuery {
+                                    source,
+                                    ..
+                                } => Some(source),
+                                _ => None,
+                            },
+                            request.statement.prepared_parameters.as_deref(),
+                            request.table_sequence,
+                            request.analysis_purpose,
+                        )
+                        .map_err(SqlCompileError::from)?;
+                    request.check_control()?;
+
+                    if request
+                        .table_sequence
+                        .is_some_and(table_sequence::TableSequencePass::has_requests)
+                    {
+                        return Ok(None);
+                    }
+                    let query_semantics;
+                    let effective = if request.statement.root_session_admitted() {
+                        &request.session.sql_semantics
+                    } else {
+                        query_semantics = crate::sql_mode::query_sql_semantics(
+                            &request.session.sql_semantics,
+                            &query,
+                        )
+                        .map_err(SqlCompileError::from)?;
+                        &query_semantics
+                    };
+                    let consumer_requires_semantic_snapshot =
+                        !effective.has_default_computation_semantics();
+                    (
+                        BoundBody::Query(Box::new((resolved, ctes, query.span))),
+                        factory,
+                        consumer_requires_semantic_snapshot,
+                        effective.sql_mode().decimal_overflow_policy(),
+                    )
+                }
+            };
+        request.check_control()?;
+
+        Ok(Some(SqlBoundQuery {
+            reads_ordinary_table: factory.access.reads_ordinary_table(),
+            policy_applied: factory.access.policy_applied(),
+            body,
+            factory,
+            intent: request.intent,
+            session: request.session,
+            environment: request.environment,
+            functions: request.owned_functions,
+            sealed_functions: request.sealed_functions,
+            constant_policy: request.constant_policy,
+            control: request.control,
             consumer_requires_semantic_snapshot,
             decimal_overflow_policy,
-        ) = match &request.statement.kind {
-            SqlStatementInputKind::LogicalPlan {
-                plan,
-                factory,
-                root_semantics,
-            } => (
-                plan.clone(),
-                factory.clone(),
-                root_semantics.clone(),
-                true,
-                !request
-                    .session
-                    .sql_semantics
-                    .has_default_computation_semantics(),
-                request
-                    .session
-                    .sql_semantics
-                    .sql_mode()
-                    .decimal_overflow_policy(),
-            ),
-            _ => {
-                let query = parse_query(&request.statement)?;
-                let catalog = request
-                    .catalog
-                    .ok_or_else(|| {
-                        SqlCompileError::InvalidRequest(
-                            "SQL analysis requires a catalog snapshot".to_string(),
-                        )
-                    })?
-                    .planner_table_provider();
-                let functions = request.function_catalog().ok_or_else(|| {
-                    SqlCompileError::InvalidRequest(
-                        "SQL analysis requires a function catalog".to_string(),
-                    )
-                })?;
-                let (resolved, ctes, mut factory) =
-                    crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
-                        &query,
-                        catalog,
-                        &request.session.current_database,
-                        functions,
-                        &request.session.sql_semantics,
-                        request.constant_policy,
-                        &request.control,
-                        match &request.statement.kind {
-                            SqlStatementInputKind::MaterializedValuesQuery { source, .. } => {
-                                Some(source)
-                            }
-                            _ => None,
-                        },
-                        request.write_assignments.as_deref(),
-                        request.statement.root_session_admitted(),
-                        match &request.statement.kind {
-                            SqlStatementInputKind::StatementSystemRelationQuery {
-                                source, ..
-                            } => Some(source),
-                            _ => None,
-                        },
-                        request.statement.prepared_parameters.as_deref(),
-                        request.table_sequence,
-                        request.analysis_purpose,
-                    )
-                    .map_err(SqlCompileError::from)?;
-                request.check_control()?;
+        }))
+    }
 
-                if request
-                    .table_sequence
-                    .is_some_and(table_sequence::TableSequencePass::has_requests)
-                {
-                    return Ok(None);
-                }
+    fn plan_bound(
+        request: SqlBoundQuery,
+        catalog: Option<&dyn SqlCatalogSnapshot>,
+        mv_rewrite: Option<&MvRewriteDefinitionIndex>,
+        imv_rewrite: Option<&SqlImvPlanningInput>,
+    ) -> Result<SqlAnalyzeOutput, SqlCompileError> {
+        request.control.check()?;
+        let mut factory = request.factory;
+        let decimal_overflow_policy = request.decimal_overflow_policy;
+        let consumer_requires_semantic_snapshot = request.consumer_requires_semantic_snapshot;
+        let (mut logical_plan, mut root_semantics, logical_input) = match request.body {
+            BoundBody::Logical(input) => {
+                let (plan, root) = *input;
+                (plan, root, true)
+            }
+            BoundBody::Query(input) => {
+                let (resolved, ctes, span) = *input;
                 let analyzed_fields = resolved.output_columns.clone();
                 let logical_plan =
                     crate::planner::plan_query(resolved, ctes, &mut factory, &request.control)?;
@@ -2361,50 +2568,28 @@ impl SqlCompiler {
                     &crate::planner::plan_output_columns(&logical_plan)?,
                     &factory,
                 )?
-                .with_analysis_span(query.span);
-                let query_semantics;
-                let effective = if request.statement.root_session_admitted() {
-                    &request.session.sql_semantics
-                } else {
-                    query_semantics = crate::sql_mode::query_sql_semantics(
-                        &request.session.sql_semantics,
-                        &query,
-                    )
-                    .map_err(SqlCompileError::from)?;
-                    &query_semantics
-                };
-                let consumer_requires_semantic_snapshot =
-                    !effective.has_default_computation_semantics();
-                (
-                    logical_plan,
-                    factory,
-                    root_semantics,
-                    false,
-                    consumer_requires_semantic_snapshot,
-                    effective.sql_mode().decimal_overflow_policy(),
-                )
+                .with_analysis_span(span);
+                (logical_plan, root_semantics, false)
             }
         };
-        request.check_control()?;
-
+        request.control.check()?;
         if matches!(request.intent, SqlCompileIntent::AnalyzeOnly) {
-            return Ok(Some(SqlAnalyzeOutput::Complete(
-                SqlCompileOutput::analysis(SqlAnalysisOutput {
-                    logical_plan,
-                    factory,
-                    root_semantics,
-                }),
-            )));
-        }
-        if matches!(request.intent, SqlCompileIntent::LogicalOnly) && request.imv_rewrite.is_none()
-        {
-            return Ok(Some(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
+            return Ok(SqlAnalyzeOutput::Complete(SqlCompileOutput::analysis(
                 SqlAnalysisOutput {
                     logical_plan,
                     factory,
                     root_semantics,
                 },
-            ))));
+            )));
+        }
+        if matches!(request.intent, SqlCompileIntent::LogicalOnly) && imv_rewrite.is_none() {
+            return Ok(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
+                SqlAnalysisOutput {
+                    logical_plan,
+                    factory,
+                    root_semantics,
+                },
+            )));
         }
         let settings = request.session.optimizer_settings.clone();
         if !matches!(request.intent, SqlCompileIntent::LogicalOnly)
@@ -2422,7 +2607,7 @@ impl SqlCompiler {
         } else {
             Default::default()
         };
-        if let Some(input) = request.imv_rewrite {
+        if let Some(input) = imv_rewrite {
             if !matches!(
                 request.intent,
                 SqlCompileIntent::ChangeStreamWrite
@@ -2450,7 +2635,8 @@ impl SqlCompiler {
                     column_ref_factory: std::rc::Rc::clone(&factory_cell),
                     #[cfg(not(test))]
                     function_catalog: request
-                        .function_catalog()
+                        .functions
+                        .as_deref()
                         .ok_or_else(|| {
                             SqlCompileError::InvalidRequest(
                                 "IMV rewrite requires a function catalog".to_string(),
@@ -2458,6 +2644,7 @@ impl SqlCompiler {
                         })?
                         .snapshot(),
                 },
+                request.control.rule_statistics_observer().map(Arc::as_ref),
             )?;
             validate_imv_rewrite_outcome(input, &outcome)?;
             logical_plan = outcome.plan;
@@ -2473,20 +2660,21 @@ impl SqlCompiler {
                     )
                 })?
                 .into_inner();
-            request.check_control()?;
+            request.control.check()?;
         }
         if matches!(request.intent, SqlCompileIntent::LogicalOnly) {
-            return Ok(Some(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
+            return Ok(SqlAnalyzeOutput::Complete(SqlCompileOutput::logical(
                 SqlAnalysisOutput {
                     logical_plan,
                     factory,
                     root_semantics,
                 },
-            ))));
+            )));
         }
 
         let function_catalog = request
-            .function_catalog()
+            .functions
+            .as_deref()
             .ok_or_else(|| {
                 SqlCompileError::InvalidRequest(
                     "SQL optimization requires an immutable function catalog".to_string(),
@@ -2494,9 +2682,8 @@ impl SqlCompiler {
             })?
             .snapshot();
 
-        let mv_rewrite = if let Some(definitions) = request.mv_rewrite {
-            let catalog = request
-                .catalog
+        let mv_rewrite = if let Some(definitions) = mv_rewrite {
+            let catalog = catalog
                 .ok_or_else(|| {
                     SqlCompileError::InvalidRequest(
                         "MV rewrite analysis requires a catalog snapshot".to_string(),
@@ -2521,9 +2708,9 @@ impl SqlCompiler {
         } else {
             mv_rewrite::SqlMvRewriteAnalysis::empty(request.constant_policy)
         };
-        request.check_control()?;
+        request.control.check()?;
 
-        Ok(Some(SqlAnalyzeOutput::Pending(SqlAnalyzedQuery {
+        Ok(SqlAnalyzeOutput::Pending(SqlAnalyzedQuery {
             root_semantics,
             logical_plan,
             factory,
@@ -2536,7 +2723,7 @@ impl SqlCompiler {
             function_catalog,
             constant_policy: request.constant_policy,
             sealed_functions: request.sealed_functions,
-        })))
+        }))
     }
 
     pub fn optimize(request: SqlOptimizeRequest<'_>) -> Result<SqlCompileOutput, SqlCompileError> {
@@ -2555,6 +2742,7 @@ impl SqlCompiler {
             sealed_functions,
             constant_policy,
         } = request.analyzed;
+        let workers = request.workers;
         let control = request.control;
         control.check()?;
         let mut scalar_arena =
@@ -2618,12 +2806,13 @@ impl SqlCompiler {
                 root_distribution,
                 crate::optimizer::OptimizerEnvironment::new(
                     &settings,
+                    workers,
                     Arc::clone(&function_catalog),
                     Arc::clone(&sealed_functions),
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_services(&control),
+                .with_statement_services(&control),
             ),
             None => crate::optimizer::optimize(
                 optimizer_expr,
@@ -2633,12 +2822,13 @@ impl SqlCompiler {
                 mv_candidates,
                 crate::optimizer::OptimizerEnvironment::new(
                     &settings,
+                    workers,
                     Arc::clone(&function_catalog),
                     Arc::clone(&sealed_functions),
                     decimal_overflow_policy,
                     &control,
                 )
-                .with_fold_services(&control),
+                .with_statement_services(&control),
             ),
         }?;
         control.check()?;
@@ -3113,11 +3303,43 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &CATALOG,
             &FUNCTIONS,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             None,
             crate::constant::test_constant_policy(),
             control,
         )
+    }
+
+    #[test]
+    fn unknown_cast_target_preserves_its_span_and_respects_cancellation() {
+        let sql = "SELECT CAST(1 AS mystery)";
+        let analyze = |control| {
+            let mut input = request(control);
+            input.statement = SqlStatementInput::parsed_query(mv_analysis_query(sql));
+            SqlCompiler::analyze(input)
+        };
+        let Err(SqlCompileError::Analyze(error)) = analyze(SqlCompileControl::unbounded()) else {
+            panic!("expected an unknown type");
+        };
+        assert_eq!(
+            error.kind(),
+            crate::analyze_error::AnalyzeErrorKind::TypeMismatch
+        );
+        assert_eq!(error.message(), "Unknown type: mystery");
+        let start = sql.find("mystery").unwrap();
+        assert_eq!(
+            error.span(),
+            Some(novarocks_sql_parser::Span::new(
+                start,
+                start + "mystery".len()
+            ))
+        );
+        let cancellation = Arc::new(Cancellation::default());
+        cancellation.request();
+        assert!(matches!(
+            analyze(control(None, &cancellation)),
+            Err(SqlCompileError::Cancelled)
+        ));
     }
 
     fn analyze_then_optimize(
@@ -3125,7 +3347,12 @@ mod tests {
     ) -> Result<SqlCompileOutput, SqlCompileError> {
         let control = request.control.clone();
         let analyzed = SqlCompiler::analyze(request)?.into_pending()?;
-        SqlCompiler::optimize(SqlOptimizeRequest::new(analyzed, &STATISTICS, control))
+        SqlCompiler::optimize(SqlOptimizeRequest::new(
+            analyzed,
+            &STATISTICS,
+            OptimizerWorkerCount::UNKNOWN,
+            control,
+        ))
     }
 
     fn table_request<'a>(
@@ -3144,7 +3371,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             catalog,
             &FUNCTIONS,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Aggregate],
             None,
             crate::constant::test_constant_policy(),
             control,
@@ -3256,6 +3483,7 @@ mod tests {
         let output = SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &statistics,
+            OptimizerWorkerCount::UNKNOWN,
             SqlCompileControl::unbounded(),
         ))
         .expect("typed Missing is conservative, not fatal");
@@ -3297,6 +3525,7 @@ mod tests {
         let error = match SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &crate::planning::dml::DmlStatisticsSnapshot::empty(),
+            OptimizerWorkerCount::UNKNOWN,
             SqlCompileControl::unbounded(),
         )) {
             Ok(_) => panic!("an omitted binding token must be fatal"),
@@ -3338,6 +3567,7 @@ mod tests {
             let error = match SqlCompiler::optimize(SqlOptimizeRequest::new(
                 analyzed,
                 &statistics,
+                OptimizerWorkerCount::UNKNOWN,
                 SqlCompileControl::unbounded(),
             )) {
                 Ok(_) => panic!("fatal statistics evidence must fail compilation: {failure:?}"),
@@ -3365,6 +3595,7 @@ mod tests {
             SqlCompiler::optimize(SqlOptimizeRequest::new(
                 analyzed,
                 &STATISTICS,
+                OptimizerWorkerCount::UNKNOWN,
                 control(None, &cancellation),
             )),
             Err(SqlCompileError::Cancelled)
@@ -3389,6 +3620,7 @@ mod tests {
             SqlCompiler::optimize(SqlOptimizeRequest::new(
                 analyzed,
                 &STATISTICS,
+                OptimizerWorkerCount::UNKNOWN,
                 control(Some(deadline), &cancellation),
             )),
             Err(SqlCompileError::DeadlineExceeded)
@@ -3459,8 +3691,7 @@ mod tests {
             for user_disabled in [false, true] {
                 let catalog = CountingTableCatalog::new();
                 let cancellation = Arc::new(Cancellation::default());
-                let functions =
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+                let functions = test_metadata![Aggregate].clone();
                 let mut input = table_request(&catalog, control(None, &cancellation));
                 input.functions = Some(&functions);
                 input.statement = SqlStatementInput::parsed_query(mv_analysis_query(
@@ -3487,6 +3718,7 @@ mod tests {
                 let output = SqlCompiler::optimize(SqlOptimizeRequest::new(
                     analyzed,
                     &missing_table_statistics(),
+                    OptimizerWorkerCount::UNKNOWN,
                     SqlCompileControl::unbounded(),
                 ))
                 .unwrap()
@@ -3513,7 +3745,7 @@ mod tests {
             SqlPlanningEnvironment::NotApplicable,
             &CATALOG,
             &FUNCTIONS,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installed![Identity],
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
         );
@@ -3536,13 +3768,13 @@ mod tests {
 
     #[test]
     fn mv_refresh_rejects_stored_legacy_mode_before_table_analysis() {
+        let installation = installation![Value];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let functions = installation.metadata().clone();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installation.clone(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query(
                 "WITH SESSION sql_mode = 'ERROR_IF_OVERFLOW' SELECT k FROM missing_table",
@@ -3551,6 +3783,7 @@ mod tests {
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
         .expect_err("unsupported persisted semantics");
         assert!(error.to_string().starts_with("Unsupported:"));
@@ -3563,6 +3796,8 @@ mod tests {
 
     #[test]
     fn mv_refresh_analysis_terminal_returns_only_opaque_analysis_input() {
+        let installation = installation![Identity];
+
         let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         catalog
             .create_database("db")
@@ -3587,48 +3822,47 @@ mod tests {
             )
             .expect("register catalog-visible MV table");
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-            .expect("builtin function catalog");
+        let functions = installation.metadata().clone();
         let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installation.clone(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM orders"),
             current_database: "db".to_string(),
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
-        .expect("analyze MV query through opaque terminal");
+        .expect("analyze MV query through opaque terminal")
+        .refresh_input;
 
         let facts = input.analysis_facts();
         assert_eq!(facts.output_columns.len(), 1);
         assert_eq!(facts.output_columns[0].name, "order_id");
         let _: fn(
             SqlMvRefreshAnalysisContext<'_>,
-        )
-            -> Result<crate::planning::mv::SqlResolvedMvRefreshInput, SqlCompileError> =
-            analyze_mv_refresh_input;
+        ) -> Result<SqlMvDefinitionAnalysis, SqlCompileError> = analyze_mv_refresh_input;
     }
 
     #[test]
     fn mv_refresh_analysis_terminal_fails_closed_for_missing_table() {
+        let installation = installation![Identity];
+
         let mut catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         catalog
             .create_database("db")
             .expect("create MV analysis database");
         let catalog = SqlPlannerTableSnapshot::new(&catalog);
-        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-            .expect("builtin function catalog");
+        let functions = installation.metadata().clone();
         let error = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed_functions: installation.clone(),
             constant_policy: crate::constant::test_constant_policy(),
             query: mv_analysis_query("SELECT order_id FROM missing_orders"),
             current_database: "db".to_string(),
             catalog: &catalog,
             functions: &functions,
             control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
         })
         .expect_err("unregistered MV table must not analyze");
         assert!(
@@ -3639,6 +3873,8 @@ mod tests {
 
     #[test]
     fn array_agg_json_semantic_schema_survives_optimizer_and_exact_final_plan() {
+        let installation = installation![Text, Collection, Conversion, Json, Aggregate];
+
         use arrow::datatypes::DataType;
         for sql in [
             "select array_agg(JSON_OBJECT('2' VALUE 3 RETURNING JSON)) as j, array_agg(cast(JSON_OBJECT('2' VALUE 3 RETURNING JSON) as varchar)) as s",
@@ -3663,8 +3899,8 @@ mod tests {
                 },
                 SqlPlanningEnvironment::Distributed,
                 &catalog_snapshot,
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 None,
                 crate::constant::test_constant_policy(),
                 control(None, &cancellation),
@@ -3673,9 +3909,11 @@ mod tests {
                 .unwrap()
                 .into_optimized_output()
                 .unwrap();
-            let physical =
-                crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree)
-                    .unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized.optimized_tree,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             let plan = crate::planner::distributed::build::lower_final_physical_plan(
                 &physical,
                 novarocks_physical_plan::PlanVersionId::try_new([41; 16]).unwrap(),
@@ -3685,7 +3923,7 @@ mod tests {
                     requires_power_of_two: true,
                 },
                 optimized.function_catalog,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 &crate::compiler::SqlCompileControl::unbounded(),
             )
@@ -3817,6 +4055,8 @@ mod tests {
 
     #[test]
     fn ordered_array_agg_nullable_json_union_reaches_exact_final_plan() {
+        let installation = installation![Json, Aggregate];
+
         // Exact original public SQL source, using the ordinary builtin catalog
         // and compiler path, not a hand-built selected signature or expression.
         let sql = "WITH q AS (SELECT 1 AS n, JSON_OBJECT('k' VALUE 1 RETURNING JSON) AS j UNION ALL SELECT 2, JSON_OBJECT('k' VALUE 2 RETURNING JSON) UNION ALL SELECT 3, NULL) SELECT array_agg(j ORDER BY n) AS json_values, array_agg(CAST(j AS VARCHAR) ORDER BY n) AS string_values FROM q";
@@ -3837,8 +4077,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3847,8 +4087,11 @@ mod tests {
             .unwrap()
             .into_optimized_output()
             .unwrap();
-        let physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let authored = crate::planner::distributed::build::lower_final_physical_plan(
             &physical,
             novarocks_physical_plan::PlanVersionId::try_new([41; 16]).unwrap(),
@@ -3858,7 +4101,7 @@ mod tests {
                 requires_power_of_two: true,
             },
             optimized.function_catalog,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             &SqlCompileControl::unbounded(),
         )
@@ -3883,6 +4126,8 @@ mod tests {
 
     #[test]
     fn sqlx1_kernel_compiles_a_query_without_application_state() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -3897,8 +4142,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3913,6 +4158,8 @@ mod tests {
 
     #[test]
     fn sqlx2_kernel_compiles_a_query_from_sql_owned_inputs() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -3927,8 +4174,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3956,6 +4203,8 @@ mod tests {
 
     #[test]
     fn sqlx1_kernel_write_root_requirement_is_validated_in_sql() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -3974,8 +4223,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -3988,6 +4237,8 @@ mod tests {
 
     #[test]
     fn iceberg_write_any_root_does_not_gather_before_the_writer() {
+        let installation = installation![Identity];
+
         let catalog = crate::planning::catalog::PlannerMemoryCatalog::default();
         let catalog_snapshot = SqlPlannerTableSnapshot::new(&catalog);
         let cancellation = Arc::new(Cancellation::default());
@@ -4004,8 +4255,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &catalog_snapshot,
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control(None, &cancellation),
@@ -4014,9 +4265,11 @@ mod tests {
             .expect("write source compiles")
             .into_optimized_output()
             .expect("write source is optimized");
-        let physical =
-            crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree)
-                .expect("write source lowers");
+        let physical = crate::planner::optimizer_bridge::to_physical_plan(
+            &optimized.optimized_tree,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .expect("write source lowers");
         assert!(
             !matches!(
                 physical.kind,
@@ -4192,8 +4445,12 @@ mod tests {
             let analyzed = SqlCompiler::analyze(input).unwrap().into_pending().unwrap();
             assert_eq!(analyzed.decimal_overflow_policy(), expected);
             let statistics = crate::planning::dml::DmlStatisticsSnapshot::default();
-            let optimize =
-                SqlOptimizeRequest::new(analyzed, &statistics, control(None, &cancellation));
+            let optimize = SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                control(None, &cancellation),
+            );
             assert_eq!(optimize.decimal_overflow_policy(), expected);
         }
     }
@@ -4239,6 +4496,7 @@ mod tests {
         SqlCompiler::optimize(SqlOptimizeRequest::new(
             analyzed,
             &STATISTICS,
+            OptimizerWorkerCount::UNKNOWN,
             request_control,
         ))
         .unwrap()
@@ -4273,14 +4531,17 @@ mod tests {
             let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
                 pending,
                 &STATISTICS,
+                OptimizerWorkerCount::UNKNOWN,
                 request_control,
             ))
             .unwrap()
             .into_optimized_output()
             .unwrap();
-            let physical =
-                crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree)
-                    .unwrap();
+            let physical = crate::planner::optimizer_bridge::to_physical_plan(
+                &optimized.optimized_tree,
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap();
             fn projection_retains_cast(node: &crate::planner::physical::PhysicalPlanNode) -> bool {
                 use crate::analysis::ExprKind;
                 use crate::planner::physical::PhysicalPlanKind;
@@ -4297,6 +4558,10 @@ mod tests {
 mod catalog_qualification;
 mod completion;
 mod completion_catalog;
+pub(crate) use completion_catalog::policies::{BoundPolicy, PolicyOccurrence, PolicyParent};
+pub use completion_catalog::policies::{
+    PolicyBindings, RelationPolicyFacts, RelationPolicyRequest, SelectedPolicy,
+};
 mod completion_driver;
 mod completion_predicate;
 pub(crate) mod root_output;
@@ -4322,10 +4587,6 @@ pub use crate::planner::distributed::build::state_source_fixture::ordinary_union
 #[cfg(novarocks_dev_controls)]
 pub use crate::planner::distributed::build::state_author_fixture::{
     OrdinaryStateObservation, ordinary_state_observe_for_test,
-};
-#[cfg(novarocks_dev_controls)]
-pub use crate::planner::distributed::build::writer_state_fixture::{
-    WriterStateSourceObservation, writer_state_observe_for_test, writer_state_source_for_test,
 };
 
 #[cfg(novarocks_dev_controls)]
@@ -4400,6 +4661,3 @@ mod binding_value_type_source_properties {
         }
     }
 }
-
-#[cfg(test)]
-mod largeint_conversion_tests;

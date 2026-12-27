@@ -29,18 +29,19 @@ use crate::query_execution::{
     logical_execution::InitialComputationReservation,
 };
 use novarocks_connector_api::connector::{
-    ConnectorRequestContext, ConnectorRewritePlanSource, ConnectorRewritePrepared,
-    ConnectorRewriteSelection, ConnectorRewriteSourceRequest, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorRequestContext, ConnectorRewritePlanSource,
+    ConnectorRewritePrepared, ConnectorRewriteSelection, ConnectorRewriteSourceRequest,
     RewriteCpuPort, SharedConnectorDistributedRewrite,
 };
 use novarocks_connector_types::LakePublicationDisposition;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::GovernedActionContext,
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
 use novarocks_table_maintenance::{product::RewriteFailure, runtime::TerminalError};
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     future::Future,
     pin::Pin,
@@ -78,14 +79,14 @@ struct CohortCall {
 /// same owner. No session, operation, input or output belongs solely to its F.
 pub(crate) struct RewriteDomain {
     engine: RequestScopedMaintenanceEngine,
-    root: WorkScope,
+    root: StatementContext,
     context: ConnectorRequestContext,
     expected_object_id: Option<novarocks_connector_types::ConnectorTableObjectId>,
     #[cfg(novarocks_dev_controls)]
     maintenance_observation: Option<crate::table_maintenance::test_controls::AuthorizedStatement>,
     rewrite: SharedConnectorDistributedRewrite,
     cpu: Arc<dyn RewriteCpuPort>,
-    binding_cpu: Arc<dyn ProviderMetadataCpuPort>,
+    binding_cpu: Arc<dyn ConnectorMetadataCpuPort>,
     io: Arc<MetadataIoAdmission>,
     wake: Arc<RewriteWake>,
     plan_source: Option<Box<dyn ConnectorRewritePlanSource>>,
@@ -100,7 +101,7 @@ pub(crate) struct RewriteDomain {
         Option<Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>>,
     write_stack: Option<novarocks_catalog::ConnectorWriteStackPin>,
     seal: Option<Arc<super::rewrite_preparation::RewriteCohortCpuOriginal>>,
-    provider: Option<Arc<CoordinatorCompletionCustody>>,
+    connector: Option<Arc<CoordinatorCompletionCustody>>,
     preparation: RewritePreparationCustody,
     cohort: Option<CohortCall>,
     computation: Option<RewriteCohortComputation>,
@@ -192,8 +193,8 @@ fn select_product_terminal(
     }
 }
 
-fn trace_original_work_refusal(site: &'static str, error: &WorkError) {
-    // WorkError has a closed first-party projection; never format the cause.
+fn trace_original_work_refusal(site: &'static str, error: &StatementError) {
+    // StatementError has a closed first-party projection; never format the cause.
     let fact = novarocks_failure_types::FailureProjection::failure_fact(error);
     tracing::debug!(
         target: "novarocks_coordinator::maintenance_error",
@@ -219,7 +220,7 @@ pub(crate) fn computation_service_error(error: TerminalError) -> QueryServiceErr
         _ => service(error.message),
     }
 }
-// Only the Provider's explicit public projection may replace the neutral
+// Only the Connector's explicit public projection may replace the neutral
 // detail. Reading it invokes no foreign formatter or new failure selection.
 fn from_connector_cause(error: novarocks_connector_types::ConnectorError) -> TerminalError {
     let Some(detail) = error
@@ -293,6 +294,7 @@ impl RewriteDomain {
                 self.computation = Some(RewriteCohortComputation::empty(
                     self.root.clone(),
                     initial,
+                    Arc::clone(self.engine.execution.workers()),
                     runtime.launcher.clone(),
                     write.clone(),
                     #[cfg(novarocks_dev_controls)]
@@ -314,28 +316,16 @@ impl RewriteDomain {
                 .preparation_execution(&self.engine.execution)
                 .map_err(service)?;
             let cancellation = novarocks_query::cancellation::QueryCancellationView::governed(
-                execution
-                    .result_capacity()
-                    .unwrap()
-                    .scope()
-                    .cancellation()
-                    .map_err(service)?,
+                execution.result_capacity().unwrap().scope().cancellation(),
                 None,
             );
-            let runtime = self
-                .engine
-                .kernel
-                .rewrite_runtime()
-                .map_err(service)?
-                .execution
-                .0
-                .runtime();
-            let context = crate::connector::query_connector_request_context_on_runtime(
-                runtime,
+            let context = crate::connector::query_connector_request_context(
                 self.context.deadline(),
                 cancellation,
                 self.context.identity().clone(),
             )
+            .map_err(service)?
+            .with_publication_from(&self.context)
             .map_err(service)?
             .with_io_admission(self.io.clone());
             let context = computation
@@ -345,11 +335,11 @@ impl RewriteDomain {
                     execution.test_statement_nomination(),
                 )
                 .map_err(service)?;
-            call.engine = Some(RequestScopedMaintenanceEngine::new(
-                self.engine.kernel.clone(),
+            call.engine = Some(RequestScopedMaintenanceEngine {
                 execution,
-                context,
-            ));
+                connector_context: context,
+                ..self.engine.clone()
+            });
             call.phase = CohortPhase::Admitted;
             cx.waker().wake_by_ref();
             return Poll::Ready(Ok(()));
@@ -618,7 +608,7 @@ impl RewriteActionState {
                         })
                         .or_else(|| {
                             source
-                                .provider
+                                .connector
                                 .as_ref()
                                 .and_then(|p| p.local_health_failure())
                         })
@@ -643,7 +633,7 @@ impl RewriteActionState {
 // permit or physical action is created here; all callers hold positive MIO.
 fn form_original_domain(
     engine: RequestScopedMaintenanceEngine,
-    root: WorkScope,
+    root: StatementContext,
     rewrite: SharedConnectorDistributedRewrite,
     io: Arc<MetadataIoAdmission>,
     target: &MaintenanceTarget,
@@ -663,7 +653,7 @@ fn form_original_domain(
         trace_original_work_refusal("tm.domain.capacity", &error);
         TerminalError::from_original_cause(error)
     })?;
-    if !capacity.window_alias().is_for_scope(&root) {
+    if !capacity.window_alias().belongs_to(root.results()) {
         return Err(TerminalError::pre_effect_failed(
             "Rewrite MIO belongs to another original Root",
         ));
@@ -684,23 +674,23 @@ fn form_original_domain(
         .connector_context
         .clone()
         .with_io_admission(io.clone());
-    let engine = RequestScopedMaintenanceEngine::new(
-        engine.kernel.clone(),
-        execution.clone(),
-        context.clone(),
-    );
+    let engine = RequestScopedMaintenanceEngine {
+        execution: execution.clone(),
+        connector_context: context.clone(),
+        ..engine
+    };
     let wake = Arc::new(RewriteWake::default());
     let cpu = runtime
         .execution
         .0
-        .provider_creator_cpu()
+        .connector_creator_cpu()
         .map_err(|error| {
             trace_original_work_refusal("tm.domain.cpu_runtime", &error);
             TerminalError::from_original_cause(error)
         })?;
     let write_stack = engine
         .kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(rewrite.planning_pin().control_runtime_id())
         .map_err(TerminalError::from_original_cause)?;
     let (cpu, binding_cpu) = cpu
@@ -755,7 +745,7 @@ fn form_original_domain(
         begin_source: None,
         write_stack: Some(write_stack),
         seal: None,
-        provider: None,
+        connector: None,
         preparation: RewritePreparationCustody::default(),
         cohort: None,
         computation: None,
@@ -818,6 +808,7 @@ async fn begin_original(
             file_size_threshold_bytes,
         },
     };
+    original.engine.trace_mv_operation(operation_id);
     let mut request = Some(ConnectorRewriteSourceRequest {
         operation_id,
         table: identity,
@@ -1014,13 +1005,13 @@ async fn execute_original_cohort(
         let id = session.plan().cohorts()[ordinal].cohort_id();
         let rewrite = original.rewrite.clone();
         let cpu = original.cpu.clone();
-        // Previous preparation's actual worker/forwarder and Provider already
+        // Previous preparation's actual worker/forwarder and Connector already
         // exited before its Ready was transferred. Retire those original
         // aliases before constructing their one serial successor.
         original.preparation = RewritePreparationCustody::default();
-        drop(original.provider.take());
-        original.provider = Some(CoordinatorCompletionCustody::new());
-        let provider = original.provider.as_ref().unwrap().clone();
+        drop(original.connector.take());
+        original.connector = Some(CoordinatorCompletionCustody::new());
+        let connector = original.connector.as_ref().unwrap().clone();
         let completion = engine
             .kernel
             .rewrite_runtime()
@@ -1028,18 +1019,25 @@ async fn execute_original_cohort(
             .completion
             .clone();
         let capacity = engine.execution.result_capacity().unwrap().clone();
-        let result = super::rewrite_preparation::prepare_original_cohort_in(
-            &mut original.preparation,
-            &engine,
-            &session,
-            id,
-            &rewrite,
-            cpu.as_ref(),
-            &provider,
-            completion,
-            capacity,
-        )
-        .await;
+        // Each file group plans under its own limit.
+        let result = engine
+            .execution
+            .cancellation()
+            .within_planning_limit(
+                super::rewrite_preparation::prepare_original_cohort_in(
+                    &mut original.preparation,
+                    &engine,
+                    &session,
+                    id,
+                    &rewrite,
+                    cpu.as_ref(),
+                    &connector,
+                    completion,
+                    capacity,
+                ),
+                |error| error.to_string(),
+            )
+            .await;
         match result {
             Err(error) => {
                 original.cohort.as_mut().unwrap().result =
@@ -1058,10 +1056,10 @@ async fn execute_original_cohort(
                             .preparation
                             .retire_transferred()
                             .map_err(TerminalError::pre_effect_failed)?;
-                        // The same Provider close completed before transfer.
+                        // The same Connector close completed before transfer.
                         // Its binding/CPU aliases cannot retain the old P into
                         // the successor's admission.
-                        drop(original.provider.take());
+                        drop(original.connector.take());
                         let call = original.cohort.as_mut().unwrap();
                         call.prepared = Some(prepared);
                         call.phase = CohortPhase::Prepared;
@@ -1145,7 +1143,7 @@ fn project_rewrite_publication(
             },
         });
     }
-    // Read the actual Provider outcome, not only a pre-effect refusal.
+    // Read the actual Connector outcome, not only a pre-effect refusal.
     let failure = match (&publication.outcome, &publication.abort_outcome) {
         (
             Some(Ok(
@@ -1179,7 +1177,7 @@ fn project_rewrite_publication(
     });
     Ok(match disposition {
         Some(LakePublicationDisposition::KnownUncommitted) => RewriteCommit::KnownUncommitted {
-            // An abort without a Provider failure is an actual local verdict.
+            // An abort without a Connector failure is an actual local verdict.
             failure: failure
                 .unwrap_or_else(|| "Rewrite original publication is known uncommitted".into()),
         },
@@ -1433,8 +1431,8 @@ async fn close_refused_cohort(
 ) -> Result<(), StatementBackendHealthFailure> {
     let mut original = source.lock().await;
     let cpu = original.cpu.clone();
-    if let Some(provider) = original.provider.clone() {
-        original.preparation.close(cpu.as_ref(), &provider).await?;
+    if let Some(connector) = original.connector.clone() {
+        original.preparation.close(cpu.as_ref(), &connector).await?;
     } else {
         std::future::poll_fn(|cx| cpu.poll_closed(cx))
             .await
@@ -1450,15 +1448,15 @@ async fn close_refused_cohort(
     }
     drop(original.computation.take());
     original.preparation = RewritePreparationCustody::default();
-    drop(original.provider.take());
+    drop(original.connector.take());
     Ok(())
 }
 
 async fn close_original(source: RewriteDomainAlias) -> Result<(), StatementBackendHealthFailure> {
     let mut original = source.lock().await;
     let cpu = original.cpu.clone();
-    if let Some(provider) = original.provider.clone() {
-        original.preparation.close(cpu.as_ref(), &provider).await?;
+    if let Some(connector) = original.connector.clone() {
+        original.preparation.close(cpu.as_ref(), &connector).await?;
     } else {
         std::future::poll_fn(|cx| cpu.poll_closed(cx))
             .await
@@ -1473,7 +1471,7 @@ async fn close_original(source: RewriteDomainAlias) -> Result<(), StatementBacke
     if let Some(plan) = original.plan_source.as_mut() {
         plan.close(cpu.as_ref())
             .await
-            .map_err(|e| health("Rewrite Provider plan close is unproven", e))?;
+            .map_err(|e| health("Rewrite Connector plan close is unproven", e))?;
     }
     if let Some(computation) = original.computation.as_mut() {
         std::future::poll_fn(|cx| computation.poll_actual_exit(cx)).await?;

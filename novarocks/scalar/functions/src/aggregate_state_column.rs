@@ -24,16 +24,24 @@
 //! accounting stay with the host, and a block is returned only after every
 //! typed state inside it was destroyed.
 
+use crate::aggregate_host_allocator::HostAggregateAllocator;
 use crate::kernel_control::invalid;
 use crate::{
     AggregateBatchInvocation, AggregateStateSlot, KernelEvaluationControl, KernelFailure,
     PreparedAggregateHandle, SelectedAggregateMergeInput, SelectedAggregateUpdateInput,
 };
 use arrow_array::ArrayRef;
+use std::sync::OnceLock;
 use std::{alloc::Layout, fmt, mem::MaybeUninit, num::NonZeroUsize, ptr::NonNull, sync::Arc};
 
 /// Host authority over aggregate state backing memory.
 pub trait AggregateStateAllocator: Send + Sync {
+    /// Only the initializer of a grouped state supplies a column. Temporary
+    /// invocation buffers use the actual host directly.
+    fn column_allocator(&self) -> Option<Result<HostAggregateAllocator, KernelFailure>> {
+        None
+    }
+
     /// Optional authority for opaque library backing. Existing block-only
     /// allocators retain their original behavior and do not fabricate a grant.
     fn opaque_allocation_host(&self) -> Option<&dyn crate::opaque_memory::OpaqueAllocationHost> {
@@ -73,6 +81,40 @@ impl AggregateStateAllocator for UnaccountedAggregateStateAllocator {
     }
 }
 
+/// Only shared by states in this call. The original host still owns all
+/// allocations, including fixed backing and any opaque library operations.
+struct ColumnAllocator {
+    host: Arc<dyn AggregateStateAllocator>,
+    storage: OnceLock<HostAggregateAllocator>,
+}
+
+impl AggregateStateAllocator for ColumnAllocator {
+    fn column_allocator(&self) -> Option<Result<HostAggregateAllocator, KernelFailure>> {
+        if let Some(storage) = self.storage.get() {
+            return Some(Ok(storage.clone()));
+        }
+        // A failed initializer publishes nothing. In particular an original
+        // cancellation cannot turn into a permanent refusal on this column.
+        Some(
+            HostAggregateAllocator::grouped(self.host.clone())
+                .map(|storage| self.storage.get_or_init(|| storage).clone()),
+        )
+    }
+
+    fn opaque_allocation_host(&self) -> Option<&dyn crate::opaque_memory::OpaqueAllocationHost> {
+        self.host.opaque_allocation_host()
+    }
+
+    fn allocate(&self, layout: Layout) -> Result<NonNull<u8>, KernelFailure> {
+        self.host.allocate(layout)
+    }
+
+    unsafe fn release(&self, block: NonNull<u8>, layout: Layout) {
+        // SAFETY: initialization forwards unchanged layouts to this host.
+        unsafe { self.host.release(block, layout) };
+    }
+}
+
 /// Every group's typed state for one prepared aggregate call, in group index
 /// order, over host-allocated blocks that never move.
 pub struct AggregateStateColumn {
@@ -81,6 +123,7 @@ pub struct AggregateStateColumn {
     blocks: Vec<NonNull<u8>>,
     handle: PreparedAggregateHandle,
     allocator: Arc<dyn AggregateStateAllocator>,
+    column: Arc<ColumnAllocator>,
     state_layout: Layout,
     /// Bytes between consecutive states; zero for a zero-sized state.
     stride: usize,
@@ -103,6 +146,18 @@ impl fmt::Debug for AggregateStateColumn {
     }
 }
 
+fn required_block(block: Layout, states_per_block: usize, initialized: usize) -> Option<Layout> {
+    (block.size() != 0 && initialized.is_multiple_of(states_per_block)).then_some(block)
+}
+
+#[test]
+fn zero_sized_states_never_request_backing() {
+    let empty = Layout::from_size_align(0, 32).unwrap();
+    for initialized in 0..=4 {
+        assert!(required_block(empty, 2, initialized).is_none());
+    }
+}
+
 impl AggregateStateColumn {
     pub fn try_new(
         handle: PreparedAggregateHandle,
@@ -122,6 +177,10 @@ impl AggregateStateColumn {
             states: Vec::new(),
             blocks: Vec::new(),
             handle,
+            column: Arc::new(ColumnAllocator {
+                host: allocator.clone(),
+                storage: OnceLock::new(),
+            }),
             allocator,
             state_layout,
             stride,
@@ -151,14 +210,69 @@ impl AggregateStateColumn {
     /// Owner-reported heap retained by every state, for reconciliation. This
     /// fact does not authorize allocation.
     pub fn retained_heap_bytes(&self) -> usize {
+        if let Some(storage) = self.column.storage.get() {
+            // Slot lengths are subranges of these same pages.
+            return storage.column_bytes();
+        }
         self.states
             .iter()
             .map(AggregateStateSlot::retained_heap_bytes)
             .sum()
     }
 
+    /// Estimate a variable-length result using the slot and its own retained
+    /// payload. Shared page capacity belongs to the column, not to each group.
+    pub fn group_state_bytes(&self, group: usize) -> Result<u128, KernelFailure> {
+        let state = self.states.get(group).ok_or_else(|| {
+            crate::kernel_control::invalid(
+                "aggregate state group is outside the initialized column",
+            )
+        })?;
+        Ok(self.stride as u128 + state.retained_heap_bytes() as u128)
+    }
+
+    /// Exact backing needed by the next push. Slot metadata, zero-sized
+    /// states and unused positions in the current block need no new backing.
+    pub fn next_block_layout(&self) -> Option<Layout> {
+        required_block(self.block_layout, self.states_per_block, self.states.len())
+    }
+
     /// Initialize the next group's state and return its index.
     pub fn push(&mut self, control: &dyn KernelEvaluationControl) -> Result<usize, KernelFailure> {
+        self.push_inner(control, StateBackingBlock::try_new)
+    }
+
+    /// Construct the next state with a host-prepared block. Only the backing
+    /// allocation uses the supplied operation, never slot metadata or initializers.
+    ///
+    /// # Safety
+    /// On success the operation must return a fresh, uniquely owned block
+    /// with the requested layout from the supplied allocator. This column
+    /// returns it through that same allocator's release operation.
+    pub unsafe fn push_with_block(
+        &mut self,
+        control: &dyn KernelEvaluationControl,
+        allocate: impl FnOnce(
+            &Arc<dyn AggregateStateAllocator>,
+            Layout,
+        ) -> Result<NonNull<u8>, KernelFailure>,
+    ) -> Result<usize, KernelFailure> {
+        if self.next_block_layout().is_none() {
+            return Err(invalid("aggregate state does not require a new block"));
+        }
+        self.push_inner(control, |allocator, layout| {
+            StateBackingBlock::try_new_with(allocator, layout, allocate)
+        })
+    }
+
+    fn push_inner(
+        &mut self,
+        control: &dyn KernelEvaluationControl,
+        construct: impl FnOnce(
+            Arc<dyn AggregateStateAllocator>,
+            Layout,
+        ) -> Result<StateBackingBlock, KernelFailure>,
+    ) -> Result<usize, KernelFailure> {
         let index = self.states.len();
         self.states
             .try_reserve(1)
@@ -174,10 +288,7 @@ impl AggregateStateColumn {
                 self.blocks
                     .try_reserve(1)
                     .map_err(|_| KernelFailure::ResourceExhausted)?;
-                new_block = Some(StateBackingBlock::try_new(
-                    Arc::clone(&self.allocator),
-                    self.block_layout,
-                )?);
+                new_block = Some(construct(Arc::clone(&self.allocator), self.block_layout)?);
             }
             let block = new_block
                 .as_ref()
@@ -195,7 +306,7 @@ impl AggregateStateColumn {
                 &self.handle,
                 pointer,
                 self.stride,
-                Arc::clone(&self.allocator),
+                self.column.clone(),
                 control,
             )
         }?;
@@ -310,10 +421,21 @@ impl StateBackingBlock {
         allocator: Arc<dyn AggregateStateAllocator>,
         layout: Layout,
     ) -> Result<Self, KernelFailure> {
+        Self::try_new_with(allocator, layout, |host, layout| host.allocate(layout))
+    }
+
+    fn try_new_with(
+        allocator: Arc<dyn AggregateStateAllocator>,
+        layout: Layout,
+        allocate: impl FnOnce(
+            &Arc<dyn AggregateStateAllocator>,
+            Layout,
+        ) -> Result<NonNull<u8>, KernelFailure>,
+    ) -> Result<Self, KernelFailure> {
         let pointer = if layout.size() == 0 {
             None
         } else {
-            Some(allocator.allocate(layout)?)
+            Some(allocate(&allocator, layout)?)
         };
         Ok(Self {
             pointer,

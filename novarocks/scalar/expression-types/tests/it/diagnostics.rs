@@ -58,7 +58,7 @@ fn root(builder: &mut BoundExprSetBuilder, definition: ExprId) {
 }
 #[test]
 fn lazy_type_issues_keep_cast_connective_case_and_arity_details() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let source = value(&mut builder, 0, integer(false));
     let cast = builder
         .add(
@@ -77,7 +77,7 @@ fn lazy_type_issues_keep_cast_connective_case_and_arity_details() {
         "definitions[1]: cast result type Int64 differs from its target Int32"
     );
 
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let a = value(&mut builder, 0, boolean(false));
     let b = value(&mut builder, 1, integer(false));
     let conjunction = builder
@@ -96,7 +96,7 @@ fn lazy_type_issues_keep_cast_connective_case_and_arity_details() {
     );
 
     for simple in [false, true] {
-        let mut builder = BoundExprSetBuilder::new(limits());
+        let mut builder = BoundExprSetBuilder::new();
         let a = value(&mut builder, 0, integer(false));
         let b = value(&mut builder, 1, boolean(false));
         let case = builder
@@ -126,7 +126,7 @@ fn lazy_type_issues_keep_cast_connective_case_and_arity_details() {
         );
     }
 
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let call = builder
         .add(
             None,
@@ -149,7 +149,7 @@ fn lazy_type_issues_keep_cast_connective_case_and_arity_details() {
 }
 #[test]
 fn lazy_type_issues_keep_lambda_parent_and_function_argument_payload() {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let lambda = builder.reserve().unwrap();
     let parameter = builder
         .add(
@@ -185,7 +185,7 @@ fn lazy_type_issues_keep_lambda_parent_and_function_argument_payload() {
         "definitions[0]: lambda must appear only as an exact bound-function lambda argument; expression 2 references it outside a bound lambda argument position"
     );
 
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let actual = integer(false);
     let expected = FunctionArgumentType::Value(boolean(false));
     let input = value(&mut builder, 0, actual.clone());

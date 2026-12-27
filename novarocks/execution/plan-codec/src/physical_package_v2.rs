@@ -37,17 +37,18 @@ mod unit_creation;
 mod unit_headers;
 pub use encode_error::PhysicalEncodeError;
 
+mod connector_sources;
 mod frozen_limits;
 mod nodes;
-mod provider_sources;
 mod system_relation;
 #[cfg(any(test, novarocks_dev_controls))]
-pub mod test_support;
+pub mod testkit;
 mod type_sources;
 mod type_views;
 pub use system_relation::SystemRelationError;
 
 pub use binding_sources::BindingSourceLimits;
+pub use connector_sources::{ConnectorSourceError, ConnectorSourceLimits};
 pub use decode::{
     ConstantRecordObserver, PackageDecodeError, PackageDecodeLimits, decode_fragment_package,
     decode_fragment_package_with_creator, decode_fragment_package_with_factory,
@@ -59,9 +60,8 @@ pub use definition_sources::{
 pub use encode::{
     PackageEncodeError, encode_fragment_package, encode_fragment_package_with_creator,
 };
-pub use provider_sources::{ProviderSourceError, ProviderSourceLimits};
 #[cfg(any(test, novarocks_dev_controls))]
-pub use test_support::{CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE};
+pub use testkit::{CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE};
 pub use type_views::{TypeViewError, TypeViewLimits};
 
 #[derive(Debug)]
@@ -171,7 +171,3 @@ pub fn prepare_package_wire_in<'raw, 'control>(
         control: work.control(),
     })
 }
-
-#[cfg(test)]
-#[path = "physical_package_v2/wire_tests.rs"]
-mod wire_tests;

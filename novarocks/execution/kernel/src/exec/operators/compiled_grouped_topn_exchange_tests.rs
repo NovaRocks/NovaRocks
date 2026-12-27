@@ -32,6 +32,8 @@ use crate::exec::operators::{ResultSinkBuffer, partition_chunk_by_hash_arrays};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::builder::build_compiled_pipeline_graph;
 use crate::exec::pipeline::dependency::DependencyManager;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::io::exchange::test_support::Fixture;
 use novarocks_cluster_types::UniqueId;
 use novarocks_physical_plan::{Distribution, EdgeId, Fragment, PhysicalPlan, ValueId};
@@ -73,13 +75,9 @@ fn expected(staged: bool, limit: usize) -> Vec<Output> {
         .collect()
 }
 
-fn sequence(ordinal: usize) -> AggregateSequenceId {
-    AggregateSequenceId::new(41 + ordinal as u32)
-}
-
 /// Test-only checked physical author. Every new stage reads the immediate
 /// predecessor's state and creates fresh Intermediate identities; all calls
-/// keep their original logical binding/sequence. No computation lives here.
+/// keep their original logical binding. No computation lives here.
 fn grouped_stage(
     builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
     input: NodeId,
@@ -111,9 +109,7 @@ fn grouped_stage(
     let mut calls = Vec::new();
     for (ordinal, bound) in bounds.iter().enumerate() {
         let id = AggregateCallId::new(call_base + ordinal as u32);
-        let phase = AggregatePhase::Intermediate {
-            sequence: sequence(ordinal),
-        };
+        let phase = AggregatePhase::Intermediate;
         let argument = {
             let definition = builder
                 .unit(node)
@@ -177,9 +173,7 @@ fn grouped_stage(
                 }]),
                 limit: limit as u64,
                 offset: 0,
-                phase: TopNPhase::Partial {
-                    sequence: TopNSequenceId::new(42),
-                },
+                phase: TopNPhase::Partial,
                 reduction: TopNReduction::GroupedStates {
                     group_by: Box::from([(group_key, columns[0])]),
                     calls: calls.into_boxed_slice(),
@@ -203,9 +197,7 @@ fn final_stage(
         .map(|(ordinal, bound)| CallSpec {
             bound,
             id: AggregateCallId::new(30 + ordinal as u32),
-            phase: AggregatePhase::Final {
-                sequence: sequence(ordinal),
-            },
+            phase: AggregatePhase::Final,
             distinct: false,
             arguments: vec![columns[ordinal + 1]],
         })
@@ -245,9 +237,7 @@ fn final_stage(
             }]),
             limit as u64,
             0,
-            TopNPhase::Final {
-                sequence: TopNSequenceId::new(42),
-            },
+            TopNPhase::Final,
         )
         .unwrap();
     node
@@ -340,9 +330,7 @@ fn plan(
         .map(|(ordinal, bound)| CallSpec {
             bound,
             id: AggregateCallId::new(10 + ordinal as u32),
-            phase: AggregatePhase::Partial {
-                sequence: sequence(ordinal),
-            },
+            phase: AggregatePhase::Partial,
             distinct: false,
             arguments: if ordinal == 0 {
                 vec![]
@@ -480,7 +468,7 @@ fn geometry(program: &Arc<LocalProgram>, bindings: ExchangeBindings, partial_dop
                     novarocks_local_program::CompiledAggregateGrouping::Partial
                 );
                 let factory =
-                    CompiledAggregateProcessorFactory::try_new(program.clone(), id, error.clone())
+                    AggregationOperatorFactory::try_new(program.clone(), id, error.clone())
                         .unwrap();
                 assert_eq!(
                     dop_of(factory.name()),
@@ -488,12 +476,9 @@ fn geometry(program: &Arc<LocalProgram>, bindings: ExchangeBindings, partial_dop
                 );
             }
             ProgramNodeKind::GroupedTopN { .. } => {
-                let factory = CompiledGroupedTopNProcessorFactory::try_new(
-                    program.clone(),
-                    id,
-                    error.clone(),
-                )
-                .unwrap();
+                let factory =
+                    GroupedTopNOperatorFactory::try_new(program.clone(), id, error.clone())
+                        .unwrap();
                 assert_eq!(dop_of(factory.name()), 1);
             }
             _ => (),
@@ -547,7 +532,6 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     let inner = compile(packages.remove(&INNER).unwrap(), &catalog, 2, !staged);
     let outer = staged.then(|| compile(packages.remove(&OUTER).unwrap(), &catalog, 2, true));
     let fixture = Fixture::new();
-    let port = fixture.port.clone();
     let transmitter = LoopbackTransmitter::new(fixture.transport.clone());
     let instances = if staged {
         &INNER_INSTANCES[..]
@@ -559,23 +543,23 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     }
     let bindings = instances
         .iter()
-        .map(|instance| register(&fixture, &inner, *instance, &[SOURCE_INSTANCE], &port))
+        .map(|instance| register(&fixture, &inner, *instance, &[SOURCE_INSTANCE]))
         .collect::<Vec<_>>();
     geometry(&inner, bindings[0].clone(), Some(2));
     let outer_bindings = outer
         .as_ref()
-        .map(|program| register(&fixture, program, OUTER_INSTANCE, instances, &port));
+        .map(|program| register(&fixture, program, OUTER_INSTANCE, instances));
     if let Some(program) = &outer {
         geometry(program, outer_bindings.as_ref().unwrap().clone(), None);
     }
-    let tracker = MemTracker::new_root("grouped-exchange-component");
+    let tracker = LayoutProbe::new("grouped-exchange-component");
     let source_sink = stream_sink(
         &fixture,
         &source,
         SOURCE_INSTANCE,
         instances
             .iter()
-            .map(|instance| destination(*instance, SOURCE_INSTANCE, 0, 1))
+            .map(|instance| destination(&fixture, *instance, 0, 1))
             .collect(),
         &transmitter,
     );
@@ -596,8 +580,8 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
                 &inner,
                 *instance,
                 vec![destination(
+                    &fixture,
                     OUTER_INSTANCE,
-                    *instance,
                     ordinal as u32,
                     instances.len() as u32,
                 )],
@@ -622,8 +606,8 @@ fn execute(staged: bool, limit: usize) -> Vec<Output> {
     let rows = read_final_rows(output.take_chunks());
     drop(source);
     drop(inner);
-    drop(port);
     drop(transmitter);
+    assert!(tracker.peak() > 0);
     assert_eq!(
         tracker.current(),
         0,

@@ -43,7 +43,7 @@ pub(super) fn register(
         ("map_keys", Projection::Keys, TypeStep::Key, "K"),
         ("map_values", Projection::Values, TypeStep::Value, "V"),
     ] {
-        let profile = Profile::new(name, "map-projection-profile-v1")?;
+        let profile = Profile::new(name)?;
         let signature = Signature::new(
             vec![TypeSpec::Map(
                 Box::new(TypeSpec::Any("K")),
@@ -95,8 +95,10 @@ impl RowFunction for Projection {
                 })
             })
         };
-        if map.len() == 1 {
-            write(0)?;
+        if map.len() == 1 || map.project_in_input_order()? {
+            for i in 0..map.len() {
+                write(i)?;
+            }
         } else if map.len() > 1 {
             work.with_scratch(
                 map.len(),

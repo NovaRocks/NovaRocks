@@ -522,3 +522,83 @@ fn key_worker_cancel_retires_multiple_original_build_tasks_without_publication()
         "all original task and page owners exited"
     );
 }
+
+// A retained Hash partition must resume before the worker claims more work.
+// Use the actual Task pool, and compare every assignment after releasing it.
+#[test]
+fn hash_partition_keeps_its_claim_and_original_balance_when_repolled() {
+    let pressure = crate::exec::pipeline::PressureTask::new(64 << 20);
+    let pool = pressure.task.query().pool();
+    let original_capacity = pool.capacity_bytes();
+    let mut background = pressure.task.growth();
+    background
+        .set_bytes(novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64)
+        .unwrap();
+    let (owner, tracker) = fixture();
+    let work = work(owner.as_ref(), &tracker, &Control);
+    let (graph, _) = captured_graph(&[(0..4096).map(Some).collect()], true, &work);
+    let changed = Observable::new();
+    let mut worker = KeyBuildWorker::new(&work, test_contract);
+    let advance = |worker: &mut KeyBuildWorker| {
+        pressure.growth_step(|ctx| {
+            let publication = ctx.publication_memory();
+            ctx.with_growth(None, |step, gate| {
+                worker.step_with_growth(
+                    &graph,
+                    &changed,
+                    turn_with_pages(127).pages(),
+                    step,
+                    &work,
+                    publication,
+                    gate,
+                )
+            })
+            .unwrap()
+        })
+    };
+    pool.publish_capacity_bytes(1);
+    let mut parked = false;
+    for _ in 0..100_000 {
+        let (step, wait) = advance(&mut worker);
+        if let Some(wait) = wait {
+            assert!(matches!(
+                wait.reason,
+                crate::exec::pipeline::step::WaitReason::Memory
+            ));
+            let posted = pool.outstanding_growth_bytes() - background.remaining_bytes();
+            assert!(posted > 0);
+            let original = (worker.claim_phases().len(), worker.next, worker.retained());
+            assert!(worker.resume_growth);
+            assert!(advance(&mut worker).1.is_some());
+            assert_eq!(
+                original,
+                (worker.claim_phases().len(), worker.next, worker.retained())
+            );
+            assert_eq!(
+                (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+                posted
+            );
+            pool.publish_capacity_bytes(original_capacity);
+            pressure.pump.dispatch();
+            parked = true;
+        }
+        if step == KeyWorkerStep::Finished {
+            break;
+        }
+    }
+    assert!(parked);
+    assert_eq!(
+        (pool.outstanding_growth_bytes() - background.remaining_bytes()),
+        0
+    );
+    let (_, assignments) = graph.take_ready(&work).unwrap().unwrap().into_parts();
+    assert_eq!(
+        assignments
+            .iter()
+            .map(|chunk| chunk.matches().len())
+            .sum::<usize>(),
+        4096
+    );
+    drop(background);
+    pressure.runtime.shutdown_driver_execution().unwrap();
+}

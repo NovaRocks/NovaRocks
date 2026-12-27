@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The real EXPLAIN path observes provider facts asynchronously and retains
+//! The real EXPLAIN path observes connector facts asynchronously and retains
 //! the original pure SQL terminal and closed Profile computation creator.
 
 use super::*;
@@ -23,13 +23,12 @@ use crate::query_execution::completion_facts::{
     CompletedReadCpuInput, CoordinatorPlanningCpuSource, LogicalFinishInput, ReadEncodingInput,
     ReadEncodingPurpose,
 };
-use novarocks_query::api::StatementBackendHealthFailure;
 
 pub(crate) struct ExplainPreparationPorts<'a> {
-    pub(crate) provider: &'a crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    pub(crate) connector:
+        &'a crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     pub(crate) cpu: &'a Arc<CoordinatorPlanningCpuSource>,
     pub(crate) io: Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>,
-    pub(crate) state_store: Option<Arc<dyn novarocks_state_store::StateStoreExecutionRequests>>,
     pub(crate) timing: Option<novarocks_query::session_control::ClientQueryTiming>,
     pub(crate) query_local_overlays:
         Vec<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
@@ -56,7 +55,7 @@ impl CoordinatorQueryCompiler {
         detail: novarocks_query::sql::session::ExplainDetail,
         context: &RequestContext,
         query_options: Option<QueryOptions>,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         mut ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,
@@ -86,11 +85,11 @@ impl CoordinatorQueryCompiler {
             return self
                 .complete_async_profile(
                     &query,
+                    level,
                     context,
                     Some(query_options_for_explain_analyze(query_options)),
                     &connector_planning_context,
                     scope,
-                    std::time::Instant::now(),
                     ports,
                 )
                 .await;
@@ -116,7 +115,7 @@ impl CoordinatorQueryCompiler {
                         current_database: current_database.to_owned(),
                         optimizer_settings: execution.optimizer_settings().clone(),
                     },
-                    control,
+                    control.clone(),
                 )
                 .await?
             {
@@ -125,7 +124,8 @@ impl CoordinatorQueryCompiler {
             };
             let catalog: Result<_, CoordinatorQueryCompilerError> = async {
                 let scope =
-                    crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                    crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                        execution.view_owners(),
                         bindings,
                         connector_context.clone(),
                         current_catalog,
@@ -135,20 +135,20 @@ impl CoordinatorQueryCompiler {
                                 "logical EXPLAIN requires the admitted result capacity".to_owned(),
                             )
                         })?,
-                        ports.state_store.clone(),
                     )
                     .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let catalog = crate::query_execution::completion_facts::CoordinatorCatalogFacts::new(
-                    self.completion_fact_owners(),
-                    scope
-                        .with_statement_time(execution.sql_semantics().statement_time())
-                        .with_query_local_overlays(ports.query_local_overlays)
-                        .with_snapshot_planning(
-                            sql_compile_control_from_execution(execution),
-                            execution.cancellation().clone(),
-                            Arc::clone(planning_cpu),
-                        ),
-                );
+                let catalog =
+                    crate::query_execution::completion_facts::CoordinatorCatalogFacts::new(
+                        self.completion_fact_owners(),
+                        scope
+                            .with_statement_time(execution.sql_semantics().statement_time())
+                            .with_query_local_overlays(ports.query_local_overlays)
+                            .with_snapshot_planning(
+                                sql_compile_control_from_execution(execution),
+                                execution.cancellation().clone(),
+                                Arc::clone(planning_cpu),
+                            ),
+                    );
                 Ok(catalog)
             }
             .await;
@@ -197,12 +197,11 @@ impl CoordinatorQueryCompiler {
                     unreachable!("table_changes returned the same EXPLAIN state");
                 };
                 logical = prepared;
-                let session = match crate::query_execution::compiler::typed_connector_session(
-                    connector_context,
-                ) {
-                    Ok(session) => session,
-                    Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
-                };
+                let session =
+                    match crate::query_execution::compiler::connector_session(connector_context) {
+                        Ok(session) => session,
+                        Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Engine(error))),
+                    };
                 let facts = match catalog.resolve_table_changes(session, &needs).await {
                     Ok(facts) => facts,
                     Err(error) => {
@@ -219,7 +218,7 @@ impl CoordinatorQueryCompiler {
                     "logical EXPLAIN requires the admitted result capacity".into(),
                 )));
             };
-            return Ok(planning_cpu
+            let result = planning_cpu
                 .logical_finish(LogicalFinishInput {
                     logical,
                     table_argument_capacity,
@@ -231,11 +230,26 @@ impl CoordinatorQueryCompiler {
                     sealed_functions: self.sealed_functions(),
                     policy: self.constant_policy(),
                     environment: SqlPlanningEnvironment::Distributed,
-                    level,
                 })
-                .await?
-                .map(PreparedAsyncExplain::Lines)
-                .map_err(CoordinatorQueryCompilerError::from_compile));
+                .await?;
+            let mut bound = match result {
+                Ok(value) => value,
+                Err(error) => return Ok(Err(CoordinatorQueryCompilerError::from_compile(error))),
+            };
+            if let Err(error) = catalog
+                .check_relation_access(&bound.take_relation_access())
+                .await
+            {
+                return Ok(Err(CoordinatorQueryCompilerError::from_compile(error)));
+            }
+            return plan_within_limit(execution.cancellation(), &control, async {
+                Ok(planning_cpu
+                    .logical_render(bound, level)
+                    .await?
+                    .map(PreparedAsyncExplain::Lines)
+                    .map_err(CoordinatorQueryCompilerError::from_compile))
+            })
+            .await;
         }
         self.complete_async_explain(
             &query,
@@ -259,7 +273,7 @@ impl CoordinatorQueryCompiler {
         query_options: Option<QueryOptions>,
         connector_planning_context: novarocks_connector_api::connector::ConnectorPlanningContext,
         execution: &QueryExecutionContext,
-        scope: &novarocks_workload_control::WorkScope,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         level: ExplainLevel,
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
@@ -267,9 +281,8 @@ impl CoordinatorQueryCompiler {
         StatementBackendHealthFailure,
     > {
         let ExplainPreparationPorts {
-            provider: provider_source,
+            connector: connector_source,
             cpu: planning_cpu,
-            state_store,
             timing,
             query_local_overlays,
             ..
@@ -284,9 +297,10 @@ impl CoordinatorQueryCompiler {
         > = (|| {
             let connector_context = connector_planning_context.request();
             crate::query_execution::completion_facts::install_coordinator_fact_source(
-                provider_source,
+                connector_source,
                 self.completion_fact_owners(),
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                    execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_context.clone(),
                     current_catalog,
@@ -296,7 +310,6 @@ impl CoordinatorQueryCompiler {
                             "completion facts require the admitted result capacity".to_owned(),
                         )
                     })?,
-                    state_store,
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_query_local_overlays(query_local_overlays)
@@ -306,7 +319,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::typed_connector_session(connector_context)
+                crate::query_execution::compiler::connector_session(connector_context)
                     .map_err(CoordinatorQueryCompilerError::Engine)?,
                 Arc::clone(execution.session_property_inputs()),
             )
@@ -342,36 +355,49 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        provider_source
-            .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
-            .await?;
-        if let Some(error) = provider_source.completed_error() {
-            return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
-        }
-        if let Err(error) = provider_source.handoff_completed_in(
-            planning_cpu,
-            &mut Some(CompletedReadCpuInput::ExplainRender {
-                budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
-                control,
-            }),
-        ) {
-            return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
-        }
-        Ok(planning_cpu
-            .explain_render()
+        let Some(authorized) = connector_source
+            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
             .await?
-            .map(PreparedAsyncExplain::Lines)
-            .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
+        else {
+            return Ok(Err(bind_error(connector_source)));
+        };
+        let workers = match crate::query_execution::planning::current_worker_count(execution) {
+            Ok(workers) => workers,
+            Err(error) => return Ok(Err(CoordinatorQueryCompilerError::Application(error))),
+        };
+        plan_within_limit(execution.cancellation(), &control, async {
+            connector_source
+                .plan_in(authorized, workers, scope, planning_cpu.as_ref(), &bindings)
+                .await?;
+            if let Some(error) = connector_source.completed_error() {
+                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            if let Err(error) = connector_source.handoff_completed_in(
+                planning_cpu,
+                &mut Some(CompletedReadCpuInput::ExplainRender {
+                    budget: novarocks_sql::compiler::ExplainRenderBudget::default(),
+                    control: control.clone(),
+                }),
+            ) {
+                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
+            }
+            Ok(planning_cpu
+                .explain_render()
+                .await?
+                .map(PreparedAsyncExplain::Lines)
+                .map_err(|error| CoordinatorQueryCompilerError::from_completion(&error)))
+        })
+        .await
     }
 
     async fn complete_async_profile(
         &self,
         query: &Query,
+        level: ExplainLevel,
         context: &RequestContext,
         query_options: Option<QueryOptions>,
         connector_planning_context: &novarocks_connector_api::connector::ConnectorPlanningContext,
-        scope: &novarocks_workload_control::WorkScope,
-        planning_started_at: std::time::Instant,
+        scope: &novarocks_query::cancellation::deadlines::StatementContext,
         ports: ExplainPreparationPorts<'_>,
     ) -> Result<
         Result<PreparedAsyncExplain, CoordinatorQueryCompilerError>,
@@ -382,9 +408,8 @@ impl CoordinatorQueryCompiler {
         let current_database = context.session().current_database();
         let family = context.session().presentation().copied();
         let ExplainPreparationPorts {
-            provider: provider_source,
+            connector: connector_source,
             cpu: planning_cpu,
-            state_store,
             timing,
             ..
         } = ports;
@@ -400,9 +425,10 @@ impl CoordinatorQueryCompiler {
             CoordinatorQueryCompilerError,
         > = (|| {
             crate::query_execution::completion_facts::install_coordinator_fact_source(
-                provider_source,
+                connector_source,
                 self.completion_fact_owners(),
-                crate::query_execution::completion_facts::StatementFactScope::governed_read_io_in(
+                crate::query_execution::completion_facts::StatementFactScope::governed_read_io(
+                    execution.view_owners(),
                     Arc::clone(&bindings),
                     connector_planning_context.request().clone(),
                     current_catalog,
@@ -412,7 +438,6 @@ impl CoordinatorQueryCompiler {
                             "completion facts require the admitted result capacity".to_owned(),
                         )
                     })?,
-                    state_store,
                 )
                 .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?
                 .with_statement_time(execution.sql_semantics().statement_time())
@@ -422,7 +447,7 @@ impl CoordinatorQueryCompiler {
                     execution.cancellation().clone(),
                     Arc::clone(planning_cpu),
                 ),
-                crate::query_execution::compiler::typed_connector_session(
+                crate::query_execution::compiler::connector_session(
                     connector_planning_context.request(),
                 )
                 .map_err(CoordinatorQueryCompilerError::Engine)?,
@@ -435,7 +460,7 @@ impl CoordinatorQueryCompiler {
                     version,
                     execution.sql_statement_input(Box::new(query.clone()), true),
                     SqlCompileIntent::Explain {
-                        level: ExplainLevel::Analyze,
+                        level,
                         analyze: true,
                     },
                     SqlSessionContext {
@@ -464,44 +489,58 @@ impl CoordinatorQueryCompiler {
             Arc::clone(&bindings),
             self.query.catalog_application().cloned(),
         );
-        provider_source
-            .complete_in(request, scope, planning_cpu.as_ref(), &bindings)
-            .await?;
-        if let Some(error) = provider_source.completed_error() {
-            return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
-        }
-        if let Err(error) = provider_source.handoff_completed_in(
-            planning_cpu,
-            &mut Some(CompletedReadCpuInput::Encoding(Box::new(
-                ReadEncodingInput {
-                    capacity: execution
-                        .result_capacity()
-                        .cloned()
-                        .expect("validated original statement capacity"),
-                    purpose: ReadEncodingPurpose::Profile(planning_started_at),
-                    version,
-                    options: query_options,
-                    family,
-                    carrier: self.query.static_plan_carrier().clone(),
-                    control: encoding_control,
-                    #[cfg(novarocks_dev_controls)]
-                    rewrite: None,
-                    #[cfg(novarocks_dev_controls)]
-                    statement_observation: None,
-                },
-            ))),
-        ) {
-            return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
-        }
-        if let Err(error) = planning_cpu.prepare_profile_in().await? {
-            return Ok(Err(error));
-        }
-        let mut profile = None;
-        match planning_cpu.take_profile_in(&mut profile) {
-            Ok(()) => Ok(Ok(PreparedAsyncExplain::Profile(
-                profile.expect("same original Profile receiving output"),
-            ))),
-            Err(error) => Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned()))),
-        }
+        let Some(authorized) = connector_source
+            .bind_in(request, scope, planning_cpu.as_ref(), &bindings)
+            .await?
+        else {
+            return Ok(Err(bind_error(connector_source)));
+        };
+        let workers = match wait_for_workers(execution, &authorized).await {
+            Ok(workers) => workers,
+            Err(error) => return Ok(Err(error)),
+        };
+        let planning_started_at = std::time::Instant::now();
+        plan_within_limit(execution.cancellation(), &encoding_control, async {
+            connector_source
+                .plan_in(authorized, workers, scope, planning_cpu.as_ref(), &bindings)
+                .await?;
+            if let Some(error) = connector_source.completed_error() {
+                return Ok(Err(CoordinatorQueryCompilerError::from_completion(&error)));
+            }
+            if let Err(error) = connector_source.handoff_completed_in(
+                planning_cpu,
+                &mut Some(CompletedReadCpuInput::Encoding(Box::new(
+                    ReadEncodingInput {
+                        capacity: execution
+                            .result_capacity()
+                            .cloned()
+                            .expect("validated original statement capacity"),
+                        purpose: ReadEncodingPurpose::Profile(planning_started_at),
+                        version,
+                        options: query_options,
+                        family,
+                        carrier: self.query.static_plan_carrier().clone(),
+                        control: encoding_control.clone(),
+                        #[cfg(novarocks_dev_controls)]
+                        rewrite: None,
+                        #[cfg(novarocks_dev_controls)]
+                        statement_observation: None,
+                    },
+                ))),
+            ) {
+                return Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned())));
+            }
+            if let Err(error) = planning_cpu.prepare_profile_in().await? {
+                return Ok(Err(error));
+            }
+            let mut profile = None;
+            match planning_cpu.take_profile_in(&mut profile) {
+                Ok(()) => Ok(Ok(PreparedAsyncExplain::Profile(
+                    profile.expect("same original Profile receiving output"),
+                ))),
+                Err(error) => Ok(Err(CoordinatorQueryCompilerError::Engine(error.to_owned()))),
+            }
+        })
+        .await
     }
 }

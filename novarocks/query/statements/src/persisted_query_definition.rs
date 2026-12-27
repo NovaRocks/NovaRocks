@@ -23,7 +23,7 @@
 //! facts.
 
 use novarocks_catalog_types::naming::{normalize_catalog_name, normalize_identifier};
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use serde::{Deserialize, Serialize};
 
 pub const PERSISTED_QUERY_DEFINITION_FORMAT_VERSION: u16 = 1;
@@ -84,7 +84,7 @@ impl FrozenQueryResolutionContext {
     }
 
     pub fn validate(&self) -> Result<(), String> {
-        ConnectorInstanceId::try_from_canonical(&self.default_catalog).map_err(|error| {
+        CatalogName::try_from_canonical(&self.default_catalog).map_err(|error| {
             format!("invalid persisted query definition default catalog: {error}")
         })?;
         validate_normalized_identifier("default database", &self.default_database)
@@ -181,16 +181,8 @@ mod tests {
             serde_json::from_str(&encoded).expect("deserialize");
         decoded.validate().expect("validated decoded definition");
         assert_eq!(decoded, definition);
-    }
 
-    #[test]
-    fn serde_rejects_old_starrocks_definitions_without_relabeling() {
-        let source = r#"{"format_version":1,"raw_query_source":"SELECT 1","dialect":"starrocks","resolution":{"default_catalog":"catalog","default_database":"database"}}"#;
-        let error = serde_json::from_str::<PersistedQueryDefinition>(source).unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("unknown variant `starrocks`, expected `trino`")
-        );
+        let unknown = encoded.replace(r#""trino""#, r#""unrecognized""#);
+        assert!(serde_json::from_str::<PersistedQueryDefinition>(&unknown).is_err());
     }
 }

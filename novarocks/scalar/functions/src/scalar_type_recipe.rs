@@ -151,18 +151,25 @@ impl<'a> ScalarTypeRecipe<'a> {
                     p.max(step.fractional_precision()),
                 ))
             }
-            TypeSpec::AnonymousRow(fields) => RealizationRule::Row(fields),
+            TypeSpec::Row(fields) => RealizationRule::Row(fields),
             TypeSpec::List(item) => RealizationRule::List(item),
             TypeSpec::Map(key, value) => RealizationRule::Map(key, value),
             spec => RealizationRule::Scalar(
                 realize(spec, self.bindings).map_err(Failure::Rule)?,
                 match spec {
                     TypeSpec::LargeInt => ValueLogicalType::LargeInt,
-                    TypeSpec::Bitmap => ValueLogicalType::Bitmap,
                     TypeSpec::Number => ValueLogicalType::Number,
+                    TypeSpec::JsonPath => ValueLogicalType::JsonPath,
+                    TypeSpec::HyperLogLog => ValueLogicalType::HyperLogLog,
+                    TypeSpec::QDigestBigint => ValueLogicalType::QDigestBigint,
+                    TypeSpec::QDigestReal => ValueLogicalType::QDigestReal,
+                    TypeSpec::QDigestDouble => ValueLogicalType::QDigestDouble,
+                    TypeSpec::TDigest => ValueLogicalType::TDigest,
+                    TypeSpec::SetDigest => ValueLogicalType::SetDigest,
                     TypeSpec::Json => ValueLogicalType::Json,
                     TypeSpec::Variant => ValueLogicalType::Variant,
                     TypeSpec::Uuid => ValueLogicalType::Uuid,
+                    TypeSpec::Color => ValueLogicalType::Color,
                     _ => ValueLogicalType::Physical,
                 },
             ),

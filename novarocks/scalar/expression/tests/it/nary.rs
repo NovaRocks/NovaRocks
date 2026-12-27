@@ -35,7 +35,7 @@ use novarocks_scalar_types::EvaluationDemand;
 fn filter_truth_only_nary_preserves_exact_keep_set_without_claiming_null_and_false_are_distinct() {
     for op in [Connective::And, Connective::Or] {
         for width in [3, 320] {
-            let program = program(op, Use::TruthOnly, width);
+            let program = program(crate::catalogue::if_only(), op, Use::TruthOnly, width);
             let (input, rows) = sparse_batch(&program);
             let selection = Selection::try_sparse(input.num_rows(), &rows).unwrap();
             let output = program
@@ -96,7 +96,12 @@ fn filter_truth_only_nary_preserves_exact_keep_set_without_claiming_null_and_fal
 
 #[test]
 fn every_nary_constructor_callback_preserves_all_seven_original_failure_categories() {
-    let program = program(Connective::And, Use::Value, 320);
+    let program = program(
+        crate::catalogue::if_only(),
+        Connective::And,
+        Use::Value,
+        320,
+    );
     let recorder = CallbackControl::new(KernelFailure::Cancelled, usize::MAX, Control);
     let _ =
         CompiledExpressionInstance::try_new(program.unit.clone(), program.root, &recorder).unwrap();

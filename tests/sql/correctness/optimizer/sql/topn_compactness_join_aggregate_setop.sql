@@ -84,3 +84,51 @@ FROM ${case_db}.topn_compactness_left_src l
 INNER JOIN ${case_db}.topn_compactness_right_src r ON l.id = r.id
 ORDER BY l.score DESC
 LIMIT 1;
+
+-- The highest scores of the large plan above are 200000 - 1 and 200000 - 2.
+-- @order_sensitive=true
+SELECT id, score
+FROM (
+    SELECT id, score FROM ${case_db}.topn_compactness_left_src
+    UNION ALL
+    SELECT id, score FROM ${case_db}.topn_compactness_right_src
+) u
+ORDER BY score DESC, id ASC
+LIMIT 2;
+
+-- The branches store their keys in opposite orders. Sorting the right
+-- branch by its first column would lose the runner-up, score 96.
+-- @order_sensitive=true
+WITH l(score, id) AS (VALUES (98, 7), (90, 3), (80, 1)),
+     r(id, score) AS (VALUES (2, 96), (4, 95), (6, 70))
+SELECT score, id
+FROM (SELECT score, id FROM l UNION ALL SELECT score, id FROM r) u
+ORDER BY score DESC NULLS LAST, id ASC OFFSET 0 LIMIT 2;
+
+SET SESSION novarocks_disable_optimizer_rules = 'PushTopNThroughSetOp';
+
+-- @order_sensitive=true
+WITH l(score, id) AS (VALUES (98, 7), (90, 3), (80, 1)),
+     r(id, score) AS (VALUES (2, 96), (4, 95), (6, 70))
+SELECT score, id
+FROM (SELECT score, id FROM l UNION ALL SELECT score, id FROM r) u
+ORDER BY score DESC NULLS LAST, id ASC OFFSET 0 LIMIT 2;
+
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- Only the left branch retains its NULL. The merged id order is
+-- 7, 2, 5, 4, 6, 8. The outer offset splits the two rows tied at 96.
+-- @order_sensitive=true
+WITH l(score, id) AS (VALUES (98, 7), (90, 3), (96, 5), (NULL, 8)),
+     r(id, score) AS (VALUES (2, 96), (4, 95), (6, 70), (9, NULL))
+SELECT score, id
+FROM (
+    SELECT score, id FROM (
+        SELECT score, id FROM l ORDER BY score DESC NULLS FIRST, id ASC LIMIT 3
+    ) left_page
+    UNION ALL
+    SELECT score, id FROM (
+        SELECT score, id FROM r ORDER BY score DESC NULLS LAST, id ASC LIMIT 3
+    ) right_page
+) pages
+ORDER BY score DESC NULLS LAST, id ASC OFFSET 2 LIMIT 4;

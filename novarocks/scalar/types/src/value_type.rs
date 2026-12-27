@@ -480,7 +480,7 @@ pub enum ValueKind {
 
 impl ValueKind {
     /// The leaf layout for a producer authoring an ordinary execution value.
-    /// A Provider chooses when the original storage declaration grants this
+    /// A Connector chooses when the original storage declaration grants this
     /// logical domain. Explicit storage and nominal layouts keep their types.
     pub fn ordinary_byte_execution_layout(&self) -> Option<DataType> {
         match self {
@@ -722,6 +722,28 @@ impl ValueTypeRef {
             || (0..self.child_count()).any(|index| {
                 self.child_type_at(index)
                     .is_some_and(Self::contains_json_leaf)
+            })
+    }
+
+    /// Opaque SQL values have no equality or ordering even inside rows and arrays.
+    pub fn non_comparable_leaf(&self) -> Option<&'static str> {
+        match self.domain() {
+            Some(ValueLogicalType::JsonPath) => Some("JsonPath"),
+            Some(ValueLogicalType::HyperLogLog) => Some("HyperLogLog"),
+            Some(ValueLogicalType::QDigestBigint) => Some("qdigest(bigint)"),
+            Some(ValueLogicalType::QDigestReal) => Some("qdigest(real)"),
+            Some(ValueLogicalType::QDigestDouble) => Some("qdigest(double)"),
+            Some(ValueLogicalType::TDigest) => Some("tdigest"),
+            Some(ValueLogicalType::SetDigest) => Some("SetDigest"),
+            _ => (0..self.child_count()).find_map(|i| self.child_type_at(i)?.non_comparable_leaf()),
+        }
+    }
+
+    pub fn contains_json_path_leaf(&self) -> bool {
+        self.domain() == Some(ValueLogicalType::JsonPath)
+            || (0..self.child_count()).any(|index| {
+                self.child_type_at(index)
+                    .is_some_and(Self::contains_json_path_leaf)
             })
     }
 

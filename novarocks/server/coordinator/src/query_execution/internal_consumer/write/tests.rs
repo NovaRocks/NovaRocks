@@ -119,6 +119,7 @@ fn causal_orders(events: &[CompletionEvent]) -> Vec<Vec<CompletionEvent>> {
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum ControlCut {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Arrival,
     AfterReady,
 }
@@ -128,8 +129,7 @@ async fn run_arrival_order(order: &[CompletionEvent], publish: bool, cut: Contro
 }
 
 struct TypedWriteCustody {
-    root: novarocks_workload_control::RootWork,
-    retired: novarocks_workload_control::WorkRetirementObserver,
+    root: novarocks_query::test_support::AdmittedQuery,
 }
 
 // Whole unresolved originals stay together on assertion unwind. No asynchronous
@@ -194,12 +194,12 @@ impl Drop for OriginalPreUnionRelease {
 struct ActualWriteRun {
     fixture: Option<crate::fixtures::CoordinatorFixture>,
     logical: Option<crate::fixtures::recipe::ActualLogicalCase>,
-    process: Arc<crate::control_runtime::CoordinatorAttemptRuntime>,
+    process: Arc<crate::coordination::install::Process>,
     clock: Arc<crate::task_execution::clock::ManualClock>,
     typed: Option<TypedWriteCustody>,
-    workload: Option<novarocks_workload_control::WorkloadControl>,
+    workload: Option<novarocks_query::cancellation::deadlines::StatementService>,
     supervisor: Option<novarocks_query::coordination::LogicalExecutionSupervisor>,
-    capacity: novarocks_workload_control::ResultCapacityHandle,
+    capacity: novarocks_query_results::QueryResults,
     output: Option<WriteComputationOutput>,
     custody: Option<Arc<DomainCpuCustody>>,
     binding: Option<QueryResultCapacityBinding>,
@@ -211,22 +211,21 @@ struct ActualWriteRun {
     >,
     receiving: Option<novarocks_query::api::ExecutionOutputObligation>,
     ready: Option<ReadyWriteComputation>,
-    token: Option<novarocks_query::api::ComputationReadyToken>,
-    installed: Option<Arc<crate::task_execution::host::install::InstalledAttemptHost>>,
+    token: Option<novarocks_coordination::delivery::ComputationReadyToken>,
+    installed: Option<Arc<crate::task_execution::activation::ActivationSlot>>,
     cpu_owner: InternalResultCpuOwner,
     data: CoordinatorDataRuntime,
     peer: Option<crate::rpc::task_transport::tests::Loopback>,
-    history: novarocks_control_runtime::history::HistoryCapture,
     session_fixture: Option<crate::query_execution::write_session::tests::Fixture>,
     session: Option<Arc<ConnectorWriteSession>>,
     credentials: Option<Arc<InitialComputationCredentials>>,
     storage: Option<Arc<AttemptCredentialStorage>>,
     credential_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
     publication_context: Option<novarocks_connector_api::connector::ConnectorRequestContext>,
-    publication_stop: novarocks_connector_api::connector::ConnectorStopOwner,
-    requester: Option<novarocks_workload_control::WorkCancellationRequester>,
-    stage_scope: novarocks_workload_control::WorkScope,
-    plan: novarocks_query::api::PlanSeal,
+    publication_stop: novarocks_resource_api::stop::StopSource,
+    requester: Option<novarocks_query::cancellation::deadlines::StatementContext>,
+    stage_scope: novarocks_query::cancellation::deadlines::StatementContext,
+    plan: novarocks_coordination::PlanSeal,
 }
 
 enum OriginalWriteReceipt {
@@ -240,14 +239,6 @@ enum OriginalWriteReceipt {
 }
 impl ActualWriteRun {
     async fn round(&mut self) {
-        self.fixture
-            .as_mut()
-            .unwrap()
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
         if self.result.is_none() {
             let ready = self.logical.as_mut().unwrap().ready.as_mut().unwrap();
             if let Poll::Ready(result) = futures::poll!(ready.as_mut()) {
@@ -366,7 +357,7 @@ impl ActualWriteRun {
             self.fixture
                 .as_mut()
                 .unwrap()
-                .activate_attempt(self.logical.as_ref().unwrap(), (), false)
+                .activate_attempt(self.logical.as_ref().unwrap())
                 .await,
         );
         let logical = self.logical.as_ref().unwrap();
@@ -420,6 +411,7 @@ impl ActualWriteRun {
             .unwrap();
         peer.defer_three_task_terminals().unwrap();
         peer.defer_encoded_root_result().unwrap();
+        let _release = peer.hold_single_root_release_for_final_ack().unwrap();
         logical.probe.release_activation();
         self.wait_receipt(OriginalWriteReceipt::Receiving).await;
         self.wait_receipt(OriginalWriteReceipt::Started(all.clone()))
@@ -444,7 +436,6 @@ impl ActualWriteRun {
                         novarocks_rpc_codec::operation::decode_operation(
                             &wire,
                             novarocks_rpc_codec::FieldPath::root("same_original_write_create"),
-                            std::time::Instant::now(),
                         )
                         .expect("the same accepted Create decodes")
                     else {
@@ -461,18 +452,13 @@ impl ActualWriteRun {
         }
         assert!(
             self.result.is_none(),
-            "the same registered consumer waits before original input: original_error={:?}, unexpected_ready={}, peer_progress={:?}, p1={:?}, native={}, protocol_progress={:?}, peer_operations={:?}",
+            "the same registered consumer waits before original input: original_error={:?}, unexpected_ready={}, peer_progress={:?}, p1={:?}, protocol_progress={:?}, peer_operations={:?}",
             self.result
                 .as_ref()
                 .and_then(|original| original.as_ref().err()),
             matches!(&self.result, Some(Ok(_))),
             self.peer.as_ref().unwrap().single_root_result_progress(),
             self.capacity.snapshot().held_positions,
-            self.logical
-                .as_ref()
-                .unwrap()
-                .binding
-                .original_failure_for_fixture(),
             self.logical
                 .as_ref()
                 .unwrap()
@@ -505,11 +491,10 @@ impl ActualWriteRun {
                     decode_operation(
                         &wire,
                         novarocks_rpc_codec::FieldPath::root("original_write_progress"),
-                        std::time::Instant::now(),
                     )
                     .map(|original| match original {
                         D::CreateTask(original) => ("Create", original.request().identity()),
-                        D::UpdateTask(original) => ("Update", original.request().identity()),
+                        D::UpdateTask(original) => ("Update", original.identity()),
                         D::CancelTask(original) => ("Cancel", original.identity()),
                         _ => unreachable!("filtered original operation kind"),
                     })
@@ -517,7 +502,6 @@ impl ActualWriteRun {
                 })
                 .collect::<Vec<_>>(),
         );
-        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         let end = novarocks_execution_types::root_result::RootResultEnd {
             sequence: NonZeroU64::new(2).unwrap(),
             output_rows: 2,
@@ -640,7 +624,6 @@ impl ActualWriteRun {
                                 .unwrap(),
                             0
                         );
-                        assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
                     }
                     if cut == ControlCut::AfterReady {
                         assert!(end_received && writers_succeeded && summary_succeeded);
@@ -662,17 +645,34 @@ impl ActualWriteRun {
                         );
                         accepted_before_control = Some(token);
                     }
+                    if let ControlCut::ClusterMemory(reason) = cut {
+                        let registry = self.supervisor.as_ref().unwrap().memory_registry();
+                        let candidates = registry.memory_candidates(Default::default());
+                        assert_eq!(candidates.len(), 1);
+                        let novarocks_query::coordination::MemoryRequest::Requested(end) =
+                            registry.request_memory_failure(candidates[0], reason, || true)
+                        else {
+                            panic!("original write cancellation was not accepted")
+                        };
+                        self.publication_stop.request_stop();
+                        self.wait_receipt(OriginalWriteReceipt::Result).await;
+                        assert!(
+                            matches!(end.get(),Some(novarocks_query::coordination::MemoryEnd::Business { failure: Some(observed), .. }) if observed == reason)
+                        );
+                        break;
+                    }
                     let reason = if *event == CompletionEvent::Cancelled {
-                        novarocks_workload_control::CancellationReason::Requested
+                        novarocks_query_admission::CancellationReason::Requested
                     } else {
-                        novarocks_workload_control::CancellationReason::DeadlineExceeded
+                        novarocks_query_admission::CancellationReason::DeadlineExceeded
                     };
-                    match self.requester.as_ref().unwrap().request_with_outcome(reason.clone()).unwrap() {
-                        novarocks_workload_control::WorkCancellationRequestOutcome::Requested => {
-                            assert_eq!(self.stage_scope.cancellation().unwrap().reason(), Some(reason.clone()));
+                    match self.requester.as_ref().unwrap().cancel(reason.clone()) {
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::Rejected(error) => panic!("unexpected cancellation refusal: {error:?}"),
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::Requested => {
+                            assert_eq!(self.stage_scope.cancellation().reason(), Some(reason.clone()));
                         }
-                        novarocks_workload_control::WorkCancellationRequestOutcome::AlreadyRequested(original) => assert_eq!(original, reason),
-                        novarocks_workload_control::WorkCancellationRequestOutcome::SuccessSealed => {
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::AlreadyRequested(original) => assert_eq!(original, reason),
+                        novarocks_query::cancellation::deadlines::CancellationReceipt::SuccessSealed => {
                             assert!(matches!(&self.result, Some(Ok(_))), "accepted Ready remains stable");
                         }
                     }
@@ -682,10 +682,7 @@ impl ActualWriteRun {
                     if let Some(gate) = &pre_union_gate {
                         // DeadlineExpired must reach this SAME governed Scope,
                         // not merely the independent publication Context.
-                        assert_eq!(
-                            self.stage_scope.cancellation().unwrap().reason(),
-                            Some(reason)
-                        );
+                        assert_eq!(self.stage_scope.cancellation().reason(), Some(reason));
                         gate.release();
                     }
                     control_requested = true;
@@ -733,7 +730,6 @@ impl ActualWriteRun {
                         .abort,
                     0
                 );
-                assert!(!self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
             }
         }
         self.wait_receipt(OriginalWriteReceipt::Result).await;
@@ -778,6 +774,12 @@ impl ActualWriteRun {
             }
             (None, Err(error)) => {
                 let kind = match control.expect("only original control stops this case") {
+                    CompletionEvent::Cancelled if matches!(cut, ControlCut::ClusterMemory(_)) => {
+                        assert!(
+                            matches!(cut,ControlCut::ClusterMemory(reason) if error.execution_failure().unwrap().cluster_memory_failure()==Some(reason))
+                        );
+                        novarocks_query::api::QueryExecutionErrorKind::Rejected
+                    }
                     CompletionEvent::Cancelled => {
                         novarocks_query::api::QueryExecutionErrorKind::Cancelled
                     }
@@ -857,7 +859,7 @@ impl ActualWriteRun {
                         .unwrap()
                         .finish,
                     0,
-                    "Ready is original union custody, not Provider publication"
+                    "Ready is original union custody, not Connector publication"
                 );
                 assert_eq!(
                     self.session_fixture
@@ -987,7 +989,7 @@ impl ActualWriteRun {
                     Instant::now() < cpu_until,
                     "same original write CPU did not exit"
                 );
-                self.drive_retirement_round().await;
+                tokio::task::yield_now().await;
             }
         }
         tokio::time::timeout(
@@ -1012,112 +1014,22 @@ impl ActualWriteRun {
             if let Poll::Ready(receipt) = exited {
                 break receipt.unwrap();
             }
-            if Instant::now() >= until {
-                let lp = self
-                    .logical
-                    .as_ref()
-                    .unwrap()
-                    .binding
-                    .bound()
-                    .unwrap()
-                    .registration
-                    .actor();
-                let ap = self.installed.as_ref().unwrap().fixture_sources.0;
-                let inputs = self.process.actor_runtime().input_inventory(ap, None, 32);
-                let standings = self
-                    .process
-                    .actor_runtime()
-                    .standing_input_inventory(ap, None, 512)
-                    .map(|rows| {
-                        rows.into_iter()
-                            .filter(|role| role.in_flight.is_some())
-                            .collect::<Vec<_>>()
-                    });
-                eprintln!(
-                    "original write exit custody: ap_inputs={inputs:?}, ap_roles={standings:?}, ap_batches={:?}, lp_inputs={:?}, unresolved_work={:?}",
-                    self.process.actor_runtime().committed_batches(ap, None, 32),
-                    self.process.actor_runtime().input_inventory(lp, None, 32),
-                    self.process.ledger().unresolved_work()
-                );
-                if let Ok(inputs) = inputs {
-                    for input in inputs {
-                        eprintln!(
-                            "original write input retirement: input={input:?}, preflight={:?}, header_authors={:?}, effects={:?}",
-                            self.process
-                                .actor_runtime()
-                                .input_retirement_status(ap, input.input),
-                            self.process
-                                .actor_runtime()
-                                .input_header_authors(ap, input.input, 32),
-                            self.process.actor_runtime().effect_inventory(
-                                ap,
-                                input.input,
-                                None,
-                                32
-                            )
-                        );
-                    }
-                }
-                panic!(
-                    "original write QA exit did not arrive: now={:?}, next={:?}, lp={:?}, ap={:?}, abort={}, release={}, ap_exit={}, native={}",
-                    novarocks_coordination_types::MonotonicClock::now(self.clock.as_ref()),
-                    self.process.actor_runtime().next_deadline(),
-                    self.process.actor_runtime().snapshot(lp),
-                    self.process.actor_runtime().snapshot(ap),
-                    self.peer.as_ref().unwrap().single_root_abort_observed(),
-                    self.peer.as_ref().unwrap().single_root_release_observed(),
-                    *self
-                        .installed
-                        .as_ref()
-                        .unwrap()
-                        .fixture_exit
-                        .observe_actual_exit()
-                        .borrow(),
-                    self.logical
-                        .as_ref()
-                        .unwrap()
-                        .binding
-                        .original_failure_for_fixture()
-                );
-            }
-            let actual = self.drive_retirement_round().await;
-            let ap = self.installed.as_ref().unwrap().fixture_sources.0;
-            // Arrival/CPU/Ready paths retain their original clock. Only this
-            // failed computation's actual cleanup may select an indexed timer,
-            // after the SAME healthy AP has issued its real Abort RPC.
-            if self.token.is_none()
-                && Instant::now() < until
-                && actual.actors == 0
-                && actual.hosts == 0
-                && self.peer.as_ref().unwrap().single_root_abort_observed()
-                && self
-                    .process
-                    .actor_runtime()
-                    .snapshot(ap)
-                    .is_ok_and(|original| !original.failed)
-                && let Some(next) = self.process.actor_runtime().next_deadline()
-            {
-                let now = novarocks_coordination_types::MonotonicClock::now(self.clock.as_ref())
-                    .since_origin();
-                let deadline = Duration::from_nanos(next.0);
-                if deadline > now {
-                    self.clock.advance(deadline - now);
-                }
+            assert!(
+                Instant::now() < until,
+                "original write resources did not exit"
+            );
+            if self.token.is_none() && self.peer.as_ref().unwrap().single_root_abort_observed() {
+                self.clock.advance(Duration::from_millis(10));
+                tokio::time::sleep(Duration::from_millis(1)).await;
+            } else {
+                tokio::task::yield_now().await;
             }
         };
         assert!(matches!(
             receipt.view().runtime_actor_result(),
             Some(novarocks_query::api::logical_runtime::LogicalExit::Completed)
         ));
-        assert!(
-            *self
-                .installed
-                .as_ref()
-                .unwrap()
-                .fixture_exit
-                .observe_actual_exit()
-                .borrow()
-        );
+        assert!(self.installed.as_ref().unwrap().exit.confirmed());
         if self.token.is_some() {
             assert_eq!(
                 self.peer.as_ref().unwrap().single_root_result_progress(),
@@ -1152,7 +1064,6 @@ impl ActualWriteRun {
         drop(self.credential_context.take());
         drop(self.storage.take());
         drop(self.credentials.take());
-        assert!(self.typed.as_ref().unwrap().retired.is_reclaimed().unwrap());
         self.cpu_owner
             .shutdown_until(Instant::now() + wait)
             .await
@@ -1165,27 +1076,16 @@ impl ActualWriteRun {
                     result.unwrap();
                     break;
                 }
-                self.drive_retirement_round().await;
+                tokio::task::yield_now().await;
             }
         }
         drop(supervisor);
-        self.process.close_original_host_registration_for_fixture();
         self.fixture.as_mut().unwrap().finish().await;
         drop(self.fixture.take());
         let TypedWriteCustody { root, .. } = self.typed.take().unwrap();
-        let scope = root.owner.scope();
-        root.owner.complete();
-        root.business.release();
-        tokio::time::timeout(wait, scope.wait_released())
-            .await
-            .unwrap();
-        drop(scope);
-        self.workload.as_ref().unwrap().close_admission();
-        if let Err(failure) = self.workload.take().unwrap().shutdown() {
-            let (error, owner) = failure.into_parts();
-            self.workload = Some(owner);
-            panic!("same original write Control did not drain: {error:?}");
-        }
+        root.statement.settle();
+        self.workload.as_ref().unwrap().admission.close();
+        self.workload.take().unwrap().assert_idle();
         self.data
             .drain_original_apply_until(Instant::now() + wait)
             .await
@@ -1195,23 +1095,7 @@ impl ActualWriteRun {
             .await
             .unwrap();
         assert!(self.peer.take().unwrap().settle().await);
-        assert!(self.process.original_registries_empty_for_fixture());
-        crate::fixtures::history::CapturedHistory::drain(&self.history, 65_536)
-            .check_completed_runtime(self.process.actor_runtime(), self.process.ledger())
-            .unwrap();
-    }
-    async fn drive_retirement_round(&mut self) -> crate::fixtures::ProgressObservation {
-        let actual = self
-            .fixture
-            .as_mut()
-            .unwrap()
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
-        tokio::task::yield_now().await;
-        actual
+        assert!(self.process.running.remaining().is_empty());
     }
 }
 
@@ -1219,7 +1103,9 @@ fn arrival_refusal() -> novarocks_connector_types::ConnectorError {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
     ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("original Provider arrival refusal"),
+        novarocks_query::statement_error::StatementError::Capacity(
+            "original Connector arrival refusal",
+        ),
     )
 }
 
@@ -1229,6 +1115,22 @@ async fn run_arrival_order_with_summary_source(
     cut: ControlCut,
     independent_summary_source: bool,
 ) {
+    use crate::fixtures::recipe::RecipeWriteProtocolRoles;
+    let roles = if independent_summary_source {
+        RecipeWriteProtocolRoles::IndependentSummarySource
+    } else {
+        RecipeWriteProtocolRoles::UpstreamWriters
+    };
+    run_write_roles(order, publish, cut, roles).await;
+}
+
+async fn run_write_roles(
+    order: &[CompletionEvent],
+    publish: bool,
+    cut: ControlCut,
+    roles: crate::fixtures::recipe::RecipeWriteProtocolRoles,
+) {
+    let independent_summary_source = !matches!(roles, RecipeWriteProtocolRoles::UpstreamWriters);
     use crate::fixtures::recipe::{
         OriginalRecipeContext, OriginalRecipeOperands, PreparedOriginalRecipeProcess,
         RecipeWriteProtocolRoles, install_original_recipe_with_initial,
@@ -1238,7 +1140,6 @@ async fn run_arrival_order_with_summary_source(
     let data = CoordinatorDataRuntime::new(tokio::runtime::Handle::current());
     let peer = crate::rpc::task_transport::tests::Loopback::start().await;
     let descriptor = peer.descriptor(novarocks_cluster_types::testkit::worker_process_id());
-    let history = novarocks_control_runtime::history::HistoryCapture::new(65_536);
     let PreparedOriginalRecipeProcess {
         mut fixture,
         process,
@@ -1247,23 +1148,18 @@ async fn run_arrival_order_with_summary_source(
         supervisor,
         client,
         capacity,
-        handle,
         descriptor,
     } = prepare_original_recipe_process_with_budgets(
         &data,
         descriptor,
-        history.clone(),
         Some(&mut cpu_owner),
-        Duration::from_secs(1),
         Duration::from_secs(5),
     );
-    let (root, stage, retired) = crate::fixtures::recipe::admit_statistics_originals(&workload);
-    let stage_scope = stage.scope();
-    let requester = stage.cancellation_requester();
-    let typed = TypedWriteCustody { root, retired };
-    let binding =
-        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
-            .unwrap();
+    let (root, stage) = crate::fixtures::recipe::admit_statistics_originals(&workload);
+    let stage_scope = stage.clone();
+    let requester = stage.clone();
+    let typed = TypedWriteCustody { root };
+    let binding = QueryResultCapacityBinding::internal(&typed.root.statement.clone()).unwrap();
     let initial = InitialComputationReservation::new(client.reserve_identity().unwrap()).unwrap();
     let credentials = initial.credentials();
     let context = initial
@@ -1285,7 +1181,7 @@ async fn run_arrival_order_with_summary_source(
     session
         .retain_computation_credentials(&credentials)
         .unwrap();
-    let publication_stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let publication_stop = novarocks_resource_api::stop::StopSource::new();
     let deadline = if order.contains(&CompletionEvent::DeadlineExpired) {
         Instant::now()
     } else {
@@ -1294,14 +1190,10 @@ async fn run_arrival_order_with_summary_source(
     let publication_context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         deadline,
         publication_stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
-    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-        novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-    );
+    let carrier = crate::query_execution::package_freeze::CompiledPackageCarrier::for_test();
     let compile = novarocks_sql::compiler::SqlCompileControl::unbounded();
     let (description, plan, root_recipe) = crate::query_execution::internal_consumer::test_fixture::internal_write_encoded_description(
         &carrier, &compile).unwrap();
@@ -1311,11 +1203,7 @@ async fn run_arrival_order_with_summary_source(
             [2, 3],
             novarocks_execution_types::ExchangeDeliveryRequirement::MustDrain,
         )
-        .with_write_protocol_roles(if independent_summary_source {
-            RecipeWriteProtocolRoles::IndependentSummarySource
-        } else {
-            RecipeWriteProtocolRoles::UpstreamWriters
-        });
+        .with_write_protocol_roles(roles);
     let targets = [novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap()];
     let seed = WriteComputationSeed {
         contract: RootWriteDecodeContract::try_new(
@@ -1339,10 +1227,7 @@ async fn run_arrival_order_with_summary_source(
             binding: binding.clone(),
             cpu: cpu_owner.runtime(),
             runtime: data.clone(),
-            cancellation: QueryCancellationView::governed(
-                stage_scope.cancellation().unwrap(),
-                None,
-            ),
+            cancellation: QueryCancellationView::governed(stage_scope.cancellation(), None),
         },
     )
     .unwrap();
@@ -1352,8 +1237,6 @@ async fn run_arrival_order_with_summary_source(
             fixture: &mut fixture,
             process: &process,
             data: &data,
-            clock: &clock,
-            handle,
             descriptor,
             client,
         },
@@ -1390,7 +1273,6 @@ async fn run_arrival_order_with_summary_source(
         cpu_owner,
         data,
         peer: Some(peer),
-        history,
         session_fixture: Some(session_fixture),
         session: Some(session),
         credentials: Some(credentials),
@@ -1587,8 +1469,8 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
                 QueryProcessNamespace::new(0x9b8),
                 novarocks_cluster_types::testkit::coordinator_process_id(),
                 LogicalExecutionSupervisorConfig::new(
-                    NonZeroUsize::MIN,
-                    NonZeroUsize::MIN,
+                    std::time::Duration::from_secs(5),
+                    novarocks_execution_types::OperationWaitCaps::DEFAULT,
                     LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
                 ),
             );
@@ -1604,7 +1486,7 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
         let session = Arc::clone(&fixture.session);
         let properties = CatalogProperties::new(
             session.catalog_properties().handle().clone(),
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             1,
             vec![],
             vec![
@@ -1781,3 +1663,39 @@ async fn distinct_stage_credentials_keep_one_write_union_through_terminal_contex
 
 mod receipt_failures;
 mod receipt_order;
+
+#[tokio::test(flavor = "current_thread")]
+async fn cluster_memory_during_write_after_end_refuses_publication_and_keeps_root_cause() {
+    use novarocks_failure_types::ClusterMemoryFailure::*;
+    for failure in [Pressure, UserLimit(99), TotalLimit(88)] {
+        run_arrival_order(
+            &[
+                CompletionEvent::RootRows,
+                CompletionEvent::RootEnd,
+                CompletionEvent::Cancelled,
+            ],
+            true,
+            ControlCut::ClusterMemory(failure),
+        )
+        .await;
+    }
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn decoded_root_and_writer_counts_wait_for_the_separate_verification_source() {
+    use crate::fixtures::recipe::RecipeWriteProtocolRoles;
+    // The fixture freezes the protocol roles separately from the record decoder.
+    // Each step observes both the original Ready reply and the session union.
+    run_write_roles(
+        &[
+            CompletionEvent::RootRows,
+            CompletionEvent::RootEnd,
+            CompletionEvent::WriterSuccess,
+            CompletionEvent::SummarySuccess,
+        ],
+        true,
+        ControlCut::Arrival,
+        RecipeWriteProtocolRoles::WriterCountsAndSeparateVerification,
+    )
+    .await;
+}

@@ -894,7 +894,6 @@ fn wide_package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap()
@@ -906,23 +905,19 @@ fn wide_package() -> p::FragmentPackage {
         p::FragmentPackageInput {
             constants,
             version: p::PlanVersionId::try_new([4; 16]).unwrap(),
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             cuts: p::FragmentCuts {
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
             result: None,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * 1024 * 1024,

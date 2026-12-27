@@ -45,13 +45,17 @@ use crate::{
         decode_call_requests_with_creator_in, prepare_call_requests_decode_in,
         prepare_call_requests_decode_with_creator_in,
     },
+    physical_connector_binding_v2::{
+        ConnectorBindingCodecError, decode_joint_connector_bindings_in,
+    },
     physical_connector_payload_v2::{ConnectorPayloadCodecError, decode_connector_payloads_in},
+    physical_connector_read_v2::{PlanConnectorReadCodecError, decode_connector_reads_in},
     physical_constant_v2::{
         PhysicalConstantCodecError, prepare_constant_namespace_input_derived_in,
         prepare_constant_namespace_input_derived_with_creator_in,
         prepare_constant_namespace_input_derived_with_factory_in,
     },
-    physical_control_v2::{ControlCodecError, decode_expanded_expression_control_observed},
+    physical_control_v2::{ControlCodecError, decode_unit_expression_control_observed},
     physical_cuts_v2::{CutsProjectionLimits, decode_fragment_cuts_observed},
     physical_expression_v2::{
         ExpressionCodecError, decode_expression_definitions_in, materialize_expressions_in,
@@ -60,8 +64,6 @@ use crate::{
     physical_fragment_envelope_v2::prepare_fragment_envelope_decode_in,
     physical_node_v2::NodeCodecError,
     physical_package_metadata_v2::{PackageMetadataCodecError, decode_package_metadata_observed},
-    physical_provider_binding_v2::{ProviderBindingCodecError, decode_joint_provider_bindings_in},
-    physical_provider_read_v2::{ProviderReadCodecError, decode_provider_reads_in},
     physical_read_scan_v2::{
         ReadScanCodecError, ReadScanDecodeContext, decode_read_scans_observed,
         decode_read_scans_with_creator,
@@ -72,10 +74,7 @@ use crate::{
         SchemaCodecError, decode_schemas_with_factory_in, prepare_schemas_decode_observed_in,
         prepare_schemas_decode_with_creator_in,
     },
-    physical_semantics_v2::{
-        SemanticsCodecError, decode_frozen_pruning_observed,
-        prepare_semantic_parameters_decode_observed_in,
-    },
+    physical_semantics_v2::{SemanticsCodecError, prepare_semantic_parameters_decode_observed_in},
     physical_type_v2::{
         PackageTypeProjectionFacts, TypeCodecError, decode_package_type_table_observed,
         decode_package_type_table_with_creator_in, decode_package_type_table_with_factory_in,
@@ -108,7 +107,6 @@ use std::{
 #[derive(Clone, Debug)]
 pub struct PackageDecodeLimits {
     pub wire: DecodeProjectionLimits,
-    pub plan_limits: p::PlanLimits,
 }
 
 #[derive(Debug)]
@@ -122,9 +120,9 @@ pub enum PackageDecodeError {
     PublicSourceSchema(PublicSourceSchemaCodecError),
     Constant(PhysicalConstantCodecError),
     Binding(BindingCodecError),
-    ProviderBinding(ProviderBindingCodecError),
+    ConnectorBinding(ConnectorBindingCodecError),
     Payload(ConnectorPayloadCodecError),
-    Read(ProviderReadCodecError),
+    Read(PlanConnectorReadCodecError),
     Relation(RelationCodecError),
     Value(ValueCodecError),
     Expression(ExpressionCodecError),
@@ -263,9 +261,9 @@ component_error!(
     PublicSourceSchemaCodecError => PublicSourceSchema,
     PhysicalConstantCodecError => Constant,
     BindingCodecError => Binding,
-    ProviderBindingCodecError => ProviderBinding,
+    ConnectorBindingCodecError => ConnectorBinding,
     ConnectorPayloadCodecError => Payload,
-    ProviderReadCodecError => Read,
+    PlanConnectorReadCodecError => Read,
     RelationCodecError => Relation,
     ValueCodecError => Value,
     ExpressionCodecError => Expression,
@@ -291,7 +289,7 @@ impl fmt::Display for PackageDecodeError {
             Self::PublicSourceSchema(error) => error.fmt(f),
             Self::Constant(error) => error.fmt(f),
             Self::Binding(error) => error.fmt(f),
-            Self::ProviderBinding(error) => error.fmt(f),
+            Self::ConnectorBinding(error) => error.fmt(f),
             Self::Payload(error) => error.fmt(f),
             Self::Read(error) => error.fmt(f),
             Self::Relation(error) => error.fmt(f),
@@ -322,7 +320,7 @@ impl std::error::Error for PackageDecodeError {
             Self::PublicSourceSchema(source) => Some(source),
             Self::Constant(source) => Some(source),
             Self::Binding(source) => Some(source),
-            Self::ProviderBinding(source) => Some(source),
+            Self::ConnectorBinding(source) => Some(source),
             Self::Payload(source) => Some(source),
             Self::Read(source) => Some(source),
             Self::Relation(source) => Some(source),
@@ -369,61 +367,6 @@ fn required<T>(value: Option<T>, message: &'static str) -> Result<T, Error> {
     value.ok_or(Error::Invalid(message))
 }
 
-fn read_control_expansions<H>(
-    unit: &wire::ExpressionUnit,
-    definitions: &[novarocks_expression_types::ExprNode],
-    creation: Option<&mut novarocks_scalar_types::ValueSchemaCreation<'_, H>>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_expression_types::ControlExpansions, ProjectionFailure<Error, H>> {
-    use novarocks_expression_types::{
-        ControlExpansion, ControlExpansions, UnitConstructionFailure,
-    };
-    let mut records = Vec::new();
-    records
-        .try_reserve_exact(unit.control_expansions.len())
-        .map_err(|_| CompileControlError::ResourceExhausted)?;
-    for expansion in &unit.control_expansions {
-        let id =
-            |value| required(value, "expanded control definition ID is absent").map(p::ExprId::new);
-        records.push(ControlExpansion {
-            root: id(expansion.root_expr_id)?,
-            positive: id(expansion.positive_expr_id)?,
-            conjunction: id(expansion.conjunction_expr_id)?,
-            branches: [
-                id(expansion.first_branch_expr_id)?,
-                id(expansion.second_branch_expr_id)?,
-            ],
-        });
-        work.step()?;
-    }
-    let records = records.into_boxed_slice();
-    match creation {
-        Some(creation) => {
-            ControlExpansions::try_new_with_creator_in(records, definitions, creation, work)
-                .map_err(|error| match error {
-                    UnitConstructionFailure::Control(error) => error.into(),
-                    UnitConstructionFailure::Creator(error)
-                    | UnitConstructionFailure::Observer(error) => ProjectionFailure::Host(error),
-                    UnitConstructionFailure::Resource(error) => {
-                        ExpressionCodecError::UnitResource(error).into()
-                    }
-                    UnitConstructionFailure::Owner(error) => {
-                        ExpressionCodecError::ConstructedUnit(error).into()
-                    }
-                })
-        }
-        None => ControlExpansions::try_new_observed(records, definitions, work)
-            .map_err(|error| ExpressionCodecError::from(error).into()),
-    }
-}
-/// A known numerical refusal precedes the first insertion into a new map.
-fn admit_count(count: usize, maximum: usize) -> Result<(), Error> {
-    if count > maximum {
-        Err(exhausted())
-    } else {
-        Ok(())
-    }
-}
 /// A repeated sparse key is refused, never overwritten.
 fn insert_unique<K: Ord, V>(
     map: &mut BTreeMap<K, V>,
@@ -448,11 +391,9 @@ fn insert_unique<K: Ord, V>(
 }
 fn unique_map<K: Ord, V>(
     entries: Vec<(K, V)>,
-    maximum: usize,
     duplicate: &'static str,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<BTreeMap<K, V>, Error> {
-    admit_count(entries.len(), maximum)?;
     let mut map = BTreeMap::new();
     for (key, value) in entries {
         insert_unique(&mut map, key, value, duplicate, work)?;
@@ -717,22 +658,19 @@ fn decode_fragment_package_factory_core<
     funding: &mut Option<&mut dyn crate::physical_type_v2::PackageTypeFundingScope<H>>,
     constant_records: Option<&mut ConstantRecordObserver<'_>>,
 ) -> Result<p::FragmentPackage, ProjectionFailure<PackageDecodeError, H>> {
-    let plan_limits = limits.plan_limits;
-    let mut unit_roots = 0;
-
     // L0: generated-layout byte admission, then the original Prost verdict.
     let prepared = prepare_package_wire_in(raw, model, limits.wire, &mut |_| Ok(()), work)?;
     let usage = prepared.projection().usage;
     if let Some(creator) = creation.as_deref_mut() {
-        // Original generated-layout Prost heap request upper. Raw input and
+        // Generated Prost record and payload extents. Raw input and
         // inline DTO bytes are borrowed source, never new allocator requests.
         creator
             .observe_opaque_upper_bound(usage.peak_requested_heap_bytes_upper)
             .map_err(ProjectionFailure::<PackageDecodeError, H>::Host)?;
     }
     let wire_package = prepared.materialize_in(&mut |_| Ok(()), work)?;
-    // Raw input, DTO root and every requested DTO heap block stay live until
-    // publication. Each decoded namespace floor carries the invoice it was
+    // Carry the raw input, DTO root and logical payload through publication.
+    // Each decoded namespace floor carries the invoice it was
     // given, so the chain keeps their maximum and never sums an invoice twice.
     let mut invoice = add(
         add(
@@ -758,10 +696,6 @@ fn decode_fragment_package_factory_core<
         wire_package.calls.as_ref(),
         "package frozen calls are absent",
     )?;
-    let pruning_wire = required(
-        wire_package.pruning.as_ref(),
-        "package frozen pruning is absent",
-    )?;
     let parameters_wire = required(
         wire_package.parameters.as_ref(),
         "package semantic parameters are absent",
@@ -774,6 +708,10 @@ fn decode_fragment_package_factory_core<
     // L1: owners that borrow only the DTO.
     let (metadata, _) =
         decode_package_metadata_observed(&wire_package, invoice, None, &mut |_| Ok(()), work)?;
+    invoice = add(
+        invoice,
+        crate::physical_type_v2::type_source_spare_bytes_in(&wire_package, work)?,
+    )?;
     // Types and constant pools have no retained-floor author, yet later laws
     // charge their roots; their own admitted request upper bound and inline
     // header join the invoice once.
@@ -840,19 +778,19 @@ fn decode_fragment_package_factory_core<
     };
     invoice = add(add(invoice, type_requests)?, size_of_val(&types))?;
     // Joint mode is required: writer views exist only on joint bindings.
-    let provider_bindings = fund_component(creation.as_deref_mut(), |admit| {
-        Ok(decode_joint_provider_bindings_in(
-            &wire_package.provider_bindings,
+    let connector_bindings = fund_component(creation.as_deref_mut(), |admit| {
+        Ok(decode_joint_connector_bindings_in(
+            &wire_package.connector_bindings,
             invoice,
             None,
             &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
             work,
         )?)
     })?;
-    invoice = invoice.max(provider_bindings.retained_invoice_floor_in(work)?);
+    invoice = invoice.max(connector_bindings.retained_invoice_floor_in(work)?);
     let payloads = fund_component(creation.as_deref_mut(), |admit| {
         Ok(decode_connector_payloads_in(
-            &wire_package.provider_payloads,
+            &wire_package.connector_payloads,
             invoice,
             None,
             &mut |facts| admit(facts.allocation_request_bytes_upper_bound),
@@ -872,9 +810,9 @@ fn decode_fragment_package_factory_core<
         prepare_fragment_envelope_decode_in(fragment_wire, invoice, None, &mut |_| Ok(()), work)?
             .emit_in(&mut |_| Ok(()), work)?;
 
-    // L2: owners over types and provider namespaces.
+    // L2: owners over types and connector namespaces.
     let writer_context = WriterRecipeDecodeContext {
-        bindings: &provider_bindings,
+        bindings: &connector_bindings,
         payloads: &payloads,
         types: &types,
     };
@@ -900,12 +838,7 @@ fn decode_fragment_package_factory_core<
         )?;
         (writes, facts, ValueTypeStorageLifetime::pure())
     };
-    let writes = unique_map(
-        writes,
-        plan_limits.fragment_nodes,
-        "writer recipe node ID is duplicated",
-        work,
-    )?;
+    let writes = unique_map(writes, "writer recipe node ID is duplicated", work)?;
     drop(writer_temporary);
     // The sole writer model combines the original source B exactly once with
     // completed constructor requests. This conservative numerical provenance
@@ -914,7 +847,7 @@ fn decode_fragment_package_factory_core<
     invoice = invoice.max(writer_facts.coexisting_source_and_request_bytes_upper_bound);
     let (layouts, layout_invoice) = crate::physical_writer_recipe_v2::decode_write_layouts_in(
         &wire_package.layouts,
-        &provider_bindings,
+        &connector_bindings,
         &payloads,
         invoice,
         None,
@@ -992,7 +925,7 @@ fn decode_fragment_package_factory_core<
         )?
     };
     let scan_context = ReadScanDecodeContext {
-        bindings: &provider_bindings,
+        bindings: &connector_bindings,
         payloads: &payloads,
         schemas: &schemas,
         source_schemas: Some(&public_source_schemas),
@@ -1019,16 +952,11 @@ fn decode_fragment_package_factory_core<
             work,
         )?
     };
-    let scans = unique_map(
-        scans,
-        plan_limits.fragment_nodes,
-        "read scan node ID is duplicated",
-        work,
-    )?;
+    let scans = unique_map(scans, "read scan node ID is duplicated", work)?;
     let reads = fund_component(creation.as_deref_mut(), |admit| {
-        Ok(decode_provider_reads_in(
+        Ok(decode_connector_reads_in(
             &wire_package.read_references,
-            &provider_bindings,
+            &connector_bindings,
             &payloads,
             invoice,
             None,
@@ -1244,16 +1172,9 @@ fn decode_fragment_package_factory_core<
             relation: None,
             writer_schema: None,
         };
-        admit_count(fragment_wire.nodes.len(), plan_limits.fragment_nodes)?;
         let mut nodes = BTreeMap::new();
-        let mut fragment_definitions = 0usize;
         for input in &fragment_wire.nodes {
             let raw_unit = input.expressions.as_ref();
-            if let Some(unit) = raw_unit {
-                super::unit_headers::admit_fragment_roots(&mut unit_roots, unit.roots.len())?;
-                fragment_definitions = add(fragment_definitions, unit.definitions.len())?;
-                admit_count(fragment_definitions, plan_limits.fragment_expressions)?;
-            }
             let expressions = decode_expression_definitions_in(
                 crate::physical_expression_v2::ExpressionDefinitionInput::new(
                     raw_unit.map_or(&[], |unit| unit.definitions.as_slice()),
@@ -1275,7 +1196,6 @@ fn decode_fragment_package_factory_core<
                 &expressions,
                 &functions,
                 &aggregates,
-                &plan_limits,
                 invoice,
                 None,
                 &mut |_| Ok(()),
@@ -1322,13 +1242,6 @@ fn decode_fragment_package_factory_core<
                 })?;
                 invoice = add(invoice, header_facts.allocation_request_bytes_upper_bound)?;
                 let definitions = materialized.into_definitions();
-                let expansions =
-                    read_control_expansions(raw_unit, &definitions, creation.as_deref_mut(), work)?;
-                let index_bytes = super::unit_headers::expansion_index_bytes(
-                    expansions.records().len(),
-                    definitions.len(),
-                )?;
-                invoice = add(invoice, add(index_bytes, index_bytes)?)?;
                 let control_wire = required(
                     raw_unit.control.as_ref(),
                     "unit expression control is absent",
@@ -1336,7 +1249,6 @@ fn decode_fragment_package_factory_core<
                 let (flow, flow_facts) = if let Some(creator) = creation.as_deref_mut() {
                     crate::physical_control_v2::decode_expression_control_with_creator_observed_in(
                         &definitions,
-                        &expansions,
                         control_wire,
                         invoice,
                         None,
@@ -1352,9 +1264,8 @@ fn decode_fragment_package_factory_core<
                         ProjectionFailure::Host(error) => ProjectionFailure::Host(error),
                     })?
                 } else {
-                    decode_expanded_expression_control_observed(
+                    decode_unit_expression_control_observed(
                         &definitions,
-                        &expansions,
                         control_wire,
                         invoice,
                         work,
@@ -1445,6 +1356,9 @@ fn decode_fragment_package_factory_core<
                         wire::root_scope::Kind::Port(port) => {
                             novarocks_expression_types::RootScope::Port(*port)
                         }
+                        wire::root_scope::Kind::AggregateCallback(i) => {
+                            novarocks_expression_types::RootScope::AggregateCallback(*i)
+                        }
                         wire::root_scope::Kind::AllPorts(_) => {
                             novarocks_expression_types::RootScope::AllPorts
                         }
@@ -1473,16 +1387,12 @@ fn decode_fragment_package_factory_core<
                     claims,
                     requests,
                 )
-                .with_control_expansions(expansions)
                 .with_storage_lifetime(storage)
                 .map_err(ExpressionCodecError::from)?;
                 work.step()?;
                 work.flush()?;
                 let (unit, construction_facts) = super::unit_creation::construct(
                     parts,
-                    novarocks_expression_types::UnitLimits {
-                        expression_semantic_depth: plan_limits.expression_semantic_depth,
-                    },
                     invoice,
                     creation.as_deref_mut(),
                     factory,
@@ -1510,7 +1420,6 @@ fn decode_fragment_package_factory_core<
 
     // L6: all namespace loans have ended; move the owned values out.
     let definitions = values.into_values();
-    admit_count(definitions.len(), plan_limits.fragment_values)?;
     let mut values = BTreeMap::new();
     for value in definitions {
         insert_unique(
@@ -1565,7 +1474,6 @@ fn decode_fragment_package_factory_core<
             input_completion: envelope.input_completion,
             runtime_filters: envelope.runtime_filters,
         },
-        plan_limits,
         work,
     )?;
     let fragment = if let Some(creator) = creation.as_deref_mut() {
@@ -1586,14 +1494,6 @@ fn decode_fragment_package_factory_core<
     let fragment = fragment
         .with_calls_in(calls, &mut |_| Ok(()), work)
         .map_err(SemanticsCodecError::from)?;
-    let (pruning, _) = decode_frozen_pruning_observed(
-        fragment.id(),
-        pruning_wire,
-        invoice,
-        None,
-        &mut |_| Ok(()),
-        work,
-    )?;
 
     // L9: the original checked Package constructor on this same scope.
     let mut original_host = None;
@@ -1603,17 +1503,13 @@ fn decode_fragment_package_factory_core<
             constants: pools,
             version: metadata.version,
             fragment,
-            pruning,
             cuts,
             result,
             parameters,
             scans,
             writes,
-            annotations: metadata.annotations,
             layouts,
         },
-        plan_limits,
-        invoice,
         &mut |facts| {
             let requested = facts.allocation_request_bytes_upper_bound;
             if let Some(creator) = creation.as_deref_mut()
@@ -1639,5 +1535,4 @@ fn decode_fragment_package_factory_core<
 }
 
 #[cfg(test)]
-#[path = "decode/tests.rs"]
 mod tests;

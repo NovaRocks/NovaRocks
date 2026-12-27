@@ -18,10 +18,9 @@
 //! Whole-row page admission with backing shared by replay and response bodies.
 use crate::json_bytes::BoundedJsonBytes;
 use bytes::Bytes;
+use novarocks_query_results::ResultError;
+use novarocks_query_results::{ResultPayloadBytes, ResultReplayUsage, ResultWindowAlias};
 use novarocks_result_types::{BorrowedPayloadSpan, RootProfileV1};
-use novarocks_workload_control::{
-    ResultPayloadBytes, ResultReplayUsage, ResultWindowAlias, WorkError,
-};
 use serde::Serialize;
 use std::{
     collections::HashSet,
@@ -246,9 +245,9 @@ pub(crate) enum AppendOutcome {
     WaitForPublished,
 }
 
-fn page_reserve_error(error: WorkError) -> PageAppendError {
+fn page_reserve_error(error: ResultError) -> PageAppendError {
     match error {
-        WorkError::Capacity(_) | WorkError::ArithmeticOverflow => PageAppendError::Capacity,
+        ResultError::ArithmeticOverflow => PageAppendError::Capacity,
         _ => PageAppendError::Invalid("Trino page has lost its original result window".into()),
     }
 }
@@ -261,6 +260,8 @@ pub(crate) struct PagePipeline {
     data_envelope: Option<(BoundedJsonBytes, ResultPayloadBytes)>,
     complete_rows: usize,
     row_remaining: usize,
+    #[cfg(test)]
+    pub(crate) deny_row_allocation: bool,
     publish_prefix: bool,
     pub(crate) window: ResultWindowAlias,
     published: Arc<PublishedPages>,
@@ -273,6 +274,8 @@ impl PagePipeline {
             data_envelope: None,
             complete_rows: 0,
             row_remaining: 0,
+            #[cfg(test)]
+            deny_row_allocation: false,
             publish_prefix: false,
             window,
             published: Arc::new(PublishedPages {
@@ -299,6 +302,10 @@ impl PagePipeline {
     }
 
     fn reserve_row(&mut self, required: usize) -> Result<(), PageAppendError> {
+        #[cfg(test)]
+        if self.deny_row_allocation {
+            return Err(PageAppendError::Allocation);
+        }
         if self.data_envelope.is_none() {
             let receipt = self
                 .window

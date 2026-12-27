@@ -377,33 +377,35 @@ fn mv_state_cases_use_the_owned_namespace() {
 }
 
 #[test]
-fn management_status_rewrites_only_its_positional_namespace_literal() {
-    let mapping = BTreeMap::from([("owned".into(), "mapped'namespace".into())]);
-    let sql = "CALL NoVaRocks_Mv_Management_Status('owned', 'owned', 'owned');";
+fn only_mv_procedure_table_arguments_bind_the_fixture_namespace() {
+    let mapping = BTreeMap::from([("owned".into(), "mapped".into())]);
+    let sql = r#"CALL ice.system.novarocks_imv_stateless_rebuild("table" => 'owned.mv', level => 'package');"#;
     assert_eq!(
         rewrite_sql_identifiers(sql, &mapping),
-        "CALL NoVaRocks_Mv_Management_Status('owned', 'mapped''namespace', 'owned');"
+        sql.replace("owned.mv", "mapped.mv")
     );
     for unchanged in [
-        "CALL novarocks_mv_management_status(catalog => 'owned', namespace => 'owned', \"table\" => 'owned');",
-        "CALL novarocks_mv_management_status('owned', 'owned');",
-        "CALL novarocks_mv_management_status('owned', 'owned', 'owned', 'owned');",
-        "CALL owned.novarocks_mv_management_status('owned', 'owned', 'owned');",
-        "CALL novarocks_mv_management_status('owned', 'owned', 1);",
+        r#"CALL ice.system.other_procedure("table" => 'owned.mv');"#,
         "CALL other_procedure('owned', 'owned', 'owned');",
-        "SELECT 'owned', 'novarocks_mv_management_status', 'CALL other_procedure(owned)';",
-        "-- CALL novarocks_mv_management_status('owned', 'owned', 'owned');\nSELECT 1;",
+        "SELECT 'owned', 'CALL other_procedure(owned)';",
+        "-- CALL other_procedure('owned');\nSELECT 1;",
     ] {
         assert_eq!(rewrite_sql_identifiers(unchanged, &mapping), unchanged);
     }
-    let escaped = BTreeMap::from([("old'namespace".into(), "new'namespace".into())]);
-    assert_eq!(
-        rewrite_sql_identifiers(
-            "CALL novarocks_mv_management_status('old''namespace', 'old''namespace', 'old''namespace');",
-            &escaped,
-        ),
-        "CALL novarocks_mv_management_status('old''namespace', 'new''namespace', 'old''namespace');"
-    );
+}
+
+#[test]
+fn qualified_property_targets_bind_the_fixture_namespace() {
+    let mapping = BTreeMap::from([("owned".into(), "mapped".into())]);
+    for sql in [
+        "ALTER TABLE ice.owned.t SET PROPERTIES partitioning = ARRAY['owned'];",
+        "ALTER MATERIALIZED VIEW ice.owned.mv SET PROPERTIES partitioning = ARRAY['owned'];",
+    ] {
+        assert_eq!(
+            rewrite_sql_identifiers(sql, &mapping),
+            sql.replace("ice.owned.", "ice.mapped.")
+        );
+    }
 }
 
 /// Observes the private fixture namespace and mutation-oracle metadata before execution.
@@ -664,7 +666,7 @@ fn variant_command(mode: &str, namespace: &str, table: &str) -> String {
 }
 #[test]
 fn only_exact_variant_writer_invocations_declare_shell_namespace_ownership() {
-    let writer = variant_command("empty-int", "iru9_${uuid0}", "target");
+    let writer = variant_command("unshredded", "iru9_${uuid0}", "target");
     assert_eq!(
         namespace_declarations(&format!("-- query 1\nshell: set -eu\n{writer}\n")).unwrap(),
         BTreeSet::from(["iru9_${uuid0}".into()])
@@ -679,7 +681,7 @@ fn only_exact_variant_writer_invocations_declare_shell_namespace_ownership() {
         ),
         format!(
             "shell: {}\n",
-            writer.replace("--mode empty-int", "--mode unknown")
+            writer.replace("--mode unshredded", "--mode unknown")
         ),
         format!(
             "shell: {}\n",
@@ -703,7 +705,7 @@ fn variant_writer_and_readonly_arguments_share_mapping_without_changing_other_sh
         crate::config::case_placeholder_variables(&test_variables(&["case"]), "case").unwrap();
     let source = format!(
         "-- query 1\nshell: set -eu\n{}\n{}\n{}\necho original_namespace\nother-producer --namespace original_namespace\n-- query 2\nSELECT * FROM catalog.original_namespace.target;\nSELECT 'original_namespace' AS value;\n",
-        variant_command("empty-int", "original_namespace", "target"),
+        variant_command("unshredded", "original_namespace", "target"),
         variant_command("observe", "original_namespace", "target"),
         variant_command("unchanged", "original_namespace", "target"),
     );
@@ -714,7 +716,7 @@ fn variant_writer_and_readonly_arguments_share_mapping_without_changing_other_sh
         BTreeMap::from([("original_namespace".into(), expected.clone())])
     );
     let rewritten = rewrite_namespaces(&source, &vars).unwrap();
-    for mode in ["empty-int", "observe", "unchanged"] {
+    for mode in ["unshredded", "observe", "unchanged"] {
         assert!(rewritten.contains(&variant_command(mode, &expected, "target")));
     }
     assert!(rewritten.contains(&format!("catalog.{expected}.target")));
@@ -728,8 +730,8 @@ fn independent_variant_namespaces_receive_distinct_bounded_slots() {
         crate::config::case_placeholder_variables(&test_variables(&["case"]), "case").unwrap();
     let source = format!(
         "shell: set -eu\n{}\n{}\n",
-        variant_command("empty-int", "first", "t"),
-        variant_command("empty-bigint", "second", "t")
+        variant_command("unshredded", "first", "t"),
+        variant_command("shredded", "second", "t")
     );
     let map = namespace_mapping(&source, &vars).unwrap();
     assert_eq!(map.len(), 2);
@@ -740,7 +742,7 @@ fn independent_variant_namespaces_receive_distinct_bounded_slots() {
     );
 }
 #[test]
-fn existing_variant_dml_cases_bind_the_original_producer_namespace_before_writes() {
+fn variant_dml_cases_create_their_schema_before_the_rest_table() {
     for (case, source) in [
         (
             "variant_get",
@@ -771,8 +773,8 @@ fn existing_variant_dml_cases_bind_the_original_producer_namespace_before_writes
             ))
             .expect("the REST schema is established by the case");
         let produce = rewritten
-            .find(&format!("--namespace {namespace} --table"))
-            .expect("the original producer uses the case schema");
+            .find(&format!("'{namespace}' '"))
+            .expect("the REST table belongs to the case schema");
         assert!(create < produce, "{case} must own the schema before writes");
         assert!(rewritten.contains(&format!("ice_rest.{namespace}.")));
         assert!(rewritten.contains(&format!("DROP SCHEMA ice_rest.{namespace};")));

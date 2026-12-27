@@ -38,12 +38,14 @@ use super::*;
 use crate::rpc::task_result_transport::{
     RpcBoundedRootReadPort, RpcTaskResultTransport, TaskReadGrace,
 };
+use novarocks_coordination::delivery::{BoundedRootReadPort, RetainedRootReply};
+use novarocks_execution_types::failure::FailureProjection as _;
 use novarocks_execution_types::root_result::{RootReadOutcome, RootReadResponse, RootResultRead};
-use novarocks_query::api::{BoundedRootReadPort, RetainedRootReply};
+use novarocks_query::execution_error::QueryFailureReason;
 use novarocks_result_types::{RootOutputKind, RootProfileId};
 
 struct RootWireFixture {
-    original: SinkFixture,
+    original: WireFixture,
     port: RpcBoundedRootReadPort,
     root: TaskIdentity,
     kind: RootOutputKind,
@@ -58,10 +60,10 @@ impl RootWireFixture {
         hold_first_reply: bool,
     ) -> Self {
         // Reuse the existing real creation codec input and exact original
-        // participation. Only the fixed external peer models Task execution.
+        // node execution. Only the fixed external peer models Task execution.
         let seed = crate::task_execution::creation::tests::original_creation_seed();
         let root = seed.identity();
-        let participation = seed.participation();
+        let node_execution = seed.node_execution();
         let backend = root.worker_process_id();
         let peer = Loopback::start().await;
         let kind = if let Some((body, rows)) = encoded {
@@ -76,38 +78,21 @@ impl RootWireFixture {
         if hold_first_reply {
             peer.defer_single_root_first_reply().unwrap();
         }
-        let original = sink_fixture(peer, backend);
-        let admission = AcquireParticipationAdmissionTicket::new(
+        let original = wire_fixture(peer, backend);
+        let creation_header = NodeExecutionCreationHeader::new(
             novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
-            novarocks_execution_types::AdmissionEpochCapability::try_from_bytes([0x58; 16])
-                .unwrap(),
-        );
-        let receipt = Self::send(
-            &original,
-            OperationIntent::AcquireParticipationAdmissionTicket(admission),
-        )
-        .await;
-        let AckPayload::AdmissionTicket(ticket) = receipt.payload() else {
-            panic!("the original paid admission RPC must return its exact ticket")
-        };
-        assert_eq!(ticket.participation(), participation);
-        let establish = EstablishParticipation::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-            ticket.ticket_id(),
+            node_execution,
             Arc::new(WireContent::new(
                 novarocks_rpc_codec::domain::MANAGED_CATALOG_DOMAIN_TAG,
-                novarocks_rpc_codec::catalog::ParticipationCatalogAssignment::Static(Vec::new())
+                novarocks_rpc_codec::catalog::NodeExecutionCatalogAssignment::Static(Vec::new())
                     .into_proto(),
             )),
             Arc::new(WireContent::new(
-                ESTABLISH_FILTER_DOMAIN_TAG,
+                CREATION_HEADER_FILTER_DOMAIN_TAG,
                 proto::RuntimeFilterContribution::default(),
             )),
             Arc::new(WireContent::new(
-                ESTABLISH_QUERY_OPTIONS_DOMAIN_TAG,
+                CREATION_HEADER_QUERY_OPTIONS_DOMAIN_TAG,
                 proto::QueryOptions::default(),
             )),
             CredentialUpdate::new(
@@ -118,17 +103,11 @@ impl RootWireFixture {
                         .unwrap(),
                 ),
             ),
-            LeaseValidFor::new(Duration::from_secs(10)).unwrap(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         );
-        Self::send(
-            &original,
-            OperationIntent::EstablishParticipation(Arc::new(establish)),
-        )
-        .await;
-        let lengths = seed.lengths().unwrap();
+        let lengths = seed.size_without_projection().unwrap();
         let parts = seed.freeze(lengths).unwrap();
-        let create = crate::task_execution::creation::CreateTaskIntent::new(
+        let create = novarocks_coordination::creation::CreateTaskIntent::new(
             novarocks_execution_types::OperationEnvelope::with_default_wait(
                 novarocks_execution_types::testkit::task_operation_id(),
                 OperationKind::CreateTask,
@@ -136,76 +115,127 @@ impl RootWireFixture {
             root,
             parts,
         );
-        let created = Self::send(&original, OperationIntent::CreateTask(create)).await;
-        assert!(matches!(created.payload(), AckPayload::Create(receipt)
-            if receipt.identity() == root));
-        assert_eq!(
-            original.loopback.applied_requests().len(),
-            3,
-            "admission, Establish and Create are actual paid RPCs, not peer state edits"
-        );
-        let transport = RpcTaskResultTransport::new(
-            Arc::from([original.loopback.descriptor(backend)]),
-            original.runtime.clone(),
-            TaskReadGrace::new(Duration::from_secs(1)),
+        let replies = projected(
+            &original,
+            vec![
+                OperationIntent::CreationHeader(Arc::new(creation_header)),
+                OperationIntent::CreateTask(create),
+            ],
         )
-        .unwrap();
+        .await;
+        assert_eq!(replies.len(), 2);
+        assert!(
+            replies
+                .iter()
+                .all(|p| p.acknowledgement.is_applied() && !p.reply_contract_violation)
+        );
+        assert!(
+            matches!(replies[0].acknowledgement.payload(),AckPayload::NodeExecution(p) if p.node_execution()==node_execution)
+        );
+        assert!(
+            matches!(replies[1].acknowledgement.payload(),AckPayload::Create(r) if r.identity()==root)
+        );
+        assert_eq!(original.loopback.applied_requests().len(), 1);
         Self {
+            port: Self::port_with_grace(&original, backend, Duration::from_secs(1)),
             original,
-            port: RpcBoundedRootReadPort::new(Arc::new(transport)),
             root,
             kind,
         }
     }
 
-    async fn send(original: &SinkFixture, intent: OperationIntent) -> OperationAcknowledgement {
-        let id = intent.operation_id();
-        let kind = intent.kind();
-        submit_batch(
-            original,
-            released_batch(intent.worker_process_id(), vec![intent]),
-        );
-        let mut receipts = settled(&original.acks, 1).await;
-        assert_eq!(receipts.len(), 1);
-        let receipt = receipts.pop().unwrap();
-        assert_eq!(receipt.operation_id(), id);
-        assert_eq!(receipt.kind(), kind);
-        assert_eq!(receipt.worker_outcome(), Some(OperationOutcome::Accepted));
-        receipt
+    fn port_with_grace(
+        original: &WireFixture,
+        backend: WorkerProcessId,
+        grace: Duration,
+    ) -> RpcBoundedRootReadPort {
+        let transport = RpcTaskResultTransport::new(
+            Arc::from([original.loopback.descriptor(backend)]),
+            original.runtime.clone(),
+            TaskReadGrace::new(grace),
+        )
+        .unwrap();
+        RpcBoundedRootReadPort::new(Arc::new(transport))
     }
 
     async fn read(
         &self,
         wanted: Option<u64>,
         consumed: u64,
-    ) -> Result<RetainedRootReply, novarocks_query::coordination::RootResultFetchFailure> {
-        self.port
-            .read(
-                RootResultRead::try_new(
-                    self.root,
-                    RootProfileId::V1,
-                    self.kind,
-                    wanted.map(|n| NonZeroU64::new(n).unwrap()),
-                    consumed,
-                    Duration::from_millis(10),
-                )
-                .unwrap(),
-                self.original.governed.root_window_alias(),
+    ) -> Result<RetainedRootReply, novarocks_coordination::delivery::RootResultFetchFailure> {
+        self.read_through(&self.port, wanted, consumed).await
+    }
+
+    async fn read_through(
+        &self,
+        port: &RpcBoundedRootReadPort,
+        wanted: Option<u64>,
+        consumed: u64,
+    ) -> Result<RetainedRootReply, novarocks_coordination::delivery::RootResultFetchFailure> {
+        port.read(
+            RootResultRead::try_new(
+                self.root,
+                RootProfileId::V1,
+                self.kind,
+                wanted.map(|n| NonZeroU64::new(n).unwrap()),
+                consumed,
+                Duration::from_millis(10),
             )
+            .unwrap(),
+            self.original.governed.root_window_alias(),
+        )
+        .await
+    }
+
+    /// Fail one read with `answer`, come back to the same pool position and
+    /// read again. Returns the failure and the connection each read used.
+    async fn fail_then_reread_on_one_position(
+        &self,
+        answer: RootAnswer,
+    ) -> (
+        novarocks_coordination::delivery::RootResultFetchFailure,
+        [std::net::SocketAddr; 2],
+    ) {
+        let backend = self.root.worker_process_id();
+        // Only the failing read is short. The next one may have to dial.
+        let brief = Self::port_with_grace(&self.original, backend, Duration::from_millis(200));
+        self.original.loopback.expect_root_answer(answer);
+        let failure = self
+            .read_through(&brief, Some(1), 0)
             .await
+            .err()
+            .expect("the scripted answer is not a reply");
+        let client = crate::rpc::transport::Client::for_backend(
+            self.original.loopback.descriptor(backend),
+            self.original.runtime.clone(),
+        );
+        for _ in 1..novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
+            novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,
+        ) {
+            client
+                .root_result_grpc_with_channel_identity_for_test()
+                .await
+                .unwrap();
+        }
+        let end = self.read(Some(1), 0).await.unwrap();
+        assert!(matches!(reply(&end).outcome, RootReadOutcome::End(_)));
+        let sockets = self.original.loopback.root_sockets();
+        (
+            failure,
+            sockets.try_into().expect("exactly two reads arrived"),
+        )
     }
 
     async fn finish(self) {
         let Self { original, port, .. } = self;
         drop(port);
-        let SinkFixture {
+        let WireFixture {
             mut loopback,
-            sink,
-            acks,
+            client,
             mut runtime,
             governed,
         } = original;
-        drop((sink, acks));
+        drop(client);
         let deadline = std::time::Instant::now() + Duration::from_secs(5);
         let apply = runtime.drain_original_apply_until(deadline).await;
         let outgoing = runtime.drain_rpc_outgoing_until(deadline).await;
@@ -233,18 +263,18 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
         fixture.original.loopback.descriptor(backend),
         fixture.original.runtime.clone(),
     );
-    let positions = novarocks_native_adapter::rpc_lane::coordinator_lane_connections(
+    let positions = novarocks_rpc_transport::rpc_lane::coordinator_lane_connections(
         novarocks_rpc_codec::rpc::CoordinatorRpcLane::ResultData,
     );
     // Fill the round-robin pool. The read below returns to the first channel
     // while this alias keeps that original generation alive.
     let (_, shared) = client
-        .root_result_grpc_with_channel_identity()
+        .root_result_grpc_with_channel_identity_for_test()
         .await
         .unwrap();
     for _ in 1..positions {
         client
-            .root_result_grpc_with_channel_identity()
+            .root_result_grpc_with_channel_identity_for_test()
             .await
             .unwrap();
     }
@@ -265,12 +295,12 @@ async fn cancelled_root_read_keeps_its_shared_result_connection() {
     // acquires that exact generation.
     for _ in 1..positions {
         client
-            .root_result_grpc_with_channel_identity()
+            .root_result_grpc_with_channel_identity_for_test()
             .await
             .unwrap();
     }
     let (_, reused) = client
-        .root_result_grpc_with_channel_identity()
+        .root_result_grpc_with_channel_identity_for_test()
         .await
         .unwrap();
     assert!(reused.same_generation_for_test(&shared));
@@ -385,5 +415,62 @@ async fn default_end_only_root_rpc_retains_end_one_and_exact_ack_one() {
             (true, 1)
         );
     }
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_read_that_times_out_moves_its_position_to_a_new_connection() {
+    let fixture = RootWireFixture::new(None).await;
+    let (failure, [silent, next]) = fixture
+        .fail_then_reread_on_one_position(RootAnswer::Stall)
+        .await;
+    assert!(failure.is_retryable());
+    assert_eq!(
+        failure.input().fact(),
+        QueryFailureReason::TransportDeadline.failure_fact()
+    );
+    assert_ne!(silent, next, "the silent connection is not used again");
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_read_the_peer_answers_as_expired_keeps_its_connection() {
+    let fixture = RootWireFixture::new(None).await;
+    let (failure, [answered, next]) = fixture
+        .fail_then_reread_on_one_position(RootAnswer::Reject(Status::deadline_exceeded(
+            "the peer's own deadline",
+        )))
+        .await;
+    assert!(failure.is_retryable());
+    assert_eq!(
+        failure.input().fact(),
+        QueryFailureReason::TransportDeadline.failure_fact()
+    );
+    assert_eq!(answered, next, "a connection that answers is healthy");
+    fixture.finish().await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_root_read_answered_by_another_process_reports_the_backend_as_lost() {
+    let fixture = RootWireFixture::new(None).await;
+    let replacement = novarocks_cluster_types::testkit::worker_process_id();
+    let (failure, [replaced, next]) = fixture
+        .fail_then_reread_on_one_position(RootAnswer::Reject(
+            novarocks_rpc_transport::process_refusal::process_refusal(replacement),
+        ))
+        .await;
+    assert!(!failure.is_retryable());
+    // The client sees this fact as REMOTE_HOST_GONE.
+    assert_eq!(
+        failure.input().fact(),
+        QueryFailureReason::BackendLost.failure_fact()
+    );
+    assert_eq!(
+        failure.input().site(),
+        novarocks_query::execution_error::ExecutionFailureSite::Backend {
+            process: fixture.root.worker_process_id()
+        }
+    );
+    assert_ne!(replaced, next, "the replaced process keeps no connection");
     fixture.finish().await;
 }

@@ -15,173 +15,73 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::fixtures::{Control, i64_constant, package_with_input};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan as p;
 use novarocks_plan_codec::{
     physical_package_v2::*, resource_preflight_v2::FragmentDecodeResourceModel,
 };
-use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
-};
+use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, EvaluationDemand};
 use prost::Message;
-use std::{collections::BTreeMap, sync::Arc};
-struct Control;
-impl PureCompileControl for Control {
-    fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert!(units <= 256);
-        Ok(())
-    }
-}
-fn install(builder: &mut p::FragmentBuilder, node: p::NodeId) {
-    let ports = builder.node_ports(node).unwrap();
-    let draft = builder.take_unit_builder(node).unwrap();
-    let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
-    let unit = draft
-        .seal(ports, &mut work)
-        .unwrap()
-        .finish(BTreeMap::new(), &mut work)
-        .unwrap();
-    work.finish().unwrap();
-    builder.install_unit(node, Arc::new(unit)).unwrap();
-}
+use std::sync::Arc;
 fn pair() -> p::FragmentPackage {
     pair_with_unary(false)
 }
 fn pair_with_unary(unary: bool) -> p::FragmentPackage {
-    let policy = CONSTANT_POLICY_FIXTURE;
-    let ty = p::ValueType::new(arrow::datatypes::DataType::Int64, false);
-    let cv = p::ConstantValue::from_i64(
-        Arc::new(ty.try_to_field("exact").unwrap()),
-        ty.clone(),
-        41,
-        policy,
-        CompilePhase::Validate,
-        &Control,
-    )
-    .unwrap();
-    pair_with_constant(cv, unary)
+    pair_with_constant(i64_constant(), unary)
 }
+
 fn pair_with_constant(cv: p::ConstantValue, unary: bool) -> p::FragmentPackage {
-    let ty = cv.value_type().clone();
-    let address = p::ConstantReference {
-        pool: p::ConstantPoolId::new(u32::MAX),
-        ordinal: cv.ordinal(),
-    };
-    let mut pools = p::ConstantPools::empty();
-    pools.insert(address.pool, cv.pool().clone()).unwrap();
-    let mut builder = p::FragmentBuilder::new(p::FragmentId::new(0));
-    let values = builder.reserve_node_id().unwrap();
-    let value = builder
-        .add_value(
-            ty.clone(),
-            p::ValueOrigin::NodeOutput {
-                node: values,
-                output_ordinal: 0,
-            },
-        )
-        .unwrap();
-    let definition = builder
-        .unit(values)
-        .unwrap()
-        .add(None, ty.clone(), ExprKind::Constant(address))
-        .unwrap();
-    let root = builder
-        .unit(values)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::AllPorts)
-        .unwrap();
-    builder
-        .add_values(
-            values,
-            vec![vec![root].into_boxed_slice()].into_boxed_slice(),
-            vec![value].into_boxed_slice(),
-        )
-        .unwrap();
-    install(&mut builder, values);
-    let project = builder.reserve_node_id().unwrap();
-    let definition = builder
-        .unit(project)
-        .unwrap()
-        .add(None, ty.clone(), ExprKind::input(value))
-        .unwrap();
-    let projected_type = if unary {
-        p::ValueType::new(arrow::datatypes::DataType::Boolean, false)
-    } else {
-        ty
-    };
-    let definition = if unary {
-        builder
+    package_with_input(cv, |builder, values, project, definition, ty| {
+        let projected_type = if unary {
+            p::ValueType::new(arrow::datatypes::DataType::Boolean, false)
+        } else {
+            ty
+        };
+        let definition = if unary {
+            builder
+                .unit(project)
+                .unwrap()
+                .add(
+                    None,
+                    projected_type.clone(),
+                    ExprKind::IsNull {
+                        negated: true,
+                        expr: definition,
+                    },
+                )
+                .unwrap()
+        } else {
+            definition
+        };
+        let root = builder
             .unit(project)
             .unwrap()
-            .add(
-                None,
-                projected_type.clone(),
-                ExprKind::IsNull {
-                    negated: true,
-                    expr: definition,
+            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let repeated_root = builder
+            .unit(project)
+            .unwrap()
+            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let projected = builder
+            .add_value(
+                projected_type,
+                p::ValueOrigin::Expr {
+                    node: project,
+                    root,
                 },
             )
-            .unwrap()
-    } else {
-        definition
-    };
-    let root = builder
-        .unit(project)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let repeated_root = builder
-        .unit(project)
-        .unwrap()
-        .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let projected = builder
-        .add_value(
-            projected_type,
-            p::ValueOrigin::Expr {
-                node: project,
-                root,
-            },
-        )
-        .unwrap();
-    builder
-        .add_project(
-            project,
-            values,
-            vec![(root, projected), (repeated_root, projected)].into_boxed_slice(),
-            vec![projected, projected].into_boxed_slice(),
-        )
-        .unwrap();
-    install(&mut builder, project);
-    let fragment = builder
-        .finish_definition(
-            project,
-            p::FragmentSink::Noop,
-            p::PipelineDopDomain {
-                min: 1,
-                max: 1,
-                requires_power_of_two: false,
-            },
-            p::StagePlacementPolicy::Singleton,
-        )
-        .unwrap();
-    let mut plan =
-        p::PlanBuilder::new(p::PlanVersionId::try_new([1; 16]).unwrap()).with_constant_pools(pools);
-    plan.add_fragment(fragment).unwrap();
-    let plan = plan.finish_observed(&Control).unwrap();
-    let fragments = p::extract_fragment_packages(
-        &plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &BTreeMap::from([(
-            p::FragmentId::new(0),
-            p::FrozenFragmentPruning::try_new(p::FragmentId::new(0), vec![], &Control).unwrap(),
-        )]),
-        &BTreeMap::from([(p::FragmentId::new(0), PACKAGE_ADMISSION_FIXTURE)]),
-        &Control,
-    )
-    .unwrap();
-    fragments.into_values().next().unwrap()
+            .unwrap();
+        builder
+            .add_project(
+                project,
+                values,
+                vec![(root, projected), (repeated_root, projected)].into_boxed_slice(),
+                vec![projected, projected].into_boxed_slice(),
+            )
+            .unwrap();
+    })
 }
 
 #[test]
@@ -251,6 +151,147 @@ fn expression_unit_round_trips_temporal_precision_and_observable_value_zone() {
     );
 }
 #[test]
+fn qdigest_tdigest_hyperloglog_and_varbinary_constant_pools_do_not_alias() {
+    use arrow::{
+        array::{Array, BinaryArray},
+        datatypes::DataType,
+    };
+    use novarocks_scalar_types::{
+        ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef, ValueTypeStorageLifetime,
+    };
+    let make_type = |kind| {
+        let storage = ValueTypeStorageLifetime::pure();
+        p::ValueType::try_from_value(
+            ValueTypeRef::try_new(kind, false, storage.clone()).unwrap(),
+            ValueLayout::try_new(&DataType::Binary, storage).unwrap(),
+        )
+        .unwrap()
+    };
+    let hll = make_type(ValueKind::Nominal(ValueLogicalType::HyperLogLog));
+    let binary = make_type(ValueKind::Binary);
+    let bigint = make_type(ValueKind::Nominal(ValueLogicalType::QDigestBigint));
+    let real = make_type(ValueKind::Nominal(ValueLogicalType::QDigestReal));
+    let double = make_type(ValueKind::Nominal(ValueLogicalType::QDigestDouble));
+    let tdigest = make_type(ValueKind::Nominal(ValueLogicalType::TDigest));
+    let setdigest = make_type(ValueKind::Nominal(ValueLogicalType::SetDigest));
+    let mut packets = std::collections::HashSet::new();
+    for (ty, other) in [
+        (&hll, &binary),
+        (&binary, &hll),
+        (&bigint, &hll),
+        (&real, &bigint),
+        (&double, &real),
+        (&tdigest, &double),
+        (&setdigest, &tdigest),
+    ] {
+        let array = BinaryArray::from(vec![&[2u8, 12, 0, 0][..]]);
+        let constant = p::ConstantPool::try_new(
+            Arc::new(ty.try_to_field("exact").unwrap()),
+            ty.clone(),
+            array.into_data(),
+            CONSTANT_POLICY_FIXTURE,
+            CompilePhase::Validate,
+            &Control,
+        )
+        .unwrap()
+        .value(0)
+        .unwrap();
+        let package = pair_with_constant(constant, false);
+        let raw = encode_fragment_package(&package, &Control)
+            .unwrap()
+            .encode_to_vec();
+        let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
+        let decoded =
+            decode_fragment_package(&raw, &model, &PackageDecodeLimits::FROZEN, &Control).unwrap();
+        let reference = p::ConstantReference {
+            pool: p::ConstantPoolId::new(u32::MAX),
+            ordinal: 0,
+        };
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        assert_eq!(
+            decoded
+                .constants()
+                .resolve_observed(reference, ty, &mut work)
+                .unwrap()
+                .value_type(),
+            ty
+        );
+        assert!(
+            decoded
+                .constants()
+                .resolve_observed(reference, other, &mut work)
+                .is_err()
+        );
+        work.finish().unwrap();
+        assert_eq!(
+            encode_fragment_package(&decoded, &Control)
+                .unwrap()
+                .encode_to_vec(),
+            raw
+        );
+        assert!(packets.insert(raw));
+    }
+}
+
+#[test]
+fn color_constants_preserve_payloads_and_cannot_resolve_as_integer() {
+    use arrow::{
+        array::{Array, Int32Array},
+        datatypes::DataType,
+    };
+    use novarocks_scalar_types::ValueLogicalType;
+    let ty = p::ValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+        .unwrap();
+    let integer = p::ValueType::new(DataType::Int32, true);
+    for cell in [Some(-2), Some(0xff0000), None] {
+        let array = Int32Array::from(vec![cell]);
+        let constant = p::ConstantPool::try_new(
+            Arc::new(ty.try_to_field("exact").unwrap()),
+            ty.clone(),
+            array.clone().into_data(),
+            CONSTANT_POLICY_FIXTURE,
+            CompilePhase::Validate,
+            &Control,
+        )
+        .unwrap()
+        .value(0)
+        .unwrap();
+        let package = pair_with_constant(constant, false);
+        let raw = encode_fragment_package(&package, &Control)
+            .unwrap()
+            .encode_to_vec();
+        let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
+        let decoded =
+            decode_fragment_package(&raw, &model, &PackageDecodeLimits::FROZEN, &Control).unwrap();
+        let reference = p::ConstantReference {
+            pool: p::ConstantPoolId::new(u32::MAX),
+            ordinal: 0,
+        };
+        let mut work = CompileCheckpoints::try_new(&Control, CompilePhase::Validate).unwrap();
+        let value = decoded
+            .constants()
+            .resolve_observed(reference, &ty, &mut work)
+            .unwrap();
+        assert_eq!(value.value_type(), &ty);
+        assert_eq!(value.is_null_in(&mut work).unwrap(), cell.is_none());
+        assert_eq!(value.pool().array().to_data(), array.to_data());
+        assert!(
+            decoded
+                .constants()
+                .resolve_observed(reference, &integer, &mut work)
+                .is_err()
+        );
+        work.finish().unwrap();
+        assert_eq!(
+            encode_fragment_package(&decoded, &Control)
+                .unwrap()
+                .encode_to_vec(),
+            raw
+        );
+    }
+}
+
+#[test]
 fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();
@@ -287,38 +328,9 @@ fn node_units_keep_local_zero_distinct_ports_source_pool_and_repeated_outputs() 
         encoded
     );
 }
-#[test]
-fn two_small_units_still_share_the_original_fragment_expression_limit() {
-    let package = pair();
-    let encoded = encode_fragment_package(&package, &Control).unwrap();
-    let raw = encoded.encode_to_vec();
-    let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
-    let mut receiver = PackageDecodeLimits::FROZEN;
-    assert!(decode_fragment_package(&raw, &model, &receiver, &Control).is_ok());
-
-    assert_eq!(package.fragment().nodes().len(), 2);
-    for node in package.fragment().nodes().values() {
-        assert_eq!(
-            node.expressions
-                .as_ref()
-                .unwrap()
-                .definitions()
-                .iter()
-                .count(),
-            1
-        );
-    }
-    receiver.plan_limits.fragment_expressions = 1;
-    assert!(matches!(
-        decode_fragment_package(&raw, &model, &receiver, &Control),
-        Err(PackageDecodeError::Control(
-            CompileControlError::ResourceExhausted
-        ))
-    ));
-}
 
 #[test]
-fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
+fn unit_root_wire_presence_is_required_at_the_last_node() {
     let package = pair();
     let encoded = encode_fragment_package(&package, &Control).unwrap();
     let model = FragmentDecodeResourceModel::try_new(&Control).unwrap();
@@ -361,43 +373,6 @@ fn unit_root_wire_presence_and_fragment_root_header_boundary_remain_explicit() {
             assert!(
                 matches!(result,Err(PackageDecodeError::Invalid(message)) if message==expected)
             );
-        }
-    }
-    for count in [
-        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES - 2,
-        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES - 1,
-        novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES,
-    ] {
-        let mut source = encoded.clone();
-        let unit = source.fragment.as_mut().unwrap().nodes[1]
-            .expressions
-            .as_mut()
-            .unwrap();
-        let mut malformed = unit.roots[0];
-        malformed.definition_id = None;
-        unit.roots = vec![malformed; count];
-        let result = decode_fragment_package(
-            &source.encode_to_vec(),
-            &model,
-            &PackageDecodeLimits::FROZEN,
-            &Control,
-        );
-        if count < novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES {
-            assert!(matches!(
-                result,
-                Err(PackageDecodeError::Expression(novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::InvalidShape("unit root definition is absent")))
-            ));
-        } else {
-            assert!(matches!(
-                result,
-                Err(PackageDecodeError::Expression(
-                    novarocks_plan_codec::physical_expression_v2::ExpressionCodecError::Unit(
-                        novarocks_expression_types::UnitError::Flow(
-                            novarocks_scalar_types::ExpressionControlFlowError::TooManyItems
-                        )
-                    )
-                ))
-            ));
         }
     }
 }

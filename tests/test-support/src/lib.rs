@@ -18,7 +18,7 @@
 //! Shared test-only process and network resource lifecycle helpers.
 //!
 //! This crate intentionally owns only mechanical testing concerns. Domain
-//! fixtures, provider conformance, and NovaRocks runtime semantics stay with
+//! fixtures, connector conformance, and NovaRocks runtime semantics stay with
 //! their respective assertion owners.
 
 // Design: ADR-0069 (docs/adr/ADR-0069-shared-test-mechanics-owner.md)

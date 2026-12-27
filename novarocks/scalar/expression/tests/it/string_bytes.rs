@@ -16,6 +16,7 @@
 // under the License.
 //! Selected expression execution for the installed byte, URI and regexp functions.
 
+use crate::catalogue::{Text, Value, installed};
 use arrow::{
     array::{
         Array, ArrayRef, BinaryArray, BinaryViewArray, Int64Array, StringArray, StringViewArray,
@@ -76,8 +77,14 @@ fn text_program(
     sql: &str,
     columns: &[TextColumn],
 ) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    text_program_with(sql, columns, installed(&[&Text, &Value]))
+}
+
+fn text_program_with(
+    sql: &str,
+    columns: &[TextColumn],
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+) -> Result<(Arc<CompiledExprSet>, FunctionValueType), TextError> {
     let parameters = SemanticParameters::default();
     let context = TextContext {
         functions: &functions,
@@ -895,4 +902,221 @@ fn guarded_binary_arguments_preserve_errors_on_repeated_dictionary_rows() {
         }
     }
     assert_eq!(allocation.outstanding(), 0);
+}
+
+#[test]
+fn beta_after_dictionary_cast_matches_expanded_values_and_error_positions() {
+    use crate::catalogue::{Conversion, Numeric};
+    use arrow::array::{DictionaryArray, Float64Array, Int32Array, types::Int32Type};
+    let col = TextColumn {
+        name: "s".into(),
+        value: ValueId::new(0),
+        value_type: FunctionValueType::new(DataType::Utf8View, true),
+    };
+    let dict: ArrayRef = Arc::new(
+        DictionaryArray::<Int32Type>::try_new(
+            Int32Array::from(vec![Some(0), Some(2), Some(0), Some(1), None, Some(3)]),
+            Arc::new(StringArray::from(vec![
+                Some("0.5"),
+                None,
+                Some("1"),
+                Some("0"),
+            ])),
+        )
+        .unwrap(),
+    );
+    let expanded: ArrayRef = Arc::new(StringViewArray::from(vec![
+        Some("0.5"),
+        Some("1"),
+        Some("0.5"),
+        None,
+        None,
+        Some("0"),
+    ]));
+    let alloc = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, errors) in [
+        ("beta_cdf(infinity(),1e0,CAST(s AS DOUBLE))", &[0, 2][..]),
+        ("TRY(beta_cdf(infinity(),1e0,CAST(s AS DOUBLE)))", &[][..]),
+    ] {
+        let (program, _) = text_program_with(
+            sql,
+            std::slice::from_ref(&col),
+            installed(&[&Numeric, &Conversion, &Value]),
+        )
+        .unwrap();
+        let mut evaluator = instance(&program, &alloc);
+        for values in [&dict, &expanded] {
+            let field = col
+                .value_type
+                .try_to_field(&col.name)
+                .unwrap()
+                .with_data_type(values.data_type().clone());
+            let input =
+                RecordBatch::try_new(Arc::new(Schema::new(vec![field])), vec![values.clone()])
+                    .unwrap();
+            let out = evaluate(&mut evaluator, &input, Selection::all(6), &HarnessControl).unwrap();
+            assert_eq!(
+                out.errors()
+                    .iter()
+                    .map(|e| e.selected_ordinal())
+                    .collect::<Vec<_>>(),
+                errors
+            );
+            assert_eq!(
+                out.values()
+                    .as_any()
+                    .downcast_ref::<Float64Array>()
+                    .unwrap()
+                    .iter()
+                    .collect::<Vec<_>>(),
+                [None, Some(1.), None, None, None, Some(0.)]
+            );
+        }
+    }
+    assert_eq!(alloc.outstanding(), 0);
+}
+
+#[test]
+fn soundex_keeps_its_width_and_try_catches_only_the_selected_bad_letter() {
+    let columns = [varchar("s", 0, 12)];
+    let input = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec![
+            Some("猫"),
+            Some("Robert猫"),
+            Some("猫"),
+            None,
+            Some("ß"),
+        ]))],
+    );
+    let selection = Selection::try_sparse(5, &[1, 2, 3, 4]).unwrap();
+    let host = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, errors) in [("soundex(s)", 1), ("TRY(soundex(s))", 0)] {
+        let (program, ty) = text_program(sql, &columns).unwrap();
+        assert_eq!(ty.value_type().kind(), &varchar_kind(4));
+        let output = evaluate(
+            &mut instance(&program, &host),
+            &input,
+            selection,
+            &HarnessControl,
+        )
+        .unwrap();
+        assert_eq!(
+            view_strings(&output),
+            [Some("R163".into()), None, None, Some("S000".into())]
+        );
+        assert_eq!(output.errors().len(), errors);
+        if let [error] = output.errors() {
+            assert_eq!(error.selected_ordinal(), 1);
+            assert_eq!(
+                error.reason(),
+                DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+            );
+        }
+    }
+    assert_eq!(host.outstanding(), 0);
+}
+
+#[test]
+fn try_does_not_hide_edit_distance_scratch_refusal() {
+    let columns = [varchar("s", 0, 1000)];
+    let value = "a".repeat(1000);
+    let input = batch(
+        &columns,
+        vec![Arc::new(StringArray::from(vec!["b", &value]))],
+    );
+    let (program, _) = text_program("TRY(levenshtein_distance(s,s))", &columns).unwrap();
+    let host = Arc::new(CountingAllocator::new(4096));
+    let mut evaluator = instance(&program, &host);
+    evaluate(
+        &mut evaluator,
+        &input,
+        Selection::try_sparse(2, &[0]).unwrap(),
+        &HarnessControl,
+    )
+    .unwrap();
+    assert!(matches!(
+        evaluate(
+            &mut evaluator,
+            &input,
+            Selection::try_sparse(2, &[1]).unwrap(),
+            &HarnessControl
+        ),
+        Err(ExprEvaluationFailure::Kernel(
+            KernelFailure::ResourceExhausted
+        ))
+    ));
+    drop(evaluator);
+    assert_eq!(host.outstanding(), 0);
+}
+
+#[test]
+fn ordered_regexp_predicate_and_split_preserve_sparse_error_ordinals() {
+    use arrow::array::{BooleanArray, ListArray};
+    let columns = [varchar("s", 11, 16), varchar("p", 12, 8)];
+    let input = batch(
+        &columns,
+        vec![
+            Arc::new(StringArray::from(vec![
+                Some("before"),
+                None,
+                Some("skip"),
+                Some("a,b,"),
+                Some("bad"),
+                Some("xy"),
+                Some("tail"),
+            ])),
+            Arc::new(StringArray::from(vec![
+                "[", "[", "[", ",{1,2}", "a{2,1}", "(?=z)", "[",
+            ])),
+        ],
+    )
+    .slice(1, 5);
+    let allocation = Arc::new(CountingAllocator::new(usize::MAX));
+    for (sql, errors) in [
+        ("regexp_like(s,p)", 1),
+        ("TRY(regexp_like(s,p))", 0),
+        ("regexp_split(s,p)", 1),
+        ("TRY(regexp_split(s,p))", 0),
+    ] {
+        let (program, _) = text_program(sql, &columns).unwrap();
+        let result = evaluate(
+            &mut instance(&program, &allocation),
+            &input,
+            Selection::try_sparse(5, &[0, 2, 3, 4]).unwrap(),
+            &HarnessControl,
+        )
+        .unwrap();
+        assert_eq!(result.errors().len(), errors);
+        if errors != 0 {
+            assert_eq!(result.errors()[0].selected_ordinal(), 2);
+            assert_eq!(
+                result.errors()[0].reason(),
+                DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+            );
+        }
+        if let Some(values) = result.values().as_any().downcast_ref::<BooleanArray>() {
+            assert_eq!(
+                values.iter().collect::<Vec<_>>(),
+                [None, Some(true), None, Some(false)]
+            );
+        } else {
+            let values = result
+                .values()
+                .as_any()
+                .downcast_ref::<ListArray>()
+                .unwrap();
+            assert!(values.is_null(0) && values.is_null(2));
+            assert_eq!(values.value_offsets(), &[0, 0, 3, 3, 4]);
+            let fields = values
+                .values()
+                .as_any()
+                .downcast_ref::<StringViewArray>()
+                .unwrap();
+            assert_eq!(
+                fields.iter().collect::<Vec<_>>(),
+                [Some("a"), Some("b"), Some(""), Some("xy")]
+            );
+        }
+    }
 }

@@ -23,13 +23,71 @@
 //! [`super::CoverageReport`], each field comes from its own mechanism over its
 //! own scope, so the fields are never added to each other or to the wrapper's
 //! count. A field the process cannot measure — no cgroup, an allocator build
-//! without statistics, a failed read — is `None`: unknown, never zero.
+//! without statistics, a failed read — stays unknown. Worker samples retain
+//! the reason and the individual successful reads from the same epoch.
 //!
 //! This module only defines the shape. Reading cgroup files, the resident set
 //! or allocator statistics belongs to the process that knows its platform and
 //! allocator; this crate stays free of both.
 
 use super::coverage::{MeasuredSource, SourceReading};
+use std::time::SystemTime;
+
+/// There is no usable epoch in either case. No cached statistic can stand in
+/// for a failed refresh.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllocatorUnavailable {
+    SystemAllocator,
+    JemallocRefreshFailed(String),
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct JemallocStats {
+    pub epoch: u64,
+    pub allocated_bytes: Result<u64, String>,
+    pub active_bytes: Result<u64, String>,
+    pub resident_bytes: Result<u64, String>,
+}
+
+/// The original sampling time travels with the epoch, even on failure.
+/// The source is jemalloc unless the build uses the system allocator.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AllocatorSample {
+    pub sampled_at: SystemTime,
+    pub stats: Result<JemallocStats, AllocatorUnavailable>,
+}
+
+impl AllocatorSample {
+    pub fn allocated_bytes(&self) -> Option<u64> {
+        self.stats
+            .as_ref()
+            .ok()?
+            .allocated_bytes
+            .as_ref()
+            .ok()
+            .copied()
+    }
+
+    pub fn active_bytes(&self) -> Option<u64> {
+        self.stats
+            .as_ref()
+            .ok()?
+            .active_bytes
+            .as_ref()
+            .ok()
+            .copied()
+    }
+
+    pub fn resident_bytes(&self) -> Option<u64> {
+        self.stats
+            .as_ref()
+            .ok()?
+            .resident_bytes
+            .as_ref()
+            .ok()
+            .copied()
+    }
+}
 
 /// The selected allocator's own statistics about the memory it manages.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

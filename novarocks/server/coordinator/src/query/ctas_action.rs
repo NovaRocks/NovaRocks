@@ -47,6 +47,9 @@ use novarocks_connector_types::{
     ConnectorError, LakePublicationDisposition, LakePublicationFamily, LakePublicationId,
     LakePublicationStatementTag, LakePublicationTarget,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
     session_control::{
@@ -54,7 +57,6 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::{
     sync::Mutex,
     task::{Context, Poll},
@@ -141,6 +143,33 @@ impl<T> PhaseSlot<T> {
             .expect("settled original CTAS phase result")
     }
 }
+
+impl PhaseSlot<Result<ConnectorMetadataCleanupResponsibility, CtasFailure>> {
+    /// Once started, the original cleanup must return even if the Connector
+    /// has already marked its inventory disposed. A snapshot cannot join it.
+    fn poll_target_cleanup<F>(
+        &mut self,
+        cx: &mut Context<'_>,
+        observe: impl FnOnce() -> Result<ConnectorMetadataCleanupResponsibility, CtasFailure>,
+        settle: impl FnOnce() -> F,
+    ) -> Poll<Result<bool, CtasFailure>>
+    where
+        F: Future<Output = Result<ConnectorMetadataCleanupResponsibility, CtasFailure>>
+            + Send
+            + 'static,
+    {
+        use ConnectorMetadataCleanupResponsibility::Disposed;
+        if !self.started {
+            if observe()? == Disposed {
+                return Poll::Ready(Ok(true));
+            }
+            self.start(settle());
+        }
+        std::task::ready!(self.poll_settled(cx));
+        Poll::Ready(Ok(matches!(self.result, Some(Ok(Disposed)))))
+    }
+}
+
 struct CatalogInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     action: Arc<dyn CtasPreparedCatalogAction>,
@@ -204,7 +233,7 @@ struct CtasAction {
 }
 struct CtasSource {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
-    root: WorkScope,
+    root: StatementContext,
     io: Arc<MetadataIoAdmission>,
     _credentials: Arc<InitialComputationCredentials>,
     context: ConnectorRequestContext,
@@ -212,7 +241,7 @@ struct CtasSource {
     preflight: PreparedCtasTargetPreflight,
     source_input: Option<Arc<GovernedCtasSourceInput>>,
     controls: Arc<GovernedCtasControlReceiving>,
-    provider: Arc<CoordinatorCompletionCustody>,
+    connector: Arc<CoordinatorCompletionCustody>,
     begin: Arc<WriteBeginReceiving>,
     sessions: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
     publication_id: LakePublicationId,
@@ -230,7 +259,7 @@ struct CtasSource {
     target_abort: PhaseSlot<
         Result<novarocks_connector_api::connector::ConnectorStagedCreateAbortOutcome, CtasFailure>,
     >,
-    continuation_error: Option<WorkError>,
+    continuation_error: Option<StatementError>,
     cleanup_refusal: Option<CtasFailure>,
     target: Option<PreparedStandardCtasTarget>,
     stage_effect: Option<(
@@ -260,8 +289,8 @@ struct CtasSource {
     adjudication_input: Option<Arc<AdjudicationInput>>,
     adjudication: PhaseSlot<Result<StandardCtasPublicationAdjudicationOutcome, CtasFailure>>,
     adjudication_token: Option<DmlPublicationAdjudication>,
-    provider_close: PhaseSlot<Result<(), StatementBackendHealthFailure>>,
-    provider_closed: bool,
+    connector_close: PhaseSlot<Result<(), StatementBackendHealthFailure>>,
+    connector_closed: bool,
     target_cleanup: PhaseSlot<Result<ConnectorMetadataCleanupResponsibility, CtasFailure>>,
     selected: Option<Result<(), QueryServiceError>>,
     affected_rows: Option<u64>,
@@ -281,7 +310,7 @@ pub(crate) struct CtasExecutionInput {
     pub(crate) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
 }
 
-fn execution_root(context: &RequestContext) -> Result<WorkScope, DmlError> {
+fn execution_root(context: &RequestContext) -> Result<StatementContext, DmlError> {
     Ok(context
         .execution()
         .result_capacity()
@@ -295,7 +324,7 @@ fn prepare_from_preflight(
     command: CtasCommand,
     input: CtasExecutionInput,
     preflight: PreparedCtasTargetPreflight,
-    root: WorkScope,
+    root: StatementContext,
     io: Arc<MetadataIoAdmission>,
 ) -> Result<Box<dyn GovernedStatementAction>, DmlError> {
     let current_catalog = input
@@ -330,7 +359,7 @@ fn prepare_from_preflight(
         )
         .map_err(|error| DmlError::executor(error.to_string()))?
         .with_io_admission(io.clone());
-    let provider = CoordinatorCompletionCustody::new();
+    let connector = CoordinatorCompletionCustody::new();
     let controls = GovernedCtasControlReceiving::new();
     let sessions = Arc::new(Mutex::new(None));
     let begin = WriteBeginReceiving::for_statement(
@@ -343,7 +372,7 @@ fn prepare_from_preflight(
         publication_id,
         LakePublicationFamily::Ctas,
         LakePublicationTarget::try_new(
-            preflight.facts.instance_id.clone(),
+            preflight.facts.catalog_name.clone(),
             preflight.facts.target_namespace.clone(),
             Some(preflight.facts.target_table.clone()),
             None,
@@ -354,19 +383,20 @@ fn prepare_from_preflight(
     let source_input = Arc::new(GovernedCtasSourceInput {
         kernel: kernel.clone(),
         preflight: preflight.handle.clone(),
-        request: PrepareCtasSourceRequest {
+        request: Arc::new(PrepareCtasSourceRequest {
             command,
             current_catalog,
             current_database,
             query_options: Some(input.query_options),
             execution: input.context.execution().clone(),
-        },
+        }),
         context: context.clone(),
-        provider: provider.clone(),
+        connector: connector.clone(),
     });
     let computation = StatementComputation::new(
         root.clone(),
         initial,
+        Arc::clone(input.context.execution().workers()),
         input.launcher,
         #[cfg(novarocks_dev_controls)]
         input.observation,
@@ -382,7 +412,7 @@ fn prepare_from_preflight(
             preflight,
             source_input: Some(source_input),
             controls,
-            provider,
+            connector,
             begin,
             sessions,
             publication_id,
@@ -425,8 +455,8 @@ fn prepare_from_preflight(
             adjudication_input: None,
             adjudication: PhaseSlot::default(),
             adjudication_token: None,
-            provider_close: PhaseSlot::default(),
-            provider_closed: false,
+            connector_close: PhaseSlot::default(),
+            connector_closed: false,
             target_cleanup: PhaseSlot::default(),
             selected: None,
             affected_rows: None,
@@ -543,19 +573,19 @@ impl CtasSource {
         )));
         self.phase = Phase::Close;
     }
-    fn poll_provider_close(&mut self, cx: &mut Context<'_>) -> Poll<()> {
-        if self.provider_closed {
+    fn poll_connector_close(&mut self, cx: &mut Context<'_>) -> Poll<()> {
+        if self.connector_closed {
             return Poll::Ready(());
         }
-        if !self.provider_close.started {
-            self.provider_close
-                .start(close_original(self.provider.clone()));
+        if !self.connector_close.started {
+            self.connector_close
+                .start(close_original(self.connector.clone()));
         }
-        if self.provider_close.poll_settled(cx).is_pending() {
+        if self.connector_close.poll_settled(cx).is_pending() {
             return Poll::Pending;
         }
-        match self.provider_close.take() {
-            Ok(()) => self.provider_closed = true,
+        match self.connector_close.take() {
+            Ok(()) => self.connector_closed = true,
             Err(health) => {
                 self.close_failure = Some(health);
                 return Poll::Pending;
@@ -738,13 +768,12 @@ impl CtasSource {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let Some(root_owner) = owner.execution_owner_slot().as_ref() else {
             self.close_failure = Some(self.health.clone());
             return Poll::Pending;
         };
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             self.close_failure = Some(self.health.clone());
             return Poll::Pending;
         }
@@ -754,6 +783,9 @@ impl CtasSource {
             Err(error) => self.fail(internal_error(error.to_string())),
         }
         loop {
+            if let Some(Err(error)) = &self.selected {
+                cancellation.fail(error);
+            }
             match self.phase {
                 Phase::Source => {
                     if !self.prepare_source.started {
@@ -915,7 +947,7 @@ impl CtasSource {
                         }
                         self.compile.start(compile_governed_ctas_write(
                             self.prepared_write.as_ref().unwrap().clone(),
-                            self.provider.clone(),
+                            self.connector.clone(),
                             self.computation.capacity().unwrap().clone(),
                         ));
                     }
@@ -928,7 +960,7 @@ impl CtasSource {
                             Err(error) => self.fail(service(error.into_dml_error(Some(&self.sql)))),
                         }
                     }
-                    if self.poll_provider_close(cx).is_pending() {
+                    if self.poll_connector_close(cx).is_pending() {
                         return Poll::Pending;
                     }
                     if self.phase == Phase::Close {
@@ -942,6 +974,9 @@ impl CtasSource {
                             continue;
                         }
                         Poll::Ready(Ok(())) => {}
+                    }
+                    if self.check_cancel(&cancellation) {
+                        continue;
                     }
                     if let Err(error) = self.prepared_write.as_ref().unwrap().claim_execution() {
                         self.failure(error);
@@ -1100,6 +1135,9 @@ impl CtasSource {
                             self.publish_input.as_ref().unwrap().clone(),
                         ));
                     }
+                    if let Some(decision) = cancellation.decision() {
+                        decision.waiting_for_publication(false);
+                    }
                     let polled = self.publish.poll_settled(cx);
                     // Observe the original journal's send start even
                     // while its necessary finalization child remains Pending.
@@ -1178,7 +1216,7 @@ impl CtasSource {
                     }
                 }
                 Phase::Adjudicate => {
-                    // The exact late-observation author reads the Provider's
+                    // The exact late-observation author reads the Connector's
                     // PublicationUnknown map row. Return that same original
                     // from its active F before consuming the one observation.
                     if self.controls.poll_publication_closed(cx).is_pending() {
@@ -1236,7 +1274,7 @@ impl CtasSource {
                     }
                 }
                 Phase::Close => {
-                    if self.poll_provider_close(cx).is_pending() {
+                    if self.poll_connector_close(cx).is_pending() {
                         return Poll::Pending;
                     }
                     if self.ready.is_none() && self.tail.is_none() {
@@ -1271,15 +1309,17 @@ impl CtasSource {
                             return Poll::Pending;
                         }
                         if !self.target_abort.started {
-                            let root_owner = owner.execution_owner_slot().as_ref().unwrap();
-                            match self.io.poll_quiescent(root_owner, cx) {
+                            match self.io.poll_actual_exit(cx) {
                                 Poll::Pending => return Poll::Pending,
-                                Poll::Ready(Err(error)) => {
-                                    self.continuation_error = Some(error);
-                                    self.close_failure = Some(self.health.clone());
+                                Poll::Ready(Err(health)) => {
+                                    self.close_failure = Some(health);
                                     return Poll::Pending;
                                 }
-                                Poll::Ready(Ok(())) => {}
+                                Poll::Ready(Ok(observed)) => {
+                                    if self.continuation_error.is_none() {
+                                        self.continuation_error = observed.into_ordinary_failure();
+                                    }
+                                }
                             }
                             self.target_abort.start(abort_governed_ctas_target(
                                 target.handle.clone(),
@@ -1287,12 +1327,15 @@ impl CtasSource {
                                 None,
                             ));
                         }
+                        if let Some(decision) = cancellation.decision() {
+                            decision.waiting_for_publication(true);
+                        }
                         if self.target_abort.poll_settled(cx).is_pending() {
                             return Poll::Pending;
                         }
                         // The actual abort result stays in the original slot.
                         // Cleanup failures cannot replace the primary cancel,
-                        // and only Provider disposal can release the target.
+                        // and only Connector disposal can release the target.
                     }
                     self.initial_terminal();
                     if self.close_failure.is_some() {
@@ -1307,14 +1350,19 @@ impl CtasSource {
                         .original_owner()
                         .is_none()
                     {
-                        let root_owner = owner.execution_owner_slot().as_ref().unwrap();
-                        match self.io.poll_quiescent(root_owner, cx) {
+                        match self.io.poll_actual_exit(cx) {
                             Poll::Pending => return Poll::Pending,
-                            Poll::Ready(Err(error)) => {
-                                self.fail(internal_error(error.to_string()));
+                            Poll::Ready(Err(health)) => {
+                                self.close_failure = Some(health);
                                 return Poll::Pending;
                             }
-                            Poll::Ready(Ok(())) => {}
+                            Poll::Ready(Ok(observed)) => {
+                                // The first selected cause stays. Every request
+                                // has exited, so the statement can settle now.
+                                if let Some(error) = observed.into_ordinary_failure() {
+                                    self.fail(internal_error(error.to_string()));
+                                }
+                            }
                         }
                     }
                     drop(self.ready.take());
@@ -1390,7 +1438,7 @@ impl CtasSource {
     fn subordinate_health(&self) -> Option<StatementBackendHealthFailure> {
         self.begin
             .local_health_failure()
-            .or_else(|| self.provider.local_health_failure())
+            .or_else(|| self.connector.local_health_failure())
             .or_else(|| self.computation.local_health_failure())
             .or_else(|| {
                 self.seal
@@ -1508,6 +1556,7 @@ impl GovernedStatementAction for CtasAction {
             return Err(source.health.clone());
         }
         let mut residual = Box::new(CtasResidual {
+            local_pending: false,
             source: None,
             retiring: false,
             health: source.health.clone(),
@@ -1518,23 +1567,28 @@ impl GovernedStatementAction for CtasAction {
     }
 }
 struct CtasResidual {
+    local_pending: bool,
     source: Option<Box<CtasSource>>,
     retiring: bool,
     health: StatementBackendHealthFailure,
 }
 impl GovernedStatementResidual for CtasResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.local_pending
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.local_pending = false;
         if self.retiring {
             return Poll::Ready(Err(self.health.clone()));
         }
         let Some(source) = self.source.as_mut() else {
-            return Poll::Ready(Ok(()));
+            return Poll::Ready(Ok(ResidualDisposition::Retired));
         };
-        if source.busy || source.local_health().is_some() {
-            return Poll::Pending;
+        if let Some(health) = source.local_health() {
+            return Poll::Ready(Err(health));
         }
         source.busy = true;
         let mut pending = false;
@@ -1542,7 +1596,7 @@ impl GovernedStatementResidual for CtasResidual {
             Ok(ready) => pending |= !ready,
             Err(error) => {
                 // Ordinary admission/control refusal is not a physical exit
-                // failure. Preserve it while the original Provider F joins.
+                // failure. Preserve it while the original Connector F joins.
                 if source.continuation_error.is_none() {
                     source.continuation_error = Some(error);
                 }
@@ -1551,11 +1605,12 @@ impl GovernedStatementResidual for CtasResidual {
         if let Some(call) = source.seal.as_mut() {
             pending |= call.poll_retirement(cx).is_pending();
             if let Some(health) = call.local_health_failure() {
-                source.close_failure = Some(health);
+                source.close_failure = Some(health.clone());
                 source.busy = false;
-                return Poll::Pending;
+                return Poll::Ready(Err(health));
             }
         }
+        self.local_pending = pending;
         if let Some(tail) = source.tail.as_mut()
             && tail.poll_exit(cx).is_pending()
         {
@@ -1563,8 +1618,9 @@ impl GovernedStatementResidual for CtasResidual {
         }
         // The canonical publisher may have delivered Needed while its GC
         // child remains active. Finish that exact Source before asking the
-        // Provider Map to settle or release the original target inventory.
+        // Connector Map to settle or release the original target inventory.
         if source.controls.poll_publication_closed(cx).is_pending() {
+            self.local_pending = true;
             pending = true;
         }
         let mut physical_pending = pending;
@@ -1583,41 +1639,27 @@ impl GovernedStatementResidual for CtasResidual {
                 }
                 if source.target_abort.started && source.target_abort.poll_settled(cx).is_pending()
                 {
+                    self.local_pending = true;
                     source.busy = false;
                     return Poll::Pending;
                 }
                 if !source.target_disposal_observed {
-                    let may_settle =
-                        match governed_ctas_target_cleanup_responsibility(target.handle.as_ref()) {
-                            Ok(ConnectorMetadataCleanupResponsibility::Disposed) => {
-                                source.target_disposal_observed = true;
-                                false
-                            }
-                            Ok(ConnectorMetadataCleanupResponsibility::Retained) => true,
-                            Err(error) => {
-                                if source.cleanup_refusal.is_none() {
-                                    source.cleanup_refusal = Some(error);
-                                }
-                                false
-                            }
-                        };
-                    if !source.target_disposal_observed
-                        && (may_settle || source.target_cleanup.started)
-                    {
-                        if !source.target_cleanup.started {
-                            source
-                                .target_cleanup
-                                .start(settle_governed_ctas_target_cleanup(
-                                    target.handle.clone(),
-                                    source.controls.clone(),
-                                ));
+                    match source.target_cleanup.poll_target_cleanup(
+                        cx,
+                        || governed_ctas_target_cleanup_responsibility(target.handle.as_ref()),
+                        || {
+                            settle_governed_ctas_target_cleanup(
+                                target.handle.clone(),
+                                source.controls.clone(),
+                            )
+                        },
+                    ) {
+                        Poll::Ready(Ok(disposed)) => source.target_disposal_observed = disposed,
+                        Poll::Ready(Err(error)) => {
+                            source.cleanup_refusal.get_or_insert(error);
                         }
-                        if source.target_cleanup.poll_settled(cx).is_ready() {
-                            source.target_disposal_observed = matches!(
-                                source.target_cleanup.result,
-                                Some(Ok(ConnectorMetadataCleanupResponsibility::Disposed))
-                            );
-                        } else {
+                        Poll::Pending => {
+                            self.local_pending = true;
                             physical_pending = true;
                         }
                     }
@@ -1642,16 +1684,17 @@ impl GovernedStatementResidual for CtasResidual {
         }
         if !physical_pending {
             // Release actual IO slots even while an Unknown/cleanup inventory
-            // remains retained by this same Root and exact Provider lease.
-            match source.io.poll_actual_quiescent_continuing(cx) {
+            // remains retained by this same Root and exact Connector lease.
+            match source.io.poll_actual_exit(cx) {
                 Poll::Pending => {
+                    self.local_pending = true;
                     physical_pending = true;
                     pending = true;
                 }
                 Poll::Ready(Err(health)) => {
-                    source.close_failure = Some(health);
+                    source.close_failure = Some(health.clone());
                     source.busy = false;
-                    return Poll::Pending;
+                    return Poll::Ready(Err(health));
                 }
                 Poll::Ready(Ok(observed)) => {
                     if source.continuation_error.is_none() {
@@ -1675,15 +1718,17 @@ impl GovernedStatementResidual for CtasResidual {
                 source.target_disposed = true;
             }
         }
-        if pending {
-            source.busy = false;
+        source.busy = false;
+        if physical_pending {
             return Poll::Pending;
         }
-        source.busy = false;
+        if pending {
+            return Poll::Ready(Ok(ResidualDisposition::Retained));
+        }
         self.retiring = true;
         drop(self.source.take());
         self.retiring = false;
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 #[derive(Debug)]
@@ -1707,7 +1752,43 @@ mod tests {
     use novarocks_connector_api::connector::ExternalMutationOutcome;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     #[test]
-    fn original_provider_cause_reaches_actual_statement_terminal_projection() {
+    fn target_cleanup_waits_for_its_original_result_before_acknowledgement() {
+        use ConnectorMetadataCleanupResponsibility::{Disposed, Retained};
+        for outcome in [Disposed, Retained] {
+            let mut cleanup = PhaseSlot::default();
+            let (send, receive) = tokio::sync::oneshot::channel();
+            let mut cx = Context::from_waker(std::task::Waker::noop());
+            assert!(
+                cleanup
+                    .poll_target_cleanup(
+                        &mut cx,
+                        || Ok(Retained),
+                        || async move { Ok(receive.await.unwrap()) }
+                    )
+                    .is_pending()
+            );
+            let no_restart = || std::future::ready(Ok(Disposed));
+            assert!(
+                cleanup
+                    .poll_target_cleanup(&mut cx, || Ok(Disposed), no_restart)
+                    .is_pending()
+            );
+            send.send(outcome).unwrap();
+            let Poll::Ready(Ok(acknowledge)) = cleanup.poll_target_cleanup(
+                &mut cx,
+                || panic!("the original cleanup owns the verdict"),
+                no_restart,
+            ) else {
+                panic!("missing target cleanup result");
+            };
+            assert_eq!(acknowledge, outcome == Disposed);
+            assert!(cleanup.settled);
+            assert_eq!(cleanup.result.unwrap().ok(), Some(outcome));
+        }
+    }
+
+    #[test]
+    fn original_connector_cause_reaches_actual_statement_terminal_projection() {
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         use novarocks_scalar_types::CompileControlError;
         // This is a real first-party source, not a synthetic class inferred
@@ -1802,7 +1883,7 @@ mod tests {
     impl Drop for OriginalCatalogFuture {
         fn drop(&mut self) {
             if self.drop_panics {
-                panic!("actual original Provider Future Drop failed");
+                panic!("actual original Connector Future Drop failed");
             }
         }
     }

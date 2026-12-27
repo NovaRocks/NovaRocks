@@ -16,10 +16,9 @@
 // under the License.
 
 use super::*;
-#[path = "source_reference_tests.rs"]
-mod source_reference_tests;
+mod source_reference;
 use novarocks_connector_types::ConnectorCodecCategory;
-use std::sync::{Mutex, atomic::AtomicUsize};
+use std::sync::Mutex;
 const SOURCE: usize = 1024 * 1024;
 const CAUSES: [CompileControlError; 3] = [
     CompileControlError::Cancelled,
@@ -59,9 +58,9 @@ fn limits() -> ConnectorPayloadProjectionLimits {
 fn payload(category: ConnectorCodecCategory, body: &[u8]) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog_a.v2").unwrap(),
+                CatalogName::try_from_canonical("catalog_a.v2").unwrap(),
                 CatalogVersion::from_bytes([0; 32]),
             ),
             category,
@@ -74,7 +73,7 @@ fn expected(id: u32, category: i32, body: &[u8]) -> wire::ConnectorPayloadDefini
         id,
         payload: Some(dto::ConnectorEncodedPayload {
             header: Some(dto::ConnectorEnvelopeHeader {
-                provider_id: "iceberg".into(),
+                connector_name: "iceberg".into(),
                 catalog: Some(catalog::CatalogHandle {
                     catalog_name: "catalog_a.v2".into(),
                     version: vec![0; 32],
@@ -144,7 +143,7 @@ fn payload_namespace_categories_have_independent_wire_and_typed_receiving_oracle
     assert!(encoded.payload(100).unwrap().is_none());
     assert!(decoded.payload(100).unwrap().is_none());
     // A zero catalog version is a legal neutral identity, never defaulted or
-    // rejected as a guessed provider-private rule.
+    // rejected as a guessed connector-private rule.
     assert_eq!(
         decoded
             .payload(0)
@@ -225,7 +224,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
     for value in invalids {
         assert!(decode_connector_payloads(&[value], SOURCE, limits(), &control).is_err());
     }
-    for provider in ["", "Iceberg", "bad|id", "a.b"] {
+    for connector in ["", "Iceberg", "bad|id", "a.b"] {
         let mut value = expected(0, 1, &[]);
         value
             .payload
@@ -234,10 +233,12 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
             .header
             .as_mut()
             .unwrap()
-            .provider_id = provider.into();
+            .connector_name = connector.into();
         assert!(matches!(
             decode_connector_payloads(&[value], SOURCE, limits(), &control),
-            Err(Error::Identity(ConnectorIdentityError::InvalidProviderId))
+            Err(Error::Identity(
+                ConnectorIdentityError::InvalidConnectorName
+            ))
         ));
     }
     for name in ["", "Catalog", "É"] {
@@ -256,7 +257,7 @@ fn payload_namespace_receiving_uses_sole_identity_grammar_and_rejects_required_h
         assert!(matches!(
             decode_connector_payloads(&[value], SOURCE, limits(), &control),
             Err(Error::Identity(
-                ConnectorIdentityError::InvalidCanonicalInstanceId
+                ConnectorIdentityError::InvalidCanonicalCatalogName
             ))
         ));
     }
@@ -431,30 +432,26 @@ fn payload_namespace_real_wide_index_and_payload_copy_observe_actual_quantum() {
 }
 #[test]
 fn payload_namespace_bytes_and_arc_request_formulas_cover_exact_independent_layout_boundaries() {
-    request_model().unwrap();
-    let align = align_of::<AtomicUsize>();
     for n in [0, 1, 64, 128, 1024] {
-        let raw = size_of::<[AtomicUsize; 2]>() + n;
-        let expected = raw.div_ceil(align) * align;
-        assert_eq!(arc_str_bytes(n).unwrap(), expected);
+        assert_eq!(arc_str_bytes(n).unwrap(), n);
     }
-    assert!(
-        bytes_shared_upper().unwrap()
-            >= size_of::<*mut u8>() + size_of::<usize>() + size_of::<AtomicUsize>()
-    );
     let control = Control::default();
     let empty = [expected(0, 1, &[])];
     let nonempty = [expected(0, 1, &[9])];
     let a = decode_connector_payloads(&empty, SOURCE, limits(), &control).unwrap();
     let b = decode_connector_payloads(&nonempty, SOURCE, limits(), &control).unwrap();
+    let copied = b.payload(0).unwrap().unwrap().payload();
+    let source = &nonempty[0].payload.as_ref().unwrap().payload;
+    assert_eq!(copied.as_ref(), source.as_slice());
+    assert_ne!(copied.as_ptr(), source.as_ptr());
     assert_eq!(
         b.facts().allocation_requests_upper_bound - a.facts().allocation_requests_upper_bound,
-        2
+        1
     );
     assert_eq!(
         b.facts().allocation_request_bytes_upper_bound
             - a.facts().allocation_request_bytes_upper_bound,
-        1 + bytes_shared_upper().unwrap()
+        1
     );
 }
 

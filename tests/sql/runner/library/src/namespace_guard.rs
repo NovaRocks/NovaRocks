@@ -65,7 +65,7 @@ fn fixture_catalog(value: &TrinoCreateCatalog) -> Result<Catalog> {
             "fixture catalog repeats an ownership property"
         );
     }
-    // The provider's two accepted aliases have ordered precedence.
+    // The connector's two accepted aliases have ordered precedence.
     match properties
         .get("iceberg.catalog.type")
         .map(|kind| kind.to_ascii_lowercase())
@@ -781,7 +781,7 @@ mod tests {
     }
 
     #[test]
-    fn rest_catalog_aliases_follow_provider_uri_precedence() {
+    fn rest_catalog_aliases_follow_connector_uri_precedence() {
         for (properties, expected) in [
             (r#""uri" = 'http://127.0.0.1:1/'"#, "http://127.0.0.1:1"),
             (

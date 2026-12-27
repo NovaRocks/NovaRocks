@@ -99,8 +99,8 @@ mod tests {
     use novarocks_failure_types::FailureProjection;
     use novarocks_query::api::ExecutionFailurePresentation;
     use novarocks_query::{
-        admitted_query_context::QueryExecutionContext, api::WorkerTopologySnapshot,
-        cancellation::QueryCancellationSource, session_control::GovernedStatementAction,
+        admitted_query_context::QueryExecutionContext, cancellation::QueryCancellationSource,
+        session_control::GovernedStatementAction,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -125,7 +125,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn system_analyze_refuses_before_capacity_provider_io_and_capture() {
+    async fn system_analyze_refuses_before_capacity_connector_io_and_capture() {
         let unused = Arc::new(UnusedPorts::default());
         let runtime = tokio::runtime::Handle::current();
         let read = StatisticsReadService::new(
@@ -141,7 +141,7 @@ mod tests {
         // select Unsupported before attempting any ordinary preparation.
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(0),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             QueryCancellationSource::new().view(),
             Default::default(),

@@ -32,7 +32,13 @@ use novarocks_constant_types::{ConstantPool, ConstantValue};
 use novarocks_failure_types::SharedFailureCause;
 use novarocks_query::{
     session_error::{QueryServiceError, QueryServiceErrorKind},
-    sql::{property_admit::DdlPropertyScope, property_evaluation::*},
+    sql::{
+        property_admit::DdlPropertyScope,
+        property_evaluation::*,
+        session::registry::{
+            SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyRegistry,
+        },
+    },
 };
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, FunctionValueType, PureCompileControl, ValueLogicalType,
@@ -1246,7 +1252,7 @@ fn trino_catalog_using_is_independent_of_original_with_arguments() {
     port.exhausted();
     assert!(actual.if_not_exists);
     assert_eq!(actual.name, "Warehouse");
-    assert_eq!(actual.connector_name.as_deref(), Some("iceberg"));
+    assert_eq!(actual.connector_name, "iceberg");
     assert_eq!(
         actual.properties,
         vec![
@@ -1257,19 +1263,19 @@ fn trino_catalog_using_is_independent_of_original_with_arguments() {
 }
 
 #[test]
-fn trino_catalog_rejects_type_at_the_original_name_before_its_value() {
+fn trino_catalog_evaluates_properties_in_order_and_rejects_default_at_its_assignment() {
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let source =
-        "CREATE CATALOG warehouse USING iceberg WITH (setting = 'good', \"TyPe\" = DEFAULT)";
+        "CREATE CATALOG warehouse USING iceberg WITH (setting = 'good', warehouse = DEFAULT)";
     let TrinoStatement::CreateCatalog(statement) = parse_statement(source).unwrap() else {
         panic!("real CREATE CATALOG");
     };
     let original = statement.properties[0].value.as_ref().unwrap();
     let expected = DdlPropertyScope::Catalog.to_user_error(
         source,
-        statement.properties[1].name.span,
-        "Catalog property 'type' cannot override the USING connector",
+        statement.properties[1].span,
+        "Catalog property DEFAULT is not supported",
     );
     let mut port = Port::new(vec![Call {
         expression: original,
@@ -1313,7 +1319,7 @@ fn assert_create_authorization_refusal(
 }
 
 #[test]
-fn trino_catalog_refuses_authorization_and_delimited_provider_names() {
+fn trino_catalog_refuses_authorization_and_delimited_connector_names() {
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
     let source =
@@ -1347,12 +1353,44 @@ fn trino_catalog_refuses_authorization_and_delimited_provider_names() {
 }
 
 #[test]
+fn trino_catalog_checks_connector_syntax_after_property_evaluation_without_factory_lookup() {
+    use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
+    let prepare = |source: &str| {
+        let TrinoStatement::CreateCatalog(statement) = parse_statement(source).unwrap() else {
+            panic!("real CREATE CATALOG")
+        };
+        prepare_trino_create_catalog(
+            source,
+            &statement,
+            &mut Port::new(vec![]),
+            &Control::default(),
+        )
+    };
+    let malformed = "CREATE CATALOG warehouse USING _bad";
+    assert_eq!(
+        prepare(malformed).unwrap_err().kind(),
+        QueryServiceErrorKind::InvalidValue
+    );
+    let invalid_property = prepare(&format!("{malformed} WITH (warehouse = DEFAULT)")).unwrap_err();
+    assert_eq!(
+        invalid_property.user_error().unwrap().message(),
+        "Catalog property DEFAULT is not supported"
+    );
+    assert_eq!(
+        prepare("CREATE CATALOG warehouse USING missing_plugin")
+            .unwrap()
+            .connector_name,
+        "missing_plugin"
+    );
+}
+
+#[test]
 fn trino_schema_properties_use_the_scope_declaration_and_original_value_slot() {
     use novarocks_sql::semantic::CatalogSqlCommand;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    // Independent declaration fixture of the Iceberg provider's current
-    // location profile. The provider's own REST/Hadoop tests own publication.
+    // Independent declaration fixture of the Iceberg connector's current
+    // location profile. The connector's own REST/Hadoop tests own publication.
     let declarations = [declaration("location", Type::Varchar, Value::Null)];
     for (property, selected_location) in [
         (
@@ -1661,15 +1699,15 @@ fn trino_branch_uses_the_authentic_bigint_expression_and_original_ref_command() 
 }
 
 #[test]
-fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments() {
-    use novarocks_connector_types::ConnectorProviderId;
+fn trino_table_execute_resolves_connector_and_where_before_evaluating_arguments() {
+    use novarocks_connector_types::ConnectorName;
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, TableProcedureKind},
         trino_table_command::bind_trino_table_execute,
     };
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let control = Control::default();
     for (source, code) in [
         (
@@ -1691,7 +1729,7 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
         let error = bind_trino_table_execute(
             source,
             &statement,
-            &provider,
+            &connector,
             &mut Port::new(vec![]),
             "lake",
             &control,
@@ -1707,7 +1745,7 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
     let bound = bind_trino_table_execute(
         source,
         &statement,
-        &provider,
+        &connector,
         &mut Port::new(vec![]),
         "lake",
         &control,
@@ -1723,11 +1761,11 @@ fn trino_table_execute_resolves_provider_and_where_before_evaluating_arguments()
 
 #[test]
 fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let control = Control::default();
     for name in [
         "optimize_manifests",
@@ -1742,7 +1780,7 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
         };
         let mut port = Port::new(vec![]);
         let error =
-            bind_trino_table_execute(&source, &statement, &provider, &mut port, "lake", &control)
+            bind_trino_table_execute(&source, &statement, &connector, &mut port, "lake", &control)
                 .unwrap_err();
         let user = error.user_error().unwrap();
         assert_eq!(
@@ -1759,11 +1797,11 @@ fn iceberg_maintenance_rejects_the_retired_absolute_time_before_evaluation() {
 
 #[test]
 fn add_files_enum_binding_preserves_trino_property_messages() {
-    use novarocks_connector_types::ConnectorProviderId;
+    use novarocks_connector_types::ConnectorName;
     use novarocks_query::sql::trino_table_command::bind_trino_table_execute;
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     for (name, value, cause) in [
         (
             "format",
@@ -1788,7 +1826,7 @@ fn add_files_enum_binding_preserves_trino_property_messages() {
         let error = bind_trino_table_execute(
             &sql,
             &statement,
-            &provider,
+            &connector,
             &mut Port::new(vec![Call {
                 expression: &statement.arguments[0].value,
                 target: Target::Varchar,
@@ -1812,29 +1850,176 @@ fn add_files_enum_binding_preserves_trino_property_messages() {
     }
 }
 
+struct NoCatalog;
+impl SessionCatalogPropertyPort for NoCatalog {
+    fn session_property_catalog(
+        &self,
+        _: &str,
+    ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
+        panic!("system property has no catalog dependency")
+    }
+}
+
+#[test]
+fn query_priority_applies_set_on_replay_and_keeps_with_session_local() {
+    use novarocks_query::{
+        session_effects::SessionEffects, session_value::SessionValue, sql::session::SessionSqlState,
+    };
+    use novarocks_resource_group_types::{PriorityOrigin, QueryPriority};
+    use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
+    use novarocks_sql_parser::{
+        ast::TrinoStatement,
+        parser::{parse_query, parse_statement},
+    };
+
+    let registry = SessionPropertyRegistry::new().unwrap();
+    let control = Control::default();
+    let int = |value| {
+        constant(
+            Arc::new(Int32Array::from(vec![0, value])),
+            ValueLogicalType::Physical,
+        )
+    };
+    let TrinoStatement::SetSession(set) =
+        parse_statement("SET SESSION QUERY_PRIORITY = 3").unwrap()
+    else {
+        panic!("expected SET SESSION");
+    };
+    let resolved = registry
+        .resolve_sql_property(&set.name, &NoCatalog)
+        .unwrap();
+    let effects = SessionEffects::property(resolved.validate_sql_value(&int(3), &control).unwrap());
+    let replay: Vec<_> = effects.set_properties().collect();
+    assert_eq!(replay, [("query_priority".to_owned(), "3".to_owned())]);
+    let request = SessionValue::try_new(
+        None,
+        None,
+        replay,
+        None,
+        ClientPresentationFamily::TrinoJson(TrinoJsonFacts::default()),
+    )
+    .unwrap();
+    let mut original = SessionSqlState::from_session_value(request, &registry, &NoCatalog).unwrap();
+    let session = QueryPriority {
+        value: 3,
+        origin: PriorityOrigin::Session,
+    };
+    let source = r#"WITH SESSION "QUERY_PRIORITY" = 3 + 4, query_max_run_time = '2s' SELECT 1"#;
+    let query = parse_query(source).unwrap();
+    let mut calls = 0;
+    let local = registry
+        .prepare_query_session(
+            source,
+            &query.session_properties,
+            &original,
+            &NoCatalog,
+            &control,
+            |base, property, expr| {
+                assert!(std::ptr::eq(base, &original));
+                assert!(std::ptr::eq(expr, &query.session_properties[calls].value));
+                assert_eq!(base.property_inputs().query_priority().unwrap(), session);
+                calls += 1;
+                match property.name() {
+                    "query_priority" => Ok(int(7)),
+                    "query_max_run_time" => Ok(text(Some("2s"))),
+                    name => panic!("unexpected property {name}"),
+                }
+            },
+        )
+        .unwrap();
+    assert_eq!(calls, 2);
+    assert_eq!(
+        local.execution_settings().query_max_run_time(),
+        Some(std::time::Duration::from_secs(2))
+    );
+    assert_eq!(
+        local.property_inputs().query_priority().unwrap(),
+        QueryPriority {
+            value: 7,
+            origin: PriorityOrigin::Statement
+        }
+    );
+    let reset = SessionEffects::reset_property(resolved);
+    assert_eq!(
+        reset.reset_properties().collect::<Vec<_>>(),
+        ["query_priority"]
+    );
+    assert_eq!(
+        original.property_inputs().query_priority().unwrap(),
+        session
+    );
+    original.apply_effects(&reset).unwrap();
+    assert_eq!(
+        original.property_inputs().query_priority().unwrap(),
+        QueryPriority::DEFAULT
+    );
+}
+
+#[test]
+fn query_priority_errors_discard_the_whole_batch() {
+    use novarocks_resource_group_types::QueryPriority;
+    use novarocks_sql_parser::parser::parse_query;
+
+    let registry = SessionPropertyRegistry::new().unwrap();
+    let original = registry.new_session_sql_state();
+    let integer = |value| {
+        constant(
+            Arc::new(Int32Array::from(vec![Some(1), value])),
+            ValueLogicalType::Physical,
+        )
+    };
+    for (assignments, values) in [
+        ("query_priority = 'bad'", vec![text(Some("bad"))]),
+        (
+            "query_priority = 0, QUERY_PRIORITY = 2",
+            vec![integer(Some(0))],
+        ),
+        (
+            "query_priority = 0, required_workers_count = NULL",
+            vec![integer(Some(0)), integer(None)],
+        ),
+    ] {
+        let source = format!("WITH SESSION {assignments} SELECT 1");
+        let query = parse_query(&source).unwrap();
+        let mut values = values.into_iter();
+        let error = registry
+            .prepare_query_session(
+                &source,
+                &query.session_properties,
+                &original,
+                &NoCatalog,
+                &Control::default(),
+                |_, _, _| {
+                    Ok(values
+                        .next()
+                        .expect("duplicate names fail before evaluation"))
+                },
+            )
+            .err()
+            .expect("invalid session assignment");
+        assert!(values.next().is_none());
+        assert_eq!(
+            error.user_error().unwrap().code().as_str(),
+            "sql.admit.invalid_session_property"
+        );
+        assert_eq!(
+            original.property_inputs().query_priority().unwrap(),
+            QueryPriority::DEFAULT
+        );
+    }
+}
+
 #[test]
 fn statement_environment_system_property_uses_checked_constants_and_preserves_live_zone() {
     use novarocks_query::sql::session::{
         SessionSqlState,
-        registry::{
-            SessionCatalogPropertyAdmission, SessionCatalogPropertyPort, SessionPropertyRegistry,
-            SessionPropertyScope, SessionPropertyType,
-        },
+        registry::{SessionPropertyScope, SessionPropertyType},
     };
     use novarocks_scalar_types::{StatementStartUtc, StatementTimeEnvironment, TimeZoneKey};
 
-    struct NoCatalog;
-    impl SessionCatalogPropertyPort for NoCatalog {
-        fn session_property_catalog(
-            &self,
-            _: &str,
-        ) -> Result<SessionCatalogPropertyAdmission, QueryServiceError> {
-            panic!("system property has no catalog dependency")
-        }
-    }
-
     let registry = SessionPropertyRegistry::new().unwrap();
     let environment = StatementTimeEnvironment {
+        locale: novarocks_scalar_types::TemporalLocale::English,
         start: StatementStartUtc::try_new(1, 999_999_999).unwrap(),
         zone: TimeZoneKey::UTC,
     };
@@ -1872,4 +2057,51 @@ fn statement_environment_system_property_uses_checked_constants_and_preserves_li
             "sql.admit.invalid_session_property"
         );
     }
+}
+
+#[test]
+fn cluster_memory_uses_frozen_request_values_and_independent_statement_overrides() {
+    use novarocks_query::sql::session::ClusterMemoryLimits;
+
+    let registry = SessionPropertyRegistry::new().unwrap();
+    let mut original = registry.new_session_sql_state();
+    let user = "query_max_memory";
+    let total = "query_max_total_memory";
+    for name in [user, total] {
+        assert!(
+            registry
+                .system_declarations()
+                .any(|entry| entry.name() == name && entry.hidden())
+        );
+        assert!(registry.prepare_system_header(name, "-1B").is_err());
+    }
+    original
+        .apply_session_property_text(&registry, user, "10GB")
+        .unwrap();
+    let source = "WITH SESSION query_max_total_memory = '1GB' SELECT 1";
+    let query = novarocks_sql_parser::parser::parse_query(source).unwrap();
+    let statement = registry
+        .prepare_query_session(
+            source,
+            &query.session_properties,
+            &original,
+            &NoCatalog,
+            &Control::default(),
+            |_, _, _| Ok(text(Some("1GB"))),
+        )
+        .unwrap();
+    original
+        .apply_session_property_text(&registry, user, "90GB")
+        .unwrap();
+    assert_eq!(
+        original.execution_settings().cluster_memory_limits(),
+        ClusterMemoryLimits::default()
+    );
+    assert_eq!(
+        statement.execution_settings().cluster_memory_limits(),
+        ClusterMemoryLimits {
+            user_bytes: 10 << 30,
+            total_bytes: 1 << 30
+        }
+    );
 }

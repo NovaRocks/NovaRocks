@@ -16,6 +16,7 @@
 // under the License.
 
 use super::string_fixture::{COMPILE_POLICY, StringFixture, string_fixture};
+use crate::catalogue::{Collection, Conversion, Text, installed};
 use arrow::{
     array::{Array, ArrayRef, StringArray, StringViewArray},
     datatypes::DataType,
@@ -49,8 +50,7 @@ fn compiled_slot_program(
     constant: Option<(usize, Option<&str>)>,
     trim_child: bool,
 ) -> StringFixture {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text]);
     let inputs = arrays
         .iter()
         .enumerate()
@@ -445,8 +445,7 @@ fn array_concat_materializes_only_the_conversions_selected_by_the_call() {
         datatypes::Field,
     };
 
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Collection, &Text, &Conversion]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let left: ArrayRef = Arc::new(ListArray::new(
@@ -522,8 +521,7 @@ fn array_concat_materializes_only_the_conversions_selected_by_the_call() {
 fn strict_concat_masks_a_long_prefix_only_for_a_null_tail() {
     use super::expression_text::{batch, column, compile, context, evaluate};
     use arrow::array::BinaryViewArray;
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let large = "x".repeat(1_048_577);
@@ -559,8 +557,7 @@ fn strict_concat_masks_a_long_prefix_only_for_a_null_tail() {
 #[test]
 fn separator_overloads_keep_unknown_and_typed_null_distinct() {
     use super::expression_text::{batch, column, compile, context, evaluate};
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Text, &Collection, &Conversion]);
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let context = context(&functions, &parameters);
     let items = arrow::array::ListArray::new(

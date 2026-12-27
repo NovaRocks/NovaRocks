@@ -17,10 +17,10 @@
 
 //! What a completed plan's scans need in order to go on the wire.
 //!
-//! The plan says which provider relation each scan reads and in what order its
+//! The plan says which connector relation each scan reads and in what order its
 //! columns come back. It deliberately does not say what those columns are
-//! called, what the provider agreed to enforce, or how to address the relation
-//! in a provider's own encoding - those are private to the freeze that produced
+//! called, what the connector agreed to enforce, or how to address the relation
+//! in a connector's own encoding - those are private to the freeze that produced
 //! the scan, and the freeze kept them.
 //!
 //! This joins the two. Every scan in the plan must find its frozen read, and
@@ -35,11 +35,11 @@ use crate::query_execution::completion_facts::test_support::FinalPlanCompletionD
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
 use novarocks_execution_types::ExchangeEdgeId;
+use novarocks_physical_plan::PlanVersionId;
 use novarocks_physical_plan::{
-    Distribution, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
-    ProviderReadOccurrenceId, WriteTargetOrdinal,
+    ConnectorReadOccurrenceId, Distribution, FragmentId, FragmentSink, NodeId, NodeKind,
+    PhysicalPlan, WriteTargetOrdinal,
 };
-use novarocks_physical_plan::{FragmentPackage, PlanVersionId};
 use novarocks_query::preparation::CompletedPlanWithAccess;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
@@ -54,25 +54,25 @@ use crate::query_execution::attempt_plan_facts::{
     WriteRootFacts,
 };
 use crate::query_execution::attempt_runtime_filter_facts::AttemptRuntimeFilterFacts;
+use crate::query_execution::connector_read_facts::{FrozenConnectorReadAccess, FrozenReadEncoding};
 use crate::query_execution::fragment_scheduling::{
     FragmentSchedulingFacts, SchedulingEdgeFacts, SchedulingFragmentFacts, SchedulingScanFacts,
     SchedulingStreamKind,
 };
-use crate::query_execution::package_freeze::{CompiledPackageCarrier, extract_checked_packages};
+use crate::query_execution::package_freeze::{CompiledPackageCarrier, map_checked_packages};
 use crate::query_execution::package_writes::{WriteRecipeSession, author_frozen_writes};
 use crate::query_execution::post_compile::mint_encoding_provenance;
 use crate::query_execution::preparation::attempt_access::{
     ConnectorAttemptAccessPlan, FrozenReadCapability, attempt_access_for_completed_plan,
 };
-use crate::query_execution::provider_read_facts::{FrozenProviderRead, FrozenReadEncoding};
 use crate::query_execution::static_fragment::FragmentAttachment;
-use crate::rpc::fragment_encoder::submission::freeze_completed_packages;
+use crate::rpc::fragment_encoder::submission::{finish_frozen_packages, freeze_completed_package};
 
 /// Production encoding checks the original statement scope before freezing.
 /// Pure semantic fixtures have no statement scope.
 #[derive(Clone, Copy)]
 pub(crate) enum EncodingAuthor<'a> {
-    Statement(&'a novarocks_workload_control::WorkScope),
+    Statement(&'a novarocks_query::cancellation::deadlines::StatementContext),
     #[cfg(test)]
     SemanticFixture,
 }
@@ -87,7 +87,7 @@ pub(crate) fn encoding_capacity(
         novarocks_plan_codec::PhysicalEncodeError::Control(
             novarocks_scalar_types::CompileControlError::Source(
                 novarocks_failure_types::SharedFailureCause::new(
-                    novarocks_workload_control::WorkError::NotReady,
+                    novarocks_query::statement_error::StatementError::NotReady,
                 ),
             ),
         )
@@ -147,7 +147,7 @@ impl EncodedCompletedPlan {
         plan: PlanVersionId,
     ) -> crate::query_execution::artifact::PreparedDistributedAttemptTemplate {
         crate::query_execution::artifact::PreparedDistributedAttemptTemplate::for_completed_plan(
-            novarocks_query::api::PlanSeal::Version(plan),
+            novarocks_coordination::PlanSeal::Version(plan),
             self.plan_facts,
             self.compiled_fragments,
             self.access,
@@ -164,7 +164,7 @@ pub(crate) struct WriteTargetFacts<'a> {
 /// capacity binding and the carrier's frozen plan and wire limits.
 // Design: ADR-0153 (docs/adr/ADR-0153-completed-physical-plan-is-the-static-execution-authority.md)
 pub(crate) fn encode_completed_plan(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -182,7 +182,7 @@ pub(crate) fn encode_completed_plan(
 
 #[cfg(test)]
 pub(crate) fn encode_completed_plan_for_test(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -198,12 +198,12 @@ pub(crate) fn encode_completed_plan_for_test(
 }
 
 /// Explicit component input for the two-core scheduling fixture only. An
-/// empty Values -> Exchange program has no SQL calls, Provider reads/writes
+/// empty Values -> Exchange program has no SQL calls, Connector reads/writes
 /// or constant values to reconstruct. Production SQL still requires its SAME
-/// immutable source journal through extract_checked_packages.
+/// immutable source journal through map_checked_packages.
 #[cfg(test)]
 pub(crate) fn encode_empty_values_exchange_program_for_test(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
@@ -262,77 +262,24 @@ pub(crate) fn encode_empty_values_exchange_program_for_test(
     {
         return Err("empty two-core fixture requires its original zero-expression Values -> CountOnly Exchange program".into());
     }
-    let topology = completed_plan_topology(plan)?;
     let (encodings, capabilities) = split_frozen_reads(reads);
     if !encodings.is_empty() || !capabilities.is_empty() {
-        return Err("empty two-core fixture retained unexpected Provider access".into());
+        return Err("empty two-core fixture retained unexpected Connector access".into());
     }
-    let mut pruning = BTreeMap::new();
-    for &id in plan.fragments().keys() {
-        let frozen_pruning = p::FrozenFragmentPruning::try_new(id, Vec::new(), control).map_err(
-            |error| match error {
-                p::FrozenPruningError::Control(cause) => {
-                    novarocks_plan_codec::PhysicalEncodeError::Control(cause)
-                }
-                other => format!("empty fixture pruning: {other:?}").into(),
-            },
-        )?;
-        pruning.insert(id, frozen_pruning);
-    }
-    let packages = p::extract_fragment_packages_input_derived(
-        plan,
-        &BTreeMap::new(),
-        &BTreeMap::new(),
-        &pruning,
-        carrier.plan_limits(),
-        control,
-    )
-    .map_err(|error| match error {
-        p::FragmentPackageExtractionError::Control(cause) => {
-            novarocks_plan_codec::PhysicalEncodeError::Control(cause)
-        }
-        other => format!("empty fixture package extraction: {other:?}").into(),
-    })?;
-    // These are the SAME production facts, frozen-carrier/codec and
-    // capability-binding authors. No alternate installer or runtime is built.
-    let submission = compiled_plan_submission_facts(&candidate, &topology)?;
-    let provenance = mint_encoding_provenance();
-    let scheduling = completed_plan_scheduling_facts(
-        plan, &encodings, &packages, &topology, provenance, control,
-    )?;
-    let compiled_fragments = FragmentAttachment::for_completed_plan(
-        freeze_completed_packages(
-            packages,
-            plan,
-            &submission,
-            topology.anchor,
-            carrier,
-            control,
-            EncodingAuthor::SemanticFixture,
-        )?,
-        topology.anchor,
-    )?;
-    let plan_facts = AttemptPlanFacts::from_completed(
-        scheduling,
-        completed_plan_edge_facts(plan)?,
-        completed_plan_scan_facts(plan, &encodings)?,
-        submission,
-        AttemptRuntimeFilterFacts::from_completed(plan, control)?,
-        completed_plan_write_root_facts(plan, false)?,
-    )
-    .with_detail_nodes(statement_detail::project(plan, &encodings));
-    control.checkpoint(CompilePhase::Encode, 0)?;
-    EncodedStaticPlan {
+    let frozen = encode_static_packages(
         candidate,
-        compiled_fragments,
-        topology,
-        plan_facts,
-    }
-    .bind_capabilities(capabilities)
+        &encodings,
+        carrier,
+        None,
+        control,
+        EncodingAuthor::SemanticFixture,
+    )?;
+    control.checkpoint(CompilePhase::Encode, 0)?;
+    frozen.bind_capabilities(capabilities)
 }
 
 fn encode_completed_plan_authored(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -361,15 +308,15 @@ fn encode_completed_plan_authored(
 /// The capability moves rather than copies, because a capability cannot be
 /// copied; the encoding stays behind for whichever carrier reads it.
 pub(crate) fn split_frozen_reads(
-    reads: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    reads: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
 ) -> (
-    BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
-    BTreeMap<ProviderReadOccurrenceId, FrozenReadCapability>,
+    BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
+    BTreeMap<ConnectorReadOccurrenceId, FrozenReadCapability>,
 ) {
     let mut encodings = BTreeMap::new();
     let mut capabilities = BTreeMap::new();
     for (occurrence, read) in reads.into_occurrences() {
-        let FrozenProviderRead {
+        let FrozenConnectorReadAccess {
             content_target,
             #[cfg(novarocks_dev_controls)]
             scan_table,
@@ -402,7 +349,7 @@ pub(crate) fn split_frozen_reads(
 /// them; no plan tree is built or consulted. What the package carrier cannot
 /// express yet is refused before any package is authored.
 fn encode_completed_packages(
-    paired: CompletedPlanWithAccess<FrozenProviderRead>,
+    paired: CompletedPlanWithAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -476,7 +423,7 @@ pub(super) fn observe_frozen_limits(plan: &PhysicalPlan, token: &str) {
     }
 }
 
-/// Static output only. The original linear Provider access stays in its
+/// Static output only. The original linear Connector access stays in its
 /// caller's stable Source throughout the closed worker call and its unwind.
 pub(crate) struct EncodedStaticPlan {
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
@@ -500,15 +447,15 @@ impl PreparedStaticPlan {
     pub(crate) fn scheduling_facts(
         &self,
         version: PlanVersionId,
-    ) -> Result<novarocks_query::api::ExecutionSchedulingFacts, String> {
+    ) -> Result<novarocks_coordination::ExecutionSchedulingFacts, String> {
         self.encoded
             .plan_facts
             .scheduling()
-            .attempt_scheduling_facts(novarocks_query::api::PlanSeal::Version(version))
+            .attempt_scheduling_facts(novarocks_coordination::PlanSeal::Version(version))
     }
     pub(crate) fn bind_access(
         self,
-        access: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+        access: novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     ) -> EncodedCompletedPlan {
         let (_, capabilities) = split_frozen_reads(access);
         self.bind_capabilities(capabilities)
@@ -518,7 +465,7 @@ impl PreparedStaticPlan {
     /// receiving step performs no opaque encoding destructor.
     pub(crate) fn bind_capabilities(
         self,
-        capabilities: BTreeMap<ProviderReadOccurrenceId, FrozenReadCapability>,
+        capabilities: BTreeMap<ConnectorReadOccurrenceId, FrozenReadCapability>,
     ) -> EncodedCompletedPlan {
         let access = self
             .access
@@ -536,7 +483,7 @@ impl PreparedStaticPlan {
 impl EncodedStaticPlan {
     pub(crate) fn prepare_access(
         self,
-        access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+        access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     ) -> Result<PreparedStaticPlan, novarocks_plan_codec::PhysicalEncodeError> {
         let mapping =
             crate::query_execution::preparation::attempt_access::PreparedAttemptAccess::prepare(
@@ -550,7 +497,7 @@ impl EncodedStaticPlan {
     }
     fn bind_capabilities(
         self,
-        capabilities: BTreeMap<ProviderReadOccurrenceId, FrozenReadCapability>,
+        capabilities: BTreeMap<ConnectorReadOccurrenceId, FrozenReadCapability>,
     ) -> Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError> {
         let access = attempt_access_for_completed_plan(self.candidate.plan(), capabilities)?;
         Ok(EncodedCompletedPlan {
@@ -565,10 +512,10 @@ impl EncodedStaticPlan {
 }
 
 /// The same encoder with borrowed original access. Only neutral encoding facts
-/// are copied; no Provider access/generation owner moves onto the CPU stack.
+/// are copied; no Connector access/generation owner moves onto the CPU stack.
 pub(crate) fn encode_completed_plan_borrowed(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
     capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
@@ -584,7 +531,7 @@ pub(crate) fn encode_completed_plan_borrowed(
 
 fn encode_completed_plan_borrowed_authored(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     control: &dyn novarocks_scalar_types::PureCompileControl,
     author: EncodingAuthor<'_>,
@@ -594,7 +541,7 @@ fn encode_completed_plan_borrowed_authored(
 
 pub(crate) fn encode_completed_write_plan_borrowed(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -612,7 +559,7 @@ pub(crate) fn encode_completed_write_plan_borrowed(
 
 fn encode_completed_write_plan_borrowed_authored(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     write_targets: &WriteTargetFacts<'_>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -630,7 +577,7 @@ fn encode_completed_write_plan_borrowed_authored(
 
 fn encode_borrowed_original(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: &novarocks_query::preparation::FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     carrier: &CompiledPackageCarrier,
     write_targets: Option<&WriteTargetFacts<'_>>,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -682,7 +629,7 @@ fn encode_borrowed_original(
 // Sole package/fact author for both consuming and borrowing callers.
 fn encode_static_packages(
     candidate: novarocks_query::preparation::CompletedPhysicalPlanCandidate,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     carrier: &CompiledPackageCarrier,
 
     write_targets: Option<&WriteTargetFacts<'_>>,
@@ -705,39 +652,49 @@ fn encode_static_packages(
         }
         (Some(_), Some(facts)) => author_frozen_writes(plan, facts.session, control)?,
     };
-    let packages = extract_checked_packages(
+    let submission = compiled_plan_submission_facts(&candidate, &topology)?;
+    let provenance = mint_encoding_provenance();
+    let mut catalogs = BTreeMap::new();
+    let (artifacts, bindings) = map_checked_packages(
         &candidate,
         encodings,
         &writes,
-        carrier.plan_limits(),
         control,
+        |package| -> Result<_, novarocks_plan_codec::PhysicalEncodeError> {
+            let mut work = CompileCheckpoints::try_new(control, CompilePhase::Encode)?;
+            let required = catalog_requirements::required_catalogs(&package, &mut work)?;
+            work.finish()?;
+            catalogs.insert(package.fragment().id(), required);
+            freeze_completed_package(
+                &package,
+                plan,
+                &submission,
+                topology.anchor,
+                carrier,
+                control,
+                author,
+            )
+        },
     )?;
-    let submission = compiled_plan_submission_facts(&candidate, &topology)?;
-    let provenance = mint_encoding_provenance();
-    let scheduling = completed_plan_scheduling_facts(
-        plan, encodings, &packages, &topology, provenance, control,
-    )?;
+    let scheduling =
+        completed_plan_scheduling_facts(plan, encodings, catalogs, &topology, provenance, control)?;
+    let frozen = artifacts
+        .into_iter()
+        .map(|(id, artifact)| (id.get(), artifact))
+        .collect();
     let compiled_fragments = FragmentAttachment::for_completed_plan(
-        freeze_completed_packages(
-            packages,
-            plan,
-            &submission,
-            topology.anchor,
-            carrier,
-            control,
-            author,
-        )?,
+        finish_frozen_packages(&submission, frozen)?,
         topology.anchor,
     )?;
     // The attempt's scan facts come from the plan and its original freezes.
     let plan_facts = AttemptPlanFacts::from_completed(
         scheduling,
         completed_plan_edge_facts(plan)?,
-        completed_plan_scan_facts(plan, encodings)?,
+        completed_plan_scan_facts(plan, &bindings, encodings)?,
         submission,
         // The attempt deploys the plan's filters by the same plan-global
         // binding numbering each package's cuts carry.
-        AttemptRuntimeFilterFacts::from_completed(plan, control)?,
+        AttemptRuntimeFilterFacts::from_completed(plan, &bindings, control)?,
         // A plan that writes states which targets its root delivers, because
         // that is what the commit is taken over; a read plan says none.
         completed_plan_write_root_facts(plan, !written.is_empty())?,
@@ -930,15 +887,15 @@ pub(crate) fn completed_plan_topology(
 
 /// What scheduling reads about one completed plan.
 ///
-/// A provider read's work reaches a backend one of two ways, and only the
-/// provider knows which, so that answer comes from the freeze. Nothing has
+/// A connector read's work reaches a backend one of two ways, and only the
+/// connector knows which, so that answer comes from the freeze. Nothing has
 /// enumerated any splits yet - that belongs to the attempt - so every scan
 /// starts with no ranges to spread. Each checked package names the exact
 /// local catalog handles needed by its scan, writer and layout-key bindings.
 fn completed_plan_scheduling_facts(
     plan: &PhysicalPlan,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
-    packages: &BTreeMap<FragmentId, FragmentPackage>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
+    mut catalogs: BTreeMap<FragmentId, BTreeSet<novarocks_connector_types::CatalogHandle>>,
     topology: &CompletedPlanTopology,
     handoff_id: u64,
     control: &dyn novarocks_scalar_types::PureCompileControl,
@@ -947,28 +904,27 @@ fn completed_plan_scheduling_facts(
     let mut fragments = BTreeMap::new();
     for fragment in plan.fragments().values() {
         work.step()?;
-        let package = packages.get(&fragment.id()).ok_or_else(|| {
+        let required_catalogs = catalogs.remove(&fragment.id()).ok_or_else(|| {
             format!(
                 "completed plan has no checked package for fragment {}",
                 fragment.id().get()
             )
         })?;
-        let required_catalogs = catalog_requirements::required_catalogs(package, &mut work)?;
         let mut scans = Vec::new();
         for node in fragment.nodes().values() {
+            work.step()?;
             let NodeKind::Scan { occurrence, .. } = &node.kind else {
                 continue;
             };
             let encoding = encodings.get(occurrence).ok_or_else(|| {
                 format!(
-                    "completed plan scans provider read occurrence {} with no frozen read",
+                    "completed plan scans connector read occurrence {} with no frozen read",
                     occurrence.get()
                 )
             })?;
             scans.push(SchedulingScanFacts {
                 node_id: wire_node_id(node.id)?,
-                ranges: Vec::new(),
-                runtime_splits: Some(encoding.placement),
+                placement: encoding.placement,
             });
         }
         fragments.insert(
@@ -1023,31 +979,30 @@ fn completed_plan_scheduling_facts(
     })
 }
 
-/// Every provider read of one completed plan, as the attempt that runs them
+/// Every connector read of one completed plan, as the attempt that runs them
 /// reads them.
 ///
-/// The freeze left each read's provider columns and the constraint the
-/// provider was offered; the plan says which runtime filter constrains which
+/// The freeze left each read's connector columns and the constraint the
+/// connector was offered; the plan says which runtime filter constrains which
 /// produced value. Resolving the two here, once, is what lets the attempt
 /// carry already-matched pairs instead of names to be matched again later.
-fn completed_plan_scan_facts(
+pub(super) fn completed_plan_scan_facts(
     plan: &PhysicalPlan,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    bindings: &[novarocks_physical_plan::RuntimeFilterBinding],
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
 ) -> Result<Vec<AttemptScanFacts>, String> {
     // The physical plan owns the one global binding numbering. This FE
     // projection reads only scan consumers and imposes no carrier restrictions
     // on other endpoints (including ordered JoinBuildKey producers).
     let mut runtime_filters =
         BTreeMap::<(FragmentId, NodeId), Vec<(u32, novarocks_physical_plan::ValueId)>>::new();
-    for binding in
-        novarocks_physical_plan::runtime_filter_bindings(plan).map_err(|error| error.to_string())?
-    {
+    for binding in bindings {
         let novarocks_physical_plan::RuntimeFilterBindingRole::Consumer(index) = binding.role
         else {
             continue;
         };
         let consumer = &plan.runtime_filters()[&binding.filter].consumers[index];
-        if !consumer.constrains_provider_scan_value() {
+        if !consumer.constrains_connector_scan_value() {
             continue;
         }
         let [value] = consumer.endpoint.values.as_ref() else {
@@ -1060,14 +1015,14 @@ fn completed_plan_scan_facts(
         runtime_filters
             .entry((binding.fragment, binding.node))
             .or_default()
-            .push((binding.binding_id, *value));
+            .push((binding.binding_id.get(), *value));
     }
     let mut scans = Vec::new();
     for fragment in plan.fragments().values() {
         for node in fragment.nodes().values() {
             let NodeKind::Scan {
                 occurrence,
-                provider_outputs,
+                connector_outputs,
                 ..
             } = &node.kind
             else {
@@ -1075,7 +1030,7 @@ fn completed_plan_scan_facts(
             };
             let encoding = encodings.get(occurrence).ok_or_else(|| {
                 format!(
-                    "completed plan scans provider read occurrence {} with no frozen read",
+                    "completed plan scans connector read occurrence {} with no frozen read",
                     occurrence.get()
                 )
             })?;
@@ -1086,7 +1041,7 @@ fn completed_plan_scan_facts(
                 .map_or(&[][..], Vec::as_slice)
                 .iter()
                 .map(|(filter_id, value)| {
-                    let ordinal = provider_outputs
+                    let ordinal = connector_outputs
                         .iter()
                         .position(|(_, output)| output == value)
                         .ok_or_else(|| {
@@ -1203,6 +1158,11 @@ fn completed_plan_write_targets(plan: &PhysicalPlan) -> Vec<WriteTargetOrdinal> 
 pub(crate) use tests::original_mv_assembly;
 #[cfg(test)]
 mod tests {
+    use crate::fixtures::functions::{
+        Aggregate, Collection, Json, Numeric, Text, Value, bundle_metadata, identity_only,
+        installed, scalar_subset,
+    };
+    use novarocks_functions::PureEngineFunctionCatalog;
     use std::sync::Arc;
 
     #[test]
@@ -1219,16 +1179,15 @@ mod tests {
     }
 
     use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::preparation::{
         FinalPlanCompletionDriver, ReadAccessSink, SqlCompletionFactSource,
     };
+    use novarocks_query_admission::AdmissionConfig;
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
         SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment,
-        SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
-    };
-    use novarocks_workload_control::{
-        ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+        SqlSessionContext, SqlStatementInput,
     };
 
     use super::*;
@@ -1242,12 +1201,12 @@ mod tests {
 
     #[async_trait::async_trait]
     impl SqlCompletionFactSource for NoFacts {
-        type Access = FrozenProviderRead;
+        type Access = FrozenConnectorReadAccess;
 
         async fn resolve(
             &self,
             _: &SqlNeedBatch,
-            _: &ReadAccessSink<FrozenProviderRead>,
+            _: &ReadAccessSink<FrozenConnectorReadAccess>,
         ) -> Result<SqlFactBatch, novarocks_sql::compiler::SqlCompileError> {
             panic!("a VALUES statement asks for nothing")
         }
@@ -1255,7 +1214,7 @@ mod tests {
 
     /// A statement over literal rows completes, encodes, and asks for no
     /// capability - which is the whole chain from SQL text to wire form with
-    /// nothing in it that a provider had to answer.
+    /// nothing in it that a connector had to answer.
     #[test]
     fn a_statement_over_literal_rows_reaches_the_wire_with_no_capability() {
         let runtime = tokio::runtime::Builder::new_current_thread()
@@ -1321,11 +1280,12 @@ mod tests {
     /// returning the plan's fragment ids beside them.
     fn frozen_packages(
         sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
     ) -> (
         Vec<novarocks_physical_plan::FragmentId>,
         std::collections::BTreeMap<novarocks_physical_plan::FragmentId, Vec<u8>>,
     ) {
-        frozen_packages_with_request(sql, request_for(sql))
+        frozen_packages_with_request(sql, request_for(sql, sealed))
     }
 
     fn frozen_packages_with_request(
@@ -1351,7 +1311,6 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &test_package_admission(),
             &control,
         )
         .unwrap_or_else(|error| panic!("{sql}: checked v2 packages: {error}"));
@@ -1371,7 +1330,7 @@ mod tests {
     fn count_shuffle_frozen_peers_share_exact_partial_state_declarations() {
         use novarocks_physical_plan::{AggregatePhase, Distribution, NodeKind};
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
         // Give the optimizer enough rows for a partial COUNT to reduce
@@ -1382,8 +1341,11 @@ mod tests {
             JOIN TABLE(sequence(1, 4096)) AS r(id) ON l.id = r.id";
         let request = request_with_settings(
             sql,
+            installed(&[&Value, &Aggregate]),
             SessionOptimizerSettings {
-                cbo_broadcast_node_mem_budget_bytes: Some(0.0),
+                join_distribution_type: Some(
+                    novarocks_sql::compiler::JoinDistributionType::Partitioned,
+                ),
                 ..SessionOptimizerSettings::default()
             },
         );
@@ -1450,7 +1412,7 @@ mod tests {
                             call.output == projected.value
                                 && call.binding.function.function_id.as_str()
                                     == "builtin.aggregate/count/v1"
-                                && matches!(call.binding.phase, AggregatePhase::Partial { .. })
+                                && matches!(call.binding.phase, AggregatePhase::Partial)
                         }) {
                             assert!(!sent.nullable(), "COUNT partial state stays required");
                             assert!(matches!(
@@ -1468,12 +1430,7 @@ mod tests {
                                 calls.iter().any(|call| {
                                     call.binding.function.function_id
                                         == partial.binding.function.function_id
-                                        && matches!(
-                                            call.binding.phase,
-                                            AggregatePhase::Final { .. }
-                                        )
-                                        && call.binding.phase.sequence()
-                                            == partial.binding.phase.sequence()
+                                        && matches!(call.binding.phase, AggregatePhase::Final)
                                         && call.arguments.len() == 1
                                         && receiver
                                             .fragment()
@@ -1505,7 +1462,7 @@ mod tests {
     #[test]
     fn json_mark_canonical_package_preserves_hash_join_and_json_key_call() {
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
         let sql = r#"
@@ -1521,7 +1478,7 @@ mod tests {
             ) p
             ORDER BY p.id
         "#;
-        let (_, packages) = frozen_packages(sql);
+        let (_, packages) = frozen_packages(sql, installed(&[&Text, &Value, &Json]));
         let control = SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
         let mut mark = false;
@@ -1562,14 +1519,14 @@ mod tests {
 
     #[test]
     fn a_completed_statement_freezes_v2_packages_that_roundtrip_through_the_receiver() {
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::physical_package_v2::{
             decode_fragment_package, encode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use prost::Message;
 
-        let (fragments, packages) = frozen_packages("SELECT 1");
+        let (fragments, packages) = frozen_packages("SELECT 1", identity_only());
         let control = SqlCompileControl::unbounded();
         assert_eq!(packages.keys().copied().collect::<Vec<_>>(), fragments);
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
@@ -1584,27 +1541,17 @@ mod tests {
         }
     }
 
-    /// Explicit package extraction bounds for component fixtures.
-    fn test_package_admission() -> novarocks_physical_plan::FragmentPackageAdmission {
-        novarocks_physical_plan::FragmentPackageAdmission {
-            plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-            source_retained_bytes: 64 << 20,
-            property_projection_limits: novarocks_physical_plan::PropertyProofProjectionLimits {
-                max_request_bytes: 16 << 20,
-                max_coexisting_bytes: 256 << 20,
-                max_projection_work: 16 << 20,
-            },
-        }
-    }
-
     /// The compiled package carrier under test sizing.
     fn compiled_carrier() -> CompiledPackageCarrier {
-        CompiledPackageCarrier::for_test(test_package_admission())
+        CompiledPackageCarrier::for_test()
     }
 
     /// Complete one table-free statement with the production Coordinator
     /// constant evaluator.
-    fn completed_for(sql: &str) -> CompletedPlanWithAccess<FrozenProviderRead> {
+    fn completed_for(
+        sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
+    ) -> CompletedPlanWithAccess<FrozenConnectorReadAccess> {
         let runtime = tokio::runtime::Builder::new_current_thread()
             .enable_all()
             .build()
@@ -1613,19 +1560,20 @@ mod tests {
         runtime
             .block_on(
                 FinalPlanCompletionDriver::new(Arc::new(NoFacts))
-                    .complete_for_test(request_for(sql), &scope),
+                    .complete_for_test(request_for(sql, sealed), &scope),
             )
             .unwrap_or_else(|error| panic!("{sql}: completes without facts: {error}"))
     }
 
     fn encode_with(
         sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
         carrier: &CompiledPackageCarrier,
     ) -> (
         Arc<PhysicalPlan>,
         Result<EncodedCompletedPlan, novarocks_plan_codec::PhysicalEncodeError>,
     ) {
-        let completed = completed_for(sql);
+        let completed = completed_for(sql, sealed);
         let plan = Arc::clone(completed.candidate().plan());
         let encoded = encode_completed_plan_for_test(
             completed,
@@ -1636,14 +1584,12 @@ mod tests {
         (plan, encoded)
     }
 
-    /// The compiled carrier freezes every fragment of a real FE plan once, as
-    /// a `FrozenFragment` that holds only the package. The task codec reads
-    /// it as a compiled carrier, the package receiver reads the package back,
-    /// and every fact the Coordinator keeps equals the physical plan's.
+    /// Each deployment shares the exact original package. Decode it through the
+    /// production reader and compare retained facts with the physical plan.
     #[test]
     fn the_compiled_carrier_freezes_each_fragment_as_a_package_with_the_plans_facts() {
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
         let control = SqlCompileControl::unbounded();
@@ -1653,7 +1599,7 @@ mod tests {
             "SELECT a FROM (SELECT 1 AS a UNION ALL SELECT 2) t ORDER BY a",
         ] {
             let freezes = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
-            let (plan, encoded) = encode_with(sql, &compiled_carrier());
+            let (plan, encoded) = encode_with(sql, identity_only(), &compiled_carrier());
             let encoded = encoded
                 .unwrap_or_else(|error| panic!("{sql}: the compiled carrier encodes: {error}"));
             assert_eq!(
@@ -1676,14 +1622,13 @@ mod tests {
                 encoded.topology,
                 completed_plan_topology(&plan).expect("topology")
             );
-            assert!(encoded.compiled_fragments.carries_runtime_filter_bindings());
             assert!(encoded.plan_facts.scans().is_empty());
             assert_eq!(encoded.access.iter().count(), 0);
             assert_eq!(
                 encoded.plan_facts.scheduling().order,
                 encoded.topology.order
             );
-            let (_, packages) = frozen_packages(sql);
+            let (_, packages) = frozen_packages(sql, identity_only());
             for fragment in plan.fragments().values() {
                 let id = fragment.id().get();
                 let artifact = encoded.compiled_fragments.get(id).expect("artifact");
@@ -1695,7 +1640,6 @@ mod tests {
                     i32::try_from(fragment.root().get()).unwrap()
                 );
                 assert!(!facts.declares_table_writer());
-                assert!(facts.carries_runtime_filter_bindings());
                 let expected_targets = match fragment.sink() {
                     FragmentSink::Result | FragmentSink::RootResult(_) => Vec::new(),
                     FragmentSink::Stream { edge } => {
@@ -1720,23 +1664,16 @@ mod tests {
                     "{sql}: fragment {id} sink branches are the plan edges' destinations"
                 );
 
-                let carried = novarocks_rpc_codec::creation::decode_static_package(
-                    artifact.content(),
-                    novarocks_rpc_codec::FieldPath::root("frozen_fragment"),
-                )
-                .unwrap_or_else(|error| {
-                    panic!("{sql}: fragment {id} is a compiled carrier: {error}")
-                });
+                let carried = artifact.content().bytes();
                 assert_eq!(
-                    carried.package().as_ref(),
+                    carried.as_ref(),
                     packages[&fragment.id()].as_slice(),
                     "{sql}: fragment {id} carries exactly its frozen package"
                 );
-                let decoded =
-                    decode_fragment_package(carried.package(), &model, &decode_limits(), &control)
-                        .unwrap_or_else(|error| {
-                            panic!("{sql}: fragment {id} package receives: {error}")
-                        });
+                let decoded = decode_fragment_package(carried, &model, &decode_limits(), &control)
+                    .unwrap_or_else(|error| {
+                        panic!("{sql}: fragment {id} package receives: {error}")
+                    });
                 assert_eq!(decoded.fragment().id(), fragment.id());
                 assert_eq!(decoded.fragment().root(), fragment.root());
                 assert_eq!(decoded.fragment().sink(), fragment.sink());
@@ -1750,7 +1687,7 @@ mod tests {
         use novarocks_physical_plan::EdgeKind;
 
         let sql = "WITH t AS (SELECT 1 AS a) SELECT a FROM t UNION ALL SELECT a FROM t";
-        let (plan, encoded) = encode_with(sql, &compiled_carrier());
+        let (plan, encoded) = encode_with(sql, identity_only(), &compiled_carrier());
         let encoded = encoded.expect("compiled multicast carrier");
         let (source, branch_ids) = plan
             .fragments()
@@ -1795,7 +1732,7 @@ mod tests {
     }
 
     #[test]
-    fn compiled_provider_read_requires_original_frozen_facts() {
+    fn compiled_connector_read_requires_original_frozen_facts() {
         let plan = scan_plan();
         assert!(matches!(
             crate::query_execution::package_reads::author_frozen_reads(
@@ -1808,79 +1745,283 @@ mod tests {
         ));
     }
 
-    // A narrow test catalogue retains the actual ARRAY owner and installed
-    // overloads. It makes no claim about the Server's production manifest.
-    fn sealed_array_literal_subset() -> novarocks_functions::PureEngineFunctionCatalog {
-        use novarocks_functions::{
-            EngineFunctionCatalogBuilder, FunctionKind, InstalledPureKernel,
-        };
-        let actual = novarocks_builtin_functions::builtin_engine_function_catalog();
-        let definition = actual
-            .definition("__array_literal", FunctionKind::Scalar)
-            .unwrap();
-        let declaration = definition.binding_declaration().unwrap();
-        let control = SqlCompileControl::unbounded();
-        let installed = declaration
-            .overloads()
-            .iter()
-            .map(|overload| {
-                let owner = actual
-                    .pure_overload_declaration_observed(
-                        declaration.function_id(),
-                        declaration.kind(),
-                        &overload.identity,
-                        &control,
-                    )
-                    .unwrap();
-                InstalledPureKernel {
-                    function: declaration.function_id().clone(),
-                    kind: declaration.kind(),
-                    implementation: owner.implementation().clone(),
-                    aggregate_state_format: None,
-                }
-            })
-            .collect::<Vec<_>>();
-        let mut builder = EngineFunctionCatalogBuilder::new();
-        builder.register(definition.clone()).unwrap();
-        builder.seal_pure(installed).unwrap()
-    }
-
     /// Decode the FE's own v2 bytes and compile every fragment with the
     /// independent local compiler, as a BE host would.
-    fn compiled_programs(
-        sql: &str,
-    ) -> std::collections::BTreeMap<
-        novarocks_physical_plan::FragmentId,
-        novarocks_local_program::LocalProgram,
-    > {
-        compiled_programs_with_functions(
-            sql,
-            &novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+    fn ordered_filter_plan(
+        second_c: bool,
+        invalid_tail: bool,
+    ) -> Result<PhysicalPlan, novarocks_physical_plan::BuildError> {
+        use arrow::{
+            array::{BooleanArray, Int32Array},
+            datatypes::{DataType, Field, Schema},
+            record_batch::RecordBatch,
+        };
+        use novarocks_expression_types::{ExprKind, RootOrdinal, RootScope};
+        use novarocks_physical_plan as p;
+        use novarocks_scalar_types::{EvaluationDemand, ValueTypeStorageLifetime};
+        let fields = [
+            Field::new("id", DataType::Int32, false),
+            Field::new("a", DataType::Boolean, false),
+            Field::new("b", DataType::Boolean, true),
+            Field::new("c", DataType::Boolean, false),
+        ]
+        .map(Arc::new);
+        let batch = RecordBatch::try_new(
+            Arc::new(Schema::new(fields.to_vec())),
+            vec![
+                Arc::new(Int32Array::from(vec![1, 2, 3, 4])),
+                Arc::new(BooleanArray::from(vec![true, true, true, false])),
+                Arc::new(BooleanArray::from(vec![
+                    Some(true),
+                    Some(true),
+                    None,
+                    Some(true),
+                ])),
+                Arc::new(BooleanArray::from(vec![true, second_c, true, true])),
+            ],
         )
+        .unwrap();
+        let id = p::FragmentId::new(1);
+        let mut builder = p::FragmentBuilder::new(id);
+        let mut node = builder.reserve_node_id()?;
+        let types = fields
+            .each_ref()
+            .map(|field| p::ValueType::new(field.data_type().clone(), field.is_nullable()));
+        let values = types
+            .iter()
+            .enumerate()
+            .map(|(i, ty)| {
+                builder.add_value(
+                    ty.clone(),
+                    p::ValueOrigin::NodeOutput {
+                        node,
+                        output_ordinal: u32::try_from(i).unwrap(),
+                    },
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        builder.add_system_relation(
+            node,
+            values.clone().into(),
+            fields.into(),
+            p::SystemRelationData::Batches {
+                batches: Arc::from([batch]),
+                storage: ValueTypeStorageLifetime::pure(),
+            },
+        )?;
+        let control = SqlCompileControl::unbounded();
+        for (column, count) in [(1, 32_768), (2, 32_768), (3, 1)] {
+            let input = node;
+            node = builder.reserve_node_id()?;
+            let draft = builder.unit(node)?;
+            let definition = draft
+                .add(None, types[column].clone(), ExprKind::input(values[column]))
+                .unwrap();
+            let mut predicates = (0..count)
+                .map(|_| {
+                    draft
+                        .root(definition, EvaluationDemand::TruthOnly, RootScope::Port(0))
+                        .unwrap()
+                })
+                .collect::<Box<[_]>>();
+            if column == 3 && invalid_tail {
+                predicates[0] = RootOrdinal::new(1);
+            }
+            builder.add_filter(node, input, predicates)?;
+            let ports = builder.node_ports(node)?;
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            let sealed = builder
+                .take_unit_builder(node)?
+                .seal(ports, &mut work)
+                .unwrap();
+            let unit = sealed.finish(BTreeMap::new(), &mut work).unwrap();
+            work.finish().unwrap();
+            builder.install_unit(node, Arc::new(unit))?;
+        }
+        let fragment = builder
+            .finish_definition(
+                node,
+                FragmentSink::Result,
+                PipelineDopDomain {
+                    min: 1,
+                    max: 1,
+                    requires_power_of_two: false,
+                },
+                p::StagePlacementPolicy::Singleton,
+            )
+            .unwrap();
+        let mut plan = p::PlanBuilder::new(PlanVersionId::try_new([9; 16]).unwrap());
+        plan.add_fragment(fragment)?;
+        plan.set_result_port(p::ResultPort {
+            fragment: id,
+            output: p::OutputPort {
+                node,
+                columns: values.clone().into(),
+            },
+            fields: values
+                .iter()
+                .zip(types)
+                .zip(["id", "a", "b", "c"])
+                .map(|((&value, ty), name)| p::ResultField {
+                    domain: p::ResultValueDomain::Plain,
+                    name: name.into(),
+                    alias: None,
+                    value,
+                    ty,
+                })
+                .collect(),
+        })?;
+        Ok(plan.finish_observed(&control).unwrap())
     }
 
-    fn compiled_programs_with_functions(
+    #[test]
+    fn ordered_filters_execute_the_original_frozen_package_and_bind_the_tail() {
+        use arrow::array::{BooleanArray, Int32Array};
+        use novarocks_connector_api::PureConnectorProgramCatalog;
+        use novarocks_expression::{
+            CompiledFilterConjunctionInstance, EvaluationInput, testkit::PassThroughCallHost,
+        };
+        use novarocks_functions::{KernelEvaluationControl, KernelFailure, Selection};
+        use novarocks_local_compiler::{
+            LocalCompileOptions, compile_fragment, validate_fragment_connectors,
+        };
+        use novarocks_local_program::ProgramNodeKind;
+        use novarocks_physical_plan::BuildError;
+        use novarocks_plan_codec::physical_package_v2::{
+            PackageDecodeLimits, decode_fragment_package,
+        };
+        use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
+        use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
+        use std::num::NonZeroUsize;
+        struct Evaluation;
+        impl KernelEvaluationControl for Evaluation {
+            fn checkpoint(&self, _: u32) -> Result<(), KernelFailure> {
+                Ok(())
+            }
+            fn wait(&self, _: std::time::Duration) -> Result<(), KernelFailure> {
+                panic!("input references never wait")
+            }
+        }
+        assert!(
+            matches!(ordered_filter_plan(false,true),Err(BuildError::UndefinedRoot{root,..}) if root.get()==1)
+        );
+        let control = SqlCompileControl::unbounded();
+        let connectors =
+            PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control).unwrap();
+        let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
+        let functions = identity_only();
+        for second_c in [false, true] {
+            let plan = ordered_filter_plan(second_c, false).unwrap();
+            let candidate = CompletedPhysicalPlanCandidate::for_program(plan, &control).unwrap();
+            let encoded = encode_static_packages(
+                candidate,
+                &BTreeMap::new(),
+                &compiled_carrier(),
+                None,
+                &control,
+                EncodingAuthor::SemanticFixture,
+            )
+            .unwrap();
+            let artifact = encoded.compiled_fragments.get(1).unwrap();
+            let decoded = decode_fragment_package(
+                artifact.content().bytes(),
+                &model,
+                &PackageDecodeLimits::FROZEN,
+                &control,
+            )
+            .unwrap();
+            let validated =
+                validate_fragment_connectors(Arc::new(decoded), &connectors, &control).unwrap();
+            let program = compile_fragment(
+                validated,
+                &functions,
+                LocalCompileOptions {
+                    pipeline_dop: NonZeroUsize::MIN,
+                    root_sink_dop: Some(NonZeroUsize::MIN),
+                    kernel_abi: novarocks_local_program::KernelAbiVersion::CURRENT,
+                    constants: crate::application::test_constant_policy(),
+                },
+                &control,
+            )
+            .unwrap();
+            let nodes = program.graph().nodes();
+            let mut batch = nodes
+                .iter()
+                .find_map(|node| match node.kind() {
+                    ProgramNodeKind::SystemRelation { batches } => {
+                        Some(batches.batches()[0].clone())
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            let mut filters = nodes.iter().filter_map(|node| match node.kind() {
+                ProgramNodeKind::Filter { predicates, .. } => Some(predicates),
+                _ => None,
+            });
+            let tail = if second_c { vec![1, 2] } else { vec![1] };
+            for (count, expected) in [(32_768, vec![1, 2, 3]), (32_768, vec![1, 2]), (1, tail)] {
+                let predicates = filters.next().unwrap();
+                assert_eq!(predicates.len(), count);
+                let sites = predicates
+                    .iter()
+                    .map(|site| (program.unit(site.unit).unwrap().clone(), site.root))
+                    .collect::<Vec<_>>();
+                let mut instance = CompiledFilterConjunctionInstance::try_new_with_allocator(
+                    &sites,
+                    &Evaluation,
+                    None,
+                )
+                .unwrap();
+                let mask = instance
+                    .evaluate(
+                        EvaluationInput::Batch {
+                            batch: &batch,
+                            source: None,
+                        },
+                        Selection::all(batch.num_rows()),
+                        &Evaluation,
+                        &mut PassThroughCallHost,
+                    )
+                    .unwrap();
+                let mask = mask.as_any().downcast_ref::<BooleanArray>().unwrap();
+                batch = arrow::compute::filter_record_batch(&batch, mask).unwrap();
+                assert_eq!(
+                    batch
+                        .column(0)
+                        .as_any()
+                        .downcast_ref::<Int32Array>()
+                        .unwrap()
+                        .values()
+                        .as_ref(),
+                    expected.as_slice()
+                );
+            }
+            assert!(filters.next().is_none());
+        }
+    }
+
+    fn compiled_programs(
         sql: &str,
-        functions: &novarocks_functions::PureEngineFunctionCatalog,
+        functions: Arc<PureEngineFunctionCatalog>,
     ) -> std::collections::BTreeMap<
         novarocks_physical_plan::FragmentId,
         novarocks_local_program::LocalProgram,
     > {
-        use novarocks_connector_api::PureProviderProgramCatalog;
+        use novarocks_connector_api::PureConnectorProgramCatalog;
         use novarocks_local_compiler::{
-            LocalCompileOptions, compile_fragment, validate_fragment_providers,
+            LocalCompileOptions, compile_fragment, validate_fragment_connectors,
         };
         use novarocks_plan_codec::physical_package_v2::decode_fragment_package;
-        use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+        use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use std::num::NonZeroUsize;
 
-        let (_, packages) = frozen_packages(sql);
+        let (_, packages) = frozen_packages(sql, functions.clone());
         let control = SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).expect("decode model");
-        let providers =
-            PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control)
-                .expect("empty provider catalog");
+        let connectors =
+            PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &control)
+                .expect("empty connector catalog");
         packages
             .iter()
             .map(|(id, bytes)| {
@@ -1888,9 +2029,9 @@ mod tests {
                     .unwrap_or_else(|error| panic!("{sql}: fragment {id:?} receives: {error}"));
                 let result_sink = decoded.result().is_some();
                 let validated =
-                    validate_fragment_providers(Arc::new(decoded), &providers, &control)
+                    validate_fragment_connectors(Arc::new(decoded), &connectors, &control)
                         .unwrap_or_else(|error| {
-                            panic!("{sql}: fragment {id:?} validates providers: {error}")
+                            panic!("{sql}: fragment {id:?} validates connectors: {error}")
                         });
                 let options = LocalCompileOptions {
                     pipeline_dop: NonZeroUsize::new(1).unwrap(),
@@ -1899,7 +2040,7 @@ mod tests {
                     kernel_abi: novarocks_local_program::KernelAbiVersion::CURRENT,
                     constants: crate::application::test_constant_policy(),
                 };
-                let program = compile_fragment(validated, functions, options, &control)
+                let program = compile_fragment(validated, &functions, options, &control)
                     .unwrap_or_else(|error| panic!("{sql}: fragment {id:?} compiles: {error}"));
                 (*id, program)
             })
@@ -1910,7 +2051,10 @@ mod tests {
     // LocalProgram type author. Exercise that same complete receiver chain.
     #[test]
     fn null_list_json_and_varchar_casts_compile_through_the_actual_package_receiver() {
-        let functions = sealed_array_literal_subset();
+        let functions = Arc::new(scalar_subset(
+            &bundle_metadata(&[&Collection]),
+            &["__array_literal"],
+        ));
         for sql in [
             "SELECT CAST([] AS ARRAY<JSON>) AS json_values",
             "SELECT CAST([NULL,NULL] AS ARRAY<JSON>) AS json_values",
@@ -1918,7 +2062,7 @@ mod tests {
             "SELECT CAST([NULL,NULL] AS ARRAY<VARCHAR>) AS string_values",
             "SELECT CAST([] AS ARRAY<JSON>) AS json_values, CAST([] AS ARRAY<VARCHAR>) AS string_values",
         ] {
-            let programs = compiled_programs_with_functions(sql, &functions);
+            let programs = compiled_programs(sql, functions.clone());
             assert_eq!(programs.len(), 2, "producer and gather both compile: {sql}");
         }
     }
@@ -1929,7 +2073,7 @@ mod tests {
     fn a_completed_statement_compiles_through_the_independent_local_compiler() {
         use novarocks_local_program::StaticSinkProgram;
 
-        let programs = compiled_programs("SELECT 1");
+        let programs = compiled_programs("SELECT 1", identity_only());
         assert_eq!(programs.len(), 2, "SELECT 1 plans a producer and a gather");
         let mut routes = Vec::new();
         let mut receivers = Vec::new();
@@ -1972,7 +2116,11 @@ mod tests {
             "SELECT 'x' AS b UNION ALL SELECT 'yy'",
             "SELECT b FROM (VALUES ('x'), ('yy')) AS t(b)",
         ] {
-            assert_eq!(compiled_programs(sql).len(), 2, "{sql}");
+            assert_eq!(
+                compiled_programs(sql, installed(&[&Numeric, &Value])).len(),
+                2,
+                "{sql}"
+            );
         }
     }
 
@@ -1982,7 +2130,7 @@ mod tests {
     #[test]
     fn values_with_common_type_cast_cells_compile_as_runtime_cells() {
         let sql = "SELECT a FROM (VALUES (1), (2), (3)) AS t(a)";
-        assert_eq!(compiled_programs(sql).len(), 2, "{sql}");
+        assert_eq!(compiled_programs(sql, identity_only()).len(), 2, "{sql}");
     }
 
     // Every literal cell of a multi-row VALUES adds type roots to the sender's
@@ -1999,7 +2147,7 @@ mod tests {
             "SELECT a, b FROM (VALUES (1, 1), (2, 2), (3, 3), (4, 4), (5, 5), (6, 6), \
              (7, 7), (8, 8), (9, 9), (10, 10), (11, 11), (12, 12)) AS t(a, b)",
         ] {
-            assert_eq!(compiled_programs(sql).len(), 2, "{sql}");
+            assert_eq!(compiled_programs(sql, identity_only()).len(), 2, "{sql}");
         }
     }
 
@@ -2010,8 +2158,7 @@ mod tests {
     #[test]
     fn wide_statistics_source_freezes_with_production_limits() {
         use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
+            CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
 
@@ -2021,6 +2168,7 @@ mod tests {
             .join(", ");
         let sql = format!("SELECT {projection} FROM TABLE(sequence(1, 4))");
         let control = SqlCompileControl::unbounded();
+        let sealed = installed(&[&Numeric]);
         let request = SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([19; 16]).expect("plan version"),
             SqlStatementInput::parsed_query(query_ast(&sql)),
@@ -2032,8 +2180,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2064,7 +2212,6 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            &PACKAGE_ADMISSION_FIXTURE,
             &control,
         )
         .unwrap_or_else(|error| panic!("wide statistics source package freeze: {error:#?}"));
@@ -2084,19 +2231,21 @@ mod tests {
     fn completed_values_receiver_refusal_freezes_no_artifact_and_keeps_its_cause() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
-            PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, encode_fragment_package,
+            PackageDecodeLimits, encode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::{
             FragmentDecodeResourceModel, ResourceModelError,
         };
         use prost::Message;
         let control = SqlCompileControl::unbounded();
-        let completed = completed_for("SELECT a FROM (VALUES (1),(2),(3)) t(a) ORDER BY a");
+        let completed = completed_for(
+            "SELECT a FROM (VALUES (1),(2),(3)) t(a) ORDER BY a",
+            identity_only(),
+        );
         let packages = crate::query_execution::package_freeze::extract_checked_packages(
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
@@ -2115,8 +2264,7 @@ mod tests {
         receiver.max_field_occurrences = usage.field_occurrences.checked_sub(1).unwrap();
         let expected = model.preflight(&bytes, receiver, &control).unwrap_err();
         assert!(matches!(expected, ResourceModelError::Limit(_)));
-        let carrier =
-            CompiledPackageCarrier::new(PACKAGE_ADMISSION_FIXTURE.plan_limits, model, receiver);
+        let carrier = CompiledPackageCarrier::new(model, receiver);
         struct TailRefusal {
             decoded: std::sync::atomic::AtomicBool,
         }
@@ -2189,7 +2337,7 @@ mod tests {
                 novarocks_functions::ComparisonPrepareError::Unsupported,
             )),
         ] {
-            let completed = completed_for("SELECT a FROM (VALUES (1),(2)) t(a)");
+            let completed = completed_for("SELECT a FROM (VALUES (1),(2)) t(a)", identity_only());
             let before = crate::rpc::fragment_encoder::frozen::tests::freezes_on_this_thread();
             let error = match encode_completed_plan_for_test(
                 completed,
@@ -2216,8 +2364,7 @@ mod tests {
     #[test]
     fn original_information_schema_scale_values_freeze_under_the_production_receiver() {
         use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
+            CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         let rows = (0..32)
@@ -2234,6 +2381,7 @@ mod tests {
             "SELECT COUNT(*) FROM (VALUES {rows}) t(table_catalog,table_schema,table_name,table_type) WHERE table_catalog='cl_normal' AND table_schema LIKE 'cl_ns_%'"
         );
         let control = SqlCompileControl::unbounded();
+        let sealed = installed(&[&Text, &Value, &Aggregate]);
         let request = SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([23; 16]).unwrap(),
             SqlStatementInput::parsed_query(query_ast(&sql)),
@@ -2245,8 +2393,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2271,16 +2419,12 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
         let model = Arc::new(FragmentDecodeResourceModel::try_new(&control).unwrap());
-        let carrier = CompiledPackageCarrier::new(
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
-            Arc::clone(&model),
-            PackageDecodeLimits::FROZEN.wire,
-        );
+        let carrier =
+            CompiledPackageCarrier::new(Arc::clone(&model), PackageDecodeLimits::FROZEN.wire);
         assert!(packages.values().any(|package| {
             package
                 .fragment()
@@ -2310,8 +2454,7 @@ mod tests {
         use crate::rpc::fragment_encoder::frozen::FragmentArtifact;
         use novarocks_failure_types::{FailureClass, FailureProjection};
         use novarocks_plan_codec::physical_package_v2::{
-            CONSTANT_POLICY_FIXTURE, PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits,
-            decode_fragment_package,
+            CONSTANT_POLICY_FIXTURE, PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::{
             FragmentDecodeResourceModel, ResourceModelError,
@@ -2333,6 +2476,7 @@ mod tests {
         // the existing 65,536 expression-use boundary.
         let sql = format!("VALUES {rows}");
         let control = SqlCompileControl::unbounded();
+        let sealed = identity_only();
         let request = SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([24; 16]).unwrap(),
             SqlStatementInput::parsed_query(query_ast(&sql)),
@@ -2344,8 +2488,8 @@ mod tests {
                 optimizer_settings: SessionOptimizerSettings::default(),
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
             PipelineDopDomain {
@@ -2380,16 +2524,12 @@ mod tests {
             completed.candidate(),
             &BTreeMap::new(),
             &BTreeMap::new(),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
         let model = Arc::new(FragmentDecodeResourceModel::try_new(&control).unwrap());
-        let carrier = CompiledPackageCarrier::new(
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
-            Arc::clone(&model),
-            PackageDecodeLimits::FROZEN.wire,
-        );
+        let carrier =
+            CompiledPackageCarrier::new(Arc::clone(&model), PackageDecodeLimits::FROZEN.wire);
         let mut values_nodes = 0;
         let mut expression_positions = 0;
         for package in packages.values() {
@@ -2429,11 +2569,7 @@ mod tests {
                 let mut receiver = PackageDecodeLimits::FROZEN.wire;
                 receiver.max_field_occurrences =
                     production.usage.field_occurrences.checked_sub(1).unwrap();
-                let limited_carrier = CompiledPackageCarrier::new(
-                    PACKAGE_ADMISSION_FIXTURE.plan_limits,
-                    Arc::clone(&model),
-                    receiver,
-                );
+                let limited_carrier = CompiledPackageCarrier::new(Arc::clone(&model), receiver);
                 let original = model
                     .preflight(&bytes, receiver, &control)
                     .expect_err("the explicit caller field limit must reject the full package");
@@ -2483,20 +2619,20 @@ mod tests {
     fn insert_candidate(
         columns: &[novarocks_catalog_types::schema::ColumnDef],
         token: impl Fn(usize) -> novarocks_connector_types::ConnectorWriteFieldToken,
-        handle: novarocks_connector_types::ConnectorEncodedPayload,
+        handle: std::sync::Arc<novarocks_connector_types::ConnectorEncodedPayload>,
         catalog: &str,
     ) -> novarocks_query::preparation::CompletedPhysicalPlanCandidate {
         use novarocks_plan_codec::physical_package_v2::CONSTANT_POLICY_FIXTURE;
         use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
         use novarocks_sql::binding::SqlTableBindingAllocator;
         use novarocks_sql::compiler::{
-            RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler, SqlOptimizeRequest,
-            SqlPlannerTableSnapshot,
+            OptimizerWorkerCount, RootDistributionRequirement, SqlAnalyzeRequest, SqlCompiler,
+            SqlOptimizeRequest, SqlPlannerTableSnapshot,
         };
         use novarocks_sql::planning::catalog::PlannerMemoryCatalog;
         use novarocks_sql::planning::dml::{
             ConnectorWriteInputBinding, DmlFinalPlanContext, DmlFinalWritePlanContext,
-            DmlFinalizedProviderReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
+            DmlFinalizedConnectorReadSet, DmlFinalizedWriteTarget, DmlFinalizedWriteTargetSet,
             DmlStatisticsSnapshot, DmlWritePlanInput, DmlWriteSinkMode, DmlWriteTarget,
             DmlWriteTargetField, compile_final_connector_write_plan,
         };
@@ -2510,8 +2646,7 @@ mod tests {
         let settings = SessionOptimizerSettings::default();
         let planner_catalog = PlannerMemoryCatalog::default();
         let snapshot = SqlPlannerTableSnapshot::new(&planner_catalog);
-        let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog()
-            .expect("real builtin SQL catalogue");
+        let sealed = installed(&[&Numeric]);
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
         let decimal = semantics.sql_mode().decimal_overflow_policy();
         let analyzed = SqlCompiler::analyze(SqlAnalyzeRequest::new(
@@ -2527,8 +2662,8 @@ mod tests {
             },
             SqlPlanningEnvironment::Distributed,
             &snapshot,
-            &functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            sealed.metadata(),
+            sealed.clone(),
             None,
             CONSTANT_POLICY_FIXTURE.into(),
             control.clone(),
@@ -2564,7 +2699,12 @@ mod tests {
         // The original failing seed disables collect-on-write, so there are
         // no auxiliary statistics requirements, exactly as in this fixture.
         let owner = compile_final_connector_write_plan(
-            SqlOptimizeRequest::new(analyzed, &statistics, control.clone()),
+            SqlOptimizeRequest::new(
+                analyzed,
+                &statistics,
+                OptimizerWorkerCount::UNKNOWN,
+                control.clone(),
+            ),
             sink,
             ordinal,
             &[],
@@ -2577,7 +2717,7 @@ mod tests {
                         max: 8,
                         requires_power_of_two: true,
                     },
-                    DmlFinalizedProviderReadSet::empty(),
+                    DmlFinalizedConnectorReadSet::empty(),
                 ),
                 DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
                     ordinal,
@@ -2628,9 +2768,7 @@ mod tests {
             logical_type: None,
         };
         let target = &session.targets()[0];
-        let handle = session
-            .encode_writer_handle_payload(target.handle())
-            .unwrap();
+        let handle = session.writer_payload(target.ordinal()).unwrap();
         let candidate = insert_candidate(
             &[column],
             |_| ConnectorWriteFieldToken::from_bytes([1; 32]),
@@ -2638,7 +2776,7 @@ mod tests {
             "write_session_unit",
         );
         let version = candidate.plan().version();
-        let access = ReadAccessSink::<FrozenProviderRead>::new()
+        let access = ReadAccessSink::<FrozenConnectorReadAccess>::new()
             .try_into_access()
             .unwrap_or_else(|(error, _)| panic!("unexpected MV fixture access: {error}"));
         let encoded = encode_static_packages(
@@ -2666,14 +2804,13 @@ mod tests {
         use arrow::datatypes::{DataType, Field};
         use novarocks_catalog_types::schema::ColumnDef;
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-            ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-            ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-            ConnectorWriteInputShape,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory,
+            ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorName,
+            ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
         };
         use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
         use novarocks_plan_codec::physical_package_v2::{
-            PACKAGE_ADMISSION_FIXTURE, PackageDecodeLimits, decode_fragment_package,
+            PackageDecodeLimits, decode_fragment_package,
         };
         use novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel;
         use novarocks_scalar_types::FunctionValueType;
@@ -2692,22 +2829,19 @@ mod tests {
             bytes[..4].copy_from_slice(&u32::try_from(index + 1).unwrap().to_be_bytes());
             ConnectorWriteFieldToken::from_bytes(bytes)
         };
-        let provider = ConnectorProviderId::parse("statistics_test").unwrap();
-        let instance = ConnectorInstanceId::parse("statistics").unwrap();
-        let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([21; 32]));
-        let binding = ConnectorWriteBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
-            },
-            catalog.clone(),
+        let connector = ConnectorName::parse("statistics_test").unwrap();
+        let selected_catalog_name = CatalogName::parse("statistics").unwrap();
+        let catalog = CatalogHandle::new(
+            selected_catalog_name.clone(),
+            CatalogVersion::from_bytes([21; 32]),
         );
+        let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
         let handle = ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+            ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
             bytes::Bytes::from_static(b"wide-statistics-owned-test-handle"),
         );
         let ordinal = WriteTargetOrdinal::try_new(0).unwrap();
-        let candidate = insert_candidate(&columns, token, handle.clone(), "statistics");
+        let candidate = insert_candidate(&columns, token, handle.clone().into(), "statistics");
         let recipe = ConnectorWriteRecipeDraft::try_new(
             binding,
             handle,
@@ -2721,7 +2855,7 @@ mod tests {
                             Field::new(&column.name, DataType::Int64, true),
                             FunctionValueType::new(DataType::Int64, true),
                         )
-                        .expect("owned provider field declaration")
+                        .expect("owned connector field declaration")
                     })
                     .collect(),
             },
@@ -2731,16 +2865,26 @@ mod tests {
             &candidate,
             &BTreeMap::new(),
             &BTreeMap::from([(ordinal, recipe)]),
-            PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap_or_else(|error| panic!("wide INSERT checked package extraction: {error:#?}"));
         assert_eq!(packages.len(), candidate.plan().fragments().len());
         let topology = completed_plan_topology(candidate.plan()).unwrap();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Encode).unwrap();
+        let catalogs = packages
+            .iter()
+            .map(|(&id, package)| {
+                (
+                    id,
+                    catalog_requirements::required_catalogs(package, &mut work).unwrap(),
+                )
+            })
+            .collect();
+        work.finish().unwrap();
         let scheduling = completed_plan_scheduling_facts(
             candidate.plan(),
             &BTreeMap::new(),
-            &packages,
+            catalogs,
             &topology,
             1,
             &control,
@@ -2767,7 +2911,7 @@ mod tests {
         for (id, package) in &packages {
             let bytes = crate::query_execution::package_freeze::encode_checked_package(
                 package,
-                &CompiledPackageCarrier::for_test(PACKAGE_ADMISSION_FIXTURE),
+                &CompiledPackageCarrier::for_test(),
                 &control,
             )
             .unwrap_or_else(|error| panic!("wide INSERT fragment {id:?} encode: {error:#?}"));
@@ -2793,10 +2937,10 @@ mod tests {
             "SELECT a, b, c, d FROM (VALUES (1, NULL, 'x', 1.5), (2, 3, NULL, NULL), \
              (NULL, 4, 'y', 2.5)) AS t(a, b, c, d)",
         ] {
-            let (plan, encoded) = encode_with(sql, &compiled_carrier());
+            let (plan, encoded) = encode_with(sql, identity_only(), &compiled_carrier());
             encoded.unwrap_or_else(|error| panic!("{sql}: the compiled package encodes: {error}"));
             assert_eq!(
-                compiled_programs(sql).len(),
+                compiled_programs(sql, identity_only()).len(),
                 plan.fragments().len(),
                 "{sql}"
             );
@@ -2812,7 +2956,7 @@ mod tests {
                 v BETWEEN CAST(100.0 AS DECIMAL(6,1)) AND CAST(150 AS DECIMAL(4,0)), \
                 v NOT BETWEEN CAST(100.0 AS DECIMAL(6,1)) AND CAST(150 AS DECIMAL(4,0)) \
             FROM t ORDER BY v";
-        let (_, encoded) = encode_with(sql, &compiled_carrier());
+        let (_, encoded) = encode_with(sql, installed(&[&Text, &Value]), &compiled_carrier());
         encoded.unwrap_or_else(|error| panic!("decimal comparison and BETWEEN package: {error}"));
     }
 
@@ -2824,7 +2968,11 @@ mod tests {
         let source = "WITH l(x) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE)), \
             r(y) AS (VALUES DOUBLE 'NaN', CAST(NULL AS DOUBLE))";
         let has_key = |sql: &str, kind, relation| {
-            let (plan, encoded) = encode_with(&format!("{source} {sql}"), &compiled_carrier());
+            let (plan, encoded) = encode_with(
+                &format!("{source} {sql}"),
+                installed(&[&Value]),
+                &compiled_carrier(),
+            );
             encoded.unwrap_or_else(|error| panic!("{sql}: {error}"));
             assert!(
                 plan.fragments().values().any(|fragment| {
@@ -3104,14 +3252,13 @@ mod tests {
         byte: u8,
     ) -> novarocks_connector_types::ConnectorEncodedPayload {
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-            ConnectorProviderId,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
         };
         novarocks_connector_types::ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("iceberg").expect("provider id"),
+                ConnectorName::parse("iceberg").expect("connector name"),
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("fixture").expect("instance id"),
+                    CatalogName::parse("fixture").expect("catalog name"),
                     CatalogVersion::from_bytes([3; 32]),
                 ),
                 category,
@@ -3123,32 +3270,28 @@ mod tests {
     /// One validated single-scan program with no freeze behind it.
     fn scan_plan() -> PhysicalPlan {
         use novarocks_connector_types::{
-            CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorInstanceDescriptor,
-            ConnectorInstanceId, ConnectorProviderId, ConnectorReadBinding,
-            ConnectorReadRelationKind, ConnectorReadRelationPayload,
+            CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorName,
+            ConnectorReadBinding, ConnectorReadRelationKind, ConnectorReadRelationPayload,
         };
         use novarocks_physical_plan::{
-            ExactInputVersion, FragmentBuilder, MetadataRelation, MetadataRelationKind,
-            PhysicalProperties, PlanBuilder, ProviderColumnReference, Relation, RelationField,
+            ConnectorColumnReference, ExactInputVersion, FragmentBuilder, MetadataRelation,
+            MetadataRelationKind, PhysicalProperties, PlanBuilder, Relation, RelationField,
             RowMultiplicity, ValueOrigin, ValueType,
         };
 
         let binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-                instance_id: ConnectorInstanceId::parse("fixture").expect("instance id"),
-            },
             CatalogHandle::new(
-                ConnectorInstanceId::parse("fixture").expect("instance id"),
+                CatalogName::parse("fixture").expect("catalog name"),
                 CatalogVersion::from_bytes([3; 32]),
             ),
+            ConnectorName::parse("iceberg").expect("connector name"),
         );
-        let field = ProviderColumnReference {
+        let field = ConnectorColumnReference {
             column_payload: fixture_payload(ConnectorCodecCategory::ReadColumn, 33),
         };
         let relation = Relation::Metadata(MetadataRelation {
             kind: MetadataRelationKind::try_new("iceberg.manifest.entries").expect("kind"),
-            read: novarocks_physical_plan::ProviderReadReference {
+            read: novarocks_physical_plan::ConnectorReadReference {
                 binding,
                 input_version: ExactInputVersion::try_new(vec![9]).expect("input version"),
                 relation: ConnectorReadRelationPayload::new(
@@ -3162,7 +3305,6 @@ mod tests {
                 column: field.clone(),
                 ty: ValueType::new(arrow::datatypes::DataType::Int64, false),
             }]),
-            predicate_guarantees: Box::default(),
             provided_properties: PhysicalProperties {
                 distribution: Distribution::Unconstrained,
                 row_multiplicity: RowMultiplicity::SingleCopy,
@@ -3175,7 +3317,7 @@ mod tests {
         let value = fragment
             .add_value(
                 ValueType::new(arrow::datatypes::DataType::Int64, false),
-                ValueOrigin::ProviderField {
+                ValueOrigin::ConnectorField {
                     scan_node: root,
                     field: field.clone(),
                 },
@@ -3185,9 +3327,9 @@ mod tests {
             .add_scan(
                 root,
                 NodeKind::Scan {
-                    occurrence: ProviderReadOccurrenceId::new(0),
+                    occurrence: ConnectorReadOccurrenceId::new(0),
                     relation: Box::new(relation),
-                    provider_outputs: Box::from([(field, value)]),
+                    connector_outputs: Box::from([(field, value)]),
                     residuals: Box::default(),
                 },
                 Box::from([value]),
@@ -3211,23 +3353,14 @@ mod tests {
     }
 
     fn query_scope() -> (
-        novarocks_workload_control::RootWork,
-        novarocks_workload_control::WorkScope,
+        novarocks_query::test_support::AdmittedQuery,
+        novarocks_query::cancellation::deadlines::StatementContext,
     ) {
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .expect("workload control");
-        control.mark_ready().expect("workload control ready");
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("query root");
-        let scope = root.owner.scope();
+        let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("query admission");
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         (root, scope)
     }
 
@@ -3239,9 +3372,14 @@ mod tests {
             .build()
             .unwrap();
         let (_root, scope) = query_scope();
-        let completed = runtime.block_on(FinalPlanCompletionDriver::new(Arc::new(NoFacts)).complete_for_test(
-            request_for("SELECT CAST(NULL AS UUID) AS u, CAST(JSON '7' AS VARCHAR(8)) AS text_value, json_parse('{}') AS j, CAST(NULL AS VARBINARY) AS raw"), &scope,
-        )).unwrap();
+        let sql = "SELECT CAST(NULL AS UUID) AS u, CAST(JSON '7' AS VARCHAR(8)) AS text_value, \
+                    json_parse('{}') AS j, CAST(NULL AS VARBINARY) AS raw";
+        let completed = runtime
+            .block_on(
+                FinalPlanCompletionDriver::new(Arc::new(NoFacts))
+                    .complete_for_test(request_for(sql, installed(&[&Json])), &scope),
+            )
+            .unwrap();
         let plan = completed.candidate().plan();
         let result = plan.result_port().unwrap();
         let outputs = completed_fragment_output_columns(
@@ -3271,6 +3409,7 @@ mod tests {
     fn request() -> SqlFinalPlanCompileRequest {
         request_with_settings(
             "SELECT 1",
+            identity_only(),
             SessionOptimizerSettings {
                 disabled_rules: vec!["FoldConstant".into()],
                 ..Default::default()
@@ -3278,12 +3417,16 @@ mod tests {
         )
     }
 
-    fn request_for(sql: &str) -> SqlFinalPlanCompileRequest {
-        request_with_settings(sql, SessionOptimizerSettings::default())
+    fn request_for(
+        sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
+    ) -> SqlFinalPlanCompileRequest {
+        request_with_settings(sql, sealed, SessionOptimizerSettings::default())
     }
 
     fn request_with_settings(
         sql: &str,
+        sealed: Arc<PureEngineFunctionCatalog>,
         optimizer_settings: SessionOptimizerSettings,
     ) -> SqlFinalPlanCompileRequest {
         SqlFinalPlanCompileRequest::new(
@@ -3297,8 +3440,8 @@ mod tests {
                 optimizer_settings,
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {

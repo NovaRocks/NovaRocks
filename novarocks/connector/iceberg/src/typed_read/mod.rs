@@ -38,6 +38,7 @@ pub mod codec;
 pub mod column_handle;
 pub mod delete_manager;
 pub(crate) mod exact_source_slice;
+pub(crate) mod manifest_split_source;
 pub mod merge;
 pub(crate) mod output;
 pub mod page_source;
@@ -51,7 +52,7 @@ pub mod reader_test_fixture;
 pub mod runtime;
 pub mod schema_binding;
 pub mod split;
-pub mod split_source;
+pub mod split_enumerator;
 pub mod system_page_source;
 pub mod system_table;
 pub(crate) mod table_changes_relation;
@@ -65,10 +66,10 @@ mod test_streams;
 pub use change_window::{
     ICEBERG_CHANGE_OP_COLUMN, ICEBERG_CHANGE_OP_FIELD_ID, IcebergAddedRows, IcebergChangeSide,
     IcebergChangeSplit, IcebergChangeWindowHandle, IcebergChangeWindowHandleParams,
-    IcebergChangeWindowPlan, IcebergDeletedDataFileRows, IcebergVisibilityDifferenceRows,
-    MAX_RESTRICTED_ROW_IDS, TABLE_CHANGES_METADATA_COLUMNS, TableChangesChangeType,
-    TableChangesFileChange, TableChangesFunctionHandle, TableChangesFunctionHandleParams,
-    TableChangesReadIdentity, TableChangesSplit, TableChangesSplitParams, change_op_column_handle,
+    IcebergDeletedDataFileRows, IcebergVisibilityDifferenceRows, MAX_RESTRICTED_ROW_IDS,
+    TABLE_CHANGES_METADATA_COLUMNS, TableChangesChangeType, TableChangesFileChange,
+    TableChangesFunctionHandle, TableChangesFunctionHandleParams, TableChangesReadIdentity,
+    TableChangesSplit, TableChangesSplitParams, change_op_column_handle,
 };
 pub use change_window_page_source::{
     IcebergChangeWindowPageSourceRequest, create_iceberg_change_window_page_stream,
@@ -101,11 +102,13 @@ pub use split::{
     IcebergDeleteFileParams, IcebergFileFormat, IcebergSplit, IcebergSplitParams,
     IcebergSplitWeightParameters, ParquetFileDecryptionData, iceberg_split_weight,
 };
-pub use split_source::{
-    DEFAULT_TARGET_SPLIT_SIZE_BYTES, IcebergChangeWindowEndpoints, IcebergChangeWindowSplitSource,
-    IcebergDeleteFileFacts, IcebergPlannedDataFile, IcebergSplitSource, IcebergSplitSourceOptions,
-    READ_SPLIT_TARGET_SIZE_PROPERTY, plan_change_window_splits,
+pub use split_enumerator::{
+    DEFAULT_TARGET_SPLIT_SIZE_BYTES, IcebergChangeWindowEndpoints,
+    IcebergChangeWindowSplitEnumerator, IcebergDeleteFileFacts, IcebergPlannedDataFile,
+    IcebergSplitEnumerator, IcebergSplitEnumeratorOptions, READ_SPLIT_TARGET_SIZE_PROPERTY,
+    plan_change_window_splits,
 };
+pub(crate) use split_enumerator::{SplitCutter, WindowFile, WindowFiles};
 pub(crate) use system_page_source::metadata_temporal_declaration;
 pub use system_page_source::{
     IcebergSystemPageSource, IcebergSystemTableProvider, bounds_row_type, derived_row_type_json,
@@ -116,8 +119,9 @@ pub use system_page_source::{
 };
 pub use system_table::{
     IcebergSystemTableReference, IcebergSystemTableReferenceParams, IcebergSystemTableType,
-    MAX_FILES_TABLE_MANIFESTS, SystemManifestSplit, SystemManifestSplitSource, SystemRelationSplit,
-    SystemTableScan, TrinoManifestContent, TrinoManifestFile, TrinoManifestFileParams,
+    MAX_FILES_TABLE_MANIFESTS, SystemManifestSplit, SystemManifestSplitEnumerator,
+    SystemRelationSplit, SystemTableScan, TrinoManifestContent, TrinoManifestFile,
+    TrinoManifestFileParams,
 };
 pub use table_handle::{
     HiveTransactionHandle, IcebergPinnedDataFileSet, IcebergTableHandle, IcebergTableHandleParams,

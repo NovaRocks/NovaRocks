@@ -31,13 +31,13 @@ use crate::query_execution::statistics::preparation::{
     reason = "The original retirement already owns this closed input in one Box; keeping variants inline preserves its same-box loan without a second allocation."
 )]
 pub(super) enum ClosedCreatorInput {
-    Read(super::super::provider_read_facts::ProviderReadCreatorInput),
+    Read(super::super::connector_read_facts::ConnectorReadCreatorInput),
     MvRefresh(scoped_mv_refresh::MvRefreshCpuTurn),
     MvRead(Arc<crate::query::mv_read_action::MvReadOriginal>),
     StatisticsPlan(StatisticsPlanCpuInput),
     StatisticsProvider(novarocks_connector_api::connector::StatisticsCpuInput),
-    ProviderMetadata(novarocks_connector_api::connector::ProviderMetadataCpuInput),
-    RewriteProvider(novarocks_connector_api::connector::RewriteCpuInput),
+    ConnectorMetadata(novarocks_connector_api::connector::ConnectorMetadataCpuInput),
+    RewriteConnector(novarocks_connector_api::connector::RewriteCpuInput),
 }
 impl ClosedCreatorInput {
     pub(super) fn run_once(&mut self) {
@@ -47,16 +47,16 @@ impl ClosedCreatorInput {
             Self::MvRead(input) => input.run_once(),
             Self::StatisticsPlan(input) => input.run_once(),
             Self::StatisticsProvider(input) => input.run_original_phase(),
-            Self::ProviderMetadata(input) => input.run_original_phase(),
-            Self::RewriteProvider(input) => input.run_original_phase(),
+            Self::ConnectorMetadata(input) => input.run_original_phase(),
+            Self::RewriteConnector(input) => input.run_original_phase(),
         }
     }
     pub(super) fn take_read_result_in(
         &mut self,
         target: &mut Option<
             Result<
-                novarocks_sql::compiler::ProviderReadFact,
-                super::super::provider_read_facts::ProviderReadError,
+                novarocks_sql::compiler::ConnectorReadFact,
+                super::super::connector_read_facts::ConnectorReadError,
             >,
         >,
     ) -> Result<(), &'static str> {
@@ -69,7 +69,7 @@ impl ClosedCreatorInput {
 
 type StatisticsReadCpuPorts = (
     Arc<dyn StatisticsCpuPort>,
-    Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
 );
 
 impl InternalResultCpu {
@@ -100,7 +100,7 @@ impl InternalResultCpu {
         &self,
         input: StatisticsPlanCpuInput,
         window: ResultWindowAlias,
-        source: WorkScope,
+        source: StatementContext,
         cancellation: QueryCancellationView,
         runtime: &tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
@@ -122,7 +122,7 @@ impl InternalResultCpu {
 /// Only a typed receiving facade; the same original job owns all receipts,
 /// forwarder, physical claim and cause. A cancelled waiter drops only a borrow.
 pub(crate) struct StatisticsPlanCpuJob {
-    original: ProviderReadCpuJob,
+    original: ConnectorReadCpuJob,
 }
 impl StatisticsPlanCpuJob {
     pub(crate) fn poll_finish_in(
@@ -147,10 +147,10 @@ impl StatisticsPlanCpuJob {
                 Some(Ok(value))
                     if matches!(
                         value.value(),
-                        Ok(InternalDomainSlot::ProviderCreatorFinished)
+                        Ok(InternalDomainSlot::ConnectorCreatorFinished)
                     ) =>
                 {
-                    let mut loan = ProviderCreatorInputLoan::take(&job.retirement);
+                    let mut loan = ConnectorCreatorInputLoan::take(&job.retirement);
                     let Some(ClosedCreatorInput::StatisticsPlan(input)) = loan.input.as_deref_mut()
                     else {
                         panic!("same statistics input");
@@ -174,14 +174,14 @@ impl StatisticsPlanCpuJob {
         Poll::Ready(Ok(()))
     }
     fn return_access(
-        original: &mut ProviderReadCpuJob,
+        original: &mut ConnectorReadCpuJob,
         custody: &mut StatisticsPreparationCustody,
     ) {
         let job = original
             .job
             .as_mut()
             .expect("same original statistics CPU job");
-        let mut loan = ProviderCreatorInputLoan::take(&job.retirement);
+        let mut loan = ConnectorCreatorInputLoan::take(&job.retirement);
         // A completed successful poll may already have retired its input.
         if let Some(ClosedCreatorInput::StatisticsPlan(input)) = loan.input.as_deref_mut() {
             input.return_access_in(custody);
@@ -205,12 +205,12 @@ impl StatisticsPlanCpuJob {
                     .state
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
-                    .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
+                    .connector_close_failure = Some(ExecutorJobFailure::panicked(cause));
             }
         }
         std::future::poll_fn(|cx| job.poll_forwarder_closed(cx)).await?;
         // The same receiving slot survives borrowed cancellation and retains
-        // every unused access until the real Provider has closed.
+        // every unused access until the real Connector has closed.
         Self::return_access(original, custody);
         original.retire_sources()
     }
@@ -226,41 +226,38 @@ use std::{
 };
 
 struct CreatorPortState {
-    job: Option<ProviderReadCpuJob>,
+    job: Option<ConnectorReadCpuJob>,
     busy: bool,
 }
 #[derive(Clone)]
 pub(super) enum CreatorCpuMode {
-    InternalProvider,
+    InternalConnector,
     ForegroundRead,
-    ProviderMetadata,
-    ProviderMetadataSettlement(
-        Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
-    ),
+    ConnectorMetadata,
     RewriteBound {
-        provider: std::any::TypeId,
+        connector: std::any::TypeId,
         write_begin: std::any::TypeId,
     },
 }
-pub(super) struct ScopedProviderCreatorCpu {
+pub(super) struct ScopedConnectorCreatorCpu {
     cpu: InternalResultCpu,
-    scope: WorkScope,
+    scope: StatementContext,
     window: ResultWindowAlias,
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    incarnation: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
     source_type: std::any::TypeId,
     mode: CreatorCpuMode,
-    control: CpuWorkControl,
+    control: QueryCancellationView,
     runtime: tokio::runtime::Handle,
     wake: Arc<dyn StatusIntakeWake>,
     state: std::sync::Mutex<CreatorPortState>,
 }
 struct CreatorPortLoan<'a> {
-    source: &'a ScopedProviderCreatorCpu,
-    job: Option<ProviderReadCpuJob>,
+    source: &'a ScopedConnectorCreatorCpu,
+    job: Option<ConnectorReadCpuJob>,
 }
 impl<'a> CreatorPortLoan<'a> {
-    fn take(source: &'a ScopedProviderCreatorCpu) -> Result<Self, ConnectorError> {
+    fn take(source: &'a ScopedConnectorCreatorCpu) -> Result<Self, ConnectorError> {
         let mut state = source.state.lock().unwrap_or_else(|p| p.into_inner());
         if state.busy {
             return Err(ConnectorError::new(
@@ -280,7 +277,7 @@ impl Drop for CreatorPortLoan<'_> {
         let mut state = self.source.state.lock().unwrap_or_else(|p| p.into_inner());
         assert!(
             state.job.is_none() && state.busy,
-            "same provider creator CPU slot"
+            "same connector creator CPU slot"
         );
         state.job = self.job.take();
         state.busy = false;
@@ -323,24 +320,24 @@ fn statistics_failure_kind(fact: novarocks_failure_types::FailureFact) -> Connec
 fn port_unproven() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::Internal,
-        "original Provider creator CPU cause remains in its source",
+        "original Connector creator CPU cause remains in its source",
     )
 }
 impl InternalResultCpu {
-    /// Original private Source constructor. The provider input cannot mint
+    /// Original private Source constructor. The connector input cannot mint
     /// this capability: the same bound factory and current full-D node must
     /// authenticate before any input is accepted or worker call published.
     pub(crate) fn statistics_cpu_port(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<Arc<dyn StatisticsCpuPort>, WorkError> {
-        if !window.is_for_scope(scope) || window.class() != ResultWindowClass::Internal {
-            return Err(WorkError::Conflict);
+    ) -> Result<Arc<dyn StatisticsCpuPort>, StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() != ResultWindowClass::Internal {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         self.make_statistics_cpu_port(
@@ -350,25 +347,25 @@ impl InternalResultCpu {
             cancellation,
             runtime,
             wake,
-            CreatorCpuMode::InternalProvider,
+            CreatorCpuMode::InternalConnector,
         )
     }
     fn make_statistics_cpu_port(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
         mode: CreatorCpuMode,
-    ) -> Result<Arc<dyn StatisticsCpuPort>, WorkError> {
+    ) -> Result<Arc<dyn StatisticsCpuPort>, StatementError> {
         // Pure authentication, no paid ticket or physical reservation.
-        let _ = self.provider_creator_source(scope)?;
+        let _ = self.connector_creator_source(scope)?;
         let source_type = lease.scoped_cpu_source_type_id().map_err(|_| {
-            WorkError::InvalidConfig("original Statistics CPU factory is unsupported")
+            StatementError::InvalidConfig("original Statistics CPU factory is unsupported")
         })?;
-        Ok(Arc::new(ScopedProviderCreatorCpu {
+        Ok(Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
             scope: scope.clone(),
             window,
@@ -376,7 +373,7 @@ impl InternalResultCpu {
             incarnation: lease.incarnation(),
             source_type,
             mode,
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -387,41 +384,41 @@ impl InternalResultCpu {
     }
     pub(crate) fn statistics_read_cpu_ports(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
         lease: &ConnectorStatisticsSession,
         planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<StatisticsReadCpuPorts, WorkError> {
-        if !window.is_for_scope(scope)
+    ) -> Result<StatisticsReadCpuPorts, StatementError> {
+        if !window.belongs_to(scope.results())
             || !matches!(
                 window.class(),
                 ResultWindowClass::Local | ResultWindowClass::Client
             )
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
-        let _ = self.provider_creator_source(scope)?;
+        let _ = self.connector_creator_source(scope)?;
         let (key, source_type) = planning
             .binding()
             .metadata()
-            .provider_metadata_cpu_author()
-            .ok_or(WorkError::InvalidConfig(
+            .connector_metadata_cpu_author()
+            .ok_or(StatementError::InvalidConfig(
                 "selected metadata CPU author is unsupported",
             ))?;
-        if key.instance_id != lease.descriptor().instance_id
+        if key.catalog_name != lease.descriptor().catalog_name
             || key.incarnation != lease.incarnation()
             || lease
                 .scoped_cpu_source_type_id()
-                .map_err(|_| WorkError::Conflict)?
+                .map_err(|_| StatementError::Conflict)?
                 != source_type
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
-        let source = Arc::new(ScopedProviderCreatorCpu {
+        let source = Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
             scope: scope.clone(),
             window,
@@ -429,7 +426,7 @@ impl InternalResultCpu {
             incarnation: lease.incarnation(),
             source_type,
             mode: CreatorCpuMode::ForegroundRead,
-            control: cancellation.into(),
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -439,17 +436,16 @@ impl InternalResultCpu {
         });
         Ok((source.clone(), source))
     }
-    pub(crate) fn statistics_port_metadata_bytes_for_composition() -> Result<NonZeroU64, WorkError>
-    {
+    pub(crate) fn statistics_port_metadata_bytes_for_composition()
+    -> Result<NonZeroU64, StatementError> {
         use novarocks_scalar_types::owned_resources::layout::arc_layout;
-        let bytes = arc_layout(std::alloc::Layout::new::<ScopedProviderCreatorCpu>())
-            .map_err(|_| WorkError::ArithmeticOverflow)?
+        let bytes = arc_layout(std::alloc::Layout::new::<ScopedConnectorCreatorCpu>())
+            .map_err(|_| StatementError::ArithmeticOverflow)?
             .size()
-            .checked_add(if cfg!(target_os = "macos") { 64 } else { 0 })
             // Marker remains live while map_message forms the new bounded
             // copy. Its old static message and original cause detail also
             // coexist until replacement; no payload graph is copied.
-            .and_then(|n| n.checked_add(2 * CPU_ACTION_DETAIL_BYTES))
+            .checked_add(2 * CPU_ACTION_DETAIL_BYTES)
             .and_then(|n| {
                 n.checked_add(
                     ConnectorError::static_domain_backing_bytes::<StatisticsCpuRefusal>(
@@ -458,12 +454,12 @@ impl InternalResultCpu {
                     .ok()?,
                 )
             })
-            .ok_or(WorkError::ArithmeticOverflow)?;
-        NonZeroU64::new(u64::try_from(bytes).map_err(|_| WorkError::ArithmeticOverflow)?)
-            .ok_or(WorkError::ArithmeticOverflow)
+            .ok_or(StatementError::ArithmeticOverflow)?;
+        NonZeroU64::new(u64::try_from(bytes).map_err(|_| StatementError::ArithmeticOverflow)?)
+            .ok_or(StatementError::ArithmeticOverflow)
     }
 }
-impl ScopedProviderCreatorCpu {
+impl ScopedConnectorCreatorCpu {
     fn poll_original(
         &self,
         cx: &mut Context<'_>,
@@ -494,7 +490,7 @@ impl ScopedProviderCreatorCpu {
                         .state
                         .lock()
                         .unwrap_or_else(|p| p.into_inner())
-                        .provider_close_failure = Some(ExecutorJobFailure::panicked(cause));
+                        .connector_close_failure = Some(ExecutorJobFailure::panicked(cause));
                 }
             }
         } else if original.marker.is_none() {
@@ -520,7 +516,7 @@ impl ScopedProviderCreatorCpu {
         Poll::Ready(projected.map_or(Ok(()), Err))
     }
 }
-impl StatisticsCpuPort for ScopedProviderCreatorCpu {
+impl StatisticsCpuPort for ScopedConnectorCreatorCpu {
     fn submit_in(&self, input: &mut Option<StatisticsCpuInput>) -> Result<(), ConnectorError> {
         let source = input.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -530,9 +526,7 @@ impl StatisticsCpuPort for ScopedProviderCreatorCpu {
         })?;
         if matches!(
             self.mode,
-            CreatorCpuMode::RewriteBound { .. }
-                | CreatorCpuMode::ProviderMetadata
-                | CreatorCpuMode::ProviderMetadataSettlement(_)
+            CreatorCpuMode::RewriteBound { .. } | CreatorCpuMode::ConnectorMetadata
         ) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -553,7 +547,7 @@ impl StatisticsCpuPort for ScopedProviderCreatorCpu {
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "Statistics CPU input belongs to a foreign original Provider generation",
+                "Statistics CPU input belongs to a foreign original Connector generation",
             ));
         }
         let mut loan = CreatorPortLoan::take(self)?;
@@ -563,12 +557,13 @@ impl StatisticsCpuPort for ScopedProviderCreatorCpu {
                 "Statistics CPU source retains its previous original job",
             ));
         }
-        let source = self.cpu.provider_creator_source(&self.scope).map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
-        let window = self.window.try_clone().map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
+        let source = self
+            .cpu
+            .connector_creator_source(&self.scope)
+            .map_err(|e| {
+                ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
+            })?;
+        let window = self.window.clone();
         loan.job = Some(self.cpu.submit_creator_input_with_control(
             ClosedCreatorInput::StatisticsProvider(input.take().expect("checked input")),
             window,
@@ -592,7 +587,7 @@ impl StatisticsCpuPort for ScopedProviderCreatorCpu {
             .unwrap_or_else(|p| p.into_inner())
             .job
             .as_ref()
-            .and_then(ProviderReadCpuJob::health_failure)
+            .and_then(ConnectorReadCpuJob::health_failure)
     }
     fn metadata_bytes(&self) -> Result<NonZeroU64, ConnectorError> {
         InternalResultCpu::statistics_port_metadata_bytes_for_composition()
@@ -604,35 +599,35 @@ impl StatisticsCpuPort for ScopedProviderCreatorCpu {
 // still use the same positive bound scope, factory, physical offer and job.
 #[cfg(test)]
 pub(crate) struct StatisticsCpuFixture {
-    original: Arc<ScopedProviderCreatorCpu>,
+    original: Arc<ScopedConnectorCreatorCpu>,
 }
 #[cfg(test)]
 impl InternalResultCpu {
     pub(crate) fn statistics_cpu_fixture(
         &self,
-        scope: &WorkScope,
+        scope: &StatementContext,
         window: ResultWindowAlias,
-        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-        incarnation: novarocks_connector_types::ProviderBindingEpoch,
+        descriptor: novarocks_connector_types::CatalogConnectorBinding,
+        incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
         source_type: std::any::TypeId,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
         wake: Arc<dyn StatusIntakeWake>,
-    ) -> Result<(Arc<dyn StatisticsCpuPort>, StatisticsCpuFixture), WorkError> {
-        if !window.is_for_scope(scope) || window.class() != ResultWindowClass::Internal {
-            return Err(WorkError::Conflict);
+    ) -> Result<(Arc<dyn StatisticsCpuPort>, StatisticsCpuFixture), StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() != ResultWindowClass::Internal {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
-        let _ = self.provider_creator_source(scope)?;
-        let original = Arc::new(ScopedProviderCreatorCpu {
+        let _ = self.connector_creator_source(scope)?;
+        let original = Arc::new(ScopedConnectorCreatorCpu {
             cpu: self.clone(),
             scope: scope.clone(),
             window,
             descriptor,
             incarnation,
             source_type,
-            mode: CreatorCpuMode::InternalProvider,
-            control: cancellation.into(),
+            mode: CreatorCpuMode::InternalConnector,
+            control: cancellation,
             runtime,
             wake,
             state: std::sync::Mutex::new(CreatorPortState {
@@ -657,7 +652,7 @@ impl StatisticsCpuFixture {
     pub(crate) fn take_joined_for_disposition(
         &self,
         observed: &novarocks_query::api::StatementBackendHealthFailure,
-    ) -> Result<ProviderCreatorFixtureDisposition, &'static str> {
+    ) -> Result<ConnectorCreatorFixtureDisposition, &'static str> {
         let mut loan = CreatorPortLoan::take(&self.original)
             .map_err(|_| "fixture requires the original free observer slot")?;
         loan.job
@@ -669,18 +664,15 @@ impl StatisticsCpuFixture {
 
 mod scoped_rewrite;
 
-impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProviderCreatorCpu {
+impl novarocks_connector_api::connector::ConnectorMetadataCpuPort for ScopedConnectorCreatorCpu {
     fn discovery_allocation(
         &self,
     ) -> Result<Arc<dyn novarocks_connector_api::connector::DiscoveryAllocation>, ConnectorError>
     {
-        if !matches!(
-            self.mode,
-            CreatorCpuMode::ProviderMetadata | CreatorCpuMode::ProviderMetadataSettlement(_)
-        ) {
+        if !matches!(self.mode, CreatorCpuMode::ConnectorMetadata) {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
-                "provider CPU port lacks original metadata discovery admission",
+                "connector CPU port lacks original metadata discovery admission",
             ));
         }
         let storage =
@@ -692,7 +684,7 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
 
     fn submit_metadata_in(
         &self,
-        input: &mut Option<novarocks_connector_api::connector::ProviderMetadataCpuInput>,
+        input: &mut Option<novarocks_connector_api::connector::ConnectorMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         let original = input.as_ref().ok_or_else(|| {
             ConnectorError::new(
@@ -703,8 +695,7 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
         if !matches!(
             self.mode,
             CreatorCpuMode::ForegroundRead
-                | CreatorCpuMode::ProviderMetadata
-                | CreatorCpuMode::ProviderMetadataSettlement(_)
+                | CreatorCpuMode::ConnectorMetadata
                 | CreatorCpuMode::RewriteBound { .. }
         ) || original.original_source_type_id() != self.source_type
             || original.descriptor() != &self.descriptor
@@ -722,18 +713,15 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
                 "metadata source retains its serial CPU job",
             ));
         }
-        let source = match &self.mode {
-            CreatorCpuMode::ProviderMetadataSettlement(io) => {
-                self.cpu.metadata_cpu_continuation_source(io, &self.scope)
-            }
-            _ => self.cpu.provider_creator_source(&self.scope),
-        }
-        .map_err(|e| ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e))?;
-        let window = self.window.try_clone().map_err(|e| {
-            ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
-        })?;
+        let source = self
+            .cpu
+            .connector_creator_source(&self.scope)
+            .map_err(|e| {
+                ConnectorError::from_domain(statistics_failure_kind(e.failure_fact()), e)
+            })?;
+        let window = self.window.clone();
         loan.job = Some(self.cpu.submit_creator_input_with_control(
-            ClosedCreatorInput::ProviderMetadata(input.take().unwrap()),
+            ClosedCreatorInput::ConnectorMetadata(input.take().unwrap()),
             window,
             None,
             Some(source),
@@ -755,7 +743,7 @@ impl novarocks_connector_api::connector::ProviderMetadataCpuPort for ScopedProvi
             .unwrap_or_else(|p| p.into_inner())
             .job
             .as_ref()
-            .and_then(ProviderReadCpuJob::health_failure)
+            .and_then(ConnectorReadCpuJob::health_failure)
     }
 }
 
@@ -767,11 +755,11 @@ mod refusal_tests {
     fn original_cpu_marker_keeps_safe_detail_and_neutral_class() {
         for (work, kind) in [
             (
-                WorkError::Capacity("fixed proposal and reply cells"),
+                StatementError::Capacity("fixed proposal and reply cells"),
                 ConnectorErrorKind::ResourceExhausted,
             ),
-            (WorkError::Closed, ConnectorErrorKind::Interrupted),
-            (WorkError::Conflict, ConnectorErrorKind::Internal),
+            (StatementError::Closed, ConnectorErrorKind::Interrupted),
+            (StatementError::Conflict, ConnectorErrorKind::Internal),
         ] {
             let marker = ExecutionFailureInput::new(
                 work.failure_fact(),

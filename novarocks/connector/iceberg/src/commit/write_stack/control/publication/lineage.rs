@@ -29,14 +29,13 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorOpenWriterRequest, ConnectorWriteExecution, ConnectorWriteQueryIdentity,
     ConnectorWriterPhysicalContext,
 };
-use novarocks_connector_api::connector::{
-    ConnectorRequestContext, ConnectorStopOwner, ConnectorWriteAdmissionPurpose,
-};
+use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorWriteAdmissionPurpose};
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
+    ConnectorName,
 };
+use novarocks_resource_api::stop::StopSource;
 
 use crate::commit::dependency::ValidationInputs;
 use crate::commit::model::{
@@ -149,15 +148,18 @@ fn arrive_rewrite(
 async fn real_writer_fragment(
     metadata: &TableMetadata,
 ) -> (IcebergWriteAdapter, IcebergCommitFragment) {
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: ConnectorInstanceId::parse("lineage").unwrap(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
+        catalog_name: CatalogName::parse("lineage").unwrap(),
     };
     let catalog = CatalogHandle::new(
-        descriptor.instance_id.clone(),
+        descriptor.catalog_name.clone(),
         CatalogVersion::from_bytes([9; 32]),
     );
-    let adapter = build_write_adapter(descriptor, catalog.clone());
+    let adapter = build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+        catalog.clone(),
+        descriptor.connector_name,
+    ));
     let runtime = tokio::runtime::Handle::current();
     let binding = crate::access_binding::IcebergReadBinding::new(
         None,
@@ -215,21 +217,25 @@ async fn real_writer_fragment(
         ],
     )
     .unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let execution = IcebergWriteStackExecution::new(catalog, adapter.clone(), binding);
     let mut writer = execution
         .open_writer(ConnectorOpenWriterRequest {
             physical_written_bytes: None,
             resources: Some(crate::commit::write_stack::test_support::writer_resources()),
-            handle: adapter.wrap_writer_handle(handle),
+            prepared: execution
+                .prepare_writer(
+                    adapter.wrap_writer_handle(handle),
+                    WriteTargetOrdinal::try_new(0).unwrap(),
+                    &schema,
+                )
+                .unwrap(),
             target: WriteTargetOrdinal::try_new(0).unwrap(),
             expected_schema: schema,
             physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
             context: ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(60),
                 stop.view(),
-                64 * 1024,
-                1024 * 1024,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap(),

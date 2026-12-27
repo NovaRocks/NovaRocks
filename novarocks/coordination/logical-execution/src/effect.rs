@@ -19,11 +19,9 @@
 
 use crate::{LogicalActionId, LogicalRequestToken, LogicalSourceId};
 use novarocks_coordination_types::{
-    AttemptActivationIdentity, AttemptComputationCut, ExecutionFailureInput, MonotonicInstant,
-    QueryExecutionError, RuntimeFilterDiagnostic, logical_port::LogicalToAttempt,
+    AttemptActivationIdentity, AttemptComputationCut, MonotonicInstant, QueryExecutionError,
+    logical_port::LogicalToAttempt,
 };
-
-use std::sync::Arc;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalWorkKind {
@@ -51,12 +49,6 @@ pub enum BackendEffect {
     RunAttempt {
         activation: AttemptActivationIdentity,
     },
-    /// Mechanical local admission close authorized by the original Core facts.
-    /// This is neither a Worker close nor an ACK/consumer/Source exit receipt.
-    SealRootRead {
-        activation: AttemptActivationIdentity,
-        sealed: novarocks_execution_types::root_lifetime::RootReadSealed,
-    },
     FinishResources {
         activation: AttemptActivationIdentity,
     },
@@ -67,9 +59,6 @@ pub enum BackendEffect {
         activation: AttemptActivationIdentity,
         cut: MonotonicInstant,
         remote_deadline: MonotonicInstant,
-    },
-    RecordStreamingSuccess {
-        activation: AttemptActivationIdentity,
     },
     RecordComputationReady {
         cut: AttemptComputationCut,
@@ -142,13 +131,9 @@ pub enum ConsumerEffect {
         token: LogicalRequestToken,
         cut: AttemptComputationCut,
     },
-    PublishDiagnostics {
-        activation: AttemptActivationIdentity,
-        deadline: MonotonicInstant,
-    },
     PublishConvergence {
         activation: AttemptActivationIdentity,
-        all_participations_closed: bool,
+        all_node_executions_closed: bool,
         remote_tracking_ended: bool,
         local_resources_exited: bool,
     },
@@ -156,27 +141,17 @@ pub enum ConsumerEffect {
 
 #[derive(Clone, Debug)]
 pub enum GovernanceEffect {
-    RegisterObligation {
+    StartRemoteTracking {
         activation: AttemptActivationIdentity,
     },
-    ResolveObligation {
+    SettleRemoteTracking {
         activation: AttemptActivationIdentity,
     },
-    EndRemoteTracking {
+    EndRemoteTrackingUnknown {
         activation: AttemptActivationIdentity,
     },
-    ReleaseExecutionStage,
     RequestShutdownCancellation,
     RequestClientCancellation,
-    CompleteWorkOwner,
-}
-
-#[derive(Clone, Debug)]
-pub struct AttemptLifecycleDiagnostic {
-    pub activation: AttemptActivationIdentity,
-    pub accepted_failure: Option<ExecutionFailureInput>,
-    pub all_participations_closed: bool,
-    pub runtime_filters: Option<Arc<RuntimeFilterDiagnostic>>,
 }
 
 #[derive(Clone, Debug)]
@@ -186,12 +161,6 @@ pub enum LogicalEffectBody {
     Relay(RelayEffect),
     Consumer(ConsumerEffect),
     Governance(GovernanceEffect),
-    AttemptLifecycleDiagnostic(Box<AttemptLifecycleDiagnostic>),
-    /// The adapter reads the core's immutable facts in this same exclusive turn.
-    SnapshotReply {
-        source: LogicalSourceId,
-        token: LogicalRequestToken,
-    },
     RegistryJoinReply {
         source: LogicalSourceId,
         token: LogicalRequestToken,
@@ -223,9 +192,7 @@ impl LogicalEffect {
             LogicalEffectBody::Governance(_) | LogicalEffectBody::RegistryJoinReply { .. } => {
                 LogicalLane::Governance
             }
-            LogicalEffectBody::AttemptLifecycleDiagnostic(_)
-            | LogicalEffectBody::SupervisionFailed(_)
-            | LogicalEffectBody::SnapshotReply { .. } => LogicalLane::Diagnostics,
+            LogicalEffectBody::SupervisionFailed(_) => LogicalLane::Diagnostics,
         }
     }
 
@@ -241,16 +208,14 @@ impl LogicalEffect {
                 | ConsumerEffect::EnqueueEnd { .. }
                 | ConsumerEffect::ExposeOutput { .. },
             )
-            | LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. }) => {
+            | LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. }) => {
                 LogicalWorkKind::Business
             }
             LogicalEffectBody::AttemptPort(_)
             | LogicalEffectBody::Backend(
-                BackendEffect::SealRootRead { .. }
-                | BackendEffect::FinishResources { .. }
+                BackendEffect::FinishResources { .. }
                 | BackendEffect::AbandonResources { .. }
                 | BackendEffect::RecordTerminalCut { .. }
-                | BackendEffect::RecordStreamingSuccess { .. }
                 | BackendEffect::RecordComputationReady { .. }
                 | BackendEffect::RetirePreparation,
             )
@@ -261,20 +226,15 @@ impl LogicalEffect {
                 | ConsumerEffect::PublishAttemptFailure { .. }
                 | ConsumerEffect::InternalReply { .. }
                 | ConsumerEffect::PublishReady { .. }
-                | ConsumerEffect::PublishDiagnostics { .. }
                 | ConsumerEffect::PublishConvergence { .. },
             )
             | LogicalEffectBody::Governance(
-                GovernanceEffect::ResolveObligation { .. }
-                | GovernanceEffect::EndRemoteTracking { .. }
-                | GovernanceEffect::ReleaseExecutionStage
+                GovernanceEffect::SettleRemoteTracking { .. }
+                | GovernanceEffect::EndRemoteTrackingUnknown { .. }
                 | GovernanceEffect::RequestShutdownCancellation
-                | GovernanceEffect::RequestClientCancellation
-                | GovernanceEffect::CompleteWorkOwner,
+                | GovernanceEffect::RequestClientCancellation,
             )
-            | LogicalEffectBody::AttemptLifecycleDiagnostic(_)
             | LogicalEffectBody::SupervisionFailed(_)
-            | LogicalEffectBody::SnapshotReply { .. }
             | LogicalEffectBody::RegistryJoinReply { .. }
             | LogicalEffectBody::Retirable => LogicalWorkKind::Settlement,
         }

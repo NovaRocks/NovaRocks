@@ -31,7 +31,7 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_bindings::QueryTableBindingStore;
 use crate::catalog_application::query_materializer::QueryLocalTableOverlay;
-use crate::catalog_application::resolver::{TargetBackend, resolve_existing_table_target};
+use crate::catalog_application::resolver::{ResolvedTableTarget, resolve_existing_table_target};
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
@@ -61,7 +61,10 @@ pub(super) fn resolve_target(
     stmt: &PreparedPredicateDelete,
     current_catalog: Option<&str>,
     current_database: &str,
-) -> Result<(TargetBackend, String), crate::catalog_application::resolver::TargetResolutionError> {
+) -> Result<
+    (ResolvedTableTarget, String),
+    crate::catalog_application::resolver::TargetResolutionError,
+> {
     let (table_name, target_ref) = stmt
         .target
         .table_and_reference()
@@ -70,35 +73,18 @@ pub(super) fn resolve_target(
     // Resolve only local catalog admission facts.
     let target =
         resolve_existing_table_target(state, table_name, current_catalog, current_database)?;
-    if target.provider_id.as_str() != "iceberg" {
+    if target.connector_name.as_str() != "iceberg" {
         return Err((format!(
             "phase 1 DELETE only supports iceberg backends, got `{}`",
-            target.provider_id.as_str()
+            target.connector_name.as_str()
         ))
         .into());
     }
     Ok((target, target_ref.to_owned()))
 }
 
-fn delete_where_expr<'a>(
-    stmt: &'a PreparedPredicateDelete,
-    target_binding: &ConnectorWriteTargetBinding,
-    parameters: Option<&SqlPreparedParameters>,
-) -> Result<&'a Expr, crate::dml::error::DmlExecutionError> {
-    let where_clause = stmt.selection.as_ref().ok_or_else(|| {
-        "Explicit branch row-level DELETE lost its original WHERE predicate".to_owned()
-    })?;
-    validate_bound_where(
-        where_clause,
-        &target_binding.dml_target_columns()?,
-        parameters,
-    )?;
-    Ok(where_clause)
-}
-
 pub(crate) async fn load_delete_target(
-    state: &DmlExecutionKernel,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
 ) -> Result<ConnectorWriteTargetBinding, DmlExecutionError> {
@@ -110,7 +96,6 @@ pub(crate) async fn load_delete_target(
     .await?;
     crate::mv::domain::iceberg_guard::reject_from_admitted_iceberg_table(
         target_binding.planning_pin(),
-        state.mv_readiness().as_ref(),
         target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::Delete,
         target_binding.metadata(),
@@ -121,21 +106,40 @@ pub(crate) async fn load_delete_target(
 
 pub(super) async fn describe_predicate_delete(
     state: &DmlExecutionKernel,
+    execution: &QueryExecutionContext,
     statement: &PreparedPredicateDelete,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     planning_pin: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
     parameters: &SqlPreparedParameters,
 ) -> Result<(Query, QueryLocalTableOverlay), DmlExecutionError> {
-    let target_binding = load_delete_target(state, target, planning_pin, connector_context).await?;
+    let target_binding = load_delete_target(target, planning_pin, connector_context).await?;
+    use super::super::target_policy::{self, Operation};
+    let policies = target_policy::select(
+        state,
+        target,
+        &target_binding,
+        execution,
+        connector_context,
+        Operation::Delete,
+    )
+    .await?;
     if !statement.target.branch_is_explicit() {
         return Ok((
-            super::absorption::predicate_query(target, statement.selection.clone())?,
-            super::absorption::original_target_overlay(target, &target_binding)?,
+            super::absorption::predicate_query(target, statement.selection.as_deref().cloned())?,
+            super::absorption::original_target_overlay(target, &target_binding)?
+                .with_target_policies(policies),
         ));
     }
-    let predicate = delete_where_expr(statement, &target_binding, Some(parameters))?;
+    let predicate = statement.selection.as_deref();
+    if let Some(predicate) = predicate {
+        validate_bound_where(
+            predicate,
+            &target_binding.dml_target_columns()?,
+            Some(parameters),
+        )?;
+    }
     let (_, mutation) = target_binding.prepare_row_mutation(
         target_ref,
         ConnectorWriteOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
@@ -160,14 +164,16 @@ pub(super) async fn describe_predicate_delete(
         &mutation,
         target_binding.metadata(),
         target_binding.planning_pin(),
-    )?;
+    )?
+    .with_mutation_target(&target.table, Some(target_ref.to_owned()))
+    .with_target_policies(policies);
     Ok((query, overlay))
 }
 
 pub(super) async fn prepare_delete_statement_async(
     state: &DmlExecutionKernel,
     stmt: &PreparedPredicateDelete,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     target_ref: &str,
     target_binding: ConnectorWriteTargetBinding,
     execution: QueryExecutionContext,
@@ -175,18 +181,19 @@ pub(super) async fn prepare_delete_statement_async(
     operation_id: ConnectorWriteOperationId,
     begin_receiving: Arc<crate::query_execution::write_session::WriteBeginReceiving>,
 ) -> Result<super::PreparedDeleteWrite, crate::dml::error::DmlExecutionError> {
-    let where_expr = if stmt.target.branch_is_explicit() {
-        delete_where_expr(
-            stmt,
-            &target_binding,
-            execution.prepared_parameters().map(Arc::as_ref),
-        )?
-    } else {
-        stmt.selection
-            .as_ref()
-            .ok_or_else(|| "Row-level DELETE lost its original predicate".to_owned())?
-    };
-    // This provider author is pure over the frozen table metadata. It keeps
+    let cpu = super::super::planning_cpu::WritePlanningCpu::new(state, &execution)?;
+    let where_expr = stmt.selection.clone();
+    if stmt.target.branch_is_explicit()
+        && let Some(predicate) = where_expr.clone()
+    {
+        let columns = target_binding.dml_target_columns()?;
+        let parameters = execution.prepared_parameters().cloned();
+        cpu.run("delete_predicate", move |_| {
+            validate_bound_where(&predicate, &columns, parameters.as_deref())
+        })
+        .await?;
+    }
+    // This connector author is pure over the frozen table metadata. It keeps
     // the original operation identity and signs strategy, base and routing.
     let (write_lease, mutation) = target_binding.prepare_row_mutation(
         target_ref,
@@ -216,14 +223,20 @@ pub(super) async fn prepare_delete_statement_async(
     .await?;
     // The original receiving already owns this session before any fallible
     // post-begin binding or query shaping can fail.
-    let (mut delete_query, write_plan, table_bindings) = bind_delete_write(
+    let (columns, write_plan, table_bindings) = bind_delete_write(
         target,
-        target_ref,
-        where_expr,
         sink_mode,
         target_binding.planning_pin(),
         &write_session,
     )?;
+    let source = target.clone();
+    let reference = target_ref.to_owned();
+    let mut delete_query = cpu
+        .run("delete_source", move |_| {
+            build_delete_position_sink_query(&source, where_expr.as_deref(), &columns, &reference)
+                .map_err(crate::dml::error::DmlExecutionError::from)
+        })
+        .await?;
     let from = super::super::mutation_match_read::mutation_match_select(&mut delete_query)?;
     let match_read = super::super::mutation_match_read::bind_mutation_match_read(
         target,
@@ -232,11 +245,18 @@ pub(super) async fn prepare_delete_statement_async(
         &mutation,
         target_binding.metadata(),
         target_binding.planning_pin(),
-    )?;
+    )?
+    .with_mutation_target(
+        &target.table,
+        stmt.target
+            .branch_is_explicit()
+            .then(|| target_ref.to_owned()),
+    )
+    .with_target_policies(stmt.policies.clone());
     Ok(super::PreparedDeleteWrite {
         state: state.clone(),
         target: target.clone(),
-        delete_query,
+        delete_query: Arc::new(delete_query),
         write_plan,
         table_bindings,
         match_read: Some(match_read),
@@ -267,15 +287,20 @@ fn delete_write_mode(
 }
 
 fn bind_delete_write(
-    target: &TargetBackend,
-    target_ref: &str,
-    where_expr: &Expr,
+    target: &ResolvedTableTarget,
     sink_mode: DmlWriteSinkMode,
     planning_pin: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
     write_session: &crate::query_execution::write_session::ConnectorWriteSession,
-) -> Result<(Query, super::DeleteWritePlan, Arc<QueryTableBindingStore>), String> {
+) -> Result<
+    (
+        Vec<ColumnDef>,
+        super::DeleteWritePlan,
+        Arc<QueryTableBindingStore>,
+    ),
+    String,
+> {
     // A DELETE writes exactly one branch, so the session must have sealed
-    // exactly one target and that target must carry the provider's row-mutation
+    // exactly one target and that target must carry the connector's row-mutation
     // routing facts. Both are proved here rather than assumed: a session that
     // sealed something else would otherwise plan a writer for a branch this
     // statement never admitted.
@@ -324,13 +349,7 @@ fn bind_delete_write(
     let raw_input = write_target
         .position_materialization()
         .map_or_else(|| write_target.input(), |group| group.raw_input());
-    let delete_query = build_delete_position_sink_query(
-        target,
-        where_expr,
-        &write_input_columns(raw_input),
-        target_ref,
-    )?;
-    Ok((delete_query, write_plan, table_bindings))
+    Ok((write_input_columns(raw_input), write_plan, table_bindings))
 }
 
 pub(super) const fn delete_change_stream_kind() -> novarocks_sql::planning::dml::DmlChangeStreamKind
@@ -341,8 +360,8 @@ pub(super) const fn delete_change_stream_kind() -> novarocks_sql::planning::dml:
 }
 
 fn build_delete_position_sink_query(
-    target: &TargetBackend,
-    where_clause: &Expr,
+    target: &ResolvedTableTarget,
+    where_clause: Option<&Expr>,
     sink_columns: &[ColumnDef],
     target_ref: &str,
 ) -> Result<Query, String> {
@@ -351,8 +370,8 @@ fn build_delete_position_sink_query(
 }
 
 fn delete_position_sink_query_ast(
-    target: &TargetBackend,
-    where_clause: &Expr,
+    target: &ResolvedTableTarget,
+    where_clause: Option<&Expr>,
     sink_columns: &[ColumnDef],
     target_ref: &str,
 ) -> Result<Query, String> {
@@ -364,8 +383,8 @@ fn delete_position_sink_query_ast(
 }
 
 fn delete_match_query(
-    target: &TargetBackend,
-    where_clause: &Expr,
+    target: &ResolvedTableTarget,
+    where_clause: Option<&Expr>,
     projection: Vec<ast::SelectItem>,
     target_ref: &str,
 ) -> Result<Query, String> {
@@ -385,7 +404,7 @@ fn delete_match_query(
     let select = build::select(
         projection,
         Some(build::table(name, version, None)),
-        Some(where_clause.clone()),
+        where_clause.cloned(),
         None,
     )
     .map_err(|error| format!("internal DELETE query construction failed: {error}"))?;
@@ -397,7 +416,7 @@ fn delete_match_query(
 /// The delete-shaped input this statement asks the session to admit.
 ///
 /// The identity columns are the engine's own row-position projection; the
-/// Iceberg Provider derives the frozen partition-source fields from the exact
+/// Iceberg Connector derives the frozen partition-source fields from the exact
 /// admitted metadata, so SQL never reconstructs them.
 fn delete_input_request(
     deletion_vectors: bool,
@@ -506,6 +525,7 @@ fn validate_bound_where(
     validate_where_predicate(expr, columns, parameters)
 }
 
+#[recursive::recursive]
 fn validate_where_predicate(
     expr: &Expr,
     columns: &[ColumnDef],
@@ -894,7 +914,7 @@ fn validate_value_for_column(
 mod tests {
     use arrow::datatypes::DataType;
     use novarocks_sql_parser::Span;
-    use novarocks_sql_parser::ast::{Expr, Literal, LiteralKind};
+    use novarocks_sql_parser::ast::{self, Expr, Literal, LiteralKind};
 
     fn column(name: &str, data_type: DataType) -> novarocks_catalog_types::schema::ColumnDef {
         novarocks_catalog_types::schema::ColumnDef {
@@ -923,6 +943,28 @@ mod tests {
             column("id", DataType::Int32),
             column("v", DataType::LargeBinary),
         ]
+    }
+
+    #[test]
+    fn deep_delete_predicates_validate_every_level_on_a_small_stack() {
+        const DEPTH: usize = 5_000;
+        std::thread::Builder::new()
+            .stack_size(2 * 1024 * 1024)
+            .spawn(|| {
+                // Alternating connectives keep one nested level per repetition.
+                let nested = |leaf: &str| {
+                    let open = "(id = 1 OR (id = 2 AND ".repeat(DEPTH / 2);
+                    format!("{open}{leaf}{}", "))".repeat(DEPTH / 2))
+                };
+                let columns = columns_with_variant();
+                let valid = where_expr(&nested("id = 3"));
+                super::validate_bound_where(&valid, &columns, None).unwrap();
+                let unknown = where_expr(&nested("missing = 3"));
+                assert!(super::validate_bound_where(&unknown, &columns, None).is_err());
+            })
+            .unwrap()
+            .join()
+            .unwrap();
     }
 
     #[test]
@@ -1203,7 +1245,7 @@ mod tests {
             .expect("query-looking literal text has no parser-owned query occurrence");
     }
 
-    /// DELETE takes its sink and distribution from the Provider's signed
+    /// DELETE takes its sink and distribution from the Connector's signed
     /// strategy; another mutation strategy cannot silently choose a fallback.
     #[test]
     fn signed_delete_strategy_selects_its_sink_and_file_shuffle_requirement() {
@@ -1225,9 +1267,9 @@ mod tests {
 
     #[test]
     fn delete_position_sink_query_projects_row_identity_and_partition_sources() {
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("static Iceberg provider ID"),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("static Iceberg connector name"),
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
             table: "orders".to_string(),
@@ -1239,9 +1281,13 @@ mod tests {
         ];
         let where_clause = where_expr("region = 'east' AND amount = 10");
 
-        let query =
-            super::build_delete_position_sink_query(&target, &where_clause, &sink_columns, "main")
-                .expect("rewrite query");
+        let query = super::build_delete_position_sink_query(
+            &target,
+            Some(&where_clause),
+            &sink_columns,
+            "main",
+        )
+        .expect("rewrite query");
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -1276,9 +1322,9 @@ mod tests {
 
     #[test]
     fn delete_position_sink_query_pins_branch_read_snapshot() {
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("static Iceberg provider ID"),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("static Iceberg connector name"),
             catalog: "ice".to_string(),
             namespace: "db".to_string(),
             table: "orders".to_string(),
@@ -1287,11 +1333,28 @@ mod tests {
             column("_file", DataType::Utf8),
             column("_pos", DataType::Int64),
         ];
+        // A policy can require the row sink even without a user predicate.
+        let bare =
+            super::build_delete_position_sink_query(&target, None, &sink_columns, "dev").unwrap();
+        let ast::SetExpr::Select(bare) = bare.body.as_ref() else {
+            panic!("SELECT")
+        };
+        assert!(bare.selection.is_none());
+        let Some(ast::Relation::Table(input)) = &bare.from else {
+            panic!("branch target")
+        };
+        assert!(
+            matches!(input.query_period.as_ref().and_then(|p|p.end.as_deref()), Some(Expr::Literal(lit)) if lit.kind==LiteralKind::String("dev".into()))
+        );
         let where_clause = where_expr("id = 1");
 
-        let query =
-            super::build_delete_position_sink_query(&target, &where_clause, &sink_columns, "dev")
-                .expect("rewrite query");
+        let query = super::build_delete_position_sink_query(
+            &target,
+            Some(&where_clause),
+            &sink_columns,
+            "dev",
+        )
+        .expect("rewrite query");
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -1320,8 +1383,8 @@ mod tests {
 
     #[test]
     fn delete_position_sink_keeps_branch_bytes_and_user_predicate_positions() {
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "orders".into(),
@@ -1332,9 +1395,13 @@ mod tests {
             column("_pos", DataType::Int64),
         ];
         let branch = "feature\\branch'quoted";
-        let query =
-            super::delete_position_sink_query_ast(&target, &where_clause, &sink_columns, branch)
-                .unwrap();
+        let query = super::delete_position_sink_query_ast(
+            &target,
+            Some(&where_clause),
+            &sink_columns,
+            branch,
+        )
+        .unwrap();
         let novarocks_sql_parser::ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("SELECT");
         };
@@ -1361,8 +1428,8 @@ mod tests {
                 ast::walk_expr(self, expression);
             }
         }
-        let target = crate::catalog_application::resolver::TargetBackend {
-            provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             catalog: "ice".into(),
             namespace: "db".into(),
             table: "orders".into(),
@@ -1378,9 +1445,13 @@ mod tests {
                     .collect::<Vec<_>>()
                     .join(&format!(" {operator} "));
                 let original = where_expr(&input);
-                let query =
-                    super::build_delete_position_sink_query(&target, &original, &columns, "main")
-                        .unwrap();
+                let query = super::build_delete_position_sink_query(
+                    &target,
+                    Some(&original),
+                    &columns,
+                    "main",
+                )
+                .unwrap();
                 let ast::SetExpr::Select(select) = query.body.as_ref() else {
                     panic!("DELETE selection query");
                 };
@@ -1412,7 +1483,8 @@ mod tests {
              OR (id > 40000 AND id <= 58000) OR (id > 60000 AND id <= 78000)",
         );
         let query =
-            super::build_delete_position_sink_query(&target, &predicate, &columns, "main").unwrap();
+            super::build_delete_position_sink_query(&target, Some(&predicate), &columns, "main")
+                .unwrap();
         let ast::SetExpr::Select(select) = query.body.as_ref() else {
             panic!("DELETE selection query");
         };
@@ -1461,5 +1533,98 @@ mod tests {
             panic!("expected the original DATETIME validation error");
         };
         assert!(error.contains("DATETIME"), "{error}");
+    }
+    #[tokio::test]
+    async fn delete_probe_and_position_sink_reuse_the_original_owner_groups() {
+        use crate::query_execution::{
+            compiler::test_request_context, completion_facts::complete_view_owners,
+        };
+        use novarocks_access_control_testkit::TestUserGroups;
+        use novarocks_sql::compiler::{
+            CatalogRelationFact, RootDistributionRequirement, SqlCompileIntent,
+            SqlDmlCatalogPreparation, SqlSessionContext,
+        };
+        use novarocks_sql::planning::catalog::{
+            SqlViewColumn, SqlViewDefinition, SqlViewDialect, SqlViewOrigin,
+        };
+        use std::sync::Arc;
+        let target = crate::catalog_application::resolver::ResolvedTableTarget {
+            connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
+            catalog: "ice".into(),
+            namespace: "db".into(),
+            table: "orders".into(),
+        };
+        let request = test_request_context(Some("ice"), "db");
+        let predicate = where_expr("id IN (SELECT id FROM allowed)");
+        let probe =
+            super::super::absorption::predicate_query(&target, Some(predicate.clone())).unwrap();
+        let sink = super::build_delete_position_sink_query(
+            &target,
+            Some(&predicate),
+            &[
+                column("_file", DataType::Utf8),
+                column("_pos", DataType::Int64),
+            ],
+            "main",
+        )
+        .unwrap();
+        let groups = TestUserGroups::default();
+        groups
+            .groups
+            .lock()
+            .unwrap()
+            .insert("etl".into(), Ok(vec!["loaders".into()]));
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        for query in [probe, sink] {
+            let execution = request.execution().clone();
+            let preparation = SqlDmlCatalogPreparation::try_new_for_intent(
+                execution.sql_statement_input(Box::new(query), false),
+                SqlSessionContext {
+                    sql_semantics: execution.sql_semantics().clone(),
+                    current_catalog: Some("ice".into()),
+                    current_database: "db".into(),
+                    optimizer_settings: execution.optimizer_settings().clone(),
+                },
+                crate::query_execution::planning::sql_compile_control_from_execution(&execution),
+                SqlCompileIntent::IcebergWrite {
+                    root_distribution: RootDistributionRequirement::Any,
+                },
+            )
+            .unwrap();
+            let need = preparation
+                .needs()
+                .iter()
+                .find(|need| need.relation().table == "allowed")
+                .unwrap();
+            let definition = Arc::new(SqlViewDefinition {
+                execution_mode: novarocks_connector_types::ViewExecutionMode::Definer {
+                    owner: "etl".into(),
+                },
+                identity: need.relation().clone(),
+                origin: SqlViewOrigin::Iceberg {
+                    uuid: [7; 16],
+                    version_id: 1,
+                },
+                dialect: SqlViewDialect::Trino,
+                version: "v1".into(),
+                raw_sql: "SELECT 1 AS id".into(),
+                default_catalog: "ice".into(),
+                default_database: "db".into(),
+                columns: Arc::from([SqlViewColumn {
+                    name: "id".into(),
+                    value_type: novarocks_scalar_types::FunctionValueType::new(
+                        DataType::Int32,
+                        false,
+                    ),
+                }]),
+            });
+            let mut facts = [CatalogRelationFact::view(need, definition).unwrap()];
+            complete_view_owners(&mut facts, execution.view_owners(), &groups, &stop.view())
+                .await
+                .unwrap();
+            assert_eq!(facts[0].view_owner().unwrap().groups(), ["loaders"]);
+            groups.groups.lock().unwrap().clear();
+        }
+        assert_eq!(*groups.calls.lock().unwrap(), ["etl"]);
     }
 }

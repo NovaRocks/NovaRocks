@@ -60,7 +60,7 @@ impl f::AggregateStateAllocator for Ledger {
     }
 }
 fn prepare_final() -> f::PreparedAggregateHandle {
-    let catalog = novarocks_builtin_functions::builtin_engine_function_catalog();
+    let catalog = &crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
     let resolved = catalog
         .resolve_bound_user(
             "count",
@@ -186,11 +186,10 @@ fn original_count_overflow_real_driver_owner_stops_without_replay_and_releases_b
         Some((39001, 39002)),
         None,
         None,
-        None,
     ));
     let completion = DriverGroupCompletion::new(1, runtime.error_state());
     let task = DriverRunner::new(
-        PipelineDriver::new(
+        Driver::new(
             1,
             vec![Box::new(crate::exec::pipeline::shape::Source::new(
                 CountMergeSource {
@@ -209,7 +208,7 @@ fn original_count_overflow_real_driver_owner_stops_without_replay_and_releases_b
         fragment,
         Duration::from_millis(10),
     );
-    assert!(executor.submit(vec![task]));
+    executor.submit_all(vec![task]);
     let error = completion
         .wait_timeout(
             Duration::from_secs(5),

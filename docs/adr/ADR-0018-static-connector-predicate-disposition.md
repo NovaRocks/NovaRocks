@@ -5,6 +5,7 @@ domain: [provider-spi, distributed-query-lifecycle]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by: [ADR-0348]
 date: 2026-07-31
 provenance:
   - "discussion: 2026-07-31 static connector predicate pushdown"

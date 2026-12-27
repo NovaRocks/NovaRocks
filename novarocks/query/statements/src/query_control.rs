@@ -23,22 +23,25 @@ use std::sync::{Arc, Mutex};
 mod client_lifecycle;
 use client_lifecycle::ClientQueries;
 pub use client_lifecycle::{
-    ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryCancellation, ClientQueryClaim,
-    ClientQueryColumns, ClientQueryConclusion, ClientQueryEvent, ClientQueryFailure,
-    ClientQueryHistoryConfig, ClientQueryHistoryStatus, ClientQueryLifecyclePort,
-    ClientQueryObservation, ClientQueryRegistration, ClientQueryStart, ClientQueryState,
-    ClientQueryText, ClientQueryTextBackingStatus, ClientQueryTextTracker, ClientQueryTime,
-    KillClientQueryError, ManagementCancellationCut, ManagementCancellationReceipt,
-    ManagementCancellationRequest, StatementDetailAttempt, StatementDetailEdge,
-    StatementDetailMissingReason, StatementDetailOperators, StatementDetailPlan,
-    StatementDetailPlanInput, StatementDetailPlanNode, StatementDetailPlanNodeKind,
-    StatementDetailStage, StatementDetailStagePlan, StatementDetailTask, StatementExecutionError,
-    StatementExecutionSnapshot, StatementExecutionWriter, StatementMemoryStatistics,
-    StatementOutputStageGraph, StatementStagePlan, StatementStageSnapshot, StatementStageState,
-    StatementTaskAcceptance, StatementTaskObservation, USER_CANCELED,
+    ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientBusiness, ClientQueryCancellation,
+    ClientQueryClaim, ClientQueryColumns, ClientQueryConclusion, ClientQueryEvent,
+    ClientQueryFailure, ClientQueryHistoryConfig, ClientQueryHistoryStatus,
+    ClientQueryLifecyclePort, ClientQueryObservation, ClientQueryRegistration, ClientQueryStart,
+    ClientQueryState, ClientQueryText, ClientQueryTextBackingStatus, ClientQueryTextTracker,
+    ClientQueryTime, KillClientQueryError, ManagementCancellationCut,
+    ManagementCancellationReceipt, ManagementCancellationRequest, StatementDetailAttempt,
+    StatementDetailEdge, StatementDetailMissingReason, StatementDetailOperators,
+    StatementDetailPlan, StatementDetailPlanInput, StatementDetailPlanNode,
+    StatementDetailPlanNodeKind, StatementDetailStage, StatementDetailStagePlan,
+    StatementDetailTask, StatementExecutionError, StatementExecutionSnapshot,
+    StatementExecutionWriter, StatementMemoryStatistics, StatementOutputStageGraph,
+    StatementStagePlan, StatementStageSnapshot, StatementStageState, StatementTaskAcceptance,
+    StatementTaskObservation, USER_CANCELED,
 };
 pub use client_lifecycle::{ClientQueryDetail, ClientQueryDetailLookup};
+pub use novarocks_coordination_types::CounterObservation;
 
+use crate::cancellation::deadlines::CancellationReceipt;
 use crate::cancellation::{QueryCancellationReason, QueryCancellationSource};
 use crate::session_control::{
     ClientQueryId, ClientSessionKey, GovernedStatementCancellation, GovernedStatementFinishOutcome,
@@ -46,9 +49,8 @@ use crate::session_control::{
     QueryControlError, QueryControlPort, QueryControlService, SessionIdentity, SessionOrigin,
     SessionToken, StatementFinishOutcome, StatementRegistration, StatementToken,
 };
-use novarocks_workload_control::{
-    CancellationReason, WorkCancellationRequestOutcome, WorkError, WorkSuccessSealOutcome,
-};
+use crate::statement_error::StatementError;
+use novarocks_query_admission::{AdmissionError, CancellationReason, DecisionOutcome};
 
 // Design: ADR-0102 (docs/adr/ADR-0102-mysql-kill-connection-lifecycle-ownership.md)
 #[cfg(novarocks_dev_controls)]
@@ -56,9 +58,11 @@ pub type ClientStatementRegistrationObserver =
     Arc<dyn Fn(&ClientQueryId, SessionToken) + Send + Sync>;
 
 pub struct QueryApplicationControl {
+    termination_timeout: std::time::Duration,
     query_ids: crate::client_query_id::ClientQueryIdGenerator,
     #[cfg(novarocks_dev_controls)]
     client_statement_observer: std::sync::OnceLock<ClientStatementRegistrationObserver>,
+    rule_totals: Arc<crate::optimizer_rules::OptimizerRuleTotals>,
     state: Mutex<QueryControlState>,
 }
 
@@ -69,12 +73,42 @@ struct QueryControlState {
     statement_actions_open: bool,
     statement_progress_installed: bool,
     statement_sources: BTreeMap<usize, Arc<crate::session_control::StatementActionSource>>,
+    command_sources: BTreeMap<usize, Arc<crate::session_control::StatementActionSource>>,
     sessions: BTreeMap<ClientSessionKey, SessionEntry>,
     by_client_query: BTreeMap<ClientQueryId, ClientSessionKey>,
     client_queries: ClientQueries,
 }
 
 impl QueryControlState {
+    fn has_sources(&self) -> bool {
+        !self.statement_sources.is_empty() || !self.command_sources.is_empty()
+    }
+
+    fn sources(&self) -> impl Iterator<Item = &Arc<crate::session_control::StatementActionSource>> {
+        self.statement_sources
+            .values()
+            .chain(self.command_sources.values())
+    }
+
+    fn remove_source(
+        &mut self,
+        source: &Arc<crate::session_control::StatementActionSource>,
+    ) -> Option<Arc<crate::session_control::StatementActionSource>> {
+        let sources = if source.independent() {
+            &mut self.command_sources
+        } else {
+            &mut self.statement_sources
+        };
+        sources.remove(&Arc::as_ptr(source).addr())
+    }
+
+    fn drain_waiter(&self) -> Option<Arc<crate::session_control::StatementProgressSlot>> {
+        if self.statement_actions_open || self.has_sources() {
+            return None;
+        }
+        self.statement_progress.upgrade()
+    }
+
     fn remove_session(&mut self, key: ClientSessionKey) {
         if let Some(entry) = self.sessions.remove(&key) {
             let SessionOrigin::ClientStatement(query) = entry.origin;
@@ -93,21 +127,32 @@ struct SessionEntry {
 }
 
 struct ActiveStatement {
+    decision: Option<Arc<crate::cancellation::StatementDecision>>,
     generation: u64,
     action: Option<Arc<crate::session_control::StatementActionSource>>,
     cancellation: ActiveStatementCancellation,
     success_visibility_sealed: bool,
 }
 
+#[derive(Clone)]
 enum ActiveStatementCancellation {
     Legacy(QueryCancellationSource),
     Governed(GovernedStatementCancellation),
 }
 
 impl ActiveStatementCancellation {
-    fn request(&self, reason: QueryCancellationReason) -> QueryCancelOutcome {
+    /// Propagation may run arbitrary wakers. Only call after releasing the
+    /// session registry and installing the entire cancellation receipt.
+    fn notify(&self) {
         match self {
-            Self::Legacy(cancellation) => match cancellation.request(reason) {
+            Self::Legacy(source) => source.notify(),
+            Self::Governed(work) => work.requester().propagate(),
+        }
+    }
+
+    fn record(&self, reason: QueryCancellationReason) -> QueryCancelOutcome {
+        match self {
+            Self::Legacy(cancellation) => match cancellation.record(reason) {
                 crate::cancellation::QueryCancellationRequestResult::Requested => {
                     QueryCancelOutcome::Requested
                 }
@@ -117,25 +162,21 @@ impl ActiveStatementCancellation {
             },
             Self::Governed(cancellation) => {
                 let workload_reason = workload_cancellation_reason(&reason);
-                match cancellation
-                    .requester()
-                    .request_with_outcome(workload_reason)
-                {
-                    Ok(WorkCancellationRequestOutcome::Requested) => {
+                match cancellation.requester().record_cancel(workload_reason) {
+                    CancellationReceipt::Requested => {
                         cancellation.remember_query_reason(reason);
                         QueryCancelOutcome::Requested
                     }
-                    Ok(WorkCancellationRequestOutcome::AlreadyRequested(existing)) => {
+                    CancellationReceipt::AlreadyRequested(existing) => {
                         let first = cancellation.first_query_reason();
                         QueryCancelOutcome::AlreadyRequested(query_cancellation_reason(
                             existing,
                             first.as_ref().unwrap_or(&reason),
                         ))
                     }
-                    Ok(WorkCancellationRequestOutcome::SuccessSealed) => {
+                    CancellationReceipt::SuccessSealed | CancellationReceipt::Rejected(_) => {
                         QueryCancelOutcome::NoActiveStatement
                     }
-                    Err(error) => QueryCancelOutcome::Failed(error),
                 }
             }
         }
@@ -144,8 +185,11 @@ impl ActiveStatementCancellation {
 
 fn workload_cancellation_reason(reason: &QueryCancellationReason) -> CancellationReason {
     match reason {
+        QueryCancellationReason::ClusterMemory(reason) => {
+            CancellationReason::ClusterMemory(*reason)
+        }
         QueryCancellationReason::ExecutionCancellationRequested => CancellationReason::Requested,
-        QueryCancellationReason::ExecutionOwnerDropped => CancellationReason::OwnerDropped,
+        QueryCancellationReason::ExecutionOwnerDropped => CancellationReason::StatementAbandoned,
         QueryCancellationReason::ExplicitKill { requester_session } => {
             CancellationReason::ExplicitKill {
                 requester_session: requester_session.get(),
@@ -159,6 +203,11 @@ fn workload_cancellation_reason(reason: &QueryCancellationReason) -> Cancellatio
         QueryCancellationReason::ClientCancelRequested => CancellationReason::ClientCancelRequested,
         QueryCancellationReason::ClientDisconnected => CancellationReason::ClientDisconnected,
         QueryCancellationReason::DeadlineExceeded { .. } => CancellationReason::DeadlineExceeded,
+        QueryCancellationReason::PlanningTimeExceeded { limit } => {
+            CancellationReason::PlanningTimeExceeded {
+                limit: limit.clone(),
+            }
+        }
         QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
             CancellationReason::CoordinatorDrainDeadlineExceeded
         }
@@ -171,6 +220,7 @@ fn query_cancellation_reason(
     requested: &QueryCancellationReason,
 ) -> QueryCancellationReason {
     match reason {
+        CancellationReason::ClusterMemory(reason) => QueryCancellationReason::ClusterMemory(reason),
         CancellationReason::ExplicitKill { requester_session } => {
             QueryCancellationReason::ExplicitKill {
                 requester_session: ClientSessionKey::new(requester_session)
@@ -193,6 +243,9 @@ fn query_cancellation_reason(
             }
             _ => QueryCancellationReason::DeadlineExceeded { timeout_ms: 0 },
         },
+        CancellationReason::PlanningTimeExceeded { limit } => {
+            QueryCancellationReason::PlanningTimeExceeded { limit }
+        }
         CancellationReason::CoordinatorDrainDeadlineExceeded => match requested {
             QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms } => {
                 QueryCancellationReason::CoordinatorDrainDeadlineExceeded {
@@ -203,7 +256,7 @@ fn query_cancellation_reason(
         },
         CancellationReason::ServerShutdown => QueryCancellationReason::ServerShutdown,
         CancellationReason::Requested => QueryCancellationReason::ExecutionCancellationRequested,
-        CancellationReason::OwnerDropped => QueryCancellationReason::ExecutionOwnerDropped,
+        CancellationReason::StatementAbandoned => QueryCancellationReason::ExecutionOwnerDropped,
     }
 }
 
@@ -222,6 +275,11 @@ impl Default for QueryApplicationControl {
     }
 }
 impl QueryApplicationControl {
+    pub fn with_termination_timeout(mut self, timeout: std::time::Duration) -> Self {
+        self.termination_timeout = timeout;
+        self
+    }
+
     pub fn new(process: novarocks_cluster_types::CoordinatorProcessId) -> Self {
         Self::create(process, None)
     }
@@ -242,7 +300,9 @@ impl QueryApplicationControl {
                 client_queries: ClientQueries::new(config),
                 ..QueryControlState::default()
             }),
+            termination_timeout: novarocks_execution_types::DEFAULT_TASK_TERMINATION_TIMEOUT,
             query_ids: crate::client_query_id::ClientQueryIdGenerator::new(process),
+            rule_totals: Arc::default(),
             #[cfg(novarocks_dev_controls)]
             client_statement_observer: std::sync::OnceLock::new(),
         }
@@ -356,15 +416,19 @@ impl QueryApplicationControl {
         statement: StatementToken,
         source: Option<&Arc<crate::session_control::StatementActionSource>>,
     ) -> GovernedStatementVisibilitySealOutcome {
-        let mut state = self.lock();
-        let state = &mut *state;
+        let mut guard = self.lock();
+        let state = &mut *guard;
         let Some(entry) = state.sessions.get_mut(&statement.session().key()) else {
             return GovernedStatementVisibilitySealOutcome::Stale;
         };
         let Some(active) = entry.active.as_mut() else {
             return GovernedStatementVisibilitySealOutcome::Stale;
         };
-        if active.generation != statement.generation() {
+        if active
+            .decision
+            .as_ref()
+            .is_none_or(|d| d.token() != statement || d.is_frozen())
+        {
             return GovernedStatementVisibilitySealOutcome::Stale;
         }
         match (&active.action, source) {
@@ -378,17 +442,20 @@ impl QueryApplicationControl {
         if active.success_visibility_sealed {
             return GovernedStatementVisibilitySealOutcome::Sealed;
         }
-        match cancellation.success_sealer().seal() {
-            Ok(WorkSuccessSealOutcome::Sealed | WorkSuccessSealOutcome::AlreadySealed) => {
+        match cancellation.requester().place().seal_success() {
+            DecisionOutcome::Sealed => {
                 active.success_visibility_sealed = true;
                 let SessionOrigin::ClientStatement(query) = &entry.origin;
                 state.client_queries.seal(query, statement);
                 GovernedStatementVisibilitySealOutcome::Sealed
             }
-            Ok(WorkSuccessSealOutcome::Cancelled(reason)) => {
+            DecisionOutcome::Failed(AdmissionError::Cancelled(reason), _) => {
+                let requester = cancellation.requester().clone();
+                drop(guard);
+                requester.propagate();
                 GovernedStatementVisibilitySealOutcome::Cancelled(reason)
             }
-            Err(_) => GovernedStatementVisibilitySealOutcome::Stale,
+            _ => GovernedStatementVisibilitySealOutcome::Stale,
         }
     }
 
@@ -400,6 +467,56 @@ impl QueryApplicationControl {
 }
 
 impl QueryControlPort for QueryApplicationControl {
+    fn cut_statement(
+        &self,
+        decision: &Arc<crate::cancellation::StatementDecision>,
+        target: crate::session_control::StatementCutTarget<'_>,
+    ) -> Option<crate::session_control::StatementCutReceipt> {
+        use crate::session_control::{StatementCutReceipt, StatementCutTarget};
+        let token = decision.token();
+        let mut state = self.lock();
+        let entry = state.sessions.get_mut(&token.session().key())?;
+        let active = entry.active.as_ref()?;
+        if active.generation != token.generation()
+            || !Arc::ptr_eq(active.decision.as_ref()?, decision)
+        {
+            return None;
+        }
+        let (cut, source) = match target {
+            StatementCutTarget::Exact(expected) => match (&active.action, expected) {
+                (None, None) => (decision.cut_if_due()?, None),
+                (Some(original), Some(source)) if Arc::ptr_eq(original, source) => {
+                    (source.cut_if_due(decision)?, Some(source.clone()))
+                }
+                _ => return None,
+            },
+            StatementCutTarget::Command if decision.command_pending() => match &active.action {
+                Some(source) => source.cut_command_if_due(decision)?,
+                None => (decision.cut_if_due()?, None),
+            },
+            StatementCutTarget::Command => return None,
+        };
+        let retired = entry.active.take();
+        if entry.unregister_pending {
+            state.remove_session(token.session().key());
+        }
+        let removed = source
+            .as_ref()
+            .and_then(|source| state.remove_source(source));
+        let drain = state.drain_waiter();
+        drop(state);
+        decision.publish_settlement();
+        if let Some(slot) = drain {
+            slot.notify();
+        }
+        drop((removed, retired));
+        Some(StatementCutReceipt { cut, source })
+    }
+
+    fn termination_timeout(&self) -> std::time::Duration {
+        self.termination_timeout
+    }
+
     fn client_query_lifecycle(&self) -> Option<&dyn ClientQueryLifecyclePort> {
         Some(self)
     }
@@ -462,7 +579,12 @@ impl QueryControlPort for QueryApplicationControl {
             .as_mut()
             .filter(|active| active.generation == token.generation())
             .ok_or(QueryControlError::StatementBusy)?;
-        if active.action.is_some() || active.success_visibility_sealed {
+        if active.action.is_some()
+            || active.success_visibility_sealed
+            || active.decision.as_ref().is_none_or(|d| {
+                !Arc::ptr_eq(original.decision(), d) || d.is_frozen() || d.first().is_some()
+            })
+        {
             return Err(QueryControlError::StatementBusy);
         }
         let ActiveStatementCancellation::Governed(cancellation) = &active.cancellation else {
@@ -472,9 +594,12 @@ impl QueryControlPort for QueryApplicationControl {
         active.action = Some(Arc::clone(source));
         // The registry keeps the allocation live until removal. New sources
         // also signal the next turn if inserted behind the current cursor.
-        state
-            .statement_sources
-            .insert(Arc::as_ptr(source).addr(), Arc::clone(source));
+        let sources = if source.independent() {
+            &mut state.command_sources
+        } else {
+            &mut state.statement_sources
+        };
+        sources.insert(Arc::as_ptr(source).addr(), Arc::clone(source));
         Ok(())
     }
     fn next_statement_action(
@@ -492,16 +617,19 @@ impl QueryControlPort for QueryApplicationControl {
         &self,
         source: &Arc<crate::session_control::StatementActionSource>,
     ) -> bool {
-        let retired = {
+        let (retired, drain) = {
             let mut state = self.lock();
-            if !source.can_retire() {
+            if !source.can_retire() && !source.is_detached() {
                 return false;
             }
-            let Some(retired) = state.statement_sources.remove(&Arc::as_ptr(source).addr()) else {
+            let Some(retired) = state.remove_source(source) else {
                 return false;
             };
-            retired
+            (retired, state.drain_waiter())
         };
+        if let Some(slot) = drain {
+            slot.notify();
+        }
         // The polling caller still owns the same Source; no foreign Drop under State.
         drop(retired);
         true
@@ -575,20 +703,22 @@ impl QueryControlPort for QueryApplicationControl {
     fn close_statement_actions(&self) {
         let mut state = self.lock();
         state.statement_actions_open = false;
-        for source in state.statement_sources.values() {
+        let sources: Vec<_> = state.sources().cloned().collect();
+        for source in &sources {
             source.stop();
+        }
+        drop(state);
+        for source in sources {
+            source.wake_driver();
         }
     }
     fn statement_action_failure(
         &self,
     ) -> Option<Arc<crate::session_control::StatementActionFailure>> {
-        self.lock()
-            .statement_sources
-            .values()
-            .find_map(|source| source.failure())
+        self.lock().sources().find_map(|source| source.failure())
     }
     fn has_statement_actions(&self) -> bool {
-        !self.lock().statement_sources.is_empty()
+        self.lock().has_sources()
     }
 
     fn register_session(
@@ -604,11 +734,14 @@ impl QueryControlPort for QueryApplicationControl {
             let entry = state.sessions.get_mut(&token.key()).unwrap();
             if let Some(active) = entry.active.as_ref() {
                 entry.unregister_pending = true;
-                if !active.success_visibility_sealed
-                    && let QueryCancelOutcome::Failed(error) = active
-                        .cancellation
-                        .request(QueryCancellationReason::ClientDisconnected)
-                {
+                if active.success_visibility_sealed {
+                    return;
+                }
+                let cancellation = active.cancellation.clone();
+                let outcome = cancellation.record(QueryCancellationReason::ClientDisconnected);
+                drop(state);
+                cancellation.notify();
+                if let QueryCancelOutcome::Failed(error) = outcome {
                     tracing::error!(
                         session_key = token.key().get(),
                         error = %error,
@@ -649,13 +782,14 @@ impl QueryControlPort for QueryApplicationControl {
         let token = StatementToken::new(session, generation);
         if entry.claimed_client_query {
             let SessionOrigin::ClientStatement(query) = &entry.origin;
-            state.client_queries.install_statement(query, token)?;
+            state.client_queries.install_statement(query, token, None)?;
         }
         entry.next_statement_generation = generation;
         let registration = StatementRegistration::new(token, cancellation.view());
         entry.active = Some(ActiveStatement {
             action: None,
             generation: entry.next_statement_generation,
+            decision: None,
             cancellation: ActiveStatementCancellation::Legacy(cancellation),
             success_visibility_sealed: false,
         });
@@ -666,6 +800,7 @@ impl QueryControlPort for QueryApplicationControl {
         &self,
         session: SessionToken,
         cancellation: GovernedStatementCancellation,
+        timeout_ms: Option<u64>,
         _statement_text: Option<Arc<str>>,
     ) -> Result<GovernedStatementRegistration, QueryControlError> {
         let mut state = self.lock();
@@ -682,15 +817,27 @@ impl QueryControlPort for QueryApplicationControl {
         }
         let generation = entry.next_statement_generation.wrapping_add(1).max(1);
         let token = StatementToken::new(session, generation);
+        let SessionOrigin::ClientStatement(query) = &entry.origin;
+        let decision = crate::cancellation::StatementDecision::new(
+            Arc::from(query.as_str()),
+            token,
+            &cancellation,
+            timeout_ms,
+            self.termination_timeout,
+            Arc::clone(&self.rule_totals),
+        );
+        let registration =
+            GovernedStatementRegistration::new(decision.clone(), entry.claimed_client_query);
         if entry.claimed_client_query {
-            let SessionOrigin::ClientStatement(query) = &entry.origin;
-            state.client_queries.install_statement(query, token)?;
+            state
+                .client_queries
+                .install_statement(query, token, Some(decision.clone()))?;
         }
         entry.next_statement_generation = generation;
-        let registration = GovernedStatementRegistration::new(token, cancellation.view().clone());
         entry.active = Some(ActiveStatement {
             action: None,
             generation: entry.next_statement_generation,
+            decision: Some(decision),
             cancellation: ActiveStatementCancellation::Governed(cancellation),
             success_visibility_sealed: false,
         });
@@ -714,7 +861,7 @@ impl QueryControlPort for QueryApplicationControl {
         let reason = if active.success_visibility_sealed {
             None
         } else {
-            cancellation.view().reason()
+            cancellation.view().check_reason()
         };
         let unregister_pending = entry.unregister_pending;
         entry.active = None;
@@ -765,7 +912,7 @@ impl QueryControlPort for QueryApplicationControl {
         let reason = if active.success_visibility_sealed {
             None
         } else {
-            cancellation.view().reason()
+            cancellation.view().check_reason()
         };
         let unregister_pending = entry.unregister_pending;
         entry.active = None;
@@ -806,11 +953,12 @@ impl QueryControlPort for QueryApplicationControl {
         GovernedStatementFinishOutcome::ProtocolFailed
     }
 
-    fn cancel_governed_statement(
+    fn cancel_governed_statement_guarded(
         &self,
         statement: StatementToken,
         reason: CancellationReason,
-    ) -> Result<Option<WorkCancellationRequestOutcome>, WorkError> {
+        guard: Option<crate::session_control::StatementRequestGuard<'_>>,
+    ) -> Result<Option<CancellationReceipt>, StatementError> {
         let state = self.lock();
         let Some(entry) = state.sessions.get(&statement.session().key()) else {
             return Ok(None);
@@ -827,10 +975,39 @@ impl QueryControlPort for QueryApplicationControl {
         let ActiveStatementCancellation::Governed(cancellation) = &active.cancellation else {
             return Ok(None);
         };
-        cancellation
-            .requester()
-            .request_with_outcome(reason)
-            .map(Some)
+        let requester = cancellation.requester().clone();
+        let outcome = requester.record_cancel(reason.clone());
+        // A queued statement has no running owner to carry the protocol
+        // cause. Store the winning receipt before waking the admission waiter.
+        let registration = match (&outcome, &reason) {
+            (CancellationReceipt::Requested, CancellationReason::ClientDisconnected) => {
+                Some(QueryCancellationReason::ClientDisconnected)
+            }
+            (CancellationReceipt::Requested, CancellationReason::ClientCancelRequested) => {
+                Some(QueryCancellationReason::ClientCancelRequested)
+            }
+            _ => None,
+        }
+        .and_then(|cause| {
+            let SessionOrigin::ClientStatement(query) = &entry.origin;
+            if requester.place().is_granted() {
+                return None;
+            }
+            state.client_queries.record_queued_protocol_cancellation(
+                query,
+                statement.session(),
+                cause,
+            )
+        });
+        // Keep the original memory target stable through the Root decision,
+        // then release both locks before any synchronous wake.
+        drop(state);
+        drop(guard);
+        if let Some(registration) = registration {
+            registration.notify_cancellation();
+        }
+        requester.propagate();
+        Ok(Some(outcome))
     }
 
     fn cancel_session_statement(
@@ -848,31 +1025,47 @@ impl QueryControlPort for QueryApplicationControl {
         if active.success_visibility_sealed {
             return QueryCancelOutcome::NoActiveStatement;
         }
-        let outcome = active.cancellation.request(reason.clone());
-        if matches!(outcome, QueryCancelOutcome::Requested) {
+        let cancellation = active.cancellation.clone();
+        let outcome = cancellation.record(reason.clone());
+        let registration = if matches!(outcome, QueryCancelOutcome::Requested)
+            && !matches!(&cancellation, ActiveStatementCancellation::Governed(active) if active.requester().place().is_granted())
+        {
             let SessionOrigin::ClientStatement(query) = &entry.origin;
             state
                 .client_queries
-                .record_queued_protocol_cancellation(query, session, reason);
+                .record_queued_protocol_cancellation(query, session, reason)
+        } else {
+            None
+        };
+        drop(state);
+        if let Some(registration) = registration {
+            registration.notify_cancellation();
         }
+        cancellation.notify();
         outcome
     }
 
     fn cancel_all(&self, reason: QueryCancellationReason) {
-        let state = self.lock();
-        for entry in state.sessions.values() {
-            if let Some(active) = entry.active.as_ref() {
-                if active.success_visibility_sealed {
-                    continue;
-                }
-                if let QueryCancelOutcome::Failed(error) =
-                    active.cancellation.request(reason.clone())
-                {
-                    tracing::error!(
-                        error = %error,
-                        "failed to request governed statement cancellation during cancel-all"
-                    );
-                }
+        let pending: Vec<_> = self
+            .lock()
+            .sessions
+            .values()
+            .filter_map(|entry| entry.active.as_ref())
+            .filter(|active| !active.success_visibility_sealed)
+            .map(|active| {
+                (
+                    active.cancellation.clone(),
+                    active.cancellation.record(reason.clone()),
+                )
+            })
+            .collect();
+        for (cancellation, outcome) in pending {
+            cancellation.notify();
+            if let QueryCancelOutcome::Failed(error) = outcome {
+                tracing::error!(
+                    error = %error,
+                    "failed to request governed statement cancellation during cancel-all"
+                );
             }
         }
     }
@@ -880,9 +1073,11 @@ impl QueryControlPort for QueryApplicationControl {
 
 #[cfg(test)]
 mod tests {
+    mod command_progress;
     use super::*;
+    use crate::cancellation::deadlines::StatementService;
     use crate::session_control::{GovernedQueryStatementBeginError, QueryControlPort};
-    use novarocks_workload_control::{ResourceConfig, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -1126,49 +1321,37 @@ mod tests {
     fn governed_control() -> (
         Arc<QueryApplicationControl>,
         QueryControlService,
-        WorkloadControl,
+        StatementService,
     ) {
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .expect("workload authority");
-        workload.mark_ready().expect("workload authority ready");
+        let workload = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+            .expect("workload authority");
+        workload.admission.open();
         (control, service, workload)
     }
 
     #[test]
-    fn nonqueued_result_admission_rolls_back_registration_failure_and_retains_aliases() {
-        use novarocks_workload_control::{ResultWindowClass, WorkClass};
+    fn result_admission_rolls_back_registration_failure_and_retains_aliases() {
+        use novarocks_query_results::ResultWindowClass;
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig {
-                query_concurrency_limit: 1,
-                ..WorkloadConfig::default()
+        let workload = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 3,
+                ..AdmissionConfig::default()
             },
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
+            std::task::Waker::wake,
         )
         .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
         let session = register(&control, "root");
         let other = register(&control, "root");
         let begin = |session| {
             service.begin_governed_statement_with_result(
                 session,
-                &workload.root_admission(),
-                WorkClass::Management,
+                &workload.clone(),
                 None,
                 None,
                 None,
@@ -1180,29 +1363,24 @@ mod tests {
             begin(session),
             Err(GovernedQueryStatementBeginError::QueryControl(_))
         ));
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
-        assert_eq!(workload.snapshot().businesses, 1);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
         let second = begin(other).unwrap();
         let third = register(&control, "root");
         let concurrent = begin(third).unwrap();
         assert_eq!(capacity.snapshot().held_positions, [0, 3, 0, 0]);
-        assert_eq!(workload.snapshot().root_responsibilities, 3);
-        assert_eq!(workload.snapshot().businesses, 3);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 3);
         drop(concurrent);
-        assert_eq!(workload.snapshot().admitted_queries, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 2);
         let alias = statement.result_window_alias().unwrap();
         drop(statement);
         drop(second);
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
         assert_eq!(capacity.snapshot().held_positions, [0, 1, 0, 0]);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         drop(alias);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
         // After exit the same session can start a new statement.
         drop(begin(third).unwrap());
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 
     // A statement's retained data is not an executing computation. Keep the
@@ -1211,45 +1389,41 @@ mod tests {
     #[tokio::test]
     async fn internal_statement_custody_does_not_take_another_compute_position() {
         use futures::FutureExt;
-        use novarocks_workload_control::{ResultWindowClass, WorkClass, WorkRequest};
+        use novarocks_query_results::ResultWindowClass;
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let workload = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
-        let (busy, physical) = workload
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let workload = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 3,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
+        let (busy, physical) = workload.test_window(ResultWindowClass::Internal);
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         let session = register(&control, "root");
         let queued = service
             .begin_queued_governed_query_statement_with_result(
                 session,
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
                 ResultWindowClass::Internal,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .now_or_never()
             .expect("Root retention must not wait for a compute position")
             .unwrap();
-        assert_eq!(workload.snapshot().admitted_queries, 1);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 2);
         let other = register(&control, "root");
-        let nonqueued = service
+        let other_statement = service
             .begin_governed_statement_with_result(
                 other,
-                &workload.root_admission(),
-                WorkClass::Management,
+                &workload.clone(),
                 None,
                 None,
                 None,
@@ -1258,7 +1432,7 @@ mod tests {
             .unwrap();
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         let data = queued.result_window_alias().unwrap();
-        assert!(data.is_root_backed_internal());
+        assert!(data.is_preparation());
         let receipt = data.track_payload_bytes(40).unwrap();
         let backing = vec![0u8; 40];
         let extra = data.track_payload_bytes(25).unwrap();
@@ -1267,52 +1441,47 @@ mod tests {
         assert_eq!(capacity.snapshot().retained_bytes, 40);
         assert_eq!(capacity.snapshot().peak_retained_bytes, 65);
         drop(queued);
-        drop(nonqueued);
-        assert_eq!(workload.snapshot().admitted_queries, 0);
+        drop(other_statement);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         drop(physical);
-        busy.business.release();
-        busy.owner.complete();
+
+        busy.statement.settle();
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         drop(data);
         drop(backing);
         drop(receipt);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 
     #[tokio::test]
     async fn result_statement_takes_its_window_with_the_permit_and_keeps_it_for_aliases() {
-        use novarocks_workload_control::ResultWindowClass;
+        use novarocks_query_results::ResultWindowClass;
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig {
+        let workload = StatementService::new(
+            AdmissionConfig {
                 query_concurrency_limit: 1,
-                ..WorkloadConfig::default()
+                ..AdmissionConfig::default()
             },
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
+            std::task::Waker::wake,
         )
         .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
         let session = register(&control, "root");
         let mut statement = service
             .begin_queued_governed_query_statement_with_result(
                 session,
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
                 ResultWindowClass::Client,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap();
-        assert_eq!(workload.snapshot().admitted_queries, 1);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
         let alias = statement
             .result_window_alias()
@@ -1325,7 +1494,7 @@ mod tests {
             QueryCancelOutcome::Requested
         );
         assert!(statement.accept_cancel_delivery_cut().unwrap());
-        assert_eq!(workload.snapshot().admitted_queries, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
         assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
         // The owner's exit does not free the position while an alias lives.
         drop(statement);
@@ -1334,32 +1503,20 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         // A plain statement takes no window.
         let plain = service
-            .begin_queued_governed_query_statement(
-                session,
-                &workload.root_admission(),
-                None,
-                None,
-                None,
-            )
+            .begin_queued_governed_query_statement(session, &workload.clone(), None, None, None)
             .await
             .unwrap();
         assert!(plain.result_window_alias().is_none());
     }
 
     #[test]
-    fn failed_delivery_cut_retains_business_and_does_not_fabricate_cancel() {
+    fn failed_delivery_cut_returns_one_permit_without_fabricating_cancel() {
         for previously_sealed in [false, true] {
             for finish_path in 0..3 {
                 let (control, service, workload) = governed_control();
                 let session = register(&control, "root");
                 let mut statement = service
-                    .begin_governed_query_statement(
-                        session,
-                        &workload.root_admission(),
-                        None,
-                        None,
-                        None,
-                    )
+                    .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                     .unwrap();
                 if previously_sealed {
                     assert_eq!(
@@ -1367,11 +1524,12 @@ mod tests {
                         GovernedStatementVisibilitySealOutcome::Sealed
                     );
                 }
-                assert_eq!(workload.snapshot().businesses, 1);
-                // This entry owns a business permit rather than a compute
-                // permit. The failure cut retains that business owner.
+                assert_eq!(workload.admission.snapshot().admitted_queries, 1);
+                // Delivery cut releases admission once. The session still owns
+                // the original conclusion until finish consumes it.
+                assert!(statement.accept_failed_delivery_cut().unwrap());
                 assert!(!statement.accept_failed_delivery_cut().unwrap());
-                assert_eq!(workload.snapshot().businesses, 1);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
                 assert!(statement.cancellation().reason().is_none());
                 assert_eq!(
                     statement.seal_success_visibility(),
@@ -1387,7 +1545,7 @@ mod tests {
                     _ => statement.protocol_fail(),
                 };
                 assert_eq!(outcome, GovernedStatementFinishOutcome::ProtocolFailed);
-                assert_eq!(workload.snapshot().businesses, 0);
+                assert_eq!(workload.admission.snapshot().admitted_queries, 0);
             }
         }
     }
@@ -1396,34 +1554,27 @@ mod tests {
     async fn queued_governed_query_registers_cancellation_before_its_concurrency_grant() {
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let config = WorkloadConfig {
+        let config = AdmissionConfig {
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
+            ..AdmissionConfig::default()
         };
-        let workload = WorkloadControl::try_new(
-            config,
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .expect("workload authority");
-        workload.mark_ready().expect("workload authority ready");
+        let workload =
+            StatementService::new(config, std::task::Waker::wake).expect("workload authority");
+        workload.admission.open();
         let first_session = register(&control, "root");
         let second_session = register(&control, "root");
 
         let mut first = service
             .begin_queued_governed_query_statement(
                 first_session,
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
             )
             .await
             .expect("first query grant");
-        let query_admission = workload.root_admission();
+        let query_admission = workload.clone();
         let mut second = Box::pin(service.begin_queued_governed_query_statement(
             second_session,
             &query_admission,
@@ -1437,8 +1588,8 @@ mod tests {
                 .poll(&mut Context::from_waker(Waker::noop())),
             Poll::Pending
         ));
-        assert_eq!(workload.snapshot().admitted_queries, 1);
-        assert_eq!(workload.snapshot().admission_records, 1);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
+        assert_eq!(workload.admission.snapshot().queued_queries, 1);
 
         assert_eq!(
             control.cancel_session_statement(
@@ -1450,19 +1601,15 @@ mod tests {
         assert!(matches!(
             second.await,
             Err(GovernedQueryStatementBeginError::Admission(
-                WorkError::Cancelled(CancellationReason::ClientCancelRequested)
+                StatementError::Cancelled(CancellationReason::ClientCancelRequested)
             ))
         ));
-        assert_eq!(workload.snapshot().admitted_queries, 1);
-        assert_eq!(workload.snapshot().admission_records, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
+        assert_eq!(workload.admission.snapshot().queued_queries, 0);
 
-        first
-            .take_execution_owner()
-            .expect("first execution owner")
-            .complete();
+        first.take_execution_owner().expect("first execution owner");
         assert_eq!(first.finish(), GovernedStatementFinishOutcome::Completed);
-        assert_eq!(workload.snapshot().admitted_queries, 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
     }
 
     #[test]
@@ -1470,7 +1617,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let target = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(target, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(target, &workload.clone(), None, None, None)
             .expect("governed query statement");
         let owner = statement
             .take_execution_owner()
@@ -1485,12 +1632,12 @@ mod tests {
             statement.cancellation().reason(),
             Some(CancellationReason::ClientCancelRequested)
         );
-        owner.complete();
+        drop(owner);
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(CancellationReason::ClientCancelRequested)
         );
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
     }
 
     #[test]
@@ -1498,7 +1645,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let target = register(&control, "root");
         let statement = service
-            .begin_governed_query_statement(target, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(target, &workload.clone(), None, None, None)
             .expect("governed query statement");
 
         assert_eq!(
@@ -1513,7 +1660,7 @@ mod tests {
         );
         assert_eq!(
             statement.finish(),
-            GovernedStatementFinishOutcome::Cancelled(CancellationReason::OwnerDropped)
+            GovernedStatementFinishOutcome::Cancelled(CancellationReason::StatementAbandoned)
         );
     }
 
@@ -1522,7 +1669,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("governed query statement");
         let owner = statement
             .take_execution_owner()
@@ -1545,7 +1692,7 @@ mod tests {
             statement.cancellation().reason(),
             Some(CancellationReason::DeadlineExceeded)
         );
-        owner.complete();
+        drop(owner);
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
@@ -1559,7 +1706,7 @@ mod tests {
             .expect("register second session");
         let session = session_lease.token();
         let statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("second governed query statement");
         drop(session_lease);
         assert_eq!(
@@ -1573,7 +1720,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("governed query statement");
 
         assert_eq!(
@@ -1587,7 +1734,6 @@ mod tests {
             statement.finish_unstarted_read_after_cancellation(),
             GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
         );
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 
     #[test]
@@ -1596,13 +1742,7 @@ mod tests {
             let (control, service, workload) = governed_control();
             let session = register(&control, "root");
             let statement = service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .expect("governed query statement");
             assert_eq!(
                 control.cancel_session_statement(
@@ -1629,7 +1769,6 @@ mod tests {
                 }
                 _ => drop(statement),
             }
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
         }
     }
 
@@ -1638,7 +1777,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("governed query statement");
         assert_eq!(
             control.cancel_session_statement(
@@ -1649,12 +1788,10 @@ mod tests {
         );
 
         statement.complete_execution();
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         assert_eq!(
             statement.finish(),
             GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
         );
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 
     #[test]
@@ -1662,37 +1799,31 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut first = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("first governed query statement");
         let first_generation = first.token().generation();
         let owner = first
             .take_execution_owner()
             .expect("execution start consumes the root owner");
-        owner.complete();
+        drop(owner);
 
-        assert_eq!(workload.snapshot().businesses, 1);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         assert!(matches!(
-            service.begin_governed_query_statement(
-                session,
-                &workload.root_admission(),
-                None,
-                None,
-                None
-            ),
+            service.begin_governed_query_statement(session, &workload.clone(), None, None, None),
             Err(GovernedQueryStatementBeginError::QueryControl(
                 QueryControlError::StatementBusy
             ))
         ));
         assert_eq!(
-            workload.snapshot().businesses,
+            workload.admission.snapshot().admitted_queries,
             1,
             "rejected successor admission rolls back its root and business permit"
         );
 
         assert_eq!(first.finish(), GovernedStatementFinishOutcome::Completed);
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
         let second = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("protocol completion releases the next generation");
         assert!(second.token().generation() > first_generation);
     }
@@ -1702,18 +1833,15 @@ mod tests {
         let (control, service, workload) = governed_control();
         let target = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(target, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(target, &workload.clone(), None, None, None)
             .expect("governed query statement");
-        statement
-            .take_execution_owner()
-            .expect("execution owner")
-            .complete();
+        statement.take_execution_owner().expect("execution owner");
 
         assert_eq!(
             statement.seal_success_visibility(),
             GovernedStatementVisibilitySealOutcome::Sealed
         );
-        assert_eq!(workload.snapshot().businesses, 1);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         assert_eq!(
             control
                 .cancel_session_statement(target, QueryCancellationReason::ClientCancelRequested),
@@ -1724,7 +1852,7 @@ mod tests {
             statement.finish(),
             GovernedStatementFinishOutcome::Completed
         );
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
     }
 
     #[test]
@@ -1732,12 +1860,9 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("governed query statement");
-        statement
-            .take_execution_owner()
-            .expect("execution owner")
-            .complete();
+        statement.take_execution_owner().expect("execution owner");
 
         assert_eq!(
             statement.seal_success_visibility(),
@@ -1747,7 +1872,7 @@ mod tests {
             statement.protocol_fail(),
             GovernedStatementFinishOutcome::ProtocolFailed
         );
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
     }
 
     #[test]
@@ -1755,20 +1880,17 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("governed query statement");
         let cancellation = statement.cancellation().clone();
-        statement
-            .take_execution_owner()
-            .expect("execution owner")
-            .complete();
+        statement.take_execution_owner().expect("execution owner");
 
         assert_eq!(
             statement.protocol_fail(),
             GovernedStatementFinishOutcome::ProtocolFailed
         );
         assert_eq!(cancellation.reason(), None);
-        assert_eq!(workload.snapshot().businesses, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
     }
 
     #[test]
@@ -1783,7 +1905,7 @@ mod tests {
             .expect("register session");
         let token = session.token();
         let statement = service
-            .begin_governed_query_statement(token, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(token, &workload.clone(), None, None, None)
             .expect("begin governed statement");
 
         drop(session);
@@ -1820,21 +1942,29 @@ mod tests {
         let statement = service
             .begin_governed_query_statement(
                 session,
-                &workload.root_admission(),
+                &workload.clone(),
                 Some(deadline),
                 Some(1),
                 None,
             )
             .expect("deadline-bound governed query statement");
 
-        assert_eq!(
-            tokio::time::timeout(
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        let reason = tokio::select! {
+            _ = workload.run_deadlines(stop.view()) => panic!("deadline service exited early"),
+            result = tokio::time::timeout(
                 std::time::Duration::from_secs(1),
                 statement.cancellation().cancelled(),
-            )
-            .await
-            .expect("deadline cancellation arrives"),
-            CancellationReason::DeadlineExceeded
+            ) => result.expect("deadline cancellation arrives"),
+        };
+        assert_eq!(reason, CancellationReason::DeadlineExceeded);
+        // The configured duration is distinct from both the remaining time
+        // and the cleanup budget. Preserve it through late error selection.
+        assert_eq!(
+            statement.decision().terminal_error(),
+            crate::session_outcome::cancellation_error(QueryCancellationReason::DeadlineExceeded {
+                timeout_ms: 1
+            })
         );
     }
 
@@ -1843,7 +1973,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .expect("governed query statement");
         let scope = statement.scope().clone();
         let owner = statement
@@ -1853,11 +1983,11 @@ mod tests {
         drop(statement);
 
         assert_eq!(
-            scope.cancellation().expect("root remains owned").reason(),
-            Some(CancellationReason::OwnerDropped)
+            scope.cancellation().reason(),
+            Some(CancellationReason::StatementAbandoned)
         );
-        assert_eq!(workload.snapshot().businesses, 0);
-        owner.complete();
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+        drop(owner);
     }
     struct OriginalStatementGate {
         gate: futures::channel::oneshot::Receiver<()>,
@@ -1915,7 +2045,7 @@ mod tests {
         let (control, service, workload) = governed_control();
         let session = register(&control, "root");
         let mut statement = service
-            .begin_governed_query_statement(session, &workload.root_admission(), None, None, None)
+            .begin_governed_query_statement(session, &workload.clone(), None, None, None)
             .unwrap();
         let scope = statement.scope().clone();
         let cancellation = statement.cancellation().clone();
@@ -1943,7 +2073,6 @@ mod tests {
             statement.finish(),
             GovernedStatementFinishOutcome::Completed
         );
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 
     #[tokio::test]
@@ -1993,13 +2122,7 @@ mod tests {
             slot.install(service.clone()).unwrap();
             let mut owner = Some(
                 service
-                    .begin_governed_query_statement(
-                        session,
-                        &workload.root_admission(),
-                        None,
-                        None,
-                        None,
-                    )
+                    .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                     .unwrap(),
             );
             let token = owner.as_ref().unwrap().token();
@@ -2055,7 +2178,7 @@ mod tests {
                 service
                     .begin_governed_query_statement(
                         foreign_session,
-                        &workload.root_admission(),
+                        &workload.clone(),
                         None,
                         None,
                         None,
@@ -2121,6 +2244,22 @@ mod tests {
                     control.seal_statement_visibility(stale, Some(&source)),
                     GovernedStatementVisibilitySealOutcome::Stale
                 );
+                // A foreign session with the same generation can itself be
+                // active. A token alone addresses that other session, whereas
+                // the visibility loan also checks its source.
+                if stale.session() == session {
+                    assert_eq!(
+                        control
+                            .cancel_governed_statement(
+                                stale,
+                                CancellationReason::ClusterMemory(
+                                    novarocks_failure_types::ClusterMemoryFailure::Pressure
+                                )
+                            )
+                            .unwrap(),
+                        None
+                    );
+                }
             }
             assert!(
                 !control.lock().sessions[&session.key()]
@@ -2132,13 +2271,12 @@ mod tests {
             assert!(cancellation.reason().is_none());
             drive_original_statement_actions(&slot);
             assert!(outcomes.lock().unwrap().is_empty());
-            assert_eq!(workload.snapshot().root_responsibilities, 2);
             if cancel_first {
                 assert_eq!(
                     control
                         .cancel_governed_statement(token, CancellationReason::Requested)
                         .unwrap(),
-                    Some(WorkCancellationRequestOutcome::Requested)
+                    Some(CancellationReceipt::Requested)
                 );
             }
             release.send(()).unwrap();
@@ -2150,6 +2288,17 @@ mod tests {
             };
             assert_eq!(*outcomes.lock().unwrap(), vec![expected.clone()]);
             if !cancel_first {
+                assert_eq!(
+                    control
+                        .cancel_governed_statement(
+                            token,
+                            CancellationReason::ClusterMemory(
+                                novarocks_failure_types::ClusterMemoryFailure::Pressure
+                            )
+                        )
+                        .unwrap(),
+                    None
+                );
                 assert_eq!(
                     control.cancel_session_statement(
                         session,
@@ -2199,8 +2348,206 @@ mod tests {
             );
             assert_eq!(foreign_drops.load(std::sync::atomic::Ordering::SeqCst), 1);
             drive_original_statement_actions(&slot);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
             assert!(!slot.has_sources());
+        }
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn command_return_and_cut_have_one_winner_before_join_is_observed() {
+        let (control, service, workload) = governed_control();
+        let session = register(&control, "root");
+        let begin = || {
+            service
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
+                .unwrap()
+        };
+        for returned_first in [true, false] {
+            let owner = begin();
+            let decision = owner.decision().clone();
+            let returned = decision.start_command();
+            decision.fail(crate::session_error::QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Internal,
+                "original command failure",
+            ));
+            let mut returned = Some(returned);
+            if returned_first {
+                drop(returned.take());
+            }
+            tokio::time::advance(service.termination_timeout()).await;
+            assert_eq!(
+                service.cut_statement(&decision, None).is_none(),
+                returned_first
+            );
+            drop(returned);
+            drop(owner);
+            service.command_joined(&decision);
+            assert!(decision.is_frozen());
+            assert!(service.cut_statement(&decision, None).is_none());
+        }
+        let owner = begin();
+        let decision = owner.decision().clone();
+        let returned = decision.start_command();
+        #[expect(
+            clippy::disallowed_methods,
+            reason = "The test awaits the panicking carrier directly to inspect its real JoinError"
+        )]
+        let failure = tokio::spawn(async move {
+            let _returned = returned;
+            let _original = owner;
+            panic!("original task panic");
+        })
+        .await
+        .unwrap_err();
+        assert!(failure.is_panic());
+        assert!(
+            decision.first().is_none(),
+            "unwind cannot publish OwnerDropped"
+        );
+        let cause = crate::cpu::ExecutorJobFailure::panicked(failure.into_panic());
+        let error = crate::session_error::QueryServiceError::from_failure_cause(
+            novarocks_failure_types::SharedFailureCause::new(cause),
+        );
+        assert!(decision.fail(error.clone()));
+        service.command_joined(&decision);
+        assert_eq!(decision.terminal_error(), error);
+        let next = begin();
+        assert!(next.cancellation().reason().is_none());
+        assert!(matches!(
+            next.finish(),
+            GovernedStatementFinishOutcome::Completed
+        ));
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn source_cut_observes_a_borrowed_turn_returning_before_or_after_registration() {
+        use crate::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+        use crate::session_control::{
+            GovernedActionContext, GovernedStatementAction, StatementActionValue,
+            StatementCompletionProjection,
+        };
+        use futures::FutureExt;
+        use std::sync::{
+            Barrier, Mutex,
+            atomic::{AtomicUsize, Ordering},
+        };
+        use std::task::{Context, Poll};
+        #[derive(Default)]
+        struct Receiver(Mutex<Option<RemainingQueryWork>>);
+        impl QueryReclaimer for Receiver {
+            fn continue_cleanup(&self, _: DetachedQuery, original: RemainingQueryWork) {
+                assert!(self.0.lock().unwrap().replace(original).is_none());
+            }
+            fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("unexpected terminal inventory")
+            }
+            fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("the original action can still make progress")
+            }
+        }
+        struct Loan {
+            gate: OriginalStatementGate,
+            entered: Option<Arc<Barrier>>,
+            release: Arc<Barrier>,
+        }
+        impl GovernedStatementAction for Loan {
+            fn poll_action(
+                &mut self,
+                owner: &mut GovernedActionContext<'_>,
+                cx: &mut Context<'_>,
+            ) -> Poll<Result<StatementActionValue, crate::session_error::QueryServiceError>>
+            {
+                if let Some(event) = self.entered.take() {
+                    event.wait();
+                    self.release.wait();
+                }
+                self.gate.poll_action(owner, cx)
+            }
+        }
+        for returned_first in [true, false] {
+            let (control, service, workload) = governed_control();
+            let receiver = Arc::new(Receiver::default());
+            let service = service.with_reclaimer(receiver.clone());
+            let session = register(&control, "root");
+            let slot = crate::session_control::StatementProgressSlot::empty();
+            slot.install(service.clone()).unwrap();
+            let begin = || {
+                service
+                    .begin_governed_query_statement(session, &workload.clone(), None, None, None)
+                    .unwrap()
+            };
+            let mut owner = Some(begin());
+            let decision = owner.as_ref().unwrap().decision().clone();
+            let entered = Arc::new(Barrier::new(2));
+            let release = Arc::new(Barrier::new(2));
+            let (finish, gate) = futures::channel::oneshot::channel();
+            let drops = Arc::new(AtomicUsize::new(0));
+            let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(Loan {
+                gate: OriginalStatementGate {
+                    gate,
+                    drops: drops.clone(),
+                },
+                entered: Some(entered.clone()),
+                release: release.clone(),
+            }));
+            let mut waiter = None;
+            let family = novarocks_result_types::ClientPresentationFamily::TrinoJson(
+                novarocks_result_types::TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: false,
+                    variant_binary: false,
+                    number: false,
+                },
+            );
+            service
+                .publish_statement_action_in(
+                    &mut owner,
+                    &mut action,
+                    StatementCompletionProjection::new(
+                        crate::session::StatementOutputShape::Empty,
+                        family,
+                    ),
+                    &mut waiter,
+                )
+                .unwrap()
+                .finish()
+                .unwrap();
+            let waiter = waiter.unwrap();
+            let root = slot.clone();
+            #[expect(
+                clippy::disallowed_methods,
+                reason = "The test releases and joins this blocked poller before inspecting retirement"
+            )]
+            let original = std::thread::spawn(move || drive_original_statement_actions(&root));
+            entered.wait();
+            decision.fail(crate::session_error::QueryServiceError::new(
+                crate::session_error::QueryServiceErrorKind::Internal,
+                "original error",
+            ));
+            tokio::time::advance(service.termination_timeout()).await;
+            assert!(waiter.monitor().now_or_never().is_some());
+            let mut remaining = receiver.0.lock().unwrap().take().unwrap();
+            assert!(!slot.has_sources());
+            assert!(waiter.now_or_never().unwrap().is_err());
+            let successor = begin();
+            assert_ne!(successor.token(), decision.token());
+            if !returned_first {
+                assert!(remaining.as_mut().now_or_never().is_none());
+            }
+            release.wait();
+            original.join().unwrap();
+            assert!(remaining.as_mut().now_or_never().is_none());
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            finish.send(()).unwrap();
+            drive_original_statement_actions(&slot);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
+            assert_eq!(remaining.await.ok(), Some("retired"));
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert!(successor.cancellation().reason().is_none());
+            assert!(matches!(
+                successor.finish(),
+                GovernedStatementFinishOutcome::Completed
+            ));
         }
     }
 
@@ -2212,13 +2559,7 @@ mod tests {
         slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .unwrap(),
         );
         let token = owner.as_ref().unwrap().token();
@@ -2260,7 +2601,6 @@ mod tests {
         use futures::FutureExt;
         assert!(wait.as_mut().now_or_never().is_none());
         drive_original_statement_actions(&slot);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
         release.send(()).unwrap();
         drive_original_statement_actions(&slot);
@@ -2279,9 +2619,7 @@ mod tests {
         let ready = stable_ready.take().unwrap();
         assert!(ready.result.is_ok());
         assert_eq!(ready.owner.token(), token);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         ready.owner.finish();
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
     #[test]
     fn abandoning_the_waiter_never_drops_the_original_inflight_statement() {
@@ -2291,13 +2629,7 @@ mod tests {
         slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .unwrap(),
         );
         let (release, gate) = futures::channel::oneshot::channel();
@@ -2332,15 +2664,8 @@ mod tests {
         drop(receiver.take());
         drive_original_statement_actions(&slot);
         assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         assert!(matches!(
-            service.begin_governed_query_statement(
-                session,
-                &workload.root_admission(),
-                None,
-                None,
-                None
-            ),
+            service.begin_governed_query_statement(session, &workload.clone(), None, None, None),
             Err(GovernedQueryStatementBeginError::QueryControl(
                 QueryControlError::StatementBusy
             ))
@@ -2348,7 +2673,6 @@ mod tests {
         release.send(()).unwrap();
         drive_original_statement_actions(&slot);
         assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
         assert!(!slot.has_sources());
     }
     #[test]
@@ -2403,13 +2727,7 @@ mod tests {
         let observer: Observer = Arc::new(std::sync::Mutex::new(None));
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .unwrap(),
         );
         let mut action: Option<Box<dyn crate::session_control::GovernedStatementAction>> =
@@ -2463,7 +2781,6 @@ mod tests {
             _ => panic!("the original observer receives the complete stable failure"),
         }
         assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         drop(waiter);
         drive_original_statement_actions(&slot);
         assert_eq!(
@@ -2473,10 +2790,10 @@ mod tests {
         );
         let source = control.next_statement_action(None).unwrap().1;
         drop(failure);
-        source.dispose_poisoned_for_test(&service);
-        drop(source);
-        assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        assert!(source.detach_failed(&service));
+        assert!(!slot.has_sources());
+        let _retained = std::mem::ManuallyDrop::new(source);
+        assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
     }
 
     #[test]
@@ -2538,13 +2855,7 @@ mod tests {
             let cause_drops = Arc::new(AtomicUsize::new(0));
             let mut owner = Some(
                 service
-                    .begin_governed_query_statement(
-                        session,
-                        &workload.root_admission(),
-                        None,
-                        None,
-                        None,
-                    )
+                    .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                     .unwrap(),
             );
             let mut action: Option<Box<dyn GovernedStatementAction>> =
@@ -2591,7 +2902,6 @@ mod tests {
             );
             assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
             assert_eq!(drops.load(Ordering::SeqCst), 0);
-            assert_eq!(workload.snapshot().root_responsibilities, 1);
             let mut observer = observer.take().unwrap();
             let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
             use std::future::Future;
@@ -2609,11 +2919,11 @@ mod tests {
             assert_eq!(polls.load(Ordering::SeqCst), 1);
             let source = control.next_statement_action(None).unwrap().1;
             drop(failure);
-            source.dispose_poisoned_for_test(&service);
-            drop(source);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
+            assert!(source.detach_failed(&service));
+            assert!(!slot.has_sources());
+            let _retained = std::mem::ManuallyDrop::new(source);
+            assert_eq!(drops.load(std::sync::atomic::Ordering::SeqCst), 0);
+            assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
         }
     }
 
@@ -2643,13 +2953,7 @@ mod tests {
         slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .unwrap(),
         );
         let mut action: Option<Box<dyn crate::session_control::GovernedStatementAction>> =
@@ -2698,7 +3002,6 @@ mod tests {
             crate::session_error::QueryServiceErrorKind::InvalidValue
         );
         ready.owner.finish();
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
 
     #[test]
@@ -2756,13 +3059,7 @@ mod tests {
             let drops = Arc::new(AtomicUsize::new(0));
             let mut owner = Some(
                 service
-                    .begin_governed_query_statement(
-                        session,
-                        &workload.root_admission(),
-                        None,
-                        None,
-                        None,
-                    )
+                    .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                     .unwrap(),
             );
             let mut action: Option<Box<dyn crate::session_control::GovernedStatementAction>> =
@@ -2798,16 +3095,15 @@ mod tests {
             assert!(failure.panic_payload().unwrap().is::<Cause>());
             assert_eq!(failure.external_effect_disposition(), Some(disposition));
             assert_eq!(drops.load(Ordering::SeqCst), 0);
-            assert_eq!(workload.snapshot().root_responsibilities, 1);
             drop(observer.take());
             drive_original_statement_actions(&slot);
             assert_eq!(polls.load(Ordering::SeqCst), 1);
             let source = control.next_statement_action(None).unwrap().1;
             drop(failure);
-            source.dispose_poisoned_for_test(&service);
-            drop(source);
-            assert_eq!(drops.load(Ordering::SeqCst), 1);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
+            assert!(source.detach_failed(&service));
+            assert!(!slot.has_sources());
+            let _retained = std::mem::ManuallyDrop::new(source);
+            assert_eq!(drops.load(Ordering::SeqCst), 0);
         }
     }
 
@@ -2846,13 +3142,7 @@ mod tests {
             slot.install(service.clone()).unwrap();
             let mut owner = Some(
                 service
-                    .begin_governed_query_statement(
-                        session,
-                        &workload.root_admission(),
-                        None,
-                        None,
-                        None,
-                    )
+                    .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                     .unwrap(),
             );
             let mut action: Option<Box<dyn crate::session_control::GovernedStatementAction>> =
@@ -2882,7 +3172,6 @@ mod tests {
             slot.close();
             drive_original_statement_actions(&slot);
             assert!(!slot.has_sources());
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
             let mut observer = observer.take().unwrap();
             let mut cx = std::task::Context::from_waker(futures::task::noop_waker_ref());
             match std::pin::Pin::new(&mut observer).poll(&mut cx) {
@@ -2902,13 +3191,7 @@ mod tests {
         slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .unwrap(),
         );
         let token = owner.as_ref().unwrap().token();
@@ -2947,164 +3230,8 @@ mod tests {
         assert_eq!(refusal.finish(), Err(QueryControlError::StatementBusy));
         drop(action);
         owner.take().unwrap().protocol_fail();
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
-    #[test]
-    fn abandoned_statement_cleanup_wake_panic_keeps_the_same_source_and_owner() {
-        use std::future::Future;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-        type OriginalWait = std::pin::Pin<Box<dyn Future<Output = ()> + Send>>;
-        struct CleanupCause(Arc<AtomicUsize>);
-        impl Drop for CleanupCause {
-            fn drop(&mut self) {
-                self.0.fetch_add(1, Ordering::SeqCst);
-            }
-        }
-        struct PanicOnce {
-            cause: Mutex<Option<CleanupCause>>,
-        }
-        impl std::task::Wake for PanicOnce {
-            fn wake(self: Arc<Self>) {
-                self.wake_by_ref();
-            }
-            fn wake_by_ref(self: &Arc<Self>) {
-                let cause = self.cause.lock().unwrap().take();
-                if let Some(cause) = cause {
-                    std::panic::panic_any(cause);
-                }
-            }
-        }
-        struct ArmActualCleanupWake {
-            workload: Arc<WorkloadControl>,
-            wait: Arc<Mutex<Option<OriginalWait>>>,
-            wake: Arc<PanicOnce>,
-        }
-        impl crate::session_control::GovernedStatementAction for ArmActualCleanupWake {
-            fn poll_action(
-                &mut self,
-                _: &mut crate::session_control::GovernedActionContext<'_>,
-                _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<
-                Result<
-                    crate::session_control::StatementActionValue,
-                    crate::session_error::QueryServiceError,
-                >,
-            > {
-                std::task::Poll::Ready(Ok(crate::session_control::StatementActionValue::Ok(
-                    crate::session_control::StatementCommandCompletion::empty(),
-                )))
-            }
-        }
-        impl Drop for ArmActualCleanupWake {
-            fn drop(&mut self) {
-                // Arm the REAL authority waiter after action exit and before
-                // the original root/permit cleanup. No injected cleanup hook.
-                let workload = Arc::clone(&self.workload);
-                let marker = workload.progress_revision();
-                let mut waiting: OriginalWait = Box::pin(async move {
-                    workload.wait_progress(marker).await;
-                });
-                let waker = std::task::Waker::from(Arc::clone(&self.wake));
-                assert!(
-                    waiting
-                        .as_mut()
-                        .poll(&mut std::task::Context::from_waker(&waker))
-                        .is_pending()
-                );
-                *self.wait.lock().unwrap() = Some(waiting);
-            }
-        }
-        let (control, service, workload) = governed_control();
-        let workload = Arc::new(workload);
-        let session = register(&control, "root");
-        let slot = crate::session_control::StatementProgressSlot::empty();
-        slot.install(service.clone()).unwrap();
-        let drops = Arc::new(AtomicUsize::new(0));
-        let wake = Arc::new(PanicOnce {
-            cause: Mutex::new(Some(CleanupCause(Arc::clone(&drops)))),
-        });
-        let wait = Arc::new(Mutex::new(None));
-        let mut owner = Some(
-            service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
-                .unwrap(),
-        );
-        let token = owner.as_ref().unwrap().token();
-        let mut action: Option<Box<dyn crate::session_control::GovernedStatementAction>> =
-            Some(Box::new(ArmActualCleanupWake {
-                workload: Arc::clone(&workload),
-                wait: Arc::clone(&wait),
-                wake,
-            }));
-        let mut receiver = None;
-        service
-            .publish_statement_action_in(
-                &mut owner,
-                &mut action,
-                crate::session_control::StatementCompletionProjection::new(
-                    crate::session::StatementOutputShape::Empty,
-                    novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                        novarocks_result_types::TrinoJsonFacts {
-                            parametric_datetime: true,
-                            parametric_interval: false,
-                            variant: false,
-                            variant_binary: false,
-                            number: false,
-                        },
-                    ),
-                ),
-                &mut receiver,
-            )
-            .unwrap()
-            .finish()
-            .unwrap();
-        drop(receiver.take());
-        // Settle the original cancellation delivery so the waiter below arms
-        // for the true completion callback rather than an older ready intent.
-        drive_original_statement_actions(&slot);
-        let failure = slot.failure().expect("actual cleanup wake preserved");
-        assert!(failure.panic_payload().unwrap().is::<CleanupCause>());
-        assert_eq!(drops.load(Ordering::SeqCst), 0);
-        assert!(
-            slot.has_sources(),
-            "callback panic cannot detach the sole stable receiver"
-        );
-        assert_eq!(
-            control.finish_governed_statement(token),
-            GovernedStatementFinishOutcome::Stale
-        );
-        let source = control.next_statement_action(None).unwrap().1;
-        assert!(
-            !source.is_settled(),
-            "partial cleanup is not a terminal receipt"
-        );
-        assert!(matches!(
-            service.begin_governed_query_statement(
-                session,
-                &workload.root_admission(),
-                None,
-                None,
-                None
-            ),
-            Err(GovernedQueryStatementBeginError::QueryControl(
-                QueryControlError::StatementBusy
-            ))
-        ));
-        let waiting = wait.lock().unwrap().take();
-        drop(waiting);
-        drop(failure);
-        source.dispose_poisoned_for_test(&service);
-        drop(source);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
-        assert_eq!(workload.snapshot().businesses, 0);
-    }
+
     struct OriginalLocalExplainGate {
         gate: futures::channel::oneshot::Receiver<()>,
         dropped: Arc<std::sync::atomic::AtomicUsize>,
@@ -3161,46 +3288,33 @@ mod tests {
     async fn original_local_statement(
         control: &Arc<QueryApplicationControl>,
         service: &QueryControlService,
-        workload: &WorkloadControl,
+        workload: &StatementService,
         _id: u32,
     ) -> crate::session_control::GovernedQueryStatementOwner {
         let session = register(control, "root");
         service
             .begin_queued_governed_query_statement_with_result(
                 session,
-                &workload.root_admission(),
+                &workload.clone(),
                 None,
                 None,
                 None,
-                novarocks_workload_control::ResultWindowClass::Local,
+                novarocks_query_results::ResultWindowClass::Local,
+                novarocks_query_admission::StatementScheduling::for_default_group(),
             )
             .await
             .unwrap()
     }
-    fn local_workload() -> (
-        WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
-    ) {
-        local_workload_with_config(WorkloadConfig::default())
+    fn local_workload() -> (StatementService, novarocks_query_results::QueryResults) {
+        local_workload_with_config(AdmissionConfig::default())
     }
 
     fn local_workload_with_config(
-        config: WorkloadConfig,
-    ) -> (
-        WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
-    ) {
-        let workload = WorkloadControl::try_new(
-            config,
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        config: AdmissionConfig,
+    ) -> (StatementService, novarocks_query_results::QueryResults) {
+        let workload = StatementService::new(config, std::task::Waker::wake).unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
         (workload, capacity)
     }
 
@@ -3219,9 +3333,15 @@ mod tests {
         verify_original_statement_clock(OriginalSessionClockCase::CancelPreparation).await;
     }
 
+    #[tokio::test(start_paused = true)]
+    async fn prepared_statement_keeps_the_original_closed_queue_decision() {
+        verify_original_statement_clock(OriginalSessionClockCase::ClosedWhileQueued).await;
+    }
+
     enum OriginalSessionClockCase {
         Success,
         QueuedExpiry,
+        ClosedWhileQueued,
         CancelPreparation,
     }
 
@@ -3234,7 +3354,7 @@ mod tests {
         };
         use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
         use futures::FutureExt;
-        use novarocks_workload_control::ResultWindowClass;
+        use novarocks_query_results::ResultWindowClass;
         use std::{
             future::Future,
             sync::atomic::{AtomicBool, AtomicUsize, Ordering},
@@ -3247,15 +3367,18 @@ mod tests {
         struct OriginalPreparation {
             release: Option<futures::channel::oneshot::Receiver<()>>,
             complete: futures::channel::oneshot::Receiver<()>,
-            scope: novarocks_workload_control::WorkScope,
+            scope: crate::cancellation::deadlines::StatementContext,
             queue: Option<SessionQueryAdmission>,
             received: bool,
             preparation_pending: Arc<AtomicBool>,
             drops: Arc<AtomicUsize>,
         }
         impl OriginalPreparation {
-            fn cancelled(owner: &GovernedActionContext<'_>, error: WorkError) -> QueryServiceError {
-                assert!(matches!(error, WorkError::Cancelled(_)), "{error:?}");
+            fn cancelled(
+                owner: &GovernedActionContext<'_>,
+                error: StatementError,
+            ) -> QueryServiceError {
+                assert!(matches!(error, StatementError::Cancelled(_)), "{error:?}");
                 let view = QueryCancellationView::governed(
                     owner.cancellation().clone(),
                     owner.timeout_ms(),
@@ -3277,18 +3400,19 @@ mod tests {
                 cx: &mut Context<'_>,
             ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
                 assert_eq!(owner.scope().id(), self.scope.id());
-                assert!(owner.cancellation().is_for_scope(&self.scope));
+                assert!(owner.cancellation().belongs_to(&self.scope));
                 if let Some(gate) = &mut self.release {
                     let alias = owner.result_window_alias().unwrap();
-                    assert!(alias.is_root_backed_internal() && alias.is_for_scope(&self.scope));
+                    assert!(alias.is_preparation() && alias.belongs_to(self.scope.results()));
                     if std::pin::Pin::new(gate).poll(cx).is_pending() {
                         self.preparation_pending.store(true, Ordering::SeqCst);
                         return Poll::Pending;
                     }
                     self.release.take();
-                    match owner
-                        .queue_after_session_preparation(Some(Duration::from_millis(TIMEOUT_MS)))
-                    {
+                    match owner.queue_after_session_preparation(
+                        Some(Duration::from_millis(TIMEOUT_MS)),
+                        novarocks_resource_group_types::QueryPriority::DEFAULT,
+                    ) {
                         Ok(queue) => self.queue = Some(queue),
                         Err(SessionQueryAdmissionError::BindDeadline(error)) => {
                             assert!(owner.cancellation().deadline().is_none());
@@ -3303,10 +3427,23 @@ mod tests {
                     let mut grant = match queue.as_mut().poll(cx) {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(Ok(grant)) => Some(grant),
+                        Poll::Ready(Err(error @ StatementError::Admission(_))) => {
+                            return Poll::Ready(Err(crate::session_outcome::governed_statement_begin_error(
+                                crate::session_control::GovernedQueryStatementBeginError::Admission(error)
+                            )));
+                        }
                         Poll::Ready(Err(error)) => {
                             return Poll::Ready(Err(Self::cancelled(owner, error)));
                         }
                     };
+                    // The stable position already owns the permit, although
+                    // the original Action has not installed its window yet.
+                    assert!(
+                        std::sync::Arc::ptr_eq(
+                            &owner.decision().unwrap().place,
+                            self.scope.place()
+                        ) && self.scope.place().is_granted()
+                    );
                     owner.accept_session_query_grant_in(&mut grant).unwrap();
                     assert!(grant.is_none());
                     self.queue.take();
@@ -3315,7 +3452,7 @@ mod tests {
                 assert!(self.received);
                 let alias = owner.result_window_alias().unwrap();
                 assert_eq!(alias.class(), ResultWindowClass::Client);
-                assert!(alias.is_for_scope(&self.scope));
+                assert!(alias.belongs_to(self.scope.results()));
                 assert_eq!(owner.timeout_ms(), Some(TIMEOUT_MS));
                 if std::pin::Pin::new(&mut self.complete).poll(cx).is_pending() {
                     return Poll::Pending;
@@ -3328,18 +3465,21 @@ mod tests {
 
         let control = Arc::new(QueryApplicationControl::default());
         let service = QueryControlService::new(control.clone());
-        let config = WorkloadConfig {
+        let config = AdmissionConfig {
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
+            ..AdmissionConfig::default()
         };
         let (workload, capacity) = local_workload_with_config(config);
-        let hold_permit = matches!(case, OriginalSessionClockCase::QueuedExpiry);
+        let hold_permit = matches!(
+            case,
+            OriginalSessionClockCase::QueuedExpiry | OriginalSessionClockCase::ClosedWhileQueued
+        );
         let held = if hold_permit {
             Some(
                 service
                     .begin_queued_governed_query_statement(
                         register(&control, "root"),
-                        &workload.root_admission(),
+                        &workload.clone(),
                         None,
                         None,
                         None,
@@ -3358,9 +3498,10 @@ mod tests {
             service
                 .begin_governed_query_session_preparation(
                     session,
-                    &workload.root_admission(),
+                    &workload.clone(),
                     Arc::<str>::from("WITH SESSION query_max_run_time = '500ms' SELECT 1"),
                     ResultWindowClass::Client,
+                    novarocks_query_admission::ResourceGroup::Default,
                 )
                 .unwrap(),
         );
@@ -3410,10 +3551,9 @@ mod tests {
         assert!(preparation_pending.load(Ordering::SeqCst));
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
         assert_eq!(
-            workload.snapshot().root_responsibilities,
-            previously_admitted + 1
+            workload.admission.snapshot().admitted_queries,
+            previously_admitted
         );
-        assert_eq!(workload.snapshot().admitted_queries, previously_admitted);
         assert_eq!(workload.next_deadline(), None);
         assert_eq!(early.governed_timeout_for_scope(&scope).unwrap(), None);
 
@@ -3434,9 +3574,8 @@ mod tests {
             );
             assert!(wait.as_mut().now_or_never().is_none());
             assert_eq!(drops.load(Ordering::SeqCst), 0);
-            assert_eq!(workload.snapshot().root_responsibilities, 1);
-            assert_eq!(workload.snapshot().admitted_queries, 0);
-            assert_eq!(workload.snapshot().admission_records, 0);
+            assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+            assert_eq!(workload.admission.snapshot().queued_queries, 0);
             assert_eq!(early.governed_timeout_for_scope(&scope).unwrap(), None);
         }
         let cut = tokio::time::Instant::now();
@@ -3452,20 +3591,21 @@ mod tests {
                 early.governed_timeout_for_scope(&scope).unwrap(),
                 Some(TIMEOUT_MS)
             );
-            assert_eq!(workload.snapshot().admitted_queries, 1);
-            assert_eq!(
-                workload.snapshot().root_responsibilities,
-                previously_admitted + 1
-            );
+            assert_eq!(workload.admission.snapshot().admitted_queries, 1);
         }
 
-        if hold_permit {
+        if matches!(case, OriginalSessionClockCase::ClosedWhileQueued) {
+            assert_eq!(workload.admission.snapshot().queued_queries, 1);
+            workload.admission.close();
+            assert_eq!(workload.admission.snapshot().queued_queries, 0);
             assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-            assert_eq!(workload.snapshot().admission_records, 1);
+        } else if hold_permit {
+            assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+            assert_eq!(workload.admission.snapshot().queued_queries, 1);
             tokio::time::advance(Duration::from_millis(TIMEOUT_MS - 1)).await;
             workload.expire_deadlines();
             assert!(early.reason().is_none());
-            assert_eq!(workload.snapshot().admission_records, 1);
+            assert_eq!(workload.admission.snapshot().queued_queries, 1);
             tokio::time::advance(Duration::from_millis(2)).await;
             workload.expire_deadlines();
             assert_eq!(
@@ -3476,7 +3616,7 @@ mod tests {
             );
         } else if matches!(case, OriginalSessionClockCase::Success) {
             assert_eq!(capacity.snapshot().held_positions, [1, 0, 0, 0]);
-            assert_eq!(workload.snapshot().admission_records, 0);
+            assert_eq!(workload.admission.snapshot().queued_queries, 0);
             tokio::time::advance(Duration::from_millis(40)).await;
             assert_eq!(tokio::time::Instant::now(), cut + Duration::from_millis(40));
             assert!(early.reason().is_none());
@@ -3499,17 +3639,27 @@ mod tests {
         let ready = ready.unwrap();
         assert_eq!(ready.owner.token(), original_token);
         if let Some(held) = held {
-            let error = ready.result.err().expect("queued statement times out");
-            assert_eq!(error.kind(), QueryServiceErrorKind::Timeout);
-            assert_eq!(
-                error.user_error().unwrap().code().as_str(),
-                "query.execution.deadline_exceeded"
-            );
-            assert_eq!(
-                ready.owner.finish(),
-                GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
-            );
-            assert_eq!(workload.snapshot().admitted_queries, 1);
+            let error = ready
+                .result
+                .err()
+                .expect("queued statement must not execute");
+            if matches!(case, OriginalSessionClockCase::ClosedWhileQueued) {
+                assert_eq!(error.kind(), QueryServiceErrorKind::CoordinatorDraining);
+                assert!(early.reason().is_none());
+                assert!(scope.observation().admission.granted_at().is_none());
+                ready.owner.finish();
+            } else {
+                assert_eq!(error.kind(), QueryServiceErrorKind::Timeout);
+                assert_eq!(
+                    error.user_error().unwrap().code().as_str(),
+                    "query.execution.deadline_exceeded"
+                );
+                assert_eq!(
+                    ready.owner.finish(),
+                    GovernedStatementFinishOutcome::Cancelled(CancellationReason::DeadlineExceeded)
+                );
+            }
+            assert_eq!(workload.admission.snapshot().admitted_queries, 1);
             assert_eq!(held.finish(), GovernedStatementFinishOutcome::Completed);
         } else if matches!(case, OriginalSessionClockCase::CancelPreparation) {
             let error = ready
@@ -3537,9 +3687,8 @@ mod tests {
             );
         }
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(workload.snapshot().admitted_queries, 0);
-        assert_eq!(workload.snapshot().admission_records, 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+        assert_eq!(workload.admission.snapshot().queued_queries, 0);
     }
 
     #[tokio::test]
@@ -3588,7 +3737,6 @@ mod tests {
         drive_original_statement_actions(&slot);
         assert_eq!(dropped.load(std::sync::atomic::Ordering::SeqCst), 1);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
     }
     #[tokio::test]
     async fn local_ready_is_stable_before_tail_panic_and_protocol_transfer_is_pure() {
@@ -3724,26 +3872,49 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }
 
-    #[tokio::test]
+    #[tokio::test(start_paused = true)]
     async fn original_residual_outlives_business_and_session_without_holding_result_window() {
         use crate::session_control::{
             GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
         };
-        use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass};
+        use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
         use std::sync::atomic::{AtomicUsize, Ordering};
         type DuringRetirement = Arc<Mutex<Option<Box<dyn FnOnce() + Send>>>>;
+        use crate::reclaim::{DetachedQuery, QueryReclaimer, RemainingQueryWork};
+        use futures::FutureExt;
+        #[derive(Default)]
+        struct Receiver(Mutex<Vec<RemainingQueryWork>>);
+        impl QueryReclaimer for Receiver {
+            fn continue_cleanup(&self, _: DetachedQuery, original: RemainingQueryWork) {
+                self.0.lock().unwrap().push(original);
+            }
+            fn hold(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("unexpected terminal inventory")
+            }
+            fn retain(&self, _: DetachedQuery, _: Box<dyn Send>) {
+                panic!("the original residual can progress")
+            }
+        }
         struct Tail {
+            local: bool,
             during_retirement: DuringRetirement,
             gate: futures::channel::oneshot::Receiver<()>,
             dropped: Arc<AtomicUsize>,
             control: std::sync::Weak<QueryApplicationControl>,
         }
         impl GovernedStatementResidual for Tail {
+            fn local_cleanup_pending(&self) -> bool {
+                self.local
+            }
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 assert!(
                     self.control
                         .upgrade()
@@ -3759,7 +3930,7 @@ mod tests {
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("actual retirement sender");
-                    Ok(())
+                    Ok(crate::session_control::ResidualDisposition::Retired)
                 })
             }
         }
@@ -3810,22 +3981,16 @@ mod tests {
             }
         }
         let control = Arc::new(QueryApplicationControl::default());
-        let service = QueryControlService::new(control.clone());
-        let config = WorkloadConfig {
+        let receiver = Arc::new(Receiver::default());
+        let service = QueryControlService::new(control.clone()).with_reclaimer(receiver.clone());
+        let mut monitors = Vec::new();
+        let config = AdmissionConfig {
             query_concurrency_limit: 1,
-            ..WorkloadConfig::default()
+            ..AdmissionConfig::default()
         };
-        let workload = WorkloadControl::try_new(
-            config,
-            ResourceConfig {
-                total_bytes: 1024,
-                control_bytes: 128,
-                per_scope_bytes: 896,
-            },
-        )
-        .unwrap();
-        let capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        let workload = StatementService::new(config, std::task::Waker::wake).unwrap();
+        let capacity = workload.results.clone();
+        workload.admission.open();
         let slot = crate::session_control::StatementProgressSlot::empty();
         slot.install(service.clone()).unwrap();
         let session = register(&control, "root");
@@ -3838,11 +4003,12 @@ mod tests {
                 service
                     .begin_queued_governed_query_statement_with_result(
                         session,
-                        &workload.root_admission(),
+                        &workload.clone(),
                         None,
                         None,
                         None,
                         ResultWindowClass::Local,
+                        novarocks_query_admission::StatementScheduling::for_default_group(),
                     )
                     .await
                     .expect("same session can start its next real statement"),
@@ -3853,6 +4019,7 @@ mod tests {
             let mut action: Option<Box<dyn GovernedStatementAction>> = Some(Box::new(Action {
                 window: owner.as_ref().unwrap().result_window_alias(),
                 tail: Some(Box::new(Tail {
+                    local: index == 1,
                     during_retirement: during_retirement.clone(),
                     gate,
                     dropped: tail_drops.clone(),
@@ -3882,6 +4049,7 @@ mod tests {
                 .unwrap()
                 .finish()
                 .unwrap();
+            monitors.push(Box::pin(waiter.as_ref().unwrap().monitor()));
             // Let the first business observer run exactly while the supervisor
             // holds the pending residual. The residual may need client progress
             // before it can send its own next wake.
@@ -3916,6 +4084,10 @@ mod tests {
                 .unwrap();
             let ready = ready.take().unwrap();
             assert!(ready.result.is_ok());
+            // Even local GC cannot time out before success is settled.
+            let observer = monitors.last_mut().unwrap();
+            tokio::time::advance(service.termination_timeout()).await;
+            assert!(observer.as_mut().now_or_never().is_none());
             ready.owner.finish();
             assert_eq!(
                 capacity.snapshot().held_positions,
@@ -3923,14 +4095,25 @@ mod tests {
                 "residual does not retain the result window"
             );
             assert_eq!(
-                workload.snapshot().root_responsibilities,
+                control.lock().statement_sources.len(),
                 index + 1,
-                "same root remains actual residual owner"
+                "each pending tail has a live source"
             );
             drive_original_statement_actions(&slot);
             assert!(slot.has_sources());
         }
         assert_eq!(control.lock().statement_sources.len(), 3);
+        tokio::time::advance(service.termination_timeout()).await;
+        for (index, observer) in monitors.iter_mut().enumerate() {
+            assert_eq!(observer.as_mut().now_or_never().is_some(), index == 1);
+        }
+        assert_eq!(
+            control.lock().statement_sources.len(),
+            2,
+            "only active local GC can detach"
+        );
+        let mut detached = receiver.0.lock().unwrap().pop().unwrap();
+        assert!(detached.as_mut().now_or_never().is_none());
         control.unregister_session(session);
         assert!(
             slot.has_sources(),
@@ -3939,22 +4122,19 @@ mod tests {
         slot.close();
         drive_original_statement_actions(&slot);
         assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 3);
         for release in releases {
             release.send(()).unwrap();
         }
         drive_original_statement_actions(&slot);
+        assert_eq!(tail_drops.load(Ordering::SeqCst), 2);
+        assert_eq!(detached.await.ok(), Some("retired"));
         assert_eq!(tail_drops.load(Ordering::SeqCst), 3);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
         assert!(
             !slot.has_sources(),
             "same original root sees actual retirement"
         );
-        workload.close_admission();
-        assert!(
-            workload.shutdown().is_ok(),
-            "same WC must actually drain after all three real tails"
-        );
+        workload.admission.close();
+        assert_eq!(workload.admission.snapshot().admitted_queries, 0);
         assert!(
             ready_during_retirement,
             "a pending retirement cannot block a closed business result"
@@ -3982,8 +4162,12 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 std::panic::panic_any(self.cause.take().expect("original opaque cause"));
             }
@@ -4021,13 +4205,7 @@ mod tests {
         slot.install(service.clone()).unwrap();
         let mut owner = Some(
             service
-                .begin_governed_query_statement(
-                    session,
-                    &workload.root_admission(),
-                    None,
-                    None,
-                    None,
-                )
+                .begin_governed_query_statement(session, &workload.clone(), None, None, None)
                 .unwrap(),
         );
         let polls = Arc::new(AtomicUsize::new(0));
@@ -4074,24 +4252,17 @@ mod tests {
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         assert_eq!(drops.load(Ordering::SeqCst), 0);
         assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
-        assert_eq!(workload.snapshot().root_responsibilities, 1);
         drop(waiter.take());
         drive_original_statement_actions(&slot);
         assert_eq!(polls.load(Ordering::SeqCst), 1);
         let source = control.next_statement_action(None).unwrap().1;
-        source.dispose_poisoned_for_test(&service);
-        assert_eq!(drops.load(Ordering::SeqCst), 1);
-        assert_eq!(workload.snapshot().root_responsibilities, 0);
+        assert!(source.detach_failed(&service));
         assert!(!slot.has_sources());
-        assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+        let _retained = std::mem::ManuallyDrop::new(source);
         drop(packet);
-        assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-        drop(source);
-        workload.close_admission();
-        assert!(
-            workload.shutdown().is_ok(),
-            "explicit actual test disposition must drain the same WC"
-        );
+        assert_eq!(drops.load(Ordering::SeqCst), 0);
+        assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+        workload.admission.close();
     }
 
     #[tokio::test]
@@ -4118,8 +4289,12 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 _: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 self.polls.fetch_add(1, Ordering::SeqCst);
                 std::panic::panic_any(self.cause.take().expect("original retirement cause"));
             }
@@ -4240,7 +4415,6 @@ mod tests {
                 );
             }
             assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-            assert_eq!(workload.snapshot().root_responsibilities, 1);
             assert!(
                 slot.has_sources(),
                 "retirement failure is not source retirement"
@@ -4255,21 +4429,14 @@ mod tests {
             );
             assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
             assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
-            assert_eq!(workload.snapshot().root_responsibilities, 1);
             assert!(Arc::ptr_eq(&packet, &slot.failure().unwrap()));
-            source.dispose_poisoned_for_test(&service);
-            assert_eq!(tail_drops.load(Ordering::SeqCst), 1);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
+            assert!(source.detach_failed(&service));
             assert!(!slot.has_sources());
-            assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+            let _retained = std::mem::ManuallyDrop::new(source);
             drop(packet);
-            assert_eq!(cause_drops.load(Ordering::SeqCst), 1);
-            drop(source);
-            workload.close_admission();
-            assert!(
-                workload.shutdown().is_ok(),
-                "explicit same-owner disposition drains WC"
-            );
+            assert_eq!(tail_drops.load(Ordering::SeqCst), 0);
+            assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
+            workload.admission.close();
         }
     }
     #[tokio::test]
@@ -4374,6 +4541,96 @@ mod tests {
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
     }
     #[tokio::test]
+    async fn command_transfer_fills_missing_effect_from_the_original_decision() {
+        use crate::api::{PublicationFacts, StatementExternalEffectDisposition::*};
+        use crate::session::StatementOutputShape;
+        use crate::session_control::{
+            StatementActionReady, StatementActionValue, StatementCommandCompletion,
+        };
+        use novarocks_result_types::{ClientPresentationFamily, TrinoJsonFacts};
+
+        #[derive(Clone, Copy, Debug, PartialEq)]
+        enum Stage {
+            Unopened,
+            Opened,
+            Authorized,
+            Observed,
+            FrozenBeforeObservation,
+            BranchDelete,
+        }
+        use Stage::*;
+        for (stage, expected) in [
+            (Unopened, None),
+            (Opened, Some(KnownUncommitted)),
+            (Authorized, Some(CommitUnknown)),
+            (Observed, Some(KnownCommitted)),
+            (FrozenBeforeObservation, Some(CommitUnknown)),
+            (BranchDelete, Some(KnownCommitted)),
+        ] {
+            let control = Arc::new(QueryApplicationControl::default());
+            let service = QueryControlService::new(control.clone());
+            let (workload, capacity) = local_workload();
+            let owner = original_local_statement(&control, &service, &workload, 7).await;
+            let decision = owner.decision();
+            if stage != Unopened {
+                let operation = decision.operation().unwrap();
+                if stage != Opened {
+                    assert!(operation.authorize());
+                }
+                if stage == FrozenBeforeObservation {
+                    decision.freeze().unwrap();
+                }
+                if matches!(stage, Observed | FrozenBeforeObservation | BranchDelete) {
+                    operation.observe(
+                        PublicationFacts {
+                            disposition: Some(KnownCommitted),
+                            confirmed_deletion: false,
+                        },
+                        true,
+                    );
+                }
+            }
+            let (completion, shape) = if stage == BranchDelete {
+                (
+                    StatementCommandCompletion::no_count(),
+                    StatementOutputShape::Rows,
+                )
+            } else {
+                (
+                    StatementCommandCompletion::empty(),
+                    StatementOutputShape::Empty,
+                )
+            };
+            let mut ready =
+                StatementActionReady::new(Ok(StatementActionValue::Ok(completion)), owner);
+            ready.prepare_completion(
+                shape,
+                ClientPresentationFamily::TrinoJson(TrinoJsonFacts {
+                    parametric_datetime: true,
+                    parametric_interval: false,
+                    variant: false,
+                    variant_binary: false,
+                    number: false,
+                }),
+            );
+            let mut output = None;
+            StatementActionReady::transfer_protocol_in(&mut Some(ready), &mut output).unwrap();
+            let output = output.unwrap();
+            assert_eq!(output.external_effect_disposition(), expected, "{stage:?}");
+            let crate::protocol_delivery::QuerySessionOutput::GovernedCompletion(result) = output
+            else {
+                panic!("expected original command completion at {stage:?}")
+            };
+            let (actual, rows, mut protocol) = result.into_parts_with_rows();
+            assert_eq!(actual, completion);
+            assert_eq!(rows.is_some(), stage == BranchDelete);
+            drop(rows);
+            let _ = protocol.complete();
+            assert_eq!(capacity.snapshot().held_positions, [0; 4]);
+        }
+    }
+
+    #[tokio::test]
     async fn post_transfer_failures_retain_original_effect_cause_and_last_window_alias() {
         use crate::api::StatementExternalEffectDisposition;
         use crate::session_control::{
@@ -4418,6 +4675,9 @@ mod tests {
             slot.install(service.clone()).unwrap();
             let mut owner = Some(original_local_statement(&control, &service, &workload, 7).await);
             let token = owner.as_ref().unwrap().token();
+            // The action already collected a stronger effect. Transferring
+            // its result must not replace it with this uncommitted operation.
+            let _uncommitted = owner.as_ref().unwrap().decision().operation().unwrap();
             let mut action: Option<Box<dyn GovernedStatementAction>> =
                 Some(Box::new(OriginalCompletion(completion, effect)));
             let mut wait = None;
@@ -4500,10 +4760,10 @@ mod tests {
                     .expect_err("actual original backing envelope refuses overflow");
                 assert_eq!(
                     failure,
-                    novarocks_workload_control::WorkError::ArithmeticOverflow
+                    novarocks_query_results::ResultError::ArithmeticOverflow
                 );
                 let _ = protocol.fail();
-                SharedFailureCause::new(failure)
+                SharedFailureCause::new(StatementError::from(failure))
             };
             let error = crate::session_error::QueryServiceError::from_failure_cause(source.clone())
                 .attach_external_effect_disposition(
@@ -4527,7 +4787,6 @@ mod tests {
             );
             drop(physical);
             assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
         }
     }
 
@@ -4548,12 +4807,16 @@ mod tests {
             fn poll_retirement(
                 &mut self,
                 cx: &mut std::task::Context<'_>,
-            ) -> std::task::Poll<Result<(), crate::api::StatementBackendHealthFailure>>
-            {
+            ) -> std::task::Poll<
+                Result<
+                    crate::session_control::ResidualDisposition,
+                    crate::api::StatementBackendHealthFailure,
+                >,
+            > {
                 use std::future::Future;
                 std::pin::Pin::new(&mut self.gate).poll(cx).map(|result| {
                     result.expect("same original residual exit sender");
-                    Ok(())
+                    Ok(crate::session_control::ResidualDisposition::Retired)
                 })
             }
         }
@@ -4647,7 +4910,6 @@ mod tests {
                 drop(last_alias);
                 drive_original_statement_actions(&slot);
                 assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-                assert_eq!(workload.snapshot().root_responsibilities, 0);
                 assert_eq!(drops.load(Ordering::SeqCst), 1);
                 continue;
             }
@@ -4729,7 +4991,6 @@ mod tests {
             drop(last_alias);
             drive_original_statement_actions(&slot);
             assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-            assert_eq!(workload.snapshot().root_responsibilities, 0);
             assert_eq!(drops.load(Ordering::SeqCst), 1);
             assert!(
                 projection_error.is_none(),

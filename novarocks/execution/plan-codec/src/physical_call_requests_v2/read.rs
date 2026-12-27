@@ -1156,7 +1156,6 @@ pub fn decode_call_requests_with_creator_in<H>(
 }
 
 #[cfg(test)]
-#[path = "read_tests.rs"]
 mod tests;
 
 /// Borrowed fields of the two disjoint request-address vocabularies. The

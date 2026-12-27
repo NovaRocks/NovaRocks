@@ -24,7 +24,7 @@ from
 where
 i_manufact_id = 350
 and i_item_sk = ws_item_sk 
-and d_date between '2000-01-27' and 
+and d_date between DATE '2000-01-27' and 
         date_add('day', 90, CAST('2000-01-27' AS DATE))
 and d_date_sk = ws_sold_date_sk 
 and ws_ext_discount_amt  
@@ -36,7 +36,7 @@ and ws_ext_discount_amt
            ,date_dim
          WHERE 
               ws_item_sk = i_item_sk 
-          and d_date between '2000-01-27' and
+          and d_date between DATE '2000-01-27' and
                              date_add('day', 90, CAST('2000-01-27' AS DATE))
           and d_date_sk = ws_sold_date_sk 
       ) 

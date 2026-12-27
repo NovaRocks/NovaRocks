@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Narrow provider-operation ports owned by the MV product.
+//! Narrow connector-operation ports owned by the MV product.
 
 use std::fmt;
 
@@ -24,10 +24,9 @@ use crate::product::{
     MvProductErrorKind, MvRefreshAttemptIdentity, MvStagedTarget, MvTarget,
 };
 use crate::publication::MvRefreshPublicationFinalizationFacts;
-use crate::readiness::MvDropReadiness;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum MvProviderFailureKind {
+pub enum MvConnectorFailureKind {
     InvalidRequest,
     Unavailable,
     KnownUncommitted,
@@ -38,16 +37,16 @@ pub enum MvProviderFailureKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct MvProviderFailure {
-    kind: MvProviderFailureKind,
+pub struct MvConnectorFailure {
+    kind: MvConnectorFailureKind,
     message: String,
     original_failure: Option<novarocks_failure_types::SharedFailureCause>,
     compile_control: Option<novarocks_scalar_types::CompileControlError>,
     analyze_error: Option<novarocks_sql::analyze_error::AnalyzeError>,
 }
 
-impl MvProviderFailure {
-    pub fn new(kind: MvProviderFailureKind, message: impl Into<String>) -> Self {
+impl MvConnectorFailure {
+    pub fn new(kind: MvConnectorFailureKind, message: impl Into<String>) -> Self {
         Self {
             kind,
             message: message.into(),
@@ -87,8 +86,8 @@ impl MvProviderFailure {
     ) -> Self {
         if matches!(
             self.kind,
-            MvProviderFailureKind::CommitUnknown
-                | MvProviderFailureKind::KnownCommittedFinalizeFailed
+            MvConnectorFailureKind::CommitUnknown
+                | MvConnectorFailureKind::KnownCommittedFinalizeFailed
         ) {
             self.analyze_error = None;
             return self;
@@ -101,7 +100,7 @@ impl MvProviderFailure {
         self.analyze_error.as_ref()
     }
 
-    pub const fn kind(&self) -> MvProviderFailureKind {
+    pub const fn kind(&self) -> MvConnectorFailureKind {
         self.kind
     }
 
@@ -109,19 +108,21 @@ impl MvProviderFailure {
         &self.message
     }
 
-    /// The product keeps the provider outcome class; in particular an unknown
+    /// The product keeps the connector outcome class; in particular an unknown
     /// commit cannot become a normal retryable availability error.
     pub fn into_product_error(self) -> MvProductError {
         let kind = match self.kind {
-            MvProviderFailureKind::InvalidRequest => MvProductErrorKind::InvalidRequest,
-            MvProviderFailureKind::Unavailable => MvProductErrorKind::Unavailable,
-            MvProviderFailureKind::KnownUncommitted => MvProductErrorKind::ProviderKnownUncommitted,
-            MvProviderFailureKind::CommitUnknown => MvProductErrorKind::CommitUnknown,
-            MvProviderFailureKind::KnownCommittedFinalizeFailed => {
+            MvConnectorFailureKind::InvalidRequest => MvProductErrorKind::InvalidRequest,
+            MvConnectorFailureKind::Unavailable => MvProductErrorKind::Unavailable,
+            MvConnectorFailureKind::KnownUncommitted => {
+                MvProductErrorKind::ConnectorKnownUncommitted
+            }
+            MvConnectorFailureKind::CommitUnknown => MvProductErrorKind::CommitUnknown,
+            MvConnectorFailureKind::KnownCommittedFinalizeFailed => {
                 MvProductErrorKind::KnownCommittedFinalizeFailed
             }
-            MvProviderFailureKind::TargetReplaced => MvProductErrorKind::TargetReplaced,
-            MvProviderFailureKind::Corruption => MvProductErrorKind::Corruption,
+            MvConnectorFailureKind::TargetReplaced => MvProductErrorKind::TargetReplaced,
+            MvConnectorFailureKind::Corruption => MvProductErrorKind::Corruption,
         };
         let mut failure = MvProductError::new(kind, self.message)
             .with_compile_control(self.compile_control)
@@ -133,28 +134,28 @@ impl MvProviderFailure {
     }
 }
 
-impl fmt::Display for MvProviderFailure {
+impl fmt::Display for MvConnectorFailure {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         formatter.write_str(&self.message)
     }
 }
 
-impl std::error::Error for MvProviderFailure {
+impl std::error::Error for MvConnectorFailure {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         self.original_failure.as_ref().map(|cause| cause as _)
     }
 }
 
-/// Provider effects required by the product-owned CREATE transition.
+/// Connector effects required by the product-owned CREATE transition.
 ///
 /// CREATE has exactly one atomic point: the staged target and its canonical
 /// documents become visible together. The port therefore exposes a staging
 /// phase with no catalog-visible effect, that single publish, its pre-publish
-/// compensation, and the post-commit projection install. It deliberately
+/// compensation. It deliberately
 /// exposes neither a registry nor a different MV command, so a CREATE adapter
-/// cannot become a general provider host.
-pub trait MvCreateProviderPort: Send + Sync {
-    /// Stage the target and freeze the provider's own field bindings.
+/// cannot become a general connector host.
+pub trait MvCreateConnectorPort: Send + Sync {
+    /// Stage the target and freeze the connector's own field bindings.
     ///
     /// Nothing is visible in the catalog when this returns: a failure here
     /// leaves no effect, and a staged target that is never published is
@@ -163,7 +164,7 @@ pub trait MvCreateProviderPort: Send + Sync {
         &self,
         operation: MvOperationContext,
         command: &MvCommand,
-    ) -> Result<MvStagedTarget, MvProviderFailure>;
+    ) -> Result<MvStagedTarget, MvConnectorFailure>;
 
     /// Publish the staged target together with its canonical definition,
     /// interpretation and configuration documents, in one commit.
@@ -174,7 +175,7 @@ pub trait MvCreateProviderPort: Send + Sync {
         &self,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Result<MvCreatedTarget, MvProviderFailure>;
+    ) -> Result<MvCreatedTarget, MvConnectorFailure>;
 
     /// Discard a staged target that was proven not to have been published.
     ///
@@ -185,16 +186,7 @@ pub trait MvCreateProviderPort: Send + Sync {
         &self,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> Result<(), MvProviderFailure>;
-
-    /// Install the Current projection from a fresh observation of the
-    /// published target. Failure here is a finalization failure: the create
-    /// is committed and must not be undone.
-    fn install_created_projection(
-        &self,
-        operation: MvOperationContext,
-        target: &MvCreatedTarget,
-    ) -> Result<(), MvProviderFailure>;
+    ) -> Result<(), MvConnectorFailure>;
 }
 
 /// Borrowed progress of one original CREATE. Each poll may only advance its
@@ -207,43 +199,37 @@ pub trait MvCreateProgressPort: Send {
         cx: &mut std::task::Context<'_>,
         operation: MvOperationContext,
         command: &MvCommand,
-    ) -> std::task::Poll<Result<MvStagedTarget, MvProviderFailure>>;
+    ) -> std::task::Poll<Result<MvStagedTarget, MvConnectorFailure>>;
     fn poll_publish_staged_target(
         &mut self,
         cx: &mut std::task::Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> std::task::Poll<Result<MvCreatePublicationOutcome, MvProviderFailure>>;
+    ) -> std::task::Poll<Result<MvCreatePublicationOutcome, MvConnectorFailure>>;
     fn poll_abort_staged_target(
         &mut self,
         cx: &mut std::task::Context<'_>,
         operation: MvOperationContext,
         staged: &MvStagedTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-    fn poll_install_created_projection(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvCreatedTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
+    ) -> std::task::Poll<Result<(), MvConnectorFailure>>;
     fn poll_register_target(
         &mut self,
         cx: &mut std::task::Context<'_>,
         operation: MvOperationContext,
         target: &MvCreatedTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
+    ) -> std::task::Poll<Result<(), MvConnectorFailure>>;
 }
 
 /// Product admission is expressed as a one-operation capability, never as a
 /// workload controller or a process-global lookup.
 pub trait MvWorkScopePort: Send + Sync {
-    fn ensure_active(&self, operation: MvOperationContext) -> Result<(), MvProviderFailure>;
+    fn ensure_active(&self, operation: MvOperationContext) -> Result<(), MvConnectorFailure>;
 }
 
 /// The product observes only the topology fact required for the current
 /// operation.  It cannot own membership or construct role-local runtimes.
 pub trait MvTopologyPort: Send + Sync {
-    fn backend_count(&self) -> Result<usize, MvProviderFailure>;
+    fn backend_count(&self) -> Result<usize, MvConnectorFailure>;
 }
 
 /// Catalog-registration effect required by CREATE after product projection.
@@ -252,39 +238,7 @@ pub trait MvCreateCatalogRegistrationPort: Send + Sync {
         &self,
         operation: MvOperationContext,
         target: &MvCreatedTarget,
-    ) -> Result<(), MvProviderFailure>;
-}
-
-/// DROP borrows the same original provider and exact projection-delete guard.
-/// The first projection-delete poll may move `guard` into its stable Source;
-/// a Pending result never permits dropping it or acquiring another guard.
-/// As with CREATE, the Source receives raw results before child Future Drop.
-pub trait MvDropProgressPort<G>: Send {
-    fn poll_prepare_drop(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvTarget,
-        if_exists: bool,
-    ) -> std::task::Poll<Result<MvDropReadiness<G>, MvProviderFailure>>;
-    fn poll_drop_target(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-    fn poll_delete_after_provider_drop(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        guard: &mut Option<G>,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
-    fn poll_unregister_target(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        operation: MvOperationContext,
-        target: &MvTarget,
-    ) -> std::task::Poll<Result<(), MvProviderFailure>>;
+    ) -> Result<(), MvConnectorFailure>;
 }
 
 /// One request-local refresh capability borrowed by the product transition.
@@ -293,7 +247,7 @@ pub trait MvDropProgressPort<G>: Send {
 /// known-committed continuation, raw outcomes and actual-exit custody. A Ready
 /// poll means its corresponding outcome is stable before foreign F Drop.
 /// Polling runs outside Source locks; an unwind retains the same Source and is
-/// never permission to send another execution or projection.
+/// never permission to send another execution.
 pub trait MvRefreshProgressPort: Send {
     fn poll_execute_refresh(
         &mut self,
@@ -304,36 +258,7 @@ pub trait MvRefreshProgressPort: Send {
 
     fn execution_outcome(
         &self,
-    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvProviderFailure>>;
-
-    fn poll_project_known_committed(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        target: &MvTarget,
-    ) -> std::task::Poll<()>;
-
-    fn projection_outcome(&self) -> Option<&Result<(), MvProviderFailure>>;
-}
-
-/// One consumed refresh execution capability. The adapter may retain only the
-/// request-local query, connector, and prepared-work carriers required for
-/// this operation; it cannot retain MV product lifecycle state.
-pub trait MvRefreshExecutionPort: Send {
-    fn execute_refresh(
-        self: Box<Self>,
-        target: &MvTarget,
-        attempt: &MvRefreshAttemptIdentity,
-    ) -> Result<Box<dyn MvRefreshKnownCommittedPort>, MvProviderFailure>;
-}
-
-/// A consumed continuation available only after the external publication is
-/// known committed. It exposes product-owned proof and performs exactly one
-/// outer projection effect when the product accepts that proof.
-pub trait MvRefreshKnownCommittedPort: Send {
-    fn finalization_facts(&self) -> &MvRefreshPublicationFinalizationFacts;
-
-    fn project_known_committed(self: Box<Self>, target: &MvTarget)
-    -> Result<(), MvProviderFailure>;
+    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvConnectorFailure>>;
 }
 
 #[cfg(test)]
@@ -341,14 +266,14 @@ mod tests {
     use super::*;
 
     #[test]
-    fn unknown_provider_commit_stays_unknown_to_the_product() {
-        let error = MvProviderFailure::new(MvProviderFailureKind::CommitUnknown, "lost reply")
+    fn unknown_connector_commit_stays_unknown_to_the_product() {
+        let error = MvConnectorFailure::new(MvConnectorFailureKind::CommitUnknown, "lost reply")
             .into_product_error();
         assert_eq!(error.kind(), MvProductErrorKind::CommitUnknown);
         assert_eq!(error.message(), "lost reply");
     }
     #[test]
-    fn provider_control_cause_does_not_replace_commit_disposition() {
+    fn connector_control_cause_does_not_replace_commit_disposition() {
         use novarocks_scalar_types::CompileControlError;
         for control in [
             CompileControlError::Cancelled,
@@ -356,12 +281,12 @@ mod tests {
             CompileControlError::ResourceExhausted,
         ] {
             for kind in [
-                MvProviderFailureKind::CommitUnknown,
-                MvProviderFailureKind::InvalidRequest,
+                MvConnectorFailureKind::CommitUnknown,
+                MvConnectorFailureKind::InvalidRequest,
             ] {
                 let ordinary =
-                    MvProviderFailure::new(kind, control.to_string()).into_product_error();
-                let typed = MvProviderFailure::new(kind, control.to_string())
+                    MvConnectorFailure::new(kind, control.to_string()).into_product_error();
+                let typed = MvConnectorFailure::new(kind, control.to_string())
                     .with_compile_control(Some(control.clone()))
                     .into_product_error();
                 assert_eq!(typed.kind(), ordinary.kind());
@@ -380,15 +305,15 @@ mod tests {
             AnalyzeError::mismatched_column_aliases("wrong width", None),
         ] {
             let ordinary =
-                MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, "admission")
+                MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, "admission")
                     .with_analyze_error(Some(original.clone()))
                     .into_product_error();
             assert_eq!(ordinary.analyze_error(), Some(&original));
             for kind in [
-                MvProviderFailureKind::CommitUnknown,
-                MvProviderFailureKind::KnownCommittedFinalizeFailed,
+                MvConnectorFailureKind::CommitUnknown,
+                MvConnectorFailureKind::KnownCommittedFinalizeFailed,
             ] {
-                let product = MvProviderFailure::new(kind, "publication outcome")
+                let product = MvConnectorFailure::new(kind, "publication outcome")
                     .with_analyze_error(Some(original.clone()))
                     .into_product_error()
                     .with_analyze_error(Some(original.clone()));
@@ -399,7 +324,7 @@ mod tests {
     }
 
     #[test]
-    fn pure_admission_identity_does_not_override_provider_commit_disposition() {
+    fn pure_admission_identity_does_not_override_connector_commit_disposition() {
         use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
         use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
         let SqlCompileError::Analyze(analyze) =
@@ -409,20 +334,20 @@ mod tests {
         else {
             panic!("missing implementation must retain analysis identity");
         };
-        for (provider_kind, product_kind) in [
+        for (connector_kind, product_kind) in [
             (
-                MvProviderFailureKind::CommitUnknown,
+                MvConnectorFailureKind::CommitUnknown,
                 MvProductErrorKind::CommitUnknown,
             ),
             (
-                MvProviderFailureKind::KnownCommittedFinalizeFailed,
+                MvConnectorFailureKind::KnownCommittedFinalizeFailed,
                 MvProductErrorKind::KnownCommittedFinalizeFailed,
             ),
         ] {
-            let provider = MvProviderFailure::new(provider_kind, "publication outcome")
+            let connector = MvConnectorFailure::new(connector_kind, "publication outcome")
                 .with_analyze_error(Some(analyze.clone()));
-            assert_eq!(provider.analyze_error(), None);
-            let product = provider
+            assert_eq!(connector.analyze_error(), None);
+            let product = connector
                 .into_product_error()
                 .with_analyze_error(Some(analyze.clone()));
             assert_eq!(product.kind(), product_kind);
@@ -430,7 +355,7 @@ mod tests {
             assert_eq!(product.analyze_error(), None);
         }
         let diagnostic =
-            MvProviderFailure::new(MvProviderFailureKind::InvalidRequest, "Unsupported")
+            MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, "Unsupported")
                 .with_analyze_error(Some(AnalyzeError::internal("UnavailableImplementation")))
                 .into_product_error();
         assert_eq!(diagnostic.kind(), MvProductErrorKind::InvalidRequest);

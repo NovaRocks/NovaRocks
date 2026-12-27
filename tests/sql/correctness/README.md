@@ -23,6 +23,10 @@ under the License.
 three manifests are derived from runnable cases rather than maintained as a
 separate compatibility spreadsheet.
 
+See the [verification workflow](../../../docs/guides/zh/developer-guide/testing/workflow.md).
+The default SQL tier `full` excludes explicit cases. Manual full regression
+still reports a coverage gap for those cases.
+
 ## Suite map
 
 Suite manifests declare preconfigured fixture catalogs. Ordinary cases use a
@@ -37,7 +41,7 @@ suites. Ask
 `cargo run --locked --profile dev --target-dir target --manifest-path tests/sql/runner/Cargo.toml --bin novarocks-sql-test -- --list-suites` for the
 authoritative current list.
 
-列表无需启动产品或建立会话。规范入口先联合准备 workspace tests/bins，再直接运行已绑定的 SQL runner。普通与有限控制步骤用同一主 `NOVAROCKS_BIN`，主缓存属于当前 worktree 的 `target/`。每个实际角色读取自己的 `--build-info`，保留已知与 unknown 字段及实际退出。 [SQL 入口](../README.md) · [构建选择](../../../docs/guides/development/test-governance.md#构建选择与控制授权)
+列表无需启动产品或建立会话。规范入口先联合准备 workspace tests/bins，再直接运行已绑定的 SQL runner。普通与有限控制步骤用同一主 `NOVAROCKS_BIN`，主缓存属于当前 worktree 的 `target/`。每个实际角色读取自己的 `--build-info`，保留已知与 unknown 字段及实际退出。 [SQL 入口](../README.md) · [构建选择](../../../docs/guides/zh/developer-guide/testing/test-governance.md#构建选择与控制授权)
 
 <!-- sql-suite-map:start -->
 | Suite | Default primary feature | Tier and prerequisites |
@@ -45,16 +49,16 @@ authoritative current list.
 | `aggregate` | `aggregate` | admission<br>catalogs: ice_rest |
 | `analytic` | `window` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Two exhaustive window frame matrices. |
 | `complex-type` | `collection.array` | admission<br>catalogs: ice_rest |
-| `cte` | `cte` | admission<br>runner-owned cross-process<br>catalogs: ice_rest |
+| `cte` | `cte` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
 | `decimal` | `decimal` | admission<br>catalogs: ice_rest |
 | `filter` | `filter` | admission<br>catalogs: ice_rest |
 | `function` | `scalar-function` | admission<br>catalogs: ice_rest |
 | `iceberg` | `iceberg.metadata` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest_add_files, ice_rest_parquet_session, ice_rest_parquet_output |
-| `iceberg-compatibility` | `iceberg.interop` | admission<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv |
+| `iceberg-compatibility` | `iceberg.interop` | admission / full<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest_mv<br>fixture: Spark or the Java SDK reads back what NovaRocks wrote<br>fixture: Spark writes the history that NovaRocks then changes<br>fixture: Spark writes the table that NovaRocks reads<br>fixture: The Java SDK writes the Variant or UUID files under test |
 | `iceberg-ddl` | `iceberg.ddl` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
-| `iceberg-dml` | `iceberg.dml` | admission<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest |
+| `iceberg-dml` | `iceberg.dml` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_large_writer<br>catalogs: ice_rest_add_files<br>catalogs: ice_rest_add_files, ice_rest<br>fixture: NovaRocks cannot create a year partition on a nanosecond timestamp, so the Iceberg Java writer publishes the table.<br>fixture: Only the Iceberg Java writer stores partition values that differ from the exact transform.<br>fixture: Spark and the Iceberg Java API register Parquet files that NovaRocks refuses to add. |
 | `iceberg-hms` | `iceberg.interop` | full<br>3 real BEs<br>catalogs: ice_hms<br>fixture: Requires docker/iceberg-hive and Spark-authored HMS inputs; Spark owns writes and cleanup. |
-| `iceberg-ivm` | `mv.refresh` | admission<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST |
+| `iceberg-ivm` | `mv.refresh` | admission / full<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Official Iceberg Java writers publish equality deletes, deletion vectors and file removal through the Spark container.<br>fixture: Spark writes the base table that NovaRocks refreshes from. |
 | `iceberg-publication` | `iceberg.publication` | full<br>3 real BEs<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_no_warehouse<br>fixture: Exercises publication decisions with controlled Catalog faults. |
 | `iceberg-rest` | `iceberg.dml` | admission<br>catalogs: ice_rest<br>catalogs: ice_rest, ice_rest_mv |
 | `iceberg-rest-object-store` | `object-storage` | full<br>3 real BEs<br>catalogs: ice_rest<br>fixture: Requires an explicitly prepared Iceberg REST object store fixture. |
@@ -63,9 +67,9 @@ authoritative current list.
 | `low-cardinality` | `dictionary` | admission<br>catalogs: ice_rest |
 | `materialized-view` | `mv.lifecycle` | admission<br>catalogs: ice_rest, ice_rest_mv, ice_rest_stock<br>catalogs: ice_rest, ice_rest_stock<br>private MV REST |
 | `mv-rewrite` | `mv.rewrite` | admission<br>private MV REST |
-| `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Accelerator wipe, restart and isolation against a private REST Catalog and MinIO.<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Destructive lake wipe and rebuild against a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer. |
+| `mv-storage` | `mv.storage` | admission / full<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest, ice_rest_mv<br>catalogs: ice_rest_add_files, ice_rest_mv<br>private MV REST<br>fixture: Builds the checked-in REST publication-hook image on provisioned base inputs.<br>fixture: Coordinator crash after confirmed publication with a private REST Catalog and MinIO.<br>fixture: Coordinator restart with a private REST Catalog and MinIO.<br>fixture: Physical publication recovery after coordinator restart with a private REST Catalog and MinIO.<br>fixture: Private REST Catalog and MinIO cover MV document and storage recovery and operator continuation.<br>fixture: Requires a private REST Catalog and MinIO with an external target writer.<br>fixture: Spark maintains the MV storage table from outside<br>fixture: Spark reads the MV storage table<br>fixture: Spark writes the Parquet encodings that the refresh compares |
 | `optimizer` | `optimizer.plan` | admission<br>3 real BEs<br>catalogs: ice_rest |
-| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; provider suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
+| `paimon` | `paimon` | full<br>catalogs: ice_rest<br>fixture: Requires external Spark/Paimon-authored append-only and primary-key fixtures; connector suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14.<br>DISABLED: Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14 |
 | `project` | `projection` | admission<br>catalogs: ice_rest |
 | `query-lifecycle` | `task.lifecycle` | admission<br>3 real BEs<br>catalogs: ice_rest |
 | `runtime-filter` | `runtime-filter` | admission<br>3 real BEs<br>runner-owned cross-process<br>catalogs: ice_rest |
@@ -74,7 +78,7 @@ authoritative current list.
 | `sort` | `sort` | admission<br>catalogs: ice_rest |
 | `sql-reject` | `sql.syntax` | admission<br>catalogs: ice_rest |
 | `ssb` | `workload-query` | full<br>3 real BEs<br>ssb scale 1 READY<br>dataset: Requires a READY scale 1 SSB dataset. |
-| `statistics` | `statistics` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart. |
+| `statistics` | `statistics` | admission / full<br>3 real BEs<br>catalogs: ice_rest<br>cost: Acceptance of runtime-state cut across an FE restart.<br>fixture: Spark publishes the parent statistics file.<br>fixture: Spark reads the statistics files that NovaRocks publishes. |
 | `subquery` | `subquery` | admission<br>catalogs: ice_rest |
 | `table-function` | `table-function` | admission<br>catalogs: ice_rest |
 | `tpc-ds` | `workload-query` | full<br>3 real BEs<br>tpc-ds scale 1GB READY<br>dataset: Requires a READY scale 1GB TPC-DS dataset. |
@@ -93,7 +97,7 @@ after joint preparation to check both generated sections. `admission` denotes
 regular coverage and `full` explicit coverage. These are cost tiers; paused, known-failure
 and quarantine dispositions are separate states. The runner's default collection,
 minus paused items, defines regular SQL coverage; dispositions do not create a
-second suite list. Formal admission and full verification group by suite.
+second suite list. Manual regression groups results by suite and checks each planned batch.
 Development can pick exact native members across suites and expects one
 complete SQL invocation with actual oracle execution and cleanup.
 [SQL evidence](../README.md#开发选择与逐-case-证据)
@@ -113,11 +117,11 @@ declarations. Prepare the shared project using the [fixture guide](../../../dock
 
 ### MV 受控过渡与后续迁移
 
-`mv-storage` 中的 LNP-3A、LNP-3D、文档存储契约成员及现有 system MV 场景保留原 SQL、`.result`、独立 graph 与隔离串行要求；不扩展旧 CALL、`@imv_stateless_rebuild` 或 `@imv_accelerator_wipe_restart`。当前测试擦除是一次实际 FE launch 与整个 MV Accelerator family 的授权，先由 MV owner 停止 admission 并 actual join 后台，不是逐 MV 或 whole-StateStore 删除接口。正常 `mv/state-store-restart` 的保留缓存对照不等同冷恢复。
+`mv-storage` 中的 LNP-3A、LNP-3D、文档存储契约成员及现有 system MV 场景保留原 SQL、`.result`、独立 graph 与隔离串行要求；不扩展旧 CALL、`@imv_stateless_rebuild` 或 `@imv_accelerator_wipe_restart`。`mv/lake-restart` 在重启后从湖上读回并刷新 MV，再创建第二个 MV。
 
-文档图指令 `@mv_rest_document_graph=<namespace>.<table>,publications=N,slot-changes=M` 分别计数保留的唯一发布与明确槽变更；REST 成功提交默认 `1+N+M`，外部过期后显式给累计 `table-commits`。每次检查递归 LIST 表目录 `metadata/novarocks-documents/` 与私有仓库 `_novarocks/document-staging/`，拒绝文档对象与 LIST 失败，不读历史 metadata。`logical-rows`、`total-records` 和 `delete-files-min` 用于 DV 的逻辑行数断言；旧 `deferred-sidecars-min` 不再接受。用例与 runner 由 MV owner 维护，publication/配置/持久格式变更必跑；显式独占成员在 1FE+3BE 私有 fixture 上 verify，故障 shell 负责临时文件退出，runner 负责角色与 fixture 收尾。单元测试手写冻结格式向量，不依赖产品 codec 或 recording。
+文档图指令 `@mv_rest_document_graph=<namespace>.<table>,publications=N,slot-changes=M` 分别计数保留的唯一发布与明确槽变更；含公开视图的 REST 成功提交默认 `2+N+M`，含首次创建和绑定公开 UUID 各一次，另加实际重置次数，外部过期后显式给累计 `table-commits`。每次检查递归 LIST 表目录 `metadata/novarocks-documents/` 与私有仓库 `_novarocks/document-staging/`，拒绝文档对象与 LIST 失败，不读历史 metadata。`logical-rows`、`total-records` 和 `delete-files-min` 用于 DV 的逻辑行数断言；旧 `deferred-sidecars-min` 不再接受。用例与 runner 由 MV owner 维护，publication/配置/持久格式变更必跑；显式独占成员在 1FE+3BE 私有 fixture 上 verify，故障 shell 负责临时文件退出，runner 负责角色与 fixture 收尾。单元测试手写冻结格式向量，不依赖产品 codec 或 recording。
 
-`mv_storage_contract_shared_document_revisions.sql` 的 package/provenance CALL 由独立 REST oracle 承接：CREATE 验证当前 D/L/B 闭包与配置槽，两次发布验证紧凑 P 严格布局及共享同一 B/D/L，历史解释也从当前属性池解析。只服务旧图形的两个 CALL、对应 result_contains 和两处观察授权 tag 成对退出；spine 与 LNP-3A/LNP-3D 的实际 wipe/restart 性质继续保留。测试入口本身、system 的普通产物拒绝与恢复消费者由各自 owner 维护。历史 G2 收据见 [G2 验证记录](../../../docs/guides/development/tst-g2-validation-status.md)，不代表新格式 SQL 已运行。
+`mv_storage_contract_shared_document_revisions.sql` 的 package/provenance CALL 由独立 REST oracle 承接：CREATE 验证当前 D/L/B 闭包与配置槽，两次发布验证紧凑 P 严格布局及共享同一 B/D/L，历史解释也从当前属性池解析。只服务旧图形的两个 CALL、对应 result_contains 和两处观察授权 tag 成对退出；spine 与 LNP-3A/LNP-3D 的实际 wipe/restart 性质继续保留。测试入口本身、system 的普通产物拒绝与恢复消费者由各自 owner 维护。历史 G2 收据见 [G2 验证记录](../../../docs/guides/zh/developer-guide/testing/history/tst-g2-validation-status.md)，不代表新格式 SQL 已运行。
 
 | 唯一后续产品 owner | 必须承接的现有保护 |
 |---|---|
@@ -131,7 +135,7 @@ declarations. Prepare the shared project using the [fixture guide](../../../dock
 RWM-10c 的非聚合用例保留 1FE+3BE。`iceberg-ivm` 用关闭改写的全量查询核对可见行袋，同目录的 `iceberg_mv_*` 成员通过原运行时过滤发布载体注入不可用结果，并验证同一源窗口上的行袋相同。`mv-storage` 中的非聚合重启路径直接验证重新规划和刷新。
 
 UEA-7B6 的独立 REST oracle 从 S 快照读取标准 `refresh-state` 与私有 P，
-按 P 的 B5 解释历史 L5，并区分扫描快照与纯整理之前的发布载体。System 另核私有 T 的计算版本，
+按 P 的 B6 解释历史 L5，并区分扫描快照与纯整理之前的发布载体。System 另核私有 T 的计算版本，
 T 写入不带公开状态。既有 `mv_show_create`、`mv_public_view_read_receipts`、`mv_rewrite_freshness`
 和刷新计数用例分别保护公开策略、注释承接、宽限读取、整份计划的源版本一致和命令行数。
 
@@ -229,7 +233,7 @@ matches another case's row, fails instead of passing.
 
 `connector/iceberg-delete-applicability` 在场景私有 REST/MinIO/Spark 内生成 corpus 和异常输入。它核对独立 Java 行袋、原始 manifest 事实、Nova 适用性及实际退出。旧外部 FE/BE 输入清单和规模组合已退役。多 split/DOP 与退出仍由该分布式功能场景验证。
 
-`iceberg-ivm/iceberg_ivm_delete_applicability` 使用官方 Iceberg writer 构造五个端点阶段，检查 same-commit DV/equality、同一不可变 Puffin 的不同 blob、删除 artifact 等价替代与整个数据文件移除；每阶段比较增量 MV、独立 FULL MV 和关闭 MV rewrite 的基表行袋。该 suite 使用隔离 REST fixture，需单独运行。
+显式用例 `iceberg-ivm/iceberg_ivm_delete_applicability` 使用官方 Iceberg writer 构造五个端点阶段，检查 same-commit DV/equality、同一不可变 Puffin 的不同 blob、删除 artifact 等价替代与整个数据文件移除；每阶段比较增量 MV、独立 FULL MV 和关闭 MV rewrite 的基表行袋。该 suite 使用隔离 REST fixture，需单独运行。
 
 当前阶段不维护 delete 性能对照，旧performance场景和脚本已退出。有限 warm/concurrent 行袋与旧/latest snapshot读取由 `connector/iceberg-delete-warm-concurrent` 承担；cold多文件/split/page-source性质仍由显式 `connector/iceberg-delete-applicability` 承担，不能以warm结果替代。两者都要求真实输入和退出；供给与消费分离，见 [system指南](../../system-test-runner/README.md)。
 
@@ -237,7 +241,7 @@ matches another case's row, fails instead of passing.
 
 ## 递归执行类型与 schema 交接
 
-此类变更的长期合同见 [ADR-0176](../../../docs/adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)，API 见 [执行类型指南](../../../docs/guides/development/typed-execution-types.md)。SQL 用例维护用户结果与错误；creator 报价、首因和最后引用退出由对应 Rust owner-local 测试维护，不向 SQL runner 添加类型作者或资源内部断言。
+此类变更的长期合同见 [ADR-0176](../../../docs/adr/ADR-0176-recursive-execution-types-and-independent-storage-ownership.md)，API 见 [执行类型指南](../../../docs/guides/zh/developer-guide/development/typed-execution-types.md)。SQL 用例维护用户结果与错误；creator 报价、首因和最后引用退出由对应 Rust owner-local 测试维护，不向 SQL runner 添加类型作者或资源内部断言。
 
 可按行为面选择现有用例：
 
@@ -248,10 +252,10 @@ matches another case's row, fails instead of passing.
 | 聚合领域 | aggregate / array_agg_json_semantic_schema；opaque_result_domain_handoff | collection 子节点与 opaque 结果领域交接 |
 | 字典 | low-cardinality / null_roundtrip；agg_collection_string_dict_semantics | 编码适配后的值和 NULL，不使用字典编号充当值身份 |
 | NULL 保证 | join / join_left_outer_null_fill；join_full_outer_null_fill | 公开声明反映实际 NULL 扩展，root 精确校验 |
-| 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | provider 字段身份与演进，不把来源属性当执行类型 |
+| 外部字段 | iceberg-ddl / schema_evolution_nested；schema_evolution_reorder | connector 字段身份与演进，不把来源属性当执行类型 |
 | 写入边界与往返 | iceberg-dml / variant_insert；variant_mutations；write_adaptation_types | Variant 明确拒绝；非 Variant target/source 事实及领域读回 |
 
-涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO/Spark 的用例消费原 fixture publication。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。
+涉及冻结 wire、跨 BE exchange 或真实退出时使用现有 `--cluster-mode cross-process --cluster-size 3` 路径；需要 REST/MinIO 的用例消费原 fixture publication，依赖 Spark 的用例只能是显式成员。纯语义或 creator/refusal 的问题优先在所属 crate 验证。实际 case 发现数以 runner 当前发现为准，零命中不算通过；上述示例不代替所属变更冻结的完整必跑集合。
 
 ### IRU-9 Iceberg write boundaries
 

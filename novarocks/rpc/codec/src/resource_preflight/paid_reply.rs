@@ -32,6 +32,7 @@ pub struct OperationReplyDecodePlan {
     response_max_encoded_bytes: usize,
 }
 impl OperationReplyDecodePlan {
+    /// Count all original operation identities, including the optional creation header.
     pub fn for_response(
         expected_receipts: usize,
         response_max_encoded_bytes: usize,
@@ -111,12 +112,19 @@ fn text_backing(size: usize) -> Result<usize, ResourcePreflightError> {
 fn typed_size(id: &str) -> usize {
     use novarocks_execution_types::{
         identity::TaskIdentity,
-        operation::{ParticipationDomainReceipt, PlanNodeSplitReceipt, TaskDomainReceipt},
+        operation::{NodeExecutionDomainReceipt, PlanNodeSplitReceipt, TaskDomainReceipt},
     };
     match id {
-        "novarocks.TaskDomainReceipt" => size_of::<TaskDomainReceipt>(),
+        "novarocks.UpdateTaskAck" => size_of::<TaskDomainReceipt>(),
+        "novarocks.CloseExchangeDestinationDomain" => {
+            size_of::<(novarocks_execution_types::ExchangeEdgeId, TaskIdentity)>()
+        }
         "novarocks.TaskSplitPlanNodeReceipt" => size_of::<PlanNodeSplitReceipt>(),
-        "novarocks.ParticipationDomainReceipt" => size_of::<ParticipationDomainReceipt>(),
+        "novarocks.NodeExecutionDomainReceipt" => size_of::<NodeExecutionDomainReceipt>(),
+        // Decoding builds the ordered typed vector and freezes it in an Arc.
+        "novarocks.SplitProgress" => {
+            2 * size_of::<novarocks_execution_types::SplitProgress>() + 2 * size_of::<usize>()
+        }
         "novarocks.TaskIdentity" => size_of::<TaskIdentity>(),
         _ => 0,
     }
@@ -393,15 +401,17 @@ mod tests {
         let headers = crate::operation::decode_receipt_batch(
             &decoded,
             &[id],
+            None,
             crate::FieldPath::root("reply"),
         )
         .unwrap();
-        assert_eq!(headers.len(), 1);
+        assert_eq!(headers.receipts.len(), 1);
     }
 
     #[test]
     fn original_count_and_effective_wire_limit_are_checked_before_decode() {
         let raw = wire::ApplyTaskOperationsResponse {
+            header_receipt: None,
             receipts: vec![wire::TaskOperationReceipt::default(); 2],
         }
         .encode_to_vec();
@@ -448,16 +458,13 @@ mod tests {
         let id = novarocks_execution_types::testkit::task_operation_id();
         for packed in [false, true] {
             let mut edges = Vec::new();
-            for value in 1..=crate::domain::MAX_OPEN_EDGES {
+            for value in 1..=4096 {
                 if !packed {
                     edges.push(0x08);
                 }
                 prost::encoding::encode_varint(value as u64, &mut edges);
             }
-            let mut open = if packed { message(1, &edges) } else { edges };
-            open.extend([0x10, 0x01]);
-            let mut domain = message(3, &open);
-            domain.extend([0x20, 0x01]);
+            let open = if packed { message(1, &edges) } else { edges };
             // Singular nested messages merge. Each original occurrence is
             // counted even though Prost retains only the final identity.
             let mut ack = message(1, &[]).repeat(1024);
@@ -465,7 +472,7 @@ mod tests {
                 1,
                 &crate::identity::encode_task_identity(identity).encode_to_vec(),
             ));
-            ack.extend(message(2, &domain));
+            ack.extend(message(4, &open));
             let mut verdict = wire::TaskOperationVerdict {
                 outcome: wire::TaskOperationOutcome::Accepted as i32,
                 ..Default::default()
@@ -497,6 +504,7 @@ mod tests {
             crate::operation::decode_receipt_batch(
                 &decoded,
                 &[id],
+                None,
                 crate::FieldPath::root("reply"),
             )
             .unwrap();
@@ -515,7 +523,7 @@ mod tests {
             )
             .unwrap();
             assert_eq!(typed.identity(), identity);
-            assert_eq!(ack.accepted_domains.len(), 1);
+            assert!(ack.receipt.is_some());
         }
     }
 }

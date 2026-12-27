@@ -5,6 +5,10 @@ domain: [pipeline-execution]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0353
+    scope: "Direct port checks replace global pairing. Delivery and withdrawal remain active."
+    link: "ADR-0353-check-rewrite-semantics-at-plan-construction.md"
 date: 2026-12-02
 provenance:
   - "discussion: 2026-12-02, partial and final unordered LIMIT"

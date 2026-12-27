@@ -35,8 +35,8 @@ use super::exchange_edge::{
 };
 use super::exchange_retained_payload::{ExchangeRetainedPayload, ExchangeSendBuffer};
 use super::exchange_stream_sender::{
-    ExchangeSenderStopState, ExchangeStreamSender, ExchangeStreamSenderConfig,
-    ExchangeStreamSenderStatus, ExchangeUnitSendScheduler, ExchangeUnitSenderError,
+    ExchangeStreamSender, ExchangeStreamSenderConfig, ExchangeStreamSenderStatus,
+    ExchangeUnitSendScheduler, ExchangeUnitSenderError,
 };
 
 #[derive(Debug)]
@@ -157,8 +157,12 @@ impl ExchangeSenderGroup {
                 entry.sender.try_diagnostic_snapshot()?,
             ));
         }
+        let output = binding
+            .send_buffer
+            .as_ref()
+            .map(|(buffer, _)| buffer.snapshot());
         drop(state);
-        Some(format!("{samples:?}"))
+        Some(format!("send_buffer_bytes={output:?} streams={samples:?}"))
     }
 
     /// The stream group contributes its transport counters once to the
@@ -203,7 +207,7 @@ impl ExchangeSenderGroup {
         scheduler: Arc<ExchangeUnitSendScheduler>,
         gates: Arc<ExchangeEdgeGates>,
         observation: Option<&novarocks_memory::lane::LaneShards>,
-        task_memory: Option<&novarocks_memory::MemoryScope>,
+        task_memory: Option<&novarocks_memory::MemoryTrackingContext>,
         send_buffer: Option<&Arc<ExchangeSendBuffer>>,
     ) -> ExecutionResult<()> {
         let task = control
@@ -215,7 +219,8 @@ impl ExchangeSenderGroup {
                 || !Arc::ptr_eq(&bound.transmitter, &transmitter)
                 || !Arc::ptr_eq(&bound.scheduler, &scheduler)
                 || !Arc::ptr_eq(&bound.gates, &gates)
-                || bound.memory_record != task_memory.map(novarocks_memory::MemoryScope::record_ref)
+                || bound.memory_record
+                    != task_memory.map(novarocks_memory::MemoryTrackingContext::record_ref)
                 || bound
                     .send_buffer
                     .as_ref()
@@ -247,7 +252,7 @@ impl ExchangeSenderGroup {
                 ));
             }
             let key = ExchangeDestinationKey::new(
-                config.stream.destination_task_key(),
+                config.stream.destination(),
                 config.stream.destination_node().get(),
             );
             let gate = gates
@@ -255,6 +260,17 @@ impl ExchangeSenderGroup {
                 .cloned()
                 .ok_or_else(|| contract("exchange stream has no exact frozen destination gate"))?;
             let sender_observable = Arc::new(Observable::new());
+            let failure = Arc::new(OnceLock::new());
+            let original_control = control.clone();
+            let failure_view = failure.clone();
+            let first_failure = self.first_failure.clone();
+            let report = Arc::new(move |fact| {
+                let error = ExecutionFailure::from_domain(DeliveryFailure(fact));
+                if failure_view.set(error.clone()).is_ok() {
+                    let _ = first_failure.set(error.clone());
+                    original_control.set_error(error);
+                }
+            });
             let sender = ExchangeStreamSender::try_new_with_memory(
                 config.clone(),
                 measured.clone(),
@@ -263,30 +279,15 @@ impl ExchangeSenderGroup {
                 observation.cloned(),
                 task_memory
                     .cloned()
-                    .map(|scope| super::exchange_unit::ExchangeCallMemory {
-                        scope,
+                    .map(|context| super::exchange_unit::ExchangeCallMemory {
+                        context,
                         control: control.clone(),
                     }),
+                Some(report),
             )
             .map_err(sender_error)?;
-            let failure = Arc::new(OnceLock::new());
-            let original_control = control.clone();
-            let sender_view = Arc::downgrade(&sender);
-            let failure_view = failure.clone();
-            let first_failure = self.first_failure.clone();
             let group_observable = Arc::downgrade(&self.observable);
-            // Real callback ownership retains its original Task even after the
-            // factory group exits. All edges back to sender/group are weak.
             sender_observable.add_observer(Arc::new(move || {
-                if let Some(sender) = sender_view.upgrade()
-                    && let Some(fact) = sender.failure()
-                {
-                    let error = ExecutionFailure::from_domain(DeliveryFailure(fact));
-                    if failure_view.set(error.clone()).is_ok() {
-                        let _ = first_failure.set(error.clone());
-                        original_control.set_error(error);
-                    }
-                }
                 if let Some(observable) = group_observable.upgrade() {
                     observable.defer_notify().arm();
                 }
@@ -303,27 +304,22 @@ impl ExchangeSenderGroup {
             );
         }
         let wake_gates = gates.clone();
-        let send_buffer = send_buffer
-            .map(|buffer| {
-                let observable = Arc::downgrade(&self.observable);
-                let wake = buffer
-                    .observable()
-                    .try_subscribe(Arc::new(move || {
-                        if let Some(observable) = observable.upgrade() {
-                            observable.notify_observers();
-                        }
-                    }))
-                    .map_err(ExecutionFailure::from_domain)?;
-                Ok::<_, ExecutionFailure>((buffer.clone(), wake))
-            })
-            .transpose()?;
+        let send_buffer = send_buffer.map(|buffer| {
+            let observable = Arc::downgrade(&self.observable);
+            let wake = buffer.observable().subscribe(Arc::new(move || {
+                if let Some(observable) = observable.upgrade() {
+                    observable.notify_observers();
+                }
+            }));
+            (buffer.clone(), wake)
+        });
         state.binding = Some(Binding {
             control,
             transmitter,
             scheduler,
             gates,
             entries,
-            memory_record: task_memory.map(novarocks_memory::MemoryScope::record_ref),
+            memory_record: task_memory.map(novarocks_memory::MemoryTrackingContext::record_ref),
             send_buffer,
         });
         drop(state);
@@ -369,9 +365,6 @@ impl ExchangeSenderGroup {
             .is_ok_and(|entry| entry.sender.snapshot().retention.end_sequence.is_some())
     }
 
-    pub(crate) fn backend_number(&self, stream: ExchangeStreamIdentity) -> ExecutionResult<i32> {
-        Ok(self.entry(stream)?.config.backend_number)
-    }
     pub(crate) fn publish(
         self: &Arc<Self>,
         stream: ExchangeStreamIdentity,
@@ -428,12 +421,12 @@ impl ExchangeSenderGroup {
             Err(error) => Err(sender_error(error)),
         }
     }
+    /// Local work only: what a peer still has to do never counts.
     pub(crate) fn is_idle(&self) -> bool {
         self.entries().iter().all(|entry| {
             let snapshot = entry.sender.snapshot();
             snapshot.active_calls == 0
                 && snapshot.active_control_calls == 0
-                && snapshot.stop_obligation != ExchangeSenderStopState::Pending
                 && snapshot.status != ExchangeStreamSenderStatus::AwaitingTaskStop
                 && (!matches!(snapshot.status, ExchangeStreamSenderStatus::Failed(_))
                     || (entry.failure.get().is_some() && self.first_failure.get().is_some()))
@@ -462,7 +455,7 @@ impl ExchangeSenderGroup {
                 && entry.gate.is_normally_canceled())
         {
             // A gate may close after the driver's Open snapshot. This retires
-            // only publication; any Pending Stop still prevents group exit.
+            // only publication; local calls still prevent group exit.
             return Ok(GroupPublication::Withdrawn);
         }
         Err(ExecutionFailure::from_domain(
@@ -512,7 +505,7 @@ impl ExchangeSenderGroup {
                         // Integration adds this operation to the gate owner,
                         // replacing the old process queue's gate mutation.
                         let key = ExchangeDestinationKey::new(
-                            entry.config.stream.destination_task_key(),
+                            entry.config.stream.destination(),
                             entry.config.stream.destination_node().get(),
                         );
                         if let Err(error) = gates.close_destination_normally(key) {
@@ -522,9 +515,7 @@ impl ExchangeSenderGroup {
                             }
                         }
                     }
-                    // Normal withdrawal is not route retirement. An unknown
-                    // Stop remains Pending until precise receiver evidence or
-                    // a separate authoritative lifecycle retirement arrives.
+                    // Normal withdrawal stops only this demand-driven stream.
                     // MustDrain keeps observing already published delivery
                     // until the receiver's exact Consumed/Withdrawn facts.
                     if entry.gate.state() == EdgeSendState::NormallyCanceled
@@ -550,10 +541,7 @@ fn same_config(a: &ExchangeStreamSenderConfig, b: &ExchangeStreamSenderConfig) -
     a.stream == b.stream
         && a.destination == b.destination
         && a.sender_count == b.sender_count
-        && a.sender_id == b.sender_id
-        && a.backend_number == b.backend_number
         && a.delivery == b.delivery
-        && a.max_unit_bytes == b.max_unit_bytes
         && a.retry_delay == b.retry_delay
 }
 
@@ -606,7 +594,7 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
     fn deliver_unit(
         &self,
         frame: super::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: super::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDeliveryCallback,
     ) {
@@ -666,7 +654,7 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         &self,
         destination: crate::runtime::endpoint::RuntimeEndpoint,
         entries: Vec<super::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: super::exchange_unit::ExchangeDemandCallback,
     ) {
@@ -678,120 +666,19 @@ impl ExchangeFrameTransmitter for MeasuredTransmitter {
         destination: crate::runtime::endpoint::RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: super::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
         self.inner.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.inner.forget_unit_facts(stream);
     }
     fn schedule_unit_retry(
         &self,
         delay: std::time::Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.inner.schedule_unit_retry(delay, activity, task)
     }
 }
 
 #[cfg(test)]
-mod tests {
-    #[test]
-    fn busy_diagnostic_sampling_does_not_wait_or_report_an_empty_group() {
-        let group = super::ExchangeSenderGroup::new();
-        let guard = group.state.lock().unwrap();
-        assert!(group.try_diagnostic_state().is_none());
-        drop(guard);
-        assert_eq!(group.try_diagnostic_state().as_deref(), Some("unbound"));
-    }
-    use super::super::exchange::test_support::Fixture;
-    use super::super::{ExchangeReceiverKey, ExchangeReceiverRegistration};
-    use super::*;
-    use crate::task_execution::domain::{EdgeOpenVersion, ExchangeEdgeId};
-    use novarocks_cluster_types::UniqueId;
-
-    #[test]
-    fn gate_withdrawal_between_driver_snapshot_and_publication_is_not_a_failure() {
-        let fixture = Fixture::new();
-        let source = UniqueId::new(811, 1);
-        let destination = UniqueId::new(812, 1);
-        let key = ExchangeReceiverKey {
-            task_key: destination,
-            node_id: 7,
-        };
-        let factory = fixture.creation(destination);
-        let declaration = crate::exec::chunk::typed_fixture::layout(
-            Arc::new(arrow::datatypes::Schema::empty()),
-            &[],
-            &[],
-        );
-        fixture
-            .port
-            .register({
-                let expected_chunk_schema =
-                    factory.create_compiled_chunk_schema(&declaration).unwrap();
-                ExchangeReceiverRegistration {
-                    key,
-                    expected_senders: 1,
-                    wire_chunk_schema: expected_chunk_schema.clone(),
-                    expected_chunk_schema,
-                    column_binding: crate::runtime::exchange::ExchangeColumnBinding::Positional,
-                    creation_factory: factory,
-                }
-            })
-            .unwrap();
-        fixture.bind(key, &[source]);
-        let stream = fixture.stream(source, destination, key.node_id, 0);
-        let destination_key = ExchangeDestinationKey::new(destination, key.node_id);
-        let edge = ExchangeEdgeId::new(1).unwrap();
-        let gates = ExchangeEdgeGates::try_new([(edge, vec![destination_key])]).unwrap();
-        gates
-            .open(EdgeOpenVersion::new(1).unwrap(), &[edge])
-            .unwrap();
-        let group = ExchangeSenderGroup::new();
-        group.bind(
-            fixture.state(source).error_state(),
-            vec![ExchangeStreamSenderConfig {
-                stream,
-                destination: crate::runtime::endpoint::RuntimeEndpoint::new("127.0.0.1", 9090).unwrap(),
-                sender_count: 1, sender_id: 0, backend_number: 1,
-                delivery: ExchangeDeliveryRequirement::DemandDriven,
-                max_unit_bytes: novarocks_execution_types::result_support::RPC_GRPC_DECODED_MESSAGE_MAX_BYTES,
-                retry_delay: std::time::Duration::from_millis(10),
-            }],
-            fixture.transport.clone(), fixture.runtime.exchange_unit_scheduler(), gates.clone(), None,
-        ).unwrap();
-        // The driver already observed Open. The real gate-owner operation can
-        // run before either local publication boundary is entered.
-        assert_eq!(
-            gates.gate_for_destination(destination_key).unwrap().state(),
-            EdgeSendState::Open
-        );
-        gates.close_destination_normally(destination_key).unwrap();
-        assert_eq!(
-            group.entry(stream).unwrap().sender.snapshot().status,
-            ExchangeStreamSenderStatus::Stopped
-        );
-        assert_eq!(
-            group
-                .publish(
-                    stream,
-                    &ExchangeRetainedPayload::new(b"never sent".to_vec(), None),
-                )
-                .unwrap(),
-            GroupPublication::Withdrawn
-        );
-        assert_eq!(group.finish(stream).unwrap(), GroupPublication::Withdrawn);
-        let snapshot = group.entry(stream).unwrap().sender.snapshot();
-        assert_eq!(snapshot.retention.produced_through, 0);
-        assert_eq!(
-            snapshot.stop_obligation,
-            ExchangeSenderStopState::NotRequired
-        );
-        assert!(group.failure().is_none());
-        assert!(fixture.state(source).error_state().error().is_none());
-        assert!(group.is_idle());
-        fixture.port.cancel(key);
-        fixture.port.remove(key);
-    }
-}
+mod tests;

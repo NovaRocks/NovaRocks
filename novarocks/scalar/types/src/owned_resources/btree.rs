@@ -15,12 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One locked Rust BTree node request bound for the actual key/value layouts.
-//! Private Rust field order is not mirrored. Insertion-only cumulative bounds
-//! cover opaque library movement, not measured retained capacity, cooperative
-//! internal callbacks or a host allocation grant.
+//! Ordered collections are charged in public entry and lookup units.
+//! Their private nodes are ordinary allocations in the surrounding scope.
 
-use super::profile::LOCKED_TOOLCHAIN;
 use std::alloc::Layout;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -42,9 +39,9 @@ impl BTreeResourceError {
     }
 }
 
-/// Conservative lookup work for the locked B=6 source. Even binary fanout
-/// bounds visited levels by bit-length+1; sixteen units cover each node's
-/// keys, edges and header. Allocation/insert movement is accounted separately.
+/// Keep the existing validation weight (16 units per binary decision
+/// level plus the final check). This is a logical work unit shared by
+/// codecs and validators, independent of library node fanout.
 pub fn lookup_work(entries: usize) -> Result<usize, &'static str> {
     lookup_work_typed(entries).map_err(BTreeResourceError::message)
 }
@@ -66,48 +63,11 @@ pub fn node_layout<K, V>() -> Result<Layout, &'static str> {
 }
 
 pub fn node_layout_typed<K, V>() -> Result<Layout, BTreeResourceError> {
-    if !LOCKED_TOOLCHAIN {
-        return Err(BTreeResourceError::SourceModel(
-            "BTree allocation source model drift",
-        ));
-    }
-    let key = Layout::new::<K>();
-    let value = Layout::new::<V>();
-    let pointer = Layout::new::<Option<std::ptr::NonNull<()>>>();
-    // Both existing consumers used the target's usize layout. Require that
-    // it is the actual thin parent/edge layout before retaining their bound.
-    if pointer != Layout::new::<usize>() || pointer.align() < Layout::new::<u16>().align() {
-        return Err(BTreeResourceError::SourceModel(
-            "BTree node target layout source model drift",
-        ));
-    }
-    let align = key.align().max(value.align()).max(pointer.align());
-    let add = |a: usize, b: usize| {
-        a.checked_add(b)
-            .ok_or(BTreeResourceError::Arithmetic("BTree node size overflow"))
-    };
-    let mul = |a: usize, b: usize| {
-        a.checked_mul(b)
-            .ok_or(BTreeResourceError::Arithmetic("BTree node size overflow"))
-    };
-    // Rust 1.98.1 alloc/btree/node.rs: B=6, eleven keys/values, twelve
-    // edges. LeafNode contains five members: parent pointer, two u16,
-    // key array and value array. Each member can add at most align-1
-    // padding for any private field order. InternalNode appends edges.
-    let members = add(
-        add(pointer.size(), 2 * std::mem::size_of::<u16>())?,
-        mul(11, add(key.size(), value.size())?)?,
-    )?;
-    let leaf = add(members, mul(5, align - 1)?)?;
-    let internal = add(add(leaf, mul(12, pointer.size())?)?, align - 1)?;
-    Layout::from_size_align(internal, align)
-        .map(|layout| layout.pad_to_align())
-        .map_err(|_| BTreeResourceError::Arithmetic("BTree node layout is unrepresentable"))
+    Ok(Layout::new::<(K, V)>())
 }
 
-/// The insertion-only source never removes or rebuilds nodes: at most one
-/// retained node request per entry. These are cumulative request/work bounds,
-/// not a measurement or necessary floor of the final private tree backing.
+/// At most one stored pair per attempted insertion. The count bounds
+/// authored entries, not calls into the system allocator.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct InsertionOnlyFacts {
     pub allocation_requests_upper_bound: usize,
@@ -132,10 +92,6 @@ pub fn insertion_only<K, V>(entries: usize) -> Result<InsertionOnlyFacts, BTreeR
     })
 }
 
-/// The locked retain/extract traversal visits every original entry once. Each
-/// removal may repair at most the original height's nodes and parent links;
-/// eight node extents per level cover rotations, merging and root repair.
-/// This is work only: retaining an owned tree requests no new tree backing.
 pub fn retain_work<K, V>(entries: usize) -> Result<usize, BTreeResourceError> {
     traversal_work(
         entries,
@@ -154,14 +110,41 @@ fn traversal_work(
             "BTree insertion product overflow",
         ))
     };
-    // At every visited B=6 level, eight node-layout byte units cover moves,
-    // split/root initialization and parent-link repairs. Search is charged
-    // separately for every possible level, not only actual split locations.
-    let movement = mul(mul(entries, lookup / 16)?, mul(node.size(), 8)?)?;
+    // Visit one pair per entry, plus its ordered lookup. Keep the
+    // existing four units per lookup step for the traversal.
+    let movement = mul(entries, node.size())?;
     let search = mul(entries, mul(lookup, 4)?)?;
     search
         .checked_add(movement)
         .ok_or(BTreeResourceError::Arithmetic(
             "BTree insertion sum overflow",
         ))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn entries_preserve_pair_alignment_and_check_products() {
+        let pair = Layout::new::<(u8, u128)>();
+        assert_eq!(node_layout::<u8, u128>().unwrap(), pair);
+        let entries = insertion_only::<u8, u128>(3).unwrap();
+        assert_eq!(entries.request_bytes_upper_bound, 3 * pair.size());
+        assert_eq!(
+            entries.cumulative_work_upper_bound,
+            3 * (pair.size() + 4 * 3 * 16)
+        );
+        assert_eq!(retain_work::<(), ()>(0), Ok(0));
+        assert_eq!(
+            insertion_only::<(), ()>(2)
+                .unwrap()
+                .request_bytes_upper_bound,
+            0
+        );
+        assert!(matches!(
+            insertion_only::<u64, u64>(usize::MAX),
+            Err(BTreeResourceError::Arithmetic(_))
+        ));
+    }
 }

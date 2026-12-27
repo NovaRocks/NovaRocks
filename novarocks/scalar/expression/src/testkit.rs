@@ -26,6 +26,7 @@ use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileContr
 use std::time::Duration;
 
 pub mod checked_constants;
+pub mod syntax_constants;
 pub use novarocks_functions::testkit::{CallbackControl, CountingAllocator, callback_causes};
 use novarocks_scalar_types::ValueTypeStorageLifetime;
 use std::{alloc::Layout, convert::Infallible, sync::Arc};

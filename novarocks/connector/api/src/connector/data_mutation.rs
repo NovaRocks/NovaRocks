@@ -15,32 +15,30 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only provider-neutral data mutation contract.
+//! FE-only connector-neutral data mutation contract.
 // Design: ADR-0024 (docs/adr/ADR-0024-connector-data-mutation-contract.md)
 
 use std::fmt;
 use std::sync::{Arc, Mutex};
 
-use bytes::Bytes;
 use novarocks_connector_types::{
-    ConnectorDataMutationOperation, ConnectorDataMutationPlan, ConnectorDataMutationPlanSummary,
-    ConnectorDataMutationReceipt, ConnectorDeleteCondition, DELETE_KIND,
+    ConnectorDataMutationOperation, ConnectorDataMutationPlanFacts,
+    ConnectorDataMutationPlanSummary, ConnectorDataMutationReceipt, ConnectorDeleteCondition,
     REGISTER_EXISTING_FILES_KIND, data_mutation_request_digest,
-    validate_data_mutation_operation_kind,
 };
 
 use super::{
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorMetadata, ConnectorMutationOperationId,
-    ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload, ConnectorProviderBindingKey,
-    ConnectorRequestContext, ExternalMutationEvidence, ExternalMutationOutcome,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorMetadata, ConnectorMutationOperationId, ConnectorOperationControl,
+    ConnectorPayloadRetentionGuard, ConnectorProcessLocalPayload, ConnectorRequestContext,
+    ExternalMutationEvidence, ExternalMutationOutcome, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
 #[derive(Clone)]
 pub struct ConnectorDataMutationPlanningRequest {
     operation_id: ConnectorMutationOperationId,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation: ConnectorDataMutationOperation,
     process_local: Option<ConnectorProcessLocalPayload>,
     request_digest: [u8; 32],
@@ -50,7 +48,7 @@ pub struct ConnectorDataMutationPlanningRequest {
 impl ConnectorDataMutationPlanningRequest {
     pub fn try_new(
         operation_id: ConnectorMutationOperationId,
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation: ConnectorDataMutationOperation,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
@@ -59,7 +57,7 @@ impl ConnectorDataMutationPlanningRequest {
 
     pub fn try_new_with_process_local(
         operation_id: ConnectorMutationOperationId,
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation: ConnectorDataMutationOperation,
         process_local: Option<ConnectorProcessLocalPayload>,
         context: ConnectorRequestContext,
@@ -80,7 +78,7 @@ impl ConnectorDataMutationPlanningRequest {
         self.operation_id
     }
 
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
 
@@ -100,36 +98,25 @@ impl ConnectorDataMutationPlanningRequest {
         &self,
         state_digest: [u8; 32],
         summary: ConnectorDataMutationPlanSummary,
-        provider_payload: Bytes,
+        plan_digest: [u8; 32],
+        frozen: ConnectorProcessLocalPayload,
     ) -> Result<ConnectorDataMutationPlan, ConnectorError> {
-        self.validate()?;
-        ConnectorDataMutationPlan::try_new(
+        frozen.validate_owner(&self.owner)?;
+        let facts = ConnectorDataMutationPlanFacts::new(
             self.operation_id,
             &self.owner,
             &self.operation,
             self.request_digest,
             state_digest,
             summary,
-            provider_payload,
-        )
-    }
-
-    pub fn validate(&self) -> Result<(), ConnectorError> {
-        validate_planning_inputs(&self.owner, &self.operation, self.process_local.as_ref())?;
-        if data_mutation_request_digest(self.operation_id, &self.owner, &self.operation)
-            != self.request_digest
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector data mutation planning request digest or owner is invalid",
-            ));
-        }
-        Ok(())
+            plan_digest,
+        );
+        Ok(ConnectorDataMutationPlan { facts, frozen })
     }
 }
 
 fn validate_planning_inputs(
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     operation: &ConnectorDataMutationOperation,
     process_local: Option<&ConnectorProcessLocalPayload>,
 ) -> Result<(), ConnectorError> {
@@ -164,52 +151,36 @@ impl fmt::Debug for ConnectorDataMutationPlanningRequest {
     }
 }
 
-#[derive(Clone)]
+/// Single-use plan. Only its public facts survive execution.
+#[derive(Debug)]
+pub struct ConnectorDataMutationPlan {
+    facts: ConnectorDataMutationPlanFacts,
+    frozen: ConnectorProcessLocalPayload,
+}
+
+impl ConnectorDataMutationPlan {
+    pub fn facts(&self) -> &ConnectorDataMutationPlanFacts {
+        &self.facts
+    }
+
+    pub fn frozen<T: Send + Sync + 'static>(&self) -> Result<&Arc<T>, ConnectorError> {
+        self.frozen.value(self.facts.owner().catalog_name())
+    }
+}
+
 pub struct ConnectorDataMutationExecuteRequest {
     pub plan: ConnectorDataMutationPlan,
     pub context: ConnectorRequestContext,
     payload_byte_author: Option<ConnectorPayloadRetentionGuard>,
-    delete_condition: Option<ConnectorProcessLocalPayload>,
 }
 
 impl ConnectorDataMutationExecuteRequest {
-    pub fn try_new(
-        plan: ConnectorDataMutationPlan,
-        context: ConnectorRequestContext,
-    ) -> Result<Self, ConnectorError> {
-        plan.validate()?;
-        Ok(Self {
+    pub fn new(plan: ConnectorDataMutationPlan, context: ConnectorRequestContext) -> Self {
+        Self {
             plan,
             context,
             payload_byte_author: None,
-            delete_condition: None,
-        })
-    }
-
-    /// Hold the same process-local predicate presented for planning until execution exits.
-    pub fn with_delete_condition(
-        mut self,
-        payload: ConnectorProcessLocalPayload,
-    ) -> Result<Self, ConnectorError> {
-        if self.plan.operation_kind() != DELETE_KIND {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "delete predicate requires a delete operation",
-            ));
         }
-        payload.validate_owner(self.plan.owner())?;
-        if self.delete_condition.is_some() {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "delete predicate is already installed",
-            ));
-        }
-        self.delete_condition = Some(payload);
-        Ok(self)
-    }
-
-    pub fn delete_condition(&self) -> Option<&ConnectorProcessLocalPayload> {
-        self.delete_condition.as_ref()
     }
 
     /// Bind the original statement's byte author to registration execution.
@@ -217,7 +188,7 @@ impl ConnectorDataMutationExecuteRequest {
         mut self,
         byte_author: ConnectorPayloadRetentionGuard,
     ) -> Result<Self, ConnectorError> {
-        if self.plan.operation_kind() != REGISTER_EXISTING_FILES_KIND
+        if self.plan.facts().operation_kind() != REGISTER_EXISTING_FILES_KIND
             || !byte_author.is_byte_budget()
         {
             return Err(ConnectorError::new(
@@ -241,27 +212,28 @@ impl ConnectorDataMutationExecuteRequest {
     }
 }
 
-#[derive(Clone)]
+/// A session refusal precedes the provider call. After that call an
+/// outer error cannot establish whether a catalog request was sent.
+#[derive(Debug)]
+pub enum ConnectorDataMutationExecuteError {
+    BeforeProvider(ConnectorError),
+    Provider(ConnectorError),
+}
+
 pub struct ConnectorDataMutationReconcileRequest {
-    pub owner: ConnectorProviderBindingKey,
-    pub operation_id: ConnectorMutationOperationId,
-    pub operation_kind: Arc<str>,
-    pub request_digest: [u8; 32],
-    pub plan_digest: [u8; 32],
-    pub state_digest: [u8; 32],
+    pub facts: ConnectorDataMutationPlanFacts,
     pub evidence: ExternalMutationEvidence,
     pub context: ConnectorRequestContext,
 }
 
 impl ConnectorDataMutationReconcileRequest {
     pub fn try_new(
-        plan: &ConnectorDataMutationPlan,
+        facts: &ConnectorDataMutationPlanFacts,
         evidence: ExternalMutationEvidence,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
-        plan.validate()?;
-        if evidence.operation_id() != plan.operation_id()
-            || evidence.operation_kind() != plan.operation_kind()
+        if evidence.operation_id() != facts.operation_id()
+            || evidence.operation_kind() != facts.operation_kind()
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -269,12 +241,7 @@ impl ConnectorDataMutationReconcileRequest {
             ));
         }
         Ok(Self {
-            owner: plan.owner().clone(),
-            operation_id: plan.operation_id(),
-            operation_kind: Arc::from(plan.operation_kind()),
-            request_digest: plan.request_digest(),
-            plan_digest: plan.plan_digest(),
-            state_digest: plan.state_digest(),
+            facts: facts.clone(),
             evidence,
             context,
         })
@@ -284,8 +251,8 @@ impl ConnectorDataMutationReconcileRequest {
 /// FE-only external data mutation capability. It is never installed in a BE
 /// execution binding and intentionally has no public abort method.
 pub trait ConnectorDataMutation: Send + Sync {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn binding_key(&self) -> &ConnectorProviderBindingKey;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn binding_key(&self) -> &LocalConnectorBindingKey;
 
     fn plan_mutation(
         &self,
@@ -306,7 +273,7 @@ pub trait ConnectorDataMutation: Send + Sync {
 pub trait ConnectorDataMutationResolver: Send + Sync {
     fn acquire_current_data_mutation(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorDataMutationSession, ConnectorError>;
 
     fn acquire_exact_data_mutation(
@@ -317,15 +284,13 @@ pub trait ConnectorDataMutationResolver: Send + Sync {
 
 #[derive(Clone)]
 pub struct ConnectorDataMutationSession {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     control_runtime_id: ConnectorControlRuntimeId,
-    provider_binding_key: ConnectorProviderBindingKey,
+    local_connector_binding_key: LocalConnectorBindingKey,
     metadata: Arc<dyn ConnectorMetadata>,
     mutation: Arc<dyn ConnectorDataMutation>,
     _release: Arc<DataMutationReleaseGuard>,
 }
-
-impl ConnectorDataMutationSession {}
 
 struct DataMutationReleaseGuard {
     release: Mutex<Option<Box<dyn FnOnce() + Send + Sync>>>,
@@ -333,20 +298,20 @@ struct DataMutationReleaseGuard {
 
 impl ConnectorDataMutationSession {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        provider_incarnation: ProviderBindingEpoch,
+        connector_incarnation: LocalConnectorBindingEpoch,
         metadata: Arc<dyn ConnectorMetadata>,
         mutation: Arc<dyn ConnectorDataMutation>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
-        let provider_binding_key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
-            incarnation: provider_incarnation,
+        let local_connector_binding_key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
+            incarnation: connector_incarnation,
         };
-        if metadata.instance_id() != &descriptor.instance_id
+        if metadata.catalog_name() != &descriptor.catalog_name
             || mutation.descriptor() != &descriptor
-            || mutation.binding_key() != &provider_binding_key
+            || mutation.binding_key() != &local_connector_binding_key
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -356,7 +321,7 @@ impl ConnectorDataMutationSession {
         Ok(Self {
             descriptor,
             control_runtime_id,
-            provider_binding_key,
+            local_connector_binding_key,
             metadata,
             mutation,
             _release: Arc::new(DataMutationReleaseGuard {
@@ -365,7 +330,7 @@ impl ConnectorDataMutationSession {
         })
     }
 
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
@@ -377,8 +342,8 @@ impl ConnectorDataMutationSession {
         &self.metadata
     }
 
-    /// Builds and validates a provider request behind the FE-owned runtime
-    /// lease. The provider's legacy generation fence remains private to this
+    /// Builds and validates a connector request behind the FE-owned runtime
+    /// lease. The connector's legacy generation fence remains private to this
     /// capability boundary; callers retain only the control-runtime owner.
     pub fn plan_operation(
         &self,
@@ -398,7 +363,7 @@ impl ConnectorDataMutationSession {
     ) -> Result<ConnectorDataMutationPlan, ConnectorError> {
         let request = ConnectorDataMutationPlanningRequest::try_new_with_process_local(
             operation_id,
-            self.provider_binding_key.clone(),
+            self.local_connector_binding_key.clone(),
             operation,
             process_local,
             context,
@@ -411,12 +376,15 @@ impl ConnectorDataMutationSession {
         request: ConnectorDataMutationPlanningRequest,
     ) -> Result<ConnectorDataMutationPlan, ConnectorError> {
         self.validate_planning_request(&request)?;
-        let plan = self.mutation.plan_mutation(request.clone())?;
-        plan.validate()?;
-        if plan.owner() != &self.provider_binding_key
-            || plan.operation_id() != request.operation_id
-            || plan.operation_kind() != request.operation.kind()
-            || plan.request_digest() != request.request_digest
+        let operation_id = request.operation_id;
+        let kind = request.operation.kind();
+        let digest = request.request_digest;
+        let plan = self.mutation.plan_mutation(request)?;
+        let facts = plan.facts();
+        if facts.owner() != &self.local_connector_binding_key
+            || facts.operation_id() != operation_id
+            || facts.operation_kind() != kind
+            || facts.request_digest() != digest
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -429,11 +397,21 @@ impl ConnectorDataMutationSession {
     pub fn execute(
         &self,
         request: ConnectorDataMutationExecuteRequest,
-    ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        self.validate_plan(&request.plan)?;
-        let plan = request.plan.clone();
-        let outcome = self.mutation.execute(request)?;
-        self.validate_outcome(&plan, &outcome)?;
+    ) -> Result<
+        ExternalMutationOutcome<ConnectorDataMutationReceipt>,
+        ConnectorDataMutationExecuteError,
+    > {
+        use ConnectorDataMutationExecuteError::{BeforeProvider, Provider};
+        let facts = request.plan.facts().clone();
+        if facts.owner() != &self.local_connector_binding_key {
+            return Err(BeforeProvider(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "connector data mutation plan does not match its lease generation",
+            )));
+        }
+        request.context.check_active().map_err(BeforeProvider)?;
+        let outcome = self.mutation.execute(request).map_err(Provider)?;
+        self.validate_outcome(&facts, &outcome).map_err(Provider)?;
         Ok(outcome)
     }
 
@@ -441,9 +419,20 @@ impl ConnectorDataMutationSession {
         &self,
         request: ConnectorDataMutationReconcileRequest,
     ) -> Result<ExternalMutationOutcome<ConnectorDataMutationReceipt>, ConnectorError> {
-        self.validate_reconcile_request(&request)?;
-        let outcome = self.mutation.reconcile(request.clone())?;
-        self.validate_reconcile_outcome(&request, &outcome)?;
+        let facts = request.facts.clone();
+        if facts.owner() != &self.local_connector_binding_key {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                "connector data mutation reconcile request does not match its lease generation",
+            ));
+        }
+        self.validate_evidence(
+            facts.operation_id(),
+            facts.operation_kind(),
+            &request.evidence,
+        )?;
+        let outcome = self.mutation.reconcile(request)?;
+        self.validate_outcome(&facts, &outcome)?;
         Ok(outcome)
     }
 
@@ -451,8 +440,7 @@ impl ConnectorDataMutationSession {
         &self,
         request: &ConnectorDataMutationPlanningRequest,
     ) -> Result<(), ConnectorError> {
-        request.validate()?;
-        if request.owner != self.provider_binding_key {
+        if request.owner != self.local_connector_binding_key {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "connector data mutation request does not match its lease generation",
@@ -461,39 +449,9 @@ impl ConnectorDataMutationSession {
         Ok(())
     }
 
-    fn validate_plan(&self, plan: &ConnectorDataMutationPlan) -> Result<(), ConnectorError> {
-        plan.validate()?;
-        if plan.owner() != &self.provider_binding_key {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector data mutation plan does not match its lease generation",
-            ));
-        }
-        Ok(())
-    }
-
-    fn validate_reconcile_request(
-        &self,
-        request: &ConnectorDataMutationReconcileRequest,
-    ) -> Result<(), ConnectorError> {
-        validate_data_mutation_operation_kind(&request.operation_kind)?;
-        if request.owner != self.provider_binding_key
-            || request.evidence.descriptor() != &self.descriptor
-            || request.evidence.incarnation() != self.provider_binding_key.incarnation
-            || request.evidence.operation_id() != request.operation_id
-            || request.evidence.operation_kind() != request.operation_kind.as_ref()
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "connector data mutation reconcile evidence does not match its lease generation",
-            ));
-        }
-        Ok(())
-    }
-
     fn validate_outcome(
         &self,
-        plan: &ConnectorDataMutationPlan,
+        plan: &ConnectorDataMutationPlanFacts,
         outcome: &ExternalMutationOutcome<ConnectorDataMutationReceipt>,
     ) -> Result<(), ConnectorError> {
         match outcome {
@@ -515,27 +473,6 @@ impl ConnectorDataMutationSession {
         Ok(())
     }
 
-    fn validate_reconcile_outcome(
-        &self,
-        request: &ConnectorDataMutationReconcileRequest,
-        outcome: &ExternalMutationOutcome<ConnectorDataMutationReceipt>,
-    ) -> Result<(), ConnectorError> {
-        match outcome {
-            ExternalMutationOutcome::KnownCommitted { receipt, .. } => self.validate_receipt(
-                request.operation_id,
-                &request.operation_kind,
-                request.request_digest,
-                request.plan_digest,
-                request.state_digest,
-                receipt,
-            ),
-            ExternalMutationOutcome::CommitUnknown { evidence, .. } => {
-                self.validate_evidence(request.operation_id, &request.operation_kind, evidence)
-            }
-            ExternalMutationOutcome::KnownUncommitted { .. } => Ok(()),
-        }
-    }
-
     fn validate_receipt(
         &self,
         operation_id: ConnectorMutationOperationId,
@@ -546,7 +483,7 @@ impl ConnectorDataMutationSession {
         receipt: &ConnectorDataMutationReceipt,
     ) -> Result<(), ConnectorError> {
         if receipt.descriptor() != &self.descriptor
-            || receipt.incarnation() != self.provider_binding_key.incarnation
+            || receipt.incarnation() != self.local_connector_binding_key.incarnation
             || receipt.operation_id() != operation_id
             || receipt.operation_kind() != operation_kind
             || receipt.request_digest() != request_digest
@@ -568,7 +505,7 @@ impl ConnectorDataMutationSession {
         evidence: &ExternalMutationEvidence,
     ) -> Result<(), ConnectorError> {
         if evidence.descriptor() != &self.descriptor
-            || evidence.incarnation() != self.provider_binding_key.incarnation
+            || evidence.incarnation() != self.local_connector_binding_key.incarnation
             || evidence.operation_id() != operation_id
             || evidence.operation_kind() != operation_kind
         {
@@ -593,12 +530,12 @@ impl Drop for DataMutationReleaseGuard {
 }
 
 pub(crate) fn validate_data_mutation_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     mutation: &dyn ConnectorDataMutation,
 ) -> Result<(), ConnectorError> {
     if mutation.descriptor() != descriptor
-        || mutation.binding_key().instance_id != descriptor.instance_id
+        || mutation.binding_key().catalog_name != descriptor.catalog_name
         || mutation.binding_key().incarnation != incarnation
     {
         return Err(ConnectorError::new(

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg change-window facts and manifest planning.
+//! Connector-owned Iceberg change-window facts and manifest planning.
 
 // Design: ADR-0271 (docs/adr/ADR-0271-iceberg-change-window-facts-and-complete-enumeration.md)
 
@@ -47,11 +47,35 @@ pub(crate) enum ChangeWindowPlan {
     Endpoints { schema: Arc<Schema> },
 }
 
-/// Pure lineage and the one original upper-endpoint schema author.
+/// The interpretation is pinned independently of the selected file revisions.
+/// Historical reads use the original schema ID for snapshots without one.
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum SourceSchema {
+    Snapshot(i32),
+    Current,
+}
+
+/// Preserve historical admission for exact windows and lineage-only callers.
 pub(crate) fn prepare_change_window(
     metadata: &TableMetadata,
     from_exclusive: i64,
     to_inclusive: i64,
+    context: &ConnectorRequestContext,
+) -> Result<ChangeWindowPlan, ConnectorError> {
+    prepare_change_window_for_schema(
+        metadata,
+        from_exclusive,
+        to_inclusive,
+        SourceSchema::Snapshot(metadata.current_schema_id()),
+        context,
+    )
+}
+
+pub(crate) fn prepare_change_window_for_schema(
+    metadata: &TableMetadata,
+    from_exclusive: i64,
+    to_inclusive: i64,
+    projection: SourceSchema,
     context: &ConnectorRequestContext,
 ) -> Result<ChangeWindowPlan, ConnectorError> {
     check_active(context)?;
@@ -63,7 +87,7 @@ pub(crate) fn prepare_change_window(
             "Iceberg change-window scans require table format v2 or v3",
         ));
     }
-    classify_lineage(metadata, from_exclusive, to_inclusive, context)
+    classify_lineage(metadata, from_exclusive, to_inclusive, projection, context)
 }
 
 /// Admission and execution use the same pinned upper-endpoint interpretation.
@@ -95,42 +119,92 @@ pub(crate) fn same_immutable_data_facts(a: &IcebergReadFile, b: &IcebergReadFile
 pub(crate) fn delete_closure_changed(from: &IcebergReadFile, to: &IcebergReadFile) -> bool {
     let before = from.logical_delete_set();
     let after = to.logical_delete_set();
-    !before.same_addresses(after) || !before.same_applications(after)
+    !before.same_applications(after)
 }
 
-fn index_endpoint_files<'a>(
-    files: &'a [IcebergReadFile],
-    context: &ConnectorRequestContext,
-) -> Result<BTreeMap<&'a str, &'a IcebergReadFile>, ConnectorError> {
-    let mut indexed = BTreeMap::new();
-    for file in files {
-        check_active(context)?;
-        if indexed.insert(file.path.as_str(), file).is_some() {
-            return Err(corrupt(format!(
-                "Iceberg endpoint contains duplicate data file {}",
-                file.path
-            )));
+/// The endpoint pair owns exactly one decision per immutable data file.
+#[derive(Debug)]
+pub(crate) enum FileChange<'a, T> {
+    Added(&'a T),
+    Removed(&'a T),
+    Visibility { from: &'a T, to: &'a T },
+}
+
+pub(crate) fn compare_window_files<'a, T>(
+    from: &'a [T],
+    to: &'a [T],
+    read: impl Fn(&T) -> &IcebergReadFile,
+    check: impl Fn() -> Result<(), ConnectorError>,
+    mut changed: impl FnMut(FileChange<'a, T>) -> Result<(), ConnectorError>,
+) -> Result<(), ConnectorError> {
+    let index = |files: &'a [T]| {
+        let mut indexed = BTreeMap::new();
+        for item in files {
+            check()?;
+            let path = read(item).path.as_str();
+            if indexed.insert(path, item).is_some() {
+                return Err(corrupt(format!(
+                    "Iceberg endpoint contains duplicate data file {path}"
+                )));
+            }
+        }
+        Ok(indexed)
+    };
+    let from = index(from)?;
+    let to = index(to)?;
+    for (&path, &file) in &to {
+        check()?;
+        if let Some(&previous) = from.get(path) {
+            if !same_immutable_data_facts(read(previous), read(file)) {
+                return Err(corrupt(format!(
+                    "Iceberg data file {path} changes immutable facts across endpoints"
+                )));
+            }
+            if delete_closure_changed(read(previous), read(file)) {
+                changed(FileChange::Visibility {
+                    from: previous,
+                    to: file,
+                })?;
+            }
+        } else {
+            changed(FileChange::Added(file))?;
         }
     }
-    Ok(indexed)
+    for (path, file) in from {
+        check()?;
+        if !to.contains_key(path) {
+            changed(FileChange::Removed(file))?;
+        }
+    }
+    Ok(())
 }
 
-/// Compare original endpoints and collect their fixed facts and optional impact
-/// independently. A full impact budget cannot stop the comparison.
+#[cfg(test)]
 pub(crate) fn finish_change_window(
     metadata: &TableMetadata,
     from: &[IcebergReadFile],
     to: &[IcebergReadFile],
     context: &ConnectorRequestContext,
 ) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
+    analyze_change_window(metadata, from, to, |file| file, context, |_| Ok(()))
+}
+
+/// Publish file decisions to the same consumer that freezes the window.
+/// Exhausting the optional impact budget never ends the comparison.
+pub(crate) fn analyze_change_window<'a, T>(
+    metadata: &TableMetadata,
+    from: &'a [T],
+    to: &'a [T],
+    read: impl Fn(&T) -> &IcebergReadFile,
+    context: &ConnectorRequestContext,
+    mut collect: impl FnMut(FileChange<'a, T>) -> Result<(), ConnectorError>,
+) -> Result<ConnectorChangeWindowFacts, ConnectorError> {
     check_active(context)?;
-    let from = index_endpoint_files(from, context)?;
-    let to = index_endpoint_files(to, context)?;
     let unpartitioned = metadata
         .partition_specs_iter()
         .all(|spec| spec.is_unpartitioned());
     let mut impact =
-        (!unpartitioned).then(|| ConnectorChangeWindowPartitionImpactBuilder::new(false, context));
+        (!unpartitioned).then(|| ConnectorChangeWindowPartitionImpactBuilder::new(false));
     let mut has_difference = false;
     let mut negative_weight = ConnectorChangeWindowNegativeWeight::Absent;
     let mut volume = ConnectorChangeWindowVolume {
@@ -138,22 +212,27 @@ pub(crate) fn finish_change_window(
         source_data_file_bytes: 0,
     };
 
-    for (path, file) in &to {
-        check_active(context)?;
-        if let Some(previous) = from.get(path) {
-            if !same_immutable_data_facts(previous, file) {
-                return Err(corrupt(format!(
-                    "Iceberg data file {path} changes immutable facts across endpoints"
-                )));
-            }
-            if delete_closure_changed(previous, file) {
-                has_difference = true;
-                negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
-                file_partition(metadata, file)?;
-                let record_count = required_record_count(file)?;
-                let before = dv_cardinality(previous, record_count)?;
-                let after = dv_cardinality(file, record_count)?;
-                let rows = match (before, after) {
+    compare_window_files(
+        from,
+        to,
+        &read,
+        || check_active(context),
+        |change| {
+            has_difference = true;
+            match &change {
+                FileChange::Visibility {
+                    from: previous,
+                    to: file,
+                } => {
+                    let previous = read(previous);
+                    let file = read(file);
+                    let path = &file.path;
+                    negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
+                    file_partition(metadata, file)?;
+                    let record_count = required_record_count(file)?;
+                    let before = dv_cardinality(previous, record_count)?;
+                    let after = dv_cardinality(file, record_count)?;
+                    let rows = match (before, after) {
                     (Some(before), Some(after)) => after.checked_sub(before).ok_or_else(|| {
                         corrupt(format!(
                             "Iceberg deletion vector cardinality decreased for data file {path}"
@@ -161,38 +240,41 @@ pub(crate) fn finish_change_window(
                     })?,
                     _ => record_count,
                 };
-                add_source_volume(&mut volume, file, rows)?;
-                if let Some(builder) = &mut impact {
-                    builder.mark_row_deletes();
+                    add_source_volume(&mut volume, file, rows)?;
+                    if let Some(builder) = &mut impact {
+                        builder.mark_row_deletes();
+                    }
+                }
+
+                FileChange::Added(file) => {
+                    let file = read(file);
+                    let record_count = required_record_count(file)?;
+                    add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
+                    collect_partition(
+                        &mut impact,
+                        metadata,
+                        file,
+                        ConnectorChangeWindowPartitionImpactBuilder::add,
+                    )?;
+                }
+
+                FileChange::Removed(file) => {
+                    let file = read(file);
+                    negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
+                    let record_count = required_record_count(file)?;
+                    add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
+                    collect_partition(
+                        &mut impact,
+                        metadata,
+                        file,
+                        ConnectorChangeWindowPartitionImpactBuilder::remove,
+                    )?;
                 }
             }
-        } else {
-            has_difference = true;
-            let record_count = required_record_count(file)?;
-            add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
-            collect_partition(
-                &mut impact,
-                metadata,
-                file,
-                ConnectorChangeWindowPartitionImpactBuilder::add,
-            )?;
-        }
-    }
-    for (path, file) in &from {
-        check_active(context)?;
-        if !to.contains_key(path) {
-            has_difference = true;
-            negative_weight = ConnectorChangeWindowNegativeWeight::Possible;
-            let record_count = required_record_count(file)?;
-            add_source_volume(&mut volume, file, visible_rows(file, record_count)?)?;
-            collect_partition(
-                &mut impact,
-                metadata,
-                file,
-                ConnectorChangeWindowPartitionImpactBuilder::remove,
-            )?;
-        }
-    }
+
+            collect(change)
+        },
+    )?;
     if !has_difference {
         return Ok(ConnectorChangeWindowFacts::NetZero(
             ConnectorChangeWindowNetZeroBasis::EqualEndpoints,
@@ -276,6 +358,7 @@ fn classify_lineage(
     metadata: &TableMetadata,
     from_exclusive: i64,
     to_inclusive: i64,
+    projection: SourceSchema,
     context: &ConnectorRequestContext,
 ) -> Result<ChangeWindowPlan, ConnectorError> {
     if from_exclusive == to_inclusive {
@@ -309,7 +392,9 @@ fn classify_lineage(
             break;
         };
         changed |= step.data_effect != SnapshotDataEffect::Preserves;
-        if let Some(child) = previous {
+        if matches!(projection, SourceSchema::Snapshot(_))
+            && let Some(child) = previous
+        {
             remember_schema_pair(&mut schema_pairs, child, step.snapshot);
         }
         if history.next_id() == Some(from_exclusive) {
@@ -319,6 +404,11 @@ fn classify_lineage(
                         ConnectorChangeWindowNetZeroBasis::ReplaceOnly,
                     ),
                 ));
+            }
+            if matches!(projection, SourceSchema::Current) {
+                return Ok(ChangeWindowPlan::Endpoints {
+                    schema: current_window_schema(metadata, from_exclusive, to_inclusive)?,
+                });
             }
             remember_schema_pair(&mut schema_pairs, step.snapshot, from);
             return classify_proven_change(metadata, to_inclusive, schema_pairs, context);
@@ -368,6 +458,91 @@ fn classify_proven_change(
     Ok(ChangeWindowPlan::Endpoints {
         schema: resolved_window_schema(metadata, to)?,
     })
+}
+
+/// A Current window may read snapshots older than the current schema, even
+/// when both snapshots name exactly the same schema ID. Check only the two
+/// projections we will read, after proving ancestry. A dropped field has no
+/// output slot. Live delete keys are checked separately with their manifests.
+pub(crate) fn current_window_schema(
+    metadata: &TableMetadata,
+    from: i64,
+    to: i64,
+) -> Result<Arc<Schema>, ConnectorError> {
+    let current = metadata.current_schema();
+    for id in [from, to] {
+        let source = resolved_window_schema(metadata, id)?;
+        if source.schema_id() != current.schema_id()
+            && !projects_struct(
+                metadata.format_version(),
+                &source,
+                source.as_struct(),
+                current.as_struct(),
+            )
+        {
+            return Err(corrupt(format!(
+                "Iceberg snapshot {id} has field identities or types incompatible with the current schema"
+            )));
+        }
+    }
+    Ok(current.clone())
+}
+
+fn projects_struct(
+    version: FormatVersion,
+    source: &Schema,
+    old: &crate::iceberg::spec::StructType,
+    current: &crate::iceberg::spec::StructType,
+) -> bool {
+    current.fields().iter().all(|field| {
+        match old.field_by_id(field.id) {
+            Some(previous) => projects_field(version, source, previous, field),
+            // Only a newly introduced field can be filled. Finding the ID
+            // under another parent would change the meaning of its path.
+            None => {
+                (!field.required || field.initial_default.is_some()) && new_subtree(source, field)
+            }
+        }
+    })
+}
+
+fn new_subtree(source: &Schema, field: &NestedField) -> bool {
+    source.field_by_id(field.id).is_none()
+        && match field.field_type.as_ref() {
+            Type::Struct(s) => s.fields().iter().all(|f| new_subtree(source, f)),
+            Type::List(list) => new_subtree(source, &list.element_field),
+            Type::Map(map) => {
+                new_subtree(source, &map.key_field) && new_subtree(source, &map.value_field)
+            }
+            Type::Primitive(_) | Type::Variant(_) => true,
+        }
+}
+
+fn projects_field(
+    version: FormatVersion,
+    source: &Schema,
+    old: &NestedField,
+    current: &NestedField,
+) -> bool {
+    if old.id != current.id || (!old.required && current.required) {
+        return false;
+    }
+    match (old.field_type.as_ref(), current.field_type.as_ref()) {
+        (Type::Primitive(a), Type::Primitive(b)) => {
+            crate::manifest::partition_types::legal_partition_type_join(version, a, b).as_ref()
+                == Some(b)
+        }
+        (Type::Struct(a), Type::Struct(b)) => projects_struct(version, source, a, b),
+        (Type::List(a), Type::List(b)) => {
+            projects_field(version, source, &a.element_field, &b.element_field)
+        }
+        (Type::Map(a), Type::Map(b)) => {
+            projects_field(version, source, &a.key_field, &b.key_field)
+                && projects_field(version, source, &a.value_field, &b.value_field)
+        }
+        (Type::Variant(a), Type::Variant(b)) => a == b,
+        _ => false,
+    }
 }
 
 fn schema_differs_only_by_field_names(previous: &Schema, next: &Schema) -> bool {

@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::{
-    compiler::{ProviderReadRelationNeed, ProviderReadVersionNeed},
+    compiler::{ConnectorReadRelationNeed, ConnectorReadVersionNeed},
     planner::physical::required_repair_scope::RepairStateCheck,
     planning::dml::{DmlStatisticsEvidence, DmlStatisticsSnapshot},
 };
@@ -32,9 +32,14 @@ fn private_scoped_sketch_freezes_both_source_windows_and_its_checked_state() {
 
 fn check_scoped_sketch(sql: &str) {
     let (query, catalog, layout) = resolved_sketch_fixture(sql);
-    assert!(private_aggregate_scoped_sketch_available(&query, &layout));
+    assert!(private_aggregate_scoped_sketch_available(
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        &query,
+        &layout
+    ));
     let target = state_target(&catalog);
     let artifact = prepare_private_aggregate_state_build(
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &query,
         &SqlMvSnapshotPin::default().with_captured_sources(),
         &layout,
@@ -73,6 +78,7 @@ fn check_scoped_sketch(sql: &str) {
         let changed =
             novarocks_sql_parser::parser::parse_query(&sql.replace("'0.01'", "'0.011'")).unwrap();
         let artifact = prepare_private_aggregate_state_build(
+            sql_catalog![Collection, Value, Mv, Aggregate],
             &changed,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,
@@ -172,39 +178,43 @@ fn check_scoped_sketch(sql: &str) {
     let evidence = DmlStatisticsSnapshot::from_evidence([DmlStatisticsEvidence::Missing {
         binding: crate::compiler::mv_rewrite::test_target_binding(),
         label: "ice.db.fact".into(),
-        reason: "fixture has no provider statistics".into(),
+        reason: "fixture has no connector statistics".into(),
     }]);
     let optimized = SqlCompiler::optimize(SqlOptimizeRequest::new(
         analyzed,
         &evidence,
+        OptimizerWorkerCount::UNKNOWN,
         control.clone(),
     ))
     .unwrap()
     .into_optimized_output()
     .unwrap();
-    let mut physical =
-        crate::planner::optimizer_bridge::to_physical_plan(&optimized.optimized_tree).unwrap();
+    let mut physical = crate::planner::optimizer_bridge::to_physical_plan(
+        &optimized.optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap();
     scope.prepare_singleton(&mut physical, &control).unwrap();
     let effects = crate::analysis::scalar_effects::ScalarEffectQuery {
         functions: Some(optimized.function_catalog.as_ref()),
         control: &control,
     };
     let (physical, needs) =
-        crate::compiler::collect_provider_needs(physical, 0, false, None, &effects).unwrap();
+        crate::compiler::collect_connector_needs(physical, 0, false, &effects).unwrap();
     let proof = scope.validate(&physical, &control).unwrap();
     let locked_to = needs
         .iter()
         .find(|need| {
             matches!(need.relation(),
-                ProviderReadRelationNeed::FrozenInputSet {
-                    relation, version: ProviderReadVersionNeed::Snapshot(43),
+                ConnectorReadRelationNeed::FrozenInputSet {
+                    relation, version: ConnectorReadVersionNeed::Snapshot(43),
                 } if relation == &table
             )
         })
         .unwrap();
     assert_eq!(proof.scans[0].scan_occurrence, locked_to.occurrence());
     assert!(needs.iter().any(|need| matches!(need.relation(),
-        ProviderReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
+        ConnectorReadRelationNeed::Delta { relation, from_snapshot_id: 42, to_snapshot_id: 43 }
             if relation == &table
     )));
     let mut incorrect = scope.clone();

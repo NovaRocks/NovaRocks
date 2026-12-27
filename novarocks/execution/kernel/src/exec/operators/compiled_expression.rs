@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Processors that evaluate compiled LocalProgram expression roots.
+//! Operators that evaluate compiled LocalProgram expression roots.
 //!
 //! Each driver owns one `CompiledExpressionInstance` per actual root. The
 //! input batch is the child's frozen output port. The output uses the node's
@@ -32,8 +32,13 @@ use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::sync::Arc;
 use std::time::Duration;
 
+use super::output_batch::BatchedOutput;
+use crate::exec::pipeline::{
+    driver_step::DriverStep,
+    operator::{ConstructionFailure, InputConstructionFactory},
+    shape::TransformInputEnd,
+};
 use arrow::array::{Array, ArrayRef, BooleanArray};
-use arrow::compute::filter_record_batch;
 use arrow::record_batch::RecordBatch;
 use novarocks_functions::{KernelDiagnostic, KernelEvaluationControl, KernelFailure, Selection};
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind, ProgramRootRef};
@@ -49,7 +54,11 @@ use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
 use novarocks_expression::{EvaluationInput, InputColumnProjection, RequiredExpressionRowError};
+#[cfg(novarocks_dev_controls)]
+use novarocks_functions::RegexpPhase;
 use novarocks_functions::ScalarInvocationScope;
+#[cfg(novarocks_dev_controls)]
+use novarocks_observation_markers as markers;
 
 #[cfg(novarocks_dev_controls)]
 #[path = "runtime_scalar_memory_test_support.rs"]
@@ -64,12 +73,19 @@ pub(crate) struct RuntimeKernelControl {
     observed_stop: std::sync::OnceLock<ExecutionFailure>,
     expression_node: Option<ProgramNodeId>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
-    allocator: Option<Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>>,
+    allocator: Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     #[cfg(novarocks_dev_controls)]
-    task_protocol_observation: Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
+    pub(super) task_protocol_observation:
+        Option<crate::runtime::runtime_state::TaskProtocolTestObservation>,
+    #[cfg(novarocks_dev_controls)]
+    memory_test_control: Option<Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
+    #[cfg(novarocks_dev_controls)]
+    regexp_compile_observed: std::sync::OnceLock<()>,
     #[cfg(novarocks_dev_controls)]
     regexp_search_observed: std::sync::OnceLock<()>,
+    #[cfg(novarocks_dev_controls)]
+    regexp_backtrack_observed: std::sync::OnceLock<()>,
     #[cfg(test)]
     input_adapter_observer: Option<Arc<InputAdapterObserver>>,
 }
@@ -80,12 +96,18 @@ impl RuntimeKernelControl {
             observed_stop: std::sync::OnceLock::new(),
             expression_node: None,
             query_memory: None,
-            allocator: None,
+            allocator: crate::runtime::tracked_state_allocator::ordinary_host(),
             construction: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
+            #[cfg(novarocks_dev_controls)]
+            regexp_compile_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_backtrack_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: None,
         }
@@ -104,12 +126,18 @@ impl RuntimeKernelControl {
             observed_stop: std::sync::OnceLock::new(),
             expression_node: self.expression_node,
             query_memory: self.query_memory.clone(),
-            allocator: None,
+            allocator: crate::runtime::tracked_state_allocator::ordinary_host(),
             construction: self.construction.clone(),
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
             #[cfg(novarocks_dev_controls)]
+            memory_test_control: self.memory_test_control.clone(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_compile_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
             regexp_search_observed: std::sync::OnceLock::new(),
+            #[cfg(novarocks_dev_controls)]
+            regexp_backtrack_observed: std::sync::OnceLock::new(),
             #[cfg(test)]
             input_adapter_observer: self.input_adapter_observer.clone(),
         }
@@ -121,6 +149,7 @@ impl RuntimeKernelControl {
         #[cfg(novarocks_dev_controls)]
         {
             self.task_protocol_observation = state.task_protocol_observation.clone();
+            self.memory_test_control = state.memory_test_control.clone();
         }
     }
 
@@ -130,34 +159,42 @@ impl RuntimeKernelControl {
     ) {
         self.construction = Some(factory);
     }
+    pub(crate) fn construction_factory(&self) -> ExecutionResult<&dyn InputConstructionFactory> {
+        self.construction
+            .as_deref()
+            .ok_or_else(|| ConstructionFailure::MissingOwner.into())
+    }
     pub(crate) fn construction_owner(
         &self,
         schema: &ChunkSchema,
     ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::InputConstructionOwner>> {
-        use crate::exec::pipeline::operator::ConstructionFailure;
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(ConstructionFailure::MissingOwner)?;
-        Ok(factory.begin_typed_construction(schema)?)
+        Ok(self
+            .construction_factory()?
+            .begin_typed_construction(schema)?)
     }
     pub(crate) fn query_memory(&self) -> Option<&crate::runtime::query_memory::QueryMemoryBinding> {
         self.query_memory.as_ref()
     }
-    pub(crate) fn bind_mem_tracker(
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(crate) fn observe_allocations(
         &mut self,
-        tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+        probe: Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) {
         self.allocator =
-            Some(crate::runtime::tracked_state_allocator::expression_allocation_host(tracker));
+            crate::runtime::tracked_state_allocator::expression_allocation_host_with_creation(
+                Some(probe),
+                (),
+            );
+    }
+    pub(crate) fn state_host(
+        &self,
+    ) -> Arc<crate::runtime::tracked_state_allocator::TrackedStateAllocator> {
+        self.allocator.clone()
     }
     pub(crate) fn allocator(
         &self,
     ) -> Option<Arc<dyn novarocks_functions::AggregateStateAllocator>> {
-        self.allocator.as_ref().map(|host| {
-            let actual: Arc<dyn novarocks_functions::AggregateStateAllocator> = host.clone();
-            actual
-        })
+        Some(self.allocator.clone())
     }
     /// Borrow the SAME concrete host whose original dyn Arc created this
     /// instance. Equality checks existing owners; it grants no new authority.
@@ -168,11 +205,7 @@ impl RuntimeKernelControl {
         &crate::runtime::tracked_state_allocator::TrackedStateAllocator,
         novarocks_functions::ScalarResourceError,
     > {
-        let Some(host) = &self.allocator else {
-            return Err(novarocks_functions::ScalarResourceError::Invariant(
-                "whole-invocation runtime has no concrete allocation host",
-            ));
-        };
+        let host = &self.allocator;
         let actual: Arc<dyn novarocks_functions::AggregateStateAllocator> = host.clone();
         if !original.is_some_and(|original| Arc::ptr_eq(original, &actual)) {
             return Err(novarocks_functions::ScalarResourceError::Invariant(
@@ -195,13 +228,17 @@ impl RuntimeKernelControl {
     }
     #[cfg(novarocks_dev_controls)]
     fn observe_regexp(&self, marker: &str, offset: usize) {
+        self.observe_regexp_boundary(marker, offset, "");
+    }
+    #[cfg(novarocks_dev_controls)]
+    fn observe_regexp_boundary(&self, marker: &str, offset: usize, detail: &str) {
         if let Some(facts) = &self.task_protocol_observation
             && facts.observer.is_active()
         {
             let execution = facts.execution;
             let task = facts.task_key;
             facts.observer.observe(&format!(
-                "{marker} execution_id={}:{}:{} task_key={:x}:{:x} offset={offset}",
+                "{marker} execution_id={}:{}:{} task_key={:x}:{:x} offset={offset}{detail}",
                 execution.query_id().high(),
                 execution.query_id().low(),
                 execution.attempt_id().get(),
@@ -241,25 +278,84 @@ impl KernelEvaluationControl for RuntimeKernelControl {
         Ok(())
     }
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_progress(&self, offset: usize) -> Result<(), KernelFailure> {
-        if self.regexp_search_observed.get().is_none()
+    fn before_regexp_flush(&self, phase: RegexpPhase, offset: usize) -> bool {
+        let Some(control) = &self.memory_test_control else {
+            return false;
+        };
+        let held = std::cell::Cell::new(false);
+        control.before_regexp_flush(
+            phase,
+            offset,
+            &|| {
+                held.set(true);
+                self.observe_regexp(
+                    match phase {
+                        RegexpPhase::Compile => markers::REGEXP_COMPILE_BEFORE_FLUSH,
+                        RegexpPhase::Search => markers::REGEXP_SEARCH_BEFORE_FLUSH,
+                        RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_BEFORE_FLUSH,
+                    },
+                    offset,
+                );
+            },
+            &|| self.error.is_stopped(),
+        );
+        held.get()
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_flush_refused(&self, phase: RegexpPhase, offset: usize, pending: u32) {
+        self.observe_regexp_boundary(
+            match phase {
+                RegexpPhase::Compile => markers::REGEXP_COMPILE_FLUSH_REFUSED,
+                RegexpPhase::Search => markers::REGEXP_SEARCH_FLUSH_REFUSED,
+                RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_FLUSH_REFUSED,
+            },
+            offset,
+            &format!(" pending={pending}"),
+        );
+    }
+
+    #[cfg(novarocks_dev_controls)]
+    fn regexp_progress(&self, phase: RegexpPhase, offset: usize) -> Result<(), KernelFailure> {
+        let (observed, marker) = match phase {
+            RegexpPhase::Compile => (
+                &self.regexp_compile_observed,
+                markers::REGEXP_COMPILE_PROGRESS,
+            ),
+            RegexpPhase::Search => (
+                &self.regexp_search_observed,
+                markers::REGEXP_SEARCH_PROGRESS,
+            ),
+            RegexpPhase::Backtrack => (
+                &self.regexp_backtrack_observed,
+                markers::REGEXP_BACKTRACK_PROGRESS,
+            ),
+        };
+        if observed.get().is_none()
             && self
                 .task_protocol_observation
                 .as_ref()
                 .is_some_and(|facts| facts.observer.is_active())
-            && self.regexp_search_observed.set(()).is_ok()
+            && observed.set(()).is_ok()
         {
-            self.observe_regexp(
-                novarocks_observation_markers::REGEXP_SEARCH_PROGRESS,
-                offset,
-            );
+            self.observe_regexp(marker, offset);
         }
         self.checkpoint(0)
     }
 
     #[cfg(novarocks_dev_controls)]
-    fn regexp_search_stopped(&self, offset: usize) {
-        self.observe_regexp(novarocks_observation_markers::REGEXP_SEARCH_STOPPED, offset);
+    fn regexp_stopped(&self, phase: RegexpPhase, offset: usize) {
+        let marker = match phase {
+            RegexpPhase::Compile => markers::REGEXP_COMPILE_STOPPED,
+            RegexpPhase::Search => markers::REGEXP_SEARCH_STOPPED,
+            RegexpPhase::Backtrack => markers::REGEXP_BACKTRACK_STOPPED,
+        };
+        self.observe_regexp(marker, offset);
+    }
+
+    fn monotonic_host_seconds(&self) -> Result<i64, KernelFailure> {
+        self.checkpoint(0)?;
+        crate::runtime::host_clock::monotonic_seconds()
     }
 
     fn wait(&self, duration: Duration) -> Result<(), KernelFailure> {
@@ -502,34 +598,27 @@ fn evaluate_selection(
     control: &RuntimeKernelControl,
 ) -> ExecutionResult<ArrayRef> {
     let batch = novarocks_expression::EvaluationBatch::new(input);
-    evaluate_batch_selection(
-        instance, site, &batch, selection, activation, false, control,
-    )
-    .map(|(array, _)| array)
-}
-
-fn evaluate_batch_selection(
-    instance: &mut CompiledExpressionInstance,
-    site: ProgramRootRef,
-    batch: &novarocks_expression::EvaluationBatch<'_>,
-    selection: Selection<'_>,
-    activation: novarocks_functions::ScalarInvocationActivation,
-    allow_dictionary: bool,
-    control: &RuntimeKernelControl,
-) -> ExecutionResult<(ArrayRef, Option<usize>)> {
     // Required callers supply their actual row-demand policy. Direct Frame
     // callers may activate an empty invocation (e.g. the original IF else).
     let mut scope = crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(control);
     let invocation = ScalarInvocationScope::new(selection, selection);
-    let result = if allow_dictionary {
-        instance.evaluate_projection_on_batch(batch, invocation, activation, control, &mut scope)
-    } else {
-        instance
-            .evaluate_on_batch(batch, invocation, activation, control, &mut scope)
-            .map(novarocks_expression::EvaluatedProjection::Ordinary)
-    }
-    .map_err(ExecutionFailure::from)
-    .map_err(|cause| control.project_required_failure(cause))?;
+    let result = instance
+        .evaluate_on_batch(&batch, invocation, activation, control, &mut scope)
+        .map(novarocks_expression::EvaluatedProjection::Ordinary);
+    finish_projection(result, site, control).map(|(array, _)| array)
+}
+
+fn finish_projection(
+    result: Result<
+        novarocks_expression::EvaluatedProjection<'_>,
+        novarocks_expression::ExprEvaluationFailure<std::convert::Infallible>,
+    >,
+    site: ProgramRootRef,
+    control: &RuntimeKernelControl,
+) -> ExecutionResult<(ArrayRef, Option<usize>)> {
+    let result = result
+        .map_err(ExecutionFailure::from)
+        .map_err(|cause| control.project_required_failure(cause))?;
     let result = match result {
         novarocks_expression::EvaluatedProjection::Dictionary(array) => return Ok((array, None)),
         novarocks_expression::EvaluatedProjection::ForwardedDictionary { ordinal, array } => {
@@ -652,7 +741,7 @@ fn borrowed_project_root_value_type(
     }
 }
 
-fn project_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
+pub(super) fn direct_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option<usize> {
     let unit = program.unit(site.unit)?;
     let root = unit.root(site.root)?;
     if !matches!(
@@ -666,7 +755,7 @@ fn project_input_ordinal(program: &LocalProgram, site: ProgramRootRef) -> Option
 }
 
 /// Project one compiled node: each output column is one ProjectOutput root.
-pub struct CompiledProjectProcessorFactory {
+pub struct ProjectOperatorFactory {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -680,7 +769,7 @@ pub struct CompiledProjectProcessorFactory {
     preparation_site: crate::runtime::preparation_metadata::CompiledSchemaSite,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledProjectProcessorFactory {
+impl ProjectOperatorFactory {
     /// The actual bounded root boundary follows the original computing node.
     /// It borrows that node's published slots and does not author expressions,
     /// uses, bindings, or a second computation of any Project output.
@@ -765,7 +854,7 @@ impl CompiledProjectProcessorFactory {
                     .iter()
                     .zip(expr_slot_ids)
                     .map(|(expr, output)| {
-                        let source = project_input_ordinal(&program, *expr).and_then(|ordinal| {
+                        let source = direct_input_ordinal(&program, *expr).and_then(|ordinal| {
                             program
                                 .graph()
                                 .nodes()
@@ -806,12 +895,12 @@ impl CompiledProjectProcessorFactory {
         })
     }
 }
-impl OperatorFactory for CompiledProjectProcessorFactory {
+impl OperatorFactory for ProjectOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledProjectProcessor {
+        Box::new(Transform::hydrating(ProjectOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -823,11 +912,10 @@ impl OperatorFactory for CompiledProjectProcessorFactory {
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.layout_node),
             instances: None,
-            root_rows: None,
         }))
     }
 }
-struct CompiledProjectProcessor {
+struct ProjectOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -842,21 +930,66 @@ struct CompiledProjectProcessor {
     output: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    instances: Option<Vec<CompiledExpressionInstance>>,
-    root_rows: Option<(Chunk, usize)>,
+    instances: Option<Vec<novarocks_expression::ProjectRoot>>,
+}
+
+/// Only the bound ordinary Project can lend its prepared child this way.
+struct ProjectChild<'a>(&'a Chunk);
+
+impl novarocks_expression::ProjectSource for ProjectChild<'_> {
+    fn batch(&self) -> &RecordBatch {
+        self.0.record_batch()
+    }
+    fn storage(&self) -> &dyn novarocks_expression::InputSourceStorage {
+        self.0
+    }
+    fn binding(&self, ordinal: usize) -> &novarocks_scalar_types::TypedValueBinding {
+        self.0.chunk_schema().slots()[ordinal].typed_binding()
+    }
+}
+
+impl ProjectOperator {
+    fn prepare_roots(&mut self) -> ExecutionResult<()> {
+        if self.instances.is_some() {
+            return Ok(());
+        }
+        let mut roots = Vec::with_capacity(self.sites.len());
+        for site in &self.sites {
+            let program = self.program.unit(site.unit).ok_or_else(|| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                    "compiled expression unit is absent",
+                ))
+            })?;
+            roots.push(
+                novarocks_expression::ProjectRoot::try_new(
+                    Arc::clone(program),
+                    site.root,
+                    &self.control,
+                    self.control.allocator(),
+                )
+                .map_err(|cause| self.control.project_required_failure(cause.into()))?,
+            );
+        }
+        self.instances = Some(roots);
+        Ok(())
+    }
+
+    fn has_bound_child(&self) -> bool {
+        let nodes = self.program.graph().nodes();
+        matches!(nodes[self.layout_node.index()].kind(), ProgramNodeKind::Project { input, .. }
+            if nodes[input.index()].output_layout().is_typed())
+    }
 }
 #[cfg(test)]
 pub(crate) fn project_chunk_with_source_observer(
     program: Arc<LocalProgram>,
+    node: ProgramNodeId,
     chunk: Chunk,
     observer: Arc<InputAdapterObserver>,
 ) -> ExecutionResult<Chunk> {
-    let factory = CompiledProjectProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(3),
-        Arc::new(RuntimeErrorState::default()),
-    )?;
-    let mut processor = CompiledProjectProcessor {
+    let factory =
+        ProjectOperatorFactory::try_new(program, node, Arc::new(RuntimeErrorState::default()))?;
+    let mut operator = ProjectOperator {
         name: factory.name,
         program: factory.program,
         sites: factory.sites,
@@ -867,25 +1000,19 @@ pub(crate) fn project_chunk_with_source_observer(
         construction: None,
         control: RuntimeKernelControl::new(factory.error),
         instances: None,
-        root_rows: None,
     };
     let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("slot source fixture construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
-    processor.control.bind_mem_tracker(tracker.clone());
-    processor.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
+        crate::runtime::layout_probe::LayoutProbe::new("slot source fixture construction");
+    tracker.reject_above(64 * 1024 * 1024);
+    operator.control.observe_allocations(tracker.clone());
+    operator.set_construction_factory(crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker, Arc::new(RuntimeErrorState::default()),
     )?);
-    processor.prepare()?;
-    assert!(processor.final_identity_slots.is_none());
-    instances(
-        &mut processor.instances,
-        &processor.program,
-        &processor.sites,
-        &processor.control,
-    )?;
-    processor.control.observe_input_adapter(observer);
+    operator.prepare()?;
+    assert!(operator.final_identity_slots.is_none());
+    operator.prepare_roots()?;
+    operator.control.observe_input_adapter(observer);
     let control = RuntimeErrorState::default();
     let mut turn = crate::exec::pipeline::driver_step::DriverTurn::new(std::num::NonZeroU64::MIN);
     let mut value_conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
@@ -894,7 +1021,7 @@ pub(crate) fn project_chunk_with_source_observer(
         &mut turn,
         &mut value_conversions,
     );
-    processor
+    operator
         .apply(
             &mut ctx,
             crate::exec::pipeline::input::PreparedInput::for_test(chunk),
@@ -907,21 +1034,7 @@ pub(crate) fn project_chunk_with_source_observer(
             .into()
         })
 }
-impl OperatorLifecycle for CompiledProjectProcessor {
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.discard_retained_rows();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.discard_retained_rows();
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        self.discard_retained_rows();
-    }
-    fn on_driver_failure(&mut self) {
-        self.discard_retained_rows();
-    }
+impl OperatorLifecycle for ProjectOperator {
     #[cfg(any(test, novarocks_dev_controls))]
     fn prepared_schema_for_test(&self) -> Option<ChunkSchemaRef> {
         self.output.clone()
@@ -972,166 +1085,12 @@ impl OperatorLifecycle for CompiledProjectProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn name(&self) -> &str {
         &self.name
     }
 }
-impl CompiledProjectProcessor {
-    fn discard_retained_rows(&mut self) {
-        self.root_rows = None;
-        self.instances = None;
-    }
-
-    fn root_output_prefix(
-        &self,
-        original: &Chunk,
-        start: usize,
-    ) -> ExecutionResult<(Chunk, usize)> {
-        use super::retained_views::contains_retained_bytes;
-        use crate::exec::chunk::{
-            RootArrayStorageError, RootArrayStorageLimits, borrowed_root_chunk_storage,
-        };
-        use novarocks_result_types::RootProfileV1;
-
-        // Use the original Root input geometry at the producer. The sink
-        // subsequently admits the actual publication under its own grant.
-        let limits = RootArrayStorageLimits {
-            bytes: novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize,
-            nodes: 2 * RootProfileV1::SCHEMA_TYPE_NODES,
-            depth: RootProfileV1::MAX_DEPTH,
-        };
-        if start == 0 {
-            if !original
-                .columns()
-                .iter()
-                .any(|column| contains_retained_bytes(column.data_type()))
-            {
-                return Ok((original.clone(), original.len()));
-            }
-            match borrowed_root_chunk_storage(original, limits) {
-                Ok(_) => return Ok((original.clone(), original.len())),
-                Err(RootArrayStorageError::CapacityExceeded) => {}
-                Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
-            }
-        }
-        let mut length = original.len() - start;
-        loop {
-            self.control.checkpoint_execution()?;
-            if let Some(window) = self
-                .compact_root_window(original, start, length, limits.bytes)
-                .map_err(|cause| self.control.project_required_failure(cause))?
-            {
-                match borrowed_root_chunk_storage(&window, limits) {
-                    Ok(_) => return Ok((window, start + length)),
-                    Err(RootArrayStorageError::CapacityExceeded) => {}
-                    Err(cause) => return Err(ExecutionFailure::from_domain(cause)),
-                }
-            }
-            if length <= 1 {
-                return Err(ExecutionFailure::from_domain(
-                    RootArrayStorageError::CapacityExceeded,
-                ));
-            }
-            length = length.div_ceil(2);
-        }
-    }
-
-    fn compact_root_window(
-        &self,
-        original: &Chunk,
-        start: usize,
-        length: usize,
-        maximum_bytes: usize,
-    ) -> ExecutionResult<Option<Chunk>> {
-        use super::retained_views::{
-            BoundedCompaction, compact_selected_views_bounded, contains_retained_bytes,
-        };
-        use crate::exec::{
-            chunk::selected_window::SelectedWindow, pipeline::operator::ConstructionFailure,
-        };
-        use novarocks_value_arrays::storage::OwnerFacts;
-
-        let schema = original.chunk_schema();
-        let owner = self.control.construction_owner(schema)?;
-        let scratch = self.control.construction_owner(schema)?;
-        let window = if start == 0 && length == original.len() {
-            original.clone()
-        } else {
-            original.slice_typed_observed::<ConstructionFailure, _>(
-                start,
-                length,
-                scratch.storage_lifetime(),
-                |step| scratch.observe(0, &[], step),
-            )?
-        };
-        let mut columns =
-            super::project_processor::project_reserve(schema.slots().len(), owner.as_ref())?;
-        columns.extend(window.columns().iter().cloned());
-        if let BoundedCompaction::TooLarge = compact_selected_views_bounded(
-            &mut columns,
-            maximum_bytes,
-            |_| OwnerFacts::default(),
-            owner.as_ref(),
-            scratch.as_ref(),
-            &self.control,
-        )? {
-            return Ok(None);
-        }
-        for (column, source) in window.columns().iter().enumerate() {
-            if !contains_retained_bytes(source.data_type()) {
-                columns[column] = SelectedWindow {
-                    retained: owner.as_ref(),
-                    scratch: scratch.as_ref(),
-                    control: &self.control,
-                    column,
-                    copy_view_backing: false,
-                }
-                .copy_column(source)?;
-            }
-        }
-        let storage = if window.columns().iter().any(|column| {
-            use arrow::datatypes::DataType;
-            let ty = column.data_type();
-            contains_retained_bytes(ty)
-                && !matches!(ty, DataType::Utf8View | DataType::BinaryView)
-                && !checked_string_dictionary_carrier(ty)
-        }) {
-            window.source_storage_lifetime_observed(owner.storage_lifetime(), |layout| {
-                owner.request(layout)
-            })?
-        } else {
-            owner.storage_lifetime()
-        };
-        Chunk::try_new_typed_with_columns_owned_observed(
-            original.chunk_schema_ref(),
-            columns,
-            length,
-            storage,
-            |step| owner.observe(0, &[], step).map_err(ExecutionFailure::from),
-        )
-        .map(Some)
-    }
-
-    fn publish_root_prefix(
-        &mut self,
-        original: Chunk,
-        start: usize,
-        input_rows: u64,
-    ) -> ExecutionResult<StepResult> {
-        let (prefix, next_row) = self.root_output_prefix(&original, start)?;
-        let next = if next_row == original.len() {
-            NextStep::NeedInput
-        } else {
-            self.root_rows = Some((original, next_row));
-            NextStep::Runnable
-        };
-        Ok(StepResult::new(Some(prefix), next, input_rows))
-    }
-}
-impl InputEncodingPolicy for CompiledProjectProcessor {
+impl InputEncodingPolicy for ProjectOperator {
     fn retains_encoded_path(
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
@@ -1145,28 +1104,29 @@ impl InputEncodingPolicy for CompiledProjectProcessor {
         }
     }
 }
-impl TransformKernel for CompiledProjectProcessor {
+impl TransformKernel for ProjectOperator {
+    #[cfg(novarocks_dev_controls)]
+    fn admission(
+        &self,
+        ctx: &mut DriverStep<'_>,
+        input: &crate::exec::pipeline::input::RawInput,
+    ) -> ExecutionResult<Option<crate::exec::pipeline::step::AdmissionNext>> {
+        if input.rows() == 0 {
+            return Ok(None);
+        }
+        Ok(ctx
+            .hold_memory_position(crate::runtime::memory_test_control::Position::Input(
+                input.rows(),
+            ))?
+            .map(crate::exec::pipeline::step::AdmissionNext::Wait))
+    }
+
     fn end_input(
         &mut self,
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
     ) -> ExecutionResult<crate::exec::pipeline::shape::TransformInputEnd> {
-        debug_assert!(self.root_rows.is_none());
         self.instances = None;
         Ok(crate::exec::pipeline::shape::TransformInputEnd::Finished)
-    }
-
-    fn drive(
-        &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> ExecutionResult<StepResult> {
-        let (original, start) = self.root_rows.take().ok_or_else(|| {
-            novarocks_functions::KernelFailure::Internal(
-                novarocks_functions::KernelDiagnostic::new(
-                    "missing original Root prefix continuation",
-                ),
-            )
-        })?;
-        self.publish_root_prefix(original, start, 0)
     }
 
     fn apply(
@@ -1174,7 +1134,7 @@ impl TransformKernel for CompiledProjectProcessor {
         _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
         chunk: crate::exec::pipeline::input::PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
+        let chunk = chunk.into_chunk();
         use super::project_processor::{
             ProjectEncodingSource, materialize_project_output_owned, project_reserve,
         };
@@ -1230,27 +1190,26 @@ impl TransformKernel for CompiledProjectProcessor {
                 self.preparation_site,
                 crate::runtime::preparation_metadata::CompiledSchemaSite::FinalResult
             ) {
-                return self.publish_root_prefix(projected, 0, rows);
+                let compacted = super::retained_views::compact_growing_chunk(
+                    projected,
+                    self.construction.as_deref(),
+                    &self.control,
+                )
+                .map_err(|cause| self.control.project_required_failure(cause))?;
+                return Ok(StepResult::new(Some(compacted), NextStep::NeedInput, rows));
             }
             return Ok(StepResult::new(Some(projected), NextStep::NeedInput, rows));
         }
-        instances(
-            &mut self.instances,
-            &self.program,
-            &self.sites,
-            &self.control,
-        )?;
+        self.prepare_roots()?;
+        let bound = chunk.chunk_schema().is_typed() && self.has_bound_child();
         let instances = self.instances.as_mut().expect("instances were created");
         let mut columns = project_reserve(self.sites.len(), owner.as_ref())?;
-        let batch = novarocks_expression::EvaluationBatch::new(chunk_evaluation_input(
-            &chunk,
-            &self.control,
-        ));
-        let selection = Selection::all(chunk.len());
-        let activation = if selection.is_empty() {
-            novarocks_functions::ScalarInvocationActivation::ValidateOnly
+        let input = chunk_evaluation_input(&chunk, &self.control);
+        let child = ProjectChild(&chunk);
+        let batch = if bound {
+            novarocks_expression::ProjectBatch::new(&child)
         } else {
-            novarocks_functions::ScalarInvocationActivation::Activated
+            novarocks_expression::ProjectBatch::independent(input)
         };
         let mut encodings = project_reserve(self.sites.len(), owner.as_ref())?;
         for ((instance, site), slot) in instances.iter_mut().zip(&self.sites).zip(output.slots()) {
@@ -1260,13 +1219,11 @@ impl TransformKernel for CompiledProjectProcessor {
                     | arrow::datatypes::DataType::LargeUtf8
                     | arrow::datatypes::DataType::Utf8View
             );
-            let (column, original_dictionary) = evaluate_batch_selection(
-                instance,
+            let mut scope =
+                crate::runtime::scalar_memory::RuntimeScalarMemoryScope::new(&self.control);
+            let (column, original_dictionary) = finish_projection(
+                instance.evaluate(&batch, dictionary, &self.control, &mut scope),
                 *site,
-                &batch,
-                selection,
-                activation,
-                dictionary,
                 &self.control,
             )?;
             // A checked exact Slot keeps the original keys and encoding
@@ -1316,7 +1273,8 @@ impl TransformKernel for CompiledProjectProcessor {
 /// Both preserve the exact
 /// input port and keep only rows whose complete predicate is TRUE.
 #[derive(Clone)]
-pub struct CompiledFilterProcessorFactory {
+pub struct FilterOperatorFactory {
+    prompt: bool,
     name: String,
     roots: Vec<(
         Arc<novarocks_expression::CompiledExprSet>,
@@ -1325,7 +1283,7 @@ pub struct CompiledFilterProcessorFactory {
     node: ProgramNodeId,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledFilterProcessorFactory {
+impl FilterOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -1365,6 +1323,7 @@ impl CompiledFilterProcessorFactory {
         }
         Ok(Self {
             name: format!("{label} (node={})", node.index()),
+            prompt: false,
             roots,
             node,
             error,
@@ -1374,6 +1333,8 @@ impl CompiledFilterProcessorFactory {
 /// One synchronous predicate body. Pipeline buffering and source polling
 /// stay in their respective shells; both consume the same conjunction state.
 pub(crate) struct CompiledFilterBody {
+    #[cfg(test)]
+    evaluations: usize,
     roots: Vec<(
         Arc<novarocks_expression::CompiledExprSet>,
         novarocks_expression_types::RootOrdinal,
@@ -1387,6 +1348,10 @@ impl CompiledFilterBody {
         input: EvaluationInput<'_>,
         control: &RuntimeKernelControl,
     ) -> ExecutionResult<BooleanArray> {
+        #[cfg(test)]
+        {
+            self.evaluations += 1;
+        }
         if self.instance.is_none() {
             self.instance = Some(
                 novarocks_expression::CompiledFilterConjunctionInstance::try_new_with_allocator(
@@ -1423,84 +1388,130 @@ impl CompiledFilterBody {
         Ok(truth.clone())
     }
 }
-impl CompiledFilterProcessorFactory {
+impl FilterOperatorFactory {
+    pub(crate) fn with_prompt(mut self, prompt: bool) -> Self {
+        self.prompt = prompt;
+        self
+    }
+    fn create_kernel(&self) -> FilterOperator {
+        FilterOperator {
+            name: self.name.clone(),
+            body: self.create_body(),
+            output: BatchedOutput::new(self.prompt),
+            mask: None,
+            control: RuntimeKernelControl::new(Arc::clone(&self.error))
+                .at_expression_node(self.node),
+        }
+    }
     pub(crate) fn create_body(&self) -> CompiledFilterBody {
         CompiledFilterBody {
+            #[cfg(test)]
+            evaluations: 0,
             roots: self.roots.clone(),
             node: self.node,
             instance: None,
         }
     }
 }
-impl OperatorFactory for CompiledFilterProcessorFactory {
+impl OperatorFactory for FilterOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledFilterProcessor {
-            name: self.name.clone(),
-            body: self.create_body(),
-            control: RuntimeKernelControl::new(Arc::clone(&self.error))
-                .at_expression_node(self.node),
-        }))
+        Box::new(Transform::hydrating(self.create_kernel()))
     }
 }
-#[derive(Debug)]
-struct CompiledFilterArrowFailure(arrow::error::ArrowError);
-
-impl std::fmt::Display for CompiledFilterArrowFailure {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(formatter, "filter kernel: {}", self.0)
-    }
+struct FilterMask {
+    input: Chunk,
+    truth: BooleanArray,
+    next: usize,
 }
 
-impl std::error::Error for CompiledFilterArrowFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
-
-impl novarocks_failure_types::FailureProjection for CompiledFilterArrowFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        novarocks_failure_types::FailureFact::new(
-            novarocks_failure_types::FailureClass::Invariant,
-            crate::runtime::task::ExecutionReason::FilterArrow.reason(),
-        )
-    }
-}
-
-struct CompiledFilterProcessor {
+struct FilterOperator {
+    output: BatchedOutput,
+    mask: Option<FilterMask>,
     name: String,
     body: CompiledFilterBody,
     control: RuntimeKernelControl,
 }
-impl OperatorLifecycle for CompiledFilterProcessor {
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.body.instance = None;
-        Ok(())
+impl FilterOperator {
+    fn advance(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        let pages = ctx.pages();
+        let mut visited = 0;
+        if !self.output.has_pending()
+            && let Some(mask) = &mut self.mask
+        {
+            let start = mask.next;
+            visited = ctx.step_work().take(pages.rows(), mask.input.len() - start);
+            mask.next += visited;
+            let truth = mask.truth.slice(start, visited);
+            let truth = crate::exec::chunk::normalize_filter_mask_observed(&truth, || Ok(()))?;
+            let count = truth.true_count();
+            if count != 0 {
+                // Selection indices are local to this work page. The predicate
+                // was already evaluated over the entire original input.
+                let input = if visited == mask.input.len() {
+                    mask.input.clone()
+                } else {
+                    let owner = self
+                        .control
+                        .construction_factory()?
+                        .begin_input_construction(&mask.input)?;
+                    mask.input.slice_typed_observed::<ConstructionFailure, _>(
+                        start,
+                        visited,
+                        owner.storage_lifetime(),
+                        |step| owner.observe(0, &[], step),
+                    )?
+                };
+                // A short, all-true suffix of a sparse mask is still a
+                // selection. A work-page boundary must not seal its prefix.
+                let selected = if count == mask.input.len() || count == pages.rows() {
+                    None
+                } else {
+                    let mut rows = Vec::new();
+                    rows.try_reserve_exact(count)
+                        .map_err(|_| KernelFailure::ResourceExhausted)?;
+                    rows.extend(truth.values().set_indices().map(|i| i as u32));
+                    Some(rows)
+                };
+                self.output.queue(input, selected);
+            }
+            if mask.next == mask.input.len() {
+                self.mask = None;
+            }
+        }
+        let mut output = self.output.append(pages, &self.control)?;
+        let next = if self.output.has_pending() || self.mask.is_some() {
+            NextStep::Runnable
+        } else {
+            if output.is_none() {
+                output = self.output.after_evaluation(&self.control)?;
+            }
+            NextStep::NeedInput
+        };
+        Ok(StepResult::new(output, next, visited as u64))
     }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.body.instance = None;
-        Ok(())
+}
+
+impl OperatorLifecycle for FilterOperator {
+    fn creates_typed_storage(&self) -> bool {
+        true
     }
-    fn cancel(&mut self) {
-        self.body.instance = None;
+    fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
+        self.control.bind_construction_factory(factory);
     }
-    fn on_driver_failure(&mut self) {
-        self.body.instance = None;
-    }
+
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn name(&self) -> &str {
         &self.name
     }
 }
-impl crate::exec::pipeline::operator::InputEncodingPolicy for CompiledFilterProcessor {
+impl crate::exec::pipeline::operator::InputEncodingPolicy for FilterOperator {
     fn retains_encoded_path(
         &self,
         occurrence: crate::exec::pipeline::operator::EncodedValueOccurrence<'_>,
@@ -1515,30 +1526,43 @@ fn checked_string_dictionary_carrier(carrier: &arrow::datatypes::DataType) -> bo
         if key.as_ref() == &DataType::Int32
             && matches!(value.as_ref(), DataType::Utf8 | DataType::LargeUtf8))
 }
-impl crate::exec::pipeline::shape::TransformKernel for CompiledFilterProcessor {
-    fn end_input(
-        &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
-    ) -> ExecutionResult<crate::exec::pipeline::shape::TransformInputEnd> {
+impl TransformKernel for FilterOperator {
+    fn end_input(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<TransformInputEnd> {
         self.body.instance = None;
-        Ok(crate::exec::pipeline::shape::TransformInputEnd::Finished)
+        Ok(if self.output.is_empty() {
+            TransformInputEnd::Finished
+        } else {
+            TransformInputEnd::NeedsOutputStep
+        })
     }
 
     fn apply(
         &mut self,
-        _ctx: &mut crate::exec::pipeline::driver_step::DriverStep<'_>,
+        ctx: &mut DriverStep<'_>,
         chunk: crate::exec::pipeline::input::PreparedInput,
-    ) -> ExecutionResult<crate::exec::pipeline::step::StepResult> {
-        let chunk = chunk.into_uncovered_chunk()?;
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
+    ) -> ExecutionResult<StepResult> {
+        let input = chunk.into_chunk();
         let truth = self
             .body
-            .evaluate(chunk_evaluation_input(&chunk, &self.control), &self.control)?;
-        let mask = crate::exec::chunk::normalize_filter_mask_observed(&truth, || Ok(()))?;
-        let batch = filter_record_batch(chunk.record_batch(), &mask)
-            .map_err(|error| ExecutionFailure::from_domain(CompiledFilterArrowFailure(error)))?;
-        let output = Chunk::try_new_with_chunk_schema(batch, chunk.chunk_schema_ref())?;
-        Ok(StepResult::new(Some(output), NextStep::NeedInput, rows))
+            .evaluate(chunk_evaluation_input(&input, &self.control), &self.control)?;
+        self.mask = Some(FilterMask {
+            input,
+            truth,
+            next: 0,
+        });
+        self.advance(ctx)
+    }
+
+    fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        self.advance(ctx)
+    }
+
+    fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+        Ok(StepResult::new(
+            self.output.flush(&self.control)?,
+            NextStep::Finished,
+            0,
+        ))
     }
 }
 
@@ -1549,10 +1573,10 @@ pub fn prepare_project_factory_for_test(
     program: Arc<LocalProgram>,
     node: Option<ProgramNodeId>,
     error: Arc<RuntimeErrorState>,
-) -> ExecutionResult<CompiledProjectProcessorFactory> {
+) -> ExecutionResult<ProjectOperatorFactory> {
     Ok(match node {
-        Some(node) => CompiledProjectProcessorFactory::try_new(program, node, error)?,
-        None => CompiledProjectProcessorFactory::try_new_final_result_boundary(program, error)?,
+        Some(node) => ProjectOperatorFactory::try_new(program, node, error)?,
+        None => ProjectOperatorFactory::try_new_final_result_boundary(program, error)?,
     })
 }
 
@@ -1598,6 +1622,24 @@ mod controlled_wait_tests {
 #[cfg(test)]
 mod runtime_stop_source_tests {
     use super::*;
+
+    #[cfg(any(target_os = "linux", target_os = "macos"))]
+    #[test]
+    fn host_clock_reads_observe_the_runtime_stop_cause() {
+        let state = Arc::new(RuntimeErrorState::default());
+        let control = RuntimeKernelControl::new(state.clone());
+        let first = control.monotonic_host_seconds().unwrap();
+        assert!(control.monotonic_host_seconds().unwrap() >= first);
+        let original = ExecutionFailure::from(KernelFailure::ResourceExhausted);
+        state.set_error(original.clone());
+        let signal = control.monotonic_host_seconds().unwrap_err();
+        assert_eq!(signal, KernelFailure::Cancelled);
+        assert!(
+            control
+                .project_required_failure(signal.into())
+                .same_occurrence(&original)
+        );
+    }
 
     #[test]
     fn required_stop_projection_keeps_only_the_cause_observed_by_its_control_port() {

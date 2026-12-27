@@ -25,7 +25,9 @@ pub(crate) mod expr_display;
 pub(crate) mod expr_identity;
 pub(crate) mod scalar_effects;
 pub(crate) mod schema;
+pub(crate) mod walk;
 pub(crate) use schema::{AnalyzedOutputField, AnalyzedProjectItem};
+pub(crate) use walk::any_expression;
 
 use arrow::datatypes::DataType;
 use novarocks_sql_parser::ast::{AstBox, AstVec, Expr as SqlExpr, Query as SqlQuery};
@@ -33,52 +35,6 @@ use novarocks_sql_parser::ast::{AstBox, AstVec, Expr as SqlExpr, Query as SqlQue
 use crate::column_id::ColumnId;
 pub use crate::common::LiteralValue;
 
-/// A typed constant attached to one generic Unpivot mapping. Scalar values
-/// retain the ordinary typed-expression authority; the nested variants cover
-/// Arrow literals not representable by the scalar expression carrier.
-#[derive(Clone, Debug)]
-pub enum UnpivotConstant {
-    Scalar(TypedExpr),
-    Int32List(Vec<i32>),
-    Utf8Map(Vec<(String, String)>),
-}
-
-impl UnpivotConstant {
-    pub fn data_type(&self) -> arrow::datatypes::DataType {
-        match self {
-            Self::Scalar(expression) => expression.value_type.data_type().clone(),
-            Self::Int32List(_) => arrow::datatypes::DataType::List(std::sync::Arc::new(
-                arrow::datatypes::Field::new("item", arrow::datatypes::DataType::Int32, false),
-            )),
-            Self::Utf8Map(_) => arrow::datatypes::DataType::Map(
-                std::sync::Arc::new(arrow::datatypes::Field::new(
-                    "entries",
-                    arrow::datatypes::DataType::Struct(arrow::datatypes::Fields::from(vec![
-                        arrow::datatypes::Field::new(
-                            "key",
-                            arrow::datatypes::DataType::Utf8,
-                            false,
-                        ),
-                        arrow::datatypes::Field::new(
-                            "value",
-                            arrow::datatypes::DataType::Utf8,
-                            false,
-                        ),
-                    ])),
-                    false,
-                )),
-                false,
-            ),
-        }
-    }
-
-    pub fn nullable(&self) -> bool {
-        match self {
-            Self::Scalar(expression) => expression.value_type.nullable(),
-            Self::Int32List(_) | Self::Utf8Map(_) => false,
-        }
-    }
-}
 pub(crate) use crate::common::{
     BinOp, JoinKind, LambdaParam, OutputColumn, WindowBound, WindowFrame, WindowFrameType,
 };
@@ -91,12 +47,44 @@ use crate::planner::table::TableDef;
 #[derive(Clone, Debug)]
 pub(crate) struct ResolvedQuery {
     pub body: QueryBody,
-    pub order_by: Vec<SortItem>,
+    pub order_by: Vec<QuerySortItem>,
     pub limit: Option<i64>,
     pub offset: Option<i64>,
     pub output_columns: Vec<AnalyzedOutputField>,
     /// CTE ids declared by this query block's WITH clause, in declaration order.
     pub local_cte_ids: Vec<cte::CteId>,
+}
+
+/// One key of a query-level ORDER BY.
+#[derive(Clone, Debug)]
+pub(crate) struct QuerySortItem {
+    pub key: QuerySortKey,
+    pub asc: bool,
+    pub nulls_first: bool,
+}
+
+#[derive(Clone, Debug)]
+pub(crate) enum QuerySortKey {
+    /// The query output at this zero-based position.
+    Output(usize),
+    /// A value computed after the SELECT list. A column reference reads either
+    /// a query output by its id or a column that the SELECT list could read.
+    Computed(TypedExpr),
+}
+
+impl ResolvedQuery {
+    /// The key as an expression over the query outputs and their input.
+    pub(crate) fn sort_key_expr<'a>(
+        &'a self,
+        item: &'a QuerySortItem,
+    ) -> std::borrow::Cow<'a, TypedExpr> {
+        match &item.key {
+            QuerySortKey::Output(ordinal) => {
+                std::borrow::Cow::Owned(self.output_columns[*ordinal].column_ref())
+            }
+            QuerySortKey::Computed(expr) => std::borrow::Cow::Borrowed(expr),
+        }
+    }
 }
 
 #[derive(Clone, Debug)]
@@ -313,6 +301,26 @@ pub(crate) struct JoinRelation {
     pub join_type: JoinKind,
     /// `None` for CROSS JOIN.
     pub condition: Option<TypedExpr>,
+    /// The merged columns of a USING clause.
+    pub using: Vec<UsingColumn>,
+}
+
+/// A column that both join inputs share through USING.
+#[derive(Clone, Debug)]
+pub(crate) struct UsingColumn {
+    pub name: String,
+    pub left: ColumnId,
+    pub right: ColumnId,
+    /// The column that the unqualified name reads above the join.
+    pub column_id: ColumnId,
+    pub value: TypedExpr,
+}
+
+impl UsingColumn {
+    /// Whether the join has to compute this column above its inputs.
+    pub(crate) fn is_computed(&self) -> bool {
+        !matches!(&self.value.kind, ExprKind::ColumnRef { column_id, .. } if *column_id == self.column_id)
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -365,6 +373,14 @@ impl AggregateOccurrence {
     pub(crate) fn same(&self, other: &Self) -> bool {
         std::sync::Arc::ptr_eq(&self.0, &other.0)
     }
+}
+
+/// Each named key list belongs to the definition that introduced it.
+/// Inheritance can share PARTITION BY while introducing a new ORDER BY.
+#[derive(Clone, Debug, Default)]
+pub struct WindowKeySources {
+    pub(crate) partition: Option<std::sync::Arc<()>>,
+    pub(crate) order: Option<std::sync::Arc<()>>,
 }
 
 #[derive(Debug)]
@@ -448,50 +464,29 @@ pub(crate) fn function_argument(
     work.finish_result(result, novarocks_functions::FunctionBindingError::from)
 }
 
-fn converse_window_bound(bound: &WindowBound) -> WindowBound {
-    match bound {
-        WindowBound::UnboundedPreceding => WindowBound::UnboundedFollowing,
-        WindowBound::UnboundedFollowing => WindowBound::UnboundedPreceding,
-        WindowBound::Preceding(value) => WindowBound::Following(*value),
-        WindowBound::Following(value) => WindowBound::Preceding(*value),
-        WindowBound::CurrentRow => WindowBound::CurrentRow,
-    }
-}
-
-/// Freezes the execution shape before window function binding. This keeps a
-/// FIRST_VALUE/LAST_VALUE swap and its exact function identity atomic.
-pub(crate) fn normalize_window_for_execution(
-    name: &str,
-    order_by: Vec<SortItem>,
-    window_frame: Option<WindowFrame>,
-) -> (String, Vec<SortItem>, Option<WindowFrame>) {
-    let Some(frame) = window_frame else {
-        return (name.to_string(), order_by, None);
-    };
-    let needs_reverse = matches!(frame.end, WindowBound::UnboundedFollowing)
-        && !matches!(frame.start, WindowBound::UnboundedPreceding);
-    if !needs_reverse {
-        return (name.to_string(), order_by, Some(frame));
-    }
-    let order_by = order_by
-        .into_iter()
-        .map(|item| SortItem {
-            expr: item.expr,
-            asc: !item.asc,
-            nulls_first: !item.nulls_first,
-        })
-        .collect();
-    let window_frame = Some(WindowFrame {
-        frame_type: frame.frame_type,
-        start: converse_window_bound(&frame.end),
-        end: converse_window_bound(&frame.start),
-    });
-    let name = match name.to_ascii_lowercase().as_str() {
-        "first_value" => "last_value".to_string(),
-        "last_value" => "first_value".to_string(),
-        _ => name.to_string(),
-    };
-    (name, order_by, window_frame)
+/// Inputs read from the current grouping scope, including a call's original
+/// ordering until it is pruned. Frame projections read the same post-grouping scope.
+pub(crate) fn window_group_inputs<'a>(
+    args: &'a [TypedExpr],
+    function_order_by: &'a [SortItem],
+    partition_by: &'a [TypedExpr],
+    order_by: &'a [SortItem],
+    frame: Option<&'a WindowFrame>,
+) -> impl Iterator<Item = &'a TypedExpr> {
+    args.iter()
+        .chain(partition_by)
+        .chain(
+            function_order_by
+                .iter()
+                .chain(order_by)
+                .map(|sort| &sort.expr),
+        )
+        .chain(
+            frame
+                .into_iter()
+                .flat_map(WindowFrame::inputs)
+                .map(|e| &**e),
+        )
 }
 
 pub(crate) fn select_scalar_function(
@@ -528,6 +523,7 @@ pub(crate) fn test_function_binding(
 
     crate::binding::SqlFunctionBinding::from_test(
         ResolvedFunctionBinding {
+            aggregate_meaning: None,
             declared_scalar_invocation_data: false,
             admitted_execution_abi: None,
             function_id: FunctionId::try_new(format!("test.scalar/{name}/v1"))
@@ -698,6 +694,7 @@ pub enum ExprKind {
     Nested(AstBox<TypedExpr>),
     /// Window function call: `func(...) OVER (PARTITION BY ... ORDER BY ... frame)`.
     WindowCall {
+        key_sources: WindowKeySources,
         name: String,
         args: AstVec<TypedExpr>,
         distinct: bool,
@@ -711,11 +708,14 @@ pub enum ExprKind {
         aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
         partition_by: AstVec<TypedExpr>,
         order_by: AstVec<SortItem>,
-        window_frame: Option<WindowFrame>,
-        /// `IGNORE NULLS` modifier (for first_value/last_value/lead/lag).
+        window_frame: Option<AstBox<WindowFrame>>,
+        /// `IGNORE NULLS` modifier for value window functions.
         /// `false` means default (RESPECT NULLS).
         ignore_nulls: bool,
     },
+    /// A nonconstant Boolean definition under a call that reads no arguments.
+    /// It has no relational column or SQL value.
+    StaticMark,
     /// Placeholder for a subquery that will be rewritten into a JOIN.
     /// This is an intermediate representation created during expression analysis
     /// and consumed by the subquery rewriting pass before planning.
@@ -769,7 +769,6 @@ pub(crate) enum ApplyClause {
 #[derive(Clone, Debug)]
 pub(crate) struct RelationMarkSpec {
     pub probe_column: AnalyzedOutputField,
-    pub demand_projections: Vec<AnalyzedProjectItem>,
     pub predicate: TypedExpr,
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<TypedExpr>>,
 }
@@ -779,8 +778,6 @@ pub(crate) struct RelationMarkSpec {
 pub(crate) struct JsonMarkKeyBindings {
     pub keys: [crate::binding::SqlFunctionBinding; 2],
     pub equality: crate::binding::SqlFunctionBinding,
-    pub demand_projections: Vec<AnalyzedProjectItem>,
-    pub demand_column: Option<TypedExpr>,
     pub build_probe: TypedExpr,
 }
 
@@ -829,28 +826,6 @@ pub(crate) struct ApplyScalarSpec {
     pub subquery_text: String,
 }
 
-impl ApplyScalarSpec {
-    pub(crate) fn mark_demand_projections(&self) -> &[AnalyzedProjectItem] {
-        if let Some(mark) = &self.relation_mark {
-            &mark.demand_projections
-        } else if let Some(mark) = &self.mark_key_bindings {
-            &mark.demand_projections
-        } else {
-            &[]
-        }
-    }
-
-    pub(crate) fn mark_demand_projections_mut(&mut self) -> &mut [AnalyzedProjectItem] {
-        if let Some(mark) = &mut self.relation_mark {
-            &mut mark.demand_projections
-        } else if let Some(mark) = &mut self.mark_key_bindings {
-            &mut mark.demand_projections
-        } else {
-            &mut []
-        }
-    }
-}
-
 /// An EXISTS / NOT EXISTS / IN / NOT IN subquery routed to the Apply framework
 /// Parallel to `ApplyScalarSpec`; the planner consumes these to
 /// emit `LogicalPlanKind::Apply` with `ApplyKind::Exists` / `ApplyKind::In`. The
@@ -897,25 +872,11 @@ pub(crate) struct SubqueryInfo {
 }
 
 #[cfg(test)]
-mod intrinsic_binding_helper_tests {
-    use super::*;
+mod tests;
 
-    #[test]
-    fn structural_window_binding_preserves_non_row_boundary() {
-        let binding = test_window_binding("row_number", &[], DataType::Int64, false);
-        assert_eq!(binding.kind, novarocks_functions::FunctionKind::Window);
-        assert_eq!(
-            binding.semantics.intrinsic_row_error,
-            novarocks_scalar_types::FunctionIntrinsicRowError::NotRowEvaluated
-        );
-        assert!(
-            binding
-                .semantics
-                .intrinsic_row_error
-                .is_valid_for_kind(binding.kind)
-        );
+impl TypedExpr {
+    /// Only a value already computed without reading the input is proof.
+    pub(crate) fn is_constant_value(&self) -> bool {
+        matches!(self.kind, ExprKind::Literal(_) | ExprKind::Constant(_))
     }
 }
-
-#[cfg(test)]
-mod owning_tests;

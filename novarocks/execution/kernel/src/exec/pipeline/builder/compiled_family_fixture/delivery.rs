@@ -131,7 +131,7 @@ impl SinkKernel for RecordingSink {
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
         assert!(!self.finished, "output follows EOF");
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         let rows = u64::try_from(chunk.len()).expect("fixture batch row count");
         self.output.0.lock().unwrap().chunks.push(chunk);
         if let Some(observe) = &self.observer {

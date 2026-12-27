@@ -24,10 +24,8 @@ use std::{
 };
 
 use anyhow::{Context, Result, anyhow, ensure};
-use novarocks_cluster_types::ReferenceHost;
-use novarocks_rpc_trust::{
-    decode_ip_hostname, encode_ip_as_hostname, is_unspecified_rpc_reference_host,
-};
+use novarocks_cluster_types::{ReferenceHost, decode_ip_hostname, encode_ip_as_hostname};
+use novarocks_rpc_trust::is_unspecified_rpc_reference_host;
 
 use crate::network::{LocalAddress, local_address_candidates};
 

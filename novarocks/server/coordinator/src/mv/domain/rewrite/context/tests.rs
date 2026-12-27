@@ -18,10 +18,10 @@
 use super::*;
 use crate::mv::domain::test_admission::KeyedProjectionFixture as ProjectionFixture;
 
-fn projection() -> StoredKeyedMvProjection {
+fn projection() -> MvKeyedDocumentProjection {
     let object = ConnectorTableObjectId::try_new(Bytes::from_static(&[11])).unwrap();
     let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+        novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
         &object,
         Some(12),
     )
@@ -34,10 +34,7 @@ fn projection() -> StoredKeyedMvProjection {
     for occurrence in &mut fixture.binding.occurrences {
         occurrence.object_id = persisted_object.clone();
     }
-    StoredKeyedMvProjection {
-        mv_id: 17,
-        facts: fixture.build().unwrap(),
-    }
+    fixture.build().unwrap()
 }
 
 fn pin(id: u32) -> MvRewriteSourceSnapshot {
@@ -47,7 +44,7 @@ fn pin(id: u32) -> MvRewriteSourceSnapshot {
         snapshot_id: 12,
         table_object_id: object.clone(),
         semantic_revision: ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
+            novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
             &object,
             Some(12),
         )
@@ -58,7 +55,7 @@ fn pin(id: u32) -> MvRewriteSourceSnapshot {
 #[test]
 fn sparse_repeated_relation_occurrences_remain_distinct() {
     let projection = projection();
-    let pins = validate_source_pins(projection.facts.binding(), vec![pin(8), pin(7)]).unwrap();
+    let pins = validate_source_pins(projection.binding(), vec![pin(8), pin(7)]).unwrap();
     assert_eq!(pins.len(), 2);
     assert!(pins.contains_key(&SqlMvRelationOccurrenceId::new(7)));
     assert!(pins.contains_key(&SqlMvRelationOccurrenceId::new(8)));
@@ -67,8 +64,8 @@ fn sparse_repeated_relation_occurrences_remain_distinct() {
 #[test]
 fn duplicate_and_dense_renumbered_pins_are_rejected() {
     let projection = projection();
-    assert!(validate_source_pins(projection.facts.binding(), vec![pin(7), pin(7)]).is_err());
-    assert!(validate_source_pins(projection.facts.binding(), vec![pin(0), pin(1)]).is_err());
+    assert!(validate_source_pins(projection.binding(), vec![pin(7), pin(7)]).is_err());
+    assert!(validate_source_pins(projection.binding(), vec![pin(0), pin(1)]).is_err());
 }
 
 #[test]
@@ -77,13 +74,13 @@ fn source_object_replacement_is_not_hidden_by_equal_snapshot() {
     let mut replacement = pin(8);
     replacement.table_object_id =
         ConnectorTableObjectId::try_new(Bytes::from_static(b"replacement")).unwrap();
-    assert!(validate_source_pins(projection.facts.binding(), vec![pin(7), replacement]).is_err());
+    assert!(validate_source_pins(projection.binding(), vec![pin(7), replacement]).is_err());
 }
 
 #[test]
 fn never_published_does_not_accept_invented_history() {
     let projection = projection();
-    let binding = projection.facts.binding();
+    let binding = projection.binding();
     assert!(validate_history(binding, None, vec![pin(7), pin(8)]).is_err());
     assert!(
         validate_history(binding, None, Vec::new())
@@ -94,32 +91,32 @@ fn never_published_does_not_accept_invented_history() {
 }
 
 #[test]
-fn zoned_timestamp_uses_the_provider_timestamp_carrier() {
+fn zoned_timestamp_uses_the_connector_timestamp_carrier() {
     use novarocks_connector_types::{
-        IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType,
+        ConnectorSourceType, IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode,
     };
-    let source = ProviderSourceType::Iceberg(
+    let source = ConnectorSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(
             IcebergSourcePrimitive::Timestamptz,
         )])
         .unwrap(),
     );
     assert_eq!(
-        arrow_type_from_provider_type(&source).unwrap(),
+        arrow_type_from_connector_type(&source).unwrap(),
         DataType::Timestamp(TimeUnit::Microsecond, None),
     );
 }
 
 #[test]
-fn recursive_provider_type_matches_the_sql_field_layout() {
+fn recursive_connector_type_matches_the_sql_field_layout() {
     use arrow::datatypes::Field;
     use novarocks_connector_types::{
-        IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node,
-        ProviderSourceType,
+        ConnectorSourceType, IcebergSourcePrimitive as Primitive, IcebergSourceType,
+        IcebergSourceTypeNode as Node,
     };
 
     for element_required in [false, true] {
-        let source = ProviderSourceType::Iceberg(
+        let source = ConnectorSourceType::Iceberg(
             IcebergSourceType::try_new(vec![
                 Node::Struct { field_count: 2 },
                 Node::Field {
@@ -166,17 +163,17 @@ fn recursive_provider_type_matches_the_sql_field_layout() {
         );
         let attrs = Field::new("attrs", DataType::Map(Arc::new(entries), false), true);
         assert_eq!(
-            arrow_type_from_provider_type(&source).unwrap(),
+            arrow_type_from_connector_type(&source).unwrap(),
             DataType::Struct(vec![items, attrs].into()),
         );
     }
 }
 
 #[test]
-fn ordinary_provider_byte_views_preserve_exact_field_and_layout_identity() {
+fn ordinary_connector_byte_views_preserve_exact_field_and_layout_identity() {
     use novarocks_connector_types::{
-        IcebergSourcePrimitive as Primitive, IcebergSourceType, IcebergSourceTypeNode as Node,
-        ProviderSourceType,
+        ConnectorSourceType, IcebergSourcePrimitive as Primitive, IcebergSourceType,
+        IcebergSourceTypeNode as Node,
     };
     use novarocks_mv::persistence::identity::FieldIdentity;
 
@@ -184,7 +181,7 @@ fn ordinary_provider_byte_views_preserve_exact_field_and_layout_identity() {
         field_id: FieldIdentity::try_new(vec![0xfe, 1]).unwrap(),
         name: "group_key".into(),
         ordinal: 0,
-        source_type: ProviderSourceType::Iceberg(
+        source_type: ConnectorSourceType::Iceberg(
             IcebergSourceType::try_new(vec![Node::Primitive(primitive)]).unwrap(),
         ),
         nullable,

@@ -25,32 +25,17 @@ use crate::arrow_metadata_owner::{FieldMetadataOrigins, MetadataOwnedSchema};
 use arrow_schema::{Schema, SchemaRef};
 use novarocks_scalar_types::owned_resources::metadata_materialization::SchemaMetadataMaterializations;
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, MAX_UNOBSERVED_COMPILE_WORK,
-    PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, PureCompileControl,
 };
-use novarocks_scalar_types::{
-    TypedValueBinding, ValueTypeRef, ValueTypeStorageLifetime, write_value_type_identity_observed,
-};
-use sha2::{Digest, Sha256};
-
-use crate::LayoutIdentity;
-
+use novarocks_scalar_types::{TypedValueBinding, ValueTypeRef, ValueTypeStorageLifetime};
 pub(crate) const MAX_SLOT_METADATA_DEPTH: usize = 64;
-pub(crate) const MAX_SLOT_METADATA_NODES: usize = 65_536;
 
 /// Semantic slot facts that Arrow fields do not fully represent. An absent
 /// unique ID is a known absence, distinct from an unspecified slot record.
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct StaticSlotMetadata {
-    field_schema: ValueTypeRef,
-    binding: Option<TypedValueBinding>,
+    binding: TypedValueBinding,
     unique_id: Option<i32>,
-}
-
-impl StaticSlotMetadata {
-    const fn field_schema(&self) -> &ValueTypeRef {
-        &self.field_schema
-    }
 }
 
 /// Immutable Arrow schema plus exact execution slot order. No Chunk or lease
@@ -74,15 +59,12 @@ pub enum LayoutError {
     DuplicateSlot,
     UnknownSlot,
     TooDeep,
-    TooManyMetadataNodes,
-    Encode,
     MetadataOwnerConflict,
     ValueBindingMismatch,
     TypedProjectionRequiresOwner,
     AllocationModel,
     ValueType(novarocks_scalar_types::ExecutionValueTypeError),
     Resource(novarocks_scalar_types::owned_resources::layout::LayoutResourceError),
-    Encoding(novarocks_failure_types::SharedFailureCause),
 }
 
 impl fmt::Display for LayoutError {
@@ -92,8 +74,7 @@ impl fmt::Display for LayoutError {
             Self::DuplicateSlot => "static layout contains a duplicate slot",
             Self::UnknownSlot => "static layout projection names an unknown slot",
             Self::TooDeep => "static layout slot metadata exceeds the depth limit",
-            Self::TooManyMetadataNodes => "static layout slot metadata exceeds the node limit",
-            Self::Encode => "static layout schema cannot be encoded canonically",
+
             Self::MetadataOwnerConflict => {
                 "static layout metadata origins conflict with exact owners"
             }
@@ -102,7 +83,6 @@ impl fmt::Display for LayoutError {
             Self::AllocationModel => "static layout allocation request cannot be represented",
             Self::ValueType(source) => return source.fmt(formatter),
             Self::Resource(source) => return source.fmt(formatter),
-            Self::Encoding(source) => return source.fmt(formatter),
         })
     }
 }
@@ -112,7 +92,6 @@ impl std::error::Error for LayoutError {
         match self {
             Self::ValueType(source) => Some(source),
             Self::Resource(source) => Some(source),
-            Self::Encoding(source) => Some(source),
             _ => None,
         }
     }
@@ -125,38 +104,6 @@ pub enum LayoutCompileError {
     Layout(LayoutError),
     Control(CompileControlError),
 }
-#[derive(Debug)]
-struct LayoutEncodingFailure(serde_json::Error);
-impl fmt::Display for LayoutEncodingFailure {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "canonical layout encoding failed: {}", self.0)
-    }
-}
-impl std::error::Error for LayoutEncodingFailure {
-    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
-        Some(&self.0)
-    }
-}
-impl novarocks_failure_types::FailureProjection for LayoutEncodingFailure {
-    fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
-        use novarocks_failure_types::*;
-        FailureFact::new(
-            FailureClass::Unexpected,
-            FailureReason::new(
-                domain::LOCAL_PROGRAM,
-                std::num::NonZeroU16::new(211).unwrap(),
-            ),
-        )
-    }
-}
-impl LayoutError {
-    fn encoding(source: serde_json::Error) -> Self {
-        Self::Encoding(novarocks_failure_types::SharedFailureCause::new(
-            LayoutEncodingFailure(source),
-        ))
-    }
-}
-
 impl From<LayoutError> for LayoutCompileError {
     fn from(error: LayoutError) -> Self {
         Self::Layout(error)
@@ -246,7 +193,7 @@ fn compile_with_creator<T, H>(
 }
 
 // The absent observer belongs only to the existing legacy entry points. A
-// compile refusal never switches to that mode. Serde, Arrow deep clones and
+// compile refusal never switches to that mode. Arrow deep clones and
 // container allocation are opaque operations with observations on both sides;
 // their internal cooperation and first allocation are not proven here.
 struct LayoutWork<'a>(Option<CompileCheckpoints<'a>>);
@@ -271,16 +218,6 @@ impl LayoutWork<'_> {
         let result = operation();
         self.flush()?;
         result.map_err(LayoutCompileError::Layout)
-    }
-    fn hash_bytes(&mut self, digest: &mut Sha256, bytes: &[u8]) -> Result<(), LayoutCompileError> {
-        for chunk in bytes.chunks(MAX_UNOBSERVED_COMPILE_WORK as usize) {
-            self.flush()?;
-            digest.update(chunk);
-            for _ in chunk {
-                self.step()?;
-            }
-        }
-        Ok(())
     }
 }
 fn compile<T>(
@@ -418,18 +355,21 @@ impl StaticLayout {
     }
     pub fn slot_metadata_at(&self, index: usize) -> Option<(&ValueTypeRef, Option<i32>)> {
         let metadata = self.slot_metadata.as_ref()?.get(index)?;
-        Some((&metadata.field_schema, metadata.unique_id))
+        Some((metadata.binding.value_type(), metadata.unique_id))
+    }
+    /// Look up a slot in this layout only. Typed compiled layouts own a sorted index.
+    pub fn slot_position(&self, slot: SlotId) -> Option<usize> {
+        if let Some(index) = &self.slot_index {
+            Some(index[index.binary_search_by_key(&slot, |entry| entry.0).ok()?].1)
+        } else {
+            self.slots.iter().position(|actual| *actual == slot)
+        }
     }
     pub fn value_binding(&self, slot: SlotId) -> Option<&TypedValueBinding> {
-        let index = if let Some(index) = &self.slot_index {
-            index[index.binary_search_by_key(&slot, |entry| entry.0).ok()?].1
-        } else {
-            self.slots.iter().position(|actual| *actual == slot)?
-        };
-        self.slot_metadata.as_ref()?.get(index)?.binding.as_ref()
+        self.value_binding_at(self.slot_position(slot)?)
     }
     pub fn value_binding_at(&self, index: usize) -> Option<&TypedValueBinding> {
-        self.slot_metadata.as_ref()?.get(index)?.binding.as_ref()
+        Some(&self.slot_metadata.as_ref()?.get(index)?.binding)
     }
     pub fn is_typed(&self) -> bool {
         self.typed_representation
@@ -444,7 +384,7 @@ impl StaticLayout {
         control: &dyn PureCompileControl,
     ) -> Result<bool, LayoutCompileError> {
         compile(control, |work| {
-            self.typed_projection_matches_inner(output_columns, expected, false, work)
+            self.typed_projection_matches_inner(output_columns, expected, work)
         })
     }
 
@@ -453,47 +393,109 @@ impl StaticLayout {
         output_columns: &[SlotId],
         expected: &Self,
     ) -> Result<bool, LayoutError> {
-        legacy(|work| self.typed_projection_matches_inner(output_columns, expected, false, work))
+        legacy(|work| self.typed_projection_matches_inner(output_columns, expected, work))
     }
 
-    /// Writer execution values and provider row obligations have independent
-    /// root NULL guarantees. Every other slot/name/type/layout fact is exact.
-    pub(crate) fn writer_projection_matches_for_compile(
+    /// Compare independent port declarations in column order. Metadata owners
+    /// and their lifetimes do not participate in the value contract.
+    pub(crate) fn matches_exactly_observed<E>(
         &self,
         expected: &Self,
-        control: &dyn PureCompileControl,
-    ) -> Result<bool, LayoutCompileError> {
-        compile(control, |work| {
-            self.typed_projection_matches_inner(&[], expected, true, work)
-        })
+        mut step: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        step()?;
+        if self.slots.len() != expected.slots.len() {
+            return Ok(false);
+        }
+        let shared_schema = Arc::ptr_eq(&self.schema, &expected.schema);
+        let shared_slots = Arc::ptr_eq(&self.slots, &expected.slots);
+        let shared_bindings = match (&self.slot_metadata, &expected.slot_metadata) {
+            (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+            (None, None) => true,
+            _ => return Ok(false),
+        };
+        if shared_schema && shared_slots && shared_bindings {
+            return Ok(true);
+        }
+        if !shared_schema {
+            let left = self.schema.metadata();
+            let right = expected.schema.metadata();
+            if left.len() != right.len() {
+                return Ok(false);
+            }
+            // Arrow metadata iterates in key order.
+            for ((key, value), (other_key, other_value)) in left.iter().zip(right.iter()) {
+                step()?;
+                for (a, b) in [(key, other_key), (value, other_value)] {
+                    if a.len() != b.len() {
+                        return Ok(false);
+                    }
+                    for (a, b) in a.bytes().zip(b.bytes()) {
+                        step()?;
+                        if a != b {
+                            return Ok(false);
+                        }
+                    }
+                }
+            }
+        }
+        for index in 0..self.slots.len() {
+            step()?;
+            if (!shared_slots && self.slots[index] != expected.slots[index])
+                || !self.column_matches(index, expected, index, &mut step)?
+            {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
-    pub(crate) fn writer_projection_matches(&self, expected: &Self) -> Result<bool, LayoutError> {
-        legacy(|work| self.typed_projection_matches_inner(&[], expected, true, work))
+    fn column_matches<E>(
+        &self,
+        source: usize,
+        expected: &Self,
+        target: usize,
+        mut step: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let left = &self.schema.fields()[source];
+        let right = &expected.schema.fields()[target];
+        if !Arc::ptr_eq(left, right)
+            && !novarocks_scalar_types::arrow_fields_exact_observed(left, right, &mut step)?
+        {
+            return Ok(false);
+        }
+        match (&self.slot_metadata, &expected.slot_metadata) {
+            (Some(left), Some(right)) => {
+                let (left, right) = (&left[source], &right[target]);
+                if std::ptr::eq(left, right) {
+                    return Ok(true);
+                }
+                step()?;
+                Ok(left.unique_id == right.unique_id
+                    && left
+                        .binding
+                        .borrowed()
+                        .exactly_equals_observed(right.binding.borrowed(), step)?)
+            }
+            (None, None) => Ok(true),
+            _ => Ok(false),
+        }
     }
 
     fn typed_projection_matches_inner(
         &self,
         output_columns: &[SlotId],
         expected: &Self,
-        writer_row_obligation: bool,
         work: &mut LayoutWork<'_>,
     ) -> Result<bool, LayoutCompileError> {
         work.step()?;
         if !self.is_typed() || !expected.is_typed() {
             return Err(LayoutError::ValueBindingMismatch.into());
         }
-        if writer_row_obligation
-            && (self.schema.metadata().as_arc().is_some()
-                || expected.schema.metadata().as_arc().is_some())
-        {
-            return Err(LayoutError::ValueBindingMismatch.into());
+        if output_columns.is_empty() {
+            return self.matches_exactly_observed(expected, || work.step());
         }
-        let columns = if output_columns.is_empty() {
-            self.slots()
-        } else {
-            output_columns
-        };
+        let columns = output_columns;
         if columns.len() != expected.slots().len() {
             return Ok(false);
         }
@@ -522,90 +524,7 @@ impl StaticLayout {
                 .filter(|entry| entry.0 == *slot)
                 .ok_or(LayoutError::UnknownSlot)?
                 .1;
-            let source_field = &self.schema.fields()[source_ordinal];
-            let target_field = &expected.schema.fields()[ordinal];
-            work.step()?;
-            if source_field.name().len() != target_field.name().len()
-                || (!writer_row_obligation
-                    && source_field.is_nullable() != target_field.is_nullable())
-                || (writer_row_obligation
-                    && (source_field.metadata().as_arc().is_some()
-                        || target_field.metadata().as_arc().is_some()))
-            {
-                return Ok(false);
-            }
-            for (a, b) in source_field
-                .name()
-                .as_bytes()
-                .chunks(MAX_UNOBSERVED_COMPILE_WORK as usize)
-                .zip(
-                    target_field
-                        .name()
-                        .as_bytes()
-                        .chunks(MAX_UNOBSERVED_COMPILE_WORK as usize),
-                )
-            {
-                for _ in a {
-                    work.step()?;
-                }
-                if a != b {
-                    return Ok(false);
-                }
-            }
-            let source = self
-                .slot_metadata
-                .as_ref()
-                .ok_or(LayoutError::ValueBindingMismatch)?;
-            let target = expected
-                .slot_metadata
-                .as_ref()
-                .ok_or(LayoutError::ValueBindingMismatch)?;
-            let source = &source[source_ordinal];
-            let target = &target[ordinal];
-            work.step()?;
-            if source.unique_id != target.unique_id {
-                return Ok(false);
-            }
-            if writer_row_obligation {
-                let source = source
-                    .binding
-                    .as_ref()
-                    .ok_or(LayoutError::ValueBindingMismatch)?;
-                let target = target
-                    .binding
-                    .as_ref()
-                    .ok_or(LayoutError::ValueBindingMismatch)?;
-                if !source
-                    .borrowed()
-                    .same_physical_binding_ignoring_nullability_observed(
-                        target.borrowed(),
-                        || work.step(),
-                    )?
-                {
-                    return Ok(false);
-                }
-            } else {
-                let mut a = Sha256::new();
-                let mut b = Sha256::new();
-                hash_field_schema(&mut a, &source.field_schema, work)?;
-                hash_field_schema(&mut b, &target.field_schema, work)?;
-                if a.finalize() != b.finalize() {
-                    return Ok(false);
-                }
-            }
-            let binding = source
-                .binding
-                .as_ref()
-                .ok_or(LayoutError::ValueBindingMismatch)?;
-            if !binding
-                .layout()
-                .matches_projection_observed(target_field.data_type(), |units| {
-                    for _ in 0..units {
-                        work.step()?;
-                    }
-                    Ok::<_, LayoutCompileError>(())
-                })?
-            {
+            if !self.column_matches(source_ordinal, expected, ordinal, || work.step())? {
                 return Ok(false);
             }
         }
@@ -692,7 +611,6 @@ impl StaticLayout {
                 request(metadata_layout)?;
             }
             let mut metadata = Vec::with_capacity(slots.len());
-            let mut expanded = 0usize;
             for (field, (binding, unique_id)) in schema.fields().iter().zip(bindings) {
                 work.step()?;
                 if field.metadata().as_arc().is_some()
@@ -709,16 +627,7 @@ impl StaticLayout {
                 {
                     return Err(LayoutError::ValueBindingMismatch.into());
                 }
-                expanded = expanded
-                    .checked_add(binding.value_type().expanded_nodes())
-                    .filter(|nodes| *nodes <= MAX_SLOT_METADATA_NODES)
-                    .ok_or(LayoutError::TooManyMetadataNodes)?;
-                work.step()?;
-                metadata.push(StaticSlotMetadata {
-                    field_schema: binding.value_type().clone(),
-                    binding: Some(binding),
-                    unique_id,
-                });
+                metadata.push(StaticSlotMetadata { binding, unique_id });
             }
             request(novarocks_scalar_types::owned_resources::layout::arc_layout(
                 metadata_layout,
@@ -828,10 +737,7 @@ impl StaticLayout {
                     .as_ref()
                     .and_then(|values| values.get(index))
                     .ok_or(LayoutError::ValueBindingMismatch)?;
-                let binding = metadata
-                    .binding
-                    .as_ref()
-                    .ok_or(LayoutError::ValueBindingMismatch)?;
+                let binding = &metadata.binding;
                 work.step()?;
                 fields.push(Arc::clone(&self.schema.fields()[index]));
                 work.step()?;
@@ -1007,54 +913,6 @@ impl StaticLayout {
         projected.metadata_materializations = projected_materializations;
         Ok(projected)
     }
-    /// A deterministic identity over the full Arrow schema and exact slot order.
-    /// Object keys are sorted explicitly, including Arrow metadata.
-    pub fn identity(&self) -> Result<LayoutIdentity, LayoutError> {
-        legacy(|work| self.identity_inner(work))
-    }
-    pub fn identity_for_compile(
-        &self,
-        control: &dyn PureCompileControl,
-    ) -> Result<LayoutIdentity, LayoutCompileError> {
-        compile(control, |work| self.identity_inner(work))
-    }
-    fn identity_inner(
-        &self,
-        work: &mut LayoutWork<'_>,
-    ) -> Result<LayoutIdentity, LayoutCompileError> {
-        let schema = work
-            .opaque(|| serde_json::to_value(self.schema.as_ref()).map_err(LayoutError::encoding))?;
-        let schema = canonicalize_json(schema, work)?;
-        let schema = work.opaque(|| serde_json::to_vec(&schema).map_err(LayoutError::encoding))?;
-        let mut digest = Sha256::new();
-        digest.update(b"novarocks-static-layout-v2");
-        digest.update((schema.len() as u64).to_le_bytes());
-        work.step()?;
-        work.hash_bytes(&mut digest, &schema)?;
-        digest.update((self.slots.len() as u64).to_le_bytes());
-        work.step()?;
-        for (index, slot) in self.slots.iter().enumerate() {
-            digest.update(slot.as_u32().to_le_bytes());
-            if let Some(metadata) = &self.slot_metadata {
-                digest.update([1]);
-                match metadata[index].unique_id {
-                    Some(unique_id) => {
-                        digest.update([1]);
-                        digest.update(unique_id.to_le_bytes());
-                    }
-                    None => digest.update([0]),
-                }
-                work.step()?;
-                hash_field_schema(&mut digest, &metadata[index].field_schema, work)?;
-            } else {
-                digest.update([0]);
-                work.step()?;
-            }
-        }
-        let digest = digest.finalize().into();
-        work.step()?;
-        Ok(LayoutIdentity::from_sha256(digest))
-    }
 }
 fn layout_array<T>(count: usize) -> Result<std::alloc::Layout, LayoutCompileError> {
     std::alloc::Layout::array::<T>(count).map_err(|_| LayoutError::AllocationModel.into())
@@ -1105,959 +963,13 @@ fn validate_metadata(
     metadata: &[StaticSlotMetadata],
     work: &mut LayoutWork<'_>,
 ) -> Result<(), LayoutCompileError> {
-    // Each immutable value node already passed its per-value depth/node rules.
-    // This port owns the expanded schema profile, including repeated roots.
-    let mut count = 0usize;
     for slot in metadata {
-        count = count
-            .checked_add(slot.field_schema().expanded_nodes())
-            .ok_or(LayoutError::TooManyMetadataNodes)?;
         work.step()?;
-        if count > MAX_SLOT_METADATA_NODES {
-            return Err(LayoutError::TooManyMetadataNodes.into());
-        }
-        if slot.field_schema().depth() > MAX_SLOT_METADATA_DEPTH {
+        if slot.binding.value_type().depth() > MAX_SLOT_METADATA_DEPTH {
             return Err(LayoutError::TooDeep.into());
         }
     }
     Ok(())
-}
-fn hash_field_schema(
-    digest: &mut Sha256,
-    root: &ValueTypeRef,
-    work: &mut LayoutWork<'_>,
-) -> Result<(), LayoutCompileError> {
-    write_value_type_identity_observed(root, |bytes| work.hash_bytes(digest, bytes))
-}
-fn compare_keys(
-    left: &str,
-    right: &str,
-    work: &mut LayoutWork<'_>,
-) -> Result<Ordering, LayoutCompileError> {
-    for (left, right) in left.bytes().zip(right.bytes()) {
-        let ordering = left.cmp(&right);
-        work.step()?;
-        if ordering != Ordering::Equal {
-            return Ok(ordering);
-        }
-    }
-    let ordering = left.len().cmp(&right.len());
-    work.step()?;
-    Ok(ordering)
-}
-// Fallible in-place lexical heapsort preserves the previous canonical key
-// order without an opaque comparison callback that could swallow Control.
-fn sort_entries(
-    entries: &mut [(String, serde_json::Value)],
-    work: &mut LayoutWork<'_>,
-) -> Result<(), LayoutCompileError> {
-    fn sift(
-        entries: &mut [(String, serde_json::Value)],
-        mut root: usize,
-        end: usize,
-        work: &mut LayoutWork<'_>,
-    ) -> Result<(), LayoutCompileError> {
-        while root < end / 2 {
-            let mut child = root * 2 + 1;
-            if child + 1 < end
-                && compare_keys(&entries[child].0, &entries[child + 1].0, work)? == Ordering::Less
-            {
-                child += 1;
-            }
-            if compare_keys(&entries[root].0, &entries[child].0, work)? != Ordering::Less {
-                break;
-            }
-            entries.swap(root, child);
-            work.step()?;
-            root = child;
-        }
-        Ok(())
-    }
-    let length = entries.len();
-    for root in (0..length / 2).rev() {
-        sift(entries, root, length, work)?;
-    }
-    for end in (1..entries.len()).rev() {
-        entries.swap(0, end);
-        work.step()?;
-        sift(entries, 0, end, work)?;
-    }
-    Ok(())
-}
-fn canonicalize_json(
-    value: serde_json::Value,
-    work: &mut LayoutWork<'_>,
-) -> Result<serde_json::Value, LayoutCompileError> {
-    match value {
-        serde_json::Value::Object(object) => {
-            let mut entries = Vec::with_capacity(object.len());
-            for entry in object {
-                entries.push(entry);
-                work.step()?;
-            }
-            sort_entries(&mut entries, work)?;
-            let mut ordered = serde_json::Map::new();
-            for (key, value) in entries {
-                let value = canonicalize_json(value, work)?;
-                work.opaque(|| {
-                    ordered.insert(key, value);
-                    Ok(())
-                })?;
-                work.step()?;
-            }
-            Ok(serde_json::Value::Object(ordered))
-        }
-        serde_json::Value::Array(array) => {
-            let mut ordered = Vec::with_capacity(array.len());
-            for value in array {
-                ordered.push(canonicalize_json(value, work)?);
-                work.step()?;
-            }
-            Ok(serde_json::Value::Array(ordered))
-        }
-        scalar => {
-            work.step()?;
-            Ok(scalar)
-        }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeStorageLifetime};
-    fn value(kind: ValueKind, nullable: bool) -> ValueTypeRef {
-        ValueTypeRef::try_new(kind, nullable, ValueTypeStorageLifetime::pure()).unwrap()
-    }
-    use arrow_schema::{DataType, Field, Schema};
-    fn complete(value: ValueTypeRef, carrier: &DataType) -> TypedValueBinding {
-        TypedValueBinding::try_new(
-            value,
-            novarocks_scalar_types::ValueLayout::try_new(carrier, ValueTypeStorageLifetime::pure())
-                .unwrap(),
-        )
-        .unwrap()
-    }
-    // FE fixture declarations are pure. This callback records numerical
-    // constructor contributions; it is not a BE creator or capacity grant.
-    fn pure_request(
-        bytes: &mut usize,
-        layout: std::alloc::Layout,
-    ) -> Result<(), LayoutCompileError> {
-        *bytes = bytes
-            .checked_add(layout.size())
-            .ok_or(CompileControlError::ResourceExhausted)?;
-        Ok(())
-    }
-    fn typed_fixture(
-        schema: SchemaRef,
-        slots: Arc<[SlotId]>,
-        facts: Vec<(TypedValueBinding, Option<i32>)>,
-        control: &dyn PureCompileControl,
-    ) -> Result<StaticLayout, LayoutCompileError> {
-        let mut requested = 0;
-        StaticLayout::try_new_typed_for_compile(
-            schema,
-            slots,
-            facts,
-            ValueTypeStorageLifetime::pure(),
-            |layout| pure_request(&mut requested, layout),
-            control,
-        )
-    }
-    fn typed_projection(
-        source: &StaticLayout,
-        slots: &[SlotId],
-        control: &dyn PureCompileControl,
-    ) -> Result<StaticLayout, LayoutCompileError> {
-        let mut requested = 0;
-        source.project_by_slots_typed_for_compile(
-            slots,
-            ValueTypeStorageLifetime::pure(),
-            |layout| pure_request(&mut requested, layout),
-            control,
-        )
-    }
-
-    #[test]
-    fn writer_projection_preserves_complete_channels_with_independent_root_null_obligations() {
-        fn list(kind: ValueKind, child_nullable: bool, nullable: bool) -> TypedValueBinding {
-            complete(
-                value(ValueKind::List(value(kind, child_nullable)), nullable),
-                &DataType::List(Arc::new(Field::new(
-                    "item",
-                    DataType::LargeBinary,
-                    child_nullable,
-                ))),
-            )
-        }
-        fn declared(
-            binding: TypedValueBinding,
-            name: &str,
-            slot: u32,
-            unique: Option<i32>,
-        ) -> StaticLayout {
-            let schema = Arc::new(Schema::new(vec![Field::new(
-                name,
-                binding.data_type().clone(),
-                binding.nullable(),
-            )]));
-            typed_fixture(
-                schema,
-                Arc::from([SlotId::new(slot)]),
-                vec![(binding, unique)],
-                &OriginalControl::default(),
-            )
-            .unwrap()
-        }
-        let execution = declared(
-            list(ValueKind::Nominal(ValueLogicalType::Json), false, true),
-            "document",
-            1,
-            Some(9),
-        );
-        let provider = declared(
-            list(ValueKind::Nominal(ValueLogicalType::Json), false, false),
-            "document",
-            1,
-            Some(9),
-        );
-        assert_ne!(
-            execution.identity().unwrap(),
-            provider.identity().unwrap(),
-            "the exact public/exchange identity is unchanged"
-        );
-        assert!(
-            !execution.typed_projection_matches(&[], &provider).unwrap(),
-            "ordinary projected ports keep exact root NULL guarantees"
-        );
-        assert!(
-            execution.writer_projection_matches(&provider).unwrap(),
-            "the provider's NOT NULL remains a separate runtime row obligation"
-        );
-        assert!(provider.writer_projection_matches(&execution).unwrap());
-        for wrong in [
-            declared(
-                list(ValueKind::Binary, false, false),
-                "document",
-                1,
-                Some(9),
-            ),
-            declared(
-                list(ValueKind::Nominal(ValueLogicalType::Json), true, false),
-                "document",
-                1,
-                Some(9),
-            ),
-            declared(
-                list(ValueKind::Nominal(ValueLogicalType::Json), false, false),
-                "renamed",
-                1,
-                Some(9),
-            ),
-            declared(
-                list(ValueKind::Nominal(ValueLogicalType::Json), false, false),
-                "document",
-                2,
-                Some(9),
-            ),
-            declared(
-                list(ValueKind::Nominal(ValueLogicalType::Json), false, false),
-                "document",
-                1,
-                Some(10),
-            ),
-        ] {
-            assert!(
-                !execution.writer_projection_matches(&wrong).unwrap(),
-                "logical domain, child NULL, names, slot identity and unique identity remain exact"
-            );
-        }
-        let control = OriginalControl::default();
-        assert!(
-            execution
-                .writer_projection_matches_for_compile(&provider, &control)
-                .unwrap()
-        );
-        let trace = control.trace.lock().unwrap().clone();
-        assert!(!trace.is_empty());
-        for cause in causes() {
-            for prefix in 0..trace.len() {
-                let stopped = OriginalControl {
-                    stop: Some((prefix, cause.clone())),
-                    ..OriginalControl::default()
-                };
-                assert_eq!(
-                    execution.writer_projection_matches_for_compile(&provider, &stopped),
-                    Err(LayoutCompileError::Control(cause.clone()))
-                );
-                assert_eq!(
-                    stopped.trace.lock().unwrap().as_slice(),
-                    &trace[..=prefix],
-                    "the original first control cause has no trailing comparison/footer"
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn projection_keeps_exact_field_arcs_and_derives_only_known_schema_metadata() {
-        use crate::arrow_metadata_owner::{ArrowMetadataOwner, MetadataOwnerLimits};
-        let limits = MetadataOwnerLimits {
-            entries: 1,
-            construction_bytes: 4096,
-        };
-        let first = ArrowMetadataOwner::try_new(vec![], limits)
-            .unwrap()
-            .into_field("a".into(), DataType::Int64, false);
-        let second = ArrowMetadataOwner::try_new(vec![("source".into(), "known".into())], limits)
-            .unwrap()
-            .into_field("b".into(), DataType::Utf8, true);
-        let top = ArrowMetadataOwner::try_new(vec![("schema".into(), "known".into())], limits)
-            .unwrap()
-            .into_schema(vec![Arc::clone(first.field()), Arc::clone(second.field())].into());
-        let bare = StaticLayout::try_new(
-            Arc::clone(top.schema()),
-            Arc::from([SlotId::new(1), SlotId::new(2)]),
-        )
-        .unwrap();
-        let source = bare
-            .clone()
-            .with_metadata_origins(
-                FieldMetadataOrigins::try_new(vec![first, second], 2).unwrap(),
-                Some(top),
-            )
-            .unwrap();
-        assert_eq!(bare.identity(), source.identity());
-        let projected = source.project_by_slots(&[SlotId::new(2)]).unwrap();
-        assert!(Arc::ptr_eq(
-            &source.schema().fields()[1],
-            &projected.schema().fields()[0]
-        ));
-        assert!(!Arc::ptr_eq(source.schema(), projected.schema()));
-        assert_eq!(source.schema().metadata(), projected.schema().metadata());
-        assert!(
-            projected
-                .schema_metadata_origin()
-                .unwrap()
-                .backing_bytes_for(projected.schema())
-                .is_some()
-        );
-        assert!(
-            source
-                .schema_metadata_origin()
-                .unwrap()
-                .backing_bytes_for(projected.schema())
-                .is_none()
-        );
-        let unknown = bare.project_by_slots(&[SlotId::new(2)]).unwrap();
-        assert!(unknown.field_metadata_origins().is_none());
-        assert!(unknown.schema_metadata_origin().is_none());
-        assert_eq!(unknown.identity(), projected.identity());
-        // Equal values in a new allocation cannot borrow the original receipt.
-        let independent = StaticLayout::try_new(
-            Arc::new(source.schema().as_ref().clone()),
-            Arc::from(source.slots()),
-        )
-        .unwrap();
-        assert_eq!(
-            independent
-                .with_metadata_origins(
-                    source.field_metadata_origins().unwrap().clone(),
-                    source.schema_metadata_origin().cloned()
-                )
-                .unwrap_err(),
-            LayoutError::MetadataOwnerConflict
-        );
-    }
-
-    #[test]
-    fn rejects_layout_that_cannot_bind_columns_exactly() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("a", DataType::Int64, false),
-            Field::new("b", DataType::Int64, false),
-        ]));
-        assert_eq!(
-            StaticLayout::try_new(Arc::clone(&schema), Arc::from([SlotId::new(1)])).unwrap_err(),
-            LayoutError::ArityMismatch
-        );
-        assert_eq!(
-            StaticLayout::try_new(schema, Arc::from([SlotId::new(1), SlotId::new(1)])).unwrap_err(),
-            LayoutError::DuplicateSlot
-        );
-    }
-
-    #[test]
-    fn identity_distinguishes_complete_domains_with_the_same_carrier() {
-        let layout = |kind| {
-            let carrier = DataType::FixedSizeBinary(16);
-            typed_fixture(
-                Arc::new(Schema::new(vec![Field::new(
-                    "value",
-                    carrier.clone(),
-                    true,
-                )])),
-                Arc::from([SlotId::new(1)]),
-                vec![(complete(value(kind, true), &carrier), None)],
-                &OriginalControl::default(),
-            )
-            .unwrap()
-        };
-        let physical = layout(ValueKind::Scalar(DataType::FixedSizeBinary(16)))
-            .identity()
-            .unwrap();
-        let large = layout(ValueKind::Nominal(ValueLogicalType::LargeInt))
-            .identity()
-            .unwrap();
-        let uuid = layout(ValueKind::Nominal(ValueLogicalType::Uuid))
-            .identity()
-            .unwrap();
-        assert_ne!(physical, large);
-        assert_ne!(physical, uuid);
-        assert_ne!(large, uuid);
-    }
-
-    #[test]
-    fn identity_includes_schema_and_slot_order() {
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("a", DataType::Int64, false),
-            Field::new("b", DataType::Int64, false),
-        ]));
-        let first = StaticLayout::try_new(
-            Arc::clone(&schema),
-            Arc::from([SlotId::new(1), SlotId::new(2)]),
-        )
-        .unwrap();
-        let reordered =
-            StaticLayout::try_new(schema, Arc::from([SlotId::new(2), SlotId::new(1)])).unwrap();
-        assert_eq!(first.identity().unwrap(), first.identity().unwrap());
-        assert_ne!(first.identity().unwrap(), reordered.identity().unwrap());
-    }
-
-    #[test]
-    fn sink_projection_keeps_slot_order_and_rejects_unknown_slot() {
-        let source = StaticLayout::try_new(
-            Arc::new(Schema::new(vec![
-                Field::new("a", DataType::Int64, false),
-                Field::new("b", DataType::Utf8, true),
-            ])),
-            Arc::from([SlotId::new(1), SlotId::new(2)]),
-        )
-        .unwrap();
-        let projected = source.project_by_slots(&[SlotId::new(2)]).unwrap();
-        assert_eq!(projected.slots(), &[SlotId::new(2)]);
-        assert_eq!(projected.schema().field(0).name(), "b");
-        assert_eq!(
-            source.project_by_slots(&[]).unwrap().identity(),
-            source.identity()
-        );
-        assert_eq!(
-            source.project_by_slots(&[SlotId::new(3)]).unwrap_err(),
-            LayoutError::UnknownSlot
-        );
-    }
-
-    #[test]
-    fn exact_slot_semantics_change_identity_without_arrow_schema_change() {
-        let schema = Arc::new(Schema::new(vec![Field::new(
-            "v",
-            DataType::LargeBinary,
-            true,
-        )]));
-        let slots: Arc<[SlotId]> = Arc::from([SlotId::new(7)]);
-        let unspecified = StaticLayout::try_new(schema.clone(), slots.clone()).unwrap();
-        let control = OriginalControl::default();
-        let plain = typed_fixture(
-            schema.clone(),
-            slots.clone(),
-            vec![(
-                complete(value(ValueKind::Binary, true), &DataType::LargeBinary),
-                None,
-            )],
-            &control,
-        )
-        .unwrap();
-        let logical = typed_fixture(
-            schema.clone(),
-            slots.clone(),
-            vec![(
-                complete(
-                    value(ValueKind::Nominal(ValueLogicalType::Json), true),
-                    &DataType::LargeBinary,
-                ),
-                None,
-            )],
-            &control,
-        )
-        .unwrap();
-        let unique = typed_fixture(
-            schema.clone(),
-            slots.clone(),
-            vec![(
-                complete(value(ValueKind::Binary, true), &DataType::LargeBinary),
-                Some(3),
-            )],
-            &control,
-        )
-        .unwrap();
-        assert!(!unspecified.has_exact_slot_metadata());
-        assert!(plain.has_exact_slot_metadata());
-        assert!(plain.is_typed() && logical.is_typed() && unique.is_typed());
-        assert_ne!(unspecified.identity().unwrap(), plain.identity().unwrap());
-        assert_ne!(plain.identity().unwrap(), logical.identity().unwrap());
-        assert_ne!(plain.identity().unwrap(), unique.identity().unwrap());
-        assert_eq!(
-            logical.slot_metadata_at(0).unwrap().0.domain(),
-            Some(ValueLogicalType::Json)
-        );
-        assert_eq!(unique.slot_metadata_at(0).unwrap().1, Some(3));
-        assert!(Arc::ptr_eq(plain.schema(), &schema));
-        assert!(Arc::ptr_eq(logical.schema(), &schema));
-    }
-
-    #[test]
-    fn projection_keeps_exact_nested_slot_metadata() {
-        let original_source = Arc::new(Schema::new(vec![
-            Field::new("a", DataType::Int64, false),
-            Field::new("b", DataType::Utf8, true),
-        ]));
-        let nested = value(
-            ValueKind::List(value(ValueKind::Nominal(ValueLogicalType::Bitmap), true)),
-            true,
-        );
-        let nested_carrier = DataType::List(Arc::new(Field::new("item", DataType::Binary, true)));
-        let facts = vec![
-            (
-                complete(value(ValueKind::String, true), &DataType::Utf8),
-                None,
-            ),
-            (complete(nested.clone(), &nested_carrier), Some(9)),
-        ];
-        let control = OriginalControl::default();
-        let slots: Arc<[SlotId]> = Arc::from([SlotId::new(1), SlotId::new(2)]);
-        // The old source carrier is preserved independently. It cannot stand
-        // in for these explicit String/List<Bitmap> execution declarations.
-        assert!(matches!(
-            typed_fixture(
-                original_source.clone(),
-                slots.clone(),
-                facts.clone(),
-                &control
-            ),
-            Err(LayoutCompileError::Layout(
-                LayoutError::ValueBindingMismatch
-            ))
-        ));
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("a", DataType::Utf8, true),
-            Field::new("b", nested_carrier, true),
-        ]));
-        let source = typed_fixture(schema, slots, facts, &control).unwrap();
-        let projected = typed_projection(&source, &[SlotId::new(2)], &control).unwrap();
-        assert_eq!(projected.slot_metadata_at(0), Some((&nested, Some(9))));
-        assert_ne!(projected.identity().unwrap(), source.identity().unwrap());
-        assert_eq!(
-            typed_projection(&source, &[], &control).unwrap().identity(),
-            source.identity()
-        );
-        assert_eq!(original_source.field(0).data_type(), &DataType::Int64);
-        assert!(!original_source.field(0).is_nullable());
-        assert_eq!(original_source.field(1).data_type(), &DataType::Utf8);
-        assert!(original_source.field(1).is_nullable());
-    }
-
-    #[test]
-    fn rejects_unbounded_expanded_schema_profile() {
-        let mut item = value(ValueKind::String, true);
-        let mut carrier = DataType::Utf8;
-        for _ in 1..MAX_SLOT_METADATA_DEPTH {
-            item = value(ValueKind::List(item), true);
-            carrier = DataType::List(Arc::new(Field::new("item", carrier, true)));
-        }
-        let count = MAX_SLOT_METADATA_NODES / MAX_SLOT_METADATA_DEPTH + 1;
-        let binding = complete(item, &carrier);
-        let roots = vec![(binding, None); count];
-        let original_source = Arc::new(Schema::new(
-            (0..count)
-                .map(|i| Field::new(format!("v{i}"), DataType::Utf8, true))
-                .collect::<Vec<_>>(),
-        ));
-        let slots: Arc<[SlotId]> = Arc::from(
-            (0..count)
-                .map(|i| SlotId::new(i as u32))
-                .collect::<Vec<_>>(),
-        );
-        let control = OriginalControl::default();
-        assert!(matches!(
-            typed_fixture(
-                original_source.clone(),
-                slots.clone(),
-                roots.clone(),
-                &control
-            ),
-            Err(LayoutCompileError::Layout(
-                LayoutError::ValueBindingMismatch
-            ))
-        ));
-        let schema = Arc::new(Schema::new(
-            (0..count)
-                .map(|i| Field::new(format!("v{i}"), carrier.clone(), true))
-                .collect::<Vec<_>>(),
-        ));
-        let result = typed_fixture(schema, slots, roots, &control);
-        assert!(matches!(
-            result,
-            Err(LayoutCompileError::Layout(
-                LayoutError::TooManyMetadataNodes
-            ))
-        ));
-        assert_eq!(original_source.fields().len(), count);
-    }
-
-    #[derive(Default)]
-    struct OriginalControl {
-        trace: std::sync::Mutex<Vec<(CompilePhase, u32)>>,
-        stop: Option<(usize, CompileControlError)>,
-    }
-    impl PureCompileControl for OriginalControl {
-        fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            let mut trace = self.trace.lock().unwrap();
-            let index = trace.len();
-            trace.push((phase, units));
-            if let Some((at, cause)) = self.stop.clone()
-                && at == index
-            {
-                return Err(cause);
-            }
-            Ok(())
-        }
-    }
-    fn causes() -> [CompileControlError; 3] {
-        [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ]
-    }
-    fn wide_layout_input(count: u32) -> (SchemaRef, Arc<[SlotId]>) {
-        let fields = (0..count)
-            .map(|index| Field::new(format!("v{index}"), DataType::Int64, false))
-            .collect::<Vec<_>>();
-        let slots = (0..count).map(SlotId::new).collect::<Vec<_>>();
-        (Arc::new(Schema::new(fields)), Arc::from(slots))
-    }
-
-    #[test]
-    fn compile_layout_preserves_projection_schema_and_known_absence() {
-        let mut metadata = std::collections::HashMap::new();
-        metadata.insert("provider".to_string(), "exact-source".to_string());
-        let original_source = Arc::new(Schema::new_with_metadata(
-            vec![
-                Field::new("a", DataType::Int64, false),
-                Field::new("b", DataType::Utf8, true).with_metadata(metadata.clone()),
-            ],
-            metadata.clone(),
-        ));
-        let slots: Arc<[SlotId]> = Arc::from([SlotId::new(9), SlotId::new(3)]);
-        let nested = value(
-            ValueKind::List(value(ValueKind::Nominal(ValueLogicalType::Json), true)),
-            true,
-        );
-        let carrier = DataType::List(Arc::new(Field::new("item", DataType::LargeBinary, true)));
-        let facts = vec![
-            (
-                complete(value(ValueKind::String, true), &DataType::Utf8),
-                None,
-            ),
-            (complete(nested.clone(), &carrier), Some(17)),
-        ];
-        let control = OriginalControl::default();
-        assert!(matches!(
-            typed_fixture(
-                original_source.clone(),
-                slots.clone(),
-                facts.clone(),
-                &control
-            ),
-            Err(LayoutCompileError::Layout(
-                LayoutError::ValueBindingMismatch
-            ))
-        ));
-        let schema = Arc::new(Schema::new(vec![
-            Field::new("a", DataType::Utf8, true),
-            Field::new("b", carrier, true),
-        ]));
-        let legacy = typed_fixture(
-            schema.clone(),
-            slots.clone(),
-            facts.clone(),
-            &OriginalControl::default(),
-        )
-        .unwrap();
-        let checked = typed_fixture(schema.clone(), slots.clone(), facts, &control).unwrap();
-        assert!(Arc::ptr_eq(checked.schema(), &schema));
-        assert_eq!(
-            checked.identity_for_compile(&control).unwrap(),
-            legacy.identity().unwrap()
-        );
-        let projected = typed_projection(&checked, &[SlotId::new(3)], &control).unwrap();
-        assert_eq!(projected.slots(), &[SlotId::new(3)]);
-        assert_eq!(projected.schema().field(0), schema.field(1));
-        assert_eq!(projected.schema().metadata(), schema.metadata());
-        assert!(projected.schema().metadata().as_arc().is_none());
-        assert!(projected.schema().field(0).metadata().as_arc().is_none());
-        assert_eq!(projected.slot_metadata_at(0), Some((&nested, Some(17))));
-        assert_eq!(
-            projected.identity_for_compile(&control).unwrap(),
-            typed_projection(&legacy, &[SlotId::new(3)], &control)
-                .unwrap()
-                .identity()
-                .unwrap()
-        );
-        let unknown = StaticLayout::try_new_for_compile(schema, slots, &control).unwrap();
-        assert!(!unknown.has_exact_slot_metadata());
-        assert_ne!(
-            unknown.identity_for_compile(&control).unwrap(),
-            checked.identity_for_compile(&control).unwrap()
-        );
-        assert_eq!(original_source.field(0).data_type(), &DataType::Int64);
-        assert!(!original_source.field(0).is_nullable());
-        assert_eq!(original_source.field(1).metadata(), &metadata);
-        assert_eq!(original_source.metadata(), &metadata);
-        assert!(
-            control
-                .trace
-                .lock()
-                .unwrap()
-                .iter()
-                .all(|(phase, units)| *phase == CompilePhase::LowerProgram && *units <= 256)
-        );
-    }
-
-    #[test]
-    fn compile_layout_all_entry_points_refuse_original_control_before_work() {
-        let (schema, slots) = wide_layout_input(1);
-        let layout = StaticLayout::try_new(schema.clone(), slots.clone()).unwrap();
-        for cause in causes() {
-            for entry in 0..4 {
-                let control = OriginalControl {
-                    trace: Default::default(),
-                    stop: Some((0, cause.clone())),
-                };
-                let result = match entry {
-                    0 => StaticLayout::try_new_for_compile(schema.clone(), slots.clone(), &control)
-                        .map(|_| ()),
-                    1 => typed_fixture(
-                        schema.clone(),
-                        slots.clone(),
-                        vec![(
-                            complete(
-                                value(ValueKind::Scalar(DataType::Int64), false),
-                                &DataType::Int64,
-                            ),
-                            None,
-                        )],
-                        &control,
-                    )
-                    .map(|_| ()),
-                    2 => layout
-                        .project_by_slots_for_compile(&[], &control)
-                        .map(|_| ()),
-                    _ => layout.identity_for_compile(&control).map(|_| ()),
-                };
-                assert_eq!(result, Err(LayoutCompileError::Control(cause.clone())));
-                assert_eq!(
-                    *control.trace.lock().unwrap(),
-                    vec![(CompilePhase::LowerProgram, 0)]
-                );
-            }
-        }
-    }
-
-    #[test]
-    fn compile_layout_slot_work_refuses_at_quantum_without_publication_or_recheck() {
-        let (schema, slots) = wide_layout_input(300);
-        let baseline = OriginalControl::default();
-        let layout =
-            StaticLayout::try_new_for_compile(schema.clone(), slots.clone(), &baseline).unwrap();
-        assert_eq!(layout.slots().len(), 300);
-        let trace = baseline.trace.lock().unwrap().clone();
-        assert_eq!(trace[1], (CompilePhase::LowerProgram, 256));
-        assert!(trace.last().unwrap().1 > 0 && trace.last().unwrap().1 < 256);
-        for cause in causes() {
-            for at in [1, trace.len() - 1] {
-                let control = OriginalControl {
-                    trace: Default::default(),
-                    stop: Some((at, cause.clone())),
-                };
-                assert!(
-                    matches!(StaticLayout::try_new_for_compile(schema.clone(), slots.clone(), &control), Err(LayoutCompileError::Control(actual)) if actual == cause)
-                );
-                assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
-            }
-        }
-    }
-
-    #[test]
-    fn compile_layout_ordinary_error_tail_preserves_typed_control_priority() {
-        use std::error::Error;
-        assert!(
-            LayoutCompileError::Layout(LayoutError::UnknownSlot)
-                .source()
-                .unwrap()
-                .downcast_ref::<LayoutError>()
-                .is_some()
-        );
-        assert_eq!(
-            LayoutCompileError::Control(CompileControlError::Cancelled)
-                .source()
-                .unwrap()
-                .downcast_ref::<CompileControlError>(),
-            Some(&CompileControlError::Cancelled)
-        );
-        let (schema, slots) = wide_layout_input(1);
-        let baseline = OriginalControl::default();
-        assert!(matches!(
-            StaticLayout::try_new_for_compile(schema.clone(), Arc::from([]), &baseline),
-            Err(LayoutCompileError::Layout(LayoutError::ArityMismatch))
-        ));
-        assert_eq!(
-            *baseline.trace.lock().unwrap(),
-            vec![
-                (CompilePhase::LowerProgram, 0),
-                (CompilePhase::LowerProgram, 1)
-            ]
-        );
-        let layout = StaticLayout::try_new(schema.clone(), slots).unwrap();
-        let ordinary = OriginalControl::default();
-        assert!(matches!(
-            layout.project_by_slots_for_compile(&[SlotId::new(99)], &ordinary),
-            Err(LayoutCompileError::Layout(LayoutError::UnknownSlot))
-        ));
-        let trace = ordinary.trace.lock().unwrap().clone();
-        for cause in causes() {
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((1, cause.clone())),
-            };
-            assert!(
-                matches!(StaticLayout::try_new_for_compile(schema.clone(), Arc::from([]), &control), Err(LayoutCompileError::Control(actual)) if actual == cause)
-            );
-            assert_eq!(
-                *control.trace.lock().unwrap(),
-                *baseline.trace.lock().unwrap()
-            );
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((trace.len() - 1, cause.clone())),
-            };
-            assert!(
-                matches!(layout.project_by_slots_for_compile(&[SlotId::new(99)], &control), Err(LayoutCompileError::Control(actual)) if actual == cause)
-            );
-            assert_eq!(*control.trace.lock().unwrap(), trace);
-        }
-    }
-
-    #[test]
-    fn compile_layout_empty_projection_still_observes_completion() {
-        let (schema, slots) = wide_layout_input(1);
-        let layout = StaticLayout::try_new(schema, slots).unwrap();
-        for cause in causes() {
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((1, cause.clone())),
-            };
-            assert!(
-                matches!(layout.project_by_slots_for_compile(&[], &control), Err(LayoutCompileError::Control(actual)) if actual == cause)
-            );
-            assert_eq!(
-                *control.trace.lock().unwrap(),
-                vec![
-                    (CompilePhase::LowerProgram, 0),
-                    (CompilePhase::LowerProgram, 0)
-                ]
-            );
-        }
-    }
-
-    #[test]
-    fn compile_layout_identity_observes_actual_long_schema_hash_and_completion() {
-        let mut metadata = std::collections::HashMap::new();
-        metadata.insert("source".to_string(), "x".repeat(4097));
-        let layout = StaticLayout::try_new(
-            Arc::new(Schema::new_with_metadata(
-                vec![Field::new("v", DataType::Int64, false)],
-                metadata,
-            )),
-            Arc::from([SlotId::new(4)]),
-        )
-        .unwrap();
-        let baseline = OriginalControl::default();
-        assert_eq!(
-            layout.identity_for_compile(&baseline).unwrap(),
-            layout.identity().unwrap()
-        );
-        let trace = baseline.trace.lock().unwrap().clone();
-        let quantum = trace.iter().position(|(_, units)| *units == 256).unwrap();
-        let tail = trace.len() - 1;
-        assert!(trace[tail].1 > 0 && trace[tail].1 < 256);
-        for cause in causes() {
-            for at in [quantum, tail] {
-                let control = OriginalControl {
-                    trace: Default::default(),
-                    stop: Some((at, cause.clone())),
-                };
-                assert_eq!(
-                    layout.identity_for_compile(&control),
-                    Err(LayoutCompileError::Control(cause.clone()))
-                );
-                assert_eq!(*control.trace.lock().unwrap(), trace[..=at]);
-            }
-        }
-    }
-
-    #[test]
-    fn compile_layout_canonical_key_sort_has_independent_lexical_oracle_and_control() {
-        let prefix = "a".repeat(300);
-        let keys = [
-            format!("{prefix}z"),
-            "".into(),
-            "é".into(),
-            format!("{prefix}a"),
-            "b".into(),
-        ];
-        let mut expected = keys.to_vec();
-        expected.sort();
-        let entries = || {
-            keys.iter()
-                .cloned()
-                .map(|key| (key, serde_json::Value::Null))
-                .collect::<Vec<_>>()
-        };
-        let baseline = OriginalControl::default();
-        let mut actual = entries();
-        compile(&baseline, |work| sort_entries(&mut actual, work)).unwrap();
-        assert_eq!(
-            actual
-                .iter()
-                .map(|entry| entry.0.clone())
-                .collect::<Vec<_>>(),
-            expected
-        );
-        let trace = baseline.trace.lock().unwrap().clone();
-        let quantum = trace.iter().position(|(_, units)| *units == 256).unwrap();
-        for cause in causes() {
-            let control = OriginalControl {
-                trace: Default::default(),
-                stop: Some((quantum, cause.clone())),
-            };
-            assert_eq!(
-                compile(&control, |work| sort_entries(&mut entries(), work)),
-                Err(LayoutCompileError::Control(cause))
-            );
-            assert_eq!(*control.trace.lock().unwrap(), trace[..=quantum]);
-        }
-    }
 }
 
 impl std::fmt::Debug for StaticLayout {
@@ -2069,6 +981,3 @@ impl std::fmt::Debug for StaticLayout {
             .finish()
     }
 }
-
-#[cfg(test)]
-mod typed_tests;

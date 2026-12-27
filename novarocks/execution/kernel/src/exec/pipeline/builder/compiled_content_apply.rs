@@ -17,12 +17,12 @@
 
 use super::runtime_filter::runtime_filter_producer;
 use super::*;
-use crate::exec::operators::NoopSinkFactory;
+use crate::exec::operators::NoopSinkOperatorFactory;
 use crate::exec::operators::content_apply::{
-    ContentApplyFactory, ContentApplyPhase, ContentApplyStages,
+    ContentApplyPhase, ContentApplyStages, ContentOperatorFactory,
 };
 use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
-use crate::exec::pipeline::operator::ConstructionFailure;
+
 use crate::exec::shared_stage::{arithmetic, stage_completion::StageParticipants};
 use novarocks_local_program::StaticSummaryAuthor;
 use novarocks_result_types::SummaryKind;
@@ -32,7 +32,7 @@ use std::num::NonZeroUsize;
 pub(super) fn assemble(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     mut weighted: PipelineBuildResult,
     mut target: PipelineBuildResult,
     ctx: &mut PipelineBuildContext,
@@ -57,23 +57,23 @@ pub(super) fn assemble(
         probes: positions(target.pipeline.dop)?,
         tails: positions(ctx.pipeline_dop)?,
     };
-    let tracker = ctx
-        .task_tracker
-        .clone()
-        .ok_or(ConstructionFailure::MissingOwner)?;
+
     let summary = ctx
         .summary_authors
         .claim(
             SummaryKind::DeleteVerification,
             StaticSummaryAuthor::Node(id),
         )?
-        .declare_units(participants.tails, tracker.clone())?;
+        .declare_units(participants.tails)?;
     let producers = participants
         .probes
         .checked_add(participants.tails)
         .ok_or_else(arithmetic)?;
-    let handoff =
-        LocalExchanger::new_handoff(producers, participants.probes, ctx.operator_buffer_chunks);
+    let handoff = LocalExchange::new_handoff(
+        producers,
+        participants.probes,
+        ctx.local_exchange_buffer_bytes,
+    );
     let ProgramNodeKind::ContentApply(spec) = program.graph().nodes()[id.index()].kind() else {
         return Err(program_failure(
             FragmentBindingErrorKind::InvalidAssignment,
@@ -115,50 +115,50 @@ pub(super) fn assemble(
             participants,
             handoff.clone(),
             summary,
-            tracker,
             ctx.work_pages.output_rows(),
             error.clone(),
         )
         .with_demand_producer(demand),
     );
-    let factory = |phase| Box::new(ContentApplyFactory::new(stages.clone(), phase));
-    weighted
-        .pipeline
-        .factories
-        .push(factory(ContentApplyPhase::Capture));
+    let factory = |phase| Box::new(ContentOperatorFactory::new(stages.clone(), phase));
+    owner.push(&mut weighted.pipeline, factory(ContentApplyPhase::Capture));
     weighted.pipeline.needs_sink = false;
-    target
-        .pipeline
-        .factories
-        .push(factory(ContentApplyPhase::Probe));
-    target
-        .pipeline
-        .factories
-        .push(Box::new(LocalExchangeSinkFactory::new(
-            node_id,
+    owner.push(&mut target.pipeline, factory(ContentApplyPhase::Probe));
+    owner.push(
+        &mut target.pipeline,
+        Box::new(LocalExchangeSinkOperatorFactory::new(
+            owner.id,
             handoff.clone(),
-        )));
+        )),
+    );
     target.pipeline.needs_sink = false;
-    let mut finalize = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Finalize), 1);
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    let mut finalize = owner.source(ctx, factory(ContentApplyPhase::Finalize), 1)?;
+    owner.push(&mut finalize, Box::new(NoopSinkOperatorFactory::new()));
     finalize.needs_sink = false;
     let tail_dop = ctx.pipeline_dop;
-    let mut tail = new_source_pipeline_with_dop(ctx, factory(ContentApplyPhase::Tail), tail_dop);
-    tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-        node_id,
-        handoff.clone(),
-    )));
+    let mut tail = owner.source(ctx, factory(ContentApplyPhase::Tail), tail_dop)?;
+    owner.push(
+        &mut tail,
+        Box::new(LocalExchangeSinkOperatorFactory::new(
+            owner.id,
+            handoff.clone(),
+        )),
+    );
     tail.needs_sink = false;
 
     let output_dop = target.pipeline.dop;
     let mut extra_pipelines = weighted.extra_pipelines;
-    extra_pipelines.append(&mut target.extra_pipelines);
-    extra_pipelines.extend([weighted.pipeline, finalize, target.pipeline, tail]);
-    let pipeline = new_source_pipeline_with_dop(
+    ctx.append(&mut extra_pipelines, target.extra_pipelines);
+    for plan in [weighted.pipeline, finalize, target.pipeline, tail] {
+        ctx.push(&mut extra_pipelines, plan);
+    }
+    let pipeline = owner.source(
         ctx,
-        Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
+        Box::new(LocalExchangeSourceOperatorFactory::new(
+            owner.id, 1, handoff,
+        )),
         output_dop,
-    );
+    )?;
     Ok(PipelineBuildResult {
         pipeline,
         extra_pipelines,

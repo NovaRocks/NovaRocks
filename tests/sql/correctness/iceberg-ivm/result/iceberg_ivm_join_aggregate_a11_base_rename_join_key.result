@@ -9,3 +9,9 @@ west	1	50
 region	c	s
 east	2	300
 west	2	130
+
+-- query 10
+-- types	varchar	bigint	bigint
+region	c	s
+east	2	300
+west	1	50

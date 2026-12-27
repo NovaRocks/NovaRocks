@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One-snapshot replacement of a provider-frozen Iceberg file set.
+//! One-snapshot replacement of a connector-frozen Iceberg file set.
 //!
 //! Resolve the original selected entries on the current publication base and
 //! consume new files from their operation-owned compact stage.

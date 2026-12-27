@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::compiler_results::{compile_options, validate_package};
 use arrow::{
     array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array},
     datatypes::{DataType, Field},
@@ -34,7 +35,7 @@ use novarocks_local_program::ProgramNodeKind;
 use novarocks_physical_plan::StaticFunctionArgument;
 use novarocks_plan_codec::{
     physical_package_v2::{
-        decode_fragment_package, encode_fragment_package, test_support::decode_limits,
+        decode_fragment_package, encode_fragment_package, testkit::decode_limits,
     },
     resource_preflight_v2::FragmentDecodeResourceModel,
 };
@@ -43,9 +44,8 @@ use novarocks_scalar_types::{
     PureCompileControl, TrinoCastMode,
 };
 use novarocks_sql::compiler::SqlAuthoredPhysicalPlan;
-use novarocks_sql_testkit::sql_source_with_declared_fields;
-use novarocks_test_compile_to_execute::compiler_results::{compile_options, validate_package};
-use novarocks_test_compile_to_execute::programs::frozen_reads_with_explicit_source_shape;
+use novarocks_sql_testkit::packages::frozen_reads_with_explicit_source_shape;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use prost::Message;
 use std::{collections::BTreeMap, sync::Arc, time::Duration};
 
@@ -70,20 +70,8 @@ fn source_packages(
     source: &SqlAuthoredPhysicalPlan,
 ) -> BTreeMap<novarocks_physical_plan::FragmentId, Arc<novarocks_physical_plan::FragmentPackage>> {
     use novarocks_physical_plan::{
-        FragmentPackageAdmission, FrozenFragmentPruning, PlanLimits, PropertyProofProjectionLimits,
-        extract_fragment_packages,
+        FragmentPackageAdmission, PropertyProofProjectionLimits, extract_fragment_packages,
     };
-    let pruning = source
-        .plan()
-        .fragments()
-        .keys()
-        .map(|&id| {
-            (
-                id,
-                FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
-            )
-        })
-        .collect();
     let admissions = source
         .plan()
         .fragments()
@@ -92,7 +80,6 @@ fn source_packages(
             (
                 id,
                 FragmentPackageAdmission {
-                    plan_limits: PlanLimits::FROZEN,
                     source_retained_bytes: 64 << 20,
                     property_projection_limits: PropertyProofProjectionLimits {
                         max_request_bytes: 16 << 20,
@@ -107,7 +94,6 @@ fn source_packages(
         source.plan(),
         &frozen_reads_with_explicit_source_shape(source, false, true),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &Control,
     )
@@ -126,7 +112,11 @@ fn check_array_source(
 ) {
     {
         let sql = format!("SELECT TRY(ARRAY[10,20][{index_expression}]) AS picked FROM t");
-        let source = sql_source_with_declared_fields(&sql, std::slice::from_ref(&field));
+        let source = sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &sql,
+            std::slice::from_ref(&field),
+        );
         let declaration = source
             .checked_original_result_declaration_observed(&Control)
             .unwrap()

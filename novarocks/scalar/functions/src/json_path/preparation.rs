@@ -133,7 +133,11 @@ impl<C> PreparedJsonPath<C> {
             literals,
             regex,
             datetimes,
-            time: Facts { start, zone },
+            time: Facts {
+                start,
+                zone,
+                locale: None,
+            },
         })
     }
 

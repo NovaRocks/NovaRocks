@@ -91,6 +91,11 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
     struct TestAuth(bool);
     #[async_trait::async_trait]
     impl Authenticator for TestAuth {
+        fn access_control(
+            &self,
+        ) -> std::sync::Arc<dyn novarocks_access_control::SystemAccessControl> {
+            std::sync::Arc::new(novarocks_access_control_testkit::TestPolicy::default())
+        }
         async fn authenticate(
             &self,
             headers: &HeaderMap,
@@ -102,7 +107,7 @@ fn app(access: HttpAccess, calls: Arc<AtomicUsize>) -> Router {
             }
             let user = headers
                 .get("x-trino-user")
-                .ok_or(AuthenticationError::Unauthorized)?
+                .ok_or(AuthenticationError::Unauthorized(Challenges::Basic))?
                 .to_str()
                 .unwrap()
                 .to_string();
@@ -168,7 +173,7 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
         (Method::GET, "/statement", StatusCode::METHOD_NOT_ALLOWED),
         (Method::POST, "/metrics", StatusCode::METHOD_NOT_ALLOWED),
         (Method::GET, "/unknown", StatusCode::NOT_FOUND),
-        (Method::PUT, "/write", StatusCode::NOT_FOUND),
+        (Method::PUT, "/write", StatusCode::UNAUTHORIZED),
         (Method::POST, "/diagnostics", StatusCode::NOT_FOUND),
     ] {
         assert_eq!(
@@ -183,6 +188,12 @@ async fn primary_access_is_independent_of_loopback_and_checks_implicit_head() {
             expected
         );
     }
+    assert_eq!(
+        ask(&router, Method::PUT, "/write", &[("x-trino-user", "mira")])
+            .await
+            .status(),
+        StatusCode::OK
+    );
     assert_eq!(calls.load(Ordering::Relaxed), 0);
 }
 
@@ -198,6 +209,12 @@ async fn disabled_backend_self_report_is_forbidden_for_declared_reads() {
             StatusCode::FORBIDDEN
         );
     }
+    assert_eq!(
+        ask(&router, Method::PUT, "/write", &[("x-trino-user", "mira")])
+            .await
+            .status(),
+        StatusCode::FORBIDDEN
+    );
     assert_eq!(
         ask(&router, Method::POST, "/statement", &[]).await.status(),
         StatusCode::NOT_FOUND
@@ -226,10 +243,12 @@ async fn diagnostics_require_private_transport_and_separate_authorization() {
         StatusCode::NO_CONTENT
     );
     assert_eq!(calls.load(Ordering::Relaxed), 1);
-    assert_eq!(
-        ask(&router, Method::POST, "/statement", &[]).await.status(),
-        StatusCode::NOT_FOUND
-    );
+    for (method, path) in [(Method::POST, "/statement"), (Method::PUT, "/write")] {
+        assert_eq!(
+            ask(&router, method, path, &[]).await.status(),
+            StatusCode::NOT_FOUND
+        );
+    }
 }
 
 #[tokio::test]
@@ -295,6 +314,29 @@ async fn proxy_precedence_and_connection_security_are_independent() {
         assert_eq!(
             ask(&tls, Method::GET, "/", &[pair]).await.status(),
             StatusCode::BAD_REQUEST
+        );
+    }
+}
+
+#[test]
+fn rejection_preserves_the_order_of_distinct_challenges() {
+    use crate::Method::{Insecure, Jwt, Password};
+    let basic = "Basic realm=\"Trino\"";
+    let bearer = "Bearer realm=\"Trino\", token_type=\"JWT\"";
+    for (methods, expected) in [
+        (vec![Insecure, Password, Jwt], vec![basic, bearer]),
+        (vec![Jwt, Password, Insecure], vec![bearer, basic]),
+        (vec![Jwt], vec![bearer]),
+    ] {
+        let response = unauthorized(Challenges::for_methods(&methods));
+        assert_eq!(response.status(), StatusCode::UNAUTHORIZED);
+        assert_eq!(
+            response
+                .headers()
+                .get_all(header::WWW_AUTHENTICATE)
+                .iter()
+                .collect::<Vec<_>>(),
+            expected
         );
     }
 }

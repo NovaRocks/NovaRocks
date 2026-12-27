@@ -15,6 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use crate::{
+    compiler_results::{compile_options, compiler_results, validate_package},
+    programs::compiled_roots,
+};
 use arrow::array::{
     Array, ArrayRef, BooleanArray, Int64Array, LargeBinaryArray, StringArray, StringViewArray,
 };
@@ -29,11 +33,8 @@ use novarocks_functions::ScalarInvocationActivation;
 use novarocks_functions::ScalarInvocationScope;
 use novarocks_functions::Selection;
 use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-use novarocks_sql_testkit::sql_source_with_declared_fields;
-use novarocks_test_compile_to_execute::{
-    compiler_results::{compile_options, compiler_results, source_packages, validate_package},
-    programs::compiled_roots,
-};
+use novarocks_sql_testkit::packages::source_packages;
+use novarocks_sql_testkit::sql_source_with_declared_fields_in;
 use std::sync::Arc;
 
 struct Control;
@@ -57,7 +58,7 @@ impl KernelEvaluationControl for Control {
 fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
     use novarocks_plan_codec::{
         physical_package_v2::{
-            decode_fragment_package, encode_fragment_package, test_support::decode_limits,
+            decode_fragment_package, encode_fragment_package, testkit::decode_limits,
         },
         resource_preflight_v2::FragmentDecodeResourceModel,
     };
@@ -76,8 +77,11 @@ fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
     ] {
         let sql =
             format!("SELECT JSON_VALUE(doc, 'lax {path}' RETURNING BIGINT ERROR ON ERROR) FROM t");
-        let source =
-            sql_source_with_declared_fields(&sql, &[Field::new("doc", DataType::Utf8, true)]);
+        let source = sql_source_with_declared_fields_in(
+            crate::fixtures::product_functions(),
+            &sql,
+            &[Field::new("doc", DataType::Utf8, true)],
+        );
         let mut changed = false;
         for package in source_packages(&source).into_values() {
             let mut wire = encode_fragment_package(&package, &Control).unwrap();
@@ -174,7 +178,15 @@ fn json_path_package_qualifies_dispatch_and_effects_after_decode() {
 
 #[test]
 fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
+    let passing = (1..=4094)
+        .map(|index| format!("{index} AS v{index}"))
+        .collect::<Vec<_>>()
+        .join(",");
+    let wide = format!(
+        "JSON_VALUE(doc, 'lax $.a' PASSING {passing} RETURNING BIGINT DEFAULT BIGINT '7' ON EMPTY DEFAULT BIGINT '9' ON ERROR)"
+    );
     let cases = [
+        (wide.as_str(), "value", false),
         ("JSON_EXISTS(doc, 'lax $.a')", "exists", false),
         (
             "JSON_VALUE(doc, 'lax $.a' RETURNING BIGINT DEFAULT BIGINT '7' ON EMPTY)",
@@ -200,7 +212,8 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
     for (expression, identity, error_default) in cases {
         let sql = format!("SELECT {expression} FROM t");
         let fields = [Field::new("doc", DataType::Utf8, true)];
-        let source = sql_source_with_declared_fields(&sql, &fields);
+        let source =
+            sql_source_with_declared_fields_in(crate::fixtures::product_functions(), &sql, &fields);
         let programs = compiler_results(&source, &installed_builtin_owner_catalogue());
         let mut checked = false;
         for program in programs.into_values() {
@@ -213,6 +226,17 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
                     != format!("builtin.scalar/__json_path_{identity}/v1")
                 {
                     continue;
+                }
+                if expression == wide {
+                    let invocation = &unit.control_flow().uses()[&root.use_id];
+                    let novarocks_scalar_types::ControlShape::JsonPath(control) =
+                        invocation.control
+                    else {
+                        panic!("JSON path control")
+                    };
+                    assert_eq!(control.inputs(), 4095);
+                    assert!(control.has_empty_default() && control.has_error_default());
+                    assert_eq!(invocation.arguments.len(), 4097);
                 }
                 let schema = unit.scopes()[0].schema().clone();
                 let documents = [Some(r#"{"a":12}"#), Some("{}"), None, Some("broken")];
@@ -268,7 +292,9 @@ fn json_path_scalar_entries_install_and_evaluate_in_the_normal_frame() {
                             .unwrap()
                             .iter()
                             .collect::<Vec<_>>(),
-                        if error_default {
+                        if expression == wide {
+                            [Some(12), Some(7), None, Some(9)]
+                        } else if error_default {
                             [Some(12), Some(8), None, Some(8)]
                         } else {
                             [Some(12), Some(7), None, None]

@@ -1247,12 +1247,6 @@ k1	k2	v1	v2	v3	v4	cume_dist_v3_partition_v4
 -- query 24
 -- types	integer	integer	integer	double	date	varchar	double
 k1	k2	v1	v2	v3	v4	cume_dist_k1_partition_k2
-8	2	NULL	2.5	2023-01-29	NULL	0.25
-8	6	NULL	NULL	2023-02-01	fig	0.5
-8	7	NULL	3.5	2023-01-31	date	0.75
-11	10	NULL	5.5	NULL	NULL	1.0
-13	6	NULL	7.5	2023-02-15	quince	0.8
-16	5	NULL	13.5	2023-02-26	bilberry	0.25
 1	2	15	2.5	2023-01-02	banana	0.25
 1	8	15	3.5	2023-01-03	cherry	0.75
 1	10	15	2.5	2023-01-01	apple	1.0
@@ -1302,6 +1296,12 @@ k1	k2	v1	v2	v3	v4	cume_dist_k1_partition_k2
 7	4	60	13.5	2023-01-27	cloudberry	1.0
 17	3	60	14.5	2023-02-28	dewberry	0.5
 17	4	60	13.5	NULL	cloudberry	1.0
+8	2	NULL	2.5	2023-01-29	NULL	0.25
+8	6	NULL	NULL	2023-02-01	fig	0.5
+8	7	NULL	3.5	2023-01-31	date	0.75
+11	10	NULL	5.5	NULL	NULL	1.0
+13	6	NULL	7.5	2023-02-15	quince	0.8
+16	5	NULL	13.5	2023-02-26	bilberry	0.25
 
 -- query 25
 -- types	integer	integer	integer	double	date	varchar	double
@@ -1483,12 +1483,6 @@ k1	k2	v1	v2	v3	v4	percent_rank_v2_partition_v4
 -- query 28
 -- types	integer	integer	integer	double	date	varchar	double
 k1	k2	v1	v2	v3	v4	percent_rank_k2_partition_k1
-8	2	NULL	2.5	2023-01-29	NULL	0.5714285714285714
-8	6	NULL	NULL	2023-02-01	fig	0.6
-8	7	NULL	3.5	2023-01-31	date	0.6
-11	10	NULL	5.5	NULL	NULL	0.75
-13	6	NULL	7.5	2023-02-15	quince	0.8
-16	5	NULL	13.5	2023-02-26	bilberry	1.0
 1	2	15	2.5	2023-01-02	banana	0.0
 1	8	15	3.5	2023-01-03	cherry	0.0
 1	10	15	2.5	2023-01-01	apple	0.0
@@ -1538,6 +1532,12 @@ k1	k2	v1	v2	v3	v4	percent_rank_k2_partition_k1
 7	4	60	13.5	2023-01-27	cloudberry	0.4
 17	3	60	14.5	2023-02-28	dewberry	1.0
 17	4	60	13.5	NULL	cloudberry	1.0
+8	2	NULL	2.5	2023-01-29	NULL	0.5714285714285714
+8	6	NULL	NULL	2023-02-01	fig	0.6
+8	7	NULL	3.5	2023-01-31	date	0.6
+11	10	NULL	5.5	NULL	NULL	0.75
+13	6	NULL	7.5	2023-02-15	quince	0.8
+16	5	NULL	13.5	2023-02-26	bilberry	1.0
 
 -- query 29
 -- types	integer	integer	integer	double	date	varchar	double

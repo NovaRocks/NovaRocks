@@ -632,19 +632,12 @@ fn row_constructor_preserves_singleton_identity_and_does_not_specialize_ordinary
     let multi = expression("row(a, 2)");
     assert_eq!(printer::print_expression(&multi).unwrap(), "ROW(a, 2)");
     assert!(multi.syntax_eq(&expression("(a, 2)")));
-    for source in ["catalog.row(1)", "\"row\"(1)", "named_struct('x', 1)"] {
+    for source in ["catalog.row(1)", "\"row\"(1)"] {
         let ordinary = expression(source);
         let Expr::FunctionCall(call) = ordinary else {
             panic!("ordinary source call: {source}");
         };
-        assert_eq!(
-            call.name.parts.last().unwrap().value,
-            if source.starts_with("named") {
-                "named_struct"
-            } else {
-                "row"
-            }
-        );
+        assert_eq!(call.name.parts.last().unwrap().value, "row");
         assert!(call.arguments[0].name.is_none());
     }
     for source in [
@@ -740,13 +733,13 @@ fn row_and_map_builders_retain_original_owning_nodes_without_changing_tuple_cont
 
 #[test]
 fn function_distinct_keeps_the_pinned_none_all_merge_and_real_ordinary_names() {
-    for name in [
-        "f",
-        "group_concat",
-        "string_agg",
-        "catalog.f",
-        "\"group_concat\"",
-    ] {
+    for name in ["f", "catalog.f", "\"f\""] {
+        let empty = expression(&format!("{name}()"));
+        let Expr::FunctionCall(call) = &empty else {
+            panic!("ordinary function");
+        };
+        assert!(call.arguments.is_empty());
+        assert_eq!(printer::print_object_name(&call.name), name);
         let absent = expression(&format!("{name}(a, b)"));
         let all = expression(&format!("{name}(ALL a, b)"));
         let distinct = expression(&format!("{name}(DISTINCT a, b)"));
@@ -761,7 +754,9 @@ fn function_distinct_keeps_the_pinned_none_all_merge_and_real_ordinary_names() {
             unreachable!()
         };
         assert!(call.distinct);
-        assert!(distinct.syntax_eq(&expression(&printer::print_expression(&distinct).unwrap())));
+        for original in [&empty, &absent, &all, &distinct] {
+            assert!(original.syntax_eq(&expression(&printer::print_expression(original).unwrap())));
+        }
         assert!(!printer::print_expression(&all).unwrap().contains("ALL "));
     }
     let built = build::function(
@@ -772,11 +767,4 @@ fn function_distinct_keeps_the_pinned_none_all_merge_and_real_ordinary_names() {
         unreachable!()
     };
     assert!(!call.distinct);
-    for source in ["group_concat()", "string_agg()"] {
-        let Expr::FunctionCall(call) = expression(source) else {
-            unreachable!()
-        };
-        assert!(call.arguments.is_empty());
-        assert_eq!(call.name.parts[0].value, source.trim_end_matches("()"));
-    }
 }

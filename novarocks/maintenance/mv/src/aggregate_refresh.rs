@@ -16,7 +16,7 @@
 // under the License.
 
 //! Refresh decisions over one exact result publication and one state-table
-//! observation. The provider establishes identity and ancestry. The original
+//! observation. The connector establishes identity and ancestry. The original
 //! FE statement supplies source windows and performs the chosen work.
 
 use novarocks_connector_api::connector::{
@@ -113,6 +113,7 @@ impl AggregateRefreshBaseline {
         })
     }
 
+    // Design: ADR-0410 (docs/adr/ADR-0410-evaluate-materialized-view-freshness-and-aggregate-recovery-against-source-bindings.md)
     /// Keep the physical T head for its next conditional write. A leading
     /// state supplies its own source endpoints only when its author used the
     /// exact current B, independently of the binding used by the visible P.
@@ -123,8 +124,21 @@ impl AggregateRefreshBaseline {
         first_publication: bool,
         current_view_version_id: i32,
         published_view_version_id: Option<i32>,
+        published_binding_matches: bool,
     ) -> Result<(), MvDocumentError> {
         let generation = AggregateStateGeneration::from_binding(binding)?;
+        // A leading T with the same policy-marked B may have been produced
+        // under another caller. A different B cannot supply a continuation
+        // either. Keep the actual physical head as the conditional write base.
+        if binding
+            .view
+            .as_ref()
+            .is_some_and(|view| view.policy_applied)
+        {
+            self.from = None;
+            self.published = PublishedState::Replace;
+            return Ok(());
+        }
         let Some(latest) = self
             .latest
             .as_ref()
@@ -136,8 +150,9 @@ impl AggregateRefreshBaseline {
         };
         let publication_matches = published_view_version_id == Some(current_view_version_id);
         let aligned = matches!(self.published, PublishedState::Unchanged);
-        if aligned && publication_matches {
-            // A successful COMMENT carry changes only the published V version.
+        if aligned && publication_matches && published_binding_matches {
+            // P can carry a COMMENT version or a mapping for a newly added
+            // field without rewriting T. Only a compatible P owns that progress.
             return Ok(());
         }
 
@@ -153,11 +168,8 @@ impl AggregateRefreshBaseline {
             self.from = None;
         } else {
             latest.validate_against_binding(binding_revision, binding)?;
-            if aligned {
-                // The publication lost eligibility. Its progress may be
-                // ahead of the independently proved state record.
-                self.from = Some(latest.to.clone());
-            }
+            // Even an aligned P may have advanced past the state record.
+            self.from = Some(latest.to.clone());
         }
         Ok(())
     }

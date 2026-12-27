@@ -17,34 +17,33 @@
 
 //! The frozen sequence node through LocalCompiler, batch construction and driver exit.
 
+use crate::compiler_results::compile_options;
 use arrow::{
     array::{Array, Int64Array},
     datatypes::DataType,
 };
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_execution::{
     exec::pipeline::executor::run_compiled_component_for_test,
     runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig, function_set::ExecutionFunctionSetBuilder,
-        mem_tracker::MemTracker,
+        layout_probe::LayoutProbe,
     },
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::ConstantValue;
-use novarocks_local_compiler::{compile_fragment, validate_fragment_providers};
+use novarocks_local_compiler::{compile_fragment, validate_fragment_connectors};
 use novarocks_memory::LocalMemoryManager;
 use novarocks_physical_plan::{
     ConstantPoolId, ConstantPools, ConstantReference, FragmentBuilder, FragmentCuts, FragmentId,
     FragmentPackage, FragmentPackageAdmission, FragmentPackageInput, FragmentSink,
-    FrozenFragmentPruning, PipelineDopDomain, PlanLimits, PlanVersionId,
-    PropertyProofProjectionLimits, ResultField, ResultPort, ResultValueDomain,
-    StagePlacementPolicy, ValueOrigin,
+    PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits, ResultField, ResultPort,
+    ResultValueDomain, StagePlacementPolicy, ValueOrigin,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
-use novarocks_test_compile_to_execute::compiler_results::compile_options;
 use std::{collections::BTreeMap, sync::Arc};
 
 struct Control;
@@ -160,17 +159,14 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
                 version: PlanVersionId::try_new([41; 16]).unwrap(),
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(id, vec![], &Control).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             FragmentPackageAdmission {
-                plan_limits: PlanLimits::FROZEN,
                 source_retained_bytes: 1 << 20,
                 property_projection_limits: PropertyProofProjectionLimits {
                     max_request_bytes: 1 << 20,
@@ -185,10 +181,10 @@ fn package(bounds: [i64; 3], limit: Option<u64>) -> Arc<FragmentPackage> {
 }
 
 fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &Control).unwrap();
     let package =
-        validate_fragment_providers(package(bounds, limit), &providers, &Control).unwrap();
+        validate_fragment_connectors(package(bounds, limit), &connectors, &Control).unwrap();
     let mut functions = ExecutionFunctionSetBuilder::new();
     novarocks_builtin_functions::contribute_builtin_functions(functions.catalog_builder_mut())
         .unwrap();
@@ -210,9 +206,7 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
                     novarocks_execution::runtime::execution_runtime::DEFAULT_DRIVER_TIME_SLICE,
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes: novarocks_execution::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
@@ -224,10 +218,9 @@ fn values(bounds: [i64; 3], limit: Option<u64>) -> (Vec<i64>, Vec<usize>) {
         )
         .unwrap(),
     );
-    let tracker = MemTracker::new_root("table sequence fixture");
-    tracker.install_limit_once(8 << 20).unwrap();
-    let chunks =
-        run_compiled_component_for_test(Arc::new(program), runtime.clone(), tracker.clone());
+    let tracker = LayoutProbe::new("table sequence fixture");
+    tracker.reject_above(8 << 20);
+    let chunks = run_compiled_component_for_test(Arc::new(program), runtime.clone());
     runtime.shutdown_driver_execution().unwrap();
     runtime.shutdown_sink_io().unwrap();
     let chunks = chunks.unwrap();

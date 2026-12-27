@@ -27,3 +27,44 @@ dt	c
 region	s
 east	600
 west	600
+
+-- query 22
+-- types	date	bigint	bigint
+d	c	s
+1995-01-01	240	240
+1995-07-01	240	480
+1995-12-31	240	720
+
+-- query 23
+-- types	date	bigint	bigint
+d	c	s
+1995-07-01	240	480
+1995-12-31	240	720
+
+-- query 24
+-- types	date	bigint
+d	c
+1995-01-01	240
+1995-07-01	240
+1995-12-31	240
+1996-01-01	23039
+
+-- query 28
+-- types	bigint	boolean
+id	guarded
+4	NULL
+
+-- query 30
+-- types	bigint	boolean
+id	guarded
+4	NULL
+
+-- query 31
+-- types	bigint	boolean
+id	compared
+4	true
+
+-- query 33
+-- types	bigint	boolean	boolean
+id	guarded	compared
+4	NULL	true

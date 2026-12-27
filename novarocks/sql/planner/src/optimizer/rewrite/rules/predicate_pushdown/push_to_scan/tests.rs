@@ -374,7 +374,7 @@ fn bound_call(name: &str, arg: TypedExpr) -> TypedExpr {
         value_type: arg.value_type.clone(),
         constant: None,
     }];
-    let binding = novarocks_builtin_functions::builtin_engine_function_catalog()
+    let binding = test_metadata![Numeric, Temporal, Json, System]
         .resolve_bound_trusted(
             name,
             FunctionKind::Scalar,
@@ -438,7 +438,7 @@ fn scan_preserves_fallible_prefix_and_moves_independent_guards() {
         ),
         (true, and(wait, and(guard, checked))),
     ] {
-        let mut arena = ScalarArena::new();
+        let mut arena = ScalarArena::with_test_catalog(sql_catalog![Numeric, Value, System]);
         let scan = scan_opt(&mut arena, &["a", "b"]);
         let filter = filter_opt(&mut arena, predicate, scan);
         let parts = ordered_parts(&arena, &filter);
@@ -463,7 +463,7 @@ fn scan_preserves_fallible_prefix_and_moves_independent_guards() {
 
 #[test]
 fn existing_wait_keeps_its_position_when_a_pure_duplicate_is_removed() {
-    let mut arena = ScalarArena::new();
+    let mut arena = ScalarArena::with_test_catalog(sql_catalog![Value, System]);
     let mut scan = scan_opt(&mut arena, &["a", "b"]);
     let [total, wait, guard] = [
         is_not_null(col("b")),
@@ -532,7 +532,7 @@ fn keeps_existing_total_scan_predicates_before_new_terms() {
 #[test]
 fn whole_invocation_data_and_guard_move_in_order() {
     use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-    let mut arena = ScalarArena::new();
+    let mut arena = ScalarArena::with_test_catalog(sql_catalog![Value, Json]);
     let mut scan = scan_opt(&mut arena, &["a", "doc"]);
     let doc_type = FunctionValueType::try_with_logical_type(
         DataType::LargeBinary,

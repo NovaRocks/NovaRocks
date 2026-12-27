@@ -17,29 +17,22 @@
 
 #![allow(dead_code)]
 use novarocks_memory::*;
-pub fn authority(bytes: u64) -> MemoryAuthority {
-    let mut config = AuthorityConfig::new(bytes * 2, bytes, bytes);
-    config.max_accounts = 32;
-    config.metadata_budget_bytes = 16 * 1024;
-    config.max_active_owners = 4;
-    MemoryAuthority::new(config).unwrap()
+pub fn manager() -> LocalMemoryManager {
+    LocalMemoryManager::for_coordinator(1 << 20)
 }
-pub fn work(a: &MemoryAuthority) -> Account {
-    a.create_account(AccountKind::Work, ExternalRef::NONE)
+pub fn task() -> MemoryTrackingContext {
+    let manager = LocalMemoryManager::for_worker(1 << 22, 0, 1 << 21).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    query
+        .open_memory_context(
+            &std::sync::Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
         .unwrap()
 }
-pub fn exited() -> TeardownEvidence<'static> {
-    TeardownEvidence {
-        tasks_exited: true,
-        operators_destroyed: true,
-        io: &[],
-        now_ns: 1,
-    }
+pub fn uncovered() -> LaneShards {
+    LaneShards::uncovered(CoverageGap::ObservationExhausted)
 }
-pub fn free(origin: FactToken, bytes: u64) {
-    unsafe { origin.record_deallocation(bytes) }
-}
-
 pub fn reference(owner: &LaneShards) -> lane::RecordRef {
     owner
         .explicit_owner()

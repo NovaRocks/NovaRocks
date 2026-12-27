@@ -53,76 +53,73 @@ fn roots(sealed: bool, holder: bool) -> [BTreeMap<String, u64>; 3] {
             .collect::<BTreeMap<_, _>>()
     });
     let row = &mut roots[1];
-    for name in [
-        "channels",
-        "terminal_task_records",
-        "producers_exited",
-        "ends_published",
-    ] {
-        row.insert(name.into(), 1);
-    }
-    row.insert("sealed".into(), u64::from(sealed));
-    row.insert("data_positions".into(), if sealed { 0 } else { 2 });
-    row.insert("payload_bytes".into(), if sealed { 0 } else { S + 8 });
-    row.insert("segments".into(), if sealed { 0 } else { 2 });
-    if holder {
-        for name in ["deliveries", "metadata_holders", "metadata_bytes"] {
-            row.insert(name.into(), 1);
+    if !sealed {
+        for (name, value) in [
+            ("channels", 1),
+            ("terminal_task_records", 1),
+            ("ends_published", 1),
+            ("data_positions", 2),
+            ("payload_bytes", S + 8),
+            ("segments", 2),
+            ("watermark_bytes", 32 << 20),
+            ("queued_bytes", S + 65536),
+        ] {
+            row.insert(name.into(), value);
         }
     }
+    row.insert("deliveries".into(), u64::from(holder));
     roots
 }
 #[test]
-fn genuine_w2_quiet_and_sealed_positive_holder_have_distinct_facts() {
-    assert!(roots_match(&roots(false, false), 1, false, false).unwrap());
-    assert!(!roots_match(&roots(false, false), 1, false, true).unwrap());
-    assert!(roots_match(&roots(false, true), 1, false, true).unwrap());
-    assert!(roots_match(&roots(true, true), 1, true, true).unwrap());
-    assert!(!roots_match(&roots(true, true), 1, false, true).unwrap());
-}
-#[test]
-fn zero_census_or_released_participation_never_substitutes_for_sealed_holder() {
-    let mut roots = roots(true, true);
-    roots[1].values_mut().for_each(|value| *value = 0);
-    assert!(!roots_match(&roots, 1, true, true).unwrap());
-    roots[1].insert("deliveries".into(), 1);
-    roots[1].insert("metadata_holders".into(), 1);
-    assert!(!roots_match(&roots, 1, true, true).unwrap());
-}
-#[test]
-fn every_required_physical_holder_dimension_and_end_frontier_must_be_positive() {
-    for name in ["deliveries", "metadata_holders", "metadata_bytes"] {
-        let mut roots = roots(true, true);
-        roots[1].insert(name.into(), 0);
-        assert!(!roots_match(&roots, 1, true, true).unwrap(), "{name}");
-    }
-    let mut roots = roots(true, true);
-    roots[1].insert("ends_acknowledged".into(), 1);
-    assert!(!roots_match(&roots, 1, true, true).unwrap());
-}
-#[test]
-fn encoded_holder_survives_seal_without_retained_reservations() {
-    // The transport backing preserves the send owner while seal retires the
-    // original segments. A copy credit would reintroduce a retained reservation.
+fn open_and_sealed_roots_with_and_without_a_held_response_have_distinct_facts() {
     for sealed in [false, true] {
-        let expected = if sealed { 0 } else { 2 };
-        assert!(roots_match(&roots(sealed, true), 1, sealed, true).unwrap());
-        for segments in [0, 1, 2, 3] {
-            let mut rows = roots(sealed, true);
-            rows[1].insert("segments".into(), segments);
-            assert_eq!(
-                roots_match(&rows, 1, sealed, true).unwrap(),
-                segments == expected
+        for holder in [false, true] {
+            for expected_sealed in [false, true] {
+                for expected_holder in [false, true] {
+                    assert_eq!(
+                        roots_match(&roots(sealed, holder), 1, expected_sealed, expected_holder)
+                            .unwrap(),
+                        (sealed, holder) == (expected_sealed, expected_holder)
+                    );
+                }
+            }
+        }
+    }
+}
+#[test]
+fn an_open_root_requires_both_segments_and_an_unacknowledged_end() {
+    for (field, invalid) in [
+        ("channels", 0),
+        ("terminal_task_records", 0),
+        ("ends_published", 0),
+        ("ends_acknowledged", 1),
+        ("sealed", 1),
+        ("queued_bytes", S),
+        ("data_positions", 1),
+        ("payload_bytes", S),
+        ("segments", 1),
+        ("segments", 3),
+        ("watermark_bytes", 0),
+        ("output_blocked", 1),
+        ("pool_blocked", 1),
+    ] {
+        for holder in [false, true] {
+            let mut rows = roots(false, holder);
+            rows[1].insert(field.into(), invalid);
+            assert!(
+                !roots_match(&rows, 1, false, holder).unwrap(),
+                "{field}={invalid}"
             );
         }
-        let mut rows = roots(sealed, true);
-        rows[1].insert("deliveries".into(), 0);
-        assert!(!roots_match(&rows, 1, sealed, true).unwrap());
+    }
+}
+#[test]
+fn a_sealed_root_keeps_nothing_but_the_held_response() {
+    for field in ROOT_FIELDS.iter().filter(|field| **field != "deliveries") {
         for holder in [false, true] {
-            let mut rows = roots(sealed, holder);
-            assert!(roots_match(&rows, 1, sealed, holder).unwrap());
-            rows[1].insert("retained_reservations".into(), 1);
-            assert!(!roots_match(&rows, 1, sealed, holder).unwrap());
+            let mut rows = roots(true, holder);
+            rows[1].insert((*field).into(), 1);
+            assert!(!roots_match(&rows, 1, true, holder).unwrap(), "{field}");
         }
     }
 }
@@ -134,7 +131,7 @@ fn foreign_root_wrong_backend_missing_or_extra_projection_field_refuse() {
     rows[0].insert("channels".into(), 1);
     assert!(!roots_match(&rows, 1, true, true).unwrap());
     let mut rows = roots(true, true);
-    rows[1].remove("metadata_holders");
+    rows[1].remove("queued_bytes");
     assert!(roots_match(&rows, 1, true, true).is_err());
     let mut rows = roots(true, true);
     rows[1].insert("unfrozen".into(), 1);

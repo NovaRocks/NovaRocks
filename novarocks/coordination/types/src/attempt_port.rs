@@ -17,15 +17,11 @@
 
 //! Neutral messages between logical execution and one physical attempt.
 //!
-//! Tokens and grant references are correlation values, never authorization.
-//! The issuing owner retains the actual permits and rich request allocations.
-//! Correlation identities cannot mint authority. Each request prepays exactly
-//! one reply position; cross-core failure messages live in logical_port.
+//! Operation sends and their eventual outcomes are correlated within the activation.
 
 use crate::{AttemptActivationIdentity, MonotonicInstant, SelectedTaskTermination};
-use novarocks_cluster_types::WorkerProcessId;
 use novarocks_execution_types::root_result::RootResultEnd;
-use novarocks_execution_types::{OperationOutcome, ParticipationRef, TaskIdentity, TaskStatus};
+use novarocks_execution_types::{NodeExecutionRef, TaskIdentity, TaskStatus};
 use std::num::NonZeroU64;
 
 /// Process-local request identity in the original activation.
@@ -52,18 +48,6 @@ impl AttemptActionId {
     }
 }
 
-/// Deterministic correlation identity issued by the original logical core.
-#[derive(Clone, Copy, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
-pub struct AttemptAuthorizationRef(NonZeroU64);
-impl AttemptAuthorizationRef {
-    pub const fn new(value: NonZeroU64) -> Self {
-        Self(value)
-    }
-    pub const fn get(self) -> u64 {
-        self.0.get()
-    }
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum AttemptCompletionPolicy {
     AcceptedRootSuccessSeal,
@@ -76,12 +60,6 @@ pub struct AttemptLifecyclePolicy {
     pub observe_task_summaries: bool,
 }
 
-impl AttemptLifecyclePolicy {
-    pub const fn reads_final_task_info(self) -> bool {
-        self.retain_diagnostics || self.observe_task_summaries
-    }
-}
-
 /// Passive projection of the original accepted computation cut. It does not
 /// grant publication, cleanup, or a newly extended observation window.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -89,7 +67,6 @@ pub struct AttemptComputationCut {
     pub activation: AttemptActivationIdentity,
     pub root: TaskIdentity,
     pub cut: MonotonicInstant,
-    pub diagnostic_deadline: MonotonicInstant,
     pub convergence_deadline: MonotonicInstant,
     pub end: RootResultEnd,
 }
@@ -117,21 +94,21 @@ pub enum AttemptConvergenceMode {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptParticipationConvergence {
+pub enum AttemptNodeExecutionConvergence {
     NeverEstablished,
-    WorkerStoppedAndParticipationFenced,
+    ClosureAcknowledged,
     WorkerProcessReplaced,
 }
 
 /// Unknown means only that finite remote tracking ended, never actual Worker exit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum AttemptConvergenceClosure {
-    /// Rows are assembled under the charged original pass. Vec avoids an
-    /// unbounded shrink/copy when the last row transfers to publication.
-    Evidence(Vec<(ParticipationRef, AttemptParticipationConvergence)>),
+    Evidence(Vec<(NodeExecutionRef, AttemptNodeExecutionConvergence)>),
     RemoteTrackingEnded {
         // The same immutable frozen set, not a new per-progress graph copy.
-        exact_participations: std::sync::Arc<[ParticipationRef]>,
+        exact_node_executions: std::sync::Arc<[NodeExecutionRef]>,
+        /// Missing entries alone reached the deadline without a decision.
+        resolved: std::collections::BTreeMap<NodeExecutionRef, AttemptNodeExecutionConvergence>,
     },
 }
 
@@ -151,41 +128,4 @@ pub enum AttemptRootFailure {
 pub struct AttemptRootProjection {
     pub status: TaskStatus,
     pub failure: AttemptRootFailure,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptAuthorizationDecision {
-    AdmissionStarted(AttemptAuthorizationRef),
-    AdmissionGranted,
-    AdmissionRetryable,
-    EstablishAuthorized(AttemptAuthorizationRef),
-}
-
-/// Original QA configuration frozen for this activation's metadata pricing.
-/// This is neither capacity nor permission to issue or retry an authorization;
-/// QA remains the sole author of its budget and every authorization decision.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct AttemptAuthorizationLimits {
-    pub activation: AttemptActivationIdentity,
-    pub establish_per_participation: std::num::NonZeroUsize,
-    pub abort_per_participation: std::num::NonZeroUsize,
-}
-
-pub const ABORT_RETRY_BACKOFF: std::time::Duration = std::time::Duration::from_millis(50);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AttemptIssueSettlement {
-    TransportOwned,
-    DefinitelyUnsent,
-    TransportUnknown,
-    PreWorkerRejected,
-    Worker(OperationOutcome),
-}
-
-/// Exact contribution references selected by the original attempt Core.
-/// These references grant no authority to read or retain the original data.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterDiagnostic {
-    pub contributions: Vec<(WorkerProcessId, NonZeroU64)>,
-    pub complete: bool,
 }

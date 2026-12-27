@@ -95,3 +95,6 @@ FROM ${case_db}.b7a_map_grouping;
 -- query 12
 -- @skip_result_check=true
 RESET SESSION novarocks_pipeline_dop;
+
+-- query 13
+SELECT count(*) AS n FROM (VALUES (MAP(ARRAY[1,2],ARRAY[3,4])),(MAP(ARRAY[2,1],ARRAY[4,3]))) t(m) GROUP BY m;

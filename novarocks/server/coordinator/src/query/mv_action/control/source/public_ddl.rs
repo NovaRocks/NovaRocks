@@ -19,6 +19,7 @@ use super::*;
 use novarocks_connector_api::connector::{ConnectorTableMetadata, KeyedDocumentView};
 use novarocks_connector_types::ConnectorCurrentView;
 use novarocks_failure_types::connector_reason::CatalogDdlFailure;
+use novarocks_sql::analyze_error::AnalyzeError;
 
 pub(super) struct CommentStorageObservation {
     view: ConnectorCurrentView,
@@ -26,31 +27,109 @@ pub(super) struct CommentStorageObservation {
     documents: Box<KeyedDocumentView>,
 }
 
+pub(super) struct Rename {
+    old: ConnectorCurrentView,
+    new: novarocks_connector_types::ConnectorViewIdentity,
+}
+
+fn analyzed(error: AnalyzeError) -> MvConnectorFailure {
+    MvConnectorFailure::new(MvConnectorFailureKind::InvalidRequest, error.to_string())
+        .with_analyze_error(Some(error))
+}
+
+/// Check the transfer as the statement user, against the observed object.
+async fn check_transfer(
+    policy: Arc<dyn novarocks_access_control::SystemAccessControl>,
+    context: &ConnectorRequestContext,
+    view: &novarocks_connector_types::ConnectorViewIdentity,
+    owner: &str,
+    span: novarocks_sql_parser::Span,
+) -> Result<(), MvConnectorFailure> {
+    use novarocks_access_control::{CatalogAction, TableName};
+    use novarocks_scalar_types::CompileControlError;
+    use novarocks_sql::compiler::SqlCompileError;
+
+    let access = crate::query_execution::completion_facts::caller_access(context, policy)
+        .map_err(|error| invalid(error.to_string()))?;
+    crate::query_execution::completion_facts::wait_for_access(
+        context.stop(),
+        span,
+        access.check_catalog(
+            view.catalog_name.as_str(),
+            CatalogAction::SetMaterializedViewAuthorization {
+                view: TableName::new(view.namespace.as_ref(), view.view.as_ref()),
+                user: owner.to_owned(),
+            },
+        ),
+    )
+    .await
+    .map_err(|error| match error {
+        SqlCompileError::Analyze(error) => analyzed(error),
+        SqlCompileError::Cancelled => {
+            MvConnectorFailure::new(MvConnectorFailureKind::Unavailable, error.to_string())
+                .with_compile_control(Some(CompileControlError::Cancelled))
+        }
+        error => MvConnectorFailure::new(MvConnectorFailureKind::Unavailable, error.to_string()),
+    })
+}
+
 impl ControlSource {
+    pub(super) async fn index_rename(&self, body: &Body) {
+        use crate::mv::domain::rewrite_prep::admitted_runtime;
+        let Some(rename) = &body.rename else { return };
+        let pin = body.planning.as_ref().expect("prepared rename pin");
+        let ports = &body.input.ports;
+        let writer = pin.control_runtime_id();
+        let current = || admitted_runtime(ports.catalog_application(), &rename.new.catalog_name);
+        let Some(ticket) = ports.rewrite().index.begin_rename(
+            current(),
+            writer,
+            &rename.old.identity,
+            rename.old.version.uuid,
+            &rename.new,
+        ) else {
+            return;
+        };
+        let context = self
+            .call
+            .receiving
+            .observation()
+            .finalization_context()
+            .and_then(|context| context.as_ref().ok())
+            .cloned()
+            .unwrap_or_else(|| body.context.clone().after_external_effect());
+        match rename.read_destination(pin, context).await {
+            Ok(candidate) => {
+                ticket.install_if_unchanged(current(), writer, candidate);
+            }
+            Err(error) => {
+                tracing::debug!(target = ?rename.new, %error, "skip MV index installation after rename")
+            }
+        }
+    }
+
     pub(super) async fn prepare_public_view_ddl(
         &self,
         body: &mut Body,
         planning: ConnectorControlPlanningPin,
         action: &PublicMvDdl,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         use novarocks_connector_api::connector::{
             ConnectorMaterializedViewMutation, ConnectorOperationControl, ConnectorTableRequest,
             ConnectorTableResolution, ConnectorViewRequest,
         };
-        use novarocks_connector_types::{
-            ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
-        };
+        use novarocks_connector_types::{CatalogName, ConnectorErrorKind, ConnectorTableIdentity};
         use novarocks_connector_types::{
             ConnectorObjectKind, ConnectorPropertyChange, ConnectorViewIdentity,
         };
         let view = ConnectorViewIdentity {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             namespace: self.target.namespace().into(),
             view: self.target.name().into(),
         };
         let destination = match action {
             PublicMvDdl::Rename { destination, .. } => {
-                let instance_id = ConnectorInstanceId::parse(
+                let catalog_name = CatalogName::parse(
                     destination
                         .catalog
                         .as_deref()
@@ -58,7 +137,7 @@ impl ControlSource {
                 )
                 .map_err(|error| shared(SharedFailureCause::new(error)))?;
                 Some(ConnectorViewIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: destination.database.as_str().into(),
                     view: destination.name.as_str().into(),
                 })
@@ -111,7 +190,7 @@ impl ControlSource {
                 };
                 let qualified = format!(
                     "{}.{}.{}",
-                    view.instance_id.as_str(),
+                    view.catalog_name.as_str(),
                     view.namespace,
                     view.view
                 );
@@ -119,7 +198,7 @@ impl ControlSource {
                     planning.binding().metadata().as_ref(),
                     ConnectorTableRequest {
                         table: ConnectorTableIdentity {
-                            instance_id: view.instance_id.clone(),
+                            catalog_name: view.catalog_name.clone(),
                             namespace: view.namespace.clone(),
                             table: view.view.clone(),
                         },
@@ -149,16 +228,16 @@ impl ControlSource {
                     ))
                 })?;
                 let ports = &body.input.ports;
-                let target = crate::catalog_application::resolver::TargetBackend {
-                    provider_id: planning.binding().descriptor().provider_id.clone(),
-                    catalog: view.instance_id.as_str().to_owned(),
+                let target = crate::catalog_application::resolver::ResolvedTableTarget {
+                    connector_name: planning.binding().descriptor().connector_name.clone(),
+                    catalog: view.catalog_name.as_str().to_owned(),
                     namespace: view.namespace.to_string(),
                     table: view.view.to_string(),
                 };
                 crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context_async(
                     ports.storage_observation(),
                     &planning,
-                    ports.readiness(),
+
                     &target,
                     crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
                     context,
@@ -169,7 +248,7 @@ impl ControlSource {
                 })?;
                 body.operation = Some(ConnectorCatalogMutationOperation::AlterSchema {
                     table: ConnectorTableIdentity {
-                        instance_id: view.instance_id,
+                        catalog_name: view.catalog_name,
                         namespace: view.namespace,
                         table: view.view,
                     },
@@ -192,7 +271,7 @@ impl ControlSource {
                         planning.binding().metadata().as_ref(),
                         ConnectorTableRequest {
                             table: ConnectorTableIdentity {
-                                instance_id: view.instance_id.clone(),
+                                catalog_name: view.catalog_name.clone(),
                                 namespace: view.namespace.clone(),
                                 table: view.view.clone(),
                             },
@@ -221,7 +300,7 @@ impl ControlSource {
                 }
                 let qualified = format!(
                     "{}.{}.{}",
-                    view.instance_id.as_str(),
+                    view.catalog_name.as_str(),
                     view.namespace,
                     view.view
                 );
@@ -233,12 +312,20 @@ impl ControlSource {
                 };
                 let suggestion = object.map_or_else(String::new, |object| {
                     let command = object.to_ascii_uppercase();
-                    let hint = if rename {
-                        format!("ALTER {command} {qualified} RENAME TO ...")
-                    } else {
-                        format!("COMMENT ON {command} {qualified} IS ...")
+                    let hint = match action {
+                        PublicMvDdl::Rename { .. } => {
+                            format!(" Did you mean ALTER {command} {qualified} RENAME TO ...?")
+                        }
+                        // Tables do not support ownership transfer.
+                        PublicMvDdl::SetOwner { .. } if object == "table" => String::new(),
+                        PublicMvDdl::SetOwner { .. } => format!(
+                            " Did you mean ALTER {command} {qualified} SET AUTHORIZATION ...?"
+                        ),
+                        PublicMvDdl::Comment { .. } | PublicMvDdl::CommentColumn { .. } => {
+                            format!(" Did you mean COMMENT ON {command} {qualified} IS ...?")
+                        }
                     };
-                    format!(", but a {object} with that name exists. Did you mean {hint}?")
+                    format!(", but a {object} with that name exists.{hint}")
                 });
                 return Err(ddl_failure(CatalogDdlFailure::RelationNotFound(format!(
                     "{kind} '{qualified}' does not exist{suggestion}"
@@ -278,18 +365,18 @@ impl ControlSource {
         let operation = match action {
             PublicMvDdl::Rename { .. } => {
                 let target = destination.expect("qualified MV rename destination");
-                let target_pin = if target.instance_id == view.instance_id {
+                let target_pin = if target.catalog_name == view.catalog_name {
                     planning.clone()
                 } else {
                     novarocks_connector_api::connector::ConnectorControlResolver::acquire_current(
                         body.input.ports.connector_control(),
-                        &target.instance_id,
+                        &target.catalog_name,
                     )
                     .map_err(|error| {
                         if error.kind() == ConnectorErrorKind::NotFound {
                             ddl_failure(CatalogDdlFailure::CatalogNotFound(format!(
                                 "Target catalog '{}' not found",
-                                target.instance_id.as_str()
+                                target.catalog_name.as_str()
                             )))
                         } else {
                             connector(error)
@@ -313,7 +400,7 @@ impl ControlSource {
                 };
                 let qualified = format!(
                     "{}.{}.{}",
-                    target.instance_id.as_str(),
+                    target.catalog_name.as_str(),
                     target.namespace,
                     target.view
                 );
@@ -334,7 +421,7 @@ impl ControlSource {
                     target_pin.binding().metadata().as_ref(),
                     ConnectorTableRequest {
                         table: ConnectorTableIdentity {
-                            instance_id: target.instance_id.clone(),
+                            catalog_name: target.catalog_name.clone(),
                             namespace: target.namespace.clone(),
                             table: target.view.clone(),
                         },
@@ -354,9 +441,9 @@ impl ControlSource {
                     Err(error) if error.kind() == ConnectorErrorKind::NotFound => {}
                     Err(error) => return Err(connector(error)),
                 }
-                if target.instance_id != view.instance_id {
+                if target.catalog_name != view.catalog_name {
                     return Err(ddl_failure(CatalogDdlFailure::NotSupported(
-                        "Materialized View rename across catalogs is not supported".into(),
+                        crate::mv::command::CROSS_CATALOG_MV_RENAME.into(),
                     )));
                 }
                 if target.namespace != view.namespace {
@@ -365,33 +452,21 @@ impl ControlSource {
                     )));
                 }
                 use crate::catalog_application::query_catalog::relation::{
-                    NamedViewStorage, observe_drop_storage,
+                    NamedViewStorage, observe_storage_ownership,
                 };
                 if let NamedViewStorage::Managed { documents, .. } =
-                    observe_drop_storage(&planning, &current, context.clone())
+                    observe_storage_ownership(&planning, &current, context.clone())
                         .await
-                        .map_err(|error| projection_failure(error.into()))?
+                        .map_err(document_failure)?
                 {
                     body.input
                         .activity
                         .protect(&documents.table, &documents.object_id);
-                    body.exact_management_target = Some(
-                        novarocks_mv::management::ManagedMvTarget::try_new(
-                            planning
-                                .binding()
-                                .catalog_handle()
-                                .map_err(connector)?
-                                .clone(),
-                            documents.table.clone(),
-                            documents.object_id.clone(),
-                        )
-                        .map_err(|error| invalid(error.to_string()))?,
-                    );
-                    body.public_view = Some(novarocks_connector_types::ConnectorCurrentView {
-                        identity: target.clone(),
-                        ..current
-                    });
                 }
+                body.rename = Some(Rename {
+                    old: current,
+                    new: target.clone(),
+                });
                 ConnectorMaterializedViewMutation::Rename {
                     view,
                     expected_uuid,
@@ -424,6 +499,16 @@ impl ControlSource {
                     comment: value.clone(),
                 }
             }
+            PublicMvDdl::SetOwner { owner, span } => {
+                let owner = owner.clone().map_err(|error| analyzed(*error))?;
+                let policy = body.input.ports.connector_control_host().access_control();
+                check_transfer(policy, &context, &view, &owner, *span).await?;
+                ConnectorMaterializedViewMutation::SetOwner {
+                    view,
+                    expected_uuid,
+                    owner,
+                }
+            }
         };
         body.operation = Some(ConnectorCatalogMutationOperation::MaterializedView(
             operation,
@@ -434,7 +519,7 @@ impl ControlSource {
     pub(super) async fn carry_comment_publication(
         &self,
         body: &mut Body,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         use novarocks_connector_api::connector::{
             ConnectorDocumentManagementAdmissionRequest, ConnectorDocumentManagementOperation,
             ConnectorMvVersionCarry, ExternalMutationEffect, KeyedMutation, KeyedMutationIntent,
@@ -445,7 +530,7 @@ impl ControlSource {
         let Some(storage) = body.comment_storage.take() else {
             return Ok(());
         };
-        // The journal's early Applied receipt proves the effect. The Provider
+        // The journal's early Applied receipt proves the effect. The Connector
         // attaches the confirmed view version to its necessary committed receipt.
         let Some(written) = self
             .call
@@ -581,7 +666,7 @@ impl ControlSource {
             })) => Ok(()),
             Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => Err(rekind(
                 mutation(failure.clone()),
-                MvProviderFailureKind::CommitUnknown,
+                MvConnectorFailureKind::CommitUnknown,
             )),
             Some(Ok(
                 ExternalMutationOutcome::KnownUncommitted { failure, .. }
@@ -597,5 +682,39 @@ impl ControlSource {
 
     pub(in crate::query::mv_action::control) fn public_noop(&self) -> bool {
         self.loan().public_noop
+    }
+}
+
+impl Rename {
+    async fn read_destination(
+        &self,
+        pin: &ConnectorControlPlanningPin,
+        context: ConnectorRequestContext,
+    ) -> Result<
+        novarocks_mv::rewrite_index::Candidate,
+        novarocks_mv::persistence::documents::MvDocumentError,
+    > {
+        use crate::catalog_application::query_catalog::relation::{
+            NamedViewStorage, observe_public_view, observe_public_view_storage,
+        };
+        use novarocks_mv::persistence::documents::MvDocumentError;
+        let public = observe_public_view(pin, self.new.clone(), context.clone(), None)
+            .await?
+            .ok_or_else(|| MvDocumentError::Contract("renamed view is absent".into()))?;
+        let NamedViewStorage::Managed {
+            original,
+            documents,
+        } = observe_public_view_storage(pin, &public, context.clone(), None).await?
+        else {
+            return Err(MvDocumentError::Contract(
+                "renamed view has no managed storage".into(),
+            ));
+        };
+        let current = crate::mv::domain::lake_rebuild::current_from_storage_documents(
+            pin, &original, *documents, &public, context,
+        )?;
+        Ok(novarocks_mv::rewrite_index::Candidate::from_current(
+            &current,
+        ))
     }
 }

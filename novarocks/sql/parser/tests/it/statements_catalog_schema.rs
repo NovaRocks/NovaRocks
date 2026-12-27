@@ -119,7 +119,6 @@ fn schema_flags_and_principal_prefixes_are_only_recognized_in_their_productions(
 #[test]
 fn catalog_and_schema_reject_non_grammar_statement_suffixes() {
     for source in [
-        "CREATE EXTERNAL CATALOG c PROPERTIES ('type' = 'iceberg')",
         "CREATE CATALOG cat.name USING ice",
         "CREATE CATALOG c USING cat.ice",
         "CREATE CATALOG c USING ice WITH ()",
@@ -129,7 +128,6 @@ fn catalog_and_schema_reject_non_grammar_statement_suffixes() {
         "CREATE SCHEMA s COMMENT 'unsupported syntax'",
         "ALTER SCHEMA IF EXISTS a RENAME TO b",
         "ALTER SCHEMA a RENAME TO b.c",
-        "DROP SCHEMA a FORCE",
         "DROP CATALOG c; DROP CATALOG d",
         "CREATE SCHEMA s;",
     ] {

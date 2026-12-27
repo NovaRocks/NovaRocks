@@ -18,11 +18,13 @@
 //! Cluster, process, and endpoint identities.
 
 pub mod cluster_role;
+mod encoded_host;
 pub mod identity;
 pub mod network;
 mod node_identity;
 
 pub use cluster_role::ClusterRole;
+pub use encoded_host::{decode_ip_hostname, encode_ip_as_hostname};
 pub use identity::{
     CoordinatorProcessId, CoordinatorProcessIdentityError, UniqueId, WorkerProcessId,
     WorkerProcessIdentityError, format_uuid,

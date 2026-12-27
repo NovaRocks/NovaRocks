@@ -315,7 +315,7 @@ struct Budget {
 impl OpaqueAllocationHost for Budget {
     fn reserve_opaque(&self, bytes: usize) -> Result<(), KernelFailure> {
         self.held
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |held| {
                 held.checked_add(bytes)
                     .filter(|next| *next <= self.capacity)
             })

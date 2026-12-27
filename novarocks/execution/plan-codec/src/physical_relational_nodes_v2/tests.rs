@@ -199,11 +199,9 @@ fn unit_from_sources(
     values: &[p::ValueDef],
     control: &dyn PureCompileControl,
 ) -> novarocks_expression_types::BoundExprSet {
-    use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope, UnitLimits};
+    use novarocks_expression_types::{BoundExprSetBuilder, ExprPort, RootScope};
     use novarocks_scalar_types::{CompileCheckpoints, EvaluationDemand};
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for node in nodes {
         let demand = if *node.ty.data_type() == DataType::Boolean {
             EvaluationDemand::TruthOnly
@@ -1937,8 +1935,7 @@ fn relational_empty_payloads_and_optional_predicates_remain_representation_only(
     );
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 fn naa_source() -> p::PhysicalNode {
     let mut node = source(0);
@@ -2382,17 +2379,15 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
     // Preserve the original source addresses; Fragment owns frame-value semantics.
     call.frame = Some(p::WindowFrame {
         units: p::WindowFrameUnits::Groups,
-        start: p::WindowBound::Preceding(reference(u32::MAX, 1)),
-        end: p::WindowBound::Following(reference(u32::MAX, 2)),
+        start: p::WindowBound::Preceding(p::WindowFrameOffset::Count(RootOrdinal::new(0))),
+        end: p::WindowBound::Following(p::WindowFrameOffset::Count(RootOrdinal::new(2))),
         exclusion: p::WindowFrameExclusion::Ties,
     });
     let mut function = call.binding.clone();
     function.kind = FunctionKind::Aggregate;
     call.aggregate_binding = Some(Box::new(p::AggregateBinding {
         function,
-        phase: p::AggregatePhase::Partial {
-            sequence: p::AggregateSequenceId::new(u32::MAX),
-        },
+        phase: p::AggregatePhase::Partial,
         logical_argument_count: 3,
         merge_state: Some(novarocks_physical_plan::AggregateMergeBinding {
             intermediate_type: FunctionValueType::new(DataType::Int64, true),
@@ -2434,20 +2429,10 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
                 Some(wire::WindowFrame {
                     units: wire::WindowFrameUnits::Groups as i32,
                     start: Some(wire::WindowBound {
-                        kind: Some(wire::window_bound::Kind::Preceding(
-                            wire::ConstantReference {
-                                pool_id: Some(u32::MAX),
-                                row_ordinal: 1
-                            }
-                        ))
+                        kind: Some(wire::window_bound::Kind::PrecedingCountRoot(0)),
                     }),
                     end: Some(wire::WindowBound {
-                        kind: Some(wire::window_bound::Kind::Following(
-                            wire::ConstantReference {
-                                pool_id: Some(u32::MAX),
-                                row_ordinal: 2
-                            }
-                        ))
+                        kind: Some(wire::window_bound::Kind::FollowingCountRoot(2)),
                     }),
                     exclusion: wire::WindowFrameExclusion::Ties as i32,
                 })
@@ -2475,6 +2460,47 @@ fn relational_window_calls_keep_actual_order_frame_addresses_and_optional_aggreg
             )
             .unwrap();
             assert_eq!(received, node);
+            use wire::window_bound::Kind as Bound;
+            for bad_root in [
+                Bound::FollowingCountRoot(99),
+                Bound::FollowingRange(wire::WindowRangeOffset {
+                    boundary_root: Some(99),
+                    comparison_key_root: Some(0),
+                }),
+                Bound::FollowingRange(wire::WindowRangeOffset {
+                    boundary_root: Some(0),
+                    comparison_key_root: Some(99),
+                }),
+            ] {
+                let mut broken = sent.clone();
+                let wire::physical_node::Kind::Window(payload) = broken.kind.as_mut().unwrap()
+                else {
+                    unreachable!()
+                };
+                payload.calls[0]
+                    .frame
+                    .as_mut()
+                    .unwrap()
+                    .end
+                    .as_mut()
+                    .unwrap()
+                    .kind = Some(bad_root);
+                c.arm(None);
+                assert!(matches!(
+                    decode_relational_node(
+                        &broken,
+                        read,
+                        functions,
+                        aggregates,
+                        binding_limits(),
+                        SOURCE,
+                        limits(),
+                    ),
+                    Err(Error::InvalidShape(
+                        "relational expression is absent from original receiving namespace"
+                    ))
+                ));
+            }
             for missing in [None, Some(99)] {
                 let mut broken = sent.clone();
                 let wire::physical_node::Kind::Window(payload) = broken.kind.as_mut().unwrap()

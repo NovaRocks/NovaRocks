@@ -70,7 +70,6 @@ pub enum WriterFailure {
     MissingTerminalOutcome,
     PartialDemandClosed,
     ActorInterrupted,
-    ExitUnresolved,
     Panicked {
         operation: Option<ConnectorOperation>,
         detail: BoundedDetail,
@@ -123,7 +122,6 @@ impl fmt::Display for WriterFailure {
             Self::MissingTerminalOutcome => {
                 f.write_str("connector writer actor exited without a terminal result")
             }
-            Self::ExitUnresolved => f.write_str("writer physical exit is unresolved"),
             Self::ActorInterrupted => {
                 f.write_str("connector writer actor was interrupted before reporting its outcome")
             }
@@ -181,10 +179,6 @@ impl FailureProjection for WriterFailure {
             Self::PartialDemandClosed => (
                 FailureClass::Invariant,
                 ExecutionReason::WriterPartialDemandClosed,
-            ),
-            Self::ExitUnresolved => (
-                FailureClass::Unexpected,
-                ExecutionReason::WriterExitUnresolved,
             ),
             Self::ActorInterrupted => {
                 (FailureClass::Unexpected, ExecutionReason::WriterInterrupted)

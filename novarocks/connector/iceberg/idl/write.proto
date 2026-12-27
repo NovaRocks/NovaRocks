@@ -21,7 +21,7 @@ package novarocks.connector.iceberg;
 
 
 // Iceberg-private write recipes and staged artifacts. The public connector
-// envelope owns provider, catalog generation, and category;
+// envelope owns connector, catalog generation, and category;
 // execution and writer identities remain in their existing public carriers.
 
 enum IcebergWriteFileFormat {
@@ -170,7 +170,7 @@ message IcebergWriterHandle {
   optional bytes position_group_id = 9;
 }
 
-// BE -> FE: one staged provider artifact.
+// BE -> FE: one staged connector artifact.
 message IcebergDataFileArtifact {
   string path = 1;
   IcebergWriteFileFormat file_format = 2;

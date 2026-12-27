@@ -91,3 +91,5 @@ fn sorted_global_row_assertion_has_a_local_order_preserving_owner() {
         ProgramNodeKind::Sort { .. }
     ));
 }
+
+mod sort;

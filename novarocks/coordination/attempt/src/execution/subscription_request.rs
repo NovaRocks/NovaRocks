@@ -19,22 +19,22 @@
 
 use super::QueryTaskExecution;
 use crate::{error::TaskExecutionError, observation::SubscriptionRequest};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::num::NonZeroU64;
 
 impl QueryTaskExecution {
     pub(crate) fn begin_covered_subscription(
         &mut self,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         generation: NonZeroU64,
     ) -> Result<SubscriptionRequest, TaskExecutionError> {
         let state = self
             .covered_observation
-            .get_mut(&participation)
+            .get_mut(&node_execution)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         state.begin_generation(generation.get());
         Ok(SubscriptionRequest {
-            participation,
+            node_execution,
             generation,
             resume: state.applied_prefix,
         })

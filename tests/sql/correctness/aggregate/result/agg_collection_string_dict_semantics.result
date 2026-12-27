@@ -11,3 +11,18 @@ g	names_concat	distinct_scores
 1	Tom|Tom|May	80,90
 2	Ti|Ti	98,99
 3	Zoe	70
+
+-- query 3
+-- types	array(varchar(1))
+items
+["B","A","C"]
+
+-- query 4
+-- types	array(varchar(1))
+items
+["B","A","C"]
+
+-- query 5
+-- types	array(varchar(1))
+items
+["B","A","C"]

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral plan facts for aggregates embedded in write operators.
+//! Connector-neutral plan facts for aggregates embedded in write operators.
 //!
 //! Connector metadata is consumed only while constructing these facts. The
 //! resulting plan contains ordinary resolved aggregate identities, typed slot
@@ -23,6 +23,7 @@
 //! contract nor Execution receives a Connector session or artifact descriptor.
 //!
 //! Design: ADR-0136 (docs/adr/ADR-0136-ordinary-aggregate-statistics-dataflow.md)
+//! Design: ADR-0372 (docs/adr/ADR-0372-deliver-statistics-in-manifest-order.md)
 
 use crate::column_value_type::ColumnValueType;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -30,21 +31,14 @@ use std::collections::{BTreeMap, BTreeSet, HashMap};
 use arrow::datatypes::{DataType, Schema};
 use novarocks_connector_api::connector::StatisticsRequiredAggregation;
 use novarocks_connector_api::connector::write_stack::{
-    ROOT_WRITE_RESULT_BODY_INDEX, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
-    ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_TARGET_INDEX, RootWriteResultSchema,
-    WRITE_RELATION_TARGET_INDEX, WriterAuxiliaryChannel, WriterMultiplexSchema,
-    root_write_result_column_id, write_relation_column_id,
+    WriterAuxiliaryChannel, WriterMultiplexSchema,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
 
-use crate::analysis::{ExprKind, LiteralValue, TypedExpr, UnpivotConstant};
+use crate::analysis::{ExprKind, TypedExpr};
 use crate::binding::SqlFunctionBinding;
 use crate::compiler::SqlFunctionCatalog;
 use novarocks_functions::ResolvedFunctionBinding;
-
-const MAX_UNPIVOT_OUTPUT_ROWS: usize = 4_096;
-const STATISTICS_UNPIVOT_BATCH_TARGET_BYTES: usize =
-    novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES;
 
 #[derive(Clone, Debug)]
 pub struct WriterPartialAggregateCall {
@@ -98,78 +92,32 @@ impl WriterFinalAggregateCall {
 }
 
 #[derive(Clone, Debug)]
-pub struct WriteUnpivotMapping {
-    pub(crate) target: WriteTargetOrdinal,
-    pub(crate) input_value_slot_id: u32,
-    pub(crate) literals: Vec<UnpivotConstant>,
-}
-
-impl WriteUnpivotMapping {
-    pub const fn target(&self) -> WriteTargetOrdinal {
-        self.target
-    }
-    pub const fn input_value_slot_id(&self) -> u32 {
-        self.input_value_slot_id
-    }
-    pub fn constants(&self) -> &[UnpivotConstant] {
-        &self.literals
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct WriterUnpivotPlan {
-    pub(crate) grouping_input_slot_id: u32,
-    pub(crate) passthrough_output_slot_id: u32,
-    pub(crate) value_output_slot_id: u32,
-    pub(crate) literal_output_slot_ids: Vec<u32>,
-    pub(crate) mappings: Vec<WriteUnpivotMapping>,
-    pub(crate) max_output_rows: usize,
-    pub(crate) max_output_bytes: usize,
-}
-
-impl WriterUnpivotPlan {
-    pub const fn grouping_input_slot_id(&self) -> u32 {
-        self.grouping_input_slot_id
-    }
-    pub const fn passthrough_output_slot_id(&self) -> u32 {
-        self.passthrough_output_slot_id
-    }
-    pub const fn value_output_slot_id(&self) -> u32 {
-        self.value_output_slot_id
-    }
-    pub fn literal_output_slot_ids(&self) -> &[u32] {
-        &self.literal_output_slot_ids
-    }
-    pub fn mappings(&self) -> &[WriteUnpivotMapping] {
-        &self.mappings
-    }
-    pub const fn max_output_rows(&self) -> usize {
-        self.max_output_rows
-    }
-    pub const fn max_output_bytes(&self) -> usize {
-        self.max_output_bytes
-    }
+pub struct WriterStatisticsTargetPlan {
+    pub target: WriteTargetOrdinal,
+    pub final_output_slots: Vec<u32>,
 }
 
 #[derive(Clone, Debug)]
 pub struct WriterFinalAggregatePlan {
     pub(crate) calls: Vec<WriterFinalAggregateCall>,
-    pub(crate) unpivot: Option<WriterUnpivotPlan>,
+    statistics_targets: Vec<WriterStatisticsTargetPlan>,
+    pub(crate) statistics_slots: Vec<u32>,
 }
 
 impl WriterFinalAggregatePlan {
     pub const fn empty() -> Self {
         Self {
             calls: Vec::new(),
-            unpivot: None,
+            statistics_targets: Vec::new(),
+            statistics_slots: Vec::new(),
         }
     }
 
     pub fn calls(&self) -> &[WriterFinalAggregateCall] {
         &self.calls
     }
-    pub const fn unpivot(&self) -> Option<&WriterUnpivotPlan> {
-        self.unpivot.as_ref()
+    pub fn statistics_targets(&self) -> &[WriterStatisticsTargetPlan] {
+        &self.statistics_targets
     }
 }
 
@@ -321,10 +269,11 @@ pub fn plan_writer_statistics(
     let mut channels = Vec::new();
     let mut partial_by_target = BTreeMap::new();
     let mut final_calls = Vec::new();
-    let mut mappings = Vec::new();
+    let mut statistics_targets = Vec::new();
     let mut shared_channels = HashMap::<(SqlFunctionBinding, usize), (u32, u32)>::new();
 
     for target in targets {
+        let mut final_output_slots = Vec::with_capacity(target.requirements.len());
         let mut partial_calls = Vec::with_capacity(target.requirements.len());
         let mut occurrence_by_signature = HashMap::<SqlFunctionBinding, usize>::new();
         for requirement in target.requirements {
@@ -469,22 +418,12 @@ pub fn plan_writer_statistics(
                 source,
                 intermediate_slot_id,
             });
-            mappings.push(WriteUnpivotMapping {
+            final_output_slots.push(final_output_slot_id);
+        }
+        if !final_output_slots.is_empty() {
+            statistics_targets.push(WriterStatisticsTargetPlan {
                 target: target.target,
-                input_value_slot_id: final_output_slot_id,
-                literals: vec![
-                    UnpivotConstant::Int32List(requirement.artifact().input_fields().to_vec()),
-                    UnpivotConstant::Scalar(TypedExpr {
-                        kind: ExprKind::Literal(LiteralValue::String(
-                            requirement.artifact().blob_type().to_string(),
-                        )),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Utf8,
-                            false,
-                        ),
-                    }),
-                    UnpivotConstant::Utf8Map(Vec::new()),
-                ],
+                final_output_slots,
             });
         }
         partial_by_target.insert(
@@ -496,28 +435,27 @@ pub fn plan_writer_statistics(
     }
 
     let schema = WriterMultiplexSchema::try_new(channels).map_err(|error| error.to_string())?;
-    let unpivot = WriterUnpivotPlan {
-        grouping_input_slot_id: write_relation_column_id(WRITE_RELATION_TARGET_INDEX),
-        passthrough_output_slot_id: root_write_result_column_id(ROOT_WRITE_RESULT_TARGET_INDEX),
-        value_output_slot_id: root_write_result_column_id(ROOT_WRITE_RESULT_BODY_INDEX),
-        literal_output_slot_ids: vec![
-            root_write_result_column_id(ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX),
-            root_write_result_column_id(
-                novarocks_connector_api::connector::write_stack::ROOT_WRITE_RESULT_BLOB_TYPE_INDEX,
-            ),
-            root_write_result_column_id(ROOT_WRITE_RESULT_PROPERTIES_INDEX),
-        ],
-        mappings,
-        max_output_rows: MAX_UNPIVOT_OUTPUT_ROWS,
-        max_output_bytes: STATISTICS_UNPIVOT_BATCH_TARGET_BYTES,
-    };
-    validate_plan(&schema, &partial_by_target, &final_calls, &unpivot)?;
+    let width = statistics_targets
+        .iter()
+        .map(|t| t.final_output_slots.len())
+        .max()
+        .unwrap_or(0);
+    let statistics_slots = (0..width)
+        .map(|_| allocate_slot(&mut next_slot))
+        .collect::<Result<Vec<_>, _>>()?;
+    validate_plan(
+        &schema,
+        &partial_by_target,
+        &final_calls,
+        &statistics_targets,
+    )?;
     Ok(WriterAuxiliaryPlan {
         schema,
         partial_by_target,
         final_plan: WriterFinalAggregatePlan {
             calls: final_calls,
-            unpivot: Some(unpivot),
+            statistics_targets,
+            statistics_slots,
         },
     })
 }
@@ -570,7 +508,7 @@ fn validate_plan(
     schema: &WriterMultiplexSchema,
     partial_by_target: &BTreeMap<WriteTargetOrdinal, WriterPartialAggregatePlan>,
     final_calls: &[WriterFinalAggregateCall],
-    unpivot: &WriterUnpivotPlan,
+    statistics_targets: &[WriterStatisticsTargetPlan],
 ) -> Result<(), String> {
     let channels = schema
         .auxiliary_channels()
@@ -607,357 +545,15 @@ fn validate_plan(
         .iter()
         .map(|call| call.final_output_slot_id)
         .collect::<BTreeSet<_>>();
-    let mapping_slots = unpivot
-        .mappings
+    let selected = statistics_targets
         .iter()
-        .map(|mapping| mapping.input_value_slot_id)
+        .flat_map(|t| t.final_output_slots.iter().copied())
         .collect::<BTreeSet<_>>();
-    if final_slots.len() != final_calls.len() || mapping_slots != final_slots {
-        return Err(
-            "write Unpivot mappings do not reference only final aggregate outputs".to_string(),
-        );
-    }
-    let root = RootWriteResultSchema::new().arrow_schema();
-    for mapping in &unpivot.mappings {
-        if mapping.literals.len() != unpivot.literal_output_slot_ids.len() {
-            return Err("write Unpivot literal arity mismatch".to_string());
-        }
-        for (literal, output_slot) in mapping
-            .literals
-            .iter()
-            .zip(&unpivot.literal_output_slot_ids)
-        {
-            let index = RootWriteResultSchema::new()
-                .slot_ids()
-                .iter()
-                .position(|slot| slot == output_slot)
-                .ok_or_else(|| "write Unpivot literal output is not a Root slot".to_string())?;
-            if literal.data_type() != *root.field(index).data_type() {
-                return Err(
-                    "write Unpivot literal type differs from its Root output slot".to_string(),
-                );
-            }
-        }
+    if final_slots.len() != final_calls.len() || selected != final_slots {
+        return Err("write statistics targets must cover the final aggregate outputs".to_string());
     }
     Ok(())
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_builtin_functions::build_builtin_engine_function_catalog;
-    use novarocks_connector_api::connector::{
-        StatisticsArtifactIdentity, StatisticsRequiredAggregation,
-    };
-    use novarocks_connector_types::StatisticsScanColumn;
-    use novarocks_functions::{
-        AggregateOverloadMetadata, EngineFunctionCatalog, FunctionVisibility,
-    };
-
-    fn binary_catalog() -> EngineFunctionCatalog {
-        let overload = AggregateOverloadMetadata::try_new(
-            "test.binary_stat.int64.v1",
-            [DataType::Int64],
-            DataType::Binary,
-            DataType::Binary,
-            "test.binary_stat.state.v1",
-        )
-        .expect("overload");
-        crate::functions::test_exact_aggregate_catalog(
-            "binary_stat",
-            FunctionVisibility::Hidden,
-            [overload],
-        )
-    }
-
-    fn requirement(field_id: i32) -> StatisticsRequiredAggregation {
-        StatisticsRequiredAggregation::try_new(
-            StatisticsScanColumn::try_new(
-                0,
-                "k",
-                novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            )
-            .expect("input"),
-            "binary_stat",
-            StatisticsArtifactIdentity::try_new(vec![field_id], "generic-binary")
-                .expect("identity"),
-        )
-        .expect("requirement")
-    }
-
-    fn input_columns() -> Vec<novarocks_catalog_types::schema::ColumnDef> {
-        vec![novarocks_catalog_types::schema::ColumnDef {
-            name: "k".into(),
-            data_type: DataType::Int64,
-            nullable: false,
-            write_default: None,
-            logical_type: Some(novarocks_catalog_types::schema::SqlType::BigInt),
-        }]
-    }
-
-    fn input_schema() -> Schema {
-        Schema::new(vec![arrow::datatypes::Field::new(
-            "k",
-            DataType::Int64,
-            false,
-        )])
-    }
-
-    #[test]
-    fn requirements_lower_to_resolved_plan_facts_and_a_nonempty_typed_tail() {
-        let input_schema = input_schema();
-        let required = vec![
-            StatisticsRequiredAggregation::try_new(
-                StatisticsScanColumn::try_new(
-                    0,
-                    "k",
-                    novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-                )
-                .expect("input"),
-                "count",
-                StatisticsArtifactIdentity::try_new(vec![11], "generic-binary").expect("identity"),
-            )
-            .expect("requirement"),
-        ];
-        let target = WriteTargetOrdinal::try_new(0).expect("target");
-        let plan = plan_writer_statistics(
-            &[WriterStatisticsTargetInput {
-                target,
-                input_schema: &input_schema,
-                input_columns: &input_columns(),
-                requirements: &required,
-            }],
-            &build_builtin_engine_function_catalog().expect("builtin function catalog"),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect_err("count does not produce a binary artifact body");
-        assert!(plan.to_string().contains("binary Root value slot"));
-    }
-
-    #[test]
-    fn writer_auxiliary_validation_rejects_same_carrier_with_changed_state_domain() {
-        let schema = input_schema();
-        let required = vec![requirement(11)];
-        let target = WriteTargetOrdinal::try_new(0).unwrap();
-        let plan = plan_writer_statistics(
-            &[WriterStatisticsTargetInput {
-                target,
-                input_schema: &schema,
-                input_columns: &input_columns(),
-                requirements: &required,
-            }],
-            &binary_catalog(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap();
-        let original = &plan.schema().auxiliary_channels()[0];
-        let changed = novarocks_scalar_types::FunctionValueType::try_with_logical_type(
-            original.data_type().clone(),
-            true,
-            novarocks_scalar_types::ValueLogicalType::Hll,
-        )
-        .unwrap();
-        let changed_schema = WriterMultiplexSchema::try_new(vec![
-            WriterAuxiliaryChannel::try_new(original.slot_id(), original.name(), changed).unwrap(),
-        ])
-        .unwrap();
-        let error = super::validate_plan(
-            &changed_schema,
-            &plan.partial_by_target,
-            plan.final_plan.calls(),
-            plan.final_plan.unpivot().unwrap(),
-        )
-        .unwrap_err();
-        assert!(
-            error.contains("intermediate type differs from its typed tail"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn identical_multi_target_aggregates_share_one_typed_channel() {
-        let schema = input_schema();
-        let first = vec![requirement(11)];
-        let second = vec![requirement(12)];
-        let target = |value| WriteTargetOrdinal::try_new(value).expect("target");
-        let plan = plan_writer_statistics(
-            &[
-                WriterStatisticsTargetInput {
-                    target: target(0),
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &first,
-                },
-                WriterStatisticsTargetInput {
-                    target: target(1),
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &second,
-                },
-            ],
-            &binary_catalog(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("plan");
-        assert_eq!(
-            plan.partial_for(target(0)).expect("known target").calls()[0].input_slot_id(),
-            1,
-            "aggregate input is the one-based target-schema ordinal, not a child-plan column id"
-        );
-        assert_eq!(plan.schema().auxiliary_channels().len(), 1);
-        assert_eq!(plan.final_plan().calls().len(), 1);
-        assert_eq!(plan.final_plan().unpivot().unwrap().mappings().len(), 2);
-        assert_eq!(
-            plan.final_plan().unpivot().unwrap().max_output_bytes(),
-            novarocks_connector_types::MAX_CONNECTOR_STATISTICS_RESULT_BATCH_BYTES
-        );
-        let unknown = plan
-            .partial_for(target(2))
-            .expect_err("unknown target must not inherit an empty partial plan");
-        assert!(unknown.contains("no partial aggregate entry for target 2"));
-    }
-
-    #[test]
-    fn repeated_same_signature_within_one_target_keeps_distinct_channels() {
-        let schema = input_schema();
-        let requirements = vec![requirement(11), requirement(12)];
-        let plan = plan_writer_statistics(
-            &[WriterStatisticsTargetInput {
-                target: WriteTargetOrdinal::try_new(0).expect("target"),
-                input_schema: &schema,
-                input_columns: &input_columns(),
-                requirements: &requirements,
-            }],
-            &binary_catalog(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("plan");
-        assert_eq!(plan.schema().auxiliary_channels().len(), 2);
-        assert_eq!(plan.final_plan().calls().len(), 2);
-    }
-
-    #[test]
-    fn multi_target_width_is_the_max_occurrence_count_not_the_sum() {
-        let schema = input_schema();
-        let first = vec![requirement(11), requirement(12)];
-        let second = vec![requirement(13)];
-        let target = |value| WriteTargetOrdinal::try_new(value).expect("target");
-        let plan = plan_writer_statistics(
-            &[
-                WriterStatisticsTargetInput {
-                    target: target(0),
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &first,
-                },
-                WriterStatisticsTargetInput {
-                    target: target(1),
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &second,
-                },
-            ],
-            &binary_catalog(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect("plan");
-        assert_eq!(plan.schema().auxiliary_channels().len(), 2);
-        assert_eq!(plan.final_plan().calls().len(), 2);
-        let unpivot = plan.final_plan().unpivot().expect("unpivot");
-        let target_zero_first = unpivot
-            .mappings()
-            .iter()
-            .find(|mapping| mapping.target() == target(0))
-            .expect("target zero occurrence zero");
-        let target_one_first = unpivot
-            .mappings()
-            .iter()
-            .find(|mapping| mapping.target() == target(1))
-            .expect("target one occurrence zero");
-        assert_eq!(
-            target_zero_first.input_value_slot_id(),
-            target_one_first.input_value_slot_id()
-        );
-    }
-
-    #[test]
-    fn target_order_is_part_of_the_canonical_plan_contract() {
-        let schema = input_schema();
-        let first = vec![requirement(11)];
-        let second = vec![requirement(12)];
-        let target = |value| WriteTargetOrdinal::try_new(value).expect("target");
-        let error = plan_writer_statistics(
-            &[
-                WriterStatisticsTargetInput {
-                    target: target(1),
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &second,
-                },
-                WriterStatisticsTargetInput {
-                    target: target(0),
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &first,
-                },
-            ],
-            &binary_catalog(),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            crate::constant::test_constant_policy(),
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .expect_err("unordered targets");
-        assert!(error.to_string().contains("strictly ascending"));
-    }
-
-    #[test]
-    fn writer_statistics_partial_and_final_keep_the_authored_statement_policy() {
-        use novarocks_scalar_types::DecimalOverflowPolicy::{OutputNull, ReportError};
-
-        let schema = input_schema();
-        let requirements = vec![requirement(11)];
-        let target = WriteTargetOrdinal::try_new(0).unwrap();
-        let mut authored = Vec::new();
-        for policy in [OutputNull, ReportError] {
-            let plan = plan_writer_statistics(
-                &[WriterStatisticsTargetInput {
-                    target,
-                    input_schema: &schema,
-                    input_columns: &input_columns(),
-                    requirements: &requirements,
-                }],
-                &binary_catalog(),
-                policy,
-                crate::constant::test_constant_policy(),
-                &crate::compiler::SqlCompileControl::unbounded(),
-            )
-            .unwrap();
-            let partial = plan.partial_for(target).unwrap();
-            let partial = &partial.calls()[0];
-            let final_call = &plan.final_plan().calls()[0];
-            assert_eq!(partial.source.binding().decimal_overflow_policy(), policy);
-            assert_eq!(
-                final_call.source.binding().decimal_overflow_policy(),
-                policy
-            );
-            assert!(std::ptr::eq(partial.resolved(), final_call.resolved()));
-            assert_eq!(
-                partial.intermediate_slot_id(),
-                final_call.intermediate_input_slot_id()
-            );
-            authored.push(final_call.source.binding().clone());
-        }
-        assert_eq!(authored[0].resolved(), authored[1].resolved());
-        assert_ne!(authored[0], authored[1]);
-    }
-}
+mod tests;

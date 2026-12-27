@@ -20,7 +20,7 @@
 //! Design: ADR-0118 (docs/adr/ADR-0118-iceberg-provider-private-catalog-owner.md)
 //!
 //! `IcebergCatalogKind` is a validated configuration value, and this is the one
-//! function allowed to match on it. Past this point the rest of the provider
+//! function allowed to match on it. Past this point the rest of the connector
 //! holds an `Arc<dyn NovaRocksCatalog>` and asks operations, never kinds.
 
 use std::sync::Arc;
@@ -188,9 +188,7 @@ mod tests {
         let runtime = tokio::runtime::Handle::current();
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
-            64 * 1024,
-            1024 * 1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -206,7 +204,7 @@ mod tests {
             owner,
             request,
             operation_id,
-            novarocks_connector_types::ProviderBindingEpoch::from_bytes([77; 16]),
+            novarocks_connector_types::LocalConnectorBindingEpoch::from_bytes([77; 16]),
             context,
             binding,
         )

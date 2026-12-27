@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-read probe for the original, analyzed DELETE predicate.
+//! Connector-read probe for the original, analyzed DELETE predicate.
 
 #[cfg(test)]
 use crate::column_value_type::ColumnValueType;
@@ -24,14 +24,15 @@ use std::rc::Rc;
 use std::sync::Arc;
 
 use novarocks_catalog_types::naming::TableIdentity;
-use novarocks_physical_plan::ProviderReadOccurrenceId;
+use novarocks_physical_plan::ConnectorReadOccurrenceId;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
-use super::completion::provider_relation_need_from_sql_scan;
-use super::completion_driver::provider_columns;
-use super::completion_predicate::lower_delete_provider_predicates;
+use super::completion::connector_relation_need_from_sql_scan;
+use super::completion_driver::connector_columns;
+use super::completion_predicate::lower_delete_connector_predicates;
+use super::rule_statistics::RuleRecorder;
 use super::{
-    CompileNeedId, ProviderReadNeed, ProviderReadRelationNeed, ProviderReadVersionNeed,
+    CompileNeedId, ConnectorReadNeed, ConnectorReadRelationNeed, ConnectorReadVersionNeed,
     SqlAnalyzedQuery, SqlCompileControl, SqlCompileError,
 };
 use crate::analysis::LiteralValue;
@@ -39,9 +40,8 @@ use crate::analysis::scalar_effects::ScalarEffectQuery;
 use crate::optimizer::operator::Operator;
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::rewrite::context::RewriteContext;
-use crate::optimizer::rewrite::phase::RewritePhase;
-use crate::optimizer::rewrite::pipeline::{RewritePipeline, RewriteStage};
-use crate::optimizer::rewrite::rules::fold_constant_rules;
+use crate::optimizer::rewrite::pipeline::RewritePipeline;
+use crate::optimizer::rewrite::registry::query_constant_fold_stage;
 use crate::optimizer::scalar::{HashableLiteral, ScalarArena, ScalarId, ScalarNode};
 use crate::optimizer::scalar_expr::{collect_column_ids_strict, is_true_literal, split_conjuncts};
 use crate::planner::logical::{LogicalPlanKind, LogicalPlanNode};
@@ -53,7 +53,7 @@ use crate::planner::table::ScanSource;
 pub enum DeleteAbsorption {
     Empty,
     AllRows,
-    Filter(Box<ProviderReadNeed>),
+    Filter(Box<ConnectorReadNeed>),
     RowLevel,
 }
 
@@ -73,6 +73,7 @@ impl SqlAnalyzedQuery {
         };
         let mut scan = original_scan.clone();
         let mut arena = ScalarArena::with_constant_policy(self.constant_policy);
+        arena.bind_effect_environment(Arc::clone(&self.function_catalog), control)?;
         let plan = logical::try_to_optimizer_expr(original_filter, &mut arena, control)?;
         let Operator::LogicalFilter(filter) = &plan.op else {
             return Err(SqlCompileError::InvalidRequest(
@@ -90,12 +91,13 @@ impl SqlAnalyzedQuery {
         rewrite.set_function_catalog(Arc::clone(&self.function_catalog));
         rewrite.set_sealed_functions(Arc::clone(&self.sealed_functions));
         rewrite.set_scalar_arena(Rc::clone(&arena));
-        let folded = RewritePipeline::from_stages(vec![RewriteStage::new(
-            "ConstantFold",
-            RewritePhase::LogicalNormalize,
-            fold_constant_rules(),
-        )])
-        .rewrite(plan, &mut rewrite)?;
+        rewrite.set_column_ref_factory(Rc::new(RefCell::new(self.factory.clone())));
+        let recorder = RuleRecorder::default();
+        rewrite.set_rule_recorder(&recorder);
+        let folded = RewritePipeline::from_stages(vec![query_constant_fold_stage()])
+            .rewrite(plan, &mut rewrite);
+        recorder.hand_over(control.rule_statistics_observer().map(Arc::as_ref));
+        let folded = folded?;
         let arena = arena.borrow();
         let Some(predicate) = selection(&folded) else {
             return Ok(DeleteAbsorption::RowLevel);
@@ -118,7 +120,7 @@ impl SqlAnalyzedQuery {
 
         let ScanSource::Sql(sql_scan) = &scan.table.source;
         let id = CompileNeedId::new(0);
-        let relation = provider_relation_need_from_sql_scan(
+        let relation = connector_relation_need_from_sql_scan(
             id,
             TableIdentity::new(
                 &sql_scan.table.catalog,
@@ -130,15 +132,15 @@ impl SqlAnalyzedQuery {
         .map_err(|error| SqlCompileError::Compilation(error.to_string()))?;
         if !matches!(
             relation,
-            ProviderReadRelationNeed::Data {
-                version: ProviderReadVersionNeed::Current,
+            ConnectorReadRelationNeed::Data {
+                version: ConnectorReadVersionNeed::Current,
                 ..
             }
         ) {
             return Ok(DeleteAbsorption::RowLevel);
         }
 
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let effects = ScalarEffectQuery {
             functions: Some(self.function_catalog.as_ref()),
             control,
@@ -155,7 +157,7 @@ impl SqlAnalyzedQuery {
                 };
                 return work.finish_result(Ok(absorption), SqlCompileError::from);
             }
-            let expression = scalar::materialize(&arena, conjunct);
+            let expression = scalar::materialize(&arena, conjunct, control)?;
             if !is_true_literal(&arena, conjunct, control)? {
                 scan.predicates.push(expression);
             }
@@ -169,18 +171,18 @@ impl SqlAnalyzedQuery {
             .filter(|column| original_columns.contains(&column.column_id))
             .cloned()
             .collect::<Vec<_>>();
-        let (columns, predicate_columns) = provider_columns(&outputs, &scan, &mut work)?;
+        let (columns, predicate_columns) = connector_columns(&outputs, &scan, &mut work)?;
         let predicates =
-            lower_delete_provider_predicates(&scan, &predicate_columns, &effects, &mut work)?;
+            lower_delete_connector_predicates(&scan, &predicate_columns, &effects, &mut work)?;
         if predicates.is_empty()
             || predicates.len() != scan.predicates.len()
             || predicates.iter().any(|p| !p.exact_eligible())
         {
             return work.finish_result(Ok(DeleteAbsorption::RowLevel), SqlCompileError::from);
         }
-        let need = ProviderReadNeed::try_new(
+        let need = ConnectorReadNeed::try_new(
             id,
-            ProviderReadOccurrenceId::new(0),
+            ConnectorReadOccurrenceId::new(0),
             sql_scan.binding,
             relation,
             columns,

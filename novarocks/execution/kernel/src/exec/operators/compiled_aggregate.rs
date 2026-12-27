@@ -17,7 +17,7 @@
 
 //! Compiled hash aggregation.
 //!
-//! One driver owns one processor: an instance per group and argument root, one
+//! One driver owns one operator: an instance per group and argument root, one
 //! group-key table and one owned state column per call. Every arriving row's
 //! group keys and arguments are evaluated once by the driver's compiled roots;
 //! a row data error of any root is a required error. Each call runs through
@@ -41,7 +41,9 @@
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
 };
-use crate::exec::pipeline::operator::OperatorLifecycle;
+use crate::exec::pipeline::operator::{ExitReason, OperatorLifecycle};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::alloc::Layout;
 use std::num::NonZeroUsize;
 use std::sync::Arc;
@@ -63,10 +65,12 @@ use novarocks_local_program::{
 
 use super::compiled_aggregate_topn::{CompiledAggregateTopN, CompiledAggregateTopNFactory};
 use super::compiled_expression::{RuntimeKernelControl, evaluate_all, instances, root_value_type};
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width};
 use crate::exec::chunk::{Chunk, ChunkSchema, ChunkSchemaRef};
 use crate::exec::hash_table::allocation::AggregateAllocator;
 use crate::exec::hash_table::key_index::{
-    IndexPurpose, KeyIndex, KeyInput, KeyMatch, KeySpec, PreparedKeyBatch, hash_batch,
+    IndexPurpose, KeyIndex, KeyInput, KeyMatch, KeySpec, PendingIntern, PreparedKeyBatch,
+    hash_batch,
 };
 use crate::exec::pipeline::operator::{
     ConstructionFailure, InputConstructionFactory, InputConstructionOwner, InputEncodingPolicy,
@@ -74,12 +78,11 @@ use crate::exec::pipeline::operator::{
 };
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
-    driver_step::DriverStep,
+    driver_step::{DriverStep, WorkPages},
     input::PreparedInput,
     shape::{Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::runtime_filter::{
@@ -91,8 +94,6 @@ use novarocks_value_arrays::{
     reachability::ReachableRows,
 };
 
-/// Rows per emitted chunk; the whole result is materialized at finish.
-const OUTPUT_CHUNK_ROWS: usize = 4096;
 /// Target bytes of one state backing block for a grouped aggregate.
 const STATE_BLOCK_BYTES: usize = 64 * 1024;
 const MAX_STATES_PER_BLOCK: usize = 4096;
@@ -211,18 +212,23 @@ fn aggregate_value_failure<E: Into<ExecutionFailure>>(cause: ValueFailure<E>) ->
     }
 }
 
-use crate::runtime::tracked_state_allocator::TrackedStateAllocator;
+use crate::exec::pipeline::{
+    driver_step::{GrowthGate, GrowthWait},
+    step::WaitFact,
+};
+use crate::runtime::tracked_state_allocator::{StateBlockGrowth, TrackedStateAllocator};
 
 /// One call's exact prepared handle and the roots that feed it: the logical
 /// arguments of an update phase, or the one state input of a merge phase.
 #[derive(Clone)]
 struct CallPlan {
+    callbacks: Vec<ProgramRootRef>,
     handle: PreparedAggregateHandle,
     /// The handle's own contract allocation; a frame input borrows it while
     /// the call's state column is mutably borrowed.
     contract: Arc<AggregateCallContract>,
     merge: bool,
-    /// Offset of this call's roots in the processor's root list.
+    /// Offset of this call's roots in the operator's root list.
     first_root: usize,
     roots: usize,
     filter_column: Option<usize>,
@@ -274,7 +280,7 @@ fn prepare_aggregate_schema(
     .map_err(Into::into)
 }
 
-pub struct CompiledAggregateProcessorFactory {
+pub struct AggregationOperatorFactory {
     name: String,
     node: ProgramNodeId,
     owns_ordered_endpoint: bool,
@@ -291,7 +297,7 @@ pub struct CompiledAggregateProcessorFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledAggregateProcessorFactory {
+impl AggregationOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -475,6 +481,7 @@ impl CompiledAggregateProcessorFactory {
             let first_root = sites.len();
             sites.extend_from_slice(&function.inputs);
             calls.push(CallPlan {
+                callbacks: function.callbacks.clone(),
                 handle,
                 contract,
                 merge,
@@ -571,6 +578,7 @@ impl CompiledAggregateProcessorFactory {
             }
             let handle = stages.partial().clone();
             partial_calls.push(CallPlan {
+                callbacks: original.callbacks.clone(),
                 contract: Arc::clone(handle.contract()),
                 handle,
                 merge: false,
@@ -580,6 +588,7 @@ impl CompiledAggregateProcessorFactory {
             });
             let handle = stages.final_stage().clone();
             final_calls.push(CallPlan {
+                callbacks: original.callbacks.clone(),
                 contract: Arc::clone(handle.contract()),
                 handle,
                 merge: true,
@@ -632,12 +641,31 @@ impl CompiledAggregateProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledAggregateProcessorFactory {
+impl OperatorFactory for AggregationOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        "HashAggregationOperator"
+    }
+
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
+        self.build(
+            dop,
+            driver_id,
+            RuntimeKernelControl::new(Arc::clone(&self.error)),
+        )
+    }
+}
+impl AggregationOperatorFactory {
+    #[cfg(test)]
+    pub(crate) fn observed(&self, probe: Arc<LayoutProbe>) -> Box<dyn Operator> {
+        let mut control = RuntimeKernelControl::new(self.error.clone());
+        control.observe_allocations(probe);
+        self.build(1, 0, control)
+    }
+    fn build(&self, dop: i32, driver_id: i32, control: RuntimeKernelControl) -> Box<dyn Operator> {
         let prepared = if self.owns_ordered_endpoint && self.topn.is_none() {
             Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
                 "compiled aggregate ordered producer endpoint is not installed",
@@ -653,7 +681,7 @@ impl OperatorFactory for CompiledAggregateProcessorFactory {
             Ok(topn) => (topn, None),
             Err(error) => (None, Some(error)),
         };
-        Box::new(Transform::hydrating(CompiledAggregateProcessor {
+        Box::new(Transform::hydrating(AggregationOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -666,12 +694,13 @@ impl OperatorFactory for CompiledAggregateProcessorFactory {
             direct_intermediate: self.direct_intermediate,
             direct_input: None,
             construction: None,
-            control: RuntimeKernelControl::new(Arc::clone(&self.error))
-                .at_expression_node(self.node),
-            tracker: None,
+            control: control.at_expression_node(self.node),
+
             instances: None,
             key_table: None,
             states: None,
+            state_host: None,
+            pending: None,
             groups: 0,
             emission: None,
             failed,
@@ -680,7 +709,7 @@ impl OperatorFactory for CompiledAggregateProcessorFactory {
     }
 }
 
-struct CompiledAggregateProcessor {
+struct AggregationOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -694,26 +723,51 @@ struct CompiledAggregateProcessor {
     direct_input: Option<ChunkSchemaRef>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
     control: RuntimeKernelControl,
-    tracker: Option<Arc<MemTracker>>,
+
     instances: Option<Vec<CompiledExpressionInstance>>,
     /// Present exactly when the aggregate has group keys.
     key_table: Option<KeyIndex>,
     /// One column per call, created on first use.
     states: Option<Vec<AggregateStateColumn>>,
-    /// Groups created so far; every state column holds exactly this many.
+    state_host: Option<Arc<TrackedStateAllocator>>,
+    pending: Option<PendingAggregate>,
+    /// Assigned groups. Columns may lag this count only during state growth.
     groups: usize,
-    emission: Option<AggregateOutputCursor>,
+    /// First group whose result has not been requested yet.
+    emission: Option<usize>,
     /// The first failure owns its original typed category and diagnostic.
     failed: Option<ExecutionFailure>,
     topn: Option<CompiledAggregateTopN>,
 }
 
-struct AggregateOutputCursor {
-    output: Chunk,
-    offset: usize,
+/// Evaluations and assigned group IDs stay with their original sources until
+/// every call has consumed this input. No borrowed frame crosses a wait.
+struct AggregateInput {
+    values: Vec<ArrayRef>,
+    bindings: Vec<FunctionValueType>,
+    // None until the original directory reservation has been redeemed.
+    mapping: Option<Vec<usize>>,
+    chunk: Chunk,
+    owner: Box<dyn InputConstructionOwner>,
 }
 
-impl CompiledAggregateProcessor {
+#[derive(Default)]
+struct StateGrowthCursor {
+    column: usize,
+    block: Option<StateBlockGrowth>,
+    wait: Option<GrowthWait>,
+}
+
+#[derive(Default)]
+struct PendingAggregate {
+    /// None resumes the one finish operation, including the empty global group.
+    input: Option<AggregateInput>,
+    // Owns the unpublished keys, match positions and original reservation.
+    directory: Option<PendingIntern>,
+    growth: StateGrowthCursor,
+}
+
+impl AggregationOperator {
     fn prepared_output(&self) -> ExecutionResult<&ChunkSchemaRef> {
         self.output
             .as_ref()
@@ -723,7 +777,9 @@ impl CompiledAggregateProcessor {
     /// Dropping the actual owners destroys initialized states before their
     /// allocator returns backing; a status change alone cannot release them.
     fn release_owned(&mut self) {
+        self.pending = None;
         self.states = None;
+        self.state_host = None;
         self.key_table = None;
         self.instances = None;
         self.topn = None;
@@ -757,22 +813,25 @@ impl CompiledAggregateProcessor {
         }
     }
 
-    fn tracker(&self) -> ExecutionResult<Arc<MemTracker>> {
-        if let Some(tracker) = self.tracker.as_ref() {
-            return Ok(Arc::clone(tracker));
+    fn state_allocator(&self) -> ExecutionResult<Arc<TrackedStateAllocator>> {
+        if let Some(binding) = self.control.query_memory() {
+            let memory = binding.operator_memory_context().ok_or_else(|| {
+                KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                    "compiled aggregate requires an operator memory binding",
+                ))
+            })?;
+            return Ok(Arc::new(TrackedStateAllocator::for_aggregate(memory)?));
         }
-        #[cfg(test)]
+        #[cfg(any(test, novarocks_dev_controls))]
         {
-            Ok(MemTracker::new_child(
-                "CompiledAggregateTest",
-                &crate::runtime::mem_tracker::process_mem_tracker(),
+            Ok(self.control.state_host())
+        }
+        #[cfg(not(any(test, novarocks_dev_controls)))]
+        {
+            Err(KernelFailure::InvalidProgram(KernelDiagnostic::new(
+                "compiled aggregate requires a Task memory binding",
             ))
-        }
-        #[cfg(not(test))]
-        {
-            Err(crate::runtime::runtime_state::RuntimeBindingFailure::MissingOperatorMemoryTracker {
-                operator: novarocks_failure_types::BoundedDetail::truncating("compiled aggregate"),
-            }.into())
+            .into())
         }
     }
 
@@ -781,7 +840,7 @@ impl CompiledAggregateProcessor {
         if self.states.is_some() {
             return Ok(());
         }
-        let tracker = self.tracker()?;
+        let host = self.state_allocator()?;
         if self.group_roots > 0 {
             let schema = Arc::clone(self.prepared_output()?);
             let owner = self.control.construction_owner(schema.as_ref())?;
@@ -790,16 +849,11 @@ impl CompiledAggregateProcessor {
             self.key_table = Some(KeyIndex::new_aggregate(
                 spec,
                 IndexPurpose::KeyIds,
-                MemTracker::new_child("CompiledAggregateKeys", &tracker),
-                self.control.query_memory(),
+                Arc::clone(&host),
                 owner.as_ref(),
             )?);
         }
-        let allocator: Arc<dyn AggregateStateAllocator> =
-            Arc::new(TrackedStateAllocator::for_aggregate(
-                MemTracker::new_child("CompiledAggregateStates", &tracker),
-                self.control.query_memory(),
-            )?);
+        let allocator: Arc<dyn AggregateStateAllocator> = host.clone();
         let mut states = Vec::with_capacity(self.calls.len());
         for call in &self.calls {
             let stride = call.handle.state_layout().pad_to_align().size().max(1);
@@ -816,42 +870,66 @@ impl CompiledAggregateProcessor {
             )?);
         }
         self.states = Some(states);
+        self.state_host = Some(host);
         Ok(())
     }
 
-    /// Initialize the state of every group created since the last batch.
-    fn grow_states(&mut self) -> ExecutionResult<()> {
+    /// Column lengths are the initialized prefixes. Only a block boundary
+    /// can yield, before allocating or initializing its first state.
+    fn grow_states(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        cursor: &mut StateGrowthCursor,
+    ) -> ExecutionResult<Option<WaitFact>> {
         let states = self.states.as_mut().expect("states were created");
-        for column in states.iter_mut() {
+        let host = self.state_host.as_ref().expect("installed state allocator");
+        while let Some(column) = states.get_mut(cursor.column) {
             while column.len() < self.groups {
-                column.push(&self.control)?;
+                if cursor.block.is_none()
+                    && let Some(layout) = column.next_block_layout()
+                {
+                    #[cfg(novarocks_dev_controls)]
+                    if layout.size() != 0
+                        && let Some(wait) = ctx.hold_memory_position(
+                            crate::runtime::memory_test_control::Position::BeforeBlock(
+                                layout.size(),
+                            ),
+                        )?
+                    {
+                        return Ok(Some(wait));
+                    }
+                    cursor.block = host.prepare_state_block(layout)?;
+                }
+                if let Some(block) = &cursor.block {
+                    if let Some(wait) = ctx.wait_for_growth(&mut cursor.wait, &block.balance)? {
+                        return Ok(Some(wait));
+                    }
+                    cursor
+                        .block
+                        .take()
+                        .expect("posted block")
+                        .initialize(column, &self.control)?;
+                } else {
+                    column.push(&self.control)?;
+                }
             }
+            cursor.column += 1;
         }
-        Ok(())
+        Ok(None)
     }
 
-    /// Assign original occurrences through the shared key author. Aggregate
-    /// states and TopN publication keep their original lifecycle and owners.
-    fn assign_groups(
+    /// Capture the original roots once. At this point no new group or
+    /// TopN observation has been published.
+    fn prepare_groups(
         &mut self,
         keys: &[ArrayRef],
         bindings: &[FunctionValueType],
         rows: usize,
         owner: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<Vec<usize>> {
-        // The caller keeps this same actual creator alive through the returned
-        // mapping's final use. A different construction scope is not a substitute.
+        gate: &GrowthGate<'_>,
+    ) -> ExecutionResult<PendingIntern> {
         let control = &self.control;
         let checkpoint = || control.checkpoint_execution();
-        let mut mapping = aggregate_vector(owner, rows)?;
-        if self.group_roots == 0 {
-            self.groups = 1;
-            for _ in 0..rows {
-                checkpoint()?;
-                mapping.push(0);
-            }
-            return Ok(mapping);
-        }
         let table = self
             .key_table
             .as_mut()
@@ -895,9 +973,35 @@ impl CompiledAggregateProcessor {
             owner,
             &checkpoint,
         )?;
+        table.prepare_intern(&prepared, &hashes, 0..rows, gate, owner, control)
+    }
+
+    /// Publish exactly once and keep the resulting mapping while any state
+    /// block is parked. The same owner survives through the last update.
+    fn assign_groups(
+        &mut self,
+        directory: Option<PendingIntern>,
+        rows: usize,
+        owner: &dyn InputConstructionOwner,
+    ) -> ExecutionResult<Vec<usize>> {
+        let control = &self.control;
+        let checkpoint = || control.checkpoint_execution();
+        let mut mapping = aggregate_vector(owner, rows)?;
+        if self.group_roots == 0 {
+            self.groups = 1;
+            for _ in 0..rows {
+                checkpoint()?;
+                mapping.push(0);
+            }
+            return Ok(mapping);
+        }
+        let table = self
+            .key_table
+            .as_mut()
+            .expect("grouped aggregate has an index");
         let interned = table
-            .intern_batch(&prepared, &hashes, owner, control)
-            .map_err(|cause| control.project_required_failure(cause))?;
+            .publish_intern(directory.expect("prepared directory"), control)?
+            .expect("grouped aggregate uses KeyIds");
         let mut next = self.groups;
         let observe_topn = self.topn.is_some();
         let mut new_ids = aggregate_vector(
@@ -951,7 +1055,7 @@ impl CompiledAggregateProcessor {
         Ok(mapping)
     }
 
-    fn consume(&mut self, chunk: &Chunk) -> ExecutionResult<()> {
+    fn prepare_input(&mut self, chunk: Chunk) -> ExecutionResult<AggregateInput> {
         let values = if self.direct_intermediate {
             let expected = self
                 .direct_input
@@ -985,7 +1089,6 @@ impl CompiledAggregateProcessor {
             }
             values
         };
-        let rows = chunk.len();
         let schema = Arc::clone(self.prepared_output()?);
         let owner = self.control.construction_owner(schema.as_ref())?;
         // Static root facts come from the same checked-expression author as
@@ -1010,15 +1113,25 @@ impl CompiledAggregateProcessor {
                 );
             }
         }
-        let mapping = self
-            .assign_groups(
-                &values[..self.group_roots],
-                &bindings[..self.group_roots],
-                rows,
-                owner.as_ref(),
-            )
-            .map_err(|cause| self.control.project_required_failure(cause))?;
-        self.grow_states()?;
+        Ok(AggregateInput {
+            values,
+            bindings,
+            mapping: None,
+            chunk,
+            owner,
+        })
+    }
+
+    fn update_calls(&mut self, input: &AggregateInput) -> ExecutionResult<()> {
+        let AggregateInput {
+            chunk,
+            values,
+            bindings,
+            mapping,
+            owner,
+        } = input;
+        let mapping = mapping.as_deref().expect("assigned groups");
+        let rows = chunk.len();
         let mut scratch = AggregateFilterScratch::default();
         let states = self.states.as_mut().expect("states were created");
         for (call, column) in self.calls.iter().zip(states.iter_mut()) {
@@ -1029,13 +1142,13 @@ impl CompiledAggregateProcessor {
                     .and_then(|array| array.as_any().downcast_ref::<BooleanArray>())
                     .ok_or_else(|| group_contract("aggregate FILTER input is not BOOLEAN"))?;
                 let (selection, groups) =
-                    scratch.select(filter, &mapping, owner.as_ref(), &self.control)?;
+                    scratch.select(filter, mapping, owner.as_ref(), &self.control)?;
                 if selection.is_empty() {
                     continue;
                 }
                 (selection, groups)
             } else {
-                (Selection::all(rows), mapping.as_slice())
+                (Selection::all(rows), mapping)
             };
             let arguments = values[call.first_root..call.first_root + call.roots]
                 .iter()
@@ -1061,7 +1174,7 @@ impl CompiledAggregateProcessor {
                     .into());
                 }
                 let contract = call.handle.contract().as_ref();
-                let logical_count = contract.call().logical_argument_count();
+                let logical_count = contract.logical_argument_types().len();
                 let input = SelectedAggregateUpdateInput::try_new_with_typed_source_lookup(
                     contract,
                     selection,
@@ -1079,24 +1192,77 @@ impl CompiledAggregateProcessor {
                 )?;
                 column.prepare_update_batch_evaluation(groups, input, &self.control)?
             };
-            frame.run(&self.control)?;
+            super::aggregate_callbacks::with_callbacks(
+                &self.program,
+                &call.callbacks,
+                &self.control,
+                |control| {
+                    frame.run(control)?;
+                    Ok(())
+                },
+            )?;
         }
         Ok(())
     }
 
-    /// Every group's keys and call emissions, in group creation order.
-    fn build_output(&mut self) -> ExecutionResult<Option<Chunk>> {
+    fn output_rows(&self, start: usize, pages: WorkPages) -> ExecutionResult<usize> {
+        let policy = pages.output_policy();
+        let mut extent = OutputExtent::default();
+        let key_width = match &self.key_table {
+            Some(table) => table.fixed_key_width()?,
+            None => Some(0),
+        };
+        let mut fixed = key_width.unwrap_or(0);
+        let allocator = AggregateAllocator(
+            self.state_host
+                .as_ref()
+                .expect("installed state allocator")
+                .clone(),
+        );
+        let mut variable =
+            crate::exec::hash_table::allocation::AggregateVec::new_in(allocator.clone());
+        let slots = &self.prepared_output()?.slots()[self.group_roots..];
+        let states = self.states.as_ref().expect("states were created");
+        for (slot, state) in slots.iter().zip(states) {
+            self.control.checkpoint_execution()?;
+            if let Some(width) = fixed_width(slot.data_type())? {
+                fixed += width as u128;
+            } else {
+                if variable.is_empty() {
+                    allocator.reserve_operation("reserve variable aggregate columns", || {
+                        variable.try_reserve_exact(states.len())
+                    })?;
+                }
+                variable.push(state);
+            }
+        }
+        if key_width.is_some() && variable.is_empty() {
+            return Ok(extent.push_repeated(fixed, self.groups - start, policy));
+        }
+        for group in (start..self.groups).take(pages.rows()) {
+            self.control.checkpoint_execution()?;
+            let mut bytes = fixed;
+            if key_width.is_none() {
+                bytes += self
+                    .key_table
+                    .as_ref()
+                    .expect("variable group keys")
+                    .key_payload_bytes(group)?;
+            }
+            for column in &variable {
+                bytes += column.group_state_bytes(group)?;
+            }
+            if !extent.try_push(bytes, policy) {
+                break;
+            }
+        }
+        Ok(extent.rows)
+    }
+
+    /// Export keys and evaluate every call for exactly this page, in creation order.
+    fn build_output(&self, range: std::ops::Range<usize>) -> ExecutionResult<Chunk> {
         let output_schema = Arc::clone(self.prepared_output()?);
-        self.ensure_state()?;
-        if self.group_roots == 0 && self.groups == 0 {
-            // A group-less aggregate emits its initial state on empty input.
-            self.groups = 1;
-            self.grow_states()?;
-        }
-        let groups = self.groups;
-        if groups == 0 {
-            return Ok(None);
-        }
+        let groups = range.len();
         let fields = output_schema.arrow_schema_ref();
         let owner = self.control.construction_owner(output_schema.as_ref())?;
         let columns_layout = Layout::array::<ArrayRef>(fields.fields().len()).map_err(|_| {
@@ -1124,7 +1290,7 @@ impl CompiledAggregateProcessor {
                 );
             }
             let keys = table
-                .export_key_range(0..groups, &targets, owner.as_ref(), &self.control)
+                .export_key_range(range.clone(), &targets, owner.as_ref(), &self.control)
                 .map_err(|cause| self.control.project_required_failure(cause))?;
             for array in keys.arrays() {
                 self.control.checkpoint_execution()?;
@@ -1133,24 +1299,23 @@ impl CompiledAggregateProcessor {
         }
         // This temporary releases its actual allocation at the end of emit;
         // its capacity never becomes part of a late output schema's lifetime.
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
         let index_allocator = match &self.key_table {
             Some(table) => table.backing_allocator().clone(),
-            None => {
-                AggregateAllocator::for_aggregate(Arc::clone(tracker), self.control.query_memory())?
-            }
+            None => AggregateAllocator(
+                self.state_host
+                    .as_ref()
+                    .expect("installed state allocator")
+                    .clone(),
+            ),
         };
         let mut indices =
             crate::exec::hash_table::allocation::AggregateVec::new_in(index_allocator.clone());
         index_allocator.reserve_operation("reserve aggregate output indices", || {
             indices.try_reserve_exact(groups)
         })?;
-        for group in 0..groups {
+        for (ordinal, group) in range.enumerate() {
             indices.push(group);
-            if (group + 1) % novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {
+            if (ordinal + 1) % novarocks_scalar_types::MAX_UNOBSERVED_COMPILE_WORK as usize == 0 {
                 owner.observe(
                     0,
                     &[],
@@ -1181,17 +1346,30 @@ impl CompiledAggregateProcessor {
             owner.storage_lifetime(),
             |step| owner.observe(0, &[], step),
         )?;
-        Ok(Some(output))
+        Ok(output)
+    }
+
+    fn emit_page(&mut self, start: usize, pages: WorkPages) -> ExecutionResult<StepResult> {
+        let end = start + self.output_rows(start, pages)?;
+        let output = self.build_output(start..end)?;
+        let next = if end == self.groups {
+            self.release_owned();
+            NextStep::Finished
+        } else {
+            self.emission = Some(end);
+            NextStep::Runnable
+        };
+        Ok(StepResult::new(Some(output), next, 0))
     }
 }
 
-impl Drop for CompiledAggregateProcessor {
+impl Drop for AggregationOperator {
     fn drop(&mut self) {
         self.release_owned();
     }
 }
 
-impl OperatorLifecycle for CompiledAggregateProcessor {
+impl OperatorLifecycle for AggregationOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -1248,129 +1426,184 @@ impl OperatorLifecycle for CompiledAggregateProcessor {
             .map_or(Ok(()), CompiledAggregateTopN::bind);
         self.failure_result(result)
     }
-    fn cancel(&mut self) {
-        if let Some(topn) = &mut self.topn {
-            let _ = topn.fail(RuntimeFilterProducerFailure::Cancelled);
-        }
-        self.release_owned();
-    }
-    fn on_driver_failure(&mut self) {
-        if let Some(topn) = &mut self.topn {
-            let _ = topn.fail(RuntimeFilterProducerFailure::ExecutionFailed);
-        }
-        self.release_owned();
-    }
     fn name(&self) -> &str {
         &self.name
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         let result = self.topn.as_mut().map_or(Ok(()), |topn| {
-            topn.fail(RuntimeFilterProducerFailure::ExecutionFailed)
+            topn.fail(match reason {
+                ExitReason::Canceled => RuntimeFilterProducerFailure::Cancelled,
+                _ => RuntimeFilterProducerFailure::ExecutionFailed,
+            })
         });
         self.release_owned();
         result
     }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
+}
+
+impl AggregationOperator {
+    /// Save only owned input and directory work. FILTER masks stay in
+    /// the original chunk until the call observes its completed mapping.
+    fn advance_groups(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        pending: &mut PendingAggregate,
+    ) -> ExecutionResult<Option<WaitFact>> {
+        if let Some(input) = &mut pending.input
+            && input.mapping.is_none()
+        {
+            let rows = input.chunk.len();
+            if self.group_roots != 0 {
+                let (_, wait) = ctx
+                    .with_growth(None, |_, gate| {
+                        if pending.directory.is_none() {
+                            pending.directory = Some(self.prepare_groups(
+                                &input.values[..self.group_roots],
+                                &input.bindings[..self.group_roots],
+                                rows,
+                                input.owner.as_ref(),
+                                gate,
+                            )?);
+                        }
+                        pending
+                            .directory
+                            .as_mut()
+                            .expect("prepared directory")
+                            .waiting(gate)
+                    })
+                    .map_err(|cause| self.control.project_required_failure(cause))?;
+                if let Some(wait) = wait {
+                    return Ok(Some(wait));
+                }
+            }
+            input.mapping = Some(
+                self.assign_groups(pending.directory.take(), rows, input.owner.as_ref())
+                    .map_err(|cause| self.control.project_required_failure(cause))?,
+            );
+        }
+        Ok(None)
+    }
+
+    fn advance(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        mut pending: PendingAggregate,
+    ) -> ExecutionResult<StepResult> {
+        if let Some(wait) = self.advance_groups(ctx, &mut pending)? {
+            self.pending = Some(pending);
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
+        if let Some(wait) = self.grow_states(ctx, &mut pending.growth)? {
+            self.pending = Some(pending);
+            return Ok(StepResult::new(None, NextStep::Wait(wait), 0));
+        }
+        if let Some(input) = pending.input {
+            self.update_calls(&input)?;
+            let rows = input.chunk.len();
+            if let Some(topn) = &mut self.topn {
+                topn.after_successful_input(rows)?;
+            }
+            return Ok(StepResult::new(None, NextStep::NeedInput, rows as u64));
+        }
+        if let Some(topn) = &mut self.topn {
+            topn.finish()?;
+        }
+        self.topn = None;
+        self.instances = None;
+        if self.groups == 0 {
+            self.release_owned();
+            return Ok(StepResult::new(None, NextStep::Finished, 0));
+        }
+        self.emission = Some(0);
+        Ok(StepResult::new(None, NextStep::Runnable, 0))
+    }
+
+    fn complete_step(
+        &mut self,
+        ctx: &mut DriverStep<'_>,
+        result: ExecutionResult<StepResult>,
+    ) -> ExecutionResult<StepResult> {
+        let result = result.map_err(|cause| ctx.locate(cause));
+        if let Err(error) = &result {
+            ctx.report_failure(error.clone());
+        }
+        self.failure_result(result)
     }
 }
 
-impl InputEncodingPolicy for CompiledAggregateProcessor {}
-impl TransformKernel for CompiledAggregateProcessor {
+impl InputEncodingPolicy for AggregationOperator {}
+impl TransformKernel for AggregationOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
-        let rows = u64::try_from(chunk.len()).expect("supported row count fits u64");
-        let result = if let Err(error) = self.prepared_output() {
-            Err(error)
-        } else if chunk.is_empty() {
-            Ok(())
-        } else {
-            self.consume(&chunk).and_then(|()| {
-                self.topn
-                    .as_mut()
-                    .map_or(Ok(()), |topn| topn.after_successful_input(chunk.len()))
-            })
-        };
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        self.failure_result(result)?;
-        Ok(StepResult::new(None, NextStep::NeedInput, rows))
+        let result = (|| {
+            self.prepared_output()?;
+            if self.pending.is_some() {
+                return Err(group_contract(
+                    "aggregate received another input during state growth",
+                ));
+            }
+            if chunk.is_empty() {
+                return Ok(StepResult::new(None, NextStep::NeedInput, 0));
+            }
+            let input = self.prepare_input(chunk)?;
+            self.advance(
+                ctx,
+                PendingAggregate {
+                    input: Some(input),
+                    ..Default::default()
+                },
+            )
+        })();
+        self.complete_step(ctx, result)
     }
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
-        let Some(cursor) = self.emission.as_ref() else {
+        if let Some(pending) = self.pending.take() {
+            use crate::runtime::task::PipelineOperation;
+            let operation = if pending.input.is_some() {
+                PipelineOperation::Push
+            } else {
+                PipelineOperation::Finishing
+            };
+            return ctx.perform(operation, |ctx| {
+                let result = self.advance(ctx, pending);
+                self.complete_step(ctx, result)
+            });
+        }
+        let Some(start) = self.emission else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        let rows = OUTPUT_CHUNK_ROWS.min(cursor.output.len() - cursor.offset);
-        let result = (|| -> ExecutionResult<Chunk> {
-            let owner = self
-                .control
-                .construction_owner(cursor.output.chunk_schema())?;
-            Ok(cursor
-                .output
-                .slice_typed_observed::<ConstructionFailure, _>(
-                    cursor.offset,
-                    rows,
-                    owner.storage_lifetime(),
-                    |step| owner.observe(0, &[], step),
-                )?)
-        })();
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        let output = self.failure_result(result)?;
-        let cursor = self
-            .emission
-            .as_mut()
-            .expect("aggregate output remains installed");
-        cursor.offset += rows;
-        let next = if cursor.offset == cursor.output.len() {
-            self.emission = None;
-            NextStep::Finished
-        } else {
-            NextStep::Runnable
-        };
-        Ok(StepResult::new(Some(output), next, 0))
+        ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |ctx| {
+            let result = self.emit_page(start, ctx.pages());
+            self.complete_step(ctx, result)
+        })
     }
     fn finish(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
-        let result = self.build_output().and_then(|output| {
-            if let Some(topn) = &mut self.topn {
-                topn.finish()?;
+        let result = (|| {
+            if self.pending.is_some() {
+                return Err(group_contract("aggregate finish overtook state growth"));
             }
-            Ok(output)
-        });
-        if let Err(error) = &result {
-            ctx.report_failure(error.clone());
-        }
-        let output = self.failure_result(result)?;
-        self.topn = None;
-        self.states = None;
-        self.key_table = None;
-        self.instances = None;
-        match output {
-            Some(output) if output.len() > OUTPUT_CHUNK_ROWS => {
-                self.emission = Some(AggregateOutputCursor { output, offset: 0 });
-                Ok(StepResult::new(None, NextStep::Runnable, 0))
+            self.prepared_output()?;
+            self.ensure_state()?;
+            if self.group_roots == 0 && self.groups == 0 {
+                self.groups = 1;
             }
-            output => Ok(StepResult::new(output, NextStep::Finished, 0)),
-        }
+            self.advance(ctx, PendingAggregate::default())
+        })();
+        self.complete_step(ctx, result)
     }
 }
 
@@ -1414,6 +1647,14 @@ mod schema_prepare_tests {
     };
 
     fn program(name: &str, argument: FunctionValueType) -> Arc<LocalProgram> {
+        build_program(name, argument, false)
+    }
+
+    pub(super) fn count_star_program() -> Arc<LocalProgram> {
+        build_program("count", int64(false), true)
+    }
+
+    fn build_program(name: &str, argument: FunctionValueType, star: bool) -> Arc<LocalProgram> {
         let fixture_sources =
             crate::exec::operators::family_fixture::constant_sources::Sources::new();
         let parameters = novarocks_scalar_types::SemanticParameters::try_new([]).unwrap();
@@ -1423,7 +1664,15 @@ mod schema_prepare_tests {
         } else {
             aggregate_catalog(&[(name, PureKernelAbi::AggregateWindowV1)])
         };
-        let mut bound = bind(&catalogue, name, std::slice::from_ref(&argument));
+        let mut bound = bind(
+            &catalogue,
+            name,
+            if star {
+                &[]
+            } else {
+                std::slice::from_ref(&argument)
+            },
+        );
         // These are the fixture call's original lexical options. The state
         // interpretation is published with the call and merely forwarded by
         // freezing/preparation; consumers never manufacture missing facts.
@@ -1442,7 +1691,10 @@ mod schema_prepare_tests {
                 &fixture_sources,
             );
         let source = builder.reserve_node_id().unwrap();
-        let arguments = values(&mut builder, source, &[argument], &[]);
+        let mut arguments = values(&mut builder, source, &[argument], &[]);
+        if star {
+            arguments.clear();
+        }
         let (root, _) = add_aggregate(
             &mut builder,
             source,
@@ -1492,8 +1744,8 @@ mod schema_prepare_tests {
         compile(package, &catalogue, 2, true)
     }
 
-    fn factory(program: &Arc<LocalProgram>) -> CompiledAggregateProcessorFactory {
-        CompiledAggregateProcessorFactory::try_new(
+    fn factory(program: &Arc<LocalProgram>) -> AggregationOperatorFactory {
+        AggregationOperatorFactory::try_new(
             program.clone(),
             program.graph().root(),
             Arc::new(RuntimeErrorState::default()),
@@ -1532,7 +1784,7 @@ mod schema_prepare_tests {
     fn compiled_aggregate_prepare_preserves_first_real_memory_refusal() {
         let program = program("count", int64(false));
         let factory = factory(&program);
-        let tracker = MemTracker::new_root("aggregate first schema refusal");
+        let tracker = LayoutProbe::new("aggregate first schema refusal");
         let mut operator = factory.create(1, 0);
         operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
@@ -1540,7 +1792,7 @@ mod schema_prepare_tests {
         ));
         let installed_bytes = tracker.current();
         assert!(installed_bytes > 0);
-        tracker.install_limit_once(installed_bytes + 1).unwrap();
+        tracker.reject_above(installed_bytes + 1);
         let first = operator.prepare().unwrap_err();
         assert!(matches!(
             first.cause(),
@@ -1571,13 +1823,13 @@ mod schema_prepare_tests {
         let program = program("count", int64(false));
         let weak = Arc::downgrade(&program);
         let factory = factory(&program);
-        let tracker = MemTracker::new_root("aggregate schema independent last slot");
+        let tracker = LayoutProbe::new("aggregate schema independent last slot");
         let mut operator = factory.create(1, 0);
         operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             factory.error.clone(),
         ));
-        operator.set_mem_tracker(tracker.clone());
+
         operator.prepare().unwrap();
         operator.finish_for_test(&RuntimeState::default()).unwrap();
         let output = crate::exec::pipeline::test_driver::TestDriver::new(
@@ -1613,13 +1865,13 @@ mod schema_prepare_tests {
         let program = program("array_agg", json);
         let (partial, final_stage) = factory(&program).into_local_update_stages().unwrap();
         let expected = partial.calls[0].contract.intermediate_type().clone();
-        let tracker = MemTracker::new_root("aggregate complete intermediate declaration");
+        let tracker = LayoutProbe::new("aggregate complete intermediate declaration");
         let mut partial_operator = partial.create(2, 0);
         partial_operator.set_construction_factory(aggregate_fixture::runtime_construction_factory(
             tracker.clone(),
             partial.error.clone(),
         ));
-        partial_operator.set_mem_tracker(tracker.clone());
+
         partial_operator.prepare().unwrap();
         partial_operator
             .finish_for_test(&RuntimeState::default())
@@ -1652,7 +1904,7 @@ mod schema_prepare_tests {
             tracker.clone(),
             final_stage.error.clone(),
         ));
-        final_operator.set_mem_tracker(tracker.clone());
+
         final_operator.prepare().unwrap();
         crate::exec::pipeline::test_driver::TestDriver::new(
             final_operator.as_mut(),

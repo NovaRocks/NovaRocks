@@ -41,26 +41,32 @@ EXPLAIN DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE ts >= TIMESTAMP '
 
 -- query 4
 -- @skip_result_check=true
+-- @result_contains=TableDelete
+-- @result_contains=rows:bigint
+EXPLAIN DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE CAST(ts AS DATE) = DATE '2024-01-01';
+
+-- query 5
+-- @skip_result_check=true
 -- @result_contains=RWM12_TRAFFIC_BASELINE_OK
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-publication/verify_interleaving.py" baseline '${iceberg_rest_uri}' metadata_delete_evolution_conflict '${uuid0}'
 
--- query 5
+-- query 6
 -- @publication_catalog_fault=table-commit,before-requirement-check-hold-for-concurrent-shell
 -- @publication_catalog_concurrent_shell=python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-publication/verify_interleaving.py" maintenance-companion metadata_delete_evolution_conflict '${uuid0}' 'ns_${uuid0}.rows_under_test' evolve_and_append_mixed '${iceberg_rest_uri}'
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 -- @expect_error=Failed to commit during delete: Cannot delete file where some, but not all, rows match filter
 -- @statement_stats=nodes=0
-DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE ts >= TIMESTAMP '2024-01-01 00:00:00' AND ts < TIMESTAMP '2024-01-02 00:00:00';
+DELETE FROM ice_rest.ns_${uuid0}.rows_under_test WHERE CAST(ts AS DATE) = DATE '2024-01-01';
 
--- query 6
+-- query 7
 -- @skip_result_check=true
 -- @result_contains=RWM18_SPARK_READBACK_OK
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/correctness/iceberg-publication/verify_interleaving.py" metadata-delete-finish '${iceberg_rest_uri}' metadata_delete_evolution_conflict '${uuid0}' 'ns_${uuid0}.rows_under_test'
 
--- query 7
+-- query 8
 SELECT id FROM ice_rest.ns_${uuid0}.rows_under_test ORDER BY id;
 
--- query 8
+-- query 9
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0} CASCADE;

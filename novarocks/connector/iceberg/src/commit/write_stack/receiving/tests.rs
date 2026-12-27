@@ -270,7 +270,7 @@ fn recipe_refusal_cleans_original_adopted_data_and_repeat_release_observes_it() 
     )
     .unwrap();
     // This synthetic session has valid received files but omits the pinned
-    // source metadata the provider needs to construct a publication recipe.
+    // source metadata the connector needs to construct a publication recipe.
     let (handle, _) = plan_write_session(
         IcebergWriteSessionId::new(),
         IcebergWriteSessionPlanInput {

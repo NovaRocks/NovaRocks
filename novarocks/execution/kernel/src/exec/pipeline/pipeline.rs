@@ -14,14 +14,14 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-//! Pipeline structure metadata.
+//! Driver factory for a single pipeline.
 //!
 //! Responsibilities:
-//! - Represents one pipeline with ordered operator factories and dependency edges.
-//! - Carries execution properties used by scheduler and driver construction.
+//! - Builds parallel drivers from ordered operator factories.
+//! - Binds the pipeline ID, parallelism and work pages for these drivers.
 //!
 //! Key exported interfaces:
-//! - Types: `Pipeline`.
+//! - Types: `DriverFactory`.
 //!
 //! Current limitations:
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
@@ -31,7 +31,7 @@ use crate::runtime::task::ExecutionResult;
 
 use std::sync::Arc;
 
-use super::driver::{PipelineDriver, PipelineDriverBindings};
+use super::driver::{Driver, DriverBindings};
 use super::driver_step::WorkPages;
 use super::instance::OperatorInstance;
 use super::operator::input_construction::{
@@ -39,7 +39,6 @@ use super::operator::input_construction::{
 };
 use super::operator_factory::OperatorFactory;
 use super::task_context::TaskContext;
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::profile::OperatorProfiles;
 use tracing::debug;
 
@@ -57,20 +56,20 @@ pub fn representation_construction_profile()
     })
 }
 
-/// One pipeline definition containing ordered operator factories and dependency links.
-pub struct Pipeline {
+/// Creates drivers for a pipeline with ordered operator factories.
+pub struct DriverFactory {
     id: i32,
     op_factories: Vec<Box<dyn OperatorFactory>>,
     dop: i32,
     work_pages: WorkPages,
 }
 
-impl Pipeline {
+impl DriverFactory {
     pub fn new(id: i32, op_factories: Vec<Box<dyn OperatorFactory>>, dop: i32) -> Self {
         Self {
             id,
             op_factories,
-            dop: dop.max(1),
+            dop,
             work_pages: WorkPages::ENGINE,
         }
     }
@@ -88,34 +87,61 @@ impl Pipeline {
         self.dop
     }
 
+    #[cfg(test)]
     pub(crate) fn instantiate_drivers(
         &self,
         ctx: &Arc<TaskContext>,
-    ) -> ExecutionResult<Vec<PipelineDriver>> {
-        self.instantiate_drivers_with_schema_preparation(ctx, None)
+    ) -> ExecutionResult<Vec<Driver>> {
+        let width = super::builder::positive_dop(self.dop)?;
+        let mut ids = ctx.claim_driver_ids(width)?;
+        let mut drivers = Vec::new();
+        drivers.try_reserve_exact(width).map_err(|source| {
+            super::executor::allocation_failure("reserve pipeline drivers", source)
+        })?;
+        self.instantiate_into(ctx, &mut ids, &mut drivers, None)?;
+        Ok(drivers)
     }
 
-    pub(crate) fn instantiate_drivers_with_schema_preparation(
+    pub(super) fn instantiate_into(
         &self,
         ctx: &Arc<TaskContext>,
+        ids: &mut std::ops::Range<u32>,
+        drivers: &mut Vec<Driver>,
         mut schema_preparation: Option<
             &mut dyn crate::runtime::preparation_metadata::CompiledSchemaPreparationScope,
         >,
-    ) -> ExecutionResult<Vec<PipelineDriver>> {
+    ) -> ExecutionResult<()> {
+        use super::executor::allocation_failure;
         for factory in &self.op_factories {
             factory.bind_pipeline_dop(self.dop)?;
         }
-        let mut drivers = Vec::new();
         let pipeline_profiler = ctx
             .profiler()
             .map(|p| p.child(format!("Pipeline (id={})", self.id)));
         for i in 0..self.dop {
-            let mut operators = Vec::with_capacity(self.op_factories.len());
+            ctx.check_preparation()?;
+            let mut operators = Vec::new();
+            operators
+                .try_reserve_exact(self.op_factories.len())
+                .map_err(|source| allocation_failure("reserve driver operators", source))?;
             let mut operator_profiles = Vec::new();
-            let mem_root = ctx.runtime_state().mem_tracker();
+            if pipeline_profiler.is_some() {
+                operator_profiles
+                    .try_reserve_exact(self.op_factories.len())
+                    .map_err(|source| allocation_failure("reserve operator profiles", source))?;
+            }
+
             let mut source_idx = None;
             let mut sink_idx = None;
-            let driver_id = ctx.next_driver_id();
+            let driver_id = ids
+                .next()
+                .and_then(|id| i32::try_from(id).ok())
+                .ok_or_else(|| {
+                    crate::exec::fragment::error::program_binding_failure(
+                        crate::exec::fragment::error::FragmentBindingErrorKind::InvalidAssignment,
+                        "driver construction exceeds the claimed Task range",
+                    )
+                })?;
             if self
                 .op_factories
                 .iter()
@@ -128,14 +154,15 @@ impl Pipeline {
                     .collect::<Vec<_>>()
                     .join(" -> ");
                 debug!(
-                    "Pipeline driver created: pipeline_id={} driver_id={} local_index={} dop={} operators={}",
+                    "Driver created: pipeline_id={} driver_id={} local_index={} dop={} operators={}",
                     self.id, driver_id, i, self.dop, op_names
                 );
             }
             let driver_profiler = pipeline_profiler
                 .as_ref()
-                .map(|p| p.child(format!("PipelineDriver (id={})", driver_id)));
+                .map(|p| p.child(format!("Driver (id={})", driver_id)));
             for (idx, factory) in self.op_factories.iter().enumerate() {
+                ctx.check_preparation()?;
                 if factory.is_source() {
                     if source_idx.is_some() {
                         return Err(PipelineShapeFailure::MultipleSource.into());
@@ -148,21 +175,33 @@ impl Pipeline {
                     }
                     sink_idx = Some(idx);
                 }
-                let mut op = factory.create(self.dop, i);
-                let operator_mem_tracker = mem_root.as_ref().map(|root| {
-                    MemTracker::new_child(format!("operator {}: {}", idx, op.name()), root)
+                let control = ctx.runtime_state().error_state();
+                let measurement = control.execution_measurements().and_then(|measurements| {
+                    let identity = factory.compiled_operator_profile()?;
+                    let node = identity.single_plan_node_id()?;
+                    measurements.driver_operator(
+                        node,
+                        factory.measurement_operator_name()?,
+                        &identity.label,
+                    )
                 });
-                if let Some(tracker) = operator_mem_tracker.as_ref() {
-                    op.set_mem_tracker(Arc::clone(tracker));
-                }
+                let binding = ctx.runtime_state().query_memory().cloned().map(|binding| {
+                    binding.for_operator(factory.memory_role(), measurement.clone())
+                });
+                let memory = binding
+                    .as_ref()
+                    .and_then(|binding| binding.operator_memory_context())
+                    .cloned();
+                let mut op = factory.create(self.dop, i);
                 // Keep the original-input root edge outside ordinary input
                 // construction. Its permit and actual-exit owner stay intact.
-                let construction_factory = if op.creates_typed_storage()
-                    && operator_mem_tracker.is_some()
-                {
+                let construction_factory = if op.creates_typed_storage() {
                     Some(try_task_input_construction_factory(
                         representation_construction_profile().map_err(ConstructionFailure::from)?,
-                        operator_mem_tracker.clone(),
+                        #[cfg(test)]
+                        ctx.runtime_state().construction_probe.clone(),
+                        #[cfg(all(not(test), novarocks_dev_controls))]
+                        None,
                         ctx.runtime_state().error_state(),
                     )?)
                 } else {
@@ -196,22 +235,20 @@ impl Pipeline {
                             CompiledSchemaSite::FinalResult => program.graph().root(),
                         };
                         let layout = program.graph().nodes()[node.index()].output_layout();
-                        observer.prepare(&program, site, layout, &mut || op.prepare())?;
+                        observer.prepare(&program, site, layout, &mut || {
+                            op.prepare_with_memory(memory.as_ref())
+                        })?;
                     }
-                    _ => op.prepare()?,
+                    _ => op.prepare_with_memory(memory.as_ref())?,
                 }
-                op.bind_runtime_state(ctx.runtime_state())?;
-                let control = ctx.runtime_state().error_state();
-                let measurement = control.execution_measurements().and_then(|measurements| {
-                    let identity = factory.compiled_operator_profile()?;
-                    let node = identity.single_plan_node_id()?;
-                    measurements.driver_operator(
-                        node,
-                        factory.measurement_operator_name()?,
-                        &identity.label,
-                    )
-                });
-                let mut instance = OperatorInstance::new(idx, op, operator_mem_tracker, control);
+                let state = ctx
+                    .runtime_state()
+                    .as_ref()
+                    .clone()
+                    .with_query_memory(binding);
+                op.bind_runtime_state(&state)?;
+                let mut instance = OperatorInstance::new(idx, op, control);
+                instance.memory = memory;
                 instance.measurement = measurement;
                 operators.push(instance);
             }
@@ -223,20 +260,20 @@ impl Pipeline {
             if sink_idx + 1 != operators.len() {
                 return Err(PipelineShapeFailure::SinkPosition.into());
             }
-            drivers.push(PipelineDriver::from_prepared(
+            drivers.push(Driver::from_prepared(
                 driver_id,
                 operators,
                 driver_profiler,
                 operator_profiles,
                 std::sync::Arc::clone(ctx.runtime_state()),
                 ctx.task_key(),
-                PipelineDriverBindings::new(ctx.event_sink())
+                DriverBindings::new(ctx.event_sink())
                     .with_work_pages(self.work_pages)
                     .with_query_memory(ctx.runtime_state().query_memory().cloned())
                     .with_task_input_pipeline(self.op_factories[source_idx].counts_task_input()),
             ));
         }
-        Ok(drivers)
+        Ok(())
     }
 }
 

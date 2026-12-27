@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! FE-only provider-neutral metadata maintenance contract.
+//! FE-only connector-neutral metadata maintenance contract.
 //! Design: ADR-0028 (docs/adr/ADR-0028-connector-metadata-maintenance-control-contract.md)
 
 use std::fmt;
@@ -25,13 +25,14 @@ use bytes::Bytes;
 use sha2::{Digest, Sha256};
 
 use super::{
-    ConnectorControlRuntimeId, ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorMaintenanceRetention, ConnectorMetadata,
-    ConnectorMutationOperationId, ConnectorProviderBindingKey, ConnectorRequestContext,
-    ConnectorTableHandle, ExternalMutationEvidence, ExternalMutationOutcome, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorControlRuntimeId, ConnectorError,
+    ConnectorErrorKind, ConnectorMaintenanceRetention, ConnectorMetadata,
+    ConnectorMutationOperationId, ConnectorRequestContext, ConnectorTableHandle,
+    ExternalMutationEvidence, ExternalMutationOutcome, LocalConnectorBindingEpoch,
+    LocalConnectorBindingKey,
 };
 
-/// Pure fixed backing of the original Provider metadata action factory.
+/// Pure fixed backing of the original Connector metadata action factory.
 /// It contains no selected dependency, runtime lease, or admission authority.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ConnectorMetadataMaintenanceIoGeometry {
@@ -123,7 +124,7 @@ impl ConnectorMetadataMaintenanceIoProfile {
 }
 
 pub const CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION: u16 = 2;
-pub const MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES: usize = 64 * 1024;
+pub const MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES: usize = 64 * 1024;
 pub const MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES: usize = 16 * 1024;
 
 const REQUEST_DOMAIN: &[u8] = b"novarocks.connector-metadata-maintenance.request.v2\0";
@@ -139,47 +140,56 @@ pub struct ConnectorExpireSnapshotsExecute {
     pub clean_expired_metadata: bool,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ConnectorMvStorageRole {
+    Result,
+    AggregateState,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ConnectorMvMaintenanceTarget {
+    pub role: ConnectorMvStorageRole,
+    pub object: super::ConnectorTableObjectId,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ConnectorExpiryPurpose {
+    Sql {
+        older_than_ms: i64,
+        retain_last: Option<u32>,
+        execute: ConnectorExpireSnapshotsExecute,
+        mv_target: Option<ConnectorMvMaintenanceTarget>,
+    },
+    Refresh {
+        target: ConnectorMvMaintenanceTarget,
+        older_than_ms: i64,
+        max_snapshots_to_expire: u32,
+    },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ConnectorRefreshSnapshotExpiryPolicy {
+    pub retention_ms: i64,
+    pub max_snapshots_to_expire: u32,
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorMetadataMaintenanceOperation {
     RewriteMetadataLayout {
         table: ConnectorTableHandle,
-        sql_execute: bool,
+        mv_target: Option<ConnectorMvMaintenanceTarget>,
     },
     ExpireTableVersions {
         table: ConnectorTableHandle,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-        sql_execute: Option<ConnectorExpireSnapshotsExecute>,
+        purpose: ConnectorExpiryPurpose,
     },
 }
 
 impl ConnectorMetadataMaintenanceOperation {
-    pub fn rewrite_metadata_layout(table: ConnectorTableHandle) -> Result<Self, ConnectorError> {
-        Ok(Self::RewriteMetadataLayout {
-            table,
-            sql_execute: false,
-        })
-    }
-
-    pub fn expire_table_versions(
-        table: ConnectorTableHandle,
-        older_than_ms: Option<i64>,
-        retain_last: Option<u32>,
-    ) -> Result<Self, ConnectorError> {
-        let value = Self::ExpireTableVersions {
-            table,
-            older_than_ms,
-            retain_last,
-            sql_execute: None,
-        };
-        value.validate()?;
-        Ok(value)
-    }
-
     pub fn optimize_manifests(table: ConnectorTableHandle) -> Self {
         Self::RewriteMetadataLayout {
             table,
-            sql_execute: true,
+            mv_target: None,
         }
     }
 
@@ -191,12 +201,65 @@ impl ConnectorMetadataMaintenanceOperation {
     ) -> Result<Self, ConnectorError> {
         let value = Self::ExpireTableVersions {
             table,
-            older_than_ms: Some(older_than_ms),
-            retain_last,
-            sql_execute: Some(inputs),
+            purpose: ConnectorExpiryPurpose::Sql {
+                older_than_ms,
+                retain_last,
+                execute: inputs,
+                mv_target: None,
+            },
         };
         value.validate()?;
         Ok(value)
+    }
+
+    pub fn refresh_snapshot_expiry(
+        table: ConnectorTableHandle,
+        target: ConnectorMvMaintenanceTarget,
+        older_than_ms: i64,
+        max_snapshots_to_expire: u32,
+    ) -> Result<Self, ConnectorError> {
+        let value = Self::ExpireTableVersions {
+            table,
+            purpose: ConnectorExpiryPurpose::Refresh {
+                target,
+                older_than_ms,
+                max_snapshots_to_expire,
+            },
+        };
+        value.validate()?;
+        Ok(value)
+    }
+
+    pub fn with_mv_target(mut self, target: ConnectorMvMaintenanceTarget) -> Self {
+        match &mut self {
+            Self::RewriteMetadataLayout { mv_target, .. }
+            | Self::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Sql { mv_target, .. },
+                ..
+            } => *mv_target = Some(target),
+            Self::ExpireTableVersions {
+                purpose:
+                    ConnectorExpiryPurpose::Refresh {
+                        target: current, ..
+                    },
+                ..
+            } => *current = target,
+        }
+        self
+    }
+
+    pub fn mv_target(&self) -> Option<&ConnectorMvMaintenanceTarget> {
+        match self {
+            Self::RewriteMetadataLayout { mv_target, .. }
+            | Self::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Sql { mv_target, .. },
+                ..
+            } => mv_target.as_ref(),
+            Self::ExpireTableVersions {
+                purpose: ConnectorExpiryPurpose::Refresh { target, .. },
+                ..
+            } => Some(target),
+        }
     }
 
     pub const fn kind(&self) -> &'static str {
@@ -215,24 +278,30 @@ impl ConnectorMetadataMaintenanceOperation {
     }
 
     pub fn validate(&self) -> Result<(), ConnectorError> {
-        if let Self::ExpireTableVersions {
-            older_than_ms,
-            retain_last,
-            sql_execute,
-            ..
-        } = self
-        {
-            if (sql_execute.is_some() || retain_last.is_none()) && older_than_ms.is_none() {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "expire table versions requires an applicable cutoff or retain_last",
-                ));
-            }
-            if retain_last.is_some_and(|value| value == 0) {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "expire table versions retain_last must be positive",
-                ));
+        if let Self::ExpireTableVersions { purpose, .. } = self {
+            match purpose {
+                ConnectorExpiryPurpose::Sql {
+                    retain_last: Some(0),
+                    ..
+                } => {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "expire table versions retain_last must be positive",
+                    ));
+                }
+                ConnectorExpiryPurpose::Refresh {
+                    older_than_ms,
+                    max_snapshots_to_expire,
+                    ..
+                } if *older_than_ms < 0
+                    || !(1..=i32::MAX as u32).contains(max_snapshots_to_expire) =>
+                {
+                    return Err(ConnectorError::new(
+                        ConnectorErrorKind::InvalidRequest,
+                        "refresh expiry requires a nonnegative cutoff and positive integer batch size",
+                    ));
+                }
+                _ => {}
             }
         }
         Ok(())
@@ -242,28 +311,46 @@ impl ConnectorMetadataMaintenanceOperation {
         digest_bytes(hash, self.kind().as_bytes());
         digest_bytes(hash, self.table().owner().as_str().as_bytes());
         digest_bytes(hash, self.table().payload());
+        if let Some(target) = self.mv_target() {
+            hash.update(b"mv-storage");
+            hash.update([match target.role {
+                ConnectorMvStorageRole::Result => 1,
+                ConnectorMvStorageRole::AggregateState => 2,
+            }]);
+            digest_bytes(hash, target.object.as_bytes());
+        }
         match self {
             Self::ExpireTableVersions {
-                older_than_ms,
-                retain_last,
-                sql_execute,
+                purpose:
+                    ConnectorExpiryPurpose::Sql {
+                        older_than_ms,
+                        retain_last,
+                        execute,
+                        ..
+                    },
                 ..
             } => {
-                hash.update(older_than_ms.unwrap_or_default().to_be_bytes());
-                hash.update([u8::from(older_than_ms.is_some())]);
+                hash.update(older_than_ms.to_be_bytes());
+                hash.update([1]);
                 hash.update(retain_last.unwrap_or_default().to_be_bytes());
                 hash.update([u8::from(retain_last.is_some())]);
-                if let Some(inputs) = sql_execute {
-                    hash.update([1, u8::from(inputs.clean_expired_metadata)]);
-                    inputs.retention.digest_into(hash);
-                }
+                hash.update([1, u8::from(execute.clean_expired_metadata)]);
+                execute.retention.digest_into(hash);
             }
-            Self::RewriteMetadataLayout {
-                sql_execute: true, ..
-            } => hash.update([1]),
-            Self::RewriteMetadataLayout {
-                sql_execute: false, ..
-            } => {}
+            Self::ExpireTableVersions {
+                purpose:
+                    ConnectorExpiryPurpose::Refresh {
+                        older_than_ms,
+                        max_snapshots_to_expire,
+                        ..
+                    },
+                ..
+            } => {
+                hash.update(b"refresh-snapshot-expiry");
+                hash.update(older_than_ms.to_be_bytes());
+                hash.update(max_snapshots_to_expire.to_be_bytes());
+            }
+            Self::RewriteMetadataLayout { .. } => hash.update([1]),
         }
     }
 }
@@ -271,7 +358,7 @@ impl ConnectorMetadataMaintenanceOperation {
 #[derive(Clone)]
 pub struct ConnectorMetadataMaintenancePlanningRequest {
     operation_id: ConnectorMutationOperationId,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation: ConnectorMetadataMaintenanceOperation,
     request_digest: [u8; 32],
     pub context: ConnectorRequestContext,
@@ -280,12 +367,12 @@ pub struct ConnectorMetadataMaintenancePlanningRequest {
 impl ConnectorMetadataMaintenancePlanningRequest {
     pub fn try_new(
         operation_id: ConnectorMutationOperationId,
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation: ConnectorMetadataMaintenanceOperation,
         context: ConnectorRequestContext,
     ) -> Result<Self, ConnectorError> {
         operation.validate()?;
-        if operation.table().owner() != &owner.instance_id {
+        if operation.table().owner() != &owner.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "metadata maintenance table handle does not match exact owner",
@@ -303,7 +390,7 @@ impl ConnectorMetadataMaintenancePlanningRequest {
     pub const fn operation_id(&self) -> ConnectorMutationOperationId {
         self.operation_id
     }
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub fn operation(&self) -> &ConnectorMetadataMaintenanceOperation {
@@ -314,7 +401,7 @@ impl ConnectorMetadataMaintenancePlanningRequest {
     }
     pub fn validate(&self) -> Result<(), ConnectorError> {
         self.operation.validate()?;
-        if self.operation.table().owner() != &self.owner.instance_id
+        if self.operation.table().owner() != &self.owner.catalog_name
             || request_digest(self.operation_id, &self.owner, &self.operation)
                 != self.request_digest
         {
@@ -393,13 +480,13 @@ impl ConnectorMetadataMaintenancePlanSummary {
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorMetadataMaintenancePlan {
     schema_version: u16,
-    owner: ConnectorProviderBindingKey,
+    owner: LocalConnectorBindingKey,
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
     request_digest: [u8; 32],
     intent_digest: [u8; 32],
     summary: ConnectorMetadataMaintenancePlanSummary,
-    provider_payload: Bytes,
+    connector_payload: Bytes,
     plan_digest: [u8; 32],
 }
 impl ConnectorMetadataMaintenancePlan {
@@ -407,15 +494,15 @@ impl ConnectorMetadataMaintenancePlan {
         request: &ConnectorMetadataMaintenancePlanningRequest,
         intent_digest: [u8; 32],
         summary: ConnectorMetadataMaintenancePlanSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
         request.validate()?;
-        validate_payload(&provider_payload, "plan")?;
+        validate_payload(&connector_payload, "plan")?;
         let plan_digest = plan_digest(
             request.request_digest,
             intent_digest,
             summary,
-            &provider_payload,
+            &connector_payload,
         );
         Ok(Self {
             schema_version: CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION,
@@ -425,7 +512,7 @@ impl ConnectorMetadataMaintenancePlan {
             request_digest: request.request_digest,
             intent_digest,
             summary,
-            provider_payload,
+            connector_payload,
             plan_digest,
         })
     }
@@ -437,18 +524,18 @@ impl ConnectorMetadataMaintenancePlan {
     /// semantic plan digest; it deliberately cannot recreate an operation from
     /// a current connector generation.
     pub fn try_restore(
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
         request_digest: [u8; 32],
         intent_digest: [u8; 32],
         summary: ConnectorMetadataMaintenancePlanSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
         plan_digest: [u8; 32],
     ) -> Result<Self, ConnectorError> {
         let operation_kind = operation_kind.into();
         validate_kind(&operation_kind)?;
-        validate_payload(&provider_payload, "plan")?;
+        validate_payload(&connector_payload, "plan")?;
         let plan = Self {
             schema_version: CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION,
             owner,
@@ -457,7 +544,7 @@ impl ConnectorMetadataMaintenancePlan {
             request_digest,
             intent_digest,
             summary,
-            provider_payload,
+            connector_payload,
             plan_digest,
         };
         plan.validate()?;
@@ -467,7 +554,7 @@ impl ConnectorMetadataMaintenancePlan {
     pub const fn schema_version(&self) -> u16 {
         self.schema_version
     }
-    pub fn owner(&self) -> &ConnectorProviderBindingKey {
+    pub fn owner(&self) -> &LocalConnectorBindingKey {
         &self.owner
     }
     pub const fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -485,21 +572,21 @@ impl ConnectorMetadataMaintenancePlan {
     pub const fn summary(&self) -> ConnectorMetadataMaintenancePlanSummary {
         self.summary
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
     pub const fn plan_digest(&self) -> [u8; 32] {
         self.plan_digest
     }
     pub fn validate(&self) -> Result<(), ConnectorError> {
         validate_kind(&self.operation_kind)?;
-        validate_payload(&self.provider_payload, "plan")?;
+        validate_payload(&self.connector_payload, "plan")?;
         if self.schema_version != CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION
             || plan_digest(
                 self.request_digest,
                 self.intent_digest,
                 self.summary,
-                &self.provider_payload,
+                &self.connector_payload,
             ) != self.plan_digest
         {
             return Err(ConnectorError::new(
@@ -520,7 +607,7 @@ impl fmt::Debug for ConnectorMetadataMaintenancePlan {
             .field("request_digest", &self.request_digest)
             .field("intent_digest", &self.intent_digest)
             .field("summary", &self.summary)
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .field("plan_digest", &self.plan_digest)
             .finish()
     }
@@ -562,33 +649,33 @@ pub struct ConnectorMetadataMaintenanceReceiptSummary {
 #[derive(Clone, Eq, PartialEq)]
 pub struct ConnectorMetadataMaintenanceReceipt {
     schema_version: u16,
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     operation_id: ConnectorMutationOperationId,
     operation_kind: Arc<str>,
     request_digest: [u8; 32],
     plan_digest: [u8; 32],
     intent_digest: [u8; 32],
     summary: ConnectorMetadataMaintenanceReceiptSummary,
-    provider_payload: Bytes,
-    provider_payload_digest: [u8; 32],
+    connector_payload: Bytes,
+    connector_payload_digest: [u8; 32],
 }
 impl ConnectorMetadataMaintenanceReceipt {
     pub fn try_new(
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         operation_id: ConnectorMutationOperationId,
         operation_kind: impl Into<Arc<str>>,
         request_digest: [u8; 32],
         plan_digest: [u8; 32],
         intent_digest: [u8; 32],
         summary: ConnectorMetadataMaintenanceReceiptSummary,
-        provider_payload: Bytes,
+        connector_payload: Bytes,
     ) -> Result<Self, ConnectorError> {
         let operation_kind = operation_kind.into();
         validate_kind(&operation_kind)?;
-        validate_payload(&provider_payload, "receipt")?;
-        let provider_payload_digest = digest_with_domain(RECEIPT_DOMAIN, &provider_payload);
+        validate_payload(&connector_payload, "receipt")?;
+        let connector_payload_digest = digest_with_domain(RECEIPT_DOMAIN, &connector_payload);
         Ok(Self {
             schema_version: CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION,
             descriptor,
@@ -599,17 +686,17 @@ impl ConnectorMetadataMaintenanceReceipt {
             plan_digest,
             intent_digest,
             summary,
-            provider_payload,
-            provider_payload_digest,
+            connector_payload,
+            connector_payload_digest,
         })
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
     pub const fn schema_version(&self) -> u16 {
         self.schema_version
     }
-    pub const fn incarnation(&self) -> ProviderBindingEpoch {
+    pub const fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
     pub const fn operation_id(&self) -> ConnectorMutationOperationId {
@@ -630,11 +717,11 @@ impl ConnectorMetadataMaintenanceReceipt {
     pub const fn summary(&self) -> ConnectorMetadataMaintenanceReceiptSummary {
         self.summary
     }
-    pub fn provider_payload(&self) -> &Bytes {
-        &self.provider_payload
+    pub fn connector_payload(&self) -> &Bytes {
+        &self.connector_payload
     }
-    pub const fn provider_payload_digest(&self) -> [u8; 32] {
-        self.provider_payload_digest
+    pub const fn connector_payload_digest(&self) -> [u8; 32] {
+        self.connector_payload_digest
     }
 }
 impl fmt::Debug for ConnectorMetadataMaintenanceReceipt {
@@ -646,7 +733,7 @@ impl fmt::Debug for ConnectorMetadataMaintenanceReceipt {
             .field("operation_id", &self.operation_id)
             .field("operation_kind", &self.operation_kind)
             .field("plan_digest", &self.plan_digest)
-            .field("provider_payload_len", &self.provider_payload.len())
+            .field("connector_payload_len", &self.connector_payload.len())
             .finish()
     }
 }
@@ -679,7 +766,7 @@ impl fmt::Debug for ConnectorMaxCompactableDataFilesRequest {
     }
 }
 
-/// Provider-neutral scalar answer. `None` means the provider exposes no such
+/// Connector-neutral scalar answer. `None` means the connector exposes no such
 /// observation for this table; it is not a zero.
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub struct ConnectorMaxCompactableDataFiles {
@@ -752,7 +839,7 @@ pub enum ConnectorMetadataCleanupResponsibility {
     Disposed,
 }
 
-/// Read/poll view of the provider's ORIGINAL active execution row. Creating a
+/// Read/poll view of the connector's ORIGINAL active execution row. Creating a
 /// view grants no admission, and dropping a waiter never destroys that row.
 pub trait ConnectorMetadataMaintenanceExecutionSource: Send + Sync {
     /// Pure observation of the same source; never clone the owned object graph,
@@ -768,7 +855,7 @@ pub trait ConnectorMetadataMaintenanceExecutionSource: Send + Sync {
 }
 
 /// Move-only view installed in the original application session before wait.
-/// The source stays in the provider's active row through actual future exit.
+/// The source stays in the connector's active row through actual future exit.
 pub struct ConnectorMetadataMaintenanceExecution {
     source: Arc<dyn ConnectorMetadataMaintenanceExecutionSource>,
     validation: Option<(
@@ -821,18 +908,26 @@ impl ConnectorMetadataMaintenanceExecution {
 }
 
 pub trait ConnectorMetadataMaintenance: Send + Sync {
+    fn refresh_snapshot_expiry_policy(
+        &self,
+    ) -> Result<ConnectorRefreshSnapshotExpiryPolicy, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::Unsupported,
+            "connector does not support refresh snapshot expiry",
+        ))
+    }
     /// Same-generation source facts, captured before the first physical poll.
     /// An implementation must quote its actual closed factory/owned headers;
     /// this default does NOT run a legacy synchronous or result-only path.
     fn io_profile(&self) -> Result<ConnectorMetadataMaintenanceIoProfile, ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
-            "provider has no metadata async action source author",
+            "connector has no metadata async action source author",
         ))
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor;
-    fn binding_key(&self) -> &ConnectorProviderBindingKey;
+    fn descriptor(&self) -> &CatalogConnectorBinding;
+    fn binding_key(&self) -> &LocalConnectorBindingKey;
     fn plan_maintenance(
         &self,
         request: ConnectorMetadataMaintenancePlanningRequest,
@@ -841,17 +936,17 @@ pub trait ConnectorMetadataMaintenance: Send + Sync {
         &self,
         request: ConnectorMetadataMaintenanceExecuteRequest,
     ) -> Result<ConnectorMetadataMaintenanceExecution, ConnectorError>;
-    /// Reads the largest number of data files the provider would place into one
+    /// Reads the largest number of data files the connector would place into one
     /// of its own rewrite groups for this table. The grouping rule stays
-    /// provider-private; only the resulting scalar crosses this boundary.
+    /// connector-private; only the resulting scalar crosses this boundary.
     ///
-    /// This call is explicitly expensive: answering it requires the provider to
+    /// This call is explicitly expensive: answering it requires the connector to
     /// enumerate the table's live manifests. It is reserved for background
     /// maintenance policy and must never be placed on a SQL planning path.
     fn begin_read_max_compactable_data_files(
         &self,
         _request: ConnectorMaxCompactableDataFilesRequest,
-        _cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        _cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> Result<ConnectorMaxCompactableDataFilesExecution, ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -876,7 +971,7 @@ pub trait ConnectorMetadataMaintenance: Send + Sync {
 pub trait ConnectorMetadataMaintenanceResolver: Send + Sync {
     fn acquire_current_metadata_maintenance(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<ConnectorMetadataMaintenanceSession, ConnectorError>;
     fn acquire_exact_metadata_maintenance(
         &self,
@@ -886,9 +981,9 @@ pub trait ConnectorMetadataMaintenanceResolver: Send + Sync {
 
 #[derive(Clone)]
 pub struct ConnectorMetadataMaintenanceSession {
-    descriptor: ConnectorInstanceDescriptor,
+    descriptor: CatalogConnectorBinding,
     control_runtime_id: ConnectorControlRuntimeId,
-    provider_binding_key: ConnectorProviderBindingKey,
+    local_connector_binding_key: LocalConnectorBindingKey,
     metadata: Arc<dyn ConnectorMetadata>,
     maintenance: Arc<dyn ConnectorMetadataMaintenance>,
     _release: Arc<MaintenanceRelease>,
@@ -898,20 +993,20 @@ struct MaintenanceRelease {
 }
 impl ConnectorMetadataMaintenanceSession {
     pub fn new(
-        descriptor: ConnectorInstanceDescriptor,
+        descriptor: CatalogConnectorBinding,
         control_runtime_id: ConnectorControlRuntimeId,
-        provider_incarnation: ProviderBindingEpoch,
+        connector_incarnation: LocalConnectorBindingEpoch,
         metadata: Arc<dyn ConnectorMetadata>,
         maintenance: Arc<dyn ConnectorMetadataMaintenance>,
         release: impl FnOnce() + Send + Sync + 'static,
     ) -> Result<Self, ConnectorError> {
-        let provider_binding_key = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
-            incarnation: provider_incarnation,
+        let local_connector_binding_key = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
+            incarnation: connector_incarnation,
         };
-        if metadata.instance_id() != &descriptor.instance_id
+        if metadata.catalog_name() != &descriptor.catalog_name
             || maintenance.descriptor() != &descriptor
-            || maintenance.binding_key() != &provider_binding_key
+            || maintenance.binding_key() != &local_connector_binding_key
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
@@ -921,7 +1016,7 @@ impl ConnectorMetadataMaintenanceSession {
         Ok(Self {
             descriptor,
             control_runtime_id,
-            provider_binding_key,
+            local_connector_binding_key,
             metadata,
             maintenance,
             _release: Arc::new(MaintenanceRelease {
@@ -932,7 +1027,7 @@ impl ConnectorMetadataMaintenanceSession {
     pub fn io_profile(&self) -> Result<ConnectorMetadataMaintenanceIoProfile, ConnectorError> {
         self.maintenance.io_profile()
     }
-    pub fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    pub fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
     pub const fn control_runtime_id(&self) -> ConnectorControlRuntimeId {
@@ -941,8 +1036,13 @@ impl ConnectorMetadataMaintenanceSession {
     pub fn metadata(&self) -> &Arc<dyn ConnectorMetadata> {
         &self.metadata
     }
-    /// Builds and validates a provider planning request behind the FE-owned
-    /// runtime lease. The provider's legacy binding fence stays internal to
+    pub fn refresh_snapshot_expiry_policy(
+        &self,
+    ) -> Result<ConnectorRefreshSnapshotExpiryPolicy, ConnectorError> {
+        self.maintenance.refresh_snapshot_expiry_policy()
+    }
+    /// Builds and validates a connector planning request behind the FE-owned
+    /// runtime lease. The connector's legacy binding fence stays internal to
     /// this capability boundary.
     pub async fn plan_operation(
         &self,
@@ -952,7 +1052,7 @@ impl ConnectorMetadataMaintenanceSession {
     ) -> Result<ConnectorMetadataMaintenancePlan, ConnectorError> {
         let request = ConnectorMetadataMaintenancePlanningRequest::try_new(
             operation_id,
-            self.provider_binding_key.clone(),
+            self.local_connector_binding_key.clone(),
             operation,
             context,
         )?;
@@ -963,7 +1063,7 @@ impl ConnectorMetadataMaintenanceSession {
         request: ConnectorMetadataMaintenancePlanningRequest,
     ) -> Result<ConnectorMetadataMaintenancePlan, ConnectorError> {
         request.validate()?;
-        if request.owner != self.provider_binding_key {
+        if request.owner != self.local_connector_binding_key {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "metadata maintenance request does not match lease",
@@ -971,7 +1071,7 @@ impl ConnectorMetadataMaintenanceSession {
         }
         let plan = self.maintenance.plan_maintenance(request.clone()).await?;
         plan.validate()?;
-        if plan.owner != self.provider_binding_key
+        if plan.owner != self.local_connector_binding_key
             || plan.operation_id != request.operation_id
             || plan.operation_kind.as_ref() != request.operation.kind()
             || plan.request_digest != request.request_digest
@@ -983,7 +1083,7 @@ impl ConnectorMetadataMaintenanceSession {
         }
         Ok(plan)
     }
-    /// Install a provider-owned execution before any borrowed wait can poll I/O.
+    /// Install a connector-owned execution before any borrowed wait can poll I/O.
     pub fn begin_execute(
         &self,
         request: ConnectorMetadataMaintenanceExecuteRequest,
@@ -995,15 +1095,15 @@ impl ConnectorMetadataMaintenanceSession {
         Ok(execution)
     }
     /// Read-only passthrough. It shares the maintenance lease because the
-    /// observation needs the provider's own runtime and file access, but it
+    /// observation needs the connector's own runtime and file access, but it
     /// deliberately validates nothing beyond exact handle ownership: there is
     /// no plan, no operation id and no outcome to reconcile.
     pub fn begin_read_max_compactable_data_files(
         &self,
         request: ConnectorMaxCompactableDataFilesRequest,
-        cpu: Arc<dyn super::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn super::ConnectorMetadataCpuPort>,
     ) -> Result<ConnectorMaxCompactableDataFilesExecution, ConnectorError> {
-        if request.table.owner() != &self.provider_binding_key.instance_id {
+        if request.table.owner() != &self.local_connector_binding_key.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "metadata maintenance observation table does not match lease",
@@ -1016,7 +1116,7 @@ impl ConnectorMetadataMaintenanceSession {
         &self,
         request: ConnectorMaxCompactableDataFilesRequest,
     ) -> Result<ConnectorMaxCompactableDataFiles, ConnectorError> {
-        if request.table.owner() != &self.provider_binding_key.instance_id {
+        if request.table.owner() != &self.local_connector_binding_key.catalog_name {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "metadata maintenance observation table does not match lease",
@@ -1028,7 +1128,7 @@ impl ConnectorMetadataMaintenanceSession {
     }
     fn validate_plan(&self, plan: &ConnectorMetadataMaintenancePlan) -> Result<(), ConnectorError> {
         plan.validate()?;
-        if plan.owner != self.provider_binding_key {
+        if plan.owner != self.local_connector_binding_key {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "metadata maintenance plan does not match lease",
@@ -1045,7 +1145,7 @@ impl ConnectorMetadataMaintenanceSession {
             ExternalMutationOutcome::KnownCommitted { receipt, .. } => {
                 if receipt.descriptor != self.descriptor
                     || receipt.schema_version != CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION
-                    || receipt.incarnation != self.provider_binding_key.incarnation
+                    || receipt.incarnation != self.local_connector_binding_key.incarnation
                     || receipt.operation_id != plan.operation_id
                     || receipt.operation_kind.as_ref() != plan.operation_kind.as_ref()
                     || receipt.request_digest != plan.request_digest
@@ -1072,7 +1172,7 @@ impl ConnectorMetadataMaintenanceSession {
         evidence: &ExternalMutationEvidence,
     ) -> Result<(), ConnectorError> {
         if evidence.descriptor() != &self.descriptor
-            || evidence.incarnation() != self.provider_binding_key.incarnation
+            || evidence.incarnation() != self.local_connector_binding_key.incarnation
             || evidence.operation_id() != operation_id
             || evidence.operation_kind() != kind
         {
@@ -1095,12 +1195,12 @@ impl Drop for MaintenanceRelease {
 }
 
 pub(crate) fn validate_metadata_maintenance_owner(
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     maintenance: &dyn ConnectorMetadataMaintenance,
 ) -> Result<(), ConnectorError> {
     if maintenance.descriptor() != descriptor
-        || maintenance.binding_key().instance_id != descriptor.instance_id
+        || maintenance.binding_key().catalog_name != descriptor.catalog_name
         || maintenance.binding_key().incarnation != incarnation
     {
         return Err(ConnectorError::new(
@@ -1113,14 +1213,14 @@ pub(crate) fn validate_metadata_maintenance_owner(
 
 fn request_digest(
     operation_id: ConnectorMutationOperationId,
-    owner: &ConnectorProviderBindingKey,
+    owner: &LocalConnectorBindingKey,
     operation: &ConnectorMetadataMaintenanceOperation,
 ) -> [u8; 32] {
     let mut hash = Sha256::new();
     hash.update(REQUEST_DOMAIN);
     hash.update(CONNECTOR_METADATA_MAINTENANCE_CONTRACT_VERSION.to_be_bytes());
     hash.update(operation_id.to_bytes());
-    digest_bytes(&mut hash, owner.instance_id.as_str().as_bytes());
+    digest_bytes(&mut hash, owner.catalog_name.as_str().as_bytes());
     hash.update(owner.incarnation.to_bytes());
     operation.digest_into(&mut hash);
     hash.finalize().into()
@@ -1141,7 +1241,7 @@ fn plan_digest(
     hash.finalize().into()
 }
 fn validate_payload(payload: &Bytes, kind: &str) -> Result<(), ConnectorError> {
-    if payload.len() > MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES {
+    if payload.len() > MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES {
         return Err(ConnectorError::new(
             ConnectorErrorKind::ResourceExhausted,
             format!("metadata maintenance {kind} payload exceeds hard limit"),
@@ -1177,7 +1277,7 @@ fn digest_with_domain(domain: &[u8], value: &[u8]) -> [u8; 32] {
 mod tests {
     use super::*;
     use crate::connector::{
-        ConnectorListTablesRequest, ConnectorNamespaceRequest, ConnectorProviderId,
+        ConnectorListTablesRequest, ConnectorName, ConnectorNamespaceRequest,
         ConnectorTableIdentity, ConnectorTableMetadata, ConnectorTableRequest,
         ExternalMutationEffect, ExternalMutationFinalization,
     };
@@ -1217,11 +1317,11 @@ mod tests {
         );
     }
 
-    // SPI boundary coverage: provider attempt facts remain opaque, but
+    // SPI boundary coverage: connector attempt facts remain opaque, but
     // the lease must bind the fixed intent and all plan identities exactly.
-    struct Metadata(ConnectorInstanceId);
+    struct Metadata(CatalogName);
     impl ConnectorMetadata for Metadata {
-        fn instance_id(&self) -> &ConnectorInstanceId {
+        fn catalog_name(&self) -> &CatalogName {
             &self.0
         }
         fn namespace_exists(&self, _: ConnectorNamespaceRequest) -> Result<bool, ConnectorError> {
@@ -1242,21 +1342,21 @@ mod tests {
             _: &mut crate::connector::read_stack::ConnectorReadSchemaCreation<'_>,
         ) -> Result<
             ConnectorTableMetadata,
-            novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+            novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
         > {
             unreachable!()
         }
     }
-    struct Provider {
-        descriptor: ConnectorInstanceDescriptor,
-        binding: ConnectorProviderBindingKey,
+    struct Connector {
+        descriptor: CatalogConnectorBinding,
+        binding: LocalConnectorBindingKey,
         foreign: AtomicUsize,
     }
-    impl ConnectorMetadataMaintenance for Provider {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    impl ConnectorMetadataMaintenance for Connector {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
-        fn binding_key(&self) -> &ConnectorProviderBindingKey {
+        fn binding_key(&self) -> &LocalConnectorBindingKey {
             &self.binding
         }
         fn plan_maintenance(
@@ -1345,25 +1445,23 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            crate::connector::ConnectorStopOwner::new().view(),
-            64,
-            128,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
     }
     #[tokio::test]
     async fn fixed_intent_accepts_new_attempt_receipt_and_rejects_foreign_identity() {
-        let instance = ConnectorInstanceId::parse("metadata-lease-test").unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: instance.clone(),
+        let selected_catalog_name = CatalogName::parse("metadata-lease-test").unwrap();
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: selected_catalog_name.clone(),
         };
-        let binding = ConnectorProviderBindingKey {
-            instance_id: instance.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+        let binding = LocalConnectorBindingKey {
+            catalog_name: selected_catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
         };
-        let provider = Arc::new(Provider {
+        let connector = Arc::new(Connector {
             descriptor: descriptor.clone(),
             binding: binding.clone(),
             foreign: AtomicUsize::new(0),
@@ -1372,15 +1470,15 @@ mod tests {
             descriptor,
             ConnectorControlRuntimeId::from_bytes([1; 16]),
             binding.incarnation,
-            Arc::new(Metadata(instance.clone())),
-            provider.clone(),
+            Arc::new(Metadata(selected_catalog_name.clone())),
+            connector.clone(),
             || {},
         )
         .unwrap();
-        let operation = ConnectorMetadataMaintenanceOperation::rewrite_metadata_layout(
-            ConnectorTableHandle::try_new(instance, Bytes::from_static(b"table")).unwrap(),
-        )
-        .unwrap();
+        let operation = ConnectorMetadataMaintenanceOperation::optimize_manifests(
+            ConnectorTableHandle::try_new(selected_catalog_name, Bytes::from_static(b"table"))
+                .unwrap(),
+        );
         let plan = lease
             .plan_operation(
                 ConnectorMutationOperationId::from_bytes([4; 16]),
@@ -1403,14 +1501,14 @@ mod tests {
             panic!("valid reprepare receipt rejected")
         };
         assert_eq!(
-            receipt.provider_payload().as_ref(),
+            receipt.connector_payload().as_ref(),
             b"attempt=2;base=new;request=new"
         );
         assert_eq!(receipt.intent_digest(), [3; 32]);
         assert_eq!(receipt.plan_digest(), original_digest);
         assert_eq!(plan.plan_digest(), original_digest);
         for mode in 1..=3 {
-            provider.foreign.store(mode, Ordering::SeqCst);
+            connector.foreign.store(mode, Ordering::SeqCst);
             assert!(
                 lease
                     .begin_execute(

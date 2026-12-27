@@ -32,9 +32,9 @@ use crate::kernel_input::{EvaluationCheckpoints, logical_is_null, validate_argum
 use crate::{
     AggregateStateAllocator, CallEffectInput, EvaluatedArgument, FunctionArgumentType,
     FunctionBindingError, FunctionBindingResolver, FunctionBindingSelection, FunctionEffectOwner,
-    FunctionSpecializationFailure, FunctionValueType, HigherOrderCallContract,
-    KernelEvaluationControl, KernelFailure, LambdaBodyContract, RequiredLambdaBodyError,
-    RowDataError, ScopedExpressionEffects, SelectedValues, Selection,
+    FunctionSpecializationFailure, HigherOrderCallContract, KernelEvaluationControl, KernelFailure,
+    LambdaBodyContract, RequiredLambdaBodyError, RowDataError, ScopedExpressionEffects,
+    SelectedValues, Selection,
 };
 #[cfg(test)]
 use crate::{
@@ -45,16 +45,22 @@ use crate::{
 mod steps;
 pub use steps::*;
 
-/// The compiler supplies the inner root context/captures and complete body
-/// effects. Ordinary child effects are supplied in the outer call context.
+/// The compiler supplies the inner root context and complete body effects.
+/// Ordinary child effects are supplied in the outer call context.
 /// Specialization always joins the body effects; a parent never-fails fact
 /// cannot discard them. Actual source/edge proofs remain compiler-owned.
 #[derive(Clone, Debug)]
 pub struct HigherOrderPreparationOptions {
     pub arguments: ScopedExpressionEffects,
+    pub bodies: Vec<LambdaBodyPreparation>,
+}
+pub type LambdaBodyContracts = Arc<[Arc<LambdaBodyContract>]>;
+
+#[derive(Clone, Debug)]
+pub struct LambdaBodyPreparation {
+    pub ordinal: usize,
     pub body_context: ExpressionEffectContext,
     pub body_effects: ScopedExpressionEffects,
-    pub capture_types: Box<[FunctionValueType]>,
 }
 
 pub type CheckedHigherOrderPreparation<O> = for<'a, 'b> fn(
@@ -62,7 +68,7 @@ pub type CheckedHigherOrderPreparation<O> = for<'a, 'b> fn(
     CallEffectInput<'a>,
     &crate::CheckedCallEffectInput<'b>,
     Arc<HigherOrderCallContract>,
-    Arc<LambdaBodyContract>,
+    LambdaBodyContracts,
     &dyn PureCompileControl,
 ) -> Result<
     Arc<dyn PreparedHigherOrderKernel>,
@@ -76,7 +82,7 @@ pub trait PureHigherOrderImplementation:
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure>;
     /// Registered production entry point for this exact overload.
@@ -95,7 +101,7 @@ pub trait PureHigherOrderImplementation:
         _input: CallEffectInput<'_>,
         _checked: &crate::CheckedCallEffectInput<'_>,
         _contract: Arc<HigherOrderCallContract>,
-        _body: Arc<LambdaBodyContract>,
+        _body: LambdaBodyContracts,
         _control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, crate::CheckedOwnerFailure<KernelFailure>> {
         Err(crate::CheckedOwnerFailure::UnconvertedOwner)
@@ -106,7 +112,7 @@ pub trait PureHigherOrderImplementation:
 /// Both exact call and body authorities are retained without substitution.
 pub trait PreparedHigherOrderKernel: Send + Sync + fmt::Debug {
     fn contract(&self) -> &Arc<HigherOrderCallContract>;
-    fn body_contract(&self) -> &Arc<LambdaBodyContract>;
+    fn body_contracts(&self) -> &LambdaBodyContracts;
     /// Lifetime bound of the boxed owner instance, including bounded owned
     /// heap. It excludes host-owned body state and invocation-local expansion
     /// backing; the host authorizes/account those under their actual owners.
@@ -235,7 +241,7 @@ fn specialize_once_core<
     ) -> Result<(crate::RefinedCallEffects<'a>, ScopedExpressionEffects), E>,
     prepare: impl FnOnce(
         Arc<HigherOrderCallContract>,
-        Arc<LambdaBodyContract>,
+        LambdaBodyContracts,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, E>,
 ) -> Result<HigherOrderSpecialization, E> {
     control
@@ -250,32 +256,52 @@ fn specialize_once_core<
         .ok_or(FunctionSpecializationFailure::InvalidInput(
             "higher-order preparation requires its exact scalar context",
         ))?;
-    let ordinary = options
+    let mut joined = options
         .arguments
         .for_use(context)
         .map_err(FunctionSpecializationFailure::Effects)?;
-    let body_effects = options
-        .body_effects
-        .for_use(options.body_context)
-        .map_err(FunctionSpecializationFailure::Effects)?;
-    let children = ScopedExpressionEffects::primitive(context, ordinary.join(body_effects));
+    for body in &options.bodies {
+        joined = joined.join(
+            body.body_effects
+                .for_use(body.body_context)
+                .map_err(FunctionSpecializationFailure::Effects)?,
+        );
+    }
+    let children = ScopedExpressionEffects::primitive(context, joined);
     let (receipt, effects) = refine(children)?;
     let contract = Arc::new(
         HigherOrderCallContract::from_refined(input, &receipt, selected, control)
             .map_err(FunctionSpecializationFailure::from)?,
     );
-    let body = Arc::new(
-        LambdaBodyContract::try_new(
-            contract.clone(),
-            options.body_context,
-            options.body_effects,
-            options.capture_types,
-            control,
+    if !options
+        .bodies
+        .iter()
+        .map(|b| b.ordinal)
+        .eq(contract.layout().bodies().map(|(ordinal, _)| ordinal))
+    {
+        return Err(FunctionSpecializationFailure::InvalidInput(
+            "lambda preparations differ from selected positions",
         )
-        .map_err(FunctionSpecializationFailure::from)?,
-    );
+        .into());
+    }
+    let body: LambdaBodyContracts = options
+        .bodies
+        .into_iter()
+        .map(|options| {
+            LambdaBodyContract::try_new(
+                contract.clone(),
+                options.ordinal,
+                options.body_context,
+                options.body_effects,
+                control,
+            )
+            .map(Arc::new)
+            .map_err(FunctionSpecializationFailure::from)
+        })
+        .collect::<Result<_, _>>()?;
     let prepared = prepare(contract.clone(), body.clone())?;
-    if !Arc::ptr_eq(prepared.contract(), &contract) || !Arc::ptr_eq(prepared.body_contract(), &body)
+    if !Arc::ptr_eq(prepared.contract(), &contract)
+        || !Arc::ptr_eq(prepared.body_contracts(), &body)
     {
         return Err(FunctionSpecializationFailure::Kernel(internal(
             "higher-order preparation replaced its exact call or body contract",
@@ -292,14 +318,12 @@ fn specialize_once_core<
 }
 
 /// Ordinary arguments omit the lambda channel but retain their exact order.
-/// Captures belong to the expression host and its original lexical frames.
+/// Outer values belong to the expression host and its original lexical frames.
 #[derive(Clone, Copy, Debug)]
 pub struct HigherOrderCallInput<'contract, 'input> {
     contract: &'contract HigherOrderCallContract,
     selection: Selection<'input>,
     arguments: &'input [EvaluatedArgument<'input>],
-    #[cfg(test)]
-    captures: &'input [EvaluatedArgument<'input>],
 }
 impl<'contract, 'input> HigherOrderCallInput<'contract, 'input> {
     pub const fn contract(self) -> &'contract HigherOrderCallContract {
@@ -310,10 +334,6 @@ impl<'contract, 'input> HigherOrderCallInput<'contract, 'input> {
     }
     pub const fn arguments(self) -> &'input [EvaluatedArgument<'input>] {
         self.arguments
-    }
-    #[cfg(test)]
-    pub const fn captures(self) -> &'input [EvaluatedArgument<'input>] {
-        self.captures
     }
 }
 
@@ -371,7 +391,7 @@ pub trait HigherOrderKernelInstance: Send {
 /// An outer failure latches the executor even if private code catches it; the
 /// runtime wrapper propagates that failure. Row errors stay a child channel.
 ///
-/// Actual collection offsets, NULL handling, parameter/capture recipes and
+/// Actual collection offsets, NULL handling, parameter recipes and
 /// non-overlap across expansion frames remain the exact owner's responsibility.
 /// Expansion bytes and work are authorized by the host before invocation; this
 /// object does not issue MEM grants or expose a source-row fallback.
@@ -389,7 +409,6 @@ impl<'outer> LambdaBodyExecutor<'_, 'outer> {
         row_map: LambdaElementRowMap<'input>,
         selection: Selection<'input>,
         parameters: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         control: &dyn KernelEvaluationControl,
     ) -> Result<LambdaBodyOutput<'input>, KernelFailure> {
         if self.failure.is_some() {
@@ -405,14 +424,8 @@ impl<'outer> LambdaBodyExecutor<'_, 'outer> {
                 return Err(invalid("lambda expansion uses a different outer selection"));
             }
             work.finish()?;
-            let input = LambdaBodyInput::try_new(
-                &self.contract,
-                row_map,
-                selection,
-                parameters,
-                captures,
-                control,
-            )?;
+            let input =
+                LambdaBodyInput::try_new(&self.contract, row_map, selection, parameters, control)?;
             LambdaBodyInvocation::try_bind(self.evaluator, input)?.run(control)
         })();
         if let Err(failure) = &result {
@@ -429,7 +442,7 @@ pub struct HigherOrderEvaluationInstance {
     instance: Box<dyn HigherOrderKernelInstance>,
     prepared: Arc<dyn PreparedHigherOrderKernel>,
     contract: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
     retained_bound: usize,
     failed: bool,
 }
@@ -440,8 +453,8 @@ impl HigherOrderEvaluationInstance {
     ) -> Result<Self, KernelFailure> {
         control.checkpoint(0)?;
         let contract = Arc::clone(prepared.contract());
-        let body = Arc::clone(prepared.body_contract());
-        if !Arc::ptr_eq(body.call(), &contract) {
+        let body = Arc::clone(prepared.body_contracts());
+        if body.iter().any(|item| !Arc::ptr_eq(item.call(), &contract)) {
             return Err(internal("higher-order body belongs to another call"));
         }
         let retained_bound = prepared.instance_retained_upper_bound();
@@ -470,7 +483,7 @@ impl HigherOrderEvaluationInstance {
     pub fn contract(&self) -> &Arc<HigherOrderCallContract> {
         &self.contract
     }
-    pub fn body_contract(&self) -> &Arc<LambdaBodyContract> {
+    pub fn body_contracts(&self) -> &LambdaBodyContracts {
         &self.body
     }
     pub fn retained_upper_bound(&self) -> usize {
@@ -490,14 +503,13 @@ impl HigherOrderEvaluationInstance {
         &mut self,
         selection: Selection<'input>,
         arguments: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         body: &mut dyn BoundLambdaBodyEvaluator,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'input>, KernelFailure> {
         if self.failed {
             return Err(KernelFailure::InstanceFailed);
         }
-        let result = self.evaluate_once(selection, arguments, captures, body, control);
+        let result = self.evaluate_once(selection, arguments, body, control);
         if result.is_err() {
             self.failed = true;
         }
@@ -508,27 +520,18 @@ impl HigherOrderEvaluationInstance {
         &mut self,
         selection: Selection<'input>,
         arguments: &'input [EvaluatedArgument<'input>],
-        captures: &'input [EvaluatedArgument<'input>],
         body: &mut dyn BoundLambdaBodyEvaluator,
         control: &dyn KernelEvaluationControl,
     ) -> Result<SelectedValues<'input>, KernelFailure> {
         control.checkpoint(0)?;
         self.validate_metadata()?;
         self.retained_bytes()?;
-        if !Arc::ptr_eq(body.contract(), &self.body) {
+        if self.body.len() != 1 || !Arc::ptr_eq(body.contract(), &self.body[0]) {
             return Err(invalid(
                 "higher-order evaluation received a different compiled body",
             ));
         }
         validate_ordinary_inputs(&self.contract, selection, arguments, control)?;
-        if captures.len() != self.body.capture_types().len() {
-            return Err(invalid(
-                "higher-order values differ from their exact input shape",
-            ));
-        }
-        for (argument, ty) in captures.iter().zip(self.body.capture_types()) {
-            validate_argument_observed(*argument, selection, ty, control)?;
-        }
         if selection.is_empty() {
             return SelectedValues::try_new(
                 selection,
@@ -540,7 +543,7 @@ impl HigherOrderEvaluationInstance {
         }
         let mut executor = LambdaBodyExecutor {
             evaluator: body,
-            contract: self.body.clone(),
+            contract: self.body[0].clone(),
             outer: selection,
             failure: None,
         };
@@ -548,13 +551,12 @@ impl HigherOrderEvaluationInstance {
             contract: &self.contract,
             selection,
             arguments,
-            captures,
         };
         let result = self.instance.evaluate(input, &mut executor, control);
         // A caught body failure is an originating failure, not a housekeeping
         // post-check. It overrides a private success or unrelated outer error.
         let output = executor.failure.map_or(result, Err)?;
-        if !Arc::ptr_eq(executor.evaluator.contract(), &self.body) {
+        if !Arc::ptr_eq(executor.evaluator.contract(), &self.body[0]) {
             return Err(internal(
                 "bound lambda evaluator changed its immutable contract",
             ));
@@ -589,7 +591,7 @@ fn validate_ordinary_inputs(
     control: &dyn KernelEvaluationControl,
 ) -> Result<(), KernelFailure> {
     let selected = contract.call().selected();
-    if arguments.len() != selected.argument_types.len() - 1 {
+    if arguments.len() != contract.layout().first_body as usize {
         return Err(invalid(
             "higher-order values differ from their exact input shape",
         ));
@@ -612,11 +614,11 @@ fn validate_ordinary_inputs(
 fn validate_prepared_metadata(
     prepared: &Arc<dyn PreparedHigherOrderKernel>,
     contract: &Arc<HigherOrderCallContract>,
-    body: &Arc<LambdaBodyContract>,
+    body: &LambdaBodyContracts,
     retained_bound: usize,
 ) -> Result<(), KernelFailure> {
     if !Arc::ptr_eq(prepared.contract(), contract)
-        || !Arc::ptr_eq(prepared.body_contract(), body)
+        || !Arc::ptr_eq(prepared.body_contracts(), body)
         || prepared.instance_retained_upper_bound() != retained_bound
     {
         return Err(internal(
@@ -628,7 +630,7 @@ fn validate_prepared_metadata(
 
 fn validate_output(
     contract: &HigherOrderCallContract,
-    body: &Arc<LambdaBodyContract>,
+    body: &LambdaBodyContracts,
     selection: Selection<'_>,
     output: &HigherOrderOutput<'_>,
     origin: Option<&HostAggregateAllocator>,
@@ -657,7 +659,9 @@ fn validate_output(
     let mut previous = None;
     for evidence in &output.required_body_errors {
         let ordinal = evidence.error().selected_ordinal();
-        if !Arc::ptr_eq(evidence.contract(), body)
+        if !body
+            .iter()
+            .any(|source| Arc::ptr_eq(evidence.contract(), source))
             || !evidence
                 .outer_selection()
                 .same_rows_observed(selection, || work.step())?

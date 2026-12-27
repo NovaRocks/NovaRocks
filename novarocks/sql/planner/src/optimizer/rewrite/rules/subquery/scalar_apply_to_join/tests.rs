@@ -83,9 +83,11 @@ fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
 
 fn ctx_with_factory() -> RewriteContext<'static> {
     let mut ctx = RewriteContext::for_query(Vec::<String>::new());
-    ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
+    ctx.set_function_catalog(sql_catalog![Numeric, Value, System, Aggregate].snapshot());
     ctx.set_column_ref_factory(Rc::new(RefCell::new(ColumnRefFactory::new())));
-    ctx.set_scalar_arena(Rc::new(RefCell::new(ScalarArena::new())));
+    ctx.set_scalar_arena(Rc::new(RefCell::new(ScalarArena::with_test_catalog(
+        sql_catalog![Numeric, Value, System, Aggregate],
+    ))));
     ctx
 }
 

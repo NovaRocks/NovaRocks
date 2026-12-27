@@ -17,9 +17,9 @@
 
 //! Pure SQL fixtures explicitly choose an inline value author, not a worker.
 use async_trait::async_trait;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::preparation::*;
 use novarocks_sql::compiler::*;
-use novarocks_workload_control::WorkScope;
 
 struct PureSqlCompletionCpuFixture;
 #[async_trait]
@@ -53,7 +53,7 @@ pub(crate) trait FinalPlanCompletionDriverTestExt<A: Send> {
     async fn complete_for_test(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
     ) -> Result<CompletedPlanWithAccess<A>, FinalPlanCompletionFailure<A>>;
 }
 #[async_trait]
@@ -61,7 +61,7 @@ impl<A: Send + 'static> FinalPlanCompletionDriverTestExt<A> for FinalPlanComplet
     async fn complete_for_test(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
     ) -> Result<CompletedPlanWithAccess<A>, FinalPlanCompletionFailure<A>> {
         let taken = ReadAccessSink::new();
         let candidate = self

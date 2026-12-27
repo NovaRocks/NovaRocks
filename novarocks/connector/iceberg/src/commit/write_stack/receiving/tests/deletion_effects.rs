@@ -280,7 +280,7 @@ fn v3_arrival_keeps_exact_replace_and_remove_effects() {
 }
 
 #[test]
-fn observation_quote_does_not_repay_provider_partition_backing() {
+fn observation_quote_does_not_repay_connector_partition_backing() {
     let small = sample_partition();
     let large = IcebergArtifactPartition::try_new(
         "long partition path/".repeat(128),

@@ -94,11 +94,11 @@ pub fn ordinary_state_observe_for_test(
                 }
                 let request = author_physical_aggregate_merge_request_observed(&entry, &mut work)
                     .map_err(|e| format!("original merge author: {e:?}"))?;
-                if matches!(call.binding.phase, AggregatePhase::Intermediate { .. }) {
+                if matches!(call.binding.phase, AggregatePhase::Intermediate) {
                     observed.intermediates += 1;
                     continue;
                 }
-                assert!(matches!(call.binding.phase, AggregatePhase::Final { .. }));
+                assert!(matches!(call.binding.phase, AggregatePhase::Final));
                 observed.finals += 1;
                 observed.final_consumer_constant = constant(request.request().arguments);
                 request

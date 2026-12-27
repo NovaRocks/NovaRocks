@@ -30,7 +30,6 @@ use novarocks_functions::{
             RowResult, RowWork,
         },
     },
-    builtin::collection_lambda,
 };
 
 use crate::Profile;
@@ -52,7 +51,7 @@ pub(super) fn register(
         ("array_min", ExtremaDirection::Minimum),
         ("array_max", ExtremaDirection::Maximum),
     ] {
-        let profile = Profile::new(name, "array-order-profile-v1")?;
+        let profile = Profile::new(name)?;
         let mut overload = profile.row(signature(element.clone()), NoRowError, Extreme(direction));
         overload.result_type = Some(|_, _, _| {
             Ok(ScalarResultType::Child {
@@ -63,7 +62,7 @@ pub(super) fn register(
         profile.install(builder, Public, vec![overload])?;
     }
 
-    let sort = Profile::new("array_sort", "array-order-profile-v1")?;
+    let sort = Profile::new("array_sort")?;
     let mut ordinary = sort.row(signature(array.clone()), NoRowError, Sort);
     ordinary.result_type = Some(|_, _, _| {
         Ok(ScalarResultType::Argument {
@@ -71,17 +70,7 @@ pub(super) fn register(
             nullable: true,
         })
     });
-    sort.install(builder, Public, vec![ordinary])?;
-    let lambda = collection_lambda::signature("array_sort").ok_or_else(|| {
-        FunctionCatalogError::EmptySignatureSet {
-            name: "array_sort".into(),
-        }
-    })?;
-    builder.register_partial_collection_lambda(
-        "collection-functions",
-        lambda,
-        Some(collection_lambda::prepare_kernel),
-    )
+    sort.install(builder, Public, vec![ordinary])
 }
 
 struct Sort;

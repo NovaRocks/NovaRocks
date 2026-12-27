@@ -19,11 +19,13 @@
 
 use super::{ActiveStatementCancellation, QueryApplicationControl};
 use crate::cancellation::QueryCancellationReason;
+use crate::cancellation::StatementDecision;
+use crate::optimizer_rules::OptimizerRuleSummary;
 use crate::session_control::{
     ClientQueryId, QueryCancelOutcome, QueryControlError, SessionIdentity, SessionToken,
     StatementToken,
 };
-use novarocks_workload_control::{QueryConcurrencyPermit, WorkError};
+use crate::statement_error::StatementError;
 use std::collections::BTreeMap;
 use std::ops::Bound;
 use std::sync::{Arc, Mutex, OnceLock, Weak};
@@ -294,13 +296,15 @@ pub enum ClientQueryCancellation {
 pub struct ClientQueryRegistration(Arc<ClientRegistration>);
 
 struct ClientRegistration {
-    admission: OnceLock<novarocks_workload_control::StatementAdmission>,
+    decision: OnceLock<Weak<StatementDecision>>,
+    admission: OnceLock<crate::cancellation::deadlines::StatementObservation>,
     statement: Arc<crate::identity::StatementIdentity>,
     brand: Weak<()>,
     id: ClientQueryId,
     cancellation: OnceLock<ClientQueryCancellation>,
     cancellation_requested: tokio::sync::Notify,
     conclusion: OnceLock<ClientQueryConclusion>,
+    history_message: OnceLock<Weak<history::FailureMessage>>,
     execution: Weak<StatementExecutionInfo>,
     delivery_execution: Mutex<Option<Arc<StatementExecutionInfo>>>,
 }
@@ -313,6 +317,7 @@ impl ClientQueryRegistration {
     ) -> Self {
         let execution = Arc::<StatementExecutionInfo>::default();
         Self(Arc::new(ClientRegistration {
+            decision: OnceLock::new(),
             admission: OnceLock::new(),
             statement,
             brand: Arc::downgrade(brand),
@@ -320,6 +325,7 @@ impl ClientQueryRegistration {
             cancellation: OnceLock::new(),
             cancellation_requested: tokio::sync::Notify::new(),
             conclusion: OnceLock::new(),
+            history_message: OnceLock::new(),
             execution: Arc::downgrade(&execution),
             delivery_execution: Mutex::new(Some(execution)),
         }))
@@ -329,11 +335,30 @@ impl ClientQueryRegistration {
         &self.0.statement
     }
 
+    /// Called after settlement resolves any racing cancellation. Only history
+    /// owns the optional copy, so replay cannot keep it alive after eviction.
+    pub fn retain_public_failure(&self, failure: ClientQueryFailure, message: &str) {
+        if self
+            .0
+            .conclusion
+            .get()
+            .and_then(ClientQueryConclusion::failure)
+            == Some(failure)
+            && let Some(slot) = self.0.history_message.get().and_then(Weak::upgrade)
+        {
+            slot.retain(message);
+        }
+    }
+
     pub fn id(&self) -> &ClientQueryId {
         &self.0.id
     }
 
-    pub fn admission(&self) -> Option<&novarocks_workload_control::StatementAdmission> {
+    pub fn decision(&self) -> Option<Arc<StatementDecision>> {
+        self.0.decision.get()?.upgrade()
+    }
+
+    pub fn admission(&self) -> Option<&crate::cancellation::deadlines::StatementObservation> {
         self.0.admission.get()
     }
 
@@ -360,11 +385,14 @@ impl ClientQueryRegistration {
     }
 
     /// Read the latest exact observation without revising any exposed page.
-    pub fn observed_task_convergence(
+    pub fn observed_task_final_counters(
         &self,
         task: novarocks_execution_types::TaskIdentity,
-    ) -> Option<novarocks_execution_types::TaskConvergenceReceipt> {
-        self.0.execution.upgrade()?.observed_task_convergence(task)
+    ) -> Option<novarocks_execution_types::TaskFinalCounters> {
+        self.0
+            .execution
+            .upgrade()?
+            .observed_task_final_counters(task)
     }
 
     /// Only an already selected success waits for outstanding observation.
@@ -403,11 +431,14 @@ impl ClientQueryRegistration {
         }
     }
 
-    fn publish_cancellation(&self, cancellation: ClientQueryCancellation) {
+    fn record_cancellation(&self, cancellation: ClientQueryCancellation) {
         self.0
             .cancellation
             .set(cancellation)
             .expect("single cancellation winner");
+    }
+
+    pub(super) fn notify_cancellation(&self) {
         self.0.cancellation_requested.notify_waiters();
     }
 }
@@ -416,7 +447,14 @@ impl ClientQueryRegistration {
 #[must_use]
 pub struct ClientQueryClaim(ClientQueryRegistration);
 
+impl ClientQueryClaim {
+    pub fn registration(&self) -> &ClientQueryRegistration {
+        &self.0
+    }
+}
+
 pub enum ClientQueryStart {
+    Draining,
     Claimed(ClientQueryClaim),
     Cancelled,
     Unavailable,
@@ -457,7 +495,9 @@ pub struct ClientQueryObservation {
     pub user: Option<ClientQueryText>,
     pub source: Option<ClientQueryText>,
     pub query: Option<ClientQueryText>,
-    pub admission: Option<novarocks_workload_control::StatementAdmission>,
+    /// One read of the original statement's admission events for this row.
+    pub admission: Option<novarocks_query_admission::AdmissionObservation>,
+    pub results: Option<novarocks_query_results::ResultObservation>,
     /// Legacy protocol interval from registration to admission or settlement.
     pub queued: Duration,
     pub resource_group_wait: Duration,
@@ -484,6 +524,7 @@ impl ClientQueryObservation {
 
 #[derive(Debug)]
 pub struct ClientQueryDetail {
+    pub failure_message: Option<ClientQueryText>,
     pub observation: ClientQueryObservation,
     pub execution_started: Option<SystemTime>,
     pub elapsed: Duration,
@@ -491,6 +532,8 @@ pub struct ClientQueryDetail {
     pub attempts: Box<[StatementDetailAttempt]>,
     /// Root-stage facts kept when per-attempt backing was discarded.
     pub pruned_output_stage: Option<StatementDetailStage>,
+    /// The slowest optimizer rules and steps first. Empty when pruned.
+    pub optimizer_rules: Vec<OptimizerRuleSummary>,
     pub pruned: bool,
     pub storage_unavailable: bool,
 }
@@ -520,6 +563,8 @@ pub enum ClientQueryEvent {
 pub struct ClientQueryHistoryConfig {
     pub max_history: usize,
     pub min_expire_age: Duration,
+    /// How many optimizer rules a query detail lists. History keeps them all.
+    pub reported_rule_stats_limit: usize,
 }
 
 impl Default for ClientQueryHistoryConfig {
@@ -527,12 +572,14 @@ impl Default for ClientQueryHistoryConfig {
         Self {
             max_history: 100,
             min_expire_age: Duration::from_secs(15 * 60),
+            reported_rule_stats_limit: 10,
         }
     }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
 pub struct ClientQueryHistoryStatus {
+    pub failure_messages: ClientQueryTextBackingStatus,
     pub rows: usize,
     pub oldest_finished: Option<Instant>,
     pub next_expiry: Option<Instant>,
@@ -540,16 +587,18 @@ pub struct ClientQueryHistoryStatus {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum KillClientQueryError {
+    Authorization(novarocks_access_control::AccessError),
     InvalidId,
     UnknownRequester,
     PermissionDenied,
     NotFound,
     NotRunning,
-    Work(WorkError),
+    Work(StatementError),
 }
 
 #[doc(hidden)]
 pub trait ClientQueryLifecyclePort: Send + Sync {
+    fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals;
     fn register_client_query(
         &self,
         id: ClientQueryId,
@@ -587,7 +636,6 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
         &self,
         registration: &ClientQueryRegistration,
     ) -> Option<ClientQueryCancellation>;
-    fn retain_until_settlement(&self, statement: StatementToken, permit: QueryConcurrencyPermit);
     fn settle_client_query(
         &self,
         registration: &ClientQueryRegistration,
@@ -597,7 +645,7 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     fn record_admission(
         &self,
         statement: StatementToken,
-        admission: novarocks_workload_control::StatementAdmission,
+        admission: crate::cancellation::deadlines::StatementObservation,
     ) -> bool;
     fn record_client_query_event(
         &self,
@@ -607,31 +655,32 @@ pub trait ClientQueryLifecyclePort: Send + Sync {
     ) -> bool;
     fn request_query_cancellation(
         &self,
-        target: &str,
+        expected: &ClientQueryText,
         request: ManagementCancellationRequest,
         now: ClientQueryTime,
     ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError>;
     fn observe_client_query(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         columns: ClientQueryColumns,
         now: ClientQueryTime,
     ) -> Option<ClientQueryObservation>;
     fn observe_client_query_detail(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         pruned: bool,
         now: ClientQueryTime,
     ) -> ClientQueryDetailLookup;
-    fn next_client_query(
+    fn query_owner(
         &self,
-        principal: &str,
-        after: Option<&str>,
-        columns: ClientQueryColumns,
+        id: &str,
         now: ClientQueryTime,
-    ) -> Option<ClientQueryObservation>;
+    ) -> Option<(ClientQueryText, ClientQueryText)>;
+    fn next_query_owner(
+        &self,
+        after: Option<&str>,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryText, ClientQueryText)>;
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>>;
     fn client_query_history_status(&self) -> ClientQueryHistoryStatus;
     fn evict_client_query_history(&self, now: Instant) -> ClientQueryHistoryStatus;
@@ -672,8 +721,8 @@ impl EventTimes {
 
 struct ObservationTimes {
     registered_at: Instant,
-    resource_group_wait: Duration,
-    admission: Option<novarocks_workload_control::StatementAdmission>,
+    // History retains the event source because settlement precedes release.
+    admission: Option<crate::cancellation::deadlines::StatementObservation>,
     queued: Duration,
     analysis: Option<Duration>,
     planning: Option<Duration>,
@@ -695,12 +744,6 @@ impl ObservationTimes {
             admission: query.registration.admission().cloned(),
             registered_at: query.created.monotonic,
             queued: elapsed(query.created, times.admitted),
-            resource_group_wait: query
-                .registration
-                .admission()
-                .map_or(Duration::ZERO, |admission| {
-                    admission.wait_duration(now.monotonic.into())
-                }),
             analysis: times
                 .analysis_started
                 .map(|start| elapsed(start, times.analysis_finished)),
@@ -720,25 +763,33 @@ impl ObservationTimes {
     fn observation(
         &self,
         query_id: ClientQueryText,
-        state: ClientQueryState,
+        now: ClientQueryTime,
+        state: impl FnOnce(Option<&novarocks_query_admission::AdmissionObservation>) -> ClientQueryState,
         user: Option<ClientQueryText>,
         source: Option<ClientQueryText>,
         query: Option<ClientQueryText>,
         end: Option<SystemTime>,
         error: Option<ClientQueryFailure>,
     ) -> ClientQueryObservation {
+        let admission = self
+            .admission
+            .as_ref()
+            .map(|source| source.admission.snapshot());
         ClientQueryObservation {
             query_id,
-            state,
+            state: state(admission.as_ref()),
             user,
             source,
             query,
             end,
             error,
-            admission: self.admission.clone(),
+            resource_group_wait: admission.as_ref().map_or(Duration::ZERO, |facts| {
+                facts.wait_duration(now.monotonic.into())
+            }),
+            admission,
+            results: self.admission.as_ref().map(|source| source.results.clone()),
             registered_at: self.registered_at,
             queued: self.queued,
-            resource_group_wait: self.resource_group_wait,
             analysis: self.analysis,
             planning: self.planning,
             created: self.created,
@@ -761,7 +812,7 @@ struct LiveQuery {
     statement: Option<StatementToken>,
     // A protocol command or unwind can close the statement before its original
     // conclusion reaches history. Keep that same running place until then.
-    terminal_permit: Option<QueryConcurrencyPermit>,
+    decision: Option<Arc<StatementDecision>>,
     success_sealed: bool,
     last_heartbeat: Option<ClientQueryTime>,
     events: EventTimes,
@@ -769,25 +820,24 @@ struct LiveQuery {
 
 impl LiveQuery {
     fn observe(&self, columns: ClientQueryColumns, now: ClientQueryTime) -> ClientQueryObservation {
-        let state = if self.success_sealed {
-            ClientQueryState::Finishing
-        } else if self.events.admitted.is_some()
-            || self
-                .registration
-                .admission()
-                .is_some_and(|a| a.granted_at().is_some())
-        {
-            ClientQueryState::Running
-        } else {
-            ClientQueryState::Queued
-        };
         let text = columns
             .query
             .then(|| self.text.as_ref()?.upgrade().map(ClientQueryText))
             .flatten();
         ObservationTimes::snapshot(self, now).observation(
             self.id.clone(),
-            state,
+            now,
+            |admission| {
+                if self.success_sealed {
+                    ClientQueryState::Finishing
+                } else if self.events.admitted.is_some()
+                    || admission.is_some_and(|facts| facts.granted_at().is_some())
+                {
+                    ClientQueryState::Running
+                } else {
+                    ClientQueryState::Queued
+                }
+            },
             columns.user.then(|| self.user.clone()),
             self.source.as_ref().filter(|_| columns.source).cloned(),
             text,
@@ -797,26 +847,18 @@ impl LiveQuery {
     }
 }
 
-/// Evaluated while observing the original registration under the control lock.
-/// Decisions depend only on the supplied effective users and immutable policy.
-trait QueryAccess: Send + Sync {
-    fn can_view(&self, requester: &str, owner: &str) -> bool;
-    fn can_kill(&self, requester: &str, owner: &str) -> bool;
-}
-
-struct DefaultQueryAccess;
-
-impl QueryAccess for DefaultQueryAccess {
-    fn can_view(&self, _: &str, _: &str) -> bool {
-        true
-    }
-    fn can_kill(&self, _: &str, _: &str) -> bool {
-        true
-    }
+#[derive(Clone, Copy, Debug, Default)]
+pub struct ClientBusiness {
+    pub active: usize,
+    pub rejected: u64,
+    pub completed_during_drain: u64,
 }
 
 pub(super) struct ClientQueries {
-    access: Box<dyn QueryAccess>,
+    rejected: u64,
+    completed_during_drain: u64,
+    closed: bool,
+    changed: tokio::sync::watch::Sender<()>,
     brand: Arc<()>,
     active: BTreeMap<ClientQueryId, LiveQuery>,
     history: RecentClientQueries,
@@ -831,7 +873,10 @@ impl Default for ClientQueries {
 impl ClientQueries {
     pub(super) fn new(config: Option<ClientQueryHistoryConfig>) -> Self {
         Self {
-            access: Box::new(DefaultQueryAccess),
+            closed: false,
+            rejected: 0,
+            completed_during_drain: 0,
+            changed: tokio::sync::watch::Sender::new(()),
             brand: Arc::new(()),
             active: BTreeMap::new(),
             history: RecentClientQueries::new(config),
@@ -902,6 +947,7 @@ impl ClientQueries {
         &mut self,
         query: &ClientQueryId,
         token: StatementToken,
+        decision: Option<Arc<StatementDecision>>,
     ) -> Result<(), QueryControlError> {
         let live = self
             .active
@@ -914,6 +960,10 @@ impl ClientQueries {
             return Err(QueryControlError::ClientQueryCancelled);
         }
         live.statement = Some(token);
+        if let Some(decision) = &decision {
+            let _ = live.registration.0.decision.set(Arc::downgrade(decision));
+        }
+        live.decision = decision;
         Ok(())
     }
 
@@ -925,20 +975,18 @@ impl ClientQueries {
         query: &ClientQueryId,
         session: SessionToken,
         reason: QueryCancellationReason,
-    ) {
+    ) -> Option<ClientQueryRegistration> {
         if let Some(live) = self.active.get(query)
             && live.session == Some(session)
             && live.statement.is_some()
-            && live
-                .registration
-                .admission()
-                .is_some_and(|entry| entry.queued_at().is_some() && entry.granted_at().is_none())
             && live.registration.0.cancellation.get().is_none()
             && protocol_cancellation_error(&reason).is_some()
         {
             live.registration
-                .publish_cancellation(ClientQueryCancellation::Protocol(reason));
+                .record_cancellation(ClientQueryCancellation::Protocol(reason));
+            return Some(live.registration.clone());
         }
+        None
     }
 
     pub(super) fn seal(&mut self, query: &ClientQueryId, statement: StatementToken) {
@@ -950,7 +998,46 @@ impl ClientQueries {
     }
 }
 
+impl QueryApplicationControl {
+    /// Serialize closure with both POST and first GET. A claim is visible
+    /// before a session exists and remains visible until protocol settlement.
+    pub fn close_client_claims(&self) {
+        let changed = {
+            let mut state = self.lock();
+            state.client_queries.closed = true;
+            state.client_queries.changed.clone()
+        };
+        changed.send_replace(());
+    }
+
+    pub fn subscribe_client_business(&self) -> tokio::sync::watch::Receiver<()> {
+        self.lock().client_queries.changed.subscribe()
+    }
+
+    pub fn client_business(&self) -> ClientBusiness {
+        let state = self.lock();
+        let queries = &state.client_queries;
+        ClientBusiness {
+            active: queries
+                .active
+                .values()
+                .filter(|live| live.claimed.is_some())
+                .count(),
+            rejected: queries.rejected,
+            completed_during_drain: queries.completed_during_drain,
+        }
+    }
+
+    pub fn claimed_client_queries(&self) -> usize {
+        self.client_business().active
+    }
+}
+
 impl ClientQueryLifecyclePort for QueryApplicationControl {
+    fn optimizer_rule_totals(&self) -> &crate::optimizer_rules::OptimizerRuleTotals {
+        &self.rule_totals
+    }
+
     fn register_client_query(
         &self,
         id: ClientQueryId,
@@ -960,6 +1047,10 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         time: ClientQueryTime,
     ) -> Result<ClientQueryRegistration, QueryControlError> {
         let mut state = self.lock();
+        if state.client_queries.closed {
+            state.client_queries.rejected += 1;
+            return Err(QueryControlError::Draining);
+        }
         if state.by_client_query.contains_key(&id)
             || state.client_queries.reserve_unclaimed_identity(&id)
         {
@@ -978,7 +1069,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             claimed: None,
             session: None,
             statement: None,
-            terminal_permit: None,
+            decision: None,
             success_sealed: false,
             last_heartbeat: Some(time),
             events: EventTimes::default(),
@@ -1006,6 +1097,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         time: ClientQueryTime,
     ) -> ClientQueryStart {
         let mut state = self.lock();
+        let closed = state.client_queries.closed;
         let Some(query) = state.client_queries.live_for(registration) else {
             return ClientQueryStart::Unavailable;
         };
@@ -1015,7 +1107,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if query.claimed.is_some() {
             return ClientQueryStart::Unavailable;
         }
+        if closed {
+            state.client_queries.rejected += 1;
+            return ClientQueryStart::Draining;
+        }
         query.claimed = Some(time);
+        let changed = state.client_queries.changed.clone();
+        drop(state);
+        changed.send_replace(());
         ClientQueryStart::Claimed(ClientQueryClaim(registration.clone()))
     }
 
@@ -1070,7 +1169,9 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         {
             return false;
         }
-        registration.publish_cancellation(ClientQueryCancellation::Protocol(reason));
+        registration.record_cancellation(ClientQueryCancellation::Protocol(reason));
+        drop(state);
+        registration.notify_cancellation();
         true
     }
 
@@ -1085,24 +1186,6 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             registration.0.cancellation.get().cloned()
         } else {
             None
-        }
-    }
-
-    fn retain_until_settlement(&self, statement: StatementToken, permit: QueryConcurrencyPermit) {
-        let mut state = self.lock();
-        let state = &mut *state;
-        let Some(session) = state.sessions.get(&statement.session().key()) else {
-            return;
-        };
-        let crate::session_control::SessionOrigin::ClientStatement(id) = &session.origin;
-        if let Some(query) = state.client_queries.active.get_mut(id)
-            && query.statement == Some(statement)
-        {
-            assert!(
-                query.terminal_permit.is_none(),
-                "one original statement permit"
-            );
-            query.terminal_permit = Some(permit);
         }
     }
 
@@ -1143,18 +1226,50 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             .execution
             .upgrade()
             .expect("original execution information belongs to the active delivery");
-        execution.settle(matches!(conclusion, ClientQueryConclusion::Finished));
+        let decision = live.decision.take();
+        if live.claimed.is_some() {
+            if queries.closed {
+                queries.completed_during_drain += 1;
+            }
+            if decision.as_ref().is_some_and(|d| {
+                matches!(
+                    d.place.outcome(),
+                    novarocks_query_admission::DecisionOutcome::Failed(reason, _) if reason.is_rejection()
+                )
+            }) {
+                queries.rejected += 1;
+            }
+        }
+        if let Some(decision) = &decision {
+            decision.freeze_silent();
+        }
+        let deadline = decision
+            .as_ref()
+            .and_then(|decision| decision.cancellation().deadline())
+            .map(tokio::time::Instant::into_std);
+        execution.settle(
+            matches!(conclusion, ClientQueryConclusion::Finished),
+            deadline,
+            self.termination_timeout,
+        );
         registration
             .0
             .conclusion
             .set(conclusion.clone())
             .expect("single protocol conclusion");
-        let permit = live.terminal_permit.take();
+        let rules = decision
+            .as_ref()
+            .map(|decision| decision.rule_summaries())
+            .unwrap_or_default();
+        let changed = queries.changed.clone();
         let released = queries
             .history
-            .retain(live, conclusion.failure(), time, execution);
+            .retain(live, conclusion.failure(), time, execution, rules);
         drop(state);
-        drop(permit);
+        if let Some(decision) = decision {
+            decision.publish_settlement();
+        }
+        changed.send_replace(());
         drop(released);
         Some(conclusion)
     }
@@ -1162,7 +1277,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
     fn record_admission(
         &self,
         statement: StatementToken,
-        admission: novarocks_workload_control::StatementAdmission,
+        admission: crate::cancellation::deadlines::StatementObservation,
     ) -> bool {
         let state = self.lock();
         let Some(session) = state.sessions.get(&statement.session().key()) else {
@@ -1202,17 +1317,11 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
 
     fn request_query_cancellation(
         &self,
-        target: &str,
+        expected: &ClientQueryText,
         request: ManagementCancellationRequest,
         now: ClientQueryTime,
     ) -> Result<Option<Arc<ManagementCancellationReceipt>>, KillClientQueryError> {
-        if target.is_empty()
-            || !target
-                .bytes()
-                .all(|byte| byte == b'_' || byte.is_ascii_lowercase() || byte.is_ascii_digit())
-        {
-            return Err(KillClientQueryError::InvalidId);
-        }
+        let target = expected.as_str();
         let state = self.lock();
         let (user, reason) = match &request {
             ManagementCancellationRequest::SqlKill { requester, .. } => {
@@ -1247,14 +1356,14 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 .history
                 .get_live(target, now.monotonic)
                 .ok_or(KillClientQueryError::NotFound)?;
-            return if queries.access.can_kill(&user, historical.user.as_str()) {
+            return if Arc::ptr_eq(&expected.0, &historical.id.0) {
                 Err(KillClientQueryError::NotRunning)
             } else {
-                Err(KillClientQueryError::PermissionDenied)
+                Err(KillClientQueryError::NotFound)
             };
         };
-        if !queries.access.can_kill(&user, live.user.as_str()) {
-            return Err(KillClientQueryError::PermissionDenied);
+        if !Arc::ptr_eq(&expected.0, &live.id.0) {
+            return Err(KillClientQueryError::NotFound);
         }
         // A live target may already have a winner. A management request is
         // still accepted, but only the winner can publish a receipt. The SQL
@@ -1262,6 +1371,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         if live.success_sealed || live.registration.0.cancellation.get().is_some() {
             return Ok(None);
         }
+        let mut pending = None;
         let cut = if let Some(statement) = live.statement {
             let Some(active) = state
                 .sessions
@@ -1279,10 +1389,15 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             ) {
                 return Ok(None);
             }
-            match active.cancellation.request(reason) {
-                QueryCancelOutcome::Requested => {}
+            let cancellation = active.cancellation.clone();
+            match cancellation.record(reason) {
+                QueryCancelOutcome::Requested => pending = Some(cancellation),
                 QueryCancelOutcome::Failed(error) => return Err(KillClientQueryError::Work(error)),
-                _ => return Ok(None),
+                _ => {
+                    drop(state);
+                    cancellation.notify();
+                    return Ok(None);
+                }
             }
             ManagementCancellationCut::Statement(statement)
         } else if live.claimed.is_some() {
@@ -1296,68 +1411,82 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
             query: live.registration.id().clone(),
             cut,
         });
-        live.registration
-            .publish_cancellation(ClientQueryCancellation::Management(Arc::clone(&receipt)));
+        let registration = live.registration.clone();
+        registration.record_cancellation(ClientQueryCancellation::Management(Arc::clone(&receipt)));
+        drop(state);
+        registration.notify_cancellation();
+        if let Some(cancellation) = pending {
+            cancellation.notify();
+        }
         Ok(Some(receipt))
     }
 
     fn observe_client_query(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         columns: ClientQueryColumns,
         now: ClientQueryTime,
     ) -> Option<ClientQueryObservation> {
         let state = self.lock();
         let queries = &state.client_queries;
-        if let Some(live) = queries.active.get(id) {
+        if let Some(live) = queries.active.get(expected.as_str()) {
             return (live.created.monotonic <= now.monotonic
-                && queries.access.can_view(principal, live.user.as_str()))
+                && Arc::ptr_eq(&expected.0, &live.id.0))
             .then(|| live.observe(columns, now));
         }
         queries
             .history
-            .get_live(id, now.monotonic)
-            .filter(|row| queries.access.can_view(principal, row.user.as_str()))
-            .map(|row| row.observe(columns))
+            .get_live(expected.as_str(), now.monotonic)
+            .filter(|row| Arc::ptr_eq(&expected.0, &row.id.0))
+            .map(|row| row.observe(columns, now))
     }
 
-    fn next_client_query(
+    fn query_owner(
         &self,
-        principal: &str,
-        after: Option<&str>,
-        columns: ClientQueryColumns,
+        id: &str,
         now: ClientQueryTime,
-    ) -> Option<ClientQueryObservation> {
+    ) -> Option<(ClientQueryText, ClientQueryText)> {
+        let state = self.lock();
+        let queries = &state.client_queries;
+        if let Some(query) = queries.active.get(id) {
+            return (query.created.monotonic <= now.monotonic)
+                .then(|| (query.id.clone(), query.user.clone()));
+        }
+        queries
+            .history
+            .get_live(id, now.monotonic)
+            .map(|row| (row.id.clone(), row.user.clone()))
+    }
+
+    fn next_query_owner(
+        &self,
+        after: Option<&str>,
+        now: ClientQueryTime,
+    ) -> Option<(ClientQueryText, ClientQueryText)> {
         let state = self.lock();
         let queries = &state.client_queries;
         let range = (
             after.map_or(Bound::Unbounded, Bound::Excluded),
             Bound::Unbounded,
         );
-        let live = queries.active.range::<str, _>(range).find(|(_, query)| {
-            query.created.monotonic <= now.monotonic
-                && queries.access.can_view(principal, query.user.as_str())
-        });
-        let recent = queries.history.next(
-            |owner| queries.access.can_view(principal, owner),
-            after,
-            now.monotonic,
-        );
+        let live = queries
+            .active
+            .range::<str, _>(range)
+            .find(|(_, query)| query.created.monotonic <= now.monotonic);
+        let recent = queries.history.next(after, now.monotonic);
         match (live, recent) {
             (Some((key, live)), Some(row)) if key.as_str() < row.id.as_str() => {
-                Some(live.observe(columns, now))
+                Some((live.id.clone(), live.user.clone()))
             }
-            (_, Some(row)) => Some(row.observe(columns)),
-            (Some((_, live)), None) => Some(live.observe(columns, now)),
+            (_, Some(row)) => Some((row.id.clone(), row.user.clone())),
+            (Some((_, live)), None) => Some((live.id.clone(), live.user.clone())),
             _ => None,
         }
     }
 
     fn observe_client_query_detail(
         &self,
-        principal: &str,
-        id: &str,
+        expected: &ClientQueryText,
         pruned: bool,
         now: ClientQueryTime,
     ) -> ClientQueryDetailLookup {
@@ -1368,12 +1497,12 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
         };
         let state = self.lock();
         let queries = &state.client_queries;
-        if let Some(live) = queries.active.get(id) {
+        if let Some(live) = queries.active.get(expected.as_str()) {
             if live.created.monotonic > now.monotonic {
                 return ClientQueryDetailLookup::Missing;
             }
-            if !queries.access.can_view(principal, live.user.as_str()) {
-                return ClientQueryDetailLookup::Forbidden;
+            if !Arc::ptr_eq(&expected.0, &live.id.0) {
+                return ClientQueryDetailLookup::Missing;
             }
             let execution = live.registration.0.execution.upgrade();
             let (snapshot, attempts, storage_unavailable) = execution.as_ref().map_or_else(
@@ -1381,6 +1510,7 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 |execution| execution.detail_observation(pruned),
             );
             return ClientQueryDetailLookup::Found(ClientQueryDetail {
+                failure_message: None,
                 observation: live.observe(COLUMNS, now),
                 execution_started: live
                     .events
@@ -1392,17 +1522,30 @@ impl ClientQueryLifecyclePort for QueryApplicationControl {
                 execution: snapshot,
                 attempts,
                 pruned_output_stage: None,
+                optimizer_rules: match &live.decision {
+                    Some(decision) if !pruned => {
+                        let mut rules = decision.rule_summaries();
+                        rules.truncate(queries.history.reported_rule_stats_limit());
+                        rules
+                    }
+                    _ => Vec::new(),
+                },
                 pruned,
                 storage_unavailable,
             });
         }
-        let Some(row) = queries.history.get_live(id, now.monotonic) else {
+        let Some(row) = queries.history.get_live(expected.as_str(), now.monotonic) else {
             return ClientQueryDetailLookup::Missing;
         };
-        if !queries.access.can_view(principal, row.user.as_str()) {
-            return ClientQueryDetailLookup::Forbidden;
+        if !Arc::ptr_eq(&expected.0, &row.id.0) {
+            return ClientQueryDetailLookup::Missing;
         }
-        ClientQueryDetailLookup::Found(row.detail(COLUMNS, pruned))
+        ClientQueryDetailLookup::Found(row.detail(
+            COLUMNS,
+            now,
+            pruned,
+            queries.history.reported_rule_stats_limit(),
+        ))
     }
 
     fn subscribe_client_query_history(&self) -> tokio::sync::watch::Receiver<Option<Instant>> {

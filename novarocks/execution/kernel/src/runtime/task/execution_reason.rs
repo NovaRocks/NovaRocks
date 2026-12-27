@@ -46,8 +46,8 @@ pub(crate) enum ExecutionReason {
         reason = "Stable Execution failure reason slot retained after its producer retired; never renumber or reuse."
     )]
     SourceColumnCount = 20,
-    ReceiverUnexpectedRootGrant = 21,
-    FilterArrow = 24,
+    // 21 retired with the Root input grant and must not be reused.
+    // 24 was the Arrow record-batch filter failure.
     #[expect(
         dead_code,
         reason = "Stable Execution failure reason slot retained after its producer retired; never renumber or reuse."
@@ -79,24 +79,10 @@ pub(crate) enum ExecutionReason {
         reason = "Stable Execution failure reason retained after its producer retired; never renumber or reuse."
     )]
     JoinRowIdExtent = 31,
-    LocalExchangeMissingBinding = 32,
-    AsyncSinkInvalidCapacity = 40,
-    AsyncSinkNotActivated = 41,
-    AsyncSinkReceiverClosed = 42,
-    AsyncSinkMissingPermit = 43,
-    AsyncSinkInputAfterFinish = 44,
-    AsyncSinkInterrupted = 46,
-    AsyncSinkPanicked = 47,
-    StatisticsInputAfterFinish = 48,
-    StatisticsMissingRootGrant = 49,
-    ReceiverMissingRootGrant = 50,
-    ReceiverForeignRootTask = 51,
+    // 40-47 retired with the async sink operator and must not be reused.
+    // 50 and 51 retired with the Root input grant and must not be reused.
     RootInvalidDop = 52,
-    RootInputAfterFinish = 53,
-    RootFinishUnderflow = 54,
-    RootNotActivated = 55,
-    #[cfg(test)]
-    TestWriteFailure = 60,
+    // 53 and 55 retired with the Root encoder pool and must not be reused.
     FragmentIoUnavailable = 70,
     FragmentIoTimeout = 71,
     FragmentIoRemoteRejected = 72,
@@ -107,18 +93,17 @@ pub(crate) enum ExecutionReason {
     FanoutInputClosed = 92,
     FanoutBranchOutput = 93,
     FanoutInvalidRoute = 94,
-    FanoutCleanupPanicked = 95,
+    // 95 retired with the old operator exit and must not be reused.
     FanoutEmptyBranches = 96,
     ChildInputSlotOccupied = 121,
     ChildUnexpectedInputRequest = 122,
-    ChildInvalidExitWatch = 123,
-    ChildCleanupPanicked = 124,
+    // 123-124 retired with the old operator exit and must not be reused.
     WriterPartialDemandClosed = 125,
     TableFinishFinalInputClosed = 126,
     TableFinishEarlyFinalOutput = 127,
     DriverPanicked = 128,
     DriverExitHookPanicked = 129,
-    DriverDuplicateRootGrant = 130,
+    // 130 retired with the old operator exit and must not be reused.
     DriverMissingOperator = 131,
     DriverTerminalOutput = 132,
     SourcePageChannels = 133,
@@ -126,7 +111,7 @@ pub(crate) enum ExecutionReason {
     SourcePageBinding = 135,
     ExecutionRuntimeMissing = 136,
     DriverExecutorShutdown = 137,
-    DriverUnrequestedCancellation = 138,
+    // 138 retired with the old operator exit and must not be reused.
     DriverDeadlineExceeded = 139,
     DriverMissingObservable = 140,
     DriverDependencyScheduleRefused = 141,
@@ -134,8 +119,7 @@ pub(crate) enum ExecutionReason {
     PipelineMultipleEndpoint = 143,
     PipelineMissingEndpoint = 144,
     PipelineEndpointPosition = 145,
-    RootDopRebound = 146,
-    RootMetadataExtent = 147,
+    // 146 and 147 retired with the Root sink layout estimate.
     BindingMissingAssignment = 152,
     BindingExtraAssignment = 153,
     BindingWrongAssignmentKind = 154,
@@ -193,23 +177,16 @@ pub(crate) enum ExecutionReason {
     NestedLoopRowIdExtent = 182,
     ChunkMissingSlot = 183,
     ChunkInvalidColumnIndex = 184,
-    OperatorMemoryTrackerMissing = 185,
     SeriesDuplicateBounds = 193,
     // 194 and 195 retired with runtime-configured series batch sizing.
     SeriesInputPort = 196,
     SeriesArrow = 197,
     SeriesAlreadyFailed = 198,
-    TableCursorCapacity = 199,
-    TableCursorErrorOrdinal = 200,
-    TableCursorRowAfterCompletion = 201,
-    TableCursorDuplicateCompletion = 202,
-    TableCursorIncompleteParents = 203,
-    TableCursorArrow = 204,
-    TableCursorOutputExtent = 205,
-    TableCursorInputPort = 206,
-    TableCursorAlreadyFailed = 207,
+    // 199-203 and 205 retired with paged table cursor negotiation.
+    TableArrow = 204,
+    TableInputPort = 206,
+    TableAlreadyFailed = 207,
     // 208 and 209 retired with runtime-configured table function batch sizing.
-    ChunkSplitExceedsCharge = 210,
     ChunkSplitExceedsReservation = 211,
     #[expect(
         dead_code,
@@ -280,19 +257,10 @@ pub(crate) enum ExecutionReason {
     RepeatSchemaMissingBinding = 269,
     #[cfg(test)]
     RepeatSchemaNullDeclaration = 270,
-    SortKeyMissingDeclaration = 271,
-    SortKeyMissingChild = 272,
-    SortKeyMapChild = 273,
-    SortKeyMapDeclaration = 274,
-    SortKeyMapWrapper = 275,
-    SortKeyPhysicalWrapper = 276,
-    SortKeyLargeIntWidth = 277,
-    SortKeyArrow = 278,
-    SortKeyArrowMemory = 279,
+    // 271..=279 retired with per-sort key encoding.
     FinishRelation = 280,
     FinishCoverage = 281,
     FinishFinalGroups = 282,
-    FinishRootArtifact = 283,
     FinishBinding = 284,
     FinishArrow = 285,
     FinishArrowMemory = 286,
@@ -310,15 +278,7 @@ pub(crate) enum ExecutionReason {
     WriterArrowMemory = 298,
     WriterArrowOffset = 299,
     WriterArrowUnexpected = 300,
-    UnpivotIpcBytes = 301,
-    UnpivotIpcRows = 302,
-    UnpivotIpcMemory = 303,
-    UnpivotIpcOffset = 304,
-    UnpivotIpcUnexpected = 305,
-    UnpivotIpcShape = 306,
-    UnpivotContract = 307,
-    UnpivotLimit = 308,
-    UnpivotLiteralOffset = 309,
+
     #[cfg(test)]
     RepeatConfiguration = 310,
     #[cfg(test)]
@@ -384,7 +344,7 @@ pub(crate) enum ExecutionReason {
     AggregateViewType = 346,
     RootStorageCarrier = 351,
     RootStorageOwner = 352,
-    RootStorageByteBound = 353,
+    // 353 retired with the root storage quote.
     RootStorageWorkBound = 354,
     // 355..=357 retired with the old Exchange send queue; never reuse.
     ExchangeStreamContract = 358,
@@ -577,17 +537,16 @@ pub(crate) enum ExecutionReason {
     WindowKernelOutputContract = 499,
     WindowArrowAllocation = 500,
     // 502-504 are reserved for the retired Variant getter kernel.
+    #[cfg(test)]
     AnalyticContract = 505,
+    #[cfg(test)]
     AnalyticKeyExtent = 507,
     AnalyticArrowContract = 508,
     AnalyticArrowAllocation = 509,
+    #[cfg(test)]
     AnalyticRowIndexExtent = 511,
     ExecutorDrainDeadline = 513,
-    StatisticsContract = 536,
-    StatisticsResultLimit = 537,
-    StatisticsArtifactExtent = 538,
-    StatisticsArrowContract = 540,
-    StatisticsArrowAllocation = 541,
+    // 537 retired with the statistics result credit.
     // 544 is reserved for the retired derived Variant Scan output.
     FilterOperationContract = 546,
     FilterArrowContract = 547,
@@ -600,12 +559,7 @@ pub(crate) enum ExecutionReason {
     ValuesArrayBacking = 556,
     ValuesArrowAllocation = 557,
     InjectedCleanupFailure = 559,
-    ObserverBackingReservation = 560,
-    ObserverBackingLayout = 561,
-    ObserverBackingCapacity = 562,
-    ObserverInvalidCapacity = 563,
-    ObserverCapacityExceeded = 564,
-    ObserverBoundedRequired = 565,
+    // 560-565 retired with the bounded observable and must not be reused.
     TaskControlObservedStop = 566,
     TaskControlIdentityMismatch = 567,
     SplitPlanNodeMismatch = 568,
@@ -619,72 +573,33 @@ pub(crate) enum ExecutionReason {
     MissingTaskExecutionControl = 576,
     SplitConsumptionGateAlreadyHeld = 578,
     RootInputChunkDropPanicked = 587,
-    RootInputPermitDropPanicked = 588,
-    RootInputSubmissionContract = 589,
+    // 588 and 589 retired with the Root input grant and must not be reused.
     ChildMissingFailurePort = 590,
     ChildFailurePortChanged = 591,
     FanoutMissingFailurePort = 592,
     FanoutFailurePortChanged = 593,
-    DriverDroppedWithPendingExit = 594,
-    WriterExitUnresolved = 595,
-    RootInputExitObserverChanged = 596,
-    RootInputExitObserverPanicked = 597,
+    // 594-595 retired with the old operator exit, 596 and 597 with the Root
+    // input grant. They must not be reused.
     PipelineFinisherCallPanicked = 598,
     PipelineFinisherCaptureDropPanicked = 599,
     WallTimeCallPanicked = 600,
     WallTimeCaptureDropPanicked = 601,
-    TerminalPublisherCallPanicked = 602,
-    TerminalPublisherCaptureDropPanicked = 603,
-    FragmentResourceHookPanicked = 604,
-    FragmentResourceHolderDropPanicked = 605,
+    // 602-605 are retired.
     ProgressCallPanicked = 606,
     ProgressCaptureDropPanicked = 607,
     CompletionRoleBindingConflict = 608,
-    PreparedDrainMissingOwner = 609,
-    PreparedDrainBeforeConclusion = 610,
-    RootReadinessNotificationPanicked = 611,
-    RootReadinessNotificationInvariant = 612,
+    // 609-612 are retired.
     SummaryCount = 613,
     SummaryContract = 614,
     FanoutRequiredBranchWithdrawn = 615,
-    // Taskless completion is test-only; 639 and 640 remain reserved in production.
-    #[cfg(test)]
-    SettlementContinuationPanicked = 639,
-    #[cfg(test)]
-    CompletionWorkUnresolved = 640,
+    // 639 and 640 are retired.
     TaskExecutionOwnerRetired = 641,
     ReceiverConstructionClosed = 642,
-    UnpivotExtension = 616,
-    UnpivotExtensionAllocation = 617,
-    DriverStartRuntimeMetadata = 646,
-    DriverStartInitialFailurePublication = 647,
-    DriverStartInitialFailureCaptureDrop = 648,
-    DriverStartAttachment = 649,
-    DriverStartActivation = 650,
-    DriverRetirementFinish = 651,
-    DriverRetirementSchedulerForget = 652,
-    DriverRetirementPendingFinish = 653,
-    DriverRetirementDriverDrop = 654,
-    DriverRetirementContextDrop = 655,
-    DriverRetirementLeaseDrop = 656,
-    DriverRetirementCompletion = 657,
-    DriverRetirementSchedulerShutdown = 658,
-    DriverRetirementSchedulerDrop = 659,
-    DriverRetirementCompletionDrop = 660,
-    DriverStartDuplicateSubmission = 661,
-    DriverRetirementRetainedWork = 662,
-    DriverRetirementFailureFinish = 663,
-    DriverRetirementFailureDrop = 664,
-    DriverParking = 665,
-    DriverStartExecutorAdmission = 666,
-    DriverRetirementControlDrop = 667,
-    DriverStartControlDrop = 668,
-    DriverActivationControlDrop = 669,
-    DriverParkingControlDrop = 670,
+    // 646-670 retired with the old operator exit and must not be reused.
     SetOperationStageContract = 671,
     #[cfg(test)]
     MvAggregateStateInconsistent = 672,
-    SortKeyNumberValue = 673,
+    // 673 retired with per-sort key encoding.
     DriverNoProgressObligation = 674,
     DriverControlPageWithoutProgress = 675,
 }

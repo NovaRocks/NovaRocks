@@ -20,9 +20,10 @@
 use crate::{failure::query_failure, start::LogicalConclusion};
 use novarocks_coordination_types::{AttemptStopReason, QueryExecutionError, QueryFailureReason};
 
-/// Payload-free projection of all existing workload cancellation reasons.
+/// Original cancellation reason without workload authority or requester identity.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum LogicalCancellationReason {
+    ClusterMemory(novarocks_coordination_types::ClusterMemoryFailure),
     DeadlineExceeded,
     CoordinatorDrainDeadlineExceeded,
     ServerShutdown,
@@ -45,6 +46,13 @@ pub struct CancellationDecision {
 pub fn cancellation_decision(reason: LogicalCancellationReason) -> CancellationDecision {
     use LogicalCancellationReason as R;
     let (conclusion, stop, failure) = match reason {
+        R::ClusterMemory(reason) => (
+            LogicalConclusion::Failed,
+            AttemptStopReason::LogicalExecutionFailed,
+            QueryExecutionError::from_execution(
+                novarocks_coordination_types::ExecutionFailureInput::cluster_memory(reason),
+            ),
+        ),
         R::DeadlineExceeded => (
             LogicalConclusion::Failed,
             AttemptStopReason::Deadline,

@@ -21,12 +21,12 @@ use super::{ConnectorError, OriginalResultCheckError};
 use std::{error::Error, fmt};
 
 pub enum ConnectorScopedBeginCause {
-    Provider(ConnectorError),
+    Connector(ConnectorError),
     OriginalResult(OriginalResultCheckError),
 }
 impl From<ConnectorError> for ConnectorScopedBeginCause {
     fn from(e: ConnectorError) -> Self {
-        Self::Provider(e)
+        Self::Connector(e)
     }
 }
 impl From<OriginalResultCheckError> for ConnectorScopedBeginCause {
@@ -37,7 +37,7 @@ impl From<OriginalResultCheckError> for ConnectorScopedBeginCause {
 impl fmt::Debug for ConnectorScopedBeginCause {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.write_str(match self {
-            Self::Provider(_) => "scoped provider failure",
+            Self::Connector(_) => "scoped connector failure",
             Self::OriginalResult(_) => "scoped original result failure",
         })
     }
@@ -50,7 +50,7 @@ impl fmt::Display for ConnectorScopedBeginCause {
 impl Error for ConnectorScopedBeginCause {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         Some(match self {
-            Self::Provider(e) => e,
+            Self::Connector(e) => e,
             Self::OriginalResult(e) => e,
         })
     }
@@ -59,7 +59,7 @@ impl Error for ConnectorScopedBeginCause {
 impl novarocks_failure_types::FailureProjection for ConnectorScopedBeginCause {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         match self {
-            Self::Provider(error) => error.failure_fact(),
+            Self::Connector(error) => error.failure_fact(),
             Self::OriginalResult(error) => error.failure_fact(),
         }
     }

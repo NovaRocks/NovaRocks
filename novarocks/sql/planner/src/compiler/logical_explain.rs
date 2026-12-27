@@ -17,6 +17,9 @@
 
 //! Logical EXPLAIN's pure catalog observation and original analysis terminal.
 
+mod estimates;
+pub use estimates::{SqlColumnEstimates, SqlOutputEstimates};
+
 use super::{
     CatalogRelationFact, CatalogRelationNeed, ExplainLevel, SqlAnalyzeRequest, SqlCompileControl,
     SqlCompileError, SqlCompileIntent, SqlCompiler, SqlFunctionCatalog, SqlPlannerTableSnapshot,
@@ -97,7 +100,7 @@ impl SqlLogicalExplainCatalog {
             0,
             qualifications,
         )?
-        .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
         if allow_fresh_mv_storage {
             catalog.allow_fresh_mv_storage();
         }
@@ -170,34 +173,33 @@ impl SqlLogicalExplainCatalog {
         environment: SqlPlanningEnvironment,
         level: ExplainLevel,
     ) -> Result<Vec<String>, SqlCompileError> {
-        self.finish_with_table_arguments(
+        self.bind_with_table_arguments(
             facts,
             functions,
             sealed_functions,
             policy,
             environment,
-            level,
             |_| {
                 Err(SqlCompileError::InvalidRequest(
                     "Logical EXPLAIN requires the original table argument evaluator".into(),
                 ))
             },
         )
+        .and_then(|bound| bound.explain(level))
     }
 
-    pub fn finish_with_table_arguments(
+    pub fn bind_with_table_arguments(
         self,
         facts: &[CatalogRelationFact],
         functions: &dyn SqlFunctionCatalog,
         sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
         policy: novarocks_functions::ConstantValidation,
         environment: SqlPlanningEnvironment,
-        level: ExplainLevel,
         evaluate: impl FnOnce(
             Box<[super::TableSequenceArgumentNeed]>,
         )
             -> Result<Box<[super::TableSequenceArgumentFact]>, SqlCompileError>,
-    ) -> Result<Vec<String>, SqlCompileError> {
+    ) -> Result<super::SqlBoundQuery, SqlCompileError> {
         use super::table_sequence::TableSequencePass;
         self.control.check()?;
         let facts = self.catalog.fact_catalog(facts)?;
@@ -224,12 +226,12 @@ impl SqlLogicalExplainCatalog {
                 self.control.clone(),
             );
             request.table_sequence = Some(pass);
-            let analyzed = SqlCompiler::analyze_with_table_sequence(request);
+            let analyzed = SqlCompiler::bind_query(request);
             if !matches!(analyzed, Ok(None)) {
                 self.control
                     .observe_final_plan(super::SqlFinalPlanEvent::AnalysisFinished);
             }
-            analyzed?.map(|output| output.into_complete()).transpose()
+            analyzed
         };
         let pass = TableSequencePass::request(
             std::sync::Arc::clone(&sealed_functions),
@@ -266,7 +268,7 @@ impl SqlLogicalExplainCatalog {
             pass.check_consumed()?;
             analyzed
         };
-        analyzed.into_explain_lines(level, true, &self.control)
+        Ok(analyzed)
     }
 }
 
@@ -289,7 +291,9 @@ mod tests {
 
     #[test]
     fn logical_catalog_terminal_keeps_the_original_logical_analysis_result() {
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let installation = installation![Identity];
+
+        let functions = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let control = SqlCompileControl::unbounded();
         let source =
             SqlLogicalExplainCatalog::try_new(query("SELECT 1 AS a"), session(), control.clone())
@@ -299,7 +303,7 @@ mod tests {
             .finish(
                 &[],
                 functions,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 SqlPlanningEnvironment::Distributed,
                 ExplainLevel::Normal,
@@ -314,7 +318,7 @@ mod tests {
             SqlPlanningEnvironment::Distributed,
             &snapshot,
             functions,
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.clone(),
             None,
             crate::constant::test_constant_policy(),
             control.clone(),
@@ -330,6 +334,8 @@ mod tests {
 
     #[test]
     fn logical_explain_carries_admitted_session_through_catalog_and_final_analysis() {
+        let installation = installation![Text];
+
         let sql = "WITH SESSION sql_mode = concat('3', '2') SELECT 1 AS a";
         let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
         let mut effective = session();
@@ -346,8 +352,8 @@ mod tests {
         let lines = logical
             .finish(
                 &[],
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 SqlPlanningEnvironment::Distributed,
                 ExplainLevel::Normal,
@@ -358,7 +364,9 @@ mod tests {
 
     #[test]
     fn logical_catalog_terminal_requires_the_exact_declared_observation() {
-        let functions = crate::functions::builtin_sql_function_catalog();
+        let installation = installation![Identity];
+
+        let functions = installation.metadata() as &dyn crate::compiler::SqlFunctionCatalog;
         let source = SqlLogicalExplainCatalog::try_new(
             query("SELECT * FROM orders"),
             session(),
@@ -371,8 +379,7 @@ mod tests {
                 .finish(
                     &[],
                     functions,
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    installation.clone(),
                     crate::constant::test_constant_policy(),
                     SqlPlanningEnvironment::Distributed,
                     ExplainLevel::Normal

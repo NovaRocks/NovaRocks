@@ -42,7 +42,7 @@ fn current_nonaggregate_publication_allows_dangling_root_repair() {
     .build()
     .unwrap();
     let catalog = CatalogHandle::new(
-        published.source_revision().target.instance_id.clone(),
+        published.source_revision().target.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
     let mut view = observed_current_keyed(&published, catalog.clone()).view;
@@ -124,7 +124,7 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
     assert_eq!(publication.inputs, expected_inputs);
     assert_eq!(publication.logical_result_rows, Some(740));
     let payload = encode_publication_payload(publication, b).unwrap();
-    assert_eq!(payload.len(), 25);
+    assert_eq!(payload.len(), 27);
     let standard = publication.refresh_state.as_ref().unwrap();
     assert_eq!(standard.source_states.len(), 1);
     assert_eq!(
@@ -140,9 +140,9 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
     );
     let set = keyed_publication_document_set(facts.versions(), publication).unwrap();
     assert_eq!(set.records.len(), 1);
-    assert_eq!(snapshot_record_frame(&set.records[0]).len(), 101);
+    assert_eq!(snapshot_record_frame(&set.records[0]).len(), 103);
     let catalog = CatalogHandle::new(
-        facts.source_revision().target.instance_id.clone(),
+        facts.source_revision().target.catalog_name.clone(),
         CatalogVersion::from_bytes([1; 32]),
     );
     let restored =
@@ -162,18 +162,8 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
         assert_eq!(before.identity(), after.identity());
         assert_eq!(before.content(), after.content());
     }
-    let projection = StoredKeyedMvProjection {
-        mv_id: 7,
-        facts: facts.clone(),
-    };
-    let encoded_projection = crate::state_store_repository::codec::encode_keyed_projection(
-        uuid::Uuid::from_u128(7),
-        &projection,
-    )
-    .unwrap();
-    assert!(encoded_projection.as_bytes().len() > 65_536);
     eprintln!(
-        "P04 component documents: occurrences={}, outputs={}, items={}, sql_bytes={}, L_bytes={}, B_bytes={}, P_bytes={}, record_frame_bytes={}, projection_bytes={}",
+        "P04 component documents: occurrences={}, outputs={}, items={}, sql_bytes={}, L_bytes={}, B_bytes={}, P_bytes={}, record_frame_bytes={}",
         b.occurrences.len(),
         b.outputs.len(),
         items,
@@ -182,7 +172,6 @@ fn p04_union_documents_cross_legacy_sizes_and_keep_exact_current_facts() {
         facts.versions().binding.content().len(),
         payload.len(),
         snapshot_record_frame(&set.records[0]).len(),
-        encoded_projection.as_bytes().len(),
     );
 }
 
@@ -206,4 +195,30 @@ fn semantic_definition_identity_covers_the_document_header() {
             .references()
             .is_empty()
     );
+}
+
+#[test]
+fn binding_the_confirmed_view_changes_only_the_uuid_and_preserves_unpublished_storage() {
+    let (catalog, mut storage, public) = fixture(None, false);
+    let previous = storage.roots[MV_DOCUMENT_OWNER].identity;
+    let initial = &storage.versions[&previous];
+    let mut expected = decode_binding(initial.content()).unwrap();
+    assert_eq!(expected.view.as_ref().unwrap().view_uuid, None);
+    let bound = bind_unpublished(initial, public.version.uuid).unwrap();
+    expected.view.as_mut().unwrap().view_uuid = Some(public.version.uuid);
+    assert_eq!(decode_binding(bound.content()).unwrap(), expected);
+    assert_eq!(bound.references(), initial.references());
+    assert_ne!(bound.identity(), previous);
+    assert!(bind_unpublished(&bound, [88; 16]).is_err());
+    let root = bound.identity();
+    storage.versions.insert(root, bound);
+    storage.roots.get_mut(MV_DOCUMENT_OWNER).unwrap().identity = root;
+    let current =
+        resolve_current_view_documents(storage.clone(), catalog.clone(), &public).unwrap();
+    assert_eq!(current.public_view.root_binding, root);
+    assert!(current.is_never_published());
+    assert!(current.servable_publication().is_none());
+    let mut replaced = public;
+    replaced.version.uuid[0] ^= 1;
+    assert!(resolve_current_view_documents(storage, catalog, &replaced).is_err());
 }

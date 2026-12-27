@@ -20,13 +20,17 @@
 
 use std::{sync::Arc, time::Instant};
 
-use crate::api::WorkerTopologySnapshot;
 use crate::cancellation::QueryCancellationView;
+use crate::cancellation::deadlines::StatementContext;
 use crate::request_session::RequestSessionContext;
 use crate::sql::session::registry::SessionPropertyInputs;
+use crate::statement_error::StatementError;
+use crate::statement_workers::StatementWorkers;
 use novarocks_cluster_types::ClusterRole;
-use novarocks_sql::compiler::{SessionOptimizerSettings, SqlFoldDependencyObserver};
-use novarocks_workload_control::{ResultWindowAlias, ResultWindowClass, WorkError, WorkScope};
+use novarocks_query_results::{ResultWindowAlias, ResultWindowClass};
+use novarocks_sql::compiler::{
+    SessionOptimizerSettings, SqlFoldDependencyObserver, SqlRuleStatisticsObserver,
+};
 
 /// All inputs accepted at the coordinator statement-admission boundary.
 ///
@@ -36,14 +40,14 @@ pub struct RequestAdmission {
     current_catalog: Option<String>,
     current_database: String,
     role: ClusterRole,
-    topology: WorkerTopologySnapshot,
+    workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     presentation: Option<novarocks_result_types::ClientPresentationFamily>,
     property_inputs: SessionPropertyInputs,
-    node_query_memory_limit_bytes: Option<i64>,
+    query_memory_limit_per_node_bytes: Option<i64>,
 }
 
 impl RequestAdmission {
@@ -51,7 +55,7 @@ impl RequestAdmission {
         current_catalog: Option<String>,
         current_database: String,
         role: ClusterRole,
-        topology: WorkerTopologySnapshot,
+        workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         optimizer_settings: SessionOptimizerSettings,
@@ -62,14 +66,14 @@ impl RequestAdmission {
             current_catalog,
             current_database,
             role,
-            topology,
+            workers,
             deadline,
             cancellation,
             optimizer_settings,
             sql_semantics,
             presentation,
             property_inputs: SessionPropertyInputs::default(),
-            node_query_memory_limit_bytes: None,
+            query_memory_limit_per_node_bytes: None,
         }
     }
 
@@ -83,19 +87,14 @@ impl RequestAdmission {
         mut self,
         settings: &crate::sql::session::SessionExecutionSettings,
     ) -> Self {
-        self.node_query_memory_limit_bytes = settings.query_mem_limit_bytes();
+        self.query_memory_limit_per_node_bytes = settings.query_mem_limit_bytes();
         self
     }
 }
 
-/// Statement-stable inputs retained while a distributed statement may need a
-/// new topology round.  It deliberately owns no backend snapshot: every
-/// round derives a fresh [`QueryExecutionContext`] from this immutable
-/// admission boundary.
-///
-/// The existing [`RequestContext`] remains the narrow projection consumed by
-/// compiler and coordinator code.  It is therefore impossible for a caller
-/// to manufacture a later round by modifying an already prepared request.
+/// Statement-stable inputs. Every [`RequestContext`] of the statement derives
+/// from this immutable admission boundary and remains the narrow projection
+/// consumed by compiler and coordinator code.
 #[derive(Clone)]
 pub struct StatementAdmissionContext {
     #[cfg(novarocks_dev_controls)]
@@ -103,6 +102,7 @@ pub struct StatementAdmissionContext {
         Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     session: RequestSessionContext,
     role: ClusterRole,
+    workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
@@ -129,6 +129,7 @@ impl StatementAdmissionContext {
         current_catalog: Option<String>,
         current_database: String,
         role: ClusterRole,
+        workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
         optimizer_settings: SessionOptimizerSettings,
@@ -146,6 +147,7 @@ impl StatementAdmissionContext {
                 presentation,
             ),
             role,
+            workers,
             deadline,
             cancellation,
             fold_dependency_observer: None,
@@ -166,7 +168,7 @@ impl StatementAdmissionContext {
         self.fold_dependency_observer.as_ref()
     }
 
-    /// Retain an already admitted observer across a topology/retry projection.
+    /// Retain an already admitted observer across a context projection.
     pub fn with_optional_fold_dependency_observer(
         mut self,
         observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
@@ -175,13 +177,13 @@ impl StatementAdmissionContext {
         self
     }
 
-    /// Derive the compiler/coordinator projection for exactly one frozen
-    /// topology round.  Semantic session state, deadline, and cancellation
-    /// identity remain those admitted for the original statement.
-    pub fn for_topology(&self, topology: WorkerTopologySnapshot) -> RequestContext {
+    /// Derive the compiler/coordinator projection of the admitted statement.
+    /// Semantic session state, deadline, cancellation identity and the worker
+    /// wait remain those of the original statement.
+    pub fn request(&self) -> RequestContext {
         let mut execution = QueryExecutionContext::new(
             self.role,
-            topology,
+            Arc::clone(&self.workers),
             self.deadline,
             self.cancellation.clone(),
             self.session.optimizer_settings().clone(),
@@ -222,7 +224,7 @@ impl StatementAdmissionContext {
 /// a completed plan, frozen semantic description, or plan DTO.
 #[derive(Clone)]
 pub struct QueryResultCapacityBinding {
-    scope: WorkScope,
+    scope: StatementContext,
     window: ResultWindowAlias,
     activity: std::sync::Arc<ResultCapacityActivity>,
 }
@@ -248,14 +250,14 @@ struct StreamedComputationCustody {
 #[derive(Clone)]
 pub(crate) struct StreamedComputationCutHandle {
     activity: std::sync::Weak<ResultCapacityActivity>,
-    scope: WorkScope,
+    scope: StatementContext,
 }
 /// One inline custody reference to the existing activity allocation in the
 /// original RPC body. It prevents incidental capacity-alias Drop from
 /// retiring the computation before the real local producer frame exits.
 pub(crate) struct StreamedComputationProducer {
     activity: std::sync::Arc<ResultCapacityActivity>,
-    scope: WorkScope,
+    scope: StatementContext,
 }
 impl StreamedComputationProducer {
     pub(crate) fn cut_handle(&self) -> StreamedComputationCutHandle {
@@ -265,7 +267,7 @@ impl StreamedComputationProducer {
         }
     }
 
-    pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
+    pub(crate) fn body_exited(&self) -> Result<(), StatementError> {
         self.cut_handle().body_exited()
     }
 }
@@ -275,37 +277,39 @@ impl StreamedComputationCutHandle {
     }
     /// Retain this SAME owned computation while its original registered
     /// consumer factory/F/Join is live. No window, alias or position is minted.
-    pub(crate) fn begin_consumer_activity(&self) -> Result<ResultCapacityActivityLease, WorkError> {
+    pub(crate) fn begin_consumer_activity(
+        &self,
+    ) -> Result<ResultCapacityActivityLease, StatementError> {
         self.scope.check()?;
-        let activity = self.activity.upgrade().ok_or(WorkError::Released)?;
+        let activity = self.activity.upgrade().ok_or(StatementError::Released)?;
         {
             let mut state = activity.state.lock().expect("result activity lock");
-            let streamed = state.streamed.as_ref().ok_or(WorkError::Conflict)?;
+            let streamed = state.streamed.as_ref().ok_or(StatementError::Conflict)?;
             if streamed.sealed {
-                return Err(WorkError::Conflict);
+                return Err(StatementError::Conflict);
             }
             state.count = state
                 .count
                 .checked_add(1)
-                .ok_or(WorkError::ArithmeticOverflow)?;
+                .ok_or(StatementError::ArithmeticOverflow)?;
         }
         Ok(ResultCapacityActivityLease {
             activity,
             window: None,
         })
     }
-    pub(crate) fn seal_producer(&self) -> Result<(), WorkError> {
-        let activity = self.activity.upgrade().ok_or(WorkError::Released)?;
+    pub(crate) fn seal_producer(&self) -> Result<(), StatementError> {
+        let activity = self.activity.upgrade().ok_or(StatementError::Released)?;
         let mut state = activity.state.lock().expect("result activity lock");
-        let streamed = state.streamed.as_mut().ok_or(WorkError::Conflict)?;
+        let streamed = state.streamed.as_mut().ok_or(StatementError::Conflict)?;
         streamed.sealed = true;
         Ok(())
     }
-    fn producer_exited(&self) -> Result<std::sync::Arc<ResultCapacityActivity>, WorkError> {
-        let activity = self.activity.upgrade().ok_or(WorkError::Released)?;
+    fn producer_exited(&self) -> Result<std::sync::Arc<ResultCapacityActivity>, StatementError> {
+        let activity = self.activity.upgrade().ok_or(StatementError::Released)?;
         {
             let mut state = activity.state.lock().expect("result activity lock");
-            let streamed = state.streamed.as_mut().ok_or(WorkError::Conflict)?;
+            let streamed = state.streamed.as_mut().ok_or(StatementError::Conflict)?;
             streamed.sealed = true;
             streamed.producer_exited = true;
         }
@@ -316,10 +320,10 @@ impl StreamedComputationCutHandle {
     /// private token identifies the original producer.
     pub(crate) async fn retire_after_pump_exit(
         &self,
-        cut: super::coordination::StreamedRowsComputedCut,
-    ) -> Result<(), WorkError> {
+        cut: super::coordination::StatementProducerCut,
+    ) -> Result<(), StatementError> {
         if !cut.is_for(self) {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         let activity = self.producer_exited()?;
         loop {
@@ -342,7 +346,7 @@ impl StreamedComputationCutHandle {
     /// OriginalLogicalExit invokes this only after its real local role frame
     /// and body destructors have normally exited. Failure/timeout alone
     /// never calls it; all registered activities must exit as well.
-    pub(crate) fn body_exited(&self) -> Result<(), WorkError> {
+    pub(crate) fn body_exited(&self) -> Result<(), StatementError> {
         self.producer_exited().map(|_| ())
     }
 }
@@ -389,10 +393,62 @@ impl Drop for ResultCapacityActivityLease {
     }
 }
 
+use novarocks_coordination::delivery::{
+    ConsumerActivity, ResultCapacity, SealProducer, StreamedProducer,
+};
+
+impl ConsumerActivity for ResultCapacityActivityLease {}
+
+impl ResultCapacity for QueryResultCapacityBinding {
+    fn scope(&self) -> &StatementContext {
+        self.scope()
+    }
+    fn result_activities_exited(
+        &self,
+    ) -> novarocks_coordination::logical_source::LogicalFuture<'_, ()> {
+        Box::pin(self.result_activities_exited())
+    }
+    fn window_alias(&self) -> ResultWindowAlias {
+        self.window_alias()
+    }
+    fn retain(&self) -> Box<dyn ResultCapacity> {
+        Box::new(self.clone())
+    }
+    fn streamed_producer(&self) -> Option<Box<dyn StreamedProducer>> {
+        self.streamed_computation_producer()
+            .map(|producer| Box::new(producer) as Box<dyn StreamedProducer>)
+    }
+    fn begin_consumer_activity(&self) -> Result<Option<Box<dyn ConsumerActivity>>, StatementError> {
+        self.streamed_computation_cut_handle()
+            .map(|source| {
+                source
+                    .begin_consumer_activity()
+                    .map(|activity| Box::new(activity) as Box<dyn ConsumerActivity>)
+            })
+            .transpose()
+    }
+}
+
+impl StreamedProducer for StreamedComputationProducer {
+    fn seal_operation(&self) -> SealProducer {
+        let source = self.cut_handle();
+        Box::new(move |activation, root| {
+            let cut = crate::coordination::StatementProducerCut::new(source, activation, root);
+            Box::pin(cut.retire_after_pump_exit())
+        })
+    }
+    fn body_exited(&self) -> Result<(), StatementError> {
+        self.body_exited()
+    }
+}
+
 impl QueryResultCapacityBinding {
-    pub fn try_new(scope: &WorkScope, window: ResultWindowAlias) -> Result<Self, WorkError> {
-        if !window.is_for_scope(scope) || window.class() == ResultWindowClass::Closing {
-            return Err(WorkError::Conflict);
+    pub fn try_new(
+        scope: &StatementContext,
+        window: ResultWindowAlias,
+    ) -> Result<Self, StatementError> {
+        if !window.belongs_to(scope.results()) || window.class() == ResultWindowClass::Closing {
+            return Err(StatementError::Conflict);
         }
         scope.check()?;
         Ok(Self {
@@ -401,46 +457,34 @@ impl QueryResultCapacityBinding {
             activity: std::sync::Arc::new(ResultCapacityActivity::default()),
         })
     }
-    /// Retain result data on the original active Root.
-    pub fn from_root_owner(
-        owner: &novarocks_workload_control::WorkOwner,
-    ) -> Result<Self, WorkError> {
-        let window = ResultWindowAlias::from_root_owner(owner)?;
-        Ok(Self {
-            scope: window.root_scope().clone(),
-            window,
-            activity: std::sync::Arc::new(ResultCapacityActivity::default()),
-        })
-    }
-    pub fn from_internal_computation(
-        root: &WorkScope,
-        stage: &novarocks_workload_control::WorkOwner,
-    ) -> Result<Self, WorkError> {
-        let scope = stage.scope();
-        Self::try_new(
-            &scope,
-            ResultWindowAlias::from_root_scope(root)?.for_child(&scope)?,
-        )
+    pub fn preparation(statement: &StatementContext) -> Result<Self, StatementError> {
+        Self::try_new(statement, statement.results().preparation())
     }
 
-    /// Keep result data on the statement after this stage exits.
-    pub fn into_statement_retention(mut self) -> Result<Self, WorkError> {
-        self.window = self.window.into_root_retention()?;
-        self.scope = self.window.root_scope().clone();
+    pub fn internal(statement: &StatementContext) -> Result<Self, StatementError> {
+        Self::try_new(statement, statement.results().internal().retain_alias())
+    }
+
+    pub fn into_statement_retention(mut self) -> Result<Self, StatementError> {
+        if self.class() != ResultWindowClass::Internal {
+            return Err(StatementError::Conflict);
+        }
+        self.window = self.scope.results().preparation();
         Ok(self)
     }
 
-    /// Track the original producer and its registered consumers together.
     pub fn streamed(
-        root: &WorkScope,
-        stage: &novarocks_workload_control::WorkOwner,
+        statement: &StatementContext,
         original: &ResultWindowAlias,
-    ) -> Result<Self, WorkError> {
-        if !original.is_for_scope(root) || !original.is_for_root_scope(root) {
-            return Err(WorkError::Conflict);
+    ) -> Result<Self, StatementError> {
+        if !original.belongs_to(statement.results()) {
+            return Err(StatementError::Conflict);
         }
-        let scope = stage.scope();
-        let binding = Self::try_new(&scope, original.for_child(&scope)?)?;
+        let binding = if original.is_preparation() {
+            Self::internal(statement)?
+        } else {
+            Self::try_new(statement, original.clone())?
+        };
         binding
             .activity
             .state
@@ -473,22 +517,22 @@ impl QueryResultCapacityBinding {
     pub(crate) fn active_consumers(&self) -> usize {
         self.activity.state.lock().unwrap().count
     }
-    pub fn scope(&self) -> &WorkScope {
+    pub fn scope(&self) -> &StatementContext {
         &self.scope
     }
-    pub fn root_scope(&self) -> &WorkScope {
-        self.window.root_scope()
+    pub fn root_scope(&self) -> &StatementContext {
+        &self.scope
     }
     pub fn is_root_backed_internal(&self) -> bool {
-        self.window.is_root_backed_internal()
+        self.window.class() == ResultWindowClass::Internal
     }
-    pub fn try_window_alias(&self) -> Result<ResultWindowAlias, WorkError> {
-        self.window.try_clone()
+    pub fn try_window_alias(&self) -> Result<ResultWindowAlias, StatementError> {
+        Ok(self.window.clone())
     }
-    pub fn try_clone(&self) -> Result<Self, WorkError> {
+    pub fn try_clone(&self) -> Result<Self, StatementError> {
         Ok(Self {
             scope: self.scope.clone(),
-            window: self.window.try_clone()?,
+            window: self.window.clone(),
             activity: std::sync::Arc::clone(&self.activity),
         })
     }
@@ -501,24 +545,24 @@ impl QueryResultCapacityBinding {
 
     /// Register before dispatch, so cancellation cannot race registration.
     /// This creates no allowance and reuses the original physical window.
-    pub fn begin_result_activity(&self) -> Result<ResultCapacityActivityLease, WorkError> {
-        if self.is_root_backed_internal() && self.window.is_for_scope(self.root_scope()) {
-            return Err(WorkError::Conflict);
+    pub fn begin_result_activity(&self) -> Result<ResultCapacityActivityLease, StatementError> {
+        if self.window.is_preparation() {
+            return Err(StatementError::Conflict);
         }
         self.scope.check()?;
-        let window = self.window.try_clone()?;
+        let window = self.window.clone();
         let mut state = self.activity.state.lock().expect("result activity lock");
         if state
             .streamed
             .as_ref()
             .is_some_and(|streamed| streamed.sealed)
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         state.count = state
             .count
             .checked_add(1)
-            .ok_or(WorkError::ArithmeticOverflow)?;
+            .ok_or(StatementError::ArithmeticOverflow)?;
         Ok(ResultCapacityActivityLease {
             activity: std::sync::Arc::clone(&self.activity),
             window: Some(window),
@@ -561,16 +605,6 @@ impl QueryResultCapacityBinding {
             exited.await;
         }
     }
-
-    /// A nested stage keeps its parent's whole envelope, with exact child
-    /// attribution. No result-capacity admission is performed here.
-    pub fn for_child(&self, child: &WorkScope) -> Result<Self, WorkError> {
-        Ok(Self {
-            scope: child.clone(),
-            window: self.window.for_child(child)?,
-            activity: std::sync::Arc::clone(&self.activity),
-        })
-    }
 }
 
 /// Execution inputs which must remain identical from planning through
@@ -582,23 +616,52 @@ impl QueryResultCapacityBinding {
 /// receive it as a parameter. Those consumers leave with CLS-R3 and CLS-R5.
 #[derive(Clone)]
 pub struct QueryExecutionContext {
+    view_owners: ViewOwners,
     session_properties: Arc<crate::sql::session::registry::SessionPropertyInputs>,
-    node_query_memory_limit_bytes: Option<i64>,
+    query_memory_limit_per_node_bytes: Option<i64>,
     prepared_parameters: Option<Arc<novarocks_sql::compiler::SqlPreparedParameters>>,
     #[cfg(novarocks_dev_controls)]
     test_statement_nomination:
         Option<Arc<novarocks_dev_controls::target_binding::StatementWorkNomination>>,
     result_capacity: Option<QueryResultCapacityBinding>,
     role: ClusterRole,
-    topology: WorkerTopologySnapshot,
+    workers: Arc<StatementWorkers>,
     deadline: Option<Instant>,
     cancellation: QueryCancellationView,
     optimizer_settings: SessionOptimizerSettings,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     fold_dependency_observer: Option<Arc<dyn SqlFoldDependencyObserver>>,
+    rule_statistics_observer: Option<Arc<SqlRuleStatisticsObserver>>,
+}
+
+type OwnerSubjects = std::collections::HashMap<Arc<str>, novarocks_access_control::AccessSubject>;
+
+/// Shared across all binding sets of the same statement, including DELETE probes.
+/// Only one lookup is in flight per statement. There is no cross-statement lock.
+#[derive(Default, Clone)]
+pub struct ViewOwners(Arc<tokio::sync::Mutex<OwnerSubjects>>);
+
+impl ViewOwners {
+    pub async fn resolve(
+        &self,
+        groups: &dyn novarocks_access_control::UserGroups,
+        user: &Arc<str>,
+    ) -> novarocks_access_control::AccessResult<novarocks_access_control::AccessSubject> {
+        let mut owners = self.0.lock().await;
+        if let Some(subject) = owners.get(user) {
+            return Ok(subject.clone());
+        }
+        let subject = groups.subject(user).await?;
+        owners.insert(user.clone(), subject.clone());
+        Ok(subject)
+    }
 }
 
 impl QueryExecutionContext {
+    pub fn view_owners(&self) -> &ViewOwners {
+        &self.view_owners
+    }
+
     #[cfg(novarocks_dev_controls)]
     pub fn with_test_statement_nomination(
         mut self,
@@ -624,28 +687,24 @@ impl QueryExecutionContext {
 
     pub fn new(
         role: ClusterRole,
-        topology: WorkerTopologySnapshot,
+        workers: Arc<StatementWorkers>,
         deadline: Option<Instant>,
         cancellation: QueryCancellationView,
-        mut optimizer_settings: SessionOptimizerSettings,
+        optimizer_settings: SessionOptimizerSettings,
         sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     ) -> Self {
-        if optimizer_settings.cbo_broadcast_backend_count.is_none()
-            && optimizer_settings.effective_backend_count.is_none()
-            && !topology.targets().is_empty()
-        {
-            optimizer_settings.effective_backend_count = Some(topology.targets().len() as f64);
-        }
         Self {
             #[cfg(novarocks_dev_controls)]
             test_statement_nomination: None,
+            view_owners: ViewOwners::default(),
             result_capacity: None,
             session_properties: Arc::default(),
-            node_query_memory_limit_bytes: None,
+            query_memory_limit_per_node_bytes: None,
             prepared_parameters: None,
             role,
-            topology,
+            workers,
             deadline,
+            rule_statistics_observer: cancellation.rule_statistics_observer(),
             cancellation,
             optimizer_settings,
             sql_semantics,
@@ -667,12 +726,22 @@ impl QueryExecutionContext {
         self.fold_dependency_observer.as_ref()
     }
 
+    /// For a computation whose own cancellation does not know the statement.
+    pub fn with_rule_statistics_of(mut self, statement: &Self) -> Self {
+        self.rule_statistics_observer = statement.rule_statistics_observer.clone();
+        self
+    }
+
+    pub fn rule_statistics_observer(&self) -> Option<&Arc<SqlRuleStatisticsObserver>> {
+        self.rule_statistics_observer.as_ref()
+    }
+
     pub fn with_result_capacity(
         mut self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         if self.result_capacity.is_some() {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         binding.scope().check()?;
         self.result_capacity = Some(binding);
@@ -683,15 +752,18 @@ impl QueryExecutionContext {
     pub fn for_internal_computation(
         &self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
-        let original = self.result_capacity.as_ref().ok_or(WorkError::Conflict)?;
+    ) -> Result<Self, StatementError> {
+        let original = self
+            .result_capacity
+            .as_ref()
+            .ok_or(StatementError::Conflict)?;
         if !binding.is_root_backed_internal()
-            || !original.window.is_for_root_scope(binding.root_scope())
-            || binding.window.is_for_scope(binding.root_scope())
+            || !original.scope.same_statement(&binding.scope)
+            || binding.window.is_preparation()
             || (original.is_root_backed_internal()
                 && !original.window.shares_capacity_with(&binding.window))
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         original.root_scope().check()?;
         binding.scope().check()?;
@@ -706,15 +778,18 @@ impl QueryExecutionContext {
     pub fn for_statement_retention(
         &self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
-        let original = self.result_capacity.as_ref().ok_or(WorkError::Conflict)?;
+    ) -> Result<Self, StatementError> {
+        let original = self
+            .result_capacity
+            .as_ref()
+            .ok_or(StatementError::Conflict)?;
         if !binding.is_root_backed_internal()
-            || !binding.window.is_for_scope(binding.root_scope())
-            || !original.window.is_for_root_scope(binding.root_scope())
+            || !binding.window.is_preparation()
+            || !original.scope.same_statement(&binding.scope)
             || (original.is_root_backed_internal()
                 && !original.window.shares_capacity_with(&binding.window))
         {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         binding.scope().check()?;
         let mut execution = self.clone();
@@ -753,32 +828,10 @@ impl QueryExecutionContext {
         self.role
     }
 
-    /// Select the first eligible compute topology after an FE-only
-    /// predicate decision, preserving the original statement's capacity.
-    pub fn with_first_compute_topology(
-        mut self,
-        topology: WorkerTopologySnapshot,
-    ) -> Result<Self, WorkError> {
-        if !self.topology.targets().is_empty() || topology.targets().is_empty() {
-            return Err(WorkError::Conflict);
-        }
-        if let Some(capacity) = &self.result_capacity {
-            capacity.scope().check()?;
-        }
-        if self
-            .optimizer_settings
-            .cbo_broadcast_backend_count
-            .is_none()
-            && self.optimizer_settings.effective_backend_count.is_none()
-        {
-            self.optimizer_settings.effective_backend_count = Some(topology.targets().len() as f64);
-        }
-        self.topology = topology;
-        Ok(self)
-    }
-
-    pub fn topology(&self) -> &WorkerTopologySnapshot {
-        &self.topology
+    /// The worker wait of the admitted statement. Clones and contexts derived
+    /// from it share one object.
+    pub fn workers(&self) -> &Arc<StatementWorkers> {
+        &self.workers
     }
 
     pub const fn deadline(&self) -> Option<Instant> {
@@ -795,8 +848,8 @@ impl QueryExecutionContext {
         &self.session_properties
     }
 
-    pub const fn node_query_memory_limit_bytes(&self) -> Option<i64> {
-        self.node_query_memory_limit_bytes
+    pub const fn query_memory_limit_per_node_bytes(&self) -> Option<i64> {
+        self.query_memory_limit_per_node_bytes
     }
 
     /// Unbound requests have no caller. Only a background operation may
@@ -878,6 +931,7 @@ impl RequestContext {
             admission.current_catalog,
             admission.current_database,
             admission.role,
+            admission.workers,
             admission.deadline,
             admission.cancellation,
             admission.optimizer_settings,
@@ -887,8 +941,9 @@ impl RequestContext {
         statement.session = statement
             .session
             .with_property_inputs(admission.property_inputs);
-        let mut request = statement.for_topology(admission.topology);
-        request.execution.node_query_memory_limit_bytes = admission.node_query_memory_limit_bytes;
+        let mut request = statement.request();
+        request.execution.query_memory_limit_per_node_bytes =
+            admission.query_memory_limit_per_node_bytes;
         request
     }
 
@@ -896,7 +951,7 @@ impl RequestContext {
     pub fn with_result_capacity(
         mut self,
         binding: QueryResultCapacityBinding,
-    ) -> Result<Self, WorkError> {
+    ) -> Result<Self, StatementError> {
         self.execution = self.execution.with_result_capacity(binding)?;
         Ok(self)
     }
@@ -943,30 +998,21 @@ impl<'a> QueryPreparationContext<'a> {
 
 #[cfg(test)]
 mod tests {
-    use novarocks_execution_types::{
-        AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
-    };
 
     use super::*;
-    use crate::api::LiveWorkerTarget;
     use crate::cancellation::QueryCancellationSource;
+    use crate::statement_workers::testkit::statement_workers;
 
     fn capacity_control() -> (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::ResultCapacityHandle,
+        crate::cancellation::deadlines::StatementService,
+        novarocks_query_results::QueryResults,
     ) {
-        use novarocks_workload_control::{ResourceConfig, WorkloadConfig, WorkloadControl};
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let capacity = control.result_handles();
-        control.mark_ready().unwrap();
+        use crate::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let capacity = control.results.clone();
+        control.admission.open();
         (control, capacity)
     }
 
@@ -986,7 +1032,7 @@ mod tests {
                 None,
                 "db1".to_owned(),
                 ClusterRole::Coordinator,
-                topology(7, 3),
+                statement_workers(3),
                 None,
                 QueryCancellationSource::new().view(),
                 SessionOptimizerSettings::default(),
@@ -1009,20 +1055,13 @@ mod tests {
 
     #[test]
     fn runtime_capacity_is_explicit_and_survives_execution_clones() {
-        use novarocks_workload_control::{WorkClass, WorkRequest};
         let (control, capacity) = capacity_control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let context = RequestContext::admit(RequestAdmission::new(
             None,
             "db1".to_string(),
             ClusterRole::Coordinator,
-            topology(7, 3),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1038,7 +1077,7 @@ mod tests {
             )),
         ))
         .with_result_capacity(
-            QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
+            QueryResultCapacityBinding::try_new(&root.statement.clone(), window.retain_alias())
                 .unwrap(),
         )
         .unwrap();
@@ -1053,6 +1092,7 @@ mod tests {
             None,
             "db1".to_string(),
             execution.role(),
+            statement_workers(3),
             execution.deadline(),
             execution.cancellation().clone(),
             execution.optimizer_settings().clone(),
@@ -1067,7 +1107,7 @@ mod tests {
                 },
             )),
         )
-        .for_topology(topology(8, 1));
+        .request();
         assert!(replacement.execution().result_capacity().is_none());
         assert_eq!(
             execution.result_capacity().unwrap().class(),
@@ -1075,8 +1115,8 @@ mod tests {
         );
         drop(context);
         drop(window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         drop(execution);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
@@ -1084,108 +1124,42 @@ mod tests {
 
     #[test]
     fn runtime_capacity_rejects_foreign_scope_and_delegates_without_new_position() {
-        use novarocks_workload_control::{WorkClass, WorkRequest};
         let (control, capacity) = capacity_control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
+        let (root, window) = control.test_window(ResultWindowClass::Internal);
         let binding =
-            QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
+            QueryResultCapacityBinding::try_new(&root.statement.clone(), window.retain_alias())
                 .unwrap();
         let (foreign, _) = capacity_control();
-        let other = foreign
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
+        let other = foreign.test_query();
         assert!(
-            QueryResultCapacityBinding::try_new(&other.owner.scope(), window.retain_alias())
-                .is_err()
+            QueryResultCapacityBinding::try_new(&other.statement, window.retain_alias()).is_err()
         );
-        let child = root
-            .owner
-            .scope()
-            .child(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let delegated = binding.for_child(&child.scope()).unwrap();
-        assert!(delegated.window_alias().is_for_scope(&child.scope()));
+        let delegated = binding.try_clone().unwrap();
+        assert!(
+            delegated
+                .window_alias()
+                .belongs_to(root.statement.results())
+        );
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         drop(binding);
         drop(window);
-        child.complete();
-        root.owner.complete();
-        root.business.release();
+
+        root.statement.settle();
+
         assert_eq!(capacity.snapshot().held_positions, [0, 0, 1, 0]);
         assert!(
-            QueryResultCapacityBinding::try_new(&other.owner.scope(), delegated.window_alias())
+            QueryResultCapacityBinding::try_new(&other.statement, delegated.window_alias())
                 .is_err()
         );
         drop(delegated);
         assert_eq!(capacity.snapshot().held_positions, [0; 4]);
-        other.owner.complete();
-        other.business.release();
-    }
-
-    fn topology(revision: u64, backend_count: usize) -> WorkerTopologySnapshot {
-        let targets = (0..backend_count)
-            .map(|backend_idx| {
-                LiveWorkerTarget::new(
-                    backend_idx,
-                    WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::testkit::worker_process_id(),
-                        RuntimeEndpoint::new(
-                            "127.0.0.1",
-                            9030 + i32::try_from(backend_idx).expect("fixture backend index"),
-                        )
-                        .expect("valid loopback endpoint"),
-                        RuntimeEndpoint::new(format!("control-{backend_idx}.test.invalid"), 19061)
-                            .expect("valid control endpoint"),
-                        "test-deployment",
-                        "test-build",
-                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        Some(
-                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                                .unwrap(),
-                        ),
-                    )
-                    .expect("valid test descriptor"),
-                    AdmissionEpochCapability::try_from_bytes(
-                        [u8::try_from(backend_idx + 1).expect("fixture backend index"); 16],
-                    )
-                    .expect("nonzero epoch"),
-                )
-            })
-            .collect();
-        WorkerTopologySnapshot::try_new(revision, targets).expect("valid topology")
+        other.statement.settle();
     }
 
     #[test]
-    fn projections_share_one_cancellation_and_topology_identity() {
+    fn projections_share_one_cancellation_and_worker_wait() {
         let cancellation = QueryCancellationSource::new();
-        let snapshot = WorkerTopologySnapshot::try_new(
-            9,
-            vec![LiveWorkerTarget::new(
-                7,
-                WorkerProcessDescriptor::try_new(
-                    novarocks_cluster_types::testkit::worker_process_id(),
-                    RuntimeEndpoint::new("127.0.0.1", 9030).expect("valid loopback endpoint"),
-                    RuntimeEndpoint::new("control.test.invalid", 19061)
-                        .expect("valid control endpoint"),
-                    "test-deployment",
-                    "test-build",
-                    novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                    Some(
-                        novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                            .unwrap(),
-                    ),
-                )
-                .expect("valid test descriptor"),
-                AdmissionEpochCapability::try_from_bytes([0x61; 16]).expect("nonzero epoch"),
-            )],
-        )
-        .expect("valid snapshot");
+        let workers = statement_workers(1);
         let context = RequestContext::new(
             RequestSessionContext::new(
                 Some("iceberg".to_string()),
@@ -1204,7 +1178,7 @@ mod tests {
             ),
             QueryExecutionContext::new(
                 ClusterRole::Coordinator,
-                snapshot,
+                Arc::clone(&workers),
                 None,
                 cancellation.view(),
                 SessionOptimizerSettings::default(),
@@ -1212,7 +1186,7 @@ mod tests {
             ),
         );
 
-        assert_eq!(context.execution().topology().revision(), 9);
+        assert!(Arc::ptr_eq(context.execution().workers(), &workers));
         assert_eq!(context.session().current_catalog(), Some("iceberg"));
         assert!(!context.execution().cancellation().is_cancelled());
         cancellation.request(crate::cancellation::QueryCancellationReason::ClientDisconnected);
@@ -1224,7 +1198,7 @@ mod tests {
         let deadline = Instant::now();
         let mut admitted_settings = SessionOptimizerSettings {
             enable_eliminate_agg: true,
-            cbo_broadcast_backend_count: Some(3.0),
+            cost_estimation_worker_count: Some(3),
             ..SessionOptimizerSettings::default()
         };
         let context = RequestContext::new(
@@ -1245,7 +1219,7 @@ mod tests {
             ),
             QueryExecutionContext::new(
                 ClusterRole::Coordinator,
-                WorkerTopologySnapshot::empty(4),
+                statement_workers(0),
                 Some(deadline),
                 QueryCancellationSource::new().view(),
                 admitted_settings.clone(),
@@ -1254,237 +1228,17 @@ mod tests {
         );
 
         admitted_settings.enable_eliminate_agg = false;
-        admitted_settings.cbo_broadcast_backend_count = Some(99.0);
+        admitted_settings.cost_estimation_worker_count = Some(99);
 
         assert!(context.session().optimizer_settings().enable_eliminate_agg);
         assert_eq!(
             context
                 .execution()
                 .optimizer_settings()
-                .cbo_broadcast_backend_count,
-            Some(3.0)
+                .cost_estimation_worker_count,
+            Some(3)
         );
         assert_eq!(context.execution().deadline(), Some(deadline));
-        assert!(context.execution().topology().targets().is_empty());
-    }
-
-    #[test]
-    fn delete_first_compute_topology_keeps_the_original_capacity() {
-        use novarocks_workload_control::{WorkClass, WorkRequest};
-
-        let (control, _) = capacity_control();
-        let (root, window) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Internal,
-            )
-            .unwrap();
-        let binding =
-            QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
-                .unwrap();
-        let initial = QueryExecutionContext::new(
-            ClusterRole::Coordinator,
-            topology(7, 0),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-        )
-        .with_result_capacity(binding)
-        .unwrap();
-        let admitted = initial
-            .clone()
-            .with_first_compute_topology(topology(8, 3))
-            .unwrap();
-        assert_eq!(admitted.topology().targets().len(), 3);
-        assert_eq!(
-            admitted.optimizer_settings().effective_backend_count,
-            Some(3.0)
-        );
-        assert!(
-            admitted
-                .result_capacity()
-                .unwrap()
-                .window_alias()
-                .is_for_scope(&root.owner.scope())
-        );
-        assert!(Arc::ptr_eq(
-            initial.session_property_inputs(),
-            admitted.session_property_inputs()
-        ));
-        assert!(
-            admitted
-                .with_first_compute_topology(topology(9, 1))
-                .is_err()
-        );
-        drop(initial);
-        root.owner.complete();
-        root.business.release();
-        drop(window);
-    }
-
-    /// Topology changes after admission cannot alter broadcast feasibility
-    /// or the session properties that shaped the statement.
-    #[test]
-    fn statement_admission_freezes_backend_count_across_topology_changes() {
-        let first = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db1".to_string(),
-            ClusterRole::Coordinator,
-            topology(7, 3),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings::default(),
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: true,
-                },
-            )),
-        ));
-        let statement = StatementAdmissionContext::new(
-            None,
-            "db1".to_string(),
-            first.execution().role(),
-            first.execution().deadline(),
-            first.execution().cancellation().clone(),
-            first.execution().optimizer_settings().clone(),
-            first.execution().sql_semantics().clone(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: true,
-                },
-            )),
-        );
-        let replacement = statement.for_topology(topology(8, 1));
-        assert_eq!(
-            first.session().presentation(),
-            replacement.session().presentation()
-        );
-
-        assert_eq!(
-            first
-                .execution()
-                .optimizer_settings()
-                .effective_backend_count,
-            Some(3.0)
-        );
-        assert_eq!(
-            replacement
-                .execution()
-                .optimizer_settings()
-                .effective_backend_count,
-            Some(3.0)
-        );
-        assert_eq!(
-            first.execution().optimizer_settings(),
-            replacement.execution().optimizer_settings()
-        );
-    }
-
-    #[test]
-    fn explicit_session_backend_count_wins_over_admitted_topology() {
-        let first = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db1".to_string(),
-            ClusterRole::Coordinator,
-            topology(7, 3),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings {
-                cbo_broadcast_backend_count: Some(11.0),
-                ..SessionOptimizerSettings::default()
-            },
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-        let statement = StatementAdmissionContext::new(
-            None,
-            "db1".to_string(),
-            first.execution().role(),
-            first.execution().deadline(),
-            first.execution().cancellation().clone(),
-            first.execution().optimizer_settings().clone(),
-            first.execution().sql_semantics().clone(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        );
-        let replacement = statement.for_topology(topology(8, 1));
-
-        for context in [&first, &replacement] {
-            assert_eq!(
-                context
-                    .execution()
-                    .optimizer_settings()
-                    .cbo_broadcast_backend_count,
-                Some(11.0)
-            );
-            assert_eq!(
-                context
-                    .execution()
-                    .optimizer_settings()
-                    .effective_backend_count,
-                None
-            );
-        }
-    }
-
-    #[test]
-    fn existing_effective_backend_count_is_not_replaced_at_admission() {
-        let context = RequestContext::admit(RequestAdmission::new(
-            None,
-            "db1".to_string(),
-            ClusterRole::Coordinator,
-            topology(7, 3),
-            None,
-            QueryCancellationSource::new().view(),
-            SessionOptimizerSettings {
-                effective_backend_count: Some(5.0),
-                ..SessionOptimizerSettings::default()
-            },
-            novarocks_sql::sql_mode::SqlSemanticSettings::default(),
-            Some(novarocks_result_types::ClientPresentationFamily::TrinoJson(
-                novarocks_result_types::TrinoJsonFacts {
-                    parametric_datetime: true,
-                    parametric_interval: false,
-                    variant: true,
-                    variant_binary: true,
-                    number: false,
-                },
-            )),
-        ));
-
-        assert_eq!(
-            context
-                .execution()
-                .optimizer_settings()
-                .effective_backend_count,
-            Some(5.0)
-        );
     }
 
     #[test]
@@ -1493,7 +1247,7 @@ mod tests {
             None,
             "db1".to_string(),
             ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(7),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings {
@@ -1527,7 +1281,7 @@ mod tests {
             None,
             "db1".to_string(),
             ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(7),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1553,7 +1307,7 @@ mod tests {
     }
 
     #[test]
-    fn sql_mode_is_frozen_in_both_request_projections_and_topology_retries() {
+    fn sql_mode_is_frozen_in_every_request_projection() {
         let mode = novarocks_sql::sql_mode::SqlSemanticSettings::default().with_sql_mode(
             novarocks_sql::sql_mode::SqlMode::from_assignment(
                 "ALLOW_THROW_EXCEPTION,ERROR_IF_OVERFLOW",
@@ -1563,7 +1317,7 @@ mod tests {
             None,
             "db1".to_owned(),
             ClusterRole::Coordinator,
-            topology(7, 3),
+            statement_workers(3),
             None,
             QueryCancellationSource::new().view(),
             SessionOptimizerSettings::default(),
@@ -1584,6 +1338,7 @@ mod tests {
             None,
             "db1".to_owned(),
             first.execution().role(),
+            statement_workers(3),
             first.execution().deadline(),
             first.execution().cancellation().clone(),
             first.execution().optimizer_settings().clone(),
@@ -1598,7 +1353,7 @@ mod tests {
                 },
             )),
         );
-        let replacement = statement.for_topology(topology(8, 1));
+        let replacement = statement.request();
         assert_eq!(replacement.session().sql_semantics(), &mode);
         assert_eq!(replacement.execution().sql_semantics(), &mode);
     }

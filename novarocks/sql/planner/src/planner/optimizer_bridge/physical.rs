@@ -26,12 +26,11 @@ use crate::optimizer::operator::{Operator, PhysicalDistributionOp};
 use crate::optimizer::optimized_tree::{JoinExecutionDistribution, OptimizedOperatorNode};
 use crate::optimizer::property::DistributionSpec;
 use crate::optimizer::scalar::ScalarArena;
-use crate::optimizer::statistics::{ColumnStatistic, Confidence, DistinctValueCount};
+use crate::optimizer::statistics::{ColumnStatistic, Confidence, CostEstimate};
 use crate::planner::payload::*;
 use crate::planner::physical::{
     AggMode, AggregateOutputLayout, HashSource, JoinDistribution, JoinExecutionMode,
-    PhysicalPlanStats, PlannerBroadcastDecision, PlannerColumnStatistic, PlannerConfidence,
-    PlannerCostEstimate, TopNPhase,
+    PhysicalPlanStats, PlannerColumnStatistic, PlannerConfidence, PlannerCostEstimate, TopNPhase,
 };
 use crate::planner::physical::{
     DistributedChangeEventExpandNode, DistributedChangeEventOutputExpr, DistributedChangeEventSpec,
@@ -53,7 +52,7 @@ fn content_demand_exceeds_artifact_budget(weighted: &OptimizedOperatorNode, ordi
     let Some((distinct, _)) = statistics.ndv.trusted_value() else {
         return false;
     };
-    let width = statistics.average_row_size;
+    let width = statistics.row_size();
     statistics.confidence > Confidence::Fallback
         && width.is_finite()
         && width > 0.0
@@ -62,16 +61,21 @@ fn content_demand_exceeds_artifact_budget(weighted: &OptimizedOperatorNode, ordi
 
 struct BridgeCtx<'a> {
     scalars: &'a ScalarArena,
+    control: &'a dyn novarocks_scalar_types::PureCompileControl,
     next_scan_column: std::cell::Cell<u32>,
 }
 
 impl BridgeCtx<'_> {
-    fn convert_node(&self, node: &OptimizedOperatorNode) -> Result<PhysicalPlanNode, String> {
+    fn convert_node(
+        &self,
+        node: &OptimizedOperatorNode,
+    ) -> Result<PhysicalPlanNode, crate::compiler::SqlCompileError> {
         if node.op.is_logical() {
             return Err(format!(
                 "Bridge 2a expected a physical operator, got logical operator {:?}",
                 node.op
-            ));
+            )
+            .into());
         }
         validate_shape(node)?;
 
@@ -95,14 +99,14 @@ impl BridgeCtx<'_> {
     }
 
     /// The private IMV algebra uses Int8. When that internal action is
-    /// declared, materialize the provider's exact Int32 schema and restore
+    /// declared, materialize the connector's exact Int32 schema and restore
     /// the original internal identity with a real cast. Ordinary Delta TVF
     /// projections do not declare this optimizer-private column.
     fn materialize_change_window_sign(
         &self,
         original: &OptimizedOperatorNode,
         mut plan: PhysicalPlanNode,
-    ) -> Result<PhysicalPlanNode, String> {
+    ) -> Result<PhysicalPlanNode, crate::compiler::SqlCompileError> {
         use crate::planner::imv_rewrite::action_column::ImvActionColumn;
         use crate::planner::table::{ScanSource, SqlScanKind};
         use arrow::datatypes::DataType;
@@ -143,7 +147,7 @@ impl BridgeCtx<'_> {
             }
         }
         // A predicate on the internal sign belongs after its cast. Other scan
-        // predicates retain their original provider pushdown opportunity.
+        // predicates retain their original connector pushdown opportunity.
         let Operator::PhysicalScan(scan_op) = &original.op else {
             unreachable!()
         };
@@ -265,7 +269,10 @@ impl BridgeCtx<'_> {
         Ok(projected)
     }
 
-    fn convert_kind(&self, node: &OptimizedOperatorNode) -> Result<PhysicalPlanKind, String> {
+    fn convert_kind(
+        &self,
+        node: &OptimizedOperatorNode,
+    ) -> Result<PhysicalPlanKind, crate::compiler::SqlCompileError> {
         match &node.op {
             Operator::PhysicalScan(op) => Ok(PhysicalPlanKind::Scan(
                 PlanScanNode {
@@ -273,25 +280,26 @@ impl BridgeCtx<'_> {
                     table: op.table.clone(),
                     alias: op.alias.clone(),
                     columns: op.columns.clone(),
-                    predicates: materialize_exprs(self.scalars, &op.predicates),
+                    predicates: materialize_exprs(self.scalars, &op.predicates, self.control)?,
                     required_columns: op.required_columns.clone(),
                     mv_rewritten_from: op.mv_rewritten_from.clone(),
                 }
                 .into(),
             )),
             Operator::PhysicalFilter(op) => Ok(PhysicalPlanKind::Filter(PlanFilterNode {
-                predicate: materialize(self.scalars, op.predicate),
+                predicate: materialize(self.scalars, op.predicate, self.control)?,
             })),
             Operator::PhysicalProject(op) => Ok(PhysicalPlanKind::Project(PlanProjectNode {
-                items: materialize_project_items(self.scalars, &op.items),
+                items: materialize_project_items(self.scalars, &op.items, self.control)?,
                 output_qualifier: op.output_qualifier.clone(),
             })),
             Operator::PhysicalSort(op) => Ok(PhysicalPlanKind::Sort(PlanSortNode {
-                items: materialize_sort_keys(self.scalars, &op.items),
+                items: materialize_sort_keys(self.scalars, &op.items, self.control)?,
                 analytic_partition_by: materialize_exprs(
                     self.scalars,
                     &op.analytic_partition_exprs,
-                ),
+                    self.control,
+                )?,
                 output_columns: node.output_columns.clone(),
                 offset: None,
                 partition_limit: op.partition_limit,
@@ -302,14 +310,14 @@ impl BridgeCtx<'_> {
                 offset: op.offset,
             })),
             Operator::PhysicalTopN(op) => Ok(PhysicalPlanKind::TopN(PhysicalTopNNode {
-                items: materialize_sort_keys(self.scalars, &op.items),
+                items: materialize_sort_keys(self.scalars, &op.items, self.control)?,
                 limit: op.limit,
                 offset: op.offset,
                 phase: map_topn_phase(op.phase),
                 is_split: op.is_split,
             })),
             Operator::PhysicalHashAggregate(op) => {
-                let group_by = materialize_exprs(self.scalars, &op.group_by);
+                let group_by = materialize_exprs(self.scalars, &op.group_by, self.control)?;
                 Ok(PhysicalPlanKind::HashAggregate(Box::new(
                     PhysicalHashAggregateNode {
                         mode: map_agg_mode(op.mode),
@@ -318,9 +326,10 @@ impl BridgeCtx<'_> {
                             self.scalars,
                             &op.aggregates,
                             &op.output_layout,
-                        ),
+                            self.control,
+                        )?,
                         output_layout: map_aggregate_output_layout(&op.output_layout),
-                        is_merge: op.is_merge.clone(),
+                        state_inputs: op.state_inputs.clone(),
                         output_columns: op.output_columns.clone(),
                         topn_runtime_filter_builds: Vec::new(),
                     },
@@ -336,10 +345,15 @@ impl BridgeCtx<'_> {
                     return Err(format!(
                         "PhysicalHashJoin build side {:?} differs from planner decision {:?}",
                         op.build_side, expected_build_side
-                    ));
+                    )
+                    .into());
                 }
                 let execution_mode = join_execution_mode(node.execution_props.join_distribution);
                 Ok(PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+                    output_hash_keys: match &node.execution_props.output_property.distribution {
+                        DistributionSpec::HashPartitioned { cols, .. } => Some(cols.clone()),
+                        _ => None,
+                    },
                     join_type: op.join_type,
                     build_side: map_hash_join_build_side(op.build_side),
                     distribution: map_join_distribution(op.distribution.clone()),
@@ -348,26 +362,29 @@ impl BridgeCtx<'_> {
                     output_columns: physical_join_output_columns(op.join_type, node)?,
                     condition: op.condition.clone().try_map(
                         |keys| {
-                            Ok::<_, String>(
-                                keys.into_iter()
-                                    .map(|cond| PhysicalHashJoinEqCondition {
+                            keys.into_iter()
+                                .map(|cond| {
+                                    Ok(PhysicalHashJoinEqCondition {
                                         facts: cond.facts,
-                                        left: materialize(self.scalars, cond.left),
-                                        right: materialize(self.scalars, cond.right),
+                                        left: materialize(self.scalars, cond.left, self.control)?,
+                                        right: materialize(self.scalars, cond.right, self.control)?,
                                         null_safe: cond.null_safe,
                                         match_relation: cond.match_relation,
                                     })
-                                    .collect(),
-                            )
+                                })
+                                .collect::<Result<_, crate::compiler::SqlCompileError>>()
                         },
-                        |expr| Ok(materialize(self.scalars, expr)),
+                        |expr| materialize(self.scalars, expr, self.control),
                     )?,
                 })))
             }
             Operator::PhysicalNestLoopJoin(op) => {
                 Ok(PhysicalPlanKind::NestLoopJoin(PhysicalNestLoopJoinNode {
                     join_type: op.join_type,
-                    condition: op.condition.map(|expr| materialize(self.scalars, expr)),
+                    condition: op
+                        .condition
+                        .map(|expr| materialize(self.scalars, expr, self.control))
+                        .transpose()?,
                     output_columns: physical_join_output_columns(op.join_type, node)?,
                 }))
             }
@@ -378,8 +395,8 @@ impl BridgeCtx<'_> {
                 rows: op
                     .rows
                     .iter()
-                    .map(|row| materialize_exprs(self.scalars, row))
-                    .collect(),
+                    .map(|row| materialize_exprs(self.scalars, row, self.control))
+                    .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
                 columns: op.columns.clone(),
             })),
             Operator::PhysicalAssertOneRow(op) => Ok(PhysicalPlanKind::AssertOneRow(op.0.clone())),
@@ -414,22 +431,32 @@ impl BridgeCtx<'_> {
                 let events = op
                     .events
                     .iter()
-                    .map(|event| DistributedChangeEventSpec {
-                        predicate: event
-                            .predicate
-                            .map(|predicate| materialize(self.scalars, predicate)),
-                        effect: event.effect,
-                        assignments: event
-                            .assignments
-                            .iter()
-                            .map(|assignment| DistributedChangeEventOutputExpr {
-                                write_input: assignment.write_input.clone(),
-                                output_column_id: assignment.output_column_id,
-                                expr: assignment.expr.map(|expr| materialize(self.scalars, expr)),
-                            })
-                            .collect(),
+                    .map(|event| {
+                        Ok(DistributedChangeEventSpec {
+                            predicate: event
+                                .predicate
+                                .map(|predicate| materialize(self.scalars, predicate, self.control))
+                                .transpose()?,
+                            effect: event.effect,
+                            assignments: event
+                                .assignments
+                                .iter()
+                                .map(|assignment| {
+                                    Ok(DistributedChangeEventOutputExpr {
+                                        write_input: assignment.write_input.clone(),
+                                        output_column_id: assignment.output_column_id,
+                                        expr: assignment
+                                            .expr
+                                            .map(|expr| {
+                                                materialize(self.scalars, expr, self.control)
+                                            })
+                                            .transpose()?,
+                                    })
+                                })
+                                .collect::<Result<_, crate::compiler::SqlCompileError>>()?,
+                        })
                     })
-                    .collect();
+                    .collect::<Result<_, crate::compiler::SqlCompileError>>()?;
                 Ok(PhysicalPlanKind::ChangeEventExpand(
                     DistributedChangeEventExpandNode {
                         events,
@@ -443,7 +470,8 @@ impl BridgeCtx<'_> {
                     self.scalars,
                     &op.window_exprs,
                     &op.output_columns,
-                ),
+                    self.control,
+                )?,
                 output_columns: op.output_columns.clone(),
             })),
             Operator::PhysicalUnion(op) => {
@@ -483,7 +511,7 @@ impl BridgeCtx<'_> {
             Operator::PhysicalTableFunction(op) => {
                 Ok(PhysicalPlanKind::TableFunction(PlanTableFunctionNode {
                     function_name: op.function_name.clone(),
-                    args: materialize_exprs(self.scalars, &op.args),
+                    args: materialize_exprs(self.scalars, &op.args, self.control)?,
                     binding: op.binding.clone(),
                     output_columns: op.output_columns.clone(),
                     alias: op.alias.clone(),
@@ -522,8 +550,9 @@ impl BridgeCtx<'_> {
             }
             op if op.is_logical() => Err(format!(
                 "Bridge 2a expected a physical operator, got logical operator {op:?}"
-            )),
-            op => Err(format!("Bridge 2a cannot convert physical operator {op:?}")),
+            )
+            .into()),
+            op => Err(format!("Bridge 2a cannot convert physical operator {op:?}").into()),
         }
     }
 }
@@ -886,7 +915,7 @@ fn map_hash_source(source: crate::optimizer::property::HashSource) -> HashSource
     use crate::optimizer::property::HashSource as O;
     match source {
         O::ShuffleAgg => HashSource::ShuffleAgg,
-        O::ShuffleJoin => HashSource::ShuffleJoin,
+        O::ShuffleJoin | O::ShuffleSet => HashSource::ShuffleJoin,
         O::MapGrouping => HashSource::MapGrouping,
         O::MapSet => HashSource::MapSet,
         O::VariantJoin => HashSource::VariantJoin,
@@ -972,19 +1001,28 @@ fn planner_column_statistic(stat: &ColumnStatistic) -> PlannerColumnStatistic {
         min_value: stat.min_value,
         max_value: stat.max_value,
         nulls_fraction: stat.nulls_fraction,
-        average_row_size: stat.average_row_size,
+        average_row_size: stat.row_size(),
         reported_width_source: stat.reported_width_source,
-        ndv: match &stat.ndv {
-            DistinctValueCount::Known { value, .. } => Some(*value),
-            DistinctValueCount::Unknown { .. } => None,
-        },
+        ndv: stat.ndv_value(),
         confidence: planner_confidence(stat.confidence),
+    }
+}
+
+fn planner_cost(cost: &CostEstimate) -> PlannerCostEstimate {
+    PlannerCostEstimate {
+        cpu_cost: cost.cpu_cost,
+        memory_cost: cost.memory_cost,
+        network_cost: cost.network_cost,
+        known: cost.known,
     }
 }
 
 fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
     PhysicalPlanStats {
+        row_layout: node.stats.row_layout.clone(),
         output_row_count: node.stats.output_row_count,
+        output_size_bytes: node.stats.bytes_known().then(|| node.stats.compute_size()),
+        rows_known: node.stats.rows_known(),
         row_count_confidence: planner_confidence(node.stats.row_count_confidence),
         column_statistics: node
             .stats
@@ -992,40 +1030,15 @@ fn planner_stats(node: &OptimizedOperatorNode) -> PhysicalPlanStats {
             .iter()
             .map(|(column, stat)| (*column, planner_column_statistic(stat)))
             .collect(),
-        cost_estimate: node
-            .explain_stats
-            .cost_estimate
-            .as_ref()
-            .map(|cost| PlannerCostEstimate {
-                cpu_cost: cost.cpu_cost,
-                memory_cost: cost.memory_cost,
-                network_cost: cost.network_cost,
-            }),
-        broadcast_decision: node
-            .explain_stats
-            .broadcast_decision
-            .as_ref()
-            .map(|decision| PlannerBroadcastDecision {
-                feasible: decision.feasible,
-                forced: decision.forced,
-                build_bytes: decision.build_bytes,
-                hash_table_bytes: decision.hash_table_bytes,
-                effective_backend_count: decision.effective_backend_count,
-                risk_adj_fanout_bytes: decision.risk_adj_fanout_bytes,
-                per_node_budget_bytes: decision.per_node_budget_bytes,
-                cluster_network_budget_bytes: decision.cluster_network_budget_bytes,
-                risk_multiplier: decision.risk_multiplier,
-                reject_reason: decision
-                    .reject_reason
-                    .as_ref()
-                    .map(|reason| format!("{reason:?}")),
-            }),
+        cost_estimate: node.explain_stats.cost_estimate.as_ref().map(planner_cost),
+        reorder_cost: node.explain_stats.reorder_cost.as_ref().map(planner_cost),
     }
 }
 
 pub(super) fn materialize_physical_plan(
     root: &OptimizedOperatorNode,
-) -> Result<PhysicalPlanNode, String> {
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<PhysicalPlanNode, crate::compiler::SqlCompileError> {
     let scalars = root
         .execution_props
         .scalar_arena
@@ -1057,6 +1070,7 @@ pub(super) fn materialize_physical_plan(
         .ok_or_else(|| "ChangeWindow physical column identity space exhausted".to_string())?;
     BridgeCtx {
         scalars,
+        control,
         next_scan_column: std::cell::Cell::new(next_scan_column),
     }
     .convert_node(root)
@@ -1318,7 +1332,9 @@ mod tests {
 
     #[test]
     fn bridge_converts_values_without_optimizer_types() {
-        let physical = materialize_physical_plan(&values_node()).expect("bridge should convert");
+        let physical =
+            materialize_physical_plan(&values_node(), crate::optimizer::test_optimizer_control())
+                .expect("bridge should convert");
         assert!(matches!(physical.kind, PhysicalPlanKind::Values(_)));
         assert!(physical.probe_runtime_filters.is_empty());
         assert_eq!(physical.stats.output_row_count, 1.0);
@@ -1326,8 +1342,11 @@ mod tests {
 
     #[test]
     fn public_bridge_entry_verifies_and_materializes_optimizer_physical_plan() {
-        let physical = super::super::to_physical_plan(&values_node())
-            .expect("public optimizer bridge should convert");
+        let physical = super::super::to_physical_plan(
+            &values_node(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .expect("public optimizer bridge should convert");
         assert!(matches!(physical.kind, PhysicalPlanKind::Values(_)));
         assert!(physical.probe_runtime_filters.is_empty());
     }
@@ -1348,7 +1367,8 @@ mod tests {
         node.output_columns = vec![output_column(2, "s")];
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
 
         assert!(matches!(physical.kind, PhysicalPlanKind::Scan(_)));
         assert_output_columns_eq(&physical.output_columns, &[output_column(2, "s")]);
@@ -1387,7 +1407,7 @@ mod tests {
     }
 
     #[test]
-    fn ordinary_change_window_without_private_action_keeps_exact_provider_projection() {
+    fn ordinary_change_window_without_private_action_keeps_exact_connector_projection() {
         use arrow::datatypes::DataType;
         let mut source = delta_sign_scan(novarocks_scalar_types::FunctionValueType::new(
             DataType::Int8,
@@ -1406,7 +1426,9 @@ mod tests {
             });
         scan.required_columns = Some(vec![ColumnId(1)]);
         source.output_columns.retain(|column| !column.is_internal);
-        let plan = super::super::to_physical_plan(&source).unwrap();
+        let plan =
+            super::super::to_physical_plan(&source, crate::optimizer::test_optimizer_control())
+                .unwrap();
         let PhysicalPlanKind::Scan(scan) = &plan.kind else {
             panic!("ordinary Delta projection needs no private sign cast")
         };
@@ -1440,9 +1462,13 @@ mod tests {
         );
         scan.columns.push(duplicate.clone());
         source.output_columns.push(duplicate);
-        let error = super::super::to_physical_plan(&source).unwrap_err();
+        let error =
+            super::super::to_physical_plan(&source, crate::optimizer::test_optimizer_control())
+                .unwrap_err();
         assert!(
-            error.contains("exactly one internal action column"),
+            error
+                .to_string()
+                .contains("exactly one internal action column"),
             "{error}"
         );
     }
@@ -1454,12 +1480,14 @@ mod tests {
             DataType::Int8,
             false,
         ));
-        let plan = super::super::to_physical_plan(&source).unwrap();
+        let plan =
+            super::super::to_physical_plan(&source, crate::optimizer::test_optimizer_control())
+                .unwrap();
         let PhysicalPlanKind::Project(project) = &plan.kind else {
             panic!("expected physical sign cast")
         };
         let PhysicalPlanKind::Scan(scan) = &plan.children[0].kind else {
-            panic!("expected raw provider scan")
+            panic!("expected raw connector scan")
         };
         assert_eq!(scan.columns[1].column_id, ColumnId::new_for_test(12));
         assert_eq!(scan.columns[1].value_type.data_type(), &DataType::Int32);
@@ -1515,7 +1543,9 @@ mod tests {
         scan.required_columns = Some(vec![ColumnId(1)]);
         source.output_columns.truncate(1);
         source.execution_props.scalar_arena = Some(Arc::new(arena));
-        let plan = super::super::to_physical_plan(&source).unwrap();
+        let plan =
+            super::super::to_physical_plan(&source, crate::optimizer::test_optimizer_control())
+                .unwrap();
         assert_eq!(
             plan.output_columns
                 .iter()
@@ -1529,7 +1559,7 @@ mod tests {
         let cast = &filter.children[0];
         assert!(matches!(cast.kind, PhysicalPlanKind::Project(_)));
         let PhysicalPlanKind::Scan(scan) = &cast.children[0].kind else {
-            panic!("expected provider scan")
+            panic!("expected connector scan")
         };
         assert!(scan.predicates.is_empty());
         assert_eq!(scan.required_columns, Some(vec![ColumnId(1), ColumnId(12)]));
@@ -1543,8 +1573,12 @@ mod tests {
             novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
             novarocks_scalar_types::FunctionValueType::new(DataType::Int8, true),
         ] {
-            let error = super::super::to_physical_plan(&delta_sign_scan(declaration)).unwrap_err();
-            assert!(error.contains("non-null Int8"), "{error}");
+            let error = super::super::to_physical_plan(
+                &delta_sign_scan(declaration),
+                crate::optimizer::test_optimizer_control(),
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("non-null Int8"), "{error}");
         }
     }
 
@@ -1564,13 +1598,18 @@ mod tests {
         node.output_columns = vec![];
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let error = super::super::to_physical_plan(&node)
-            .expect_err("missing scan pruning output must fail closed");
-        assert!(error.contains("required-column producer contract"));
+        let error =
+            super::super::to_physical_plan(&node, crate::optimizer::test_optimizer_control())
+                .expect_err("missing scan pruning output must fail closed");
+        assert!(
+            error
+                .to_string()
+                .contains("required-column producer contract")
+        );
     }
 
     #[test]
-    fn physical_scan_materialized_outputs_keep_extended_provider_columns() {
+    fn physical_scan_materialized_outputs_keep_extended_connector_columns() {
         let payload = output_column(1, "payload");
         let extended = OutputColumn {
             column_id: ColumnId::new_for_test(102),
@@ -1597,7 +1636,8 @@ mod tests {
         node.output_columns = scan_columns;
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
 
         assert_output_columns_eq(&physical.output_columns, &[payload, extended]);
     }
@@ -1619,7 +1659,8 @@ mod tests {
             Arc::new(arena),
         );
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Values(values) = physical.kind else {
             panic!("expected Values");
         };
@@ -1650,7 +1691,8 @@ mod tests {
         node.children.push(child);
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Redistribute(redistribute) = physical.kind else {
             panic!("expected Redistribute");
         };
@@ -1693,7 +1735,8 @@ mod tests {
         node.children.push(child);
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Redistribute(redistribute) = physical.kind else {
             panic!("expected Redistribute");
         };
@@ -1714,9 +1757,13 @@ mod tests {
         node.children.push(child);
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let error = materialize_physical_plan(&node)
+        let error = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
             .expect_err("missing hash distribution key must fail in the bridge");
-        assert!(error.contains("ColumnId(99) is absent from the exact child output map"));
+        assert!(
+            error
+                .to_string()
+                .contains("ColumnId(99) is absent from the exact child output map")
+        );
     }
 
     #[test]
@@ -1745,7 +1792,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![group_column.clone()], vec![]),
             output_columns: vec![group_column.clone()],
-            is_merge: vec![],
+            state_inputs: vec![],
         }));
         aggregate.children.push(raw_values_node());
         let mut node = base_node(Operator::PhysicalDistribution(PhysicalDistributionOp {
@@ -1758,7 +1805,8 @@ mod tests {
         node.children.push(aggregate);
         let node = attach_arena(node, Arc::new(arena));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Redistribute(redistribute) = physical.kind else {
             panic!("expected Redistribute");
         };
@@ -1803,7 +1851,7 @@ mod tests {
                 vec![],
             ),
             output_columns: vec![map2_column.clone()],
-            is_merge: vec![],
+            state_inputs: vec![],
         }));
         aggregate.output_columns = vec![output_column(1, "stale_visible")];
         aggregate.children.push(raw_values_node());
@@ -1817,7 +1865,8 @@ mod tests {
         node.children.push(aggregate);
         let node = attach_arena(node, Arc::new(arena));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Redistribute(redistribute) = physical.kind else {
             panic!("expected Redistribute");
         };
@@ -1855,7 +1904,7 @@ mod tests {
             aggregates: vec![],
             output_layout: AggregateOutputLayout::new(vec![group_column.clone()], vec![]),
             output_columns: vec![group_column.clone()],
-            is_merge: vec![],
+            state_inputs: vec![],
         }));
         aggregate.children.push(raw_values_node());
         let mut node = base_node(Operator::PhysicalDistribution(PhysicalDistributionOp {
@@ -1868,7 +1917,8 @@ mod tests {
         node.children.push(aggregate);
         let node = attach_arena(node, Arc::new(arena));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Redistribute(redistribute) = physical.kind else {
             panic!("expected Redistribute");
         };
@@ -1908,7 +1958,8 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(arena));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::ChangeEventExpand(expand) = physical.kind else {
             panic!("expected ChangeEventExpand");
         };
@@ -1960,7 +2011,8 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::Redistribute(redistribute) = physical.kind else {
             panic!("expected Redistribute");
         };
@@ -1980,8 +2032,9 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let err = materialize_physical_plan(&node).expect_err("Any should be rejected");
-        assert!(err.contains("DistributionSpec::Any"));
+        let err = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("Any should be rejected");
+        assert!(err.to_string().contains("DistributionSpec::Any"));
     }
 
     #[test]
@@ -1993,9 +2046,10 @@ mod tests {
             Arc::new(ScalarArena::new()),
         );
 
-        let err = materialize_physical_plan(&node).expect_err("distribution needs one child");
-        assert!(err.contains("PhysicalDistribution"));
-        assert!(err.contains("expected 1 children, got 0"));
+        let err = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("distribution needs one child");
+        assert!(err.to_string().contains("PhysicalDistribution"));
+        assert!(err.to_string().contains("expected 1 children, got 0"));
     }
 
     #[test]
@@ -2015,7 +2069,8 @@ mod tests {
         node.children.push(producer);
         let mut node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("one state producer");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("one state producer");
         assert!(matches!(
             physical.kind,
             PhysicalPlanKind::PersistentGroupingHash(_)
@@ -2023,9 +2078,10 @@ mod tests {
         assert_eq!(physical.children.len(), 1);
 
         node.children.push(raw_values_node());
-        let error = materialize_physical_plan(&node).expect_err("second producer");
-        assert!(error.contains("PhysicalPersistentGroupingHash"));
-        assert!(error.contains("expected 1 children, got 2"));
+        let error = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("second producer");
+        assert!(error.to_string().contains("PhysicalPersistentGroupingHash"));
+        assert!(error.to_string().contains("expected 1 children, got 2"));
     }
 
     #[test]
@@ -2042,9 +2098,10 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let err = materialize_physical_plan(&node).expect_err("hash join needs two children");
-        assert!(err.contains("PhysicalHashJoin"));
-        assert!(err.contains("expected 2 children, got 1"));
+        let err = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("hash join needs two children");
+        assert!(err.to_string().contains("PhysicalHashJoin"));
+        assert!(err.to_string().contains("expected 2 children, got 1"));
     }
 
     #[test]
@@ -2070,9 +2127,13 @@ mod tests {
         node.children.push(right);
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let error = materialize_physical_plan(&node)
+        let error = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
             .expect_err("bridge must reject a stale join output occurrence map");
-        assert!(error.contains("ColumnId(10) has no exact producer occurrence"));
+        assert!(
+            error
+                .to_string()
+                .contains("ColumnId(10) has no exact producer occurrence")
+        );
     }
 
     #[test]
@@ -2115,7 +2176,8 @@ mod tests {
             node.output_columns = vec![expected_left, expected_right];
             node.children = vec![left, right];
             let node = attach_arena(node, Arc::new(ScalarArena::new()));
-            materialize_physical_plan(&node).expect("bridge should convert")
+            materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+                .expect("bridge should convert")
         };
 
         let left_outer = convert(JoinKind::LeftOuter);
@@ -2159,8 +2221,9 @@ mod tests {
         node.children = vec![left, right];
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = super::super::to_physical_plan(&node)
-            .expect("exact duplicate occurrences must survive the public bridge");
+        let physical =
+            super::super::to_physical_plan(&node, crate::optimizer::test_optimizer_control())
+                .expect("exact duplicate occurrences must survive the public bridge");
         assert_output_columns_eq(&physical.output_columns, &[shared.clone(), shared.clone()]);
         let PhysicalPlanKind::HashJoin(join) = physical.kind else {
             panic!("expected HashJoin");
@@ -2179,9 +2242,13 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let err = materialize_physical_plan(&node).expect_err("set-op metadata must match");
-        assert!(err.contains("PhysicalUnion"));
-        assert!(err.contains("child_output_columns metadata expected 2 entries, got 1"));
+        let err = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("set-op metadata must match");
+        assert!(err.to_string().contains("PhysicalUnion"));
+        assert!(
+            err.to_string()
+                .contains("child_output_columns metadata expected 2 entries, got 1")
+        );
     }
 
     #[test]
@@ -2195,9 +2262,13 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let err = materialize_physical_plan(&node).expect_err("set-op metadata is required");
-        assert!(err.contains("PhysicalUnion"));
-        assert!(err.contains("child_output_columns metadata expected 2 entries, got 0"));
+        let err = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("set-op metadata is required");
+        assert!(err.to_string().contains("PhysicalUnion"));
+        assert!(
+            err.to_string()
+                .contains("child_output_columns metadata expected 2 entries, got 0")
+        );
     }
 
     #[test]
@@ -2213,7 +2284,8 @@ mod tests {
         node.children.push(raw_values_node());
         let node = attach_arena(node, Arc::new(ScalarArena::new()));
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let PhysicalPlanKind::SetOp(set_op) = physical.kind else {
             panic!("expected SetOp");
         };
@@ -2246,10 +2318,11 @@ mod tests {
             cpu_cost: 11.0,
             memory_cost: 12.0,
             network_cost: 13.0,
+            ..Default::default()
         });
-        node.explain_stats.broadcast_decision = None;
 
-        let physical = materialize_physical_plan(&node).expect("bridge should convert");
+        let physical = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect("bridge should convert");
         let cost = physical
             .stats
             .cost_estimate
@@ -2257,7 +2330,6 @@ mod tests {
         assert_eq!(cost.cpu_cost, 11.0);
         assert_eq!(cost.memory_cost, 12.0);
         assert_eq!(cost.network_cost, 13.0);
-        assert!(physical.stats.broadcast_decision.is_none());
     }
 
     #[test]
@@ -2270,8 +2342,12 @@ mod tests {
             Arc::new(ScalarArena::new()),
         );
 
-        let err = materialize_physical_plan(&node).expect_err("logical op should be rejected");
-        assert!(err.contains("Bridge 2a expected a physical operator"));
+        let err = materialize_physical_plan(&node, crate::optimizer::test_optimizer_control())
+            .expect_err("logical op should be rejected");
+        assert!(
+            err.to_string()
+                .contains("Bridge 2a expected a physical operator")
+        );
     }
 
     #[test]
@@ -2343,10 +2419,10 @@ mod tests {
         };
         attach_scalar_arena(&mut plan, Arc::new(scalars));
 
-        let err = super::super::to_physical_plan(&plan)
+        let err = super::super::to_physical_plan(&plan, crate::optimizer::test_optimizer_control())
             .expect_err("unbound project ColumnId must fail at optimizer bridge");
         assert!(
-            err.contains("not produced by child scope"),
+            err.to_string().contains("not produced by child scope"),
             "unexpected err={err}"
         );
     }

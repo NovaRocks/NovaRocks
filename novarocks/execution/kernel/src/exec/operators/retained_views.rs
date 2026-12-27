@@ -202,48 +202,6 @@ pub(super) fn compact_selected_views(
     scratch: &dyn InputConstructionOwner,
     control: &dyn KernelEvaluationControl,
 ) -> ExecutionResult<Option<RetainedViewGeometry>> {
-    match compact_selected_views_impl(columns, mode, None, owner_facts, owner, scratch, control)? {
-        BoundedCompaction::Ready(geometry) => Ok(geometry),
-        BoundedCompaction::TooLarge => unreachable!("unbounded retained view compaction"),
-    }
-}
-
-pub(super) enum BoundedCompaction {
-    Ready(Option<RetainedViewGeometry>),
-    TooLarge,
-}
-
-/// Refuse an unpublished candidate row window if its planned copied bodies
-/// alone exceed the original input capacity. This says nothing about the
-/// final structures and is separate from actual construction or control errors.
-pub(super) fn compact_selected_views_bounded(
-    columns: &mut [ArrayRef],
-    max_copied_body_bytes: usize,
-    owner_facts: impl FnMut(&Buffer) -> OwnerFacts,
-    owner: &dyn InputConstructionOwner,
-    scratch: &dyn InputConstructionOwner,
-    control: &dyn KernelEvaluationControl,
-) -> ExecutionResult<BoundedCompaction> {
-    compact_selected_views_impl(
-        columns,
-        Retention::Growing,
-        Some(max_copied_body_bytes),
-        owner_facts,
-        owner,
-        scratch,
-        control,
-    )
-}
-
-fn compact_selected_views_impl(
-    columns: &mut [ArrayRef],
-    mode: Retention,
-    max_copied_body_bytes: Option<usize>,
-    owner_facts: impl FnMut(&Buffer) -> OwnerFacts,
-    owner: &dyn InputConstructionOwner,
-    scratch: &dyn InputConstructionOwner,
-    control: &dyn KernelEvaluationControl,
-) -> ExecutionResult<BoundedCompaction> {
     enum Tree {
         Leaf,
         Nested(ArrayData),
@@ -288,7 +246,7 @@ fn compact_selected_views_impl(
         trees.push(tree);
     }
     if leaves_count == 0 {
-        return Ok(BoundedCompaction::Ready(None));
+        return Ok(None);
     }
     let mut leaves = vector(scratch, leaves_count)?;
     for (source, tree) in columns.iter().zip(&trees) {
@@ -321,9 +279,6 @@ fn compact_selected_views_impl(
     )
     .map_err(source_value_error)?;
     let geometry = plan.geometry();
-    if max_copied_body_bytes.is_some_and(|limit| plan.copied_body_bytes() > limit as u128) {
-        return Ok(BoundedCompaction::TooLarge);
-    }
     for (column, tree) in columns.iter().zip(&trees) {
         if matches!(tree, Tree::Leaf) {
             observe_metadata(column)?;
@@ -361,7 +316,7 @@ fn compact_selected_views_impl(
             *column = replacement;
         }
     }
-    Ok(BoundedCompaction::Ready(Some(geometry)))
+    Ok(Some(geometry))
 }
 
 /// Append/capture has already selected its real columns and rows. Reuse the
@@ -733,80 +688,5 @@ mod tests {
             .unwrap();
         assert!(dictionary.values().is_empty());
         assert_eq!(dictionary.null_count(), 2);
-    }
-
-    #[test]
-    fn bounded_retention_refuses_oversized_body_before_requesting_output() {
-        use arrow::{
-            array::{DictionaryArray, Int32Array, StringArray},
-            datatypes::Int32Type,
-        };
-        use novarocks_scalar_types::ValueTypeStorageLifetime;
-
-        struct NoOutput;
-        impl InputConstructionOwner for NoOutput {
-            fn storage_lifetime(&self) -> ValueTypeStorageLifetime {
-                panic!("oversized body should not request output storage")
-            }
-            fn request(&self, _: Layout) -> Result<(), ConstructionFailure> {
-                panic!("oversized body should not allocate from the output owner")
-            }
-            fn observe_opaque_upper_bound(&self, _: usize) -> Result<(), ConstructionFailure> {
-                panic!("oversized body should not invoice the output owner")
-            }
-            fn observe(
-                &self,
-                _: usize,
-                _: &[crate::exec::chunk::ArrayPathStep],
-                _: ArrayNormalizationStep<'_>,
-            ) -> Result<(), ConstructionFailure> {
-                panic!("oversized body should not prepare output metadata")
-            }
-        }
-
-        let factory = crate::runtime::task::exchange::test_receiver_creation_factory();
-        let schema = crate::exec::chunk::ChunkSchema::try_new_typed(
-            Vec::new(),
-            ValueTypeStorageLifetime::pure(),
-        )
-        .unwrap();
-        let scratch = factory.begin_typed_construction(&schema).unwrap();
-        let control = crate::exec::operators::compiled_expression::RuntimeKernelControl::new(
-            Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
-        );
-        let value = "selected".repeat(128);
-        let source = Arc::new(DictionaryArray::<Int32Type>::new(
-            Int32Array::from(vec![0, 0]),
-            Arc::new(StringArray::from(vec![value.as_str(), "unselected"])),
-        )) as ArrayRef;
-        let mut columns = [source.clone()];
-        assert!(matches!(
-            compact_selected_views_bounded(
-                &mut columns,
-                value.len() - 1,
-                |_| OwnerFacts::default(),
-                &NoOutput,
-                scratch.as_ref(),
-                &control,
-            )
-            .unwrap(),
-            BoundedCompaction::TooLarge
-        ));
-        assert!(Arc::ptr_eq(&columns[0], &source));
-
-        let owner = factory.begin_typed_construction(&schema).unwrap();
-        assert!(matches!(
-            compact_selected_views_bounded(
-                &mut columns,
-                value.len(),
-                |_| OwnerFacts::default(),
-                owner.as_ref(),
-                scratch.as_ref(),
-                &control,
-            )
-            .unwrap(),
-            BoundedCompaction::Ready(Some(_))
-        ));
-        assert!(!Arc::ptr_eq(&columns[0], &source));
     }
 }

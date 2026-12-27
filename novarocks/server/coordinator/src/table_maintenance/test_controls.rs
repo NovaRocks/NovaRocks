@@ -419,11 +419,7 @@ impl AuthorizedStatement {
         fs::hard_link(staged, self.path("before-rebind.ready"))
             .map_err(|e| format!("publish exact maintenance statement receipt: {e}"))?;
         let session_cancellation = self.slot.hold.cancellation();
-        let work_cancellation = self
-            .capacity
-            .scope()
-            .cancellation()
-            .map_err(|error| error.to_string())?;
+        let work_cancellation = self.capacity.scope().cancellation();
         while !self.path("before-rebind.resume").exists() {
             check_live(&self.slot, &self.capacity, self.deadline)?;
             let changed = self.slot.changed.notified();
@@ -484,13 +480,7 @@ fn check_live(
         .scope()
         .check()
         .map_err(|error| error.to_string())?;
-    if capacity
-        .scope()
-        .cancellation()
-        .map_err(|error| error.to_string())?
-        .reason()
-        .is_some()
-    {
+    if capacity.scope().cancellation().reason().is_some() {
         return Err("maintenance work was cancelled during its authorized hold".into());
     }
     Ok(())
@@ -536,11 +526,9 @@ mod tests {
     use novarocks_dev_controls::session::{
         DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole,
     };
-    use novarocks_workload_control::{
-        CancellationReason, PendingQueryRoot, QueryConcurrencyPermit, ResourceConfig,
-        ResultWindowClass, ResultWindowGrant, WorkClass, WorkRequest, WorkloadConfig,
-        WorkloadControl,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+    use novarocks_query_results::{ResultWindowClass, ResultWindowGrant};
 
     struct TestSession {
         root: tempfile::TempDir,
@@ -693,53 +681,29 @@ mod tests {
             table: table.into(),
         }
     }
-    fn new_workload() -> WorkloadControl {
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
+    fn new_workload() -> StatementService {
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        workload.mark_ready().unwrap();
+        workload.admission.open();
         workload
     }
     struct Admitted {
-        _workload: WorkloadControl,
-        root: Option<PendingQueryRoot>,
-        query_concurrency: Option<QueryConcurrencyPermit>,
+        _workload: StatementService,
+        root: Option<novarocks_query::test_support::AdmittedQuery>,
         window: Option<ResultWindowGrant>,
         capacity: Option<QueryResultCapacityBinding>,
     }
     impl Admitted {
         fn new() -> Self {
             let workload = new_workload();
-            let root = workload
-                .root_admission()
-                .begin_warehouse_root(WorkRequest::new(WorkClass::TableMaintenance))
-                .unwrap();
-            let runtime = tokio::runtime::Builder::new_current_thread()
-                .enable_all()
-                .build()
-                .unwrap();
-            let (query_concurrency, window) = runtime
-                .block_on(
-                    root.owner
-                        .scope()
-                        .admit_query_with_result(ResultWindowClass::Internal)
-                        .unwrap(),
-                )
-                .unwrap();
+            let (root, window) = workload.test_window(ResultWindowClass::Internal);
             let capacity =
-                QueryResultCapacityBinding::try_new(&root.owner.scope(), window.retain_alias())
+                QueryResultCapacityBinding::try_new(&root.statement.clone(), window.retain_alias())
                     .unwrap();
             Self {
                 _workload: workload,
                 root: Some(root),
-                query_concurrency: Some(query_concurrency),
                 window: Some(window),
                 capacity: Some(capacity),
             }
@@ -751,15 +715,14 @@ mod tests {
             self.root
                 .as_ref()
                 .unwrap()
-                .owner
+                .statement
                 .cancel(CancellationReason::ServerShutdown);
         }
     }
     impl Drop for Admitted {
         fn drop(&mut self) {
-            drop(self.query_concurrency.take());
             let root = self.root.take().unwrap();
-            root.owner.complete();
+            root.statement.settle();
             drop(self.capacity.take());
             drop(self.window.take());
         }

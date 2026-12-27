@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! One provider-owned projection of frozen Iceberg source and selection facts.
+//! One connector-owned projection of frozen Iceberg source and selection facts.
 //!
 //! This owner never opens metadata, enumerates splits or acquires runtime access.
 
@@ -119,7 +119,7 @@ pub(crate) fn iceberg_final_static_facts_for_compile(
 ) -> Result<ConnectorReadStaticFacts<IcebergColumnHandle>, ReadStaticFactsError> {
     let mut work = Work(Some(CompileCheckpoints::try_new(
         control,
-        CompilePhase::ProviderValidation,
+        CompilePhase::ConnectorValidation,
     )?));
     let result = project(relation, &mut work);
     work.0
@@ -297,7 +297,7 @@ mod tests {
     }
     impl PureCompileControl for Control {
         fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-            assert_eq!(phase, CompilePhase::ProviderValidation);
+            assert_eq!(phase, CompilePhase::ConnectorValidation);
             assert!(units <= 256);
             let mut calls = self.calls.lock().unwrap();
             calls.push(units);
@@ -517,7 +517,7 @@ mod tests {
                 refusal: Some((3, cause.clone())),
             };
             let mut work = Work(Some(
-                CompileCheckpoints::try_new(&late, CompilePhase::ProviderValidation).unwrap(),
+                CompileCheckpoints::try_new(&late, CompilePhase::ConnectorValidation).unwrap(),
             ));
             let original = invalid("original source refusal");
             let Err(ReadStaticFactsError::Source(actual)) =
@@ -533,7 +533,7 @@ mod tests {
                     refusal: Some((at, cause.clone())),
                 };
                 let mut work = Work(Some(
-                    CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation)
+                    CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation)
                         .unwrap(),
                 ));
                 let called = Cell::new(false);
@@ -558,7 +558,7 @@ mod tests {
                 refusal: Some((2, cause.clone())),
             };
             let mut work =
-                CompileCheckpoints::try_new(&control, CompilePhase::ProviderValidation).unwrap();
+                CompileCheckpoints::try_new(&control, CompilePhase::ConnectorValidation).unwrap();
             work.step().unwrap();
             assert_eq!(work.flush(), Err(cause.clone()));
             let result: Result<(), ReadStaticFactsError> = work.finish_result(

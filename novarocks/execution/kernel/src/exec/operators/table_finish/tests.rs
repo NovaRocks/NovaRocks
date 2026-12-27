@@ -15,17 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::exec::pipeline::{shape::StepOperator, test_driver::TestDriver};
+use crate::exec::pipeline::{
+    operator_exit::test_support::{ExitProbe, exit_now},
+    shape::StepOperator,
+    test_driver::TestDriver,
+};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
-use arrow::array::{BinaryArray, ListArray, StringArray};
+use arrow::array::BinaryArray;
 use arrow::datatypes::DataType;
-use novarocks_connector_api::connector::write_stack::{
-    ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_INDEX,
-    ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX, ROOT_WRITE_RESULT_PROPERTIES_INDEX,
-};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 
 use super::*;
@@ -59,9 +61,9 @@ fn compiled_root_owner_fixture() -> (
 fn install_compiled_root_creator(
     operator: &mut TableFinishStep,
     state: &RuntimeState,
-) -> Arc<MemTracker> {
-    let tracker = MemTracker::new_root("compiled-outer-root-creator");
-    operator.set_mem_tracker(Arc::clone(&tracker));
+) -> Arc<LayoutProbe> {
+    let tracker = LayoutProbe::new("compiled-outer-root-creator");
+
     assert!(operator.creates_typed_storage());
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -129,7 +131,7 @@ fn compiled_outer_root_prepare_preserves_first_tracker_refusal_without_publishin
     let tracker = install_compiled_root_creator(&mut operator, &state);
     let installed = tracker.current();
     assert!(installed > 0);
-    tracker.install_limit_once(installed).unwrap();
+    tracker.reject_above(installed);
     let failure = operator
         .prepare()
         .expect_err("first actual Root allocation is refused");
@@ -165,94 +167,6 @@ fn compiled_outer_root_prepare_preserves_first_tracker_refusal_without_publishin
     );
 }
 
-#[test]
-fn root_artifact_rebinds_reused_nested_arrays_to_root_layout_fields() {
-    use arrow::array::{Int32Array, MapArray, StructArray};
-    use arrow::buffer::OffsetBuffer;
-    use novarocks_connector_api::connector::write_stack::root_write_result_schema;
-    let root = RootWriteResultRelationSchema::fixed();
-    let root_schema = Arc::clone(root.chunk_schema());
-    // An upstream layout with equal types but independently owned fields.
-    let upstream = root_write_result_schema();
-    let DataType::List(item) = upstream.field(4).data_type() else {
-        unreachable!()
-    };
-    let DataType::Map(entries, false) = upstream.field(7).data_type() else {
-        unreachable!()
-    };
-    let DataType::Struct(entry_fields) = entries.data_type() else {
-        unreachable!()
-    };
-    let columns: Vec<ArrayRef> = vec![
-        Arc::new(Int8Array::from(vec![RootRowKind::ArtifactDraft.to_wire()])),
-        Arc::new(Int32Array::from(vec![0])),
-        new_null_array(&DataType::Int64, 1),
-        new_null_array(&DataType::Binary, 1),
-        Arc::new(ListArray::new(
-            Arc::clone(item),
-            OffsetBuffer::from_lengths([1]),
-            Arc::new(Int32Array::from(vec![5])),
-            None,
-        )),
-        Arc::new(StringArray::from(vec!["theta"])),
-        Arc::new(BinaryArray::from(vec![b"body".as_slice()])),
-        Arc::new(MapArray::new(
-            Arc::clone(entries),
-            OffsetBuffer::from_lengths([1]),
-            StructArray::new(
-                entry_fields.clone(),
-                vec![
-                    Arc::new(StringArray::from(vec!["k"])) as ArrayRef,
-                    Arc::new(StringArray::from(vec!["v"])) as ArrayRef,
-                ],
-                None,
-            ),
-            None,
-            false,
-        )),
-        new_null_array(&DataType::Int64, 1),
-        new_null_array(&DataType::Int64, 1),
-        new_null_array(&DataType::Int64, 1),
-        new_null_array(&DataType::FixedSizeBinary(16), 1),
-    ];
-    let upstream_schema =
-        ChunkSchema::try_ref_from_schema_and_slot_ids(&upstream, root_schema.slot_ids()).unwrap();
-    let batch = RecordBatch::try_new(upstream_schema.arrow_schema_ref(), columns).unwrap();
-    let chunk = Chunk::try_new_with_chunk_schema(batch, upstream_schema).unwrap();
-    let output = root_artifact_chunk(chunk, &root_schema, None)
-        .unwrap()
-        .expect("one artifact row");
-    let root_arrow = root_schema.arrow_schema_ref();
-    let (DataType::List(expected_item), DataType::List(actual_item)) = (
-        root_arrow.field(4).data_type(),
-        output.record_batch().column(4).data_type(),
-    ) else {
-        panic!("input_fields is a List");
-    };
-    assert!(Arc::ptr_eq(expected_item, actual_item));
-    assert!(!Arc::ptr_eq(item, actual_item));
-    let (DataType::Map(expected_entries, _), DataType::Map(actual_entries, _)) = (
-        root_arrow.field(7).data_type(),
-        output.record_batch().column(7).data_type(),
-    ) else {
-        panic!("properties is a Map");
-    };
-    assert!(Arc::ptr_eq(expected_entries, actual_entries));
-    let rebound = output
-        .record_batch()
-        .column(7)
-        .as_any()
-        .downcast_ref::<MapArray>()
-        .unwrap();
-    let (DataType::Struct(expected_children), DataType::Struct(actual_children)) =
-        (expected_entries.data_type(), rebound.entries().data_type())
-    else {
-        panic!("entries are a Struct");
-    };
-    assert!(Arc::ptr_eq(&expected_children[0], &actual_children[0]));
-    assert!(Arc::ptr_eq(&expected_children[1], &actual_children[1]));
-}
-
 /// A row shape the tests can express, including shapes a correct
 /// `TableWriter` would never produce.
 type RawRow = (i8, Option<i32>, Option<i64>, Option<Vec<u8>>);
@@ -275,7 +189,7 @@ impl ConnectorCommitFragmentCarrierValidator for RejectEveryCarrier {
     fn validate(&self, _target: WriteTargetOrdinal, _encoded: &[u8]) -> Result<(), ConnectorError> {
         Err(ConnectorError::new(
             ConnectorErrorKind::CorruptData,
-            "not a canonical carrier of the expected provider",
+            "not a canonical carrier of the expected connector",
         ))
     }
 }
@@ -362,7 +276,7 @@ impl ScriptedFinalAggregate {
             outputs: outputs.into(),
             accepting: Arc::new(AtomicBool::new(accepting)),
             ready: Arc::new(AtomicBool::new(ready)),
-            observable: Arc::new(Observable::try_bounded(1).unwrap()),
+            observable: Arc::new(Observable::new()),
             finishing: false,
             pushed_rows: 0,
         }
@@ -544,7 +458,7 @@ fn factory(targets: usize) -> TableFinishOperatorFactory {
 }
 
 fn install_protocol_creator(operator: &mut dyn Operator) {
-    let tracker = MemTracker::new_root("finish protocol schema creator");
+    let tracker = LayoutProbe::new("finish protocol schema creator");
     let failures = Arc::new(RuntimeErrorState::default());
     let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -555,8 +469,11 @@ fn install_protocol_creator(operator: &mut dyn Operator) {
 
 fn metadata_function_set() -> Arc<crate::runtime::function_set::SealedExecutionFunctionSet> {
     let mut builder = crate::runtime::function_set::ExecutionFunctionSetBuilder::new();
-    novarocks_builtin_functions::contribute_builtin_functions(builder.catalog_builder_mut())
-        .unwrap();
+    novarocks_functions::FunctionBundleContributor::contribute(
+        &crate::test_catalogue::AggregateFunctions,
+        builder.catalog_builder_mut(),
+    )
+    .unwrap();
     Arc::new(
         builder
             .seal()
@@ -588,7 +505,7 @@ fn writer_rows(rows: Vec<RawRow>) -> Chunk {
     );
     let creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("finish protocol input declaration"),
+            LayoutProbe::new("finish protocol input declaration"),
             Arc::new(RuntimeErrorState::default()),
         ).unwrap();
     let chunk_schema = creator.create_compiled_chunk_schema(&layout).unwrap();
@@ -649,7 +566,7 @@ fn composite_rows(schema: &WriterMultiplexRelationSchema, rows: Vec<CompositeRow
 
 fn composite_runtime_state(
     function_set: Arc<crate::runtime::function_set::SealedExecutionFunctionSet>,
-    tracker: Option<Arc<MemTracker>>,
+    _tracker: Option<Arc<LayoutProbe>>,
 ) -> RuntimeState {
     let runtime = Arc::new(
         ExecutionRuntime::new(
@@ -659,26 +576,24 @@ fn composite_runtime_state(
                 exchange_send_buffer_bytes: 1024,
                 partitioning_buffer_bytes:
                     crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                operator_buffer_chunks: 1,
-                local_exchange_buffer_mem_limit_per_driver: 1024,
-                local_exchange_max_buffered_rows: 1024,
+                local_exchange_buffer_bytes: 1024,
                 runtime_filter_scan_wait_time_ms_override: None,
                 runtime_filter_wait_timeout_ms_override: None,
                 sink_io_worker_threads: 1,
                 sink_io_max_blocking_threads: 1,
             },
             function_set,
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("composite test runtime"),
     );
-    RuntimeState::for_local_execution(None, None, None, None, None, tracker, Some(runtime))
+    RuntimeState::for_local_execution(None, None, None, None, Some(runtime))
 }
 
 fn install_composite_construction(
     operator: &mut dyn Operator,
     state: &RuntimeState,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
 ) {
     operator.set_construction_factory(
             crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -712,13 +627,24 @@ impl std::ops::DerefMut for CompositeFactory {
 fn composite_fixture(
     target_count: usize,
     channel_count: usize,
-    max_output_rows: usize,
 ) -> (
     CompositeFactory,
     RuntimeState,
     WriterMultiplexRelationSchema,
 ) {
-    let program = compiled_fixture::compile(target_count, channel_count, max_output_rows);
+    selected_fixture(target_count, channel_count, None)
+}
+
+fn selected_fixture(
+    target_count: usize,
+    channel_count: usize,
+    second_selection: Option<&[usize]>,
+) -> (
+    CompositeFactory,
+    RuntimeState,
+    WriterMultiplexRelationSchema,
+) {
+    let program = compiled_fixture::compile(target_count, channel_count, second_selection);
     let (node, _) = program
         .graph()
         .nodes()
@@ -753,7 +679,7 @@ fn composite_fixture(
     // program's actual typed transport, not from guessed carrier types.
     let schema_creator = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("composite input schema creator"), state.error_state(),
+            LayoutProbe::new("composite input schema creator"), state.error_state(),
         ).unwrap();
     let template = WriterMultiplexRelationTemplate::try_new(writer_multiplex_layout).unwrap();
     let writer_schema = template.prepare(schema_creator.as_ref()).unwrap();
@@ -783,13 +709,13 @@ fn scripted_final_chunk(
     else {
         unreachable!()
     };
-    let unpivot = final_aggregates.unpivot.as_ref().unwrap();
+    let statistics = final_aggregates.statistics.as_ref().unwrap();
     let grouping = writer_multiplex_layout
-        .value_binding(unpivot.grouping_input_slot_id)
+        .value_binding(statistics.grouping_input_slot_id)
         .unwrap();
     let mut slots = vec![
         ChunkSlotSchema::try_new_typed(
-            unpivot.grouping_output_slot_id,
+            statistics.grouping_output_slot_id,
             Arc::new(Field::new("write_target_ordinal", DataType::Int32, false)),
             grouping.clone(),
             None,
@@ -849,7 +775,7 @@ fn scripted_final_chunk(
 }
 
 /// A readiness-only injection at the exact existing ChildStep boundary.
-/// It does not evaluate Unpivot or manufacture an artifact. Value and
+/// It does not evaluate statistics selection or manufacture an artifact. Value and
 /// constant evaluation remain covered by the actual compiled owner tests.
 struct GroupedReadinessProbe {
     child: ChildStep,
@@ -878,7 +804,7 @@ impl SourceKernel for GroupedReadinessProbe {
         Ok(StepResult::new(output, self.child.work_next(), 0))
     }
 }
-impl GroupedUnpivotKernel for GroupedReadinessProbe {
+impl StatisticsRowsKernel for GroupedReadinessProbe {
     fn visit_targets(&self, _: &mut dyn FnMut(u32) -> ExecutionResult<()>) -> ExecutionResult<()> {
         Ok(())
     }
@@ -940,6 +866,91 @@ fn run(operator: &mut Box<dyn Operator>, chunks: Vec<Chunk>) -> ExecutionResult<
     assert!(matches!(idle.next, NextStep::NeedInput));
     calls.signal_eos()?;
     calls.collect_until_finished()
+}
+
+/// The validator runs inside TableFinish's actual fragment consumer. Check
+/// its allocation origin independently of Arrow, then drain and verify the
+/// copied bytes and the final instance measurement after owner exit.
+#[test]
+fn table_finish_records_fragment_validation_on_the_finish_instance() {
+    use novarocks_memory::attribution::{AttributingAllocator, binding::flush_current};
+    use std::alloc::{GlobalAlloc, Layout, System};
+
+    struct Validator(novarocks_memory::lane::RecordRef);
+    impl ConnectorCommitFragmentCarrierValidator for Validator {
+        fn validate(
+            &self,
+            ordinal: WriteTargetOrdinal,
+            bytes: &[u8],
+        ) -> Result<(), ConnectorError> {
+            assert_eq!(ordinal, target(0));
+            assert_eq!(bytes.len(), 1024);
+            let allocator = AttributingAllocator::new(System);
+            let layout = Layout::from_size_align(bytes.len(), 8).unwrap();
+            // SAFETY: this tagged allocation stays live while observing the
+            // validator's origin. Its original allocator and layout release it.
+            let origin = unsafe {
+                let address = allocator.alloc(layout);
+                assert!(!address.is_null());
+                flush_current();
+                let origin = novarocks_memory::lane::RecordRef::read(address.add(layout.size()));
+                allocator.dealloc(address, layout);
+                flush_current();
+                origin
+            };
+            assert_eq!(origin, self.0);
+            Ok(())
+        }
+    }
+
+    let measurements = crate::runtime::task_measurements::TaskExecutionMeasurements::default();
+    let role = "TableFinishOperator";
+    let measurement = measurements.driver_operator(3, role, role).unwrap();
+    let binding =
+        crate::runtime::query_memory::limited_test_binding().for_operator(role, Some(measurement));
+    let instance = binding
+        .operator_memory_context()
+        .unwrap()
+        .context()
+        .unwrap();
+    let factory =
+        protocol_factory(vec![target(0)], Arc::new(Validator(instance.record_ref()))).unwrap();
+    assert_eq!(
+        instance.consumer(),
+        &novarocks_memory::MemoryConsumer::Named(role)
+    );
+    assert_eq!(factory.memory_role(), role);
+    let state = RuntimeState::default().with_query_memory(Some(binding));
+    let mut operator = factory.create(1, 0);
+    install_composite_construction(
+        operator.as_mut(),
+        &state,
+        LayoutProbe::new("finish fragment"),
+    );
+    operator.prepare().unwrap();
+    operator.bind_runtime_state(&state).unwrap();
+    let mut driver = TestDriver::new(operator.as_mut(), &state);
+    let bytes = vec![37; 1024];
+    driver
+        .input_without_output(writer_rows(vec![
+            row_count_row(0, 7),
+            fragment_row(0, bytes.clone()),
+        ]))
+        .unwrap();
+    driver.signal_eos().unwrap();
+    let outputs = driver.collect_until_finished().unwrap();
+    assert_eq!(outputs.len(), 2);
+    assert_eq!(finish_columns(&outputs[0]).2.value(0), 7);
+    assert_eq!(finish_columns(&outputs[1]).3.value(0), bytes);
+    drop(outputs);
+    exit_now(operator.as_mut(), ExitReason::Finished).unwrap();
+    drop(operator);
+    drop(state);
+    let (operators, truncated) = measurements.operator_snapshot();
+    assert!(!truncated);
+    assert_eq!(operators.len(), 1);
+    assert_eq!(operators[0].operator().as_str(), role);
+    assert!(operators[0].peak_memory_bytes().unwrap() >= 1024);
 }
 
 #[test]
@@ -1127,7 +1138,7 @@ fn table_finish_rejects_a_non_canonical_carrier_before_it_enters_the_set() {
     assert!(
         error
             .detail()
-            .contains("not a canonical carrier of the expected provider")
+            .contains("not a canonical carrier of the expected connector")
     );
 }
 
@@ -1197,8 +1208,8 @@ fn table_finish_rejects_a_negative_target_ordinal_as_corrupt_data() {
 fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
     let factory = factory(1);
     let mut operator = factory.create(1, 0);
-    let tracker = MemTracker::new_root("table-finish-large-prefix");
-    operator.set_mem_tracker(Arc::clone(&tracker));
+    let mut emitted_bytes = 0usize;
+
     install_protocol_creator(operator.as_mut());
     operator.prepare().expect("prepare");
     let state = RuntimeState::default();
@@ -1231,6 +1242,12 @@ fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
             continue;
         }
         fragment_batches += 1;
+        emitted_bytes += output.columns()[3]
+            .as_any()
+            .downcast_ref::<BinaryArray>()
+            .unwrap()
+            .value_data()
+            .len();
         let payloads = output.columns()[3]
             .as_any()
             .downcast_ref::<BinaryArray>()
@@ -1255,8 +1272,65 @@ fn table_finish_streams_a_large_prepared_set_in_byte_bounded_batches() {
         "wide row then the longest fitting prefixes"
     );
     drop(outputs);
-    assert_eq!(tracker.current(), 0, "all prefix/output leases released");
-    assert!(tracker.peak() >= (wide + usize::from(fragments - 1) * fragment_size) as i64);
+    // Two rows. Kind, target, three fragment offsets, four null Int64
+    // columns and a null 16-byte fingerprint, each null column with one
+    // validity byte. Each independent Binary tail adds three offsets and
+    // another validity byte.
+    let base = 2 * (1 + 4) + 3 * 4 + 4 * (2 * 8 + 1) + (2 * 16 + 1);
+    let binary = 3 * 4 + 1;
+    let payload = ROOT_FRAGMENT_BATCH_TARGET_BYTES - base;
+    let sizes = [payload / 2, payload - payload / 2];
+    use novarocks_connector_api::connector::write_stack::root_write_result_schema;
+    for width in [0, 1, 8] {
+        let schema = root_write_result_schema(width);
+        let slots = (1..=schema.fields().len())
+            .map(|i| novarocks_local_program::SlotId::new(i as u32))
+            .collect::<Vec<_>>();
+        let bound = ChunkSchema::try_ref_from_schema_and_slot_ids(&schema, &slots).unwrap();
+        let fragments = sizes
+            .map(|size| BufferedFragment {
+                target: target(0),
+                bytes: vec![0x53; size],
+            })
+            .into();
+        let mut cursor = PrefixOutputCursor::try_new(0, None, fragments, bound).unwrap();
+        let summary = cursor.pull().unwrap().unwrap();
+        assert_eq!(summary.columns().len(), 8 + width);
+        let mut batches = Vec::new();
+        while let Some(batch) = cursor.pull().unwrap() {
+            batches.push(batch.len());
+            let statistics = &batch.columns()[8..];
+            assert_eq!(statistics.len(), width);
+            if let Some(first) = statistics.first() {
+                assert_eq!(first.null_count(), batch.len());
+                assert!(statistics.iter().all(|column| Arc::ptr_eq(column, first)));
+            }
+        }
+        assert_eq!(batches, if width == 0 { vec![2] } else { vec![1, 1] });
+        let count = |layout, limit| {
+            fragment_batch_prefix(layout, sizes.into_iter(), limit, |error| {
+                finish_arrow(FinishArrowOperation::Fragment, error)
+            })
+            .unwrap()
+            .0
+        };
+        let finish_limit = ROOT_FRAGMENT_BATCH_TARGET_BYTES + binary * usize::from(width > 0);
+        assert_eq!(
+            count(FragmentBatchLayout::Finish(&schema), finish_limit - 1),
+            1
+        );
+        assert_eq!(count(FragmentBatchLayout::Finish(&schema), finish_limit), 2);
+        let writer_limit = ROOT_FRAGMENT_BATCH_TARGET_BYTES + binary * width;
+        assert_eq!(
+            count(FragmentBatchLayout::Writer(&schema), writer_limit - 1),
+            1
+        );
+        assert_eq!(count(FragmentBatchLayout::Writer(&schema), writer_limit), 2);
+    }
+    assert_eq!(
+        emitted_bytes,
+        wide + usize::from(fragments - 1) * fragment_size
+    );
 }
 
 #[test]
@@ -1288,7 +1362,7 @@ fn table_finish_emits_nothing_before_eos_and_releases_its_buffer_on_abort() {
         );
     }
 
-    operator.cancel();
+    exit_now(operator.as_mut(), ExitReason::Canceled).unwrap();
     let mut processor = TestDriver::new(operator.as_mut(), &state);
     assert!(
         processor
@@ -1305,10 +1379,10 @@ fn table_finish_emits_nothing_before_eos_and_releases_its_buffer_on_abort() {
 #[test]
 fn native_finish_applies_accepted_rows_before_eos_and_signals_once() {
     use crate::exec::pipeline::{driver_step::DriverTurn, shape::StepOperator, step::InputResult};
-    let tracker = MemTracker::new_root("native finish quantum custody");
+    let tracker = LayoutProbe::new("native finish quantum custody");
     let factory = factory(1);
     let mut operator = factory.create_operator(1, 0);
-    operator.set_mem_tracker(tracker.clone());
+
     install_protocol_creator(&mut operator);
     operator.prepare().unwrap();
     let state = RuntimeState::default();
@@ -1388,8 +1462,7 @@ fn native_finish_applies_accepted_rows_before_eos_and_signals_once() {
             .value(0),
         vec![3; 2048]
     );
-    operator.begin_exit().unwrap();
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Finished).unwrap();
     drop(outputs);
     drop(operator);
     assert_eq!(tracker.current(), 0);
@@ -1498,13 +1571,14 @@ fn table_finish_accepts_a_single_writer_query_at_a_non_zero_ordinal() {
 }
 
 #[test]
-fn composite_finish_demultiplexes_interleaved_rows_merges_sparse_partials_and_streams_unpivot() {
-    let (factory, state, writer_schema) = composite_fixture(2, 2, 1);
+fn composite_finish_demultiplexes_interleaved_rows_merges_sparse_partials_and_selects_each_target()
+{
+    let (factory, state, writer_schema) = composite_fixture(2, 2);
     let mut operator = factory.create(1, 0);
     install_composite_construction(
         operator.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind aggregate");
@@ -1609,9 +1683,10 @@ fn composite_finish_demultiplexes_interleaved_rows_merges_sparse_partials_and_st
             outputs.push(chunk);
         }
     }
-    assert!(
-        outputs.len() >= 6,
-        "summary and fragments stream separately before four bounded artifacts"
+    assert_eq!(
+        outputs.len(),
+        4,
+        "summary, fragments and one row per target"
     );
     let mut summaries = 0;
     let mut prepared = Vec::new();
@@ -1650,22 +1725,11 @@ fn composite_finish_demultiplexes_interleaved_rows_merges_sparse_partials_and_st
                         .as_any()
                         .downcast_ref::<Int32Array>()
                         .expect("targets");
-                    let bodies = output.columns()[6]
-                        .as_any()
-                        .downcast_ref::<BinaryArray>()
-                        .expect("bodies");
-                    let types = output.columns()[5]
-                        .as_any()
-                        .downcast_ref::<StringArray>()
-                        .expect("blob types");
-                    let fields = output.columns()[4]
-                        .as_any()
-                        .downcast_ref::<ListArray>()
-                        .expect("input fields");
-                    assert_eq!(types.value(row), "test/blob-v1");
-                    let ids = fields.value(row);
-                    let ids = ids.as_any().downcast_ref::<Int32Array>().expect("ids");
-                    artifacts.push((targets.value(row), ids.value(0), bodies.value(row).to_vec()));
+                    assert_eq!(output.len(), 1);
+                    for (ordinal, column) in output.columns()[8..].iter().enumerate() {
+                        let bodies = column.as_any().downcast_ref::<BinaryArray>().unwrap();
+                        artifacts.push((targets.value(row), ordinal, bodies.value(row).to_vec()));
+                    }
                 }
             }
         }
@@ -1683,26 +1747,46 @@ fn composite_finish_demultiplexes_interleaved_rows_merges_sparse_partials_and_st
     assert_eq!(
         artifacts,
         vec![
-            (0, 1, b"zero-a".to_vec()),
-            (0, 2, b"zero-b".to_vec()),
-            (1, 3, b"one-a".to_vec()),
-            (1, 4, b"one-b".to_vec()),
+            (0, 0, b"zero-a".to_vec()),
+            (0, 1, b"zero-b".to_vec()),
+            (1, 0, b"one-a".to_vec()),
+            (1, 1, b"one-b".to_vec()),
         ]
     );
 }
 
 #[test]
 fn composite_finish_streams_multiple_final_aggregate_batches_exactly_once() {
-    let (factory, state, writer_schema) = composite_fixture(2, 1, 8);
+    let (factory, state, writer_schema) = selected_fixture(2, 3, Some(&[1, 0]));
     let final_batches = vec![
-        scripted_final_chunk(&factory, vec![(0, vec![Some(b"zero".to_vec())])]),
-        scripted_final_chunk(&factory, vec![(1, vec![Some(b"one".to_vec())])]),
+        scripted_final_chunk(
+            &factory,
+            vec![(
+                0,
+                vec![
+                    Some(b"Sa".to_vec()),
+                    Some(b"Sb".to_vec()),
+                    Some(b"Sc".to_vec()),
+                ],
+            )],
+        ),
+        scripted_final_chunk(
+            &factory,
+            vec![(
+                1,
+                vec![
+                    Some(b"Ta".to_vec()),
+                    Some(b"Tb".to_vec()),
+                    Some(b"unused".to_vec()),
+                ],
+            )],
+        ),
     ];
     let mut operator = factory.create_operator(1, 0);
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -1725,14 +1809,18 @@ fn composite_finish_streams_multiple_final_aggregate_batches_exactly_once() {
                     0,
                     None,
                     None,
-                    vec![Some(b"partial-zero".to_vec())],
+                    vec![
+                        Some(b"p0".to_vec()),
+                        Some(b"p1".to_vec()),
+                        Some(b"p2".to_vec()),
+                    ],
                 ),
                 (
                     WriterRowKind::AggregatePartial.to_wire(),
                     1,
                     None,
                     None,
-                    vec![Some(b"partial-one".to_vec())],
+                    vec![Some(b"p3".to_vec()), Some(b"p4".to_vec()), None],
                 ),
             ],
         ),
@@ -1760,10 +1848,7 @@ fn composite_finish_streams_multiple_final_aggregate_batches_exactly_once() {
             .as_any()
             .downcast_ref::<Int32Array>()
             .expect("target");
-        let bodies = output.columns()[ROOT_WRITE_RESULT_BODY_INDEX]
-            .as_any()
-            .downcast_ref::<BinaryArray>()
-            .expect("body");
+
         for row in 0..output.len() {
             match RootRowKind::from_wire(kinds.value(row)).expect("kind") {
                 RootRowKind::DeleteVerification => {
@@ -1774,7 +1859,17 @@ fn composite_finish_streams_multiple_final_aggregate_batches_exactly_once() {
                 RootRowKind::ArtifactDraft => {
                     assert!(
                         artifacts
-                            .insert(targets.value(row), bodies.value(row).to_vec())
+                            .insert(
+                                targets.value(row),
+                                output.columns()[8..]
+                                    .iter()
+                                    .map(|column| {
+                                        let body =
+                                            column.as_any().downcast_ref::<BinaryArray>().unwrap();
+                                        (!body.is_null(row)).then(|| body.value(row).to_vec())
+                                    })
+                                    .collect::<Vec<_>>()
+                            )
                             .is_none(),
                         "each target must be emitted exactly once"
                     );
@@ -1787,14 +1882,24 @@ fn composite_finish_streams_multiple_final_aggregate_batches_exactly_once() {
     }
     assert_eq!(summaries, 1);
     assert_eq!(artifacts.len(), 2);
-    assert_eq!(artifacts[&0], b"zero");
-    assert_eq!(artifacts[&1], b"one");
+    assert_eq!(
+        artifacts[&0],
+        [
+            Some(b"Sa".to_vec()),
+            Some(b"Sb".to_vec()),
+            Some(b"Sc".to_vec())
+        ]
+    );
+    assert_eq!(
+        artifacts[&1],
+        [Some(b"Tb".to_vec()), Some(b"Ta".to_vec()), None]
+    );
 }
 
 #[test]
 fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     use crate::exec::pipeline::{shape::StepOperator, step::InputResult};
-    let (factory, state, writer_schema) = composite_fixture(1, 1, 8);
+    let (factory, state, writer_schema) = composite_fixture(1, 1);
     let final_batch = scripted_final_chunk(&factory, vec![(0, vec![Some(b"complete".to_vec())])]);
     let scripted = ScriptedFinalAggregate::new(vec![final_batch], false, false);
     let accepting = scripted.accepting.clone();
@@ -1808,7 +1913,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
@@ -1888,14 +1993,9 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
             break;
         }
     }
-    let wait =
-        parked.expect("finalization reports its exact event instead of pending physical exit");
+    let wait = parked.expect("finalization reports its exact event as normal dataflow");
     assert!(!wait.is_ready());
     assert!(Arc::ptr_eq(&source_identity, &wait.observable));
-    assert!(
-        operator.pending_finish().is_none(),
-        "waiting computation remains normal dataflow"
-    );
     ready.store(true, Ordering::Release);
     observable.notify_observers();
     assert!(wait.is_ready());
@@ -1911,7 +2011,7 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
     }
     assert_eq!(summaries, 1);
     assert_eq!(artifacts, 1);
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Finished).unwrap();
     assert!(
         profiles
             .common
@@ -1927,8 +2027,8 @@ fn composite_finish_forwards_child_readiness_before_and_after_gather_eos() {
 }
 
 #[test]
-fn composite_finish_forwards_grouped_unpivot_child_readiness() {
-    let (factory, state, _writer_schema) = composite_fixture(1, 1, 8);
+fn composite_finish_forwards_statistics_rows_child_readiness() {
+    let (factory, state, _writer_schema) = composite_fixture(1, 1);
     let child = crate::exec::pipeline::shape::fanout::test_support::Probe::new(true);
     let child_observable = child.event.clone();
     let grouped = GroupedReadinessProbe::new(
@@ -1943,7 +2043,7 @@ fn composite_finish_forwards_grouped_unpivot_child_readiness() {
         .expect("stable source observable while consuming");
     operator
         .kernel_for_test_mut()
-        .install_grouped_unpivot(grouped, state.error_state());
+        .install_statistics_rows(grouped, state.error_state());
     operator.kernel_for_test_mut().phase = FinishPhase::Producing;
     let generation = source_identity.generation();
 
@@ -1960,7 +2060,7 @@ fn composite_finish_forwards_grouped_unpivot_child_readiness() {
 
 #[test]
 fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
-    let (factory, state, writer_schema) = composite_fixture(1, 1, 8);
+    let (factory, state, writer_schema) = composite_fixture(1, 1);
     let final_batch = scripted_final_chunk(&factory, vec![(0, vec![Some(b"complete".to_vec())])]);
     let scripted = ScriptedFinalAggregate::new(vec![final_batch], true, false);
     let ready = Arc::clone(&scripted.ready);
@@ -1973,7 +2073,7 @@ fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2014,7 +2114,7 @@ fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
             .collect_until_finished()
             .is_ok()
     );
-    operator.close().expect("close");
+    exit_now(&mut operator, ExitReason::Finished).expect("exit");
     assert_eq!(
         profiles.common.counter_value("FinalAggregateBlockedCount"),
         Some(1),
@@ -2031,7 +2131,7 @@ fn composite_finish_counts_final_aggregate_work_wait_as_one_interval() {
 
 #[test]
 fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
-    let (factory, state, writer_schema) = composite_fixture(1, 1, 8);
+    let (factory, state, writer_schema) = composite_fixture(1, 1);
     let scripted = ScriptedFinalAggregate::new(Vec::new(), true, false);
     let mut operator = factory.create_operator(1, 0);
     let profiles = OperatorProfiles::new(crate::runtime::profile::RuntimeProfile::new(
@@ -2041,7 +2141,7 @@ fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2069,17 +2169,19 @@ fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
     assert!(!wait.is_ready());
     std::thread::sleep(Duration::from_millis(1));
 
-    operator.on_driver_failure();
+    operator.begin_exit(ExitReason::Failed).unwrap();
     let ended = operator.drive_for_test(&state).unwrap();
     assert!(ended.output.is_none());
     assert!(matches!(ended.next, NextStep::Finished));
-    assert!(operator.pending_finish().is_none());
     let elapsed_after_failure = profiles
         .common
         .counter_value("FinalAggregateBlockedTime")
         .expect("failure must publish the closed interval");
     std::thread::sleep(Duration::from_millis(1));
-    operator.close().expect("close after failure");
+    assert!(matches!(
+        ExitProbe::new().poll(&mut operator),
+        Poll::Ready(Ok(()))
+    ));
     assert_eq!(
         profiles.common.counter_value("FinalAggregateBlockedCount"),
         Some(1)
@@ -2093,12 +2195,12 @@ fn composite_finish_closes_final_aggregate_work_wait_on_failure() {
 
 #[test]
 fn composite_finish_surfaces_error_only_finalization_without_waiting_for_output() {
-    let (factory, state, writer_schema) = composite_fixture(1, 1, 8);
+    let (factory, state, writer_schema) = composite_fixture(1, 1);
     let mut operator = factory.create_operator(1, 0);
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2133,10 +2235,10 @@ fn composite_finish_surfaces_error_only_finalization_without_waiting_for_output(
 
 #[test]
 fn composite_finish_fails_closed_when_final_aggregate_rejects_finalize() {
-    let (factory, state, writer_schema) = composite_fixture(1, 1, 8);
-    let tracker = MemTracker::new_root("table-finish-finalize-error");
+    let (factory, state, writer_schema) = composite_fixture(1, 1);
+    let tracker = LayoutProbe::new("table-finish-finalize-error");
     let mut operator = factory.create_operator(1, 0);
-    operator.set_mem_tracker(Arc::clone(&tracker));
+
     install_composite_construction(&mut operator, &state, tracker.clone());
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2179,8 +2281,7 @@ fn composite_finish_fails_closed_when_final_aggregate_rejects_finalize() {
             .unwrap_err()
             .same_occurrence(&error)
     );
-    operator.begin_exit().unwrap();
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Failed).unwrap();
     drop(operator);
     assert_eq!(tracker.current(), 0, "failed finalize releases all buffers");
 }
@@ -2188,7 +2289,7 @@ fn composite_finish_fails_closed_when_final_aggregate_rejects_finalize() {
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn final_aggregate_guard_rejects_merge_without_root_output() {
-    let (mut factory, state, writer_schema) = composite_fixture(1, 1, 8);
+    let (mut factory, state, writer_schema) = composite_fixture(1, 1);
     factory.aggregate_guard = Arc::new(RejectAggregateBoundary(
         TableWriteAggregateBoundary::FinalMerge,
     ));
@@ -2196,7 +2297,7 @@ fn final_aggregate_guard_rejects_merge_without_root_output() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2245,7 +2346,7 @@ fn final_aggregate_guard_rejects_merge_without_root_output() {
 #[cfg(novarocks_dev_controls)]
 #[test]
 fn final_aggregate_guard_rejects_finalize_without_root_output() {
-    let (mut factory, state, writer_schema) = composite_fixture(1, 1, 8);
+    let (mut factory, state, writer_schema) = composite_fixture(1, 1);
     factory.aggregate_guard = Arc::new(RejectAggregateBoundary(
         TableWriteAggregateBoundary::FinalFinalize,
     ));
@@ -2253,7 +2354,7 @@ fn final_aggregate_guard_rejects_finalize_without_root_output() {
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind");
@@ -2292,10 +2393,10 @@ fn final_aggregate_guard_rejects_finalize_without_root_output() {
 #[test]
 fn composite_finish_streams_more_than_one_thousand_channels_and_releases_memory() {
     let channels = 1_001usize;
-    let (factory, state, writer_schema) = composite_fixture(1, channels, 64);
-    let tracker = MemTracker::new_root("table-finish-wide-unpivot");
+    let (factory, state, writer_schema) = composite_fixture(1, channels);
+    let tracker = LayoutProbe::new("table-finish-wide-statistics");
     let mut operator = factory.create_operator(1, 0);
-    operator.set_mem_tracker(Arc::clone(&tracker));
+
     install_composite_construction(&mut operator, &state, tracker.clone());
     let creator_bytes = tracker.current();
     assert!(
@@ -2344,17 +2445,28 @@ fn composite_finish_streams_more_than_one_thousand_channels_and_releases_memory(
         let in_batch = (0..output.len())
             .filter(|row| kinds.value(*row) == RootRowKind::ArtifactDraft.to_wire())
             .count();
+        let statistics = &output.columns()[8..];
+        assert_eq!(statistics.len(), channels);
+        if in_batch == 1 {
+            assert_eq!(output.len(), 1);
+            for (index, column) in statistics.iter().enumerate() {
+                let array = column.as_any().downcast_ref::<BinaryArray>().unwrap();
+                assert_eq!(array.value(0), &[(index % 251) as u8]);
+            }
+        } else {
+            assert!(statistics[0].is_null(0));
+            assert!(
+                statistics
+                    .iter()
+                    .all(|column| Arc::ptr_eq(column, &statistics[0]))
+            );
+        }
         artifact_rows += in_batch;
         artifact_batches += usize::from(in_batch > 0);
     }
-    assert_eq!(artifact_rows, channels);
-    assert!(
-        artifact_batches > 1,
-        "wide Unpivot must emit multiple batches"
-    );
+    assert_eq!((artifact_rows, artifact_batches), (1, 1));
     drop(outputs);
-    operator.begin_exit().unwrap();
-    operator.close().unwrap();
+    exit_now(&mut operator, ExitReason::Finished).unwrap();
     assert_eq!(
         tracker.current(),
         prepared_schema_bytes,
@@ -2364,19 +2476,19 @@ fn composite_finish_streams_more_than_one_thousand_channels_and_releases_memory(
     assert_eq!(
         tracker.current(),
         0,
-        "all final/Unpivot/output memory released"
+        "all final/statistics selection/output memory released"
     );
     assert!(tracker.peak() > 0);
 }
 
 #[test]
 fn composite_finish_fails_closed_on_missing_channel_coverage_at_eos() {
-    let (factory, state, writer_schema) = composite_fixture(1, 2, 16);
+    let (factory, state, writer_schema) = composite_fixture(1, 2);
     let mut operator = factory.create(1, 0);
     install_composite_construction(
         operator.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind aggregate");
@@ -2411,12 +2523,12 @@ fn composite_finish_fails_closed_on_missing_channel_coverage_at_eos() {
 
 #[test]
 fn composite_finish_rejects_all_null_partial_and_schema_drift_at_nearest_ingress() {
-    let (factory, state, writer_schema) = composite_fixture(1, 2, 16);
+    let (factory, state, writer_schema) = composite_fixture(1, 2);
     let mut all_null = factory.create(1, 0);
     install_composite_construction(
         all_null.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     all_null.prepare().expect("prepare");
     all_null.bind_runtime_state(&state).expect("bind aggregate");
@@ -2442,12 +2554,12 @@ fn composite_finish_rejects_all_null_partial_and_schema_drift_at_nearest_ingress
     );
 
     // An independent invalid invocation has its own Task failure scope.
-    let (factory, state, _) = composite_fixture(1, 2, 16);
+    let (factory, state, _) = composite_fixture(1, 2);
     let mut drifted = factory.create(1, 0);
     install_composite_construction(
         drifted.as_mut(),
         &state,
-        MemTracker::new_root("composite finish construction"),
+        LayoutProbe::new("composite finish construction"),
     );
     drifted.prepare().expect("prepare");
     drifted.bind_runtime_state(&state).expect("bind aggregate");
@@ -2466,8 +2578,8 @@ fn composite_finish_rejects_all_null_partial_and_schema_drift_at_nearest_ingress
 
 #[test]
 fn composite_finish_cancel_releases_fragment_final_and_output_memory() {
-    let (factory, base_state, writer_schema) = composite_fixture(1, 1, 1);
-    let tracker = MemTracker::new_root("table-finish-test");
+    let (factory, base_state, writer_schema) = composite_fixture(1, 1);
+    let tracker = LayoutProbe::new("table-finish-test");
     let state = composite_runtime_state(
         Arc::clone(
             base_state
@@ -2478,7 +2590,7 @@ fn composite_finish_cancel_releases_fragment_final_and_output_memory() {
         Some(Arc::clone(&tracker)),
     );
     let mut operator = factory.create(1, 0);
-    operator.set_mem_tracker(Arc::clone(&tracker));
+
     install_composite_construction(operator.as_mut(), &state, tracker.clone());
     operator.prepare().expect("prepare");
     operator.bind_runtime_state(&state).expect("bind aggregate");
@@ -2508,31 +2620,28 @@ fn composite_finish_cancel_releases_fragment_final_and_output_memory() {
     .expect("buffer input");
     assert!(tracker.current() > 0);
     operator.finish_for_test(&state).expect("finalize");
-    operator.cancel();
+    exit_now(operator.as_mut(), ExitReason::Canceled).unwrap();
     drop(operator);
     assert_eq!(tracker.current(), 0, "cancel releases every retained owner");
 }
 #[test]
 fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_binding() {
-    use crate::exec::pipeline::operator::{
-        ExitObservation, ExitProgress, FinishWatch, InputEncodingPolicy,
-    };
     struct CleanupAggregate {
         failure: ExecutionFailure,
         begins: Arc<AtomicUsize>,
-        closes: Arc<AtomicUsize>,
+        exits: Arc<AtomicUsize>,
     }
     impl OperatorLifecycle for CleanupAggregate {
         fn name(&self) -> &str {
             "ACTUAL_TABLE_FINISH_CLEANUP"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
+        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
             self.begins.fetch_add(1, Ordering::SeqCst);
             Err(self.failure.clone())
         }
-        fn close(&mut self) -> ExecutionResult<()> {
-            self.closes.fetch_add(1, Ordering::SeqCst);
-            Err(self.failure.clone())
+        fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            self.exits.fetch_add(1, Ordering::SeqCst);
+            Poll::Ready(Err(self.failure.clone()))
         }
     }
     impl InputEncodingPolicy for CleanupAggregate {}
@@ -2560,55 +2669,31 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
             self.0.add_permits(1);
         }
     }
-    struct Wake(Arc<Observable>);
-    impl futures::task::ArcWake for Wake {
-        fn wake_by_ref(this: &Arc<Self>) {
-            this.0.notify_observers();
-        }
-    }
     struct GatedGrouped {
         join: Option<tokio::task::JoinHandle<()>>,
-        event: Arc<Observable>,
         joined: Arc<AtomicBool>,
         begins: Arc<AtomicUsize>,
-        closes: Arc<AtomicUsize>,
+        exits: Arc<AtomicUsize>,
     }
     impl OperatorLifecycle for GatedGrouped {
         fn name(&self) -> &str {
             "ACTUAL_GATED_GROUPED_EXIT"
         }
-        fn begin_exit(&mut self) -> ExecutionResult<()> {
+        fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
             self.begins.fetch_add(1, Ordering::SeqCst);
             Ok(())
         }
-        fn close(&mut self) -> ExecutionResult<()> {
-            assert!(
-                self.joined.load(Ordering::Acquire),
-                "real grouped task must join before close"
-            );
-            self.closes.fetch_add(1, Ordering::SeqCst);
-            Ok(())
-        }
-        fn observe_exit(&mut self) -> ExitObservation {
-            use std::{
-                future::Future,
-                task::{Context, Poll},
+        fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+            let join = self.join.as_mut().expect("exit is polled until it ends");
+            let Poll::Ready(result) = std::future::Future::poll(std::pin::Pin::new(join), cx)
+            else {
+                return Poll::Pending;
             };
-            let Some(join) = self.join.as_mut() else {
-                return ExitObservation::exited();
-            };
-            let wake = Arc::new(Wake(self.event.clone()));
-            let waker = futures::task::waker_ref(&wake);
-            let mut cx = Context::from_waker(&waker);
-            match std::pin::Pin::new(join).poll(&mut cx) {
-                Poll::Pending => ExitObservation::pending(FinishWatch::Notify(self.event.clone())),
-                Poll::Ready(result) => {
-                    result.expect("actual grouped task exit");
-                    self.join = None;
-                    self.joined.store(true, Ordering::Release);
-                    ExitObservation::exited()
-                }
-            }
+            result.expect("actual grouped task exit");
+            self.join = None;
+            self.joined.store(true, Ordering::Release);
+            self.exits.fetch_add(1, Ordering::SeqCst);
+            Poll::Ready(Ok(()))
         }
     }
     impl SourceKernel for GatedGrouped {
@@ -2616,7 +2701,7 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
             Ok(StepResult::new(None, NextStep::Finished, 0))
         }
     }
-    impl GroupedUnpivotKernel for GatedGrouped {
+    impl StatisticsRowsKernel for GatedGrouped {
         fn visit_targets(
             &self,
             _: &mut dyn FnMut(u32) -> ExecutionResult<()>,
@@ -2628,25 +2713,25 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
         .worker_threads(1)
         .build()
         .unwrap();
-    let (factory, state, _) = composite_fixture(1, 1, 8);
+    let (factory, state, _) = composite_fixture(1, 1);
     let failures = state.error_state();
     let mut operator = factory.create_operator(1, 0);
     install_composite_construction(
         &mut operator,
         &state,
-        MemTracker::new_root("actual table finish exit construction"),
+        LayoutProbe::new("actual table finish exit construction"),
     );
     operator.prepare().unwrap();
     operator.bind_runtime_state(&state).unwrap();
     let begin = Arc::new(AtomicUsize::new(0));
-    let close = Arc::new(AtomicUsize::new(0));
+    let exits = Arc::new(AtomicUsize::new(0));
     let cleanup = finish_contract(FinishContractSite::Binding, "actual child cleanup error");
     operator
         .kernel_for_test_mut()
         .install_aggregate(Box::new(Transform::hydrating(CleanupAggregate {
             failure: cleanup,
             begins: begin.clone(),
-            closes: close.clone(),
+            exits: exits.clone(),
         })))
         .unwrap();
     let gate = Release(Arc::new(tokio::sync::Semaphore::new(0)));
@@ -2657,71 +2742,64 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
         drops: drops.clone(),
     });
     let weak = Arc::downgrade(&resource);
-    let event = Arc::new(Observable::new());
     let joined = Arc::new(AtomicBool::new(false));
     let grouped_begins = Arc::new(AtomicUsize::new(0));
-    let grouped_closes = Arc::new(AtomicUsize::new(0));
+    let grouped_exits = Arc::new(AtomicUsize::new(0));
     let grouped = GatedGrouped {
         join: Some(runtime.spawn(async move {
             let original = resource;
             task_gate.acquire().await.unwrap().forget();
             assert_eq!(original.data, [5, 8, 13]);
         })),
-        event: event.clone(),
         joined: joined.clone(),
         begins: grouped_begins.clone(),
-        closes: grouped_closes.clone(),
+        exits: grouped_exits.clone(),
     };
     operator
         .kernel_for_test_mut()
-        .install_grouped_unpivot(grouped, failures.clone());
-    operator.begin_exit().unwrap();
+        .install_statistics_rows(grouped, failures.clone());
+    operator.begin_exit(ExitReason::Finished).unwrap();
     assert_eq!(begin.load(Ordering::SeqCst), 1);
     assert_eq!(
         grouped_begins.load(Ordering::SeqCst),
         1,
         "aggregate cleanup error cannot skip grouped sibling"
     );
-    let mut observations = Vec::new();
-    operator.visit_exits(&mut |observation| observations.push(observation));
-    assert!(
-        observations
-            .iter()
-            .any(|observation| matches!(observation.progress, ExitProgress::Pending(_)))
+    let probe = ExitProbe::new();
+    assert!(probe.poll(&mut operator).is_pending());
+    assert_eq!(
+        exits.load(Ordering::SeqCst),
+        1,
+        "the aggregate leaves while its sibling still waits"
     );
-    assert!(
-        observations
-            .iter()
-            .all(|observation| observation.failure.is_none())
+    assert_eq!(
+        failures.local_cleanup_count(),
+        1,
+        "one owner reports its first cleanup error only"
     );
     assert!(failures.error().is_none());
     assert_eq!(weak.upgrade().unwrap().data, [5, 8, 13]);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
     assert!(!joined.load(Ordering::Acquire));
+    assert_eq!(probe.wakes(), 0);
     gate.0.add_permits(1);
     let deadline = Instant::now() + Duration::from_secs(5);
-    loop {
-        let mut pending = false;
-        operator.visit_exits(&mut |observation| {
-            assert!(observation.failure.is_none());
-            pending |= !matches!(observation.progress, ExitProgress::Exited);
-        });
-        if !pending {
-            break;
-        }
-        assert!(Instant::now() < deadline, "actual grouped join must exit");
+    while probe.wakes() == 0 {
+        assert!(
+            Instant::now() < deadline,
+            "the grouped join must wake the exit"
+        );
         std::thread::yield_now();
     }
+    assert!(matches!(probe.poll(&mut operator), Poll::Ready(Ok(()))));
     assert!(joined.load(Ordering::Acquire));
     assert!(weak.upgrade().is_none());
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    operator.close().unwrap();
-    operator.close().unwrap();
-    operator.begin_exit().unwrap();
     assert_eq!(begin.load(Ordering::SeqCst), 1);
-    assert_eq!(close.load(Ordering::SeqCst), 1);
+    assert_eq!(exits.load(Ordering::SeqCst), 1);
     assert_eq!(grouped_begins.load(Ordering::SeqCst), 1);
-    assert_eq!(grouped_closes.load(Ordering::SeqCst), 1);
+    assert_eq!(grouped_exits.load(Ordering::SeqCst), 1);
+    assert_eq!(failures.local_cleanup_count(), 1);
     assert!(
         failures.error().is_none(),
         "cleanup never enters original Runtime originating error"
@@ -2732,20 +2810,20 @@ fn composite_cleanup_errors_keep_actual_grouped_exit_and_original_failure_bindin
 mod compiled_fixture {
     use super::*;
     use crate::exec::operators::table_writer::tests::adapter;
-    use arrow::array::{MapArray, StructArray};
+
     use novarocks_connector_api::connector::write_stack::{
         root_write_result_schema, writer_output_schema,
     };
     use novarocks_connector_api::{
-        ConnectorWriteRecipeCompiler, PureProviderManifestEntry, PureProviderProgramCatalog,
-        PureProviderProgramDefinition,
+        ConnectorWriteRecipeCompiler, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+        PureConnectorProgramDefinition,
     };
     use novarocks_connector_types::{
         ConnectorCodecCategory, ConnectorEncodedPayload, ConnectorEnvelopeHeader,
         ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-        ConnectorWriteRecipeDraft, PureProviderCompileError,
+        ConnectorWriteRecipeDraft, PureConnectorCompileError,
     };
-    use novarocks_expression_types::RootScope;
+
     use novarocks_expression_types::{BoundFunction, PhysicalCallRequest};
     use novarocks_functions::{
         AggregateStateFormatIdentity, ConstantValidation, EngineFunctionCatalogBuilder,
@@ -2754,31 +2832,26 @@ mod compiled_fixture {
         PureImplementationId, PureKernelAbi,
     };
     use novarocks_local_compiler::{
-        LocalCompileOptions, compile_fragment, validate_fragment_providers,
+        LocalCompileOptions, compile_fragment, validate_fragment_connectors,
     };
     use novarocks_local_program::{KernelAbiVersion, LocalProgram};
     use novarocks_physical_plan::{
-        AggregateBinding, AggregatePhase, AggregateSequenceId, ConstantPool, ConstantPoolId,
-        ConstantReference, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning,
-        EdgeSource, FragmentId, FragmentPackageAdmission, FragmentSink, FrozenFragmentPruning,
-        NodeId, NodeKind, OutputPort, PhysicalCallSite, PhysicalNode, PhysicalPlan,
-        PhysicalProperties, PipelineDopDomain, PlanLimits, PlanVersionId,
-        PropertyProofProjectionLimits, ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort,
-        RowMultiplicity, SetOperationKind, StaticFunctionArgument, UnpivotConstant, ValueOrigin,
-        WRITER_MULTIPLEX_SCHEMA_REVISION, WriterAggregateCall, WriterDerivedKind, WriterFinishSpec,
-        WriterGroupedUnpivotMapping, WriterGroupedUnpivotSpec, WriterRelationField,
-        WriterRelationFieldRole, WriterRelationSchema, WriterTarget, WriterTargetField,
-        extract_fragment_packages,
+        AggregateBinding, AggregatePhase, Distribution, Edge, EdgeDestination, EdgeId, EdgeKind,
+        EdgePartitioning, EdgeSource, FragmentId, FragmentPackageAdmission, FragmentSink, NodeId,
+        NodeKind, OutputPort, PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties,
+        PipelineDopDomain, PlanVersionId, PropertyProofProjectionLimits,
+        ROOT_WRITE_RESULT_SCHEMA_REVISION, ResultField, ResultPort, RowMultiplicity,
+        SetOperationKind, StaticFunctionArgument, ValueOrigin, WRITER_MULTIPLEX_SCHEMA_REVISION,
+        WriterAggregateCall, WriterDerivedKind, WriterFinishSpec, WriterRelationField,
+        WriterRelationFieldRole, WriterRelationSchema, WriterStatisticsTarget, WriterTarget,
+        WriterTargetField, extract_fragment_packages,
     };
     use novarocks_scalar_types::{
-        CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType, PureCompileControl,
+        CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
         SemanticParameters,
     };
     use std::collections::BTreeMap;
     use std::num::NonZeroUsize;
-    const LIST_POOL: ConstantPoolId = ConstantPoolId::new(1);
-    const MAP_POOL: ConstantPoolId = ConstantPoolId::new(2);
-    const BLOB_TYPE: &str = "test/blob-v1";
     pub(super) struct FixtureControl;
     impl PureCompileControl for FixtureControl {
         fn checkpoint(&self, _: CompilePhase, _: u32) -> Result<(), CompileControlError> {
@@ -2803,7 +2876,7 @@ mod compiled_fixture {
         }
     }
     fn catalog() -> PureEngineFunctionCatalog {
-        let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
         let mut builder = EngineFunctionCatalogBuilder::new();
         builder
             .register(
@@ -2818,8 +2891,10 @@ mod compiled_fixture {
                 function: FunctionId::try_new("builtin.aggregate/any_value/v1").unwrap(),
                 kind: FunctionKind::Aggregate,
                 implementation: PureImplementationDeclaration {
-                    overload: FunctionOverloadId::try_new("builtin.aggregate/any_value/derived-v1")
-                        .unwrap(),
+                    overload: FunctionOverloadId::try_new(
+                        "builtin.aggregate/any_value/(any)->derived",
+                    )
+                    .unwrap(),
                     implementation: PureImplementationId::try_new(
                         "builtin.aggregate/any_value/selected-v1",
                     )
@@ -2836,7 +2911,7 @@ mod compiled_fixture {
         let binding = adapter().binding().clone();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                binding.descriptor().provider_id.clone(),
+                binding.connector_name().clone(),
                 binding.catalog_handle().clone(),
                 ConnectorCodecCategory::WriteHandle,
             ),
@@ -2871,17 +2946,17 @@ mod compiled_fixture {
             &self,
             draft: &ConnectorWriteRecipeDraft,
             _: &dyn PureCompileControl,
-        ) -> Result<ConnectorWriteRecipeDraft, PureProviderCompileError<ConnectorError>> {
+        ) -> Result<ConnectorWriteRecipeDraft, PureConnectorCompileError<ConnectorError>> {
             Ok(draft.clone())
         }
     }
     fn relation_fields(
         builder: &mut crate::exec::operators::family_fixture::constant_sources::FragmentBuilder,
         owner: NodeId,
-        root: bool,
+        statistics_columns: Option<usize>,
     ) -> Box<[WriterRelationField]> {
-        let schema = if root {
-            root_write_result_schema()
+        let schema = if let Some(columns) = statistics_columns {
+            root_write_result_schema(columns)
         } else {
             writer_output_schema()
         };
@@ -3000,10 +3075,6 @@ mod compiled_fixture {
         novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
             max_rows: MAX_FIXTURE_ROWS,
             max_array_nodes: 128,
-            // List CV admission conservatively bounds each selected row
-            // by the entire child extent, not by this fixture's offsets.
-            // Cover the declared 4096-row parent/child envelope, including
-            // the unchanged 1001-channel streaming/lifetime stimulus.
             max_logical_elements: MAX_FIXTURE_ROWS * (MAX_FIXTURE_ROWS + 1),
             max_retained_buffer_bytes: 1 << 20,
             max_type_depth: 64,
@@ -3013,84 +3084,6 @@ mod compiled_fixture {
             max_library_validation_work: 1 << 20,
             max_library_validation_bytes: 1 << 20,
         })
-    }
-
-    fn pools(count: usize) -> [(ConstantPoolId, ConstantPool); 2] {
-        let root = root_write_result_schema();
-        let list_type = ty(
-            root.field(ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX)
-                .data_type()
-                .clone(),
-            false,
-        );
-        let DataType::List(item) = &list_type.data_type() else {
-            unreachable!()
-        };
-        let raw = ListArray::from_iter_primitive::<arrow::datatypes::Int32Type, _, _>(
-            (1..=count).map(|id| Some(vec![Some(i32::try_from(id).unwrap())])),
-        );
-        let lists = ListArray::try_new(
-            Arc::clone(item),
-            raw.offsets().clone(),
-            raw.values().clone(),
-            None,
-        )
-        .unwrap()
-        .to_data();
-        let list = ConstantPool::try_new(
-            Arc::new(list_type.try_to_field("input_fields").unwrap()),
-            list_type,
-            lists,
-            constants(),
-            CompilePhase::Validate,
-            &FixtureControl,
-        )
-        .unwrap();
-        let map_type = ty(
-            root.field(ROOT_WRITE_RESULT_PROPERTIES_INDEX)
-                .data_type()
-                .clone(),
-            false,
-        );
-        let DataType::Map(entries, sorted) = &map_type.data_type() else {
-            unreachable!()
-        };
-        let DataType::Struct(fields) = entries.data_type() else {
-            unreachable!()
-        };
-        let children = StructArray::try_new(
-            fields.clone(),
-            vec![
-                Arc::new(StringArray::from(Vec::<&str>::new())) as ArrayRef,
-                Arc::new(StringArray::from(Vec::<&str>::new())),
-            ],
-            None,
-        )
-        .unwrap();
-        let empty =
-            ListArray::from_iter_primitive::<arrow::datatypes::Int32Type, _, _>([Some(Vec::<
-                Option<i32>,
-            >::new(
-            ))]);
-        let maps = MapArray::try_new(
-            Arc::clone(entries),
-            empty.offsets().clone(),
-            children,
-            None,
-            *sorted,
-        )
-        .unwrap()
-        .to_data();
-        let map = ConstantPool::try_new(
-            Arc::new(map_type.try_to_field("properties").unwrap()),
-            map_type,
-            maps,
-            constants(),
-            CompilePhase::Validate,
-            &FixtureControl,
-        )
-        .unwrap();
-        [(LIST_POOL, list), (MAP_POOL, map)]
     }
 
     fn with_requests<'a>(
@@ -3130,7 +3123,6 @@ mod compiled_fixture {
     fn plan(
         target_count: usize,
         channel_count: usize,
-        max_output_rows: usize,
         first_target: usize,
     ) -> (
         PhysicalPlan,
@@ -3196,7 +3188,7 @@ mod compiled_fixture {
                 })
                 .unwrap();
             let writer = producer.reserve_node_id().unwrap();
-            let mut fields = relation_fields(&mut producer, writer, false).into_vec();
+            let mut fields = relation_fields(&mut producer, writer, None).into_vec();
             for channel in 0..channel_count {
                 let value = producer
                     .add_value(
@@ -3214,9 +3206,7 @@ mod compiled_fixture {
                     role: WriterRelationFieldRole::Auxiliary,
                 });
             }
-            let phase = AggregatePhase::Partial {
-                sequence: AggregateSequenceId::new(1),
-            };
+            let phase = AggregatePhase::Partial;
             let partial = (0..channel_count)
                 .map(|channel| WriterAggregateCall {
                     input: input[channel],
@@ -3236,7 +3226,7 @@ mod compiled_fixture {
                             .add_value(
                                 binding
                                     .execution_type()
-                                    .expect("typed provider input")
+                                    .expect("typed connector input")
                                     .clone(),
                                 novarocks_physical_plan::ValueOrigin::WriterDerived {
                                     writer_node: writer,
@@ -3250,7 +3240,7 @@ mod compiled_fixture {
                         input: *value,
                         ty: binding
                             .execution_type()
-                            .expect("typed provider input")
+                            .expect("typed connector input")
                             .clone(),
                         hidden: false,
                     })
@@ -3301,7 +3291,6 @@ mod compiled_fixture {
                         writer,
                         FragmentSink::Stream { edge },
                         dop(),
-                        PlanLimits::FROZEN,
                         &FixtureControl,
                         novarocks_physical_plan::StagePlacementPolicy::Singleton,
                     )
@@ -3442,10 +3431,8 @@ mod compiled_fixture {
             (union, fields)
         };
         let finish = consumer.reserve_node_id().unwrap();
-        let outputs = relation_fields(&mut consumer, finish, true);
-        let phase = AggregatePhase::Final {
-            sequence: AggregateSequenceId::new(1),
-        };
+        let outputs = relation_fields(&mut consumer, finish, Some(channel_count));
+        let phase = AggregatePhase::Final;
         let finals = (0..channel_count)
             .map(|channel| {
                 let binding = any_value_binding(&catalog, &ty(DataType::Binary, true), phase);
@@ -3465,51 +3452,9 @@ mod compiled_fixture {
                 }
             })
             .collect::<Box<[_]>>();
-        let grouping_output = consumer
-            .add_value(
-                ty(DataType::Int32, false),
-                ValueOrigin::WriterDerived {
-                    writer_node: finish,
-                    kind: WriterDerivedKind::GroupingKey,
-                },
-            )
-            .unwrap();
-        let mut mappings = Vec::new();
-        for target_index in first_target..first_target + target_count {
-            for channel in 0..channel_count {
-                let blob = consumer.constant(
-                    finish,
-                    ty(DataType::Utf8, false),
-                    crate::exec::operators::family_fixture::constant_sources::utf8(
-                        BLOB_TYPE.into(),
-                    ),
-                );
-                let blob = consumer
-                    .unit(finish)
-                    .unwrap()
-                    .root(blob, EvaluationDemand::Value, RootScope::Port(0))
-                    .unwrap();
-                mappings.push(WriterGroupedUnpivotMapping {
-                    write_target_ordinal: target(target_index as u32),
-                    input: finals[channel].output,
-                    constants: Box::from([
-                        UnpivotConstant::Int32List(ConstantReference {
-                            pool: LIST_POOL,
-                            ordinal: (target_index * channel_count + channel) as u32,
-                        }),
-                        UnpivotConstant::Scalar(blob),
-                        UnpivotConstant::Utf8Map(ConstantReference {
-                            pool: MAP_POOL,
-                            ordinal: 0,
-                        }),
-                    ]),
-                });
-            }
-        }
         let ordinals = (first_target..first_target + target_count)
             .map(|index| target(index as u32))
             .collect::<Box<[_]>>();
-        let grouping_input = input_fields[1].value;
         consumer
             .insert_node_unchecked(PhysicalNode {
                 expressions: None,
@@ -3538,22 +3483,13 @@ mod compiled_fixture {
                         fields: outputs.clone(),
                     },
                     final_aggregates: finals.clone(),
-                    grouped_unpivot: Some(WriterGroupedUnpivotSpec {
-                        statistics_target_ordinals: ordinals,
-                        grouping_input,
-                        grouping_output,
-                        passthrough_output: outputs[1].value,
-                        value_output: outputs[ROOT_WRITE_RESULT_BODY_INDEX].value,
-                        literal_outputs: Box::from([
-                            outputs[ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX].value,
-                            outputs[ROOT_WRITE_RESULT_BLOB_TYPE_INDEX].value,
-                            outputs[ROOT_WRITE_RESULT_PROPERTIES_INDEX].value,
-                        ]),
-                        mappings: mappings.into_boxed_slice(),
-                        max_output_rows: u64::try_from(max_output_rows)
-                            .expect("fixture output row limit fits the frozen u64 contract"),
-                        max_output_bytes: 32 * 1024 * 1024,
-                    }),
+                    statistics_targets: ordinals
+                        .iter()
+                        .map(|ordinal| WriterStatisticsTarget {
+                            write_target_ordinal: *ordinal,
+                            final_outputs: finals.iter().map(|call| call.output).collect(),
+                        })
+                        .collect(),
                 }),
             })
             .unwrap();
@@ -3564,7 +3500,6 @@ mod compiled_fixture {
                     finish,
                     FragmentSink::Result,
                     dop(),
-                    PlanLimits::FROZEN,
                     &FixtureControl,
                     novarocks_physical_plan::StagePlacementPolicy::Singleton,
                 )
@@ -3583,9 +3518,6 @@ mod compiled_fixture {
         );
         let consumer_id = consumer.id();
         plan.add_fragment(consumer).unwrap();
-        for (id, pool) in pools((first_target + target_count) * channel_count) {
-            plan.insert_constant_pool(id, pool).unwrap();
-        }
         plan.set_result_port(ResultPort {
             fragment: consumer_id,
             output: OutputPort {
@@ -3616,10 +3548,10 @@ mod compiled_fixture {
     pub(super) fn compile(
         target_count: usize,
         channel_count: usize,
-        max_output_rows: usize,
+        second_selection: Option<&[usize]>,
     ) -> Arc<LocalProgram> {
         use novarocks_local_program as lp;
-        let first = compile_single_target(0, channel_count, max_output_rows);
+        let first = compile_single_target(0, channel_count);
         if target_count == 1 {
             return first;
         }
@@ -3627,11 +3559,8 @@ mod compiled_fixture {
             target_count, 2,
             "the retained component cases have two targets"
         );
-        // Compile the second ordinal independently, including its original
-        // offset constant-pool rows (N+1..2N), through the real codec and
-        // LocalCompiler. Neither call nor constant results are calculated
-        // by this fixture.
-        let second = compile_single_target(1, channel_count, max_output_rows);
+        // Compile the second ordinal independently through the real codec and LocalCompiler.
+        let second = compile_single_target(1, channel_count);
         let graph = first.graph();
         let node = graph.root();
         let mut kind = graph.nodes()[node.index()].kind().clone();
@@ -3691,88 +3620,33 @@ mod compiled_fixture {
             assert_eq!(left.final_output_slot_id, right.final_output_slot_id);
         }
         expected_targets.extend_from_slice(second_targets);
-        let unpivot = final_aggregates.unpivot.as_mut().unwrap();
-        let other = second_final.unpivot.as_ref().unwrap();
-        assert_eq!(unpivot.grouping_input_slot_id, other.grouping_input_slot_id);
+        let statistics = final_aggregates.statistics.as_mut().unwrap();
+        let other = second_final.statistics.as_ref().unwrap();
         assert_eq!(
-            unpivot.grouping_output_slot_id,
+            statistics.grouping_input_slot_id,
+            other.grouping_input_slot_id
+        );
+        assert_eq!(
+            statistics.grouping_output_slot_id,
             other.grouping_output_slot_id
         );
         assert_eq!(
-            unpivot.literal_output_slot_ids,
-            other.literal_output_slot_ids
+            statistics.targets[0].final_output_slots,
+            other.targets[0].final_output_slots
         );
-        let original_count = unpivot.mappings.len();
-        assert_eq!(original_count, channel_count);
-        let mut units = first.units().to_vec();
-        let mut imported_units = BTreeMap::new();
-        for (channel, source) in other.mappings.iter().enumerate() {
-            assert_eq!(source.grouping_key, 1);
-            let mut mapping = source.clone();
-            assert_eq!(
-                mapping.input_value_slot_id,
-                unpivot.mappings[channel].input_value_slot_id
-            );
-            for (constant, value) in mapping.constants.iter_mut().enumerate() {
-                let lp::UnpivotConstant::Scalar { expr_id, nullable } = value else {
-                    continue;
-                };
-                let lp::UnpivotConstant::Scalar {
-                    expr_id: first_id,
-                    nullable: first_nullable,
-                } = &unpivot.mappings[channel].constants[constant]
-                else {
-                    panic!("compiled scalar literal positions agree")
-                };
-                // Validate both actual BLOB roots before retaining the
-                // second source unit at its new real table position.
-                // Local definition/use ordinals remain in that unit.
-                let left_unit = first.unit(first_id.unit).unwrap();
-                let left_root = left_unit.root(first_id.root).unwrap();
-                let left = left_unit.definitions().node(left_root.definition).unwrap();
-                let right_unit = second.unit(expr_id.unit).unwrap();
-                let right_root = right_unit.root(expr_id.root).unwrap();
-                let right = right_unit
-                    .definitions()
-                    .node(right_root.definition)
-                    .unwrap();
-                assert_eq!(left.value_type(), right.value_type());
-                assert_eq!(*nullable, *first_nullable);
-                let (
-                    novarocks_expression::StaticExprKind::Constant(left_value),
-                    novarocks_expression::StaticExprKind::Constant(right_value),
-                ) = (left.kind(), right.kind())
-                else {
-                    panic!("LocalCompiler admits physical literals as checked constants")
-                };
-                assert!(
-                    left_value
-                        .equals_observed(right_value, CompilePhase::Validate, &FixtureControl)
-                        .unwrap()
-                );
-                assert_eq!(
-                    left_value
-                        .try_utf8_borrowed_observed(CompilePhase::Validate, &FixtureControl)
-                        .unwrap(),
-                    Some(BLOB_TYPE)
-                );
-                assert_eq!(
-                    right_value
-                        .try_utf8_borrowed_observed(CompilePhase::Validate, &FixtureControl)
-                        .unwrap(),
-                    Some(BLOB_TYPE)
-                );
-                let imported = *imported_units.entry(expr_id.unit).or_insert_with(|| {
-                    let id = lp::ProgramUnitId::new(units.len());
-                    units.push(Arc::clone(right_unit));
-                    id
-                });
-                *expr_id = lp::ProgramRootRef::new(imported, expr_id.root);
-            }
-            // Array/map constants retain the values admitted by the second
-            // program's actual frozen ConstantReferences without retagging.
-            unpivot.mappings.push(mapping);
+        assert_eq!(
+            statistics.targets[0].final_output_slots.len(),
+            channel_count
+        );
+        let mut second = other.targets[0].clone();
+        if let Some(selected) = second_selection {
+            second.final_output_slots = selected
+                .iter()
+                .map(|&i| second.final_output_slots[i])
+                .collect();
         }
+        statistics.targets.push(second);
+        let units = first.units().to_vec();
         let mut nodes = graph.nodes().to_vec();
         let original = &nodes[node.index()];
         nodes[node.index()] = lp::ProgramNode::new_local(
@@ -3831,25 +3705,15 @@ mod compiled_fixture {
             .expect("factory component retains checked call, type, source and binding owners"),
         )
     }
-    fn compile_single_target(
-        first_target: usize,
-        channel_count: usize,
-        max_output_rows: usize,
-    ) -> Arc<LocalProgram> {
+    fn compile_single_target(first_target: usize, channel_count: usize) -> Arc<LocalProgram> {
         let catalog = catalog();
         let target_count = 1;
-        let (plan, drafts) = plan(target_count, channel_count, max_output_rows, first_target);
-        let mut pruning = BTreeMap::new();
+        let (plan, drafts) = plan(target_count, channel_count, first_target);
         let mut admissions = BTreeMap::new();
         for &id in plan.fragments().keys() {
-            pruning.insert(
-                id,
-                FrozenFragmentPruning::try_new(id, vec![], &FixtureControl).unwrap(),
-            );
             admissions.insert(
                 id,
                 FragmentPackageAdmission {
-                    plan_limits: PlanLimits::FROZEN,
                     source_retained_bytes: 64 * 1024 * 1024,
                     property_projection_limits: PropertyProofProjectionLimits {
                         max_request_bytes: 16 * 1024 * 1024,
@@ -3863,20 +3727,19 @@ mod compiled_fixture {
             &plan,
             &BTreeMap::new(),
             &drafts,
-            &pruning,
             &admissions,
             &FixtureControl,
         )
         .unwrap();
-        let provider = adapter().binding().descriptor().provider_id.clone();
-        let providers = PureProviderProgramCatalog::try_new(
-            &[PureProviderManifestEntry::new(
-                provider.clone(),
+        let connector = adapter().binding().connector_name().clone();
+        let connectors = PureConnectorProgramCatalog::try_new(
+            &[PureConnectorManifestEntry::new(
+                connector.clone(),
                 false,
                 true,
             )],
-            vec![PureProviderProgramDefinition::new(
-                provider,
+            vec![PureConnectorProgramDefinition::new(
+                connector,
                 None,
                 Some(Arc::new(KeepDraft)
                     as Arc<
@@ -3891,7 +3754,8 @@ mod compiled_fixture {
                 .remove(&FragmentId::new(target_count as u32 + 1))
                 .unwrap(),
         );
-        let validated = validate_fragment_providers(package, &providers, &FixtureControl).unwrap();
+        let validated =
+            validate_fragment_connectors(package, &connectors, &FixtureControl).unwrap();
         Arc::new(
             compile_fragment(
                 validated,
@@ -3909,12 +3773,7 @@ mod compiled_fixture {
     }
 }
 fn prepare_logical_finish(operator: &mut dyn Operator, state: &RuntimeState) {
-    operator.set_mem_tracker(MemTracker::new_root("logical finish driver"));
-    install_composite_construction(
-        operator,
-        state,
-        MemTracker::new_root("logical finish creator"),
-    );
+    install_composite_construction(operator, state, LayoutProbe::new("logical finish creator"));
     operator.bind_runtime_state(state).unwrap();
     operator.prepare().unwrap();
 }
@@ -3926,9 +3785,9 @@ fn typed_finish_cannot_replace_one_kinds_missing_source_with_another_complete_ki
     use novarocks_result_types::{PerKind, SummaryKind, SummaryValue};
     for missing in SummaryKind::ALL {
         let state = IngressFixture::task_state(&RuntimeState::default());
-        let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let writers = UnionAllSharedState::with_watermark(1, 901, 1);
         writers
-            .push_chunk(None, writer_rows(vec![row_count_row(0, 0)]))
+            .push_chunk(writer_rows(vec![row_count_row(0, 0)]))
             .unwrap();
         writers.producer_finished();
         let counts = IngressFixture::new(1, &state);
@@ -3972,8 +3831,7 @@ fn typed_finish_cannot_replace_one_kinds_missing_source_with_another_complete_ki
                 .to_string()
                 .contains(&missing.to_string())
         );
-        source.cancel();
-        source.close().unwrap();
+        exit_now(source.as_mut(), ExitReason::Failed).unwrap();
     }
 }
 #[test]
@@ -3994,9 +3852,9 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
     });
     for with_counts in [false, true] {
         let state = IngressFixture::task_state(&RuntimeState::default());
-        let writers = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let writers = UnionAllSharedState::with_watermark(1, 901, 1);
         writers
-            .push_chunk(None, writer_rows(vec![row_count_row(0, 5)]))
+            .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
             .unwrap();
         writers.producer_finished();
         let counts = with_counts.then(|| IngressFixture::new(1, &state));
@@ -4116,11 +3974,11 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
             if with_counts { 9 } else { 5 }
         );
         let verification = &outputs[1];
-        for column in &verification.columns()[1..8] {
+        for column in &verification.columns()[1..4] {
             assert!(column.is_null(0));
         }
         let (counts, fingerprint) = expected.into_wire();
-        for (column, count) in verification.columns()[8..11].iter().zip(counts) {
+        for (column, count) in verification.columns()[4..7].iter().zip(counts) {
             assert_eq!(
                 column
                     .as_any()
@@ -4131,16 +3989,228 @@ fn typed_finish_waits_for_every_kind_end_and_emits_exact_verification_after_row_
             );
         }
         assert_eq!(
-            verification.columns()[11]
+            verification.columns()[7]
                 .as_any()
                 .downcast_ref::<arrow::array::FixedSizeBinaryArray>()
                 .unwrap()
                 .value(0),
             &fingerprint
         );
-        source.close().unwrap();
+        exit_now(source.as_mut(), ExitReason::Finished).unwrap();
     }
 }
+#[test]
+fn logical_finish_drain_preserves_selected_but_unaccepted_inputs() {
+    use crate::exec::operators::{
+        logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
+    };
+    use crate::exec::pipeline::{
+        driver_step::{DriverTurn, WorkPages},
+        shape::SourceDrain,
+    };
+    use novarocks_connector_api::connector::{ENGINE_OUTPUT_POLICY, ScanOutputPolicy};
+    use novarocks_result_types::{LogicalChangeCounts, PerKind};
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    let state = IngressFixture::task_state(&RuntimeState::default());
+    let writers = UnionAllSharedState::with_watermark(1, 901, 1);
+    let ingress = IngressFixture::new(1, &state);
+    let factory = factory(1).with_logical_input(
+        writers.clone(),
+        PerKind {
+            write_counts: Some(ingress.input()),
+            delete_verification: None,
+        },
+    );
+    let mut source = factory.create(1, 0);
+    prepare_logical_finish(source.as_mut(), &state);
+    writers
+        .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
+        .unwrap();
+    ingress.send(
+        0,
+        1,
+        Some(LogicalChangeCounts::try_new(2, 3, 4).unwrap()),
+        false,
+    );
+    let queued = || ingress.endpoint.snapshot().queued_units;
+    let control = state.error_state();
+    let pages = WorkPages::new(ScanOutputPolicy {
+        max_rows: NonZeroU32::MIN,
+        ..ENGINE_OUTPUT_POLICY
+    });
+    let mut work = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+    let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
+    let mut step = |source: &mut dyn Operator, draining| {
+        let mut ctx =
+            DriverStep::new(&control, &mut work, &mut conversions).with_source_drain(draining);
+        let result = source.drive(&mut ctx).unwrap();
+        assert!(ctx.step_work().visits() <= 1);
+        result
+    };
+    // A one-row selection sweep crosses a page with Summary selected,
+    // but neither the Unit nor the writer batch has been accepted.
+    for _ in 0..2 {
+        assert!(step(source.as_mut(), false).output.is_none());
+    }
+    let mut parked = false;
+    for _ in 0..32 {
+        match source.source_drain().unwrap() {
+            Some(SourceDrain::Wait { fact, .. }) => {
+                assert!(!fact.is_ready());
+                assert!(Arc::ptr_eq(
+                    &fact.observable,
+                    &source.control_observable().unwrap()
+                ));
+                parked = true;
+                break;
+            }
+            Some(SourceDrain::Settle) => assert!(step(source.as_mut(), true).output.is_none()),
+            other => panic!("unexpected drain with queued data: {other:?}"),
+        }
+    }
+    assert!(parked);
+    assert!(!writers.need_input());
+    assert_eq!(queued(), 1);
+    for _ in 0..32 {
+        if writers.need_input() && queued() == 0 {
+            break;
+        }
+        assert!(step(source.as_mut(), false).output.is_none());
+    }
+    assert!(writers.need_input());
+    assert_eq!(queued(), 0);
+    exit_now(source.as_mut(), ExitReason::Canceled).unwrap();
+}
+
+#[test]
+fn logical_finish_under_pool_pressure_settles_accepted_input_and_requires_both_ends() {
+    use crate::exec::operators::{
+        logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
+    };
+    use crate::exec::pipeline::{
+        driver::{Driver, DriverState},
+        operator::BlockedReason,
+        step::InputResult,
+    };
+    use crate::runtime::execution_runtime::{
+        component_worker_runtime, test_execution_function_set,
+    };
+    use novarocks_result_types::{LogicalChangeCounts, PerKind};
+
+    const FULL: u64 = novarocks_memory::MemoryTrackingContext::TASK_GUARANTEE_BYTES as u64;
+    const TURN: Duration = Duration::from_secs(1);
+    struct PressureSink {
+        writers: UnionAllSharedState,
+        growth: novarocks_memory::MemoryGrowth,
+        outputs: Arc<AtomicUsize>,
+    }
+    impl OperatorLifecycle for PressureSink {
+        fn name(&self) -> &str {
+            "LOGICAL_FINISH_PRESSURE_SINK"
+        }
+    }
+    impl StepOperator for PressureSink {
+        fn initial_step(&self) -> NextStep {
+            NextStep::NeedInput
+        }
+        fn poll_control(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<ControlStep> {
+            // Post growth in the original Task's active step immediately
+            // after the writer batch has left the one-row queue.
+            if self.growth.remaining_bytes() == 0 && self.writers.need_input() {
+                if !ctx.take_control_visit() {
+                    return Ok(ControlStep::PagePending);
+                }
+                self.growth.set_bytes(FULL).unwrap();
+            }
+            Ok(ControlStep::Active)
+        }
+        fn try_push(&mut self, _: &mut DriverStep<'_>, input: RawInput) -> InputResult {
+            assert_eq!(input.rows(), 1);
+            assert_eq!(finish_columns(input.original_for_test()).2.value(0), 9);
+            assert_eq!(self.growth.remaining_bytes(), FULL);
+            self.outputs.fetch_add(1, Ordering::Relaxed);
+            InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 1)))
+        }
+        fn drive(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
+            Ok(StepResult::new(None, NextStep::Finished, 0))
+        }
+        fn finish(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<()> {
+            Ok(())
+        }
+    }
+
+    for writer_first in [true, false] {
+        let (runtime, manager, _notification) =
+            component_worker_runtime(test_execution_function_set());
+        let pool = manager.pool().unwrap();
+        pool.publish_capacity_bytes(FULL);
+        let base = RuntimeState::for_local_execution(None, None, None, None, Some(runtime.clone()));
+        let state = Arc::new(
+            Arc::into_inner(IngressFixture::task_state(&base))
+                .unwrap()
+                .with_test_query_memory(),
+        );
+        let memory = state.query_memory().unwrap().memory_context().clone();
+        assert!(std::ptr::eq(memory.query().pool(), pool));
+        let writers = UnionAllSharedState::with_watermark(1, 901, 1);
+        writers
+            .push_chunk(writer_rows(vec![row_count_row(0, 5)]))
+            .unwrap();
+        let ingress = IngressFixture::new(1, &state);
+        let factory = factory(1).with_logical_input(
+            writers.clone(),
+            PerKind {
+                write_counts: Some(ingress.input()),
+                delete_verification: None,
+            },
+        );
+        assert_eq!(factory.memory_role(), "TableFinishOperator");
+        let mut source = factory.create(1, 0);
+        let local = state.as_ref().clone().with_query_memory(Some(
+            state
+                .query_memory()
+                .unwrap()
+                .clone()
+                .for_operator(factory.memory_role(), None),
+        ));
+        prepare_logical_finish(source.as_mut(), &local);
+        ingress.send(
+            0,
+            1,
+            Some(LogicalChangeCounts::try_new(2, 3, 4).unwrap()),
+            false,
+        );
+        let outputs = Arc::new(AtomicUsize::new(0));
+        let sink = PressureSink {
+            writers: writers.clone(),
+            growth: memory.growth(),
+            outputs: outputs.clone(),
+        };
+        let mut driver = Driver::new(0, vec![source, Box::new(sink)], None, vec![], state, None);
+        for end_writer in [writer_first, !writer_first] {
+            assert_eq!(
+                driver.process(TURN),
+                DriverState::Blocked(BlockedReason::Memory)
+            );
+            assert!(memory.is_task_restricted());
+            assert!(writers.need_input());
+            assert_eq!(ingress.endpoint.snapshot().queued_units, 0);
+            assert_eq!(outputs.load(Ordering::Relaxed), 0);
+            let (observable, generation, _) = driver.blocked_observable_snapshot().unwrap();
+            if end_writer {
+                writers.producer_finished();
+            } else {
+                ingress.send(0, 2, None, true);
+            }
+            assert_ne!(observable.generation(), generation);
+        }
+        assert_eq!(driver.process(TURN), DriverState::Finished);
+        assert_eq!(outputs.load(Ordering::Relaxed), 1);
+        runtime.shutdown_driver_execution().unwrap();
+    }
+}
+
 #[test]
 fn logical_change_summary_finish_drains_writers_before_summary_end() {
     use crate::exec::operators::{
@@ -4149,14 +4219,11 @@ fn logical_change_summary_finish_drains_writers_before_summary_end() {
     use crate::exec::pipeline::driver_step::DriverTurn;
     for summary_first in [true, false] {
         let state = RuntimeState::default();
-        let shared = UnionAllSharedState::new_with_limits(1, 901, 1, 1);
+        let shared = UnionAllSharedState::with_watermark(1, 901, 1);
         let state = IngressFixture::task_state(&state);
         let ingress = IngressFixture::new(1, &state);
         shared
-            .push_chunk(
-                None,
-                writer_rows(vec![row_count_row(0, 5), row_count_row(1, 7)]),
-            )
+            .push_chunk(writer_rows(vec![row_count_row(0, 5), row_count_row(1, 7)]))
             .unwrap();
         assert!(!shared.need_input());
         let factory = factory(2).with_logical_input(
@@ -4240,28 +4307,25 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
         ResultSinkBuffer, ResultSinkFactory, logical_change_summary::tests::IngressFixture,
         setop::union_all_shared::UnionAllSharedState,
     };
-    use crate::exec::pipeline::driver::{DriverState, PipelineDriver};
-    let (fixture, state, schema) = composite_fixture(2, 1, 1);
+    use crate::exec::pipeline::driver::{Driver, DriverState};
+    let (fixture, state, schema) = composite_fixture(2, 1);
     let state = Arc::new(state);
-    let shared = UnionAllSharedState::new_with_limits(1, 902, 1, 1);
+    let shared = UnionAllSharedState::with_watermark(1, 902, 1);
     let state = IngressFixture::task_state(&state);
     let ingress = Arc::new(IngressFixture::new(1, &state));
     // Each legal partial is larger than the whole local waterline. The
     // producer cannot reach its logical summary until finish dequeues it.
     shared
-        .push_chunk(
-            None,
-            composite_rows(
-                &schema,
-                vec![(
-                    WriterRowKind::AggregatePartial.to_wire(),
-                    0,
-                    None,
-                    None,
-                    vec![Some(b"early-zero".to_vec())],
-                )],
-            ),
-        )
+        .push_chunk(composite_rows(
+            &schema,
+            vec![(
+                WriterRowKind::AggregatePartial.to_wire(),
+                0,
+                None,
+                None,
+                vec![Some(b"early-zero".to_vec())],
+            )],
+        ))
         .unwrap();
     let more = vec![
         composite_rows(
@@ -4307,7 +4371,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
     let mut sink = ResultSinkFactory::new(output.clone()).create(1, 0);
     sink.set_construction_factory(super::super::logical_change_summary::tests::creator(&state));
     sink.prepare().unwrap();
-    let mut driver = PipelineDriver::new(0, vec![source, sink], None, vec![], state, None);
+    let mut driver = Driver::new(0, vec![source, sink], None, vec![], state, None);
     std::thread::scope(|scope| {
         let shared = shared.clone();
         let ingress = ingress.clone();
@@ -4321,7 +4385,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
                     );
                     std::thread::yield_now();
                 }
-                shared.push_chunk(None, chunk).unwrap();
+                shared.push_chunk(chunk).unwrap();
             }
             shared.producer_finished();
             ingress.send(
@@ -4366,7 +4430,7 @@ fn logical_change_summary_finish_real_driver_drains_early_statistics_under_a_tin
     assert_eq!(summaries, 1);
     assert_eq!(
         artifacts, 2,
-        "existing final aggregate and grouped Unpivot remain the statistics owners"
+        "existing final aggregate and statistics selection remain the statistics owners"
     );
 }
 #[test]
@@ -4377,7 +4441,7 @@ fn logical_change_summary_finish_rejects_normal_missing_and_withdrawn_writer_but
     };
     for abandoned in [false, true] {
         let state = RuntimeState::default();
-        let shared = UnionAllSharedState::new_with_limits(1, 903, 1024, 1024);
+        let shared = UnionAllSharedState::with_watermark(1, 903, 1024);
         let state = IngressFixture::task_state(&state);
         let ingress = IngressFixture::new(1, &state);
         if abandoned {
@@ -4408,7 +4472,7 @@ fn logical_change_summary_finish_rejects_normal_missing_and_withdrawn_writer_but
         );
     }
     let state = RuntimeState::default();
-    let shared = UnionAllSharedState::new_with_limits(1, 904, 1024, 1024);
+    let shared = UnionAllSharedState::with_watermark(1, 904, 1024);
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared.producer_finished();
@@ -4439,52 +4503,49 @@ fn logical_change_summary_finish_rejects_normal_missing_and_withdrawn_writer_but
     );
 }
 #[test]
-fn logical_change_summary_finish_steps_include_real_statistics_and_grouped_unpivot() {
+fn logical_change_summary_finish_steps_include_real_statistics_and_statistics_rows() {
     use crate::exec::operators::{
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
     use crate::exec::pipeline::driver_step::DriverTurn;
-    let (fixture, state, schema) = composite_fixture(2, 1, 1);
-    let shared = UnionAllSharedState::new_with_limits(1, 905, 1, 1);
+    let (fixture, state, schema) = composite_fixture(2, 1);
+    let shared = UnionAllSharedState::with_watermark(1, 905, 1);
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared
-        .push_chunk(
-            None,
-            composite_rows(
-                &schema,
-                vec![
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        0,
-                        None,
-                        None,
-                        vec![Some(b"group-zero".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        1,
-                        None,
-                        None,
-                        vec![Some(b"group-one".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        0,
-                        Some(5),
-                        None,
-                        vec![None],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        1,
-                        Some(7),
-                        None,
-                        vec![None],
-                    ),
-                ],
-            ),
-        )
+        .push_chunk(composite_rows(
+            &schema,
+            vec![
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    0,
+                    None,
+                    None,
+                    vec![Some(b"group-zero".to_vec())],
+                ),
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    1,
+                    None,
+                    None,
+                    vec![Some(b"group-one".to_vec())],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    0,
+                    Some(5),
+                    None,
+                    vec![None],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    1,
+                    Some(7),
+                    None,
+                    vec![None],
+                ),
+            ],
+        ))
         .unwrap();
     shared.producer_finished();
     ingress.send(
@@ -4521,7 +4582,7 @@ fn logical_change_summary_finish_steps_include_real_statistics_and_grouped_unpiv
     }
     assert!(
         done,
-        "real final aggregate and grouped Unpivot must receive their quantum"
+        "real final aggregate and statistics selection must receive their quantum"
     );
     let mut summaries = 0;
     let mut artifacts = 0;
@@ -4544,47 +4605,44 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
         logical_change_summary::tests::IngressFixture, setop::union_all_shared::UnionAllSharedState,
     };
     use crate::exec::pipeline::driver_step::DriverTurn;
-    let (fixture, state, schema) = composite_fixture(2, 1, 1);
-    let shared = UnionAllSharedState::new_with_limits(1, 905, 1, 1);
+    let (fixture, state, schema) = composite_fixture(2, 1);
+    let shared = UnionAllSharedState::with_watermark(1, 905, 1);
     let state = IngressFixture::task_state(&state);
     let ingress = IngressFixture::new(1, &state);
     shared
-        .push_chunk(
-            None,
-            composite_rows(
-                &schema,
-                vec![
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        0,
-                        None,
-                        None,
-                        vec![Some(b"group-zero".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::AggregatePartial.to_wire(),
-                        1,
-                        None,
-                        None,
-                        vec![Some(b"group-one".to_vec())],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        0,
-                        Some(5),
-                        None,
-                        vec![None],
-                    ),
-                    (
-                        WriterRowKind::RowCount.to_wire(),
-                        1,
-                        Some(7),
-                        None,
-                        vec![None],
-                    ),
-                ],
-            ),
-        )
+        .push_chunk(composite_rows(
+            &schema,
+            vec![
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    0,
+                    None,
+                    None,
+                    vec![Some(b"group-zero".to_vec())],
+                ),
+                (
+                    WriterRowKind::AggregatePartial.to_wire(),
+                    1,
+                    None,
+                    None,
+                    vec![Some(b"group-one".to_vec())],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    0,
+                    Some(5),
+                    None,
+                    vec![None],
+                ),
+                (
+                    WriterRowKind::RowCount.to_wire(),
+                    1,
+                    Some(7),
+                    None,
+                    vec![None],
+                ),
+            ],
+        ))
         .unwrap();
     shared.producer_finished();
     ingress.send(
@@ -4634,7 +4692,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
     }
     assert!(
         done,
-        "real final aggregate and grouped Unpivot must receive their quantum"
+        "real final aggregate and statistics selection must receive their quantum"
     );
     let mut summaries = 0;
     let mut artifacts = 0;
@@ -4652,10 +4710,7 @@ fn logical_change_summary_finish_preloaded_separate_end_requires_no_future_produ
     assert_eq!((summaries, artifacts), (1, 2));
     assert!(matches!(source.initial_step(), NextStep::Finished));
     assert!(state.error().is_none());
-    let closes = ingress
-        .registry
-        .stream_close_facts(ingress.key, &ingress.streams)
-        .unwrap();
+    let closes = ingress.endpoint.stream_closes();
     assert_eq!(closes.len(), ingress.streams.len());
     for (close, expected) in closes.iter().zip(ingress.streams.iter()) {
         assert_eq!(close.stream, *expected);

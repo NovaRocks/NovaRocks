@@ -88,170 +88,24 @@ impl<W: JsonWork> LexWork for WorkStep<'_, W> {
     }
 }
 
-#[derive(Clone, Copy)]
-enum Phase {
-    FirstArrayItem,
-    AnotherArrayItem,
-    AfterArrayItem,
-    FirstObjectKey,
-    AnotherObjectKey,
-    ObjectValue,
-    AfterObjectValue,
-}
-
-struct TextScanner<'a, R> {
-    raw: &'a str,
-    at: usize,
-    root: bool,
-    phase: Scratch<Phase, R>,
-}
-
-impl<'a, R> TextScanner<'a, R> {
-    fn new(raw: &'a str) -> Self {
-        Self {
-            raw,
-            at: 0,
-            root: false,
-            phase: Scratch::new(),
-        }
-    }
-}
-
+pub(super) mod tokens;
+use tokens::{TextScanner, Token, project_text};
 impl<'a, R, W: JsonWork<Reservation = R>> Scan<'a, W> for TextScanner<'a, R> {
     fn advance(&mut self, work: &mut W) -> Result<Option<Event<'a>>, JsonError> {
-        let mut adapter = WorkStep(work);
-        let mut reader = Reader {
-            raw: self.raw,
-            at: self.at,
-            work: &mut adapter,
-        };
-        let event = text_step(&mut reader, &mut self.phase.values, &mut self.root)
-            .map_err(|error| project_text(error, reader.at))?;
-        self.at = reader.at;
-        if let Some(Event::Start(object)) = event {
-            if self.phase.values.len() == MAX_DEPTH {
-                return Err(JsonError::Depth);
-            }
-            self.phase.push(
-                if object {
-                    Phase::FirstObjectKey
-                } else {
-                    Phase::FirstArrayItem
-                },
-                work,
-            )?;
-        }
-        Ok(event)
+        Ok(Some(match self.next_token(work)? {
+            None => return Ok(None),
+            Some(Token::Start(object)) => Event::Start(object),
+            Some(Token::End) => Event::End,
+            Some(Token::Key(text, len)) => Event::Key(Source::StringToken(text, len)),
+            Some(Token::String(text, len)) => Event::Item(Source::StringToken(text, len)),
+            Some(Token::Null) => Event::Item(Source::Null),
+            Some(Token::Boolean(b)) => Event::Item(Source::Scalar(Scalar::Boolean(b))),
+            Some(Token::Number(raw)) => Event::Item(Source::NumberToken(
+                lex_number(raw, &mut WorkStep(work))
+                    .map_err(|e| project_text(e, self.position()))?,
+            )),
+        }))
     }
-}
-
-fn project_text(error: LeafError, offset: usize) -> JsonError {
-    match error {
-        LeafError::Outer(error) => error.into(),
-        LeafError::Parse(
-            InvalidJson::Syntax | InvalidJson::NumberRange | InvalidJson::FloatParser(_),
-        ) => JsonError::InvalidText(offset),
-        #[cfg(test)]
-        LeafError::Parse(InvalidJson::NestingDepth) => JsonError::InvalidText(offset),
-        #[cfg(test)]
-        LeafError::Conversion(_) => JsonValueError::Scalar.into(),
-    }
-}
-
-fn text_step<'a>(
-    reader: &mut Reader<'a, '_>,
-    phase: &mut Vec<Phase>,
-    root: &mut bool,
-) -> Result<Option<Event<'a>>, LeafError> {
-    use Phase::*;
-    loop {
-        reader.space()?;
-        let Some(top) = phase.last_mut() else {
-            if *root {
-                return if reader.byte().is_none() {
-                    Ok(None)
-                } else {
-                    Err(LeafError::Parse(InvalidJson::Syntax))
-                };
-            }
-            *root = true;
-            return text_item(reader).map(Some);
-        };
-        let byte = reader.byte();
-        match *top {
-            FirstArrayItem | AfterArrayItem if byte == Some(b']') => {
-                reader.require(b']')?;
-                phase.pop();
-                return Ok(Some(Event::End));
-            }
-            FirstObjectKey | AfterObjectValue if byte == Some(b'}') => {
-                reader.require(b'}')?;
-                phase.pop();
-                return Ok(Some(Event::End));
-            }
-            FirstArrayItem | AnotherArrayItem => {
-                *top = AfterArrayItem;
-                return text_item(reader).map(Some);
-            }
-            AfterArrayItem => {
-                reader.require(b',')?;
-                *top = AnotherArrayItem;
-            }
-            FirstObjectKey | AnotherObjectKey => {
-                *top = ObjectValue;
-                let (range, len) = reader.string_token()?;
-                return Ok(Some(Event::Key(Source::StringToken(
-                    &reader.raw[range],
-                    len,
-                ))));
-            }
-            ObjectValue => {
-                reader.require(b':')?;
-                reader.space()?;
-                *top = AfterObjectValue;
-                return text_item(reader).map(Some);
-            }
-            AfterObjectValue => {
-                reader.require(b',')?;
-                *top = AnotherObjectKey;
-            }
-        }
-    }
-}
-
-fn text_item<'a>(reader: &mut Reader<'a, '_>) -> Result<Event<'a>, LeafError> {
-    let source = match reader.byte() {
-        Some(b'[') => {
-            reader.require(b'[')?;
-            return Ok(Event::Start(false));
-        }
-        Some(b'{') => {
-            reader.require(b'{')?;
-            return Ok(Event::Start(true));
-        }
-        Some(b'"') => {
-            let (range, len) = reader.string_token()?;
-            Source::StringToken(&reader.raw[range], len)
-        }
-        Some(b'n') => {
-            reader.literal(b"null")?;
-            Source::Null
-        }
-        Some(b't') => {
-            reader.literal(b"true")?;
-            Source::Scalar(Scalar::Boolean(true))
-        }
-        Some(b'f') => {
-            reader.literal(b"false")?;
-            Source::Scalar(Scalar::Boolean(false))
-        }
-        Some(b'-' | b'0'..=b'9') => {
-            let range = reader.number_token()?;
-            Source::NumberToken(lex_number(&reader.raw[range], reader.work)?)
-        }
-        _ => return Err(LeafError::Parse(InvalidJson::Syntax)),
-    };
-    Ok(Event::Item(source))
 }
 
 struct InputScanner<'a, R> {

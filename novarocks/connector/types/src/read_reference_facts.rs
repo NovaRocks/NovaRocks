@@ -53,7 +53,6 @@ impl ConnectorReadReferenceFacts {
         mut snapshot_log: Vec<ConnectorReadSnapshotLogEntry>,
         mut named_references: Vec<ConnectorReadNamedReference>,
         current_snapshot_id: Option<i64>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         snapshot_ids.sort_unstable();
         if snapshot_ids.windows(2).any(|pair| pair[0] == pair[1]) {
@@ -107,26 +106,6 @@ impl ConnectorReadReferenceFacts {
                 ));
             }
             previous_name = Some(reference.name.as_ref());
-        }
-
-        let bytes = snapshot_ids
-            .len()
-            .saturating_mul(std::mem::size_of::<i64>())
-            + snapshot_log
-                .len()
-                .saturating_mul(2 * std::mem::size_of::<i64>())
-            + named_references.iter().fold(0usize, |total, reference| {
-                total
-                    .saturating_add(reference.name.len())
-                    .saturating_add(std::mem::size_of::<i64>())
-                    .saturating_add(1)
-            })
-            + usize::from(current_snapshot_id.is_some()) * std::mem::size_of::<i64>();
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "connector read reference facts exceed request total payload budget",
-            ));
         }
 
         Ok(Self {

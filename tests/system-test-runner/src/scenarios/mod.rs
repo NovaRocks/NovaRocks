@@ -1,11 +1,15 @@
 use crate::scenario::Scenario;
 
 mod auth_g1;
+mod auth_g2;
+mod auth_g5;
+mod auth_sources;
 mod catalog_manifest_pages;
 mod catalog_planning;
 mod catalog_publication;
 mod catalog_state;
 mod connector;
+mod connector_mysql_actors;
 mod control_rpc_progress;
 mod coordinator_lifecycle;
 mod declarations;
@@ -23,7 +27,10 @@ mod iceberg_complex_defaults;
 mod iceberg_delete_applicability;
 mod iceberg_delete_oracle;
 mod iceberg_delete_warm;
+mod iceberg_large_read;
+mod iceberg_large_schema;
 mod iceberg_manifest_pruning;
+mod iceberg_progressive_discovery;
 mod iceberg_range_reads;
 #[cfg(unix)]
 mod independent_root_target;
@@ -36,9 +43,11 @@ mod mv_recovery;
 mod mv_uea7;
 mod mv_uea7_documents;
 mod mv_uea7_storage;
+mod observation_records;
+mod ordered_memory;
+mod ordered_window;
 mod paimon;
 mod preparation_capacity;
-mod provider_mysql_actors;
 mod query_concurrency;
 mod query_lifecycle;
 mod query_output;
@@ -71,7 +80,7 @@ mod show_metadata_type_signatures;
 mod sql_client;
 mod sql_client_ctas;
 mod sql_execution_controls;
-mod state_family;
+mod statement_usage;
 mod static_catalog_placement;
 mod table_maintenance;
 mod task_create_hold;
@@ -79,17 +88,53 @@ mod task_creation;
 mod task_evidence;
 mod trino_interop;
 mod trino_protocol;
+mod work_termination;
 mod worker_membership;
 mod write_after_worker_exit;
 mod writer_statement_actor;
 
+pub(super) fn warm_memory(
+    context: &mut crate::scenario::ScenarioContext,
+    source: &str,
+    key: &str,
+    rows: i64,
+) -> anyhow::Result<()> {
+    if !context.memory_warm {
+        return Ok(());
+    }
+    let baseline = query_lifecycle::resource_snapshot(context)?;
+    let mut session = crate::actors::sql::SqlSession::new(
+        context.sql_user(),
+        context.trino_port(),
+        context.deadline(),
+    )?;
+    let sql = format!("SELECT sum(CASE WHEN {key} > 0 THEN 1 ELSE 0 END) FROM {source}");
+    let result = session.execute(&sql)?;
+    anyhow::ensure!(
+        rows > 0 && crate::actors::sql::integer_column(&result)? == [rows],
+        "incorrect memory warmup result"
+    );
+    query_lifecycle::await_resource_convergence(context, &baseline)?;
+    context.action(format!(
+        "completed distributed warmup {sql} with {rows} rows"
+    ));
+    Ok(())
+}
+
+#[cfg(test)]
 pub fn all() -> Vec<Box<dyn Scenario>> {
+    for_memory(Default::default())
+}
+pub(crate) fn for_memory(options: crate::cli::MemoryOptions) -> Vec<Box<dyn Scenario>> {
     let mut scenarios = Vec::new();
+    scenarios.extend(work_termination::scenarios());
     scenarios.extend(worker_membership::scenarios());
     scenarios.extend(query_lifecycle::scenarios());
     scenarios.push(Box::<write_after_worker_exit::WriteAfterWorkerExit>::default());
     scenarios.extend(json_membership::scenarios());
     scenarios.extend(query_concurrency::scenarios());
+    scenarios.push(Box::<ordered_memory::OrderedMemory>::default());
+    scenarios.push(Box::<ordered_window::OrderedWindow>::default());
     scenarios.extend(query_output::scenarios());
     scenarios.extend(control_rpc_progress::scenarios());
     scenarios.extend(memory_attribution::scenarios());
@@ -113,11 +158,21 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(connector::scenarios());
     scenarios.push(Box::<iceberg_complex_defaults::IcebergComplexDefaults>::default());
     scenarios.extend(iceberg_delete_warm::scenarios());
+    scenarios.extend(iceberg_large_read::scenarios());
+    scenarios.push(Box::new(
+        iceberg_large_schema::LargeSchemaStatements::default(),
+    ));
     scenarios.push(Box::new(
         iceberg_delete_applicability::IcebergDeleteApplicability::default(),
     ));
     scenarios.push(Box::new(
         iceberg_manifest_pruning::IcebergManifestPruning::default(),
+    ));
+    scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergProgressiveDiscovery::default(),
+    ));
+    scenarios.push(Box::new(
+        iceberg_progressive_discovery::IcebergColdProjection::default(),
     ));
     scenarios.push(Box::new(
         managed_output_storage::ManagedOutputStorage::default(),
@@ -139,14 +194,16 @@ pub fn all() -> Vec<Box<dyn Scenario>> {
     scenarios.extend(exchange_normal_close::scenarios());
     scenarios.extend(exchange_flow::scenarios());
     scenarios.extend(preparation_capacity::scenarios());
-    scenarios.extend(execution_failure::scenarios());
+    scenarios.extend(execution_failure::scenarios(options));
     scenarios.extend(execution_failure_representation::scenarios());
     scenarios.extend(execution_failure_streaming::scenarios());
     #[cfg(unix)]
     scenarios.extend(execution_failure_prepared::scenarios());
-    scenarios.extend(state_family::scenarios());
     scenarios.extend(table_maintenance::scenarios());
     scenarios.extend(auth_g1::scenarios());
+    scenarios.extend(auth_g2::scenarios());
+    scenarios.extend(auth_g5::scenarios());
+    scenarios.extend(auth_sources::scenarios());
     scenarios.extend(trino_interop::scenarios());
     #[cfg(unix)]
     scenarios.push(Box::<role_directories::RoleDirectories>::default());

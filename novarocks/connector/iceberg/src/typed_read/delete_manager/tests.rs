@@ -38,6 +38,32 @@ use crate::position_delete::{FILE_PATH_COLUMN, POS_COLUMN};
 use super::super::split::{IcebergDeleteFileParams, IcebergSplitParams};
 use super::*;
 
+mod key_storage;
+mod loading;
+
+pub(super) fn fixture_resources() -> ConnectorExecutionResources {
+    ConnectorExecutionResources::from_admitted_ledger(Arc::new(loading::FixtureLedger::default()))
+}
+
+// Hold one count for the lifetime of the physical Parquet visit, including
+// suspension, early error, and abandonment by the last consumer.
+struct ActiveReader<'a>(&'a AtomicUsize);
+
+impl Drop for ActiveReader<'_> {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::Relaxed);
+    }
+}
+
+impl Counters {
+    pub(super) fn observe_equality_reader(&self) -> impl Drop + '_ {
+        let active = self.active_equality_readers.fetch_add(1, Ordering::Relaxed) + 1;
+        self.peak_equality_readers
+            .fetch_max(active, Ordering::Relaxed);
+        ActiveReader(&self.active_equality_readers)
+    }
+}
+
 const DATA_FILE: &str = "/warehouse/data/a.parquet";
 const OTHER_DATA_FILE: &str = "/warehouse/data/b.parquet";
 
@@ -94,7 +120,7 @@ impl Fixture {
         self._runtime.block_on(self.manager.open_split(
             split,
             table_schema,
-            &DeleteDomainBindings::Single(split.read_domain().clone()),
+            &DeleteDomainBindings::Single(domain(1)),
             mode,
         ))
     }
@@ -342,11 +368,6 @@ impl DeleteBuilder {
         self
     }
 
-    fn with_file_size(mut self, file_size_in_bytes: i64) -> Self {
-        self.file_size_in_bytes = file_size_in_bytes;
-        self
-    }
-
     fn build(self) -> IcebergDeleteFile {
         IcebergDeleteFile::try_new(IcebergDeleteFileParams {
             partition_spec_id: 0,
@@ -386,7 +407,6 @@ fn split_range(
     deletes: Vec<IcebergDeleteFile>,
 ) -> IcebergSplit {
     IcebergSplit::try_new(IcebergSplitParams {
-        read_domain: domain(1),
         path: path.to_string(),
         start,
         length,
@@ -703,7 +723,7 @@ fn equality_keys_and_hidden_columns_follow_the_table_schema_order() {
     let preview = DeleteManager::preview_hidden_columns(
         &split,
         &schema,
-        &DeleteDomainBindings::Single(split.read_domain().clone()),
+        &DeleteDomainBindings::Single(domain(1)),
         &DeleteEvaluationMode::ExcludeDeleted,
     )
     .expect("preview equality columns");
@@ -773,37 +793,6 @@ fn a_split_without_equality_deletes_needs_no_hidden_columns() {
 }
 
 #[test]
-fn an_oversized_delete_set_is_rejected_by_the_cost_bound() {
-    let fixture = Fixture::new();
-    let deletes = fixture.path("deletes.parquet");
-    write_position_delete_parquet(&deletes, &[(DATA_FILE, 1)]);
-
-    const THREE_HUNDRED_MIB: i64 = 300 * 1024 * 1024;
-    let split = split_of(
-        DATA_FILE,
-        Some(1),
-        vec![
-            DeleteBuilder::position(&deletes, 9)
-                .with_file_size(THREE_HUNDRED_MIB)
-                .build(),
-            DeleteBuilder::position(&deletes, 10)
-                .with_file_size(THREE_HUNDRED_MIB)
-                .build(),
-        ],
-    );
-    let error = fixture
-        .open_split(
-            &split,
-            &table_schema(),
-            DeleteEvaluationMode::ExcludeDeleted,
-        )
-        .expect_err("oversized delete set must fail");
-
-    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
-    assert_eq!(fixture.loaded_artifacts(), 0);
-}
-
-#[test]
 fn a_page_whose_positions_do_not_match_its_rows_is_corrupt_data() {
     let fixture = Fixture::new();
     let deletes = fixture.path("deletes.parquet");
@@ -832,7 +821,7 @@ fn a_page_whose_positions_do_not_match_its_rows_is_corrupt_data() {
 
 // --------------------------------------------------- change-window reverse
 #[test]
-fn forged_equal_sequence_equality_and_domain_mismatch_reject_without_io() {
+fn forged_equal_sequence_equality_and_endpoint_mismatch_reject_without_io() {
     let fixture = Fixture::new();
     let path = fixture.path("equality.parquet");
     write_equality_delete_parquet(&path, 1, "id", &[2]);
@@ -862,7 +851,10 @@ fn forged_equal_sequence_equality_and_domain_mismatch_reject_without_io() {
             .block_on(fixture.manager.open_split(
                 &split,
                 &table_schema(),
-                &DeleteDomainBindings::Single(domain(2)),
+                &DeleteDomainBindings::Window {
+                    from: domain(1),
+                    to: domain(2),
+                },
                 DeleteEvaluationMode::ExcludeDeleted
             ))
             .is_err()
@@ -915,7 +907,7 @@ fn checkpoint_suffixes_share_one_union_and_probe_once_per_group() {
 }
 
 #[test]
-fn exact_applications_share_decode_but_never_ready_by_address_or_sequence() {
+fn later_applications_read_the_entire_file_again_despite_matching_address() {
     let fixture = Fixture::new();
     let path = fixture.path("shared.parquet");
     write_equality_delete_parquet(&path, 1, "id", &[2]);
@@ -955,7 +947,7 @@ fn exact_applications_share_decode_but_never_ready_by_address_or_sequence() {
             d.application_merges,
             d.completed_applications
         ),
-        (1, 2, 2)
+        (2, 2, 2)
     );
 }
 
@@ -970,10 +962,6 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
         from: domain(1),
         to: domain(2),
     };
-    let closure = |snapshot, deletes| EndpointDeleteClosure {
-        read_domain: domain(snapshot),
-        deletes,
-    };
     let removed = fixture
         ._runtime
         .block_on(fixture.manager.open_split(
@@ -981,8 +969,8 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
             &table_schema(),
             &bindings,
             DeleteEvaluationMode::VisibleDifference {
-                from: closure(1, Vec::new()),
-                to: closure(2, vec![delete.clone()]),
+                from: [].into(),
+                to: [delete.clone()].into(),
             },
         ))
         .unwrap();
@@ -999,8 +987,8 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
             &table_schema(),
             &bindings,
             DeleteEvaluationMode::VisibleDifference {
-                from: closure(1, vec![delete]),
-                to: closure(2, Vec::new()),
+                from: [delete].into(),
+                to: [].into(),
             },
         ))
         .unwrap();
@@ -1011,7 +999,7 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
     let d = fixture.manager.diagnostics().unwrap();
     assert_eq!(
         (d.buckets, d.physical_loads, d.application_merges),
-        (2, 1, 2)
+        (2, 2, 2)
     );
     assert_eq!(d.domains.len(), 2);
     assert_eq!(
@@ -1033,7 +1021,8 @@ fn endpoint_unions_are_isolated_and_actual_reappearance_is_rejected() {
             .sum::<usize>(),
         d.retained_key_bytes
     );
-    assert!(d.retained_decode_bytes > 0 && d.retained_key_bytes > 0);
+    assert!(fixture.manager.state.lock().unwrap().decodes.is_empty());
+    assert!(d.retained_key_bytes >= d.key_payload_bytes && d.key_payload_bytes > 0);
 }
 
 #[test]
@@ -1087,7 +1076,6 @@ fn split_prebinds_alias_projection_once_for_global_partition_and_both_endpoints(
     let mut dto = split_of(DATA_FILE, Some(1), vec![global.clone(), local.clone()])
         .to_proto()
         .unwrap();
-    dto.read_domain = Some(super::super::split::encode_read_domain(&to));
     dto.partition_spec_id = 1;
     dto.partition_data_json = partition;
     let split = IcebergSplit::from_proto(&dto, SplitWeight::STANDARD, None).unwrap();
@@ -1130,7 +1118,6 @@ fn split_prebinds_alias_projection_once_for_global_partition_and_both_endpoints(
         (2, 6, 1, 3)
     );
     let mut window_dto = dto.clone();
-    window_dto.read_domain = Some(super::super::split::encode_read_domain(&from));
     window_dto.deletes = vec![global.to_proto()];
     let window_split = IcebergSplit::from_proto(&window_dto, SplitWeight::STANDARD, None).unwrap();
     let difference = fixture
@@ -1138,19 +1125,10 @@ fn split_prebinds_alias_projection_once_for_global_partition_and_both_endpoints(
         .block_on(fixture.manager.open_split(
             &window_split,
             &schema,
-            &DeleteDomainBindings::Window {
-                from: from.clone(),
-                to: to.clone(),
-            },
+            &DeleteDomainBindings::Window { from, to },
             DeleteEvaluationMode::VisibleDifference {
-                from: EndpointDeleteClosure {
-                    read_domain: from,
-                    deletes: vec![global.clone()],
-                },
-                to: EndpointDeleteClosure {
-                    read_domain: to,
-                    deletes: vec![global, local],
-                },
+                from: [global.clone()].into(),
+                to: [global, local].into(),
             },
         ))
         .unwrap();
@@ -1228,32 +1206,18 @@ fn manager_and_endpoint_cost_matrix_retains_and_releases_exact_owners() {
                     };
                     let from = pinned(1);
                     let to = pinned(2);
-                    let mut dto = split_of(DATA_FILE, Some(1), vec![delete.clone()])
-                        .to_proto()
-                        .unwrap();
-                    dto.read_domain = Some(super::super::split::encode_read_domain(&from));
-                    let split =
-                        IcebergSplit::from_proto(&dto, SplitWeight::STANDARD, None).unwrap();
+                    let split = split_of(DATA_FILE, Some(1), vec![delete.clone()]);
                     let (bindings, mode) = if endpoints == 1 {
                         (
-                            DeleteDomainBindings::Single(from.clone()),
+                            DeleteDomainBindings::Single(from),
                             DeleteEvaluationMode::ExcludeDeleted,
                         )
                     } else {
                         (
-                            DeleteDomainBindings::Window {
-                                from: from.clone(),
-                                to: to.clone(),
-                            },
+                            DeleteDomainBindings::Window { from, to },
                             DeleteEvaluationMode::VisibleDifference {
-                                from: EndpointDeleteClosure {
-                                    read_domain: from,
-                                    deletes: vec![delete.clone()],
-                                },
-                                to: EndpointDeleteClosure {
-                                    read_domain: to,
-                                    deletes: vec![delete.clone()],
-                                },
+                                from: [delete.clone()].into(),
+                                to: [delete.clone()].into(),
                             },
                         )
                     };
@@ -1297,7 +1261,7 @@ fn manager_and_endpoint_cost_matrix_retains_and_releases_exact_owners() {
                     total.keys += d.keys;
                     total.completed_applications += d.completed_applications;
                     total.retained_key_bytes += d.retained_key_bytes;
-                    total.retained_decode_bytes += d.retained_decode_bytes;
+                    total.key_payload_bytes += d.key_payload_bytes;
                     manager_owners.push(Arc::downgrade(&manager));
                     union_owners.extend(
                         manager
@@ -1311,7 +1275,7 @@ fn manager_and_endpoint_cost_matrix_retains_and_releases_exact_owners() {
                     managers.push(manager);
                     filters.push(filter);
                 }
-                let retained = total.retained_key_bytes + total.retained_decode_bytes;
+                let retained = total.retained_key_bytes;
                 let unit = *unit_retained.get_or_insert(retained);
                 assert_eq!(
                     retained,
@@ -1325,13 +1289,13 @@ fn manager_and_endpoint_cost_matrix_retains_and_releases_exact_owners() {
                 assert!(manager_owners.iter().all(|owner| owner.upgrade().is_none()));
                 assert!(union_owners.iter().all(|owner| owner.upgrade().is_none()));
                 eprintln!(
-                    "DELETE_COST_MATRIX scale={scale} managers={count} endpoints={endpoints} keys={} ready={} loads={} decoded={} retained_key_capacity_bytes={} retained_decode_capacity_bytes={} manager_owners_released=true union_owners_released=true",
+                    "DELETE_COST_MATRIX scale={scale} managers={count} endpoints={endpoints} keys={} ready={} loads={} decoded={} retained_key_capacity_bytes={} key_payload_bytes={} manager_owners_released=true union_owners_released=true",
                     total.keys,
                     total.completed_applications,
                     total.physical_loads,
                     total.decoded_rows,
                     total.retained_key_bytes,
-                    total.retained_decode_bytes
+                    total.key_payload_bytes
                 );
             }
         }
@@ -1366,7 +1330,7 @@ fn missing_physical_equality_artifact_keeps_not_found_through_application_barrie
 }
 
 #[test]
-fn artifact_type_failure_publishes_no_partial_union_or_ready_application() {
+fn artifact_type_failure_never_publishes_ready() {
     let fixture = Fixture::new();
     let path = fixture.path("invalid-typed-key.parquet");
     let schema = StdArc::new(ArrowSchema::new(vec![identified(
@@ -1406,38 +1370,6 @@ fn artifact_type_failure_publishes_no_partial_union_or_ready_application() {
     assert_eq!(
         (d.keys, d.application_merges, d.completed_applications),
         (0, 0, 0)
-    );
-}
-
-#[test]
-fn large_union_merge_yields_between_bounded_chunks_and_observes_stop() {
-    let fixture = Fixture::new();
-    let group = EqualityFieldGroup::bind(&[1], &table_schema()).unwrap();
-    let union = EqualityUnion::new(group);
-    let keys = (0..8193)
-        .map(|value| vec![Some(CanonicalScalar::Long(value))])
-        .collect::<Vec<_>>();
-    let wakes = Arc::new(WakeCount::default());
-    let _entered = fixture._runtime.enter();
-    let mut merge = Box::pin(union.merge_ready(&keys, 9, &fixture.manager.context));
-    assert_pending(merge.as_mut(), &wakes);
-    assert_eq!(
-        union
-            .shards
-            .iter()
-            .map(|shard| shard.read().unwrap().len())
-            .sum::<usize>(),
-        4096
-    );
-    fixture.manager.context.cancellation.cancel();
-    assert!(fixture._runtime.block_on(merge).is_err());
-    assert_eq!(
-        union
-            .shards
-            .iter()
-            .map(|shard| shard.read().unwrap().len())
-            .sum::<usize>(),
-        4096
     );
 }
 
@@ -1698,4 +1630,75 @@ fn last_demand_drop_requests_stop_but_physical_exit_remains_owned() {
             .block_on(cell.get(fixture.context.clone(), || async { Ok(99) }.boxed()))
             .is_err()
     );
+}
+
+#[test]
+fn unsupported_delete_formats_fail_binding_before_any_reader_is_opened() {
+    let fixture = Fixture::new();
+    let path = fixture.path("unread.parquet");
+    write_equality_delete_parquet(&path, 1, "id", &[1]);
+    for format in [IcebergFileFormat::Orc, IcebergFileFormat::Avro] {
+        for mut descriptor in [
+            DeleteBuilder::position(&path, 9),
+            DeleteBuilder::equality(&path, 9, vec![1]),
+        ] {
+            descriptor.format = format;
+            let split = split_of(DATA_FILE, Some(1), vec![descriptor.build()]);
+            let error = fixture
+                .open_split(
+                    &split,
+                    &table_schema(),
+                    DeleteEvaluationMode::ExcludeDeleted,
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+            assert!(error.message().contains("neither parquet nor puffin"));
+        }
+    }
+    assert_eq!(
+        fixture
+            .manager
+            .diagnostics()
+            .unwrap()
+            .physical_load_attempts,
+        0
+    );
+}
+
+#[test]
+fn equality_deletes_combine_with_either_normalized_position_source() {
+    let fixture = Fixture::new();
+    let equality = fixture.path("equality.parquet");
+    let position = fixture.path("positions.parquet");
+    let dv = fixture.path("positions.puffin");
+    write_equality_delete_parquet(&equality, 1, "id", &[3]);
+    write_position_delete_parquet(&position, &[(DATA_FILE, 0)]);
+    let range = write_deletion_vector(&dv, &[0], 16);
+    for source in [
+        DeleteBuilder::position(&position, 9).build(),
+        DeleteBuilder::deletion_vector(&dv, 9, range).build(),
+    ] {
+        let split = split_of(
+            DATA_FILE,
+            Some(1),
+            vec![
+                source,
+                DeleteBuilder::equality(&equality, 9, vec![1]).build(),
+            ],
+        );
+        let filter = fixture
+            .open_split(
+                &split,
+                &table_schema(),
+                DeleteEvaluationMode::ExcludeDeleted,
+            )
+            .unwrap();
+        let mask = filter
+            .evaluate(
+                &data_batch(&[1, 2, 3], &["a", "a", "a"]),
+                &positions(&[0, 1, 2]),
+            )
+            .unwrap();
+        assert_eq!(keeps(&mask), [false, true, false]);
+    }
 }

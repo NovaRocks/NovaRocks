@@ -373,7 +373,8 @@ impl WaitGraph {
             work.step()?;
             let filter_node = WaitNode::Filter(filter.id);
             graph.dependencies.entry(filter_node).or_default();
-            for producer in &filter.producers {
+            {
+                let producer = &filter.producer;
                 work.step()?;
                 let operator = OperatorRef {
                     fragment: producer.endpoint.fragment,
@@ -439,8 +440,8 @@ impl WaitGraph {
                 graph.add_edge(gate, filter_node, WaitEdgeKind::FilterWait(consumer_ref));
                 if matches!(
                     consumer.target,
-                    RuntimeFilterConsumerTarget::AggregateTopNScanField { .. }
-                        | RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
+                    RuntimeFilterConsumerTarget::AggregateTopNScan
+                        | RuntimeFilterConsumerTarget::RequiredScopeScan
                 ) {
                     graph.non_downgradable.insert(consumer_ref);
                 }
@@ -523,7 +524,7 @@ impl WaitGraph {
     fn add_summary_output(&mut self, root: OperatorRef, kind: crate::SummaryKind) {
         // Summary is emitted by a separate pipeline after all declared
         // author units finish. Its downstream backpressure never
-        // stops those computing drivers or their provider routes.
+        // stops those computing drivers or their connector routes.
         self.add_edge(
             WaitNode::SummaryCompletion(root.fragment, kind),
             WaitNode::Completion(root),

@@ -23,8 +23,8 @@ use crate::runtime::execution_runtime::ExecutionRuntime;
 use crate::runtime::task::io::exchange_unit::*;
 use novarocks_execution_types::{ExchangeStreamIdentity, TaskFailurePhase, TaskIdentity};
 use novarocks_failure_types::FailureFact;
+use novarocks_resource_api::stop::StopToken;
 use std::collections::{BTreeMap, BTreeSet};
-use tokio_util::sync::CancellationToken;
 
 /// Each test owns this exact Task, runtime and scripted transport. No runner
 /// isolation or thread reuse can substitute another test's terminal state.
@@ -63,8 +63,6 @@ impl Fixture {
             None,
             Some(source.query_execution_id().query_id()),
             Some(UniqueId::new(1, 2)),
-            Some(0),
-            None,
             Some(runtime),
             error.clone(),
         );
@@ -76,11 +74,6 @@ impl Fixture {
     }
     pub(super) fn state(&self) -> RuntimeState {
         self.state.clone()
-    }
-    pub(super) fn state_with_backend(&self, backend: i32) -> RuntimeState {
-        self.state
-            .clone()
-            .with_test_exchange_source(UniqueId::new(1, 2), backend)
     }
     pub(super) fn transport(&self) -> Arc<UnitTransport> {
         self.transport.clone()
@@ -103,9 +96,7 @@ pub(super) fn bind_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOpera
     );
     let source = fixture.error.task_identity().unwrap();
     for destination in &op.input.destinations {
-        let target = destination
-            .task_identity()
-            .expect("complete frozen destination Task");
+        let target = destination.task_identity();
         assert_eq!(target.query_execution_id(), source.query_execution_id());
     }
     if op.edge_gates.is_none() {
@@ -121,10 +112,7 @@ pub(super) fn bind_test_operator(fixture: &Fixture, op: &mut DataStreamSinkOpera
             open_edges(op, &edges);
         }
     }
-    let state = fixture
-        .state
-        .clone()
-        .with_test_exchange_source(op.task_key, op.be_number);
+    let state = fixture.state();
     op.bind_runtime_state(&state)
         .expect("real runtime, Task, exact roster and gate binding");
 }
@@ -157,13 +145,13 @@ struct TransportState {
     refusal: Option<FailureFact>,
 }
 pub(super) struct UnitTransport {
-    state: Mutex<TransportState>,
+    state: Arc<Mutex<TransportState>>,
     grant: AtomicBool,
 }
 impl Default for UnitTransport {
     fn default() -> Self {
         Self {
-            state: Mutex::default(),
+            state: Arc::default(),
             grant: AtomicBool::new(true),
         }
     }
@@ -215,7 +203,7 @@ impl UnitTransport {
                 .collect::<Vec<_>>()
         };
         for (wake, facts) in wakes {
-            wake(ExchangeGrantNotice::Facts(facts));
+            wake.deliver(ExchangeGrantNotice::Facts(facts));
         }
     }
     pub(super) fn grant_stream(&self, stream: ExchangeStreamIdentity) {
@@ -240,7 +228,7 @@ impl UnitTransport {
                 state.facts[&stream],
             )
         };
-        wake(ExchangeGrantNotice::Facts(facts));
+        wake.deliver(ExchangeGrantNotice::Facts(facts));
     }
     pub(super) fn demands(&self) -> Vec<ExchangeDemandEntry> {
         self.state.lock().unwrap().demands.clone()
@@ -316,7 +304,7 @@ impl ExchangeFrameTransmitter for UnitTransport {
     fn deliver_unit(
         &self,
         frame: ExchangeUnitFrame,
-        _stop: CancellationToken,
+        _stop: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDeliveryCallback,
     ) {
@@ -326,7 +314,7 @@ impl ExchangeFrameTransmitter for UnitTransport {
         &self,
         _destination: RuntimeEndpoint,
         entries: Vec<ExchangeDemandEntry>,
-        _stop: CancellationToken,
+        _stop: StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
@@ -352,13 +340,15 @@ impl ExchangeFrameTransmitter for UnitTransport {
                         }
                         ExchangeDemandOperation::Register(_) => {}
                         ExchangeDemandOperation::TerminalEnd(end) => Self::observe_end(facts, end),
-                        ExchangeDemandOperation::StopSender => facts.sender_stopped = true,
                     }
                     (entry.stream, Ok(*facts))
                 })
                 .collect()
         };
-        done(ExchangeDemandCallOutcome::Observed(facts));
+        done(ExchangeDemandCallOutcome::Observed(
+            std::num::NonZeroUsize::new(16 * 1024 * 1024).unwrap(),
+            facts,
+        ));
         drop(activity);
     }
     fn watch_unit_facts(
@@ -366,28 +356,41 @@ impl ExchangeFrameTransmitter for UnitTransport {
         _destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
-        self.state.lock().unwrap().watches.insert(stream, wake);
-        Ok(())
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.state.lock().unwrap().watches.remove(&stream);
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
+        self.state
+            .lock()
+            .unwrap()
+            .watches
+            .insert(stream, wake.clone());
+        let state = self.state.clone();
+        Ok(
+            crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration::new(move || {
+                let mut state = state.lock().unwrap();
+                if state
+                    .watches
+                    .get(&stream)
+                    .is_some_and(|entry| entry.same_watch(&wake))
+                {
+                    state.watches.remove(&stream);
+                }
+            }),
+        )
     }
     fn schedule_unit_retry(
         &self,
         _delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Retry,
-    ) -> Result<(), FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.state
             .lock()
             .unwrap()
             .retries
             .push_back(Box::new(move || {
-                task();
+                task(Ok(()));
                 drop(activity);
             }));
-        Ok(())
     }
 }
 
@@ -407,7 +410,7 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
     fn deliver_unit(
         &self,
         _: ExchangeUnitFrame,
-        _: CancellationToken,
+        _: StopToken,
         _: ExchangeCallActivity,
         _: ExchangeDeliveryCallback,
     ) {
@@ -417,7 +420,7 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<ExchangeDemandEntry>,
-        stop: CancellationToken,
+        stop: StopToken,
         activity: ExchangeCallActivity,
         done: ExchangeDemandCallback,
     ) {
@@ -447,18 +450,16 @@ impl ExchangeFrameTransmitter for BlockingEosTransmitter {
         destination: RuntimeEndpoint,
         stream: ExchangeStreamIdentity,
         wake: ExchangeGrantWake,
-    ) -> Result<(), FailureFact> {
+    ) -> Result<crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration, FailureFact>
+    {
         self.transport.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: ExchangeStreamIdentity) {
-        self.transport.forget_unit_facts(stream);
     }
     fn schedule_unit_retry(
         &self,
         delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Retry,
-    ) -> Result<(), FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.transport.schedule_unit_retry(delay, activity, task)
     }
 }

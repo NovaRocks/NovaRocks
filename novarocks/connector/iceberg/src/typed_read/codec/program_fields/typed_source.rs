@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-authored complete public read facts, retaining exact creators.
+//! Connector-authored complete public read facts, retaining exact creators.
 
 use super::*;
 use crate::iceberg::spec::{PrimitiveType, Type};
@@ -30,7 +30,7 @@ use std::{alloc::Layout, collections::HashMap};
 
 use crate::typed_read::schema_binding::mutation_partition;
 
-type CreationFailure = PureProviderCompileError<ConnectorError>;
+type CreationFailure = PureConnectorCompileError<ConnectorError>;
 fn invalid_creation(message: &'static str) -> CreationFailure {
     ConnectorError::new(ConnectorErrorKind::InvalidRequest, message).into()
 }
@@ -49,39 +49,24 @@ pub(super) fn publish(
     creation: &mut ConnectorReadSchemaCreation<'_>,
 ) -> Result<ConnectorReadPublicSchema, CreationFailure> {
     creation.work(1)?;
-    let (schema, nominal, table, source_bytes) = match relation {
+    let (schema, table, source_bytes) = match relation {
         IcebergRuntimeRelation::Table(table) => {
             creation.work(table.table_schema_json().len())?;
             let schema = table.parse_table_schema()?;
             creation.work(1)?;
-            (
-                Some(schema),
-                Some(table.nominal_declarations()),
-                Some(table),
-                table.table_schema_json().len(),
-            )
+            (Some(schema), Some(table), table.table_schema_json().len())
         }
         IcebergRuntimeRelation::ChangeWindow(window) => {
             creation.work(window.table_schema_json().len())?;
             let schema = window.parse_table_schema()?;
             creation.work(1)?;
-            (
-                Some(schema),
-                Some(window.nominal_declarations()),
-                None,
-                window.table_schema_json().len(),
-            )
+            (Some(schema), None, window.table_schema_json().len())
         }
         IcebergRuntimeRelation::TableFunction(function) => {
             creation.work(function.table_schema_json().len())?;
             let schema = function.parse_table_schema()?;
             creation.work(1)?;
-            (
-                Some(schema),
-                Some(function.nominal_declarations()),
-                None,
-                function.table_schema_json().len(),
-            )
+            (Some(schema), None, function.table_schema_json().len())
         }
         _ => {
             return Err(ConnectorError::new(
@@ -141,24 +126,6 @@ pub(super) fn publish(
             }
         };
         validate_column_declaration(source, column, schema.as_ref(), table, relation, creation)?;
-        let empty = Default::default();
-        let column_nominals = if mutation_partition::is_file_metadata(source.id) {
-            &empty
-        } else {
-            nominal.unwrap_or(&empty)
-        };
-        if let Some(table) = sql_table_name(relation)
-            && let Some(field) = crate::schema_mapping::nominal_declaration::retired_largeint_field(
-                source,
-                column_nominals,
-                &mut || creation.work(1),
-            )?
-        {
-            return Err(
-                crate::schema_mapping::nominal_declaration::retired_largeint_error(table, field)
-                    .into(),
-            );
-        }
         let declared = match column
             .table_changes_role()
             .and_then(TableChangesColumnRole::temporal_type)
@@ -167,7 +134,6 @@ pub(super) fn publish(
             None => crate::schema_mapping::typed_value::from_field(
                 source,
                 column.nullable(),
-                column_nominals,
                 column.scalar_integer_domain(),
                 relation
                     .read_projection()

@@ -21,7 +21,7 @@ use super::*;
 use crate::catalog::CatalogNamespaceName;
 use crate::rest_protocol::http::RequestContext;
 use novarocks_connector_api::connector::{
-    ConnectorListingCollector, ConnectorRequestContext, ConnectorViewPageRequest,
+    ConnectorListingMode, ConnectorRequestContext, ConnectorViewPageRequest,
 };
 use novarocks_connector_types::{
     ConnectorClassifiedViewEntry, ConnectorClassifiedViewPage, ConnectorCurrentView,
@@ -29,12 +29,14 @@ use novarocks_connector_types::{
     ConnectorViewListPage,
 };
 
+pub(in crate::catalog_control) const MV_CREATE_OPERATION: &str = "novarocks.mv.create-operation";
+
 pub(super) async fn capabilities(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     context: ConnectorRequestContext,
 ) -> Result<ConnectorViewCapabilities, ConnectorError> {
     context.check_active()?;
-    let catalog = provider.runtime().novarocks_catalog();
+    let catalog = connector.runtime().novarocks_catalog();
     let Some(rest) = catalog.rest_view_endpoints() else {
         return Ok(ConnectorViewCapabilities::default());
     };
@@ -43,13 +45,13 @@ pub(super) async fn capabilities(
 }
 
 pub(in crate::catalog_control) async fn observe(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorViewRequest,
 ) -> Result<Option<LoadedViewDocument>, ConnectorError> {
-    ensure_request(provider, &request.view.instance_id, &request.context)?;
+    ensure_request(connector, &request.view.catalog_name, &request.context)?;
     let table =
         CatalogTableName::discovery(request.view.namespace.clone(), request.view.view.clone());
-    let result = provider
+    let result = connector
         .runtime()
         .novarocks_catalog()
         .load_view_document_for_request(table, request.context.clone())
@@ -65,10 +67,10 @@ pub(in crate::catalog_control) async fn observe(
 }
 
 pub(super) async fn load(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorViewRequest,
 ) -> Result<Option<ConnectorCurrentView>, ConnectorError> {
-    let Some(document) = observe(provider, &request).await? else {
+    let Some(document) = observe(connector, &request).await? else {
         return Ok(None);
     };
     let view = project_document(request.clone(), &document)?;
@@ -89,6 +91,8 @@ pub(in crate::catalog_control) fn project_document(
                 version: identity.version,
                 version_timestamp_ms: None,
                 kind: connector_object_kind(identity.kind),
+                creation_operation: None,
+                metadata_location: None,
                 storage_catalog_present: identity.storage_catalog_present,
                 metadata: Err(error),
             })
@@ -119,6 +123,14 @@ pub(in crate::catalog_control) fn project(
         },
         version_timestamp_ms: Some(version.timestamp_ms()),
         kind,
+        creation_operation: metadata
+            .properties()
+            .get(MV_CREATE_OPERATION)
+            .and_then(|id| uuid::Uuid::parse_str(id).ok())
+            .map(|id| {
+                novarocks_connector_types::ConnectorMutationOperationId::from_bytes(*id.as_bytes())
+            }),
+        metadata_location: Some(metadata.metadata_location.clone()),
         storage_catalog_present: version.storage_catalog_present(),
         metadata: definition,
     })
@@ -148,25 +160,22 @@ pub(in crate::catalog_control) fn declaration_columns(
 }
 
 pub(super) async fn list(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorViewPageRequest,
 ) -> Result<ConnectorViewListPage, ConnectorError> {
-    let ConnectorViewPageRequest {
-        listing,
-        page_token,
-    } = request;
-    ensure_request(provider, &listing.namespace.instance_id, &listing.context)?;
+    let ConnectorViewPageRequest { listing, mode } = request;
+    ensure_request(connector, &listing.namespace.catalog_name, &listing.context)?;
     if listing.namespace.namespace.is_empty() {
         return Err(invalid_view_request(
             "Iceberg view listing has an empty namespace".into(),
         ));
     }
-    if page_token.as_deref().is_some_and(str::is_empty) {
+    if matches!(&mode, ConnectorListingMode::Page(Some(token)) if token.is_empty()) {
         return Err(invalid_view_request(
             "Iceberg view listing has an empty page token".into(),
         ));
     }
-    let catalog = provider.runtime().novarocks_catalog();
+    let catalog = connector.runtime().novarocks_catalog();
     let rest = catalog.rest_view_endpoints().ok_or_else(|| {
         ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -181,12 +190,7 @@ pub(super) async fn list(
         .listing_admission()
         .run(
             &listing.context,
-            rest.list_views_page_bytes_in(
-                &namespace,
-                page_token.as_deref(),
-                listing.page_size.get(),
-                &context,
-            ),
+            rest.list_views_page_bytes_in(&namespace, &mode, listing.page_size.get(), &context),
         )
         .await?;
     let page: crate::rest_protocol::wire::ListTablesResponse = serde_json::from_slice(&raw)
@@ -196,24 +200,27 @@ pub(super) async fn list(
                 "Iceberg REST view page is invalid",
             )
         })?;
-    let mut seen = std::collections::HashSet::new();
-    if let Some(token) = page_token {
-        seen.insert(token.to_string());
-    }
-    crate::catalog::rest::preflight_rest_page(
-        &ConnectorListingCollector::<String>::new(listing.page_size)?,
-        page.identifiers.iter().map(|view| view.name.as_str()),
+    crate::catalog::rest::check_inventory_response(
+        &mode,
+        listing.page_size,
+        page.identifiers.len(),
         page.next_page_token.as_deref(),
-        &seen,
     )?;
     let mut names = std::collections::HashSet::with_capacity(page.identifiers.len());
-    if page.identifiers.iter().any(|view| {
-        view.namespace() != &namespace || view.name.is_empty() || !names.insert(view.name.as_str())
-    }) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::CorruptData,
-            "Iceberg REST catalog returned an invalid or repeated view identifier",
-        ));
+    for view in &page.identifiers {
+        listing.context.check_active()?;
+        if view.namespace() != &namespace
+            || view.name.is_empty()
+            || !names.insert(view.name.as_str())
+        {
+            return Err(ConnectorError::new(
+                ConnectorErrorKind::CorruptData,
+                "Iceberg REST catalog returned an invalid or repeated view identifier",
+            ));
+        }
+        if mode == ConnectorListingMode::Complete {
+            crate::rest_protocol::binding::SessionBinding::validate_name(view.name())?;
+        }
     }
     listing.context.check_active()?;
     Ok(ConnectorViewListPage {
@@ -221,7 +228,7 @@ pub(super) async fn list(
             .identifiers
             .into_iter()
             .map(|ident| ConnectorViewIdentity {
-                instance_id: listing.namespace.instance_id.clone(),
+                catalog_name: listing.namespace.catalog_name.clone(),
                 namespace: listing.namespace.namespace.clone(),
                 view: ident.name.into(),
             })
@@ -231,11 +238,11 @@ pub(super) async fn list(
 }
 
 pub(super) async fn classify(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: ConnectorViewPageRequest,
 ) -> Result<ConnectorClassifiedViewPage, ConnectorError> {
     let context = request.listing.context.clone();
-    let page = list(provider, request).await?;
+    let page = list(connector, request).await?;
     let mut views = Vec::with_capacity(page.views.len());
     for view in page.views {
         context.check_active()?;
@@ -243,7 +250,7 @@ pub(super) async fn classify(
             view: view.clone(),
             context: context.clone(),
         };
-        let kind = match observe(provider, &request).await {
+        let kind = match observe(connector, &request).await {
             Ok(Some(raw)) => raw.classify(&context).map(connector_object_kind),
             Ok(None) => Err(ConnectorError::new(
                 ConnectorErrorKind::NotFound,

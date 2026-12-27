@@ -23,21 +23,21 @@ use crate::optimizer::property::{DistributionSpec, OrderingSpec, PhysicalPropert
 use crate::optimizer::scalar::ScalarArena;
 
 use super::{
-    DeriveOutput, DeriveRequired, ordering_from_scalar_sort_keys, scalar_exprs_to_column_ids,
+    DeriveOutput, DeriveRequired, ordering_from_scalar_sort_keys, window::partition_distribution,
 };
 
 impl DeriveOutput for SortOp {
     fn derive_output(
         &self,
         scalars: &ScalarArena,
-        _children: &[&PhysicalPropertySet],
+        children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
         let distribution = if self.analytic_partition_exprs.is_empty() {
             DistributionSpec::Gather
         } else {
-            scalar_exprs_to_column_ids(scalars, &self.analytic_partition_exprs)
-                .map(DistributionSpec::shuffle_agg)
-                .unwrap_or(DistributionSpec::Gather)
+            children
+                .first()
+                .map_or(DistributionSpec::Any, |child| child.distribution.clone())
         };
         PhysicalPropertySet {
             distribution,
@@ -53,17 +53,10 @@ impl DeriveRequired for SortOp {
         _parent: &PhysicalPropertySet,
         _n: usize,
     ) -> Vec<PhysicalPropertySet> {
-        if let Some(partition_cols) =
-            scalar_exprs_to_column_ids(scalars, &self.analytic_partition_exprs)
-            && !partition_cols.is_empty()
-        {
-            vec![PhysicalPropertySet {
-                distribution: DistributionSpec::shuffle_agg(partition_cols),
-                ordering: OrderingSpec::Any,
-            }]
-        } else {
-            vec![PhysicalPropertySet::gather()]
-        }
+        vec![PhysicalPropertySet {
+            distribution: partition_distribution(scalars, &self.analytic_partition_exprs),
+            ordering: OrderingSpec::Any,
+        }]
     }
 }
 
@@ -132,7 +125,13 @@ mod tests {
         .unwrap();
         let op = SortOp {
             items: vec![],
-            analytic_partition_exprs: vec![partition],
+            analytic_partition_exprs: vec![
+                partition,
+                scalars.intern(
+                    crate::optimizer::scalar::ScalarNode::ColumnRef(ColumnId(8)),
+                    scalars.value_type(partition).clone(),
+                ),
+            ],
             partition_limit: None,
             topn_type: None,
         };
@@ -142,9 +141,17 @@ mod tests {
         match &reqs[0].distribution {
             DistributionSpec::HashPartitioned { cols, source } => {
                 assert_eq!(*source, HashSource::ShuffleAgg);
-                assert_eq!(cols.as_slice(), &[ColumnId(7)]);
+                assert_eq!(cols.as_slice(), &[ColumnId(7), ColumnId(8)]);
             }
-            other => panic!("expected ShuffleAgg([c7]), got {other:?}"),
+            other => panic!("expected ShuffleAgg([c7,c8]), got {other:?}"),
         }
+        let input = PhysicalPropertySet {
+            distribution: DistributionSpec::shuffle_join([ColumnId(7)]),
+            ordering: OrderingSpec::Any,
+        };
+        assert_eq!(
+            op.derive_output(&scalars, &[&input]).distribution,
+            input.distribution
+        );
     }
 }

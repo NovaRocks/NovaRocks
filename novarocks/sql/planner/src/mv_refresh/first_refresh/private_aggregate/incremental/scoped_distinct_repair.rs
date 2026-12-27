@@ -75,8 +75,7 @@ pub(in super::super) fn admits_layout(layout: &SqlMvAggregateStateTableLayout) -
     let [call] = relation.calls.as_slice() else {
         return false;
     };
-    call.ordinary.function.as_str() == "builtin.aggregate/multi_distinct_count/v1"
-        && call.ordinary.overload.as_str() == "builtin.aggregate/multi_distinct_count/derived-v1"
+    call.contract.semantics() == AggregateSemantics::DistinctCount
         && call.contract.kind() == AggregateMaintenanceKind::Recompute
         && call.contract.admission() == AggregateMaintenanceAdmission::Supported
         && stores_original_result(call)
@@ -205,7 +204,7 @@ pub(in super::super) fn author_candidate(
     let plus = author.sum("sum", add)?;
     let minus = author.sum("sum", retract)?;
     let non_null = is_null(column(normalized.value(0)), true);
-    let changed = bound_aggregate(author, "bool_or", &[non_null])?;
+    let changed = bound_aggregate(author, MvReduction::BoolOr, &[non_null])?;
     let plus_col = plus.1.clone();
     let minus_col = minus.1.clone();
     let changed_col = changed.1.clone();
@@ -681,15 +680,15 @@ fn restrict_with_scope(
 
 pub(super) fn bound_aggregate(
     author: &mut Author<'_>,
-    name: &str,
+    reduction: MvReduction,
     args: &[TypedExpr],
 ) -> Result<(AggregateCall, OutputColumn), SqlCompileError> {
-    let binding = author.installed(
-        &format!("builtin.aggregate/{name}/v1"),
-        FunctionKind::Aggregate,
-        args,
+    let binding = reduction.bind(
+        author.installed.metadata(),
+        &author.arguments(args)?,
+        author.control,
     )?;
-    author.aggregate(name, args.to_vec(), binding)
+    author.aggregate(reduction.name(), args.to_vec(), binding)
 }
 
 fn stitch(
@@ -778,7 +777,11 @@ fn stitch(
     let (keys, values) = columns.split_at(identity_count);
     let mut reductions = Vec::new();
     for (ordinal, column) in values.iter().enumerate() {
-        let name = if ordinal < 2 { "count" } else { "min" };
+        let name = if ordinal < 2 {
+            MvReduction::Count
+        } else {
+            MvReduction::Min
+        };
         reductions.push(bound_aggregate(author, name, &[super::column(column)])?);
     }
     let reduced = reductions

@@ -38,9 +38,7 @@ impl SynchronousPreparationControl for Control {
 fn control(stop_at: usize) -> Control {
     Control {
         checkpoints: Cell::new(0),
-        stopped: ExecutionFailure::from_domain(PreparationMemoryStop::Abort(
-            AbortCause::LeaseExpired,
-        )),
+        stopped: ExecutionFailure::from_domain(PreparationMemoryStop::Abort(AbortCause::Abandoned)),
         stop_at,
     }
 }

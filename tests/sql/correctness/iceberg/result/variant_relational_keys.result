@@ -52,3 +52,13 @@ independent_groups
 -- types	bigint
 scalar_distinct_count
 4
+
+-- query 11
+-- types	integer	boolean
+id	matched
+1	true
+2	false
+3	NULL
+4	NULL
+5	NULL
+6	NULL

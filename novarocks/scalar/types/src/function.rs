@@ -19,8 +19,6 @@ use std::fmt;
 use crate::ValueTypeRef;
 use arrow_schema::{DataType, Field};
 
-const MAX_FUNCTION_IDENTITY_BYTES: usize = 1024;
-
 // Each independently retained identity owns its text and only the lifetime of
 // that storage. Neither catalog services nor runtime controls are retained.
 struct FunctionIdentityText {
@@ -193,21 +191,6 @@ macro_rules! stable_identity {
 
 stable_identity!(FunctionId, "function", false);
 stable_identity!(FunctionOverloadId, "function overload", false);
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct NonCanonicalV1FunctionName;
-
-/// Borrow the v1 name component of an already declared identity.
-pub fn v1_function_name(identity: &FunctionId) -> Result<&str, NonCanonicalV1FunctionName> {
-    identity
-        .as_str()
-        .strip_prefix("builtin.")
-        .or_else(|| identity.as_str().strip_prefix("parametric."))
-        .and_then(|v| v.split_once('/').map(|(_, name)| name))
-        .and_then(|name| name.strip_suffix("/v1"))
-        .filter(|name| !name.is_empty())
-        .ok_or(NonCanonicalV1FunctionName)
-}
 
 // Stable identity of an aggregate's serialized intermediate state. Its
 // delimiter exclusions preserve the original unambiguous digest grammar.
@@ -509,6 +492,60 @@ impl FunctionValueType {
             .exactly_equals_observed(&other.binding, observe)
     }
 
+    /// Exact binding comparison with caller-local scratch for shared subtrees.
+    /// Use the occurrence-based API when observation itself measures a source.
+    pub fn exactly_equals_shared_observed<E: From<crate::ValueTypeError>>(
+        &self,
+        other: &Self,
+        observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        self.state_signature_matches_observed(other, false, observe)
+    }
+
+    /// Compare semantic domains, preserving every child nullability.
+    pub fn same_shared_value_domain_observed<E>(
+        &self,
+        other: &Self,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        typed_value::compare_shared_values(
+            self.value_type(),
+            other.value_type(),
+            typed_value::Nullability::IgnoreRoot,
+            &mut observe,
+        )
+    }
+
+    /// Compare an immutable aggregate signature once per shared child pair.
+    /// Only a logical state argument may relax root nullability. The physical
+    /// comparison retains its original profile in that case.
+    pub fn state_signature_matches_observed<E: From<crate::ValueTypeError>>(
+        &self,
+        other: &Self,
+        ignore_root_nullability: bool,
+        mut observe: impl FnMut() -> Result<(), E>,
+    ) -> Result<bool, E> {
+        let nulls = if ignore_root_nullability {
+            typed_value::Nullability::IgnoreRoot
+        } else {
+            typed_value::Nullability::Exact
+        };
+        if !typed_value::compare_shared_values(
+            self.value_type(),
+            other.value_type(),
+            nulls,
+            &mut observe,
+        )? {
+            return Ok(false);
+        }
+        crate::schema::compare_shared_layouts(
+            self.data_type(),
+            other.data_type(),
+            ignore_root_nullability,
+            observe,
+        )
+    }
+
     /// Compare complete already validated immutable semantics and exact layout.
     /// Replay exposes only the caller's original observation error.
     pub fn exactly_equals_checked_observed<E>(
@@ -714,7 +751,6 @@ impl FunctionIntrinsicRowError {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionIdentityError {
     Empty { kind: &'static str },
-    TooLong { kind: &'static str, actual: usize },
     InvalidCharacters { kind: &'static str },
 }
 
@@ -722,10 +758,6 @@ impl fmt::Display for FunctionIdentityError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Empty { kind } => write!(formatter, "{kind} identity is empty"),
-            Self::TooLong { kind, actual } => write!(
-                formatter,
-                "{kind} identity is {actual} bytes, exceeding {MAX_FUNCTION_IDENTITY_BYTES}"
-            ),
             Self::InvalidCharacters { kind } => {
                 write!(
                     formatter,
@@ -741,12 +773,6 @@ impl std::error::Error for FunctionIdentityError {}
 fn validate_identity(kind: &'static str, value: &str) -> Result<(), FunctionIdentityError> {
     if value.is_empty() {
         return Err(FunctionIdentityError::Empty { kind });
-    }
-    if value.len() > MAX_FUNCTION_IDENTITY_BYTES {
-        return Err(FunctionIdentityError::TooLong {
-            kind,
-            actual: value.len(),
-        });
     }
     Ok(())
 }
@@ -1005,7 +1031,7 @@ mod tests {
                 "unknown".to_owned(),
             )]));
         assert!(FunctionValueType::try_from_field(&unknown).is_err());
-        let item = Field::new("provider_item", DataType::LargeBinary, false).with_metadata(
+        let item = Field::new("connector_item", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([
                 (NR_LOGICAL_TYPE_KEY.to_owned(), "json".to_owned()),
                 ("provider.field_id".to_owned(), "91".to_owned()),
@@ -1023,7 +1049,7 @@ mod tests {
     }
 
     #[test]
-    fn stable_function_identity_is_bounded() {
+    fn stable_function_identity_requires_nonempty_text() {
         assert_eq!(
             FunctionId::try_new("builtin/lower/v1").unwrap().as_str(),
             "builtin/lower/v1"
@@ -1032,10 +1058,7 @@ mod tests {
             FunctionId::try_new(""),
             Err(FunctionIdentityError::Empty { kind: "function" })
         ));
-        assert!(matches!(
-            FunctionId::try_new("x".repeat(1025)),
-            Err(FunctionIdentityError::TooLong { actual: 1025, .. })
-        ));
+        assert!(FunctionId::try_new("x".repeat(1025)).is_ok());
     }
 
     #[test]

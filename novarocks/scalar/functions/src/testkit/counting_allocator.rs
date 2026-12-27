@@ -62,7 +62,7 @@ impl CountingAllocator {
     }
     fn reserve(&self, bytes: usize) -> Result<(), KernelFailure> {
         self.outstanding
-            .fetch_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
+            .try_update(Ordering::SeqCst, Ordering::SeqCst, |current| {
                 current
                     .checked_add(bytes)
                     .filter(|&total| total <= self.limit)

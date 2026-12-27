@@ -14,7 +14,7 @@ use serde_json::Value;
 use sha2::{Digest, Sha256};
 use std::collections::{BTreeMap, BTreeSet};
 
-mod binding_v5;
+mod binding_v6;
 
 pub(super) const PREFIX: &str = "novarocks.doc.";
 const V2: &str = "novarocks.doc.v2.";
@@ -539,7 +539,7 @@ pub(super) enum PublicationLayout {
 
 pub(super) struct Binding<'a> {
     format_version: u32,
-    pub view: Option<binding_v5::ViewBinding<'a>>,
+    pub view: Option<binding_v6::ViewBinding<'a>>,
     pub definition_revision: Option<[u8; 32]>,
     pub formats: Vec<DataVersionFormat>,
     pub occurrences: Vec<Occurrence<'a>>,
@@ -553,7 +553,7 @@ impl Binding<'_> {
     }
 
     pub fn view_sources(&self) -> Result<String> {
-        let view = self.view.as_ref().context("B format is not v5")?;
+        let view = self.view.as_ref().context("B format is not v6")?;
         let sources = self
             .occurrences
             .iter()
@@ -583,11 +583,12 @@ impl Binding<'_> {
             .collect::<Vec<_>>()
             .join("; ");
         Ok(format!(
-            "B5 definition={} reset={:?} sources=[{sources}] uses={:?} tree={:?}",
+            "B6 definition={} reset={:?} policy={} sources=[{sources}] uses={:?} tree={:?}",
             hex(&self
                 .definition_revision
-                .context("B5 lacks its definition revision")?),
+                .context("B6 lacks its definition revision")?),
             view.reset_operation_id.map(|value| hex(&value)),
+            view.policy_applied,
             view.uses,
             view.source_nodes,
         ))
@@ -628,8 +629,8 @@ pub(super) struct AggregateBinding {
 
 pub(super) struct Occurrence<'a> {
     id: u32,
-    read_paths: Vec<binding_v5::ReadPath<'a>>,
-    visibility: Option<binding_v5::UnprovenAtPublicationEndpoint>,
+    read_paths: Vec<binding_v6::ReadPath<'a>>,
+    visibility: Option<binding_v6::UnprovenAtPublicationEndpoint>,
     name_mapping: Option<&'a [u8]>,
     pub catalog: &'a str,
     pub namespace: &'a str,
@@ -669,13 +670,13 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         &[3, 4, 5],
     )?;
     let format_version = match fields.first() {
-        Some((1, Field::Int(number @ (2 | 3 | 5)))) => *number as u32,
+        Some((1, Field::Int(number @ (2 | 3 | 6)))) => *number as u32,
         _ => bail!("unknown binding document format"),
     };
-    let is_v5 = format_version == 5;
-    let raw_view = binding_v5::optional_bytes(&fields, 8)?;
+    let is_v6 = format_version == 6;
+    let raw_view = binding_v6::optional_bytes(&fields, 8)?;
     ensure!(
-        raw_view.is_some() == is_v5,
+        raw_view.is_some() == is_v6,
         "binding has missing or incompatible view facts"
     );
     let aggregate_state = match format_version {
@@ -687,7 +688,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
             None
         }
         3 => Some(aggregate_binding(required(&fields, 7)?)?),
-        _ => binding_v5::optional_bytes(&fields, 7)?
+        _ => binding_v6::optional_bytes(&fields, 7)?
             .map(aggregate_binding)
             .transpose()?,
     };
@@ -696,7 +697,7 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
     let mut occurrences = Vec::new();
     let mut outputs = Vec::new();
     let mut resolution =
-        binding_v5::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
+        binding_v6::Resolution::new(fields.iter().filter(|(number, _)| *number == 3).count());
     for (number, value) in &fields[1..] {
         match number {
             3 => {
@@ -750,27 +751,27 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
                         .any(|(n, value)| *n == 7 && value.int().ok() == Some(1)),
                     "binding occurrence must be a current read"
                 );
-                let name_mapping = binding_v5::optional_bytes(&occurrence, 15)?;
-                let visibility = binding_v5::optional_bytes(&occurrence, 16)?
-                    .map(binding_v5::visibility)
+                let name_mapping = binding_v6::optional_bytes(&occurrence, 15)?;
+                let visibility = binding_v6::optional_bytes(&occurrence, 16)?
+                    .map(binding_v6::visibility)
                     .transpose()?;
                 ensure!(
-                    visibility.is_some() == is_v5
-                        && name_mapping.is_none_or(|facts| is_v5 && !facts.is_empty()),
-                    "binding has missing or incompatible Provider occurrence evidence"
+                    visibility.is_some() == is_v6
+                        && name_mapping.is_none_or(|facts| is_v6 && !facts.is_empty()),
+                    "binding has missing or incompatible Connector occurrence evidence"
                 );
                 let mut read_paths = Vec::new();
-                if is_v5 {
+                if is_v6 {
                     read_paths = occurrence
                         .iter()
                         .filter(|(tag, _)| *tag == 13)
-                        .map(|(_, field)| binding_v5::read_path(field.bytes()?))
+                        .map(|(_, field)| binding_v6::read_path(field.bytes()?))
                         .collect::<Result<Vec<_>>>()?;
                 }
-                if is_v5 {
+                if is_v6 {
                     ensure!(
                         read_paths.windows(2).all(|p| p[0].fields < p[1].fields),
-                        "B5 paths are repeated or not ordered by Provider field ID"
+                        "B6 paths are repeated or not ordered by Connector field ID"
                     );
                     let facts = [14, 9, 10, 11].map(|tag| required(&occurrence, tag));
                     let [occurrence_fact, object_fact, path_fact, type_fact] = facts;
@@ -816,12 +817,12 @@ pub(super) fn binding(raw: &[u8]) -> Result<Binding<'_>> {
         );
     }
     ensure!(
-        !formats.is_empty() && (is_v5 || formats.len() <= usize::from(u16::MAX)),
+        !formats.is_empty() && (is_v6 || formats.len() <= usize::from(u16::MAX)),
         "invalid occurrence count"
     );
     ensure!(!outputs.is_empty(), "binding lacks outputs");
     let view = raw_view
-        .map(|raw| binding_v5::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
+        .map(|raw| binding_v6::view_binding(raw, &occurrences, resolution, required(&digests, 1)?))
         .transpose()?;
     let definition_revision = view
         .as_ref()
@@ -1205,7 +1206,7 @@ pub(super) fn assert_decimal_mapping(
     ensure!(
         logical.take(domain_len)? == b"novarocks.sql.mv-output-type"
             && logical.take(4)? == 1u32.to_be_bytes(),
-        "B5 has an unexpected output type format"
+        "B6 has an unexpected output type format"
     );
     let value_len = usize::try_from(u64::from_be_bytes(logical.take(8)?.try_into()?))?;
     let value_type = logical.take(value_len)?;

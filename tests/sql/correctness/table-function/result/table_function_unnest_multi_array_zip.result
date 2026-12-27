@@ -4,3 +4,14 @@ i	s
 1	x
 2	y
 3	z
+
+-- query 2
+-- types	integer	varchar(1)
+i	s
+1	x
+2	NULL
+
+-- query 3
+-- types	integer
+v
+2

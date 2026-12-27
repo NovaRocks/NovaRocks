@@ -16,80 +16,131 @@
 // under the License.
 
 use super::*;
-use novarocks_memory::{Account, AccountKind, AuthorityConfig, ExternalRef, MemoryAuthority};
+use novarocks_memory::ExternalRef;
 use std::sync::atomic::AtomicBool;
 
 const MIB: u64 = 1024 * 1024;
 
-fn authority() -> Arc<MemoryAuthority> {
-    Arc::new(MemoryAuthority::new(AuthorityConfig::new(256 * MIB, 192 * MIB, 64 * MIB)).unwrap())
-}
+#[test]
+fn expansion_notifies_waiters_only_after_the_new_effective_capacity_is_visible() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
 
-fn holder(driver: i32) -> MemoryWaitHolder {
-    MemoryWaitHolder::Operator {
-        instance: u64::try_from(driver).unwrap(),
-        driver,
-        operator: 0,
-    }
+    let node = NodeMemory::new();
+    let manager = LocalMemoryManager::for_worker(4 * MIB, 0, 4 * MIB).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let query = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
+    let task = query
+        .open_memory_context(
+            &Arc::new(AttemptMemoryLimit::new()),
+            MemoryConsumer::Stage(1),
+        )
+        .unwrap();
+    let mut posted = task.growth();
+    posted.set_bytes(2 * MIB).unwrap();
+    pool.publish_capacity_bytes(MIB);
+    let registration = node.watch_task(&task);
+    let wait = registration.notification();
+    let buffer = node.watch_pool_decrease().unwrap();
+    let shared = buffer.notification();
+    let published = Arc::new(AtomicBool::new(false));
+    let _subscription = wait.observable.subscribe(Arc::new({
+        let pool = pool.clone();
+        let published = published.clone();
+        move || {
+            published.store(
+                pool.capacity_bytes() == 2 * MIB + 1 && !pool.is_full(),
+                Ordering::Release,
+            )
+        }
+    }));
+    pool.publish_capacity_bytes(2 * MIB);
+    pump.dispatch();
+    assert!(task.is_task_restricted());
+    assert!(!wait.is_ready());
+    assert!(!shared.is_ready());
+    assert!(!published.load(Ordering::Acquire));
+    pool.publish_capacity_bytes(2 * MIB + 1);
+    pump.dispatch();
+    assert!(published.load(Ordering::Acquire));
+    assert!(wait.is_ready());
+    assert!(shared.is_ready());
+    assert_eq!(pool.accounted_bytes(), 2 * MIB as i64);
+    let next = registration.notification();
+    assert!(!next.is_ready());
+    pool.publish_capacity_bytes(0);
+    pump.dispatch();
+    assert!(!next.is_ready());
+    assert!(task.is_task_restricted());
 }
 
 #[test]
-fn pressure_alone_keeps_gate_open_and_release_is_published_after_state() {
-    let node = Arc::new(NodeMemory::new());
-    let wait = node.watch_gate_release();
-    node.observe_pressure(MemoryPressure {
-        revision: 1,
-        target_bytes: 128 * MIB,
-        over_target: true,
+fn repeated_small_refunds_advance_accounting_without_rescheduling_full_pool_waiters() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+    use std::sync::atomic::AtomicUsize;
+    const GIB: u64 = 1024 * MIB;
+    let manager = LocalMemoryManager::for_worker(10 * GIB, 0, 10 * GIB).unwrap();
+    let pool = manager.pool_handle().unwrap();
+    let node = NodeMemory::new();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let open = |id| {
+        manager
+            .open_query(ExternalRef::new(8, id), None)
+            .unwrap()
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let a = open(1);
+    let b = open(2);
+    let mut first = a.growth();
+    let mut second = b.growth();
+    first.set_bytes(6 * GIB).unwrap();
+    second.set_bytes(6 * GIB).unwrap();
+    assert_eq!(pool.accounted_bytes(), 12 * GIB as i64);
+    let first_wait = node.watch_task(&a);
+    let second_wait = node.watch_task(&b);
+    let shared = node.watch_pool_decrease().unwrap();
+    let callbacks = Arc::new(AtomicUsize::new(0));
+    let watches = [
+        first_wait.notification(),
+        second_wait.notification(),
+        shared.notification(),
+    ];
+    let _subscriptions = watches.each_ref().map(|watch| {
+        let count = callbacks.clone();
+        watch.observable.subscribe(Arc::new(move || {
+            count.fetch_add(1, Ordering::AcqRel);
+        }))
     });
-    assert!(!node.gate().blocks_intake());
-    assert!(!wait.is_ready());
-
-    node.set_enforcement(true);
-    assert!(node.gate().blocks_intake());
-    let published = Arc::new(AtomicBool::new(false));
-    let _subscription = wait.observable.subscribe(Arc::new({
-        let node = node.clone();
-        let published = published.clone();
-        move || published.store(!node.gate().blocks_intake(), Ordering::Release)
-    }));
-    node.observe_pressure(MemoryPressure {
-        revision: 2,
-        target_bytes: 128 * MIB,
-        over_target: false,
-    });
-    assert!(published.load(Ordering::Acquire));
-    let release = node.watch_gate_release();
-    node.observe_pressure(MemoryPressure {
-        revision: 2,
-        target_bytes: 128 * MIB,
-        over_target: false,
-    });
-    assert!(!release.is_ready());
+    for target in [6 * GIB - 65536, 6 * GIB - 131072, 6 * GIB - 196608, 4 * GIB] {
+        let before = pool.decrease_version();
+        first.set_bytes(target).unwrap();
+        assert!(pool.decrease_version() > before);
+        pump.dispatch();
+        assert!(pool.is_full());
+        assert_eq!(callbacks.load(Ordering::Acquire), 0);
+        assert!(watches.iter().all(|watch| !watch.is_ready()));
+    }
+    assert_eq!(pool.accounted_bytes(), 10 * GIB as i64);
+    first.set_bytes(4 * GIB - 1).unwrap();
+    pump.dispatch();
+    assert!(watches.iter().all(MemoryNotification::is_ready));
+    assert_eq!(callbacks.load(Ordering::Acquire), 3);
 }
 
 #[test]
 fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
 
-    let authority = authority();
     let node = Arc::new(NodeMemory::new());
-    let inside = authority
-        .create_account(AccountKind::ResourceGroup, ExternalRef::NONE)
-        .unwrap();
-    let outside = authority
-        .create_account(AccountKind::ResourceGroup, ExternalRef::NONE)
-        .unwrap();
-    let work = |group: &Account| {
-        group
-            .create_child(AccountKind::Work, ExternalRef::NONE)
-            .unwrap()
-    };
-    let local = work(&inside);
-    let remote = work(&outside);
-    let (_, cpu) = node.observe_driver(MemoryWaitOwner::Account(local.id()), 0);
+    let local = ExternalRef::new(23, 1);
+    let remote = ExternalRef::new(23, 2);
+    let (_, cpu) = node.observe_driver(MemoryWaitOwner::Query(local), 0);
     cpu.set_state(MemoryActivityState::Running);
-    let (_, other_release) = node.observe_driver(MemoryWaitOwner::Account(remote.id()), 0);
+    let (_, other_release) = node.observe_driver(MemoryWaitOwner::Query(remote), 0);
     other_release.set_state(MemoryActivityState::Queued);
     other_release.observe_progress(
         vec![ReleaseDependency::InputEdge {
@@ -104,15 +155,15 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     assert!(
         node.release_activities()
             .iter()
-            .all(|observed| observed.owner == MemoryWaitOwner::Account(remote.id()))
+            .all(|observed| observed.owner == MemoryWaitOwner::Query(remote))
     );
 
-    let participation = ParticipationRef::new(
+    let node_execution = NodeExecutionRef::new(
         QueryExecutionId::new(QueryId::new(23, 1), AttemptId::new(1).unwrap()).unwrap(),
         novarocks_cluster_types::testkit::coordinator_process_id(),
         novarocks_cluster_types::testkit::worker_process_id(),
     );
-    let original = node.observe_participation(local.id(), participation);
+    let original = node.observe_node_execution(local, node_execution);
     original.set_state(MemoryActivityState::Waiting);
     original.observe_progress(
         vec![ReleaseDependency::HostRetainedInput { operation: 3 }],
@@ -121,26 +172,26 @@ fn release_observations_keep_original_holder_separate_from_cpu_readiness() {
     let associated: Vec<_> = node
         .release_activities()
         .into_iter()
-        .filter(|observed| observed.owner == MemoryWaitOwner::Account(local.id()))
+        .filter(|observed| observed.owner == MemoryWaitOwner::Query(local))
         .collect();
     assert_eq!(associated.len(), 1);
-    assert_eq!(associated[0].owner, MemoryWaitOwner::Account(local.id()));
+    assert_eq!(associated[0].owner, MemoryWaitOwner::Query(local));
     assert_eq!(
         associated[0].holder,
-        MemoryWaitHolder::Participation(participation)
+        MemoryWaitHolder::NodeExecution(node_execution)
     );
     assert_eq!(node.release_activities().len(), 2);
     drop(original);
     assert!(
         node.release_activities()
             .iter()
-            .all(|observed| observed.owner == MemoryWaitOwner::Account(remote.id()))
+            .all(|observed| observed.owner == MemoryWaitOwner::Query(remote))
     );
     assert_eq!(node.release_activities().len(), 1);
 }
 
 #[tokio::test]
-async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_returns() {
+async fn pool_notification_observes_a_real_unbound_release() {
     use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
     use std::alloc::{GlobalAlloc, Layout, System};
     use std::time::Duration;
@@ -166,17 +217,10 @@ async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_retur
     let manager = LocalMemoryManager::for_worker(4096, 1024, 3000).unwrap();
     let pool = manager.pool_handle().unwrap();
     let blocker = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
-    let waiting = manager.open_query(ExternalRef::new(1, 2), None).unwrap();
     let blocker_scope = blocker
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
-        )
-        .unwrap();
-    let waiting_scope = waiting
-        .open_memory_scope(
-            &Arc::new(AttemptMemoryLimit::new()),
-            MemoryConsumer::Stage(2),
         )
         .unwrap();
     let layout = Layout::from_size_align(2592, 8).unwrap();
@@ -197,19 +241,9 @@ async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_retur
     let pump = node.attach_pool(pool.clone()).unwrap();
     let stop = Notify::new();
     let exercise = async {
-        let request = FundingRequest::new_pooled(
-            node.clone(),
-            waiting_scope.clone(),
-            holder(1),
-            NewDomainRequest::new(1024),
-        )
-        .unwrap();
-        let FundingRequestStatus::Waiting(availability) = request.advance_pooled() else {
-            panic!("the original request must wait on real pool capacity");
-        };
-        assert_eq!(node.waits().len(), 1);
-        assert_eq!(node.waits()[0].owner, MemoryWaitOwner::Query(waiting.id()));
-
+        let wait = node.watch_pool_decrease().unwrap();
+        let availability = wait.notification();
+        assert!(!wait.has_decreased());
         let wake = Arc::new(Notify::new());
         let observed = wake.clone();
         let _subscription = availability
@@ -218,39 +252,10 @@ async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_retur
         std::thread::spawn(move || drop(backing)).join().unwrap();
         tokio::time::timeout(Duration::from_secs(3), wake.notified())
             .await
-            .expect("the pool receiver must wake the parked request");
-        assert!(matches!(
-            request.advance_pooled(),
-            FundingRequestStatus::Ready
-        ));
-        assert!(node.waits().is_empty());
-        assert_eq!(waiting.accounted_bytes(), 1024);
-        assert_eq!(pool.accounted_bytes(), 1024);
-        // The original operator abandons the unconsumed authorization.
-        request.withdraw();
-        assert_eq!(waiting.accounted_bytes(), 0);
-        assert_eq!(pool.accounted_bytes(), 0);
-
-        let blocker = blocker_scope.try_prepaid(2600).unwrap();
-        let request = FundingRequest::new_pooled(
-            node.clone(),
-            waiting_scope.clone(),
-            holder(2),
-            NewDomainRequest::new(1024),
-        )
-        .unwrap();
-        assert!(matches!(
-            request.advance_pooled(),
-            FundingRequestStatus::Waiting(_)
-        ));
-        request.withdraw();
-        drop(blocker);
-        assert!(matches!(
-            request.advance_pooled(),
-            FundingRequestStatus::Withdrawn
-        ));
-        assert!(request.take_result().is_none());
-        assert!(node.waits().is_empty());
+            .expect("release must wake the pool observer");
+        assert!(wait.has_decreased());
+        assert!(availability.is_ready());
+        assert_eq!(blocker.accounted_bytes(), 0);
         assert_eq!(pool.accounted_bytes(), 0);
         stop.notify_one();
     };
@@ -261,4 +266,57 @@ async fn pooled_request_is_woken_by_an_unbound_refund_and_its_unused_grant_retur
     .await
     .expect("notification pump and caller both complete");
     result.unwrap();
+}
+
+#[test]
+fn task_wake_reasons_follow_the_original_generation_and_task() {
+    use novarocks_memory::{AttemptMemoryLimit, LocalMemoryManager, MemoryConsumer};
+
+    let manager = LocalMemoryManager::for_worker(4 * MIB, 0, 4 * MIB).unwrap();
+    let node = NodeMemory::new();
+    let pool = manager.pool_handle().unwrap();
+    let pump = node.attach_pool(pool.clone()).unwrap();
+    let open = |id| {
+        manager
+            .open_query(ExternalRef::new(5, id), None)
+            .unwrap()
+            .open_memory_context(
+                &Arc::new(AttemptMemoryLimit::new()),
+                MemoryConsumer::Stage(1),
+            )
+            .unwrap()
+    };
+    let first = open(1);
+    let second = open(2);
+    let mut left = first.growth();
+    let mut right = second.growth();
+    left.set_bytes(MIB).unwrap();
+    right.set_bytes(MIB).unwrap();
+    pool.publish_capacity_bytes(MIB);
+    let intake = node.watch_task(&first);
+    let growth = node.watch_task(&first);
+    let unrelated = node.watch_task(&second);
+    let first_park = growth.notification();
+    let sibling = unrelated.notification();
+    let reason = |bookmark: &MemoryNotification| {
+        growth.source().reason(
+            &bookmark.observable,
+            bookmark.observed_generation,
+            bookmark.observable.generation(),
+        )
+    };
+    left.set_bytes(MIB - 1).unwrap();
+    pump.dispatch();
+    assert_eq!(reason(&first_park), MemoryWake::Guarantee);
+    assert!(!sibling.is_ready());
+    assert!(second.is_task_restricted());
+
+    left.set_bytes(MIB).unwrap();
+    let next_park = intake.notification();
+    pool.publish_capacity_bytes(2 * MIB + 1);
+    pump.dispatch();
+    assert_eq!(reason(&next_park), MemoryWake::Capacity);
+    assert_eq!(reason(&first_park), MemoryWake::Other);
+    assert!(sibling.is_ready());
+    assert_eq!(reason(&sibling), MemoryWake::Other);
 }

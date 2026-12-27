@@ -3,23 +3,26 @@
 Explain String
 RUNTIME FILTER GRAPH
   dynamic filter channel 1
-    producer binding 1, fragment = 1, node = 7, expr = (a.k)
-    consumer binding 1, fragment = 1, node = 8, expr = (b.k), activation = BlockingSnapshot
+    producer binding 1, fragment = 2, node = 9, expr = (d.k)
+    consumer binding 1, fragment = 2, node = 10, expr = (c.k), activation = BlockingSnapshot
   dynamic filter channel 2
-    producer binding 2, fragment = 3, node = 14, expr = (c.k)
-    consumer binding 2, fragment = 3, node = 15, expr = (d.k), activation = BlockingSnapshot
+    producer binding 2, fragment = 1, node = 5, expr = (c.v)
+    consumer binding 2, fragment = 1, node = 6, expr = (a.v), activation = BlockingSnapshot
   dynamic filter channel 3
-    producer binding 3, fragment = 1, node = 4, expr = (c.v)
-    consumer binding 3, fragment = 1, node = 4, expr = (a.v), activation = BlockingSnapshot
+    producer binding 3, fragment = 1, node = 4, expr = (b.k)
+    consumer binding 3, fragment = 1, node = 6, expr = (a.k), activation = BlockingSnapshot
 PLAN FRAGMENT 0
   OUTPUT EXPRS: *
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -28,72 +31,79 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [a.v = c.v]) bcast_verdict=feasible stats={rows=2}
-    5:PROJECT [a.v] stats={rows=2}
-      6:PROJECT [a.v] stats={rows=2}
-        7:HASH JOIN (BROADCAST, INNER, eq: [b.k = a.k]) bcast_verdict=feasible stats={rows=2}
-          8:SCAN ${case_db}.customer_demographics (alias=b) stats={rows=3}
-               TABLE: ${case_db}.customer_demographics
-               provider-filter scan=pr0 disposition=pruning-only
-                 provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-               columns: k
-               min-max stats
-               predicates: b.k IS NOT NULL
-          9:BROADCAST EXCHANGE stats={rows=2}
-    10:BROADCAST EXCHANGE stats={rows=2}
+  4:HASH JOIN (BROADCAST, INNER, eq: [a.k = b.k])
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:HASH JOIN (BROADCAST, INNER, eq: [a.v = c.v])
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+      6:SCAN ${case_db}.ra (alias=a)
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+           TABLE: ${case_db}.ra
+           connector-filter scan=cr0 disposition=pruning-only
+             connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+             connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+           columns: k, v
+           min-max stats
+           predicates: a.k IS NOT NULL AND a.v IS NOT NULL
+      7:BROADCAST EXCHANGE
+          Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    8:BROADCAST EXCHANGE
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 9
+    EXCHANGE ID: 7
     PARTITION: BROADCAST
-11:SCAN ${case_db}.ra (alias=a) stats={rows=2}
-     TABLE: ${case_db}.ra
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       provider-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-     columns: k, v
-     min-max stats
-     predicates: a.k IS NOT NULL AND a.v IS NOT NULL
+9:HASH JOIN (BROADCAST, INNER, eq: [c.k = d.k])
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  10:SCAN ${case_db}.ra (alias=c)
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+       TABLE: ${case_db}.ra
+       connector-filter scan=cr1 disposition=pruning-only
+         connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+         connector-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+       columns: k, v
+       min-max stats
+       predicates: c.k IS NOT NULL AND c.v IS NOT NULL
+  11:BROADCAST EXCHANGE
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 3
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 10
+    EXCHANGE ID: 11
     PARTITION: BROADCAST
-12:PROJECT [c.v] stats={rows=2}
-  13:PROJECT [c.v] stats={rows=2}
-    14:HASH JOIN (BROADCAST, INNER, eq: [d.k = c.k]) bcast_verdict=feasible stats={rows=2}
-      15:SCAN ${case_db}.customer_demographics (alias=d) stats={rows=3}
-           TABLE: ${case_db}.customer_demographics
-           provider-filter scan=pr2 disposition=pruning-only
-             provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-           columns: k
-           min-max stats
-           predicates: d.k IS NOT NULL
-      16:BROADCAST EXCHANGE stats={rows=2}
+12:SCAN ${case_db}.customer_demographics (alias=d)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+     TABLE: ${case_db}.customer_demographics
+     connector-filter scan=cr2 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+     columns: k
+     min-max stats
+     predicates: d.k IS NOT NULL
 PLAN FRAGMENT 4
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
   STREAM DATA SINK
-    EXCHANGE ID: 16
+    EXCHANGE ID: 8
     PARTITION: BROADCAST
-17:SCAN ${case_db}.ra (alias=c) stats={rows=2}
-     TABLE: ${case_db}.ra
-     provider-filter scan=pr3 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-       provider-constraint occurrence=1 column=v ordinal=1 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
-     columns: k, v
+13:SCAN ${case_db}.customer_demographics (alias=b)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+     TABLE: ${case_db}.customer_demographics
+     connector-filter scan=cr3 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
+     columns: k
      min-max stats
-     predicates: c.k IS NOT NULL AND c.v IS NOT NULL
+     predicates: b.k IS NOT NULL
 
 -- query 16
 -- types	varchar
@@ -107,10 +117,13 @@ PLAN FRAGMENT 0
   STAGE PLACEMENT: singleton
   DRIVER DOMAIN: min=1, max=5, power-of-two=false
   PARTITION: UNPARTITIONED
-0:PROJECT [count(*)] stats={rows=1}
-  1:HASH AGGREGATE (GLOBAL) stats={rows=1}
+0:PROJECT [count(*)]
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+  1:HASH AGGREGATE (GLOBAL)
+      Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
     aggregations: count(*)
-    2:GATHER stats={rows=1}
+    2:GATHER
+        Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 1
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -119,17 +132,21 @@ PLAN FRAGMENT 1
   STREAM DATA SINK
     EXCHANGE ID: 2
     PARTITION: UNPARTITIONED
-3:HASH AGGREGATE (LOCAL) stats={rows=1}
+3:HASH AGGREGATE (LOCAL)
+    Estimates: {rows: 1 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
   aggregations: count()
-  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible stats={rows=3}
-    5:SCAN ${case_db}.rf_x_probe (alias=p) stats={rows=90000}
+  4:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k])
+      Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
+    5:SCAN ${case_db}.rf_x_probe (alias=p)
+        Estimates: {rows: 100000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
          TABLE: ${case_db}.rf_x_probe
-         provider-filter scan=pr0 disposition=pruning-only
-           provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+         connector-filter scan=cr0 disposition=pruning-only
+           connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
          columns: k
          min-max stats
          predicates: p.k IS NOT NULL
-    6:BROADCAST EXCHANGE stats={rows=3}
+    6:BROADCAST EXCHANGE
+        Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
 PLAN FRAGMENT 2
   OUTPUT EXPRS: *
   STAGE PLACEMENT: scan-work
@@ -138,10 +155,31 @@ PLAN FRAGMENT 2
   STREAM DATA SINK
     EXCHANGE ID: 6
     PARTITION: BROADCAST
-7:SCAN ${case_db}.rf_x_build (alias=b) stats={rows=3}
+7:SCAN ${case_db}.rf_x_build (alias=b)
+    Estimates: {rows: 3 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}
      TABLE: ${case_db}.rf_x_build
-     provider-filter scan=pr1 disposition=pruning-only
-       provider-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only
+     connector-filter scan=cr1 disposition=pruning-only
+       connector-constraint occurrence=0 column=k ordinal=0 values=(-inf,+inf) null_allowed=false exact_eligible=true sql_guarantee=pruning-only extraction_exact=true
      columns: k
      min-max stats
      predicates: b.k IS NOT NULL
+
+-- query 19
+-- types	bigint	bigint
+matches_found	build_sum
+3	60
+
+-- query 21
+-- types	bigint	bigint
+matches_found	build_sum
+3	60
+
+-- query 23
+-- types	bigint
+matches_found
+0
+
+-- query 26
+-- types	bigint
+matches_found
+0

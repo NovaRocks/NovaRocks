@@ -220,87 +220,77 @@ ALTER TABLE ice_hms.iru7_${uuid0}.v3 EXECUTE optimize_manifests;
 ALTER TABLE ice_hms.iru7_${uuid0}.v3 EXECUTE remove_orphan_files(retention_threshold => '7d');
 
 -- query 44
--- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
--- @expect_error=Procedure not registered: system.rewrite_data_files
-CALL ice_hms.system.rewrite_data_files("table" => 'iru7_${uuid0}.v3', options => MAP(ARRAY['rewrite-all'], ARRAY['true']));
-
--- query 45
--- @expect_trino_error=PROCEDURE_NOT_FOUND,USER_ERROR
--- @expect_error=Procedure not registered: system.rewrite_position_delete_files
-CALL ice_hms.system.rewrite_position_delete_files("table" => 'iru7_${uuid0}.v2', options => MAP(ARRAY['rewrite-all'], ARRAY['true']));
-
--- query 46
 -- Optimize admission
 -- @expect_sql_code=query.execution.unsupported
 -- @expect_sql_phase=Execution
 -- @expect_error=[query.execution.unsupported] table-maintenance original operation failed
 ALTER TABLE ice_hms.iru7_${uuid0}.v3 EXECUTE optimize;
 
--- query 47
+-- query 45
 -- Analyze admission
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 ANALYZE ice_hms.iru7_${uuid0}.v3 WITH (columns = ARRAY['id']);
 
--- query 48
+-- query 46
 -- Create view
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 CREATE VIEW ice_hms.iru7_${uuid0}.new_view AS SELECT id FROM ice_hms.iru7_${uuid0}.v3;
 
--- query 49
+-- query 47
 -- Replace view
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 CREATE OR REPLACE VIEW ice_hms.iru7_${uuid0}.new_view AS SELECT id FROM ice_hms.iru7_${uuid0}.v3;
 
--- query 50
+-- query 48
 -- Drop view
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 DROP VIEW IF EXISTS ice_hms.iru7_${uuid0}.new_view;
 
--- query 51
+-- query 49
 -- @skip_result_check=true
 USE ice_hms.iru7_${uuid0};
 
--- query 52
+-- query 50
 -- Application-document creation
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 CREATE MATERIALIZED VIEW agg_mv AS SELECT p, SUM(id) AS s FROM ice_hms.iru7_${uuid0}.v3 GROUP BY p;
 
--- query 53
+-- query 51
 -- Capability admission precedes the existence and occupancy probes.
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 DROP SCHEMA ice_hms.iru7_${uuid0} RESTRICT;
 
--- query 54
+-- query 52
 -- The initial inventory proved the sibling absent, and query 14 was refused.
 -- @expect_error=Hive Metastore catalog is a read-only compatibility entry
 DROP SCHEMA IF EXISTS ice_hms.iru7_${uuid0}_new RESTRICT;
 
--- query 55
+-- query 53
 -- @result_contains=INVENTORY_UNCHANGED
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-hms/fixture.py" after iru7_${uuid0}
 
--- query 56
+-- query 54
 SELECT id, p FROM ice_hms.iru7_${uuid0}.v3 ORDER BY id;
 
--- query 57
+-- query 55
 SELECT name FROM system.metadata.materialized_views
 WHERE catalog_name = 'ice_hms' AND schema_name = 'iru7_${uuid0}' AND name = 'agg_mv';
 
--- query 58
+-- query 56
 -- Spark's prepare action creates exactly v1, v2 and v3, with no views.
 SELECT table_name AS table_name, table_type AS table_type
 FROM ice_hms.information_schema.tables
 WHERE table_catalog = 'ice_hms' AND table_schema = 'iru7_${uuid0}'
 ORDER BY table_name;
 
--- query 59
+-- query 57
 -- HMS has no view enumeration capability, so it supplies no VIEW rows.
 SELECT table_name
 FROM ice_hms.information_schema.tables
 WHERE table_schema = 'iru7_${uuid0}' AND table_type = 'VIEW'
 ORDER BY table_name;
 
--- query 60
+-- query 58
 -- @cleanup=true
 -- @result_contains=HMS_CLEANUP_OK
 shell: python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg-hms/fixture.py" cleanup iru7_${uuid0}

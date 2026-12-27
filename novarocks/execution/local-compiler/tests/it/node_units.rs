@@ -17,14 +17,14 @@
 
 //! Public fragment compilation owns node-to-unit and real runtime-column mapping.
 //! These fixed inputs use no relation or scalar call; actual constants remain
-//! source-owned pools. No SQL, provider runtime or execution dependency is needed.
+//! source-owned pools. No SQL, connector runtime or execution dependency is needed.
 use arrow_schema::DataType;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_constant_types::{ConstantPoolId, ConstantPools, ConstantReference};
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_functions::{ConstantValidation, ConstantValue};
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, ProgramNodeKind};
 use novarocks_physical_plan::*;
@@ -32,6 +32,7 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, FunctionValueType,
     PureCompileControl, SemanticParameters,
 };
+use std::sync::Mutex;
 use std::{collections::BTreeMap, num::NonZeroUsize, sync::Arc};
 struct Control;
 impl PureCompileControl for Control {
@@ -227,7 +228,6 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         }]),
     };
     let admission = FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -242,13 +242,11 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
                 constants: pools,
                 fragment,
 
-                pruning: FrozenFragmentPruning::try_new(FragmentId::new(37), vec![], &c).unwrap(),
                 cuts: FragmentCuts::default(),
                 result: Some(result),
                 parameters: SemanticParameters::try_new([]).unwrap(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: BTreeMap::new(),
             },
             admission,
@@ -256,10 +254,11 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
         )
         .unwrap(),
     );
-    let providers = PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &c).unwrap();
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &c).unwrap();
     let functions = catalogue();
     let program = compile_fragment(
-        validate_fragment_providers(package, &providers, &c).unwrap(),
+        validate_fragment_connectors(package, &connectors, &c).unwrap(),
         &functions,
         LocalCompileOptions {
             pipeline_dop: NonZeroUsize::new(1).unwrap(),
@@ -293,5 +292,44 @@ fn node_units_keep_the_actual_column_after_a_repeated_publication() {
 }
 
 fn catalogue() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    super::fragment_fixture::rng_subset()
 }
+
+struct RefusingControl {
+    cause: CompileControlError,
+    stop_at: usize,
+    trace: Mutex<Vec<(CompilePhase, u32)>>,
+    refused: Mutex<bool>,
+}
+impl RefusingControl {
+    fn new(cause: CompileControlError, stop_at: usize) -> Self {
+        Self {
+            cause,
+            stop_at,
+            trace: Mutex::new(vec![]),
+            refused: Mutex::new(false),
+        }
+    }
+}
+impl PureCompileControl for RefusingControl {
+    fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+        let mut refused = self.refused.lock().unwrap();
+        assert!(!*refused, "no callback after original control refusal");
+        let mut trace = self.trace.lock().unwrap();
+        trace.push((phase, units));
+        if trace.len() == self.stop_at {
+            *refused = true;
+            Err(self.cause.clone())
+        } else {
+            Ok(())
+        }
+    }
+}
+
+mod case;
+
+mod unary;
+
+mod nary;
+
+mod control;

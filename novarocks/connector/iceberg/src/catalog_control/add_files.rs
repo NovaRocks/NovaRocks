@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned ADD FILES source admission.
+//! Connector-owned ADD FILES source admission.
 
 use std::fmt;
 use std::sync::Arc;

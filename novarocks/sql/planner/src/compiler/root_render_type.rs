@@ -37,6 +37,7 @@ pub enum RenderFamilyRequest<'a> {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ClientRenderSchemaError {
     Invalid(String),
+    UnsupportedJsonPath { column: String },
     UnsupportedClientType { column: String, render_type: N },
 }
 impl From<String> for ClientRenderSchemaError {
@@ -48,6 +49,10 @@ impl std::fmt::Display for ClientRenderSchemaError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Invalid(message) => f.write_str(message),
+            Self::UnsupportedJsonPath { column } => write!(
+                f,
+                "column '{column}' contains JsonPath, which is unsupported by the Trino client protocol"
+            ),
             Self::UnsupportedClientType {
                 column,
                 render_type,
@@ -100,6 +105,15 @@ fn family_schema(
     family: RenderFamilyRequest<'_>,
 ) -> Result<ClientRenderSchema, ClientRenderSchemaError> {
     validate_public_fields(fields)?;
+    // Public field validation bounds both depth and node count. Intermediate
+    // columns and count-only roots have no client presentation requirement.
+    for field in fields {
+        if field.ty.value_type().contains_json_path_leaf() {
+            return Err(ClientRenderSchemaError::UnsupportedJsonPath {
+                column: field.alias.as_deref().unwrap_or(&field.name).to_owned(),
+            });
+        }
+    }
     if fields.is_empty() || fields.len() > P::MAX_COLUMNS {
         return Err(invalid().into());
     }
@@ -257,8 +271,13 @@ fn kind(value: &ValueTypeRef, layout: &D) -> Result<Kind, String> {
             (V::Variant, D::LargeBinary) => N::Variant,
             (V::LargeInt, D::FixedSizeBinary(16)) => N::LargeInt,
             (V::Uuid, D::FixedSizeBinary(16)) => N::Uuid,
-            (V::Hll, D::Binary) => N::Opaque(O::Hll),
-            (V::Bitmap, D::Binary) => N::Opaque(O::Bitmap),
+            (V::HyperLogLog, D::Binary) => N::HyperLogLog,
+            (V::QDigestBigint, D::Binary) => N::QDigestBigint,
+            (V::QDigestReal, D::Binary) => N::QDigestReal,
+            (V::QDigestDouble, D::Binary) => N::QDigestDouble,
+            (V::TDigest, D::Binary) => N::TDigest,
+            (V::SetDigest, D::Binary) => N::SetDigest,
+            (V::Color, D::Int32) => N::Color,
             (V::Object, D::Binary) => N::Opaque(O::Object),
             (V::Percentile, D::Binary) => N::Opaque(O::Percentile),
             _ => return Err(invalid()),
@@ -538,10 +557,15 @@ mod tests {
     fn output(name: &str, data_type: D, domain: Domain) -> ResultField {
         let logical = match domain {
             Domain::Plain => V::Physical,
+            Domain::HyperLogLog => V::HyperLogLog,
+            Domain::QDigestBigint => V::QDigestBigint,
+            Domain::QDigestReal => V::QDigestReal,
+            Domain::QDigestDouble => V::QDigestDouble,
+            Domain::TDigest => V::TDigest,
+            Domain::SetDigest => V::SetDigest,
+            Domain::Color => V::Color,
             Domain::Json => V::Json,
             Domain::Variant => V::Variant,
-            Domain::Hll => V::Hll,
-            Domain::Bitmap => V::Bitmap,
             Domain::Object => V::Object,
             Domain::Percentile => V::Percentile,
         };
@@ -607,8 +631,8 @@ mod tests {
     #[test]
     fn repeated_values_keep_ordered_occurrences_and_names_never_infer_domains() {
         let mut fields = vec![
-            output("bitmap", D::Binary, Domain::Plain),
-            output("same", D::Binary, Domain::Bitmap),
+            output("percentile", D::Binary, Domain::Plain),
+            output("same", D::Binary, Domain::Percentile),
             output("same", D::LargeBinary, Domain::Json),
         ];
         fields[1].alias = Some("display".into());
@@ -616,7 +640,7 @@ mod tests {
             schema(&fields),
             Err(ClientRenderSchemaError::UnsupportedClientType {
                 column: "display".into(),
-                render_type: N::Opaque(O::Bitmap),
+                render_type: N::Opaque(O::Percentile),
             })
         );
         fields[1] = output("same", D::Binary, Domain::Plain);
@@ -862,6 +886,25 @@ mod tests {
     }
 
     #[test]
+    fn jsonpath_rejection_is_recursive_and_independent_of_nullability() {
+        for nullable in [false, true] {
+            let path =
+                ValueType::try_with_logical_type(D::LargeBinary, nullable, V::JsonPath).unwrap();
+            let nested = structure(&[("path", path.clone())]);
+            for ty in [path, nested] {
+                let mut column = output_type("internal", ty, Domain::Plain);
+                column.alias = Some("visible".into());
+                assert_eq!(
+                    schema(&[column]).unwrap_err(),
+                    ClientRenderSchemaError::UnsupportedJsonPath {
+                        column: "visible".into()
+                    }
+                );
+            }
+        }
+    }
+
+    #[test]
     fn same_public_port_freezes_client_family_and_every_nested_presentation() {
         let nested = structure(&[
             (
@@ -996,8 +1039,6 @@ mod tests {
             ),
         ];
         for (logical, domain, opaque) in [
-            (V::Hll, Domain::Hll, O::Hll),
-            (V::Bitmap, Domain::Bitmap, O::Bitmap),
             (V::Object, Domain::Object, O::Object),
             (V::Percentile, Domain::Percentile, O::Percentile),
         ] {

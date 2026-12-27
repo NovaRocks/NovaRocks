@@ -15,20 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Coordinator provider effects for statement-owned maintenance.
+//! Coordinator connector effects for statement-owned maintenance.
 
 use novarocks_table_maintenance::product::{
     DistributedRewriteSession, RewriteIntent, TableMaintenanceEffectPort,
 };
 use novarocks_table_maintenance::runtime::TerminalError as OptimizeTerminalError;
 use novarocks_table_maintenance::{
-    AutomaticMaintenanceOutcome, MaintenanceActionOutcome, MaintenanceActionRequest,
-    MaintenanceEffectId, MaintenanceTarget,
+    MaintenanceActionOutcome, MaintenanceActionRequest, MaintenanceTarget,
 };
 
 use crate::query_execution::maintenance::TableMaintenanceEngine;
 
-/// Coordinator provider/query adapter for the neutral maintenance product.
+/// Coordinator connector/query adapter for the neutral maintenance product.
 /// It keeps opaque connector sessions and fragment encoding here, while the
 /// product crate owns all target-gate, cohort and terminal business decisions.
 pub(crate) struct LegacyMaintenanceEffects<'a> {
@@ -90,24 +89,6 @@ impl TableMaintenanceEffectPort for LegacyMaintenanceEffects<'_> {
                 OptimizeTerminalError::pre_effect_failed("rewrite effect cannot dispatch metadata")
             })?;
             self.engine.execute_action(state, request).await
-        })
-    }
-
-    fn execute_metadata_with_id<'a>(
-        &'a self,
-        request: MaintenanceActionRequest,
-        effect_id: MaintenanceEffectId,
-    ) -> novarocks_table_maintenance::product::MaintenanceFuture<
-        'a,
-        Result<AutomaticMaintenanceOutcome, OptimizeTerminalError>,
-    > {
-        Box::pin(async move {
-            let state = self.state.ok_or_else(|| {
-                OptimizeTerminalError::pre_effect_failed("rewrite effect cannot dispatch metadata")
-            })?;
-            self.engine
-                .execute_automatic_metadata_action(state, request, effect_id)
-                .await
         })
     }
 

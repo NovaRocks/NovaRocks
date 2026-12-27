@@ -17,7 +17,7 @@
 
 //! CREATE-time aggregate bindings for durable MV interpretation documents.
 //!
-//! SQL owns aggregate occurrence facts and the runtime layout. The provider
+//! SQL owns aggregate occurrence facts and the runtime layout. The connector
 //! owns target field identities. This adapter joins those immutable facts only
 //! for one CREATE attempt. In particular, SQL field and aggregate ordinals are
 //! lookup coordinates here; no ordinal or hidden physical column name becomes
@@ -39,7 +39,7 @@ use crate::persistence::validation::runtime::{
 };
 use bytes::Bytes;
 use novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 use novarocks_scalar_types::{CanonicalFactWriter, FunctionId};
 use novarocks_sql::mv_aggregate_layout::{MvAggregateRuntimeLayout, MvAggregateStateRole};
 use novarocks_sql::planning::mv::{
@@ -51,15 +51,15 @@ const AGGREGATE_IDENTITY_DOMAIN: &str = "novarocks.mv.aggregate";
 const BRANCH_IDENTITY_DOMAIN: &str = "novarocks.mv.branch";
 const STATE_SLOT_IDENTITY_DOMAIN: &str = "novarocks.mv.state-slot";
 
-/// One exact source field observed under the same provider generation used to
+/// One exact source field observed under the same connector generation used to
 /// analyze CREATE. `field_ordinal` is deliberately retained only for the
 /// in-memory join with SQL's occurrence-qualified fact.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvCreateSourceFieldObservation {
     pub field_ordinal: u32,
     pub field_name: String,
-    pub provider_field_id: Bytes,
-    pub source_type: ProviderSourceType,
+    pub connector_field_id: Bytes,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -68,19 +68,19 @@ pub struct MvCreateSourceFieldObservation {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct MvCreateRelationObservation {
     pub occurrence_id: u32,
-    pub provider_object_id: Bytes,
+    pub connector_object_id: Bytes,
     pub fields: Vec<MvCreateSourceFieldObservation>,
 }
 
-/// One exact target field that the CREATE request submitted to the provider.
-/// The name and ordinal are transient request coordinates; only the provider
+/// One exact target field that the CREATE request submitted to the connector.
+/// The name and ordinal are transient request coordinates; only the connector
 /// field identity is persisted into L.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub(crate) struct MvCreateTargetFieldObservation {
     pub request_ordinal: u32,
     pub physical_name: String,
-    pub provider_field_id: Bytes,
-    pub source_type: ProviderSourceType,
+    pub connector_field_id: Bytes,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -315,7 +315,7 @@ pub(crate) fn source_field_map(
             }
             result.insert(
                 (relation.occurrence_id().get(), field.field_ordinal()),
-                FieldIdentity::try_new(observed.provider_field_id.to_vec())
+                FieldIdentity::try_new(observed.connector_field_id.to_vec())
                     .map_err(|error| error.to_string())?,
             );
         }
@@ -387,7 +387,7 @@ fn aggregate_source_fields(
             let field_id = source_fields
                 .get(&(reference.occurrence_id().get(), reference.field_ordinal()))
                 .ok_or_else(|| {
-                    "SQL source reference has no exact provider field observation".to_string()
+                    "SQL source reference has no exact connector field observation".to_string()
                 })?;
             if reference.field_name().is_empty() {
                 return Err("SQL source reference has an empty field name".to_string());
@@ -425,12 +425,12 @@ pub(crate) fn target_field_map<'a>(
                 "CREATE target observation has an unknown prepared ordinal".to_string()
             })?;
         if prepared.request_ordinal() != observation.request_ordinal
-            || prepared.provider_field_id().as_ref() != observation.provider_field_id.as_ref()
+            || prepared.connector_field_id().as_ref() != observation.connector_field_id.as_ref()
             || prepared.source_type() != &observation.source_type
             || prepared.nullable() != observation.nullable
         {
             return Err(
-                "CREATE target observation disagrees with prepared provider field binding"
+                "CREATE target observation disagrees with prepared connector field binding"
                     .to_string(),
             );
         }
@@ -546,7 +546,7 @@ fn bind_state(
     let target = targets
         .get(physical_name)
         .ok_or_else(|| "runtime state column has no exact prepared target field".to_string())?;
-    let target_field_id = FieldIdentity::try_new(target.provider_field_id.to_vec())
+    let target_field_id = FieldIdentity::try_new(target.connector_field_id.to_vec())
         .map_err(|error| error.to_string())?;
     let slot_id = state_slot_identity(&target_field_id, role);
     if let Some(existing) = state_slots.iter().find(|slot| slot.slot_id == slot_id) {
@@ -608,9 +608,8 @@ fn digest(canonical: CanonicalFactWriter) -> [u8; 32] {
 /// its values for rewrite or consuming its state columns as a predecessor.
 pub fn validate_published_aggregate_contracts(
     interpretation: &super::codec::InterpretationDocument,
+    catalogue: &novarocks_functions::EngineFunctionCatalog,
 ) -> Result<(), String> {
-    use novarocks_builtin_functions::builtin_engine_function_catalog;
-    let catalogue = builtin_engine_function_catalog();
     for aggregate in &interpretation.aggregates {
         let function = aggregate.function_identity.as_str();
         let Some(contract) = aggregate.semantic_contract.as_ref() else {
@@ -653,8 +652,8 @@ mod tests {
     };
     use novarocks_connector_api::connector::ConnectorPreparedCreateFieldBinding;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderBindingKey,
-        ConnectorTableIdentity, ConnectorTableObjectId, ProviderBindingEpoch,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorTableIdentity, ConnectorTableObjectId,
+        LocalConnectorBindingEpoch, LocalConnectorBindingKey,
     };
     use novarocks_sql::mv_aggregate_layout::{MvAggregateRuntimeKind, MvAggregateStateColumn};
 
@@ -670,24 +669,24 @@ mod tests {
         MvCreateTargetFieldObservation {
             request_ordinal: ordinal,
             physical_name: name.to_string(),
-            provider_field_id: Bytes::from(vec![field_id]),
+            connector_field_id: Bytes::from(vec![field_id]),
             source_type: fixture_type("varbinary"),
             nullable: false,
         }
     }
 
     fn prepared_target(field_ids: &[u8]) -> ConnectorPreparedCreateDocumentTarget {
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance");
-        let owner = ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+        let catalog_name = CatalogName::parse("ice").expect("instance");
+        let owner = LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
         };
         ConnectorPreparedCreateDocumentTarget::try_new(
             owner,
-            CatalogHandle::new(instance_id.clone(), CatalogVersion::from_bytes([2; 32])),
+            CatalogHandle::new(catalog_name.clone(), CatalogVersion::from_bytes([2; 32])),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorTableIdentity {
-                instance_id,
+                catalog_name,
                 namespace: Arc::from("sales"),
                 table: Arc::from("mv_orders"),
             },
@@ -717,7 +716,184 @@ mod tests {
     }
 
     #[test]
-    fn avg_slots_preserve_sum_count_order_and_distinct_provider_fields() {
+    fn count_publication_round_trips_the_selected_overload_and_full_signature() {
+        use crate::persistence::{codec::keyed, test_support::MvDocumentFixture};
+        use arrow_schema::DataType;
+        use novarocks_aggregate_functions::AggregateFunctions;
+        use novarocks_functions::{FunctionValueType, testkit};
+        use novarocks_sql::{
+            compiler::{
+                CheckSubject, SqlCompileControl, SqlMvRefreshAnalysisContext,
+                SqlPlannerTableSnapshot, analyze_mv_refresh_input,
+            },
+            mv_aggregate_layout::MvAggregateVisibleColumn,
+            planning::catalog::{PlannerMemoryCatalog, register_test_connector_read_table},
+        };
+        let mut tables = PlannerMemoryCatalog::default();
+        tables.create_database("sales").unwrap();
+        let columns = ["id", "amount"].map(|name| novarocks_catalog_types::schema::ColumnDef {
+            name: name.into(),
+            data_type: DataType::Int64,
+            nullable: name == "amount",
+            write_default: None,
+            logical_type: None,
+        });
+        register_test_connector_read_table(&mut tables, "sales", "t", columns.into()).unwrap();
+        let functions = testkit::installed_bundles(&[&AggregateFunctions]);
+        let input = analyze_mv_refresh_input(SqlMvRefreshAnalysisContext {
+            query: novarocks_sql_testkit::parse_query(
+                "SELECT count(*) AS n, count(amount) AS nz FROM t GROUP BY id",
+            ),
+            current_database: "sales".into(),
+            catalog: &SqlPlannerTableSnapshot::new(&tables),
+            functions: functions.metadata(),
+            sealed_functions: functions.clone(),
+            constant_policy: novarocks_sql_testkit::sql_fixture_constant_policy(),
+            control: SqlCompileControl::unbounded(),
+            subject: CheckSubject::Statement,
+        })
+        .unwrap()
+        .refresh_input;
+        let sql = input.create_persistence_facts().unwrap();
+        let [star, value] = sql.aggregates() else {
+            panic!("two COUNT calls")
+        };
+        assert_eq!(star.overload_id(), value.overload_id());
+        assert_ne!(star.canonical_bytes(), value.canonical_bytes());
+        let sources = sql
+            .relation_occurrences()
+            .iter()
+            .map(|r| MvCreateRelationObservation {
+                occurrence_id: r.occurrence_id().get(),
+                connector_object_id: Bytes::from_static(b"table"),
+                fields: r
+                    .referenced_fields()
+                    .iter()
+                    .map(|f| MvCreateSourceFieldObservation {
+                        field_ordinal: f.field_ordinal(),
+                        field_name: f.name().into(),
+                        connector_field_id: Bytes::copy_from_slice(
+                            &f.field_ordinal().to_be_bytes(),
+                        ),
+                        source_type: fixture_type("bigint"),
+                        nullable: f.name() == "amount",
+                    })
+                    .collect(),
+            })
+            .collect::<Vec<_>>();
+        let layout = MvAggregateRuntimeLayout::try_new(
+            "row_id".into(),
+            ["n", "nz"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    MvAggregateVisibleColumn::new(
+                        name.into(),
+                        FunctionValueType::new(DataType::Int64, false),
+                        i,
+                    )
+                })
+                .collect(),
+            ["star", "value"]
+                .into_iter()
+                .enumerate()
+                .map(|(i, name)| {
+                    MvAggregateStateColumn::new(
+                        name.into(),
+                        FunctionValueType::new(DataType::Binary, false),
+                        i,
+                        i,
+                        MvAggregateRuntimeKind::Count,
+                        MvAggregateStateRole::Single,
+                        i == 0,
+                    )
+                })
+                .collect(),
+            vec![None, Some(DataType::Int64)],
+            vec![],
+        )
+        .unwrap();
+        let observations = [
+            target_observation(0, "star", 11),
+            target_observation(1, "value", 12),
+        ];
+        let targets = target_field_map(&observations, &prepared_target(&[11, 12])).unwrap();
+        let bound = build_mv_aggregate_create_bindings(MvAggregateCreateBindingInput {
+            sql_facts: &sql,
+            runtime_layout: &layout,
+            source_observations: &sources,
+            targets: &targets,
+        })
+        .unwrap();
+        let mut document =
+            RuntimeInterpretationFacts::from(&MvDocumentFixture::aggregate().interpretation);
+        document.aggregate_layout = bound.aggregate_layout;
+        document.target.fields.extend(bound.target_fields);
+        let key = ApplyKeyIdentity::try_new(vec![22]).unwrap();
+        let field = FieldIdentity::try_new(vec![23]).unwrap();
+        document.target.fields.push(RuntimePhysicalFieldFacts {
+            logical_identity: PhysicalFieldLogicalIdentity::ApplyKey(key.clone()),
+            target_field_id: field.clone(),
+            source_type: fixture_type("binary"),
+            nullable: false,
+        });
+        document.apply_key = Some(RuntimeApplyKeyFacts {
+            kind: ApplyKeyKind::GroupRowId,
+            ordered_components: vec![RuntimeApplyKeyComponentFacts {
+                logical_id: key,
+                target_field_id: field,
+            }],
+        });
+        let interpretation = InterpretationDocument::try_from(document).unwrap();
+        let bytes = keyed::encode_view_interpretation(&interpretation).unwrap();
+        let decoded = keyed::decode_view_interpretation(bytes.as_bytes()).unwrap();
+        validate_published_aggregate_contracts(&decoded, functions.metadata()).unwrap();
+        assert_eq!(decoded.aggregates.len(), 2);
+        for (expected, published) in sql.aggregates().iter().zip(&interpretation.aggregates) {
+            let actual = decoded
+                .aggregates
+                .iter()
+                .find(|item| item.aggregate_id == published.aggregate_id)
+                .unwrap();
+            assert_eq!(
+                &actual.semantic_contract.as_ref().unwrap().overload,
+                expected.overload_id()
+            );
+            assert_eq!(
+                actual.binding_signature.as_deref(),
+                Some(expected.canonical_bytes())
+            );
+        }
+        // A foreign, well-formed overload must round-trip even when this catalogue rejects it.
+        let long = novarocks_functions::aggregate_overload_id(
+            "count",
+            &format!("({})->i64", "x".repeat(1025)),
+        )
+        .unwrap();
+        let mut expected = CanonicalFactWriter::new("novarocks.sql.mv-aggregate-binding", 1);
+        expected.text(star.function_id().as_str());
+        expected.text(long.as_str());
+        expected.sequence(0);
+        expected.value_type(star.result_type().value_type());
+        expected.u32(2);
+        expected.value_type(star.selection().intermediate_type.value_type());
+        expected.text(star.selection().state_format.as_str());
+        let signature = Bytes::from(expected.finish());
+        let mut foreign = interpretation;
+        foreign.aggregates[0]
+            .semantic_contract
+            .as_mut()
+            .unwrap()
+            .overload = long;
+        foreign.aggregates[0].binding_signature = Some(signature);
+        let wire = keyed::encode_view_interpretation(&foreign).unwrap();
+        let round_trip = keyed::decode_view_interpretation(wire.as_bytes()).unwrap();
+        assert_eq!(round_trip, foreign);
+        assert!(validate_published_aggregate_contracts(&round_trip, functions.metadata()).is_err());
+    }
+
+    #[test]
+    fn avg_slots_preserve_sum_count_order_and_distinct_connector_fields() {
         let observations = vec![
             target_observation(0, "__agg_state_avg_avg_sum", 11),
             target_observation(1, "__agg_state_avg_avg_count", 12),
@@ -861,7 +1037,7 @@ mod tests {
         ];
         assert!(
             target_field_map(&mismatched, &prepared)
-                .expect_err("mismatched provider field must fail")
+                .expect_err("mismatched connector field must fail")
                 .contains("disagrees")
         );
 

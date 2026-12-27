@@ -188,6 +188,44 @@ fn scalar(kind: wire::ScalarKind) -> Kind {
 }
 
 #[test]
+fn jsonpath_and_color_nominal_ids_survive_nested_round_trips() {
+    assert!(super::scalars::nominal::<HostCause>(i32::MAX).is_err());
+    for (domain, id) in [
+        (ValueLogicalType::JsonPath, 10),
+        (ValueLogicalType::Color, 17),
+    ] {
+        assert_eq!(
+            super::scalars::encode_nominal::<HostCause>(domain).unwrap(),
+            id
+        );
+        assert_eq!(super::scalars::nominal::<HostCause>(id).unwrap(), domain);
+        for nullable in [false, true] {
+            let item = value(ValueKind::Nominal(domain), nullable);
+            let root = value(ValueKind::List(item), false);
+            let definitions = encode(
+                &[LogicalTypeRoot {
+                    id: 0,
+                    value: &root,
+                }],
+                &Control::good(),
+                &mut allow,
+            )
+            .unwrap();
+            let decoded = decode(
+                &definitions,
+                ValueTypeStorageLifetime::pure(),
+                &Control::good(),
+                &mut allow,
+            )
+            .unwrap();
+            let control = Control::good();
+            let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+            assert_eq!(decoded.get_observed(0, &mut work).unwrap(), Some(&root));
+        }
+    }
+}
+
+#[test]
 fn bounded_character_logical_types_keep_width_under_recursive_declarations() {
     use novarocks_scalar_types::{CharacterKind, CharacterType};
 
@@ -323,12 +361,11 @@ fn all_existing_scalar_parameters_and_nominal_domains_round_trip() {
         [
             ValueLogicalType::Json,
             ValueLogicalType::Variant,
-            ValueLogicalType::Hll,
-            ValueLogicalType::Bitmap,
             ValueLogicalType::Object,
             ValueLogicalType::Percentile,
             ValueLogicalType::LargeInt,
             ValueLogicalType::Uuid,
+            ValueLogicalType::Color,
         ]
         .into_iter()
         .map(|domain| value(ValueKind::Nominal(domain), true)),

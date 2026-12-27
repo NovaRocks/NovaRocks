@@ -46,7 +46,8 @@ pub(crate) fn agg_call_display_name_from_parts(
     })
 }
 
-fn render(
+/// Run one label writer over a shared buffer that observes cancellation.
+pub(crate) fn render(
     control: &dyn PureCompileControl,
     body: impl FnOnce(&mut DisplayOutput<'_, '_>) -> Result<(), SqlCompileError>,
 ) -> Result<String, SqlCompileError> {
@@ -69,12 +70,25 @@ fn render(
     Ok(text)
 }
 
-struct DisplayOutput<'a, 'c> {
+pub(crate) struct DisplayOutput<'a, 'c> {
     text: &'a mut String,
     work: &'a mut CompileCheckpoints<'c>,
 }
 impl DisplayOutput<'_, '_> {
-    fn append(&mut self, source: &str) -> Result<(), SqlCompileError> {
+    pub(crate) fn step(&mut self) -> Result<(), SqlCompileError> {
+        Ok(self.work.step()?)
+    }
+
+    pub(crate) fn len(&self) -> usize {
+        self.text.len()
+    }
+
+    /// Take back everything written since `start`.
+    pub(crate) fn split_off(&mut self, start: usize) -> String {
+        self.text.split_off(start)
+    }
+
+    pub(crate) fn append(&mut self, source: &str) -> Result<(), SqlCompileError> {
         self.text
             .len()
             .checked_add(source.len())
@@ -224,6 +238,7 @@ fn expression(
             expression(body, false, out)?;
             out.append(")")
         }
+        ExprKind::StaticMark => out.append("<static mark>"),
         ExprKind::LocalValue(binding) => out.append(&format!("v{}", binding.0)),
         ExprKind::LambdaParamRef { name, .. } => out.append(name),
         ExprKind::Literal(value) => match value {
@@ -432,19 +447,27 @@ fn expression(
                     out.append(" ")?;
                 }
                 out.append("ORDER BY ")?;
-                sorts(order_by, true, false, out)?;
+                window_sorts(order_by, out)?;
             }
             if let Some(frame) = window_frame {
                 if !partition_by.is_empty() || !order_by.is_empty() {
                     out.append(" ")?;
                 }
                 out.append(match frame.frame_type {
+                    query_ir::WindowFrameType::Groups => "GROUPS BETWEEN ",
                     query_ir::WindowFrameType::Rows => "ROWS BETWEEN ",
                     query_ir::WindowFrameType::Range => "RANGE BETWEEN ",
                 })?;
                 bound(&frame.start, out)?;
                 out.append(" AND ")?;
                 bound(&frame.end, out)?;
+                use novarocks_scalar_types::WindowFrameExclusion as Exclusion;
+                out.append(match frame.exclusion {
+                    Exclusion::NoOthers => "",
+                    Exclusion::Group => " EXCLUDE GROUP",
+                    Exclusion::Ties => " EXCLUDE TIES",
+                    Exclusion::CurrentRow => " EXCLUDE CURRENT ROW",
+                })?;
             }
             out.append(")")
         }
@@ -569,7 +592,6 @@ fn function_fallback(
 }
 fn canonical_agg_display_name(name: &str) -> &str {
     match name {
-        "string_agg" => "group_concat",
         "array_agg_distinct" => "array_agg",
         "variance_samp" => "var_samp",
         "variance_pop" => "var_pop",
@@ -583,28 +605,15 @@ fn aggregate(
     order_by: &[query_ir::SortItem],
     out: &mut DisplayOutput<'_, '_>,
 ) -> Result<(), SqlCompileError> {
-    let group_concat = matches!(name, "group_concat" | "string_agg");
     out.append(canonical_agg_display_name(name))?;
     out.append("(")?;
     if distinct || name == "array_agg_distinct" {
         out.append("DISTINCT ")?;
     }
-    let (values, separator) = if group_concat {
-        args.split_last()
-            .map(|(last, rest)| (rest, Some(last)))
-            .unwrap_or((&[], None))
-    } else {
-        (args, None)
-    };
-    if !group_concat && values.is_empty() {
+    if args.is_empty() {
         out.append("*")?;
     }
-    expressions(
-        values,
-        if group_concat { "," } else { ", " },
-        group_concat,
-        out,
-    )?;
+    expressions(args, ", ", false, out)?;
     let mut visible = false;
     for item in order_by {
         out.work.step()?;
@@ -617,60 +626,44 @@ fn aggregate(
             continue;
         }
         if !visible {
-            out.append(if group_concat {
-                " ORDER BY "
-            } else {
-                " order by "
-            })?;
+            out.append(" order by ")?;
         } else {
             out.append(", ")?;
         }
-        sort(item, group_concat, group_concat, out)?;
+        sort(item, false, out)?;
         visible = true;
-    }
-    if group_concat {
-        out.append(" SEPARATOR ")?;
-        if let Some(separator) = separator {
-            expression(separator, true, out)?;
-        } else {
-            out.append("','")?;
-        }
     }
     out.append(")")
 }
-fn sorts(
+fn window_sorts(
     items: &[query_ir::SortItem],
-    uppercase: bool,
-    array_item: bool,
     out: &mut DisplayOutput<'_, '_>,
 ) -> Result<(), SqlCompileError> {
     for (index, item) in items.iter().enumerate() {
         if index > 0 {
             out.append(", ")?;
         }
-        sort(item, uppercase, array_item, out)?;
+        sort(item, true, out)?;
     }
     Ok(())
 }
 fn sort(
     item: &query_ir::SortItem,
     uppercase: bool,
-    array_item: bool,
     out: &mut DisplayOutput<'_, '_>,
 ) -> Result<(), SqlCompileError> {
-    expression(&item.expr, array_item, out)?;
+    expression(&item.expr, false, out)?;
     out.append(match (uppercase, item.asc) {
         (true, true) => " ASC",
         (true, false) => " DESC",
         (false, true) => " asc",
         (false, false) => " desc",
     })?;
-    if item.nulls_first != item.asc {
-        out.append(match (uppercase, item.nulls_first) {
-            (true, true) => " NULLS FIRST",
-            (true, false) => " NULLS LAST",
-            (false, true) => " nulls first",
-            (false, false) => " nulls last",
+    if item.nulls_first {
+        out.append(if uppercase {
+            " NULLS FIRST"
+        } else {
+            " nulls first"
         })?;
     }
     Ok(())
@@ -683,231 +676,43 @@ fn bound(
         query_ir::WindowBound::UnboundedPreceding => out.append("UNBOUNDED PRECEDING"),
         query_ir::WindowBound::UnboundedFollowing => out.append("UNBOUNDED FOLLOWING"),
         query_ir::WindowBound::CurrentRow => out.append("CURRENT ROW"),
-        query_ir::WindowBound::Preceding(value) => {
-            out.append(&value.to_string())?;
-            out.append(" PRECEDING")
-        }
-        query_ir::WindowBound::Following(value) => {
-            out.append(&value.to_string())?;
-            out.append(" FOLLOWING")
-        }
-    }
-}
-#[cfg(test)]
-mod tests {
-    use arrow::datatypes::DataType;
-
-    use super::{
-        agg_call_display_name_from_parts as observed_aggregate,
-        typed_expr_display_name as observed_display,
-    };
-
-    fn typed_expr_display_name(expr: &TypedExpr) -> String {
-        observed_display(expr, &crate::compiler::SqlCompileControl::unbounded()).unwrap()
-    }
-    fn agg_call_display_name_from_parts(
-        name: &str,
-        args: &[TypedExpr],
-        distinct: bool,
-        order_by: &[crate::analysis::SortItem],
-    ) -> String {
-        observed_aggregate(
-            name,
-            args,
-            distinct,
-            order_by,
-            &crate::compiler::SqlCompileControl::unbounded(),
-        )
-        .unwrap()
-    }
-    use crate::analysis::{BinOp, ExprKind, LiteralValue, TypedExpr};
-
-    fn col(name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: crate::column_id::ColumnId::UNSET,
-                qualifier: None,
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        }
-    }
-
-    fn string_lit(value: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::String(value.to_string())),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Utf8, false),
-        }
-    }
-
-    fn int_lit(value: i64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Int(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        }
-    }
-
-    fn float_lit(value: f64) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::Literal(LiteralValue::Float(value)),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Float64, false),
-        }
-    }
-
-    #[test]
-    fn typed_expr_display_name_uses_negation_identity_and_keeps_operand_boundaries() {
-        let negate = |operand: TypedExpr| {
-            let operator = novarocks_scalar_types::OperatorFunction::Negation;
-            let ty = operand.value_type.clone();
-            let arguments = [novarocks_functions::FunctionArgument::Value {
-                value_type: ty.clone(),
-                constant: None,
-            }];
-            let resolved = novarocks_builtin_functions::builtin_engine_function_catalog()
-                .resolve_bound_trusted_by_id(
-                    &operator.function_id(),
-                    novarocks_functions::FunctionKind::Scalar,
-                    novarocks_functions::FunctionBindingRequest {
-                        arguments: &arguments,
-                        logical_argument_count: arguments.len(),
-                        expected_result_type: None,
-                    },
-                    &crate::compiler::SqlCompileControl::unbounded(),
-                )
-                .unwrap();
-            TypedExpr {
-                kind: ExprKind::FunctionCall {
-                    name: "fixture_display_name".into(),
-                    args: vec![operand].into(),
-                    distinct: false,
-                    volatility: resolved.semantics.volatility,
-                    binding: crate::binding::SqlFunctionBinding::from_test(
-                        resolved,
-                        novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-                    ),
+        query_ir::WindowBound::Preceding(value) | query_ir::WindowBound::Following(value) => {
+            // Display the SQL distance rather than the hidden validation
+            // call or the comparison key's copy of the bound arithmetic.
+            use novarocks_scalar_types::WindowFrameOffset;
+            let mut offset: &TypedExpr = match value {
+                WindowFrameOffset::Count(value) => value,
+                WindowFrameOffset::Range { boundary, .. } => match &boundary.kind {
+                    ExprKind::FunctionCall { args, .. } if args.len() == 2 => &args[1],
+                    _ => boundary,
                 },
-                value_type: ty,
+            };
+            while let ExprKind::Cast {
+                expr,
+                cast_mode: Some(novarocks_scalar_types::TrinoCastMode::Implicit),
+                ..
+            } = &offset.kind
+            {
+                offset = expr;
             }
-        };
-        let addition = crate::common::binary_operator::test_operator(
-            BinOp::Add,
-            col("a"),
-            col("b"),
-            novarocks_scalar_types::DecimalOverflowPolicy::ReportError,
-        );
-        for (operand, expected) in [
-            (col("x"), "-x"),
-            (addition, "-(a + b)"),
-            (negate(col("x")), "-(-x)"),
-            (int_lit(1), "-(1)"),
-            (int_lit(-1), "-(-1)"),
-        ] {
-            assert_eq!(typed_expr_display_name(&negate(operand)), expected);
+            if let ExprKind::FunctionCall { binding, args, .. } = &offset.kind
+                && matches!(
+                    binding.function_id.as_str(),
+                    "builtin.scalar/window_frame_offset/v1"
+                        | "builtin.scalar/window_frame_distance/v1"
+                )
+                && let [original] = args.as_slice()
+            {
+                offset = original;
+            }
+            expression(offset, false, out)?;
+            out.append(if matches!(bound, query_ir::WindowBound::Preceding(_)) {
+                " PRECEDING"
+            } else {
+                " FOLLOWING"
+            })
         }
     }
-
-    #[test]
-    fn typed_expr_display_name_formats_struct_subfield_like_starrocks() {
-        let args = vec![col("c13"), string_lit("a")];
-        let expr = TypedExpr {
-            kind: ExprKind::FunctionCall {
-                binding: crate::analysis::test_function_binding(
-                    "__struct_subfield",
-                    &args,
-                    DataType::Int64,
-                    true,
-                    crate::functions::FunctionVolatility::Immutable,
-                ),
-                volatility: crate::functions::builtin_function_volatility("__struct_subfield"),
-                name: "__struct_subfield".to_string(),
-                args: (args).into(),
-                distinct: false,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        };
-        assert_eq!(typed_expr_display_name(&expr), "c13.a");
-    }
-
-    #[test]
-    fn typed_expr_display_name_formats_collection_access_like_starrocks() {
-        let args = vec![col("c11"), int_lit(0)];
-        let expr = TypedExpr {
-            kind: ExprKind::FunctionCall {
-                binding: crate::analysis::test_function_binding(
-                    "__array_element_at",
-                    &args,
-                    DataType::Int64,
-                    true,
-                    crate::functions::FunctionVolatility::Immutable,
-                ),
-                volatility: crate::functions::builtin_function_volatility("__array_element_at"),
-                name: "__array_element_at".to_string(),
-                args: (args).into(),
-                distinct: false,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        };
-        assert_eq!(typed_expr_display_name(&expr), "c11[0]");
-    }
-
-    #[test]
-    fn typed_expr_display_name_formats_is_not_null_with_inner_parens() {
-        let expr = TypedExpr {
-            kind: ExprKind::IsNull {
-                expr: novarocks_sql_parser::ast::AstBox::new(
-                    crate::common::binary_operator::test_operator(
-                        BinOp::Add,
-                        col("v4"),
-                        col("v4"),
-                        novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-                    ),
-                ),
-                negated: true,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, false),
-        };
-        assert_eq!(typed_expr_display_name(&expr), "(v4 + v4) IS NOT NULL");
-    }
-
-    #[test]
-    fn agg_call_display_name_preserves_struct_field_paths() {
-        let args = vec![col("c13"), string_lit("a")];
-        let arg = TypedExpr {
-            kind: ExprKind::FunctionCall {
-                binding: crate::analysis::test_function_binding(
-                    "__struct_subfield",
-                    &args,
-                    DataType::Int64,
-                    true,
-                    crate::functions::FunctionVolatility::Immutable,
-                ),
-                volatility: crate::functions::builtin_function_volatility("__struct_subfield"),
-                name: "__struct_subfield".to_string(),
-                args: (args).into(),
-                distinct: false,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        };
-        assert_eq!(
-            agg_call_display_name_from_parts(
-                "percentile_approx_weighted",
-                &[arg, col("c1"), float_lit(0.5)],
-                false,
-                &[],
-            ),
-            "percentile_approx_weighted(c13.a, c1, 0.5)"
-        );
-    }
-
-    #[test]
-    fn agg_call_display_name_preserves_array_unique_agg_name() {
-        assert_eq!(
-            agg_call_display_name_from_parts("array_unique_agg", &[col("s_1")], false, &[]),
-            "array_unique_agg(s_1)"
-        );
-    }
 }
-
 #[cfg(test)]
-#[path = "expr_display/constant_tests.rs"]
-mod constant_tests;
+mod tests;

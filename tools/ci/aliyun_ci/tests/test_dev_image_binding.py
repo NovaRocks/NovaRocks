@@ -21,6 +21,7 @@ import hashlib
 import io
 import json
 from pathlib import Path
+import subprocess
 import tarfile
 import tempfile
 import unittest
@@ -28,7 +29,90 @@ from unittest.mock import Mock, patch
 
 from aliyun_ci import dev_cloud as cloud, dev_image, dev_image_binding as binding, dev_storage
 from aliyun_ci.config import validate_config
-from .test_dev_task import ECS, NOW, OFFICIAL, Store, config
+from .test_dev_disk import Compute, example
+from .test_dev_task import ECS, NOW, OFFICIAL, VOLUME, Store, config
+
+
+class StorageReceiptTests(unittest.TestCase):
+    @staticmethod
+    def invoke(script, guard=''):
+        # Cloud Assistant supplies a single combined output stream.
+        command = dev_storage.storage_command('e30=', script, guard)
+        return subprocess.run(['sh', '-c', command], stdout=subprocess.PIPE,
+                              stderr=subprocess.STDOUT, text=True)
+
+    def test_success_keeps_only_the_json_receipt_and_failure_keeps_the_diagnostic(self):
+        diagnostic = 'import os; os.write(2, b"filesystem diagnostic\\n")\n'
+        success = self.invoke(diagnostic + 'print(\'{"unmounted": true}\')')
+        self.assertEqual(success.returncode, 0, success.stdout)
+        self.assertEqual(json.loads(success.stdout), {'unmounted': True})
+        failure = self.invoke(diagnostic + 'raise SystemExit(7)')
+        self.assertEqual(failure.returncode, 7)
+        self.assertIn('filesystem diagnostic', failure.stdout)
+
+    def test_a_missing_filesystem_cannot_reenter_initialization_on_replacement(self):
+        guard = 'blkid() { return 2; }\n' + dev_storage.recovery_guard('d-retained', VOLUME)
+        result = self.invoke('print("unexpected initialization")', guard)
+        self.assertNotEqual(result.returncode, 0)
+        self.assertNotIn('unexpected initialization', result.stdout)
+
+
+class TaskStore(Store):
+    """Only the task journal is available to this controller."""
+
+    def get(self, key):
+        assert '/dev-tasks/' in key, key
+        return super().get(key)
+
+    def put(self, key, data, *, write_once):
+        assert '/dev-tasks/' in key, key
+        return super().put(key, data, write_once=write_once)
+
+    def list(self, prefix):
+        assert '/dev-tasks/' in prefix, prefix
+        return super().list(prefix)
+
+
+class DirectImageTests(unittest.TestCase):
+    def setUp(self):
+        data = config().data
+        data['work_disk'] = example()['work_disk']
+        data['template'].update(mode='prebaked', image_id='m-bound')
+        self.cfg = validate_config(data)
+        self.api, self.store = Compute(self.cfg), TaskStore()
+        self.api.launch['ImageId'] = OFFICIAL
+        self.mappings = [dict(Type='system', Device='/dev/xvda', Size=40, SnapshotId='s-system')]
+        def call(action, **params):
+            if action == 'DescribeImages':
+                self.assertEqual((params['ImageId'], params['ImageOwnerAlias']), ('m-bound', 'self'))
+                return dict(Images=dict(Image=[dict(ImageId='m-bound', ImageOwnerAlias='self', Architecture='x86_64',
+                                                    Status='Available', DiskDeviceMappings=dict(DiskDeviceMapping=self.mappings))]))
+            return Compute.call(self.api, action, **params)
+        self.api.call = call
+
+    def test_direct_image_launch_and_replacement_only_use_the_task_journal(self):
+        cfg = validate_config(dict(self.cfg.data, work_disk=example()['work_disk']))
+        opening = cloud.open_attempt(cfg, self.store, 'direct', False, lambda: NOW, ecs=self.api)
+        def allocate(attempt):
+            return cloud.allocate(cfg, self.api, self.store, attempt, Mock(observer='station', marks={}),
+                                  lambda: NOW, lambda _: None)['InstanceId']
+        first = allocate(opening)
+        self.api.call('DeleteInstance', InstanceId=first)
+        closed = dict(compute='released', instance_id=first, attempt=1, disk=dict(disk_id='d-retained'))
+        cfg = validate_config(dict(cfg.data, preparation_sha='e' * 40))
+        replacement = cloud.replacement(cfg, self.api, self.store, opening, closed, lambda: NOW)
+        self.assertEqual(replacement['preparation_sha'], opening['preparation_sha'])
+        self.assertNotEqual(replacement['preparation_sha'], cfg['preparation_sha'])
+        self.assertNotEqual(allocate(replacement), first)
+        self.assertEqual([r['ImageId'] for r in self.api.calls_for('RunInstances')], ['m-bound', 'm-bound'])
+        self.assertEqual(len(self.api.calls_for('CreateDisk')), 1)
+
+    def test_direct_image_cannot_supply_an_extra_disk(self):
+        self.mappings.append(dict(Type='data', Device='/dev/xvdb', Size=80, SnapshotId='s-extra'))
+        with self.assertRaisesRegex(ValueError, 'system-only'):
+            cloud.open_attempt(self.cfg, self.store, 'extra', False, lambda: NOW, ecs=self.api)
+        self.assertFalse(self.api.calls_for('CreateDisk'))
+        self.assertFalse(self.api.calls_for('RunInstances'))
 
 
 class TargetCloud(ECS):
@@ -99,7 +183,7 @@ class BindingTests(unittest.TestCase):
         self.tmp = self.enterContext(tempfile.TemporaryDirectory())
         self.sha = 'a'*40
         def trusted_profile(args):
-            self.assertEqual(args[-1], self.cfg['preparation_sha'] + ':tools/dev/profiles/aliyun-ubuntu24-amd64.json')
+            self.assertEqual(args[-1], self.candidate['preparation_sha'] + ':tools/dev/profiles/aliyun-ubuntu24-amd64.json')
             return b'{"cargo_build_jobs": 6}'
         self.enterContext(patch.object(dev_image.subprocess, 'check_output', side_effect=trusted_profile))
 
@@ -110,20 +194,22 @@ class BindingTests(unittest.TestCase):
         selected, value = dev_image.target_version(self.cfg, self.api, self.store, self.candidate)
         return validate_config({**self.cfg.data, 'base_image_id': self.candidate.get('base_image_id'), 'template': selected}), value
 
-    def archive(self, selected, instance, *, q3=True):
+    def archive(self, selected, instance, *, step_count=1, rows=None):
         request = {'image_id': 'm-import', 'image_mode': 'prebaked', 'qualify': True,
                    'image_binding_sha256': binding.digest(selected), 'instance_id': instance, 'test': 'oss-smoke',
-                   'task': 'qualify-'+binding.digest(selected)[:40], 'attempt': 1, 'round': 1, 'sha': self.sha,
+                   'image_preparation_sha': selected['preparation_sha'],
+                   'task': 'qualify-'+binding.digest([selected, self.cfg['preparation_sha']])[:40], 'attempt': 1, 'round': 1, 'sha': self.sha,
                    'preparation_sha': self.cfg['preparation_sha'], 'qualification_probe_uri': 's3://bucket/exact'}
         evt = {'kind': 'verified_step', 'step': 3, 'suite': 'iceberg-rest-object-store',
                'case': 'object_store_read_write_delete', 'query_id': 'original', 'row_count': 3,
                'columns': ['id','value'], 'column_types': ['integer','varchar'],
-               'rows': [['1','alpha'], ['2','beta'], ['3','gamma']],
-               **{k: request[k] for k in ('task','attempt','round','sha')}}
-        end = {'exit_code': 0, 'sdk_probe': 'passed', 'sql': 'passed', 'cleanup': 'passed', 'writers_exited': True}
+               'rows': [['1','alpha'], ['2','beta'], ['3','gamma']] if rows is None else rows}
+        identity = {k: request[k] for k in ('task','attempt','round','sha')}
+        end = {**identity, 'exit_code': 0, 'sdk_probe': 'passed', 'sql': 'passed', 'cleanup': 'passed',
+               'writers_exited': True}
         probe = {'uri': request['qualification_probe_uri'], 'sha256': '0'*64,
                  **{k: {'ok': True} for k in ('put','get','delete')}, 'stat': {'ok': True, 'status': 404, 'exists': False}}
-        image = {k: self.candidate[k] for k in ('uid','gid','sdk_python','home')}
+        image = {k: self.candidate[k] for k in ('uid','gid','sdk_python','home','preparation_sha')}
         image['images'] = {name: ref['id'] for name, ref in self.candidate['images'].items()}
         if selected.get('storage_layout') == 'system-tools':
             request.update(storage_layout='system-tools', data_disk_size_gib=selected['data_disks'][0]['Size'])
@@ -132,8 +218,12 @@ class BindingTests(unittest.TestCase):
         files = {'request.json': request, 'end.json': end, 'image-reuse.json': image, 'sdk-probe.json': probe, 'fixture.json': fixture}
         output = io.BytesIO()
         with tarfile.open(fileobj=output, mode='w:gz') as archive:
-            for key, content in {**{k: json.dumps(v).encode() for k, v in files.items()}, 'workload.log': b'',
-                                 'events.jsonl': json.dumps(evt).encode()+b'\n' if q3 else b''}.items():
+            members = {k: json.dumps(v).encode() for k, v in files.items()}
+            members['workload.log'] = b''
+            members['events.jsonl'] = json.dumps({**identity, 'kind': 'sql_exit'}).encode() + b'\n'
+            if step_count is not None:
+                members['verified-steps.jsonl'] = (json.dumps(evt).encode() + b'\n') * step_count
+            for key, content in members.items():
                 entry = tarfile.TarInfo(key)
                 entry.size = len(content)
                 archive.addfile(entry, io.BytesIO(content))
@@ -141,20 +231,36 @@ class BindingTests(unittest.TestCase):
         reference = {'key': self.cfg['oss']['prefix']+'/dev-tasks/'+request['task']+'/evidence.tar.gz',
                      'sha256': hashlib.sha256(payload).hexdigest()}
         self.store.put(reference['key'], payload, write_once=True)
-        return {'archive': 'verified', 'evidence': reference, 'passed': True, 'instance_id': instance, 'sha': self.sha}
+        return {**identity, 'archive': 'verified', 'evidence': reference, 'passed': True, 'instance_id': instance}
 
-    def qualify(self, *, q3=True):
+    def qualify(self, *, step_count=1, rows=None):
         identifier = 'i-qualifier-' + str(self.cfg['template']['version'])
         def run(warm, ecs, store, **kw):
             self.assertEqual((kw['test'], kw['qualify']), ('oss-smoke', True))
             opening = cloud.open_attempt(warm, store, kw['task'], True, lambda: NOW)
             cloud.validate_launch(warm, ecs, store, opening)
             self.assertEqual(warm['template']['version'], self.cfg['template']['version'])
-            return self.archive(opening['image_binding'], identifier, q3=q3)
+            return self.archive(opening['image_binding'], identifier, step_count=step_count, rows=rows)
         clean = {'compute': 'released', 'instance_id': identifier, 'archive': 'verified'}
         with patch.object(dev_image, 'run_dev', side_effect=run), patch.object(dev_image, 'close_dev', return_value=clean):
             return dev_image.qualify(self.cfg, self.api, self.store, image_id='m-import', source=Path(self.tmp),
                                      sha=self.sha, evidence_root=self.tmp)
+
+    def test_new_runtime_qualifies_the_same_capture_without_reusing_another_proof(self):
+        self.register()
+        first = self.qualify()
+        self.cfg.data['preparation_sha'] = 'd' * 40
+        warm, _ = self.select()
+        opening = cloud.open_attempt(warm, self.store, 'other-runtime', False, lambda: NOW)
+        with self.assertRaisesRegex(ValueError, 'no matching qualified release'):
+            cloud.validate_launch(warm, self.api, self.store, opening)
+        second = self.qualify()
+        self.assertNotEqual(first['preparation_sha'], second['preparation_sha'])
+        self.assertEqual(second['qualification']['image_preparation_sha'], self.candidate['preparation_sha'])
+        self.assertEqual(second['preparation_sha'], 'd' * 40)
+        self.assertEqual(first['binding_sha256'], second['binding_sha256'])
+        cloud.validate_launch(warm, self.api, self.store, opening)
+        self.assertEqual(second, self.qualify())
 
     def test_import_source_and_qualification_target_are_independent(self):
         self.assertEqual(self.register()['compute'], 'retained')
@@ -203,8 +309,31 @@ class BindingTests(unittest.TestCase):
     def test_missing_actual_verified_query_cannot_publish_a_target_release(self):
         self.register()
         with self.assertRaisesRegex(ValueError, 'verified OSS query result'):
-            self.qualify(q3=False)
+            self.qualify(step_count=None)
         self.assertFalse(any(k.endswith('/qualified.json') for k in self.store.values))
+
+    def test_duplicate_query_results_cannot_qualify_the_image(self):
+        self.register()
+        with self.assertRaisesRegex(ValueError, 'verified OSS query result'):
+            self.qualify(step_count=2)
+
+    def test_empty_step_stream_cannot_qualify_the_image(self):
+        self.register()
+        with self.assertRaisesRegex(ValueError, 'verified OSS query result'):
+            self.qualify(step_count=0)
+
+    def test_wrong_query_rows_cannot_qualify_the_image(self):
+        self.register()
+        with self.assertRaisesRegex(ValueError, 'verified OSS query result'):
+            self.qualify(rows=[['1', 'alpha'], ['2', 'beta'], ['3', 'wrong']])
+
+    def test_result_from_another_round_cannot_qualify_the_image(self):
+        self.register()
+        _, target = self.select()
+        run = self.archive(target, 'i-qualifier')
+        archive = self.store.get(run['evidence']['key'])
+        with self.assertRaisesRegex(ValueError, 'different request'):
+            dev_image.qualification_proof(archive, self.candidate, dict(run, round=2), self.cfg['preparation_sha'], target)
 
     def test_image_free_numeric_template_does_not_assign_an_ecs_base_to_an_import(self):
         self.api.templates[5]['ImageId'] = ''

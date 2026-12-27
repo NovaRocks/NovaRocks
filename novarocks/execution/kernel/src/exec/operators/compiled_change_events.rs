@@ -78,7 +78,7 @@ struct EventPlan {
     assigned: Vec<Option<AssignedValue>>,
 }
 
-pub struct CompiledChangeEventProcessorFactory {
+pub struct ChangeEventOperatorFactory {
     name: String,
     node: ProgramNodeId,
     program: Arc<LocalProgram>,
@@ -89,7 +89,7 @@ pub struct CompiledChangeEventProcessorFactory {
     error: Arc<RuntimeErrorState>,
 }
 
-impl CompiledChangeEventProcessorFactory {
+impl ChangeEventOperatorFactory {
     pub(crate) fn try_new(
         program: Arc<LocalProgram>,
         node: ProgramNodeId,
@@ -229,13 +229,13 @@ impl CompiledChangeEventProcessorFactory {
     }
 }
 
-impl OperatorFactory for CompiledChangeEventProcessorFactory {
+impl OperatorFactory for ChangeEventOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
 
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(CompiledChangeEventProcessor {
+        Box::new(Transform::hydrating(ChangeEventOperator {
             name: self.name.clone(),
             program: Arc::clone(&self.program),
             sites: self.sites.clone(),
@@ -254,7 +254,7 @@ impl OperatorFactory for CompiledChangeEventProcessorFactory {
     }
 }
 
-struct CompiledChangeEventProcessor {
+struct ChangeEventOperator {
     name: String,
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
@@ -321,7 +321,7 @@ impl From<ChangeEventFailure> for ExecutionFailure {
     }
 }
 
-impl CompiledChangeEventProcessor {
+impl ChangeEventOperator {
     fn alive(&self) -> ExecutionResult<()> {
         if self.failed {
             Err(ChangeEventFailure::AlreadyFailed.into())
@@ -470,7 +470,7 @@ impl CompiledChangeEventProcessor {
     }
 }
 
-impl OperatorLifecycle for CompiledChangeEventProcessor {
+impl OperatorLifecycle for ChangeEventOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -504,36 +504,21 @@ impl OperatorLifecycle for CompiledChangeEventProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn name(&self) -> &str {
         &self.name
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.input = None;
-        self.instances = None;
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.failed = true;
-        self.input = None;
-        self.instances = None;
-    }
 }
 
-impl InputEncodingPolicy for CompiledChangeEventProcessor {}
-impl TransformKernel for CompiledChangeEventProcessor {
+impl InputEncodingPolicy for ChangeEventOperator {}
+impl TransformKernel for ChangeEventOperator {
     fn apply(
         &mut self,
         _: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
         self.alive()?;
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         self.output
             .as_ref()
             .ok_or(ConstructionFailure::MissingOwner)?;

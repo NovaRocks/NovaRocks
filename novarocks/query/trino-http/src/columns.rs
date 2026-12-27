@@ -258,6 +258,7 @@ struct ScalarInfo {
 }
 enum TypeInfo<'a> {
     Scalar(ScalarInfo),
+    QDigest(&'static str),
     Array(&'a novarocks_result_types::RenderField),
     Map(
         &'a novarocks_result_types::RenderField,
@@ -320,7 +321,14 @@ fn type_info(ty: &RenderType, facts: TrinoJsonFacts) -> Result<TypeInfo<'_>, Col
             })
         }
         N::Binary => plain("varbinary"),
+        N::HyperLogLog => plain("HyperLogLog"),
+        N::QDigestBigint => TypeInfo::QDigest("bigint"),
+        N::QDigestReal => TypeInfo::QDigest("real"),
+        N::QDigestDouble => TypeInfo::QDigest("double"),
+        N::TDigest => plain("tdigest"),
+        N::SetDigest => plain("SetDigest"),
         N::Uuid => plain("uuid"),
+        N::Color => plain("color"),
         N::Date => plain("date"),
         N::Time { unit } | N::Timestamp { unit, .. } => {
             let (raw_type, keyword, suffix) = match ty {
@@ -451,6 +459,7 @@ fn signature_construction_backing(
     let mut bytes = 0;
     match type_info(ty, facts)? {
         TypeInfo::Scalar(info) => add_backing(&mut bytes, argument_backing(info.argument_count)?)?,
+        TypeInfo::QDigest(_) => add_backing(&mut bytes, argument_backing(1)?)?,
         TypeInfo::Array(child) => {
             add_backing(&mut bytes, argument_backing(1)?)?;
             add_backing(
@@ -493,6 +502,11 @@ fn exact_signature(
                 arguments.push(ClientTypeArgument::Long(*value));
             }
             signature(info.raw_type, arguments)
+        }
+        TypeInfo::QDigest(domain) => {
+            let mut arguments = exact_vec(1)?;
+            arguments.push(ClientTypeArgument::Type(signature(domain, Vec::new())));
+            signature("qdigest", arguments)
         }
         TypeInfo::Array(child) => {
             let mut arguments = exact_vec(1)?;
@@ -638,6 +652,7 @@ fn write_type_name(out: &mut impl Write, ty: &RenderType, facts: TrinoJsonFacts)
                 }
             }
         },
+        TypeInfo::QDigest(domain) => write!(out, "qdigest({domain})"),
         TypeInfo::Array(child) => {
             out.write_str("array(")?;
             write_type_name(out, &child.render_type, facts)?;
@@ -864,6 +879,83 @@ mod tests {
             json!({"rawType":"decimal","arguments":[{"kind":"LONG","value":10},{"kind":"LONG","value":2}]})
         );
     }
+    #[test]
+    fn hyperloglog_and_tdigest_retain_their_names_and_signatures_at_every_depth() {
+        use RenderType as N;
+        for (render, name) in [
+            (N::HyperLogLog, "HyperLogLog"),
+            (N::TDigest, "tdigest"),
+            (N::SetDigest, "SetDigest"),
+        ] {
+            let types = vec![render.clone(), N::Binary, N::List(Box::new(field(render)))];
+            let columns = columns(&schema(types, TrinoJsonFacts::default())).unwrap();
+            let leaf = json!({"rawType": name, "arguments": []});
+            assert_eq!(columns[0].type_name, name);
+            assert_eq!(
+                serde_json::to_value(&columns[0].type_signature).unwrap(),
+                leaf
+            );
+            assert_eq!(columns[1].type_name, "varbinary");
+            assert_eq!(columns[2].type_name, format!("array({name})"));
+            let nested = serde_json::to_value(&columns[2].type_signature).unwrap();
+            assert_eq!(nested["arguments"][0]["value"], leaf);
+        }
+    }
+
+    #[test]
+    fn color_columns_keep_the_nominal_type_inside_arrays_and_histograms() {
+        use RenderType as N;
+        let fields = vec![
+            N::Color,
+            N::List(Box::new(field(N::Color))),
+            N::Map {
+                key: Box::new(RenderField {
+                    nullable: false,
+                    ..field(N::Color)
+                }),
+                value: Box::new(field(N::SignedInteger(64))),
+            },
+        ];
+        let projected = assert_exact_construction(&schema(fields, TrinoJsonFacts::default()));
+        let leaf = json!({"rawType": "color", "arguments": []});
+        assert_eq!(projected[0].type_name, "color");
+        assert_eq!(
+            serde_json::to_value(&projected[0].type_signature).unwrap(),
+            leaf
+        );
+        assert_eq!(projected[1].type_name, "array(color)");
+        assert_eq!(projected[2].type_name, "map(color, bigint)");
+        for column in &projected[1..] {
+            let nested = serde_json::to_value(&column.type_signature).unwrap();
+            assert_eq!(nested["arguments"][0]["value"], leaf);
+        }
+    }
+
+    #[test]
+    fn qdigest_projects_a_type_argument_in_direct_and_nested_columns() {
+        use RenderType as N;
+        for (ty, domain) in [
+            (N::QDigestBigint, "bigint"),
+            (N::QDigestReal, "real"),
+            (N::QDigestDouble, "double"),
+        ] {
+            let fields = vec![ty.clone(), N::List(Box::new(field(ty)))];
+            let projected = assert_exact_construction(&schema(fields, TrinoJsonFacts::default()));
+            let leaf = json!({
+                "rawType": "qdigest",
+                "arguments": [{"kind": "TYPE", "value": {"rawType": domain, "arguments": []}}]
+            });
+            assert_eq!(projected[0].type_name, format!("qdigest({domain})"));
+            assert_eq!(
+                serde_json::to_value(&projected[0].type_signature).unwrap(),
+                leaf
+            );
+            assert_eq!(projected[1].type_name, format!("array(qdigest({domain}))"));
+            let array = serde_json::to_value(&projected[1].type_signature).unwrap();
+            assert_eq!(array["arguments"][0]["value"], leaf);
+        }
+    }
+
     #[test]
     fn presentation_capabilities_apply_recursively_to_types_and_signatures() {
         let ty = RenderType::Struct(vec![

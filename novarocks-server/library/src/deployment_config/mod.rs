@@ -32,6 +32,7 @@ mod impact;
 mod plugins;
 mod report;
 mod resource;
+mod resource_groups;
 pub(crate) use resource::protection_request;
 mod role_directory;
 mod value;
@@ -44,8 +45,6 @@ pub use catalog_declaration::{
     IcebergRoleInputs, PreparedIcebergDeclaration, prepare_iceberg_catalog_definition,
 };
 pub use catalog_files::CatalogFiles;
-#[cfg(test)]
-pub use catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 pub use catalog_scope_files::{
     ICEBERG_DATA_SCOPE_FILE, ICEBERG_METADATA_SCOPE_FILE, prepare_iceberg_ecs_scopes,
 };
@@ -54,11 +53,12 @@ pub use declarations::{
     DeclarationRegistry, DefaultPolicy, Policy, PropertyDeclaration, RegistryError, Roles,
     ValueSyntax,
 };
+pub(crate) use plugins::prepare_role_plugins;
 pub(crate) use report::LauncherOverride;
 pub use report::{
-    DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact, PluginReport,
-    PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus, ReferenceUse,
-    RuntimeState, Source,
+    ContentOrigin, DefaultSource, Diagnostic, DiagnosticKind, EffectiveReport, FilePurpose, Impact,
+    PluginReport, PluginState, PropertiesFailure, PropertyDefault, PropertyReport, PropertyStatus,
+    ReferenceUse, RuntimeState, Source,
 };
 pub use resource::{
     CapacityBasis, ConstraintKind, ProtectionConstraint, ProtectionKey, ProtectionMetric,
@@ -70,3 +70,14 @@ pub(crate) use role_directory::{
     DEFAULT_COORDINATOR_HINT, RoleDirectory, RoleObservation, RoleValue, cli_source,
     process_data_dir,
 };
+
+/// Exercise the production byte parser and deployment checks in cross-crate tests.
+#[cfg(novarocks_dev_controls)]
+pub fn resource_group_manager_for_test(
+    bytes: &[u8],
+) -> Result<
+    std::sync::Arc<dyn novarocks_query_admission::ConfigurationManager>,
+    novarocks_file_resource_groups::ContentError,
+> {
+    resource_groups::prepare(bytes).map_err(|(_, error)| error)
+}

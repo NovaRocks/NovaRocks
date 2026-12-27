@@ -20,14 +20,12 @@ use super::*;
 use std::collections::{BTreeMap, BTreeSet};
 
 use arrow_schema::DataType;
-use novarocks_connector_types::{
-    ConnectorCodecCategory, ConnectorEncodedPayload, MAX_CONNECTOR_WRITE_TARGETS,
-};
+use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
 
 use crate::{
-    AggregatePhase, Distribution, ExprKind, Fragment, FrozenCallError, FunctionKind, NodeId,
-    NodeKind, PhysicalNode, ProviderColumnReference, ProviderReadReference, Relation, RootOrdinal,
-    RowMultiplicity, ValueDef, ValueId, ValueOrigin,
+    AggregatePhase, ConnectorColumnReference, ConnectorReadReference, Distribution, Fragment,
+    FunctionKind, NodeId, NodeKind, PhysicalNode, Relation, RootOrdinal, RowMultiplicity, ValueDef,
+    ValueId, ValueOrigin,
 };
 
 pub(crate) fn writer_result_proof_matches_finish(
@@ -127,12 +125,12 @@ pub(crate) fn validate_value(
             }
         }
 
-        ValueOrigin::ProviderField { scan_node, field } => {
+        ValueOrigin::ConnectorField { scan_node, field } => {
             match fragment.nodes().get(scan_node) {
                 Some(node) if matches!(node.kind, NodeKind::Scan { .. }) => {}
                 Some(_) => errors.push(ValidationError::new(
                     &path,
-                    "provider field origin does not reference a scan node",
+                    "connector field origin does not reference a scan node",
                 )),
                 None => errors.push(ValidationError::new(
                     &path,
@@ -198,7 +196,7 @@ pub(crate) fn validate_value(
                 if actual == phase
                     && matches!(
                         phase,
-                        AggregatePhase::Partial { .. } | AggregatePhase::Intermediate { .. }
+                        AggregatePhase::Partial | AggregatePhase::Intermediate
                     ) => {}
             Some(_) => errors.push(ValidationError::new(
                 &path,
@@ -210,7 +208,7 @@ pub(crate) fn validate_value(
             )),
         },
         ValueOrigin::AggregateResult { call } => match aggregate_calls.get(call) {
-            Some(AggregatePhase::Single | AggregatePhase::Final { .. }) => {}
+            Some(AggregatePhase::Single | AggregatePhase::Final) => {}
             Some(_) => errors.push(ValidationError::new(
                 &path,
                 "aggregate result origin references an intermediate-state call",
@@ -412,9 +410,9 @@ pub(crate) fn validate_node_output_closure(
     }
     let exact = match &node.kind {
         NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } => {
-            validate_scan_output_coverage(node, provider_outputs, path, errors);
+            validate_scan_output_coverage(node, connector_outputs, path, errors);
             None
         }
         NodeKind::Filter { .. }
@@ -465,10 +463,7 @@ pub(crate) fn validate_node_output_closure(
                     .collect(),
             )
         }
-        // The explicit output port orders Unpivot's independently assigned
-        // roles. validate_unpivot proves exact, distinct role coverage; the
-        // value-origin checks below still bind every produced port ordinal.
-        NodeKind::Unpivot { .. } => None,
+
         NodeKind::TableFunction { outputs, .. } => {
             Some(outputs.iter().map(|output| output.value()).collect())
         }
@@ -554,12 +549,12 @@ pub(crate) fn validate_node_output_closure(
 
 pub(crate) fn validate_scan_output_coverage(
     node: &PhysicalNode,
-    provider_outputs: &[(ProviderColumnReference, ValueId)],
+    connector_outputs: &[(ConnectorColumnReference, ValueId)],
     path: &str,
     errors: &mut ValidationContext,
 ) {
     let expected = ValuePortIndex::new(
-        &provider_outputs
+        &connector_outputs
             .iter()
             .map(|(_, value)| *value)
             .collect::<Vec<_>>(),
@@ -568,7 +563,7 @@ pub(crate) fn validate_scan_output_coverage(
     if actual.occurrences != expected.occurrences {
         errors.push(ValidationError::new(
             path,
-            "scan output port does not exactly cover its provider value occurrences",
+            "scan output port does not exactly cover its connector value occurrences",
         ));
     }
 }
@@ -723,7 +718,7 @@ pub(crate) fn value_origin_allowed(
             ValueOrigin::JoinMark { node: owner },
         ) => *owner == node.id,
 
-        (NodeKind::Scan { .. }, ValueOrigin::ProviderField { scan_node, .. }) => {
+        (NodeKind::Scan { .. }, ValueOrigin::ConnectorField { scan_node, .. }) => {
             *scan_node == node.id
         }
         (
@@ -773,7 +768,6 @@ pub(crate) fn value_origin_allowed(
             | NodeKind::Values { .. }
             | NodeKind::SystemRelation { .. }
             | NodeKind::Repeat { .. }
-            | NodeKind::Unpivot { .. }
             | NodeKind::GenerateSeries { .. }
             | NodeKind::TableFunction { .. }
             | NodeKind::ChangeEventExpand { .. }
@@ -841,22 +835,22 @@ pub(crate) fn validate_node_semantics(
     match &node.kind {
         NodeKind::Scan {
             relation,
-            provider_outputs,
+            connector_outputs,
             residuals,
             ..
         } => {
-            validate_relation(fragment, node, relation, path, errors);
-            if provider_outputs.len() != relation.schema().len() {
+            validate_relation(fragment, relation, path, errors);
+            if connector_outputs.len() != relation.schema().len() {
                 errors.push(ValidationError::new(
                     path,
-                    "provider output mapping does not cover the exact relation schema",
+                    "connector output mapping does not cover the exact relation schema",
                 ));
             }
-            for ((column, value), field) in provider_outputs.iter().zip(relation.schema()) {
+            for ((column, value), field) in connector_outputs.iter().zip(relation.schema()) {
                 if column != &field.column {
                     errors.push(ValidationError::new(
                         path,
-                        "provider output column differs from the relation schema ordinal",
+                        "connector output column differs from the relation schema ordinal",
                     ));
                 }
                 match fragment.values().get(value) {
@@ -864,12 +858,12 @@ pub(crate) fn validate_node_semantics(
                         if definition.ty == field.ty
                             && matches!(
                                 &definition.origin,
-                                ValueOrigin::ProviderField { scan_node, field: origin }
+                                ValueOrigin::ConnectorField { scan_node, field: origin }
                                     if *scan_node == node.id && origin == column
                             ) => {}
                     Some(_) => errors.push(ValidationError::new(
                         path,
-                        "provider output value has inconsistent type or origin",
+                        "connector output value has inconsistent type or origin",
                     )),
                     None => require_value(fragment, *value, path, errors),
                 }
@@ -877,7 +871,7 @@ pub(crate) fn validate_node_semantics(
             for residual in residuals {
                 require_boolean_expression(fragment, node, *residual, path, errors);
             }
-            validate_scan_predicate_contract(fragment, node.id, relation, residuals, path, errors);
+            validate_scan_predicate_contract(fragment, node.id, residuals, path, errors);
         }
         NodeKind::Filter { predicates } => {
             if predicates.is_empty() {
@@ -1305,7 +1299,7 @@ pub(crate) fn validate_node_semantics(
                     "TopN limit and offset overflow the row-count domain",
                 ));
             }
-            if matches!(phase, crate::TopNPhase::Partial { .. }) && *offset != 0 {
+            if matches!(phase, crate::TopNPhase::Partial) && *offset != 0 {
                 errors.push(ValidationError::new(
                     path,
                     "partial TopN cannot apply an offset before global completion",
@@ -1584,7 +1578,7 @@ pub(crate) fn validate_node_semantics(
                 if field.provider_name.is_empty() {
                     errors.push(ValidationError::new(
                         path,
-                        "table writer target field has an empty provider name",
+                        "table writer target field has an empty connector name",
                     ));
                 }
                 if !target_tokens.insert(&field.token) {
@@ -1597,7 +1591,7 @@ pub(crate) fn validate_node_semantics(
                     // A field states the type its target accepts, and the
                     // value it reads must have the same complete shape. NULL
                     // differences are row obligations of the constructing
-                    // writer projection, before Provider I/O.
+                    // writer projection, before Connector I/O.
                     Some(value)
                         if !super::write_assignment_projection_matches(
                             &value.ty,
@@ -1643,12 +1637,6 @@ pub(crate) fn validate_node_semantics(
                 errors.push(ValidationError::new(
                     path,
                     "table finish target ordinals must be non-empty and strictly increasing",
-                ));
-            }
-            if spec.expected_target_ordinals.len() > MAX_CONNECTOR_WRITE_TARGETS {
-                errors.push(ValidationError::resource_limit(
-                    path,
-                    "table finish target count exceeds the connector contract bound",
                 ));
             }
             validate_writer_schema(
@@ -1776,15 +1764,7 @@ pub(crate) fn validate_node_semantics(
                 path,
                 errors,
             );
-            if spec.final_aggregates.is_empty() != spec.grouped_unpivot.is_none() {
-                errors.push(ValidationError::new(
-                    path,
-                    "table finish final aggregates and grouped Unpivot must be both absent or both present",
-                ));
-            }
-            if let Some(unpivot) = &spec.grouped_unpivot {
-                validate_writer_grouped_unpivot(fragment, node.id, spec, unpivot, path, errors);
-            }
+            validate_writer_statistics_targets(fragment, spec, path, errors);
         }
         NodeKind::TableFunction {
             function,
@@ -2366,7 +2346,6 @@ pub(crate) fn validate_node_semantics(
                 }
             }
         }
-        NodeKind::Unpivot { spec } => validate_unpivot(fragment, node, indexes, spec, path, errors),
     }
 }
 
@@ -2382,15 +2361,8 @@ pub(crate) fn validate_aggregate_value_inputs(
     validate_aggregate_arguments(fragment, node.id, binding, args, order_by, path, errors);
 }
 
-/// An ordering key reads the rows the node receives.
-///
-/// A key written as a column names one of them directly, and that value has
-/// to be on the child's port. A key written as an expression -- `ORDER BY
-/// coalesce(a, b)`, or the merged column a FULL OUTER `USING` produces -- is
-/// evaluated here over the same rows, and the values it reaches are checked
-/// with every other expression this node owns. What such a node cannot do is
-/// claim an ordering, because there is no value to name it by; that is
-/// decided where its properties are.
+/// Relation keys name values produced by the child. Computations are
+/// projected there before the planner publishes any ordering property.
 pub(crate) fn validate_ordering_expressions(
     fragment: &Fragment,
     node: &PhysicalNode,
@@ -2401,10 +2373,21 @@ pub(crate) fn validate_ordering_expressions(
 ) {
     let input_values = node.inputs.first().and_then(|input| indexes.output(*input));
     for key in ordering {
-        let Some(value) = crate::expression_value(fragment, node.id, key.expr) else {
+        let Some(root) = fragment.root_expression(node.id, key.expr) else {
+            // The node unit reports a missing root with its original ordinal.
             continue;
         };
-        if !input_values.is_some_and(|input| input.contains(&value)) {
+        if !crate::OrderedComparisonAlgorithm::ScalarOrderV1.supports_value_type(&root.ty) {
+            errors.push(ValidationError::new(
+                path,
+                "physical ordering key type is not orderable",
+            ));
+        }
+        if !root
+            .kind
+            .input_value()
+            .is_some_and(|value| input_values.is_some_and(|input| input.contains(&value)))
+        {
             errors.push(ValidationError::new(
                 path,
                 "physical ordering key must be a direct value from the exact child port",
@@ -2426,20 +2409,6 @@ pub(crate) fn validate_partition_ordering(
             path,
             "partitioned ordering requires at least one partition key",
         ));
-    }
-    for (ordinal, key) in partition_by.iter().enumerate() {
-        if fragment
-            .root_expression(node.id, key.expr)
-            .is_some_and(|expression| expression.ty.value_type().contains_json_leaf())
-        {
-            errors.push(ValidationError::new(
-                path,
-                format!(
-                    "Partition ordering key {} contains a JSON value",
-                    ordinal + 1
-                ),
-            ));
-        }
     }
     validate_ordering_expressions(fragment, node, indexes, partition_by, path, errors);
 }
@@ -2464,7 +2433,7 @@ pub(crate) fn validate_writer_schema(
     };
     let valid_width = match contract {
         WriterRelationContract::Multiplex => schema.fields.len() >= 4,
-        WriterRelationContract::RootResult => schema.fields.len() == 12,
+        WriterRelationContract::RootResult => schema.fields.len() >= 8,
     };
     if schema.revision != expected_revision || !valid_width {
         errors.push(ValidationError::new(
@@ -2555,14 +2524,15 @@ pub(crate) fn writer_relation_field_matches(
             crate::WriterRelationFieldRole::RowCount => 2,
             crate::WriterRelationFieldRole::CommitFragment => 3,
             crate::WriterRelationFieldRole::Auxiliary => match field.name.as_ref() {
-                "input_fields" => 4,
-                "blob_type" => 5,
-                "body" => 6,
-                "properties" => 7,
-                "requested" => 8,
-                "matched" => 9,
-                "insufficient_keys" => 10,
-                "insufficient_fingerprint" => 11,
+                "requested" => 4,
+                "matched" => 5,
+                "insufficient_keys" => 6,
+                "insufficient_fingerprint" => 7,
+                name if actual_ordinal >= 8
+                    && name == format!("statistics_{}", actual_ordinal - 8) =>
+                {
+                    actual_ordinal
+                }
                 _ => return false,
             },
         },
@@ -2596,47 +2566,14 @@ pub(crate) fn writer_relation_field_matches(
                 && field.role == crate::WriterRelationFieldRole::CommitFragment
                 && super::value_binding_is_primitive(&field.ty, &DataType::Binary, true)
         }
-        (WriterRelationContract::RootResult, 4) => {
-            matches!(
-                &field.ty.data_type(),
-                DataType::List(item)
-                    if item.name() == "item"
-                        && item.data_type() == &DataType::Int32
-                        && !item.is_nullable()
-                        && item.metadata().is_empty()
-            ) && field.ty.nullable()
-        }
-        (WriterRelationContract::RootResult, 5) => {
-            super::value_binding_is_primitive(&field.ty, &DataType::Utf8, true)
-        }
-        (WriterRelationContract::RootResult, 6) => {
-            super::value_binding_is_primitive(&field.ty, &DataType::Binary, true)
-        }
-        (WriterRelationContract::RootResult, 8..=10) => {
+        (WriterRelationContract::RootResult, 4..=6) => {
             super::value_binding_is_primitive(&field.ty, &DataType::Int64, true)
         }
-        (WriterRelationContract::RootResult, 11) => {
+        (WriterRelationContract::RootResult, 7) => {
             super::value_binding_is_primitive(&field.ty, &DataType::FixedSizeBinary(16), true)
         }
-        (WriterRelationContract::RootResult, 7) => {
-            matches!(
-                &field.ty.data_type(),
-                DataType::Map(entries, false)
-                    if entries.name() == "entries"
-                        && !entries.is_nullable()
-                        && entries.metadata().is_empty()
-                        && matches!(entries.data_type(), DataType::Struct(fields)
-                            if fields.len() == 2
-                                && fields[0].name() == "key"
-                                && fields[0].data_type() == &DataType::Utf8
-                                && !fields[0].is_nullable()
-                                && fields[0].metadata().is_empty()
-                                && fields[1].name() == "value"
-                                && fields[1].data_type() == &DataType::Utf8
-                                && !fields[1].is_nullable()
-                                && fields[1].metadata().is_empty())
-            ) && field.ty.nullable()
-                && super::value_has_plain_string_map_semantics(&field.ty)
+        (WriterRelationContract::RootResult, 8..) => {
+            super::value_binding_is_primitive(&field.ty, &DataType::Binary, true)
         }
         _ => false,
     }
@@ -2673,7 +2610,7 @@ pub(crate) fn validate_writer_aggregates(
             continue;
         }
         let expected_input = match call.binding.phase {
-            AggregatePhase::Single | AggregatePhase::Partial { .. } => {
+            AggregatePhase::Single | AggregatePhase::Partial => {
                 match call.binding.function.argument_types.first() {
                     Some(crate::FunctionArgumentType::Value(value)) => Some(value),
                     Some(
@@ -2689,7 +2626,7 @@ pub(crate) fn validate_writer_aggregates(
                     }
                 }
             }
-            AggregatePhase::Intermediate { .. } | AggregatePhase::Final { .. } => {
+            AggregatePhase::Intermediate | AggregatePhase::Final => {
                 call.binding.intermediate_type()
             }
         };
@@ -2768,561 +2705,92 @@ pub(crate) fn validate_writer_aggregate_ports(
     }
 }
 
-pub(crate) fn validate_unpivot(
+fn validate_writer_statistics_targets(
     fragment: &Fragment,
-    node: &PhysicalNode,
-    indexes: &FragmentValidationIndexes,
-    spec: &crate::UnpivotSpec,
-    path: &str,
-    errors: &mut ValidationContext,
-) {
-    if spec.mappings.is_empty() {
-        errors.push(ValidationError::new(path, "unpivot requires mappings"));
-    }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
-        return;
-    }
-    let child_values = indexes
-        .visible_input(node.id)
-        .expect("every fragment node has one indexed visible-input port");
-    let mut output_roles = BTreeSet::new();
-    for (input, output) in &spec.passthrough {
-        require_value(fragment, *input, path, errors);
-        require_value(fragment, *output, path, errors);
-        if !child_values.contains(input) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot passthrough input is absent from its exact child output",
-            ));
-        }
-        if !output_roles.insert(*output) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot output roles contain a duplicate value",
-            ));
-        }
-        if let (Some(input), Some(output)) =
-            (fragment.values().get(input), fragment.values().get(output))
-            && input.ty != output.ty
-        {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot passthrough changes the value type",
-            ));
-        }
-    }
-    require_value(fragment, spec.value_output, path, errors);
-    if !output_roles.insert(spec.value_output) {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot output roles contain a duplicate value",
-        ));
-    }
-    for value in &spec.literal_outputs {
-        require_value(fragment, *value, path, errors);
-        if !output_roles.insert(*value) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot output roles contain a duplicate value",
-            ));
-        }
-    }
-    let port_values = node.output.columns.iter().copied().collect::<BTreeSet<_>>();
-    if port_values.len() != node.output.columns.len() || port_values != output_roles {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot output roles do not exactly cover the node output port",
-        ));
-    }
-    let mut value_nullable = false;
-    let mut literal_nullable = vec![false; spec.literal_outputs.len()];
-    for mapping in &spec.mappings {
-        require_value(fragment, mapping.input, path, errors);
-        if !child_values.contains(&mapping.input) {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot mapping input is absent from its exact child output",
-            ));
-        }
-        if let (Some(input), Some(output)) = (
-            fragment.values().get(&mapping.input),
-            fragment.values().get(&spec.value_output),
-        ) {
-            if !super::value_bindings_match_ignoring_root_nullability(&input.ty, &output.ty) {
-                errors.push(ValidationError::new(
-                    path,
-                    "unpivot mapping input type differs from its value output",
-                ));
-            }
-            value_nullable |= input.ty.nullable();
-        }
-        if mapping.constants.len() != spec.literal_outputs.len() {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot constant width differs from literal output width",
-            ));
-        }
-        for (index, (constant, output)) in mapping
-            .constants
-            .iter()
-            .zip(&spec.literal_outputs)
-            .enumerate()
-        {
-            if let Some(nullable) = validate_unpivot_constant(
-                fragment, node, constant, *output, "unpivot", path, errors,
-            ) {
-                literal_nullable[index] |= nullable;
-            }
-        }
-    }
-    if fragment
-        .values()
-        .get(&spec.value_output)
-        .is_some_and(|output| output.ty.nullable() != value_nullable)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot value output nullability differs from its mapping inputs",
-        ));
-    }
-    for (output, nullable) in spec.literal_outputs.iter().zip(literal_nullable) {
-        if fragment
-            .values()
-            .get(output)
-            .is_some_and(|output| output.ty.nullable() != nullable)
-        {
-            errors.push(ValidationError::new(
-                path,
-                "unpivot literal output nullability differs from its constants",
-            ));
-        }
-    }
-}
-
-pub(crate) fn validate_writer_grouped_unpivot(
-    fragment: &Fragment,
-    owner: NodeId,
     finish: &crate::WriterFinishSpec,
-    spec: &crate::WriterGroupedUnpivotSpec,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if finish.final_aggregates.is_empty() || spec.mappings.is_empty() {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot requires final aggregates and mappings",
-        ));
-    }
-    if !validate_unpivot_resource_limits(
-        fragment,
-        spec.mappings.len(),
-        spec.mappings
-            .iter()
-            .map(|mapping| mapping.constants.as_ref()),
-        spec.max_output_rows,
-        spec.max_output_bytes,
-        path,
-        errors,
-    ) {
-        return;
-    }
-
-    let input_values = finish
-        .input_schema
-        .fields
-        .iter()
-        .map(|field| field.value)
-        .collect::<BTreeSet<_>>();
-    let output_fields = finish
-        .output_schema
-        .fields
-        .iter()
-        .map(|field| (field.value, field.role))
-        .collect::<BTreeMap<_, _>>();
-    let aggregate_outputs = finish
+    let outputs = finish
         .final_aggregates
         .iter()
         .map(|call| call.output)
         .collect::<BTreeSet<_>>();
-    let write_targets = finish
-        .expected_target_ordinals
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>();
-    let statistics_targets = spec
-        .statistics_target_ordinals
-        .iter()
-        .copied()
-        .collect::<BTreeSet<_>>();
-    if spec.statistics_target_ordinals.is_empty()
-        || statistics_targets.len() != spec.statistics_target_ordinals.len()
-        || spec
-            .statistics_target_ordinals
-            .windows(2)
-            .any(|pair| pair[0] >= pair[1])
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot statistics target ordinals must be non-empty and strictly increasing",
-        ));
-    }
-    if !statistics_targets.is_subset(&write_targets) {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot statistics targets are not write targets",
-        ));
-    }
-
-    if !input_values.contains(&spec.grouping_input) {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot grouping input is absent from the finish input schema",
-        ));
-    }
-    if finish
-        .input_schema
-        .fields
-        .iter()
-        .find(|field| field.value == spec.grouping_input)
-        .is_none_or(|field| field.role != crate::WriterRelationFieldRole::TargetOrdinal)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot grouping input is not the finish target ordinal field",
-        ));
-    }
-    for (label, value) in [
-        ("grouping input", spec.grouping_input),
-        ("grouping output", spec.grouping_output),
-    ] {
-        match fragment.values().get(&value) {
-            Some(definition)
-                if super::value_binding_is_primitive(&definition.ty, &DataType::Int32, false) => {}
-            Some(_) => errors.push(ValidationError::new(
-                path,
-                format!("writer grouped Unpivot {label} must be non-null Int32"),
-            )),
-            None => require_value(fragment, value, path, errors),
-        }
-    }
-    match fragment.values().get(&spec.passthrough_output) {
-        Some(definition) if *definition.ty.data_type() == DataType::Int32 => {}
-        Some(_) => errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot passthrough output must be Int32",
-        )),
-        None => require_value(fragment, spec.passthrough_output, path, errors),
-    }
-    if !fragment
-        .values()
-        .get(&spec.grouping_output)
-        .is_some_and(|value| {
-            matches!(
-                value.origin,
-                ValueOrigin::WriterDerived {
-                    writer_node,
-                    kind: crate::WriterDerivedKind::GroupingKey,
-                } if writer_node == owner
-            )
-        })
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot grouping output is not owned by this finish node",
-        ));
-    }
-    if output_fields.get(&spec.passthrough_output)
-        != Some(&crate::WriterRelationFieldRole::TargetOrdinal)
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot passthrough output is not the finish target ordinal field",
-        ));
-    }
-    if !fragment
-        .values()
-        .get(&spec.passthrough_output)
-        .is_some_and(|value| {
-            matches!(
-                value.origin,
-                ValueOrigin::WriterDerived {
-                    writer_node,
-                    kind: crate::WriterDerivedKind::WriteTargetOrdinal,
-                } if writer_node == owner
-            )
-        })
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot passthrough output is not this finish node's target ordinal",
-        ));
-    }
-    if output_fields.get(&spec.value_output) != Some(&crate::WriterRelationFieldRole::Auxiliary)
-        || spec.literal_outputs.iter().any(|value| {
-            output_fields.get(value) != Some(&crate::WriterRelationFieldRole::Auxiliary)
-        })
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot value and literal outputs are not auxiliary finish fields",
-        ));
-    }
-    let unpivot_auxiliary_outputs = std::iter::once(spec.value_output)
-        .chain(spec.literal_outputs.iter().copied())
-        .collect::<BTreeSet<_>>();
-    // Grouped Unpivot authors only the four ArtifactDraft payload fields.
-    // The verification tail is owned by a separate Root record.
-    let schema_auxiliary_outputs = finish
-        .output_schema
-        .fields
-        .get(4..8)
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|field| {
-            (field.role == crate::WriterRelationFieldRole::Auxiliary).then_some(field.value)
-        })
-        .collect::<BTreeSet<_>>();
-    if unpivot_auxiliary_outputs.len() != spec.literal_outputs.len() + 1
-        || unpivot_auxiliary_outputs != schema_auxiliary_outputs
-    {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot roles do not exactly cover distinct auxiliary finish fields",
-        ));
-    }
-
-    let mut mapped_targets = BTreeSet::new();
-    let mut mapped_inputs = BTreeSet::new();
-    let mut mapping_keys = BTreeSet::new();
-    let mut previous_target = None;
-    for mapping in &spec.mappings {
-        if previous_target.is_some_and(|previous| previous > mapping.write_target_ordinal) {
+    let mut covered = BTreeSet::new();
+    let mut previous = None;
+    let mut width = 0;
+    for target in &finish.statistics_targets {
+        let ordinal = target.write_target_ordinal;
+        if previous.is_some_and(|last| last >= ordinal) {
             errors.push(ValidationError::new(
                 path,
-                "writer grouped Unpivot mappings are not ordered by target ordinal",
+                "writer statistics targets must be strictly increasing",
             ));
         }
-        previous_target = Some(mapping.write_target_ordinal);
-        if !statistics_targets.contains(&mapping.write_target_ordinal) {
-            errors.push(ValidationError::new(
-                path,
-                "writer grouped Unpivot mapping names an unexpected write target",
-            ));
-        }
-        mapped_targets.insert(mapping.write_target_ordinal);
-        if !mapping_keys.insert((mapping.write_target_ordinal, mapping.input)) {
-            errors.push(ValidationError::new(
-                path,
-                "writer grouped Unpivot repeats a target and aggregate output mapping",
-            ));
-        }
-        if !aggregate_outputs.contains(&mapping.input) {
-            errors.push(ValidationError::new(
-                path,
-                "writer grouped Unpivot mapping input is not a final aggregate output",
-            ));
-        }
-        if let (Some(input), Some(output)) = (
-            fragment.values().get(&mapping.input),
-            fragment.values().get(&spec.value_output),
-        ) && !super::value_bindings_match_ignoring_root_nullability(&input.ty, &output.ty)
+        previous = Some(ordinal);
+        if finish
+            .expected_target_ordinals
+            .binary_search(&ordinal)
+            .is_err()
         {
             errors.push(ValidationError::new(
                 path,
-                "writer grouped Unpivot aggregate type differs from its value output",
+                "writer statistics target is not a write target",
             ));
         }
-        mapped_inputs.insert(mapping.input);
-        if mapping.constants.len() != spec.literal_outputs.len() {
+        if target.final_outputs.is_empty() {
             errors.push(ValidationError::new(
                 path,
-                "writer grouped Unpivot constant width differs from its literal output width",
+                "writer statistics target has no final outputs",
             ));
         }
-        for (constant, output) in mapping.constants.iter().zip(&spec.literal_outputs) {
-            validate_unpivot_constant(
-                fragment,
-                fragment
-                    .nodes()
-                    .get(&owner)
-                    .expect("finish owner was checked"),
-                constant,
-                *output,
-                "writer grouped Unpivot",
-                path,
-                errors,
-            );
-        }
-    }
-    if mapped_targets != statistics_targets {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot mappings do not cover every statistics target",
-        ));
-    }
-    if mapped_inputs != aggregate_outputs {
-        errors.push(ValidationError::new(
-            path,
-            "writer grouped Unpivot mappings do not cover every final aggregate output",
-        ));
-    }
-}
-
-pub(crate) fn validate_unpivot_resource_limits<'a>(
-    _fragment: &Fragment,
-    mapping_count: usize,
-    constants: impl IntoIterator<Item = &'a [crate::UnpivotConstant]>,
-    max_output_rows: u64,
-    max_output_bytes: u64,
-    path: &str,
-    errors: &mut ValidationContext,
-) -> bool {
-    if max_output_rows == 0
-        || max_output_bytes == 0
-        || max_output_rows > MAX_UNPIVOT_OUTPUT_ROWS
-        || max_output_bytes > MAX_UNPIVOT_OUTPUT_BYTES
-    {
-        errors.push(ValidationError::new(
-            path,
-            "unpivot row/byte bounds are zero or exceed the contract maximum",
-        ));
-        return false;
-    }
-    if mapping_count > errors.limits().unpivot_mappings {
-        errors.push(ValidationError::resource_limit(
-            path,
-            "unpivot mapping count exceeds the contract maximum",
-        ));
-        return false;
-    }
-
-    let mut constant_count = 0_usize;
-    for constants in constants {
-        constant_count = match constant_count.checked_add(constants.len()) {
-            Some(count) if count <= errors.limits().unpivot_constants => count,
-            _ => {
-                errors.push(ValidationError::resource_limit(
+        width = width.max(target.final_outputs.len());
+        let mut selected = BTreeSet::new();
+        for (index, value) in target.final_outputs.iter().enumerate() {
+            if !outputs.contains(value) {
+                errors.push(ValidationError::new(
                     path,
-                    "unpivot constant count exceeds the contract maximum",
+                    "writer statistics input is not a final aggregate output",
                 ));
-                return false;
+                continue;
             }
-        };
-        // Scalar and collection payloads belong to the checked pools. Their
-        // actual item/byte checks run at mandatory observed publication.
-    }
-    true
-}
-
-pub(crate) fn unpivot_collection_binding_matches(
-    constant: &crate::UnpivotConstant,
-    value: &crate::ValueType,
-) -> bool {
-    use novarocks_scalar_types::ValueKind;
-    unpivot_collection_carrier_matches(constant, value.data_type())
-        && match constant {
-            crate::UnpivotConstant::Int32List(_) => {
-                matches!(value.value_type().kind(),ValueKind::List(item)
-            if matches!(item.kind(),ValueKind::Scalar(DataType::Int32)))
+            if !selected.insert(value) {
+                errors.push(ValidationError::new(
+                    path,
+                    "writer statistics target repeats a final aggregate output",
+                ));
             }
-            crate::UnpivotConstant::Utf8Map(_) => {
-                super::value_has_plain_string_map_semantics(value)
-            }
-            crate::UnpivotConstant::Scalar(_) => false,
-        }
-}
-
-pub(crate) fn unpivot_collection_carrier_matches(
-    constant: &crate::UnpivotConstant,
-    data_type: &DataType,
-) -> bool {
-    match constant {
-        crate::UnpivotConstant::Int32List(_) => matches!(
-            data_type,
-            DataType::List(field)
-                if field.name() == "item"
-                    && field.data_type() == &DataType::Int32
-                    && !field.is_nullable()
-                    && field.metadata().is_empty()
-        ),
-        crate::UnpivotConstant::Utf8Map(_) => matches!(
-            data_type,
-            DataType::Map(entries, false)
-                if entries.name() == "entries"
-                    && !entries.is_nullable()
-                    && entries.metadata().is_empty()
-                    && matches!(entries.data_type(), DataType::Struct(fields)
-                        if fields.len() == 2
-                            && fields[0].name() == "key"
-                            && fields[0].data_type() == &DataType::Utf8
-                            && !fields[0].is_nullable()
-                            && fields[0].metadata().is_empty()
-                            && fields[1].name() == "value"
-                            && fields[1].data_type() == &DataType::Utf8
-                            && !fields[1].is_nullable()
-                            && fields[1].metadata().is_empty())
-        ),
-        crate::UnpivotConstant::Scalar(_) => false,
-    }
-}
-
-pub(crate) fn validate_unpivot_constant(
-    fragment: &Fragment,
-    node: &PhysicalNode,
-    constant: &crate::UnpivotConstant,
-    output: ValueId,
-    context: &str,
-    path: &str,
-    errors: &mut ValidationContext,
-) -> Option<bool> {
-    let output_type = fragment.values().get(&output).map(|value| &value.ty)?;
-    let (matches, nullable) = match constant {
-        crate::UnpivotConstant::Scalar(expression) => {
-            match fragment.root_expression(node.id, *expression) {
-                Some(expression) => (
-                    matches!(expression.kind, ExprKind::Constant(_))
-                        && super::value_bindings_match_ignoring_root_nullability(
-                            &expression.ty,
-                            output_type,
-                        ),
-                    expression.ty.nullable(),
-                ),
-                None => {
-                    errors.push(ValidationError::new(
-                        path,
-                        format!("{context} scalar constant expression is not defined"),
-                    ));
-                    return None;
-                }
+            covered.insert(*value);
+            if let (Some(source), Some(destination)) = (
+                fragment.values().get(value),
+                finish.output_schema.fields.get(8 + index),
+            ) && !super::value_bindings_match_ignoring_root_nullability(
+                &source.ty,
+                &destination.ty,
+            ) {
+                errors.push(ValidationError::new(
+                    path,
+                    "writer statistics aggregate type differs from its result column",
+                ));
             }
         }
-        crate::UnpivotConstant::Int32List(_) | crate::UnpivotConstant::Utf8Map(_) => (
-            unpivot_collection_binding_matches(constant, output_type),
-            false,
-        ),
-    };
-    if !matches {
+    }
+    if covered != outputs {
         errors.push(ValidationError::new(
             path,
-            format!("{context} constant type differs from its literal output"),
+            "writer statistics targets do not cover every final aggregate output",
         ));
     }
-    Some(nullable)
+    if finish.output_schema.fields.len().checked_sub(8) != Some(width) {
+        errors.push(ValidationError::new(
+            path,
+            "writer statistics width differs from the widest target",
+        ));
+    }
 }
 
 pub(crate) fn validate_relation(
     fragment: &Fragment,
-    node: &PhysicalNode,
     relation: &Relation,
     path: &str,
     errors: &mut ValidationContext,
@@ -3340,9 +2808,6 @@ pub(crate) fn validate_relation(
     for field in relation.schema() {
         validate_column_reference(Some(relation.read()), &field.column, path, errors);
     }
-    for guarantee in relation.predicate_guarantees() {
-        require_boolean_expression(fragment, node, guarantee.predicate, path, errors);
-    }
     validate_distribution(
         fragment,
         &relation.provided_properties().distribution,
@@ -3353,12 +2818,11 @@ pub(crate) fn validate_relation(
         require_value(fragment, key.value, path, errors);
     }
     if let Relation::Metadata(metadata) = relation
-        && (metadata.coverage_evidence.is_empty()
-            || metadata.coverage_evidence.len() > MAX_METADATA_COVERAGE_EVIDENCE_BYTES)
+        && metadata.coverage_evidence.is_empty()
     {
         errors.push(ValidationError::new(
             path,
-            "metadata relation coverage evidence must be bounded and non-empty",
+            "metadata relation coverage evidence must be non-empty",
         ));
     }
 }
@@ -3366,59 +2830,10 @@ pub(crate) fn validate_relation(
 pub(crate) fn validate_scan_predicate_contract(
     fragment: &Fragment,
     scan: NodeId,
-    relation: &Relation,
     residuals: &[RootOrdinal],
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let mut guarantees = BTreeMap::new();
-    for guarantee in relation.predicate_guarantees() {
-        match guarantees.entry(guarantee.predicate) {
-            std::collections::btree_map::Entry::Vacant(entry) => {
-                entry.insert(guarantee.kind);
-            }
-            std::collections::btree_map::Entry::Occupied(entry) => {
-                let message = if *entry.get() == guarantee.kind {
-                    "relation contains a duplicate guarantee for one predicate"
-                } else {
-                    "relation contains conflicting guarantees for one predicate"
-                };
-                errors.push(ValidationError::new(path, message));
-            }
-        }
-        if fragment
-            .root_expression(scan, guarantee.predicate)
-            .is_none()
-        {
-            errors.push(ValidationError::new(
-                path,
-                "relation predicate guarantee is not a root of its scan",
-            ));
-        }
-        if errors.checks_output_and_effect_proofs() {
-            let deterministic = fragment
-                .unit(scan)
-                .ok_or(FrozenCallError::InvalidSite)
-                .and_then(|unit| {
-                    crate::frozen_calls::replica::root_calls_are_replica_equivalent(
-                        unit,
-                        guarantee.predicate,
-                    )
-                });
-            match deterministic {
-                Ok(true) => {}
-                Ok(false) => errors.push(ValidationError::new(
-                    path,
-                    "relation predicate guarantee must be replica deterministic",
-                )),
-                Err(_) => errors.push(ValidationError::unsupported_capability(
-                    path,
-                    "legacy predicate guarantee requires original binding metadata",
-                )),
-            }
-        }
-    }
-
     let mut residual_set = BTreeSet::new();
     for residual in residuals {
         if !residual_set.insert(*residual) {
@@ -3434,31 +2849,13 @@ pub(crate) fn validate_scan_predicate_contract(
             ));
         }
     }
-
-    for (predicate, kind) in guarantees {
-        if kind == crate::PredicateGuaranteeKind::PruningOnly && !residual_set.contains(&predicate)
-        {
-            errors.push(ValidationError::new(
-                path,
-                "pruning-only relation predicate must be evaluated by the scan residual",
-            ));
-        }
-    }
 }
 
 pub(crate) fn validate_read_reference(
-    reference: &ProviderReadReference,
+    reference: &ConnectorReadReference,
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    let descriptor = reference.binding.descriptor();
-    let catalog = reference.binding.catalog_handle();
-    if &descriptor.instance_id != catalog.catalog_name() {
-        errors.push(ValidationError::new(
-            path,
-            "provider instance and catalog handle identify different bindings",
-        ));
-    }
     validate_encoded_payload(
         Some(reference),
         reference.relation.table(),
@@ -3476,8 +2873,8 @@ pub(crate) fn validate_read_reference(
 }
 
 pub(crate) fn validate_column_reference(
-    relation: Option<&ProviderReadReference>,
-    column: &ProviderColumnReference,
+    relation: Option<&ConnectorReadReference>,
+    column: &ConnectorColumnReference,
     path: &str,
     errors: &mut ValidationContext,
 ) {
@@ -3491,32 +2888,31 @@ pub(crate) fn validate_column_reference(
 }
 
 pub(crate) fn validate_encoded_payload(
-    relation: Option<&ProviderReadReference>,
+    relation: Option<&ConnectorReadReference>,
     payload: &ConnectorEncodedPayload,
     allowed_categories: &[ConnectorCodecCategory],
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if payload.payload().is_empty() || payload.payload().len() > MAX_PROVIDER_PRIVATE_PAYLOAD_BYTES
-    {
+    if payload.payload().is_empty() {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload must be bounded and non-empty",
+            "connector-private payload must be non-empty",
         ));
     }
     if !allowed_categories.contains(&payload.header().category()) {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload has the wrong category",
+            "connector-private payload has the wrong category",
         ));
     }
     if let Some(relation) = relation
-        && (payload.header().provider_id() != &relation.binding.descriptor().provider_id
+        && (payload.header().connector_name() != relation.binding.connector_name()
             || payload.header().catalog() != relation.binding.catalog_handle())
     {
         errors.push(ValidationError::new(
             path,
-            "provider-private payload header differs from the exact relation binding",
+            "connector-private payload header differs from the exact relation binding",
         ));
     }
 }
@@ -3611,7 +3007,7 @@ fn validate_aggregate_contract(
     if calls.iter().any(|call| {
         matches!(
             call.binding.phase,
-            crate::AggregatePhase::Single | crate::AggregatePhase::Final { .. }
+            crate::AggregatePhase::Single | crate::AggregatePhase::Final
         )
     }) && grouping != crate::AggregateGrouping::Complete
     {
@@ -3743,11 +3139,11 @@ fn validate_aggregate_contract(
                 ));
             }
             let expected_origin = match call.binding.phase {
-                AggregatePhase::Single | AggregatePhase::Final { .. } => matches!(
+                AggregatePhase::Single | AggregatePhase::Final => matches!(
                     output.origin,
                     ValueOrigin::AggregateResult { call: id } if id == call.id
                 ),
-                AggregatePhase::Partial { .. } | AggregatePhase::Intermediate { .. } => {
+                AggregatePhase::Partial | AggregatePhase::Intermediate => {
                     matches!(
                         output.origin,
                         ValueOrigin::AggregateState { call: id, phase }
@@ -3777,7 +3173,7 @@ fn validate_grouped_topn(
     path: &str,
     errors: &mut ValidationContext,
 ) {
-    if offset != 0 || !matches!(phase, crate::TopNPhase::Partial { .. }) || group_by.is_empty() {
+    if offset != 0 || !matches!(phase, crate::TopNPhase::Partial) || group_by.is_empty() {
         errors.push(ValidationError::new(
             path,
             "grouped TopN requires nonempty complete keys, partial phase and zero offset",
@@ -3810,7 +3206,7 @@ fn validate_grouped_topn(
     }
     let mut consumed = keys;
     for call in calls {
-        if !matches!(call.binding.phase, AggregatePhase::Intermediate { .. })
+        if !matches!(call.binding.phase, AggregatePhase::Intermediate)
             || call.distinct
             || call.filter_root.is_some()
             || !call.order_by.is_empty()
@@ -3917,21 +3313,7 @@ fn validate_window_call(
         )),
     }
     if let Some(frame) = &item.frame {
-        validate_window_frame(fragment, frame, path, errors);
-        if frame_has_offset(frame) {
-            if frame.units == crate::WindowFrameUnits::Range && spec.order_by.len() != 1 {
-                errors.push(ValidationError::new(
-                    path,
-                    "RANGE window frame with an offset requires exactly one order key",
-                ));
-            }
-            if frame.units == crate::WindowFrameUnits::Groups && spec.order_by.is_empty() {
-                errors.push(ValidationError::new(
-                    path,
-                    "GROUPS window frame with an offset requires an order key",
-                ));
-            }
-        }
+        validate_window_frame(fragment, node.id, &spec.order_by, frame, path, errors);
     }
     match fragment.values().get(&item.output) {
         Some(output)

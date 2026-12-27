@@ -30,12 +30,13 @@ use crate::commit::model::{
 };
 use crate::iceberg::{NamespaceIdent, TableIdent, TableRequirement, TableUpdate};
 use novarocks_connector_api::connector::{
-    ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ConnectorStopOwner,
-    ExternalMutationEffect, ExternalMutationFinalization,
+    ConnectorMutationFailureKind as Kind, ConnectorRequestContext, ExternalMutationEffect,
+    ExternalMutationFinalization,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId, ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
 };
+use novarocks_resource_api::stop::StopSource;
 use std::collections::HashMap;
 use std::sync::Arc;
 use uuid::Uuid;
@@ -61,9 +62,7 @@ impl Fixture {
         );
         let context = ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(30),
-            ConnectorStopOwner::new().view(),
-            64 * 1024,
-            1024 * 1024,
+            StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -85,11 +84,11 @@ impl Fixture {
     async fn commit(&self, request: FrozenRequest) -> CatalogOutcome<CommitProof> {
         crate::catalog::admission_test_support::publish_frozen(
             Arc::clone(&self.owner),
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("rest-publication-test").unwrap(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("rest-publication-test").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([66; 16]),
+            LocalConnectorBindingEpoch::from_bytes([66; 16]),
             request,
             CatalogOperation::AlterProperties,
             self.context.clone(),
@@ -104,7 +103,7 @@ impl Fixture {
             Arc::clone(&self.owner),
             request,
             operation_id,
-            ProviderBindingEpoch::from_bytes([66; 16]),
+            LocalConnectorBindingEpoch::from_bytes([66; 16]),
             self.context.clone(),
             self.binding.clone(),
         )

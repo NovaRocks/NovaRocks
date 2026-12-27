@@ -28,7 +28,7 @@ use std::alloc::{GlobalAlloc, Layout};
 use std::ptr;
 /// Const construction permits installation before main. Hook paths allocate no
 /// metadata and invoke no application policy. Bound accounting may enter the
-/// Work and node-query leaves, which never allocate or call the underlying allocator.
+/// Work and per-node query memory leaves, which never allocate or call the underlying allocator.
 pub struct AttributingAllocator<A: GlobalAlloc> {
     inner: A,
     counters: BandCounters,

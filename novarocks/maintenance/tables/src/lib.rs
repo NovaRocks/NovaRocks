@@ -17,7 +17,7 @@
 
 //! Application-owned table-maintenance primitives.
 //!
-//! This crate owns no SQL session, provider client, executor, or workload
+//! This crate owns no SQL session, connector client, executor, or workload
 //! policy. Products supply their exact target binding and execution adapter;
 //! this crate supplies the single target conflict gate and rewrite/cleanup
 //! state machines shared by SQL and MV.
@@ -29,30 +29,13 @@ pub mod runtime;
 /// Stable product identity of one external table-maintenance target.
 ///
 /// The target contains no connector handle, snapshot, or session state. The
-/// caller captures and rebinds those provider facts around this durable
+/// caller captures and rebinds those connector facts around this durable
 /// process-local identity.
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 pub struct MaintenanceTarget {
     pub catalog: String,
     pub namespace: String,
     pub table: String,
-}
-
-/// Caller-frozen identity of one automatic maintenance effect.
-///
-/// The owner freezes this value before entering the target's management gate.
-/// Table Maintenance passes it through unchanged to the provider adapter.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct MaintenanceEffectId([u8; 16]);
-
-impl MaintenanceEffectId {
-    pub const fn from_bytes(bytes: [u8; 16]) -> Self {
-        Self(bytes)
-    }
-
-    pub const fn to_bytes(self) -> [u8; 16] {
-        self.0
-    }
 }
 
 /// One typed maintenance operation after SQL lowering.
@@ -74,7 +57,7 @@ pub enum MaintenanceActionRequest {
     },
 }
 
-/// Provider facts projected by one completed maintenance operation.
+/// Connector facts projected by one completed maintenance operation.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum MaintenanceActionOutcome {
     Procedure {
@@ -83,29 +66,17 @@ pub enum MaintenanceActionOutcome {
     RewriteDataFiles {
         target_snapshot_id: Option<i64>,
         rewritten_data_files_count: i32,
-        /// `None` is an externally committed rewrite whose provider receipt
+        /// `None` is an externally committed rewrite whose connector receipt
         /// does not prove an output file count. It is not a known zero.
         added_data_files_count: Option<i32>,
         /// Includes position deletes, deletion vectors, and equality deletes
-        /// in the provider's typed receipt projection. `None` is unknown.
+        /// in the connector's typed receipt projection. `None` is unknown.
         added_delete_files_count: Option<i32>,
         rewritten_bytes_count: i64,
         failed_data_files_count: i32,
         removed_delete_files_count: i32,
         /// `None` is an unknown publication fact, distinct from zero rows.
         output_record_count: Option<i64>,
-    },
-    RewriteManifests {
-        rewritten_manifests_count: i32,
-        added_manifests_count: i32,
-    },
-    ExpireSnapshots {
-        deleted_data_files_count: Option<i64>,
-        deleted_position_delete_files_count: Option<i64>,
-        deleted_equality_delete_files_count: Option<i64>,
-        deleted_manifest_files_count: Option<i64>,
-        deleted_manifest_lists_count: Option<i64>,
-        deleted_statistics_files_count: Option<i64>,
     },
     RemoveOrphanFiles {
         orphan_file_locations: Vec<String>,

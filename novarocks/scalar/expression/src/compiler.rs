@@ -29,9 +29,8 @@ use novarocks_functions::{
 };
 use novarocks_scalar_types::{
     ArgumentControl, CompileCheckpoints, CompileControlError, CompilePhase, ControlShape,
-    EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind,
-    MAX_CONTROL_DEFINITIONS, MAX_CONTROL_DEPTH, OperatorFunction, PureCompileControl,
-    ValueTypeError,
+    EffectContractError, ExpressionUseId, FunctionArgumentType, FunctionKind, OperatorFunction,
+    PureCompileControl, ValueTypeError,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -45,7 +44,6 @@ pub(crate) struct LoweredExpressions {
     pub arena: Arc<ImmutableExpressions>,
     pub ids: BTreeMap<ExprId, CompiledExprId>,
     pub types: novarocks_scalar_types::FunctionArgumentTypes,
-    pub source_positions: Vec<Option<u32>>,
 }
 #[derive(Debug)]
 pub enum ExprCompileError {
@@ -283,12 +281,8 @@ fn case_arity(
         .and_then(|count| {
             count.checked_add(usize::from(operand.is_some()) + usize::from(else_expr.is_some()))
         })
-        .filter(|count| {
-            !when_then.is_empty() && *count <= novarocks_scalar_types::MAX_CONTROL_USE_REFERENCES
-        })
-        .ok_or(ExprCompileError::Invalid(
-            "CASE arity is invalid or exceeds the expression bound",
-        ))
+        .filter(|_| !when_then.is_empty())
+        .ok_or(ExprCompileError::Invalid("CASE arity is invalid"))
 }
 
 // Constant-time access preserves the physical tuple order without cloning its
@@ -526,9 +520,6 @@ pub(crate) fn lower_core<H>(
 ) -> Result<LoweredExpressions, ExprCompileFailure<H>> {
     let source = unit;
     let count = unit.definitions().len();
-    if count > MAX_CONTROL_DEFINITIONS {
-        return Err(ExprCompileError::Invalid("expression definition limit exceeded").into());
-    }
     let mut ids: BTreeMap<ExprId, CompiledExprId> = BTreeMap::new();
     let mut nodes: Vec<StaticExprNode> = Vec::new();
     nodes
@@ -539,14 +530,6 @@ pub(crate) fn lower_core<H>(
     // At most one frame per dependency depth. Child lists are borrowed and
     // walked one edge at a time, rather than cloned or enqueued wholesale.
     let mut stack = Vec::new();
-    let expansions = source.control_expansions();
-    let expanded = !expansions.records().is_empty();
-    let mut source_positions = Vec::new();
-    if expanded {
-        source_positions
-            .try_reserve_exact(count)
-            .map_err(|_| CompileControlError::ResourceExhausted)?;
-    }
     for definition in source.definitions() {
         let root = definition.id;
         if ids.contains_key(&root) {
@@ -555,7 +538,6 @@ pub(crate) fn lower_core<H>(
         }
         active.insert(root);
         stack.push((root, 0usize));
-        let mut source_depth = 1usize;
         work.step()?;
         while let Some(&(id, next)) = stack.last() {
             let node = source
@@ -594,15 +576,6 @@ pub(crate) fn lower_core<H>(
                 if !ids.contains_key(&child) {
                     if !active.insert(child) {
                         return Err(ExprCompileError::Invalid("cyclic physical expression").into());
-                    }
-                    source_depth += usize::from(!expansions.shares_source_position(id, child));
-                    if source_depth > MAX_CONTROL_DEPTH
-                        || stack.len() >= novarocks_scalar_types::MAX_EXPANDED_CONTROL_DEPTH
-                    {
-                        return Err(ExprCompileError::Invalid(
-                            "expression dependency depth exceeded",
-                        )
-                        .into());
                     }
                     stack.push((child, 0));
                 }
@@ -791,16 +764,10 @@ pub(crate) fn lower_core<H>(
                 _ => FunctionArgumentType::Value(ty),
             };
             types.push(argument_type);
-            if expanded {
-                source_positions.push(expansions.source_position(id).map(ExprId::get));
-            }
             work.flush()?;
             ids.insert(id, CompiledExprId::new(nodes.len() - 1));
             active.remove(&id);
             stack.pop();
-            if let Some(&(parent, _)) = stack.last() {
-                source_depth -= usize::from(!expansions.shares_source_position(parent, id));
-            }
             work.step()?;
         }
     }
@@ -812,8 +779,7 @@ pub(crate) fn lower_core<H>(
         .map(|owner| owner.storage_lifetime())
         .unwrap_or_else(novarocks_scalar_types::ValueTypeStorageLifetime::pure);
     let arena = Arc::new(
-        ImmutableExpressions::try_new_for_lowering(nodes, &source_positions, control)?
-            .with_storage_lifetime(storage),
+        ImmutableExpressions::try_new_for_compile(nodes, control)?.with_storage_lifetime(storage),
     );
     work.flush()?;
     let types = crate::creation::publish_argument_types(
@@ -833,12 +799,7 @@ pub(crate) fn lower_core<H>(
             Failure::Owner(never) => match never {},
         }
     })?;
-    Ok(LoweredExpressions {
-        arena,
-        ids,
-        types,
-        source_positions,
-    })
+    Ok(LoweredExpressions { arena, ids, types })
 }
 
 pub(crate) type PreparedUnitCalls = (
@@ -993,9 +954,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                 }
                 _ => None,
             };
-            if group_type.is_none() && args.len() > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-                return Err(CompileControlError::ResourceExhausted.into());
-            }
             if function.kind != FunctionKind::Scalar {
                 return Err(ExprCompileError::UnsupportedExpression(id).into());
             }
@@ -1119,7 +1077,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
         work.step()?;
     }
     let flow = unit.control_flow();
-    let use_depth_limit = flow.physical_use_depth().max(MAX_CONTROL_DEPTH);
     let mut effects = BTreeMap::<ExpressionUseId, ScopedExpressionEffects>::new();
     let mut tokens = BTreeMap::new();
     let mut lambdas = lambda::CompiledLambdas::default();
@@ -1151,12 +1108,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                         return Err(
                             ExprCompileError::Invalid("cyclic expression occurrence").into()
                         );
-                    }
-                    if stack.len() >= use_depth_limit {
-                        return Err(ExprCompileError::Invalid(
-                            "expression occurrence depth exceeded",
-                        )
-                        .into());
                     }
                     stack.push((child, 0));
                 }
@@ -1520,7 +1471,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             ExprCompileError::Invalid("frozen occurrence context differs").into(),
                         );
                     }
-                    let (type_only, control_intrinsic, body_ordinal) =
+                    let (type_only, control_intrinsic, body_layout) =
                         match (invocation.control, frozen.effects.argument_control) {
                             (ControlShape::Eager, ArgumentControl::Eager)
                             | (ControlShape::OrderedNull, ArgumentControl::OrderedNull) => {
@@ -1540,17 +1491,13 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             | (ControlShape::CandidateGroup, ArgumentControl::CandidateGroup) => {
                                 (false, true, None)
                             }
-                            (
-                                ControlShape::TemporalSource(shape),
-                                ArgumentControl::TemporalSource(kind),
-                            ) if shape.kind() == kind => (false, true, None),
                             (ControlShape::JsonPath(_), ArgumentControl::JsonPath) => {
                                 (false, true, None)
                             }
-                            (shape @ ControlShape::HigherOrder { body_ordinal, .. }, control)
+                            (shape @ ControlShape::HigherOrder { layout }, control)
                                 if control.matches_scalar_shape(shape) =>
                             {
-                                (false, false, Some(body_ordinal as usize))
+                                (false, false, Some(layout))
                             }
                             _ => return Err(ExprCompileError::UnsupportedCall(site).into()),
                         };
@@ -1558,15 +1505,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     let formal_count = if candidate_group { 2 } else { args.len() };
                     if args.len() != local_args.len()
                         || function.argument_types.len() != formal_count
-                        || invocation.arguments.len()
-                            != if type_only {
-                                0
-                            } else {
-                                frozen
-                                    .temporal_source
-                                    .as_ref()
-                                    .map_or(args.len(), |source| source.sources.len())
-                            }
+                        || invocation.arguments.len() != if type_only { 0 } else { args.len() }
                     {
                         return Err(ExprCompileError::Invalid("call argument arity differs").into());
                     }
@@ -1581,23 +1520,8 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     } else {
                         Vec::with_capacity(args.len())
                     };
-                    let mut source_channels = Vec::new();
-                    if let Some(source) = &frozen.temporal_source {
-                        source_channels
-                            .try_reserve_exact(source.sources.len())
-                            .map_err(|_| CompileControlError::ResourceExhausted)?;
-                        work.flush()?;
-                    }
                     let mut children = ScopedExpressionEffects::pure_value(invocation.context);
-                    let count = frozen
-                        .temporal_source
-                        .as_ref()
-                        .map_or(args.len(), |source| source.sources.len());
-                    for ordinal in 0..count {
-                        let child = frozen.temporal_source.as_ref().map_or_else(
-                            || args[ordinal],
-                            |source| source.sources[ordinal].definition,
-                        );
+                    for (ordinal, &child) in args.iter().enumerate() {
                         if type_only {
                             argument_uses.push(None);
                         } else {
@@ -1614,7 +1538,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                                 )
                                 .into());
                             }
-                            if Some(ordinal) != body_ordinal {
+                            if body_layout.is_none_or(|layout| layout.demand(ordinal).is_none()) {
                                 children = children.join_control_argument(
                                     *effects.get(&child_use).ok_or(ExprCompileError::Invalid(
                                         "argument effects were not prepared",
@@ -1622,23 +1546,6 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                                     flow,
                                     ordinal,
                                 )?;
-                            }
-                            if let Some(source_plan) = &frozen.temporal_source {
-                                let source = &source_plan.sources[ordinal];
-                                if source.use_id != child_use {
-                                    return Err(ExprCompileError::Invalid(
-                                        "temporal source use differs from ordered child edge",
-                                    )
-                                    .into());
-                                }
-                                let source_node = unit.definition(child).ok_or(
-                                    ExprCompileError::Invalid("missing temporal source definition"),
-                                )?;
-                                source_channels.push(novarocks_functions::TemporalSourceChannel {
-                                    role: source.role,
-                                    context: child_invocation.context,
-                                    value_type: &source_node.ty,
-                                });
                             }
                             if !candidate_group {
                                 argument_uses.push(Some(child_use));
@@ -1648,36 +1555,26 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     }
                     let input = CallEffectInput {
                         context: frozen.context.into(),
-                        argument_uses: match &frozen.temporal_source {
-                            Some(source) => {
-                                novarocks_functions::CallArgumentUses::TemporalSources {
-                                    facts: &source.facts,
-                                    channels: &source_channels,
-                                }
+                        argument_uses: if candidate_group {
+                            let (&probe, candidates) = invocation
+                                .arguments
+                                .split_first()
+                                .ok_or(ExprCompileError::Invalid("candidate group has no probe"))?;
+                            novarocks_functions::CallArgumentUses::CandidateGroup {
+                                probe,
+                                candidates,
                             }
-                            None if candidate_group => {
-                                let (&probe, candidates) =
-                                    invocation.arguments.split_first().ok_or(
-                                        ExprCompileError::Invalid("candidate group has no probe"),
-                                    )?;
-                                novarocks_functions::CallArgumentUses::CandidateGroup {
-                                    probe,
-                                    candidates,
-                                }
+                        } else if let Some(path) = unit
+                            .requests()
+                            .get(&source.id)
+                            .and_then(|request| request.json_path.as_ref())
+                        {
+                            novarocks_functions::CallArgumentUses::JsonPath {
+                                channels: &argument_uses,
+                                path,
                             }
-                            None if let Some(path) = unit
-                                .requests()
-                                .get(&source.id)
-                                .and_then(|request| request.json_path.as_ref()) =>
-                            {
-                                novarocks_functions::CallArgumentUses::JsonPath {
-                                    channels: &argument_uses,
-                                    path,
-                                }
-                            }
-                            None => novarocks_functions::CallArgumentUses::SelectedChannels(
-                                &argument_uses,
-                            ),
+                        } else {
+                            novarocks_functions::CallArgumentUses::SelectedChannels(&argument_uses)
                         },
                         function_id: &function.function_id,
                         kind: function.kind,
@@ -1689,22 +1586,29 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                         proof_scope: frozen.effects.proof_scope,
                     };
                     work.flush()?;
-                    let body_edge = body_ordinal
-                        .map(|ordinal| {
-                            lambda::body_edge(|id| unit.definition(id), flow, invocation, ordinal)
-                        })
-                        .transpose()
-                        .map_err(ExprCompileError::Invalid)?;
-                    let options = if let Some(edge) = &body_edge {
-                        PureCallPreparation::HigherOrder(lexical_references.preparation(
-                            edge,
-                            flow,
-                            |id| unit.definition(id),
-                            &effects,
-                            children,
-                            &mut retained,
-                            work,
-                        )?)
+                    let mut edges = Vec::new();
+                    let options = if let Some(layout) = body_layout {
+                        let mut bodies = Vec::new();
+                        for (ordinal, _) in layout.bodies() {
+                            let edge = lambda::body_edge(
+                                |id| unit.definition(id),
+                                flow,
+                                invocation,
+                                ordinal,
+                            )
+                            .map_err(ExprCompileError::Invalid)?;
+                            bodies.push(
+                                lambda::body_preparation(&edge, &effects, ordinal)
+                                    .map_err(ExprCompileError::Invalid)?,
+                            );
+                            edges.push((ordinal, edge));
+                        }
+                        PureCallPreparation::HigherOrder(
+                            novarocks_functions::HigherOrderPreparationOptions {
+                                arguments: children,
+                                bodies,
+                            },
+                        )
                     } else if control_intrinsic {
                         PureCallPreparation::ControlIntrinsic {
                             arguments: children,
@@ -1725,7 +1629,7 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                     )?;
                     work.flush()?;
                     validate_prepared_call(&token, invocation, function, formal_count, work)?;
-                    if let Some(edge) = body_edge {
+                    for (index, (ordinal, edge)) in edges.into_iter().enumerate() {
                         let novarocks_functions::PreparedPureKernel::HigherOrder(prepared) =
                             token.prepared()
                         else {
@@ -1734,35 +1638,24 @@ pub(crate) fn prepare_core<H, F: novarocks_scalar_types::ValueSchemaCreationFact
                             )
                             .into());
                         };
-                        let contract = prepared.body_contract();
+                        let contract = &prepared.body_contracts()[index];
                         if contract.context() != edge.root.context
-                            || prepared.contract().body_edge_use() != edge.wrapper_use
+                            || prepared.contract().body_edge_use(ordinal) != Some(edge.wrapper_use)
                         {
                             return Err(ExprCompileError::Invalid(
                                 "prepared lambda lost its original body use",
                             )
                             .into());
                         }
-                        let (capture_count, captures) = lexical_references.captures(&edge);
-                        let mut capture_sources = retained
-                            .reserve::<ExprCompileError, lambda::CompiledLambdaCapture>(
-                                capture_count,
-                                work,
-                            )?;
-                        for capture in captures {
-                            capture_sources.push(capture);
-                            work.step()?;
-                        }
-                        retained.before_tree_insert::<ExprCompileError, ExpressionUseId, lambda::CompiledLambdaBody>(
+                        retained.before_tree_insert::<ExprCompileError, (ExpressionUseId,usize), lambda::CompiledLambdaBody>(
                             lambdas.bodies.len(), work,
                         )?;
                         lambdas.bodies.insert(
-                            id,
+                            (id, ordinal),
                             lambda::CompiledLambdaBody {
                                 body_use: edge.root.context.use_id,
                                 lambda_definition: edge.lambda_definition,
                                 contract: Arc::clone(contract),
-                                captures: capture_sources.into_boxed_slice(),
                             },
                         );
                     }

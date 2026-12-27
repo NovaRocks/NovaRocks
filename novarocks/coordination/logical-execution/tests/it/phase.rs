@@ -223,18 +223,7 @@ fn accepted_cancellation_preserves_its_exact_input_through_late_initial_commands
 fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     // #1071: before any activation handoff, cancellation closes only the
     // original logical responsibilities. It cannot invent a remote grant.
-    let coordinator = novarocks_cluster_types::CoordinatorProcessId::try_from_bytes(
-        OperationIds::new(IdSeed::new(1100, 100)).issue().to_bytes(),
-    )
-    .unwrap();
-    let participation = novarocks_execution_types::ParticipationRef::new(
-        activation(1).execution(),
-        coordinator,
-        root(1).worker_process_id(),
-    );
-    let mut s = start(LogicalOutputMode::CompletionOnly);
-    s.first_attempt.participations = vec![participation].into_boxed_slice();
-    let mut f = Fixture::with_start(s);
+    let mut f = Fixture::new(LogicalOutputMode::CompletionOnly);
     f.send(LogicalInput::Cancelled(
         LogicalCancellationReason::DeadlineExceeded,
     ));
@@ -243,23 +232,14 @@ fn never_established_initial_cancellation_cannot_mint_remote_abort() {
     let attempt = f.core.facts().attempt();
     assert!(!attempt.activated);
     assert!(!attempt.authority_open);
-    assert!(attempt.all_participations_closed);
+    assert!(attempt.all_node_executions_closed);
     assert!(!attempt.cleanup_complete);
     assert!(!f.core.facts().protocol_join_ready());
-    assert_eq!(
-        f.core
-            .facts()
-            .participation(activation(1), participation)
-            .unwrap()
-            .closure,
-        novarocks_logical_execution::facts::ParticipationClosureState::NoRemoteResponsibility,
-    );
     assert!(!f.effects.iter().any(|e| {
         matches!(
             e.body,
             LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
-        ) || matches!(&e.body, LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::Abort { .. }))
+        ) || matches!(&e.body, LogicalEffectBody::AttemptPort(_))
     }));
 }
 
@@ -290,12 +270,10 @@ fn foreign_actor_or_generation_failure_cannot_install_a_local_canonical_cause() 
             f.now,
             LogicalInput::AttemptPort(Box::new(AttemptToLogical {
                 activation: foreign,
-                action: AttemptActionId::new(std::num::NonZeroU64::MIN),
                 body: AttemptToLogicalBody::AttemptTerminal(AttemptTerminal::Failed(
                     original_failure("foreign author cannot set local cause"),
                 )),
             })),
-            &mut Budget(32),
             &mut NoEffects,
         );
         assert_eq!(result, Err(CoreFault::ForeignActivation));
@@ -355,12 +333,12 @@ fn required_initial_rows_root_missing_fences_before_backend_run_or_relay_start()
         let register = f.take(|body| {
             matches!(
                 body,
-                LogicalEffectBody::Governance(GovernanceEffect::RegisterObligation { .. })
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
             )
         });
         f.ack(
             register.action,
-            ActionResult::Governance(GovernanceFact::ObligationRegistered {
+            ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
                 activation: activation(1),
             }),
         );
@@ -433,10 +411,8 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::RunAttempt { activation: a })
         | LogicalEffectBody::Relay(RelayEffect::Start { activation: a }) if a == activation)));
-    // The absent read runtime cannot manufacture a close operation or a
-    // Backend exit. The existing terminal cut still belongs to this activation.
-    assert!(!f.effects.iter().any(|effect| matches!(effect.body,
-        LogicalEffectBody::Backend(BackendEffect::SealRootRead { activation: a, .. }) if a == activation)));
+    // The absent read runtime cannot manufacture a Backend exit. The existing
+    // terminal cut still belongs to this activation.
     let cut = f.take(|body| matches!(body,
         LogicalEffectBody::Backend(BackendEffect::RecordTerminalCut { activation: a, .. }) if *a == activation));
     f.ack(cut.action, ActionResult::Backend(BackendFact::Applied));
@@ -446,24 +422,19 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     f.exit(original_activate);
-    // The existing public fixtures have an explicitly empty frozen roster.
     // This supplied AP fact does not claim an actual Backend/AP Scope exited.
     f.send(LogicalInput::AttemptPort(Box::new(AttemptToLogical {
         activation,
-        action: AttemptActionId::new(std::num::NonZeroU64::new(9_036).unwrap()),
         body: AttemptToLogicalBody::ConvergenceProgress {
             local_exited: true,
-            closure: Some(std::sync::Arc::new(
-                novarocks_coordination_types::AttemptConvergenceClosure::Evidence(Vec::new()),
-            )),
-            lifecycle_runtime_filters: None,
+            closure: Some(RemoteClosure::AllClosed),
         },
     })));
     let resolve = f.take(|body| matches!(body,
-        LogicalEffectBody::Governance(GovernanceEffect::ResolveObligation { activation: a,  }) if *a == activation));
+        LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { activation: a,  }) if *a == activation));
     f.result(
         resolve.action,
-        ActionResult::Governance(GovernanceFact::ObligationResolved { activation }),
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled { activation }),
     );
     assert!(!f.effects.iter().any(|effect| matches!(effect.body,
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
@@ -472,4 +443,187 @@ pub(super) fn assert_missing_rows_preserves_typed_failure_and_closing(
         LogicalEffectBody::Backend(BackendEffect::FinishResources { activation: a }) if a == activation)));
     assert!(!f.core.facts().attempt().cleanup_complete);
     assert_eq!(f.core.facts().failure(), Some(&expected));
+}
+
+#[test]
+fn activation_cannot_start_protocol_before_running_work_registration() {
+    let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+    f.send(LogicalInput::Started);
+    let activate = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+        )
+    });
+    f.ack(
+        activate.action,
+        ActionResult::Backend(BackendFact::AttemptActivated {
+            activation: activation(1),
+            root: Some(root(1)),
+        }),
+    );
+    assert!(!f.effects.iter().any(|e| matches!(
+        e.body,
+        LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+    )));
+    let register = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
+        )
+    });
+    f.ack(
+        register.action,
+        ActionResult::Governance(GovernanceFact::RemoteTrackingStarted {
+            activation: activation(1),
+        }),
+    );
+    assert_eq!(
+        f.effects
+            .iter()
+            .filter(|e| matches!(
+                e.body,
+                LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+            ))
+            .count(),
+        1
+    );
+}
+
+#[test]
+fn cancelled_registration_closes_the_attempt_without_inventing_an_obligation() {
+    for activation_first in [false, true] {
+        let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+        f.send(LogicalInput::Started);
+        let activate = f.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Backend(BackendEffect::ActivateAttempt { .. })
+            )
+        });
+        let register = f.take(|b| {
+            matches!(
+                b,
+                LogicalEffectBody::Governance(GovernanceEffect::StartRemoteTracking { .. })
+            )
+        });
+        let activated = ActionResult::Backend(BackendFact::AttemptActivated {
+            activation: activation(1),
+            root: Some(root(1)),
+        });
+        if activation_first {
+            f.ack(activate.action, activated.clone());
+        }
+        f.ack(
+            register.action,
+            ActionResult::Governance(GovernanceFact::RegistrationCancelled {
+                activation: activation(1),
+                reason: LogicalCancellationReason::DeadlineExceeded,
+            }),
+        );
+        f.send(LogicalInput::Cancelled(
+            LogicalCancellationReason::ClientDisconnected,
+        ));
+        if !activation_first {
+            assert!(!f.effects.iter().any(|e| matches!(
+                e.body,
+                LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+            )));
+            f.ack(activate.action, activated);
+        }
+        assert!(!f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        )));
+        f.all_closed();
+        assert_eq!(
+            f.core.facts().failure(),
+            Some(&novarocks_logical_execution::failure::query_failure(
+                QueryFailureReason::DeadlineExceeded,
+                "logical execution deadline expired before success EOF",
+            ))
+        );
+        assert!(f.core.facts().supervision_failure().is_none());
+        assert!(!f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Governance(
+                GovernanceEffect::SettleRemoteTracking { .. }
+                    | GovernanceEffect::EndRemoteTrackingUnknown { .. }
+            ) | LogicalEffectBody::Backend(BackendEffect::RunAttempt { .. })
+        )));
+        assert!(f.effects.iter().any(|e| matches!(
+            e.body,
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        )));
+    }
+}
+
+#[test]
+fn a_query_failure_closes_the_nodes_while_the_relay_is_still_reading() {
+    let mut f = Fixture::new(LogicalOutputMode::ResultStream);
+    f.begin();
+    f.port(AttemptToLogicalBody::RootStatus(Box::new(
+        novarocks_coordination_types::AttemptRootProjection {
+            status: TaskStatus::try_new(
+                root(1),
+                TaskStatusVersion::new(4).unwrap(),
+                TaskState::Running,
+                None,
+                TaskOutputFacts::new(true),
+            )
+            .unwrap(),
+            failure: novarocks_coordination_types::AttemptRootFailure::None,
+        },
+    )));
+    let relay = f.take(|b| matches!(b, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
+    f.port(AttemptToLogicalBody::AttemptTerminal(
+        AttemptTerminal::Failed(original_failure("a node failed behind a blocked read")),
+    ));
+    assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
+    assert!(f.began_closing());
+    assert!(
+        f.effects
+            .iter()
+            .any(|e| matches!(e.body, LogicalEffectBody::Relay(RelayEffect::Stop { .. })))
+    );
+    f.port(AttemptToLogicalBody::ConvergenceProgress {
+        closure: Some(RemoteClosure::AllClosed),
+        local_exited: true,
+    });
+    let resolve = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Governance(GovernanceEffect::SettleRemoteTracking { .. })
+        )
+    });
+    f.ack(
+        resolve.action,
+        ActionResult::Governance(GovernanceFact::RemoteTrackingSettled {
+            activation: activation(1),
+        }),
+    );
+    let finish = f.take(|b| {
+        matches!(
+            b,
+            LogicalEffectBody::Backend(BackendEffect::FinishResources { .. })
+        )
+    });
+    f.ack(finish.action, ActionResult::Backend(BackendFact::Applied));
+    let run = f.run.take().unwrap();
+    f.ack(
+        run,
+        ActionResult::Backend(BackendFact::RunCompleted {
+            activation: activation(1),
+        }),
+    );
+    // Only the end of the whole execution waits for the reader itself.
+    assert!(!f.core.facts().attempt().cleanup_complete);
+    f.ack(
+        relay.action,
+        ActionResult::Relay(RelayFact::Stopped {
+            activation: activation(1),
+            all_deliveries_settled: true,
+        }),
+    );
+    assert!(f.core.facts().attempt().cleanup_complete);
 }

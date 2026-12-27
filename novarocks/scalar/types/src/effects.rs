@@ -69,16 +69,11 @@ pub enum ArgumentControl {
     /// Demand a probe and its ordered candidate group under the installed
     /// membership owner. The candidate group is not a scalar array argument.
     CandidateGroup,
-    /// The exact installed owner demands original emitted source occurrences.
-    TemporalSource(crate::TemporalSourceKind),
     SimpleCase,
     SearchedCase,
-    /// The exact overload owner declares the lambda argument and the body's
-    /// consumption context. Boolean-returning bodies are not automatically
-    /// TruthOnly: map/materialization and truth filtering have different uses.
+    /// The overload declares strict inputs and each callback demand.
     HigherOrder {
-        body_ordinal: u32,
-        body_demand: crate::EvaluationDemand,
+        layout: crate::HigherOrderLayout,
     },
     Aggregate,
     Window,
@@ -91,7 +86,7 @@ impl ArgumentControl {
     /// obligations. This comparison does not authenticate an owner declaration
     /// or authorize effect movement. Relational lifecycle protocols deliberately
     /// do not become scalar Eager invocations.
-    pub const fn matches_scalar_shape(self, shape: crate::ControlShape) -> bool {
+    pub fn matches_scalar_shape(self, shape: crate::ControlShape) -> bool {
         use crate::ControlShape;
         match (self, shape) {
             (Self::Eager, ControlShape::Eager)
@@ -107,44 +102,9 @@ impl ArgumentControl {
             | (Self::CandidateGroup, ControlShape::CandidateGroup)
             | (Self::SimpleCase, ControlShape::Case { simple: true, .. })
             | (Self::SearchedCase, ControlShape::Case { simple: false, .. }) => true,
-            (
-                Self::HigherOrder {
-                    body_ordinal,
-                    body_demand,
-                },
-                ControlShape::HigherOrder {
-                    body_ordinal: actual_ordinal,
-                    body_demand: actual_demand,
-                },
-            ) => {
-                body_ordinal == actual_ordinal
-                    && matches!(
-                        (body_demand, actual_demand),
-                        (
-                            crate::EvaluationDemand::Value,
-                            crate::EvaluationDemand::Value
-                        ) | (
-                            crate::EvaluationDemand::TruthOnly,
-                            crate::EvaluationDemand::TruthOnly
-                        )
-                    )
+            (Self::HigherOrder { layout }, ControlShape::HigherOrder { layout: actual }) => {
+                layout == actual
             }
-            (
-                Self::TemporalSource(crate::TemporalSourceKind::TimeFormat),
-                ControlShape::TemporalSource(
-                    crate::TemporalSourceShape::FormatOrdinary
-                    | crate::TemporalSourceShape::FormatUtf8Override,
-                ),
-            )
-            | (
-                Self::TemporalSource(crate::TemporalSourceKind::TimeToSec),
-                ControlShape::TemporalSource(
-                    crate::TemporalSourceShape::SecondsDirect
-                    | crate::TemporalSourceShape::SecondsCastString
-                    | crate::TemporalSourceShape::SecondsCastOther
-                    | crate::TemporalSourceShape::SecondsRoundtrip,
-                ),
-            ) => true,
             _ => false,
         }
     }
@@ -183,17 +143,17 @@ impl FunctionNullBehavior {
         mut step: impl FnMut() -> Result<(), E>,
     ) -> Result<(), E> {
         if let Self::StrictPositions(positions) = self {
-            let Some((&first, tail)) = positions.split_first() else {
+            if positions.is_empty() {
                 return Err(EffectContractError::ControlMismatch.into());
-            };
-            step()?;
-            let mut previous = first;
-            for &position in tail {
+            }
+            let mut previous = None;
+            for &position in positions {
                 step()?;
-                if position <= previous {
+                // The logical arity must also represent the successor of a zero-based ordinal.
+                if position == u32::MAX || previous.is_some_and(|last| position <= last) {
                     return Err(EffectContractError::ControlMismatch.into());
                 }
-                previous = position;
+                previous = Some(position);
             }
         }
         Ok(())
@@ -284,10 +244,12 @@ impl FunctionEffectDeclaration {
         // range or a new limit on declarations.
         let mut statement_start_utc = false;
         let mut time_zone = false;
+        let mut locale = false;
         for key in &self.environment_dependencies {
             let seen = match key {
                 SemanticParameterKey::StatementStartUtc => &mut statement_start_utc,
                 SemanticParameterKey::TimeZone => &mut time_zone,
+                SemanticParameterKey::Locale => &mut locale,
             };
             if std::mem::replace(seen, true) {
                 return Err(EffectContractError::DuplicateEnvironmentKey.into());
@@ -331,7 +293,6 @@ fn validate_control(
                     | ArgumentControl::OrderedNull
                     | ArgumentControl::JsonPath
                     | ArgumentControl::CandidateGroup
-                    | ArgumentControl::TemporalSource(_)
                     | ArgumentControl::SimpleCase
                     | ArgumentControl::SearchedCase
                     | ArgumentControl::HigherOrder { .. }
@@ -365,7 +326,6 @@ fn validate_control(
             | ArgumentControl::OrderedRegexp
             | ArgumentControl::JsonPath
             | ArgumentControl::CandidateGroup
-            | ArgumentControl::TemporalSource(_)
             | ArgumentControl::SimpleCase
             | ArgumentControl::SearchedCase
             | ArgumentControl::HigherOrder { .. }
@@ -736,12 +696,10 @@ mod tests {
             ArgumentControl::SimpleCase,
             ArgumentControl::SearchedCase,
             ArgumentControl::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::Value,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::Value),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::TruthOnly),
             },
             ArgumentControl::Aggregate,
             ArgumentControl::Window,
@@ -767,12 +725,10 @@ mod tests {
                 has_else: true,
             },
             ControlShape::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::Value,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::Value),
             },
             ControlShape::HigherOrder {
-                body_ordinal: 2,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: crate::HigherOrderLayout::strict_single(2, EvaluationDemand::TruthOnly),
             },
         ];
         for (index, control) in controls.into_iter().enumerate() {
@@ -783,8 +739,7 @@ mod tests {
             assert!(!control.matches_scalar_shape(ControlShape::Disjunction));
             assert!(!control.matches_scalar_shape(ControlShape::LambdaBody));
             assert!(!control.matches_scalar_shape(ControlShape::HigherOrder {
-                body_ordinal: 1,
-                body_demand: EvaluationDemand::Value
+                layout: crate::HigherOrderLayout::strict_single(1, EvaluationDemand::Value)
             }));
         }
     }
@@ -819,7 +774,12 @@ mod tests {
             })
             .unwrap();
         assert_eq!(steps, 2);
-        for malformed in [&[][..], &[1, 1], &[2, 1]] {
+        let last = FunctionNullBehavior::StrictPositions(Box::new([u32::MAX - 1]));
+        last.validate_positions_observed(|| Ok::<_, EffectContractError>(()))
+            .unwrap();
+        assert!(last.validate_arity(u32::MAX as usize).is_ok());
+        assert!(last.validate_arity(u32::MAX as usize - 1).is_err());
+        for malformed in [&[][..], &[1, 1], &[2, 1], &[u32::MAX], &[1, u32::MAX]] {
             let malformed = FunctionEffectDeclaration {
                 null_behavior: FunctionNullBehavior::StrictPositions(malformed.into()),
                 ..declared.clone()
@@ -842,8 +802,7 @@ mod tests {
         for body_ordinal in [0, 1] {
             for body_demand in [EvaluationDemand::Value, EvaluationDemand::TruthOnly] {
                 let argument_control = ArgumentControl::HigherOrder {
-                    body_ordinal,
-                    body_demand,
+                    layout: crate::HigherOrderLayout::strict_single(body_ordinal, body_demand),
                 };
                 for null_behavior in [
                     FunctionNullBehavior::Strict,
@@ -881,8 +840,7 @@ mod tests {
         use crate::EvaluationDemand;
         let mut base = base();
         base.argument_control = ArgumentControl::HigherOrder {
-            body_ordinal: 1,
-            body_demand: EvaluationDemand::Value,
+            layout: crate::HigherOrderLayout::strict_single(1, EvaluationDemand::Value),
         };
         let mut refined = call();
         base.null_behavior = FunctionNullBehavior::ControlDefined;
@@ -893,12 +851,10 @@ mod tests {
             .unwrap();
         for control in [
             ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::Value,
+                layout: crate::HigherOrderLayout::strict_single(0, EvaluationDemand::Value),
             },
             ArgumentControl::HigherOrder {
-                body_ordinal: 1,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: crate::HigherOrderLayout::strict_single(1, EvaluationDemand::TruthOnly),
             },
         ] {
             refined.argument_control = control;

@@ -17,17 +17,13 @@
 
 use std::collections::BTreeMap;
 
-use novarocks_connector_types::{Domain, TupleDomain};
+use novarocks_connector_types::{Bound, Domain, Range, TupleDomain};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 
-use crate::iceberg::expr::{
-    BinaryExpression, BoundPredicate, BoundReference, PredicateOperator, SetExpression,
-    UnaryExpression,
-};
 use crate::iceberg::spec::{Datum, PrimitiveType, SchemaRef, Type};
 use crate::iceberg::{Error, ErrorKind, Result};
-use crate::manifest::domain_projection::{connector_native_datum, range_comparisons};
+use crate::manifest::domain_projection::connector_native_datum;
 use crate::typed_read::IcebergColumnHandle;
 
 #[derive(Debug)]
@@ -35,7 +31,7 @@ pub(crate) enum DeleteCondition {
     AllRows,
     Never,
     /// Each column is a conjunction in the complete predicate. A column's
-    /// alternatives retain the complete set of disjoint ranges and NULL.
+    /// domain retains the complete set of disjoint ranges and NULL.
     Fields(Box<[DeleteFieldCondition]>),
 }
 
@@ -44,7 +40,7 @@ pub(crate) struct DeleteFieldCondition {
     pub(crate) field_id: i32,
     pub(crate) primitive: PrimitiveType,
     pub(crate) integer_domain: Option<crate::scalar_integer_domain::ScalarIntegerDomain>,
-    pub(crate) alternatives: Box<[Box<[BoundPredicate]>]>,
+    pub(crate) domain: Domain,
 }
 
 #[derive(Debug)]
@@ -69,7 +65,7 @@ pub(crate) fn delete_seal_backing(
     mut active: impl FnMut() -> std::result::Result<(), novarocks_connector_types::ConnectorError>,
 ) -> std::result::Result<u64, novarocks_connector_types::ConnectorError> {
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_scalar_types::owned_resources::{btree, hashmap, layout::arc_layout, vec};
+    use novarocks_scalar_types::owned_resources::{btree, layout::arc_layout};
     use std::alloc::Layout;
 
     let overflow = || {
@@ -99,97 +95,34 @@ pub(crate) fn delete_seal_backing(
     charge(metadata_identity.len())?;
     for (column, domain) in domains {
         active()?;
-        let field = schema.field_by_id(column.base_field_id()).ok_or_else(|| {
+        schema.field_by_id(column.base_field_id()).ok_or_else(|| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "Iceberg delete seal field is absent",
             )
         })?;
-        let values = domain.values();
-        let ranges = values.ranges();
-        let mut leaves = usize::from(domain.null_allowed());
-        let alternatives = if values.is_none() || values.is_all() {
-            leaves += usize::from(values.is_all());
-            leaves
-        } else {
-            let discrete = ranges.iter().all(|range| range.single_value().is_some());
-            // discrete_values() probes in order before selecting the path.
-            charge(
-                Layout::array::<&Datum>(ranges.len())
-                    .map_err(|_| overflow())?
-                    .size(),
-            )?;
-            if discrete {
-                leaves += 1;
-                charge(
-                    Layout::array::<Datum>(ranges.len())
-                        .map_err(|_| overflow())?
-                        .size(),
-                )?;
-                if ranges.len() > 1 {
-                    let literals = hashmap::fresh_table_layout::<Datum, ()>(ranges.len())
-                        .map_err(|_| overflow())?;
-                    charge(literals.request_bytes_upper_bound)?;
-                    // Digest sorts one owned encoded literal per set entry.
-                    charge(
-                        Layout::array::<crate::iceberg::spec::ByteBuf>(ranges.len())
-                            .map_err(|_| overflow())?
-                            .size(),
-                    )?;
-                }
-                for range in ranges {
-                    active()?;
-                    let value = range.single_value().expect("discrete range");
-                    // SDK storage and digest each make an owned copy.
-                    charge(value.payload_bytes())?;
-                    charge(value.payload_bytes())?;
-                }
-                1 + usize::from(domain.null_allowed())
-            } else {
-                for range in ranges {
-                    active()?;
-                    for bound in [range.low(), range.high()] {
-                        if let Some(value) = bound.value() {
-                            leaves = leaves.checked_add(1).ok_or_else(overflow)?;
-                            charge(value.payload_bytes())?;
-                            charge(value.payload_bytes())?;
-                        }
-                    }
-                }
-                ranges
-                    .len()
-                    .checked_add(usize::from(domain.null_allowed()))
-                    .ok_or_else(overflow)?
+        let ranges = domain.values().ranges();
+        charge(
+            Layout::array::<Range>(ranges.len())
+                .map_err(|_| overflow())?
+                .size(),
+        )?;
+        let mut largest = 0;
+        for range in ranges {
+            active()?;
+            // Both ends of a point share one payload.
+            let bounds = match range.single_value() {
+                Some(value) => [Some(value), None],
+                None => [range.low().value(), range.high().value()],
+            };
+            for value in bounds.into_iter().flatten() {
+                charge(value.payload_bytes())?;
+                largest = largest.max(value.payload_bytes());
             }
-        };
-        // Direct bound references own the same source field name; the field
-        // and accessor Arcs themselves are borrowed from the pinned schema.
-        charge(
-            field
-                .name
-                .len()
-                .checked_mul(leaves.checked_add(1).ok_or_else(overflow)?)
-                .ok_or_else(overflow)?,
-        )?;
-        let arm_growth =
-            vec::original_partitioned_fresh_push_request_bound::<BoundPredicate>(leaves)
-                .map_err(|_| overflow())?;
-        let alternatives_growth = vec::original_partitioned_fresh_push_request_bound::<
-            Box<[BoundPredicate]>,
-        >(alternatives)
-        .map_err(|_| overflow())?;
-        charge(arm_growth.request_bytes_upper_bound)?;
-        charge(alternatives_growth.request_bytes_upper_bound)?;
-        charge(
-            Layout::array::<BoundPredicate>(leaves)
-                .map_err(|_| overflow())?
-                .size(),
-        )?;
-        charge(
-            Layout::array::<Box<[BoundPredicate]>>(alternatives)
-                .map_err(|_| overflow())?
-                .size(),
-        )?;
+        }
+        // The digest encodes one endpoint at a time through a native copy.
+        charge(largest)?;
+        charge(largest)?;
     }
     u64::try_from(total).map_err(|_| overflow())
 }
@@ -215,18 +148,21 @@ impl DeleteCondition {
             let Type::Primitive(primitive) = field.field_type.as_ref() else {
                 return Err(invalid("Filtered delete field is not primitive"));
             };
-            let accessor = schema
-                .accessor_by_field_id(field_id)
-                .ok_or_else(|| invalid("Filtered delete has no original field accessor"))?;
-            let term = BoundReference::new(field.name.clone(), field.clone(), accessor);
             let integer_domain = column.scalar_integer_domain();
             if integer_domain.is_some_and(|declared| declared.value_type() != domain.value_type()) {
                 return Err(invalid(
                     "Filtered delete domain differs from its declared scalar integer type",
                 ));
             }
-            let alternatives = field_alternatives(&term, primitive, domain)?;
-            if alternatives.is_empty() {
+            for range in domain.values().ranges() {
+                for value in [range.low(), range.high()]
+                    .into_iter()
+                    .filter_map(Bound::value)
+                {
+                    exact_datum(value, primitive)?;
+                }
+            }
+            if domain.is_none() {
                 return Ok(Self::Never);
             }
             if fields
@@ -236,7 +172,7 @@ impl DeleteCondition {
                         field_id,
                         primitive: primitive.clone(),
                         integer_domain,
-                        alternatives,
+                        domain: domain.clone(),
                     },
                 )
                 .is_some()
@@ -272,11 +208,12 @@ impl DeleteCondition {
                             .map_or("", |domain| domain.name())
                             .as_bytes(),
                     );
-                    digest.update((field.alternatives.len() as u64).to_be_bytes());
-                    for arm in &field.alternatives {
-                        digest.update((arm.len() as u64).to_be_bytes());
-                        for leaf in arm {
-                            digest_leaf(&mut digest, leaf)?;
+                    let ranges = field.domain.values().ranges();
+                    digest.update([u8::from(field.domain.null_allowed())]);
+                    digest.update((ranges.len() as u64).to_be_bytes());
+                    for range in ranges {
+                        for bound in [range.low(), range.high()] {
+                            digest_bound(&mut digest, bound, &field.primitive)?;
                         }
                     }
                 }
@@ -284,73 +221,6 @@ impl DeleteCondition {
         }
         Ok(digest.finalize().into())
     }
-}
-
-fn field_alternatives(
-    term: &BoundReference,
-    primitive: &PrimitiveType,
-    domain: &Domain,
-) -> Result<Box<[Box<[BoundPredicate]>]>> {
-    let mut alternatives = Vec::new();
-    let values = domain.values();
-    if values.is_all() && domain.null_allowed() {
-        return Ok(vec![Vec::new().into_boxed_slice()].into_boxed_slice());
-    }
-    if domain.null_allowed() {
-        alternatives.push(
-            vec![BoundPredicate::Unary(UnaryExpression::new(
-                PredicateOperator::IsNull,
-                term.clone(),
-            ))]
-            .into_boxed_slice(),
-        );
-    }
-    if values.is_all() {
-        alternatives.push(
-            vec![BoundPredicate::Unary(UnaryExpression::new(
-                PredicateOperator::NotNull,
-                term.clone(),
-            ))]
-            .into_boxed_slice(),
-        );
-    } else if let Some(points) = values.discrete_values() {
-        let literals = points
-            .iter()
-            .map(|value| exact_datum(value, primitive))
-            .collect::<Result<Vec<_>>>()?;
-        match literals.as_slice() {
-            [] => {}
-            [literal] => alternatives.push(
-                vec![BoundPredicate::Binary(BinaryExpression::new(
-                    PredicateOperator::Eq,
-                    term.clone(),
-                    literal.clone(),
-                ))]
-                .into_boxed_slice(),
-            ),
-            _ => alternatives.push(
-                vec![BoundPredicate::Set(SetExpression::new(
-                    PredicateOperator::In,
-                    term.clone(),
-                    literals.into_iter().collect(),
-                ))]
-                .into_boxed_slice(),
-            ),
-        }
-    } else {
-        for range in values.ranges() {
-            let mut conjunction = Vec::new();
-            for (operator, value) in range_comparisons(range) {
-                conjunction.push(BoundPredicate::Binary(BinaryExpression::new(
-                    operator,
-                    term.clone(),
-                    exact_datum(value, primitive)?,
-                )));
-            }
-            alternatives.push(conjunction.into_boxed_slice());
-        }
-    }
-    Ok(alternatives.into_boxed_slice())
 }
 
 fn exact_datum(
@@ -369,32 +239,17 @@ fn digest_bytes(digest: &mut Sha256, value: &[u8]) {
     digest.update(value);
 }
 
-fn digest_leaf(digest: &mut Sha256, leaf: &BoundPredicate) -> Result<()> {
-    match leaf {
-        BoundPredicate::Unary(leaf) => digest.update((leaf.op() as u32).to_be_bytes()),
-        BoundPredicate::Binary(leaf) => {
-            digest.update((leaf.op() as u32).to_be_bytes());
-            digest_bytes(digest, leaf.literal().to_bytes()?.as_ref());
+fn digest_bound(digest: &mut Sha256, bound: &Bound, primitive: &PrimitiveType) -> Result<()> {
+    let (tag, value) = match bound {
+        Bound::Unbounded => {
+            digest.update([0]);
+            return Ok(());
         }
-        BoundPredicate::Set(leaf) => {
-            digest.update((leaf.op() as u32).to_be_bytes());
-            let mut values = leaf
-                .literals()
-                .iter()
-                .map(Datum::to_bytes)
-                .collect::<Result<Vec<_>>>()?;
-            values.sort_unstable();
-            digest.update((values.len() as u64).to_be_bytes());
-            for value in values {
-                digest_bytes(digest, value.as_ref());
-            }
-        }
-        _ => {
-            return Err(invalid(
-                "Filtered delete contains an unsupported predicate leaf",
-            ));
-        }
-    }
+        Bound::Inclusive(value) => (1, value),
+        Bound::Exclusive(value) => (2, value),
+    };
+    digest.update([tag]);
+    digest_bytes(digest, exact_datum(value, primitive)?.to_bytes()?.as_ref());
     Ok(())
 }
 
@@ -465,6 +320,31 @@ mod tests {
     }
 
     #[test]
+    fn digest_binds_bounds_and_null() {
+        let digest = |low: Bound, high: Bound, null| {
+            let kind = ConnectorValueType::BigInt;
+            let range = Range::try_new(kind, low, high).unwrap();
+            let values = novarocks_connector_types::ValueSet::of_ranges(kind, vec![range]).unwrap();
+            condition(1, "id", PrimitiveType::Long, Domain::new(values, null))
+                .unwrap()
+                .digest()
+                .unwrap()
+        };
+        let at = |value| Bound::Inclusive(ConnectorValue::BigInt(value));
+        let past = |value| Bound::Exclusive(ConnectorValue::BigInt(value));
+        let digests = [
+            digest(at(1), Bound::Unbounded, false),
+            digest(at(1), Bound::Unbounded, true),
+            digest(past(1), Bound::Unbounded, false),
+            digest(Bound::Unbounded, at(1), false),
+            digest(at(1), at(9), false),
+            digest(at(1), past(9), false),
+        ];
+        let distinct: std::collections::BTreeSet<_> = digests.into_iter().collect();
+        assert_eq!(distinct.len(), digests.len());
+    }
+
+    #[test]
     fn preserves_all_rows_no_rows_and_only_null() {
         let schema = schema(1, "id", PrimitiveType::Long);
         assert!(matches!(
@@ -488,10 +368,10 @@ mod tests {
         let DeleteCondition::Fields(fields) = result else {
             panic!("expected a field predicate")
         };
-        let [BoundPredicate::Unary(leaf)] = fields[0].alternatives[0].as_ref() else {
-            panic!("expected a NULL predicate")
-        };
-        assert_eq!(leaf.op(), PredicateOperator::IsNull);
+        assert_eq!(
+            fields[0].domain,
+            Domain::only_null(ConnectorValueType::BigInt)
+        );
     }
 
     #[test]

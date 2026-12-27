@@ -130,10 +130,7 @@ impl<'a> MetricEvidence<'a> {
     }
 }
 
-pub(super) fn compare_literals(
-    left: &PrimitiveLiteral,
-    right: &PrimitiveLiteral,
-) -> Option<Ordering> {
+fn compare_literals(left: &PrimitiveLiteral, right: &PrimitiveLiteral) -> Option<Ordering> {
     match (left, right) {
         // SQL compares signed zeros as equal. NaN is outside the ordered
         // connector domain and always requires separate evidence.

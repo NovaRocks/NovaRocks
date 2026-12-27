@@ -24,7 +24,6 @@ use crate::query_execution::completion_facts::{
     CoordinatorCompletionCustody, CoordinatorCompletionPorts, CoordinatorPlanningCpuSource,
 };
 use crate::query_execution::logical_execution::OriginalComputationStart;
-use crate::state_store::execution::StateStoreOriginalOwner;
 use io_source::ReadMetadataIoSource;
 use novarocks_connector_api::connector::{
     ConnectorIoAdmissionPort, ConnectorMetadataMaintenanceIoProfile,
@@ -34,13 +33,14 @@ use novarocks_query::api::{
     ExecutionOutputObligation, LogicalExecutionExitObserver, LogicalExecutionExitReceipt,
     StatementBackendHealthFailure,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     ClientQueryTiming, GovernedActionContext, GovernedStatementAction, GovernedStatementResidual,
     StatementActionValue,
 };
+use novarocks_query::statement_error::StatementError;
 use novarocks_resource_api::SharedDependency;
-use novarocks_state_store::StateStoreExecutionRequests;
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
 pub(super) enum ReadQueryInput {
@@ -55,7 +55,6 @@ pub(super) struct ReadPreparationInput {
     pub(super) optimizer_limit: u64,
     pub(super) sql: Arc<str>,
     pub(super) query: ReadQueryInput,
-    pub(super) principal: Option<Arc<str>>,
     pub(super) timing: Option<ClientQueryTiming>,
     pub(super) session_properties:
         Arc<novarocks_query::sql::session::registry::SessionPropertyRegistry>,
@@ -65,13 +64,12 @@ pub(super) struct ReadPreparationInput {
     pub(super) statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     pub(super) deadline: Option<Instant>,
     pub(super) cancellation: QueryCancellationView,
-    pub(super) scope: WorkScope,
+    pub(super) scope: StatementContext,
     pub(super) window: ResultWindowAlias,
     pub(super) purpose: CoordinatorQueryPurpose,
-    pub(super) provider: Arc<CoordinatorCompletionCustody>,
+    pub(super) connector: Arc<CoordinatorCompletionCustody>,
     pub(super) planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     pub(super) io: Arc<ReadMetadataIoSource>,
-    pub(super) state_store: Option<Arc<dyn StateStoreExecutionRequests>>,
     #[cfg(novarocks_dev_controls)]
     pub(super) observation: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     #[cfg(novarocks_dev_controls)]
@@ -94,9 +92,6 @@ pub(super) async fn prepare_read(
                 },
             )),
         };
-        let topology =
-            wait_for_initial_query_topology(&input.topology, &input.cancellation, input.deadline)
-                .await?;
         let presentation = input.state.presentation().copied();
         let statement_time = input.state.statement_time(input.statement_time);
         let (catalog, database, execution, mut optimizer, semantics, property_inputs) =
@@ -112,7 +107,12 @@ pub(super) async fn prepare_read(
                 catalog,
                 database,
                 input.role,
-                topology,
+                Arc::new(StatementWorkers::new(
+                    Arc::clone(&input.topology),
+                    execution.worker_wait().clone(),
+                    input.deadline,
+                    input.cancellation.clone(),
+                )),
                 input.deadline,
                 input.cancellation,
                 optimizer,
@@ -162,36 +162,36 @@ pub(super) async fn prepare_read(
         .prepare_read_async(
             compiler::ReadStatementInput {
                 query,
-                principal: input.principal,
                 timing: input.timing,
+                #[cfg(novarocks_dev_controls)]
+                observation: input.observation,
             },
             input.purpose,
             &context,
             Some(options),
             &input.scope,
             CoordinatorCompletionPorts {
-                provider: &input.provider,
+                connector: &input.connector,
                 cpu: &input.planning_cpu,
             },
             input.io,
-            input.state_store,
             #[cfg(novarocks_dev_controls)]
             rewrite,
         )
         .await?;
     Ok(result.map_err(|e| routed_execution_service_error(routed_compiler_failure(e, &input.sql))))
 }
-pub(super) async fn close_provider(
+pub(super) async fn close_connector(
     source: Arc<CoordinatorCompletionCustody>,
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
 ) -> Result<(), StatementBackendHealthFailure> {
     source.close().await?;
     planning_cpu.close().await
 }
-pub(super) type ProviderClose =
+pub(super) type ConnectorClose =
     Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
-pub(super) fn poll_provider_close(
-    future: &mut Option<ProviderClose>,
+pub(super) fn poll_connector_close(
+    future: &mut Option<ConnectorClose>,
     result: &mut Option<Result<(), StatementBackendHealthFailure>>,
     cx: &mut Context<'_>,
 ) -> Poll<Result<(), StatementBackendHealthFailure>> {
@@ -204,8 +204,8 @@ pub(super) fn poll_provider_close(
     }
     if result.is_none() {
         *result = Some(Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "Read Provider close has no original result",
-            Arc::new(WorkError::Conflict),
+            "Read Connector close has no original result",
+            Arc::new(StatementError::Conflict),
         )));
     }
     drop(future.take());
@@ -222,82 +222,17 @@ type Preparation = Pin<
     >,
 >;
 
-/// The original statement's shared metadata/StateStore ports. A multi-stage
+/// The original statement's shared metadata ports. A multi-stage
 /// SET retains this same packet; a scalar stage never closes these ports.
 pub(super) struct ReadServices {
-    state_store: Option<StateStoreOriginalOwner>,
     io: Arc<ReadMetadataIoSource>,
 }
 impl ReadServices {
-    pub(super) fn new(
-        state_store: Option<StateStoreOriginalOwner>,
-        io: Arc<ReadMetadataIoSource>,
-    ) -> Self {
-        Self { state_store, io }
+    pub(super) fn new(io: Arc<ReadMetadataIoSource>) -> Self {
+        Self { io }
     }
     pub(super) fn io(&self) -> &Arc<ReadMetadataIoSource> {
         &self.io
-    }
-    fn retain_state_store_health(
-        health: &mut Option<StatementBackendHealthFailure>,
-        cause: novarocks_state_store::StateStoreExecutionFailure,
-    ) {
-        if health.is_none() {
-            *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                "Read StateStore original custody failed",
-                Arc::new(cause),
-            ));
-        }
-    }
-    pub(super) fn poll_state_store(
-        &self,
-        cx: &mut Context<'_>,
-        health: &mut Option<StatementBackendHealthFailure>,
-    ) {
-        if let Some(source) = self.state_store.as_ref()
-            && let Err(cause) = source.poll_progress(cx)
-        {
-            Self::retain_state_store_health(health, cause);
-        }
-    }
-    pub(super) fn state_store_quiescent(
-        &self,
-        cx: &mut Context<'_>,
-        health: &mut Option<StatementBackendHealthFailure>,
-    ) -> bool {
-        match self
-            .state_store
-            .as_ref()
-            .map(|source| source.poll_actual_quiescent(cx))
-        {
-            None | Some(Ok(true)) => true,
-            Some(Ok(false)) => false,
-            Some(Err(cause)) => {
-                Self::retain_state_store_health(health, cause);
-                false
-            }
-        }
-    }
-    pub(super) fn poll_state_store_closed(
-        &mut self,
-        cx: &mut Context<'_>,
-        health: &mut Option<StatementBackendHealthFailure>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        if let Some(health) = health.as_ref() {
-            return Poll::Ready(Err(health.clone()));
-        }
-        match self
-            .state_store
-            .as_mut()
-            .map(|source| source.poll_closed(cx))
-        {
-            None | Some(Poll::Ready(Ok(()))) => Poll::Ready(Ok(())),
-            Some(Poll::Pending) => Poll::Pending,
-            Some(Poll::Ready(Err(cause))) => {
-                Self::retain_state_store_health(health, cause);
-                Poll::Ready(Err(health.as_ref().unwrap().clone()))
-            }
-        }
     }
     /// Only the original never-started I/O author can withdraw its proposal.
     /// Call at the whole-statement unstarted cut, never between scalar stages.
@@ -396,22 +331,19 @@ impl ReadStageTail {
     pub(super) fn is_launched(&self) -> bool {
         self.launched
     }
-    /// Install the exact accepted observer before the caller notifies progress.
+    /// Install the exact observer of an accepted start.
     pub(super) fn observe_start_in(
         &mut self,
-        attempt: &novarocks_query::api::LogicalExecutionStartAttempt,
         original_exit: &mut Option<LogicalExecutionExitObserver>,
         health: &mut Option<StatementBackendHealthFailure>,
     ) {
-        if attempt.result().is_ok() {
-            self.launched = true;
-            self.exit = original_exit.take();
-            if self.exit.is_none() {
-                *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
-                    "accepted Read has no original backend observer",
-                    Arc::new(WorkError::Conflict),
-                ));
-            }
+        self.launched = true;
+        self.exit = original_exit.take();
+        if self.exit.is_none() {
+            *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
+                "accepted Read has no original backend observer",
+                Arc::new(StatementError::Conflict),
+            ));
         }
     }
     /// Observe only the original stage. This neither closes shared
@@ -428,7 +360,7 @@ impl ReadStageTail {
             if self.exit.is_none() && self.receipt.is_none() {
                 *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read start has no original Exit observer",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
                 return Poll::Ready(Err(health.as_ref().unwrap().clone()));
             }
@@ -442,7 +374,7 @@ impl ReadStageTail {
             if self.receipt.as_ref().is_some_and(Result::is_err) {
                 *health = Some(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read original Exit was refused",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
                 return Poll::Ready(Err(health.as_ref().unwrap().clone()));
             }
@@ -452,7 +384,7 @@ impl ReadStageTail {
 }
 
 /// The single Read composes these same packets; their declaration order keeps
-/// the original StateStore/I/O/stage/observer/receipt/health Drop sequence.
+/// the original I/O/stage/observer/receipt/health Drop sequence.
 pub(super) struct ReadTail {
     pub(super) services: ReadServices,
     pub(super) read_stage: ReadStageTail,
@@ -491,13 +423,11 @@ impl ReadTail {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        let state_store_quiescent = self.services.state_store_quiescent(cx, &mut self.health);
         match self.poll_required_exit(cx) {
-            Poll::Ready(Ok(())) if state_store_quiescent => {
+            Poll::Ready(Ok(())) => {
                 self.read_stage.stage.retire_unlaunched();
                 Poll::Ready(Ok(()))
             }
-            Poll::Ready(Ok(())) => Poll::Pending,
             result => result,
         }
     }
@@ -505,36 +435,23 @@ impl ReadTail {
         &mut self,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        let state_store_closed = match self.services.poll_state_store_closed(cx, &mut self.health) {
-            Poll::Ready(Ok(())) => true,
-            Poll::Pending => false,
-            Poll::Ready(Err(health)) => return Poll::Ready(Err(health)),
-        };
-        // MIO still advance while StateStore close is Pending.
-        match self.poll_required_exit(cx) {
-            Poll::Ready(Ok(())) if state_store_closed => {
-                self.read_stage.stage.retire_unlaunched();
-                Poll::Ready(Ok(()))
-            }
-            Poll::Ready(Ok(())) => Poll::Pending,
-            result => result,
-        }
+        self.poll_business_exit(cx)
     }
 }
 impl GovernedStatementResidual for ReadTail {
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.poll_exit(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.poll_exit(cx).map_ok(|()| ResidualDisposition::Retired)
     }
 }
 struct ReadStatementAction {
     planning_cpu: Arc<CoordinatorPlanningCpuSource>,
     preparation_health: Option<StatementBackendHealthFailure>,
-    provider: Arc<CoordinatorCompletionCustody>,
-    provider_close: Option<ProviderClose>,
-    provider_close_result: Option<Result<(), StatementBackendHealthFailure>>,
+    connector: Arc<CoordinatorCompletionCustody>,
+    connector_close: Option<ConnectorClose>,
+    connector_close_result: Option<Result<(), StatementBackendHealthFailure>>,
     tail: Option<Box<ReadTail>>,
     preparation: Option<Preparation>,
     prepared: Option<Result<PreparedQueryOperation, QueryServiceError>>,
@@ -589,21 +506,26 @@ impl ReadStatementAction {
                 self.preparation_started = true;
                 match future.as_mut().poll(cx) {
                     Poll::Pending => return Poll::Pending,
-                    Poll::Ready(Ok(value)) => self.prepared = Some(value),
+                    Poll::Ready(Ok(value)) => {
+                        if let Err(error) = &value {
+                            owner.query_cancellation().fail(error);
+                        }
+                        self.prepared = Some(value);
+                    }
                     Poll::Ready(Err(health)) => {
                         self.preparation_health = Some(health);
                         return Poll::Pending;
                     }
                 }
-                if self.provider.local_health_failure().is_some() {
+                if self.connector.local_health_failure().is_some() {
                     return Poll::Pending;
                 }
                 self.completed_preparation = true;
                 drop(self.preparation.take());
             }
-            match poll_provider_close(
-                &mut self.provider_close,
-                &mut self.provider_close_result,
+            match poll_connector_close(
+                &mut self.connector_close,
+                &mut self.connector_close_result,
                 cx,
             ) {
                 Poll::Pending => return Poll::Pending,
@@ -626,11 +548,6 @@ impl ReadStatementAction {
         }
 
         if self.error.is_none() && self.read.is_some() {
-            // Actual physical footer, not an idle projection's final settlement,
-            // is the preparation-to cut. Unknown remains in the tail.
-            if !tail.services.state_store_quiescent(cx, &mut tail.health) {
-                return Poll::Pending;
-            }
             let io = tail
                 .services
                 .io()
@@ -667,16 +584,9 @@ impl ReadStatementAction {
                     self.observation.clone(),
                 ) {
                     Err(e) => self.error = Some(governed_query_execution_error(e)),
-                    Ok(notification) => {
-                        tail.read_stage.observe_start_in(
-                            &notification,
-                            &mut self.original.exit,
-                            &mut tail.health,
-                        );
-                        if let Err(error) = notification.finish() {
-                            self.error = Some(governed_query_execution_error(error));
-                        }
-                    }
+                    Ok(()) => tail
+                        .read_stage
+                        .observe_start_in(&mut self.original.exit, &mut tail.health),
                 }
             }
         }
@@ -696,6 +606,9 @@ impl ReadStatementAction {
                 }
                 Err(e) => self.error = Some(governed_query_execution_error(e)),
             }
+        }
+        if let Some(error) = self.error.as_ref() {
+            owner.query_cancellation().fail(error);
         }
         if self.error.is_some() {
             // A preparation F which has ever been polled is not timeout-exit.
@@ -718,9 +631,9 @@ impl ReadStatementAction {
                 self.completed_preparation = true;
                 drop(self.preparation.take());
             }
-            match poll_provider_close(
-                &mut self.provider_close,
-                &mut self.provider_close_result,
+            match poll_connector_close(
+                &mut self.connector_close,
+                &mut self.connector_close_result,
                 cx,
             ) {
                 Poll::Pending => return Poll::Pending,
@@ -740,8 +653,6 @@ impl ReadStatementAction {
                 Poll::Ready(Err(_)) => return Poll::Pending,
                 Poll::Ready(Ok(())) => {}
             }
-            // Error delivery also hands the same tail to QA. It does not
-            // retire an idle StateStore Original or discard its evidence.
             self.result_transferred = true;
             return Poll::Ready(Err(self.error.take().unwrap()));
         }
@@ -753,9 +664,9 @@ impl GovernedStatementAction for ReadStatementAction {
         self.preparation_health
             .clone()
             .or_else(|| self.planning_cpu.local_health_failure())
-            .or_else(|| self.provider.local_health_failure())
+            .or_else(|| self.connector.local_health_failure())
             .or_else(|| {
-                self.provider_close_result
+                self.connector_close_result
                     .as_ref()
                     .and_then(|r| r.as_ref().err().cloned())
             })
@@ -777,7 +688,7 @@ impl GovernedStatementAction for ReadStatementAction {
             if target.is_some() {
                 return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "Read residual receiver is occupied",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
             }
             *target = Some(self.tail.take().expect("same original Read residual"));
@@ -789,16 +700,7 @@ impl GovernedStatementAction for ReadStatementAction {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        // Newly borrowed phases are dispatched in the same poll, including
-        // Pending. No borrower wake is needed to discover its own new request.
-        if let Some(tail) = self.tail.as_mut() {
-            tail.services.poll_state_store(cx, &mut tail.health);
-        }
-        let result = self.poll_read(owner, cx);
-        if let Some(tail) = self.tail.as_mut() {
-            tail.services.poll_state_store(cx, &mut tail.health);
-        }
-        result
+        self.poll_read(owner, cx)
     }
 }
 #[cfg(novarocks_dev_controls)]
@@ -840,7 +742,6 @@ pub(super) fn build_read_action(
         window,
         parameters,
         planning_cpu,
-        principal,
         timing,
         statement_time,
         #[cfg(novarocks_dev_controls)]
@@ -852,33 +753,11 @@ pub(super) fn build_read_action(
         .compiler
         .validate_original_read_runtime()
         .map_err(|error| internal_error(error.to_string()))?;
-    let state_store = environment
-        .state_store
-        .as_ref()
-        .map(|binding| {
-            let owner = binding.for_root(scope.clone())?;
-            let requests: Arc<dyn StateStoreExecutionRequests> =
-                Arc::new(owner.execution_requests(binding.transaction_deadline, deadline)?);
-            Ok::<_, novarocks_state_store::StateStoreExecutionFailure>((owner, requests))
-        })
-        .transpose()
-        .map_err(|cause| {
-            QueryServiceError::from_failure_cause(cause)
-                .reconcile_local_stop_observation(&cancellation)
-        })?;
-    let dependencies = environment
-        .state_store
-        .as_ref()
-        .map_or(&[][..], |binding| binding.blocking_dependency_facts());
-    let local = local_preparation_profile_with_dependencies(dependencies)
+    let local = local_preparation_profile_with_dependencies(&[])
         .map_err(|error| internal_error(error.to_string()))?;
-    let (state_store_owner, state_store_requests) = match state_store {
-        Some((owner, requests)) => (Some(owner), Some(requests)),
-        None => (None, None),
-    };
     let io = ReadMetadataIoSource::new(scope.clone(), local.clone());
     // This same host-local preparation remains a Source through encoding.
-    // Exact selected Provider/service facts are added before their effects.
+    // Exact selected Connector/service facts are added before their effects.
     io.configure_read_source(&local).map_err(|error| {
         QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(
             error,
@@ -886,14 +765,14 @@ pub(super) fn build_read_action(
         .reconcile_local_stop_observation(&cancellation)
     })?;
     let stage = StatementStageAdmission::new(scope.clone());
-    let stage = if window.class() == novarocks_workload_control::ResultWindowClass::Client {
+    let stage = if window.class() == novarocks_query_results::ResultWindowClass::Client {
         stage
             .with_client_window(&window)
             .map_err(statement_work_error)?
     } else {
         stage
     };
-    let provider = CoordinatorCompletionCustody::new();
+    let connector = CoordinatorCompletionCustody::new();
     let planning_cpu =
         planning_cpu.unwrap_or_else(|| environment.compiler.new_planning_cpu_source());
     let input = ReadPreparationInput {
@@ -903,7 +782,6 @@ pub(super) fn build_read_action(
         optimizer_limit: environment.optimizer_limit,
         sql,
         query,
-        principal,
         timing,
         session_properties: Arc::clone(&environment.session_properties),
         session_catalogs: Arc::clone(&environment.session_catalogs),
@@ -915,27 +793,26 @@ pub(super) fn build_read_action(
         scope: scope.clone(),
         window,
         purpose,
-        provider: Arc::clone(&provider),
+        connector: Arc::clone(&connector),
         planning_cpu: Arc::clone(&planning_cpu),
         io: Arc::clone(&io),
-        state_store: state_store_requests,
         #[cfg(novarocks_dev_controls)]
         observation: observation.clone(),
         #[cfg(novarocks_dev_controls)]
         statement_token,
     };
-    let provider_close = Some(Box::pin(close_provider(
-        Arc::clone(&provider),
+    let connector_close = Some(Box::pin(close_connector(
+        Arc::clone(&connector),
         Arc::clone(&planning_cpu),
-    )) as ProviderClose);
+    )) as ConnectorClose);
     Ok(Box::new(ReadStatementAction {
         planning_cpu,
         preparation_health: None,
-        provider,
-        provider_close,
-        provider_close_result: None,
+        connector,
+        connector_close,
+        connector_close_result: None,
         tail: Some(Box::new(ReadTail {
-            services: ReadServices::new(state_store_owner, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(stage),
             health: None,
         })),
@@ -956,15 +833,15 @@ pub(super) fn build_read_action(
     }))
 }
 #[cfg(test)]
-fn local_preparation_profile() -> Result<ConnectorMetadataMaintenanceIoProfile, WorkError> {
+fn local_preparation_profile() -> Result<ConnectorMetadataMaintenanceIoProfile, StatementError> {
     local_preparation_profile_with_dependencies(&[])
 }
 pub(super) fn local_preparation_profile_with_dependencies(
     dependencies: &[SharedDependency],
-) -> Result<ConnectorMetadataMaintenanceIoProfile, WorkError> {
+) -> Result<ConnectorMetadataMaintenanceIoProfile, StatementError> {
     use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
     // These declarations describe the actual single local preparation body;
-    // they do not qualify a Provider or reserve an SDK allocation envelope.
+    // they do not qualify a Connector or reserve an SDK allocation envelope.
     let mut dependencies = dependencies.to_vec();
     if !dependencies.contains(&SharedDependency::LocalHost) {
         dependencies.push(SharedDependency::LocalHost);
@@ -972,19 +849,18 @@ pub(super) fn local_preparation_profile_with_dependencies(
     ConnectorMetadataMaintenanceIoProfile::try_new(
         std::num::NonZeroUsize::new(1).unwrap(),
         std::num::NonZeroU64::new(MetadataIoAdmission::request_metadata_bytes())
-            .ok_or(WorkError::ArithmeticOverflow)?,
+            .ok_or(StatementError::ArithmeticOverflow)?,
         std::num::NonZeroU64::new(std::mem::size_of::<ReadPreparationInput>() as u64)
-            .ok_or(WorkError::ArithmeticOverflow)?,
+            .ok_or(StatementError::ArithmeticOverflow)?,
         dependencies,
     )
-    .map_err(|_| WorkError::InvalidConfig("local Read preparation source declaration"))
+    .map_err(|_| StatementError::InvalidConfig("local Read preparation source declaration"))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::query_execution::backend_execution_adapter::child_tests::{finish, fixture};
-    use novarocks_workload_control::{WorkClass, WorkRequest};
     use std::{
         num::{NonZeroU64, NonZeroUsize},
         task::Waker,
@@ -1020,13 +896,11 @@ mod tests {
         );
     }
     #[test]
-    fn actual_read_source_accepts_provider_profile_without_a_geometry_quota() {
+    fn actual_read_source_accepts_connector_profile_without_a_geometry_quota() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let source =
-            ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap());
+            ReadMetadataIoSource::new(root.statement.clone(), local_preparation_profile().unwrap());
         let actual = ConnectorMetadataMaintenanceIoProfile::from_geometry(
             geometry(2),
             vec![SharedDependency::LocalHost],
@@ -1048,11 +922,9 @@ mod tests {
     #[test]
     fn actual_read_request_cannot_dispatch_before_original_root_source_proof() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let source =
-            ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap());
+            ReadMetadataIoSource::new(root.statement.clone(), local_preparation_profile().unwrap());
         let profile = ConnectorMetadataMaintenanceIoProfile::from_geometry(
             geometry(1),
             vec![SharedDependency::LocalHost],
@@ -1074,16 +946,14 @@ mod tests {
         use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
 
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let profile = local_preparation_profile().unwrap();
-        let source = ReadMetadataIoSource::new(root.owner.scope(), profile.clone());
+        let source = ReadMetadataIoSource::new(root.statement.clone(), profile.clone());
         source.configure_read_source(&profile).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..100 {
-            ready = source.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = source.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -1122,26 +992,24 @@ mod tests {
     fn read_stage_deadline_stop_retains_original_cause_before_protocol_reconciliation() {
         use novarocks_execution_types::failure::FailureEvidence;
         use novarocks_query::session_error::QueryServiceErrorKind;
-        use novarocks_workload_control::{CancellationReason, WorkError};
+        use novarocks_query::statement_error::StatementError;
+        use novarocks_query_admission::CancellationReason;
 
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
-        let cancellation =
-            QueryCancellationView::governed(scope.cancellation().unwrap(), Some(5_000));
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(5_000));
         let profile = local_preparation_profile().unwrap();
         let source = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         source.configure_read_source(&profile).unwrap();
         let io = source.original().unwrap();
         let mut stage = StatementStageAdmission::new(scope);
-        root.owner.cancel(CancellationReason::DeadlineExceeded);
+        root.statement.cancel(CancellationReason::DeadlineExceeded);
         let expected = novarocks_query::session_outcome::cancellation_failure_input(
             cancellation.reason().unwrap(),
         );
         let mut cx = Context::from_waker(Waker::noop());
-        let observed = match stage.poll_admit(&io, &root.owner, &mut cx) {
+        let observed = match stage.poll_admit(&io, &root.statement, &mut cx) {
             Poll::Ready(Err(error)) => {
                 let cause = error.failure_cause().cloned();
                 let evidence = error
@@ -1164,8 +1032,10 @@ mod tests {
         assert!(matches!(
             cause
                 .as_ref()
-                .and_then(|cause| cause.downcast_ref::<WorkError>()),
-            Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded)),
+                .and_then(|cause| cause.downcast_ref::<StatementError>()),
+            Some(StatementError::Cancelled(
+                CancellationReason::DeadlineExceeded
+            )),
         ));
         assert_eq!(evidence, Some(FailureEvidence::StopObservation));
         assert_eq!(selected.kind(), QueryServiceErrorKind::Timeout);
@@ -1177,22 +1047,19 @@ mod tests {
     fn read_source_configuration_retains_cancellation_before_and_after_install() {
         use novarocks_execution_types::failure::{FailureEvidence, FailureProjection};
         use novarocks_failure_types::SharedFailureCause;
-        use novarocks_workload_control::CancellationReason;
+        use novarocks_query_admission::CancellationReason;
 
         for installed in [false, true] {
             let (control, _) = fixture();
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
-            let scope = root.owner.scope();
-            let cancellation =
-                QueryCancellationView::governed(scope.cancellation().unwrap(), Some(5_000));
+            let root = control.test_query();
+            let scope = root.statement.clone();
+            let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(5_000));
             let profile = local_preparation_profile().unwrap();
             let source = ReadMetadataIoSource::new(scope, profile.clone());
             if installed {
                 source.configure_read_source(&profile).unwrap();
             }
-            root.owner.cancel(CancellationReason::DeadlineExceeded);
+            root.statement.cancel(CancellationReason::DeadlineExceeded);
             let error = source.configure_read_source(&profile).unwrap_err();
             assert_eq!(
                 error.failure_fact().evidence(),
@@ -1202,8 +1069,10 @@ mod tests {
                 std::iter::successors(Some(&error as &dyn std::error::Error), |error| error
                     .source())
                 .any(|error| matches!(
-                    error.downcast_ref::<WorkError>(),
-                    Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded))
+                    error.downcast_ref::<StatementError>(),
+                    Some(StatementError::Cancelled(
+                        CancellationReason::DeadlineExceeded
+                    ))
                 ))
             );
             let service = QueryServiceError::from_failure_cause(SharedFailureCause::new(error))
@@ -1225,24 +1094,24 @@ mod tests {
     #[test]
     fn cancelled_read_bootstrap_withdraws_original_without_manufacturing_health() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         let profile = local_preparation_profile().unwrap();
         let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         io.configure_read_source(&profile).unwrap();
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::DeadlineExceeded);
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::DeadlineExceeded);
         let mut cx = Context::from_waker(Waker::noop());
-        let refused = io.poll_progress(&root.owner, &mut cx).unwrap_err();
+        let refused = io.poll_progress(&root.statement, &mut cx).unwrap_err();
         assert_eq!(
             refused,
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded)
+            StatementError::Cancelled(
+                novarocks_query_admission::CancellationReason::DeadlineExceeded
+            )
         );
         let original = io.original().unwrap();
         let mut tail = ReadTail {
-            services: ReadServices::new(None, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
             health: None,
         };
@@ -1257,7 +1126,6 @@ mod tests {
             "an unlaunched Read has no backend footer"
         );
         assert!(matches!(tail.poll_exit(&mut cx), Poll::Ready(Ok(()))));
-        assert_eq!(control.snapshot().root_responsibilities, 1);
         drop((original, tail));
         finish(control, root);
     }
@@ -1265,17 +1133,15 @@ mod tests {
     #[test]
     fn stopped_read_keeps_real_request_alias_until_actual_quiescence_without_health() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let scope = root.owner.scope();
+        let root = control.test_query();
+        let scope = root.statement.clone();
         let profile = local_preparation_profile().unwrap();
         let io = ReadMetadataIoSource::new(scope.clone(), profile.clone());
         io.configure_read_source(&profile).unwrap();
         let mut cx = Context::from_waker(Waker::noop());
         let mut ready = false;
         for _ in 0..100 {
-            ready = io.poll_progress(&root.owner, &mut cx).unwrap();
+            ready = io.poll_progress(&root.statement, &mut cx).unwrap();
             if ready {
                 break;
             }
@@ -1292,15 +1158,17 @@ mod tests {
             .unwrap(),
         );
         let request = io.request(selected).unwrap();
-        root.owner
-            .cancel(novarocks_workload_control::CancellationReason::DeadlineExceeded);
-        assert!(io.poll_progress(&root.owner, &mut cx).unwrap());
+        root.statement
+            .cancel(novarocks_query_admission::CancellationReason::DeadlineExceeded);
+        assert!(io.poll_progress(&root.statement, &mut cx).unwrap());
         let refused = original
             .failure()
             .expect("same actual domain-growth refusal");
         assert_eq!(
             refused,
-            WorkError::Cancelled(novarocks_workload_control::CancellationReason::DeadlineExceeded)
+            StatementError::Cancelled(
+                novarocks_query_admission::CancellationReason::DeadlineExceeded
+            )
         );
         let mut permit = None;
         assert!(matches!(
@@ -1312,13 +1180,12 @@ mod tests {
             "the refused request never acquires a physical permit"
         );
         let mut tail = ReadTail {
-            services: ReadServices::new(None, io),
+            services: ReadServices::new(io),
             read_stage: ReadStageTail::new(StatementStageAdmission::new(scope)),
             health: None,
         };
         assert!(tail.poll_business_exit(&mut cx).is_pending());
         assert!(tail.health.is_none());
-        assert_eq!(control.snapshot().root_responsibilities, 1);
         drop(request);
         assert!(matches!(
             tail.poll_business_exit(&mut cx),
@@ -1334,16 +1201,14 @@ mod tests {
     #[test]
     fn ordinary_read_tail_cannot_treat_absent_rpc_observer_as_actual_exit() {
         let (control, _) = fixture();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let root = control.test_query();
         let mut tail = ReadTail {
-            services: ReadServices::new(
-                None,
-                ReadMetadataIoSource::new(root.owner.scope(), local_preparation_profile().unwrap()),
-            ),
+            services: ReadServices::new(ReadMetadataIoSource::new(
+                root.statement.clone(),
+                local_preparation_profile().unwrap(),
+            )),
             read_stage: ReadStageTail {
-                stage: StatementStageAdmission::new(root.owner.scope()),
+                stage: StatementStageAdmission::new(root.statement.clone()),
                 exit: None,
                 receipt: None,
                 launched: true,
@@ -1360,19 +1225,19 @@ mod tests {
 }
 
 #[cfg(test)]
-mod provider_close_tests {
+mod connector_close_tests {
     use super::*;
     use std::task::Waker;
     #[tokio::test]
-    async fn uninstalled_provider_still_receives_original_close_before_local_read_exit() {
+    async fn uninstalled_connector_still_receives_original_close_before_local_read_exit() {
         let source = CoordinatorCompletionCustody::new();
         let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
         let planning_cpu = CoordinatorPlanningCpuSource::new(dispatcher.executor());
         let mut future =
-            Some(Box::pin(close_provider(Arc::clone(&source), planning_cpu)) as ProviderClose);
+            Some(Box::pin(close_connector(Arc::clone(&source), planning_cpu)) as ConnectorClose);
         let mut receipt = None;
         assert!(matches!(
-            poll_provider_close(
+            poll_connector_close(
                 &mut future,
                 &mut receipt,
                 &mut Context::from_waker(Waker::noop())

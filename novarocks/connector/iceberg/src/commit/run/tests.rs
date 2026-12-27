@@ -40,151 +40,6 @@ async fn aggregate_state_first_full_publication_installs_changed_empty_layout() 
     verify_aggregate_layout_retention(&fixture, true).await;
 }
 
-#[test]
-#[ignore = "starts a private Docker Iceberg REST and MinIO fixture"]
-fn aggregate_state_layout_retention_on_real_rest() {
-    use novarocks_cluster_harness::isolated_iceberg_rest::IsolatedIcebergRestFixture;
-
-    if let Some(manifest) = std::env::var_os("NOVA_UEA7B4_REST_FIXTURE_MANIFEST") {
-        let manifest =
-            serde_json::from_slice(&std::fs::read(manifest).expect("read REST fixture manifest"))
-                .expect("decode isolated fixture endpoints and credentials");
-        verify_rest_aggregate_fixture(manifest);
-        return;
-    }
-
-    let root = tempfile::tempdir().expect("create isolated REST fixture root");
-    let mut fixture = IsolatedIcebergRestFixture::start(root.path())
-        .expect("start isolated Iceberg REST and MinIO");
-    let endpoints = fixture.endpoints();
-    let identity = fixture.static_s3_identity();
-    verify_rest_aggregate_fixture(FixtureManifest {
-        minio: FixtureMinio {
-            endpoint: endpoints.minio_endpoint.clone(),
-            access_key_id: identity.access_key_id,
-            secret_access_key: identity.secret_access_key,
-        },
-        iceberg_rest: FixtureRest {
-            uri: endpoints.rest_uri.clone(),
-            warehouse: endpoints.rest_warehouse.clone(),
-        },
-    });
-    fixture
-        .shutdown()
-        .expect("close isolated Iceberg REST and MinIO");
-}
-
-#[derive(serde::Deserialize)]
-struct FixtureManifest {
-    minio: FixtureMinio,
-    iceberg_rest: FixtureRest,
-}
-
-#[derive(serde::Deserialize)]
-struct FixtureMinio {
-    endpoint: String,
-    access_key_id: String,
-    secret_access_key: String,
-}
-
-#[derive(serde::Deserialize)]
-struct FixtureRest {
-    uri: String,
-    warehouse: String,
-}
-
-fn verify_rest_aggregate_fixture(manifest: FixtureManifest) {
-    // Keep fixture management outside the async connector runtime.
-    tokio::runtime::Builder::new_multi_thread()
-        .enable_all()
-        .build()
-        .expect("start connector test runtime")
-        .block_on(async {
-            let fixture = rest_aggregate_fixture(manifest).await;
-            verify_aggregate_layout_retention(&fixture, false).await;
-            verify_aggregate_layout_retention(&fixture, true).await;
-        });
-}
-
-async fn rest_aggregate_fixture(manifest: FixtureManifest) -> Fixture {
-    let store = novarocks_fs::ObjectStoreConfig {
-        endpoint: manifest.minio.endpoint,
-        access_key_id: novarocks_fs::SecretValue::new(manifest.minio.access_key_id),
-        access_key_secret: novarocks_fs::SecretValue::new(manifest.minio.secret_access_key),
-        session_token: None,
-        enable_path_style_access: Some(true),
-        region: Some("us-east-1".into()),
-        retry_max_times: None,
-        retry_min_delay_ms: None,
-        retry_max_delay_ms: None,
-        timeout_ms: None,
-        io_timeout_ms: None,
-    };
-    let runtime = tokio::runtime::Handle::current();
-    let binding = crate::access_binding::IcebergReadBinding::new(
-        Some(store.clone()),
-        novarocks_fs::FsAccessResolver::new(),
-        Arc::new(novarocks_fs::TokioFileIoRuntime::new(runtime.clone())),
-        novarocks_fs::TokioRefreshExecutor::shared(runtime.clone()),
-        Arc::new(novarocks_fs::TokioFileIoSpawner::new(runtime.clone())),
-    );
-    let configuration =
-        crate::catalog_config::parse_catalog_configuration_with_object_store_binding(
-            "ice",
-            &[
-                ("iceberg.catalog.type".into(), "rest".into()),
-                ("uri".into(), manifest.iceberg_rest.uri),
-                ("warehouse".into(), manifest.iceberg_rest.warehouse),
-            ],
-            Some(&store),
-        )
-        .unwrap();
-    let runtime = Arc::new(
-        crate::metadata_context::IcebergMetadataContext::try_new(
-            crate::catalog_control::IcebergCatalogControlState::new(configuration),
-            crate::resources::IcebergMetadataResources::new(binding, runtime),
-        )
-        .unwrap(),
-    );
-    let descriptor = novarocks_connector_types::ConnectorInstanceDescriptor {
-        provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
-    };
-    let incarnation = novarocks_connector_types::ProviderBindingEpoch::from_bytes([6; 16]);
-    let catalog_handle = novarocks_connector_types::CatalogHandle::new(
-        descriptor.instance_id.clone(),
-        novarocks_connector_types::CatalogVersion::from_bytes([17; 32]),
-    );
-    let table = crate::catalog::admission_test_support::create_static_fixture_table(
-        &runtime,
-        incarnation,
-        crate::catalog::CatalogNamespaceName::new("db"),
-        TableCreation::builder()
-            .name("aggregate_state_visible_storage".into())
-            .schema(
-                Schema::builder()
-                    .with_fields([Arc::new(NestedField::required(
-                        1,
-                        "id",
-                        Type::Primitive(PrimitiveType::Long),
-                    ))])
-                    .build()
-                    .unwrap(),
-            )
-            .format_version(FormatVersion::V3)
-            .build(),
-    )
-    .await;
-    Fixture {
-        catalog: RecordingCatalog::for_transport(None),
-        table,
-        provider: crate::metadata::IcebergMetadata::new(descriptor, incarnation, runtime),
-        catalog_handle,
-        _warehouse: None,
-        load_modes: Arc::new(Mutex::new(Vec::new())),
-    }
-}
-
 async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     use crate::document_storage::keyed::{keys, record};
     use novarocks_connector_api::connector::{
@@ -229,11 +84,11 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
         load_static_fixture_table, publish_catalog_fixture_with_owner,
     };
     use crate::catalog::catalog_request::CatalogPublicationRequest;
-    let runtime = fixture.provider.runtime();
+    let runtime = fixture.connector.runtime();
     let created = publish_catalog_fixture_with_owner(
         Arc::clone(runtime.novarocks_catalog()),
         runtime.resources().planning_binding().clone(),
-        fixture.provider.incarnation(),
+        fixture.connector.incarnation(),
         CatalogPublicationRequest::CreateTable {
             namespace: crate::catalog::CatalogNamespaceName::new("db"),
             creation: TableCreation::builder()
@@ -265,7 +120,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
                     lease.catalog_handle().clone(),
                     ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
                     ConnectorTableIdentity {
-                        instance_id: fixture.provider.descriptor().instance_id.clone(),
+                        catalog_name: fixture.connector.descriptor().catalog_name.clone(),
                         namespace: "db".into(),
                         table: name.clone().into(),
                     },
@@ -494,7 +349,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
     let next_spec = preview.partitioning().spec_id();
     assert_ne!(old_spec, next_spec);
     assert_eq!(
-        preview.fields()[1].provider_field_id().as_ref(),
+        preview.fields()[1].connector_field_id().as_ref(),
         &3_i32.to_be_bytes()
     );
     let next_declaration = original
@@ -581,7 +436,7 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
         object_id: object,
         context: context(),
         target: ConnectorTableIdentity {
-            instance_id: fixture.provider.descriptor().instance_id.clone(),
+            catalog_name: fixture.connector.descriptor().catalog_name.clone(),
             namespace: "db".into(),
             table: name.clone().into(),
         },
@@ -605,23 +460,21 @@ async fn verify_aggregate_layout_retention(fixture: &Fixture, empty: bool) {
             ConnectorAggregateStateHistory::Changes(vec![latest])
         );
     }
-    if fixture.catalog.inner.is_some() {
-        let commits = fixture.catalog.commits();
-        assert_eq!(commits.len(), 1);
-        assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
-        assert_eq!(commits[0].ref_requirements, [("main".into(), parent)]);
-        assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
-        for requirement in [
-            "assert-current-schema-id",
-            "assert-last-field-id",
-            "assert-default-spec-id",
-            "assert-last-partition-id",
-            "assert-default-sort-order-id",
-        ] {
-            assert!(commits[0].requirement_kinds.contains(&requirement));
-        }
-        assert_eq!(actual_snapshot_updates(fixture).len(), 1);
+    let commits = fixture.catalog.commits();
+    assert_eq!(commits.len(), 1);
+    assert_eq!(commits[0].uuid_requirements, [committed.uuid()]);
+    assert_eq!(commits[0].ref_requirements, [("main".into(), parent)]);
+    assert_eq!(commits[0].ref_updates, [("main".into(), head)]);
+    for requirement in [
+        "assert-current-schema-id",
+        "assert-last-field-id",
+        "assert-default-spec-id",
+        "assert-last-partition-id",
+        "assert-default-sort-order-id",
+    ] {
+        assert!(commits[0].requirement_kinds.contains(&requirement));
     }
+    assert_eq!(actual_snapshot_updates(fixture).len(), 1);
     if let Some(parent) = parent {
         verify_compacted_layout_retention(
             fixture,
@@ -720,7 +573,7 @@ async fn verify_compacted_layout_retention(
     use novarocks_connector_types::{ConnectorErrorKind, ConnectorTableObjectBindingFailure};
 
     let lease = planning.derive_document_storage_lease().unwrap();
-    let runtime = fixture.provider.runtime();
+    let runtime = fixture.connector.runtime();
     let source = before.metadata();
     let source_snapshot = source.current_snapshot().unwrap();
     let t6 = source_snapshot.snapshot_id();
@@ -850,8 +703,8 @@ async fn verify_compacted_layout_retention(
     );
     let outcome = publish_frozen(
         Arc::clone(runtime.novarocks_catalog()),
-        fixture.provider.descriptor().clone(),
-        fixture.provider.incarnation(),
+        fixture.connector.descriptor().clone(),
+        fixture.connector.incarnation(),
         compact,
         CatalogOperation::RewriteManifests,
         context(),
@@ -989,8 +842,8 @@ async fn verify_compacted_layout_retention(
     );
     let outcome = publish_frozen(
         Arc::clone(runtime.novarocks_catalog()),
-        fixture.provider.descriptor().clone(),
-        fixture.provider.incarnation(),
+        fixture.connector.descriptor().clone(),
+        fixture.connector.incarnation(),
         expiry,
         CatalogOperation::ExpireSnapshots,
         context(),
@@ -1057,8 +910,8 @@ async fn verify_compacted_layout_retention(
     {
         let observed = receiving.observation();
         assert_eq!(observed.operation_id(), Some(operation_id));
-        assert!(observed.provider_call_started());
-        assert!(observed.provider_exited());
+        assert!(observed.connector_call_started());
+        assert!(observed.connector_call_exited());
         let reclamation = observed.validated_outcome();
         let Some(Ok(ExternalMutationOutcome::KnownCommitted {
             effect: ExternalMutationEffect::Applied,
@@ -1174,14 +1027,14 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
     let admission = document_storage_lease(fixture)
         .admit_management(
             ConnectorDocumentManagementAdmissionRequest::try_new(
-                ConnectorProviderBindingKey {
-                    instance_id: fixture.provider.descriptor().instance_id.clone(),
-                    incarnation: fixture.provider.incarnation(),
+                LocalConnectorBindingKey {
+                    catalog_name: fixture.connector.descriptor().catalog_name.clone(),
+                    incarnation: fixture.connector.incarnation(),
                 },
                 fixture.catalog_handle.clone(),
                 ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
                 ConnectorTableIdentity {
-                    instance_id: fixture.provider.descriptor().instance_id.clone(),
+                    catalog_name: fixture.connector.descriptor().catalog_name.clone(),
                     namespace: "db".into(),
                     table: "t".into(),
                 },
@@ -1208,7 +1061,7 @@ async fn prepare_keyed(fixture: &Fixture, payload: &'static [u8]) -> PreparedKey
         None,
     )
     .unwrap();
-    // Provider-neutral opaque payloads. The provider owns framing/closure, not
+    // Connector-neutral opaque payloads. The connector owns framing/closure, not
     // the MV-specific interpretation of these D/L/B-shaped facts.
     let make = |name, version, refs, content: &'static [u8]| {
         ConnectorDocumentVersion::try_new(
@@ -1521,7 +1374,7 @@ async fn real_keyed_empty_full_begin_finish_reasserts_closure_with_v4_evidence()
 async fn keyed_full_zero_output_deletes_then_appends_an_empty_snapshot() {
     let fixture = keyed_fixture().await;
     append_snapshot_for_test(
-        fixture.provider.clone(),
+        fixture.connector.clone(),
         fixture.table.clone(),
         vec![written_file(&fixture.table, "keyed-old-data")],
         "main".into(),
@@ -1727,14 +1580,16 @@ async fn receive_writer_row(
     ));
     let batch = arrow::record_batch::RecordBatch::try_new(schema.clone(), columns).unwrap();
     let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-        fixture.provider.descriptor().clone(),
-        fixture.catalog_handle.clone(),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            fixture.catalog_handle.clone(),
+            fixture.connector.descriptor().connector_name.clone(),
+        ),
     );
     let execution = IcebergWriteStackExecution::new(
         fixture.catalog_handle.clone(),
         adapter.clone(),
         fixture
-            .provider
+            .connector
             .runtime()
             .resources()
             .planning_binding()
@@ -1762,7 +1617,9 @@ async fn receive_writer_row(
         .open_writer(ConnectorOpenWriterRequest {
             physical_written_bytes: None,
             resources: Some(crate::commit::write_stack::test_support::writer_resources()),
-            handle: target.handle().clone(),
+            prepared: execution
+                .prepare_writer(target.handle().clone(), target.ordinal(), &schema)
+                .unwrap(),
             target: target.ordinal(),
             expected_schema: schema,
             physical,
@@ -2303,7 +2160,7 @@ async fn real_keyed_incremental_row_mutation_prepares_begins_and_finishes_one_ex
         .load_table(fixture.table.identifier())
         .await
         .unwrap();
-    let before_live = live_data_for_test(fixture.provider.runtime().as_ref(), &before)
+    let before_live = live_data_for_test(fixture.connector.runtime().as_ref(), &before)
         .await
         .unwrap();
     assert!(before_live.is_empty());
@@ -2392,7 +2249,7 @@ async fn real_keyed_incremental_row_mutation_prepares_begins_and_finishes_one_ex
     )
     .await;
     assert_eq!(
-        live_data_for_test(fixture.provider.runtime().as_ref(), &after)
+        live_data_for_test(fixture.connector.runtime().as_ref(), &after)
             .await
             .unwrap(),
         before_live
@@ -2442,8 +2299,10 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
         before.metadata().default_partition_spec_id()
     );
     let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-        fixture.provider.descriptor().clone(),
-        fixture.catalog_handle.clone(),
+        novarocks_connector_types::ConnectorWriteBinding::new(
+            fixture.catalog_handle.clone(),
+            fixture.connector.descriptor().connector_name.clone(),
+        ),
     );
     let writer = adapter.writer_handle(plan.targets()[0].handle()).unwrap();
     assert_eq!(
@@ -2455,7 +2314,7 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
         expected.spec_id()
     );
     let data = writer.data().unwrap();
-    // The recipe freezes the provider's authoritative SDK schema, while the
+    // The recipe freezes the connector's authoritative SDK schema, while the
     // execution input schema is admitted separately by write adaptation.
     let target_schema: crate::iceberg::spec::Schema = serde_json::from_str(
         data.target_schema_json()
@@ -2515,7 +2374,7 @@ async fn real_keyed_eager_repartition_prepares_begins_and_finishes_one_exact_pub
         before.metadata().current_schema().as_ref()
     );
     assert!(
-        live_data_for_test(fixture.provider.runtime().as_ref(), &after)
+        live_data_for_test(fixture.connector.runtime().as_ref(), &after)
             .await
             .unwrap()
             .is_empty()
@@ -2614,7 +2473,7 @@ async fn keyed_fixed_result_conflict_at_write_admission_does_not_send() {
         crate::commit::write_shared::mv_content_position_base(before.metadata(), "main", head)
             .unwrap();
     append_snapshot_for_test(
-        fixture.provider.clone(),
+        fixture.connector.clone(),
         before,
         Vec::new(),
         "main".into(),
@@ -2623,7 +2482,7 @@ async fn keyed_fixed_result_conflict_at_write_admission_does_not_send() {
     .await
     .unwrap();
     fixture
-        .provider
+        .connector
         .runtime()
         .control_state()
         .invalidate_table_cache("db", "t");

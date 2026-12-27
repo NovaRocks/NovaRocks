@@ -21,9 +21,9 @@
 //! own actual publication and counted command completion.
 use super::*;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
 };
 use novarocks_connector_types::{ConnectorWriteBinding, ConnectorWriteRecipeDraft};
 use novarocks_query::preparation::CatalogFactPort;
@@ -71,18 +71,15 @@ fn sink() -> DmlWritePlanInput {
     .unwrap()
 }
 fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
-    let provider = ConnectorProviderId::parse("snapshot_test").unwrap();
-    let instance = ConnectorInstanceId::parse("snapshot_target").unwrap();
-    let catalog = CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([53; 32]));
-    let binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = ConnectorName::parse("snapshot_test").unwrap();
+    let selected_catalog_name = CatalogName::parse("snapshot_target").unwrap();
+    let catalog = CatalogHandle::new(
+        selected_catalog_name.clone(),
+        CatalogVersion::from_bytes([53; 32]),
     );
+    let binding = ConnectorWriteBinding::new(catalog.clone(), connector.clone());
     let handle = ConnectorEncodedPayload::new(
-        ConnectorEnvelopeHeader::new(provider, catalog, ConnectorCodecCategory::WriteHandle),
+        ConnectorEnvelopeHeader::new(connector, catalog, ConnectorCodecCategory::WriteHandle),
         bytes::Bytes::from_static(b"owned-system-snapshot-test-target"),
     );
     let recipe = ConnectorWriteRecipeDraft::try_new(
@@ -116,13 +113,13 @@ fn target() -> (ConnectorEncodedPayload, ConnectorWriteRecipeDraft) {
 #[tokio::test]
 async fn original_insert_and_ctas_completion_install_system_snapshots_before_writer_lowering() {
     for ctas in [false, true] {
-        let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-        let fixture = Fixture::new(&provider, ResultWindowClass::Internal).await;
+        let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+        let fixture = Fixture::new(&connector, ResultWindowClass::Internal).await;
         let source = fixture.source();
         let catalog = CoordinatorCatalogFacts::new(source.owners.clone(), source.scope.clone());
         let control = source.scope.planning.as_ref().unwrap().control.clone();
-        let functions =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let sealed = crate::fixtures::functions::identity_only();
+        let functions = sealed.metadata();
         let policy = crate::application::test_constant_policy();
         let settings = SessionOptimizerSettings {
             enable_materialized_view_rewrite: Some(false),
@@ -156,15 +153,15 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                 .unwrap();
         }
         let analyzed = preparation
-            .analyze(
-                &[],
-                &functions,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-                policy,
-            )
+            .analyze(&[], functions, sealed.clone(), policy)
             .unwrap();
         let statistics = DmlStatisticsSnapshot::empty();
-        let optimize = SqlOptimizeRequest::new(analyzed, &statistics, control.clone());
+        let optimize = SqlOptimizeRequest::new(
+            analyzed,
+            &statistics,
+            OptimizerWorkerCount::UNKNOWN,
+            control.clone(),
+        );
         let ordinal = novarocks_connector_types::WriteTargetOrdinal::try_new(0).unwrap();
         let (mut completion, reads) = if ctas {
             let source = compile_ctas_source(optimize).unwrap();
@@ -187,13 +184,16 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
             "a system producer never acquires external scan access"
         );
         assert_eq!(completion.system_table_needs().len(), 1);
+        let bindings = &source.scope.bindings;
+        bindings.require_catalog_observation_allowed().unwrap();
         let facts = tokio::time::timeout(
             Duration::from_secs(5),
-            source.resolve_system_tables(completion.system_table_needs()),
+            source.resolve_write_snapshots(completion.system_table_needs()),
         )
         .await
         .unwrap()
         .unwrap();
+        assert!(bindings.require_catalog_observation_allowed().is_err());
         completion
             .install_system_tables(facts.into_boxed_slice(), &control)
             .unwrap();
@@ -206,9 +206,12 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
                     max: 8,
                     requires_power_of_two: true,
                 },
-                DmlFinalizedProviderReadSet::empty(),
-                DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget { ordinal, handle }])
-                    .unwrap(),
+                DmlFinalizedConnectorReadSet::empty(),
+                DmlFinalizedWriteTargetSet::try_new([DmlFinalizedWriteTarget {
+                    ordinal,
+                    handle: handle.into(),
+                }])
+                .unwrap(),
                 &control,
             )
             .unwrap();
@@ -264,18 +267,17 @@ async fn original_insert_and_ctas_completion_install_system_snapshots_before_wri
             &candidate,
             &BTreeMap::new(),
             &BTreeMap::from([(ordinal, recipe)]),
-            novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE.plan_limits,
             &control,
         )
         .unwrap();
         assert_eq!(packages.len(), candidate.plan().fragments().len());
-        assert!(provider.calls().is_empty());
+        assert!(connector.calls().is_empty());
         drop(packages);
         drop(batches);
         drop(candidate);
         drop(catalog);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }
 
@@ -285,8 +287,8 @@ async fn mutation_purpose_refuses_direct_and_cte_system_sources_in_the_catalog_r
         "SELECT table_name FROM system.information_schema.tables",
         "WITH names AS (SELECT table_name FROM system.information_schema.tables) SELECT table_name FROM names",
     ] {
-        let provider = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
-        let fixture = Fixture::new(&provider, ResultWindowClass::Internal).await;
+        let connector = ListingFixture::new(FailurePoint::Views, ConnectorErrorKind::Unavailable);
+        let fixture = Fixture::new(&connector, ResultWindowClass::Internal).await;
         let source = fixture.source();
         let scope = source
             .scope
@@ -318,7 +320,7 @@ async fn mutation_purpose_refuses_direct_and_cte_system_sources_in_the_catalog_r
             cause.failure_fact().class(),
             novarocks_failure_types::FailureClass::Unsupported
         );
-        assert!(provider.calls().is_empty());
+        assert!(connector.calls().is_empty());
         assert!(
             source
                 .scope
@@ -334,6 +336,6 @@ async fn mutation_purpose_refuses_direct_and_cte_system_sources_in_the_catalog_r
         );
         drop(catalog);
         drop(source);
-        fixture.finish(false).await;
+        fixture.finish().await;
     }
 }

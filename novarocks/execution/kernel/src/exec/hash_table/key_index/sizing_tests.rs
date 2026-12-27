@@ -20,6 +20,8 @@
 
 use super::super::sizing::{SizingDomain, SizingDomainKind, SizingSketch};
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::{
     task::ExecutionFailureCause, tracked_state_allocator::expression_allocation_host,
 };
@@ -49,7 +51,7 @@ fn fixture(
     (spec, policy, hashes)
 }
 
-fn host(tracker: &Arc<MemTracker>) -> Arc<dyn AggregateStateAllocator> {
+fn host(tracker: &Arc<LayoutProbe>) -> Arc<dyn AggregateStateAllocator> {
     expression_allocation_host(tracker.clone())
 }
 
@@ -84,7 +86,7 @@ fn sizing_hash_zero_participates_and_duplicate_occurrences_remain_one_member() {
     let hashes = hashes.force_hash(0);
     let domain =
         SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
-    let tracker = MemTracker::new_root("sizing zero hash");
+    let tracker = LayoutProbe::new("sizing zero hash");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     sketch
         .update_occurrences(&hashes, [1], &CopyControl)
@@ -116,8 +118,8 @@ fn sizing_hash_zero_participates_and_duplicate_occurrences_remain_one_member() {
 }
 
 struct MergeCustodyControl {
-    source: Arc<MemTracker>,
-    target: Arc<MemTracker>,
+    source: Arc<LayoutProbe>,
+    target: Arc<LayoutProbe>,
     payload_bytes: i64,
     target_peak: AtomicI64,
     calls: AtomicUsize,
@@ -151,8 +153,8 @@ fn sizing_same_domain_payload_crosses_real_hosts_without_double_charging_input()
     )
     .unwrap();
     let shared_domain = domain.clone();
-    let source = MemTracker::new_root("sizing source host");
-    let target = MemTracker::new_root("sizing target host");
+    let source = LayoutProbe::new("sizing source host");
+    let target = LayoutProbe::new("sizing target host");
     let mut left = SizingSketch::new(&domain, host(&source), &CopyControl).unwrap();
     left.update_occurrences(&hashes, 0..hashes.len(), &CopyControl)
         .unwrap();
@@ -194,8 +196,8 @@ fn sizing_independent_equal_domains_and_whole_partition_domains_do_not_merge() {
     for kind in [SizingDomainKind::WholeInput, SizingDomainKind::Partition(0)] {
         let other = SizingDomain::new(&spec, &policy, kind, owner.as_ref()).unwrap();
         assert!(!original.same_instance(&other));
-        let source = MemTracker::new_root("foreign sizing payload");
-        let target = MemTracker::new_root("foreign sizing target");
+        let source = LayoutProbe::new("foreign sizing payload");
+        let target = LayoutProbe::new("foreign sizing target");
         let mut partial = SizingSketch::new(&original, host(&source), &CopyControl).unwrap();
         partial
             .update_occurrences(&hashes, [0], &CopyControl)
@@ -247,7 +249,7 @@ fn sizing_domain_checks_original_policy_before_funding_and_preserves_arc_request
         owner.as_ref(),
     )
     .unwrap();
-    let tracker = MemTracker::new_root("sizing foreign saved hash");
+    let tracker = LayoutProbe::new("sizing foreign saved hash");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     assert_value_failure(
         &failure(sketch.update_occurrences(&hashes, [0], &CopyControl)),
@@ -293,7 +295,7 @@ fn sizing_post_mutation_control_latches_but_readonly_serialization_refusal_does_
     let (spec, policy, hashes) = fixture(vec![Some(31)], NullPolicy::Equal, owner.as_ref());
     let domain =
         SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
-    let tracker = MemTracker::new_root("sizing mutation control");
+    let tracker = LayoutProbe::new("sizing mutation control");
     let mut baseline = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     let count = StopControl::counting();
     baseline.update_occurrences(&hashes, [0], &count).unwrap();
@@ -354,19 +356,19 @@ fn sizing_real_memory_limits_refuse_create_growth_serialize_and_merge_with_refun
     let domain =
         SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, owner.as_ref()).unwrap();
 
-    let tracker = MemTracker::new_root("sizing create limit");
-    tracker.install_limit_once(1).unwrap();
+    let tracker = LayoutProbe::new("sizing create limit");
+    tracker.reject_above(1);
     assert_capacity(
         &failure(SizingSketch::new(&domain, host(&tracker), &CopyControl)),
         1,
     );
     assert_eq!(tracker.current(), 0);
 
-    let tracker = MemTracker::new_root("sizing actual growth limit");
+    let tracker = LayoutProbe::new("sizing actual growth limit");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     let limit = tracker.current();
     assert!(limit > 0);
-    tracker.install_limit_once(limit).unwrap();
+    tracker.reject_above(limit);
     let cause = failure(sketch.update_occurrences(&hashes, 0..hashes.len(), &CopyControl));
     assert_capacity(&cause, limit);
     assert_eq!(tracker.current(), 0);
@@ -374,22 +376,22 @@ fn sizing_real_memory_limits_refuse_create_growth_serialize_and_merge_with_refun
     drop(sketch);
     assert_eq!(tracker.current(), 0);
 
-    let tracker = MemTracker::new_root("sizing serialization limit");
+    let tracker = LayoutProbe::new("sizing serialization limit");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     sketch
         .update_occurrences(&hashes, 0..3, &CopyControl)
         .unwrap();
     let limit = tracker.current();
     assert!(limit > 0);
-    tracker.install_limit_once(limit).unwrap();
+    tracker.reject_above(limit);
     assert_capacity(&failure(sketch.serialize_observed(&CopyControl)), limit);
     assert_eq!(tracker.current(), limit);
     assert_eq!(sketch.estimate_observed(&CopyControl).unwrap(), 3);
     drop(sketch);
     assert_eq!(tracker.current(), 0);
 
-    let source = MemTracker::new_root("sizing merge input custody");
-    let target = MemTracker::new_root("sizing merge target limit");
+    let source = LayoutProbe::new("sizing merge input custody");
+    let target = LayoutProbe::new("sizing merge target limit");
     let mut partial = SizingSketch::new(&domain, host(&source), &CopyControl).unwrap();
     partial
         .update_occurrences(&hashes, 0..64, &CopyControl)
@@ -399,7 +401,7 @@ fn sizing_real_memory_limits_refuse_create_growth_serialize_and_merge_with_refun
     let mut destination = SizingSketch::new(&domain, host(&target), &CopyControl).unwrap();
     let limit = target.current();
     assert!(limit > 0);
-    target.install_limit_once(limit).unwrap();
+    target.reject_above(limit);
     let cause = failure(destination.merge_payload(payload, &CopyControl));
     assert_capacity(&cause, limit);
     assert_eq!(source.current(), 0);
@@ -432,7 +434,7 @@ fn sizing_domain_last_alias_retains_its_original_construction_creator() {
             .unwrap(),
     };
     let domain = SizingDomain::new(&spec, &policy, SizingDomainKind::WholeInput, &tagged).unwrap();
-    let tracker = MemTracker::new_root("sizing last domain alias");
+    let tracker = LayoutProbe::new("sizing last domain alias");
     let mut sketch = SizingSketch::new(&domain, host(&tracker), &CopyControl).unwrap();
     sketch
         .update_occurrences(&hashes, [0], &CopyControl)

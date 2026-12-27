@@ -38,3 +38,18 @@ snapshots
 -- types	varchar	boolean
 operation	no_deleted_rows
 delete	true
+
+-- query 20
+-- types	bigint
+id
+257
+
+-- query 22
+-- types	bigint
+remaining
+0
+
+-- query 23
+-- types	bigint
+main_rows
+0

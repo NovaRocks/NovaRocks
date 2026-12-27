@@ -54,9 +54,34 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
         "duplicate published call signatures"
     );
 
+    let count = public
+        .iter()
+        .filter(|r| r.name == "count")
+        .collect::<Vec<_>>();
+    assert_eq!(count.len(), 2);
+    assert_eq!(count[0].overload_id, count[1].overload_id);
+    assert_eq!(
+        count
+            .iter()
+            .map(|r| r.argument_types)
+            .collect::<BTreeSet<_>>(),
+        BTreeSet::from(["", "T"])
+    );
+
+    let mut specializations = BTreeSet::new();
     for definition in catalog.metadata().definitions() {
         let declaration = definition.binding_declaration().unwrap();
         for overload in declaration.overloads() {
+            let specialization = matches!(
+                definition.canonical_name(),
+                "is_nan" | "is_finite" | "is_infinite"
+            ) && matches!(
+                overload.argument_pattern.as_ref(),
+                "(i64)->bool" | "(decimal(p,s))->bool"
+            );
+            if specialization {
+                specializations.insert((definition.canonical_name(), &overload.argument_pattern));
+            }
             let found = observed.contains(&(
                 definition.canonical_name(),
                 declaration.function_id(),
@@ -65,11 +90,13 @@ fn installed_public_function_metadata_borrows_each_original_overload() {
             assert_eq!(
                 found,
                 definition.visibility() == FunctionVisibility::Public
+                    && !specialization
                     && !definition.is_declared_only_pure_overload(&overload.identity),
                 "{definition:?}"
             );
         }
     }
+    assert_eq!(specializations.len(), 6);
     assert!(public.iter().all(|row| {
         !row.return_type.is_empty()
             && !row.return_type.contains("derived")
@@ -403,9 +430,32 @@ fn public_binary_word_and_encoding_overloads_match_trino() {
 }
 
 #[test]
+fn classification_and_distributions_publish_trino_signatures() {
+    assert_scalar_signatures(BTreeSet::from([
+        ("beta_cdf", "double, double, double", "double"),
+        ("infinity", "", "double"),
+        ("inverse_beta_cdf", "double, double, double", "double"),
+        ("inverse_normal_cdf", "double, double, double", "double"),
+        ("is_finite", "double", "boolean"),
+        ("is_finite", "number", "boolean"),
+        ("is_finite", "real", "boolean"),
+        ("is_infinite", "double", "boolean"),
+        ("is_infinite", "number", "boolean"),
+        ("is_nan", "double", "boolean"),
+        ("is_nan", "number", "boolean"),
+        ("is_nan", "real", "boolean"),
+        ("nan", "", "double"),
+        ("normal_cdf", "double, double, double", "double"),
+        ("t_cdf", "double, double", "double"),
+        ("t_pdf", "double, double", "double"),
+        ("wilson_interval_lower", "bigint, bigint, double", "double"),
+        ("wilson_interval_upper", "bigint, bigint, double", "double"),
+    ]));
+}
+
+#[test]
 fn radix_bits_and_numeric_text_publish_exact_signatures() {
-    let catalog = shared_installed_builtin_owner_catalogue();
-    let expected = BTreeSet::from([
+    assert_scalar_signatures(BTreeSet::from([
         ("bit_count", "bigint, bigint", "bigint"),
         ("to_base", "bigint, bigint", "varchar(64)"),
         ("from_base", "varchar(x), bigint", "bigint"),
@@ -413,7 +463,41 @@ fn radix_bits_and_numeric_text_publish_exact_signatures() {
         ("parse_presto_data_size", "varchar(x)", "decimal(38,0)"),
         ("format_number", "bigint", "varchar"),
         ("format_number", "double", "varchar"),
-    ]);
+    ]));
+}
+
+#[test]
+fn vector_functions_publish_only_the_supported_signatures() {
+    assert_scalar_signatures(BTreeSet::from([
+        ("dot_product", "array(double), array(double)", "double"),
+        ("cosine_distance", "array(double), array(double)", "double"),
+        (
+            "cosine_distance",
+            "map(varchar,double), map(varchar,double)",
+            "double",
+        ),
+    ]));
+}
+
+#[test]
+fn text_measures_and_multimap_publish_the_trino_signatures() {
+    assert_scalar_signatures(BTreeSet::from([
+        ("starts_with", "varchar(x), varchar(y)", "boolean"),
+        ("ends_with", "varchar(x), varchar(y)", "boolean"),
+        ("hamming_distance", "varchar(x), varchar(y)", "bigint"),
+        ("levenshtein_distance", "varchar(x), varchar(y)", "bigint"),
+        ("luhn_check", "varchar", "boolean"),
+        ("soundex", "varchar", "varchar(4)"),
+        (
+            "split_to_multimap",
+            "varchar, varchar, varchar",
+            "map(varchar,array(varchar))",
+        ),
+    ]));
+}
+
+fn assert_scalar_signatures(expected: BTreeSet<(&str, &str, &str)>) {
+    let catalog = shared_installed_builtin_owner_catalogue();
     let mut actual = BTreeSet::new();
     for row in catalog
         .public_function_overloads()
@@ -540,8 +624,12 @@ fn json_public_forms_and_checked_installations_share_one_declaration() {
                     &control,
                 )
                 .unwrap();
-            let (implementation, support) = installed.checked_installation().unwrap();
-            assert_eq!(support, "json-value-row-v1");
+            let installation = installed.checked_installation().unwrap();
+            assert_eq!(
+                installation.support(),
+                novarocks_functions::InstallationSupport::RegisteredScalar
+            );
+            let implementation = installation.identity();
             assert_eq!(implementation.implementation.abi, PureKernelAbi::ScalarV1);
             assert_eq!(
                 implementation.implementation.implementation.as_str(),
@@ -630,4 +718,32 @@ fn json_producers_replay_the_nominal_domain_through_coalesce() {
         assert_eq!(result.logical_type(), ValueLogicalType::Json);
         assert_eq!(result.data_type(), &DataType::LargeBinary);
     }
+}
+
+#[test]
+fn system_bundle_and_explicit_subsets_keep_statement_only_declarations() {
+    use novarocks_functions::testkit::{bundle_metadata, installed_bundles, scalar_subset};
+    use novarocks_system_functions::SystemFunctions;
+    let metadata = bundle_metadata(&[&SystemFunctions]);
+    let installed = installed_bundles(&[&SystemFunctions]);
+    let groups = scalar_subset(&metadata, &["current_groups"]);
+    let sleep = scalar_subset(&metadata, &["sleep"]);
+    for catalog in [&*installed, &groups] {
+        assert!(
+            catalog
+                .metadata()
+                .session_scalar("current_groups")
+                .is_some()
+        );
+        assert_eq!(
+            catalog
+                .public_function_overloads()
+                .filter(|row| row.name == "current_groups")
+                .count(),
+            1
+        );
+    }
+    assert!(groups.metadata().definitions().is_empty());
+    assert_eq!(groups.metadata().checked_pure_installations().count(), 0);
+    assert!(sleep.metadata().session_scalar("current_groups").is_none());
 }

@@ -61,9 +61,9 @@ impl Scenario for MvStorageContract {
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
-                "Authorize original rewrite and provider storage checks",
+                "Authorize original rewrite and connector storage checks",
             ));
         declaration.owned_inputs.extend([
             OwnedInput {
@@ -95,7 +95,8 @@ impl Scenario for MvStorageContract {
         deadline: Instant,
     ) -> Result<ScenarioLaunchConfig> {
         let (rest, launch) =
-            ManagedMvRestFixture::start_recorded(scenario_root, CATALOG, deadline)?;
+            ManagedMvRestFixture::start_with_spark_unbound(scenario_root, deadline)?
+                .launch_recorded(scenario_root, CATALOG)?;
         let barrier_dir = scenario_root.join("mv-rewrite-final-barrier");
         fs::create_dir_all(&barrier_dir).context("create final MV rewrite barrier directory")?;
         let mut fixture = self
@@ -260,10 +261,6 @@ impl Scenario for MvStorageContract {
         ensure!(first == load_mv_storage_metadata(context, &rest_uri, NAMESPACE, VIEW)?);
         ensure!(state_first == load_metadata(context, &rest_uri, NAMESPACE, &state_name)?);
         select_catalog_and_namespace(context, &mut conn, CATALOG)?;
-        let deprecated = conn.execute(format!(
-            "CALL novarocks_mv_resume_management('{CATALOG}', '{NAMESPACE}', '{VIEW}', 'x', 'y', 'runner', 'retired')"
-        )).expect_err("the retired operator action must be refused");
-        let _ = mv_public_error(&deprecated)?;
         execute(
             context,
             &mut conn,

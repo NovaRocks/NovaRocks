@@ -24,14 +24,16 @@ use super::{
 use crate::query_execution::{
     artifact::PreparedDistributedAttemptTemplate,
     completion_facts::{CompletionFactOwners, CoordinatorCompletionCustody, StatementFactScope},
+    connector_read_facts::FrozenConnectorReadAccess,
     contract::{DistributedQueryError, DistributedQueryErrorKind},
     internal_consumer::decoded::{DecodedConsumerRuntime, StatisticsComputationOutput},
     logical_execution::{InitialComputationReservation, PreparedLogicalComputation},
     package_freeze::CompiledPackageCarrier,
-    provider_read_facts::FrozenProviderRead,
 };
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{QueryExecutionError, ReservedExecutionIdentity},
@@ -40,7 +42,6 @@ use novarocks_query::{
         ReadAccessSink,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::sync::Arc;
 
 /// Process handles only. The original action owns both stable receiving slots
@@ -57,19 +58,20 @@ pub(crate) struct StatisticsComputationPlanningServices<'a> {
 
 /// Inline in the original Action PlanSlot, before any borrowed resolution.
 /// No capability belongs to the disposable planning Future. After actual
-/// Provider close the same unpaired capabilities remain here for its owner.
+/// Connector close the same unpaired capabilities remain here for its owner.
 #[derive(Default)]
 pub(crate) struct StatisticsPreparationCustody {
-    sink: Option<ReadAccessSink<FrozenProviderRead>>,
-    access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
-    returned: Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenProviderRead>>>,
+    sink: Option<ReadAccessSink<FrozenConnectorReadAccess>>,
+    access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
+    returned:
+        Option<Vec<novarocks_query::preparation::FrozenReadAccess<FrozenConnectorReadAccess>>>,
     started: bool,
     closed: bool,
 }
 impl StatisticsPreparationCustody {
     pub(crate) fn receive_access_in(
         &mut self,
-        source: &mut Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
+        source: &mut Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     ) {
         if source.is_some() {
             assert!(self.sink.is_none() && self.access.is_none() && self.returned.is_none());
@@ -78,10 +80,10 @@ impl StatisticsPreparationCustody {
     }
     pub(crate) async fn close(
         &mut self,
-        provider: &CoordinatorCompletionCustody,
+        connector: &CoordinatorCompletionCustody,
     ) -> Result<(), novarocks_query::api::StatementBackendHealthFailure> {
-        provider.close().await?;
-        // The Provider has truly joined: a late freeze can no longer deposit.
+        connector.close().await?;
+        // The Connector has truly joined: a late freeze can no longer deposit.
         // Take into the SAME original receiving slot, never clear/drop entries
         // in a temporary Future or a ReadAccessSink destructor under its lock.
         if let Some(sink) = self.sink.take() {
@@ -109,7 +111,7 @@ pub(crate) enum StatisticsPreparationFailure {
     Cpu(Box<novarocks_query::execution_error::ExecutionFailureInput>),
 }
 
-/// A signed plan and its exact Provider program. This is not a computation
+/// A signed plan and its exact Connector program. This is not a computation
 /// result: the original decoded consumer must still prove both receipts.
 pub(crate) struct PreparedStatisticsComputationAssembly {
     description: FrozenExecutionDescription,
@@ -158,8 +160,8 @@ pub(crate) struct StatisticsPreparationCells<'a> {
     pub(crate) outcome: &'a mut Option<StatisticsPreparationOutcome>,
 }
 
-/// The borrowed future owns neither the Provider join nor the CPU job. Its
-/// caller keeps `provider`, `job` and `outcome` in the same stable action and
+/// The borrowed future owns neither the Connector join nor the CPU job. Its
+/// caller keeps `connector`, `job` and `outcome` in the same stable action and
 /// joins their actual exits even when this preparation future is cancelled.
 /// The outer error is pre-CPU preparation; the original typed CPU failure stays
 /// in `outcome`, and is never reclassified from diagnostic text.
@@ -170,8 +172,8 @@ pub(crate) async fn prepare_statistics_computation_in(
     identity: &StatisticsRelationIdentity,
     program: StatisticsCollectionProgram,
     planning_pin: ConnectorControlPlanningPin,
-    stage: &WorkScope,
-    provider: &CoordinatorCompletionCustody,
+    stage: &StatementContext,
+    connector: &CoordinatorCompletionCustody,
     cells: StatisticsPreparationCells<'_>,
 ) -> Result<(), DistributedQueryError> {
     let StatisticsPreparationCells {
@@ -185,10 +187,11 @@ pub(crate) async fn prepare_statistics_computation_in(
         ));
     }
     let capacity = computation_capacity(execution, stage).map_err(work_failure)?;
-    let (bindings, scan) = prepare_statistics_scan(execution, identity, &program, planning_pin)?;
-    let need = novarocks_sql::planning::dml::statistics_provider_read_need(&scan)
+    let (bindings, scan) = prepare_statistics_scan(identity, &program, planning_pin)?;
+    let need = novarocks_sql::planning::dml::statistics_connector_read_need(&scan)
         .map_err(contract_violation)?;
     let scope = StatementFactScope::governed_read_io(
+        execution.view_owners(),
         bindings,
         context.clone(),
         Some(&identity.catalog),
@@ -197,18 +200,18 @@ pub(crate) async fn prepare_statistics_computation_in(
     )
     .map_err(work_failure)?;
     crate::query_execution::completion_facts::install_coordinator_fact_source(
-        provider,
+        connector,
         services.completion,
         scope,
-        crate::query_execution::compiler::typed_connector_session(&context)
+        crate::query_execution::compiler::connector_session(&context)
             .map_err(contract_violation)?,
         Arc::clone(execution.session_property_inputs()),
     )
     .map_err(contract_violation)?;
     custody.sink = Some(ReadAccessSink::new());
     custody.started = true;
-    let mut facts = provider
-        .resolve_provider_reads(
+    let mut facts = connector
+        .resolve_connector_reads(
             &[need],
             custody.sink.as_ref().expect("stable original Stats sink"),
         )
@@ -232,13 +235,13 @@ pub(crate) async fn prepare_statistics_computation_in(
             return Err(contract_violation(error.to_string()));
         }
     }
-    // The installed Provider remains in its original stable custody; all
+    // The installed Connector remains in its original stable custody; all
     // potentially expensive pure work is in the existing finite CPU owner.
     let cpu = services
         .blocking
-        .provider_creator_cpu()
+        .connector_creator_cpu()
         .map_err(work_failure)?;
-    let source = cpu.provider_creator_source(stage).map_err(work_failure)?;
+    let source = cpu.connector_creator_source(stage).map_err(work_failure)?;
     let window = capacity.try_window_alias().map_err(work_failure)?;
     *job = Some(cpu.submit_statistics_plan(
         StatisticsPlanCpuInput {
@@ -279,16 +282,21 @@ pub(crate) async fn prepare_statistics_computation_in(
 
 fn computation_capacity(
     execution: &QueryExecutionContext,
-    stage: &WorkScope,
-) -> Result<QueryResultCapacityBinding, WorkError> {
-    let capacity = execution.result_capacity().ok_or(WorkError::NotReady)?;
-    if !capacity.is_root_backed_internal() || !capacity.window_alias().is_for_scope(stage) {
-        return Err(WorkError::Conflict);
+    stage: &StatementContext,
+) -> Result<QueryResultCapacityBinding, StatementError> {
+    let capacity = execution
+        .result_capacity()
+        .ok_or(StatementError::NotReady)?;
+    if !capacity.is_root_backed_internal()
+        || capacity.window_alias().is_preparation()
+        || !capacity.window_alias().belongs_to(stage.results())
+    {
+        return Err(StatementError::Conflict);
     }
     stage.check()?;
     Ok(capacity.clone())
 }
-fn work_failure(error: WorkError) -> DistributedQueryError {
+fn work_failure(error: StatementError) -> DistributedQueryError {
     DistributedQueryError::from_source(
         DistributedQueryErrorKind::Rejected,
         novarocks_failure_types::SharedFailureCause::new(error),
@@ -298,8 +306,8 @@ fn work_failure(error: WorkError) -> DistributedQueryError {
 pub(crate) struct StatisticsPlanCpuInput {
     execution: QueryExecutionContext,
     scan: novarocks_sql::planning::dml::StatisticsConnectorScan,
-    fact: novarocks_sql::compiler::ProviderReadFact,
-    access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
+    fact: novarocks_sql::compiler::ConnectorReadFact,
+    access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     program: Option<StatisticsCollectionProgram>,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -312,17 +320,17 @@ impl StatisticsPlanCpuInput {
     #[cfg(test)]
     pub(crate) fn fixture_with_access(
         binding: novarocks_sql::binding::SqlTableBindingId,
-        fact: novarocks_sql::compiler::ProviderReadFact,
-        access: FinalPlanRuntimeAccess<FrozenProviderRead>,
+        fact: novarocks_sql::compiler::ConnectorReadFact,
+        access: FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     ) -> Self {
         use novarocks_connector_api::connector::{
             StatisticsArtifactIdentity, StatisticsRequiredAggregation,
         };
         use novarocks_connector_types::StatisticsScanColumn;
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+        use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
-                ConnectorInstanceId::parse("catalog.analytics").unwrap(),
+                CatalogName::parse("catalog.analytics").unwrap(),
                 bytes::Bytes::from_static(b"orders"),
             )
             .unwrap(),
@@ -348,10 +356,12 @@ impl StatisticsPlanCpuInput {
         )
         .unwrap();
         let cancellation = novarocks_query::cancellation::QueryCancellationSource::new();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         Self {
             execution: QueryExecutionContext::new(
                 novarocks_cluster_types::ClusterRole::Coordinator,
-                novarocks_query::api::WorkerTopologySnapshot::empty(1),
+                novarocks_query::statement_workers::testkit::statement_workers(0),
                 None,
                 cancellation.view(),
                 novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -368,24 +378,10 @@ impl StatisticsPlanCpuInput {
             fact,
             access: Some(access),
             program: Some(program),
-            functions: Arc::new(
-                novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-            ),
-            sealed_functions:
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            functions: Arc::new(sealed.metadata().clone()),
+            sealed_functions: sealed,
             constant_policy: crate::application::test_constant_policy(),
-            static_plan_carrier: CompiledPackageCarrier::for_test(
-                novarocks_physical_plan::FragmentPackageAdmission {
-                    plan_limits: novarocks_physical_plan::PlanLimits::FROZEN,
-                    source_retained_bytes: 64 << 20,
-                    property_projection_limits:
-                        novarocks_physical_plan::PropertyProofProjectionLimits {
-                            max_request_bytes: 16 << 20,
-                            max_coexisting_bytes: 256 << 20,
-                            max_projection_work: 16 << 20,
-                        },
-                },
-            ),
+            static_plan_carrier: CompiledPackageCarrier::for_test(),
             staged: None,
             started: false,
         }
@@ -439,7 +435,6 @@ impl StatisticsPlanCpuInput {
 }
 
 pub(super) fn prepare_statistics_scan(
-    execution: &QueryExecutionContext,
     identity: &StatisticsRelationIdentity,
     program: &StatisticsCollectionProgram,
     planning_pin: ConnectorControlPlanningPin,
@@ -461,23 +456,16 @@ pub(super) fn prepare_statistics_scan(
             ),
         ));
     }
-    let live = execution.topology().targets().len();
-    if live == 0 {
-        return Err(DistributedQueryError::new(
-            DistributedQueryErrorKind::Rejected,
-            "statistics collection requires at least one live backend",
-        ));
-    }
-    if planning_pin.binding().descriptor().instance_id != *program.table().owner() {
+    if planning_pin.binding().descriptor().catalog_name != *program.table().owner() {
         return Err(contract_violation(
             "statistics collection planning pin does not own its resolved table handle",
         ));
     }
-    if planning_pin.binding().descriptor().instance_id.as_str() != identity.catalog {
+    if planning_pin.binding().descriptor().catalog_name.as_str() != identity.catalog {
         return Err(contract_violation(format!(
-            "statistics collection of `{}` was planned through connector instance `{}`",
+            "statistics collection of `{}` was planned through catalog `{}`",
             identity.fqn(),
-            planning_pin.binding().descriptor().instance_id.as_str()
+            planning_pin.binding().descriptor().catalog_name.as_str()
         )));
     }
     let bindings = Arc::new(
@@ -507,8 +495,8 @@ struct StatisticsPlanParts {
 fn build_statistics_plan_parts(
     execution: &QueryExecutionContext,
     scan: novarocks_sql::planning::dml::StatisticsConnectorScan,
-    fact: novarocks_sql::compiler::ProviderReadFact,
-    access: &FinalPlanRuntimeAccess<FrozenProviderRead>,
+    fact: novarocks_sql::compiler::ConnectorReadFact,
+    access: &FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     program: &StatisticsCollectionProgram,
     functions: &novarocks_functions::EngineFunctionCatalog,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
@@ -527,7 +515,7 @@ fn build_statistics_plan_parts(
             crate::query_execution::physical_encoding::mint_plan_version(),
             crate::query_execution::contract::completed_plan_dop_domain(None)
                 .map_err(contract_violation)?,
-            novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new([fact])
+            novarocks_sql::planning::dml::DmlFinalizedConnectorReadSet::try_new([fact])
                 .map_err(contract_violation)?,
         ),
         execution
@@ -598,7 +586,7 @@ fn build_statistics_plan_parts(
 }
 fn finish_statistics_assembly(
     parts: StatisticsPlanParts,
-    access: FinalPlanRuntimeAccess<FrozenProviderRead>,
+    access: FinalPlanRuntimeAccess<FrozenConnectorReadAccess>,
     program: StatisticsCollectionProgram,
 ) -> PreparedStatisticsComputationAssembly {
     let StatisticsPlanParts {
@@ -608,7 +596,7 @@ fn finish_statistics_assembly(
         version,
     } = parts;
     // The exact pairing was validated while borrowing this same access. No
-    // fallible validation or Provider callback follows its one ownership move.
+    // fallible validation or Connector callback follows its one ownership move.
     let template = encoded.bind_access(access).into_attempt_template(version);
     PreparedStatisticsComputationAssembly {
         description,
@@ -635,11 +623,11 @@ mod tests {
         use novarocks_connector_api::connector::StatisticsArtifactIdentity;
         use novarocks_connector_api::connector::StatisticsRequiredAggregation;
         use novarocks_connector_types::StatisticsScanColumn;
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
-        let instance = ConnectorInstanceId::parse(catalog).unwrap();
+        use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
+        let selected_catalog_name = CatalogName::parse(catalog).unwrap();
         let program = StatisticsCollectionProgram::try_new(
             ConnectorTableHandle::try_new(
-                instance.clone(),
+                selected_catalog_name.clone(),
                 bytes::Bytes::copy_from_slice(table.as_bytes()),
             )
             .unwrap(),
@@ -663,7 +651,8 @@ mod tests {
         let released = releases.clone();
         let pin = ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-                instance, 7,
+                selected_catalog_name,
+                7,
             )),
             move || {
                 released.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
@@ -676,82 +665,37 @@ mod tests {
             releases,
         )
     }
-    fn fixed_scan_execution(live: bool) -> QueryExecutionContext {
-        use novarocks_execution_types::{
-            AdmissionEpochCapability, RuntimeEndpoint, WorkerProcessDescriptor,
-        };
-        use novarocks_query::api::{LiveWorkerTarget, WorkerTopologySnapshot};
-        let topology = if live {
-            WorkerTopologySnapshot::try_new(
-                1,
-                vec![LiveWorkerTarget::new(
-                    0,
-                    WorkerProcessDescriptor::try_new(
-                        novarocks_cluster_types::testkit::worker_process_id(),
-                        RuntimeEndpoint::new("127.0.0.1", 19010).unwrap(),
-                        RuntimeEndpoint::new("control.test.invalid", 19061).unwrap(),
-                        "test-deployment",
-                        "test-build",
-                        novarocks_cluster_types::NodeVersion::try_new("novarocks-test").unwrap(),
-                        Some(
-                            novarocks_cluster_types::InstallationNodeId::try_new("worker-test")
-                                .unwrap(),
-                        ),
-                    )
-                    .unwrap(),
-                    AdmissionEpochCapability::try_from_bytes([0x61; 16]).unwrap(),
-                )],
-            )
-            .unwrap()
-        } else {
-            WorkerTopologySnapshot::empty(1)
-        };
-        QueryExecutionContext::new(
-            novarocks_cluster_types::ClusterRole::Coordinator,
-            topology,
-            None,
-            novarocks_query::cancellation::QueryCancellationSource::new().view(),
-            Default::default(),
-            Default::default(),
-        )
-    }
     #[test]
-    fn fixed_statistics_scan_refuses_system_targets_before_topology_and_binding() {
+    fn fixed_statistics_scan_refuses_system_targets_before_binding() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
         use std::error::Error;
-        for live in [false, true] {
-            for (catalog, namespace, table) in [
-                ("system", "metadata", "materialized_views"),
-                ("catalog.analytics", "information_schema", "tables"),
-            ] {
-                let (identity, program, pin, releases) =
-                    fixed_scan_input(catalog, namespace, table);
-                let Err(error) =
-                    prepare_statistics_scan(&fixed_scan_execution(live), &identity, &program, pin)
-                else {
-                    panic!("system statistics scan must be refused")
-                };
-                let cause = error
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<SharedFailureCause>()
-                    .unwrap();
-                assert_eq!(
-                    cause.downcast_ref::<ConnectorError>().unwrap().kind(),
-                    ConnectorErrorKind::Unsupported
-                );
-                assert_eq!(cause.failure_fact().class(), FailureClass::Unsupported);
-                assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
-            }
+        for (catalog, namespace, table) in [
+            ("system", "metadata", "materialized_views"),
+            ("catalog.analytics", "information_schema", "tables"),
+        ] {
+            let (identity, program, pin, releases) = fixed_scan_input(catalog, namespace, table);
+            let Err(error) = prepare_statistics_scan(&identity, &program, pin) else {
+                panic!("system statistics scan must be refused")
+            };
+            let cause = error
+                .source()
+                .unwrap()
+                .downcast_ref::<SharedFailureCause>()
+                .unwrap();
+            assert_eq!(
+                cause.downcast_ref::<ConnectorError>().unwrap().kind(),
+                ConnectorErrorKind::Unsupported
+            );
+            assert_eq!(cause.failure_fact().class(), FailureClass::Unsupported);
+            assert_eq!(releases.load(std::sync::atomic::Ordering::SeqCst), 1);
         }
     }
     #[test]
     fn ordinary_fixed_statistics_scan_preserves_identity_version_and_pin() {
         let (identity, program, pin, releases) =
             fixed_scan_input("catalog.analytics", "db", "orders");
-        let (bindings, scan) =
-            prepare_statistics_scan(&fixed_scan_execution(true), &identity, &program, pin).unwrap();
+        let (bindings, scan) = prepare_statistics_scan(&identity, &program, pin).unwrap();
         assert_eq!(scan.catalog, "catalog.analytics");
         assert_eq!(scan.namespace, "db");
         assert_eq!(scan.table, "orders");
@@ -763,15 +707,15 @@ mod tests {
     }
 
     #[test]
-    fn statistics_preparation_rejects_a_legacy_window_without_the_original_computation() {
+    fn statistics_computation_requires_an_internal_window_beyond_preparation() {
         use crate::task_execution::blocking_io::tests::admitted;
-        use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
+        use novarocks_query::cancellation::QueryCancellationSource;
         let (control, root, window) = admitted();
-        let stage = root.owner.scope();
+        let stage = root.statement.clone();
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(1),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -779,22 +723,22 @@ mod tests {
         );
         assert!(matches!(
             computation_capacity(&execution, &stage),
-            Err(WorkError::NotReady)
+            Err(StatementError::NotReady)
         ));
-        let binding = QueryResultCapacityBinding::try_new(&stage, window.retain_alias()).unwrap();
+        let binding =
+            QueryResultCapacityBinding::try_new(&stage, stage.results().preparation()).unwrap();
         let execution = execution.with_result_capacity(binding).unwrap();
         assert!(matches!(
             computation_capacity(&execution, &stage),
-            Err(WorkError::Conflict)
+            Err(StatementError::Conflict)
         ));
-        // This is a real admitted legacy window, not an invalid handle. It
-        // cannot substitute for the stage's original positive P1 grant.
-        assert_eq!(control.snapshot().result_windows.held_positions[2], 1);
+        // Reusing the same budget cannot turn a preparation alias into a grant.
+        assert_eq!(control.results.snapshot().held_positions[2], 1);
         drop(execution);
         drop(window);
-        root.owner.complete();
-        root.business.release();
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+        root.statement.settle();
+
+        control.admission.close();
+        control.assert_idle();
     }
 }

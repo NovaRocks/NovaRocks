@@ -67,7 +67,7 @@ pub struct FixtureConfig {
 pub struct PublicationCatalogFixture {
     uri: String,
     next_fault: Arc<Mutex<NextFaultState>>,
-    mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
+    mutations: Arc<Mutex<BTreeMap<(String, String), MutationObservation>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
     request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
     shutdown: Option<tokio::sync::oneshot::Sender<()>>,
@@ -80,7 +80,7 @@ pub struct FixtureControl {
     uri: String,
     client: reqwest::blocking::Client,
     next_fault: Arc<Mutex<NextFaultState>>,
-    mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
+    mutations: Arc<Mutex<BTreeMap<(String, String), MutationObservation>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
     request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
 }
@@ -114,7 +114,7 @@ struct AppState {
     client: reqwest::Client,
     next_fault: Arc<Mutex<NextFaultState>>,
     next_fault_sequence: Arc<AtomicU64>,
-    mutations: Arc<Mutex<BTreeMap<(String, String), MutationCounts>>>,
+    mutations: Arc<Mutex<BTreeMap<(String, String), MutationObservation>>>,
     traffic: Arc<Mutex<TrafficCounters>>,
     request_recording: Arc<Mutex<Option<CatalogRequestRecording>>>,
     retained_requests: Option<Arc<Mutex<Vec<tokio::task::JoinHandle<()>>>>>,
@@ -128,6 +128,8 @@ pub struct CatalogRequestObservation {
     pub unix_nanos: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wire: Option<CatalogWireRequest>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub expiry: Option<Box<ExpiryCommitObservation>>,
     #[serde(flatten)]
     pub event: CatalogRequestEvent,
 }
@@ -383,6 +385,14 @@ pub struct TrafficCounters {
     pub table_commit_roundtrip_nanos: u64,
     pub by_method: BTreeMap<String, u64>,
     pub by_status: BTreeMap<u16, u64>,
+}
+
+#[derive(Default)]
+struct MutationObservation {
+    history: Option<SnapshotSelection>,
+    counts: MutationCounts,
+    capture_append: bool,
+    manifest_list: Option<String>,
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -715,6 +725,67 @@ impl PublicationCatalogFixture {
     }
 }
 
+/// Load the same catalog metadata and vary only the snapshot list exposed
+/// to an initial refs request. Explicit history completion always gets all.
+#[derive(Default)]
+struct SnapshotSelection {
+    refs_only: bool,
+    responses: Vec<Value>,
+}
+
+impl FixtureControl {
+    pub fn observe_snapshot_selection(&self, namespace: &str, table: &str, refs_only: bool) {
+        self.mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .entry((namespace.into(), table.into()))
+            .or_default()
+            .history = Some(SnapshotSelection {
+            refs_only,
+            responses: Vec::new(),
+        });
+    }
+
+    pub fn finish_snapshot_selection(&self, namespace: &str, table: &str) -> Vec<Value> {
+        self.mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .get_mut(&(namespace.into(), table.into()))
+            .and_then(|entry| entry.history.take())
+            .expect("snapshot selection was configured")
+            .responses
+    }
+}
+
+fn select_snapshots(bytes: &Bytes, refs_only: bool) -> Result<(Bytes, Value)> {
+    let mut load: Value = serde_json::from_slice(bytes)?;
+    let metadata = &mut load["metadata"];
+    let refs: BTreeSet<_> = metadata["refs"]
+        .as_object()
+        .context("snapshot refs")?
+        .values()
+        .map(|reference| reference["snapshot-id"].as_i64().context("snapshot id"))
+        .collect::<Result<_>>()?;
+    let snapshots = metadata["snapshots"]
+        .as_array_mut()
+        .context("snapshot list")?;
+    if refs_only {
+        snapshots.retain(|s| {
+            s["snapshot-id"]
+                .as_i64()
+                .is_some_and(|id| refs.contains(&id))
+        });
+    }
+    let ids: Vec<_> = snapshots.iter().map(|s| s["snapshot-id"].clone()).collect();
+    let report = json!({"location":load["metadata-location"],"refs_only":refs_only,"ids":ids});
+    let bytes = if refs_only {
+        Bytes::from(serde_json::to_vec(&load)?)
+    } else {
+        bytes.clone()
+    };
+    Ok((bytes, report))
+}
+
 impl FixtureControl {
     pub fn uri(&self) -> &str {
         &self.uri
@@ -787,8 +858,28 @@ impl FixtureControl {
             .lock()
             .expect("publication mutation mutex")
             .get(&(namespace.to_string(), table.to_string()))
-            .copied()
+            .map(|observation| observation.counts)
             .unwrap_or_default()
+    }
+
+    /// Select only a single table's next append. Never retain the original
+    /// request body, credentials, headers, or unrelated catalog updates.
+    pub fn observe_next_append(&self, namespace: &str, table: &str) {
+        let mut mutations = self.mutations.lock().expect("publication mutation mutex");
+        let observation = mutations
+            .entry((namespace.to_owned(), table.to_owned()))
+            .or_default();
+        observation.capture_append = true;
+        observation.manifest_list = None;
+    }
+
+    pub fn append_manifest_list(&self, namespace: &str, table: &str) -> Option<String> {
+        self.mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .get(&(namespace.to_owned(), table.to_owned()))?
+            .manifest_list
+            .clone()
     }
 
     pub fn arm_next(&self, action: &str, fault: &str) -> Result<FixtureFaultGuard> {
@@ -1041,6 +1132,16 @@ impl FixtureFaultGuard {
     pub fn wait_until_retained(&self, deadline: Instant) -> Result<()> {
         self.control
             .wait_for_trace_event(&self.arm_id, "retained-before-forwarding", deadline)
+    }
+
+    pub fn wait_until_stream_paused(&self, deadline: Instant) -> Result<()> {
+        self.control
+            .wait_for_trace_event(&self.arm_id, "response-stream-paused", deadline)
+    }
+
+    pub fn wait_until_stream_exited(&self, deadline: Instant) -> Result<()> {
+        self.control
+            .wait_for_trace_event(&self.arm_id, "response-stream-exited", deadline)
     }
 
     pub fn wait_until_downstream_successful_hold(&self, deadline: Instant) -> Result<()> {
@@ -1307,6 +1408,7 @@ fn fault_supported_for_wire(action: CatalogWireAction, fault: PublicationFault) 
             | CatalogWireAction::HeadView
     );
     match fault {
+        PublicationFault::StreamResponse => action == CatalogWireAction::NamespaceList,
         PublicationFault::HoldStateCreateSuccess => action == CatalogWireAction::PublishStagedTable,
         PublicationFault::BeforeDispatch
         | PublicationFault::BeforeDispatchForbidden
@@ -1440,9 +1542,10 @@ async fn dispatch_catalog_request(
         && let Some((namespace, table)) = exact_table_target(parts.uri.path())
     {
         let mut mutations = state.mutations.lock().expect("publication mutation mutex");
-        let counts = mutations
+        let counts = &mut mutations
             .entry((namespace.to_owned(), table.to_owned()))
-            .or_default();
+            .or_default()
+            .counts;
         if counts.table_commit_pending > 0 {
             counts.table_load_while_commit_pending += 1;
         }
@@ -1561,7 +1664,7 @@ async fn forward_request(
         record_fault_event(state, armed, "request-forwarded");
     }
     if let Some((action, namespace, table)) = mutation_target.as_ref() {
-        record_mutation(state, *action, namespace, table, false);
+        record_mutation(state, *action, namespace, table, Some(&bytes));
     }
     let method = parts.method.clone();
     let request_body_bytes = bytes.len() as u64;
@@ -1577,9 +1680,10 @@ async fn forward_request(
     .await;
     if let Some((TargetMutationAction::TableCommit, namespace, table)) = mutation_target.as_ref() {
         let mut mutations = state.mutations.lock().expect("publication mutation mutex");
-        let counts = mutations
+        let counts = &mut mutations
             .get_mut(&(namespace.to_owned(), table.to_owned()))
-            .expect("forwarded commit counter");
+            .expect("forwarded commit counter")
+            .counts;
         counts.table_commit_pending = counts
             .table_commit_pending
             .checked_sub(1)
@@ -1601,7 +1705,7 @@ async fn forward_request(
     if response.status().is_success()
         && let Some((action, namespace, table)) = mutation_target.as_ref()
     {
-        record_mutation(state, *action, namespace, table, true);
+        record_mutation(state, *action, namespace, table, None);
     }
     if let Some(armed) = fault.as_ref() {
         record_fault_event(state, armed, "downstream-response");
@@ -1744,6 +1848,41 @@ async fn stream_response(state: AppState, armed: ArmedNextFault, response: Respo
         state: state.clone(),
         armed: armed.clone(),
     });
+    // The exact discovery fault owns an incomplete body until its client
+    // disconnects, the caller releases the arm, or the fixture stops.
+    if armed
+        .wire_target
+        .as_ref()
+        .is_some_and(|t| t.action == CatalogWireAction::NamespaceList)
+    {
+        if bytes.len() < 2 {
+            return temporary_failure("cannot split the namespace listing");
+        }
+        let first = bytes.slice(..1);
+        let rest = bytes.slice(1..);
+        let stream = tokio_stream::iter([(0, first), (1, rest)]).then(move |(index, bytes)| {
+            let exit = exit.clone();
+            async move {
+                if index == 0 {
+                    record_fault_event(&exit.state, &exit.armed, "response-stream-chunk");
+                    return Ok::<Bytes, std::io::Error>(bytes);
+                }
+                let mut stopped = exit.state.stopped.clone();
+                record_fault_event(&exit.state, &exit.armed, "response-stream-paused");
+                if !exit.armed.released.load(Ordering::Acquire) && !*stopped.borrow() {
+                    tokio::select! {
+                        _=exit.armed.release.notified()=>{},
+                        _=stopped.changed()=>{},
+                    }
+                }
+                if *stopped.borrow() {
+                    return Err(std::io::Error::other("discovery stream stopped"));
+                }
+                Ok(bytes)
+            }
+        });
+        return Response::from_parts(parts, Body::from_stream(stream));
+    }
     let stream = tokio_stream::iter(bytes.to_vec()).then(move |byte| {
         let exit = Arc::clone(&exit);
         let mut stopped = state.stopped.clone();
@@ -1877,18 +2016,45 @@ fn mutation_target(
     Some((kind, namespace.to_string(), table))
 }
 
+fn append_manifest_list(body: &[u8]) -> Option<String> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    let mut snapshots = request["updates"]
+        .as_array()?
+        .iter()
+        .filter(|update| update["action"] == "add-snapshot");
+    let snapshot = &snapshots.next()?["snapshot"];
+    if snapshots.next().is_some() || snapshot["summary"]["operation"] != "append" {
+        return None;
+    }
+    let location = snapshot["manifest-list"].as_str()?;
+    let url = reqwest::Url::parse(location).ok()?;
+    (url.scheme() == "s3"
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| location.to_owned())
+}
+
 fn record_mutation(
     state: &AppState,
     action: TargetMutationAction,
     namespace: &str,
     table: &str,
-    succeeded: bool,
+    forwarded_body: Option<&[u8]>,
 ) {
     let mut mutations = state.mutations.lock().expect("publication mutation mutex");
-    let counts = mutations
+    let observation = mutations
         .entry((namespace.to_string(), table.to_string()))
         .or_default();
-    match (action, succeeded) {
+    if let Some(body) = forwarded_body
+        && action == TargetMutationAction::TableCommit
+        && std::mem::take(&mut observation.capture_append)
+    {
+        observation.manifest_list = append_manifest_list(body);
+    }
+    let counts = &mut observation.counts;
+    match (action, forwarded_body.is_none()) {
         (TargetMutationAction::StageCreate, false) => counts.stage_create_forwarded += 1,
         (TargetMutationAction::StageCreate, true) => counts.stage_create_succeeded += 1,
         (TargetMutationAction::TableCommit, false) => {
@@ -2128,6 +2294,11 @@ fn record_catalog_request(
     recording.append(&CatalogRequestObservation {
         request_id,
         unix_nanos: entered_unix_nanos,
+        expiry: if action == Some(PublicationAction::TableCommit) {
+            observe_expiry_commit(body).map(Box::new)
+        } else {
+            None
+        },
         wire,
         event: CatalogRequestEvent::Received {
             method: parts.method.as_str().to_owned(),
@@ -2152,9 +2323,48 @@ fn record_catalog_event(state: &AppState, request_id: Option<u64>, event: Catalo
                 request_id,
                 unix_nanos: observed_unix_nanos(),
                 wire: None,
+                expiry: None,
                 event,
             });
     }
+}
+
+/// Evidence from a single marked expiry POST. Keep payloads and marker contents private.
+#[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
+pub struct ExpiryCommitObservation {
+    pub table_uuid: String,
+    pub main: i64,
+    pub removed_snapshots: BTreeSet<i64>,
+    pub marker_sha256: String,
+}
+
+fn observe_expiry_commit(body: &[u8]) -> Option<ExpiryCommitObservation> {
+    let request: Value = serde_json::from_slice(body).ok()?;
+    let mut removed_snapshots = BTreeSet::new();
+    let mut marker = None;
+    for update in request["updates"].as_array()? {
+        match update["action"].as_str()? {
+            "set-properties" => {
+                marker = update["updates"]["novarocks.connector.maintenance.v2"].as_str()
+            }
+            "remove-snapshots" => {
+                for id in update["snapshot-ids"].as_array()? {
+                    removed_snapshots.insert(id.as_i64()?);
+                }
+            }
+            "add-snapshot" => return None,
+            _ => {}
+        }
+    }
+    if removed_snapshots.is_empty() {
+        return None;
+    }
+    Some(ExpiryCommitObservation {
+        table_uuid: expected_table_uuid(&request)?.into(),
+        main: expected_main_requirement(&request)?.as_i64()?,
+        removed_snapshots,
+        marker_sha256: format!("{:x}", Sha256::digest(marker?)),
+    })
 }
 
 fn observe_mv_commit(body: &[u8]) -> Option<MvCommitObservation> {
@@ -2284,16 +2494,9 @@ fn aggregate_publication_observation(
     refresh_state: &str,
 ) -> Option<AggregatePublicationObservation> {
     let (binding, payload) = bound_record_payload(frame)?;
-    let mut bytes = [0_u8; 33];
-    if payload.len() != 44 {
-        return None;
-    }
-    let mut written = 0;
-    if !visit_base64url(payload, |byte| {
-        bytes[written] = byte;
-        written += 1;
-    })? || written != bytes.len()
-    {
+    // P includes a variable-length policy section after the row count.
+    let mut bytes = Vec::with_capacity(payload.len());
+    if !visit_base64url(payload, |byte| bytes.push(byte))? {
         return None;
     }
     let publication = compact_publication(&bytes, true).ok()?;
@@ -2390,13 +2593,36 @@ async fn proxy_request(
     bytes: Bytes,
     request_id: Option<u64>,
 ) -> (Response, u64) {
-    let url = format!(
-        "{}{}",
-        state.downstream,
-        uri.path_and_query()
-            .map(|value| value.as_str())
-            .unwrap_or("/")
-    );
+    let selection = if method == Method::GET
+        && let Some((ns, table)) = exact_table_target(uri.path())
+    {
+        let key = (ns.to_owned(), table.to_owned());
+        state
+            .mutations
+            .lock()
+            .expect("publication mutation mutex")
+            .get(&key)
+            .and_then(|entry| entry.history.as_ref())
+            .map(|history| {
+                (
+                    key,
+                    history.refs_only && uri.query() == Some("snapshots=refs"),
+                )
+            })
+    } else {
+        None
+    };
+    let url = if selection.is_some() {
+        format!("{}{}?snapshots=all", state.downstream, uri.path())
+    } else {
+        format!(
+            "{}{}",
+            state.downstream,
+            uri.path_and_query()
+                .map(|value| value.as_str())
+                .unwrap_or("/")
+        )
+    };
     let mut outbound = state.client.request(method, url).body(bytes);
     for (name, value) in &headers {
         if name != axum::http::header::HOST && name != axum::http::header::CONTENT_LENGTH {
@@ -2477,6 +2703,32 @@ async fn proxy_request(
             CatalogRequestEvent::DownstreamObject { object },
         );
     }
+    let bytes = if status.is_success()
+        && let Some((key, refs_only)) = selection
+    {
+        match select_snapshots(&bytes, refs_only) {
+            Ok((selected, report)) => {
+                if let Some(history) = state
+                    .mutations
+                    .lock()
+                    .expect("publication mutation mutex")
+                    .get_mut(&key)
+                    .and_then(|entry| entry.history.as_mut())
+                {
+                    history.responses.push(report);
+                }
+                selected
+            }
+            Err(error) => {
+                return (
+                    temporary_failure(format!("select snapshot history: {error}")),
+                    0,
+                );
+            }
+        }
+    } else {
+        bytes
+    };
     let response_body_bytes = bytes.len() as u64;
     (
         response_with_headers(status, headers, bytes),
@@ -2532,6 +2784,53 @@ fn forbidden_not_dispatched(message: impl Into<String>) -> Response {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn expiry_requires_exact_main_uuid_removals_and_marker_without_exposing_its_value() {
+        let mut request = json!({"requirements":[
+            {"type":"assert-table-uuid","uuid":"t"},
+            {"type":"assert-ref-snapshot-id","ref":"main","snapshot-id":7}
+        ],"updates":[
+            {"action":"remove-snapshots","snapshot-ids":[2,3]},
+            {"action":"set-properties","updates":{"novarocks.connector.maintenance.v2":"private-marker"}}
+        ]});
+        let observe =
+            |value: &Value| super::observe_expiry_commit(&serde_json::to_vec(value).unwrap());
+        let expiry = observe(&request).unwrap();
+        assert_eq!(expiry.table_uuid, "t");
+        assert_eq!(expiry.main, 7);
+        assert_eq!(expiry.removed_snapshots, [2, 3].into());
+        assert!(
+            !serde_json::to_string(&expiry)
+                .unwrap()
+                .contains("private-marker")
+        );
+        request["updates"][1]["updates"] = json!({});
+        assert!(observe(&request).is_none());
+    }
+
+    #[test]
+    fn capture_only_a_single_append_manifest_without_request_secrets() {
+        let update = json!({"action":"add-snapshot","snapshot":{
+            "summary":{"operation":"append"}, "manifest-list":"s3://warehouse/table/snap.avro",
+        }});
+        let request =
+            |updates: Vec<Value>| serde_json::to_vec(&json!({"updates":updates})).unwrap();
+        assert_eq!(
+            super::append_manifest_list(&request(vec![update.clone()])).as_deref(),
+            Some("s3://warehouse/table/snap.avro")
+        );
+        assert!(
+            super::append_manifest_list(&request(vec![update.clone(), update.clone()])).is_none()
+        );
+        let mut other = update.clone();
+        other["snapshot"]["summary"]["operation"] = json!("delete");
+        assert!(super::append_manifest_list(&request(vec![other])).is_none());
+        let mut private = update;
+        private["snapshot"]["manifest-list"] =
+            json!("s3://warehouse/table/list.avro?secret=hidden");
+        assert!(super::append_manifest_list(&request(vec![private])).is_none());
+    }
+
     #[test]
     fn full_refresh_stage_facts_require_the_exact_linked_delete_and_append() {
         let table_uuid = "01010101-0101-0101-0101-010101010101";
@@ -2874,7 +3173,7 @@ mod tests {
     #[test]
     fn aggregate_publication_trace_projects_the_compact_record_and_ordered_standard_sources() {
         let binding = "0".repeat(64);
-        let frame = format!("2.{binding}.BAMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAAC");
+        let frame = format!("2.{binding}.BgMDAwMDAwMDAwMDAwMDAwMAAAAAAAAABgAAAAAAAAACEAE");
         let refresh = r#"{"view-version-id":7,"refresh-start-timestamp-ms":123,"source-states":[{"type":"table","catalog":"ice","namespace":["ns"],"name":"left","uuid":"00000001-0000-4000-8000-000000000000","snapshot-id":9,"ref":"main"},{"type":"table","catalog":"ice","namespace":["ns"],"name":"right","uuid":"00000002-0000-4000-8000-000000000000","snapshot-id":10,"ref":"main"}]}"#;
         let observed = aggregate_publication_observation(&frame, refresh).unwrap();
         assert_eq!(observed.binding, binding);
@@ -2894,7 +3193,7 @@ mod tests {
             reversed.ordered_inputs_sha256
         );
 
-        let nonaggregate = format!("2.{binding}.AwMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAg");
+        let nonaggregate = format!("2.{binding}.BQMDAwMDAwMDAwMDAwMDAwMAAAAAAAAAAhAB");
         assert!(aggregate_publication_observation(&nonaggregate, refresh).is_none());
         assert!(aggregate_publication_observation(&format!("{frame}="), refresh).is_none());
         assert!(aggregate_publication_observation(&frame, "{}").is_none());
@@ -4053,6 +4352,74 @@ mod tests {
         );
         assert_eq!(traffic, TrafficCounters::default());
         assert_eq!(counts, MutationCounts::default());
+    }
+
+    #[test]
+    fn discovery_stream_distinguishes_client_disconnect_release_and_shutdown() {
+        use std::io::{Read, Write};
+        for mode in ["disconnect", "release", "shutdown"] {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            let address = listener.local_addr().unwrap();
+            let downstream = std::thread::spawn(move || {
+                let (mut stream, _) = listener.accept().unwrap();
+                consume_downstream_request(&mut stream);
+                let body = r#"{"namespaces":[]}"#;
+                write!(
+                    stream,
+                    "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{}",
+                    body.len(),
+                    body
+                )
+                .unwrap();
+            });
+            let mut fixture =
+                PublicationCatalogFixture::start(format!("http://{address}")).unwrap();
+            let control = fixture.control().unwrap();
+            let mut guard = control
+                .arm_wire_target(
+                    CatalogWireTarget {
+                        action: CatalogWireAction::NamespaceList,
+                        namespace: vec![],
+                        name: None,
+                        destination: None,
+                    },
+                    PublicationFault::StreamResponse,
+                )
+                .unwrap();
+            let mut response = reqwest::blocking::Client::builder()
+                .no_proxy()
+                .timeout(Duration::from_secs(10))
+                .build()
+                .unwrap()
+                .get(format!("{}/v1/namespaces", fixture.uri()))
+                .send()
+                .unwrap();
+            let mut first = [0; 1];
+            response.read_exact(&mut first).unwrap();
+            assert_eq!(first, [b'{']);
+            let deadline = Instant::now() + Duration::from_secs(5);
+            guard.wait_until_stream_paused(deadline).unwrap();
+            assert!(!guard.trace().to_string().contains("response-stream-exited"));
+            match mode {
+                "disconnect" => drop(response),
+                "release" => {
+                    assert!(guard.release().unwrap());
+                    let mut rest = String::new();
+                    response.read_to_string(&mut rest).unwrap();
+                    assert_eq!(rest, r#""namespaces":[]}"#);
+                }
+                _ => {
+                    fixture.shutdown().unwrap();
+                    drop(response);
+                }
+            }
+            guard.wait_until_stream_exited(deadline).unwrap();
+            if mode != "shutdown" {
+                guard.finish().unwrap();
+                fixture.shutdown().unwrap();
+            }
+            downstream.join().unwrap();
+        }
     }
 
     #[test]

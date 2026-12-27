@@ -46,9 +46,9 @@ use super::column_handle::{
 };
 
 pub(crate) fn validate_name_mapping_carrier(mapping: &str) -> Result<(), ConnectorError> {
-    if mapping.is_empty() || mapping.len() > MAX_JSON_BYTES {
+    if mapping.is_empty() {
         return Err(invalid(
-            "iceberg name mapping json must be non-empty and bounded when present",
+            "iceberg name mapping json must be non-empty when present",
         ));
     }
     Ok(())
@@ -75,9 +75,6 @@ fn nested_variant_path(data_type: &crate::iceberg::spec::Type, path: &str) -> Op
         visit(data_type, path.to_owned())
     }
 }
-
-/// Maximum number of partition specs one pinned snapshot may reference.
-pub const MAX_PARTITION_SPECS: usize = 4096;
 
 /// Maximum number of storage properties carried on a table handle.
 pub const MAX_STORAGE_PROPERTIES: usize = 4096;
@@ -263,7 +260,6 @@ pub struct IcebergTableHandle {
     table_schema_json: Arc<str>,
     aggregate_state_owner: Option<uuid::Uuid>,
     scalar_integer_domains: crate::scalar_integer_domain::ScalarIntegerDomains,
-    nominal_declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     spec_id: Option<i32>,
     partition_spec_jsons: BTreeMap<i32, String>,
     format_version: i32,
@@ -290,6 +286,14 @@ pub struct IcebergTableHandle {
 
 impl IcebergTableHandle {
     pub fn try_new(params: IcebergTableHandleParams) -> Result<Self, ConnectorError> {
+        Self::try_new_checked(params, &mut || Ok(()))
+    }
+
+    pub(crate) fn try_new_checked(
+        params: IcebergTableHandleParams,
+        check: &mut dyn FnMut() -> Result<(), ConnectorError>,
+    ) -> Result<Self, ConnectorError> {
+        check()?;
         let IcebergTableHandleParams {
             schema_table_name,
             snapshot_id,
@@ -322,14 +326,13 @@ impl IcebergTableHandle {
                 "iceberg format version must be 1, 2, or 3".to_string(),
             ));
         }
-        if table_schema_json.is_empty() || table_schema_json.len() > MAX_JSON_BYTES {
-            return Err(invalid(
-                "iceberg table schema json must be non-empty and bounded",
-            ));
+        if table_schema_json.is_empty() {
+            return Err(invalid("iceberg table schema json must be non-empty"));
         }
         // Parsing here is the fail-fast point: a handle that cannot be turned
         // back into a schema would only fail later, on a worker, after the
         // split has already been scheduled.
+        check()?;
         let schema = crate::metadata_json::from_str::<Schema>(&table_schema_json)
             .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))?;
 
@@ -341,12 +344,6 @@ impl IcebergTableHandle {
         if let Some(name_mapping_json) = name_mapping_json.as_deref() {
             validate_name_mapping_carrier(name_mapping_json)?;
         }
-        if partition_spec_jsons.len() > MAX_PARTITION_SPECS {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "iceberg partition spec count exceeds the hard limit",
-            ));
-        }
         if storage_properties.len() > MAX_STORAGE_PROPERTIES {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::ResourceExhausted,
@@ -354,6 +351,7 @@ impl IcebergTableHandle {
             ));
         }
         for (declared_spec_id, spec_json) in &partition_spec_jsons {
+            check()?;
             let spec = parse_partition_spec(spec_json)?;
             if spec.spec_id() != *declared_spec_id {
                 return Err(invalid(format!(
@@ -373,6 +371,7 @@ impl IcebergTableHandle {
         match (snapshot_id, read_domain.as_ref()) {
             (None, None) => {}
             (Some(snapshot), Some(domain)) => {
+                check()?;
                 let endpoint = domain.endpoint();
                 if endpoint.snapshot_id() != snapshot
                     || endpoint
@@ -389,10 +388,13 @@ impl IcebergTableHandle {
                     let Some(expected) = endpoint.partition_spec_jsons().get(spec_id) else {
                         return Err(invalid("iceberg read domain omits a pinned partition spec"));
                     };
+                    check()?;
                     let expected: serde_json::Value = crate::metadata_json::from_str(expected)
                         .map_err(|error| invalid(error.to_string()))?;
+                    check()?;
                     let received: serde_json::Value = crate::metadata_json::from_str(json)
                         .map_err(|error| invalid(error.to_string()))?;
+                    check()?;
                     if expected != received {
                         return Err(invalid(
                             "iceberg read domain partition spec differs from the table",
@@ -414,7 +416,6 @@ impl IcebergTableHandle {
             table_schema_json: Arc::from(table_schema_json.as_str()),
             aggregate_state_owner: None,
             scalar_integer_domains: BTreeMap::new(),
-            nominal_declarations: BTreeMap::new(),
             spec_id,
             partition_spec_jsons,
             format_version,
@@ -581,24 +582,6 @@ impl IcebergTableHandle {
             .transpose()
     }
 
-    pub(crate) fn with_nominal_declarations(
-        mut self,
-        declarations: crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
-    ) -> Result<Self, ConnectorError> {
-        crate::schema_mapping::nominal_declaration::validate_frozen_schema(
-            &self.parse_table_schema()?,
-            &declarations,
-        )?;
-        self.nominal_declarations = declarations;
-        Ok(self)
-    }
-
-    pub(crate) fn nominal_declarations(
-        &self,
-    ) -> &crate::schema_mapping::nominal_declaration::NominalSourceDeclarations {
-        &self.nominal_declarations
-    }
-
     pub const fn snapshot_id(&self) -> Option<i64> {
         self.snapshot_id
     }
@@ -630,24 +613,24 @@ impl IcebergTableHandle {
     }
 
     pub(crate) fn with_scalar_integer_domains(
-        mut self,
+        self,
         domains: crate::scalar_integer_domain::ScalarIntegerDomains,
     ) -> Result<Self, ConnectorError> {
         let schema = self.parse_table_schema()?;
         crate::scalar_integer_domain::validate_schema(&schema, &domains)?;
-        if domains.keys().any(|id| {
-            !schema.as_struct().fields().iter().any(|field| {
-                field.id == *id
-                    && field.field_type.as_ref()
-                        == &crate::iceberg::spec::Type::Primitive(
-                            crate::iceberg::spec::PrimitiveType::Int,
-                        )
-            })
-        }) {
+        if domains.keys().any(|id| schema.field_by_id(*id).is_none()) {
             return Err(invalid(
                 "Iceberg relation declaration names an absent field",
             ));
         }
+        self.with_projected_domains(domains)
+    }
+
+    /// The source table has already validated these IDs at this schema.
+    pub(crate) fn with_projected_domains(
+        mut self,
+        domains: crate::scalar_integer_domain::ScalarIntegerDomains,
+    ) -> Result<Self, ConnectorError> {
         for column in self
             .projected_columns
             .iter()
@@ -728,8 +711,8 @@ impl IcebergTableHandle {
         Ok(self)
     }
 
-    pub(crate) fn prepared_manifest_list(&self) -> Option<&PreparedReadManifestList> {
-        self.prepared_manifest_list.as_deref()
+    pub(crate) fn prepared_manifest_list(&self) -> Option<&Arc<PreparedReadManifestList>> {
+        self.prepared_manifest_list.as_ref()
     }
 
     pub(crate) fn complete_delete_filter(&self) -> Option<&Arc<OriginalDeleteFilter>> {
@@ -740,9 +723,7 @@ impl IcebergTableHandle {
     }
 
     pub(crate) fn absorption_spec_ids(&self) -> impl Iterator<Item = i32> + Clone + '_ {
-        let observed = self
-            .prepared_manifest_list()
-            .map(PreparedReadManifestList::spec_ids);
+        let observed = self.prepared_manifest_list().map(|list| list.spec_ids());
         let use_inventory = observed.is_none() && self.snapshot_id.is_some();
         let default = if observed.is_none() && self.snapshot_id.is_none() {
             self.spec_id
@@ -835,7 +816,17 @@ impl IcebergTableHandle {
         offered: &TupleDomain<IcebergColumnHandle>,
         schema: Option<&Schema>,
     ) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
-        let effective = self.effective_predicate()?;
+        self.effective_predicate()?
+            .intersect(&self.physical_pruning_domains(offered, schema)?)
+    }
+
+    /// Restate SQL temporal domains in the values this table stores. A domain
+    /// without such a form is dropped, so it restricts nothing.
+    pub(crate) fn physical_pruning_domains(
+        &self,
+        offered: &TupleDomain<IcebergColumnHandle>,
+        schema: Option<&Schema>,
+    ) -> Result<TupleDomain<IcebergColumnHandle>, ConnectorError> {
         let Some(domains) = offered.domains() else {
             return Ok(TupleDomain::none());
         };
@@ -843,7 +834,7 @@ impl IcebergTableHandle {
             .values()
             .any(|domain| matches!(domain.value_type(), ConnectorValueType::Temporal(_)))
         {
-            return effective.intersect(offered);
+            return Ok(offered.clone());
         }
         let parsed;
         let schema = match schema {
@@ -864,7 +855,7 @@ impl IcebergTableHandle {
                 .map(|domain| (column.clone(), domain))
             })
             .collect();
-        effective.intersect(&TupleDomain::with_column_domains(domains)?)
+        TupleDomain::with_column_domains(domains)
     }
 
     /// Accept domains proved by every partition spec used in the snapshot.
@@ -1099,11 +1090,6 @@ impl IcebergTableHandle {
                 .iter()
                 .map(|(id, domain)| (*id, domain.name().to_string()))
                 .collect(),
-            nominal_declarations: self
-                .nominal_declarations
-                .iter()
-                .map(|(id, domain)| (*id, domain.name().to_string()))
-                .collect(),
             pinned_data_files: self
                 .pinned_data_files
                 .as_ref()
@@ -1179,19 +1165,6 @@ impl IcebergTableHandle {
                     ))
                 })
                 .collect::<Result<_, novarocks_connector_types::ConnectorError>>()?,
-        )?
-        .with_nominal_declarations(
-            raw.nominal_declarations
-                .iter()
-                .map(|(id, value)| {
-                    Ok((
-                        *id,
-                        crate::schema_mapping::nominal_declaration::NominalSourceDomain::parse(
-                            value,
-                        )?,
-                    ))
-                })
-                .collect::<Result<_, ConnectorError>>()?,
         )
     }
 }
@@ -1238,10 +1211,8 @@ pub fn identity_partition_source_field_ids(spec: &PartitionSpec) -> BTreeSet<i32
 }
 
 fn parse_partition_spec(spec_json: &str) -> Result<PartitionSpec, ConnectorError> {
-    if spec_json.is_empty() || spec_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg partition spec json must be non-empty and bounded",
-        ));
+    if spec_json.is_empty() {
+        return Err(invalid("iceberg partition spec json must be non-empty"));
     }
     crate::metadata_json::from_str::<PartitionSpec>(spec_json)
         .map_err(|error| invalid(format!("iceberg partition spec json is invalid: {error}")))

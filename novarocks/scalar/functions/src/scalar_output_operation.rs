@@ -29,13 +29,13 @@ use std::sync::Arc;
 
 /// The preflight facts remain available for the original read-back stage.
 /// They do not become an authorization for another operation.
-pub(crate) struct RetainedScalarOutput {
-    pub(crate) values: ArrayRef,
-    pub(crate) resources: ScalarOutputResources,
-    pub(crate) original_carrier_stock: usize,
-    pub(crate) retained_envelope: usize,
+pub struct RetainedScalarOutput {
+    pub values: ArrayRef,
+    pub resources: ScalarOutputResources,
+    pub original_carrier_stock: usize,
+    pub retained_envelope: usize,
 }
-pub(crate) fn with_scalar_output_operation(
+pub fn with_scalar_output_operation(
     resources: ScalarOutputResources,
     host: Arc<dyn AggregateStateAllocator>,
     allocator: &HostAggregateAllocator,
@@ -56,7 +56,7 @@ pub(crate) fn with_scalar_output_operation(
 
 /// Preserve the shared build and settlement path for a caller with Arrow's
 /// actual output geometry. The caller's geometry supplies no capacity grant.
-pub(crate) fn with_scalar_output_peak(
+pub fn with_scalar_output_peak(
     bytes: usize,
     host: Arc<dyn AggregateStateAllocator>,
     allocator: &HostAggregateAllocator,

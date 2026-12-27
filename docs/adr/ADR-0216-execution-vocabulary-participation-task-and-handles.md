@@ -5,7 +5,14 @@ domain: [execution, memory]
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0318]
+partially-superseded-by:
+  - id: ADR-0414
+    scope: "Replace general work credentials and tracking obligations. Retain Task, handle and checked obligation terminology."
+    link: "ADR-0414-own-statement-admission-delivery-and-execution-separately.md"
+  - ADR-0318
+  - id: ADR-0352
+    scope: "NodeExecution replaces Participation for shared protocol state on one Worker process. Task, QueryContext and handle rules remain active."
+    link: "ADR-0352-name-node-execution-connector-bindings-and-operators.md"
 date: 2026-11-03
 provenance:
   - "discussion: 2026-11-02 vocabulary acceptance; 2026-11-03 parallel with TRC-3"

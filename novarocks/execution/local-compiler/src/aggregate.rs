@@ -49,14 +49,13 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-/// The local kernel phase of one physical call phase. Sequence identity stays
-/// a checked physical fact; the local owner needs only the lifecycle.
+/// Select the kernel lifecycle of this call. Merge arguments bind by input column.
 pub(crate) const fn kernel_phase(phase: AggregatePhase) -> AggregateKernelPhase {
     match phase {
         AggregatePhase::Single => AggregateKernelPhase::Single,
-        AggregatePhase::Partial { .. } => AggregateKernelPhase::Partial,
-        AggregatePhase::Intermediate { .. } => AggregateKernelPhase::Intermediate,
-        AggregatePhase::Final { .. } => AggregateKernelPhase::Final,
+        AggregatePhase::Partial => AggregateKernelPhase::Partial,
+        AggregatePhase::Intermediate => AggregateKernelPhase::Intermediate,
+        AggregatePhase::Final => AggregateKernelPhase::Final,
     }
 }
 
@@ -300,7 +299,7 @@ pub(crate) fn freeze_binding_with_creation<H>(
     let overload = function.overload.clone_observed(|| work.step())?;
     for argument in &function.argument_types {
         work.step()?;
-        if !matches!(argument, FunctionArgumentType::Value(_)) {
+        if matches!(argument, FunctionArgumentType::CandidateGroup { .. }) {
             return Err(FragmentCompileError::Invalid("aggregate channel is not a value").into());
         }
     }
@@ -369,12 +368,23 @@ pub(crate) fn lower_call<H>(
             "aggregate channel count exhausted",
         ))?;
     reserve_vec(&mut inputs, input_count, work)?;
-    for argument in call
+    let mut callbacks = Vec::new();
+    reserve_vec(&mut callbacks, binding.callbacks().len(), work)?;
+    for (index, argument) in call
         .arguments
         .iter()
         .chain(call.order_by.iter().map(|key| &key.expr))
+        .enumerate()
     {
-        inputs.push(
+        let roots = if matches!(
+            binding.argument_scope(index),
+            novarocks_expression_types::RootScope::AggregateCallback(_)
+        ) {
+            &mut callbacks
+        } else {
+            &mut inputs
+        };
+        roots.push(
             *expressions
                 .get(argument)
                 .ok_or(FragmentCompileError::Invalid(
@@ -387,6 +397,10 @@ pub(crate) fn lower_call<H>(
         let mut argument_types = Vec::new();
         reserve_vec(&mut argument_types, function.argument_types.len(), work)?;
         for argument in function.argument_types.iter() {
+            if matches!(argument, FunctionArgumentType::Lambda { .. }) {
+                work.step()?;
+                continue;
+            }
             let FunctionArgumentType::Value(value) = argument else {
                 return Err(
                     FragmentCompileError::Invalid("aggregate channel is not a value").into(),
@@ -396,13 +410,7 @@ pub(crate) fn lower_call<H>(
             argument_types.push(value.data_type().clone());
             work.step()?;
         }
-        let overload =
-            AggregateOverloadIdentity::try_new(function.overload.as_str()).map_err(|error| {
-                FragmentCompileError::Owner {
-                    phase: "aggregate overload identity",
-                    error: novarocks_failure_types::SharedFailureCause::new(error),
-                }
-            })?;
+        let overload = AggregateOverloadIdentity::from(&function.overload);
         work.flush()?;
         Some(ResolvedAggregateSignature {
             overload,
@@ -438,6 +446,7 @@ pub(crate) fn lower_call<H>(
         })
         .transpose()?;
     Ok(StaticAggregateCall {
+        callbacks,
         filter_root,
         frozen: Some(frozen),
         state_interpretation: binding
@@ -571,7 +580,7 @@ fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         },
     };
     if matches!(family, AggregateCallFamily::TopNState)
-        && (!matches!(call.binding.phase, AggregatePhase::Intermediate { .. })
+        && (!matches!(call.binding.phase, AggregatePhase::Intermediate)
             || call.arguments.len() != 1
             || call.distinct
             || !call.order_by.is_empty())
@@ -728,7 +737,7 @@ fn prepare_call<H, F: novarocks_scalar_types::ValueSchemaCreationFactory<H>>(
         )
     } else {
         // A merging phase reads exactly one state root of its own type.
-        let ([state], [context]) = (call.arguments.as_ref(), contexts.as_slice()) else {
+        let ([state, ..], [context, ..]) = (call.arguments.as_ref(), contexts.as_slice()) else {
             return Err(ExpressionLoweringError::Invalid(
                 "merging aggregate phase requires exactly one state argument",
             )

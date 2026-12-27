@@ -16,58 +16,46 @@
 // under the License.
 
 use super::*;
+use crate::fixtures::functions::{Collection, Conversion, Identity, Numeric, Text, Value};
 use arrow::{
     array::Int32Array,
     datatypes::{DataType, Field},
 };
 use novarocks_failure_types::FailureClass;
 use novarocks_functions::EngineFunctionCatalog;
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query::test_support::AdmittedQuery;
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::compiler::{
     RequiredConstantInput, RequiredConstantRequest, RequiredConstantTarget, SqlCapturedCatalog,
     SqlCapturedCatalogPreparation, SqlCompileControl, SqlFunctionCatalog,
     prepare_required_constant,
 };
-use novarocks_workload_control::{
-    ResourceConfig, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-};
 
 struct Fixture {
     interpreter: RequiredConstantInterpreter,
     metadata: Arc<EngineFunctionCatalog>,
     catalog: SqlCapturedCatalog,
-    control: WorkloadControl,
-    root: RootWork,
+    control: StatementService,
+    root: AdmittedQuery,
     window: ResultWindowAlias,
 }
 impl Fixture {
-    fn new() -> Self {
+    fn new(bundles: &[&dyn novarocks_functions::FunctionBundleContributor]) -> Self {
         let compile = SqlCompileControl::unbounded();
-        let (interpreter, metadata) = super::test_support::test_product();
+        let (interpreter, metadata) = test_constant_functions(bundles);
         let query = novarocks_sql_parser::parser::parse_query("SELECT 1").unwrap();
         let catalog =
             SqlCapturedCatalogPreparation::try_new(query.clone(), None, "db", compile.clone())
                 .unwrap()
                 .capture(&[])
                 .unwrap();
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        control.mark_ready().unwrap();
-        let (root, grant) = control
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                novarocks_workload_control::ResultWindowClass::Local,
-            )
-            .unwrap();
+        control.admission.open();
+        let (root, grant) = control.test_window(novarocks_query_results::ResultWindowClass::Local);
         let window = grant.retain_alias();
         drop(grant);
         Self {
@@ -107,7 +95,7 @@ impl Fixture {
     ) -> Result<ConstantValue, SqlConstantEvaluationError> {
         self.interpreter.evaluate(
             self.prepare(sql, target, &SqlCompileControl::unbounded()),
-            &self.root.owner.scope(),
+            &self.root.statement.clone(),
             &self.window,
         )
     }
@@ -118,16 +106,15 @@ impl Fixture {
             "all result/source aliases really dropped"
         );
         drop(self.window);
-        self.root.owner.complete();
-        self.root.business.release();
-        assert_eq!(self.control.snapshot().root_responsibilities, 0);
+        self.root.statement.settle();
+        self.control.assert_idle();
     }
 }
 
 #[test]
 fn required_constants_run_real_compiled_calls_and_selected_control_branches() {
     use RequiredConstantTarget::*;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Text, &Value]);
     for sql in [
         "1 + 2",
         "CASE WHEN true THEN 3 ELSE 1 / 0 END",
@@ -190,7 +177,7 @@ fn required_constants_run_real_compiled_calls_and_selected_control_branches() {
 
 #[test]
 fn required_constant_static_strict_null_keeps_the_original_boolean_type() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Value]);
     let result = fixture
         .evaluate(
             "10 / 0 = CAST(NULL AS INTEGER)",
@@ -204,9 +191,136 @@ fn required_constant_static_strict_null_keeps_the_original_boolean_type() {
     fixture.close();
 }
 
+fn array_varchar_target(nullable: bool) -> FunctionValueType {
+    FunctionValueType::new(
+        DataType::List(Arc::new(Field::new_list_field(DataType::Utf8View, true))),
+        nullable,
+    )
+}
+
+/// The statement window owns each result through the required interpreter's target conversion.
+#[test]
+fn required_regexp_like_and_split_preserve_the_call_type_before_target_conversion() {
+    use novarocks_expression_types::ExprKind;
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+
+    let fixture = Fixture::new(&[&Text, &Conversion]);
+    let control = SqlCompileControl::unbounded();
+    let predicate = fixture
+        .evaluate("regexp_like('a,b', ',')", RequiredConstantTarget::Boolean)
+        .unwrap();
+    assert_eq!(
+        predicate.value_type(),
+        &FunctionValueType::new(DataType::Boolean, false)
+    );
+    assert_eq!(predicate.try_boolean().unwrap(), Some(true));
+    assert!(fixture.window.retained_payload_bytes() > 0);
+    drop(predicate);
+    assert_eq!(fixture.window.retained_payload_bytes(), 0);
+
+    let prepared = fixture.prepare(
+        "regexp_split('a,b', ',')",
+        RequiredConstantTarget::ArrayVarchar,
+        &control,
+    );
+    let split = prepared
+        .source()
+        .unit()
+        .definitions()
+        .iter()
+        .find(|node| {
+            matches!(
+                &node.kind, ExprKind::FunctionCall { function, .. }
+                    if function.function_id.as_str() == "builtin.scalar/regexp_split/v1"
+            )
+        })
+        .expect("the split call before conversion to the required ARRAY(VARCHAR)");
+    let ValueKind::List(child) = split.ty.value_type().kind() else {
+        panic!("expected the split call to return an array");
+    };
+    assert_eq!(
+        child.kind(),
+        &ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 3).unwrap())
+    );
+    let expected = array_varchar_target(false);
+    assert_eq!(prepared.value_type(), &expected);
+    let value = fixture
+        .interpreter
+        .evaluate(prepared, &fixture.root.statement, &fixture.window)
+        .unwrap();
+    assert_eq!(value.value_type(), &expected);
+    let fields = value
+        .utf8_list_observed(CompilePhase::Validate, &control)
+        .unwrap()
+        .unwrap();
+    assert_eq!(fields.len(), 2);
+    for (index, expected) in ["a", "b"].into_iter().enumerate() {
+        assert_eq!(
+            fields
+                .item(index, CompilePhase::Validate, &control)
+                .unwrap(),
+            Some(expected)
+        );
+    }
+    assert!(fixture.window.retained_payload_bytes() > 0);
+    drop(value);
+    fixture.close();
+}
+
+/// Both the selected row error and the TRY result retain their own statement window receipt.
+#[test]
+fn required_regexp_like_and_split_expose_the_selected_pattern_error_or_typed_try_null() {
+    use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
+    use novarocks_functions::DataFailureReason;
+
+    let fixture = Fixture::new(&[&Text, &Value, &Conversion]);
+    for (sql, target, expected) in [
+        (
+            "regexp_like('a,b', '[')",
+            RequiredConstantTarget::Boolean,
+            FunctionValueType::new(DataType::Boolean, true),
+        ),
+        (
+            "regexp_split('a,b', '[')",
+            RequiredConstantTarget::ArrayVarchar,
+            array_varchar_target(true),
+        ),
+    ] {
+        let error = fixture.evaluate(sql, target).unwrap_err();
+        let SqlConstantEvaluationError::Source(cause) = error else {
+            panic!("{sql}: expected a selected row error, got {error}");
+        };
+        assert_eq!(cause.failure_fact().class(), FailureClass::Data, "{sql}");
+        let row = cause
+            .downcast_ref::<RequiredExpressionRowError>()
+            .expect("original required row");
+        assert_eq!(
+            row.error().reason(),
+            DataFailureReason::Domain(INVALID_FUNCTION_ARGUMENT)
+        );
+        assert_eq!(row.error().selected_ordinal(), 0);
+        assert_eq!(row.batch_row(), 0);
+        assert!(fixture.window.retained_payload_bytes() > 0);
+        drop(cause);
+        assert_eq!(fixture.window.retained_payload_bytes(), 0);
+
+        let value = fixture.evaluate(&format!("TRY({sql})"), target).unwrap();
+        assert_eq!(value.value_type(), &expected, "{sql}");
+        assert!(
+            value
+                .is_null_observed(CompilePhase::Validate, &SqlCompileControl::unbounded())
+                .unwrap()
+        );
+        assert!(fixture.window.retained_payload_bytes() > 0);
+        drop(value);
+        assert_eq!(fixture.window.retained_payload_bytes(), 0);
+    }
+    fixture.close();
+}
+
 #[test]
 fn required_active_branch_error_preserves_original_data_and_ordinal() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     for sql in [
         "1 / 0",
         "CASE WHEN true THEN 1 / 0 ELSE 3 END",
@@ -254,7 +368,7 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
             self.0.load(Ordering::SeqCst)
         }
     }
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let stop = Arc::new(Stop(AtomicBool::new(false)));
     let control = SqlCompileControl::new(None, stop.clone());
     let prepared = fixture.prepare("1 + 2", RequiredConstantTarget::Integer, &control);
@@ -262,7 +376,7 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
     assert!(matches!(
         fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window),
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window),
         Err(SqlConstantEvaluationError::Control(
             CompileControlError::Cancelled
         ))
@@ -272,7 +386,7 @@ fn required_constant_uses_the_original_cancellation_source_after_preparation() {
 
 #[test]
 fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let overflow = fixture.window.track_payload_bytes(u64::MAX).unwrap();
     let error = fixture
         .evaluate("1 + 2", RequiredConstantTarget::Integer)
@@ -283,7 +397,7 @@ fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
     assert_eq!(source.failure_fact().class(), FailureClass::Resource);
     assert!(
         source
-            .downcast_ref::<novarocks_workload_control::WorkError>()
+            .downcast_ref::<novarocks_query::statement_error::StatementError>()
             .is_some()
     );
     drop(source);
@@ -293,7 +407,7 @@ fn required_constant_arithmetic_overflow_is_not_invalid_property_data() {
 
 #[test]
 fn required_unchanged_materialized_input_keeps_original_nonzero_selected_value() {
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Identity]);
     let control = SqlCompileControl::unbounded();
     let array = Int32Array::from(vec![Some(8), Some(41), None]);
     let pool = ConstantPool::try_new(
@@ -321,7 +435,7 @@ fn required_unchanged_materialized_input_keeps_original_nonzero_selected_value()
     .unwrap();
     let value = fixture
         .interpreter
-        .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+        .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
         .unwrap();
     assert_eq!(
         value.pool().backing_identity(),
@@ -450,7 +564,7 @@ impl Fixture {
 #[test]
 fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
     use novarocks_scalar_types::ValueKind;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Collection, &Value, &Conversion]);
     let control = SqlCompileControl::unbounded();
     for (sql, expected) in [
         ("ARRAY['a',NULL]", Some(vec![Some("a"), None])),
@@ -469,7 +583,7 @@ fn required_array_constants_use_core_syntax_and_the_original_interpreter() {
         assert_eq!(prepared.value_type(), &expected_type, "{sql}");
         let value = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap_or_else(|cause| panic!("{sql}: {cause}"));
         assert_eq!(value.value_type(), &expected_type, "{sql}");
         // Check semantic admission separately from the physical string layout.
@@ -512,7 +626,7 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
     };
     use novarocks_scalar_types::ValueKind;
     use std::collections::HashMap;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Identity]);
     let control = SqlCompileControl::unbounded();
     for nullable in [false, true] {
         let child_field = Arc::new(
@@ -568,7 +682,7 @@ fn required_materialized_array_identity_keeps_full_field_type_pool_and_ordinal()
         assert!(Arc::ptr_eq(retained.pool().field_ref(), &field));
         let value = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap();
         assert_eq!(value.pool().backing_identity(), backing);
         assert_eq!(value.ordinal(), 1);
@@ -647,7 +761,7 @@ fn required_offset_array_converts_the_selected_row_without_retagging_the_input()
         array::{ListArray, StringArray},
         buffer::OffsetBuffer,
     };
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Conversion]);
     let control = SqlCompileControl::unbounded();
     for nullable in [false, true] {
         let item = Arc::new(Field::new("source_item", DataType::Utf8, nullable));
@@ -697,7 +811,7 @@ fn required_offset_array_converts_the_selected_row_without_retagging_the_input()
         assert_eq!(prepared.value_type(), &expected);
         let converted = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap();
         assert_eq!(converted.value_type(), &expected);
         assert_ne!(converted.pool().backing_identity(), pool.backing_identity());
@@ -728,7 +842,7 @@ fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_po
     };
     use novarocks_scalar_types::ValueKind;
     use std::collections::HashMap;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Conversion]);
     let control = SqlCompileControl::unbounded();
     let child_field = Arc::new(
         Field::new("unknown_items", DataType::Null, true).with_metadata(HashMap::from([(
@@ -786,7 +900,7 @@ fn required_unknown_array_conversion_keeps_input_source_without_retagging_its_po
     assert_eq!(prepared.value_type(), &expected_type);
     let value = fixture
         .interpreter
-        .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+        .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
         .unwrap();
     assert_eq!(value.value_type(), &expected_type);
     assert_ne!(value.pool().backing_identity(), backing);
@@ -858,7 +972,7 @@ impl Fixture {
             value: DdlPropertyAssignmentValue::Expression(&expression),
         }];
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
-        let scope = self.root.owner.scope();
+        let scope = self.root.statement.clone();
         let mut port = crate::query_execution::ddl_properties::DdlPropertyConstantEvaluator {
             catalog: &self.catalog,
             current_database: "db",
@@ -886,7 +1000,7 @@ impl Fixture {
 fn required_ddl_property_port_runs_real_scalar_array_and_map_inputs() {
     use novarocks_connector_types::{DdlPropertyType as T, DdlPropertyValue as V};
     use novarocks_query::sql::property_evaluation::DdlPropertyChange;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Collection, &Value, &Conversion]);
     let control = SqlCompileControl::unbounded();
     for (source, target, expected) in [
         ("1 + 2", T::Integer, V::Integer(3)),
@@ -948,7 +1062,7 @@ fn required_ddl_property_port_runs_real_scalar_array_and_map_inputs() {
 #[test]
 fn required_ddl_map_preserves_original_constructor_data_and_property_location() {
     use novarocks_connector_types::DdlPropertyType;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Collection]);
     let control = SqlCompileControl::unbounded();
     for (source, message) in [
         ("MAP(ARRAY['a'], ARRAY['x', 'y'])", "same length"),
@@ -986,7 +1100,7 @@ fn required_ddl_map_preserves_original_constructor_data_and_property_location() 
 #[test]
 fn required_ddl_property_port_projects_real_input_errors_and_retains_control_resource() {
     use novarocks_connector_types::DdlPropertyType;
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let control = SqlCompileControl::unbounded();
     for source in ["NULL", "missing_column", "(SELECT 1)", "1 / 0", "1.5"] {
         let error = fixture
@@ -1020,7 +1134,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
     drop(error);
     fixture.close();
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric]);
     let overflow = fixture.window.track_payload_bytes(u64::MAX).unwrap();
     let error = fixture
         .evaluate_ddl_property("1 + 2", DdlPropertyType::Integer, &control)
@@ -1031,7 +1145,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
     assert_eq!(source.failure_fact().class(), FailureClass::Resource);
     assert!(
         source
-            .downcast_ref::<novarocks_workload_control::WorkError>()
+            .downcast_ref::<novarocks_query::statement_error::StatementError>()
             .is_some()
     );
     assert!(
@@ -1048,7 +1162,7 @@ fn required_ddl_property_port_projects_real_input_errors_and_retains_control_res
 #[test]
 fn required_array_child_buffers_keep_original_result_custody_until_last_alias_exits() {
     use arrow::array::{ListArray, StringViewArray};
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Collection, &Conversion]);
     for sql in [
         "ARRAY['selected child', NULL]",
         "slice(ARRAY['discarded prefix', 'selected child', NULL], BIGINT '2', BIGINT '9223372036854775807')",
@@ -1056,7 +1170,7 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
         let prepared = fixture.prepare_core_array(sql, &SqlCompileControl::unbounded());
         let value = fixture
             .interpreter
-            .evaluate(prepared, &fixture.root.owner.scope(), &fixture.window)
+            .evaluate(prepared, &fixture.root.statement.clone(), &fixture.window)
             .unwrap();
         let alias = value.pool().array().clone();
         drop(value);
@@ -1083,18 +1197,18 @@ fn required_array_child_buffers_keep_original_result_custody_until_last_alias_ex
 
 #[test]
 fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
-    use novarocks_connector_types::{ConnectorProviderId, DdlPropertyValue};
+    use novarocks_connector_types::{ConnectorName, DdlPropertyValue};
     use novarocks_query::sql::{
         table_procedure::{BoundProcedureArgument, BoundProcedureValue},
         trino_table_command::bind_trino_table_execute,
     };
     use novarocks_sql_parser::{ast::TrinoStatement, parser::parse_statement};
 
-    let fixture = Fixture::new();
+    let fixture = Fixture::new(&[&Numeric, &Value]);
     let control = SqlCompileControl::unbounded();
     let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
-    let scope = fixture.root.owner.scope();
-    let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    let scope = fixture.root.statement.clone();
+    let connector = ConnectorName::parse("iceberg").unwrap();
     let mut port = crate::query_execution::ddl_properties::DdlPropertyConstantEvaluator {
         catalog: &fixture.catalog,
         current_database: "db",
@@ -1111,7 +1225,7 @@ fn table_procedure_retention_uses_the_original_required_constant_interpreter() {
         panic!("expected ALTER TABLE EXECUTE");
     };
     let bound =
-        bind_trino_table_execute(source, &statement, &provider, &mut port, "lake", &control)
+        bind_trino_table_execute(source, &statement, &connector, &mut port, "lake", &control)
             .unwrap();
     let mut arguments = bound.arguments();
     assert!(matches!(

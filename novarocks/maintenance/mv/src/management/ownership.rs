@@ -33,7 +33,7 @@ impl ManagedMvTarget {
         table: ConnectorTableIdentity,
         object_id: ConnectorTableObjectId,
     ) -> Result<Self, ManagementOwnershipError> {
-        if catalog.catalog_name() != &table.instance_id {
+        if catalog.catalog_name() != &table.catalog_name {
             return Err(ManagementOwnershipError::TargetCatalogMismatch);
         }
         Ok(Self {

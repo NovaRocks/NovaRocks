@@ -187,5 +187,4 @@ impl<H> Construction<'_, H> {
 }
 
 #[cfg(test)]
-#[path = "creation_tests.rs"]
 mod tests;

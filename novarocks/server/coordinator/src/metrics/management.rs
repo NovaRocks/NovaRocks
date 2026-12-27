@@ -32,20 +32,18 @@ use novarocks_http_access::{
 };
 
 use crate::query_execution::lifecycle_diagnostics::QueryLifecycleConvergenceReader;
-use crate::topology::{
-    CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshot, WorkerClusterSnapshotReader,
-    WorkerTopologyRow,
-};
+use crate::topology::{CoordinatorNodeIdentity, NodeConflict, WorkerClusterSnapshotReader};
 use crate::workload_lifecycle::{
     CoordinatorCatalogServingSnapshot, CoordinatorDrainServingSnapshot, CoordinatorServingSnapshot,
     CoordinatorServingSnapshotReader, CoordinatorWorkloadServingSnapshot,
 };
 #[cfg(novarocks_dev_controls)]
 use axum::routing::post;
+use novarocks_coordination::topology::{WorkerClusterSnapshot, WorkerTopologyRow};
 use novarocks_query::serving_admission::CoordinatorServingState;
 
 use novarocks_memory::LocalMemoryManager;
-use novarocks_native_adapter::management_http::ManagementWork;
+use novarocks_node_management::management_http::ManagementWork;
 
 use super::CoordinatorMetricsRegistry;
 
@@ -105,7 +103,7 @@ async fn workers(State(state): State<CoordinatorManagementState>) -> axum::respo
         .observe(
             move || match state.cluster_reader.workers_snapshot(&state.coordinator) {
                 Ok(snapshot) => Json(WorkersManagementSnapshot {
-                    schema_version: 4,
+                    schema_version: 5,
                     workers: snapshot.workers,
                     conflicts: snapshot.conflicts,
                 })
@@ -124,7 +122,7 @@ impl CoordinatorManagementSnapshot {
     ) -> Self {
         let ready = serving.base_ready() && cluster.eligible_backend_count() >= 1;
         Self {
-            schema_version: 7,
+            schema_version: 8,
             serving_state: serving.serving_state,
             catalog: serving.catalog,
             workload: serving.workload,
@@ -214,11 +212,11 @@ async fn process_memory_snapshot(
 
 #[derive(serde::Serialize)]
 struct CatalogActivityManagementRow {
-    provider_id: String,
+    connector_name: String,
     catalog: String,
     source_entry_id: uuid::Uuid,
     current: bool,
-    /// Null means this provider has no activity reader.
+    /// Null means this connector has no activity reader.
     observation: Option<novarocks_connector_api::connector::CatalogActivitySnapshot>,
 }
 #[derive(serde::Serialize)]
@@ -270,7 +268,7 @@ async fn catalog_activity_snapshot(
                 )
                 .collect::<Vec<_>>();
             let mut unsupported_catalogs = 0;
-            // Provider snapshots run after the Catalog Application owner lock is released.
+            // Connector snapshots run after the Catalog Application owner lock is released.
             let catalogs = sources
                 .into_iter()
                 .map(|source| {
@@ -291,8 +289,8 @@ async fn catalog_activity_snapshot(
                         unsupported_catalogs += 1;
                     }
                     CatalogActivityManagementRow {
-                        provider_id: source.identity.provider_id().as_str().into(),
-                        catalog: source.identity.instance_id().as_str().into(),
+                        connector_name: source.identity.connector_name().as_str().into(),
+                        catalog: source.identity.catalog_name().as_str().into(),
                         source_entry_id: source.identity.source_entry_id(),
                         current: source.current,
                         observation,
@@ -583,7 +581,7 @@ mod tests {
         CATALOG_ACTIVITY_PATH, CLUSTER_PATH, HttpAccess, MEMORY_AUTHORITY_PATH, WORKERS_PATH,
     };
     use novarocks_memory::LocalMemoryManager;
-    use novarocks_native_adapter::management_http::ManagementWork;
+    use novarocks_node_management::management_http::ManagementWork;
     use tower::ServiceExt;
 
     use super::{CoordinatorMetricsRegistry, coordinator_management_router_with_readers};
@@ -591,14 +589,14 @@ mod tests {
         QueryLifecycleConvergenceReader, QueryLifecycleConvergenceSnapshot,
     };
     use crate::topology::{
-        CoordinatorNodeIdentity, WorkerClusterSnapshot, WorkerClusterSnapshotReader,
-        WorkerManagementSnapshot,
+        CoordinatorNodeIdentity, WorkerClusterSnapshotReader, WorkerManagementSnapshot,
     };
     use crate::workload_lifecycle::{
         CoordinatorCatalogCounts, CoordinatorCatalogSnapshotIdentity, CoordinatorCatalogSourceMode,
         CoordinatorServingLifecycle,
     };
     use novarocks_cluster_types::NodeVersion;
+    use novarocks_coordination::topology::WorkerClusterSnapshot;
 
     struct EmptyConvergenceReader;
 
@@ -696,10 +694,12 @@ mod tests {
 
     #[test]
     fn management_backend_projection_preserves_original_typed_rows() {
-        let service = Arc::new(crate::topology::ClusterWorkerService::new_transient_for_test(1));
+        let service = Arc::new(
+            novarocks_coordination::topology::CoordinatorNodeManager::new_transient_for_test(1),
+        );
         let announcer = novarocks_cluster_types::testkit::worker_process_id();
         service
-            .register_backend("127.0.0.1:9071".parse().unwrap(), announcer)
+            .register_for_test("127.0.0.1:9071".parse().unwrap(), announcer)
             .unwrap();
         let expected =
             serde_json::to_value(service.backend_rows().expect("typed topology rows")).unwrap();
@@ -743,7 +743,7 @@ mod tests {
                 .unwrap();
             serde_json::from_slice(&bytes).unwrap()
         });
-        assert_eq!(json["schema_version"], 4);
+        assert_eq!(json["schema_version"], 5);
         assert_eq!(json["conflicts"], serde_json::json!([]));
         let workers = json["workers"].as_array().expect("worker rows");
         assert_eq!(workers.len(), 1);
@@ -820,7 +820,7 @@ mod tests {
 
     #[test]
     fn backend_management_does_not_serve_coordinator_topology() {
-        use novarocks_native_adapter::management_http::{MetricsHttpServer, RoleMetricsRenderer};
+        use novarocks_node_management::management_http::{MetricsHttpServer, RoleMetricsRenderer};
         use std::io::{Read, Write};
         use std::net::TcpStream;
         use std::time::Duration;
@@ -944,24 +944,9 @@ mod tests {
         sources: Vec<novarocks_connector_api::connector::CatalogActivitySource>,
     }
     impl novarocks_catalog::CatalogApplicationPort for ActivityCatalogPort {
-        fn create_catalog(
-            &self,
-            _: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            panic!("management may not mutate catalogs")
-        }
-        fn drop_catalog(
-            &self,
-            _: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            panic!("management may not mutate catalogs")
-        }
         fn admit_catalog(
             &self,
-            _: &novarocks_connector_types::ConnectorInstanceId,
+            _: &novarocks_connector_types::CatalogName,
         ) -> novarocks_catalog::CatalogAdmission {
             panic!("activity may not admit catalogs")
         }
@@ -987,7 +972,7 @@ mod tests {
             CatalogActivityEvents, CatalogActivityPhase as P, CatalogActivitySnapshot,
             CatalogActivitySource, CatalogPhaseActivity, CatalogScopeIdentity,
         };
-        use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+        use novarocks_connector_types::{CatalogName, ConnectorName};
         let mut sources = Vec::new();
         for (name, current, inflight, supported) in [
             ("blocked", false, 2, true),
@@ -995,8 +980,8 @@ mod tests {
             ("unsupported", true, 0, false),
         ] {
             let identity = CatalogScopeIdentity::new(
-                ConnectorProviderId::parse("iceberg").unwrap(),
-                ConnectorInstanceId::parse(name).unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
+                CatalogName::parse(name).unwrap(),
                 uuid::Uuid::now_v7(),
             );
             let phases = [
@@ -1020,7 +1005,7 @@ mod tests {
                 ..Default::default()
             };
             let snapshot = CatalogActivitySnapshot {
-                provider_id: "iceberg".into(),
+                connector_name: "iceberg".into(),
                 catalog: name.into(),
                 source_entry_id: identity.source_entry_id(),
                 generations: vec![
@@ -1089,6 +1074,10 @@ mod tests {
         assert_eq!(document["catalogs"].as_array().unwrap().len(), 3);
         assert_eq!(document["unsupported_catalogs"], 1);
         assert_eq!(document["schema_version"], 2);
+        for row in &document["catalogs"].as_array().unwrap()[..2] {
+            assert_eq!(row["connector_name"], "iceberg");
+            assert_eq!(row["observation"]["connector_name"], row["connector_name"]);
+        }
         let scope = &document["catalogs"][0]["observation"];
         for sample in [&document, scope, &scope["generations"][0]] {
             for name in ["publication_preparation", "publication_execution"] {
@@ -1404,26 +1393,36 @@ mod tests {
             .await
             .expect("state body");
         let json: serde_json::Value = serde_json::from_slice(&body).expect("state json");
-        assert_eq!(json["schema_version"], 7);
+        assert_eq!(json["schema_version"], 8);
         let governance = &json["workload"]["governance"];
         assert!(governance.is_object());
-        for retired in [
-            "old_attempts",
-            "unknown_creates",
-            "control_ready",
-            "control_inflight",
-        ] {
-            assert!(governance.get(retired).is_none());
-        }
         for field in [
             "admitted_queries",
             "queued_queries",
-            "obligations",
-            "obligations_settled_with_evidence",
-            "obligations_tracking_ended_remote_unknown",
+            "peak_queued_queries",
+            "active_executions",
+            "pending_terminal_deliveries",
         ] {
-            assert_eq!(governance[field], 0, "{field}");
+            assert_eq!(governance[field].as_u64(), Some(0), "{field}");
         }
+        assert_eq!(
+            governance["remote_tracking"],
+            serde_json::json!({
+                "active": 0, "settled_with_evidence": 0, "ended_unknown": 0
+            })
+        );
+        assert_eq!(
+            governance["result_bytes"],
+            serde_json::json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            governance["peak_result_bytes"],
+            serde_json::json!([0, 0, 0, 0, 0])
+        );
+        assert_eq!(
+            governance["result_window_positions"],
+            serde_json::json!([0, 0, 0, 0])
+        );
         assert_eq!(
             json["coordinator"],
             serde_json::json!({

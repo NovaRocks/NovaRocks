@@ -15,9 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::physical_table::{Cell, TableReader};
 use super::{ManagedMvRestFixture, ScenarioContext, current_mv_storage_name, load_metadata};
 use anyhow::{Context, Result, ensure};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 enum StorageRows<'a> {
     Projection {
@@ -179,21 +180,18 @@ impl CapturedStorage {
     }
 }
 
+/// Compares the physical rows of a published S snapshot with a fixed bag.
 pub(super) struct StorageRowOracle {
-    environment: std::path::PathBuf,
-    workspace: std::path::PathBuf,
+    tables: TableReader,
 }
 
 impl StorageRowOracle {
-    pub(super) fn new(fixture: &ManagedMvRestFixture) -> Result<Self> {
-        let fixture = fixture.rest_fixture();
-        Ok(Self {
-            environment: fixture.runtime_env_file()?,
-            workspace: fixture.workspace_root().to_owned(),
-        })
+    pub(super) fn new(fixture: &ManagedMvRestFixture) -> Self {
+        Self {
+            tables: TableReader::new(fixture),
+        }
     }
 
-    #[cfg(unix)]
     fn read(
         &self,
         context: &ScenarioContext,
@@ -202,142 +200,46 @@ impl StorageRowOracle {
         rows: StorageRows<'_>,
         label: &str,
     ) -> Result<()> {
-        use novarocks_test_support::{ManagedCommand, capture_command_until};
-        use serde_json::json;
-        use std::fs;
-        use std::os::unix::fs::OpenOptionsExt;
-        use std::path::Path;
-
         let dir = context.scenario_root().join("exact-mv-storage").join(label);
-        fs::create_dir_all(&dir)?;
-        let script = dir.join("read.scala");
-        let table = format!("ice_rest_mv.ns.{}", storage.name);
-        let receipt = format!(
-            "MV_EXACT_STORAGE_ROWS_OK table={table} uuid={} snapshot={snapshot}",
-            storage.uuid
-        );
-        let (projection, expected) = match rows {
-            StorageRows::Projection {
-                columns: [key, value],
-                expected,
-            } => {
-                let bag = expected
+        std::fs::create_dir_all(&dir)?;
+        let table = self.tables.open(context, "ns", &storage.name)?;
+        table.require_uuid(&storage.uuid)?;
+        table.require_head(snapshot)?;
+        let (columns, expected) = match rows {
+            StorageRows::Projection { columns, expected } => (
+                columns.to_vec(),
+                expected
                     .iter()
-                    .map(|(key, value)| match value {
-                        Some(value) => format!("({key}, Some({value}L))"),
-                        None => format!("({key}, None)"),
-                    })
-                    .collect::<Vec<_>>()
-                    .join(", ");
-                (
-                    format!(
-                        r#"  val observed = rows.select("{key}", "{value}").collect().map {{ row =>
-    require(!row.isNullAt(0), "unexpected NULL key in physical S")
-    val value: Option[Long] = if (row.isNullAt(1)) None else Some(row.getLong(1))
-    (row.getInt(0), value)
-  }}.toList.sorted
-  require(observed == List[(Int, Option[Long])]({bag}), s"Unexpected physical rows: $observed")"#
-                    ),
-                    serde_json::to_value(expected)?,
-                )
-            }
+                    .map(|&(key, value)| vec![Cell::Int(key), value.map_or(Cell::Null, Cell::Long)])
+                    .collect::<Vec<_>>(),
+            ),
             StorageRows::RegionAggregate {
                 count_column,
                 expected,
-            } => {
-                let bag = expected
+            } => (
+                vec!["region", count_column, "total"],
+                expected
                     .iter()
-                    .map(|(region, count, total)| {
-                        let region = serde_json::to_string(region)?;
-                        Ok(format!("({region}, {count}L, {total}L)"))
+                    .map(|&(region, count, total)| {
+                        vec![Cell::text(region), Cell::Long(count), Cell::Long(total)]
                     })
-                    .collect::<Result<Vec<_>>>()?
-                    .join(", ");
-                (
-                    format!(
-                        r#"  val observed = rows.select("region", "{count_column}", "total").collect().map {{ row =>
-    require(!row.isNullAt(0) && !row.isNullAt(1) && !row.isNullAt(2), "unexpected NULL in physical S")
-    (row.getString(0), row.getLong(1), row.getLong(2))
-  }}.toList.sorted
-  require(observed == List[(String, Long, Long)]({bag}), s"Unexpected physical rows: $observed")"#
-                    ),
-                    serde_json::to_value(expected)?,
-                )
-            }
-        };
-        fs::write(
-            &script,
-            format!(
-                r#"try {{
-  import org.apache.iceberg.spark.Spark3Util
-  val table = Spark3Util.loadIcebergTable(spark, "{table}")
-  require(table.uuid().toString == "{uuid}" && table.currentSnapshot().snapshotId() == {snapshot}L,
-    "Spark resolved a different S or current snapshot")
-  val rows = spark.read.format("iceberg").option("snapshot-id", "{snapshot}").load("{table}")
-{projection}
-  println("{receipt}")
-}} catch {{ case error: Throwable => error.printStackTrace(); System.exit(1) }}
-"#,
-                uuid = storage.uuid,
+                    .collect(),
             ),
-        )?;
-        let program =
-            Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-shell.sh");
-        let mut command = ManagedCommand::new(&program);
-        command
-            .arg(&script)
-            .env("NOVA_ENV_REST_ENV_FILE", &self.environment)
-            .env("NOVAROCKS_WORKSPACE_ROOT", &self.workspace)
-            .observe_group_exit_until(context.deadline());
-        let log = |name| {
-            fs::OpenOptions::new()
-                .read(true)
-                .write(true)
-                .create_new(true)
-                .mode(0o600)
-                .open(dir.join(name))
         };
-        let out = capture_command_until(
-            command,
-            log("spark.stdout")?,
-            log("spark.stderr")?,
-            context.deadline(),
-        )?;
-        let received = String::from_utf8_lossy(&out.output.stdout)
-            .lines()
-            .filter(|line| line.trim() == receipt.as_str())
-            .count();
-        fs::write(
+        let observed = table.bag(snapshot, &columns)?;
+        std::fs::write(
             dir.join("observation.json"),
             serde_json::to_vec_pretty(&json!({
-                "table": table, "uuid": storage.uuid, "snapshot": snapshot, "expected": expected,
-                "exit": out.output.status.code(), "timed_out": out.timed_out,
-                "local_group_exited": out.group_exit_observed(), "failures": out.failures,
-                "exact_receipts": received,
+                "table": storage.name, "uuid": storage.uuid, "snapshot": snapshot,
+                "columns": columns, "expected": expected, "observed": observed,
             }))?,
         )?;
         ensure!(
-            out.output.status.success()
-                && !out.timed_out
-                && out.group_exit_observed()
-                && out.failures.is_empty()
-                && received == 1,
-            "Spark did not prove the exact physical S rows; outputs at {}",
+            observed == expected,
+            "physical S {} at {snapshot} does not hold the expected rows; see {}",
+            storage.name,
             dir.display()
         );
-        out.release_diagnostics()?;
         Ok(())
-    }
-
-    #[cfg(not(unix))]
-    fn read(
-        &self,
-        _: &ScenarioContext,
-        _: &CapturedStorage,
-        _: i64,
-        _: StorageRows<'_>,
-        _: &str,
-    ) -> Result<()> {
-        anyhow::bail!("independent Spark snapshot proof requires the Unix fixture runner")
     }
 }

@@ -210,7 +210,7 @@ pub(crate) fn assemble_for_target(
         metadata[0].clone(),
         metadata[1].clone(),
     ];
-    // The content-specific provider handle promises an exact partition tuple
+    // The content-specific connector handle promises an exact partition tuple
     // even for unpartitioned files. The historical child fields remain nullable.
     file_fields[3].nullable = false;
 

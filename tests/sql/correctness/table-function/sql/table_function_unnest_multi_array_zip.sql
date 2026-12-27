@@ -29,3 +29,15 @@ FROM (
 ) t
 CROSS JOIN  UNNEST(t.ai, t.as1) AS u(i, s)
 ORDER BY i;
+
+-- Pad the shorter input at the original element position.
+SELECT i, s FROM (VALUES (ARRAY[1, 2], ARRAY['x'])) AS t(a, b)
+CROSS JOIN UNNEST(t.a, t.b) AS u(i, s) ORDER BY i;
+
+-- A map inside an array is one element, with its keys and values intact.
+SELECT element_at(m, 1) AS v FROM (VALUES (ARRAY[MAP(ARRAY[1], ARRAY[2])])) AS t(a)
+CROSS JOIN UNNEST(t.a) AS u(m);
+
+-- @expect_trino_error=INVALID_ARGUMENTS,USER_ERROR
+-- @statement_stats=nodes=0
+SELECT * FROM (VALUES (MAP(ARRAY[1], ARRAY[2]))) AS t(m) CROSS JOIN UNNEST(t.m) AS u;

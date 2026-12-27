@@ -582,6 +582,7 @@ mod tests {
     use super::*;
     use crate::parser::GrammarError;
 
+    /// The public parser flattens the syntax and construction errors used to choose grammar alternatives.
     #[test]
     fn pattern_constructor_errors_are_not_alternative_syntax_errors() {
         let mut parser = Parser::new("A{9223372036854775808}").unwrap();

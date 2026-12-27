@@ -6,3 +6,10 @@ id	grp	score	rk
 3	1	95	2
 5	2	88	1
 6	2	88	1
+
+-- query 5
+-- types	integer	bigint
+id	r
+1	1
+2	1
+4	1

@@ -23,7 +23,10 @@ use crate::exec::pipeline::operator::InputConstructionFactory;
 use novarocks_connector_api::connector::ScanOutputPolicy;
 use novarocks_execution_types::ExchangeStreamIdentity;
 use novarocks_functions::KernelEvaluationControl;
-use novarocks_local_program::{ExchangeInputOrder, LimitScope, LocalProgramGraph, ProgramNodeKind};
+use novarocks_local_program::{
+    ExchangeInputOrder, LimitScope, LocalProgramGraph, ProgramNodeKind, StaticStreamBranch,
+    StreamBatching,
+};
 use std::collections::{BTreeMap, VecDeque};
 use std::num::NonZeroUsize;
 use std::sync::Mutex;
@@ -32,6 +35,7 @@ use std::sync::Mutex;
 pub(crate) struct StreamOutputPolicy {
     pub(super) policy: ScanOutputPolicy,
     pub(super) order: ExchangeInputOrder,
+    pub(super) batching: StreamBatching,
     pub(super) eager: bool,
 }
 
@@ -40,25 +44,33 @@ impl StreamOutputPolicy {
     pub(super) const TEST: Self = Self {
         policy: novarocks_connector_api::connector::ENGINE_OUTPUT_POLICY,
         order: ExchangeInputOrder::Unordered,
+        batching: StreamBatching::Coalesce,
         eager: false,
     };
 
     pub(crate) fn new(
         pages: WorkPages,
-        order: ExchangeInputOrder,
+        branch: &StaticStreamBranch,
         graph: &LocalProgramGraph,
     ) -> Self {
-        Self::for_root(pages, order, graph.nodes()[graph.root().index()].kind())
+        Self::for_root(
+            pages,
+            branch.contract().order,
+            branch.batching(),
+            graph.nodes()[graph.root().index()].kind(),
+        )
     }
 
     pub(super) fn for_root(
         pages: WorkPages,
         order: ExchangeInputOrder,
+        batching: StreamBatching,
         root: &ProgramNodeKind,
     ) -> Self {
         Self {
             policy: pages.output_policy(),
             order,
+            batching,
             eager: matches!(
                 root,
                 ProgramNodeKind::Limit {
@@ -69,6 +81,10 @@ impl StreamOutputPolicy {
             ),
         }
     }
+
+    pub(super) fn seal_after_append(self) -> bool {
+        self.batching == StreamBatching::PromptGather || self.eager
+    }
 }
 
 pub(super) fn group_output_policy(
@@ -78,7 +94,7 @@ pub(super) fn group_output_policy(
 ) -> ScanOutputPolicy {
     output.soft_target_new_column_bytes = output
         .soft_target_new_column_bytes
-        .min((budget / groups.get()).max(1) as u64);
+        .min((budget / groups).max(1) as u64);
     output
 }
 
@@ -92,12 +108,11 @@ pub(super) struct RoutedStream {
 
 pub(super) struct OutputGroups {
     pub(super) streams: Vec<RoutedStream>,
-    pub(super) by_destination: Vec<Option<usize>>,
+    pub(super) by_destination: Vec<usize>,
     pub(super) broadcast: bool,
     pub(super) has_aliased_destinations: bool,
     pub(super) shared: Vec<Mutex<Option<OutputBatchBuilder>>>,
     target: ScanOutputPolicy,
-    order: ExchangeInputOrder,
 }
 
 impl OutputGroups {
@@ -111,10 +126,6 @@ impl OutputGroups {
         let mut distinct = BTreeMap::new();
         let mut physical = Vec::with_capacity(destinations.len());
         for (index, destination) in destinations.iter().enumerate() {
-            if super::DataStreamSinkOperator::is_pseudo_destination(destination) {
-                physical.push(None);
-                continue;
-            }
             let stream = identity(destination)?;
             let first = *distinct.entry(stream).or_insert(index);
             if destination != &destinations[first] {
@@ -122,7 +133,7 @@ impl OutputGroups {
                     "exchange stream has conflicting destination metadata",
                 ));
             }
-            physical.push(Some(stream));
+            physical.push(stream);
         }
         let streams: Vec<_> = distinct
             .into_iter()
@@ -131,19 +142,17 @@ impl OutputGroups {
                 destination,
             })
             .collect();
-        let has_aliased_destinations = physical.iter().flatten().count() != streams.len();
+        let has_aliased_destinations = physical.len() != streams.len();
         let by_destination = physical
             .into_iter()
             .map(|stream| {
-                stream.map(|stream| {
-                    if broadcast {
-                        0
-                    } else {
-                        streams
-                            .binary_search_by_key(&stream, |route| route.stream)
-                            .expect("physical destination belongs to the frozen stream roster")
-                    }
-                })
+                if broadcast {
+                    0
+                } else {
+                    streams
+                        .binary_search_by_key(&stream, |route| route.stream)
+                        .expect("physical destination belongs to the frozen stream roster")
+                }
             })
             .collect();
         let groups = if broadcast && !streams.is_empty() {
@@ -154,7 +163,10 @@ impl OutputGroups {
         let target = NonZeroUsize::new(groups).map_or(output.policy, |groups| {
             group_output_policy(output.policy, budget, groups)
         });
-        let shared = if output.order == ExchangeInputOrder::Unordered {
+        // A small partial limit changes when we seal, not who owns the builder.
+        let shared = if output.order == ExchangeInputOrder::Unordered
+            && output.batching == StreamBatching::Coalesce
+        {
             (0..groups)
                 .map(|_| Mutex::new(Some(OutputBatchBuilder::new(target))))
                 .collect()
@@ -168,7 +180,6 @@ impl OutputGroups {
             has_aliased_destinations,
             shared,
             target,
-            order: output.order,
         })
     }
 
@@ -181,7 +192,7 @@ impl OutputGroups {
     }
 
     pub(super) fn private_builders(&self) -> Vec<Option<OutputBatchBuilder>> {
-        if self.order == ExchangeInputOrder::OrderedPerStream {
+        if self.shared.is_empty() {
             (0..self.len())
                 .map(|_| Some(OutputBatchBuilder::new(self.target)))
                 .collect()
@@ -204,7 +215,7 @@ impl OutputGroups {
         group: usize,
         apply: impl FnOnce(&mut Option<OutputBatchBuilder>) -> T,
     ) -> T {
-        if self.order == ExchangeInputOrder::OrderedPerStream {
+        if self.shared.is_empty() {
             apply(&mut private[group])
         } else {
             apply(

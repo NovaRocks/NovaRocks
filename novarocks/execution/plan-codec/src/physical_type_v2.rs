@@ -42,6 +42,7 @@ mod root_sources;
 mod scalars;
 mod semantic;
 
+pub(crate) use root_sources::type_source_spare_bytes_in;
 pub use root_sources::{
     PackageTypeRootSource, PackageTypeRootSourceFacts, PackageTypeRootSources, WriterTypeRootRole,
     prepare_package_type_root_sources,
@@ -180,7 +181,7 @@ pub struct PackageTypeProjectionFacts {
 /// Decode the original package Type table under its actual root domains.
 /// Topology and numerical requests pass before Arrow materialization. The
 /// original Writer field law then validates each real recipe occurrence before
-/// publication; full writer/provider/package admission remains with its owners.
+/// publication; full writer/connector/package admission remains with its owners.
 /// The caller lends its existing scope and owns entry and ordinary/success
 /// tails. A control refusal returns directly without an additional callback.
 pub fn decode_package_type_table_observed(
@@ -843,11 +844,23 @@ impl<'source> ValueRootSources<'source> {
             Self::Borrowed(roots) => roots.len(),
         }
     }
+    fn get(self, index: usize) -> Option<(u32, &'source FunctionValueType)> {
+        match self {
+            Self::Owned(roots) => roots.get(index).map(|(id, value)| (*id, value)),
+            Self::Borrowed(roots) => roots.get(index).copied(),
+        }
+    }
     pub(super) fn iter(self) -> impl ExactSizeIterator<Item = (u32, &'source FunctionValueType)> {
         (0..self.len()).map(move |index| match self {
             Self::Owned(roots) => (roots[index].0, &roots[index].1),
             Self::Borrowed(roots) => roots[index],
         })
+    }
+    /// The position of `id` when the roots up to it are numbered consecutively.
+    fn consecutive_position(self, id: u32) -> Option<usize> {
+        let (first, _) = self.get(0)?;
+        let position = usize::try_from(id.checked_sub(first)?).ok()?;
+        (self.get(position)?.0 == id).then_some(position)
     }
     pub(super) fn payload_layout(self) -> Result<std::alloc::Layout, CompileControlError> {
         let layout = match self {
@@ -1138,7 +1151,14 @@ impl<'source> EncodedTypeTable<'source> {
     where
         E: From<TypeCodecError>,
     {
-        for (position, (candidate, value)) in self.values.iter().enumerate() {
+        // A package numbers its value roots consecutively, so the offset from
+        // the first root locates them. Every expression looks up its type, and
+        // a scan from the start would cost the square of the expression size.
+        let start = self.values.consecutive_position(id).unwrap_or(0);
+        for position in start..self.values.len() {
+            let Some((candidate, value)) = self.values.get(position) else {
+                break;
+            };
             let matches = candidate == id;
             if matches {
                 capture(value, work)?;
@@ -1171,7 +1191,7 @@ impl<'source> EncodedTypeTable<'source> {
     }
     /// Visit the original complete root loans once for a caller-admitted source
     /// identity index. Addresses only locate these authors; they grant no type
-    /// semantics, allocation capacity, or provider permission.
+    /// semantics, allocation capacity, or connector permission.
     pub(crate) fn visit_value_type_sources<E>(
         &self,
         capture: &mut impl FnMut(
@@ -1295,7 +1315,7 @@ impl<'source> EncodedTypeTable<'source> {
 
 /// Ordered root IDs for every actual input-field occurrence of one checked,
 /// immutable Writer recipe. IDs are a projection mapping, never type facts or
-/// proof of provider capability. Encoding checks the exact occurrence count
+/// proof of connector capability. Encoding checks the exact occurrence count
 /// and root namespace uniqueness before emitting any definition.
 pub struct WriterTypeSource<'source> {
     recipe: &'source novarocks_connector_types::ConnectorWriteRecipeDraft,
@@ -1336,7 +1356,7 @@ impl<'source> WriterTypeSource<'source> {
 /// existing meter. Only a checked Writer recipe can lend the Writer domain.
 /// Strict roots and Writer occurrences receive distinct definitions; the
 /// original occurrence emitter performs no structural interning.
-/// This port grants no provider capability or complete-package admission.
+/// This port grants no connector capability or complete-package admission.
 pub fn encode_type_table_writer_sources_observed<'source>(
     values: &'source [(u32, FunctionValueType)],
     fields: &'source [(u32, Arc<Field>)],
@@ -1799,41 +1819,11 @@ fn validate_type_with_scratch_host_observed<'source, H>(
     )
 }
 
-#[cfg(test)]
-mod tests;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod testkit;
 
 #[cfg(test)]
-mod fields_tests;
-
-#[cfg(test)]
-mod sources_tests;
-
-#[cfg(test)]
-mod node_tests;
-
-#[cfg(test)]
-mod graph_tests;
-
-#[cfg(test)]
-mod package_graph_tests;
-
-#[cfg(test)]
-mod receiver_tests;
-
-#[cfg(test)]
-mod borrowed_sender_tests;
-#[cfg(test)]
-pub(crate) mod sender_tests;
-
-#[cfg(test)]
-mod constant_source_tests;
-
-#[cfg(test)]
-mod typed_binding_tests;
-
-#[cfg(test)]
-#[path = "physical_type_v2/source_fields_tests.rs"]
-pub(crate) mod source_fields_tests;
+pub(crate) mod tests;
 
 /// Explicit pure sender: both namespaces borrow their real original authors.
 /// No receiving memory/work profile or source invoice is minted for FE.
@@ -1906,6 +1896,3 @@ pub(crate) fn encode_borrowed_type_namespaces_sources_in<'source>(
         writers,
     })
 }
-
-#[cfg(test)]
-mod depth_profile_tests;

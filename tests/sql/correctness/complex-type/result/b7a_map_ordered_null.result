@@ -8,3 +8,19 @@ id	entry_count
 -- types	integer
 absent_value
 NULL
+
+-- query 6
+-- types	bigint	bigint	bigint
+n	e	z
+3	0	NULL
+
+-- query 7
+-- types	bigint	array(row(integer, varchar(1)))
+n	entries
+2	[[2,"b"],[1,null]]
+
+-- query 8
+-- types	bigint	array(row(integer, varchar))
+n	entries
+0	[]
+NULL	NULL

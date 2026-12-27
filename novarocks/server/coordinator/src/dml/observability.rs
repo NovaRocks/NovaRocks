@@ -51,7 +51,7 @@ pub(crate) fn record_terminal(
 }
 
 /// Produces a stable, non-reversible log correlation token without recording
-/// target components, provider evidence, or payloads.
+/// target components, connector evidence, or payloads.
 pub(crate) fn safe_target_fingerprint(terminal: &LakePublicationTerminal) -> String {
     let target = terminal.target();
     let mut digest = Sha256::new();

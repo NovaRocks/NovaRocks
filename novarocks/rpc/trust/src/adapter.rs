@@ -19,12 +19,13 @@ use tokio::{net::TcpStream, sync::Semaphore};
 use tokio_rustls::{TlsAcceptor, TlsConnector};
 use tower::Service;
 
+use novarocks_cluster_types::decode_ip_hostname;
 use novarocks_resource_api::{DependencyFactError, NetworkServiceScheme, SelectedNetworkOrigin};
 use novarocks_transport_io::BoxedIo;
 
 use crate::{
     AutomaticTlsMaterial, PemClientTlsMaterial, RpcTlsMaterial, RpcTransportMode, RpcTrust,
-    RpcTrustFailureKind, decode_ip_hostname,
+    RpcTrustFailureKind,
 };
 
 /// How many RPC DNS resolutions may run at once in one process.
@@ -95,7 +96,7 @@ impl RpcDnsResolver {
     /// standard library resolver. It runs only for DNS reference hosts.
     #[expect(
         clippy::disallowed_methods,
-        reason = "The DNS service retains its blocking permit through actual resolver work; see ADR-0218."
+        reason = "The DNS service retains its blocking permit through actual resolver work; see ADR-0414."
     )]
     pub(crate) async fn resolve_with<F>(
         &self,
@@ -245,6 +246,12 @@ impl RpcEndpointConnector {
         // deployment being misconfigured.
         let stream = TcpStream::connect(addresses.as_slice())
             .await
+            .map_err(RpcConnectFailure::Unreachable)?;
+        // HTTP/2 writes a call's headers and body separately. Without this the
+        // body waits for the peer's delayed acknowledgement of the headers.
+        // Tonic applies its own setting only to its built-in connector.
+        stream
+            .set_nodelay(true)
             .map_err(RpcConnectFailure::Unreachable)?;
         match &self.client_tls {
             None => Ok(Box::new(stream)),

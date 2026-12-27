@@ -5,12 +5,16 @@ domain: [connector-spi]
 status: active
 supersedes: []
 superseded-by: null
+partially-superseded-by:
+  - id: ADR-0388
+    scope: "The 64-snapshot bound, the set relation on every metric, the per-ancestor Puffin read cost, and re-evaluation by the share of Incomparable."
+    link: "ADR-0388-reuse-each-columns-nearest-ndv-sketch.md"
 date: 2026-08-17
 provenance:
   - "PR: pending (ancestor statistics reads and measured-snapshot publication)"
   - "discussion: 2026-08-15 统计新鲜度语义与 FE durable 记录边界"
 code-anchors:
-  - "novarocks/connector/iceberg/src/statistics_ancestry.rs (resolve_ancestor_ndv)"
+  - "novarocks/connector/iceberg/src/statistics_ancestry.rs (observe_ancestor_ndv_from_metadata)"
   - "novarocks/connector/iceberg/src/catalog_control/statistics.rs (read_statistics, publish_statistics)"
 ---
 

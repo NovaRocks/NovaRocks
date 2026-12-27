@@ -38,6 +38,8 @@ description: "Route engineering work through explicit stages, and maintain a dur
 判断方法与测试范围分别见 `references/workflow-contract.md` 第 2.1、8.4 节。
 方案取舍以长期路线为准：现有资产不是保留理由，首选业界成熟方案，不做比业界更严或更精细的设计（确有明确收益时
 提出来由用户裁决），不新增第三方补丁，每个限制都要写明依据；见同一 contract 第 2.2 节。
+功能退役按项目发布阶段和真实消费者判断兼容义务。首次发布前默认不兼容自身旧版本，旧输入走通用诊断。
+退役检查只做一次，长期测试保护现行行为。见同一 contract 第 2.3、8.4 节。
 
 新增或实质扩展测试与验收材料时消费同一 contract 第 8.5–8.7 节：准入、采集与判断分工、最小证据和尝试保留。
 各阶段按适用 `AGENTS.md` 读取项目快照与材料约定；不另设逐例表单、runner 判据解析或人工门。

@@ -24,10 +24,10 @@ use crate::{
     kernel_input::EvaluationCheckpoints,
     selected_copy::ExtendSegment,
 };
-use novarocks_scalar_types::{ValueKind, ValueLogicalType, ValueTypeRef};
+use novarocks_scalar_types::ValueTypeRef;
 use std::cmp::Ordering;
 
-pub(crate) fn scratch<T>(
+pub fn scratch<T>(
     capacity: usize,
     allocator: &HostAggregateAllocator,
 ) -> Result<HostVec<T, HostAggregateAllocator>, KernelFailure> {
@@ -40,28 +40,14 @@ pub(crate) fn scratch<T>(
     Ok(values)
 }
 
-pub(crate) fn is_orderable_type<E>(
+pub fn is_orderable_type<E>(
     ty: &ValueTypeRef,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<bool, E> {
-    observe()?;
-    match ty.kind() {
-        ValueKind::Map { .. }
-        | ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::Variant) => Ok(false),
-        ValueKind::List(item) => is_orderable_type(item, observe),
-        ValueKind::Struct(fields) => {
-            for field in fields {
-                if !is_orderable_type(field.value_type(), observe)? {
-                    return Ok(false);
-                }
-            }
-            Ok(true)
-        }
-        _ => Ok(true),
-    }
+    novarocks_scalar_types::is_orderable_observed(ty, |_| observe())
 }
 
-pub(crate) fn append_segment(
+pub fn append_segment(
     segments: &mut HostVec<ExtendSegment, HostAggregateAllocator>,
     start: usize,
     len: usize,
@@ -104,7 +90,7 @@ pub(crate) fn append_segment(
     Ok(())
 }
 
-pub(crate) fn stable_positions(
+pub fn stable_positions(
     positions: &mut [usize],
     temporary: &mut [usize],
     work: &mut EvaluationCheckpoints<'_>,

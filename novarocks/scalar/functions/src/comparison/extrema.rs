@@ -40,6 +40,22 @@ enum Kind {
 }
 
 impl ExtremaOrder {
+    /// A retained byte winner uses the original value declaration, even
+    /// when its intermediate Arrow carrier differs from the input.
+    pub(crate) fn compare_bytes(
+        left: &[u8],
+        right: &[u8],
+        declaration: &novarocks_scalar_types::FunctionValueType,
+        work: &mut EvaluationCheckpoints<'_>,
+    ) -> Result<Ordering, KernelFailure> {
+        super::byte_order(
+            left,
+            right,
+            super::char_declaration(declaration).is_some(),
+            work,
+        )
+    }
+
     pub fn prepare<E>(
         declaration: &ValueTypeRef,
         carrier: &DataType,
@@ -111,7 +127,7 @@ impl ExtremaOrder {
         }))
     }
 
-    pub(crate) fn compare(
+    pub fn compare(
         &self,
         left: (&dyn Array, usize),
         right: (&dyn Array, usize),

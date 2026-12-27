@@ -82,13 +82,11 @@ const POST_FRAGMENT_START_POLL_INTERVAL: Duration = Duration::from_millis(10);
 ///
 /// It is armed through the generic lifecycle-fault hook, which takes the kind
 /// by name, so the runner and the backend agree on this one string.
-const RESTART_AFTER_ESTABLISH_PARTICIPATION: &str = "restart-after-establish-participation";
+const RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER: &str =
+    "restart-after-node-execution-creation-header";
 /// The token-scoped marker that rendezvous publishes.
-const PARTICIPATION_ESTABLISH_OBSERVED: &str =
-    novarocks_observation_markers::PARTICIPATION_ESTABLISH_OBSERVED;
-/// The coordinator phase barrier retains its frozen wire action label. The runner
-/// sends client DELETE for its own Trino statement before releasing the barrier.
-const LIFECYCLE_PHASE_ACTION: &str = "kill_query";
+const NODE_EXECUTION_HEADER_OBSERVED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_HEADER_OBSERVED;
 /// What a replaced backend process must not be found doing.
 ///
 /// A restart proof is only as good as the markers it looks for: a fresh
@@ -113,14 +111,14 @@ struct RestartNonRestoreContract {
 /// a task-protocol identity is a component of the operation's identity rather
 /// than a separate attribution field.
 const TASK_RESTART_CONTRACT: RestartNonRestoreContract = RestartNonRestoreContract {
-    kind: "be-restart-after-establish-participation",
+    kind: "be-restart-after-node-execution-creation-header",
     forbidden: &[
-        novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED,
+        novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
         novarocks_observation_markers::TASK_CREATE_APPLIED,
     ],
     families: &[
         novarocks_observation_markers::MarkerFamily::Task,
-        novarocks_observation_markers::MarkerFamily::Participation,
+        novarocks_observation_markers::MarkerFamily::NodeExecution,
     ],
     identity_field: "backend",
 };
@@ -129,24 +127,25 @@ const QUERY_RUNNING: u8 = 0;
 const FAULT_CLAIMED: u8 = 1;
 const QUERY_DONE: u8 = 2;
 
-/// Runner side of the debug-only establish-before-restart rendezvous.
+/// Runner side of the debug-only creation-header-before-restart rendezvous.
 ///
 /// The listener exists before the query starts. A BE can therefore block its
 /// accepted Establish RPC until the runner has received the exact token and
 /// completed the replacement action; no log polling interval sits between
 /// those two causally related events.
-struct RestartAfterEstablishRendezvous {
+struct RestartAfterHeaderRendezvous {
     path: PathBuf,
     token: String,
     listener: UnixListener,
 }
 
-impl RestartAfterEstablishRendezvous {
+impl RestartAfterHeaderRendezvous {
     const QUERY_COMPLETED: &'static [u8] = b"query-completed";
 
     fn bind(token: &str) -> Result<Self> {
-        let path = novarocks_dev_controls::restart_after_establish_rendezvous_socket_path(token)
-            .map_err(anyhow::Error::msg)?;
+        let path =
+            novarocks_dev_controls::restart_after_creation_header_rendezvous_socket_path(token)
+                .map_err(anyhow::Error::msg)?;
         if path.exists() {
             std::fs::remove_file(&path)
                 .with_context(|| format!("remove stale restart rendezvous {}", path.display()))?;
@@ -193,7 +192,7 @@ impl RestartAfterEstablishRendezvous {
                 Err(std::sync::mpsc::RecvTimeoutError::Timeout) => {
                     Self::cancel_path(&self.path);
                     let _ = receiver.recv();
-                    bail!("timed out waiting for establish-before-restart rendezvous")
+                    bail!("timed out waiting for creation-header-before-restart rendezvous")
                 }
                 Err(std::sync::mpsc::RecvTimeoutError::Disconnected) => {
                     bail!("restart rendezvous worker disconnected before an arrival")
@@ -211,7 +210,7 @@ impl RestartAfterEstablishRendezvous {
     }
 }
 
-impl Drop for RestartAfterEstablishRendezvous {
+impl Drop for RestartAfterHeaderRendezvous {
     fn drop(&mut self) {
         let _ = std::fs::remove_file(&self.path);
     }
@@ -263,15 +262,8 @@ impl FaultStepCleanupErrors {
     }
 }
 
-#[derive(Clone, Copy)]
-enum FaultStepCleanupKind {
-    QueryLifecycle,
-    ConnectorCleanup,
-}
-
 pub(crate) struct FaultStepGuard {
     server: Option<Arc<Mutex<Box<dyn TestClusterOwner>>>>,
-    kind: FaultStepCleanupKind,
     query_number: usize,
     fallback_errors: FaultStepCleanupErrors,
 }
@@ -287,10 +279,7 @@ impl FaultStepGuard {
         };
         // Even a poisoned handle must attempt the actual cleanup. Poisoning
         // remains a failure after that attempt rather than hiding its result.
-        let result = match self.kind {
-            FaultStepCleanupKind::QueryLifecycle => server.clear_query_lifecycle_faults(),
-            FaultStepCleanupKind::ConnectorCleanup => server.clear_cleanup_faults(),
-        };
+        let result = server.clear_query_lifecycle_faults();
         match (poisoned, result) {
             (false, result) => result,
             (true, Ok(())) => {
@@ -310,11 +299,7 @@ impl FaultStepGuard {
 impl Drop for FaultStepGuard {
     fn drop(&mut self) {
         if let Err(error) = self.clear() {
-            let action = match self.kind {
-                FaultStepCleanupKind::QueryLifecycle => "query lifecycle",
-                FaultStepCleanupKind::ConnectorCleanup => "connector cleanup",
-            };
-            let message = format!("{action} fault cleanup: {error:#}");
+            let message = format!("query lifecycle fault cleanup: {error:#}");
             eprintln!("failed SQL step {} cleanup: {message}", self.query_number);
             self.fallback_errors
                 .0
@@ -325,66 +310,43 @@ impl Drop for FaultStepGuard {
     }
 }
 
-pub(crate) fn cleanup_fault_step_guard(
-    meta: &QueryMeta,
-    server: Arc<Mutex<Box<dyn TestClusterOwner>>>,
-    query_number: usize,
-    fallback_errors: FaultStepCleanupErrors,
-) -> FaultStepGuard {
-    FaultStepGuard {
-        server: meta.cleanup_fault.is_some().then_some(server),
-        kind: FaultStepCleanupKind::ConnectorCleanup,
-        query_number,
-        fallback_errors,
-    }
-}
-
 pub(crate) fn query_lifecycle_fault_step_guard(
     meta: &QueryMeta,
     server: Arc<Mutex<Box<dyn TestClusterOwner>>>,
     query_number: usize,
     fallback_errors: FaultStepCleanupErrors,
 ) -> FaultStepGuard {
-    let armed = meta.kill_fe_after_mv_known_committed_before_projector_cas
+    let armed = meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_establish_participation_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta.kill_be_after_be_log_contains.is_some()
-        || meta.terminal_snapshot_conflict_be_index.is_some()
-        || !configured_query_lifecycle_faults(meta).is_empty()
-        || meta.kill_query_at_lifecycle_phase.is_some()
-        || meta.kill_be_at_lifecycle_phase.is_some();
+        || !configured_query_lifecycle_faults(meta).is_empty();
     FaultStepGuard {
         server: armed.then_some(server),
-        kind: FaultStepCleanupKind::QueryLifecycle,
         query_number,
         fallback_errors,
     }
 }
 
 pub(crate) fn has_fault(meta: &QueryMeta) -> bool {
-    meta.cleanup_fault.is_some()
-        || meta.kill_be_index.is_some()
+    meta.kill_be_index.is_some()
         || meta.heartbeat_delay_ms.is_some()
         || meta.restart_be_delay_ms.is_some()
-        || meta.kill_fe_after_mv_known_committed_before_projector_cas
+        || meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_establish_participation_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.cancel_query_after_be_log_contains.is_some()
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta.kill_be_after_be_log_contains.is_some()
-        || meta.terminal_snapshot_conflict_be_index.is_some()
         || !configured_query_lifecycle_faults(meta).is_empty()
-        || meta.kill_query_at_lifecycle_phase.is_some()
-        || meta.kill_be_at_lifecycle_phase.is_some()
 }
 
 pub(crate) fn has_client_query_cancellation(meta: &QueryMeta) -> bool {
     meta.cancel_query_after_be_log_contains.is_some()
-        || meta.kill_query_at_lifecycle_phase.is_some()
 }
 
 pub(crate) fn configured_query_lifecycle_faults(
@@ -422,9 +384,7 @@ pub(crate) fn apply_pre_query_with_token(
     token: Option<&str>,
     deadline: Option<Instant>,
 ) -> Result<()> {
-    if let Some(kind) = &meta.cleanup_fault {
-        server.arm_cleanup_fault(kind)?;
-    }
+    let configured = configured_query_lifecycle_faults(meta);
     let fragment_fault_count = [
         meta.kill_be_index.is_some(),
         meta.kill_be_after_be_log_contains.is_some(),
@@ -439,30 +399,18 @@ pub(crate) fn apply_pre_query_with_token(
     }
 
     let lifecycle_fault_count = [
-        meta.kill_fe_after_mv_known_committed_before_projector_cas,
-        meta.restart_be_after_establish_participation_index
+        meta.kill_fe_after_mv_known_committed,
+        meta.restart_be_after_node_execution_creation_header_index
             .is_some(),
         meta.cancel_query_after_be_log_contains.is_some(),
         meta.kill_fe_after_be_log_contains.is_some(),
-        meta.terminal_snapshot_conflict_be_index.is_some(),
-        !configured_query_lifecycle_faults(meta).is_empty(),
-        meta.kill_query_at_lifecycle_phase.is_some(),
-        meta.kill_be_at_lifecycle_phase.is_some(),
+        !configured.is_empty(),
     ]
     .into_iter()
     .filter(|configured| *configured)
     .count();
-    // A terminal-retained BE kill is intentionally composable with one or
-    // more owner-local RFO arms. The arms hold one participant's terminal
-    // delivery open; the FE phase barrier then proves another participant is
-    // already finalizing before the process death is released.
-    let terminal_kill_and_rfo_compound = meta.kill_be_at_lifecycle_phase.is_some()
-        && !configured_query_lifecycle_faults(meta).is_empty()
-        && lifecycle_fault_count == 2;
-    if lifecycle_fault_count > 1 && !terminal_kill_and_rfo_compound {
-        bail!(
-            "a SQL step may configure at most one query lifecycle fault directive; a terminal-retained BE kill may be combined with RFO terminal delivery arms"
-        );
+    if lifecycle_fault_count > 1 {
+        bail!("a SQL step may configure at most one query lifecycle fault directive");
     }
 
     if meta.restart_be_delay_ms.is_some() && meta.kill_be_index.is_none() {
@@ -476,23 +424,17 @@ pub(crate) fn apply_pre_query_with_token(
     }
 
     let be_count = server.be_count();
-    for (name, index) in [
-        (
-            "restart_be_after_establish_participation_index",
-            meta.restart_be_after_establish_participation_index,
-        ),
-        (
-            "terminal_snapshot_conflict_be_index",
-            meta.terminal_snapshot_conflict_be_index,
-        ),
-    ] {
-        if let Some(index) = index
-            && index >= be_count
-        {
-            bail!("{name} {index} is out of bounds for {be_count} BE(s)");
+    let mut selected = Vec::new();
+    if let Some(index) = meta.restart_be_after_node_execution_creation_header_index {
+        if index >= be_count {
+            bail!(
+                "restart_be_after_node_execution_creation_header_index {index} is out of bounds for {be_count} BE(s)"
+            );
         }
+        selected.push((index, RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER));
     }
-    for fault in configured_query_lifecycle_faults(meta) {
+    for fault in configured {
+        selected.push((fault.be_index, fault.kind.as_str()));
         if fault.be_index >= be_count {
             bail!(
                 "query_lifecycle_fault {} BE index {} is out of bounds for {be_count} BE(s)",
@@ -509,58 +451,17 @@ pub(crate) fn apply_pre_query_with_token(
             fault.be_index
         );
     }
-    if let Some(fault) = meta.kill_be_at_lifecycle_phase
-        && fault.be_index >= be_count
-    {
-        bail!(
-            "kill_be_at_lifecycle_phase BE index {} is out of bounds for {be_count} BE(s)",
-            fault.be_index
-        );
-    }
-
-    if meta.kill_fe_after_mv_known_committed_before_projector_cas {
-        server.arm_mv_known_committed_before_projector_cas()?;
-    }
-    if let Some(index) = meta.restart_be_after_establish_participation_index {
-        // Armed through the generic lifecycle-fault hook rather than through a
-        // dedicated harness method: the arm file, its token and its cleanup
-        // are already the same for every kind, and a second bespoke method
-        // would only duplicate them under a new name.
-        match token {
-            Some(token) => server.arm_selected_query_lifecycle_fault(
-                index,
-                RESTART_AFTER_ESTABLISH_PARTICIPATION,
-                token,
-            )?,
-            None => {
-                server.arm_query_lifecycle_fault(index, RESTART_AFTER_ESTABLISH_PARTICIPATION)?
-            }
+    // All BE grants on this step belong to the same frozen submission.
+    if !selected.is_empty() {
+        let token = token
+            .filter(|token| !token.is_empty())
+            .context("selected query lifecycle fault requires a statement run token")?;
+        for (index, kind) in selected {
+            server.arm_selected_query_lifecycle_fault(index, kind, token)?;
         }
     }
-    if let Some(index) = meta.terminal_snapshot_conflict_be_index {
-        server.arm_terminal_snapshot_conflict(index)?;
-    }
-    for fault in configured_query_lifecycle_faults(meta) {
-        if fault.kind
-            == novarocks_dev_controls::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
-        {
-            // The exact MV action belongs to the selected FE role grant.
-            continue;
-        }
-        match token {
-            Some(token) => server.arm_selected_query_lifecycle_fault(
-                fault.be_index,
-                fault.kind.as_str(),
-                token,
-            )?,
-            None => server.arm_query_lifecycle_fault(fault.be_index, fault.kind.as_str())?,
-        }
-    }
-    if let Some(phase) = meta.kill_query_at_lifecycle_phase {
-        server.arm_kill_query_at_lifecycle_phase(phase)?;
-    }
-    if let Some(fault) = meta.kill_be_at_lifecycle_phase {
-        server.arm_be_kill_at_lifecycle_phase(fault.phase)?;
+    if meta.kill_fe_after_mv_known_committed {
+        server.arm_mv_known_committed()?;
     }
 
     if let Some(index) = meta.kill_be_index {
@@ -590,8 +491,8 @@ where
 {
     #[derive(Clone)]
     enum PostQueryFault {
-        KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas,
-        RestartBackendAfterEstablishParticipation(usize),
+        KillCoordinatorAfterMvKnownCommitted,
+        RestartBackendAfterNodeExecutionCreationHeader(usize),
         KillCoordinatorAfterBeLogContains {
             pattern: String,
         },
@@ -603,14 +504,6 @@ where
             pattern: String,
             cancel: QueryCancelSlot,
         },
-        CancelQueryAtLifecyclePhase {
-            phase: crate::types::QueryLifecyclePhase,
-            cancel: QueryCancelSlot,
-        },
-        KillBackendAtLifecyclePhase {
-            index: usize,
-            phase: crate::types::QueryLifecyclePhase,
-        },
     }
 
     enum FaultBaseline {
@@ -621,11 +514,7 @@ where
             /// The token-scoped rendezvous marker of this fault's protocol.
             marker: &'static str,
         },
-        CoordinatorPhase {
-            phase: crate::types::QueryLifecyclePhase,
-            marker_count: u64,
-        },
-        MvKnownCommittedBeforeProjectorCas {
+        MvKnownCommitted {
             marker_count: u64,
         },
         BeLogPattern {
@@ -646,10 +535,10 @@ where
     }
 
     let faults = [
-        meta.kill_fe_after_mv_known_committed_before_projector_cas
-            .then_some(PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas),
-        meta.restart_be_after_establish_participation_index
-            .map(PostQueryFault::RestartBackendAfterEstablishParticipation),
+        meta.kill_fe_after_mv_known_committed
+            .then_some(PostQueryFault::KillCoordinatorAfterMvKnownCommitted),
+        meta.restart_be_after_node_execution_creation_header_index
+            .map(PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader),
         meta.kill_fe_after_be_log_contains
             .as_deref()
             .map(|pattern| PostQueryFault::KillCoordinatorAfterBeLogContains {
@@ -673,24 +562,6 @@ where
                 ))
             })
             .transpose()?,
-        meta.kill_query_at_lifecycle_phase
-            .map(|phase| {
-                query_cancel.as_ref().cloned()
-                    .map(|cancel| PostQueryFault::CancelQueryAtLifecyclePhase {
-                        phase, cancel,
-                    })
-                    .ok_or_else(|| {
-                        anyhow::anyhow!(
-                            "kill_query_at_lifecycle_phase requires the target client query cancellation slot"
-                        )
-                    })
-            })
-            .transpose()?,
-        meta.kill_be_at_lifecycle_phase
-            .map(|fault| PostQueryFault::KillBackendAtLifecyclePhase {
-                index: fault.be_index,
-                phase: fault.phase,
-            }),
     ]
     .into_iter()
     .flatten()
@@ -732,7 +603,7 @@ where
                     .collect::<Result<Vec<_>>>()?;
                 FaultBaseline::BeLogPattern { pattern, counts }
             }
-            PostQueryFault::RestartBackendAfterEstablishParticipation(index) => {
+            PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader(index) => {
                 if index >= server.be_count() {
                     bail!(
                         "post-query fault index {index} is out of bounds for {} BE(s)",
@@ -744,27 +615,21 @@ where
                     token: server
                         .armed_query_lifecycle_fault_token(
                             index,
-                            RESTART_AFTER_ESTABLISH_PARTICIPATION,
+                            RESTART_AFTER_NODE_EXECUTION_CREATION_HEADER,
                         )?
-                        .context("restart-after-EstablishParticipation fault has no armed token")?,
+                        .context(
+                            "restart-after-NodeExecutionCreationHeader fault has no armed token",
+                        )?,
                     // The harness already parses it: a process identity crosses
                     // this boundary as a type, not as text to re-parse.
                     process_id: server.worker_process_id(index)?,
-                    marker: PARTICIPATION_ESTABLISH_OBSERVED,
+                    marker: NODE_EXECUTION_HEADER_OBSERVED,
                 }
             }
-            PostQueryFault::CancelQueryAtLifecyclePhase { phase, .. }
-            | PostQueryFault::KillBackendAtLifecyclePhase { phase, .. } => {
-                FaultBaseline::CoordinatorPhase {
-                    phase,
-                    marker_count: lifecycle_phase_marker_count(&server.fe_log_contents()?, phase)?
-                        as u64,
-                }
-            }
-            PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
-                FaultBaseline::MvKnownCommittedBeforeProjectorCas {
+            PostQueryFault::KillCoordinatorAfterMvKnownCommitted => {
+                FaultBaseline::MvKnownCommitted {
                     marker_count: server
-                        .fe_log_count(novarocks_observation_markers::MV_PROJECTOR_PHASE)?
+                        .fe_log_count(novarocks_observation_markers::MV_PUBLICATION_CONFIRMED)?
                         as u64,
                 }
             }
@@ -772,9 +637,9 @@ where
     };
     let restart_rendezvous = match (&fault, &baseline) {
         (
-            PostQueryFault::RestartBackendAfterEstablishParticipation(_),
+            PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader(_),
             FaultBaseline::BackendInit { token, .. },
-        ) => Some(RestartAfterEstablishRendezvous::bind(token)?),
+        ) => Some(RestartAfterHeaderRendezvous::bind(token)?),
         _ => None,
     };
     let restart_rendezvous_cancel = restart_rendezvous
@@ -816,7 +681,9 @@ where
                         restart_rendezvous_stream = Some(stream);
                         true
                     }
-                    None => bail!("query completed before the establish-before-restart rendezvous"),
+                    None => bail!(
+                        "query completed before the creation-header-before-restart rendezvous"
+                    ),
                 }
             } else {
                 let server = worker_server
@@ -831,15 +698,9 @@ where
                     } => server.be_log_contents(*index)?.lines().any(|line| {
                         line.contains(marker) && line.contains(&format!("token={token}"))
                     }),
-                    FaultBaseline::CoordinatorPhase {
-                        phase,
-                        marker_count,
-                    } => {
-                        lifecycle_phase_marker_count(&server.fe_log_contents()?, *phase)?
-                            > *marker_count as usize
-                    }
-                    FaultBaseline::MvKnownCommittedBeforeProjectorCas { marker_count } => {
-                        server.fe_log_count(novarocks_observation_markers::MV_PROJECTOR_PHASE)?
+                    FaultBaseline::MvKnownCommitted { marker_count } => {
+                        server
+                            .fe_log_count(novarocks_observation_markers::MV_PUBLICATION_CONFIRMED)?
                             > *marker_count as usize
                     }
                     FaultBaseline::BeLogPatternOnBackend {
@@ -895,24 +756,10 @@ where
                 let mut server = worker_server
                     .lock()
                     .map_err(|_| anyhow::anyhow!("server handle mutex is poisoned"))?;
-                let mut evidence_execution = match (&baseline, &fault) {
-                    (
-                        FaultBaseline::CoordinatorPhase {
-                            phase,
-                            marker_count,
-                        },
-                        PostQueryFault::CancelQueryAtLifecyclePhase { .. }
-                        | PostQueryFault::KillBackendAtLifecyclePhase { .. },
-                    ) => fresh_lifecycle_phase_execution(
-                        &server.fe_log_contents()?,
-                        *marker_count as usize,
-                        *phase,
-                    )?,
-                    _ => None,
-                };
+                let mut evidence_execution = None;
                 let action_result = (|| -> Result<()> {
                     match fault.clone() {
-                        PostQueryFault::RestartBackendAfterEstablishParticipation(index) => {
+                        PostQueryFault::RestartBackendAfterNodeExecutionCreationHeader(index) => {
                             if worker_fault_state.query_is_done() {
                                 bail!("query completed before backend restart");
                             }
@@ -941,10 +788,6 @@ where
                         PostQueryFault::CancelQueryAfterBeLogContains { cancel, .. } => {
                             cancel.cancel_until(deadline)?
                         }
-                        PostQueryFault::CancelQueryAtLifecyclePhase { phase, cancel } => {
-                            cancel.cancel_until(deadline)?;
-                            server.release_query_lifecycle_phase_fault(phase)?;
-                        }
                         PostQueryFault::KillBackendAfterBeLogContains { index, .. } => {
                             server.kill_be(index)?
                         }
@@ -959,22 +802,13 @@ where
                             server.clear_query_lifecycle_faults()?;
                             server.restart_fe_until(deadline)?;
                         }
-                        PostQueryFault::KillCoordinatorAfterMvKnownCommittedBeforeProjectorCas => {
+                        PostQueryFault::KillCoordinatorAfterMvKnownCommitted => {
                             println!(
-                                "MV known-committed projector barrier PASS: lake package observed, projector CAS not entered"
+                                "MV known-committed publication barrier PASS: publication verified before client completion"
                             );
                             server.kill_fe()?;
                             server.clear_query_lifecycle_faults()?;
                             server.restart_fe_until(deadline)?;
-                        }
-                        PostQueryFault::KillBackendAtLifecyclePhase { index, phase } => {
-                            server.kill_be(index)?;
-                            server.release_be_kill_at_lifecycle_phase(phase)?;
-                            // This fault proves convergence against the
-                            // generation that died; restore the runner-owned
-                            // backend before the next SQL step so a later
-                            // case observes a healthy 1FE+3BE topology.
-                            server.restart_be_until(index, deadline)?;
                         }
                     }
                     Ok(())
@@ -990,19 +824,24 @@ where
                         bes.iter().map(|log| log_tail(log)).collect::<Vec<_>>()
                     );
                 }
-                // The BE is deliberately parked in its Establish handler
+                // The BE is deliberately parked in its creation header handler
                 // until the runner completes this action. Dropping the socket
                 // only afterwards acknowledges that causal boundary.
                 drop(restart_rendezvous_stream.take());
                 if matches!(
                     &fault,
                     PostQueryFault::CancelQueryAfterBeLogContains { .. }
-                        | PostQueryFault::CancelQueryAtLifecyclePhase { .. }
                         | PostQueryFault::KillCoordinatorAfterBeLogContains { .. }
                 ) {
                     deadline_cancel_sent = true;
                 }
                 drop(server);
+                // The local timeout bounds fault injection. Once it has fired,
+                // run_observed enforces the statement's own deadline. Only a
+                // shared deadline also covers completion and terminal cleanup.
+                let Some(deadline) = shared_deadline else {
+                    return Ok(());
+                };
                 loop {
                     if worker_fault_state.query_is_done() {
                         return Ok(());
@@ -1046,7 +885,7 @@ where
     let query_result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(execute_query));
     fault_state.mark_query_done();
     if let Some(path) = restart_rendezvous_cancel.as_deref() {
-        RestartAfterEstablishRendezvous::cancel_path(path);
+        RestartAfterHeaderRendezvous::cancel_path(path);
     }
     let worker_result = worker
         .join()
@@ -1107,51 +946,6 @@ fn maybe_cancel_query_near_deadline(
     }
     *cancel_sent = true;
     Ok(())
-}
-
-fn lifecycle_phase_marker_count(
-    log: &str,
-    phase: crate::types::QueryLifecyclePhase,
-) -> Result<usize> {
-    let markers = log
-        .lines()
-        .filter(|line| line.contains("NOVAROCKS_QUERY_LIFECYCLE_PHASE"))
-        .filter(|line| {
-            marker_field(line, "phase").as_deref() == Some(phase.as_str())
-                && marker_field(line, "action").as_deref() == Some(LIFECYCLE_PHASE_ACTION)
-        })
-        .collect::<Vec<_>>();
-    if markers
-        .iter()
-        .any(|line| marker_field(line, "token").is_none())
-    {
-        bail!("lifecycle phase marker has no token: {markers:?}");
-    }
-    Ok(markers.len())
-}
-
-fn fresh_lifecycle_phase_execution(
-    log: &str,
-    baseline: usize,
-    phase: crate::types::QueryLifecyclePhase,
-) -> Result<Option<String>> {
-    let executions = log
-        .lines()
-        .filter(|line| line.contains("NOVAROCKS_QUERY_LIFECYCLE_PHASE"))
-        .filter(|line| {
-            marker_field(line, "phase").as_deref() == Some(phase.as_str())
-                && marker_field(line, "action").as_deref() == Some(LIFECYCLE_PHASE_ACTION)
-        })
-        .skip(baseline)
-        .filter_map(|line| marker_field(line, "execution_id"))
-        .collect::<Vec<_>>();
-    let Some(first) = executions.first() else {
-        return Ok(None);
-    };
-    if executions.iter().any(|execution| execution != first) {
-        bail!("fresh lifecycle phase markers span multiple executions: {executions:?}");
-    }
-    Ok(Some(first.clone()))
 }
 
 /// The socket arrival precedes asynchronous durable-log ingestion. Wait for
@@ -1347,26 +1141,13 @@ mod tests {
             Ok(())
         }
 
-        fn arm_query_lifecycle_fault(&mut self, index: usize, kind: &'static str) -> Result<()> {
-            self.events.push(format!("arm-rfo-8r2:{kind}:{index}"));
-            Ok(())
-        }
-
-        fn arm_kill_query_at_lifecycle_phase(
+        fn arm_selected_query_lifecycle_fault(
             &mut self,
-            phase: crate::types::QueryLifecyclePhase,
+            index: usize,
+            kind: &'static str,
+            token: &str,
         ) -> Result<()> {
-            self.events
-                .push(format!("arm-kill-query-phase:{}", phase.as_str()));
-            Ok(())
-        }
-
-        fn arm_be_kill_at_lifecycle_phase(
-            &mut self,
-            phase: crate::types::QueryLifecyclePhase,
-        ) -> Result<()> {
-            self.events
-                .push(format!("arm-be-kill-phase:{}", phase.as_str()));
+            self.events.push(format!("arm:{kind}:{index}:{token}"));
             Ok(())
         }
     }
@@ -1380,81 +1161,93 @@ mod tests {
         fn target_port(&self) -> Option<u16> {
             None
         }
+        fn supports_fault_injection(&self) -> bool {
+            true
+        }
+        fn be_count(&self) -> usize {
+            3
+        }
+        fn arm_selected_query_lifecycle_fault(
+            &mut self,
+            _index: usize,
+            kind: &'static str,
+            token: &str,
+        ) -> Result<()> {
+            assert_eq!(token, "statement-a");
+            self.0.lock().unwrap().push(kind);
+            if kind == "task-update-terminal-ack-drop" {
+                bail!("second activation failed");
+            }
+            Ok(())
+        }
         fn clear_query_lifecycle_faults(&mut self) -> Result<()> {
-            self.0.lock().unwrap().push("lifecycle");
+            self.0.lock().unwrap().push("clear");
             bail!("original role controller close failed")
         }
-        fn clear_cleanup_faults(&mut self) -> Result<()> {
-            self.0.lock().unwrap().push("connector");
-            bail!("cleanup permission retirement failed")
+    }
+
+    fn mixed_faults() -> QueryMeta {
+        use crate::types::{QueryLifecycleFaultDirective, QueryLifecycleFaultKind};
+        QueryMeta {
+            query_lifecycle_faults: vec![
+                QueryLifecycleFaultDirective {
+                    kind: QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
+                    be_index: 1,
+                },
+                QueryLifecycleFaultDirective {
+                    kind: QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
+                    be_index: 1,
+                },
+            ],
+            ..QueryMeta::default()
         }
     }
 
-    fn failing_cleanup_guards() -> (
-        FaultStepGuard,
-        FaultStepGuard,
-        FaultStepCleanupErrors,
-        Arc<Mutex<Vec<&'static str>>>,
-    ) {
-        let calls = Arc::new(Mutex::new(Vec::new()));
-        let server: Arc<Mutex<Box<dyn TestClusterOwner>>> =
-            Arc::new(Mutex::new(Box::new(FailingCleanupServer(calls.clone()))));
-        let errors = FaultStepCleanupErrors::default();
-        let meta = QueryMeta {
-            restart_be_after_establish_participation_index: Some(0),
-            ..QueryMeta::default()
-        };
-        let lifecycle = query_lifecycle_fault_step_guard(&meta, server.clone(), 7, errors.clone());
-        // The cleanup directive's parsed value is irrelevant to ending the
-        // already armed permission; use the exact owner guard directly.
-        let cleanup = FaultStepGuard {
-            server: Some(server),
-            kind: FaultStepCleanupKind::ConnectorCleanup,
-            query_number: 7,
-            fallback_errors: errors.clone(),
-        };
-        (lifecycle, cleanup, errors, calls)
-    }
-
     #[test]
-    fn explicit_fault_step_settlement_preserves_both_owner_failures_once() {
-        let (lifecycle, cleanup, errors, calls) = failing_cleanup_guards();
-        let results = [lifecycle.finish(), cleanup.finish()];
-        assert!(
-            format!("{:#}", results[0].as_ref().unwrap_err())
-                .contains("original role controller close failed")
-        );
-        assert!(
-            format!("{:#}", results[1].as_ref().unwrap_err())
-                .contains("cleanup permission retirement failed")
-        );
-        assert_eq!(*calls.lock().unwrap(), ["lifecycle", "connector"]);
-        assert!(
-            errors.take().is_empty(),
-            "explicit errors must not be duplicated by Drop"
-        );
-    }
-
-    #[test]
-    fn early_step_exit_retains_cleanup_errors_for_case_verdict() {
-        let (lifecycle, cleanup, errors, calls) = failing_cleanup_guards();
-        drop(lifecycle);
-        drop(cleanup);
-        let failures = errors.take();
-        assert_eq!(*calls.lock().unwrap(), ["lifecycle", "connector"]);
-        assert_eq!(failures.len(), 2);
-        assert!(failures.iter().all(|(query, _)| *query == 7));
-        assert!(
-            failures[0]
-                .1
-                .contains("original role controller close failed")
-        );
-        assert!(
-            failures[1]
-                .1
-                .contains("cleanup permission retirement failed")
-        );
-        assert!(errors.take().is_empty());
+    fn partial_activation_preserves_both_errors_and_cleans_up_once() {
+        for finish in [true, false] {
+            let calls = Arc::new(Mutex::new(Vec::new()));
+            let server: Arc<Mutex<Box<dyn TestClusterOwner>>> =
+                Arc::new(Mutex::new(Box::new(FailingCleanupServer(calls.clone()))));
+            let errors = FaultStepCleanupErrors::default();
+            let meta = mixed_faults();
+            let guard = query_lifecycle_fault_step_guard(&meta, server.clone(), 7, errors.clone());
+            let error = apply_pre_query_with_token(
+                &meta,
+                server.lock().unwrap().as_mut(),
+                Some("statement-a"),
+                None,
+            )
+            .unwrap_err();
+            assert!(error.to_string().contains("second activation failed"));
+            if finish {
+                let error = guard.finish().unwrap_err();
+                assert!(
+                    error
+                        .to_string()
+                        .contains("original role controller close failed")
+                );
+            } else {
+                drop(guard);
+                let failures = errors.take();
+                assert_eq!(failures.len(), 1);
+                assert_eq!(failures[0].0, 7);
+                assert!(
+                    failures[0]
+                        .1
+                        .contains("original role controller close failed")
+                );
+            }
+            assert!(errors.take().is_empty());
+            assert_eq!(
+                *calls.lock().unwrap(),
+                [
+                    "runtime-filter-contribution-ack-drop",
+                    "task-update-terminal-ack-drop",
+                    "clear"
+                ]
+            );
+        }
     }
 
     #[test]
@@ -1529,24 +1322,10 @@ mod tests {
 
         for meta in [
             QueryMeta {
-                restart_be_after_establish_participation_index: Some(0),
+                restart_be_after_node_execution_creation_header_index: Some(0),
                 ..QueryMeta::default()
             },
-            QueryMeta {
-                terminal_snapshot_conflict_be_index: Some(0),
-                ..QueryMeta::default()
-            },
-            QueryMeta {
-                kill_query_at_lifecycle_phase: Some(crate::types::QueryLifecyclePhase::Staged),
-                ..QueryMeta::default()
-            },
-            QueryMeta {
-                kill_be_at_lifecycle_phase: Some(crate::types::KillBeAtLifecyclePhaseDirective {
-                    be_index: 0,
-                    phase: crate::types::QueryLifecyclePhase::TerminalRetained,
-                }),
-                ..QueryMeta::default()
-            },
+            mixed_faults(),
         ] {
             let mut server = UnsupportedServerHandle;
             let error = apply_pre_query(&meta, &mut server)
@@ -1564,9 +1343,8 @@ mod tests {
     fn lifecycle_fault_directives_reject_mutually_exclusive_faults_before_mutation() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            terminal_snapshot_conflict_be_index: Some(0),
-            kill_query_at_lifecycle_phase: Some(crate::types::QueryLifecyclePhase::Staged),
-            ..QueryMeta::default()
+            restart_be_after_node_execution_creation_header_index: Some(0),
+            ..mixed_faults()
         };
 
         let error = apply_pre_query(&meta, &mut server)
@@ -1603,14 +1381,12 @@ mod tests {
             }
         }
 
-        let meta = QueryMeta {
-            terminal_snapshot_conflict_be_index: Some(3),
-            ..QueryMeta::default()
-        };
+        let mut meta = mixed_faults();
+        meta.query_lifecycle_faults[1].be_index = 3;
         let mut server = ThreeBackendServer;
         let error = apply_pre_query(&meta, &mut server)
             .expect_err("invalid lifecycle fault target must fail");
-        let expected = "terminal_snapshot_conflict_be_index 3 is out of bounds for 3 BE(s)";
+        let expected = "query_lifecycle_fault task-update-terminal-ack-drop BE index 3 is out of bounds for 3 BE(s)";
         assert!(
             error.to_string().contains(expected),
             "expected {expected:?}, got {error:#}"
@@ -1618,64 +1394,37 @@ mod tests {
     }
 
     #[test]
-    fn lifecycle_fault_directives_arm_tokenized_cluster_hooks() {
-        for (meta, expected_event) in [
-            (
-                QueryMeta {
-                    kill_query_at_lifecycle_phase: Some(
-                        crate::types::QueryLifecyclePhase::Starting,
-                    ),
-                    ..QueryMeta::default()
-                },
-                "arm-kill-query-phase:starting",
-            ),
-            (
-                QueryMeta {
-                    kill_be_at_lifecycle_phase: Some(
-                        crate::types::KillBeAtLifecyclePhaseDirective {
-                            be_index: 2,
-                            phase: crate::types::QueryLifecyclePhase::TerminalRetained,
-                        },
-                    ),
-                    ..QueryMeta::default()
-                },
-                "arm-be-kill-phase:terminal-retained",
-            ),
+    fn missing_token_rejects_controlled_faults_before_any_mutation() {
+        for mut meta in [
+            QueryMeta {
+                restart_be_after_node_execution_creation_header_index: Some(1),
+                ..Default::default()
+            },
+            mixed_faults(),
         ] {
-            let mut server = RecordingServerHandle::default();
-            apply_pre_query(&meta, &mut server).expect("arm lifecycle hook");
-            assert_eq!(server.events, vec![expected_event]);
+            meta.kill_be_index = Some(0);
+            for token in [None, Some("")] {
+                let mut server = RecordingServerHandle::default();
+                let error =
+                    apply_pre_query_with_token(&meta, &mut server, token, None).unwrap_err();
+                assert!(error.to_string().contains("requires a statement run token"));
+                assert!(server.events.is_empty());
+            }
         }
     }
 
     #[test]
     fn rfo_8r2_fault_directives_arm_every_configured_hook() {
         let mut server = RecordingServerHandle::default();
-        let meta = QueryMeta {
-            query_lifecycle_fault: Some(crate::types::QueryLifecycleFaultDirective {
-                kind: crate::types::QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
-                be_index: 1,
-            }),
-            query_lifecycle_faults: vec![
-                crate::types::QueryLifecycleFaultDirective {
-                    kind: crate::types::QueryLifecycleFaultKind::RuntimeFilterContributionAckDrop,
-                    be_index: 1,
-                },
-                crate::types::QueryLifecycleFaultDirective {
-                    kind: crate::types::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
-                    be_index: 1,
-                },
-            ],
-            ..QueryMeta::default()
-        };
-
-        apply_pre_query(&meta, &mut server).expect("arm all RFO-8R2 faults");
+        let meta = mixed_faults();
+        apply_pre_query_with_token(&meta, &mut server, Some("statement-a"), None)
+            .expect("arm all selected faults");
 
         assert_eq!(
             server.events,
             vec![
-                "arm-rfo-8r2:runtime-filter-contribution-ack-drop:1",
-                "arm-rfo-8r2:task-update-terminal-ack-drop:1",
+                "arm:runtime-filter-contribution-ack-drop:1:statement-a",
+                "arm:task-update-terminal-ack-drop:1:statement-a",
             ]
         );
     }
@@ -1833,6 +1582,53 @@ mod tests {
         assert_eq!(
             &events[query_start..],
             &["query:start", "marker:fresh", "kill", "query:end"]
+        );
+    }
+
+    #[test]
+    fn injected_kill_does_not_cancel_a_statement_after_the_marker_timeout() {
+        let state = Arc::new((Mutex::new(ActiveQueryState::default()), Condvar::new()));
+        let cluster: Arc<Mutex<Box<dyn TestClusterOwner>>> =
+            Arc::new(Mutex::new(Box::new(ActiveQueryServerHandle {
+                state: Arc::clone(&state),
+            })));
+        let requests = Arc::new((Mutex::new(CancelQueryState::default()), Condvar::new()));
+        let (slot, http) = cancel_slot_for_test(requests.clone());
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let outcome = execute_with_post_fragment_start_fault(
+            &kill_be_after_marker_meta(),
+            &cluster,
+            Some(slot.clone()),
+            None,
+            || {
+                let (lock, wake) = state.as_ref();
+                let mut query = lock.lock().unwrap();
+                query.fragment_started = true;
+                wake.notify_all();
+                let (query, _) = wake
+                    .wait_timeout_while(query, POST_FRAGMENT_START_TIMEOUT, |q| !q.killed)
+                    .unwrap();
+                assert!(query.killed);
+                drop(query);
+                let (lock, wake) = requests.as_ref();
+                let (observed, _) = wake
+                    .wait_timeout_while(
+                        lock.lock().unwrap(),
+                        POST_FRAGMENT_START_TIMEOUT + POST_FRAGMENT_START_POLL_INTERVAL,
+                        |s| !s.cancelled,
+                    )
+                    .unwrap();
+                observed.cancelled
+            },
+        );
+        // Retire the test HTTP listener with its expected DELETE.
+        if !requests.0.lock().unwrap().cancelled {
+            slot.cancel_until(deadline).unwrap();
+        }
+        http.join();
+        assert!(
+            !outcome.unwrap(),
+            "marker timeout cancelled the original query"
         );
     }
 
@@ -2200,11 +1996,11 @@ mod tests {
             "durable-{}",
             novarocks_cluster_types::testkit::worker_process_id()
         );
-        let rendezvous = RestartAfterEstablishRendezvous::bind(&token).unwrap();
+        let rendezvous = RestartAfterHeaderRendezvous::bind(&token).unwrap();
         let path = rendezvous.path.clone();
         let original = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");
         let marker = format!(
-            "{PARTICIPATION_ESTABLISH_OBSERVED} execution_id=10:20:1 backend_index=1 process_id={original} token={token}\n"
+            "{NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 backend_index=1 process_id={original} token={token}\n"
         );
         let deadline = Instant::now() + Duration::from_secs(2);
         let (first_read, empty_read) = std::sync::mpsc::channel();
@@ -2226,7 +2022,7 @@ mod tests {
             &server,
             1,
             &token,
-            PARTICIPATION_ESTABLISH_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             deadline,
             || {
                 assert!(
@@ -2243,7 +2039,7 @@ mod tests {
             1,
             &token,
             original,
-            PARTICIPATION_ESTABLISH_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             &observed,
             TASK_RESTART_CONTRACT,
             deadline,
@@ -2266,7 +2062,7 @@ mod tests {
             &server,
             1,
             "selected",
-            PARTICIPATION_ESTABLISH_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             deadline,
             || Ok(false),
         )
@@ -2277,7 +2073,7 @@ mod tests {
             &server,
             1,
             "selected",
-            PARTICIPATION_ESTABLISH_OBSERVED,
+            NODE_EXECUTION_HEADER_OBSERVED,
             Instant::now() + Duration::from_secs(2),
             || {
                 assert!(server.try_lock().is_ok());
@@ -2304,9 +2100,9 @@ mod tests {
             // Ignore a sibling token, but reject the first exact-token line
             // even when a later exact-token line has a more favorable identity.
             std::fs::write(&log, format!(
-                "{PARTICIPATION_ESTABLISH_OBSERVED} execution_id=10:20:1 process_id={original} token=selected-other\n\
-                 {PARTICIPATION_ESTABLISH_OBSERVED} execution_id=10:20:1 process_id={process} token=selected\n\
-                 {PARTICIPATION_ESTABLISH_OBSERVED} execution_id=10:20:1 process_id={original} token=selected\n"
+                "{NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 process_id={original} token=selected-other\n\
+                 {NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 process_id={process} token=selected\n\
+                 {NODE_EXECUTION_HEADER_OBSERVED} execution_id=10:20:1 process_id={original} token=selected\n"
             )).unwrap();
             let deadline = Instant::now() + Duration::from_secs(2);
             let (server, restarts) = durable_restart_server(log, deadline, None);
@@ -2314,7 +2110,7 @@ mod tests {
                 &server,
                 1,
                 "selected",
-                PARTICIPATION_ESTABLISH_OBSERVED,
+                NODE_EXECUTION_HEADER_OBSERVED,
                 deadline,
                 || Ok(false),
             )
@@ -2324,7 +2120,7 @@ mod tests {
                 1,
                 "selected",
                 original,
-                PARTICIPATION_ESTABLISH_OBSERVED,
+                NODE_EXECUTION_HEADER_OBSERVED,
                 &observed,
                 TASK_RESTART_CONTRACT,
                 deadline,
@@ -2372,7 +2168,7 @@ mod tests {
         let old = restart_process_id("018f3d8a-2b4c-7d6e-8f90-123456789abc");
         let new = restart_process_id("018f3d8a-2b4c-7d6f-8f90-123456789abc");
         for marker in [
-            novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED,
+            novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED,
             novarocks_observation_markers::TASK_CREATE_APPLIED,
         ] {
             let log = format!("{marker} execution_id=10:20:1 coordinator=fe backend={new}\n");
@@ -2411,15 +2207,16 @@ mod tests {
     fn task_restart_directive_arms_the_generic_lifecycle_hook() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_establish_participation_index: Some(1),
+            restart_be_after_node_execution_creation_header_index: Some(1),
             ..QueryMeta::default()
         };
 
-        apply_pre_query(&meta, &mut server).expect("arm establish-participation restart");
+        apply_pre_query_with_token(&meta, &mut server, Some("statement-a"), None)
+            .expect("arm creation-header restart");
 
         assert_eq!(
             server.events,
-            vec!["arm-rfo-8r2:restart-after-establish-participation:1"]
+            vec!["arm:restart-after-node-execution-creation-header:1:statement-a"]
         );
     }
 
@@ -2427,7 +2224,7 @@ mod tests {
     fn task_restart_directive_validates_its_backend_index() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_establish_participation_index: Some(3),
+            restart_be_after_node_execution_creation_header_index: Some(3),
             ..QueryMeta::default()
         };
 
@@ -2436,7 +2233,7 @@ mod tests {
 
         assert!(
             error.to_string().contains(
-                "restart_be_after_establish_participation_index 3 is out of bounds for 3 BE(s)"
+                "restart_be_after_node_execution_creation_header_index 3 is out of bounds for 3 BE(s)"
             ),
             "unexpected error: {error}"
         );
@@ -2447,7 +2244,7 @@ mod tests {
     fn fe_kill_after_be_log_and_task_restart_are_mutually_exclusive() {
         let mut server = RecordingServerHandle::default();
         let meta = QueryMeta {
-            restart_be_after_establish_participation_index: Some(1),
+            restart_be_after_node_execution_creation_header_index: Some(1),
             kill_fe_after_be_log_contains: Some(
                 novarocks_observation_markers::TASK_CREATE_APPLIED.to_string(),
             ),

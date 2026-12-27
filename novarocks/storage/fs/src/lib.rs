@@ -19,7 +19,7 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0414."
     )
 )]
 
@@ -75,10 +75,8 @@ pub use access::{
 pub use aliyun_ecs_credentials::{AliyunEcsRamRoleConfig, AliyunEcsStorageScope};
 pub use cache::{
     BlockCache, BlockCacheOptions, CacheBlockRead, CacheDomain, CacheInputStream, CacheKey,
-    CacheOptions, DataCacheIoOptions, DataCacheManager, DataCacheMetricsRecorder,
-    DataCachePageCache, DataCachePageCacheOptions, DataCachePageKey, DataCachePolicy,
-    ExternalDataCacheRangeOptions, PageCache, PageCacheStats, PageCacheValue, PagePin,
-    ParquetCacheOptions, get_block_cache, init_block_cache, init_parquet_cache,
+    CacheOptions, DataCacheIoOptions, DataCacheMetricsRecorder, DataCachePolicy,
+    ExternalDataCacheRangeOptions, FileCache, FileCacheScope, get_block_cache, init_block_cache,
     validate_datacache_priority, validate_evict_probability, validate_non_negative_i64,
 };
 pub use catalog_properties::{
@@ -94,17 +92,14 @@ pub use object_store_settings::ObjectStoreRetrySettings;
 pub use physical_reader::{
     AsyncFileBatchReader, MAX_PARQUET_INSPECTION_PHYSICAL_COLUMNS,
     MAX_PARQUET_INSPECTION_ROW_GROUPS, MAX_PARQUET_INSPECTION_STATISTIC_CELLS,
-    MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES, ParquetColumnStatistics,
+    MAX_PARQUET_INSPECTION_STATISTIC_VALUE_BYTES, ParquetColumnStatistics, ParquetFooterRead,
     ParquetMetadataInspection, ParquetPhysicalColumn, ParquetPhysicalType, ParquetRowGroupLayout,
     ParquetStatisticsSortOrder, ParquetStatisticsValue, inspect_parquet_metadata,
     inspect_parquet_metadata_async, inspect_parquet_metadata_from_prepared, open_file_reader,
-    open_file_reader_async, open_file_reader_with_parquet_inspection, parquet_footer_range,
-    plan_parquet_input_ranges,
+    open_file_reader_async, open_file_reader_with_parquet_inspection, open_footer_read,
+    parquet_footer_range, plan_parquet_input_ranges, read_parquet_footer_async,
 };
-pub use predicate::{
-    MinMaxPredicateOp, MinMaxPredicateValue, PhysicalPageSelection, PhysicalPruning, ScanPredicate,
-    ScanPredicateDomain, ScanPredicateSource,
-};
+pub use predicate::ParquetLeafPredicate;
 pub use range_operation::FileRangeOperation;
 pub use range_service::{
     FileRangeBinding, FileRangeClass, FileRangeControl, FileRangeRequest, FileRangeScope,

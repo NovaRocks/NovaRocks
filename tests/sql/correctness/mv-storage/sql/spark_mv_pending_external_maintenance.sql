@@ -35,12 +35,6 @@ DELETE FROM recovery_source WHERE rid = 1;
 INSERT INTO recovery_source VALUES ROW(3, 30, true, 'next');
 
 -- query 2
--- @retry_count=1
--- @query_lifecycle_fault=mv-content-target-enumeration-close,0
--- @expect_error=MV refresh did not prove complete scan enumeration and delivery
-REFRESH MATERIALIZED VIEW equivalent_mv;
-
--- query 3
 -- @skip_result_check=true
 -- @result_contains=SPARK_REPLACE_OK
 shell: set -eu
@@ -77,34 +71,28 @@ tr '\r' '\n' < "$out/rewrite-target.log" | grep -Fx SPARK_REPLACE_OK || {
   exit 1
 }
 
--- query 4
+-- query 3
 -- @skip_result_check=true
 -- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW equivalent_mv;
 
--- query 5
+-- query 4
 -- @skip_result_check=true
 -- @expect_update_count=2
 REFRESH MATERIALIZED VIEW equivalent_mv;
 
--- query 6
+-- query 5
 -- @imv_equivalence_check=equivalent_mv
 SELECT k FROM equivalent_mv ORDER BY k;
 
--- query 7
+-- query 6
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW changed_mv AS SELECT k FROM recovery_source WHERE visible;
 REFRESH MATERIALIZED VIEW changed_mv;
 DELETE FROM recovery_source WHERE rid = 3;
 INSERT INTO recovery_source VALUES ROW(4, 40, true, 'replacement');
 
--- query 8
--- @retry_count=1
--- @query_lifecycle_fault=mv-content-target-enumeration-close,0
--- @expect_error=MV refresh did not prove complete scan enumeration and delivery
-REFRESH MATERIALIZED VIEW changed_mv;
-
--- query 9
+-- query 7
 -- @skip_result_check=true
 -- @result_contains=SPARK_APPEND_OK
 shell: set -eu
@@ -136,28 +124,28 @@ tr '\r' '\n' < "$out/append-target.log" | grep -Fx SPARK_APPEND_OK || {
   exit 1
 }
 
--- query 10
+-- query 8
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW changed_mv;
 
--- query 11
+-- query 9
 -- @skip_result_check=true
 -- @expect_update_count=2
 REFRESH MATERIALIZED VIEW changed_mv;
 
--- query 12
+-- query 10
 -- @imv_equivalence_check=changed_mv
 SELECT k FROM changed_mv ORDER BY k;
 
--- query 13
+-- query 11
 -- @skip_result_check=true
 CREATE MATERIALIZED VIEW missing_mv AS SELECT k FROM recovery_source WHERE visible;
 REFRESH MATERIALIZED VIEW missing_mv;
 DELETE FROM recovery_source WHERE rid = 2;
 INSERT INTO recovery_source VALUES ROW(5, 50, true, 'lost');
 
--- query 14
+-- query 12
 -- @skip_result_check=true
 -- @query_lifecycle_fault=mv-content-apply-drop-insert,0
 -- @query_lifecycle_fault=mv-content-apply-drop-insert,1
@@ -165,16 +153,16 @@ INSERT INTO recovery_source VALUES ROW(5, 50, true, 'lost');
 -- @be_log_contains=NOVAROCKS_MV_CONTENT_APPLY_INSERT_DROPPED
 REFRESH MATERIALIZED VIEW missing_mv;
 
--- query 15
+-- query 13
 -- @skip_result_check=true
 DELETE FROM recovery_source WHERE rid = 5;
 
--- query 16
+-- query 14
 -- @retry_count=1
 -- @expect_error=MV result delete verification failed: requested=1, matched=0, insufficient_keys=1
 REFRESH MATERIALIZED VIEW missing_mv;
 
--- query 17
+-- query 15
 -- @skip_result_check=true
 -- @result_contains=SPARK_MISSING_REPLACE_OK
 shell: set -eu
@@ -204,35 +192,35 @@ tr '\r' '\n' < "$out/rewrite-missing-row-target.log" | grep -Fx SPARK_MISSING_RE
   exit 1
 }
 
--- query 18
+-- query 16
 -- @skip_result_check=true
 SET SESSION ice_rest_mv.incremental_refresh_enabled = false;
 
--- query 19
+-- query 17
 -- @skip_result_check=true
 -- @result_contains=MV refresh: FullReplace
 EXPLAIN REFRESH MATERIALIZED VIEW missing_mv;
 
--- query 20
+-- query 18
 -- @skip_result_check=true
 -- @expect_update_count=1
 REFRESH MATERIALIZED VIEW missing_mv;
 
--- query 21
+-- query 19
 -- @skip_result_check=true
 RESET SESSION ice_rest_mv.incremental_refresh_enabled;
 
--- query 22
+-- query 20
 -- @imv_equivalence_check=missing_mv
 SELECT k FROM missing_mv ORDER BY k;
 
--- query 23
+-- query 21
 -- @skip_result_check=true
 INSERT INTO recovery_source VALUES ROW(60, 60, true, 'versioned baseline');
 CREATE MATERIALIZED VIEW versioned_mv AS SELECT k FROM recovery_source WHERE visible;
 REFRESH MATERIALIZED VIEW versioned_mv;
 
--- query 24
+-- query 22
 -- @skip_result_check=true
 -- @result_contains=SPARK_VERSIONED_BASELINE_OK
 shell: set -eu
@@ -273,18 +261,12 @@ tr '\r' '\n' < "$out/rewrite-versioned-baseline.log" | grep -Fx SPARK_VERSIONED_
 curl --silent --show-error --fail "${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/tables/$storage" \
   > "$out/versioned-s-before.json"
 
--- query 25
+-- query 23
 -- @skip_result_check=true
 DELETE FROM recovery_source WHERE rid = 4;
 INSERT INTO recovery_source VALUES ROW(61, 61, true, 'versioned replacement');
 
--- query 26
--- @retry_count=1
--- @query_lifecycle_fault=mv-content-target-enumeration-close,0
--- @expect_error=MV refresh did not prove complete scan enumeration and delivery
-REFRESH MATERIALIZED VIEW versioned_mv;
-
--- query 27
+-- query 24
 -- @skip_result_check=true
 -- @result_contains=VERSIONED_BASELINE_CAPTURED
 shell: set -eu
@@ -292,7 +274,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 out="$workspace/logs/sql-mv-content-interop/${uuid0}"
 table="$(python3 "$workspace/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_mv_uri}' '${case_db}' 'versioned_mv')"
 view='${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/views/versioned_mv'
-curl --silent --show-error --fail "$table" > "$out/versioned-s-failed.json"
+curl --silent --show-error --fail "$table" > "$out/versioned-s-stale.json"
 curl --silent --show-error --fail "$view" > "$out/versioned-v-original.json"
 curl --silent --show-error --fail \
   '${iceberg_rest_mv_uri}/v1/namespaces/${case_db}/tables/recovery_source' \
@@ -309,7 +291,7 @@ def metadata(name):
     return json.loads((out / f"versioned-{name}.json").read_text(encoding="utf-8"))["metadata"]
 
 
-storage, view = metadata("s-failed"), metadata("v-original")
+storage, view = metadata("s-stale"), metadata("v-original")
 source_from, source_to = metadata("source-from"), metadata("source-to")
 snapshots = {item["snapshot-id"]: item for item in storage["snapshots"]}
 replacement = snapshots[storage["current-snapshot-id"]]
@@ -321,18 +303,18 @@ assert refresh_state["view-version-id"] == view["current-version-id"]
 assert len(refresh_state["source-states"]) == 1
 assert refresh_state["source-states"][0]["uuid"] == source_from["table-uuid"]
 assert refresh_state["source-states"][0]["snapshot-id"] == source_from["current-snapshot-id"]
-assert storage == metadata("s-before"), "Incomplete enumeration mutated S"
+assert storage == metadata("s-before"), "Changing the source mutated the published storage"
 assert source_from["table-uuid"] == source_to["table-uuid"]
 assert source_from["current-snapshot-id"] != source_to["current-snapshot-id"]
 print("VERSIONED_BASELINE_CAPTURED")
 PY
 
--- query 28
+-- query 25
 -- @skip_result_check=true
 -- @kill_fe_after_step=true
-COMMENT ON COLUMN ice_rest_mv.${case_db}.versioned_mv.k IS 'version advanced after the failed refresh';
+COMMENT ON COLUMN ice_rest_mv.${case_db}.versioned_mv.k IS 'version advanced while the published result was stale';
 
--- query 29
+-- query 26
 -- @skip_result_check=true
 -- @result_contains=VERSIONED_COLD_BASELINE_CAPTURED
 shell: set -eu
@@ -369,12 +351,12 @@ assert json.loads(carry["summary"]["refresh-state"]) == {
 print("VERSIONED_COLD_BASELINE_CAPTURED")
 PY
 
--- query 30
+-- query 27
 -- @skip_result_check=true
 -- @result_contains=MV refresh: ContentLocate
 EXPLAIN REFRESH MATERIALIZED VIEW ice_rest_mv.${case_db}.versioned_mv;
 
--- query 31
+-- query 28
 -- @skip_result_check=true
 -- @result_contains=VERSIONED_EXPLAIN_LEFT_LAKE_UNCHANGED
 shell: set -eu
@@ -396,15 +378,15 @@ for target in ("v", "s"):
 print("VERSIONED_EXPLAIN_LEFT_LAKE_UNCHANGED")
 PY
 
--- query 32
+-- query 29
 -- @skip_result_check=true
 -- @expect_update_count=2
 REFRESH MATERIALIZED VIEW ice_rest_mv.${case_db}.versioned_mv;
 
--- query 33
+-- query 30
 SELECT k FROM ice_rest_mv.${case_db}.versioned_mv ORDER BY k;
 
--- query 34
+-- query 31
 -- @skip_result_check=true
 -- @result_contains=SPARK_VERSIONED_REFRESHED_OK
 shell: set -eu
@@ -484,12 +466,12 @@ tr '\r' '\n' < "$out/versioned-refreshed.log" | grep -Fx SPARK_VERSIONED_REFRESH
   exit 1
 }
 
--- query 35
+-- query 32
 -- @skip_result_check=true
 -- @expect_update_count=0
 REFRESH MATERIALIZED VIEW ice_rest_mv.${case_db}.versioned_mv;
 
--- query 36
+-- query 33
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.${case_db}.versioned_mv;

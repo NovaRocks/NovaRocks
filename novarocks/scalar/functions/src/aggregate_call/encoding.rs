@@ -44,7 +44,7 @@ pub struct AggregateArgumentEncoding<'kernel> {
     owner: Option<&'kernel dyn crate::aggregate_erasure::ErasedAggregateOps>,
 }
 impl<'kernel> AggregateArgumentEncoding<'kernel> {
-    pub(crate) fn plain(contract: &'kernel AggregateCallContract, ordinal: usize) -> Self {
+    pub fn plain(contract: &'kernel AggregateCallContract, ordinal: usize) -> Self {
         Self {
             contract,
             ordinal,
@@ -53,7 +53,7 @@ impl<'kernel> AggregateArgumentEncoding<'kernel> {
             owner: None,
         }
     }
-    pub(crate) fn root_int32_string_dictionary(
+    pub fn root_int32_string_dictionary(
         contract: &'kernel AggregateCallContract,
         ordinal: usize,
     ) -> Self {

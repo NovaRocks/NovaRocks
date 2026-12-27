@@ -84,16 +84,6 @@ impl OutputColumnMetadata {
     pub(crate) fn columns(&self) -> usize {
         self.owner.borrowed().columns
     }
-
-    /// Known typed holder requests, not an ordinary std Arc layout or an
-    /// inspection of the shared host/tracker governance ancestry.
-    pub(crate) fn holder_bytes(&self) -> Result<usize, ScalarResourceError> {
-        Ok(
-            SourceBackingOwner::<ColumnMetadataCharge>::owned_request_facts()?
-                .typed()
-                .bytes(),
-        )
-    }
 }
 
 fn column_capacity_layout(capacity: usize) -> Result<Layout, KernelFailure> {

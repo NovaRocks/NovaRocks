@@ -103,6 +103,7 @@ fn key_leaf_in_relation(
         ValueKind::Nominal(ValueLogicalType::LargeInt | ValueLogicalType::Uuid) => {
             KeyLeaf::FixedBytes
         }
+        ValueKind::Nominal(ValueLogicalType::Color) => KeyLeaf::Signed,
         ValueKind::Nominal(ValueLogicalType::Number) => KeyLeaf::Number,
         ValueKind::Nominal(ValueLogicalType::Json) if admits_json => KeyLeaf::Json,
         ValueKind::Nominal(ValueLogicalType::Json) => return Err(UnsupportedKeyType::Json),
@@ -128,6 +129,37 @@ fn key_leaf_in_relation(
     Ok(Some(leaf))
 }
 
+/// Ordering depends on the full declaration, including children that a
+/// particular input batch might never reach (for example, an empty ARRAY).
+pub fn is_orderable_observed<E>(
+    ty: &ValueTypeRef,
+    mut observe: impl FnMut(usize) -> Result<(), E>,
+) -> Result<bool, E> {
+    fn visit<E>(
+        ty: &ValueTypeRef,
+        observe: &mut impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<bool, E> {
+        observe(1)?;
+        // COLOR supports equality on its signed key, but has no SQL ordering.
+        if matches!(ty.kind(), ValueKind::Nominal(ValueLogicalType::Color)) {
+            return Ok(false);
+        }
+        match key_leaf(ty) {
+            Ok(Some(_)) => return Ok(true),
+            Err(_) => return Ok(false),
+            Ok(None) if matches!(ty.kind(), ValueKind::Map { .. }) => return Ok(false),
+            Ok(None) => {}
+        }
+        for index in 0..ty.child_count() {
+            if !visit(ty.child_type_at(index).expect("declared child"), observe)? {
+                return Ok(false);
+            }
+        }
+        Ok(true)
+    }
+    visit(ty, &mut observe)
+}
+
 impl KeyRelation {
     /// Validate the entire typed domain independently of any sampled values.
     /// The nested result keeps capability refusal separate from caller control.
@@ -136,7 +168,8 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, false, false, observe).map(|result| result.map(|_| ()))
+        validate_relation_type_observed(ty, false, false, false, observe)
+            .map(|result| result.map(|_| ()))
     }
 
     /// Admit Variant value leaves while retaining the original MAP key domain.
@@ -146,7 +179,7 @@ impl KeyRelation {
         variant_leaves: bool,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<(), UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, false, variant_leaves, observe)
+        validate_relation_type_observed(ty, false, variant_leaves, false, observe)
             .map(|result| result.map(|_| ()))
     }
 
@@ -157,7 +190,7 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, true, false, observe)
+        validate_relation_type_observed(ty, true, false, false, observe)
     }
 
     /// SQL comparison has independent authors for JSON and Variant value leaves.
@@ -166,7 +199,17 @@ impl KeyRelation {
         ty: &ValueTypeRef,
         observe: impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
-        validate_relation_type_observed(ty, true, true, observe)
+        validate_relation_type_observed(ty, true, true, false, observe)
+    }
+
+    /// Collection kernels supply both comparison and hashing for nominal leaves,
+    /// including the keys of a MAP used as an element.
+    pub fn validate_collection_key_observed<E>(
+        self,
+        ty: &ValueTypeRef,
+        observe: impl FnMut(usize) -> Result<(), E>,
+    ) -> Result<Result<bool, UnsupportedKeyType>, E> {
+        validate_relation_type_observed(ty, true, true, true, observe)
     }
 }
 
@@ -174,12 +217,14 @@ fn validate_relation_type_observed<E>(
     ty: &ValueTypeRef,
     admits_json: bool,
     admits_variant: bool,
+    nested_keys: bool,
     mut observe: impl FnMut(usize) -> Result<(), E>,
 ) -> Result<Result<bool, UnsupportedKeyType>, E> {
     fn visit<E>(
         ty: &ValueTypeRef,
         admits_json: bool,
         admits_variant: bool,
+        nested_keys: bool,
         observe: &mut impl FnMut(usize) -> Result<(), E>,
     ) -> Result<Result<bool, UnsupportedKeyType>, E> {
         observe(1)?;
@@ -191,11 +236,12 @@ fn validate_relation_type_observed<E>(
         }
         let mut has_json = false;
         for index in 0..ty.child_count() {
-            let map_key = index == 0 && matches!(ty.kind(), ValueKind::Map { .. });
+            let map_key = !nested_keys && index == 0 && matches!(ty.kind(), ValueKind::Map { .. });
             let result = visit(
                 ty.child_type_at(index).expect("declared child"),
                 admits_json && !map_key,
                 admits_variant && !map_key,
+                nested_keys,
                 observe,
             )?;
             match result {
@@ -206,7 +252,7 @@ fn validate_relation_type_observed<E>(
         Ok(Ok(has_json))
     }
 
-    visit(ty, admits_json, admits_variant, &mut observe)
+    visit(ty, admits_json, admits_variant, nested_keys, &mut observe)
 }
 
 /// Compare the complete value domains consumed by an already selected
@@ -394,17 +440,13 @@ impl JoinKeyMatch {
     }
 }
 
-/// Complete identity of an ordered value comparison algorithm.
-///
-/// A variant freezes scalar interpretation and equality consistency. Direction
-/// and NULL placement remain properties of the ordered key. Any semantic
-/// change requires a new variant.
+/// Ordered key semantics shared by this release. Direction and NULL placement
+/// belong to each key. Optional reductions install a subset of the domain.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum OrderedComparisonAlgorithm {
-    /// NovaRocks scalar comparison. LARGEINT and Decimal128 compare as signed
-    /// integers, physical Date32 and Timestamp use their Arrow epoch values,
-    /// and text compares by unsigned UTF-8 bytes. Ordered runtime filters
-    /// consume nominal temporal relation keys. The key supplies NULL placement.
+    /// Compare complete declarations. IEEE zero signs and NaN payloads are
+    /// peers, CHAR uses virtual right padding, and temporal values use their
+    /// relation key. ARRAY and ROW compare reachable members in order.
     ScalarOrderV1,
 }
 
@@ -415,9 +457,18 @@ impl OrderedComparisonAlgorithm {
         }
     }
 
-    /// Capability for a complete logical value domain. A signed LARGEINT
-    /// comparison cannot be borrowed by an unrelated binary carrier.
     pub fn supports_value_type(self, ty: &crate::FunctionValueType) -> bool {
+        let Ok(supported) =
+            is_orderable_observed(ty.value_type(), |_| Ok::<_, std::convert::Infallible>(()));
+        supported
+    }
+
+    /// Grouped-state TopN compares plain text bytes and signed scalars.
+    pub fn supports_grouped_state_key(self, ty: &crate::FunctionValueType) -> bool {
+        if matches!(ty.value_type().kind(), ValueKind::BoundedCharacter(character) if character.kind() == CharacterKind::Char)
+        {
+            return false;
+        }
         let identity = if crate::is_largeint_data_type(ty.data_type()) {
             ty.logical_type() == crate::ValueLogicalType::LargeInt
         } else {
@@ -431,17 +482,11 @@ impl OrderedComparisonAlgorithm {
     pub fn supports_runtime_filter_key(self, ty: &crate::FunctionValueType) -> bool {
         match (self, ty.value_type().temporal()) {
             (Self::ScalarOrderV1, Some(temporal)) => temporal.carrier() == *ty.data_type(),
-            (_, None) => self.supports_value_type(ty),
+            (_, None) => self.supports_grouped_state_key(ty),
         }
     }
 
-    /// Reports the exact Arrow scalar domain frozen by this revision.
-    ///
-    /// Floating-point types are excluded until NaN and signed-zero behavior is
-    /// frozen across planning, reduction and execution. Unsigned, nested,
-    /// dictionary, general binary and alternate string or temporal carriers
-    /// likewise require a future explicit algorithm revision.
-    pub fn supports_order_key(self, data_type: &DataType) -> bool {
+    fn supports_order_key(self, data_type: &DataType) -> bool {
         match self {
             Self::ScalarOrderV1 => {
                 matches!(
@@ -492,6 +537,55 @@ mod tests {
     }
 
     #[test]
+    fn setdigest_and_arrays_of_setdigest_are_not_orderable_like_binary() {
+        use super::*;
+        use crate::{FunctionValueType, ValueTypeStorageLifetime};
+
+        let digest = FunctionValueType::try_with_logical_type(
+            DataType::Binary,
+            true,
+            ValueLogicalType::SetDigest,
+        )
+        .unwrap();
+        let array = ValueTypeRef::try_new(
+            ValueKind::List(digest.value_type().clone()),
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let order = OrderedComparisonAlgorithm::ScalarOrderV1;
+        assert!(order.supports_value_type(&FunctionValueType::new(DataType::Binary, true)));
+        assert!(!order.supports_value_type(&digest));
+        assert!(!is_orderable_observed(&array, |_| Ok::<_, ()>(())).unwrap());
+    }
+
+    #[test]
+    fn color_equality_does_not_grant_ordering_to_nested_declarations() {
+        use super::*;
+        use crate::{FunctionValueType, ValueTypeStorageLifetime};
+
+        let color = FunctionValueType::try_with_logical_type(
+            DataType::Int32,
+            true,
+            ValueLogicalType::Color,
+        )
+        .unwrap();
+        let list = ValueTypeRef::try_new(
+            ValueKind::List(color.value_type().clone()),
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        for ty in [color.value_type(), &list] {
+            assert_eq!(
+                KeyRelation::Equal.validate_type_observed(ty, |_| Ok::<_, ()>(())),
+                Ok(Ok(()))
+            );
+            assert!(!is_orderable_observed(ty, |_| Ok::<_, ()>(())).unwrap());
+        }
+    }
+
+    #[test]
     fn complete_key_capability_keeps_known_unsupported_nominal_domains() {
         use super::*;
         use crate::{FunctionValueType, ValueTypeStorageLifetime};
@@ -534,6 +628,10 @@ mod tests {
         assert_eq!(
             KeyRelation::Identical.validate_type_with_json_observed(&map, |_| Ok::<(), &str>(())),
             Ok(Err(UnsupportedKeyType::Json))
+        );
+        assert_eq!(
+            KeyRelation::Identical.validate_collection_key_observed(&map, |_| Ok::<(), &str>(())),
+            Ok(Ok(true))
         );
         assert_eq!(
             KeyRelation::Identical.validate_type_observed(&map, |_| Err("original work")),
@@ -584,6 +682,31 @@ mod tests {
     }
 
     #[test]
+    fn ordering_does_not_widen_reduction_or_runtime_filter_eligibility() {
+        use crate::{
+            CharacterKind, CharacterType, FunctionValueType, ValueKind, ValueLayout, ValueTypeRef,
+            ValueTypeStorageLifetime,
+        };
+        let storage = ValueTypeStorageLifetime::pure();
+        let char_type = FunctionValueType::try_from_value(
+            ValueTypeRef::try_new(
+                ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Char, 3).unwrap()),
+                true,
+                storage.clone(),
+            )
+            .unwrap(),
+            ValueLayout::try_new(&DataType::Utf8, storage).unwrap(),
+        )
+        .unwrap();
+        let order = OrderedComparisonAlgorithm::ScalarOrderV1;
+        for ty in [char_type, FunctionValueType::new(DataType::Float64, true)] {
+            assert!(order.supports_value_type(&ty));
+            assert!(!order.supports_runtime_filter_key(&ty));
+            assert!(!order.supports_grouped_state_key(&ty));
+        }
+    }
+
+    #[test]
     fn ordered_runtime_filters_admit_the_typed_temporal_key() {
         use crate::{
             FunctionValueType, TemporalPrecision, TemporalType, ValueKind, ValueLayout,
@@ -606,7 +729,8 @@ mod tests {
             .unwrap();
             assert!(algorithm.supports_runtime_filter_key(&typed));
             if matches!(carrier, DataType::FixedSizeBinary(_)) {
-                assert!(!algorithm.supports_value_type(&typed));
+                assert!(algorithm.supports_value_type(&typed));
+                assert!(!algorithm.supports_grouped_state_key(&typed));
                 let untyped = FunctionValueType::new(carrier, false);
                 assert!(!algorithm.supports_runtime_filter_key(&untyped));
             }

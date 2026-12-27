@@ -1,0 +1,16 @@
+[package]
+name = "novarocks-query-results"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+novarocks-resource-api.workspace = true
+
+[package.metadata.novarocks.test]
+ignored = []
+runtime-inputs = []
+env-inputs = []

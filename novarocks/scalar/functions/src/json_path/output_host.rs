@@ -51,13 +51,10 @@ impl JsonPathOutputHost {
                 "SQL/JSON output requires both original allocation owners",
             ));
         }
-        use novarocks_scalar_types::owned_resources::layout::arc_layout;
         let charge = OpaqueRetainedCharge::try_new(Arc::clone(construction))?;
-        let bytes = arc_layout(Layout::new::<Self>())
-            .map_err(KernelFailure::from_domain)?
-            .size()
-            .checked_add(crate::aggregate_helper_memory::private_mutex_backing_bytes()?)
-            .ok_or(KernelFailure::ResourceExhausted)?;
+        // Both windows see the shared payload. The role's allocator observes
+        // private synchronization storage independently of the payload.
+        let bytes = Layout::new::<Self>().size();
         let header = charge.reserve_operation(bytes)?;
         let original_header =
             OpaqueRetainedCharge::try_new(Arc::clone(original))?.reserve_operation(bytes)?;
@@ -70,11 +67,6 @@ impl JsonPathOutputHost {
             })),
             _original_header: original_header,
         });
-        drop(
-            host.building
-                .lock()
-                .unwrap_or_else(|poison| poison.into_inner()),
-        );
         Ok(host)
     }
 

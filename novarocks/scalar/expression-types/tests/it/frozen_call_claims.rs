@@ -45,7 +45,7 @@ fn original_signature(
 
 fn repeated(count: usize) -> BoundExprSet {
     let control = Control::good();
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let request = original_request(&signature);
     let definition = builder
@@ -64,7 +64,6 @@ fn repeated(count: usize) -> BoundExprSet {
             definition,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -99,7 +98,7 @@ fn copy_fixture_parts(unit: &BoundExprSet) -> UnitParts {
 fn reconstruct(parts: UnitParts) -> Result<BoundExprSet, UnitError> {
     let control = Control::good();
     let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate)?;
-    let result = BoundExprSet::try_from_parts_in(parts, limits(), &mut work);
+    let result = BoundExprSet::try_from_parts_in(parts, &mut work);
     if matches!(&result, Err(UnitError::Control(_))) {
         return result;
     }
@@ -147,7 +146,7 @@ fn missing_extra_duplicate_foreign_fragment_context_scope_and_control_fail_close
     let mut duplicate_use = copy_fixture_parts(&unit);
     duplicate_use.root_uses[1] = duplicate_use.root_uses[0];
     invalid_message(reconstruct(duplicate_use), "exact independent invocation");
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let original = original_request(&signature);
     let definition = builder
@@ -206,7 +205,7 @@ fn malformed_full_effect_shape_and_duplicate_environment_are_rejected() {
 #[test]
 fn type_only_parent_retains_static_child_binding_without_runtime_child_claim() {
     let control = Control::good();
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let child_signature =
         original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let child_request = original_request(&child_signature);
@@ -243,7 +242,6 @@ fn type_only_parent_retains_static_child_binding_without_runtime_child_claim() {
             parent,
             DefinitionControl {
                 shape: ControlShape::TypeOnly,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -287,7 +285,7 @@ fn type_only_parent_retains_static_child_binding_without_runtime_child_claim() {
 #[test]
 fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
     let control = Control::good();
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let original = original_request(&signature);
     let call = builder
@@ -306,7 +304,6 @@ fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
             call,
             DefinitionControl {
                 shape: ControlShape::Eager,
-                temporal_sources: None,
             },
         )
         .unwrap();
@@ -374,7 +371,7 @@ fn scalar_claim_cannot_borrow_another_guarded_occurrences_proof() {
 }
 
 fn repeated_under(count: usize, control: &Control) -> Result<BoundExprSet, UnitError> {
-    let mut builder = BoundExprSetBuilder::new(limits());
+    let mut builder = BoundExprSetBuilder::new();
     let signature = original_signature("fixture/frozen-calls/exact-id", vec![], boolean(true));
     let original = original_request(&signature);
     let definition = builder.add(
@@ -390,7 +387,6 @@ fn repeated_under(count: usize, control: &Control) -> Result<BoundExprSet, UnitE
         definition,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )?;
     for _ in 0..count {
@@ -451,4 +447,151 @@ fn value_outside_declared_root_port_is_rejected_before_call_claim_correspondence
     parts.claims.clear();
     parts.requests.clear();
     invalid_message(reconstruct(parts), "value is outside its root input scope");
+}
+
+fn rand_claim(context: ExpressionEffectContext) -> ExpressionCallClaim {
+    let mut result = claim(context, ArgumentControl::OrderedNull);
+    result.effects.null_behavior = FunctionNullBehavior::Strict;
+    result.effects.value_stability = FunctionVolatility::Volatile;
+    result.effects.instance_state = FunctionInstanceState::ScalarInstance;
+    result.effects.observable_effects.rng_sampling = true;
+    result
+}
+
+#[test]
+fn a_frozen_function_call_cannot_be_attached_to_a_physical_nary_intrinsic() {
+    let mut parts = boolean_connective(ControlShape::Conjunction, boolean(true), boolean(true))
+        .unwrap()
+        .into_parts();
+    let root = parts.root_uses[0];
+    let context = parts.control.uses()[&root].context;
+    parts.claims.insert(root, rand_claim(context));
+    invalid_message(
+        reconstruct(parts),
+        "call claims include a foreign or non-call use",
+    );
+}
+
+fn control_call(
+    b: &mut BoundExprSetBuilder,
+    name: &str,
+    shape: ControlShape,
+    arguments: Vec<(ExprId, ValueType)>,
+    result: ValueType,
+) -> ExprId {
+    let (args, types): (Vec<_>, Vec<_>) = arguments
+        .into_iter()
+        .map(|(id, ty)| (id, FunctionArgumentType::Value(ty)))
+        .unzip();
+    let function = function(name, types, result.clone());
+    let request = original_request(&function);
+    let id = b
+        .add(
+            None,
+            result,
+            ExprKind::FunctionCall {
+                function,
+                args: args.into_boxed_slice(),
+            },
+        )
+        .unwrap();
+    b.request(id, request).unwrap();
+    b.definition_control(id, DefinitionControl { shape })
+        .unwrap();
+    id
+}
+
+#[test]
+fn frozen_control_claim_cannot_replace_actual_flow_shape() {
+    use arrow_schema::DataType;
+    use novarocks_constant_types::{ConstantPools, ConstantValue};
+    use std::sync::Arc;
+
+    for (name, shape, argument_control) in [
+        ("if", ControlShape::If, ArgumentControl::If),
+        (
+            "coalesce",
+            ControlShape::Coalesce,
+            ArgumentControl::Coalesce,
+        ),
+    ] {
+        let mut b = BoundExprSetBuilder::new();
+        let mut pools = ConstantPools::empty();
+        let control = Control::good();
+        let rng_type = ValueType::new(DataType::Float64, false);
+        let rng = control_call(
+            &mut b,
+            "rand",
+            ControlShape::OrderedNull,
+            vec![],
+            rng_type.clone(),
+        );
+        let ty = ValueType::new(DataType::Float64, true);
+        let field = Arc::new(ty.try_to_field("fixture").unwrap());
+        let (arguments, result) = if shape == ControlShape::If {
+            let value = ConstantValue::from_f64_bits(
+                field,
+                ty.clone(),
+                9.5f64.to_bits(),
+                policy(),
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let literal = add_literal(&mut b, &mut pools, value);
+            let condition = boolean_literal(&mut b, &mut pools, false);
+            (
+                vec![
+                    (condition, boolean(false)),
+                    (rng, rng_type),
+                    (literal, ty.clone()),
+                ],
+                ty,
+            )
+        } else {
+            let value = ConstantValue::null(
+                field,
+                ty.clone(),
+                policy(),
+                CompilePhase::Validate,
+                &control,
+            )
+            .unwrap();
+            let literal = add_literal(&mut b, &mut pools, value);
+            (vec![(literal, ty), (rng, rng_type.clone())], rng_type)
+        };
+        let parent = control_call(&mut b, name, shape, arguments, result);
+        b.root(parent, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let mut work = CompileCheckpoints::try_new(&control, CompilePhase::Validate).unwrap();
+        let sealed = b
+            .seal(
+                vec![ExprPort {
+                    values: Box::default(),
+                }],
+                &mut work,
+            )
+            .unwrap();
+        let root = sealed.root_use_ids()[0];
+        let invocation = &sealed.uses()[&root];
+        let child = invocation.arguments[1];
+        let claims = std::collections::BTreeMap::from([
+            (root, claim(invocation.context, argument_control)),
+            (child, rand_claim(sealed.uses()[&child].context)),
+        ]);
+        let mut parts = sealed.finish(claims, &mut work).unwrap().into_parts();
+        work.finish().unwrap();
+        parts
+            .claims
+            .get_mut(&root)
+            .unwrap()
+            .effects
+            .argument_control = ArgumentControl::Eager;
+        let error = reconstruct(parts).unwrap_err();
+        assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
+        assert!(
+            matches!(&error, UnitError::Invalid {message,..} if message=="call claim context/control differs from its invocation"),
+            "{error:?}"
+        );
+    }
 }

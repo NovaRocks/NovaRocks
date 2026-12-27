@@ -583,8 +583,6 @@ impl ContractLoweringVisitor<'_> {
             let graph = super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
                 &self.call_sources,
                 &self.fragments,
-                &self.completions,
-                &self.edges,
             );
             graph
                 .visit_merge_observed(
@@ -697,8 +695,6 @@ impl ContractLoweringVisitor<'_> {
                     super::super::lowered_draft::state_sources::ConstructionStateGraph::borrow(
                         &self.call_sources,
                         &self.fragments,
-                        &self.completions,
-                        &self.edges,
                     );
                 let mut contributors = Vec::new();
                 let consumer = self
@@ -920,9 +916,10 @@ impl ContractLoweringVisitor<'_> {
                                 .with_nullable(a.nullable())
                                 .expect("validated root NULL contract");
                             let same_domain = a
-                                .exactly_equals_observed::<ContractLoweringError>(&root, || {
-                                    self.work.step().map_err(ContractLoweringError::from)
-                                })?;
+                                .exactly_equals_shared_observed::<ContractLoweringError>(
+                                    &root,
+                                    || self.work.step().map_err(ContractLoweringError::from),
+                                )?;
                             if same_domain {
                                 *a = a
                                     .with_nullable(a.nullable() || (b.nullable()))
@@ -1013,7 +1010,7 @@ impl ContractLoweringVisitor<'_> {
             // Independently produced counters have no row-input NULL propagation.
             ValueOrigin::JoinMark { .. }
             | ValueOrigin::Summary { .. }
-            | ValueOrigin::ProviderField { .. } => {}
+            | ValueOrigin::ConnectorField { .. } => {}
             ValueOrigin::Expr { node, root } => {
                 let expr = self.construction_root_definition(fragment, node, root)?;
                 if dirty_expressions.contains(&(fragment, node, expr)) {
@@ -1220,64 +1217,7 @@ impl ContractLoweringVisitor<'_> {
                             }
                         }
                     }
-                    NodeKind::Unpivot { spec } => {
-                        if value.id == spec.value_output {
-                            for mapping in spec.mappings.iter() {
-                                self.work.step()?;
-                                revised = revised
-                                    .with_nullable(
-                                        revised.nullable()
-                                            || (self
-                                                .construction_value(fragment, mapping.input)?
-                                                .ty
-                                                .nullable()),
-                                    )
-                                    .expect("validated root NULL contract");
-                            }
-                        } else if let Some((input, _)) = spec
-                            .passthrough
-                            .iter()
-                            .find(|(_, output)| *output == value.id)
-                        {
-                            revised = published_value_type(
-                                &value.ty,
-                                &self.construction_value(fragment, *input)?.ty,
-                            );
-                        }
-                        if let Some(literal_ordinal) = spec
-                            .literal_outputs
-                            .iter()
-                            .position(|output| *output == value.id)
-                        {
-                            for mapping in spec.mappings.iter() {
-                                self.work.step()?;
-                                let constant = mapping.constants.get(literal_ordinal)
-                                    .ok_or_else(|| invalid("unpivot literal occurrence differs from its original width"))?;
-                                if let novarocks_physical_plan::UnpivotConstant::Scalar(expr) =
-                                    constant
-                                {
-                                    self.work.step()?;
-                                    let expr =
-                                        self.construction_root_definition(fragment, node, *expr)?;
-                                    if dirty_expressions.contains(&(fragment, node, expr)) {
-                                        revised = revised
-                                            .with_nullable(
-                                                revised.nullable()
-                                                    || (self
-                                                        .construction_expression(
-                                                            fragment, node, expr,
-                                                        )?
-                                                        .ty
-                                                        .nullable()),
-                                            )
-                                            .expect("validated root NULL contract");
-                                    }
-                                }
-                            }
-                        }
-                        // Pool/list/map literals preserve their original checked
-                        // constant admission; no NULL fact is guessed from a tag.
-                    }
+
                     NodeKind::ChangeEventExpand {
                         events,
                         effect_output,
@@ -1379,70 +1319,6 @@ impl ContractLoweringVisitor<'_> {
                                 );
                             }
                         }
-                        if let Some(unpivot) = &spec.grouped_unpivot {
-                            if value.id == unpivot.value_output {
-                                for mapping in unpivot.mappings.iter() {
-                                    self.work.step()?;
-                                    revised = revised
-                                        .with_nullable(
-                                            revised.nullable()
-                                                || (self
-                                                    .construction_value(fragment, mapping.input)?
-                                                    .ty
-                                                    .nullable()),
-                                        )
-                                        .expect("validated root NULL contract");
-                                }
-                            }
-                            if let Some(literal_ordinal) = unpivot
-                                .literal_outputs
-                                .iter()
-                                .position(|output| *output == value.id)
-                            {
-                                for mapping in unpivot.mappings.iter() {
-                                    self.work.step()?;
-                                    let constant = mapping.constants.get(literal_ordinal)
-                                        .ok_or_else(|| invalid("Writer unpivot literal occurrence differs from its original width"))?;
-                                    if let novarocks_physical_plan::UnpivotConstant::Scalar(expr) =
-                                        constant
-                                    {
-                                        self.work.step()?;
-                                        let expr = self.construction_root_definition(
-                                            fragment,
-                                            writer_node,
-                                            *expr,
-                                        )?;
-                                        if dirty_expressions.contains(&(
-                                            fragment,
-                                            writer_node,
-                                            expr,
-                                        )) {
-                                            revised = revised
-                                                .with_nullable(
-                                                    revised.nullable()
-                                                        || (self
-                                                            .construction_expression(
-                                                                fragment,
-                                                                writer_node,
-                                                                expr,
-                                                            )?
-                                                            .ty
-                                                            .nullable()),
-                                                )
-                                                .expect("validated root NULL contract");
-                                        }
-                                    }
-                                }
-                            }
-                            if value.id == unpivot.grouping_output {
-                                revised = published_value_type(
-                                    &value.ty,
-                                    &self
-                                        .construction_value(fragment, unpivot.grouping_input)?
-                                        .ty,
-                                );
-                            }
-                        }
                     }
                     _ => {
                         return Err(invalid(
@@ -1450,7 +1326,7 @@ impl ContractLoweringVisitor<'_> {
                         ));
                     }
                 }
-                let _ = kind; // Role-specific constant fields retain the original exact type.
+                let _ = kind;
             }
         }
         Ok(revised)

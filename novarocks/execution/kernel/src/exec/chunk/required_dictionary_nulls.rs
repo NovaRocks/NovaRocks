@@ -20,6 +20,8 @@
 //! high-level container constructors also check dictionary value NULLs.
 
 #[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
+#[cfg(test)]
 use arrow::array::{Array, ArrayRef, DictionaryArray, ListArray, MapArray, StructArray};
 #[cfg(test)]
 use arrow::datatypes::DataType;
@@ -74,7 +76,32 @@ where
     .map_err(|failure| match failure {
         ValueFailure::Caller(error) => error,
         ValueFailure::Value(error) => E::from(ChunkConstructionFailure::source(error)),
-    })
+    })?;
+
+    // Neither Null nor Union carries a physical validity bitmap. The active
+    // union child can be nullable even when the column itself is required.
+    use arrow::datatypes::DataType;
+    use novarocks_functions::logical_null::{NullVisitError, logical_is_null_observed};
+    use novarocks_value_arrays::{ValueError, ValueViolation};
+    if !binding.nullable() && matches!(array.data_type(), DataType::Null | DataType::Union(..)) {
+        let observe = observe.into_inner();
+        for row in 0..array.len() {
+            let missing = logical_is_null_observed(array.as_ref(), row, 1, &mut || {
+                observe(ArrayNormalizationStep::ValueWork { units: 1 })
+            })
+            .map_err(|failure| match failure {
+                NullVisitError::Control(error) => error,
+                NullVisitError::Invalid(error) => E::from(ChunkConstructionFailure::source(error)),
+            })?;
+            if missing {
+                return Err(ChunkConstructionFailure::source(ValueError::Invariant(
+                    ValueViolation::RequiredNull,
+                ))
+                .into());
+            }
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]
@@ -84,7 +111,6 @@ mod tests {
     use crate::exec::pipeline::operator::input_construction::{
         ConstructionFailure, try_runtime_input_construction_factory,
     };
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::runtime_state::RuntimeErrorState;
     use arrow::array::{ArrayData, Int32Array, StringArray};
     use arrow::buffer::{NullBuffer, OffsetBuffer};
@@ -174,7 +200,7 @@ mod tests {
         let schema = schema(&array, value);
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            MemTracker::new_root("required encoded child ingress"),
+            LayoutProbe::new("required encoded child ingress"),
             Arc::new(RuntimeErrorState::default()),
         )
         .unwrap();
@@ -215,6 +241,113 @@ mod tests {
                 .source()
                 .expect("the original value required-child cause");
         }
+    }
+
+    #[test]
+    fn required_null_carrier_checks_only_present_rows() {
+        let value = |nullable| {
+            ValueTypeRef::try_new(
+                ValueKind::Scalar(DataType::Null),
+                nullable,
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap()
+        };
+        let column = |rows| Arc::new(arrow::array::NullArray::new(rows)) as ArrayRef;
+        ingress(column(0), value(false)).unwrap();
+        ingress(column(1), value(true)).unwrap();
+        assert_required_null(&ingress(column(1), value(false)).unwrap_err());
+    }
+
+    #[test]
+    fn required_union_uses_the_active_offset_and_child_declaration() {
+        use novarocks_scalar_types::ValueUnionField;
+        let storage = ValueTypeStorageLifetime::pure();
+        let value = |nullable, child_nullable| {
+            let fields = [(2, "a"), (5, "b")].map(|(type_id, name)| ValueUnionField {
+                type_id,
+                field: ValueField::new(
+                    name,
+                    ValueTypeRef::try_new(
+                        ValueKind::Scalar(DataType::Int32),
+                        child_nullable,
+                        storage.clone(),
+                    )
+                    .unwrap(),
+                    storage.clone(),
+                ),
+            });
+            ValueTypeRef::try_new(
+                ValueKind::Union(Box::new(fields)),
+                nullable,
+                storage.clone(),
+            )
+            .unwrap()
+        };
+        let column = |child_nullable| -> ArrayRef {
+            Arc::new(
+                arrow::array::UnionArray::try_new(
+                    arrow::datatypes::UnionFields::try_new(
+                        [2, 5],
+                        ["a", "b"].map(|name| Field::new(name, DataType::Int32, child_nullable)),
+                    )
+                    .unwrap(),
+                    vec![2, 5, 2].into(),
+                    Some(vec![0, 0, 1].into()),
+                    vec![
+                        Arc::new(Int32Array::from(vec![Some(7), None])),
+                        Arc::new(Int32Array::from(vec![8])),
+                    ],
+                )
+                .unwrap(),
+            )
+        };
+        ingress(column(true).slice(1, 1), value(false, true)).unwrap();
+        ingress(column(true).slice(2, 1), value(true, true)).unwrap();
+        for (top, child) in [(false, true), (true, false)] {
+            assert_required_null(
+                &ingress(column(child).slice(2, 1), value(top, child)).unwrap_err(),
+            );
+        }
+    }
+
+    #[test]
+    fn dictionary_keys_and_referenced_nulls_obey_the_column_binding() {
+        let value = |nullable| {
+            ValueTypeRef::try_new(
+                ValueKind::String,
+                nullable,
+                ValueTypeStorageLifetime::pure(),
+            )
+            .unwrap()
+        };
+        for second in [None, Some(1)] {
+            let array: ArrayRef = Arc::new(
+                DictionaryArray::<Int32Type>::try_new(
+                    Int32Array::from(vec![Some(0), second]),
+                    Arc::new(StringArray::from(vec![Some("x"), None])),
+                )
+                .unwrap(),
+            );
+            assert_required_null(&ingress(array.clone(), value(false)).unwrap_err());
+            let chunk = ingress(array, value(true)).unwrap();
+            let nulls = chunk.columns()[0].logical_nulls().unwrap();
+            assert!(nulls.is_valid(0) && nulls.is_null(1));
+        }
+        ingress(dictionary(vec![0, 0]), value(false)).unwrap();
+    }
+
+    #[test]
+    fn ingress_rejects_required_revenue_before_predicate_selection() {
+        let revenue = ValueTypeRef::try_new(
+            ValueKind::Scalar(DataType::Int32),
+            false,
+            ValueTypeStorageLifetime::pure(),
+        )
+        .unwrap();
+        let column = Arc::new(Int32Array::from(vec![None, Some(2), Some(3)]));
+        let error = ingress(column, revenue).expect_err("required revenue");
+        assert_required_null(&error);
     }
 
     #[test]
@@ -304,7 +437,7 @@ mod tests {
             storage,
         )
         .unwrap();
-        for original in [make_list("item", false), make_list("provider_item", true)] {
+        for original in [make_list("item", false), make_list("connector_item", true)] {
             for input in [original.slice(0, 2), original.slice(1, 1)] {
                 let source = input.as_any().downcast_ref::<ListArray>().unwrap();
                 let key_pointer = source.values().to_data().buffers()[0].as_ptr();
@@ -347,12 +480,12 @@ mod tests {
     }
 
     #[test]
-    fn map_offsets_parent_nulls_and_provider_roles_keep_required_value_law() {
+    fn map_offsets_parent_nulls_and_connector_roles_keep_required_value_law() {
         let values = dictionary(vec![1, 0, 1]);
         let fields = vec![
-            Arc::new(Field::new("provider_key", DataType::Int32, false)),
+            Arc::new(Field::new("connector_key", DataType::Int32, false)),
             Arc::new(Field::new(
-                "provider_value",
+                "connector_value",
                 values.data_type().clone(),
                 false,
             )),
@@ -368,7 +501,7 @@ mod tests {
             .unwrap();
         let offsets = OffsetBuffer::new(vec![0i32, 1, 2, 3].into());
         let data = ArrayData::builder(DataType::Map(
-            Arc::new(Field::new("provider_entries", entries_type, false)),
+            Arc::new(Field::new("connector_entries", entries_type, false)),
             false,
         ))
         .len(3)

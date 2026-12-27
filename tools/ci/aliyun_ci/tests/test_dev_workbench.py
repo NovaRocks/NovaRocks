@@ -38,6 +38,14 @@ def service():
 
 
 class WorkbenchTests(unittest.TestCase):
+    def test_null_session_list_means_no_open_handles(self):
+        s = service()
+        with patch.object(wb.subprocess, 'run', return_value=Mock(stdout=b'null')):
+            self.assertEqual([], s.sessions())
+            s.close_session('s-original')
+            with self.assertRaisesRegex(ValueError, 'not found'):
+                s.check_session('s-original')
+
     def test_passwordless_example_freezes_access_mode_without_a_key(self):
         inputs = json.loads((Path(__file__).parents[1] / 'config.dev.example.json').read_text())
         self.assertEqual(validate_config(inputs)['ssh']['transport'], 'workbench')

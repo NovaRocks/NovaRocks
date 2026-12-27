@@ -18,7 +18,7 @@
 -- Test Objective:
 -- Keep a non-NULL logical-depth-64 value across derived input branches and
 -- explicit shuffle/broadcast joins under the real distributed topology.
--- Storage holds only the shallow id seed; no deep Provider schema is used.
+-- Storage holds only the shallow id seed; no deep Connector schema is used.
 -- Expected rows are two ids, each wrapped exactly 63 times. Row children
 -- retain their positional value; Map keys remain the string "k" at every level.
 
@@ -27,7 +27,7 @@
 CREATE TABLE ${case_db}.deep_seed (id INT NOT NULL) WITH (format_version = 3);
 INSERT INTO ${case_db}.deep_seed VALUES ROW(7), ROW(19);
 
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 0;
+SET SESSION join_distribution_type = 'PARTITIONED';
 
 -- query 2
 -- @order_sensitive=true
@@ -38,7 +38,7 @@ ORDER BY l.id;
 
 -- query 3
 -- @skip_result_check=true
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 1073741824;
+RESET SESSION join_distribution_type;
 
 -- query 4
 -- @order_sensitive=true

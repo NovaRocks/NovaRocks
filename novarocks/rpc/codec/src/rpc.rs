@@ -19,7 +19,7 @@
 //! physical owners and share this method classification.
 // Design: ADR-0297 (docs/adr/ADR-0297-name-engine-concepts-by-responsibility.md)
 
-use novarocks_execution_types::operation::OperationShape;
+use novarocks_execution_types::operation::OperationKind;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum CoordinatorRpcLane {
@@ -43,33 +43,31 @@ pub enum RpcTrafficClass {
     Coordinator(CoordinatorRpcLane),
     Exchange,
     RuntimeFilter,
-    Retired,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RpcBodyKind {
     Unary,
     ServerStream,
-    RetiredStream,
 }
 
+// Design: ADR-0353 (docs/adr/ADR-0353-separate-worker-rpc-from-role-policy-and-execution.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq, Hash)]
 pub enum RpcMethod {
-    RetiredFetchTaskResult,
     FetchRootResult,
     ApplyTaskOperations,
     ApplyTaskControlOperations,
     SubscribeTaskStatus,
     FetchTaskDynamicFilters,
     GetFinalTaskInfo,
+    GetFinalNodeExecutionInfo,
     Heartbeat,
+    GetMemoryInfo,
     FetchCatalogManifestPage,
     PruneCatalogs,
     DeliverExchangeUnit,
     RegisterExchangeDemand,
     SubscribeExchangeGrants,
     TransmitRuntimeFilterEnvelope,
-    RetiredFetchResult,
-    RetiredExchange,
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RpcMethodContract {
@@ -84,7 +82,7 @@ macro_rules! contract {
     ($method:ident, $name:literal, $traffic:expr, $endpoint:ident, $direction:ident, $body:ident) => {
         RpcMethodContract {
             method: RpcMethod::$method,
-            path: concat!("/novarocks.NovaRocksGrpc/", $name),
+            path: concat!("/novarocks.WorkerService/", $name),
             traffic: $traffic,
             endpoint: RpcEndpointDomain::$endpoint,
             direction: RpcDirection::$direction,
@@ -94,15 +92,7 @@ macro_rules! contract {
 }
 use CoordinatorRpcLane::{LifecycleControl, Observation, ResultData, Submission};
 use RpcTrafficClass::Coordinator;
-pub const RPC_METHODS: [RpcMethodContract; 16] = [
-    contract!(
-        RetiredFetchTaskResult,
-        "FetchTaskResult",
-        RpcTrafficClass::Retired,
-        WorkerData,
-        CoordinatorToWorker,
-        Unary
-    ),
+pub const RPC_METHODS: &[RpcMethodContract] = &[
     contract!(
         FetchRootResult,
         "FetchRootResult",
@@ -152,8 +142,24 @@ pub const RPC_METHODS: [RpcMethodContract; 16] = [
         Unary
     ),
     contract!(
+        GetFinalNodeExecutionInfo,
+        "GetFinalNodeExecutionInfo",
+        Coordinator(Observation),
+        WorkerData,
+        CoordinatorToWorker,
+        Unary
+    ),
+    contract!(
         Heartbeat,
         "Heartbeat",
+        Coordinator(LifecycleControl),
+        WorkerControl,
+        CoordinatorToWorker,
+        Unary
+    ),
+    contract!(
+        GetMemoryInfo,
+        "GetMemoryInfo",
         Coordinator(LifecycleControl),
         WorkerControl,
         CoordinatorToWorker,
@@ -207,24 +213,53 @@ pub const RPC_METHODS: [RpcMethodContract; 16] = [
         WorkerToWorker,
         Unary
     ),
-    contract!(
-        RetiredExchange,
-        "Exchange",
-        RpcTrafficClass::Retired,
-        WorkerData,
-        WorkerToWorker,
-        RetiredStream
-    ),
-    contract!(
-        RetiredFetchResult,
-        "FetchResult",
-        RpcTrafficClass::Retired,
-        WorkerData,
-        CoordinatorToWorker,
-        Unary
-    ),
 ];
+/// Protobuf payload lengths. The gRPC frame prefix is separate.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct MethodLimits {
+    pub request_max_bytes: usize,
+    pub response_max_bytes: usize,
+}
+
 impl RpcMethod {
+    /// Both ends select limits from their own configuration. Control-sized
+    /// Exchange calls still use the data endpoint.
+    pub fn limits(self, configured: crate::TransportMessageLimits) -> MethodLimits {
+        use crate::resource_preflight::{
+            MAX_STATUS_SUBSCRIPTION_BYTES, ROOT_READ_PROTOBUF_MAX_BYTES,
+            ROOT_REPLY_PROTOBUF_MAX_BYTES,
+        };
+        if self == Self::FetchRootResult {
+            return MethodLimits {
+                request_max_bytes: ROOT_READ_PROTOBUF_MAX_BYTES,
+                response_max_bytes: ROOT_REPLY_PROTOBUF_MAX_BYTES,
+            };
+        }
+        let control = self.contract().endpoint == RpcEndpointDomain::WorkerControl
+            || self.is_exchange_control();
+        let request = configured.request_max_bytes(control);
+        MethodLimits {
+            request_max_bytes: if self == Self::DeliverExchangeUnit {
+                configured.exchange.content_length
+            } else if self == Self::SubscribeTaskStatus {
+                request.min(MAX_STATUS_SUBSCRIPTION_BYTES)
+            } else {
+                request
+            },
+            response_max_bytes: configured.response_max_bytes(control),
+        }
+    }
+
+    /// Deliver is governed by the peer's grant and packing target. Only the
+    /// gRPC length representation bounds its encoding on the sender.
+    pub fn client_limits(self, configured: crate::TransportMessageLimits) -> MethodLimits {
+        let mut limits = self.limits(configured);
+        if self == Self::DeliverExchangeUnit {
+            limits.request_max_bytes = u32::MAX as usize;
+        }
+        limits
+    }
+
     /// Short unary control and bounded stream establishment share the
     /// Exchange connection's control positions.
     pub const fn is_exchange_control(self) -> bool {
@@ -248,31 +283,38 @@ impl RpcMethod {
     }
     pub fn is_allowed_at(self, endpoint: RpcEndpointDomain) -> bool {
         let contract = self.contract();
-        contract.endpoint == endpoint && contract.traffic != RpcTrafficClass::Retired
+        contract.endpoint == endpoint
     }
 }
 
 /// The caller proves a nonempty UpdateTask contains only closed destination
 /// facts. Mixed or ordinary domain updates remain intact on Submission; a
 /// frozen operation identity is never split into two different requests.
-pub fn operation_method(kind: OperationShape, only_close_destinations: bool) -> RpcMethod {
+pub fn operation_method(kind: OperationKind, only_close_destinations: bool) -> RpcMethod {
     use RpcMethod::{ApplyTaskControlOperations, ApplyTaskOperations};
     match kind {
-        OperationShape::RenewParticipationLease
-        | OperationShape::CancelTask
-        | OperationShape::AbortParticipation
-        | OperationShape::QuiesceParticipation
-        | OperationShape::ReleaseParticipation => ApplyTaskControlOperations,
-        OperationShape::UpdateTask if only_close_destinations => ApplyTaskControlOperations,
-        OperationShape::AcquireParticipationAdmissionTicket
-        | OperationShape::EstablishParticipation
-        | OperationShape::CreateTask
-        | OperationShape::UpdateTask
-        | OperationShape::AdvanceParticipationDomain => ApplyTaskOperations,
-        OperationShape::FetchTaskDynamicFilters => RpcMethod::FetchTaskDynamicFilters,
-        OperationShape::GetFinalTaskInfo => RpcMethod::GetFinalTaskInfo,
+        OperationKind::CancelTask
+        | OperationKind::AbortNodeExecution
+        | OperationKind::ReleaseNodeExecution => ApplyTaskControlOperations,
+        OperationKind::UpdateTask if only_close_destinations => ApplyTaskControlOperations,
+        OperationKind::CreationHeader
+        | OperationKind::CreateTask
+        | OperationKind::UpdateTask
+        | OperationKind::UpdateNodeExecution => ApplyTaskOperations,
+        OperationKind::FetchTaskDynamicFilters => RpcMethod::FetchTaskDynamicFilters,
+        OperationKind::GetFinalTaskInfo => RpcMethod::GetFinalTaskInfo,
+        OperationKind::GetFinalNodeExecutionInfo => RpcMethod::GetFinalNodeExecutionInfo,
     }
 }
+
+/// HTTP/2 probes detect a broken connection. They provide no evidence of
+/// progress on any particular subscription.
+///
+/// Both ends use these values. Their sum must stay below the default
+/// `query.remote-task.max-error-duration`. The coordinator then closes a dead
+/// connection and can resubscribe before it gives up on that Worker.
+pub const SUBSCRIPTION_KEEPALIVE_INTERVAL: std::time::Duration = std::time::Duration::from_secs(20);
+pub const SUBSCRIPTION_KEEPALIVE_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(20);
 
 #[cfg(test)]
 mod tests {
@@ -287,7 +329,7 @@ mod tests {
             .collect();
         assert_eq!(methods.len(), RPC_METHODS.len());
         for name in methods {
-            let path = format!("/novarocks.NovaRocksGrpc/{name}");
+            let path = format!("/novarocks.WorkerService/{name}");
             assert_eq!(
                 RPC_METHODS
                     .iter()
@@ -299,7 +341,7 @@ mod tests {
             assert_eq!(method.contract().path, path);
         }
         assert_eq!(
-            RpcMethod::from_path("/novarocks.NovaRocksGrpc/Unknown"),
+            RpcMethod::from_path("/novarocks.WorkerService/Unknown"),
             None
         );
     }
@@ -307,21 +349,14 @@ mod tests {
     fn endpoint_domains_do_not_fall_back() {
         assert!(RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert!(!RpcMethod::Heartbeat.is_allowed_at(RpcEndpointDomain::WorkerData));
-        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert!(RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::WorkerData));
         assert!(!RpcMethod::FetchRootResult.is_allowed_at(RpcEndpointDomain::WorkerControl));
         assert_eq!(
             RpcMethod::FetchRootResult.contract().traffic,
             RpcTrafficClass::Coordinator(CoordinatorRpcLane::ResultData)
         );
-        assert!(!RpcMethod::RetiredExchange.is_allowed_at(RpcEndpointDomain::WorkerData));
-        assert!(!RpcMethod::RetiredFetchTaskResult.is_allowed_at(RpcEndpointDomain::WorkerData));
         assert_eq!(
-            RpcMethod::RetiredFetchTaskResult.contract().traffic,
-            RpcTrafficClass::Retired
-        );
-        assert_eq!(
-            RpcMethod::from_path("/novarocks.NovaRocksGrpc/ExchangeUnary"),
+            RpcMethod::from_path("/novarocks.WorkerService/ExchangeUnary"),
             None
         );
     }
@@ -336,30 +371,6 @@ mod tests {
             RpcDirection::CoordinatorToWorker
         );
         assert_eq!(method.contract().body, RpcBodyKind::Unary);
-    }
-
-    #[test]
-    fn retired_entrypoints_remain_known_and_are_never_admitted() {
-        for (name, method) in [
-            ("Exchange", RpcMethod::RetiredExchange),
-            ("FetchResult", RpcMethod::RetiredFetchResult),
-        ] {
-            assert_eq!(
-                RpcMethod::from_path(&format!("/novarocks.NovaRocksGrpc/{name}")),
-                Some(method)
-            );
-            assert_eq!(method.contract().traffic, RpcTrafficClass::Retired);
-            for endpoint in [
-                RpcEndpointDomain::WorkerData,
-                RpcEndpointDomain::WorkerControl,
-            ] {
-                assert!(!method.is_allowed_at(endpoint));
-            }
-        }
-        assert_eq!(
-            RpcMethod::RetiredExchange.contract().body,
-            RpcBodyKind::RetiredStream
-        );
     }
 
     #[test]
@@ -394,11 +405,10 @@ mod tests {
     #[test]
     fn new_work_and_mixed_updates_never_use_urgent_control() {
         for kind in [
-            OperationShape::AcquireParticipationAdmissionTicket,
-            OperationShape::EstablishParticipation,
-            OperationShape::CreateTask,
-            OperationShape::UpdateTask,
-            OperationShape::AdvanceParticipationDomain,
+            OperationKind::CreationHeader,
+            OperationKind::CreateTask,
+            OperationKind::UpdateTask,
+            OperationKind::UpdateNodeExecution,
         ] {
             assert_eq!(
                 operation_method(kind, false),
@@ -406,11 +416,11 @@ mod tests {
             );
         }
         assert_eq!(
-            operation_method(OperationShape::UpdateTask, true),
+            operation_method(OperationKind::UpdateTask, true),
             RpcMethod::ApplyTaskControlOperations
         );
         assert_eq!(
-            operation_method(OperationShape::AbortParticipation, false),
+            operation_method(OperationKind::AbortNodeExecution, false),
             RpcMethod::ApplyTaskControlOperations
         );
     }

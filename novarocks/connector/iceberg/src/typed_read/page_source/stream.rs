@@ -36,14 +36,13 @@ use std::task::{Context, Poll};
 use futures::Stream;
 use futures::future::BoxFuture;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationExit,
-    ConnectorPreparationProgress, ConnectorTurn, Cooperate, FileReaderFirstBatch,
-    OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
+    ConnectorPageStream, ConnectorPreparationControl, ConnectorPreparationProgress, ConnectorTurn,
+    Cooperate, FileReaderFirstBatch, OwnedConnectorPageStream, PageSourceMetrics, SourcePage,
 };
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::FileCancellation;
 
-use super::super::preparation::SuccessorPreparationGroup;
+use super::super::preparation::{SuccessorPreparationGroup, first_exit_error};
 use super::{
     AdmittedSplit, IcebergPageSourceRequest, IcebergParquetPageSource,
     IcebergPartitionOnlyPageSource, ParquetSplitRequest, admit_split, partition_only_source,
@@ -58,7 +57,35 @@ pub fn create_iceberg_page_stream(
     request: IcebergPageSourceRequest<'_>,
     turn: &ConnectorTurn,
 ) -> Result<OwnedConnectorPageStream, ConnectorError> {
-    let admitted = admit_split(&request)?;
+    create_verified_stream(request, turn, None)
+}
+
+pub(in crate::typed_read) fn create_verified_stream(
+    request: IcebergPageSourceRequest<'_>,
+    turn: &ConnectorTurn,
+    verified: Option<super::VerifiedDeletes>,
+) -> Result<OwnedConnectorPageStream, ConnectorError> {
+    let mut admitted = admit_split(&request)?;
+    admitted.verified = verified;
+    // The partition fast path is possible only for an empty ordinary closure.
+    // Check even that closure against the independently pinned relation.
+    if admitted.verified.is_none()
+        && request.split.deletes().is_empty()
+        && request.delete_mode == super::DeleteEvaluationMode::ExcludeDeleted
+    {
+        use futures::FutureExt;
+        admitted.verified = Some(
+            super::VerifiedDeletes::prepare(
+                request.split,
+                &admitted.table_schema,
+                &request.relation.delete_domains,
+                &request.delete_mode,
+                None,
+            )
+            .now_or_never()
+            .expect("empty closure does not yield")?,
+        );
+    }
     if let Some(fast_path) = partition_only_source(&request, &admitted)? {
         return Ok(partition_only_page_stream(
             fast_path,
@@ -120,7 +147,7 @@ struct ParquetStreamInit {
 }
 
 impl ParquetStreamInit {
-    async fn open(self) -> Result<Box<IcebergParquetPageSource>, ConnectorError> {
+    async fn open(mut self) -> Result<Box<IcebergParquetPageSource>, ConnectorError> {
         let delete_filter = if let Some(snapshot) = &self.request.snapshot {
             Some(
                 snapshot
@@ -131,6 +158,8 @@ impl ParquetStreamInit {
                         &snapshot.domains,
                         snapshot.mode.clone(),
                         self.request.budget,
+                        &self.request.context,
+                        self.admitted.verified.take(),
                     )
                     .await?,
             )
@@ -302,24 +331,15 @@ impl ConnectorPageStream for IcebergParquetPageStream {
         let successor_control = this.successor_control;
         let pending = this.pending_preparation_control;
         Box::pin(async move {
-            let preparation = async {
-                let successor = successor_control.wait_drained();
-                let promoted = async {
-                    match &pending {
-                        Some(control) => control.wait_drained().await,
-                        None => ConnectorPreparationExit::Exited,
-                    }
-                };
-                futures::future::join(successor, promoted).await
+            let promoted = async {
+                match &pending {
+                    Some(control) => control.wait_drained().await,
+                    None => Ok(()),
+                }
             };
-            let (successor, promoted) = preparation.await;
-            if matches!(successor, ConnectorPreparationExit::Unresolved(_))
-                || matches!(promoted, ConnectorPreparationExit::Unresolved(_))
-            {
-                // Preserve unresolved exit for Driver-managed preparation.
-                return futures::future::pending().await;
-            }
-            reader
+            let (successor, promoted) =
+                futures::future::join(successor_control.wait_drained(), promoted).await;
+            first_exit_error([reader, successor, promoted])
         })
     }
 }
@@ -373,15 +393,10 @@ impl ConnectorPageStream for IcebergPartitionOnlyPageStream {
             control.request_stop();
         }
         Box::pin(async move {
-            if let Some(control) = &pending
-                && matches!(
-                    control.wait_drained().await,
-                    ConnectorPreparationExit::Unresolved(_)
-                )
-            {
-                return futures::future::pending().await;
+            match &pending {
+                Some(control) => control.wait_drained().await,
+                None => Ok(()),
             }
-            Ok(())
         })
     }
 }

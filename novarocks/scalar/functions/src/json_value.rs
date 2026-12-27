@@ -25,12 +25,14 @@ mod number;
 mod presented_number;
 mod render;
 
+pub use build::tokens::{TextScanner, Token, visit_string};
 pub use build::{Input, encode, encode_members, parse};
 pub use codec::{Container, Entries, Entry, Kind, Lookup, Node, Number, Scalar};
+pub use presented_number::encode_element_number;
 mod frame;
 pub use frame::VERSION;
 pub(crate) use number::{FixedText, java_real_decimal, number_digits, write_scalar_text};
-pub use number::{java_double_decimal, write_scalar_cast};
+pub use number::{java_double_decimal, java_double_text, write_scalar_cast};
 pub use render::{TextCursor, TextEvent, format};
 
 use crate::KernelFailure;
@@ -266,4 +268,4 @@ impl<T, R> std::ops::DerefMut for Scratch<T, R> {
 mod tests;
 
 #[cfg(test)]
-pub(crate) use tests::test_array;
+pub(crate) use crate::testkit::json_array as test_array;

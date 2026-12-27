@@ -17,7 +17,9 @@
 
 //! Complete take probes borrow the actual production expression host. Test
 //! ledgers are diagnostics, never an alternative allocator or capacity wallet.
-use super::MemTracker;
+
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
 use arrow::array::{
     Array, ArrayRef, DictionaryArray, Int8Array, Int16Array, Int32Array, Int64Array,
@@ -52,13 +54,13 @@ enum Event {
 }
 struct Host {
     inner: Arc<dyn AggregateStateAllocator>,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     events: Mutex<Vec<Event>>,
     allocations: Mutex<usize>,
     refusal: Option<(usize, KernelFailure)>,
 }
 impl Host {
-    fn new(tracker: Arc<MemTracker>, refusal: Option<(usize, KernelFailure)>) -> Arc<Self> {
+    fn new(tracker: Arc<LayoutProbe>, refusal: Option<(usize, KernelFailure)>) -> Arc<Self> {
         Arc::new(Self {
             inner: expression_allocation_host(Arc::clone(&tracker)),
             tracker,
@@ -145,12 +147,12 @@ impl OpaqueAllocationHost for Host {
     }
 }
 struct Control {
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     trace: Mutex<Vec<(u32, i64)>>,
     refusal: Option<(usize, KernelFailure)>,
 }
 impl Control {
-    fn new(tracker: Arc<MemTracker>, refusal: Option<(usize, KernelFailure)>) -> Self {
+    fn new(tracker: Arc<LayoutProbe>, refusal: Option<(usize, KernelFailure)>) -> Self {
         Self {
             tracker,
             trace: Mutex::new(Vec::new()),
@@ -190,9 +192,8 @@ fn causes() -> [KernelFailure; 7] {
         KernelFailure::InstanceFailed,
     ]
 }
-fn tracker() -> Arc<MemTracker> {
-    let root = MemTracker::new_root("child-table-test-parent");
-    MemTracker::new_child("child-table-test-child", &root)
+fn tracker() -> Arc<LayoutProbe> {
+    LayoutProbe::new("child-table-test-child")
 }
 
 fn assert_released(host: &Host) {
@@ -362,7 +363,7 @@ fn by_copy_joint_take_real_host_capacity_denial_rolls_back_full_copy_scope() {
     assert!(peak > 1);
     assert_released(&host);
     let tr = tracker();
-    tr.install_limit_once(peak - 1).unwrap();
+    tr.reject_above(peak - 1);
     let host = Host::new(tr.clone(), None);
     let control = Control::new(tr, None);
     let Err(CopyOperationError::Control(refusal)) =

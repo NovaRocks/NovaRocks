@@ -19,7 +19,7 @@ use std::{error::Error, fmt};
 
 use bytes::Bytes;
 
-use crate::{CatalogHandle, ConnectorProviderId, ConnectorReadRelationKind};
+use crate::{CatalogHandle, ConnectorName, ConnectorReadRelationKind};
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum ConnectorCodecCategory {
@@ -34,7 +34,7 @@ pub enum ConnectorCodecCategory {
 
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum ConnectorCodecContractError {
-    ProviderMismatch,
+    ConnectorMismatch,
     CatalogMismatch,
     CategoryMismatch,
 }
@@ -50,26 +50,26 @@ impl Error for ConnectorCodecContractError {}
 // Design: ADR-0308 (docs/adr/ADR-0308-scope-native-execution-formats-to-the-release.md)
 #[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub struct ConnectorEnvelopeHeader {
-    provider_id: ConnectorProviderId,
+    connector_name: ConnectorName,
     catalog: CatalogHandle,
     category: ConnectorCodecCategory,
 }
 
 impl ConnectorEnvelopeHeader {
     pub const fn new(
-        provider_id: ConnectorProviderId,
+        connector_name: ConnectorName,
         catalog: CatalogHandle,
         category: ConnectorCodecCategory,
     ) -> Self {
         Self {
-            provider_id,
+            connector_name,
             catalog,
             category,
         }
     }
 
-    pub const fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider_id
+    pub const fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
     }
 
     pub const fn catalog(&self) -> &CatalogHandle {
@@ -82,15 +82,15 @@ impl ConnectorEnvelopeHeader {
 
     pub fn validate_expected<E>(
         &self,
-        provider_id: &ConnectorProviderId,
+        connector_name: &ConnectorName,
         catalog: &CatalogHandle,
         category: ConnectorCodecCategory,
     ) -> Result<(), E>
     where
         E: From<ConnectorCodecContractError>,
     {
-        if &self.provider_id != provider_id {
-            return Err(ConnectorCodecContractError::ProviderMismatch.into());
+        if &self.connector_name != connector_name {
+            return Err(ConnectorCodecContractError::ConnectorMismatch.into());
         }
         if &self.catalog != catalog {
             return Err(ConnectorCodecContractError::CatalogMismatch.into());
@@ -158,23 +158,23 @@ impl ConnectorReadRelationPayload {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::{CatalogVersion, ConnectorInstanceId};
+    use crate::{CatalogName, CatalogVersion};
 
     #[test]
     fn header_validation_preserves_typed_mismatch_reason() {
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+        let connector = ConnectorName::parse("iceberg").unwrap();
         let catalog = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         );
         let header = ConnectorEnvelopeHeader::new(
-            provider.clone(),
+            connector.clone(),
             catalog.clone(),
             ConnectorCodecCategory::ReadTable,
         );
         assert_eq!(
             header.validate_expected::<ConnectorCodecContractError>(
-                &provider,
+                &connector,
                 &catalog,
                 ConnectorCodecCategory::ReadView,
             ),

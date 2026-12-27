@@ -98,3 +98,14 @@ DV，再演进当前 spec。NovaRocks 从两个旧文件各删一行。
 历史 list/manifest 和内容对象均与前置收据逐项比较。两个阶段使用同一
 私有 namespace，输出各自的 Spark 日志、真实 class 来源、运行身份与哈希
 验证过的对象。SQL 和 Java 的行袋均根据固定输入手算。
+
+## 大读载荷场景
+
+在对应私有 REST 环境用 `run.sh --mode large-default --output <新目录>` 生成默认组。模式
+`large-expanded` 只生成相同静态列和行，`large-replay` 只生成动态重放表。三组使用各自的真实表 UUID、快照和文件。
+`receipt.json` 的 `large_reads` 记录 Java 独立扫描行袋、逐数据文件删除适用序号和固定的表身份。
+`artifacts` 保存原始 metadata、manifest list、manifest 和 Parquet 文件摘要与本地副本。
+
+动态分区是实际存储的字符串列。所有删除键均落在数据键范围内，只有最后一个文件命中键 0。
+每个数据文件保留两行不同 ID 的相同值。文件数、实际消息字节、出队和投递分别在 Java 输入和
+System 场景中核对。输入规模只用于构造候选数据，不能证明节点分配、跨窗或重放。

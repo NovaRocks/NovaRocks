@@ -23,6 +23,8 @@ use novarocks_memory::protection::{
 #[test]
 fn worker_projects_headroom_and_the_administrator_query_limit() {
     let layout = WorkerMemoryLayout::new(1_024, Some(256), Some(192)).unwrap();
+    let cached = WorkerMemoryLayout::with_cache_budget(1_024, Some(256), Some(192), 512).unwrap();
+    assert_eq!(enforced_protections(cached), enforced_protections(layout));
 
     assert_eq!(
         enforced_protections(layout),
@@ -52,7 +54,14 @@ fn worker_projects_headroom_and_the_administrator_query_limit() {
     assert_eq!(worker[1].metered, MeteredMemory::QueryTotalMemory);
     let coordinator = unavailable_protections(ExecutionHost::Coordination);
     assert_eq!(coordinator[0].scope, ProtectionScope::QueryOnProcess);
-    assert_eq!(&coordinator[1..], worker);
+    assert_eq!(coordinator.len(), 1);
+    let protections = novarocks_memory::protection::cluster_protections(100, 200);
+    for (offer, gap) in protections.iter().zip(worker) {
+        assert_eq!(offer.scope, gap.scope);
+        assert_eq!(offer.metered, gap.metered);
+        assert_eq!(offer.enforcement, ProtectionEnforcement::QueryGrowthCap);
+    }
+    assert_eq!(protections.map(|offer| offer.bytes), [100, 200]);
 }
 
 #[test]
@@ -66,7 +75,7 @@ fn defaults_round_down_against_the_process_bound() {
         let layout = WorkerMemoryLayout::new(bound, None, None).unwrap();
         assert_eq!(layout.process_bound_bytes(), bound);
         assert_eq!(layout.headroom_bytes(), expected);
-        assert_eq!(layout.node_query_limit_bytes().get(), expected);
+        assert_eq!(layout.query_memory_limit_per_node_bytes().get(), expected);
         assert_eq!(layout.cache_budget_bytes(), 0);
         assert_eq!(layout.pool_capacity_bytes(), bound - expected);
     }
@@ -88,12 +97,59 @@ fn headroom_and_positive_query_limit_must_fit_the_process() {
             Err(WorkerMemoryLayoutError::ExceedsProcessBound {
                 process_bound_bytes: 10,
                 headroom_bytes: headroom,
-                node_query_limit_bytes: limit,
+                cache_budget_bytes: 0,
+                query_memory_limit_per_node_bytes: limit,
             })
         );
     }
     assert_eq!(
         WorkerMemoryLayout::new(10, Some(0), Some(0)),
+        Err(WorkerMemoryLayoutError::ZeroQueryLimit)
+    );
+}
+
+#[test]
+fn cache_reservation_preserves_process_based_defaults() {
+    let disabled = WorkerMemoryLayout::new(1_080_000_000, None, None).unwrap();
+    assert_eq!(disabled.pool_capacity_bytes(), 756_000_000);
+    assert_eq!(
+        WorkerMemoryLayout::with_cache_budget(1_080_000_000, None, None, 0).unwrap(),
+        disabled
+    );
+    let cached =
+        WorkerMemoryLayout::with_cache_budget(1_080_000_000, None, None, 67_108_864).unwrap();
+    assert_eq!(cached.headroom_bytes(), 324_000_000);
+    assert_eq!(
+        cached.query_memory_limit_per_node_bytes().get(),
+        324_000_000
+    );
+    assert_eq!(cached.cache_budget_bytes(), 67_108_864);
+    assert_eq!(cached.pool_capacity_bytes(), 688_891_136);
+}
+
+#[test]
+fn cache_reservation_must_leave_room_for_the_entire_query_limit() {
+    let exact = WorkerMemoryLayout::with_cache_budget(100, Some(25), Some(50), 25).unwrap();
+    assert_eq!(exact.pool_capacity_bytes(), 50);
+    for (headroom, query, cache) in [
+        (25, 50, 26),
+        (25, 75, 1),
+        (101, 1, 1),
+        (25, 1, 76),
+        (1, 1, u64::MAX),
+    ] {
+        assert_eq!(
+            WorkerMemoryLayout::with_cache_budget(100, Some(headroom), Some(query), cache),
+            Err(WorkerMemoryLayoutError::ExceedsProcessBound {
+                process_bound_bytes: 100,
+                headroom_bytes: headroom,
+                query_memory_limit_per_node_bytes: query,
+                cache_budget_bytes: cache,
+            })
+        );
+    }
+    assert_eq!(
+        WorkerMemoryLayout::with_cache_budget(100, Some(25), Some(0), 1),
         Err(WorkerMemoryLayoutError::ZeroQueryLimit)
     );
 }

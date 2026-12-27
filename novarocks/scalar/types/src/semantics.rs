@@ -73,6 +73,7 @@ impl AggregateStateInterpretation {
 pub enum SemanticParameterKey {
     StatementStartUtc,
     TimeZone,
+    Locale,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
@@ -105,6 +106,10 @@ impl SemanticParameterRef {
         id: SemanticParameterId::new(5),
         expected_key: SemanticParameterKey::TimeZone,
     };
+    pub const STATEMENT_LOCALE: Self = Self {
+        id: SemanticParameterId::new(6),
+        expected_key: SemanticParameterKey::Locale,
+    };
 }
 
 pub const MAX_SEMANTIC_PARAMETERS: usize = 4096;
@@ -133,11 +138,22 @@ impl StatementStartUtc {
     }
 }
 
+/// A statement's frozen language for localized temporal text. Unsupported
+/// tags are semantic values, so unrelated expressions remain usable.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum TemporalLocale {
+    English,
+    Chinese,
+    French,
+    Unsupported,
+}
+
 /// The exact time facts resolved at the original statement admission.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct StatementTimeEnvironment {
     pub start: StatementStartUtc,
     pub zone: crate::TimeZoneKey,
+    pub locale: TemporalLocale,
 }
 
 impl StatementTimeEnvironment {
@@ -149,6 +165,7 @@ impl StatementTimeEnvironment {
                 Some(SemanticParameterValue::StatementStartUtc(self.start))
             }
             SemanticParameterKey::TimeZone => Some(SemanticParameterValue::TimeZone(self.zone)),
+            SemanticParameterKey::Locale => Some(SemanticParameterValue::Locale(self.locale)),
         }
     }
 }
@@ -161,6 +178,7 @@ pub enum SemanticParameterValue {
     StatementStartUtc(StatementStartUtc),
     /// The exact zone identity in the frozen rule index.
     TimeZone(crate::TimeZoneKey),
+    Locale(TemporalLocale),
 }
 
 impl SemanticParameterValue {
@@ -168,6 +186,7 @@ impl SemanticParameterValue {
         match self {
             Self::StatementStartUtc(_) => SemanticParameterKey::StatementStartUtc,
             Self::TimeZone(_) => SemanticParameterKey::TimeZone,
+            Self::Locale(_) => SemanticParameterKey::Locale,
         }
     }
 }
@@ -671,7 +690,15 @@ mod tests {
         assert_eq!((start.seconds(), start.nanos()), (-1, 987_654_321));
         assert!(StatementStartUtc::try_new(0, 1_000_000_000).is_none());
         let zone = crate::TimeZoneKey::parse("America/New_York").unwrap();
-        let env = StatementTimeEnvironment { start, zone };
+        let env = StatementTimeEnvironment {
+            start,
+            zone,
+            locale: TemporalLocale::French,
+        };
+        assert_eq!(
+            env.parameter(SemanticParameterKey::Locale),
+            Some(SemanticParameterValue::Locale(TemporalLocale::French))
+        );
         assert_eq!(
             env.parameter(SemanticParameterKey::StatementStartUtc),
             Some(SemanticParameterValue::StatementStartUtc(start))

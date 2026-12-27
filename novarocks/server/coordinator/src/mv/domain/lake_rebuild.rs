@@ -26,10 +26,6 @@ use novarocks_connector_types::ConnectorCurrentView;
 use novarocks_mv::persistence::{
     documents::MvDocumentError, keyed_documents::MvKeyedObservedCurrentDocuments,
 };
-use novarocks_mv::readiness::{
-    MvCurrentProjectionRequest, MvKeyedCurrentProjectionSource, MvProjectionError,
-    MvProjectionErrorKind,
-};
 
 pub(crate) fn current_for_observed_storage(
     planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
@@ -111,56 +107,4 @@ pub(crate) fn named_document_view(
     let documents = planning.derive_document_storage_lease()?;
     let view = documents.project_keyed_documents_from_observed(metadata, context)?;
     Ok(view.roots.contains_key(MV_DOCUMENT_OWNER).then_some(view))
-}
-
-/// Re-read the exact object under the original planning pin only on a cache miss.
-pub(crate) struct IdentityObservation {
-    pub(crate) planning: ConnectorControlPlanningPin,
-    pub(crate) public: std::sync::Arc<ConnectorCurrentView>,
-    pub(crate) target: novarocks_mv::management::ManagedMvTarget,
-}
-
-#[async_trait::async_trait]
-impl MvKeyedCurrentProjectionSource for IdentityObservation {
-    async fn observe_current_keyed(
-        &self,
-        request: MvCurrentProjectionRequest,
-    ) -> Result<MvKeyedObservedCurrentDocuments, MvProjectionError> {
-        let conflict = || {
-            MvProjectionError::new(
-                MvProjectionErrorKind::SourceConflict,
-                "MV identity changed during cold observation",
-            )
-        };
-        if request.catalog() != self.target.catalog()
-            || self
-                .planning
-                .binding()
-                .catalog_handle()
-                .map_err(MvDocumentError::from)?
-                != self.target.catalog()
-        {
-            return Err(conflict());
-        }
-        let context = crate::connector::context_for_planning_pin_typed(
-            &self.planning,
-            request.context().clone(),
-        )
-        .map_err(MvDocumentError::from)?;
-        let documents = self
-            .planning
-            .derive_document_storage_lease()
-            .map_err(MvDocumentError::from)?;
-        let keyed = super::staged_create::keyed_request(
-            &documents,
-            self.target.table().clone(),
-            self.target.object_id().clone(),
-            context,
-        );
-        let observed = reread_view_storage(&documents, keyed, &self.public).await?;
-        if observed.management_target != self.target {
-            return Err(conflict());
-        }
-        Ok(observed)
-    }
 }

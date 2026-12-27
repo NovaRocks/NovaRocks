@@ -15,14 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Required parent data and host invariants of a compiled table invocation.
+//! Typed failures of compiled table input and Arrow assembly.
 use crate::runtime::task::{ExecutionFailure, ExecutionReason};
-use novarocks_failure_types::{
-    FailureClass, FailureFact, FailureProjection, RepresentationBoundary, RepresentationFacts,
-    RepresentationLayout, domain,
-};
-use novarocks_functions::{RowDataError, TableCapacityRequirements, TableStepCapacity};
-use std::{error::Error, fmt, num::NonZeroU16};
+use novarocks_failure_types::{FailureClass, FailureFact, FailureProjection};
+use std::{error::Error, fmt};
 
 #[derive(Debug)]
 pub(super) struct CompiledTableFailure {
@@ -31,33 +27,9 @@ pub(super) struct CompiledTableFailure {
 }
 #[derive(Debug)]
 pub(super) enum CompiledTableFailureKind {
-    ParentData {
-        row: usize,
-        cause: RowDataError,
-    },
-    Capacity {
-        required: TableCapacityRequirements,
-        granted: TableStepCapacity,
-    },
-    ParentErrorOrdinal {
-        ordinal: usize,
-    },
-    RowAfterCompletion {
-        parent: usize,
-    },
-    DuplicateCompletion {
-        parent: usize,
-    },
-    IncompleteParents {
-        first: usize,
-    },
     Arrow {
-        result: Option<usize>,
+        outer: usize,
         cause: arrow::error::ArrowError,
-    },
-    OutputExtent {
-        prefix: usize,
-        additional: usize,
     },
     InputPort,
     InputValueBindings,
@@ -67,31 +39,8 @@ impl fmt::Display for CompiledTableFailure {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         write!(f, "compiled TableFunction at local node {} ", self.node)?;
         match &self.reason {
-            CompiledTableFailureKind::ParentData { row, cause } => {
-                write!(f, "failed at batch row {row}: {cause}")
-            }
-            CompiledTableFailureKind::Capacity { required, granted } => write!(
-                f,
-                "table cursor requires {required:?} beyond its full step grant {granted:?}"
-            ),
-            CompiledTableFailureKind::ParentErrorOrdinal { ordinal } => write!(
-                f,
-                "reported parent error ordinal {ordinal} outside its invocation"
-            ),
-            CompiledTableFailureKind::RowAfterCompletion { parent } => {
-                write!(f, "produced a row after parent {parent} completed")
-            }
-            CompiledTableFailureKind::DuplicateCompletion { parent } => {
-                write!(f, "completed parent {parent} twice")
-            }
-            CompiledTableFailureKind::IncompleteParents { first } => {
-                write!(f, "ended before parent {first} completed")
-            }
-            CompiledTableFailureKind::Arrow { result, cause } => {
-                write!(f, "result {result:?} Arrow assembly failed: {cause}")
-            }
-            CompiledTableFailureKind::OutputExtent { .. } => {
-                f.write_str("output row count exceeds the host range")
+            CompiledTableFailureKind::Arrow { outer, cause } => {
+                write!(f, "outer column {outer} Arrow assembly failed: {cause}")
             }
             CompiledTableFailureKind::InputPort => {
                 f.write_str("input differs from its frozen input port")
@@ -106,7 +55,6 @@ impl fmt::Display for CompiledTableFailure {
 impl Error for CompiledTableFailure {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match &self.reason {
-            CompiledTableFailureKind::ParentData { cause, .. } => Some(cause),
             CompiledTableFailureKind::Arrow { cause, .. } => Some(cause),
             _ => None,
         }
@@ -116,33 +64,9 @@ impl FailureProjection for CompiledTableFailure {
     fn failure_fact(&self) -> FailureFact {
         use CompiledTableFailureKind::*;
         let reason = match &self.reason {
-            ParentData { cause, .. } => return cause.failure_fact(),
-            Capacity { .. } => ExecutionReason::TableCursorCapacity,
-            ParentErrorOrdinal { .. } => ExecutionReason::TableCursorErrorOrdinal,
-            RowAfterCompletion { .. } => ExecutionReason::TableCursorRowAfterCompletion,
-            DuplicateCompletion { .. } => ExecutionReason::TableCursorDuplicateCompletion,
-            IncompleteParents { .. } => ExecutionReason::TableCursorIncompleteParents,
-            Arrow { .. } => ExecutionReason::TableCursorArrow,
-            OutputExtent { prefix, additional } => {
-                return FailureFact::new(
-                    FailureClass::Representation,
-                    ExecutionReason::TableCursorOutputExtent.reason(),
-                )
-                .with_representation(RepresentationFacts {
-                    boundary: RepresentationBoundary::SingleOutput,
-                    layout: RepresentationLayout {
-                        domain: domain::EXECUTION,
-                        code: NonZeroU16::new(5).unwrap(),
-                    },
-                    required: (*prefix as u128)
-                        .checked_add(*additional as u128)
-                        .and_then(|rows| u64::try_from(rows).ok()),
-                    extent_limit: None,
-                    representable_prefix: None,
-                });
-            }
-            InputPort | InputValueBindings => ExecutionReason::TableCursorInputPort,
-            AlreadyFailed => ExecutionReason::TableCursorAlreadyFailed,
+            Arrow { .. } => ExecutionReason::TableArrow,
+            InputPort | InputValueBindings => ExecutionReason::TableInputPort,
+            AlreadyFailed => ExecutionReason::TableAlreadyFailed,
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
     }
@@ -150,47 +74,5 @@ impl FailureProjection for CompiledTableFailure {
 impl From<CompiledTableFailure> for ExecutionFailure {
     fn from(cause: CompiledTableFailure) -> Self {
         Self::from_domain(cause)
-    }
-}
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_functions::DataFailureReason;
-    #[test]
-    fn parent_data_keeps_row_reason_and_source_while_host_extent_stays_representation() {
-        let row = RowDataError::with_reason(
-            3,
-            DataFailureReason::NumericOutOfRange,
-            "encoding diagnostic",
-        );
-        let expected = row.failure_fact();
-        let failure = CompiledTableFailure {
-            node: 9,
-            reason: CompiledTableFailureKind::ParentData {
-                row: 17,
-                cause: row,
-            },
-        };
-        assert_eq!(failure.failure_fact(), expected);
-        let source = failure
-            .source()
-            .unwrap()
-            .downcast_ref::<RowDataError>()
-            .unwrap();
-        assert_eq!(source.selected_ordinal(), 3);
-        assert_eq!(source.reason(), DataFailureReason::NumericOutOfRange);
-        assert!(failure.to_string().contains("batch row 17"));
-        let extent = CompiledTableFailure {
-            node: 9,
-            reason: CompiledTableFailureKind::OutputExtent {
-                prefix: usize::MAX,
-                additional: 1,
-            },
-        };
-        assert_eq!(extent.failure_fact().class(), FailureClass::Representation);
-        assert_eq!(
-            extent.failure_fact().representation().unwrap().extent_limit,
-            None
-        );
     }
 }

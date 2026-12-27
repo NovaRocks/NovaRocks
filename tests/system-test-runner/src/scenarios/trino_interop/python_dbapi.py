@@ -31,6 +31,15 @@ CANCEL_SQL = ("SELECT sequential_number, rpad('', 1024 + sequential_number, 'q')
 CONTINUATION_URI = re.compile(r"""(?:https?://[^/\s'"<>]+)?/v1/statement/(?:queued|executing)/[^\s'"<>]+""")
 
 
+class Mismatch(Exception):
+    pass
+
+
+def compare(condition, message):
+    if not condition:
+        raise Mismatch(message)
+
+
 def require(condition, message):
     if not condition:
         raise RuntimeError(message)
@@ -69,9 +78,12 @@ def run(args, remaining):
         "version": version("trino"),
         "interpreter": sys.executable,
         "python_version": platform.python_version(),
+        "implementation": sys.implementation.name,
+        "major_minor": ".".join(map(str, sys.version_info[:2])),
         "os": platform.freedesktop_os_release().get("PRETTY_NAME"),
     }
     expected = {key: getattr(args, key) for key in ("abi", "platform", "version", "interpreter")}
+    expected.update(implementation="cpython", major_minor=args.python_version)
     publish(args.output, "interpreter", {"expected": expected, "observed": observed})
     require(all(observed[key] == value for key, value in expected.items()),
             "actual released-client interpreter does not match its resolved input")
@@ -83,7 +95,7 @@ def run(args, remaining):
                                request_timeout=min(30, remaining()))
     cursor = None
     action_id = None
-    primary, cleanup_errors = None, []
+    primary, cleanup_errors, failures = None, [], []
     try:
         with connection.cursor() as positive:
             positive.execute(POSITIVE_SQL)
@@ -91,7 +103,7 @@ def run(args, remaining):
             second = positive.fetchmany(1)
             end = positive.fetchmany(1)
             expected_rows = [[7, Decimal("12.30")], [9, None]]
-            require(first + second == expected_rows and end == []
+            compare(first + second == expected_rows and end == []
                     and type(first[0][0]) is int and type(second[0][0]) is int
                     and type(first[0][1]) is Decimal and first[0][1].as_tuple().exponent == -2,
                     "released Python cursor returned different values, types, order or exhaustion")
@@ -103,7 +115,7 @@ def run(args, remaining):
         cursor = connection.cursor()
         cursor.execute(CANCEL_SQL)
         row = cursor.fetchone()
-        require(row == [1, "q" * 1025], "original released-client cursor did not yield its expected first row")
+        compare(row == [1, "q" * 1025], "original released-client cursor did not yield its expected first row")
         action_id = cursor.query_id
         require(bool(action_id), "original released-client cursor did not report its query ID")
         publish(args.handoff, "cursor", {"id": action_id, "first_row": [row[0], {"length": len(row[1]), "fill": "q"}]})
@@ -129,6 +141,9 @@ def run(args, remaining):
                 "explicit cancellation did not produce the original terminal result")
     except Exception as error:
         primary = failure_detail(error)
+        source = "assertion" if isinstance(error, Mismatch) else "service" if isinstance(
+            error, requests.RequestException) else "driver"
+        failures.append({"phase": "cursor", "source": source})
     finally:
         cleanup_offset = len(session.requests)
         for owner in (cursor, connection, session):
@@ -139,12 +154,12 @@ def run(args, remaining):
                     cleanup_errors.append(failure_detail(error))
         publish(args.output, "cleanup", {"complete": not cleanup_errors, "errors": cleanup_errors,
                                          "deletes": session.cancellation_receipts(action_id, cleanup_offset) if action_id else []})
-    return primary, cleanup_errors
+    return primary, cleanup_errors, failures
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    for argument in ("version", "platform", "abi", "interpreter", "nova", "user"):
+    for argument in ("version", "python-version", "platform", "abi", "interpreter", "nova", "user"):
         parser.add_argument("--" + argument, required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--handoff", type=Path, required=True)
@@ -153,13 +168,16 @@ def main():
     deadline = time.monotonic() + args.remaining
     args.output.mkdir(exist_ok=False)
     try:
-        primary, cleanup = run(args, lambda: max(0, deadline - time.monotonic()))
+        primary, cleanup, failures = run(args, lambda: max(0, deadline - time.monotonic()))
     except Exception as error:
-        primary, cleanup = failure_detail(error), []
+        primary, cleanup, failures = failure_detail(error), [], [{"phase": "setup", "source": "preparation"}]
         if not (args.output / "cleanup.json").is_file():
+            cleanup.append("cursor cleanup was not observed")
             publish(args.output, "cleanup", {"complete": False, "errors": ["cursor cleanup was not observed"]})
+    if cleanup:
+        failures.append({"phase": "client-close", "source": "cleanup"})
     status = "FAIL" if primary or cleanup else "PASS"
-    publish(args.output, "result", {"status": status, "error": primary, "cleanup_errors": cleanup})
+    publish(args.output, "result", {"status": status, "exit": int(status != "PASS"), "failures": failures, "error": primary, "cleanup_errors": cleanup})
     if primary:
         print(primary, file=sys.stderr)
     return int(status != "PASS")

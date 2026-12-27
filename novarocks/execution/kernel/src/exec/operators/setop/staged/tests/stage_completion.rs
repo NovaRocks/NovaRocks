@@ -231,3 +231,134 @@ fn changing_dictionary_codes_and_bottom_nulls_preserve_owned_view_keys() {
     assert_eq!(results, ["alpha", "gamma"]);
     range.complete_after_output().unwrap();
 }
+
+#[test]
+fn sparse_tail_combines_partitions_only_within_the_claim_and_settles_after_delivery() {
+    use crate::exec::pipeline::{
+        driver_step::{DriverStep, DriverTurn, WorkPages},
+        operator::Operator,
+        shape::SourceDrain,
+        step::NextStep,
+    };
+    use novarocks_connector_api::connector::ScanOutputPolicy;
+    use std::num::{NonZeroU32, NonZeroU64};
+
+    for (rows, empty, withdraw) in [
+        (1800, false, false),
+        (900, false, false),
+        (1800, true, false),
+        (1800, false, true),
+    ] {
+        let ty = FunctionValueType::new(DataType::Int32, false);
+        let fixture = Fixture::new(SetOpKind::Intersect, &ty, 1);
+        // A dense integer domain uses a single direct table. Widely spaced
+        // keys exercise the hash partitions used by parallel finalizers.
+        let keys = |range: std::ops::Range<i32>| {
+            Arc::new(Int32Array::from_iter_values(range.map(|i| i * 1_000_000)))
+        };
+        fixture.input(0, keys(0..900));
+        fixture.input(1, keys(900..1800));
+        fixture.finalize(&mut fixture.workers());
+        let published = fixture.frame.completion.published().unwrap().unwrap();
+        let view = &published.artifact.keys.view;
+        let mut partitions =
+            (0..view.partition_count()).filter(|&p| view.key_count(p).unwrap() > 0);
+        let first = partitions.next().unwrap();
+        let last = partitions
+            .next_back()
+            .expect("multiple populated partitions");
+        let key = |p, i| {
+            let column = view
+                .export_partition_range(
+                    p,
+                    i..i + 1,
+                    |_| Ok(true),
+                    std::slice::from_ref(&ty),
+                    &fixture.work(),
+                )
+                .unwrap();
+            column.arrays()[0]
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .value(0)
+        };
+        let wanted = [key(first, 0), key(last, view.key_count(last).unwrap() - 1)];
+        for (slot, value) in wanted.into_iter().enumerate() {
+            fixture.probe(
+                0,
+                slot,
+                Arc::new(Int32Array::from(vec![if empty { -1 } else { value }])),
+            );
+        }
+        let mut tail = fixture.tail_operator();
+        let error = fixture.runtime.error_state();
+        let pages = WorkPages::new(ScanOutputPolicy {
+            max_rows: NonZeroU32::new(rows).unwrap(),
+            soft_target_new_column_bytes: 1 << 20,
+        });
+        let drive = |op: &mut dyn Operator, drain| {
+            let mut turn = DriverTurn::with_pages(NonZeroU64::MIN, pages);
+            let mut conversion = novarocks_value_arrays::decode::ValueConversionContext::default();
+            op.drive(
+                &mut DriverStep::new(&error, &mut turn, &mut conversion).with_source_drain(drain),
+            )
+            .unwrap()
+        };
+        let mut output = Vec::new();
+        for claim in 0..1800 / rows {
+            let mut step = drive(tail.as_mut(), false);
+            assert!(step.output.is_none());
+            if withdraw {
+                fixture.handoff.close_consumer(0);
+                fixture.handoff.close_consumer(1);
+                let end = drive(tail.as_mut(), true);
+                assert!(matches!(end.next, NextStep::Finished));
+                assert!(end.output.is_none());
+                break;
+            }
+            for _ in 0..=view.partition_count() {
+                if matches!(tail.source_drain().unwrap(), Some(SourceDrain::Settle)) {
+                    break;
+                }
+                assert!(matches!(
+                    tail.source_drain().unwrap(),
+                    Some(SourceDrain::Ready)
+                ));
+                assert!(!fixture.frame.tails_drained().unwrap());
+                step = drive(tail.as_mut(), true);
+                if let Some(chunk) = step.output {
+                    output.push(chunk.len());
+                }
+            }
+            assert!(matches!(
+                tail.source_drain().unwrap(),
+                Some(SourceDrain::Settle)
+            ));
+            assert!(!fixture.frame.tails_drained().unwrap());
+            assert!(drive(tail.as_mut(), true).output.is_none());
+            if claim + 1 < 1800 / rows {
+                assert!(matches!(
+                    tail.source_drain().unwrap(),
+                    Some(SourceDrain::Intake)
+                ));
+                assert!(drive(tail.as_mut(), true).output.is_none());
+                assert!(matches!(
+                    tail.source_drain().unwrap(),
+                    Some(SourceDrain::Intake)
+                ));
+            }
+        }
+        if !withdraw {
+            assert!(fixture.frame.tails_drained().unwrap());
+        }
+        let expected = if empty || withdraw {
+            vec![]
+        } else if rows == 900 {
+            vec![1, 1]
+        } else {
+            vec![2]
+        };
+        assert_eq!(output, expected);
+    }
+}

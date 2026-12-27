@@ -162,7 +162,7 @@ pub struct StagedWriteContext {
     file_io: novarocks_iceberg::iceberg::io::FileIO,
     writer_schema: SchemaRef,
     annotated_schema: arrow::datatypes::SchemaRef,
-    temporal_storage: Option<Box<[crate::temporal::TemporalReadProjection]>>,
+    temporal_storage: Option<Arc<[crate::temporal::TemporalReadProjection]>>,
     resources: Option<ConnectorExecutionResources>,
     /// Target table partition spec id reported in sink commit metadata. The
     /// staged writer may use synthetic metadata for schema/partition binding,
@@ -212,13 +212,13 @@ impl StagedWriteContext {
     }
 
     pub fn from_parts_with_partition_spec_id(
-        metadata: novarocks_iceberg::iceberg::spec::TableMetadata,
+        metadata: impl Into<Arc<TableMetadata>>,
         file_io: novarocks_iceberg::iceberg::io::FileIO,
         writer_schema: SchemaRef,
         annotated_schema: arrow::datatypes::SchemaRef,
         partition_spec_id: i32,
     ) -> Result<Self, String> {
-        let metadata = Arc::new(metadata);
+        let metadata = metadata.into();
         Ok(Self {
             metadata,
             file_io,
@@ -249,7 +249,7 @@ impl StagedWriteContext {
 
     pub(super) fn with_temporal_storage(
         mut self,
-        temporals: Box<[crate::temporal::TemporalReadProjection]>,
+        temporals: Arc<[crate::temporal::TemporalReadProjection]>,
     ) -> Self {
         self.temporal_storage = Some(temporals);
         self

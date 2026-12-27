@@ -16,14 +16,37 @@
 // under the License.
 
 //! The FE's typed deployment input for new sessions and RESET.
+use super::super::ClusterMemoryLimits;
 use super::*;
+use crate::statement_workers::WorkerWaitPolicy;
+use novarocks_sql::compiler::{
+    JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings,
+};
+use std::num::NonZeroU32;
 
 #[derive(Clone, Debug)]
 pub struct SessionPropertyBaseline {
+    pub(super) cluster_memory: ClusterMemoryLimits,
+    pub(super) user_memory_visibility: SessionPropertyDefaultVisibility,
+    pub(super) total_memory_visibility: SessionPropertyDefaultVisibility,
     pub(super) query_max_run_time: Duration,
     pub(super) query_max_run_time_display: String,
+    pub(super) query_max_planning_time: PlanningTimeLimit,
+    pub(super) query_max_planning_time_visibility: SessionPropertyDefaultVisibility,
+    pub(super) worker_wait: WorkerWaitPolicy,
+    pub(super) required_workers_visibility: SessionPropertyDefaultVisibility,
+    pub(super) required_workers_max_wait_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth: i32,
     pub(super) enable_dynamic_filtering: bool,
+    pub(super) join_distribution_type: JoinDistributionType,
+    pub(super) join_distribution_type_visibility: SessionPropertyDefaultVisibility,
+    pub(super) join_reordering_strategy: JoinReorderingStrategy,
+    pub(super) join_reordering_strategy_visibility: SessionPropertyDefaultVisibility,
+    pub(super) max_reordered_joins: usize,
+    pub(super) max_reordered_joins_visibility: SessionPropertyDefaultVisibility,
+    pub(super) join_max_broadcast_table_size_bytes: u64,
+    pub(super) join_max_broadcast_table_size_display: String,
+    pub(super) join_max_broadcast_table_size_visibility: SessionPropertyDefaultVisibility,
     pub(super) query_max_run_time_visibility: SessionPropertyDefaultVisibility,
     pub(super) max_recursion_depth_visibility: SessionPropertyDefaultVisibility,
     pub(super) enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility,
@@ -58,14 +81,123 @@ impl SessionPropertyBaseline {
             });
         }
         Ok(Self {
+            cluster_memory: ClusterMemoryLimits::default(),
+            user_memory_visibility: SessionPropertyDefaultVisibility::Public,
+            total_memory_visibility: SessionPropertyDefaultVisibility::Public,
             query_max_run_time: Duration::from_millis(millis),
             query_max_run_time_display: query_max_run_time.canonical_text(),
+            query_max_planning_time: PlanningTimeLimit::new(Duration::from_secs(600), "10.00m"),
+            query_max_planning_time_visibility: SessionPropertyDefaultVisibility::Public,
+            worker_wait: WorkerWaitPolicy::default(),
+            required_workers_visibility: SessionPropertyDefaultVisibility::Public,
+            required_workers_max_wait_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth,
             enable_dynamic_filtering,
+            join_distribution_type: JoinDistributionType::default(),
+            join_distribution_type_visibility: SessionPropertyDefaultVisibility::Public,
+            join_reordering_strategy: JoinReorderingStrategy::default(),
+            join_reordering_strategy_visibility: SessionPropertyDefaultVisibility::Public,
+            max_reordered_joins: SessionOptimizerSettings::DEFAULT_MAX_REORDERED_JOINS,
+            max_reordered_joins_visibility: SessionPropertyDefaultVisibility::Public,
+            join_max_broadcast_table_size_bytes:
+                SessionOptimizerSettings::DEFAULT_JOIN_MAX_BROADCAST_TABLE_SIZE_BYTES,
+            join_max_broadcast_table_size_display: "100MB".into(),
+            join_max_broadcast_table_size_visibility: SessionPropertyDefaultVisibility::Public,
             query_max_run_time_visibility: SessionPropertyDefaultVisibility::Public,
             max_recursion_depth_visibility: SessionPropertyDefaultVisibility::Public,
             enable_dynamic_filtering_visibility: SessionPropertyDefaultVisibility::Public,
         })
+    }
+
+    pub fn with_query_max_planning_time(
+        mut self,
+        limit: DurationValue,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, novarocks_config_value::ValueParseFailure> {
+        self.query_max_planning_time = PlanningTimeLimit::new(
+            Duration::from_millis(limit.round_millis()?),
+            limit.canonical_text(),
+        );
+        self.query_max_planning_time_visibility = visibility;
+        Ok(self)
+    }
+
+    pub fn with_required_workers(
+        mut self,
+        required: NonZeroU32,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.worker_wait = self.worker_wait.with_required(required);
+        self.required_workers_visibility = visibility;
+        self
+    }
+
+    pub fn with_required_workers_max_wait(
+        mut self,
+        max_wait: DurationValue,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, novarocks_config_value::ValueParseFailure> {
+        self.worker_wait = self.worker_wait.with_max_wait(max_wait)?;
+        self.required_workers_max_wait_visibility = visibility;
+        Ok(self)
+    }
+
+    pub fn with_join_distribution_type(
+        mut self,
+        mode: JoinDistributionType,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.join_distribution_type = mode;
+        self.join_distribution_type_visibility = visibility;
+        self
+    }
+
+    pub fn with_join_reordering_strategy(
+        mut self,
+        strategy: JoinReorderingStrategy,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.join_reordering_strategy = strategy;
+        self.join_reordering_strategy_visibility = visibility;
+        self
+    }
+
+    pub fn with_max_reordered_joins(
+        mut self,
+        joins: usize,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, SessionPropertyError> {
+        if !SessionOptimizerSettings::MAX_REORDERED_JOINS_RANGE.contains(&joins) {
+            return Err(SessionPropertyError::InvalidDeclaration {
+                detail: "optimizer.max-reordered-joins must be from 2 to 62",
+            });
+        }
+        self.max_reordered_joins = joins;
+        self.max_reordered_joins_visibility = visibility;
+        Ok(self)
+    }
+
+    pub fn with_join_max_broadcast_table_size(
+        mut self,
+        size: &str,
+        visibility: SessionPropertyDefaultVisibility,
+    ) -> Result<Self, novarocks_config_value::DataSizeParseFailure> {
+        self.join_max_broadcast_table_size_bytes = parse_data_size(size)?;
+        self.join_max_broadcast_table_size_display = size.to_owned();
+        self.join_max_broadcast_table_size_visibility = visibility;
+        Ok(self)
+    }
+
+    pub fn with_cluster_memory(
+        mut self,
+        limits: ClusterMemoryLimits,
+        user_visibility: SessionPropertyDefaultVisibility,
+        total_visibility: SessionPropertyDefaultVisibility,
+    ) -> Self {
+        self.cluster_memory = limits;
+        self.user_memory_visibility = user_visibility;
+        self.total_memory_visibility = total_visibility;
+        self
     }
 
     pub fn with_default_visibility(
@@ -81,10 +213,20 @@ impl SessionPropertyBaseline {
     }
 
     pub(in crate::sql::session) fn project_into(&self, state: &mut SessionSqlState) {
+        state.execution_settings.cluster_memory = self.cluster_memory;
         state
             .execution_settings
             .set_query_max_run_time(self.query_max_run_time);
+        state
+            .execution_settings
+            .set_query_max_planning_time(self.query_max_planning_time.clone());
+        state.execution_settings.worker_wait = self.worker_wait.clone();
         state.optimizer_settings.enable_global_runtime_filter = Some(self.enable_dynamic_filtering);
+        state.optimizer_settings.join_distribution_type = Some(self.join_distribution_type);
+        state.optimizer_settings.join_reordering_strategy = Some(self.join_reordering_strategy);
+        state.optimizer_settings.max_reordered_joins = Some(self.max_reordered_joins);
+        state.optimizer_settings.join_max_broadcast_table_size_bytes =
+            Some(self.join_max_broadcast_table_size_bytes);
         state.sql_semantics = state
             .sql_semantics
             .clone()

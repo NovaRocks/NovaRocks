@@ -231,7 +231,7 @@ mod tests {
             CompileControlError::ResourceExhausted,
         ] {
             let error = ProtocolError::new(
-                FieldPath::root("provider_payload")
+                FieldPath::root("connector_payload")
                     .field("columns")
                     .index(17),
                 ProtocolErrorKind::CompileControl(cause.clone()),
@@ -329,7 +329,7 @@ mod failure_projection_tests {
         );
         let fact = original.failure_fact();
         let error =
-            ProtocolError::from_domain(FieldPath::root("provider_payload"), original.clone());
+            ProtocolError::from_domain(FieldPath::root("connector_payload"), original.clone());
         assert_eq!(error.failure_fact(), fact);
         assert!(matches!(error.kind(), ProtocolErrorKind::Domain(_)));
         assert_eq!(error.kind().to_string(), "domain failure");

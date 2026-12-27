@@ -36,7 +36,7 @@ fn instance(program: &FrameFixture) -> CompiledExpressionInstance {
 
 #[test]
 fn nested_if_coalesce_maps_sparse_original_rows_and_constant_versus_column_rng() {
-    let program = program(Shape::Random);
+    let program = program(crate::catalogue::guarded(), Shape::Random);
     let input = batch(
         &program,
         vec![
@@ -99,7 +99,7 @@ fn nested_if_coalesce_maps_sparse_original_rows_and_constant_versus_column_rng()
 
 #[test]
 fn guarded_round_skips_inactive_overflow_and_remaps_required_error_without_null_fallback() {
-    let program = program(Shape::Decimal);
+    let program = program(crate::catalogue::guarded(), Shape::Decimal);
     let max38 = 10_i128.pow(38) - 1;
     let input = decimal_batch(
         &program,
@@ -177,7 +177,7 @@ fn guarded_round_skips_inactive_overflow_and_remaps_required_error_without_null_
 
 #[test]
 fn every_guarded_constructor_callback_preserves_all_original_failure_categories() {
-    let program = program(Shape::Random);
+    let program = program(crate::catalogue::guarded(), Shape::Random);
     let recorder = CallbackControl::new(KernelFailure::Cancelled, usize::MAX);
     let _ =
         CompiledExpressionInstance::try_new(program.unit.clone(), program.root, &recorder).unwrap();
@@ -200,7 +200,7 @@ fn every_guarded_constructor_callback_preserves_all_original_failure_categories(
 
 #[test]
 fn every_guarded_evaluation_callback_preserves_primary_failure_and_never_replays_state() {
-    let program = program(Shape::Random);
+    let program = program(crate::catalogue::guarded(), Shape::Random);
     let input = batch(
         &program,
         (0..320)

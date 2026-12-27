@@ -17,7 +17,7 @@
 
 //! The `TableFinish` plan node.
 //!
-//! `TableFinish` is a single-driver processor on one Root BE. It consumes every
+//! `TableFinish` is a single-driver operator on one Root BE. It consumes every
 //! writer row, validates row shape and budgets, checked-sums the row count,
 //! collects canonical commit fragments by target ordinal, and emits its
 //! complete relation into the ordinary RESULT sink only after all of its inputs

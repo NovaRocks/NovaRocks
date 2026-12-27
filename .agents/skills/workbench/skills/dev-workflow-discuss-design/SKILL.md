@@ -36,6 +36,7 @@ description: "Investigate and discuss a development problem until its current be
 
 按 contract 第 2.1 节明确正常输入前提与失败边界。合法但罕见的输入和运行期资源/I/O 失败需要处理；违反契约的
 bug、错误数据或人为畸形格式直接拒绝、报错，实际 bug 修复根因，不为它们发明特殊兼容或恢复架构。
+涉及退役时按 contract 第 2.3 节查清仍在使用的读写方、外部承诺及删除后的通用处理，区分已删除能力和暂时停用能力。
 
 ## 对话方式
 

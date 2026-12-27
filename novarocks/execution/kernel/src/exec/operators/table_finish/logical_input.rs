@@ -18,22 +18,23 @@
 //! A real source owns both input continuations. No side-polling in a unary
 //! Transform can prevent the independent writer source from being pulled.
 use super::*;
-use crate::exec::operators::UnionAllSourceFactory;
+use crate::exec::operators::UnionAllSourceOperatorFactory;
 use crate::exec::operators::logical_change_summary::{
     SourceBoundSummaryInput, SummaryCoverage, SummaryFailure, SummaryRead, summary_failure,
 };
 use crate::exec::operators::setop::union_all_shared::UnionAllSharedState;
-use crate::exec::pipeline::operator::{ConstructionFailure, DriverBlockDeadline};
+use crate::exec::pipeline::operator::{ConstructionFailure, DriverBlockDeadline, ExitReason};
 use crate::exec::pipeline::{
     input::{RawInput, derived_raw_input},
-    shape::{ReceiverPreparation, ReceiverSlot},
+    shape::{ReceiverPreparation, ReceiverSlot, SourceDrain},
     step::InputResult,
 };
 use crate::runtime::observable::ObserverSubscription;
 use novarocks_result_types::{PerKind, SummaryKind, SummaryValue};
 use std::sync::Mutex;
+use std::task::{Context, Poll};
 
-pub(crate) struct LogicalTableFinishFactory {
+pub(crate) struct LogicalTableFinishOperatorFactory {
     core: TableFinishOperatorFactory,
     writer: UnionAllSharedState,
     summaries: Mutex<Option<PerKind<SourceBoundSummaryInput>>>,
@@ -43,15 +44,18 @@ impl TableFinishOperatorFactory {
         self,
         writer: UnionAllSharedState,
         summaries: PerKind<SourceBoundSummaryInput>,
-    ) -> LogicalTableFinishFactory {
-        LogicalTableFinishFactory {
+    ) -> LogicalTableFinishOperatorFactory {
+        LogicalTableFinishOperatorFactory {
             core: self,
             writer,
             summaries: Mutex::new(Some(summaries)),
         }
     }
 }
-impl OperatorFactory for LogicalTableFinishFactory {
+impl OperatorFactory for LogicalTableFinishOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        self.core.memory_role()
+    }
     fn name(&self) -> &str {
         &self.core.name
     }
@@ -93,8 +97,8 @@ impl OperatorFactory for LogicalTableFinishFactory {
             .collect::<Vec<_>>();
         let remaining_summaries = services.len() - 2;
         let observable = Arc::new(Observable::new());
-        let writer = UnionAllSourceFactory::new(self.writer.clone(), -1).create(1, 0);
-        Box::new(Source::new(LogicalFinish {
+        let writer = UnionAllSourceOperatorFactory::new(self.writer.clone(), -1).create(1, 0);
+        Box::new(Source::new(LogicalTableFinishOperator {
             core: self.core.create_kernel(1, 0),
             core_next: NextStep::Runnable,
             writer: ChildStep::new(writer, observable.clone()),
@@ -113,7 +117,7 @@ impl OperatorFactory for LogicalTableFinishFactory {
             sweep: None,
             waiting: None,
             construction: None,
-            tracker: None,
+
             failure,
             #[cfg(novarocks_dev_controls)]
             diagnostics: None,
@@ -139,6 +143,7 @@ enum FinishService {
 }
 
 struct FinishSweep {
+    draining: bool,
     generation: u64,
     remaining: usize,
     earliest_deadline: Option<DriverBlockDeadline>,
@@ -156,7 +161,7 @@ fn earlier_deadline(
 }
 
 // Design: ADR-0222 (docs/adr/ADR-0222-typed-task-summaries-and-per-kind-completion.md)
-struct LogicalFinish {
+struct LogicalTableFinishOperator {
     core: TableFinishOperator,
     core_next: NextStep,
     writer: ChildStep,
@@ -175,7 +180,7 @@ struct LogicalFinish {
     sweep: Option<FinishSweep>,
     waiting: Option<WaitFact>,
     construction: Option<Arc<dyn InputConstructionFactory>>,
-    tracker: Option<Arc<MemTracker>>,
+
     failure: Option<ExecutionFailure>,
     #[cfg(novarocks_dev_controls)]
     diagnostics: Option<crate::runtime::writer_diagnostics::WriterDiagnostics>,
@@ -187,7 +192,7 @@ fn runnable(next: &NextStep) -> bool {
         _ => false,
     }
 }
-impl LogicalFinish {
+impl LogicalTableFinishOperator {
     #[cfg(novarocks_dev_controls)]
     fn emit_diagnostic(&self, event: &str, service: Option<usize>) {
         if let Some(scope) = &self.diagnostics {
@@ -382,18 +387,49 @@ impl LogicalFinish {
         }
     }
 
+    /// Only an already held writer input, receiver continuation, or the
+    /// original input's End may cross a closed intake boundary. The core
+    /// checks exact summary coverage on its usual finalization path.
+    fn can_drain_service(&self, service: FinishService) -> ExecutionResult<bool> {
+        Ok(match service {
+            FinishService::Writer => {
+                self.writer_pending.is_some()
+                    || self.writer.is_complete()
+                    || matches!(
+                        self.writer_state.observe_input_drain(),
+                        SourceDrain::Finished
+                    )
+            }
+            FinishService::Summary(kind) => matches!(
+                self.summaries
+                    .get(kind)
+                    .ok_or(ConstructionFailure::MissingOwner)?
+                    .input
+                    .source_drain()?,
+                SourceDrain::Ready
+            ),
+            FinishService::Core => true,
+        })
+    }
+
     fn select_service(
         &mut self,
         ctx: &mut DriverStep<'_>,
         generation: u64,
     ) -> ExecutionResult<NextStep> {
         let limit = ctx.pages().rows();
-        let mut sweep = self.sweep.take().unwrap_or(FinishSweep {
-            generation,
-            remaining: self.services.len(),
-            earliest_deadline: None,
-            changed_by_control: false,
-        });
+        let draining = ctx.drains_source();
+        let mut sweep = self
+            .sweep
+            .take()
+            .filter(|sweep| sweep.draining == draining)
+            .unwrap_or(FinishSweep {
+                draining,
+                generation,
+                remaining: self.services.len(),
+                earliest_deadline: None,
+                changed_by_control: false,
+            });
         while sweep.remaining != 0 {
             if ctx.step_work().take(limit, 1) == 0 {
                 self.sweep = Some(sweep);
@@ -403,7 +439,7 @@ impl LogicalFinish {
             let index = self.cursor;
             let (ready, deadline) = self.service_readiness(self.services[index]);
             self.cursor = (index + 1) % self.services.len();
-            if ready {
+            if ready && (!draining || self.can_drain_service(self.services[index])?) {
                 self.selected = Some(index);
                 return Ok(NextStep::Runnable);
             }
@@ -418,14 +454,45 @@ impl LogicalFinish {
         };
         // Complete stale sweeps so a hot input cannot continually restart a
         // one-row page before the other services get checked.
-        if sweep.changed_by_control || wait.is_ready() {
+        // While draining, the frontier owns the wait. Saving it as the
+        // regular next action could hide already queued data on resumption.
+        if draining || sweep.changed_by_control || wait.is_ready() {
             return Ok(NextStep::Runnable);
         }
         self.waiting = Some(wait.clone());
         Ok(NextStep::Wait(wait))
     }
 }
-impl SourceKernel for LogicalFinish {
+impl SourceKernel for LogicalTableFinishOperator {
+    fn source_drain(&mut self) -> ExecutionResult<SourceDrain> {
+        let observed_generation = self.observable.generation();
+        let mut deadline = None;
+        for &service in &self.services {
+            let (ready, until) = self.service_readiness(service);
+            if ready && self.can_drain_service(service)? {
+                // Before both input roles end, the core can only consume
+                // retained work. Once both end it can emit Root records.
+                return Ok(if self.writer_end && self.remaining_summaries == 0 {
+                    SourceDrain::Ready
+                } else {
+                    SourceDrain::Settle
+                });
+            }
+            deadline = earlier_deadline(deadline, until);
+        }
+        Ok(SourceDrain::Wait {
+            fact: WaitFact {
+                reason: WaitReason::Input,
+                observable: self.observable.clone(),
+                observed_generation,
+                deadline,
+            },
+            retained_work: self.writer_pending.is_some()
+                || self.receiver.is_occupied()
+                || matches!(self.core_next, NextStep::Wait(_)),
+        })
+    }
+
     fn control_observable(&self) -> Option<Arc<Observable>> {
         Some(self.observable.clone())
     }
@@ -447,6 +514,14 @@ impl SourceKernel for LogicalFinish {
         let generation = self.observable.generation();
         if matches!(self.poll_children(ctx)?, ControlStep::PagePending) {
             return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        }
+        // A normal visit may have been selected just before a page boundary.
+        // Selection alone did not transfer custody of a DATA item.
+        if ctx.drains_source()
+            && let Some(index) = self.selected
+            && !self.can_drain_service(self.services[index])?
+        {
+            self.selected = None;
         }
         if self.selected.is_none() {
             let next = self.select_service(ctx, generation)?;
@@ -484,23 +559,14 @@ impl SourceKernel for LogicalFinish {
         Ok(StepResult::new(output, next, 0))
     }
 }
-impl OperatorLifecycle for LogicalFinish {
+impl OperatorLifecycle for LogicalTableFinishOperator {
     fn name(&self) -> &str {
         &self.core.name
     }
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .install_tracker(tracker.clone());
-        self.core
-            .set_mem_tracker(MemTracker::new_child("FinishCore", &tracker));
-        self.writer
-            .set_mem_tracker(MemTracker::new_child("WriterResultsInput", &tracker));
-        self.tracker = Some(tracker);
-    }
+
     fn set_profiles(&mut self, profiles: OperatorProfiles) {
         self.core.set_profiles(profiles.clone());
         self.writer.set_profiles(OperatorProfiles::new(
@@ -541,16 +607,8 @@ impl OperatorLifecycle for LogicalFinish {
                 self.construction
                     .as_deref()
                     .ok_or(ConstructionFailure::MissingOwner)?,
-                self.tracker
-                    .clone()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
             )?;
-            input.coverage = Some(SummaryCoverage::new(
-                input.input.sources()?,
-                self.tracker
-                    .clone()
-                    .ok_or(ConstructionFailure::MissingOwner)?,
-            )?);
+            input.coverage = Some(SummaryCoverage::new(input.input.sources()?)?);
             let target = Arc::downgrade(&self.observable);
             self.subscriptions
                 .push(input.input.observable().subscribe(Arc::new(move || {
@@ -573,32 +631,19 @@ impl OperatorLifecycle for LogicalFinish {
         self.core.activate(state)?;
         self.writer.activate(state)
     }
-    fn cancel(&mut self) {
-        self.writer.cancel();
-        self.core.cancel();
-        self.receiver.discard();
-        self.writer_pending = None;
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        let writer = self.writer.begin_exit();
-        let core = self.core.begin_exit();
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+        let writer = self.writer.begin_exit(reason);
+        let core = self.core.begin_exit(reason);
         self.receiver.discard();
         self.writer_pending = None;
         writer.and(core)
     }
-    fn visit_exits(
-        &mut self,
-        visit: &mut dyn FnMut(crate::exec::pipeline::operator::ExitObservation),
-    ) {
-        self.writer.visit_exits(visit);
-        self.core.visit_exits(visit);
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        let writer = self.writer.close();
-        let core = self.core.close();
-        writer.and(core)
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        let writer = self.writer.poll_exit(cx);
+        let core = self.core.poll_exit(cx);
+        if writer.is_pending() {
+            return Poll::Pending;
+        }
+        core
     }
 }

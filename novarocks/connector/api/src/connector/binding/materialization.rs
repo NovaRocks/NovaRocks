@@ -194,7 +194,7 @@ impl novarocks_failure_types::FailureProjection for ConnectorMaterializationErro
 }
 
 /// Per-attempt cancellation and deadline facts. The FE scheduler owns when it
-/// is cancelled; providers must check the context before and after I/O.
+/// is cancelled; connectors must check the context before and after I/O.
 #[derive(Clone, Debug)]
 pub struct MaterializationContext {
     deadline: Instant,
@@ -236,8 +236,8 @@ impl MaterializationContext {
     }
 }
 
-// Only this context observes an already-established stop. A provider's own
-// timeout remains its originating failure and retains that provider's facts.
+// Only this context observes an already-established stop. A connector's own
+// timeout remains its originating failure and retains that connector's facts.
 fn observed_stop(
     class: ConnectorMaterializationErrorClass,
     disposition: ConnectorMaterializationRetryDisposition,
@@ -286,14 +286,14 @@ mod tests {
         };
         use std::error::Error;
         #[derive(Debug)]
-        struct ProviderLimit;
-        impl fmt::Display for ProviderLimit {
+        struct ConnectorLimit;
+        impl fmt::Display for ConnectorLimit {
             fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-                f.write_str("provider-local diagnostic")
+                f.write_str("connector-local diagnostic")
             }
         }
-        impl Error for ProviderLimit {}
-        impl FailureProjection for ProviderLimit {
+        impl Error for ConnectorLimit {}
+        impl FailureProjection for ConnectorLimit {
             fn failure_fact(&self) -> FailureFact {
                 FailureFact::new(
                     FailureClass::Resource,
@@ -304,7 +304,7 @@ mod tests {
                 )
             }
         }
-        let original = ConnectorError::from_domain(ConnectorErrorKind::Internal, ProviderLimit);
+        let original = ConnectorError::from_domain(ConnectorErrorKind::Internal, ConnectorLimit);
         let fact = original.failure_fact();
         let materialization = ConnectorMaterializationError::from(original);
         assert_eq!(materialization.failure_fact(), fact);
@@ -319,10 +319,10 @@ mod tests {
                 .unwrap()
                 .source()
                 .unwrap()
-                .is::<ProviderLimit>()
+                .is::<ConnectorLimit>()
         );
 
-        // The attempt's observed deadline is not the provider's I/O timeout.
+        // The attempt's observed deadline is not the connector's I/O timeout.
         let expired =
             MaterializationContext::new(Instant::now() - std::time::Duration::from_secs(1));
         let observed = ConnectorOperationControl::check_active(&expired).unwrap_err();

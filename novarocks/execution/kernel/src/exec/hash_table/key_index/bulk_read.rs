@@ -211,6 +211,28 @@ impl IndexView {
         }
     }
 
+    pub(crate) fn fixed_key_width(&self) -> ExecutionResult<Option<u128>> {
+        self.spec.fixed_key_width()
+    }
+
+    pub(crate) fn partition_key_payload_bytes(
+        &self,
+        partition: usize,
+        id: usize,
+    ) -> ExecutionResult<u128> {
+        self.ids()?;
+        match &self.backend {
+            Backend::Direct(store) if partition == 0 && id < store.id_count_after_fill()? => self
+                .fixed_key_width()?
+                .ok_or_else(|| invariant(ValueViolation::Layout)),
+            Backend::Hash { partitions, .. } => partitions
+                .get(partition)
+                .ok_or_else(|| invariant(ValueViolation::Bounds))?
+                .key_payload_bytes(id),
+            _ => Err(invariant(ValueViolation::Bounds)),
+        }
+    }
+
     pub(crate) fn key_count(&self, partition: usize) -> ExecutionResult<usize> {
         self.ids()?;
         match &self.backend {

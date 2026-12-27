@@ -28,7 +28,7 @@ use std::sync::Arc;
 
 use arrow_schema::{DataType, Field, FieldRef, Fields, Metadata, Schema, SchemaRef};
 use novarocks_scalar_types::owned_resources::arrow_metadata::hashmap_conversion_requests;
-use novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout;
+use novarocks_scalar_types::owned_resources::hashmap::entry_layout;
 
 type Entry = (String, String);
 
@@ -165,9 +165,7 @@ impl ArrowMetadataOwner {
                 return Err(MetadataOwnerError::DuplicateKey);
             }
         }
-        // Arrow 60 moves this exact original staging map through its own
-        // collect/sort/BTree/Arc conversion. All temporary and retained requests
-        // were covered before the original fallible reserve; no text is copied.
+        // Arrow consumes the staging records and moves their text into Metadata.
         let mut backing_bytes = hashmap_conversion_requests(values.len())
             .and_then(|requests| requests.retained_backing_upper_bound())
             .map_err(|_| MetadataOwnerError::CapacityExceeded)?;
@@ -190,13 +188,12 @@ impl ArrowMetadataOwner {
         &self.metadata
     }
 
-    /// Heap allocation upper bound only; the containing owner's inline size
-    /// must be covered separately by the source/runtime scaffold proof.
+    /// Retained records, shared map payload and actual String capacities.
     pub fn backing_bytes(&self) -> usize {
         self.backing_bytes
     }
 
-    /// Heap peak of source Vec, moved String heaps and the original staging/conversion requests.
+    /// Input Vec capacity, moved String capacities and both sets of records.
     /// Generating entries, inline owners and later Field/Schema/name/type
     /// allocations remain separate caller obligations.
     pub fn construction_bytes(&self) -> usize {
@@ -332,12 +329,9 @@ fn checked_add(left: usize, right: usize) -> Result<usize, MetadataOwnerError> {
 }
 
 fn requested_metadata_bytes(entries: usize) -> Result<usize, MetadataOwnerError> {
-    // Keep the original fallible HashMap reservation as an independent source.
-    // Arrow 60's conversion adds Vec/sort scratch, BTree nodes and its Arc.
-    // Their cumulative source-derived quote also covers every coexistence peak.
-    let staging = fresh_table_layout::<String, String>(entries)
+    let staging = entry_layout::<String, String>(entries)
         .map_err(|_| MetadataOwnerError::CapacityExceeded)?
-        .request_bytes_upper_bound;
+        .size();
     let conversion = hashmap_conversion_requests(entries)
         .and_then(|requests| requests.request_bytes_upper_bound())
         .map_err(|_| MetadataOwnerError::CapacityExceeded)?;
@@ -518,59 +512,12 @@ impl FieldMetadataOrigins {
         &self.owners
     }
 
-    /// Only the index's own compact Arc allocation, excluding pointed-to
+    /// Only the index's Arc slice payload, excluding pointed-to
     /// fields/maps and this wrapper's inline size.
     pub fn index_backing_bytes(&self) -> usize {
-        self.owners.len() * size_of::<MetadataOwnedField>() + 4 * size_of::<usize>()
+        std::mem::size_of_val(self.owners.as_ref())
     }
 }
 
 #[cfg(test)]
-mod failure_tests {
-    use super::*;
-    use novarocks_failure_types::{FailureClass, FailureProjection};
-    #[test]
-    fn actual_standard_reservation_source_survives_clone_without_inferred_quota() {
-        use std::error::Error;
-        let source = Vec::<u8>::new().try_reserve(usize::MAX).unwrap_err();
-        let failure = MetadataOwnerError::allocation_failed(source);
-        let copied = failure.clone();
-        assert_eq!(failure.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(failure.failure_fact().reason().code(), 2);
-        assert!(failure.failure_fact().resource().is_none());
-        let source = failure.source().unwrap().source().unwrap();
-        let copied_source = copied.source().unwrap().source().unwrap();
-        assert!(std::ptr::eq(source, copied_source));
-        assert!(
-            source
-                .source()
-                .unwrap()
-                .is::<std::collections::TryReserveError>()
-        );
-    }
-    #[test]
-    fn actual_capacity_and_duplicate_key_refusals_project_distinct_original_facts() {
-        let limits = MetadataOwnerLimits {
-            entries: 0,
-            construction_bytes: usize::MAX,
-        };
-        let capacity =
-            ArrowMetadataOwner::try_new(vec![("key".into(), "value".into())], limits).unwrap_err();
-        assert_eq!(capacity, MetadataOwnerError::CapacityExceeded);
-        assert_eq!(capacity.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(capacity.failure_fact().reason().domain(), 8);
-        assert_eq!(capacity.failure_fact().reason().code(), 1);
-        let duplicate = ArrowMetadataOwner::try_new(
-            vec![("key".into(), "one".into()), ("key".into(), "two".into())],
-            MetadataOwnerLimits {
-                entries: 2,
-                construction_bytes: usize::MAX,
-            },
-        )
-        .unwrap_err();
-        assert_eq!(duplicate, MetadataOwnerError::DuplicateKey);
-        assert_eq!(duplicate.failure_fact().class(), FailureClass::Invariant);
-        assert_eq!(duplicate.failure_fact().reason().code(), 3);
-        assert_eq!(capacity.failure_fact().resource(), None);
-    }
-}
+mod tests;

@@ -41,7 +41,7 @@ fn failure(cause: ValueFailure<KernelFailure>) -> KernelFailure {
     }
 }
 
-pub(crate) fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> KernelFailure {
+pub fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> KernelFailure {
     match error {
         WriteFailure::Failure(error) => failure(error),
         WriteFailure::Full => KernelFailure::ResourceExhausted,
@@ -52,15 +52,13 @@ pub(crate) fn byte_view_write_failure(error: WriteFailure<KernelFailure>) -> Ker
 /// peak requests before allocating. Once it publishes, the actual live buffers
 /// and publication owners retain the charge. Borrowed regions keep their source
 /// custody without an additional payload charge.
-pub(crate) struct ByteViewOutputCharge {
+pub struct ByteViewOutputCharge {
     host: Option<Arc<dyn AggregateStateAllocator>>,
     retained: Cell<Option<OpaqueRetainedCharge>>,
 }
 
 impl ByteViewOutputCharge {
-    pub(crate) fn new(
-        host: Option<&Arc<dyn AggregateStateAllocator>>,
-    ) -> Result<Self, KernelFailure> {
+    pub fn new(host: Option<&Arc<dyn AggregateStateAllocator>>) -> Result<Self, KernelFailure> {
         let retained = host
             .cloned()
             .map(OpaqueRetainedCharge::try_new)
@@ -93,11 +91,11 @@ impl ByteViewOutputCharge {
         result
     }
 
-    pub(crate) fn grow(&self, layout: Layout) -> Result<(), KernelFailure> {
+    pub fn grow(&self, layout: Layout) -> Result<(), KernelFailure> {
         self.reserve(layout.size())
     }
 
-    pub(crate) fn finish(
+    pub fn finish(
         self,
         output: ValueBuilder,
         work: &mut EvaluationCheckpoints<'_>,
@@ -129,7 +127,7 @@ impl ByteViewOutputCharge {
 
     /// Settle only the backing admitted by this owner. Children published
     /// with their own receipts retain those receipts independently.
-    pub(crate) fn finish_array(
+    pub fn finish_array(
         self,
         result: ArrayRef,
         live: usize,
@@ -155,16 +153,10 @@ impl ByteViewOutputCharge {
 }
 
 fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
-    let (layout, new_buffer_owners) = match event {
+    let layout = match event {
         ValueStructure::SharedOwner(layout) => return Ok(layout.size()),
-        ValueStructure::ByteArray {
-            layout,
-            new_buffer_owners,
-        } => (layout, new_buffer_owners),
+        ValueStructure::ByteArray { layout, .. } => layout,
     };
-    let headers = crate::arrow_result_custody::original_buffer_header_upper_bound()?
-        .checked_mul(new_buffer_owners)
-        .ok_or(KernelFailure::ResourceExhausted)?;
     let payload = match layout {
         ByteLayout::Utf8 => Layout::new::<StringArray>(),
         ByteLayout::LargeUtf8 => Layout::new::<LargeStringArray>(),
@@ -175,10 +167,7 @@ fn view_structure_bytes(event: ValueStructure) -> Result<usize, KernelFailure> {
     };
     let array = novarocks_scalar_types::owned_resources::layout::arc_layout(payload)
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    array
-        .size()
-        .checked_add(headers)
-        .ok_or(KernelFailure::ResourceExhausted)
+    Ok(array.size())
 }
 
 /// Borrowed values for an independently owned byte-array copy. Text borrows a
@@ -244,7 +233,7 @@ pub fn copy_owned_byte_rows_in<'a>(
     work.finish_result(result)
 }
 
-pub(crate) fn observe_byte_view_work(
+pub fn observe_byte_view_work(
     work: &mut EvaluationCheckpoints<'_>,
     units: usize,
 ) -> Result<(), KernelFailure> {
@@ -319,58 +308,4 @@ pub fn copy_single_utf8_view_in(
     drop(source);
     let result = charge.finish(output, &mut control_work);
     control_work.finish_result(result)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::testkit::{CallbackControl, CountingAllocator};
-
-    #[test]
-    fn abandoned_growth_is_settled_before_publishing_only_the_borrowed_region() {
-        let control = CallbackControl::new(KernelFailure::Cancelled, 0);
-        let payload = "x".repeat(128 * 1024);
-        let source_account = Arc::new(CountingAllocator::new(usize::MAX));
-        let source_host: Arc<dyn AggregateStateAllocator> = source_account.clone();
-        let source = copy_owned_byte_rows_in(
-            &DataType::Utf8,
-            [ByteCopyValue::Text(&payload)].into_iter(),
-            Some(&source_host),
-            &control,
-        )
-        .unwrap();
-
-        let output_account = Arc::new(CountingAllocator::new(usize::MAX));
-        let output_host: Arc<dyn AggregateStateAllocator> = output_account.clone();
-        let charge = ByteViewOutputCharge::new(Some(&output_host)).unwrap();
-        let mut builder = ValueBuilder::new(ByteLayout::Utf8View).single_output();
-        let mut work = EvaluationCheckpoints::new(&control);
-        {
-            let mut growth = |layout| charge.grow(layout);
-            let mut observe = |units| observe_byte_view_work(&mut work, units);
-            let mut draft = builder.begin_row();
-            draft
-                .write_str(&payload, &mut growth, &mut observe)
-                .unwrap();
-            draft.abort();
-            assert!(output_account.outstanding() >= payload.len());
-            builder
-                .append_array_value(source.as_ref(), 0, &mut growth, &mut observe)
-                .unwrap();
-        }
-        drop(source);
-        assert!(source_account.outstanding() >= payload.len());
-        let result = charge.finish(builder, &mut work).unwrap();
-        assert!((1..payload.len()).contains(&output_account.outstanding()));
-        let alias = result.slice(0, 1);
-        drop(result);
-        let view = alias.as_any().downcast_ref::<StringViewArray>().unwrap();
-        assert_eq!(view.data_buffers().len(), 1);
-        assert_eq!(view.value(0), payload);
-        assert!(source_account.outstanding() >= payload.len());
-        assert!(output_account.outstanding() > 0);
-        drop(alias);
-        assert_eq!(source_account.outstanding(), 0);
-        assert_eq!(output_account.outstanding(), 0);
-    }
 }

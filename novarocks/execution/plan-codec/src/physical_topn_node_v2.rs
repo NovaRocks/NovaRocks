@@ -108,24 +108,16 @@ fn physical_collections(reduction: &p::TopNReduction) -> Collections<'_> {
 pub(crate) fn encode_phase(phase: p::TopNPhase) -> wire::TopNPhase {
     let kind = match phase {
         p::TopNPhase::Single => wire::top_n_phase::Kind::Single(Empty {}),
-        p::TopNPhase::Partial { sequence } => {
-            wire::top_n_phase::Kind::PartialSequenceId(sequence.get())
-        }
-        p::TopNPhase::Final { sequence } => {
-            wire::top_n_phase::Kind::FinalSequenceId(sequence.get())
-        }
+        p::TopNPhase::Partial => wire::top_n_phase::Kind::Partial(Empty {}),
+        p::TopNPhase::Final => wire::top_n_phase::Kind::Final(Empty {}),
     };
     wire::TopNPhase { kind: Some(kind) }
 }
 pub(crate) fn decode_phase(phase: Option<&wire::TopNPhase>) -> Result<p::TopNPhase, Error> {
     match phase.and_then(|p| p.kind.as_ref()) {
         Some(wire::top_n_phase::Kind::Single(_)) => Ok(p::TopNPhase::Single),
-        Some(wire::top_n_phase::Kind::PartialSequenceId(id)) => Ok(p::TopNPhase::Partial {
-            sequence: p::TopNSequenceId::new(*id),
-        }),
-        Some(wire::top_n_phase::Kind::FinalSequenceId(id)) => Ok(p::TopNPhase::Final {
-            sequence: p::TopNSequenceId::new(*id),
-        }),
+        Some(wire::top_n_phase::Kind::Partial(_)) => Ok(p::TopNPhase::Partial),
+        Some(wire::top_n_phase::Kind::Final(_)) => Ok(p::TopNPhase::Final),
         None => Err(invalid("TopN phase or phase kind is absent")),
     }
 }

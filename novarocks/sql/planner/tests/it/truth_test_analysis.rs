@@ -24,7 +24,9 @@ use novarocks_sql::{
         SqlAuthoredPhysicalPlan, SqlCompileControl, SqlCompileError, SqlCompileProgressError,
     },
 };
-use novarocks_sql_testkit::{sql_source_with_single_field, try_sql_source_with_declared_fields};
+use novarocks_sql_testkit::{
+    sql_source_with_single_field_in, try_sql_source_with_declared_fields_in,
+};
 
 fn boolean_constant(plan: &SqlAuthoredPhysicalPlan, node: &ExprNode) -> Option<bool> {
     let ExprKind::Constant(reference) = node.kind else {
@@ -53,7 +55,11 @@ fn truth_tests_expand_to_existing_nonnullable_boolean_primitives() {
     ] {
         for input in ["k", "NULL"] {
             let sql = format!("SELECT {input} {test} AS tested FROM fixture");
-            let plan = sql_source_with_single_field(&sql, Field::new("k", DataType::Boolean, true));
+            let plan = sql_source_with_single_field_in(
+                installed![Text, Value],
+                &sql,
+                Field::new("k", DataType::Boolean, true),
+            );
             let [result] = plan.plan().result_port().unwrap().fields.as_ref() else {
                 panic!("expected one result: {sql}");
             };
@@ -143,7 +149,8 @@ fn truth_tests_reject_non_boolean_operands_during_analysis() {
         ("IS TRUE", DataType::Int32),
         ("IS NOT UNKNOWN", DataType::Utf8),
     ] {
-        let failure = try_sql_source_with_declared_fields(
+        let failure = try_sql_source_with_declared_fields_in(
+            installed![Text, Value],
             &format!("SELECT k {test} AS tested FROM fixture"),
             &[Field::new("k", data_type, false)],
         )
@@ -161,11 +168,17 @@ fn truth_tests_reject_non_boolean_operands_during_analysis() {
 }
 
 #[test]
-fn composite_in_short_circuit_freezes_a_searched_case_and_nullable_mark() {
+fn composite_in_preserves_the_user_disjunction_and_pairwise_mark() {
     let sql = "SELECT guard OR (ARRAY[CAST(v AS INTEGER)] IN (SELECT ARRAY[1])) AS mark \
         FROM (VALUES (TRUE, 'bad integer'), (FALSE, '1')) AS t(guard, v)";
     let control = SqlCompileControl::unbounded();
-    let compiled = compile_table_free(sql, session(Default::default(), true), &control).unwrap();
+    let compiled = compile_table_free(
+        installed![Text, Collection, Value],
+        sql,
+        session(Default::default(), true),
+        &control,
+    )
+    .unwrap();
     assert!(compiled.plan().fragments().values().any(|fragment| {
         fragment.nodes().values().any(|node| {
             matches!(
@@ -179,13 +192,12 @@ fn composite_in_short_circuit_freezes_a_searched_case_and_nullable_mark() {
         })
     }));
     assert!(expression_sources(&compiled).any(|(_, _, node)| {
-        matches!(
-            node.kind,
-            ExprKind::Case {
-                operand: None,
-                ieee_float_equality: false,
-                ..
-            }
-        )
+        matches!(&node.kind, ExprKind::FunctionCall { function, .. } if
+            function.function_id == OperatorFunction::Equal.function_id())
+    }));
+    assert!(expression_sources(&compiled).any(|(_, _, node)| {
+        matches!(node.kind, ExprKind::Value(_))
+            && node.ty.data_type() == &DataType::Boolean
+            && node.ty.nullable()
     }));
 }

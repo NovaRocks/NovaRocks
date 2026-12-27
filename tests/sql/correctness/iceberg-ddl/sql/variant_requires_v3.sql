@@ -67,7 +67,7 @@ ALTER TABLE ${case_db}.variant_alter_v3 ADD COLUMN s.v VARIANT;
 ALTER TABLE ${case_db}.variant_alter_v3 ALTER COLUMN id SET DATA TYPE VARIANT;
 
 -- query 10
--- The Provider rejects a new Variant field before partition-source validation.
+-- The Connector rejects a new Variant field before partition-source validation.
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 -- @expect_error=[query.execution.unsupported] Iceberg Variant writes are not supported
 CREATE TABLE ${case_db}.variant_partition_rejected (id INT,v VARIANT) WITH (partitioning = ARRAY['v'], format_version = 3);

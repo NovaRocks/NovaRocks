@@ -17,76 +17,57 @@
 //! Required presence outcomes for deferred aggregate-repair scans.
 
 use std::sync::Mutex;
-use std::task::{Context, Poll};
 
 use arrow::datatypes::DataType;
-use futures::task::AtomicWaker;
 use novarocks_execution::runtime_filter::contribution::MembershipValues;
 use novarocks_execution::runtime_filter::feedback_domain::RuntimeFilterFeedbackDomain;
 
-use crate::query_execution::attempt_initialization::{
-    AttemptScopePresence, ScopeEmptyIssuer, ScopePresence,
-};
+use crate::query_execution::attempt_initialization::AttemptScopePresence;
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
+use novarocks_coordination::split::supply::ScopePresence;
 
-use super::TerminalFeedback;
+use super::TaskFeedbackOutcome;
 
 enum Observation {
-    Pending(ScopeEmptyIssuer),
+    Pending,
     Resolved(ScopePresence),
     Closed,
 }
 
 pub(super) struct RequiredScopeFeedback {
     observation: Mutex<Observation>,
-    wake: AtomicWaker,
 }
 
 impl RequiredScopeFeedback {
-    pub(super) fn new(issuer: ScopeEmptyIssuer) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            observation: Mutex::new(Observation::Pending(issuer)),
-            wake: AtomicWaker::new(),
+            observation: Mutex::new(Observation::Pending),
         }
     }
 
     pub(super) fn observe(&self, present: bool) {
         let mut observation = self.observation.lock().expect("required scope feedback");
-        let Observation::Pending(issuer) =
-            std::mem::replace(&mut *observation, Observation::Closed)
-        else {
+        if !matches!(*observation, Observation::Pending) {
             return;
-        };
+        }
         *observation = Observation::Resolved(if present {
             ScopePresence::Present
         } else {
-            ScopePresence::Empty(issuer.authorize_empty())
+            ScopePresence::Empty
         });
-        drop(observation);
-        self.wake.wake();
     }
 
     pub(super) fn close(&self) {
         *self.observation.lock().expect("required scope feedback") = Observation::Closed;
-        self.wake.wake();
     }
 }
 
 impl AttemptScopePresence for RequiredScopeFeedback {
-    fn poll_presence(
-        &self,
-        cx: &mut Context<'_>,
-    ) -> Poll<Result<ScopePresence, DistributedQueryError>> {
-        self.wake.register(cx.waker());
+    fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>> {
         match &*self.observation.lock().expect("required scope feedback") {
-            Observation::Pending(_) => Poll::Pending,
-            Observation::Resolved(ScopePresence::Present) => {
-                Poll::Ready(Ok(ScopePresence::Present))
-            }
-            Observation::Resolved(ScopePresence::Empty(proof)) => {
-                Poll::Ready(Ok(ScopePresence::Empty(proof.clone())))
-            }
-            Observation::Closed => Poll::Ready(Err(DistributedQueryError::new(
+            Observation::Pending => None,
+            Observation::Resolved(value) => Some(Ok(*value)),
+            Observation::Closed => Some(Err(DistributedQueryError::new(
                 DistributedQueryErrorKind::Failed,
                 "required aggregate group scope closed before split opening",
             ))),
@@ -95,10 +76,10 @@ impl AttemptScopePresence for RequiredScopeFeedback {
 }
 
 pub(super) fn decode_presence(
-    outcome: TerminalFeedback<'_>,
+    outcome: &TaskFeedbackOutcome,
     budget: usize,
 ) -> Result<bool, String> {
-    let TerminalFeedback::CanonicalDomain(encoded) = outcome else {
+    let TaskFeedbackOutcome::CanonicalDomain(encoded) = outcome else {
         return Err("required aggregate group scope reported unavailable".into());
     };
     let decoded = RuntimeFilterFeedbackDomain::decode(encoded, &DataType::Boolean, budget)
@@ -136,7 +117,7 @@ mod tests {
         for (values, expected) in [(vec![], false), (vec![true], true)] {
             let bytes = encoded(values, false);
             assert_eq!(
-                decode_presence(TerminalFeedback::CanonicalDomain(&bytes), BUDGET),
+                decode_presence(&TaskFeedbackOutcome::CanonicalDomain(bytes.clone()), BUDGET),
                 Ok(expected)
             );
         }
@@ -147,8 +128,11 @@ mod tests {
             RuntimeFilterFeedbackDomain::All.encode(BUDGET).unwrap(),
             vec![0],
         ] {
-            assert!(decode_presence(TerminalFeedback::CanonicalDomain(&bytes), BUDGET).is_err());
+            assert!(
+                decode_presence(&TaskFeedbackOutcome::CanonicalDomain(bytes.clone()), BUDGET)
+                    .is_err()
+            );
         }
-        assert!(decode_presence(TerminalFeedback::Unavailable, BUDGET).is_err());
+        assert!(decode_presence(&TaskFeedbackOutcome::Unavailable, BUDGET).is_err());
     }
 }

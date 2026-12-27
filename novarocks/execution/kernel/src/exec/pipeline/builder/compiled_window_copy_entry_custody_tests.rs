@@ -18,21 +18,21 @@
 //! Actual Chunk accounting is the input owner. New copied output backing is
 //! separately admitted through the SAME production control allocator.
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::array::UInt32Array;
 use novarocks_functions::selected_copy::{CopyIndices, CopyOperationError, take_copy_in};
 
 #[test]
 fn by_copy_joint_actual_chunk_input_and_new_output_keep_distinct_lifetimes() {
-    let query = MemTracker::new_root("joint take actual query");
-    query.install_limit_once(1024 * 1024).unwrap();
-    let input_tracker = MemTracker::new_child("original Chunk", &query);
-    let copy_tracker = MemTracker::new_child("actual copy host", &query);
+    let input_tracker = LayoutProbe::new("original Chunk");
+    let copy_tracker = LayoutProbe::new("actual copy host");
     let original = owned_source(&input_tracker);
     let array = Arc::clone(original.record_batch().column(X));
     let original_stock = input_tracker.current();
     assert!(original_stock > 0);
     let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-    control.bind_mem_tracker(Arc::clone(&copy_tracker));
+    control.observe_allocations(Arc::clone(&copy_tracker));
     let host = control.allocator().unwrap();
     let source = SourceBackingOwner::try_from_owned(original, host.clone(), &control).unwrap();
     let result = take_copy_in(
@@ -72,23 +72,21 @@ fn by_copy_joint_actual_chunk_input_and_new_output_keep_distinct_lifetimes() {
     drop(buffer);
     assert_eq!(input_tracker.current(), 0);
     assert_eq!(copy_tracker.current(), 0);
-    assert_eq!(query.current(), 0);
 }
 #[test]
 fn by_copy_joint_actual_chunk_refusal_releases_original_input_without_output() {
-    let query = MemTracker::new_root("joint take refused query");
-    let input_tracker = MemTracker::new_child("original Chunk", &query);
-    let copy_tracker = MemTracker::new_child("refused actual copy", &query);
+    let input_tracker = LayoutProbe::new("original Chunk");
+    let copy_tracker = LayoutProbe::new("refused actual copy");
     let original = owned_source(&input_tracker);
     let array = Arc::clone(original.record_batch().column(X));
     let mut control = RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default()));
-    control.bind_mem_tracker(Arc::clone(&copy_tracker));
+    control.observe_allocations(Arc::clone(&copy_tracker));
     let host = control.allocator().unwrap();
     let source = SourceBackingOwner::try_from_owned(original, host.clone(), &control).unwrap();
     // Policy is installed from the actual constructor bill after that separate
     // original input owner was admitted. No guessed metadata ordinal or wallet.
     let limit = copy_tracker.current() + 1;
-    copy_tracker.install_limit_once(limit).unwrap();
+    copy_tracker.reject_above(limit);
     let refusal = take_copy_in(
         array,
         CopyIndices::UInt32(Arc::new(UInt32Array::from(vec![1_u32, 0]))),
@@ -112,5 +110,4 @@ fn by_copy_joint_actual_chunk_refusal_releases_original_input_without_output() {
     assert!(resource.committed.unwrap() > limit as u64);
     assert_eq!(input_tracker.current(), 0);
     assert_eq!(copy_tracker.current(), 0);
-    assert_eq!(query.current(), 0);
 }

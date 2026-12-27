@@ -30,15 +30,11 @@ impl LogicalExecutionCore {
                     BackendAction::Activate(*activation)
                 }
                 BackendEffect::RunAttempt { activation } => BackendAction::Run(*activation),
-                BackendEffect::SealRootRead { activation, .. } => {
-                    BackendAction::SealRead(*activation)
-                }
                 BackendEffect::FinishResources { activation }
                 | BackendEffect::AbandonResources { activation } => {
                     BackendAction::Resources(*activation)
                 }
                 BackendEffect::RecordTerminalCut { .. } => BackendAction::RecordCut,
-                BackendEffect::RecordStreamingSuccess { .. } => BackendAction::RecordSuccess,
                 BackendEffect::RecordComputationReady { cut } => {
                     BackendAction::RecordReady(cut.activation)
                 }
@@ -56,7 +52,6 @@ impl LogicalExecutionCore {
                 | ConsumerEffect::PublishAttemptFailure { .. } => ConsumerAction::Failure,
                 ConsumerEffect::InternalReply { .. } => ConsumerAction::InternalReply,
                 ConsumerEffect::PublishReady { .. } => ConsumerAction::Ready,
-                ConsumerEffect::PublishDiagnostics { .. } => ConsumerAction::Diagnostics,
                 ConsumerEffect::PublishConvergence { .. } => ConsumerAction::Convergence,
             }),
             LogicalEffectBody::Relay(effect) => ActionTag::Relay(match effect {
@@ -65,23 +60,19 @@ impl LogicalExecutionCore {
                 | RelayEffect::Reply { activation, .. } => *activation,
             }),
             LogicalEffectBody::Governance(effect) => ActionTag::Governance(match effect {
-                GovernanceEffect::RegisterObligation { activation } => {
+                GovernanceEffect::StartRemoteTracking { activation } => {
                     GovernanceAction::Register(*activation)
                 }
-                GovernanceEffect::ResolveObligation { activation } => {
+                GovernanceEffect::SettleRemoteTracking { activation } => {
                     GovernanceAction::Resolve(*activation)
                 }
-                GovernanceEffect::EndRemoteTracking { activation } => {
+                GovernanceEffect::EndRemoteTrackingUnknown { activation } => {
                     GovernanceAction::EndTracking(*activation)
                 }
-                GovernanceEffect::ReleaseExecutionStage => GovernanceAction::ReleaseStage,
                 GovernanceEffect::RequestShutdownCancellation
                 | GovernanceEffect::RequestClientCancellation => GovernanceAction::Cancel,
-                GovernanceEffect::CompleteWorkOwner => GovernanceAction::CompleteOwner,
             }),
             LogicalEffectBody::AttemptPort(_)
-            | LogicalEffectBody::AttemptLifecycleDiagnostic(_)
-            | LogicalEffectBody::SnapshotReply { .. }
             | LogicalEffectBody::RegistryJoinReply { .. }
             | LogicalEffectBody::Retirable
             | LogicalEffectBody::SupervisionFailed(_) => return None,
@@ -171,6 +162,29 @@ impl LogicalExecutionCore {
         Ok(())
     }
 
+    /// The client queue now holds End. Nothing can come between that fact and
+    /// this input, so the query succeeds here and no later failure changes it.
+    pub(super) fn end_handed_off(&mut self, action: LogicalActionId) -> Result<(), CoreFault> {
+        let held = self.actions.get(&action).ok_or(CoreFault::UnknownAction)?;
+        let ActionTag::Consumer(ConsumerAction::End(activation)) = held.tag else {
+            return Err(CoreFault::UnexpectedInput);
+        };
+        if held.result_received || !self.end_deliverable(activation) {
+            return Err(CoreFault::UnexpectedInput);
+        }
+        self.visibility
+            .commit_end_slot(activation)
+            .map_err(|_| CoreFault::UnexpectedInput)?;
+        self.state
+            .commit_stream_success(activation)
+            .expect("a deliverable End belongs to the running stream");
+        self.begin_conclusion();
+        if let Some(waiter) = self.end_waiter.take() {
+            self.relay_reply(waiter, RelayResponse::Applied);
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_exit(&mut self, action: LogicalActionId) -> Result<(), CoreFault> {
         let held = self
             .actions
@@ -219,23 +233,37 @@ impl LogicalExecutionCore {
         match (kind, fact) {
             (
                 GovernanceAction::Register(expected),
-                GovernanceFact::ObligationRegistered { activation },
+                GovernanceFact::RemoteTrackingStarted { activation },
             ) => {
                 if expected != activation {
                     return Err(CoreFault::ForeignActivation);
                 }
                 self.attempt_mut(activation)?
                     .convergence
-                    .observe_obligation_registered()
+                    .observe_tracking_started()
                     .map_err(|_| CoreFault::UnexpectedInput)?;
+                self.run_registered_attempt()?;
+            }
+            (
+                GovernanceAction::Register(expected),
+                GovernanceFact::RegistrationCancelled { activation, reason },
+            ) => {
+                if expected != activation {
+                    return Err(CoreFault::ForeignActivation);
+                }
+                self.attempt_mut(activation)?
+                    .convergence
+                    .observe_tracking_skipped()
+                    .map_err(|_| CoreFault::UnexpectedInput)?;
+                self.cancel(reason);
             }
             (
                 GovernanceAction::Resolve(expected),
-                GovernanceFact::ObligationResolved { activation },
+                GovernanceFact::RemoteTrackingSettled { activation },
             )
             | (
                 GovernanceAction::EndTracking(expected),
-                GovernanceFact::RemoteTrackingEnded { activation },
+                GovernanceFact::RemoteTrackingEndedUnknown { activation },
             ) => {
                 if expected != activation {
                     return Err(CoreFault::ForeignActivation);
@@ -244,12 +272,6 @@ impl LogicalExecutionCore {
                     .convergence
                     .observe_governance_result(action, Ok(()))
                     .map_err(|_| CoreFault::UnexpectedInput)?;
-            }
-            (GovernanceAction::ReleaseStage, GovernanceFact::StageReleased) => {
-                self.stage_released = true
-            }
-            (GovernanceAction::CompleteOwner, GovernanceFact::WorkOwnerCompleted) => {
-                self.owner_completed = true
             }
             (GovernanceAction::Cancel, GovernanceFact::CancellationRequested) => {}
             (kind, GovernanceFact::Failed(error)) => {
@@ -263,7 +285,7 @@ impl LogicalExecutionCore {
                     GovernanceAction::Register(a) => self
                         .attempt_mut(a)?
                         .convergence
-                        .observe_obligation_not_created()
+                        .observe_tracking_skipped()
                         .map_err(|_| CoreFault::UnexpectedInput)?,
                     _ => {}
                 }
@@ -286,29 +308,13 @@ impl LogicalExecutionCore {
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
             (ConsumerAction::EndSlot(activation), ConsumerFact::EndSlotReady) => {
-                if !self.business_closed()
-                    && self.state.current_activation() == Some(activation)
-                    && !self.scope_cancellation_requested
-                    && !self.visibility.frozen(activation)
-                {
-                    self.visibility
-                        .commit_end_slot(activation)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                    self.state
-                        .commit_stream_success(activation)
-                        .expect("validated stream success commits at the reserved End slot");
-                    self.begin_conclusion();
-                    self.queue(LogicalEffectBody::Backend(
-                        BackendEffect::RecordStreamingSuccess { activation },
-                    ));
+                if self.end_deliverable(activation) {
                     self.queue(LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd {
                         activation,
                     }));
-                    if let Some(waiter) = self.end_waiter.take() {
-                        self.relay_reply(waiter, RelayResponse::Applied);
-                    }
                 }
             }
+            (ConsumerAction::End(_), ConsumerFact::EndWithheld) => {}
             (ConsumerAction::End(activation), ConsumerFact::EndSettled) => {
                 self.attempt_mut(activation)?;
                 if self.visibility.root(activation).is_none() || !self.visibility.committed() {
@@ -318,15 +324,6 @@ impl LogicalExecutionCore {
             }
             (ConsumerAction::Output, ConsumerFact::OutputExposed) => self.output_exposed = true,
             (ConsumerAction::Ready, ConsumerFact::ReadyHandedOff) => {}
-            (ConsumerAction::Diagnostics, ConsumerFact::DiagnosticsPublished) => {
-                if !self
-                    .ready
-                    .as_mut()
-                    .is_some_and(InternalReady::diagnostics_published)
-                {
-                    return Err(CoreFault::UnexpectedInput);
-                }
-            }
             (ConsumerAction::Convergence, ConsumerFact::ConvergencePublished) => {
                 if !self
                     .ready
@@ -342,12 +339,7 @@ impl LogicalExecutionCore {
                     self.end_settled = true;
                 }
                 if self.business_closed()
-                    || matches!(
-                        kind,
-                        ConsumerAction::Output
-                            | ConsumerAction::Diagnostics
-                            | ConsumerAction::Convergence
-                    )
+                    || matches!(kind, ConsumerAction::Output | ConsumerAction::Convergence)
                 {
                     self.report_supervision_failure(error);
                 } else {

@@ -142,12 +142,17 @@ def required(key):
     return value
 
 
-def run_spark(action, namespace, new_namespace):
+def spark_inputs():
     defaults = '\n'.join(Path(required(key)).read_text()
                          for key in ['NOVAROCKS_SPARK_DEFAULTS', 'NOVAROCKS_SPARK_HMS_DEFAULTS'])
     compose = ['docker', 'compose', '--env-file', required('NOVA_ENV_COMPOSE_ENV'),
                '-p', required('NOVA_ENV_COMPOSE_PROJECT'),
                '-f', required('NOVA_ENV_COMPOSE_FILE'), 'exec', '-T', 'spark']
+    return defaults, compose
+
+
+def run_spark(action, namespace, new_namespace):
+    defaults, compose = spark_inputs()
     payload = io.BytesIO()
     with tarfile.open(fileobj=payload, mode='w') as archive:
         for name, contents in [('fixture.py', SPARK_PROGRAM), ('spark-defaults.conf', defaults)]:

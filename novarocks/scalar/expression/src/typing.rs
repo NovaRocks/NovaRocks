@@ -85,13 +85,16 @@ pub fn syntax_distinct_from(negated: bool) -> OperatorFunction {
 /// The caller's original statement binding authority. Implementations retain
 /// their declaration and installed implementation admission at both steps.
 pub trait ScalarBindingCatalog {
+    fn name_diagnostic(&self, _name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        None
+    }
+
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError>;
 
@@ -141,22 +144,24 @@ pub trait ScalarBindingCatalog {
 }
 
 impl ScalarBindingCatalog for EngineFunctionCatalog {
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        EngineFunctionCatalog::name_diagnostic(self, name)
+    }
+
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         EngineFunctionCatalog::begin_higher_order_binding(
             self,
             name,
-            ordinary_ordinal,
             ordinary,
             lambda_ordinal,
-            lambda_arity,
+            lambda_arities,
             control,
         )
     }
@@ -704,13 +709,10 @@ pub fn type_node(
             )?;
             let function = FunctionId::try_new("builtin.scalar/row/v1")
                 .expect("valid ROW constructor function identity");
-            let overload = FunctionOverloadId::try_new("builtin.scalar/row/dynamic-v1")
-                .expect("valid ROW constructor overload identity");
             let arguments = arguments(children, work)?;
             work.flush()?;
-            let binding = context.catalog.select_exact_scalar(
+            let binding = context.catalog.select_trusted_scalar(
                 &function,
-                &overload,
                 request(&arguments, Some(&result)),
                 work.control(),
             )?;
@@ -1012,7 +1014,9 @@ fn type_catalog_call(
     let binding = context
         .catalog
         .select_scalar(name, request(&arguments, expected_result), work.control())
-        .map_err(|error| route::selection_error(name, children, error))?;
+        .map_err(|error| {
+            route::selection_error(name, context.catalog.name_diagnostic(name), children, error)
+        })?;
     type_selected_call(context, binding, expected_result, children, work)
 }
 
@@ -1179,42 +1183,96 @@ pub fn finish_call(
 pub fn begin_collection_lambda(
     context: &TypingContext<'_>,
     name: &str,
-    collection: &ChildTyping,
-    arity: usize,
+    collections: &[ChildTyping],
+    arities: &[usize],
     work: &mut CompileCheckpoints<'_>,
-) -> Result<(HigherOrderBindingCandidate, Conversion), TypingError> {
-    work.step()?;
+) -> Result<HigherOrderBindingCandidate, TypingError> {
+    let arguments = collections
+        .iter()
+        .map(ChildTyping::argument)
+        .collect::<Vec<_>>();
     work.flush()?;
     let candidate = context.catalog.begin_higher_order_binding(
         name,
-        0,
-        &collection.argument(),
-        1,
-        arity,
+        &arguments,
+        arguments.len(),
+        arities,
         work.control(),
     )?;
-    let conversion =
-        conversion::coerce_argument(context, collection, candidate.collection_target(), work)?;
-    Ok((candidate, conversion))
+    Ok(candidate)
 }
 
-/// Finalize the same overload using the converted argument and original body type.
+/// Bind callbacks in order. Rebuild the update in a fresh lexical frame
+/// whenever it changes the state variable, then bind the result exactly once.
+pub fn bind_collection_bodies<T, E>(
+    candidate: &mut HigherOrderBindingCandidate,
+    work: &mut CompileCheckpoints<'_>,
+    mut bind: impl FnMut(
+        usize,
+        &novarocks_scalar_types::FunctionParameterTypes,
+        &mut CompileCheckpoints<'_>,
+    ) -> Result<(T, FunctionValueType), E>,
+    error: impl Fn(TypingError) -> E,
+) -> Result<Vec<T>, E> {
+    // Trino 484 SignatureBinder.iterativeSolve uses four constraint rounds.
+    for _ in 0..4 {
+        let (first, ty) = bind(0, candidate.parameter_types(), work)?;
+        if candidate
+            .refine_lambda_state(&ty, work)
+            .map_err(|cause| error(cause.into()))?
+        {
+            continue;
+        }
+        let mut bound = vec![first];
+        if let Some(parameters) = candidate.result_parameters() {
+            bound.push(bind(1, parameters, work)?.0);
+        }
+        return Ok(bound);
+    }
+    Err(error(TypingError::InvalidShape(
+        "lambda state type inference did not converge",
+    )))
+}
+
+pub fn collection_conversions(
+    context: &TypingContext<'_>,
+    candidate: &HigherOrderBindingCandidate,
+    collections: &[ChildTyping],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Vec<Conversion>, TypingError> {
+    let conversions = collections
+        .iter()
+        .zip(candidate.collection_targets())
+        .map(|(child, target)| conversion::coerce_argument(context, child, target, work))
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(conversions)
+}
+
+/// Finalize the same overload using its converted inputs and ordered body types.
 pub fn finish_collection_lambda(
     context: &TypingContext<'_>,
     candidate: &HigherOrderBindingCandidate,
-    collection: &ChildTyping,
-    body_type: &FunctionValueType,
+    collections: &[ChildTyping],
+    body_types: &[&FunctionValueType],
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<ResolvedFunctionBinding, TypingError> {
     work.step()?;
     work.flush()?;
-    let arguments = [
-        collection.argument(),
-        FunctionArgument::Lambda {
-            parameter_types: candidate.parameter_types().clone(),
-            result_type: body_type.clone(),
-        },
-    ];
+    let mut arguments = collections
+        .iter()
+        .map(ChildTyping::argument)
+        .collect::<Vec<_>>();
+    let parameters =
+        std::iter::once(candidate.parameter_types()).chain(candidate.result_parameters());
+    if body_types.len() != parameters.clone().count() {
+        return Err(TypingError::InvalidShape("higher-order body count changed"));
+    }
+    for (params, &result) in parameters.zip(body_types) {
+        arguments.push(FunctionArgument::Lambda {
+            parameter_types: params.clone(),
+            result_type: result.clone_observed(|| work.step())?,
+        });
+    }
     let exact = context.catalog.finish_higher_order_binding(
         candidate,
         request(&arguments, None),

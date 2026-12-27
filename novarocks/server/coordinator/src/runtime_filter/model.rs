@@ -11,229 +11,33 @@ use std::fmt;
 use crate::query_execution::artifact::RuntimeFilterArtifactId;
 use novarocks_proto::{common, filter};
 
-const BLOOM_BITS_PER_KEY: u64 = 8;
-const BLOOM_HASH_COUNT: u32 = 5;
-const BLOOM_SEED: u64 = 17;
-const BLOOM_ALGORITHM_VERSION: u32 = 1;
+/// How long one envelope may be retried, and how often, by every participant.
 const TRANSPORT_RETRY_INTERVAL_MS: u64 = 200;
-const MAX_PENDING_ENTRIES: u64 = 1 << 16;
-const MAX_PENDING_BYTES: u64 = 256 * 1024 * 1024;
+/// The first send and three retries.
+const TRANSPORT_MAX_ATTEMPTS: u64 = 4;
+const TRANSPORT_DEADLINE_MS: u64 = 30_000;
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoordinatorRuntimeFilterLifecycle {
-    delivery_expire_ms: u64,
-    query_expire_ms: u64,
-    transport_retry_interval_ms: u64,
-    transport_max_attempts: u64,
-    transport_deadline_ms: u64,
-    transport_max_pending_entries: u64,
-    transport_max_pending_bytes: u64,
-}
-
-impl CoordinatorRuntimeFilterLifecycle {
-    /// Materialize the query-scoped lifecycle supplied by the Coordinator
-    /// admission owner. The remaining values are the existing frozen
-    /// deployment transport policy and are only emitted with a nonempty
-    /// participant contribution.
-    pub(crate) fn for_query(
-        delivery_expire_ms: u64,
-        query_expire_ms: u64,
-    ) -> Result<Self, RuntimeFilterDeploymentError> {
-        Self::new(
-            delivery_expire_ms,
-            query_expire_ms,
-            TRANSPORT_RETRY_INTERVAL_MS,
-            3,
-            query_expire_ms,
-            MAX_PENDING_ENTRIES,
-            MAX_PENDING_BYTES,
-        )
-    }
-
-    pub(crate) fn new(
-        delivery_expire_ms: u64,
-        query_expire_ms: u64,
-        transport_retry_interval_ms: u64,
-        transport_max_attempts: u64,
-        transport_deadline_ms: u64,
-        transport_max_pending_entries: u64,
-        transport_max_pending_bytes: u64,
-    ) -> Result<Self, RuntimeFilterDeploymentError> {
-        let fields = [
-            ("delivery_expire_ms", delivery_expire_ms),
-            ("query_expire_ms", query_expire_ms),
-            ("transport_retry_interval_ms", transport_retry_interval_ms),
-            ("transport_max_attempts", transport_max_attempts),
-            ("transport_deadline_ms", transport_deadline_ms),
-            (
-                "transport_max_pending_entries",
-                transport_max_pending_entries,
-            ),
-            ("transport_max_pending_bytes", transport_max_pending_bytes),
-        ];
-        if let Some((name, _)) = fields.into_iter().find(|(_, value)| *value == 0) {
-            return Err(RuntimeFilterDeploymentError::Invalid(format!(
-                "runtime filter lifecycle field {name} must be nonzero"
-            )));
-        }
-        Ok(Self {
-            delivery_expire_ms,
-            query_expire_ms,
-            transport_retry_interval_ms,
-            transport_max_attempts,
-            transport_deadline_ms,
-            transport_max_pending_entries,
-            transport_max_pending_bytes,
-        })
-    }
-
-    pub(crate) fn to_wire(self) -> filter::RuntimeFilterQueryLifecycleOptions {
-        filter::RuntimeFilterQueryLifecycleOptions {
-            delivery_expire_ms: self.delivery_expire_ms,
-            query_expire_ms: self.query_expire_ms,
-            transport_retry_interval_ms: self.transport_retry_interval_ms,
-            transport_max_attempts: self.transport_max_attempts,
-            transport_deadline_ms: self.transport_deadline_ms,
-            transport_max_pending_entries: self.transport_max_pending_entries,
-            transport_max_pending_bytes: self.transport_max_pending_bytes,
-        }
-    }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct RuntimeFilterChannelPolicy {
-    pub(crate) max_contribution_bytes: u64,
-    pub(crate) max_artifact_bytes: u64,
-    pub(crate) deadline_ms: u64,
-    pub(crate) max_retries: u32,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct CoordinatorRuntimeFilterDeploymentPolicy {
-    pub(crate) core_budget_bytes: u64,
-    pub(crate) replica_redundancy: u32,
-    pub(crate) bloom_bits_per_key: u64,
-    pub(crate) bloom_hash_count: u32,
-    pub(crate) bloom_seed: u64,
-    pub(crate) bloom_algorithm_version: u32,
-    pub(crate) max_total_retained_bytes: u64,
-    pub(crate) max_scratch_bytes_per_job: u64,
-    pub(crate) max_concurrent_jobs: u64,
-    pub(crate) lifecycle: CoordinatorRuntimeFilterLifecycle,
-}
-
-impl CoordinatorRuntimeFilterDeploymentPolicy {
-    /// Derive the query-wide policy from sealed channel limits and the frozen
-    /// live-backend snapshot.  An empty graph intentionally has no policy or
-    /// participant contribution; callers must bypass this method for it.
-    pub(crate) fn derive(
-        channel_policies: impl IntoIterator<Item = RuntimeFilterChannelPolicy>,
-        live_backend_count: usize,
-        runtime_worker_count: usize,
-        delivery_expire_ms: u64,
-        query_expire_ms: u64,
-    ) -> Result<Self, RuntimeFilterDeploymentError> {
-        if live_backend_count == 0 {
-            return Err(RuntimeFilterDeploymentError::Invalid(
-                "runtime filter deployment requires a nonempty frozen live-backend snapshot"
-                    .to_string(),
-            ));
-        }
-        if runtime_worker_count == 0 {
-            return Err(RuntimeFilterDeploymentError::Invalid(
-                "runtime filter deployment worker count must be nonzero".to_string(),
-            ));
-        }
-
-        let mut channel_count = 0usize;
-        let mut total_artifact_bytes = 0u64;
-        let mut max_artifact_bytes = 0u64;
-        let mut minimum_deadline_ms = u64::MAX;
-        let mut minimum_max_retries = u32::MAX;
-        for policy in channel_policies {
-            if policy.max_contribution_bytes == 0
-                || policy.max_artifact_bytes == 0
-                || policy.deadline_ms == 0
-            {
-                return Err(RuntimeFilterDeploymentError::Invalid(
-                    "runtime filter channel has a zero resource or deadline limit".to_string(),
-                ));
-            }
-            channel_count = channel_count.checked_add(1).ok_or_else(|| {
-                RuntimeFilterDeploymentError::Invalid(
-                    "runtime filter channel count overflow".to_string(),
-                )
-            })?;
-            total_artifact_bytes = total_artifact_bytes
-                .checked_add(policy.max_artifact_bytes)
-                .ok_or_else(|| {
-                    RuntimeFilterDeploymentError::Invalid(
-                        "runtime filter artifact budget overflow".to_string(),
-                    )
-                })?;
-            max_artifact_bytes = max_artifact_bytes.max(policy.max_artifact_bytes);
-            minimum_deadline_ms = minimum_deadline_ms.min(policy.deadline_ms);
-            minimum_max_retries = minimum_max_retries.min(policy.max_retries);
-        }
-        if channel_count == 0 {
-            return Err(RuntimeFilterDeploymentError::Invalid(
-                "runtime filter deployment policy requires a nonempty graph".to_string(),
-            ));
-        }
-        let replica_redundancy = u32::try_from(live_backend_count).map_err(|_| {
-            RuntimeFilterDeploymentError::Invalid(
-                "runtime filter live backend count exceeds replica-redundancy width".to_string(),
-            )
-        })?;
-        let transport_max_attempts =
-            u64::from(minimum_max_retries.checked_add(1).ok_or_else(|| {
-                RuntimeFilterDeploymentError::Invalid(
-                    "runtime filter transport attempt count overflow".to_string(),
-                )
-            })?);
-        let max_concurrent_jobs =
-            u64::try_from(channel_count.min(runtime_worker_count)).map_err(|_| {
-                RuntimeFilterDeploymentError::Invalid(
-                    "runtime filter concurrent job count exceeds wire width".to_string(),
-                )
-            })?;
-
-        Ok(Self {
-            core_budget_bytes: total_artifact_bytes,
-            replica_redundancy,
-            bloom_bits_per_key: BLOOM_BITS_PER_KEY,
-            bloom_hash_count: BLOOM_HASH_COUNT,
-            bloom_seed: BLOOM_SEED,
-            bloom_algorithm_version: BLOOM_ALGORITHM_VERSION,
-            max_total_retained_bytes: total_artifact_bytes,
-            max_scratch_bytes_per_job: max_artifact_bytes,
-            max_concurrent_jobs,
-            lifecycle: CoordinatorRuntimeFilterLifecycle::new(
-                delivery_expire_ms,
-                query_expire_ms,
-                TRANSPORT_RETRY_INTERVAL_MS,
-                transport_max_attempts,
-                minimum_deadline_ms,
-                MAX_PENDING_ENTRIES,
-                MAX_PENDING_BYTES,
-            )?,
-        })
+pub(crate) const fn transport_options() -> filter::RuntimeFilterQueryLifecycleOptions {
+    filter::RuntimeFilterQueryLifecycleOptions {
+        transport_retry_interval_ms: TRANSPORT_RETRY_INTERVAL_MS,
+        transport_max_attempts: TRANSPORT_MAX_ATTEMPTS,
+        transport_deadline_ms: TRANSPORT_DEADLINE_MS,
     }
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CoordinatorRuntimeFilterParticipant {
-    backend_idx: usize,
+    worker_index: usize,
     participant_id: u32,
     install: filter::RuntimeFilterParticipantInstall,
 }
 
 impl CoordinatorRuntimeFilterParticipant {
     pub(crate) fn active(
-        backend_idx: usize,
+        worker_index: usize,
         install: filter::RuntimeFilterParticipantInstall,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
-        let participant = Self::new(backend_idx, install)?;
+        let participant = Self::new(worker_index, install)?;
         if participant.install.core_channels.is_empty()
             && participant.install.routing_channels.is_empty()
         {
@@ -253,10 +57,10 @@ impl CoordinatorRuntimeFilterParticipant {
     /// participant for a backend with no tasks — those get no participant at
     /// all, because a filter role with no execution behind it is not a role.
     pub(crate) fn without_local_role(
-        backend_idx: usize,
+        worker_index: usize,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
         Self::new(
-            backend_idx,
+            worker_index,
             filter::RuntimeFilterParticipantInstall {
                 core_channels: Vec::new(),
                 routing_channels: Vec::new(),
@@ -265,20 +69,20 @@ impl CoordinatorRuntimeFilterParticipant {
     }
 
     fn new(
-        backend_idx: usize,
+        worker_index: usize,
         install: filter::RuntimeFilterParticipantInstall,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
-        let participant_id = participant_id_for_backend(backend_idx)?;
+        let participant_id = participant_id_for_backend(worker_index)?;
         validate_install_keys(&install, participant_id)?;
         Ok(Self {
-            backend_idx,
+            worker_index,
             participant_id,
             install,
         })
     }
 
-    pub(crate) const fn backend_idx(&self) -> usize {
-        self.backend_idx
+    pub(crate) const fn worker_index(&self) -> usize {
+        self.worker_index
     }
 
     pub(crate) const fn participant_id(&self) -> u32 {
@@ -386,7 +190,6 @@ pub(crate) struct CoordinatorRuntimeFilterDeployment {
     artifact_id: RuntimeFilterArtifactId,
     query_id: common::UniqueId,
     deployment_epoch: u64,
-    lifecycle: CoordinatorRuntimeFilterLifecycle,
     participants: BTreeMap<usize, CoordinatorRuntimeFilterParticipant>,
 }
 
@@ -399,7 +202,6 @@ impl CoordinatorRuntimeFilterDeployment {
         artifact_id: RuntimeFilterArtifactId,
         query_id: common::UniqueId,
         deployment_epoch: u64,
-        lifecycle: CoordinatorRuntimeFilterLifecycle,
         expected_task_hosting_backend_ids: impl IntoIterator<Item = usize>,
         participants: impl IntoIterator<Item = CoordinatorRuntimeFilterParticipant>,
     ) -> Result<Self, RuntimeFilterDeploymentError> {
@@ -419,10 +221,10 @@ impl CoordinatorRuntimeFilterDeployment {
             .collect::<BTreeSet<_>>();
         let mut by_backend = BTreeMap::new();
         for participant in participants {
-            let backend_idx = participant.backend_idx();
-            if by_backend.insert(backend_idx, participant).is_some() {
+            let worker_index = participant.worker_index();
+            if by_backend.insert(worker_index, participant).is_some() {
                 return Err(RuntimeFilterDeploymentError::Invalid(format!(
-                    "runtime filter deployment repeats backend {backend_idx}"
+                    "runtime filter deployment repeats backend {worker_index}"
                 )));
             }
         }
@@ -446,7 +248,6 @@ impl CoordinatorRuntimeFilterDeployment {
             artifact_id,
             query_id,
             deployment_epoch,
-            lifecycle,
             participants: by_backend,
         })
     }
@@ -463,10 +264,6 @@ impl CoordinatorRuntimeFilterDeployment {
         self.deployment_epoch
     }
 
-    pub(crate) const fn lifecycle(&self) -> CoordinatorRuntimeFilterLifecycle {
-        self.lifecycle
-    }
-
     pub(crate) fn participants(
         &self,
     ) -> impl ExactSizeIterator<Item = &CoordinatorRuntimeFilterParticipant> {
@@ -478,8 +275,8 @@ impl CoordinatorRuntimeFilterDeployment {
     }
 }
 
-fn participant_id_for_backend(backend_idx: usize) -> Result<u32, RuntimeFilterDeploymentError> {
-    let ordinal = backend_idx.checked_add(1).ok_or_else(|| {
+fn participant_id_for_backend(worker_index: usize) -> Result<u32, RuntimeFilterDeploymentError> {
+    let ordinal = worker_index.checked_add(1).ok_or_else(|| {
         RuntimeFilterDeploymentError::Invalid(
             "runtime filter backend index overflows participant identity".to_string(),
         )
@@ -505,48 +302,3 @@ impl fmt::Display for RuntimeFilterDeploymentError {
 }
 
 impl std::error::Error for RuntimeFilterDeploymentError {}
-
-#[cfg(test)]
-mod tests {
-    use super::{
-        CoordinatorRuntimeFilterDeploymentPolicy, CoordinatorRuntimeFilterLifecycle,
-        RuntimeFilterChannelPolicy,
-    };
-
-    #[test]
-    fn query_lifecycle_uses_three_total_transport_attempts() {
-        let lifecycle =
-            CoordinatorRuntimeFilterLifecycle::for_query(600, 900).expect("valid lifecycle");
-        assert_eq!(lifecycle.to_wire().transport_max_attempts, 3);
-    }
-
-    #[test]
-    fn derives_policy_from_frozen_channel_limits() {
-        let policy = CoordinatorRuntimeFilterDeploymentPolicy::derive(
-            [
-                RuntimeFilterChannelPolicy {
-                    max_contribution_bytes: 64,
-                    max_artifact_bytes: 128,
-                    deadline_ms: 900,
-                    max_retries: 4,
-                },
-                RuntimeFilterChannelPolicy {
-                    max_contribution_bytes: 32,
-                    max_artifact_bytes: 256,
-                    deadline_ms: 700,
-                    max_retries: 2,
-                },
-            ],
-            3,
-            8,
-            100,
-            1000,
-        )
-        .expect("sealed limits are valid");
-        assert_eq!(policy.core_budget_bytes, 384);
-        assert_eq!(policy.replica_redundancy, 3);
-        assert_eq!(policy.max_concurrent_jobs, 2);
-        assert_eq!(policy.lifecycle.to_wire().transport_deadline_ms, 700);
-        assert_eq!(policy.lifecycle.to_wire().transport_max_attempts, 3);
-    }
-}

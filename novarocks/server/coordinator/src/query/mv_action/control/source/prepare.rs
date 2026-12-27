@@ -18,10 +18,10 @@
 //! Domain preparation borrows the original control Body, never a replacement Root.
 use super::*;
 use novarocks_connector_api::connector::ConnectorControlResolver;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 
 impl ControlSource {
-    pub(super) async fn prepare(&self, body: &mut Body) -> Result<(), MvProviderFailure> {
+    pub(super) async fn prepare(&self, body: &mut Body) -> Result<(), MvConnectorFailure> {
         self.check_business_refusal()?;
         if body.cancel.reason().is_some() {
             return Err(invalid("MV control cancelled before preparation"));
@@ -38,7 +38,7 @@ impl ControlSource {
                 .prepare_document_expiry(body, target, *keep_last, token)
                 .await;
         }
-        let instance = ConnectorInstanceId::parse(
+        let selected_catalog_name = CatalogName::parse(
             self.target
                 .catalog()
                 .ok_or_else(|| invalid("MV control requires current Iceberg catalog context"))?,
@@ -46,16 +46,16 @@ impl ControlSource {
         .map_err(|error| shared(SharedFailureCause::new(error)))?;
         let planning = ConnectorControlResolver::acquire_current(
             body.input.ports.connector_control(),
-            &instance,
+            &selected_catalog_name,
         )
         .map_err(connector)?;
         if let MvControlRequest::Alter { statement, .. } = &self.request
             && let MvAlterAction::Storage { owner, .. } = &statement.action
-            && (owner.instance_id != planning.binding().descriptor().instance_id
+            && (owner.catalog_name != planning.binding().descriptor().catalog_name
                 || owner.incarnation != planning.binding().incarnation())
         {
-            return Err(MvProviderFailure::new(
-                MvProviderFailureKind::TargetReplaced,
+            return Err(MvConnectorFailure::new(
+                MvConnectorFailureKind::TargetReplaced,
                 "MV storage property scope belongs to a different connector generation",
             ));
         }
@@ -84,7 +84,7 @@ impl ControlSource {
         body: &mut Body,
         planning: &ConnectorControlPlanningPin,
         statement: &crate::mv::domain::application::MvAlterStatement,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         use crate::catalog_application::query_catalog::relation::{
             NamedViewStorage, observe_public_view, observe_public_view_storage,
         };
@@ -101,7 +101,7 @@ impl ControlSource {
             ));
         }
         let identity = ConnectorViewIdentity {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             namespace: self.target.namespace().into(),
             view: self.target.name().into(),
         };
@@ -115,7 +115,7 @@ impl ControlSource {
                     ConnectorErrorKind::NotFound,
                     format!(
                         "Materialized view '{}.{}.{}' does not exist",
-                        planning.binding().descriptor().instance_id.as_str(),
+                        planning.binding().descriptor().catalog_name.as_str(),
                         self.target.namespace(),
                         self.target.name()
                     ),
@@ -126,7 +126,7 @@ impl ControlSource {
             documents,
         } = observe_public_view_storage(planning, &public, body.context.clone(), None)
             .await
-            .map_err(|error| projection_failure(error.into()))?
+            .map_err(document_failure)?
         else {
             return Err(connector(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
@@ -140,16 +140,34 @@ impl ControlSource {
             &public,
             body.context.clone(),
         )
-        .map_err(|error| projection_failure(error.into()))?;
+        .map_err(document_failure)?;
         body.input
             .activity
             .protect(&current.view.table, &current.view.object_id);
         self.check_business_refusal()?;
+        let mv_scope = if properties
+            .iter()
+            .any(|(name, _)| name.as_ref() == "data_location")
+        {
+            let scope = crate::mv::domain::maintenance::storage_scope(
+                planning,
+                &public,
+                &current.view,
+                body.context.clone(),
+                &body.input.activity,
+            )
+            .await
+            .map_err(document_failure)?;
+            Some(Box::new(scope))
+        } else {
+            None
+        };
         body.exact_management_target = Some(current.management_target.clone());
         body.public_view = Some(public);
         body.operation = Some(ConnectorCatalogMutationOperation::SetTableProperties {
             table: current.view.table,
             properties: Arc::clone(properties),
+            mv_scope,
             expected_mv: Some((current.view.object_id, current.view.metadata_version)),
         });
         Ok(())

@@ -30,13 +30,12 @@ use crate::mv::domain::analysis::refresh_property::{
 use crate::mv::domain::analysis::{
     MvAnalysis, canonicalize_iceberg_mv_select_query, output_column_to_table_column,
 };
-use crate::mv::domain::application::MvCreateProjectionSeed;
+use crate::mv::domain::application::MvCreateDocumentSeed;
 use crate::mv::domain::application::{
     MvApplicationError, MvApplicationErrorKind, MvCreateStatement, MvRefreshRequest,
 };
 use crate::mv::domain::lifecycle::RefreshPlan;
 use crate::mv::domain::model::{MvStorageEngine, RefreshMode};
-use crate::mv::domain::readiness::MvReadinessPort;
 use crate::mv::domain::refresh::capabilities::{RefreshCapabilities, RefreshIdentity};
 use crate::mv::domain::refresh::definition::{
     mv_definition_fingerprint, read_stored_mv_query, stored_mv_identity,
@@ -69,6 +68,7 @@ use crate::mv::domain::schema_validation::{
 use crate::mv::domain::storage_observation::{
     MvSchemaValidationObservation, MvSourceSchemaObservation,
 };
+use crate::mv::service::MvRewritePorts;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_connector_api::connector::ConnectorControlRegistry;
@@ -76,13 +76,13 @@ use novarocks_connector_api::connector::MvStorageObservationPort;
 #[cfg(test)]
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
-    ConnectorProviderBindingKey, ConnectorTableObjectId, DdlPropertyValue,
+    ConnectorTableObjectId, DdlPropertyValue, LocalConnectorBindingKey,
 };
-use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingOccurrence};
+use novarocks_mv::persistence::codec::{ApplyKeyKind, BindingDocument, BindingOccurrence};
 use novarocks_mv::persistence::definition::CreateMvDefinitionRequest;
 use novarocks_mv::persistence::dependency::CreateMvDependencyRequest;
 use novarocks_mv::persistence::exact_revision::restore_exact_query_revision;
-use novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection;
+use novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection;
 use novarocks_mv::persistence::schema as mv_schema;
 #[cfg(test)]
 use novarocks_mv::product::{MvIncrementalJoinMode, MvIncrementalWriteMode};
@@ -107,7 +107,7 @@ use novarocks_sql_parser::{Span, ast};
 /// The explicit Core inputs required by an Iceberg MV CREATE operation.
 ///
 /// This is intentionally a narrow composition value: it owns the frozen
-/// catalog source plus the provider and durable MV ports that CREATE needs.
+/// catalog source plus the connector and durable MV ports that CREATE needs.
 /// It does not retain aggregate application state, and it has no state-based
 /// constructor so a coordinator composition must name every dependency.
 #[derive(Clone)]
@@ -120,8 +120,8 @@ pub struct IcebergMvCorePorts {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
-    readiness: Arc<MvReadinessPort>,
+    connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
+    rewrite: Arc<MvRewritePorts>,
     storage_observation: Arc<dyn MvStorageObservationPort>,
 }
 
@@ -138,8 +138,8 @@ impl IcebergMvCorePorts {
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<novarocks_catalog::ConnectorControlHost>,
-        readiness: Arc<MvReadinessPort>,
+        connector_control_host: Arc<novarocks_catalog::ConnectorControlHost>,
+        rewrite: Arc<MvRewritePorts>,
         storage_observation: Arc<dyn MvStorageObservationPort>,
         constant_policy: novarocks_functions::ConstantValidation,
         view_service: Arc<dyn novarocks_query::view::ViewService>,
@@ -155,8 +155,8 @@ impl IcebergMvCorePorts {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
-            readiness,
+            connector_control_host,
+            rewrite,
             storage_observation,
         }
     }
@@ -171,8 +171,8 @@ impl IcebergMvCorePorts {
         &self.view_service
     }
 
-    pub(crate) fn typed_connector_control(&self) -> &Arc<novarocks_catalog::ConnectorControlHost> {
-        &self.typed_connector_control
+    pub(crate) fn connector_control_host(&self) -> &Arc<novarocks_catalog::ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
@@ -187,8 +187,8 @@ impl IcebergMvCorePorts {
         &self.sealed_functions
     }
 
-    pub(crate) fn readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.readiness
+    pub(crate) fn rewrite(&self) -> &Arc<MvRewritePorts> {
+        &self.rewrite
     }
 
     pub(crate) fn connector_control(&self) -> &dyn ConnectorControlRegistry {
@@ -215,7 +215,7 @@ impl crate::catalog_application::query_catalog::CatalogServiceSource for Iceberg
 }
 
 pub(crate) struct MvStagedStorage {
-    pub(crate) binding: ConnectorProviderBindingKey,
+    pub(crate) binding: LocalConnectorBindingKey,
     pub(crate) visible_partition_sources: Vec<Arc<str>>,
     pub(crate) properties: Arc<[(Arc<str>, DdlPropertyValue)]>,
 }
@@ -239,10 +239,28 @@ pub(crate) struct IcebergMvCreatePlan {
     pub(crate) storage: MvStagedStorage,
 }
 impl IcebergMvCreatePlan {
-    pub(crate) fn stateless_output_declarations(
+    /// S may receive NULL from a mask even when the definition is NOT NULL.
+    /// Only the physical schema changes. B keeps the analyzed output identity.
+    pub(crate) fn storage_output_types(
         &self,
-    ) -> &[novarocks_sql::planning::mv::SqlMvPersistenceOutputFacts] {
-        self.create_persistence_facts.outputs()
+    ) -> Result<Vec<novarocks_scalar_types::ValueTypeRef>, MvApplicationError> {
+        self.create_persistence_facts
+            .outputs()
+            .iter()
+            .map(|output| {
+                let storage =
+                    output
+                        .function_value_type()
+                        .with_nullable(true)
+                        .map_err(|error| {
+                            MvApplicationError::new(
+                                MvApplicationErrorKind::InvalidRequest,
+                                error.to_string(),
+                            )
+                        })?;
+                Ok(storage.value_type().clone())
+            })
+            .collect()
     }
 
     pub(crate) fn validate_staged_columns(
@@ -255,7 +273,7 @@ impl IcebergMvCreatePlan {
         if target.fields().len() != self.columns.len() {
             return Err(invalid("MV staged target declaration arity changed"));
         }
-        let outputs = self.stateless_output_declarations();
+        let outputs = self.create_persistence_facts.outputs();
         for (ordinal, (field, declaration)) in target.fields().iter().zip(&self.columns).enumerate()
         {
             if field.request_ordinal() as usize != ordinal
@@ -267,7 +285,7 @@ impl IcebergMvCreatePlan {
             if !outputs.get(ordinal).is_some_and(|output| {
                 output.output_ordinal() as usize == ordinal
                     && output.name() == field.name()
-                    && output.nullable() == field.nullable()
+                    && field.nullable()
             }) {
                 return Err(invalid("MV analyzed output declaration changed"));
             }
@@ -275,14 +293,14 @@ impl IcebergMvCreatePlan {
         Ok(())
     }
 
-    /// Same pure document seed; no stage or Provider permission is created.
-    pub(crate) fn projection_seed(
+    /// Same pure document seed; no stage or Connector permission is created.
+    pub(crate) fn document_seed(
         &self,
         statement: &MvCreateStatement,
         current_catalog: Option<&str>,
         current_database: &str,
-    ) -> Result<MvCreateProjectionSeed, String> {
-        Ok(MvCreateProjectionSeed {
+    ) -> Result<MvCreateDocumentSeed, String> {
+        Ok(MvCreateDocumentSeed {
             definition: CreateMvDefinitionRequest {
                 query_definition:
                     novarocks_query::persisted_query_definition::PersistedQueryDefinition::new(
@@ -299,7 +317,6 @@ impl IcebergMvCreatePlan {
                 target_table: Some(self.target.table.clone()),
                 created_at_ms: self.created_at_ms,
             },
-            refresh: statement.refresh.clone(),
             dependencies: self.dependencies.clone(),
         })
     }
@@ -437,14 +454,14 @@ pub(crate) fn stateless_mv_runtime_layout()
 }
 
 /// Build this CREATE's canonical D/L/C from the facts frozen during
-/// preparation and the provider's own prepared staged target.
+/// preparation and the connector's own prepared staged target.
 ///
 /// The target facts come only from the staged-create handle. A post-create
 /// reload is deliberately not accepted here: it would describe a generation
 /// this statement did not stage.
 pub(crate) fn build_create_documents_for_prepared_target(
     prepared: &IcebergMvCreatePlan,
-    seed: &crate::mv::domain::application::MvCreateProjectionSeed,
+    seed: &crate::mv::domain::application::MvCreateDocumentSeed,
     prepared_target: &novarocks_connector_api::connector::ConnectorPreparedCreateDocumentTarget,
 ) -> Result<novarocks_mv::persistence::create_documents::MvCreateDocuments, String> {
     let created_at_ms = u64::try_from(prepared.created_at_ms).map_err(|_| {
@@ -490,11 +507,11 @@ pub(crate) fn build_create_documents_for_prepared_target(
 /// version to compare.
 fn validate_branch_union_contract(
     target: &IcebergMvTarget,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     query_branch_count: usize,
     target_observation: &MvSchemaValidationObservation,
 ) -> Result<(), String> {
-    let interpretation = projection.facts.interpretation();
+    let interpretation = projection.interpretation();
     if interpretation.aggregates.is_empty() {
         return Err(format!(
             "iceberg branch UNION ALL aggregate MV {}.{}.{} has no aggregate interpretation; recreate the MV",
@@ -531,21 +548,27 @@ fn validate_branch_union_contract(
 /// One original relation occurrence supplies each row-preserving UNION branch.
 fn validate_union_projection_schema_contract_for_base(
     iceberg_target: &IcebergMvTarget,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
+    current_binding: &BindingDocument,
     branch_count: usize,
     occurrence: &BindingOccurrence,
     base_observation: &MvSourceSchemaObservation,
     target_observation: &MvSchemaValidationObservation,
 ) -> Result<(), novarocks_sql::compiler::SqlCompileError> {
-    let source_count = projection.facts.binding().occurrences.len();
+    let source_count = current_binding.occurrences.len();
     if source_count != branch_count {
         return Err(format!(
             "Iceberg UNION ALL MV {}.{}.{} has {source_count} bound source occurrences for {branch_count} branches",
             iceberg_target.catalog, iceberg_target.namespace, iceberg_target.table
         ).into());
     }
-    let renames =
-        validate_schema_contract(projection, occurrence, base_observation, target_observation)?;
+    let renames = validate_schema_contract(
+        projection,
+        current_binding,
+        occurrence,
+        base_observation,
+        target_observation,
+    )?;
     if renames.is_empty() {
         Ok(())
     } else {
@@ -716,7 +739,7 @@ fn union_branch_count(query: &ast::Query) -> u32 {
 /// Neutral schema observation for `base_ref`.
 ///
 /// Fails closed: a base the caller did not observe is a programming error, not
-/// a reason to fall back to reading provider metadata.
+/// a reason to fall back to reading connector metadata.
 fn observed_base<'a>(
     base_field_observations: &'a std::collections::BTreeMap<
         String,
@@ -891,7 +914,7 @@ mod tests {
     fn test_two_relation_projection(
         left: &TableIdentity,
         right: &TableIdentity,
-    ) -> StoredKeyedMvProjection {
+    ) -> MvKeyedDocumentProjection {
         test_two_relation_projection_with_qualifiers(left, right, "l", "r")
     }
 
@@ -900,7 +923,7 @@ mod tests {
         right: &TableIdentity,
         left_qualifier: &str,
         right_qualifier: &str,
-    ) -> StoredKeyedMvProjection {
+    ) -> MvKeyedDocumentProjection {
         let mut fixture = crate::mv::domain::test_admission::KeyedProjectionFixture::repeated(
             novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
             None,
@@ -916,10 +939,7 @@ mod tests {
             occurrence.relation_at_binding.clone_from(&table.table);
             occurrence.qualifier_at_binding = qualifier.to_string();
         }
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: fixture.build().expect("two-relation fixture projection"),
-        }
+        fixture.build().expect("two-relation fixture projection")
     }
 
     fn parse_select_query(sql: &str) -> ast::Query {
@@ -1195,7 +1215,7 @@ fn merge_affected_partition_results(
 /// Whether the MV target is unpartitioned.
 ///
 /// The retired schema contract carried its own copy of the target spec. The
-/// canonical documents keep only the provider-opaque partition-spec version,
+/// canonical documents keep only the connector-opaque partition-spec version,
 /// which must never be decoded, so this fact now comes from the typed
 /// partition observation the exact target binding already carries.
 fn is_unpartitioned_mv_target(target_partition: &mv_schema::MvPartitionContract) -> bool {
@@ -1217,11 +1237,11 @@ fn log_planned_iceberg_mv_affected_partitions(
 }
 
 pub(crate) fn build_refresh_state_baseline(
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     target: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
 ) -> Result<RefreshStateBaseline, String> {
-    let definition = mv_definition.facts.binding();
-    let previous_sources = match mv_definition.facts.publication() {
+    let definition = mv_definition.binding();
+    let previous_sources = match mv_definition.publication() {
         None => Vec::new(),
         Some(publication) => {
             if publication.inputs.len() != definition.occurrences.len() {
@@ -1274,7 +1294,7 @@ pub(crate) fn build_refresh_state_baseline(
         target_snapshot_id: target.current_snapshot_id(),
         target_table_uuid: target.table_uuid().to_string(),
         definition_fingerprint: mv_definition_fingerprint(
-            &mv_definition.facts.definition().query.effective_sql,
+            &mv_definition.definition().query.effective_sql,
         ),
     })
 }
@@ -1293,12 +1313,8 @@ fn occurrence_table(occurrence: &BindingOccurrence) -> TableIdentity {
 /// requires, and which is what pairs each entry back with the occurrence it
 /// came from. A relation named twice is two entries: two mentions of one table
 /// are two sources, and everything downstream keys them by occurrence.
-fn definition_base_refs(
-    projection: &StoredKeyedMvProjection,
-) -> Result<Vec<TableIdentity>, String> {
-    Ok(projection
-        .facts
-        .binding()
+fn definition_base_refs(current_binding: &BindingDocument) -> Result<Vec<TableIdentity>, String> {
+    Ok(current_binding
         .occurrences
         .iter()
         .map(occurrence_table)
@@ -1314,10 +1330,10 @@ fn definition_has_join(query: &ast::Query) -> bool {
 /// D's occurrences in their own order, proven to describe exactly the base
 /// locators this attempt resolved.
 fn definition_occurrences_for_base_refs<'a>(
-    projection: &'a StoredKeyedMvProjection,
+    current_binding: &'a BindingDocument,
     base_refs: &[TableIdentity],
 ) -> Result<Vec<&'a BindingOccurrence>, String> {
-    let occurrences = &projection.facts.binding().occurrences;
+    let occurrences = &current_binding.occurrences;
     if occurrences.len() != base_refs.len() {
         return Err("MV refresh base references do not retain every D occurrence".to_string());
     }
@@ -1338,17 +1354,19 @@ fn definition_occurrences_for_base_refs<'a>(
 /// The same resolution, projected to what the planning contract carries: each
 /// base relation paired with the occurrence the documents say it is.
 fn base_relation_occurrences(
-    projection: &StoredKeyedMvProjection,
+    current_binding: &BindingDocument,
     base_refs: &[TableIdentity],
 ) -> Result<Vec<RefreshBaseRelationOccurrence>, String> {
-    Ok(definition_occurrences_for_base_refs(projection, base_refs)?
-        .into_iter()
-        .zip(base_refs)
-        .map(|(occurrence, table)| RefreshBaseRelationOccurrence {
-            occurrence_id: SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
-            table: table.clone(),
-        })
-        .collect())
+    Ok(
+        definition_occurrences_for_base_refs(current_binding, base_refs)?
+            .into_iter()
+            .zip(base_refs)
+            .map(|(occurrence, table)| RefreshBaseRelationOccurrence {
+                occurrence_id: SqlMvRelationOccurrenceId::new(occurrence.occurrence_id),
+                table: table.clone(),
+            })
+            .collect(),
+    )
 }
 
 /// Applying a renamed source column needs the SQL owner's occurrence-aware
@@ -1377,7 +1395,7 @@ struct PreviousRefreshLocators {
 }
 
 fn build_iceberg_refresh_plan(
-    mv_definition: &StoredKeyedMvProjection,
+    mv_definition: &MvKeyedDocumentProjection,
     target: MvTarget,
     _stmt: &MvRefreshRequest,
     _current_catalog: Option<&str>,
@@ -1390,7 +1408,7 @@ fn build_iceberg_refresh_plan(
 ) -> RefreshPlan {
     RefreshPlan {
         contract: RefreshPlanContract {
-            mv_id: Some(mv_definition.mv_id),
+            identity: mv_definition.identity(),
             target,
             storage_engine: MvStorageEngine::Iceberg,
             decision,
@@ -1589,7 +1607,7 @@ fn validate_refresh_pin_table_object_ids_against_baseline(
 /// the table -- two sides of a self-join have the same table and differ in
 /// nothing else.
 pub fn join_base_refs_for_definition<'a>(
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     canonical_query: &ast::Query,
     base_refs: &'a [RefreshBaseRelationOccurrence],
 ) -> Result<
@@ -1599,7 +1617,7 @@ pub fn join_base_refs_for_definition<'a>(
     ),
     String,
 > {
-    let occurrences = &projection.facts.binding().occurrences;
+    let occurrences = &projection.binding().occurrences;
     if occurrences.len() != 2 || base_refs.len() != 2 {
         return Err("join MV refresh requires exactly two D relation occurrences".to_string());
     }

@@ -132,8 +132,10 @@ fn effects(kind: FunctionKind, proof_scope: CallProofScope) -> CallEffects {
         null_behavior: FunctionNullBehavior::CalledOnNull,
         argument_control: match kind {
             FunctionKind::Scalar => ArgumentControl::HigherOrder {
-                body_ordinal: 0,
-                body_demand: EvaluationDemand::Value,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    0,
+                    EvaluationDemand::Value,
+                ),
             },
             FunctionKind::Aggregate => ArgumentControl::Aggregate,
             FunctionKind::Table => ArgumentControl::Table,
@@ -186,11 +188,9 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
     shape: ControlShape,
 ) -> Arc<novarocks_expression_types::BoundExprSet> {
     use novarocks_expression_types::{
-        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, RootScope, UnitLimits,
+        BoundExprSetBuilder, DefinitionControl, ExpressionCallClaim, RootScope,
     };
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: p::PlanLimits::FROZEN.expression_semantic_depth,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for _ in &definitions {
         builder.reserve().unwrap();
     }
@@ -201,13 +201,7 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
             novarocks_expression_types::ExprKind::FunctionCall { .. }
         ) {
             builder
-                .definition_control(
-                    id,
-                    DefinitionControl {
-                        shape,
-                        temporal_sources: None,
-                    },
-                )
+                .definition_control(id, DefinitionControl { shape })
                 .unwrap();
         }
         builder
@@ -240,13 +234,7 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
             );
             effects.argument_control = match shape {
                 ControlShape::Eager => ArgumentControl::Eager,
-                ControlShape::HigherOrder {
-                    body_ordinal,
-                    body_demand,
-                } => ArgumentControl::HigherOrder {
-                    body_ordinal,
-                    body_demand,
-                },
+                ControlShape::HigherOrder { layout } => ArgumentControl::HigherOrder { layout },
                 ControlShape::TypeOnly => ArgumentControl::TypeOnly,
                 ControlShape::NoArguments => ArgumentControl::NoArguments,
                 ControlShape::JsonPath(_) => ArgumentControl::JsonPath,
@@ -265,7 +253,6 @@ pub(in crate::physical_package_v2) fn checked_fixture_unit(
                     context: invocation.context,
                     effects,
                     decimal_overflow_policy: DecimalOverflowPolicy::OutputNull,
-                    temporal_source: None,
                 },
             ))
         })
@@ -349,8 +336,10 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             }])),
         )]),
         ControlShape::HigherOrder {
-            body_ordinal: 0,
-            body_demand: EvaluationDemand::Value,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                0,
+                EvaluationDemand::Value,
+            ),
         },
     );
     let source_value = p::ValueId::new(0);
@@ -498,7 +487,6 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();
@@ -563,12 +551,10 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
         p::FragmentPackageInput {
             constants: pools,
             version: p::PlanVersionId::try_new([3; 16]).unwrap(),
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             cuts: p::FragmentCuts {
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
             result: Some(p::ResultPort {
                 fragment: fragment.id(),
@@ -591,11 +577,9 @@ pub(in crate::physical_package_v2) fn rich_package() -> p::FragmentPackage {
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: 64 * 1024 * 1024,
@@ -727,7 +711,6 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();
@@ -770,19 +753,15 @@ pub(in crate::physical_package_v2) fn cv_package() -> p::FragmentPackage {
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             constants: pools,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: REQUEST_BYTES,
@@ -899,7 +878,6 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap();
@@ -932,19 +910,15 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             constants: pools,
             parameters: SemanticParameters::try_new([]).unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: REQUEST_BYTES,
@@ -957,24 +931,24 @@ pub(in crate::physical_package_v2) fn values_package_with_pool(
     .unwrap()
 }
 pub(in crate::physical_package_v2) fn writer_package() -> p::FragmentPackage {
-    crate::physical_type_v2::sender_tests::checked_writer_package(writer_recipe())
+    crate::physical_type_v2::tests::sender::checked_writer_package(writer_recipe())
 }
 /// The same checked writer producer with its Values row as a pool reference.
 pub(in crate::physical_package_v2) fn writer_constant_package() -> p::FragmentPackage {
-    crate::physical_type_v2::sender_tests::checked_writer_package_with(writer_recipe(), true)
+    crate::physical_type_v2::tests::sender::checked_writer_package_with(writer_recipe(), true)
 }
 /// The finisher of the same checked plan: the writer's multiplexed result
 /// relation arrives over an ExchangeSource and feeds a TableFinish.
 pub(in crate::physical_package_v2) fn writer_finish_package() -> p::FragmentPackage {
-    crate::physical_type_v2::sender_tests::checked_finish_package_with(writer_recipe(), true)
+    crate::physical_type_v2::tests::sender::checked_finish_package_with(writer_recipe(), true)
 }
 pub(in crate::physical_package_v2) fn change_stream_packages() -> Vec<p::FragmentPackage> {
-    crate::physical_type_v2::sender_tests::checked_change_stream_packages(writer_recipe())
+    crate::physical_type_v2::tests::sender::checked_change_stream_packages(writer_recipe())
         .into_values()
         .collect()
 }
 
-/// A complete graph whose Provider maps one source twice into distinct fields.
+/// A complete graph whose Connector maps one source twice into distinct fields.
 pub(in crate::physical_package_v2) fn repeated_change_stream_packages() -> Vec<p::FragmentPackage> {
     let original = writer_recipe();
     let recipe = c::ConnectorWriteRecipeDraft::try_new(
@@ -995,27 +969,24 @@ pub(in crate::physical_package_v2) fn repeated_change_stream_packages() -> Vec<p
         },
     )
     .unwrap();
-    crate::physical_type_v2::sender_tests::checked_change_stream_packages(recipe)
+    crate::physical_type_v2::tests::sender::checked_change_stream_packages(recipe)
         .into_values()
         .collect()
 }
 
 fn writer_recipe() -> c::ConnectorWriteRecipeDraft {
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
+    );
 
     c::ConnectorWriteRecipeDraft::try_new(
-        c::ConnectorWriteBinding::new(
-            c::ConnectorInstanceDescriptor {
-                provider_id: provider.clone(),
-                instance_id: instance,
-            },
-            catalog.clone(),
-        ),
+        c::ConnectorWriteBinding::new(catalog.clone(), connector.clone()),
         c::ConnectorEncodedPayload::new(
             c::ConnectorEnvelopeHeader::new(
-                provider,
+                connector,
                 catalog,
                 c::ConnectorCodecCategory::WriteHandle,
             ),
@@ -1799,7 +1770,7 @@ fn complete_change_stream_graph_preserves_repeated_projection_occurrences() {
         .cuts()
         .outbound
         .iter()
-        .find(|cut| matches!(cut.payload, p::ExchangePayloadContract::ProviderRoute(_)))
+        .find(|cut| matches!(cut.payload, p::ExchangePayloadContract::ConnectorRoute(_)))
         .unwrap();
     assert_eq!(route.projection.len(), 2);
     assert_eq!(route.projection[0].value, route.projection[1].value);
@@ -2175,7 +2146,7 @@ fn original_definition_sources_keep_storage_field_occurrences_after_each_input()
     .unwrap();
     // The existing checked producer must propagate its original recipe T into
     // WriterTargetField; it must never synthesize T from the field carrier.
-    let package = crate::physical_type_v2::sender_tests::checked_writer_package(recipe);
+    let package = crate::physical_type_v2::tests::sender::checked_writer_package(recipe);
     let target = package
         .fragment()
         .nodes()
@@ -2187,7 +2158,7 @@ fn original_definition_sources_keep_storage_field_occurrences_after_each_input()
         .unwrap();
     assert!(
         target.target_fields[0].storage_type.is_some(),
-        "checked fixture must preserve the Provider's explicit T"
+        "checked fixture must preserve the Connector's explicit T"
     );
     let projected = project(&package, &Control::default(), view_limits(), wide()).unwrap();
     assert_eq!(projected.counts, expected_counts(&package));
@@ -2405,7 +2376,6 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
             },
             runtime_filters: Box::default(),
         },
-        p::PlanLimits::FROZEN,
         &Setup,
     )
     .unwrap()
@@ -2421,9 +2391,7 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
                 inbound: Box::default(),
                 outbound: Box::default(),
                 runtime_filters: Box::default(),
-                runtime_filter_bindings: Box::default(),
             },
-            pruning: p::FrozenFragmentPruning::try_new(fragment.id(), vec![], &Setup).unwrap(),
             fragment,
             constants: pools,
             parameters: SemanticParameters::try_new([(
@@ -2433,11 +2401,9 @@ pub(in crate::physical_package_v2) fn json_path_package() -> p::FragmentPackage 
             .unwrap(),
             scans: BTreeMap::new(),
             writes: BTreeMap::new(),
-            annotations: Box::default(),
             layouts: Default::default(),
         },
         p::FragmentPackageAdmission {
-            plan_limits: p::PlanLimits::FROZEN,
             source_retained_bytes: SOURCE,
             property_projection_limits: p::PropertyProofProjectionLimits {
                 max_request_bytes: REQUEST_BYTES,

@@ -23,6 +23,7 @@ use crate::optimizer::memo::{LogicalProperties, MExpr, Memo};
 use crate::optimizer::operator::{LogicalJoinOp, ScanOp};
 use crate::optimizer::scalar::ScalarId;
 use crate::planner::table::TableDef;
+use novarocks_scalar_types::OperatorFunction;
 
 use crate::planner::optimizer_bridge::scalar::{intern_typed, materialize};
 use arrow::datatypes::{DataType, Field};
@@ -65,10 +66,10 @@ fn mk_scan_group(memo: &mut Memo, col_names: &[&str]) -> usize {
         .iter()
         .map(|name| (*name, DataType::Int32))
         .collect();
-    mk_typed_scan_group(memo, &columns)
+    mk_connector_scan_group(memo, &columns)
 }
 
-fn mk_typed_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
+fn mk_connector_scan_group(memo: &mut Memo, columns: &[(&str, DataType)]) -> usize {
     let output_columns: Vec<OutputColumn> = columns
         .iter()
         .map(|(name, data_type)| OutputColumn {
@@ -137,6 +138,7 @@ fn logical_join_expr(
     MExpr {
         id,
         op: Operator::LogicalJoin(LogicalJoinOp {
+            output_columns: None,
             naa_author: None,
             join_type,
             condition,
@@ -146,7 +148,12 @@ fn logical_join_expr(
 }
 
 fn mat(memo: &Memo, expr: ScalarId) -> TypedExpr {
-    materialize(&memo.scalars, expr)
+    materialize(
+        &memo.scalars,
+        expr,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .unwrap()
 }
 
 fn assert_col_id(expr: &TypedExpr, expected: ColumnId, message: &str) {
@@ -282,7 +289,7 @@ fn null_safe_join_pair_stays_hash_join_key() {
 #[test]
 fn mixed_integer_eq_pair_preserves_the_selected_conversion_for_distribution() {
     let mut memo = Memo::new();
-    let left_group = mk_typed_scan_group(&mut memo, &[("a_id", DataType::Int64)]);
+    let left_group = mk_connector_scan_group(&mut memo, &[("a_id", DataType::Int64)]);
     let right_group = mk_scan_group(&mut memo, &["b_id"]);
 
     let condition = bin(
@@ -352,8 +359,8 @@ fn structural_array_pair_has_no_hash_join_alternative() {
 fn assert_structural_array_pair_has_no_hash_join_alternative(comparison: BinOp) {
     let mut memo = Memo::new();
     let array_type = list_type(DataType::Int64);
-    let left_group = mk_typed_scan_group(&mut memo, &[("a_arr", array_type.clone())]);
-    let right_group = mk_typed_scan_group(&mut memo, &[("b_arr", array_type.clone())]);
+    let left_group = mk_connector_scan_group(&mut memo, &[("a_arr", array_type.clone())]);
+    let right_group = mk_connector_scan_group(&mut memo, &[("b_arr", array_type.clone())]);
     let condition = bin(
         col_typed("a_arr", array_type.clone()),
         comparison,
@@ -427,7 +434,7 @@ fn assert_complex_pair_demotes_when_scalar_hash_key_remains(comparison: BinOp) {
         BinOp::EqForNull => OperatorFunction::Identical,
         _ => unreachable!(),
     };
-    let resolved = crate::functions::builtin_sql_function_catalog()
+    let resolved = sql_catalog![Value]
         .resolve_scalar_operator_binding(
             operator,
             FunctionBindingRequest {
@@ -507,7 +514,7 @@ fn join_to_hash_join_emits_one_property_driven_hash_join() {
 
 fn bind_call(name: &str, args: Vec<TypedExpr>) -> TypedExpr {
     let resolved = crate::analysis::select_scalar_function(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, Value],
         name,
         &args,
         crate::constant::test_constant_policy(),
@@ -857,11 +864,11 @@ fn subquery_float_equality_keeps_the_original_safe_operand_requirement() {
     let control = crate::optimizer::test_optimizer_control();
     for checked in [false, true] {
         let mut memo = Memo::new();
-        let left = mk_typed_scan_group(
+        let left = mk_connector_scan_group(
             &mut memo,
             &[("a_id", DataType::Float64), ("a_name", DataType::Int32)],
         );
-        let right = mk_typed_scan_group(&mut memo, &[("b_id", DataType::Float64)]);
+        let right = mk_connector_scan_group(&mut memo, &[("b_id", DataType::Float64)]);
         let operand = if checked {
             TypedExpr {
                 kind: ExprKind::Cast {
@@ -980,5 +987,165 @@ fn fallible_single_side_filter_stays_on_the_original_pairs() {
         );
         assert_eq!(*hash.condition.residual(), Some(checked_id));
         assert_eq!(result[0].children, [left, right]);
+    }
+}
+
+#[test]
+fn private_build_key_only_passes_its_source_for_another_consumer() {
+    use crate::optimizer::cost::CostOptions;
+    use crate::optimizer::derive::PropertyAlternativeKind;
+    use crate::optimizer::property::PhysicalPropertySet;
+    use crate::optimizer::search::SearchContext;
+    use crate::optimizer::statistics::GroundedRows;
+    use crate::optimizer::stats_input::OptimizerStatsInput;
+    let control = crate::optimizer::test_optimizer_control();
+    for (kind, publish, residual, missing) in [
+        (JoinKind::Inner, false, false, false),
+        (JoinKind::Inner, true, false, false),
+        (JoinKind::Inner, false, true, false),
+        (JoinKind::Inner, false, false, true),
+        (JoinKind::LeftSemi, false, false, false),
+    ] {
+        let mut memo = Memo::new();
+        let left = mk_scan_group(&mut memo, &["a_id", "a_name"]);
+        let right = mk_scan_group(&mut memo, &["b_id", "b_value"]);
+        let probe = memo.groups[left].logical_props.as_mut().unwrap();
+        probe.row_count = 1_000_000.;
+        probe.grounded_rows = GroundedRows::Known(probe.row_count);
+        let build = memo.groups[right].logical_props.as_mut().unwrap();
+        if missing {
+            build.grounded_rows = GroundedRows::MissingBase;
+        }
+        let outputs = if publish {
+            vec![build.output_columns[1].clone()]
+        } else if kind == JoinKind::LeftSemi {
+            memo.groups[left]
+                .logical_props
+                .as_ref()
+                .unwrap()
+                .output_columns
+                .clone()
+        } else {
+            vec![]
+        };
+        let direct = bin(col("a_id"), BinOp::Eq, col("b_id"));
+        let checked = bin(
+            col("a_name"),
+            BinOp::Eq,
+            checked_divide(int(12), col("b_value")),
+        );
+        let mut predicate = bin(direct, crate::common::BooleanOp::And, checked);
+        if residual {
+            predicate = bin(
+                predicate,
+                crate::common::BooleanOp::And,
+                bin(col("b_value"), BinOp::Gt, col("a_id")),
+            );
+        }
+        let mut join = logical_join_expr(&mut memo, kind, predicate, vec![left, right]);
+        let Operator::LogicalJoin(logical) = &mut join.op else {
+            unreachable!()
+        };
+        logical.output_columns = (kind == JoinKind::Inner).then(|| outputs.clone().into());
+        let result = JoinToHashJoin
+            .apply(&join, &mut memo, control)
+            .unwrap()
+            .remove(0);
+        let Operator::PhysicalHashJoin(hash) = &result.op else {
+            unreachable!()
+        };
+        let keys = hash.condition.keys();
+        assert_eq!(keys.len(), 2);
+        assert_eq!(hash.condition.residual().is_some(), residual);
+        let private = keys[1].facts.private_right.unwrap();
+        let direct = test_col_id("b_id");
+        let source = test_col_id("b_value");
+        assert_col_id(&mat(&memo, keys[0].right), direct, "direct build key");
+        assert_col_id(&mat(&memo, keys[1].right), private, "private build key");
+        let projected = result.children[1];
+        let project = &memo.groups[projected].physical_exprs[0];
+        assert_eq!(project.children, [right]);
+        let Operator::PhysicalProject(op) = &project.op else {
+            unreachable!()
+        };
+        let key_expr = op.items.last().unwrap().expr;
+        assert!(memo.scalars.effects(key_expr).may_fail());
+        assert_eq!(
+            scalar_expr::collect_column_ids(&memo.scalars, key_expr),
+            HashSet::from([source])
+        );
+        let expected = if publish || residual {
+            vec![direct, source, private]
+        } else {
+            vec![direct, private]
+        };
+        assert_eq!(
+            op.items
+                .iter()
+                .map(|item| item.output_column_id)
+                .collect::<Vec<_>>(),
+            expected
+        );
+        let stats = memo.groups[projected]
+            .logical_props
+            .as_ref()
+            .unwrap()
+            .statistics();
+        assert_eq!(stats.row_layout, expected);
+        assert_eq!(stats.column_statistics.len(), expected.len());
+        assert_eq!(
+            stats.column_statistics.contains_key(&source),
+            publish || residual
+        );
+        assert_eq!(stats.grounded_rows.value(), (!missing).then_some(100.));
+        let narrow = stats.compute_size_for_columns(&[direct, private]);
+        assert_eq!(stats.compute_size() > narrow, publish || residual);
+        for group in [left, right] {
+            let mut input = memo.groups[group].logical_exprs[0].clone();
+            let Operator::LogicalScan(scan) = input.op else {
+                unreachable!()
+            };
+            input.op = Operator::PhysicalScan(scan);
+            memo.groups[group].physical_exprs.push(input);
+        }
+        let root = memo.new_group(MExpr {
+            id: memo.next_expr_id(),
+            op: result.op,
+            children: result.children,
+        });
+        memo.groups[root].logical_props = Some(LogicalProperties::new(outputs, 100.));
+        let options = CostOptions {
+            join_max_broadcast_table_size_bytes: narrow as u64,
+            ..Default::default()
+        };
+        let fanout = options.backend_factor;
+        let mut ctx = SearchContext::new_with_options_for_test(
+            OptimizerStatsInput::from_test_table_statistics(&Default::default()),
+            options,
+        );
+        let any = PhysicalPropertySet::any();
+        ctx.optimize_group(&memo, root, &any).unwrap();
+        let winner = &ctx.winners[&(root, any)];
+        let broadcast = !publish && !residual && !missing;
+        assert_eq!(
+            winner.alt_kind,
+            if broadcast {
+                PropertyAlternativeKind::BroadcastJoin
+            } else {
+                PropertyAlternativeKind::ShuffleJoin
+            }
+        );
+        assert_eq!(winner.operator_broadcast_decision.is_some(), broadcast);
+        if let Some(decision) = &winner.operator_broadcast_decision {
+            assert_eq!(decision.grounded_bytes, Some(narrow));
+        }
+        let child = &ctx.winners[&(projected, winner.child_props[1].clone())];
+        let [exchange] = child.enforcers.as_slice() else {
+            panic!("expected one distribution enforcer")
+        };
+        assert_eq!(
+            exchange.cost_estimate.network_cost,
+            stats.compute_size() * if broadcast { fanout } else { 1. }
+        );
     }
 }

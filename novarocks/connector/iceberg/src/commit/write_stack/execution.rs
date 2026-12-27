@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Backend-local Iceberg writers for the provider-neutral write stack.
+//! Backend-local Iceberg writers for the connector-neutral write stack.
 //!
-//! One pipeline driver owns one writer for its whole lifetime. A writer stages
+//! One driver owns one writer for its whole lifetime. A writer stages
 //! artifacts and describes each one as an independent commit fragment; it has
 //! no catalog client and no commit capability at all.
 //!
@@ -34,8 +34,8 @@ use std::time::Instant;
 use arrow::record_batch::RecordBatch;
 use novarocks_connector_api::connector::write_stack::{
     ConnectorBatchWriter, ConnectorCommitFragment, ConnectorOpenWriterRequest,
-    ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
-    ConnectorWriterPhysicalContext,
+    ConnectorPreparedWriter, ConnectorPreparedWriterFinish, ConnectorWriteExecution,
+    ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
 };
 use novarocks_connector_api::connector::{
     ConnectorExecutionResources, ConnectorRequestContext, ConnectorResourceClass,
@@ -43,7 +43,6 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{
     CatalogHandle, CatalogProperties, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceDescriptor,
 };
 
 use crate::access_binding::IcebergReadBinding;
@@ -51,7 +50,9 @@ use crate::commit::data_writer::{
     StagedDataFile, StagedPathJournal, StreamingStagedDataFileWriter,
     staged_data_file_to_writer_report,
 };
-use crate::commit::frozen_write::{FrozenDataWriteFacts, staged_write_context_with_file_io};
+use crate::commit::frozen_write::{
+    FrozenDataWriteFacts, PreparedFrozenWriteSchema, prepare_runtime_write_schema,
+};
 use crate::commit::report::{IcebergPartitionReport, partition_path_from_struct};
 use crate::commit::write_stack::domain::{
     IcebergArtifactMetrics, IcebergArtifactPartition, IcebergCommitFragment,
@@ -88,42 +89,119 @@ impl IcebergWriteStackExecution {
     }
 }
 
+pub(super) enum PreparedIcebergWriter {
+    Data(PreparedFrozenWriteSchema),
+    Equality {
+        target: super::equality_schema::EqualityDeleteFileTarget,
+        field_ids: Arc<[i32]>,
+    },
+    Materialized,
+}
+
 #[async_trait::async_trait]
 impl ConnectorWriteExecution for IcebergWriteStackExecution {
     fn catalog_handle(&self) -> &CatalogHandle {
         &self.catalog_handle
     }
 
-    async fn open_writer(
+    fn prepare_writer(
         &self,
-        request: ConnectorOpenWriterRequest,
-    ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
-        // The adapter is the only door back to the provider domain, and it is
-        // bound to this exact generation, so a handle minted by any other
-        // generation cannot open a writer here.
-        #[cfg(novarocks_dev_controls)]
-        if let Some(slot) = self.binding.test_observation() {
-            slot.operation_identity("writer", &request.context);
-        }
-        let handle = self.adapter.writer_handle(&request.handle)?.clone();
+        original: novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
+        _target: novarocks_connector_types::WriteTargetOrdinal,
+        expected_schema: &arrow::datatypes::SchemaRef,
+    ) -> Result<ConnectorPreparedWriter, ConnectorError> {
+        let handle = self.adapter.writer_handle(&original)?;
         if handle.table().default_partition_spec_id() < 0 {
             return Err(error(
                 ConnectorErrorKind::CorruptData,
                 "Iceberg writer handle carries a negative partition spec id",
             ));
         }
-        match handle.branch() {
-            IcebergWriteBranch::Data => Ok(Box::new(IcebergDataStackWriter::open(
-                self, handle, request,
-            )?)),
+        let state = match handle.branch() {
+            IcebergWriteBranch::Data => {
+                let recipe = handle.data().ok_or_else(|| {
+                    error(
+                        ConnectorErrorKind::CorruptData,
+                        "Iceberg data writer handle carries no data branch recipe",
+                    )
+                })?;
+                let target_schema_json = recipe
+                    .target_schema_json()
+                    .map(str::to_owned)
+                    .ok_or_else(|| {
+                        error(
+                            ConnectorErrorKind::InvalidRequest,
+                            "Iceberg data writer handle carries no frozen input schema",
+                        )
+                    })?;
+
+                let facts = FrozenDataWriteFacts {
+                    format_version: handle.table().format_version(),
+                    table_location: handle.table().table_location().to_string(),
+                    data_location: handle.table().data_location().to_string(),
+                    target_partition_spec_id: handle.table().default_partition_spec_id(),
+                    partition_source_column_names: recipe.partition_source_column_names().to_vec(),
+                    partition_column_names: recipe.partition_column_names().to_vec(),
+                    transform_exprs: recipe.transform_exprs().to_vec(),
+                    target_schema_json,
+                    parquet_row_group_size_bytes: handle.output().parquet_row_group_size_bytes(),
+                    target_file_size_bytes: handle.output().target_file_size_bytes(),
+                    max_partitions_per_writer: handle.output().max_partitions_per_writer(),
+                };
+
+                PreparedIcebergWriter::Data(
+                    prepare_runtime_write_schema(expected_schema, &facts)
+                        .map_err(|message| error(ConnectorErrorKind::InvalidRequest, message))?,
+                )
+            }
+            IcebergWriteBranch::EqualityDelete => {
+                let recipe = handle.equality().ok_or_else(|| {
+                    error(
+                        ConnectorErrorKind::CorruptData,
+                        "Iceberg equality-delete writer handle carries no equality recipe",
+                    )
+                })?;
+                PreparedIcebergWriter::Equality {
+                    target: equality_delete_target_from_recipe(recipe, expected_schema)?,
+                    field_ids: recipe.field_ids().into(),
+                }
+            }
             IcebergWriteBranch::PositionDelete | IcebergWriteBranch::DeletionVector => {
-                Ok(Box::new(materialization::MaterializedDeleteWriter::open(
-                    self, handle, request,
+                PreparedIcebergWriter::Materialized
+            }
+        };
+        Ok(ConnectorPreparedWriter::new(original, state))
+    }
+
+    async fn open_writer(
+        &self,
+        request: ConnectorOpenWriterRequest,
+    ) -> Result<Box<dyn ConnectorBatchWriter>, ConnectorError> {
+        // The adapter is the only door back to the connector domain, and it is
+        // bound to this exact generation, so a handle minted by any other
+        // generation cannot open a writer here.
+        #[cfg(novarocks_dev_controls)]
+        if let Some(slot) = self.binding.test_observation() {
+            slot.operation_identity("writer", &request.context);
+        }
+        let prepared = request.prepared.clone();
+        let handle = self.adapter.writer_handle(prepared.handle())?;
+        match self.adapter.prepared_writer(&prepared)? {
+            PreparedIcebergWriter::Data(schema) => Ok(Box::new(IcebergDataStackWriter::open(
+                self, handle, schema, request,
+            )?)),
+            PreparedIcebergWriter::Materialized => Ok(Box::new(
+                materialization::MaterializedDeleteWriter::open(self, handle.clone(), request)?,
+            )),
+            PreparedIcebergWriter::Equality { target, field_ids } => {
+                Ok(Box::new(IcebergEqualityDeleteStackWriter::open(
+                    self,
+                    handle,
+                    target.clone(),
+                    field_ids.clone(),
+                    request,
                 )?))
             }
-            IcebergWriteBranch::EqualityDelete => Ok(Box::new(
-                IcebergEqualityDeleteStackWriter::open(self, handle, request)?,
-            )),
         }
     }
 }
@@ -135,16 +213,12 @@ impl ConnectorWriteExecution for IcebergWriteStackExecution {
 /// generation.
 #[derive(Clone)]
 pub struct IcebergWriteStackExecutionFactory {
-    descriptor: ConnectorInstanceDescriptor,
     binding: IcebergReadBinding,
 }
 
 impl IcebergWriteStackExecutionFactory {
-    pub fn new(descriptor: ConnectorInstanceDescriptor, binding: IcebergReadBinding) -> Self {
-        Self {
-            descriptor,
-            binding,
-        }
+    pub fn new(binding: IcebergReadBinding) -> Self {
+        Self { binding }
     }
 }
 
@@ -154,16 +228,12 @@ impl ConnectorWriteExecutionFactory for IcebergWriteStackExecutionFactory {
         properties: &CatalogProperties,
     ) -> Result<Arc<dyn ConnectorWriteExecution>, ConnectorError> {
         let catalog_handle = properties.handle().clone();
-        if self.descriptor.instance_id != *catalog_handle.catalog_name() {
-            return Err(error(
-                ConnectorErrorKind::InvalidRequest,
-                "Iceberg write execution factory does not own this catalog",
-            ));
-        }
         let binding = self.binding.bind_catalog(properties)?;
         let adapter = crate::commit::write_stack::runtime::build_write_adapter(
-            self.descriptor.clone(),
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle.clone(),
+                properties.connector_name().clone(),
+            ),
         );
         Ok(Arc::new(IcebergWriteStackExecution::new(
             catalog_handle,
@@ -355,7 +425,8 @@ struct IcebergDataStackWriter {
 impl IcebergDataStackWriter {
     fn open(
         execution: &IcebergWriteStackExecution,
-        handle: IcebergWriterHandle,
+        handle: &IcebergWriterHandle,
+        prepared: &PreparedFrozenWriteSchema,
         request: ConnectorOpenWriterRequest,
     ) -> Result<Self, ConnectorError> {
         let recipe = handle.data().ok_or_else(|| {
@@ -364,30 +435,7 @@ impl IcebergDataStackWriter {
                 "Iceberg data writer handle carries no data branch recipe",
             )
         })?;
-        let target_schema_json =
-            recipe
-                .target_schema_json()
-                .map(str::to_owned)
-                .ok_or_else(|| {
-                    error(
-                        ConnectorErrorKind::InvalidRequest,
-                        "Iceberg data writer handle carries no frozen input schema",
-                    )
-                })?;
         let binding = execution.binding.for_request(request.context.clone());
-        let facts = FrozenDataWriteFacts {
-            format_version: handle.table().format_version(),
-            table_location: handle.table().table_location().to_string(),
-            data_location: handle.table().data_location().to_string(),
-            target_partition_spec_id: handle.table().default_partition_spec_id(),
-            partition_source_column_names: recipe.partition_source_column_names().to_vec(),
-            partition_column_names: recipe.partition_column_names().to_vec(),
-            transform_exprs: recipe.transform_exprs().to_vec(),
-            target_schema_json,
-            parquet_row_group_size_bytes: handle.output().parquet_row_group_size_bytes(),
-            target_file_size_bytes: handle.output().target_file_size_bytes(),
-            max_partitions_per_writer: handle.output().max_partitions_per_writer(),
-        };
         let resources = request.resources.ok_or_else(|| {
             error(
                 ConnectorErrorKind::InvalidRequest,
@@ -396,11 +444,12 @@ impl IcebergDataStackWriter {
         })?;
         let (file_io, staged_paths) = managed_writer_io(
             &binding,
-            &handle,
+            handle,
             request.physical,
             request.physical_written_bytes,
         )?;
-        let context = staged_write_context_with_file_io(&request.expected_schema, facts, file_io)
+        let context = prepared
+            .open(file_io)
             .map_err(|message| error(ConnectorErrorKind::InvalidRequest, message))?;
         let cleanup = UnsealedWriterCleanup::new(
             binding,
@@ -559,7 +608,7 @@ impl ConnectorBatchWriter for IcebergDataStackWriter {
         self.lifecycle = WriterLifecycle::Aborting;
         self.writer.close_for_abort();
         drop(self.buffer_charge.take());
-        // The same unsealed journal activates the Provider's existing cleanup
+        // The same unsealed journal activates the Connector's existing cleanup
         // phase once; Task stop still forbids append/finish work.
         self.cleanup.run(&self.staged_paths).await?;
         self.writer.complete_abort();
@@ -579,7 +628,7 @@ impl ConnectorBatchWriter for IcebergDataStackWriter {
 /// disagreement between them is a refusal rather than a coercion.
 struct IcebergEqualityDeleteStackWriter {
     adapter: IcebergWriteAdapter,
-    handle: IcebergWriterHandle,
+    partition_spec_id: i32,
     request_context: ConnectorRequestContext,
     file_io: crate::iceberg::io::FileIO,
     staging_dir: String,
@@ -587,7 +636,7 @@ struct IcebergEqualityDeleteStackWriter {
     next_file: u64,
     target: super::equality_schema::EqualityDeleteFileTarget,
     resources: Option<ConnectorExecutionResources>,
-    equality_field_ids: Vec<i32>,
+    equality_field_ids: Arc<[i32]>,
     partition: IcebergArtifactPartition,
     fragments: Vec<ConnectorCommitFragment>,
     staged_paths: StagedPathJournal,
@@ -598,21 +647,15 @@ struct IcebergEqualityDeleteStackWriter {
 impl IcebergEqualityDeleteStackWriter {
     fn open(
         execution: &IcebergWriteStackExecution,
-        handle: IcebergWriterHandle,
+        handle: &IcebergWriterHandle,
+        target: super::equality_schema::EqualityDeleteFileTarget,
+        equality_field_ids: Arc<[i32]>,
         request: ConnectorOpenWriterRequest,
     ) -> Result<Self, ConnectorError> {
-        let recipe = handle.equality().ok_or_else(|| {
-            error(
-                ConnectorErrorKind::CorruptData,
-                "Iceberg equality-delete writer handle carries no equality recipe",
-            )
-        })?;
-        let target = equality_delete_target_from_recipe(recipe, &request.expected_schema)?;
-        let equality_field_ids = recipe.field_ids();
         let binding = execution.binding.for_request(request.context.clone());
         let (file_io, staged_paths) = managed_writer_io(
             &binding,
-            &handle,
+            handle,
             request.physical,
             request.physical_written_bytes,
         )?;
@@ -640,7 +683,7 @@ impl IcebergEqualityDeleteStackWriter {
         );
         Ok(Self {
             adapter: execution.adapter.clone(),
-            handle,
+            partition_spec_id: handle.table().default_partition_spec_id(),
             request_context: request.context,
             file_io,
             staging_dir,
@@ -683,7 +726,7 @@ impl ConnectorBatchWriter for IcebergEqualityDeleteStackWriter {
         let written = crate::commit::equality_delete_writer::write_equality_delete_file_journaled(
             &self.file_io,
             &path,
-            self.handle.table().default_partition_spec_id(),
+            self.partition_spec_id,
             self.target.clone(),
             batch,
             &self.staged_paths,
@@ -704,7 +747,7 @@ impl ConnectorBatchWriter for IcebergEqualityDeleteStackWriter {
             written.path,
             self.partition.clone(),
             metrics,
-            self.equality_field_ids.clone(),
+            self.equality_field_ids.to_vec(),
         )?;
         let fragment = with_creation_receipt(
             IcebergCommitFragment::equality_delete_file(artifact),

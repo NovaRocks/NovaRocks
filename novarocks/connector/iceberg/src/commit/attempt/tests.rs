@@ -1383,10 +1383,10 @@ async fn cancellation_after_artifact_exit_prevents_send_and_cleans_preparation()
     use novarocks_connector_api::connector::{
         CatalogActivityPhase as P, CatalogActivityReader, CatalogScopeIdentity,
     };
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogName, ConnectorName};
     let root = crate::activity::CatalogActivity::new(CatalogScopeIdentity::new(
-        ConnectorProviderId::parse("iceberg").unwrap(),
-        ConnectorInstanceId::parse("preparer.actual").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
+        CatalogName::parse("preparer.actual").unwrap(),
         uuid::Uuid::now_v7(),
     ));
     let fixture = Fixture::new_observed(root.generation());

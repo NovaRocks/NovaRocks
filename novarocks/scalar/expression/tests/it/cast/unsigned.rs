@@ -51,6 +51,7 @@ fn conversions_involving_unsigned_carriers_are_rejected_at_authorship() {
             }
             for mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
                 let error = match cast_fixture_in_mode(
+                    crate::catalogue::numeric(),
                     FunctionValueType::new(source.clone(), true),
                     FunctionValueType::new(target.clone(), true),
                     Source::Column,

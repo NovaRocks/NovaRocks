@@ -21,3 +21,49 @@ id	n	forward_ok	reverse_ok	subscript_ok	map_ok	helper_int	helper_bigint	helper_m
 -- types	bigint	boolean
 n	intact
 5	true
+
+-- query 7
+-- types	array(integer)	array(integer)	array(array(integer))	array(array(integer))	integer	integer
+unchanged	combined	pairs	windows	first_item	last_item
+[1,1]	[2,null,1]	[[4],[4]]	[[]]	NULL	NULL
+
+-- query 8
+-- types	array(array(integer))	array(array(integer))	array(array(integer))	array(array(integer))	array(integer)	array(integer)
+subsets	zero_size	too_short	sliding	removed	retained
+[[1,2],[1,3],[2,3],[1,4],[2,4],[3,4]]	[[]]	[]	[[1,null],[null,3],[3,4]]	[]	[1]
+
+-- query 9
+-- types	array(integer)	array(integer)	array(array(integer))	array(array(integer))	array(array(integer))
+negative_size	huge_size	empty_window	negative_k	huge_k
+NULL	NULL	NULL	NULL	NULL
+
+-- query 12
+-- types	bigint
+matched
+24600
+
+-- query 13
+-- types	bigint	bigint	bigint	bigint
+subsets	windows	over_subsets	over_windows
+100000	1000	NULL	NULL
+
+-- query 16
+-- types	integer	bigint	bigint	bigint	boolean
+id	distinct_count	payload_bytes	try_bytes	intact
+1	1	4194299	4194299	true
+2	1	4194300	4194300	true
+
+-- query 18
+-- types	bigint	bigint	bigint
+direct_count	reparsed_count	key_count
+2	2	1
+
+-- query 19
+-- types	bigint	bigint	bigint
+direct_count	extracted_count	key_count
+2	2	1
+
+-- query 20
+-- types	bigint
+distinct_count
+600001

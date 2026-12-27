@@ -30,12 +30,8 @@ use crate::exec::fragment::error::{
 use crate::exec::pipeline::operator::OperatorLifecycle;
 use std::{cmp::Ordering, sync::Arc};
 
-use arrow::array::{Array, Decimal128Array};
-use arrow::compute::SortOptions;
-use arrow::datatypes::DataType;
+use arrow::array::{Array, ArrayRef, StringViewArray, UInt64Array};
 use arrow::record_batch::RecordBatch;
-use arrow::row::{RowConverter, RowParser, SortField};
-use novarocks_functions::opaque_memory::OpaqueRetainedCharge;
 use novarocks_functions::{
     AggregateCallContract, AggregateKernelPhase, AggregateStateAllocator, EvaluatedArgument,
     EvaluationCheckpoints, KernelDiagnostic, KernelEvaluationControl, KernelFailure,
@@ -45,6 +41,7 @@ use novarocks_local_program::{
     LocalProgram, ProgramAggregateCallScope, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
     ProgramRootRef, ProgramStateTemplate,
 };
+use novarocks_value_arrays::ordered::Order;
 
 use super::compiled_expression::{
     RuntimeKernelControl, evaluate_chunk_all, instances, root_value_type,
@@ -52,18 +49,18 @@ use super::compiled_expression::{
 use super::compiled_grouped_topn_resources::{
     ArrowOperationBudget, ArrowOperationShape, retain_new_key_array,
 };
-use super::sort::creation::SortCreation;
+use super::sort::keys::{OrderKey, compare_bytes, write_row};
+use crate::exec::chunk::output_batch::{OutputExtent, fixed_width, output_row_bytes};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef, OutputColumnMetadata};
 use crate::exec::hash_table::allocation::{AggregateAllocator, AggregateVec};
 use crate::exec::pipeline::operator::{InputEncodingPolicy, Operator};
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::{
-    driver_step::DriverStep,
+    driver_step::{DriverStep, WorkPages},
     input::PreparedInput,
     shape::{HydrateInput, Transform, TransformKernel},
     step::{NextStep, StepResult},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use novarocks_expression::CompiledExpressionInstance;
@@ -87,12 +84,6 @@ fn multiply(left: usize, right: usize) -> ExecutionResult<usize> {
     left.checked_mul(right)
         .ok_or_else(|| KernelFailure::ResourceExhausted.into())
 }
-fn retain_observation(charge: &mut OpaqueRetainedCharge, bytes: usize) -> ExecutionResult<()> {
-    let mut reservation = charge.reserve_operation(bytes)?;
-    charge.reconcile_under_reservation(bytes, &mut reservation)?;
-    Ok(())
-}
-
 #[derive(Clone)]
 struct CallPlan {
     handle: PreparedAggregateHandle,
@@ -105,27 +96,25 @@ struct Plan {
     program: Arc<LocalProgram>,
     sites: Vec<ProgramRootRef>,
     groups: usize,
-    permutation: Vec<usize>,
-    rank_types: Vec<novarocks_scalar_types::FunctionValueType>,
-    fields: Vec<SortField>,
+    rank: Vec<OrderKey>,
     limit: usize,
     calls: Vec<CallPlan>,
     output_layout: novarocks_local_program::StaticLayout,
 }
 
-pub(crate) struct CompiledGroupedTopNProcessorFactory {
+pub(crate) struct GroupedTopNOperatorFactory {
     name: String,
     plan: Plan,
     error: Arc<RuntimeErrorState>,
 }
-impl CompiledGroupedTopNProcessorFactory {
-    fn processor(&self) -> GroupedTopNStep {
-        Transform::hydrating(CompiledGroupedTopNProcessor {
+impl GroupedTopNOperatorFactory {
+    fn create_operator(&self) -> GroupedTopNStep {
+        Transform::hydrating(GroupedTopNOperator {
             name: self.name.clone(),
             plan: self.plan.clone(),
             control: RuntimeKernelControl::new(Arc::clone(&self.error))
                 .at_expression_node(self.plan.node),
-            tracker: None,
+
             construction: None,
             output: None,
             instances: None,
@@ -168,32 +157,27 @@ impl CompiledGroupedTopNProcessorFactory {
         }
         let output_layout = graph_node.output_layout().clone();
         let mut sites = group_by.to_vec();
-        let mut rank_types = Vec::new();
-        let mut fields = Vec::new();
-        for key in order_by {
+        let mut rank = Vec::with_capacity(order_by.len());
+        for (key, &group) in order_by.iter().zip(rank_group_ordinals) {
             let site = key.expr;
             let ty = root_value_type(&program, site)?;
-            if !comparator.supports_value_type(&ty) {
+            if !comparator.supports_grouped_state_key(&ty) {
                 return Err(program_binding_failure(
                     PlanBindingKind::InvalidAssignment,
                     "GroupedTopN key is outside its exact comparison domain",
                 ));
             }
-            let normalized =
-                if ty.logical_type() == novarocks_scalar_types::ValueLogicalType::LargeInt {
-                    DataType::Decimal128(38, 0)
-                } else {
-                    ty.data_type().clone()
-                };
-            fields.push(SortField::new_with_options(
-                normalized,
-                SortOptions {
+            // The checked permutation identifies the group input in rank order.
+            // A second evaluation of the ranking roots is unnecessary.
+            rank.push(OrderKey::new(
+                group,
+                &ty,
+                Order {
                     descending: !key.asc,
                     nulls_first: key.nulls_first,
                 },
-            ));
-            rank_types.push(ty);
-            sites.push(site);
+                &error,
+            )?);
         }
         let mut calls = Vec::new();
         for (ordinal, source) in functions.iter().enumerate() {
@@ -226,9 +210,7 @@ impl CompiledGroupedTopNProcessorFactory {
         let plan = Plan {
             node,
             groups: group_by.len(),
-            permutation: rank_group_ordinals.clone(),
-            rank_types,
-            fields,
+            rank,
             limit: *limit,
             calls,
             output_layout,
@@ -242,66 +224,49 @@ impl CompiledGroupedTopNProcessorFactory {
         })
     }
 }
-impl OperatorFactory for CompiledGroupedTopNProcessorFactory {
+impl OperatorFactory for GroupedTopNOperatorFactory {
+    fn memory_role(&self) -> &'static str {
+        "GroupedTopNOperator"
+    }
     fn name(&self) -> &str {
         &self.name
     }
     fn create(&self, _dop: i32, _driver_id: i32) -> Box<dyn Operator> {
-        Box::new(self.processor())
+        Box::new(self.create_operator())
     }
 }
 
 #[cfg(test)]
 use super::{aggregate_fixture, family_fixture};
 #[cfg(test)]
-#[path = "compiled_grouped_topn_tests.rs"]
-mod tests;
+pub(in crate::exec::operators) mod tests;
 
 struct Candidate {
     key: AggregateVec<u8>,
+    /// The original group columns, in output order, independent of rank.
+    representative: AggregateVec<ArrayRef>,
+    representative_bytes: u128,
     states: AggregateVec<OwnedAggregateState>,
-}
-struct Encoder {
-    converter: RowConverter,
-    parser: RowParser,
-    // Both codec owners are destroyed before this public-size stock charge.
-    _stock: OpaqueRetainedCharge,
 }
 struct Candidates {
     entries: AggregateVec<Candidate>,
-    encoder: Encoder,
     allocator: AggregateAllocator,
     host: Arc<dyn AggregateStateAllocator>,
 }
 
-/// Compare full encoded ranks under the original bounded control observer.
-/// Equal bytes denote the same complete key, with no arrival tie-breaker.
-fn compare_keys(
-    left: &[u8],
-    right: &[u8],
-    control: &dyn KernelEvaluationControl,
-) -> Result<Ordering, KernelFailure> {
-    let mut work = EvaluationCheckpoints::new(control);
-    for (a, b) in left.iter().zip(right) {
-        work.step()?;
-        if a != b {
-            work.finish()?;
-            return Ok(a.cmp(b));
-        }
-    }
-    work.finish()?;
-    Ok(left.len().cmp(&right.len()))
-}
 fn locate(
     entries: &[Candidate],
     key: &[u8],
     control: &dyn KernelEvaluationControl,
-) -> Result<Result<usize, usize>, KernelFailure> {
+) -> ExecutionResult<Result<usize, usize>> {
     let (mut lo, mut hi) = (0, entries.len());
     while lo < hi {
         control.checkpoint(0)?;
         let mid = lo + (hi - lo) / 2;
-        match compare_keys(&entries[mid].key, key, control)? {
+        let mut work = EvaluationCheckpoints::new(control);
+        let order = compare_bytes(&entries[mid].key, key, &mut work)?;
+        work.finish()?;
+        match order {
             Ordering::Less => lo = mid + 1,
             Ordering::Greater => hi = mid,
             Ordering::Equal => return Ok(Ok(mid)),
@@ -310,13 +275,13 @@ fn locate(
     Ok(Err(lo))
 }
 
-type GroupedTopNStep = Transform<CompiledGroupedTopNProcessor, HydrateInput>;
+type GroupedTopNStep = Transform<GroupedTopNOperator, HydrateInput>;
 
-struct CompiledGroupedTopNProcessor {
+struct GroupedTopNOperator {
     name: String,
     plan: Plan,
     control: RuntimeKernelControl,
-    tracker: Option<Arc<MemTracker>>,
+
     construction: Option<Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>>,
     output: Option<ChunkSchemaRef>,
     instances: Option<Vec<CompiledExpressionInstance>>,
@@ -324,7 +289,7 @@ struct CompiledGroupedTopNProcessor {
     emission: Option<usize>,
     failed: Option<ExecutionFailure>,
 }
-impl CompiledGroupedTopNProcessor {
+impl GroupedTopNOperator {
     fn release_owned(&mut self) {
         self.candidates = None;
         self.emission = None;
@@ -347,41 +312,16 @@ impl CompiledGroupedTopNProcessor {
         if self.candidates.is_some() {
             return Ok(());
         }
-        let tracker = self
-            .tracker
-            .as_ref()
-            .ok_or_else(|| internal("GroupedTopN tracker must be bound before execution"))?;
+
         let host = self.control.allocator().ok_or_else(|| {
             internal("GroupedTopN allocation host must be bound before execution")
         })?;
-        let library = ArrowOperationBudget::admit(
-            Arc::clone(&host),
-            ArrowOperationShape {
-                rows: 0,
-                cells: 0,
-                payload_bytes: 0,
-                fields: self.plan.groups,
-                buffers: 0,
-            },
-        )?;
-        let mut stock = OpaqueRetainedCharge::try_new(Arc::clone(&host))?;
-        self.control.checkpoint(0)?;
-        let converter = RowConverter::new(self.plan.fields.clone()).map_err(arrow_failure)?;
-        let parser = converter.parser();
-        retain_observation(&mut stock, converter.size())?;
-        self.control.checkpoint(0)?;
-        let allocator = AggregateAllocator::new(Arc::clone(tracker));
+        let allocator = AggregateAllocator(self.control.state_host());
         self.candidates = Some(Candidates {
             entries: AggregateVec::new_in(allocator.clone()),
-            encoder: Encoder {
-                converter,
-                parser,
-                _stock: stock,
-            },
             allocator,
             host,
         });
-        drop(library);
         Ok(())
     }
     fn consume(&mut self, input: &Chunk) -> ExecutionResult<()> {
@@ -396,14 +336,12 @@ impl CompiledGroupedTopNProcessor {
         // Complete keys remain required even at N=0. State payloads need no
         // evaluation/decoding/merge when no result can be retained.
         let needed = if self.plan.limit == 0 {
-            self.plan.groups * 2
+            self.plan.groups
         } else {
             self.plan.sites.len()
         };
-        let tracker = self.tracker.as_ref().ok_or_else(|| {
-            internal("GroupedTopN tracker must be bound before evaluating its input")
-        })?;
-        let mut values = AggregateVec::new_in(AggregateAllocator::new(Arc::clone(tracker)));
+
+        let mut values = AggregateVec::new_in(AggregateAllocator(self.control.state_host()));
         reserve(&mut values, needed)?;
         for (instance, site) in instances.iter_mut().zip(&self.plan.sites).take(needed) {
             values.push(evaluate_chunk_all(instance, *site, input, &self.control)?);
@@ -417,7 +355,7 @@ impl CompiledGroupedTopNProcessor {
             .as_mut()
             .expect("candidate storage initialized");
         let mut payload = 0;
-        for array in &values[self.plan.groups..self.plan.groups * 2] {
+        for array in &values[..self.plan.groups] {
             payload = add(payload, array.get_array_memory_size())?;
         }
         let library = ArrowOperationBudget::admit(
@@ -430,43 +368,18 @@ impl CompiledGroupedTopNProcessor {
                 buffers: multiply(self.plan.groups, 3)?,
             },
         )?;
-        let factory = self
-            .construction
-            .as_ref()
-            .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
-        let input_schema = input.chunk_schema_ref();
-        let creation = SortCreation::new(factory.as_ref(), &input_schema);
-        let owner = creation.begin(input)?;
-        let types = creation.begin(input)?;
-        let mut normalized = AggregateVec::new_in(set.allocator.clone());
-        reserve(&mut normalized, self.plan.groups)?;
-        for (rank, array) in values[self.plan.groups..self.plan.groups * 2]
-            .iter()
-            .enumerate()
-        {
-            self.control.checkpoint(0)?;
-            normalized.push(creation.normalize_key(
-                array,
-                self.plan.rank_types[rank].value_type(),
-                None,
-                owner.as_ref(),
-                types.as_ref(),
-            )?);
-            self.control.checkpoint(0)?;
+        let mut work = EvaluationCheckpoints::new(&self.control);
+        let mut fields = AggregateVec::new_in(set.allocator.clone());
+        reserve(&mut fields, self.plan.groups)?;
+        for field in &self.plan.rank {
+            fields.push(field.bind(&values, &mut work)?);
         }
-        let mut row_stock = OpaqueRetainedCharge::try_new(Arc::clone(&set.host))?;
-        self.control.checkpoint(0)?;
-        let rows = set
-            .encoder
-            .converter
-            .convert_columns(&normalized)
-            .map_err(arrow_failure)?;
-        retain_observation(&mut row_stock, rows.size())?;
-        self.control.checkpoint(0)?;
+        let mut rank = AggregateVec::new_in(set.allocator.clone());
         for row in 0..input.len() {
-            self.control.checkpoint(0)?;
-            let rank = rows.row(row);
-            let found = locate(&set.entries, rank.as_ref(), &self.control)?;
+            rank.clear();
+            write_row(&fields, row, &mut rank, &mut work)?;
+            work.flush()?;
+            let found = locate(&set.entries, &rank, &self.control)?;
             let index = match found {
                 Ok(index) => index,
                 Err(index) => {
@@ -479,8 +392,29 @@ impl CompiledGroupedTopNProcessor {
                         drop(set.entries.pop().expect("full candidate set"));
                     }
                     let mut key = AggregateVec::new_in(set.allocator.clone());
-                    reserve(&mut key, rank.as_ref().len())?;
-                    key.extend_from_slice(rank.as_ref());
+                    reserve(&mut key, rank.len())?;
+                    key.extend_from_slice(&rank);
+                    let mut representative = AggregateVec::new_in(set.allocator.clone());
+                    reserve(&mut representative, self.plan.groups)?;
+                    let mut representative_bytes = 0;
+                    let indices = UInt64Array::from(vec![row as u64]);
+                    for group in &values[..self.plan.groups] {
+                        self.control.checkpoint(0)?;
+                        // Arrow take on a view can pin an entire input body.
+                        // A growing candidate set owns only selected bytes.
+                        let copy: ArrayRef =
+                            if let Some(view) = group.as_any().downcast_ref::<StringViewArray>() {
+                                Arc::new(StringViewArray::from_iter([view
+                                    .is_valid(row)
+                                    .then(|| view.value(row))]))
+                            } else {
+                                arrow::compute::take(group.as_ref(), &indices, None)
+                                    .map_err(arrow_failure)?
+                            };
+                        representative_bytes +=
+                            output_row_bytes(&copy, copy.data_type(), 0, &self.control)?;
+                        representative.push(retain_new_key_array(copy, &library, &self.control)?);
+                    }
                     let mut states = AggregateVec::new_in(set.allocator.clone());
                     reserve(&mut states, self.plan.calls.len())?;
                     for call in &self.plan.calls {
@@ -491,7 +425,15 @@ impl CompiledGroupedTopNProcessor {
                         )?);
                     }
                     reserve(&mut set.entries, 1)?;
-                    set.entries.insert(index, Candidate { key, states });
+                    set.entries.insert(
+                        index,
+                        Candidate {
+                            key,
+                            representative,
+                            representative_bytes,
+                            states,
+                        },
+                    );
                     index
                 }
             };
@@ -509,21 +451,14 @@ impl CompiledGroupedTopNProcessor {
                 frame.run(&self.control)?;
             }
         }
-        // Rows/normalized aliases are real temporary owners; their stock and
-        // policy leases stay live through Drop, rather than just the call.
-        drop(rows);
-        drop(row_stock);
-        drop(normalized);
-        drop(library);
         Ok(())
     }
-    fn emit_candidate(&self, index: usize) -> ExecutionResult<Chunk> {
+    fn emit_candidates(&self, index: usize, pages: WorkPages) -> ExecutionResult<Chunk> {
         self.control.checkpoint(0)?;
         let set = self
             .candidates
             .as_ref()
             .expect("an emission cursor retains candidates");
-        let candidate = &set.entries[index];
         let output = self
             .output
             .as_ref()
@@ -532,52 +467,43 @@ impl CompiledGroupedTopNProcessor {
             .construction
             .as_ref()
             .ok_or(crate::exec::pipeline::operator::ConstructionFailure::MissingOwner)?;
+        let mut fixed = 0;
+        let mut variable = AggregateVec::new_in(set.allocator.clone());
+        for (ordinal, slot) in output.slots()[self.plan.groups..].iter().enumerate() {
+            self.control.checkpoint(0)?;
+            if let Some(width) = fixed_width(slot.data_type())? {
+                fixed += width as u128;
+            } else {
+                reserve(&mut variable, 1)?;
+                variable.push(ordinal);
+            }
+        }
+        let mut extent = OutputExtent::default();
+        for candidate in set.entries[index..].iter().take(pages.rows()) {
+            self.control.checkpoint(0)?;
+            let mut bytes = fixed + candidate.representative_bytes;
+            for &ordinal in &variable {
+                let state = &candidate.states[ordinal];
+                bytes += state.backing_bytes() as u128 + state.retained_heap_bytes() as u128;
+            }
+            if !extent.try_push(bytes, pages.output_policy()) {
+                break;
+            }
+        }
+        let candidates = &set.entries[index..index + extent.rows];
+        let width = add(self.plan.groups, self.plan.calls.len())?;
         let library = ArrowOperationBudget::admit(
             Arc::clone(&set.host),
             ArrowOperationShape {
-                rows: 1,
-                cells: add(self.plan.groups, self.plan.calls.len())?,
-                payload_bytes: candidate.key.len(),
-                fields: add(self.plan.groups, self.plan.calls.len())?,
-                buffers: multiply(add(self.plan.groups, self.plan.calls.len())?, 3)?,
+                rows: extent.rows,
+                cells: multiply(extent.rows, width)?,
+                payload_bytes: usize::try_from(extent.bytes)
+                    .map_err(|_| KernelFailure::ResourceExhausted)?,
+                fields: width,
+                buffers: multiply(width, 3)?,
             },
         )?;
         self.control.checkpoint(0)?;
-        let parsed = set.encoder.parser.parse(&candidate.key);
-        let decoded = set
-            .encoder
-            .converter
-            .convert_rows([parsed])
-            .map_err(arrow_failure)?;
-        self.control.checkpoint(0)?;
-        let mut keys = AggregateVec::new_in(set.allocator.clone());
-        reserve(&mut keys, self.plan.groups)?;
-        keys.resize_with(self.plan.groups, || None);
-        for (rank, array) in decoded.into_iter().enumerate() {
-            let array = if self.plan.rank_types[rank].logical_type()
-                == novarocks_scalar_types::ValueLogicalType::LargeInt
-            {
-                let decimal = array
-                    .as_any()
-                    .downcast_ref::<Decimal128Array>()
-                    .ok_or_else(|| {
-                        internal("GroupedTopN LARGEINT rank did not restore signed i128")
-                    })?;
-                let value = [if decimal.is_null(0) {
-                    None
-                } else {
-                    Some(decimal.value(0))
-                }];
-                novarocks_functions::largeint::array_from_i128_observed(&value, &mut |_| {
-                    self.control.checkpoint(0)
-                })?
-            } else {
-                array
-            };
-            let group = self.plan.permutation[rank];
-            keys[group] = Some(retain_new_key_array(array, &library, &self.control)?);
-        }
-        let width = add(self.plan.groups, self.plan.calls.len())?;
         // Establish the keeper before unpublished columns/batch. On any
         // error, reverse local Drop frees the actual container first.
         let column_metadata =
@@ -586,11 +512,39 @@ impl CompiledGroupedTopNProcessor {
         columns
             .try_reserve_exact(width)
             .map_err(|_| KernelFailure::ResourceExhausted)?;
-        for key in keys {
-            columns.push(key.ok_or_else(|| internal("GroupedTopN restored key is absent"))?);
+        for group in 0..self.plan.groups {
+            self.control.checkpoint(0)?;
+            if let [candidate] = candidates {
+                columns.push(Arc::clone(&candidate.representative[group]));
+            } else {
+                let mut parts = AggregateVec::new_in(set.allocator.clone());
+                reserve(&mut parts, candidates.len())?;
+                for candidate in candidates {
+                    self.control.checkpoint(1)?;
+                    parts.push(candidate.representative[group].as_ref());
+                }
+                let column = arrow::compute::concat(&parts).map_err(arrow_failure)?;
+                columns.push(retain_new_key_array(column, &library, &self.control)?);
+            }
         }
-        for state in &candidate.states {
-            columns.push(state.emit_evaluation(1, &self.control)?);
+        for ordinal in 0..self.plan.calls.len() {
+            // Each candidate owns a distinct slot zero. Preserve its original
+            // output backing on singleton pages and adopt each new concat once.
+            if let [candidate] = candidates {
+                columns.push(candidate.states[ordinal].emit_evaluation(1, &self.control)?);
+                continue;
+            }
+            let mut parts = AggregateVec::new_in(set.allocator.clone());
+            reserve(&mut parts, candidates.len())?;
+            for candidate in candidates {
+                self.control.checkpoint(0)?;
+                parts.push(candidate.states[ordinal].emit_evaluation(1, &self.control)?);
+            }
+            let mut arrays = AggregateVec::new_in(set.allocator.clone());
+            reserve(&mut arrays, parts.len())?;
+            arrays.extend(parts.iter().map(|part| part.as_ref()));
+            let column = arrow::compute::concat(&arrays).map_err(arrow_failure)?;
+            columns.push(retain_new_key_array(column, &library, &self.control)?);
         }
         let batch =
             RecordBatch::try_new(output.arrow_schema_ref(), columns).map_err(arrow_failure)?;
@@ -601,18 +555,18 @@ impl CompiledGroupedTopNProcessor {
             column_metadata,
             creation.begin_typed_construction(output)?.as_ref(),
         )?;
-        // Only this complete candidate is published; later candidates remain
+        // Only this complete page is published; later candidates remain
         // in the operator continuation and cannot be replayed after failure.
         drop(library);
         Ok(result)
     }
 }
-impl Drop for CompiledGroupedTopNProcessor {
+impl Drop for GroupedTopNOperator {
     fn drop(&mut self) {
         self.release_owned();
     }
 }
-impl OperatorLifecycle for CompiledGroupedTopNProcessor {
+impl OperatorLifecycle for GroupedTopNOperator {
     fn creates_typed_storage(&self) -> bool {
         true
     }
@@ -638,32 +592,15 @@ impl OperatorLifecycle for CompiledGroupedTopNProcessor {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(Arc::clone(&tracker));
-        self.tracker = Some(tracker);
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.release_owned();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
-    fn cancel(&mut self) {
-        self.release_owned();
-    }
-    fn on_driver_failure(&mut self) {
-        self.release_owned();
-    }
 }
-impl InputEncodingPolicy for CompiledGroupedTopNProcessor {}
-impl TransformKernel for CompiledGroupedTopNProcessor {
+impl InputEncodingPolicy for GroupedTopNOperator {}
+impl TransformKernel for GroupedTopNOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        let chunk = input.into_uncovered_chunk()?;
+        let chunk = input.into_chunk();
         if let Some(error) = &self.failed {
             return Err(error.clone());
         }
@@ -686,14 +623,15 @@ impl TransformKernel for CompiledGroupedTopNProcessor {
         let Some(index) = self.emission else {
             return Ok(StepResult::new(None, NextStep::NeedInput, 0));
         };
-        let result = ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |_| {
-            self.emit_candidate(index)
+        let result = ctx.perform(crate::runtime::task::PipelineOperation::Finishing, |ctx| {
+            self.emit_candidates(index, ctx.pages())
         });
         if let Err(error) = &result {
             ctx.report_failure(error.clone());
         }
         let output = self.latch(result)?;
-        let next = if index + 1
+        let end = index + output.len();
+        let next = if end
             == self
                 .candidates
                 .as_ref()
@@ -704,7 +642,7 @@ impl TransformKernel for CompiledGroupedTopNProcessor {
             self.release_owned();
             NextStep::Finished
         } else {
-            self.emission = Some(index + 1);
+            self.emission = Some(end);
             NextStep::Runnable
         };
         Ok(StepResult::new(Some(output), next, 0))

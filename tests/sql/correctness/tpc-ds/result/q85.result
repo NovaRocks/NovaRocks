@@ -1,9 +1,9 @@
 -- query 1
--- legacy
-substr(r_reason_desc, 1, 20)	avg(ws_quantity)	avg(wr_refunded_cash)	avg(wr_fee)
-Gift exchange	76	464.36000000	8.62000000
-Not the product that	70	876.67000000	46.67000000
-Parts missing	7	129.42000000	38.65000000
-reason 23	47	734.61000000	6.17000000
-reason 25	5	48.94000000	53.14500000
-reason 28	8	306.20000000	37.06000000
+-- types	varchar	double	decimal(38, 8)	decimal(38, 8)
+_col0	_col1	_col2	_col3
+Gift exchange	76.0	464.36000000	8.62000000
+Not the product that	70.0	876.67000000	46.67000000
+Parts missing	7.0	129.42000000	38.65000000
+reason 23	47.0	734.61000000	6.17000000
+reason 25	5.0	48.94000000	53.14500000
+reason 28	8.0	306.20000000	37.06000000

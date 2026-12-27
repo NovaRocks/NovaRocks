@@ -15,7 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::aggregate::*;
 use super::output::*;
 use super::query::*;
 use crate::analysis::cte::CTERegistry;
@@ -225,8 +224,11 @@ impl PlannerTableProvider for TestCatalog {
     }
 }
 
-fn parse_analyze_and_plan(sql: &str) -> Result<LogicalPlanNode, String> {
-    let (resolved, cte_registry, mut factory) = parse_analyze_query(sql)?;
+fn parse_analyze_and_plan(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
+    sql: &str,
+) -> Result<LogicalPlanNode, String> {
+    let (resolved, cte_registry, mut factory) = parse_analyze_query(authors, sql)?;
     plan_query(
         resolved,
         cte_registry,
@@ -237,22 +239,28 @@ fn parse_analyze_and_plan(sql: &str) -> Result<LogicalPlanNode, String> {
 }
 
 fn parse_analyze_query(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
     sql: &str,
 ) -> Result<(ResolvedQuery, CTERegistry, ColumnRefFactory), String> {
     let query =
         &novarocks_sql_parser::parser::parse_query(sql).map_err(|error| error.to_string())?;
-    crate::analyzer::analyze(query, &TestCatalog, "default").map_err(|error| error.to_string())
+    crate::analyzer::analyze(authors, query, &TestCatalog, "default")
+        .map_err(|error| error.to_string())
 }
 
 fn parse_analyze_query_apply(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
     sql: &str,
 ) -> Result<(ResolvedQuery, CTERegistry, ColumnRefFactory), String> {
-    parse_analyze_query(sql)
+    parse_analyze_query(authors, sql)
 }
 
 /// Analyze and plan `sql` with the Apply subquery framework.
-fn parse_analyze_and_plan_apply(sql: &str) -> Result<LogicalPlanNode, String> {
-    let (resolved, cte_registry, mut factory) = parse_analyze_query_apply(sql)?;
+fn parse_analyze_and_plan_apply(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
+    sql: &str,
+) -> Result<LogicalPlanNode, String> {
+    let (resolved, cte_registry, mut factory) = parse_analyze_query_apply(authors, sql)?;
     plan_query(
         resolved,
         cte_registry,
@@ -262,8 +270,11 @@ fn parse_analyze_and_plan_apply(sql: &str) -> Result<LogicalPlanNode, String> {
     .map_err(|error| error.to_string())
 }
 
-fn plan_test_query(sql: &str) -> LogicalPlanNode {
-    parse_analyze_and_plan(sql).expect("planner should succeed")
+fn plan_test_query(
+    authors: &dyn crate::compiler::SqlFunctionCatalog,
+    sql: &str,
+) -> LogicalPlanNode {
+    parse_analyze_and_plan(authors, sql).expect("planner should succeed")
 }
 
 fn first_aggregate_calls(plan: &LogicalPlanNode) -> Vec<AggregateCall> {
@@ -332,6 +343,7 @@ fn first_repeat_node(plan: &LogicalPlanNode) -> (&LogicalPlanNode, &PlanRepeatNo
 #[test]
 fn planner_deduplicates_repeated_group_by_but_keeps_repeated_projection_outputs() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Aggregate],
         "SELECT o_orderkey, o_orderkey, count(DISTINCT o_orderkey) \
              FROM orders GROUP BY o_orderkey, o_orderkey",
     )
@@ -368,61 +380,6 @@ fn column_ref_id(expr: &TypedExpr) -> ColumnId {
         panic!("expected ColumnRef, got {:?}", expr.kind);
     };
     *column_id
-}
-
-#[test]
-fn planner_group_by_targets_ignore_aggregate_public_output_order() {
-    fn col(id: u32, name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId(id),
-                qualifier: None,
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-        }
-    }
-
-    fn output(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-
-            is_internal: false,
-        }
-    }
-
-    let aggregate = LogicalAggregateNode {
-        group_by: vec![col(1, "k"), col(2, "region")],
-        aggregates: vec![AggregateCall {
-            name: "count".to_string(),
-            distinct: false,
-            result_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false),
-            output_column_id: ColumnId(30),
-            source: crate::binding::AggregateArgumentSource::uncertified(
-                Vec::new(),
-                Vec::new(),
-                crate::functions::test_resolved_aggregate("count", &[], false),
-            ),
-        }],
-        output_columns: vec![output(30, "sum(v)"), output(1, "k"), output(2, "region")],
-        already_pushed: false,
-    };
-
-    let targets = planner_aggregate_group_by_targets(
-        &aggregate,
-        &crate::compiler::SqlCompileControl::unbounded(),
-    )
-    .unwrap();
-
-    assert_eq!(
-        targets
-            .iter()
-            .map(|target| target.column_id)
-            .collect::<Vec<_>>(),
-        vec![ColumnId(1), ColumnId(2)]
-    );
 }
 
 fn root_project_over_window(plan: &LogicalPlanNode) -> (&PlanProjectNode, &PlanWindowNode) {
@@ -539,6 +496,17 @@ fn first_window_exprs(plan: &LogicalPlanNode) -> Vec<WindowExpr> {
     visit(plan).unwrap_or_default()
 }
 
+fn all_window_exprs(plan: &LogicalPlanNode) -> Vec<WindowExpr> {
+    let mut exprs = Vec::new();
+    if let LogicalPlanKind::Window(window) = &plan.kind {
+        exprs.extend_from_slice(&window.window_exprs);
+    }
+    for child in &plan.children {
+        exprs.extend(all_window_exprs(child));
+    }
+    exprs
+}
+
 fn first_window_output_columns(plan: &LogicalPlanNode) -> Vec<OutputColumn> {
     fn visit(plan: &LogicalPlanNode) -> Option<Vec<OutputColumn>> {
         match &plan.kind {
@@ -551,7 +519,7 @@ fn first_window_output_columns(plan: &LogicalPlanNode) -> Vec<OutputColumn> {
 }
 
 fn assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(plan: &LogicalPlanNode) {
-    let wins = first_window_exprs(plan);
+    let wins = all_window_exprs(plan);
     let output_columns = first_window_output_columns(plan);
     assert!(!wins.is_empty(), "expected at least one WindowExpr");
 
@@ -942,9 +910,11 @@ fn adapt_plan_output_rejects_shape_mismatch() {
 
 #[test]
 fn test_plan_query_wraps_single_cte_in_anchor() {
-    let plan =
-        parse_analyze_and_plan("WITH t AS (SELECT o_orderkey AS ok FROM orders) SELECT ok FROM t")
-            .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "WITH t AS (SELECT o_orderkey AS ok FROM orders) SELECT ok FROM t",
+    )
+    .expect("planner should succeed");
 
     match &plan.kind {
         LogicalPlanKind::CTEAnchor(anchor) => {
@@ -960,7 +930,10 @@ fn test_plan_query_wraps_single_cte_in_anchor() {
 
 #[test]
 fn p1_aggregate_call_gets_output_column_id() {
-    let plan = plan_test_query("SELECT a, sum(b) AS s FROM t GROUP BY a");
+    let plan = plan_test_query(
+        sql_catalog![Aggregate],
+        "SELECT a, sum(b) AS s FROM t GROUP BY a",
+    );
     let aggs = first_aggregate_calls(&plan);
     assert!(!aggs.is_empty(), "expected at least one AggregateCall");
     for call in &aggs {
@@ -975,7 +948,10 @@ fn p1_aggregate_call_gets_output_column_id() {
 
 #[test]
 fn p1_aggregate_call_ids_deduplicate_repeated_calls() {
-    let plan = plan_test_query("SELECT sum(b) AS s1, count(b) AS c, sum(b) AS s2 FROM t");
+    let plan = plan_test_query(
+        sql_catalog![Aggregate],
+        "SELECT sum(b) AS s1, count(b) AS c, sum(b) AS s2 FROM t",
+    );
     let aggs = first_aggregate_calls(&plan);
     assert_eq!(aggs.len(), 2, "expected repeated sum(b) to deduplicate");
     assert_eq!(
@@ -1014,7 +990,10 @@ fn p1_aggregate_call_ids_deduplicate_repeated_calls() {
 
 #[test]
 fn p2_aggregate_projection_rewrites_agg_call_to_output_id_ref() {
-    let plan = plan_test_query("SELECT sum(b) + 1 AS s1 FROM t");
+    let plan = plan_test_query(
+        sql_catalog![Numeric, Aggregate],
+        "SELECT sum(b) + 1 AS s1 FROM t",
+    );
     let (project, aggregate) = root_project_over_aggregate(&plan);
     let sum_id = aggregate
         .aggregates
@@ -1051,6 +1030,7 @@ fn p2_aggregate_projection_rewrites_agg_call_to_output_id_ref() {
 #[test]
 fn computed_aggregate_in_predicate_preserves_projection_nullability() {
     let (resolved, registry, mut factory) = parse_analyze_query(
+        sql_catalog![Numeric, Value, Aggregate],
         "SELECT x.a FROM t x INNER JOIN t y ON x.a = y.a AND y.b IN (SELECT MAX(b) - 501 FROM t)",
     )
     .unwrap();
@@ -1085,7 +1065,10 @@ fn computed_aggregate_in_predicate_preserves_projection_nullability() {
         "the outer-join symbol must remain nullable for non-matches"
     );
 
-    let max_plan = plan_test_query("SELECT MAX(b) - 501 FROM t WHERE false");
+    let max_plan = plan_test_query(
+        sql_catalog![Numeric, Value, Aggregate],
+        "SELECT MAX(b) - 501 FROM t WHERE false",
+    );
     let (project, _) = root_project_over_aggregate(&max_plan);
     assert!(
         project.items[0].expr.value_type.nullable(),
@@ -1095,7 +1078,10 @@ fn computed_aggregate_in_predicate_preserves_projection_nullability() {
 
 #[test]
 fn p2_computed_group_key_rewrites_to_group_output_id() {
-    let plan = plan_test_query("SELECT a + 1 AS k, sum(b) AS s FROM t GROUP BY a + 1");
+    let plan = plan_test_query(
+        sql_catalog![Numeric, Aggregate],
+        "SELECT a + 1 AS k, sum(b) AS s FROM t GROUP BY a + 1",
+    );
     let (project, aggregate) = root_project_over_aggregate(&plan);
     let group_output_id = aggregate
         .output_columns
@@ -1130,7 +1116,10 @@ fn p2_computed_group_key_rewrites_to_group_output_id() {
 
 #[test]
 fn p2_having_rewrites_agg_call_to_output_id_ref() {
-    let plan = plan_test_query("SELECT sum(b) AS s FROM t HAVING sum(b) > 10");
+    let plan = plan_test_query(
+        sql_catalog![Value, Aggregate],
+        "SELECT sum(b) AS s FROM t HAVING sum(b) > 10",
+    );
     let (_project, filter, aggregate) = root_project_filter_aggregate(&plan);
     let sum_id = aggregate
         .aggregates
@@ -1167,6 +1156,7 @@ fn p2_having_rewrites_agg_call_to_output_id_ref() {
 #[test]
 fn order_by_only_aggregates_are_added_to_aggregate_outputs() {
     let plan = plan_test_query(
+        sql_catalog![Numeric, Aggregate],
         "SELECT min(a) AS v1 FROM t GROUP BY b ORDER BY round(count(a) / min(a)), min(a)",
     );
     let aggregate = first_aggregate_node(&plan).expect("expected Aggregate in plan");
@@ -1197,8 +1187,10 @@ fn order_by_only_aggregates_are_added_to_aggregate_outputs() {
 
 #[test]
 fn p2_having_computed_group_key_does_not_append_leaf_group_by() {
-    let plan =
-        plan_test_query("SELECT a % 3 AS k, sum(b) AS s FROM t GROUP BY a % 3 HAVING a % 3 > 1");
+    let plan = plan_test_query(
+        sql_catalog![Numeric, Value, Aggregate],
+        "SELECT a % 3 AS k, sum(b) AS s FROM t GROUP BY a % 3 HAVING a % 3 > 1",
+    );
     let (project, filter, aggregate) = root_project_filter_aggregate(&plan);
     assert_eq!(
         aggregate.group_by.len(),
@@ -1324,7 +1316,7 @@ fn p3_cube_without_grouping_survives_optimizer_id_binding() {
                    ) \
                    SELECT a, b FROM t GROUP BY CUBE(a, b) ORDER BY a, b";
     let (resolved, cte_registry, mut factory) =
-        parse_analyze_query(sql).expect("analyzer should succeed");
+        parse_analyze_query(sql_catalog![Identity], sql).expect("analyzer should succeed");
     let logical_plan = plan_query(
         resolved,
         cte_registry,
@@ -1349,8 +1341,11 @@ fn p3_cube_without_grouping_survives_optimizer_id_binding() {
     )
     .expect("optimizer should produce a physical plan");
 
-    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(&optimized_tree)
-        .expect("CUBE synthetic grouping output must survive optimizer extraction");
+    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(
+        &optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .expect("CUBE synthetic grouping output must survive optimizer extraction");
 }
 
 #[test]
@@ -1358,7 +1353,7 @@ fn p3_rollup_order_by_only_key_survives_optimizer_id_binding() {
     let sql = "SELECT array_agg(DISTINCT b ORDER BY b) \
                    FROM t GROUP BY ROLLUP(a) ORDER BY a";
     let (resolved, cte_registry, mut factory) =
-        parse_analyze_query(sql).expect("analyzer should succeed");
+        parse_analyze_query(sql_catalog![Aggregate], sql).expect("analyzer should succeed");
     let logical_plan = plan_query(
         resolved,
         cte_registry,
@@ -1383,8 +1378,11 @@ fn p3_rollup_order_by_only_key_survives_optimizer_id_binding() {
     )
     .expect("optimizer should produce a physical plan");
 
-    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(&optimized_tree)
-        .expect("ROLLUP ORDER BY-only key must bind to aggregate repeat-key output");
+    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(
+        &optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .expect("ROLLUP ORDER BY-only key must bind to aggregate repeat-key output");
 }
 
 #[test]
@@ -1405,7 +1403,8 @@ fn p3_rollup_window_order_by_alias_extra_survives_optimizer_id_binding() {
                             rank_within_parent \
                    LIMIT 10";
     let (resolved, cte_registry, mut factory) =
-        parse_analyze_query(sql).expect("analyzer should succeed");
+        parse_analyze_query(sql_catalog![Window, Aggregate, Numeric, Value], sql)
+            .expect("analyzer should succeed");
     let logical_plan = plan_query(
         resolved,
         cte_registry,
@@ -1430,8 +1429,11 @@ fn p3_rollup_window_order_by_alias_extra_survives_optimizer_id_binding() {
     )
     .expect("optimizer should produce a physical plan");
 
-    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(&optimized_tree)
-        .expect("ROLLUP window ORDER BY alias extras must bind to child/window outputs");
+    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(
+        &optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .expect("ROLLUP window ORDER BY alias extras must bind to child/window outputs");
 }
 
 #[test]
@@ -1442,7 +1444,7 @@ fn p3_aggregate_order_by_alias_topn_survives_optimizer_id_binding() {
                    ORDER BY total_cnt DESC, a \
                    LIMIT 10";
     let (resolved, cte_registry, mut factory) =
-        parse_analyze_query(sql).expect("analyzer should succeed");
+        parse_analyze_query(sql_catalog![Aggregate], sql).expect("analyzer should succeed");
     let logical_plan = plan_query(
         resolved,
         cte_registry,
@@ -1467,16 +1469,21 @@ fn p3_aggregate_order_by_alias_topn_survives_optimizer_id_binding() {
     )
     .expect("optimizer should produce a physical plan");
 
-    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(&optimized_tree)
-        .expect("aggregate ORDER BY alias TopN must bind to aggregate project output");
+    crate::planner::optimizer_bridge::id_binding::verify_optimized_tree_id_binding(
+        &optimized_tree,
+        crate::optimizer::test_optimizer_control(),
+    )
+    .expect("aggregate ORDER BY alias TopN must bind to aggregate project output");
 }
 
 #[test]
 fn p1_window_expr_gets_output_column_id() {
-    let plan =
-        plan_test_query("SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t");
+    let plan = plan_test_query(
+        sql_catalog![Window],
+        "SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t",
+    );
     assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(&plan);
-    let wins = first_window_exprs(&plan);
+    let wins = all_window_exprs(&plan);
     let output_columns = first_window_output_columns(&plan);
     let rn = window_expr_by_function_name(&wins, "row_number");
     let visible_rn = visible_output_column_by_name(&output_columns, "rn");
@@ -1489,9 +1496,10 @@ fn p1_window_expr_gets_output_column_id() {
 #[test]
 fn p1_compound_window_exprs_get_distinct_output_column_ids() {
     let plan = plan_test_query(
+        sql_catalog![Numeric, Window],
         "SELECT row_number() OVER (ORDER BY a) + rank() OVER (ORDER BY b) AS x FROM t",
     );
-    let wins = first_window_exprs(&plan);
+    let wins = all_window_exprs(&plan);
     let output_columns = first_window_output_columns(&plan);
     assert_eq!(wins.len(), 2, "expected two extracted WindowExprs");
     assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(&plan);
@@ -1515,9 +1523,10 @@ fn p1_compound_window_exprs_get_distinct_output_column_ids() {
 #[test]
 fn p1_multiple_projection_window_exprs_get_distinct_output_column_ids() {
     let plan = plan_test_query(
+        sql_catalog![Window],
         "SELECT row_number() OVER (ORDER BY a) AS rn, rank() OVER (ORDER BY b) AS rk FROM t",
     );
-    let wins = first_window_exprs(&plan);
+    let wins = all_window_exprs(&plan);
     let output_columns = first_window_output_columns(&plan);
     assert_eq!(wins.len(), 2, "expected two extracted WindowExprs");
     assert_window_expr_ids_are_real_unique_and_backed_by_output_columns(&plan);
@@ -1537,8 +1546,10 @@ fn p1_multiple_projection_window_exprs_get_distinct_output_column_ids() {
 
 #[test]
 fn p2_window_output_columns_preserve_passthrough_input_ids() {
-    let plan =
-        plan_test_query("SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t");
+    let plan = plan_test_query(
+        sql_catalog![Window],
+        "SELECT a, row_number() OVER (PARTITION BY a ORDER BY b) AS rn FROM t",
+    );
     let (project, window) = root_project_over_window(&plan);
     let passthrough_id = column_ref_id(&project.items[0].expr);
     assert!(
@@ -1560,8 +1571,10 @@ fn p2_window_output_columns_preserve_passthrough_input_ids() {
 
 #[test]
 fn p2_window_call_rewrites_to_window_output_id() {
-    let plan =
-        plan_test_query("SELECT row_number() OVER (PARTITION BY a ORDER BY b) + 1 AS rn1 FROM t");
+    let plan = plan_test_query(
+        sql_catalog![Numeric, Window],
+        "SELECT row_number() OVER (PARTITION BY a ORDER BY b) + 1 AS rn1 FROM t",
+    );
     let (project, window) = root_project_over_window(&plan);
     let rn = window_expr_by_function_name(&window.window_exprs, "row_number");
     assert_ne!(
@@ -1593,6 +1606,7 @@ fn p2_window_call_rewrites_to_window_output_id() {
 #[test]
 fn test_plan_query_builds_nested_anchor_chain() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "WITH a AS (SELECT o_orderkey AS ok FROM orders), \
                   b AS (SELECT ok FROM a) \
              SELECT ok FROM b",
@@ -1612,9 +1626,10 @@ fn test_plan_query_builds_nested_anchor_chain() {
 }
 
 #[test]
-fn group_by_alias_expression_projects_aggregate_group_key() {
+fn group_by_expression_projects_aggregate_group_key() {
     let plan = parse_analyze_and_plan(
-        "SELECT o_orderkey % 2 AS g, count(*) FROM orders GROUP BY g ORDER BY g",
+        sql_catalog![Numeric, Aggregate],
+        "SELECT o_orderkey % 2 AS g, count(*) FROM orders GROUP BY o_orderkey % 2 ORDER BY g",
     )
     .expect("planner should succeed");
 
@@ -1645,8 +1660,11 @@ fn group_by_alias_expression_projects_aggregate_group_key() {
 
 #[test]
 fn derived_table_plans_without_alias_operator() {
-    let plan = parse_analyze_and_plan("SELECT s.o_orderkey FROM (SELECT o_orderkey FROM orders) s")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT s.o_orderkey FROM (SELECT o_orderkey FROM orders) s",
+    )
+    .expect("planner should succeed");
 
     let debug = format!("{plan:?}");
     assert!(
@@ -1657,8 +1675,11 @@ fn derived_table_plans_without_alias_operator() {
 
 #[test]
 fn derived_table_column_alias_uses_project_adapter() {
-    let plan = parse_analyze_and_plan("SELECT s.ok FROM (SELECT o_orderkey FROM orders) s(ok)")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT s.ok FROM (SELECT o_orderkey FROM orders) s(ok)",
+    )
+    .expect("planner should succeed");
 
     let debug = format!("{plan:?}");
     assert!(
@@ -1675,6 +1696,7 @@ fn derived_table_column_alias_uses_project_adapter() {
 #[test]
 fn test_nested_with_in_derived_table_stays_inside_subquery_scope() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "WITH outer_t AS (SELECT o_orderkey AS ok FROM orders) \
              SELECT ok FROM (WITH inner_t AS (SELECT o_custkey AS ok FROM orders) \
                              SELECT ok FROM inner_t) s",
@@ -1699,6 +1721,7 @@ fn test_nested_with_in_derived_table_stays_inside_subquery_scope() {
 #[test]
 fn test_nested_with_in_cte_definition_stays_inside_produce_subtree() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "WITH outer_cte AS (WITH inner_cte AS (SELECT o_orderkey AS ok FROM orders) \
                                 SELECT ok FROM inner_cte) \
              SELECT ok FROM outer_cte",
@@ -1727,6 +1750,7 @@ fn test_nested_with_in_cte_definition_stays_inside_produce_subtree() {
 #[test]
 fn test_explain_keeps_nested_cte_anchor_inside_subquery() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "WITH outer_t AS (SELECT o_orderkey AS ok FROM orders) \
              SELECT ok FROM (WITH inner_t AS (SELECT o_custkey AS ok FROM orders) \
                              SELECT ok FROM inner_t) s",
@@ -1751,7 +1775,7 @@ fn test_explain_keeps_nested_cte_anchor_inside_subquery() {
 
 #[test]
 fn window_reuses_ordering_through_derived_table() {
-    let plan = parse_analyze_and_plan(
+    let plan = parse_analyze_and_plan(sql_catalog![Aggregate],
         "SELECT sum(o_custkey) OVER \
                     (ORDER BY o_orderkey NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) \
                     AS running_sum \
@@ -1773,10 +1797,11 @@ fn window_reuses_ordering_through_derived_table() {
 #[test]
 fn window_reuses_ordering_through_derived_table_column_alias_project() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Aggregate],
         "SELECT sum(ok) OVER \
                     (ORDER BY ok NULLS FIRST ROWS BETWEEN UNBOUNDED PRECEDING AND CURRENT ROW) \
                     AS running_sum \
-             FROM (SELECT o_orderkey FROM orders ORDER BY o_orderkey) s(ok)",
+             FROM (SELECT o_orderkey FROM orders ORDER BY o_orderkey NULLS FIRST) s(ok)",
     )
     .expect("planner should succeed");
 
@@ -1798,7 +1823,7 @@ fn window_reuses_ordering_through_derived_table_column_alias_project() {
 
 #[test]
 fn test_parenthesized_set_op_branch_keeps_local_cte_anchor_in_branch() {
-    let plan = parse_analyze_and_plan(
+    let plan = parse_analyze_and_plan(sql_catalog![Numeric],
         "SELECT o_orderkey AS ok FROM orders \
              UNION ALL \
              (SELECT ok FROM (WITH t AS (SELECT o_custkey AS ok FROM orders) SELECT ok FROM t) AS cte_branch)",
@@ -1850,7 +1875,7 @@ fn test_parenthesized_set_op_branch_keeps_local_cte_anchor_in_branch() {
 
 #[test]
 fn test_explain_keeps_parenthesized_set_op_branch_anchor_in_branch() {
-    let plan = parse_analyze_and_plan(
+    let plan = parse_analyze_and_plan(sql_catalog![Identity],
         "SELECT o_orderkey AS ok FROM orders \
              UNION ALL \
              (SELECT ok FROM (WITH t AS (SELECT o_custkey AS ok FROM orders) SELECT ok FROM t) AS cte_branch)",
@@ -1880,6 +1905,7 @@ fn output_columns_carry_fresh_set_op_ids() {
     // Plan a derived table that wraps a UNION ALL. The Union node must carry
     // the analyzer-visible output IDs directly, without an alias wrapper.
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "SELECT o_orderkey, o_custkey \
              FROM (SELECT o_orderkey, o_custkey FROM orders \
                    UNION ALL \
@@ -1928,7 +1954,8 @@ fn intersect_except_output_columns_carry_fresh_set_op_ids() {
         "SELECT o_orderkey FROM (SELECT o_orderkey FROM orders \
              EXCEPT SELECT o_orderkey FROM orders) sub",
     ] {
-        let plan = parse_analyze_and_plan(sql).expect("planner should succeed");
+        let plan =
+            parse_analyze_and_plan(sql_catalog![Identity], sql).expect("planner should succeed");
 
         let debug = format!("{plan:?}");
         assert!(
@@ -1956,6 +1983,48 @@ fn intersect_except_output_columns_carry_fresh_set_op_ids() {
     }
 }
 
+#[test]
+fn distinct_keys_follow_separate_outputs_of_one_source_column() {
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT DISTINCT o_orderkey AS x, o_orderkey AS y FROM orders",
+    )
+    .expect("repeated source column");
+    let LogicalPlanKind::Aggregate(aggregate) = &plan.kind else {
+        panic!("expected DISTINCT aggregate");
+    };
+    let LogicalPlanKind::Project(project) = &plan.unary_input().kind else {
+        panic!("expected projected aliases");
+    };
+    assert_eq!(project.items.len(), 2);
+    assert_eq!(
+        column_ref_id(&project.items[0].expr),
+        column_ref_id(&project.items[1].expr)
+    );
+    let ids = project
+        .items
+        .iter()
+        .map(|item| item.output_column_id)
+        .collect::<Vec<_>>();
+    assert_ne!(ids[0], ids[1]);
+    assert_eq!(
+        aggregate
+            .group_by
+            .iter()
+            .map(column_ref_id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+    assert_eq!(
+        aggregate
+            .output_columns
+            .iter()
+            .map(|column| column.column_id)
+            .collect::<Vec<_>>(),
+        ids
+    );
+}
+
 // -----------------------------------------------------------------------
 // Bug B regression: build_distinct must preserve item.output_column_id
 // -----------------------------------------------------------------------
@@ -1978,8 +2047,11 @@ fn build_distinct_preserves_output_column_id_from_projection() {
     // o_orderkey FROM orders.  The inner Project item will have a
     // non-UNSET output_column_id (assigned by the analyzer), and the outer
     // DISTINCT Aggregate's group-by ColumnRef must carry the same id.
-    let plan = parse_analyze_and_plan("SELECT DISTINCT o_orderkey FROM orders")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT DISTINCT o_orderkey FROM orders",
+    )
+    .expect("planner should succeed");
 
     // Expected shape: Aggregate(group_by=[ColumnRef(cid)]) <- Project(item.output_column_id=cid)
     let (agg_group_by_cid, inner_proj_output_cid) = match &plan.kind {
@@ -2010,57 +2082,18 @@ fn build_distinct_preserves_output_column_id_from_projection() {
     );
 }
 
-// -----------------------------------------------------------------------
-// Bug C regression: apply_query_modifiers strip-project must reuse inner ids
-// -----------------------------------------------------------------------
-
-/// Bug C: apply_query_modifiers built a strip-projection by calling
-/// factory.create(...) for each item, minting fresh ColumnIds that
-/// disconnected the outer Project from the inner Project's output ids.
-/// The Phase-1 tagging pass then saw a double-Project barrier where the
-/// outer Project's items used ids that didn't match anything the inner
-/// Project produced, causing it to compute child_needed = {} and drop all
-/// inner columns.
-///
-/// Fix: reuse the inner project item's existing output_column_id for the
-/// strip-project item instead of minting a fresh one.
-///
-/// This test uses a query with an ORDER BY column that is NOT in the SELECT
-/// output (triggering extra_items and the strip-projection path), then
-/// verifies that the outer Project's items carry the same ColumnIds as the
-/// inner Project's items at the corresponding positions.
+/// ORDER BY a column that the SELECT list omits needs a Project above the
+/// Sort. It must keep the ids of the SELECT items: column pruning matches them
+/// between the two Projects, and drops every column of the inner one otherwise.
 #[test]
 fn apply_query_modifiers_strip_project_reuses_inner_output_column_ids() {
-    // ORDER BY o_custkey is not in the SELECT output (only o_orderkey is),
-    // so collect_extra_sort_items returns o_custkey as an extra.
-    // apply_query_modifiers then builds:
-    //   outer strip-Project (items: [o_orderkey]) <-- Sort <-- inner Project (items: [o_orderkey__nr_sel_0, o_custkey_extra])
-    let plan = parse_analyze_and_plan("SELECT o_orderkey FROM orders ORDER BY o_custkey")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT o_orderkey FROM orders ORDER BY o_custkey",
+    )
+    .expect("planner should succeed");
 
-    // Walk down to find the outer and inner Projects.
-    // Shape: outer-Project? <- Sort <- inner-Project <- Scan
-    let outer_proj = match &plan.kind {
-        LogicalPlanKind::Project(p) => p,
-        other => {
-            // If there is no outer Project (no extra items triggered), skip.
-            // The test is only meaningful when the strip-projection was built.
-            let shape = format!("{other:?}");
-            if shape.contains("Sort") {
-                return; // no extra items path — test not applicable
-            }
-            panic!("expected Project or Sort root, got {shape}");
-        }
-    };
-
-    let sort_plan = plan.unary_input();
-    let inner_proj = match &sort_plan.kind {
-        LogicalPlanKind::Sort(_) => match &sort_plan.unary_input().kind {
-            LogicalPlanKind::Project(p) => p,
-            other => panic!("expected inner Project under Sort, got {other:?}"),
-        },
-        other => panic!("expected Sort under outer Project, got {other:?}"),
-    };
+    let (outer_proj, _, inner_proj) = root_strip_sort_inner_project(&plan);
 
     // The outer strip-project has one user-visible item (o_orderkey).
     // Its output_column_id and expr ColumnRef column_id must match the
@@ -2100,6 +2133,7 @@ fn apply_query_modifiers_strip_project_reuses_inner_output_column_ids() {
 #[test]
 fn sort_only_expression_extra_uses_traceable_output_column_id() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Numeric],
         "SELECT o_orderkey FROM orders ORDER BY abs(o_custkey - o_orderkey)",
     )
     .expect("planner should succeed");
@@ -2121,7 +2155,7 @@ fn sort_only_expression_extra_uses_traceable_output_column_id() {
     let extra_item = inner_proj
         .items
         .iter()
-        .find(|item| item.output_name.starts_with("abs("))
+        .find(|item| matches!(item.expr.kind, ExprKind::FunctionCall { .. }))
         .expect("expected sort-only expression item");
     assert_ne!(
         extra_item.output_column_id,
@@ -2144,9 +2178,11 @@ fn sort_only_expression_extra_uses_traceable_output_column_id() {
 
 #[test]
 fn order_by_computed_select_alias_reuses_project_output_column_id() {
-    let plan =
-        parse_analyze_and_plan("SELECT o_orderkey * 2 AS revenue FROM orders ORDER BY revenue")
-            .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Numeric],
+        "SELECT o_orderkey * 2 AS revenue FROM orders ORDER BY revenue",
+    )
+    .expect("planner should succeed");
 
     let sort = match &plan.kind {
         LogicalPlanKind::Sort(s) => s,
@@ -2178,8 +2214,11 @@ fn order_by_computed_select_alias_reuses_project_output_column_id() {
 
 #[test]
 fn p2_order_by_select_alias_extra_path_preserves_inner_output_id() {
-    let plan = parse_analyze_and_plan("SELECT o_orderkey AS x FROM orders ORDER BY x, o_custkey")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT o_orderkey AS x FROM orders ORDER BY x, o_custkey",
+    )
+    .expect("planner should succeed");
 
     let _outer_proj = match &plan.kind {
         LogicalPlanKind::Project(p) => p,
@@ -2201,16 +2240,9 @@ fn p2_order_by_select_alias_extra_path_preserves_inner_output_id() {
         ColumnId::UNSET,
         "inner select alias output must have a real ColumnId"
     );
-    let ExprKind::ColumnRef {
-        column_id, column, ..
-    } = &sort.items[0].expr.kind
-    else {
-        panic!("sort key should be a ColumnRef to the remapped select alias");
+    let ExprKind::ColumnRef { column_id, .. } = &sort.items[0].expr.kind else {
+        panic!("sort key should be a ColumnRef to the select alias");
     };
-    assert_eq!(
-        column, "__nr_sel_0",
-        "ORDER BY alias should remap to the synthetic inner Project label"
-    );
     assert_eq!(
         *column_id, inner_output_id,
         "ORDER BY alias remap must preserve the inner Project output ColumnId"
@@ -2220,6 +2252,7 @@ fn p2_order_by_select_alias_extra_path_preserves_inner_output_id() {
 #[test]
 fn order_by_positions_preserve_duplicate_output_column_ids() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Value],
         "SELECT l.a, r.a FROM t l FULL JOIN t r ON l.a != r.a ORDER BY 1, 2",
     )
     .expect("planner should succeed");
@@ -2256,12 +2289,16 @@ fn order_by_positions_preserve_duplicate_output_column_ids() {
 
 #[test]
 fn p2_order_by_derived_values_extra_preserves_source_column_id() {
-    let plan = parse_analyze_and_plan("SELECT 1 FROM (VALUES (1, 2)) AS v(a, b) ORDER BY v.b + 1")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Numeric],
+        "SELECT 1 FROM (VALUES (1, 2)) AS v(a, b) ORDER BY v.b + 1",
+    )
+    .expect("planner should succeed");
 
     let (_, _, inner_proj) = root_strip_sort_inner_project(&plan);
-    let inner_proj_plan = plan.unary_input().unary_input();
-    let child_output_columns = plan_output_columns(inner_proj_plan.unary_input())
+    // The key is computed above the SELECT items, which carry its input.
+    let select_items = plan.unary_input().unary_input().unary_input();
+    let child_output_columns = plan_output_columns(select_items.unary_input())
         .expect("VALUES child output should be known");
     assert_eq!(
         child_output_columns.len(),
@@ -2292,13 +2329,16 @@ fn p2_order_by_derived_values_extra_preserves_source_column_id() {
 
 #[test]
 fn p2_order_by_generate_series_extra_preserves_source_column_id() {
-    let plan =
-        parse_analyze_and_plan("SELECT 1 FROM TABLE(sequence(1, 3, 1)) AS gs(x) ORDER BY gs.x + 1")
-            .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Numeric],
+        "SELECT 1 FROM TABLE(sequence(1, 3, 1)) AS gs(x) ORDER BY gs.x + 1",
+    )
+    .expect("planner should succeed");
 
     let (_, _, inner_proj) = root_strip_sort_inner_project(&plan);
-    let inner_proj_plan = plan.unary_input().unary_input();
-    let child_output_columns = plan_output_columns(inner_proj_plan.unary_input())
+    // The key is computed above the SELECT items, which carry its input.
+    let select_items = plan.unary_input().unary_input().unary_input();
+    let child_output_columns = plan_output_columns(select_items.unary_input())
         .expect("GenerateSeries child output should be known");
     assert_eq!(
         child_output_columns.len(),
@@ -2330,7 +2370,8 @@ fn p2_order_by_generate_series_extra_preserves_source_column_id() {
 #[test]
 fn p2_values_output_uses_single_column_id() {
     let (resolved, cte_registry, mut factory) =
-        parse_analyze_query("VALUES (1, 2), (3, 4)").expect("analyzer should succeed");
+        parse_analyze_query(sql_catalog![Identity], "VALUES (1, 2), (3, 4)")
+            .expect("analyzer should succeed");
     let analyzer_output_columns = resolved.output_columns.clone();
     let plan = plan_query(
         resolved,
@@ -2363,8 +2404,11 @@ fn p2_values_output_uses_single_column_id() {
 
 #[test]
 fn p2_generate_series_output_has_column_id_through_planner() {
-    let plan = parse_analyze_and_plan("SELECT x FROM TABLE(sequence(1, 3, 1)) AS gs(x)")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
+        "SELECT x FROM TABLE(sequence(1, 3, 1)) AS gs(x)",
+    )
+    .expect("planner should succeed");
     let LogicalPlanKind::Project(project) = &plan.kind else {
         panic!("expected Project root, got {plan:?}");
     };
@@ -2396,7 +2440,7 @@ fn p2_generate_series_output_has_column_id_through_planner() {
 
 #[test]
 fn p2_base_scan_row_lineage_metadata_preserves_column_id_through_planner() {
-    let plan = parse_analyze_and_plan("SELECT _row_id FROM iv_orders AS t")
+    let plan = parse_analyze_and_plan(sql_catalog![Identity], "SELECT _row_id FROM iv_orders AS t")
         .expect("planner should succeed");
     let LogicalPlanKind::Project(project) = &plan.kind else {
         panic!("expected Project root, got {plan:?}");
@@ -2428,6 +2472,7 @@ fn p2_base_scan_row_lineage_metadata_preserves_column_id_through_planner() {
 #[test]
 fn sqlx2_delta_relation_projects_token_bound_sql_scan_source() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "SELECT _row_id FROM TABLE(__nr_ivm_delta('cat.ns.iv_orders', 100, 200)) AS t",
     )
     .expect("planner should accept the token-bound delta source");
@@ -2456,8 +2501,13 @@ fn plan_with_computed_repeat_key(sql: &str, key_index: usize) -> LogicalPlanNode
     let novarocks_sql_parser::ast::TrinoStatement::Query(query) = statement else {
         panic!("expected a query");
     };
-    let (mut resolved, cte_registry, mut factory) =
-        crate::analyzer::analyze(&query, &TestCatalog, "default").expect("bind the ROLLUP fixture");
+    let (mut resolved, cte_registry, mut factory) = crate::analyzer::analyze(
+        sql_catalog![Numeric, Aggregate],
+        &query,
+        &TestCatalog,
+        "default",
+    )
+    .expect("bind the ROLLUP fixture");
     let QueryBody::Select(select) = &mut resolved.body else {
         panic!("expected a SELECT");
     };
@@ -2528,15 +2578,14 @@ fn grouping_input_source_and_repeat_key(plan: &LogicalPlanNode) -> (ColumnId, Co
 }
 
 fn grouping_input_expr_column_ids(expr: &TypedExpr) -> std::collections::HashSet<ColumnId> {
-    let mut ids = std::collections::HashSet::new();
-    if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
-        ids.insert(*column_id);
-    }
     // These assertions inspect scalar argument trees or expressions whose
     // aggregate calls have already been replaced by result ColumnRefs.
-    let _ = rewrite_expr_children(expr, |child| {
-        ids.extend(grouping_input_expr_column_ids(child));
-        child.clone()
+    let mut ids = std::collections::HashSet::new();
+    crate::analysis::walk::walk_expression(expr, &mut |expr| {
+        if let ExprKind::ColumnRef { column_id, .. } = &expr.kind {
+            ids.insert(*column_id);
+        }
+        crate::analysis::walk::Visit::Continue
     });
     ids
 }
@@ -2544,10 +2593,13 @@ fn grouping_input_expr_column_ids(expr: &TypedExpr) -> std::collections::HashSet
 #[test]
 fn grouping_input_sum_distinct_count_and_ordered_array_keep_original_rows() {
     for grouping in ["ROLLUP(a)", "CUBE(a)", "GROUPING SETS ((a), ())"] {
-        let plan = plan_test_query(&format!(
-            "SELECT a, sum(a), count(DISTINCT a), array_agg(a ORDER BY a DESC) \
+        let plan = plan_test_query(
+            sql_catalog![Aggregate],
+            &format!(
+                "SELECT a, sum(a), count(DISTINCT a), array_agg(a ORDER BY a DESC) \
              FROM t GROUP BY {grouping}"
-        ));
+            ),
+        );
         let (source_id, repeat_key_id) = grouping_input_source_and_repeat_key(&plan);
         let (project, aggregate) = root_project_over_aggregate(&plan);
         assert_eq!(column_ref_id(&aggregate.group_by[0]), repeat_key_id);
@@ -2602,6 +2654,7 @@ fn grouping_input_computed_key_does_not_replace_aggregate_arithmetic() {
 #[test]
 fn grouping_input_having_uses_group_outputs_and_original_aggregate_inputs() {
     let plan = plan_test_query(
+        sql_catalog![Value, Aggregate],
         "SELECT a, sum(a) AS s FROM t GROUP BY ROLLUP(a) \
          HAVING sum(a) > 0 OR a IS NULL",
     );
@@ -2625,6 +2678,7 @@ fn grouping_input_having_uses_group_outputs_and_original_aggregate_inputs() {
 #[test]
 fn grouping_input_window_orders_group_outputs_without_rewriting_inner_sum() {
     let plan = plan_test_query(
+        sql_catalog![Aggregate],
         "SELECT a, sum(sum(a)) OVER (PARTITION BY a ORDER BY a) AS running_sum \
          FROM t GROUP BY ROLLUP(a)",
     );
@@ -2648,8 +2702,10 @@ fn grouping_input_window_orders_group_outputs_without_rewriting_inner_sum() {
 
 #[test]
 fn grouping_input_scalar_predicate_preserves_non_group_argument_columns() {
-    let plan =
-        plan_test_query("SELECT a, sum(IF(b BETWEEN 1 AND 2, 1, 0)) FROM t GROUP BY ROLLUP(a)");
+    let plan = plan_test_query(
+        sql_catalog![Value, Aggregate],
+        "SELECT a, sum(IF(b BETWEEN 1 AND 2, 1, 0)) FROM t GROUP BY ROLLUP(a)",
+    );
     let (_, repeat_key_id) = grouping_input_source_and_repeat_key(&plan);
     let (repeat_plan, _) = first_repeat_node(&plan);
     let LogicalPlanKind::Project(project) = &repeat_plan.unary_input().kind else {
@@ -2673,7 +2729,7 @@ fn grouping_input_scalar_predicate_preserves_non_group_argument_columns() {
 
 #[test]
 fn grouping_input_quoted_column_name_cannot_replace_an_entire_aggregate() {
-    let (resolved, registry, mut factory) = parse_analyze_query(
+    let (resolved, registry, mut factory) = parse_analyze_query(sql_catalog![Aggregate],
         "SELECT \"sum(a)\" AS k, sum(a) AS total FROM (SELECT a, b AS \"sum(a)\" FROM t) AS s GROUP BY ROLLUP(\"sum(a)\")",
     )
     .expect("quoted column and real aggregate should analyze");
@@ -2723,8 +2779,11 @@ fn grouping_input_quoted_column_name_cannot_replace_an_entire_aggregate() {
 
 #[test]
 fn p2_rollup_column_key_uses_distinct_repeat_materialization_id() {
-    let plan = parse_analyze_and_plan("SELECT a, count(*) FROM t GROUP BY ROLLUP(a)")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Aggregate],
+        "SELECT a, count(*) FROM t GROUP BY ROLLUP(a)",
+    )
+    .expect("planner should succeed");
     let (_project, aggregate) = root_project_over_aggregate(&plan);
     let (repeat_plan, repeat) = first_repeat_node(&plan);
     let LogicalPlanKind::Project(repeat_input_project) = &repeat_plan.unary_input().kind else {
@@ -2762,9 +2821,11 @@ fn p2_rollup_column_key_uses_distinct_repeat_materialization_id() {
 
 #[test]
 fn p2_repeat_output_columns_include_grouping_function_slots() {
-    let plan =
-        parse_analyze_and_plan("SELECT grouping(a) AS g, a, count(*) FROM t GROUP BY ROLLUP(a)")
-            .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Aggregate],
+        "SELECT grouping(a) AS g, a, count(*) FROM t GROUP BY ROLLUP(a)",
+    )
+    .expect("planner should succeed");
     let (repeat_plan, repeat) = first_repeat_node(&plan);
     let grouping_id = repeat
         .grouping_fn_ids
@@ -2785,8 +2846,11 @@ fn p2_repeat_output_columns_include_grouping_function_slots() {
 
 #[test]
 fn p2_subquery_alias_reexposes_producing_id() {
-    let plan = parse_analyze_and_plan("SELECT x FROM (SELECT a AS x FROM t) s WHERE x > 1")
-        .expect("planner should succeed");
+    let plan = parse_analyze_and_plan(
+        sql_catalog![Value],
+        "SELECT x FROM (SELECT a AS x FROM t) s WHERE x > 1",
+    )
+    .expect("planner should succeed");
     let LogicalPlanKind::Project(project) = &plan.kind else {
         panic!("expected Project root, got {plan:?}");
     };
@@ -2822,6 +2886,7 @@ fn p2_subquery_alias_reexposes_producing_id() {
 #[test]
 fn p2_full_outer_using_order_by_uses_project_output_id() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Value],
         "SELECT a AS merged FROM t l FULL OUTER JOIN t r USING(a) ORDER BY merged",
     )
     .expect("planner should succeed");
@@ -2847,6 +2912,7 @@ fn p2_full_outer_using_order_by_uses_project_output_id() {
 #[test]
 fn qualified_order_by_selected_column_does_not_create_sort_extra() {
     let plan = parse_analyze_and_plan(
+        sql_catalog![Identity],
         "SELECT s.o_orderkey FROM (SELECT o_orderkey FROM orders) s ORDER BY s.o_orderkey",
     )
     .expect("planner should succeed");
@@ -3014,7 +3080,8 @@ fn expr_references_col(e: &TypedExpr, id: ColumnId) -> bool {
 fn apply_where_spec_emits_apply_below_where_filter() {
     // t1.k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)
     let sql = "SELECT k1 FROM t1 WHERE k1 = (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
-    let plan = parse_analyze_and_plan_apply(sql).expect("Apply framework plan must succeed");
+    let plan = parse_analyze_and_plan_apply(sql_catalog![Value, Aggregate], sql)
+        .expect("Apply framework plan must succeed");
 
     // Root shape: Project → Filter(WHERE) → Apply → Scan
     let LogicalPlanKind::Project(_project) = &plan.kind else {
@@ -3056,8 +3123,8 @@ fn apply_where_spec_emits_apply_below_where_filter() {
 fn apply_having_spec_emits_apply_above_aggregate() {
     let sql = "SELECT k1, max(k2) FROM t1 GROUP BY k1 \
                    HAVING max(k2) > (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1)";
-    let plan =
-        parse_analyze_and_plan_apply(sql).expect("Apply framework plan must succeed for HAVING");
+    let plan = parse_analyze_and_plan_apply(sql_catalog![Value, Aggregate], sql)
+        .expect("Apply framework plan must succeed for HAVING");
 
     // Walk down: Project → Filter(HAVING) → Apply → Aggregate → ...
     let LogicalPlanKind::Project(_project) = &plan.kind else {
@@ -3098,7 +3165,7 @@ fn apply_having_spec_emits_apply_above_aggregate() {
 #[test]
 fn apply_projection_spec_emits_apply_below_project() {
     let sql = "SELECT k1, (SELECT max(k2) FROM t2 WHERE t2.k1 = t1.k1) AS sub FROM t1";
-    let plan = parse_analyze_and_plan_apply(sql)
+    let plan = parse_analyze_and_plan_apply(sql_catalog![Value, Aggregate], sql)
         .expect("Apply framework plan must succeed for Projection");
 
     // Root must be Project; its input must be Apply.
@@ -3139,7 +3206,8 @@ fn plan_with_single_predicate_apply_spec(
     use crate::analysis::QueryBody;
 
     let (resolved, cte_registry, mut factory) =
-        parse_analyze_query_apply(sql).expect("Apply framework analyze must succeed");
+        parse_analyze_query_apply(sql_catalog![Text, Value], sql)
+            .expect("Apply framework analyze must succeed");
     let QueryBody::Select(select) = &resolved.body else {
         panic!("expected SELECT body");
     };
@@ -3296,7 +3364,7 @@ fn array_agg_json_project_retains_semantics_above_exact_aggregate_slots() {
         "select array_agg(json_object('k': 1 RETURNING JSON)) as j, array_agg(json_object('k':1)) as s",
         "select array_agg(json_object('k': 1 RETURNING JSON) order by a) as j, array_agg(json_object('k':1)) as s from t",
     ] {
-        let plan = plan_test_query(sql);
+        let plan = plan_test_query(sql_catalog![Json, Aggregate], sql);
         let (project, aggregate) = root_project_over_aggregate(&plan);
         let DataType::List(json_item) = &project.items[0].expr.value_type.data_type() else {
             panic!("expected JSON List");
@@ -3391,7 +3459,8 @@ fn assert_m07_planned_domains(
         }
     }
     let (resolved, registry, mut factory) =
-        parse_analyze_query(sql).unwrap_or_else(|error| panic!("{sql}: {error}"));
+        parse_analyze_query(sql_catalog![Text, Collection, Json, Aggregate], sql)
+            .unwrap_or_else(|error| panic!("{sql}: {error}"));
     let original_ids: Vec<_> = resolved
         .output_columns
         .iter()
@@ -3429,8 +3498,6 @@ fn assert_m07_planned_domains(
         .iter()
         .map(|logical| match logical {
             Some(S::Json) => D::Json,
-            Some(S::Hll) => D::Hll,
-            Some(S::Bitmap) => D::Bitmap,
             Some(S::Object) => D::Object,
             Some(S::Percentile) => D::Percentile,
             Some(S::Variant) => D::Variant,
@@ -3477,7 +3544,8 @@ fn m07_aggregate_symbol_rewrites_keep_original_output_domains() {
         ),
     ] {
         assert_m07_planned_domains(sql, expected);
-        let (resolved, registry, mut factory) = parse_analyze_query(sql).unwrap();
+        let (resolved, registry, mut factory) =
+            parse_analyze_query(sql_catalog![Json, Aggregate], sql).unwrap();
         let plan = plan_query(
             resolved,
             registry,
@@ -3519,8 +3587,11 @@ fn m07_duplicate_and_window_projections_keep_complete_source_witnesses() {
     );
     // Exercise the duplicate-ID builder path with an actual analyzer-owned
     // JSON expression; no window producer domain is inferred by this fixture.
-    let (resolved, _, mut factory) =
-        parse_analyze_query("select json_parse('{}') as x,json_parse('{}') as y").unwrap();
+    let (resolved, _, mut factory) = parse_analyze_query(
+        sql_catalog![Text, Collection, Json, Aggregate],
+        "select json_parse('{}') as x,json_parse('{}') as y",
+    )
+    .unwrap();
     let QueryBody::Select(mut select) = resolved.body else {
         panic!("expected select");
     };
@@ -3542,6 +3613,7 @@ fn m07_duplicate_and_window_projections_keep_complete_source_witnesses() {
             .map(AnalyzedProjectItem::into_planner)
             .collect(),
         &mut factory,
+        &crate::compiler::SqlCompileControl::unbounded(),
     )
     .unwrap();
     let columns = plan_output_columns(&plan).unwrap();
@@ -3567,7 +3639,8 @@ fn m07_shared_aggregate_symbol_refuses_conflicting_occurrence_facts() {
     ];
     for conflict in incompatible {
         for ordinal in [0, 1] {
-            let (resolved, registry, mut factory) = parse_analyze_query(sql).unwrap();
+            let (resolved, registry, mut factory) =
+                parse_analyze_query(sql_catalog![Aggregate], sql).unwrap();
             let mut resolved = resolved;
             let QueryBody::Select(select) = &mut resolved.body else {
                 unreachable!()
@@ -3597,7 +3670,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
         "source".into(),
         novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
-    factory.set_logical_type(source, Some(SqlType::Hll));
+    factory.set_logical_type(source, Some(SqlType::Object));
     let wrong_type = factory.create(
         None,
         "wrong".into(),
@@ -3625,7 +3698,7 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
         "conflict".into(),
         novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
-    factory.set_logical_type(conflict, Some(SqlType::Bitmap));
+    factory.set_logical_type(conflict, Some(SqlType::Percentile));
     assert!(
         factory
             .transfer_value_provenance(source, conflict)
@@ -3638,12 +3711,12 @@ fn m07_same_value_transfer_checks_carrier_nullability_and_existing_facts() {
         novarocks_scalar_types::FunctionValueType::new(DataType::Binary, true),
     );
     factory.transfer_value_provenance(source, target).unwrap();
-    assert_eq!(factory.logical_type(target), Some(SqlType::Hll));
+    assert_eq!(factory.logical_type(target), Some(SqlType::Object));
 }
 
 #[test]
 fn flattened_union_spine_keeps_each_original_complete_declaration() {
-    let (resolved, registry, mut factory) = parse_analyze_query(
+    let (resolved, registry, mut factory) = parse_analyze_query(sql_catalog![Json],
         "SELECT 1 AS n, json_object('k': 1 RETURNING JSON) AS j UNION ALL SELECT 2, json_object('k': 2 RETURNING JSON) UNION ALL SELECT 3, NULL",
     ).unwrap();
     let mut original_layers = Vec::new();
@@ -3697,7 +3770,7 @@ fn flattened_union_spine_keeps_each_original_complete_declaration() {
 
 #[test]
 fn json_mark_probe_is_materialized_after_its_aggregate() {
-    let plan = parse_analyze_and_plan_apply(
+    let plan = parse_analyze_and_plan_apply(sql_catalog![Text, Value, Json, Aggregate],
         "select count(*) from orders having false or json_parse(cast(max(o_orderkey) as varchar)) in (select json_parse('1'))"
     ).expect("HAVING mark plan");
     fn find(plan: &LogicalPlanNode) -> Option<&LogicalPlanNode> {
@@ -3719,10 +3792,7 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     let LogicalPlanKind::Project(keys) = &join.left().kind else {
         unreachable!()
     };
-    let ExprKind::Case { when_then, .. } = &keys.items.last().unwrap().expr.kind else {
-        panic!("canonical key must be demanded by the original guard");
-    };
-    let (key_guard, key) = &when_then[0];
+    let key = &keys.items.last().unwrap().expr;
     let ExprKind::FunctionCall {
         name,
         args: key_args,
@@ -3736,15 +3806,11 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
     let LogicalPlanKind::Project(probe) = &join.left().unary_input().kind else {
         unreachable!()
     };
-    let ExprKind::Case { when_then, .. } = &probe.items.last().unwrap().expr.kind else {
-        panic!("probe must materialize only on demanded rows");
-    };
-    let (probe_guard, probe) = &when_then[0];
-    let column_id = |expr: &TypedExpr| match &expr.kind {
-        ExprKind::ColumnRef { column_id, .. } => *column_id,
-        _ => panic!("shared materialized guard"),
-    };
-    assert_eq!(column_id(key_guard), column_id(probe_guard));
+    let item = probe.items.last().unwrap();
+    assert!(
+        matches!(key_args[0].kind, ExprKind::ColumnRef { column_id, .. } if column_id == item.output_column_id)
+    );
+    let probe = &item.expr;
     let ExprKind::FunctionCall { args, .. } = &probe.kind else {
         panic!("json_parse probe");
     };
@@ -3752,14 +3818,9 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
         panic!("aggregate value conversion");
     };
     assert!(matches!(expr.kind, ExprKind::ColumnRef { .. }));
-    let aggregate = join
-        .left()
-        .unary_input()
-        .unary_input()
-        .unary_input()
-        .unary_input();
+    let aggregate = join.left().unary_input().unary_input();
     let LogicalPlanKind::Aggregate(agg) = &aggregate.kind else {
-        panic!("prefix, guard, probe and key all belong above the aggregate");
+        panic!("probe and key belong above the aggregate");
     };
     assert!(agg.group_by.is_empty());
     assert!(first_aggregate_calls(aggregate).len() >= 2);
@@ -3776,4 +3837,82 @@ fn json_mark_probe_is_materialized_after_its_aggregate() {
         &DataType::Boolean
     );
     assert!(outputs.last().unwrap().value_type.nullable());
+}
+
+#[test]
+fn bitwise_aggregate_keeps_grouping_before_discarding_local_order() {
+    let functions = sql_catalog![Aggregate, Conversion, Value];
+    for (order, grouped) in [(" ORDER BY sum(o_orderkey)", true), ("", false)] {
+        let sql = format!("SELECT bitwise_xor_agg(BIGINT '1'{order}) OVER () FROM orders");
+        let plan = plan_test_query(functions, &sql);
+        assert_eq!(first_aggregate_node(&plan).is_some(), grouped);
+        let windows = first_window_exprs(&plan);
+        assert_eq!(windows.len(), 1);
+        assert!(windows[0].function_order_by.is_empty());
+        assert_eq!(windows[0].binding.selected.argument_types.len(), 1);
+    }
+
+    let plan = plan_test_query(
+        functions,
+        "SELECT checksum(o_custkey ORDER BY o_orderkey) FROM orders",
+    );
+    let calls = first_aggregate_calls(&plan);
+    assert_eq!(calls.len(), 1);
+    assert!(calls[0].source.order_by().is_empty());
+    assert_eq!(calls[0].source.arguments().len(), 1);
+}
+
+#[test]
+fn bitwise_aggregate_preserves_distinct_and_only_over_ordering() {
+    let plan = plan_test_query(
+        sql_catalog![Aggregate],
+        "SELECT bitwise_xor_agg(DISTINCT o_custkey ORDER BY o_orderkey DESC)
+        OVER (ORDER BY o_orderkey ASC) FROM orders",
+    );
+    let windows = first_window_exprs(&plan);
+    let [window] = windows.as_slice() else {
+        panic!("one window");
+    };
+    assert!(window.distinct);
+    assert!(window.function_order_by.is_empty());
+    assert_eq!(window.args.len(), 1);
+    assert!(window.order_by[0].asc);
+}
+
+#[test]
+fn bitwise_window_preserves_consumers_of_an_aggregate_in_the_pruned_order() {
+    let functions = sql_catalog![Aggregate, Conversion, Value];
+    let plan = plan_test_query(
+        functions,
+        "SELECT bitwise_xor_agg(sum(o_orderkey) ORDER BY sum(o_orderkey))
+            OVER (PARTITION BY sum(o_orderkey) ORDER BY sum(o_orderkey)) FROM orders",
+    );
+    let calls = first_aggregate_calls(&plan);
+    let [sum] = calls.as_slice() else {
+        panic!("one grouped SUM");
+    };
+    let windows = first_window_exprs(&plan);
+    let window = &windows[0];
+    assert!(window.function_order_by.is_empty());
+    for input in [
+        &window.args[0],
+        &window.partition_by[0],
+        &window.order_by[0].expr,
+    ] {
+        assert_eq!(column_ref_id(input), sum.output_column_id);
+    }
+
+    let retained = plan_test_query(
+        functions,
+        "SELECT array_agg(BIGINT '1' ORDER BY sum(o_orderkey)) OVER () FROM orders",
+    );
+    let calls = first_aggregate_calls(&retained);
+    let [sum] = calls.as_slice() else {
+        panic!("one grouped SUM");
+    };
+    let windows = first_window_exprs(&retained);
+    assert_eq!(
+        column_ref_id(&windows[0].function_order_by[0].expr),
+        sum.output_column_id
+    );
 }

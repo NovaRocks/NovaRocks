@@ -49,6 +49,8 @@ use crate::typed_read::test_streams::{DrivenStream, begin_test_turn, connector_t
 
 use super::*;
 
+mod large_closure;
+
 /// The data file's sequence number. Every delete below outranks it, which
 /// is what makes it applicable at all.
 const DATA_SEQUENCE_NUMBER: i64 = 3;
@@ -304,25 +306,10 @@ impl Fixture {
 
     fn data_split_in_format(
         &self,
-        deletes: Vec<IcebergDeleteFile>,
+        deletes: impl Into<crate::typed_read::split::IcebergSplitDeletes>,
         file_format: IcebergFileFormat,
     ) -> IcebergSplit {
-        self.data_split_at(deletes, file_format, 12)
-    }
-
-    fn data_split_at(
-        &self,
-        deletes: Vec<IcebergDeleteFile>,
-        file_format: IcebergFileFormat,
-        snapshot: i64,
-    ) -> IcebergSplit {
-        let schema = iceberg_schema();
         IcebergSplit::try_new(IcebergSplitParams {
-            read_domain: crate::delete_semantics::test_read_domain(
-                &schema,
-                &[PartitionSpec::unpartition_spec()],
-                snapshot,
-            ),
             path: self.data_file(),
             start: 0,
             length: self.data_file_size as i64,
@@ -404,7 +391,7 @@ fn id_and_change_op(schema: &Schema) -> Vec<IcebergColumnHandle> {
 }
 
 /// Drain the source into `(id, __change_op)` pairs, proving the public sign
-/// remains Int32 throughout the provider page stream.
+/// remains Int32 throughout the connector page stream.
 fn drain(source: &mut DrivenStream<'_>) -> Vec<(i64, i32)> {
     let mut rows = Vec::new();
     for _ in 0..64 {
@@ -499,6 +486,33 @@ fn added_rows_emit_every_row_that_survives_at_the_upper_endpoint_with_a_plus_one
     assert_eq!(drain(&mut source), vec![(10, 1), (11, 1), (12, 1)]);
 }
 
+fn table_handle(
+    fixture: &Fixture,
+    schema: &Schema,
+    window: &IcebergChangeWindowHandle,
+    pinned_data_files: Option<crate::typed_read::IcebergPinnedDataFileSet>,
+) -> crate::typed_read::IcebergTableHandle {
+    use crate::typed_read::{IcebergTableHandle, IcebergTableHandleParams};
+    IcebergTableHandle::try_new(IcebergTableHandleParams {
+        schema_table_name: SchemaTableName::try_new("sales", "orders").unwrap(),
+        snapshot_id: Some(12),
+        read_domain: Some(Arc::clone(window.to_read_domain())),
+        table_schema_json: serde_json::to_string(schema).unwrap(),
+        spec_id: Some(0),
+        partition_spec_jsons: window.partition_spec_jsons().clone(),
+        format_version: 3,
+        unenforced_predicate: TupleDomain::all(),
+        enforced_predicate: TupleDomain::all(),
+        limit: None,
+        projected_columns: Default::default(),
+        name_mapping_json: None,
+        table_location: fixture.directory.path().to_str().unwrap().to_owned(),
+        storage_properties: Default::default(),
+        pinned_data_files,
+    })
+    .unwrap()
+}
+
 #[test]
 fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() {
     use crate::typed_read::runtime::{
@@ -507,10 +521,9 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     };
     use crate::typed_read::{
         IcebergPageSourceProvider, IcebergPageSourceProviderOptions, IcebergPinnedDataFileSet,
-        IcebergTableHandle, IcebergTableHandleParams,
     };
     use arrow::array::{DictionaryArray, StringViewArray, types::Int32Type};
-    use novarocks_connector_api::connector::read_stack::adapter::ProviderReadPageSourceProvider;
+    use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPageSourceProvider;
     use novarocks_connector_api::connector::read_stack::{Assignment, ConnectorSession};
     use novarocks_connector_types::ConnectorValueType;
 
@@ -525,32 +538,13 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     let schema = iceberg_schema();
     let window = change_window_handle(&schema);
     let data = fixture.data_split(Vec::new());
-    let table = |pinned_data_files| {
-        IcebergTableHandle::try_new(IcebergTableHandleParams {
-            schema_table_name: SchemaTableName::try_new("sales", "orders").unwrap(),
-            snapshot_id: Some(12),
-            read_domain: Some(Arc::clone(window.to_read_domain())),
-            table_schema_json: serde_json::to_string(&schema).unwrap(),
-            spec_id: Some(0),
-            partition_spec_jsons: window.partition_spec_jsons().clone(),
-            format_version: 3,
-            unenforced_predicate: TupleDomain::all(),
-            enforced_predicate: TupleDomain::all(),
-            limit: None,
-            projected_columns: Default::default(),
-            name_mapping_json: None,
-            table_location: fixture.directory.path().to_str().unwrap().to_owned(),
-            storage_properties: Default::default(),
-            pinned_data_files,
-        })
-        .unwrap()
-    };
-    let provider = IcebergPageSourceProvider::new(
+    let table = |files| table_handle(&fixture, &schema, &window, files);
+    let connector = IcebergPageSourceProvider::new(
         fixture.binding.clone(),
         fixture.context.clone(),
         IcebergPageSourceProviderOptions::default(),
     );
-    let provider: &dyn ProviderReadPageSourceProvider<IcebergExecutionReadRuntime> = &provider;
+    let connector: &dyn TypedConnectorPageSourceProvider<IcebergExecutionReadRuntime> = &connector;
     let session = ConnectorSession::try_new(
         "read-layout",
         "fixture",
@@ -607,7 +601,7 @@ fn one_dictionary_file_respects_table_change_window_and_rewrite_read_purposes() 
     ] {
         assert_eq!(relation.read_projection(), purpose);
         let (host, turn) = connector_test_turn();
-        let stream = provider
+        let stream = connector
             .create_page_stream(
                 &session,
                 &relation,
@@ -750,12 +744,7 @@ fn difference(
 }
 fn removed(fixture: &Fixture, from: Vec<IcebergDeleteFile>) -> IcebergChangeSplit {
     IcebergChangeSplit::DeletedDataFileRows(
-        IcebergDeletedDataFileRows::try_new(fixture.data_split_at(
-            from,
-            IcebergFileFormat::Parquet,
-            11,
-        ))
-        .unwrap(),
+        IcebergDeletedDataFileRows::try_new(fixture.data_split(from)).unwrap(),
     )
 }
 #[test]
@@ -928,7 +917,7 @@ fn actual_row_reappearance_remains_explicitly_unsupported() {
 
 #[test]
 fn the_change_sign_matches_the_public_int32_declaration() {
-    // The page and the signed column handle agree at the provider boundary.
+    // The page and the signed column handle agree at the connector boundary.
     // The SQL-owned internal narrowing is a separate expression.
     let fixture = Fixture::new(&[50]);
     let schema = iceberg_schema();
@@ -1007,7 +996,7 @@ fn an_added_rows_split_narrowed_to_row_ids_is_rejected_rather_than_guessed() {
 #[test]
 fn the_sign_column_the_coordinator_binds_is_the_one_this_reader_recognizes() {
     // The coordinator appends `change_op_column_handle()` to a change
-    // window's bindings, and the provider decodes each scan assignment from
+    // window's bindings, and the connector decodes each scan assignment from
     // its private wire value. A lossy round trip would make the sign look
     // like an impostor claiming its reserved field id.
     let column = change_op_column_handle().expect("change op");

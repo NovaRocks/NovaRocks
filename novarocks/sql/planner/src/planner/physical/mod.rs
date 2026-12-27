@@ -28,7 +28,6 @@ pub(crate) mod vocab;
 pub(crate) use node::*;
 pub(crate) use runtime_filter::JoinExecutionMode;
 pub(crate) use stats::{
-    PhysicalPlanStats, PlannerBroadcastDecision, PlannerColumnStatistic, PlannerConfidence,
-    PlannerCostEstimate,
+    PhysicalPlanStats, PlannerColumnStatistic, PlannerConfidence, PlannerCostEstimate,
 };
 pub(crate) use vocab::{AggMode, AggregateOutputLayout, HashSource, JoinDistribution, TopNPhase};

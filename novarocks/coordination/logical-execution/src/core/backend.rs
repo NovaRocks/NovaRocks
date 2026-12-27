@@ -19,6 +19,24 @@ use super::*;
 use crate::input::{BackendFact, FailureReport};
 
 impl LogicalExecutionCore {
+    // Local activation and obligation registration can return in either
+    // order. Only the second successful result can start the remote protocol.
+    pub(super) fn run_registered_attempt(&mut self) -> Result<(), CoreFault> {
+        if !self.business_closed()
+            && self.attempt.activated
+            && self.attempt.convergence.running_work_registered()
+        {
+            let activation = self.attempt.activation;
+            self.state
+                .mark_running(activation)
+                .map_err(|_| CoreFault::UnexpectedInput)?;
+            self.queue(LogicalEffectBody::Backend(BackendEffect::RunAttempt {
+                activation,
+            }));
+        }
+        Ok(())
+    }
+
     pub(super) fn apply_backend(
         &mut self,
         action: LogicalActionId,
@@ -35,7 +53,6 @@ impl LogicalExecutionCore {
                 }
                 let attempt = self.attempt_mut(activation)?;
                 attempt.activated = true;
-                attempt.read_owner = root.is_some();
                 if let Some(root) = root {
                     if root.query_execution_id() != activation.execution() {
                         return Err(CoreFault::ForeignExecution);
@@ -53,14 +70,7 @@ impl LogicalExecutionCore {
                     self.conclude_failure(crate::failure::missing_rows_runtime());
                     return Ok(());
                 }
-                if self.state.conclusion().is_none() {
-                    self.state
-                        .mark_running(activation)
-                        .map_err(|_| CoreFault::UnexpectedInput)?;
-                    self.queue(LogicalEffectBody::Backend(BackendEffect::RunAttempt {
-                        activation,
-                    }));
-                }
+                self.run_registered_attempt()?;
             }
             (BackendAction::Run(expected), BackendFact::RunCompleted { activation }) => {
                 if expected != activation {
@@ -96,20 +106,13 @@ impl LogicalExecutionCore {
                     .observe_resource_result(action, Ok(()))
                     .map_err(|_| CoreFault::UnexpectedInput)?;
             }
-            (BackendAction::SealRead(activation), BackendFact::Applied) => {
-                let attempt = self.attempt_mut(activation)?;
-                if !attempt.read_seal_issued {
-                    return Err(CoreFault::UnexpectedInput);
-                }
-                attempt.read_sealed = true;
-            }
             (BackendAction::RecordReady(activation), BackendFact::Applied) => {
                 self.attempt_mut(activation)?.ready_cut_recorded = true
             }
             (BackendAction::RetirePreparation, BackendFact::Applied) => {
                 self.preparation_retired = true
             }
-            (BackendAction::RecordCut | BackendAction::RecordSuccess, BackendFact::Applied) => {}
+            (BackendAction::RecordCut, BackendFact::Applied) => {}
             (kind, BackendFact::Failed { execution, failure }) => match kind {
                 BackendAction::Run(activation) => {
                     if activation.execution() != execution {
@@ -134,15 +137,8 @@ impl LogicalExecutionCore {
                     }
                     self.accept_attempt_failure(activation, failure)?;
                 }
-                BackendAction::SealRead(activation) => {
-                    if activation.execution() != execution {
-                        return Err(CoreFault::ForeignExecution);
-                    }
-                    self.report_supervision_failure(failure.error);
-                }
                 BackendAction::RecordReady(_)
                 | BackendAction::RecordCut
-                | BackendAction::RecordSuccess
                 | BackendAction::RetirePreparation => {
                     self.report_supervision_failure(failure.error)
                 }

@@ -166,7 +166,13 @@ fn fixed16(values: &[Option<i128>]) -> ArrayRef {
 #[test]
 fn ordered_four_operators_preserve_i64_precision_extremes_sparse_nulls_and_actual_recipe() {
     for (physical, frozen) in operators() {
-        let program = ordered_program(physical, DataType::Int64, Source::Columns, false);
+        let program = ordered_program(
+            crate::catalogue::comparisons(),
+            physical,
+            DataType::Int64,
+            Source::Columns,
+            false,
+        );
         assert_recipe(&program, false, frozen, DataType::Int64);
         let input = ordered_batch(
             &program,
@@ -219,7 +225,13 @@ fn ordered_float_uses_ieee_signed_zero_nan_and_infinity() {
     let next_nan = f64::from_bits(0x7ff8_0000_0000_0002);
     let negative_nan = f64::from_bits(0xfff8_0000_0000_0001);
     for (physical, frozen) in operators() {
-        let program = ordered_program(physical, DataType::Float64, Source::Columns, false);
+        let program = ordered_program(
+            crate::catalogue::comparisons(),
+            physical,
+            DataType::Float64,
+            Source::Columns,
+            false,
+        );
         let input = ordered_batch(
             &program,
             Arc::new(Float64Array::from(vec![
@@ -288,7 +300,13 @@ fn ordered_bytes_compare_actual_sliced_common_prefix_unsigned_bytes_and_null_spa
         let prefix = "a".repeat(2048);
         let later = format!("{prefix}z");
         for (physical, frozen) in operators() {
-            let program = ordered_program(physical, ty.clone(), Source::Columns, false);
+            let program = ordered_program(
+                crate::catalogue::comparisons(),
+                physical,
+                ty.clone(),
+                Source::Columns,
+                false,
+            );
             let left = bytes(
                 &ty,
                 &[
@@ -377,7 +395,13 @@ fn ordered_bytes_compare_actual_sliced_common_prefix_unsigned_bytes_and_null_spa
 #[test]
 fn ordered_filter_truth_only_root_keeps_value_demand_children_and_successful_null() {
     for (physical, frozen) in operators() {
-        let program = ordered_program(physical, DataType::Int64, Source::Columns, true);
+        let program = ordered_program(
+            crate::catalogue::comparisons(),
+            physical,
+            DataType::Int64,
+            Source::Columns,
+            true,
+        );
         assert_recipe(&program, true, frozen, DataType::Int64);
         let input = ordered_batch(
             &program,
@@ -408,6 +432,7 @@ fn ordered_filter_truth_only_root_keeps_value_demand_children_and_successful_nul
 #[test]
 fn ordered_round_children_keep_first_error_and_skip_right_after_null() {
     let program = ordered_program(
+        crate::catalogue::comparisons(),
         OperatorFunction::LessThan,
         DataType::Decimal128(38, 0),
         Source::Rounded,
@@ -463,6 +488,7 @@ fn ordered_round_children_keep_first_error_and_skip_right_after_null() {
 #[test]
 fn every_actual_ordered_comparison_callback_keeps_seven_primary_failures_and_refuses_replay() {
     let program = ordered_program(
+        crate::catalogue::comparisons(),
         OperatorFunction::LessThanOrEqual,
         DataType::Decimal128(38, 0),
         Source::Rounded,
@@ -553,7 +579,13 @@ fn ordered_largeint_is_signed_i128_while_same_fixed16_physical_and_uuid_keep_byt
     ];
     for domain in domains {
         for (physical, frozen) in operators() {
-            let program = ordered_value_program(physical, domain.clone(), Source::Columns, false);
+            let program = ordered_value_program(
+                crate::catalogue::comparisons(),
+                physical,
+                domain.clone(),
+                Source::Columns,
+                false,
+            );
             assert_recipe(&program, false, frozen, domain.data_type().clone());
             let input = ordered_batch(
                 &program,
@@ -608,7 +640,13 @@ fn ordered_view_binding_compares_dictionary_content_not_dictionary_keys() {
         record_batch::RecordBatch,
     };
     let ty = DataType::Utf8View;
-    let program = ordered_program(OperatorFunction::LessThan, ty, Source::Columns, false);
+    let program = ordered_program(
+        crate::catalogue::comparisons(),
+        OperatorFunction::LessThan,
+        ty,
+        Source::Columns,
+        false,
+    );
     let left: ArrayRef = Arc::new(
         DictionaryArray::<Int32Type>::try_new(
             Int32Array::from(vec![Some(0), Some(0), None, Some(2), Some(1)]),

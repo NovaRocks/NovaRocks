@@ -136,7 +136,9 @@ impl LogicalRewriteRule for UnresolvedMarkerCheckRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         plan_contains_imv_marker(&plan)
     }
 
@@ -145,7 +147,7 @@ impl LogicalRewriteRule for UnresolvedMarkerCheckRule {
         expr: OptExpr,
         ctx: &mut RewriteContext,
     ) -> Result<RewriteResult, SqlCompileError> {
-        let plan = opt_expr_to_plan(expr, ctx);
+        let plan = opt_expr_to_plan(expr, ctx)?;
         let markers = collect_marker_kinds(&plan);
         Ok(RewriteResult::Rejected(RewriteDiagnostic::rejected(
             "UnresolvedMarkerCheck",
@@ -223,7 +225,12 @@ mod tests {
         ctx.set_scalar_arena(std::rc::Rc::clone(&arena));
         let opt_in = to_optimizer_expr(&plan, &mut arena.borrow_mut());
         let opt_out = pipeline.rewrite(opt_in, &mut ctx).unwrap();
-        let out = to_logical_plan(opt_out, &arena.borrow());
+        let out = to_logical_plan(
+            opt_out,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
 
         let LogicalPlanKind::ImvDelta(delta) = &out.kind else {
             panic!("expected ImvDelta at root");
@@ -261,7 +268,12 @@ mod tests {
         ctx.set_scalar_arena(std::rc::Rc::clone(&arena));
         let opt_in = to_optimizer_expr(&already, &mut arena.borrow_mut());
         let opt_out = pipeline.rewrite(opt_in, &mut ctx).unwrap();
-        let out = to_logical_plan(opt_out, &arena.borrow());
+        let out = to_logical_plan(
+            opt_out,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert_eq!(format!("{out:?}"), before, "wrap must not double-wrap");
     }
 
@@ -302,7 +314,12 @@ mod tests {
         ctx1.set_scalar_arena(std::rc::Rc::clone(&arena1));
         let opt_in1 = to_optimizer_expr(&plan1, &mut arena1.borrow_mut());
         let opt_out1 = make_pipeline().rewrite(opt_in1, &mut ctx1).unwrap();
-        let out1 = to_logical_plan(opt_out1, &arena1.borrow());
+        let out1 = to_logical_plan(
+            opt_out1,
+            &arena1.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             matches!(
                 &out1.kind,
@@ -320,7 +337,12 @@ mod tests {
         ctx2.set_scalar_arena(std::rc::Rc::clone(&arena2));
         let opt_in2 = to_optimizer_expr(&plan2, &mut arena2.borrow_mut());
         let opt_out2 = make_pipeline().rewrite(opt_in2, &mut ctx2).unwrap();
-        let out2 = to_logical_plan(opt_out2, &arena2.borrow());
+        let out2 = to_logical_plan(
+            opt_out2,
+            &arena2.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             matches!(
                 &out2.kind,
@@ -489,12 +511,19 @@ mod tests {
         let opt_out = pipeline
             .rewrite(opt_in, &mut ctx)
             .expect("plain plan must pass validation");
-        let out = to_logical_plan(opt_out, &arena.borrow());
+        let out = to_logical_plan(
+            opt_out,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(matches!(&out.kind, LogicalPlanKind::Values(_)));
     }
 
     #[test]
     fn regular_query_pipeline_does_not_produce_markers() {
+        let installation = installation![Identity];
+
         use crate::optimizer::rewrite::context::RewriteContext;
         use crate::optimizer::rewrite::registry::query_rewrite_pipeline;
         // Exercise the real query rewrite pipeline (the one used by the
@@ -502,10 +531,8 @@ mod tests {
         // on a plain non-IMV plan.
         let pipeline = query_rewrite_pipeline();
         let mut ctx = RewriteContext::for_query(Vec::<String>::new());
-        ctx.set_function_catalog(crate::functions::test_function_catalog_snapshot());
-        ctx.set_sealed_functions(
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-        );
+        ctx.set_function_catalog(std::sync::Arc::new(installation.metadata().clone()));
+        ctx.set_sealed_functions(installation.clone());
         ctx.set_query_stats_input(
             crate::optimizer::stats_input::OptimizerStatsInput::from_test_table_statistics(
                 &std::collections::HashMap::new(),
@@ -518,7 +545,12 @@ mod tests {
         let opt_out = pipeline
             .rewrite(opt_in, &mut ctx)
             .expect("query pipeline must not error on plain plan");
-        let out = to_logical_plan(opt_out, &arena.borrow());
+        let out = to_logical_plan(
+            opt_out,
+            &arena.borrow(),
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         assert!(
             !plan_contains_imv_marker(&out),
             "non-IMV pipeline must not emit markers, got {out:?}"

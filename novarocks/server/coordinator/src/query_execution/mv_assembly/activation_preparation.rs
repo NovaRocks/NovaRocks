@@ -33,7 +33,7 @@ use super::{
     },
     refresh_preparation::{
         async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog},
-        io_gate::{MvRefreshPreparationIo, contract_error, provider_error},
+        io_gate::{MvRefreshPreparationIo, connector_error, contract_error},
     },
 };
 use crate::{
@@ -79,11 +79,11 @@ pub(crate) async fn prepare_analysis(
     input: MvWriteAnalysisPreparationInput,
     io: &MvRefreshPreparationIo,
 ) -> Result<MvWriteAnalysisPrepared, MvApplicationError> {
-    let bindings = Arc::new(QueryTableBindingStore::try_new().map_err(contract_error)?);
     let control =
         crate::query_execution::planning::sql_compile_control_from_execution(&input.execution);
     let settings = input.execution.optimizer_settings().clone();
     let (artifact, sources, replacement_reads) = input.prepared.into_assembly_artifact();
+    let bindings = sources.execution_bindings().map_err(contract_error)?;
     if let Some(views) = sources.views() {
         bindings.retain_statement_views(views).await;
     }
@@ -119,11 +119,11 @@ pub(crate) async fn prepare_analysis(
                         input.target.metadata(),
                         input.context.clone(),
                     )
-                    .map_err(provider_error)?;
+                    .map_err(connector_error)?;
                     let object = input
                         .session
                         .pending_publication_declaration()
-                        .map_err(provider_error)?
+                        .map_err(connector_error)?
                         .target_object_id()
                         .clone();
                     let target = super::query_local_bindings::bind_private_aggregate_state_target(
@@ -191,12 +191,11 @@ pub(crate) async fn prepare_analysis(
                     (target, mode)
                 }
             };
-            seal_analysis_write_targets(&input.session)?;
             let routes = incremental_change_stream_routes(
                 &input.session,
-                &crate::catalog_application::resolver::TargetBackend {
-                    provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                        .expect("static provider"),
+                &crate::catalog_application::resolver::ResolvedTableTarget {
+                    connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                        .expect("static connector"),
                     catalog: request.target_catalog.clone(),
                     namespace: request.target_namespace.clone(),
                     table: request.target_name,
@@ -207,7 +206,7 @@ pub(crate) async fn prepare_analysis(
             .map_err(contract_error)?;
             let statistics_targets = incremental_change_stream_statistics_targets(&input.session)
                 .map_err(contract_error)?;
-            let capture = capture_catalog(
+            let mut capture = capture_catalog(
                 MvCatalogCaptureInput {
                     query: MvCatalogCaptureQuery::FirstSql(Box::new(prepared.source)),
                     ports: input.ports,
@@ -224,6 +223,7 @@ pub(crate) async fn prepare_analysis(
                 io,
             )
             .await?;
+            sources.inherit_policies(&mut capture.catalog)?;
             let MvCatalogCaptureQuery::FirstSql(source) = capture.query else {
                 return Err(contract_error(
                     "Aggregate change analysis returned a foreign query",
@@ -263,7 +263,6 @@ pub(crate) async fn prepare_analysis(
                 super::first_refresh_staging::sole_publication_write_target(&input.session)
                     .map_err(contract_error)?;
             let ordinal = write_target.ordinal();
-            seal_analysis_write_targets(&input.session)?;
             let write_binding = admit_session_connector_write_target(
                 &bindings,
                 novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity::try_new(
@@ -286,7 +285,7 @@ pub(crate) async fn prepare_analysis(
             let required = input
                 .session
                 .statistics_requirements(ordinal)
-                .map_err(provider_error)?
+                .map_err(connector_error)?
                 .to_vec();
             let (capture, rewrite) = match prepared.into_execution_artifact() {
                 MvFirstRefreshExecutionArtifact::Sql(source) => {
@@ -335,7 +334,7 @@ pub(crate) async fn prepare_analysis(
                             "MV logical activation is missing its original base overlays",
                         )
                     })?;
-                    let capture = capture_catalog(
+                    let mut capture = capture_catalog(
                         MvCatalogCaptureInput {
                             query: MvCatalogCaptureQuery::Query(Box::new(
                                 (*rewrite.canonical_select_query).clone(),
@@ -351,6 +350,7 @@ pub(crate) async fn prepare_analysis(
                         io,
                     )
                     .await?;
+                    sources.inherit_policies(&mut capture.catalog)?;
                     (
                         capture.query,
                         Some((
@@ -365,7 +365,7 @@ pub(crate) async fn prepare_analysis(
             let (query, catalog, rewrite) = match rewrite {
                 Some((catalog, rewrite)) => (capture, catalog, Some(rewrite)),
                 None => {
-                    let captured = capture_catalog(
+                    let mut captured = capture_catalog(
                         MvCatalogCaptureInput {
                             query: capture,
                             ports: input.ports.clone(),
@@ -382,6 +382,7 @@ pub(crate) async fn prepare_analysis(
                         io,
                     )
                     .await?;
+                    sources.inherit_policies(&mut captured.catalog)?;
                     (captured.query, captured.catalog, None)
                 }
             };
@@ -434,8 +435,8 @@ pub(crate) async fn prepare_analysis(
             validate_target(&input.target, &input.planning, &identity)?;
             if input.target.planning_pin().control_runtime_id()
                 != input.planning.control_runtime_id()
-                || request.observed_binding.instance_id
-                    != input.planning.binding().descriptor().instance_id
+                || request.observed_binding.catalog_name
+                    != input.planning.binding().descriptor().catalog_name
                 || request.observed_binding.incarnation != input.planning.binding().incarnation()
             {
                 return Err(contract_error(
@@ -462,10 +463,8 @@ pub(crate) async fn prepare_analysis(
                     mode == novarocks_mv::product::MvIncrementalWriteMode::RowDelta,
                 )
                 .map_err(contract_error)?;
-            seal_analysis_write_targets(&input.session)?;
-            let target = crate::catalog_application::resolver::TargetBackend {
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .unwrap(),
+            let target = crate::catalog_application::resolver::ResolvedTableTarget {
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg").unwrap(),
                 catalog: request.target_catalog,
                 namespace: request.target_namespace,
                 table: request.target_name,
@@ -482,7 +481,7 @@ pub(crate) async fn prepare_analysis(
             let overlays = facts.frozen_base_overlays.ok_or_else(|| {
                 contract_error("MV incremental activation is missing its original base overlays")
             })?;
-            let capture = capture_catalog(
+            let mut capture = capture_catalog(
                 MvCatalogCaptureInput {
                     query: MvCatalogCaptureQuery::Query(Box::new(
                         (*rewrite.canonical_select_query).clone(),
@@ -498,6 +497,7 @@ pub(crate) async fn prepare_analysis(
                 io,
             )
             .await?;
+            sources.inherit_policies(&mut capture.catalog)?;
             let MvCatalogCaptureQuery::Query(query) = capture.query else {
                 return Err(contract_error(
                     "MV incremental catalog returned a foreign original query",
@@ -577,7 +577,7 @@ fn validate_target(
     planning: &ConnectorControlPlanningPin,
     identity: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<(), MvApplicationError> {
-    if target.identity().instance_id.as_str() != identity.catalog
+    if target.identity().catalog_name.as_str() != identity.catalog
         || target.identity().namespace.as_ref() != identity.namespace
         || target.identity().table.as_ref() != identity.table
         || target.planning_pin().control_runtime_id() != planning.control_runtime_id()
@@ -587,68 +587,4 @@ fn validate_target(
         ));
     }
     Ok(())
-}
-
-/// Validate the same session's actual sealed recipes before analysis consumes
-/// their ordinals. The original Connector refusal remains a Provider failure.
-fn seal_analysis_write_targets(session: &ConnectorWriteSession) -> Result<(), MvApplicationError> {
-    session.seal_write_targets().map_err(provider_error)?;
-    Ok(())
-}
-
-#[cfg(test)]
-mod original_failure_tests {
-    use super::*;
-    use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-    use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-
-    #[test]
-    fn actual_session_seal_refusal_keeps_its_connector_fact_and_one_received_cause() {
-        use crate::query_execution::write_session::tests::{fixture_with_outcome, known_committed};
-        // The real session encoder and single-handle author refuse this value;
-        // no simulated SQL/control error stands in for the Connector request.
-        let fixture = fixture_with_outcome(
-            1,
-            novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES + 1,
-            known_committed(),
-        );
-        let error = seal_analysis_write_targets(&fixture.session)
-            .expect_err("the original writer-handle author must refuse the oversized recipe");
-        let cause = error
-            .original_failure()
-            .expect("actual Connector refusal is retained")
-            .clone();
-        let connector = cause
-            .downcast_ref::<ConnectorError>()
-            .expect("the first capture owns the actual ConnectorError");
-        assert_eq!(connector.kind(), ConnectorErrorKind::ResourceExhausted);
-        assert_eq!(cause.failure_fact(), connector.failure_fact());
-        assert_eq!(cause.failure_fact().class(), FailureClass::Resource);
-        assert_eq!(
-            error.kind(),
-            crate::mv::domain::application::MvApplicationErrorKind::Engine
-        );
-        assert_eq!(error.compile_control_error(), None);
-        let received = error.clone();
-        assert_eq!(received.original_failure(), Some(&cause));
-        assert_eq!(
-            std::error::Error::source(&received)
-                .and_then(|source| source.downcast_ref::<SharedFailureCause>()),
-            Some(&cause)
-        );
-        assert_eq!(
-            received.original_failure().unwrap().failure_fact(),
-            connector.failure_fact()
-        );
-        let recorded = fixture.recorded.lock().unwrap();
-        assert_eq!(recorded.begin, 1);
-        assert_eq!(recorded.finish, 0);
-        assert_eq!(recorded.abort, 0);
-        drop(recorded);
-        fixture
-            .session
-            .abort_for_test(crate::query_execution::write_session::tests::request_context())
-            .expect("retire the same original uncommitted session");
-        assert_eq!(fixture.recorded.lock().unwrap().abort, 1);
-    }
 }

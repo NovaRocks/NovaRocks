@@ -32,6 +32,8 @@ fn contiguous_substrings_and_trimming() {
         check(name, &[text("中ab"), big(1), big(2)], text("中a"));
         check(name, &[fixed("中ab", 3), big(-2)], varchar("ab", 3));
         check(name, &[fixed("中ab", 3), big(1), big(2)], varchar("中a", 3));
+        // A VARCHAR slice keeps the virtual spaces of the CHAR argument.
+        check(name, &[fixed("中", 4), big(1), big(2)], varchar("中 ", 4));
     }
     check("substr", &[binary(b"abc"), big(-2)], binary(b"bc"));
     check("substr", &[binary(b"abc"), big(1), big(2)], binary(b"ab"));

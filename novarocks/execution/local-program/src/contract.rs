@@ -26,7 +26,6 @@ use novarocks_execution_types::FragmentContractVersion;
 pub struct CompileProfile {
     pipeline_dop: NonZeroUsize,
     root_sink_dop: Option<NonZeroUsize>,
-    layout: LayoutIdentity,
     kernel_abi: KernelAbiVersion,
 }
 
@@ -34,13 +33,11 @@ impl CompileProfile {
     pub const fn new(
         pipeline_dop: NonZeroUsize,
         root_sink_dop: Option<NonZeroUsize>,
-        layout: LayoutIdentity,
         kernel_abi: KernelAbiVersion,
     ) -> Self {
         Self {
             pipeline_dop,
             root_sink_dop,
-            layout,
             kernel_abi,
         }
     }
@@ -53,28 +50,8 @@ impl CompileProfile {
         self.root_sink_dop
     }
 
-    pub const fn layout(self) -> LayoutIdentity {
-        self.layout
-    }
-
     pub const fn kernel_abi(self) -> KernelAbiVersion {
         self.kernel_abi
-    }
-}
-
-/// Digest of the resolved slot order and types consumed by a specialization.
-/// The builder computes the digest from canonical layout data; callers cannot
-/// substitute a process-local pointer or a Task identity for this value.
-#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
-pub struct LayoutIdentity([u8; 32]);
-
-impl LayoutIdentity {
-    pub const fn from_sha256(digest: [u8; 32]) -> Self {
-        Self(digest)
-    }
-
-    pub const fn sha256(self) -> [u8; 32] {
-        self.0
     }
 }
 
@@ -183,23 +160,4 @@ pub enum FragmentSinkAssignmentKind {
 pub enum FragmentSinkAssignmentRequirement {
     None,
     Required(FragmentSinkAssignmentKind),
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn compile_profile_keeps_effective_widths_explicit() {
-        let profile = CompileProfile::new(
-            NonZeroUsize::new(4).unwrap(),
-            Some(NonZeroUsize::new(1).unwrap()),
-            LayoutIdentity::from_sha256([7; 32]),
-            KernelAbiVersion::new(NonZeroU32::new(1).unwrap()),
-        );
-        assert_eq!(profile.pipeline_dop().get(), 4);
-        assert_eq!(profile.root_sink_dop().unwrap().get(), 1);
-        assert_eq!(profile.layout().sha256(), [7; 32]);
-        assert_eq!(profile.kernel_abi().get(), 1);
-    }
 }

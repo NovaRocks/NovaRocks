@@ -15,8 +15,13 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod causal_cuts;
-mod control;
 mod fixtures;
 mod observation;
+
+mod completion;
+mod control;
+mod node_execution_liveness;
+mod node_support;
 mod preparation;
+mod task_statistics;
+mod updates;

@@ -39,9 +39,9 @@ impl ConnectorWriteFragmentWireDecoder for ObservedDecoder {
         self.calls.fetch_add(1, Ordering::AcqRel);
         *self.alias.lock().unwrap() = Some(payload.payload().clone());
         Err(ConnectorCodecError::new(
-            ConnectorFieldPath::root("provider_payload"),
+            ConnectorFieldPath::root("connector_payload"),
             ConnectorCodecErrorKind::InvalidValue,
-            "original Provider rejected its fragment",
+            "original Connector rejected its fragment",
         ))
     }
 }
@@ -75,7 +75,7 @@ fn observed_decoder(
 }
 
 #[test]
-fn provider_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
+fn connector_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
     let (_control, root, binding, _) =
         crate::query_execution::internal_result_cpu::admitted_internal_fixture();
     let window = binding.window_alias();
@@ -89,7 +89,7 @@ fn provider_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
     assert!(
         error
             .to_string()
-            .contains("original Provider rejected its fragment")
+            .contains("original Connector rejected its fragment")
     );
     assert_eq!(calls.load(Ordering::Acquire), 1);
     assert_eq!(window.retained_payload_bytes(), 2 * count);
@@ -101,8 +101,7 @@ fn provider_bytes_alias_keeps_only_its_outer_receipt_after_borrowed_failure() {
     drop(last);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -114,7 +113,7 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let target = WriteTargetOrdinal::try_new(0).unwrap();
     let count = 16_385;
-    // Provider reports its retained size. Exercise the previous GiB boundary
+    // Connector reports its retained size. Exercise the previous GiB boundary
     // without allocating another copy of the write set.
     let retained_per_value = 65536;
     fixture.recorded.lock().unwrap().decoded_fragment_charge = Some(retained_per_value);
@@ -157,8 +156,7 @@ fn large_write_set_keeps_each_decoded_objects_receipt_until_drop() {
     drop(fixture);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -187,8 +185,7 @@ fn decoded_objects_keep_original_data_across_handoff() {
     drop(segment);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }
 
 #[test]
@@ -237,7 +234,7 @@ fn arrival_refusal_keeps_original_resource_failure_and_leaves_query_unconfirmed(
     let mut decode = fixture.session.computation_decode(&[target]).unwrap();
     let refusal = ConnectorError::from_domain(
         ConnectorErrorKind::ResourceExhausted,
-        novarocks_workload_control::WorkError::Capacity("original Provider arrival"),
+        novarocks_query::statement_error::StatementError::Capacity("original Connector arrival"),
     );
     let expected = refusal.failure_fact();
     {
@@ -255,6 +252,5 @@ fn arrival_refusal_keeps_original_resource_failure_and_leaves_query_unconfirmed(
     assert_eq!(fixture.session.accumulated_row_count().unwrap(), 0);
     assert_eq!(window.retained_payload_bytes(), 0);
     drop((decode, root_decoder, fixture, binding, window));
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
 }

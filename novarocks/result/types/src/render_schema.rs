@@ -38,7 +38,14 @@ pub enum RenderType {
     String,
     BoundedCharacter(CharacterType),
     Binary,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
     Uuid,
+    Color,
     Date,
     Time {
         unit: RenderTimeUnit,
@@ -118,8 +125,6 @@ pub enum RenderTimeUnit {
 }
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum OpaqueRenderType {
-    Hll,
-    Bitmap,
     Object,
     Percentile,
 }
@@ -426,8 +431,15 @@ mod tests {
             RenderType::Float32,
             RenderType::Float64,
             RenderType::Number,
+            RenderType::Color,
             RenderType::String,
             RenderType::Binary,
+            RenderType::HyperLogLog,
+            RenderType::QDigestBigint,
+            RenderType::QDigestReal,
+            RenderType::QDigestDouble,
+            RenderType::TDigest,
+            RenderType::SetDigest,
             RenderType::Date,
             RenderType::Json,
             RenderType::Variant,
@@ -491,12 +503,7 @@ mod tests {
         for bits in [8, 16, 32, 64] {
             unsupported.push(RenderType::UnsignedInteger(bits));
         }
-        for kind in [
-            OpaqueRenderType::Hll,
-            OpaqueRenderType::Bitmap,
-            OpaqueRenderType::Object,
-            OpaqueRenderType::Percentile,
-        ] {
+        for kind in [OpaqueRenderType::Object, OpaqueRenderType::Percentile] {
             unsupported.push(RenderType::Opaque(kind));
         }
         for ty in unsupported {

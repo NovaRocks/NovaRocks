@@ -158,8 +158,8 @@ fn norm_agg(
         decimal_overflow_policy: None,
         cast_mode: None,
         argument_order: NormArgumentOrder::Ordered,
-        order_by,
-        args,
+        order_by: order_by.into(),
+        args: args.into(),
     };
     work.step()?;
     work.flush()?;
@@ -292,7 +292,3 @@ pub(crate) fn plan_rollup(
 
 #[cfg(test)]
 mod tests;
-
-#[cfg(test)]
-#[path = "consumer_tests.rs"]
-mod consumer_tests;

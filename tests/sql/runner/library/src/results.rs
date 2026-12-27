@@ -181,11 +181,9 @@ pub fn execution_golden(step: &SqlStep, execution: &QueryExecution) -> Result<Go
     } else {
         crate::golden::execution::blocks_from_results(&execution.typed_results)?
     };
-    if step.meta.normalize_explain_timing {
-        for block in &mut blocks {
-            if let crate::golden::Block::Typed { rows, .. } = block {
-                *rows = normalize_explain_timing_rows(rows);
-            }
+    for block in &mut blocks {
+        if let crate::golden::Block::Typed { rows, .. } = block {
+            *rows = normalize_explain_output_rows(step, rows);
         }
     }
     let section = crate::golden::Section {
@@ -286,11 +284,6 @@ pub fn verify_text_assertions(step: &SqlStep, execution: &QueryExecution) -> (bo
     }
     if let Err(reason) = verify_result_rows(&step.meta, &execution.header, &execution.rows) {
         return (false, reason);
-    }
-    if let Some(contract) = &step.meta.query_stats_contract
-        && let Err(error) = contract.verify(&step.sql, haystack)
-    {
-        return (false, format!("query stats contract failed: {error:#}"));
     }
     (true, String::new())
 }
@@ -642,10 +635,61 @@ pub fn normalize_explain_timing_rows(rows: &[Vec<String>]) -> Vec<Vec<String>> {
         .collect()
 }
 
+/// Replace the sizes and costs of one plan estimate line with `<SIZE>` and
+/// `<COST>`, keeping the row count and every `?`.
+///
+/// Row widths come from the data files a table was written with, and exchange
+/// costs also depend on the number of nodes the plan is priced for, so these
+/// numbers change with the environment while the plan stays the same. A line
+/// that departs from the format in any way passes through verbatim, which
+/// makes the comparison fail instead of hiding the change.
+pub fn normalize_explain_estimates_cell(cell: &str) -> String {
+    use std::sync::OnceLock;
+    static RE: OnceLock<Regex> = OnceLock::new();
+    let re = RE.get_or_init(|| {
+        let number = r"\d+(?:\.\d{2})?[kMGTPE]?";
+        Regex::new(&format!(
+            r"^(\s*(?:Estimates|Reorder joins cost ): \{{rows: (?:\?|\d+)) \((\?|{number}B)\), cpu: (\?|{number}), memory: (\?|{number}B), network: (\?|{number}B)\}}$"
+        ))
+        .expect("static regex compiles")
+    });
+    let Some(caps) = re.captures(cell) else {
+        return cell.to_string();
+    };
+    let mask = |index: usize, token: &'static str| match &caps[index] {
+        "?" => "?",
+        _ => token,
+    };
+    format!(
+        "{} ({}), cpu: {}, memory: {}, network: {}}}",
+        &caps[1],
+        mask(2, "<SIZE>"),
+        mask(3, "<COST>"),
+        mask(4, "<COST>"),
+        mask(5, "<COST>"),
+    )
+}
+
+/// The form of a step's own output that is recorded and compared.
+///
+/// Only actual output takes this path. A recorded result that still holds a
+/// size or a cost must fail to compare.
+pub fn normalize_explain_output_rows(step: &SqlStep, rows: &[Vec<String>]) -> Vec<Vec<String>> {
+    let mut rows = rows.to_vec();
+    if step.meta.normalize_explain_timing {
+        rows = normalize_explain_timing_rows(&rows);
+    }
+    if !step.meta.exact_explain_estimates {
+        for cell in rows.iter_mut().flatten() {
+            *cell = normalize_explain_estimates_cell(cell);
+        }
+    }
+    rows
+}
+
 pub fn step_allows_missing_expected_result(step: &SqlStep) -> bool {
     step.meta.has_error_expectation()
         || step.meta.skip_result_check
-        || step.meta.query_stats_contract.is_some()
         || !step.meta.result_contains.is_empty()
         || !step.meta.result_contains_any.is_empty()
         || !step.meta.result_not_contains.is_empty()
@@ -755,7 +799,7 @@ pub struct MismatchArtifacts<'a> {
     pub actual: &'a crate::golden::Section,
     pub reason: &'a str,
 }
-pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<()> {
+pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<PathBuf> {
     let suite_dir = request.root_dir.join(request.suite_name);
     fs::create_dir_all(&suite_dir)?;
     let out_dir = tempfile::Builder::new()
@@ -771,7 +815,7 @@ pub fn write_mismatch_artifacts(request: MismatchArtifacts<'_>) -> Result<()> {
     }
     .write(&out_dir.join("actual.result"))?;
     fs::write(out_dir.join("diff.txt"), format!("{}\n", request.reason))?;
-    Ok(())
+    Ok(out_dir)
 }
 pub fn golden_actual_digest(
     section: &crate::golden::Section,
@@ -878,6 +922,41 @@ mod normalize_explain_tests {
             out[0][0],
             "Planning: <MS> ms / Execution: <MS> ms / Rows: 42"
         );
+    }
+
+    #[test]
+    fn estimates_keep_rows_and_unknown_values() {
+        for (actual, recorded) in [
+            (
+                "    Estimates: {rows: 1000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB}",
+                "    Estimates: {rows: 1000 (<SIZE>), cpu: <COST>, memory: <COST>, network: <COST>}",
+            ),
+            (
+                "Estimates: {rows: ? (?), cpu: ?, memory: 0B, network: 0B}",
+                "Estimates: {rows: ? (?), cpu: ?, memory: <COST>, network: <COST>}",
+            ),
+            (
+                "  Reorder joins cost : {rows: 2 (18B), cpu: 1.50k, memory: 9B, network: ?}",
+                "  Reorder joins cost : {rows: 2 (<SIZE>), cpu: <COST>, memory: <COST>, network: ?}",
+            ),
+        ] {
+            assert_eq!(normalize_explain_estimates_cell(actual), recorded);
+        }
+    }
+
+    #[test]
+    fn estimates_of_another_format_stay_verbatim() {
+        for cell in [
+            "Estimates: {rows: 1000 (9.77kB), cpu: 16MB, memory: 500B, network: 9.77kB}",
+            "Estimates: {rows: 1,000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB}",
+            "Estimates: {rows: 1000 (9.8kB), cpu: 16M, memory: 500B, network: 9.77kB}",
+            "Estimates: {rows: 1000 (9.77kB), cpu: 16M, memory: 500B, network: 9.77kB} x",
+            "SCAN Estimates: {rows: 1 (9B), cpu: 9, memory: 0B, network: 0B}",
+            "Estimates : {rows: 1 (9B), cpu: 9, memory: 0B, network: 0B}",
+            "Reorder joins cost: {rows: 1 (9B), cpu: 9, memory: 0B, network: 0B}",
+        ] {
+            assert_eq!(normalize_explain_estimates_cell(cell), cell);
+        }
     }
 }
 
@@ -1010,40 +1089,6 @@ mod expected_error_code_result_classification_tests {
         }
     }
 
-    #[test]
-    fn typed_query_stats_assertion_is_enforced_before_skipped_record_comparison() {
-        let json = r#"{"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}"#;
-        let step = SqlStep {
-            query_number: 1,
-            sql: "EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'  SELECT 1".to_string(),
-            meta: crate::types::QueryMeta {
-                skip_result_check: true,
-                query_stats_contract: Some(
-                    crate::query_stats_contract::QueryStatsContract::parse(json).unwrap(),
-                ),
-                ..Default::default()
-            },
-        };
-        let hash = 80.0_f64 / 0.75 + 10.0 * 16.0;
-        let mut execution = QueryExecution {
-            shell_result: None,
-            result_statements: Vec::new(),
-            typed_results: Vec::new(),
-            header: vec!["EXPLAIN".to_string()],
-            rows: vec![],
-            text_output: format!(
-                "7:HASH JOIN (BROADCAST, INNER, eq: [p.k = b.k]) bcast_verdict=feasible bcast[verdict=feasible, forced=false, build_bytes=80, hash_table_bytes={hash}, backends=3, fanout_bytes=480, per_node_budget_bytes=268435456, risk_multiplier=2]"
-            ),
-            elapsed: std::time::Duration::ZERO,
-        };
-        assert!(verify_text_assertions(&step, &execution).0);
-        execution.text_output = execution
-            .text_output
-            .replace("fanout_bytes=480", "fanout_bytes=240");
-        assert!(!verify_text_assertions(&step, &execution).0);
-        assert!(step_allows_missing_expected_result(&step));
-    }
-
     fn analyze_jobs(rows: &[[&str; 4]]) -> QueryExecution {
         let header = ["job_id", "state", "table", "error_message"]
             .map(String::from)
@@ -1144,8 +1189,9 @@ mod mismatch_artifact_tests {
     #[test]
     fn mismatch_artifacts_retain_distinct_attempts() {
         let temp = tempfile::tempdir().unwrap();
+        let mut attempts = Vec::new();
         for actual in ["wrong-one", "wrong-two"] {
-            super::write_mismatch_artifacts(super::MismatchArtifacts {
+            let path = super::write_mismatch_artifacts(super::MismatchArtifacts {
                 root_dir: temp.path(),
                 suite_name: "suite",
                 artifact_id: "case-query1",
@@ -1168,18 +1214,14 @@ mod mismatch_artifact_tests {
                 reason: "different rows",
             })
             .unwrap();
+            attempts.push((path, actual));
         }
-        let mut outputs = std::fs::read_dir(temp.path().join("suite"))
-            .unwrap()
-            .map(|e| std::fs::read_to_string(e.unwrap().path().join("actual.result")).unwrap())
-            .collect::<Vec<_>>();
-        outputs.sort();
-        assert_eq!(
-            outputs,
-            vec![
-                "-- query 1\n-- types\tvarchar\nanswer\nwrong-one\n",
-                "-- query 1\n-- types\tvarchar\nanswer\nwrong-two\n"
-            ]
-        );
+        assert_ne!(attempts[0].0, attempts[1].0);
+        for (path, actual) in attempts {
+            assert_eq!(
+                std::fs::read_to_string(path.join("actual.result")).unwrap(),
+                format!("-- query 1\n-- types\tvarchar\nanswer\n{actual}\n")
+            );
+        }
     }
 }

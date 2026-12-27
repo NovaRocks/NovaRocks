@@ -1,0 +1,31 @@
+-- query 4
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+a	NULL	3.0	0.0	NULL	1	3
+b	NULL	3.0	0.0	NULL	10	30
+c	NULL	NULL	NULL	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	3.0	NULL	NULL
+
+-- query 6
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+a	NULL	3.0	0.0	NULL	1	5
+b	NULL	5.0	0.0	NULL	10	50
+c	NULL	NULL	0.0	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	5.0	NULL	NULL
+
+-- query 8
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+a	NULL	5.0	0.0	NULL	1	5
+b	NULL	5.0	0.0	NULL	10	50
+c	NULL	2.0	0.0	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	5.0	NULL	NULL
+
+-- query 10
+-- types	varchar	double	double	double	double	varchar	varchar
+column_name	data_size	distinct_values_count	nulls_fraction	row_count	low_value	high_value
+a	NULL	6.0	0.0	NULL	1	6
+b	NULL	6.0	0.0	NULL	10	60
+c	NULL	3.0	0.0	NULL	NULL	NULL
+NULL	NULL	NULL	NULL	6.0	NULL	NULL

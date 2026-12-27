@@ -18,8 +18,8 @@
 //! Iceberg V3 row-lineage column synthesis helpers.
 //!
 //! The reserved field IDs and fallback rules are Iceberg physical-format
-//! facts. They remain provider-private: consumers receive ordinary Arrow
-//! batches after the provider reader has applied this transformation.
+//! facts. They remain connector-private: consumers receive ordinary Arrow
+//! batches after the connector reader has applied this transformation.
 //!
 //! # The inherit-vs-stored rule
 //!

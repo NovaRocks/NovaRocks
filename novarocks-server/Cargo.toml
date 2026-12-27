@@ -20,7 +20,6 @@ jemalloc = ["novarocks-server-application/jemalloc"]
 
 [dev-dependencies]
 libc.workspace = true
-novarocks-dev-controls.workspace = true
 novarocks-observation-markers.workspace = true
 novarocks-test-support.workspace = true
 novarocks-server-application.workspace = true
@@ -28,5 +27,5 @@ serde_json.workspace = true
 tempfile.workspace = true
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["docs/guides/deployment/config-support.md", "target/debug/novarocks", "target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+runtime-inputs = ["docs/guides/zh/user-guide/configuration/config-support.md", "target/debug/novarocks"]
 env-inputs = []

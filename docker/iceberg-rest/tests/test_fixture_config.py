@@ -49,19 +49,15 @@ class FixtureConfigTests(unittest.TestCase):
                          exclusive["NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI"])
         self.assertEqual(config["exclusive_fixture"]["publication_hook_control_uri"], "http://127.0.0.1:29005")
 
-    def test_upgrade_releases_only_the_retired_sql_port(self):
+    def test_invalid_port_bindings_are_rejected_without_rewriting(self):
         self.render()
         path = self.output / "role-bindings.json"
-        original = json.loads(path.read_text())
-        previous = json.loads(path.read_text())
-        previous["ports"]["trino"] = 8640
-        path.write_text(json.dumps(previous))
-        config = tomllib.loads(self.render().read_text())
-        self.assertEqual(json.loads(path.read_text()), original)
-        env = env_values(self.output / "env.sh")
-        self.assertEqual(env["NOVA_ENV_TRINO_PORT"], env["NOVA_ENV_FE_HTTP_PORT"])
-        self.assertEqual(int(config["cluster"]["trino_port"]), original["ports"]["fe_http"])
-        self.assertNotIn("local-client", (self.output / "roles/coordinator/novarocks.properties").read_text())
+        state = json.loads(path.read_text())
+        state["ports"]["unknown"] = 8640
+        path.write_text(json.dumps(state))
+        with self.assertRaisesRegex(ValueError, "invalid role port map"):
+            self.render()
+        self.assertEqual(json.loads(path.read_text()), state)
 
     def test_regeneration_preserves_role_identities_and_runtime_data(self):
         self.render()
@@ -69,9 +65,12 @@ class FixtureConfigTests(unittest.TestCase):
         roles = sorted((self.output / "roles").glob("*/node.properties"))
         role_values = [role.read_bytes() for role in roles]
         self.assertEqual(len(set(role_values)), 4)
-        marker = self.output / "coordinator-state.sqlite"
+        marker = self.output / "caller-owned.txt"
         marker.write_bytes(b"caller-owned state")
-        self.render()
+        config = tomllib.loads(self.render().read_text())
+        env = env_values(self.output / "env.sh")
+        self.assertEqual(env["NOVA_ENV_TRINO_PORT"], env["NOVA_ENV_FE_HTTP_PORT"])
+        self.assertEqual(int(config["cluster"]["trino_port"]), json.loads(before)["ports"]["fe_http"])
         self.assertEqual((self.output / "role-bindings.json").read_bytes(), before)
         self.assertEqual([role.read_bytes() for role in roles], role_values)
         self.assertEqual(marker.read_bytes(), b"caller-owned state")
@@ -93,6 +92,29 @@ class FixtureConfigTests(unittest.TestCase):
             self.assertIn("s3.endpoint=" + values["oss_native_endpoint"], properties)
             self.assertIn("s3.storage-protocol=oss", extensions)
             self.assertNotIn("secret-key", properties)
+
+    def test_exclusive_oss_uses_its_own_project_with_the_same_role_scope(self):
+        cloud = self.output / "oss.json"
+        cloud.write_text(json.dumps({"kind": "aliyun-oss", "region": "cn-beijing", "bucket": "test-fixture-bucket",
+                                    "role_name": "fixture-role", "root_prefix": "test-scope/"}))
+        (self.output / "compose.env").write_text("NOVA_OSS_OPS_PYTHON='/fixture/python'\n")
+        (self.output / "compose-exclusive.env").unlink()
+        os.environ["NOVA_ENV_REST_MV_SERVER_WAREHOUSE_URI"] = "s3://test-fixture-bucket/test-scope/fixtures/shared/rest-mv"
+        config = tomllib.loads(self.render(cloud=cloud, exclusive=True).read_text())
+        shared, exclusive = config["env"], config["exclusive_fixture"]
+        env = env_values(self.output / "env-exclusive.sh")
+        self.assertEqual(env["NOVA_ENV_COMPOSE_PROJECT"], "nr-fixture-exclusive")
+        self.assertEqual(Path(env["NOVA_ENV_COMPOSE_FILE"]).name, "compose-oss.yml")
+        self.assertEqual(env["NOVA_ENV_OBJECT_STORE_CONFIG"], str(cloud))
+        self.assertEqual(exclusive["iceberg_rest_mv_uri"], "http://127.0.0.1:29003")
+        self.assertEqual(exclusive["iceberg_rest_mv_warehouse"],
+                         "s3://test-fixture-bucket/test-scope/fixtures/exclusive/rest-mv")
+        for key in ("iceberg_test_warehouse", "iceberg_rest_warehouse", "iceberg_rest_mv_warehouse"):
+            self.assertNotEqual(shared[key], exclusive[key])
+        for key in ("oss_role_name", "oss_native_endpoint", "coordinator_etc_dir", "worker2_etc_dir"):
+            self.assertEqual(shared[key], exclusive[key])
+        self.assertEqual(exclusive["fixture_object_store_kind"], "aliyun-oss")
+        self.assertFalse({"oss_ak", "oss_sk", "publication_hook_control_uri"}.intersection(exclusive))
 
     def test_ready_resolution_is_explicit_and_relative_to_generated_config(self):
         config = tomllib.loads(self.render(datasets=["tpc-h=1"]).read_text())

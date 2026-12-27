@@ -47,7 +47,6 @@ use novarocks_sql::{
     compiler::{
         SqlAuthoredScalarUnit, SqlCompileControl, SqlCompileError, SqlPlannerTableSnapshot,
         SqlStandaloneScalarColumn, SqlStandaloneScalarRequest, author_standalone_scalar_for_test,
-        builtin_sql_function_catalog,
     },
     planning::catalog::PlannerMemoryCatalog,
     sql_mode::{SqlMode, SqlSemanticSettings},
@@ -89,7 +88,9 @@ impl Fixture {
             columns: &columns,
             catalog: &SqlPlannerTableSnapshot::new(&catalog),
             current_database: "default",
-            functions: builtin_sql_function_catalog().snapshot(),
+            functions: novarocks_sql::compiler::SqlFunctionCatalog::snapshot(
+                novarocks_builtin_functions::builtin_engine_function_catalog(),
+            ),
             sealed_functions: self.functions.clone(),
             sql_semantics: &self.sql_semantics,
             constant_policy: sql_fixture_constant_policy(),
@@ -327,11 +328,10 @@ fn compare_requests(
 
     let mut work = CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate)
         .map_err(|cause| cause.to_string())?;
-    let left = materialize_call_request_observed(left, left_pools, &mut work, left.arguments.len())
+    let left = materialize_call_request_observed(left, left_pools, &mut work)
         .map_err(|cause| cause.to_string())?;
-    let right =
-        materialize_call_request_observed(right, right_pools, &mut work, right.arguments.len())
-            .map_err(|cause| cause.to_string())?;
+    let right = materialize_call_request_observed(right, right_pools, &mut work)
+        .map_err(|cause| cause.to_string())?;
     work.finish().map_err(|cause| cause.to_string())?;
     for (ordinal, (left, right)) in left
         .request()
@@ -628,4 +628,50 @@ fn derived_char_concat_width_keeps_the_catalogue_type_error() {
             if error.kind() == AnalyzeErrorKind::UnknownType
                 && error.message() == "Unknown type: char(65537)"
     ));
+}
+
+#[test]
+fn reduce_rebinds_both_callbacks_and_preserves_their_distinct_captures() {
+    let fixture = Fixture::new();
+    let columns = [
+        column(
+            "items",
+            1,
+            DataType::List(Arc::new(arrow::datatypes::Field::new(
+                "item",
+                DataType::Int64,
+                true,
+            ))),
+            true,
+        ),
+        column("k", 2, DataType::Int64, false),
+        column("b", 3, DataType::Int64, false),
+    ];
+    let typed = fixture.equivalent("reduce(items,0,(s,x)->s*k+x,s->s+b)", &columns);
+    let definitions = typed.unit().definitions();
+    let lambdas = definitions
+        .iter()
+        .filter(|expr| matches!(expr.kind, ExprKind::Lambda { .. }))
+        .collect::<Vec<_>>();
+    assert_eq!(lambdas.len(), 2);
+    for body in lambdas {
+        let ExprKind::Lambda {
+            parameter_types, ..
+        } = &body.kind
+        else {
+            unreachable!()
+        };
+        assert_eq!(parameter_types[0].data_type(), &DataType::Int64);
+        let capture = if parameter_types.len() == 2 {
+            columns[1].value
+        } else {
+            columns[2].value
+        };
+        assert!(
+            definitions
+                .iter()
+                .any(|expr| expr.kind.input_value() == Some(capture)
+                    && expr.lambda_scope == Some(body.id))
+        );
+    }
 }

@@ -27,9 +27,11 @@ CREATE TABLE edges (
   id BIGINT NOT NULL, k BIGINT, next_key BIGINT, label VARCHAR, unused_payload VARCHAR
 )
 WITH (format_version = 3);
+-- Locating content needs one more exchange than a full replacement. The cold
+-- rows make the base scans that it avoids cost more than that exchange.
 INSERT INTO edges
 SELECT -id, 100 + id, -id, 'irrelevant', to_hex(sha256(to_utf8(CAST(id AS VARCHAR))))
-FROM TABLE(sequence(1, 4096)) AS cold(id);
+FROM TABLE(sequence(1, 65536)) AS cold(id);
 INSERT INTO edges (id, k, next_key, label) VALUES ROW(1, 10, 20, 'left'), ROW(2, 10, 20, 'left'),
   ROW(3, 20, 30, 'old'), ROW(4, 20, 30, 'old'), ROW(5, 99, 98, 'unmatched');
 ANALYZE edges WITH (columns = ARRAY['next_key', 'k']);

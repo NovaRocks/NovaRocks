@@ -207,7 +207,7 @@ impl FragmentCallRequests {
         )
     }
     /// Construct the same table through its actual caller's original ports.
-    /// Known Arc layout and locked BTree operation bounds remain distinct.
+    /// Shared record payloads and ordered lookup work remain distinct.
     pub fn try_new_created_in<H>(
         fragment: &Fragment,
         entries: Vec<(PhysicalCallSite, PhysicalCallRequest)>,
@@ -246,7 +246,7 @@ impl FragmentCallRequests {
             + From<CompileControlError>
             + From<novarocks_scalar_types::owned_resources::layout::LayoutResourceError>,
     {
-        crate::resource::validate_call_request_source_observed(&entries, entries.capacity(), work)?;
+        crate::resource::validate_call_request_source_observed(&entries, work)?;
         let storage = if let Some(creation) = creation {
             work.flush()?;
             let storage = creation

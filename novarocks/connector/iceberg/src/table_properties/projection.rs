@@ -98,7 +98,7 @@ fn project_raw_table_property_inner(
         }
         "extra_properties" => match change {
             BorrowedChange::Reset(DdlPropertyValue::Null) => {
-                // The reference DEFAULT(NULL) reaches the provider's empty
+                // The reference DEFAULT(NULL) reaches the connector's empty
                 // Optional rejection. This is a compatibility refusal, not a
                 // corrupted request or an instruction to remove stored keys.
                 return Err(ConnectorError::from_domain(

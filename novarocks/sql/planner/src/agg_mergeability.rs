@@ -24,7 +24,6 @@
 //! functions stay `SinglePhaseOnly`. Distinct goes through `SplitDistinctAgg`.
 
 use crate::optimizer::operator::ScalarAggregateSpec;
-#[cfg(test)]
 use crate::planner::payload::AggregateCall;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -38,41 +37,63 @@ pub(crate) enum AggMergeability {
 // The executable selection owns decomposition. A second overload of an
 // existing SQL name does not inherit the selected singleton's state contract.
 fn has_two_phase_merge(binding: &crate::binding::SqlFunctionBinding) -> bool {
+    use novarocks_functions::AggregateSemantics::*;
     matches!(
-        (
-            binding.function_id.as_str(),
-            binding.selected.overload.as_str()
-        ),
-        (
-            "builtin.aggregate/sum/v1",
-            "builtin.aggregate/sum/derived-v1"
-        ) | (
-            "builtin.aggregate/min/v1",
-            "builtin.aggregate/min/derived-v1"
-        ) | (
-            "builtin.aggregate/max/v1",
-            "builtin.aggregate/max/derived-v1"
-        ) | (
-            "builtin.aggregate/count/v1",
-            "builtin.aggregate/count/derived-v1"
-        ) | (
-            "builtin.aggregate/avg/v1",
-            "builtin.aggregate/avg/derived-v1"
-        ) | (
-            // A local state keeps one complete original tuple. The final
-            // aggregate may select any of those tuples from the same group.
-            novarocks_scalar_types::JSON_GROUP_REPRESENTATIVE_ID,
-            "builtin.aggregate/__json_group_representative/derived-v1"
-        ) | (
-            "builtin.aggregate/approx_distinct/v1",
-            "builtin.aggregate/approx_distinct/default-hll-v1"
-                | "builtin.aggregate/approx_distinct/boolean-v1"
-                | "builtin.aggregate/approx_distinct/unknown-v1"
+        binding.aggregate_semantics(),
+        Some(
+            Sum | BitwiseAnd
+                | BitwiseOr
+                | BitwiseXor
+                | Checksum
+                | Reduce
+                | Histogram
+                | MapUnion
+                | Multimap
+                | GeometricMean
+                | Skewness
+                | Kurtosis
+                | RegressionSlope
+                | RegressionIntercept
+                | ApproxSet
+                | MergeHyperLogLog
+                | QDigestAgg
+                | MergeQDigest
+                | NumericHistogram
+                | TDigestAgg
+                | MergeTDigest
+                // The constructor fixes the sample capacity. Merging external
+                // SetDigests truncates to the left capacity at each step, so
+                // regrouping that separate operation can change retained keys.
+                | MakeSetDigest
+                | Min
+                | Max
+                | Count
+                | Average
+                | JsonGroupRepresentative
+                | ApproximateDistinct {
+                    explicit: false,
+                    ..
+                }
         )
     )
 }
 
-#[cfg(test)]
+/// Explicit accuracy is folded in the scalar arena after completion.
+pub(crate) fn may_merge(call: &AggregateCall) -> bool {
+    aggregate_mergeability(call) == AggMergeability::TwoPhase
+        || (!call.distinct
+            && call.source.order_by().is_empty()
+            && matches!(
+                call.source.binding().aggregate_semantics(),
+                Some(
+                    novarocks_functions::AggregateSemantics::ApproximateDistinct {
+                        explicit: true,
+                        ..
+                    }
+                )
+            ))
+}
+
 pub(crate) fn aggregate_mergeability(call: &AggregateCall) -> AggMergeability {
     aggregate_mergeability_from_parts(
         call.source.binding(),
@@ -90,6 +111,12 @@ pub(crate) fn scalar_aggregate_mergeability(
     if call.distinct || !call.source.order_by().is_empty() || binding.selected.aggregate.is_none() {
         return Ok(AggMergeability::SinglePhaseOnly);
     }
+    if binding.aggregate_semantics() == Some(novarocks_functions::AggregateSemantics::Reduce)
+        && !reduce_callbacks_available(call.source.arguments(), arena)
+    {
+        // The merge input contains the state only, never the original row.
+        return Ok(AggMergeability::SinglePhaseOnly);
+    }
     if let Some(eligible) = approx_distinct_split_eligibility(call, arena, control)? {
         return Ok(if eligible {
             AggMergeability::TwoPhase
@@ -98,6 +125,15 @@ pub(crate) fn scalar_aggregate_mergeability(
         });
     }
     Ok(aggregate_mergeability_from_parts(binding, false, true))
+}
+
+fn reduce_callbacks_available(
+    arguments: &[crate::optimizer::scalar::ScalarId],
+    arena: &crate::optimizer::scalar::ScalarArena,
+) -> bool {
+    arguments.iter().skip(2).all(|body| {
+        crate::optimizer::scalar_expr::all_column_refs_match(arena, *body, |_, _| false)
+    })
 }
 
 /// The ordinary aggregate split and the DISTINCT partitioning rule both
@@ -109,7 +145,10 @@ pub(crate) fn approx_distinct_split_eligibility(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<bool>, crate::compiler::SqlCompileError> {
     let binding = call.source.binding();
-    if binding.function_id.as_str() != "builtin.aggregate/approx_distinct/v1" {
+    if !matches!(
+        binding.aggregate_semantics(),
+        Some(novarocks_functions::AggregateSemantics::ApproximateDistinct { .. })
+    ) {
         return Ok(None);
     }
     let arguments = call.source.arguments();
@@ -122,10 +161,8 @@ pub(crate) fn approx_distinct_split_eligibility(
         .get(1)
         .map(|arg| crate::optimizer::scalar::function_argument(arena, *arg, control))
         .transpose()?;
-    let fixed = novarocks_functions::builtin::approx_distinct_fixed_precision(
-        arguments.len(),
-        accuracy.as_ref(),
-    )?;
+    let fixed =
+        novarocks_functions::approx_distinct_fixed_precision(arguments.len(), accuracy.as_ref())?;
     Ok(Some(fixed.is_some()))
 }
 
@@ -148,6 +185,52 @@ mod tests {
     use crate::column_id::ColumnId;
     use arrow::datatypes::DataType;
 
+    #[test]
+    fn reduce_agg_split_cannot_supply_a_source_column_to_either_body() {
+        use crate::optimizer::scalar::{ScalarArena, ScalarNode};
+        let mut arena = ScalarArena::new();
+        let ty = novarocks_scalar_types::FunctionValueType::new(DataType::Int64, false);
+        let input = arena.intern(ScalarNode::ColumnRef(ColumnId::new_for_test(1)), ty.clone());
+        let param = arena.intern(
+            ScalarNode::LambdaParamRef {
+                name: "s".into(),
+                slot_id: 1,
+            },
+            ty.clone(),
+        );
+        let mut lambda = |body| {
+            arena.intern(
+                ScalarNode::LambdaFunction {
+                    params: ["s", "v"]
+                        .into_iter()
+                        .zip([1, 2])
+                        .map(|(name, slot_id)| crate::common::LambdaParam {
+                            name: name.into(),
+                            slot_id,
+                            value_type: ty.clone(),
+                        })
+                        .collect(),
+                    body,
+                },
+                ty.clone(),
+            )
+        };
+        let local = lambda(param);
+        let captured = lambda(input);
+        assert!(reduce_callbacks_available(
+            &[input, input, local, local],
+            &arena
+        ));
+        assert!(!reduce_callbacks_available(
+            &[input, input, local, captured],
+            &arena
+        ));
+        assert!(!reduce_callbacks_available(
+            &[input, input, captured, local],
+            &arena
+        ));
+    }
+
     fn arg(ty: DataType) -> TypedExpr {
         TypedExpr {
             kind: ExprKind::ColumnRef {
@@ -168,6 +251,8 @@ mod tests {
                 arg(DataType::Utf8),
                 arg(DataType::Boolean),
             ]
+        } else if matches!(name, "regr_slope" | "regr_intercept") {
+            vec![arg(DataType::Float64), arg(DataType::Float64)]
         } else {
             vec![arg(DataType::Int64)]
         };
@@ -237,6 +322,34 @@ mod tests {
     }
 
     #[test]
+    fn order_insensitive_aggregates_split_only_after_order_pruning_and_without_distinct() {
+        for name in [
+            "make_set_digest",
+            "bitwise_and_agg",
+            "bitwise_or_agg",
+            "bitwise_xor_agg",
+            "checksum",
+            "geometric_mean",
+            "skewness",
+            "kurtosis",
+            "regr_slope",
+            "regr_intercept",
+        ] {
+            for (distinct, ordered, expected) in [
+                (false, false, AggMergeability::TwoPhase),
+                (false, true, AggMergeability::SinglePhaseOnly),
+                (true, false, AggMergeability::SinglePhaseOnly),
+            ] {
+                assert_eq!(
+                    aggregate_mergeability(&call(name, distinct, ordered)),
+                    expected,
+                    "{name} distinct={distinct} ordered={ordered}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn avg_and_existing_whitelist_are_two_phase() {
         for name in ["sum", "min", "max", "count", "avg"] {
             assert_eq!(
@@ -265,7 +378,7 @@ mod tests {
 
     #[test]
     fn unknown_function_cannot_enter_the_aggregate_plan() {
-        let error = crate::functions::builtin_sql_function_catalog()
+        let error = sql_catalog![Identity]
             .resolve_aggregate_trusted(
                 "my_udaf",
                 &[DataType::Int64],
@@ -287,9 +400,7 @@ mod tests {
         // overload with a concrete intermediate carrier. This remains a
         // necessary-not-sufficient guard: adding another family still requires
         // result-equality tests for its merge semantics.
-        let catalog: EngineFunctionCatalog =
-            novarocks_builtin_functions::build_builtin_engine_function_catalog()
-                .expect("builtin catalog");
+        let catalog: EngineFunctionCatalog = test_metadata![Aggregate].clone();
         for name in ["sum", "min", "max", "count", "avg"] {
             let args: &[DataType] = if name == "count" {
                 &[]

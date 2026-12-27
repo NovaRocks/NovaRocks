@@ -24,8 +24,9 @@ use crate::scenario::{ScenarioDeclaration, ScenarioObservation};
 use crate::scenarios::declarations::EXPLICIT_DISTRIBUTED;
 use anyhow::{Context, Result, ensure};
 use novarocks_cluster_harness::{
-    LaunchProfile, QueryLifecycleFailureSite, QueryLifecycleStatementObservation,
-    QueryLifecycleStructuredSnapshot, TestClusterOwner, test_sessions::ClusterTestSessionPlan,
+    CrossProcessConfigOverlay, LaunchProfile, QueryLifecycleFailureSite,
+    QueryLifecycleStatementObservation, QueryLifecycleStructuredSnapshot, RoleFile, RoleTarget,
+    TestClusterOwner, test_sessions::ClusterTestSessionPlan,
 };
 use novarocks_execution_types::{
     TaskFailurePhase, TaskIdentity,
@@ -46,11 +47,18 @@ const PROPOSED: &str = novarocks_observation_markers::TASK_EXECUTION_FAILURE_INJ
 const ACCEPTED: &str =
     novarocks_observation_markers::TASK_EXECUTION_FAILURE_AFTER_VISIBLE_PREFIX_ACCEPTED;
 const DETAIL: &str = "Unexpected failure (reason 13:20)";
-// The first small row is flushed while the first long row is still being
-// scanned in the renderer's Small/Count phase. Each repeated value respects
-// the inclusive 1MiB SQL string cap; the four-row tail totals 4MiB. Even when
-// wanted=2 carries consumed=1, this exceeds the two 1MiB Root Data positions,
-// keeping the real producer live behind that read without a timing workload.
+// The renderer flushes the first small row while scanning the first long
+// value. Keep the four 1 MiB values larger than the queue even if read 2
+// acknowledges segment 1. Both fault sites need the original Task still live.
+pub(super) fn keep_visible_prefix_producer_live(overlay: &mut CrossProcessConfigOverlay) {
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Config,
+        "sink.max-buffer-size",
+        "1MB",
+    );
+}
+
 pub(super) const TARGET: &str = "SELECT payload FROM (SELECT 0 AS ordinal, CAST('1' AS VARCHAR) AS payload UNION ALL SELECT 1 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 2 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 3 AS ordinal, rpad('', 1048576, 'x') AS payload UNION ALL SELECT 4 AS ordinal, rpad('', 1048576, 'x') AS payload) ordered_rows ORDER BY ordinal ASC";
 const HEALTHY: &str =
     "SELECT CAST(SUM(sequential_number) AS VARCHAR) AS payload FROM TABLE(sequence(1, 100))";
@@ -130,6 +138,13 @@ impl Scenario for ExecutionFailureScene {
             "execution failure requires the finite FaultScenario profile"
         );
         Ok(())
+    }
+    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+        let mut launch = ScenarioLaunchConfig::default();
+        if self.stage == Stage::AfterVisibleRow {
+            keep_visible_prefix_producer_live(&mut launch.config_overlay);
+        }
+        Ok(launch)
     }
     fn test_session_plan(
         &self,
@@ -530,7 +545,7 @@ fn expected_fact() -> FailureFact {
 
 fn assert_failed_snapshot(snapshot: &QueryLifecycleStructuredSnapshot) -> Result<TaskIdentity> {
     ensure!(
-        snapshot.attempt_id == 1 && snapshot.worker_participations_converged,
+        snapshot.attempt_id == 1 && snapshot.worker_node_executions_converged,
         "failure must retain attempt 1 and positive original Worker convergence"
     );
     ensure!(
@@ -574,7 +589,7 @@ fn await_converged(
         .handle()
         .await_query_lifecycle_statement_observation(observation, success, deadline)?;
     ensure!(
-        snapshot.worker_participations_converged,
+        snapshot.worker_node_executions_converged,
         "original attempt has no positive convergence proof"
     );
     Ok(snapshot)
@@ -585,7 +600,7 @@ fn assert_independent_success(
     healthy: &QueryLifecycleStructuredSnapshot,
 ) -> Result<()> {
     ensure!(
-        healthy.worker_participations_converged
+        healthy.worker_node_executions_converged
             && healthy.attempt_id == 1
             && healthy.failure_fact.is_none()
             && healthy.failure_detail.is_none()
@@ -714,7 +729,7 @@ fn snapshot_evidence(snapshot: &QueryLifecycleStructuredSnapshot) -> Value {
     json!({"execution_id":snapshot.execution_id,"attempt_id":snapshot.attempt_id,
         "failure_fact":format!("{:?}",snapshot.failure_fact),
         "failure_detail":snapshot.failure_detail,"failure_site":format!("{:?}",snapshot.failure_site),
-        "worker_participations_converged":snapshot.worker_participations_converged})
+        "worker_node_executions_converged":snapshot.worker_node_executions_converged})
 }
 
 #[cfg(test)]

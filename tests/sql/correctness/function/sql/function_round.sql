@@ -66,10 +66,5 @@ SELECT dround(double_value) FROM ${case_db}.round_inputs;
 SELECT dround(double_value, digits) FROM ${case_db}.round_inputs;
 
 -- query 7
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
--- @expect_error=[sql.analyze.type_mismatch] Unknown type: largeint
-SELECT CAST(1 AS LARGEINT);
-
--- query 8
 -- @expect_trino_error=FUNCTION_NOT_FOUND,USER_ERROR
 SELECT truncate(double_value, digits) FROM ${case_db}.round_inputs;

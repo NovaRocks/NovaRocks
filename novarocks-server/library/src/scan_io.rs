@@ -36,7 +36,7 @@ use crate::app_config::RuntimeConfig;
 struct FlightState {
     inner: Mutex<FlightInner>,
     changed: Notify,
-    stop: novarocks_connector_api::connector::ConnectorStopOwner,
+    stop: novarocks_resource_api::stop::StopSource,
 }
 
 #[derive(Default)]
@@ -92,7 +92,7 @@ struct TrackedFileIoRuntime {
 impl FileIoRuntime for TrackedFileIoRuntime {
     #[expect(
         clippy::disallowed_methods,
-        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0218."
+        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0414."
     )]
     fn block_on_bytes(&self, future: FileBytesFuture) -> FileResult<bytes::Bytes> {
         ensure_blocking_bridge_available()?;
@@ -111,7 +111,7 @@ impl FileIoRuntime for TrackedFileIoRuntime {
 
     #[expect(
         clippy::disallowed_methods,
-        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0218."
+        reason = "Dispatches synchronous storage I/O on the process scan-I/O carrier; see ADR-0414."
     )]
     fn block_on_u64(&self, future: FileU64Future) -> FileResult<u64> {
         ensure_blocking_bridge_available()?;
@@ -214,7 +214,7 @@ pub struct ScanIoServices {
 }
 
 impl ScanIoServices {
-    /// The scan I/O runtime itself: typed scan streams are polled and closed
+    /// The scan I/O runtime itself: connector scan streams are polled and closed
     /// inside its context.
     pub(crate) fn runtime_handle(&self) -> tokio::runtime::Handle {
         self.handle.clone()
@@ -318,15 +318,35 @@ impl ScanIoRuntime {
     /// Call after backend driver shutdown has stopped every admitted scan.
     /// A runtime drop is performed only after all composed filesystem work
     /// has returned or observed its cancellation.
+    pub async fn shutdown(self) -> anyhow::Result<()> {
+        self.shutdown_at(None).await
+    }
+
     #[expect(
         clippy::disallowed_methods,
-        reason = "The scan-I/O service retains actual runtime drop and join ownership; see ADR-0218."
+        reason = "The scan-I/O service retains actual runtime drop and join ownership; see ADR-0414."
     )]
-    pub async fn shutdown(self) -> anyhow::Result<()> {
+    pub async fn shutdown_at(
+        self,
+        stop: Option<(
+            &novarocks_node_management::role_stop::RoleStop,
+            Option<&novarocks_worker::WorkerLocalActivity>,
+        )>,
+    ) -> anyhow::Result<()> {
         self.services.range_service.close_admission();
         self.flight.close();
         let range_drain = self.services.range_service.drain().await;
         self.flight.drain().await;
+        if stop.is_some_and(|(s, activity)| {
+            activity.is_some_and(|a| a.termination().has_detached_work())
+                || s.final_deadline()
+                    .is_some_and(|at| at <= std::time::Instant::now())
+        }) {
+            // The process still owns all file tasks, including cancelled
+            // requests that could not prove exit before the stop decision.
+            std::mem::forget(self);
+            return range_drain.map_err(Into::into);
+        }
         let Self {
             runtime, services, ..
         } = self;

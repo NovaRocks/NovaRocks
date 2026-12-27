@@ -94,6 +94,8 @@ impl JsonWork for JsonRowWork<'_, '_> {
 
 /// A nominal SQL JSON document, never plain VARBINARY.
 pub struct Json;
+/// A declared legacy path. Its bytes cannot bind as JSON or VARBINARY.
+pub struct JsonPath;
 /// Text and binary parser inputs are scanned by the operation itself.
 pub struct JsonText;
 pub struct JsonBinary;
@@ -123,7 +125,7 @@ pub enum Reader<'a> {
     Bytes(&'a BinaryArray),
     View(&'a BinaryViewArray),
     Document(&'a LargeBinaryArray),
-    Number(&'a LargeBinaryArray),
+    Number(super::number::NumberReader<'a>),
     Boolean(&'a BooleanArray),
     TinyInt(&'a Int8Array),
     SmallInt(&'a Int16Array),
@@ -160,8 +162,12 @@ impl<'a> Reader<'a> {
             ValueKind::Scalar(DataType::Decimal128(p, s)) if *p <= 38 && *s >= 0 => {
                 Self::Decimal(downcast(array)?, *p, *s as u8)
             }
-            ValueKind::Nominal(ValueLogicalType::Number) => Self::Number(downcast(array)?),
-            ValueKind::Nominal(ValueLogicalType::Json) => Self::Document(downcast(array)?),
+            ValueKind::Nominal(ValueLogicalType::Number) => {
+                Self::Number(super::number::NumberReader::bind(ty, array)?)
+            }
+            ValueKind::Nominal(ValueLogicalType::Json | ValueLogicalType::JsonPath) => {
+                Self::Document(downcast(array)?)
+            }
             ValueKind::Temporal(temporal) => Self::Temporal(
                 PreparedTemporalArray::bind(*temporal, array, ty.nullable())
                     .map_err(|_| invalid("invalid JSON temporal input carrier"))?,
@@ -209,16 +215,7 @@ impl<'a> Reader<'a> {
                 .text(row)
                 .map_err(KernelFailure::from_domain)?
                 .map(Scalar::String),
-            Self::Number(array) => {
-                return array
-                    .is_valid(row)
-                    .then(|| {
-                        NumberRef::decode(array.value(row))
-                            .map(JsonScalarValue::Number)
-                            .map_err(|_| internal("invalid NUMBER in JSON scalar input"))
-                    })
-                    .transpose();
-            }
+            Self::Number(reader) => return Ok(reader.read(row)?.map(JsonScalarValue::Number)),
             Self::Temporal(array, ty) => array
                 .value(row)
                 .map_err(|_| invalid("invalid JSON temporal input"))?
@@ -301,6 +298,10 @@ macro_rules! unary {
     };
 }
 
+fn is_path(ty: &FunctionValueType) -> bool {
+    ty.logical_type() == ValueLogicalType::JsonPath
+}
+unary!(JsonPath, &'batch [u8], is_path, bytes);
 unary!(JsonText, &'batch str, is_text, text);
 unary!(JsonBinary, &'batch [u8], binary, bytes);
 unary!(Json, &'batch [u8], is_json, bytes);

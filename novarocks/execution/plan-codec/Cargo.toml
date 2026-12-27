@@ -51,6 +51,7 @@ novarocks-proto.workspace = true
 prost.workspace = true
 
 [dev-dependencies]
+novarocks-plan-codec-testkit.workspace = true
 hex.workspace = true
 
 [package.metadata.novarocks.test]

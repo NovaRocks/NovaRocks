@@ -19,9 +19,11 @@
 use crate::session_effects::SessionEffects;
 use crate::session_error::QueryServiceError;
 use crate::session_value::{SessionTimeZone, SessionValue, StatementSessionError};
+use crate::statement_workers::WorkerWaitPolicy;
 use novarocks_catalog_types::naming::{DEFAULT_CATALOG, DEFAULT_DATABASE};
+use novarocks_query_admission::PlanningTimeLimit;
 use novarocks_result_types::ClientPresentationFamily;
-use novarocks_scalar_types::StatementTimeEnvironment;
+use novarocks_scalar_types::{StatementTimeEnvironment, TemporalLocale};
 use novarocks_sql::compiler::SessionOptimizerSettings;
 use novarocks_sql::sql_mode::{SqlSemanticSettings, StatementSessionEnvironment};
 use std::{fmt, sync::Arc, time::Duration};
@@ -32,6 +34,23 @@ use registry::{
     SessionCatalogPropertyPort, SessionPropertyBaseline, SessionPropertyInputs,
     SessionPropertyRegistry,
 };
+
+fn temporal_locale(language: &str) -> TemporalLocale {
+    use TemporalLocale::*;
+    [
+        ("en", English),
+        ("en-US", English),
+        ("zh", Chinese),
+        ("zh-CN", Chinese),
+        ("zh-Hans", Chinese),
+        ("zh-Hans-CN", Chinese),
+        ("fr", French),
+        ("fr-FR", French),
+    ]
+    .into_iter()
+    .find_map(|(tag, locale)| tag.eq_ignore_ascii_case(language).then_some(locale))
+    .unwrap_or(Unsupported)
+}
 
 /// The connection owns input values and the derived execution projection.
 /// Runtime settings never author an explicit property override.
@@ -46,6 +65,7 @@ pub struct SessionSqlState {
     property_inputs: SessionPropertyInputs,
     presentation: Option<ClientPresentationFamily>,
     time_zone: Option<SessionTimeZone>,
+    locale: Option<TemporalLocale>,
     time_zone_override: Option<SessionTimeZone>,
     forced_time_zone: Option<SessionTimeZone>,
     property_baseline: Option<Arc<SessionPropertyBaseline>>,
@@ -122,6 +142,7 @@ impl SessionSqlState {
         StatementTimeEnvironment {
             start: admitted.start,
             zone: self.effective_time_zone(admitted.zone),
+            locale: self.locale.unwrap_or(admitted.locale),
         }
     }
 
@@ -137,6 +158,7 @@ impl SessionSqlState {
             .prepare_header_inputs(&value.properties, catalogs)
             .map_err(session_property_error)?;
         let mut state = Self {
+            locale: value.language().map(temporal_locale),
             current_catalog: value.catalog,
             current_schema: value.schema,
             presentation: Some(value.presentation),
@@ -253,22 +275,18 @@ pub enum ExplainDetail {
     #[default]
     Normal,
     Verbose,
-    Costs,
     Contract,
     Logical,
     LogicalVerbose,
-    LogicalCosts,
 }
 impl ExplainDetail {
     fn from_sql_value(value: &str) -> Option<Self> {
         [
             Self::Normal,
             Self::Verbose,
-            Self::Costs,
             Self::Contract,
             Self::Logical,
             Self::LogicalVerbose,
-            Self::LogicalCosts,
         ]
         .into_iter()
         .find(|detail| detail.sql_value() == value)
@@ -278,30 +296,51 @@ impl ExplainDetail {
         match self {
             Self::Normal => "NORMAL",
             Self::Verbose => "VERBOSE",
-            Self::Costs => "COSTS",
             Self::Contract => "CONTRACT",
             Self::Logical => "LOGICAL",
             Self::LogicalVerbose => "LOGICAL_VERBOSE",
-            Self::LogicalCosts => "LOGICAL_COSTS",
         }
     }
 }
+
+pub use novarocks_coordination::memory::ClusterMemoryLimits;
 
 /// Connection-local settings that SQL admission has validated.
 ///
 /// This type deliberately contains no protocol DTO. MySQL and role
 /// adapters project this state into their own validated wire contracts.
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Eq, PartialEq)]
 pub struct SessionExecutionSettings {
     explain_detail: ExplainDetail,
     query_max_run_time: Option<Duration>,
+    query_max_planning_time: Option<PlanningTimeLimit>,
+    worker_wait: WorkerWaitPolicy,
     query_mem_limit_bytes: Option<i64>,
+    cluster_memory: ClusterMemoryLimits,
 
     pipeline_dop: Option<i32>,
     enable_scan_datacache: bool,
     enable_populate_datacache: bool,
     runtime_filter_scan_wait_time_ms: Option<i64>,
     runtime_filter_wait_timeout_ms: Option<i32>,
+}
+
+impl Default for SessionExecutionSettings {
+    fn default() -> Self {
+        Self {
+            explain_detail: ExplainDetail::default(),
+            query_max_run_time: None,
+            query_max_planning_time: None,
+            worker_wait: WorkerWaitPolicy::default(),
+            query_mem_limit_bytes: None,
+            cluster_memory: ClusterMemoryLimits::default(),
+            pipeline_dop: None,
+            enable_scan_datacache: true,
+            enable_populate_datacache: true,
+            runtime_filter_scan_wait_time_ms: None,
+            runtime_filter_wait_timeout_ms: None,
+        }
+    }
 }
 
 impl SessionExecutionSettings {
@@ -311,6 +350,10 @@ impl SessionExecutionSettings {
 
     pub const fn query_mem_limit_bytes(&self) -> Option<i64> {
         self.query_mem_limit_bytes
+    }
+
+    pub const fn cluster_memory_limits(&self) -> ClusterMemoryLimits {
+        self.cluster_memory
     }
 
     pub fn set_query_mem_limit_bytes(&mut self, bytes: i64) -> Result<(), SessionSettingError> {
@@ -326,6 +369,18 @@ impl SessionExecutionSettings {
 
     pub fn set_query_max_run_time(&mut self, duration: Duration) {
         self.query_max_run_time = Some(duration);
+    }
+
+    pub const fn query_max_planning_time(&self) -> Option<&PlanningTimeLimit> {
+        self.query_max_planning_time.as_ref()
+    }
+
+    pub fn set_query_max_planning_time(&mut self, limit: PlanningTimeLimit) {
+        self.query_max_planning_time = Some(limit);
+    }
+
+    pub const fn worker_wait(&self) -> &WorkerWaitPolicy {
+        &self.worker_wait
     }
 
     pub const fn pipeline_dop(&self) -> Option<i32> {
@@ -443,7 +498,15 @@ mod tests {
     #[test]
     fn preserves_boolean_switches() {
         let mut settings = SessionExecutionSettings::default();
+        assert!(settings.enable_scan_datacache());
+        assert!(settings.enable_populate_datacache());
+        settings.set_enable_scan_datacache(false);
+        assert!(!settings.enable_scan_datacache());
+        assert!(settings.enable_populate_datacache());
+        settings.set_enable_populate_datacache(false);
+        assert!(!settings.enable_populate_datacache());
         settings.set_enable_scan_datacache(true);
+        assert!(!settings.enable_populate_datacache());
         settings.set_enable_populate_datacache(true);
 
         assert!(settings.enable_scan_datacache());

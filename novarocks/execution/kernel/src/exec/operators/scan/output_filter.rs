@@ -116,17 +116,6 @@ impl ScanDriverFilter {
         Ok(())
     }
 
-    pub(super) fn bind_mem_tracker(
-        &mut self,
-        tracker: std::sync::Arc<crate::runtime::mem_tracker::MemTracker>,
-    ) {
-        if let Some(keys) = &mut self.compiled_keys {
-            keys.bind_mem_tracker(Arc::clone(&tracker));
-        }
-        if let Some(ordered) = &mut self.compiled_ordered {
-            ordered.bind_mem_tracker(tracker);
-        }
-    }
     pub(super) fn bind_construction_factory(
         &mut self,
         factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
@@ -137,12 +126,6 @@ impl ScanDriverFilter {
         if let Some(ordered) = &mut self.compiled_ordered {
             ordered.bind_construction_factory(factory);
         }
-    }
-    /// The ordered composition borrows the real input before its filter/slice
-    /// creators retain it. Its original whole-source handoff must precede that
-    /// borrow; a provider token is preserved by the existing handoff author.
-    pub(super) fn requires_input_accounting(&self) -> bool {
-        self.compiled_ordered.is_some()
     }
 
     pub(super) fn restrict_limit(
@@ -171,7 +154,11 @@ impl ScanDriverFilter {
     ) -> ExecutionResult<Option<Chunk>> {
         let filter = &self.filter;
         let Some(chunk) = (match self.compiled_ordered.as_mut() {
-            Some(ordered) => ordered.apply(chunk, profiles, event_sink)?,
+            Some(ordered) => {
+                let mut page = chunk;
+                page.retain_ordered_page();
+                ordered.apply(page, profiles, event_sink)?
+            }
             None => Some(chunk),
         }) else {
             return Ok(None);

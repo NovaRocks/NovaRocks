@@ -19,14 +19,16 @@ under the License.
 
 # NovaRocks
 
-NovaRocks is a Rust analytical query engine. Its production runtime is
-the FE/BE role model. The `standalone` command starts a `fe` or `be` role,
-or supervises both through `all-in-one` for local development.
+NovaRocks is an experimental analytical SQL engine written in Rust. A coordinator
+plans queries from Trino clients and workers execute them against shared storage.
 
-- `fe` owns the Trino HTTP SQL entrypoint, planning, and distributed coordination.
-- `be` owns local fragment execution and the gRPC boundary.
-- `all-in-one` is a test and local-development convenience. It keeps the FE/BE
-  application boundary rather than adding a direct-call shortcut.
+**[Documentation · 中文手册](docs/guides/README.md)** · [用户手册](docs/guides/zh/user-guide/README.md) · [开发者手册](docs/guides/zh/developer-guide/README.md) · [全部文档](docs/README.md)
+
+## Runtime
+
+- `coordinator` (FE) owns the Trino HTTP SQL entrypoint, planning, and distributed coordination.
+- `worker` (BE) owns local fragment execution and the gRPC boundary.
+- `all-in-one` supervises both normal roles for local testing with a pair of role directories.
 
 The binary's sealed Connector manifest retains Iceberg and Paimon. Iceberg
 supports the existing read/write surface. Paimon catalog configuration and
@@ -36,9 +38,8 @@ reads requires paimon-rust and its dependencies to support Arrow 60 and zstd
 0.14, and the authorized-read boundary in
 [ADR-0138](docs/adr/ADR-0138-vendored-paimon-read-host-patch.md) to be satisfied
 again; see [ADR-0204](docs/adr/ADR-0204-upstream-iceberg-backports-and-provider-suspension.md). The
-StarRocks connector source is retained only as retired reference code: it has no
-active read capability, and Server rejects legacy `[connector.starrocks]`
-configuration.
+StarRocks connector source remains available for reference. The Server
+connector manifest exposes no StarRocks reads.
 
 NovaRocks is still experimental and is not production-ready. It is useful for
 iterating on distributed execution, connector, and Iceberg semantics and for
@@ -52,13 +53,13 @@ Implemented or actively exercised areas include:
   - FE SQL and coordinator services
   - BE gRPC fragment and exchange services
 - Rust execution stack:
-  - thrift-plan lowering
+  - compiled physical plans and worker-local pipelines
   - Arrow `RecordBatch` / `Chunk` processing
   - pipeline drivers, dependencies, and scheduling
   - exchange, result buffering, runtime filters, and cache plumbing
-- Standalone SQL stack:
-  - StarRocks-oriented SQL parsing and analysis
-  - SQL planner/codegen into NovaRocks execution plans
+- SQL frontend:
+  - Trino SQL parsing and semantic analysis
+  - logical optimization and distributed physical planning
   - Trino HTTP statement entrypoint
   - SQL test runner integration
 - Catalog and connector work:
@@ -83,7 +84,7 @@ Known limits:
 
 Application ownership, dependency direction, logical-execution lifecycle and
 the separation between responsibility, output, and resource release are
-described in the [application domains guide](docs/guides/architecture/application-domains.md).
+described in the [application domains guide](docs/guides/zh/developer-guide/architecture/application-domains.md).
 
 ### Coordinator and Worker Roles
 
@@ -113,7 +114,7 @@ SQL client / Trino CLI
 - **Fail fast on unsupported semantics.** Ambiguous or unsupported plan/SQL
   behavior should return explicit errors instead of silently falling back.
 - **Connector-backed storage semantics.** DDL/DML routes through
-  external catalog/provider and Iceberg write contracts instead of hard-coding storage
+  external catalog/connector and Iceberg write contracts instead of hard-coding storage
   behavior into the SQL server.
 - **Match the industry balance.** Prefer proven solutions from mature engines
   such as Trino, Databend and RisingWave. Do not build guarantees, accounting
@@ -123,9 +124,8 @@ SQL client / Trino CLI
 
 ## Prerequisites
 
-- Rust toolchain from `rust-toolchain.toml`
+- Rust toolchain pinned in [rust-toolchain.toml](rust-toolchain.toml)
 - A platform C toolchain required by Rust dependencies
-- `rustc` / `cargo` 1.92.0 or newer
 
 ## Build
 
@@ -152,16 +152,19 @@ directory. Install static Iceberg catalogs under each role's `catalog/` and
 supply each process with its own credentials. Catalog versions and verified
 worker membership determine where the coordinator can place fragments.
 
-The coordinator uses SQLite for local application state. Its default path is
-`novarocks/coordinator-state.sqlite` under the launcher's selected data directory. The
-application policy and physical SQLite transaction limits have separate keys
-under `novarocks.application.state-store-policy.*` and
-`novarocks.state-store.limits.*`. Configure RPC trust with the same
+The coordinator reads materialized views from the lake. The in-memory rewrite
+index starts empty after each restart. Remove `novarocks.state-store.*` and
+`novarocks.application.state-store-policy.*` from role configurations before
+upgrading. Both roles reject these keys. Existing SQLite files remain untouched.
+
+Configure RPC trust with the same
 `node.environment` and a securely provisioned
 `internal-communication.shared-secret` for all roles in a deployment.
-[Catalog deployment](docs/guides/deployment/catalogs.md) · [RPC trust](docs/guides/deployment/internal-communication.md)
+[Catalog deployment](docs/guides/zh/user-guide/configuration/catalogs.md) · [RPC trust](docs/guides/zh/user-guide/security/internal-communication.md)
 
 ## Run
+
+[Run your first query without a data lake](docs/guides/zh/user-guide/getting-started/README.md) using two local role directories and the Trino CLI. The examples below include a lake catalog.
 
 ### Coordinator and workers
 
@@ -174,20 +177,34 @@ bin/launcher status --etc-dir /etc/trino
 ```
 
 Use `--print-config --format json` with `run` to inspect a directory before launch.
-The [deployment guide](docs/guides/deployment/README.md) covers packaging,
-background management and both log destinations.
+The [deployment guide](docs/guides/zh/user-guide/deployment/README.md) covers packaging and scaling. See [process management](docs/guides/zh/user-guide/administration/launcher.md) for background operation and both log destinations.
 
-For the local examples, provide one random shared secret to both roles.
+Both example directories include a `lake` catalog. First
+[prepare the local Iceberg services](docker/iceberg-rest/README.md#从新工作树准备共享环境).
+Run the following commands from the repository root. Choose one launch mode.
+The generated environment file provides the endpoint, credentials and shared
+secret for this worktree.
+
+For local testing, run both roles under one supervisor.
 
 ```bash
-export NOVAROCKS_INTERNAL_COMMUNICATION_SHARED_SECRET="$(openssl rand -hex 32)"
-
-# One process that supervises the normal FE and BE role runners.
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run -p novarocks-server -- all-in-one \
   --coordinator-etc-dir ./novarocks-coordinator.example --worker-etc-dir ./novarocks-worker.example
+```
 
-# In separate terminals, run the coordinator and worker.
+For independent processes, start the coordinator in the first terminal.
+
+```bash
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run -p novarocks-server -- run --etc-dir ./novarocks-coordinator.example
+```
+
+Once the coordinator is ready, start the worker in a second terminal using
+the same environment file.
+
+```bash
+source docker/iceberg-rest/runtime/local/env.sh
 cargo run -p novarocks-server -- run --etc-dir ./novarocks-worker.example
 ```
 
@@ -197,67 +214,41 @@ Connect with the Trino CLI:
 trino --server http://127.0.0.1:8081 --user root
 ```
 
-Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/guides/deployment/distributed.md#客户端身份与主监听) before allowing remote access.
+Use the FE primary listener for SQL, health probes and management reads. READY reports the bound `http_port` and/or `https_port`. The example trusts self-reported users. See [HTTPS and authentication](docs/guides/zh/user-guide/security/README.md#客户端身份与主监听) before allowing remote access.
 `query.max-length` counts UTF-16 code units and defaults to 1,000,000.
 会话上下文使用 `USE <catalog>.<schema>`，已有 catalog 时也可使用 `USE <schema>`。
-已登记属性使用 `SET SESSION query_timeout = N`、`SET SESSION group_concat_max_len = N`
-等写法；值按属性声明接受类型正确的常量表达式，未知属性明确拒绝。会话属性的声明、求值与
+可以用 `SET SESSION query_max_run_time = '60s'` 设置查询的最长运行时间。
+属性值须为符合声明类型的常量表达式，未知属性会被拒绝。会话属性的声明、求值与
 所有权见 [ADR-0222](docs/adr/ADR-0222-session-property-declarations-and-required-constant-evaluation.md)。
 
 ## Local Iceberg REST + MinIO + Spark Environment
 
-从仓库根目录按 [测试环境文档](docker/iceberg-rest/README.md) 显式准备共享 MinIO、
-REST 和 Spark。日常启动使用 `--no-recreate` 保留长驻服务。工作树读取自己的配置。
-独占 SQL 与 System 私有场景使用各自的服务范围。
+The [local fixture guide](docker/iceberg-rest/README.md#从新工作树准备共享环境)
+covers image preparation, shared services and worktree configuration.
+The generated role directories use the `ice_rest` catalog and worktree-specific
+ports. The checked-in examples above use `lake` and port 8081.
+
+To use the generated directories, start the server from the repository root.
 
 ```bash
 source docker/iceberg-rest/runtime/local/env.sh
-```
-
-Codex setup 供给镜像并生成本机输入。共享项目的启动使用文档中的 Compose 命令。
-Spark 使用配置所选的容器网络，NovaRocks 角色使用生成的宿主端点。
-
-```bash
 NO_PROXY=127.0.0.1,localhost \
 cargo run -p novarocks-server -- all-in-one \
   --coordinator-etc-dir "$NOVAROCKS_COORDINATOR_ETC_DIR" --worker-etc-dir "$NOVAROCKS_WORKER_ETC_DIR"
-
-NOVA_ENV_REST_ENV_FILE="$NOVA_ENV_REST_ENV_FILE" \
-  docker/iceberg-rest/spark-sql.sh "$NOVAROCKS_SPARK_V3_SMOKE_SQL"
-
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg-compatibility --mode verify --cluster-mode cross-process --cluster-size 3
 ```
 
-显式 worktree 解绑用 `down.sh --runtime-only`；加 `--purge` 才清理全部历史数据位置，全部成功后才释放引用。共享服务 stop/delete 按精确 runtime ID 管理；force catalog 删除仅条件解绑目标，保留数据引用。对象存储任何删除都受引用保护，HMS 等外部连接须先退出。首次新对象存储会重建 benchmark READY 数据。
-
-旧 `nr-iceberg-rest` / `nr-iceberg-hive` 及其卷保留，不自动迁移或删除；用户确认旧消费者退出和数据保存后另行安排退役。详见 [fixture 操作说明](docker/iceberg-rest/README.md) 与 [ADR-0165](docs/adr/ADR-0165-versioned-fixture-runtime-ownership.md)。
+Use the coordinator port reported at startup. To run the Iceberg v3 Spark
+example, run `docker/iceberg-rest/spark-sql.sh` in another terminal with the
+same environment loaded. Follow the [cleanup instructions](docker/iceberg-rest/README.md#已准备的输入与实际清理)
+to preserve shared services and data.
 
 ## SQL Regression Tests
 
-SQL runner 的全部会话经 Trino HTTP 协议连接 NovaRocks FE，结果保存完整类型与规范文本。配置使用 [cluster] 的 host、trino_port、user；生成环境导出 NOVA_ENV_TRINO_PORT，命令行覆盖为 --trino-port。格式与迁移规则见 [SQL README](tests/sql/README.md#golden-格式)。
-
-```bash
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --suite <suite> \
-  --mode <verify|record> \
-  --query-timeout 60 \
-  -j 4
-```
-
-When using the generated local environment:
-
-```bash
-source docker/iceberg-rest/runtime/local/env.sh
-cargo run --manifest-path tests/sql/runner/Cargo.toml -- \
-  --config "$NOVAROCKS_SQL_TEST_CONFIG" \
-  --suite iceberg \
-  --mode verify
-```
-
-Common suites include `ssb`, `tpc-h`, `tpc-ds`, `cte`, `join`, `filter`,
-`sort`, `iceberg`, and `iceberg-rest`.
+The [SQL runner guide](tests/sql/README.md#原生运行与输入) shows how to prepare
+the server and runner together, set `NOVAROCKS_BIN` and run a suite against a
+fresh coordinator and three workers. The runner starts its own cluster.
+See the [suite index](tests/sql/correctness/README.md) for coverage and the
+[golden format](tests/sql/README.md#golden-格式) for expected results.
 
 ## Development Workflow
 
@@ -265,37 +256,28 @@ Common suites include `ssb`, `tpc-h`, `tpc-ds`, `cte`, `join`, `filter`,
 
 The root workspace builds the FE/BE runtime, the Iceberg Connector, and
 the suspended Paimon Connector contract and binding crate without a StarRocks
-server toolchain. The retired
-StarRocks connector crate is not part of the Server provider manifest.
+server toolchain. Use the [test workflow](docs/guides/zh/developer-guide/testing/test-governance.md)
+to prepare the workspace and run owner-specific tests.
 
 ```bash
-cargo fmt --all
-cargo clippy --workspace --all-targets
-cargo build --workspace
-cargo test --workspace
+python3 tools/ci/fmt-workspace.py --check
+cargo clippy --workspace --all-targets --profile dev --locked --target-dir target -- -D warnings
+tools/ci/dev-test.sh prepare "logs/dev-$(date -u +%Y%m%dT%H%M%SZ)/artifacts.json"
+tools/ci/dev-test.sh test
+tools/ci/dev-test.sh doc
 ```
 
-`--workspace` matters: the root manifest sets `default-members =
-["novarocks-server"]`, so without it these commands cover only the server
-package and every other member's tests are skipped.
-
-Use targeted package tests while iterating on a workspace crate:
-
-```bash
-cargo test -p novarocks
-cargo test -p novarocks-native-adapter
-cargo test -p novarocks-server
-```
+For development, PR checks and manual regression, see the [verification workflow](docs/guides/zh/developer-guide/testing/workflow.md).
 
 Tests are layered by owner. Pick the layer that owns what you changed:
 
 | Layer | Entry point |
 | --- | --- |
-| Owner-local component tests | `cargo test -p <crate>` |
+| Owner-local component tests | `tools/ci/dev-test.sh test -E 'package(=novarocks-worker-server)'` |
 | SQL / result / plan-shape contracts | `novarocks-sql-test` runner, see `tests/sql/README.md` |
 | Real 1FE+3BE lifecycle, faults, recovery | `cargo run -p novarocks-system-test-cli -- --list` |
-| Server binary composition, readiness, signal | `cargo test -p novarocks-server --test server_binary_smoke` |
-| Process, log and TCP-port mechanics | `cargo test -p novarocks-test-support` |
+| Server binary composition, readiness, signal | `tools/ci/dev-test.sh test -E 'package(=novarocks-server) & binary(=it) & test(/^server_binary_smoke::/)'` |
+| Process, log and TCP-port mechanics | `tools/ci/dev-test.sh test -E 'package(=novarocks-test-support)'` |
 
 ## License
 

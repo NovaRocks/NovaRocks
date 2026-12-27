@@ -32,13 +32,11 @@ use std::sync::Arc;
 
 use crate::wire::dto;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorSplit, ConnectorSplitBatch, ConnectorSplitSource, DynamicFilterSnapshot, HostAddress,
-    SchemaTableName, SplitWeight, SystemTableUnitHint,
+    ConnectorSplit, ConnectorSplitBatch, ConnectorSplitEnumerator, DynamicFilterSnapshot,
+    HostAddress, SchemaTableName, SplitWeight, SystemTableUnitHint,
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-use novarocks_rpc_codec::connector_read::{
-    MAX_JSON_BYTES, MAX_PATH_BYTES, MAX_SPLITS_PER_ASSIGNMENT,
-};
+use novarocks_rpc_codec::connector_read::MAX_PATH_BYTES;
 
 use crate::iceberg::spec::{
     FormatVersion, ManifestContentType, ManifestFile, PartitionSpec, Schema, TableMetadata,
@@ -47,7 +45,6 @@ use crate::iceberg::spec::{
 use crate::partition_row::UnifiedPartitionRow;
 
 use super::column_handle::{IcebergColumnHandle, corrupt, invalid, unsupported};
-use super::table_handle::MAX_PARTITION_SPECS;
 
 /// Maximum number of manifests one `$files` or `$entries` relation may enumerate.
 ///
@@ -649,12 +646,6 @@ impl SystemTableScan {
                     "iceberg system scan has a duplicate partition spec",
                 ));
             }
-            if by_id.len() > MAX_PARTITION_SPECS {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::ResourceExhausted,
-                    "iceberg partition spec count exceeds the hard limit",
-                ));
-            }
         }
         let partitions =
             if reference.system_table_type().unit_hint() == SystemTableUnitHint::ManyUnits {
@@ -937,14 +928,14 @@ impl ConnectorSplit for SystemRelationSplit {
 
 /// A lazily advancing enumerator over one pinned snapshot's manifests.
 #[derive(Debug)]
-pub struct SystemManifestSplitSource {
+pub struct SystemManifestSplitEnumerator {
     scan: SystemTableScan,
     manifests: VecDeque<TrinoManifestFile>,
     closed: bool,
     exhausted: bool,
 }
 
-impl SystemManifestSplitSource {
+impl SystemManifestSplitEnumerator {
     pub fn try_new(
         scan: &SystemTableScan,
         manifests: Vec<TrinoManifestFile>,
@@ -989,7 +980,7 @@ impl SystemManifestSplitSource {
     }
 }
 
-impl ConnectorSplitSource for SystemManifestSplitSource {
+impl ConnectorSplitEnumerator for SystemManifestSplitEnumerator {
     type Split = SystemManifestSplit;
     type Column = IcebergColumnHandle;
 
@@ -1002,7 +993,7 @@ impl ConnectorSplitSource for SystemManifestSplitSource {
             return Err(invalid("connector split batch size must be positive"));
         }
         if self.closed {
-            return Ok(ConnectorSplitBatch::closed());
+            return Ok(ConnectorSplitBatch::finished());
         }
         if self.exhausted {
             return Ok(ConnectorSplitBatch::finished());
@@ -1015,7 +1006,6 @@ impl ConnectorSplitSource for SystemManifestSplitSource {
             return Ok(ConnectorSplitBatch::finished());
         }
 
-        let max_size = max_size.min(MAX_SPLITS_PER_ASSIGNMENT);
         let mut produced = Vec::with_capacity(max_size.min(self.manifests.len()));
         while produced.len() < max_size {
             let Some(manifest) = self.manifests.pop_front() else {
@@ -1045,20 +1035,16 @@ impl ConnectorSplitSource for SystemManifestSplitSource {
 }
 
 pub(crate) fn parse_table_schema(schema_json: &str) -> Result<Schema, ConnectorError> {
-    if schema_json.is_empty() || schema_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg table schema json must be non-empty and bounded",
-        ));
+    if schema_json.is_empty() {
+        return Err(invalid("iceberg table schema json must be non-empty"));
     }
     crate::metadata_json::from_str(schema_json)
         .map_err(|error| invalid(format!("iceberg table schema json is invalid: {error}")))
 }
 
 pub(crate) fn parse_partition_spec(spec_json: &str) -> Result<PartitionSpec, ConnectorError> {
-    if spec_json.is_empty() || spec_json.len() > MAX_JSON_BYTES {
-        return Err(invalid(
-            "iceberg partition spec json must be non-empty and bounded",
-        ));
+    if spec_json.is_empty() {
+        return Err(invalid("iceberg partition spec json must be non-empty"));
     }
     crate::metadata_json::from_str(spec_json)
         .map_err(|error| invalid(format!("iceberg partition spec json is invalid: {error}")))
@@ -1111,16 +1097,16 @@ mod tests {
             .expect("system scan")
     }
 
-    fn split_source(
+    fn split_enumerator(
         manifests: Vec<TrinoManifestFile>,
-    ) -> Result<SystemManifestSplitSource, ConnectorError> {
-        SystemManifestSplitSource::try_new(
+    ) -> Result<SystemManifestSplitEnumerator, ConnectorError> {
+        SystemManifestSplitEnumerator::try_new(
             &scan(reference(IcebergSystemTableType::Files)),
             manifests,
         )
     }
 
-    fn drain(source: &mut SystemManifestSplitSource) -> Vec<SystemManifestSplit> {
+    fn drain(source: &mut SystemManifestSplitEnumerator) -> Vec<SystemManifestSplit> {
         let snapshot = DynamicFilterSnapshot::<IcebergColumnHandle>::all_complete();
         let mut splits = Vec::new();
         loop {
@@ -1186,7 +1172,7 @@ mod tests {
             IcebergSystemTableType::Entries,
         ] {
             assert_eq!(kind.unit_hint(), SystemTableUnitHint::ManyUnits);
-            let mut source = SystemManifestSplitSource::try_new(
+            let mut source = SystemManifestSplitEnumerator::try_new(
                 &scan(reference(kind)),
                 vec![manifest("m0.avro"), manifest("m1.avro")],
             )
@@ -1209,7 +1195,7 @@ mod tests {
             let split = SystemRelationSplit::try_new(reference(kind)).unwrap();
             assert_eq!(split.reference(), &reference(kind));
             assert!(
-                SystemManifestSplitSource::try_new(
+                SystemManifestSplitEnumerator::try_new(
                     &scan(reference(kind)),
                     vec![manifest("m0.avro")],
                 )
@@ -1225,7 +1211,7 @@ mod tests {
             manifest("m1.avro"),
             manifest("m2.avro"),
         ];
-        let mut source = split_source(manifests).expect("source");
+        let mut source = split_enumerator(manifests).expect("source");
         let splits = drain(&mut source);
         assert_eq!(splits.len(), 3);
         let paths = splits
@@ -1253,7 +1239,7 @@ mod tests {
             raw.snapshot_id = None;
             let reference = IcebergSystemTableReference::from_proto(&raw).unwrap();
             let mut source =
-                SystemManifestSplitSource::try_new(&scan(reference), Vec::new()).unwrap();
+                SystemManifestSplitEnumerator::try_new(&scan(reference), Vec::new()).unwrap();
             assert!(source.is_finished());
             assert!(drain(&mut source).is_empty());
         }
@@ -1261,7 +1247,7 @@ mod tests {
 
     #[test]
     fn a_snapshot_with_no_manifests_is_an_empty_relation_not_a_synthetic_split() {
-        let mut source = split_source(Vec::new()).expect("source");
+        let mut source = split_enumerator(Vec::new()).expect("source");
         assert!(source.is_finished());
         assert!(drain(&mut source).is_empty());
     }
@@ -1345,7 +1331,7 @@ mod tests {
             "s3://warehouse/db/t/metadata/00007-abc.metadata.json".to_string();
 
         // A snapshotless files/entries reference denotes zero manifest units;
-        // it does not select a later snapshot. The temporary provider-owned
+        // it does not select a later snapshot. The temporary connector-owned
         // partitions relation still needs a snapshot until P06 removes it.
         params.snapshot_id = None;
         assert!(IcebergSystemTableReference::try_new(params.clone()).is_ok());
@@ -1395,7 +1381,7 @@ mod tests {
         }
 
         let mut source =
-            split_source(vec![manifest("m0.avro"), manifest("m1.avro")]).expect("source");
+            split_enumerator(vec![manifest("m0.avro"), manifest("m1.avro")]).expect("source");
         for split in drain(&mut source) {
             let decoded =
                 SystemManifestSplit::from_proto(&split.to_proto()).expect("decoded split");
@@ -1431,7 +1417,7 @@ mod tests {
             key_metadata: Vec::new(),
         })
         .expect("manifest");
-        assert!(SystemManifestSplitSource::try_new(&scan, vec![foreign.clone()]).is_err());
+        assert!(SystemManifestSplitEnumerator::try_new(&scan, vec![foreign.clone()]).is_err());
         let split = SystemManifestSplit::try_new(scan.reference().clone(), foreign).unwrap();
         assert_eq!(
             scan.validate_manifest(&split).unwrap_err().kind(),
@@ -1441,7 +1427,7 @@ mod tests {
 
     #[test]
     fn an_unsatisfiable_dynamic_filter_finishes_without_a_split() {
-        let mut source = split_source(vec![manifest("m0.avro")]).expect("source");
+        let mut source = split_enumerator(vec![manifest("m0.avro")]).expect("source");
         let snapshot = DynamicFilterSnapshot::<IcebergColumnHandle>::new(TupleDomain::none(), true);
         let batch = source.next_batch(16, &snapshot).expect("batch");
         assert!(batch.is_empty());

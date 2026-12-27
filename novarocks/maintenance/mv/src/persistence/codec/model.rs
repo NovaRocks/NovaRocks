@@ -17,7 +17,7 @@
 
 //! Runtime-owned values used by the persistence codec.
 //!
-//! These types are not generated DTOs and contain no provider implementation,
+//! These types are not generated DTOs and contain no connector implementation,
 //! catalog registry, I/O handle, task identity, owner, or process incarnation.
 //! Design: ADR-0154 (docs/adr/ADR-0154-mv-documents-are-the-lake-authority.md).
 
@@ -27,7 +27,7 @@ use crate::persistence::identity::{
     SortOrderVersion, StateSlotIdentity,
 };
 use bytes::Bytes;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 use novarocks_query::persisted_query_definition::{
     PersistedQueryDefinition, PersistedQueryDialect,
 };
@@ -147,7 +147,7 @@ impl InterpretationDocument {
 pub struct OutputBinding {
     pub output_id: OutputIdentity,
     pub target_field_id: FieldIdentity,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 
@@ -155,7 +155,7 @@ pub struct OutputBinding {
 pub struct StateSlot {
     pub slot_id: StateSlotIdentity,
     pub target_field_id: FieldIdentity,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
     pub role: StateRole,
     pub encoding: StateEncoding,
@@ -228,7 +228,7 @@ pub struct TargetBinding {
     pub sort_order_version: SortOrderVersion,
     /// Set semantics, canonically sorted by kind then logical identity.
     pub fields: Vec<PhysicalFieldBinding>,
-    /// Provider partition order is semantic; both identities remain opaque.
+    /// Connector partition order is semantic; both identities remain opaque.
     pub partition_fields: Vec<TargetPartitionFieldBinding>,
 }
 
@@ -297,7 +297,7 @@ impl TryFrom<&novarocks_connector_api::connector::MvExactPartitionField>
 pub struct PhysicalFieldBinding {
     pub logical_identity: PhysicalFieldLogicalIdentity,
     pub target_field_id: FieldIdentity,
-    pub source_type: ProviderSourceType,
+    pub source_type: ConnectorSourceType,
     pub nullable: bool,
 }
 

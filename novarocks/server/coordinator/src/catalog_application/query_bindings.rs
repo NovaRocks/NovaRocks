@@ -29,11 +29,12 @@ use std::sync::{Arc, Mutex};
 
 use super::query_catalog::{CatalogResolutionError, CatalogResolutionResult};
 use crate::connector::backend::ResolvedTableStatisticsPin;
+use novarocks_catalog::CatalogRuntimeObservation;
 use novarocks_connector_api::connector::read_stack::ConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
     ConnectorChangeWindowFacts, ConnectorControlPlanningPin, ConnectorTableMetadata,
 };
-use novarocks_connector_types::{ConnectorReadSelector, ConnectorTableHandle};
+use novarocks_connector_types::{CatalogName, ConnectorReadSelector, ConnectorTableHandle};
 use novarocks_connector_types::{ConnectorReadSourceProjection, ConnectorReadSourceSelection};
 use novarocks_query::api::ExactBindingReceiptStore;
 use novarocks_sql::binding::{SqlTableBindingAllocator, SqlTableBindingId, SqlTableBindingScopeId};
@@ -57,12 +58,12 @@ pub struct QueryTableBindingKey {
 /// input, and turning one into an input is admission's job: it is the only
 /// place that holds the snapshot log the answer comes from. By the time a read
 /// is selected the moment has already become a snapshot, so nothing downstream
-/// can ask a provider to resolve a timestamp again - it has nothing to resolve
-/// it from, and a provider that tried would be re-deciding a pin this query
+/// can ask a connector to resolve a timestamp again - it has nothing to resolve
+/// it from, and a connector that tried would be re-deciding a pin this query
 /// already froze, against a table that may have moved since.
 ///
 /// Change windows and metadata relations are selected through their own
-/// admitted carriers, which hold different provider material; they are not
+/// admitted carriers, which hold different connector material; they are not
 /// variants of this.
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub enum QueryFrozenReadInput {
@@ -70,7 +71,7 @@ pub enum QueryFrozenReadInput {
     Current,
     /// One historical snapshot admission captured for this request.
     Snapshot(i64),
-    /// Exactly the files a provider pinned for one cohort.
+    /// Exactly the files a connector pinned for one cohort.
     PinnedFileSet,
 }
 
@@ -104,7 +105,7 @@ pub enum QueryTableBindingSelector {
     Metadata(SqlMetadataTableKind),
     QualifiedMetadata {
         kind: SqlMetadataTableKind,
-        binding: novarocks_connector_types::ConnectorProviderBindingKey,
+        binding: novarocks_connector_types::LocalConnectorBindingKey,
     },
     /// One frozen materialized-view target.  The target UUID distinguishes a
     /// recreated table at the same name, while the snapshot keeps target-state
@@ -230,7 +231,7 @@ impl QueryTableBindingKey {
         namespace: &str,
         table: &str,
         kind: SqlMetadataTableKind,
-        binding: Option<&novarocks_connector_types::ConnectorProviderBindingKey>,
+        binding: Option<&novarocks_connector_types::LocalConnectorBindingKey>,
     ) -> Self {
         match binding {
             Some(binding) => Self::new(
@@ -276,7 +277,7 @@ impl QueryTableBindingKey {
         metadata_version: [u8; 32],
     ) -> Self {
         Self::new(
-            table.instance_id.as_str(),
+            table.catalog_name.as_str(),
             &table.namespace,
             &table.table,
             QueryTableBindingSelector::MvRewriteSnapshot {
@@ -330,8 +331,8 @@ pub enum QueryTableBindingAdmission {
         ConnectorControlPlanningPin,
         novarocks_connector_api::connector::ConnectorRowMutationCurrent,
     ),
-    /// A provider-frozen read has no independent table-selector materialization.
-    /// Its source facts remain opaque in the provider request, while this
+    /// A connector-frozen read has no independent table-selector materialization.
+    /// Its source facts remain opaque in the connector request, while this
     /// retained lease fences the synthetic SQL relation to one exact control
     /// generation.
     FrozenRead(ConnectorControlPlanningPin),
@@ -351,11 +352,11 @@ impl QueryTableBindingAdmission {
     }
 }
 
-/// A relation this request admitted as a provider-frozen cohort rather than
+/// A relation this request admitted as a connector-frozen cohort rather than
 /// as a version of a table.
 ///
 /// The cohort *is* the read. There is no name and no version a later lookup
-/// could recover it from -- the provider minted it for this request and will
+/// could recover it from -- the connector minted it for this request and will
 /// not mint it again -- so it is admitted here, beside the binding that names
 /// it, rather than reconstructed when the read is frozen.
 #[derive(Clone, Debug)]
@@ -384,24 +385,24 @@ pub struct QueryTableBinding {
     pub resolved: ResolvedAnalyzerTable,
     pub statistics_pin: Option<ResolvedTableStatisticsPin>,
     pub admission: QueryTableBindingAdmission,
-    /// The exact provider metadata that SQL analysis used for a connector
+    /// The exact connector metadata that SQL analysis used for a connector
     /// base relation. Derived selectors and scan preparation consume its
-    /// original provider provenance through the paired planning pin.
+    /// original connector provenance through the paired planning pin.
     pub source_metadata: Option<ConnectorTableMetadata>,
-    /// Provider facts required by scan preparation.  This is deliberately
+    /// Connector facts required by scan preparation.  This is deliberately
     /// application-owned and paired with the same token as `resolved`; it is
     /// never embedded in a SQL logical or distributed plan.
     pub scan_materialization: Option<QueryScanMaterialization>,
     /// MV target SQL facts plus the two admitted opaque read authorities. A
     /// target-state scan may choose the pre-filtered read, while its locator
-    /// always uses the full read; neither lane receives provider file facts.
+    /// always uses the full read; neither lane receives connector file facts.
     pub mv_target_read: Option<MvTargetReadAdmission>,
     /// SQL-owned write facts projected at connector admission.  The opaque
-    /// handle is retained solely for the provider to rehydrate its execution
-    /// carrier after SQL planning; Core never parses it or serializes provider
+    /// handle is retained solely for the connector to rehydrate its execution
+    /// carrier after SQL planning; Core never parses it or serializes connector
     /// metadata while preparing a terminal write.
     pub write_target_admission: Option<QueryWriteTargetAdmission>,
-    /// The provider-frozen cohort this binding names, when it names one
+    /// The connector-frozen cohort this binding names, when it names one
     /// rather than a version of a table.
     pub frozen_cohort_read: Option<QueryFrozenCohortRead>,
     /// Exact file sets captured for the snapshot selectors emitted by one
@@ -417,7 +418,7 @@ pub struct QueryTableBinding {
     pub prepared_source_reads: BTreeMap<QueryPreparedSourceSelector, Arc<QueryPreparedSourceRead>>,
 }
 
-/// Exact query-local selector; the receipt remains the actual Provider authority.
+/// Exact query-local selector; the receipt remains the actual Connector authority.
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
 pub enum QueryPreparedSourceSelector {
     Snapshot(i64),
@@ -463,7 +464,7 @@ fn prepared_source_selector(
 }
 
 /// One admitted terminal write target retained beside the SQL binding token.
-/// Field identity and input shape are sealed by the provider; SQL may project
+/// Field identity and input shape are sealed by the connector; SQL may project
 /// the Arrow layout and field tokens but must not reconstruct table-format
 /// metadata.
 #[derive(Clone)]
@@ -475,17 +476,17 @@ pub struct QueryWriteTargetAdmission {
     pub layout: novarocks_connector_api::connector::write_stack::ConnectorWriteLayoutPreference,
 }
 
-/// Exact provider scan facts retained after admission.  The concrete Iceberg
+/// Exact connector scan facts retained after admission.  The concrete Iceberg
 /// representation is temporary only at this application boundary while SQL
 /// callers are migrated to `SqlScanSource`; preparation must obtain it by the
 /// request-local binding token rather than from a planner table.
 #[derive(Clone)]
 pub struct QueryScanMaterialization {
-    /// Provider-neutral scan authority. The handle is opaque to Core; the
+    /// Connector-neutral scan authority. The handle is opaque to Core; the
     /// lease keeps the exact control generation alive until preparation.
     pub table: ConnectorTableHandle,
     pub selector: ConnectorReadSelector,
-    /// Provider-owned exact file selection for an affected MV target read.
+    /// Connector-owned exact file selection for an affected MV target read.
     pub mv_partition_selection:
         Option<novarocks_connector_api::connector::read_stack::ConnectorMvTargetPartitionSelection>,
     pub planning_pin: ConnectorControlPlanningPin,
@@ -538,8 +539,8 @@ impl QueryTableBinding {
         receipt
             .request()
             .observed_source_facts()
-            .validate_owner(&novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: planning.binding().descriptor().instance_id.clone(),
+            .validate_owner(&novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: planning.binding().descriptor().catalog_name.clone(),
                 incarnation: planning.binding().incarnation(),
             })
             .map_err(|error| error.to_string())?;
@@ -548,7 +549,7 @@ impl QueryTableBinding {
             .as_ref()
             .ok_or("prepared source binding has no original To metadata")?;
         if !Arc::ptr_eq(admitted.binding(), planning.binding())
-            || receipt.binding().descriptor() != planning.binding().descriptor()
+            || &receipt.binding().catalog_binding() != planning.binding().descriptor()
             || receipt.binding().catalog_handle()
                 != planning
                     .binding()
@@ -650,7 +651,7 @@ impl QueryTableBinding {
     }
 
     /// Verify that the application materializer paired this table with the
-    /// token it reserved.  Concrete provider scans are never accepted here:
+    /// token it reserved.  Concrete connector scans are never accepted here:
     /// they must already live in `scan_materialization` before SQL receives
     /// the table facts.
     pub fn validate_sql_scan_binding(&self, binding: SqlTableBindingId) -> Result<(), String> {
@@ -698,10 +699,6 @@ pub(crate) enum MemoizedQueryRelation {
     SelectionRefused(Arc<novarocks_sql::compiler::CatalogRelationFact>),
 }
 
-type MvHistoricalAccessKey = (
-    crate::mv::domain::view_read::MvHistoricalRead,
-    crate::query_execution::completion_facts::view_storage::authorization::MvReadAccess,
-);
 type MvStoragePinKey = (
     novarocks_catalog_types::naming::TableIdentity,
     [u8; 16],
@@ -722,6 +719,9 @@ pub struct QueryTableBindingStore {
     exact_binding_receipts: ExactBindingReceiptStore,
     entries: Mutex<HashMap<QueryTableBindingKey, CatalogResolutionResult<StoredBinding>>>,
     by_id: Mutex<HashMap<SqlTableBindingId, Arc<QueryTableBinding>>>,
+    // Keep the first admitted generation across dependency rounds.
+    // Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
+    bound_catalogs: Mutex<BTreeMap<CatalogName, CatalogRuntimeObservation>>,
     qualifications: Mutex<super::quoted_metadata_qualification::CatalogQualificationBook>,
     pub(super) observed_relations:
         tokio::sync::Mutex<super::query_catalog::relation::StatementRelationObservations>,
@@ -735,14 +735,14 @@ pub struct QueryTableBindingStore {
     pub(crate) mv_storage_pins: tokio::sync::Mutex<HashMap<MvStoragePinKey, MvStoragePin>>,
     pub(crate) mv_historical_reads: tokio::sync::Mutex<
         HashMap<
-            MvHistoricalAccessKey,
+            crate::mv::domain::view_read::MvHistoricalRead,
             Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
         >,
     >,
-    pub(crate) mv_rewrite_reads: tokio::sync::Mutex<
+    pub(crate) mv_inventory_reads: tokio::sync::Mutex<
         HashMap<
             novarocks_catalog_types::naming::TableIdentity,
-            Option<Arc<crate::mv::domain::view_read::QualifiedMvStorageRead>>,
+            crate::mv::domain::view_read::MvInventoryRead,
         >,
     >,
     pub(crate) retained_mv_views: tokio::sync::Mutex<
@@ -828,6 +828,7 @@ impl QueryTableBindingStore {
             exact_binding_receipts,
             entries: Mutex::new(HashMap::new()),
             by_id: Mutex::new(HashMap::new()),
+            bound_catalogs: Mutex::new(BTreeMap::new()),
             relations: Mutex::new(HashMap::new()),
             qualifications: Mutex::new(Default::default()),
             observed_relations: tokio::sync::Mutex::new(Default::default()),
@@ -835,7 +836,7 @@ impl QueryTableBindingStore {
             mv_view_reads: tokio::sync::Mutex::new(HashMap::new()),
             mv_storage_pins: tokio::sync::Mutex::new(HashMap::new()),
             mv_historical_reads: tokio::sync::Mutex::new(HashMap::new()),
-            mv_rewrite_reads: tokio::sync::Mutex::new(HashMap::new()),
+            mv_inventory_reads: tokio::sync::Mutex::new(HashMap::new()),
             retained_mv_views: tokio::sync::Mutex::new(HashMap::new()),
             nested_mv_view_reads: Mutex::new(BTreeMap::new()),
             table_changes_sources: tokio::sync::Mutex::new(HashMap::new()),
@@ -858,49 +859,6 @@ impl QueryTableBindingStore {
             .store(true, Ordering::Release);
     }
 
-    /// Stable, redacted identity material for one admitted binding set.
-    ///
-    /// This is used to bind application-side prepared artifacts (for example
-    /// CTAS) to the exact catalog/statistics/control generation used during
-    /// compilation. Opaque provider bytes are hashed rather than embedded so
-    /// the digest cannot become a provider payload carrier.
-    pub fn stable_digest_material(&self) -> Vec<u8> {
-        use sha2::{Digest, Sha256};
-
-        let mut material = Vec::new();
-        material.extend_from_slice(&self.scope().get().get().to_be_bytes());
-        for (binding_id, binding) in self.captured_bindings() {
-            material.extend_from_slice(&binding_id.ordinal().get().to_be_bytes());
-            let identity = catalog::materialization_identity_facts(&binding.resolved).fqn();
-            material.extend_from_slice(&(identity.len() as u64).to_be_bytes());
-            material.extend_from_slice(identity.as_bytes());
-            if let Some(pin) = &binding.statistics_pin {
-                material.extend_from_slice(pin.table.owner().as_str().as_bytes());
-                material.push(0);
-                material.extend_from_slice(Sha256::digest(pin.table.payload()).as_slice());
-                material.extend_from_slice(Sha256::digest(pin.data_version.as_bytes()).as_slice());
-            }
-            if let QueryTableBindingAdmission::Exact(lease)
-            | QueryTableBindingAdmission::OriginalTableObservation(lease, _)
-            | QueryTableBindingAdmission::MvRewriteSnapshot(lease, _)
-            | QueryTableBindingAdmission::FrozenRead(lease)
-            | QueryTableBindingAdmission::RowMutationMatch(lease, ..)
-            | QueryTableBindingAdmission::RowMutationCurrent(lease, _) = &binding.admission
-            {
-                let descriptor = lease.binding().descriptor();
-                material.extend_from_slice(descriptor.provider_id.as_str().as_bytes());
-                material.push(0);
-                material.extend_from_slice(descriptor.instance_id.as_str().as_bytes());
-                material.push(0);
-                // Prepared-artifact identity is fenced by the FE-local
-                // control runtime, never by the BE legacy execution key.
-                material.extend_from_slice(&lease.control_runtime_id().to_bytes());
-            }
-            material.push(0xff);
-        }
-        material
-    }
-
     pub fn scope(&self) -> SqlTableBindingScopeId {
         self.allocator
             .lock()
@@ -908,12 +866,40 @@ impl QueryTableBindingStore {
             .scope()
     }
 
+    /// A view may be the first binding even though it grants no scan token.
+    /// Keep its catalog identity across all materializers for this statement.
+    /// The planning pins still own the actual connector generations.
+    pub(crate) fn bind_catalog(
+        &self,
+        observation: &CatalogRuntimeObservation,
+    ) -> Result<(), &'static str> {
+        let mut bound = self
+            .bound_catalogs
+            .lock()
+            .expect("statement catalog binding lock");
+        let first = bound
+            .entry(observation.catalog_name.clone())
+            .or_insert_with(|| observation.clone());
+        if first != observation {
+            return Err("catalog generation changed while acquiring its planning pin");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn bound_catalog(&self, name: &CatalogName) -> Option<CatalogRuntimeObservation> {
+        self.bound_catalogs
+            .lock()
+            .expect("statement catalog binding lock")
+            .get(name)
+            .cloned()
+    }
+
     /// Observe only the SQL prepass's demand list, once per catalog in this
-    /// binding scope. The compiler receives provider and binding identities,
+    /// binding scope. The compiler receives connector and binding identities,
     /// while the original runtime observation remains application-owned.
     pub(crate) fn observe_catalog_qualifications(
         &self,
-        candidates: &[novarocks_connector_types::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::CatalogName],
         catalogs: Option<&dyn novarocks_catalog::CatalogApplicationPort>,
     ) -> Result<
         novarocks_sql::compiler::CatalogQualifications,
@@ -952,9 +938,17 @@ impl QueryTableBindingStore {
         Ok(result)
     }
 
+    #[cfg(test)]
+    pub(crate) fn has_catalog_qualification(
+        &self,
+        name: &novarocks_connector_types::CatalogName,
+    ) -> bool {
+        self.qualifications.lock().unwrap().contains(name)
+    }
+
     pub(super) fn qualified_catalog_read(
         &self,
-        binding: &novarocks_connector_types::ConnectorProviderBindingKey,
+        binding: &novarocks_connector_types::LocalConnectorBindingKey,
     ) -> super::query_catalog::CatalogResolutionResult<
         super::quoted_metadata_qualification::QualifiedCatalogRead,
     > {
@@ -972,13 +966,13 @@ impl QueryTableBindingStore {
 
     pub(crate) fn acquire_table_changes_pin(
         &self,
-        binding: &novarocks_connector_types::ConnectorProviderBindingKey,
+        binding: &novarocks_connector_types::LocalConnectorBindingKey,
         catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
         controls: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     ) -> CatalogResolutionResult<ConnectorControlPlanningPin> {
         use super::quoted_metadata_qualification::CatalogReadFenceError;
         self.qualified_catalog_read(binding)?
-            .acquire_for_read(catalogs, controls)
+            .acquire_for_read(self, catalogs, controls)
             .map_err(|error| match error {
                 CatalogReadFenceError::Catalog(error) => {
                     super::query_catalog::catalog_application_resolution_error(error)
@@ -991,7 +985,7 @@ impl QueryTableBindingStore {
 
     pub(crate) fn verify_table_changes_pin(
         &self,
-        binding: &novarocks_connector_types::ConnectorProviderBindingKey,
+        binding: &novarocks_connector_types::LocalConnectorBindingKey,
         catalogs: &dyn novarocks_catalog::CatalogApplicationPort,
         pin: &ConnectorControlPlanningPin,
     ) -> CatalogResolutionResult<()> {
@@ -1037,7 +1031,7 @@ impl QueryTableBindingStore {
             .store(true, Ordering::Release);
     }
 
-    /// Observe a completed binding without starting another provider load.
+    /// Observe a completed binding without starting another connector load.
     /// This is not a token mint or a permission to materialize a new relation.
     pub(crate) fn resolved_lookup(
         &self,
@@ -1103,7 +1097,7 @@ impl QueryTableBindingStore {
         self.resolve_or_insert_with_id(key, |_| load())
     }
 
-    /// Reserve the request-local token before projecting provider facts into a
+    /// Reserve the request-local token before projecting connector facts into a
     /// SQL table.  The loader cannot observe any other request's token, and
     /// the provisional token is inserted only when materialization succeeds.
     ///
@@ -1196,13 +1190,13 @@ impl QueryTableBindingStore {
             .current_source(original)
             .map_err(|error| error.to_string())?;
         let control = planning_pin.binding();
-        if control.descriptor().instance_id != preparation.owner().instance_id
+        if control.descriptor().catalog_name != preparation.owner().catalog_name
             || control.incarnation() != preparation.owner().incarnation
         {
             return Err("row mutation Current read has another planning generation".into());
         }
         let identity = source.identity();
-        let catalog = identity.instance_id.as_str();
+        let catalog = identity.catalog_name.as_str();
         let namespace = identity.namespace.as_ref();
         let table = identity.table.as_ref();
         let key = QueryTableBindingKey::strict_base(catalog, namespace, table);
@@ -1290,7 +1284,7 @@ impl QueryTableBindingStore {
             .transpose()
     }
 
-    /// Recover provider scan facts only through the exact request-local token.
+    /// Recover connector scan facts only through the exact request-local token.
     /// A missing materialization is a submission-time contract failure, not a
     /// reason to resolve a current table or connector generation.
     #[cfg(test)]
@@ -1333,13 +1327,13 @@ impl QueryTableBindingStore {
             // or a group directly, so there is nothing here to resolve it to.
             // Its carrier is read through `frozen_cohort_read` instead.
             QueryFrozenReadInput::PinnedFileSet => Err(
-                "a provider-frozen cohort is read through its admitted carrier, not through a relation materialization"
+                "a connector-frozen cohort is read through its admitted carrier, not through a relation materialization"
                     .to_string(),
             ),
         }
     }
 
-    /// The provider-frozen cohort admitted for this binding.
+    /// The connector-frozen cohort admitted for this binding.
     pub fn frozen_cohort_read(
         &self,
         id: SqlTableBindingId,
@@ -1638,25 +1632,6 @@ mod tests {
     }
 
     #[test]
-    fn sqlx2_binding_digest_is_stable_per_request_and_scoped_across_requests() {
-        let first = QueryTableBindingStore::try_new().expect("first store");
-        let first_key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        first
-            .resolve_or_insert(first_key, || Ok(local_binding()))
-            .expect("first binding");
-
-        let first_digest = first.stable_digest_material();
-        assert_eq!(first_digest, first.stable_digest_material());
-
-        let second = QueryTableBindingStore::try_new().expect("second store");
-        let second_key = QueryTableBindingKey::strict_base("ice", "db", "orders");
-        second
-            .resolve_or_insert(second_key, || Ok(local_binding()))
-            .expect("second binding");
-        assert_ne!(first_digest, second.stable_digest_material());
-    }
-
-    #[test]
     fn sqlx2_binding_loader_receives_the_token_published_by_the_store() {
         let store = QueryTableBindingStore::try_new().expect("store");
         let key = QueryTableBindingKey::strict_base("ice", "db", "orders");
@@ -1772,13 +1747,12 @@ mod tests {
     #[test]
     fn mv_rewrite_snapshot_keeps_the_same_name_current_binding_independent() {
         use novarocks_connector_types::{
-            ConnectorControlRuntimeId, ConnectorInstanceId, ConnectorTableIdentity,
-            ConnectorTableObjectId,
+            CatalogName, ConnectorControlRuntimeId, ConnectorTableIdentity, ConnectorTableObjectId,
         };
 
         let store = QueryTableBindingStore::try_new().expect("store");
         let table = ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
             namespace: "analytics".into(),
             table: "orders_mv".into(),
         };

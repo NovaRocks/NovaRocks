@@ -16,5 +16,5 @@ path = "src/main.rs"
 novarocks-system-test-runner = { path = ".." }
 
 [package.metadata.novarocks.test]
-runtime-inputs = ["target/debug/build/novarocks-test-support-*/out/novarocks-test-monitor"]
+runtime-inputs = []
 env-inputs = []

@@ -102,6 +102,7 @@ pub(crate) fn wire_roots(
             scope: Some(wire::RootScope {
                 kind: Some(match root.scope {
                     RootScope::Port(port) => wire::root_scope::Kind::Port(port),
+                    RootScope::AggregateCallback(i) => wire::root_scope::Kind::AggregateCallback(i),
                     RootScope::AllPorts => wire::root_scope::Kind::AllPorts(
                         novarocks_proto::physical_control_v2::Empty {},
                     ),

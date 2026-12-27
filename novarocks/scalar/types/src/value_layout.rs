@@ -1045,7 +1045,7 @@ mod tests {
         };
         assert!(Arc::ptr_eq(retained, &item));
         for invalid in [
-            DataType::List(Arc::new(Field::new("provider_item", DataType::Utf8, true))),
+            DataType::List(Arc::new(Field::new("connector_item", DataType::Utf8, true))),
             DataType::List(Arc::new(
                 Field::new("item", DataType::Utf8, true).with_metadata(
                     std::collections::HashMap::<String, String>::from([(

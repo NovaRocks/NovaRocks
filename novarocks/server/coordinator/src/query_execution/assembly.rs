@@ -204,9 +204,8 @@ fn align_typed_root_array(
     })
 }
 
-/// ResultBufferSink::accepts_encoded_column explicitly retains Int32 string
-/// dictionaries (Utf8 or LargeUtf8). This is a result-boundary carrier rule;
-/// it neither broadens generic type compatibility nor hydrates the column.
+/// The fixture keeps Int32 dictionaries encoded at the result boundary.
+/// Generic compatibility still uses the declared type and metadata.
 #[cfg(test)]
 fn result_string_dictionary_carrier(expected: &DataType, actual: &DataType) -> bool {
     match (expected, actual) {
@@ -321,9 +320,9 @@ mod tests {
             fragment_id,
             instance_index: 0,
             task_key: UniqueId::new(92_000, instance_lo),
-            backend_idx: 0,
+            worker_index: 0,
             endpoint: RuntimeEndpoint::new("10.0.0.2", 9030).unwrap(),
-            scan_ranges: BTreeMap::new(),
+            scan_nodes: Vec::new(),
         }
     }
 
@@ -343,7 +342,7 @@ mod tests {
             root_fragment_id: 7,
             by_fragment: BTreeMap::from([(3, Vec::new()), (7, vec![placement(7, 7)])]),
             root_task_key: UniqueId::new(92_000, 7),
-            root_backend_idx: 0,
+            root_worker_index: 0,
         };
         assert!(
             validate_scheduling_placements(&empty)
@@ -355,7 +354,7 @@ mod tests {
             root_fragment_id: 7,
             by_fragment: BTreeMap::from([(7, vec![placement(8, 7)])]),
             root_task_key: UniqueId::new(92_000, 7),
-            root_backend_idx: 0,
+            root_worker_index: 0,
         };
         let error =
             validate_scheduling_placements(&drift).expect_err("placement id drift must fail");
@@ -435,7 +434,7 @@ mod tests {
         let ty = super::super::attempt_plan_facts::declared_test_value(
             DataType::Binary,
             false,
-            D::Bitmap,
+            D::Percentile,
         )
         .unwrap();
         let field = Arc::new(Field::new("wire", DataType::Binary, false).with_metadata(
@@ -462,7 +461,7 @@ mod tests {
             Arc::new(ChunkSchema::try_new(vec![slot]).unwrap()),
         )
         .unwrap();
-        for domain in [D::Hll, D::Object, D::Percentile, D::Plain] {
+        for domain in [D::Object, D::Plain] {
             let output = PlanOutputColumn {
                 name: "declared".into(),
                 ty: super::super::attempt_plan_facts::declared_test_value(

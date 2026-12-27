@@ -15,9 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Runner-private object-store binding through the original FS factory.
+//! Selected fixture storage for SQL file operations and independent staging checks.
 
+use crate::config::FixtureStorageKind;
 use anyhow::{Context, Result, ensure};
+use novarocks_cluster_harness::isolated_iceberg_rest::oss::OssConfig;
 use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
 use novarocks_fs::{
     FileCancellation, FileIdentity, FileReadRange, FileResult, FsAccessHandle, FsAccessResolver,
@@ -202,4 +204,54 @@ pub(crate) fn canonical_fixture_s3(value: &str) -> Result<String> {
         "invalid fixture S3 location"
     );
     Ok(value.to_owned())
+}
+
+/// Use only the selected batch's storage. An inaccessible or incomplete
+/// listing cannot establish that the operation cleaned up staging files.
+pub(crate) fn verify_empty_staging(
+    storage: FixtureStorageKind,
+    environment: &std::collections::HashMap<String, String>,
+    locations: impl Iterator<Item = String>,
+    deadline: std::time::Instant,
+) -> Result<()> {
+    match storage {
+        FixtureStorageKind::NodeLocal => {
+            for location in locations {
+                ensure!(
+                    !OssConfig::prefix_has_files(&location, deadline)?,
+                    "unexpected object below staging prefix {location}"
+                );
+            }
+        }
+        FixtureStorageKind::Minio => {
+            let required = |key: &str| {
+                environment
+                    .get(key)
+                    .cloned()
+                    .with_context(|| format!("missing fixture input {key}"))
+            };
+            let storage = FixtureObjectStore::new(
+                required("AWS_S3_ENDPOINT")?,
+                required("AWS_S3_ACCESS_KEY_ID")?,
+                required("AWS_S3_SECRET_ACCESS_KEY")?,
+            )?;
+            let runtime = tokio::runtime::Builder::new_current_thread()
+                .enable_all()
+                .build()?;
+            for location in locations {
+                let has_files = runtime
+                    .block_on(async {
+                        let cancellation = FileCancellation::new();
+                        let access = storage.resolve(&location, &cancellation).await?;
+                        storage.has_files(&access, &location, &cancellation).await
+                    })
+                    .with_context(|| format!("LIST staging prefix {location}"))?;
+                ensure!(
+                    !has_files,
+                    "unexpected object below staging prefix {location}"
+                );
+            }
+        }
+    }
+    Ok(())
 }

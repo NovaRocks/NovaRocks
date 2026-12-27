@@ -23,8 +23,8 @@ use crate::persistence::{
 use bytes::Bytes;
 use novarocks_connector_api::connector::*;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceId,
-    ConnectorProviderBindingKey, ConnectorTableIdentity, ProviderBindingEpoch,
+    CatalogHandle, CatalogVersion, ConnectorError, CatalogName,
+    LocalConnectorBindingKey, ConnectorTableIdentity, LocalConnectorBindingEpoch,
 };
 use std::collections::BTreeMap;
 
@@ -58,10 +58,10 @@ fn fixture() -> (MvDocumentFixture, ConnectorPreparedCreateDocumentTarget) {
     (f, target)
 }
 fn prepare_target(f: &MvDocumentFixture) -> ConnectorPreparedCreateDocumentTarget {
-    let instance = ConnectorInstanceId::parse("ice").unwrap();
-    let owner = ConnectorProviderBindingKey {
-        instance_id: instance.clone(),
-        incarnation: ProviderBindingEpoch::from_bytes([1; 16]),
+    let selected_catalog_name = CatalogName::parse("ice").unwrap();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: selected_catalog_name.clone(),
+        incarnation: LocalConnectorBindingEpoch::from_bytes([1; 16]),
     };
     let mut unique = BTreeMap::new();
     for binding in &f.interpretation.target.fields {
@@ -85,10 +85,10 @@ fn prepare_target(f: &MvDocumentFixture) -> ConnectorPreparedCreateDocumentTarge
         .collect();
     ConnectorPreparedCreateDocumentTarget::try_new(
         owner,
-        CatalogHandle::new(instance.clone(), CatalogVersion::from_bytes([2; 32])),
+        CatalogHandle::new(selected_catalog_name.clone(), CatalogVersion::from_bytes([2; 32])),
         novarocks_connector_types::testkit::connector_mutation_operation_id(),
         ConnectorTableIdentity {
-            instance_id: instance,
+            catalog_name: selected_catalog_name,
             namespace: "sales".into(),
             table: "mv".into(),
         },
@@ -117,7 +117,7 @@ fn with_fields(
         target.sort_order_version().clone(),
         fields,
         target.partition_fields().to_vec(),
-        target.provider_token().clone(),
+        target.connector_token().clone(),
     )
 }
 fn create(
@@ -190,7 +190,7 @@ fn keyed_create_preserves_exact_prepared_versions_and_full_definition_identity()
     }
 }
 #[test]
-fn keyed_create_binds_by_identity_in_the_providers_own_column_order() {
+fn keyed_create_binds_by_identity_in_the_connectors_own_column_order() {
     let (f, target) = fixture();
     let reversed = target
         .fields()
@@ -200,7 +200,7 @@ fn keyed_create_binds_by_identity_in_the_providers_own_column_order() {
         .map(|(i, v)| {
             ConnectorPreparedCreateFieldBinding::try_new(
                 i as u32,
-                v.provider_field_id().clone(),
+                v.connector_field_id().clone(),
                 v.name().to_string(),
                 v.source_type().clone(),
                 v.nullable(),
@@ -248,8 +248,8 @@ fn prepared_target_refuses_duplicate_and_non_dense_request_ordinals() {
         with_fields(
             &target,
             vec![
-                field(0, target.fields()[0].provider_field_id().clone()),
-                field(0, target.fields()[1].provider_field_id().clone())
+                field(0, target.fields()[0].connector_field_id().clone()),
+                field(0, target.fields()[1].connector_field_id().clone())
             ]
         )
         .is_err()
@@ -258,8 +258,8 @@ fn prepared_target_refuses_duplicate_and_non_dense_request_ordinals() {
         with_fields(
             &target,
             vec![
-                field(0, target.fields()[0].provider_field_id().clone()),
-                field(2, target.fields()[1].provider_field_id().clone())
+                field(0, target.fields()[0].connector_field_id().clone()),
+                field(2, target.fields()[1].connector_field_id().clone())
             ]
         )
         .is_err()

@@ -86,11 +86,11 @@ pub(super) fn runtime_filter_consumer_contract(
     let id = execution::RuntimeFilterBindingId::new(static_consumer.binding_id());
     let channel = execution::RuntimeFilterChannelId::new(static_consumer.channel_id());
     let contract = runtime_filter_contract(static_consumer.contract())?;
-    let runtime_contract = match (static_consumer.activation(), static_consumer.reduction()) {
-        (lp::FilterConsumerActivation::BlockingSnapshot, lp::FilterReduction::SetUnion) => {
+    let runtime_contract = match static_consumer.activation() {
+        lp::FilterConsumerActivation::BlockingSnapshot => {
             execution::RuntimeFilterConsumerContract::membership_blocking(id, channel, contract)
         }
-        (lp::FilterConsumerActivation::NonBlockingLive { late_apply }, reduction) => {
+        lp::FilterConsumerActivation::NonBlockingLive { late_apply } => {
             let late_apply = match late_apply {
                 lp::FilterLateApplyGranularity::Row => {
                     execution::RuntimeFilterLateApplyGranularity::Row
@@ -108,34 +108,18 @@ pub(super) fn runtime_filter_consumer_contract(
                     execution::RuntimeFilterLateApplyGranularity::File
                 }
             };
-            match reduction {
-                lp::FilterReduction::SetUnion => {
+            match contract {
+                execution::RuntimeFilterExecutionContract::Membership(_) => {
                     execution::RuntimeFilterConsumerContract::membership_live(
                         id, channel, late_apply, contract,
                     )
                 }
-                lp::FilterReduction::TightenOrderedBound => {
+                execution::RuntimeFilterExecutionContract::Ordered(_) => {
                     execution::RuntimeFilterConsumerContract::ordered_live(
                         id, channel, late_apply, contract,
                     )
                 }
-                lp::FilterReduction::MergeTopKSummary { k } => {
-                    execution::RuntimeFilterConsumerContract::top_k_live(
-                        id,
-                        channel,
-                        late_apply,
-                        k.get(),
-                        contract,
-                    )
-                }
             }
-        }
-        _ => {
-            return Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::ContractMismatch,
-                "local program runtime filter consumer activation/reduction mismatch",
-            )
-            .into());
         }
     }?;
     Ok(runtime_contract)
@@ -149,25 +133,12 @@ pub(super) fn runtime_filter_producer(
     let id = execution::RuntimeFilterBindingId::new(producer.binding_id());
     let channel = execution::RuntimeFilterChannelId::new(producer.channel_id());
     let contract = runtime_filter_contract(producer.contract())?;
-    let result = match (producer.kind(), producer.reduction()) {
-        (lp::FilterProducerKind::Membership, lp::FilterReduction::SetUnion) => {
+    let result = match producer.kind() {
+        lp::FilterProducerKind::Membership => {
             execution::RuntimeFilterProducerContract::membership(id, channel, contract)
         }
-        (lp::FilterProducerKind::FinalDomain, lp::FilterReduction::SetUnion) => {
-            execution::RuntimeFilterProducerContract::final_domain(id, channel, contract)
-        }
-        (lp::FilterProducerKind::OrderedBound, lp::FilterReduction::TightenOrderedBound) => {
+        lp::FilterProducerKind::OrderedBound => {
             execution::RuntimeFilterProducerContract::ordered_bound(id, channel, contract)
-        }
-        (lp::FilterProducerKind::TopKSummary, lp::FilterReduction::MergeTopKSummary { k }) => {
-            execution::RuntimeFilterProducerContract::top_k_summary(id, channel, k.get(), contract)
-        }
-        _ => {
-            return Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::ContractMismatch,
-                "local program runtime filter producer kind/reduction mismatch",
-            )
-            .into());
         }
     };
     result.map_err(execution::RuntimeFilterFailure::from)

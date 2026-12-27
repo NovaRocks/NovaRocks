@@ -24,11 +24,13 @@ use crate::query_execution::{
     mv_assembly::activation_cpu::MvWriteActivationOriginal,
 };
 use crate::wake::StatusIntakeWake;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     api::StatementBackendHealthFailure, cancellation::QueryCancellationView,
     execution_error::ExecutionFailureInput,
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
+use novarocks_query_results::ResultWindowAlias;
 use std::{
     sync::Arc,
     task::{Context, Poll},
@@ -38,7 +40,7 @@ use std::{
 /// A failed physical exit is health evidence, never a successful business result.
 #[derive(Clone, Debug)]
 pub(crate) enum MvTurnFailure {
-    Admission(WorkError),
+    Admission(StatementError),
     Cpu(Arc<ExecutionFailureInput>),
     Health(StatementBackendHealthFailure),
 }
@@ -79,7 +81,7 @@ impl Original {
 pub(crate) struct MvRefreshTurnCustody {
     io: Arc<MvRefreshPreparationIo>,
     cpu: InternalResultCpu,
-    root: WorkScope,
+    root: StatementContext,
     window: ResultWindowAlias,
     cancellation: QueryCancellationView,
     runtime: tokio::runtime::Handle,
@@ -96,7 +98,7 @@ impl MvRefreshTurnCustody {
     pub(crate) fn new(
         io: Arc<MvRefreshPreparationIo>,
         cpu: InternalResultCpu,
-        root: WorkScope,
+        root: StatementContext,
         window: ResultWindowAlias,
         cancellation: QueryCancellationView,
         runtime: tokio::runtime::Handle,
@@ -201,7 +203,7 @@ impl MvRefreshTurnCustody {
                 self.waiting_io = false;
             }
             if self.job.is_none() {
-                let source = match self.cpu.provider_creator_source(&self.root) {
+                let source = match self.cpu.connector_creator_source(&self.root) {
                     Ok(source) => source,
                     Err(error) => return self.fail(MvTurnFailure::Admission(error)),
                 };
@@ -264,7 +266,7 @@ impl MvRefreshTurnCustody {
                 Original::Preparation(_) => self.waiting_io = true,
             }
             // A completed named I/O edge makes one subsequent pure turn
-            // eligible. It never executes Provider work on the CPU worker.
+            // eligible. It never executes Connector work on the CPU worker.
         }
     }
     pub(crate) fn preparation_original(&self) -> &Arc<MvRefreshPreparationOriginal> {

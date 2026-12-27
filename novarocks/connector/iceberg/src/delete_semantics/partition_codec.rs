@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Lossless provider-private transport of stored partition values.
+//! Lossless connector-private transport of stored partition values.
 //!
 //! This is not Iceberg's external JSON value format. Its floating-point bit
 //! representation preserves NaN, infinities and signed zero; byte arrays do
 //! not depend on a hexadecimal formatter. The independently pinned spec and
-//! schema supply field order and types. The private provider revision cuts
+//! schema supply field order and types. The private connector revision cuts
 //! old payloads rather than interpreting a second tuple representation.
 
 use serde::{Deserialize, Serialize};

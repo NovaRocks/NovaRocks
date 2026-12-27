@@ -18,17 +18,76 @@
 //! HashJoin: Shuffle / Broadcast / Colocate.
 
 use crate::column_id::ColumnId;
+use crate::compiler::SqlCompileError;
 use crate::optimizer::operator::{
     JoinDistribution, PhysicalHashJoinEqCondition, PhysicalHashJoinOp,
 };
 use crate::optimizer::property::{DistributionSpec, HashSource, OrderingSpec, PhysicalPropertySet};
 use crate::optimizer::scalar::ScalarArena;
 use arrow::datatypes::DataType;
+use novarocks_scalar_types::CompileCheckpoints;
 
 use super::{
     ChildRequirementAlternative, DeriveOutput, DeriveRequired, PropertyAlternativeKind,
     scalar_expr_to_column_id,
 };
+
+/// One actual comparison at a position in the two delivered hash tuples.
+/// The ordinal keeps all non-operand facts on their original comparison.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) struct PartitionKeyBinding {
+    pub comparison: usize,
+    pub columns: [ColumnId; 2],
+}
+
+// Design: ADR-0420 (docs/adr/ADR-0420-bind-partition-keys-before-costing-pruned-joins.md)
+/// Each child already satisfied its own request (including any equivalent
+/// column proof). Pair the requests first: a delivered operand need not occur
+/// in the original condition at all.
+pub(crate) fn partition_key_bindings(
+    arena: &ScalarArena,
+    keys: &[PhysicalHashJoinEqCondition],
+    requested: &[PhysicalPropertySet],
+    delivered: &[PhysicalPropertySet],
+    work: &mut CompileCheckpoints<'_>,
+) -> Result<Box<[PartitionKeyBinding]>, SqlCompileError> {
+    fn columns(
+        props: &[PhysicalPropertySet],
+        side: usize,
+        count: usize,
+    ) -> Result<&[ColumnId], String> {
+        props
+            .get(side)
+            .and_then(|prop| prop.distribution.hash_cols())
+            .filter(|cols| cols.len() == count)
+            .ok_or_else(|| format!("Partitioned join input {side} requires {count} hash keys"))
+    }
+    let left = columns(requested, 0, keys.len())?;
+    let right = columns(requested, 1, keys.len())?;
+    let actual_left = columns(delivered, 0, keys.len())?;
+    let actual_right = columns(delivered, 1, keys.len())?;
+    let mut unused = (0..keys.len()).collect::<Vec<_>>();
+    let mut bindings = Vec::with_capacity(keys.len());
+    for (i, (&l, &r)) in left.iter().zip(right).enumerate() {
+        work.step()?;
+        let offset = unused[i..]
+            .iter()
+            .position(|&ordinal| {
+                let key = &keys[ordinal];
+                scalar_expr_to_column_id(arena, key.left) == Some(l)
+                    && scalar_expr_to_column_id(arena, key.right) == Some(r)
+            })
+            .ok_or_else(|| {
+                format!("No unused join comparison for partition key {i} ({l:?}, {r:?})")
+            })?;
+        unused[i..=i + offset].rotate_right(1);
+        bindings.push(PartitionKeyBinding {
+            comparison: unused[i],
+            columns: [actual_left[i], actual_right[i]],
+        });
+    }
+    Ok(bindings.into_boxed_slice())
+}
 
 pub(crate) fn join_execution_distribution_for_alternative(
     alt_kind: &PropertyAlternativeKind,
@@ -47,20 +106,6 @@ pub(crate) fn join_execution_distribution_for_alternative(
     }
 }
 
-/// Join types whose output rows are streamed from the left side intact —
-/// the join only filters/augments by attaching right-side data on a per-
-/// row basis. For these, output distribution follows the left child.
-///
-/// For RightOuter / RightSemi / RightAnti / FullOuter the output is NOT
-/// preserved-left (see hash_join.rs derive_output's else branch).
-fn preserves_left(jk: &crate::common::JoinKind) -> bool {
-    use crate::common::JoinKind::*;
-    matches!(
-        jk,
-        Inner | LeftOuter | LeftSemi | LeftAnti | LeftMark { .. } | Cross
-    )
-}
-
 fn shuffle_source(arena: &ScalarArena, keys: &[PhysicalHashJoinEqCondition]) -> HashSource {
     if keys.iter().any(|key| {
         novarocks_scalar_types::contains_variant(arena.value_type(key.left).value_type())
@@ -69,24 +114,6 @@ fn shuffle_source(arena: &ScalarArena, keys: &[PhysicalHashJoinEqCondition]) -> 
     } else {
         HashSource::ShuffleJoin
     }
-}
-
-fn shuffle_join_column_ids(
-    arena: &ScalarArena,
-    eq_conditions: &[PhysicalHashJoinEqCondition],
-) -> Vec<ColumnId> {
-    let mut cols = Vec::new();
-    for eq in eq_conditions {
-        let (Some(left_col), Some(right_col)) = (
-            scalar_expr_to_column_id(arena, eq.left),
-            scalar_expr_to_column_id(arena, eq.right),
-        ) else {
-            continue;
-        };
-        cols.push(left_col);
-        cols.push(right_col);
-    }
-    cols
 }
 
 fn shuffle_join_side_column_ids(
@@ -183,7 +210,10 @@ fn aligned_shuffle_keys(
     else {
         return fallback();
     };
-    if *source != shuffle_source(arena, eq_conditions) {
+    let join_source = shuffle_source(arena, eq_conditions);
+    if *source != join_source
+        && !(join_source == HashSource::ShuffleJoin && *source == HashSource::ShuffleSet)
+    {
         return fallback();
     }
 
@@ -226,7 +256,7 @@ fn aligned_shuffle_keys(
     (aligned_left, aligned_right)
 }
 
-fn hash_join_only_shuffle(join_type: crate::common::JoinKind) -> bool {
+pub(in crate::optimizer) fn hash_join_only_shuffle(join_type: crate::common::JoinKind) -> bool {
     use crate::common::JoinKind::*;
     matches!(join_type, RightOuter | RightSemi | RightAnti | FullOuter)
 }
@@ -234,40 +264,6 @@ fn hash_join_only_shuffle(join_type: crate::common::JoinKind) -> bool {
 fn hash_join_only_broadcast(join_type: crate::common::JoinKind) -> bool {
     use crate::common::JoinKind::*;
     matches!(join_type, NullAwareLeftAnti | LeftMark { .. })
-}
-
-/// Given a set of column ids representing a HashPartitioned key, and the
-/// join's `eq_conditions`, return the input extended with the
-/// equivalence-class partner from each matching eq pair.
-///
-/// Rationale: after `JOIN ON L = R`, output rows satisfy `L == R`, so the
-/// output can expose both ids as equivalent hash keys for downstream
-/// source-aware distribution checks. G4 keeps the source on the enriched
-/// distribution; it does not rely on the old global containAll rule.
-fn expand_with_eq_equivalents(
-    arena: &ScalarArena,
-    cols: &[ColumnId],
-    eq_conditions: &[PhysicalHashJoinEqCondition],
-) -> Vec<ColumnId> {
-    let mut out: Vec<ColumnId> = cols.to_vec();
-    for eq in eq_conditions {
-        if eq.facts.has_private_columns() {
-            continue;
-        }
-        let (Some(lc), Some(rc)) = (
-            scalar_expr_to_column_id(arena, eq.left),
-            scalar_expr_to_column_id(arena, eq.right),
-        ) else {
-            continue;
-        };
-        if out.contains(&lc) && !out.contains(&rc) {
-            out.push(rc);
-        }
-        if out.contains(&rc) && !out.contains(&lc) {
-            out.push(lc);
-        }
-    }
-    out
 }
 
 impl DeriveRequired for PhysicalHashJoinOp {
@@ -286,18 +282,8 @@ impl DeriveRequired for PhysicalHashJoinOp {
                     .child_props
             }
             JoinDistribution::Broadcast => {
-                // Do NOT propagate the parent's HashPartitioned requirement
-                // into the LEFT child. Pushing HashPart([X]) down can place
-                // a Distribution enforcer over a child whose logical scope
-                // does not contain X (after JoinCommutativity swaps children
-                // or when the parent's required col is the RIGHT side of an
-                // eq pair — `orient_eq_pair` cannot distinguish these when
-                // both children share a column name like `c0`). Instead,
-                // rely on `derive_output`'s eq-equivalent enrichment to let
-                // the join's output satisfy the parent natively; if not,
-                // the optimizer places a single Distribution enforcer ON
-                // TOP of the join, where every column the parent named is
-                // in scope.
+                // The parent may name a build column outside the probe's scope.
+                // Keep its natural partition and enforce any unmet request above.
                 vec![PhysicalPropertySet::any(), PhysicalPropertySet::gather()]
             }
             JoinDistribution::Colocate => {
@@ -325,128 +311,26 @@ impl PhysicalHashJoinOp {
         distribution
     }
 
-    fn preserve_left_output_distribution(
-        &self,
-        scalars: &ScalarArena,
-        children: &[&PhysicalPropertySet],
-    ) -> PhysicalPropertySet {
-        let left = children
-            .first()
-            .copied()
-            .cloned()
-            .unwrap_or_else(PhysicalPropertySet::any);
-        let distribution = match left.distribution {
-            DistributionSpec::HashPartitioned {
-                cols,
-                source: HashSource::ShuffleAgg,
-            } => DistributionSpec::hash_partitioned(
-                if self.join_type == crate::common::JoinKind::Inner {
-                    expand_with_eq_equivalents(scalars, &cols, self.condition.keys())
-                } else {
-                    // Outer NULL extension and semi/anti projection do not
-                    // publish an equality between both input keys.
-                    cols
-                },
-                HashSource::ShuffleAgg,
-            ),
-            DistributionSpec::HashPartitioned {
-                source: HashSource::ShuffleJoin,
-                ..
-            } => DistributionSpec::Any,
-            other => other,
-        };
-        PhysicalPropertySet {
-            distribution: self.visible_distribution(distribution),
-            ordering: OrderingSpec::Any,
-        }
-    }
-
-    fn derive_shuffle_output(
-        &self,
-        scalars: &ScalarArena,
-        children: &[&PhysicalPropertySet],
-    ) -> PhysicalPropertySet {
+    fn inherited_output(&self, children: &[&PhysicalPropertySet]) -> PhysicalPropertySet {
         use crate::common::JoinKind::*;
-        if self
-            .condition
-            .keys()
-            .iter()
-            .any(|key| key.match_relation == novarocks_scalar_types::JoinKeyMatch::JsonCanonical)
-        {
-            return PhysicalPropertySet::any();
-        }
-        // Only an inner join publishes equality between both output keys.
-        // A preserved side keeps its chosen child's actual partition facts,
-        // including the key order aligned for the parent's requirements.
-        let preserved_side = match self.join_type {
-            Inner
-                if self
-                    .condition
-                    .keys()
-                    .iter()
-                    .any(|key| key.facts.has_private_columns()) =>
-            {
-                match self.build_side {
-                    crate::optimizer::operator::HashJoinBuildSide::Right => 0,
-                    crate::optimizer::operator::HashJoinBuildSide::Left => 1,
-                }
-            }
-            Inner => {
-                let cols = if shuffle_join_keys_are_supported(scalars, self.condition.keys()) {
-                    shuffle_join_column_ids(scalars, self.condition.keys())
-                } else {
-                    Vec::new()
-                };
-                return PhysicalPropertySet {
-                    distribution: if cols.is_empty() {
-                        DistributionSpec::Any
-                    } else {
-                        DistributionSpec::hash_partitioned(
-                            cols,
-                            shuffle_source(scalars, self.condition.keys()),
-                        )
-                    },
-                    ordering: OrderingSpec::Any,
-                };
-            }
+        use crate::optimizer::operator::HashJoinBuildSide;
+
+        // Equality can justify reusing a partition, but never changes the
+        // number, order or source of the hash inputs.
+        let side = match self.join_type {
+            Inner => match self.build_side {
+                HashJoinBuildSide::Right => 0,
+                HashJoinBuildSide::Left => 1,
+            },
             LeftOuter | LeftSemi | LeftAnti | NullAwareLeftAnti | LeftMark { .. } => 0,
             RightOuter | RightSemi | RightAnti => 1,
             FullOuter | Cross => return PhysicalPropertySet::any(),
         };
-        let distribution = match children
-            .get(preserved_side)
-            .map(|child| &child.distribution)
-        {
-            Some(distribution @ DistributionSpec::HashPartitioned { .. }) => distribution.clone(),
-            _ => DistributionSpec::Any,
-        };
         PhysicalPropertySet {
-            distribution: self.visible_distribution(distribution),
+            distribution: children
+                .get(side)
+                .map_or(DistributionSpec::Any, |child| child.distribution.clone()),
             ordering: OrderingSpec::Any,
-        }
-    }
-
-    fn derive_broadcast_output(
-        &self,
-        scalars: &ScalarArena,
-        children: &[&PhysicalPropertySet],
-    ) -> PhysicalPropertySet {
-        if preserves_left(&self.join_type) {
-            self.preserve_left_output_distribution(scalars, children)
-        } else {
-            PhysicalPropertySet::any()
-        }
-    }
-
-    fn derive_colocate_output(
-        &self,
-        scalars: &ScalarArena,
-        children: &[&PhysicalPropertySet],
-    ) -> PhysicalPropertySet {
-        if preserves_left(&self.join_type) {
-            self.preserve_left_output_distribution(scalars, children)
-        } else {
-            PhysicalPropertySet::any()
         }
     }
 
@@ -455,15 +339,75 @@ impl PhysicalHashJoinOp {
         scalars: &ScalarArena,
         children: &[&PhysicalPropertySet],
         alt_kind: &PropertyAlternativeKind,
+        visible: &[ColumnId],
+        bindings: &[PartitionKeyBinding],
     ) -> PhysicalPropertySet {
-        match alt_kind {
-            PropertyAlternativeKind::BroadcastJoin => {
-                self.derive_broadcast_output(scalars, children)
+        let inherited = match alt_kind {
+            PropertyAlternativeKind::BroadcastJoin | PropertyAlternativeKind::ShuffleJoin => {
+                self.inherited_output(children)
             }
-            PropertyAlternativeKind::ShuffleJoin => self.derive_shuffle_output(scalars, children),
             PropertyAlternativeKind::SingletonJoin => PhysicalPropertySet::gather(),
             PropertyAlternativeKind::Default => self.derive_output(scalars, children),
+        };
+        self.describe_output(scalars, inherited, visible, bindings)
+    }
+
+    /// Replace only hidden probe positions. Keep order and multiplicity,
+    /// including when several positions end up referring to the same column.
+    fn describe_output(
+        &self,
+        scalars: &ScalarArena,
+        mut provided: PhysicalPropertySet,
+        visible: &[ColumnId],
+        bindings: &[PartitionKeyBinding],
+    ) -> PhysicalPropertySet {
+        let DistributionSpec::HashPartitioned { cols, source } = &mut provided.distribution else {
+            return provided;
+        };
+        let algorithm = source.algorithm();
+        let probe = self.build_side.probe_ordinal();
+        let build = self.build_side.input_ordinal();
+        let keys = self.condition.keys();
+        for col in cols {
+            if visible.contains(col) {
+                continue;
+            }
+            if self.join_type != crate::common::JoinKind::Inner || self.condition.is_null_aware() {
+                return PhysicalPropertySet::any();
+            }
+            let replacement = (0..keys.len()).find_map(|index| {
+                let (key, columns) = if bindings.is_empty() {
+                    // Broadcast uses the comparisons in their original order.
+                    let key = &keys[index];
+                    (
+                        key,
+                        [
+                            scalar_expr_to_column_id(scalars, key.left)?,
+                            scalar_expr_to_column_id(scalars, key.right)?,
+                        ],
+                    )
+                } else {
+                    let binding = &bindings[index];
+                    (&keys[binding.comparison], binding.columns)
+                };
+                (columns[probe] == *col
+                    && visible.contains(&columns[build])
+                    && !key.facts.has_private_columns()
+                    && novarocks_physical_plan::join_partition_keys_interchangeable(
+                        algorithm,
+                        key.match_relation,
+                        key.null_safe,
+                        scalars.value_type(key.left),
+                        scalars.value_type(key.right),
+                    ))
+                .then_some(columns[build])
+            });
+            let Some(replacement) = replacement else {
+                return PhysicalPropertySet::any();
+            };
+            *col = replacement;
         }
+        provided
     }
 
     fn broadcast_required_alternative() -> ChildRequirementAlternative {
@@ -579,16 +523,23 @@ impl PhysicalHashJoinOp {
 impl DeriveOutput for PhysicalHashJoinOp {
     fn derive_output(
         &self,
-        scalars: &ScalarArena,
+        _scalars: &ScalarArena,
         children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
         match self.distribution {
             JoinDistribution::Unknown => {
                 panic!("unknown join distribution should be resolved before property derivation")
             }
-            JoinDistribution::Shuffle => self.derive_shuffle_output(scalars, children),
-            JoinDistribution::Broadcast => self.derive_broadcast_output(scalars, children),
-            JoinDistribution::Colocate => self.derive_colocate_output(scalars, children),
+            JoinDistribution::Broadcast if hash_join_only_shuffle(self.join_type) => {
+                PhysicalPropertySet::any()
+            }
+            JoinDistribution::Shuffle
+            | JoinDistribution::Broadcast
+            | JoinDistribution::Colocate => {
+                let mut provided = self.inherited_output(children);
+                provided.distribution = self.visible_distribution(provided.distribution);
+                provided
+            }
             JoinDistribution::Singleton => PhysicalPropertySet::gather(),
         }
     }

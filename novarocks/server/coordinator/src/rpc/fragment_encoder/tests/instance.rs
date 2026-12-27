@@ -24,11 +24,10 @@ use super::super::instance;
 fn query_options_encoder_maps_every_query_wide_option() {
     let query_options = novarocks_execution::runtime::query_options::QueryOptions {
         query_max_run_time_ms: Some(60_000),
-        query_delivery_timeout: Some(30),
         enable_profile: true,
         runtime_profile_report_interval: Some(7),
         pipeline_dop: Some(8),
-        node_query_memory_limit_bytes: Some(1 << 20),
+        query_memory_limit_per_node_bytes: Some(1 << 20),
         runtime_filter_scan_wait_time_ms: Some(250),
         runtime_filter_wait_timeout_ms: Some(5_000),
 
@@ -49,10 +48,9 @@ fn query_options_encoder_maps_every_query_wide_option() {
     };
     let opts = instance::encode_query_options(&query_options);
     assert_eq!(opts.query_max_run_time_ms, Some(60_000));
-    assert_eq!(opts.query_delivery_timeout, 30);
     assert_eq!(opts.runtime_profile_report_interval, 7);
     assert_eq!(opts.pipeline_dop, 8);
-    assert_eq!(opts.node_query_memory_limit_bytes, Some(1 << 20));
+    assert_eq!(opts.query_memory_limit_per_node_bytes, Some(1 << 20));
     assert_eq!(opts.runtime_filter_wait_timeout_ms, Some(5_000));
     assert!(opts.enable_scan_datacache);
     assert_eq!(opts.datacache_evict_probability, Some(75));

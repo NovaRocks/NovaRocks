@@ -93,7 +93,7 @@ fn parquet_no_selected_groups_needs_no_decoder() {
         3,
         0,
     );
-    request.pruning.row_groups = Some(Vec::new());
+    request.row_groups = Some(Vec::new());
     let mut reader = open_file_reader(request).expect("open empty reader");
     assert_eq!(reader.reader_batch_rows(), None);
     assert!(reader.next_batch().expect("finished").is_none());

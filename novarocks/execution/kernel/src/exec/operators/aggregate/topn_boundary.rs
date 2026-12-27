@@ -360,6 +360,11 @@ impl<S: TopNBoundaryStorage> AggregateTopNBoundaryCore<S> {
         &self.contract
     }
 
+    #[cfg(test)]
+    pub(crate) fn observed_groups(&self) -> usize {
+        self.observed_group_count
+    }
+
     fn observe_controlled(
         &mut self,
         group_id: usize,

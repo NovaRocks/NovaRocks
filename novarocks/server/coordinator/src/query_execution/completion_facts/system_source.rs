@@ -29,31 +29,25 @@ use crate::mv::domain::iceberg_guard::inventory::PublicMvViewCursor;
 use novarocks_connector_types::{ConnectorCurrentView, ConnectorObjectKind, ConnectorViewIdentity};
 
 use crate::mv::domain::{
-    freshness::{
-        CurrentSourceCapture, CurrentSourceObservationError, observe_current_source_with_pin,
-        observe_current_sources,
-    },
-    lake_rebuild::current_from_storage_documents,
-    staged_create::{CurrentMetadataCapture, CurrentProjectionMetadataCpu},
+    lake_rebuild::current_from_storage_documents, staged_create::CurrentBindingMetadataCpu,
 };
 use crate::system_tables::{
-    CoordinatorSystemTableProvider, MaterializedViewFacts, MaterializedViewInventory,
-    MaterializedViewStateFacts, MetadataNames, MvStorageOrphanFacts, MvStorageOrphanInventory,
-    PinnedCatalogListing, RowStage, StatementSystemTableSource,
+    CoordinatorSystemTableProvider, ListingAccess, MaterializedViewFacts,
+    MaterializedViewInventory, MaterializedViewStateFacts, MetadataNames, MvStorageOrphanFacts,
+    MvStorageOrphanInventory, PinnedCatalogListing, RowStage, StatementSystemTableSource,
 };
 use crate::wake::NotifyWake;
 use novarocks_connector_api::connector::{
-    ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation, DiscoveryProjection,
-    DiscoveryRelationKind, ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorOperationControl, DiscoveredColumn, DiscoveredRelation,
+    DiscoveryProjection, DiscoveryRelationKind,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceId, ConnectorTableIdentity,
-    ConnectorTableObjectId,
+    CatalogName, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity, ConnectorTableObjectId,
 };
 use novarocks_mv::{
-    freshness::{MvReadFreshness, MvSourceObservation, MvSourceState},
+    freshness::MvReadFreshness,
     persistence::{
-        codec::{BindingDependency, BindingDocument, BindingOccurrence},
+        codec::{BindingDependency, BindingDocument},
         exact_revision::restore_persisted_object,
     },
 };
@@ -104,7 +98,6 @@ enum Response {
         Box<dyn OwnedMvInventory>,
         Result<Option<InventoryRow>, SystemTableError>,
     ),
-    Current(Result<Vec<MvSourceObservation>, SystemTableError>),
 }
 #[derive(Default)]
 struct IoState {
@@ -116,7 +109,7 @@ struct IoState {
     closing: bool,
     joined: bool,
     pins: BTreeMap<String, Arc<PinnedCatalogListing>>,
-    ports: BTreeMap<String, Arc<dyn ProviderMetadataCpuPort>>,
+    ports: BTreeMap<String, Arc<dyn ConnectorMetadataCpuPort>>,
     health: Option<StatementBackendHealthFailure>,
 }
 #[derive(Debug)]
@@ -154,14 +147,17 @@ fn health_error(health: StatementBackendHealthFailure) -> SystemTableError {
     )
     .into()
 }
-fn work_error(error: novarocks_workload_control::WorkError) -> SystemTableError {
+fn work_error(error: novarocks_query::statement_error::StatementError) -> SystemTableError {
     crate::system_tables::control_error(novarocks_scalar_types::CompileControlError::Source(
         novarocks_failure_types::SharedFailureCause::new(error),
     ))
 }
 fn sql_error(error: SystemTableError) -> SqlCompileError {
     match error {
-        SystemTableError::Provider(error) => {
+        SystemTableError::Access(error) => {
+            SqlCompileError::access(error, novarocks_sql_parser::SYNTHETIC)
+        }
+        SystemTableError::Connector(error) => {
             use std::error::Error;
             if let Some(cause) = error
                 .source()
@@ -195,7 +191,6 @@ pub(super) struct CoordinatorSystemTableFacts {
     // Strong custody of the original admitted I/O owner; context itself is weak.
     _io: Option<Arc<dyn novarocks_connector_api::connector::ConnectorIoAdmissionPort>>,
     io: Mutex<IoState>,
-    capture: Arc<CurrentMetadataCapture>,
     self_ref: std::sync::Weak<CoordinatorSystemTableFacts>,
     show: Mutex<Option<show::ShowFacts>>,
     resolving: tokio::sync::Mutex<()>,
@@ -215,13 +210,20 @@ impl Drop for OperationLoan<'_> {
     }
 }
 impl CoordinatorSystemTableFacts {
-    fn open_mv_inventory(
+    async fn open_mv_inventory(
         &self,
         kind: InventoryKind,
         keys: &SystemTableKeyConstraint,
     ) -> Result<InventoryBorrow, SystemTableError> {
         let source = self.self_ref.clone();
-        let catalog_names = self.catalog_names()?;
+        let mut catalog_names = self.catalog_names()?;
+        if matches!(kind, InventoryKind::Public { .. }) {
+            let access = self.access()?;
+            let visible = ListingAccess::new(&access, &self.scope.connector_context)
+                .catalogs(catalog_names.iter().cloned().collect())
+                .await?;
+            catalog_names.retain_visible(&visible);
+        }
         let inventory = Box::new(LakeMvInventory {
             source,
             keys: keys.clone(),
@@ -263,7 +265,6 @@ impl CoordinatorSystemTableFacts {
             notify: Arc::new(tokio::sync::Notify::new()),
             _io: io,
             io: Mutex::new(IoState::default()),
-            capture: crate::mv::domain::staged_create::new_current_metadata_capture(),
             self_ref: this.clone(),
             show: Mutex::new(None),
             resolving: tokio::sync::Mutex::const_new(()),
@@ -287,6 +288,25 @@ impl CoordinatorSystemTableFacts {
             )
         })
     }
+    /// INSERT and CTAS can first pin an external catalog while materializing
+    /// a system table. This is their final observation before writer lowering.
+    pub(super) async fn resolve_write_snapshots(
+        &self,
+        needs: &[SystemTableSnapshotNeed],
+    ) -> Result<Vec<SystemTableSnapshotFact>, SqlCompileError> {
+        let snapshots = self.resolve_system_tables(needs).await;
+        self.scope.bindings.seal_catalog_observations().await;
+        snapshots
+    }
+    fn catalog_application(
+        &self,
+    ) -> Result<&dyn novarocks_catalog::CatalogApplicationPort, SystemTableError> {
+        self.owners
+            .catalog_application
+            .as_deref()
+            .ok_or_else(|| SystemTableError::Internal("catalog application is unavailable".into()))
+    }
+
     fn pin(&self, catalog: &str) -> Result<Arc<PinnedCatalogListing>, SystemTableError> {
         {
             let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
@@ -304,12 +324,33 @@ impl CoordinatorSystemTableFacts {
             .require_catalog_observation_allowed()
             .map_err(SystemTableError::Internal)?;
         if self._io.is_none() {
-            return Err(work_error(novarocks_workload_control::WorkError::NotReady));
+            return Err(work_error(
+                novarocks_query::statement_error::StatementError::NotReady,
+            ));
         }
         let pin = crate::connector::metadata_binding_typed(
             self.owners.connector_control.as_ref(),
             catalog,
         )?;
+        // A named system relation was admitted during SQL binding. Independent
+        // inventory enumeration does not establish a statement catalog binding.
+        let name = &pin.binding().descriptor().catalog_name;
+        if self.scope.bindings.bound_catalog(name).is_some() {
+            let current = self
+                .catalog_application()?
+                .admit_catalog_configuration(name)
+                .require_ready(name)
+                .map_err(|error| SystemTableError::Internal(error.to_string()))?;
+            if pin.control_runtime_id() != current.control_runtime_id {
+                return Err(SystemTableError::Internal(
+                    "catalog generation changed while acquiring its planning pin".into(),
+                ));
+            }
+            self.scope
+                .bindings
+                .bind_catalog(&current.runtime)
+                .map_err(|error| SystemTableError::Internal(error.into()))?;
+        }
         let pin = Arc::new(PinnedCatalogListing::new(
             pin,
             self.scope.connector_context.clone(),
@@ -324,12 +365,12 @@ impl CoordinatorSystemTableFacts {
             state.pins.entry(catalog.to_owned()).or_insert(pin),
         ))
     }
-    fn factory(&self) -> Result<CurrentProjectionMetadataCpu, SystemTableError> {
+    fn factory(&self) -> Result<CurrentBindingMetadataCpu, SystemTableError> {
         let planning = self.planning()?;
-        Ok(CurrentProjectionMetadataCpu::business(
+        Ok(CurrentBindingMetadataCpu::business(
             self.owners
                 .blocking
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .map_err(work_error)?,
             self.scope.capacity.scope().clone(),
             self.scope.capacity.try_window_alias().map_err(work_error)?,
@@ -342,7 +383,7 @@ impl CoordinatorSystemTableFacts {
         &self,
         catalog: &str,
         pin: &PinnedCatalogListing,
-    ) -> Result<Arc<dyn ProviderMetadataCpuPort>, SystemTableError> {
+    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, SystemTableError> {
         {
             let state = self.io.lock().unwrap_or_else(|p| p.into_inner());
             if state.closing {
@@ -445,7 +486,6 @@ impl CoordinatorSystemTableFacts {
         };
         retained
             .or_else(|| foreign.then(|| self.unproven.clone()))
-            .or_else(|| self.capture.local_health_failure())
             .or_else(|| {
                 ports.iter().find_map(|p| p.local_failure()).map(|cause| {
                     StatementBackendHealthFailure::actual_exit_unproven(
@@ -458,15 +498,6 @@ impl CoordinatorSystemTableFacts {
     pub(super) async fn close(&self) -> Result<(), StatementBackendHealthFailure> {
         self.io.lock().unwrap_or_else(|p| p.into_inner()).closing = true;
         self.wait_progress().await;
-        loop {
-            let notified = self.notify.notified();
-            tokio::pin!(notified);
-            notified.as_mut().enable();
-            tokio::select! {
-                () = std::future::poll_fn(|cx| self.capture.poll_closed(cx)) => break,
-                () = &mut notified => {}
-            }
-        }
         let ports = self
             .io
             .lock()
@@ -575,7 +606,8 @@ struct LakeCatalogScope {
     schemas: MetadataNames,
     schema_index: usize,
     views: Option<PublicMvViewCursor>,
-    exact_index: usize,
+    visible: std::vec::IntoIter<ConnectorViewIdentity>,
+    exact_loaded: bool,
     orphans: Option<orphan_storage::NamespaceCandidates>,
 }
 
@@ -590,6 +622,33 @@ fn system_mv_document_error(
         | MvDocumentError::KeyedStorage(KeyedDocumentReadError::Invalid(error)) => error.into(),
         error => ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string()).into(),
     }
+}
+
+fn inventory_compile_error(error: SqlCompileError) -> SystemTableError {
+    use novarocks_scalar_types::CompileControlError as Control;
+    let control = match &error {
+        SqlCompileError::Cancelled => Some(Control::Cancelled),
+        SqlCompileError::DeadlineExceeded => Some(Control::DeadlineExceeded),
+        SqlCompileError::ResourceExhausted => Some(Control::ResourceExhausted),
+        SqlCompileError::Analyze(cause) => cause.control_error(),
+        _ => None,
+    };
+    if let Some(control) = control {
+        return crate::system_tables::control_error(control);
+    }
+    match error.source_failure() {
+        Some(cause) => match cause.downcast_ref::<ConnectorError>() {
+            Some(connector) => connector.clone().into(),
+            None => crate::system_tables::control_error(Control::Source(cause.clone())),
+        },
+        None => SystemTableError::Internal(error.to_string()),
+    }
+}
+
+fn unavailable_inventory_storage(error: &SystemTableError) -> bool {
+    matches!(error, SystemTableError::Connector(cause) if matches!(cause.kind(),
+        ConnectorErrorKind::NotFound | ConnectorErrorKind::Unsupported |
+        ConnectorErrorKind::PermissionDenied | ConnectorErrorKind::Unavailable))
 }
 
 fn lake_inventory_closed() -> SystemTableError {
@@ -607,11 +666,33 @@ fn unavailable_view_inventory_item(kind: ConnectorErrorKind) -> bool {
     )
 }
 
+// Check only public names before loading definitions, storage or state. The
+// orphan inventory instead requires the unfiltered reference graph.
+async fn retain_visible_views(
+    listing: &ListingAccess<'_>,
+    catalog: &str,
+    schema: &str,
+    views: &mut Vec<ConnectorViewIdentity>,
+) -> Result<(), SystemTableError> {
+    views.retain(|view| !novarocks_connector_api::connector::is_private_mv_table_name(&view.view));
+    let visible = listing
+        .tables(
+            catalog,
+            schema,
+            views.iter().map(|view| view.view.to_string()).collect(),
+        )
+        .await?;
+    views.retain(|view| visible.contains(view.view.as_ref()));
+    Ok(())
+}
+
 #[async_trait]
 impl OwnedMvInventory for LakeMvInventory {
     async fn next(&mut self) -> Result<Option<InventoryRow>, SystemTableError> {
         let source = self.source.upgrade().ok_or_else(lake_inventory_closed)?;
         let context = &source.scope.connector_context;
+        let access = source.access()?;
+        let listing = ListingAccess::new(&access, context);
         let window = source
             .scope
             .capacity
@@ -634,21 +715,28 @@ impl OwnedMvInventory for LakeMvInventory {
                     continue;
                 }
                 let pin = source.pin(catalog)?;
-                if pin.pin().binding().descriptor().provider_id.as_str() != "iceberg" {
+                if pin.pin().binding().descriptor().connector_name.as_str() != "iceberg" {
                     continue;
                 }
-                let schemas =
+                let mut schemas =
                     if let Some(SystemTableKeyValues::Values(values)) = self.keys.values_for(1) {
                         MetadataNames::copy(&window, context, || values.iter().map(|s| s.as_str()))?
                     } else {
                         pin.schema_names(&window).await?
                     };
+                if matches!(self.kind, InventoryKind::Public { .. }) {
+                    let visible = listing
+                        .schemas(catalog, schemas.iter().cloned().collect())
+                        .await?;
+                    schemas.retain_visible(&visible);
+                }
                 self.scopes = Some(LakeCatalogScope {
                     pin,
                     schemas,
                     schema_index: 0,
                     views: None,
-                    exact_index: 0,
+                    visible: Vec::new().into_iter(),
+                    exact_loaded: false,
                     orphans: None,
                 });
                 continue;
@@ -657,7 +745,7 @@ impl OwnedMvInventory for LakeMvInventory {
                 self.scopes = None;
                 continue;
             };
-            let catalog = scope.pin.pin().binding().descriptor().instance_id.clone();
+            let catalog = scope.pin.pin().binding().descriptor().catalog_name.clone();
             let typed_context = crate::connector::context_for_planning_pin_typed(
                 scope.pin.pin(),
                 context
@@ -673,6 +761,7 @@ impl OwnedMvInventory for LakeMvInventory {
                 if scope.orphans.is_none() {
                     scope.orphans = Some(
                         orphan_storage::namespace_candidates(
+                            &listing,
                             &scope.pin,
                             schema,
                             &typed_context,
@@ -692,45 +781,60 @@ impl OwnedMvInventory for LakeMvInventory {
                 scope.schema_index += 1;
                 continue;
             };
-            let identity =
-                if let Some(SystemTableKeyValues::Values(names)) = self.keys.values_for(2) {
-                    let name = names.iter().nth(scope.exact_index);
-                    scope.exact_index += 1;
-                    name.map(|name| ConnectorViewIdentity {
-                        instance_id: catalog.clone(),
-                        namespace: schema.as_str().into(),
-                        view: name.as_str().into(),
-                    })
-                } else {
-                    match scope
-                        .views
-                        .get_or_insert_with(|| PublicMvViewCursor::new(schema, &typed_context))
-                        .next(scope.pin.pin(), &typed_context)
-                        .await
-                    {
-                        Ok(identity) => identity,
-                        Err(error)
-                            if matches!(
-                                error.kind(),
-                                ConnectorErrorKind::Unsupported | ConnectorErrorKind::NotFound
-                            ) =>
-                        {
+            let Some(identity) = scope.visible.next() else {
+                let page =
+                    if let Some(SystemTableKeyValues::Values(names)) = self.keys.values_for(2) {
+                        if scope.exact_loaded {
                             None
+                        } else {
+                            scope.exact_loaded = true;
+                            Some(
+                                names
+                                    .iter()
+                                    .map(|name| ConnectorViewIdentity {
+                                        catalog_name: catalog.clone(),
+                                        namespace: schema.as_str().into(),
+                                        view: name.as_str().into(),
+                                    })
+                                    .collect(),
+                            )
                         }
-                        Err(error) => return Err(error.into()),
-                    }
-                };
-            let Some(identity) = identity else {
-                scope.views = None;
-                scope.exact_index = 0;
-                scope.schema_index += 1;
+                    } else {
+                        match scope
+                            .views
+                            .get_or_insert_with(|| {
+                                PublicMvViewCursor::new(
+                                    schema,
+                                    novarocks_connector_api::connector::ConnectorListingMode::Page(
+                                        None,
+                                    ),
+                                )
+                            })
+                            .next_page(scope.pin.pin(), &typed_context)
+                            .await
+                        {
+                            Ok(page) => page,
+                            Err(error)
+                                if matches!(
+                                    error.kind(),
+                                    ConnectorErrorKind::Unsupported | ConnectorErrorKind::NotFound
+                                ) =>
+                            {
+                                None
+                            }
+                            Err(error) => return Err(error.into()),
+                        }
+                    };
+                if let Some(mut page) = page {
+                    retain_visible_views(&listing, catalog.as_str(), schema, &mut page).await?;
+                    scope.visible = page.into_iter();
+                } else {
+                    scope.views = None;
+                    scope.exact_loaded = false;
+                    scope.schema_index += 1;
+                }
                 continue;
             };
-            if novarocks_connector_api::connector::is_mv_storage_table_name(&identity.view)
-                || novarocks_connector_api::connector::is_aggregate_state_table_name(&identity.view)
-            {
-                continue;
-            }
             let observed =
                 observe_public_view(scope.pin.pin(), identity, typed_context, None).await;
             let public = match observed {
@@ -812,7 +916,10 @@ impl CoordinatorSystemTableFacts {
                 .clone()
                 .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?),
         )?;
-        let mut views = PublicMvViewCursor::new(schema, &context);
+        let mut views = PublicMvViewCursor::new(
+            schema,
+            novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+        );
         while !expected.is_empty() {
             let identity = match views.next(pin.pin(), &context).await {
                 Ok(Some(identity)) => identity,
@@ -859,7 +966,7 @@ impl CoordinatorSystemTableFacts {
                 Ok(_) => {}
                 Err(error) => {
                     let error = system_mv_document_error(error);
-                    if !matches!(&error, SystemTableError::Provider(error) if unavailable_view_inventory_item(error.kind()))
+                    if !matches!(&error, SystemTableError::Connector(error) if unavailable_view_inventory_item(error.kind()))
                     {
                         return Err(error);
                     }
@@ -873,104 +980,47 @@ impl CoordinatorSystemTableFacts {
 impl CoordinatorSystemTableFacts {
     async fn qualified_mv_freshness(
         &self,
+        pin: &PinnedCatalogListing,
+        public: &ConnectorCurrentView,
         current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     ) -> Result<&'static str, SystemTableError> {
-        let public = &current.public_view;
-        let Some(publication) = current.servable_publication() else {
-            return Ok("STALE");
-        };
-        if publication
-            .refresh_state
-            .as_ref()
-            .is_none_or(|state| state.view_version_id != public.version.version_id)
-        {
-            return Ok("STALE");
-        }
-        if self.owners.view_read_functions.is_none() {
-            return Ok("UNKNOWN");
-        }
-        let catalog = CoordinatorCatalogFacts::new(self.owners.clone(), self.scope.clone());
-        let qualified = catalog
-            .qualify_indexed_view_storage(public)
-            .await
-            .map_err(|error| {
-                use novarocks_scalar_types::CompileControlError as Control;
-                match error {
-                    SqlCompileError::Cancelled => {
-                        crate::system_tables::control_error(Control::Cancelled)
-                    }
-                    SqlCompileError::DeadlineExceeded => {
-                        crate::system_tables::control_error(Control::DeadlineExceeded)
-                    }
-                    SqlCompileError::ResourceExhausted => {
-                        crate::system_tables::control_error(Control::ResourceExhausted)
-                    }
-                    error => match error.source_failure() {
-                        Some(cause) => ConnectorError::from_domain(
-                            ConnectorErrorKind::Unavailable,
-                            cause.clone(),
-                        )
-                        .into(),
-                        None => SystemTableError::Internal(error.to_string()),
-                    },
-                }
-            })?;
-        self.scope.connector_context.check_active()?;
-        if qualified.is_some_and(|qualified| {
-            qualified.freshness == MvReadFreshness::Exact
-                && &qualified.current.public_view == public
-                && qualified.current.view.object_id == current.view.object_id
-                && qualified.current.publication_revision == current.publication_revision
-                && qualified.current.publication_snapshot == current.publication_snapshot
-                && qualified.current.scan_snapshot == current.scan_snapshot
-        }) {
-            return Ok("FRESH");
-        }
+        use crate::catalog_application::query_catalog::relation::project_view;
+        use novarocks_sql::analyze_error::AnalyzeErrorKind;
 
-        // A changed endpoint without a replace-only proof is stale for
-        // serving. A match without current field-use and row-visibility proof
-        // leaves freshness unknown.
-        let mut pins = BTreeMap::new();
-        for occurrence in &current.versions.binding_document.occurrences {
-            let catalog = &occurrence.catalog_at_binding;
-            if !pins.contains_key(catalog) {
-                pins.insert(catalog.clone(), self.pin(catalog)?);
-            }
-        }
-        let source = CurrentSources {
-            pins,
-            factory: self.factory()?,
-            capture: Arc::clone(&self.capture),
-            observer: Arc::clone(&self.owners.mv_storage_observation),
-        };
-        let occurrences = &current.versions.binding_document.occurrences;
-        let observed = match observe_current_sources(
-            &source,
-            occurrences,
-            &self.scope.connector_context,
+        self.scope.connector_context.check_active()?;
+        // Use the public definition and S already loaded for this row. A fresh
+        // name lookup can see a concurrent publication under the same V UUID.
+        let view = project_view(
+            public.metadata.clone()?,
+            pin.pin().clone(),
+            &ConnectorTableIdentity {
+                catalog_name: public.identity.catalog_name.clone(),
+                namespace: public.identity.namespace.clone(),
+                table: public.identity.view.clone(),
+            },
         )
-        .await
-        {
-            Ok(observed) => observed,
-            Err(error) => {
-                let error = error.into_connector();
-                if matches!(
-                    error.kind(),
-                    ConnectorErrorKind::Cancelled
-                        | ConnectorErrorKind::DeadlineExceeded
-                        | ConnectorErrorKind::ResourceExhausted
-                ) {
-                    return Err(error.into());
-                }
-                tracing::debug!(%error, "Current MV source evidence is unavailable during freshness inventory");
-                return Ok("UNKNOWN");
+        .map_err(|error| inventory_compile_error(error.into_compile()))?;
+        let catalog = CoordinatorCatalogFacts::new(self.owners.clone(), self.scope.clone());
+        let result = catalog
+            .qualify_inventory_storage(current, &view.definition)
+            .await;
+        self.scope.connector_context.check_active()?;
+        match result {
+            Ok(MvReadFreshness::Exact) => Ok("FRESH"),
+            Ok(MvReadFreshness::Stale { .. } | MvReadFreshness::Ineligible(_)) => Ok("STALE"),
+            Ok(MvReadFreshness::Unavailable) => Ok("UNKNOWN"),
+            Err(SqlCompileError::Analyze(cause))
+                if cause.control_error().is_none()
+                    && matches!(
+                        cause.kind(),
+                        AnalyzeErrorKind::PermissionDenied
+                            | AnalyzeErrorKind::UnavailableImplementation
+                    ) =>
+            {
+                tracing::warn!(view = ?public.identity, %cause, "Cannot assess materialized view freshness");
+                Ok("UNKNOWN")
             }
-        };
-        use novarocks_mv::freshness::{MvPublicationFreshness, mv_publication_freshness};
-        match mv_publication_freshness(Some(&publication.inputs), occurrences, &observed) {
-            Ok(MvPublicationFreshness::Stale) => Ok("STALE"),
-            Ok(MvPublicationFreshness::Fresh) => Ok("UNKNOWN"),
-            Err(error) => Err(SystemTableError::Internal(error.to_string())),
+            Err(error) => Err(inventory_compile_error(error)),
         }
     }
 
@@ -983,20 +1033,20 @@ impl CoordinatorSystemTableFacts {
         states: bool,
     ) -> Result<Option<MaterializedViewFacts>, SystemTableError> {
         use novarocks_mv::{
+            management::MvListedManageability,
             persistence::keyed_documents::MvKeyedDocumentProjection,
-            readiness::MvListedManageability,
         };
         let ConnectorObjectKind::MaterializedView { storage_table } = &public.kind else {
             return Ok(None);
         };
         let mut row = MaterializedViewFacts {
-            catalog: public.identity.instance_id.as_str().to_owned(),
+            catalog: public.identity.catalog_name.as_str().to_owned(),
             schema: public.identity.namespace.to_string(),
             name: public.identity.view.to_string(),
             storage_catalog: storage_table
                 .catalog
                 .as_deref()
-                .or(Some(public.identity.instance_id.as_str()))
+                .or(Some(public.identity.catalog_name.as_str()))
                 .map(str::to_owned),
             storage_schema: match storage_table.namespace.as_ref() {
                 [name] => Some(name.to_string()),
@@ -1018,8 +1068,6 @@ impl CoordinatorSystemTableFacts {
             unavailable: false,
             manageability: None,
             qualified_freshness: None,
-            occurrences: Vec::new(),
-            publication: None,
             state: None,
         };
         if let Err(error) = &public.metadata {
@@ -1060,6 +1108,9 @@ impl CoordinatorSystemTableFacts {
                 Err(error) => {
                     let error = system_mv_document_error(error);
                     self.scope.connector_context.check_active()?;
+                    if freshness && !unavailable_inventory_storage(&error) {
+                        return Err(error);
+                    }
                     row.unavailable = true;
                     row.manageability = Some(MvListedManageability::Unavailable(error.to_string()));
                     return Ok(Some(row));
@@ -1080,7 +1131,9 @@ impl CoordinatorSystemTableFacts {
             Ok(current) => current,
             Err(error) => {
                 let error = system_mv_document_error(error);
-                if matches!(&error, SystemTableError::Provider(cause) if matches!(cause.kind(),
+                self.scope.connector_context.check_active()?;
+                if (freshness && !unavailable_inventory_storage(&error))
+                    || matches!(&error, SystemTableError::Connector(cause) if matches!(cause.kind(),
                     ConnectorErrorKind::Cancelled | ConnectorErrorKind::DeadlineExceeded | ConnectorErrorKind::ResourceExhausted))
                 {
                     return Err(error);
@@ -1091,7 +1144,8 @@ impl CoordinatorSystemTableFacts {
             }
         };
         if freshness {
-            row.qualified_freshness = Some(self.qualified_mv_freshness(&current).await?);
+            row.qualified_freshness =
+                Some(self.qualified_mv_freshness(pin, &public, &current).await?);
         }
         if states {
             if row.manageability.is_none()
@@ -1134,7 +1188,7 @@ impl CoordinatorSystemTableFacts {
 }
 
 fn validate_current_mv_storage_properties(
-    provider: &dyn novarocks_connector_api::connector::ConnectorMetadata,
+    connector: &dyn novarocks_connector_api::connector::ConnectorMetadata,
     original: &novarocks_connector_api::connector::ConnectorTableMetadata,
     definition: &novarocks_connector_types::ConnectorViewDefinition,
     context: &ConnectorRequestContext,
@@ -1157,45 +1211,26 @@ fn validate_current_mv_storage_properties(
         });
         types.push(column.value_type.value_type().clone());
     }
-    provider.validate_mv_storage_properties(original, &columns, &types, context)
+    connector.validate_mv_storage_properties(original, &columns, &types, context)
 }
 
-struct CurrentSources {
-    pins: BTreeMap<String, Arc<PinnedCatalogListing>>,
-    factory: CurrentProjectionMetadataCpu,
-    capture: Arc<CurrentMetadataCapture>,
-    observer: Arc<dyn MvStorageObservationPort>,
-}
-#[async_trait]
-impl CurrentSourceCapture for CurrentSources {
-    async fn observe(
-        &self,
-        table: novarocks_connector_types::ConnectorTableIdentity,
-        context: &ConnectorRequestContext,
-    ) -> Result<MvSourceState, CurrentSourceObservationError> {
-        let pin = self
-            .pins
-            .get(table.instance_id.as_str())
-            .expect("selected original source catalog");
-        observe_current_source_with_pin(
-            pin.pin(),
-            self.observer.as_ref(),
-            &self.factory,
-            &self.capture,
-            table,
-            context,
-        )
-        .await
-    }
-}
 #[async_trait]
 impl StatementSystemTableSource for CoordinatorSystemTableFacts {
+    fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError> {
+        statement_access(&self.owners, &self.scope)
+            .map_err(|error| SystemTableError::Internal(error.to_string()))
+    }
+
+    fn query_id(&self) -> Option<&str> {
+        let planning = self.scope.planning.as_ref()?;
+        Some(planning.cancellation.decision()?.query_id().as_ref())
+    }
+
     fn runtime_metadata(&self) -> Option<crate::system_tables::RuntimeMetadataObservation<'_>> {
         self.owners.runtime_metadata.as_deref().map(|metadata| {
             crate::system_tables::RuntimeMetadataObservation {
                 metadata,
                 capacity: &self.scope.capacity,
-                principal: self.scope.query_observer_principal.as_deref(),
             }
         })
     }
@@ -1204,12 +1239,14 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
 
         let window = self.scope.capacity.try_window_alias().map_err(work_error)?;
-        let registry = self.owners.catalog_service.registry().read().map_err(|_| {
-            SystemTableError::Internal("catalog declaration registry lock poisoned".into())
-        })?;
+        let names = self
+            .catalog_application()?
+            .current_catalog_names()
+            .map_err(|error| SystemTableError::Internal(error.to_string()))?;
         MetadataNames::copy(&window, &self.scope.connector_context, || {
-            registry
-                .names()
+            names
+                .iter()
+                .map(|name| name.as_str())
                 .filter(|name| !matches!(*name, DEFAULT_CATALOG | SYSTEM_CATALOG))
                 .chain([DEFAULT_CATALOG, SYSTEM_CATALOG])
         })
@@ -1236,7 +1273,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
                 .pin()
                 .binding()
                 .descriptor()
-                .provider_id
+                .connector_name
                 .as_str()
                 == "iceberg")
     }
@@ -1254,7 +1291,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             .clone()
             .with_metadata_cpu(self.metadata_cpu(catalog, &pin)?);
         let view = ConnectorViewIdentity {
-            instance_id: pin.pin().binding().descriptor().instance_id.clone(),
+            catalog_name: pin.pin().binding().descriptor().catalog_name.clone(),
             namespace: schema.into(),
             view: name.into(),
         };
@@ -1288,7 +1325,7 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             let mut show = self.show.lock().unwrap_or_else(|p| p.into_inner());
             if let Some(facts) = show.as_mut()
                 && facts.relation.as_ref().is_some_and(|cached| {
-                    cached.identity.instance_id.as_str() == catalog
+                    cached.identity.catalog_name.as_str() == catalog
                         && cached.identity.namespace.as_ref() == schema
                         && cached.identity.table.as_ref() == name
                         && kind.is_none_or(|kind| cached.kind == kind)
@@ -1359,8 +1396,8 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
             };
             return Ok(Some(DiscoveredRelation {
                 identity: ConnectorTableIdentity {
-                    instance_id: ConnectorInstanceId::try_from_canonical(catalog)
-                        .expect("the built-in default catalog is a valid instance id"),
+                    catalog_name: CatalogName::try_from_canonical(catalog)
+                        .expect("the built-in default catalog is a valid catalog name"),
                     namespace: schema,
                     table: name,
                 },
@@ -1493,14 +1530,17 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         keys: &SystemTableKeyConstraint,
         _: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        Ok(Box::new(self.open_mv_inventory(
-            InventoryKind::Public {
-                freshness,
-                definition,
-                states: false,
-            },
-            keys,
-        )?))
+        Ok(Box::new(
+            self.open_mv_inventory(
+                InventoryKind::Public {
+                    freshness,
+                    definition,
+                    states: false,
+                },
+                keys,
+            )
+            .await?,
+        ))
     }
 
     async fn materialized_view_states(
@@ -1508,14 +1548,17 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         keys: &SystemTableKeyConstraint,
         _: &ConnectorRequestContext,
     ) -> Result<Box<dyn MaterializedViewInventory>, SystemTableError> {
-        Ok(Box::new(self.open_mv_inventory(
-            InventoryKind::Public {
-                freshness: false,
-                definition: false,
-                states: true,
-            },
-            keys,
-        )?))
+        Ok(Box::new(
+            self.open_mv_inventory(
+                InventoryKind::Public {
+                    freshness: false,
+                    definition: false,
+                    states: true,
+                },
+                keys,
+            )
+            .await?,
+        ))
     }
 
     async fn mv_storage_orphans(
@@ -1524,7 +1567,8 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         _: &ConnectorRequestContext,
     ) -> Result<Box<dyn MvStorageOrphanInventory>, SystemTableError> {
         Ok(Box::new(
-            self.open_mv_inventory(InventoryKind::OrphanStorage, keys)?,
+            self.open_mv_inventory(InventoryKind::OrphanStorage, keys)
+                .await?,
         ))
     }
 
@@ -1551,38 +1595,6 @@ impl StatementSystemTableSource for CoordinatorSystemTableFacts {
         }))?;
         let Response::Names(result) = self.receive().await else {
             panic!("original MV dependency response");
-        };
-        result
-    }
-    async fn current_sources(
-        &self,
-        occurrences: &[BindingOccurrence],
-        _: &ConnectorRequestContext,
-    ) -> Result<Vec<MvSourceObservation>, SystemTableError> {
-        let mut pins = BTreeMap::new();
-        for occurrence in occurrences {
-            let catalog = &occurrence.catalog_at_binding;
-            if !pins.contains_key(catalog) {
-                pins.insert(catalog.clone(), self.pin(catalog)?);
-            }
-        }
-        let source = CurrentSources {
-            pins,
-            factory: self.factory()?,
-            capture: Arc::clone(&self.capture),
-            observer: Arc::clone(&self.owners.mv_storage_observation),
-        };
-        let occurrences = occurrences.to_vec();
-        let context = self.scope.connector_context.clone();
-        self.install(Box::pin(async move {
-            Response::Current(
-                observe_current_sources(&source, &occurrences, &context)
-                    .await
-                    .map_err(|e| e.into_connector().into()),
-            )
-        }))?;
-        let Response::Current(result) = self.receive().await else {
-            panic!("original Current source response");
         };
         result
     }
@@ -1631,7 +1643,7 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
             .self_ref
             .upgrade()
             .expect("same original snapshot source");
-        let provider =
+        let connector =
             CoordinatorSystemTableProvider::new(Arc::clone(&self.owners.system_relations), source);
         let mut facts = Vec::with_capacity(needs.len());
         for need in needs {
@@ -1645,7 +1657,7 @@ impl SystemTableSnapshotFactPort for CoordinatorSystemTableFacts {
             .map_err(sql_error)?;
             let snapshot = match need.statement_relation() {
                 Some(kind) => self.snapshot_show(kind, &request).await,
-                None => provider.snapshot(&request).await,
+                None => connector.snapshot(&request).await,
             }
             .map_err(sql_error)?;
             facts.push(

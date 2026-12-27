@@ -46,7 +46,7 @@ pub(crate) struct PublicDropStorage {
 pub(super) fn drop_mv_not_found(
     target: &MvTarget,
     kind: Option<ConnectorObjectKind>,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     use novarocks_failure_types::connector_reason::CatalogDdlFailure;
     let name = format!(
         "{}.{}.{}",
@@ -76,9 +76,9 @@ impl ControlSource {
         body: &mut Body,
         planning: &ConnectorControlPlanningPin,
         if_exists: bool,
-    ) -> Result<(), MvProviderFailure> {
+    ) -> Result<(), MvConnectorFailure> {
         let identity = ConnectorViewIdentity {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             namespace: self.target.namespace().into(),
             view: self.target.name().into(),
         };
@@ -104,7 +104,7 @@ impl ControlSource {
         }
         let Some(view) = current else {
             let table = ConnectorTableIdentity {
-                instance_id: identity.instance_id,
+                catalog_name: identity.catalog_name,
                 namespace: identity.namespace,
                 table: identity.view,
             };
@@ -167,10 +167,31 @@ impl ControlSource {
 
     pub(super) async fn retire_public_drop_storage(&self, body: &Body) {
         let drop = body.public_drop.as_ref().expect("exact public DROP");
+        let planning = body.planning.as_ref().expect("exact public DROP pin");
+        let ports = &body.input.ports;
+        ports.rewrite().index.clear_if_view(
+            crate::mv::domain::rewrite_prep::admitted_runtime(
+                ports.catalog_application(),
+                &drop.view.identity.catalog_name,
+            ),
+            planning.control_runtime_id(),
+            &drop.view.identity,
+            drop.view.version.uuid,
+        );
+        #[cfg(novarocks_dev_controls)]
+        if let Some(c) = ports
+            .rewrite()
+            .controls
+            .as_ref()
+            .and_then(|m| m.index.as_ref())
+            && c.observes(&drop.view.identity.catalog_name)
+        {
+            c.event("drop",serde_json::json!({"catalog":drop.view.identity.catalog_name.as_str(),"view":drop.view.identity.view.as_ref(),
+                "uuid":uuid::Uuid::from_bytes(drop.view.version.uuid),"entries":c.entries(&ports.rewrite().index)}));
+        }
         let Some(storage) = &drop.storage else {
             return;
         };
-        let planning = body.planning.as_ref().expect("exact public DROP pin");
         let context = self
             .call
             .receiving
@@ -187,24 +208,6 @@ impl ControlSource {
             Err(error) => {
                 tracing::warn!(view = ?drop.view.identity, detail = %error.message(), "MV DROP could not verify the public name before private cleanup");
                 return;
-            }
-        }
-        if self.requests.selected() {
-            let readiness = body
-                .input
-                .ports
-                .readiness()
-                .in_requests(self.requests.clone());
-            if let Err(error) = readiness
-                .retire_storage_projection(
-                    self.operation,
-                    &storage.result,
-                    &storage.object,
-                    Some(drop.view.version.uuid),
-                )
-                .await
-            {
-                tracing::warn!(table = ?storage.result, %error, "MV DROP could not retire its storage projection");
             }
         }
         let documents = match planning.derive_document_storage_lease() {
@@ -254,9 +257,9 @@ pub(crate) async fn observed_drop_storage(
     context: ConnectorRequestContext,
 ) -> Result<Option<PublicDropStorage>, novarocks_mv::persistence::documents::MvDocumentError> {
     use crate::catalog_application::query_catalog::relation::{
-        NamedViewStorage, observe_drop_storage,
+        NamedViewStorage, observe_storage_ownership,
     };
-    let storage = observe_drop_storage(planning, public, context.clone()).await?;
+    let storage = observe_storage_ownership(planning, public, context.clone()).await?;
     match storage {
         NamedViewStorage::Foreign(table) => {
             let observed = planning
@@ -302,7 +305,7 @@ pub(crate) async fn public_name_no_longer_owns_storage(
     planning: &ConnectorControlPlanningPin,
     public: &ConnectorCurrentView,
     context: ConnectorRequestContext,
-) -> Result<bool, MvProviderFailure> {
+) -> Result<bool, MvConnectorFailure> {
     let current = crate::catalog_application::query_catalog::relation::observe_public_view(
         planning,
         public.identity.clone(),
@@ -324,7 +327,7 @@ pub(crate) async fn public_drop_aggregate(
         ConnectorTableObjectId,
         ConnectorMvTablePurgeCondition,
     )>,
-    MvProviderFailure,
+    MvConnectorFailure,
 > {
     use novarocks_connector_api::connector::{
         AGGREGATE_STATE_DOCUMENT_OWNER, AGGREGATE_STATE_OWNER_SLOT, ConnectorSlotName,
@@ -393,13 +396,17 @@ async fn exact_purge(
     object: ConnectorTableObjectId,
     condition: ConnectorMvTablePurgeCondition,
     context: ConnectorRequestContext,
-) -> Result<(), MvProviderFailure> {
+) -> Result<(), MvConnectorFailure> {
     let mutation = documents
         .prepare_mv_table_purge(table, object, condition)
         .map_err(connector)?;
+    let id = ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes());
+    let context = context
+        .for_original_mv_cleanup(id, &mutation)
+        .map_err(connector)?;
     call.start(
         planning.derive_mutation_lease().map_err(connector)?,
-        ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
+        id,
         mutation,
         context,
     );
@@ -420,7 +427,7 @@ async fn exact_purge(
         })) => Ok(()),
         Some(Ok(ExternalMutationOutcome::CommitUnknown { failure, .. })) => Err(rekind(
             mutation_failure(failure.clone()),
-            MvProviderFailureKind::CommitUnknown,
+            MvConnectorFailureKind::CommitUnknown,
         )),
         Some(Ok(
             ExternalMutationOutcome::KnownUncommitted { failure, .. }
@@ -434,6 +441,6 @@ async fn exact_purge(
     }
 }
 
-fn mutation_failure(failure: ConnectorMutationFailure) -> MvProviderFailure {
+fn mutation_failure(failure: ConnectorMutationFailure) -> MvConnectorFailure {
     super::mutation(failure)
 }

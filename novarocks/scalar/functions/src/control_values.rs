@@ -421,7 +421,7 @@ fn visit_indexed_value_offset_range(
 
 /// Widen permissive nested field nullability through the existing structural
 /// projection. This keeps source bytes and row coordinates under their owner.
-pub(crate) fn normalize_indexed_value_in(
+pub fn normalize_indexed_value_in(
     source: &ArrayRef,
     target: &DataType,
     host: Arc<dyn crate::AggregateStateAllocator>,
@@ -497,7 +497,7 @@ pub(crate) fn normalize_indexed_value_in(
     retain_source_backing(projected, &source_owner, control)
 }
 
-pub(crate) fn assemble_indexed_values_in(
+pub fn assemble_indexed_values_in(
     result_type: &DataType,
     sources: &[Option<&ArrayRef>],
     choices: &[Option<(usize, usize)>],

@@ -70,11 +70,14 @@ pub enum StatementKind {
     CommentMaterializedView,
     AlterMaterializedViewRefresh,
     AlterMaterializedViewProperties,
+    MaterializedViewExecute,
     PauseMaterializedViewRefresh,
     ResumeMaterializedViewRefresh,
     RepartitionMaterializedView,
     RefreshMaterializedView,
     ExplainMaterializedViewRefresh,
+    SetViewAuthorization,
+    SetMaterializedViewAuthorization,
     CreateView,
     DropView,
     ShowCreateView,
@@ -156,11 +159,14 @@ impl StatementKind {
             | Self::RenameMaterializedView
             | Self::CommentMaterializedView
             | Self::AlterMaterializedViewRefresh
+            | Self::MaterializedViewExecute
             | Self::AlterMaterializedViewProperties
             | Self::PauseMaterializedViewRefresh
             | Self::ResumeMaterializedViewRefresh
             | Self::RepartitionMaterializedView
             | Self::RefreshMaterializedView
+            | Self::SetViewAuthorization
+            | Self::SetMaterializedViewAuthorization
             | Self::CreateView
             | Self::DropView
             | Self::Insert

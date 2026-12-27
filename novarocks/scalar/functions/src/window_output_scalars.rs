@@ -24,13 +24,13 @@ use crate::{AggregateStateAllocator, KernelFailure};
 use arrow_array::ArrayRef;
 use std::sync::Arc;
 
-pub(crate) struct WindowOutputScalars {
+pub struct WindowOutputScalars {
     values: Vec<Option<V>>,
     charge: OpaqueRetainedCharge,
     heap_bytes: usize,
 }
 impl WindowOutputScalars {
-    pub(crate) fn try_new(
+    pub fn try_new(
         rows: usize,
         host: Arc<dyn AggregateStateAllocator>,
         work: &mut EvaluationCheckpoints<'_>,
@@ -58,7 +58,7 @@ impl WindowOutputScalars {
             heap_bytes: 0,
         })
     }
-    pub(crate) fn push_original_read(
+    pub fn push_original_read(
         &mut self,
         values: &ArrayRef,
         row: usize,
@@ -98,10 +98,10 @@ impl WindowOutputScalars {
         work.step()?;
         Ok(())
     }
-    pub(crate) fn values(&self) -> &[Option<V>] {
+    pub fn values(&self) -> &[Option<V>] {
         &self.values
     }
-    pub(crate) fn into_parts(self) -> (Vec<Option<V>>, OpaqueRetainedCharge) {
+    pub fn into_parts(self) -> (Vec<Option<V>>, OpaqueRetainedCharge) {
         (self.values, self.charge)
     }
 }

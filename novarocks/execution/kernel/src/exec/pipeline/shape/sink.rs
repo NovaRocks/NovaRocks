@@ -53,12 +53,16 @@ pub trait SinkKernel: Send {
     fn start(&self) -> TransformStart {
         TransformStart::NeedInput
     }
+    fn upstream_wait(&self) -> ExecutionResult<Option<super::super::step::WaitFact>> {
+        Ok(None)
+    }
     fn admission(
         &self,
         _ctx: &mut DriverStep<'_>,
         _input: &RawInput,
     ) -> ExecutionResult<Option<AdmissionNext>> {
-        Ok(None)
+        self.upstream_wait()
+            .map(|wait| wait.map(AdmissionNext::Wait))
     }
     fn consume(
         &mut self,
@@ -117,6 +121,9 @@ impl<K: SinkKernel> TransformKernel for K {
     }
     fn start(&self) -> TransformStart {
         SinkKernel::start(self)
+    }
+    fn upstream_wait(&self) -> ExecutionResult<Option<super::super::step::WaitFact>> {
+        SinkKernel::upstream_wait(self)
     }
     fn admission(
         &self,

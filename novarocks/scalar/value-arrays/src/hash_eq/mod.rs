@@ -26,11 +26,12 @@ use crate::{
 };
 use std::{alloc::Layout, convert::Infallible};
 mod key;
+pub(crate) use key::order;
 pub use key::{
     BoundKeyArray, BoundKeyPair, JsonKeyInput, JsonKeyStorage, KeyHash, KeyLookup,
-    KeyPreparationFailure, KeyRows, KeyWriter, PreparedKeyOperations, RetainedKeyChild,
-    RetainedKeyContents, RetainedKeyValue, VariantLeafComparison, VariantLeafHash,
-    VariantLeafWriter,
+    KeyPreparationFailure, KeyRows, KeyWriter, PreparedKeyOperations, ProbeLeaf, ProbeLeafHash,
+    RetainedKeyChild, RetainedKeyContents, RetainedKeyValue, VariantLeafComparison,
+    VariantLeafHash, VariantLeafWriter, trino_map_slot,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

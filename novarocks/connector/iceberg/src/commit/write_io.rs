@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned physical Iceberg writer I/O.
+//! Connector-owned physical Iceberg writer I/O.
 
 use std::borrow::Cow;
 use std::cmp::Ordering;
@@ -36,7 +36,7 @@ use parquet::file::statistics::{Statistics, ValueStatistics};
 use crate::access_binding::IcebergReadBinding;
 use crate::commit::report::IcebergColumnStats;
 
-/// Parquet facts returned to the provider's writer report adapter.
+/// Parquet facts returned to the connector's writer report adapter.
 pub struct ParquetWriteResult {
     pub file_size: u64,
     pub split_offsets: Option<Vec<i64>>,
@@ -522,7 +522,7 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn local_parquet_write_returns_provider_stats() {
+    async fn local_parquet_write_returns_connector_stats() {
         let runtime = tokio::runtime::Handle::current();
         let binding = IcebergReadBinding::new(
             None,
@@ -587,7 +587,7 @@ mod tests {
         let float_bits = [(-0.0f64).to_bits(), 0x7ff8_0000_0000_0007];
         let batch = RecordBatch::try_from_iter([
             ("payload", Arc::new(map) as ArrayRef),
-            ("largeint_carrier", Arc::new(carrier)),
+            ("fixed_carrier", Arc::new(carrier)),
             (
                 "sample",
                 Arc::new(Float64Array::from_iter_values(

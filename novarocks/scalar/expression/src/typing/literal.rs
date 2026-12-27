@@ -32,9 +32,9 @@ use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, FunctionValueType, Number, NumberError,
     ValueLogicalType,
 };
-use novarocks_sql_parser::ast;
+use novarocks_sql_parser::{ast, build};
 
-use super::{CarrierConversion, LiteralValue, TypingError, admit_syntax_constant};
+use super::{Conversion, LiteralValue, TypingError, admit_syntax_constant};
 
 // Pure literal author checks the actual allocation layout and compile work.
 // JSON owns its parser and output backing through the normal construction path.
@@ -114,7 +114,7 @@ pub enum LiteralEmission {
     Cast {
         input: TypedLiteral,
         declared_result: FunctionValueType,
-        conversion: CarrierConversion,
+        conversion: Conversion,
     },
 }
 
@@ -189,7 +189,21 @@ pub(super) fn type_literal(
             use super::declaration::{TypeDeclarationProblem, resolve_trino_type};
             use novarocks_scalar_types::TrinoCastMode;
 
-            let syntax = novarocks_sql_parser::build::simple_type(name);
+            let syntax = if name.eq_ignore_ascii_case("char") {
+                // Trino 484 uses Java String.length() before trimming trailing spaces.
+                // Only a literal infers this width. CAST(... AS CHAR) keeps its default.
+                let mut width = 0;
+                for _ in value.encode_utf16() {
+                    work.step()?;
+                    width += 1;
+                }
+                build::type_name(
+                    build::ident(name, false),
+                    vec![build::numeric_parameter(width)],
+                )
+            } else {
+                build::simple_type(name)
+            };
             let target =
                 resolve_trino_type(&syntax, false, work.control()).map_err(|error| match error
                     .problem
@@ -285,6 +299,22 @@ pub(super) fn type_literal(
                 .map(LiteralEmission::Direct);
             }
             let input = string_literal(context, value, ordinary_execution, work)?;
+            if target.logical_type() == ValueLogicalType::JsonPath {
+                // A typed string has the same demand and error boundary as
+                // the corresponding cast, including in an unselected branch.
+                let child = super::ChildTyping {
+                    value_type: input.value_type.clone(),
+                    constant: Some(input.constant.clone()),
+                    form: super::ChildForm::Other,
+                };
+                let conversion =
+                    super::conversion::coerce_argument(context, &child, &target, work)?;
+                return Ok(LiteralEmission::Cast {
+                    input,
+                    declared_result: target,
+                    conversion,
+                });
+            }
             let conversion = super::type_cast(
                 context,
                 &input.value_type,
@@ -295,7 +325,7 @@ pub(super) fn type_literal(
             return Ok(LiteralEmission::Cast {
                 input,
                 declared_result: conversion.target.clone(),
-                conversion,
+                conversion: Conversion::Cast(conversion),
             });
         }
         LiteralSyntax::Interval(interval) => {
@@ -509,7 +539,7 @@ mod tests {
         ));
         assert_eq!(current.get(), 0);
 
-        let catalog = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+        let catalog = crate::test_catalogue::bundle_metadata(&[&crate::test_catalogue::Json]);
         let context = TypingContext {
             catalog: &catalog,
             constant_policy: ConstantValidation::INPUT_DERIVED,

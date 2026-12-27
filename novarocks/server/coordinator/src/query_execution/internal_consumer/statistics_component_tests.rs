@@ -22,7 +22,7 @@ use crate::fixtures::recipe::{
     run_actual_statistics_case,
 };
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 use novarocks_query::{
     admitted_query_context::QueryResultCapacityBinding, cancellation::QueryCancellationView,
 };
@@ -52,18 +52,15 @@ fn typed_statistics_custody(
 ) -> (
     TypedStatisticsCustody,
     (
-        novarocks_workload_control::WorkloadControl,
-        novarocks_workload_control::WorkOwner,
-        novarocks_workload_control::ResultCapacityHandle,
+        novarocks_query::cancellation::deadlines::StatementService,
+        novarocks_query::cancellation::deadlines::StatementContext,
+        novarocks_query_results::QueryResults,
     ),
 ) {
     let control = super::domain_cpu::root_action_tests::root_control(cpu_owner);
-    let capacity = control.result_handles();
-    let (root, stage, retired) = admit_statistics_originals(&control);
-    (
-        TypedStatisticsCustody { root, retired },
-        (control, stage, capacity),
-    )
+    let capacity = control.results.clone();
+    let (root, stage) = admit_statistics_originals(&control);
+    (TypedStatisticsCustody { root }, (control, stage, capacity))
 }
 
 async fn run_case(case: Case) {
@@ -114,11 +111,11 @@ impl Drop for OriginalStatisticsCpuCause {
     }
 }
 // A finite typed phase Source, not an arbitrary Fn callback. The fixture uses
-// the same positive factory/offer/receipt and explicitly limits its Provider
-// substitution to this component; it proves no Provider IO profile.
+// the same positive factory/offer/receipt and explicitly limits its Connector
+// substitution to this component; it proves no Connector IO profile.
 struct OriginalStatisticsCpuPhase {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    epoch: novarocks_connector_types::ProviderBindingEpoch,
+    descriptor: novarocks_connector_types::CatalogConnectorBinding,
+    epoch: novarocks_connector_types::LocalConnectorBindingEpoch,
     calls: std::sync::atomic::AtomicUsize,
     panic: bool,
     cause_drops: Arc<std::sync::atomic::AtomicUsize>,
@@ -131,10 +128,10 @@ impl Drop for OriginalStatisticsCpuPhase {
     }
 }
 impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for OriginalStatisticsCpuPhase {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.descriptor
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.epoch
     }
     fn run_schema(&self) {
@@ -151,10 +148,10 @@ impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for OriginalS
 // Copying the lease's public identity cannot qualify another concrete factory.
 struct ForeignStatisticsCpuPhase(Arc<OriginalStatisticsCpuPhase>);
 impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for ForeignStatisticsCpuPhase {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         &self.0.descriptor
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.0.epoch
     }
     fn run_schema(&self) {
@@ -164,19 +161,17 @@ impl novarocks_connector_api::connector::StatisticsSchemaCpuSource for ForeignSt
 
 async fn original_statistics_scoped_cpu_case(panic: bool) {
     use novarocks_connector_api::connector::StatisticsCpuInput;
-    use novarocks_connector_types::{ConnectorInstanceDescriptor, ConnectorProviderId};
+    use novarocks_connector_types::{CatalogConnectorBinding, ConnectorName};
     use std::sync::atomic::{AtomicUsize, Ordering};
     let mut owner = InternalResultCpuOwner::try_new_for_test().unwrap();
     let (typed, (control, stage, capacity)) = typed_statistics_custody(&mut owner);
-    let scope = stage.scope();
-    let binding =
-        QueryResultCapacityBinding::from_internal_computation(&typed.root.owner.scope(), &stage)
-            .unwrap();
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("test").unwrap(),
-        instance_id: ConnectorInstanceId::parse("statistics_cpu_component").unwrap(),
+    let scope = stage.clone();
+    let binding = QueryResultCapacityBinding::internal(&typed.root.statement.clone()).unwrap();
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("test").unwrap(),
+        catalog_name: CatalogName::parse("statistics_cpu_component").unwrap(),
     };
-    let epoch = novarocks_connector_types::testkit::provider_binding_epoch();
+    let epoch = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let cause_drops = Arc::new(AtomicUsize::new(0));
     let source_drops = Arc::new(AtomicUsize::new(0));
     let phase = Arc::new(OriginalStatisticsCpuPhase {
@@ -195,7 +190,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
             descriptor,
             epoch,
             std::any::TypeId::of::<OriginalStatisticsCpuPhase>(),
-            QueryCancellationView::governed(scope.cancellation().unwrap(), None),
+            QueryCancellationView::governed(scope.cancellation(), None),
             tokio::runtime::Handle::current(),
             Arc::new(StatisticsCpuFixtureWake),
         )
@@ -213,7 +208,7 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     // A real generation refusal leaves the exact input at its original caller.
     let foreign = Arc::new(OriginalStatisticsCpuPhase {
         descriptor: phase.descriptor.clone(),
-        epoch: novarocks_connector_types::testkit::provider_binding_epoch(),
+        epoch: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         calls: AtomicUsize::new(0),
         panic: false,
         cause_drops: cause_drops.clone(),
@@ -263,7 +258,6 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
         assert_eq!(cause_drops.load(Ordering::SeqCst), 0);
         drop(phase);
         assert_eq!(source_drops.load(Ordering::SeqCst), 0);
-        assert!(!typed.retired.is_reclaimed().unwrap());
         // Test-only explicit disposal after actual join and same-health intake.
         // This does not set finished or issue a normal exit receipt.
         let disposition = fixture.take_joined_for_disposition(&observed).unwrap();
@@ -290,16 +284,12 @@ async fn original_statistics_scoped_cpu_case(panic: bool) {
     drop(port);
     drop(binding);
     drop(scope);
-    stage.complete();
-    assert!(typed.retired.is_reclaimed().unwrap());
-    typed.root.owner.complete();
-    typed.root.business.release();
+    drop(stage);
+    typed.root.statement.settle();
+
     drop(capacity);
-    control.close_admission();
-    assert!(
-        control.shutdown().is_ok(),
-        "same original WC must actually drain"
-    );
+    control.admission.close();
+    control.assert_idle();
     watchdog(
         "same original scoped CPU owner exits",
         owner.shutdown_until(Instant::now() + Duration::from_secs(5)),
@@ -315,4 +305,12 @@ async fn original_statistics_scoped_cpu_positive_receipt_and_refused_input_prese
 async fn original_statistics_scoped_cpu_panic_keeps_original_source_cause_and_window_until_disposition()
  {
     original_statistics_scoped_cpu_case(true).await;
+}
+
+#[tokio::test(flavor = "current_thread")]
+async fn cluster_memory_during_statistics_after_root_end_preserves_the_failure_and_aborts() {
+    use novarocks_failure_types::ClusterMemoryFailure::*;
+    for failure in [Pressure, UserLimit(1536), TotalLimit(1024)] {
+        run_actual_statistics_case(StatisticsRecipeCase::ClusterMemory(failure)).await;
+    }
 }

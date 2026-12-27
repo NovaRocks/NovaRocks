@@ -23,7 +23,7 @@
 
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog_types::naming::{resolve_catalog_namespace_name, resolve_catalog_table_name};
-use novarocks_connector_types::ConnectorProviderId;
+use novarocks_connector_types::ConnectorName;
 use novarocks_sql::semantic::ObjectName;
 
 /// Preserve typed virtual-target refusal before any external catalog lookup.
@@ -101,8 +101,8 @@ pub(crate) fn require_external_target(
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-pub struct TargetBackend {
-    pub provider_id: ConnectorProviderId,
+pub struct ResolvedTableTarget {
+    pub connector_name: ConnectorName,
     pub catalog: String,
     pub namespace: String,
     pub table: String,
@@ -155,12 +155,12 @@ pub fn resolve_table_target(
     name: &ObjectName,
     current_catalog: Option<&str>,
     current_database: &str,
-) -> Result<TargetBackend, TargetResolutionError> {
+) -> Result<ResolvedTableTarget, TargetResolutionError> {
     let resolved = resolve_catalog_table_name(
         name.parts.as_slice(),
         // The local session catalog is used only to identify virtual
         // targets. Missing external selection is rejected below, before
-        // any provider admission; it grants no default external target.
+        // any connector admission; it grants no default external target.
         Some(current_catalog.unwrap_or(DEFAULT_CATALOG_NAME)),
         current_database,
     )?;
@@ -170,9 +170,9 @@ pub fn resolve_table_target(
         return Err(missing_current_catalog_error("CREATE TABLE").into());
     }
 
-    let provider_id = require_catalog_admission(admission, &resolved.catalog)?;
-    Ok(TargetBackend {
-        provider_id,
+    let connector_name = require_catalog_admission(admission, &resolved.catalog)?;
+    Ok(ResolvedTableTarget {
+        connector_name,
         catalog: resolved.catalog,
         namespace: resolved.namespace,
         table: resolved.table,
@@ -184,12 +184,12 @@ pub fn resolve_existing_table_target(
     name: &ObjectName,
     current_catalog: Option<&str>,
     current_database: &str,
-) -> Result<TargetBackend, TargetResolutionError> {
+) -> Result<ResolvedTableTarget, TargetResolutionError> {
     let resolved = resolve_catalog_table_name(
         name.parts.as_slice(),
         // The local session catalog is used only to identify virtual
         // targets. Missing external selection is rejected below, before
-        // any provider admission; it grants no default external target.
+        // any connector admission; it grants no default external target.
         Some(current_catalog.unwrap_or(DEFAULT_CATALOG_NAME)),
         current_database,
     )?;
@@ -199,9 +199,9 @@ pub fn resolve_existing_table_target(
         return Err(missing_current_catalog_error("Table operation").into());
     }
 
-    let provider_id = require_catalog_admission(admission, &resolved.catalog)?;
-    Ok(TargetBackend {
-        provider_id,
+    let connector_name = require_catalog_admission(admission, &resolved.catalog)?;
+    Ok(ResolvedTableTarget {
+        connector_name,
         catalog: resolved.catalog,
         namespace: resolved.namespace,
         table: resolved.table,
@@ -210,7 +210,7 @@ pub fn resolve_existing_table_target(
 
 #[derive(Debug)]
 pub(crate) struct NamespaceTarget {
-    pub(crate) provider_id: ConnectorProviderId,
+    pub(crate) connector_name: ConnectorName,
     pub(crate) catalog: String,
     pub(crate) namespace: String,
 }
@@ -230,9 +230,9 @@ pub(crate) fn resolve_namespace_target(
         return Err(missing_current_catalog_error("CREATE DATABASE").into());
     }
 
-    let provider_id = require_catalog_admission(admission, &resolved.catalog)?;
+    let connector_name = require_catalog_admission(admission, &resolved.catalog)?;
     Ok(NamespaceTarget {
-        provider_id,
+        connector_name,
         catalog: resolved.catalog,
         namespace: resolved.namespace,
     })
@@ -241,59 +241,35 @@ pub(crate) fn resolve_namespace_target(
 fn require_catalog_admission(
     admission: &impl CatalogAdmission,
     catalog: &str,
-) -> Result<ConnectorProviderId, String> {
+) -> Result<ConnectorName, String> {
     let Some(application) = admission.catalog_application() else {
         return Err(format!(
             "catalog `{catalog}` cannot be resolved without the coordinator catalog application"
         ));
     };
-    let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog)
-        .map_err(|error| format!("invalid catalog connector instance ID: {error}"))?;
+    let catalog_name = novarocks_connector_types::CatalogName::parse(catalog)
+        .map_err(|error| format!("invalid catalog name: {error}"))?;
     application
-        .admit_catalog(&instance_id)
-        .require_ready(&instance_id)
-        .map(|observation| observation.provider_id)
+        .admit_catalog(&catalog_name)
+        .require_ready(&catalog_name)
+        .map(|observation| observation.connector_name)
         .map_err(|error| error.to_string())
 }
 
 #[cfg(test)]
 mod tests {
-    use novarocks_connector_types::ConnectorInstanceId;
+    use novarocks_connector_types::CatalogName;
     use std::sync::Arc;
 
     use super::*;
-    use crate::catalog_application::{
-        CatalogAdmission, CatalogApplicationError, CatalogApplicationErrorKind,
-        CatalogApplicationPort, CatalogCreateCommand, CatalogDropCommand,
-        CatalogRuntimeObservation,
-    };
+    use novarocks_catalog::{CatalogAdmission, CatalogApplicationPort, CatalogRuntimeObservation};
 
     struct AbsentCatalogApplication;
 
     impl CatalogApplicationPort for AbsentCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: CatalogDropCommand,
-        ) -> Result<(), CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
         fn admit_catalog(
             &self,
-            _instance_id: &novarocks_connector_types::ConnectorInstanceId,
+            _catalog_name: &novarocks_connector_types::CatalogName,
         ) -> CatalogAdmission {
             CatalogAdmission::Absent
         }
@@ -310,35 +286,15 @@ mod tests {
     }
 
     struct ReadyCatalogApplication {
-        provider_id: ConnectorProviderId,
+        connector_name: ConnectorName,
     }
 
     impl CatalogApplicationPort for ReadyCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: CatalogCreateCommand,
-        ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: CatalogDropCommand,
-        ) -> Result<(), CatalogApplicationError> {
-            Err(CatalogApplicationError::new(
-                CatalogApplicationErrorKind::Unavailable,
-                "not used by backend resolver test",
-            ))
-        }
-
-        fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission {
+        fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission {
             CatalogAdmission::Ready(CatalogRuntimeObservation {
-                attachment_id: uuid::Uuid::nil(),
-                instance_id: instance_id.clone(),
-                provider_id: self.provider_id.clone(),
+                source_entry_id: uuid::Uuid::nil(),
+                catalog_name: catalog_name.clone(),
+                connector_name: self.connector_name.clone(),
                 generation: 7,
             })
         }
@@ -420,7 +376,7 @@ mod tests {
             None,
             "default_db",
         )
-        .expect_err("absent attachment must block an external table target");
+        .expect_err("absent catalog must block an external table target");
         assert_eq!(error.to_string(), "unknown catalog `warehouse`");
     }
 
@@ -511,10 +467,10 @@ mod tests {
     }
 
     #[test]
-    fn external_target_uses_the_admitted_catalog_provider_identity() {
+    fn external_target_uses_the_admitted_catalog_connector_identity() {
         let admission = TestCatalogAdmission {
             application: Arc::new(ReadyCatalogApplication {
-                provider_id: ConnectorProviderId::parse("paimon").expect("provider ID"),
+                connector_name: ConnectorName::parse("paimon").expect("connector name"),
             }),
         };
 
@@ -532,7 +488,7 @@ mod tests {
         )
         .expect("ready Paimon catalog target");
 
-        assert_eq!(target.provider_id.as_str(), "paimon");
+        assert_eq!(target.connector_name.as_str(), "paimon");
         assert_eq!(target.catalog, "warehouse");
         assert_eq!(target.namespace, "sales");
         assert_eq!(target.table, "orders");

@@ -15,17 +15,17 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Development catalog removal owns one local generation and one mutation receipt.
+//! Development catalog removal owns one local generation and one original publication.
 
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use bytes::Bytes;
+use super::{CatalogAdmissionObserver, CatalogRuntimeProjection};
 use novarocks_catalog::{
-    CatalogAdmission, CatalogApplicationError, CatalogApplicationPort, CatalogApplicationService,
-    CatalogCreateCommand, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
-    CatalogDropCommand, CatalogMutationReceipt, CatalogRuntimeObservation,
-    CatalogRuntimePublisherSink, ConnectorControlHost,
+    CatalogAdmission, CatalogApplicationPort, CatalogApplicationService,
+    CatalogConfigurationAdmission, CatalogCreateCommand, CatalogDesiredStateSource,
+    CatalogDesiredStateSourceInput, CatalogDropCommand, ConnectorControlHost,
+    test_support::{MemoryPublication, memory_mutation},
 };
 use novarocks_connector_api::connector::{
     ConnectorBeginScanRequest, ConnectorControlBinding, ConnectorControlResolver,
@@ -34,16 +34,9 @@ use novarocks_connector_api::connector::{
     ConnectorTableMetadata, ConnectorTableRequest,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-    ConnectorProviderBinding, ConnectorProviderId, ConnectorScanHandle, ConnectorTableHandle,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+    ConnectorScanHandle, ConnectorTableHandle, LocalConnectorBinding, LocalConnectorBindingEpoch,
 };
-use novarocks_mv::dependency::{
-    MvDependencyObjectRef, MvDependencyObjectType, MvDependencyStorageEngine,
-};
-use novarocks_mv::state_store_repository::key::{dependency_by_upstream_key, target_lookup_key};
-use novarocks_state_store::{CommitOutcome, Key, Precondition, StateStore};
-use novarocks_state_store_testkit::testing::InMemoryStateStore;
 
 // ---------------------------------------------------------------------------
 // Minimal connector control fixture
@@ -57,13 +50,13 @@ fn unsupported() -> ConnectorError {
 }
 
 struct TestControl {
-    instance_id: ConnectorInstanceId,
-    incarnation: ProviderBindingEpoch,
+    catalog_name: CatalogName,
+    incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorMetadata for TestControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn namespace_exists(
@@ -92,15 +85,15 @@ impl ConnectorMetadata for TestControl {
         >,
     ) -> Result<
         ConnectorTableMetadata,
-        novarocks_connector_types::PureProviderCompileError<ConnectorError>,
+        novarocks_connector_types::PureConnectorCompileError<ConnectorError>,
     > {
         Err(unsupported().into())
     }
 }
 
 impl ConnectorScanPlanning for TestControl {
-    fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
     fn begin_scan(
@@ -125,11 +118,11 @@ impl ConnectorExecutionDistribution for TestControl {
     fn declaration(
         &self,
         _context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<ConnectorProviderBinding, ConnectorError> {
-        ConnectorProviderBinding::try_new(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("valid static provider identity"),
-            self.instance_id.as_str(),
+    ) -> Result<LocalConnectorBinding, ConnectorError> {
+        LocalConnectorBinding::try_new(
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("valid static connector identity"),
+            self.catalog_name.as_str(),
             self.incarnation.to_bytes(),
             "default",
         )
@@ -138,23 +131,27 @@ impl ConnectorExecutionDistribution for TestControl {
 }
 
 /// Mints a distinct control generation per materialization, like a real
-/// provider role factory would: reusing an incarnation trips the retired-generation guard.
+/// connector role factory would: reusing an incarnation trips the retired-generation guard.
 #[derive(Clone)]
 struct ReadyFactory {
     incarnations: Arc<AtomicU8>,
+    prepare: fn(ConnectorControlBinding) -> ConnectorControlBinding,
+    pause: Option<Arc<tokio::sync::Notify>>,
 }
 
 impl ReadyFactory {
     fn new() -> Self {
         Self {
             incarnations: Arc::new(AtomicU8::new(0)),
+            prepare: std::convert::identity,
+            pause: None,
         }
     }
 }
 
 impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for ReadyFactory {
-    fn provider_id(&self) -> ConnectorProviderId {
-        ConnectorProviderId::parse("iceberg").expect("static provider ID")
+    fn connector_name(&self) -> ConnectorName {
+        ConnectorName::parse("iceberg").expect("static connector name")
     }
 
     fn normalize_and_validate(
@@ -174,7 +171,7 @@ impl novarocks_connector_api::connector::ConnectorControlRoleBindingFactory for 
     fn open_catalog(
         &self,
         identity: novarocks_connector_api::connector::CatalogScopeIdentity,
-    ) -> Arc<dyn novarocks_connector_api::connector::ProviderCatalogControlFactory> {
+    ) -> Arc<dyn novarocks_connector_api::connector::ConnectorCatalogControlFactory> {
         Arc::new(ReadyCatalogFactory {
             factory: self.clone(),
             identity,
@@ -187,7 +184,7 @@ struct ReadyCatalogFactory {
     identity: novarocks_connector_api::connector::CatalogScopeIdentity,
 }
 
-impl novarocks_connector_api::connector::ProviderCatalogControlFactory for ReadyCatalogFactory {
+impl novarocks_connector_api::connector::ConnectorCatalogControlFactory for ReadyCatalogFactory {
     fn materialize(
         &self,
         properties: novarocks_connector_api::connector::NormalizedCatalogProperties,
@@ -202,36 +199,43 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory for Ready
         use futures::FutureExt;
 
         assert_eq!(
-            properties.as_catalog_properties().provider_id(),
-            self.identity.provider_id(),
+            properties.as_catalog_properties().connector_name(),
+            self.identity.connector_name(),
         );
         assert_eq!(
             properties.handle().catalog_name(),
-            self.identity.instance_id(),
+            self.identity.catalog_name(),
         );
 
         let incarnation = self.factory.incarnations.fetch_add(1, Ordering::Relaxed) + 1;
+        let prepare = self.factory.prepare;
+        let pause = self.factory.pause.clone();
         async move {
-            let provider = Arc::new(TestControl {
-                instance_id: properties.handle().catalog_name().clone(),
-                incarnation: ProviderBindingEpoch::from_bytes([incarnation; 16]),
+            let connector = Arc::new(TestControl {
+                catalog_name: properties.handle().catalog_name().clone(),
+                incarnation: LocalConnectorBindingEpoch::from_bytes([incarnation; 16]),
             });
             let binding = ConnectorControlBinding::try_new(
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").expect("provider ID"),
-                    instance_id: provider.instance_id.clone(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+                    catalog_name: connector.catalog_name.clone(),
                 },
-                provider.incarnation,
+                connector.incarnation,
                 novarocks_connector_types::testkit::connector_control_runtime_id(),
-                provider.clone(),
-                provider.clone(),
-                provider,
+                connector.clone(),
+                connector.clone(),
+                connector,
                 None,
             )
             .expect("control binding")
             .with_catalog_properties(properties.as_catalog_properties().clone())
             .map_err(novarocks_connector_api::connector::ConnectorMaterializationError::from)?;
+            let binding = prepare(binding);
+            if let Some(pause) = pause {
+                pause.notified().await;
+            }
             novarocks_connector_api::connector::ConnectorControlRoleBinding::try_new(
+                std::sync::Arc::new(novarocks_access_control_rules::AllowAll),
                 properties,
                 Arc::new(binding),
                 None,
@@ -243,15 +247,15 @@ impl novarocks_connector_api::connector::ProviderCatalogControlFactory for Ready
     }
 }
 
-fn catalog(name: &str) -> ConnectorInstanceId {
-    ConnectorInstanceId::parse(name).expect("instance ID")
+fn catalog(name: &str) -> CatalogName {
+    CatalogName::parse(name).expect("catalog name")
 }
 
-fn create_command(name: &str) -> CatalogCreateCommand {
+pub(super) fn create_command(name: &str) -> CatalogCreateCommand {
     CatalogCreateCommand {
-        instance_id: catalog(name),
+        catalog_name: catalog(name),
         display_name: name.to_string(),
-        connector_name: Some("iceberg".to_string()),
+        connector_name: "iceberg".to_string(),
         properties: vec![
             ("iceberg.catalog.type".into(), "rest".into()),
             ("uri".into(), "http://127.0.0.1:1".into()),
@@ -264,194 +268,291 @@ fn create_command(name: &str) -> CatalogCreateCommand {
     }
 }
 
-fn drop_command(name: &str) -> CatalogDropCommand {
+pub(super) fn drop_command(name: &str) -> CatalogDropCommand {
     CatalogDropCommand {
-        instance_id: catalog(name),
+        catalog_name: catalog(name),
         if_exists: false,
     }
 }
 
-#[derive(Default)]
-struct RuntimePublisher {
-    retired: Mutex<Vec<(ConnectorInstanceId, u64)>>,
-}
-
-impl CatalogRuntimePublisherSink for RuntimePublisher {
-    fn publish_catalog_runtime(
-        &self,
-        _: CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError> {
-        Ok(())
-    }
-
-    fn unpublish_catalog_runtime(
-        &self,
-        instance_id: &ConnectorInstanceId,
-        generation: u64,
-    ) -> Result<(), CatalogApplicationError> {
-        self.retired
-            .lock()
-            .unwrap()
-            .push((instance_id.clone(), generation));
-        Ok(())
-    }
-}
-
-struct DevelopmentCatalogs {
-    control: Arc<ConnectorControlHost>,
-    publisher: Arc<RuntimePublisher>,
-    application: CatalogApplicationService,
+pub(super) struct DevelopmentCatalogs {
+    pub(super) control: Arc<ConnectorControlHost>,
+    pub(super) retired: Arc<Mutex<Vec<novarocks_connector_types::ConnectorControlRuntimeId>>>,
+    pub(super) application: Arc<CatalogApplicationService>,
+    projection: Arc<CatalogRuntimeProjection>,
 }
 
 impl DevelopmentCatalogs {
     fn new() -> Self {
+        Self::with_factory(ReadyFactory::new())
+    }
+
+    pub(super) fn with_binding(
+        prepare: fn(ConnectorControlBinding) -> ConnectorControlBinding,
+    ) -> Self {
+        Self::with_factory(ReadyFactory {
+            prepare,
+            ..ReadyFactory::new()
+        })
+    }
+
+    fn with_factory(factory: ReadyFactory) -> Self {
+        let projection = CatalogRuntimeProjection::new();
+        let retired = Arc::new(Mutex::new(Vec::new()));
+        let observer = retired.clone();
         let control = Arc::new(
-            ConnectorControlHost::with_role_factories(vec![Arc::new(ReadyFactory::new())])
-                .expect("control host"),
+            ConnectorControlHost::with_role_factories(vec![Arc::new(factory)])
+                .expect("control host")
+                .with_retirement_observer(move |id| observer.lock().unwrap().push(id))
+                .with_system_policies(vec![Arc::new(
+                    novarocks_access_control_rules::DefaultSystemAccessControl,
+                )])
+                .unwrap(),
         );
         let source = CatalogDesiredStateSource::from_input(
             CatalogDesiredStateSourceInput::DevMemory,
             novarocks_cluster_types::testkit::coordinator_process_id(),
         )
         .expect("development catalog source");
-        let publisher = Arc::new(RuntimePublisher::default());
         let application = CatalogApplicationService::new(
             source,
             control.clone(),
-            publisher.clone(),
+            projection.publisher(),
             tokio::runtime::Handle::current(),
         );
         Self {
             control,
-            publisher,
-            application,
+            retired,
+            projection,
+            application: Arc::new(application),
         }
     }
 }
 
-fn mv_reference_keys(name: &str) -> [Key; 2] {
-    let upstream = MvDependencyObjectRef {
-        catalog: Some(name.to_string()),
-        database_or_namespace: "sales".to_string(),
-        name: "orders".to_string(),
-        object_type: MvDependencyObjectType::Table,
-        storage_engine: MvDependencyStorageEngine::Iceberg,
+struct FirstReader {
+    application: Arc<CatalogApplicationService>,
+    control: Arc<ConnectorControlHost>,
+    publication: Arc<MemoryPublication>,
+    notifications: Arc<AtomicUsize>,
+}
+
+impl CatalogAdmissionObserver for FirstReader {
+    fn catalog_admitted(&self, name: &CatalogName) {
+        use futures::FutureExt;
+
+        assert_eq!(self.notifications.fetch_add(1, Ordering::SeqCst), 0);
+        assert_eq!(self.publication.committed.load(Ordering::SeqCst), 1);
+        assert_eq!(
+            self.application.current_catalog_names().unwrap(),
+            std::collections::BTreeSet::from([name.clone()])
+        );
+        let desired = self.application.desired_catalogs().unwrap();
+        let runtime = self
+            .application
+            .admit_catalog(name)
+            .require_ready(name)
+            .unwrap();
+        let config = self
+            .application
+            .admit_catalog_configuration(name)
+            .require_ready(name)
+            .unwrap();
+        let pin = self.control.acquire_current(name).unwrap();
+        assert_eq!(config.runtime, runtime);
+        assert_eq!(config.control_runtime_id, pin.control_runtime_id());
+        assert_eq!(
+            config.binding_key,
+            self.control.observe_current_binding(name).unwrap()
+        );
+        assert_eq!(config.binding_key.incarnation, pin.binding().incarnation());
+        assert_eq!(desired.len(), 1);
+        assert_eq!(
+            desired.get(pin.binding().catalog_handle().unwrap()),
+            Some(&runtime.connector_name)
+        );
+        let mut expected = create_command(name.as_str()).properties;
+        expected.sort();
+        assert_eq!(
+            config.configuration.non_secret_properties(),
+            expected.as_slice()
+        );
+
+        // A nested no-op must be able to take the DDL lock on this very poll.
+        let (mutation, events) = memory_mutation(true);
+        let mut command = create_command(name.as_str());
+        command.if_not_exists = true;
+        self.application
+            .create_catalog_in_memory(command, mutation)
+            .now_or_never()
+            .expect("admission was sent under the DDL lock")
+            .unwrap();
+        assert_eq!(events.opened.load(Ordering::SeqCst), 0);
+    }
+}
+
+#[tokio::test]
+async fn materializing_catalog_is_invisible_until_the_first_post_commit_reader() {
+    use novarocks_access_control::{AccessError, AccessSubject, CatalogAction};
+    let pause = Arc::new(tokio::sync::Notify::new());
+    let factory = ReadyFactory {
+        pause: Some(pause.clone()),
+        ..ReadyFactory::new()
     };
-    [
-        target_lookup_key(name, "sales", "orders_mv").expect("MV target lookup key"),
-        dependency_by_upstream_key(&upstream, 1, 0).expect("MV upstream dependency key"),
-    ]
+    let attempts = factory.incarnations.clone();
+    let fixture = DevelopmentCatalogs::with_factory(factory);
+    let app = &fixture.application;
+    let name = catalog("lake");
+    let access = fixture.control.access_control();
+    let subject = AccessSubject::new("reader", vec![]).unwrap();
+    let check = || access.check_catalog(&subject, "lake", &CatalogAction::ShowSchemas);
+    let (mutation, publication) = memory_mutation(true);
+    let notifications = Arc::new(AtomicUsize::new(0));
+    let reader: Arc<dyn CatalogAdmissionObserver> = Arc::new(FirstReader {
+        application: app.clone(),
+        control: fixture.control.clone(),
+        publication: publication.clone(),
+        notifications: notifications.clone(),
+    });
+    fixture.projection.bind_admission_observer(&reader).unwrap();
+    let mut create = app.create_catalog_in_memory(create_command("lake"), mutation);
+    assert!(futures::poll!(&mut create).is_pending());
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(publication.opened.load(Ordering::SeqCst), 0);
+    assert!(app.current_catalog_names().unwrap().is_empty());
+    assert!(app.desired_catalogs().unwrap().is_empty());
+    assert_eq!(app.admit_catalog(&name), CatalogAdmission::Absent);
+    assert_eq!(
+        app.admit_catalog_configuration(&name),
+        CatalogConfigurationAdmission::Absent
+    );
+    assert!(fixture.control.acquire_current(&name).is_err());
+    assert!(matches!(
+        check().await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+    assert_eq!(notifications.load(Ordering::SeqCst), 0);
+    pause.notify_one();
+    create.await.unwrap();
+    check().await.unwrap();
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
+    assert_eq!(publication.authorized.load(Ordering::SeqCst), 1);
+    assert!(
+        app.create_catalog_in_memory(create_command("lake"), memory_mutation(true).0)
+            .await
+            .is_err()
+    );
+    app.drop_catalog_in_memory(drop_command("lake"), memory_mutation(true).0)
+        .await
+        .unwrap();
+    assert!(matches!(
+        check().await,
+        Err(AccessError::SourceUnavailable(_))
+    ));
+    assert_eq!(app.admit_catalog(&name), CatalogAdmission::Absent);
+    assert!(app.current_catalog_names().unwrap().is_empty());
+    assert!(app.desired_catalogs().unwrap().is_empty());
+    assert_eq!(attempts.load(Ordering::Relaxed), 1);
+    assert_eq!(notifications.load(Ordering::SeqCst), 1);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn catalog_drop_with_mv_references_commits_once_and_preserves_the_references() {
+async fn catalog_drop_commits_once_and_if_exists_does_not_repeat_retirement() {
     let fixture = DevelopmentCatalogs::new();
     let name = "catalog.analytics";
-    let instance_id = catalog(name);
-    let original = fixture
-        .application
-        .create_catalog(create_command(name))
-        .expect("CREATE CATALOG");
-    let store = InMemoryStateStore::new("catalog-drop-with-mv-references");
-    let keys = mv_reference_keys(name);
-    let marker = Bytes::from_static(b"MV reference");
-    let (attempt, _) = store.attempts().reserve().expect("reserve a seed attempt");
-    let mut seed = store
-        .begin_write(attempt, "seed MV reference indexes")
-        .await
-        .expect("begin a seed transaction");
-    for key in &keys {
-        seed.put(
-            key.clone(),
-            marker.clone().try_into().expect("StateStore value"),
-            Precondition::Absent,
-        )
-        .await
-        .expect("seed an MV reference");
-    }
-    assert!(matches!(seed.commit().await, CommitOutcome::Committed(_)));
-
-    let receipt = CatalogMutationReceipt::default();
+    let catalog_name = catalog(name);
     fixture
         .application
-        .drop_catalog_in_memory(drop_command(name), &receipt)
+        .create_catalog_in_memory(
+            create_command(name),
+            novarocks_catalog::test_support::memory_mutation(true).0,
+        )
         .await
-        .expect("DROP CATALOG with target and upstream references");
-    assert!(receipt.has_committed_effect());
-    assert!(receipt.durable_commit_receipt().is_none());
-    assert!(receipt.commit_observation().is_none());
+        .expect("CREATE CATALOG");
+    let original = fixture
+        .control
+        .observe_current_control_runtime(&catalog_name)
+        .unwrap();
+
+    let (mutation, commits) = novarocks_catalog::test_support::memory_mutation(true);
+    fixture
+        .application
+        .drop_catalog_in_memory(drop_command(name), mutation)
+        .await
+        .expect("DROP CATALOG");
+    assert_eq!(commits.committed.load(Ordering::SeqCst), 1);
     assert!(matches!(
-        fixture.application.admit_catalog(&instance_id),
+        fixture.application.admit_catalog(&catalog_name),
         CatalogAdmission::Absent
     ));
 
-    let missing_receipt = CatalogMutationReceipt::default();
+    let (missing, missing_commits) = novarocks_catalog::test_support::memory_mutation(true);
     fixture
         .application
         .drop_catalog_in_memory(
             CatalogDropCommand {
-                instance_id: instance_id.clone(),
+                catalog_name: catalog_name.clone(),
                 if_exists: true,
             },
-            &missing_receipt,
+            missing,
         )
         .await
         .expect("DROP CATALOG IF EXISTS on the removed catalog");
-    assert!(!missing_receipt.has_committed_effect());
-    assert_eq!(
-        *fixture.publisher.retired.lock().unwrap(),
-        [(instance_id, original.generation)]
-    );
-
-    let mut read = store.begin_read().await.expect("read MV references");
-    for key in &keys {
-        let record = read
-            .get(key)
-            .await
-            .expect("read a seeded key")
-            .expect("DROP CATALOG retains MV state");
-        assert_eq!(record.value.as_bytes(), marker.as_ref());
-    }
-    read.abort().await.expect("close the observation");
+    assert_eq!(missing_commits.opened.load(Ordering::SeqCst), 0);
+    assert_eq!(missing_commits.committed.load(Ordering::SeqCst), 0);
+    assert_eq!(*fixture.retired.lock().unwrap(), [original]);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn an_unreferenced_catalog_drops_and_retires_its_projection() {
     let fixture = DevelopmentCatalogs::new();
-    let instance_id = catalog("catalog.analytics");
+    let catalog_name = catalog("catalog.analytics");
     let other_instance = catalog("catalog.raw");
-    let original = fixture
-        .application
-        .create_catalog(create_command(instance_id.as_str()))
-        .expect("CREATE CATALOG");
-    let other = fixture
-        .application
-        .create_catalog(create_command(other_instance.as_str()))
-        .expect("CREATE CATALOG");
-
-    let receipt = CatalogMutationReceipt::default();
     fixture
         .application
-        .drop_catalog_in_memory(drop_command(instance_id.as_str()), &receipt)
+        .create_catalog_in_memory(
+            create_command(catalog_name.as_str()),
+            novarocks_catalog::test_support::memory_mutation(true).0,
+        )
+        .await
+        .expect("CREATE CATALOG");
+    let original = fixture
+        .control
+        .observe_current_control_runtime(&catalog_name)
+        .unwrap();
+    fixture
+        .application
+        .create_catalog_in_memory(
+            create_command(other_instance.as_str()),
+            novarocks_catalog::test_support::memory_mutation(true).0,
+        )
+        .await
+        .expect("CREATE CATALOG");
+
+    let other = fixture
+        .application
+        .admit_catalog(&other_instance)
+        .require_ready(&other_instance)
+        .unwrap();
+    let (mutation, commits) = novarocks_catalog::test_support::memory_mutation(true);
+    fixture
+        .application
+        .drop_catalog_in_memory(drop_command(catalog_name.as_str()), mutation)
         .await
         .expect("DROP CATALOG");
-    assert!(receipt.has_committed_effect());
+    assert_eq!(commits.committed.load(Ordering::SeqCst), 1);
     assert!(matches!(
-        fixture.application.admit_catalog(&instance_id),
+        fixture.application.admit_catalog(&catalog_name),
         CatalogAdmission::Absent
     ));
     assert!(
         fixture
             .control
-            .observe_current_binding(&instance_id)
+            .observe_current_binding(&catalog_name)
             .is_err()
     );
     assert!(matches!(
         fixture.application.admit_catalog(&other_instance),
         CatalogAdmission::Ready(current) if current == other
     ));
-    assert_eq!(
-        *fixture.publisher.retired.lock().unwrap(),
-        [(instance_id, original.generation)]
-    );
+    assert_eq!(*fixture.retired.lock().unwrap(), [original]);
 }

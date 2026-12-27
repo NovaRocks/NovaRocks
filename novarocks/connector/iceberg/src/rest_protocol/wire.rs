@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned REST wire vocabulary. Format facts remain in `iceberg`.
+//! Connector-owned REST wire vocabulary. Format facts remain in `iceberg`.
 
 use crate::iceberg::spec::{Schema, SortOrder, TableMetadata, UnboundPartitionSpec};
 use crate::iceberg::{Namespace, NamespaceIdent, TableIdent, TableRequirement, TableUpdate};

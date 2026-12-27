@@ -17,60 +17,43 @@
 
 //! Task-protocol evidence for "one distributed query really ran end to end".
 //!
-//! Several scenarios are not about the query lifecycle at all — the RPC
-//! trust profiles are about JWT and TLS, and the process-attribution baseline
-//! is about identity minting -- but each needed one way to confirm that a
-//! query it issued was genuinely carried across the FE/BE boundary. Before the
-//! task cutover they all confirmed it the same way: the coordinator's terminal
-//! convergence snapshot listed a per-participant terminal outcome, and each
-//! backend logged `NOVAROCKS_QUERY_INIT_APPLIED`.
-//!
-//! Neither fact exists any more. The task protocol mints no
-//! `ParticipantTerminalOutcome` at all -- its per-domain receipts and
-//! termination latch replace the retired terminal-evidence funnel (ADR-0135),
-//! and `publish_task_round_convergence` in
-//! `novarocks/server/coordinator/src/coordinator/execution.rs` deliberately publishes an
-//! empty outcome list rather than inventing proofs this protocol never made.
-//! `NOVAROCKS_QUERY_INIT_APPLIED` was emitted only by the retired protocol's
-//! backend query-lifecycle registry, which no longer exists.
-//!
-//! So the confirmation is rebuilt here out of what the task protocol does
-//! own, and it is deliberately one helper rather than one per scenario: the
-//! three facts below have to agree with each other to mean anything, and
-//! three copies of that reasoning would drift.
+//! Match the coordinator's closure report against per-process header,
+//! creation and release facts for the very same execution.
 
 use std::collections::BTreeSet;
 use std::thread;
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use novarocks_cluster_harness::{
-    QueryLifecycleStructuredSnapshot, RuntimeFilterTerminalRollup, TestClusterOwner,
-};
+use novarocks_cluster_harness::{QueryLifecycleStructuredSnapshot, TestClusterOwner};
 
 use crate::scenario::ScenarioContext;
 
-/// A backend applied a coordinator's request to establish this attempt's query
-/// participation. This is the successor of the retired `NOVAROCKS_QUERY_INIT_APPLIED`:
-/// the point at which a backend admits an attempt's identity and agrees to hold
-/// resources for it.
-pub const PARTICIPATION_ESTABLISH_APPLIED: &str =
-    novarocks_observation_markers::PARTICIPATION_ESTABLISH_APPLIED;
+/// A backend accepted the original creation header.
+pub const NODE_EXECUTION_HEADER_APPLIED: &str =
+    novarocks_observation_markers::NODE_EXECUTION_HEADER_APPLIED;
 
-/// A backend moved its participation out of `Active` on the coordinator's release, which
-/// is the operation that carries its sealed observation back. This is the
-/// successor of the retired per-participant terminal proof.
-pub const RELEASE_APPLIED: &str = novarocks_observation_markers::PARTICIPATION_RELEASE_APPLIED;
+/// A backend closed admission on Release. Physical cleanup can still be running.
+pub const RELEASE_APPLIED: &str = novarocks_observation_markers::NODE_EXECUTION_RELEASE_APPLIED;
 
 /// Backend markers are written by an asynchronous log pump, so a marker the
 /// coordinator has already accounted for can be a few milliseconds behind the
 /// snapshot that proves it happened.
 const MARKER_POLL_INTERVAL: Duration = Duration::from_millis(25);
 
+/// Whether a retained Task state is a normal end for a successful statement.
+///
+/// A consumer that has read everything ends the demand for its producer. The
+/// producer then retires as `CANCELED` when it had delivered every row but its
+/// sender had not left yet, so `FINISHED` alone is not guaranteed.
+pub fn ended_normally(state: &str) -> bool {
+    matches!(state, "FINISHED" | "CANCELED")
+}
+
 /// Which backends' own logs carry `marker` for exactly this execution.
 ///
 /// The execution identity is matched with a trailing space because every
-/// participation-scoped marker prints further `key=value` words after it: without the
+/// node-execution-scoped marker prints further `key=value` words after it: without the
 /// separator, attempt 1 of a query would also match attempt 11 of the same
 /// query.
 ///
@@ -101,26 +84,16 @@ pub fn backends_with_marker(
 /// Confirms that the query behind `snapshot` was carried across the FE/BE
 /// boundary and completed there, and returns the backends that took part.
 ///
-/// Three facts, each of which is unfalsifiable alone:
-///
-/// * The coordinator's rollup is `Available`. On the task path that is not a
-///   statement about runtime filters -- `publish_task_round_convergence`
-///   chooses `Available` exactly when every participation the attempt placed
-///   answered its release, and `Unavailable(TerminalOutcomesIncomplete)`
-///   otherwise. It is therefore the coordinator's own successor of "every
-///   participant produced a terminal outcome", and it holds no count.
-/// * At least one backend admitted this exact execution identity, proving the
-///   work crossed the process boundary instead of being answered locally.
-/// * Every backend that admitted the attempt also applied its release, so the
-///   coordinator's claim above is corroborated backend-side rather than taken on
-///   trust.
+/// RF diagnostics are optional and independent of the closure acknowledgement.
+/// Compare the backends with actual Task admissions to those with accepted
+/// headers and normal releases.
 ///
 /// # Why no expected backend count
 ///
-/// A participation exists only where the scheduler placed a task, so the
+/// A node execution exists only where the scheduler placed a task, so the
 /// number of participating backends is a property of the plan and of the
 /// splits, never of the cluster size. Measured on a real 1FE+3BE run, 285 of
-/// 1289 executions established exactly one participation and every one of those had
+/// 1289 executions established exactly one node execution and every one of those had
 /// no split assignment at all -- which is precisely the shape of the constant
 /// queries these scenarios issue. An assertion pinned at "all three backends"
 /// would therefore be asserting the scheduler's current choice. Scenarios that
@@ -152,20 +125,20 @@ pub fn assert_query_completed_across_boundary(
     );
 
     ensure!(
-        matches!(
-            snapshot.runtime_filter,
-            RuntimeFilterTerminalRollup::Available { .. }
-        ),
-        "{subject} attempt {execution_id} did not report every placed participation as \
-         released: {:?}",
-        snapshot.runtime_filter
+        snapshot.worker_node_executions_converged,
+        "{subject} attempt {execution_id} did not report closure of every node execution"
     );
 
     loop {
+        let admitted = backends_with_marker(
+            context,
+            novarocks_observation_markers::TASK_CREATE_APPLIED,
+            &execution_id,
+        )?;
         let established =
-            backends_with_marker(context, PARTICIPATION_ESTABLISH_APPLIED, &execution_id)?;
+            backends_with_marker(context, NODE_EXECUTION_HEADER_APPLIED, &execution_id)?;
         let released = backends_with_marker(context, RELEASE_APPLIED, &execution_id)?;
-        if !established.is_empty() && released == established {
+        if !admitted.is_empty() && admitted == established && released == established {
             return Ok(established);
         }
         // Only the pump can still be behind: the coordinator publishes its
@@ -175,7 +148,7 @@ pub fn assert_query_completed_across_boundary(
         // and the message names which side is short.
         let remaining = context.remaining(&format!(
             "{subject} attempt {execution_id} awaiting task-protocol evidence \
-             (established={established:?}, released={released:?})"
+             (admitted={admitted:?}, headers={established:?}, released={released:?})"
         ))?;
         thread::sleep(remaining.min(MARKER_POLL_INTERVAL));
     }

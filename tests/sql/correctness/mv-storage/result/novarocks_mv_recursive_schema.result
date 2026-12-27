@@ -1,0 +1,41 @@
+-- query 6
+-- types	varchar	row(items array(bigint), attrs map(varchar, bigint), detail row(code bigint, note varchar))	array(row(varchar, bigint))
+label	payload	ordered_entries
+same	[[1,null],{"a":1},[7,"nested"]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[7,"nested"]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[7,"nested"]]	[["b",null],["a",1]]
+same	[[1,null],{"a":1},[7,null]]	[["a",1],["b",null]]
+same	[[],{},null]	[]
+NULL	NULL	NULL
+
+-- query 10
+-- types	varchar	row(items array(bigint), attrs map(varchar, bigint), detail row(code bigint, note varchar))	array(row(varchar, bigint))
+label	payload	ordered_entries
+same	[[1,null],{"a":1},[7,"nested"]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[7,"nested"]]	[["b",null],["a",1]]
+same	[[1,null],{"a":1},[7,null]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[9,"nested"]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[9,"nested"]]	[["a",1],["b",null]]
+same	[[],{},null]	[]
+NULL	NULL	NULL
+
+-- query 11
+-- types	boolean
+has_retraction_dv
+true
+
+-- query 15
+-- types	varchar	row(items array(bigint), attrs map(varchar, bigint), detail row(code bigint, note varchar))	array(row(varchar, bigint))
+label	payload	ordered_entries
+same	[[1,null],{"a":1},[7,"nested"]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[7,"nested"]]	[["b",null],["a",1]]
+same	[[1,null],{"a":1},[7,null]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[9,"nested"]]	[["a",1],["b",null]]
+same	[[1,null],{"a":1},[9,"nested"]]	[["a",1],["b",null]]
+same	[[],{},null]	[]
+NULL	NULL	NULL
+
+-- query 16
+-- types	bigint	bigint
+delete_files	physical_rows
+0	7

@@ -99,6 +99,7 @@ impl MvColumnMap {
     /// Rewrite a query-side expression so that every subtree matching an MV
     /// dimension becomes a ColumnRef to the MV scan column. Returns None if
     /// any base-table leaf remains unmapped.
+    #[recursive::recursive]
     pub(crate) fn rewrite(
         &self,
         arena: &mut ScalarArena,
@@ -147,7 +148,7 @@ fn rewrite_children(
     control: &dyn novarocks_scalar_types::PureCompileControl,
 ) -> Result<Option<ScalarId>, crate::compiler::SqlCompileError> {
     let rewritten = match node {
-        ScalarNode::LocalValue(_) => return Ok(Some(original)),
+        ScalarNode::StaticMark | ScalarNode::LocalValue(_) => return Ok(Some(original)),
         ScalarNode::Let {
             binding,
             initializer,

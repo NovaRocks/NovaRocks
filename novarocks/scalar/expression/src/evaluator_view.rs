@@ -89,6 +89,7 @@ impl CompiledExprSet {
     }
     pub fn scope(&self, scope: RootScope) -> Option<&ScopeLayout> {
         match scope {
+            RootScope::AggregateCallback(_) => None,
             RootScope::Port(i) => self.scopes.get(i as usize),
             RootScope::AllPorts => self.all_ports.as_ref(),
         }
@@ -120,8 +121,12 @@ impl CompiledExprSet {
     pub fn effects(&self) -> &BTreeMap<ExpressionUseId, ScopedExpressionEffects> {
         &self.effects
     }
-    pub fn higher_order_body(&self, id: ExpressionUseId) -> Option<&CompiledLambdaBody> {
-        self.lambdas.bodies.get(&id)
+    pub fn higher_order_body(
+        &self,
+        id: ExpressionUseId,
+        ordinal: usize,
+    ) -> Option<&CompiledLambdaBody> {
+        self.lambdas.bodies.get(&(id, ordinal))
     }
     pub fn reuse_scope(&self, id: ExpressionUseId) -> Option<LambdaReuseScope> {
         self.lambdas.reuse.get(&id).copied()

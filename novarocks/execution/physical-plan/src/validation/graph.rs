@@ -17,7 +17,7 @@
 
 use super::*;
 #[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+use crate::testkit::unit_fixture::DefinitionFixture;
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -25,10 +25,6 @@ use crate::{
     Distribution, Edge, EdgeId, Fragment, FragmentId, FragmentSink, NodeId, NodeKind, PhysicalPlan,
     RowMultiplicity, ValueId, ValueOrigin,
 };
-
-#[cfg(test)]
-#[path = "node_graph_tests.rs"]
-mod node_graph_tests;
 
 pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut ValidationContext) {
     let mut indegree = plan
@@ -123,89 +119,6 @@ pub(crate) fn validate_fragment_graph(plan: &PhysicalPlan, errors: &mut Validati
             "fragment exchange graph contains a cycle",
         ));
     }
-}
-
-/// Verify that every receiver-side signed key really imports the exact output
-/// of a canonical projection, independently of its physical byte carrier.
-pub(crate) fn validate_json_join_key_lineage(plan: &PhysicalPlan, errors: &mut ValidationContext) {
-    use novarocks_scalar_types::JoinKeyMatch;
-    let mut trace_budget = SemanticTraceWorkBudget::new(errors.limits());
-    for fragment in plan.fragments().values() {
-        for node in fragment.nodes().values() {
-            let NodeKind::HashJoin { condition, .. } = &node.kind else {
-                continue;
-            };
-            for key in condition.keys() {
-                if key.match_relation == JoinKeyMatch::JsonCanonical
-                    && [key.left, key.right].into_iter().any(|root| {
-                        crate::expression_value(fragment, node.id, root).is_none_or(|value| {
-                            !exact_stream_value_origin(plan, fragment, value, &mut trace_budget)
-                                .is_some_and(|(source, value)| {
-                                    matches!(
-                                        crate::json_join_key_source(source, value),
-                                        Some(crate::JsonJoinKeySource::Project { .. })
-                                    )
-                                })
-                        })
-                    })
-                {
-                    errors.push(ValidationError::new(
-                        format!(
-                            "fragments[{}].nodes[{}]",
-                            fragment.id().get(),
-                            node.id.get()
-                        ),
-                        "JSON hash join key does not arrive from the exact canonical projection",
-                    ));
-                }
-            }
-        }
-    }
-}
-
-/// Follow an unchanged typed position through its exact stream routing cuts.
-/// The equivalence author examines the terminal value's defining expression.
-pub(crate) fn exact_stream_value_origin<'a>(
-    plan: &'a PhysicalPlan,
-    mut fragment: &'a Fragment,
-    mut value: ValueId,
-    budget: &mut SemanticTraceWorkBudget,
-) -> Option<(&'a Fragment, ValueId)> {
-    // The validated fragment graph is acyclic. The number of vertices also
-    // bounds this walk when validation has already found a bad edge.
-    for _ in 0..plan.fragments().len() {
-        if !budget.charge(1) {
-            return None;
-        }
-        let original = fragment.values().get(&value)?;
-        let ValueOrigin::ExchangeImport { edge, source_value } = original.origin else {
-            return Some((fragment, value));
-        };
-        let edge = plan.edges().get(&edge)?;
-        if edge.kind != crate::EdgeKind::Stream
-            || edge.destination.fragment != fragment.id()
-            || !budget.charge(
-                edge.destination
-                    .receive_mapping
-                    .len()
-                    .saturating_add(edge.source.projection.len()),
-            )
-            || !edge
-                .destination
-                .receive_mapping
-                .contains(&(source_value, value))
-            || !edge.source.projection.contains(&source_value)
-        {
-            return None;
-        }
-        let upstream = plan.fragments().get(&edge.source.fragment)?;
-        if upstream.values().get(&source_value)?.ty != original.ty {
-            return None;
-        }
-        fragment = upstream;
-        value = source_value;
-    }
-    None
 }
 
 pub(crate) fn validate_fragment_sink(fragment: &Fragment, errors: &mut ValidationContext) {
@@ -413,10 +326,6 @@ use novarocks_scalar_types::{
     ControlResourceError, control_resource_add, control_resource_mul,
     owned_resources::vec::reserve_for_push_in,
 };
-
-#[cfg(test)]
-#[path = "node_graph_borrowed_tests.rs"]
-mod node_graph_borrowed_tests;
 
 trait GraphPolicy<E> {
     fn headers(&mut self, nodes: usize) -> Result<(), E>;
@@ -850,7 +759,7 @@ pub(crate) fn validate_edge(
                 matches!(root.kind, NodeKind::TableWriter { .. })
                     && edge.delivery == crate::DeliveryRequirement::MustDrain
             }
-            crate::OutputRole::ProviderRoute { .. } => {
+            crate::OutputRole::ConnectorRoute { .. } => {
                 matches!(source.sink(), FragmentSink::Router { .. })
                     && edge.delivery == crate::DeliveryRequirement::MustDrain
             }
@@ -979,7 +888,7 @@ pub(crate) fn validate_edge(
                     .map(|field| (field.token, field.input))
                     .collect::<BTreeMap<_, _>>();
                 let imports = ValueMappingIndex::from_pairs(&edge.destination.receive_mapping);
-                header.provider_id() == &recipe.binding().descriptor().provider_id
+                header.connector_name() == recipe.binding().connector_name()
                     && header.catalog() == recipe.binding().catalog_handle()
                     && recipe.inputs().len() == key_inputs.len()
                     && recipe.inputs().iter().zip(key_inputs).all(|(token, key)| {
@@ -993,7 +902,7 @@ pub(crate) fn validate_edge(
         if !matches {
             errors.push(ValidationError::new(
                 &path,
-                "partition affinity does not belong to its exact destination writer provider",
+                "partition affinity does not belong to its exact destination writer connector",
             ));
         }
     }
@@ -1203,14 +1112,14 @@ pub(crate) fn validate_sinks(plan: &PhysicalPlan, errors: &mut ValidationContext
                         {
                             if edge.source.port != crate::FragmentOutputPort::Root
                                 || edge.role
-                                    != (crate::OutputRole::ProviderRoute {
+                                    != (crate::OutputRole::ConnectorRoute {
                                         target: route.write_target_ordinal,
                                     })
                                 || edge.delivery != crate::DeliveryRequirement::MustDrain
                             {
                                 errors.push(ValidationError::new(
                                     &path,
-                                    "provider route edge role or delivery differs",
+                                    "connector route edge role or delivery differs",
                                 ));
                             }
                             if !edge
@@ -1772,7 +1681,7 @@ pub(crate) fn validate_write_layout_recipes<'a>(
     if expected.is_some() && !found {
         errors.push(ValidationError::new(
             &path,
-            "write layout key node has no provider recipe",
+            "write layout key node has no connector recipe",
         ));
     }
 }
@@ -1846,98 +1755,4 @@ pub(crate) fn validate_cross_fragment_value_origins(
 }
 
 #[cfg(test)]
-mod result_binding_tests {
-    use super::*;
-    use crate::{FragmentBuilder, PipelineDopDomain, ResultField, ResultPort, ResultValueDomain};
-    use novarocks_scalar_types::{
-        FunctionValueType, ValueKind, ValueLayout, ValueLogicalType, ValueTypeRef,
-        ValueTypeStorageLifetime as Hold,
-    };
-    use std::sync::Arc;
-
-    fn json(nested: bool) -> FunctionValueType {
-        let item = ValueTypeRef::try_new(
-            ValueKind::Nominal(ValueLogicalType::Json),
-            true,
-            Hold::pure(),
-        )
-        .unwrap();
-        if !nested {
-            return FunctionValueType::try_from_value(
-                item,
-                ValueLayout::try_new(&arrow_schema::DataType::LargeBinary, Hold::pure()).unwrap(),
-            )
-            .unwrap();
-        }
-        let root = ValueTypeRef::try_new(ValueKind::List(item), false, Hold::pure()).unwrap();
-        let layout = arrow_schema::DataType::List(Arc::new(arrow_schema::Field::new(
-            "item",
-            arrow_schema::DataType::LargeBinary,
-            true,
-        )));
-        FunctionValueType::try_from_value(
-            root,
-            ValueLayout::try_new(&layout, Hold::pure()).unwrap(),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn result_port_checks_the_top_level_domain_even_when_storage_matches() {
-        for (actual, domain) in [
-            (json(false), ResultValueDomain::Json),
-            (json(true), ResultValueDomain::Plain),
-        ] {
-            let id = FragmentId::new(0);
-            let root = NodeId::new(1);
-            let mut builder = FragmentBuilder::new(id);
-            let value = builder
-                .add_value(
-                    actual.clone(),
-                    ValueOrigin::NodeOutput {
-                        node: root,
-                        output_ordinal: 0,
-                    },
-                )
-                .unwrap();
-            builder
-                .add_values(root, Box::default(), Box::from([value]))
-                .unwrap();
-            let fragment = builder
-                .finish_fixture_definition(
-                    root,
-                    FragmentSink::Result,
-                    PipelineDopDomain {
-                        min: 1,
-                        max: 1,
-                        requires_power_of_two: false,
-                    },
-                    crate::StagePlacementPolicy::Singleton,
-                )
-                .unwrap();
-            let mut result = ResultPort {
-                fragment: id,
-                output: fragment.nodes()[&root].output.clone(),
-                fields: Box::from([ResultField {
-                    domain,
-                    name: "result".into(),
-                    alias: None,
-                    value,
-                    ty: actual,
-                }]),
-            };
-            let mut errors = ValidationContext::new();
-            validate_result_port_fields(&fragment, &result, &mut errors);
-            assert!(errors.is_empty(), "{:?}", *errors);
-            if domain == ResultValueDomain::Json {
-                result.fields[0].domain = ResultValueDomain::Variant;
-                assert!(
-                    ResultValueDomain::Variant.matches_storage(result.fields[0].ty.data_type())
-                );
-                validate_result_port_fields(&fragment, &result, &mut errors);
-                assert_eq!(errors.len(), 1);
-                assert_eq!(errors[0].path(), "result_port.fields");
-            }
-        }
-    }
-}
+mod tests;

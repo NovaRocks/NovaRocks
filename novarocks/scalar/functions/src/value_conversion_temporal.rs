@@ -174,6 +174,7 @@ mod tests {
     #[test]
     fn midnight_overflow_is_numeric_only_for_a_local_timestamp() {
         let facts = Facts {
+            locale: None,
             zone: Some(TimeZoneKey::UTC),
             start: None,
         };

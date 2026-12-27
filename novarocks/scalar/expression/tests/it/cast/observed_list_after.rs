@@ -39,6 +39,7 @@ fn observed_list_cast_actual_compiler_every_callback_seven_causes_no_footer_or_r
         let source = input(null);
         let target = target_type(null, id);
         let program = compiled(
+            crate::catalogue::numeric(),
             FunctionValueType::new(source.data_type().clone(), true),
             FunctionValueType::new(target, true),
             Source::Column,

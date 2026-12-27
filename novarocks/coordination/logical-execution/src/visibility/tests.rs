@@ -142,7 +142,7 @@ fn end_requires_original_root_and_cannot_change_after_consumption() {
 }
 #[test]
 fn each_success_gate_prevents_end_reservation_until_its_original_fact_arrives() {
-    for (finished, sealed, establish) in [
+    for (finished, sealed, headers_ready) in [
         (false, true, true),
         (true, false, true),
         (true, true, false),
@@ -152,7 +152,7 @@ fn each_success_gate_prevents_end_reservation_until_its_original_fact_arrives() 
             .end_consumed(activation(1), root(1), summary(2), true, false)
             .unwrap();
         assert_eq!(
-            state.request_end_slot(activation(1), finished, sealed, establish),
+            state.request_end_slot(activation(1), finished, sealed, headers_ready),
             Ok(false)
         );
         assert_eq!(

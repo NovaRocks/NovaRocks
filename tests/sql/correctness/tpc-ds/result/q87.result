@@ -1,4 +1,4 @@
 -- query 1
--- legacy
-count(*)
+-- types	bigint
+_col0
 47298

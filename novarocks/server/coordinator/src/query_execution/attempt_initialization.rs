@@ -24,6 +24,8 @@
 //! [`AttemptReady`] can hand the artifacts,
 //! source plan, and sealed credential leases to task-round construction.
 
+use novarocks_coordination::split::ScanNodeKey;
+
 use std::collections::BTreeMap;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Weak};
@@ -44,20 +46,20 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::lifecycle_plan::{
     AttemptCredentialLeaseCollector, QueryCredentialLeases,
 };
-use crate::query_execution::split_assignment::{RoundSplitSource, ScanNodeKey};
+use crate::query_execution::split_assignment::source::OwnedSource;
 use crate::query_execution::split_assignment_round::{
-    OpenRoundSplitSources, OpenedRoundSplitSource, RoundSplitAssignmentPlan,
-    RoundSplitSourceRecipe, assignment_targets,
+    OpenRoundSplitSources, RoundSplitAssignmentPlan, RoundSplitSourceRecipe, SourceCloseJob,
+    SourceClosing, assignment_targets,
 };
 use crate::rpc::data_runtime::CoordinatorDataRuntime;
-use crate::runtime_filter::feedback::RuntimeFilterFeedbackState;
+use crate::runtime_filter::{feedback::RuntimeFilterFeedbackState, scan_inquiry::ScanInquiry};
 use crate::task_execution::blocking_io::{
     ConnectorBlockingIoAdmission, ConnectorBlockingIoError, ConnectorBlockingIoResponsibility,
-    ConnectorBlockingIoSupervisor, ConnectorOperationJob as ConnectorBlockingIoJob,
+    ConnectorBlockingIoSupervisor,
 };
-use novarocks_attempt::config::TaskUpdateRetryPolicy;
-use novarocks_query::api::StatementBackendHealthFailure;
-use novarocks_workload_control::{ResultWindowAlias, WorkScope};
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::{api::StatementBackendHealthFailure, cpu::ElasticPublishRefusal};
+use novarocks_query_results::ResultWindowAlias;
 
 fn failed(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::Failed, message)
@@ -214,19 +216,19 @@ trait SerialAttemptInitialization: Send + Sized + 'static {
 
     fn finish_in(&mut self, ready: &mut Option<Self::Ready>) -> Result<(), DistributedQueryError>;
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal>;
 }
 
 #[derive(Clone)]
 struct AttemptInitializationLifecycle {
     deadline: Instant,
-    cancellation: novarocks_workload_control::CancellationView,
+    cancellation: novarocks_query::cancellation::deadlines::CancellationView,
 }
 
 impl AttemptInitializationLifecycle {
     fn governed(
         deadline: Instant,
-        cancellation: novarocks_workload_control::CancellationView,
+        cancellation: novarocks_query::cancellation::deadlines::CancellationView,
     ) -> Self {
         Self {
             deadline,
@@ -257,8 +259,7 @@ struct InitializationProgress<S: SerialAttemptInitialization> {
     expected: Option<AttemptSourceIdentity>,
     opening: Option<S::Opening>,
     outcome: Option<AttemptSourceOpenOutcome<S::Opened>>,
-    close_job: Option<ConnectorBlockingIoJob<()>>,
-    close_outcome: Option<Result<(), ConnectorBlockingIoError>>,
+    closing_sources: SourceClosing,
     failure: Option<DistributedQueryError>,
     source_failure: Option<DistributedQueryError>,
     ready: Option<S::Ready>,
@@ -278,8 +279,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
             expected: None,
             opening: None,
             outcome: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
             failure: None,
             source_failure: None,
             ready: None,
@@ -351,7 +351,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
                 unreachable!()
             };
             // Production acceptance is a pure transfer into the original
-            // pre-reserved source Vec. It invokes no provider callback.
+            // pre-reserved source Vec. It invokes no connector callback.
             self.state.accept_opened(opened.opened)?;
             self.opening = None;
             self.expected = None;
@@ -362,7 +362,7 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
     /// stays in its exact outcome and prevents a false successful convergence.
     async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
         self.closing = true;
-        // Close already accepted sources before waiting for a late provider.
+        // Close already accepted sources before waiting for a late connector.
         self.close_accepted().await?;
         if let Some(opening) = &mut self.opening
             && self.outcome.is_none()
@@ -402,44 +402,13 @@ impl<S: SerialAttemptInitialization> InitializationProgress<S> {
     }
 
     async fn close_accepted(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_none() {
-            self.state.close_in(&mut self.close_job);
-        }
-        if let Some(job) = &mut self.close_job {
-            if self.close_outcome.is_none() {
-                job.finish_in(&mut self.close_outcome).await;
-            }
-            check_source_close(job, self.close_outcome.as_ref().unwrap())?;
-            self.close_job = None;
-            self.close_outcome = None;
-        }
-        Ok(())
-    }
-}
-
-pub(super) fn check_source_close(
-    job: &ConnectorBlockingIoJob<()>,
-    outcome: &Result<(), ConnectorBlockingIoError>,
-) -> Result<(), StatementBackendHealthFailure> {
-    if let Some(error) = job.source_close_failure() {
-        // Primary typed error was installed in the original job before any
-        // later source Drop/callback. A secondary JoinError stays in outcome.
-        return Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close returned an original provider failure",
-            error,
-        ));
-    }
-    match outcome {
-        Ok(()) => Ok(()),
-        Err(error) => Err(StatementBackendHealthFailure::actual_exit_unproven(
-            "attempt source-close worker failed before a proven exit",
-            error.health_cause(),
-        )),
+        let state = &mut self.state;
+        self.closing_sources.run(|| state.start_close()).await
     }
 }
 
 struct ProductionInitializationState {
-    work_scope: WorkScope,
+    work_scope: StatementContext,
     result_window: ResultWindowAlias,
     execution_id: QueryExecutionId,
     artifacts: Option<PreparedDistributedQuery>,
@@ -447,9 +416,6 @@ struct ProductionInitializationState {
     scan_keys: Vec<(FragmentId, i32)>,
     next_scan: usize,
     deferred_scopes: BTreeMap<ScanNodeKey, DeferredScopeBinding>,
-    enumeration_coverage: bool,
-    #[cfg(novarocks_dev_controls)]
-    early_close: Option<crate::query_execution::split_assignment::ContentTargetEarlyClose>,
     #[cfg(novarocks_dev_controls)]
     split_open: Option<(
         ScanNodeKey,
@@ -459,11 +425,10 @@ struct ProductionInitializationState {
     connector_context: ConnectorRequestContext,
     metadata_preparation:
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
-    cancellation: novarocks_workload_control::CancellationView,
+    cancellation: novarocks_query::cancellation::deadlines::CancellationView,
     runtime: tokio::runtime::Handle,
     feedback: Arc<RuntimeFilterFeedbackState>,
     sources: OpenRoundSplitSources,
-    retry_policy: TaskUpdateRetryPolicy,
     initial_dynamic_filter_wait_cap: Duration,
     blocking_io: ConnectorBlockingIoSupervisor,
     credential_lease_source: RoundCredentialLeaseSource,
@@ -479,8 +444,9 @@ struct ProductionSourceRecipe {
     connector_context: ConnectorRequestContext,
     metadata_preparation:
         Option<Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>>,
-    cancellation: novarocks_workload_control::CancellationView,
+    cancellation: novarocks_query::cancellation::deadlines::CancellationView,
     runtime: tokio::runtime::Handle,
+    feedback: Arc<RuntimeFilterFeedbackState>,
     blocking_io: ConnectorBlockingIoSupervisor,
 }
 
@@ -492,114 +458,48 @@ impl crate::wake::StatusIntakeWake for SourcePreparationWake {
     }
 }
 
-/// A proof-bearing endpoint installed by the original scheduled Scope author.
+/// The presence endpoint installed by the original scheduled Scope author.
 /// Empty is legal only after every exact producer's clean, empty terminal report.
-/// The implementation must register the original waker before reading its state.
+/// The answer can change only while a feedback is admitted.
 pub(crate) trait AttemptScopePresence: Send + Sync {
-    fn poll_presence(
-        &self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>>;
+    fn presence(&self) -> Option<Result<ScopePresence, DistributedQueryError>>;
 }
 
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) enum ScopePresence {
-    Present,
-    Empty(AuthorizedEmptyScope),
-}
-
-#[derive(Debug)]
-struct OriginalScopeCover {
+use novarocks_coordination::split::supply::ScopePresence;
+pub(crate) struct DeferredScopeBinding {
     execution: QueryExecutionId,
     scan: ScanNodeKey,
-}
-
-#[derive(Clone, Debug)]
-pub(crate) struct ScopeCoverKey(Arc<OriginalScopeCover>);
-
-impl PartialEq for ScopeCoverKey {
-    fn eq(&self, other: &Self) -> bool {
-        Arc::ptr_eq(&self.0, &other.0)
-    }
-}
-
-impl Eq for ScopeCoverKey {}
-
-impl ScopeCoverKey {
-    pub(crate) fn execution(&self) -> QueryExecutionId {
-        self.0.execution
-    }
-    pub(crate) fn scan(&self) -> ScanNodeKey {
-        self.0.scan
-    }
-}
-
-/// Only the original required gate holds this mint. Its final all-producer
-/// reducer consumes it after validating every producer's clean empty EOF.
-#[must_use]
-pub(crate) struct ScopeEmptyIssuer(ScopeCoverKey);
-
-impl ScopeEmptyIssuer {
-    #[allow(dead_code, reason = "The original presence author consumes the mint.")]
-    pub(crate) fn authorize_empty(self) -> AuthorizedEmptyScope {
-        AuthorizedEmptyScope(self.0)
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub(crate) struct AuthorizedEmptyScope(ScopeCoverKey);
-
-impl AuthorizedEmptyScope {
-    pub(crate) fn cover(&self) -> &ScopeCoverKey {
-        &self.0
-    }
-}
-
-pub(crate) struct DeferredScopeBinding {
-    cover: ScopeCoverKey,
     presence: Arc<dyn AttemptScopePresence>,
 }
 
 impl DeferredScopeBinding {
-    #[allow(
-        dead_code,
-        reason = "The original physical cover author binds the presence port."
-    )]
     pub(crate) fn new(
         execution: QueryExecutionId,
         scan: ScanNodeKey,
-        bind_presence: impl FnOnce(ScopeEmptyIssuer) -> Arc<dyn AttemptScopePresence>,
+        presence: Arc<dyn AttemptScopePresence>,
     ) -> Self {
-        let cover = ScopeCoverKey(Arc::new(OriginalScopeCover { execution, scan }));
-        let presence = bind_presence(ScopeEmptyIssuer(cover.clone()));
-        Self { cover, presence }
-    }
-
-    pub(crate) fn cover(&self) -> &ScopeCoverKey {
-        &self.cover
+        Self {
+            execution,
+            scan,
+            presence,
+        }
     }
 }
 
 pub(crate) struct DeferredRoundSplitSource {
     binding: DeferredScopeBinding,
-    present_authorized: bool,
     original: ProductionSourceOpening,
-    outcome: Option<AttemptSourceOpenOutcome<OpenedRoundSplitSource>>,
+    outcome: Option<AttemptSourceOpenOutcome<OwnedSource>>,
 }
 
 pub(crate) enum DeferredSourceProgress {
-    Opened(RoundSplitSource),
+    Opened(OwnedSource),
     Failed(DistributedQueryError),
-    ExitUnproven(StatementBackendHealthFailure),
 }
 
 impl DeferredRoundSplitSource {
     pub(crate) fn scan(&self) -> ScanNodeKey {
-        self.binding.cover().scan()
-    }
-
-    pub(crate) fn cover(&self) -> &ScopeCoverKey {
-        self.binding.cover()
+        self.binding.scan
     }
 
     pub(crate) fn encoder(
@@ -612,116 +512,78 @@ impl DeferredRoundSplitSource {
             .encoder()
     }
 
-    pub(crate) fn join_pin(
-        &self,
-    ) -> Option<crate::task_execution::blocking_io::ConnectorBlockingIoJoinPin> {
-        self.original
-            .responsibility
-            .as_ref()
-            .map(ConnectorBlockingIoResponsibility::join_pin)
+    pub(crate) fn work(&self) -> Option<&ConnectorBlockingIoResponsibility> {
+        self.original.responsibility.as_ref()
     }
 
-    pub(crate) fn has_begun_provider_open(&self) -> bool {
-        self.original.open_started
+    pub(crate) fn feedback(&self) -> &RuntimeFilterFeedbackState {
+        &self.recipe().feedback
     }
 
-    #[cfg(test)]
-    pub(crate) fn has_metadata_preparation(&self) -> bool {
-        self.original.preparation.is_some()
+    pub(crate) fn inquiry(&self) -> ScanInquiry {
+        ScanInquiry::new(
+            self.binding.scan,
+            self.recipe().source.dynamic_filters(),
+            Some(Arc::clone(&self.binding.presence)),
+        )
     }
 
-    fn poll_original_open(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        feedback: &Arc<RuntimeFilterFeedbackState>,
-    ) -> std::task::Poll<DeferredSourceProgress> {
-        use std::task::Poll;
-        std::task::ready!(self.original.poll_in(cx, &mut self.outcome));
-        if let Some(health) = self.original.raw_health.clone() {
-            return Poll::Ready(DeferredSourceProgress::ExitUnproven(health));
-        }
-        let progress = match self
-            .outcome
-            .take()
-            .expect("original completed open outcome")
-        {
-            Ok(Ok(opened)) => DeferredSourceProgress::Opened(
-                opened.opened.into_round_source(Arc::clone(feedback)),
-            ),
-            Ok(Err(error)) => DeferredSourceProgress::Failed(error),
-            Err(error) => DeferredSourceProgress::ExitUnproven(
-                StatementBackendHealthFailure::actual_exit_unproven(
-                    "deferred split source-open worker exit is unproven",
-                    error.health_cause(),
-                ),
-            ),
-        };
-        Poll::Ready(progress)
-    }
-
-    /// Poll only the original gate. A pending scan retains its frozen access
-    /// without occupying the one Provider opening lane.
-    pub(crate) fn poll_gate(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<ScopePresence, DistributedQueryError>> {
-        use std::task::Poll;
-        assert!(!self.present_authorized);
-        self.check_original_control()?;
-        match std::task::ready!(self.binding.presence.poll_presence(cx)) {
-            Ok(ScopePresence::Present) => {
-                self.present_authorized = true;
-                Poll::Ready(Ok(ScopePresence::Present))
-            }
-            Ok(ScopePresence::Empty(proof)) if proof.cover() == self.cover() => {
-                Poll::Ready(Ok(ScopePresence::Empty(proof)))
-            }
-            Ok(ScopePresence::Empty(_)) => Poll::Ready(Err(failed(
-                "empty scope proof belongs to another gate or scan",
-            ))),
-            Err(error) => Poll::Ready(Err(error)),
-        }
-    }
-
-    fn check_original_control(&self) -> Result<(), DistributedQueryError> {
-        self.original
+    fn recipe(&self) -> &ProductionSourceRecipe {
+        &self
+            .original
             .recipe
             .as_ref()
             .expect("deferred split opening owns its original recipe")
             .recipe
+    }
+
+    pub(crate) fn has_begun_connector_open(&self) -> bool {
+        self.original.open_started
+    }
+
+    fn check_original_control(&self) -> Result<(), DistributedQueryError> {
+        self.recipe()
             .connector_context
             .original_operation_control()
             .check_active()
             .map_err(failed_connector)
     }
 
+    /// Only a scan known to have rows is opened.
     pub(crate) fn poll_live_open(
         &mut self,
         cx: &mut std::task::Context<'_>,
-        feedback: &Arc<RuntimeFilterFeedbackState>,
     ) -> std::task::Poll<DeferredSourceProgress> {
-        assert!(self.present_authorized);
-        if !self.has_begun_provider_open()
+        use std::task::Poll;
+        if !self.has_begun_connector_open()
             && let Err(error) = self.check_original_control()
         {
-            return std::task::Poll::Ready(DeferredSourceProgress::Failed(error));
+            return Poll::Ready(DeferredSourceProgress::Failed(error));
         }
-        self.poll_original_open(cx, feedback)
-    }
-
-    /// The close caller tests has_begun_provider_open before entering this method.
-    pub(crate) fn poll_started_close(
-        &mut self,
-        cx: &mut std::task::Context<'_>,
-        feedback: &Arc<RuntimeFilterFeedbackState>,
-    ) -> std::task::Poll<DeferredSourceProgress> {
-        assert!(self.has_begun_provider_open());
-        self.poll_original_open(cx, feedback)
+        std::task::ready!(self.original.poll_in(cx, &mut self.outcome));
+        if let Some(health) = &self.original.raw_health {
+            return Poll::Ready(DeferredSourceProgress::Failed(failed(format!(
+                "{}: {}",
+                health.detail(),
+                health.cause()
+            ))));
+        }
+        let outcome = self
+            .outcome
+            .take()
+            .expect("original completed open outcome");
+        Poll::Ready(match outcome {
+            Ok(Ok(opened)) => DeferredSourceProgress::Opened(opened.opened),
+            Ok(Err(error)) => DeferredSourceProgress::Failed(error),
+            Err(error) => DeferredSourceProgress::Failed(failed(format!(
+                "deferred split source-open worker failed: {error}"
+            ))),
+        })
     }
 }
 
 enum InitializedProductionSource {
-    Opened(OpenedRoundSplitSource),
+    Opened(OwnedSource),
     Deferred(Box<DeferredRoundSplitSource>),
 }
 
@@ -742,11 +604,10 @@ struct ProductionSourceOpening {
     preparation_wake: Arc<SourcePreparationWake>,
     raw_health: Option<StatementBackendHealthFailure>,
     open_owner: Option<novarocks_connector_api::connector::ConnectorProcessLocalPayload>,
-    open_future:
-        Option<novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture>,
+    open_future: Option<novarocks_connector_api::connector::read_stack::ConnectorSplitOpenFuture>,
     open_result: Option<
         Result<
-            Box<dyn novarocks_connector_api::connector::read_stack::ConnectorReadSplitSource>,
+            Box<dyn novarocks_connector_api::connector::read_stack::ConnectorSplitSource>,
             ConnectorError,
         >,
     >,
@@ -767,7 +628,7 @@ fn poll_original_preparation<T>(
     }
     assert!(
         !*poisoned,
-        "an unwound original Provider future is never repolled"
+        "an unwound original Connector future is never repolled"
     );
     struct Polling<'a> {
         poisoned: &'a mut bool,
@@ -786,7 +647,7 @@ fn poll_original_preparation<T>(
     };
     match future
         .as_mut()
-        .expect("same original Provider preparation F")
+        .expect("same original Connector preparation F")
         .as_mut()
         .poll(cx)
     {
@@ -834,7 +695,7 @@ impl ProductionSourceOpening {
         })?;
         let admission_error = |error| {
             // Keep the original Work fact and cause; this carrier does not
-            // reclassify a resource/control refusal as a Provider decision.
+            // reclassify a resource/control refusal as a Connector decision.
             ConnectorError::from_domain(
                 novarocks_connector_types::ConnectorErrorKind::InvalidRequest,
                 error,
@@ -850,7 +711,7 @@ impl ProductionSourceOpening {
                 })?;
         let cpu = recipe
             .blocking_io
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(admission_error)?;
         let cpu = cpu
             .planning_metadata_cpu_port(
@@ -948,7 +809,7 @@ impl ProductionSourceOpening {
     fn poll_in(
         &mut self,
         cx: &mut std::task::Context<'_>,
-        outcome: &mut Option<AttemptSourceOpenOutcome<OpenedRoundSplitSource>>,
+        outcome: &mut Option<AttemptSourceOpenOutcome<OwnedSource>>,
     ) -> std::task::Poll<()> {
         use std::task::Poll;
         if outcome.is_some() || self.raw_health.is_some() {
@@ -1004,7 +865,7 @@ impl ProductionSourceOpening {
                 cx,
             ));
         }
-        // Raw business result is stable before F Drop; its original Provider
+        // Raw business result is stable before F Drop; its original Connector
         // body and packet remain installed through actual worker/forwarder exit.
         std::task::ready!(self.poll_metadata_closed(cx));
         if self.raw_health.is_some() {
@@ -1014,9 +875,9 @@ impl ProductionSourceOpening {
             Ok(raw) => raw,
             Err(error) => {
                 let node = self.recipe.as_ref().unwrap().recipe.source.plan_node_id();
-                let error = error.map_message(|message| format!(
-                    "typed connector scan node_id={node} cannot open its split source: {message}"
-                ));
+                let error = error.map_message(|message| {
+                    format!("connector scan node_id={node} cannot open its split source: {message}")
+                });
                 *outcome = Some(Ok(Err(failed_connector(error))));
                 return Poll::Ready(());
             }
@@ -1025,6 +886,7 @@ impl ProductionSourceOpening {
         let opened = recipe.source.finish_open(
             raw,
             self.capabilities.take().unwrap(),
+            recipe.feedback,
             self.responsibility.take().unwrap(),
         );
         *outcome = Some(Ok(Ok(OpenedAttemptSource { identity, opened })));
@@ -1047,7 +909,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
         if self.session.is_none() {
             self.session = Some(
-                crate::query_execution::compiler::typed_connector_session(&self.connector_context)
+                crate::query_execution::compiler::connector_session(&self.connector_context)
                     .map_err(failed)?,
             );
         }
@@ -1060,22 +922,6 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             plan_node_id,
         )
         .map_err(failed)?;
-        let source = if self.enumeration_coverage {
-            source.with_enumeration_coverage()
-        } else {
-            source
-        };
-        #[cfg(novarocks_dev_controls)]
-        let source = match self.early_close.take_if(|early_close| {
-            early_close.scan
-                == crate::query_execution::split_assignment::ScanNodeKey::new(
-                    fragment_id,
-                    plan_node_id,
-                )
-        }) {
-            Some(early_close) => source.with_content_target_early_close(early_close),
-            None => source,
-        };
         let identity = AttemptSourceIdentity {
             execution_id: self.execution_id,
             fragment_id: source.fragment_id(),
@@ -1101,13 +947,14 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                     .map(|(_, grant)| grant),
                 session: self.session.as_ref().unwrap().clone(),
                 // Every source belongs to this same admitted attempt. Preserve
-                // its request scope so provider-private capability caches can
+                // its request scope so connector-private capability caches can
                 // coalesce repeated frozen-table access without crossing an
                 // attempt boundary.
                 connector_context: self.connector_context.clone(),
                 metadata_preparation: self.metadata_preparation.clone(),
                 cancellation: self.cancellation.clone(),
                 runtime: self.runtime.clone(),
+                feedback: Arc::clone(&self.feedback),
                 blocking_io: self.blocking_io.clone(),
             },
         }))
@@ -1179,7 +1026,6 @@ impl SerialAttemptInitialization for ProductionInitializationState {
                 identity,
                 opened: InitializedProductionSource::Deferred(Box::new(DeferredRoundSplitSource {
                     binding,
-                    present_authorized: false,
                     original: opening.take().unwrap(),
                     outcome: None,
                 })),
@@ -1208,8 +1054,7 @@ impl SerialAttemptInitialization for ProductionInitializationState {
     fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
         match opened {
             InitializedProductionSource::Opened(opened) => {
-                self.sources
-                    .push(opened.into_round_source(Arc::clone(&self.feedback)));
+                self.sources.push(opened);
             }
             InitializedProductionSource::Deferred(deferred) => self.sources.push_deferred(deferred),
         }
@@ -1227,25 +1072,13 @@ impl SerialAttemptInitialization for ProductionInitializationState {
         for scan in self.sources.scans() {
             if targets.get(&scan).is_none_or(|targets| targets.is_empty()) {
                 return Err(failed(format!(
-                    "typed connector scan at {scan} has no admitted task in this schedule"
+                    "connector scan at {scan} has no admitted task in this schedule"
                 )));
             }
         }
         // No transport gate here any more. It refused to send material over a
         // readable transport; nothing sends material at all now, and what this
         // announces is a scope and an acquisition path (CAD-1 D1, C07b).
-        let enumeration_receipts = self
-            .enumeration_coverage
-            .then(|| {
-                super::split_assignment::SplitEnumerationReceipts::new(
-                    self.execution_id,
-                    targets.keys().copied(),
-                )
-                .with_required_scopes(self.sources.scope_covers().cloned())
-                .map(Arc::new)
-            })
-            .transpose()
-            .map_err(failed)?;
         let credential_leases = self.credential_lease_source.drain_credential_leases()?;
         // Keep the sources under their RAII owner through every fallible
         // readiness check. Once moved into the round plan, normal round
@@ -1255,12 +1088,10 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             RoundSplitAssignmentPlan::new(
                 targets,
                 sources,
-                self.retry_policy,
                 self.initial_dynamic_filter_wait_cap,
                 self.blocking_io.clone(),
             )
-            .with_enumeration_receipts(enumeration_receipts.clone())
-            .with_deferred_sources(deferred, Arc::clone(&self.feedback))
+            .with_deferred_sources(deferred)
         });
         *ready = Some(AttemptReady {
             execution_id: self.execution_id,
@@ -1268,17 +1099,15 @@ impl SerialAttemptInitialization for ProductionInitializationState {
             schedule: Some(self.schedule.take().unwrap()),
             feedback: Arc::clone(&self.feedback),
             split_assignment_plan,
-            enumeration_receipts,
             credential_leases: Some(credential_leases),
             closed_split_remainder: None,
-            close_job: None,
-            close_outcome: None,
+            closing_sources: SourceClosing::default(),
         });
         Ok(())
     }
 
-    fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-        self.sources.close_in(job);
+    fn start_close(&mut self) -> Result<Option<SourceCloseJob>, ElasticPublishRefusal> {
+        self.sources.start_close()
     }
 }
 
@@ -1289,30 +1118,16 @@ pub(crate) struct AttemptInitializing {
 }
 
 impl AttemptInitializing {
-    /// The MV phase selects this before any of the attempt's reads open.
-    pub(crate) fn require_enumeration_coverage(&mut self) {
-        assert!(
-            self.progress.state.next_scan == 0 && self.progress.expected.is_none(),
-            "coverage precedes source opening"
-        );
-        self.progress.state.enumeration_coverage = true;
-    }
-
-    /// Called only by the exact physical cover owner before initialization.
-    #[allow(
-        dead_code,
-        reason = "The physical scope publisher installs this binding."
-    )]
     pub(crate) fn bind_deferred_scope(
         &mut self,
         binding: DeferredScopeBinding,
     ) -> Result<(), DistributedQueryError> {
         let state = &mut self.progress.state;
-        let scan = binding.cover().scan();
+        let scan = binding.scan;
         if state.next_scan != 0
             || self.progress.expected.is_some()
             || state.deferred_scopes.contains_key(&scan)
-            || state.execution_id != binding.cover().execution()
+            || state.execution_id != binding.execution
         {
             return Err(failed("invalid deferred recomputation scope binding"));
         }
@@ -1341,7 +1156,7 @@ impl AttemptInitializing {
     ) -> Result<(), &'static str> {
         let state = &mut self.progress.state;
         let artifacts = state.artifacts.as_ref().expect("original frozen scan plan");
-        let mut scans = artifacts.typed_scans().filter(|&(fragment, node)| {
+        let mut scans = artifacts.connector_scans().filter(|&(fragment, node)| {
             artifacts
                 .share_connector_attempt_access(fragment, node)
                 .is_some_and(|entry| {
@@ -1363,57 +1178,16 @@ impl AttemptInitializing {
         Ok(())
     }
 
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn bind_content_target_early_close(
-        &mut self,
-        fault: crate::mv::test_controls::ContentTargetEnumerationClose,
-    ) -> Result<(), &'static str> {
-        assert!(
-            self.progress.state.next_scan == 0 && self.progress.expected.is_none(),
-            "control must bind before source opening"
-        );
-        let state = &mut self.progress.state;
-        assert!(
-            state.early_close.is_none(),
-            "only one original target-close grant"
-        );
-        let artifacts = state
-            .artifacts
-            .as_ref()
-            .expect("original frozen content target plan");
-        let mut targets = artifacts.typed_scans().filter(|&(fragment, node)| {
-            artifacts
-                .share_connector_attempt_access(fragment, node)
-                .is_some_and(|entry| entry.content_target)
-        });
-        let (fragment, node) = targets
-            .next()
-            .ok_or("MV content target close has no exact frozen scan")?;
-        if targets.next().is_some() {
-            return Err("MV content target close has multiple frozen scans");
-        }
-        let scan = crate::query_execution::split_assignment::ScanNodeKey::new(fragment, node);
-        state.early_close = Some(
-            crate::query_execution::split_assignment::ContentTargetEarlyClose {
-                execution: state.execution_id,
-                scan,
-                fault,
-            },
-        );
-        Ok(())
-    }
-
     #[expect(
         clippy::too_many_arguments,
         reason = "Each input is an independently frozen fact needed before an attempt may become ready."
     )]
     fn from_lifecycle(
         execution_id: QueryExecutionId,
-        work_scope: WorkScope,
+        work_scope: StatementContext,
         result_window: ResultWindowAlias,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
-        retry_policy: TaskUpdateRetryPolicy,
         feedback: Arc<RuntimeFilterFeedbackState>,
         initial_dynamic_filter_wait_cap: Duration,
         connector_context: ConnectorRequestContext,
@@ -1430,7 +1204,7 @@ impl AttemptInitializing {
                 "attempt initializer received a schedule for another execution",
             ));
         }
-        let scan_keys = artifacts.typed_scans().collect::<Vec<_>>();
+        let scan_keys = artifacts.connector_scans().collect::<Vec<_>>();
         let blocking_io = runtime.connector_blocking_io().clone();
         let cancellation = lifecycle.cancellation.clone();
         Ok(Self {
@@ -1450,9 +1224,6 @@ impl AttemptInitializing {
                     scan_keys,
                     next_scan: 0,
                     deferred_scopes: BTreeMap::new(),
-                    enumeration_coverage: false,
-                    #[cfg(novarocks_dev_controls)]
-                    early_close: None,
                     #[cfg(novarocks_dev_controls)]
                     split_open: None,
                     session: None,
@@ -1461,7 +1232,6 @@ impl AttemptInitializing {
                     cancellation,
                     runtime: runtime.handle().clone(),
                     feedback,
-                    retry_policy,
                     initial_dynamic_filter_wait_cap,
                     blocking_io,
                     credential_lease_source: credential_lease_source
@@ -1482,15 +1252,14 @@ impl AttemptInitializing {
     )]
     pub(crate) fn new_governed_in(
         execution_id: QueryExecutionId,
-        work_scope: WorkScope,
+        work_scope: StatementContext,
         result_window: ResultWindowAlias,
         artifacts: PreparedDistributedQuery,
         schedule: ValidatedFragmentSchedule,
-        retry_policy: TaskUpdateRetryPolicy,
         feedback: Arc<RuntimeFilterFeedbackState>,
         initial_dynamic_filter_wait_cap: Duration,
         connector_context: ConnectorRequestContext,
-        cancellation: novarocks_workload_control::CancellationView,
+        cancellation: novarocks_query::cancellation::deadlines::CancellationView,
         runtime: CoordinatorDataRuntime,
         metadata_preparation: Option<
             Weak<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
@@ -1510,7 +1279,6 @@ impl AttemptInitializing {
             result_window,
             artifacts,
             schedule,
-            retry_policy,
             feedback,
             initial_dynamic_filter_wait_cap,
             connector_context,
@@ -1552,16 +1320,32 @@ pub(crate) struct AttemptReady {
     schedule: Option<ValidatedFragmentSchedule>,
     feedback: Arc<RuntimeFilterFeedbackState>,
     split_assignment_plan: Option<RoundSplitAssignmentPlan>,
-    enumeration_receipts: Option<Arc<super::split_assignment::SplitEnumerationReceipts>>,
     // Closed empty plan metadata stays with the same original until its
     // controlled final destruction; closing it never drops it on a poller.
     closed_split_remainder: Option<RoundSplitAssignmentPlan>,
     credential_leases: Option<QueryCredentialLeases>,
-    close_job: Option<ConnectorBlockingIoJob<()>>,
-    close_outcome: Option<Result<(), ConnectorBlockingIoError>>,
+    closing_sources: SourceClosing,
 }
 
 impl AttemptReady {
+    #[cfg(test)]
+    pub(crate) fn with_open_sources(
+        execution_id: QueryExecutionId,
+        plan: RoundSplitAssignmentPlan,
+        feedback: Arc<RuntimeFilterFeedbackState>,
+    ) -> Self {
+        Self {
+            execution_id,
+            artifacts: None,
+            schedule: None,
+            feedback,
+            split_assignment_plan: Some(plan),
+            closed_split_remainder: None,
+            credential_leases: None,
+            closing_sources: SourceClosing::default(),
+        }
+    }
+
     pub(crate) fn take_preparation_parts(
         &mut self,
     ) -> (
@@ -1569,39 +1353,40 @@ impl AttemptReady {
         PreparedDistributedQuery,
         ValidatedFragmentSchedule,
         Arc<RuntimeFilterFeedbackState>,
-        QueryCredentialLeases,
+        Vec<novarocks_connector_api::connector::CredentialLeaseDescriptor>,
     ) {
         (
             self.execution_id,
             self.artifacts.take().unwrap(),
             self.schedule.take().unwrap(),
             Arc::clone(&self.feedback),
-            self.credential_leases.take().unwrap(),
+            self.credential_leases
+                .as_ref()
+                .unwrap()
+                .leases()
+                .iter()
+                .map(|lease| lease.descriptor().clone())
+                .collect(),
         )
     }
 
-    /// The original covered attempt can have zero scans. Its empty roster
-    /// still has an execution identity, even when no split pump is created.
-    pub(crate) fn enumeration_receipts(
-        &self,
-    ) -> Option<Arc<super::split_assignment::SplitEnumerationReceipts>> {
-        self.enumeration_receipts.clone()
+    /// Only the secret-free descriptors crossed the CPU boundary. The original
+    /// table, including an empty one, stays here until installation succeeds.
+    pub(crate) fn take_terminal_storage(
+        &mut self,
+    ) -> Arc<super::lifecycle_plan::AttemptCredentialStorage> {
+        self.credential_leases.take().unwrap().into_storage()
     }
 
     pub(crate) fn split_plan_mut(&mut self) -> &mut Option<RoundSplitAssignmentPlan> {
         &mut self.split_assignment_plan
     }
 
-    /// The original nonempty plan must already belong to the split Source;
-    /// an empty plan must have finished its original close job. This only
-    /// checks ownership geometry and never certifies actual Source exit.
-    pub(crate) fn can_transfer_remainder(&self) -> bool {
-        self.artifacts.is_none()
-            && self.schedule.is_none()
-            && self.credential_leases.is_none()
-            && self.split_assignment_plan.is_none()
-            && self.close_job.is_none()
-            && self.close_outcome.is_none()
+    /// No filter pump took ownership. Release any deferred observers before
+    /// closing the same opened sources, including an interrupted CPU wait.
+    pub(crate) async fn close_unstarted(&mut self) -> Result<(), StatementBackendHealthFailure> {
+        self.feedback.close();
+        self.close().await
     }
 
     /// Close the SAME empty/no-source plan while this object still lives in
@@ -1611,7 +1396,7 @@ impl AttemptReady {
     pub(crate) async fn close_empty_split_remainder(
         &mut self,
     ) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_some()
+        if self.closing_sources.is_running()
             || self
                 .split_assignment_plan
                 .as_ref()
@@ -1630,778 +1415,12 @@ impl AttemptReady {
     }
 
     pub(crate) async fn close(&mut self) -> Result<(), StatementBackendHealthFailure> {
-        if self.close_job.is_none()
-            && let Some(plan) = self.split_assignment_plan.as_mut()
-        {
-            plan.close_in(&mut self.close_job);
-        }
-        if let Some(job) = &mut self.close_job {
-            if self.close_outcome.is_none() {
-                job.finish_in(&mut self.close_outcome).await;
-            }
-            check_source_close(job, self.close_outcome.as_ref().unwrap())?;
-            self.close_job = None;
-            self.close_outcome = None;
-        }
-        Ok(())
+        let plan = self.split_assignment_plan.as_mut();
+        self.closing_sources
+            .run(|| plan.map_or(Ok(None), RoundSplitAssignmentPlan::start_close))
+            .await
     }
 }
 
 #[cfg(test)]
-mod tests {
-    use novarocks_query::api::ExecutionFailurePresentation;
-    mod prepared_opening_tests;
-    use std::future::Future;
-    use std::sync::mpsc;
-
-    use novarocks_connector_api::connector::{
-        VendedS3CredentialLeaseContribution, VendedS3CredentialLeaseEntry,
-    };
-    use novarocks_connector_types::{
-        CatalogCredentialBinding, CatalogCredentialMode, CatalogCredentialPurpose, CatalogHandle,
-        CatalogProperties, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, CredentialConsumerRole, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES, StorageCredentialScopePrefix,
-    };
-    use novarocks_execution_types::{AttemptId, QueryId};
-    use novarocks_secret::SecretValue;
-
-    use super::*;
-    use novarocks_workload_control::{
-        CancellationReason, RootWork, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-
-    #[test]
-    fn split_open_unavailable_retains_original_source_and_only_renders_owner_safe_detail() {
-        use novarocks_connector_types::ConnectorErrorKind;
-        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-        use std::error::Error;
-
-        let source = ConnectorError::new(
-            ConnectorErrorKind::Unavailable,
-            "cannot read Variant column statistics; static Variant hint; private fixture locator",
-        )
-        .with_retryable_before_progress()
-        .with_cleanup_context("private cleanup locator");
-        let fact = source.failure_fact();
-        let original_message = source.message().as_ptr();
-        let original_display = source.to_string();
-        let error = failed_connector(source);
-        let shared = error
-            .source()
-            .expect("original connector source")
-            .downcast_ref::<SharedFailureCause>()
-            .expect("shared source carrier");
-        let carried = shared
-            .downcast_ref::<ConnectorError>()
-            .expect("original connector error");
-        assert_eq!(carried.message().as_ptr(), original_message);
-        assert_eq!(carried.to_string(), original_display);
-        assert!(carried.retryable_before_progress());
-        assert_eq!(carried.kind(), ConnectorErrorKind::Unavailable);
-        assert_eq!(shared.failure_fact(), fact);
-        assert_eq!(fact.class(), FailureClass::Dependency);
-        assert_eq!(fact.reason().domain(), 4);
-        assert_eq!(fact.reason().code(), 8);
-        assert_eq!(error.kind(), DistributedQueryErrorKind::Failed);
-        assert_eq!(error.compile_control_error(), None);
-        let input = error.into_execution_failure_input();
-        assert_eq!(input.fact(), fact);
-        assert_eq!(
-            input.detail().as_str(),
-            "attempt initialization failed in its owning domain (reason 4:8)"
-        );
-        let public = input.user_error();
-        assert_eq!(public.code().as_str(), "query.execution.dependency");
-        assert_eq!(public.message(), input.detail().as_str());
-        assert!(!public.to_string().contains("Variant"));
-        assert!(!public.to_string().contains("private"));
-    }
-
-    #[test]
-    fn split_open_source_keeps_domain_control_fact_and_original_shared_identity() {
-        use novarocks_connector_types::ConnectorErrorKind;
-        use novarocks_execution_types::failure::{FailureClass, FailureProjection};
-        use novarocks_scalar_types::CompileControlError;
-        use std::error::Error;
-
-        for control in [
-            CompileControlError::Cancelled,
-            CompileControlError::DeadlineExceeded,
-            CompileControlError::ResourceExhausted,
-        ] {
-            let original = SharedFailureCause::new(control);
-            let fact = original.failure_fact();
-            let connector =
-                ConnectorError::from_domain(ConnectorErrorKind::Unavailable, original.clone());
-            let error = failed_connector(connector);
-            let shared = error
-                .source()
-                .expect("connector source")
-                .downcast_ref::<SharedFailureCause>()
-                .expect("shared connector source");
-            let carried = shared
-                .downcast_ref::<ConnectorError>()
-                .expect("original connector error");
-            let domain = carried
-                .source()
-                .expect("domain source")
-                .downcast_ref::<SharedFailureCause>()
-                .expect("connector domain carrier");
-            assert_eq!(domain, &original);
-            assert!(std::ptr::eq(
-                domain.downcast_ref::<CompileControlError>().unwrap(),
-                original.downcast_ref::<CompileControlError>().unwrap(),
-            ));
-            assert_eq!(shared.failure_fact(), fact);
-            assert_ne!(fact.class(), FailureClass::Dependency);
-            assert_eq!(error.compile_control_error(), None);
-            assert_eq!(error.into_execution_failure_input().fact(), fact);
-        }
-    }
-
-    fn execution_id(attempt: u64) -> QueryExecutionId {
-        QueryExecutionId::new(
-            QueryId::new(17, 23),
-            AttemptId::new(attempt).expect("nonzero attempt"),
-        )
-        .expect("valid execution identity")
-    }
-
-    fn binding(version: u8) -> ConnectorReadBinding {
-        let instance = ConnectorInstanceId::try_from_canonical("attempt-initializer")
-            .expect("canonical instance");
-        ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("initializer-test").expect("provider id"),
-                instance_id: instance.clone(),
-            },
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([version; 32])),
-        )
-    }
-
-    fn identity(execution_id: QueryExecutionId, node_id: i32) -> AttemptSourceIdentity {
-        AttemptSourceIdentity {
-            execution_id,
-            fragment_id: node_id as u32,
-            plan_node_id: node_id,
-            generation: binding(node_id as u8),
-        }
-    }
-
-    fn supervisor() -> (
-        crate::task_execution::blocking_io::tests::OriginalExecutorsFixture,
-        ConnectorBlockingIoSupervisor,
-    ) {
-        crate::task_execution::blocking_io::tests::original_executors(
-            tokio::runtime::Handle::current(),
-        )
-    }
-
-    struct ProtectedCleanup {
-        supervisor: ConnectorBlockingIoSupervisor,
-        closed: Option<mpsc::Sender<()>>,
-    }
-
-    struct FixtureInitializationState {
-        execution_id: QueryExecutionId,
-        identities: Vec<AttemptSourceIdentity>,
-        recipes: Vec<Option<FixtureSourceRecipe>>,
-        next: usize,
-        accepted: Vec<ProtectedCleanup>,
-    }
-
-    struct FixtureSourceRecipe {
-        reported_identity: Option<AttemptSourceIdentity>,
-        started: Option<mpsc::Sender<()>>,
-        release: Option<mpsc::Receiver<()>>,
-        connector_context: Option<ConnectorRequestContext>,
-        cleanup: ProtectedCleanup,
-    }
-
-    impl FixtureInitializationState {
-        fn open_fixture_source(
-            input: &mut Option<AttemptSourceRecipe<FixtureSourceRecipe>>,
-            _: &crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>,
-        ) -> Option<Result<OpenedAttemptSource<ProtectedCleanup>, DistributedQueryError>> {
-            let AttemptSourceRecipe {
-                identity,
-                mut recipe,
-            } = input.take().expect("one original fixture source recipe");
-            if let Some(started) = recipe.started.take() {
-                started.send(()).expect("publish source-open start");
-            }
-            if let Some(release) = recipe.release.take() {
-                release.recv().expect("release source-open call");
-            }
-            drop(recipe.connector_context.take());
-            let identity = recipe.reported_identity.take().unwrap_or(identity);
-            Some(Ok(OpenedAttemptSource {
-                identity,
-                opened: recipe.cleanup,
-            }))
-        }
-
-        fn close_fixture_sources(
-            accepted: &mut Vec<ProtectedCleanup>,
-            _: &crate::task_execution::blocking_io::ConnectorSourceCloseResult<'_>,
-        ) -> Option<()> {
-            for mut cleanup in accepted.drain(..) {
-                if let Some(closed) = cleanup.closed.take() {
-                    closed
-                        .send(())
-                        .expect("publish actual original source close");
-                }
-            }
-            Some(())
-        }
-    }
-
-    impl SerialAttemptInitialization for FixtureInitializationState {
-        type Ready = usize;
-        type Recipe = FixtureSourceRecipe;
-        type Opened = ProtectedCleanup;
-        type Opening = ConnectorBlockingIoJob<
-            Result<OpenedAttemptSource<ProtectedCleanup>, DistributedQueryError>,
-        >;
-
-        fn execution_id(&self) -> QueryExecutionId {
-            self.execution_id
-        }
-
-        fn next_source_recipe(
-            &mut self,
-        ) -> Result<Option<AttemptSourceRecipe<Self::Recipe>>, DistributedQueryError> {
-            let Some(identity) = self.identities.get(self.next).cloned() else {
-                return Ok(None);
-            };
-            let recipe = self.recipes[self.next]
-                .take()
-                .expect("fixture recipe is consumed once");
-            Ok(Some(AttemptSourceRecipe { identity, recipe }))
-        }
-
-        fn begin_open(
-            recipe: AttemptSourceRecipe<Self::Recipe>,
-            supervisor: &ConnectorBlockingIoSupervisor,
-        ) -> Self::Opening {
-            supervisor.prepare_split_enumeration(
-                Vec::new(),
-                Some(recipe),
-                Self::open_fixture_source,
-            )
-        }
-        fn poll_open_in(
-            opening: &mut Self::Opening,
-            cx: &mut std::task::Context<'_>,
-            outcome: &mut Option<
-                Result<
-                    Result<OpenedAttemptSource<Self::Opened>, DistributedQueryError>,
-                    ConnectorBlockingIoError,
-                >,
-            >,
-        ) -> std::task::Poll<()> {
-            match opening.poll_progress(cx) {
-                std::task::Poll::Pending => std::task::Poll::Pending,
-                std::task::Poll::Ready(Err(error)) => {
-                    *outcome = Some(Err(error));
-                    std::task::Poll::Ready(())
-                }
-                std::task::Poll::Ready(Ok(())) => {
-                    *outcome = opening.try_take();
-                    std::task::Poll::Ready(())
-                }
-            }
-        }
-
-        fn accept_opened(&mut self, opened: Self::Opened) -> Result<(), DistributedQueryError> {
-            self.accepted.push(opened);
-            self.next += 1;
-            Ok(())
-        }
-
-        fn finish_in(
-            &mut self,
-            ready: &mut Option<Self::Ready>,
-        ) -> Result<(), DistributedQueryError> {
-            *ready = Some(self.next);
-            Ok(())
-        }
-
-        fn close_in(&mut self, job: &mut Option<ConnectorBlockingIoJob<()>>) {
-            assert!(job.is_none());
-            if self.accepted.is_empty() {
-                return;
-            }
-            let supervisor = self.accepted[0].supervisor.clone();
-            let accepted = std::mem::take(&mut self.accepted);
-            *job = Some(supervisor.prepare_split_source_close(
-                Vec::new(),
-                accepted,
-                Self::close_fixture_sources,
-            ));
-        }
-    }
-
-    fn fixture(
-        execution_id: QueryExecutionId,
-        identities: Vec<AttemptSourceIdentity>,
-        supervisor: ConnectorBlockingIoSupervisor,
-        closed: mpsc::Sender<()>,
-    ) -> FixtureInitializationState {
-        let recipes = identities
-            .iter()
-            .map(|_| {
-                Some(FixtureSourceRecipe {
-                    reported_identity: None,
-                    started: None,
-                    release: None,
-                    connector_context: None,
-                    cleanup: ProtectedCleanup {
-                        supervisor: supervisor.clone(),
-                        closed: Some(closed.clone()),
-                    },
-                })
-            })
-            .collect();
-        FixtureInitializationState {
-            execution_id,
-            identities,
-            recipes,
-            next: 0,
-            accepted: Vec::new(),
-        }
-    }
-
-    struct InitializationCancellationFixture {
-        control: WorkloadControl,
-        root: RootWork,
-    }
-    impl InitializationCancellationFixture {
-        fn new() -> Self {
-            let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-                .unwrap()
-                .owner;
-            control.mark_ready().unwrap();
-            let root = control
-                .try_begin_root(WorkRequest::new(WorkClass::Query))
-                .unwrap();
-            Self { control, root }
-        }
-        fn view(&self) -> novarocks_workload_control::CancellationView {
-            self.root.owner.scope().cancellation().unwrap()
-        }
-        fn request(&self, reason: CancellationReason) {
-            self.root
-                .owner
-                .cancellation_requester()
-                .request(reason.clone())
-                .unwrap();
-            assert_eq!(self.view().reason(), Some(reason));
-        }
-        fn complete(self) {
-            self.root.owner.complete();
-            self.root.business.release();
-            self.control.close_admission();
-            self.control.shutdown().unwrap_or_else(|failure| {
-                panic!("initializer governance did not drain: {}", failure.error())
-            });
-        }
-    }
-    fn lifecycle(source: &InitializationCancellationFixture) -> AttemptInitializationLifecycle {
-        AttemptInitializationLifecycle::governed(
-            Instant::now() + Duration::from_secs(5),
-            source.view(),
-        )
-    }
-
-    struct ScopeDropCanary {
-        dropped: Option<mpsc::Sender<()>>,
-    }
-
-    impl Drop for ScopeDropCanary {
-        fn drop(&mut self) {
-            if let Some(dropped) = self.dropped.take() {
-                // An unwinding test drops its observer before this canary is
-                // released, and a panic raised from a destructor during
-                // unwinding is non-unwinding: it aborts the test binary
-                // instead of reporting the assertion that actually failed.
-                assert!(
-                    dropped.send(()).is_ok() || std::thread::panicking(),
-                    "publish request-scope drop"
-                );
-            }
-        }
-    }
-
-    fn connector_context() -> ConnectorRequestContext {
-        ConnectorRequestContext::try_new(
-            Instant::now() + Duration::from_secs(5),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-            novarocks_connector_types::testkit::statement_operation_identity(),
-        )
-        .expect("valid test Connector context")
-    }
-
-    fn vended_catalog_properties() -> CatalogProperties {
-        CatalogProperties::new(
-            CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("catalog.vended").expect("catalog name"),
-                CatalogVersion::from_bytes([0x24; 32]),
-            ),
-            ConnectorProviderId::parse("iceberg").expect("static provider ID"),
-            1,
-            vec![],
-            vec![
-                CatalogCredentialBinding::try_new(
-                    CatalogCredentialPurpose::ObjectStoreData,
-                    CredentialConsumerRole::Worker,
-                    CatalogCredentialMode::Vended,
-                )
-                .expect("vended binding"),
-            ],
-        )
-        .expect("catalog properties")
-    }
-
-    fn vended_contribution() -> VendedS3CredentialLeaseContribution {
-        VendedS3CredentialLeaseContribution::try_new(
-            vec![
-                VendedS3CredentialLeaseEntry::try_new(
-                    StorageCredentialScopePrefix::try_from_normalized("s3://warehouse/data")
-                        .expect("prefix"),
-                    u64::MAX,
-                    SecretValue::new("access"),
-                    SecretValue::new("secret"),
-                    SecretValue::new("token"),
-                )
-                .expect("entry"),
-            ],
-            None,
-        )
-        .expect("contribution")
-    }
-
-    #[test]
-    fn dropped_attempt_source_publishes_credentials_observed_before_failure() {
-        let reservation =
-            QueryAttemptReservation::retry(QueryId::new(17, 23), 2).expect("attempt reservation");
-        let terminal = reservation.terminal_storage_resolver();
-        let sink = reservation.credential_lease_sink();
-        sink.offer_vended_s3_credential_lease(&vended_catalog_properties(), vended_contribution())
-            .expect("credential contribution");
-        let observed = Arc::new(AtomicBool::new(false));
-        let source = RoundCredentialLeaseSource::Reservation {
-            reservation: Some(reservation),
-            observed_collected: Some(Arc::clone(&observed)),
-        };
-
-        drop(source);
-
-        assert!(
-            observed.load(Ordering::Acquire),
-            "dropping a failed attempt source must publish credentials already collected"
-        );
-        assert!(
-            sink.offer_vended_s3_credential_lease(
-                &vended_catalog_properties(),
-                vended_contribution(),
-            )
-            .is_err(),
-            "terminal custody cannot keep the abandoned collection right open"
-        );
-        let request = novarocks_connector_api::connector::StorageAccessRequest::try_new(
-            vended_catalog_properties().handle().clone(),
-            "s3://warehouse/data/file.parquet",
-        )
-        .unwrap();
-        assert!(
-            novarocks_connector_api::connector::ConnectorStorageResolver::resolve_vended_s3(
-                terminal.as_ref(),
-                &request,
-            )
-            .is_ok(),
-            "the original contribution stays available for terminal work"
-        );
-    }
-
-    #[test]
-    fn dropped_fresh_source_closes_collection_under_retained_terminal_custody() {
-        let source = RoundCredentialLeaseSource::fresh(execution_id(1));
-        let RoundCredentialLeaseSource::Fresh { collector, .. } = &source else {
-            unreachable!("fresh source owns the original collector");
-        };
-        let terminal = collector.terminal_storage_resolver();
-        let sink = collector.sink();
-        sink.offer_vended_s3_credential_lease(&vended_catalog_properties(), vended_contribution())
-            .unwrap();
-        drop(source);
-        assert!(
-            sink.offer_vended_s3_credential_lease(
-                &vended_catalog_properties(),
-                vended_contribution(),
-            )
-            .is_err()
-        );
-        let request = novarocks_connector_api::connector::StorageAccessRequest::try_new(
-            vended_catalog_properties().handle().clone(),
-            "s3://warehouse/data/file.parquet",
-        )
-        .unwrap();
-        assert!(
-            novarocks_connector_api::connector::ConnectorStorageResolver::resolve_vended_s3(
-                terminal.as_ref(),
-                &request,
-            )
-            .is_ok()
-        );
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn no_scan_becomes_ready_without_submitting_connector_work() {
-        let (mut executors, supervisor) = supervisor();
-        let execution_id = execution_id(1);
-        let cancellation = InitializationCancellationFixture::new();
-        let (closed, _observe_close) = mpsc::channel();
-        let state = fixture(execution_id, Vec::new(), supervisor.clone(), closed);
-
-        let mut initializing =
-            InitializationProgress::new(supervisor, lifecycle(&cancellation), state);
-        initializing
-            .initialize()
-            .await
-            .expect("scanless attempt becomes ready");
-        assert_eq!(initializing.ready, Some(0));
-        assert!(initializing.opening.is_none());
-        executors.shutdown().await;
-        cancellation.complete();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancellation_before_submission_keeps_recipe_unopened() {
-        let (mut executors, supervisor) = supervisor();
-        let execution_id = execution_id(1);
-        let cancellation = InitializationCancellationFixture::new();
-        let (started, observe_started) = mpsc::channel();
-        let (closed, _observe_close) = mpsc::channel();
-        let mut state = fixture(
-            execution_id,
-            vec![identity(execution_id, 7)],
-            supervisor.clone(),
-            closed,
-        );
-        state.recipes[0]
-            .as_mut()
-            .expect("first fixture recipe")
-            .started = Some(started);
-        cancellation.request(CancellationReason::ClientDisconnected);
-        let mut initializing =
-            InitializationProgress::new(supervisor, lifecycle(&cancellation), state);
-        let error = initializing
-            .initialize()
-            .await
-            .expect_err("cancelled initializer cannot become ready");
-        assert!(error.message().contains("cancelled"), "{error}");
-        assert!(
-            observe_started.try_recv().is_err(),
-            "a cancelled recipe must remain unopened"
-        );
-        executors.shutdown().await;
-        cancellation.complete();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancellation_during_source_open_reaps_late_success() {
-        let (mut executors, supervisor) = supervisor();
-        let execution_id = execution_id(1);
-        let cancellation = InitializationCancellationFixture::new();
-        let (started, observe_started) = mpsc::channel();
-        let (release, released) = mpsc::channel();
-        let (closed, observe_close) = mpsc::channel();
-        let mut state = fixture(
-            execution_id,
-            vec![identity(execution_id, 7)],
-            supervisor.clone(),
-            closed,
-        );
-        let recipe = state.recipes[0].as_mut().expect("first fixture recipe");
-        recipe.started = Some(started);
-        recipe.release = Some(released);
-        let lifecycle = lifecycle(&cancellation);
-        let actor = tokio::spawn(async move {
-            let mut initializing = InitializationProgress::new(supervisor, lifecycle, state);
-            let result = initializing.initialize().await;
-            (initializing, result)
-        });
-        observe_started
-            .recv_timeout(Duration::from_secs(2))
-            .expect("source-open call starts");
-        cancellation.request(CancellationReason::ClientDisconnected);
-
-        let (mut initializing, result) = tokio::time::timeout(Duration::from_secs(1), actor)
-            .await
-            .expect("running source-open observes cancellation")
-            .expect("initializer task");
-        let error = result.expect_err("cancelled initializer cannot become ready");
-        assert!(error.message().contains("cancelled"), "{error}");
-        assert!(
-            initializing.opening.is_some(),
-            "the original open job survives cancellation"
-        );
-        assert!(
-            observe_close.try_recv().is_err(),
-            "the blocked source has not exited"
-        );
-        // Drop an actual pending close wait. The same stable job survives and
-        // the next close borrows it; there is no second source open.
-        {
-            let close = initializing.close();
-            tokio::pin!(close);
-            std::future::poll_fn(|cx| {
-                assert!(close.as_mut().poll(cx).is_pending());
-                std::task::Poll::Ready(())
-            })
-            .await;
-        }
-        assert!(initializing.opening.is_some());
-        release.send(()).expect("release late source-open success");
-        tokio::time::timeout(Duration::from_secs(2), initializing.close())
-            .await
-            .expect("original cleanup joins")
-            .expect("original source close succeeds");
-        assert!(initializing.opening.is_none());
-        observe_close
-            .recv_timeout(Duration::from_secs(2))
-            .expect("late state is reaped after actual source-open exit");
-        executors.shutdown().await;
-        cancellation.complete();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn cancellation_closes_accepted_source_without_dropping_the_shared_attempt_scope() {
-        let (mut executors, supervisor) = supervisor();
-        let execution_id = execution_id(1);
-        let cancellation = InitializationCancellationFixture::new();
-        let (source_two_started, observe_source_two_started) = mpsc::channel();
-        let (release_source_two, source_two_released) = mpsc::channel();
-        let (source_one_closed, observe_source_one_closed) = mpsc::channel();
-        let (source_two_closed, observe_source_two_closed) = mpsc::channel();
-        let (scope_dropped, observe_scope_dropped) = mpsc::channel();
-        let mut state = fixture(
-            execution_id,
-            vec![identity(execution_id, 7), identity(execution_id, 8)],
-            supervisor.clone(),
-            source_one_closed,
-        );
-        let attempt_context = connector_context();
-        attempt_context.request_scope_extension_or_insert_with(|| ScopeDropCanary {
-            dropped: Some(scope_dropped),
-        });
-        state.recipes[0]
-            .as_mut()
-            .expect("first fixture recipe")
-            .connector_context = Some(attempt_context.clone());
-        let source_two = state.recipes[1].as_mut().expect("second fixture recipe");
-        source_two.started = Some(source_two_started);
-        source_two.release = Some(source_two_released);
-        source_two.connector_context = Some(attempt_context.clone());
-        source_two.cleanup.closed = Some(source_two_closed);
-        drop(attempt_context);
-        let lifecycle = lifecycle(&cancellation);
-        let actor = tokio::spawn(async move {
-            let mut initializing = InitializationProgress::new(supervisor, lifecycle, state);
-            let result = initializing.initialize().await;
-            (initializing, result)
-        });
-        observe_source_two_started
-            .recv_timeout(Duration::from_secs(2))
-            .expect("second source starts after the first was accepted");
-
-        cancellation.request(CancellationReason::ClientDisconnected);
-        let (mut initializing, result) = tokio::time::timeout(Duration::from_secs(1), actor)
-            .await
-            .expect("running second source observes cancellation")
-            .expect("initializer task");
-        let error = result.expect_err("cancelled initializer cannot become ready");
-        assert!(error.message().contains("cancelled"), "{error}");
-        let close = initializing.close();
-        tokio::pin!(close);
-        std::future::poll_fn(|cx| {
-            assert!(close.as_mut().poll(cx).is_pending());
-            std::task::Poll::Ready(())
-        })
-        .await;
-        observe_source_one_closed
-            .recv_timeout(Duration::from_secs(2))
-            .expect("accepted first source closes before the second returns");
-        assert!(
-            observe_scope_dropped.try_recv().is_err(),
-            "the late source retains the shared attempt request scope"
-        );
-        assert!(
-            observe_source_two_closed.try_recv().is_err(),
-            "blocked second source cannot close before its provider returns"
-        );
-        release_source_two
-            .send(())
-            .expect("release second source-open call");
-        tokio::time::timeout(Duration::from_secs(2), close)
-            .await
-            .expect("both original close jobs join")
-            .expect("both original source closes succeed");
-        observe_source_two_closed
-            .recv_timeout(Duration::from_secs(2))
-            .expect("late second source closes independently");
-        observe_scope_dropped
-            .recv_timeout(Duration::from_secs(2))
-            .expect("the shared attempt scope releases after the late provider return");
-        executors.shutdown().await;
-        cancellation.complete();
-    }
-
-    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-    async fn source_result_from_another_generation_is_rejected_before_ready() {
-        let (mut executors, supervisor) = supervisor();
-        let execution_id = execution_id(1);
-        let cancellation = InitializationCancellationFixture::new();
-        let expected = identity(execution_id, 7);
-        let (closed, observe_close) = mpsc::channel();
-        let mut state = fixture(
-            execution_id,
-            vec![expected.clone()],
-            supervisor.clone(),
-            closed,
-        );
-        state.recipes[0]
-            .as_mut()
-            .expect("first fixture recipe")
-            .reported_identity = Some(AttemptSourceIdentity {
-            generation: binding(99),
-            ..expected
-        });
-
-        let mut initializing =
-            InitializationProgress::new(supervisor, lifecycle(&cancellation), state);
-        let error = initializing
-            .initialize()
-            .await
-            .expect_err("another generation cannot become ready");
-        assert!(
-            initializing.outcome.is_some(),
-            "the rejected source remains in the original result slot"
-        );
-        initializing
-            .close()
-            .await
-            .expect("the original source-close worker joins");
-
-        assert!(error.message().contains("another identity"), "{error}");
-        observe_close
-            .recv_timeout(Duration::from_secs(2))
-            .expect("rejected source state is reaped");
-        executors.shutdown().await;
-        cancellation.complete();
-    }
-}
+pub(crate) mod tests;

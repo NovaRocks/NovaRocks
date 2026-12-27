@@ -18,7 +18,10 @@
 //! CREATE pure preparation suspended only at the existing named I/O gate.
 use super::refresh_preparation::{
     async_facts::PreparationError,
-    async_original::{MvCatalogCaptureInput, MvCatalogCaptureQuery, capture_catalog},
+    async_original::{
+        CapturePurpose, MvCatalogCaptureInput, MvCatalogCaptureQuery,
+        capture_catalog_with_source_history,
+    },
     io_gate::MvRefreshPreparationIo,
 };
 use crate::mv::domain::{
@@ -75,10 +78,10 @@ async fn prepare_create_inner(
     input.context.original_operation_control().check_active()?;
     let target = input.statement.storage.target.clone();
     let lease = input.planning.clone();
-    if lease.binding().descriptor().instance_id.as_str() != target.catalog {
+    if lease.binding().descriptor().catalog_name.as_str() != target.catalog {
         return Err("CREATE reader planning pin does not match its original target".into());
     }
-    if lease.binding().descriptor().provider_id.as_str() != "iceberg" {
+    if lease.binding().descriptor().connector_name.as_str() != "iceberg" {
         return Err(
             "storage_engine='iceberg' requires current catalog to be an Iceberg catalog".into(),
         );
@@ -161,7 +164,7 @@ async fn prepare_create_inner(
         &input.current_database,
     );
     // Keep the original raw-clause admission before any analysis lookup.
-    crate::mv::domain::analysis::prepare_mv_select_for_catalog_provider(
+    crate::mv::domain::analysis::prepare_mv_select_for_catalog_connector(
         &canonical,
         input.current_catalog.as_deref(),
         &input.current_database,
@@ -169,7 +172,7 @@ async fn prepare_create_inner(
     let control = crate::query_execution::planning::sql_compile_control_from_connector_request(
         &input.context,
     );
-    let captured = capture_catalog(
+    let captured = capture_catalog_with_source_history(
         MvCatalogCaptureInput {
             query: MvCatalogCaptureQuery::Query(Box::new(canonical.clone())),
             ports: input.ports.clone(),
@@ -183,26 +186,55 @@ async fn prepare_create_inner(
             overlays: Vec::new(),
         },
         io,
+        CapturePurpose::Create,
     )
     .await?;
+    // The caller becomes the owner. An MV definition has no session user, so the
+    // analyzer needs the explicit identity to recognize the caller's own views.
+    let owner = crate::query_execution::completion_facts::caller_access(
+        &input.context,
+        input.ports.connector_control_host().access_control(),
+    )?
+    .subject;
     let mut analysis =
         crate::mv::domain::analysis_adapter::analyze_mv_select_with_captured_catalog(
             input.current_catalog.as_deref(),
-            &captured.catalog,
+            captured.declaration.as_ref().unwrap_or(&captured.catalog),
             &input.current_database,
             &canonical,
+            novarocks_sql::compiler::CheckSubject::Explicit(owner.clone()),
             input.ports.function_catalog().as_ref(),
             input.ports.sealed_functions().clone(),
             input.ports.constant_policy(),
             control.clone(),
         )?;
+    if captured.declaration.is_some() {
+        analysis.access = super::refresh_preparation::definition_access::policy_analysis(
+            &input.ports,
+            &captured.catalog,
+            &input.current_database,
+            &canonical,
+            owner.clone(),
+            &input.context,
+        )?
+        .access;
+    }
+    io.check_definition_access(&input.ports, &analysis.access, &input.context)
+        .await?;
     let persistence = analysis
         .refresh_input
         .create_persistence_facts()
         .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
     let public = Arc::new(
         names
-            .prepare_definition(&lease, &input, &persistence, replacement.as_ref(), io)
+            .prepare_definition(
+                &lease,
+                &input,
+                &persistence,
+                owner.user(),
+                replacement.as_ref(),
+                io,
+            )
             .await?,
     );
     let nested = captured.bindings.mv_nested_view_reads();
@@ -320,7 +352,7 @@ impl NamedCreate {
         let namespace: Arc<str> = target.namespace.as_str().into();
         Self {
             view: ConnectorViewIdentity {
-                instance_id: planning.binding().descriptor().instance_id.clone(),
+                catalog_name: planning.binding().descriptor().catalog_name.clone(),
                 namespace: namespace.clone(),
                 view: target.table.as_str().into(),
             },
@@ -337,6 +369,7 @@ impl NamedCreate {
         planning: &ConnectorControlPlanningPin,
         input: &MvCreatePreparationInput,
         persistence: &novarocks_sql::planning::mv::SqlMvCreatePersistenceFacts,
+        owner: &Arc<str>,
         replacement: Option<&ObservedMvReplacement>,
         io: &MvRefreshPreparationIo,
     ) -> Result<PreparedMvPublicDefinition, ConnectorError> {
@@ -364,6 +397,7 @@ impl NamedCreate {
                 planning,
                 &replacement.public,
                 definition,
+                owner.clone(),
                 comment,
                 input.statement.policy,
                 input.context.clone(),
@@ -376,6 +410,7 @@ impl NamedCreate {
             self.view,
             self.storage,
             definition,
+            owner.clone(),
             comment,
             input.statement.policy,
             &input.context,
@@ -409,33 +444,15 @@ mod tests {
         internal_result_cpu::InternalResultCpuOwner, maintenance::io_admission::MetadataIoAdmission,
     };
     use crate::wake::StatusIntakeWake;
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_state_store::{
-        StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-        StateStoreReadExecution,
-    };
-    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
     use std::{
         num::NonZeroUsize,
         task::Poll,
         time::{Duration, Instant},
     };
 
-    struct NoRepositoryIo;
-    impl StateStoreReadExecution for NoRepositoryIo {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("cancelled CREATE must not request repository I/O")
-        }
-    }
-    impl StateStoreExecutionRequests for NoRepositoryIo {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("pure CREATE preparation must not request a repository write")
-        }
-    }
     #[derive(Default)]
     struct Wake(futures::task::AtomicWaker);
     impl std::fmt::Debug for Wake {
@@ -458,12 +475,14 @@ mod tests {
     #[tokio::test(flavor = "current_thread")]
     async fn cancelled_create_keeps_the_original_typed_result_until_the_real_cpu_footer() {
         use novarocks_failure_types::{FailureClass, FailureProjection};
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -473,15 +492,12 @@ mod tests {
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let scope = root.owner.scope();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         component_watchdog(std::future::poll_fn(|cx| {
-            if io.poll_progress(&root.owner, cx).unwrap() {
+            if io.poll_progress(&root.statement, cx).unwrap() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -490,36 +506,29 @@ mod tests {
         .await;
         let capacity = io.root_capacity().unwrap();
         let window = capacity.try_window_alias().unwrap();
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_io_admission(io.clone());
         let original = io.original_result_scope(&context).unwrap();
         let wake = Arc::new(Wake::default());
-        let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
+                workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+                view_owners: Default::default(),
                 cpu: cpu.runtime(),
                 scope: scope.clone(),
                 window: window.clone(),
                 cancellation: cancellation.clone(),
                 runtime: tokio::runtime::Handle::current(),
                 wake: wake.clone(),
-                requests: Arc::new(NoRepositoryIo),
             },
             original,
-        ));
-        let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
-            tokio::runtime::Handle::current(),
-            Default::default(),
         ));
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
         let ports = {
@@ -530,32 +539,31 @@ mod tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
+            let sealed = crate::fixtures::functions::identity_only();
             IcebergMvCorePorts::new(
-                Arc::new(
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-                ),
+                Arc::new(sealed.metadata().clone()),
                 trc_catalog.clone(),
                 None,
                 trc_controls.clone(),
                 host,
-                readiness,
+                Default::default(),
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed,
             )
         };
         let sql = "SELECT 1 AS id FROM ice.db.orders";
         let planning = ConnectorControlPlanningPin::new(
             Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-                novarocks_connector_types::ConnectorInstanceId::parse("ice").unwrap(),
+                novarocks_connector_types::CatalogName::parse("ice").unwrap(),
                 8,
             )),
             || {},
         );
-        let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: planning.binding().descriptor().instance_id.clone(),
+        let owner = novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: planning.binding().descriptor().catalog_name.clone(),
             incarnation: planning.binding().incarnation(),
         };
         let statement = MvCreateStatement {
@@ -563,7 +571,6 @@ mod tests {
             replace: false,
             comment: None,
             policy: Default::default(),
-            refresh: Default::default(),
             select_sql: sql.into(),
             select_query: crate::mv::domain::refresh::definition::read_stored_mv_query(
                 sql,
@@ -631,7 +638,7 @@ mod tests {
                 .kind(),
             ConnectorErrorKind::Cancelled
         );
-        assert_eq!(control.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(control.results.snapshot().held_positions, [0; 4]);
         component_watchdog(std::future::poll_fn(|cx| turn.poll_closed(cx)))
             .await
             .unwrap();
@@ -652,8 +659,8 @@ mod tests {
         drop(capacity);
         drop(io);
         drop(scope);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(control);
         cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

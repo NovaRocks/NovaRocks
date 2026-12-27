@@ -31,7 +31,7 @@ struct BeginInput {
 struct BeginExitUnproven;
 impl std::fmt::Display for BeginExitUnproven {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("write begin Provider poll or future Drop did not return normally")
+        f.write_str("write begin Connector poll or future Drop did not return normally")
     }
 }
 impl std::error::Error for BeginExitUnproven {}
@@ -162,7 +162,7 @@ impl WriteBeginReceiving {
         assert!(slot.is_none(), "same begin plan can be received only once");
         *slot = Some(outcome);
     }
-    // Called only after the original Provider child F's destructor returned.
+    // Called only after the original Connector child F's destructor returned.
     // Every extraction is a pure move; no callback or value destruction occurs
     // under the fixed Source mutexes.
     pub(super) fn adopt_session(&self) {
@@ -213,7 +213,7 @@ impl WriteBeginReceiving {
     }
     pub(super) fn completed_result(&self) -> BeginOutcome {
         if !self.completed.load(Ordering::Acquire) || self.in_poll_or_drop.load(Ordering::Acquire) {
-            return Err(invalid("write begin original Provider exit is unproven"));
+            return Err(invalid("write begin original Connector exit is unproven"));
         }
         self.outcome
             .lock()
@@ -222,7 +222,7 @@ impl WriteBeginReceiving {
             .expect("same received begin result")
             .clone()
     }
-    /// This is the constructed original session after the Provider future actually dropped.
+    /// This is the constructed original session after the Connector future actually dropped.
     /// It is available for original source custody, not proof of completed begin.
     pub(crate) fn session(&self) -> Option<Arc<ConnectorWriteSession>> {
         self.outcome

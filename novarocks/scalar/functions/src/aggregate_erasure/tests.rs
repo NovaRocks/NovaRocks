@@ -88,9 +88,38 @@ impl crate::opaque_memory::OpaqueAllocationHost for HelperHost {
 }
 
 #[test]
+fn typed_emission_with_optional_context_keeps_output_and_control_trace() {
+    for phase in [AggregateKernelPhase::Single, AggregateKernelPhase::Partial] {
+        let owner = Owner::new(0, false);
+        let kernel = owner.specialize(phase).into_prepared();
+        let mut state = kernel.create_state(&RuntimeControl::default()).unwrap();
+        state.sum = 7;
+        let plain = RuntimeControl::default();
+        let expected =
+            crate::emit_aggregate_evaluation(kernel.as_ref(), [&state].into_iter(), 1, &plain)
+                .unwrap();
+        let context = AggregateEmissionContext::from_host(kernel.contract(), &[0], 1, None);
+        let contextual = RuntimeControl::default();
+        let actual = crate::aggregate_kernel::emit_aggregate_evaluation_in(
+            kernel.as_ref(),
+            [&state].into_iter(),
+            1,
+            Some(&context),
+            &contextual,
+        )
+        .unwrap();
+        assert_eq!(actual.to_data(), expected.to_data());
+        assert_eq!(
+            *contextual.seen.lock().unwrap(),
+            *plain.seen.lock().unwrap()
+        );
+    }
+}
+
+#[test]
 fn protected_emission_reserves_both_observers_without_extra_control_callbacks() {
     for phase in [AggregateKernelPhase::Partial, AggregateKernelPhase::Final] {
-        // Empty emission still creates and warms both fresh observers.
+        // Empty emission still creates both fresh observers.
         for empty in [false, true] {
             let mut owner = Owner::new(0, false);
             let plain = prepared_handle(&owner, phase);
@@ -125,8 +154,7 @@ fn protected_emission_reserves_both_observers_without_extra_control_callbacks() 
                 *control.seen.lock().unwrap(),
                 *plain_control.seen.lock().unwrap()
             );
-            let mutex_bytes = if cfg!(target_os = "macos") { 64 } else { 0 };
-            let layer = 3 * crate::MAX_ROW_ERROR_MESSAGE_BYTES + mutex_bytes;
+            let layer = 3 * crate::MAX_ROW_ERROR_MESSAGE_BYTES;
             assert_eq!(host.requests.lock().unwrap().as_slice(), [layer, layer]);
             assert_eq!(host.peak.load(Ordering::Relaxed), 2 * layer);
             assert_eq!(host.live.load(Ordering::Relaxed), 0);

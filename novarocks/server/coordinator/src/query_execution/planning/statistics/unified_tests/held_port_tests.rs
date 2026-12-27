@@ -21,7 +21,8 @@ use crate::query_execution::completion_facts::{
 };
 use novarocks_query::admitted_query_context::QueryResultCapacityBinding;
 use novarocks_query::preparation::StatisticsFactPort;
-use novarocks_workload_control::{CancellationReason, ResultWindowClass};
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::ResultWindowClass;
 use std::sync::atomic::AtomicBool;
 use std::sync::mpsc;
 
@@ -39,7 +40,7 @@ impl Drop for HeldReadExit {
 }
 
 struct HeldStatisticsReader {
-    identity: Arc<ContextObservingProvider>,
+    identity: Arc<ContextObservingConnector>,
     started: mpsc::Sender<()>,
     release: Arc<tokio::sync::Notify>,
     exit: Mutex<Option<HeldReadExit>>,
@@ -48,10 +49,10 @@ struct HeldStatisticsReader {
     exact_request: AtomicBool,
 }
 impl StatisticsReader for HeldStatisticsReader {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.identity.descriptor
     }
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.identity.incarnation
     }
     fn read_statistics(
@@ -74,10 +75,10 @@ impl StatisticsReader for HeldStatisticsReader {
             self.reads.fetch_add(1, Ordering::AcqRel);
             let _exit = self.exit.lock().unwrap().take();
             self.exact_request.store(
-                request.table.owner() == &self.identity.descriptor.instance_id
+                request.table.owner() == &self.identity.descriptor.catalog_name
                     && request.table.payload().as_ref() == b"orders"
                     && request.data_version
-                        == StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap()
+                        == StatisticsDataVersion::new(Bytes::from_static(b"data-v1"))
                     && request.metrics.metrics() == [StatisticsMetric::RowCount]
                     && request.narrowed_read.is_none(),
                 Ordering::Release,
@@ -99,8 +100,8 @@ impl StatisticsReader for HeldStatisticsReader {
 }
 impl ConnectorStatistics for HeldStatisticsReader {}
 
-fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBinding {
-    let identity = &provider.identity;
+fn held_statistics_binding(connector: Arc<HeldStatisticsReader>) -> QueryTableBinding {
+    let identity = &connector.identity;
     let control = Arc::new(
         ConnectorControlBinding::try_new_with_statistics(
             identity.descriptor.clone(),
@@ -110,18 +111,18 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
             identity.clone(),
             identity.clone(),
             None,
-            Some(provider.clone()),
+            Some(connector.clone()),
         )
         .expect("exact statistics fixture control"),
     );
     let mut binding = local_binding("ice.main", "db", "orders", 173);
     binding.statistics_pin = Some(crate::connector::backend::ResolvedTableStatisticsPin {
         table: ConnectorTableHandle::try_new(
-            identity.descriptor.instance_id.clone(),
+            identity.descriptor.catalog_name.clone(),
             Bytes::from_static(b"orders"),
         )
         .unwrap(),
-        data_version: StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1")).unwrap(),
+        data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
     });
     binding.admission =
         QueryTableBindingAdmission::Exact(ConnectorControlPlanningPin::new(control, || {}));
@@ -131,19 +132,7 @@ fn held_statistics_binding(provider: Arc<HeldStatisticsReader>) -> QueryTableBin
 fn empty_completion_owners(
     dispatcher: novarocks_query::cpu::DispatchExecutor,
     blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
-    runtime: tokio::runtime::Handle,
 ) -> CompletionFactOwners {
-    // MV inventory is unrelated to the held statistics port, but it still
-    // uses the real keyed StateStore owner rather than a legacy adapter.
-    let (product, repository) =
-        runtime.block_on(crate::mv::domain::test_admission::keyed_product());
-    let inventory = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-        product.keyed_readiness_service().unwrap(),
-        runtime,
-        product.activity_gate(),
-    ));
-    drop(repository);
-    drop(product);
     {
         let trc_catalog =
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -153,11 +142,15 @@ fn empty_completion_owners(
                 .expect("sealed declaration fixture"),
         );
         CompletionFactOwners::new(
+            crate::query_execution::completion_facts::read_apply_operations_bytes(
+                novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+            )
+            .unwrap(),
             trc_catalog.clone(),
             None,
             trc_controls.clone(),
             Arc::new(UnifiedStatisticsResolver::default()),
-            inventory.candidate_reader(),
+            Default::default(),
             Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
             dispatcher,
             blocking,
@@ -234,8 +227,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             novarocks_execution_types::QueryProcessNamespace::new(0x9b1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::MIN,
-                NonZeroUsize::MIN,
+                std::time::Duration::from_secs(5),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
             service.clone(),
@@ -243,20 +236,17 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let mut owner = runtime
         .block_on(service.begin_queued_governed_query_statement_with_result(
             session.token(),
-            &fixture.control().root_admission(),
+            &fixture.control().clone(),
             None,
             None,
             None,
             class,
+            novarocks_query_admission::StatementScheduling::for_default_group(),
         ))
         .unwrap();
-    let original_id = owner.scope().id();
-    let cancel = owner
-        .execution_owner_slot()
-        .as_ref()
-        .unwrap()
-        .cancellation_requester();
-    let observation = fixture.control().observation();
+
+    let cancel = owner.execution_owner_slot().as_ref().unwrap().clone();
+    let observation = fixture.control().results.clone();
     let capacity =
         QueryResultCapacityBinding::try_new(owner.scope(), owner.result_window_alias().unwrap())
             .unwrap();
@@ -264,10 +254,10 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         // Original Internal statement admission now pins its configured Root
         // byte owner, not a computation position or a fabricated payload.
         let retention = capacity.try_window_alias().unwrap();
-        assert!(retention.is_for_scope(owner.scope()));
-        assert!(retention.is_root_backed_internal());
+        assert!(retention.belongs_to(owner.scope().results()));
+        assert!(retention.is_preparation());
         assert_eq!(retention.class(), ResultWindowClass::Internal);
-        assert_eq!(observation.snapshot().result_windows.held_positions, [0; 4]);
+        assert_eq!(observation.snapshot().held_positions, [0; 4]);
     }
     let (started, entered) = mpsc::channel();
     let release_call = Arc::new(tokio::sync::Notify::new());
@@ -275,7 +265,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     let (release_exit, held_exit) = mpsc::channel();
     let exited = Arc::new(AtomicBool::new(false));
     // Rescue exists before the actual Reader future is submitted. It retains
-    // only gates, never the provider, action, result window or Root owner.
+    // only gates, never the connector, action, result window or Root owner.
     let (disarm, watch) = mpsc::channel();
     let rescue_call = Arc::clone(&release_call);
     let rescue_exit = release_exit.clone();
@@ -285,8 +275,8 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             let _ = rescue_exit.send(());
         }
     });
-    let provider = Arc::new(HeldStatisticsReader {
-        identity: observing_provider(),
+    let connector = Arc::new(HeldStatisticsReader {
+        identity: observing_connector(),
         started,
         release: Arc::clone(&release_call),
         exit: Mutex::new(Some(HeldReadExit {
@@ -299,7 +289,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         exact_request: AtomicBool::new(false),
     });
     let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
-    let binding = held_statistics_binding(provider.clone());
+    let binding = held_statistics_binding(connector.clone());
     let binding_id = bindings
         .resolve_or_insert(
             crate::catalog_application::query_bindings::QueryTableBindingKey::strict_base(
@@ -308,16 +298,15 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
             || Ok(binding),
         )
         .expect("original binding store token");
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(10),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(
+        &Default::default(),
         bindings.clone(),
         context,
         Some("ice.main"),
@@ -326,11 +315,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     )
     .unwrap();
     let dispatcher = novarocks_query::cpu::DispatchExecutorOwner::new();
-    let owners = empty_completion_owners(
-        dispatcher.executor(),
-        blocking.clone(),
-        runtime.handle().clone(),
-    );
+    let owners = empty_completion_owners(dispatcher.executor(), blocking.clone());
     let port = CoordinatorStatisticsFacts::new(owners, scope);
     let need = novarocks_sql::compiler::fixtures::statistics_need(
         1,
@@ -382,7 +367,7 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     });
     let call_entered = entered.recv_timeout(Duration::from_secs(2)).is_ok();
     stop.request_stop();
-    cancel.request(CancellationReason::Requested).unwrap();
+    cancel.cancel(CancellationReason::Requested);
     fixture.control().expire_deadlines();
     waiter.abort();
     let joined =
@@ -412,29 +397,21 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         // exact Root retention pin below must still survive actual exit.
         [0; 4]
     };
-    let held = [&during_call, &during_exit].iter().all(|facts| {
-        facts.root_responsibilities == 1
-            && facts.result_windows.held_positions == expected
-            && facts.scopes.iter().any(|s| {
-                s.id == original_id
-                    && s.parent.is_none()
-                    && !s.own_completed
-                    && s.resource_holders > 0
-            })
-    });
+    let held = [&during_call, &during_exit]
+        .iter()
+        .all(|facts| facts.held_positions == expected);
     let success = call_entered
         && drop_entered
         && still_held
         && waiter_cancelled
         && watchdog_joined
         && held
-        && provider.reads.load(Ordering::Acquire) == 1
-        && provider.exact_request.load(Ordering::Acquire)
-        && provider.stop_seen.load(Ordering::Acquire)
+        && connector.reads.load(Ordering::Acquire) == 1
+        && connector.exact_request.load(Ordering::Acquire)
+        && connector.stop_seen.load(Ordering::Acquire)
         && exited.load(Ordering::Acquire)
         && !delivered.load(Ordering::Acquire)
-        && after.result_windows.held_positions == [0; 4]
-        && after.scopes.is_empty()
+        && after.held_positions == [0; 4]
         && shutdown.is_ok();
     struct Failure {
         _waiter: Result<Result<(), tokio::task::JoinError>, tokio::time::error::Elapsed>,
@@ -463,12 +440,12 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
     }
     // Same old responsibility predicates, now tied to the actual GovRoot.
     // A retired QB child is not recreated just to satisfy the old mock shape.
-    assert!(call_entered, "original provider callback was not entered");
+    assert!(call_entered, "original connector callback was not entered");
     assert!(
         drop_entered,
-        "original provider exit destructor was not entered"
+        "original connector exit destructor was not entered"
     );
-    assert!(still_held, "original provider exit was not held");
+    assert!(still_held, "original connector exit was not held");
     assert!(
         waiter_cancelled,
         "original caller did not join as cancelled"
@@ -478,16 +455,16 @@ fn observe_real_statistics_port(class: ResultWindowClass) {
         held,
         "same original statement Root/result owner was not retained"
     );
-    assert_eq!(provider.reads.load(Ordering::Acquire), 1);
-    assert!(provider.exact_request.load(Ordering::Acquire));
-    assert!(provider.stop_seen.load(Ordering::Acquire));
+    assert_eq!(connector.reads.load(Ordering::Acquire), 1);
+    assert!(connector.exact_request.load(Ordering::Acquire));
+    assert!(connector.stop_seen.load(Ordering::Acquire));
     assert!(exited.load(Ordering::Acquire));
     assert!(
         !delivered.load(Ordering::Acquire),
         "abandoned statement accepted a late statistics fact"
     );
-    assert_eq!(after.result_windows.held_positions, [0; 4]);
-    assert!(after.scopes.is_empty());
+    assert_eq!(after.held_positions, [0; 4]);
+
     assert!(shutdown.is_ok(), "same original workload did not drain");
     drop(waiter);
     drop(bindings);

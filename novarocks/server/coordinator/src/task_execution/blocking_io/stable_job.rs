@@ -22,25 +22,19 @@ use super::*;
 use novarocks_query::cpu::{
     DispatchExecutor, ElasticExecutor, ElasticPreparedJob, ExecutorJobReceipt,
 };
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::task::{Context, Poll};
 
 trait OriginalCall<T>: Send {
-    fn run(&mut self, result: &ConnectorSourceCloseResult<'_>) -> Option<T>;
-    fn withdraw(&mut self) -> Option<T>;
+    fn run(&mut self) -> Option<T>;
 }
 struct OriginalInput<I, T> {
     input: I,
-    apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-    return_unpublished: Option<fn(&mut I) -> Option<T>>,
+    apply: fn(&mut I) -> Option<T>,
 }
 impl<I: Send, T> OriginalCall<T> for OriginalInput<I, T> {
-    fn run(&mut self, result: &ConnectorSourceCloseResult<'_>) -> Option<T> {
-        (self.apply)(&mut self.input, result)
-    }
-
-    fn withdraw(&mut self) -> Option<T> {
-        self.return_unpublished
-            .and_then(|recover| recover(&mut self.input))
+    fn run(&mut self) -> Option<T> {
+        (self.apply)(&mut self.input)
     }
 }
 type Call<T> = Box<dyn OriginalCall<T>>;
@@ -63,9 +57,6 @@ impl<T: Send + 'static> Drop for ConnectorCallLoan<'_, T> {
 struct Header<T: Send + 'static> {
     call: Mutex<Option<Call<T>>>,
     value: Mutex<Option<T>>,
-    source_close_failure: Mutex<Option<Arc<novarocks_connector_types::ConnectorError>>>,
-    callback_failure: Mutex<Option<novarocks_query::cpu::ExecutorJobFailure>>,
-    source_drop_unproven: AtomicBool,
     pins: Box<[ConnectorBlockingIoJoinPin]>,
     poisoned: AtomicBool,
 }
@@ -88,15 +79,7 @@ fn make_work<T: Send + 'static>(header: Arc<Header<T>>) -> impl FnOnce() + Send 
         // An already prepared original call retains its exact source. Stop
         // prevents the serial owner from making a successor; it never drops
         // this input or manufactures a result/actual-exit acknowledgement.
-        let value = lease
-            .call
-            .as_mut()
-            .unwrap()
-            .run(&ConnectorSourceCloseResult {
-                failure: &header.source_close_failure,
-                worker_failure: Some(&header.callback_failure),
-                source_drop_unproven: Some(&header.source_drop_unproven),
-            });
+        let value = lease.call.as_mut().unwrap().run();
         if let Some(value) = value {
             let previous = header
                 .value
@@ -106,7 +89,7 @@ fn make_work<T: Send + 'static>(header: Arc<Header<T>>) -> impl FnOnce() + Send 
             assert!(previous.is_none(), "one original output receiver");
             drop(previous);
         }
-        // Successful output/typed close cause precedes every input destructor.
+        // Successful output precedes every input destructor.
         // An apply panic instead restores the same Box/input to the same header.
         drop(lease.call.take());
     }
@@ -124,7 +107,7 @@ pub(crate) struct ConnectorOperationJob<T: Send + 'static> {
     actual_exited: bool,
     withdrawn: bool,
     failure: Option<ConnectorBlockingIoError>,
-    secondary: [Option<ConnectorBlockingIoError>; 2],
+    secondary: Option<ConnectorBlockingIoError>,
 }
 
 struct DispatchSource {
@@ -132,80 +115,9 @@ struct DispatchSource {
 }
 
 impl DispatchSource {
-    fn check(&self) -> Result<(), WorkError> {
+    fn check(&self) -> Result<(), StatementError> {
         let parent = &self.backing.0;
-        let child = parent.owner.as_ref().ok_or(WorkError::Released)?;
-        let window = parent._window.as_ref().ok_or(WorkError::Released)?;
-        if !window.is_for_scope(&child.scope()) {
-            return Err(WorkError::Conflict);
-        }
-        child.scope().check()
-    }
-}
-
-impl ConnectorBlockingIoSupervisor {
-    #[cfg(test)]
-    pub(crate) fn prepare_split_enumeration<I, T>(
-        &self,
-        pins: Vec<ConnectorBlockingIoJoinPin>,
-        input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-    ) -> ConnectorOperationJob<T>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
-    }
-
-    /// Enumeration lends its source out of the original assignment. A
-    /// pre-publication refusal returns that input for normal source close.
-    pub(crate) fn prepare_lent_split_enumeration<I, T>(
-        &self,
-        pins: Vec<ConnectorBlockingIoJoinPin>,
-        input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-        return_unpublished: fn(&mut I) -> Option<T>,
-    ) -> ConnectorOperationJob<T>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        ConnectorOperationJob::with_original_call(
-            self.executor.clone(),
-            pins,
-            Box::new(OriginalInput {
-                input,
-                apply,
-                return_unpublished: Some(return_unpublished),
-            }),
-        )
-    }
-
-    pub(crate) fn prepare_split_source_close<I, T>(
-        &self,
-        pins: Vec<ConnectorBlockingIoJoinPin>,
-        input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-    ) -> ConnectorOperationJob<T>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
-    }
-
-    pub(crate) fn prepare_split_assignment_close<I, T>(
-        &self,
-        pins: Vec<ConnectorBlockingIoJoinPin>,
-        input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-    ) -> ConnectorOperationJob<T>
-    where
-        I: Send + 'static,
-        T: Send + 'static,
-    {
-        ConnectorOperationJob::new(self.executor.clone(), pins, input, apply)
+        parent.statement.check()
     }
 }
 
@@ -213,7 +125,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
     pub(crate) fn prepare_planning_round<I: Send + 'static>(
         executor: &DispatchExecutor,
         input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+        apply: fn(&mut I) -> Option<T>,
     ) -> Self {
         Self::new(executor.submitter().clone(), Vec::new(), input, apply)
     }
@@ -224,11 +136,11 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         executor: &DispatchExecutor,
         responsibility: &ConnectorBlockingIoResponsibility,
         input: &mut Option<I>,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
+        apply: fn(&mut I) -> Option<T>,
         destination: &mut Option<Self>,
-    ) -> Result<(), WorkError> {
+    ) -> Result<(), StatementError> {
         if input.is_none() || destination.is_some() {
-            return Err(WorkError::Conflict);
+            return Err(StatementError::Conflict);
         }
         let source = DispatchSource {
             backing: responsibility.retain_backing(),
@@ -249,31 +161,12 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         executor: ElasticExecutor,
         pins: Vec<ConnectorBlockingIoJoinPin>,
         input: I,
-        apply: fn(&mut I, &ConnectorSourceCloseResult<'_>) -> Option<T>,
-    ) -> Self {
-        Self::with_original_call(
-            executor,
-            pins,
-            Box::new(OriginalInput {
-                input,
-                apply,
-                return_unpublished: None,
-            }),
-        )
-    }
-
-    fn with_original_call(
-        executor: ElasticExecutor,
-        pins: Vec<ConnectorBlockingIoJoinPin>,
-        call: Call<T>,
+        apply: fn(&mut I) -> Option<T>,
     ) -> Self {
         Self {
             header: Some(Arc::new(Header {
-                call: Mutex::new(Some(call)),
+                call: Mutex::new(Some(Box::new(OriginalInput { input, apply }))),
                 value: Mutex::new(None),
-                source_close_failure: Mutex::new(None),
-                callback_failure: Mutex::new(None),
-                source_drop_unproven: AtomicBool::new(false),
                 pins: pins.into_boxed_slice(),
                 poisoned: AtomicBool::new(false),
             })),
@@ -286,7 +179,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             actual_exited: false,
             withdrawn: false,
             failure: None,
-            secondary: [None, None],
+            secondary: None,
         }
     }
 }
@@ -304,7 +197,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                     .header()
                     .pins
                     .iter()
-                    .map(|pin| ConnectorBlockingIoBacking(Arc::clone(&pin.cell)))
+                    .map(|pin| ConnectorBlockingIoBacking(Arc::clone(&pin.0)))
                     .collect(),
             }),
         }
@@ -314,7 +207,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             OriginalFailureCause::Preserving(old) => old.shares_original_with(&cause),
             _ => false,
         };
-        if self.failure.as_ref().is_some_and(same) || self.secondary.iter().flatten().any(same) {
+        if self.failure.as_ref().is_some_and(same) || self.secondary.iter().any(same) {
             return;
         }
         let error = self.error(
@@ -323,21 +216,12 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
         );
         if self.failure.is_none() {
             self.failure = Some(error);
-        } else if let Some(slot) = self.secondary.iter_mut().find(|slot| slot.is_none()) {
-            *slot = Some(error);
+        } else if self.secondary.is_none() {
+            self.secondary = Some(error);
         } else {
             std::mem::forget(error);
-            panic!("three original Connector failure cuts exceeded");
+            panic!("two original Connector failure cuts exceeded");
         }
-    }
-    pub(crate) fn source_close_failure(
-        &self,
-    ) -> Option<Arc<novarocks_connector_types::ConnectorError>> {
-        self.header()
-            .source_close_failure
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
     }
     /// No State/header lock crosses either QA poll, callback or notification.
     pub(crate) fn poll_progress(
@@ -365,7 +249,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                             &header,
                             &mut self.receipt,
                         )
-                        .map_err(|_| OriginalFailureCause::Admission(WorkError::Conflict))?,
+                        .map_err(|_| OriginalFailureCause::Admission(StatementError::Conflict))?,
                 );
                 if let Some(source) = &self.direct_source {
                     source.check().map_err(OriginalFailureCause::Admission)?;
@@ -383,15 +267,6 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
                 self.failure = Some(error.clone());
                 return Poll::Ready(Err(error));
             }
-        }
-        let callback_failure = self
-            .header()
-            .callback_failure
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
-        if let Some(error) = callback_failure {
-            self.remember_worker_failure(error);
         }
         if !self.result_observed {
             let result = self
@@ -423,9 +298,7 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             }
             Poll::Ready(Ok(())) => {
                 self.actual_exited = true;
-                for pin in &self.header().pins {
-                    pin.joined.store(true, Ordering::Release);
-                }
+
                 match &self.failure {
                     Some(error) => Poll::Ready(Err(error.clone())),
                     None => Poll::Ready(Ok(())),
@@ -468,28 +341,6 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
             .take()?;
         Some(Ok(value))
     }
-    pub(crate) async fn finish_in(
-        &mut self,
-        destination: &mut Option<Result<T, ConnectorBlockingIoError>>,
-    ) {
-        assert!(
-            destination.is_none(),
-            "one original stable Connector output"
-        );
-        let result = std::future::poll_fn(|cx| self.poll_progress(cx)).await;
-        if let Err(error) = result {
-            *destination = Some(Err(error));
-            return;
-        }
-        *destination = self.try_take();
-        assert!(
-            destination.is_some(),
-            "business call returned its original output"
-        );
-    }
-    pub(crate) fn source_drop_unproven(&self) -> bool {
-        self.header().source_drop_unproven.load(Ordering::Acquire)
-    }
     pub(crate) fn input_or_value_retained(&self) -> bool {
         self.header()
             .call
@@ -505,33 +356,20 @@ impl<T: Send + 'static> ConnectorOperationJob<T> {
     }
     /// Disposes the same unstarted input. A withdrawn job has no worker exit.
     pub(crate) fn withdraw_unpublished(&mut self) -> bool {
-        let mut returned = None;
-        let withdrawn = self.withdraw_unpublished_in(&mut returned);
-        assert!(
-            returned.is_none(),
-            "the original source must receive the returned input"
-        );
-        withdrawn
-    }
-
-    pub(crate) fn withdraw_unpublished_in(&mut self, destination: &mut Option<T>) -> bool {
-        if self.published || self.withdrawn || destination.is_some() {
+        if self.published || self.withdrawn {
             return false;
         }
         drop(self.receipt.take());
         drop(self.prepared.take());
         let header = self.header();
-        let mut call = header
+        let call = header
             .call
             .lock()
             .unwrap_or_else(|p| p.into_inner())
             .take()
             .expect("unpublished call still has its original input");
-        *destination = call.withdraw();
         drop(call);
-        for pin in &header.pins {
-            pin.joined.store(true, Ordering::Release);
-        }
+
         self.withdrawn = true;
         true
     }

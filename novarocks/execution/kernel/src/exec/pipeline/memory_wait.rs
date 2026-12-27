@@ -27,3 +27,6 @@ pub(super) fn reason_priority(reason: WaitReason) -> u8 {
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(crate) use tests::PressureTask;

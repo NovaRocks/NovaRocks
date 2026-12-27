@@ -17,15 +17,13 @@
 
 //! The synchronization vocabulary shared by production and model checking.
 #[cfg(loom)]
-pub(crate) use loom::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
+pub(crate) use loom::sync::Mutex;
 #[cfg(loom)]
-pub(crate) use loom::sync::{Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard};
+pub(crate) use loom::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(not(loom))]
 pub(crate) use std::sync::atomic::{AtomicI64, AtomicPtr, AtomicU32, AtomicU64, Ordering};
 #[cfg(not(loom))]
-pub(crate) use std::sync::{
-    Arc, Mutex, MutexGuard, RwLock, RwLockReadGuard, RwLockWriteGuard, Weak,
-};
+pub(crate) use std::sync::{Arc, Mutex, Weak};
 
 // Loom does not expose Weak. Model the same strong/weak ownership protocol
 // with tracked strong admission over stable std backing. The backing supplies
@@ -33,11 +31,42 @@ pub(crate) use std::sync::{
 // participating clone, final release, weak upgrade and strong-count query uses
 // the tracked counter, so registry/last-reference interleavings are explored.
 #[cfg(loom)]
-pub(crate) use modeled::{Arc, Weak};
+pub(crate) use modeled::{Arc, LoomTryUpdate, Weak};
 #[cfg(loom)]
 mod modeled {
-    use loom::sync::atomic::{AtomicUsize, Ordering};
+    use loom::sync::atomic::{AtomicI64, AtomicU32, AtomicU64, AtomicUsize, Ordering};
     use std::{fmt, ops::Deref};
+
+    // Loom 0.7 spells the standard library's try_update operation fetch_update.
+    // Forward the original orderings and closure to the modeled atomic itself.
+    pub(crate) trait LoomTryUpdate<T> {
+        fn try_update(
+            &self,
+            set: Ordering,
+            fetch: Ordering,
+            update: impl FnMut(T) -> Option<T>,
+        ) -> Result<T, T>;
+    }
+
+    macro_rules! loom_try_update {
+        ($atomic:ty, $value:ty) => {
+            impl LoomTryUpdate<$value> for $atomic {
+                fn try_update(
+                    &self,
+                    set: Ordering,
+                    fetch: Ordering,
+                    update: impl FnMut($value) -> Option<$value>,
+                ) -> Result<$value, $value> {
+                    self.fetch_update(set, fetch, update)
+                }
+            }
+        };
+    }
+
+    loom_try_update!(AtomicI64, i64);
+    loom_try_update!(AtomicU32, u32);
+    loom_try_update!(AtomicU64, u64);
+
     struct Inner<T> {
         value: T,
         strong: AtomicUsize,
@@ -106,7 +135,7 @@ mod modeled {
     }
     impl<T> fmt::Debug for Weak<T> {
         fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-            f.write_str("WeakAccount")
+            f.write_str("WeakQuery")
         }
     }
 }

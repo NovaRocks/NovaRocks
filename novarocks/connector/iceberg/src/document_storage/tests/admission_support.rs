@@ -54,7 +54,7 @@ impl AdmissionCatalogSpy {
 impl NovaRocksCatalog for AdmissionCatalogSpy {
     fn bind_publication_generation(
         &self,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
     ) -> Result<(), ConnectorError> {
         self.inner.bind_publication_generation(generation)
     }
@@ -65,7 +65,7 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
         &self,
         request: crate::catalog::catalog_request::FrozenCatalogPublication,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
         document: crate::catalog::catalog_request::CatalogResponseDocument,
         read_binding: crate::access_binding::IcebergReadBinding,
@@ -88,7 +88,7 @@ impl NovaRocksCatalog for AdmissionCatalogSpy {
         operation: crate::catalog::admission::CatalogOperation,
         staged_expectation: Option<crate::catalog::StagedPublicationExpectation>,
         descriptor: crate::commit::publication_descriptor::PublicationDescriptor,
-        generation: novarocks_connector_types::ProviderBindingEpoch,
+        generation: novarocks_connector_types::LocalConnectorBindingEpoch,
         preparation: novarocks_connector_api::connector::ConnectorRequestContext,
     ) -> crate::catalog::publication_send::PreparationResult<
         crate::catalog::publication_send::PreparedPublication,

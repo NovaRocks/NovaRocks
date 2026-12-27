@@ -14,6 +14,7 @@ pub fn validate_statement_syntax(source: &str) -> Result<(), ParserError> {
 mod tests {
     use super::*;
 
+    /// Syntax validation counts parameters without allocating the internal event ledger.
     #[test]
     fn syntax_validation_discards_parameter_events_and_preserves_parser_results() {
         let tracked_sql = "SELECT TRIM(? FROM ?), ?, ?, ?, ? FROM \

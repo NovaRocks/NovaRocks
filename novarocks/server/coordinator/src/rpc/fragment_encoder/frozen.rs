@@ -44,68 +44,29 @@ use novarocks_physical_plan::{
     Edge, EdgeId, Fragment, FragmentPackage, FragmentSink, NodeId, NodeKind, PipelineDopDomain,
     WriteTargetOrdinal,
 };
-use novarocks_proto::novarocks as wire;
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_scalar_types::{
     CompileControlError, CompilePhase, PureCompileControl, ValueSchemaCreation,
     ValueTypeStorageLifetime,
 };
-use novarocks_workload_control::WorkScope;
 
 use crate::metrics::task_creation::static_fragment_frozen;
 use crate::query_execution::artifact::FragmentId;
 use crate::query_execution::package_freeze::{
-    PackageFreezeError, encode_checked_package_with_creator, encode_freeze_buffer,
+    PackageFreezeError, encode_checked_package_with_creator,
 };
 
-/// One static sink branch, in the order the static plan declares it.
-///
-/// The execution kernel binds its n-th sink branch to the n-th edge a task's
-/// assignment names, so this order is part of the contract and is read, not
-/// reconstructed.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) struct StaticSinkTarget {
-    edge: EdgeId,
-    role: novarocks_physical_plan::OutputRole,
-    target_fragment_id: FragmentId,
-    target_exchange_node_id: i32,
-    delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
-}
+use novarocks_coordination::graph::StaticSinkTarget;
 
-impl StaticSinkTarget {
-    #[cfg(test)]
-    pub(crate) const fn for_test(
-        edge: EdgeId,
-        target_fragment_id: FragmentId,
-        target_exchange_node_id: i32,
-        delivery: novarocks_execution_types::ExchangeDeliveryRequirement,
-    ) -> Self {
-        Self {
-            edge,
-            role: novarocks_physical_plan::OutputRole::Relational,
-            target_fragment_id,
-            target_exchange_node_id,
-            delivery,
-        }
+impl novarocks_coordination::graph::FrozenFragment for FragmentArtifact {
+    fn fragment_id(&self) -> FragmentId {
+        self.facts().fragment_id()
     }
-
-    pub(crate) const fn edge(self) -> EdgeId {
-        self.edge
+    fn content(&self) -> &FrozenBytes {
+        self.content()
     }
-
-    pub(crate) const fn role(self) -> novarocks_physical_plan::OutputRole {
-        self.role
-    }
-
-    pub(crate) const fn delivery(self) -> novarocks_execution_types::ExchangeDeliveryRequirement {
-        self.delivery
-    }
-
-    pub(crate) const fn target_fragment_id(self) -> FragmentId {
-        self.target_fragment_id
-    }
-
-    pub(crate) const fn target_exchange_node_id(self) -> i32 {
-        self.target_exchange_node_id
+    fn sink_targets(&self) -> &[StaticSinkTarget] {
+        self.facts().sink_targets()
     }
 }
 
@@ -137,7 +98,6 @@ pub(crate) struct FragmentFacts {
     table_writers: Box<[StaticTableWriter]>,
     #[cfg(novarocks_dev_controls)]
     has_left_mark_join: bool,
-    carries_runtime_filter_bindings: bool,
 }
 
 impl FragmentFacts {
@@ -155,7 +115,7 @@ impl FragmentFacts {
     }
 
     /// The independent summary output declared by this exact checked package.
-    /// This never grants provider writer membership.
+    /// This never grants connector writer membership.
     pub(crate) const fn summary_outputs(
         &self,
     ) -> &novarocks_physical_plan::PerKind<StaticSinkTarget> {
@@ -191,13 +151,6 @@ impl FragmentFacts {
     pub(crate) fn table_writers(&self) -> &[StaticTableWriter] {
         &self.table_writers
     }
-
-    /// Whether this fragment was encoded with its runtime-filter binding
-    /// table. The backend requires the table on every fragment, empty or not,
-    /// so this is not the same question as whether the plan declares a filter.
-    pub(crate) const fn carries_runtime_filter_bindings(&self) -> bool {
-        self.carries_runtime_filter_bindings
-    }
 }
 
 /// One fragment's static plan as immutable bytes, with its typed facts.
@@ -213,7 +166,7 @@ pub(crate) struct FragmentArtifact {
 
 impl FragmentArtifact {
     pub(crate) fn freeze_statement_package(
-        root: &WorkScope,
+        root: &StatementContext,
         package: &FragmentPackage,
         edges: &BTreeMap<EdgeId, Edge>,
         carrier: &CompiledPackageCarrier,
@@ -230,14 +183,8 @@ impl FragmentArtifact {
         Self::freeze_package(package, edges, carrier, control)
     }
 
-    /// Encodes one fragment's checked v2 package, once, as a compiled
-    /// carrier.
-    ///
-    /// The bytes are a `FrozenFragment` whose only field is the package: the
-    /// package owns its plan identity and DOP domain, so
-    /// nothing beside it restates them. The facts are read from the same
-    /// package's physical fragment, and its sink branches from the plan
-    /// edges that sink names, in declared order.
+    /// Freeze one original package. Retain the branch facts in physical plan
+    /// order alongside the same allocation used by every deployment and replay.
     pub(crate) fn freeze_package(
         package: &FragmentPackage,
         edges: &BTreeMap<EdgeId, Edge>,
@@ -313,15 +260,9 @@ impl FragmentArtifact {
                 })
                 .collect::<Vec<_>>()
                 .into_boxed_slice(),
-            // The package states the fragment's complete runtime-filter
-            // participation itself; no binding table is attached to it later.
-            carries_runtime_filter_bindings: true,
         };
-        let frozen = wire::FrozenFragment {
-            package: encode_checked_package_with_creator(package, carrier, control, &mut creation)?
-                .into(),
-        };
-        let encoded = encode_freeze_buffer(&frozen, &mut creation)?;
+        let encoded =
+            encode_checked_package_with_creator(package, carrier, control, &mut creation)?;
         let retained = static_fragment_frozen(encoded.len());
         let content = FrozenBytes::freeze_encoded_with_custody(encoded, retained);
         #[cfg(test)]
@@ -355,7 +296,7 @@ fn package_sink_targets(
             .map(|route| {
                 (
                     route.edge,
-                    Some(novarocks_physical_plan::OutputRole::ProviderRoute {
+                    Some(novarocks_physical_plan::OutputRole::ConnectorRoute {
                         target: route.write_target_ordinal,
                     }),
                 )
@@ -444,8 +385,6 @@ fn package_sink_targets(
 pub(crate) mod tests {
     use std::cell::Cell;
     use std::sync::atomic::{AtomicUsize, Ordering};
-
-    use prost::Message;
 
     use super::*;
 
@@ -590,8 +529,7 @@ pub(crate) mod tests {
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )
             .expect("checked fragment definition");
-        let pruning =
-            p::FrozenFragmentPruning::try_new(id, vec![], &control).expect("empty pruning");
+
         let mut edges = BTreeMap::new();
         let mut cuts = p::FragmentCuts::default();
         let result = match target {
@@ -686,13 +624,11 @@ pub(crate) mod tests {
                 version: p::PlanVersionId::try_new(version).expect("nonzero version"),
                 fragment,
 
-                pruning,
                 cuts,
                 result,
                 parameters: SemanticParameters::default(),
                 scans: BTreeMap::new(),
                 writes: BTreeMap::new(),
-                annotations: Box::default(),
                 layouts: Default::default(),
             },
             novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
@@ -702,9 +638,7 @@ pub(crate) mod tests {
         FragmentArtifact::freeze_package(
             &package,
             &edges,
-            &CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            &CompiledPackageCarrier::for_test(),
             &control,
         )
         .expect("a genuine package freezes")
@@ -727,11 +661,10 @@ pub(crate) mod tests {
             None,
             0,
         );
-        let wire = wire::FrozenFragment::decode(original.content().bytes().clone()).unwrap();
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         let model = FragmentDecodeResourceModel::try_new(&control).unwrap();
         decode_fragment_package(
-            &wire.package,
+            original.content().bytes(),
             &model,
             &PackageDecodeLimits::FROZEN,
             &control,
@@ -742,40 +675,27 @@ pub(crate) mod tests {
     #[test]
     fn statement_freeze_preserves_result_windows_and_observes_last_byte_alias() {
         use crate::metrics::task_creation::retained_static_fragments;
-        use novarocks_workload_control::{
-            ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig,
-            WorkloadControl,
-        };
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        use novarocks_query_results::ResultWindowClass;
 
         let package = statement_package();
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
-        let carrier = CompiledPackageCarrier::for_test(
-            novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-        );
+        let carrier = CompiledPackageCarrier::for_test();
 
-        let workload = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
-        let _capacity = workload.result_handles();
-        workload.mark_ready().unwrap();
+        let workload =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        let _capacity = workload.results.clone();
+        workload.admission.open();
 
         for class in [ResultWindowClass::Client, ResultWindowClass::Internal] {
-            let (root, window) = workload
-                .root_admission()
-                .try_begin_root_with_result(WorkRequest::new(WorkClass::Management), class)
-                .unwrap();
+            let (root, window) = workload.test_window(class);
             let window = window.retain_alias();
             let _occupied = window.track_payload_bytes(1 << 30).unwrap();
             let before = window.retained_payload_bytes();
             let (before_count, before_bytes) = retained_static_fragments();
             let artifact = FragmentArtifact::freeze_statement_package(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 &package,
                 &BTreeMap::new(),
                 &carrier,
@@ -831,11 +751,9 @@ pub(crate) mod tests {
         let window = capacity.try_window_alias().unwrap();
         let before = window.retained_payload_bytes();
         let control = CancelDuringFreeze(AtomicUsize::new(0));
-        let carrier = CompiledPackageCarrier::for_test(
-            novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-        );
+        let carrier = CompiledPackageCarrier::for_test();
         let result = FragmentArtifact::freeze_statement_package(
-            &root.owner.scope(),
+            &root.statement.clone(),
             &package,
             &BTreeMap::new(),
             &carrier,
@@ -847,11 +765,13 @@ pub(crate) mod tests {
         ));
         assert_eq!(window.retained_payload_bytes(), before);
 
-        use novarocks_workload_control::{CancellationReason, WorkError};
-        root.owner.cancel(CancellationReason::ClientCancelRequested);
+        use novarocks_query::statement_error::StatementError;
+        use novarocks_query_admission::CancellationReason;
+        root.statement
+            .cancel(CancellationReason::ClientCancelRequested);
         let unentered = CancelDuringFreeze(AtomicUsize::new(0));
         let error = FragmentArtifact::freeze_statement_package(
-            &root.owner.scope(),
+            &root.statement.clone(),
             &package,
             &BTreeMap::new(),
             &carrier,
@@ -862,8 +782,8 @@ pub(crate) mod tests {
             panic!("preserve the original statement cancellation");
         };
         assert_eq!(
-            cause.downcast_ref::<WorkError>(),
-            Some(&WorkError::Cancelled(
+            cause.downcast_ref::<StatementError>(),
+            Some(&StatementError::Cancelled(
                 CancellationReason::ClientCancelRequested
             ))
         );
@@ -906,10 +826,8 @@ pub(crate) mod tests {
         );
         assert!(!facts.declares_table_writer());
         assert!(facts.summary_outputs().is_empty());
-        assert!(facts.carries_runtime_filter_bindings());
-        let frozen = wire::FrozenFragment::decode(artifact.content().bytes().clone())
-            .expect("FrozenFragment");
-        assert!(!frozen.package.is_empty());
+        let frozen = artifact.content();
+        assert!(!frozen.is_empty());
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         let model =
             novarocks_plan_codec::resource_preflight_v2::FragmentDecodeResourceModel::try_new(
@@ -917,9 +835,9 @@ pub(crate) mod tests {
             )
             .expect("decode model");
         let decoded = novarocks_plan_codec::physical_package_v2::decode_fragment_package(
-            &frozen.package,
+            frozen.bytes(),
             &model,
-            &novarocks_plan_codec::physical_package_v2::test_support::decode_limits(),
+            &novarocks_plan_codec::physical_package_v2::testkit::decode_limits(),
             &control,
         )
         .expect("checked package decodes");

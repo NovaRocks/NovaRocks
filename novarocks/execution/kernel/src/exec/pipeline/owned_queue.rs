@@ -78,7 +78,7 @@ impl<T> Drop for Sender<T> {
 impl<T> Sender<T> {
     pub(crate) fn prepare(
         &self,
-        memory: Option<&novarocks_memory::MemoryScope>,
+        memory: Option<&novarocks_memory::MemoryTrackingContext>,
     ) -> ExecutionResult<()> {
         if self.0.state.lock().unwrap().ready {
             return Ok(());
@@ -96,7 +96,7 @@ impl<T> Sender<T> {
             };
             if let Some(scope) = memory {
                 scope.run(allocate).map_err(|cause| {
-                    ExecutionFailure::pooled_memory_refusal(scope, cause.into())
+                    ExecutionFailure::from_domain(novarocks_memory_failure::CoverageFailure(cause))
                 })??;
                 scope
                     .check_limit()
@@ -188,10 +188,6 @@ impl<T> Drop for OwnedPermit<T> {
 }
 
 impl<T> Receiver<T> {
-    pub(crate) fn close(&mut self) {
-        self.0.state.lock().unwrap().accepting = false;
-    }
-
     pub(crate) fn try_recv(&mut self) -> Result<T, error::TryRecvError> {
         let mut state = self.0.state.lock().unwrap();
         if let Some(value) = state.values.pop_front() {
@@ -249,7 +245,7 @@ mod tests {
 
     #[test]
     fn guarded_task_handoff_wakes_readers_and_preserves_earlier_publication_on_refusal() {
-        use crate::runtime::query_memory::test_task_memory_scope;
+        use crate::runtime::query_memory::test_task_memory_context;
         use futures::task::{ArcWake, waker};
         use novarocks_memory::attribution::AttributingAllocator;
         use std::alloc::{GlobalAlloc, Layout, System};
@@ -272,7 +268,7 @@ mod tests {
             }
         }
 
-        let memory = test_task_memory_scope(1024);
+        let memory = test_task_memory_context(1024);
         let (sender, mut receiver) = channel(2);
         sender.prepare(Some(&memory)).unwrap();
         let (available, observed) = signal();
@@ -322,16 +318,15 @@ mod tests {
     }
 
     #[test]
-    fn receiver_close_wins_before_original_publication_callback() {
-        let (sender, mut receiver) = channel(1);
+    fn a_dropped_receiver_wins_before_original_publication_callback() {
+        let (sender, receiver) = channel(1);
         sender.prepare(None).unwrap();
         let permit = sender.clone().try_reserve_owned().ok().unwrap();
-        receiver.close();
+        drop(receiver);
         assert_eq!(
             permit.publish(7, || panic!("closed queue attempted publication")),
             Ok::<_, ()>(false)
         );
-        assert_eq!(receiver.try_recv(), Err(error::TryRecvError::Disconnected));
         assert_eq!(sender.capacity(), 1);
     }
 }

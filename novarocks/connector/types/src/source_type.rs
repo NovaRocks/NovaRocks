@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Structural source type identity owned by the observing provider.
+//! Structural source type identity owned by the observing connector.
 
 use super::{ConnectorError, ConnectorErrorKind};
 use novarocks_scalar_types::CanonicalFactWriter;
@@ -26,7 +26,7 @@ use std::sync::Arc;
 const ICEBERG_SOURCE_TYPE_DOMAIN: &str = "novarocks.iceberg.source-type";
 
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub enum ProviderSourceType {
+pub enum ConnectorSourceType {
     Iceberg(IcebergSourceType),
 }
 
@@ -134,7 +134,7 @@ fn invalid_structure() -> ConnectorError {
     )
 }
 
-impl ProviderSourceType {
+impl ConnectorSourceType {
     pub fn canonical_bytes(&self) -> Vec<u8> {
         match self {
             Self::Iceberg(source) => {
@@ -151,7 +151,7 @@ impl ProviderSourceType {
         }
     }
 
-    /// Read the provider-authored versioned preorder identity used by durable
+    /// Read the connector-authored versioned preorder identity used by durable
     /// bindings. The flat framing bounds the allocation by the available input.
     pub fn from_canonical_bytes(mut input: &[u8]) -> Result<Self, ConnectorError> {
         let domain = take_framed(&mut input)?;
@@ -161,7 +161,7 @@ impl ProviderSourceType {
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Unsupported,
-                "unsupported provider source type domain or format version",
+                "unsupported connector source type domain or format version",
             ));
         }
         let count = take_length(&mut input)?;
@@ -202,18 +202,18 @@ impl ProviderSourceType {
     }
 
     /// Compare across tables without assigning meaning to their separate ID spaces.
-    pub fn shape(&self) -> ProviderSourceTypeShape<'_> {
-        ProviderSourceTypeShape(self)
+    pub fn shape(&self) -> ConnectorSourceTypeShape<'_> {
+        ConnectorSourceTypeShape(self)
     }
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct ProviderSourceTypeShape<'a>(&'a ProviderSourceType);
+pub struct ConnectorSourceTypeShape<'a>(&'a ConnectorSourceType);
 
-impl PartialEq for ProviderSourceTypeShape<'_> {
+impl PartialEq for ConnectorSourceTypeShape<'_> {
     fn eq(&self, other: &Self) -> bool {
         match (self.0, other.0) {
-            (ProviderSourceType::Iceberg(left), ProviderSourceType::Iceberg(right)) => {
+            (ConnectorSourceType::Iceberg(left), ConnectorSourceType::Iceberg(right)) => {
                 left.nodes.len() == right.nodes.len()
                     && left
                         .nodes
@@ -262,7 +262,7 @@ impl PartialEq for ProviderSourceTypeShape<'_> {
     }
 }
 
-impl Eq for ProviderSourceTypeShape<'_> {}
+impl Eq for ConnectorSourceTypeShape<'_> {}
 
 fn take_fixed<const N: usize>(input: &mut &[u8]) -> Result<[u8; N], ConnectorError> {
     let (head, tail) = input.split_at_checked(N).ok_or_else(invalid_structure)?;
@@ -441,7 +441,7 @@ impl fmt::Display for IcebergSourcePrimitive {
     }
 }
 
-impl fmt::Display for ProviderSourceType {
+impl fmt::Display for ConnectorSourceType {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Iceberg(source) => write_type_display(f, &mut source.nodes().iter()),

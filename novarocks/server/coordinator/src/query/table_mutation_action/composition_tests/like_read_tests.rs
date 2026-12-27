@@ -30,15 +30,15 @@ use std::{future::poll_fn, pin::pin};
 
 const WAIT: Duration = Duration::from_secs(10);
 
-fn source_table(instance: &ConnectorInstanceId) -> ConnectorTableIdentity {
+fn source_table(selected_catalog_name: &CatalogName) -> ConnectorTableIdentity {
     ConnectorTableIdentity {
-        instance_id: instance.clone(),
+        catalog_name: selected_catalog_name.clone(),
         namespace: "atomic".into(),
         table: "like_source".into(),
     }
 }
 
-fn seed_source(setup: &ConnectorCatalogMutationSession, instance: &ConnectorInstanceId) {
+fn seed_source(setup: &ConnectorCatalogMutationSession, selected_catalog_name: &CatalogName) {
     let columns = vec![
         ConnectorColumnDefinition {
             name: "id".into(),
@@ -69,7 +69,7 @@ fn seed_source(setup: &ConnectorCatalogMutationSession, instance: &ConnectorInst
         .execute_operation(
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             ConnectorCatalogMutationOperation::CreateTable {
-                table: source_table(instance),
+                table: source_table(selected_catalog_name),
                 columns,
                 comment: None,
                 properties: vec![
@@ -99,11 +99,11 @@ fn seed_source(setup: &ConnectorCatalogMutationSession, instance: &ConnectorInst
 fn original_read(fixture: &Fixture) -> LikeSourceRead {
     let pin = fixture
         .host
-        .acquire_current(&fixture.key.instance_id)
+        .acquire_current(&fixture.key.catalog_name)
         .unwrap();
     assert_eq!(pin.binding().incarnation(), fixture.key.incarnation);
     let binding =
-        CatalogTableReadBinding::try_new(source_table(&fixture.key.instance_id), pin).unwrap();
+        CatalogTableReadBinding::try_new(source_table(&fixture.key.catalog_name), pin).unwrap();
     LikeSourceRead::try_new(
         binding,
         fixture.command.as_ref().unwrap().clone(),
@@ -120,13 +120,7 @@ fn poll_read(
     read: &mut LikeSourceRead,
     cx: &mut Context<'_>,
 ) -> Poll<Result<ConnectorTableMetadata, QueryServiceError>> {
-    let mut context = GovernedActionContext::new(
-        &fixture.scope,
-        &mut fixture.owner,
-        &fixture.cancellation,
-        None,
-        fixture.window.as_ref(),
-    );
+    let mut context = fixture.owner.action_context(fixture.window.as_ref());
     read.poll_read(&mut context, cx)
 }
 
@@ -152,15 +146,12 @@ async fn drop_borrowed_wait_during_capture(fixture: &mut Fixture, read: &mut Lik
     .await
     .expect("the original LIKE capture must start");
     fixture.retire_current();
-    assert!(
-        fixture.host.take_ready_retires().unwrap().is_empty(),
-        "the same live LIKE source retains its original generation"
-    );
+    fixture.assert_original_generation_retained();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_planning_cpu() {
-    let mut fixture = Fixture::new_with_provider_setup(seed_source);
+    let mut fixture = Fixture::new_with_connector_setup(seed_source);
     let mut read = original_read(&fixture);
     drop_borrowed_wait_during_capture(&mut fixture, &mut read).await;
 
@@ -178,7 +169,7 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
     .await
     .expect("the original LIKE capture must finish")
     .unwrap();
-    assert_eq!(metadata.identity, source_table(&fixture.key.instance_id));
+    assert_eq!(metadata.identity, source_table(&fixture.key.catalog_name));
     assert_eq!(
         crate::connector::connector_write_default_at(&metadata.planning_facts, 0),
         Some(ColumnDefault::Int64(7))
@@ -189,7 +180,7 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
             .is_ready()
     );
     assert!(read.local_health_failure().is_none());
-    assert!(fixture.host.take_ready_retires().unwrap().is_empty());
+    fixture.assert_original_generation_retained();
     drop(read);
 
     let witness = Arc::new(CpuWitness {
@@ -254,7 +245,7 @@ async fn real_like_capture_survives_borrowed_wait_drop_and_projects_on_original_
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn like_columns_and_create_publish_with_one_original_metadata_admission() {
-    let mut fixture = Fixture::new_with_provider_setup(seed_source);
+    let mut fixture = Fixture::new_with_connector_setup(seed_source);
     let mut read = original_read(&fixture);
     let metadata = tokio::time::timeout(
         WAIT,
@@ -327,16 +318,17 @@ async fn like_columns_and_create_publish_with_one_original_metadata_admission() 
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn real_like_capture_settles_original_cpu_and_io_after_root_cancellation() {
-    let mut fixture = Fixture::new_with_provider_setup(seed_source);
+    let mut fixture = Fixture::new_with_connector_setup(seed_source);
     let mut read = original_read(&fixture);
     drop_borrowed_wait_during_capture(&mut fixture, &mut read).await;
     fixture
         .owner
+        .execution_owner_slot()
         .as_ref()
         .unwrap()
         .cancel(CancellationReason::DeadlineExceeded);
     assert_eq!(
-        fixture.cancellation.reason(),
+        fixture.owner.cancellation().reason(),
         Some(CancellationReason::DeadlineExceeded)
     );
     tokio::time::timeout(
@@ -353,7 +345,7 @@ async fn real_like_capture_settles_original_cpu_and_io_after_root_cancellation()
     .await
     .expect("the cancelled LIKE source must retain every original until close");
     assert!(!read.capture_in_flight_for_test());
-    assert!(fixture.host.take_ready_retires().unwrap().is_empty());
+    fixture.assert_original_generation_retained();
     drop(read);
     fixture.close_retired_resources(true).await;
 }

@@ -116,7 +116,14 @@ fn float_arithmetic_required_actual_compiler_frame_sparse_bits_and_empty_selecti
         OperatorFunction::Divide,
         OperatorFunction::Modulo,
     ] {
-        let program = build_program(op, DataType::Float64, DataType::Float64, Wrap::Bare, false);
+        let program = build_program(
+            crate::catalogue::numeric(),
+            op,
+            DataType::Float64,
+            DataType::Float64,
+            Wrap::Bare,
+            false,
+        );
         let left = f64_values();
         let right = f64_values();
         let batch = RecordBatch::try_new(
@@ -166,6 +173,7 @@ fn float_arithmetic_required_actual_compiler_frame_sparse_bits_and_empty_selecti
 #[test]
 fn float_arithmetic_required_actual_frame_seven_causes_prefix_and_failed_latch() {
     let program = build_program(
+        crate::catalogue::numeric(),
         OperatorFunction::Divide,
         DataType::Float64,
         DataType::Float64,

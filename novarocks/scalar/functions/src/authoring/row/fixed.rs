@@ -42,7 +42,7 @@ use crate::{
 };
 
 use super::{
-    RowInputs, RowOutput, RowWork, private,
+    Integer, RowInputs, RowOutput, RowWork, private,
     runtime::{
         Arguments, InputStorage, Inputs, Located, Output, RowCall, bitmap_extent, fixed_result,
         next_argument, validate_input,
@@ -83,6 +83,109 @@ macro_rules! decimal {
 }
 decimal!(Decimal128Type, Decimal128);
 decimal!(Decimal256Type, Decimal256);
+
+/// A nominal COLOR uses the primitive Int32 storage path, with a checked
+/// domain at binding time and a checked payload at every selected position.
+pub struct Color;
+
+impl Color {
+    fn accepts(ty: &FunctionValueType) -> bool {
+        ty.logical_type() == ValueLogicalType::Color && ty.data_type() == &DataType::Int32
+    }
+}
+
+impl private::Inputs for Color {}
+impl private::Output for Color {}
+impl RowInputs for Color {
+    type Values<'batch, 'work, 'control: 'work> = Option<novarocks_scalar_types::Color>;
+}
+impl RowOutput for Color {
+    type Value = novarocks_scalar_types::Color;
+    type Writer<'row, 'control: 'row> = ();
+}
+
+impl Inputs for Color {
+    const READER: RowInput = <Integer as Inputs>::READER;
+    type Bound<'batch> = <Integer as Inputs>::Bound<'batch>;
+
+    fn validate(
+        types: &mut dyn Iterator<Item = &FunctionValueType>,
+        work: &mut CompileCheckpoints<'_>,
+    ) -> Result<InputStorage, KernelFailure> {
+        validate_input(types, work, Self::accepts)
+    }
+
+    fn bind<'batch>(
+        args: &mut Arguments<'batch>,
+        work: &RowWork<'_>,
+    ) -> Result<Self::Bound<'batch>, KernelFailure> {
+        Integer::bind(args, work)
+    }
+
+    fn read<'batch, 'row, 'control: 'row>(
+        bound: &'row Self::Bound<'batch>,
+        ordinal: usize,
+        row: usize,
+        work: &'row RowWork<'control>,
+    ) -> Result<<Self as RowInputs>::Values<'batch, 'row, 'control>, KernelFailure> {
+        Integer::read(bound, ordinal, row, work)?
+            .map(|raw| {
+                novarocks_scalar_types::Color::from_raw(raw)
+                    .ok_or_else(|| internal("invalid COLOR payload"))
+            })
+            .transpose()
+    }
+}
+
+impl Output for Color {
+    type Buffer = <Integer as Output>::Buffer;
+
+    fn validate(ty: &FunctionValueType) -> Result<(), KernelFailure> {
+        if Self::accepts(ty) {
+            Ok(())
+        } else {
+            Err(invalid("COLOR writer requires a nominal COLOR result"))
+        }
+    }
+
+    fn start(
+        ty: &FunctionValueType,
+        rows: usize,
+        bytes: Option<usize>,
+        work: &RowWork<'_>,
+    ) -> Result<Self::Buffer, KernelFailure> {
+        Integer::start(ty, rows, bytes, work)
+    }
+
+    fn null(output: &mut Self::Buffer, work: &RowWork<'_>) -> Result<(), KernelFailure> {
+        Integer::null(output, work)
+    }
+
+    fn write_row<'control>(
+        output: &mut Self::Buffer,
+        ordinal: usize,
+        work: &RowWork<'control>,
+        run: impl RowCall<Self>,
+    ) -> Result<Option<RowDataError>, KernelFailure> {
+        let (value, error) = fixed_result(run.invoke(work, &mut ()), ordinal, work)?;
+        output
+            .0
+            .append_option(value.map(novarocks_scalar_types::Color::raw));
+        Ok(error)
+    }
+
+    fn finish(
+        output: Self::Buffer,
+        input: ScalarCallInput<'_, '_>,
+        work: &RowWork<'_>,
+    ) -> Result<ArrayRef, KernelFailure> {
+        Integer::finish(output, input, work)
+    }
+
+    fn profile(ty: &FunctionValueType) -> Option<PrimitiveBuilderOutput> {
+        Integer::profile(ty)
+    }
+}
 
 pub struct Uuid;
 pub struct LargeInt;
@@ -257,15 +360,10 @@ impl Funding {
         let (width, _) = layout
             .layout()
             .map_err(|_| KernelFailure::ResourceExhausted)?;
-        let values = match width {
-            Some(width) => rows
-                .checked_mul(width)
-                .ok_or(KernelFailure::ResourceExhausted)?,
-            None => rows.div_ceil(8),
+        let rounded = match width {
+            Some(width) => super::runtime::rounded_extent(rows, width)?,
+            None => super::runtime::rounded_extent(rows.div_ceil(8), 1)?,
         };
-        let rounded = values
-            .checked_next_multiple_of(64)
-            .ok_or(KernelFailure::ResourceExhausted)?;
         let bytes = flat_arrow_output_peak(rounded, rows)?;
         work.checkpoints.borrow_mut().flush()?;
         let charge = OpaqueRetainedCharge::try_new(Arc::clone(host))?;

@@ -18,6 +18,12 @@
 //! One original MV step retains each concrete phase and the product transition.
 
 mod aggregate;
+#[cfg(test)]
+pub(super) fn published_state_for_test(
+    applied: bool,
+) -> Option<StatementExternalEffectDisposition> {
+    aggregate::published_state_for_test(applied)
+}
 mod source;
 
 use super::{
@@ -25,7 +31,6 @@ use super::{
 };
 use crate::query::statement_publication::StatementPublication;
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
-use crate::state_store::execution::StateStoreOriginalOwner;
 use aggregate::AggregatePhase;
 use novarocks_connector_api::connector::ConnectorRequestContext;
 use novarocks_connector_types::{
@@ -33,18 +38,16 @@ use novarocks_connector_types::{
 };
 use novarocks_mv::{
     management::EffectDisposition,
-    ports::{MvProviderFailure, MvProviderFailureKind, MvRefreshProgressPort},
+    ports::{MvConnectorFailure, MvConnectorFailureKind, MvRefreshProgressPort},
     product::{MvProductError, MvRefreshAttemptIdentity, MvTarget},
     publication::MvRefreshPublicationFinalizationFacts,
     service::MvRefreshTransition,
 };
 use novarocks_query::{
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
-    cancellation::QueryCancellationView,
     session_control::GovernedActionContext,
     session_error::QueryServiceError,
 };
-use novarocks_state_store::StateStoreExecutionRequests;
 use source::{PhaseFuture, StepPreparedKind, StepSource};
 use std::{
     sync::Arc,
@@ -70,7 +73,6 @@ impl MvStepOriginal {
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
-        store: &StateStoreOriginalOwner,
         request: StepRequest,
         context: ConnectorRequestContext,
         wake: Arc<MvWake>,
@@ -79,17 +81,17 @@ impl MvStepOriginal {
             StepRequest::Create(request) => {
                 let CreateRequest { target, statement } = *request;
                 super::control_create::MvCreateStepOriginal::new(
-                    input, io, store, target, statement, context, wake,
+                    input, io, target, statement, context, wake,
                 )
                 .map(Box::new)
                 .map(Self::Create)
             }
             StepRequest::Control(request) => {
-                super::control::MvControlStepOriginal::new(input, io, store, request, context, wake)
+                super::control::MvControlStepOriginal::new(input, io, request, context, wake)
                     .map(Box::new)
                     .map(Self::Control)
             }
-            refresh => MvRefreshStepOriginal::new(input, io, store, refresh, context, wake)
+            refresh => MvRefreshStepOriginal::new(input, io, refresh, context, wake)
                 .map(Box::new)
                 .map(Self::Refresh),
         }
@@ -101,6 +103,23 @@ impl MvStepOriginal {
             Self::Create(step) => step.physical_exit_observed(),
         }
     }
+    pub(super) fn expiry_targets(&self) -> Result<super::expiry::Targets, QueryServiceError> {
+        let Self::Refresh(step) = self else {
+            return Err(service("MV refresh expiry has no refresh step"));
+        };
+        let published = step
+            .execution
+            .published
+            .as_ref()
+            .and_then(|result| result.as_ref().ok())
+            .ok_or_else(|| service("MV refresh expiry lost its verified publication"))?;
+        step.execution
+            .source
+            .as_ref()
+            .ok_or_else(|| service("MV refresh expiry lost its original source"))?
+            .expiry_targets(published)
+    }
+
     pub(super) fn refresh_rows(&self) -> Option<u64> {
         match self {
             Self::Refresh(step) => step.execution.committed_rows,
@@ -131,14 +150,13 @@ impl MvStepOriginal {
     }
     pub(super) fn poll_business(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
         match self {
-            Self::Refresh(step) => step.poll_business(store, owner, cx),
-            Self::Control(step) => step.poll_business(store, owner, cx),
-            Self::Create(step) => step.poll_business(store, owner, cx),
+            Self::Refresh(step) => step.poll_business(owner, cx),
+            Self::Control(step) => step.poll_business(owner, cx),
+            Self::Create(step) => step.poll_business(owner, cx),
         }
     }
     pub(super) fn poll_closed(
@@ -158,7 +176,6 @@ pub(super) struct MvRefreshStepOriginal {
     request: Option<StepRequest>,
     attempt: MvRefreshAttemptIdentity,
     io: Arc<MetadataIoAdmission>,
-    requests: Arc<dyn StateStoreExecutionRequests>,
     context: ConnectorRequestContext,
     wake: Arc<MvWake>,
     transition: Option<MvRefreshTransition>,
@@ -182,7 +199,7 @@ enum Phase {
 /// The product only borrows this concrete original. Its raw publication Call,
 /// Source, Distributed observer and received outcomes never enter a polling Future.
 struct StepExecution {
-    root: novarocks_workload_control::WorkScope,
+    root: novarocks_query::cancellation::deadlines::StatementContext,
     source: Option<Arc<StepSource>>,
     future: Option<PhaseFuture>,
     phase_result: Option<Result<(), MvPhaseFailure>>,
@@ -193,12 +210,10 @@ struct StepExecution {
     distributed_phase: Option<MvPhase>,
     publication: Option<StatementPublication>,
     call_context: Option<ConnectorRequestContext>,
-    published: Option<Result<MvRefreshPublicationFinalizationFacts, MvProviderFailure>>,
+    published: Option<Result<MvRefreshPublicationFinalizationFacts, MvConnectorFailure>>,
     committed_rows: Option<u64>,
-    projected: Option<Result<(), MvProviderFailure>>,
     failure: Option<MvPhaseFailure>,
     phase: Phase,
-    projection_started: bool,
     closing_started: bool,
     terminal_recorded: bool,
     terminal_record_failure: Option<QueryServiceError>,
@@ -208,7 +223,6 @@ impl MvRefreshStepOriginal {
     pub(super) fn new(
         input: Arc<CommandInput>,
         io: Arc<MetadataIoAdmission>,
-        store: &StateStoreOriginalOwner,
         request: StepRequest,
         context: ConnectorRequestContext,
         wake: Arc<MvWake>,
@@ -216,14 +230,6 @@ impl MvRefreshStepOriginal {
         // All concrete phases, including the original publication Call,
         // borrow this same already-positive MIO through its weak port.
         let context = context.with_io_admission(io.clone());
-        let requests = Arc::new(
-            store
-                .execution_requests(
-                    input.state_store.transaction_deadline,
-                    Some(context.deadline()),
-                )
-                .map_err(QueryServiceError::from_failure_cause)?,
-        );
         let root = io
             .root_capacity()
             .map_err(super::original_error)?
@@ -254,7 +260,6 @@ impl MvRefreshStepOriginal {
             request: Some(request),
             attempt,
             io,
-            requests,
             context,
             wake,
             transition: None,
@@ -279,10 +284,8 @@ impl MvRefreshStepOriginal {
                 call_context: None,
                 published: None,
                 committed_rows: None,
-                projected: None,
                 failure: None,
                 phase: Phase::Activate,
-                projection_started: false,
                 closing_started: false,
                 terminal_recorded: false,
                 terminal_record_failure: None,
@@ -352,7 +355,7 @@ impl MvRefreshStepOriginal {
             {
                 result = Err(error.into());
             }
-            // A Provider NoOp is not proof that this MV's declared P was
+            // A Connector NoOp is not proof that this MV's declared P was
             // published. Keep its canonical raw fact, without rendering a
             // false MV KnownCommitted/do-not-retry marker to the client.
             if publication.received_committed_effect()
@@ -380,7 +383,6 @@ impl MvRefreshStepOriginal {
     }
     pub(super) fn poll_business(
         &mut self,
-        store: &StateStoreOriginalOwner,
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), MvPhaseFailure>> {
@@ -395,8 +397,7 @@ impl MvRefreshStepOriginal {
             return Poll::Ready(result.clone());
         }
         if self.execution.source.is_none() {
-            let cancellation =
-                QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+            let cancellation = owner.query_cancellation();
             let original = self
                 .io
                 .original_result_scope(&self.context)
@@ -407,7 +408,6 @@ impl MvRefreshStepOriginal {
                 self.attempt.clone(),
                 self.context.clone(),
                 self.io.clone(),
-                self.requests.clone(),
                 cancellation,
                 self.wake.clone(),
                 original,
@@ -428,10 +428,7 @@ impl MvRefreshStepOriginal {
                 self.prepared_kind,
                 Some(StepPreparedKind::NoOp | StepPreparedKind::NoChange)
             ) {
-                let cancellation = QueryCancellationView::governed(
-                    owner.cancellation().clone(),
-                    owner.timeout_ms(),
-                );
+                let cancellation = owner.query_cancellation();
                 return self.select(
                     cancellation
                         .reason()
@@ -455,7 +452,6 @@ impl MvRefreshStepOriginal {
             execution: &mut self.execution,
             input: &self.input,
             io: &self.io,
-            store,
             owner,
         };
         // Transfer the prepared result kind once, before a result phase borrows the body.
@@ -579,7 +575,7 @@ impl StepExecution {
             self.call_context = Some(context);
         }
         self.fail(error.clone());
-        self.published = Some(Err(provider_error(
+        self.published = Some(Err(connector_error(
             error.service,
             self.publication.as_ref(),
         )));
@@ -622,7 +618,7 @@ impl StepExecution {
         {
             if self.publication.is_none() {
                 // The identity is created from the same original target
-                // before any provider call; no target is reconstructed.
+                // before any connector call; no target is reconstructed.
                 if let Some((target, attempt)) = source
                     .refresh_identity()
                     .map_err(|_| self.retained_health.clone())?
@@ -682,7 +678,7 @@ impl StepExecution {
                     == Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp)
                 {
                     // No new MV publication was applied. This does not rewrite
-                    // the Provider's canonical NoOp disposition.
+                    // the Connector's canonical NoOp disposition.
                     Some(EffectDisposition::KnownUncommitted)
                 } else {
                     publication
@@ -701,8 +697,7 @@ impl StepExecution {
                 }
             });
             if let (Some(source), Some(terminal)) = (&self.source, terminal) {
-                // All original CPU borrowers have now actually exited. A
-                // projection failure cannot rewrite an Applied commit as Unknown.
+                // All original CPU borrowers have now actually exited.
                 let settled = if terminal == EffectDisposition::CommitUnknown
                     && let Some((evidence, observation)) = self
                         .publication
@@ -735,7 +730,6 @@ struct StepPort<'a, 'owner> {
     execution: &'a mut StepExecution,
     input: &'a Arc<CommandInput>,
     io: &'a Arc<MetadataIoAdmission>,
-    store: &'a StateStoreOriginalOwner,
     owner: &'a mut GovernedActionContext<'owner>,
 }
 impl MvRefreshProgressPort for StepPort<'_, '_> {
@@ -798,6 +792,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         self.execution.distributed_phase = Some(MvPhase::new(
                             self.execution.root.clone(),
                             initial,
+                            Arc::clone(self.input.execution.workers()),
                             self.input.services.launcher.clone(),
                             assembly,
                             #[cfg(novarocks_dev_controls)]
@@ -808,7 +803,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         self.execution.phase = Phase::PreCommit;
                     } else {
                         self.execution
-                            .reject_execution(service("MV NoOp entered provider activation"));
+                            .reject_execution(service("MV NoOp entered connector activation"));
                         return Poll::Ready(());
                     }
                 }
@@ -851,24 +846,16 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             requested = counts.requested(),
                             matched = counts.matched(),
                             insufficient_keys = counts.insufficient_keys(),
-                            coverage = distributed_phase.verified_coverage(),
                             "MV Distributed reported its independent deletion verification"
                         );
                     }
                     match source.requires_result_withdrawals() {
                         Ok(false) => {}
                         Ok(true) => {
-                            let result = if distributed_phase.verified_coverage() {
-                                aggregate::verify_aggregate_withdrawals(
-                                    "the result table",
-                                    distributed_phase.delete_verification(),
-                                )
-                            } else {
-                                Err(service(
-                                    "Aggregate MV result computation has incomplete split coverage",
-                                ))
-                            };
-                            if let Err(error) = result {
+                            if let Err(error) = aggregate::verify_aggregate_withdrawals(
+                                "the result table",
+                                distributed_phase.delete_verification(),
+                            ) {
                                 self.execution.reject_execution(error);
                                 return Poll::Ready(());
                             }
@@ -880,11 +867,7 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                             return Poll::Ready(());
                         }
                     }
-                    match verify_refresh(
-                        required,
-                        distributed_phase.verified_coverage(),
-                        distributed_phase.delete_verification(),
-                    ) {
+                    match verify_refresh(required, distributed_phase.delete_verification()) {
                         Ok(()) => self.execution.phase = Phase::PreCommit,
                         Err(error) => {
                             self.execution.reject_execution(QueryServiceError::new(
@@ -1002,6 +985,25 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         return Poll::Ready(());
                     }
                     self.execution.committed_rows = session.mv_command_rows();
+                    self.execution.future = Some(source.verify_committed());
+                    self.execution.phase = Phase::Received;
+                }
+                Phase::Received => {
+                    if let Err(error) = std::task::ready!(self.execution.poll_phase(cx)) {
+                        self.execution.reject_execution(error);
+                        return Poll::Ready(());
+                    }
+                    if let Err(error) = source.record_terminal(EffectDisposition::KnownCommitted) {
+                        self.execution.reject_execution(error);
+                        return Poll::Ready(());
+                    }
+                    self.execution.terminal_recorded = true;
+                    let publication = self.execution.publication.as_mut().unwrap();
+                    publication.local_finalization = Some(Ok(()));
+                    if let Err(error) = publication.freeze_terminal() {
+                        self.execution.reject_execution(error);
+                        return Poll::Ready(());
+                    }
                     match source.published_facts() {
                         Ok(Some(facts)) => self.execution.published = Some(Ok(facts)),
                         Ok(None) => self.execution.reject_execution(service(
@@ -1009,110 +1011,15 @@ impl MvRefreshProgressPort for StepPort<'_, '_> {
                         )),
                         Err(error) => self.execution.reject_execution(error),
                     }
-                    self.execution.phase = Phase::Received;
                     return Poll::Ready(());
                 }
-                Phase::Received => return Poll::Ready(()),
             }
         }
     }
     fn execution_outcome(
         &self,
-    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvProviderFailure>> {
+    ) -> Option<Result<&MvRefreshPublicationFinalizationFacts, &MvConnectorFailure>> {
         self.execution.published.as_ref().map(|r| r.as_ref())
-    }
-    fn poll_project_known_committed(
-        &mut self,
-        cx: &mut Context<'_>,
-        _target: &MvTarget,
-    ) -> Poll<()> {
-        if self.execution.projected.is_some() {
-            return Poll::Ready(());
-        }
-        let source = self.execution.source.as_ref().unwrap().clone();
-        if !self.execution.projection_started {
-            let result: Result<(), QueryServiceError> = (|| {
-                let publication = self.execution.publication.as_ref().unwrap();
-                let needed = publication
-                    .committed_needed_arc()
-                    .ok_or_else(|| service("MV projection lost the received commit"))?;
-                let finite = publication
-                    .existing_finalization_context()
-                    .map_err(super::original_error)?
-                    .cloned()
-                    .ok_or_else(|| {
-                        service("MV necessary finalization has no original finite context")
-                    })?;
-                let obligation = self
-                    .io
-                    .existing_metadata_obligation(&self.execution.root, &finite)
-                    .map_err(QueryServiceError::from_failure_cause)?;
-                let requests = self
-                    .store
-                    .existing_obligation_requests(
-                        self.input.state_store.transaction_deadline,
-                        obligation,
-                    )
-                    .map_err(QueryServiceError::from_failure_cause)?;
-                // The exact Applied publication is already interpreted and
-                // validated by the product. Close its original management
-                // responsibility BEFORE requesting Current convergence: that
-                // observation consumes the pending committed effect itself.
-                // The precommit CPU borrower has actually exited at this cut.
-                source.record_terminal(EffectDisposition::KnownCommitted)?;
-                self.execution.terminal_recorded = true;
-                self.execution.future = Some(source.project(needed, finite, requests));
-                self.execution.projection_started = true;
-                Ok(())
-            })();
-            if let Err(error) = result {
-                self.execution.fail(error.clone());
-                self.execution.projected = Some(Err(provider_error(
-                    error,
-                    self.execution.publication.as_ref(),
-                )));
-                return Poll::Ready(());
-            }
-        }
-        let result = match self.execution.poll_phase(cx) {
-            Poll::Pending => return Poll::Pending,
-            Poll::Ready(result) => result,
-        };
-        match result {
-            Ok(()) => {
-                self.execution.projected = Some(Ok(()));
-                self.execution
-                    .publication
-                    .as_mut()
-                    .unwrap()
-                    .local_finalization = Some(Ok(()));
-            }
-            Err(error) => {
-                self.execution
-                    .publication
-                    .as_mut()
-                    .unwrap()
-                    .local_finalization = Some(Err(error.service.to_string()));
-                self.execution.fail(error.clone());
-                self.execution.projected = Some(Err(provider_error(
-                    error.service,
-                    self.execution.publication.as_ref(),
-                )));
-            }
-        }
-        if let Err(error) = self
-            .execution
-            .publication
-            .as_mut()
-            .unwrap()
-            .freeze_terminal()
-        {
-            self.execution.fail(error);
-        }
-        Poll::Ready(())
-    }
-    fn projection_outcome(&self) -> Option<&Result<(), MvProviderFailure>> {
-        self.execution.projected.as_ref()
     }
 }
 fn new_publication(
@@ -1138,20 +1045,20 @@ fn new_publication(
         ),
     ))
 }
-fn provider_error(
+fn connector_error(
     error: QueryServiceError,
     publication: Option<&StatementPublication>,
-) -> MvProviderFailure {
+) -> MvConnectorFailure {
     let no_effect = publication.and_then(StatementPublication::received_committed_effect)
         == Some(novarocks_connector_api::connector::ExternalMutationEffect::NoOp);
     let kind = match publication.and_then(StatementPublication::disposition) {
         Some(LakePublicationDisposition::KnownCommitted) if !no_effect => {
-            MvProviderFailureKind::KnownCommittedFinalizeFailed
+            MvConnectorFailureKind::KnownCommittedFinalizeFailed
         }
-        Some(LakePublicationDisposition::CommitUnknown) => MvProviderFailureKind::CommitUnknown,
-        _ => MvProviderFailureKind::KnownUncommitted,
+        Some(LakePublicationDisposition::CommitUnknown) => MvConnectorFailureKind::CommitUnknown,
+        _ => MvConnectorFailureKind::KnownUncommitted,
     };
-    let mut failure = MvProviderFailure::new(kind, error.to_string())
+    let mut failure = MvConnectorFailure::new(kind, error.to_string())
         .with_compile_control(error.compile_control_error());
     if let Some(cause) = error.failure_cause() {
         failure = failure.with_original_failure(cause.clone());
@@ -1196,15 +1103,15 @@ mod product_failure_tests {
     use novarocks_mv::product::MvProductErrorKind;
 
     #[test]
-    fn capacity_wait_and_query_limit_keep_different_refresh_classes() {
+    fn allocation_shortage_and_query_limit_keep_different_refresh_classes() {
         use super::super::{classify_refresh_execution_failure as classify, original_error};
         use novarocks_failure_types::{ResourceDimension, ResourceFacts, ResourceScope};
         use novarocks_mv::refresh_failure::MvRefreshFailureClass as Class;
         use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSite};
-        use novarocks_workload_control::WorkError;
-        let timeout = original_error(WorkError::CapacityWaitTimeout);
-        assert_eq!(classify(&timeout), Class::TemporaryShortage);
-        let limit = WorkError::Capacity("query result")
+        use novarocks_query::statement_error::StatementError;
+        let shortage = original_error(StatementError::Capacity("result allocation"));
+        assert_eq!(classify(&shortage), Class::TemporaryShortage);
+        let limit = StatementError::Capacity("query result")
             .failure_fact()
             .with_resource(ResourceFacts {
                 request_scope: Some(ResourceScope::Query),
@@ -1249,10 +1156,23 @@ mod product_failure_tests {
     }
 
     #[test]
+    fn product_failure_keeps_the_complete_text_of_an_optimizer_timeout() {
+        let (cause, text) = crate::fixtures::facts::optimizer_timeout();
+        let selected = product_error(
+            MvProductError::new(MvProductErrorKind::Unavailable, "domain failed")
+                .with_original_failure(cause),
+        );
+        assert_eq!(
+            novarocks_query::execution_error::optimizer_timeout_message(&selected),
+            Some(text)
+        );
+    }
+
+    #[test]
     fn product_failure_keeps_original_domain_and_real_compile_sidecar() {
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original MV Root budget",
-        ));
+        let cause = SharedFailureCause::new(
+            novarocks_query::statement_error::StatementError::Capacity("original MV Root budget"),
+        );
         let control = novarocks_scalar_types::CompileControlError::DeadlineExceeded;
         let product = MvProductError::new(MvProductErrorKind::Unavailable, "domain failed")
             .with_original_failure(cause.clone())
@@ -1273,17 +1193,17 @@ mod product_failure_tests {
         // The source owns the private diagnostic; this closed producer authors
         // the safe detail independently. SafeDetail bounds text, not secrets.
         let cause = SharedFailureCause::from_static_detail(
-            novarocks_workload_control::WorkError::Capacity(
-                "private original Provider responsibility detail",
+            novarocks_query::statement_error::StatementError::Capacity(
+                "private original Connector responsibility detail",
             ),
             "MV resource capacity is unavailable",
         );
         assert_eq!(
             cause
-                .downcast_ref::<novarocks_workload_control::WorkError>()
+                .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .expect("same private capacity source")
                 .to_string(),
-            "Work capacity exhausted: private original Provider responsibility detail",
+            "Insufficient capacity: private original Connector responsibility detail",
         );
         let original_fact = cause.failure_fact();
         assert_eq!(original_fact.class(), FailureClass::Resource);
@@ -1329,7 +1249,7 @@ mod product_failure_tests {
                     .message()
                     .contains("MV resource capacity is unavailable")
             );
-            assert!(!public.message().contains("private original Provider"));
+            assert!(!public.message().contains("private original Connector"));
             assert!(!public.message().contains("private original Product"));
             assert!(public.compile_control_error().is_none());
             assert!(public.publication_terminal().is_none());
@@ -1340,9 +1260,10 @@ mod product_failure_tests {
     fn selected_domain_failure_keeps_policy_and_cause_after_service_projection() {
         use super::super::MvCommandCompletionReceiving;
         use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original scheduled MV observation",
-        ));
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original scheduled MV observation",
+            ));
         let original = MvApplicationError::new(
             MvApplicationErrorKind::Unavailable,
             "scheduled MV observation unavailable",
@@ -1372,7 +1293,8 @@ mod product_failure_tests {
 
     #[test]
     fn service_failure_without_a_domain_keeps_none() {
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Released);
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Released);
         let phase = MvPhaseFailure::from(QueryServiceError::from_failure_cause(cause.clone()));
         assert!(phase.domain.is_none());
         assert_eq!(phase.service.failure_cause(), Some(&cause));
@@ -1400,9 +1322,10 @@ mod product_failure_tests {
 
     #[test]
     fn product_phase_keeps_the_existing_transient_domain_mapping() {
-        let cause = SharedFailureCause::new(novarocks_workload_control::WorkError::Capacity(
-            "original MV product observation",
-        ));
+        let cause =
+            SharedFailureCause::new(novarocks_query::statement_error::StatementError::Capacity(
+                "original MV product observation",
+            ));
         let original = MvProductError::new(MvProductErrorKind::Unavailable, "domain unavailable")
             .with_original_failure(cause.clone());
         let phase = product_failure(original);
@@ -1491,7 +1414,7 @@ mod publication_migration_tests {
 
     /// What a publication that declared `AbortWithoutExternalCommit` reports
     /// when its write produced nothing: the unchanged snapshot, and no
-    /// committed facts at all. This mirrors the provider's
+    /// committed facts at all. This mirrors the connector's
     /// `settle_empty_write_without_commit`.
     pub(super) fn skipped_publication_outcome() -> ExternalMutationOutcome<ConnectorWriteReceipt> {
         ExternalMutationOutcome::KnownCommitted {
@@ -1551,7 +1474,7 @@ mod publication_migration_tests {
         ordinal(0)
     }
 
-    pub(super) fn provider_resource_failure(
+    pub(super) fn connector_resource_failure(
         message: &'static str,
     ) -> (
         novarocks_connector_api::connector::ConnectorMutationFailure,
@@ -1559,7 +1482,7 @@ mod publication_migration_tests {
     ) {
         let error = novarocks_connector_types::ConnectorError::from_domain(
             novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity(message),
+            novarocks_query::statement_error::StatementError::Capacity(message),
         );
         let original = std::error::Error::source(&error)
             .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
@@ -1608,12 +1531,12 @@ mod publication_migration_tests {
     }
 
     pub(super) fn assert_original_source_through_command(
-        provider: MvProviderFailure,
+        connector: MvConnectorFailure,
         original: &novarocks_failure_types::SharedFailureCause,
     ) {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
-        assert_eq!(provider.original_failure(), Some(original));
-        let product = provider.into_product_error();
+        assert_eq!(connector.original_failure(), Some(original));
+        let product = connector.into_product_error();
         assert_eq!(product.original_failure(), Some(original));
         assert_eq!(
             std::error::Error::source(&product)
@@ -1633,20 +1556,20 @@ mod publication_migration_tests {
         assert!(
             user.failure_cause()
                 .unwrap()
-                .downcast_ref::<novarocks_workload_control::WorkError>()
+                .downcast_ref::<novarocks_query::statement_error::StatementError>()
                 .is_some()
         );
         assert_eq!(
             user.compile_control_error(),
             None,
-            "a Provider cause is not compiler authority"
+            "a Connector cause is not compiler authority"
         );
     }
 
     #[test]
     fn actual_uncommitted_session_keeps_primary_source_when_cleanup_also_fails() {
-        let (failure, original) = provider_resource_failure("provider publication refused");
-        let (cleanup, cleanup_source) = provider_resource_failure("artifact cleanup refused");
+        let (failure, original) = connector_resource_failure("connector publication refused");
+        let (cleanup, cleanup_source) = connector_resource_failure("artifact cleanup refused");
         let (fixture, publication) = publication_after_actual_call(
             ExternalMutationOutcome::KnownUncommitted {
                 failure,
@@ -1669,8 +1592,8 @@ mod publication_migration_tests {
                 ),
             Some(&cleanup_source)
         );
-        let failure = provider_error(publication.select(None).unwrap_err(), Some(&publication));
-        assert_eq!(failure.kind(), MvProviderFailureKind::KnownUncommitted);
+        let failure = connector_error(publication.select(None).unwrap_err(), Some(&publication));
+        assert_eq!(failure.kind(), MvConnectorFailureKind::KnownUncommitted);
         assert_eq!(
             product_failure(failure.clone().into_product_error())
                 .domain
@@ -1689,7 +1612,7 @@ mod publication_migration_tests {
         use novarocks_failure_types::FailureProjection;
         let connector = novarocks_connector_types::ConnectorError::from_domain(
             novarocks_connector_types::ConnectorErrorKind::ResourceExhausted,
-            novarocks_workload_control::WorkError::Capacity("original terminal refusal"),
+            novarocks_query::statement_error::StatementError::Capacity("original terminal refusal"),
         );
         let original = std::error::Error::source(&connector)
             .and_then(|source| source.downcast_ref::<novarocks_failure_types::SharedFailureCause>())
@@ -1699,18 +1622,18 @@ mod publication_migration_tests {
             MvApplicationErrorKind::Engine,
             connector,
         ));
-        let provider = provider_error(phase.service, None);
+        let connector = connector_error(phase.service, None);
         assert_eq!(
-            product_failure(provider.clone().into_product_error())
+            product_failure(connector.clone().into_product_error())
                 .domain
                 .unwrap()
                 .kind(),
             MvApplicationErrorKind::Engine
         );
-        assert_original_source_through_command(provider, &original);
+        assert_original_source_through_command(connector, &original);
         let failure = novarocks_connector_api::connector::ConnectorMutationFailure::new(
             novarocks_connector_api::connector::ConnectorMutationFailureKind::Unavailable,
-            "ordinary provider failure without a domain wrapper",
+            "ordinary connector failure without a domain wrapper",
         );
         let fact = failure.failure_fact();
         let (_fixture, publication) = publication_after_actual_call(
@@ -1723,7 +1646,7 @@ mod publication_migration_tests {
             Vec::new(),
         );
         let application = product_failure(
-            provider_error(publication.select(None).unwrap_err(), Some(&publication))
+            connector_error(publication.select(None).unwrap_err(), Some(&publication))
                 .into_product_error(),
         )
         .domain
@@ -1761,20 +1684,20 @@ mod publication_migration_tests {
             };
             *actual_effect = effect;
             let (failure, original) =
-                provider_resource_failure("necessary provider finalization failed");
+                connector_resource_failure("necessary connector finalization failed");
             *finalization = ExternalMutationFinalization::Failed(failure);
             let (fixture, publication) = publication_after_actual_call(outcome, 1, 0, Vec::new());
             assert_eq!(publication.received_committed_effect(), Some(effect));
-            let provider =
-                provider_error(publication.select(None).unwrap_err(), Some(&publication));
-            let terminal = product_failure(provider.clone().into_product_error())
+            let connector =
+                connector_error(publication.select(None).unwrap_err(), Some(&publication));
+            let terminal = product_failure(connector.clone().into_product_error())
                 .domain
                 .unwrap();
             assert_eq!(terminal.kind(), expected);
             assert!(
                 terminal
                     .message()
-                    .contains("necessary provider finalization failed")
+                    .contains("necessary connector finalization failed")
             );
             let needed = publication.committed_needed().unwrap();
             let ExternalMutationFinalization::Failed(original_finalization) = needed.finalization()
@@ -1784,9 +1707,9 @@ mod publication_migration_tests {
             assert!(
                 original_finalization
                     .to_string()
-                    .contains("necessary provider finalization failed")
+                    .contains("necessary connector finalization failed")
             );
-            assert_original_source_through_command(provider, &original);
+            assert_original_source_through_command(connector, &original);
             assert_eq!(fixture.session.finish_invocations(), 1);
             assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
         }
@@ -1794,7 +1717,7 @@ mod publication_migration_tests {
 
     #[test]
     fn actual_unknown_does_not_gain_a_committed_mv_fact() {
-        let (failure, original) = provider_resource_failure("provider outcome is unknown");
+        let (failure, original) = connector_resource_failure("connector outcome is unknown");
         let mut outcome = write_session_tests::commit_unknown();
         let ExternalMutationOutcome::CommitUnknown {
             failure: actual, ..
@@ -1814,21 +1737,21 @@ mod publication_migration_tests {
         assert!(matches!(outcome, Ok(novarocks_connector_api::connector::write_stack::ConnectorWritePublicationCompletion::CommitUnknown { .. })));
         let selected =
             crate::query::write_action::select_publication(outcome, None, None).unwrap_err();
-        let provider = provider_error(selected, Some(&publication));
-        let terminal = product_failure(provider.clone().into_product_error())
+        let connector = connector_error(selected, Some(&publication));
+        let terminal = product_failure(connector.clone().into_product_error())
             .domain
             .unwrap();
         assert_eq!(terminal.kind(), MvApplicationErrorKind::CommitUnknown);
-        assert_original_source_through_command(provider, &original);
+        assert_original_source_through_command(connector, &original);
         assert_eq!(fixture.session.finish_invocations(), 1);
         assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
     }
 
     #[test]
-    fn known_committed_publication_keeps_its_fact_when_projection_fails() {
+    fn known_committed_publication_keeps_its_fact_when_finalization_fails() {
         let error = product_failure(MvProductError::new(
             MvProductErrorKind::KnownCommittedFinalizeFailed,
-            "projector store unavailable",
+            "finalization failed",
         ))
         .domain
         .unwrap();
@@ -1837,7 +1760,7 @@ mod publication_migration_tests {
             error.kind(),
             MvApplicationErrorKind::KnownCommittedFinalizeFailed
         );
-        assert!(error.message().contains("projector store unavailable"));
+        assert!(error.message().contains("finalization failed"));
     }
 
     #[test]
@@ -1853,7 +1776,7 @@ mod publication_migration_tests {
     }
 
     #[test]
-    fn refresh_activation_source_survives_provider_product_and_command_bridges() {
+    fn refresh_activation_source_survives_connector_product_and_command_bridges() {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         use novarocks_scalar_types::CompileControlError;
         use novarocks_sql::compiler::SqlCompileError;
@@ -1872,17 +1795,17 @@ mod publication_migration_tests {
             assert_eq!(terminal.analyze_error(), None);
             let Some(CompileControlError::Source(carried)) = terminal.compile_control_error()
             else {
-                panic!("the provider/product bridge must retain the compile source");
+                panic!("the connector/product bridge must retain the compile source");
             };
             assert_eq!(carried, source);
             assert_eq!(carried.failure_fact(), fact);
             let (fixture, publication) =
                 publication_after_actual_call(published_outcome(0), 1, 0, Vec::new());
-            let provider = provider_error(
+            let connector = connector_error(
                 source::domain_error(terminal.clone()).service,
                 Some(&publication),
             );
-            let committed = product_failure(provider.into_product_error())
+            let committed = product_failure(connector.into_product_error())
                 .domain
                 .unwrap();
             assert_eq!(
@@ -1908,7 +1831,7 @@ mod publication_migration_tests {
     }
 
     #[test]
-    fn refresh_activation_refusal_survives_provider_product_and_coordinator_bridges() {
+    fn refresh_activation_refusal_survives_connector_product_and_coordinator_bridges() {
         use novarocks_functions::{FunctionBindingError, FunctionOverloadId};
         use novarocks_sql::{analyze_error::AnalyzeError, compiler::SqlCompileError};
         for compile in [

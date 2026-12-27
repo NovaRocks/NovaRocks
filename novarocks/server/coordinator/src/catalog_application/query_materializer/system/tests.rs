@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Declaration lookup must never issue provider listing or construct data.
+//! Declaration lookup must never issue connector listing or construct data.
 use super::*;
 use novarocks_query::system_tables::SystemTableRegistry;
 use novarocks_query::view::{QueryViewService, ViewService};
@@ -73,7 +73,7 @@ fn materializer(service: &QueryCatalogService) -> CatalogServiceMaterializer<'_>
 #[test]
 fn definition_and_current_system_needs_share_declaration_only_lookup() {
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-    let provider = materializer(&service);
+    let connector = materializer(&service);
     for preparation in [
         preparation("SELECT * FROM information_schema.schemata"),
         SqlCapturedCatalogPreparation::try_new(
@@ -87,7 +87,7 @@ fn definition_and_current_system_needs_share_declaration_only_lookup() {
         let [need] = preparation.needs() else {
             panic!("one declaration need");
         };
-        let fact = provider.resolve_relation_fact(need).unwrap();
+        let fact = connector.resolve_relation_fact(need).unwrap();
         let CatalogRelationOutcome::SystemTable(Ok(declaration)) = fact.outcome() else {
             panic!("pure system declaration");
         };
@@ -108,7 +108,7 @@ fn definition_and_current_system_needs_share_declaration_only_lookup() {
 #[test]
 fn system_lookup_preserves_schema_and_table_absence_categories() {
     let service = crate::catalog_application::query_catalog::new_query_catalog_service();
-    let provider = materializer(&service);
+    let connector = materializer(&service);
     for (sql, expected) in [
         (
             "SELECT * FROM system.absent.schemata",
@@ -124,7 +124,7 @@ fn system_lookup_preserves_schema_and_table_absence_categories() {
         ),
     ] {
         let preparation = preparation(sql);
-        let fact = provider
+        let fact = connector
             .resolve_relation_fact(&preparation.needs()[0])
             .unwrap();
         assert!(
@@ -136,28 +136,13 @@ struct AbsentCatalogAdmission {
     calls: AtomicUsize,
 }
 impl novarocks_catalog::CatalogApplicationPort for AbsentCatalogAdmission {
-    fn create_catalog(
-        &self,
-        _: novarocks_catalog::CatalogCreateCommand,
-    ) -> Result<
-        novarocks_catalog::CatalogRuntimeObservation,
-        novarocks_catalog::CatalogApplicationError,
-    > {
-        unreachable!("definition lookup must not create a catalog")
-    }
-    fn drop_catalog(
-        &self,
-        _: novarocks_catalog::CatalogDropCommand,
-    ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-        unreachable!("definition lookup must not drop a catalog")
-    }
     fn admit_catalog(
         &self,
-        instance_id: &novarocks_connector_types::ConnectorInstanceId,
+        catalog_name: &novarocks_connector_types::CatalogName,
     ) -> novarocks_catalog::CatalogAdmission {
         assert_eq!(
-            instance_id,
-            &novarocks_connector_types::ConnectorInstanceId::parse("catalog").unwrap()
+            catalog_name,
+            &novarocks_connector_types::CatalogName::parse("catalog").unwrap()
         );
         self.calls.fetch_add(1, Ordering::SeqCst);
         novarocks_catalog::CatalogAdmission::Absent
@@ -174,10 +159,10 @@ fn absent_external_system_catalog_answers_exact_need_without_listing() {
     let application = AbsentCatalogAdmission {
         calls: AtomicUsize::new(0),
     };
-    let provider =
+    let connector =
         materializer(fixture.catalog_service.as_ref()).with_catalog_application(Some(&application));
     let preparation = preparation("SELECT * FROM catalog.information_schema.schemata");
-    let fact = provider
+    let fact = connector
         .resolve_relation_fact(&preparation.needs()[0])
         .unwrap();
     assert!(matches!(
@@ -185,4 +170,108 @@ fn absent_external_system_catalog_answers_exact_need_without_listing() {
         CatalogRelationOutcome::SystemTable(Err(SystemTableLookupError::CatalogNotFound))
     ));
     assert_eq!(application.calls.load(Ordering::SeqCst), 1);
+}
+
+#[tokio::test]
+async fn system_description_checks_original_columns_before_any_snapshot_or_listing() {
+    use crate::fixtures::functions::{Aggregate, Value, installed};
+    use novarocks_access_control::{
+        AccessError, AccessSubject, CatalogAction, StatementAccess, TableName,
+    };
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_sql::compiler::{SqlCompileError, SqlPreparedParameters, SqlSessionContext};
+    let service = crate::catalog_application::query_catalog::new_query_catalog_service();
+    let connector = materializer(&service);
+    let sealed = installed(&[&Aggregate, &Value]);
+    let session = SqlSessionContext {
+        current_catalog: Some("default_catalog".into()),
+        current_database: "db".into(),
+        sql_semantics: Default::default(),
+        optimizer_settings: Default::default(),
+    };
+    for (sql, catalog, schema, table, columns) in [
+        (
+            "SELECT count(*) FROM system.runtime.queries",
+            "system",
+            "runtime",
+            "queries",
+            vec![],
+        ),
+        (
+            "SELECT table_name FROM information_schema.columns WHERE column_name = 'id'",
+            "default_catalog",
+            "information_schema",
+            "columns",
+            vec!["table_name", "column_name"],
+        ),
+        (
+            "SELECT name FROM system.metadata.materialized_views WHERE definition IS NOT NULL",
+            "system",
+            "metadata",
+            "materialized_views",
+            vec!["name", "definition"],
+        ),
+    ] {
+        let query = query(sql);
+        let parameters = SqlPreparedParameters::describe_query(&query);
+        let mut preparation = SqlCapturedCatalogPreparation::try_new_description(
+            query,
+            &parameters,
+            &session,
+            SqlCompileControl::unbounded(),
+            Default::default(),
+        )
+        .unwrap();
+        while !preparation.needs().is_empty() {
+            let facts = preparation
+                .needs()
+                .iter()
+                .map(|need| connector.resolve_relation_fact(need).unwrap())
+                .collect();
+            preparation = preparation.continue_catalog(facts).unwrap();
+        }
+        let description = preparation
+            .describe(
+                &parameters,
+                &session,
+                sealed.metadata(),
+                crate::application::test_constant_policy(),
+                None,
+                None,
+            )
+            .unwrap();
+        let [read] = description.relation_access.as_slice() else {
+            panic!("one declaration access")
+        };
+        let policy = Arc::new(TestPolicy::default());
+        policy.decide(|_, _| Err(AccessError::Denied("no inventory access".into())));
+        let access = StatementAccess {
+            subject: AccessSubject::new("reader", vec![]).unwrap(),
+            policy: policy.clone(),
+        };
+        let stop = novarocks_resource_api::stop::StopSource::new();
+        let result = crate::query_execution::completion_facts::check_access_record(
+            &stop.view(),
+            &access,
+            read,
+        )
+        .await;
+        assert!(
+            matches!(result,Err(SqlCompileError::Analyze(error)) if error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::PermissionDenied && error.span() == Some(read.span))
+        );
+        assert_eq!(
+            policy.calls(),
+            [(
+                access.subject,
+                Call::Catalog(
+                    catalog.into(),
+                    CatalogAction::SelectFromColumns {
+                        table: TableName::new(schema, table),
+                        branch: None,
+                        columns: columns.into_iter().map(str::to_owned).collect(),
+                    }
+                )
+            )]
+        );
+    }
 }

@@ -28,7 +28,7 @@ use std::sync::Arc;
 use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorControlResolver, ConnectorRequestContext,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 
 use crate::catalog_application::query_bindings::{
     QueryScanMaterialization, QueryTableBinding, QueryTableBindingAdmission, QueryTableBindingKey,
@@ -46,11 +46,14 @@ use crate::catalog_application::quoted_metadata_qualification::{
 use novarocks_sql::binding::SqlTableBindingId;
 use novarocks_sql::compiler::CatalogRelationMissingKind;
 use novarocks_sql::planning::catalog::{
-    IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable, TableLookupMode,
+    IcebergMetadataTableProvider, PlannerTableProvider, ResolvedAnalyzerTable,
 };
 
 mod relation;
 mod system;
+
+#[cfg(test)]
+pub(super) use relation::tests::catalog_admissions;
 
 #[derive(Clone, Copy, Eq, PartialEq)]
 enum CatalogAdmissionPhase {
@@ -70,9 +73,9 @@ fn metadata_pin_error(error: CatalogReadFenceError) -> CatalogResolutionError {
     }
 }
 
-/// Project a provider-neutral SPI metadata materialization into the
-/// request-local SQL binding. Provider aliases retain their separately frozen
-/// provider-owned facts until their dedicated adapters run.
+/// Project a connector-neutral SPI metadata materialization into the
+/// request-local SQL binding. Connector aliases retain their separately frozen
+/// connector-owned facts until their dedicated adapters run.
 pub fn connector_query_binding_from_materialization(
     materialization: ConnectorQueryTableMaterialization,
     catalog: &str,
@@ -129,7 +132,7 @@ pub fn connector_query_binding_from_materialization(
     })
 }
 
-/// Admit one provider-owned change window while the caller holds the exact
+/// Admit one connector-owned change window while the caller holds the exact
 /// table handle and planning pin. The returned sealed scan is the sole
 /// physical authority retained by Core for later preparation.
 /// Application materializer for connector-controlled table metadata.  The
@@ -167,20 +170,6 @@ pub trait QueryTableBindingLoader: Send + Sync {
                 "asynchronous exact metadata binding loader is not injected",
             ))
         })
-    }
-
-    fn prepare_relation(
-        &self,
-        _need: &novarocks_sql::compiler::CatalogRelationNeed,
-    ) -> CatalogResolutionResult<
-        crate::catalog_application::query_catalog::relation::ConnectorQueryRelationMaterialization,
-    > {
-        Err(CatalogResolutionError::from_connector(
-            novarocks_connector_types::ConnectorError::new(
-                novarocks_connector_types::ConnectorErrorKind::Unsupported,
-                "ordinary relation loader is not injected",
-            ),
-        ))
     }
 
     fn prepare_relation_async<'a>(
@@ -236,7 +225,7 @@ pub trait QueryTableBindingLoader: Send + Sync {
     }
 }
 
-/// Completed provider observation consumed by the original SQL binding author.
+/// Completed connector observation consumed by the original SQL binding author.
 /// It carries the same planning pin and opaque handle, never a new lookup.
 pub struct PreparedQueryTableBinding {
     materialization: ConnectorQueryTableMaterialization,
@@ -286,7 +275,7 @@ pub struct CatalogServiceMaterializer<'a> {
     loader: Box<dyn QueryTableBindingLoader + 'a>,
     local_views: Option<novarocks_query::view::LocalViewSnapshot>,
     system_relations: Option<Arc<novarocks_query::system_tables::SystemTableRegistry>>,
-    /// Coordinator-owned attachment admission. The loader still owns the exact
+    /// Coordinator-owned catalog admission. The loader still owns the exact
     /// connector lease; this gate preserves Absent versus Unavailable before
     /// Core can materialize an external table.
     catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
@@ -302,7 +291,7 @@ pub struct CatalogServiceMaterializer<'a> {
 /// One application-owned relation overlay for a generated query.
 ///
 /// The overlay is a binding factory, not a planner table definition: generated rewrite and MV
-/// reads must supply their frozen provider facts to the request-local store
+/// reads must supply their frozen connector facts to the request-local store
 /// before SQL sees the resulting tokenized table.  Keeping the factory here
 /// prevents a synthetic relation from leaking into the shared catalog.
 #[derive(Clone)]
@@ -310,6 +299,8 @@ pub struct QueryLocalTableOverlay {
     catalog: String,
     namespace: String,
     table: String,
+    mutation_target: Option<(String, Option<String>)>,
+    target_policies: Option<novarocks_sql::compiler::RelationPolicyFacts>,
     key: QueryTableBindingKey,
     materialize:
         Arc<dyn Fn(SqlTableBindingId) -> Result<QueryTableBinding, String> + Send + Sync + 'static>,
@@ -332,9 +323,64 @@ impl QueryLocalTableOverlay {
             catalog: catalog.into(),
             namespace: namespace.into(),
             table: table.into(),
+            mutation_target: None,
+            target_policies: None,
             key,
             materialize: Arc::new(materialize),
         }
+    }
+
+    /// The signed match lookup may isolate the target under a generated name
+    /// and replace the branch selector with a snapshot. Retain its SQL identity.
+    pub(crate) fn with_mutation_target(mut self, table: &str, branch: Option<String>) -> Self {
+        self.mutation_target = Some((table.to_owned(), branch));
+        self
+    }
+
+    pub(crate) fn with_target_policies(
+        mut self,
+        policies: novarocks_sql::compiler::RelationPolicyFacts,
+    ) -> Self {
+        self.target_policies = Some(policies);
+        self
+    }
+    pub(crate) fn mutation_policies(
+        &self,
+        request: &novarocks_sql::compiler::RelationPolicyRequest,
+    ) -> Option<novarocks_sql::compiler::RelationPolicyFacts> {
+        if !request.is_generated_target()
+            || request.relation.catalog != self.catalog
+            || request.relation.namespace != self.namespace
+            || request.relation.table != self.table
+        {
+            return None;
+        }
+        self.target_policies
+            .clone()
+            .or_else(|| self.mutation_target.as_ref().map(|_| Default::default()))
+    }
+
+    pub(crate) fn mutation_access(
+        &self,
+        read: &novarocks_sql::compiler::AccessRecord,
+    ) -> Option<novarocks_sql::compiler::AccessRecord> {
+        let (target, branch) = self.mutation_target.as_ref()?;
+        let fields = read.relation()?;
+        if read.span != novarocks_sql_parser::SYNTHETIC
+            || fields.relation.catalog != self.catalog
+            || fields.relation.namespace != self.namespace
+            || fields.relation.table != self.table
+        {
+            return None;
+        }
+        let mut original = fields.clone();
+        original.relation.table.clone_from(target);
+        original.branch.clone_from(branch);
+        Some(novarocks_sql::compiler::AccessRecord {
+            target: novarocks_sql::compiler::AccessTarget::Relation(original),
+            context: read.context.clone(),
+            span: read.span,
+        })
     }
 
     fn key(&self) -> (String, String, String) {
@@ -411,22 +457,17 @@ impl<'a> CatalogServiceMaterializer<'a> {
         self
     }
 
-    pub(crate) fn observe_catalog_qualifications(
-        &self,
-        candidates: &[novarocks_connector_types::ConnectorInstanceId],
-    ) -> Result<
-        novarocks_sql::compiler::CatalogQualifications,
-        novarocks_sql::compiler::SqlCompileError,
-    > {
-        self.bindings
-            .observe_catalog_qualifications(candidates, self.catalog_application)
-    }
-
     fn require_catalog_admission(
         &self,
         catalog: &str,
     ) -> CatalogResolutionResult<Option<novarocks_catalog::CatalogRuntimeObservation>> {
-        self.catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)
+        let admitted = self.catalog_admission(catalog, CatalogAdmissionPhase::InitialLookup)?;
+        if let Some(observation) = &admitted {
+            self.bindings
+                .bind_catalog(observation)
+                .map_err(CatalogResolutionError::failed)?;
+        }
+        Ok(admitted)
     }
 
     fn catalog_admission(
@@ -437,25 +478,26 @@ impl<'a> CatalogServiceMaterializer<'a> {
         let Some(application) = self.catalog_application else {
             return Ok(None);
         };
-        let instance_id =
-            novarocks_connector_types::ConnectorInstanceId::parse(catalog).map_err(|error| {
+        let catalog_name =
+            novarocks_connector_types::CatalogName::parse(catalog).map_err(|error| {
                 CatalogResolutionError::failed(format!(
                     "invalid catalog instance `{catalog}`: {error}"
                 ))
             })?;
-        let admission = application.admit_catalog(&instance_id);
+        let admission = application.admit_catalog(&catalog_name);
         // Only an initial authoritative absence is a SQL missing-relation fact.
         // A later absence must retain its original generation-check failure.
         if phase == CatalogAdmissionPhase::InitialLookup
             && matches!(&admission, novarocks_catalog::CatalogAdmission::Absent)
+            && self.bindings.bound_catalog(&catalog_name).is_none()
         {
             return Err(CatalogResolutionError::missing_with_kind(
                 CatalogRelationMissingKind::Catalog,
-                format!("unknown catalog `{}`", instance_id.as_str()),
+                format!("unknown catalog `{}`", catalog_name.as_str()),
             ));
         }
         admission
-            .require_ready(&instance_id)
+            .require_ready(&catalog_name)
             .map(Some)
             .map_err(catalog_application_resolution_error)
     }
@@ -475,19 +517,15 @@ impl<'a> CatalogServiceMaterializer<'a> {
             })?;
         if &current != expected {
             return Err(CatalogResolutionError::failed(
-                "catalog attachment generation changed while acquiring its planning pin",
+                "catalog generation changed while acquiring its planning pin",
             ));
         }
         Ok(())
     }
 
-    pub(crate) fn seal_catalog_observations(&self) {
-        futures::executor::block_on(self.bindings.seal_catalog_observations());
-    }
-
     /// Publish one application-resolved table only after its scan has been
     /// projected into the SQL vocabulary with the token allocated for this
-    /// request.  Provider loaders may temporarily use a legacy carrier while
+    /// request.  Connector loaders may temporarily use a legacy carrier while
     /// decoding connector metadata, but that carrier must not escape this
     /// method into analysis or the compiler.
     fn bind_for_sql(
@@ -574,7 +612,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
 
     /// Materialize a generated local relation through the same request store
     /// as ordinary external tables.  The factory receives the exact token it
-    /// must attach to the SQL table, while frozen provider facts remain paired
+    /// must attach to the SQL table, while frozen connector facts remain paired
     /// with that token in the returned application binding.
     fn resolve_query_local_overlay(
         &self,
@@ -607,7 +645,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
             return Ok(resolved);
         }
         // Only the SQL lookup is local. Its token still names the original
-        // Provider binding, including the exact frozen snapshot and lease.
+        // Connector binding, including the exact frozen snapshot and lease.
         novarocks_sql::planning::catalog::project_query_local_overlay_name(
             resolved, database, table,
         )
@@ -617,9 +655,9 @@ impl<'a> CatalogServiceMaterializer<'a> {
     fn quoted_catalog_admission(
         &self,
         catalog: &str,
-        key: &ConnectorProviderBindingKey,
+        key: &LocalConnectorBindingKey,
     ) -> CatalogResolutionResult<QualifiedCatalogRead> {
-        if key.instance_id.as_str() != catalog {
+        if key.catalog_name.as_str() != catalog {
             return Err(CatalogResolutionError::failed(
                 "metadata qualification names a different catalog",
             ));
@@ -630,7 +668,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
     fn metadata_catalog_admission(
         &self,
         catalog: &str,
-        quoted_key: Option<&ConnectorProviderBindingKey>,
+        quoted_key: Option<&LocalConnectorBindingKey>,
     ) -> CatalogResolutionResult<MetadataCatalogAdmission> {
         match quoted_key {
             None => self
@@ -661,7 +699,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         let (controls, _) = self.loader.connector_read_context().ok_or_else(|| {
             CatalogResolutionError::failed("exact metadata planning controls are not injected")
         })?;
-        read.acquire_for_read(self.qualification_application()?, controls)
+        read.acquire_for_read(&self.bindings, self.qualification_application()?, controls)
             .map_err(metadata_pin_error)
     }
 
@@ -705,7 +743,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         database: &str,
         table: &str,
         metadata_table_type: novarocks_sql::planning::catalog::MetadataTableKind,
-        quoted_key: Option<&ConnectorProviderBindingKey>,
+        quoted_key: Option<&LocalConnectorBindingKey>,
     ) -> CatalogResolutionResult<ResolvedAnalyzerTable> {
         if metadata_table_type == novarocks_sql::planning::catalog::MetadataTableKind::Partitions {
             return Err(CatalogResolutionError::failed(
@@ -788,7 +826,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
         database: &str,
         table: &str,
         kind: novarocks_sql::planning::catalog::MetadataTableKind,
-        quoted_key: Option<&ConnectorProviderBindingKey>,
+        quoted_key: Option<&LocalConnectorBindingKey>,
     ) -> CatalogResolutionResult<ResolvedAnalyzerTable> {
         if kind == novarocks_sql::planning::catalog::MetadataTableKind::Partitions {
             return Err(CatalogResolutionError::failed(
@@ -834,7 +872,7 @@ impl<'a> CatalogServiceMaterializer<'a> {
     }
 }
 
-/// A CPU-created lookup suspension. No Provider future is polled while this
+/// A CPU-created lookup suspension. No Connector future is polled while this
 /// value is built or completed; its exact lease is used by the named I/O gate.
 pub(crate) enum OriginalCatalogLookup {
     Fact(novarocks_sql::compiler::CatalogRelationFact),
@@ -843,7 +881,6 @@ pub(crate) enum OriginalCatalogLookup {
 pub(crate) struct OriginalCatalogMetadataLookup {
     need: novarocks_sql::compiler::CatalogRelationNeed,
     key: QueryTableBindingKey,
-    observation: Option<novarocks_catalog::CatalogRuntimeObservation>,
     quoted: Option<QualifiedCatalogRead>,
     pub(crate) planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     pub(crate) namespace: String,
@@ -855,29 +892,28 @@ impl CatalogServiceMaterializer<'_> {
     fn original_catalog_admission(
         &self,
         catalog: &str,
-    ) -> Result<
-        Option<novarocks_catalog::CatalogRuntimeObservation>,
-        crate::mv::domain::application::MvApplicationError,
-    > {
+    ) -> Result<(), crate::mv::domain::application::MvApplicationError> {
         use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
+        use crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error;
         let Some(application) = self.catalog_application else {
-            return Ok(None);
+            return Ok(());
         };
-        let id =
-            novarocks_connector_types::ConnectorInstanceId::parse(catalog).map_err(|error| {
-                MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, error.to_string())
-            })?;
-        application
+        let id = novarocks_connector_types::CatalogName::parse(catalog).map_err(|error| {
+            MvApplicationError::new(MvApplicationErrorKind::InvalidRequest, error.to_string())
+        })?;
+        let observation = application
             .admit_catalog(&id)
             .require_ready(&id)
-            .map(Some)
             .map_err(|error| {
                 let cause = error.source_failure().cloned().unwrap_or_else(|| {
                     novarocks_failure_types::SharedFailureCause::new(error.clone())
                 });
                 MvApplicationError::new(MvApplicationErrorKind::Engine, error.to_string())
                     .with_original_failure(cause)
-            })
+            })?;
+        self.bindings
+            .bind_catalog(&observation)
+            .map_err(contract_error)
     }
 
     /// Original SQL need, original binding store, exact catalog admission.
@@ -889,7 +925,7 @@ impl CatalogServiceMaterializer<'_> {
         controls: &dyn ConnectorControlResolver,
     ) -> Result<OriginalCatalogLookup, crate::mv::domain::application::MvApplicationError> {
         use crate::query_execution::mv_assembly::refresh_preparation::io_gate::{
-            contract_error, provider_error,
+            connector_error, contract_error,
         };
         let novarocks_sql::compiler::CatalogLookupTarget::IcebergMetadata { kind } = need.target()
         else {
@@ -912,7 +948,7 @@ impl CatalogServiceMaterializer<'_> {
             )
             .map(OriginalCatalogLookup::Fact);
         }
-        let observation = self.original_catalog_admission(catalog)?;
+        self.original_catalog_admission(catalog)?;
         let quoted = need
             .quoted_metadata_binding()
             .map(|binding| self.quoted_catalog_admission(catalog, binding))
@@ -943,16 +979,15 @@ impl CatalogServiceMaterializer<'_> {
                 }
                 Ok(binding.resolved.clone())
             });
-            if quoted.is_none() && self.original_catalog_admission(catalog)? != observation {
-                return Err(contract_error(
-                    "catalog attachment generation changed while acquiring its planning pin",
-                ));
+            if quoted.is_none() {
+                self.original_catalog_admission(catalog)?;
             }
             return original_catalog_fact(need, resolved).map(OriginalCatalogLookup::Fact);
         }
         let planning_pin = match &quoted {
             Some(read) => read
                 .acquire_for_read(
+                    &self.bindings,
                     self.qualification_application()
                         .map_err(original_metadata_resolution_error)?,
                     controls,
@@ -961,10 +996,10 @@ impl CatalogServiceMaterializer<'_> {
                     CatalogReadFenceError::Catalog(error) => original_metadata_resolution_error(
                         catalog_application_resolution_error(error),
                     ),
-                    CatalogReadFenceError::Connector(error) => provider_error(error),
+                    CatalogReadFenceError::Connector(error) => connector_error(error),
                 })?,
             None => crate::connector::metadata_binding_typed(controls, catalog)
-                .map_err(provider_error)?,
+                .map_err(connector_error)?,
         };
         let physical_table = format!(
             "{}${}",
@@ -976,20 +1011,19 @@ impl CatalogServiceMaterializer<'_> {
             OriginalCatalogMetadataLookup {
                 need: need.clone(),
                 key,
-                observation,
                 quoted,
                 planning_pin,
                 namespace: relation.namespace.clone(),
                 physical_table,
                 resolution:
-                    novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
+                    novarocks_connector_api::connector::ConnectorTableResolution::ConnectorReadAlias,
                 metadata_kind: kind,
             },
         )))
     }
 
     /// Consume that exact observation on the CPU. The original projection and
-    /// memoization authors install the binding once; Provider failures retain
+    /// memoization authors install the binding once; Connector failures retain
     /// their real cause alongside the same memoized failure.
     pub(crate) fn finish_original_metadata_lookup(
         &self,
@@ -1038,12 +1072,8 @@ impl CatalogServiceMaterializer<'_> {
                     error.into_compile(),
                 )
             })?;
-        if lookup.quoted.is_none()
-            && self.original_catalog_admission(&relation.catalog)? != lookup.observation
-        {
-            return Err(contract_error(
-                "catalog attachment generation changed while acquiring its planning pin",
-            ));
+        if lookup.quoted.is_none() {
+            self.original_catalog_admission(&relation.catalog)?;
         }
         let binding = self.bindings.binding(token).map_err(contract_error)?;
         if let Some(read) = &lookup.quoted {
@@ -1061,9 +1091,9 @@ impl CatalogServiceMaterializer<'_> {
 fn original_metadata_resolution_error(
     error: CatalogResolutionError,
 ) -> crate::mv::domain::application::MvApplicationError {
-    if let Some((provider, _)) = error.original_provider() {
-        return crate::query_execution::mv_assembly::refresh_preparation::io_gate::provider_error(
-            provider.clone(),
+    if let Some((connector, _)) = error.original_connector() {
+        return crate::query_execution::mv_assembly::refresh_preparation::io_gate::connector_error(
+            connector.clone(),
         );
     }
     crate::mv::domain::application::MvApplicationError::from_compile(error.into_compile())
@@ -1161,60 +1191,12 @@ impl IcebergMetadataTableProvider for CatalogServiceMaterializer<'_> {
     }
 }
 
-/// Builds the request-local SQL materializer behind the Coordinator-owned catalog
-/// admission gate.
-///
-/// Every analyzer entry point passes the state's application port: an external
-/// table can only be materialized while its attachment is `Ready` in this
-/// process, and there is no ungated variant to fall back to.
-pub fn build_catalog_service_provider<'a>(
-    current_catalog: Option<&'a str>,
-    catalog_service: &'a QueryCatalogService,
-    controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-    _lookup_mode: TableLookupMode,
-    catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
-) -> CatalogServiceMaterializer<'a> {
-    build_catalog_service_provider_with_query_local_overlays(
-        current_catalog,
-        catalog_service,
-        controls,
-        connector_context,
-        _lookup_mode,
-        Vec::new(),
-        catalog_application,
-    )
-}
-
-/// Build the application catalog facade for one admitted query, optionally
-/// supplying generated relations that are scoped to that request. These
-/// overlays are projected into SQL binding tokens before analysis and never
-/// enter the shared local catalog.
-pub fn build_catalog_service_provider_with_query_local_overlays<'a>(
-    current_catalog: Option<&'a str>,
-    catalog_service: &'a QueryCatalogService,
-    controls: &'a dyn ConnectorControlResolver,
-    connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-    _lookup_mode: TableLookupMode,
-    overlays: Vec<QueryLocalTableOverlay>,
-    catalog_application: Option<&'a dyn novarocks_catalog::CatalogApplicationPort>,
-) -> CatalogServiceMaterializer<'a> {
-    let bindings = Arc::new(
-        QueryTableBindingStore::try_new()
-            .expect("query table binding scope allocation must not fail"),
-    );
-    build_catalog_service_provider_with_bindings_and_query_local_overlays(
-        current_catalog,
-        catalog_service,
-        controls,
-        connector_context,
-        bindings,
-        overlays,
-        catalog_application,
-    )
-}
-
-pub fn build_catalog_service_provider_with_bindings_and_query_local_overlays<'a>(
+/// Build the application catalog facade over one statement's bindings,
+/// optionally supplying generated relations that are scoped to that request.
+/// These overlays are projected into SQL binding tokens before analysis and
+/// never enter the shared local catalog. An external table can only be
+/// materialized while its catalog is `Ready` in this process.
+pub fn build_catalog_service_connector_with_bindings_and_query_local_overlays<'a>(
     current_catalog: Option<&'a str>,
     catalog_service: &'a QueryCatalogService,
     controls: &'a dyn ConnectorControlResolver,
@@ -1234,9 +1216,9 @@ pub fn build_catalog_service_provider_with_bindings_and_query_local_overlays<'a>
     .with_catalog_application(catalog_application)
 }
 
-/// Application adapter for the SQL catalog's provider-neutral materialization
+/// Application adapter for the SQL catalog's connector-neutral materialization
 /// seam. The resulting binding carries the exact planning pin acquired for
-/// metadata; SQL itself never names the Iceberg provider.
+/// metadata; SQL itself never names the Iceberg connector.
 pub fn iceberg_table_binding_loader<'a>(
     controls: &'a dyn ConnectorControlResolver,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
@@ -1267,13 +1249,13 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
         kind: novarocks_sql::planning::catalog::MetadataTableKind,
     ) -> CatalogResolutionResult<PreparedQueryTableBinding> {
         let alias = format!("{table}${}", metadata_table_alias_suffix(kind)?);
-        let catalog = pin.binding().descriptor().instance_id.as_str().to_owned();
+        let catalog = pin.binding().descriptor().catalog_name.as_str().to_owned();
         let materialization = load_connector_table_materialization_at_pin(
             pin,
             self.connector_context.clone(),
             namespace,
             &alias,
-            novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
+            novarocks_connector_api::connector::ConnectorTableResolution::ConnectorReadAlias,
         )?;
         Ok(PreparedQueryTableBinding {
             materialization,
@@ -1293,13 +1275,13 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
     ) -> futures::future::BoxFuture<'a, CatalogResolutionResult<PreparedQueryTableBinding>> {
         Box::pin(async move {
             let alias = format!("{table}${}", metadata_table_alias_suffix(kind)?);
-            let catalog = pin.binding().descriptor().instance_id.as_str().to_owned();
+            let catalog = pin.binding().descriptor().catalog_name.as_str().to_owned();
             let materialization = load_connector_table_materialization_at_pin_async(
                 pin,
                 self.connector_context.clone(),
                 namespace,
                 &alias,
-                novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
+                novarocks_connector_api::connector::ConnectorTableResolution::ConnectorReadAlias,
             )
             .await?;
             Ok(PreparedQueryTableBinding {
@@ -1383,7 +1365,7 @@ impl QueryTableBindingLoader for IcebergTableBindingLoader<'_> {
             let alias = format!("{table}${}", metadata_table_alias_suffix(kind)?);
             let materialization = crate::catalog_application::query_catalog::load_connector_table_materialization_with_resolution_async(
                 self.controls, self.connector_context.clone(), catalog, namespace, &alias,
-                novarocks_connector_api::connector::ConnectorTableResolution::ProviderReadAlias,
+                novarocks_connector_api::connector::ConnectorTableResolution::ConnectorReadAlias,
             ).await?;
             Ok(PreparedQueryTableBinding {
                 materialization,
@@ -1404,7 +1386,7 @@ fn metadata_query_binding_from_materialization(
     metadata_table_type: novarocks_sql::planning::catalog::MetadataTableKind,
     binding_id: SqlTableBindingId,
 ) -> CatalogResolutionResult<QueryTableBinding> {
-    // Files, Entries and Manifests carry the Provider's declaration in
+    // Files, Entries and Manifests carry the Connector's declaration in
     // the exact observation. The remaining static relations use SQL's declaration.
     let columns = frozen_metadata_columns(metadata_table_type)?.unwrap_or(materialization.columns);
     let mut resolved = novarocks_sql::planning::catalog::resolved_metadata_table(
@@ -1440,7 +1422,7 @@ fn metadata_query_binding_from_materialization(
 }
 
 /// The remaining metadata relations with SQL-owned static declarations.
-/// `None` selects the declaration from the exact Provider observation.
+/// `None` selects the declaration from the exact Connector observation.
 fn frozen_metadata_columns(
     kind: novarocks_sql::planning::catalog::MetadataTableKind,
 ) -> CatalogResolutionResult<Option<Vec<novarocks_catalog_types::schema::ColumnDef>>> {
@@ -1530,7 +1512,7 @@ mod tests {
             DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl,
             SqlCompileIntent, SqlCompileProgress, SqlCompiler, SqlFactBatch,
             SqlFinalPlanCompileRequest, SqlNeedBatch, SqlPlanningEnvironment, SqlSessionContext,
-            SqlStatementInput, StatisticsFact, builtin_sql_function_catalog,
+            SqlStatementInput, StatisticsFact,
         };
         use novarocks_sql::planning::catalog::MetadataTableKind;
         struct FilesLoader {
@@ -1649,9 +1631,9 @@ mod tests {
                 Ok(binding)
             }
         }
-        let provider = novarocks_connector_types::ConnectorProviderId::parse("iceberg").unwrap();
-        let binding = novarocks_connector_types::ConnectorProviderBinding::try_new(
-            provider.clone(),
+        let connector = novarocks_connector_types::ConnectorName::parse("iceberg").unwrap();
+        let binding = novarocks_connector_types::LocalConnectorBinding::try_new(
+            connector.clone(),
             "ice",
             [72; 16],
             "files-loader-test",
@@ -1661,22 +1643,25 @@ mod tests {
         let mut qualifications = CatalogQualifications::default();
         qualifications
             .record(
-                binding.instance_id.clone(),
+                binding.catalog_name.clone(),
                 CatalogQualification::Ready {
-                    provider,
+                    connector,
                     binding: binding.clone(),
                 },
             )
             .unwrap();
         for partitioned in [true, false] {
+            let nested = partitioned.then_some(r#"SELECT f.partition.p FROM "orders$files" f"#);
             for sql in [
                 "SELECT * FROM \"orders$partitions\"",
                 "SELECT p.* FROM DB.\"ORDERS$partitions\" p",
                 "SELECT * FROM ICE.DB.\"ORDERS$partitions\"",
                 "WITH orders AS (SELECT 7 AS content) SELECT p.* FROM \"orders$partitions\" p",
                 "SELECT count(*) FROM \"orders$partitions\"",
+                "SELECT count(*) FROM \"orders$files\"",
+                "SELECT count(*) FROM \"orders$files\" WHERE record_count > 0",
                 "SELECT p.file_count FROM \"orders$partitions\" p JOIN ice.db.\"orders$files\" f ON p.total_size = f.file_size_in_bytes",
-            ] {
+            ].into_iter().chain(nested) {
                 let service =
                     crate::catalog_application::query_catalog::new_query_catalog_service();
                 let bindings = Arc::new(QueryTableBindingStore::try_new().unwrap());
@@ -1694,6 +1679,8 @@ mod tests {
                 );
                 let control = SqlCompileControl::unbounded();
                 let query = novarocks_sql_parser::parser::parse_query(sql).unwrap();
+                use crate::fixtures::functions::{Aggregate, Collection, Value, installed};
+                let sealed = installed(&[&Aggregate, &Collection, &Value]);
                 let request = SqlFinalPlanCompileRequest::new(
                     novarocks_physical_plan::PlanVersionId::try_new([71; 16]).unwrap(),
                     SqlStatementInput::parsed_query(Box::new(query)),
@@ -1708,9 +1695,8 @@ mod tests {
                         },
                     },
                     SqlPlanningEnvironment::Distributed,
-                    builtin_sql_function_catalog().snapshot(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+                    sealed,
                     crate::application::test_constant_policy(),
                     control.clone(),
                     novarocks_physical_plan::PipelineDopDomain {
@@ -1720,12 +1706,14 @@ mod tests {
                     },
                     DEFAULT_COMPLETION_LIMITS,
                 )
-                .with_catalog_qualifications(qualifications.clone());
+                .with_catalog_qualifications(qualifications.clone())
+                .require_relation_access();
+                let mut checked = false;
                 let mut progress =
                     SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap();
                 loop {
                     let SqlCompileProgress::Incomplete(compilation) = progress else {
-                        panic!("expected actual provider read need")
+                        panic!("expected actual connector read need")
                     };
                     let facts = match compilation.needs() {
                         SqlNeedBatch::CatalogRelations(needs) => SqlFactBatch::CatalogRelations(needs.iter().map(|need| {
@@ -1736,10 +1724,49 @@ mod tests {
                             let resolved = catalog.resolve_metadata_table_typed(Some(&relation.catalog), &relation.namespace, &relation.table, kind).unwrap();
                             CatalogRelationFact::resolved(need, resolved).unwrap()
                         }).collect::<Vec<_>>().into_boxed_slice()),
+                        SqlNeedBatch::RelationAccess { id, relations } => {
+                            assert!(!checked);
+                            checked = true;
+                            assert_eq!(calls.load(Ordering::SeqCst), 1);
+                            if sql.contains("$partitions") {
+                                assert_eq!(relations[0].relation().unwrap().relation.table, "orders$partitions");
+                                assert_eq!(relations[1].relation().unwrap().relation.table, "orders$files");
+                                let mut files = std::collections::BTreeSet::from([
+                                    "content".to_owned(),
+                                    "record_count".to_owned(),
+                                    "file_size_in_bytes".to_owned(),
+                                ]);
+                                if partitioned {
+                                    files.insert("partition".into());
+                                }
+                                assert_eq!(relations[1].relation().unwrap().columns, files);
+                                if sql.contains("count(*)") {
+                                    assert!(relations[0].relation().unwrap().columns.is_empty());
+                                }
+                                if sql.contains("JOIN") {
+                                    assert_eq!(relations[0].relation().unwrap().columns, ["file_count".into(), "total_size".into()].into());
+                                    assert_eq!(relations[2].relation().unwrap().relation.table, "orders$files");
+                                    assert_eq!(relations[2].relation().unwrap().columns, ["file_size_in_bytes".into()].into());
+                                }
+                            } else {
+                                assert_eq!(relations.len(), 1);
+                                assert_eq!(relations[0].relation().unwrap().relation.table, "orders$files");
+                                let column = if sql.contains("WHERE") {
+                                    Some("record_count")
+                                } else if sql.contains("partition.p") {
+                                    Some("partition")
+                                } else {
+                                    None
+                                };
+                                assert_eq!(relations[0].relation().unwrap().columns, column.into_iter().map(str::to_owned).collect());
+                            }
+                            SqlFactBatch::RelationAccess(*id)
+                        }
                         SqlNeedBatch::Statistics(needs) => SqlFactBatch::Statistics(needs.iter().map(|need| StatisticsFact::try_new(need, need.metrics().to_vec(), novarocks_sql::planning::dml::DmlStatisticsEvidence::Missing {
                             binding: need.binding(), label: "ice.db.orders$files".into(), reason: "no statistics in metadata binding test".into(),
                         }).unwrap()).collect::<Vec<_>>().into_boxed_slice()),
-                        SqlNeedBatch::ProviderReads(needs) => {
+                        SqlNeedBatch::ConnectorReads(needs) => {
+                            assert!(checked);
                             assert!(!needs.is_empty(), "{sql}");
                             if !sql.contains("JOIN") {
                                 assert_eq!(needs.len(), 1, "{sql}");
@@ -1753,7 +1780,7 @@ mod tests {
                             };
                             for need in needs.iter() {
                                 assert_eq!(need.binding(), token);
-                                assert!(matches!(need.relation(), novarocks_sql::compiler::ProviderReadRelationNeed::Metadata { kind: MetadataTableKind::Files, .. }));
+                                assert!(matches!(need.relation(), novarocks_sql::compiler::ConnectorReadRelationNeed::Metadata { kind: MetadataTableKind::Files, .. }));
                             }
                             let first = catalog.get_iceberg_metadata_table(None, "db", "orders", MetadataTableKind::Files).unwrap();
                             let second = catalog.get_iceberg_metadata_table(Some("ice"), "db", "orders", MetadataTableKind::Files).unwrap();
@@ -1786,7 +1813,7 @@ mod tests {
     }
 
     #[test]
-    fn quoted_metadata_manifests_columns_come_from_the_provider_observation() {
+    fn quoted_metadata_manifests_columns_come_from_the_connector_observation() {
         use novarocks_sql::planning::catalog::MetadataTableKind;
         assert!(
             frozen_metadata_columns(MetadataTableKind::Manifests)
@@ -1796,7 +1823,7 @@ mod tests {
     }
 
     #[test]
-    fn partitions_cannot_be_materialized_as_a_provider_alias() {
+    fn partitions_cannot_be_materialized_as_a_connector_alias() {
         use novarocks_sql::planning::catalog::MetadataTableKind;
         assert!(
             metadata_table_alias_suffix(MetadataTableKind::Partitions)
@@ -1947,41 +1974,24 @@ mod tests {
     impl ChangingCatalogApplication {
         fn observation(generation: u64) -> novarocks_catalog::CatalogRuntimeObservation {
             novarocks_catalog::CatalogRuntimeObservation {
-                attachment_id: if generation == 1 {
+                source_entry_id: if generation == 1 {
                     uuid::Uuid::from_u128(1)
                 } else {
                     uuid::Uuid::from_u128(2)
                 },
-                instance_id: novarocks_connector_types::ConnectorInstanceId::parse("ice")
-                    .expect("instance ID"),
-                provider_id: novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                    .expect("provider ID"),
+                catalog_name: novarocks_connector_types::CatalogName::parse("ice")
+                    .expect("catalog name"),
+                connector_name: novarocks_connector_types::ConnectorName::parse("iceberg")
+                    .expect("connector name"),
                 generation,
             }
         }
     }
 
     impl novarocks_catalog::CatalogApplicationPort for ChangingCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            unreachable!("create is not part of this fixture")
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            unreachable!("drop is not part of this fixture")
-        }
-
         fn admit_catalog(
             &self,
-            _instance_id: &novarocks_connector_types::ConnectorInstanceId,
+            _catalog_name: &novarocks_connector_types::CatalogName,
         ) -> novarocks_catalog::CatalogAdmission {
             let attempt = self.admissions.fetch_add(1, Ordering::SeqCst);
             novarocks_catalog::CatalogAdmission::Ready(Self::observation(if attempt == 0 {
@@ -1993,32 +2003,9 @@ mod tests {
     }
 
     impl novarocks_catalog::CatalogApplicationPort for UnavailableCatalogApplication {
-        fn create_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogCreateCommand,
-        ) -> Result<
-            novarocks_catalog::CatalogRuntimeObservation,
-            novarocks_catalog::CatalogApplicationError,
-        > {
-            Err(novarocks_catalog::CatalogApplicationError::new(
-                novarocks_catalog::CatalogApplicationErrorKind::Unavailable,
-                "projection is stale",
-            ))
-        }
-
-        fn drop_catalog(
-            &self,
-            _command: novarocks_catalog::CatalogDropCommand,
-        ) -> Result<(), novarocks_catalog::CatalogApplicationError> {
-            Err(novarocks_catalog::CatalogApplicationError::new(
-                novarocks_catalog::CatalogApplicationErrorKind::Unavailable,
-                "projection is stale",
-            ))
-        }
-
         fn admit_catalog(
             &self,
-            _instance_id: &novarocks_connector_types::ConnectorInstanceId,
+            _catalog_name: &novarocks_connector_types::CatalogName,
         ) -> novarocks_catalog::CatalogAdmission {
             novarocks_catalog::CatalogAdmission::Unavailable {
                 reason: "projection is stale".to_string(),
@@ -2093,7 +2080,7 @@ mod tests {
 
         assert_eq!(
             error,
-            "catalog attachment generation changed while acquiring its planning pin"
+            "catalog generation changed while acquiring its planning pin"
         );
     }
 
@@ -2160,7 +2147,7 @@ mod tests {
     }
 
     #[test]
-    fn legacy_catalog_provider_stringifies_typed_missing_at_the_edge() {
+    fn legacy_catalog_connector_stringifies_typed_missing_at_the_edge() {
         let service = crate::catalog_application::query_catalog::new_query_catalog_service();
         let materializer = CatalogServiceMaterializer::new(
             Some("ice"),
@@ -2171,7 +2158,7 @@ mod tests {
 
         let error = materializer
             .resolve_table_for_analysis(None, "db", "orders")
-            .expect_err("legacy provider still reports a string error");
+            .expect_err("legacy connector still reports a string error");
 
         assert_eq!(error, "unknown table: db.orders");
     }
@@ -2208,7 +2195,7 @@ mod tests {
                 .scan_materialization(binding_id)
                 .expect("binding materialization")
                 .is_none(),
-            "analysis-only overlays do not manufacture a provider read handle"
+            "analysis-only overlays do not manufacture a connector read handle"
         );
         let local = service.local().read().expect("catalog read");
         assert!(
@@ -2510,7 +2497,7 @@ mod async_observation_tests {
         let mut waiting = Box::pin(materializer.resolve_relation_fact_async(need));
         assert!(futures::poll!(&mut waiting).is_pending());
         // This real original-store observation would deadlock if its metadata
-        // mutex were retained by the suspended provider operation.
+        // mutex were retained by the suspended connector operation.
         assert!(bindings.resolved_lookup(&key).is_none());
         release.send(()).unwrap();
         let fact = waiting.await.unwrap();

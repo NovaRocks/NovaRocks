@@ -1,0 +1,233 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! The approved Node retention property, using the existing real Node fixture.
+
+use super::*;
+
+fn retire_empty_node_execution(fixture: &Fixture, ordinal: i64) {
+    let node_execution = NodeExecutionRef::new(
+        QueryExecutionId::new(QueryId::new(32200, ordinal), AttemptId::new(1).unwrap()).unwrap(),
+        fixture.node_execution.coordinator_process_id(),
+        fixture.node_execution.worker_process_id(),
+    );
+    let established = await_original(fixture.control.establish(
+        NodeExecutionCreationHeader::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            node_execution,
+            Arc::new(Content),
+            Arc::new(Content),
+            Arc::new(Content),
+            CredentialUpdate::new(
+                CredentialDomainId::new(1),
+                CredentialEpoch::FIRST,
+                Arc::new(Secret),
+            ),
+            novarocks_execution_types::OperationIdentity::Background,
+        ),
+        deadline(&fixture.control),
+    ))
+    .unwrap();
+    assert!(
+        matches!(established.body(), WorkerControlReplyBody::NodeExecution(ack)
+        if ack.outcome == OperationOutcome::Accepted)
+    );
+    drop(established);
+    release_empty_node_execution(fixture, node_execution);
+}
+
+fn release_empty_node_execution(fixture: &Fixture, node_execution: NodeExecutionRef) {
+    let released = await_original(fixture.control.release(
+        ReleaseNodeExecution::new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            node_execution,
+        ),
+        deadline(&fixture.control),
+    ))
+    .unwrap();
+    let novarocks_worker::WorkerCloseDelivery::Hosted(released) = released else {
+        panic!("expected a hosted close")
+    };
+    assert!(matches!(
+        released.body(),
+        WorkerNodeExecutionReplyBody::NodeExecution(ack) if matches!(ack.outcome,novarocks_execution_types::OperationOutcome::Accepted) && ack.receipt.state()==novarocks_execution_types::NodeExecutionState::Releasing && ack.receipt.termination_cause().is_none()
+    ));
+    drop(released);
+    // Serial caller admission waits for the actual preceding request retirement,
+    // so this property exercises cold records rather than request saturation.
+    wait_until(|| fixture.control.metrics_snapshot().requests == 0);
+}
+
+#[test]
+fn three_thousand_compact_node_executions_expire_and_cold_shutdown_does_not_wait_for_the_horizon() {
+    // No Task/Root is installed. All node execution materialization, request custody,
+    // release, compaction, timer delivery and forget jobs use the actual Node.
+    let fixture = Fixture::uninstalled(false, None);
+    let original_now = fixture.control.now();
+    release_empty_node_execution(&fixture, fixture.node_execution);
+    for ordinal in 1..=3_000 {
+        retire_empty_node_execution(&fixture, ordinal);
+    }
+    wait_until(|| {
+        fixture
+            .control
+            .try_protocol_retention_snapshot()
+            .is_some_and(|snapshot| snapshot.node_executions.compact_node_executions == 3_001)
+    });
+    assert_eq!(fixture.control.now(), original_now);
+    assert_eq!(fixture.control.metrics_snapshot().node_executions, 3_001);
+    // Include the original fixture node execution in the same compact population;
+    // none of these records may retain execution custody or task slots.
+    wait_until(|| {
+        fixture
+            .control
+            .try_execution_quiescence_snapshot()
+            .is_some_and(|snapshot| {
+                snapshot.node_executions_with_execution_custody == 0 && snapshot.requests == 0
+            })
+    });
+    assert_eq!(fixture.control.metrics_snapshot().active_tasks, 0);
+    assert_eq!(fixture.control.metrics_snapshot().preparing_tasks, 0);
+    fixture
+        .clock
+        .advance(INFO_MAX_AGE + Duration::from_millis(1));
+    fixture
+        .node
+        .lock()
+        .unwrap()
+        .as_ref()
+        .unwrap()
+        .notify_clock_changed();
+    wait_until(|| fixture.control.metrics_snapshot().node_executions == 0);
+    wait_until(|| {
+        fixture
+            .control
+            .try_protocol_retention_snapshot()
+            .is_some_and(|snapshot| {
+                snapshot.node_executions.compact_node_executions == 0
+                    && snapshot.control.directory_records == 0
+            })
+    });
+    // A fresh cold population must drain without advancing this same clock.
+    for ordinal in 3_001..=3_032 {
+        retire_empty_node_execution(&fixture, ordinal);
+    }
+    wait_until(|| {
+        fixture
+            .control
+            .try_protocol_retention_snapshot()
+            .is_some_and(|snapshot| snapshot.node_executions.compact_node_executions == 32)
+    });
+    let control = fixture.control.clone();
+    let before_shutdown = control.now();
+    drop(fixture); // The existing fixture joins the original Node and pools.
+    assert_eq!(control.now(), before_shutdown);
+    assert_eq!(control.metrics_snapshot().node_executions, 0);
+}
+
+#[cfg(novarocks_dev_controls)]
+#[test]
+fn retained_owner_panic_forgets_the_original_node_execution_at_its_original_horizon() {
+    let fixture = Fixture::uninstalled(false, None);
+    let node_execution = fixture.node_execution;
+    let t0 = fixture.control.now();
+    let horizon = INFO_MAX_AGE;
+
+    let quiescent_census = |records| {
+        let mut census = None;
+        wait_until(|| {
+            census = fixture
+                .control
+                .try_execution_quiescence_snapshot()
+                .filter(|snapshot| {
+                    snapshot.node_execution_records == records
+                        && snapshot.node_executions_with_execution_custody == 0
+                        && snapshot.requests == 0
+                        && snapshot.active_tasks == 0
+                        && snapshot.preparing_tasks == 0
+                });
+            census.is_some()
+        });
+        census.expect("available Node census")
+    };
+    let advance = |delta| {
+        fixture.clock.advance(delta);
+        fixture
+            .node
+            .lock()
+            .unwrap()
+            .as_ref()
+            .unwrap()
+            .notify_clock_changed();
+    };
+
+    release_empty_node_execution(&fixture, node_execution);
+    wait_until(|| {
+        fixture
+            .control
+            .try_protocol_retention_snapshot()
+            .is_some_and(|snapshot| {
+                snapshot.node_executions.compact_node_executions == 1
+                    && snapshot.node_executions.failed_custodians == 0
+            })
+    });
+    let retained = quiescent_census(1);
+    assert_eq!(fixture.control.now(), t0);
+    eprintln!("{node_execution:?} retired at {t0:?} with horizon {horizon:?}: {retained:?}");
+
+    let halfway = horizon / 2;
+    advance(halfway);
+    assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
+    let operation = novarocks_execution_types::testkit::task_operation_id();
+    let failed = await_original(fixture.control.release_selected(
+        ReleaseNodeExecution::new(operation, node_execution),
+        deadline(&fixture.control),
+        true,
+    ));
+    assert!(matches!(
+        failed,
+        Err(novarocks_worker::WorkerRequestError::OwnerFailed)
+    ));
+    assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
+    eprintln!("{node_execution:?} Release {operation:?} delivered OwnerFailed at T0 + {halfway:?}");
+    let retired_release = quiescent_census(1);
+    assert_eq!(fixture.control.now(), t0.saturating_add(halfway));
+    eprintln!(
+        "{node_execution:?} Release {operation:?} retired at T0 + {halfway:?}: {retired_release:?}"
+    );
+
+    let tick = Duration::from_nanos(1);
+    let before_expiry = horizon - tick;
+    advance(before_expiry - halfway);
+    let before_expiry_at = t0.saturating_add(before_expiry);
+    assert_eq!(fixture.control.now(), before_expiry_at);
+    let pre_expiry = quiescent_census(1);
+    eprintln!("{node_execution:?} retained at T0 + {before_expiry:?}: {pre_expiry:?}");
+
+    advance(tick);
+    let expiry_at = t0.saturating_add(horizon);
+    assert_eq!(fixture.control.now(), expiry_at);
+    let expired = quiescent_census(0);
+    assert_eq!(fixture.control.now(), expiry_at);
+    eprintln!("{node_execution:?} forgotten before shutdown at T0 + {horizon:?}: {expired:?}");
+
+    let control = fixture.control.clone();
+    drop(fixture); // Joins the original Node and its owned pools.
+    assert_eq!(control.now(), expiry_at);
+    assert_eq!(control.metrics_snapshot().node_executions, 0);
+    eprintln!("Node joined at {expiry_at:?} after forgetting {node_execution:?}");
+}

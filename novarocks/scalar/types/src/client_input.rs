@@ -143,8 +143,13 @@ fn matches_field(
         | (N::Variant, ValueKind::Nominal(V::Variant))
         | (N::LargeInt, ValueKind::Nominal(V::LargeInt))
         | (N::Uuid, ValueKind::Nominal(V::Uuid))
-        | (N::Opaque(O::Hll), ValueKind::Nominal(V::Hll))
-        | (N::Opaque(O::Bitmap), ValueKind::Nominal(V::Bitmap))
+        | (N::Color, ValueKind::Nominal(V::Color))
+        | (N::HyperLogLog, ValueKind::Nominal(V::HyperLogLog))
+        | (N::QDigestBigint, ValueKind::Nominal(V::QDigestBigint))
+        | (N::QDigestReal, ValueKind::Nominal(V::QDigestReal))
+        | (N::QDigestDouble, ValueKind::Nominal(V::QDigestDouble))
+        | (N::TDigest, ValueKind::Nominal(V::TDigest))
+        | (N::SetDigest, ValueKind::Nominal(V::SetDigest))
         | (N::Opaque(O::Object), ValueKind::Nominal(V::Object))
         | (N::Opaque(O::Percentile), ValueKind::Nominal(V::Percentile)) => true,
         (N::Null, ValueKind::Scalar(D::Null))
@@ -298,6 +303,15 @@ mod tests {
 
     #[test]
     fn same_carrier_never_proves_a_nominal_render_domain() {
+        let sketch = contract(field(N::HyperLogLog, true));
+        let bytes = contract(field(N::Binary, true));
+        let sketch_input = input(ValueKind::Nominal(V::HyperLogLog), D::Binary, true);
+        assert!(ValidatedClientInputTypes::try_new(sketch.clone(), sketch_input.clone()).is_ok());
+        assert!(ValidatedClientInputTypes::try_new(bytes, sketch_input).is_err());
+        assert!(
+            ValidatedClientInputTypes::try_new(sketch, input(ValueKind::Binary, D::Binary, true),)
+                .is_err()
+        );
         let json = contract(field(N::Json, true));
         assert!(
             ValidatedClientInputTypes::try_new(

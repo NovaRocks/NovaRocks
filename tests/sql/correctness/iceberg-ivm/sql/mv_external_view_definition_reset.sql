@@ -143,7 +143,117 @@ print("EXTERNAL_VIEW_STORAGE_REPLACED_AND_PUBLISHED")
 SELECT id FROM external_definition_mv ORDER BY id;
 
 -- query 7
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW grace_version GRACE PERIOD INTERVAL '1' DAY WHEN STALE FAIL
+AS SELECT id FROM external_definition_source;
+REFRESH MATERIALIZED VIEW grace_version;
+
+-- query 8
+-- @skip_result_check=true
+-- @result_contains=EXTERNAL_VIEW_VERSION_PUBLISHED
+shell: set -eu
+out="${NOVAROCKS_WORKSPACE_ROOT:-.}/logs/sql-mv-external-definition/${uuid0}"
+mkdir -p "$out"
+receipt="$out/grace.json"
+target="$(python3 "${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/mv_view_storage.py" '${iceberg_rest_uri}' '${case_db}' grace_version)"
+python3 - '${iceberg_rest_uri}' '${case_db}' "$target" "$receipt" <<'PYTHON'
+import copy
+import json
+import sys
+import time
+from urllib.request import Request, urlopen
+
+rest, ns, target, receipt = sys.argv[1:]
+view = f"{rest}/v1/namespaces/{ns}/views/grace_version"
+
+def get(url):
+    with urlopen(url, timeout=15) as response:
+        return json.load(response)["metadata"]
+
+before = get(view)
+old_version = next(v for v in before["versions"] if v["version-id"] == before["current-version-id"])
+next_version = copy.deepcopy(old_version)
+next_version["version-id"] = max(v["version-id"] for v in before["versions"]) + 1
+next_version["timestamp-ms"] = time.time_ns() // 1_000_000
+next_version["summary"] = {"engine-name": "lifecycle-test"}
+representations = [rep for rep in next_version["representations"] if rep["dialect"] == "trino"]
+assert len(representations) == 1
+representations[0]["sql"] = "SELECT (id) AS id FROM external_definition_source"
+storage = get(target)
+body = {
+    "identifier": {"namespace": [ns], "name": "grace_version"},
+    "requirements": [{"type": "assert-view-uuid", "uuid": before["view-uuid"]}],
+    "updates": [
+        {"action": "add-view-version", "view-version": next_version},
+        {"action": "set-current-view-version", "view-version-id": -1},
+    ],
+}
+with urlopen(Request(view, json.dumps(body).encode(), {"Content-Type": "application/json"}), timeout=15) as response:
+    assert response.status == 200
+after = get(view)
+observed = next(v for v in after["versions"] if v["version-id"] == after["current-version-id"])
+assert before["view-uuid"] == after["view-uuid"]
+assert before["current-version-id"] != after["current-version-id"]
+assert observed["storage-table"] == old_version["storage-table"]
+assert observed["representations"] == next_version["representations"]
+snapshot, = [s for s in storage["snapshots"] if s["snapshot-id"] == storage["current-snapshot-id"]]
+published = json.loads(snapshot["summary"]["refresh-state"])["view-version-id"]
+assert published == old_version["version-id"] and published != after["current-version-id"]
+assert get(target) == storage, "committing V alone changed S"
+with open(receipt, "w", encoding="utf-8") as file:
+    json.dump({"storage": storage, "version": observed}, file)
+print("EXTERNAL_VIEW_VERSION_PUBLISHED")
+PYTHON
+
+-- query 9
+-- @skip_result_check=true
+-- @result_rows_where=matched=1
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name IN ('grace_version')
+  AND freshness = 'STALE';
+
+-- query 10
+-- @skip_result_check=true
+-- @result_rows_where=n=2
+-- @result_rows_expect=total=3
+-- @result_rows_count=1
+SELECT count(*) AS n, sum(id) AS total FROM grace_version;
+
+-- query 11
+-- @skip_result_check=true
+-- @result_not_contains=rewritten with mv:
+EXPLAIN SELECT id FROM external_definition_source;
+
+-- query 12
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' '${case_db}' external_definition_source rename-column id old_id
+
+-- query 13
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT * FROM grace_version;
+
+-- query 14
+-- @skip_result_check=true
+-- @result_contains=MV refresh: InvalidDefinition
+-- @mv_rest_document_graph=${case_db}.grace_version,publications=1,view=true,full-refreshes=1
+EXPLAIN REFRESH MATERIALIZED VIEW grace_version;
+
+-- query 15
+-- @expect_trino_error=COLUMN_NOT_FOUND,USER_ERROR
+-- @expect_error=[sql.analyze.unknown_column] Failed analyzing stored view 'ice_rest.${case_db}.grace_version'
+REFRESH MATERIALIZED VIEW grace_version;
+
+-- query 16
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.grace_version,publications=1,view=true,full-refreshes=1
+SELECT 1;
+
+-- query 17
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS grace_version;
 DROP MATERIALIZED VIEW IF EXISTS external_definition_mv;
 DROP TABLE IF EXISTS external_definition_source;

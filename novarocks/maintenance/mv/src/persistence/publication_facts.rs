@@ -16,10 +16,11 @@
 // under the License.
 
 //! Freeze the exact occurrence watermark and the result carried by compact P.
+use crate::persistence::codec::keyed::PolicyFreshness;
 use crate::persistence::codec::{
     BindingDependency, BindingDocument, PublicationInput, ReadSelection,
 };
-use crate::persistence::definition::MvAcceleratorSourceRevision;
+use crate::persistence::definition::MvSourceRevision;
 use crate::persistence::documents::MvDocumentError;
 use crate::persistence::exact_revision::{
     persist_exact_connector_revision, restore_exact_query_revision, restore_persisted_object,
@@ -29,8 +30,7 @@ use novarocks_connector_api::connector::{
     ConnectorMvRefreshState, ConnectorMvSourceName, ConnectorMvSourceState,
 };
 use novarocks_connector_types::{
-    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorProviderId,
-    LakePublicationId,
+    ConnectorCanonicalReadPoint, ConnectorExactSemanticRevision, ConnectorName, LakePublicationId,
 };
 use novarocks_scalar_types::CanonicalFactWriter;
 use std::collections::{BTreeMap, BTreeSet};
@@ -45,6 +45,8 @@ use uuid::Uuid;
 pub struct MvPublicationInputs {
     inputs: Vec<PublicationInput>,
     view_sources: Vec<(ConnectorMvSourceName, i32)>,
+    policy_sources: Vec<ConnectorMvSourceState>,
+    policy_freshness: PolicyFreshness,
 }
 
 impl MvPublicationInputs {
@@ -103,6 +105,8 @@ impl MvPublicationInputs {
         Ok(Self {
             inputs,
             view_sources: Vec::new(),
+            policy_sources: Vec::new(),
+            policy_freshness: PolicyFreshness::Comparable,
         })
     }
 
@@ -112,6 +116,24 @@ impl MvPublicationInputs {
 
     pub fn set_view_sources(&mut self, view_sources: Vec<(ConnectorMvSourceName, i32)>) {
         self.view_sources = view_sources;
+    }
+
+    /// Private facts never change the standard source list or its order.
+    pub fn set_policy_sources(
+        &mut self,
+        sources: Vec<ConnectorMvSourceState>,
+        freshness: PolicyFreshness,
+    ) {
+        self.policy_sources = sources;
+        self.policy_freshness = freshness;
+    }
+
+    pub fn policy_sources(&self) -> &[ConnectorMvSourceState] {
+        &self.policy_sources
+    }
+
+    pub fn policy_freshness(&self) -> PolicyFreshness {
+        self.policy_freshness
     }
 
     pub fn refresh_state(
@@ -236,8 +258,8 @@ impl MvPublicationInputs {
             }
         }
         let mut matched = BTreeSet::new();
-        let provider = ConnectorProviderId::parse("iceberg")
-            .map_err(|error| source_error(error.to_string()))?;
+        let connector =
+            ConnectorName::parse("iceberg").map_err(|error| source_error(error.to_string()))?;
         let mut inputs = Vec::with_capacity(binding.occurrences.len());
         for occurrence in &binding.occurrences {
             let object = restore_persisted_object(&occurrence.object_id)?;
@@ -261,7 +283,7 @@ impl MvPublicationInputs {
                 )));
             };
             let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider.clone(),
+                connector.clone(),
                 &object,
                 snapshot_id,
             )?;
@@ -322,11 +344,13 @@ impl MvPublicationInputs {
         Ok(Self {
             inputs,
             view_sources: view_sources.into_iter().collect(),
+            policy_sources: Vec::new(),
+            policy_freshness: PolicyFreshness::Comparable,
         })
     }
 }
 
-fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
+pub fn iceberg_source_uuid(object: &[u8]) -> Result<Uuid, MvDocumentError> {
     std::str::from_utf8(object)
         .ok()
         .and_then(|value| Uuid::parse_str(value).ok())
@@ -361,7 +385,7 @@ fn source_error(message: impl Into<String>) -> MvDocumentError {
 
 /// Freeze the actual layout-1 publication facts and exact occurrence watermark.
 pub fn freeze_keyed_publication_document(
-    source: &MvAcceleratorSourceRevision,
+    source: &MvSourceRevision,
     publication_id: LakePublicationId,
     inputs: &MvPublicationInputs,
     logical_result_rows: Option<u64>,
@@ -378,6 +402,8 @@ pub fn freeze_keyed_publication_document(
         definition_revision: source.definition_revision,
         interpretation_revision: source.interpretation_revision,
         inputs: inputs.inputs.clone(),
+        policy_sources: inputs.policy_sources.clone(),
+        policy_freshness: inputs.policy_freshness,
         logical_result_rows,
         state_snapshot: None,
     })

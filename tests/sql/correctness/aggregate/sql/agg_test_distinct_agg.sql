@@ -248,19 +248,19 @@ select array_agg(distinct c2), count(distinct c2), sum(c3) from skew_agg group b
 
 -- query 55
 USE ${case_db};
-select count(c2), count(distinct c3), CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by a;
+select count(c2), count(distinct c3), CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by 3;
 
 -- query 56
 USE ${case_db};
-select count(c2), CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by a;
+select count(c2), CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by 2;
 
 -- query 57
 USE ${case_db};
-select sum(c2), count(distinct c3), CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by a;
+select sum(c2), count(distinct c3), CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by 3;
 
 -- query 58
 USE ${case_db};
-select sum(c2),  CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by a;
+select sum(c2),  CAST('a' AS VARCHAR) as a from (select t1.* from skew_agg t0 join skew_agg t1 on t0.c4 = t1.c4) t group by 2;
 
 -- query 59
 USE ${case_db};

@@ -17,10 +17,11 @@
 
 //! One role-authorized result handoff, before the protocol can emit metadata.
 
+use novarocks_coordination::delivery::ResultFailureView;
 use novarocks_dev_controls::scope::{
     ActionClaim, ControlCancellation, GrantHandle, ProcessBinding,
 };
-use novarocks_query::{api::ResultFailureView, session_control::StatementToken};
+use novarocks_query::session_control::StatementToken;
 use serde::Deserialize;
 use std::sync::{Arc, Mutex};
 
@@ -159,6 +160,7 @@ impl ResultHandoffControl {
 #[cfg(all(test, unix))]
 mod tests {
     use super::*;
+    use novarocks_coordination::delivery::{ExecutionOutput, QueryResultStream};
     use novarocks_dev_controls::{
         liveness::{PreparedRoleSession, RoleSessionOwner, RunnerSession},
         session::{DECLARATION_VERSION, DomainGrant, SessionDeclaration, SessionRole},
@@ -166,12 +168,11 @@ mod tests {
     use novarocks_execution_types::failure::FailureProjection;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
     use novarocks_query::{
-        api::{ExecutionOutput, ExecutionOutputObligation, QueryExecutionError, QueryResultStream},
+        api::{ExecutionOutputObligation, QueryExecutionError},
         execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
         session_control::SessionToken,
         test_support::ResultStreamTestProducer,
     };
-    use novarocks_workload_control::ResourceConfig;
     use std::{
         future::Future,
         task::{Context, Poll, Waker},
@@ -290,18 +291,8 @@ mod tests {
         fn open() -> Self {
             let id =
                 QueryExecutionId::new(QueryId::new(71, 1), AttemptId::new(1).unwrap()).unwrap();
-            let (producer, mut execution, _resources, _schema_receipt) =
-                ResultStreamTestProducer::open(
-                    id,
-                    Vec::new(),
-                    1,
-                    ResourceConfig {
-                        total_bytes: 1024 * 1024,
-                        control_bytes: 1024,
-                        per_scope_bytes: 1024 * 1024 - 1024,
-                    },
-                )
-                .unwrap();
+            let (producer, mut execution, _schema_receipt) =
+                ResultStreamTestProducer::open(id, Vec::new(), 1).unwrap();
             let Some(ExecutionOutput::Rows(stream)) = execution.take_output() else {
                 panic!("real producer must hand off a row stream")
             };

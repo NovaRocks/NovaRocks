@@ -41,8 +41,9 @@ use novarocks_cluster_harness::{
     TestClusterOwner, isolated_iceberg_rest::LocalWarehouseRestFixture,
 };
 use novarocks_observation_markers::{
-    CONNECTOR_READER_CLOSE_HELD, ObservationAction, TASK_CONVERGENCE_OBSERVED,
-    TASK_CONVERGENCE_WITHHELD, TASK_CREATE_APPLIED, TASK_PREPARED_CLIENT_ROOT,
+    CONNECTOR_READER_CLOSE_HELD, FAILED_TASK_FINAL_COUNTERS_HELD,
+    NODE_EXECUTION_TERMINATION_COMPLETED, ObservationAction, TASK_CREATE_APPLIED,
+    TASK_FINAL_COUNTERS_OBSERVED, TASK_PREPARED_CLIENT_ROOT,
 };
 use novarocks_test_functional_catalog::{InputKind, OwnedInput};
 use reqwest::Method;
@@ -59,6 +60,7 @@ const WORKERS: usize = 3;
 const PAGING_ROWS: usize = 64;
 const PAYLOAD_BYTES: usize = 65_536;
 const POLL: Duration = Duration::from_millis(25);
+const COUNT_DRAIN: Duration = Duration::from_secs(30);
 const ROW_DELETE: &str = "DELETE FROM trc1_catalog.first.row_delete WHERE p = 10 AND v = 100";
 const METADATA_DELETE: &str = "DELETE FROM trc1_catalog.first.metadata_delete WHERE p = 10";
 const APPEND_HOLD: &str = "connector-write-append-hold";
@@ -66,7 +68,7 @@ const READER_CLOSE_SQL: &str = "SELECT id FROM trc1_catalog.first.items ORDER BY
 const READER_CLOSE_HOLD: &str = "connector-read-reader-close-hold";
 const ADMIN_CANCEL_SQL: &str = "SELECT sleep(60) FROM TABLE(sequence(1, 1))";
 const EXECUTION_FAILURE_SQL: &str = "SELECT SUM(sequential_number) FROM TABLE(sequence(1, 100))";
-const EXECUTION_FAILURE: &str = "task-execution-failure-hold-convergence";
+const EXECUTION_FAILURE: &str = "task-execution-failure-hold-final-counters";
 
 pub(super) fn scenarios() -> Vec<Box<dyn Scenario>> {
     [
@@ -142,7 +144,12 @@ impl Case {
     fn uses_private_warehouse(self) -> bool {
         matches!(
             self,
-            Self::Session | Self::UpdateType | Self::Completion | Self::QueryObservation
+            Self::Session
+                | Self::UpdateType
+                | Self::Completion
+                | Self::QueryObservation
+                | Self::Drain
+                | Self::Paging
         )
     }
 }
@@ -208,10 +215,47 @@ impl Scenario for TrinoProtocol {
         }
         declaration
     }
-    fn launch_config(&self, _: &Path) -> Result<ScenarioLaunchConfig> {
+    fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
         let mut launch = ScenarioLaunchConfig::default();
         let overlay = &mut launch.config_overlay;
         match self.case {
+            Case::Drain | Case::Paging => {
+                if matches!(self.case, Case::Drain) {
+                    overlay.set(
+                        RoleTarget::Fe,
+                        RoleFile::Sidecar,
+                        "novarocks.server.coordinator-drain-timeout-ms",
+                        COUNT_DRAIN.as_millis().to_string(),
+                    );
+                }
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "query.max-concurrent-queries",
+                    "1",
+                );
+            }
+            Case::Completion => {
+                overlay.set(
+                    RoleTarget::AllBe,
+                    RoleFile::Config,
+                    "task.termination-timeout",
+                    "1s",
+                );
+                overlay.set(
+                    RoleTarget::AllBe,
+                    RoleFile::Config,
+                    "log.path",
+                    root.join(READER_LOG).to_string_lossy().as_ref(),
+                );
+                overlay.set(RoleTarget::AllBe, RoleFile::Log, "", "INFO");
+                overlay.set(
+                    RoleTarget::AllBe,
+                    RoleFile::Log,
+                    "novarocks_worker::coordination::writer::effects",
+                    "DEBUG",
+                );
+            }
             Case::Session => {
                 for (key, value) in [
                     ("query.max-run-time", "45000ms"),
@@ -224,6 +268,17 @@ impl Scenario for TrinoProtocol {
             Case::QueryObservation => query_observation::apply_coordinator_overrides(overlay),
             Case::QueryHistory => query_observation::apply_history_overrides(overlay),
             Case::Delete => {
+                super::execution_failure_streaming::keep_visible_prefix_producer_live(overlay);
+                // The lost worker is replaced only after the query has failed.
+                // A failure within the 30 s registration lifetime lets the
+                // coordinator prove that replacement instead of waiting out
+                // the whole window again for the close.
+                overlay.set(
+                    RoleTarget::Fe,
+                    RoleFile::Config,
+                    "query.remote-task.max-error-duration",
+                    "10s",
+                );
                 launch.fault_proxies.backend_retained_byte_limits =
                     (0..WORKERS).map(|index| (index, 64 * 1024)).collect();
             }
@@ -255,7 +310,17 @@ impl Scenario for TrinoProtocol {
                     faults: (0..cluster_size)
                         .map(|index| (index, READER_CLOSE_HOLD))
                         .collect(),
-                    observations: vec![],
+                    observations: (0..cluster_size)
+                        // TaskProtocol publishes the original attempt binding.
+                        // The private convergence record has a separate grant.
+                        .flat_map(|index| {
+                            [
+                                ObservationAction::TaskProtocol,
+                                ObservationAction::NodeExecutionLifecycle,
+                            ]
+                            .map(|action| (index, action.as_str(), Some(1)))
+                        })
+                        .collect(),
                 },
             ],
             StatementControls::Cancellation => vec![
@@ -318,14 +383,15 @@ impl Scenario for TrinoProtocol {
             &context.scenario_root().join("trino-http"),
         )?;
         let outcome = match self.case {
-            Case::Paging => paging(context, &actor),
+            Case::Paging => paging(context, &actor)
+                .and_then(|()| self.verify_insert_delivery(context, &actor, false)),
             Case::Interrupted => interrupted(context, &actor),
             Case::Session => {
                 self.prepare_catalog(context, &actor)?;
                 session_effects(context, &actor)
             }
             Case::Delete => cancel(context, &actor, &self.statement_controls),
-            Case::Drain => drain(context, &actor),
+            Case::Drain => self.verify_insert_delivery(context, &actor, true),
             Case::Refusals => refusals(context, &actor),
             Case::RowBudget => row_budget(context, &actor),
             Case::UpdateType => {
@@ -360,8 +426,9 @@ impl Scenario for TrinoProtocol {
         } else {
             outcome?;
         }
-        if !matches!(self.case, Case::Drain) {
-            await_idle(context, "trino", "after", epoch)?;
+        await_idle(context, "trino", "after", epoch)?;
+        if matches!(self.case, Case::Drain) {
+            drain(context, &actor)?;
         }
         Ok(())
     }
@@ -902,6 +969,64 @@ fn wide_prepared_description(actor: &TrinoClient) -> Result<()> {
     Ok(())
 }
 
+fn temporal_language_effects(actor: &TrinoClient) -> Result<()> {
+    let sql = "SELECT id, format_datetime(ts,'MMMM'),
+        to_iso8601(parse_datetime(format_datetime(ts,'dd MMMM yyyy'),'dd MMMM yyyy')),
+        to_iso8601(from_iso8601_timestamp_nanos('2024-03-01T00:00:00.123456789'))
+        FROM (SELECT id,from_unixtime(DOUBLE '1709251200'+id,'UTC') ts
+              FROM trc1_catalog.first.items) AS events ORDER BY id";
+    thread::scope(|scope| -> Result<()> {
+        let mut requests = Vec::new();
+        for (language, zone, month, suffix) in [
+            ("en-US", "UTC", "March", "Z"),
+            ("fr-FR", "Europe/Paris", "mars", "+01:00"),
+            ("zh-CN", "Asia/Shanghai", "三月", "+08:00"),
+        ] {
+            let client = actor.with_session(&[
+                ("x-trino-language", language),
+                ("x-trino-time-zone", zone),
+                ("x-trino-client-capabilities", "PARAMETRIC_DATETIME"),
+            ]);
+            requests.push(scope.spawn(move || -> Result<()> {
+                let (columns, rows) = result_rows_and_columns(&client, sql)?;
+                let expected = [7, 11].map(|id| {
+                    json!([
+                        id,
+                        month,
+                        format!("2024-03-01T00:00:00.000{suffix}"),
+                        format!("2024-03-01T00:00:00.123456789{suffix}")
+                    ])
+                });
+                ensure!(
+                    rows == expected
+                        && columns[2]["type"] == "varchar(32)"
+                        && columns[3]["type"] == "varchar(38)",
+                    "Unexpected {language}/{zone} temporal result: {columns} {rows:?}"
+                );
+                Ok(())
+            }));
+        }
+        for request in requests {
+            request
+                .join()
+                .map_err(|_| anyhow::anyhow!("Temporal session request panicked"))??;
+        }
+        Ok(())
+    })?;
+    let client = actor.with_session(&[("x-trino-language", "ar-EG")]);
+    let (_, rows) = result_rows_and_columns(
+        &client,
+        "SELECT to_iso8601(DATE '2024-03-01'), IF(false, format_datetime(TIMESTAMP '2024-03-01 00:00:00','MMMM'), 'ok')",
+    )?;
+    ensure!(rows == [json!(["2024-03-01", "ok"])]);
+    failed_query(
+        &client,
+        "SELECT TRY(format_datetime(TIMESTAMP '2024-03-01 00:00:00','MMMM'))",
+        (13, "NOT_SUPPORTED", "USER_ERROR"),
+    )?;
+    Ok(())
+}
+
 fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
     configured_session_defaults(actor)?;
     context.action("checked the FE deployment defaults, independent connection, resets and immediate query expiry");
@@ -995,6 +1120,7 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
         }
     }
     session_time_zone_effects(actor)?;
+    temporal_language_effects(actor)?;
     context.action("verified typed time zone assignment and LOCAL reset across client requests");
     let pages = success(actor, "SET SESSION query_max_run_time = '1s'")?;
     let end = terminal(&pages)?;
@@ -1094,7 +1220,53 @@ fn session_effects(context: &mut ScenarioContext, actor: &TrinoClient) -> Result
     context.action("verified name headers, qualified USE without session clearing, evaluated SET effects, exact double rendering, typed 14/44 refusals, strict header decoding and system-before-catalog validation in both mixed orders");
     Ok(())
 }
+fn temporal_session_results(actor: &TrinoClient) -> Result<()> {
+    // Keep the same value zone across requests. Only the implicit conversion
+    // and the zero-argument call should consume the request time zone.
+    let sql = "SELECT id, current_timezone(), timezone(TIMESTAMP '2021-01-01 00:00:00'),
+                      timezone(t), timezone_hour(t), timezone_minute(t),
+                      timezone(CAST(t AS TIMESTAMP(9) WITH TIME ZONE)),
+                      timezone_minute(CAST(t AS TIMESTAMP(9) WITH TIME ZONE)),
+                      year_of_week(t), yow(t), parse_duration('42.8ms'),
+                      typeof(parse_duration('42.8ms'))
+               FROM (SELECT id, from_unixtime(DOUBLE '-2208988807' + id, 'Africa/Accra') AS t
+                     FROM trc1_catalog.first.items) v ORDER BY id";
+    for zone in ["UTC", "America/St_Johns", "Asia/Tokyo"] {
+        let client = actor.with_session(&[
+            ("x-trino-time-zone", zone),
+            ("x-trino-client-capabilities", "PARAMETRIC_DATETIME,VARIANT"),
+        ]);
+        let (columns, rows) = result_rows_and_columns(&client, sql)?;
+        let expected = [7, 11].map(|id| {
+            json!([
+                id,
+                zone,
+                zone,
+                "Africa/Accra",
+                0,
+                0,
+                "Africa/Accra",
+                0,
+                1899,
+                1899,
+                "0 00:00:00.043",
+                "interval day(9) to second(6)"
+            ])
+        });
+        ensure!(rows == expected, "Temporal results for {zone}: {rows:?}");
+        ensure!(
+            columns[10]["type"] == "interval day to second"
+                && columns[10]["typeSignature"]
+                    == json!({"rawType":"interval day to second","arguments":[]}),
+            "Unexpected interval projection: {}",
+            columns[10]
+        );
+    }
+    Ok(())
+}
+
 fn session_time_zone_effects(actor: &TrinoClient) -> Result<()> {
+    temporal_session_results(actor)?;
     let mut client = actor.with_session(&[
         ("x-trino-time-zone", "UTC"),
         ("x-trino-client-capabilities", "PARAMETRIC_DATETIME"),
@@ -1184,6 +1356,7 @@ fn session_time_zone_effects(actor: &TrinoClient) -> Result<()> {
 fn configured_session_defaults(actor: &TrinoClient) -> Result<()> {
     let mut configured = actor.clone();
     for (name, default, changed, sql_value) in [
+        ("query_priority", "1", "0", "0"),
         ("query_max_run_time", "45000.00ms", "2s", "'2s'"),
         ("max_recursion_depth", "3", "2", "2"),
         ("enable_dynamic_filtering", "false", "true", "true"),
@@ -1455,14 +1628,14 @@ fn fail_running_statement(
             );
             let target = super::query_lifecycle::await_token_scoped_marker(
                 context,
-                TASK_CONVERGENCE_WITHHELD,
+                FAILED_TASK_FINAL_COUNTERS_HELD,
                 std::slice::from_ref(&selected.token),
             )?;
             let log = context.handle().be_log_contents(target)?;
             let held = log
                 .lines()
                 .find(|line| {
-                    line.contains(TASK_CONVERGENCE_WITHHELD)
+                    line.contains(FAILED_TASK_FINAL_COUNTERS_HELD)
                         && line.split_ascii_whitespace().any(|field| {
                             field.strip_prefix("token=") == Some(selected.token.as_str())
                         })
@@ -1473,12 +1646,12 @@ fn fail_running_statement(
                 .map(|key| {
                     held.split_ascii_whitespace()
                         .find(|field| field.starts_with(key))
-                        .with_context(|| format!("held convergence marker omitted {key}"))
+                        .with_context(|| format!("held final counters marker omitted {key}"))
                 })
                 .collect::<Result<Vec<_>>>()?;
             let observed_here = |log: &str| {
                 log.lines().any(|line| {
-                    line.contains(TASK_CONVERGENCE_OBSERVED)
+                    line.contains(TASK_FINAL_COUNTERS_OBSERVED)
                         && stamp.iter().all(|expected| {
                             line.split_ascii_whitespace()
                                 .any(|field| field == *expected)
@@ -1585,7 +1758,7 @@ fn fail_running_statement(
     combine(finish_raw_registered(actor, cleanup_uri, result), releases)
 }
 
-fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
+pub(super) fn marker_value<'a>(marker: &'a str, key: &str) -> Result<&'a str> {
     marker
         .split_ascii_whitespace()
         .find_map(|field| field.strip_prefix(key))
@@ -1640,7 +1813,7 @@ impl<'a> MarkedTask<'a> {
             .as_array()?
             .iter()
             .map(|task| &task["nova"])
-            .find(|task| task["taskId"] == self.task && task["backendProcessId"] == self.backend)?;
+            .find(|task| task["taskId"] == self.task && task["workerProcessId"] == self.backend)?;
         Some((stage["stageId"].as_str()?, task))
     }
 
@@ -1673,7 +1846,7 @@ impl<'a> MarkedTask<'a> {
     }
 }
 
-fn release_selected_faults(
+pub(super) fn release_selected_faults(
     context: &mut ScenarioContext,
     token: &str,
     armed: impl IntoIterator<Item = (usize, &'static str)>,
@@ -1688,6 +1861,61 @@ fn release_selected_faults(
         );
     }
     result
+}
+
+const READER_LOG: &str = "reader-application-log/novarocks.INFO";
+
+fn original_reader_retired(
+    context: &ScenarioContext,
+    execution: &str,
+    backend: &str,
+) -> Result<bool> {
+    let path = context.scenario_root().join(READER_LOG);
+    let log = match fs::read_to_string(path) {
+        Ok(log) => log,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(false),
+        Err(error) => return Err(error).context("read original Worker retirement evidence"),
+    };
+    let mut parts = execution.split(':');
+    let high = format!("query_high={} ", parts.next().context("reader query high")?);
+    let low = format!("query_low={} ", parts.next().context("reader query low")?);
+    let attempt = format!("attempt={} ", parts.next().context("reader attempt")?);
+    let worker = format!("backend={backend} ");
+    Ok(log.lines().any(|line| {
+        line.contains(novarocks_observation_markers::NODE_RESOURCES_RETIRED)
+            && line.contains(&high)
+            && line.contains(&low)
+            && line.contains(&attempt)
+            && line.contains(&worker)
+    }))
+}
+
+fn same_worker_finished(context: &mut ScenarioContext, index: usize, process: &str) -> Result<()> {
+    use super::task_creation::{
+        RawBackendSession, RawCreate, ensure_accepted, observe_task_terminal_and_stopped,
+        raw_create_identity,
+    };
+    use novarocks_proto::novarocks as proto;
+
+    let next = RawBackendSession::establish(context, index)?;
+    ensure!(
+        next.backend.to_string() == process,
+        "reader holder's worker changed"
+    );
+    let mut create = RawCreate::values(&next, 1);
+    create.pipeline_dop = 1;
+    ensure_accepted(&next, &create)?;
+    observe_task_terminal_and_stopped(
+        context,
+        &next,
+        &raw_create_identity(&create),
+        proto::TaskState::Finished,
+    )?;
+    ensure!(
+        next.release(context)? == proto::TaskOperationOutcome::Accepted,
+        "fresh same-worker NodeExecution did not release"
+    );
+    Ok(())
 }
 
 fn original_reader_close_details(
@@ -1712,6 +1940,14 @@ fn original_reader_close_details(
         context.deadline(),
         &context.scenario_root().join("trino-reader-close-control"),
     )?;
+    let baseline = context.detached_work("reader-close-before")?;
+    let roles = context.recheck_live_process_launch_identities()?;
+    let timeout = context.remaining("original reader coordinator")?;
+    let coordinator = context
+        .handle()
+        .coordinator_identity(timeout)?
+        .1
+        .to_string();
     let post = actor.submit(READER_CLOSE_SQL)?;
     let details = actor.bind_query_details(&post)?;
     let mut cleanup_uri = post.next_uri()?;
@@ -1745,6 +1981,20 @@ fn original_reader_close_details(
             })
             .context("original connector reader close marker is absent")?;
         let task = MarkedTask::parse(held)?;
+        let binding = context
+            .handle()
+            .selected_execution_observation_binding(
+                backend,
+                ObservationAction::NodeExecutionLifecycle.as_str(),
+                &selected.token,
+                Some(task.attempt),
+            )?
+            .context("missing original reader NodeExecution observation binding")?;
+        ensure!(
+            binding.process()?.to_string() == task.backend
+                && binding.execution()?.query_id().to_string() == task.execution,
+            "reader NodeExecution observation names a different Task owner"
+        );
         let node: u64 = marker_value(held, "plan_node=")?.parse()?;
         let split: u64 = marker_value(held, "split_sequence=")?.parse()?;
         ensure!(
@@ -1767,7 +2017,7 @@ fn original_reader_close_details(
             let live = require_detail_state(&details, "RUNNING")?;
             task.require_pending(&live)?;
             if query_detail_tasks(&live).any(|sibling| {
-                sibling["backendProcessId"] != task.backend
+                sibling["workerProcessId"] != task.backend
                     && sibling["acceptance"] == "accepted"
                     && sibling["exitCounters"]["version"].as_u64().is_some()
                     && sibling["operatorSummaries"]
@@ -1821,6 +2071,28 @@ fn original_reader_close_details(
             details.id(),
             task.task
         ));
+        let execution = marker_value(held, "execution_id=")?;
+        context.wait_detached_work("reader-close-held", &baseline, Some(backend), "task", 1, 1)?;
+        same_worker_finished(context, backend, task.backend)?;
+        task.require_pending(&require_detail_error(&details, &error)?)?;
+        context.wait_detached_work(
+            "reader-close-sibling-finished",
+            &baseline,
+            Some(backend),
+            "task",
+            1,
+            1,
+        )?;
+        ensure!(
+            context
+                .handle()
+                .i4_node_execution_records(backend, &selected.token, task.attempt)?
+                .iter()
+                .all(Option::is_none)
+                && !original_reader_retired(context, execution, task.backend)?,
+            "held reader produced early NodeExecution convergence or retirement"
+        );
+        context.action(format!("only the held Task detached on BE[{backend}], which finished and released a fresh Task before the held reader exited"));
         release_selected_faults(context, &selected.token, armed.drain(..))?;
         loop {
             context.remaining("observe original reader counters after close release")?;
@@ -1848,6 +2120,50 @@ fn original_reader_close_details(
             }
             thread::sleep(POLL);
         }
+        loop {
+            context.remaining("wait for original abort receipt and physical retirement")?;
+            let [expired, completed] = context.handle().i4_node_execution_records(
+                backend,
+                &selected.token,
+                task.attempt,
+            )?;
+            ensure!(
+                expired.is_none(),
+                "held reader lost its original abort to abandonment"
+            );
+            if let Some(line) = completed {
+                ensure!(
+                    line.split_ascii_whitespace().next()
+                        == Some(NODE_EXECUTION_TERMINATION_COMPLETED)
+                        && marker_value(&line, "execution_id=")? == execution
+                        && marker_value(&line, "backend=")? == task.backend
+                        && marker_value(&line, "coordinator=")? == coordinator
+                        && marker_value(&line, "cause=")? == "QUERY_FAILED"
+                        && marker_value(&line, "close_epoch=")?.parse::<u64>()? > 0,
+                    "reader close did not publish the original Abort receipt"
+                );
+                if original_reader_retired(context, execution, task.backend)? {
+                    fs::write(
+                        context.scenario_root().join("reader-abort-receipt.txt"),
+                        line,
+                    )?;
+                    break;
+                }
+            }
+            thread::sleep(POLL);
+        }
+        context.wait_detached_work(
+            "reader-close-retired",
+            &baseline,
+            Some(backend),
+            "task",
+            0,
+            1,
+        )?;
+        ensure!(
+            context.recheck_live_process_launch_identities()? == roles,
+            "reader recovery replaced a role process"
+        );
         let replay = actor.get(&terminal_uri)?;
         ensure!(
             replay.status == terminal_page.status && replay.body == terminal_page.body,
@@ -1912,8 +2228,9 @@ fn lose_running_backend(
                 continue;
             }
             ensure!(
-                body["error"].is_object() && body["stats"].get("totalSplits").is_none(),
-                "lost Task was treated as fully measured or successful: {body}"
+                body["error"]["errorName"] == "REMOTE_HOST_GONE"
+                    && body["stats"].get("totalSplits").is_none(),
+                "lost Task was treated as fully measured, successful or another failure: {body}"
             );
             ensure!(
                 actor.get(uri)?.body == page.body,
@@ -1956,7 +2273,7 @@ fn lose_running_backend(
         context.remaining("observe the original lost Task in details")?;
         let detail = require_detail_error(&details, &body)?;
         if query_detail_tasks(&detail).any(|task| {
-            task["backendProcessId"] == original_process
+            task["workerProcessId"] == original_process
                 && task["acceptance"] == "accepted"
                 && task["observation"]["state"] == "settled"
                 && task.get("operatorSummaries").is_none()
@@ -1977,6 +2294,204 @@ fn lose_running_backend(
         details.id()
     ));
     Ok(())
+}
+
+fn await_terminal_count(context: &mut ScenarioContext, expected: u64) -> Result<()> {
+    loop {
+        let budget = context
+            .remaining("observe original terminal delivery")?
+            .min(Duration::from_secs(2));
+        let response = context
+            .handle()
+            .coordinator_management_get("/novarocks/v1/cluster", budget)?;
+        ensure!(
+            response.status == 200,
+            "cluster observation returned {}",
+            response.status
+        );
+        let state: Value = serde_json::from_str(&response.body)?;
+        ensure!(
+            state["schema_version"] == 8,
+            "unexpected coordinator schema"
+        );
+        let workload = &state["workload"];
+        let governance = &workload["governance"];
+        let pending = governance["pending_terminal_deliveries"]
+            .as_u64()
+            .context("missing pending terminal count")?;
+        let mut settled = true;
+        for field in [
+            &workload["active"]["statement"],
+            &governance["admitted_queries"],
+            &governance["queued_queries"],
+            &governance["active_executions"],
+            &governance["remote_tracking"]["active"],
+        ] {
+            settled &= field
+                .as_u64()
+                .context("missing statement or execution count")?
+                == 0;
+        }
+        if settled && pending == expected {
+            return Ok(());
+        }
+        thread::sleep(POLL);
+    }
+}
+
+fn insert_to_count(actor: &TrinoClient) -> Result<(String, String)> {
+    let mut page = actor.submit("INSERT INTO trc1_catalog.first.delivery VALUES (37)")?;
+    let id = page.assert_success()?["id"]
+        .as_str()
+        .context("missing INSERT identity")?
+        .to_owned();
+    loop {
+        let value = page.assert_success()?;
+        ensure!(value["id"] == id, "INSERT identity changed");
+        let next = page
+            .next_uri()?
+            .context("INSERT ended without a count acknowledgement URI")?;
+        if let Some(data) = value.get("data") {
+            ensure!(
+                *data == json!([[1]])
+                    && value["updateType"] == "INSERT"
+                    && value["updateCount"] == 1,
+                "incorrect INSERT count: {value}"
+            );
+            return Ok((id, next));
+        }
+        ensure!(
+            value.get("updateCount").is_none(),
+            "premature INSERT count: {value}"
+        );
+        page = actor.get(&next)?;
+    }
+}
+
+fn check_insert_terminal(page: &RawResponse, id: &str) -> Result<()> {
+    let value = page.assert_success()?;
+    ensure!(
+        value["id"] == id
+            && page.next_uri()?.is_none()
+            && value["stats"]["state"] == "FINISHED"
+            && value["updateCount"] == 1
+            && value["updateType"] == "INSERT"
+            && value.get("data").is_none(),
+        "not the original INSERT terminal: {value}"
+    );
+    Ok(())
+}
+
+fn finish_insert(
+    context: &mut ScenarioContext,
+    actor: &TrinoClient,
+    id: &str,
+    uri: &str,
+    drain_only: bool,
+) -> Result<()> {
+    // The second statement needs the single permit and reads the committed row
+    // before the client acknowledges the count page.
+    let (_, rows) = result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.delivery")?;
+    ensure!(
+        rows == [json!([37])],
+        "unexpected committed INSERT rows: {rows:?}"
+    );
+    await_terminal_count(context, 1)?;
+    if drain_only {
+        let signal = Instant::now();
+        context.handle().begin_fe_drain()?;
+        super::coordinator_lifecycle::wait_for_drain_observation(context)?;
+        let draining = signal.elapsed();
+        require_no_be_work(&require_error(
+            &actor.submit("SELECT 1")?,
+            (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
+        )?)?;
+        await_terminal_count(context, 1)?;
+        let requested = signal.elapsed();
+        check_insert_terminal(&actor.get(uri)?, id)?;
+        let received = signal.elapsed();
+        // The signal precedes the drain cut. Process exit bounds cleanup from above.
+        let deadline = context.deadline().min(signal + COUNT_DRAIN);
+        context.handle().wait_fe_exit_until(deadline)?;
+        let exited = signal.elapsed();
+        ensure!(
+            exited < COUNT_DRAIN,
+            "first terminal delivery did not end drain early"
+        );
+        context.action(format!("INSERT {id} reached Draining at {draining:?} after SIGTERM, delivered its terminal GET at {requested:?}..{received:?} and exited by {exited:?} within {COUNT_DRAIN:?}"));
+    } else {
+        let barrier = std::sync::Barrier::new(2);
+        let get = || {
+            barrier.wait();
+            actor.get(uri)
+        };
+        let (first, second) = thread::scope(|scope| -> Result<_> {
+            let other = scope.spawn(get);
+            let first = get();
+            let second = other
+                .join()
+                .map_err(|_| anyhow::anyhow!("concurrent terminal GET panicked"))?;
+            Ok((first?, second?))
+        })?;
+        check_insert_terminal(&first, id)?;
+        check_insert_terminal(&second, id)?;
+        await_terminal_count(context, 0)?;
+        let replay = actor.get(uri)?;
+        check_insert_terminal(&replay, id)?;
+        ensure!(
+            first.body == second.body && first.body == replay.body,
+            "INSERT terminal bytes changed on replay"
+        );
+        await_terminal_count(context, 0)?;
+    }
+    Ok(())
+}
+
+impl TrinoProtocol {
+    fn verify_insert_delivery(
+        &self,
+        context: &mut ScenarioContext,
+        actor: &TrinoClient,
+        drain_only: bool,
+    ) -> Result<()> {
+        let warehouse = super::connector::create_warehouse(context, "terminal-delivery")?;
+        let attach = super::connector::local_rest_catalog_sql("trc1_catalog", &warehouse);
+        *self
+            .resource
+            .lock()
+            .map_err(|_| anyhow::anyhow!("Trino warehouse cleanup lock poisoned"))? =
+            Some(warehouse);
+        success(actor, &attach)?;
+        success(actor, "CREATE SCHEMA trc1_catalog.first")?;
+        success(actor, "CREATE TABLE trc1_catalog.first.delivery (id INT)")?;
+        let outcome = (|| -> Result<()> {
+            let (id, uri) = insert_to_count(actor)?;
+            if let Err(error) = finish_insert(context, actor, &id, &uri, drain_only) {
+                let _ = actor.delete(&uri);
+                return Err(error);
+            }
+            if drain_only {
+                let deadline = context.deadline();
+                context.handle().restart_fe_until(deadline)?;
+                success(actor, &attach)?;
+            }
+            let (_, rows) =
+                result_rows_and_columns(actor, "SELECT id FROM trc1_catalog.first.delivery")?;
+            ensure!(
+                rows == [json!([37])],
+                "original INSERT did not leave exactly one row: {rows:?}"
+            );
+            Ok(())
+        })();
+        let dropped = success(actor, "DROP TABLE IF EXISTS trc1_catalog.first.delivery");
+        match (outcome, dropped) {
+            (Err(error), Err(cleanup)) => {
+                anyhow::bail!("{error:#}. Table cleanup failed: {cleanup:#}")
+            }
+            (Err(error), _) | (_, Err(error)) => Err(error),
+            (Ok(()), Ok(_)) => Ok(()),
+        }
+    }
 }
 
 pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
@@ -2037,6 +2552,53 @@ pub(super) fn drain(context: &mut ScenarioContext, actor: &TrinoClient) -> Resul
     Ok(())
 }
 fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
+    for estimate in [
+        "CPU_TIME=bad-unit",
+        "CPU_TIME=1s,cpu_time=2s",
+        "PEAK_MEMORY=9EB",
+        "EXECUTION_TIME=1e20s",
+        "CPU_TIME=%zz,CPU_TIME=1s",
+    ] {
+        let response = actor
+            .with_session(&[("x-trino-resource-estimate", estimate)])
+            .submit("SELECT 1")?;
+        ensure!(
+            response.status == 400,
+            "invalid estimate reached query registration"
+        );
+        let body = String::from_utf8_lossy(&response.body);
+        ensure!(
+            body.starts_with("Invalid X-Trino-Resource-Estimate ") && !body.contains(estimate),
+            "expected a redacted estimate error"
+        );
+    }
+    success(
+        &actor.with_session(&[(
+            "x-trino-resource-estimate",
+            "CPU_TIME=bad,CPU_TIME=1%73,cpu_time=1000ms,PEAK_MEMORY=0B",
+        )]),
+        "SELECT 1",
+    )?;
+    let invalid_property = (14, "INVALID_SESSION_PROPERTY", "USER_ERROR");
+    for header in [
+        "query_priority=bad",
+        "query_priority=2147483648",
+        "query_priority=-2147483649",
+    ] {
+        let failed = failed_query(
+            &actor.with_session(&[("x-trino-session", header)]),
+            "SELECT 1",
+            invalid_property,
+        )?;
+        require_no_be_work(&failed)?;
+    }
+    for sql in [
+        "SET SESSION query_priority = 2147483648",
+        "WITH SESSION query_priority = -2147483649 SELECT 1",
+    ] {
+        failed_query(actor, sql, invalid_property)?;
+    }
+    context.action("checked pre-registration estimate errors and signed priority decoding");
     let submit = format!("{}/v1/statement", actor.base());
     let submitted = actor.request(
         Method::POST,
@@ -2101,7 +2663,7 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         wrong_arity["error"]["errorLocation"].is_object(),
         "prepared arity diagnostic lost its source"
     );
-    let pages = actor.execute("SELECT CAST(1 AS LARGEINT) AS wide_value")?;
+    let pages = actor.execute("SELECT CAST(1 AS mystery) AS wide_value")?;
     let error = require_error(terminal(&pages)?, (58, "TYPE_MISMATCH", "USER_ERROR"))?;
     let details = actor.bind_query_details(pages.first().context("missing original POST")?)?;
     let detail = require_detail_error(&details, &error)?;
@@ -2135,15 +2697,15 @@ fn refusals(context: &mut ScenarioContext, actor: &TrinoClient) -> Result<()> {
         error["error"]["message"]
             .as_str()
             .context("missing refusal message")?
-            .contains("Unknown type: largeint"),
-        "retired type error omitted the original type name"
+            .contains("Unknown type: mystery"),
+        "unknown type error omitted the original type name"
     );
     ensure!(
         error["error"]["errorLocation"]["lineNumber"] == 1
             && error["error"]["errorLocation"]["columnNumber"] == 18,
-        "retired type error omitted the original declaration location"
+        "unknown type error omitted the original declaration location"
     );
-    context.action("verified public Host, self-reported user, malformed Host and anonymous HEAD refusals, unsupported feature errors and the LARGEINT type declaration diagnostic");
+    context.action("verified public Host, self-reported user, malformed Host and anonymous HEAD refusals, unsupported feature errors and the unknown type diagnostic");
 
     temporal_result_capabilities(actor)?;
     context.action("verified independently negotiated temporal metadata, signed interval keys, and terminal legacy MAP collision refusal");
@@ -2842,7 +3404,7 @@ fn concurrent_delete_statistics(
             && query_detail_tasks(&row_detail).any(|task| {
                 task["acceptance"] == "accepted"
                     && task["taskId"].as_u64().is_some_and(|id| id != 0)
-                    && task["backendProcessId"]
+                    && task["workerProcessId"]
                         .as_str()
                         .is_some_and(|process| worker_processes.iter().any(|id| id == process))
             }),
@@ -3209,6 +3771,10 @@ pub(super) fn require_original_statement_held(
         "original statement observation is unavailable"
     );
     let value: Value = serde_json::from_str(&response.body)?;
+    ensure!(
+        value["schema_version"] == 8,
+        "unsupported coordinator schema"
+    );
     let active = value["workload"]["active"]["statement"]
         .as_u64()
         .context("original active-statement observation is absent")?;

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Two or three declared protocol Tasks over the SAME finite peer/socket/participation.
+//! Two or three declared protocol Tasks over the SAME finite peer/socket/node execution.
 //! No Worker execution, exchange delivery or writer runtime is claimed here.
 use super::*;
 
@@ -102,9 +102,9 @@ impl SingleRootLifecycle {
             Some(terminal.status_revision),
         ));
         frames.push(self.frame(
-            CoveredStatusStreamFact::TaskConvergence(TaskConvergenceReceipt::actual_stopped(
+            CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                 task,
-                TaskConvergenceVersion::FIRST,
+                TaskStopVersion::FIRST,
                 novarocks_execution_types::TaskExecutionCounters::default(),
             )),
             Some(terminal.stopped),
@@ -251,7 +251,7 @@ impl Loopback {
     /// No declared-but-uncreated Task is made observable by this snapshot.
     pub(crate) fn original_created_task_statuses(&self) -> Vec<TaskStatus> {
         let state = self.peer.state.lock().expect("peer state");
-        if let Some(original) = state.participation_only.as_ref() {
+        if let Some(original) = state.node_execution_only.as_ref() {
             return original.statuses();
         }
         let Some(script) = state.single_root.as_ref() else {
@@ -282,7 +282,6 @@ impl Loopback {
             || script.created
             || !script.other_tasks.is_empty()
             || script.released
-            || script.quiesce.is_some()
             || identities.iter().any(|task| {
                 task.query_execution_id() != script.root.query_execution_id()
                     || task.worker_process_id() != script.root.worker_process_id()
@@ -319,7 +318,6 @@ impl Loopback {
             || script.created
             || !script.other_tasks.is_empty()
             || script.released
-            || script.quiesce.is_some()
             || identities.iter().any(|task| {
                 task.query_execution_id() != script.root.query_execution_id()
                     || task.worker_process_id() != script.root.worker_process_id()
@@ -370,7 +368,7 @@ impl Loopback {
         let script = single_root
             .as_mut()
             .ok_or_else(|| Status::failed_precondition("root is not declared"))?;
-        if script.quiesce.is_some() || script.released || script.abort_cause.is_some() {
+        if script.released || script.abort_cause.is_some() {
             return Err(Status::failed_precondition(
                 "original three-task owner is closing",
             ));
@@ -503,7 +501,6 @@ impl TaskWirePeer {
     pub(super) fn subscribe_three_task_root(
         &self,
         request: proto::SubscribeTaskStatusRequest,
-        close_after_initial: bool,
     ) -> Result<Response<StatusStream>, Status> {
         let decoded = decode_revision_status_subscription(
             &request,
@@ -516,7 +513,7 @@ impl TaskWirePeer {
             single_root, held, ..
         } = &mut *state;
         let script = single_root.as_mut().expect("same declared three-task root");
-        script.bind_participation(decoded.participation)?;
+        script.bind_node_execution(decoded.node_execution)?;
         let resume = decoded.resume_revision;
         if !matches!(script.other_tasks.len(), 1 | 2)
             || resume > script.revision
@@ -550,41 +547,16 @@ impl TaskWirePeer {
                 .static_stopped_revision(task)
                 .is_some_and(|revision| revision > resume)
             {
-                let fact = CoveredStatusStreamFact::TaskConvergence(
-                    TaskConvergenceReceipt::actual_stopped(
+                let fact =
+                    CoveredStatusStreamFact::FinalCounters(TaskFinalCounters::actual_stopped(
                         task,
-                        TaskConvergenceVersion::FIRST,
+                        TaskStopVersion::FIRST,
                         novarocks_execution_types::TaskExecutionCounters::default(),
-                    ),
-                );
+                    ));
                 sender
                     .try_send(Ok(script.frame(fact, None)))
-                    .expect("finite Task convergence fits");
+                    .expect("finite final counters fits");
             }
-        }
-        if script
-            .quiesce_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(script.frame(
-                    CoveredStatusStreamFact::Quiesce(script.quiesce_receipt().clone()),
-                    None,
-                )))
-                .expect("finite fence snapshot fits");
-        }
-        if script
-            .participation_revision
-            .is_some_and(|revision| revision > resume)
-        {
-            sender
-                .try_send(Ok(script.frame(
-                    CoveredStatusStreamFact::ParticipationConvergence(convergence_receipt(
-                        decoded.participation,
-                    )),
-                    None,
-                )))
-                .expect("finite release snapshot fits");
         }
         sender
             .try_send(Ok(script.frame(
@@ -598,7 +570,7 @@ impl TaskWirePeer {
         sender
             .try_send(Ok(revision_bookmark(decoded.generation, script.revision)))
             .expect("finite Bookmark snapshot fits");
-        if !script.released && !close_after_initial {
+        if !script.released {
             held.push(sender);
         }
         drop(state);
@@ -611,21 +583,15 @@ impl TaskWirePeer {
 #[derive(Clone)]
 pub(super) struct ScriptedExchangeUpdates {
     descriptor: novarocks_execution_types::TaskDescriptor,
-    opened: std::collections::BTreeMap<
-        novarocks_execution_types::EdgeOpenVersion,
-        std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
-    >,
-    closed: std::collections::BTreeMap<
-        novarocks_execution_types::DomainVersion,
-        (novarocks_execution_types::ExchangeEdgeId, TaskIdentity),
-    >,
+    opened: std::collections::BTreeSet<novarocks_execution_types::ExchangeEdgeId>,
+    closed: std::collections::BTreeSet<(novarocks_execution_types::ExchangeEdgeId, TaskIdentity)>,
 }
 impl ScriptedExchangeUpdates {
     pub(super) fn new(descriptor: novarocks_execution_types::TaskDescriptor) -> Self {
         Self {
             descriptor,
-            opened: std::collections::BTreeMap::new(),
-            closed: std::collections::BTreeMap::new(),
+            opened: Default::default(),
+            closed: Default::default(),
         }
     }
     pub(super) fn matches(&self, descriptor: &novarocks_execution_types::TaskDescriptor) -> bool {
@@ -635,142 +601,65 @@ impl ScriptedExchangeUpdates {
         &mut self,
         request: &UpdateTask,
     ) -> Result<(novarocks_execution_types::UpdateTaskReceipt, bool), Status> {
-        use novarocks_execution_types::{DomainProgression as P, TaskDomainReceipt as R};
+        use novarocks_execution_types::TaskDomainReceipt as R;
         if request.identity() != self.descriptor.identity() {
             return Err(Status::failed_precondition(
                 "exchange update names a foreign Task",
             ));
         }
         // A malformed later domain cannot partially mutate this actual peer.
-        let mut pending = self.clone();
-        let mut receipts = Vec::with_capacity(request.domains().len());
-        let mut applied = false;
-        for domain in request.domains() {
-            let receipt = match domain {
-                TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-                    let requested = edges
+        let (receipt, applied) = match request.domain() {
+            TaskDomainUpdate::OpenExchangeEdges { edges } => {
+                if edges.is_empty()
+                    || edges
                         .iter()
-                        .copied()
-                        .collect::<std::collections::BTreeSet<_>>();
-                    if requested.is_empty()
-                        || requested.len() != edges.len()
-                        || requested
-                            .iter()
-                            .any(|edge| pending.descriptor.topology().edge(*edge).is_none())
-                    {
-                        return Err(Status::failed_precondition(
-                            "exchange open differs from the original Create descriptor",
-                        ));
-                    }
-                    let progression = if let Some(original) = pending.opened.get(version) {
-                        if original != &requested {
-                            return Err(Status::failed_precondition(
-                                "exchange open replay changed its original content",
-                            ));
-                        }
-                        P::Idempotent
-                    } else if pending
-                        .opened
-                        .keys()
-                        .next_back()
-                        .is_some_and(|latest| version < latest)
-                    {
-                        P::Older
-                    } else {
-                        if pending
-                            .opened
-                            .values()
-                            .any(|original| !original.is_disjoint(&requested))
-                        {
-                            return Err(Status::failed_precondition(
-                                "exchange open repeated an already opened member under a new version",
-                            ));
-                        }
-                        pending.opened.insert(*version, requested);
-                        P::Apply
-                    };
-                    applied |= progression == P::Apply;
+                        .any(|&edge| self.descriptor.topology().edge(edge).is_none())
+                {
+                    return Err(Status::failed_precondition("unknown exchange edge"));
+                }
+                let old = self.opened.len();
+                self.opened.extend(edges);
+                (
                     R::OpenExchangeEdges {
-                        accepted_version: *pending
-                            .opened
-                            .keys()
-                            .next_back()
-                            .expect("an accepted open retains its version"),
-                        opened: edges
-                            .iter()
-                            .copied()
-                            .filter(|edge| {
-                                pending.opened.values().any(|opened| opened.contains(edge))
+                        opened: edges.clone(),
+                    },
+                    self.opened.len() != old,
+                )
+            }
+            TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+                if destinations.is_empty()
+                    || destinations.iter().any(|&(edge, destination)| {
+                        !self
+                            .descriptor
+                            .topology()
+                            .edge(edge)
+                            .is_some_and(|original| {
+                                original
+                                    .destinations()
+                                    .iter()
+                                    .any(|member| member.task() == destination)
                             })
-                            .collect(),
-                        progression,
-                    }
+                    })
+                {
+                    return Err(Status::failed_precondition("unknown exchange destination"));
                 }
-                TaskDomainUpdate::CloseExchangeDestination {
-                    version,
-                    edge,
-                    destination,
-                } => {
-                    if !pending
-                        .descriptor
-                        .topology()
-                        .edge(*edge)
-                        .is_some_and(|original| {
-                            original
-                                .destinations()
-                                .iter()
-                                .any(|member| member.task() == *destination)
-                        })
-                    {
-                        return Err(Status::failed_precondition(
-                            "exchange close differs from the original Create descriptor",
-                        ));
-                    }
-                    let member = (*edge, *destination);
-                    let progression = if let Some(original) = pending.closed.get(version) {
-                        if *original != member {
-                            return Err(Status::failed_precondition(
-                                "exchange close replay changed its original member",
-                            ));
-                        }
-                        P::Idempotent
-                    } else if pending
-                        .closed
-                        .keys()
-                        .next_back()
-                        .is_some_and(|latest| version < latest)
-                    {
-                        P::Older
-                    } else {
-                        if pending.closed.values().any(|original| *original == member) {
-                            return Err(Status::failed_precondition(
-                                "exchange destination was already closed under another version",
-                            ));
-                        }
-                        pending.closed.insert(*version, member);
-                        P::Apply
-                    };
-                    applied |= progression == P::Apply;
+                let old = self.closed.len();
+                self.closed.extend(destinations);
+                (
                     R::CloseExchangeDestination {
-                        accepted_version: *pending
-                            .closed
-                            .keys()
-                            .next_back()
-                            .expect("an accepted close retains its version"),
-                        progression,
-                    }
-                }
-                _ => {
-                    return Err(Status::failed_precondition(
-                        "domain is outside the finite exchange-update script",
-                    ));
-                }
-            };
-            receipts.push(receipt);
-        }
-        *self = pending;
+                        destinations: destinations.clone(),
+                    },
+                    self.closed.len() != old,
+                )
+            }
+            _ => {
+                return Err(Status::failed_precondition(
+                    "domain is outside the finite exchange-update script",
+                ));
+            }
+        };
         Ok((
-            novarocks_execution_types::UpdateTaskReceipt::new(request.identity(), receipts),
+            novarocks_execution_types::UpdateTaskReceipt::new(request.identity(), receipt),
             applied,
         ))
     }
@@ -803,11 +692,8 @@ impl SingleRootLifecycle {
                 "exchange update has no original admitted Task",
             ));
         }
-        if (self.quiesce.is_some() || self.abort_cause.is_some())
-            && request
-                .domains()
-                .iter()
-                .any(|domain| matches!(domain, TaskDomainUpdate::OpenExchangeEdges { .. }))
+        if self.abort_cause.is_some()
+            && matches!(request.domain(), TaskDomainUpdate::OpenExchangeEdges { .. })
         {
             return Err(Status::failed_precondition(
                 "exchange open follows the original admission fence",
@@ -822,9 +708,7 @@ impl SingleRootLifecycle {
 
 #[test]
 fn finite_exchange_update_uses_the_same_created_descriptor_and_idempotent_receipt() {
-    use novarocks_execution_types::{
-        DomainProgression as P, EdgeOpenVersion, TaskDomainReceipt as R,
-    };
+    use novarocks_execution_types::TaskDomainReceipt as R;
     let descriptor = crate::task_execution::creation::tests::original_creation_seed()
         .descriptor()
         .unwrap();
@@ -834,40 +718,21 @@ fn finite_exchange_update_uses_the_same_created_descriptor_and_idempotent_receip
     let request = UpdateTask::try_new(
         novarocks_execution_types::testkit::task_operation_id(),
         descriptor.identity(),
-        vec![TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::FIRST,
+        TaskDomainUpdate::OpenExchangeEdges {
             edges: edges.clone(),
-        }],
+        },
     )
     .unwrap();
     let (receipt, applied) = actual.apply(&request).unwrap();
     assert!(applied);
-    assert_eq!(receipt.identity(), descriptor.identity());
-    assert_eq!(
-        receipt.domains(),
-        &[R::OpenExchangeEdges {
-            accepted_version: EdgeOpenVersion::FIRST,
-            opened: edges.clone(),
-            progression: P::Apply
-        }]
-    );
+    assert_eq!(receipt.receipt(), &R::OpenExchangeEdges { opened: edges });
     let (replay, applied) = actual.apply(&request).unwrap();
     assert!(!applied);
-    assert_eq!(
-        replay.domains(),
-        &[R::OpenExchangeEdges {
-            accepted_version: EdgeOpenVersion::FIRST,
-            opened: edges,
-            progression: P::Idempotent
-        }]
-    );
+    assert_eq!(replay.receipt(), receipt.receipt());
 }
-
 #[test]
 fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_domain() {
-    use novarocks_execution_types::{
-        DomainProgression as P, EdgeOpenVersion, ExchangeEdgeId, TaskDomainReceipt as R,
-    };
+    use novarocks_execution_types::{ExchangeEdgeId, TaskDomainReceipt as R};
     let descriptor = crate::task_execution::creation::tests::original_creation_seed()
         .descriptor()
         .unwrap();
@@ -876,88 +741,43 @@ fn finite_exchange_update_rejects_foreign_members_without_partially_opening_a_do
     let foreign = ExchangeEdgeId::new(u32::MAX).unwrap();
     assert!(descriptor.topology().edge(foreign).is_none());
     let mut actual = ScriptedExchangeUpdates::new(descriptor.clone());
-    let bad = UpdateTask::try_new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        descriptor.identity(),
-        vec![
-            TaskDomainUpdate::OpenExchangeEdges {
-                version: EdgeOpenVersion::FIRST,
-                edges: edges.clone(),
-            },
-            TaskDomainUpdate::CloseExchangeDestination {
-                version: DomainVersion::FIRST,
-                edge: foreign,
-                destination: descriptor.identity(),
-            },
-        ],
-    )
-    .unwrap();
-    assert_eq!(
-        actual.apply(&bad).unwrap_err().code(),
-        tonic::Code::FailedPrecondition
-    );
-    let valid = UpdateTask::try_new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        descriptor.identity(),
-        vec![TaskDomainUpdate::OpenExchangeEdges {
-            version: EdgeOpenVersion::FIRST,
-            edges: edges.clone(),
-        }],
-    )
-    .unwrap();
-    let (receipt, applied) = actual.apply(&valid).unwrap();
-    assert!(
-        applied,
-        "the rejected multi-domain request did not open its first domain"
-    );
-    assert_eq!(
-        receipt.domains(),
-        &[R::OpenExchangeEdges {
-            accepted_version: EdgeOpenVersion::FIRST,
-            opened: edges,
-            progression: P::Apply
-        }]
-    );
-    let domain = TaskDomainUpdate::CloseExchangeDestination {
-        version: DomainVersion::FIRST,
-        edge: foreign,
-        destination: descriptor.identity(),
+    let request = |domain| {
+        UpdateTask::try_new(
+            novarocks_execution_types::testkit::task_operation_id(),
+            descriptor.identity(),
+            domain,
+        )
+        .unwrap()
     };
-    let bad = UpdateTask::try_new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        descriptor.identity(),
-        vec![domain],
-    )
-    .unwrap();
+    let bad = request(TaskDomainUpdate::OpenExchangeEdges {
+        edges: vec![edges[0], foreign],
+    });
     assert!(actual.apply(&bad).is_err());
+    assert!(actual.opened.is_empty());
+    let valid = request(TaskDomainUpdate::OpenExchangeEdges {
+        edges: edges.clone(),
+    });
+    let (receipt, applied) = actual.apply(&valid).unwrap();
+    assert!(applied);
+    assert_eq!(receipt.receipt(), &R::OpenExchangeEdges { opened: edges });
     let original = descriptor.topology().outbound().first().unwrap();
     let member = original.destinations().first().unwrap().task();
-    let close = UpdateTask::try_new(
-        novarocks_execution_types::testkit::task_operation_id(),
-        descriptor.identity(),
-        vec![TaskDomainUpdate::CloseExchangeDestination {
-            version: DomainVersion::FIRST,
-            edge: original.edge_id(),
-            destination: member,
-        }],
-    )
-    .unwrap();
+    let destinations = vec![(original.edge_id(), member)];
+    let bad = request(TaskDomainUpdate::CloseExchangeDestination {
+        destinations: vec![destinations[0], (foreign, member)],
+    });
+    assert!(actual.apply(&bad).is_err());
+    assert!(actual.closed.is_empty());
+    let close = request(TaskDomainUpdate::CloseExchangeDestination {
+        destinations: destinations.clone(),
+    });
     let (receipt, applied) = actual.apply(&close).unwrap();
     assert!(applied);
     assert_eq!(
-        receipt.domains(),
-        &[R::CloseExchangeDestination {
-            accepted_version: DomainVersion::FIRST,
-            progression: P::Apply
-        }]
+        receipt.receipt(),
+        &R::CloseExchangeDestination { destinations }
     );
     let (replay, applied) = actual.apply(&close).unwrap();
     assert!(!applied);
-    assert_eq!(
-        replay.domains(),
-        &[R::CloseExchangeDestination {
-            accepted_version: DomainVersion::FIRST,
-            progression: P::Idempotent
-        }]
-    );
+    assert_eq!(replay.receipt(), receipt.receipt());
 }

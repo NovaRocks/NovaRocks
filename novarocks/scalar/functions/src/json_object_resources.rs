@@ -242,7 +242,6 @@ impl ChildrenGeometry {
         }
     }
 }
-const GROWTH_REQUESTS: usize = usize::BITS as usize + 2;
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub(crate) struct AllocationGeometry {
     pub(crate) requests: usize,
@@ -264,103 +263,39 @@ impl AllocationGeometry {
             peak_bytes: add(self.peak_bytes, other.peak_bytes)?,
         })
     }
-    fn growing(demand: usize, initial: usize, minimum: usize) -> Result<Self, KernelFailure> {
-        let capacity = add(add(initial, mul(demand, 2)?)?, minimum)?;
-        Ok(Self {
-            requests: GROWTH_REQUESTS,
-            requested_bytes: mul(GROWTH_REQUESTS, capacity)?,
-            peak_bytes: mul(capacity, 2)?,
-        })
+    fn buffer(demand: usize) -> Result<Self, KernelFailure> {
+        Layout::array::<u8>(demand).map_err(|_| KernelFailure::ResourceExhausted)?;
+        Ok(Self::exact(demand))
     }
 }
 fn quote_bytes(bytes: usize) -> Result<usize, KernelFailure> {
     add(mul(bytes, 6)?, 2)
 }
 fn quote_allocation(bytes: usize) -> Result<AllocationGeometry, KernelFailure> {
-    AllocationGeometry::growing(quote_bytes(bytes)?, 128, 8)
+    AllocationGeometry::buffer(quote_bytes(bytes)?)
 }
-fn field_envelope(fields: &[Layout], alignment: usize) -> Result<Layout, KernelFailure> {
-    let mut bytes = 0;
-    let mut alignment = alignment;
-    for field in fields {
-        bytes = add(bytes, add(field.size(), field.align() - 1)?)?;
-        alignment = alignment.max(field.align());
-    }
-    bytes = add(bytes, alignment - 1)?;
-    Layout::from_size_align(bytes, alignment)
-        .map(|layout| layout.pad_to_align())
-        .map_err(|_| KernelFailure::ResourceExhausted)
-}
-fn btree_node_bytes() -> Result<usize, KernelFailure> {
-    let leaf = field_envelope(
-        &[
-            Layout::new::<Option<std::ptr::NonNull<()>>>(),
-            Layout::new::<u16>(),
-            Layout::new::<u16>(),
-            Layout::array::<String>(11).map_err(|_| KernelFailure::ResourceExhausted)?,
-            Layout::array::<serde_json::Value>(11).map_err(|_| KernelFailure::ResourceExhausted)?,
-        ],
-        align_of::<(usize, u16, u16, [String; 11], [serde_json::Value; 11])>(),
-    )?;
-    Ok(field_envelope(
-        &[
-            leaf,
-            Layout::array::<std::ptr::NonNull<()>>(12)
-                .map_err(|_| KernelFailure::ResourceExhausted)?,
-        ],
-        leaf.align(),
-    )?
-    .size())
-}
-fn serde_error_bytes() -> Result<usize, KernelFailure> {
-    let alignment = align_of::<(Box<str>, std::io::Error)>();
-    let tag = Layout::from_size_align(alignment, alignment)
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    let code = field_envelope(
-        &[
-            tag,
-            Layout::new::<Box<str>>(),
-            Layout::new::<std::io::Error>(),
-        ],
-        alignment,
-    )?;
-    Ok(field_envelope(
-        &[code, Layout::new::<usize>(), Layout::new::<usize>()],
-        align_of::<(Box<str>, std::io::Error, usize)>(),
-    )?
-    .size())
-}
-
-/// JSONObject's direct parser/error-drop route, not PARSE_JSON's wrapper
-/// invoice. All numbers derive from the pinned original request families.
+/// Estimate the original serde parse and canonicalization from input bytes
+/// and inline values. Library allocations remain in the invoking scope.
 fn parser_geometry(bytes: usize) -> Result<(usize, AllocationGeometry), KernelFailure> {
     let nodes = add(bytes, 1)?;
-    let parses = add(bytes / "$serde_json::private::RawValue".len(), 1)?;
-    let parsed_nodes = mul(nodes, parses)?;
-    let copied = mul(bytes, parses)?;
     let mut result = AllocationGeometry {
-        requests: parsed_nodes,
-        requested_bytes: copied,
-        peak_bytes: copied,
+        requests: nodes,
+        requested_bytes: bytes,
+        peak_bytes: bytes,
     };
-    let tree_nodes = add(parsed_nodes, 2)?;
-    let trees = mul(tree_nodes, btree_node_bytes()?)?;
+    // A parsed object member contains a name and value. An array item
+    // contains only the value, so use the larger inline record per node.
+    let members = mul(nodes, size_of::<(String, serde_json::Value)>())?;
     result = result.plus(AllocationGeometry {
-        requests: tree_nodes,
-        requested_bytes: trees,
-        peak_bytes: trees,
+        requests: nodes,
+        requested_bytes: members,
+        peak_bytes: members,
     })?;
-    let arrays = mul(mul(parsed_nodes, 6)?, size_of::<serde_json::Value>())?;
+    // Parser scratch may coexist with the owned text of parsed values.
     result = result.plus(AllocationGeometry {
-        requests: mul(GROWTH_REQUESTS, parsed_nodes)?,
-        requested_bytes: mul(GROWTH_REQUESTS, arrays)?,
-        peak_bytes: mul(arrays, 2)?,
-    })?;
-    let scratch = add(mul(copied, 2)?, mul(parses, 16)?)?;
-    result = result.plus(AllocationGeometry {
-        requests: mul(GROWTH_REQUESTS, parses)?,
-        requested_bytes: mul(GROWTH_REQUESTS, scratch)?,
-        peak_bytes: mul(scratch, 2)?,
+        requests: 1,
+        requested_bytes: bytes,
+        peak_bytes: bytes,
     })?;
     let canonical = add(mul(bytes, 6)?, mul(nodes, 32)?)?;
     result = result.plus(AllocationGeometry {
@@ -368,32 +303,24 @@ fn parser_geometry(bytes: usize) -> Result<(usize, AllocationGeometry), KernelFa
         requested_bytes: mul(nodes, 24)?,
         peak_bytes: 24,
     })?;
-    result = result.plus(AllocationGeometry::growing(canonical, 0, 8)?)?;
-    let keys = mul(mul(nodes, 6)?, size_of::<&String>())?;
+    result = result.plus(AllocationGeometry::buffer(canonical)?)?;
+    let keys = mul(nodes, size_of::<&String>())?;
     result = result.plus(AllocationGeometry {
-        requests: mul(GROWTH_REQUESTS, nodes)?,
-        requested_bytes: mul(GROWTH_REQUESTS, keys)?,
-        peak_bytes: mul(keys, 2)?,
+        requests: nodes,
+        requested_bytes: keys,
+        peak_bytes: keys,
     })?;
-    let escaped = add(mul(nodes, 288)?, mul(bytes, 12)?)?;
-    let ancestors = add(nodes, 1)?;
-    let escaped_peak = mul(
-        add(
-            mul(ancestors, 136)?,
-            mul(add(mul(bytes, 6)?, mul(ancestors, 2)?)?, 2)?,
-        )?,
-        2,
-    )?;
+    // Each key or value can need quotes, with up to six bytes per escaped byte.
+    let escaped = add(mul(nodes, 2)?, mul(bytes, 6)?)?;
     result = result.plus(AllocationGeometry {
-        requests: mul(mul(GROWTH_REQUESTS, nodes)?, 2)?,
-        requested_bytes: mul(GROWTH_REQUESTS, escaped)?,
-        peak_bytes: escaped_peak,
+        requests: nodes,
+        requested_bytes: escaped,
+        peak_bytes: escaped,
     })?;
-    let error = serde_error_bytes()?;
     result = result.plus(AllocationGeometry {
-        requests: add(parsed_nodes, mul(parses, 12)?)?,
-        requested_bytes: add(mul(add(parsed_nodes, parses)?, error)?, mul(parses, 720)?)?,
-        peak_bytes: add(mul(error, 2)?, 720)?,
+        requests: 1,
+        requested_bytes: size_of::<serde_json::Error>(),
+        peak_bytes: size_of::<serde_json::Error>(),
     })?;
     // No outer invalid-input String: parse_value Err is dropped before fallback.
     Ok((canonical, result))
@@ -419,40 +346,14 @@ fn fragment_geometry(format: FormatGeometry, key: bool) -> Result<FragmentGeomet
             22,
             AllocationGeometry::exact(20).plus(quote_allocation(20)?)?,
         ),
-        Float => (
-            327,
-            AllocationGeometry {
-                requests: 7,
-                requested_bytes: 1307,
-                peak_bytes: 981,
-            },
-        ),
-        Date if key => (
-            13,
-            AllocationGeometry {
-                requests: 3,
-                requested_bytes: 37,
-                peak_bytes: 29,
-            },
-        ),
+        Float => (327, AllocationGeometry::exact(327)),
+        Date if key => (13, AllocationGeometry::exact(13)),
         Date => (
             quote_bytes(13)?,
-            AllocationGeometry {
-                requests: 3,
-                requested_bytes: 37,
-                peak_bytes: 29,
-            }
-            .plus(quote_allocation(13)?)?,
+            AllocationGeometry::exact(13).plus(quote_allocation(13)?)?,
         ),
         Decimal128 => (40, AllocationGeometry::exact(40)),
-        Decimal256 => (
-            78,
-            AllocationGeometry {
-                requests: 2,
-                requested_bytes: 86,
-                peak_bytes: 86,
-            },
-        ),
+        Decimal256 => (78, AllocationGeometry::exact(78)),
         Text { bytes } if key => (bytes, AllocationGeometry::exact(bytes)),
         Text { bytes } => {
             let (canonical, parse) = parser_geometry(bytes)?;
@@ -460,7 +361,7 @@ fn fragment_geometry(format: FormatGeometry, key: bool) -> Result<FragmentGeomet
         }
         Binary { bytes } => {
             let hex_bytes = mul(bytes, 2)?;
-            let copy = AllocationGeometry::exact(if bytes == 0 { 0 } else { hex_bytes.max(8) });
+            let copy = AllocationGeometry::exact(hex_bytes);
             if key {
                 (hex_bytes, copy)
             } else {
@@ -475,7 +376,7 @@ fn fragment_geometry(format: FormatGeometry, key: bool) -> Result<FragmentGeomet
         }
         Complex { inner_debug, .. } => (
             quote_bytes(inner_debug)?,
-            AllocationGeometry::growing(inner_debug, 0, 8)?.plus(quote_allocation(inner_debug)?)?,
+            AllocationGeometry::exact(inner_debug).plus(quote_allocation(inner_debug)?)?,
         ),
     };
     Ok(if key {
@@ -538,7 +439,7 @@ impl JsonObjectBatchResources {
                 }
             }
         }
-        allocations = allocations.plus(AllocationGeometry::growing(prefix, 1, 8)?)?;
+        allocations = allocations.plus(AllocationGeometry::buffer(prefix)?)?;
         self.text_bytes = add(self.text_bytes, prefix)?;
         self.row_peak = self.row_peak.max(allocations.peak_bytes);
         self.row_requests = add(self.row_requests, allocations.requests)?;
@@ -547,13 +448,13 @@ impl JsonObjectBatchResources {
     }
     #[cfg(test)]
     pub(crate) fn diagnostic_grant(&self) -> Result<usize, KernelFailure> {
-        let bytes = self.diagnostic_bytes.max(178);
-        mul(add(add(76, mul(bytes, 2)?)?, 8)?, 2)
+        Ok(self.diagnostic_geometry()?.peak_bytes)
     }
-    /// The original computation returns at most one complete Data String.
-    /// Its cumulative growth is separate from the opaque simultaneous stock.
+    /// Count at most one complete diagnostic in UTF-8 bytes.
     pub(crate) fn diagnostic_geometry(&self) -> Result<AllocationGeometry, KernelFailure> {
-        AllocationGeometry::growing(self.diagnostic_bytes.max(178), 76, 8)
+        let bytes = self.diagnostic_bytes.max(178);
+        Layout::array::<u8>(bytes).map_err(|_| KernelFailure::ResourceExhausted)?;
+        Ok(AllocationGeometry::exact(bytes))
     }
     /// Body and original Data destination only. Entry validation, the direct
     /// slot and actual host callbacks must be composed by their own authors.
@@ -581,45 +482,27 @@ impl JsonObjectBatchResources {
     /// Cumulative original requests are distinct from the simultaneous stock
     /// admitted by the opaque host. Typed headers keep their own exact author.
     fn body_geometry(&self, selected_rows: usize) -> Result<AllocationGeometry, KernelFailure> {
-        let offsets = mul(
-            add(add(1025, mul(add(selected_rows, 1)?, 2)?)?, 4)?,
-            size_of::<i32>(),
-        )?;
-        let values = add(add(1024, mul(self.text_bytes, 2)?)?, 8)?;
-        let validity = add(128, mul(add(add(selected_rows, 7)? / 8, 63)?, 2)?)?;
-        let payload = add(add(offsets, values)?, validity)?;
-        let word = size_of::<usize>();
+        let offsets = AllocationGeometry::buffer(mul(add(selected_rows, 1)?, size_of::<i32>())?)?;
+        let values = AllocationGeometry::buffer(self.text_bytes)?;
+        let validity = AllocationGeometry::buffer(selected_rows.div_ceil(8))?;
+        let builder = offsets.plus(values)?.plus(validity)?;
+        let payload = builder.peak_bytes;
         let buffer = size_of::<arrow_buffer::Buffer>();
-        let array_arc = field_envelope(
-            &[
-                Layout::new::<usize>(),
-                Layout::new::<usize>(),
-                Layout::new::<StringArray>(),
-            ],
-            align_of::<StringArray>(),
-        )?
-        .size();
-        let bytes_arc = mul(word, 8)?;
-        let custodian_arc = mul(word, 3)?;
-        let group = add(size_of::<arrow_data::ArrayData>(), mul(word, 7)?)?;
-        let finish = add(
+        let array_body = size_of::<StringArray>();
+        let original = array_body;
+        let finish_bytes = add(original, add(mul(buffer, 2)?, size_of::<i32>())?)?;
+        let custody_bytes = add(
             add(
-                add(add(mul(payload, 2)?, self.row_peak)?, mul(bytes_arc, 3)?)?,
-                16,
+                mul(buffer, 6)?,
+                crate::arrow_result_custody::opaque_result_group_bytes(),
             )?,
-            add(mul(buffer, 4)?, array_arc)?,
+            add(
+                mul(crate::arrow_result_custody::custom_buffer_metadata(), 3)?,
+                array_body,
+            )?,
         )?;
-        let mut custody = payload;
-        for part in [
-            mul(bytes_arc, 3)?,
-            array_arc,
-            group,
-            mul(add(custodian_arc, bytes_arc)?, 3)?,
-            mul(buffer, 6)?,
-            array_arc,
-        ] {
-            custody = add(custody, part)?;
-        }
+        let finish = add(add(payload, self.row_peak)?, finish_bytes)?;
+        let custody = add(add(payload, original)?, custody_bytes)?;
         let retained = add(
             add(payload, size_of::<StringArray>())?,
             crate::arrow_result_custody::custody_typed_node_metadata_upper_bound(
@@ -630,18 +513,10 @@ impl JsonObjectBatchResources {
             )?,
         )?;
         let cause_bytes = mul(crate::MAX_ROW_ERROR_MESSAGE_BYTES, 2)?;
-        let finish_bytes = add(
-            add(mul(bytes_arc, 3)?, mul(buffer, 4)?)?,
-            add(16, array_arc)?,
-        )?;
-        let custody_bytes = add(
-            add(mul(buffer, 6)?, group)?,
-            add(mul(add(custodian_arc, bytes_arc)?, 3)?, array_arc)?,
-        )?;
         Ok(AllocationGeometry {
-            requests: add(add(self.row_requests, mul(GROWTH_REQUESTS, 3)?)?, 19)?,
+            requests: add(add(self.row_requests, builder.requests)?, 16)?,
             requested_bytes: add(
-                add(self.row_requested_bytes, mul(GROWTH_REQUESTS, payload)?)?,
+                add(self.row_requested_bytes, builder.requested_bytes)?,
                 add(add(finish_bytes, custody_bytes)?, cause_bytes)?,
             )?,
             peak_bytes: add(finish.max(custody).max(retained), cause_bytes)?,
@@ -650,5 +525,4 @@ impl JsonObjectBatchResources {
 }
 
 #[cfg(test)]
-#[path = "json_object_resources_tests.rs"]
 mod tests;

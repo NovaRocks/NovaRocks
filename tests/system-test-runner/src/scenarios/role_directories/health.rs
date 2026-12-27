@@ -97,8 +97,17 @@ impl Scenario for RoleHealthTrino484 {
         declaration
     }
 
-    fn check_static_run_inputs(&self, cluster_size: usize) -> Result<()> {
-        self.0.check_static_run_inputs(cluster_size)
+    fn check_static_run_inputs(&self, _: usize) -> Result<()> {
+        let roles = super::read_role_publication()
+            .context("published role directories and read-only mounts")?
+            .roles;
+        for directory in std::iter::once(&roles.coordinator).chain(&roles.backends) {
+            ensure!(
+                read_only_mount(directory)?,
+                "role health requires read-only coordinator and worker role directories"
+            );
+        }
+        Ok(())
     }
 
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
@@ -128,18 +137,20 @@ impl Scenario for RoleHealthTrino484 {
             prepared,
             &prepared.root,
             "declared-reference-image",
-            &["image", "inspect", "--format", "{{.Id}}", &declared.alias],
+            &[
+                "image",
+                "inspect",
+                "--format",
+                "{{.Id}}",
+                declared.bound_id()?,
+            ],
             false,
         )?;
         let image = check_command(&image_observation, "resolve the actual reference image")?
             .trim()
             .to_owned();
         ensure!(
-            super::valid_image_id(&image)
-                && declared
-                    .image_id
-                    .as_ref()
-                    .is_none_or(|expected| expected == &image),
+            super::valid_image_id(&image) && declared.bound_id()? == image,
             "reference image ID does not match the supplied binding",
         );
         let versions = observed_versions(context)?;

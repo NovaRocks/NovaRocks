@@ -20,8 +20,7 @@
 use std::{alloc::Layout, sync::Arc};
 
 use novarocks_functions::{
-    CallEffectInput, MAX_CALL_EFFECT_ARGUMENTS, PureCallSpecialization, PureKernelAbi,
-    ScopedRelationalEffects,
+    CallEffectInput, PureCallSpecialization, PureKernelAbi, ScopedRelationalEffects,
 };
 use novarocks_physical_plan::{
     AggregateCall, Fragment, FrozenPhysicalCall, PhysicalCallSite, PhysicalNode,
@@ -43,7 +42,6 @@ use super::{
 use crate::compiler::SqlFunctionCatalog;
 
 #[cfg(test)]
-#[path = "physical_aggregate_occurrences_tests.rs"]
 mod tests;
 
 #[derive(Debug)]
@@ -112,7 +110,7 @@ pub(crate) struct FreshPhysicalAggregateOccurrence {
 /// call effects come only from fresh preparation with the same selected Arc.
 ///
 /// Complete same-snapshot topology/static/all-definition and physical phase/
-/// sequence/output gates remain caller obligations. Caller admission covers
+/// output gates remain caller obligations. Caller admission covers
 /// source backing, temporary argument-use storage, delegated root lookups,
 /// metadata/options/effect clones and retained owner preparation. This is not
 /// a new wallet or a formal MEM request/grant. The caller owns entry and the
@@ -169,9 +167,7 @@ pub(crate) fn prepare_physical_aggregate_occurrence_observed(
         .len()
         .checked_add(input.source.order_by.len());
     work.step()?;
-    let channel_count = channel_count
-        .filter(|&count| count <= MAX_CALL_EFFECT_ARGUMENTS)
-        .ok_or(CompileControlError::ResourceExhausted)?;
+    let channel_count = channel_count.ok_or(CompileControlError::ResourceExhausted)?;
     let complete = channel_count == input.request.request().arguments.len()
         && input.source.arguments.len() == input.request.request().logical_argument_count;
     work.step()?;
@@ -378,7 +374,7 @@ pub(crate) fn prepare_physical_aggregate_merge_occurrence_observed(
             "aggregate state parameter has no actual node unit",
         ),
     )?;
-    let (state_use, children) = relational_root_effects_observed(
+    let (state_use, mut children) = relational_root_effects_observed(
         unit,
         input.request.state_root(),
         input
@@ -388,6 +384,19 @@ pub(crate) fn prepare_physical_aggregate_merge_occurrence_observed(
             ))?,
         work,
     )?;
+    for &root in &input.request.source().arguments[1..] {
+        let (_, effects) = relational_root_effects_observed(
+            unit,
+            root,
+            input
+                .child_effects
+                .ok_or(PhysicalAggregateOccurrenceError::InvalidSource(
+                    "missing callback summaries",
+                ))?,
+            work,
+        )?;
+        children = children.join(effects);
+    }
     let invocation = unit.control_flow().uses().get(&state_use);
     work.step()?;
     let state_context = invocation
@@ -438,7 +447,3 @@ pub(crate) fn prepare_physical_aggregate_merge_occurrence_observed(
         preparation,
     })
 }
-
-#[cfg(test)]
-#[path = "physical_aggregate_merge_tests.rs"]
-mod merge_tests;

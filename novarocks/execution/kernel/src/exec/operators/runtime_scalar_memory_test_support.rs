@@ -39,7 +39,7 @@ use novarocks_functions::{EvaluatedArgument, ScalarEvaluationInstance, SelectedV
 use novarocks_local_program::{LocalProgram, ProgramRootRef};
 use std::{convert::Infallible, sync::Arc};
 
-fn task_state(
+pub fn task_state(
     runtime: Arc<ExecutionRuntime>,
     task: TaskIdentity,
     memory: Option<QueryMemoryBinding>,
@@ -48,8 +48,7 @@ fn task_state(
         query_options: None,
         query_id: Some(task.query_execution_id().query_id()),
         task_key: None,
-        instance_ordinal: None,
-        mem_tracker: None,
+
         runtime_filter_session: None,
         execution_runtime: Some(runtime),
         query_memory: memory,
@@ -67,6 +66,45 @@ fn control(state: &RuntimeState) -> RuntimeKernelControl {
     control
 }
 
+/// Borrow the actual evaluation control and host independently of the
+/// caller's frame. Reusing a frame must preserve its original allocator.
+pub struct RuntimeScalarControlForTest(RuntimeKernelControl);
+
+impl RuntimeScalarControlForTest {
+    pub fn new(
+        memory: Option<QueryMemoryBinding>,
+        probe: Option<Arc<crate::runtime::layout_probe::LayoutProbe>>,
+    ) -> Self {
+        let state = RuntimeState::default().with_query_memory(memory);
+        let mut control = control(&state);
+        if let Some(probe) = probe {
+            control.observe_allocations(probe);
+        }
+        Self(control)
+    }
+
+    pub fn control(&self) -> &dyn novarocks_functions::KernelEvaluationControl {
+        &self.0
+    }
+
+    pub fn allocator(&self) -> Option<Arc<dyn novarocks_functions::AggregateStateAllocator>> {
+        self.0.allocator()
+    }
+
+    pub fn scope(&self) -> impl novarocks_expression::ScalarCallHost<Refusal = Infallible> + '_ {
+        RuntimeScalarMemoryScope::new(&self.0)
+    }
+
+    pub fn evaluate_all(
+        &self,
+        instance: &mut CompiledExpressionInstance,
+        site: ProgramRootRef,
+        input: &RecordBatch,
+    ) -> ExecutionResult<ArrayRef> {
+        evaluate_all(instance, site, input, &self.0)
+    }
+}
+
 /// Executes the original production common helper and its single Frame.
 pub struct RuntimeScalarFrameForTest {
     instance: CompiledExpressionInstance,
@@ -75,7 +113,7 @@ pub struct RuntimeScalarFrameForTest {
     _state: Arc<RuntimeState>,
 }
 impl RuntimeScalarFrameForTest {
-    /// Borrow the tracker already created by this exact task state. The
+    /// Create the allocation host once on this Task. The
     /// original Frame caches the same host Arc used for instance birth.
     pub fn try_new_with_allocation_host(
         program: Arc<LocalProgram>,
@@ -85,12 +123,7 @@ impl RuntimeScalarFrameForTest {
         memory: Option<QueryMemoryBinding>,
     ) -> ExecutionResult<Self> {
         let state = task_state(runtime, task, memory)?;
-        let mut control = control(&state);
-        control.bind_mem_tracker(
-            state
-                .mem_tracker()
-                .ok_or_else(|| fixture_failure("task state has no actual allocation tracker"))?,
-        );
+        let control = control(&state);
         let unit = program.unit(site.unit).ok_or_else(|| {
             fixture_failure("frame fixture has no actual compiled expression unit")
         })?;
@@ -170,14 +203,7 @@ impl RuntimeScalarWrapperForTest {
         use_allocation_host: bool,
     ) -> ExecutionResult<Self> {
         let state = task_state(runtime, task, memory)?;
-        let mut control = control(&state);
-        if use_allocation_host {
-            control.bind_mem_tracker(
-                state.mem_tracker().ok_or_else(|| {
-                    fixture_failure("task state has no actual allocation tracker")
-                })?,
-            );
-        }
+        let control = control(&state);
         let unit = program
             .unit(site.unit)
             .ok_or_else(|| fixture_failure("wrapper fixture has no scalar occurrence"))?;
@@ -200,8 +226,14 @@ impl RuntimeScalarWrapperForTest {
                 "wrapper fixture scalar source is uncovered",
             ));
         }
-        let instance =
-            ScalarEvaluationInstance::instantiate_with_allocator(prepared, control.allocator())?;
+        let instance = ScalarEvaluationInstance::instantiate_with_allocator(
+            prepared,
+            if use_allocation_host {
+                control.allocator()
+            } else {
+                None
+            },
+        )?;
         Ok(Self {
             instance,
             control,

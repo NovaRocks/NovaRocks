@@ -351,7 +351,6 @@ fn complete_repeat_node_matches_independent_wire_and_real_builder_structure() {
                 max: 1,
                 requires_power_of_two: false,
             },
-            p::PlanLimits::FROZEN,
             &control,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -385,7 +384,6 @@ fn complete_repeat_node_matches_independent_wire_and_real_builder_structure() {
                     max: 1,
                     requires_power_of_two: false,
                 },
-                p::PlanLimits::FROZEN,
                 &control,
                 novarocks_physical_plan::StagePlacementPolicy::Singleton,
             )
@@ -1014,5 +1012,4 @@ fn original_repeat_envelope_trace_remains_exact_after_shared_author_extraction()
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;

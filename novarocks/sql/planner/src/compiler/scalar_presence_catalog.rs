@@ -175,6 +175,13 @@ impl ScalarPresenceCatalog {
     }
 }
 impl SqlFunctionCatalog for ScalarPresenceCatalog {
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        match &self.installed {
+            Some(installed) => installed.metadata().name_diagnostic(name),
+            None => self.original.name_diagnostic(name),
+        }
+    }
+
     fn session_scalar(&self, name: &str) -> Option<&novarocks_functions::SessionScalar> {
         match &self.installed {
             Some(installed) => installed.metadata().session_scalar(name),
@@ -405,18 +412,16 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
         self.original.begin_higher_order_binding(
             name,
-            ordinary_ordinal,
             ordinary,
             lambda_ordinal,
-            lambda_arity,
+            lambda_arities,
             control,
         )
     }
@@ -589,7 +594,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     }
     fn resolve_distinct_aggregate(
         &self,
-        aggregate: novarocks_functions::aggregate_types::DistinctAggregate,
+        name: &str,
         request: novarocks_functions::FunctionBindingRequest<'_>,
         control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<
@@ -598,7 +603,7 @@ impl SqlFunctionCatalog for ScalarPresenceCatalog {
     > {
         let binding = self
             .original
-            .resolve_distinct_aggregate(aggregate, request, control)?;
+            .resolve_distinct_aggregate(name, request, control)?;
         self.admit(binding, request.arguments, control)
     }
     fn resolve_aggregate_binding(

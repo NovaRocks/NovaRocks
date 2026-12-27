@@ -15,37 +15,29 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod backend;
 mod binding_receipt;
 mod command;
 mod execution;
-mod internal_result;
 mod local_owned;
 mod local_result;
 mod local_result_buffer;
-mod plan_scheduling;
 pub(crate) mod result;
-mod root_delivery;
-mod statement;
-mod worker_topology;
 
-pub use backend::*;
 pub use binding_receipt::*;
 pub use command::*;
 pub use execution::*;
-pub use internal_result::*;
 pub use local_owned::*;
 pub use local_result::*;
 pub use local_result_buffer::{LocalResultBuffer, PreparedLocalArrow};
-pub use plan_scheduling::*;
+pub use novarocks_coordination::delivery::{
+    InternalComputationConsumer, InternalConsumerFuture, StatementBackendHealthFailure,
+};
+pub use novarocks_coordination::execution::backend::*;
 pub use result::*;
-pub use root_delivery::*;
-pub use statement::*;
-pub use worker_topology::*;
 
 pub use crate::execution_error::{
     ExecutionFailureInput, ExecutionFailurePresentation, ExecutionFailureSite,
 };
 
-pub mod logical_runtime;
 pub use logical_runtime::*;
+pub use novarocks_coordination::execution::logical_runtime;

@@ -17,7 +17,7 @@
 
 //! Iceberg's four directional connector-write codec facets.
 //!
-//! This is the only Iceberg module that turns the provider-private write wire
+//! This is the only Iceberg module that turns the connector-private write wire
 //! payload into an Iceberg write domain value, or the reverse. Each facet holds
 //! the [`IcebergWriteAdapter`] of one exact catalog generation and delegates
 //! value projection to the same capability-free [`IcebergWriteValueCodec`], so:
@@ -33,7 +33,7 @@
 //! structurally an Iceberg write value. Iceberg's deeper cross-field rules live
 //! in the domain constructors, so every decode below routes through `try_new*`
 //! rather than assembling a struct field by field. Building one by hand would
-//! let a wire value exist that the provider's own rules would have rejected —
+//! let a wire value exist that the connector's own rules would have rejected —
 //! for example a Puffin writer carrying a Parquet row-group size, or a merge
 //! target frozen against another snapshot — and nothing downstream would ever
 //! catch it.
@@ -53,11 +53,10 @@ use novarocks_connector_api::connector::{
     ConnectorPrivateEncoder, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
     ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder,
 };
-use novarocks_connector_types::MAX_CONNECTOR_WRITER_HANDLE_BYTES;
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError,
-    ConnectorErrorKind, ConnectorFieldPath,
+    ConnectorEncodedPayload, ConnectorEnvelopeHeader, ConnectorError, ConnectorErrorKind,
+    ConnectorFieldPath,
 };
 use novarocks_rpc_codec::connector_write::ConnectorWriteCodecError;
 use novarocks_rpc_codec::{FieldPath, ProtocolError, ProtocolErrorKind};
@@ -164,7 +163,7 @@ struct IcebergWriteCodec {
 impl IcebergWriteCodec {
     fn new(adapter: IcebergWriteAdapter) -> Self {
         let values = IcebergWriteValueCodec::new(Arc::<str>::from(
-            adapter.binding().descriptor().instance_id.as_str(),
+            adapter.binding().catalog_handle().catalog_name().as_str(),
         ));
         Self { adapter, values }
     }
@@ -176,7 +175,7 @@ impl IcebergWriteCodec {
     ) -> Result<(), ConnectorCodecError> {
         let binding = self.adapter.binding();
         context.expected_header().validate_expected(
-            &binding.descriptor().provider_id,
+            binding.connector_name(),
             binding.catalog_handle(),
             category,
         )
@@ -185,7 +184,7 @@ impl IcebergWriteCodec {
     fn envelope_header(&self, category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         let binding = self.adapter.binding();
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         )
@@ -200,7 +199,7 @@ impl IcebergWriteCodec {
     }
 }
 
-/// The single provider-private DTO/domain projector, independent of catalog
+/// The single connector-private DTO/domain projector, independent of catalog
 /// runtime bindings. The owner identifies diagnostics only; callers retain
 /// responsibility for envelope admission and raw-wire structural validation.
 #[derive(Clone)]
@@ -209,17 +208,6 @@ pub(crate) struct IcebergWriteValueCodec {
 }
 
 impl IcebergWriteValueCodec {
-    pub(crate) fn decode_limits(max_bytes: usize) -> ConnectorDecodeLimits {
-        ConnectorDecodeLimits::try_new(
-            max_bytes,
-            max_bytes,
-            max_bytes,
-            1_000_000,
-            novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
-        )
-        .expect("Iceberg write decode limits are finite and non-zero")
-    }
-
     pub(crate) fn new(owner: impl Into<Arc<str>>) -> Self {
         Self {
             owner: owner.into(),
@@ -230,7 +218,7 @@ impl IcebergWriteValueCodec {
         ConnectorWriteCodecError::invalid(&self.owner, path, detail)
     }
 
-    /// Surface a provider constructor's own refusal verbatim, at the field it
+    /// Surface a connector constructor's own refusal verbatim, at the field it
     /// belongs to.
     ///
     /// `CorruptData` means two facts that each look legal alone contradict each
@@ -248,7 +236,7 @@ impl IcebergWriteValueCodec {
 
     /// A required message the carrier did not carry.
     ///
-    /// `ValidatedWriterHandle` / `ValidatedCommitFragment` already prove every
+    /// The envelope and fragment decoders already prove every
     /// one of these is present, so reaching here means the two layers disagree.
     /// That is still an error rather than an `expect`: a decoder must not be
     /// the thing that panics on a carrier.
@@ -1567,20 +1555,11 @@ impl ConnectorWriteHandleWireEncoder for IcebergWriteHandleEncoder {
 
 impl ConnectorPrivateEncoder<IcebergWriterHandle> for IcebergWriteHandleEncoder {
     fn encode_private(&self, handle: &IcebergWriterHandle) -> Result<Bytes, ConnectorCodecError> {
-        let bytes = self
-            .0
+        self.0
             .values
             .encode_writer_handle_value(handle)
             .map(|value| Bytes::from(value.encode_to_vec()))
-            .map_err(spi_codec_error)?;
-        if bytes.len() > MAX_CONNECTOR_WRITER_HANDLE_BYTES {
-            return Err(ConnectorCodecError::new(
-                ConnectorFieldPath::root("writer_handle").field("iceberg"),
-                ConnectorCodecErrorKind::Capacity,
-                "Iceberg writer handle exceeds its hard byte limit",
-            ));
-        }
-        Ok(bytes)
+            .map_err(spi_codec_error)
     }
 }
 
@@ -1602,8 +1581,8 @@ impl ConnectorWriteHandleWireDecoder for IcebergWriteHandleDecoder {
         &self,
         envelope: &ConnectorEncodedPayload,
     ) -> Result<ConnectorWriterHandle, ConnectorCodecError> {
-        let mut ledger = ConnectorDecodeLedger::new(IcebergWriteValueCodec::decode_limits(
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
+        let mut ledger = ConnectorDecodeLedger::new(crate::wire::write::writer_decode_limits(
+            envelope.payload().len(),
         ));
         let mut context = ConnectorDecodeContext::new(envelope.header(), &mut ledger);
         let value = self.decode_private(envelope.payload(), &mut context)?;
@@ -1828,7 +1807,7 @@ fn move_metrics(metrics: IcebergArtifactMetrics) -> dto::IcebergArtifactMetrics 
 }
 
 /// Frozen private decode environment for entries already admitted by this
-/// exact generation. It owns no live adapter, provider session or I/O.
+/// exact generation. It owns no live adapter, connector session or I/O.
 pub(crate) struct CompactFragmentCodec {
     header: ConnectorEnvelopeHeader,
     values: IcebergWriteValueCodec,
@@ -1866,7 +1845,7 @@ fn decode_domain_fragment(
     context: &mut ConnectorDecodeContext<'_>,
     author: &ConnectorPayloadRetentionGuard,
 ) -> Result<(IcebergCommitFragment, usize, ConnectorPayloadRetentionGuard), ConnectorCodecError> {
-    // Reserve separately for the provider graph while the shared structural
+    // Reserve separately for the connector graph while the shared structural
     // DTO is live. The wire's container proof also covers its owned copies.
     let bytes = context
         .ledger()
@@ -2007,7 +1986,7 @@ mod tests {
         for original in [known, unknown, unsupported] {
             let fact = original.failure_fact();
             let protocol = novarocks_rpc_codec::ProtocolError::from_domain(
-                novarocks_rpc_codec::FieldPath::root("provider_payload").index(7),
+                novarocks_rpc_codec::FieldPath::root("connector_payload").index(7),
                 original.clone(),
             );
             let returned = super::spi_codec_error(
@@ -2016,7 +1995,7 @@ mod tests {
                 ),
             );
             assert_eq!(returned.failure_fact(), fact);
-            assert_eq!(returned.path().to_string(), "provider_payload[7]");
+            assert_eq!(returned.path().to_string(), "connector_payload[7]");
             assert!(returned.compile_control_error().is_none());
             let shared = std::error::Error::source(&returned)
                 .unwrap()
@@ -2048,11 +2027,11 @@ mod tests {
         use novarocks_failure_types::{FailureProjection, SharedFailureCause};
         let original = novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::CorruptData,
-            "provider data refused",
+            "connector data refused",
         );
         let fact = original.failure_fact();
         let protocol = novarocks_rpc_codec::ProtocolError::from_domain(
-            novarocks_rpc_codec::FieldPath::root("provider_payload").index(7),
+            novarocks_rpc_codec::FieldPath::root("connector_payload").index(7),
             original.clone(),
         );
         let error = super::spi_codec_error(
@@ -2065,7 +2044,7 @@ mod tests {
             novarocks_connector_types::ConnectorCodecErrorKind::Domain(_)
         ));
         assert!(error.compile_control_error().is_none());
-        assert_eq!(error.path().to_string(), "provider_payload[7]");
+        assert_eq!(error.path().to_string(), "connector_payload[7]");
         assert_eq!(error.failure_fact(), fact);
         let shared = std::error::Error::source(&error)
             .unwrap()
@@ -2086,7 +2065,7 @@ mod tests {
             CompileControlError::ResourceExhausted,
         ] {
             let protocol = novarocks_rpc_codec::ProtocolError::new(
-                novarocks_rpc_codec::FieldPath::root("provider_payload").index(7),
+                novarocks_rpc_codec::FieldPath::root("connector_payload").index(7),
                 novarocks_rpc_codec::ProtocolErrorKind::CompileControl(cause.clone()),
                 cause.to_string(),
             );
@@ -2096,7 +2075,7 @@ mod tests {
                 ),
             );
             assert_eq!(error.compile_control_error(), Some(&cause));
-            assert_eq!(error.path().to_string(), "provider_payload[7]");
+            assert_eq!(error.path().to_string(), "connector_payload[7]");
             assert_eq!(
                 std::error::Error::source(&error)
                     .unwrap()
@@ -2108,16 +2087,14 @@ mod tests {
     use super::*;
     use novarocks_connector_api::connector::ConnectorDecodeContext;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorDecodeLedger, ConnectorDecodeLimits,
-        ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorDecodeLedger, ConnectorDecodeLimits,
+        ConnectorEnvelopeHeader, ConnectorName,
     };
     use novarocks_proto::connector_write as public_dto;
     use novarocks_rpc_codec::ProtocolErrorKind;
     use novarocks_rpc_codec::connector_common::encode_connector_payload_message;
     use novarocks_rpc_codec::connector_write::{
-        ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ConnectorWriteHandleDecoder,
-        ConnectorWriteHandleEncoder, ValidatedCommitFragment, ValidatedWriterHandle,
+        ConnectorWriteFragmentDecoder, ConnectorWriteFragmentEncoder, ValidatedCommitFragment,
     };
 
     use crate::commit::write_stack::runtime::build_write_adapter;
@@ -2126,14 +2103,11 @@ mod tests {
     };
 
     fn adapter(catalog: &str, version: u8) -> IcebergWriteAdapter {
-        let instance_id = ConnectorInstanceId::parse(catalog).expect("instance id");
-        build_write_adapter(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).expect("provider id"),
-                instance_id: instance_id.clone(),
-            },
-            CatalogHandle::new(instance_id, CatalogVersion::from_bytes([version; 32])),
-        )
+        let catalog_name = CatalogName::parse(catalog).expect("catalog name");
+        build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([version; 32])),
+            ConnectorName::parse(crate::CONNECTOR_NAME).expect("connector name"),
+        ))
     }
 
     struct Facets {
@@ -2161,9 +2135,9 @@ mod tests {
         category: ConnectorCodecCategory,
     ) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse(crate::PROVIDER_ID).expect("provider id"),
+            ConnectorName::parse(crate::CONNECTOR_NAME).expect("connector name"),
             CatalogHandle::new(
-                ConnectorInstanceId::parse(catalog).expect("catalog id"),
+                CatalogName::parse(catalog).expect("catalog id"),
                 CatalogVersion::from_bytes([version; 32]),
             ),
             category,
@@ -2172,10 +2146,10 @@ mod tests {
 
     fn private_limits() -> ConnectorDecodeLimits {
         ConnectorDecodeLimits::try_new(
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-            MAX_CONNECTOR_WRITER_HANDLE_BYTES,
-            1_000_000,
+            usize::MAX,
+            usize::MAX,
+            usize::MAX,
+            usize::MAX,
             novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
         )
         .expect("private codec limits")
@@ -2369,41 +2343,31 @@ mod tests {
         )
     }
 
-    fn parse_handle(raw: public_dto::ConnectorWriterHandle) -> ValidatedWriterHandle {
-        ValidatedWriterHandle::parse(raw, FieldPath::root("writer_handle"))
-            .expect("the encoder produces a structurally valid carrier")
-    }
-
     fn parse_fragment(raw: public_dto::ConnectorCommitFragment) -> ValidatedCommitFragment {
         ValidatedCommitFragment::parse(raw, FieldPath::root("commit_fragment"))
             .expect("the encoder produces a structurally valid carrier")
     }
 
     fn mutate_private_handle(
-        raw: public_dto::ConnectorWriterHandle,
+        raw: ConnectorEncodedPayload,
         mutate: impl FnOnce(&mut dto::IcebergWriterHandle),
-    ) -> public_dto::ConnectorWriterHandle {
-        let envelope = parse_handle(raw).into_provider_payload();
-        let (header, payload) = envelope.into_parts();
+    ) -> ConnectorEncodedPayload {
+        let (header, payload) = raw.into_parts();
         let mut private = dto::IcebergWriterHandle::decode(payload).expect("private handle");
         mutate(&mut private);
-        public_dto::ConnectorWriterHandle {
-            provider_payload: Some(encode_connector_payload_message(
-                &ConnectorEncodedPayload::new(header, Bytes::from(private.encode_to_vec())),
-            )),
-        }
+        ConnectorEncodedPayload::new(header, Bytes::from(private.encode_to_vec()))
     }
 
     fn mutate_private_fragment(
         raw: public_dto::ConnectorCommitFragment,
         mutate: impl FnOnce(&mut dto::IcebergCommitFragment),
     ) -> public_dto::ConnectorCommitFragment {
-        let envelope = parse_fragment(raw).into_provider_payload();
+        let envelope = parse_fragment(raw).into_connector_payload();
         let (header, payload) = envelope.into_parts();
         let mut private = dto::IcebergCommitFragment::decode(payload).expect("private fragment");
         mutate(&mut private);
         public_dto::ConnectorCommitFragment {
-            provider_payload: Some(encode_connector_payload_message(
+            connector_payload: Some(encode_connector_payload_message(
                 &ConnectorEncodedPayload::new(header, Bytes::from(private.encode_to_vec())),
             )),
         }
@@ -2584,11 +2548,11 @@ mod tests {
         );
     }
 
-    fn assert_public_provider_error_path(error: &ConnectorWriteCodecError, private_path: &str) {
-        assert_eq!(error.protocol().path().to_string(), "provider_payload");
+    fn assert_public_connector_error_path(error: &ConnectorWriteCodecError, private_path: &str) {
+        assert_eq!(error.protocol().path().to_string(), "connector_payload");
         assert!(
             error.protocol().detail().contains(private_path),
-            "public provider_payload error must retain private path `{private_path}` in its detail: {}",
+            "public connector_payload error must retain private path `{private_path}` in its detail: {}",
             error.protocol().detail()
         );
     }
@@ -2602,11 +2566,11 @@ mod tests {
         let neutral = facets.adapter.wrap_writer_handle(handle.clone());
         let raw = facets
             .handle_encoder
-            .encode_writer_handle(&neutral)
+            .encode_writer_handle_payload(&neutral)
             .expect("encode writer handle");
         let decoded = facets
             .handle_decoder
-            .decode_writer_handle(&parse_handle(raw.clone()))
+            .decode_writer_handle_payload(&raw)
             .expect("decode writer handle");
         let recovered = facets
             .adapter
@@ -2617,7 +2581,7 @@ mod tests {
         assert_eq!(
             facets
                 .handle_encoder
-                .encode_writer_handle(&decoded)
+                .encode_writer_handle_payload(&decoded)
                 .expect("re-encode"),
             raw
         );
@@ -2738,7 +2702,7 @@ mod tests {
         ) -> Result<(), novarocks_scalar_types::CompileControlError> {
             assert_eq!(
                 phase,
-                novarocks_scalar_types::CompilePhase::ProviderValidation
+                novarocks_scalar_types::CompilePhase::ConnectorValidation
             );
             assert!(
                 !self.refused.load(std::sync::atomic::Ordering::SeqCst),
@@ -2922,7 +2886,7 @@ mod tests {
     }
 
     #[test]
-    fn provider_private_four_direction_facets_cover_every_recipe_and_artifact() {
+    fn connector_private_four_direction_facets_cover_every_recipe_and_artifact() {
         let facets = generation();
         for handle in [
             data_handle(),
@@ -3433,15 +3397,13 @@ mod tests {
         let handle = theirs.adapter.wrap_writer_handle(data_handle());
         let error = mine
             .handle_encoder
-            .encode_writer_handle(&handle)
+            .encode_writer_handle_payload(&handle)
             .expect_err("a foreign generation's handle");
-        assert_eq!(error.owner(), "catalog.iceberg");
-        assert_public_provider_error_path(&error, "writer_handle");
+        assert_eq!(error.path().to_string(), "writer_handle");
         assert!(
             error
-                .protocol()
                 .detail()
-                .contains("does not belong to this exact provider generation")
+                .contains("does not belong to this exact connector generation")
         );
 
         let fragment = theirs.adapter.wrap_commit_fragment(data_file_fragment());
@@ -3449,7 +3411,7 @@ mod tests {
             .fragment_encoder
             .encode_commit_fragment(&fragment)
             .expect_err("a foreign generation's fragment");
-        assert_public_provider_error_path(&error, "commit_fragment");
+        assert_public_connector_error_path(&error, "commit_fragment");
     }
 
     #[test]
@@ -3458,18 +3420,20 @@ mod tests {
         let theirs = facets("catalog.iceberg", 2);
         let raw = mine
             .handle_encoder
-            .encode_writer_handle(&mine.adapter.wrap_writer_handle(data_handle()))
+            .encode_writer_handle_payload(&mine.adapter.wrap_writer_handle(data_handle()))
             .expect("encode");
         let error = theirs
             .handle_decoder
-            .decode_writer_handle(&parse_handle(raw))
+            .decode_writer_handle_payload(&raw)
             .expect_err("another generation must reject the envelope");
+        assert_eq!(error.kind(), &ConnectorCodecErrorKind::InconsistentFields);
+        assert_eq!(error.path().to_string(), "header.catalog");
         assert_eq!(
-            error.protocol().kind(),
-            &ProtocolErrorKind::InconsistentFields
+            error,
+            ConnectorCodecError::from(
+                novarocks_connector_types::ConnectorCodecContractError::CatalogMismatch
+            )
         );
-        assert_public_provider_error_path(&error, "header.catalog");
-        assert!(error.protocol().detail().contains("catalog"));
     }
 
     #[test]
@@ -3479,7 +3443,7 @@ mod tests {
         // All branches carry exact positive writer settings.
         let raw = facets
             .handle_encoder
-            .encode_writer_handle(
+            .encode_writer_handle_payload(
                 &facets
                     .adapter
                     .wrap_writer_handle(delete_handle(IcebergWriteBranch::DeletionVector)),
@@ -3494,14 +3458,14 @@ mod tests {
         });
         let error = facets
             .handle_decoder
-            .decode_writer_handle(&parse_handle(raw))
+            .decode_writer_handle_payload(&raw)
             .expect_err("a writer without a positive row group size");
-        assert_eq!(error.protocol().kind(), &ProtocolErrorKind::InvalidValue);
-        assert_public_provider_error_path(
-            &error,
-            "writer_handle.iceberg.output.parquet_row_group_size_bytes",
+        assert_eq!(error.kind(), &ConnectorCodecErrorKind::InvalidValue);
+        assert_eq!(
+            error.path().to_string(),
+            "writer_handle.iceberg.output.parquet_row_group_size_bytes"
         );
-        assert!(error.protocol().detail().contains("Parquet row group size"));
+        assert!(error.detail().contains("Parquet row group size"));
 
         // A deletion vector whose cardinality disagrees with its record count.
         let raw = facets
@@ -3528,7 +3492,7 @@ mod tests {
             error.protocol().kind(),
             &ProtocolErrorKind::InconsistentFields
         );
-        assert_public_provider_error_path(&error, "commit_fragment.iceberg.deletion_vector");
+        assert_public_connector_error_path(&error, "commit_fragment.iceberg.deletion_vector");
         assert!(
             error
                 .protocol()
@@ -3558,56 +3522,18 @@ mod tests {
         .expect("handle");
         let error = facets
             .handle_encoder
-            .encode_writer_handle(&facets.adapter.wrap_writer_handle(handle))
+            .encode_writer_handle_payload(&facets.adapter.wrap_writer_handle(handle))
             .expect_err("a non-default gzip level");
-        assert_public_provider_error_path(&error, "writer_handle.iceberg.output.compression");
-        assert!(error.protocol().detail().contains("cannot express"));
+        assert_eq!(
+            error.path().to_string(),
+            "writer_handle.iceberg.output.compression"
+        );
+        assert!(error.detail().contains("cannot express"));
     }
 
     #[test]
-    fn an_oversized_writer_handle_is_refused_by_the_codec_layer() {
-        fn assert_original_capacity(
-            error: &ConnectorWriteCodecError,
-            path: ConnectorFieldPath,
-            detail: &'static str,
-        ) {
-            use novarocks_failure_types::{
-                FailureClass, FailureEvidence, FailureProjection, SharedFailureCause, domain,
-            };
-            let protocol = error.protocol();
-            assert!(matches!(protocol.kind(), ProtocolErrorKind::Domain(_)));
-            assert_eq!(
-                std::error::Error::source(error)
-                    .unwrap()
-                    .downcast_ref::<ProtocolError>(),
-                Some(protocol)
-            );
-            let shared = std::error::Error::source(protocol)
-                .unwrap()
-                .downcast_ref::<SharedFailureCause>()
-                .expect("the protocol keeps the original codec error");
-            let original = shared
-                .downcast_ref::<ConnectorCodecError>()
-                .expect("the hard byte limit is authored by the codec");
-            let expected =
-                ConnectorCodecError::new(path, ConnectorCodecErrorKind::Capacity, detail);
-            assert_eq!(original, &expected);
-            assert!(std::error::Error::source(original).is_none());
-            let fact = protocol.failure_fact();
-            assert_eq!(fact, expected.failure_fact());
-            assert_eq!(fact.class(), FailureClass::Resource);
-            assert_eq!(fact.evidence(), FailureEvidence::Originating);
-            assert_eq!(fact.reason().domain(), domain::CONNECTOR.get());
-            assert_eq!(fact.reason().code(), 167);
-            // This hard-limit author supplies no measured quantities. The
-            // adapter preserves that absence instead of deriving or inventing them.
-            assert_eq!(fact.resource(), None);
-        }
-
+    fn long_metadata_location_round_trips_in_a_mutation_writer() {
         let facets = generation();
-
-        // One path past the 16 MiB writer-handle bound. A bare path keeps the
-        // fixture cheap: it is a location the domain accepts and nothing else.
         let huge = format!("/wh/db/t/data/{}.parquet", "x".repeat(17 * 1024 * 1024));
         let table = table_facts();
         let recipe = IcebergMutationReadRecipe::try_new(
@@ -3628,17 +3554,8 @@ mod tests {
         .unwrap()
         .try_with_mutation_read(recipe, None)
         .unwrap();
-        let neutral = facets.adapter.wrap_writer_handle(handle);
-        let error = facets
-            .handle_encoder
-            .encode_writer_handle(&neutral)
-            .expect_err("an oversized writer handle");
-        assert_original_capacity(
-            &error,
-            ConnectorFieldPath::root("writer_handle").field("iceberg"),
-            "Iceberg writer handle exceeds its hard byte limit",
-        );
-        assert_public_provider_error_path(&error, "writer_handle.iceberg");
+        let recovered = round_trip_handle(&facets, &handle);
+        assert_eq!(recovered.mutation_read(), handle.mutation_read());
     }
 
     #[test]
@@ -3739,7 +3656,7 @@ mod tests {
             .encode_commit_fragment(&neutral)
             .unwrap();
         let outer = parse_fragment(raw);
-        let immutable = outer.provider_payload();
+        let immutable = outer.connector_payload();
         let state = Arc::new(Refuse {
             requests: AtomicUsize::new(0),
         });
@@ -3793,18 +3710,16 @@ mod tests {
 
         let encoded = facets
             .handle_encoder
-            .encode_writer_handle(&facets.adapter.wrap_writer_handle(handle.clone()))
+            .encode_writer_handle_payload(&facets.adapter.wrap_writer_handle(handle.clone()))
             .expect("encode");
-        let validated = ValidatedWriterHandle::parse(encoded, FieldPath::root("writer_handle"))
-            .expect("the carrier is structurally valid");
         let recovered = facets
             .handle_decoder
-            .decode_writer_handle(&validated)
+            .decode_writer_handle_payload(&encoded)
             .expect("decode");
         let recovered = facets
             .adapter
             .writer_handle(&recovered)
-            .expect("provider handle");
+            .expect("connector handle");
         assert_eq!(recovered.branch(), IcebergWriteBranch::EqualityDelete);
         assert_eq!(recovered.equality(), handle.equality());
         // It carries no old-delete merge and no data recipe: an equality delete
@@ -3844,7 +3759,7 @@ mod tests {
         let recovered = facets
             .adapter
             .commit_fragment(&recovered)
-            .expect("provider value");
+            .expect("connector value");
         assert_eq!(recovered.branch(), IcebergWriteBranch::EqualityDelete);
         // It names no data file and merges nothing -- that is exactly what
         // separates it from a position delete.

@@ -17,6 +17,8 @@
 
 //! RootResult boundary probes using the original checked package fixture.
 use super::*;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_failure_types::FailureProjection;
 
 pub(crate) fn boundary_program(project: Option<bool>) -> Arc<LocalProgram> {
@@ -135,16 +137,13 @@ fn compiled_root_result_boundary_covers_nonproject_values_root() {
 #[test]
 fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
     use crate::exec::{
-        chunk::{
-            Chunk, ChunkConstructionFailure, ChunkSlotSchema, RootArrayStorageError,
-            RootArrayStorageLimits, borrowed_root_chunk_storage,
-        },
+        chunk::{Chunk, ChunkConstructionFailure, ChunkSlotSchema, validate_root_chunk},
         pipeline::{
             input::RawInput,
             step::{InputResult, NextStep},
         },
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     use arrow::{
         array::{Array, ArrayRef, DictionaryArray, Int32Array, StringArray, StringViewArray},
         buffer::{MutableBuffer, OffsetBuffer},
@@ -153,20 +152,14 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
     use novarocks_result_types::{FrozenRootOutput, RootOutputContract, RootProfileId};
     use novarocks_scalar_types::ValueTypeStorageLifetime;
 
-    let root_limit = novarocks_execution_types::root_result::ROOT_INPUT_BYTES as usize;
-    let limits = RootArrayStorageLimits {
-        bytes: root_limit,
-        nodes: 32,
-        depth: 8,
-    };
-    let splittable = root_limit / 2 + 4096;
-    let oversized = root_limit + 1024;
+    let value_bytes = 1024;
+    let unused_bytes = 8192;
     let offsets = [
         0,
         4,
-        4 + splittable,
-        4 + 2 * splittable,
-        4 + 2 * splittable + oversized,
+        4 + value_bytes,
+        4 + 2 * value_bytes,
+        4 + 2 * value_bytes + unused_bytes,
     ];
     let mut payload = MutableBuffer::from_len_zeroed(offsets[4]);
     payload[..4].copy_from_slice(b"rome");
@@ -232,14 +225,12 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
             ))),
         );
         let error = Arc::new(RuntimeErrorState::default());
-        let factory = CompiledProjectProcessorFactory::try_new_final_result_boundary(
-            program.clone(),
-            error.clone(),
-        )
-        .unwrap();
+        let factory =
+            ProjectOperatorFactory::try_new_final_result_boundary(program.clone(), error.clone())
+                .unwrap();
         let mut boundary = factory.create(1, 0);
-        let tracker = MemTracker::new_root("root dictionary prefix fixture");
-        tracker.install_limit_once(384 * 1024 * 1024).unwrap();
+        let tracker = LayoutProbe::new("root dictionary selection fixture");
+        tracker.reject_above(384 * 1024 * 1024);
         boundary.set_construction_factory(
             super::super::aggregate_fixture::runtime_construction_factory(tracker, error),
         );
@@ -282,16 +273,16 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
             .unwrap()
         };
         let sparse = input(&[0]);
-        assert_eq!(
-            borrowed_root_chunk_storage(&sparse, limits),
-            Err(RootArrayStorageError::CapacityExceeded)
-        );
+        validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &sparse).unwrap();
         assert!(matches!(
             boundary.try_push_for_test(&state, RawInput::for_test(sparse)),
             InputResult::Accepted(Ok(_))
         ));
         let result = boundary.drive_for_test(&state).unwrap().output.unwrap();
-        assert!(borrowed_root_chunk_storage(&result, limits).is_ok());
+        assert!(
+            validate_root_chunk(novarocks_result_types::RootOutputKind::ClientRows, &result)
+                .is_ok()
+        );
         let dictionary = result.columns()[0]
             .as_any()
             .downcast_ref::<DictionaryArray<arrow::datatypes::Int32Type>>()
@@ -322,44 +313,29 @@ fn final_project_retires_unreferenced_dictionary_body_before_root_admission() {
             boundary.try_push_for_test(&state, RawInput::for_test(input(&[1, 2]))),
             InputResult::Accepted(Ok(_))
         ));
-        for (prefix, initial) in b"LR".iter().copied().enumerate() {
-            let output = boundary.drive_for_test(&state).unwrap();
-            assert!(matches!(
-                (prefix, output.next),
-                (0, NextStep::Runnable) | (1, NextStep::NeedInput)
-            ));
-            let chunk = output.output.unwrap();
-            assert_eq!(chunk.len(), 1);
-            assert!(borrowed_root_chunk_storage(&chunk, limits).is_ok());
-            let dictionary = chunk.columns()[0]
-                .as_any()
-                .downcast_ref::<DictionaryArray<arrow::datatypes::Int32Type>>()
-                .unwrap();
-            let value = dictionary
-                .values()
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap()
-                .value(0);
-            assert_eq!(value.len(), splittable);
+        let output = boundary.drive_for_test(&state).unwrap();
+        assert!(matches!(output.next, NextStep::NeedInput));
+        let chunk = output.output.unwrap();
+        assert_eq!(chunk.len(), 2);
+        let dictionary = chunk.columns()[0]
+            .as_any()
+            .downcast_ref::<DictionaryArray<arrow::datatypes::Int32Type>>()
+            .unwrap();
+        let values = dictionary
+            .values()
+            .as_any()
+            .downcast_ref::<StringArray>()
+            .unwrap();
+        for (row, initial) in b"LR".iter().copied().enumerate() {
+            let value = values.value(dictionary.key(row).unwrap());
+            assert_eq!(value.len(), value_bytes);
             assert_eq!(value.as_bytes()[0], initial);
         }
-        assert!(matches!(
-            boundary.try_push_for_test(&state, RawInput::for_test(input(&[3]))),
-            InputResult::Accepted(Ok(_))
-        ));
-        let Err(failure) = boundary.drive_for_test(&state) else {
-            panic!("a single genuinely oversized Root row was admitted");
-        };
-        assert_eq!(
-            failure.failure_fact().reason(),
-            crate::runtime::task::ExecutionReason::RootStorageByteBound.reason()
-        );
     }
 }
 
 use crate::exec::chunk::{ChunkSchema, ChunkSchemaRef};
-use crate::exec::operators::compiled_expression::CompiledProjectProcessorFactory;
+use crate::exec::operators::compiled_expression::ProjectOperatorFactory;
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::preparation_metadata::{CompiledSchemaPreparationScope, CompiledSchemaSite};
 use crate::runtime::runtime_state::RuntimeErrorState;
@@ -418,7 +394,7 @@ fn hosted_project_factory(
     error: Arc<RuntimeErrorState>,
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
-    let factory = CompiledProjectProcessorFactory::try_new(program, node, error)?;
+    let factory = ProjectOperatorFactory::try_new(program, node, error)?;
     prepare_project(factory, host)
 }
 fn hosted_final_factory(
@@ -426,17 +402,16 @@ fn hosted_final_factory(
     error: Arc<RuntimeErrorState>,
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
-    let factory = CompiledProjectProcessorFactory::try_new_final_result_boundary(program, error)?;
+    let factory = ProjectOperatorFactory::try_new_final_result_boundary(program, error)?;
     prepare_project(factory, host)
 }
 fn prepare_project(
-    factory: CompiledProjectProcessorFactory,
+    factory: ProjectOperatorFactory,
     host: &mut RecordingSchemaScope,
 ) -> ExecutionResult<Box<dyn crate::exec::pipeline::operator::Operator>> {
     let mut operator = factory.create(1, 0);
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("Project schema observer fixture");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("Project schema observer fixture");
+    tracker.reject_above(64 * 1024 * 1024);
     operator.set_construction_factory(
         super::super::aggregate_fixture::runtime_construction_factory(
             tracker,
@@ -471,12 +446,9 @@ fn compiled_project_schema_scope_preserves_both_actual_factory_sites() {
         let node = program.graph().root();
         let error = Arc::new(RuntimeErrorState::default());
         let mut host = schema_scope(&program, CompiledSchemaSite::Project(node));
-        let direct = CompiledProjectProcessorFactory::try_new(
-            Arc::clone(&program),
-            node,
-            Arc::clone(&error),
-        )
-        .unwrap();
+        let direct =
+            ProjectOperatorFactory::try_new(Arc::clone(&program), node, Arc::clone(&error))
+                .unwrap();
         let hosted =
             hosted_project_factory(Arc::clone(&program), node, Arc::clone(&error), &mut host)
                 .unwrap();
@@ -485,7 +457,7 @@ fn compiled_project_schema_scope_preserves_both_actual_factory_sites() {
         assert!(host.output.is_some());
 
         let mut host = schema_scope(&program, CompiledSchemaSite::FinalResult);
-        let direct = CompiledProjectProcessorFactory::try_new_final_result_boundary(
+        let direct = ProjectOperatorFactory::try_new_final_result_boundary(
             Arc::clone(&program),
             Arc::clone(&error),
         )
@@ -547,13 +519,10 @@ fn compiled_project_schema_scope_keeps_original_early_factory_errors() {
     ] {
         let mut host = schema_scope(&program, CompiledSchemaSite::Project(node));
         let error = Arc::new(RuntimeErrorState::default());
-        let direct = CompiledProjectProcessorFactory::try_new(
-            Arc::clone(&program),
-            node,
-            Arc::clone(&error),
-        )
-        .err()
-        .unwrap();
+        let direct =
+            ProjectOperatorFactory::try_new(Arc::clone(&program), node, Arc::clone(&error))
+                .err()
+                .unwrap();
         let failure = hosted_project_factory(Arc::clone(&program), node, error, &mut host)
             .err()
             .unwrap();
@@ -578,13 +547,10 @@ fn compiled_project_schema_scope_keeps_original_early_factory_errors() {
         assert_eq!(failure.detail(), direct.detail());
         assert_eq!((host.calls, host.bodies), (0, 0));
     }
-    let program = crate::exec::expr::fixtures::program(
-        crate::exec::expr::fixtures::RandArgument::Input,
-        false,
-    );
+    let program = super::super::family_fixture::empty_local_program();
     let mut host = schema_scope(&program, CompiledSchemaSite::FinalResult);
     let error = Arc::new(RuntimeErrorState::default());
-    let direct = CompiledProjectProcessorFactory::try_new_final_result_boundary(
+    let direct = ProjectOperatorFactory::try_new_final_result_boundary(
         Arc::clone(&program),
         Arc::clone(&error),
     )

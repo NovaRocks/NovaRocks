@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned manifest facts used by statistics and mutation planning.
+//! Connector-owned manifest facts used by statistics and mutation planning.
 
 use std::collections::HashMap;
 
@@ -28,6 +28,7 @@ use crate::iceberg::spec::{
 use crate::iceberg::table::Table;
 #[cfg(test)]
 use crate::read_model::{IcebergReadDeleteFormat, IcebergReadDeleteKind};
+use crate::read_snapshot::ObservationSource;
 use crate::scan_model::{
     IcebergColumnStats, IcebergDataFileInfo, IcebergDeleteFileContent, IcebergDeleteFileFormat,
     IcebergDeleteFileInfo, IcebergPartitionFieldValue, IcebergPartitionValue,
@@ -80,7 +81,7 @@ pub(crate) fn with_variant_statistics_hint_for_history(
 ) -> String {
     if has_variant_history {
         format!(
-            "{message}; hint: this table has had Variant columns, and NovaRocks cannot read Variant column statistics written by other engines yet, which may be related (docs/guides/iceberg-v3/variant.md)"
+            "{message}; hint: this table has had Variant columns, and NovaRocks cannot read Variant column statistics written by other engines yet, which may be related (docs/guides/zh/user-guide/connectors/iceberg/variant.md)"
         )
     } else {
         message
@@ -107,7 +108,7 @@ pub(crate) fn decode_manifest_list(
 }
 
 /// Read physical entries and inherit their snapshot and sequence facts from
-/// the manifest-list descriptor. Row-ID assignment remains with the provider's
+/// the manifest-list descriptor. Row-ID assignment remains with the connector's
 /// existing row-lineage owner; this read never assigns first_row_id or decrypts.
 pub async fn load_manifest(
     descriptor: &ManifestFile,
@@ -117,7 +118,7 @@ pub async fn load_manifest(
     decode_manifest(&bytes, descriptor)
 }
 
-/// Parse the original SDK representation after the provider capability check.
+/// Parse the original SDK representation after the connector capability check.
 /// Consumers that do not apply descriptor inheritance use this same entry.
 pub(crate) fn parse_manifest_checked(bytes: &[u8]) -> crate::iceberg::Result<Manifest> {
     crate::schema_capability::preflight_manifest(bytes)?;
@@ -468,7 +469,7 @@ pub async fn extract_data_files_with_stats_at(
 }
 
 /// Original statistics and the original typed facts they do not expose.
-/// This value is provider-private and never crosses a generic/Provider boundary.
+/// This value is connector-private and never crosses a generic/Connector boundary.
 pub(crate) struct FrozenReadFileWithStats {
     pub stats: DataFileWithStats,
     // Retain the original typed facts through the shared rewrite capture's
@@ -496,22 +497,26 @@ pub(crate) async fn extract_data_files_with_stats_at_with_control(
     snapshot_id: i64,
     control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
 ) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
-    extract_data_files_with_stats_at_projected(table, snapshot_id, control, &[], |stats, _, _| {
-        stats
-    })
+    extract_data_files_with_stats_at_projected(
+        table,
+        snapshot_id,
+        ObservationSource::Control(control),
+        &[],
+        |stats, _, _| stats,
+    )
     .await
 }
 
 pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
     table: &Table,
     snapshot_id: i64,
-    control: &dyn novarocks_connector_api::connector::ConnectorOperationControl,
+    source: ObservationSource<'_>,
     average_size_columns: &[&str],
 ) -> Result<Vec<DataFileWithStats>, novarocks_connector_types::ConnectorError> {
     extract_data_files_with_stats_at_projected(
         table,
         snapshot_id,
-        Some(control),
+        source,
         average_size_columns,
         |stats, _, _| stats,
     )
@@ -524,7 +529,7 @@ pub(crate) async fn extract_data_files_with_requested_average_sizes_at(
 pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
     table: &Table,
     snapshot_id: i64,
-    control: Option<&dyn novarocks_connector_api::connector::ConnectorOperationControl>,
+    source: ObservationSource<'_>,
     average_size_columns: &[&str],
     project: impl FnMut(
         DataFileWithStats,
@@ -533,13 +538,12 @@ pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
     ) -> O,
 ) -> Result<Vec<O>, novarocks_connector_types::ConnectorError> {
     let read_snapshot = if average_size_columns.is_empty() {
-        crate::read_snapshot::build_read_snapshot_at_with_control(table, snapshot_id, control)
-            .await?
+        crate::read_snapshot::build_read_snapshot_at_from(table, snapshot_id, source).await?
     } else {
         crate::read_snapshot::build_statistics_read_snapshot_at(
             table,
             snapshot_id,
-            control,
+            source,
             average_size_columns,
         )
         .await?
@@ -548,7 +552,7 @@ pub(crate) async fn extract_data_files_with_stats_at_projected<O>(
         table.metadata(),
         snapshot_id,
         read_snapshot.files,
-        control,
+        source.control(),
         project,
     )
     .map_err(|message| {

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-// Inspect the private provider request before negotiation can alter its disposition.
+// Inspect the private connector request before negotiation can alter its disposition.
 
 use super::*;
 use crate::catalog::ResolvedAnalyzerTable;
@@ -30,7 +30,26 @@ use arrow::datatypes::DataType;
 use novarocks_catalog_types::schema::ColumnDef;
 
 fn probe(predicate: &str) -> DeleteAbsorption {
-    let control = SqlCompileControl::unbounded();
+    probe_with_calendar_rule(predicate, true)
+}
+
+fn probe_with_calendar_rule(predicate: &str, enabled: bool) -> DeleteAbsorption {
+    probe_with_control(predicate, enabled, SqlCompileControl::unbounded())
+}
+
+fn probe_with_control(
+    predicate: &str,
+    enabled: bool,
+    control: SqlCompileControl,
+) -> DeleteAbsorption {
+    let installation = installation![Numeric, Value, Conversion, Text, Temporal, Conservative];
+    let mut optimizer_settings = crate::optimizer::options::SessionOptimizerSettings::default();
+    if !enabled {
+        optimizer_settings
+            .disabled_rules
+            .push("RewriteCalendarPreimage".into());
+    }
+
     let request = SqlDmlCatalogPreparation::try_new(
         SqlStatementInput::parsed_query(test_query(&format!(
             "SELECT 1 FROM ice.db.t WHERE {predicate}"
@@ -38,7 +57,7 @@ fn probe(predicate: &str) -> DeleteAbsorption {
         SqlSessionContext {
             current_catalog: Some("ice".into()),
             current_database: "db".into(),
-            optimizer_settings: Default::default(),
+            optimizer_settings,
             sql_semantics: Default::default(),
         },
         control.clone(),
@@ -61,6 +80,12 @@ fn probe(predicate: &str) -> DeleteAbsorption {
                 None,
             )
             .unwrap(),
+            ColumnDef::from_value_type(
+                "s".into(),
+                novarocks_scalar_types::FunctionValueType::new(DataType::Utf8View, true),
+                None,
+            )
+            .unwrap(),
         ],
         iceberg_row_lineage_metadata_columns: Vec::new(),
         source: ScanSource::Sql(SqlScanSource::new(
@@ -79,8 +104,8 @@ fn probe(predicate: &str) -> DeleteAbsorption {
     let analysis = request
         .analyze(
             &[fact],
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
         )
         .unwrap();
@@ -139,4 +164,106 @@ fn filter_offer_keeps_each_original_date_bound_and_refuses_a_residual() {
         probe("id = 1 AND id % 2 = 0"),
         DeleteAbsorption::RowLevel
     ));
+}
+
+// Observe SQL's exact filter probe before the provider decides absorption.
+#[test]
+fn delete_probes_accept_actual_values_from_nullable_constants() {
+    use novarocks_connector_types::{ConnectorValue, Domain};
+    for (predicate, name, value) in [
+        (
+            "id = TRY_CAST('7' AS INTEGER)",
+            "id",
+            ConnectorValue::Integer(7),
+        ),
+        (
+            "s = rpad('abc', 3, 'x')",
+            "s",
+            ConnectorValue::Varchar("abc".into()),
+        ),
+        (
+            "dt = TRY_CAST('1995-01-01' AS DATE)",
+            "dt",
+            ConnectorValue::Date(9131),
+        ),
+    ] {
+        let DeleteAbsorption::Filter(need) = probe(predicate) else {
+            panic!("expected exact DELETE probe for {predicate}");
+        };
+        let [offer] = need.predicates() else {
+            panic!("expected one offer for {predicate}")
+        };
+        assert!(offer.exact_eligible(), "{predicate}");
+        let column = need.columns().iter().find(|c| c.name() == name).unwrap();
+        assert_eq!(
+            need.filter().summary().domain_for(&column.ordinal()),
+            Some(&Domain::single_value(value).unwrap()),
+            "{predicate}"
+        );
+    }
+}
+
+#[test]
+fn calendar_probe_uses_its_own_rule_settings_and_lexical_factory() {
+    for enabled in [true, false] {
+        let DeleteAbsorption::Filter(need) = probe_with_calendar_rule("year(dt) = 1995", enabled)
+        else {
+            panic!("expected an exact year domain")
+        };
+        assert_eq!(need.predicates().len(), if enabled { 2 } else { 1 });
+        assert!(matches!(
+            probe_with_calendar_rule(
+                "year(CASE WHEN id = 1 THEN dt ELSE DATE '1994-12-31' END) = 1995",
+                enabled,
+            ),
+            DeleteAbsorption::RowLevel
+        ));
+    }
+}
+
+#[test]
+fn calendar_delete_requires_every_original_predicate_and_an_exact_preimage() {
+    for predicate in ["year(dt)=1995", "year(dt) IN (1995,1997)", "year(dt)<>1995"] {
+        let DeleteAbsorption::Filter(need) = probe(predicate) else {
+            panic!("expected exact filter for {predicate}")
+        };
+        assert!(!need.predicates().is_empty());
+        assert!(
+            need.predicates()
+                .iter()
+                .all(|offer| offer.extraction_exact() && offer.exact_eligible())
+        );
+    }
+    assert!(matches!(
+        probe("date_trunc('month',dt)=DATE '1995-01-15'"),
+        DeleteAbsorption::Empty
+    ));
+    for predicate in [
+        "loose_date(dt)=DATE '1995-01-01'",
+        "id=1 AND loose_date(dt)=DATE '1995-01-01'",
+        "(id=1 AND year(dt)=1995) OR (id=2 AND year(dt)=1997)",
+        "year(dt)=1995 AND id%2=0",
+        "year(dt) NOT IN (1995,NULL)",
+    ] {
+        assert!(
+            matches!(probe(predicate), DeleteAbsorption::RowLevel),
+            "{predicate}"
+        );
+    }
+}
+
+#[test]
+fn the_probe_reports_the_rules_it_ran() {
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let control =
+        SqlCompileControl::unbounded().with_rule_statistics_observer(Arc::new(move |statistics| {
+            sink.lock().unwrap().push(statistics.clone());
+        }));
+    probe_with_control("id = 1 + 1", true, control);
+    let seen = seen.lock().unwrap();
+    let [statistics] = seen.as_slice() else {
+        panic!("one probe hands over once: {seen:?}")
+    };
+    assert!(statistics.get("FoldConstant").unwrap().applied > 0);
 }

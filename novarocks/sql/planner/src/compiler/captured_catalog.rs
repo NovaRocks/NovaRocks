@@ -30,6 +30,7 @@ pub struct SqlCapturedCatalogPreparation {
     catalog: CatalogCompletionState,
     control: SqlCompileControl,
     description: Option<Box<DescriptionCapture>>,
+    allow_fresh_mv_storage: bool,
 }
 
 struct DescriptionCapture {
@@ -38,6 +39,16 @@ struct DescriptionCapture {
 }
 
 impl SqlCapturedCatalogPreparation {
+    pub fn include_write_policies(
+        &mut self,
+        assignments: &super::SqlWriteAssignments,
+    ) -> Result<(), SqlCompileError> {
+        if let Some(target) = &assignments.insert_policy {
+            self.catalog.add_insert_policy(target, &self.control)?;
+        }
+        Ok(())
+    }
+
     pub fn try_new(
         query: novarocks_sql_parser::ast::Query,
         current_catalog: Option<&str>,
@@ -160,13 +171,28 @@ impl SqlCapturedCatalogPreparation {
         } else {
             catalog
         }
-        .with_exchange_budget(super::DEFAULT_COMPLETION_LIMITS)?;
+        .with_completion_limits(super::DEFAULT_COMPLETION_LIMITS)?;
         control.check()?;
         Ok(Self {
             catalog,
             control,
             description: None,
+            allow_fresh_mv_storage: false,
         })
+    }
+
+    /// Select policies for the identity frozen by the original operation.
+    pub fn with_policy_subject(mut self, subject: super::CheckSubject) -> Self {
+        self.catalog.policy_root.subject = subject;
+        self
+    }
+
+    /// The original MV declaration owns lineage and shape, independent of
+    /// the identities used to evaluate its inputs in this operation.
+    pub fn capture_definition(&self) -> Result<SqlCapturedCatalog, SqlCompileError> {
+        let mut result = self.capture(&[])?;
+        result.catalog.policies = Default::default();
+        Ok(result)
     }
 
     pub fn continue_catalog(
@@ -174,7 +200,19 @@ impl SqlCapturedCatalogPreparation {
         facts: Box<[CatalogRelationFact]>,
     ) -> Result<Self, SqlCompileError> {
         self.catalog.accept_facts(facts, &self.control)?;
+        if self.allow_fresh_mv_storage {
+            self.catalog.allow_fresh_mv_storage();
+        }
         Ok(self)
+    }
+
+    /// Let every current-table need, including needs found in later rounds,
+    /// be answered from a materialized view's fresh storage. Materialized view
+    /// preparation must read the definition and never sets this.
+    pub fn allow_fresh_mv_storage(mut self) -> Self {
+        self.allow_fresh_mv_storage = true;
+        self.catalog.allow_fresh_mv_storage();
+        self
     }
 
     pub fn prepare_description_table_changes(
@@ -234,7 +272,7 @@ impl SqlCapturedCatalogPreparation {
     }
 
     /// Analyze a CTAS source and validate its persistent output declaration.
-    /// Source analysis needs no optimization, Provider read, or writer request.
+    /// Source analysis needs no optimization, Connector read, or writer request.
     pub fn describe_ctas_source(
         self,
         parameters: &super::SqlPreparedParameters,
@@ -302,6 +340,30 @@ impl SqlCapturedCatalogPreparation {
         policy: super::ConstantValidation,
         statement_session: Option<&crate::sql_mode::StatementSessionEnvironment>,
     ) -> Result<Box<[crate::catalog::SqlViewColumn]>, SqlCompileError> {
+        self.analyze_view_definition_with_access(
+            functions,
+            sealed_functions,
+            policy,
+            statement_session,
+        )
+        .map(|(columns, _)| columns)
+    }
+
+    /// Preserve all invoker reads until the statement owner has checked the
+    /// original definition, before exposing its declaration or publishing it.
+    pub fn analyze_view_definition_with_access(
+        self,
+        functions: &dyn super::SqlFunctionCatalog,
+        sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+        policy: super::ConstantValidation,
+        statement_session: Option<&crate::sql_mode::StatementSessionEnvironment>,
+    ) -> Result<
+        (
+            Box<[crate::catalog::SqlViewColumn]>,
+            Vec<super::AccessRecord>,
+        ),
+        SqlCompileError,
+    > {
         let database = self.catalog.definition_database()?;
         self.control.check()?;
         let catalog = self.catalog.completed_catalog()?;
@@ -312,7 +374,7 @@ impl SqlCapturedCatalogPreparation {
         let query = self.catalog.query().clone();
         let functions = functions.snapshot_with_execution(std::sync::Arc::clone(&sealed_functions));
         let table_sequence = super::table_sequence::TableSequencePass::SchemaOnly(sealed_functions);
-        let (resolved, _, factory) =
+        let (resolved, _, mut factory) =
             crate::analyzer::analyze_with_write_assignments_and_sql_semantics(
                 &query,
                 &catalog,
@@ -354,7 +416,7 @@ impl SqlCapturedCatalogPreparation {
             });
         }
         work.finish()?;
-        Ok(columns.into_boxed_slice())
+        Ok((columns.into_boxed_slice(), factory.access.take()))
     }
 
     pub fn needs(&self) -> &[CatalogRelationNeed] {
@@ -370,17 +432,39 @@ impl SqlCapturedCatalogPreparation {
         self.control.check()?;
         let catalog = self.catalog.fact_catalog(facts)?;
         self.control.check()?;
-        Ok(SqlCapturedCatalog { catalog })
+        Ok(SqlCapturedCatalog {
+            catalog,
+            sites: self.catalog.policy_sites(),
+        })
     }
 }
 
 /// An immutable SQL catalog whose only possible answers are captured values.
 /// It can run on the original CPU source without entering an external loader.
+#[derive(Clone)]
 pub struct SqlCapturedCatalog {
+    sites: Vec<(
+        novarocks_catalog_types::naming::TableIdentity,
+        novarocks_sql_parser::Span,
+    )>,
     catalog: FactBackedCatalog,
 }
 
 impl SqlCapturedCatalog {
+    pub fn set_policy_time(
+        &mut self,
+        time: Option<novarocks_scalar_types::StatementTimeEnvironment>,
+    ) {
+        std::sync::Arc::make_mut(&mut self.catalog.policies).time = time;
+    }
+    pub fn inherit_policies(&mut self, from: &Self) -> Result<(), SqlCompileError> {
+        self.catalog.inherit_policies(&from.catalog, &self.sites)
+    }
+
+    pub fn policy_applied(&self) -> bool {
+        self.catalog.policies.applied()
+    }
+
     pub fn provider(&self) -> &dyn PlannerTableProvider {
         &self.catalog
     }
@@ -407,6 +491,8 @@ mod tests {
 
     #[test]
     fn captured_schema_catalog_feeds_real_mv_analysis_without_a_loader() {
+        let installation = installation![Identity];
+
         let source = SqlCapturedCatalogPreparation::try_new(
             query("SELECT 1 AS amount FROM ice.sales.orders"),
             Some("ice"),
@@ -446,18 +532,17 @@ mod tests {
         )
         .unwrap();
         let captured = source.capture(&[fact]).unwrap();
-        let actual = super::super::analyze_mv_refresh_input(
-            super::super::SqlMvRefreshAnalysisContext {
+        let actual =
+            super::super::analyze_mv_refresh_input(super::super::SqlMvRefreshAnalysisContext {
                 query: Box::new(query("SELECT 1 AS amount FROM ice.sales.orders")),
                 current_database: "sales".into(),
                 catalog: &captured,
-                functions: crate::functions::builtin_sql_function_catalog(),
-                sealed_functions:
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                functions: installation.metadata(),
+                sealed_functions: installation.clone(),
                 constant_policy: crate::constant::test_constant_policy(),
                 control: SqlCompileControl::unbounded(),
-            },
-        );
+                subject: crate::compiler::CheckSubject::Statement,
+            });
         assert!(actual.is_ok());
         // The same value-only provider cannot supply an unrequested namespace.
         assert!(
@@ -481,6 +566,8 @@ mod view_definition_tests {
     use novarocks_sql_parser::ast::TrinoStatement;
 
     fn definition(sql: &str) -> Result<Box<[crate::catalog::SqlViewColumn]>, SqlCompileError> {
+        let installation = installation![Numeric, Collection];
+
         let statement = novarocks_sql_parser::parser::parse_statement(sql).unwrap();
         let TrinoStatement::CreateView(create) = statement else {
             panic!("view definition fixture")
@@ -494,8 +581,8 @@ mod view_definition_tests {
         )?;
         assert!(source.needs().is_empty());
         source.analyze_view_definition(
-            crate::functions::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             None,
         )
@@ -602,6 +689,8 @@ mod view_definition_tests {
 
     #[test]
     fn definition_terminal_rejects_an_ordinary_shadowing_capture_context() {
+        let installation = installation![Identity];
+
         let source = SqlCapturedCatalogPreparation::try_new(
             {
                 let TrinoStatement::CreateView(create) =
@@ -619,8 +708,8 @@ mod view_definition_tests {
         .unwrap();
         assert!(matches!(
             source.analyze_view_definition(
-                crate::functions::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                installation.metadata(),
+                installation.clone(),
                 crate::constant::test_constant_policy(),
                 None,
             ),

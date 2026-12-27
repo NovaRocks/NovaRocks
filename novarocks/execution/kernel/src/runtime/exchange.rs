@@ -14,15 +14,11 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
-use std::collections::{HashMap, VecDeque};
 use std::io::Write;
 #[cfg(test)]
 use std::io::{Cursor, Read};
-#[cfg(test)]
-use std::sync::OnceLock;
+use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
 
 /// A live, bounded test observation supplied by the exact application owner.
 /// This interface knows no action vocabulary and grants no authority itself.
@@ -59,121 +55,42 @@ use bytes::Bytes;
 
 use crate::exec::chunk::type_compatibility::{check_exact, retag_column};
 use crate::exec::chunk::{Chunk, ChunkSchemaRef};
-use crate::runtime::mem_tracker::MemTracker;
-use crate::runtime::observable::Observable;
-use novarocks_cluster_types::UniqueId;
-use novarocks_cluster_types::format_uuid;
-use novarocks_execution_types::{
-    ExchangeCloseDisposition, ExchangeSource, ExchangeStreamClose, ExchangeStreamIdentity,
-};
-use novarocks_local_program::SlotId;
-use tracing::debug;
 
+use novarocks_execution_types::ExchangeSource;
+use novarocks_local_program::SlotId;
+
+pub(crate) mod endpoint;
 pub(crate) mod online_unit;
 mod reader_structure;
-mod unit_ingress;
-pub(crate) use unit_ingress::{ExchangeHandoffObligation, ExchangeInputUnit, ExchangeUnitPoll};
+#[cfg(novarocks_dev_controls)]
+pub use endpoint::ExchangeEndpointObserver;
+pub use endpoint::{
+    EXCHANGE_ROUTE_NOT_HELD, EndpointClose, ExchangeEndpointFactory, ExchangeEndpointInput,
+    ExchangeEndpointSnapshot, ExchangeFlowSnapshot, ExchangeReceiveEndpoint, ExchangeReceiverPin,
+    ExchangeRefusal,
+};
+pub(crate) use endpoint::{ExchangeInputHandoff, ExchangeInputUnit, ExchangeUnitPoll};
 
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Hash)]
 pub struct ExchangeKey {
-    pub task_key_hi: i64,
-    pub task_key_lo: i64,
+    pub task: novarocks_execution_types::TaskIdentity,
     pub node_id: i32,
 }
 
-impl ExchangeKey {
-    #[inline]
-    pub fn task_key_uuid(&self) -> String {
-        format_uuid(self.task_key_hi, self.task_key_lo)
-    }
-}
-
-/// The sender whose schema and end-of-stream facts this receiver observes.
-///
-/// RemoteTask frames use the immutable source fragment identity and the ordinal
-/// frozen by the task graph. Local execution has no fragment identity,
-/// so it remains an explicit, disjoint identity instead of overloading a
-/// remote_task sender field.
-#[derive(Copy, Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
-pub enum ExchangeSenderIdentity {
-    RemoteTask {
-        source_task_key: UniqueId,
-        sender_ordinal: u32,
-    },
-    Local {
-        sender_id: i32,
-        backend_number: i32,
-    },
-}
-
-impl ExchangeSenderIdentity {
-    pub const fn remote_task(source_task_key: UniqueId, sender_ordinal: u32) -> Self {
-        Self::RemoteTask {
-            source_task_key,
-            sender_ordinal,
-        }
-    }
-
-    pub const fn local(sender_id: i32, backend_number: i32) -> Self {
-        Self::Local {
-            sender_id,
-            backend_number,
-        }
-    }
-}
-
-impl std::fmt::Display for ExchangeSenderIdentity {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        match self {
-            Self::RemoteTask {
-                source_task_key,
-                sender_ordinal,
-            } => write!(
-                formatter,
-                "remote_task(source_task_key={}, ordinal={sender_ordinal})",
-                format_uuid(source_task_key.high(), source_task_key.low())
-            ),
-            Self::Local {
-                sender_id,
-                backend_number,
-            } => write!(
-                formatter,
-                "local(sender_id={sender_id}, backend_number={backend_number})"
-            ),
-        }
-    }
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn test_task() -> novarocks_execution_types::TaskIdentity {
+    crate::runtime::task_control::test_support::Owner::new()
+        .view(novarocks_execution_types::TaskFailurePhase::Execution)
+        .identity()
 }
 
 mod failure;
 pub use failure::ExchangeFailure;
-use failure::{contract as exchange_contract, stopped as exchange_stopped};
+pub(super) use failure::{contract as exchange_contract, stopped as exchange_stopped};
 
 #[cfg(test)]
 use failure::payload as exchange_payload;
 
-/// How a registered receiver binds the columns of a decoded wire payload to
-/// its expected chunk schema.
-///
-/// Frozen edge ordinals pair sender output with receiver imports. Local slot
-/// IDs and root display names never participate in the online wire contract.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum ExchangeColumnBinding {
-    Positional,
-}
-
-/// The receiver's registered type contract and how wire columns bind to it.
-#[derive(Clone)]
-struct ExpectedReceiverSchema {
-    // Local output only. The recipe retains the separately prepared wire
-    // declaration and its original creator storage through actual decode exit.
-    chunk_schema: ChunkSchemaRef,
-    column_binding: ExchangeColumnBinding,
-    creation_factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    recipe: Arc<online_unit::ExchangeRecipe>,
-}
-
-const CANCELED_KEYS_TTL: Duration = Duration::from_secs(600);
-const CANCELED_KEYS_MAX_SIZE: usize = 8192;
 const EXCHANGE_NOT_READY_LOG_EVERY: u64 = 1024;
 const EXCHANGE_READY_LOG_EVERY: u64 = 4096;
 const EXCHANGE_PAYLOAD_MAGIC: &[u8; 4] = b"NRX1";
@@ -194,93 +111,6 @@ fn should_log_exchange_ready() -> bool {
     EXCHANGE_READY_LOG_COUNT
         .fetch_add(1, Ordering::Relaxed)
         .is_multiple_of(EXCHANGE_READY_LOG_EVERY)
-}
-
-/// Instance-owned receiver state for one application-hosted execution runtime.
-///
-/// The registry deliberately has no process-global fallback: application
-/// composition gives the same instance to ingress, fragment preparation and
-/// cancellation paths.
-pub struct ExecutionExchangeRegistry {
-    unit_slots: super::exchange_slots::ExchangeSlotRegistry,
-    canceled_keys: Mutex<HashMap<ExchangeKey, Instant>>,
-    receivers: Mutex<HashMap<ExchangeKey, Arc<Receiver>>>,
-    directory_observation: Option<novarocks_memory::LaneShards>,
-}
-
-impl Default for ExecutionExchangeRegistry {
-    fn default() -> Self {
-        Self::with_flow_limits(super::execution_runtime::ExchangeFlowLimits::default())
-    }
-}
-
-impl ExecutionExchangeRegistry {
-    pub fn poll_memory_pool_decrease(&self) {
-        self.unit_slots.poll_pool_refunds();
-    }
-
-    pub fn try_flow_snapshot(&self) -> Option<super::exchange_slots::ExchangeFlowSnapshot> {
-        self.unit_slots.try_flow_snapshot()
-    }
-
-    pub fn with_flow_limits(limits: super::execution_runtime::ExchangeFlowLimits) -> Self {
-        Self::with_directory_observation(limits, None)
-    }
-
-    pub(super) fn with_directory_observation(
-        limits: super::execution_runtime::ExchangeFlowLimits,
-        observation: Option<novarocks_memory::LaneShards>,
-    ) -> Self {
-        Self {
-            unit_slots: super::exchange_slots::ExchangeSlotRegistry::with_directory_observation(
-                limits,
-                observation.clone(),
-            ),
-            canceled_keys: Mutex::new(HashMap::new()),
-            receivers: Mutex::new(HashMap::new()),
-            directory_observation: observation,
-        }
-    }
-
-    fn with_directory_owner<T>(&self, step: impl FnOnce() -> T) -> T {
-        match &self.directory_observation {
-            Some(observation) => observation.run_service(step),
-            None => step(),
-        }
-    }
-}
-
-impl std::fmt::Debug for ExecutionExchangeRegistry {
-    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        formatter.write_str("ExecutionExchangeRegistry")
-    }
-}
-
-fn cleanup_canceled_keys_locked(keys: &mut HashMap<ExchangeKey, Instant>, now: Instant) {
-    keys.retain(|_, ts| now.duration_since(*ts) <= CANCELED_KEYS_TTL);
-    if keys.len() > CANCELED_KEYS_MAX_SIZE {
-        keys.clear();
-    }
-}
-
-fn mark_key_canceled(registry: &ExecutionExchangeRegistry, key: ExchangeKey) {
-    let now = Instant::now();
-    let mut guard = registry
-        .canceled_keys
-        .lock()
-        .expect("exchange canceled keys lock");
-    cleanup_canceled_keys_locked(&mut guard, now);
-    registry.with_directory_owner(|| guard.insert(key, now));
-}
-
-fn is_key_canceled(registry: &ExecutionExchangeRegistry, key: &ExchangeKey) -> bool {
-    let now = Instant::now();
-    let mut guard = registry
-        .canceled_keys
-        .lock()
-        .expect("exchange canceled keys lock");
-    cleanup_canceled_keys_locked(&mut guard, now);
-    guard.contains_key(key)
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -347,487 +177,6 @@ impl std::ops::DerefMut for SourcedExchangeChunk {
         &mut self.chunk
     }
 }
-#[derive(Default)]
-struct ReceiverState {
-    expected_senders: usize,
-    #[cfg(novarocks_dev_controls)]
-    test_observer: Option<Arc<dyn TestEventObserver>>,
-    expected: Option<ExpectedReceiverSchema>,
-    chunks: VecDeque<SourcedExchangeChunk>,
-    recv_request_count: u128,
-    recv_payload_bytes: u128,
-    recv_deserialize_ns: u128,
-    recv_chunks: u128,
-    recv_rows: u128,
-    canceled: bool,
-    mem_tracker: Option<Arc<MemTracker>>,
-}
-
-struct Receiver {
-    unit_owner: Mutex<Option<unit_ingress::UnitReceiverOwner>>,
-    next_consumer: AtomicU64,
-    mu: Mutex<ReceiverState>,
-    observable: Arc<Observable>,
-}
-
-/// Read-only loan of the exact receiver captured during registration. Removal
-/// from the routing map never erases its original consumed/End observations.
-/// This grants no ingress, normal-close permission or new queue capacity.
-pub struct ExchangeReceiverCloseObserver {
-    key: ExchangeKey,
-    receiver: Arc<Receiver>,
-}
-impl ExchangeReceiverCloseObserver {
-    pub fn key(&self) -> ExchangeKey {
-        self.key
-    }
-    pub fn stream_close_facts(
-        &self,
-        expected: &[ExchangeStreamIdentity],
-    ) -> Result<Vec<ExchangeStreamClose>, ExchangeFailure> {
-        let owner = self.receiver.unit_owner().ok_or_else(|| {
-            exchange_contract("exchange close facts have no installed Unit owner")
-        })?;
-        // Cancellation retires production routing, but the original Unit owner
-        // keeps its source-authored handoff and End facts in this exact loan.
-        expected
-            .iter()
-            .map(|stream| {
-                if stream.destination_task_key()
-                    != UniqueId::new(self.key.task_key_hi, self.key.task_key_lo)
-                    || stream.destination_node().get() != self.key.node_id
-                {
-                    return Err(exchange_contract(
-                        "close snapshot names another exchange input",
-                    ));
-                }
-                let snapshot = owner
-                    .slots
-                    .stream_snapshot(*stream)
-                    .map_err(ExchangeFailure::from)?;
-                let disposition = match snapshot.observed_end {
-                    Some(end) if snapshot.handed_off_through == end.get() => {
-                        ExchangeCloseDisposition::Consumed {
-                            final_sequence: end,
-                        }
-                    }
-                    _ => ExchangeCloseDisposition::Withdrawn,
-                };
-                Ok(ExchangeStreamClose {
-                    stream: *stream,
-                    disposition,
-                })
-            })
-            .collect()
-    }
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) fn install_test_observer(
-        &self,
-        observer: Arc<dyn TestEventObserver>,
-    ) -> Result<(), ExchangeFailure> {
-        let mut state = self
-            .receiver
-            .mu
-            .lock()
-            .map_err(|_| failure::poisoned("receiver"))?;
-        if let Some(existing) = &state.test_observer {
-            if Arc::ptr_eq(existing, &observer) {
-                return Ok(());
-            }
-            return Err(exchange_contract(
-                "exchange receiver already has another test observation",
-            ));
-        }
-        state.test_observer = Some(observer);
-        Ok(())
-    }
-}
-
-fn get_or_create(registry: &ExecutionExchangeRegistry, key: ExchangeKey) -> Arc<Receiver> {
-    use tracing::debug;
-
-    let mut guard = registry.receivers.lock().expect("exchange lock");
-    let existed = guard.contains_key(&key);
-    if !existed {
-        registry.with_directory_owner(|| guard.reserve(1));
-    }
-    let receiver = guard
-        .entry(key)
-        .or_insert_with(|| {
-            Arc::new(Receiver {
-                unit_owner: Mutex::new(None),
-                next_consumer: AtomicU64::new(0),
-                mu: Mutex::new(ReceiverState::default()),
-                observable: Arc::new(Observable::new()),
-            })
-        })
-        .clone();
-    if !existed {
-        debug!(
-            "exchange receiver CREATED: task_key={} node_id={}",
-            key.task_key_uuid(),
-            key.node_id
-        );
-    }
-    receiver
-}
-
-/// Remove all exchange entries for a fragment instance after normal completion.
-/// Adds tombstones so late-arriving sender data is rejected, but does NOT
-/// wake any blocked waiters (none should exist on the success path).
-impl ExecutionExchangeRegistry {
-    #[cfg(novarocks_dev_controls)]
-    pub fn install_test_observer(
-        &self,
-        key: ExchangeKey,
-        observer: Arc<dyn TestEventObserver>,
-    ) -> Result<(), ExchangeFailure> {
-        let receiver = self
-            .receivers
-            .lock()
-            .map_err(|_| failure::poisoned("registry"))?
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| {
-                exchange_contract("test observer requires the exact registered receiver")
-            })?;
-        let mut state = receiver
-            .mu
-            .lock()
-            .map_err(|_| failure::poisoned("receiver"))?;
-        if let Some(existing) = &state.test_observer {
-            if Arc::ptr_eq(existing, &observer) {
-                return Ok(());
-            }
-            return Err(exchange_contract(
-                "exchange receiver already has another test observation",
-            ));
-        }
-        state.test_observer = Some(observer);
-        Ok(())
-    }
-
-    pub fn remove_task(&self, task_key_hi: i64, task_key_lo: i64) {
-        let keys: Vec<_> = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .keys()
-            .copied()
-            .filter(|key| key.task_key_hi == task_key_hi && key.task_key_lo == task_key_lo)
-            .collect();
-        for key in keys {
-            self.remove_exchange_key(key);
-        }
-    }
-
-    pub fn remove_exchange_key(&self, key: ExchangeKey) {
-        mark_key_canceled(self, key);
-        let receiver = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .get(&key)
-            .cloned();
-        if let Some(receiver) = receiver
-            && let Err(error) = receiver.retire_units(false)
-        {
-            let owner = receiver.unit_owner();
-            if let Some(owner) = owner {
-                owner.report_failure(error);
-            }
-        }
-        self.receivers.lock().expect("exchange lock").remove(&key);
-    }
-
-    pub fn cancel_task(&self, task_key_hi: i64, task_key_lo: i64) {
-        let keys: Vec<_> = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .keys()
-            .copied()
-            .filter(|key| key.task_key_hi == task_key_hi && key.task_key_lo == task_key_lo)
-            .collect();
-        for key in keys {
-            self.cancel_exchange_key(key);
-        }
-    }
-
-    pub fn cancel_exchange_key(&self, key: ExchangeKey) {
-        self.cancel_exchange_key_with_disposition(key, false);
-    }
-
-    pub fn fail_exchange_key(&self, key: ExchangeKey) {
-        self.cancel_exchange_key_with_disposition(key, true);
-    }
-
-    fn cancel_exchange_key_with_disposition(&self, key: ExchangeKey, failed: bool) {
-        mark_key_canceled(self, key);
-        let receiver = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .get(&key)
-            .cloned();
-        if let Some(receiver) = receiver {
-            if let Err(error) = receiver.retire_units(failed) {
-                let owner = receiver.unit_owner();
-                if let Some(owner) = owner {
-                    owner.report_failure(error);
-                }
-            }
-            {
-                let mut state = receiver.mu.lock().expect("exchange receiver lock");
-                state.canceled = true;
-            }
-            receiver.observable.defer_notify().arm();
-        }
-        self.receivers.lock().expect("exchange lock").remove(&key);
-    }
-
-    pub fn register_expected_chunk_schema(
-        &self,
-        key: ExchangeKey,
-        expected_senders: usize,
-        wire_chunk_schema: ChunkSchemaRef,
-        chunk_schema: ChunkSchemaRef,
-        creation_factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> Result<(), ExchangeFailure> {
-        Self::register_expected_chunk_schema_inner(
-            self,
-            key,
-            expected_senders,
-            wire_chunk_schema,
-            chunk_schema,
-            ExchangeColumnBinding::Positional,
-            false,
-            creation_factory,
-        )
-        .map(|_| ())
-    }
-
-    /// Register a receiver exactly once with frozen positional columns.
-    pub fn try_register_expected_chunk_schema(
-        &self,
-        key: ExchangeKey,
-        expected_senders: usize,
-        wire_chunk_schema: ChunkSchemaRef,
-        chunk_schema: ChunkSchemaRef,
-        creation_factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> Result<(), ExchangeFailure> {
-        self.try_register_expected_chunk_schema_with_binding(
-            key,
-            expected_senders,
-            wire_chunk_schema,
-            chunk_schema,
-            ExchangeColumnBinding::Positional,
-            creation_factory,
-        )
-    }
-
-    /// Register a receiver exactly once with an explicit column binding.
-    pub fn try_register_expected_chunk_schema_with_binding(
-        &self,
-        key: ExchangeKey,
-        expected_senders: usize,
-        wire_chunk_schema: ChunkSchemaRef,
-        chunk_schema: ChunkSchemaRef,
-        column_binding: ExchangeColumnBinding,
-        creation_factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> Result<(), ExchangeFailure> {
-        Self::register_expected_chunk_schema_inner(
-            self,
-            key,
-            expected_senders,
-            wire_chunk_schema,
-            chunk_schema,
-            column_binding,
-            true,
-            creation_factory,
-        )
-        .map(|_| ())
-    }
-
-    /// Return the original registered receiver before releasing its capture;
-    /// concurrent cancellation may remove routing but cannot lose this loan.
-    pub fn try_register_expected_chunk_schema_with_close_observer(
-        &self,
-        key: ExchangeKey,
-        expected_senders: usize,
-        wire_chunk_schema: ChunkSchemaRef,
-        chunk_schema: ChunkSchemaRef,
-        column_binding: ExchangeColumnBinding,
-        creation_factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> Result<ExchangeReceiverCloseObserver, ExchangeFailure> {
-        Self::register_expected_chunk_schema_inner(
-            self,
-            key,
-            expected_senders,
-            wire_chunk_schema,
-            chunk_schema,
-            column_binding,
-            true,
-            creation_factory,
-        )
-    }
-    fn register_expected_chunk_schema_inner(
-        registry: &ExecutionExchangeRegistry,
-        key: ExchangeKey,
-        expected_senders: usize,
-        wire_chunk_schema: ChunkSchemaRef,
-        chunk_schema: ChunkSchemaRef,
-        column_binding: ExchangeColumnBinding,
-        reject_existing: bool,
-        creation_factory: Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory>,
-    ) -> Result<ExchangeReceiverCloseObserver, ExchangeFailure> {
-        if !wire_chunk_schema.is_typed() || !chunk_schema.is_typed() {
-            return Err(exchange_contract(
-                "exchange receiver requires complete frozen wire and local schemas",
-            ));
-        }
-        if is_key_canceled(registry, &key) {
-            return Err(exchange_stopped());
-        }
-        if expected_senders == 0 {
-            return Err(exchange_contract(
-                "exchange receiver requires at least one frozen sender",
-            ));
-        }
-        if wire_chunk_schema.slots().len() != chunk_schema.slots().len() {
-            return Err(exchange_contract(
-                "exchange wire and local schema widths differ",
-            ));
-        }
-        for (wire, local) in wire_chunk_schema.slots().iter().zip(chunk_schema.slots()) {
-            creation_factory.observe_input_work(1)?;
-            if wire.slot_id() != local.slot_id()
-                || (wire.nullable() && !local.nullable())
-                || !wire
-                    .typed_binding()
-                    .borrowed()
-                    .same_physical_binding_ignoring_root_nullability_observed(
-                        local.typed_binding().borrowed(),
-                        || {
-                            creation_factory
-                                .observe_input_work(1)
-                                .map_err(ExchangeFailure::from)
-                        },
-                    )?
-            {
-                return Err(exchange_contract(
-                    "exchange wire and local bindings differ beyond root nullability widening",
-                ));
-            }
-        }
-        // Finish every fallible recipe construction before publishing a new
-        // registry entry: the caller only owns rollback after registration.
-        let recipe =
-            online_unit::prepare_recipe(&wire_chunk_schema, &[], creation_factory.as_ref())?;
-        if is_key_canceled(registry, &key) {
-            return Err(exchange_stopped());
-        }
-        let receiver = get_or_create(registry, key);
-        let mut st = receiver.mu.lock().expect("exchange receiver lock");
-        if st.canceled {
-            return Err(exchange_stopped());
-        }
-        if st.expected.is_some() && st.expected_senders != expected_senders {
-            return Err(exchange_contract(
-                "exchange sender count differs from its frozen receiver declaration",
-            ));
-        }
-        match st.expected.as_ref() {
-            Some(_) if reject_existing => {
-                return Err(exchange_contract(format_args!(
-                    "exchange receiver already registered: task_key={} node_id={}",
-                    key.task_key_uuid(),
-                    key.node_id
-                )));
-            }
-            Some(existing) if existing.chunk_schema.as_ref() != chunk_schema.as_ref() => {
-                return Err(exchange_contract(format_args!(
-                    "exchange expected chunk schema mismatch: task_key={} node_id={}",
-                    key.task_key_uuid(),
-                    key.node_id
-                )));
-            }
-            Some(existing) if existing.recipe.value.digest() != recipe.value.digest() => {
-                return Err(exchange_contract(format_args!(
-                    "exchange wire recipe mismatch: task_key={} node_id={}",
-                    key.task_key_uuid(),
-                    key.node_id
-                )));
-            }
-            Some(existing) if existing.column_binding != column_binding => {
-                return Err(exchange_contract(format_args!(
-                    "exchange column binding mismatch: task_key={} node_id={} registered={:?} requested={:?}",
-                    key.task_key_uuid(),
-                    key.node_id,
-                    existing.column_binding,
-                    column_binding
-                )));
-            }
-            Some(_) => {}
-            None => {
-                if !st.chunks.is_empty() {
-                    return Err(exchange_contract(
-                        "exchange chunks arrived before their frozen receiver was registered",
-                    ));
-                }
-                st.expected = Some(ExpectedReceiverSchema {
-                    chunk_schema,
-                    column_binding,
-                    creation_factory,
-                    recipe,
-                });
-            }
-        }
-        st.expected_senders = expected_senders;
-        drop(st);
-        Ok(ExchangeReceiverCloseObserver { key, receiver })
-    }
-
-    pub fn ensure_receiver_mem_tracker(
-        &self,
-        key: ExchangeKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
-        if is_key_canceled(self, &key) {
-            return Err(exchange_stopped());
-        }
-        let receiver = get_or_create(self, key);
-        receiver.ensure_mem_tracker(key, root)
-    }
-}
-
-impl Receiver {
-    fn ensure_mem_tracker(
-        &self,
-        key: ExchangeKey,
-        root: &Arc<MemTracker>,
-    ) -> Result<Arc<MemTracker>, ExchangeFailure> {
-        let mut st = self.mu.lock().expect("exchange receiver lock");
-        if st.canceled {
-            return Err(exchange_stopped());
-        }
-        if let Some(existing) = st.mem_tracker.as_ref() {
-            return Ok(Arc::clone(existing));
-        }
-        let label = format!(
-            "exchange receiver queue: task_key={} node_id={}",
-            key.task_key_uuid(),
-            key.node_id
-        );
-        let tracker = MemTracker::new_child(label, root);
-        for chunk in st.chunks.iter_mut() {
-            chunk.transfer_to(&tracker);
-        }
-        st.mem_tracker = Some(Arc::clone(&tracker));
-        Ok(tracker)
-    }
-}
-
 #[derive(Clone, Debug, Default)]
 pub struct ExchangeRecvStats {
     pub request_received: u128,
@@ -851,198 +200,6 @@ pub(crate) enum InputDrain {
     Intake,
     Pending,
     Finished,
-}
-
-/// Pins the original receiver and its charged metadata even after routing
-/// removal. Consumption and routing retirement still use their explicit paths.
-pub struct ExchangeReceiverPin {
-    key: ExchangeKey,
-    consumer: u64,
-    receiver: Arc<Receiver>,
-}
-
-impl ExchangeReceiverPin {
-    pub(crate) fn ensure_mem_tracker(&self, root: &Arc<MemTracker>) -> Result<(), ExchangeFailure> {
-        self.receiver.ensure_mem_tracker(self.key, root)?;
-        Ok(())
-    }
-
-    /// Exercises one real receive and publication in a caller-owned fixture.
-    #[doc(hidden)]
-    pub fn consume_unit_for_fixture(
-        &self,
-        expected_senders: usize,
-    ) -> Result<Option<ExchangePopResult>, ExchangeFailure> {
-        Ok(self
-            .consume_sourced_unit_for_fixture(expected_senders)?
-            .map(|item| match item {
-                SourcedExchangePopResult::Chunk(item) => ExchangePopResult::Chunk(item.chunk),
-                SourcedExchangePopResult::Finished(stats) => ExchangePopResult::Finished(stats),
-            }))
-    }
-
-    fn consume_sourced_unit_for_fixture(
-        &self,
-        expected_senders: usize,
-    ) -> Result<Option<SourcedExchangePopResult>, ExchangeFailure> {
-        self.try_pop_unit(expected_senders)
-    }
-
-    pub(crate) fn observe_input_drain(
-        &self,
-        expected_senders: usize,
-    ) -> Result<InputDrain, ExchangeFailure> {
-        let owner = self
-            .receiver
-            .unit_owner()
-            .ok_or_else(|| exchange_contract("exchange input has no Unit owner"))?;
-        let (queued, finished, _, _) = owner.slots.status(self.consumer);
-        let state = self.receiver.mu.lock().expect("exchange receiver lock");
-        if state.canceled {
-            return Err(exchange_stopped());
-        }
-        if !state.chunks.is_empty() || queued != 0 {
-            return Ok(InputDrain::Intake);
-        }
-        let expected = state.expected_senders.max(expected_senders);
-        Ok(if finished == expected {
-            InputDrain::Finished
-        } else {
-            InputDrain::Pending
-        })
-    }
-
-    /// Called by the input owner only after its real source has exhausted
-    /// data and End. ACK, Task outcome and readiness peeks do not call this.
-    pub fn complete_input_consumption(
-        &self,
-        _expected_senders: usize,
-    ) -> Result<(), ExchangeFailure> {
-        let owner = self
-            .receiver
-            .unit_owner()
-            .ok_or_else(|| exchange_contract("exchange consumption has no installed Unit owner"))?;
-        self.complete_unit_input(&owner)
-    }
-
-    pub fn observable(&self) -> Arc<Observable> {
-        Arc::clone(&self.receiver.observable)
-    }
-
-    pub fn has_output_or_finished(&self, expected_senders: usize) -> bool {
-        // Missing construction authority is an immediately runnable error,
-        // never an empty receiver on which a driver can wait indefinitely.
-        let Some(owner) = self.receiver.unit_owner() else {
-            return true;
-        };
-        let r = &self.receiver;
-        let (queued_units, finished, ready, terminal) = owner.slots.status(self.consumer);
-        let st = r.mu.lock().expect("exchange receiver lock");
-        let canceled = st.canceled || terminal || owner.failed();
-        let has_chunks = !st.chunks.is_empty() || ready;
-        let expected = st.expected_senders.max(expected_senders);
-        let finished_ready = finished == expected;
-        let res = canceled || has_chunks || finished_ready;
-        if res && should_log_exchange_ready() {
-            debug!(
-                "exchange ready: task_key={} node_id={} expected_param={} expected_senders={} finished_senders={} queued_units={} canceled={} ready_chunks={} ready_finished={}",
-                self.key.task_key_uuid(),
-                self.key.node_id,
-                expected_senders,
-                expected,
-                finished,
-                queued_units,
-                canceled,
-                has_chunks,
-                finished_ready
-            );
-        } else if !res && should_log_exchange_not_ready() {
-            debug!(
-                "exchange not ready: task_key={} node_id={} expected_senders={} finished_senders={} queued_units={} canceled={}",
-                self.key.task_key_uuid(),
-                self.key.node_id,
-                expected,
-                finished,
-                queued_units,
-                canceled
-            );
-        }
-        res
-    }
-}
-
-impl ExecutionExchangeRegistry {
-    pub fn get_receiver_pin(
-        &self,
-        key: ExchangeKey,
-        expected_senders: usize,
-    ) -> Result<ExchangeReceiverPin, ExchangeFailure> {
-        if is_key_canceled(self, &key) {
-            return Err(exchange_stopped());
-        }
-        let receiver = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| exchange_contract("exchange receiver is not registered"))?;
-        {
-            let state = receiver.mu.lock().expect("exchange receiver lock");
-            if state.canceled {
-                return Err(exchange_stopped());
-            }
-            if expected_senders == 0
-                || state.expected.is_none()
-                || state.expected_senders != expected_senders
-            {
-                return Err(exchange_contract(
-                    "exchange receiver pin differs from its frozen receiver declaration",
-                ));
-            }
-        }
-        let consumer = receiver
-            .next_consumer
-            .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |id| id.checked_add(1))
-            .map_err(|_| exchange_contract("exchange consumer identity space exhausted"))?;
-        Ok(ExchangeReceiverPin {
-            key,
-            consumer,
-            receiver,
-        })
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ExchangeReceiverSnapshot {
-    pub expected_senders: usize,
-    pub finished_senders: usize,
-    pub queued_units: usize,
-    pub queued_chunks: usize,
-    pub queued_rows: Option<usize>,
-    pub canceled: bool,
-}
-
-impl ExecutionExchangeRegistry {
-    pub fn snapshot_receiver_state(&self, key: ExchangeKey) -> Option<ExchangeReceiverSnapshot> {
-        let receiver = {
-            let guard = self.receivers.lock().expect("exchange lock");
-            guard.get(&key).cloned()
-        }?;
-        let (queued_units, finished_senders, _, _) = receiver
-            .unit_owner()
-            .map_or((0, 0, false, false), |owner| owner.slots.status(0));
-        let st = receiver.mu.lock().expect("exchange receiver lock");
-        let queued_rows = (queued_units == 0).then(|| st.chunks.iter().map(|c| c.len()).sum());
-        Some(ExchangeReceiverSnapshot {
-            expected_senders: st.expected_senders,
-            finished_senders,
-            queued_units,
-            queued_chunks: st.chunks.len(),
-            queued_rows,
-            canceled: st.canceled,
-        })
-    }
 }
 
 fn encode_exchange_payload_envelope(
@@ -1821,27 +978,7 @@ fn build_zero_column_marker_batch_for_schema_with_creation(
 ) -> crate::runtime::task::ExecutionResult<RecordBatch> {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
-    let mut request = |layout| owner.request(layout);
-    let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        owner.storage_lifetime(),
-        &mut request,
-        &mut opaque,
-    );
-    // Observe only the original primitive Buffer adoption structure. The
-    // existing marker Vec payload remains with its original accounting.
-    novarocks_functions::selected_copy::preflight_primitive_vec_adoption_construction(
-        &mut creation,
-        control,
-    )
-    .map_err(|cause| -> crate::runtime::task::ExecutionFailure {
-        use novarocks_functions::selected_copy::CopyConstructionError;
-        match cause {
-            CopyConstructionError::Creator(cause) => cause.into(),
-            CopyConstructionError::Resource(cause) => ConstructionFailure::Resource(cause).into(),
-            CopyConstructionError::Copy(cause) => cause.into_kernel().into(),
-        }
-    })?;
+    control.checkpoint(0)?;
     owner.request(
         arc_layout(std::alloc::Layout::new::<Int8Array>()).map_err(ConstructionFailure::from)?,
     )?;
@@ -2216,119 +1353,6 @@ pub(crate) fn decode_chunks(bytes: &[u8]) -> Result<Vec<Chunk>, ExchangeFailure>
     Ok(chunks)
 }
 
-impl ExecutionExchangeRegistry {
-    /// Borrow an existing original receiver at registration time. This never
-    /// creates a receiver or replaces one canceled under the same numeric key.
-    pub fn close_observer(
-        &self,
-        key: ExchangeKey,
-    ) -> Result<ExchangeReceiverCloseObserver, ExchangeFailure> {
-        let receiver = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| exchange_contract("exchange receiver is not registered"))?;
-        Ok(ExchangeReceiverCloseObserver { key, receiver })
-    }
-    /// Routing-time observation; lifecycle owners capture close_observer once
-    /// during registration so cancellation cannot remove their read capability.
-    pub fn stream_close_facts(
-        &self,
-        key: ExchangeKey,
-        expected: &[ExchangeStreamIdentity],
-    ) -> Result<Vec<ExchangeStreamClose>, ExchangeFailure> {
-        self.close_observer(key)?.stream_close_facts(expected)
-    }
-
-    #[cfg(test)]
-    pub fn decode_chunks_for_sender(
-        &self,
-        key: ExchangeKey,
-        _sender: ExchangeSenderIdentity,
-        bytes: &[u8],
-    ) -> Result<Vec<Chunk>, ExchangeFailure> {
-        // Codec-focused tests pin the same frozen decode declaration.
-        let receiver = self
-            .receivers
-            .lock()
-            .expect("exchange lock")
-            .get(&key)
-            .cloned()
-            .ok_or_else(|| exchange_contract("exchange receiver is not registered"))?;
-        let expected = {
-            let state = receiver.mu.lock().expect("exchange receiver lock");
-            if state.canceled {
-                return Err(exchange_stopped());
-            }
-            state.expected.clone().ok_or_else(|| {
-                exchange_contract("exchange receiver has no complete frozen declaration")
-            })?
-        };
-        online_unit::decode(
-            &expected.recipe,
-            bytes,
-            &expected.chunk_schema,
-            expected.creation_factory.as_ref(),
-        )
-    }
-}
-
-#[cfg(test)]
-fn test_registry() -> &'static ExecutionExchangeRegistry {
-    static REGISTRY: OnceLock<ExecutionExchangeRegistry> = OnceLock::new();
-    REGISTRY.get_or_init(ExecutionExchangeRegistry::default)
-}
-
-#[cfg(test)]
-pub fn cancel_exchange_key(key: ExchangeKey) {
-    test_registry().cancel_exchange_key(key);
-}
-
-#[cfg(test)]
-pub fn register_expected_chunk_schema(
-    key: ExchangeKey,
-    expected_senders: usize,
-    wire_chunk_schema: ChunkSchemaRef,
-    chunk_schema: ChunkSchemaRef,
-) -> Result<(), ExchangeFailure> {
-    test_registry().register_expected_chunk_schema(
-        key,
-        expected_senders,
-        tests::plain_declaration(&wire_chunk_schema),
-        tests::plain_declaration(&chunk_schema),
-        crate::runtime::task::exchange::test_receiver_creation_factory(),
-    )
-}
-
-#[cfg(test)]
-pub fn get_receiver_pin(
-    key: ExchangeKey,
-    expected_senders: usize,
-) -> Result<ExchangeReceiverPin, ExchangeFailure> {
-    test_registry().get_receiver_pin(key, expected_senders)
-}
-
-#[cfg(test)]
-pub fn snapshot_receiver_state(key: ExchangeKey) -> Option<ExchangeReceiverSnapshot> {
-    test_registry().snapshot_receiver_state(key)
-}
-
-#[cfg(test)]
-pub fn decode_chunks_for_sender(
-    key: ExchangeKey,
-    sender_id: i32,
-    backend_number: i32,
-    bytes: &[u8],
-) -> Result<Vec<Chunk>, ExchangeFailure> {
-    test_registry().decode_chunks_for_sender(
-        key,
-        ExchangeSenderIdentity::local(sender_id, backend_number),
-        bytes,
-    )
-}
-
 #[cfg(test)]
 mod tests;
 
@@ -2382,7 +1406,7 @@ mod typed_receiver_header_tests {
         )
     }
     fn factory(
-        tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+        tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
     ) -> Arc<dyn InputConstructionFactory> {
         crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -2410,47 +1434,15 @@ mod typed_receiver_header_tests {
         ]);
         RecordBatch::try_new(Arc::new(schema), vec![text, json]).unwrap()
     }
-    fn key() -> ExchangeKey {
-        ExchangeKey {
-            task_key_hi: 19,
-            task_key_lo: 37,
-            node_id: 7,
-        }
-    }
-
-    #[test]
-    fn typed_receiver_requires_frozen_registration_before_reader_and_cache() {
-        let registry = ExecutionExchangeRegistry::default();
-        // A valid envelope with deliberately invalid Arrow bytes cannot create
-        // a schema or sender cache before an installed receiver exists.
-        let wire = ExchangeWireMeta {
-            slot_ids_by_index: vec![SlotId::new(33)],
-        };
-        let payload = encode_exchange_payload_envelope(b"not an IPC schema", Some(&wire))
-            .expect("exchange envelope fixture");
-        let refusal = registry
-            .decode_chunks_for_sender(key(), ExchangeSenderIdentity::local(1, 1), &payload)
-            .unwrap_err();
-        let fact = novarocks_failure_types::FailureProjection::failure_fact(&refusal);
-        assert_eq!(
-            fact.class(),
-            novarocks_failure_types::FailureClass::Invariant
-        );
-        assert_eq!(fact.reason().code(), 100);
-        assert_eq!(refusal.to_string(), "exchange receiver is not registered");
-        assert!(registry.receivers.lock().unwrap().is_empty());
-    }
-
     #[test]
     fn typed_receiver_first_header_refusal_preserves_actual_tracker_cause() {
         let expected = declaration();
-        let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("typed receiver first header");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("typed receiver first header");
         let factory = factory(tracker.clone());
         let owner = factory.begin_typed_construction(&expected).unwrap();
         let baseline = tracker.current();
         assert!(baseline > 0);
-        tracker.install_limit_once(baseline + 1).unwrap();
+        tracker.reject_above(baseline + 1);
         let batch = dictionary_batch(1);
         let original_array = batch.column(0).clone();
         let wire = ExchangeWireMeta {
@@ -2496,24 +1488,13 @@ mod typed_receiver_header_tests {
         let ipc_id = 0;
         let ipc_order = false;
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("typed receiver independent schema");
-        tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+            crate::runtime::layout_probe::LayoutProbe::new("typed receiver independent schema");
+        tracker.reject_above(64 * 1024 * 1024);
         let factory = factory(tracker.clone());
         let weak_factory = Arc::downgrade(&factory);
-        let registry = ExecutionExchangeRegistry::default();
-        registry
-            .try_register_expected_chunk_schema_with_binding(
-                key(),
-                1,
-                (expected).clone(),
-                expected,
-                ExchangeColumnBinding::Positional,
-                factory.clone(),
-            )
-            .unwrap();
-        let mut chunks = registry
-            .decode_chunks_for_sender(key(), ExchangeSenderIdentity::local(1, 1), &payload)
-            .unwrap();
+        let recipe = online_unit::prepare_recipe(&expected, &[], factory.as_ref()).unwrap();
+        let mut chunks =
+            online_unit::decode(&recipe, &payload, &expected, factory.as_ref()).unwrap();
         assert_eq!(chunks.len(), 1);
         let chunk = chunks.remove(0);
         let schema = chunk.chunk_schema_ref();
@@ -2538,8 +1519,8 @@ mod typed_receiver_header_tests {
                 .value(0),
             &[2, 0x80, 1, 0]
         );
-        registry.remove_exchange_key(key());
-        drop(registry);
+        drop(recipe);
+        drop(expected);
         drop(factory);
         assert!(weak_factory.upgrade().is_none());
         drop(chunk);
@@ -2680,7 +1661,7 @@ mod bounded_root_header_tests {
             |_| Ok(()),
         )
         .unwrap();
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("bounded root structures");
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("bounded root structures");
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(), tracker.clone(), Arc::new(crate::runtime::runtime_state::RuntimeErrorState::default()),
         ).unwrap();

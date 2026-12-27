@@ -23,7 +23,7 @@ use futures::TryStreamExt;
 use parquet::arrow::arrow_reader::{ArrowReaderOptions, ParquetRecordBatchReaderBuilder};
 use parquet::file::reader::{FileReader, SerializedFileReader};
 
-use novarocks_connector_types::{ConnectorInstanceId, StorageAccessDomainId};
+use novarocks_connector_types::{CatalogName, StorageAccessDomainId};
 use novarocks_fs::{
     ObjectStoreAccessContext, ObjectStoreEndpointConfig, ObjectStoreProviderPool,
     ObjectStoreProviderPoolOptions,
@@ -155,7 +155,7 @@ async fn main() -> Result<()> {
     }
 
     let location = probe_location_from_args(&prefix)?;
-    let name = ConnectorInstanceId::try_from_canonical(
+    let name = CatalogName::try_from_canonical(
         catalog_name
             .as_deref()
             .context("missing required --catalog")?,

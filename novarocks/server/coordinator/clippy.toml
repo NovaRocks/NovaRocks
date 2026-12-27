@@ -17,6 +17,7 @@
 
 # Aligned with Databend and RisingWave.
 
-# FE work supervision belongs to G9b2 and its successors; this crate has no BE production consumer.
-# Clippy reads only the nearest configuration.
+# This FE-only crate supervises each logical execution through its own writer and JobScopes.
+# Clippy uses only the nearest configuration. Recheck the root launch restrictions
+# before sharing this crate with Worker code.
 too-many-arguments-threshold = 10

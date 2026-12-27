@@ -106,14 +106,16 @@ fn register_predicate(
         name,
         FunctionVisibility::Hidden,
         vec![ScalarOverload {
+            dependencies: Vec::new(),
+            may_raise_invocation_data: false,
             signature: Signature::comparison(domain).with_requirement(requirement),
             effects: super::effects(null_behavior, error),
             implementation_id: PureImplementationId::try_new(format!(
                 "builtin.scalar/{name}/selected-v1"
             ))?,
-            support_version: "binary-operator-profile-v1",
             result_type: Some(result_type),
             static_row_error: if equality { Some(equality_error) } else { None },
+            preimage: None,
             refine_effects: None,
             implementation: ScalarImplementation::Row(RowKernelFactory::comparison(Predicate(
                 operator,

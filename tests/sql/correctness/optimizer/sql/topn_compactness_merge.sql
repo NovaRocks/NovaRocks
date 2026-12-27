@@ -23,7 +23,7 @@ SET SESSION novarocks_disable_optimizer_rules = 'SplitTopN';
 
 -- query 2
 -- @explain_contains=TOP-N
--- @explain_contains=stats={rows=
+-- @explain_contains=Estimates: {rows: 
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'  SELECT *
 FROM (
     SELECT id, score

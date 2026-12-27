@@ -87,7 +87,7 @@ services:
     ports: ['127.0.0.1:${NOVA_ENV_REST_MV_PORT:-28003}:8181']
     volumes: [rest-mv-catalog:/tmp]
   spark:
-    image: ${SPARK_IMAGE:?run fixture provisioning first}
+    image: ${SPARK_IMAGE:-spark-image-not-provisioned}
     pull_policy: never
     depends_on:
       rest:

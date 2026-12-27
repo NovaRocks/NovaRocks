@@ -17,12 +17,8 @@
 
 -- @sequential=true
 -- @order_sensitive=true
--- Test Objective:
--- 1. CREATE MATERIALIZED VIEW with PROPERTIES('storage_engine' = 'iceberg') succeeds.
--- 2. First REFRESH writes visible projection/filter result into the iceberg-backed MV.
--- 3. Append-only incremental REFRESH appends only new rows (only rows matching WHERE v2 > 0).
--- 4. SHOW MATERIALIZED VIEWS includes StorageEngine column with value 'iceberg'.
--- 5. DROP cleans up sqlite + iceberg.
+-- Verify the initial and append-only refresh results for a filtered Iceberg
+-- projection and its visibility in the runtime MV inventory.
 
 -- query 1
 -- @skip_result_check=true
@@ -58,7 +54,6 @@ REFRESH MATERIALIZED VIEW proj_mv;
 SELECT k1, v2 FROM proj_mv ORDER BY k1, v2;
 
 -- query 7
--- SHOW MATERIALIZED VIEWS includes StorageEngine column with value 'iceberg'.
 -- @result_contains=proj_mv
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 

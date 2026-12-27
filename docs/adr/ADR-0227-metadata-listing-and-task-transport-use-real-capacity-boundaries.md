@@ -6,6 +6,13 @@ status: active
 supersedes: []
 superseded-by: null
 partially-superseded-by:
+  - {id: ADR-0365, link: "ADR-0365-pace-exchange-and-root-input-by-retained-bytes.md", scope: "Whole-Root and process result grants in rule 10. Preserve listing completeness and wire limits."}
+  - id: ADR-0347
+    scope: "Retire fixed assignment byte refusal. Keep operation batching targets, response layout and effective method limits."
+    link: "ADR-0347-share-equality-indexes-per-scan-and-pace-split-delivery-by-queue-progress.md"
+  - id: ADR-0350
+    scope: "Rules 3 and 5 on batch targets and queue pricing. Preserve effective method limits and bounded response decoding."
+    link: "ADR-0350-create-participations-with-tasks-and-confirm-closure-independently.md"
   - id: ADR-0335
     scope: "Retire snapshot budgets and joint reply pricing. Preserve complete listing and true method limits."
     link: "ADR-0335-admit-statements-once-and-release-on-consumption.md"
@@ -40,7 +47,7 @@ code-anchors:
   - "novarocks/frontend-application/src/task_execution/intent.rs (NativeRequestWindows)"
   - "novarocks/task-codec/src/resource_preflight/paid_reply.rs (OperationReplyDecodePlan)"
   - "novarocks/workload-control/src/joint_admission/mod.rs (ResponsibilityConfig)"
-  - "novarocks-server/library/src/app_config.rs (NativeIngressRuntimeConfig, FrontendWorkloadRuntimeConfig, validate_result_retained_config)"
+  - "novarocks-server/library/src/app_config.rs (NativeIngressRuntimeConfig, FrontendWorkloadRuntimeConfig)"
   - "novarocks-server/library/src/composition.rs (compose_frontend_result_profile)"
   - "novarocks/workload-control/src/result_window/retained_bytes.rs (RetainedBytes)"
 ---

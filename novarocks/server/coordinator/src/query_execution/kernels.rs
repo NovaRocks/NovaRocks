@@ -25,14 +25,13 @@ use std::sync::Arc;
 
 use crate::catalog_application::query_catalog::QueryCatalogService;
 use crate::connector::unified_statistics::UnifiedStatisticsResolver;
-use crate::mv::domain::readiness::MvReadinessPort;
 use crate::query_execution::maintenance::TableMaintenanceService;
 use crate::query_execution::package_freeze::CompiledPackageCarrier;
 use novarocks_catalog::CatalogApplicationPort;
 use novarocks_catalog::ConnectorControlHost;
 use novarocks_connector_api::connector::ConnectorControlRegistry;
 use novarocks_connector_api::connector::MvStorageObservationPort;
-use novarocks_query::api::WorkerTopologyService;
+use novarocks_coordination::WorkerTopologyService;
 use novarocks_query::session_error::{QueryServiceError, QueryServiceErrorKind};
 use novarocks_query::sql::catalog::SessionCatalogPort;
 use novarocks_query::system_tables::SystemTableRegistry;
@@ -50,7 +49,7 @@ pub struct QueryPreparationKernel {
     static_plan_carrier: CompiledPackageCarrier,
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-    typed_connector_control: Arc<ConnectorControlHost>,
+    connector_control_host: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     worker_topology: WorkerTopologyService,
 }
@@ -77,7 +76,7 @@ impl QueryPreparationKernel {
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
-        typed_connector_control: Arc<ConnectorControlHost>,
+        connector_control_host: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         worker_topology: WorkerTopologyService,
         constant_policy: novarocks_functions::ConstantValidation,
@@ -91,7 +90,7 @@ impl QueryPreparationKernel {
             static_plan_carrier,
             catalog_service,
             catalog_application,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             worker_topology,
         }
@@ -114,10 +113,10 @@ impl QueryPreparationKernel {
         &self.static_plan_carrier
     }
 
-    /// The typed connector controls this statement may resolve, frozen with
+    /// The connector controls this statement may resolve, frozen with
     /// the composition root's one registry.
-    pub(crate) fn typed_connector_control(&self) -> &Arc<ConnectorControlHost> {
-        &self.typed_connector_control
+    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
@@ -156,12 +155,10 @@ pub struct DmlExecutionKernel {
     system_relations: Arc<SystemTableRegistry>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<ConnectorControlHost>,
+    connector_control_host: Arc<ConnectorControlHost>,
     unified_statistics: Arc<UnifiedStatisticsResolver>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
-    state_store: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    connector_runtime: Option<tokio::runtime::Handle>,
+    mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     dispatch_executor: Option<novarocks_query::cpu::DispatchExecutor>,
     write_runtime: Option<(
         crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
@@ -208,10 +205,10 @@ impl DmlExecutionKernel {
         planning: DmlPlanningServices,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<ConnectorControlHost>,
+        connector_control_host: Arc<ConnectorControlHost>,
         unified_statistics: Arc<UnifiedStatisticsResolver>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
+        mv_index: novarocks_mv::rewrite_index::RewriteIndex,
     ) -> Self {
         let DmlPlanningServices {
             view_service,
@@ -232,42 +229,13 @@ impl DmlExecutionKernel {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             unified_statistics,
             mv_storage_observation,
-            mv_readiness,
-            connector_runtime: None,
-            state_store: None,
+            mv_index,
             dispatch_executor: None,
             write_runtime: None,
         }
-    }
-
-    pub(crate) fn with_state_store_original(
-        mut self,
-        binding: Option<crate::state_store::execution::StateStoreOriginalBinding>,
-    ) -> Self {
-        self.state_store = binding;
-        self
-    }
-    pub(crate) fn snapshot_io_profile(
-        &self,
-        profile: novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
-    ) -> Result<
-        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
-        novarocks_connector_types::ConnectorError,
-    > {
-        let Some(binding) = &self.state_store else {
-            return Ok(profile);
-        };
-        let mut dependencies = profile.initial_dependencies().to_vec();
-        dependencies.extend_from_slice(binding.blocking_dependency_facts());
-        dependencies.sort_unstable();
-        dependencies.dedup();
-        novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile::from_geometry(
-            *profile.geometry(),
-            dependencies,
-        )
     }
 
     /// Original role-owned handles, installed before any INSERT action.
@@ -307,14 +275,17 @@ impl DmlExecutionKernel {
     pub(crate) fn completion_fact_owners(
         &self,
     ) -> Result<crate::query_execution::completion_facts::CompletionFactOwners, String> {
-        let (blocking, _) = self.write_runtime()?;
+        let (blocking, data) = self.write_runtime()?;
         Ok(
             crate::query_execution::completion_facts::CompletionFactOwners::new(
+                crate::query_execution::completion_facts::read_apply_operations_bytes(
+                    data.task_message_limits(),
+                )?,
                 Arc::clone(&self.catalog_service),
                 self.catalog_application.clone(),
-                Arc::clone(&self.typed_connector_control),
+                Arc::clone(&self.connector_control_host),
                 Arc::clone(&self.unified_statistics),
-                self.mv_readiness.candidate_reader().clone(),
+                self.mv_index.clone(),
                 Arc::clone(&self.mv_storage_observation),
                 self.dispatch_executor()?.clone(),
                 blocking.clone(),
@@ -324,14 +295,8 @@ impl DmlExecutionKernel {
                     Arc::clone(&self.sealed_functions),
                     self.constant_policy,
                 )),
-            )
-            .with_state_store_original(self.state_store.clone()),
+            ),
         )
-    }
-
-    pub(crate) fn with_connector_runtime(mut self, runtime: tokio::runtime::Handle) -> Self {
-        self.connector_runtime = Some(runtime);
-        self
     }
 
     pub(crate) fn connector_request_context_for_execution(
@@ -339,16 +304,7 @@ impl DmlExecutionKernel {
         query_options: Option<&novarocks_rpc_codec::lifecycle::QueryOptions>,
         execution: &novarocks_query::admitted_query_context::QueryExecutionContext,
     ) -> Result<novarocks_connector_api::connector::ConnectorRequestContext, String> {
-        match &self.connector_runtime {
-            Some(runtime) => crate::connector::connector_request_context_for_execution_on_runtime(
-                query_options,
-                execution,
-                runtime,
-            ),
-            None => {
-                crate::connector::connector_request_context_for_execution(query_options, execution)
-            }
-        }
+        crate::connector::connector_request_context_for_execution(query_options, execution)
     }
 
     pub(crate) const fn constant_policy(&self) -> novarocks_functions::ConstantValidation {
@@ -368,9 +324,9 @@ impl DmlExecutionKernel {
         &self.static_plan_carrier
     }
 
-    /// The typed connector controls this statement may resolve.
-    pub(crate) fn typed_connector_control(&self) -> &Arc<ConnectorControlHost> {
-        &self.typed_connector_control
+    /// The connector controls this statement may resolve.
+    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
@@ -392,10 +348,6 @@ impl DmlExecutionKernel {
     pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
         &self.mv_storage_observation
     }
-
-    pub(crate) fn mv_readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.mv_readiness
-    }
 }
 
 /// View command dependencies.
@@ -404,36 +356,24 @@ pub struct ViewExecutionKernel {
     constant_policy: novarocks_functions::ConstantValidation,
     functions: Arc<novarocks_functions::EngineFunctionCatalog>,
     sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
-    catalog_service: Arc<QueryCatalogService>,
-    catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
     view_service: Arc<dyn ViewService>,
-    system_relations: Arc<SystemTableRegistry>,
 }
 
 impl ViewExecutionKernel {
-    pub(crate) fn system_relations(&self) -> &Arc<SystemTableRegistry> {
-        &self.system_relations
-    }
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
-        catalog_service: Arc<QueryCatalogService>,
-        catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
         view_service: Arc<dyn ViewService>,
         constant_policy: novarocks_functions::ConstantValidation,
-        system_relations: Arc<SystemTableRegistry>,
         sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     ) -> Self {
         Self {
             constant_policy,
             functions,
             sealed_functions,
-            catalog_service,
-            catalog_application,
             connector_control,
             view_service,
-            system_relations,
         }
     }
 
@@ -443,14 +383,6 @@ impl ViewExecutionKernel {
 
     pub(crate) fn sealed_functions(&self) -> &Arc<novarocks_functions::PureEngineFunctionCatalog> {
         &self.sealed_functions
-    }
-
-    pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
-        &self.catalog_service
-    }
-
-    pub(crate) fn catalog_application(&self) -> Option<&Arc<dyn CatalogApplicationPort>> {
-        self.catalog_application.as_ref()
     }
 
     pub(crate) fn connector_control(&self) -> &Arc<dyn ConnectorControlRegistry> {
@@ -476,9 +408,8 @@ pub struct MaintenanceExecutionKernel {
     catalog_service: Arc<QueryCatalogService>,
     catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
     connector_control: Arc<dyn ConnectorControlRegistry>,
-    typed_connector_control: Arc<ConnectorControlHost>,
+    connector_control_host: Arc<ConnectorControlHost>,
     mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-    mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
     service: Arc<dyn TableMaintenanceService>,
 }
 
@@ -496,18 +427,13 @@ pub(crate) struct MaintenanceRewriteRuntime {
 }
 
 impl MaintenanceExecutionKernel {
-    #[expect(
-        clippy::too_many_arguments,
-        reason = "Maintenance assembles independently owned connector, catalogue, statistics, and compile capabilities."
-    )]
     pub fn new(
         functions: Arc<novarocks_functions::EngineFunctionCatalog>,
         catalog_service: Arc<QueryCatalogService>,
         catalog_application: Option<Arc<dyn CatalogApplicationPort>>,
         connector_control: Arc<dyn ConnectorControlRegistry>,
-        typed_connector_control: Arc<ConnectorControlHost>,
+        connector_control_host: Arc<ConnectorControlHost>,
         mv_storage_observation: Arc<dyn MvStorageObservationPort>,
-        mv_readiness: Arc<crate::mv::domain::readiness::MvReadinessPort>,
         service: Arc<dyn TableMaintenanceService>,
         constant_policy: novarocks_functions::ConstantValidation,
         static_plan_carrier: CompiledPackageCarrier,
@@ -522,9 +448,8 @@ impl MaintenanceExecutionKernel {
             catalog_service,
             catalog_application,
             connector_control,
-            typed_connector_control,
+            connector_control_host,
             mv_storage_observation,
-            mv_readiness,
             service,
         }
     }
@@ -539,10 +464,10 @@ impl MaintenanceExecutionKernel {
     }
     pub(crate) fn rewrite_runtime(
         &self,
-    ) -> Result<&MaintenanceRewriteRuntime, novarocks_workload_control::WorkError> {
+    ) -> Result<&MaintenanceRewriteRuntime, novarocks_query::statement_error::StatementError> {
         self.rewrite_runtime
             .as_ref()
-            .ok_or(novarocks_workload_control::WorkError::NotReady)
+            .ok_or(novarocks_query::statement_error::StatementError::NotReady)
     }
 
     pub(crate) fn function_catalog(&self) -> &Arc<novarocks_functions::EngineFunctionCatalog> {
@@ -554,9 +479,9 @@ impl MaintenanceExecutionKernel {
         &self.static_plan_carrier
     }
 
-    /// The typed connector controls a maintenance-owned read may resolve.
-    pub(crate) fn typed_connector_control(&self) -> &Arc<ConnectorControlHost> {
-        &self.typed_connector_control
+    /// The connector controls a maintenance-owned read may resolve.
+    pub(crate) fn connector_control_host(&self) -> &Arc<ConnectorControlHost> {
+        &self.connector_control_host
     }
 
     pub(crate) fn catalog_service(&self) -> &Arc<QueryCatalogService> {
@@ -573,10 +498,6 @@ impl MaintenanceExecutionKernel {
 
     pub(crate) fn mv_storage_observation(&self) -> &Arc<dyn MvStorageObservationPort> {
         &self.mv_storage_observation
-    }
-
-    pub(crate) fn mv_readiness(&self) -> &Arc<MvReadinessPort> {
-        &self.mv_readiness
     }
 
     pub(crate) fn service(&self) -> &Arc<dyn TableMaintenanceService> {
@@ -602,7 +523,6 @@ macro_rules! impl_kernel_catalog_admission {
 
 impl_kernel_catalog_admission!(QueryPreparationKernel);
 impl_kernel_catalog_admission!(DmlExecutionKernel);
-impl_kernel_catalog_admission!(ViewExecutionKernel);
 impl_kernel_catalog_admission!(MaintenanceExecutionKernel);
 
 /// Session catalog admission and namespace lookup.
@@ -669,11 +589,13 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
                 "external catalog configuration admission is not installed",
             )
         })?;
-        let instance = match novarocks_connector_types::ConnectorInstanceId::parse(catalog) {
-            Ok(instance) if instance.as_str() == catalog => instance,
+        let selected_catalog_name = match novarocks_connector_types::CatalogName::parse(catalog) {
+            Ok(selected_catalog_name) if selected_catalog_name.as_str() == catalog => {
+                selected_catalog_name
+            }
             _ => return Ok(SessionCatalogPropertyAdmission::Absent),
         };
-        match application.admit_catalog_configuration(&instance) {
+        match application.admit_catalog_configuration(&selected_catalog_name) {
             CatalogConfigurationAdmission::Absent => Ok(SessionCatalogPropertyAdmission::Absent),
             CatalogConfigurationAdmission::Unavailable { reason } => {
                 Ok(SessionCatalogPropertyAdmission::Unavailable(
@@ -683,10 +605,10 @@ impl novarocks_query::sql::session::registry::SessionCatalogPropertyPort
             CatalogConfigurationAdmission::Ready(facts) => {
                 let runtime = facts.runtime;
                 let identity = CatalogPropertyIdentity {
-                    attachment_id: runtime.attachment_id,
+                    source_entry_id: runtime.source_entry_id,
                     control_runtime_id: facts.control_runtime_id,
-                    instance_id: runtime.instance_id,
-                    provider_id: runtime.provider_id,
+                    catalog_name: runtime.catalog_name,
+                    connector_name: runtime.connector_name,
                     generation: runtime.generation,
                     binding_key: facts.binding_key,
                 };
@@ -729,16 +651,16 @@ impl SessionCatalogPort for SessionCatalogResolver {
                 "external catalogs require a configured coordinator catalog application",
             )
         })?;
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(catalog_name)
-            .map_err(|error| {
+        let parsed_catalog =
+            novarocks_connector_types::CatalogName::parse(catalog_name).map_err(|error| {
                 QueryServiceError::new(
                     QueryServiceErrorKind::BadDatabase,
-                    format!("invalid catalog connector instance ID: {error}"),
+                    format!("invalid catalog name: {error}"),
                 )
             })?;
         application
-            .admit_catalog(&instance_id)
-            .require_ready(&instance_id)
+            .admit_catalog(&parsed_catalog)
+            .require_ready(&parsed_catalog)
             .map(|_| ())
             .map_err(|error| {
                 use novarocks_catalog::CatalogApplicationErrorKind;
@@ -830,7 +752,7 @@ mod session_catalog_tests {
         assert!(metadata.identity().is_none());
         assert_eq!(metadata.declarations().count(), 0);
         assert!(resolver.database_exists("information_schema").unwrap());
-        let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let stop = novarocks_resource_api::stop::StopSource::new();
         let context = crate::connector::connector_request_context(stop.view()).unwrap();
         let (_control, _root, capacity, _positions) =
             crate::query_execution::internal_result_cpu::admitted_internal_fixture();
@@ -883,7 +805,7 @@ mod session_catalog_tests {
     }
 
     #[tokio::test]
-    async fn cancelled_external_namespace_lookup_stops_before_provider_call() {
+    async fn cancelled_external_namespace_lookup_stops_before_connector_call() {
         let resolver = SessionCatalogResolver::new(
             Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
             None,
@@ -893,30 +815,32 @@ mod session_catalog_tests {
             ),
             Arc::new(SystemTableRegistry::try_new([]).unwrap()),
         );
-        let cancellation = novarocks_connector_api::connector::ConnectorStopOwner::new();
+        let cancellation = novarocks_resource_api::stop::StopSource::new();
         let request = crate::connector::connector_request_context(cancellation.view())
             .expect("connector request context");
         cancellation.request_stop();
         let (control, root, window) = crate::task_execution::blocking_io::tests::admitted_class(
-            novarocks_workload_control::ResultWindowClass::Local,
+            novarocks_query_results::ResultWindowClass::Local,
         );
         let capacity =
             novarocks_query::admitted_query_context::QueryResultCapacityBinding::try_new(
-                &root.owner.scope(),
+                &root.statement.clone(),
                 window.retain_alias(),
             )
             .unwrap();
         let error = resolver
             .external_namespace_exists(request, &capacity, "warehouse", "analytics")
             .await
-            .expect_err("cancelled request must not reach the provider");
+            .expect_err("cancelled request must not reach the connector");
         drop(capacity);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(window);
-        crate::task_execution::blocking_io::tests::until(|| control.snapshot().scopes.is_empty());
-        control.close_admission();
-        assert!(control.shutdown().is_ok());
+        crate::task_execution::blocking_io::tests::until(|| {
+            control.results.snapshot().held_positions == [0; 4]
+        });
+        control.admission.close();
+        control.assert_idle();
         let cause = error
             .failure_cause()
             .expect("original namespace cancellation");

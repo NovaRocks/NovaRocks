@@ -18,21 +18,18 @@
 //! Development-only result-stream and frozen-schedule fixtures. They expose
 //! observed transport behavior without granting production construction rights.
 
+use crate::cancellation::deadlines::StatementService;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_execution_types::ResultPacketSequence;
-use novarocks_workload_control::{
-    CancellationReason, LocalResourceAuthority, ResourceConfig, RootWork, WorkClass, WorkRequest,
-    WorkloadConfig, WorkloadControl,
-};
+use novarocks_query_admission::{AdmissionConfig, CancellationReason};
+use novarocks_query_results::ResultWindowClass;
+
 use tokio::sync::watch;
 
-use crate::api::result::{
-    EndDelivery, QueryResultTransport, ResultDelivery, ResultDeliveryDisposition,
-    ResultDeliveryReceipt,
-};
-use crate::api::{
-    ExecutionOutput, ExecutionOutputObligation, QueryExecutionError, QueryResultStream,
-    ResultField, ResultSchema,
+use crate::api::{ExecutionOutputObligation, QueryExecutionError};
+use novarocks_coordination::delivery::{ExecutionOutput, ResultField, ResultSchema};
+use novarocks_coordination::delivery::{
+    QueryResultTransport, ResultDelivery, ResultDeliveryDisposition, ResultDeliveryReceipt,
 };
 
 /// Test-only observation of one move-only protocol delivery.
@@ -62,16 +59,16 @@ impl TestResultDeliveryReceipt {
     }
 }
 
-/// Feature-gated producer for exercising a real [`QueryResultStream`] from a
+/// Feature-gated producer for exercising a real [`novarocks_coordination::delivery::QueryResultStream`] from a
 /// role adapter without exposing production construction authority.
 pub struct ResultStreamTestProducer {
     execution_id: QueryExecutionId,
     transport: QueryResultTransport,
     failure: watch::Sender<Option<QueryExecutionError>>,
-    _workload: WorkloadControl,
-    root: Option<RootWork>,
-    window: Option<novarocks_workload_control::ResultWindowGrant>,
-    capacity: Option<novarocks_workload_control::ResultCapacityHandle>,
+    _workload: StatementService,
+    root: Option<AdmittedQuery>,
+    window: Option<novarocks_query_results::ResultWindowGrant>,
+    capacity: Option<novarocks_query_results::QueryResults>,
 }
 
 impl ResultStreamTestProducer {
@@ -79,22 +76,13 @@ impl ResultStreamTestProducer {
         execution_id: QueryExecutionId,
         fields: Vec<ResultField>,
         delivery_capacity: usize,
-        resource_config: ResourceConfig,
-    ) -> Result<
-        (
-            Self,
-            ExecutionOutputObligation,
-            LocalResourceAuthority,
-            TestResultDeliveryReceipt,
-        ),
-        QueryExecutionError,
-    > {
+    ) -> Result<(Self, ExecutionOutputObligation, TestResultDeliveryReceipt), QueryExecutionError>
+    {
         Self::open_with_carrier(
             execution_id,
             fields,
             delivery_capacity,
-            resource_config,
-            crate::api::ResultRowCarrier::relayed(
+            novarocks_coordination::delivery::ResultRowCarrier::relayed(
                 novarocks_result_types::RootOutputKind::ClientRows,
                 Some(
                     novarocks_result_types::ClientRowProfile::try_new(
@@ -111,50 +99,30 @@ impl ResultStreamTestProducer {
         execution_id: QueryExecutionId,
         fields: Vec<ResultField>,
         delivery_capacity: usize,
-        resource_config: ResourceConfig,
-        carrier: crate::api::ResultRowCarrier,
-    ) -> Result<
-        (
-            Self,
-            ExecutionOutputObligation,
-            LocalResourceAuthority,
-            TestResultDeliveryReceipt,
-        ),
-        QueryExecutionError,
-    > {
-        let workload = WorkloadControl::try_new(WorkloadConfig::default(), resource_config)
-            .expect("test result workload config must be valid");
-        let capacity = Some(workload.result_handles());
-        workload
-            .mark_ready()
-            .expect("test result workload becomes ready");
-        let root = workload
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .expect("test result root work is admitted");
-        let window = capacity.as_ref().map(|capacity| {
-            let class = match carrier {
-                crate::api::ResultRowCarrier::Relayed {
-                    kind: novarocks_result_types::RootOutputKind::ClientRows,
-                    ..
-                } => novarocks_workload_control::ResultWindowClass::Client,
-                _ => novarocks_workload_control::ResultWindowClass::Internal,
-            };
-            capacity
-                .try_acquire(&root.owner.scope(), class)
-                .expect("test root window")
-        });
+        carrier: novarocks_coordination::delivery::ResultRowCarrier,
+    ) -> Result<(Self, ExecutionOutputObligation, TestResultDeliveryReceipt), QueryExecutionError>
+    {
+        let workload = StatementService::test_ready(AdmissionConfig::default());
+        let class = match carrier {
+            novarocks_coordination::delivery::ResultRowCarrier::Relayed {
+                kind: novarocks_result_types::RootOutputKind::ClientRows,
+                ..
+            } => ResultWindowClass::Client,
+            _ => ResultWindowClass::Internal,
+        };
+        let (root, window) = workload.test_window(class);
+        let capacity = Some(workload.results.clone());
         let schema = ResultSchema::new(fields);
-        let (transport, schema_receipt, failure, stream) = QueryResultStream::try_channel(
-            execution_id.query_id(),
-            schema,
-            carrier,
-            delivery_capacity,
-        )?;
-        let obligation = ExecutionOutputObligation::new(
-            root.owner.cancellation_requester(),
-            ExecutionOutput::Rows(stream),
-        );
-        let resources = workload.resources().unwrap();
+        let (transport, schema_receipt, failure, stream) =
+            novarocks_coordination::delivery::testing::channel(
+                execution_id.query_id(),
+                schema,
+                carrier,
+                delivery_capacity,
+            )?;
+        let obligation =
+            ExecutionOutputObligation::new(root.statement.clone(), ExecutionOutput::Rows(stream));
+
         Ok((
             Self {
                 execution_id,
@@ -162,16 +130,15 @@ impl ResultStreamTestProducer {
                 failure,
                 _workload: workload,
                 root: Some(root),
-                window,
+                window: Some(window),
                 capacity,
             },
             obligation,
-            resources,
             TestResultDeliveryReceipt(schema_receipt),
         ))
     }
 
-    pub fn result_capacity(&self) -> novarocks_workload_control::ResultCapacityHandle {
+    pub fn result_capacity(&self) -> novarocks_query_results::QueryResults {
         self.capacity
             .as_ref()
             .expect("test relayed capacity")
@@ -259,7 +226,7 @@ impl ResultStreamTestProducer {
             }
             _ => 4096,
         };
-        let retained = crate::api::RetainedRootReply::try_new(
+        let retained = novarocks_coordination::delivery::RetainedRootReply::try_new(
             novarocks_execution_types::root_result::RootReadResponse::Reply(reply),
             window.retain_alias(),
             backing,
@@ -270,7 +237,7 @@ impl ResultStreamTestProducer {
                 error.to_string(),
             )
         })?;
-        let (delivery, receipt) = crate::api::RootSegmentDelivery::try_new(
+        let (delivery, receipt) = novarocks_coordination::delivery::testing::segment(
             self.execution_id,
             ResultPacketSequence::new(sequence),
             retained,
@@ -290,8 +257,8 @@ impl ResultStreamTestProducer {
         &self,
         replies: [novarocks_execution_types::root_result::RootResultReply; 2],
     ) -> Result<TestResultDeliveryReceipt, QueryExecutionError> {
-        use crate::api::{
-            ResidentRootSegment, RetainedRootReply, RootRelayResidentWindow, RootReplyView,
+        use novarocks_coordination::delivery::{
+            RetainedRootReply, RootRelayResidentWindow, RootReplyView,
         };
         use novarocks_result_types::{
             ClientRowProfile, ClientRowStreamCursor, RootOutputKind, RootProfileId, RootProfileV1,
@@ -351,17 +318,18 @@ impl ResultStreamTestProducer {
                 .map_err(|_| invalid())?
                 .after();
             let rows = after.completed_rows() - cursor.completed_rows();
-            if !resident.publish(ResidentRootSegment {
+            if !novarocks_coordination::delivery::testing::publish(
+                &resident,
                 sequence,
-                reply: retained.clone(),
-                client_rows: Some((profile, cursor)),
+                retained.clone(),
+                (profile, cursor),
                 rows,
-            }) {
+                index == 0,
+            ) {
                 return Err(invalid());
             }
             if index == 0 {
-                let _original_delivering = resident.take().ok_or_else(invalid)?;
-                delivery = Some(crate::api::RootSegmentDelivery::try_new(
+                delivery = Some(novarocks_coordination::delivery::testing::segment(
                     self.execution_id,
                     ResultPacketSequence::new(0),
                     retained,
@@ -376,14 +344,18 @@ impl ResultStreamTestProducer {
         let permit = self.transport.reserve_owned().await?;
         self.transport.enqueue(
             permit,
-            ResultDelivery::Segment(delivery.with_resident_window(resident)),
+            ResultDelivery::Segment(novarocks_coordination::delivery::testing::with_window(
+                delivery, resident,
+            )),
         );
         Ok(TestResultDeliveryReceipt(receipt))
     }
 
     pub async fn enqueue_end(&self, sequence: u64) -> TestResultDeliveryReceipt {
-        let (delivery, receipt) =
-            EndDelivery::success_eof(self.execution_id, ResultPacketSequence::new(sequence));
+        let (delivery, receipt) = novarocks_coordination::delivery::testing::end(
+            self.execution_id,
+            ResultPacketSequence::new(sequence),
+        );
         let permit = self
             .transport
             .reserve_owned()
@@ -402,10 +374,8 @@ impl ResultStreamTestProducer {
         self.root
             .as_ref()
             .expect("test result root remains active")
-            .owner
-            .scope()
+            .statement
             .cancellation()
-            .expect("test result scope remains observable")
             .reason()
     }
 
@@ -413,8 +383,7 @@ impl ResultStreamTestProducer {
         drop(self.transport);
         drop(self.failure);
         let root = self.root.take().expect("test result root finishes once");
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
     }
 }
 
@@ -424,9 +393,9 @@ pub fn control_binding_schedule(
     execution: novarocks_execution_types::QueryExecutionId,
     coordinator: novarocks_cluster_types::CoordinatorProcessId,
     eligible: &[novarocks_cluster_types::WorkerProcessId],
-    facts: &crate::api::ExecutionSchedulingFacts,
-) -> crate::coordination::AttemptSchedule {
-    crate::coordination::build_attempt_schedule(
+    facts: &novarocks_coordination::ExecutionSchedulingFacts,
+) -> novarocks_coordination::AttemptSchedule {
+    novarocks_coordination::build_attempt_schedule(
         execution,
         coordinator,
         eligible,
@@ -442,9 +411,13 @@ pub fn control_binding_schedule(
 pub fn protocol_fixture_schedule(
     execution: novarocks_execution_types::QueryExecutionId,
     coordinator: novarocks_cluster_types::CoordinatorProcessId,
-    facts: &crate::api::ExecutionSchedulingFacts,
+    facts: &novarocks_coordination::ExecutionSchedulingFacts,
     placements: &std::collections::BTreeMap<u32, Vec<novarocks_cluster_types::WorkerProcessId>>,
-) -> Result<crate::coordination::AttemptSchedule, String> {
-    crate::coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
+) -> Result<novarocks_coordination::AttemptSchedule, String> {
+    novarocks_coordination::protocol_fixture_schedule(execution, coordinator, facts, placements)
         .map_err(|error| error.to_string())
 }
+
+pub use novarocks_statement_context::deadlines::AdmittedQuery;
+mod governed_stream;
+pub use governed_stream::GovernedStreamProducer;

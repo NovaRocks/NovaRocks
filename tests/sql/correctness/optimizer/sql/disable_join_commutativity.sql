@@ -21,8 +21,8 @@
 --    diff between them is the join order / distribution type.
 -- Design note:
 -- The query is an INNER JOIN written as date_dim LEFT, lineorder RIGHT.
--- JoinReorder is disabled for both EXPLAINs so the only remaining mechanism
--- that can swap the two-table join in Cascades is JoinCommutativity.
+-- Two tables have no join order to enumerate, so the only mechanism that can
+-- swap them is JoinCommutativity.
 -- With JoinCommutativity: CBO swaps to lineorder LEFT (probe) + date_dim RIGHT
 --   so the tiny date_dim table is the broadcast build side.
 -- Without JoinCommutativity: CBO cannot swap, so lineorder remains on the
@@ -38,9 +38,8 @@ INSERT INTO ${case_db}.date_dim VALUES ROW(19980101, 1998), ROW(19980102, 1998);
 ANALYZE ${case_db}.lineorder;
 ANALYZE ${case_db}.date_dim;
 
--- Baseline: keep query-rewrite join reorder off, but allow Cascades
--- JoinCommutativity.
-SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder';
+-- Baseline: every rule is enabled.
+SET SESSION novarocks_disable_optimizer_rules = '';
 
 -- Expected: CBO swaps to lineorder LEFT + date_dim RIGHT (BROADCAST, INNER).
 EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
@@ -49,7 +48,7 @@ FROM ${case_db}.date_dim d
 INNER JOIN ${case_db}.lineorder lo ON d.d_datekey = lo.lo_datekey;
 
 -- Disable JoinCommutativity for the next query.
-SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 
 -- Without commutativity: cannot swap, date_dim stays LEFT and lineorder
 -- remains on the original right side.

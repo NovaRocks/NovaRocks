@@ -37,18 +37,58 @@ CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case
 
 -- query 7
 -- @skip_result_check=true
+INSERT INTO ${case_db}.noncurrent_probe_source VALUES (2);
 CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncurrent_probe_source;
 CREATE MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv AS SELECT id FROM ${case_db}.noncurrent_probe_view;
+CREATE MATERIALIZED VIEW ${case_db}.fail_probe WHEN STALE FAIL AS SELECT id FROM ${case_db}.noncurrent_probe_view;
 REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
+REFRESH MATERIALIZED VIEW ${case_db}.fail_probe;
 CREATE OR REPLACE VIEW ${case_db}.noncurrent_probe_view AS SELECT id FROM ${case_db}.noncurrent_probe_source FOR VERSION AS OF 'pinned';
 
 -- query 8
--- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
-REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
+-- @skip_result_check=true
+-- @result_rows_where=matched=2
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}' AND name IN ('noncurrent_probe_mv', 'fail_probe')
+  AND freshness = 'STALE';
 
 -- query 9
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT * FROM ${case_db}.fail_probe;
+
+-- query 10
+-- @skip_result_check=true
+-- @result_rows_where=n=1
+-- @result_rows_expect=last_id=1
+-- @result_rows_count=1
+SELECT count(*) AS n, max(id) AS last_id FROM ${case_db}.noncurrent_probe_mv;
+
+-- query 11
+-- @skip_result_check=true
+-- @result_not_contains=rewritten with mv:
+EXPLAIN SELECT id FROM ${case_db}.noncurrent_probe_source;
+
+-- query 12
+-- @skip_result_check=true
+-- @result_contains=Materialized view source scans must read Current
+-- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=1,view=true,full-refreshes=1
+EXPLAIN REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
+
+-- query 13
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+-- @expect_error=[sql.analyze.unsupported_query_shape] Failed analyzing stored view 'ice_rest.${case_db}.noncurrent_probe_mv'
+REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
+
+-- query 14
+-- @skip_result_check=true
+-- @mv_rest_document_graph=${case_db}.noncurrent_probe_mv,publications=1,view=true,full-refreshes=1
+EXPLAIN REFRESH MATERIALIZED VIEW ${case_db}.noncurrent_probe_mv;
+
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS ${case_db}.fail_probe;
 DROP MATERIALIZED VIEW IF EXISTS ${case_db}.noncurrent_probe_mv;
 DROP VIEW IF EXISTS ${case_db}.noncurrent_probe_view;
 DROP TABLE IF EXISTS ${case_db}.noncurrent_probe_source;

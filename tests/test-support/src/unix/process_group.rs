@@ -27,7 +27,7 @@ pub fn running(child: &Child) -> io::Result<bool> {
         }
         let text = match std::fs::read_to_string(entry.path().join("stat")) {
             Ok(value) => value,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) if process_is_gone(&error) => continue,
             Err(error) => return Err(error),
         };
         if linux_stat_in_live_group(&text, child.id())? {
@@ -35,6 +35,15 @@ pub fn running(child: &Child) -> io::Result<bool> {
         }
     }
     Ok(false)
+}
+
+// The scan covers every process on the machine, and any of them can be reaped
+// at any point. Opening its stat then reports ENOENT; reading a stat that was
+// opened before the reap reports ESRCH.
+#[cfg(target_os = "linux")]
+fn process_is_gone(error: &io::Error) -> bool {
+    const ESRCH: i32 = 3;
+    error.kind() == io::ErrorKind::NotFound || error.raw_os_error() == Some(ESRCH)
 }
 
 // Linux do_task_stat initializes pgid to -1 and only replaces it while
@@ -132,6 +141,26 @@ mod tests {
     // monitor. Kernel signed fields are the oracle, independent of local /proc.
     fn stat(state: &str, group: &str) -> String {
         format!("4812 (worker with ) name) {state} 47 {group} 47 0 -1 4194304 0 0 0\n")
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn linux_process_reaped_during_the_scan_is_gone() {
+        use std::io::Read;
+
+        let mut child = std::process::Command::new("sleep")
+            .arg("60")
+            .spawn()
+            .unwrap();
+        let path = format!("/proc/{}/stat", child.id());
+        let mut opened = std::fs::File::open(&path).unwrap();
+        child.kill().unwrap();
+        child.wait().unwrap();
+
+        let read = opened.read_to_string(&mut String::new()).unwrap_err();
+        assert!(super::process_is_gone(&read), "read after reap: {read}");
+        let open = std::fs::File::open(&path).unwrap_err();
+        assert!(super::process_is_gone(&open), "open after reap: {open}");
     }
 
     #[test]

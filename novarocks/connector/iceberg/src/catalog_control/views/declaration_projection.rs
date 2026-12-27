@@ -24,7 +24,7 @@ use crate::iceberg::spec::{
 };
 use arrow::datatypes::{DataType, Field, TimeUnit};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSchemaCreation;
-use novarocks_connector_types::PureProviderCompileError;
+use novarocks_connector_types::PureConnectorCompileError;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{ConnectorViewColumn, ConnectorViewDefinition};
 use novarocks_scalar_types::{
@@ -37,7 +37,7 @@ use super::super::type_mapping::{
     anonymous_row_field, duplicate_row_field_name, equal_row_field_names,
 };
 
-type Failure = PureProviderCompileError<ConnectorError>;
+type Failure = PureConnectorCompileError<ConnectorError>;
 fn unsupported_failure() -> Failure {
     ConnectorError::new(
         ConnectorErrorKind::Unsupported,

@@ -17,6 +17,7 @@
 
 //! Persisted Iceberg MV definition lookup and SQL identity helpers.
 
+use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
 use sha2::{Digest, Sha256};
 
 /// Computes the stable persisted-SQL fingerprint used by refresh artifacts.
@@ -26,13 +27,13 @@ pub fn mv_definition_fingerprint(select_sql: &str) -> String {
 
 /// Project the exact catalog/namespace/table identity already retained by the lake view.
 pub(crate) fn stored_mv_identity(
-    projection: &novarocks_mv::persistence::keyed_documents::StoredKeyedMvProjection,
+    projection: &novarocks_mv::persistence::keyed_documents::MvKeyedDocumentProjection,
 ) -> novarocks_catalog_types::naming::TableIdentity {
-    let target = &projection.facts.source_revision().target;
+    let target = &projection.public_view().identity;
     novarocks_catalog_types::naming::TableIdentity::new(
-        target.instance_id.as_str(),
+        target.catalog_name.as_str(),
         &target.namespace,
-        &target.table,
+        &target.view,
     )
 }
 
@@ -42,24 +43,54 @@ pub fn read_stored_mv_query(
     sql: &str,
     target: &novarocks_catalog_types::naming::TableIdentity,
 ) -> Result<novarocks_sql_parser::ast::Query, novarocks_sql::analyze_error::AnalyzeError> {
-    use novarocks_sql::analyze_error::{AnalyzeError, StoredDefinition};
-    let query = novarocks_sql_parser::parser::parse_query(sql).map_err(|error| {
+    use novarocks_sql::analyze_error::StoredDefinition;
+    novarocks_sql_parser::parser::parse_query(sql).map_err(|error| {
         AnalyzeError::stored_definition_parse_failure(
             StoredDefinition::materialized_view(target.fqn()),
             std::sync::Arc::from(sql),
             error,
             None,
         )
-    })?;
-    if let Some((span, name)) = novarocks_sql::find_retired_type_in_query(&query) {
-        return Err(AnalyzeError::stored_definition_retired_type(
-            StoredDefinition::materialized_view(target.fqn()),
-            std::sync::Arc::from(sql),
-            span,
-            &name,
-        ));
+    })
+}
+
+pub(crate) fn is_definition_failure(error: &AnalyzeError) -> bool {
+    use novarocks_failure_types::{FailureClass, FailureProjection};
+
+    if error.is_policy_error()
+        || error.control_error().is_some()
+        || error.source_failure().is_some_and(|cause| {
+            matches!(
+                cause.failure_fact().class(),
+                FailureClass::Control | FailureClass::Resource | FailureClass::Dependency
+            )
+        })
+    {
+        return false;
     }
-    Ok(query)
+    if let Some(cause) =
+        std::error::Error::source(error).and_then(|error| error.downcast_ref::<AnalyzeError>())
+    {
+        return is_definition_failure(cause);
+    }
+    !matches!(
+        error.kind(),
+        AnalyzeErrorKind::Internal
+            | AnalyzeErrorKind::PermissionDenied
+            | AnalyzeErrorKind::UnavailableImplementation
+    )
+}
+
+pub(crate) fn stored_analysis_error(
+    view: &novarocks_catalog_types::naming::TableIdentity,
+    sql: &str,
+    cause: AnalyzeError,
+) -> AnalyzeError {
+    AnalyzeError::stored_definition_analysis_failure(
+        novarocks_sql::analyze_error::StoredDefinition::materialized_view(view.fqn()),
+        std::sync::Arc::from(sql),
+        cause,
+    )
 }
 
 #[cfg(test)]
@@ -118,20 +149,6 @@ mod tests {
     }
 
     #[test]
-    fn stored_mv_names_the_rebuild_for_nested_retired_declarations() {
-        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
-        for sql in [
-            "SELECT CAST(NULL AS ARRAY(LARGEINT))",
-            "SELECT CAST(NULL AS DECIMAL(39,0))",
-        ] {
-            let error = read_stored_mv_query(sql, &target).unwrap_err();
-            assert_eq!(error.stored_view_definition_source(), Some(sql));
-            assert_eq!(error.stored_definition().unwrap().name(), "ice.db.mv");
-            assert!(error.message().contains("must be rebuilt"));
-        }
-    }
-
-    #[test]
     fn stored_parser_failure_keeps_its_identity_source_and_actual_cause() {
         use novarocks_sql::analyze_error::StoredDefinitionKind;
         let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
@@ -162,5 +179,31 @@ mod tests {
                 .message()
                 .contains(&format!("{}:{}", location.line(), location.column()))
         );
+    }
+
+    #[test]
+    fn definition_failures_follow_the_analysis_cause_in_the_saved_query() {
+        use novarocks_scalar_types::CompileControlError;
+        let span = novarocks_sql_parser::Span::new(0, 1);
+        let target = novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "mv");
+        for reason in [
+            AnalyzeError::mismatched_column_aliases("missing alias", span),
+            AnalyzeError::duplicate_column_name("duplicate output", span),
+            AnalyzeError::unsupported_expression("unsupported expression", span),
+        ] {
+            assert!(is_definition_failure(&stored_analysis_error(
+                &target, "SELECT 1", reason
+            )));
+        }
+        for reason in [
+            AnalyzeError::internal("internal failure"),
+            AnalyzeError::permission_denied("access denied", span),
+            AnalyzeError::control(CompileControlError::Cancelled),
+            AnalyzeError::control(CompileControlError::ResourceExhausted),
+        ] {
+            assert!(!is_definition_failure(&stored_analysis_error(
+                &target, "SELECT 1", reason
+            )));
+        }
     }
 }

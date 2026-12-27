@@ -223,12 +223,8 @@ impl TableViewRequest {
         target_ref: Option<String>,
         properties: Vec<(String, usize)>,
     ) -> Result<Self, ViewRequestError> {
-        if target_ref
-            .as_ref()
-            .is_some_and(|name| name.len() > MAX_KEY_LEN)
-        {
-            return Err(ViewRequestError::RefNameTooLong);
-        }
+        // Tracking the current ref is optional. Snapshot identity is checked independently.
+        let target_ref = target_ref.filter(|name| name.len() <= MAX_KEY_LEN);
         for (index, (key, _)) in properties.iter().enumerate() {
             if key.len() > MAX_KEY_LEN {
                 return Err(ViewRequestError::PropertyKeyTooLong);
@@ -1964,10 +1960,10 @@ mod tests {
 
     #[test]
     fn view_requests_keep_key_and_ref_validation_without_property_quotas() {
-        assert_eq!(
-            TableViewRequest::new(None, Some("r".repeat(MAX_KEY_LEN + 1)), Vec::new()),
-            Err(ViewRequestError::RefNameTooLong)
-        );
+        let request =
+            TableViewRequest::new(Some(1), Some("r".repeat(MAX_KEY_LEN + 1)), Vec::new()).unwrap();
+        assert_eq!(request.target_ref(), None);
+        assert_eq!(request.snapshot, Some(1));
         assert_eq!(
             TableViewRequest::new(None, None, vec![("k".repeat(MAX_KEY_LEN + 1), 0)]),
             Err(ViewRequestError::PropertyKeyTooLong)

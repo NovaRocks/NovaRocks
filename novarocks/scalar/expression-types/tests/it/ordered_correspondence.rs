@@ -23,9 +23,6 @@ use novarocks_scalar_types::*;
 
 struct Membership(usize);
 impl ExpressionDefinitionMembership<ExprId> for Membership {
-    fn definition_count(&self) -> usize {
-        self.0
-    }
     fn contains_definition(&self, id: ExprId) -> bool {
         (id.get() as usize) < self.0
     }
@@ -48,12 +45,15 @@ fn rewrite_flow(parts: &mut UnitParts, edit: impl FnOnce(&mut Vec<ExpressionInvo
 fn invalid(parts: UnitParts, message: &str) {
     let c = Control::good();
     let mut work = CompileCheckpoints::try_new(&c, CompilePhase::Decode).unwrap();
-    let error = BoundExprSet::try_from_parts_in(parts, limits(), &mut work).unwrap_err();
+    let error = BoundExprSet::try_from_parts_in(parts, &mut work).unwrap_err();
     assert_eq!(error.failure_fact().class(), FailureClass::Invariant);
-    assert!(error.to_string().contains(message), "{error}");
+    assert!(
+        matches!(&error, UnitError::Invalid { message: actual, .. } if actual.contains(message)),
+        "{error:?}"
+    );
 }
 fn ordered_pair(repeated: bool) -> BoundExprSet {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let left = b
         .add(None, integer(true), ExprKind::input(ValueId::new(0)))
         .unwrap();
@@ -84,7 +84,6 @@ fn ordered_pair(repeated: bool) -> BoundExprSet {
         expression,
         DefinitionControl {
             shape: ControlShape::Eager,
-            temporal_sources: None,
         },
     )
     .unwrap();
@@ -122,7 +121,7 @@ fn ordered_pair(repeated: bool) -> BoundExprSet {
 #[test]
 fn checked_constant_cannot_invent_a_child_from_an_existing_definition() {
     let (_pools, reference) = i64_source(1);
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let constant = b
         .add(None, integer(false), ExprKind::Constant(reference))
         .unwrap();
@@ -192,7 +191,7 @@ fn repeated_definition_keeps_two_uses_and_shared_use_is_refused_by_flow_owner() 
     );
 }
 fn case_unit() -> BoundExprSet {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let ids = (0..5)
         .map(|id| {
             b.add(None, boolean(true), ExprKind::input(ValueId::new(id)))
@@ -288,8 +287,8 @@ fn case_metadata_and_ordered_when_then_occurrences_match_the_real_definition() {
     );
 }
 #[test]
-fn structure_recheck_success_and_real_depth_error_keep_every_borrowed_prefix() {
-    let mut b = BoundExprSetBuilder::new(limits());
+fn structure_recheck_keeps_every_borrowed_prefix() {
+    let mut b = BoundExprSetBuilder::new();
     let leaf = b
         .add(None, boolean(true), ExprKind::input(ValueId::new(0)))
         .unwrap();
@@ -325,67 +324,48 @@ fn structure_recheck_success_and_real_depth_error_keep_every_borrowed_prefix() {
         &Control::good(),
     )
     .unwrap();
-    let run = |bound, control: &Control| -> Result<(), UnitError> {
+    let run = |control: &Control| -> Result<(), UnitError> {
         let mut work = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
-        let result = unit.validate_structure_in(
-            UnitLimits {
-                expression_semantic_depth: bound,
-            },
-            &mut work,
-        );
+        let result = unit.validate_structure_in(&mut work);
         if matches!(result, Err(UnitError::Control(_))) {
             return result;
         }
         work.finish()?;
         result
     };
-    for bound in [MAX_CONTROL_DEPTH, 2] {
-        let good = Control::good();
-        let result = run(bound, &good);
-        if bound == 2 {
-            assert_eq!(
-                result.unwrap_err().failure_fact().class(),
-                FailureClass::Resource
-            );
-        } else {
-            result.unwrap();
-        }
-        let trace = good.trace();
-        assert_eq!(trace[0], (CompilePhase::Decode, 0));
-        assert!(
-            trace
-                .iter()
-                .all(|(p, n)| *p == CompilePhase::Decode && *n <= 256)
-        );
-        if bound == MAX_CONTROL_DEPTH {
-            // Source preflight flushes before each original map operation;
-            // those smaller checkpoints still account for every actual root.
-            assert!(
-                trace
-                    .iter()
-                    .map(|(_, units)| u64::from(*units))
-                    .sum::<u64>()
-                    >= 320
-            );
-        }
-        for at in 0..trace.len() {
-            for cause in [
-                CompileControlError::Cancelled,
-                CompileControlError::DeadlineExceeded,
-                CompileControlError::ResourceExhausted,
-            ] {
-                let refusing = Control::at(at, cause.clone());
-                assert!(
-                    matches!(run(bound,&refusing),Err(UnitError::Control(actual))if actual==cause)
-                );
-                assert_eq!(refusing.trace(), trace[..=at]);
-            }
+    let good = Control::good();
+    run(&good).unwrap();
+    let trace = good.trace();
+    assert_eq!(trace[0], (CompilePhase::Decode, 0));
+    assert!(
+        trace
+            .iter()
+            .all(|(p, n)| *p == CompilePhase::Decode && *n <= 256)
+    );
+    // Source preflight flushes before each original map operation;
+    // those smaller checkpoints still account for every actual root.
+    assert!(
+        trace
+            .iter()
+            .map(|(_, units)| u64::from(*units))
+            .sum::<u64>()
+            >= 320
+    );
+    for at in 0..trace.len() {
+        for cause in [
+            CompileControlError::Cancelled,
+            CompileControlError::DeadlineExceeded,
+            CompileControlError::ResourceExhausted,
+        ] {
+            let refusing = Control::at(at, cause.clone());
+            assert!(matches!(run(&refusing), Err(UnitError::Control(actual)) if actual == cause));
+            assert_eq!(refusing.trace(), trace[..=at]);
         }
     }
 }
 
 fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
-    let mut b = BoundExprSetBuilder::new(limits());
+    let mut b = BoundExprSetBuilder::new();
     let lambda = b.reserve()?;
     let body = b.add(
         Some(lambda),
@@ -427,10 +407,11 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
         call,
         DefinitionControl {
             shape: ControlShape::HigherOrder {
-                body_ordinal,
-                body_demand: EvaluationDemand::TruthOnly,
+                layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                    body_ordinal,
+                    EvaluationDemand::TruthOnly,
+                ),
             },
-            temporal_sources: None,
         },
     )?;
     b.root(call, EvaluationDemand::Value, RootScope::Port(0))?;
@@ -445,8 +426,10 @@ fn higher_unit(body_ordinal: u32) -> Result<BoundExprSet, UnitError> {
     let unit = with_call_claims(
         sealed,
         ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand: EvaluationDemand::TruthOnly,
+            layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                body_ordinal,
+                EvaluationDemand::TruthOnly,
+            ),
         },
         &mut work,
     )?;
@@ -507,7 +490,7 @@ fn relational_window_binding_cannot_enter_a_scalar_expression_unit() {
     // This malformed construction input proves the neutral kind gate only.
     // It is neither a Window expression nor an installed relation capability.
     let build = || {
-        let mut b = BoundExprSetBuilder::new(limits());
+        let mut b = BoundExprSetBuilder::new();
         let mut binding = function("fixture/unit/non-scalar", vec![], integer(false));
         binding.kind = FunctionKind::Window;
         let definition = b
@@ -558,5 +541,89 @@ fn relational_window_binding_cannot_enter_a_scalar_expression_unit() {
             assert!(matches!(invoke(&control), Err(UnitError::Control(actual)) if actual == cause));
             assert_eq!(control.trace(), trace[..=at]);
         }
+    }
+}
+
+#[test]
+fn physical_nary_flow_rejects_eager_relabel_and_changed_order_before_local_publication() {
+    for shape in [ControlShape::Conjunction, ControlShape::Disjunction] {
+        for (swap, diagnostic) in [
+            (false, "intrinsic control differs"),
+            (true, "child names a different definition occurrence"),
+        ] {
+            let mut parts = boolean_connective(shape, boolean(true), boolean(true))
+                .unwrap()
+                .into_parts();
+            let root = parts.root_uses[0];
+            rewrite_flow(&mut parts, |uses| {
+                let invocation = uses.iter_mut().find(|u| u.context.use_id == root).unwrap();
+                if swap {
+                    invocation.arguments.swap(0, 1);
+                } else {
+                    invocation.control = ControlShape::Eager;
+                }
+            });
+            invalid(parts, diagnostic);
+        }
+    }
+}
+
+#[test]
+fn physical_unary_type_and_control_contradictions_cannot_publish_a_local_program() {
+    // The static null predicate matrix covers wrong results for both polarities.
+    for negated in [false, true] {
+        let mut b = BoundExprSetBuilder::new();
+        let id = ValueId::new(0);
+        let expr = b.add(None, boolean(true), ExprKind::input(id)).unwrap();
+        let root = b
+            .add(None, boolean(false), ExprKind::IsNull { expr, negated })
+            .unwrap();
+        let demand = EvaluationDemand::TruthOnly;
+        b.root(root, demand, RootScope::Port(0)).unwrap();
+        let ports = vec![ExprPort {
+            values: Box::new([(id, boolean(true))]),
+        }];
+        let mut parts = no_calls(b, ports, &Control::good()).unwrap().into_parts();
+        let region = EvaluationRegionId::new(u32::MAX);
+        let parent = ExpressionUseId::new(7);
+        let child = ExpressionUseId::new(24);
+        let control = ControlShape::Conjunction;
+        // A structurally valid conjunction propagates TruthOnly to its child.
+        let (child_demand, _) = control_argument_semantics(control, 1, 0, demand).unwrap();
+        parts.root_uses[0] = parent;
+        parts.control = ExpressionControlFlow::try_new(
+            vec![ExpressionEvaluationRegion {
+                id: region,
+                parent: None,
+                guard: None,
+            }],
+            vec![
+                ExpressionInvocation {
+                    context: ExpressionEffectContext {
+                        use_id: child,
+                        region,
+                        demand: child_demand,
+                    },
+                    definition: expr,
+                    control: ControlShape::Eager,
+                    arguments: Box::default(),
+                },
+                ExpressionInvocation {
+                    context: ExpressionEffectContext {
+                        use_id: parent,
+                        region,
+                        demand,
+                    },
+                    definition: root,
+                    control,
+                    arguments: Box::new([child]),
+                },
+            ],
+            &Membership(parts.definitions.len()),
+            CompilePhase::Validate,
+            &Control::good(),
+        )
+        .unwrap();
+        invalid(parts, "intrinsic control differs");
     }
 }

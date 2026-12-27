@@ -19,24 +19,21 @@
 //! These functions create no work, schedule no transport, and observe no metrics.
 //! Request identities, original permits and payload custody remain with callers.
 
-pub use crate::rpc::task_result_transport::wire::{
-    classify_dynamic_filter_status, decode_dynamic_filter_response, encode_dynamic_filter_request,
-};
 pub use crate::rpc::task_result_transport::{DynamicFilterRead, DynamicFilterReadError};
-pub use crate::rpc::task_transport::wire::{
-    AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
-    ChannelFailureClass, CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest,
-    SentOperation, classify_apply_status, classify_channel_failure, decode_ack, decode_ack_owned,
-    decode_covered_status_event, decode_operation_receipts,
-    encode_establish_participation_operation, encode_method_batches, encode_operation,
-    encode_participation_operation, encode_task_domains, project_ack_payload,
-    project_ack_payload_owned, project_acknowledgement, project_acknowledgement_owned,
-    subscription_rejection_is_fatal, validate_covered_event_participation,
-};
 pub use crate::runtime_filter::feedback::TaskRuntimeFilterFeedback;
-pub use crate::task_execution::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
-pub use crate::task_execution::operation::{
+pub use novarocks_coordination::intent::{AckPayload, OperationAcknowledgement, OperationIntent};
+pub use novarocks_coordination_types::{
     IngressRejection, OperationDispatchResult, WorkerReceiptOutcome,
 };
+pub use novarocks_coordinator_rpc::reads::{
+    decode_dynamic_filter_response, encode_dynamic_filter_request,
+};
+pub use novarocks_coordinator_rpc::wire::{
+    AckAddress, AckPayloadProjection, AckTerminationDiagnostic, AcknowledgementProjection,
+    CoveredEventValidationError, EncodedMethodBatch, EncodedMethodRequest, SentOperation,
+    decode_covered_status_event, encode_apply_batch, encode_header,
+    encode_node_execution_operation, encode_operation, project_ack_payload,
+    project_acknowledgement, project_apply_response, validate_covered_event_node_execution,
+};
 
-pub use crate::task_execution::creation::CreateTaskIntent;
+pub use novarocks_coordination::creation::CreateTaskIntent;

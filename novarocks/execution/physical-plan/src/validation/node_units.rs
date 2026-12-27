@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::{ExprKind, Fragment, NodeKind, PhysicalNode, RootScope, UnitLimits};
+use crate::{Fragment, NodeKind, PhysicalNode};
 use novarocks_scalar_types::{CompileCheckpoints, CompileControlError};
 use std::collections::BTreeSet;
 
@@ -60,41 +60,8 @@ pub(super) fn validate_node_unit_in(
                 "unit root demand or scope differs from its node field",
             ));
         }
-        if required.constant_only
-            && !unit
-                .definition(root.definition)
-                .is_some_and(|d| matches!(d.kind, ExprKind::Constant(_)))
-        {
-            errors.push(ValidationError::new(
-                &path,
-                "Unpivot scalar root must name a checked constant definition",
-            ));
-        }
         Ok(())
     })?;
-    // A provider guarantee is a metadata reference, not an additional runtime
-    // field occurrence. Exact guarantees need not be residuals; a guarantee
-    // may also name the same root an existing residual evaluates. Cover and
-    // check that root without manufacturing another evaluation obligation.
-    if let NodeKind::Scan { relation, .. } = &node.kind {
-        for guarantee in relation.predicate_guarantees() {
-            work.step()?;
-            referenced.insert(guarantee.predicate);
-            let root = node
-                .expressions
-                .as_ref()
-                .and_then(|unit| unit.root(guarantee.predicate));
-            if !root.is_some_and(|root| {
-                root.demand == novarocks_scalar_types::EvaluationDemand::TruthOnly
-                    && root.scope == RootScope::Port(0)
-            }) {
-                errors.push(ValidationError::new(
-                    &path,
-                    "scan guarantee requires a TruthOnly root over the provider port",
-                ));
-            }
-        }
-    }
     let Some(unit) = &node.expressions else {
         return Ok(());
     };
@@ -143,9 +110,9 @@ pub(super) fn validate_node_unit_in(
         };
         match &node.kind {
             NodeKind::Scan {
-                provider_outputs, ..
+                connector_outputs, ..
             } => {
-                for (_, id) in provider_outputs {
+                for (_, id) in connector_outputs {
                     check(*id)?;
                 }
             }
@@ -168,15 +135,9 @@ pub(super) fn validate_node_unit_in(
             ));
         }
     }
-    let limits = UnitLimits {
-        expression_semantic_depth: errors.limits().expression_semantic_depth,
-    };
-    if let Err(error) = unit.validate_structure_in(limits, work) {
+    if let Err(error) = unit.validate_structure_in(work) {
         match error {
             novarocks_expression_types::UnitError::Control(cause) => return Err(cause),
-            error @ novarocks_expression_types::UnitError::Resource(_) => {
-                errors.push(ValidationError::resource_limit(&path, error.to_string()))
-            }
             error => errors.push(ValidationError::new(&path, error.to_string())),
         }
     }
@@ -184,9 +145,4 @@ pub(super) fn validate_node_unit_in(
 }
 
 #[cfg(test)]
-#[path = "node_units/empty_rows_tests.rs"]
-mod empty_rows_tests;
-
-#[cfg(test)]
-#[path = "node_units/port_type_owned_tests.rs"]
-mod port_type_owned_tests;
+mod tests;

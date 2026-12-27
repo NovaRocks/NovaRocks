@@ -14,28 +14,52 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+macro_rules! installed {
+    ($($family:ident),+ $(,)?) => {
+        novarocks_functions::testkit::installed_bundles(&[$(&$crate::fixtures::authors::$family),+])
+    };
+}
+
+mod analyze_error;
+mod analyzer_diagnostics;
+mod binding;
+mod bound_relations;
 mod call_dependency_loans;
 mod call_sources;
 mod compile_control;
+mod completion;
 mod constant_folding;
+mod constant_limits;
 mod cte_multicast;
+mod exclude_columns;
 mod fixtures;
 mod fold_observation;
+mod function_catalogue;
+mod iceberg;
 mod implementation_availability;
 mod json_grouping;
 mod json_join;
+mod mv_aggregate_state_identity;
 mod mv_definition_effects;
 mod numeric_negation;
 mod numeric_operators;
 mod prepared_binding;
 mod prepared_description;
+mod public_contract;
+mod public_qdigest;
 mod root_render_type;
+mod rule_statistics;
 mod set_operations;
 mod system_relation_visibility;
 mod table_changes;
 mod table_sequence;
+mod trino_capability;
 mod truth_test_analysis;
 
+mod connector_predicates;
 mod installed_domains;
 mod join_distribution;
-mod provider_predicates;
+mod join_reordering;
+mod ordered_window;
+
+mod explain;

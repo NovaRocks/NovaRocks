@@ -20,7 +20,7 @@
 //! This is separate from session PropertyDeclaration and the credential-free
 //! CatalogProperty execution projection. SQL evaluation, property scopes,
 //! authorization, validation policy, and DEFAULT instructions belong to their
-//! application or provider owners.
+//! application or connector owners.
 
 use std::{fmt, sync::Arc};
 
@@ -49,7 +49,7 @@ pub enum DdlPropertyType {
 /// Query Application rejects a NULL key during the actual D30 structure
 /// evaluation. Entries remain ordered and are never collected into a map here:
 /// duplicate keys must be rejected by the original owner before publication,
-/// rather than silently overwritten. Providers decide which values are valid
+/// rather than silently overwritten. Connectors decide which values are valid
 /// for their declarations, including whether any NULL is permitted.
 ///
 /// Double retains its original f64 value. No finite-value restriction,
@@ -84,14 +84,14 @@ impl DdlPropertyValue {
 }
 
 /// Reset retains its explicit default, including a NULL default for ALTER.
-/// Neither variant denotes absence; providers still validate non-NULL children.
+/// Neither variant denotes absence; connectors still validate non-NULL children.
 #[derive(Clone, Debug, PartialEq)]
 pub enum DdlPropertyChange {
     Set(DdlPropertyValue),
     Reset(DdlPropertyValue),
 }
 
-/// Provider/application-authored metadata; this is not a session projector.
+/// Connector/application-authored metadata; this is not a session projector.
 ///
 /// Every declaration has an explicit default_value. Null means a SQL NULL
 /// default of the declared type, not an unspecified default. No default is

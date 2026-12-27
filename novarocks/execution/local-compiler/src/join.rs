@@ -29,12 +29,10 @@
 //! scope, which is the probe slots followed by the build slots with the
 //! children's own slot identities.
 //!
-//! Output: the join node publishes a canonical output with frozen nullability
-//! (probe followed by build for ordinary joins, the retained side alone for
-//! semi and anti kinds) under fresh slots. When the physical output is not
-//! exactly that canonical sequence, a compiler-authored selection Project
-//! reads it; a physical NULL extension maps to the canonical ordinal of its
-//! source, whose canonical type is already nullable.
+//! Output: hash joins bind each requested slot to an oriented source and
+//! materialize it directly. Nested-loop joins publish a canonical layout
+//! followed by a selection Project when needed. Both use fresh output slots
+//! and the frozen NULL extension of each source.
 //!
 //! Local build-preserving kinds use their shared match bitmap and independent
 //! tail. Hash and complete-predicate nested-loop null-aware anti joins retain
@@ -54,10 +52,10 @@ use crate::{
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     DiagnosticSourceNodeId, FilterConsumerAtJoinKey, FilterProducerAtExpr, JoinDistributionMode,
-    JoinType, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, MetricAggregation,
-    NestedLoopJoinType, OperatorMetricAggregation, ProgramChannelLayoutRole, ProgramChannelSite,
-    ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeId, ProgramNodeKind,
-    ProgramRootRef, StaticFilterProducer, StaticLayout,
+    JoinOutputSource, JoinType, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance,
+    MetricAggregation, NestedLoopJoinType, OperatorMetricAggregation, ProgramChannelLayoutRole,
+    ProgramChannelSite, ProgramJoinCondition, ProgramJoinKey, ProgramNode, ProgramNodeId,
+    ProgramNodeKind, ProgramRootRef, StaticFilterProducer, StaticLayout,
 };
 use novarocks_physical_plan::{
     Distribution, EdgeKind, Fragment, FragmentPackage, JoinDistribution, JoinKind, JoinSide,
@@ -360,14 +358,12 @@ pub(crate) fn replicated_build_inputs(
     Ok(inputs)
 }
 
-/// The upper bound of what lowering one join adds beyond one node and one
-/// output layout: the selection Project node, the JoinLeft, JoinRight and
-/// JoinScope channels plus the canonical output, and one derived slot read
-/// per physical output occurrence.
+/// Both join families need side and scope channels. Only a nested-loop
+/// join can also need a selection Project above its canonical layout.
 pub(crate) fn resource_bound(
     fragment: &Fragment,
     node: &PhysicalNode,
-) -> Result<Option<(usize, usize, usize)>, FragmentCompileError> {
+) -> Result<Option<(usize, usize)>, FragmentCompileError> {
     if !matches!(
         node.kind,
         NodeKind::HashJoin { .. } | NodeKind::NestLoopJoin { .. }
@@ -387,19 +383,34 @@ pub(crate) fn resource_bound(
             .checked_add(width)
             .ok_or(CompileControlError::ResourceExhausted)?;
     }
+    let selection = usize::from(matches!(node.kind, NodeKind::NestLoopJoin { .. }));
     let channels = sides
-        .checked_mul(3)
+        .checked_mul(2 + selection)
         .and_then(|channels| {
             channels.checked_add(usize::from(matches!(
                 node.kind,
-                NodeKind::HashJoin {
+                NodeKind::NestLoopJoin {
                     kind: JoinKind::LeftMark,
                     ..
                 }
             )))
         })
         .ok_or(CompileControlError::ResourceExhausted)?;
-    Ok(Some((1, channels, node.output.columns.len())))
+    Ok(Some((selection, channels)))
+}
+
+enum JoinOutput {
+    Hash(Arc<[JoinOutputSource]>),
+    NestedLoop { selection: Option<Vec<u32>> },
+}
+
+impl JoinOutput {
+    fn selection(&self) -> Option<&[u32]> {
+        match self {
+            Self::NestedLoop { selection } => selection.as_deref(),
+            Self::Hash(_) => None,
+        }
+    }
 }
 
 /// One join's planned channels. `join` is the local join node; when a
@@ -409,29 +420,25 @@ pub(crate) struct PlannedJoin {
     pub join: ProgramNodeId,
     pub probe: NodeId,
     pub build: NodeId,
-    pub canonical: Arc<[SlotId]>,
-    pub canonical_types: Vec<FunctionValueType>,
-    /// The canonical ordinal of each physical output occurrence, present only
-    /// when a selection Project publishes the physical output.
-    pub selection: Option<Vec<u32>>,
+    result_slots: Arc<[SlotId]>,
+    result_types: Vec<FunctionValueType>,
+    output: JoinOutput,
     probe_slots: Arc<[SlotId]>,
     build_slots: Arc<[SlotId]>,
 }
 
-/// The canonical ordinal each physical output occurrence reads and whether
-/// that differs from the canonical sequence itself.
+/// The join's result layout and how it produces the requested occurrences.
 pub(crate) struct JoinShape {
     orientation: JoinOrientation,
     probe: NodeId,
     build: NodeId,
-    canonical_types: Vec<FunctionValueType>,
-    sources: Vec<u32>,
-    selection: bool,
+    result_types: Vec<FunctionValueType>,
+    output: JoinOutput,
 }
 
 impl JoinShape {
-    pub(crate) const fn selection(&self) -> bool {
-        self.selection
+    pub(crate) fn selection(&self) -> bool {
+        self.output.selection().is_some()
     }
     /// The physical probe and build children.
     pub(crate) const fn children(&self) -> (NodeId, NodeId) {
@@ -510,8 +517,45 @@ pub(crate) fn shape_join_with_creation<H>(
     } else {
         None
     };
-    let mut sources = Vec::new();
-    reserve_vec(&mut sources, node.output.columns.len(), work)?;
+    let hash = matches!(orientation.kind, LocalJoinKind::Hash(_));
+    let width = if hash {
+        node.output.columns.len()
+    } else {
+        canonical_types.len()
+    };
+    let mut mapped = Vec::new();
+    let mut selection = Vec::new();
+    if hash {
+        reserve_vec(&mut mapped, width, work)?;
+    } else {
+        reserve_vec(&mut selection, node.output.columns.len(), work)?;
+    }
+    let mut result_types = Vec::new();
+    reserve_vec(&mut result_types, width, work)?;
+    let mut author = |ty: &FunctionValueType,
+                      nullable: bool,
+                      work: &mut CompileCheckpoints<'_>|
+     -> Result<(), crate::FragmentCreationError<H>> {
+        work.flush()?;
+        let storage = creation.storage_lifetime();
+        let authored = ty.with_nullable_observed::<crate::FragmentCreationError<H>>(
+            nullable,
+            storage,
+            |layout| {
+                creation
+                    .request_layout(layout)
+                    .map_err(crate::FragmentCreationError::Creator)
+            },
+            |units| {
+                for _ in 0..units {
+                    work.step()?;
+                }
+                Ok(())
+            },
+        )?;
+        result_types.push(authored);
+        Ok(())
+    };
     for value in node.output.columns.iter() {
         let definition = values
             .get(value)
@@ -578,50 +622,49 @@ pub(crate) fn shape_join_with_creation<H>(
             ))
             .into());
         }
-        sources.push(u32::try_from(canonical).map_err(|_| CompileControlError::ResourceExhausted)?);
+        if hash {
+            mapped.push(if canonical < probe_width {
+                JoinOutputSource::Probe(canonical)
+            } else if mark.is_some() {
+                JoinOutputSource::Mark
+            } else {
+                // For a build-only join the probe segment has width zero.
+                JoinOutputSource::Build(canonical - probe_width)
+            });
+            author(&definition.ty, expected.1, work)?;
+        } else {
+            selection.push(
+                u32::try_from(canonical).map_err(|_| CompileControlError::ResourceExhausted)?,
+            );
+        }
         work.step()?;
     }
-    let mut identity = sources.len() == canonical_types.len();
-    for (ordinal, &source) in sources.iter().enumerate() {
-        identity &= source as usize == ordinal;
-        work.step()?;
-    }
-    // Canonical output declarations are real retained results. The preceding
-    // source comparisons borrow the immutable input and never author a type.
-    let mut authored_types = Vec::new();
-    reserve_vec(&mut authored_types, canonical_types.len(), work)?;
-    for (source, nullable) in canonical_types {
-        let ty = &values
-            .get(&source)
-            .ok_or(FragmentCompileError::Invalid("missing join input value"))?
-            .ty;
+    let output = if hash {
         work.flush()?;
-        let storage = creation.storage_lifetime();
-        let authored = ty.with_nullable_observed::<crate::FragmentCreationError<H>>(
-            nullable,
-            storage,
-            |layout| {
-                creation
-                    .request_layout(layout)
-                    .map_err(crate::FragmentCreationError::Creator)
-            },
-            |units| {
-                for _ in 0..units {
-                    work.step()?;
-                }
-                Ok(())
-            },
-        )?;
-        authored_types.push(authored);
-        work.step()?;
-    }
+        JoinOutput::Hash(mapped.into())
+    } else {
+        let mut identity = selection.len() == canonical_types.len();
+        for (ordinal, (source, nullable)) in canonical_types.into_iter().enumerate() {
+            identity &= selection
+                .get(ordinal)
+                .is_some_and(|index| *index as usize == ordinal);
+            let ty = &values
+                .get(&source)
+                .ok_or(FragmentCompileError::Invalid("missing join input value"))?
+                .ty;
+            author(ty, nullable, work)?;
+            work.step()?;
+        }
+        JoinOutput::NestedLoop {
+            selection: (!identity).then_some(selection),
+        }
+    };
     Ok(JoinShape {
         orientation,
         probe,
         build,
-        canonical_types: authored_types,
-        sources,
-        selection: !identity,
+        result_types,
+        output,
     })
 }
 
@@ -634,7 +677,7 @@ pub(crate) struct JoinChannels {
     pub selection: Option<UnionChannelBranch>,
 }
 
-/// Assign fresh canonical (and selection) slots. `local` is the physical
+/// Assign fresh join result (and selection) slots. `local` is the physical
 /// node's published local node; the join itself is `local - 1` when a
 /// selection Project follows it.
 pub(crate) fn plan_join_channels(
@@ -646,7 +689,7 @@ pub(crate) fn plan_join_channels(
     next_slot: &mut u64,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<JoinChannels, FragmentCompileError> {
-    let join = if shape.selection {
+    let join = if shape.selection() {
         ProgramNodeId::new(
             local
                 .index()
@@ -673,28 +716,28 @@ pub(crate) fn plan_join_channels(
         work.flush()?;
         Ok(Arc::from(slots))
     };
-    let canonical = fresh(shape.canonical_types.len(), work)?;
+    let result_slots = fresh(shape.result_types.len(), work)?;
     let mut port = BTreeMap::new();
     for (ordinal, value) in node.output.columns.iter().enumerate() {
         port.entry(*value).or_insert(ordinal);
         work.step()?;
     }
-    let (slots, selection, branch) = if shape.selection {
+    let (slots, branch) = if let Some(ordinals) = shape.output.selection() {
         let slots = fresh(node.output.columns.len(), work)?;
         let mut sources = Vec::new();
-        reserve_vec(&mut sources, shape.sources.len(), work)?;
-        for &canonical_ordinal in &shape.sources {
+        reserve_vec(&mut sources, ordinals.len(), work)?;
+        for &canonical_ordinal in ordinals {
             let index = canonical_ordinal as usize;
             sources.push(UnionChannelSource {
                 input: ResolvedInput {
-                    slot: canonical[index],
+                    slot: result_slots[index],
                     source: ProgramChannelSite::Layout {
                         node: join,
                         role: ProgramChannelLayoutRole::NodeOutput,
                         ordinal: canonical_ordinal,
                     },
                 },
-                ty: shape.canonical_types[index].clone(),
+                ty: shape.result_types[index].clone(),
             });
             work.step()?;
         }
@@ -703,9 +746,9 @@ pub(crate) fn plan_join_channels(
             input: join,
             sources,
         };
-        (slots, Some(shape.sources), Some(branch))
+        (slots, Some(branch))
     } else {
-        (Arc::clone(&canonical), None, None)
+        (Arc::clone(&result_slots), None)
     };
     Ok(JoinChannels {
         planned: PlannedJoin {
@@ -713,9 +756,9 @@ pub(crate) fn plan_join_channels(
             join,
             probe: shape.probe,
             build: shape.build,
-            canonical,
-            canonical_types: shape.canonical_types,
-            selection,
+            result_slots,
+            result_types: shape.result_types,
+            output: shape.output,
             probe_slots,
             build_slots,
         },
@@ -979,13 +1022,13 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
     let scope = scope_builder.finish_with_creation(&scope_slots, work, creation)?;
     work.flush()?;
     let join = planned.join;
-    let canonical = named_layout_with_creation(
+    let result_layout = named_layout_with_creation(
         package,
         node,
         join,
-        &planned.canonical_types,
-        &planned.canonical,
-        planned.selection.is_none(),
+        &planned.result_types,
+        &planned.result_slots,
+        planned.output.selection().is_none(),
         work,
         creation,
     )?;
@@ -1020,7 +1063,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
         factory,
         work,
     )?;
-    let selection_definitions = if let Some(ordinals) = &planned.selection {
+    let selection_definitions = if let Some(ordinals) = planned.output.selection() {
         let canonical_values = if planned.orientation.probe_only() {
             probe_values.as_ref()
         } else if planned.orientation.build_only() {
@@ -1031,15 +1074,15 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
         let mut columns = Vec::new();
         crate::creation::reserve_vec(
             &mut columns,
-            planned.canonical_types.len(),
+            planned.result_types.len(),
             crate::creation::borrow_scope(&mut temporary),
             work,
         )?;
-        for (value, ty) in canonical_values.iter().zip(planned.canonical_types.iter()) {
+        for (value, ty) in canonical_values.iter().zip(planned.result_types.iter()) {
             work.step()?;
             columns.push((*value, ty.clone()));
         }
-        if columns.len() != planned.canonical_types.len() {
+        if columns.len() != planned.result_types.len() {
             // The probe may already carry marks from earlier joins.
             let mark = node
                 .output
@@ -1054,7 +1097,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                 .ok_or(FragmentCompileError::Invalid(
                     "join mark canonical input is absent",
                 ))?;
-            columns.push((*mark, planned.canonical_types[columns.len()].clone()));
+            columns.push((*mark, planned.result_types[columns.len()].clone()));
         }
         let mut reads = Vec::new();
         crate::creation::reserve_vec(
@@ -1075,7 +1118,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             expression_units,
             functions,
             policy,
-            &canonical,
+            &result_layout,
             &columns,
             &reads,
             creation,
@@ -1087,8 +1130,12 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
         None
     };
     let expressions = expression_units.roots(node.id)?;
-    let kind = match (&node.kind, planned.orientation.kind) {
-        (NodeKind::HashJoin { condition, .. }, LocalJoinKind::Hash(join_type)) => {
+    let kind = match (&node.kind, planned.orientation.kind, &planned.output) {
+        (
+            NodeKind::HashJoin { condition, .. },
+            LocalJoinKind::Hash(join_type),
+            JoinOutput::Hash(output_sources),
+        ) => {
             let lower_keys = |source_keys: &[novarocks_physical_plan::JoinKey],
                               work: &mut CompileCheckpoints<'_>|
              -> Result<Vec<ProgramJoinKey>, FragmentCompileError> {
@@ -1223,6 +1270,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                 left_layout: probe.layout.clone(),
                 right_layout: build.layout.clone(),
                 join_scope_layout: scope,
+                output_sources: Arc::clone(output_sources),
                 condition: match condition {
                     novarocks_physical_plan::HashJoinCondition::Ordinary { residual, .. } => {
                         ProgramJoinCondition::Ordinary {
@@ -1246,27 +1294,32 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
                 runtime_filter_build_presence,
             }
         }
-        (NodeKind::NestLoopJoin { .. }, LocalJoinKind::NestLoop(_))
-            if !runtime_filters.is_empty()
-                || !runtime_filter_consumers.is_empty()
-                || runtime_filter_build_presence.is_some() =>
+        (
+            NodeKind::NestLoopJoin { .. },
+            LocalJoinKind::NestLoop(_),
+            JoinOutput::NestedLoop { .. },
+        ) if !runtime_filters.is_empty()
+            || !runtime_filter_consumers.is_empty()
+            || runtime_filter_build_presence.is_some() =>
         {
             return Err((FragmentCompileError::Invalid(
                 "nested-loop join has runtime-filter producers",
             ))
             .into());
         }
-        (NodeKind::NestLoopJoin { predicate, .. }, LocalJoinKind::NestLoop(join_type)) => {
-            ProgramNodeKind::NestedLoopJoin {
-                left: probe.node,
-                right: build.node,
-                join_type,
-                join_conjunct: predicate.map(|id| lowered(expressions, id)).transpose()?,
-                left_layout: probe.layout.clone(),
-                right_layout: build.layout.clone(),
-                join_scope_layout: scope,
-            }
-        }
+        (
+            NodeKind::NestLoopJoin { predicate, .. },
+            LocalJoinKind::NestLoop(join_type),
+            JoinOutput::NestedLoop { .. },
+        ) => ProgramNodeKind::NestedLoopJoin {
+            left: probe.node,
+            right: build.node,
+            join_type,
+            join_conjunct: predicate.map(|id| lowered(expressions, id)).transpose()?,
+            left_layout: probe.layout.clone(),
+            right_layout: build.layout.clone(),
+            join_scope_layout: scope,
+        },
         _ => {
             return Err((FragmentCompileError::Invalid(
                 "join family differs from its orientation",
@@ -1274,23 +1327,27 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             .into());
         }
     };
-    let pieces = if planned.selection.is_some() { 2 } else { 1 };
+    let pieces = if planned.output.selection().is_some() {
+        2
+    } else {
+        1
+    };
     let mut channels = Vec::new();
     let channel_count = planned
-        .canonical_types
+        .result_types
         .len()
         .checked_add(
             width
                 .checked_mul(2)
                 .ok_or(CompileControlError::ResourceExhausted)?,
         )
-        .and_then(|count| count.checked_add(published.len()))
+        .and_then(|count| count.checked_add(planned.output.selection().map_or(0, <[u32]>::len)))
         .ok_or(CompileControlError::ResourceExhausted)?;
     reserve_vec(&mut channels, channel_count, work)?;
     layout_role_channels(
         join,
         ProgramChannelLayoutRole::NodeOutput,
-        planned.canonical_types.iter().cloned(),
+        planned.result_types.iter().cloned(),
         &mut channels,
         work,
     )?;
@@ -1328,7 +1385,12 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
     reserve_vec(&mut nodes, pieces, work)?;
     let mut operators = Vec::new();
     reserve_vec(&mut operators, pieces, work)?;
-    nodes.push(ProgramNode::new_local(join, vec![source], kind, canonical));
+    nodes.push(ProgramNode::new_local(
+        join,
+        vec![source],
+        kind,
+        result_layout,
+    ));
     operators.push(LocalOperatorProvenance {
         id: owner,
         lowered_nodes: Box::from([join]),
@@ -1341,7 +1403,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
         cost_owner: owner,
         metrics,
     });
-    if let Some(sources) = &planned.selection {
+    if let Some(sources) = planned.output.selection() {
         let definitions = selection_definitions
             .as_deref()
             .ok_or(FragmentCompileError::Invalid(
@@ -1364,7 +1426,7 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
         let mut types = Vec::new();
         reserve_vec(&mut types, sources.len(), work)?;
         for &canonical_ordinal in sources {
-            types.push(planned.canonical_types[canonical_ordinal as usize].clone());
+            types.push(planned.result_types[canonical_ordinal as usize].clone());
             work.step()?;
         }
         let layout = named_layout_with_creation(
@@ -1401,9 +1463,9 @@ fn lower_core_with_creation<H, F: novarocks_scalar_types::ValueSchemaCreationFac
             cost_owner: owner,
             metrics,
         });
-    } else if published != planned.canonical.as_ref() {
+    } else if published != planned.result_slots.as_ref() {
         return Err((FragmentCompileError::Invalid(
-            "join publishes slots other than its canonical output",
+            "join publishes slots other than its planned output",
         ))
         .into());
     }

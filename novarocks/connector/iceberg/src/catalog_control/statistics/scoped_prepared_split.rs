@@ -26,14 +26,15 @@ use crate::loaded_table::IcebergPhysicalTable;
 use crate::typed_boundary::{IcebergTypedBoundary, PreparedSourceAccess};
 use crate::typed_read::IcebergPlannedDataFile;
 use crate::typed_read::prepared_source_proof::{
-    validate_prepared_endpoint, validate_referenced_specs, validate_window_lineage,
+    PreparedIntegerDomains, validate_prepared_endpoint, validate_referenced_specs,
+    validate_window_lineage,
 };
 use novarocks_connector_api::connector::read_stack::adapter::{
-    ProviderReadRuntime, ProviderReadSplitOpenRequest, ProviderReadSplitSource,
+    TypedConnectorSplitOpenRequest, TypedConnectorSplitSource,
 };
 use novarocks_connector_api::connector::{
-    ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard, ConnectorRequestContext,
-    ProviderMetadataCpuPort,
+    ConnectorMetadataCpuPort, ConnectorOriginalResultScope, ConnectorPayloadRetentionGuard,
+    ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorReadSourceProjection;
 use std::{
@@ -42,7 +43,7 @@ use std::{
     task::{Context, Poll},
 };
 
-type SplitSource = Box<dyn ProviderReadSplitSource<IcebergTypedBoundary>>;
+type SplitSource = Box<dyn TypedConnectorSplitSource<IcebergTypedBoundary>>;
 type FreshLoader =
     Pin<Box<dyn Future<Output = Result<IcebergPhysicalTable, ConnectorError>> + Send>>;
 
@@ -94,27 +95,26 @@ enum Phase {
     Finish,
 }
 
-/// One endpoint's completed original pure projection. The From stage must
-/// finish every hard data check before any To endpoint proof can begin.
+/// A complete table projection, including an exact slice when requested.
 pub(crate) struct PreparedSplitEndpoint {
     pub(crate) files: Vec<IcebergPlannedDataFile>,
-    pub(crate) pruning: novarocks_connector_api::connector::read_stack::SplitPruningLedger,
     pub(crate) retention: ConnectorPayloadRetentionGuard,
 }
 
 pub(crate) struct Work {
     boundary: Arc<IcebergTypedBoundary>,
-    request: Option<ProviderReadSplitOpenRequest<IcebergTypedBoundary>>,
+    request: Option<TypedConnectorSplitOpenRequest<IcebergTypedBoundary>>,
     receipt: PreparedSourceAccess,
     context: ConnectorRequestContext,
     original: ConnectorOriginalResultScope,
     frozen: IcebergPhysicalTable,
+    integer_domains: Option<PreparedIntegerDomains>,
     domains: [Option<Arc<ReadDomain>>; 2],
     fresh: FreshObservation,
     phase: Phase,
     snapshot: Option<Arc<IcebergMetadataCpuOriginal>>,
-    endpoints: [Option<super::scoped_snapshot::ScopedReadSnapshot>; 2],
-    planned: [Option<PreparedSplitEndpoint>; 2],
+    endpoint: Option<super::scoped_snapshot::ScopedReadSnapshot>,
+    planned: Option<PreparedSplitEndpoint>,
     result: Option<Result<SplitSource, ConnectorError>>,
 }
 impl Work {
@@ -139,12 +139,28 @@ impl Work {
                     .ok_or_else(|| invalid("prepared endpoint domain is absent"))?;
                 // The original helper checks control/UUID before this endpoint
                 // and its To-effective interpretation. It never checks Current.
-                validate_prepared_endpoint(
+                self.integer_domains = Some(validate_prepared_endpoint(
                     self.receipt.source.access.metadata(),
                     observed.table.metadata(),
                     domain,
+                    self.integer_domains.take(),
                     &self.context,
-                )?;
+                )?);
+                if self.receipt.projection == ConnectorReadSourceProjection::Delta {
+                    let window = self
+                        .receipt
+                        .source
+                        .window
+                        .as_ref()
+                        .ok_or_else(|| invalid("prepared Delta has no frozen changes"))?;
+                    validate_referenced_specs(
+                        self.receipt.source.access.metadata(),
+                        observed.table.metadata(),
+                        domain,
+                        &window.specs[index],
+                        &self.context,
+                    )?;
+                }
                 if index == 1
                     && let Some(from) = &self.domains[0]
                 {
@@ -157,7 +173,8 @@ impl Work {
                 }
             }
             Phase::ReferencedSpecs(index) => {
-                let endpoint = self.endpoints[index]
+                let endpoint = self
+                    .endpoint
                     .as_ref()
                     .ok_or_else(|| invalid("original prepared discovery has not completed"))?;
                 let inventory = endpoint.referenced_specs.as_ref().ok_or_else(|| {
@@ -170,13 +187,12 @@ impl Work {
                     inventory.ids(),
                     &self.context,
                 )?;
-                // Finish the SAME endpoint's original manifest facts/data-file
-                // projection now. Its Data failure must precede To proof, not
-                // be deferred to final two-endpoint split assembly.
-                let snapshot = self.endpoints[index]
+                // Full endpoint and exact slice projections discover their own files.
+                let snapshot = self
+                    .endpoint
                     .take()
                     .ok_or_else(|| invalid("original prepared endpoint was already consumed"))?;
-                self.planned[index] =
+                self.planned =
                     Some(self.boundary.plan_prepared_source_endpoint(
                         self.request.as_ref().ok_or_else(|| {
                             invalid("prepared split inputs were already consumed")
@@ -190,17 +206,22 @@ impl Work {
                     .request
                     .take()
                     .ok_or_else(|| invalid("prepared split inputs were already consumed"))?;
-                let selected = self.planned[1]
-                    .take()
-                    .ok_or_else(|| invalid("selected prepared discovery is absent"))?;
-                // The pure mapper receives complete observations, including
-                // their original guards; it transfers custody to the actual
-                // split source. No old get_splits or domain mint is invoked.
-                let result = self.boundary.finish_prepared_source_splits(
-                    request,
-                    self.planned[0].take(),
-                    selected,
-                );
+                let result = if self.receipt.projection == ConnectorReadSourceProjection::Delta {
+                    let window = self
+                        .receipt
+                        .source
+                        .window
+                        .as_ref()
+                        .ok_or_else(|| invalid("prepared Delta has no frozen changes"))?;
+                    self.boundary.open_prepared_delta(Arc::clone(window))
+                } else {
+                    let selected = self
+                        .planned
+                        .take()
+                        .ok_or_else(|| invalid("selected prepared discovery is absent"))?;
+                    self.boundary
+                        .finish_prepared_source_splits(request, selected)
+                };
                 self.result = Some(result);
             }
         }
@@ -217,12 +238,12 @@ impl Work {
 /// opening. This packet carries the existing Root; it grants no new work.
 pub(crate) fn validate_prepared_split_request(
     boundary: &IcebergTypedBoundary,
-    request: &ProviderReadSplitOpenRequest<IcebergTypedBoundary>,
+    request: &TypedConnectorSplitOpenRequest<IcebergTypedBoundary>,
     receipt: &PreparedSourceAccess,
 ) -> Result<ConnectorRequestContext, ConnectorError> {
-    if receipt.source.owner.instance_id != boundary.descriptor().instance_id
+    if receipt.source.owner.catalog_name != *boundary.binding().catalog_handle().catalog_name()
         || receipt.source.owner.incarnation != boundary.incarnation()
-        || &receipt.source.catalog != boundary.catalog_handle()
+        || &receipt.source.catalog != boundary.binding().catalog_handle()
     {
         return Err(invalid(
             "prepared split source has a foreign exact read binding",
@@ -250,7 +271,7 @@ impl IcebergMetadataCpuOriginal {
     /// the returned driver and strongly retains the exact CPU packet to close.
     pub(crate) fn prepared_split_source(
         boundary: Arc<IcebergTypedBoundary>,
-        mut request: ProviderReadSplitOpenRequest<IcebergTypedBoundary>,
+        mut request: TypedConnectorSplitOpenRequest<IcebergTypedBoundary>,
         receipt: PreparedSourceAccess,
     ) -> Result<Arc<Self>, ConnectorError> {
         let context = validate_prepared_split_request(&boundary, &request, &receipt)?;
@@ -320,7 +341,7 @@ impl IcebergMetadataCpuOriginal {
             .take()
             .expect("checked original preparation");
         Ok(Self::new(
-            boundary.descriptor().clone(),
+            boundary.binding().catalog_binding(),
             boundary.incarnation(),
             CpuBody::PreparedSplit(Box::new(Work {
                 boundary,
@@ -329,12 +350,13 @@ impl IcebergMetadataCpuOriginal {
                 context,
                 original: preparation.original().clone(),
                 frozen,
+                integer_domains: None,
                 domains,
                 fresh,
                 phase: Phase::Proof(0),
                 snapshot: None,
-                endpoints: [None, None],
-                planned: [None, None],
+                endpoint: None,
+                planned: None,
                 result: None,
             })),
         ))
@@ -370,11 +392,11 @@ impl IcebergMetadataCpuOriginal {
     }
     async fn run_prepared_split_phase(
         self: &Arc<Self>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
         phase: Phase,
     ) -> Result<(), ConnectorError> {
         self.prepare_split_phase(phase)?;
-        let completed = super::run_provider_metadata(cpu, self).await;
+        let completed = super::run_connector_metadata(cpu, self).await;
         if let Some(original) = self.selected_prepared_split_error() {
             return Err(original);
         }
@@ -383,7 +405,7 @@ impl IcebergMetadataCpuOriginal {
 
     pub(crate) async fn drive_prepared_split(
         self: &Arc<Self>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
         std::future::poll_fn(|cx| self.poll_prepared_split_observation(cx)).await?;
         {
@@ -422,10 +444,13 @@ impl IcebergMetadataCpuOriginal {
                 let CpuBody::PreparedSplit(body) = &mut loan.body.as_mut().unwrap().body else {
                     return Err(invalid("foreign prepared split source"));
                 };
+                if body.receipt.projection == ConnectorReadSourceProjection::Delta {
+                    continue;
+                }
                 let domain = Arc::clone(body.domains[index].as_ref().unwrap());
                 let id = domain.endpoint().snapshot_id();
                 let source = Self::read_snapshot_source_for_generation(
-                    body.boundary.descriptor().clone(),
+                    body.boundary.binding().catalog_binding(),
                     body.boundary.incarnation(),
                     body.frozen.table.clone(),
                     id,
@@ -458,7 +483,7 @@ impl IcebergMetadataCpuOriginal {
                 match received.ok_or_else(|| {
                     invalid("prepared endpoint did not return its original observation")
                 })? {
-                    Ok(endpoint) => body.endpoints[index] = Some(endpoint),
+                    Ok(endpoint) => body.endpoint = Some(endpoint),
                     Err(error) => {
                         body.result = Some(Err(error));
                         return Ok(());

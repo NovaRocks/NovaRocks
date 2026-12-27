@@ -15,20 +15,19 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Stable allocation facts independent of funding and query lifetime.
-pub(crate) mod accounting;
+//! Stable allocation facts independent of query lifetime.
+
 pub mod faults;
 pub mod handle;
 pub mod owner;
 pub mod record;
-pub(crate) mod registry;
-pub use registry::OBSERVATION_LANE_METADATA_BYTES;
+
 pub mod shards;
 pub use shards::{CoverageGap, LaneShards, ShardSnapshot, ShardsSnapshot};
 pub mod slot;
 pub mod store;
 pub mod token;
-pub use handle::{FactToken, Lane};
+pub use handle::Lane;
 pub use owner::RecordOwner;
 /// Frozen requested-size boundary, shared by wrappers, helpers and fact routing.
 pub const ATTRIBUTION_THRESHOLD_BYTES: usize = 512;
@@ -191,3 +190,7 @@ mod tests {
         drop(store);
     }
 }
+
+#[cfg(all(test, loom))]
+#[path = "tests/loom.rs"]
+mod loom_tests;

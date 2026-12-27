@@ -18,7 +18,7 @@
 //! Actual original concat versus hosted concat; these probes do not activate
 //! compiled/public BY or manufacture a production Chunk/source pairing proof.
 use super::*;
-use arrow::array::ListViewArray;
+use arrow::array::{BooleanArray, ListViewArray};
 use arrow::buffer::{BooleanBuffer, NullBuffer};
 use novarocks_functions::selected_copy::concat_copy_in;
 
@@ -91,7 +91,32 @@ fn matching(arrays: Vec<ArrayRef>) {
     let control = Control::new(tr.clone(), None);
     let actual = concat_copy_in(arrays, (), host.clone(), &control).unwrap();
     assert_eq!(actual.values().to_data(), expected.to_data());
-    assert!(actual.new_buffer_stock() <= actual.facts().retained_new_backing_upper());
+    if expected.data_type() == &DataType::Boolean {
+        assert_eq!(
+            actual
+                .values()
+                .as_any()
+                .downcast_ref::<BooleanArray>()
+                .unwrap(),
+            &BooleanArray::from(vec![true, false])
+        );
+        assert_eq!(
+            actual.new_buffer_stock(),
+            expected.to_data().buffers()[0].capacity()
+        );
+        // The source-metadata and operation grants cover this copy even
+        // when the original builder allocates more than the logical bits.
+        let events = host.events();
+        let attempts = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::OpaqueAttempt(bytes) => Some(*bytes),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(attempts.len(), 2);
+        assert_eq!(attempts[1], actual.facts().operation_peak_bytes());
+    }
     assert!(
         host.events()
             .iter()
@@ -99,6 +124,13 @@ fn matching(arrays: Vec<ArrayRef>) {
     );
     drop(actual);
     assert_released(&host);
+}
+#[test]
+fn by_copy_original_concat_boolean_results_use_the_complete_operation_grant() {
+    matching(vec![
+        Arc::new(BooleanArray::from(vec![true])),
+        Arc::new(BooleanArray::from(vec![false])),
+    ]);
 }
 #[test]
 fn by_copy_original_concat_specialized_dictionary_listview_run_resource_paths() {

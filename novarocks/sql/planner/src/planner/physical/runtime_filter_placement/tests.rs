@@ -31,6 +31,51 @@ use crate::planner::physical::{
 use arrow::datatypes::DataType;
 use std::collections::HashMap;
 
+fn placement_work() -> CompileCheckpoints<'static> {
+    CompileCheckpoints::try_new(
+        crate::optimizer::test_optimizer_control(),
+        CompilePhase::Validate,
+    )
+    .unwrap()
+}
+
+#[test]
+fn placement_observes_refusal_on_a_plan_without_scalar_evaluation() {
+    use novarocks_scalar_types::{CompileControlError, PureCompileControl};
+
+    struct Stop;
+    impl PureCompileControl for Stop {
+        fn checkpoint(&self, _: CompilePhase, units: u32) -> Result<(), CompileControlError> {
+            if units == 0 {
+                Ok(())
+            } else {
+                Err(CompileControlError::DeadlineExceeded)
+            }
+        }
+    }
+
+    let effects = ScalarEffectQuery {
+        control: &Stop,
+        ..test_effect_query()
+    };
+    let mut plan = leaf(vec![out_col(1, "key")]);
+    // The interrupted step still reaches the observer of the statement.
+    let seen = Arc::new(std::sync::Mutex::new(Vec::new()));
+    let sink = Arc::clone(&seen);
+    let control =
+        SqlCompileControl::unbounded().with_rule_statistics_observer(Arc::new(move |statistics| {
+            let step = statistics.get(RUNTIME_FILTER_RULE).unwrap();
+            let counts = (step.checks, step.applied, step.failures);
+            sink.lock().unwrap().push(counts);
+        }));
+    let settings = SessionOptimizerSettings::default();
+    assert!(matches!(
+        place_runtime_filters_for_compiled(&mut plan, &settings, &effects, &control),
+        Err(SqlCompileError::DeadlineExceeded)
+    ));
+    assert_eq!(*seen.lock().unwrap(), [(1, 0, 0)]);
+}
+
 #[test]
 fn rf_sides_match_join_semantics() {
     assert_eq!(
@@ -215,7 +260,6 @@ fn guard_rejects_preexisting_runtime_filter_intents() {
             build_expr: col_ref(2, "b"),
             probe_expr: col_ref(1, "a"),
             expr_order: 0,
-            execution_mode: JoinExecutionMode::Broadcast,
             null_semantics: NullSemantics::NeverMatches,
         });
     join.children[0]
@@ -254,7 +298,6 @@ fn guard_rejects_preexisting_runtime_filter_intents_when_rule_disabled() {
             build_expr: col_ref(2, "b"),
             probe_expr: col_ref(1, "a"),
             expr_order: 0,
-            execution_mode: JoinExecutionMode::Broadcast,
             null_semantics: NullSemantics::NeverMatches,
         });
 
@@ -563,7 +606,7 @@ fn inner_broadcast_join_emits_one_build_intent() {
     let rf = &join_kind.build_runtime_filters[0];
     assert_eq!(rf.filter_id, 0);
     assert_eq!(rf.expr_order, 0);
-    assert_eq!(rf.execution_mode, JoinExecutionMode::Broadcast);
+    assert_eq!(join_kind.execution_mode, Some(JoinExecutionMode::Broadcast));
     assert_column_ref(&rf.build_expr, 2);
     assert_column_ref(&rf.probe_expr, 1);
     assert_eq!(nid, 1);
@@ -688,7 +731,7 @@ fn assertion_expression() -> TypedExpr {
     )
     .unwrap();
     let resolved = crate::functions::bind_assert_true(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric, Value, System],
         &[argument],
         control,
     )
@@ -847,6 +890,29 @@ fn misaligned_probe_stops_at_redistribute() {
 }
 
 #[test]
+fn a_hash_partition_key_cannot_replace_the_exchange_output_column() {
+    let child = leaf(vec![out_col(1, "probe_key")]);
+    let mut exchange = hash_redistribute_node(vec![1], child);
+    exchange.output_columns = vec![out_col(2, "different_key")];
+    let policy = ProbePushPolicy {
+        allow_cross_exchange: true,
+        cross_exchange: CrossExchangeMode::KeyAligned,
+        effects: &test_effect_query(),
+    };
+    assert!(
+        !push_probe_down(
+            &mut exchange,
+            1,
+            &[col_ref(1, "probe_key")],
+            policy,
+            &mut placement_work()
+        )
+        .unwrap()
+    );
+    assert!(exchange.children[0].probe_runtime_filters.is_empty());
+}
+
+#[test]
 fn outer_boundary_stops_probe_on_outer_join() {
     let boundary_probe = leaf(vec![out_col(1, "outer_probe")]);
     let boundary_build = leaf(vec![out_col(3, "outer_build")]);
@@ -894,6 +960,24 @@ fn outer_boundary_stops_probe_on_outer_join() {
 }
 
 #[test]
+fn widened_probe_input_is_declined_before_the_join_publishes_a_filter() {
+    let mut input = out_col(1, "probe");
+    input.value_type = input.value_type.with_nullable(true).unwrap();
+    let mut join = hash_join_node(
+        JoinKind::Inner,
+        JoinDistribution::Broadcast,
+        Some(JoinExecutionMode::Broadcast),
+        vec![eq_cond(col_ref(1, "probe"), col_ref(2, "build"), false)],
+        vec![leaf(vec![input]), leaf(vec![out_col(2, "build")])],
+        stats_with_columns(10.0, &[(1, 8.0), (2, 8.0)]),
+    );
+    place_node(&mut join, &permissive_config(1024), &mut 0);
+    assert!(expect_hash_join(&join).build_runtime_filters.is_empty());
+    assert!(join.children[0].probe_runtime_filters.is_empty());
+    assert!(join.probe_runtime_filters.is_empty());
+}
+
+#[test]
 fn producer_join_fallback_binds_to_the_probe_direct_input() {
     let left = leaf(vec![out_col(1, "left_key")]);
     let right = leaf(vec![out_col(3, "right_key")]);
@@ -932,7 +1016,7 @@ fn producer_join_fallback_binds_to_the_probe_direct_input() {
             true,
             crate::functions::FunctionVolatility::Immutable,
         ),
-        volatility: crate::functions::builtin_function_volatility("coalesce"),
+        volatility: sql_catalog![Value].volatility("coalesce"),
         name: "coalesce".to_string(),
         args: (coalesce_args).into(),
         distinct: false,
@@ -945,14 +1029,20 @@ fn producer_join_fallback_binds_to_the_probe_direct_input() {
     };
     assert!(args.iter().all(|argument| argument.value_type.nullable()));
 
-    let build = leaf(vec![out_col(2, "build_key")]);
+    let mut probe_key = col_ref(1, "left_key");
+    probe_key.value_type = boundary.output_columns[0].value_type.clone();
+    let mut build_key = col_ref(2, "build_key");
+    build_key.value_type = probe_key.value_type.clone();
+    let mut build_output = out_col(2, "build_key");
+    build_output.value_type = build_key.value_type.clone();
+    let build = leaf(vec![build_output]);
     let mut join = hash_join_node(
         JoinKind::Inner,
         JoinDistribution::Broadcast,
         Some(JoinExecutionMode::Broadcast),
         vec![
-            eq_cond(coalesced_key, col_ref(2, "build_key"), false),
-            eq_cond(col_ref(1, "left_key"), col_ref(2, "build_key"), false),
+            eq_cond(coalesced_key, build_key.clone(), false),
+            eq_cond(probe_key, build_key, false),
         ],
         vec![hash_redistribute_node(vec![1], boundary), build],
         stats_with_columns(10.0, &[(1, 8.0), (2, 8.0), (3, 8.0)]),
@@ -1011,13 +1101,14 @@ fn probe_binding_preserves_logical_name_with_direct_input_nullability() {
     let mut parent = values_node(1.0, vec![child]);
     parent.output_columns = vec![out_col(1, "outer_alias")];
 
-    assert!(place_probe(&mut parent, 9, &[col_ref(1, "outer_alias")]));
-    let probe = &parent.probe_runtime_filters[0];
-    assert!(
-        probe.probe_expr.value_type.nullable(),
-        "binding metadata must match the exact direct-input schema"
-    );
-    let ExprKind::ColumnRef { column, .. } = &probe.probe_expr.kind else {
+    let alias = col_ref(1, "outer_alias");
+    let rebound = bind_expression_to_columns(&alias, &parent.children[0].output_columns).unwrap();
+    assert!(rebound.value_type.nullable());
+    // This is a legal join input but the widened probe cannot share the
+    // producer's narrower declaration. Do not publish a partial binding.
+    assert!(!place_probe(&mut parent, 9, &[alias]));
+    assert!(parent.probe_runtime_filters.is_empty());
+    let ExprKind::ColumnRef { column, .. } = &rebound.kind else {
         panic!("expected column ref")
     };
     assert_eq!(column, "outer_alias");
@@ -1027,7 +1118,7 @@ fn probe_binding_preserves_logical_name_with_direct_input_nullability() {
 fn equivalent_column_expands_to_both_inner_join_sides() {
     let left = leaf(vec![out_col(1, "left_key")]);
     let right = leaf(vec![out_col(3, "right_key")]);
-    let lower = hash_join_node(
+    let mut lower = hash_join_node(
         JoinKind::Inner,
         JoinDistribution::Unknown,
         None,
@@ -1039,6 +1130,7 @@ fn equivalent_column_expands_to_both_inner_join_sides() {
         vec![left, right],
         stats_with_columns(10.0, &[(1, 8.0), (3, 8.0)]),
     );
+    set_hash_join_output(&mut lower, vec![out_col(1, "left_key")]);
     let build = leaf(vec![out_col(2, "build_key")]);
     let mut join = hash_join_node(
         JoinKind::Inner,
@@ -1066,6 +1158,33 @@ fn equivalent_column_expands_to_both_inner_join_sides() {
     );
     assert_probe_filter(&lower_join.children[0], 0, 1);
     assert_probe_filter(&lower_join.children[1], 0, 3);
+}
+
+#[test]
+fn reverse_probe_uses_the_matching_key_on_the_opposite_side() {
+    let mut join = hash_join_node(
+        JoinKind::Inner,
+        JoinDistribution::Unknown,
+        None,
+        vec![
+            eq_cond(col_ref(1, "a"), col_ref(3, "b"), false),
+            eq_cond(col_ref(2, "left_key"), col_ref(4, "right_key"), false),
+        ],
+        vec![
+            leaf(vec![out_col(1, "a"), out_col(2, "left_key")]),
+            leaf(vec![out_col(3, "b"), out_col(4, "right_key")]),
+        ],
+        stats_with_columns(10.0, &[]),
+    );
+    let probe = col_ref(4, "right_key");
+    let policy = ProbePushPolicy {
+        allow_cross_exchange: true,
+        cross_exchange: CrossExchangeMode::Unconditional,
+        effects: &test_effect_query(),
+    };
+    assert!(push_probe_down(&mut join, 7, &[probe], policy, &mut placement_work()).unwrap());
+    assert_probe_filter(&join.children[0], 7, 2);
+    assert_probe_filter(&join.children[1], 7, 4);
 }
 
 #[test]
@@ -1316,7 +1435,10 @@ fn shuffle_build_gate_uses_key_width_not_full_row_width() {
     assert_eq!(join_kind.build_runtime_filters.len(), 1);
     let rf = &join_kind.build_runtime_filters[0];
     assert_eq!(rf.filter_id, 0);
-    assert_eq!(rf.execution_mode, JoinExecutionMode::Partitioned);
+    assert_eq!(
+        join_kind.execution_mode,
+        Some(JoinExecutionMode::Partitioned)
+    );
     assert_column_ref(&rf.build_expr, 2);
     assert_column_ref(&rf.probe_expr, 1);
     assert_eq!(nid, 1);
@@ -1370,10 +1492,7 @@ fn execution_mode_overrides_unknown_distribution_for_build_intents() {
 
     let join_kind = expect_hash_join(&join);
     assert_eq!(join_kind.build_runtime_filters.len(), 1);
-    assert_eq!(
-        join_kind.build_runtime_filters[0].execution_mode,
-        JoinExecutionMode::Broadcast
-    );
+    assert_eq!(join_kind.execution_mode, Some(JoinExecutionMode::Broadcast));
     assert_eq!(nid, 1);
 }
 
@@ -1388,7 +1507,7 @@ fn column_id_vec_recurses_and_skips_unset() {
             true,
             crate::functions::FunctionVolatility::Immutable,
         ),
-        volatility: crate::functions::builtin_function_volatility("then_fn"),
+        volatility: sql_catalog![Aggregate].volatility("then_fn"),
         name: "then_fn".to_string(),
         args: (then_args).into(),
         distinct: false,
@@ -1417,6 +1536,7 @@ fn column_id_vec_recurses_and_skips_unset() {
             ))),
         }),
         typed_expr(ExprKind::WindowCall {
+            key_sources: Default::default(),
             name: "row_number".to_string(),
             args: (vec![col_ref(9, "window_arg")]).into(),
             distinct: false,
@@ -1485,11 +1605,19 @@ fn stats_with_columns(output_row_count: f64, columns: &[(u32, f64)]) -> Physical
         );
     }
     PhysicalPlanStats {
+        row_layout: columns
+            .iter()
+            .map(|(id, _)| ColumnId::new_for_test(*id))
+            .collect(),
         output_row_count,
+        output_size_bytes: Some(
+            output_row_count * columns.iter().map(|(_, width)| width).sum::<f64>(),
+        ),
+        rows_known: true,
         row_count_confidence: PlannerConfidence::Estimated,
         column_statistics,
         cost_estimate: None,
-        broadcast_decision: None,
+        reorder_cost: None,
     }
 }
 
@@ -1577,6 +1705,7 @@ fn hash_join_node(
         .collect::<Vec<_>>();
     PhysicalPlanNode {
         kind: PhysicalPlanKind::HashJoin(Box::new(PhysicalHashJoinNode {
+            output_hash_keys: None,
             join_type,
             build_side: match join_type {
                 JoinKind::RightSemi | JoinKind::RightAnti => {
@@ -1695,11 +1824,14 @@ fn values_node(marker: f64, children: Vec<PhysicalPlanNode>) -> PhysicalPlanNode
         children,
         output_columns: vec![],
         stats: PhysicalPlanStats {
+            row_layout: Vec::new(),
             output_row_count: marker,
+            output_size_bytes: Some(marker * 8.0),
+            rows_known: true,
             row_count_confidence: PlannerConfidence::Exact,
             column_statistics: HashMap::new(),
             cost_estimate: None,
-            broadcast_decision: None,
+            reorder_cost: None,
         },
         probe_runtime_filters: vec![],
     }
@@ -1734,9 +1866,59 @@ fn projected_fallible_key_cannot_contribute_width_build_or_probe_equivalence() {
     assert_eq!(intent.expr_order, 1);
     assert_column_ref(&intent.build_expr, 4);
     assert_probe_filter(&join.children[0], 0, 3);
-    let expanded =
-        expand_probe_set_across_join(&join, hash.condition.keys(), &[col_ref(2, "wide")]);
+    let expanded = expand_probe_set_across_join(
+        &join,
+        hash.condition.keys(),
+        &[col_ref(2, "wide")],
+        &mut placement_work(),
+    )
+    .unwrap();
     assert_eq!(expanded.len(), 1);
+}
+
+#[test]
+fn only_unlimited_sorts_on_unchanged_columns_allow_early_pruning() {
+    let probe = col_ref(1, "key");
+    let other = col_ref(2, "other");
+    let policy = ProbePushPolicy {
+        allow_cross_exchange: true,
+        cross_exchange: CrossExchangeMode::Unconditional,
+        effects: &test_effect_query(),
+    };
+    let output = vec![out_col(1, "key"), out_col(2, "other")];
+    for (key, offset, allowed) in [
+        (other.clone(), None, true),
+        (other.clone(), Some(1), false),
+        (binary_expr(other.clone(), other), None, false),
+    ] {
+        let mut node = leaf(output.clone());
+        node.kind = PhysicalPlanKind::Sort(crate::planner::payload::PlanSortNode {
+            items: vec![sort_item(probe.clone()), sort_item(key)],
+            analytic_partition_by: vec![],
+            output_columns: output.clone(),
+            offset,
+            partition_limit: None,
+            topn_type: None,
+        });
+        node.children = vec![leaf(output.clone())];
+        assert_eq!(
+            push_probe_down(
+                &mut node,
+                1,
+                std::slice::from_ref(&probe),
+                policy,
+                &mut placement_work()
+            )
+            .unwrap(),
+            allowed
+        );
+        assert!(node.probe_runtime_filters.is_empty());
+        if allowed {
+            assert_probe_filter(&node.children[0], 1, 1);
+        } else {
+            assert!(node.children[0].probe_runtime_filters.is_empty());
+        }
+    }
 }
 
 #[test]
@@ -1773,7 +1955,16 @@ fn top_n_and_partition_top_n_keep_their_original_candidates() {
         let mut node = leaf(output.clone());
         node.kind = kind;
         node.children = vec![leaf(output.clone())];
-        assert!(!push_probe_down(&mut node, 1, std::slice::from_ref(&probe), policy).unwrap());
+        assert!(
+            !push_probe_down(
+                &mut node,
+                1,
+                std::slice::from_ref(&probe),
+                policy,
+                &mut placement_work()
+            )
+            .unwrap()
+        );
         assert!(node.probe_runtime_filters.is_empty());
         assert!(node.children[0].probe_runtime_filters.is_empty());
     }
@@ -1815,9 +2006,27 @@ fn cardinality_check_only_allows_an_independent_outer_probe() {
         effects: &test_effect_query(),
     };
     for (id, name) in [(2, "result"), (3, "alias")] {
-        assert!(!push_probe_down(&mut project, 0, &[col_ref(id, name)], policy).unwrap());
+        assert!(
+            !push_probe_down(
+                &mut project,
+                0,
+                &[col_ref(id, name)],
+                policy,
+                &mut placement_work()
+            )
+            .unwrap()
+        );
     }
-    assert!(push_probe_down(&mut project, 1, &[col_ref(1, "outer")], policy).unwrap());
+    assert!(
+        push_probe_down(
+            &mut project,
+            1,
+            &[col_ref(1, "outer")],
+            policy,
+            &mut placement_work()
+        )
+        .unwrap()
+    );
     assert!(project.probe_runtime_filters.is_empty());
     assert_probe_filter(&project.children[0], 1, 1);
 }

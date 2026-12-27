@@ -16,8 +16,8 @@
 // under the License.
 
 use novarocks_execution::runtime::profile::{
-    ProfileNode, ProfileUnit, RUNTIME_FILTER_INPUT_ROWS, RUNTIME_FILTER_OUTPUT_ROWS,
-    RuntimeProfile, RuntimeProfileTree, SCAN_SOURCE_ROWS_READ,
+    OPERATOR_PEAK_MEMORY_USAGE, ProfileNode, ProfileUnit, RUNTIME_FILTER_INPUT_ROWS,
+    RUNTIME_FILTER_OUTPUT_ROWS, RuntimeProfile, RuntimeProfileTree, SCAN_SOURCE_ROWS_READ,
 };
 use std::collections::HashMap;
 
@@ -25,11 +25,12 @@ use crate::query_execution::contract::{DistributedQueryError, DistributedQueryEr
 use crate::query_execution::outcome::FragmentProfileSet;
 use novarocks_cluster_types::WorkerProcessId;
 use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
+use novarocks_coordination::diagnostics::rollup::{
+    RuntimeFilterParticipantTerminalDetails, RuntimeFilterParticipantTerminalTelemetryValue,
+};
 use novarocks_execution::task_execution::FinalTaskInfo;
 use novarocks_execution_types::QueryExecutionId;
 use novarocks_physical_plan::FragmentId;
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionRef;
-use novarocks_rpc_codec::lifecycle::terminal::QueryTerminalProfileContributionTelemetry;
 
 /// The counters a task's operator statistics are rendered as.
 ///
@@ -39,7 +40,7 @@ const TASK_OPERATOR_INPUT_ROWS: &str = "PushRowNum";
 const TASK_OPERATOR_OUTPUT_ROWS: &str = "PullRowNum";
 const TASK_OPERATOR_TOTAL_TIME: &str = "OperatorTotalTime";
 /// Set when a task had more operators than its final info could carry.
-const OPERATOR_STATISTICS_TRUNCATED: &str = "OperatorStatisticsTruncated";
+const OPERATOR_STATS_TRUNCATED: &str = "OperatorStatsTruncated";
 const FINAL_TASK_INFO_UNAVAILABLE: &str = "FinalTaskInfoUnavailable";
 /// Where one operator's own named counters are rebuilt.
 ///
@@ -77,6 +78,9 @@ const SCAN_CONJUNCT_OUTPUT_ROWS: &str = "ScanConjunctOutputRows";
 pub struct FragmentProfileTree {
     fragment_id: Option<FragmentId>,
     tree: RuntimeProfileTree,
+    // FinalTaskInfo carries unsigned peaks. Preserve their full range and
+    // original node identity outside the signed diagnostic counter tree.
+    operator_peaks: Vec<(i32, u64)>,
 }
 
 impl FragmentProfileTree {
@@ -85,6 +89,7 @@ impl FragmentProfileTree {
         Self {
             fragment_id: Some(fragment_id),
             tree,
+            operator_peaks: Vec::new(),
         }
     }
 
@@ -93,6 +98,7 @@ impl FragmentProfileTree {
         Self {
             fragment_id: None,
             tree,
+            operator_peaks: Vec::new(),
         }
     }
 
@@ -127,31 +133,26 @@ impl ProfileTerminalBuilder {
         }
     }
 
-    /// Applies one backend's runtime-filter contribution as the task protocol
-    /// reported it on its release acknowledgement.
-    ///
-    /// The same projection the lifecycle carrier feeds, from the same message.
-    /// It is a separate entry point only because the two carriers name the
-    /// participant differently: a terminal report carries a participant
-    /// reference, and a release acknowledgement is already addressed to one
-    /// backend's query context.
+    /// Applies the shared runtime-filter diagnostics read by GetFinalNodeExecutionInfo.
+    /// The original execution and worker process identify the contribution.
     pub(crate) fn apply_runtime_filter_contribution(
         &mut self,
         execution_id: QueryExecutionId,
         process_id: WorkerProcessId,
-        telemetry: &QueryTerminalProfileContributionTelemetry,
+        telemetry: &RuntimeFilterParticipantTerminalTelemetryValue,
     ) -> Result<(), DistributedQueryError> {
-        let Some(contribution) = telemetry.available_ref() else {
+        let RuntimeFilterParticipantTerminalTelemetryValue::Available(contribution) = telemetry
+        else {
             return Ok(());
         };
-        if contribution.as_proto().channels.is_empty()
-            && contribution.as_proto().producer_streams.is_empty()
-            && contribution.as_proto().transport_routes.is_empty()
-            && contribution.as_proto().consumers.is_empty()
+        if contribution.channels.is_empty()
+            && contribution.producer_streams.is_empty()
+            && contribution.transport_routes.is_empty()
+            && contribution.consumers.is_empty()
         {
             return Ok(());
         }
-        let participant_totals = RuntimeFilterProfileTotals::from_contribution(&contribution)?;
+        let participant_totals = RuntimeFilterProfileTotals::from_contribution(contribution)?;
         let execution_totals = self
             .runtime_filter_totals
             .checked_merged(participant_totals)?;
@@ -160,7 +161,7 @@ impl ProfileTerminalBuilder {
             runtime_filter_profile_tree(
                 execution_id,
                 process_id,
-                &contribution,
+                contribution,
                 participant_totals,
             )?,
         ));
@@ -170,23 +171,15 @@ impl ProfileTerminalBuilder {
 
     /// Applies one task's operator statistics from its final info.
     ///
-    /// This is the task protocol's whole profile source, and it is narrower
-    /// than what the old per-fragment telemetry carried. A backend projects
-    /// its runtime profile tree down to `(plan node, operator)` rows and a
-    /// wall time before it publishes; nothing else survives that projection,
-    /// so the tree rebuilt here carries exactly those three facts and no
-    /// invented structure around them. Dictionary metrics, runtime-filter
-    /// apply counters and the pipeline/driver nesting the old telemetry
-    /// carried are absent rather than zero -- a renderer that keys on them
-    /// finds nothing, which is the honest answer.
-    ///
+    /// The profile only contains observations the original Task supplied.
+    /// Missing counters and instance peaks must stay distinguishable from zero.
     /// The caller resolves `fragment_id` from the Task's frozen provenance.
-    pub(crate) fn apply_task_operator_statistics(
+    pub(crate) fn apply_task_operator_stats(
         &mut self,
         info: &FinalTaskInfo,
         fragment_id: FragmentId,
     ) -> Result<(), DistributedQueryError> {
-        if info.operator_statistics().is_empty() && !info.operator_statistics_truncated() {
+        if info.operator_stats().is_empty() && !info.operator_stats_truncated() {
             return Ok(());
         }
         let identity = info.key().identity();
@@ -195,16 +188,17 @@ impl ProfileTerminalBuilder {
             identity.stage_id(),
             identity.task_id()
         ));
-        if info.operator_statistics_truncated() {
+        if info.operator_stats_truncated() {
             // Recorded on the task rather than dropped: a missing operator and
             // an operator that did no work must not read the same way.
-            task.child(COMMON_METRICS).counter_set(
-                OPERATOR_STATISTICS_TRUNCATED,
-                ProfileUnit::Unit,
-                1,
-            );
+            task.child(COMMON_METRICS)
+                .counter_set(OPERATOR_STATS_TRUNCATED, ProfileUnit::Unit, 1);
         }
-        for statistics in info.operator_statistics() {
+        let mut operator_peaks = Vec::new();
+        for statistics in info.operator_stats() {
+            if let Some(peak) = statistics.peak_memory_bytes() {
+                operator_peaks.push((statistics.plan_node_id(), peak));
+            }
             // The plan node id travels in the name because that is where every
             // reader of these trees already looks for it: `ProfileNode.node_id`
             // is set only on a fragment root, so a real plan node zero and an
@@ -254,10 +248,9 @@ impl ProfileTerminalBuilder {
                 }
             }
         }
-        self.profiles.push(FragmentProfileTree::for_fragment(
-            fragment_id,
-            task.to_tree(),
-        ));
+        let mut profile = FragmentProfileTree::for_fragment(fragment_id, task.to_tree());
+        profile.operator_peaks = operator_peaks;
+        self.profiles.push(profile);
         Ok(())
     }
 
@@ -292,6 +285,15 @@ impl ProfileTerminalBuilder {
         let node = RuntimeProfile::new("CoordinatorSplitAssignment".to_string());
         let common = node.child(COMMON_METRICS);
         for (name, value) in [
+            ("ConnectorManifestsSelected", profile.manifests_selected),
+            (
+                "ConnectorManifestsPrunedByStaticPredicate",
+                profile.manifests_pruned_static,
+            ),
+            (
+                "ConnectorManifestsPrunedByDynamicFilter",
+                profile.manifests_pruned_dynamic,
+            ),
             ("ConnectorFilesConsidered", profile.files_considered),
             ("ConnectorWholeFilesPruned", profile.files_pruned),
             ("ConnectorFilesExpanded", profile.files_expanded),
@@ -315,10 +317,10 @@ struct RuntimeFilterProfileTotals {
 
 impl RuntimeFilterProfileTotals {
     fn from_contribution(
-        contribution: &QueryTerminalProfileContributionRef<'_>,
+        contribution: &RuntimeFilterParticipantTerminalDetails,
     ) -> Result<Self, DistributedQueryError> {
         let mut totals = Self::default();
-        for consumer in contribution.consumers() {
+        for consumer in &contribution.consumers {
             totals.has_row_evaluation |= consumer.row_evaluations != 0;
             checked_add_profile_counter(
                 &mut totals.input_rows,
@@ -365,7 +367,7 @@ impl RuntimeFilterProfileTotals {
 fn runtime_filter_profile_tree(
     execution_id: QueryExecutionId,
     process_id: WorkerProcessId,
-    contribution: &QueryTerminalProfileContributionRef<'_>,
+    contribution: &RuntimeFilterParticipantTerminalDetails,
     totals: RuntimeFilterProfileTotals,
 ) -> Result<RuntimeProfileTree, DistributedQueryError> {
     let participant = RuntimeProfile::new(format!(
@@ -389,7 +391,7 @@ fn runtime_filter_profile_tree(
         );
     }
 
-    for channel in contribution.channels() {
+    for channel in &contribution.channels {
         let channel_profile = participant.child(format!(
             "RuntimeFilterChannel (channel_binding_id={}, channel_id={})",
             channel.channel_binding_id, channel.channel_id
@@ -400,25 +402,13 @@ fn runtime_filter_profile_tree(
                 .latest_published_logical_version
                 .map_or_else(|| "none".to_string(), |version| version.to_string()),
         );
-        for consumer in contribution.consumers().iter().filter(|consumer| {
+        for consumer in contribution.consumers.iter().filter(|consumer| {
             consumer.channel_binding_id == channel.channel_binding_id
                 && consumer.channel_id == channel.channel_id
         }) {
             let consumer_profile = channel_profile.child(format!(
                 "RuntimeFilterConsumer (consumer_binding_id={}, task_key={})",
-                consumer.consumer_binding_id,
-                novarocks_cluster_types::UniqueId::new(
-                    consumer
-                        .task_key
-                        .as_ref()
-                        .expect("validated runtime-filter consumer has fragment identity")
-                        .hi,
-                    consumer
-                        .task_key
-                        .as_ref()
-                        .expect("validated runtime-filter consumer has fragment identity")
-                        .lo,
-                )
+                consumer.consumer_binding_id, consumer.task_key
             ));
             consumer_profile.add_info_string(
                 "LatestDeliveredLogicalVersion",
@@ -599,7 +589,7 @@ pub(crate) struct ActualMetrics {
     pub(crate) output_rows: i64,
     scan_source_rows: Option<i64>,
     pub(crate) total_time_ns: i64,
-    pub(crate) peak_mem_bytes: i64,
+    pub(crate) peak_mem_bytes: Option<u64>,
     pub(crate) total_time_max_ns: i64,
     pub(crate) total_time_min_ns: i64,
     pub(crate) build_ht_ns: i64,
@@ -688,7 +678,13 @@ pub(crate) fn collect_per_fragment_actuals(
         if let Some(fragment_id) = profile.fragment_id()
             && profile.has_runtime_statistics()
         {
-            collect_tree_rec(&profile.tree.root, actuals.entry(fragment_id).or_default());
+            let nodes = actuals.entry(fragment_id).or_default();
+            collect_tree_rec(&profile.tree.root, nodes);
+            for &(node, peak) in &profile.operator_peaks {
+                if let Some(metrics) = nodes.get_mut(&node) {
+                    metrics.peak_mem_bytes = metrics.peak_mem_bytes.max(Some(peak));
+                }
+            }
         }
     }
     actuals
@@ -813,7 +809,7 @@ fn format_operator_counters_from_profile_trees(
                         OPERATOR_COUNTERS_TRUNCATED,
                         profile_counter(counters, OPERATOR_COUNTERS_TRUNCATED),
                     ),
-                    (OPERATOR_STATISTICS_TRUNCATED, task_truncated),
+                    (OPERATOR_STATS_TRUNCATED, task_truncated),
                 ] {
                     if value != 0 {
                         parts.push(format!("{name}={value}"));
@@ -833,7 +829,7 @@ fn format_operator_counters_from_profile_trees(
     }
     let mut lines = Vec::new();
     for tree in trees {
-        let task_truncated = counter_in_node(&tree.root, OPERATOR_STATISTICS_TRUNCATED);
+        let task_truncated = counter_in_node(&tree.root, OPERATOR_STATS_TRUNCATED);
         visit(
             &tree.root,
             &tree.root,
@@ -926,7 +922,15 @@ fn collect_tree_rec(node: &ProfileNode, actuals: &mut HashMap<i32, ActualMetrics
                     output_rows: profile_counter(common, "PullRowNum"),
                     scan_source_rows,
                     total_time_ns,
-                    peak_mem_bytes: profile_counter(common, "OperatorPeakMemoryUsage"),
+                    peak_mem_bytes: common
+                        .counters
+                        .iter()
+                        .filter(|counter| {
+                            counter.name == OPERATOR_PEAK_MEMORY_USAGE
+                                && counter.unit == ProfileUnit::Bytes
+                        })
+                        .filter_map(|counter| u64::try_from(counter.value).ok())
+                        .max(),
                     total_time_max_ns,
                     total_time_min_ns,
                     build_ht_ns: profile_counter(common, "BuildHashTableTime"),
@@ -1043,7 +1047,7 @@ fn merge_actual_metrics(
     if let Some(rows) = metrics.scan_source_rows {
         entry.scan_source_rows = Some(entry.scan_source_rows.unwrap_or(0).saturating_add(rows));
     }
-    entry.peak_mem_bytes = entry.peak_mem_bytes.saturating_add(metrics.peak_mem_bytes);
+    entry.peak_mem_bytes = entry.peak_mem_bytes.max(metrics.peak_mem_bytes);
     entry.dict_input_rows = entry
         .dict_input_rows
         .saturating_add(metrics.dict_input_rows);
@@ -1129,8 +1133,7 @@ mod tests {
     use novarocks_connector_api::connector::read_stack::SplitSourceProfile;
     use novarocks_execution::runtime::profile::{ProfileUnit, Profiler, SCAN_SOURCE_ROWS_READ};
     use novarocks_execution::task_execution::{
-        FinalTaskInfo, FinalTaskInfoKey, OperatorStatistics, SafeDetail, TaskConvergenceVersion,
-        TaskIdentity,
+        FinalTaskInfo, FinalTaskInfoKey, OperatorStats, SafeDetail, TaskIdentity, TaskStopVersion,
     };
     use novarocks_execution_types::QueryId;
     use novarocks_execution_types::{StageId, TaskId};
@@ -1164,17 +1167,16 @@ mod tests {
             .expect("execution id")
     }
 
-    /// Applies one fixture contribution the way the task protocol does:
-    /// addressed to the backend whose query context released it.
+    /// Apply the contribution for the original worker process.
     fn apply_contribution(
         builder: &mut ProfileTerminalBuilder,
-        participant_seed: u64,
+        worker_process_seed: u64,
         telemetry: &QueryTerminalProfileContributionTelemetry,
     ) -> Result<(), crate::query_execution::contract::DistributedQueryError> {
         builder.apply_runtime_filter_contribution(
             fixture_execution_id(),
-            test_worker_process_id_value(participant_seed),
-            telemetry,
+            test_worker_process_id_value(worker_process_seed),
+            &novarocks_coordinator_rpc::reads::terminal::contribution(telemetry),
         )
     }
 
@@ -1299,6 +1301,9 @@ mod tests {
     fn profile_terminal_builder_adds_connector_split_assignment_facts() {
         let mut builder = ProfileTerminalBuilder::new();
         builder.apply_split_assignment_profile(SplitSourceProfile {
+            manifests_selected: 5,
+            manifests_pruned_static: 2,
+            manifests_pruned_dynamic: 1,
             files_considered: 7,
             files_pruned: 3,
             files_expanded: 4,
@@ -1318,6 +1323,13 @@ mod tests {
             .iter()
             .find(|node| node.name == COMMON_METRICS)
             .expect("common metrics");
+        for (name, value) in [
+            ("ConnectorManifestsSelected", 5),
+            ("ConnectorManifestsPrunedByStaticPredicate", 2),
+            ("ConnectorManifestsPrunedByDynamicFilter", 1),
+        ] {
+            assert_eq!(profile_counter(common, name), value, "{name}");
+        }
         assert_eq!(profile_counter(common, "ConnectorFilesConsidered"), 7);
         assert_eq!(profile_counter(common, "ConnectorWholeFilesPruned"), 3);
         assert_eq!(profile_counter(common, "ConnectorFilesExpanded"), 4);
@@ -1473,9 +1485,7 @@ mod tests {
     #[test]
     fn collect_actuals_reads_dictionary_unique_metrics() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 10, 5, 64);
         add_dictionary_metrics(&driver, "SCAN (plan_node_id=2)", 100, 3, 80, 2, 20, 1, 4);
 
@@ -1495,9 +1505,7 @@ mod tests {
     #[test]
     fn collect_actuals_reads_dictionary_unique_metrics_from_tree() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 10, 5, 64);
         add_dictionary_metrics(&driver, "SCAN (plan_node_id=2)", 101, 4, 81, 3, 21, 2, 5);
         let tree =
@@ -1519,9 +1527,7 @@ mod tests {
     #[test]
     fn collect_actuals_skips_the_anonymous_plan_node_sentinel() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 10, 5, 64);
         // The result-buffer sink is a runtime bridge with no plan node, and a
         // scan whose op template carries no node id names itself the same way.
@@ -1588,9 +1594,7 @@ mod tests {
     #[test]
     fn collects_single_operator_profile() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "SCAN (plan_node_id=2)", 10, 5, 64);
 
         let actuals = collect_actuals_by_plan_node_id(&profiler);
@@ -1600,7 +1604,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 10,
                 total_time_ns: 5,
-                peak_mem_bytes: 64,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 5,
                 total_time_min_ns: 5,
                 ..ActualMetrics::default()
@@ -1612,9 +1616,9 @@ mod tests {
     fn merges_driver_instances_before_collecting() {
         let profiler = Profiler::new("query");
         let pipeline = profiler.child("Pipeline (id=0)");
-        let driver0 = pipeline.child("PipelineDriver (id=0)");
+        let driver0 = pipeline.child("Driver (id=0)");
         add_operator_metrics(&driver0, "SCAN (plan_node_id=2)", 10, 5, 64);
-        let driver1 = pipeline.child("PipelineDriver (id=1)");
+        let driver1 = pipeline.child("Driver (id=1)");
         add_operator_metrics(&driver1, "SCAN (plan_node_id=2)", 20, 5, 32);
 
         let actuals = collect_actuals_by_plan_node_id(&profiler);
@@ -1624,7 +1628,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 30,
                 total_time_ns: 5,
-                peak_mem_bytes: 96,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 5,
                 total_time_min_ns: 5,
                 ..ActualMetrics::default()
@@ -1636,7 +1640,7 @@ mod tests {
     fn preserves_operator_total_time_minmax_after_driver_merge() {
         let profiler = Profiler::new("query");
         let pipeline = profiler.child("Pipeline (id=0)");
-        let driver0 = pipeline.child("PipelineDriver (id=0)");
+        let driver0 = pipeline.child("Driver (id=0)");
         add_operator_metrics(&driver0, "HASH JOIN (plan_node_id=9)", 10, 10, 64);
         let common0 = driver0
             .child("HASH JOIN (plan_node_id=9)")
@@ -1646,7 +1650,7 @@ mod tests {
         common0.add_timer("OutputBuildColumnTime").set(2);
         common0.add_timer("OutputProbeColumnTime").set(4);
 
-        let driver1 = pipeline.child("PipelineDriver (id=1)");
+        let driver1 = pipeline.child("Driver (id=1)");
         add_operator_metrics(&driver1, "HASH JOIN (plan_node_id=9)", 20, 30, 32);
         let common1 = driver1
             .child("HASH JOIN (plan_node_id=9)")
@@ -1663,7 +1667,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 30,
                 total_time_ns: 20,
-                peak_mem_bytes: 96,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 30,
                 total_time_min_ns: 10,
                 build_ht_ns: 4,
@@ -1678,9 +1682,7 @@ mod tests {
     #[test]
     fn collects_runtime_operator_id_names_before_fe_normalization() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "AGGREGATE (id=3)", 1, 12_000, 128);
 
         let actuals = collect_actuals_by_plan_node_id(&profiler);
@@ -1690,7 +1692,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 1,
                 total_time_ns: 12_000,
-                peak_mem_bytes: 128,
+                peak_mem_bytes: Some(128),
                 total_time_max_ns: 12_000,
                 total_time_min_ns: 12_000,
                 ..ActualMetrics::default()
@@ -1703,13 +1705,11 @@ mod tests {
         let scan_fragment = Profiler::new("fragment-0");
         let scan_driver = scan_fragment
             .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+            .child("Driver (id=0)");
         add_operator_metrics(&scan_driver, "SCAN (plan_node_id=2)", 100, 20, 256);
 
         let agg_fragment = Profiler::new("fragment-1");
-        let agg_driver = agg_fragment
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let agg_driver = agg_fragment.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&agg_driver, "AGGREGATE (plan_node_id=5)", 1, 30, 512);
 
         let actuals = collect_actuals_by_plan_node_id_multi(&[scan_fragment, agg_fragment]);
@@ -1719,7 +1719,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 100,
                 total_time_ns: 20,
-                peak_mem_bytes: 256,
+                peak_mem_bytes: Some(256),
                 total_time_max_ns: 20,
                 total_time_min_ns: 20,
                 ..ActualMetrics::default()
@@ -1730,7 +1730,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 1,
                 total_time_ns: 30,
-                peak_mem_bytes: 512,
+                peak_mem_bytes: Some(512),
                 total_time_max_ns: 30,
                 total_time_min_ns: 30,
                 ..ActualMetrics::default()
@@ -1741,9 +1741,7 @@ mod tests {
     #[test]
     fn collects_actuals_from_profile_trees_after_pipeline_merge() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "HASH JOIN (plan_node_id=4)", 8, 900_000, 4096);
         let tree =
             novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler).to_tree();
@@ -1755,7 +1753,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 8,
                 total_time_ns: 900_000,
-                peak_mem_bytes: 4096,
+                peak_mem_bytes: Some(4096),
                 total_time_max_ns: 900_000,
                 total_time_min_ns: 900_000,
                 ..ActualMetrics::default()
@@ -1766,9 +1764,7 @@ mod tests {
     #[test]
     fn collects_actuals_from_profile_trees() {
         let profiler = Profiler::new("query");
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         add_operator_metrics(&driver, "HASH JOIN (plan_node_id=4)", 8, 900_000, 4096);
         let tree =
             novarocks_execution::runtime::profile::merge_pipeline_profiles(&profiler).to_tree();
@@ -1780,7 +1776,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 8,
                 total_time_ns: 900_000,
-                peak_mem_bytes: 4096,
+                peak_mem_bytes: Some(4096),
                 total_time_max_ns: 900_000,
                 total_time_min_ns: 900_000,
                 ..ActualMetrics::default()
@@ -1792,9 +1788,7 @@ mod tests {
     fn summarizes_distributed_profile_attribution_from_trees() {
         let profiler = Profiler::new("fragment");
         profiler.counter_set("TaskWallTime", ProfileUnit::TimeNs, 20_000);
-        let driver = profiler
-            .child("Pipeline (id=0)")
-            .child("PipelineDriver (id=0)");
+        let driver = profiler.child("Pipeline (id=0)").child("Driver (id=0)");
         driver.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 10_000);
         driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, 4_500);
         driver.counter_set("DriverInputEmptyTime", ProfileUnit::TimeNs, 2_000);
@@ -1837,7 +1831,7 @@ mod tests {
             let profiler = Profiler::new("fragment");
             let common = profiler
                 .child("Pipeline (id=0)")
-                .child("PipelineDriver (id=0)")
+                .child("Driver (id=0)")
                 .child("SCAN (plan_node_id=1)")
                 .child("CommonMetrics");
             common.counter_set(
@@ -1872,7 +1866,7 @@ mod tests {
             let profiler = Profiler::new("fragment");
             let common = profiler
                 .child("Pipeline (id=0)")
-                .child("PipelineDriver (id=0)")
+                .child("Driver (id=0)")
                 .child("SCAN (plan_node_id=1)")
                 .child("CommonMetrics");
             common.counter_set(
@@ -1958,7 +1952,7 @@ mod tests {
             let p = Profiler::new("execute_fragment (plan_node_id=9)");
             let pipeline = p.child("Pipeline (id=0)");
             pipeline.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 1);
-            let driver = pipeline.child("PipelineDriver (id=0)");
+            let driver = pipeline.child("Driver (id=0)");
             driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, blocked);
             add_operator_metrics(&driver, "HASH JOIN (plan_node_id=9)", 1, active, 0);
             add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 1, 0, 0);
@@ -1968,7 +1962,7 @@ mod tests {
             let p = Profiler::new("execute_fragment (plan_node_id=9)");
             let pipeline = p.child("Pipeline (id=0)");
             pipeline.counter_set("DriverTotalTime", ProfileUnit::TimeNs, 1);
-            let driver = pipeline.child("PipelineDriver (id=0)");
+            let driver = pipeline.child("Driver (id=0)");
             driver.counter_set("DriverBlockedTime", ProfileUnit::TimeNs, 300);
             add_operator_metrics(&driver, "SCAN (plan_node_id=4)", 7, 5_000, 0);
             p.to_tree()
@@ -2027,11 +2021,7 @@ mod tests {
         );
     }
 
-    fn finished_task_info(
-        stage: u32,
-        task: u32,
-        operators: Vec<OperatorStatistics>,
-    ) -> FinalTaskInfo {
+    fn finished_task_info(stage: u32, task: u32, operators: Vec<OperatorStats>) -> FinalTaskInfo {
         let identity = TaskIdentity::new(
             QueryExecutionId::new(
                 QueryId::new(31, 41),
@@ -2042,21 +2032,14 @@ mod tests {
             TaskId::new(task).expect("nonzero task"),
             novarocks_cluster_types::testkit::worker_process_id(),
         );
-        let key = FinalTaskInfoKey::new(identity, TaskConvergenceVersion::FIRST);
+        let key = FinalTaskInfoKey::new(identity, TaskStopVersion::FIRST);
         FinalTaskInfo::try_new(key, operators, false).expect("a matching final info")
     }
 
-    /// The task protocol's own carrier produces the same runtime-filter
-    /// profile the lifecycle carrier produced.
-    ///
-    /// The defect this catches: the `RuntimeFilterApply` line has exactly one
-    /// producer, and its only input used to be a lifecycle terminal report. On
-    /// the task protocol nothing reached it, so the line silently stopped
-    /// existing -- `Option::None` renders as no line at all, not as an error.
-    /// This drives the task-protocol entry point and then asks this
-    /// coordinator's own reader for the rendered line.
+    /// Exercise the coordinator's reader as missing telemetry would silently
+    /// omit the RuntimeFilterApply line.
     #[test]
-    fn a_release_carried_contribution_produces_the_runtime_filter_apply_line() {
+    fn a_final_node_execution_contribution_produces_the_runtime_filter_apply_line() {
         let execution_id =
             QueryExecutionId::new(QueryId::new(10, 20), AttemptId::new(1).expect("attempt id"))
                 .expect("execution id");
@@ -2067,9 +2050,9 @@ mod tests {
             .apply_runtime_filter_contribution(
                 execution_id,
                 test_worker_process_id_value(1),
-                &telemetry,
+                &novarocks_coordinator_rpc::reads::terminal::contribution(&telemetry),
             )
-            .expect("a release-carried contribution applies");
+            .expect("a final node execution contribution applies");
 
         let trees = builder
             .finish()
@@ -2101,20 +2084,23 @@ mod tests {
 
         let mut builder = ProfileTerminalBuilder::new();
         builder
-            .apply_task_operator_statistics(
+            .apply_task_operator_stats(
                 &finished_task_info(
                     2,
                     4,
                     vec![
-                        OperatorStatistics::new(
-                            3,
-                            SafeDetail::new("TypedConnectorScan").expect("detail"),
-                        )
-                        .with_rows(0, 6)
-                        .with_counters(vec![OperatorCounter::new(
-                            SafeDetail::new("TypedConnectorPageSourcesOpened").expect("detail"),
-                            2,
-                        )]),
+                        OperatorStats::new(3, SafeDetail::new("ConnectorScan").expect("detail"))
+                            .with_rows(0, 6)
+                            .with_counters(vec![
+                                OperatorCounter::new(
+                                    SafeDetail::new("ConnectorPageSourcesOpened").unwrap(),
+                                    2,
+                                ),
+                                OperatorCounter::new(
+                                    SafeDetail::new("ConnectorSplitsRead").unwrap(),
+                                    5,
+                                ),
+                            ]),
                     ],
                 ),
                 FragmentId::new(7),
@@ -2130,10 +2116,10 @@ mod tests {
         assert_eq!(
             super::format_counter_sums_from_profile_trees(
                 &trees,
-                &["TypedConnectorPageSourcesOpened"],
-                "TypedConnectorMetrics",
+                &["ConnectorPageSourcesOpened", "ConnectorSplitsRead"],
+                "ConnectorMetrics",
             ),
-            Some("TypedConnectorMetrics: TypedConnectorPageSourcesOpened=2".to_owned()),
+            Some("ConnectorMetrics: ConnectorPageSourcesOpened=2 ConnectorSplitsRead=5".to_owned()),
         );
     }
 
@@ -2170,16 +2156,16 @@ mod tests {
         let fragment_id = FragmentId::new(7);
         let mut builder = ProfileTerminalBuilder::new();
         for (task, rows) in [(4, 1), (5, 2), (6, 0)] {
-            let scan = OperatorStatistics::new(3, SafeDetail::new("TypedConnectorScan").unwrap())
+            let scan = OperatorStats::new(3, SafeDetail::new("ConnectorScan").unwrap())
                 .with_output_rows(rows)
                 .with_counters(vec![OperatorCounter::new(
                     SafeDetail::new(SCAN_SOURCE_ROWS_READ).unwrap(),
                     rows as i64,
                 )]);
-            let relay = OperatorStatistics::new(3, SafeDetail::new("LocalExchangeSource").unwrap())
+            let relay = OperatorStats::new(3, SafeDetail::new("LocalExchangeSource").unwrap())
                 .with_output_rows(rows);
             builder
-                .apply_task_operator_statistics(
+                .apply_task_operator_stats(
                     &finished_task_info(2, task, vec![scan, relay]),
                     fragment_id,
                 )
@@ -2204,17 +2190,17 @@ mod tests {
             .map(|(name, value)| OperatorCounter::new(SafeDetail::new(name).unwrap(), value))
             .collect();
             builder
-                .apply_task_operator_statistics(
+                .apply_task_operator_stats(
                     &finished_task_info(
                         2,
                         task,
                         vec![
-                            OperatorStatistics::new(
+                            OperatorStats::new(
                                 3,
                                 SafeDetail::new("COMPILED_JOIN_FINALIZE").unwrap(),
                             )
                             .with_counters(counters),
-                            OperatorStatistics::new(4, SafeDetail::new("OtherOperator").unwrap()),
+                            OperatorStats::new(4, SafeDetail::new("OtherOperator").unwrap()),
                         ],
                     ),
                     FragmentId::new(7),
@@ -2245,18 +2231,67 @@ mod tests {
     }
 
     #[test]
+    fn peak_memory_keeps_only_reported_instance_maxima_in_the_original_fragment() {
+        let mut builder = ProfileTerminalBuilder::new();
+        let scan = || OperatorStats::new(3, SafeDetail::truncating("scan"));
+        let left = FragmentId::new(7);
+        let right = FragmentId::new(8);
+        for (fragment, info) in [
+            (
+                left,
+                finished_task_info(
+                    2,
+                    4,
+                    vec![
+                        scan().with_output_rows(8).with_peak_memory_bytes(64),
+                        OperatorStats::new(3, SafeDetail::truncating("filter"))
+                            .with_peak_memory_bytes(32),
+                        OperatorStats::new(4, SafeDetail::truncating("project"))
+                            .with_peak_memory_bytes(0),
+                        OperatorStats::new(5, SafeDetail::truncating("sink")).with_output_rows(5),
+                    ],
+                ),
+            ),
+            (
+                left,
+                finished_task_info(
+                    2,
+                    5,
+                    vec![scan().with_output_rows(1).with_peak_memory_bytes(48)],
+                ),
+            ),
+            (
+                left,
+                finished_task_info(2, 6, vec![scan().with_output_rows(2)]),
+            ),
+            (
+                right,
+                finished_task_info(3, 1, vec![scan().with_peak_memory_bytes(u64::MAX)]),
+            ),
+        ] {
+            builder.apply_task_operator_stats(&info, fragment).unwrap();
+        }
+        let actuals = collect_per_fragment_actuals(&builder.finish().into_profiles());
+        assert_eq!(actuals[&left][&3].output_rows, 11);
+        assert_eq!(actuals[&left][&3].peak_mem_bytes, Some(64));
+        assert_eq!(actuals[&left][&4].peak_mem_bytes, Some(0));
+        assert_eq!(actuals[&left][&5].peak_mem_bytes, None);
+        assert_eq!(actuals[&right][&3].peak_mem_bytes, Some(u64::MAX));
+    }
+
+    #[test]
     fn a_task_profile_keeps_the_fragment_supplied_by_the_caller() {
         let mut builder = ProfileTerminalBuilder::new();
         builder
-            .apply_task_operator_statistics(
+            .apply_task_operator_stats(
                 &finished_task_info(
                     2,
                     4,
                     vec![
-                        OperatorStatistics::new(5, SafeDetail::new("HASH_JOIN").expect("detail"))
+                        OperatorStats::new(5, SafeDetail::new("HASH_JOIN").expect("detail"))
                             .with_rows(6, 3)
                             .with_wall_time(std::time::Duration::from_nanos(10_000)),
-                        OperatorStatistics::new(3, SafeDetail::new("SCAN").expect("detail"))
+                        OperatorStats::new(3, SafeDetail::new("SCAN").expect("detail"))
                             .with_rows(0, 6)
                             .with_wall_time(std::time::Duration::from_nanos(4_000)),
                     ],
@@ -2267,12 +2302,12 @@ mod tests {
         // A second task of the same stage: two instances of one fragment merge
         // under the one key rather than becoming two fragments.
         builder
-            .apply_task_operator_statistics(
+            .apply_task_operator_stats(
                 &finished_task_info(
                     2,
                     5,
                     vec![
-                        OperatorStatistics::new(3, SafeDetail::new("SCAN").expect("detail"))
+                        OperatorStats::new(3, SafeDetail::new("SCAN").expect("detail"))
                             .with_rows(0, 2)
                             .with_wall_time(std::time::Duration::from_nanos(1_000)),
                     ],
@@ -2331,7 +2366,7 @@ mod tests {
             ActualMetrics {
                 output_rows: 100,
                 total_time_ns: 100,
-                peak_mem_bytes: 64,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 100,
                 total_time_min_ns: 80,
                 build_ht_ns: 20,
@@ -2347,7 +2382,7 @@ mod tests {
             ActualMetrics {
                 output_rows: 3,
                 total_time_ns: 10,
-                peak_mem_bytes: 8,
+                peak_mem_bytes: Some(8),
                 total_time_max_ns: 120,
                 total_time_min_ns: 1,
                 build_ht_ns: 25,
@@ -2363,7 +2398,7 @@ mod tests {
             Some(ActualMetrics {
                 output_rows: 103,
                 total_time_ns: 100,
-                peak_mem_bytes: 72,
+                peak_mem_bytes: Some(64),
                 total_time_max_ns: 120,
                 total_time_min_ns: 80,
                 build_ht_ns: 25,

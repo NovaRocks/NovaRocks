@@ -104,6 +104,7 @@ fn timestamp_narrowing_rounds_signed_half_microseconds_on_selected_rows() {
     let input = timestamp_array(TimeUnit::Nanosecond, input.to_vec()).slice(1, expected.len());
     for mode in MODES {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(NANOS, true),
             FunctionValueType::new(MICROS, true),
             Source::Column,
@@ -146,6 +147,7 @@ fn timestamp_narrowing_preserves_required_constant_broadcast() {
     for mode in MODES {
         for (unit, expected) in [(TimeUnit::Microsecond, 71), (TimeUnit::Nanosecond, 0)] {
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(DataType::Timestamp(unit, None), false),
                 FunctionValueType::new(MICROS, false),
                 Source::Constant,
@@ -212,6 +214,7 @@ fn timestamp_text_cast_errors_and_successful_nulls_survive_control_wrappers() {
     for mode in MODES {
         for wrap in [Wrap::Bare, Wrap::IsNull, Wrap::If, Wrap::Coalesce] {
             let program = compiled_cast(
+                crate::catalogue::numeric(),
                 FunctionValueType::new(DataType::Utf8, true),
                 FunctionValueType::new(MICROS, true),
                 Source::Column,
@@ -285,6 +288,7 @@ fn timestamp_text_cast_errors_and_successful_nulls_survive_control_wrappers() {
 #[test]
 fn timestamp_cast_runtime_checkpoints_keep_original_failures_and_latch() {
     let program = compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Utf8, true),
         FunctionValueType::new(MICROS, true),
         Source::Column,

@@ -16,24 +16,22 @@
 // under the License.
 
 //! Frozen multicast membership and each producer's original edge-open domain.
-//! Payload refs and queue grants here are passive component inputs, not WC proof.
+//! Payload refs here are passive component inputs, not WC proof.
 
 use super::*;
 use crate::{
-    effect::TaskDomainIntent,
-    ids::IdSeed,
-    input::{
-        AckPayload, OperationReply, OperationReplyResult, QueuedInputGrantRef, SendGeneration,
-        UpdateAdmission,
-    },
+    effect::{OperationIntent, TaskDomainIntent},
+    ids::{IdSeed, OperationIds},
+    input::{AckPayload, OperationReply, OperationReplyResult, UpdateAdmission},
+    remote_task::RemoteTaskState,
     start::{FrozenCreation, FrozenExchangeEdge, FrozenTask, FrozenTaskGraph, PayloadRef},
 };
-use novarocks_cluster_types::{CoordinatorProcessId, UniqueId};
-use novarocks_coordination_types::AttemptActionId;
+use novarocks_cluster_types::CoordinatorProcessId;
+
 use novarocks_execution_types::{
-    CreateTaskReceipt, DomainProgression, EdgeOpenVersion, ExchangeDeliveryRequirement,
-    OperationOutcome, ParticipationRef, TaskDomainReceipt, TaskStatus, UpdateTaskReceipt,
-    descriptor::FragmentNodeId, operation::OperationResult,
+    CreateTaskReceipt, ExchangeDeliveryRequirement, NodeExecutionRef, OperationOutcome, StageId,
+    TaskDomainReceipt, TaskStatus, UpdateTaskReceipt, descriptor::FragmentNodeId,
+    operation::OperationResult,
 };
 use std::num::NonZeroU64;
 
@@ -64,18 +62,20 @@ fn multicast(width: u32) -> Multicast {
         );
         let frozen_creation = FrozenCreation {
             resource: PayloadRef(NonZeroU64::new(u64::from(index)).unwrap()),
-            queued_bytes: 512,
+            size: crate::start::OperationSize {
+                request: 512,
+                reply: 512,
+            },
         };
         tasks.insert(
             task,
             FrozenTask {
                 identity,
-                participation: ParticipationRef::new(
+                node_execution: NodeExecutionRef::new(
                     execution,
                     coordinator,
                     identity.worker_process_id(),
                 ),
-                task_key: UniqueId::new(i64::from(index), 1),
                 fragment_id: stage.get(),
                 split_plan_nodes: Box::new([]),
                 creation: frozen_creation,
@@ -180,7 +180,7 @@ fn accepted(operation: &OperationIntent, payload: AckPayload) -> OperationReply 
 }
 
 #[test]
-fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
+fn original_multicast_producer_opens_each_exact_edge_and_finishes_created() {
     let fixture = multicast(3);
     assert_eq!(fixture.graph.tasks().len(), 7);
     let mut ids = OperationIds::new(IdSeed::new(1000, 1));
@@ -194,6 +194,7 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
         let mut task = RemoteTask::new(
             seed,
             fixture.creation[&seed.task_id()],
+            novarocks_execution_types::OperationWaitCaps::DEFAULT,
             outbound.iter().map(|edge| edge.edge_id()).collect(),
             &mut ids,
             outbound
@@ -207,25 +208,19 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
         )
         .unwrap();
         let create = task.release_create().unwrap();
-        task.on_create_ack(
-            &accepted(
-                &create,
-                AckPayload::Create(Box::new(CreateTaskReceipt::new(
-                    seed.identity(),
-                    Vec::new(),
-                    TaskStatus::created(seed.identity()).with_installed(),
-                ))),
-            ),
-            true,
-        )
+        task.on_create_ack(&accepted(
+            &create,
+            AckPayload::Create(Box::new(CreateTaskReceipt::new(
+                seed.identity(),
+                TaskStatus::created(seed.identity()).with_installed(),
+            ))),
+        ))
         .unwrap();
         assert_eq!(task.state(), RemoteTaskState::Created);
         remote.insert(seed.identity(), task);
     }
     let mut tracker = EdgeOpenTracker::from_graph(&fixture.graph);
-    let mut opens = BTreeMap::<TaskIdentity, Vec<(EdgeOpenVersion, Vec<ExchangeEdgeId>)>>::new();
-    let mut grant_sequence = 1;
-    // Each exact Created observation feeds the original edge decision author.
+    let mut opens = BTreeMap::<TaskIdentity, Vec<Vec<ExchangeEdgeId>>>::new();
     for destination in fixture.graph.tasks().map(|task| task.identity()) {
         for decision in tracker.note_created(destination) {
             let edge = fixture
@@ -235,45 +230,33 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
                 .unwrap();
             for producer in edge.producers() {
                 let task = remote.get_mut(producer).unwrap();
-                let update = task.prepare_edge_open(decision.edge_id()).unwrap();
-                let sequence = NonZeroU64::new(grant_sequence).unwrap();
-                grant_sequence += 1;
-                let grant = QueuedInputGrantRef::new(
-                    sequence,
-                    SendGeneration::new(AttemptActionId::new(sequence)),
-                    64,
-                );
+                let update = TaskDomainIntent::OpenExchangeEdges {
+                    edges: vec![decision.edge_id()],
+                };
                 assert_eq!(
-                    task.enqueue_update(ids.issue(), update, grant).unwrap(),
+                    task.enqueue_update(ids.issue(), update).unwrap(),
                     UpdateAdmission::Queued
                 );
-                let (intent, returned_grant) = task.next_update_intent().unwrap().unwrap();
-                assert_eq!(returned_grant, Some(grant));
+                let intent = task.next_update_intent().unwrap().unwrap();
                 let OperationIntent::UpdateTask {
-                    identity, domains, ..
+                    identity, domain, ..
                 } = &intent
                 else {
                     unreachable!()
                 };
                 assert_eq!(identity, producer);
-                let [TaskDomainIntent::OpenExchangeEdges { version, edges }] = domains.as_ref()
-                else {
+                let TaskDomainIntent::OpenExchangeEdges { edges } = domain.as_ref() else {
                     unreachable!()
                 };
                 assert_eq!(edges.as_slice(), [decision.edge_id()]);
-                opens
-                    .entry(*producer)
-                    .or_default()
-                    .push((*version, edges.clone()));
+                opens.entry(*producer).or_default().push(edges.clone());
                 task.on_update_ack(&accepted(
                     &intent,
                     AckPayload::Update(UpdateTaskReceipt::new(
                         *producer,
-                        vec![TaskDomainReceipt::OpenExchangeEdges {
-                            accepted_version: *version,
+                        TaskDomainReceipt::OpenExchangeEdges {
                             opened: edges.clone(),
-                            progression: DomainProgression::Apply,
-                        }],
+                        },
                     )),
                 ))
                 .unwrap();
@@ -287,15 +270,7 @@ fn original_multicast_producer_versions_each_exact_edge_and_finishes_created() {
         assert_eq!(
             decisions
                 .iter()
-                .map(|(version, _)| *version)
-                .collect::<BTreeSet<_>>()
-                .len(),
-            2
-        );
-        assert_eq!(
-            decisions
-                .iter()
-                .flat_map(|(_, edges)| edges.iter().copied())
+                .flat_map(|edges| edges.iter().copied())
                 .collect::<BTreeSet<_>>(),
             BTreeSet::from([
                 ExchangeEdgeId::new(2).unwrap(),

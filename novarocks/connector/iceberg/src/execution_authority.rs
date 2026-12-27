@@ -143,7 +143,7 @@ pub(crate) enum ExecutionNodeAcquisitionPath {
 }
 
 impl ExecutionNodeAcquisitionPath {
-    /// Project one announced path into the provider's own vocabulary.
+    /// Project one announced path into the connector's own vocabulary.
     ///
     /// Fallible on purpose, and resolved before the authority is formed: an
     /// announcement this node cannot parse is a disagreement about the table,
@@ -527,7 +527,7 @@ mod tests {
     struct PermittedSend;
 
     impl VendedS3CredentialRefreshSendGuard for PermittedSend {
-        fn provider_send(&self) -> VendedS3CredentialRefreshSend {
+        fn connector_send(&self) -> VendedS3CredentialRefreshSend {
             VendedS3CredentialRefreshSend::Permitted
         }
     }
@@ -672,9 +672,9 @@ mod tests {
     }
 
     fn exact_handle() -> CatalogHandle {
-        use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId};
+        use novarocks_connector_types::{CatalogName, CatalogVersion};
         CatalogHandle::new(
-            ConnectorInstanceId::parse("warehouse").unwrap(),
+            CatalogName::parse("warehouse").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         )
     }

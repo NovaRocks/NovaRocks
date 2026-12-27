@@ -71,12 +71,13 @@ USE ice_rest.ns_${uuid0};
 SELECT * FROM system.runtime.materialized_view_states WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}';
 
 -- query 12
--- The replacement FE starts without discovering materialized views.
+-- Hold the replacement FE before its first background catalog request.
 -- @restart_fe_after_step=true
 -- @skip_result_check=true
 SELECT 1;
 
 -- query 13
+-- @tags=test-capability:mv-index-first-scan-hold
 -- The catalog-wide inventory actually requests the namespace listing.
 -- @publication_catalog_fault=namespace-list,incomplete-discovery
 -- @expect_trino_error=REMOTE_TASK_ERROR,INTERNAL_ERROR

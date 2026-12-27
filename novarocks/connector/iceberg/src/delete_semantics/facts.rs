@@ -178,7 +178,7 @@ pub struct TypedPartition {
     unpartitioned: bool,
 }
 
-/// Private provider construction failure. Preserve the actual callback/semantic
+/// Private connector construction failure. Preserve the actual callback/semantic
 /// objects without allocating or formatting either payload for presentation.
 pub(crate) enum PartitionBindFailure<E> {
     Semantic(Error),
@@ -358,6 +358,24 @@ pub enum EqualityScope {
 pub struct EqualityFieldGroup(Arc<[(i32, PrimitiveType)]>);
 
 impl EqualityFieldGroup {
+    /// A Current window may need a dropped key to reconstruct its From
+    /// endpoint. Bind the *whole* group against one real historical schema
+    /// in that case, preserving all malformed-ID and type failures.
+    pub(crate) fn binding_schema<'a>(
+        ids: impl IntoIterator<Item = i32>,
+        current: &'a Schema,
+        historical: Option<&'a Schema>,
+    ) -> (&'a Schema, Option<i32>) {
+        if let Some(historical) = historical
+            && let Some(id) = ids
+                .into_iter()
+                .find(|&id| current.field_by_id(id).is_none())
+        {
+            return (historical, Some(id));
+        }
+        (current, None)
+    }
+
     pub fn bind(ids: &[i32], schema: &Schema) -> Result<Self> {
         if ids.is_empty() {
             return Err(Error::new(
@@ -551,6 +569,16 @@ pub struct DeleteFact {
 }
 
 impl DeleteFact {
+    /// The window has already validated the raw entries and applied pruning.
+    pub(super) fn for_window(&self) -> Self {
+        Self {
+            application: self.application.clone(),
+            metrics: FileMetrics::default(),
+            provenance: None,
+            physical_ordinal: None,
+        }
+    }
+
     /// Used by wire admission and by the raw observation normalizer. This does
     /// not perform whole-snapshot DV uniqueness validation.
     pub fn try_new(mut params: DeleteFactParams) -> Result<Self> {
@@ -817,6 +845,16 @@ pub struct DataFileFact {
 }
 
 impl DataFileFact {
+    pub(super) fn for_window(&self) -> Self {
+        Self {
+            path: Arc::clone(&self.path),
+            sequence: self.sequence,
+            partition: self.partition.clone(),
+            record_count: self.record_count,
+            metrics: FileMetrics::default(),
+        }
+    }
+
     pub fn try_new(
         path: impl Into<Arc<str>>,
         sequence: DataSequenceNumber,
@@ -913,18 +951,46 @@ impl PinnedEndpointFacts {
         partition_specs: &[PartitionSpec],
         partition_types: &BTreeMap<i32, StructType>,
     ) -> Result<Self> {
+        match Self::try_new_with_partition_types_checked(
+            table_uuid,
+            metadata_identity,
+            snapshot_id,
+            schema,
+            partition_specs,
+            partition_types,
+            || Ok::<_, std::convert::Infallible>(()),
+        ) {
+            Ok(endpoint) => Ok(endpoint),
+            Err(super::ConstructionFailure::Semantic(error)) => Err(error),
+            Err(super::ConstructionFailure::Original(never)) => match never {},
+        }
+    }
+
+    pub(crate) fn try_new_with_partition_types_checked<E>(
+        table_uuid: uuid::Uuid,
+        metadata_identity: impl Into<Arc<str>>,
+        snapshot_id: i64,
+        schema: &Schema,
+        partition_specs: &[PartitionSpec],
+        partition_types: &BTreeMap<i32, StructType>,
+        mut active: impl FnMut() -> std::result::Result<(), E>,
+    ) -> std::result::Result<Self, super::ConstructionFailure<E>> {
+        active().map_err(super::ConstructionFailure::Original)?;
         let metadata_identity = metadata_identity.into();
         if table_uuid.is_nil() || metadata_identity.is_empty() {
             return Err(Error::new(
                 Kind::DomainMismatch,
                 "pinned endpoint table or metadata identity is absent",
-            ));
+            )
+            .into());
         }
         let schema_json = super::canonical_schema_json(schema)
             .map_err(|e| Error::new(Kind::InvalidFieldBinding, e.to_string()))?;
+        active().map_err(super::ConstructionFailure::Original)?;
         let mut partition_spec_jsons = BTreeMap::new();
         let mut partition_type_jsons = BTreeMap::new();
         for spec in partition_specs {
+            active().map_err(super::ConstructionFailure::Original)?;
             let partition_type = partition_types.get(&spec.spec_id()).ok_or_else(|| {
                 Error::new(
                     Kind::InvalidPartition,
@@ -933,6 +999,7 @@ impl PinnedEndpointFacts {
             })?;
             validate_partition_type(spec, partition_type)?;
             for (source, field) in spec.fields().iter().zip(partition_type.fields()) {
+                active().map_err(super::ConstructionFailure::Original)?;
                 if let Some(query_field) = schema.field_by_id(source.source_id) {
                     // An older query can predate this spec's transform input
                     // type. Such a storage binding is authoritative only as
@@ -943,18 +1010,23 @@ impl PinnedEndpointFacts {
                         return Err(Error::new(
                             Kind::InvalidPartition,
                             "partition storage type disagrees with its resolved query source",
-                        ));
+                        )
+                        .into());
                     }
                 }
             }
+            active().map_err(super::ConstructionFailure::Original)?;
             let mut type_value = serde_json::to_value(partition_type)
                 .map_err(|e| Error::new(Kind::InvalidPartition, e.to_string()))?;
             type_value.sort_all_objects();
+            active().map_err(super::ConstructionFailure::Original)?;
             partition_type_jsons.insert(spec.spec_id(), Arc::from(type_value.to_string()));
+            active().map_err(super::ConstructionFailure::Original)?;
             let json: Arc<str> = Arc::from(
                 serde_json::to_string(spec)
                     .map_err(|e| Error::new(Kind::InvalidPartition, e.to_string()))?,
             );
+            active().map_err(super::ConstructionFailure::Original)?;
             if partition_spec_jsons
                 .insert(spec.spec_id(), json.clone())
                 .is_some_and(|old| old != json)
@@ -962,14 +1034,16 @@ impl PinnedEndpointFacts {
                 return Err(Error::new(
                     Kind::InvalidPartition,
                     "pinned endpoint has conflicting partition specs",
-                ));
+                )
+                .into());
             }
         }
         if partition_types.len() != partition_type_jsons.len() {
             return Err(Error::new(
                 Kind::InvalidPartition,
                 "partition storage types and specs have different inventories",
-            ));
+            )
+            .into());
         }
         Ok(Self {
             table_uuid,
@@ -1066,35 +1140,14 @@ pub(crate) fn validate_partition_binding(
 pub struct ReadDomain {
     observation: ReadObservationId,
     endpoint: PinnedEndpointFacts,
-    expanded_descriptor_bytes: usize,
 }
 
 impl ReadDomain {
     pub fn new(observation: ReadObservationId, endpoint: PinnedEndpointFacts) -> Self {
-        // Canonical expanded scheduling charge, independent of Arc sharing.
-        // Precompute once: split charge must not re-walk the schema/spec maps.
-        let expanded_descriptor_bytes = endpoint
-            .partition_spec_jsons
-            .values()
-            .chain(endpoint.partition_type_jsons.values())
-            .fold(
-                size_of::<Self>()
-                    .saturating_add(endpoint.metadata_identity.len())
-                    .saturating_add(endpoint.schema_json.len()),
-                |bytes, json| {
-                    bytes
-                        .saturating_add(size_of::<i32>() + size_of::<Arc<str>>())
-                        .saturating_add(json.len())
-                },
-            );
         Self {
             observation,
             endpoint,
-            expanded_descriptor_bytes,
         }
-    }
-    pub const fn expanded_descriptor_bytes(&self) -> usize {
-        self.expanded_descriptor_bytes
     }
     pub const fn observation(&self) -> ReadObservationId {
         self.observation

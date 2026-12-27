@@ -22,9 +22,9 @@
 //! own this helper; it uses no external process, fixture or production hook.
 
 use super::{
-    driver_step::{DriverStep, DriverTurn},
+    driver_step::{DriverStep, DriverTurn, WorkPages},
     input::RawInput,
-    operator::Operator,
+    operator::{ExitReason, Operator},
     step::{AdmissionNext, InputResult, NextStep, StepResult},
 };
 use crate::{
@@ -37,7 +37,7 @@ use crate::{
 use novarocks_value_arrays::decode::ValueConversionContext;
 use std::sync::Arc;
 
-pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
+pub struct TestDriver<'a, O: Operator + ?Sized> {
     operator: &'a mut O,
     control: Arc<RuntimeErrorState>,
     turn: DriverTurn,
@@ -45,22 +45,30 @@ pub(crate) struct TestDriver<'a, O: Operator + ?Sized> {
     failure: Option<ExecutionFailure>,
 }
 impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
-    pub(crate) fn new(operator: &'a mut O, state: &RuntimeState) -> Self {
+    pub fn new(operator: &'a mut O, state: &RuntimeState) -> Self {
         Self::with_control(operator, state.error_state())
     }
     pub(crate) fn with_control(operator: &'a mut O, control: Arc<RuntimeErrorState>) -> Self {
+        Self::with_pages(operator, control, WorkPages::ENGINE)
+    }
+    pub(crate) fn with_pages(
+        operator: &'a mut O,
+        control: Arc<RuntimeErrorState>,
+        pages: WorkPages,
+    ) -> Self {
         let next = operator.initial_step();
         Self {
             operator,
             control,
-            turn: DriverTurn::new(std::num::NonZeroU64::MIN),
+            turn: DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages),
             next,
             failure: None,
         }
     }
-    /// Match the real driver's local failure notification. This stops owned
-    /// operator work once; it neither accepts a Task conclusion nor claims
-    /// that asynchronous owners have physically exited.
+    /// Match the real driver's local failure: the operator begins its exit
+    /// once, so a fixture that sees a failure only polls the exit. This
+    /// neither accepts a Task conclusion nor claims that asynchronous owners
+    /// have physically exited.
     fn stop_failed(&mut self, failure: ExecutionFailure) -> ExecutionFailure {
         if let Some(original) = &self.failure {
             return original.clone();
@@ -72,15 +80,20 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         )
         .report_failure(failure.clone());
         self.failure = Some(failure.clone());
-        self.operator.on_driver_failure();
+        if let Err(cleanup) = self.operator.begin_exit(ExitReason::Failed) {
+            self.control.report_cleanup(&cleanup);
+        }
         failure
     }
+    #[cfg(test)]
     pub(crate) fn operator(&self) -> &O {
         self.operator
     }
+    #[cfg(test)]
     pub(crate) fn operator_mut(&mut self) -> &mut O {
         self.operator
     }
+    #[cfg(test)]
     pub(crate) fn next(&self) -> &NextStep {
         &self.next
     }
@@ -113,7 +126,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         self.next = result.next.clone();
         Ok(result)
     }
-    pub(crate) fn signal_eos(&mut self) -> ExecutionResult<()> {
+    pub fn signal_eos(&mut self) -> ExecutionResult<()> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
         }
@@ -145,7 +158,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
         if let Some(original) = &self.failure {
             return Err(original.clone());
         }
-        let mut input = RawInput::for_test(chunk);
+        let mut input = RawInput::new(chunk);
         let mut accepted = None;
         for _ in 0..100_000 {
             match self.try_push(input) {
@@ -181,6 +194,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// Admit once and expose all future work through drive. Cursor and memory
     /// fixtures use this when the first continuation must remain unexecuted.
+    #[cfg(test)]
     pub(crate) fn accept_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
         let step = self.accept_admissible(chunk)?;
         assert!(
@@ -191,7 +205,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// Complete an admissible blocking-operator input without publishing a
     /// prefix. An accepted input stays with its continuation until it completes.
-    pub(crate) fn input_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
+    pub fn input_without_output(&mut self, chunk: Chunk) -> ExecutionResult<()> {
         let mut step = self.accept_admissible(chunk)?;
 
         loop {
@@ -212,7 +226,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// Collect the published values of one finite synchronous input. Sources,
     /// async admission and root-covered inputs use their explicit calls.
-    pub(crate) fn input_and_collect(&mut self, chunk: Chunk) -> ExecutionResult<Vec<Chunk>> {
+    pub fn input_and_collect(&mut self, chunk: Chunk) -> ExecutionResult<Vec<Chunk>> {
         let mut step = self.accept_admissible(chunk)?;
         let mut output = Vec::new();
         loop {
@@ -228,7 +242,7 @@ impl<'a, O: Operator + ?Sized> TestDriver<'a, O> {
     }
     /// The caller already signaled EOS, or owns a finite source with no input.
     /// Collected chunks are published caller values, not operator-side buffering.
-    pub(crate) fn collect_until_finished(&mut self) -> ExecutionResult<Vec<Chunk>> {
+    pub fn collect_until_finished(&mut self) -> ExecutionResult<Vec<Chunk>> {
         let mut output = Vec::new();
         loop {
             let step = self.advance_to_boundary()?;

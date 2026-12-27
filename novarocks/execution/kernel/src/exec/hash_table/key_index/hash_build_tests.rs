@@ -27,7 +27,7 @@ use super::super::{
 use super::*;
 use crate::{
     exec::pipeline::operator::ConstructionFailure,
-    runtime::{mem_tracker::MemTracker, tracked_state_allocator::expression_allocation_host},
+    runtime::{layout_probe::LayoutProbe, tracked_state_allocator::expression_allocation_host},
 };
 use arrow::{
     array::{ArrayRef, StringArray},
@@ -57,8 +57,8 @@ impl KernelEvaluationControl for Stop {
         panic!("partition construction never waits")
     }
 }
-fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
-    let tracker = MemTracker::new_root("hash partition construction test");
+fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<LayoutProbe>) {
+    let tracker = LayoutProbe::new("hash partition construction test");
     let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
         tracker.clone(),
@@ -74,7 +74,7 @@ fn fixture() -> (Box<dyn InputConstructionOwner>, Arc<MemTracker>) {
 }
 fn work<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
     control: &'a dyn KernelEvaluationControl,
 ) -> BuildWork<'a> {
     BuildWork {
@@ -85,7 +85,7 @@ fn work<'a>(
 }
 fn route_work<'a>(
     owner: &'a dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> RouteWork<'a> {
     RouteWork {
         owner,
@@ -113,7 +113,7 @@ fn captured(
     forced: Option<u64>,
     large: bool,
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> (CompleteInput, Vec<CapturedPageId>) {
     let ty = FunctionValueType::new(DataType::Utf8, true);
     let spec = KeySpec::new(std::slice::from_ref(&ty), &[nulls], owner, &|| Ok(())).unwrap();
@@ -182,7 +182,7 @@ fn route(
     ids: &[CapturedPageId],
     bits: u32,
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> (HashLayout, Vec<MergedPartition>) {
     let ports = route_work(owner, tracker);
     let layout = HashLayout::for_bulk(bits, input.stats().exact().indexable_rows());
@@ -231,7 +231,7 @@ fn index(
     layout: HashLayout,
     purpose: IndexPurpose,
     owner: &dyn InputConstructionOwner,
-    tracker: &Arc<MemTracker>,
+    tracker: &Arc<LayoutProbe>,
 ) -> KeyIndex {
     // No initial reservation is requested here. This is not an exact D=0
     // fact: normal original directory growth is exercised below. Production

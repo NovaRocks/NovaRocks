@@ -26,7 +26,8 @@ use crate::planner::physical::PhysicalPlanNode;
 
 pub(crate) fn to_physical_plan(
     optimized: &OptimizedOperatorNode,
-) -> Result<PhysicalPlanNode, String> {
-    id_binding::verify_optimized_tree_id_binding(optimized)?;
-    physical::materialize_physical_plan(optimized)
+    control: &dyn novarocks_scalar_types::PureCompileControl,
+) -> Result<PhysicalPlanNode, crate::compiler::SqlCompileError> {
+    id_binding::verify_optimized_tree_id_binding(optimized, control)?;
+    physical::materialize_physical_plan(optimized, control)
 }

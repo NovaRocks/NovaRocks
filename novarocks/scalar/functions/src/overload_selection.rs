@@ -204,6 +204,54 @@ impl ScalarValueSignatureDecision<'_> {
     ) -> Result<(), FunctionBindingCreationFailure<H>> {
         for (index, (actual, bound)) in actuals.iter().zip(&mut self.argument_types).enumerate() {
             work.step()?;
+            if self.signature.nested_rule == Some(NestedRule::CollectionLength) {
+                let same_offsets = match (actual.data_type(), bound.data_type()) {
+                    (DataType::List(_), DataType::List(_))
+                    | (DataType::LargeList(_), DataType::LargeList(_)) => true,
+                    (DataType::Map(_, left), DataType::Map(_, right)) => left == right,
+                    _ => false,
+                };
+                if same_offsets
+                    && actual.logical_type() == ValueLogicalType::Physical
+                    && bound.logical_type() == ValueLogicalType::Physical
+                {
+                    *bound = actual.clone();
+                }
+                continue;
+            }
+            // An equality lookup reads the original MAP. A missing key can
+            // make its result NULL without widening the stored value field.
+            // The probe still undergoes the selected key conversion.
+            if let TypeSpec::Map(key, value) =
+                signature_spec_at(self.signature, index, actuals.len())
+                && matches!(
+                    (key.as_ref(), value.as_ref()),
+                    (TypeSpec::Any(_), TypeSpec::Any(_))
+                )
+                && self.signature.operations.iter().any(|(path, op)| {
+                    path.argument == index
+                        && path.steps == [crate::signature::TypeStep::Key]
+                        && *op == crate::signature::NestedOperation::MapEqual
+                })
+                && let (DataType::Map(_, a), DataType::Map(_, b)) =
+                    (actual.data_type(), bound.data_type())
+                && a == b
+                && let (Some(key), Some(value), Some(bound_key), Some(bound_value)) = (
+                    actual.typed_binding().borrowed().child_at(0),
+                    actual.typed_binding().borrowed().child_at(1),
+                    bound.typed_binding().borrowed().child_at(0),
+                    bound.typed_binding().borrowed().child_at(1),
+                )
+                && key.exactly_equals_observed(bound_key, || work.step())?
+                && !value.value_type().nullable()
+                && bound_value.value_type().nullable()
+                && value
+                    .same_physical_binding_ignoring_root_nullability_observed(bound_value, || {
+                        work.step()
+                    })?
+            {
+                *bound = actual.clone();
+            }
             if let Some(NestedRule::MapProjection(step)) = self.signature.nested_rule
                 && matches!(actual.data_type(), DataType::Map(..))
             {
@@ -974,6 +1022,17 @@ fn value_signature_decision_with_creation<'a, H>(
         work.flush()?;
         let spec = signature_spec_at(signature, index, arguments.len());
         let target = match spec {
+            // A direct ROW pattern has distinct, unshared field variables.
+            // Unification checked their positions. Keep the actual names and
+            // layouts, realizing an anonymous ROW only for untyped inputs.
+            TypeSpec::List(item)
+                if signature.nested_rule == Some(NestedRule::DirectArray(index))
+                    && matches!(item.as_ref(), TypeSpec::Row(_))
+                    && matches!(actual.data_type(), DataType::List(field) | DataType::LargeList(field)
+                        if matches!(field.data_type(), DataType::Struct(_))) =>
+            {
+                actual.clone()
+            }
             TypeSpec::Comparison(_) if preserve_arrays => actual.clone(),
             TypeSpec::AnyType
             | TypeSpec::JsonText

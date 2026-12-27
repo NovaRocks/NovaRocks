@@ -37,6 +37,23 @@ impl Body {
         replacement: &ObservedMvReplacement,
     ) -> Result<(), CreatePhaseFailure> {
         let current = &replacement.current;
+        let (_, root) = novarocks_mv::persistence::keyed_documents::decode_view_keyed_versions(
+            &current.view,
+            current.public_view.root_binding,
+        )
+        .map_err(|error| invalid(error.to_string()))?;
+        if root
+            .binding_document
+            .view
+            .as_ref()
+            .and_then(|view| view.view_uuid)
+            != Some(current.public_view.version.uuid)
+        {
+            return Err(invalid(
+                "MV replacement requires storage bound to the original public UUID",
+            )
+            .into());
+        }
         let original = ConnectorDocumentManagementOperation::Publication;
         self.input
             .activity
@@ -50,11 +67,11 @@ impl Body {
             original,
             self.input.context.clone(),
         )
-        .map_err(provider)?;
+        .map_err(connector)?;
         self.admission = Some(
             self.document_storage
                 .admit_management(admission)
-                .map_err(provider)?,
+                .map_err(connector)?,
         );
         Ok(())
     }
@@ -93,6 +110,22 @@ impl Body {
                 true,
                 &self.input.context,
             )?;
+        let result_locations = self
+            .staged_session
+            .mv_storage_locations(
+                &self.input.planning,
+                &replacement.storage,
+                &self.input.context,
+            )
+            .map_err(connector)?;
+        let view_metadata = replacement
+            .public
+            .metadata_location
+            .as_ref()
+            .ok_or_else(|| invalid("MV replacement lacks the public metadata location"))?;
+        self.staged_session
+            .validate_mv_storage_locations(&result_locations, None, Some(view_metadata))
+            .map_err(connector)?;
         let prior_state = current
             .root_aggregate_state_binding()
             .map_err(|error| invalid(error.to_string()))?;
@@ -111,11 +144,13 @@ impl Body {
                     .create(
                         &private_aggregate_create::PrivateAggregateCreateInput {
                             activity: &self.input.activity,
-                            host: self.input.ports.typed_connector_control(),
+                            host: self.input.ports.connector_control_host(),
                             planning: &self.input.planning,
                             origin: LakePublicationId::try_from_uuid(self.input.operation_id)
                                 .map_err(|error| invalid(error.to_string()))?,
                             context: &self.input.context,
+                            result_locations: &result_locations,
+                            view_metadata: Some(view_metadata),
                             result_table: &current.view.table,
                             result_object: &current.view.object_id,
                         },
@@ -161,14 +196,29 @@ impl Body {
             },
         )
         .await
-        .map_err(provider)?;
+        .map_err(connector)?;
         let view = self
             .document_storage
             .project_keyed_documents_from_observed(&original, self.input.context.clone())
             .map_err(|error| invalid(error.to_string()))?;
         self.input.activity.protect(&view.table, &view.object_id);
+        let result = self
+            .staged_session
+            .mv_storage_locations(planning, &replacement.storage, &self.input.context)
+            .map_err(connector)?;
+        let peer = self
+            .staged_session
+            .mv_storage_locations(planning, &original, &self.input.context)
+            .map_err(connector)?;
+        self.staged_session
+            .validate_mv_storage_locations(
+                &result,
+                Some(&peer),
+                replacement.public.metadata_location.as_ref(),
+            )
+            .map_err(connector)?;
         let owner = novarocks_connector_api::connector::aggregate_state_storage_owner(&view.slots)
-            .map_err(provider)?;
+            .map_err(connector)?;
         if !owner.as_ref().is_some_and(|owner| {
             owner == &replacement.current.view.object_id
                 && state.matches_state_table(
@@ -186,7 +236,7 @@ impl Body {
             original,
             &self.input.context,
         )
-        .map_err(provider)?;
+        .map_err(connector)?;
         let (_, version) = private_aggregate_create::preview_replacement_layout(
             &self.document_storage,
             &view,
@@ -214,7 +264,7 @@ impl Body {
             .input
             .planning
             .derive_mutation_lease()
-            .map_err(provider)?;
+            .map_err(connector)?;
         if self.table != replacement.current.view.table
             || self.catalog != *replacement.current.management_target.catalog()
         {
@@ -231,13 +281,13 @@ impl Body {
                 &state.reset,
             )
             .await;
-        let (outcome, provider_call_started) = {
+        let (outcome, connector_call_started) = {
             let observation = state.reset.observation();
             (
                 observation
                     .validated_outcome()
                     .map(|result| result.cloned().map_err(Clone::clone)),
-                observation.provider_call_started(),
+                observation.connector_call_started(),
             )
         };
         match outcome {
@@ -308,7 +358,7 @@ impl Body {
                 }
             }
             _ => {
-                let (disposition, kind) = if provider_call_started {
+                let (disposition, kind) = if connector_call_started {
                     (
                         EffectDisposition::CommitUnknown,
                         MvApplicationErrorKind::CommitUnknown,
@@ -320,7 +370,7 @@ impl Body {
                     )
                 };
                 self.record_terminal(disposition)?;
-                if !provider_call_started {
+                if !connector_call_started {
                     self.cleanup_replacement_state(state, replacement, false)
                         .await;
                 }

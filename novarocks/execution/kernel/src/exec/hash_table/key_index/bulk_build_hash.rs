@@ -28,21 +28,14 @@ use super::super::{
         RouteWorkspace, RoutedNdv, RoutedRange,
     },
     sizing::{SizingDomain, SizingDomainKind},
-    table::{ClassSourcePlan, MaterializedClassChunk, RetiredClassBatches},
 };
 use super::*;
-
-// Work segmentation preferences. Neither bounds accepted keys nor grants CPU.
-const CLASS_CHUNK_ROWS: usize = 4096;
 
 struct Partition {
     accumulator: Option<MergeAccumulator>,
     busy: bool,
-    build: Option<PartitionBuildCursor>,
-    source: Option<Arc<ClassSourcePlan>>,
-    chunks: Vec<MaterializedClassChunk>,
+    build: Option<Box<PartitionBuildCursor>>,
     index: Option<KeyIndex>,
-    retired: Option<RetiredClassBatches>,
 }
 enum Frontier {
     Empty,
@@ -68,7 +61,6 @@ pub(super) struct HashState {
     routed: usize,
     merges: usize,
     next_partition: usize,
-    next_chunk: usize,
     _storage: ValueTypeStorageLifetime,
 }
 fn route_work<'a>(work: &'a DirectWork<'_>) -> RouteWork<'a> {
@@ -151,10 +143,7 @@ impl HashPreparation {
                 accumulator: None,
                 busy: false,
                 build: None,
-                source: None,
-                chunks: Vec::new(),
                 index: None,
-                retired: None,
             });
         }
         let route = route_work(work);
@@ -210,7 +199,6 @@ impl HashPreparation {
             routed: 0,
             merges: 0,
             next_partition: 0,
-            next_chunk: 0,
             _storage: self.storage.clone(),
         }))
     }
@@ -362,63 +350,27 @@ impl HashState {
         &mut self,
         phase: Phase,
         exhausted: &mut bool,
-        step: &mut StepWork,
-        limit: usize,
         work: &DirectWork<'_>,
     ) -> ExecutionResult<ClaimAttempt<HashSeed>> {
-        loop {
-            let p = self.next_partition;
-            if p == self.partitions.len() {
-                *exhausted = true;
-                return Ok(ClaimAttempt::NoCandidate);
-            }
-            if phase == Phase::HashMaterialize && step.take(limit, 1) == 0 {
-                return Ok(ClaimAttempt::PagePending);
-            }
-            work.control.checkpoint(0)?;
-            let part = &mut self.partitions[p];
-            if phase == Phase::HashMaterialize {
-                let source = part
-                    .source
-                    .as_ref()
-                    .ok_or_else(|| invariant(ValueViolation::RowTransaction))?;
-                if self.next_chunk == source.chunk_count() {
-                    self.next_partition += 1;
-                    self.next_chunk = 0;
-                    continue;
-                }
-                let ordinal = self.next_chunk;
-                self.next_chunk += 1;
-                return Ok(ClaimAttempt::Selected(HashSeed::Materialize {
-                    p,
-                    ordinal,
-                    source: Arc::clone(source),
-                }));
-            }
-            self.next_partition += 1;
-            let missing = || invariant(ValueViolation::RowTransaction);
-            return Ok(ClaimAttempt::Selected(match phase {
-                Phase::HashInit => HashSeed::Init {
-                    p,
-                    accumulator: part.accumulator.take(),
-                },
-                Phase::HashBuild => HashSeed::Build {
-                    p,
-                    cursor: part.build.take().ok_or_else(missing)?,
-                },
-                Phase::HashPublish => HashSeed::Publish {
-                    p,
-                    source: part.source.take().ok_or_else(missing)?,
-                    chunks: std::mem::take(&mut part.chunks),
-                },
-                Phase::HashRetire => HashSeed::Retire {
-                    p,
-                    index: part.index.take().ok_or_else(missing)?,
-                    retired: part.retired.take().ok_or_else(missing)?,
-                },
-                _ => return Err(missing()),
-            }));
-        }
+        let p = self.next_partition;
+        let Some(part) = self.partitions.get_mut(p) else {
+            *exhausted = true;
+            return Ok(ClaimAttempt::NoCandidate);
+        };
+        work.control.checkpoint(0)?;
+        self.next_partition += 1;
+        let missing = || invariant(ValueViolation::RowTransaction);
+        Ok(ClaimAttempt::Selected(match phase {
+            Phase::HashInit => HashSeed::Init {
+                p,
+                accumulator: part.accumulator.take(),
+            },
+            Phase::HashBuild => HashSeed::Build {
+                p,
+                cursor: part.build.take().ok_or_else(missing)?,
+            },
+            _ => return Err(missing()),
+        }))
     }
     pub(super) fn complete(
         &mut self,
@@ -490,33 +442,7 @@ impl HashState {
                 publication.check()?;
                 part.build = Some(cursor);
             }
-            (Phase::HashBuild, HashOutput::Built { p, source, chunks }) => {
-                let part = self.partitions.get_mut(p).ok_or_else(missing)?;
-                if part.source.is_some() {
-                    return Err(missing());
-                }
-                publication.check()?;
-                part.source = Some(source);
-                part.chunks = chunks;
-            }
-            (Phase::HashMaterialize, HashOutput::Materialized { p, chunk }) => {
-                let part = self.partitions.get_mut(p).ok_or_else(missing)?;
-                if part.chunks.len() == part.chunks.capacity() {
-                    return Err(missing());
-                }
-                publication.check()?;
-                part.chunks.push(chunk);
-            }
-            (Phase::HashPublish, HashOutput::Published { p, index, retired }) => {
-                let part = self.partitions.get_mut(p).ok_or_else(missing)?;
-                if part.index.is_some() || part.retired.is_some() {
-                    return Err(missing());
-                }
-                publication.check()?;
-                part.index = Some(index);
-                part.retired = Some(retired);
-            }
-            (Phase::HashRetire, HashOutput::Retired { p, index }) => {
+            (Phase::HashBuild, HashOutput::Built { p, index }) => {
                 let part = self.partitions.get_mut(p).ok_or_else(missing)?;
                 if part.index.is_some() {
                     return Err(missing());
@@ -577,14 +503,10 @@ impl HashState {
                 Phase::HashInit
             }
             Phase::HashInit => Phase::HashBuild,
-            Phase::HashBuild => Phase::HashMaterialize,
-            Phase::HashMaterialize => Phase::HashPublish,
-            Phase::HashPublish => Phase::HashRetire,
-            Phase::HashRetire => Phase::Assign,
+            Phase::HashBuild => Phase::Assign,
             _ => return Err(invariant(ValueViolation::RowTransaction)),
         };
         self.next_partition = 0;
-        self.next_chunk = 0;
         Ok(next)
     }
     pub(super) fn take_view(
@@ -631,22 +553,7 @@ pub(super) enum HashSeed {
     },
     Build {
         p: usize,
-        cursor: PartitionBuildCursor,
-    },
-    Materialize {
-        p: usize,
-        ordinal: usize,
-        source: Arc<ClassSourcePlan>,
-    },
-    Publish {
-        p: usize,
-        source: Arc<ClassSourcePlan>,
-        chunks: Vec<MaterializedClassChunk>,
-    },
-    Retire {
-        p: usize,
-        index: KeyIndex,
-        retired: RetiredClassBatches,
+        cursor: Box<PartitionBuildCursor>,
     },
 }
 pub(super) enum HashOutput {
@@ -662,28 +569,21 @@ pub(super) enum HashOutput {
     },
     Initialized {
         p: usize,
-        cursor: PartitionBuildCursor,
+        cursor: Box<PartitionBuildCursor>,
     },
     Built {
-        p: usize,
-        source: Arc<ClassSourcePlan>,
-        chunks: Vec<MaterializedClassChunk>,
-    },
-    Materialized {
-        p: usize,
-        chunk: MaterializedClassChunk,
-    },
-    Published {
-        p: usize,
-        index: KeyIndex,
-        retired: RetiredClassBatches,
-    },
-    Retired {
         p: usize,
         index: KeyIndex,
     },
 }
 pub(super) enum HashBody {
+    Reserve {
+        p: usize,
+        index: KeyIndex,
+        merged: super::super::route::MergedPartition,
+        purpose: IndexPurpose,
+        reservation: super::super::table::DirectoryReservation,
+    },
     Route {
         worker: usize,
         cursor: RouteCursor,
@@ -701,22 +601,7 @@ pub(super) enum HashBody {
     },
     Build {
         p: usize,
-        cursor: PartitionBuildCursor,
-    },
-    Materialize {
-        p: usize,
-        ordinal: usize,
-        source: Arc<ClassSourcePlan>,
-    },
-    Publish {
-        p: usize,
-        source: Arc<ClassSourcePlan>,
-        chunks: Vec<MaterializedClassChunk>,
-    },
-    Retire {
-        p: usize,
-        index: KeyIndex,
-        retired: RetiredClassBatches,
+        cursor: Box<PartitionBuildCursor>,
     },
 }
 impl HashSeed {
@@ -744,11 +629,6 @@ impl HashSeed {
             },
             Self::Init { p, accumulator } => HashBody::Init { p, accumulator },
             Self::Build { p, cursor } => HashBody::Build { p, cursor },
-            Self::Materialize { p, ordinal, source } => {
-                HashBody::Materialize { p, ordinal, source }
-            }
-            Self::Publish { p, source, chunks } => HashBody::Publish { p, source, chunks },
-            Self::Retire { p, index, retired } => HashBody::Retire { p, index, retired },
         })
     }
 }
@@ -762,6 +642,40 @@ pub(super) enum HashAdvance {
     Blocked,
 }
 impl HashBody {
+    fn reserve(
+        body: &mut Option<Self>,
+        p: usize,
+        mut index: KeyIndex,
+        merged: super::super::route::MergedPartition,
+        purpose: IndexPurpose,
+        mut reservation: super::super::table::DirectoryReservation,
+        work: &DirectWork<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<HashAdvance> {
+        if reservation.waiting(gate)? {
+            *body = Some(Self::Reserve {
+                p,
+                index,
+                merged,
+                purpose,
+                reservation,
+            });
+            return Ok(HashAdvance::Progressed);
+        }
+        index.finish_bulk_distinct(reservation, work.control)?;
+        // A partition owns one cursor only between initialization and
+        // publication. Move its allocation through claims and continuations.
+        super::super::request::<PartitionBuildCursor>(work.owner, 1)?;
+        let cursor = Box::new(PartitionBuildCursor::new(
+            index,
+            merged,
+            purpose,
+            &build_work(work),
+        )?);
+        work.control.checkpoint(0)?;
+        Ok(HashAdvance::Done(HashOutput::Initialized { p, cursor }))
+    }
+
     /// Dependencies are distinct from an actual finite data turn. The
     /// caller must keep this same task and spend no extra CPU position.
     pub(super) fn advance(
@@ -769,6 +683,7 @@ impl HashBody {
         shared: &Shared,
         quota: usize,
         work: &DirectWork<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<HashAdvance> {
         let active = body
             .as_mut()
@@ -818,15 +733,8 @@ impl HashBody {
                 *reserved_slot = None;
                 done
             }
-            Self::Build { cursor, .. } => cursor.advance(quota, &build_work(work))?,
-            Self::Retire { retired, .. } => {
-                for _ in 0..quota {
-                    work.control.checkpoint(0)?;
-                    if !retired.retire_one() {
-                        break;
-                    }
-                }
-                retired.remaining_batches() == 0
+            Self::Build { cursor, .. } => {
+                cursor.advance_with_growth(quota, &build_work(work), gate)?
             }
             _ => true,
         };
@@ -901,34 +809,24 @@ impl HashBody {
                     Arc::clone(&work.host),
                     work.owner,
                 )?;
-                index.reserve_bulk_distinct(initial, work.control)?;
-                let cursor = PartitionBuildCursor::new(index, merged, purpose, &build_work(work))?;
-                HashOutput::Initialized { p, cursor }
+                let reservation = index.prepare_bulk_distinct(initial, gate, work.control)?;
+                return Self::reserve(body, p, index, merged, purpose, reservation, work, gate);
+            }
+            Self::Reserve {
+                p,
+                index,
+                merged,
+                purpose,
+                reservation,
+            } => {
+                return Self::reserve(body, p, index, merged, purpose, reservation, work, gate);
             }
             Self::Build { p, cursor } => {
-                let index = cursor.finish(&build_work(work))?;
-                let source = ClassSourcePlan::new(
-                    index,
-                    NonZeroUsize::new(CLASS_CHUNK_ROWS).expect("nonzero work preference"),
-                    work.owner,
-                    work.control,
-                )?;
-                let chunks = vector(work.owner, source.chunk_count())?;
-                HashOutput::Built { p, source, chunks }
-            }
-            Self::Materialize { p, ordinal, source } => {
-                let chunk = source.materialize_chunk(ordinal, work.owner, work.control)?;
-                drop(source);
-                HashOutput::Materialized { p, chunk }
-            }
-            Self::Publish { p, source, chunks } => {
-                let (index, retired) =
-                    ClassSourcePlan::publish(source, chunks, work.owner, work.control)?;
-                HashOutput::Published { p, index, retired }
-            }
-            Self::Retire { p, index, retired } => {
-                drop(retired);
-                HashOutput::Retired { p, index }
+                let mut index = cursor.finish(&build_work(work))?;
+                // Only the unfinished tail needs sealing. All other pages and
+                // class coordinates are already in the final read layout.
+                index.seal(work.owner, work.control)?;
+                HashOutput::Built { p, index }
             }
         };
         work.control.checkpoint(0)?;

@@ -1,0 +1,9 @@
+-- query 7
+-- types	varchar	varchar	bigint	boolean
+operation	parent_operation	deleted_rows	no_delete_files
+delete	append	3	true
+
+-- query 8
+-- types	bigint	date	bigint
+id	d	value
+3	1996-01-01	30

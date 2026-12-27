@@ -17,7 +17,7 @@
 
 //! Mint a real document management admission for tests.
 //!
-//! An admission can only come from a provider, so these tests stand up a
+//! An admission can only come from a connector, so these tests stand up a
 //! minimal one rather than fabricating the value. That keeps the admission's
 //! own invariants — owner, catalog generation, operation and exact object —
 //! under test instead of bypassed.
@@ -34,20 +34,20 @@ use novarocks_connector_api::connector::document_storage::{
 };
 use novarocks_connector_api::connector::{ConnectorControlPlanningPin, ConnectorRequestContext};
 use novarocks_connector_types::{
-    ConnectorError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorMutationOperationId,
-    ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorMutationOperationId,
+    ConnectorName, ConnectorTableIdentity, ConnectorTableObjectId, LakePublicationId,
+    LocalConnectorBindingEpoch,
 };
 
 pub(super) fn catalog_properties(
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
 ) -> novarocks_connector_types::CatalogProperties {
     novarocks_connector_types::CatalogProperties::new(
         novarocks_connector_types::CatalogHandle::new(
-            instance_id.clone(),
+            catalog_name.clone(),
             novarocks_connector_types::CatalogVersion::from_bytes([3; 32]),
         ),
-        ConnectorProviderId::parse("iceberg").expect("test provider"),
+        ConnectorName::parse("iceberg").expect("test connector"),
         1,
         Vec::new(),
         Vec::new(),
@@ -56,16 +56,16 @@ pub(super) fn catalog_properties(
 }
 
 pub(super) struct AdmittingManagement {
-    pub(super) descriptor: ConnectorInstanceDescriptor,
-    pub(super) incarnation: ProviderBindingEpoch,
+    pub(super) descriptor: CatalogConnectorBinding,
+    pub(super) incarnation: LocalConnectorBindingEpoch,
 }
 
 impl ConnectorDocumentStorageManagement for AdmittingManagement {
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -86,11 +86,11 @@ pub(crate) fn publication_admission(
     publication_id: LakePublicationId,
     object_id: &ConnectorTableObjectId,
 ) -> ConnectorDocumentManagementAdmission {
-    let instance_id = ConnectorInstanceId::parse(catalog).expect("test instance ID");
-    let incarnation = ProviderBindingEpoch::from_bytes([8; 16]);
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("test provider"),
-        instance_id: instance_id.clone(),
+    let catalog_name = CatalogName::parse(catalog).expect("test catalog name");
+    let incarnation = LocalConnectorBindingEpoch::from_bytes([8; 16]);
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").expect("test connector"),
+        catalog_name: catalog_name.clone(),
     };
     let documents = ConnectorDocumentStorageBinding::try_new(
         descriptor.clone(),
@@ -102,18 +102,17 @@ pub(crate) fn publication_admission(
         })),
     )
     .expect("test document storage binding");
-    let binding = novarocks_catalog::test_support::test_control_binding_for(instance_id.clone(), 8)
-        .with_catalog_properties(catalog_properties(&instance_id))
-        .and_then(|binding| binding.try_with_document_storage(Some(documents)))
-        .expect("test control binding");
+    let binding =
+        novarocks_catalog::test_support::test_control_binding_for(catalog_name.clone(), 8)
+            .with_catalog_properties(catalog_properties(&catalog_name))
+            .and_then(|binding| binding.try_with_document_storage(Some(documents)))
+            .expect("test control binding");
     let lease = ConnectorControlPlanningPin::new(Arc::new(binding), || {})
         .derive_document_storage_lease()
         .expect("test document storage lease");
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(30),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-        4096,
-        64 * 1024,
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("test request context");
@@ -124,7 +123,7 @@ pub(crate) fn publication_admission(
                 lease.catalog_handle().clone(),
                 ConnectorMutationOperationId::from_bytes(publication_id.to_bytes()),
                 ConnectorTableIdentity {
-                    instance_id,
+                    catalog_name,
                     namespace: Arc::from(namespace),
                     table: Arc::from(table),
                 },
@@ -157,48 +156,4 @@ pub(crate) fn fixture_head_snapshot(
         full_refresh_stage_witness: None,
         managed_repartition_effect: None,
     })
-}
-
-pub(crate) async fn keyed_repository()
--> Arc<novarocks_mv::state_store_repository::StateStoreMvRepository> {
-    novarocks_mv::state_store_repository::StateStoreMvRepository::open(
-        Arc::new(novarocks_state_store_testkit::testing::InMemoryStateStore::new("fe-keyed-tests")),
-        Default::default(),
-    )
-    .await
-    .expect("test keyed repository")
-}
-pub(crate) async fn keyed_product() -> (
-    novarocks_mv::service::MvKeyedProductService,
-    Arc<novarocks_mv::state_store_repository::StateStoreMvRepository>,
-) {
-    let repository = keyed_repository().await;
-    let product = novarocks_mv::service::MvKeyedProductService::with_readiness(
-        repository.clone(),
-        Default::default(),
-    );
-    (product, repository)
-}
-
-/// Each test gets an independent MV state owner; only the Tokio executor is shared.
-pub(crate) fn test_readiness() -> Arc<crate::mv::domain::readiness::MvReadinessPort> {
-    static RUNTIME: std::sync::OnceLock<tokio::runtime::Runtime> = std::sync::OnceLock::new();
-    let runtime = RUNTIME.get_or_init(|| {
-        tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(2)
-            .enable_all()
-            .build()
-            .expect("test MV executor")
-    });
-    let (product, _) = std::thread::scope(|scope| {
-        scope
-            .spawn(|| runtime.block_on(keyed_product()))
-            .join()
-            .expect("construct test MV owner")
-    });
-    Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-        product.keyed_readiness_service().unwrap(),
-        runtime.handle().clone(),
-        product.activity_gate(),
-    ))
 }

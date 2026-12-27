@@ -17,14 +17,13 @@
 
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+use crate::cancellation::deadlines::StatementService;
 use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
+use novarocks_query_admission::AdmissionConfig;
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, ExplainLevel, SessionOptimizerSettings, SqlCompileControl,
     SqlCompileIntent, SqlFinalPlanCompileRequest, SqlPlanningEnvironment, SqlSessionContext,
-    SqlStatementInput, builtin_sql_function_catalog,
-};
-use novarocks_workload_control::{
-    ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
+    SqlStatementInput,
 };
 
 use super::*;
@@ -122,25 +121,17 @@ impl SqlCompletionFactSource for NoFactSource {
     }
 }
 
-fn scope() -> (novarocks_workload_control::RootWork, WorkScope) {
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1024,
-            control_bytes: 128,
-            per_scope_bytes: 896,
-        },
-    )
-    .expect("workload control");
-    control.mark_ready().expect("workload control ready");
-    let root = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .expect("query root");
-    let scope = root.owner.scope();
+fn scope() -> (crate::test_support::AdmittedQuery, StatementContext) {
+    let control = StatementService::new(AdmissionConfig::default(), std::task::Waker::wake)
+        .expect("query admission");
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
     (root, scope)
 }
 
 fn request(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     control: SqlCompileControl,
     intent: SqlCompileIntent,
@@ -156,8 +147,8 @@ fn request(
             optimizer_settings: SessionOptimizerSettings::default(),
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        novarocks_sql::compiler::SqlFunctionCatalog::snapshot(functions.metadata()),
+        functions,
         crate::completed_plan_fixture::test_constant_policy(),
         control,
         PipelineDopDomain {
@@ -171,6 +162,7 @@ fn request(
 
 fn values_request() -> SqlFinalPlanCompileRequest {
     request(
+        crate::completed_plan_fixture::identity_only(),
         "SELECT 1",
         SqlCompileControl::unbounded(),
         SqlCompileIntent::Query,
@@ -181,16 +173,17 @@ fn values_request() -> SqlFinalPlanCompileRequest {
 async fn cancelled_root_keeps_original_work_cause_through_final_plan_completion() {
     use crate::cancellation::QueryCancellationView;
     use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
+    use crate::statement_error::StatementError;
     use novarocks_execution_types::failure::FailureEvidence;
-    use novarocks_workload_control::{CancellationReason, WorkError};
+    use novarocks_query_admission::CancellationReason;
 
     let source = Arc::new(NoFactSource {
         calls: AtomicUsize::new(0),
     });
     let driver = FinalPlanCompletionDriver::new(source.clone());
     let (root, scope) = scope();
-    let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), Some(5_000));
-    root.owner.cancel(CancellationReason::DeadlineExceeded);
+    let cancellation = QueryCancellationView::governed(scope.cancellation(), Some(5_000));
+    root.statement.cancel(CancellationReason::DeadlineExceeded);
     let expected =
         crate::session_outcome::cancellation_failure_input(cancellation.reason().unwrap());
     let completed = driver.complete_for_test(values_request(), &scope).await;
@@ -218,19 +211,20 @@ async fn cancelled_root_keeps_original_work_cause_through_final_plan_completion(
     };
     let fact_calls = source.calls.load(Ordering::Relaxed);
     // Retire the actual cancelled Root before asserting the completion
-    // contract. Its entry check must not launch CPU work or provider IO.
+    // contract. Its entry check must not launch CPU work or connector IO.
     drop((driver, source, cancellation, scope));
     // Both calls consume their Root fields, including the owner pin.
-    root.owner.complete_after_terminal_cancel_settled();
-    root.business.release();
+    root.statement.settle();
 
     let (taken_count, cause, evidence, selected) =
         observed.expect("completion must retain the original workload cause");
     assert_eq!(taken_count, 0);
     assert_eq!(fact_calls, 0);
     assert!(matches!(
-        cause.downcast_ref::<WorkError>(),
-        Some(WorkError::Cancelled(CancellationReason::DeadlineExceeded)),
+        cause.downcast_ref::<StatementError>(),
+        Some(StatementError::Cancelled(
+            CancellationReason::DeadlineExceeded
+        )),
     ));
     assert_eq!(evidence, Some(FailureEvidence::StopObservation));
     assert_eq!(selected.kind(), QueryServiceErrorKind::Timeout);
@@ -250,7 +244,7 @@ async fn values_completion_publishes_a_valid_candidate_without_fact_io() {
         .complete_for_test(values_request(), &scope)
         .await
         .expect("VALUES final plan completion");
-    // A statement that scans no provider publishes an empty sidecar, not
+    // A statement that scans no connector publishes an empty sidecar, not
     // an absent one.
     assert!(completed.access().is_empty());
     let candidate = completed.candidate();
@@ -273,6 +267,9 @@ async fn sql_candidate_clone_and_internal_publication_retain_the_original_source
     let completed = driver
         .complete_for_test(
             request(
+                novarocks_functions::testkit::installed_bundles(&[
+                    &novarocks_aggregate_functions::AggregateFunctions,
+                ]),
                 "SELECT COUNT(*)",
                 SqlCompileControl::unbounded(),
                 SqlCompileIntent::Query,
@@ -419,7 +416,7 @@ impl SqlCompletionFactSource for ScanFacts {
         use novarocks_connector_api::connector::read_stack::negotiation::ReadPushdownDisposition;
         use novarocks_connector_types::{ConnectorReadSelector, ConnectorTablePlanningFacts};
         use novarocks_sql::compiler::{
-            CatalogRelationFact, MaterializedViewFact, ProviderReadFact, StatisticsFact,
+            CatalogRelationFact, ConnectorReadFact, MaterializedViewFact, StatisticsFact,
         };
         use novarocks_sql::planning::catalog::{
             ConnectorReadTableFacts, materialize_connector_read_table,
@@ -488,7 +485,7 @@ impl SqlCompletionFactSource for ScanFacts {
                     })
                     .collect(),
             ),
-            SqlNeedBatch::ProviderReads(needs) => SqlFactBatch::ProviderReads(
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()
                     .map(|need| {
@@ -501,9 +498,9 @@ impl SqlCompletionFactSource for ScanFacts {
                                 },
                             )
                             .unwrap();
-                        ProviderReadFact::negotiated_with_filter_disposition(
+                        ConnectorReadFact::negotiated_with_filter_disposition(
                             need,
-                            novarocks_sql_testkit::provider_contract(need),
+                            novarocks_sql_testkit::connector_contract(need),
                             Some(ReadPushdownDisposition::Exact),
                         )
                         .unwrap()
@@ -516,7 +513,7 @@ impl SqlCompletionFactSource for ScanFacts {
 }
 
 /// A completed plan renders its own EXPLAIN. Nothing is asked of a
-/// catalog, a provider or a backend to produce the text - the plan is
+/// catalog, a connector or a backend to produce the text - the plan is
 /// already the answer.
 #[tokio::test]
 async fn a_completed_explain_renders_from_the_candidate_alone() {
@@ -528,6 +525,7 @@ async fn a_completed_explain_renders_from_the_candidate_alone() {
     let completed = driver
         .complete_for_test(
             request(
+                crate::completed_plan_fixture::identity_only(),
                 "SELECT 1",
                 SqlCompileControl::unbounded(),
                 SqlCompileIntent::Explain {
@@ -578,6 +576,9 @@ async fn root_purpose_freeze_preserves_plan_version_display_and_access() {
         let completed = driver
             .complete_for_test(
                 request(
+                    novarocks_functions::testkit::installed_bundles(&[
+                        &novarocks_value_functions::ValueFunctions,
+                    ]),
                     sql,
                     SqlCompileControl::unbounded(),
                     SqlCompileIntent::Explain {
@@ -604,7 +605,7 @@ async fn root_purpose_freeze_preserves_plan_version_display_and_access() {
         if with_scan {
             let text = expected_lines.join("\n");
             assert!(
-                text.contains("provider-filter scan=pr0 disposition=exact"),
+                text.contains("connector-filter scan=cr0 disposition=exact"),
                 "{text}"
             );
             assert!(
@@ -710,6 +711,7 @@ async fn candidate_retains_completed_explain_semantics() {
     let candidate = driver
         .complete_for_test(
             request(
+                crate::completed_plan_fixture::identity_only(),
                 "SELECT 1",
                 SqlCompileControl::unbounded(),
                 SqlCompileIntent::Explain {
@@ -772,6 +774,7 @@ async fn completion_driver_preserves_catalog_analysis_and_original_source_refusa
         let error = driver
             .complete_for_test(
                 request(
+                    crate::completed_plan_fixture::identity_only(),
                     "SELECT * FROM iceberg.db.orders",
                     SqlCompileControl::new(None, Arc::new(NeverCancelled)),
                     SqlCompileIntent::Query,
@@ -807,6 +810,7 @@ async fn deadline_interrupts_a_pending_fact_round() {
     let error = driver
         .complete_for_test(
             request(
+                crate::completed_plan_fixture::identity_only(),
                 "SELECT * FROM iceberg.db.orders",
                 SqlCompileControl::new(deadline.into(), Arc::new(NeverCancelled)),
                 SqlCompileIntent::Query,

@@ -75,6 +75,45 @@ pub(crate) struct AggregateArgumentSource<A, O> {
     projected_order_by: Vec<Option<ColumnId>>,
 }
 
+/// Structural equality for finding an equal optimizer expression. It does not
+/// certify a common origin: `identity` is a receipt of one construction, so two
+/// applications of the same rewrite differ there and are still the same plan.
+/// The filter is authored once per query aggregate and then shared, so its
+/// handle stands for its content.
+impl<A: PartialEq, O: PartialEq> PartialEq for AggregateArgumentSource<A, O> {
+    fn eq(&self, other: &Self) -> bool {
+        let Self {
+            origin,
+            identity: _,
+            arguments,
+            order_by,
+            binding,
+            occurrences,
+            filter,
+            filter_input,
+            projected_arguments,
+            projected_order_by,
+        } = self;
+        *origin == other.origin
+            && *arguments == other.arguments
+            && *order_by == other.order_by
+            && *binding == other.binding
+            && occurrences.len() == other.occurrences.len()
+            && occurrences
+                .iter()
+                .zip(&other.occurrences)
+                .all(|(left, right)| left.same(right))
+            && match (filter, &other.filter) {
+                (None, None) => true,
+                (Some(left), Some(right)) => Arc::ptr_eq(left, right),
+                _ => false,
+            }
+            && *filter_input == other.filter_input
+            && *projected_arguments == other.projected_arguments
+            && *projected_order_by == other.projected_order_by
+    }
+}
+
 impl<A, O> AggregateArgumentSource<A, O> {
     /// For genuine SQL update authors after coercion/rebinding. Merge authors
     /// transfer this existing source instead of calling this with state slots.

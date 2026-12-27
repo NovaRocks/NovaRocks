@@ -28,7 +28,10 @@ from unittest import mock
 
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]/'lib'))
 import invocation_record as record
+import sql_dispatch
 import identity_snapshot
+sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
+from verification import models
 
 
 class Records(unittest.TestCase):
@@ -36,6 +39,64 @@ class Records(unittest.TestCase):
         self.temporary=tempfile.TemporaryDirectory()
         self.addCleanup(self.temporary.cleanup)
         self.root=Path(self.temporary.name)
+
+    def test_models_keep_distinct_native_invocations_for_the_current_attempt(self):
+        repo = Path(__file__).resolve().parents[3]
+        root = self.root.resolve()
+        env = dict(os.environ, NOVA_VERIFY_RUN_ID=root.name, NOVA_VERIFY_ATTEMPT_ID=root.name)
+        env.pop('NOVA_VERIFY_PREPARED', None)
+        for name in ('rustc', 'rustup'):
+            compiler = root / name
+            compiler.write_text('#!/bin/sh\necho test-toolchain\n')
+            compiler.chmod(0o755)
+        env["PATH"] = str(root) + os.pathsep + env["PATH"]
+        stages = [item for item in models.run.stage_declarations(repo)["stages"] if item.get("mode")]
+        self.assertCountEqual([stage["mode"] for stage in stages], ["loom", "loom", "miri"])
+        with mock.patch.object(models.run, 'stage_argv', return_value=[sys.executable, '-c', 'pass']), \
+             mock.patch.object(models.run, 'stage_spec', return_value={}):
+            for stage in stages:
+                models.dedicated(repo, root, stage, env)
+        results = [json.loads((root/'models'/stage['name']/'result.json').read_text()) for stage in stages]
+        self.assertEqual(len({row["ref"] for row in results}), len(stages))
+        for row, stage in zip(results, stages):
+            native = json.loads(Path(row["ref"]).read_text())
+            self.assertEqual((native["run_id"], native["attempt_id"]), (root.name, root.name))
+            self.assertEqual(native["units"], ["stage:" + stage["name"] + "#" + stage["mode"]])
+            self.assertTrue(Path(native["log"]).is_file())
+            self.assertTrue(Path(native["materials"]["toolchain"]).is_file())
+            for run_id, attempt in (("wrong", root.name), (root.name, "wrong")):
+                with self.assertRaises(ValueError):
+                    models.read_invocation(row["ref"], attempt, run_id=run_id)
+
+    def test_model_toolchain_failure_stops_before_dispatch(self):
+        with mock.patch.object(models.run, 'stage_spec') as launch:
+            with self.assertRaisesRegex(ValueError, "toolchain unavailable"):
+                models.dedicated(self.root, self.root, dict(name="missing", mode="miri"), {"PATH": ""})
+            launch.assert_not_called()
+        with mock.patch.dict(os.environ, LOOM_CHECKPOINT_INTERVAL="1", LOOM_MAX_PERMUTATIONS="1"), \
+             mock.patch.object(models, "embedded") as launch:
+            with self.assertRaisesRegex(ValueError, "external Loom overrides"):
+                models.execute(self.root, self.root, True)
+            launch.assert_not_called()
+
+    def test_embedded_uses_one_exact_ignored_selection(self):
+        root = self.root.resolve()
+        inputs = root / 'rust/inputs'
+        inputs.mkdir(parents=True)
+        (inputs/'prepared.json').write_text(json.dumps(dict(schema=2, profile='dev')))
+        members = {"rust-test:p::one":"test(=one)", "rust-test:q::two":"test(=two)"}
+        (root/'actual.json').write_text(json.dumps(dict(schema=2, run_id=root.name, attempt_id=root.name,
+            units=sorted(members), exit={"code":1}, materials={"execution_index":str(root/"rust-loom/execution-index.json")})))
+        with mock.patch.object(models.run, "recorded_invocation", return_value=(1, root/'actual.json')) as launch, \
+             mock.patch.object(models, "check", return_value={"safe_to_continue":True}):
+            self.assertEqual(models.embedded(root, root, {"preparation_id":"p"}, members, {}), 1)
+        args = launch.call_args.args
+        self.assertEqual(args[4], sorted(members))
+        argv = args[5]
+        self.assertEqual(argv[argv.index("--prepared")+1], inputs)
+        self.assertEqual(argv[-4:], ["--run-ignored", "only", "-E", "test(=one) | test(=two)"])
+        self.assertIn("--no-doctest", argv)
+        self.assertEqual(json.loads(argv[argv.index("--expected-selection")+1].read_text()), sorted(members))
 
     def test_started_final_original_exit_and_atomic_persistence(self):
         path=record.start(self.root,self.root,'stage','fixture',['stage:fixture'],['false'],
@@ -62,6 +123,25 @@ class Records(unittest.TestCase):
         self.assertNotEqual(path,second)
         value=json.loads(record.finish(second,-15).read_text())
         self.assertEqual(value['exit'],{'code':-15,'signal_inferred':'SIGTERM'})
+
+    def test_system_supervision_and_native_conditions_precede_spawn(self):
+        unit = 'system-scenario:fixture'
+        command = ['/runner', '--only', 'fixture']
+        wrapper = ['python3', 'test-run.py', 'functional-side', '--output', 'owner', '--', *command]
+        materials = dict(process_exit='owner/executor.json', process_cleanup='owner/cleanup-summary.json')
+        spec = dict(native_command=command, declaration=dict(env_inputs=[]), env_inputs_by_owner={unit: []},
+                    batch_requirements=[dict(launch_profile='performance', members=[unit])])
+        path = record.start(self.root, self.root, 'system-scenario', 'fixture', [unit],
+                            wrapper, spec, materials=materials)
+        started = json.loads(path.read_text())
+        self.assertEqual(started['argv'], wrapper)
+        self.assertEqual(started['native_argv'], command)
+        self.assertEqual(started['declaration'], spec['declaration'])
+        self.assertEqual(started['batch_requirements'], spec['batch_requirements'])
+        self.assertEqual(started['materials'], materials)
+        final = json.loads(record.finish(path, 0, materials=materials, wrapper_code=2).read_text())
+        self.assertEqual(final['exit']['code'], 0)
+        self.assertEqual(final['wrapper_exit'], 2)
 
     def test_spawn_failure_has_no_native_exit(self):
         path=record.start(self.root,self.root,'system-scenario','fixture',[],['missing'])
@@ -135,6 +215,30 @@ class Records(unittest.TestCase):
         argv=['env','-u','NOVA_FIXTURE_RUN_STORAGE','NOVA_FIXTURE_RUN_CONTEXT=actual','runner']
         self.assertEqual(record.effective_environment(argv,{'NOVA_FIXTURE_RUN_STORAGE':'outer'}),
                          {'NOVA_FIXTURE_RUN_CONTEXT':'actual'})
+
+    def test_whole_sql_dispatch_is_checked_against_native_scope(self):
+        (self.root/'sql').mkdir()
+        def unit(suite, name, explicit):
+            return ('sql-case:' + suite + '/' + name,
+                    dict(active=True, explicit=explicit, inputs=[], mv=False))
+        scope = dict(a=dict([unit('a','x',True),unit('a','y',False)]),
+                     b=dict([unit('b','z',True)]))
+        with self.assertRaises(OSError):
+            sql_dispatch.discover(self.root, 'full', ['a', 'b'])
+        (self.root/'declarations.json').write_text(json.dumps(dict(ok=True, sql_scope=scope)))
+        for names in [['a'], ['a','a','b'], ['c','b']]:
+            with self.assertRaises(ValueError):
+                sql_dispatch.discover(self.root, 'full', names)
+        sql_dispatch.discover(self.root, 'full', ['a','b'])
+        with self.assertRaises(ValueError):
+            sql_dispatch.dispatched(self.root)
+        for wrong in [['sql-case:a/y'], ['sql-case:a/x']*2, ['sql-case:a/y','sql-case:b/z']]:
+            with mock.patch.object(sql_dispatch, 'sql_selection', return_value=(wrong, {})), self.assertRaises(ValueError):
+                sql_dispatch.bind(self.root, 'a', 'true', ['runner'])
+        duplicate = dict(id='sql-case:a/x', disabled_reason=None, conditions={})
+        doc = dict(suites=[dict(cases=[duplicate,duplicate])])
+        with mock.patch.object(record.subprocess, 'run', return_value=mock.Mock(stdout=json.dumps(doc))), self.assertRaisesRegex(ValueError, 'duplicate'):
+            record.sql_selection(self.root, 'a', ['runner'], dict(executor='runner'))
 
     def test_sql_selection_uses_native_cases_and_actual_environment(self):
         runner=self.root/'runner'

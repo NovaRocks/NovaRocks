@@ -20,11 +20,11 @@ use novarocks_query::api::ExecutionFailurePresentation;
 
 use crate::diagnostics::{self, BoundedMessage};
 use novarocks_execution_types::failure::connector_reason::{
-    DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND, DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND,
-    DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED, DDL_RELATION_ALREADY_EXISTS,
-    DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY, ICEBERG_COMMIT_ERROR,
-    ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR, ICEBERG_INVALID_METADATA,
-    ICEBERG_TABLE_ALREADY_EXISTS,
+    CatalogDdlFailure, DDL_CATALOG_ALREADY_EXISTS, DDL_CATALOG_NOT_FOUND, DDL_COLUMN_NOT_FOUND,
+    DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND, DDL_MATERIALIZED_VIEW_ALREADY_EXISTS, DDL_NOT_SUPPORTED,
+    DDL_RELATION_ALREADY_EXISTS, DDL_RELATION_NOT_FOUND, DDL_SCHEMA_NOT_EMPTY,
+    ICEBERG_COMMIT_ERROR, ICEBERG_DUPLICATE_ROW_FIELD_NAME, ICEBERG_FILESYSTEM_ERROR,
+    ICEBERG_INVALID_METADATA, ICEBERG_TABLE_ALREADY_EXISTS,
 };
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureProjection, domain,
@@ -33,8 +33,8 @@ use novarocks_query::{
     api::{QueryExecutionError, QueryExecutionErrorKind, StatementExternalEffectDisposition},
     cancellation::QueryCancellationReason,
     execution_error::{
-        ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
-        is_local_memory_limit_failure, local_memory_limit_message,
+        ClusterMemoryFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+        cluster_memory_message, is_local_memory_limit_failure, local_memory_limit_message,
     },
     query_control::{
         ABANDONED_QUERY, ADMINISTRATIVELY_KILLED, ClientQueryFailure, ClientQueryRegistration,
@@ -44,8 +44,8 @@ use novarocks_query::{
     session_outcome::{cancellation_failure_input, governed_cancellation_failure_input},
     session_value::StatementSessionError,
 };
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 use novarocks_user_error::{ErrorPhase, UserError};
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
 use serde::Serialize;
 use std::fmt;
 
@@ -122,6 +122,7 @@ enum Code {
     PermissionDenied,
     NotFound,
     FunctionNotFound,
+    FunctionImplementationMissing,
     OperatorNotFound,
     AmbiguousFunctionCall,
     AmbiguousName,
@@ -162,9 +163,18 @@ enum Code {
     MissingSchemaName,
     TypeMismatch,
     FunctionNotAggregate,
+    InvalidRowFilter,
+    InvalidColumnMask,
     ExpressionNotScalar,
     ExpressionNotInDistinct,
+    NestedWindow,
+    NullTreatmentNotAllowed,
+    ExpressionNotAggregate,
     MissingOrderBy,
+    MissingOver,
+    InvalidOrderBy,
+    InvalidWindowReference,
+    InvalidPartitionBy,
     InvalidParameterUsage,
     TypeNotFound,
     InvalidLiteral,
@@ -175,6 +185,8 @@ enum Code {
     PathEvaluation,
     JsonValueResult,
     MismatchedColumnAliases,
+    InvalidCopartitioning,
+    DuplicateRangeVariable,
     InvalidArguments,
     ExpressionNotConstant,
     MissingArgument,
@@ -197,13 +209,18 @@ enum Code {
     PageTransportTimeout,
     NoNodesAvailable,
     RemoteTaskError,
+    OptimizerTimeout,
     ServerShuttingDown,
     ServerStartingUp,
     RemoteHostGone,
     CatalogNotAvailable,
     InsufficientResources,
+    QueryRejected,
+    InvalidResourceGroup,
     QueryQueueFull,
     ExceededTimeLimit,
+    ExceededGlobalMemoryLimit,
+    ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
 }
 impl Code {
@@ -266,9 +283,18 @@ impl Code {
             MissingSchemaName => (57, "MISSING_SCHEMA_NAME", "USER_ERROR"),
             TypeMismatch => (58, "TYPE_MISMATCH", "USER_ERROR"),
             FunctionNotAggregate => (72, "FUNCTION_NOT_AGGREGATE", "USER_ERROR"),
+            InvalidRowFilter => (84, "INVALID_ROW_FILTER", "USER_ERROR"),
+            InvalidColumnMask => (85, "INVALID_COLUMN_MASK", "USER_ERROR"),
             ExpressionNotScalar => (74, "EXPRESSION_NOT_SCALAR", "USER_ERROR"),
             ExpressionNotInDistinct => (69, "EXPRESSION_NOT_IN_DISTINCT", "USER_ERROR"),
+            NestedWindow => (68, "NESTED_WINDOW", "USER_ERROR"),
+            NullTreatmentNotAllowed => (83, "NULL_TREATMENT_NOT_ALLOWED", "USER_ERROR"),
+            ExpressionNotAggregate => (73, "EXPRESSION_NOT_AGGREGATE", "USER_ERROR"),
             MissingOrderBy => (65, "MISSING_ORDER_BY", "USER_ERROR"),
+            MissingOver => (66, "MISSING_OVER", "USER_ERROR"),
+            InvalidOrderBy => (91, "INVALID_ORDER_BY", "USER_ERROR"),
+            InvalidWindowReference => (93, "INVALID_WINDOW_REFERENCE", "USER_ERROR"),
+            InvalidPartitionBy => (94, "INVALID_PARTITION_BY", "USER_ERROR"),
             TypeNotFound => (43, "TYPE_NOT_FOUND", "USER_ERROR"),
             InvalidLiteral => (59, "INVALID_LITERAL", "USER_ERROR"),
             DuplicateParameterName => (112, "DUPLICATE_PARAMETER_NAME", "USER_ERROR"),
@@ -280,6 +306,8 @@ impl Code {
             MismatchedColumnAliases => (61, "MISMATCHED_COLUMN_ALIASES", "USER_ERROR"),
             ExpressionNotConstant => (75, "EXPRESSION_NOT_CONSTANT", "USER_ERROR"),
             MissingArgument => (111, "MISSING_ARGUMENT", "USER_ERROR"),
+            InvalidCopartitioning => (120, "INVALID_COPARTITIONING", "USER_ERROR"),
+            DuplicateRangeVariable => (122, "DUPLICATE_RANGE_VARIABLE", "USER_ERROR"),
             InvalidArguments => (76, "INVALID_ARGUMENTS", "USER_ERROR"),
             ProcedureNotFound => (29, "PROCEDURE_NOT_FOUND", "USER_ERROR"),
             InvalidProcedureArgument => (30, "INVALID_PROCEDURE_ARGUMENT", "USER_ERROR"),
@@ -308,7 +336,11 @@ impl Code {
             NoNodesAvailable => (65541, "NO_NODES_AVAILABLE", "INTERNAL_ERROR"),
             RemoteTaskError => (65542, "REMOTE_TASK_ERROR", "INTERNAL_ERROR"),
             ServerShuttingDown => (65545, "SERVER_SHUTTING_DOWN", "INTERNAL_ERROR"),
+            FunctionImplementationMissing => {
+                (65546, "FUNCTION_IMPLEMENTATION_MISSING", "INTERNAL_ERROR")
+            }
             ServerStartingUp => (65548, "SERVER_STARTING_UP", "INTERNAL_ERROR"),
+            OptimizerTimeout => (65556, "OPTIMIZER_TIMEOUT", "INTERNAL_ERROR"),
             RemoteHostGone => (65558, "REMOTE_HOST_GONE", "INTERNAL_ERROR"),
             CatalogNotAvailable => (65565, "CATALOG_NOT_AVAILABLE", "INTERNAL_ERROR"),
             InsufficientResources => (
@@ -316,8 +348,16 @@ impl Code {
                 "GENERIC_INSUFFICIENT_RESOURCES",
                 "INSUFFICIENT_RESOURCES",
             ),
+            QueryRejected => (31, "QUERY_REJECTED", "USER_ERROR"),
+            InvalidResourceGroup => (65561, "INVALID_RESOURCE_GROUP", "INTERNAL_ERROR"),
             QueryQueueFull => (131074, "QUERY_QUEUE_FULL", "INSUFFICIENT_RESOURCES"),
             ExceededTimeLimit => (131075, "EXCEEDED_TIME_LIMIT", "INSUFFICIENT_RESOURCES"),
+            ExceededGlobalMemoryLimit => (
+                131073,
+                "EXCEEDED_GLOBAL_MEMORY_LIMIT",
+                "INSUFFICIENT_RESOURCES",
+            ),
+            ClusterOutOfMemory => (131076, "CLUSTER_OUT_OF_MEMORY", "INSUFFICIENT_RESOURCES"),
             ExceededLocalMemoryLimit => (
                 131079,
                 "EXCEEDED_LOCAL_MEMORY_LIMIT",
@@ -451,6 +491,42 @@ fn project_source(
         ),
         _ => (None, None),
     };
+    if let Some(input) = input
+        && let Some(message) = novarocks_query::execution_error::admission_detail(input)
+    {
+        return project_message(
+            query_id,
+            execution_code(input),
+            PublicMessage::Borrowed(message),
+            None,
+            StatementExternalEffectDisposition::combine(original_effect, effect),
+        );
+    }
+    let memory = match &source {
+        TrinoErrorSource::Cancellation {
+            reason: QueryCancellationReason::ClusterMemory(reason),
+            ..
+        }
+        | TrinoErrorSource::OriginalCancellation(QueryCancellationReason::ClusterMemory(reason)) => {
+            Some(*reason)
+        }
+        _ => input.and_then(ExecutionFailureInput::cluster_memory_failure),
+    };
+    if let Some(reason) = memory {
+        let effect = StatementExternalEffectDisposition::combine(original_effect, effect);
+        let code = cluster_memory_code(reason);
+        let message = cluster_memory_message(
+            reason,
+            effect.is_some_and(StatementExternalEffectDisposition::do_not_retry),
+        );
+        return project_message(
+            query_id,
+            code,
+            PublicMessage::Borrowed(&message),
+            None,
+            effect,
+        );
+    }
     if let Some(input) = input.filter(|input| is_local_memory_limit_failure(input)) {
         let effect = StatementExternalEffectDisposition::combine(original_effect, effect);
         let message = local_memory_limit_message(input, |execution, stage| {
@@ -570,6 +646,7 @@ fn project_source(
     };
     project_message(query_id, code, message, location, effect)
 }
+// Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
 fn project_message(
     query_id: Option<&str>,
     code: Code,
@@ -581,14 +658,14 @@ fn project_message(
         return project(code, diagnostics::bound_display(&message), location);
     }
     let effect = if code == Code::TableAlreadyExists {
-        // The provider's same-name rejection has a standard public message.
+        // The connector's same-name rejection has a standard public message.
         // Keep any stronger cumulative effect that forbids a statement retry.
         effect.filter(|effect| effect.do_not_retry())
     } else {
         effect
     };
     let public = StatementExternalEffectDisposition::diagnostic(&message, effect);
-    project_public_diagnostic(query_id, code, &public, location)
+    project_public_diagnostic(query_id, code, &public, location, effect)
 }
 
 fn project_public_diagnostic(
@@ -596,15 +673,20 @@ fn project_public_diagnostic(
     code: Code,
     public: &impl fmt::Display,
     location: Option<TrinoErrorLocation>,
+    effect: Option<StatementExternalEffectDisposition>,
 ) -> TrinoQueryError {
-    let bounded = diagnostics::bound_display(public);
-    if bounded.truncated
-        && let Some(query_id) = query_id
-    {
-        tracing::warn!(client_query_id = query_id, full_error = %public,
-            client_message_json_bytes = bounded.json_bytes,
-            max_message_json_bytes = diagnostics::MAX_MESSAGE_JSON_BYTES,
-            "Trino client error message truncated; full public diagnostic retained here");
+    let mut bounded = diagnostics::bound_display(public);
+    if bounded.truncated {
+        if let Some(effect) = effect.filter(|effect| effect.do_not_retry()) {
+            let suffix = StatementExternalEffectDisposition::diagnostic(&"", Some(effect));
+            bounded.preserve_truncated_suffix(&suffix.to_string());
+        }
+        if let Some(query_id) = query_id {
+            tracing::warn!(client_query_id = query_id, full_error = %public,
+                client_message_json_bytes = bounded.json_bytes,
+                max_message_json_bytes = diagnostics::MAX_MESSAGE_JSON_BYTES,
+                "Trino client error message truncated; full public diagnostic retained here");
+        }
     }
     project(code, bounded, location)
 }
@@ -630,17 +712,14 @@ fn service_error(
     sql: &str,
     effect: Option<StatementExternalEffectDisposition>,
 ) -> TrinoQueryError {
+    let combined_effect =
+        StatementExternalEffectDisposition::combine(error.external_effect_disposition(), effect);
     if let Some(input) = error.execution_failure() {
         let publication =
             novarocks_query::execution_error::data_mutation_publication_effect(error, "add_files");
-        let public_effect = StatementExternalEffectDisposition::combine(
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
-            publication,
-        )
-        .filter(|effect| effect.do_not_retry());
+        let public_effect =
+            StatementExternalEffectDisposition::combine(combined_effect, publication)
+                .filter(|effect| effect.do_not_retry());
         if publication == Some(StatementExternalEffectDisposition::CommitUnknown) {
             let message = if add_files_execution_code(input, publication.is_some())
                 == Some(Code::IcebergCommitError)
@@ -677,6 +756,15 @@ fn service_error(
                 public_effect,
             );
         }
+    }
+    if let Some(message) = novarocks_query::execution_error::optimizer_timeout_message(error) {
+        return project_message(
+            query_id,
+            Code::OptimizerTimeout,
+            PublicMessage::Borrowed(&message),
+            None,
+            combined_effect,
+        );
     }
     let code = if let Some(input) = error.execution_failure() {
         execution_code(input)
@@ -731,10 +819,7 @@ fn service_error(
                 location,
             },
             location,
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
+            combined_effect,
         );
     }
     if let Some(user) = error.user_error()
@@ -745,10 +830,7 @@ fn service_error(
             code,
             PublicMessage::Borrowed(user.message()),
             service_location(error, sql),
-            StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            ),
+            combined_effect,
         );
     }
     if let Some(input) = error.execution_failure() {
@@ -757,12 +839,23 @@ fn service_error(
             novarocks_query::execution_error::prefixed_connector_failure_detail(error)
                 .map(PublicMessage::Borrowed)
                 .unwrap_or_else(|| execution_message(input, code))
+        } else if let Some(
+            CatalogDdlFailure::CatalogNotFound(detail)
+            | CatalogDdlFailure::CatalogAlreadyExists(detail),
+        ) = error
+            .failure_cause()
+            .filter(|cause| cause.failure_fact() == input.fact())
+            .and_then(|cause| cause.downcast_ref::<CatalogDdlFailure>())
+        {
+            // Only these direct causes carry a complete public catalog name.
+            // Wrapped connector failures retain their original safe detail.
+            PublicMessage::Borrowed(detail)
         } else {
             execution_message(input, code)
         };
         if has_publication_suffix {
             let public = error.diagnostic_with_execution_detail(&message, effect);
-            return project_public_diagnostic(query_id, code, &public, None);
+            return project_public_diagnostic(query_id, code, &public, None, combined_effect);
         }
         if matches!(
             code,
@@ -770,23 +863,36 @@ fn service_error(
                 | Code::TableAlreadyExists
                 | Code::NoNodesAvailable
                 | Code::CatalogNotAvailable
-        ) || catalog_ddl_failure_code(input).is_some()
+        ) || input.is_insufficient_workers()
+            || catalog_ddl_failure_code(input).is_some()
             || code.uses_iceberg_maintenance_detail()
             || is_legacy_interval_key_collision(input)
         {
-            let effect = StatementExternalEffectDisposition::combine(
-                error.external_effect_disposition(),
-                effect,
-            );
-            return project_message(query_id, code, message, None, effect);
+            return project_message(query_id, code, message, None, combined_effect);
         }
     }
     let public = error.diagnostic_with_external_effect(effect);
-    project_public_diagnostic(query_id, code, &public, service_location(error, sql))
+    project_public_diagnostic(
+        query_id,
+        code,
+        &public,
+        service_location(error, sql),
+        combined_effect,
+    )
+}
+
+fn cluster_memory_code(reason: ClusterMemoryFailure) -> Code {
+    match reason {
+        ClusterMemoryFailure::Pressure => Code::ClusterOutOfMemory,
+        ClusterMemoryFailure::UserLimit(_) | ClusterMemoryFailure::TotalLimit(_) => {
+            Code::ExceededGlobalMemoryLimit
+        }
+    }
 }
 
 fn cancellation_code(reason: &QueryCancellationReason) -> Code {
     match reason {
+        QueryCancellationReason::ClusterMemory(reason) => cluster_memory_code(*reason),
         QueryCancellationReason::ExecutionCancellationRequested
         | QueryCancellationReason::ClientCancelRequested => Code::UserCanceled,
         QueryCancellationReason::ExecutionOwnerDropped => Code::GenericInternal,
@@ -794,6 +900,7 @@ fn cancellation_code(reason: &QueryCancellationReason) -> Code {
         QueryCancellationReason::ExplicitKill { .. }
         | QueryCancellationReason::ExplicitKillConnection { .. } => Code::AdministrativelyKilled,
         QueryCancellationReason::DeadlineExceeded { .. }
+        | QueryCancellationReason::PlanningTimeExceeded { .. }
         | QueryCancellationReason::CoordinatorDrainDeadlineExceeded { .. } => {
             Code::ExceededTimeLimit
         }
@@ -877,6 +984,13 @@ fn is_legacy_interval_key_collision(input: &ExecutionFailureInput) -> bool {
 }
 
 fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage<'_> {
+    if input.fact().reason()
+        == novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION
+    {
+        return PublicMessage::Borrowed(
+            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_MESSAGE,
+        );
+    }
     if is_legacy_interval_key_collision(input) {
         return PublicMessage::Borrowed(
             "Interval map keys collide at millisecond precision; use a client supporting PARAMETRIC_INTERVAL",
@@ -884,6 +998,7 @@ fn execution_message(input: &ExecutionFailureInput, code: Code) -> PublicMessage
     }
     if commit_failure_code(input).is_some()
         || catalog_ddl_failure_code(input).is_some()
+        || input.is_insufficient_workers()
         || code.uses_iceberg_maintenance_detail()
         || matches!(
             code,
@@ -910,6 +1025,7 @@ fn catalog_ddl_failure_code(input: &ExecutionFailureInput) -> Option<Code> {
         DDL_RELATION_NOT_FOUND => Some(Code::TableNotFound),
         DDL_RELATION_ALREADY_EXISTS => Some(Code::TableAlreadyExists),
         DDL_CATALOG_NOT_FOUND => Some(Code::CatalogNotFound),
+        DDL_CATALOG_ALREADY_EXISTS => Some(Code::AlreadyExists),
         DDL_COLUMN_NOT_FOUND => Some(Code::ColumnNotFound),
         DDL_DROP_MATERIALIZED_VIEW_NOT_FOUND => Some(Code::GenericUser),
         DDL_MATERIALIZED_VIEW_ALREADY_EXISTS => Some(Code::AlreadyExists),
@@ -953,7 +1069,12 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
         JSON_INPUT_CONVERSION_ERROR, JSON_OUTPUT_CONVERSION_ERROR, JSON_VALUE_RESULT_ERROR,
         PATH_EVALUATION_ERROR,
     };
+    use novarocks_execution_types::failure::sql_reason::OPTIMIZER_TIMEOUT;
     match (fact.class(), fact.reason()) {
+        (
+            FailureClass::Data,
+            novarocks_execution_types::failure::kernel_reason::INSERT_ROW_FILTER_VIOLATION,
+        ) => return Code::PermissionDenied,
         (FailureClass::Data, JSON_INPUT_CONVERSION_ERROR) => return Code::JsonInputConversion,
         (FailureClass::Data, JSON_OUTPUT_CONVERSION_ERROR) => return Code::JsonOutputConversion,
         (FailureClass::Data, JSON_VALUE_RESULT_ERROR) => return Code::JsonValueResult,
@@ -970,6 +1091,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
             return Code::IcebergFilesystemError;
         }
         (FailureClass::Dependency, ICEBERG_COMMIT_ERROR) => return Code::IcebergCommitError,
+        (FailureClass::Unexpected, OPTIMIZER_TIMEOUT) => return Code::OptimizerTimeout,
         _ => {}
     }
     let descriptor = input.descriptor().descriptor;
@@ -993,7 +1115,7 @@ fn execution_code(input: &ExecutionFailureInput) -> Code {
     // Control facts retain their authored classes even if their reason matches.
     if [
         QueryFailureReason::BackendLost,
-        QueryFailureReason::TaskLeaseExpired,
+        QueryFailureReason::TaskAbandoned,
         QueryFailureReason::ObservationLost,
     ]
     .iter()
@@ -1058,7 +1180,9 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.admit.kill_query_target_not_running" => NotSupported,
         "sql.admit.kill_query_permission_denied" => PermissionDenied,
         "sql.analyze.unknown_column" => ColumnNotFound,
+        "sql.analyze.permission_denied" => PermissionDenied,
         "sql.analyze.unknown_function" => FunctionNotFound,
+        "sql.analyze.function_implementation_missing" => FunctionImplementationMissing,
         "sql.analyze.operator_not_found" => OperatorNotFound,
         "sql.analyze.ambiguous_function_call" => AmbiguousFunctionCall,
         "sql.analyze.ambiguous_name" => AmbiguousName,
@@ -1074,9 +1198,18 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.admit.expression_not_constant" => ExpressionNotConstant,
         "sql.admit.invalid_parameter_usage" => InvalidParameterUsage,
         "sql.analyze.function_not_aggregate" => FunctionNotAggregate,
+        "sql.analyze.invalid_row_filter" => InvalidRowFilter,
+        "sql.analyze.invalid_column_mask" => InvalidColumnMask,
         "sql.analyze.expression_not_scalar" => ExpressionNotScalar,
         "sql.analyze.expression_not_in_distinct" => ExpressionNotInDistinct,
+        "sql.analyze.nested_window" => NestedWindow,
+        "sql.analyze.null_treatment_not_allowed" => NullTreatmentNotAllowed,
+        "sql.analyze.expression_not_aggregate" => ExpressionNotAggregate,
         "sql.analyze.missing_order_by" => MissingOrderBy,
+        "sql.analyze.missing_over" => MissingOver,
+        "sql.analyze.invalid_order_by" => InvalidOrderBy,
+        "sql.analyze.invalid_window_reference" => InvalidWindowReference,
+        "sql.analyze.invalid_partition_by" => InvalidPartitionBy,
         "sql.admit.unknown_type" | "sql.analyze.unknown_type" => TypeNotFound,
         "sql.analyze.invalid_literal" => InvalidLiteral,
         "sql.analyze.json_path_syntax" => Syntax,
@@ -1085,9 +1218,12 @@ fn user_code(code: &str) -> Option<Code> {
         "sql.analyze.unsupported_subquery" => UnsupportedSubquery,
         "sql.analyze.numeric_out_of_range" => NumericOutOfRange,
         "sql.analyze.invalid_function_argument" => InvalidFunctionArgument,
+        "sql.analyze.invalid_copartitioning" => InvalidCopartitioning,
+        "sql.analyze.duplicate_range_variable" => DuplicateRangeVariable,
+        "sql.analyze.missing_schema_name" => MissingSchemaName,
         "sql.analyze.missing_argument" => MissingArgument,
         "sql.analyze.expression_not_constant" => ExpressionNotConstant,
-        "sql.analyze.invalid_argument" => InvalidArguments,
+        "sql.analyze.invalid_argument" | "query.execution.invalid_arguments" => InvalidArguments,
         "sql.analyze.invalid_type_argument" => InvalidFunctionArgument,
         "sql.admit.invalid_table_procedure_arguments" => InvalidArguments,
         "sql.admit.table_procedure_not_found" | "sql.admit.procedure_not_found" => {
@@ -1134,6 +1270,12 @@ fn user_code(code: &str) -> Option<Code> {
         | "query.execution.unknown_epoch_time_zone" => NotSupported,
         "sql.admit.kill_denied" => PermissionDenied,
         "sql.analyze.internal"
+        | "query.execution.missing_resource_group_capture"
+        | "query.execution.empty_resource_group_segment"
+        | "query.execution.resource_group_parent_has_waiters"
+        | "query.execution.resource_group_policy_conflict"
+        | "query.execution.invalid_resource_group_context"
+        | "query.execution.non_positive_query_priority"
         | "query.execution.invariant"
         | "query.execution.unexpected"
         | "query.execution.control"
@@ -1143,11 +1285,16 @@ fn user_code(code: &str) -> Option<Code> {
         "query.execution.division_by_zero" => DivisionByZero,
         "query.execution.invalid_cast_argument" => InvalidCastArgument,
         "query.execution.invalid_function_argument" => InvalidFunctionArgument,
+        "query.execution.invalid_window_frame" => InvalidWindowFrame,
         "query.execution.exceeded_function_memory_limit" => ExceededFunctionMemoryLimit,
         "sql.analyze.too_many_arguments" => TooManyArguments,
         "query.execution.cancelled" => UserCanceled,
+        "query.execution.no_matching_resource_group" => QueryRejected,
+        "query.execution.invalid_resource_group" => InvalidResourceGroup,
         "query.execution.query_queue_full" => QueryQueueFull,
         "query.execution.deadline_exceeded" => ExceededTimeLimit,
+        "query.execution.exceeded_global_memory_limit" => ExceededGlobalMemoryLimit,
+        "query.execution.cluster_out_of_memory" => ClusterOutOfMemory,
         "query.execution.exceeded_local_memory_limit" => ExceededLocalMemoryLimit,
         "query.execution.resource_exhausted" | "query.execution.representation" => {
             InsufficientResources

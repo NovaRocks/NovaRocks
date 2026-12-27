@@ -15,28 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use novarocks_access_control::ConnectorAccessControl;
 use novarocks_connector_types::ConnectorReadBinding;
 use std::sync::Arc;
 
-use crate::{ConnectorReadRelationRecipeCompiler, ConnectorWriteLayoutRecipe};
+use crate::ConnectorWriteLayoutRecipe;
 use arrow_array::Int64Array;
 use arrow_array::RecordBatch;
 use arrow_schema::Schema;
 
 use crate::connector::read_stack::{
-    ConnectorAdmittedReadProviderFactory, ConnectorReadAttemptAccessSource,
+    ConnectorPageSourceProviderFactory, ConnectorReadAttemptAccessSource,
     ConnectorReadAttemptRuntime, ConnectorReadMetadata, ConnectorReadRequestControl,
-    ConnectorReadRequestControlFactory, ConnectorReadSplitManager, ConnectorReadTableHandle,
+    ConnectorReadRequestControlFactory, ConnectorReadTableHandle, ConnectorSplitManager,
 };
 use crate::connector::write_stack::{
     ConnectorWriteControl as ConnectorWriteSessionControl,
     ConnectorWriteExecution as ConnectorWriteStackExecution,
 };
 use crate::connector::{
-    ConnectorCodecError, ConnectorControlBinding, ConnectorError, ConnectorReadWireDecoder,
-    ConnectorReadWireEncoder, ConnectorWriteControl, ConnectorWriteFragmentWireDecoder,
-    ConnectorWriteFragmentWireEncoder, ConnectorWriteHandleWireDecoder,
-    ConnectorWriteHandleWireEncoder, NormalizedCatalogProperties,
+    ConnectorControlBinding, ConnectorError, ConnectorReadWireDecoder, ConnectorReadWireEncoder,
+    ConnectorWriteControl, ConnectorWriteFragmentWireDecoder, ConnectorWriteFragmentWireEncoder,
+    ConnectorWriteHandleWireDecoder, ConnectorWriteHandleWireEncoder, NormalizedCatalogProperties,
 };
 
 /// The complete FE typed-read group for one exact control generation.
@@ -44,7 +44,7 @@ use crate::connector::{
 pub struct ConnectorControlReadBinding {
     binding: ConnectorReadBinding,
     metadata: Arc<dyn ConnectorReadMetadata>,
-    splits: Arc<dyn ConnectorReadSplitManager>,
+    splits: Arc<dyn ConnectorSplitManager>,
     request_factory: Option<Arc<dyn ConnectorReadRequestControlFactory>>,
     encoder: Arc<dyn ConnectorReadWireEncoder>,
 }
@@ -52,7 +52,7 @@ pub struct ConnectorControlReadBinding {
 impl ConnectorControlReadBinding {
     pub fn new(
         metadata: Arc<dyn ConnectorReadMetadata>,
-        splits: Arc<dyn ConnectorReadSplitManager>,
+        splits: Arc<dyn ConnectorSplitManager>,
         request_factory: Option<Arc<dyn ConnectorReadRequestControlFactory>>,
         encoder: Arc<dyn ConnectorReadWireEncoder>,
     ) -> Self {
@@ -74,7 +74,7 @@ impl ConnectorControlReadBinding {
         &self.binding
     }
 
-    pub fn splits(&self) -> Arc<dyn ConnectorReadSplitManager> {
+    pub fn splits(&self) -> Arc<dyn ConnectorSplitManager> {
         Arc::clone(&self.splits)
     }
 
@@ -110,7 +110,7 @@ impl ConnectorControlReadBinding {
         })
     }
 
-    /// Keep the original provider's final predicate with this exact read occurrence.
+    /// Keep the original connector's final predicate with this exact read occurrence.
     pub fn seal_row_mutation_attempt_access(
         &self,
         request_control: &ConnectorReadRequestControl,
@@ -155,7 +155,7 @@ impl ConnectorReadAttemptAccess {
         let encoder = Arc::clone(&self.encoder);
         Box::pin(async move {
             let binding = generation.binding();
-            if binding.descriptor() != source.frozen().binding().descriptor()
+            if binding.descriptor() != &source.frozen().binding().catalog_binding()
                 || binding.catalog_handle()? != source.frozen().binding().catalog_handle()
             {
                 return Err(ConnectorError::new(
@@ -189,7 +189,7 @@ impl ConnectorReadAttemptCapabilities {
         &self.frozen
     }
 
-    pub fn splits(&self) -> Arc<dyn ConnectorReadSplitManager> {
+    pub fn splits(&self) -> Arc<dyn ConnectorSplitManager> {
         self.runtime.splits()
     }
 
@@ -203,7 +203,7 @@ impl ConnectorReadAttemptCapabilities {
 /// It exists separately from generic control so a caller cannot discover
 /// optional write authority through typed-read state.
 ///
-/// Every member is required rather than optional, so a provider structurally
+/// Every member is required rather than optional, so a connector structurally
 /// cannot publish write behaviour with half a codec: a generation that could
 /// encode a writer handle but not decode the commit fragments that come back
 /// would produce writes it could never commit. Completeness is therefore a
@@ -255,7 +255,7 @@ impl ConnectorControlWriteBinding {
 
     fn validate_for_role(
         &self,
-        expected_key: &crate::connector::ConnectorProviderBindingKey,
+        expected_key: &crate::connector::LocalConnectorBindingKey,
         expected_wire_owner: &str,
     ) -> Result<(), ConnectorError> {
         if self.write.binding_key() != expected_key
@@ -272,9 +272,18 @@ impl ConnectorControlWriteBinding {
     }
 }
 
+pub type ConnectorControlRoleParts = (
+    Arc<dyn ConnectorAccessControl>,
+    NormalizedCatalogProperties,
+    Arc<ConnectorControlBinding>,
+    Option<ConnectorControlReadBinding>,
+    Option<ConnectorControlWriteBinding>,
+);
+
 /// One complete FE role binding for one exact desired catalog generation.
 // Design: ADR-0130 (docs/adr/ADR-0130-connector-role-binding-generation-ownership.md)
 pub struct ConnectorControlRoleBinding {
+    access_control: Arc<dyn ConnectorAccessControl>,
     properties: NormalizedCatalogProperties,
     control: Arc<ConnectorControlBinding>,
     read: Option<ConnectorControlReadBinding>,
@@ -283,6 +292,7 @@ pub struct ConnectorControlRoleBinding {
 
 impl ConnectorControlRoleBinding {
     pub fn try_new(
+        access_control: Arc<dyn ConnectorAccessControl>,
         properties: NormalizedCatalogProperties,
         control: Arc<ConnectorControlBinding>,
         read: Option<ConnectorControlReadBinding>,
@@ -294,8 +304,8 @@ impl ConnectorControlRoleBinding {
                 "control role binding properties do not match the control generation",
             ));
         }
-        if control.descriptor().instance_id != *properties.handle().catalog_name()
-            || &control.descriptor().provider_id != properties.provider_id()
+        if control.descriptor().catalog_name != *properties.handle().catalog_name()
+            || &control.descriptor().connector_name != properties.connector_name()
         {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::InvalidRequest,
@@ -313,7 +323,7 @@ impl ConnectorControlRoleBinding {
         // publishes no typed write group would leave a caller able to admit a
         // write it could never encode; the reverse would publish a codec for
         // behaviour that does not exist. `write: None` on both sides stays a
-        // real "this provider cannot write".
+        // real "this connector cannot write".
         if write.is_some() != control.write().is_some() {
             return Err(ConnectorError::new(
                 crate::connector::ConnectorErrorKind::InvalidRequest,
@@ -321,18 +331,23 @@ impl ConnectorControlRoleBinding {
             ));
         }
         if let Some(write) = &write {
-            let expected_key = crate::connector::ConnectorProviderBindingKey {
-                instance_id: control.descriptor().instance_id.clone(),
+            let expected_key = crate::connector::LocalConnectorBindingKey {
+                catalog_name: control.descriptor().catalog_name.clone(),
                 incarnation: control.incarnation(),
             };
-            write.validate_for_role(&expected_key, control.descriptor().instance_id.as_str())?;
+            write.validate_for_role(&expected_key, control.descriptor().catalog_name.as_str())?;
         }
         Ok(Self {
+            access_control,
             properties,
             control,
             read,
             write,
         })
+    }
+
+    pub fn access_control(&self) -> &Arc<dyn ConnectorAccessControl> {
+        &self.access_control
     }
 
     pub const fn properties(&self) -> &NormalizedCatalogProperties {
@@ -356,7 +371,7 @@ impl ConnectorControlRoleBinding {
     }
 
     /// Verify every broad authority needed before an application-document
-    /// management operation starts any provider preparation. The specific
+    /// management operation starts any connector preparation. The specific
     /// operation must still pass `admit_management`; trait presence alone does
     /// not claim support for create, update, or publication.
     pub fn require_application_document_management_prerequisites(
@@ -377,41 +392,35 @@ impl ConnectorControlRoleBinding {
         Ok(())
     }
 
-    pub fn into_parts(
-        self,
-    ) -> (
-        NormalizedCatalogProperties,
-        Arc<ConnectorControlBinding>,
-        Option<ConnectorControlReadBinding>,
-        Option<ConnectorControlWriteBinding>,
-    ) {
-        (self.properties, self.control, self.read, self.write)
+    pub fn into_parts(self) -> ConnectorControlRoleParts {
+        (
+            self.access_control,
+            self.properties,
+            self.control,
+            self.read,
+            self.write,
+        )
     }
 }
 
-/// The complete BE typed-read group for one exact execution binding.
-/// Its pure recipe compiler validates static private facts before task-owned
-/// resources are opened. Design: ADR-0156. The factory requires task-admitted
-/// resources.
+/// Task-time read capabilities for one exact BE execution binding.
+/// The factory opens resources only after Task admission.
 #[derive(Clone)]
 pub struct ConnectorExecutionReadBinding {
     binding: ConnectorReadBinding,
-    provider_factory: Arc<dyn ConnectorAdmittedReadProviderFactory>,
+    page_source_provider_factory: Arc<dyn ConnectorPageSourceProviderFactory>,
     decoder: Arc<dyn ConnectorReadWireDecoder>,
-    recipe_compiler: Arc<dyn ConnectorReadRelationRecipeCompiler<Error = ConnectorCodecError>>,
 }
 
 impl ConnectorExecutionReadBinding {
     pub fn new(
-        provider_factory: Arc<dyn ConnectorAdmittedReadProviderFactory>,
+        page_source_provider_factory: Arc<dyn ConnectorPageSourceProviderFactory>,
         decoder: Arc<dyn ConnectorReadWireDecoder>,
-        recipe_compiler: Arc<dyn ConnectorReadRelationRecipeCompiler<Error = ConnectorCodecError>>,
     ) -> Self {
         Self {
-            binding: provider_factory.binding().clone(),
-            provider_factory,
+            binding: page_source_provider_factory.binding().clone(),
+            page_source_provider_factory,
             decoder,
-            recipe_compiler,
         }
     }
 
@@ -419,23 +428,16 @@ impl ConnectorExecutionReadBinding {
         &self.binding
     }
 
-    pub fn provider_factory(&self) -> Arc<dyn ConnectorAdmittedReadProviderFactory> {
-        Arc::clone(&self.provider_factory)
+    pub fn page_source_provider_factory(&self) -> Arc<dyn ConnectorPageSourceProviderFactory> {
+        Arc::clone(&self.page_source_provider_factory)
     }
 
     pub fn decoder(&self) -> Arc<dyn ConnectorReadWireDecoder> {
         Arc::clone(&self.decoder)
     }
-
-    /// Pure private validation from this exact installed read generation.
-    pub fn recipe_compiler(
-        &self,
-    ) -> Arc<dyn ConnectorReadRelationRecipeCompiler<Error = ConnectorCodecError>> {
-        Arc::clone(&self.recipe_compiler)
-    }
 }
 
-/// Synchronous, stateless evaluation of a Provider's partition facts.
+/// Synchronous, stateless evaluation of a Connector's partition facts.
 pub trait ConnectorPartitionKeyEvaluator: Send + Sync {
     fn partition_keys(&self, input: &RecordBatch) -> Result<Int64Array, ConnectorError>;
 }
@@ -518,8 +520,7 @@ impl ConnectorExecutionRoleBinding {
         if let Some(read) = &read {
             let binding = read.binding();
             if binding.catalog_handle() != properties.handle()
-                || &binding.descriptor().provider_id != properties.provider_id()
-                || binding.descriptor().instance_id != *properties.handle().catalog_name()
+                || binding.connector_name() != properties.connector_name()
             {
                 return Err(ConnectorError::new(
                     crate::connector::ConnectorErrorKind::InvalidRequest,
@@ -551,17 +552,17 @@ impl ConnectorExecutionRoleBinding {
 mod tests {
     use super::*;
     use crate::connector::{
-        CatalogHandle, CatalogProperties, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogProperties, CatalogVersion, ConnectorName,
     };
 
     fn properties() -> NormalizedCatalogProperties {
         NormalizedCatalogProperties::try_new(
             CatalogProperties::new(
                 CatalogHandle::new(
-                    ConnectorInstanceId::parse("catalog").unwrap(),
+                    CatalogName::parse("catalog").unwrap(),
                     CatalogVersion::from_bytes([7; 32]),
                 ),
-                ConnectorProviderId::parse("iceberg").expect("static provider ID"),
+                ConnectorName::parse("iceberg").expect("static connector name"),
                 1,
                 Vec::new(),
                 Vec::new(),
@@ -574,7 +575,7 @@ mod tests {
     #[test]
     fn normalized_properties_are_the_only_execution_factory_input() {
         fn accepts_only_local_input(
-            factory: &dyn crate::connector::ProviderExecutionRoleFactory,
+            factory: &dyn crate::connector::ConnectorExecutionRoleBindingFactory,
             properties: &NormalizedCatalogProperties,
         ) {
             let _ = factory.bind(properties);
@@ -582,8 +583,8 @@ mod tests {
 
         let _ = accepts_only_local_input;
         assert_eq!(
-            properties().provider_id(),
-            &ConnectorProviderId::parse("iceberg").expect("static provider ID")
+            properties().connector_name(),
+            &ConnectorName::parse("iceberg").expect("static connector name")
         );
     }
 }

@@ -16,10 +16,13 @@
 // under the License.
 
 use crate::{
+    DirectoryResult,
     compute::ComputePool,
     config::AuthenticationConfig,
     files::FileTasks,
-    mapping::UserMapping,
+    jwt::JwtAuthenticator,
+    ldap::LdapAuthenticator,
+    mapping::{MappingError, UserMapping},
     snapshot::Snapshot,
     store::{Groups, PasswordStore, load_groups},
 };
@@ -28,15 +31,21 @@ use base64::{
     engine::{DecodePaddingMode, GeneralPurpose},
 };
 use http::HeaderMap;
+use novarocks_access_control::{
+    AccessError, AccessResult, AccessSubject, SystemAccessControl, SystemAction, UserGroups,
+};
 use novarocks_http_access::{
-    AuthenticationError as Error, Authenticator, IdentityUse, Method, RequestIdentity,
+    AuthenticationError as Error, Authenticator, Challenges, IdentityUse, Method, RequestIdentity,
 };
 use novarocks_secret::SecretValue;
 use ring::hmac;
-use std::{fmt, sync::Arc};
+use std::{
+    fmt,
+    sync::{Arc, Mutex, Weak},
+};
 
 #[derive(Clone)]
-pub struct PreparedAuthentication(Arc<Prepared>);
+pub struct PreparedAuthentication(Arc<Prepared>, Arc<dyn SystemAccessControl>);
 
 struct Prepared {
     methods: Vec<Method>,
@@ -45,8 +54,16 @@ struct Prepared {
     fixed_https: bool,
     insecure_mapping: UserMapping,
     password_mapping: UserMapping,
-    passwords: Vec<Snapshot<PasswordStore>>,
+    passwords: Vec<PreparedPassword>,
+    jwt: Option<(JwtAuthenticator, UserMapping)>,
     groups: Option<Snapshot<Groups>>,
+    // Prepared before the listener starts. Only the running role owns the file service.
+    active_files: Mutex<Weak<FileTasks>>,
+}
+
+enum PreparedPassword {
+    File(Arc<Snapshot<PasswordStore>>),
+    Ldap(Box<crate::config::LdapConfig>),
 }
 
 impl fmt::Debug for PreparedAuthentication {
@@ -57,13 +74,23 @@ impl fmt::Debug for PreparedAuthentication {
     }
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum AuthenticationSource {
     Methods,
     Password(usize),
     Groups,
-    InsecureMapping,
-    PasswordMapping,
+    InsecureMapping(MappingError),
+    PasswordMapping(MappingError),
+    JwtKey,
+    JwtMapping(MappingError),
+}
+
+fn mapping_failure(
+    source: fn(MappingError) -> AuthenticationSource,
+    error: MappingError,
+) -> (AuthenticationSource, String) {
+    let message = error.to_string();
+    (source(error), message)
 }
 
 impl PreparedAuthentication {
@@ -84,6 +111,18 @@ impl PreparedAuthentication {
                 "expected an ordered list of authentication methods".into(),
             ));
         }
+        if config.https_methods.contains(&Method::Jwt) && config.jwt.is_none() {
+            return Err((JwtKey, "JWT requires verification keys".into()));
+        }
+        let jwt = config
+            .jwt
+            .map(|mut config| {
+                let mapping = UserMapping::prepare(std::mem::take(&mut config.mapping))
+                    .map_err(|e| mapping_failure(JwtMapping, e))?;
+                let jwt = JwtAuthenticator::prepare(config).map_err(|e| (JwtKey, e))?;
+                Ok((jwt, mapping))
+            })
+            .transpose()?;
         let password = config.https_methods.contains(&Method::Password);
         if password && config.passwords.is_empty() {
             return Err((Methods, "PASSWORD requires a password authenticator".into()));
@@ -93,9 +132,14 @@ impl PreparedAuthentication {
                 .passwords
                 .into_iter()
                 .enumerate()
-                .map(|(i, file)| {
-                    Snapshot::prepare(file.refresh, move || PasswordStore::load(&file))
-                        .map_err(|e| (Password(i), e))
+                .map(|(i, file)| match file {
+                    crate::config::PasswordConfig::File(file) => {
+                        Snapshot::prepare(file.refresh, move || PasswordStore::load(&file))
+                            .map(Arc::new)
+                            .map(PreparedPassword::File)
+                            .map_err(|e| (Password(i), e))
+                    }
+                    crate::config::PasswordConfig::Ldap(ldap) => Ok(PreparedPassword::Ldap(ldap)),
                 })
                 .collect::<Result<_, _>>()?
         } else {
@@ -107,18 +151,36 @@ impl PreparedAuthentication {
                 Snapshot::prepare(file.refresh, move || load_groups(&file)).map_err(|e| (Groups, e))
             })
             .transpose()?;
-        Ok(Self(Arc::new(Prepared {
-            methods: config.https_methods,
-            allow_http: config.allow_insecure_http,
-            fixed: config.management_user,
-            fixed_https: config.management_https,
-            insecure_mapping: UserMapping::prepare(config.insecure_mapping)
-                .map_err(|e| (InsecureMapping, e))?,
-            password_mapping: UserMapping::prepare(config.password_mapping)
-                .map_err(|e| (PasswordMapping, e))?,
-            passwords,
-            groups,
-        })))
+        Ok(Self(
+            Arc::new(Prepared {
+                methods: config.https_methods,
+                allow_http: config.allow_insecure_http,
+                fixed: config.management_user,
+                fixed_https: config.management_https,
+                insecure_mapping: UserMapping::prepare(config.insecure_mapping)
+                    .map_err(|e| mapping_failure(InsecureMapping, e))?,
+                password_mapping: UserMapping::prepare(config.password_mapping)
+                    .map_err(|e| mapping_failure(PasswordMapping, e))?,
+                passwords,
+                jwt,
+                groups,
+                active_files: Mutex::default(),
+            }),
+            Arc::new(novarocks_access_control_rules::DefaultSystemAccessControl),
+        ))
+    }
+
+    pub fn with_access_control(mut self, policy: Arc<dyn SystemAccessControl>) -> Self {
+        self.1 = policy;
+        self
+    }
+
+    /// The role owns this future before any listener or periodic work exists.
+    pub async fn initialize(&self) -> Result<(), String> {
+        if let Some((jwt, _)) = &self.0.jwt {
+            jwt.initialize().await?;
+        }
+        Ok(())
     }
 
     pub fn start(&self, threads: usize) -> Result<Arc<RoleAuthentication>, String> {
@@ -130,23 +192,110 @@ impl PreparedAuthentication {
         threads: usize,
         observation: Option<novarocks_memory::LaneShards>,
     ) -> Result<Arc<RoleAuthentication>, String> {
-        let pool = (!self.0.passwords.is_empty())
+        if self.0.jwt.as_ref().is_some_and(|(jwt, _)| !jwt.ready()) {
+            return Err("Initial JWKS fetch has not succeeded".into());
+        }
+        let has_file = self
+            .0
+            .passwords
+            .iter()
+            .any(|item| matches!(item, PreparedPassword::File(_)));
+        let pool = has_file
             .then(|| ComputePool::with_observation(threads, observation.clone()))
             .transpose()?;
+        let cache_key = hmac::Key::new(hmac::HMAC_SHA256, &rand::random::<[u8; 32]>());
+        let mut permits = None;
+        let passwords = self
+            .0
+            .passwords
+            .iter()
+            .map(|item| match item {
+                PreparedPassword::File(file) => PasswordAuthenticator::File(file.clone()),
+                PreparedPassword::Ldap(config) => {
+                    // Airlift 451's default synchronous HTTP thread count, shared by the role.
+                    let permits =
+                        permits.get_or_insert_with(|| Arc::new(tokio::sync::Semaphore::new(200)));
+                    PasswordAuthenticator::Ldap(Box::new(LdapAuthenticator::new(
+                        (**config).clone(),
+                        cache_key.clone(),
+                        permits.clone(),
+                    )))
+                }
+            })
+            .collect();
+        let files = Arc::new(FileTasks::with_observation(observation));
+        *self.0.active_files.lock().expect("group file service") = Arc::downgrade(&files);
         Ok(Arc::new(RoleAuthentication {
             config: self.0.clone(),
+            policy: self.1.clone(),
+            passwords,
+            permits,
             pool,
-            files: Arc::new(FileTasks::with_observation(observation)),
-            cache_key: hmac::Key::new(hmac::HMAC_SHA256, &rand::random::<[u8; 32]>()),
+            files,
+            cache_key,
         }))
     }
 }
 
+struct GroupSnapshot(Option<Arc<Groups>>);
+
+impl GroupSnapshot {
+    fn subject(&self, name: &str) -> Result<AccessSubject, &'static str> {
+        let groups = self
+            .0
+            .as_ref()
+            .and_then(|groups| groups.get(name))
+            .into_iter()
+            .flatten()
+            .cloned()
+            .collect();
+        AccessSubject::new(name, groups)
+    }
+}
+
+impl Prepared {
+    async fn group_snapshot(&self, files: &FileTasks) -> Result<GroupSnapshot, Error> {
+        Ok(GroupSnapshot(match &self.groups {
+            None => None,
+            Some(file) => Some(file.current(files).await?),
+        }))
+    }
+}
+
+#[async_trait::async_trait]
+impl UserGroups for PreparedAuthentication {
+    async fn subject(&self, user: &str) -> AccessResult<AccessSubject> {
+        let unavailable = || AccessError::SourceUnavailable("User group source unavailable".into());
+        let files = self
+            .0
+            .active_files
+            .lock()
+            .expect("group file service")
+            .upgrade()
+            .ok_or_else(unavailable)?;
+        self.0
+            .group_snapshot(&files)
+            .await
+            .map_err(|_| unavailable())?
+            .subject(user)
+            .map_err(|reason| AccessError::Denied(reason.into()))
+    }
+}
+
+enum PasswordAuthenticator {
+    File(Arc<Snapshot<PasswordStore>>),
+    Ldap(Box<LdapAuthenticator>),
+}
+
+// Design: ADR-0357 (docs/adr/ADR-0357-own-directory-logins-and-verification-keys-per-role.md)
 // Design: ADR-0334 (docs/adr/ADR-0334-authenticate-http-requests-and-freeze-statement-identities.md)
 pub struct RoleAuthentication {
     config: Arc<Prepared>,
+    policy: Arc<dyn SystemAccessControl>,
     files: Arc<FileTasks>,
     pool: Option<ComputePool>,
+    passwords: Vec<PasswordAuthenticator>,
+    permits: Option<Arc<tokio::sync::Semaphore>>,
     cache_key: hmac::Key,
 }
 
@@ -155,34 +304,94 @@ impl RoleAuthentication {
         self.files.clone()
     }
 
+    pub fn next_refresh(&self) -> Option<tokio::time::Instant> {
+        self.config.jwt.as_ref()?.0.next_refresh()
+    }
+
+    pub async fn refresh_keys(&self) -> crate::RefreshStatus {
+        let (jwt, _) = self.config.jwt.as_ref().expect("scheduled JWT refresh");
+        // Failed attempts retain the published set and schedule the next attempt.
+        let _ = jwt.refresh().await;
+        jwt.refresh_status().expect("completed remote key refresh")
+    }
+
+    pub fn stop(&self) {
+        if let Some(permits) = &self.permits {
+            permits.close();
+        }
+        for item in &self.passwords {
+            if let PasswordAuthenticator::Ldap(ldap) = item {
+                ldap.stop();
+            }
+        }
+    }
+
     pub async fn shutdown(&self) {
+        {
+            let mut files = self.config.active_files.lock().expect("group file service");
+            if files.ptr_eq(&Arc::downgrade(&self.files)) {
+                *files = Weak::new();
+            }
+        }
+        self.stop();
+        for item in &self.passwords {
+            if let PasswordAuthenticator::Ldap(ldap) = item {
+                ldap.shutdown().await;
+            }
+        }
         if let Some(pool) = &self.pool {
             pool.shutdown().await
         }
         self.files.shutdown().await
     }
 
-    async fn password_matches(&self, user: &str, password: &SecretValue) -> Result<bool, Error> {
-        let pool = self.pool.as_ref().ok_or(Error::Unavailable)?;
-        for file in &self.config.passwords {
-            let store = file.current(&self.files).await?;
-            if store.verify(user, password, &self.cache_key, pool).await? {
-                return Ok(true);
+    async fn password_user(
+        &self,
+        user: &str,
+        password: &SecretValue,
+        attempted: &[Method],
+    ) -> Result<Option<String>, Error> {
+        for item in &self.passwords {
+            let accepted = match item {
+                PasswordAuthenticator::File(file) => {
+                    let pool = self.pool.as_ref().ok_or(Error::Unavailable)?;
+                    let store = file.current(&self.files).await?;
+                    store.verify(user, password, &self.cache_key, pool).await?
+                }
+                PasswordAuthenticator::Ldap(ldap) => {
+                    match ldap.authenticate(user, password).await {
+                        DirectoryResult::Accept => true,
+                        DirectoryResult::Reject => false,
+                        DirectoryResult::DirectoryFailure => {
+                            return Err(Error::Unauthorized(Challenges::for_methods(attempted)));
+                        }
+                        DirectoryResult::LocalUnavailable => return Err(Error::Unavailable),
+                    }
+                }
+            };
+            if accepted && let Some(mapped) = self.config.password_mapping.apply(user) {
+                return Ok(Some(mapped));
             }
         }
-        Ok(false)
+        Ok(None)
     }
 
     async fn authorize(
         &self,
         headers: &HeaderMap,
         secure: bool,
+        purpose: IdentityUse,
         method: Method,
         principal: &str,
         mapped_user: String,
     ) -> Result<RequestIdentity, Error> {
-        let mut original = header(headers, "x-trino-original-user")?;
-        let mut requested = header(headers, "x-trino-user")?;
+        let denied = if secure {
+            Error::Unauthorized(Challenges::for_methods(&self.config.methods))
+        } else {
+            Error::Unauthorized(Challenges::Basic)
+        };
+        let mut original = header(headers, "x-trino-original-user", denied)?;
+        let mut requested = header(headers, "x-trino-user", denied)?;
         if method == Method::Password {
             let echo = if original.is_some() {
                 &mut original
@@ -195,20 +404,48 @@ impl RoleAuthentication {
         }
         let user = requested.unwrap_or(&mapped_user);
         let original = original.unwrap_or(user);
-        if original != mapped_user || user != original {
-            return Err(Error::PermissionDenied);
-        }
-        let groups = match &self.config.groups {
-            None => vec![],
-            Some(file) => file
-                .current(&self.files)
-                .await?
-                .get(user)
-                .into_iter()
-                .flatten()
-                .cloned()
-                .collect(),
+        let group_snapshot = self.config.group_snapshot(&self.files).await?;
+        let subject = |name: &str| {
+            group_snapshot
+                .subject(name)
+                .map_err(|_| Error::PermissionDenied)
         };
+        let check = async |actor: &AccessSubject, action: SystemAction| {
+            self.policy
+                .check_system(actor, &action)
+                .await
+                .map_err(|e| match e {
+                    AccessError::Denied(_) => Error::PermissionDenied,
+                    AccessError::SourceUnavailable(_) | AccessError::NotSupported(_) => {
+                        Error::Unavailable
+                    }
+                })
+        };
+        let mapped = subject(&mapped_user)?;
+        let set = |name: &str| SystemAction::SetUser {
+            principal: principal.into(),
+            user: name.into(),
+        };
+        check(&mapped, set(original)).await?;
+        if original != mapped_user {
+            check(&mapped, SystemAction::Impersonate(original.into())).await?;
+        }
+        if original != user {
+            let actor = subject(original)?;
+            check(&actor, set(user)).await?;
+            check(&actor, SystemAction::Impersonate(user.into())).await?;
+        }
+        let effective = subject(user)?;
+        match purpose {
+            IdentityUse::Statement => {}
+            IdentityUse::ManagementRead => {
+                check(&effective, SystemAction::ReadSystemInformation).await?
+            }
+            IdentityUse::ManagementWrite => {
+                check(&effective, SystemAction::WriteSystemInformation).await?
+            }
+        }
+        let groups = effective.groups().to_vec();
         Ok(RequestIdentity {
             principal: principal.into(),
             original_user: original.into(),
@@ -223,6 +460,10 @@ impl RoleAuthentication {
 
 #[async_trait::async_trait]
 impl Authenticator for RoleAuthentication {
+    fn access_control(&self) -> Arc<dyn SystemAccessControl> {
+        Arc::clone(&self.policy)
+    }
+
     async fn authenticate(
         &self,
         headers: &HeaderMap,
@@ -230,12 +471,19 @@ impl Authenticator for RoleAuthentication {
         purpose: IdentityUse,
     ) -> Result<RequestIdentity, Error> {
         let config = &self.config;
-        if purpose == IdentityUse::ManagementRead
+        if purpose != IdentityUse::Statement
             && (!secure || config.fixed_https)
             && let Some(user) = &config.fixed
         {
             return self
-                .authorize(headers, secure, Method::FixedManagement, user, user.clone())
+                .authorize(
+                    headers,
+                    secure,
+                    purpose,
+                    Method::FixedManagement,
+                    user,
+                    user.clone(),
+                )
                 .await;
         }
         let methods = if secure {
@@ -245,81 +493,165 @@ impl Authenticator for RoleAuthentication {
         } else {
             return Err(Error::Disabled);
         };
-        let basic = basic(headers)?;
-        for &method in methods {
+        let denied = Error::Unauthorized(Challenges::for_methods(methods));
+        let auth = header(headers, "authorization", denied)?.and_then(|v| v.split_once(' '));
+        let credential = |name: &str| {
+            auth.filter(|(scheme, _)| scheme.eq_ignore_ascii_case(name))
+                .map(|(_, value)| value.trim())
+        };
+        let basic = credential("Basic")
+            .map(|data| basic(data, denied))
+            .transpose()?;
+        for (index, &method) in methods.iter().enumerate() {
+            let jwt_principal;
             let (principal, mapped) = match method {
                 Method::Insecure => {
-                    let principal = match &basic {
-                        Some((user, None)) => user.as_str(),
-                        Some((_, Some(_))) => continue,
-                        None => match header(headers, "x-trino-original-user")?
-                            .or(header(headers, "x-trino-user")?)
-                        {
-                            Some(user) => user,
-                            None => continue,
-                        },
-                    };
+                    let principal =
+                        match &basic {
+                            Some((user, None)) => user.as_str(),
+                            Some((_, Some(_))) => continue,
+                            None => match header(headers, "x-trino-original-user", denied)?
+                                .or(header(headers, "x-trino-user", denied)?)
+                            {
+                                Some(user) => user,
+                                None => continue,
+                            },
+                        };
                     (principal, config.insecure_mapping.apply(principal))
                 }
                 Method::Password => {
                     let Some((user, Some(password))) = &basic else {
                         continue;
                     };
-                    if !self.password_matches(user, password).await? {
+                    (
+                        user.as_str(),
+                        self.password_user(user, password, &methods[..=index])
+                            .await?,
+                    )
+                }
+                Method::Jwt => {
+                    let Some(token) = credential("Bearer") else {
                         continue;
-                    }
-                    (user.as_str(), config.password_mapping.apply(user))
+                    };
+                    let (jwt, mapping) = config.jwt.as_ref().ok_or(Error::Unavailable)?;
+                    let Some(user) = jwt.authenticate(token, &self.files).await? else {
+                        continue;
+                    };
+                    jwt_principal = user;
+                    (jwt_principal.as_str(), mapping.apply(&jwt_principal))
                 }
                 Method::FixedManagement => return Err(Error::Unavailable),
             };
             if let Some(mapped) = mapped {
                 return self
-                    .authorize(headers, secure, method, principal, mapped)
+                    .authorize(headers, secure, purpose, method, principal, mapped)
                     .await;
             }
         }
-        Err(Error::Unauthorized)
+        Err(denied)
     }
 }
 
-fn header<'a>(headers: &'a HeaderMap, key: &str) -> Result<Option<&'a str>, Error> {
+fn header<'a>(headers: &'a HeaderMap, key: &str, denied: Error) -> Result<Option<&'a str>, Error> {
     let mut values = headers.get_all(key).iter();
     let value = values.next();
     if values.next().is_some() {
-        return Err(Error::Unauthorized);
+        return Err(denied);
     }
     Ok(value
-        .map(|v| v.to_str().map_err(|_| Error::Unauthorized))
+        .map(|v| v.to_str().map_err(|_| denied))
         .transpose()?
         .filter(|s| !s.is_empty()))
 }
 
-fn basic(headers: &HeaderMap) -> Result<Option<(String, Option<SecretValue>)>, Error> {
-    let Some((scheme, data)) =
-        header(headers, "authorization")?.and_then(|value| value.split_once(' '))
-    else {
-        return Ok(None);
-    };
-    if !scheme.eq_ignore_ascii_case("basic") {
-        return Ok(None);
-    }
+fn basic(data: &str, denied: Error) -> Result<(String, Option<SecretValue>), Error> {
     const BASIC: GeneralPurpose = GeneralPurpose::new(
         &alphabet::STANDARD,
         base64::engine::general_purpose::PAD
             .with_decode_padding_mode(DecodePaddingMode::Indifferent),
     );
-    let decoded = BASIC.decode(data.trim()).map_err(|_| Error::Unauthorized)?;
+    let decoded = BASIC.decode(data.trim()).map_err(|_| denied)?;
     let mut parts = decoded.splitn(2, |b| *b == b':');
-    let user = parts
-        .next()
-        .filter(|u| !u.is_empty())
-        .ok_or(Error::Unauthorized)?;
+    let user = parts.next().filter(|u| !u.is_empty()).ok_or(denied)?;
     let password = parts
         .next()
         .filter(|v| !v.is_empty())
         .map(|v| SecretValue::new(v.iter().copied().map(char::from).collect::<String>()));
-    Ok(Some((
-        user.iter().copied().map(char::from).collect(),
-        password,
-    )))
+    Ok((user.iter().copied().map(char::from).collect(), password))
+}
+
+#[cfg(test)]
+#[tokio::test]
+async fn jwt_login_progresses_with_the_only_password_worker_occupied() {
+    use crate::config::{JwtConfig, JwtKeySource, Mapping, PasswordFile};
+    use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD as url};
+    use std::time::Duration;
+    let dir = tempfile::tempdir().unwrap();
+    let secret = [42; 32];
+    let key = dir.path().join("key");
+    let file = dir.path().join("passwords");
+    std::fs::write(&key, STANDARD.encode(secret)).unwrap();
+    std::fs::write(
+        &file,
+        "alice:$2y$10$BqTb8hScP5DfcpmHo5PeyugxHz5Ky/qf3wrpD7SNm8sWuA3VlGqsa\n",
+    )
+    .unwrap();
+    let role = PreparedAuthentication::prepare(AuthenticationConfig {
+        https_methods: vec![Method::Password, Method::Jwt],
+        allow_insecure_http: false,
+        management_user: None,
+        management_https: false,
+        insecure_mapping: Mapping::Identity,
+        password_mapping: Mapping::Identity,
+        passwords: vec![
+            PasswordFile {
+                path: file,
+                refresh: Duration::from_secs(30),
+                cache_size: 1,
+            }
+            .into(),
+        ],
+        jwt: Some(JwtConfig {
+            key: JwtKeySource::Static(key),
+            required_issuer: None,
+            required_audience: None,
+            principal_field: "sub".into(),
+            mapping: Mapping::Identity,
+        }),
+        groups: None,
+    })
+    .unwrap()
+    .start(1)
+    .unwrap();
+    let (started, ready) = tokio::sync::oneshot::channel();
+    let (release, blocked) = std::sync::mpsc::channel();
+    let busy = role.pool.as_ref().unwrap().run(move || {
+        started.send(()).unwrap();
+        blocked.recv_timeout(Duration::from_secs(5))
+    });
+    let login = async {
+        ready.await.unwrap();
+        let data = format!(
+            "{}.{}",
+            url.encode(br#"{"alg":"HS256"}"#),
+            url.encode(br#"{"sub":"alice"}"#)
+        );
+        let signature = hmac::sign(&hmac::Key::new(hmac::HMAC_SHA256, &secret), data.as_bytes());
+        let mut headers = HeaderMap::new();
+        headers.insert(
+            "authorization",
+            format!("Bearer {data}.{}", url.encode(signature))
+                .parse()
+                .unwrap(),
+        );
+        let id = role
+            .authenticate(&headers, true, IdentityUse::Statement)
+            .await
+            .unwrap();
+        release.send(()).unwrap();
+        assert_eq!(id.method, Method::Jwt);
+    };
+    let (work, ()) = tokio::join!(busy, login);
+    work.unwrap().unwrap();
+    role.shutdown().await;
 }

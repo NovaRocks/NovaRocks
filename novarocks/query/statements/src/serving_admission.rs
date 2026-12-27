@@ -54,8 +54,7 @@ impl CoordinatorServingState {
         match self {
             Self::Starting => "inactive",
             Self::Ready => "active",
-            Self::Draining => "draining",
-            Self::Stopping => "shutting_down",
+            Self::Draining | Self::Stopping => "shutting_down",
         }
     }
 }
@@ -175,12 +174,19 @@ impl CoordinatorServingAdmission {
 
     /// Atomically closes session admission and fixes the first drain deadline.
     pub fn begin_drain(&self, timeout: Duration) -> CoordinatorServingState {
+        self.begin_drain_at(SystemTime::now(), timeout)
+    }
+
+    pub fn begin_drain_at(
+        &self,
+        started: SystemTime,
+        timeout: Duration,
+    ) -> CoordinatorServingState {
         let mut inner = self
             .inner
             .lock()
             .expect("coordinator serving admission lock poisoned");
         if inner.phase.state == CoordinatorServingState::Ready {
-            let started = SystemTime::now();
             inner.phase.state = CoordinatorServingState::Draining;
             inner.drain_started_at = Some(started);
             inner.drain_deadline = Some(started + timeout);

@@ -17,31 +17,33 @@
 
 //! Stateful materialized-view analysis adapter.
 
-use crate::mv::domain::analysis::{MvAnalysis, prepare_mv_select_for_catalog_provider};
+use crate::mv::domain::analysis::{MvAnalysis, prepare_mv_select_for_catalog_connector};
 
-/// Analyze an MV SELECT against an already-admitted query-local table provider.
+/// Analyze an MV SELECT against an already-admitted query-local table connector.
 ///
-/// The provider is built by the query-assembly owner that admitted the
+/// The connector is built by the query-assembly owner that admitted the
 /// request: the request-local catalog snapshot, the exact connector control
 /// lease, and the catalog-application admission gate are all frozen into it
 /// before analysis starts. This adapter contributes MV SELECT preparation and
 /// analysis only; it never acquires catalog or connector authority itself.
-pub fn analyze_mv_select_with_provider(
+pub fn analyze_mv_select_with_connector(
     current_catalog: Option<&str>,
-    provider: &dyn novarocks_sql::planning::catalog::PlannerTableProvider,
+    connector: &dyn novarocks_sql::planning::catalog::PlannerTableProvider,
     current_database: &str,
     query: &novarocks_sql_parser::ast::Query,
+    subject: novarocks_sql::compiler::CheckSubject,
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     control: novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<MvAnalysis, novarocks_sql::compiler::SqlCompileError> {
-    let catalog = novarocks_sql::compiler::SqlPlannerTableSnapshot::new(provider);
+    let catalog = novarocks_sql::compiler::SqlPlannerTableSnapshot::new(connector);
     analyze_mv_select_with_captured_catalog(
         current_catalog,
         &catalog,
         current_database,
         query,
+        subject,
         functions,
         sealed_functions,
         constant_policy,
@@ -50,20 +52,24 @@ pub fn analyze_mv_select_with_provider(
 }
 
 /// Pure analysis against the caller's already captured catalog. No lookup can
-/// obtain live Provider metadata while this author runs on the closed CPU.
+/// obtain live Connector metadata while this author runs on the closed CPU.
 pub(crate) fn analyze_mv_select_with_captured_catalog(
     current_catalog: Option<&str>,
     catalog: &dyn novarocks_sql::compiler::SqlCatalogSnapshot,
     current_database: &str,
     query: &novarocks_sql_parser::ast::Query,
+    subject: novarocks_sql::compiler::CheckSubject,
     functions: &dyn novarocks_sql::compiler::SqlFunctionCatalog,
     sealed_functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     constant_policy: novarocks_functions::ConstantValidation,
     control: novarocks_sql::compiler::SqlCompileControl,
 ) -> Result<MvAnalysis, novarocks_sql::compiler::SqlCompileError> {
     let prepared =
-        prepare_mv_select_for_catalog_provider(query, current_catalog, current_database)?;
-    let refresh_input = novarocks_sql::compiler::analyze_mv_refresh_input(
+        prepare_mv_select_for_catalog_connector(query, current_catalog, current_database)?;
+    let novarocks_sql::compiler::SqlMvDefinitionAnalysis {
+        refresh_input,
+        access,
+    } = novarocks_sql::compiler::analyze_mv_refresh_input(
         novarocks_sql::compiler::SqlMvRefreshAnalysisContext {
             query: Box::new(prepared.query_for_analysis().clone()),
             current_database: current_database.to_string(),
@@ -72,6 +78,7 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
             sealed_functions,
             constant_policy,
             control,
+            subject,
         },
     )?;
     let output_columns = refresh_input.analysis_facts().output_columns;
@@ -79,12 +86,13 @@ pub(crate) fn analyze_mv_select_with_captured_catalog(
         resolved_refs: prepared.resolved_refs().to_vec(),
         output_columns,
         refresh_input,
+        access,
     })
 }
 
 #[cfg(test)]
 mod compile_control_tests {
-    use super::analyze_mv_select_with_provider;
+    use super::analyze_mv_select_with_connector;
     use novarocks_sql::compiler::{SqlCancellationObservation, SqlCompileControl, SqlCompileError};
     use std::sync::Arc;
 
@@ -118,19 +126,22 @@ mod compile_control_tests {
             ),
         )
         .unwrap();
-        let provider = NoLookupAfterControl;
+        let connector = NoLookupAfterControl;
         for deadline in [false, true] {
             let control = SqlCompileControl::new(
                 deadline.then(std::time::Instant::now),
                 Arc::new(Cancelled(!deadline)),
             );
-            let result = analyze_mv_select_with_provider(
+            use crate::fixtures::functions::{Aggregate, installed};
+            let sealed = installed(&[&Aggregate]);
+            let result = analyze_mv_select_with_connector(
                 Some("default_catalog"),
-                &provider,
+                &connector,
                 "default_db",
                 &query,
-                novarocks_sql::compiler::builtin_sql_function_catalog(),
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                novarocks_sql::compiler::CheckSubject::Statement,
+                sealed.metadata(),
+                sealed.clone(),
                 crate::application::test_constant_policy(),
                 control,
             );
@@ -197,13 +208,16 @@ mod captured_create_analysis_tests {
         .unwrap();
         let fact = CatalogRelationFact::resolved(need, table.into_resolved_table()).unwrap();
         let captured = preparation.capture(&[fact]).unwrap();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         let analysis = analyze_mv_select_with_captured_catalog(
             Some("ice"),
             &captured,
             "sales",
             &query,
-            novarocks_sql::compiler::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::CheckSubject::Statement,
+            sealed.metadata(),
+            sealed.clone(),
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
         )

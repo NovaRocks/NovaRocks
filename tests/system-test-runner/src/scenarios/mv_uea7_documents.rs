@@ -35,6 +35,97 @@ use std::time::{Duration, Instant};
 use wire::{Graph, Marker, RECORD, ROOT, Record, Version};
 
 const NS: &str = "ns";
+
+pub(super) fn install_document_diagnostics(
+    root: &Path,
+    launch: &mut ScenarioLaunchConfig,
+) -> Result<()> {
+    // Use the existing FE file-log owner, isolated under this scenario's
+    // collected artifacts. Public SQL errors never carry document keys.
+    let diagnostics = root.join("connector-diagnostics");
+    fs::create_dir_all(&diagnostics)?;
+    let path = diagnostics
+        .canonicalize()?
+        .join("mv-document-consistent.log");
+    launch.config_overlay.set(
+        RoleTarget::Fe,
+        RoleFile::Config,
+        "log.path",
+        path.to_string_lossy().into_owned(),
+    );
+    Ok(())
+}
+
+pub(super) struct DocumentDiagnostics {
+    diagnostic_path: PathBuf,
+    prior_diagnostics: String,
+}
+
+impl DocumentDiagnostics {
+    pub(super) fn capture(context: &ScenarioContext) -> Result<Self> {
+        let diagnostic_path = context
+            .scenario_root()
+            .join("connector-diagnostics/mv-document-consistent.log");
+        let prior_diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
+            format!("read original FE warning log {}", diagnostic_path.display())
+        })?;
+        Ok(Self {
+            diagnostic_path,
+            prior_diagnostics,
+        })
+    }
+
+    pub(super) fn require_corruption(
+        self,
+        context: &mut ScenarioContext,
+        failure: &StatementFailure,
+        key: &str,
+        case: &str,
+    ) -> Result<()> {
+        let Self {
+            diagnostic_path,
+            prior_diagnostics,
+        } = self;
+        let public = mv_public_error(failure)?;
+        ensure!(
+            public.error_code == 0
+                && public.error_name == "GENERIC_USER_ERROR"
+                && public.error_type == "USER_ERROR",
+            "document corruption changed its original Data failure: {public:?}"
+        );
+        let error = &public.message;
+        context.action(format!("corruption {case} rejected: {error}"));
+        ensure!(
+            error.contains("[query.execution.invalid_data]") && !error.contains("novarocks.doc."),
+            "current corruption lost its public invalid-data category or exposed a private document key: {error}"
+        );
+        let diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
+            format!("read original FE warning log {}", diagnostic_path.display())
+        })?;
+        let current = diagnostics
+            .strip_prefix(&prior_diagnostics)
+            .context("original FE warning log rotated during one corruption request")?;
+        let exact_key = format!("document_key={key:?}");
+        ensure!(
+            current.lines().any(|line| {
+                line.contains("Iceberg keyed document corruption")
+                    && line.split_whitespace().any(|field| field == exact_key)
+                    && [
+                        "connector_kind=CorruptData",
+                        "failure_class=Data",
+                        "failure_domain=4",
+                        "failure_code=9",
+                    ]
+                    .iter()
+                    .all(|expected| line.split_whitespace().any(|field| field == *expected))
+            }),
+            "current corruption lost its exact original document key or typed Connector corruption fact in {}",
+            diagnostic_path.display()
+        );
+        Ok(())
+    }
+}
+
 #[derive(Clone, Copy)]
 enum Kind {
     Expiry,
@@ -72,10 +163,19 @@ impl Scenario for Documents {
 
     fn declaration(&self) -> ScenarioDeclaration {
         ScenarioDeclaration::container(file!())
-            .with_fixture(ScenarioFixture::PrivateRest)
+            .with_fixture(match self.kind {
+                Kind::Expiry => ScenarioFixture::PrivateRestWithSpark,
+                Kind::Consistent => ScenarioFixture::PrivateAggregateRest,
+                Kind::Keyed => ScenarioFixture::PrivateRest,
+            })
+            .with_programs(if matches!(self.kind, Kind::Expiry) {
+                &["python3"]
+            } else {
+                &[]
+            })
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the selected document publication phase",
             ))
@@ -92,22 +192,14 @@ impl Scenario for Documents {
         true
     }
     fn launch_config_until(&self, root: &Path, deadline: Instant) -> Result<ScenarioLaunchConfig> {
-        let (fixture, mut launch) =
-            ManagedMvRestFixture::start_recorded(root, self.catalog(), deadline)?;
+        let start = match self.kind {
+            Kind::Expiry => ManagedMvRestFixture::start_with_spark_unbound,
+            Kind::Consistent => ManagedMvRestFixture::start_with_selected_storage,
+            Kind::Keyed => ManagedMvRestFixture::start_unbound,
+        };
+        let (fixture, mut launch) = start(root, deadline)?.launch_recorded(root, self.catalog())?;
         if matches!(self.kind, Kind::Consistent) {
-            // Use the existing FE file-log owner, isolated under this scenario's
-            // collected artifacts. Public SQL errors never carry document keys.
-            let diagnostics = root.join("provider-diagnostics");
-            fs::create_dir_all(&diagnostics)?;
-            let path = diagnostics
-                .canonicalize()?
-                .join("mv-document-consistent.log");
-            launch.config_overlay.set(
-                RoleTarget::Fe,
-                RoleFile::Config,
-                "log.path",
-                path.to_string_lossy().into_owned(),
-            );
+            install_document_diagnostics(root, &mut launch)?;
         }
         let mut slot = self
             .fixture
@@ -148,6 +240,9 @@ impl Scenario for Documents {
                 barrier.then(|| root.join(token)).as_deref(),
             ));
         }
+        if matches!(self.kind, Kind::Consistent) {
+            grants.push(control_plan::index_first(root, "document-consistent")?);
+        }
         let launch = if grants.is_empty() {
             FeLaunchIntent::Ordinary
         } else {
@@ -156,8 +251,31 @@ impl Scenario for Documents {
         control_plan::plan(cluster_size, deadline, vec![launch]).map(Some)
     }
     fn run(&self, context: &mut ScenarioContext) -> Result<()> {
+        if matches!(self.kind, Kind::Consistent) {
+            control_plan::before_first_scan(context, "document-consistent", |context| {
+                self.run_documents(context)
+            })
+        } else {
+            self.run_documents(context)
+        }
+    }
+    fn teardown(&self) -> Result<()> {
+        if let Some(mut fixture) = self
+            .fixture
+            .lock()
+            .map_err(|_| anyhow::anyhow!("MV document fixture lock poisoned"))?
+            .take()
+        {
+            fixture.shutdown()?;
+        }
+        Ok(())
+    }
+}
+
+impl Documents {
+    fn run_documents(&self, context: &mut ScenarioContext) -> Result<()> {
         require_three_backends(context)?;
-        let (rest, workspace, env) = {
+        let (rest, spark) = {
             let fixture = self
                 .fixture
                 .lock()
@@ -165,8 +283,14 @@ impl Scenario for Documents {
             let f = fixture.as_ref().context("document fixture missing")?;
             (
                 f.rest_uri().to_owned(),
-                f.rest_fixture().workspace_root().to_owned(),
-                f.rest_fixture().runtime_env_file()?,
+                if matches!(self.kind, Kind::Expiry) {
+                    Some((
+                        f.rest_fixture()?.workspace_root().to_owned(),
+                        f.rest_fixture()?.runtime_env_file()?,
+                    ))
+                } else {
+                    None
+                },
             )
         };
         let catalog = self.catalog();
@@ -192,22 +316,14 @@ impl Scenario for Documents {
             "INSERT INTO orders VALUES (1, 10), (2, 20)",
         )?;
         match self.kind {
-            Kind::Expiry => run_expiry(context, &mut conn, catalog, &rest, &workspace, &env)?,
+            Kind::Expiry => {
+                let (workspace, env) = spark.context("missing Spark inputs")?;
+                run_expiry(context, &mut conn, catalog, &rest, &workspace, &env)?;
+            }
             Kind::Consistent => self.run_consistent(context, &mut conn, catalog, &rest)?,
             Kind::Keyed => run_keyed(context, &mut conn, &rest)?,
         }
         drop(conn);
-        Ok(())
-    }
-    fn teardown(&self) -> Result<()> {
-        if let Some(mut fixture) = self
-            .fixture
-            .lock()
-            .map_err(|_| anyhow::anyhow!("document fixture lock poisoned"))?
-            .take()
-        {
-            fixture.shutdown()?;
-        }
         Ok(())
     }
 }
@@ -1561,52 +1677,11 @@ impl Documents {
                 )?;
             }
             let frozen = load_metadata(context, rest, NS, &storage)?;
-            let diagnostic_path = context
-                .scenario_root()
-                .join("provider-diagnostics/mv-document-consistent.log");
-            let prior_diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
-                format!("read original FE warning log {}", diagnostic_path.display())
-            })?;
+            let diagnostics = DocumentDiagnostics::capture(context)?;
             let failure = conn
                 .execute(format!("REFRESH MATERIALIZED VIEW {case}"))
                 .expect_err("corrupt current documents must refuse refresh");
-            let public = mv_public_error(&failure)?;
-            ensure!(
-                public.error_code == 0
-                    && public.error_name == "GENERIC_USER_ERROR"
-                    && public.error_type == "USER_ERROR",
-                "document corruption changed its original Data failure: {public:?}"
-            );
-            let error = &public.message;
-            context.action(format!("corruption {case} rejected: {error}"));
-            ensure!(
-                error.contains("[query.execution.invalid_data]")
-                    && !error.contains("novarocks.doc."),
-                "current corruption lost its public invalid-data category or exposed a private document key: {error}"
-            );
-            let diagnostics = fs::read_to_string(&diagnostic_path).with_context(|| {
-                format!("read original FE warning log {}", diagnostic_path.display())
-            })?;
-            let current = diagnostics
-                .strip_prefix(&prior_diagnostics)
-                .context("original FE warning log rotated during one corruption request")?;
-            let exact_key = format!("document_key={key:?}");
-            ensure!(
-                current.lines().any(|line| {
-                    line.contains("Iceberg keyed document corruption")
-                        && line.split_whitespace().any(|field| field == exact_key)
-                        && [
-                            "connector_kind=CorruptData",
-                            "failure_class=Data",
-                            "failure_domain=4",
-                            "failure_code=9",
-                        ]
-                        .iter()
-                        .all(|expected| line.split_whitespace().any(|field| field == *expected))
-                }),
-                "current corruption lost its exact original document key or typed Connector corruption fact in {}",
-                diagnostic_path.display()
-            );
+            diagnostics.require_corruption(context, &failure, &key, case)?;
             conn.execute(format!(
                 "SET SESSION {catalog}.incremental_refresh_enabled = false"
             ))?;
@@ -1791,7 +1866,46 @@ impl Documents {
             let start = self.audit()?.len();
             refresh(context, conn, "stable")?;
             if n == 0 || n == 299 {
-                self.assert_refs_since(start, &stable_storage)?;
+                let audit = self.audit()?;
+                let path = format!("/v1/namespaces/{NS}/tables/{stable_storage}");
+                let requests: Vec<_> = audit[start..]
+                    .iter()
+                    .filter(|r| r.path_and_query.split('?').next() == Some(path.as_str()))
+                    .collect();
+                let (publication, loads) = requests
+                    .iter()
+                    .position(|r| r.method == "POST")
+                    .map(|index| requests.split_at(index))
+                    .context("ordinary refresh never published S")?;
+                let full: Vec<_> = loads
+                    .iter()
+                    .filter(|r| {
+                        r.method == "GET"
+                            && (r.path_and_query == path
+                                || r.path_and_query == format!("{path}?snapshots=all"))
+                    })
+                    .collect();
+                fs::write(
+                    context
+                        .scenario_root()
+                        .join(format!("stable-refresh-{n}.json")),
+                    serde_json::to_vec_pretty(
+                        &json!({"before":publication,"publication_and_finish":loads,"full":full.len()}),
+                    )?,
+                )?;
+                ensure!(
+                    publication.iter().any(|r| r.method == "GET")
+                        && publication.iter().filter(|r| r.method == "GET").all(|r| r
+                            .path_and_query
+                            .split('?')
+                            .nth(1)
+                            .is_some_and(|q| q.split('&').any(|p| p == "snapshots=refs"))),
+                    "ordinary S reads before publication must use refs: {publication:?}"
+                );
+                ensure!(
+                    full.len() == 1 && loads.iter().filter(|r| r.method == "POST").count() == 1,
+                    "expected one maintenance observation with no candidates after the ordinary publication: {loads:?}"
+                );
             }
             if n % 25 == 0 {
                 let observed = save_graph(

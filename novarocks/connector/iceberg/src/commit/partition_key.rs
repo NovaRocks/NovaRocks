@@ -123,7 +123,7 @@ pub(crate) fn partition_layout(
         .build()
         .map_err(|error| bad_metadata(error.to_string()))?;
     let header = ConnectorEnvelopeHeader::new(
-        binding.descriptor().provider_id.clone(),
+        binding.connector_name().clone(),
         binding.catalog_handle().clone(),
         ConnectorCodecCategory::WriteLayout,
     );
@@ -148,9 +148,9 @@ pub(crate) fn layout_facts(
     draft: &ConnectorWriteLayoutRecipeDraft,
 ) -> Result<(Schema, PartitionSpec), ConnectorCodecError> {
     let binding = draft.binding();
-    let identity = &binding.descriptor().provider_id;
-    if identity.as_str() != crate::PROVIDER_ID {
-        return Err(bad_recipe("write layout belongs to another provider"));
+    let identity = binding.connector_name();
+    if identity.as_str() != crate::CONNECTOR_NAME {
+        return Err(bad_recipe("write layout belongs to another connector"));
     }
     draft
         .payload()

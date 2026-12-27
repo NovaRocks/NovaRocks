@@ -23,14 +23,15 @@ use crate::iceberg::TableUpdate;
 use crate::iceberg::spec::{PartitionSpec, Schema, SortOrder, Summary, TableMetadataBuilder};
 use bytes::Bytes;
 use novarocks_connector_api::connector::{
-    ConnectorDocumentVersion, ConnectorRequestContext, ConnectorStopOwner,
-    KeyedDocumentObservationRequest, KeyedPublication, aggregate_state_create_documents,
+    ConnectorDocumentVersion, ConnectorRequestContext, KeyedDocumentObservationRequest,
+    KeyedPublication, aggregate_state_create_documents,
 };
 use novarocks_connector_types::ConnectorCommittedVersion;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorProviderBinding,
-    ConnectorTableIdentity,
+    CatalogHandle, CatalogVersion, ConnectorDocumentFormat, ConnectorTableIdentity,
+    LocalConnectorBinding,
 };
+use novarocks_resource_api::stop::StopSource;
 
 fn storage() -> ConnectorTableObjectId {
     ConnectorTableObjectId::try_new(Bytes::from_static(b"00000000-0000-0000-0000-000000000003"))
@@ -150,9 +151,9 @@ fn advance(
 }
 
 fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
-    let binding = ConnectorProviderBinding::try_new(
-        novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-            .expect("valid static provider identity"),
+    let binding = LocalConnectorBinding::try_new(
+        novarocks_connector_types::ConnectorName::parse("iceberg")
+            .expect("valid static connector identity"),
         "test",
         [1; 16],
         "test",
@@ -161,11 +162,11 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
     KeyedDocumentObservationRequest {
         owner: binding.binding_key().clone(),
         catalog_handle: CatalogHandle::new(
-            binding.binding_key().instance_id.clone(),
+            binding.binding_key().catalog_name.clone(),
             CatalogVersion::from_bytes([2; 32]),
         ),
         target: ConnectorTableIdentity {
-            instance_id: binding.binding_key().instance_id.clone(),
+            catalog_name: binding.binding_key().catalog_name.clone(),
             namespace: "ns".into(),
             table: "__novarocks_mv_state_test".into(),
         },
@@ -173,9 +174,7 @@ fn request(metadata: &TableMetadata) -> KeyedDocumentObservationRequest {
             .unwrap(),
         context: ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            ConnectorStopOwner::default().view(),
-            1024,
-            4096,
+            StopSource::default().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap(),
@@ -323,7 +322,7 @@ fn latest_layout_is_a_retention_seed_even_without_the_named_root() {
         .get(&keys::slot_key(&latest_name().unwrap()))
         .expect("latest property");
     let (_, slot) = envelope::decode_slot(&keys::slot_key(&latest_name().unwrap()), latest)
-        .expect("exact provider latest slot");
+        .expect("exact connector latest slot");
     assert_eq!(slot.writer, Some(5));
     let removed_root = apply(
         compacted,

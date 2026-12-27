@@ -305,3 +305,67 @@ WITH RECURSIVE numbers(n) AS (
     SELECT n + 1 FROM numbers WHERE n < 5
 )
 SELECT n FROM numbers ORDER BY n;
+
+-- query 68
+SET SESSION query_max_memory = '1GB';
+
+-- query 69
+SET SESSION query_max_total_memory = '2GB';
+
+-- query 70
+-- @skip_result_check=true
+-- @result_contains=enable_dynamic_filtering
+-- @result_not_contains=query_max_memory
+-- @result_not_contains=query_max_total_memory
+SHOW SESSION;
+
+-- query 71
+WITH SESSION query_max_memory = '2GB', query_max_total_memory = '1GB' SELECT 73;
+
+-- query 72
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION query_max_memory = 1;
+
+-- query 73
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+SET SESSION query_max_total_memory = '-1B';
+
+-- query 74
+-- @expect_update_count=NULL
+RESET SESSION query_max_memory;
+
+-- query 75
+-- @expect_update_count=NULL
+RESET SESSION query_max_total_memory;
+
+-- query 76
+-- @skip_result_check=true
+-- @result_contains=query_priority	1	1	integer
+SHOW SESSION LIKE 'query!_priority' ESCAPE '!';
+
+-- query 77
+SET SESSION query_priority = 1;
+
+-- query 78
+WITH SESSION query_priority = 1 SELECT 78;
+
+-- query 79
+SET SESSION query_priority = 0;
+
+-- query 80
+-- @skip_result_check=true
+-- @result_contains=query_priority	0	1	integer
+SHOW SESSION LIKE 'query!_priority' ESCAPE '!';
+
+-- query 81
+-- @expect_update_count=NULL
+RESET SESSION query_priority;
+
+-- query 82
+-- @skip_result_check=true
+-- @result_contains=query_priority	1	1	integer
+SHOW SESSION LIKE 'query!_priority' ESCAPE '!';
+
+-- query 83
+-- @expect_trino_error=INVALID_SESSION_PROPERTY,USER_ERROR
+WITH SESSION query_priority = 2147483648 SELECT 1;

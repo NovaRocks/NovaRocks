@@ -15,32 +15,35 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Frozen task graphs, Backend intents, accepted protocol facts and original
-//! coordinator Sources hosted by the shared control runtime.
+//! Frozen Task graphs, Backend intents and jobs for one logical execution.
 //!
-//! Attempt Protocol owns Task and Participation decisions. Logical Execution
-//! Protocol owns whole-execution decisions. Their final passive ports carry
-//! complete facts, while these application owners retain the original RPC
-//! I/O, payloads, Work, reports, joins and actual exit obligations.
+//! The writer in `crate::coordination` drives both protocol cores and orders
+//! their effects. Jobs here perform I/O and return facts to that writer.
+//! The enclosing supervisor retains the original joins and node cleanup
+//! requests so it can finish outstanding work if the writer fails.
 //!
+// Design: ADR-0370 (docs/adr/ADR-0370-run-each-logical-execution-with-one-writer.md)
 // Design: ADR-0161 (docs/adr/ADR-0161-pure-local-programs-and-supervised-task-lifecycle.md)
 
+pub(crate) mod activation;
 pub(crate) mod blocking_io;
 pub(crate) mod clock;
-pub(crate) mod completion;
 pub(crate) mod creation;
-pub(crate) mod error;
-pub(crate) mod graph;
-pub(crate) mod intent;
-pub(crate) mod lease;
+#[cfg(test)]
+pub(crate) mod diagnostics;
+#[cfg(test)]
+mod error;
+pub(crate) mod filters;
 pub(crate) mod manifest_projection;
-pub(crate) mod operation;
-pub(crate) mod profile_diagnostics;
-pub(crate) mod protocol_facts;
-pub(crate) mod pump_health;
+pub(crate) use novarocks_coordination::diagnostics::profile as profile_diagnostics;
+pub(crate) mod publish;
+pub(crate) mod send;
 pub(crate) mod sources;
+#[cfg(test)]
+pub(crate) mod statement;
+pub(crate) mod statement_plan;
+#[cfg(test)]
+mod subscription;
 
 #[cfg(test)]
-pub(crate) mod graph_manifest_tests;
-
-pub(crate) mod host;
+pub(crate) mod tests;

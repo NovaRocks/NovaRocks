@@ -21,7 +21,7 @@ use std::sync::atomic::{AtomicI64, Ordering};
 use std::time::{Duration, Instant};
 
 use crate::runtime::cache::ExecutionCacheOptions;
-use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker, query_tracker_label};
+
 use crate::runtime::profile::clamp_u128_to_i64;
 use crate::runtime::query_options::QueryOptions;
 #[cfg(test)]
@@ -49,14 +49,16 @@ pub type ContentApplyInsertControl =
 /// It carries the options and capabilities admitted for this query.
 /// More execution-time parameters and state can be migrated here over time.
 pub struct RuntimeState {
+    #[cfg(test)]
+    pub(crate) construction_probe:
+        Option<std::sync::Arc<crate::runtime::layout_probe::LayoutProbe>>,
     query_options: Option<QueryOptions>,
     cache_options: Option<ExecutionCacheOptions>,
     error_state: std::sync::Arc<RuntimeErrorState>,
     last_report_exec_state_ns: AtomicI64,
     query_id: Option<QueryId>,
     task_key: Option<UniqueId>,
-    instance_ordinal: Option<i32>,
-    mem_tracker: Option<std::sync::Arc<MemTracker>>,
+
     runtime_filter_session: Option<RuntimeFilterSessionRef>,
     execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
     query_memory: Option<crate::runtime::query_memory::QueryMemoryBinding>,
@@ -64,6 +66,9 @@ pub struct RuntimeState {
     exchange_test_observer: Option<std::sync::Arc<dyn crate::runtime::exchange::TestEventObserver>>,
     #[cfg(novarocks_dev_controls)]
     pub(crate) task_protocol_observation: Option<TaskProtocolTestObservation>,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) memory_test_control:
+        Option<std::sync::Arc<dyn crate::runtime::memory_test_control::TaskMemoryControl>>,
     #[cfg(novarocks_dev_controls)]
     join_build_control:
         Option<std::sync::Arc<dyn crate::runtime::join_test_control::JoinBuildPublicationControl>>,
@@ -104,8 +109,6 @@ impl LocalCleanupFacts {
 }
 #[derive(Default)]
 struct LocalFailureState {
-    // A local encoding/evaluation domain has no Task identity to invent.
-    health: std::sync::Arc<crate::runtime::execution_health::ExecutionHealth>,
     cleanup: std::sync::Mutex<LocalCleanupFacts>,
     error: std::sync::Mutex<Option<ExecutionFailure>>,
     has_error: std::sync::atomic::AtomicBool,
@@ -131,9 +134,6 @@ impl std::fmt::Debug for RuntimeErrorState {
 impl crate::runtime::task::ExecutionFailureReporter for RuntimeErrorState {
     fn report_cleanup(&self, cause: &ExecutionFailure) {
         RuntimeErrorState::report_cleanup(self, cause);
-    }
-    fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        RuntimeErrorState::report_unresolved_exit(self, cause);
     }
     fn report_failure(&self, error: ExecutionFailure) {
         self.set_error(error);
@@ -168,27 +168,6 @@ impl RuntimeErrorState {
             control: RuntimeFailureControl::Task(control),
         }
     }
-    /// Local callers supervise their explicitly local execution scope. Task
-    /// work reports to its application's shared ExecutionHealth instead.
-    pub(crate) fn exit_health_reporter(
-        &self,
-    ) -> crate::runtime::task_control::ExecutionExitReporter {
-        match &self.control {
-            RuntimeFailureControl::Task(owner) => owner.exit_health_reporter(),
-            RuntimeFailureControl::Local(local) => {
-                crate::runtime::task_control::ExecutionExitReporter::new(
-                    local.health.clone(),
-                    crate::runtime::execution_health::ExecutionExitOrigin::Local,
-                )
-            }
-        }
-    }
-    pub fn local_exit_fault(&self) -> Option<crate::runtime::execution_health::ExecutionExitFault> {
-        match &self.control {
-            RuntimeFailureControl::Local(local) => local.health.failure(),
-            RuntimeFailureControl::Task(_) => None,
-        }
-    }
     pub fn report_cleanup(&self, cause: &ExecutionFailure) {
         match &self.control {
             RuntimeFailureControl::Task(owner) => owner.report_cleanup(cause),
@@ -203,17 +182,14 @@ impl RuntimeErrorState {
             }
         }
     }
-    pub fn report_unresolved_exit(&self, cause: &ExecutionFailure) {
-        match &self.control {
-            RuntimeFailureControl::Task(owner) => owner.report_unresolved_exit(cause),
-            RuntimeFailureControl::Local(local) => {
-                use novarocks_failure_types::FailureProjection;
-                local.health.report_unresolved(
-                    crate::runtime::execution_health::ExecutionExitOrigin::Local,
-                    cause.failure_fact(),
-                );
-            }
-        }
+    /// Cleanup errors reported to a local execution scope.
+    #[cfg(test)]
+    pub(crate) fn local_cleanup_count(&self) -> u64 {
+        let RuntimeFailureControl::Local(local) = &self.control else {
+            panic!("a Task owner keeps its own cleanup errors")
+        };
+        let cleanup = local.cleanup.lock().unwrap();
+        cleanup.facts.iter().flatten().count() as u64 + cleanup.dropped
     }
     pub fn set_error(&self, err: impl Into<ExecutionFailure>) {
         let err = err.into();
@@ -247,8 +223,9 @@ impl RuntimeErrorState {
     /// local execution has no Task authority to inspect or manufacture.
     pub(crate) fn task_conclusion(
         &self,
-    ) -> Option<std::sync::Arc<novarocks_execution_types::AcceptedTaskConclusion<ExecutionFailure>>>
-    {
+    ) -> Option<
+        std::sync::Arc<crate::runtime::task_control::AcceptedTaskConclusion<ExecutionFailure>>,
+    > {
         match &self.control {
             RuntimeFailureControl::Task(owner) => owner.accepted(),
             RuntimeFailureControl::Local(_) => None,
@@ -333,15 +310,18 @@ impl Default for RuntimeState {
             last_report_exec_state_ns: AtomicI64::new(monotonic_now_ns()),
             query_id: None,
             task_key: None,
-            instance_ordinal: None,
-            mem_tracker: None,
+
             runtime_filter_session: None,
             execution_runtime: None,
             query_memory: None,
+            #[cfg(test)]
+            construction_probe: None,
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
             #[cfg(novarocks_dev_controls)]
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
@@ -361,15 +341,18 @@ impl Clone for RuntimeState {
             ),
             query_id: self.query_id,
             task_key: self.task_key,
-            instance_ordinal: self.instance_ordinal,
-            mem_tracker: self.mem_tracker.clone(),
+
             runtime_filter_session: self.runtime_filter_session.clone(),
             execution_runtime: self.execution_runtime.clone(),
             query_memory: self.query_memory.clone(),
+            #[cfg(test)]
+            construction_probe: self.construction_probe.clone(),
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: self.exchange_test_observer.clone(),
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: self.task_protocol_observation.clone(),
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: self.memory_test_control.clone(),
             #[cfg(novarocks_dev_controls)]
             join_build_control: self.join_build_control.clone(),
             #[cfg(novarocks_dev_controls)]
@@ -429,8 +412,7 @@ impl RuntimeState {
         cache_options: Option<ExecutionCacheOptions>,
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
-        instance_ordinal: Option<i32>,
-        mem_tracker: Option<std::sync::Arc<MemTracker>>,
+
         execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
     ) -> Self {
         Self::new(
@@ -438,8 +420,6 @@ impl RuntimeState {
             cache_options,
             query_id,
             task_key,
-            instance_ordinal,
-            mem_tracker,
             execution_runtime,
             std::sync::Arc::new(RuntimeErrorState::default()),
         )
@@ -450,31 +430,10 @@ impl RuntimeState {
         cache_options: Option<ExecutionCacheOptions>,
         query_id: Option<QueryId>,
         task_key: Option<UniqueId>,
-        instance_ordinal: Option<i32>,
-        mem_tracker: Option<std::sync::Arc<MemTracker>>,
+
         execution_runtime: Option<std::sync::Arc<ExecutionRuntime>>,
         error_state: std::sync::Arc<RuntimeErrorState>,
     ) -> Self {
-        let mem_tracker = mem_tracker.or_else(|| {
-            // An execution runtime still gates host-owned query accounting, so
-            // a runtime-less RuntimeState stays untracked exactly as before.
-            // Only the parent moves: the query subtree hangs off the single
-            // process root, under the same label the Backend query-context
-            // owner mints, so one query cannot end up as two subtrees whose
-            // charges never meet.
-            if execution_runtime.is_none() || (query_id.is_none() && task_key.is_none()) {
-                return None;
-            }
-            let process = process_mem_tracker();
-            let query_label = query_id
-                .map(|id| query_tracker_label(id.high(), id.low()))
-                .unwrap_or_else(|| "query_unknown".to_string());
-            let query_tracker = MemTracker::new_child(query_label, &process);
-            let fragment_label = task_key
-                .map(|id| format!("task_{:x}_{:x}", id.high(), id.low()))
-                .unwrap_or_else(|| "task_unknown".to_string());
-            Some(MemTracker::new_child(fragment_label, &query_tracker))
-        });
         Self {
             query_options,
             cache_options,
@@ -482,15 +441,18 @@ impl RuntimeState {
             last_report_exec_state_ns: AtomicI64::new(monotonic_now_ns()),
             query_id,
             task_key,
-            instance_ordinal,
-            mem_tracker,
+
             runtime_filter_session: None,
             execution_runtime,
             query_memory: None,
+            #[cfg(test)]
+            construction_probe: None,
             #[cfg(novarocks_dev_controls)]
             exchange_test_observer: None,
             #[cfg(novarocks_dev_controls)]
             task_protocol_observation: None,
+            #[cfg(novarocks_dev_controls)]
+            memory_test_control: None,
             #[cfg(novarocks_dev_controls)]
             join_build_control: None,
             #[cfg(novarocks_dev_controls)]
@@ -505,7 +467,7 @@ impl RuntimeState {
         self.query_memory = binding;
         self
     }
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn with_test_query_memory(self) -> Self {
         use novarocks_execution_types::{AttemptId, QueryExecutionId};
 
@@ -519,12 +481,12 @@ impl RuntimeState {
             },
             |task| task.query_execution_id(),
         );
-        let authority = self.execution_runtime().map_or_else(
-            crate::runtime::execution_runtime::test_memory_authority,
-            |runtime| std::sync::Arc::clone(runtime.memory_authority()),
+        let manager = self.execution_runtime().map_or_else(
+            crate::runtime::execution_runtime::test_memory_manager,
+            |runtime| std::sync::Arc::clone(runtime.memory_manager()),
         );
         self.with_query_memory(Some(
-            crate::runtime::query_memory::test_query_memory_binding(execution, authority),
+            crate::runtime::query_memory::test_query_memory_binding(execution, manager),
         ))
     }
 
@@ -552,14 +514,6 @@ impl RuntimeState {
 
     pub fn cache_options(&self) -> Option<&ExecutionCacheOptions> {
         self.cache_options.as_ref()
-    }
-
-    pub(crate) fn mem_tracker(&self) -> Option<std::sync::Arc<MemTracker>> {
-        self.mem_tracker.clone()
-    }
-
-    pub fn instance_ordinal(&self) -> Option<i32> {
-        self.instance_ordinal
     }
 
     pub(crate) fn runtime_filter_scan_wait_timeout(&self) -> Option<Duration> {
@@ -610,17 +564,6 @@ impl RuntimeState {
 
     pub fn execution_runtime(&self) -> Option<&ExecutionRuntime> {
         self.execution_runtime.as_deref()
-    }
-
-    #[cfg(test)]
-    pub(crate) fn with_test_exchange_source(
-        mut self,
-        task_key: UniqueId,
-        instance_ordinal: i32,
-    ) -> Self {
-        self.task_key = Some(task_key);
-        self.instance_ordinal = Some(instance_ordinal);
-        self
     }
 
     pub fn error(&self) -> Option<ExecutionFailure> {
@@ -719,34 +662,28 @@ mod tests {
                     exchange_send_buffer_bytes: 1,
                     partitioning_buffer_bytes:
                         crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                    operator_buffer_chunks: 1,
-                    local_exchange_buffer_mem_limit_per_driver: 1,
-                    local_exchange_max_buffered_rows: 1,
+                    local_exchange_buffer_bytes: 1,
                     runtime_filter_scan_wait_time_ms_override: None,
                     runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("test runtime"),
         );
-        let state =
-            RuntimeState::for_local_execution(None, None, None, None, None, None, Some(runtime));
+        let state = RuntimeState::for_local_execution(None, None, None, None, Some(runtime));
         let exec = state.sink_io_executor().expect("sink_io executor");
+        let (tx, rx) = std::sync::mpsc::channel();
         let handle = exec
-            .spawn(
-                &crate::runtime::execution_services::test_io_control(),
-                async {
-                    std::thread::current()
-                        .name()
-                        .map(|s| s.to_string())
-                        .unwrap_or_default()
-                },
-            )
+            .spawn_task_actor(&state.error_state(), None, None, || async move {
+                tx.send(std::thread::current().name().unwrap_or_default().to_owned())
+                    .unwrap();
+            })
             .unwrap();
-        let name = futures::executor::block_on(handle).expect("join");
+        futures::executor::block_on(handle).expect("join");
+        let name = rx.recv().unwrap();
         assert!(
             name.contains("novarocks-sink-io"),
             "sink_io task ran on unexpected thread: {name}"
@@ -759,18 +696,11 @@ mod tests {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeBindingFailure {
     MissingExecutionRuntime,
-    MissingOperatorMemoryTracker {
-        operator: novarocks_failure_types::BoundedDetail,
-    },
 }
 impl std::fmt::Display for RuntimeBindingFailure {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::MissingExecutionRuntime => f.write_str("fragment runtime is unavailable"),
-            Self::MissingOperatorMemoryTracker { operator } => write!(
-                f,
-                "{operator} memory tracker must be bound before its first state"
-            ),
         }
     }
 }
@@ -781,9 +711,6 @@ impl novarocks_failure_types::FailureProjection for RuntimeBindingFailure {
         let reason = match self {
             Self::MissingExecutionRuntime => {
                 crate::runtime::task::ExecutionReason::ExecutionRuntimeMissing
-            }
-            Self::MissingOperatorMemoryTracker { .. } => {
-                crate::runtime::task::ExecutionReason::OperatorMemoryTrackerMissing
             }
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
@@ -801,22 +728,16 @@ mod secondary_exit_tests {
     use novarocks_failure_types::FailureProjection;
 
     #[test]
-    fn local_cleanup_and_unknown_exit_cannot_create_or_replace_the_execution_error() {
+    fn local_cleanup_cannot_create_or_replace_the_execution_error() {
         let state = RuntimeErrorState::default();
         let cause = ExecutionFailure::from(novarocks_functions::KernelFailure::ResourceExhausted);
         state.report_cleanup(&cause);
-        state.report_unresolved_exit(&cause);
         assert!(state.error().is_none());
         assert!(!state.is_stopped());
-        assert_eq!(
-            state.local_exit_fault().unwrap().fact(),
-            cause.failure_fact()
-        );
         state.set_error(cause.clone());
         let before = state.error().unwrap();
         for _ in 0..8 {
             state.report_cleanup(&cause);
-            state.report_unresolved_exit(&cause);
         }
         assert_eq!(state.error(), Some(before));
         let RuntimeFailureControl::Local(local) = &state.control else {
@@ -830,9 +751,5 @@ mod secondary_exit_tests {
                 .all(|record| *record == Some(cause.failure_fact()))
         );
         assert_eq!(facts.dropped, 5);
-        assert_eq!(
-            state.local_exit_fault().unwrap().origin(),
-            crate::runtime::execution_health::ExecutionExitOrigin::Local
-        );
     }
 }

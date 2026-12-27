@@ -16,7 +16,7 @@
 // under the License.
 
 use super::*;
-use crate::source_custody_direct_tests::{Control, Host};
+use crate::testkit::custody::{Control, Host};
 use arrow_array::{
     ArrayRef, BinaryViewArray, Decimal128Array, Float32Array, ListArray, StructArray,
 };

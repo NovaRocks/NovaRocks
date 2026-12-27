@@ -33,6 +33,7 @@ pub const fn compiled_test_capabilities() -> (&'static str, &'static [&'static s
 }
 
 pub mod api;
+pub mod attempt_handoff;
 pub mod identity;
 
 /// Immutable request state captured exactly once at statement admission.
@@ -53,14 +54,18 @@ pub mod execution_error;
 
 /// Exact client-session identity and protocol-owned termination contracts.
 mod client_query_id;
+/// Optimizer rule statistics of one statement and of this process.
+pub mod optimizer_rules;
 /// Session registry and cancellation implementation owned by the query application.
 pub mod query_control;
+pub mod reclaim;
 
 /// Session-derived facts frozen before role-local request assembly.
 pub mod request_session;
 
 /// Query-session errors before protocol-specific encoding.
 pub mod session_error;
+pub use novarocks_statement_context::statement_error;
 
 /// Session-local deadline and terminal-error interpretation.
 pub mod session_outcome;
@@ -70,19 +75,20 @@ pub mod session;
 pub mod session_effects;
 pub mod session_value;
 pub mod statement_kind;
+pub use novarocks_statement_context::statement_usage;
 
 /// Process-local serving admission whose transitions are driven by role composition.
 pub mod serving_admission;
 /// Session generations, governed statement control, and protocol settlement.
 pub mod session_control;
+/// The statement's single wait for active workers.
+pub mod statement_workers;
 
 /// Static system-table registration and statement-scoped snapshot contracts.
 pub mod system_tables;
 pub mod view;
 mod view_iceberg;
 mod view_service;
-#[cfg(test)]
-mod view_tests;
 
 /// SQL source parsing and statement-shape admission owned by the query
 /// application before role adapters route a statement to a product consumer.

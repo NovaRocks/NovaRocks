@@ -26,7 +26,7 @@ use axum::{
 use bytes::Bytes;
 use chrono::{DateTime, SecondsFormat, Utc};
 use novarocks_execution_types::StageId;
-use novarocks_execution_types::{OperatorStatistics, TaskExecutionCounters};
+use novarocks_execution_types::{OperatorStats, TaskExecutionCounters};
 use novarocks_query::{
     query_control::{
         ClientQueryDetail, ClientQueryDetailLookup, ClientQueryFailure, ClientQueryTime,
@@ -42,13 +42,19 @@ use serde::{
 };
 use std::{sync::Arc, time::SystemTime};
 
-pub(crate) fn response(
+pub(crate) async fn response(
     control: &QueryControlService,
-    principal: &str,
+    access: &novarocks_access_control::StatementAccess,
     id: &str,
     pruned: bool,
 ) -> Response {
-    match control.observe_client_query_detail(principal, id, pruned, ClientQueryTime::now()) {
+    let Ok(detail) = control
+        .visible_query_detail(access, id, pruned, ClientQueryTime::now())
+        .await
+    else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
+    match detail {
         ClientQueryDetailLookup::Found(detail) => {
             encode(detail).unwrap_or_else(|_| StatusCode::SERVICE_UNAVAILABLE.into_response())
         }
@@ -104,7 +110,7 @@ fn timestamp(time: SystemTime) -> String {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct QueryStats {
+struct QueryStats<'a> {
     create_time: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     execution_start_time: Option<String>,
@@ -116,6 +122,19 @@ struct QueryStats {
     counters: Counters,
     #[serde(flatten)]
     memory: QueryMemoryStats,
+    optimizer_rules_summaries: Vec<OptimizerRule<'a>>,
+}
+
+/// Fields of `QueryPlanOptimizerStatistics` in Trino 484. The time is in
+/// nanoseconds.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct OptimizerRule<'a> {
+    rule: &'a str,
+    invocations: u64,
+    applied: u64,
+    total_time: u64,
+    failures: u64,
 }
 
 #[derive(Serialize)]
@@ -169,6 +188,17 @@ struct ErrorCode {
     name: &'static str,
     #[serde(rename = "type")]
     error_type: &'static str,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FailureInfo<'a> {
+    #[serde(rename = "type")]
+    kind: &'static str,
+    message: &'a str,
+    error_code: ErrorCode,
+    stack: [(); 0],
+    suppressed: [(); 0],
 }
 
 impl From<ClientQueryFailure> for ErrorCode {
@@ -287,12 +317,23 @@ impl Serialize for QueryInfo<'_> {
             queued_time: format!("{}ms", base.queued.as_millis()),
             counters: detail.execution.counters.into(),
             memory: detail.execution.memory.into(),
+            optimizer_rules_summaries: detail
+                .optimizer_rules
+                .iter()
+                .map(|rule| OptimizerRule {
+                    rule: &rule.rule,
+                    invocations: rule.invocations,
+                    applied: rule.applied,
+                    total_time: rule.total_nanos,
+                    failures: rule.failures,
+                })
+                .collect(),
         };
         let mut query = serializer.serialize_map(None)?;
         query.serialize_entry("queryId", query_id)?;
         query.serialize_entry("state", base.state.as_str())?;
-        if let Some(admission) = &base.admission {
-            query.serialize_entry("resourceGroupId", &[admission.group().as_str()])?;
+        if let Some(group) = base.admission.as_ref().and_then(|a| a.group()) {
+            query.serialize_entry("resourceGroupId", group.segments())?;
         }
         query.serialize_entry("queryStats", &stats)?;
         query.serialize_entry("pruned", &detail.pruned)?;
@@ -301,6 +342,18 @@ impl Serialize for QueryInfo<'_> {
         }
         if let Some(failure) = base.error {
             query.serialize_entry("errorCode", &ErrorCode::from(failure))?;
+            if let Some(message) = &detail.failure_message {
+                query.serialize_entry(
+                    "failureInfo",
+                    &FailureInfo {
+                        kind: failure.name,
+                        message: message.as_str(),
+                        error_code: failure.into(),
+                        stack: [],
+                        suppressed: [],
+                    },
+                )?;
+            }
         }
         if let Some(attempt) = detail.attempts.iter().find(|attempt| attempt.output) {
             query.serialize_entry("stages", &Graph::new(query_id, attempt, detail.pruned))?;
@@ -345,8 +398,10 @@ impl Serialize for QueryNova<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
         let detail = self.detail;
         let mut nova = serializer.serialize_map(None)?;
-        if let Some(admission) = &detail.observation.admission {
-            let base = &detail.observation;
+        let base = &detail.observation;
+        if let Some(admission) = &base.admission
+            && admission.group().is_some()
+        {
             nova.serialize_entry(
                 "resourceGroupWaitMillis",
                 &base.resource_group_wait.as_millis(),
@@ -367,14 +422,16 @@ impl Serialize for QueryNova<'_> {
                     .map_or_else(|| base.state.as_str(), |error| error.name);
                 nova.serialize_entry("releaseReason", reason)?;
             }
-            let bytes = admission.result_bytes();
+        }
+        if let Some(results) = &base.results {
+            let bytes = results.snapshot();
             nova.serialize_entry(
                 "resultBytes",
-                &ResultBytes::new(bytes.retained, bytes.current),
+                &ResultBytes::new(bytes.retained_bytes, bytes.current_bytes),
             )?;
             nova.serialize_entry(
                 "peakResultBytes",
-                &ResultBytes::new(bytes.peak_retained, bytes.peak),
+                &ResultBytes::new(bytes.peak_retained_bytes, bytes.peak_bytes),
             )?;
         }
         if let Some(nodes) = detail.execution.nodes {
@@ -603,7 +660,6 @@ fn standard_stage_state(state: StatementStageState) -> Option<&'static str> {
         | StatementStageState::Aborted
         | StatementStageState::Failed => Some(state.as_str()),
         StatementStageState::Pending
-        | StatementStageState::Flushing
         | StatementStageState::Canceled
         | StatementStageState::Aborting => None,
     }
@@ -789,7 +845,7 @@ impl Serialize for TaskNova<'_> {
         let mut nova = serializer.serialize_map(None)?;
         nova.serialize_entry("taskId", &task_id)?;
         nova.serialize_entry(
-            "backendProcessId",
+            "workerProcessId",
             &task.identity.worker_process_id().to_string(),
         )?;
         if let Some(acceptance) = task.acceptance {
@@ -814,7 +870,7 @@ impl Serialize for TaskNova<'_> {
                 },
             )?;
         }
-        if let Some(exit) = &task.convergence {
+        if let Some(exit) = &task.final_counters {
             nova.serialize_entry(
                 "exitCounters",
                 &VersionedCounters {
@@ -825,13 +881,13 @@ impl Serialize for TaskNova<'_> {
         }
         match &task.operators {
             StatementDetailOperators::Available(info) => {
-                let statistics = info.operator_statistics();
+                let statistics = info.operator_stats();
                 nova.serialize_entry(
                     "operatorSummaries",
                     &Sequence(statistics.iter().map(Operator)),
                 )?;
                 let missing_all = info
-                    .operator_statistics_truncated()
+                    .operator_stats_truncated()
                     .then_some(Missing::new(scope, StatementDetailMissingReason::Truncated));
                 let missing_counter = statistics
                     .iter()
@@ -859,7 +915,7 @@ impl Serialize for TaskNova<'_> {
                         .status
                         .as_ref()
                         .is_some_and(|status| !status.is_terminal())
-                        && task.convergence.is_none()
+                        && task.final_counters.is_none()
                     {
                         "running"
                     } else {
@@ -881,7 +937,7 @@ impl Serialize for TaskNova<'_> {
     }
 }
 
-struct Operator<'a>(&'a OperatorStatistics);
+struct Operator<'a>(&'a OperatorStats);
 
 impl Serialize for Operator<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -900,7 +956,7 @@ impl Serialize for Operator<'_> {
     }
 }
 
-struct Metrics<'a>(&'a OperatorStatistics);
+struct Metrics<'a>(&'a OperatorStats);
 
 impl Serialize for Metrics<'_> {
     fn serialize<S: Serializer>(&self, serializer: S) -> Result<S::Ok, S::Error> {
@@ -913,118 +969,4 @@ impl Serialize for Metrics<'_> {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use novarocks_execution_types::{OperatorCounter, SafeDetail};
-    use novarocks_query::query_control::{
-        ClientQueryConclusion, ClientQueryHistoryConfig, ClientQueryText, ClientQueryTextTracker,
-        QueryApplicationControl, USER_CANCELED,
-    };
-
-    #[test]
-    fn encodes_exact_positions_bytes_and_missing_metrics() {
-        let counters = Counters::from(TaskExecutionCounters {
-            total_drivers: Some(2),
-            running_drivers: Some(1),
-            physical_input_bytes: Some(1024),
-            physical_written_bytes: Some(0),
-            ..TaskExecutionCounters::default()
-        });
-        let stats = serde_json::to_value(counters).unwrap();
-        assert_eq!(stats["totalDrivers"], 2);
-        assert_eq!(stats["physicalInputDataSize"], "1024B");
-        assert_eq!(stats["physicalWrittenDataSize"], "0B");
-        assert!(stats.get("runningDrivers").is_none());
-        assert!(stats.get("processedInputPositions").is_none());
-
-        let info = OperatorStatistics::new(3, SafeDetail::new("scan").unwrap())
-            .with_output_rows(0)
-            .with_counters(vec![OperatorCounter::new(
-                SafeDetail::new("readerCloses").unwrap(),
-                0,
-            )]);
-        let operator = serde_json::to_value(Operator(&info)).unwrap();
-        assert_eq!(operator["planNodeId"], 3);
-        assert_eq!(operator["outputPositions"], 0);
-        assert_eq!(operator["metrics"]["readerCloses"], 0);
-        assert!(operator.get("inputPositions").is_none());
-        assert!(operator["metrics"].get("readerOpens").is_none());
-
-        assert_eq!(
-            standard_stage_state(StatementStageState::Finished),
-            Some("FINISHED")
-        );
-        assert_eq!(standard_stage_state(StatementStageState::Flushing), None);
-        assert_eq!(standard_stage_state(StatementStageState::Pending), None);
-    }
-
-    #[tokio::test]
-    async fn history_backing_lives_through_socket_flush_and_frame_aliases() {
-        use hyper::body::Body as HttpBody;
-        use std::{future::poll_fn, pin::Pin};
-
-        let control = QueryControlService::new(Arc::new(
-            QueryApplicationControl::with_client_query_history(
-                novarocks_cluster_types::testkit::coordinator_process_id(),
-                ClientQueryHistoryConfig {
-                    max_history: 0,
-                    min_expire_age: std::time::Duration::from_secs(10),
-                },
-            ),
-        ));
-        let id = control.mint_client_query_id();
-        let query_id = id.as_str().to_owned();
-        let text = ClientQueryText::new("SELECT 274".to_owned());
-        let tracker = ClientQueryTextTracker::default();
-        text.observe_original_backing(&tracker);
-        let registration = control
-            .register_client_query(
-                id,
-                novarocks_query::identity::StatementIdentity::declared("root").unwrap(),
-                None,
-                Some(&text),
-                ClientQueryTime::now(),
-            )
-            .unwrap();
-        let finished = std::time::Instant::now();
-        control
-            .settle_client_query(
-                &registration,
-                ClientQueryConclusion::Failed(USER_CANCELED),
-                ClientQueryTime::new(finished, SystemTime::now()),
-            )
-            .unwrap();
-        drop(text);
-        drop(registration);
-        let response = response(&control, "root", &query_id, false);
-        assert_eq!(response.status(), StatusCode::OK);
-        let deadlines = body::WriteDeadlines::new(body::WRITE_TIMEOUT);
-        let mut stream = deadlines.wrap(response).into_body();
-
-        let expired =
-            control.evict_client_query_history(finished + std::time::Duration::from_secs(10));
-        assert_eq!(expired.rows, 0);
-        assert_eq!(tracker.status().backings, 1);
-        let frame = poll_fn(|context| Pin::new(&mut stream).poll_frame(context))
-            .await
-            .unwrap()
-            .unwrap()
-            .into_data()
-            .unwrap();
-        let json: serde_json::Value = serde_json::from_slice(&frame).unwrap();
-        assert_eq!(json["queryId"], query_id);
-        assert_eq!(json["query"], "SELECT 274");
-        assert_eq!(json["state"], "FAILED");
-        assert_eq!(json["errorCode"]["name"], USER_CANCELED.name);
-        assert!(json.get("failureInfo").is_none());
-        drop(stream);
-        deadlines.flushed();
-        assert_eq!(tracker.status().backings, 1);
-        drop(frame);
-        assert_eq!(tracker.status().backings, 0);
-        assert_eq!(
-            super::response(&control, "root", &query_id, false).status(),
-            StatusCode::GONE,
-        );
-    }
-}
+mod tests;

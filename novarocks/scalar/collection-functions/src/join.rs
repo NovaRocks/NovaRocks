@@ -33,7 +33,7 @@ use novarocks_functions::{
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let profile = Profile::new("array_join", "array-join-profile-v1")?;
+    let profile = Profile::new("array_join")?;
     let signature = |replacement| {
         let mut arguments = vec![TypeSpec::List(Box::new(TypeSpec::Any("T"))), TypeSpec::Utf8];
         if replacement {

@@ -18,7 +18,7 @@
 //! Durable MV identities and revisions.
 //!
 //! A format version, content revision, computation identity, publication
-//! identity, stable object/field identity, provider version, deployment
+//! identity, stable object/field identity, connector version, deployment
 //! owner, and process incarnation answer different questions. This module owns
 //! the durable domain types and deliberately cannot construct an owner or
 //! runtime incarnation.
@@ -90,10 +90,10 @@ macro_rules! opaque_identity {
 
 opaque_identity!(ObjectIdentity, "stable object identity");
 opaque_identity!(FieldIdentity, "stable field identity");
-opaque_identity!(SchemaVersion, "provider schema version");
-opaque_identity!(PartitionSpecVersion, "provider partition-spec version");
-opaque_identity!(SortOrderVersion, "provider sort-order version");
-opaque_identity!(NativeDataVersion, "provider native data version");
+opaque_identity!(SchemaVersion, "connector schema version");
+opaque_identity!(PartitionSpecVersion, "connector partition-spec version");
+opaque_identity!(SortOrderVersion, "connector sort-order version");
+opaque_identity!(NativeDataVersion, "connector native data version");
 opaque_identity!(OutputIdentity, "stable output identity");
 opaque_identity!(StateSlotIdentity, "stable state-slot identity");
 opaque_identity!(AggregateIdentity, "stable aggregate identity");

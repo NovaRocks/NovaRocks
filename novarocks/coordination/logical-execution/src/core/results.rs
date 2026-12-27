@@ -140,10 +140,6 @@ impl LogicalExecutionCore {
                     }
                 }
             }
-            RelayRequest::DeliveryFailed(failure) => {
-                self.accept_attempt_failure(activation, failure)?;
-                self.relay_reply(waiter, RelayResponse::Applied);
-            }
             RelayRequest::RootWithdrawn { root } => {
                 if !current || concluded {
                     self.relay_reply(waiter, RelayResponse::Rejected(self.request_error()));
@@ -200,14 +196,6 @@ impl LogicalExecutionCore {
                         self.end_waiter = Some(waiter);
                     }
                 }
-            }
-            RelayRequest::Stopped {
-                all_deliveries_settled,
-            } => {
-                self.attempt_mut(activation)?
-                    .convergence
-                    .observe_relay_stopped(all_deliveries_settled);
-                self.relay_reply(waiter, RelayResponse::Applied);
             }
         }
         Ok(())
@@ -400,7 +388,7 @@ impl LogicalExecutionCore {
         self.internal_reply(source, token, activation, InternalResponse::Rejected(error));
     }
 
-    pub(super) fn drive_results(&mut self, budget: &mut dyn StepBudget) -> Result<(), CoreFault> {
+    pub(super) fn drive_results(&mut self) -> Result<(), CoreFault> {
         if let Some(waiter) = self.visibility_waiter {
             let current = self.state.require_running(waiter.activation).is_ok();
             let concluded = self.state.conclusion().is_some();
@@ -430,24 +418,16 @@ impl LogicalExecutionCore {
         }
         let attempt = &self.attempt;
         let finished = attempt.root.as_ref().is_some_and(RootControl::finished);
-        let sealed = attempt.root.as_ref().is_some_and(RootControl::sealed)
-            && attempt.pending_withdrawals.is_none();
+        let sealed = attempt.root.as_ref().is_some_and(RootControl::sealed);
         if !finished || !sealed || self.visibility.end(activation).is_none() {
             return Ok(());
         }
-        let establish_ready = match attempt.establish.ensure_success_ready() {
-            Ok(()) => true,
-            Err(crate::establish::EstablishIssueError::EstablishNotSettled) => false,
-            Err(error) => {
-                self.conclude_failure(error.failure().error().clone());
-                return Ok(());
-            }
-        };
+        let headers_ready = attempt.headers_ready;
         if self.start.policy.output == LogicalOutputMode::ResultStream
             && self.end_waiter.is_some()
             && self
                 .visibility
-                .request_end_slot(activation, finished, sealed, establish_ready)
+                .request_end_slot(activation, finished, sealed, headers_ready)
                 .map_err(|_| CoreFault::UnexpectedInput)?
         {
             self.queue(LogicalEffectBody::Consumer(
@@ -459,10 +439,6 @@ impl LogicalExecutionCore {
             .as_ref()
             .is_some_and(InternalReady::has_pending_proposal)
         {
-            if !budget.charge(1) {
-                self.continuation = true;
-                return Ok(());
-            }
             let end = self.visibility.end(activation).map(|summary| summary.end);
             let frozen = self.visibility.frozen(activation) || self.scope_cancellation_requested;
             match self.ready.as_mut().unwrap().try_accept(
@@ -470,7 +446,7 @@ impl LogicalExecutionCore {
                 activation,
                 finished,
                 sealed,
-                establish_ready,
+                headers_ready,
                 end,
                 frozen,
                 false,
@@ -507,15 +483,17 @@ impl LogicalExecutionCore {
         if !pending {
             return;
         }
-        let token = self.issue_request();
         let attempt = &mut self.attempt;
-        let Some(request) = attempt.root.as_mut().unwrap().next_request(token) else {
+        let Some(request) = attempt.root.as_mut().unwrap().next_request() else {
             return;
         };
         let activation = attempt.activation;
-        let body=match request.kind {
-            RootControlKind::TerminalDemand=>novarocks_coordination_types::logical_port::LogicalToAttemptBody::TerminalControlDemand{token:request.token,root:request.root},
-            RootControlKind::Seal=>novarocks_coordination_types::logical_port::LogicalToAttemptBody::SealRequest{token:request.token},
+        use novarocks_coordination_types::logical_port::LogicalToAttemptBody;
+        let body = match request.kind {
+            RootControlKind::TerminalDemand => {
+                LogicalToAttemptBody::TerminalControlDemand { root: request.root }
+            }
+            RootControlKind::Seal => LogicalToAttemptBody::SealRequest,
         };
         self.attempt_reply(activation, body);
     }

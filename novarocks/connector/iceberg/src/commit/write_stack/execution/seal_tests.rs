@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Actual provider writers, real local files, and the local seal cut.
+//! Actual connector writers, real local files, and the local seal cut.
 
 use super::*;
 use crate::commit::write_stack::domain::{
@@ -30,11 +30,11 @@ use arrow::array::{BinaryArray, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use novarocks_connector_api::connector::{
     ConnectorReservationBackend, ConnectorResourceCheckpoint, ConnectorResourceLedger,
-    ConnectorStopOwner,
 };
 use novarocks_connector_types::WriteTargetOrdinal;
-use novarocks_connector_types::{CatalogVersion, ConnectorInstanceId, ConnectorProviderId};
+use novarocks_connector_types::{CatalogName, CatalogVersion, ConnectorName};
 use novarocks_failure_types::{FailureClass, FailureProjection};
+use novarocks_resource_api::stop::StopSource;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::Duration;
@@ -54,16 +54,16 @@ struct Fixture {
 impl Fixture {
     fn new() -> Self {
         let directory = tempfile::tempdir().unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("local-seal").unwrap(),
-        };
         let catalog = CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            CatalogName::parse("local-seal").unwrap(),
             CatalogVersion::from_bytes([7; 32]),
         );
-        let adapter =
-            crate::commit::write_stack::runtime::build_write_adapter(descriptor, catalog.clone());
+        let adapter = crate::commit::write_stack::runtime::build_write_adapter(
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog.clone(),
+                ConnectorName::parse("iceberg").unwrap(),
+            ),
+        );
         let runtime = tokio::runtime::Handle::current();
         let binding = IcebergReadBinding::new(
             None,
@@ -82,22 +82,14 @@ impl Fixture {
     async fn writer(
         &self,
         branch: IcebergWriteBranch,
-    ) -> (
-        Box<dyn ConnectorBatchWriter>,
-        RecordBatch,
-        ConnectorStopOwner,
-    ) {
+    ) -> (Box<dyn ConnectorBatchWriter>, RecordBatch, StopSource) {
         self.writer_with_data_input(branch, None).await
     }
     async fn writer_with_data_input(
         &self,
         branch: IcebergWriteBranch,
         data_input: Option<(String, RecordBatch)>,
-    ) -> (
-        Box<dyn ConnectorBatchWriter>,
-        RecordBatch,
-        ConnectorStopOwner,
-    ) {
+    ) -> (Box<dyn ConnectorBatchWriter>, RecordBatch, StopSource) {
         self.writer_with_options(branch, data_input, WriterOptions::default())
             .await
     }
@@ -106,11 +98,7 @@ impl Fixture {
         branch: IcebergWriteBranch,
         data_input: Option<(String, RecordBatch)>,
         options: WriterOptions,
-    ) -> (
-        Box<dyn ConnectorBatchWriter>,
-        RecordBatch,
-        ConnectorStopOwner,
-    ) {
+    ) -> (Box<dyn ConnectorBatchWriter>, RecordBatch, StopSource) {
         let root = format!("file://{}", self.directory.path().display());
         let table = IcebergWriteTableFacts::try_new(
             "6f7c3a0e-0000-4000-8000-000000000001".into(),
@@ -218,7 +206,7 @@ impl Fixture {
             }
             _ => unreachable!("fixture uses data or equality-delete writers"),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let writer = self
             .execution
             .open_writer(ConnectorOpenWriterRequest {
@@ -226,15 +214,20 @@ impl Fixture {
                 resources: options
                     .resources
                     .or_else(|| (branch == IcebergWriteBranch::Data).then(writer_resources)),
-                handle: self.adapter.wrap_writer_handle(handle),
+                prepared: self
+                    .execution
+                    .prepare_writer(
+                        self.adapter.wrap_writer_handle(handle),
+                        WriteTargetOrdinal::try_new(0).unwrap(),
+                        &batch.schema(),
+                    )
+                    .unwrap(),
                 target: WriteTargetOrdinal::try_new(0).unwrap(),
                 expected_schema: batch.schema(),
                 physical: ConnectorWriterPhysicalContext::new([1; 16], 1, [2; 16], 0, 0),
                 context: ConnectorRequestContext::try_new(
                     Instant::now() + Duration::from_secs(60),
                     stop.view(),
-                    64 * 1024,
-                    1024 * 1024,
                     novarocks_connector_types::testkit::statement_operation_identity(),
                 )
                 .unwrap(),
@@ -651,4 +644,28 @@ async fn writer_append_preserves_width_data_failures_and_internal_contract_failu
             assert!(fixture.files().is_empty());
         }
     }
+}
+
+#[test]
+fn delete_index_can_skip_caching_but_materialization_preserves_the_second_refusal() {
+    use crate::commit::write_stack::old_delete::{ScopedOldPositions, reserve_writer_state};
+    let ledger = BufferLedger {
+        live: Arc::new(AtomicU64::new(0)),
+        limit: Arc::new(AtomicU64::new(10)),
+    };
+    let resources = ConnectorExecutionResources::from_admitted_ledger(Arc::new(ledger.clone()));
+    let mut cache = ScopedOldPositions::new(resources.clone());
+    assert!(cache.reserve_cached_index(11).unwrap().is_none());
+    let mut evicted = 0;
+    let error = reserve_writer_state(resources.clone(), 11, || evicted += 1)
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), ConnectorErrorKind::ResourceExhausted);
+    assert_eq!(error.message(), "writer memory denied");
+    assert_eq!(evicted, 1);
+    let receipt =
+        reserve_writer_state(resources, 11, || ledger.limit.store(11, Ordering::Relaxed)).unwrap();
+    assert_eq!(ledger.live.load(Ordering::Relaxed), 11);
+    drop(receipt);
+    assert_eq!(ledger.live.load(Ordering::Relaxed), 0);
 }

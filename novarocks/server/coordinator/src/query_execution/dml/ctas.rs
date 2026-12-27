@@ -20,7 +20,7 @@
 //! The supervised CTAS Action owns the statement lifecycle. These authors
 //! prepare SQL, preserve the exact execution context, and drive connector originals.
 //! Opaque handles ensure the coordinator cannot inspect or reconstruct compiler,
-//! writer, or provider-private staged-table state.
+//! writer, or connector-private staged-table state.
 
 use std::any::Any;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -40,6 +40,7 @@ use novarocks_connector_types::{ConnectorColumnDefinition, CreatePolicy};
 use novarocks_connector_types::{ConnectorTableIdentity, LakePublicationId};
 use novarocks_user_error::UserError;
 
+use super::planning_cpu::WritePlanningCpu;
 use crate::dml::error::DmlExecutionError;
 use crate::query_execution::kernels::DmlExecutionKernel;
 use novarocks_query::admitted_query_context::QueryExecutionContext;
@@ -47,7 +48,6 @@ use novarocks_query::execution_error::{ExecutionFailureInput, ExecutionFailureSi
 use novarocks_rpc_codec::lifecycle::QueryOptions;
 use novarocks_sql::semantic::ObjectName;
 use novarocks_sql_parser::ast::Query;
-use novarocks_sql_parser::printer;
 
 #[derive(Clone)]
 pub struct CtasCommand {
@@ -63,8 +63,8 @@ pub enum CtasTargetPreflightOutcome {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CtasTargetPreflightFacts {
-    pub provider_id: String,
-    pub instance_id: String,
+    pub connector_name: String,
+    pub catalog_name: String,
     pub control_runtime_id: [u8; 16],
     pub capability_version: u32,
     pub target_namespace: String,
@@ -89,7 +89,7 @@ impl PreparedCtasTargetPreflight {
 }
 
 pub(crate) struct CtasTargetBinding {
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     planning: ConnectorControlPlanningPin,
 }
 
@@ -102,13 +102,11 @@ impl CtasTargetBinding {
         CtasFailure,
     > {
         let stack = crate::connector::write_target::derive_write_stack_lease(
-            kernel.typed_connector_control(),
+            kernel.connector_control_host(),
             &self.planning,
         )
         .map_err(internal_failure)?;
-        kernel
-            .snapshot_io_profile(stack.session().io_profile().map_err(connector_failure)?)
-            .map_err(connector_failure)
+        stack.session().io_profile().map_err(connector_failure)
     }
 
     pub(crate) fn qualified_name(&self) -> String {
@@ -124,7 +122,7 @@ impl CtasTargetBinding {
     {
         novarocks_query::api::CatalogTableReadBinding::try_new(
             ConnectorTableIdentity {
-                instance_id: self.planning.binding().descriptor().instance_id.clone(),
+                catalog_name: self.planning.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(self.target.namespace.as_str()),
                 table: Arc::from(self.target.table.as_str()),
             },
@@ -181,6 +179,12 @@ impl std::error::Error for CtasFailure {
         }
     }
 }
+impl From<novarocks_sql::compiler::SqlCompileError> for CtasFailure {
+    fn from(error: novarocks_sql::compiler::SqlCompileError) -> Self {
+        Self::from_compile(error)
+    }
+}
+
 impl CtasFailure {
     /// Forward the exact runtime input or the compilation author's own fact.
     /// Compilation diagnostics remain in their original rich source; only a
@@ -208,6 +212,20 @@ impl CtasFailure {
             kind: CtasFailureKind::InvalidRequest,
             message: error.message().to_string(),
             user_error: Some(CtasUserError::Analyze(error)),
+        }
+    }
+
+    fn from_application(error: novarocks_query::session_error::QueryServiceError) -> Self {
+        use novarocks_query::session_error::QueryServiceErrorKind;
+        Self {
+            kind: match error.kind() {
+                QueryServiceErrorKind::Interrupted => CtasFailureKind::Cancelled,
+                QueryServiceErrorKind::Timeout => CtasFailureKind::DeadlineExceeded,
+                QueryServiceErrorKind::Unavailable => CtasFailureKind::Unavailable,
+                _ => CtasFailureKind::Internal,
+            },
+            message: error.to_string(),
+            user_error: Some(CtasUserError::Application(error)),
         }
     }
 
@@ -283,8 +301,6 @@ pub struct CtasPreparedSourceFacts {
     pub target_table: String,
     pub source_catalog: Option<String>,
     pub source_database: String,
-    pub plan_digest: [u8; 32],
-    pub schema_digest: [u8; 32],
     pub execution_identity: [u8; 32],
     pub output_columns: Vec<ConnectorColumnDefinition>,
 }
@@ -321,8 +337,8 @@ pub trait CtasPreparedTarget: Send + Sync {
 /// authority.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct StandardCtasTargetFacts {
-    pub provider_id: String,
-    pub instance_id: String,
+    pub connector_name: String,
+    pub catalog_name: String,
     pub control_runtime_id: [u8; 16],
     pub publication_id: LakePublicationId,
     pub target_handle_digest: [u8; 32],
@@ -526,7 +542,7 @@ impl CoreCtasCatalogAction {
 
 #[derive(Clone)]
 struct CoreStandardCtasTargetPreflight {
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     staged_session: ConnectorStagedCreateSession,
     /// Retained so the write session opens on the *same* control generation
     /// that staged the target. Re-acquiring the current one at write time could
@@ -545,8 +561,8 @@ impl CtasPreparedTargetPreflight for CoreStandardCtasTargetPreflight {
 struct CorePreparedStandardCtasSource {
     gate: Arc<CtasSourceExecutionGate>,
     preflight: CoreStandardCtasTargetPreflight,
-    command: CtasCommand,
-    target: crate::catalog_application::resolver::TargetBackend,
+    storage: Arc<ConnectorStagedCtasProperties>,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     query_options: Option<QueryOptions>,
     connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
     source_columns: Vec<novarocks_sql::planning::dml::DmlSourceColumn>,
@@ -569,7 +585,7 @@ struct CoreStandardCtasTargetSession {
     staged_session: ConnectorStagedCreateSession,
     write: ConnectorWrite,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     handle: ConnectorStagedTableHandle,
     stage_receipt: novarocks_connector_api::connector::ConnectorStagedCreateReceipt,
     stage_finalization: ExternalMutationFinalization,
@@ -583,8 +599,8 @@ struct CoreStandardCtasTargetSession {
 impl CoreStandardCtasTargetSession {
     fn facts(&self) -> StandardCtasTargetFacts {
         StandardCtasTargetFacts {
-            provider_id: "iceberg".to_string(),
-            instance_id: self.staged_session.instance_id().as_str().to_string(),
+            connector_name: "iceberg".to_string(),
+            catalog_name: self.staged_session.catalog_name().as_str().to_string(),
             control_runtime_id: self.staged_session.control_runtime_id().to_bytes(),
             publication_id: self.publication_id,
             target_handle_digest: self.handle.digest(),
@@ -976,7 +992,7 @@ impl CtasEngine for DmlExecutionKernel {
             publication_id.to_bytes(),
         );
         let table = ConnectorTableIdentity {
-            instance_id: staged.instance_id().clone(),
+            catalog_name: staged.catalog_name().clone(),
             namespace: Arc::from(source.target.namespace.as_str()),
             table: Arc::from(source.target.table.as_str()),
         };
@@ -988,7 +1004,7 @@ impl CtasEngine for DmlExecutionKernel {
                 operation_id,
                 table,
                 columns,
-                source.command.storage.clone(),
+                source.storage.clone(),
                 policy,
                 context,
             )
@@ -1050,10 +1066,10 @@ async fn plan_query_for_ctas_source_async(
     state: &DmlExecutionKernel,
     current_catalog: Option<&str>,
     current_database: &str,
-    query: &Query,
+    request: Arc<PrepareCtasSourceRequest>,
     execution: &QueryExecutionContext,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
 ) -> Result<PlannedCtasSourceQuery, CtasFailure> {
     let table_bindings = Arc::new(
         crate::catalog_application::query_bindings::QueryTableBindingStore::try_new()
@@ -1063,6 +1079,7 @@ async fn plan_query_for_ctas_source_async(
         internal_failure("async CTAS source requires the original admitted result capacity")
     })?;
     let scope = crate::query_execution::completion_facts::StatementFactScope::binding_only(
+        execution.view_owners(),
         Arc::clone(&table_bindings),
         connector_context.clone(),
         current_catalog,
@@ -1071,115 +1088,103 @@ async fn plan_query_for_ctas_source_async(
     )
     .map_err(|error| internal_failure(error.to_string()))?;
     crate::query_execution::completion_facts::install_coordinator_fact_source(
-        provider_source,
+        connector_source,
         state.completion_fact_owners().map_err(internal_failure)?,
         scope.with_snapshot_planning_owned(
             crate::query_execution::planning::sql_compile_control_from_execution(execution),
             execution.cancellation().clone(),
         ),
-        crate::query_execution::compiler::typed_connector_session(connector_context)
+        crate::query_execution::compiler::connector_session(connector_context)
             .map_err(internal_failure)?,
         Arc::clone(execution.session_property_inputs()),
     )
     .map_err(internal_failure)?;
-    let compile_control =
-        crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    let qualifications = crate::query_execution::compiler::observe_dml_catalog_qualifications(
-        query,
-        current_catalog,
-        current_database,
-        &compile_control,
-        table_bindings.as_ref(),
-        state.catalog_application().map(Arc::as_ref),
-    )
-    .map_err(CtasFailure::from_compile)?;
-    let mut preparation =
-        novarocks_sql::compiler::SqlDmlCatalogPreparation::try_new_for_intent_with_qualifications(
-            execution.sql_statement_input(Box::new(query.clone()), false),
+    let cpu = WritePlanningCpu::new(state, execution).map_err(internal_failure)?;
+    let (bound, ()) = cpu
+        .bind(
+            state,
+            execution,
+            &table_bindings,
+            connector_source,
             novarocks_sql::compiler::SqlSessionContext {
                 sql_semantics: execution.sql_semantics().clone(),
                 current_catalog: current_catalog.map(str::to_string),
                 current_database: current_database.to_string(),
                 optimizer_settings: execution.optimizer_settings().clone(),
             },
-            compile_control.clone(),
             novarocks_sql::compiler::SqlCompileIntent::IcebergWrite {
                 root_distribution: novarocks_sql::compiler::RootDistributionRequirement::Any,
             },
-            qualifications,
-        )
-        .map_err(CtasFailure::from_compile)?;
-    while !preparation.needs().is_empty() {
-        let facts = provider_source
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(CtasFailure::from_compile)?;
-        preparation = preparation
-            .continue_catalog(facts.into_boxed_slice())
-            .map_err(CtasFailure::from_compile)?;
-    }
-    table_bindings.seal_catalog_observations().await;
-    let analyzed = provider_source
-        .analyze_dml_source(
-            preparation,
-            state.function_catalog().as_ref(),
-            Arc::clone(state.sealed_functions()),
-            state.constant_policy(),
+            false,
+            move |_| Ok((request.command.source.clone(), ())),
+            |_, _| Ok(None),
         )
         .await
         .map_err(CtasFailure::from_compile)?;
-    let statistics =
-        crate::query_execution::planning::statistics::QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
+    let workers = crate::query_execution::planning::wait_for_workers(execution)
+        .await
+        .map_err(CtasFailure::from_application)?;
+    let planning = async {
+        use crate::query_execution::planning::statistics::QueryStatisticsContext;
+        use novarocks_sql::compiler::SqlOptimizeRequest;
+        let analyzed = cpu
+            .run("logical", move |_| bound.plan())
+            .await
+            .map_err(CtasFailure::from_compile)?;
+        let statistics = QueryStatisticsContext::from_statistics_resolver_with_bindings_async(
             state,
             Arc::clone(&table_bindings),
             connector_context,
-        ).await
+        )
+        .await
         .map_err(internal_failure)?;
-    let optimize_request =
-        novarocks_sql::compiler::SqlOptimizeRequest::new(analyzed, &statistics, compile_control);
-    let decimal_overflow_policy = optimize_request.decimal_overflow_policy();
-    let source = novarocks_sql::planning::dml::compile_ctas_source(optimize_request)
-        .map_err(CtasFailure::from_compile)?;
-    Ok(PlannedCtasSourceQuery {
-        decimal_overflow_policy,
-        source,
-        table_bindings,
-        optimizer_settings: execution.optimizer_settings().clone(),
-    })
+        let (source, decimal_overflow_policy) = cpu
+            .run("optimize", move |control| {
+                let request = SqlOptimizeRequest::new(analyzed, &statistics, workers, control);
+                let policy = request.decimal_overflow_policy();
+                novarocks_sql::planning::dml::compile_ctas_source(request)
+                    .map(|source| (source, policy))
+            })
+            .await
+            .map_err(CtasFailure::from_compile)?;
+        Ok(PlannedCtasSourceQuery {
+            decimal_overflow_policy,
+            source,
+            table_bindings,
+            optimizer_settings: execution.optimizer_settings().clone(),
+        })
+    };
+    execution
+        .cancellation()
+        .within_planning_limit(planning, CtasFailure::from_compile)
+        .await
 }
 
 async fn prepare_planned_ctas_connector_write_async(
     state: &DmlExecutionKernel,
-    planned: &PlannedCtasSourceQuery,
+    planned: Arc<PlannedCtasSourceQuery>,
     target: &CoreStandardCtasTargetSession,
     execution: &QueryExecutionContext,
     query_options: Option<QueryOptions>,
-    _connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     session: Arc<crate::query_execution::write_session::ConnectorWriteSession>,
-    provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+    connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
 ) -> Result<
     crate::query_execution::compiler::PreparedDmlWriteAssembly,
     crate::dml::error::DmlExecutionError,
 > {
-    let completion_control =
-        crate::query_execution::planning::sql_compile_control_from_execution(execution);
-    // The session both selects this plan shape and owns the writer recipes it
-    // carries, so the two are sealed together rather than by two independent
-    // choices that could disagree. Sealing first also means the plan's write
-    // target ordinal is read off the session instead of assumed.
-    let sealed = session
-        .seal_write_targets()
-        .map_err(|error| error.to_string())?;
-    let write_target_ordinal = sealed.sole_target_ordinal()?;
-    let write_target = session
-        .targets()
-        .iter()
-        .find(|write_target| write_target.ordinal() == write_target_ordinal)
-        .ok_or_else(|| "CTAS session omitted its sealed write target".to_string())?;
-    let target_binding =
-        crate::query_execution::planning::write_sink::admit_session_connector_write_target(
+    let planning = async {
+        use crate::query_execution::planning::write_sink::admit_session_connector_write_target;
+        use crate::query_execution::planning::write_sink::dml_write_plan_input_for_admitted_target;
+        use novarocks_sql::planning::dml::ConnectorWriteInputBinding;
+        use novarocks_sql::planning::dml::DmlFinalizedWriteTarget;
+        use novarocks_sql::planning::dml::DmlWriteSinkMode;
+        use novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity;
+        let cpu = WritePlanningCpu::new(state, execution)?;
+        let write_target = session.sole_target()?;
+        let write_target_ordinal = write_target.ordinal();
+        let target_binding = admit_session_connector_write_target(
             planned.table_bindings.as_ref(),
-            novarocks_sql::planning::query_execution::FrozenConnectorScanIdentity::new(
+            FrozenConnectorScanIdentity::new(
                 target.target.catalog.clone(),
                 target.target.namespace.clone(),
                 target.target.table.clone(),
@@ -1187,92 +1192,54 @@ async fn prepare_planned_ctas_connector_write_async(
             write_target,
             target.planning_pin.clone(),
         )?;
-    let sink =
-        crate::query_execution::planning::write_sink::dml_write_plan_input_for_admitted_target(
+        let sink = dml_write_plan_input_for_admitted_target(
             planned.table_bindings.as_ref(),
             target_binding,
-            novarocks_sql::planning::dml::DmlWriteSinkMode::Data,
-            novarocks_sql::planning::dml::ConnectorWriteInputBinding::RootOutputByOrdinal,
+            DmlWriteSinkMode::Data,
+            ConnectorWriteInputBinding::RootOutputByOrdinal,
         )?;
 
-    let (mut completion, needs) =
-        novarocks_sql::planning::dml::begin_final_ctas_connector_write_plan(
-            &planned.source,
-            sink,
-            write_target_ordinal,
-            session
-                .statistics_requirements(write_target_ordinal)
-                .map_err(|error| error.to_string())?,
-            &planned.optimizer_settings,
-            planned.decimal_overflow_policy,
-            &completion_control,
-        )?;
-    let access_sink = novarocks_query::preparation::ReadAccessSink::new();
-    let facts = provider_source
-        .resolve_provider_reads(&needs, &access_sink)
-        .await?;
-    let system_facts = provider_source
-        .resolve_system_tables(completion.system_table_needs())
-        .await
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    completion
-        .install_system_tables(system_facts.into_boxed_slice(), &completion_control)
-        .map_err(crate::dml::error::DmlExecutionError::from_compile)?;
-    provider_source
-        .close()
-        .await
-        .map_err(|error| format!("{}: {}", error.detail(), error.cause()))?;
-    let access = access_sink
-        .try_into_access()
-        .map_err(|(error, _returned)| error.to_string())?;
-    let reads = novarocks_sql::planning::dml::DmlFinalizedProviderReadSet::try_new(facts)?;
-    let targets = novarocks_sql::planning::dml::DmlFinalizedWriteTargetSet::try_new([
-        novarocks_sql::planning::dml::DmlFinalizedWriteTarget {
-            ordinal: write_target_ordinal,
-            handle: session
-                .encode_writer_handle_payload(write_target.handle())
-                .map_err(|error| error.to_string())?,
-        },
-    ])?;
-    let version = crate::query_execution::physical_encoding::mint_plan_version();
-    let plan = completion.finish(
-        version,
-        crate::query_execution::contract::completed_plan_dop_domain(query_options.as_ref())?,
-        reads,
-        targets,
-        &completion_control,
-    )?;
-    let candidate = novarocks_query::preparation::CompletedPhysicalPlanCandidate::for_sql_program(
-        plan,
-        &completion_control,
-    )
-    .and_then(|candidate| {
-        candidate.freeze_root_output(novarocks_result_types::FrozenRootOutput::InternalFacts(
-            novarocks_result_types::InternalResultDomain::PreparedWriteCommitV1,
-        ))
-    })
-    .map_err(crate::dml::error::DmlExecutionError::from_completion)?;
-    let paired = novarocks_query::preparation::CompletedPlanWithAccess::try_pair(candidate, access)
-        .map_err(|(error, _returned)| error.to_string())?;
-    let encoded = crate::query_execution::physical_encoding::encode_completed_plan(
-        paired,
-        state.static_plan_carrier(),
-        Some(
-            &crate::query_execution::physical_encoding::WriteTargetFacts {
-                session: session.as_ref(),
+        let requirements = session
+            .statistics_requirements(write_target_ordinal)
+            .map_err(|error| error.to_string())?
+            .to_vec();
+        let (completion, needs) = cpu
+            .run("ctas_target", move |control| {
+                novarocks_sql::planning::dml::begin_final_ctas_connector_write_plan(
+                    &planned.source,
+                    sink,
+                    write_target_ordinal,
+                    &requirements,
+                    &planned.optimizer_settings,
+                    planned.decimal_overflow_policy,
+                    &control,
+                )
+            })
+            .await?;
+        crate::query_execution::compiler::complete_write(
+            state,
+            &cpu,
+            connector_source,
+            completion,
+            needs,
+            move |session| {
+                Ok(DmlFinalizedWriteTarget {
+                    ordinal: write_target_ordinal,
+                    handle: session
+                        .writer_payload(write_target_ordinal)
+                        .map_err(|error| error.to_string())?,
+                })
             },
-        ),
-        &completion_control,
-        crate::query_execution::physical_encoding::encoding_capacity(execution)?,
-    )?;
-    Ok(
-        crate::query_execution::compiler::PreparedDmlWriteAssembly::new(
-            encoded,
-            version,
             query_options,
             session,
-        )?,
-    )
+            crate::query_execution::physical_encoding::encoding_capacity(execution)?.clone(),
+        )
+        .await
+    };
+    execution
+        .cancellation()
+        .within_planning_limit(planning, crate::dml::error::DmlExecutionError::from_compile)
+        .await
 }
 
 impl CoreStandardCtasTargetSession {
@@ -1321,9 +1288,9 @@ impl CoreStandardCtasTargetSession {
             purpose: ConnectorWriteAdmissionPurpose::OrdinaryDml,
             input: ConnectorWriteInputRequest::Data {
                 fields: if source_columns.iter().any(
-                    novarocks_sql::planning::dml::DmlSourceColumn::uses_provider_write_projection,
+                    novarocks_sql::planning::dml::DmlSourceColumn::uses_connector_write_projection,
                 ) {
-                    // The staged provider owns the complete writer and storage
+                    // The staged connector owns the complete writer and storage
                     // type. Bind the SQL source to that signed declaration.
                     Vec::new()
                 } else {
@@ -1365,11 +1332,11 @@ impl DmlExecutionKernel {
             current_database,
         )
         .map_err(target_failure)?;
-        let instance_id = novarocks_connector_types::ConnectorInstanceId::parse(&target.catalog)
+        let catalog_name = novarocks_connector_types::CatalogName::parse(&target.catalog)
             .map_err(|error| connector_failure(error.into()))?;
         let planning = self
             .connector_control()
-            .acquire_current(&instance_id)
+            .acquire_current(&catalog_name)
             .map_err(connector_failure)?;
         Ok(CtasTargetBinding { target, planning })
     }
@@ -1393,7 +1360,7 @@ impl DmlExecutionKernel {
         }
         // The typed entry can finish an initial IF NOT EXISTS probe early.
         // An absent result from that probe does not settle the later race;
-        // the staged Provider still enforces the original publication policy.
+        // the staged Connector still enforces the original publication policy.
         let binding = planning.binding();
         let target_catalog_properties = binding
             .catalog_properties()
@@ -1402,8 +1369,8 @@ impl DmlExecutionKernel {
         Ok(CtasTargetPreflightOutcome::Ready(
             PreparedCtasTargetPreflight {
                 facts: CtasTargetPreflightFacts {
-                    provider_id: binding.descriptor().provider_id.as_str().to_string(),
-                    instance_id: binding.descriptor().instance_id.as_str().to_string(),
+                    connector_name: binding.descriptor().connector_name.as_str().to_string(),
+                    catalog_name: binding.descriptor().catalog_name.as_str().to_string(),
                     control_runtime_id: staged_session.control_runtime_id().to_bytes(),
                     capability_version:
                         novarocks_connector_api::connector::CONNECTOR_STAGED_CREATE_CONTRACT_VERSION,
@@ -1424,9 +1391,9 @@ impl DmlExecutionKernel {
     async fn prepare_governed_ctas_source_original(
         &self,
         preflight: &dyn CtasPreparedTargetPreflight,
-        request: PrepareCtasSourceRequest,
+        request: Arc<PrepareCtasSourceRequest>,
         connector_context: novarocks_connector_api::connector::ConnectorRequestContext,
-        provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+        connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
     ) -> Result<PreparedCtasSource, CtasFailure> {
         let preflight = downcast_standard_preflight(preflight)?;
         let target = crate::catalog_application::resolver::resolve_table_target(
@@ -1453,73 +1420,50 @@ impl DmlExecutionKernel {
             self,
             request.current_catalog.as_deref(),
             &request.current_database,
-            &request.command.source,
+            Arc::clone(&request),
             &request.execution,
             &connector_context,
-            provider_source,
+            connector_source,
         )
         .await?;
-        if planned.source.has_private_output_domain() {
-            return Err(internal_failure(
-                "CTAS source contains an unsupported internal opaque value domain",
-            ));
-        }
-        let source_columns = planned.source.output_columns();
-        if source_columns.is_empty() {
-            return Err(CtasFailure {
-                kind: CtasFailureKind::InvalidRequest,
-                message: "CTAS source has no output columns".to_string(),
-                user_error: None,
-            });
-        }
-        crate::query_execution::dml::iceberg_ctas::validate_source_domains(&source_columns)
-            .map_err(internal_failure)?;
-        let output_schema = Arc::new(arrow::datatypes::Schema::new(
-            source_columns
-                .iter()
-                .map(|column| {
-                    arrow::datatypes::Field::new(
-                        &column.name,
-                        column.value_type.data_type().clone(),
-                        column.value_type.nullable(),
+        let cpu = WritePlanningCpu::new(self, &request.execution).map_err(internal_failure)?;
+        let (planned, source_columns, output_columns) = cpu
+            .run("ctas_columns", move |_| {
+                if planned.source.has_private_output_domain() {
+                    return Err(internal_failure(
+                        "CTAS source contains an unsupported internal opaque value domain",
+                    ));
+                }
+                let source_columns = planned.source.output_columns();
+                if source_columns.is_empty() {
+                    return Err(CtasFailure {
+                        kind: CtasFailureKind::InvalidRequest,
+                        message: "CTAS source has no output columns".to_string(),
+                        user_error: None,
+                    });
+                }
+                crate::query_execution::dml::iceberg_ctas::validate_source_domains(&source_columns)
+                    .map_err(internal_failure)?;
+                let table_columns =
+                    crate::query_execution::dml::iceberg_ctas::source_columns_to_table_column_defs(
+                        &source_columns,
                     )
-                })
-                .collect::<Vec<_>>(),
-        ));
-        let table_columns =
-            crate::query_execution::dml::iceberg_ctas::source_columns_to_table_column_defs(
-                &source_columns,
-            )
-            .map_err(internal_failure)?;
-        let output_columns = table_columns
-            .iter()
-            .map(crate::catalog_application::statement::connector_column)
-            .collect::<Result<Vec<_>, _>>()
-            .map_err(internal_failure)?;
-        let schema_text = format!("{output_schema:?}");
-        let optimized_fingerprint = planned.source.capture_fingerprint();
-        let settings_material =
-            novarocks_sql::planning::dml::optimizer_settings_stable_digest_material(
-                &planned.optimizer_settings,
-            );
-        let binding_material = planned.table_bindings.stable_digest_material();
+                    .map_err(internal_failure)?;
+                let output_columns = table_columns
+                    .iter()
+                    .map(crate::catalog_application::statement::connector_column)
+                    .collect::<Result<Vec<_>, _>>()
+                    .map_err(internal_failure)?;
+                Ok((planned, source_columns, output_columns))
+            })
+            .await?;
         let execution_nonce = uuid::Uuid::now_v7();
         let execution_identity =
             sha256(&[b"novarocks.ctas-execution.v1", execution_nonce.as_bytes()]);
-        let source_sql = printer::print_query(&request.command.source)
-            .map_err(|error| internal_failure(error.to_string()))?;
-        let plan_digest = sha256(&[
-            b"novarocks.ctas-plan.v1",
-            source_sql.as_bytes(),
-            optimized_fingerprint.as_slice(),
-            settings_material.as_slice(),
-            binding_material.as_slice(),
-        ]);
-        let schema_digest = sha256(&[schema_text.as_bytes()]);
         let gate = Arc::new(CtasSourceExecutionGate::new(
             execution_identity,
             Arc::new(planned),
-            request.execution,
+            request.execution.clone(),
         ));
         Ok(PreparedCtasSource {
             facts: CtasPreparedSourceFacts {
@@ -1528,17 +1472,15 @@ impl DmlExecutionKernel {
                 target_table: target.table.clone(),
                 source_catalog: request.current_catalog.clone(),
                 source_database: request.current_database.clone(),
-                plan_digest,
-                schema_digest,
                 execution_identity,
                 output_columns: output_columns.clone(),
             },
             handle: Arc::new(CorePreparedStandardCtasSource {
                 gate,
                 preflight: preflight.clone(),
-                command: request.command,
+                storage: Arc::clone(&request.command.storage),
                 target,
-                query_options: request.query_options,
+                query_options: request.query_options.clone(),
                 connector_context,
                 source_columns,
                 output_columns,
@@ -1728,9 +1670,9 @@ impl DmlExecutionKernel {
 pub(crate) struct GovernedCtasSourceInput {
     pub(crate) kernel: DmlExecutionKernel,
     pub(crate) preflight: Arc<dyn CtasPreparedTargetPreflight>,
-    pub(crate) request: PrepareCtasSourceRequest,
+    pub(crate) request: Arc<PrepareCtasSourceRequest>,
     pub(crate) context: novarocks_connector_api::connector::ConnectorRequestContext,
-    pub(crate) provider:
+    pub(crate) connector:
         Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
 }
 
@@ -1743,7 +1685,7 @@ pub(crate) async fn prepare_governed_ctas_source(
             input.preflight.as_ref(),
             input.request.clone(),
             input.context.clone(),
-            input.provider.as_ref(),
+            input.connector.as_ref(),
         )
         .await
         .map(Arc::new)
@@ -1781,7 +1723,7 @@ pub(crate) async fn prepare_governed_ctas_write(
     }
     let session = target
         .begin_write_session_async(
-            input.kernel.typed_connector_control(),
+            input.kernel.connector_control_host(),
             &source.source_columns,
             source.connector_context.clone(),
             &input.begin_receiving,
@@ -1797,16 +1739,14 @@ pub(crate) async fn prepare_governed_ctas_write(
 
 pub(crate) async fn compile_governed_ctas_write(
     prepared: Arc<PreparedGovernedCtasWrite>,
-    provider: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
+    connector: Arc<crate::query_execution::completion_facts::CoordinatorCompletionCustody>,
     binding: novarocks_query::admitted_query_context::QueryResultCapacityBinding,
 ) -> Result<crate::query_execution::compiler::PreparedDmlWriteAssembly, DmlExecutionError> {
     let source =
         downcast_standard_source(prepared.source.as_ref()).map_err(|error| error.message)?;
-    let planned = source
-        .gate
-        .source_artifact()
-        .downcast_ref::<PlannedCtasSourceQuery>()
-        .ok_or_else(|| "standard CTAS retained source artifact type mismatch".to_owned())?;
+    let planned = Arc::clone(&source.gate.source_artifact)
+        .downcast::<PlannedCtasSourceQuery>()
+        .map_err(|_| "standard CTAS retained source artifact type mismatch".to_owned())?;
     let execution = source
         .gate
         .execution_for_plan()
@@ -1819,9 +1759,8 @@ pub(crate) async fn compile_governed_ctas_write(
         prepared.target.as_ref(),
         &execution,
         source.query_options.clone(),
-        &source.connector_context,
         Arc::clone(&prepared.session),
-        provider.as_ref(),
+        connector.as_ref(),
     )
     .await
 }
@@ -2132,12 +2071,12 @@ mod typed_compile_source_tests {
     #[test]
     fn a_failed_ctas_source_gate_forwards_one_input_and_never_reexecutes() {
         use novarocks_execution_types::SafeDetail;
-        use novarocks_query::{api::WorkerTopologySnapshot, cancellation::QueryCancellationSource};
+        use novarocks_query::cancellation::QueryCancellationSource;
         use std::sync::atomic::AtomicUsize;
         let cancellation = QueryCancellationSource::new();
         let execution = QueryExecutionContext::new(
             novarocks_cluster_types::ClusterRole::Coordinator,
-            WorkerTopologySnapshot::empty(101),
+            novarocks_query::statement_workers::testkit::statement_workers(0),
             None,
             cancellation.view(),
             novarocks_sql::compiler::SessionOptimizerSettings::default(),
@@ -2219,7 +2158,7 @@ pub(crate) struct GovernedCtasControlReceiving {
     >,
 }
 // The caller Source owns this facade at all times; no F becomes its sole
-// owner and no Provider poll/Drop runs while the receiving mutex is held.
+// owner and no Connector poll/Drop runs while the receiving mutex is held.
 struct CtasPublicationLoan<'a> {
     slot: &'a Mutex<Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>>,
     execution: Option<novarocks_connector_api::connector::ConnectorStagedCreatePublication>,
@@ -2394,7 +2333,7 @@ impl PreparedCtasTargetPreflight {
         database: &str,
     ) -> Result<(), CtasFailure> {
         if source.handle.execution_identity() == source.facts.execution_identity
-            && source.facts.target_catalog == self.facts.instance_id
+            && source.facts.target_catalog == self.facts.catalog_name
             && source.facts.target_namespace == self.facts.target_namespace
             && source.facts.target_table == self.facts.target_table
             && source.facts.source_catalog.as_deref() == catalog
@@ -2414,8 +2353,8 @@ impl PreparedCtasTargetPreflight {
         publication: LakePublicationId,
     ) -> Result<(), CtasFailure> {
         if target.facts.publication_id == publication
-            && target.facts.provider_id == self.facts.provider_id
-            && target.facts.instance_id == self.facts.instance_id
+            && target.facts.connector_name == self.facts.connector_name
+            && target.facts.catalog_name == self.facts.catalog_name
             && target.facts.control_runtime_id == self.facts.control_runtime_id
         {
             Ok(())
@@ -2474,7 +2413,7 @@ impl CtasFailure {
     }
 }
 
-/// Read-only observation after the actual original Provider returned. A raw
+/// Read-only observation after the actual original Connector returned. A raw
 /// verdict does not authorize publication, replay, adjudication or cleanup.
 pub(crate) fn observed_governed_ctas_publication(
     action: &dyn CtasPreparedCatalogAction,
@@ -2552,7 +2491,7 @@ pub(crate) fn acknowledge_governed_ctas_target_cleanup(
 
 /// The original Action calls this after the prior work has retired and before
 /// any publication execution took custody. The lease independently checks
-/// the exact handle, unpublished frontier and bound proof before Provider I/O.
+/// the exact handle, unpublished frontier and bound proof before Connector I/O.
 pub(crate) async fn abort_governed_ctas_target(
     target: Arc<dyn CtasPreparedTarget>,
     receiving: Arc<GovernedCtasControlReceiving>,
@@ -2586,7 +2525,7 @@ pub(crate) async fn abort_governed_ctas_target(
         .map_err(connector_failure)
 }
 
-/// Raw exact adjudication effects survive the original Provider Future's
+/// Raw exact adjudication effects survive the original Connector Future's
 /// destructor. Observation alone never validates a lease transition, releases
 /// custody, or grants another publication/cleanup attempt.
 pub(crate) fn observed_governed_ctas_adjudication(
@@ -2618,7 +2557,7 @@ pub(crate) fn observed_governed_ctas_adjudication(
 }
 fn observed_ctas_adjudication_for_request(
     request: &ConnectorStagedCreatePublishRequest,
-    descriptor: &novarocks_connector_types::ConnectorInstanceDescriptor,
+    descriptor: &novarocks_connector_types::CatalogConnectorBinding,
     evidence: &ExternalMutationEvidence,
     raw: &Result<
         ConnectorStagedCreatePublicationAdjudicationOutcome,
@@ -2629,7 +2568,7 @@ fn observed_ctas_adjudication_for_request(
     use novarocks_connector_types::LakePublicationDisposition as D;
     let owner = request.handle.owner();
     if evidence.descriptor() != descriptor
-        || descriptor.instance_id != owner.instance_id
+        || descriptor.catalog_name != owner.catalog_name
         || evidence.incarnation() != owner.incarnation
         || evidence.operation_kind() != "staged-create-publish"
         || evidence.operation_id() != request.operation_id
@@ -2662,22 +2601,21 @@ mod governed_adjudication_observation_tests {
         ExternalMutationEffect,
     };
     use novarocks_connector_types::{
-        ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderBindingKey, ConnectorProviderId,
-        LakePublicationDisposition as Disposition,
+        CatalogConnectorBinding, CatalogName, ConnectorError, ConnectorErrorKind, ConnectorName,
+        LakePublicationDisposition as Disposition, LocalConnectorBindingKey,
     };
     fn request() -> (
-        ConnectorInstanceDescriptor,
+        CatalogConnectorBinding,
         ConnectorStagedCreatePublishRequest,
         ExternalMutationEvidence,
     ) {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("ctas-observation").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("ctas-observation").unwrap(),
         };
-        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
-        let owner = ConnectorProviderBindingKey {
-            instance_id: descriptor.instance_id.clone(),
+        let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
+        let owner = LocalConnectorBindingKey {
+            catalog_name: descriptor.catalog_name.clone(),
             incarnation,
         };
         let operation = novarocks_connector_types::testkit::connector_mutation_operation_id();
@@ -2697,9 +2635,7 @@ mod governed_adjudication_observation_tests {
         .unwrap();
         let context = novarocks_connector_api::connector::ConnectorRequestContext::try_new(
             std::time::Instant::now() + std::time::Duration::from_secs(60),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -2727,7 +2663,7 @@ mod governed_adjudication_observation_tests {
     }
     fn raw(
         request: &ConnectorStagedCreatePublishRequest,
-        owner: ConnectorProviderBindingKey,
+        owner: LocalConnectorBindingKey,
         operation: novarocks_connector_types::ConnectorMutationOperationId,
         phase: Phase,
     ) -> Result<ConnectorStagedCreatePublicationAdjudicationOutcome, ConnectorError> {
@@ -2774,9 +2710,9 @@ mod governed_adjudication_observation_tests {
             ),
             Disposition::CommitUnknown
         );
-        let foreign_owner = ConnectorProviderBindingKey {
-            instance_id: request.handle.owner().instance_id.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        let foreign_owner = LocalConnectorBindingKey {
+            catalog_name: request.handle.owner().catalog_name.clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         };
         let foreign = raw(
             &request,
@@ -2798,9 +2734,9 @@ mod governed_adjudication_observation_tests {
             observed_ctas_adjudication_for_request(&request, &descriptor, &evidence, &stage),
             Disposition::CommitUnknown
         );
-        let foreign_descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("other-provider").unwrap(),
-            instance_id: descriptor.instance_id.clone(),
+        let foreign_descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("other-connector").unwrap(),
+            catalog_name: descriptor.catalog_name.clone(),
         };
         let foreign_evidence = ExternalMutationEvidence::try_new(
             1,
@@ -2845,7 +2781,7 @@ mod governed_original_projection_tests {
     fn ordinary_connector_unsupported_retains_its_actual_source_and_fact() {
         let original = novarocks_connector_types::ConnectorError::new(
             novarocks_connector_types::ConnectorErrorKind::Unsupported,
-            "actual provider refusal",
+            "actual connector refusal",
         );
         let fact = original.failure_fact();
         let failure = connector_failure(original.clone());
@@ -2867,8 +2803,7 @@ mod governed_original_projection_tests {
     #[test]
     fn unknown_publication_keeps_original_failure_through_actual_outcome_mapping() {
         use novarocks_connector_types::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-            ProviderBindingEpoch,
+            CatalogConnectorBinding, CatalogName, ConnectorName, LocalConnectorBindingEpoch,
         };
         let source = SharedFailureCause::new(
             novarocks_plan_codec::PhysicalEncodeError::UnsupportedCapability(
@@ -2887,11 +2822,11 @@ mod governed_original_projection_tests {
             .clone();
         let evidence = ExternalMutationEvidence::try_new(
             2,
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                instance_id: ConnectorInstanceId::parse("ctas-original").unwrap(),
+            CatalogConnectorBinding {
+                connector_name: ConnectorName::parse("iceberg").unwrap(),
+                catalog_name: CatalogName::parse("ctas-original").unwrap(),
             },
-            ProviderBindingEpoch::from_bytes([3; 16]),
+            LocalConnectorBindingEpoch::from_bytes([3; 16]),
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
             "staged-create-publish",
             bytes::Bytes::from_static(b"opaque"),

@@ -27,6 +27,7 @@ fn compare_profile(dtype: DataType, p: u8, s: i8, expected_full: [Expected; 5]) 
     for mode in MODES {
         let full = integral_input(&dtype, vec![Some(min), None, Some(max), Some(1), Some(-1)]);
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(dtype.clone(), true),
             FunctionValueType::new(target.clone(), true),
             Source::Column,
@@ -204,6 +205,7 @@ fn integral_decimal128_actual_after_original_i64_constant_broadcast_exact_source
     for mode in MODES {
         let target = DataType::Decimal128(4, 0);
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(DataType::Int64, false),
             FunctionValueType::new(target.clone(), true),
             Source::Constant,
@@ -283,6 +285,7 @@ fn causes() -> [KernelFailure; 7] {
 #[test]
 fn integral_decimal128_actual_after_every_frame_callback_keeps_seven_causes_and_no_replay() {
     let program = compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, true),
         FunctionValueType::new(DataType::Decimal128(3, 0), true),
         Source::Column,

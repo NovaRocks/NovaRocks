@@ -40,112 +40,6 @@ impl ComparisonFailure {
     }
 }
 
-pub(crate) struct CreatedSortColumns {
-    columns: Vec<arrow::array::ArrayRef>,
-    type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-    _array_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-}
-impl CreatedSortColumns {
-    pub(crate) fn new(
-        columns: Vec<arrow::array::ArrayRef>,
-        type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-        array_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-    ) -> Self {
-        Self {
-            columns,
-            type_storage,
-            _array_storage: array_storage,
-        }
-    }
-    pub(crate) fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
-        self.type_storage.clone()
-    }
-    pub(crate) fn array_storage_lifetime(
-        &self,
-    ) -> novarocks_scalar_types::ValueTypeStorageLifetime {
-        self._array_storage.clone()
-    }
-    pub(crate) fn columns(&self) -> &[arrow::array::ArrayRef] {
-        &self.columns
-    }
-}
-impl std::ops::Deref for CreatedSortColumns {
-    type Target = [arrow::array::ArrayRef];
-    fn deref(&self) -> &Self::Target {
-        self.columns()
-    }
-}
-
-pub(crate) struct CreatedSortArray {
-    array: arrow::array::ArrayRef,
-    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-}
-impl CreatedSortArray {
-    pub(crate) fn new(
-        array: arrow::array::ArrayRef,
-        storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-    ) -> Self {
-        Self {
-            array,
-            _storage: storage,
-        }
-    }
-    pub(crate) fn array(&self) -> &arrow::array::ArrayRef {
-        &self.array
-    }
-}
-
-/// The original converter owns its codec/type structures. The finite marker
-/// also loans only the source type backing shared by its SortField clones.
-/// Data drops before its responsibility; input arrays and factory are absent.
-pub(crate) struct CreatedSortConverter {
-    converter: arrow::row::RowConverter,
-    _storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-}
-impl CreatedSortConverter {
-    pub(crate) fn converter(&self) -> &arrow::row::RowConverter {
-        &self.converter
-    }
-    pub(crate) fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
-        self._storage.clone()
-    }
-}
-impl std::ops::Deref for CreatedSortConverter {
-    type Target = arrow::row::RowConverter;
-    fn deref(&self) -> &Self::Target {
-        &self.converter
-    }
-}
-impl std::ops::DerefMut for CreatedSortConverter {
-    fn deref_mut(&mut self) -> &mut Self::Target {
-        &mut self.converter
-    }
-}
-
-/// Encoded normalized keys keep the converter's finite type storage.
-/// Row bytes and offsets retain their caller's original payload policy.
-pub(crate) struct CreatedSortRows {
-    rows: arrow::row::Rows,
-    storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-}
-impl CreatedSortRows {
-    pub(crate) fn storage_lifetime(&self) -> novarocks_scalar_types::ValueTypeStorageLifetime {
-        self.storage.clone()
-    }
-}
-impl std::ops::Deref for CreatedSortRows {
-    type Target = arrow::row::Rows;
-    fn deref(&self) -> &Self::Target {
-        &self.rows
-    }
-}
-
-pub(crate) fn encoding_failure(
-    source: arrow::error::ArrowError,
-) -> crate::runtime::task::ExecutionFailure {
-    failure::arrow(Operation::RowConverter, source)
-}
-
 pub(crate) struct SortCreation<'a> {
     factory: &'a dyn InputConstructionFactory,
     output: &'a crate::exec::chunk::ChunkSchemaRef,
@@ -158,105 +52,8 @@ impl<'a> SortCreation<'a> {
         Self { factory, output }
     }
 
-    pub(crate) fn encode_keys(
-        &self,
-        converter: &mut Option<CreatedSortConverter>,
-        keys: &[arrow::array::ArrayRef],
-        type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-        map_error: impl FnOnce(arrow::error::ArrowError) -> crate::runtime::task::ExecutionFailure,
-    ) -> ExecutionResult<CreatedSortRows> {
-        if converter.is_none() {
-            *converter = Some(self.row_converter(
-                keys,
-                type_storage,
-                std::iter::repeat_n(arrow::compute::SortOptions::default(), keys.len()),
-            )?);
-        }
-        let converter = converter.as_ref().expect("converter was created");
-        let rows = converter
-            .converter()
-            .convert_columns(keys)
-            .map_err(map_error)?;
-        Ok(CreatedSortRows {
-            rows,
-            storage: converter.storage_lifetime(),
-        })
-    }
-
     pub(crate) fn observe_work(&self, units: usize) -> ExecutionResult<()> {
         Ok(self.factory.observe_input_work(units)?)
-    }
-
-    pub(crate) fn row_converter<I>(
-        &self,
-        key_columns: &[arrow::array::ArrayRef],
-        type_storage: novarocks_scalar_types::ValueTypeStorageLifetime,
-        options: I,
-    ) -> ExecutionResult<CreatedSortConverter>
-    where
-        I: Clone + ExactSizeIterator<Item = arrow::compute::SortOptions>,
-    {
-        if key_columns.len() != options.len() {
-            return Err(ConstructionFailure::InvalidSource(
-                "sort converter key and option counts differ".into(),
-            )
-            .into());
-        }
-        let temporary = self.factory.begin_typed_construction(self.output)?;
-        let retained = self.factory.begin_typed_construction(self.output)?;
-        let mut temporary_request = |layout| temporary.request(layout);
-        let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
-        let mut retained_request = |layout| retained.request(layout);
-        let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            temporary.storage_lifetime(),
-            &mut temporary_request,
-            &mut temporary_opaque,
-        );
-        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            retained.storage_lifetime(),
-            &mut retained_request,
-            &mut retained_opaque,
-        );
-        novarocks_functions::selected_copy::preflight_row_converter_structure(
-            key_columns.iter().map(|column| column.data_type()),
-            &mut temporary_creation,
-            &mut retained_creation,
-            &mut |_boundary| self.factory.observe_input_work(1),
-        )
-        .map_err(|failure| match failure {
-            novarocks_functions::selected_copy::RowConversionStructureFailure::Construction(
-                cause,
-            ) => copy_failure(cause),
-            novarocks_functions::selected_copy::RowConversionStructureFailure::ValueType(cause) => {
-                crate::runtime::task::ExecutionFailure::from_domain(cause)
-            }
-            novarocks_functions::selected_copy::RowConversionStructureFailure::Unsupported(
-                cause,
-            ) => ConstructionFailure::InvalidSource(cause.into()).into(),
-        })?;
-        // Any composite holder is observed before it is created; only finite
-        // source TYPE storage is retained, not key arrays or their payload hold.
-        let storage = retained
-            .storage_lifetime()
-            .retaining_observed::<ConstructionFailure>(&type_storage, |layout| {
-                retained.request(layout)
-            })?;
-        // The sole preflight includes this exact-size SortField Vec and its
-        // actual type clones. Keep temporary alive through ONE pinned new.
-        let fields = key_columns
-            .iter()
-            .zip(options)
-            .map(|(column, options)| {
-                arrow::row::SortField::new_with_options(column.data_type().clone(), options)
-            })
-            .collect::<Vec<_>>();
-        let converter = arrow::row::RowConverter::new(fields)
-            .map_err(|source| failure::arrow(Operation::RowConverter, source))?;
-        Ok(CreatedSortConverter {
-            converter,
-            _storage: storage,
-        })
     }
 
     pub(crate) fn verify_chunks(&self, chunks: &[Chunk]) -> ExecutionResult<()> {
@@ -347,88 +144,6 @@ impl<'a> SortCreation<'a> {
         Ok(Vec::with_capacity(count))
     }
 
-    pub(crate) fn buffer_adoption(
-        &self,
-        owner: &dyn InputConstructionOwner,
-    ) -> Result<(), ConstructionFailure> {
-        let mut request = |layout| owner.request(layout);
-        let mut opaque = |bytes| owner.observe_opaque_upper_bound(bytes);
-        let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            owner.storage_lifetime(),
-            &mut request,
-            &mut opaque,
-        );
-        novarocks_functions::preflight_buffer_adoption_structure(&mut creation, &mut |_boundary| {
-            self.factory.observe_input_work(0)
-        })
-        .map_err(|error| match error {
-            novarocks_functions::selected_copy::CopyConstructionError::Creator(cause) => cause,
-            novarocks_functions::selected_copy::CopyConstructionError::Resource(cause) => {
-                ConstructionFailure::Resource(cause)
-            }
-            other => ConstructionFailure::Caller(Box::new(copy_failure(other))),
-        })
-    }
-
-    pub(crate) fn lexsort(
-        &self,
-        columns: &[arrow::compute::SortColumn],
-        limit: Option<usize>,
-        source: &Chunk,
-    ) -> ExecutionResult<CreatedSortArray> {
-        let temporary = self.begin(source)?;
-        let retained = self.begin(source)?;
-        let mut temporary_request = |layout| temporary.request(layout);
-        let mut temporary_opaque = |bytes| temporary.observe_opaque_upper_bound(bytes);
-        let mut retained_request = |layout| retained.request(layout);
-        let mut retained_opaque = |bytes| retained.observe_opaque_upper_bound(bytes);
-        let mut temporary_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            temporary.storage_lifetime(),
-            &mut temporary_request,
-            &mut temporary_opaque,
-        );
-        let mut retained_creation = novarocks_scalar_types::ValueSchemaCreation::new(
-            retained.storage_lifetime(),
-            &mut retained_request,
-            &mut retained_opaque,
-        );
-        novarocks_functions::arrow_sort_construction::preflight_lexsort_structure_construction(
-            columns,
-            limit,
-            &mut temporary_creation,
-            &mut retained_creation,
-            &mut |_boundary| self.factory.observe_input_work(1),
-        )
-        .map_err(copy_failure)?;
-        let indices = arrow::compute::lexsort_to_indices(columns, limit)
-            .map_err(|source| failure::arrow(Operation::Lexsort, source))?;
-        // The shared result header bound includes this ONE public Array Arc.
-        let array = std::sync::Arc::new(indices) as arrow::array::ArrayRef;
-        Ok(CreatedSortArray::new(array, retained.storage_lifetime()))
-    }
-
-    pub(crate) fn stable_index(
-        &self,
-        columns: &mut Vec<arrow::compute::SortColumn>,
-        rows: usize,
-        owner: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<()> {
-        super::append_stable_row_index_sort_column_observed(
-            columns,
-            rows,
-            &mut |event| match event {
-                super::StableIndexConstruction::ArrayHeader => {
-                    owner.request(novarocks_scalar_types::owned_resources::layout::arc_layout(
-                        std::alloc::Layout::new::<arrow::array::UInt64Array>(),
-                    )?)
-                }
-                super::StableIndexConstruction::ColumnGrowth(layout) => owner.request(layout),
-                super::StableIndexConstruction::BufferAdoption => self.buffer_adoption(owner),
-            },
-        )?;
-        Ok(())
-    }
-
     /// Selected payload and computed keys form one retention domain. A body
     /// allocation shared by their views is copied once across that domain.
     pub(crate) fn compact_selected(
@@ -490,6 +205,44 @@ impl<'a> SortCreation<'a> {
         Ok((batch, true))
     }
 
+    /// Keep aligned ordinary columns as slices. Only view-bearing branches
+    /// need a new backing decision, shared by the whole selected range.
+    pub(crate) fn retain_ordered_range(
+        &self,
+        source: &Chunk,
+        offset: usize,
+        len: usize,
+        control: &super::super::compiled_expression::RuntimeKernelControl,
+    ) -> ExecutionResult<Chunk> {
+        use super::super::retained_views::{Retention, contains_views};
+        let selected = if offset == 0 && len == source.len() {
+            source.clone()
+        } else {
+            self.slice(source, offset, len)?
+        };
+        if !selected
+            .columns()
+            .iter()
+            .any(|a| contains_views(a.data_type()))
+        {
+            return Ok(selected);
+        }
+        let owner = self.begin(&selected)?;
+        let (batch, _) = self.compact_selected(
+            selected.record_batch().clone(),
+            &mut [],
+            Retention::Complete,
+            &selected,
+            owner.as_ref(),
+            control,
+        )?;
+        let storage = selected.source_storage_lifetime_observed::<ConstructionFailure>(
+            owner.storage_lifetime(),
+            |layout| owner.request(layout),
+        )?;
+        self.publish_with_storage(batch, &selected, storage, owner.as_ref())
+    }
+
     pub(crate) fn retain_chunk_range(
         &self,
         source: &Chunk,
@@ -531,7 +284,7 @@ impl<'a> SortCreation<'a> {
             self.observe_work(1)?;
             indices.push(row as u64);
         }
-        self.buffer_adoption(owner)?;
+        self.observe_work(0)?;
         Ok(arrow::array::UInt64Array::from(indices))
     }
 
@@ -591,84 +344,6 @@ impl<'a> SortCreation<'a> {
         let options = RecordBatchOptions::new().with_row_count(Some(indices.len()));
         RecordBatch::try_new_with_options(batch.schema(), columns, &options)
             .map_err(|source| failure::arrow(Operation::Batch, source))
-    }
-
-    pub(crate) fn normalize_key(
-        &self,
-        values: &arrow::array::ArrayRef,
-        declared: &novarocks_scalar_types::ValueTypeRef,
-        nan_first: Option<bool>,
-        owner: &dyn InputConstructionOwner,
-        types: &dyn InputConstructionOwner,
-    ) -> ExecutionResult<arrow::array::ArrayRef> {
-        use super::SortKeyConstruction;
-        use arrow::array::{
-            Decimal128Array, FixedSizeBinaryArray, FixedSizeListArray, Float32Array, Float64Array,
-            Int8Array, LargeListArray, ListArray, MapArray, StructArray,
-        };
-        use arrow::datatypes::DataType;
-        use novarocks_scalar_types::owned_resources::layout::{LayoutResourceError, arc_layout};
-        let result = super::normalize_sort_key_array_observed::<ConstructionFailure>(
-            values,
-            Some(declared),
-            nan_first,
-            &mut |event| {
-                match event {
-                SortKeyConstruction::Field { source, target } => types.observe(
-                    0,
-                    &[],
-                    crate::exec::chunk::ArrayNormalizationStep::RebuildField {
-                        source,
-                        target,
-                        name: source.name(),
-                    },
-                ),
-                SortKeyConstruction::ArrayTable(count) => owner.request(
-                    std::alloc::Layout::array::<arrow::array::ArrayRef>(count).map_err(|_| {
-                        ConstructionFailure::Resource(LayoutResourceError::Arithmetic)
-                    })?,
-                ),
-                SortKeyConstruction::FieldTable(count) => types.request(
-                    std::alloc::Layout::array::<arrow::datatypes::FieldRef>(count).map_err(
-                        |_| ConstructionFailure::Resource(LayoutResourceError::Arithmetic),
-                    )?,
-                ),
-                SortKeyConstruction::SharedFields(count) => types.request(arc_layout(
-                    std::alloc::Layout::array::<arrow::datatypes::FieldRef>(count).map_err(
-                        |_| ConstructionFailure::Resource(LayoutResourceError::Arithmetic),
-                    )?,
-                )?),
-                SortKeyConstruction::BufferAdoption => self.buffer_adoption(owner),
-                SortKeyConstruction::ValueBuffer(bytes) => owner.request(std::alloc::Layout::array::<u8>(bytes).map_err(|_| {
-                    novarocks_scalar_types::owned_resources::layout::LayoutResourceError::Arithmetic
-                })?),
-                SortKeyConstruction::Work(units) => self.factory.observe_input_work(units),
-                SortKeyConstruction::ArrayHeader(ty) => {
-                    let layout = match ty {
-                        DataType::Int8 => std::alloc::Layout::new::<Int8Array>(),
-                        DataType::Float32 => std::alloc::Layout::new::<Float32Array>(),
-                        DataType::Float64 => std::alloc::Layout::new::<Float64Array>(),
-                        DataType::Decimal128(_, _) => std::alloc::Layout::new::<Decimal128Array>(),
-                        DataType::FixedSizeBinary(_) => std::alloc::Layout::new::<FixedSizeBinaryArray>(),
-                        DataType::List(_) => std::alloc::Layout::new::<ListArray>(),
-                        DataType::LargeList(_) => std::alloc::Layout::new::<LargeListArray>(),
-                        DataType::FixedSizeList(_, _) => {
-                            std::alloc::Layout::new::<FixedSizeListArray>()
-                        }
-                        DataType::Struct(_) => std::alloc::Layout::new::<StructArray>(),
-                        DataType::Map(_, _) => std::alloc::Layout::new::<MapArray>(),
-                        _ => {
-                            return Err(ConstructionFailure::InvalidSource(
-                                "sort key header constructor has an unsupported source".into(),
-                            ));
-                        }
-                    };
-                    owner.request(arc_layout(layout)?)
-                }
-            }
-            },
-        )?;
-        Ok(result)
     }
 
     /// The original array concat entry uses the same neutral constructor body
@@ -1014,7 +689,7 @@ impl<'a> SortCreation<'a> {
     // The original Arrow operation has already authored the payload. This
     // method governs only the actual Chunk columns and RecordBatch wrapper;
     // the operation's own array/header construction is a separate preflight.
-    #[cfg(test)]
+    #[cfg(any(test, novarocks_dev_controls))]
     pub(crate) fn publish(
         &self,
         batch: RecordBatch,
@@ -1095,6 +770,9 @@ fn concat_failure(
         }
     }
 }
+
+#[cfg(novarocks_dev_controls)]
+pub mod test_support;
 
 #[cfg(test)]
 mod tests;

@@ -41,6 +41,7 @@ fn all_twenty_four_signed_cast_profiles_preserve_types_and_sparse_rows_in_both_m
         ] {
             for cast_mode in [TrinoCastMode::Explicit, TrinoCastMode::Try] {
                 let program = compiled_cast(
+                    crate::test_catalogue::numeric(),
                     FunctionValueType::new(source.clone(), true),
                     FunctionValueType::new(target.clone(), true),
                     Source::Column,
@@ -134,6 +135,7 @@ fn all_twenty_four_signed_cast_profiles_preserve_types_and_sparse_rows_in_both_m
 fn cast_literal_broadcast_empty_selection_and_real_round_rand_owners_keep_exact_effects_and_instances()
  {
     let constant = compiled_cast(
+        crate::test_catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, false),
         FunctionValueType::new(DataType::Int16, true),
         Source::Constant,
@@ -181,6 +183,7 @@ fn cast_literal_broadcast_empty_selection_and_real_round_rand_owners_keep_exact_
     assert!(evaluator.instances.is_empty());
     for source in [Source::Round, Source::RandCondition] {
         let program = compiled_cast(
+            crate::test_catalogue::numeric(),
             FunctionValueType::new(DataType::Int64, true),
             FunctionValueType::new(DataType::Int8, true),
             source,

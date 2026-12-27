@@ -28,7 +28,7 @@ use novarocks_functions::{
 pub(super) fn register(
     builder: &mut EngineFunctionCatalogBuilder,
 ) -> Result<(), FunctionCatalogError> {
-    let not = Profile::new("__operator_not", "like-escape-profile-v1")?;
+    let not = Profile::new("__operator_not")?;
     not.install(
         builder,
         Hidden,
@@ -39,7 +39,7 @@ pub(super) fn register(
             Not,
         ))],
     )?;
-    let like = Profile::new("__operator_like", "like-escape-profile-v1")?;
+    let like = Profile::new("__operator_like")?;
     like.install(
         builder,
         Hidden,

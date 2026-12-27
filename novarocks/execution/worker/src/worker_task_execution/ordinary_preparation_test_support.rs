@@ -1,0 +1,256 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Isolated, developer-only observation of the original installed BE program.
+
+use super::*;
+use crate::established_query_options::query_options_fingerprint;
+use crate::worker_task_execution::node_test_support::{factory_from_host, inspect_install};
+use novarocks_connector_api::connector::{ResolvedVendedS3Access, StorageAccessRequest};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_execution::runtime::{
+    node_execution_resources::NodeExecutionResources, query_memory::QueryMemoryBinding,
+    query_options::QueryOptions, task::io::NoopTaskEventSink,
+};
+use novarocks_execution_types::{
+    ExchangeTopology, FrozenBytes, NodeExecutionDomainUpdate, StageId, TaskId,
+};
+use novarocks_memory::LocalMemoryManager;
+use novarocks_proto::novarocks as proto;
+use novarocks_worker::{FinalNodeExecutionEvidence, SharedFactsRequest};
+use std::num::NonZeroUsize;
+
+struct ClosedPreparationFacts(Arc<NodeExecutionResources>);
+
+impl TaskNodeExecutionFacts for ClosedPreparationFacts {
+    fn node_execution_resources(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<Arc<NodeExecutionResources>, HostRejection> {
+        assert_eq!(execution, self.0.execution());
+        Ok(self.0.clone())
+    }
+
+    fn query_options(
+        &self,
+        execution: QueryExecutionId,
+    ) -> Result<EstablishedQueryOptions, HostRejection> {
+        assert_eq!(execution, self.0.execution());
+        Ok(EstablishedQueryOptions::new(
+            Arc::new(QueryOptions {
+                pipeline_dop: Some(1),
+                ..Default::default()
+            }),
+            query_options_fingerprint(proto::QueryOptions {
+                pipeline_dop: 1,
+                ..Default::default()
+            }),
+            crate::connector_scan_test_support::test_support::operation_identity(),
+        ))
+    }
+
+    fn runtime_filter_session(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        expects_bindings: bool,
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
+        assert!(!expects_bindings);
+        Ok(None)
+    }
+
+    fn runtime_filter_session_for_bindings(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        bindings: &BTreeSet<u32>,
+    ) -> Result<Option<RuntimeFilterSessionRef>, crate::RuntimeFilterContractError> {
+        assert!(bindings.is_empty());
+        Ok(None)
+    }
+
+    fn runtime_filter_event_sink(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+    ) -> Arc<dyn TaskEventSink> {
+        Arc::new(NoopTaskEventSink)
+    }
+
+    fn bind_runtime_filter_feedback(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        _: TaskIdentity,
+        _: novarocks_worker::TaskDynamicFilterWriter,
+    ) -> bool {
+        false
+    }
+
+    fn deliver_task_dynamic_filter(
+        &self,
+        _: QueryExecutionId,
+        _: UniqueId,
+        _: DomainVersion,
+        _: &Arc<dyn CodecOwnedContent>,
+    ) -> Result<(), HostRejection> {
+        panic!("the closed preparation fixture has no published dynamic filters")
+    }
+
+    fn catalog_read_execution(
+        &self,
+        _: QueryExecutionId,
+        handle: &CatalogHandle,
+    ) -> Result<ConnectorExecutionReadBinding, crate::CatalogExecutionAccessError> {
+        Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+            catalog: handle.clone(),
+        })
+    }
+
+    fn catalog_write_execution(
+        &self,
+        _: QueryExecutionId,
+        handle: &CatalogHandle,
+    ) -> Result<ConnectorExecutionWriteBinding, crate::CatalogExecutionAccessError> {
+        Err(crate::CatalogExecutionAccessError::LeaseUnavailable {
+            catalog: handle.clone(),
+        })
+    }
+
+    fn storage_resolver(
+        &self,
+        _: QueryExecutionId,
+    ) -> Result<Arc<dyn ConnectorStorageResolver>, HostRejection> {
+        Ok(Arc::new(NoStorage))
+    }
+}
+
+struct NoStorage;
+impl ConnectorStorageResolver for NoStorage {
+    fn resolve_vended_s3(
+        &self,
+        _: &StorageAccessRequest,
+    ) -> Result<ResolvedVendedS3Access, ConnectorError> {
+        Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            "the closed preparation fixture has no storage",
+        ))
+    }
+}
+
+impl crate::worker_task_execution::node_test_support::FixtureFacts for ClosedPreparationFacts {
+    fn materialize(&self, request: SharedFactsRequest<'_>) -> Result<(), HostRejection> {
+        assert_eq!(
+            request.node_execution().query_execution_id(),
+            self.0.execution()
+        );
+        Ok(())
+    }
+
+    fn release(&self, _: NodeExecutionRef) -> FinalNodeExecutionEvidence {
+        FinalNodeExecutionEvidence::none()
+    }
+
+    fn advance_shared_domain(
+        &self,
+        _: NodeExecutionRef,
+        _: &NodeExecutionDomainUpdate,
+    ) -> Result<(), HostRejection> {
+        Ok(())
+    }
+}
+
+pub struct WorkerPreparationMemoryObservation {
+    pub installed: bool,
+    pub program: Option<Arc<LocalProgram>>,
+    pub refusal: Option<novarocks_execution_types::failure::FailureFact>,
+    pub accounted_at_return: i64,
+}
+
+/// Runs Worker admission and Native installation for a locally computable
+/// package and its exact output topology. The saved Arc is the installed
+/// program. The fixture stops the dormant task before submission.
+pub fn observe_original_worker_preparation(
+    binding: &QueryMemoryBinding,
+    memory: Arc<LocalMemoryManager>,
+    runtime: Arc<ExecutionRuntime>,
+    compiler: Arc<dyn CompiledPackageCompiler>,
+    package: Vec<u8>,
+    topology: ExchangeTopology,
+) -> WorkerPreparationMemoryObservation {
+    let queries = crate::query_resources::QueryResources::new(memory.clone());
+    let context =
+        Arc::new(NodeExecutionResources::try_new(binding.execution(), binding.clone()).unwrap());
+    let facts = Arc::new(ClosedPreparationFacts(context));
+    let mut host = WorkerTaskExecutionHost::new(
+        compiler,
+        queries,
+        facts.clone(),
+        Arc::new(crate::execution_test_support::UnusedTransport),
+        Arc::clone(&runtime),
+        crate::ScanStreamHost::for_test(
+            crate::ScanPreparationConfig::default(),
+            crate::execution_test_support::test_scan_stream_runtime(),
+            memory.create_service_observation(),
+        ),
+    );
+    let observed_program = Arc::new(Mutex::new(HashMap::new()));
+    host.test_prepared_program = Some(observed_program.clone());
+    let host = Arc::new(host);
+    let identity = TaskIdentity::new(
+        binding.execution(),
+        StageId::new(1).unwrap(),
+        TaskId::new(1).unwrap(),
+        novarocks_cluster_types::testkit::worker_process_id(),
+    );
+    let descriptor = TaskDescriptor::new(
+        identity,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+        NonZeroUsize::MIN,
+        topology,
+    );
+    let carrier = FrozenBytes::freeze_encoded(package);
+    let observed_outcome = Arc::new(Mutex::new(None));
+    let write = observed_outcome.clone();
+    let inspecting = host.clone();
+    let query = binding.memory_context().query().clone();
+    inspect_install(
+        host,
+        factory_from_host(facts),
+        descriptor,
+        TaskCreationInput::new(carrier),
+        None,
+        move |original| {
+            use novarocks_execution_types::failure::FailureProjection;
+            let refusal = original.as_ref().err().map(FailureProjection::failure_fact);
+            *write.lock().unwrap() = Some((
+                inspecting.task_runtime(identity).is_some(),
+                refusal,
+                query.accounted_bytes(),
+            ));
+        },
+    );
+    let (installed, refusal, accounted_at_return) =
+        observed_outcome.lock().unwrap().take().unwrap();
+    let program = observed_program.lock().unwrap().remove(&identity);
+    WorkerPreparationMemoryObservation {
+        installed,
+        program,
+        refusal,
+        accounted_at_return,
+    }
+}

@@ -16,56 +16,44 @@
 // under the License.
 
 //! Passive messages exchanged by the logical execution and attempt cores.
-//!
-//! Request tokens correlate exactly one prepaid reply. Failure values are
-//! concrete passive facts; host object references remain with their owner.
 
 use crate::{
-    AttemptActionId, AttemptActivationIdentity, AttemptAuthorizationDecision,
-    AttemptAuthorizationRef, AttemptComputationCut, AttemptConvergenceClosure,
-    AttemptConvergenceMode, AttemptIssueSettlement, AttemptRequestToken, AttemptRootProjection,
-    AttemptStopReason, ExecutionFailure, MonotonicInstant, ResultParticipationWithdrawal,
-    RuntimeFilterDiagnostic,
+    AttemptActivationIdentity, AttemptConvergenceMode, AttemptRootProjection, AttemptStopReason,
+    ExecutionFailure, MonotonicInstant,
 };
-use novarocks_execution_types::{
-    AbortParticipation, AcquireParticipationAdmissionTicket, AdmissionTicketId,
-    EstablishSemanticIdentity, OperationOutcome, ParticipationAdmissionTicketReceipt,
-    ParticipationRef, ParticipationState, TaskIdentity, TaskOperationId,
-};
+use novarocks_execution_types::{AbortCause, NodeExecutionState, TaskIdentity};
 
-/// Only Worker states proving admission closure can cross this settlement port.
+/// The original decision survives both intermediate states and expiry.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AbortWorkerClosure {
-    Aborting,
+pub enum WorkerClosure {
+    Aborting(AbortCause),
     Releasing,
-    TerminalRetained,
-    Gone,
+    TerminalRetained(Option<AbortCause>),
+    Gone(Option<AbortCause>),
 }
-
-impl TryFrom<ParticipationState> for AbortWorkerClosure {
-    type Error = ParticipationState;
-    fn try_from(value: ParticipationState) -> Result<Self, Self::Error> {
-        match value {
-            ParticipationState::Aborting => Ok(Self::Aborting),
-            ParticipationState::Releasing => Ok(Self::Releasing),
-            ParticipationState::TerminalRetained => Ok(Self::TerminalRetained),
-            ParticipationState::Gone => Ok(Self::Gone),
-            other => Err(other),
+impl WorkerClosure {
+    pub const fn state(self) -> NodeExecutionState {
+        match self {
+            Self::Aborting(_) => NodeExecutionState::Aborting,
+            Self::Releasing => NodeExecutionState::Releasing,
+            Self::TerminalRetained(_) => NodeExecutionState::TerminalRetained,
+            Self::Gone(_) => NodeExecutionState::Gone,
+        }
+    }
+    pub const fn abort_cause(self) -> Option<AbortCause> {
+        match self {
+            Self::Aborting(cause) => Some(cause),
+            Self::Releasing => None,
+            Self::TerminalRetained(cause) | Self::Gone(cause) => cause,
         }
     }
 }
 
-/// The Worker closure is the passive fact selected from the original receipt.
-/// Physical send generations remain private to the attempt's host.
+/// Remote tracking ends independently of local exit.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum AbortIssueSettlement {
-    DefinitelyUnsent,
-    TransportUnknown,
-    Worker {
-        outcome: OperationOutcome,
-        closure: AbortWorkerClosure,
-    },
-    FailedClosed,
+pub enum RemoteClosure {
+    AllClosed,
+    TrackingEnded,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -80,42 +68,6 @@ pub enum AttemptTerminal {
     },
 }
 
-#[derive(Clone, Copy, Debug)]
-pub enum AttemptAuthorization {
-    BeginAdmission(AcquireParticipationAdmissionTicket),
-    SettleAdmission {
-        /// Correlate the same core-issued admission identity.
-        issue: AttemptAuthorizationRef,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        outcome: Option<OperationOutcome>,
-        receipt: Option<ParticipationAdmissionTicketReceipt>,
-        prior_transport_unknown: bool,
-    },
-    /// The original request allocation is held by the host under this exact identity.
-    Establish {
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        ticket_id: AdmissionTicketId,
-        semantics: EstablishSemanticIdentity,
-    },
-    ReauthorizeEstablish {
-        participation: ParticipationRef,
-        /// Expected original request, checked against the returned submission.
-        operation_id: TaskOperationId,
-    },
-}
-
-/// Independent typed ledger verdict. The attempt gate retains its own
-/// exact-operation transport history when interpreting budget exhaustion.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum AttemptAuthorizationFailure {
-    Rejected(ExecutionFailure),
-    /// The logical ledger exhausted this original operation's issue budget.
-    /// The attempt gate independently retains its transport-unknown history.
-    EstablishBudgetExhausted(ExecutionFailure),
-}
-
 /// Each envelope is checked against the registered activation before application.
 #[derive(Clone, Debug)]
 pub struct LogicalToAttempt {
@@ -125,86 +77,40 @@ pub struct LogicalToAttempt {
 
 #[derive(Clone, Debug)]
 pub enum LogicalToAttemptBody {
-    AuthorizationReply {
-        token: AttemptRequestToken,
-        decision: Result<AttemptAuthorizationDecision, AttemptAuthorizationFailure>,
-    },
-    /// The logical core applied or rejected the exact ledger settlement.
-    /// Host handoff and actual exit cannot replace this reply.
-    EstablishSettlementReply {
-        token: AttemptRequestToken,
-        authorization: AttemptAuthorizationRef,
-        result: Result<(), ExecutionFailure>,
-    },
-    Abort {
-        action: AttemptActionId,
-        request: AbortParticipation,
-    },
     Stop {
         reason: AttemptStopReason,
         failure: ExecutionFailure,
     },
-    /// Must share the observation source FIFO, including across mailbox classes.
-    SealRequest { token: AttemptRequestToken },
+    /// Share the order of frames reserved by the status readers.
+    SealRequest,
     TerminalControlDemand {
-        token: AttemptRequestToken,
         root: TaskIdentity,
     },
     BeginConvergence {
         mode: AttemptConvergenceMode,
         remote_deadline: MonotonicInstant,
-        computation_ready: Option<AttemptComputationCut>,
-        retain_diagnostics: bool,
     },
 }
 
 #[derive(Clone, Debug)]
 pub struct AttemptToLogical {
     pub activation: AttemptActivationIdentity,
-    pub action: AttemptActionId,
     pub body: AttemptToLogicalBody,
 }
 
 #[derive(Clone, Debug)]
 pub enum AttemptToLogicalBody {
-    AuthorizationRequest {
-        token: AttemptRequestToken,
-        request: AttemptAuthorization,
-    },
-    EstablishSettlement {
-        token: AttemptRequestToken,
-        /// AP selects current/oldest-late/all-late order, not the host lookup.
-        authorization: AttemptAuthorizationRef,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        settlement: AttemptIssueSettlement,
-    },
-    AbortSettlement {
-        /// The logical core's exact outstanding Abort action.
-        abort_action: AttemptActionId,
-        participation: ParticipationRef,
-        operation_id: TaskOperationId,
-        settlement: AbortIssueSettlement,
-    },
+    HeadersReady,
     RootStatus(Box<AttemptRootProjection>),
     SealResult {
-        token: AttemptRequestToken,
-        result: Result<std::sync::Arc<[ResultParticipationWithdrawal]>, ExecutionFailure>,
+        result: Result<(), ExecutionFailure>,
     },
     TerminalControlResult {
-        token: AttemptRequestToken,
         result: Result<(), ExecutionFailure>,
     },
     AttemptTerminal(AttemptTerminal),
-    /// The failed core is never read to reconstruct this host-authored fact.
-    AttemptLost {
-        failure: ExecutionFailure,
-        unknown_participations: Box<[ParticipationRef]>,
-        unresolved_actions: Box<[AttemptActionId]>,
-    },
     ConvergenceProgress {
         local_exited: bool,
-        closure: Option<std::sync::Arc<AttemptConvergenceClosure>>,
-        lifecycle_runtime_filters: Option<std::sync::Arc<RuntimeFilterDiagnostic>>,
+        closure: Option<RemoteClosure>,
     },
 }

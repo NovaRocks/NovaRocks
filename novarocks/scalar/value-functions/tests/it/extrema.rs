@@ -356,3 +356,46 @@ fn sparse_winners_use_distinct_original_compact_and_nonzero_constant_positions()
     case.broadcast_sources = &[(0, 4), (1, 5)];
     check_scalar(&case).unwrap();
 }
+
+#[test]
+fn greatest_reads_the_last_value_of_a_wide_variadic_call() {
+    use arrow_array::Int32Array;
+    use novarocks_functions::{
+        ScalarEvaluationInstance,
+        testkit::{CountingAllocator, EvaluationRecorder},
+    };
+
+    let ty = FunctionValueType::new(DataType::Int32, false);
+    let arguments = vec![super::value(ty); 4097];
+    let kernel = super::prepare(&call("greatest", &arguments));
+    assert_eq!(
+        kernel.contract().selected().argument_types.len(),
+        arguments.len()
+    );
+    let host = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut instance =
+        ScalarEvaluationInstance::instantiate_with_allocator(kernel, Some(host.clone())).unwrap();
+    let one: ArrayRef = Arc::new(Int32Array::from(vec![1]));
+    let nine: ArrayRef = Arc::new(Int32Array::from(vec![9]));
+    let mut inputs = vec![EvaluatedArgument::Column(&one); 4096];
+    inputs.push(EvaluatedArgument::Column(&nine));
+    let result = instance
+        .evaluate(
+            Selection::all(1),
+            &inputs,
+            &EvaluationRecorder::new(false, None),
+        )
+        .unwrap();
+    assert!(result.errors().is_empty());
+    assert_eq!(
+        result
+            .values()
+            .as_any()
+            .downcast_ref::<Int32Array>()
+            .unwrap(),
+        &Int32Array::from(vec![9])
+    );
+    drop(result);
+    drop(instance);
+    assert_eq!(host.outstanding(), 0);
+}

@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_sql_parser::{
-    ParserError, Span, ValidateError,
+    ParseError, ParserError, Span, ValidateError,
     ast::{
         AstVec, Query, Select, SetExpr, TrinoStatement, WindowDefinition, WindowFrame,
         WindowFrameBound, WindowFrameExclusion, WindowFrameUnits, WindowSpecification,
@@ -229,4 +229,21 @@ fn number(value: &str) -> novarocks_sql_parser::ast::Expr {
         },
         span: SPAN,
     })
+}
+
+#[test]
+fn parser_error_uses_descriptor_phase_and_parser_location() {
+    let error = ParserError::Parse(ParseError::UnexpectedToken {
+        expected: "BACKENDS",
+        found: "EOF".to_owned(),
+        span: Span::new(5, 5),
+    });
+
+    let user_error = error.to_user_error("SHOW ");
+    assert_eq!(user_error.code().as_str(), "sql.parse.unexpected_token");
+    assert_eq!(user_error.phase(), ErrorPhase::Parse);
+    assert_eq!(
+        user_error.to_string(),
+        "[sql.parse.unexpected_token] expected BACKENDS, found EOF at line 1 column 6"
+    );
 }

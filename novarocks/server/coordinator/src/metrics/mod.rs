@@ -19,14 +19,10 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use novarocks_cluster_types::ClusterRole;
-use novarocks_native_adapter::node_metrics::register_node_info;
+use novarocks_node_management::node_metrics::register_node_info;
 use novarocks_query::cpu::ElasticExecutorObservation;
 use once_cell::sync::Lazy;
-use prometheus::{
-    Histogram, HistogramOpts, IntCounter, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry,
-};
-
-use crate::control_runtime::{CoordinatorAttemptRuntime, metrics::CoordinatorRuntimeMetrics};
+use prometheus::{Histogram, HistogramOpts, IntCounterVec, IntGauge, IntGaugeVec, Opts, Registry};
 
 pub(crate) mod dml_publication;
 
@@ -34,6 +30,7 @@ mod executors;
 mod http;
 pub(crate) mod lifecycle_debug;
 mod management;
+pub(crate) mod mv_reconciliation;
 mod process_memory;
 mod query_history;
 pub(crate) mod rpc_transport;
@@ -42,14 +39,6 @@ pub(crate) mod task_creation;
 pub(crate) use http::LateBoundQueryLifecycleConvergenceReader;
 pub(crate) use management::coordinator_management_router_with_readers;
 pub use process_memory::CoordinatorProcessMemoryObservation;
-
-static TASK_SCHEDULED_TOTAL: Lazy<IntCounter> = Lazy::new(|| {
-    IntCounter::with_opts(Opts::new(
-        "novarocks_task_scheduled_total",
-        "Total number of plan fragment instances scheduled to workers.",
-    ))
-    .expect("register novarocks_task_scheduled_total")
-});
 
 static HEARTBEAT_RTT_SECONDS: Lazy<Histogram> = Lazy::new(|| {
     Histogram::with_opts(HistogramOpts::new(
@@ -143,8 +132,9 @@ pub(crate) struct CoordinatorMetricsRegistry {
     registry: Registry,
     scrape: Mutex<()>,
     process_memory: Option<process_memory::ProcessMemoryGauges>,
-    control_runtime: Option<CoordinatorRuntimeMetrics>,
     query_history: std::sync::OnceLock<query_history::QueryHistoryGauges>,
+    cluster_memory: std::sync::OnceLock<crate::cluster_memory::Metrics>,
+    mv_reconciliation: std::sync::OnceLock<Arc<mv_reconciliation::Metrics>>,
 }
 
 impl CoordinatorMetricsRegistry {
@@ -157,14 +147,13 @@ impl CoordinatorMetricsRegistry {
     /// Each scrape refreshes these observations before gathering.
     pub(crate) fn with_role_observations(
         observation: Option<CoordinatorProcessMemoryObservation>,
-        attempt_runtime: Option<&CoordinatorAttemptRuntime>,
+        termination: Option<&novarocks_execution::runtime::termination::Termination>,
     ) -> Result<Arc<Self>, String> {
         refresh_coordinator_gauges();
         let registry = Registry::new();
         register_node_info(&registry, ClusterRole::Coordinator)?;
         for collector in [
-            Box::new(TASK_SCHEDULED_TOTAL.clone()) as Box<dyn prometheus::core::Collector>,
-            Box::new(HEARTBEAT_RTT_SECONDS.clone()),
+            Box::new(HEARTBEAT_RTT_SECONDS.clone()) as Box<dyn prometheus::core::Collector>,
             Box::new(BACKEND_REGISTRY_ENTRIES.clone()),
             Box::new(BACKEND_IDENTITY_VERIFIED.clone()),
             Box::new(BACKEND_REPORTED_STATE.clone()),
@@ -186,15 +175,16 @@ impl CoordinatorMetricsRegistry {
                 process_memory::ProcessMemoryGauges::register(&registry, observation)
             })
             .transpose()?;
-        let control_runtime = attempt_runtime
-            .map(|runtime| runtime.metrics(&registry))
-            .transpose()?;
+        if let Some(termination) = termination {
+            termination.register(&registry)?;
+        }
         Ok(Arc::new(Self {
             registry,
             scrape: Mutex::new(()),
             process_memory,
-            control_runtime,
             query_history: std::sync::OnceLock::new(),
+            cluster_memory: std::sync::OnceLock::new(),
+            mv_reconciliation: std::sync::OnceLock::new(),
         }))
     }
 
@@ -211,9 +201,32 @@ impl CoordinatorMetricsRegistry {
         &self,
         dispatcher: ElasticExecutorObservation,
         connector: ElasticExecutorObservation,
-        state_store: Option<ElasticExecutorObservation>,
     ) -> Result<(), String> {
-        executors::register(&self.registry, dispatcher, connector, state_store)
+        executors::register(&self.registry, dispatcher, connector)
+    }
+
+    pub(crate) fn install_cluster_memory(
+        &self,
+        metrics: crate::cluster_memory::Metrics,
+    ) -> Result<(), String> {
+        metrics.register(&self.registry)?;
+        self.cluster_memory
+            .set(metrics)
+            .map_err(|_| "cluster memory observation already installed".into())
+    }
+
+    pub(crate) fn install_mv_reconciliation(
+        &self,
+        count_entries: impl Fn() -> usize + Send + Sync + 'static,
+    ) -> Result<Arc<mv_reconciliation::Metrics>, String> {
+        let metrics = Arc::new(
+            mv_reconciliation::Metrics::register(&self.registry, count_entries)
+                .map_err(|error| error.to_string())?,
+        );
+        self.mv_reconciliation
+            .set(metrics.clone())
+            .map_err(|_| "MV reconciliation metrics already installed".to_string())?;
+        Ok(metrics)
     }
 
     pub(crate) fn install_query_history(
@@ -235,18 +248,17 @@ impl CoordinatorMetricsRegistry {
         if let Some(memory) = &self.process_memory {
             memory.publish();
         }
-        if let Some(runtime) = &self.control_runtime {
-            runtime.sample();
-        }
         if let Some(metrics) = self.query_history.get() {
+            metrics.sample();
+        }
+        if let Some(metrics) = self.cluster_memory.get() {
+            metrics.sample();
+        }
+        if let Some(metrics) = self.mv_reconciliation.get() {
             metrics.sample();
         }
         self.registry.gather()
     }
-}
-
-pub(crate) fn observe_tasks_scheduled(count: usize) {
-    Lazy::force(&TASK_SCHEDULED_TOTAL).inc_by(count as u64);
 }
 
 /// Record an FE-owned backend heartbeat observation without coupling the
@@ -269,9 +281,9 @@ pub(crate) fn record_worker_heartbeat(outcome: &'static str) {
 /// the stable metric names and label sets, so observability does not become a
 /// second membership authority.
 pub(crate) fn publish_worker_topology_metrics(
-    snapshot: crate::topology_metrics::WorkerTopologyMetricsSnapshot,
+    snapshot: novarocks_coordination::topology::WorkerTopologyMetricsSnapshot,
 ) {
-    let crate::topology_metrics::WorkerTopologyMetricsSnapshot {
+    let novarocks_coordination::topology::WorkerTopologyMetricsSnapshot {
         entries,
         identity_verified,
         reported_running,
@@ -310,7 +322,7 @@ pub(crate) fn publish_worker_topology_metrics(
 }
 #[cfg(test)]
 pub(crate) fn render_metrics(registry: &CoordinatorMetricsRegistry) -> Result<String, String> {
-    novarocks_native_adapter::metrics_encoding::MetricsFormat::Prometheus
+    novarocks_node_management::metrics_encoding::MetricsFormat::Prometheus
         .encode_text(&registry.gather())
         .map_err(|error| error.to_string())
         .and_then(|body| String::from_utf8(body).map_err(|error| error.to_string()))
@@ -318,11 +330,10 @@ pub(crate) fn render_metrics(registry: &CoordinatorMetricsRegistry) -> Result<St
 
 #[cfg(test)]
 fn render_metrics_json(registry: &CoordinatorMetricsRegistry) -> Result<String, String> {
-    novarocks_native_adapter::management_http::encode_metrics_json(&registry.gather())
+    novarocks_node_management::management_http::encode_metrics_json(&registry.gather())
 }
 
 fn refresh_coordinator_gauges() {
-    Lazy::force(&TASK_SCHEDULED_TOTAL);
     Lazy::force(&HEARTBEAT_RTT_SECONDS);
     Lazy::force(&BACKEND_REGISTRY_ENTRIES);
     Lazy::force(&BACKEND_IDENTITY_VERIFIED);
@@ -371,6 +382,7 @@ pub(crate) fn test_auth(allow: bool) -> std::sync::Arc<dyn novarocks_http_access
         management_https: false,
         insecure_mapping: Mapping::Identity,
         password_mapping: Mapping::Identity,
+        jwt: None,
         passwords: vec![],
         groups: None,
     })
@@ -436,7 +448,6 @@ mod tests {
     #[cfg(novarocks_dev_controls)]
     #[tokio::test]
     async fn elastic_executor_metrics_keep_role_local_owner_labels_and_absolute_counters() {
-        use crate::state_store::executor::StateStoreExecutor;
         use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
         use novarocks_query::cpu::{
             CoordinatorCpuExecutorConfig, CoordinatorCpuExecutorOwner, DispatchExecutorOwner,
@@ -446,11 +457,11 @@ mod tests {
 
         type Job = Box<dyn FnOnce() + Send>;
 
-        fn expect_samples(registry: &CoordinatorMetricsRegistry, expected: &[[u64; 3]; 3]) {
+        fn expect_samples(registry: &CoordinatorMetricsRegistry, expected: &[[u64; 3]; 2]) {
             let text = render_metrics(registry).unwrap();
             let json: Vec<serde_json::Value> =
                 serde_json::from_str(&render_metrics_json(registry).unwrap()).unwrap();
-            let labels = ["dispatcher", "connector_io", "state_store"];
+            let labels = ["dispatcher", "connector_io"];
             let metrics = [
                 "novarocks_coordinator_executor_threads",
                 "novarocks_coordinator_executor_running_jobs",
@@ -477,7 +488,7 @@ mod tests {
 
         async fn observe_job(
             registry: &CoordinatorMetricsRegistry,
-            expected: &mut [[u64; 3]; 3],
+            expected: &mut [[u64; 3]; 2],
             owner_index: usize,
             start: impl Fn(Job) -> Result<ExecutorJobReceipt<()>, ElasticPublishRefusal>,
             fault: impl FnOnce(std::io::Error),
@@ -518,14 +529,9 @@ mod tests {
 
         let mut dispatcher = DispatchExecutorOwner::new();
         let mut connector = ConnectorBlockingIoSupervisor::new(tokio::runtime::Handle::current());
-        let mut state_store = StateStoreExecutor::new();
         let registry = coordinator_registry();
         registry
-            .install_executor_observations(
-                dispatcher.observation(),
-                connector.observation(),
-                Some(state_store.observation()),
-            )
+            .install_executor_observations(dispatcher.observation(), connector.observation())
             .unwrap();
         let separate_dispatcher = DispatchExecutorOwner::new();
         let separate_connector =
@@ -535,11 +541,10 @@ mod tests {
             .install_executor_observations(
                 separate_dispatcher.observation(),
                 separate_connector.observation(),
-                None,
             )
             .unwrap();
 
-        let mut expected = [[0; 3]; 3];
+        let mut expected = [[0; 3]; 2];
         expect_samples(&registry, &expected);
         let dispatch = dispatcher.executor();
         let observe_dispatch = dispatch.submitter();
@@ -563,17 +568,7 @@ mod tests {
             },
         )
         .await;
-        let store = state_store.executor();
-        observe_job(
-            &registry,
-            &mut expected,
-            2,
-            |work| store.start_test_job(work),
-            |error| store.fail_next_thread_spawn_for_test(error),
-        )
-        .await;
-
-        expect_samples(&separate_registry, &[[0; 3]; 3]);
+        expect_samples(&separate_registry, &[[0; 3]; 2]);
 
         let one = NonZeroUsize::new(1).unwrap();
         let mut cpu =
@@ -602,18 +597,15 @@ mod tests {
         cpu.shutdown_until(deadline).await.unwrap();
         dispatcher.shutdown_until(deadline).await.unwrap();
         connector.shutdown_until(deadline).await.unwrap();
-        state_store.shutdown_until(deadline).await.unwrap();
-        expect_samples(&registry, &[[0, 0, 1]; 3]);
+        expect_samples(&registry, &[[0, 0, 1]; 2]);
     }
 
     #[test]
     fn rendered_metrics_include_cluster_core_names() {
-        observe_tasks_scheduled(1);
         observe_worker_heartbeat_rtt(Duration::from_millis(5));
 
         let registry = coordinator_registry();
         let body = render_metrics(registry.as_ref()).expect("render metrics");
-        assert!(body.contains("novarocks_task_scheduled_total"));
         assert!(body.contains("novarocks_heartbeat_rtt_seconds"));
         assert!(body.contains("novarocks_worker_registrations"));
         assert!(body.contains("novarocks_eligible_workers"));
@@ -665,16 +657,18 @@ mod tests {
 
     #[test]
     fn worker_topology_gauges_preserve_the_last_nonzero_coordinator_snapshot() {
-        publish_worker_topology_metrics(crate::topology_metrics::WorkerTopologyMetricsSnapshot {
-            entries: 11,
-            identity_verified: 6,
-            reported_running: 5,
-            reported_draining: 4,
-            endpoint_owned: 9,
-            endpoint_unowned: 2,
-            eligible: 5,
-            revision: 42,
-        });
+        publish_worker_topology_metrics(
+            novarocks_coordination::topology::WorkerTopologyMetricsSnapshot {
+                entries: 11,
+                identity_verified: 6,
+                reported_running: 5,
+                reported_draining: 4,
+                endpoint_owned: 9,
+                endpoint_unowned: 2,
+                eligible: 5,
+                revision: 42,
+            },
+        );
 
         let registry = coordinator_registry();
         let first = render_metrics(registry.as_ref()).expect("render first metrics snapshot");
@@ -704,7 +698,6 @@ mod tests {
 
     #[test]
     fn rendered_json_metrics_are_fe_metrics_compatible_array() {
-        observe_tasks_scheduled(1);
         let registry = coordinator_registry();
         let body = render_metrics_json(registry.as_ref()).expect("render json metrics");
         let value: serde_json::Value = serde_json::from_str(&body).expect("parse json metrics");
@@ -713,7 +706,7 @@ mod tests {
             row.get("tags")
                 .and_then(|tags| tags.get("metric"))
                 .and_then(serde_json::Value::as_str)
-                == Some("novarocks_task_scheduled_total")
+                == Some("novarocks_eligible_workers")
         }));
     }
 

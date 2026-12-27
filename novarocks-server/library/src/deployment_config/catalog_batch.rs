@@ -32,7 +32,7 @@ use novarocks_catalog::{
 use novarocks_cluster_types::ClusterRole;
 use novarocks_config_value::parse_list;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogManagementMode, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CatalogHandle, CatalogManagementMode, CatalogName, CatalogVersion, ConnectorName,
 };
 use novarocks_execution_types::membership::CatalogManifest;
 use novarocks_iceberg::catalog_config::{
@@ -46,8 +46,6 @@ use sha2::{Digest, Sha256};
 use super::catalog_declaration::{
     PreparedIcebergDeclaration, prepare_iceberg_catalog_file, read_catalog_properties,
 };
-#[cfg(test)]
-use super::catalog_files::{CatalogDeploymentConfig, CatalogDeploymentFiles};
 use super::catalog_files::{CatalogFiles, discover_static};
 use super::declarations::DeclarationRegistry;
 use super::properties::RawProperty;
@@ -58,7 +56,7 @@ use super::role_directory::{RoleDirectory, RolePath};
 /// The complete catalog configuration admitted before starting a role.
 #[derive(Clone)]
 pub enum PreparedCatalogDeployment {
-    Static(BTreeMap<ConnectorInstanceId, PreparedRoleCatalog>),
+    Static(BTreeMap<CatalogName, PreparedRoleCatalog>),
     DevMemory,
 }
 
@@ -71,7 +69,7 @@ impl PreparedCatalogDeployment {
     }
 
     /// The FE's public static enumeration uses the same names and versions
-    /// as its private Provider lookups. No resolved setting enters it.
+    /// as its private Connector lookups. No resolved setting enters it.
     pub fn static_desired_state_snapshot(&self) -> Result<Option<CatalogDesiredStateSnapshot>> {
         let Self::Static(catalogs) = self else {
             return Ok(None);
@@ -81,7 +79,7 @@ impl PreparedCatalogDeployment {
             .map(|catalog| {
                 CatalogDesiredStateEntry::from_static_deployment(
                     catalog.handle().clone(),
-                    catalog.provider_id(),
+                    catalog.connector_name(),
                 )
             })
             .collect::<Result<Vec<_>, _>>()?;
@@ -120,17 +118,18 @@ impl PreparedRoleCatalog {
         }
     }
 
-    fn provider_id(&self) -> ConnectorProviderId {
+    fn connector_name(&self) -> ConnectorName {
         let name = match self {
             Self::Iceberg(_) => "iceberg",
             Self::PausedPaimon { .. } => "paimon",
         };
-        ConnectorProviderId::parse(name).expect("sealed catalog provider ID")
+        ConnectorName::parse(name).expect("sealed catalog connector name")
     }
 }
 
 #[derive(Clone)]
 pub struct PreparedRoleIcebergCatalog {
+    pub access_control: Option<novarocks_access_control_rules::ConnectorPolicy>,
     pub handle: CatalogHandle,
     pub catalog: RoleIcebergCatalog,
     pub storage: Option<IcebergS3Deployment>,
@@ -143,12 +142,11 @@ pub enum RoleIcebergCatalog {
     Hive(Option<Box<IcebergCatalogConfiguration>>),
 }
 
-/// Read the selected role's catalog deployment without starting a Provider.
+/// Read the selected role's catalog deployment without starting a Connector.
 pub(crate) fn prepare_role_catalogs(
     directory: &mut RoleDirectory,
 ) -> Result<PreparedCatalogDeployment> {
     let registry = directory.registry();
-    super::plugins::inspect_role(directory, registry)?;
     const CONFIG_DIR: &str = "catalog.config-dir";
     const DISABLED: &str = "catalog.disabled-catalogs";
     const SKIP: &str = "novarocks.catalog.skip-catalogs";
@@ -261,8 +259,18 @@ pub(crate) fn prepare_role_catalogs(
         let (namespaces, mut lookup) = directory.reference_context();
         prepare_static_catalogs(registry, role, &files, namespaces, &mut lookup)
     };
-    let (prepared, reports) =
+    let (mut prepared, reports) =
         prepared.map_err(|error| visible_catalog_error(directory, path.as_ref(), error))?;
+    if let PreparedCatalogDeployment::Static(entries) = &mut prepared {
+        for entry in entries.values_mut() {
+            if let PreparedRoleCatalog::Iceberg(catalog) = entry
+                && let Some(novarocks_access_control_rules::ConnectorPolicy::File(config)) =
+                    &mut catalog.access_control
+            {
+                config.resolve_local_path(|path| directory.loader_path(path));
+            }
+        }
+    }
     directory.report_mut().catalog_properties = reports;
     Ok(prepared)
 }
@@ -278,7 +286,7 @@ fn visible_catalog_error(
     let kind = error
         .chain()
         .find_map(|cause| cause.downcast_ref::<io::Error>())
-        .map_or(DiagnosticKind::ProviderConfiguration, |error| {
+        .map_or(DiagnosticKind::ConnectorConfiguration, |error| {
             DiagnosticKind::UnreadableFile(error.kind())
         });
     let source = path.error(directory, kind);
@@ -290,41 +298,6 @@ fn visible_catalog_error(
     }
 }
 
-#[cfg(test)]
-impl CatalogDeploymentConfig {
-    /// Read, validate and freeze the entire role batch. The result contains
-    /// neither live providers nor partially published catalog generations.
-    pub fn prepare_with_env(
-        &self,
-        role: ClusterRole,
-        role_toml: &Path,
-        namespaces: Option<&[u8]>,
-        mut lookup: impl FnMut(&str) -> Option<OsString>,
-    ) -> Result<PreparedCatalogDeployment> {
-        let files = match self.preflight(role, role_toml)? {
-            CatalogDeploymentFiles::DevMemory => return Ok(PreparedCatalogDeployment::DevMemory),
-            CatalogDeploymentFiles::Static(files) => files,
-        };
-        let registry = DeclarationRegistry::trino_484()?;
-        let namespaces = EnvNamespaces::parse(namespaces).map_err(|error| {
-            anyhow!(
-                "invalid environment namespace declaration at line {} ({:?})",
-                error.line,
-                error.kind
-            )
-        })?;
-        let mut environment = BTreeMap::new();
-        let mut lookup_once = |key: &str| {
-            environment
-                .entry(key.to_owned())
-                .or_insert_with(|| lookup(key))
-                .clone()
-        };
-        prepare_static_catalogs(registry, role, &files, &namespaces, &mut lookup_once)
-            .map(|(prepared, _)| prepared)
-    }
-}
-
 enum FrozenCatalog {
     Iceberg(PreparedIcebergDeclaration),
     PausedPaimon(PreparedRoleCatalog, Vec<CatalogPropertyReport>),
@@ -333,12 +306,12 @@ enum FrozenCatalog {
 fn prepare_static_catalogs(
     registry: &DeclarationRegistry,
     role: ClusterRole,
-    files: &BTreeMap<ConnectorInstanceId, CatalogFiles>,
+    files: &BTreeMap<CatalogName, CatalogFiles>,
     namespaces: &EnvNamespaces,
     lookup: &mut impl FnMut(&str) -> Option<OsString>,
 ) -> Result<(PreparedCatalogDeployment, Vec<CatalogPropertyReport>)> {
     // Freeze and verify all declaration facts before looking up any role credentials.
-    let origin = |name: &ConnectorInstanceId, files: &CatalogFiles| {
+    let origin = |name: &CatalogName, files: &CatalogFiles| {
         format!(
             "{role:?} catalog {} in {}",
             name.as_str(),
@@ -375,15 +348,15 @@ fn prepare_static_catalogs(
 }
 
 pub(super) fn public_catalog_supported(registry: &DeclarationRegistry, connector: &str) -> bool {
-    // The public file shares Trino spelling and is prepared by a shared provider.
-    // Provider-only catalogs have a distinct directory.
+    // The public file shares Trino spelling and is prepared by a shared connector.
+    // Connector-only catalogs have a distinct directory.
     connector == novarocks_iceberg::catalog_config::declarations::DECLARATIONS.connector
         && registry.catalog_owner(connector).is_some()
 }
 
 fn freeze_catalog(
     registry: &DeclarationRegistry,
-    name: ConnectorInstanceId,
+    name: CatalogName,
     files: &CatalogFiles,
 ) -> Result<FrozenCatalog> {
     let properties = read_catalog_properties(files.properties())?;
@@ -401,7 +374,7 @@ fn freeze_catalog(
                 .map(|(entry, rows)| FrozenCatalog::PausedPaimon(entry, rows))
         }
         "paimon" => bail!("Paimon requires a NovaRocks catalog file"),
-        _ => bail!("connector.name is not a supported catalog provider"),
+        _ => bail!("connector.name is not a supported catalog connector"),
     }
 }
 
@@ -414,6 +387,15 @@ fn prepare_role_iceberg(
     file: &Path,
 ) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
     let inputs = definition.resolve_with_namespaces(registry, role, namespaces, lookup)?;
+    let access_control = match role {
+        ClusterRole::Coordinator => Some(
+            novarocks_iceberg::catalog_config::declarations::access_control(|key| {
+                inputs.for_connector(key).map(|value| value.value)
+            })
+            .map_err(|reason| anyhow!(reason))?,
+        ),
+        ClusterRole::Worker => None,
+    };
     let (catalog, storage) = match inputs.kind() {
         IcebergCatalogKind::Rest => {
             let catalog = inputs
@@ -433,6 +415,7 @@ fn prepare_role_iceberg(
     Ok((
         PreparedRoleCatalog::Iceberg(Box::new(PreparedRoleIcebergCatalog {
             handle: inputs.handle().clone(),
+            access_control,
             catalog,
             storage,
             parquet_use_column_index: inputs.parquet_use_column_index()?,
@@ -443,7 +426,7 @@ fn prepare_role_iceberg(
 
 fn prepare_paused_paimon(
     registry: &DeclarationRegistry,
-    name: ConnectorInstanceId,
+    name: CatalogName,
     mut properties: BTreeMap<String, RawProperty>,
     file: &Path,
 ) -> Result<(PreparedRoleCatalog, Vec<CatalogPropertyReport>)> {
@@ -458,7 +441,7 @@ fn prepare_paused_paimon(
             bail!("Unsupported paused Paimon property {key}");
         }
         fact.text(key);
-        // The paused provider retains its declaration for projection. It does
+        // The paused connector retains its declaration for projection. It does
         // not resolve local warehouse references or obtain data credentials.
         let references = References::scan(value);
         let shape = match references.shape() {

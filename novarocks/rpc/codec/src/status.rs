@@ -17,23 +17,24 @@
 
 //! Task status and final task info codec.
 
-use novarocks_execution_types::TaskExecutionCounters;
 use novarocks_execution_types::failure::{
     FailureClass, FailureEvidence, FailureFact, FailureReason, FailureRowPosition,
     RepresentationBoundary, RepresentationFacts, RepresentationLayout, ResourceDimension,
     ResourceFacts, ResourceScope,
+};
+use novarocks_execution_types::{
+    MAX_SPLIT_PROGRESS_NODES, PlanNodeId, SplitProgress, TaskExecutionCounters,
 };
 use std::time::Duration;
 
 use novarocks_execution_types::task_execution::domain::DomainVersion;
 use novarocks_execution_types::task_execution::status::{
     AbortCause, CancelReason, DynamicFilterAdvertisement, FINAL_TASK_INFO_MAX_OPERATORS,
-    FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics,
-    SAFE_DETAIL_MAX_BYTES, SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts,
-    TaskResourceFacts, TaskState, TaskStatus, TaskStatusVersion, TaskWriterFacts,
-    TerminationDetail,
+    FinalTaskInfo, OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES,
+    SafeDetail, TaskFailure, TaskFailurePhase, TaskOutputFacts, TaskResourceFacts, TaskState,
+    TaskStatus, TaskStatusVersion, TaskWriterFacts, TerminationDetail,
 };
-use novarocks_execution_types::{FinalTaskInfoKey, TaskConvergenceVersion};
+use novarocks_execution_types::{FinalTaskInfoKey, TaskStopVersion};
 use novarocks_proto::novarocks;
 
 use crate::{FieldPath, ProtocolError};
@@ -45,7 +46,6 @@ fn decode_state(value: i32, path: FieldPath) -> Result<TaskState, ProtocolError>
     match novarocks::TaskState::try_from(value) {
         Ok(novarocks::TaskState::Planned) => Ok(TaskState::Planned),
         Ok(novarocks::TaskState::Running) => Ok(TaskState::Running),
-        Ok(novarocks::TaskState::Flushing) => Ok(TaskState::Flushing),
         Ok(novarocks::TaskState::Finished) => Ok(TaskState::Finished),
         Ok(novarocks::TaskState::Canceling) => Ok(TaskState::Canceling),
         Ok(novarocks::TaskState::Canceled) => Ok(TaskState::Canceled),
@@ -64,7 +64,6 @@ fn encode_state(value: TaskState) -> i32 {
     let encoded = match value {
         TaskState::Planned => novarocks::TaskState::Planned,
         TaskState::Running => novarocks::TaskState::Running,
-        TaskState::Flushing => novarocks::TaskState::Flushing,
         TaskState::Finished => novarocks::TaskState::Finished,
         TaskState::Canceling => novarocks::TaskState::Canceling,
         TaskState::Canceled => novarocks::TaskState::Canceled,
@@ -99,11 +98,11 @@ pub(crate) fn encode_cancel_reason(value: CancelReason) -> i32 {
 }
 
 pub(crate) fn decode_abort_cause(value: i32, path: FieldPath) -> Result<AbortCause, ProtocolError> {
-    match novarocks::ParticipationAbortCause::try_from(value) {
-        Ok(novarocks::ParticipationAbortCause::QueryFailed) => Ok(AbortCause::QueryFailed),
-        Ok(novarocks::ParticipationAbortCause::LeaseExpired) => Ok(AbortCause::LeaseExpired),
-        Ok(novarocks::ParticipationAbortCause::PeerTaskFailed) => Ok(AbortCause::PeerTaskFailed),
-        Ok(novarocks::ParticipationAbortCause::Unspecified) | Err(_) => Err(invalid_enum(
+    match novarocks::NodeExecutionAbortCause::try_from(value) {
+        Ok(novarocks::NodeExecutionAbortCause::QueryFailed) => Ok(AbortCause::QueryFailed),
+        Ok(novarocks::NodeExecutionAbortCause::Abandoned) => Ok(AbortCause::Abandoned),
+        Ok(novarocks::NodeExecutionAbortCause::PeerTaskFailed) => Ok(AbortCause::PeerTaskFailed),
+        Ok(novarocks::NodeExecutionAbortCause::Unspecified) | Err(_) => Err(invalid_enum(
             path,
             "abort cause must be a known non-default value",
         )),
@@ -112,9 +111,9 @@ pub(crate) fn decode_abort_cause(value: i32, path: FieldPath) -> Result<AbortCau
 
 pub(crate) fn encode_abort_cause(value: AbortCause) -> i32 {
     let encoded = match value {
-        AbortCause::QueryFailed => novarocks::ParticipationAbortCause::QueryFailed,
-        AbortCause::LeaseExpired => novarocks::ParticipationAbortCause::LeaseExpired,
-        AbortCause::PeerTaskFailed => novarocks::ParticipationAbortCause::PeerTaskFailed,
+        AbortCause::QueryFailed => novarocks::NodeExecutionAbortCause::QueryFailed,
+        AbortCause::Abandoned => novarocks::NodeExecutionAbortCause::Abandoned,
+        AbortCause::PeerTaskFailed => novarocks::NodeExecutionAbortCause::PeerTaskFailed,
     };
     encoded as i32
 }
@@ -502,6 +501,44 @@ pub fn decode_task_status(
         TaskStatus::try_new_with_installed(identity, version, state, termination, facts, installed)
             .map_err(|error| inconsistent(path.clone(), error.to_string()))?;
 
+    if src.split_progress.len() > MAX_SPLIT_PROGRESS_NODES
+        || (!installed && !src.split_progress.is_empty())
+    {
+        return Err(inconsistent(
+            path.clone().field("split_progress"),
+            "split progress exceeds the installed fragment",
+        ));
+    }
+    let mut progress = Vec::<SplitProgress>::with_capacity(src.split_progress.len());
+    for item in &src.split_progress {
+        let node = PlanNodeId::new(item.plan_node_id)
+            .map_err(|error| invalid(path.clone().field("split_progress"), error.to_string()))?;
+        if progress
+            .last()
+            .is_some_and(|last| last.plan_node_id >= node)
+            || item.dequeued_through > item.received_through
+            || item.window_bytes == 0
+            || (item.closed && item.queued_items != 0)
+            || (item.queued_items == 0 && item.queued_bytes != 0)
+            || (!item.closed
+                && (item.queued_items == 0) != (item.dequeued_through == item.received_through))
+        {
+            return Err(inconsistent(
+                path.clone().field("split_progress"),
+                "inconsistent split queue snapshot",
+            ));
+        }
+        progress.push(SplitProgress {
+            plan_node_id: node,
+            received_through: item.received_through,
+            dequeued_through: item.dequeued_through,
+            queued_items: item.queued_items,
+            queued_bytes: item.queued_bytes,
+            window_bytes: item.window_bytes,
+            closed: item.closed,
+        });
+    }
+    let status = status.with_split_progress(progress.into());
     let status = match (src.dynamic_filter_version, src.dynamic_filter_domain_count) {
         (Some(version), Some(count)) => {
             let version = DomainVersion::new(version).map_err(|error| {
@@ -549,6 +586,7 @@ pub(crate) fn decode_execution_counters(
         physical_input_bytes: src.physical_input_bytes,
         internal_network_input_bytes: src.internal_network_input_bytes,
         physical_written_bytes: src.physical_written_bytes,
+        cpu_time_nanos: src.cpu_time_nanos,
     }
 }
 
@@ -564,6 +602,7 @@ pub(crate) fn encode_execution_counters(
         physical_input_bytes: value.physical_input_bytes,
         internal_network_input_bytes: value.internal_network_input_bytes,
         physical_written_bytes: value.physical_written_bytes,
+        cpu_time_nanos: value.cpu_time_nanos,
     }
 }
 
@@ -572,17 +611,11 @@ fn decode_resources(
     path: FieldPath,
 ) -> Result<TaskResourceFacts, ProtocolError> {
     let mut facts = TaskResourceFacts::empty();
-    if let Some(value) = src.queued_splits {
-        facts = facts.with_queued_splits(value);
-    }
     if let Some(value) = src.running_drivers {
         facts = facts.with_running_drivers(value);
     }
     if let Some(value) = src.memory_reservation_bytes {
         facts = facts.with_memory_reservation_bytes(value);
-    }
-    if let Some(value) = src.cpu_time_millis {
-        facts = facts.with_cpu_time(Duration::from_millis(value));
     }
     if let Some(value) = src.peak_memory_reservation_bytes {
         facts = facts.with_peak_memory_reservation_bytes(value);
@@ -639,10 +672,8 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             buffered_bytes: value.output().buffered_bytes(),
         }),
         resources: Some(novarocks::TaskResourceFacts {
-            queued_splits: resources.queued_splits(),
             running_drivers: resources.running_drivers(),
             memory_reservation_bytes: resources.memory_reservation_bytes(),
-            cpu_time_millis: resources.cpu_time().map(|value| value.as_millis() as u64),
             peak_memory_reservation_bytes: resources.peak_memory_reservation_bytes(),
             cumulative_user_memory_byte_millis: resources.cumulative_user_memory_byte_millis(),
         }),
@@ -652,6 +683,19 @@ pub fn encode_task_status(value: &TaskStatus) -> novarocks::TaskStatus {
             prepared_write_entries: writer.prepared_write_entries(),
         }),
         installed: Some(value.installed()),
+        split_progress: value
+            .split_progress()
+            .iter()
+            .map(|item| novarocks::SplitProgress {
+                plan_node_id: item.plan_node_id.get(),
+                received_through: item.received_through,
+                dequeued_through: item.dequeued_through,
+                queued_items: item.queued_items,
+                queued_bytes: item.queued_bytes,
+                window_bytes: item.window_bytes,
+                closed: item.closed,
+            })
+            .collect(),
         execution_counters: value.execution_counters().map(encode_execution_counters),
     }
 }
@@ -665,7 +709,7 @@ pub(crate) fn decode_final_task_info_key(
     let identity =
         identity.ok_or_else(|| missing(identity_path.clone(), "task identity required"))?;
     let identity = decode_task_identity(identity, identity_path)?;
-    let version = TaskConvergenceVersion::new(actual_stop_version)
+    let version = TaskStopVersion::new(actual_stop_version)
         .map_err(|error| invalid(path.field("actual_stop_version"), error.to_string()))?;
     Ok(FinalTaskInfoKey::new(identity, version))
 }
@@ -688,17 +732,17 @@ pub fn decode_final_task_info(
             "final task info does not answer the requested actual-stop version",
         ));
     }
-    if src.operator_statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
+    if src.operator_stats.len() > FINAL_TASK_INFO_MAX_OPERATORS {
         return Err(out_of_range(
-            path.clone().field("operator_statistics"),
+            path.clone().field("operator_stats"),
             "operator statistics count exceeds the hard limit",
         ));
     }
-    let mut statistics = Vec::with_capacity(src.operator_statistics.len());
-    for (index, entry) in src.operator_statistics.iter().enumerate() {
-        let entry_path = path.clone().field("operator_statistics").index(index);
+    let mut statistics = Vec::with_capacity(src.operator_stats.len());
+    for (index, entry) in src.operator_stats.iter().enumerate() {
+        let entry_path = path.clone().field("operator_stats").index(index);
         let operator = decode_safe_detail(&entry.operator, entry_path.field("operator"))?;
-        let mut stats = OperatorStatistics::new(entry.plan_node_id, operator);
+        let mut stats = OperatorStats::new(entry.plan_node_id, operator);
         // The two row counts are decoded independently because the wire, the
         // domain type and the producing profile all model them independently.
         // Requiring both would drop a counter the producer did observe and
@@ -711,6 +755,9 @@ pub fn decode_final_task_info(
         }
         if let Some(millis) = entry.wall_time_millis {
             stats = stats.with_wall_time(Duration::from_millis(millis));
+        }
+        if let Some(peak) = entry.peak_memory_bytes {
+            stats = stats.with_peak_memory_bytes(peak);
         }
         if entry.counters.len() > OPERATOR_COUNTER_BUDGET {
             return Err(out_of_range(
@@ -736,7 +783,7 @@ pub fn decode_final_task_info(
         }
         statistics.push(stats);
     }
-    FinalTaskInfo::try_new(key, statistics, src.operator_statistics_truncated)
+    FinalTaskInfo::try_new(key, statistics, src.operator_stats_truncated)
         .map_err(|error| inconsistent(path, error.to_string()))
 }
 
@@ -744,10 +791,10 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
     novarocks::FinalTaskInfo {
         identity: Some(encode_task_identity(value.key().identity())),
         actual_stop_version: value.key().stop_version().get(),
-        operator_statistics: value
-            .operator_statistics()
+        operator_stats: value
+            .operator_stats()
             .iter()
-            .map(|entry| novarocks::TaskOperatorStatistics {
+            .map(|entry| novarocks::TaskOperatorStats {
                 plan_node_id: entry.plan_node_id(),
                 operator: entry.operator().as_str().to_owned(),
                 input_rows: entry.input_rows(),
@@ -762,8 +809,9 @@ pub fn encode_final_task_info(value: &FinalTaskInfo) -> novarocks::FinalTaskInfo
                     })
                     .collect(),
                 counters_truncated: entry.counters_truncated(),
+                peak_memory_bytes: entry.peak_memory_bytes(),
             })
             .collect(),
-        operator_statistics_truncated: value.operator_statistics_truncated(),
+        operator_stats_truncated: value.operator_stats_truncated(),
     }
 }

@@ -16,10 +16,12 @@
 // under the License.
 
 use super::super::{
-    SetOpDeclaration, SetOpInputFactory,
+    SetOpDeclaration, SetOpInputOperatorFactory,
     finalize::FinalizeWorker,
     frame::{SetOpFrame, capture_work},
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::{
     exec::{
         chunk::typed_fixture,
@@ -27,7 +29,7 @@ use crate::{
             allocation::AggregateAllocator,
             key_index::{BulkMatch, BulkWork, EvaluatedPage, KeyInput, PreparedKeyBatch},
         },
-        operators::local_exchanger::LocalExchanger,
+        operators::local_exchange::LocalExchange,
         pipeline::{
             driver_step::{DriverTurn, WorkPages},
             operator::{
@@ -38,10 +40,7 @@ use crate::{
         },
         shared_stage::stage_completion::StageParticipants,
     },
-    runtime::{
-        mem_tracker::MemTracker, runtime_state::RuntimeState,
-        tracked_state_allocator::expression_allocation_host,
-    },
+    runtime::{runtime_state::RuntimeState, tracked_state_allocator::expression_allocation_host},
 };
 use arrow::{
     array::ArrayRef,
@@ -71,8 +70,8 @@ impl KernelEvaluationControl for Control {
 
 pub(super) struct Fixture {
     pub(super) frame: Arc<SetOpFrame>,
-    pub(super) handoff: Arc<LocalExchanger>,
-    pub(super) tracker: Arc<MemTracker>,
+    pub(super) handoff: Arc<LocalExchange>,
+    pub(super) tracker: Arc<LayoutProbe>,
     owner: Box<dyn InputConstructionOwner>,
     construction: Arc<dyn InputConstructionFactory>,
     declaration: Arc<SetOpDeclaration>,
@@ -81,7 +80,7 @@ pub(super) struct Fixture {
 
 impl Fixture {
     pub(super) fn new(kind: SetOpKind, ty: &FunctionValueType, lanes: usize) -> Self {
-        let tracker = MemTracker::new_root("set operation original creator");
+        let tracker = LayoutProbe::new("set operation original creator");
         let runtime = RuntimeState::default();
         let factory = try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
@@ -100,7 +99,7 @@ impl Fixture {
         );
         let schema = factory.create_compiled_chunk_schema(&layout).unwrap();
         let owner = factory.begin_typed_construction(&schema).unwrap();
-        let handoff = LocalExchanger::new_handoff(3, 2, 4);
+        let handoff = LocalExchange::new_handoff(3, 2, 1 << 20);
         let declaration = Arc::new(SetOpDeclaration::new(
             ProgramNodeId::new(0),
             layout,
@@ -128,7 +127,10 @@ impl Fixture {
         }
     }
 
-    fn ports<'a>(owner: &'a dyn InputConstructionOwner, tracker: &Arc<MemTracker>) -> BulkWork<'a> {
+    fn ports<'a>(
+        owner: &'a dyn InputConstructionOwner,
+        tracker: &Arc<LayoutProbe>,
+    ) -> BulkWork<'a> {
         BulkWork {
             owner,
             allocator: AggregateAllocator::new(tracker.clone()),
@@ -185,7 +187,7 @@ impl Fixture {
 
     pub(super) fn probe_operator(&self, lane: usize, offset: usize) -> Box<dyn Operator> {
         self.prepare_input_operator(
-            SetOpInputFactory::probe(
+            SetOpInputOperatorFactory::probe(
                 self.declaration.clone(),
                 self.runtime.error_state(),
                 lane,
@@ -196,15 +198,34 @@ impl Fixture {
         )
     }
 
+    pub(super) fn tail_operator(&self) -> Box<dyn Operator> {
+        self.prepare_input_operator(
+            super::super::SetOpTailOperatorFactory::new(
+                self.declaration.clone(),
+                self.runtime.error_state(),
+            )
+            .create(3, 0),
+        )
+    }
+
+    pub(super) fn finalize_operator(&self, slot: i32) -> Box<dyn Operator> {
+        self.prepare_input_operator(
+            super::super::SetOpFinalizeOperatorFactory::new(
+                self.declaration.clone(),
+                self.runtime.error_state(),
+            )
+            .create(3, slot),
+        )
+    }
+
     pub(super) fn build_operator(&self) -> Box<dyn Operator> {
         self.prepare_input_operator(
-            SetOpInputFactory::build(self.declaration.clone(), self.runtime.error_state())
+            SetOpInputOperatorFactory::build(self.declaration.clone(), self.runtime.error_state())
                 .create(2, 0),
         )
     }
 
     fn prepare_input_operator(&self, mut operator: Box<dyn Operator>) -> Box<dyn Operator> {
-        operator.set_mem_tracker(self.tracker.clone());
         operator.set_construction_factory(self.construction.clone());
         operator.prepare().unwrap();
         operator.bind_runtime_state(&self.runtime).unwrap();

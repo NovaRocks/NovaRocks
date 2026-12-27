@@ -16,6 +16,7 @@
 // under the License.
 
 //! SQL-authored aggregate channels through the frozen package and LocalCompiler.
+use crate::programs::{programs_with_catalogue, programs_with_checked_catalogue};
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
@@ -28,10 +29,7 @@ use novarocks_physical_plan::{
     PhysicalPlan, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::EvaluationDemand;
-use novarocks_sql_testkit::sql_source;
-use novarocks_test_compile_to_execute::programs::{
-    programs_with_catalogue, programs_with_checked_catalogue,
-};
+use novarocks_sql_testkit::sql_source_in;
 
 fn aggregates(
     plan: &PhysicalPlan,
@@ -105,7 +103,8 @@ fn assert_local_read(
 
 #[test]
 fn grouping_sets_carry_the_three_aggregate_inputs_from_before_repeat() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT k, array_agg(k + 1 ORDER BY k + 2 DESC NULLS LAST) FILTER (WHERE k > 0) \
          FROM fixture.source GROUP BY GROUPING SETS ((k), ())",
         DataType::Int64,
@@ -196,7 +195,8 @@ fn grouping_sets_carry_the_three_aggregate_inputs_from_before_repeat() {
 
 #[test]
 fn volatile_filters_keep_independent_inputs_and_order_by_uses_the_selected_alias() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT k, count(*) FILTER (WHERE random() < 0.5) AS a, \
          count(*) FILTER (WHERE random() < 0.5) AS b \
          FROM fixture.source GROUP BY k ORDER BY a DESC",
@@ -261,7 +261,8 @@ fn volatile_filters_keep_independent_inputs_and_order_by_uses_the_selected_alias
 
 #[test]
 fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT count(*) FILTER (WHERE k > 0), sum(k) FILTER (WHERE k <= 0) FROM fixture.source",
         DataType::Int64,
     );
@@ -301,10 +302,10 @@ fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
         .zip(final_calls)
         .zip(local_partial.iter().zip(local_final))
     {
-        let AggregatePhase::Partial { sequence } = update.binding.phase else {
+        let AggregatePhase::Partial = update.binding.phase else {
             panic!("the producer consumes original rows");
         };
-        assert_eq!(merge.binding.phase, AggregatePhase::Final { sequence });
+        assert_eq!(merge.binding.phase, AggregatePhase::Final);
         assert!(update.filter_root.is_some());
         assert!(local_update.filter_root.is_some());
         assert!(merge.filter_root.is_none());
@@ -320,15 +321,13 @@ fn partial_calls_filter_original_rows_and_final_merges_the_matching_states() {
             (partial_fragment.id(), update.output)
         );
     }
-    assert_ne!(
-        partial[0].binding.phase.sequence(),
-        partial[1].binding.phase.sequence()
-    );
+    assert_ne!(partial[0].output, partial[1].output);
 }
 
 #[test]
 fn filtered_distinct_and_its_sibling_update_after_a_single_gather() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT k % 2, count(DISTINCT k) FILTER (WHERE k > 0), sum(k) \
          FROM fixture.source GROUP BY k % 2",
         DataType::Int64,
@@ -381,7 +380,8 @@ fn filtered_distinct_and_its_sibling_update_after_a_single_gather() {
 fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() {
     use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
 
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         r#"SELECT approx_distinct(k),
                 "listagg"(DISTINCT CAST(k AS VARCHAR), '|', true, '...', false ORDER BY '|'),
                 approx_percentile(k, DOUBLE '0.5'), max(k, BIGINT '2') FROM fixture.source"#,
@@ -398,7 +398,7 @@ fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() 
     for (call, physical) in calls.iter().enumerate() {
         assert_eq!(physical.binding.phase, AggregatePhase::Single);
         let site = ProgramCallSite::Aggregate {
-            node: local.local_id().unwrap(),
+            node: local.local_id(),
             call: u32::try_from(call).unwrap(),
         };
         let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
@@ -410,6 +410,199 @@ fn single_only_aggregate_keeps_original_update_channels_with_a_mergeable_peer() 
             physical.binding.function.function_id.as_str()
                 == "builtin.aggregate/approx_distinct/v1",
         );
+    }
+}
+
+#[test]
+fn bitwise_and_checksum_preserve_the_installed_overload_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT bitwise_and_agg(k), bitwise_or_agg(k ORDER BY k DESC),
+                bitwise_xor_agg(k), checksum(k) FILTER (WHERE k > 0)
+         FROM fixture.source",
+        4,
+        "builtin.aggregate/checksum/v1",
+    );
+}
+
+#[test]
+fn numeric_histogram_keeps_all_four_installed_overloads_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT numeric_histogram(2, CAST(k AS REAL)) FILTER (WHERE k > 0),
+                numeric_histogram(2, CAST(k AS REAL), 0.5e0) FILTER (WHERE k > 0),
+                numeric_histogram(2, CAST(k AS DOUBLE)) FILTER (WHERE k > 0),
+                numeric_histogram(2, CAST(k AS DOUBLE), 0.5e0 ORDER BY k DESC) FILTER (WHERE k > 0)
+         FROM fixture.source",
+        4,
+        "builtin.aggregate/numeric_histogram/v1",
+    );
+}
+
+#[test]
+fn statistical_aggregates_preserve_eleven_keys_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT geometric_mean(k ORDER BY k DESC), geometric_mean(r), geometric_mean(d),
+            skewness(k), skewness(d), kurtosis(k), kurtosis(d),
+            regr_slope(r,r) FILTER (WHERE k > 0), regr_slope(d,d) FILTER (WHERE k > 0),
+            regr_intercept(r,r), regr_intercept(d,d)
+         FROM (SELECT k, CAST(k AS REAL) AS r, CAST(k AS DOUBLE) AS d FROM fixture.source) t",
+        11,
+        "builtin.aggregate/regr_slope/v1",
+    );
+}
+
+#[test]
+fn map_aggregates_keep_checked_stages_only_for_unordered_calls() {
+    check_filtered_stages(
+        "SELECT histogram(k ORDER BY k DESC), map_union(MAP(ARRAY[k],ARRAY[k]) ORDER BY k),
+            multimap_agg(k,k) FILTER (WHERE k > 0) FROM fixture.source",
+        3,
+        "builtin.aggregate/multimap_agg/v1",
+    );
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT count(DISTINCT k), multimap_agg(k,k ORDER BY k) FROM fixture.source",
+        DataType::Int64,
+    );
+    let programs = programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
+    let nodes = aggregates(source.plan()).collect::<Vec<_>>();
+    let [(fragment, node, [_, multi])] = nodes.as_slice() else {
+        panic!("ordered multimap cannot concatenate independently sorted partials");
+    };
+    assert_eq!(multi.binding.phase, AggregatePhase::Single);
+    assert!(matches!(
+        local_aggregate(&programs[&fragment.id()], node).kind(),
+        ProgramNodeKind::Aggregate { .. }
+    ));
+}
+
+#[test]
+fn reduce_agg_preserves_both_bodies_and_state_across_filtered_stages() {
+    check_filtered_stages(
+        "SELECT reduce_agg(k, BIGINT '0', (s,v)->s+v*v, (a,b)->a+b ORDER BY k DESC)
+         FILTER (WHERE k>0) FROM fixture.source",
+        1,
+        "builtin.aggregate/reduce_agg/v1",
+    );
+}
+
+#[test]
+fn reduce_agg_window_and_distinct_peer_keep_both_bodies() {
+    for sql in [
+        "SELECT count(DISTINCT k), reduce_agg(k,BIGINT '0',(s,v)->s+v,(a,b)->a+b) FROM fixture.source",
+        "SELECT reduce_agg(k,BIGINT '0',(s,v)->s+v,(a,b)->a+b ORDER BY k DESC) OVER(ORDER BY k) FROM fixture.source",
+        "SELECT reduce_agg(k,CAST('' AS VARCHAR),(s,v)->CAST(v AS VARCHAR),(a,b)->a) OVER() FROM fixture.source",
+    ] {
+        let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
+        let programs =
+            programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
+        assert!(!programs.is_empty());
+    }
+}
+
+fn check_filtered_stages(sql: &str, expected: usize, filtered: &str) {
+    use novarocks_functions::AggregateKernelPhase;
+    use novarocks_local_program::{ProgramCallSite, ProgramStateTemplate};
+
+    let catalogue = installed_builtin_owner_catalogue();
+    let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
+    let programs = programs_with_checked_catalogue(&source, &catalogue);
+    let mut phases = aggregates(source.plan()).collect::<Vec<_>>();
+    phases.sort_by_key(|(_, _, calls)| calls[0].binding.phase.produces_final_result());
+    let [(producer, _, partial), (consumer, _, merge)] = phases.as_slice() else {
+        panic!("expected Partial and Final stages after removing argument ordering");
+    };
+    assert_ne!(producer.id(), consumer.id());
+    assert_eq!(partial.len(), expected);
+    assert_eq!(merge.len(), expected);
+    let identities = partial
+        .iter()
+        .map(|call| {
+            (
+                &call.binding.function.function_id,
+                &call.binding.function.overload,
+            )
+        })
+        .collect::<std::collections::HashSet<_>>();
+    assert_eq!(identities.len(), expected);
+    for (fragment, node, calls) in &phases {
+        let program = &programs[&fragment.id()];
+        let local = local_aggregate(program, node);
+        for (ordinal, call) in calls.iter().enumerate() {
+            let binding = &call.binding.function;
+            let installed = catalogue
+                .installed_overload_observed(
+                    &binding.function_id,
+                    binding.kind,
+                    &binding.overload,
+                    &novarocks_sql::compiler::SqlCompileControl::unbounded(),
+                )
+                .unwrap();
+            let installation = installed.checked_installation().unwrap().identity();
+            let site = ProgramCallSite::Aggregate {
+                node: local.local_id(),
+                call: u32::try_from(ordinal).unwrap(),
+            };
+            let Some(ProgramStateTemplate::Aggregate { kernel, .. }) = program.state_template(site)
+            else {
+                panic!("missing checked aggregate preparation")
+            };
+            let contract = kernel.contract();
+            assert_eq!(
+                contract.call().selected().overload,
+                installation.implementation.overload
+            );
+            assert_eq!(
+                Some(contract.state_format()),
+                installation.aggregate_state_format.as_ref()
+            );
+            assert_eq!(
+                contract.state_format(),
+                &call.binding.merge_state.as_ref().unwrap().state_format
+            );
+            assert!(contract.order_keys().is_empty());
+            if binding.function_id.as_str() == "builtin.aggregate/reduce_agg/v1" {
+                assert_eq!(contract.logical_argument_types().len(), 2);
+                assert_eq!(contract.call().logical_argument_count(), 4);
+                let ProgramNodeKind::Aggregate { functions, .. } = local.kind() else {
+                    unreachable!()
+                };
+                let physical = &functions[ordinal];
+                assert_eq!(physical.callbacks.len(), 2);
+                assert_eq!(
+                    physical.inputs.len(),
+                    if fragment.id() == producer.id() { 2 } else { 1 }
+                );
+                for (i, site) in physical.callbacks.iter().enumerate() {
+                    assert_eq!(
+                        program
+                            .unit(site.unit)
+                            .unwrap()
+                            .root(site.root)
+                            .unwrap()
+                            .scope,
+                        novarocks_expression_types::RootScope::AggregateCallback(2 + i as u32)
+                    );
+                }
+            }
+            if fragment.id() == producer.id() {
+                assert_eq!(contract.phase(), AggregateKernelPhase::Partial);
+                assert_eq!(
+                    call.filter_root.is_some(),
+                    binding.function_id.as_str() == filtered
+                );
+            } else {
+                assert_eq!(contract.phase(), AggregateKernelPhase::Final);
+                assert!(call.filter_root.is_none());
+                let state = input_value(fragment, node, call.arguments[0]);
+                let origin = source_value(source.plan(), fragment.id(), state);
+                let update = partial
+                    .iter()
+                    .find(|p| (producer.id(), p.output) == origin)
+                    .unwrap();
+                assert_eq!(update.binding.function.overload, binding.overload);
+                assert_eq!(update.binding.function.function_id, binding.function_id);
+            }
+        }
     }
 }
 
@@ -444,7 +637,8 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     }
 
     let arguments = if explicit_accuracy { "k, 2.3E-2" } else { "k" };
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         &format!("SELECT approx_distinct({arguments}) FILTER (WHERE k > 0) FROM fixture.source"),
         DataType::Int64,
     );
@@ -460,18 +654,8 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     else {
         panic!("one Partial and one Final HLL call");
     };
-    assert!(matches!(
-        partial.binding.phase,
-        AggregatePhase::Partial { .. }
-    ));
-    assert!(matches!(
-        final_call.binding.phase,
-        AggregatePhase::Final { .. }
-    ));
-    assert_eq!(
-        partial.binding.phase.sequence(),
-        final_call.binding.phase.sequence()
-    );
+    assert!(matches!(partial.binding.phase, AggregatePhase::Partial));
+    assert!(matches!(final_call.binding.phase, AggregatePhase::Final));
     let partial_state = partial.binding.merge_state.as_ref().unwrap();
     let final_state = final_call.binding.merge_state.as_ref().unwrap();
     assert_eq!(
@@ -487,7 +671,7 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap();
-    let (installed, _) = entry.checked_installation().unwrap();
+    let installed = entry.checked_installation().unwrap().identity();
     assert_eq!(
         installed.aggregate_state_format.as_ref().unwrap(),
         &partial_state.state_format
@@ -501,7 +685,7 @@ fn assert_approx_distinct_multiple_filtered_partials(explicit_accuracy: bool) {
     );
 
     let handle = |program: &LocalProgram, node: &PhysicalNode| {
-        let node = local_aggregate(program, node).local_id().unwrap();
+        let node = local_aggregate(program, node).local_id();
         let Some(ProgramStateTemplate::Aggregate { kernel, .. }) =
             program.state_template(ProgramCallSite::Aggregate { node, call: 0 })
         else {
@@ -610,7 +794,7 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
         let sql = format!(
             "SELECT approx_distinct(k, {expression}) FILTER (WHERE k > 0) FROM fixture.source"
         );
-        let source = sql_source(&sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
         let programs =
             programs_with_checked_catalogue(&source, &installed_builtin_owner_catalogue());
         let nodes = aggregates(source.plan()).collect::<Vec<_>>();
@@ -618,13 +802,13 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
             assert_eq!(nodes.len(), 2, "{sql}");
             assert!(
                 nodes.iter().any(|(_, _, calls)| {
-                    matches!(calls[0].binding.phase, AggregatePhase::Partial { .. })
+                    matches!(calls[0].binding.phase, AggregatePhase::Partial)
                 }),
                 "{sql}"
             );
             assert!(
                 nodes.iter().any(|(_, _, calls)| {
-                    matches!(calls[0].binding.phase, AggregatePhase::Final { .. })
+                    matches!(calls[0].binding.phase, AggregatePhase::Final)
                 }),
                 "{sql}"
             );
@@ -634,7 +818,7 @@ fn approx_distinct_explicit_precision_requires_the_original_fixed_value_for_both
             };
             assert_eq!(call.binding.phase, AggregatePhase::Single, "{sql}");
             let program = &programs[&fragment.id()];
-            let node = local_aggregate(program, node).local_id().unwrap();
+            let node = local_aggregate(program, node).local_id();
             let Some(ProgramStateTemplate::Aggregate { kernel, .. }) =
                 program.state_template(ProgramCallSite::Aggregate { node, call: 0 })
             else {
@@ -655,7 +839,7 @@ fn dynamic_approx_distinct_keeps_a_distinct_peer_in_single_execution() {
         let sql = format!(
             "SELECT {group_column}count(DISTINCT k), approx_distinct(k, CAST(k AS DOUBLE)) FROM fixture.source{group_by}"
         );
-        let source = sql_source(&sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
         let programs = programs_with_catalogue(&source, &installed_builtin_owner_catalogue());
         let nodes = aggregates(source.plan()).collect::<Vec<_>>();
         let [(fragment, node, [_, approximate])] = nodes.as_slice() else {
@@ -667,4 +851,82 @@ fn dynamic_approx_distinct_keeps_a_distinct_peer_in_single_execution() {
             ProgramNodeKind::Aggregate { .. }
         ));
     }
+}
+
+#[test]
+fn aggregate_package_preserves_long_overload_and_original_zip_binding() {
+    use arrow::datatypes::Field;
+    use novarocks_plan_codec::{
+        physical_package_v2::{
+            decode_fragment_package, encode_fragment_package, testkit::decode_limits,
+        },
+        resource_preflight_v2::FragmentDecodeResourceModel,
+    };
+    use novarocks_sql_testkit::packages::source_packages_with_declared_read_fields;
+    use prost::Message;
+    let control = novarocks_functions::binding_test_control();
+    let model = FragmentDecodeResourceModel::try_new(control).unwrap();
+    let fields = [Field::new("k", DataType::Int64, false)];
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT count(k) FROM fixture.source",
+        DataType::Int64,
+    );
+    let long = novarocks_functions::aggregate_overload_id(
+        "count",
+        &format!("({})->i64", "x".repeat(1025)),
+    )
+    .unwrap();
+    let mut seen = false;
+    for package in source_packages_with_declared_read_fields(&source, &fields).into_values() {
+        let mut wire = encode_fragment_package(&package, control).unwrap();
+        let Some(entry) = wire
+            .function_bindings
+            .iter_mut()
+            .find(|def| def.function_id == "builtin.aggregate/count/v1")
+        else {
+            continue;
+        };
+        // A well-formed but uninstalled identity only exercises the neutral carrier.
+        entry.overload_id = long.as_str().to_owned();
+        let decoded =
+            decode_fragment_package(&wire.encode_to_vec(), &model, &decode_limits(), control)
+                .unwrap();
+        for node in decoded.fragment().nodes().values() {
+            if let NodeKind::Aggregate { calls, .. } = &node.kind {
+                for call in calls.iter() {
+                    assert_eq!(&call.binding.function.overload, &long);
+                    seen = true;
+                }
+            }
+        }
+        assert_eq!(
+            encode_fragment_package(&decoded, control)
+                .unwrap()
+                .encode_to_vec(),
+            wire.encode_to_vec()
+        );
+    }
+    assert!(seen);
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
+        "SELECT zip(ARRAY[k],ARRAY[k],ARRAY[k],ARRAY[k],ARRAY[k]) FROM fixture.source",
+        DataType::Int64,
+    );
+    let mut seen = false;
+    crate::fixtures::compile_sql_package_roundtrip(&source, &fields, |decoded| {
+        let wire = encode_fragment_package(decoded, control).unwrap();
+        for entry in wire
+            .function_bindings
+            .iter()
+            .filter(|def| def.function_id == "builtin.scalar/zip/v1")
+        {
+            assert_eq!(
+                entry.overload_id,
+                "builtin.scalar/zip/(list<any<T1>>,list<any<T2>>,list<any<T3>>,list<any<T4>>,list<any<T5>>)->list<row<any<T1>,any<T2>,any<T3>,any<T4>,any<T5>>>"
+            );
+            seen = true;
+        }
+    });
+    assert!(seen);
 }

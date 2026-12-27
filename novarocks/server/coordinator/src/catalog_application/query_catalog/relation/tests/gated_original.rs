@@ -27,16 +27,13 @@ use crate::query_execution::{
     internal_result_cpu::InternalResultCpuOwner, maintenance::io_admission::MetadataIoAdmission,
 };
 use crate::wake::StatusIntakeWake;
+use novarocks_query::cancellation::deadlines::StatementService;
 use novarocks_query::{
     cancellation::QueryCancellationView,
     cpu::CoordinatorCpuExecutorConfig,
     view::{QueryViewService, ViewService},
 };
-use novarocks_state_store::{
-    StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-    StateStoreReadExecution,
-};
-use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+use novarocks_query_admission::AdmissionConfig;
 use std::{
     future::Future,
     num::NonZeroUsize,
@@ -45,21 +42,6 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct NoRepositoryIo;
-impl StateStoreReadExecution for NoRepositoryIo {
-    fn read_transaction_context(
-        &self,
-    ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-        panic!("catalog gate must not enter repository I/O")
-    }
-}
-impl StateStoreExecutionRequests for NoRepositoryIo {
-    fn write_operation_context(
-        &self,
-    ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-        panic!("catalog gate must not publish repository effects")
-    }
-}
 #[derive(Debug)]
 struct Wake;
 impl StatusIntakeWake for Wake {
@@ -72,7 +54,7 @@ async fn component_watchdog<F: std::future::Future>(future: F) -> F::Output {
         .expect("original component watchdog")
 }
 
-// This exercises the real named gate and its exact Provider preparation. It
+// This exercises the real named gate and its exact Connector preparation. It
 // is a gate-boundary fixture; original physical CPU custody is independently
 // covered by cancelled_create_keeps_the_original_typed_result_until_the_real_cpu_footer.
 async fn with_gate(
@@ -81,12 +63,14 @@ async fn with_gate(
         &'a ConnectorRequestContext,
     ) -> Pin<Box<dyn Future<Output = ()> + 'a>>,
 ) {
-    let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-        query_concurrency_limit: 8,
-        ..WorkloadConfig::default()
-    })
-    .unwrap()
-    .owner;
+    let mut control = StatementService::new(
+        AdmissionConfig {
+            query_concurrency_limit: 8,
+            ..AdmissionConfig::default()
+        },
+        std::task::Waker::wake,
+    )
+    .unwrap();
 
     let mut cpu = InternalResultCpuOwner::try_new(
         CoordinatorCpuExecutorConfig::new(
@@ -96,15 +80,12 @@ async fn with_gate(
         &mut control,
     )
     .unwrap();
-    control.mark_ready().unwrap();
-    let root = control
-        .root_admission()
-        .try_begin_root(WorkRequest::new(WorkClass::Management))
-        .unwrap();
-    let scope = root.owner.scope();
-    let admission = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+    control.admission.open();
+    let root = control.test_query();
+    let scope = root.statement.clone();
+    let admission = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
     component_watchdog(std::future::poll_fn(|cx| {
-        if admission.poll_progress(&root.owner, cx).unwrap() {
+        if admission.poll_progress(&root.statement, cx).unwrap() {
             Poll::Ready(())
         } else {
             Poll::Pending
@@ -113,25 +94,24 @@ async fn with_gate(
     .await;
     let capacity = admission.root_capacity().unwrap();
     let window = capacity.try_window_alias().unwrap();
-    let stop = ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(5),
         stop.view(),
-        4096,
-        64 * 1024,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
     .with_io_admission(admission.clone());
     let gate = Arc::new(MvRefreshPreparationIo::new(
         MvRefreshPreparationServices {
+            workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+            view_owners: Default::default(),
             cpu: cpu.runtime(),
             scope: scope.clone(),
             window: window.clone(),
-            cancellation: QueryCancellationView::governed(scope.cancellation().unwrap(), None),
+            cancellation: QueryCancellationView::governed(scope.cancellation(), None),
             runtime: tokio::runtime::Handle::current(),
             wake: Arc::new(Wake),
-            requests: Arc::new(NoRepositoryIo),
         },
         admission.original_result_scope(&context).unwrap(),
     ));
@@ -150,8 +130,8 @@ async fn with_gate(
     drop(capacity);
     drop(admission);
     drop(scope);
-    root.owner.complete();
-    root.business.release();
+    root.statement.settle();
+
     drop(control);
     cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
         .await
@@ -330,7 +310,7 @@ async fn original_gate_keeps_reference_refusals_from_one_complete_observation() 
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn original_gate_preserves_provider_failures_and_retries_only_transient_outcomes() {
+async fn original_gate_preserves_connector_failures_and_retries_only_transient_outcomes() {
     with_gate(|gate, context| {
         Box::pin(async move {
             for kind in [
@@ -338,7 +318,7 @@ async fn original_gate_preserves_provider_failures_and_retries_only_transient_ou
                 ConnectorErrorKind::Unsupported,
                 ConnectorErrorKind::CorruptData,
             ] {
-                let original = ConnectorError::new(kind, "original provider refusal");
+                let original = ConnectorError::new(kind, "original connector refusal");
                 let resolver = fixture(Some(original.clone()), Some(None));
                 let service =
                     crate::catalog_application::query_catalog::new_query_catalog_service();
@@ -438,7 +418,7 @@ fn assert_no_system_table_probe(resolver: &CountedResolver) {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn original_system_gate_resolves_declarations_without_provider_data_work() {
+async fn original_system_gate_resolves_declarations_without_connector_data_work() {
     with_gate(|gate, context| {
         Box::pin(async move {
             let resolver = fixture(Some(absent()), Some(None));
@@ -494,13 +474,13 @@ async fn original_system_gate_resolves_declarations_without_provider_data_work()
             };
             assert_eq!(first_data, second_data);
             assert_eq!(first_data.binding.catalog_name(), "default_catalog");
+            let sealed = crate::fixtures::functions::identity_only();
             let columns = preparation
                 .continue_catalog(vec![first].into_boxed_slice())
                 .unwrap()
                 .analyze_view_definition(
-                    novarocks_sql::compiler::builtin_sql_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(
-                    ),
+                    sealed.metadata(),
+                    sealed.clone(),
                     crate::application::test_constant_policy(),
                     None,
                 )
@@ -551,7 +531,7 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
                 .await
                 .unwrap()
             else {
-                panic!("one original Provider table materialization");
+                panic!("one original Connector table materialization");
             };
             assert_eq!(selection.unwrap().snapshot_id(), 10);
             let original_pin = materialization.planning_pin.clone();
@@ -584,16 +564,15 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             let sql = "SELECT x FROM ice.db.orders FOR VERSION AS OF 10";
             let source = preparation(sql);
             let request = &source.needs()[0];
-            let sync = materializer.resolve_relation_fact(request).unwrap();
-            let CatalogRelationOutcome::Resolved(table) = sync.outcome() else {
+            let first = materializer
+                .resolve_relation_fact_async(request)
+                .await
+                .unwrap();
+            let CatalogRelationOutcome::Resolved(table) = first.outcome() else {
                 panic!("the first lookup must materialize the overlay");
             };
             let original_token = novarocks_sql::planning::catalog::table_binding_id(table);
             assert_eq!(factory_calls.load(Ordering::Relaxed), 1);
-            let asynchronous = materializer
-                .resolve_relation_fact_async(request)
-                .await
-                .unwrap();
             let original = drive(
                 gate,
                 materializer.resolve_original_relation_fact(
@@ -606,7 +585,7 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             )
             .await
             .unwrap();
-            for fact in [sync, asynchronous, original] {
+            for fact in [first, original] {
                 assert_eq!(fact.id(), request.id());
                 let CatalogRelationOutcome::Resolved(table) = fact.outcome() else {
                     panic!("the admitted numeric snapshot must resolve");
@@ -635,21 +614,17 @@ async fn captured_numeric_overlay_keeps_the_original_binding_on_every_fact_path(
             ] {
                 let source = preparation(sql);
                 let request = &source.needs()[0];
-                for error in [
-                    materializer.resolve_relation_fact(request).unwrap_err(),
-                    materializer
-                        .resolve_relation_fact_async(request)
-                        .await
-                        .unwrap_err(),
-                ] {
-                    let SqlCompileError::Analyze(error) = error else {
-                        panic!("the original typed historical refusal must remain");
-                    };
-                    assert_eq!(
-                        error.kind(),
-                        novarocks_sql::analyze_error::AnalyzeErrorKind::UnsupportedQueryShape,
-                    );
-                }
+                let error = materializer
+                    .resolve_relation_fact_async(request)
+                    .await
+                    .unwrap_err();
+                let SqlCompileError::Analyze(error) = error else {
+                    panic!("the original typed historical refusal must remain");
+                };
+                assert_eq!(
+                    error.kind(),
+                    novarocks_sql::analyze_error::AnalyzeErrorKind::UnsupportedQueryShape,
+                );
                 let error = drive(
                     gate,
                     materializer.resolve_original_relation_fact(

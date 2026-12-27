@@ -20,7 +20,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use anyhow::{Context, Result, bail};
-use novarocks_connector_types::{CatalogHandle, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogHandle, CatalogName};
 use novarocks_iceberg::catalog_config::declarations::{
     self as iceberg, CATALOG_TYPE, CATALOG_TYPE_GUIDANCE, CONNECTOR_NAME, CatalogPropertySource,
     REST_SECURITY, S3_ENABLED, STORAGE_PROTOCOL,
@@ -82,7 +82,7 @@ struct DeclaredProperty {
 /// are also the input to its version calculation.
 pub fn prepare_iceberg_catalog_definition(
     registry: &DeclarationRegistry,
-    name: ConnectorInstanceId,
+    name: CatalogName,
     files: &CatalogFiles,
 ) -> Result<PreparedIcebergDeclaration> {
     prepare_iceberg_catalog_file(
@@ -95,7 +95,7 @@ pub fn prepare_iceberg_catalog_definition(
 
 pub(super) fn prepare_iceberg_catalog_file(
     registry: &DeclarationRegistry,
-    name: ConnectorInstanceId,
+    name: CatalogName,
     files: &CatalogFiles,
     properties: BTreeMap<String, properties::RawProperty>,
 ) -> Result<PreparedIcebergDeclaration> {
@@ -105,7 +105,7 @@ pub(super) fn prepare_iceberg_catalog_file(
             extension,
         } => (properties.as_path(), extension.as_deref()),
         CatalogFiles::NovaRocks { properties } => bail!(
-            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST or HIVE_METASTORE; see docs/guides/deployment/catalogs.md",
+            "{}: Iceberg catalogs require a Trino-format definition with iceberg.catalog.type=REST or HIVE_METASTORE; see docs/guides/zh/user-guide/configuration/catalogs.md",
             properties.display()
         ),
     };
@@ -399,7 +399,7 @@ mod tests {
             .transpose()?;
         prepare_iceberg_catalog_definition(
             DeclarationRegistry::trino_484()?,
-            ConnectorInstanceId::try_from_canonical("lake")?,
+            CatalogName::try_from_canonical("lake")?,
             &CatalogFiles::Trino {
                 properties: properties_path,
                 extension,
@@ -733,7 +733,7 @@ mod tests {
             .unwrap();
         assert!(worker.uses_oauth2());
         assert!(!worker.vends_credentials());
-        assert!(worker.for_provider("iceberg.rest-catalog.uri").is_none());
+        assert!(worker.for_connector("iceberg.rest-catalog.uri").is_none());
         assert_eq!(
             worker.not_applied()["iceberg.rest-catalog.oauth2.credential"],
             RuntimeState::OtherRole
@@ -751,7 +751,7 @@ mod tests {
             .unwrap();
         assert_eq!(lookups, ["CREDENTIAL", "URI"]);
         let uri = coordinator
-            .for_provider("iceberg.rest-catalog.uri")
+            .for_connector("iceberg.rest-catalog.uri")
             .unwrap();
         assert_eq!(uri.value, "https://rest.example");
         assert!(uri.sensitive);
@@ -814,6 +814,41 @@ mod tests {
             })
             .unwrap();
         assert_eq!(worker.not_applied()[key], RuntimeState::OtherRole);
+    }
+
+    #[test]
+    fn authorization_source_is_not_an_execution_input_or_a_rule_body_digest() {
+        let root = tempfile::tempdir().unwrap();
+        let registry = DeclarationRegistry::trino_484().unwrap();
+        let declaration = |mode: &str| {
+            let properties = format!(
+                concat!(
+                    "connector.name=iceberg\niceberg.catalog.type=REST\n",
+                    "iceberg.rest-catalog.uri=https://rest.invalid\n",
+                    "iceberg.security={}\nsecurity.config-file=rules.json\n",
+                    "security.json-pointer=/policy\nsecurity.refresh-period=1ms\n",
+                ),
+                mode
+            );
+            prepare(root.path(), "ice", &properties, None).unwrap()
+        };
+        let a = declaration("FILE");
+        fs::write(
+            root.path().join("rules.json"),
+            r#"{"policy":{"tables":[]}}"#,
+        )
+        .unwrap();
+        let b = declaration("file");
+        assert_eq!(a.handle(), b.handle());
+        let worker = b
+            .resolve_role_inputs(registry, ClusterRole::Worker, None, |_| {
+                panic!("unexpected lookup")
+            })
+            .unwrap();
+        for key in iceberg::FILE_SECURITY_KEYS {
+            assert_eq!(worker.not_applied()[*key], RuntimeState::OtherRole);
+            assert!(worker.for_connector(key).is_none());
+        }
     }
 
     #[test]
@@ -884,7 +919,7 @@ mod tests {
             })
             .unwrap();
         assert_eq!(lookups, ["TOKEN", "EMPTY"]);
-        let headers = role.for_provider(key).unwrap();
+        let headers = role.for_connector(key).unwrap();
         assert!(headers.sensitive);
         assert_eq!(headers.value, "X-Public:literal,X-Private:é中中,X-Empty:");
         assert_eq!(
@@ -923,7 +958,7 @@ mod tests {
             .unwrap();
         let key = iceberg::REST_HTTP_HEADERS;
         assert_eq!(
-            role.for_provider(key).unwrap().value,
+            role.for_connector(key).unwrap().value,
             "X-Test:cfg3g-header-canary-first"
         );
         assert!(role.private_ranges(key).is_empty());
@@ -939,7 +974,7 @@ mod tests {
     }
 
     #[test]
-    fn feeds_role_values_and_common_options_to_the_rest_provider() {
+    fn feeds_role_values_and_common_options_to_the_rest_connector() {
         let root = tempfile::tempdir().unwrap();
         let registry = DeclarationRegistry::trino_484().unwrap();
         let declaration = prepare(
@@ -953,6 +988,10 @@ mod tests {
                 "iceberg.rest-catalog.oauth2.credential=${ENV:SECRET}\n",
                 "iceberg.rest-catalog.oauth2.token-refresh-enabled=false\n",
                 "iceberg.max-partitions-per-writer=16385\n",
+                "iceberg.materialized-views.refresh-snapshot-retention-period=500us\n",
+                "iceberg.materialized-views.refresh-max-snapshots-to-expire=7\n",
+                "iceberg.planning-threads=7\n",
+                "iceberg.split-manager-threads=0\n",
                 "parquet.max-read-block-size=0B\n",
             ),
             Some("iceberg.rest.allowed-credential-origins=https://issuer.example\n"),
@@ -970,6 +1009,18 @@ mod tests {
         assert!(local.access.uri_is_private());
         assert!(local.access.oauth2().is_some());
         assert_eq!(local.catalog.write.max_partitions_per_writer(), 16385);
+        assert_eq!(local.catalog.maintenance.refresh_snapshot_retention_ms, 1);
+        assert_eq!(local.catalog.maintenance.refresh_max_snapshots_to_expire, 7);
+        let report =
+            declaration.configuration_report(registry, &fe, &root.path().join("a.properties"));
+        for key in [
+            "iceberg.materialized-views.refresh-snapshot-retention-period",
+            "iceberg.materialized-views.refresh-max-snapshots-to-expire",
+        ] {
+            assert!(report.iter().any(|row| row.property.property == key));
+        }
+        assert_eq!(local.catalog.manifest_reads.planning, 7);
+        assert_eq!(local.catalog.manifest_reads.split_manager, 0);
         assert_eq!(local.catalog.read.max_read_bytes, 0);
 
         let be = declaration

@@ -21,61 +21,36 @@ use novarocks_execution_types::TaskIdentity;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct TaskDestination {
-    task_key: UniqueId,
+    task: TaskIdentity,
     endpoint: RuntimeEndpoint,
-    source_task_key: UniqueId,
     sender_ordinal: u32,
     sender_count: u32,
-    task_identity: Option<TaskIdentity>,
 }
 
 impl TaskDestination {
     pub fn new(
-        task_key: UniqueId,
+        task: TaskIdentity,
         endpoint: RuntimeEndpoint,
-        source_task_key: UniqueId,
         sender_ordinal: u32,
         sender_count: u32,
     ) -> Result<Self, String> {
-        if task_key == UniqueId::new(0, 0) || source_task_key == UniqueId::new(0, 0) {
-            return Err(
-                "fragment destination requires non-zero source and destination IDs".to_string(),
-            );
-        }
         if sender_count == 0 || sender_ordinal >= sender_count {
             return Err("fragment destination sender ordinal/count is invalid".to_string());
         }
         Ok(Self {
-            task_key,
+            task,
             endpoint,
-            source_task_key,
             sender_ordinal,
             sender_count,
-            task_identity: None,
         })
     }
 
-    /// Bind the descriptor's exact destination, including its process
-    /// incarnation, for typed normal-close response verification.
-    pub fn with_task_identity(mut self, task: TaskIdentity) -> Self {
-        self.task_identity = Some(task);
-        self
-    }
-
-    pub const fn task_identity(&self) -> Option<TaskIdentity> {
-        self.task_identity
-    }
-
-    pub fn task_key(&self) -> &UniqueId {
-        &self.task_key
+    pub const fn task_identity(&self) -> TaskIdentity {
+        self.task
     }
 
     pub fn endpoint(&self) -> &RuntimeEndpoint {
         &self.endpoint
-    }
-
-    pub const fn source_task_key(&self) -> UniqueId {
-        self.source_task_key
     }
 
     pub const fn sender_ordinal(&self) -> u32 {

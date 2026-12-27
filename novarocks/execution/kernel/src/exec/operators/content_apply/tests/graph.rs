@@ -28,9 +28,7 @@ use novarocks_expression::{
     CompiledExprSet, EvaluationEnvironment, ScopeColumn, ScopeLayout, ScopeLayouts,
     compile_expr_set_pure,
 };
-use novarocks_expression_types::{
-    BoundExprSetBuilder, ExprKind, ExprPort, RootScope, UnitLimits, ValueId,
-};
+use novarocks_expression_types::{BoundExprSetBuilder, ExprKind, ExprPort, RootScope, ValueId};
 use novarocks_local_program::SlotId;
 use novarocks_local_program::{
     BindingRequirement, BindingRequirements, ChangeEventOutputExpr, ChangeEventSpec,
@@ -38,10 +36,9 @@ use novarocks_local_program::{
     KernelAbiVersion, LocalOperatorId, LocalOperatorOrigin, LocalOperatorProvenance, LocalProgram,
     LocalProgramGraph, MetricAggregation, OperatorMetricAggregation, ProgramChannelLayoutRole,
     ProgramChannelSite, ProgramContentApply, ProgramContentApplyTarget, ProgramNode, ProgramNodeId,
-    ProgramNodeKind, ProgramOutputRole, ProgramRootRef, ProgramUnitId,
-    ProgramWriteLayoutPreference, StaticLayout, StaticRouterRoute, StaticSinkProgram,
-    StaticStreamBranch, StaticStreamContract, StaticStreamRouting, StaticSummaryAuthor,
-    StaticSummaryBranch, StaticValues,
+    ProgramNodeKind, ProgramOutputRole, ProgramRootRef, ProgramUnitId, StaticLayout,
+    StaticRouterRoute, StaticSinkProgram, StaticStreamBranch, StaticStreamContract,
+    StaticStreamRouting, StaticSummaryAuthor, StaticSummaryBranch, StaticValues,
 };
 use novarocks_result_types::{LogicalChangeCounts, SummaryKind, SummaryWireType};
 use novarocks_scalar_types::{
@@ -55,12 +52,14 @@ use crate::{
         operators::{
             compiled_change_router::CompiledChangeRouterFactory,
             family_fixture::delivery::{DeliveryBuffer, RecordingSink},
-            logical_change_summary::SummarySourceFactory,
+            logical_change_summary::SummarySourceOperatorFactory,
         },
         pipeline::builder::IndependentSinkPipeline,
         pipeline::executor::{
             PreparedPipelineExecution, prepare_compiled_program_with_sink_materializer,
         },
+        pipeline::operator::ExitReason,
+        pipeline::operator_exit::test_support::exit_now,
     },
     runtime::{
         ExecutionRuntime, ExecutionRuntimeConfig,
@@ -127,9 +126,7 @@ fn events(
     output: &StaticLayout,
 ) -> (Arc<CompiledExprSet>, Vec<ChangeEventSpec>) {
     let scope = RootScope::Port(0);
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     let content = ValueId::new(0);
     let position = ValueId::new(1);
     let visible = builder
@@ -213,7 +210,7 @@ fn events(
             all_ports: None,
         },
         novarocks_functions::ConstantValidation::INPUT_DERIVED,
-        &novarocks_builtin_functions::testkit::rng_subset(),
+        &crate::test_catalogue::random(),
         &mut compile,
     )
     .unwrap();
@@ -223,6 +220,7 @@ fn events(
 
 fn stream(role: ProgramOutputRole, destination: i32, layout: &StaticLayout) -> StaticStreamBranch {
     StaticStreamBranch::try_new(
+        novarocks_execution_types::ExchangeEdgeId::new(1).unwrap(),
         destination,
         DataStreamPartitionType::Unpartitioned,
         vec![],
@@ -264,7 +262,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             .chain(std::iter::once(weight.clone()))
             .collect::<Vec<_>>(),
     );
-    let provider_output = layout(13, std::slice::from_ref(&content));
+    let connector_output = layout(13, std::slice::from_ref(&content));
     let expanded = layout(13, &[content, weight]);
     let summary_layout = |start, kind: SummaryKind| {
         layout(
@@ -348,16 +346,15 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             &expanded,
         ));
         let units = vec![unit];
-        let role = ProgramOutputRole::ProviderRoute {
+        let role = ProgramOutputRole::ConnectorRoute {
             target: WriteTargetOrdinal::try_new(0).unwrap(),
         };
         let sink = StaticSinkProgram::try_change_stream_router(
-            vec![stream(role, 1, &provider_output)],
+            vec![stream(role, 1, &connector_output)],
             &units,
             expanded.slots()[1],
             vec![StaticRouterRoute {
                 branch: 0,
-                layout: ProgramWriteLayoutPreference::None,
                 accepted_effects: Arc::from([Effect::Insert, Effect::Delete]),
             }],
         )
@@ -367,7 +364,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             StaticSummaryAuthor::RouterSink,
             counts,
         ));
-        (root, units, sink, Some((role, &provider_output)))
+        (root, units, sink, Some((role, &connector_output)))
     };
     authored_summaries.push((
         SummaryKind::DeleteVerification,
@@ -404,7 +401,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             },
         )
         .collect();
-    let identity = nodes[root.index()].output_layout().identity().unwrap();
     let graph = LocalProgramGraph::try_new_with_outputs(
         nodes,
         root,
@@ -412,7 +408,6 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
         CompileProfile::new(
             NonZeroUsize::new(dop).unwrap(),
             None,
-            identity,
             KernelAbiVersion::CURRENT,
         ),
         BindingRequirements::try_new(requirements).unwrap(),
@@ -428,7 +423,7 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
             (0..layout.slots().len()).map(move |ordinal| {
                 (
                     ProgramChannelSite::Layout {
-                        node: node.local_id().unwrap(),
+                        node: node.local_id(),
                         role: ProgramChannelLayoutRole::NodeOutput,
                         ordinal: ordinal as u32,
                     },
@@ -441,10 +436,10 @@ fn program_with_dop(verify_only: bool, dop: usize) -> Arc<LocalProgram> {
         .nodes()
         .iter()
         .map(|node| {
-            let id = LocalOperatorId::new(node.local_id().unwrap().index() as u32);
+            let id = LocalOperatorId::new(node.local_id().index() as u32);
             LocalOperatorProvenance {
                 id,
-                lowered_nodes: Box::from([node.local_id().unwrap()]),
+                lowered_nodes: Box::from([node.local_id()]),
                 sources: node.physical_sources().into(),
                 origin: LocalOperatorOrigin::Direct,
                 cost_owner: id,
@@ -496,16 +491,14 @@ fn state() -> RuntimeState {
                     exchange_send_buffer_bytes: 1024,
                     partitioning_buffer_bytes:
                         crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-                    operator_buffer_chunks: 1,
-                    local_exchange_buffer_mem_limit_per_driver: 1024,
-                    local_exchange_max_buffered_rows: 1024,
+                    local_exchange_buffer_bytes: 1024,
                     runtime_filter_scan_wait_time_ms_override: None,
                     runtime_filter_wait_timeout_ms_override: None,
                     sink_io_worker_threads: 1,
                     sink_io_max_blocking_threads: 1,
                 },
                 crate::runtime::execution_runtime::test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .unwrap(),
         )
@@ -522,8 +515,6 @@ fn state_with_runtime(runtime: &Arc<ExecutionRuntime>) -> RuntimeState {
         None,
         None,
         None,
-        None,
-        Some(MemTracker::new_root("content apply Task")),
         Some(runtime.clone()),
     )
 }
@@ -546,7 +537,7 @@ fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecuti
             let change_counts = authors
                 .claim(SummaryKind::WriteCounts, StaticSummaryAuthor::RouterSink)
                 .unwrap()
-                .declare_units(actual_root_dop.get(), state.mem_tracker().unwrap())
+                .declare_units(actual_root_dop.get())
                 .unwrap();
             let states = authors.seal().unwrap();
             states
@@ -581,7 +572,7 @@ fn prepare_with_dop(state: RuntimeState, dop: usize) -> (PreparedPipelineExecuti
                     IndependentSinkPipeline {
                         dop: std::num::NonZeroUsize::MIN,
                         source: Box::new(
-                            SummarySourceFactory::new(
+                            SummarySourceOperatorFactory::new(
                                 states.get(branch.kind()).unwrap().clone(),
                                 branch.layout().clone(),
                             )
@@ -811,19 +802,24 @@ fn injected_drop_drops_one_real_insert_and_preserves_delete_verification() {
 
 #[test]
 fn withdrawing_after_a_target_page_cannot_publish_delete_verification() {
-    run_content_apply_target_phase(false);
+    run_content_apply_target_phase(false, true);
+}
+
+#[test]
+fn insertion_tail_settles_only_after_the_last_handoff_page() {
+    run_content_apply_target_phase(false, false);
 }
 
 #[test]
 fn verify_only_yields_then_publishes_delete_verification_without_rows() {
-    run_content_apply_target_phase(true);
+    run_content_apply_target_phase(true, false);
 }
 
-fn run_content_apply_target_phase(verify_only: bool) {
+fn run_content_apply_target_phase(verify_only: bool, withdraw: bool) {
     use crate::exec::{
         chunk::Chunk,
         operators::{
-            local_exchanger::LocalExchanger,
+            local_exchange::LocalExchange,
             logical_change_summary::{SummaryFailure, TaskSummaryState, summary_failure},
         },
         pipeline::{
@@ -840,14 +836,14 @@ fn run_content_apply_target_phase(verify_only: bool) {
     let program = program(verify_only);
     let state = state();
     let error = state.error_state();
-    let tracker = state.mem_tracker().unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("content apply");
     let construction = try_runtime_input_construction_factory(
         representation_construction_profile().unwrap(),
         tracker.clone(),
         error.clone(),
     )
     .unwrap();
-    let handoff = LocalExchanger::new_handoff(2, 1, 1);
+    let handoff = LocalExchange::new_handoff(2, 1, 1);
     use crate::runtime_filter as rf;
     let schema = rf::RuntimeFilterMembershipSchema::new(
         &DataType::Int64,
@@ -866,7 +862,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
         &[(0, contract)], |_| Ok(DataType::Int64), session,
     ).unwrap();
     let kind = SummaryKind::DeleteVerification;
-    let summary_state = TaskSummaryState::new(kind, 1, tracker.clone()).unwrap();
+    let summary_state = TaskSummaryState::new(kind, 1).unwrap();
     let stages = Arc::new(
         ContentApplyStages::new(
             program.clone(),
@@ -879,7 +875,6 @@ fn run_content_apply_target_phase(verify_only: bool) {
             },
             handoff.clone(),
             summary_state.clone(),
-            tracker,
             std::num::NonZeroU32::new(1).unwrap(),
             error,
         )
@@ -892,7 +887,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
         operator.activate(&state).unwrap();
         operator
     };
-    let phase = |phase| bind(ContentApplyFactory::new(stages.clone(), phase).create(1, 0));
+    let phase = |phase| bind(ContentOperatorFactory::new(stages.clone(), phase).create(1, 0));
     let mut capture = phase(ContentApplyPhase::Capture);
     let mut finalize = phase(ContentApplyPhase::Finalize);
     let mut probe = phase(ContentApplyPhase::Probe);
@@ -905,7 +900,7 @@ fn run_content_apply_target_phase(verify_only: bool) {
         .unwrap()
         .layout();
     let mut summary = bind(
-        SummarySourceFactory::new(summary_state, summary_layout.clone())
+        SummarySourceOperatorFactory::new(summary_state, summary_layout.clone())
             .unwrap()
             .create(1, 0),
     );
@@ -945,11 +940,25 @@ fn run_content_apply_target_phase(verify_only: bool) {
     let mut turn = DriverTurn::with_pages(std::num::NonZeroU64::MIN, pages);
     let mut conversions = novarocks_value_arrays::decode::ValueConversionContext::default();
     let failure = state.error_state();
+    use crate::exec::pipeline::shape::SourceDrain;
+    assert!(matches!(
+        finalize.source_drain().unwrap(),
+        Some(SourceDrain::Settle)
+    ));
+    assert!(matches!(
+        tail.source_drain().unwrap(),
+        Some(SourceDrain::Intake)
+    ));
     let mut step = |operator: &mut dyn Operator, used: usize| {
-        let mut ctx = DriverStep::new(&failure, &mut turn, &mut conversions);
+        let settle = matches!(operator.source_drain().unwrap(), Some(SourceDrain::Settle));
+        let mut ctx =
+            DriverStep::new(&failure, &mut turn, &mut conversions).with_source_drain(settle);
         assert_eq!(ctx.step_work().take(pages.rows(), used), used);
         let result = operator.drive(&mut ctx);
         assert!(ctx.step_work().visits() <= 1);
+        if settle {
+            assert!(result.as_ref().unwrap().output.is_none());
+        }
         result
     };
     assert!(
@@ -1001,7 +1010,15 @@ fn run_content_apply_target_phase(verify_only: bool) {
             summary.drive_for_test(&state).unwrap().next,
             NextStep::Wait(_)
         ));
+        assert!(matches!(
+            tail.source_drain().unwrap(),
+            Some(SourceDrain::Settle)
+        ));
         assert!(matches!(drive_only(&mut *tail, 0), NextStep::Finished));
+        assert!(matches!(
+            tail.source_drain().unwrap(),
+            Some(SourceDrain::Finished)
+        ));
         let verification = summary.drive_for_test(&state).unwrap();
         assert!(matches!(verification.next, NextStep::Finished));
         let verification = verification.output.unwrap();
@@ -1035,9 +1052,48 @@ fn run_content_apply_target_phase(verify_only: bool) {
         NextStep::Wait(_)
     ));
 
+    if !withdraw {
+        assert!(
+            (0..16).any(|_| matches!(step(probe.as_mut(), 0).unwrap().next, NextStep::NeedInput))
+        );
+        probe.finish_for_test(&state).unwrap();
+        assert!(matches!(
+            step(probe.as_mut(), 0).unwrap().next,
+            NextStep::Finished
+        ));
+        let mut inserted = 0;
+        for _ in 0..16 {
+            match tail.source_drain().unwrap() {
+                Some(SourceDrain::Intake) => {
+                    let page = step(tail.as_mut(), 0).unwrap();
+                    inserted += page.output.map_or(0, |chunk| chunk.len());
+                    assert!(matches!(page.next, NextStep::Runnable));
+                }
+                Some(SourceDrain::Settle) => break,
+                other => panic!("unexpected insertion tail state: {other:?}"),
+            }
+        }
+        assert_eq!(inserted, 3);
+        assert!(matches!(
+            tail.source_drain().unwrap(),
+            Some(SourceDrain::Settle)
+        ));
+        assert!(matches!(
+            summary.drive_for_test(&state).unwrap().next,
+            NextStep::Wait(_)
+        ));
+        assert!(matches!(
+            step(tail.as_mut(), 0).unwrap().next,
+            NextStep::Finished
+        ));
+        let verification = summary.drive_for_test(&state).unwrap();
+        assert_eq!(decode_counts(&verification.output.unwrap()), [3, 2, 1]);
+        assert!(matches!(verification.next, NextStep::Finished));
+        return;
+    }
     handoff.close_consumer(0);
-    probe.begin_exit().unwrap();
-    tail.begin_exit().unwrap();
+    exit_now(probe.as_mut(), ExitReason::DemandEnded).unwrap();
+    exit_now(tail.as_mut(), ExitReason::DemandEnded).unwrap();
     let cause = summary.drive_for_test(&state).unwrap_err();
     assert_eq!(
         cause.failure_fact(),

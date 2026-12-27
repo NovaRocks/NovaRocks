@@ -788,7 +788,7 @@ fn check_refusals(pair: &PreparedCallPair, values: &ArrayRef, selection: Selecti
 fn opaque_and_common_preserve_the_first_refusal_without_a_footer() {
     let binary = ty(DataType::Binary);
     let source =
-        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Hll)
+        FunctionValueType::try_with_logical_type(DataType::Binary, true, ValueLogicalType::Object)
             .unwrap();
     let input: ArrayRef = Arc::new(arrow_array::BinaryArray::from(vec![
         Some(&b"unaltered"[..]),
@@ -1125,17 +1125,17 @@ fn two_stage_opaque_assignment_preserves_source_fields_before_carrier_cast() {
 fn row_with_sibling(opaque: bool, sibling: &FunctionValueType) -> FunctionValueType {
     let storage = ValueTypeStorageLifetime::pure();
     let first = if opaque {
-        ValueKind::Nominal(ValueLogicalType::Bitmap)
+        ValueKind::Nominal(ValueLogicalType::Percentile)
     } else {
         ValueKind::Binary
     };
     let first = ValueTypeRef::try_new(first, true, storage.clone()).unwrap();
     let kind = ValueKind::Struct(Box::new([
-        ValueField::new("bitmap", first, storage.clone()),
+        ValueField::new("percentile", first, storage.clone()),
         ValueField::new("sibling", sibling.value_type().clone(), storage),
     ]));
     let fields = vec![
-        Field::new("bitmap", DataType::Binary, true),
+        Field::new("percentile", DataType::Binary, true),
         Field::new("sibling", sibling.data_type().clone(), sibling.nullable()),
     ];
     declared(kind, DataType::Struct(fields.into()))

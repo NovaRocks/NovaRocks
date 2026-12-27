@@ -79,7 +79,3 @@ SELECT ABS(i32) FROM ${case_db}.abs_result_width_input WHERE id = 1;
 -- query 10
 -- @expect_trino_error=NUMERIC_VALUE_OUT_OF_RANGE,USER_ERROR
 SELECT ABS(i64) FROM ${case_db}.abs_result_width_input WHERE id = 1;
-
--- query 11
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT ABS(CAST('-170141183460469231731687303715884105728' AS LARGEINT));

@@ -18,10 +18,7 @@
 //! Construction events from the original logical/physical type authors.
 //! Pure callers carry no observer. Events are operation requests, not an
 //! allocator ledger, source invoice, retained precision or allocation grant.
-use crate::owned_resources::{
-    layout::{self, LayoutResourceError},
-    vec,
-};
+use crate::owned_resources::layout::{self, LayoutResourceError};
 use crate::{ControlResourceError, ExecutionValueTypeError};
 use std::alloc::Layout;
 
@@ -30,7 +27,7 @@ pub enum ValueConstructionRequest {
     Exact(Layout),
     /// Work in the original numerical constructor projection, before a request.
     Work(usize),
-    /// The original locked collection's cumulative scratch-operation upper.
+    /// Public payload of an opaque library operation.
     OpaqueUpper(usize),
 }
 #[derive(Debug)]
@@ -106,8 +103,8 @@ impl<'a, E> ValueConstruction<'a, E> {
     }
     pub(crate) fn table<K, V>(&mut self, count: usize) -> Result<(), ValueConstructionFailure<E>> {
         if let Some(observer) = self.observer.as_deref_mut() {
-            let facts = crate::owned_resources::hashmap::fresh_table_layout::<K, V>(count)?;
-            if let Some(layout) = facts.layout {
+            let layout = crate::owned_resources::hashmap::entry_layout::<K, V>(count)?;
+            if layout.size() != 0 {
                 observer(ValueConstructionRequest::Exact(layout))
                     .map_err(ValueConstructionFailure::Observer)?;
             }
@@ -145,22 +142,15 @@ impl<'a, E> ValueConstruction<'a, E> {
         };
         let conversion =
             crate::owned_resources::arrow_metadata::hashmap_conversion_requests(entries)?;
-        for layout in [
-            conversion.entries_vector,
-            conversion.sort_scratch,
-            conversion.map_arc,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            observer(ValueConstructionRequest::Exact(layout))
-                .map_err(ValueConstructionFailure::Observer)?;
-        }
-        for _ in 0..conversion.tree_nodes {
+        for _ in 0..conversion.entries {
             observer(ValueConstructionRequest::OpaqueUpper(
-                conversion.tree_node.size(),
+                conversion.entry.size(),
             ))
             .map_err(ValueConstructionFailure::Observer)?;
+        }
+        if let Some(layout) = conversion.map_arc {
+            observer(ValueConstructionRequest::Exact(layout))
+                .map_err(ValueConstructionFailure::Observer)?;
         }
         let work = crate::owned_resources::arrow_metadata::hashmap_conversion_work_upper_bound(
             entries,
@@ -181,25 +171,25 @@ impl<'a, E> ValueConstruction<'a, E> {
         }
         Ok(())
     }
+    fn collection_input<T>(&mut self, count: usize) -> Result<(), ValueConstructionFailure<E>> {
+        if let Some(observer) = self.observer.as_deref_mut() {
+            let records = Layout::array::<T>(count).map_err(|_| LayoutResourceError::Arithmetic)?;
+            for _ in 0..count {
+                observer(ValueConstructionRequest::Work(1))
+                    .map_err(ValueConstructionFailure::Observer)?;
+            }
+            if records.size() != 0 {
+                observer(ValueConstructionRequest::OpaqueUpper(records.size()))
+                    .map_err(ValueConstructionFailure::Observer)?;
+            }
+        }
+        Ok(())
+    }
     pub(crate) fn collected_box_slice<T>(
         &mut self,
         count: usize,
     ) -> Result<(), ValueConstructionFailure<E>> {
-        if let Some(observer) = self.observer.as_deref_mut() {
-            let upper = vec::original_fresh_push_requests::<T, ValueConstructionFailure<E>>(
-                count,
-                &mut || {
-                    observer(ValueConstructionRequest::Work(1))
-                        .map_err(ValueConstructionFailure::Observer)
-                },
-            )?;
-            if upper != 0 {
-                observer(ValueConstructionRequest::OpaqueUpper(upper))
-                    .map_err(ValueConstructionFailure::Observer)?;
-            }
-        }
-        // A successful Result collection can keep spare amortized capacity.
-        // The original Vec->Box shrink, when needed, is separately bounded.
+        self.collection_input::<T>(count)?;
         self.array::<T>(count)
     }
     pub(crate) fn exact(
@@ -262,26 +252,12 @@ impl<'a, E> ValueConstruction<'a, E> {
         }
         Ok(())
     }
-    /// Fields FromIterator consumes an Arc slice. The
-    /// original Rust Arc collector's possible Vec growth is a conservative
-    /// scratch-operation upper, separate from its final Arc slice request.
+    /// The input sequence and the final shared slice each carry these records.
     pub(crate) fn collected_arc_slice<T>(
         &mut self,
         count: usize,
     ) -> Result<(), ValueConstructionFailure<E>> {
-        if let Some(observer) = self.observer.as_deref_mut() {
-            let upper = vec::original_fresh_push_requests::<T, ValueConstructionFailure<E>>(
-                count,
-                &mut || {
-                    observer(ValueConstructionRequest::Work(1))
-                        .map_err(ValueConstructionFailure::Observer)
-                },
-            )?;
-            if upper != 0 {
-                observer(ValueConstructionRequest::OpaqueUpper(upper))
-                    .map_err(ValueConstructionFailure::Observer)?;
-            }
-        }
+        self.collection_input::<T>(count)?;
         self.arc_slice::<T>(count)
     }
 }

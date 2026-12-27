@@ -19,7 +19,7 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0414."
     )
 )]
 
@@ -41,19 +41,26 @@ use sha2::{Digest, Sha256};
 mod failure_projection;
 
 mod aggregate_call;
+pub mod aggregate_callback;
 mod aggregate_erasure;
 pub mod aggregate_format;
 mod aggregate_helper_memory;
-mod aggregate_host_allocator;
-mod aggregate_invocation_backing;
+pub mod aggregate_host_allocator;
+pub mod aggregate_invocation_backing;
 mod aggregate_kernel;
 mod aggregate_maintenance;
 mod aggregate_owned_state;
+mod aggregate_retained_key;
 pub mod aggregate_scalar;
 pub mod aggregate_scalar_debug;
 pub mod aggregate_scalar_fingerprint;
 mod aggregate_state_column;
-pub mod aggregate_types;
+
+pub mod aggregate_values;
+pub use aggregate_values::public_hll;
+pub use aggregate_values::public_qdigest;
+pub use aggregate_values::public_setdigest;
+pub use aggregate_values::public_tdigest;
 pub mod allocation_failure;
 pub mod approx_percentile_aggregate_core;
 pub mod approx_percentile_core;
@@ -61,18 +68,20 @@ mod arithmetic;
 pub mod array_projection;
 pub mod authoring;
 mod binding;
-mod binding_control;
-pub mod bitmap_value;
-pub mod builtin;
+pub mod binding_control;
 mod map_key_order;
 mod ordered_regexp;
 mod overload_selection;
-mod position_order;
+mod parametric_aggregate_construction;
+pub mod position_order;
 mod scalar_construction;
 mod scalar_type_recipe;
 mod session_scalar;
 pub mod signature;
-pub use ordered_regexp::{PreparedRegexp, RegexpArgument, RegexpBatch, RegexpRow, RegexpText};
+pub use ordered_regexp::{
+    PreparedRegexp, RegexpArgument, RegexpBatch, RegexpBatchImplementation, RegexpImplementation,
+    RegexpRow, RegexpText,
+};
 pub use session_scalar::SessionScalar;
 pub mod calendar_julian;
 pub mod calendar_numeric;
@@ -110,23 +119,24 @@ mod frozen_writer_preparation;
 pub mod generate_series_core;
 mod higher_order_call;
 mod higher_order_kernel;
-pub mod hll;
 pub mod invocation_arity;
 mod invocation_scalar_resources;
+pub mod joni_unicode;
 pub mod json_canonical;
 #[cfg(test)]
 mod json_object_core;
 mod json_object_resources;
 pub mod json_path;
 pub mod json_value;
+pub mod legacy_json_path;
 mod number_hash;
 pub use number_hash::number_xxhash64;
-mod kernel_control;
-mod kernel_input;
+pub mod kernel_control;
+pub mod kernel_input;
 mod lambda_rows;
 pub mod largeint;
 pub mod largeint_text;
-mod logical_null;
+pub mod logical_null;
 pub mod math_numeric;
 pub mod opaque_memory;
 mod operator_functions;
@@ -134,27 +144,30 @@ pub mod parse_json_core;
 pub mod pattern_memo;
 pub mod percentile_input;
 pub use operator_functions::{OperatorFunctionCatalogError, validate_installed_operator_functions};
+pub mod preimage;
 mod pure_catalogue;
 mod scalar_copy_geometry;
-#[cfg(test)]
-mod test_value_ingress;
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_value_ingress;
 pub use frozen_writer_preparation::{
     FrozenWriterAggregatePreparation, prepare_frozen_writer_aggregate,
     prepare_frozen_writer_aggregate_with_creator_in,
     prepare_frozen_writer_aggregate_with_empty_order_keys,
     prepare_frozen_writer_aggregate_with_empty_order_keys_and_creator_in,
 };
+pub mod collection_arrow;
 pub mod radix;
 mod scalar_kernel;
 mod scalar_resources;
 pub mod selected_copy;
 mod selected_strings;
-pub mod sketch_hash;
+pub use aggregate_values::approx_distinct_kernel::fixed_distinct_precision as approx_distinct_fixed_precision;
+pub use selected_strings::SelectedStrings;
 mod specialization;
 mod table_call;
 mod table_kernel;
-mod temporal_call;
 pub mod temporal_carrier;
+mod trino_hash;
 pub mod unicode_decimal;
 pub mod variant_value;
 mod window_call;
@@ -168,9 +181,7 @@ pub use aggregate_owned_state::OwnedAggregateState;
 pub use aggregate_state_column::*;
 pub use arithmetic::*;
 pub use binding::*;
-pub use builtin::mv_extremum_owner::MvExtremumKernel;
-pub use builtin::mv_numeric_owner::MvNumericKernel;
-pub use builtin::mv_sketch_owner::MvSketchKernel;
+pub mod maintenance_functions;
 pub use call_contract::*;
 pub use cast::*;
 pub use comparison::*;
@@ -190,6 +201,9 @@ pub use kernel_input::{
     validate_required_input_rows_observed, visit_selected_nulls,
 };
 pub use lambda_rows::*;
+pub use maintenance_functions::{
+    MaintenanceSumInput, MvExtremumKernel, MvNumericKernel, MvReduction, MvSketchKernel,
+};
 pub use novarocks_constant_types::{
     ConstantCreationFailure, ConstantError, ConstantOwnerResourceFacts, ConstantPolicy,
     ConstantPool, ConstantResourceFacts, ConstantValidation, ConstantValue,
@@ -208,7 +222,6 @@ pub use scalar_resources::{
 pub use specialization::FunctionSpecializationFailure;
 pub use table_call::*;
 pub use table_kernel::*;
-pub use temporal_call::{PreparedTemporalSource, TemporalCallContract, TemporalSourceChannel};
 pub use window_call::*;
 pub use window_kernel::*;
 
@@ -255,11 +268,25 @@ pub struct ResolvedFunctionSignature {
 
 /// Stable identity of one exact aggregate overload.
 ///
-/// This is engine function metadata, not a Connector or provider identifier.
+/// This is engine function metadata, not a Connector or connector identifier.
 /// It must change whenever the logical overload itself is replaced rather than
 /// evolved compatibly.
 #[derive(Clone, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub struct AggregateOverloadIdentity(Box<str>);
+
+impl From<&FunctionOverloadId> for AggregateOverloadIdentity {
+    fn from(key: &FunctionOverloadId) -> Self {
+        Self(key.as_str().into())
+    }
+}
+
+/// Derive the binding key from the author's complete canonical signature.
+pub fn aggregate_overload_id(
+    name: &str,
+    canonical: &str,
+) -> Result<FunctionOverloadId, novarocks_scalar_types::FunctionIdentityError> {
+    FunctionOverloadId::try_new(format!("builtin.aggregate/{name}/{canonical}"))
+}
 
 impl AggregateOverloadIdentity {
     pub fn try_new(value: impl AsRef<str>) -> Result<Self, FunctionCatalogError> {
@@ -313,14 +340,27 @@ impl AggregateOverloadDeclaration {
         output_pattern: impl AsRef<str>,
         state_format: impl AsRef<str>,
     ) -> Result<Self, FunctionCatalogError> {
-        let argument_pattern = argument_pattern.as_ref();
-        let intermediate_pattern = intermediate_pattern.as_ref();
-        let output_pattern = output_pattern.as_ref();
+        Self::from_identity(
+            AggregateOverloadIdentity::try_new(identity)?,
+            argument_pattern.as_ref(),
+            intermediate_pattern.as_ref(),
+            output_pattern.as_ref(),
+            state_format,
+        )
+    }
+
+    fn from_identity(
+        identity: AggregateOverloadIdentity,
+        argument_pattern: &str,
+        intermediate_pattern: &str,
+        output_pattern: &str,
+        state_format: impl AsRef<str>,
+    ) -> Result<Self, FunctionCatalogError> {
         validate_signature_pattern("aggregate argument", argument_pattern)?;
         validate_signature_pattern("aggregate intermediate", intermediate_pattern)?;
         validate_signature_pattern("aggregate output", output_pattern)?;
         Ok(Self {
-            identity: AggregateOverloadIdentity::try_new(identity)?,
+            identity,
             argument_pattern: argument_pattern.into(),
             intermediate_pattern: intermediate_pattern.into(),
             output_pattern: output_pattern.into(),
@@ -558,7 +598,7 @@ impl FunctionResolutionError {
     }
 }
 
-#[cfg(test)]
+#[cfg(any(test, novarocks_dev_controls))]
 pub fn binding_test_control() -> &'static dyn novarocks_scalar_types::PureCompileControl {
     struct Control;
     impl novarocks_scalar_types::PureCompileControl for Control {
@@ -749,7 +789,7 @@ pub trait TypedAggregateKernel: Send + Sync + 'static {
     /// Declares the complete retained-memory contract for one state.
     ///
     /// Execution uses this contract to reserve mutation headroom before
-    /// invoking provider code. Implementations must never retain more than a
+    /// invoking connector code. Implementations must never retain more than a
     /// declared bound; unbounded post-allocation reconciliation is not a
     /// supported hard-limit policy.
     fn memory_policy(&self) -> AggregateStateMemoryPolicy;
@@ -1332,6 +1372,9 @@ impl FunctionSignatureResolver for LegacyAggregateSignatureResolver {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum FunctionCatalogError {
     EmptyCatalog,
+    DuplicateNameDiagnostic {
+        name: Box<str>,
+    },
     DuplicateFunctionIdentity {
         identity: FunctionId,
     },
@@ -1389,6 +1432,9 @@ pub enum FunctionCatalogError {
 impl fmt::Display for FunctionCatalogError {
     fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
+            Self::DuplicateNameDiagnostic { name } => {
+                write!(formatter, "duplicate function diagnostic for {name}")
+            }
             Self::EmptyCatalog => formatter.write_str("engine function catalog is empty"),
             Self::DuplicateFunctionIdentity { identity } => {
                 write!(
@@ -1611,8 +1657,16 @@ fn select_exact_aggregate_overload<'a>(
         })
 }
 
+/// A diagnostic explains failed selection without contributing a candidate.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum NameDiagnostic {
+    Unavailable,
+    UnavailableSignature(FunctionOverloadId),
+}
+
 #[derive(Default)]
 pub struct EngineFunctionCatalogBuilder {
+    diagnostics: BTreeMap<Box<str>, NameDiagnostic>,
     session_scalar: Option<SessionScalar>,
     definitions: BTreeMap<(Box<str>, FunctionKind), FunctionDefinition>,
     identities: BTreeSet<FunctionId>,
@@ -1625,16 +1679,30 @@ impl EngineFunctionCatalogBuilder {
         Self::default()
     }
 
-    /// Copy the definitions that run entirely at SQL binding. The builder
+    /// Copy statement-only declarations and name diagnostics. The builder
     /// still requires each execution definition and its checked installation.
     pub fn with_session_scalars(metadata: &EngineFunctionCatalog) -> Self {
         let mut builder = Self::new();
+        builder.diagnostics.clone_from(&metadata.diagnostics);
         if let Some(scalar) = &metadata.session_scalar {
             builder
                 .register_session_scalar(scalar.clone())
                 .expect("empty catalogue");
         }
         builder
+    }
+
+    pub fn register_name_diagnostic(
+        &mut self,
+        name: &str,
+        diagnostic: NameDiagnostic,
+    ) -> Result<(), FunctionCatalogError> {
+        validate_canonical_name(name)?;
+        if self.diagnostics.contains_key(name) {
+            return Err(FunctionCatalogError::DuplicateNameDiagnostic { name: name.into() });
+        }
+        self.diagnostics.insert(name.into(), diagnostic);
+        Ok(())
     }
 
     pub fn register_session_scalar(
@@ -1674,8 +1742,8 @@ impl EngineFunctionCatalogBuilder {
     pub fn register_partial_collection_lambda(
         &mut self,
         bundle: &'static str,
-        signature: builtin::collection_lambda::CollectionLambdaSignature,
-        prepare: Option<builtin::collection_lambda::PrepareCollectionLambda>,
+        signature: authoring::collection_lambda::CollectionLambdaSignature,
+        prepare: Option<authoring::collection_lambda::PrepareCollectionLambda>,
     ) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
             return Err(error.clone());
@@ -1684,7 +1752,7 @@ impl EngineFunctionCatalogBuilder {
             .register_lambda(bundle, signature, prepare)
     }
 
-    /// Finish builtin author registration before adding Provider definitions
+    /// Finish builtin author registration before adding Connector definitions
     /// or enumerating the actual checked installations.
     pub fn finish_partial_scalars(&mut self) -> Result<(), FunctionCatalogError> {
         if let Some(error) = &self.partial_scalar_finish_error {
@@ -1709,9 +1777,15 @@ impl EngineFunctionCatalogBuilder {
         Ok(())
     }
 
-    pub fn register(&mut self, definition: FunctionDefinition) -> Result<(), FunctionCatalogError> {
+    pub fn register(
+        &mut self,
+        mut definition: FunctionDefinition,
+    ) -> Result<(), FunctionCatalogError> {
         let key = self.registration_key(&definition)?;
-        if let Some(binding) = &definition.binding {
+        if let Some(binding) = &mut definition.binding {
+            if let Some(attachment) = &mut binding.pure {
+                attachment.reset_installation();
+            }
             self.identities
                 .insert(binding.declaration.function_id().clone());
         }
@@ -1756,7 +1830,10 @@ impl EngineFunctionCatalogBuilder {
 
     pub fn seal(mut self) -> Result<EngineFunctionCatalog, FunctionCatalogError> {
         self.finish_partial_scalars()?;
-        if self.definitions.is_empty() {
+        if self.definitions.is_empty()
+            && self.session_scalar.is_none()
+            && self.diagnostics.is_empty()
+        {
             return Err(FunctionCatalogError::EmptyCatalog);
         }
         let definitions = self.definitions.into_values().collect::<Vec<_>>();
@@ -1772,6 +1849,7 @@ impl EngineFunctionCatalogBuilder {
             })
             .collect();
         Ok(EngineFunctionCatalog {
+            diagnostics: self.diagnostics,
             session_scalar: self.session_scalar,
             definitions: definitions.into_boxed_slice(),
             digest,
@@ -1789,6 +1867,7 @@ pub trait FunctionBundleContributor {
 
 #[derive(Clone)]
 pub struct EngineFunctionCatalog {
+    diagnostics: BTreeMap<Box<str>, NameDiagnostic>,
     session_scalar: Option<SessionScalar>,
     definitions: Box<[FunctionDefinition]>,
     digest: [u8; 32],
@@ -1806,6 +1885,10 @@ impl fmt::Debug for EngineFunctionCatalog {
 }
 
 impl EngineFunctionCatalog {
+    pub fn name_diagnostic(&self, canonical_name: &str) -> Option<&NameDiagnostic> {
+        self.diagnostics.get(canonical_name)
+    }
+
     pub fn session_scalar(&self, name: &str) -> Option<&SessionScalar> {
         self.session_scalar
             .as_ref()
@@ -2956,19 +3039,21 @@ mod list_cast_selected;
 pub mod integral_decimal128;
 
 pub mod inlist;
+pub mod nullif;
 
 pub mod like;
 
 pub mod approx_percentile_failure;
 
-mod arrow_result_custody;
-mod scalar_output_operation;
-mod scalar_output_resources;
+pub mod arrow_result_custody;
+pub mod scalar_output_operation;
+pub mod scalar_output_resources;
 pub mod window_format;
 mod window_invocation_data;
-mod window_output_scalars;
+pub mod window_output_scalars;
 pub use window_invocation_data::{
-    WindowEvaluationFailure, WindowInvocationContext, WindowInvocationData, WindowInvocationPhase,
+    WindowDataSlot, WindowEvaluationFailure, WindowInvocationContext, WindowInvocationData,
+    WindowInvocationPhase,
 };
 
 mod window_result_carrier;
@@ -2981,19 +3066,16 @@ pub use window_invocation_input::{
 mod window_evaluation_invocation;
 pub use window_evaluation_invocation::WindowEvaluationInvocation;
 mod window_invocation_scratch;
-pub use window_invocation_scratch::WindowInvocationScratch;
-pub mod window_input_order;
 pub use window_invocation_data::WindowInvocationScope;
+pub use window_invocation_scratch::WindowInvocationScratch;
 
-mod array_backing_geometry;
+pub mod array_backing_geometry;
 #[cfg(test)]
-mod source_custody_direct_tests;
+mod fixtures;
 mod source_custody_resources;
-#[cfg(test)]
-mod source_custody_resources_tests;
 pub use arrow_result_custody::{
     PreparedSourceCustody, SourceBackingOwner, custody_type_metadata_upper_bound,
-    preflight_buffer_adoption_structure, retain_source_backing,
+    retain_source_backing,
 };
 pub use source_custody_resources::{
     SourceCustodyAllocationFacts, SourceCustodyPrefixFacts, SourceCustodyRequestFacts,
@@ -3002,7 +3084,9 @@ pub use source_custody_resources::{
 
 pub mod string_repeat_pad_core;
 
+pub mod map_lookup_core;
 mod scalar_invocation;
+pub mod scalar_invocation_data;
 pub use scalar_invocation::*;
 mod invocation_scope;
 pub use invocation_scope::{
@@ -3015,14 +3099,12 @@ pub mod string_split_part_core;
 pub mod approx_top_k_core;
 
 #[cfg(test)]
-mod common_type_m07_contract_tests;
-
-#[cfg(test)]
 mod aggregate_scalar_debug_legacy_contract_tests;
 pub mod arrow_ipc_construction;
 pub mod arrow_sort_construction;
 
-pub use array_backing_geometry::source_metadata_bytes_observed;
+pub use aggregate_invocation_backing::HostDiagnostic;
+pub use array_backing_geometry::{copy_metadata_bytes, source_metadata_bytes_observed};
 
 // Refuse flags that would make capability reporting disagree with compiled seams.
 #[cfg(any(
@@ -3036,16 +3118,10 @@ pub use evaluation::DataFailureReason;
 pub mod array_generate;
 
 #[cfg(test)]
-mod n_largeint_declaration_tests;
-
-#[cfg(test)]
-mod f3_aggregate_independent_tests;
-
-#[cfg(test)]
 mod f3_recipe_independent_tests;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
 
-pub use builtin::nullif::{PreparedNullIf, PreparedNullIfEquality};
 pub use novarocks_value_arrays::uuid::parse_uuid;
+pub use nullif::{PreparedNullIf, PreparedNullIfEquality};

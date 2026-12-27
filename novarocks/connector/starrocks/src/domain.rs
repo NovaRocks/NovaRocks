@@ -20,7 +20,7 @@ use std::sync::Arc;
 
 use arrow::datatypes::SchemaRef;
 use bytes::Bytes;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorInstanceId};
+use novarocks_connector_types::{CatalogName, ConnectorError, ConnectorErrorKind};
 
 use crate::STARROCKS_CONTRACT_VERSION;
 
@@ -56,14 +56,14 @@ impl fmt::Debug for StarRocksLocalBindingRef {
 
 #[derive(Clone, Debug)]
 pub struct StarRocksConnectorConfig {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub local_binding: StarRocksLocalBindingRef,
 }
 
 impl StarRocksConnectorConfig {
-    pub fn new(instance_id: ConnectorInstanceId, local_binding: StarRocksLocalBindingRef) -> Self {
+    pub fn new(catalog_name: CatalogName, local_binding: StarRocksLocalBindingRef) -> Self {
         Self {
-            instance_id,
+            catalog_name,
             local_binding,
         }
     }

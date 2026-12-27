@@ -72,10 +72,6 @@ use crate::{
         PreparedTopNNodeDecode, PreparedTopNNodeEncode, prepare_topn_node_decode_in,
         prepare_topn_node_encode_in,
     },
-    physical_unpivot_v2::{
-        PreparedUnpivotNodeDecode, PreparedUnpivotNodeEncode, prepare_unpivot_node_decode_in,
-        prepare_unpivot_node_encode_in,
-    },
     physical_value_v2::EncodedValues,
     physical_writer_schema_v2::WriterSchemaProjectionLimits,
 };
@@ -128,7 +124,7 @@ pub(super) enum PreparedNodeEncode<'node, 'namespace, 'loan, 'source, 'control> 
     Repeat(PreparedRepeatNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
     AssertRows(PreparedAssertRowsNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
     ChangeEvent(PreparedChangeEventNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
-    Unpivot(PreparedUnpivotNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
+
     Aggregate(PreparedAggregateNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
     TopN(PreparedTopNNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
     TableFunction(PreparedTableFunctionNodeEncode<'node, 'namespace, 'loan, 'source, 'control>),
@@ -144,7 +140,7 @@ impl PreparedNodeEncode<'_, '_, '_, '_, '_> {
             Self::Repeat(token) => token.facts(),
             Self::AssertRows(token) => token.facts(),
             Self::ChangeEvent(token) => token.facts(),
-            Self::Unpivot(token) => token.facts(),
+
             Self::Aggregate(token) => token.facts(),
             Self::TopN(token) => token.facts(),
             Self::TableFunction(token) => token.facts(),
@@ -164,7 +160,7 @@ impl PreparedNodeEncode<'_, '_, '_, '_, '_> {
             Self::Repeat(token) => token.emit_in(admit, work),
             Self::AssertRows(token) => token.emit_in(admit, work),
             Self::ChangeEvent(token) => token.emit_in(admit, work),
-            Self::Unpivot(token) => token.emit_in(admit, work),
+
             Self::Aggregate(token) => token.emit_in(admit, work),
             Self::TopN(token) => token.emit_in(admit, work),
             Self::TableFunction(token) => token.emit_in(admit, work),
@@ -180,7 +176,7 @@ pub(super) enum PreparedNodeDecode<'node, 'namespace, 'loan, 'wire, 'control> {
     Repeat(PreparedRepeatNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
     AssertRows(PreparedAssertRowsNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
     ChangeEvent(PreparedChangeEventNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
-    Unpivot(PreparedUnpivotNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
+
     Aggregate(PreparedAggregateNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
     TopN(PreparedTopNNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
     TableFunction(PreparedTableFunctionNodeDecode<'node, 'namespace, 'loan, 'wire, 'control>),
@@ -196,7 +192,7 @@ impl PreparedNodeDecode<'_, '_, '_, '_, '_> {
             Self::Repeat(token) => token.facts(),
             Self::AssertRows(token) => token.facts(),
             Self::ChangeEvent(token) => token.facts(),
-            Self::Unpivot(token) => token.facts(),
+
             Self::Aggregate(token) => token.facts(),
             Self::TopN(token) => token.facts(),
             Self::TableFunction(token) => token.facts(),
@@ -215,7 +211,7 @@ impl PreparedNodeDecode<'_, '_, '_, '_, '_> {
             Self::Repeat(token) => token.emit_in(admit, work),
             Self::AssertRows(token) => token.emit_in(admit, work),
             Self::ChangeEvent(token) => token.emit_in(admit, work),
-            Self::Unpivot(token) => token.emit_in(admit, work),
+
             Self::Aggregate(token) => token.emit_in(admit, work),
             Self::TopN(token) => token.emit_in(admit, work),
             Self::TableFunction(token) => token.emit_in(admit, work),
@@ -311,15 +307,7 @@ pub(super) fn prepare_node_encode_in<'node, 'namespace, 'loan, 'source, 'control
                 work,
             )?)
         }
-        p::NodeKind::Unpivot { .. } => PreparedNodeEncode::Unpivot(prepare_unpivot_node_encode_in(
-            input,
-            context.values,
-            context.expressions,
-            source_retained_bytes,
-            limits.node,
-            admit,
-            work,
-        )?),
+
         p::NodeKind::Aggregate { .. } => {
             PreparedNodeEncode::Aggregate(prepare_aggregate_node_encode_in(
                 input,
@@ -483,16 +471,7 @@ pub(super) fn prepare_node_decode_in<'node, 'namespace, 'loan, 'wire, 'control>(
                 work,
             )?)
         }
-        Some(wire::physical_node::Kind::Unpivot(_)) => {
-            PreparedNodeDecode::Unpivot(prepare_unpivot_node_decode_in(
-                input,
-                context.expressions,
-                source_retained_bytes,
-                limits.node,
-                admit,
-                work,
-            )?)
-        }
+
         Some(wire::physical_node::Kind::Aggregate(_)) => {
             PreparedNodeDecode::Aggregate(prepare_aggregate_node_decode_in(
                 input,

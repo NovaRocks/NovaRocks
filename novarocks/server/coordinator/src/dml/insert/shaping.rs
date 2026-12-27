@@ -283,6 +283,7 @@ pub(crate) fn omitted_insert_expr(column: &ColumnDef) -> Result<ast::Expr, Strin
     }
 }
 
+#[recursive::recursive]
 fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<ast::Expr, String> {
     match &mut expr {
         ast::Expr::Literal(value) => {
@@ -290,9 +291,7 @@ fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<
                 target.value_type().kind(),
                 novarocks_scalar_types::ValueKind::Binary
                     | novarocks_scalar_types::ValueKind::Nominal(
-                        novarocks_scalar_types::ValueLogicalType::Bitmap
-                            | novarocks_scalar_types::ValueLogicalType::Hll
-                            | novarocks_scalar_types::ValueLogicalType::Object
+                        novarocks_scalar_types::ValueLogicalType::Object
                             | novarocks_scalar_types::ValueLogicalType::Percentile
                     ),
             ) && matches!(target.data_type(), DataType::Binary | DataType::LargeBinary)
@@ -333,22 +332,6 @@ fn constrain_literal(mut expr: ast::Expr, target: &FunctionValueType) -> Result<
                     for (index, value) in function.arguments.iter_mut().enumerate() {
                         value.value =
                             constrain_literal(value.value.clone(), &target_child(target, index)?)?;
-                    }
-                }
-                ("named_struct", DataType::Struct(fields))
-                    if fields.len() * 2 == function.arguments.len() =>
-                {
-                    for (index, pair) in function
-                        .arguments
-                        .as_chunks_mut::<2>()
-                        .0
-                        .iter_mut()
-                        .enumerate()
-                    {
-                        pair[1].value = constrain_literal(
-                            pair[1].value.clone(),
-                            &target_child(target, index)?,
-                        )?;
                     }
                 }
                 ("map", DataType::Map(..)) => {

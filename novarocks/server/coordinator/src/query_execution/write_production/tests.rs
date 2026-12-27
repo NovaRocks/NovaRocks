@@ -21,14 +21,14 @@ use crate::query_execution::write_result::{RootWriteDecodeContract, RootWriteRes
 use crate::query_execution::write_session::tests::{
     commit_fragment_bytes, fixture_with_outcome, known_committed, request_context,
 };
-use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+use novarocks_query::cancellation::deadlines::StatementService;
+use novarocks_query_admission::AdmissionConfig;
 use std::task::{Context, Waker};
 
-fn original_runtime() -> WorkloadControl {
-    let control = WorkloadControl::try_new_counted(WorkloadConfig::default())
-        .unwrap()
-        .owner;
-    control.mark_ready().unwrap();
+fn original_runtime() -> StatementService {
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+    control.admission.open();
     control
 }
 fn writer_facts() -> (QueryExecutionId, PlanSeal, Option<Arc<[u8]>>) {
@@ -96,22 +96,20 @@ fn decoder(
     decoder.bind_production_execution(execution, plan);
     decoder
 }
-/// The exact provider registration can verify writer membership before End,
+/// The exact connector registration can verify writer membership before End,
 /// independently of the coordinator production mutex and the session's receiving phase.
 #[test]
 fn original_writer_index_is_available_before_first_record_and_without_coordinator_lock() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(2, 1, known_committed());
     let session = &fixture.session;
-    let instance_id = session.catalog_properties().handle().catalog_name().clone();
+    let catalog_name = session.catalog_properties().handle().catalog_name().clone();
     let supplied = Arc::new([19_u8; 32]);
     let fact = ConnectorRewrittenTargetFact::new(
-        novarocks_connector_types::ConnectorProviderBindingKey {
-            instance_id: instance_id.clone(),
-            incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+        novarocks_connector_types::LocalConnectorBindingKey {
+            catalog_name: catalog_name.clone(),
+            incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
         },
         Arc::clone(&supplied),
     );
@@ -119,10 +117,10 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
     {
         let recorded = fixture.recorded.lock().unwrap();
         let [Some(received)] = recorded.received_rewritten_targets.as_slice() else {
-            panic!("provider registration lost the rewritten target fact");
+            panic!("connector registration lost the rewritten target fact");
         };
         assert!(Arc::ptr_eq(
-            received.value(instance_id.as_str()).unwrap(),
+            received.value(catalog_name.as_str()).unwrap(),
             &supplied
         ));
     }
@@ -130,7 +128,7 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
     let proof = {
         let recorded = fixture.recorded.lock().unwrap();
         let [(query, targets, proof)] = recorded.received_query_registrations.as_slice() else {
-            panic!("exactly one provider registration must precede arrivals");
+            panic!("exactly one connector registration must precede arrivals");
         };
         assert_eq!(
             *query,
@@ -209,24 +207,21 @@ fn original_writer_index_is_available_before_first_record_and_without_coordinato
     session.receiving_port().accept(segment).unwrap();
     assert!(session.production_fully_received().unwrap());
     session.abort_for_test(request_context()).unwrap();
-    work.business.release();
-    work.owner.complete();
-    assert_eq!(control.snapshot().root_responsibilities, 0);
+
+    work.statement.settle();
 }
 
-/// A definite provider registration refusal before dispatch cannot leave an
+/// A definite connector registration refusal before dispatch cannot leave an
 /// unknown production in the original workload ledger.
 #[test]
-fn provider_registration_refusal_withdraws_only_its_undispatched_production() {
+fn connector_registration_refusal_withdraws_only_its_undispatched_production() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = &fixture.session;
     fixture.recorded.lock().unwrap().query_registration_failure = Some(ConnectorError::new(
         ConnectorErrorKind::CorruptData,
-        "scripted provider rejected the original query registration",
+        "scripted connector rejected the original query registration",
     ));
     let (execution, plan, mut facts) = writer_facts();
     let result = session.register_production_ready_in(
@@ -251,19 +246,16 @@ fn provider_registration_refusal_withdraws_only_its_undispatched_production() {
         novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::NotStarted,
     );
     session.abort_for_test(request_context()).unwrap();
-    work.business.release();
-    work.owner.complete();
-    assert_eq!(control.snapshot().root_responsibilities, 0);
+
+    work.statement.settle();
 }
 
-/// A provider registration unwind preserves the original unknown claim and
+/// A connector registration unwind preserves the original unknown claim and
 /// leaves its coordinator terminal owner able to drive the original abort.
 #[test]
-fn provider_registration_panic_preserves_unproven_production_and_abort_access() {
+fn connector_registration_panic_preserves_unproven_production_and_abort_access() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = &fixture.session;
     fixture.recorded.lock().unwrap().panic_query_registration = true;
@@ -299,8 +291,8 @@ fn provider_registration_panic_preserves_unproven_production_and_abort_access() 
         fixture.recorded.lock().unwrap().abort_production,
         Some(novarocks_connector_api::connector::write_stack::ConnectorWriteAbortProduction::Unproven),
     );
-    work.business.release();
-    work.owner.complete();
+
+    work.statement.settle();
     assert_eq!(
         session
             .productions
@@ -319,9 +311,7 @@ fn provider_registration_panic_preserves_unproven_production_and_abort_access() 
 fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_complete() {
     for targets in [1, 2] {
         let control = original_runtime();
-        let work = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
+        let work = control.test_query();
         let fixture = fixture_with_outcome(targets, 1, known_committed());
         let session = fixture.session;
         let (execution, plan) = register_original(&session, None);
@@ -375,16 +365,14 @@ fn checked_writer_prefix_without_end_keeps_actual_record_and_refuses_cleanup_com
             novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained
         );
         drop(session);
-        work.business.release();
-        work.owner.complete();
+
+        work.statement.settle();
     }
 }
 #[test]
 fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposition() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
     let (execution, plan) = register_original(&session, None);
@@ -416,8 +404,8 @@ fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposi
     assert!(accepted.belongs_to(&session));
     assert_eq!(accepted.row_count(), 3);
     assert!(session.production_fully_received().unwrap());
-    work.business.release();
-    work.owner.complete();
+
+    work.statement.settle();
     let mut call = session.prepare_finish_call(request_context()).unwrap();
     assert!(
         call.poll_needed_ready(&mut Context::from_waker(Waker::noop()))
@@ -438,9 +426,7 @@ fn complete_actual_end_moves_same_set_then_requires_explicit_publication_disposi
 #[test]
 fn terminal_decision_during_registration_keeps_both_original_sources() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
     let (execution, plan, mut facts) = writer_facts();
@@ -459,17 +445,15 @@ fn terminal_decision_during_registration_keeps_both_original_sources() {
     );
     assert_eq!(facts.as_ref().unwrap().as_ref(), expected);
     assert!(session.productions.lock().unwrap().current.is_none());
-    work.business.release();
-    work.owner.complete();
-    assert!(control.snapshot().root_responsibilities == 0);
+
+    work.statement.settle();
+    control.assert_idle();
 }
 
 #[test]
 fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonical_rows() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
     let (execution, plan) = register_original(&session, None);
@@ -516,16 +500,14 @@ fn complete_original_end_transfers_same_union_to_abort_call_and_retires_canonica
     assert_eq!(recorded.finish, 0);
     drop(recorded);
     drop((call, session, accepted));
-    work.business.release();
-    work.owner.complete();
+
+    work.statement.settle();
 }
 
 #[test]
 fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort() {
     let control = original_runtime();
-    let work = control
-        .try_begin_root(WorkRequest::new(WorkClass::Query))
-        .unwrap();
+    let work = control.test_query();
     let fixture = fixture_with_outcome(1, 1, known_committed());
     let session = fixture.session;
     let (execution, plan) = register_original(&session, None);
@@ -548,12 +530,10 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
         .unwrap();
     assert!(accepted.belongs_to(&session));
     assert_eq!(session.accumulated_row_count().unwrap(), 3);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(60),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -593,6 +573,6 @@ fn cancel_between_precheck_and_claim_hands_same_complete_end_to_original_abort()
     assert_eq!(recorded.finish, 0);
     drop(recorded);
     drop((call, session, accepted, refusal));
-    work.business.release();
-    work.owner.complete();
+
+    work.statement.settle();
 }

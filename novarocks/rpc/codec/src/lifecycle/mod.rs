@@ -3,18 +3,16 @@
 //! What is left here after the fragment query lifecycle was retired is the
 //! vocabulary the task protocol still shares with both roles: query-attempt
 //! identity, the endpoint a backend is addressed by, query options, scan
-//! ranges, credential leases, the runtime-filter contribution installed with a
-//! query context, and the terminal runtime-filter observation released from
-//! it.
+//! ranges, credential leases, the runtime-filter contribution installed for a
+//! node execution, and the observation read by GetFinalNodeExecutionInfo.
 
 pub mod credential_lease;
 pub mod identity;
 pub mod manifest;
 pub mod query_options;
-pub mod scan_range;
 pub mod terminal;
 
-/// Why one backend-local query participant stood down.
+/// Why one node execution stopped.
 ///
 /// No wire message carries this enum: the RPCs that did belonged to the
 /// retired fragment lifecycle. It survives as the vocabulary the backend's own
@@ -31,7 +29,6 @@ pub use identity::{
 };
 pub use manifest::{QueryControlEndpoint, RuntimeFilterContribution};
 pub use query_options::QueryOptions;
-pub use scan_range::{FileScanRange, ScanRange, ScanRangeParams};
 pub use terminal::{
     QueryTerminalProfileContributionTelemetry, QueryTerminalProfileContributionV1,
     TerminalTelemetryUnavailable,

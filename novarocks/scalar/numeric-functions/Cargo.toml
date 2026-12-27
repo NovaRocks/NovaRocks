@@ -33,6 +33,7 @@ arrow-schema.workspace = true
 novarocks-functions.workspace = true
 novarocks-scalar-types.workspace = true
 rand.workspace = true
+xsf = "0.7.0"
 
 [dev-dependencies]
 arrow-buffer.workspace = true

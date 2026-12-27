@@ -24,8 +24,8 @@ use crate::{FieldPath, ProtocolError, ProtocolErrorKind};
 use novarocks_connector_api::connector::DevMemoryCatalogDefinition;
 use novarocks_connector_types::{
     CATALOG_VERSION_BYTES, CatalogCredentialBinding, CatalogCredentialMode,
-    CatalogCredentialPurpose, CatalogHandle, CatalogProperties, CatalogProperty, CatalogVersion,
-    ConnectorInstanceId, ConnectorProviderId, CredentialConsumerRole, MAX_CATALOG_SET_BYTES,
+    CatalogCredentialPurpose, CatalogHandle, CatalogName, CatalogProperties, CatalogProperty,
+    CatalogVersion, ConnectorName, CredentialConsumerRole, MAX_CATALOG_SET_BYTES,
     MAX_CATALOGS_PER_QUERY, MAX_PRUNE_CATALOG_SET_BYTES, MAX_REACHABLE_CATALOGS_PER_PRUNE,
     NodeLocalCredentialReference, StaticCredentialReference,
 };
@@ -300,9 +300,9 @@ pub fn decode_catalog_handles(
     Ok(handles)
 }
 
-/// Catalog binding of one participation after structural and canonical checks.
+/// Catalog binding of one node execution after structural and canonical checks.
 #[derive(Debug)]
-pub enum ParticipationCatalogAssignment {
+pub enum NodeExecutionCatalogAssignment {
     Static(Vec<CatalogHandle>),
     DevMemory {
         required: Vec<CatalogHandle>,
@@ -310,12 +310,12 @@ pub enum ParticipationCatalogAssignment {
     },
 }
 
-impl ParticipationCatalogAssignment {
+impl NodeExecutionCatalogAssignment {
     pub fn from_proto(
-        raw: &wire::ParticipationCatalogAssignment,
+        raw: &wire::NodeExecutionCatalogAssignment,
         path: FieldPath,
     ) -> Result<Self, ProtocolError> {
-        use wire::participation_catalog_assignment::Mode;
+        use wire::node_execution_catalog_assignment::Mode;
 
         match raw.mode.as_ref().ok_or_else(|| {
             missing(
@@ -371,8 +371,8 @@ impl ParticipationCatalogAssignment {
         }
     }
 
-    pub fn into_proto(self) -> wire::ParticipationCatalogAssignment {
-        use wire::participation_catalog_assignment::Mode;
+    pub fn into_proto(self) -> wire::NodeExecutionCatalogAssignment {
+        use wire::node_execution_catalog_assignment::Mode;
 
         let mode = match self {
             Self::Static(handles) => Mode::StaticHandles(encode_catalog_handles(&handles)),
@@ -387,7 +387,7 @@ impl ParticipationCatalogAssignment {
                     .collect(),
             }),
         };
-        wire::ParticipationCatalogAssignment { mode: Some(mode) }
+        wire::NodeExecutionCatalogAssignment { mode: Some(mode) }
     }
 }
 
@@ -397,7 +397,7 @@ fn encode_development_definition(
     let properties = definition.properties();
     wire::DevelopmentCatalogDefinition {
         handle: Some(encode_catalog_handle(properties.handle())),
-        provider_id: properties.provider_id().as_str().to_owned(),
+        connector_name: properties.connector_name().as_str().to_owned(),
         config_format_version: properties.config_format_version(),
         execution_properties: properties
             .execution_properties()
@@ -429,8 +429,8 @@ fn decode_development_definition(
             "development definition has a different assigned catalog handle",
         ));
     }
-    let provider = ConnectorProviderId::parse(&raw.provider_id)
-        .map_err(|error| invalid(path.clone().field("provider_id"), error.to_string()))?;
+    let connector = ConnectorName::parse(&raw.connector_name)
+        .map_err(|error| invalid(path.clone().field("connector_name"), error.to_string()))?;
     let mut properties = Vec::with_capacity(raw.execution_properties.len());
     for (index, raw) in raw.execution_properties.iter().enumerate() {
         let property_path = path.clone().field("execution_properties").index(index);
@@ -449,7 +449,7 @@ fn decode_development_definition(
     }
     let properties = CatalogProperties::new(
         handle,
-        provider,
+        connector,
         raw.config_format_version,
         properties,
         Vec::new(),
@@ -477,7 +477,7 @@ fn decode_catalog_handle_ref(
     raw: &wire::CatalogHandle,
     root: FieldPath,
 ) -> Result<CatalogHandle, ProtocolError> {
-    let catalog_name = ConnectorInstanceId::try_from_canonical(&raw.catalog_name)
+    let catalog_name = CatalogName::try_from_canonical(&raw.catalog_name)
         .map_err(|error| invalid(root.clone().field("catalog_name"), error.to_string()))?;
     let version: [u8; CATALOG_VERSION_BYTES] = raw.version.as_slice().try_into().map_err(|_| {
         invalid(
@@ -496,7 +496,7 @@ pub fn encode_catalog_properties(
 ) -> Result<wire::CatalogProperties, ProtocolError> {
     Ok(wire::CatalogProperties {
         handle: Some(encode_catalog_handle(properties.handle())),
-        provider_id: properties.provider_id().as_str().to_owned(),
+        connector_name: properties.connector_name().as_str().to_owned(),
         config_format_version: properties.config_format_version(),
         execution_properties: properties
             .execution_properties()
@@ -523,8 +523,8 @@ pub fn decode_catalog_properties(
         .handle
         .ok_or_else(|| missing(root.clone().field("handle"), "catalog handle is required"))
         .and_then(|handle| decode_catalog_handle(handle, root.clone().field("handle")))?;
-    let provider_id = ConnectorProviderId::parse(&raw.provider_id)
-        .map_err(|error| invalid(root.clone().field("provider_id"), error.to_string()))?;
+    let connector_name = ConnectorName::parse(&raw.connector_name)
+        .map_err(|error| invalid(root.clone().field("connector_name"), error.to_string()))?;
     let mut properties = Vec::with_capacity(raw.execution_properties.len());
     for (index, property) in raw.execution_properties.into_iter().enumerate() {
         let decoded = CatalogProperty::new(&property.key, &property.value).map_err(|error| {
@@ -558,7 +558,7 @@ pub fn decode_catalog_properties(
     }
     CatalogProperties::new(
         handle,
-        provider_id,
+        connector_name,
         raw.config_format_version,
         properties,
         bindings,
@@ -770,10 +770,10 @@ mod tests {
     fn properties(name: &str, version: u8) -> CatalogProperties {
         CatalogProperties::new(
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical(name).unwrap(),
+                CatalogName::try_from_canonical(name).unwrap(),
                 CatalogVersion::from_bytes([version; CATALOG_VERSION_BYTES]),
             ),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             1,
             vec![CatalogProperty::new("warehouse", "s3://warehouse").unwrap()],
             vec![
@@ -854,7 +854,7 @@ mod tests {
     fn catalog_handle_preserves_the_complete_canonical_name() {
         let name = format!("café catalog-{}.schema", "東".repeat(64));
         let handle = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical(&name).unwrap(),
+            CatalogName::try_from_canonical(&name).unwrap(),
             CatalogVersion::from_bytes([7; CATALOG_VERSION_BYTES]),
         );
         let encoded = encode_catalog_handle(&handle);
@@ -907,10 +907,10 @@ mod tests {
         ] {
             let coordinator = CatalogProperties::new(
                 CatalogHandle::new(
-                    ConnectorInstanceId::try_from_canonical(name).unwrap(),
+                    CatalogName::try_from_canonical(name).unwrap(),
                     CatalogVersion::from_bytes([1; CATALOG_VERSION_BYTES]),
                 ),
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 1,
                 vec![],
                 vec![

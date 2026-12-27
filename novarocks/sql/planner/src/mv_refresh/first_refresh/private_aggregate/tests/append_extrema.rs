@@ -31,18 +31,29 @@ fn private_append_extrema_uses_one_signed_window_and_ready_only_witnesses() {
          FROM ice.db.fact GROUP BY region",
     );
     assert!(private_aggregate_append_only_extrema_available(
-        &query, &layout
+        sql_catalog![Collection, Value, Mv, Aggregate],
+        &query,
+        &layout
     ));
-    assert!(!private_aggregate_plan_availability(&query, &layout).can_apply_incremental());
+    assert!(
+        !private_aggregate_plan_availability(
+            sql_catalog![Collection, Value, Mv, Aggregate],
+            &query,
+            &layout
+        )
+        .can_apply_incremental()
+    );
     let (unproved_query, _, unproved_layout) =
         fixture_with_sql("SELECT max(floating_key) AS hi FROM ice.db.fact");
     assert!(!private_aggregate_append_only_extrema_available(
+        sql_catalog![Collection, Value, Mv, Aggregate],
         &unproved_query,
         &unproved_layout,
     ));
 
     let make_artifact = || {
         prepare_private_aggregate_state_build(
+            sql_catalog![Collection, Value, Mv, Aggregate],
             &query,
             &SqlMvSnapshotPin::default().with_captured_sources(),
             &layout,

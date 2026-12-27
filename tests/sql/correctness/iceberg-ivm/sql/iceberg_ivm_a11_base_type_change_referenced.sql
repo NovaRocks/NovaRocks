@@ -45,16 +45,11 @@ REFRESH MATERIALIZED VIEW mv_${uuid0};
 SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 
 -- query 5
--- Spark widens the referenced input without changing the MV output declaration.
--- @result_contains=SPARK_SQL_OK
+-- Another engine widens the referenced input without changing the MV output declaration.
+-- @result_contains=ICEBERG_TABLE_CHANGED
 shell: set -eu
-tmp_sql="$(mktemp "${TMPDIR:-/tmp}/novarocks-a11-type-chg-XXXXXX.sql")"
-trap 'rm -f "$tmp_sql"' EXIT
-cat > "$tmp_sql" <<'SPARK_SQL'
-ALTER TABLE ice_rest.ns_${uuid0}.base_${uuid0} ALTER COLUMN amount TYPE bigint;
-SPARK_SQL
-"${NOVAROCKS_WORKSPACE_ROOT:-.}/docker/iceberg-rest/spark-sql.sh" "$tmp_sql"
-printf 'SPARK_SQL_OK\n'
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' 'base_${uuid0}' set-type amount long
 
 -- query 6
 -- @skip_result_check=true
@@ -68,8 +63,52 @@ SELECT id, amount FROM mv_${uuid0} ORDER BY id;
 SELECT id, CAST(amount AS BIGINT) AS amount FROM base_${uuid0} ORDER BY id;
 
 -- query 9
+-- @skip_result_check=true
+CREATE TABLE grouped (k INT, v BIGINT) WITH (format_version = 3);
+INSERT INTO grouped VALUES (1, 10);
+CREATE MATERIALIZED VIEW hidden_key AS SELECT count(*) AS n FROM grouped GROUP BY k;
+CREATE MATERIALIZED VIEW visible_key WHEN STALE FAIL AS SELECT k FROM grouped;
+REFRESH MATERIALIZED VIEW hidden_key;
+REFRESH MATERIALIZED VIEW visible_key;
+
+-- query 10
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+table_tool="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures/iceberg_table.py"
+python3 "$table_tool" '${iceberg_rest_uri}' 'ns_${uuid0}' grouped set-type k long
+
+-- query 11
+-- @skip_result_check=true
+-- @result_rows_where=matched=2
+-- @result_rows_count=1
+SELECT count(*) AS matched FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = 'ns_${uuid0}' AND name IN ('hidden_key', 'visible_key')
+  AND freshness = 'STALE';
+
+-- query 12
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+SELECT * FROM visible_key;
+
+-- query 13
+-- @expect_trino_error=VIEW_IS_STALE,USER_ERROR
+REFRESH MATERIALIZED VIEW visible_key;
+
+-- query 14
+-- @skip_result_check=true
+-- @expect_error=layout
+REFRESH MATERIALIZED VIEW hidden_key;
+
+-- query 15
+-- @skip_result_check=true
+-- @mv_rest_document_graph=ns_${uuid0}.hidden_key,publications=1,view=true,full-refreshes=1
+SELECT 1;
+
+-- query 16
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS hidden_key;
+DROP MATERIALIZED VIEW IF EXISTS visible_key;
+DROP TABLE IF EXISTS grouped;
 DROP MATERIALIZED VIEW mv_${uuid0};
 DROP TABLE ice_rest.ns_${uuid0}.base_${uuid0} ;
 DROP SCHEMA ice_rest.ns_${uuid0};

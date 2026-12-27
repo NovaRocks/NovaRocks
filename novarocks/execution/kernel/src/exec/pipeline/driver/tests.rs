@@ -16,17 +16,20 @@
 // under the License.
 use crate::exec::chunk::Chunk;
 use crate::exec::pipeline::operator::OperatorLifecycle;
-use crate::runtime::mem_tracker::MemTracker;
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::task::ExecutionResult;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex, Weak};
+use std::task::{Context, Poll};
 use std::time::Duration;
 
-use super::{BlockedReason, DriverState, Observable, PipelineDriver};
+use super::{BlockedReason, Driver, DriverState, Observable};
 
 use crate::exec::pipeline::driver_step::DriverStep;
 use crate::exec::pipeline::input::PreparedInput;
-use crate::exec::pipeline::operator::{FinishWatch, InputEncodingPolicy};
+use crate::exec::pipeline::operator::InputEncodingPolicy;
+use crate::exec::pipeline::operator_exit::test_support::poll_driver_exit;
 use crate::exec::pipeline::shape::{
     SinkKernel, SinkStep, Source, SourceKernel, SourceStart, Transform,
 };
@@ -157,7 +160,7 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
             ctx: &mut DriverStep<'_>,
             input: PreparedInput,
         ) -> ExecutionResult<SinkStep> {
-            let chunk = input.into_uncovered_chunk()?;
+            let chunk = input.into_chunk();
             ctx.check_publication()?;
             self.0.lock().unwrap().push(chunk);
             Ok(SinkStep::new(NextStep::NeedInput, ROWS as u64))
@@ -169,27 +172,27 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
     let first = manager.open_query(ExternalRef::new(1, 1), None).unwrap();
     let second = manager.open_query(ExternalRef::new(2, 2), None).unwrap();
     let first_task = first
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(1),
         )
         .unwrap();
     let second_task = second
-        .open_memory_scope(
+        .open_memory_context(
             &Arc::new(AttemptMemoryLimit::new()),
             MemoryConsumer::Stage(2),
         )
         .unwrap();
     let allocator = Arc::new(AttributingAllocator::new(System));
-    let hold = |scope: novarocks_memory::MemoryScope,
+    let hold = |scope: novarocks_memory::MemoryTrackingContext,
                 id: i64,
                 outputs: i32,
                 retained: &Arc<Mutex<Vec<Chunk>>>| {
         let execution =
             QueryExecutionId::new(QueryId::new(id, id), AttemptId::new(1).unwrap()).unwrap();
-        let binding = QueryMemoryBinding::for_worker_scope(execution, &manager, scope).unwrap();
+        let binding = QueryMemoryBinding::for_worker_context(execution, &manager, scope).unwrap();
         let state = Arc::new(RuntimeState::default().with_query_memory(Some(binding)));
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(Source::new(EmittingSource {
@@ -249,26 +252,22 @@ fn retained_driver_outputs_follow_the_task_scope_until_final_release() {
     assert_eq!(allocator.snapshot().live_bytes, 0);
 }
 
-struct PendingOnceSource {
-    checks: Arc<AtomicUsize>,
-}
+struct LateExitSource(Arc<AtomicBool>);
 
-impl OperatorLifecycle for PendingOnceSource {
+impl OperatorLifecycle for LateExitSource {
     fn name(&self) -> &str {
-        "PendingOnceSource"
+        "LateExitSource"
     }
-    fn observe_exit(&mut self) -> super::super::operator::ExitObservation {
-        if self.checks.fetch_add(1, Ordering::SeqCst) == 0 {
-            super::super::operator::ExitObservation::pending(FinishWatch::RecheckAfter(
-                Duration::from_millis(1),
-            ))
+    fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+        if self.0.load(Ordering::SeqCst) {
+            Poll::Ready(Ok(()))
         } else {
-            super::super::operator::ExitObservation::exited()
+            Poll::Pending
         }
     }
 }
 
-impl SourceKernel for PendingOnceSource {
+impl SourceKernel for LateExitSource {
     fn start(&self) -> SourceStart {
         SourceStart::Finished
     }
@@ -404,13 +403,11 @@ impl OperatorLifecycle for ConversionSource {
         "ConversionSource"
     }
 
-    fn observe_exit(&mut self) -> super::super::operator::ExitObservation {
+    fn poll_exit(&mut self, _: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         if self.exited.load(Ordering::SeqCst) {
-            super::super::operator::ExitObservation::exited()
+            Poll::Ready(Ok(()))
         } else {
-            super::super::operator::ExitObservation::pending(FinishWatch::RecheckAfter(
-                Duration::ZERO,
-            ))
+            Poll::Pending
         }
     }
 }
@@ -449,7 +446,7 @@ impl SinkKernel for ConversionSink {
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<SinkStep> {
-        let output = input.into_uncovered_chunk()?;
+        let output = input.into_chunk();
         let rows = output.len() as u64;
         self.observations
             .lock()
@@ -495,7 +492,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
         sink.set_construction_factory(
             try_runtime_input_construction_factory(
                 crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-                MemTracker::new_root("driver conversion operation"),
+                LayoutProbe::new("driver conversion operation"),
                 runtime.error_state(),
             )
             .unwrap(),
@@ -531,7 +528,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
             |_| Ok(()),
         )
         .unwrap();
-        let mut driver = PipelineDriver::new(
+        let mut driver = Driver::new(
             1,
             vec![
                 Box::new(Source::new(ConversionSource {
@@ -569,7 +566,11 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
                 novarocks_functions::KernelFailure::ResourceExhausted.into(),
             )),
         };
-        assert_eq!(state, DriverState::PendingFinish);
+        assert!(matches!(
+            (terminal, &state),
+            (0, DriverState::Finished) | (1, DriverState::Canceled) | (2, DriverState::Failed(_))
+        ));
+        assert!(poll_driver_exit(&mut driver).is_pending());
         assert!(
             weak_hold.upgrade().is_some(),
             "published alias keeps actual source custody"
@@ -585,8 +586,7 @@ fn driver_conversion_ends_before_backpressure_and_only_output_keeps_source_custo
             "last published alias releases source custody"
         );
         exited.store(true, Ordering::SeqCst);
-        let final_state = driver.process(Duration::from_secs(1));
-        assert!(!matches!(final_state, DriverState::PendingFinish));
+        assert!(poll_driver_exit(&mut driver).is_ready());
     }
 }
 
@@ -624,7 +624,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     let runtime = Arc::new(RuntimeState::default());
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        crate::runtime::mem_tracker::MemTracker::new_root("real reader conversion"),
+        crate::runtime::layout_probe::LayoutProbe::new("real reader conversion"),
         runtime.error_state(),
     )
     .unwrap();
@@ -647,6 +647,13 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     for index in 0..4 {
         host.begin(std::time::Instant::now() + Duration::from_secs(3600));
         let page = io.block_on(stream.next()).unwrap().unwrap();
+        let source = page
+            .block(0)
+            .unwrap()
+            .as_any()
+            .downcast_ref::<DictionaryArray<Int32Type>>()
+            .expect("real Iceberg dictionary");
+        let identity = Arc::downgrade(source.values());
         let chunk = converter
             .convert_with_factory(page, factory.as_ref())
             .unwrap();
@@ -654,10 +661,9 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
         let values = chunk.columns()[0]
             .as_any()
             .downcast_ref::<DictionaryArray<Int32Type>>()
-            .expect("real Iceberg dictionary")
-            .values()
-            .clone();
-        let identity = Arc::downgrade(&values);
+            .expect("converted dictionary")
+            .values();
+        assert!(Weak::ptr_eq(&identity, &Arc::downgrade(values)));
         if let Some(previous) = dictionaries.last() {
             assert_eq!(Weak::ptr_eq(previous, &identity), index % 2 != 0);
         }
@@ -670,7 +676,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
             .downcast_ref::<DictionaryArray<Int32Type>>()
             .unwrap()
             .values();
-        assert!(Arc::ptr_eq(sliced_values, &values));
+        assert!(Arc::ptr_eq(sliced_values, values));
         chunks.push_back(chunk);
     }
     host.begin(std::time::Instant::now() + Duration::from_secs(3600));
@@ -685,7 +691,7 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
         observations: observations.clone(),
     });
     sink.set_construction_factory(factory);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(ConversionSource {
@@ -714,8 +720,10 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
             .as_any()
             .downcast_ref::<StringViewArray>()
             .unwrap();
-        assert_eq!(output.value(0), expected);
-        assert!(output.is_null(1));
+        assert_eq!(
+            output.iter().collect::<Vec<_>>(),
+            [Some(expected), None, Some(expected), Some(expected)]
+        );
         assert_eq!(stats.converted_values, 1);
         assert_eq!(stats.cache_hits, 0);
     }
@@ -725,21 +733,18 @@ fn actual_iceberg_dictionary_values_are_converted_once_per_driver_operation() {
     );
 }
 
-/// An asynchronous source can stop being pending between the driver's
-/// first check and its terminal-state check. That transition cannot
-/// complete the driver while the exchange sink still owes its EOS.
+/// A finished source leaves while the sink still runs. The end of its exit
+/// must not complete the driver while the sink still owes its EOS.
 #[test]
-fn clearing_pending_finish_does_not_skip_the_terminal_sink() {
-    let checks = Arc::new(AtomicUsize::new(0));
+fn a_finished_sources_late_exit_does_not_skip_the_terminal_sink() {
+    let exited = Arc::new(AtomicBool::new(false));
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
-    let sink = ScriptedSink::new(wait);
-    let finishing_calls = Arc::clone(&sink.finalization_steps);
-    let mut driver = PipelineDriver::new(
+    let sink = ScriptedSink::new(wait.clone());
+    let sink_observable = sink.observable.clone();
+    let mut driver = Driver::new(
         1,
         vec![
-            Box::new(Source::new(PendingOnceSource {
-                checks: Arc::clone(&checks),
-            })),
+            Box::new(Source::new(LateExitSource(exited.clone()))),
             Box::new(Transform::hydrating(sink)),
         ],
         None,
@@ -747,20 +752,22 @@ fn clearing_pending_finish_does_not_skip_the_terminal_sink() {
         Arc::new(RuntimeState::default()),
         None,
     );
-
+    for source_left in [false, true] {
+        exited.store(source_left, Ordering::SeqCst);
+        driver.set_ready();
+        assert_eq!(
+            driver.process(Duration::from_millis(10)),
+            DriverState::Blocked(BlockedReason::OutputFull)
+        );
+    }
+    *wait.lock().unwrap() = FinalizationState::OwedOutput;
+    sink_observable.notify_observers();
+    driver.set_ready();
     assert_eq!(
         driver.process(Duration::from_millis(10)),
-        DriverState::Blocked(BlockedReason::OutputFull)
+        DriverState::Finished
     );
-    assert!(checks.load(Ordering::SeqCst) >= 1);
-    assert!(finishing_calls.load(Ordering::SeqCst) >= 1);
-
-    let state = driver.process(Duration::from_millis(10));
-    assert!(matches!(
-        state,
-        DriverState::Blocked(BlockedReason::OutputFull)
-    ));
-    assert!(finishing_calls.load(Ordering::SeqCst) >= 1);
+    assert!(poll_driver_exit(&mut driver).is_ready());
 }
 
 /// The defect this catches: a finishing sink can move from waiting on an
@@ -787,7 +794,7 @@ fn a_parked_driver_is_re_readied_once_its_sink_can_push_the_output_it_owes() {
     let sink = ScriptedSink::new(Arc::clone(&wait));
     let calls = Arc::clone(&sink.finalization_steps);
     let sink_observable = Arc::clone(&sink.observable);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         1,
         vec![
             Box::new(Source::new(FinishedSource)),
@@ -837,7 +844,7 @@ fn a_gate_open_during_finishing_cannot_park_output_owed_by_the_driver() {
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::opening_during_first_finish(Arc::clone(&wait));
     let calls = Arc::clone(&sink.finalization_steps);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         2,
         vec![
             Box::new(Source::new(FinishedSource)),
@@ -864,7 +871,7 @@ fn a_gate_open_after_finishing_check_cannot_park_output_owed_by_the_driver() {
     let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
     let sink = ScriptedSink::opening_after_first_wait_check(Arc::clone(&wait));
     let calls = Arc::clone(&sink.finalization_steps);
-    let mut driver = PipelineDriver::new(
+    let mut driver = Driver::new(
         3,
         vec![
             Box::new(Source::new(FinishedSource)),
@@ -885,4 +892,68 @@ fn a_gate_open_after_finishing_check_cannot_park_output_owed_by_the_driver() {
     assert_eq!(calls.load(Ordering::SeqCst), 2);
 }
 
+mod demand;
+mod exit;
+mod fanout_exit;
 mod frontier;
+mod pull_edge;
+
+#[test]
+fn query_memory_step_tracks_only_its_task_and_keeps_the_original_owner_across_wait() {
+    use crate::runtime::query_memory::{OperatorMemoryContext, test_task_memory_context};
+    let task = test_task_memory_context(1024);
+    let peer = task
+        .open_peer(novarocks_memory::MemoryConsumer::Stage(2))
+        .unwrap();
+    let memory = OperatorMemoryContext::new(task.clone(), "Operator", None);
+    let wait = Arc::new(Mutex::new(FinalizationState::ExternalEvent));
+    let sink = ScriptedSink::new(wait.clone());
+    let observable = sink.observable.clone();
+    let mut driver = Driver::new(
+        1,
+        vec![
+            Box::new(Source::new(FinishedSource)),
+            Box::new(Transform::hydrating(sink)),
+        ],
+        None,
+        Vec::new(),
+        Arc::new(RuntimeState::default()),
+        None,
+    );
+    driver.operators[1].memory = Some(memory.clone());
+    let mut held = memory.context().unwrap().growth();
+    task.run_with_boundaries(|active| {
+        held.set_bytes(64).unwrap();
+        let mut other = peer.growth();
+        other.set_bytes(128).unwrap();
+        assert_eq!(active.take_step_growth(), 64);
+        assert_eq!(active.take_step_growth(), 0);
+        held.set_bytes(32).unwrap();
+        let mut scope = Some(active);
+        driver
+            .check_step_boundary(&mut scope, 1, Duration::ZERO)
+            .unwrap();
+        driver
+            .check_step_boundary(&mut scope, 1, Duration::ZERO)
+            .unwrap();
+        assert_eq!(driver.released_ordinary_bytes, 32);
+    })
+    .unwrap();
+    assert!(matches!(
+        driver.process(Duration::from_secs(1)),
+        DriverState::Blocked(BlockedReason::OutputFull)
+    ));
+    assert_eq!(task.accounted_bytes(), 32);
+    assert_eq!(peer.accounted_bytes(), 0);
+    *wait.lock().unwrap() = FinalizationState::OwedOutput;
+    observable.notify_observers();
+    driver.set_ready();
+    assert_eq!(
+        driver.process(Duration::from_secs(1)),
+        DriverState::Finished
+    );
+    drop(driver);
+    assert_eq!(memory.peak_bytes(), Some(64));
+    drop((memory, held));
+    assert_eq!(task.accounted_bytes(), 0);
+}

@@ -29,20 +29,23 @@ use std::collections::BTreeSet;
 use std::fmt;
 use std::sync::Arc;
 
-use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
+use novarocks_connector_api::connector::{
+    ConnectorListingMode, ConnectorOperationControl, ConnectorRequestContext,
+};
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use reqwest::Method;
 use reqwest::header::HeaderValue;
 use serde::de::DeserializeOwned;
 
+use crate::catalog::TableLoadError;
 use crate::iceberg::io::StorageFactory;
 use crate::iceberg::{NamespaceIdent, Runtime, TableIdent};
 use crate::rest_protocol::attempt::{AttemptFailure, SessionGate, ensure_session};
 use crate::rest_protocol::auth::RestAuthOwner;
 use crate::rest_protocol::binding::SessionBinding;
 use crate::rest_protocol::deferred::{FrozenLoadTable, RestDelegation};
-use crate::rest_protocol::evidence::RestSendStage;
-use crate::rest_protocol::http::{RequestContext, ResponseBody, RestRequest};
+use crate::rest_protocol::evidence::{NoStatusCause, NotWrittenCause, RestSendStage};
+use crate::rest_protocol::http::{BodyReadError, RequestContext, ResponseBody, RestRequest};
 use crate::rest_protocol::json::{JsonScanner, ViewSink};
 use crate::rest_protocol::minimal_view::{BackendAcquisitionSink, CredentialsSink};
 use crate::rest_protocol::view_metadata::{self, ViewMetadata, ViewObjectKind};
@@ -135,32 +138,6 @@ impl fmt::Debug for RestEndpoints {
             .field("established", &self.gate.ready().is_some())
             .field("declared_routing_headers", &self.declared_routing_headers)
             .finish_non_exhaustive()
-    }
-}
-
-/// Typed conditional result; callers own the representation binding and may
-/// reuse only the exact complete metadata validated by this ETag.
-pub(crate) enum ConditionalTableLoad {
-    Complete {
-        table: Box<FrozenLoadTable>,
-        delegation: RestDelegation,
-        etag: Option<HeaderValue>,
-    },
-    NotModified,
-}
-
-/// A validator for exactly one complete representation from one immutable
-/// catalog generation/session/auth owner. Fields never leave this module.
-#[derive(Clone)]
-pub(crate) struct CatalogMetadataValidator {
-    endpoints: Arc<RestEndpoints>,
-    binding: Arc<SessionBinding>,
-    url: String,
-    etag: HeaderValue,
-}
-impl fmt::Debug for CatalogMetadataValidator {
-    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
-        formatter.write_str("CatalogMetadataValidator { .. }")
     }
 }
 
@@ -397,28 +374,25 @@ impl RestEndpoints {
         let binding = self.binding().await?;
         let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
     }
 
-    /// One exact child listing for an exhaustive MV storage reference search.
+    /// One governed namespace request for discovery or complete reference lookup.
     pub(crate) async fn list_inventory_namespaces_page_in(
         &self,
         parent: Option<&NamespaceIdent>,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListNamespaceResponse, ConnectorError> {
         const OPERATION: &str = "list MV inventory namespaces";
         let binding = self.binding_in(context).await?;
-        let url = page_url(binding.namespaces_url(), page_token, page_size, OPERATION)?;
+        let url = listing_url(binding.namespaces_url(), mode, page_size, OPERATION)?;
         let url = if let Some(parent) = parent {
-            let mut url = url::Url::parse(&url)
-                .map_err(|_| unavailable("invalid MV inventory namespace URL".to_owned()))?;
-            url.query_pairs_mut()
-                .append_pair("parent", &parent.to_url_string());
-            url.into()
+            SessionBinding::validate_namespace(parent)?;
+            SessionBinding::with_query(url, "parent", &parent.to_url_string())?
         } else {
             url
         };
@@ -426,7 +400,7 @@ impl RestEndpoints {
             .get_in(OPERATION, &binding, url, None, &[200], context)
             .await?
         {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
@@ -442,13 +416,13 @@ impl RestEndpoints {
         const OPERATION: &str = "list tables";
         let binding = self.binding().await?;
         let url = page_url(
-            binding.tables_url(namespace),
+            binding.tables_url(namespace)?,
             page_token,
             page_size,
             OPERATION,
         )?;
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
     }
@@ -464,28 +438,28 @@ impl RestEndpoints {
         let binding = self.binding().await?;
         self.require_view_endpoint(&binding, LIST_VIEWS)?;
         let url = page_url(
-            binding.views_url(namespace),
+            binding.views_url(namespace)?,
             page_token,
             page_size,
             OPERATION,
         )?;
         match self.get(OPERATION, &binding, url, None, &[200]).await? {
-            Answer::Success { body, .. } => decode_document(OPERATION, body, false).await,
+            Answer::Success { body, .. } => decode_document(OPERATION, body).await,
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(view_status_error(OPERATION, code)),
         }
     }
 
     /// One governed listing page's original bytes. Parsing/collector work is
-    /// borrowed only by the same Provider's closed metadata CPU author.
+    /// borrowed only by the same Connector's closed metadata CPU author.
     pub(crate) async fn list_views_page_bytes_in(
         &self,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<Vec<u8>, ConnectorError> {
-        self.list_relation_page_bytes_in(false, namespace, page_token, page_size, context)
+        self.relation_bytes_in(false, namespace, mode, page_size, context)
             .await
     }
 
@@ -497,15 +471,28 @@ impl RestEndpoints {
         page_size: usize,
         context: &RequestContext,
     ) -> Result<Vec<u8>, ConnectorError> {
+        let mode = ConnectorListingMode::Page(page_token.map(Arc::from));
+        self.relation_bytes_in(tables, namespace, &mode, page_size, context)
+            .await
+    }
+
+    async fn relation_bytes_in(
+        &self,
+        tables: bool,
+        namespace: &NamespaceIdent,
+        mode: &ConnectorListingMode,
+        page_size: usize,
+        context: &RequestContext,
+    ) -> Result<Vec<u8>, ConnectorError> {
         let operation = if tables { "list tables" } else { "list views" };
         let binding = self.binding_in(context).await?;
         let collection = if tables {
-            binding.tables_url(namespace)
+            binding.tables_url(namespace)?
         } else {
             self.require_view_endpoint(&binding, LIST_VIEWS)?;
-            binding.views_url(namespace)
+            binding.views_url(namespace)?
         };
-        let url = page_url(collection, page_token, page_size, operation)?;
+        let url = listing_url(collection, mode, page_size, operation)?;
         match self
             .get_in(operation, &binding, url, None, &[200], context)
             .await?
@@ -520,14 +507,14 @@ impl RestEndpoints {
     pub(crate) async fn list_inventory_views_page_in(
         &self,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         self.list_inventory_relations_page_in(
             InventoryRelation::View,
             namespace,
-            page_token,
+            mode,
             page_size,
             context,
         )
@@ -538,14 +525,14 @@ impl RestEndpoints {
     pub(crate) async fn list_inventory_tables_page_in(
         &self,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         self.list_inventory_relations_page_in(
             InventoryRelation::Table,
             namespace,
-            page_token,
+            mode,
             page_size,
             context,
         )
@@ -556,71 +543,44 @@ impl RestEndpoints {
         &self,
         relation: InventoryRelation,
         namespace: &NamespaceIdent,
-        page_token: Option<&str>,
+        mode: &ConnectorListingMode,
         page_size: usize,
         context: &RequestContext,
     ) -> Result<ListTablesResponse, ConnectorError> {
         let binding = self.binding_in(context).await?;
         let (operation, collection) = match relation {
-            InventoryRelation::Table => ("list MV inventory tables", "tables"),
+            InventoryRelation::Table => {
+                ("list MV inventory tables", binding.tables_url(namespace)?)
+            }
             InventoryRelation::View => {
                 self.require_view_endpoint(&binding, LIST_VIEWS)?;
-                ("list MV inventory views", "views")
+                ("list MV inventory views", binding.views_url(namespace)?)
             }
         };
-        let url = page_url(
-            inventory_relation_url(&binding, namespace, collection, None)?,
-            page_token,
-            page_size,
-            operation,
-        )?;
+        let url = listing_url(collection, mode, page_size, operation)?;
         match self
             .get_in(operation, &binding, url, None, &[200], context)
             .await?
         {
-            Answer::Success { body, .. } => decode_document(operation, body, false).await,
+            Answer::Success { body, .. } => decode_document(operation, body).await,
             Answer::Status(404) => Err(not_found(operation)),
             Answer::Status(code) => Err(view_status_error(operation, code)),
         }
     }
 
-    /// Complete metadata or a conditionally validated representation. A 304
-    /// never decodes a body or contributes storage credentials.
-    pub(crate) async fn load_table_conditional(
+    async fn load_table_request(
         &self,
         table: &TableIdent,
         delegated: bool,
-        etag: Option<&HeaderValue>,
-    ) -> Result<ConditionalTableLoad, ConnectorError> {
-        let binding = self.binding().await?;
-        self.load_table_conditional_request(
-            table,
-            delegated,
-            etag,
-            &binding,
-            binding.table_url(table),
-            &RequestContext::for_read(),
-        )
-        .await
-    }
-
-    async fn load_table_conditional_request(
-        &self,
-        table: &TableIdent,
-        delegated: bool,
-        etag: Option<&HeaderValue>,
         binding: &SessionBinding,
         url: String,
         context: &RequestContext,
-    ) -> Result<ConditionalTableLoad, ConnectorError> {
+    ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         const OPERATION: &str = "load table";
         if delegated {
             self.authorize_credential_destination(&url)?;
         }
         let mut headers = binding.request_headers(delegated.then_some(VENDED_CREDENTIALS));
-        if let Some(etag) = etag {
-            headers.insert(reqwest::header::IF_NONE_MATCH, etag.clone());
-        }
         self.owner
             .authorize_in(&mut headers, context)
             .await
@@ -634,60 +594,38 @@ impl RestEndpoints {
             .http()
             .send_once(
                 Ok(RestRequest::new(Method::GET, url, headers)),
-                &[200, 304],
+                &[200],
                 context,
             )
             .await?;
         match (stage, body) {
             (RestSendStage::Status { code: 200, .. }, Some(body)) => {
-                let etag = body.header(reqwest::header::ETAG).cloned();
-                let response: LoadTableResult = decode_document(OPERATION, body, true).await?;
-                let (table, delegation) =
-                    FrozenLoadTable::from_response(table.clone(), response, self.runtime.clone());
-                Ok(ConditionalTableLoad::Complete {
-                    table: Box::new(table),
-                    delegation,
-                    etag,
-                })
+                let bytes = body.read_to_end().await.map_err(table_body_failure)?;
+                let response: LoadTableResult = decode_document_bytes(OPERATION, &bytes, true)
+                    .map_err(TableLoadError::Target)?;
+                Ok(FrozenLoadTable::from_response(
+                    table.clone(),
+                    response,
+                    self.runtime.clone(),
+                ))
             }
-            (RestSendStage::Status { code: 304, .. }, _) if etag.is_some() => {
-                Ok(ConditionalTableLoad::NotModified)
-            }
-            (RestSendStage::Status { code: 304, .. }, _) => Err(unavailable(
-                "Iceberg REST load table returned 304 without a conditional request".into(),
-            )),
-            (RestSendStage::Status { code: 403, .. }, _) => Err(ConnectorError::new(
-                ConnectorErrorKind::PermissionDenied,
-                "Iceberg REST load table was denied with HTTP 403",
-            )),
-            (RestSendStage::Status { code: 404, .. }, _) => Err(not_found(OPERATION)),
-            (RestSendStage::Status { code, .. }, _) => Err(status_error(OPERATION, code)),
-            _ => Err(unavailable(
-                "Iceberg REST load table failed without a complete response".into(),
-            )),
+            (stage, _) => Err(table_request_failure(stage)),
         }
     }
 
-    /// GC always asks for all valid snapshots. Conditional validation never
-    /// crosses endpoint generation, session/auth owner, route or query shape.
+    /// Maintenance needs all valid snapshots, including unreferenced history.
+    /// This request does not ask the catalog to delegate storage access.
     pub(crate) async fn load_complete_metadata(
-        self: &Arc<Self>,
+        &self,
         table: &TableIdent,
-        validator: Option<&CatalogMetadataValidator>,
         context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    ) -> Result<crate::catalog::CatalogMetadataLoad, ConnectorError> {
+    ) -> Result<crate::catalog::CatalogCommitBase, ConnectorError> {
         use novarocks_connector_api::connector::ConnectorOperationControl;
         context.check_active()?;
-        if validator.is_some_and(|value| !Arc::ptr_eq(&value.endpoints, self)) {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Metadata validator belongs to another catalog generation",
-            ));
-        }
         let request_context = RequestContext::from_connector(context);
         let binding = self.binding_in(&request_context).await?;
         context.check_active()?;
-        let mut url = reqwest::Url::parse(&binding.table_url(table)).map_err(|_| {
+        let mut url = reqwest::Url::parse(&binding.table_url(table)?).map_err(|_| {
             ConnectorError::new(
                 ConnectorErrorKind::InvalidRequest,
                 "Complete metadata route is invalid",
@@ -700,48 +638,14 @@ impl RestEndpoints {
             ));
         }
         url.query_pairs_mut().append_pair("snapshots", "all");
-        let url = url.to_string();
-        if validator.is_some_and(|value| !Arc::ptr_eq(&value.binding, &binding) || value.url != url)
-        {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::InvalidRequest,
-                "Metadata validator belongs to another complete representation",
-            ));
-        }
-
-        let loaded = self
-            .load_table_conditional_request(
-                table,
-                false,
-                validator.map(|value| &value.etag),
-                &binding,
-                url.clone(),
-                &request_context,
-            )
+        let (loaded, _) = self
+            .load_table_request(table, false, &binding, url.into(), &request_context)
             .await?;
         context.check_active()?;
-        match loaded {
-            ConditionalTableLoad::Complete {
-                table,
-                delegation: _,
-                etag,
-            } => {
-                let validator = etag.map(|etag| CatalogMetadataValidator {
-                    endpoints: Arc::clone(self),
-                    binding,
-                    url,
-                    etag,
-                });
-                crate::catalog::metadata_read::complete_metadata(
-                    table.metadata().clone(),
-                    table.metadata_location(),
-                    validator,
-                )
-            }
-            ConditionalTableLoad::NotModified => {
-                Ok(crate::catalog::CatalogMetadataLoad::NotModified)
-            }
-        }
+        crate::catalog::metadata_read::complete_metadata(
+            loaded.metadata().clone(),
+            loaded.metadata_location(),
+        )
     }
 
     pub(crate) async fn load_table(
@@ -761,6 +665,7 @@ impl RestEndpoints {
     ) -> Result<(FrozenLoadTable, RestDelegation), ConnectorError> {
         self.load_table_with_snapshots_in(table, delegated, snapshots, &RequestContext::for_read())
             .await
+            .map_err(Into::into)
     }
 
     pub(crate) async fn load_table_with_snapshots_in(
@@ -769,24 +674,16 @@ impl RestEndpoints {
         delegated: bool,
         snapshots: crate::catalog::SnapshotLoading,
         context: &RequestContext,
-    ) -> Result<(FrozenLoadTable, RestDelegation), ConnectorError> {
+    ) -> Result<(FrozenLoadTable, RestDelegation), TableLoadError> {
         let binding = self.binding_in(context).await?;
-        match self
-            .load_table_conditional_request(
-                table,
-                delegated,
-                None,
-                &binding,
-                binding.load_table_url(table, snapshots),
-                context,
-            )
-            .await?
-        {
-            ConditionalTableLoad::Complete {
-                table, delegation, ..
-            } => Ok((*table, delegation)),
-            ConditionalTableLoad::NotModified => unreachable!("unconditional load rejects 304"),
-        }
+        self.load_table_request(
+            table,
+            delegated,
+            &binding,
+            binding.load_table_url(table, snapshots)?,
+            context,
+        )
+        .await
     }
 
     /// Namespace existence is a catalog fact and never requests storage authority.
@@ -808,7 +705,7 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 Method::HEAD,
-                binding.namespace_url(namespace),
+                binding.namespace_url(namespace)?,
                 None,
                 &[200, 204],
             )
@@ -827,7 +724,7 @@ impl RestEndpoints {
     ) -> Result<bool, ConnectorError> {
         const OPERATION: &str = "check namespace existence";
         let binding = self.binding_in(context).await?;
-        let url = binding.namespace_url(namespace);
+        let url = binding.namespace_url(namespace)?;
         let head = binding.namespace_head_advertised();
         let answer = if head {
             self.send_in(
@@ -846,7 +743,7 @@ impl RestEndpoints {
         };
         match answer {
             Answer::Success { body, .. } if !head => {
-                decode_document::<NamespaceResponse>(OPERATION, body, false).await?;
+                decode_document::<NamespaceResponse>(OPERATION, body).await?;
                 Ok(true)
             }
             Answer::Success { .. } | Answer::Status(200 | 204) if head => Ok(true),
@@ -866,17 +763,15 @@ impl RestEndpoints {
             .get(
                 OPERATION,
                 &binding,
-                binding.namespace_url(namespace),
+                binding.namespace_url(namespace)?,
                 None,
                 &[200],
             )
             .await?
         {
-            Answer::Success { body, .. } => {
-                decode_document::<NamespaceResponse>(OPERATION, body, false)
-                    .await
-                    .map(Into::into)
-            }
+            Answer::Success { body, .. } => decode_document::<NamespaceResponse>(OPERATION, body)
+                .await
+                .map(Into::into),
             Answer::Status(404) => Err(not_found(OPERATION)),
             Answer::Status(code) => Err(status_error(OPERATION, code)),
         }
@@ -899,7 +794,7 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 method,
-                binding.table_url(table),
+                binding.table_url(table)?,
                 None,
                 success,
             )
@@ -921,7 +816,7 @@ impl RestEndpoints {
         let binding = self.binding().await?;
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
         match self
-            .get(OPERATION, &binding, binding.view_url(view), None, &[200])
+            .get(OPERATION, &binding, binding.view_url(view)?, None, &[200])
             .await?
         {
             Answer::Success { body, .. } => Ok(LoadedViewDocument {
@@ -941,7 +836,7 @@ impl RestEndpoints {
         const OPERATION: &str = "load view";
         let binding = self.binding_in(context).await?;
         self.require_view_endpoint(&binding, LOAD_VIEW)?;
-        let url = inventory_relation_url(&binding, view.namespace(), "views", Some(view.name()))?;
+        let url = binding.view_url(view)?;
         match self
             .get_in(OPERATION, &binding, url, None, &[200], context)
             .await?
@@ -971,7 +866,7 @@ impl RestEndpoints {
                 OPERATION,
                 &binding,
                 Method::HEAD,
-                binding.view_url(view),
+                binding.view_url(view)?,
                 None,
                 &[200, 204],
             )
@@ -1042,7 +937,7 @@ impl RestEndpoints {
     ) -> Result<(Option<String>, RestDelegation), ConnectorError> {
         const OPERATION: &str = "acquire table credentials";
         let binding = self.binding_in(context).await.map_err(retryable)?;
-        let url = binding.table_url(table);
+        let url = binding.table_url(table)?;
         self.authorize_credential_destination(&url)?;
         match self
             .get_in(
@@ -1309,6 +1204,18 @@ pub(crate) async fn acquire_routed_with_access(
     }
 }
 
+fn listing_url(
+    base: String,
+    mode: &ConnectorListingMode,
+    page_size: usize,
+    operation: &'static str,
+) -> Result<String, ConnectorError> {
+    match mode {
+        ConnectorListingMode::Page(token) => page_url(base, token.as_deref(), page_size, operation),
+        ConnectorListingMode::Complete => Ok(base),
+    }
+}
+
 /// Append the single-page parameters exactly as upstream encodes query pairs.
 fn page_url(
     base: String,
@@ -1316,6 +1223,12 @@ fn page_url(
     page_size: usize,
     operation: &'static str,
 ) -> Result<String, ConnectorError> {
+    if page_token == Some("") {
+        return Err(ConnectorError::new(
+            ConnectorErrorKind::InvalidRequest,
+            format!("Iceberg REST {operation} continuation must be non-empty"),
+        ));
+    }
     if page_size == 0 {
         return Err(ConnectorError::new(
             ConnectorErrorKind::InvalidRequest,
@@ -1330,11 +1243,39 @@ fn page_url(
     {
         let mut pairs = url.query_pairs_mut();
         pairs.append_pair("pageSize", &page_size.to_string());
-        if let Some(token) = page_token {
-            pairs.append_pair("pageToken", token);
-        }
+        // Iceberg REST distinguishes an explicit first page from a complete listing.
+        pairs.append_pair("pageToken", page_token.unwrap_or_default());
     }
     Ok(url.into())
+}
+
+fn table_request_failure(stage: RestSendStage) -> TableLoadError {
+    const OPERATION: &str = "load table";
+    let incomplete =
+        || unavailable("Iceberg REST load table failed without a complete response".into());
+    match stage {
+        RestSendStage::Status { code: 404, .. } => not_found(OPERATION).into(),
+        RestSendStage::Status { code: 403, .. } => TableLoadError::Target(ConnectorError::new(
+            ConnectorErrorKind::PermissionDenied,
+            "Iceberg REST load table was denied with HTTP 403",
+        )),
+        RestSendStage::Status { code: 200, .. } => status_error(OPERATION, 200).into(),
+        RestSendStage::Status { code, .. } => TableLoadError::Target(status_error(OPERATION, code)),
+        RestSendStage::NotWritten(NotWrittenCause::Connect)
+        | RestSendStage::WrittenNoStatus(
+            NoStatusCause::ReadTimeout | NoStatusCause::Closed | NoStatusCause::Other,
+        ) => TableLoadError::Target(incomplete()),
+        RestSendStage::NotWritten(_)
+        | RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded) => incomplete().into(),
+    }
+}
+
+fn table_body_failure(error: BodyReadError) -> TableLoadError {
+    let original = document_read_failure("load table", error);
+    match error {
+        BodyReadError::Transport => TableLoadError::Target(original),
+        BodyReadError::DeadlineExceeded => original.into(),
+    }
 }
 
 /// Read a complete document and decode it once (L8). The decoder's error is
@@ -1342,10 +1283,17 @@ fn page_url(
 async fn decode_document<T: DeserializeOwned>(
     operation: &'static str,
     body: ResponseBody,
-    table_response: bool,
 ) -> Result<T, ConnectorError> {
     let bytes = read_document_bytes(operation, body).await?;
-    crate::metadata_json::from_slice_document(&bytes, crate::metadata_json::Document::TableResponse)
+    decode_document_bytes(operation, &bytes, false)
+}
+
+fn decode_document_bytes<T: DeserializeOwned>(
+    operation: &'static str,
+    bytes: &[u8],
+    table_response: bool,
+) -> Result<T, ConnectorError> {
+    crate::metadata_json::from_slice_document(bytes, crate::metadata_json::Document::TableResponse)
         .map_err(|error| {
             if table_response && matches!(error, crate::metadata_json::Error::MissingNextRowId) {
                 return ConnectorError::new(ConnectorErrorKind::CorruptData, error.to_string());
@@ -1353,7 +1301,7 @@ async fn decode_document<T: DeserializeOwned>(
             if table_response
                 && let Some(source) = crate::metadata_json::future_table_format_error(
                     &error,
-                    &bytes,
+                    bytes,
                     crate::metadata_json::Document::TableResponse,
                 )
             {
@@ -1372,11 +1320,15 @@ async fn read_document_bytes(
     operation: &'static str,
     body: ResponseBody,
 ) -> Result<Vec<u8>, ConnectorError> {
-    body.read_to_end().await.map_err(|error| {
-        unavailable(format!(
-            "Iceberg REST {operation} failed while reading the response ({error:?})"
-        ))
-    })
+    body.read_to_end()
+        .await
+        .map_err(|error| document_read_failure(operation, error))
+}
+
+fn document_read_failure(operation: &'static str, error: BodyReadError) -> ConnectorError {
+    unavailable(format!(
+        "Iceberg REST {operation} failed while reading the response ({error:?})"
+    ))
 }
 
 /// Scan a body chunk by chunk into a minimal view, never holding the raw
@@ -1408,33 +1360,6 @@ async fn scan_body<S: ViewSink>(
 enum InventoryRelation {
     Table,
     View,
-}
-
-fn inventory_relation_url(
-    binding: &SessionBinding,
-    namespace: &NamespaceIdent,
-    collection: &str,
-    name: Option<&str>,
-) -> Result<String, ConnectorError> {
-    let namespace = namespace.to_url_string();
-    if matches!(namespace.as_str(), "." | "..") || matches!(name, Some("." | "..")) {
-        return Err(ConnectorError::new(
-            ConnectorErrorKind::Unsupported,
-            "Iceberg MV inventory identity cannot be represented as an exact REST path",
-        ));
-    }
-    let mut url = url::Url::parse(&binding.namespaces_url())
-        .map_err(|_| unavailable("invalid MV inventory relation URL".to_owned()))?;
-    {
-        let mut path = url
-            .path_segments_mut()
-            .map_err(|_| unavailable("invalid MV inventory relation URL path".to_owned()))?;
-        path.push(&namespace).push(collection);
-        if let Some(name) = name {
-            path.push(name);
-        }
-    }
-    Ok(url.into())
 }
 
 fn status_error(operation: &'static str, code: u16) -> ConnectorError {
@@ -1469,7 +1394,7 @@ fn retryable(error: ConnectorError) -> ConnectorError {
 #[cfg(test)]
 mod tests {
     //! NovaRocks read endpoints against a scripted server, through the real
-    //! provider-owned session: request split (L27), one session per generation (L2,
+    //! connector-owned session: request split (L27), one session per generation (L2,
     //! L28), the delegation header per call site (L23) and read error classes
     //! (L17). Each test owns its loopback server; Drop joins it.
     use std::collections::HashMap;
@@ -1477,7 +1402,7 @@ mod tests {
 
     use novarocks_connector_types::ConnectorErrorKind;
 
-    use super::{ConditionalTableLoad, RestEndpoints};
+    use super::RestEndpoints;
     use crate::iceberg::{NamespaceIdent, TableIdent};
     use crate::rest_protocol::test_server::{
         RecordedRequest, Reply, Script, TestServer, oauth2_identity,
@@ -1507,6 +1432,61 @@ mod tests {
 
     fn table(name: &str) -> TableIdent {
         TableIdent::new(NamespaceIdent::new("db".to_string()), name.to_string())
+    }
+
+    #[test]
+    fn table_load_distinguishes_transport_failure_from_request_control() {
+        use super::{
+            BodyReadError, NoStatusCause, NotWrittenCause, RestSendStage, TableLoadError,
+            table_body_failure, table_request_failure,
+        };
+        for stage in [
+            RestSendStage::NotWritten(NotWrittenCause::Connect),
+            RestSendStage::WrittenNoStatus(NoStatusCause::ReadTimeout),
+            RestSendStage::WrittenNoStatus(NoStatusCause::Closed),
+        ] {
+            assert!(matches!(
+                table_request_failure(stage),
+                TableLoadError::Target(_)
+            ));
+        }
+        for stage in [
+            RestSendStage::NotWritten(NotWrittenCause::Build),
+            RestSendStage::NotWritten(NotWrittenCause::Url),
+            RestSendStage::WrittenNoStatus(NoStatusCause::DeadlineExceeded),
+        ] {
+            assert!(matches!(
+                table_request_failure(stage),
+                TableLoadError::Other(_)
+            ));
+        }
+        assert!(matches!(
+            table_body_failure(BodyReadError::Transport),
+            TableLoadError::Target(_)
+        ));
+        assert!(matches!(
+            table_body_failure(BodyReadError::DeadlineExceeded),
+            TableLoadError::Other(_)
+        ));
+    }
+
+    #[tokio::test]
+    async fn table_load_rejected_token_precedes_the_target_request() {
+        let server =
+            TestServer::start(Script::new().on("POST", "/v1/oauth/tokens", Reply::status(403)));
+        let endpoints =
+            generation(&server, &[], Some(oauth2_identity("fe-control", "secret"))).await;
+        let result = endpoints
+            .load_table_with_snapshots_in(
+                &table("t"),
+                false,
+                crate::catalog::SnapshotLoading::Refs,
+                &super::RequestContext::for_read(),
+            )
+            .await;
+        assert!(matches!(result, Err(super::TableLoadError::Other(_))));
+        assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
+        assert_eq!(server.count("GET", "/v1/namespaces/db/tables/t"), 0);
     }
 
     fn table_metadata_json(properties: &[(&str, &str)]) -> serde_json::Value {
@@ -1852,10 +1832,91 @@ mod tests {
             queries,
             [
                 Some("pageSize=10&pageToken=a+b%26c".to_string()),
-                Some("pageSize=7".to_string()),
+                Some("pageSize=7&pageToken=".to_string()),
                 Some("pageSize=3&pageToken=t1".to_string()),
             ]
         );
+    }
+
+    #[tokio::test]
+    async fn encoded_resource_paths_identify_distinct_objects_on_the_wire() {
+        use super::{ConnectorListingMode, RequestContext};
+        const PLUS: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/tables/a%2Bb";
+        const SPACE: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/tables/a+b";
+        const VIEW: &str = "/v1/namespaces/Sales%2B+%1FQ%252B/views/MiX%23%3F%E9%9B%AA";
+        let namespace = NamespaceIdent::from_strs(["Sales+ ", "Q%2B"]).unwrap();
+        let plus = TableIdent::new(namespace.clone(), "a+b".into());
+        let space = TableIdent::new(namespace.clone(), "a b".into());
+        let view = TableIdent::new(namespace.clone(), "MiX#?雪".into());
+        let mut first = load_response(false);
+        let mut second = load_response(false);
+        first["metadata"]["table-uuid"] = serde_json::json!(uuid::Uuid::from_u128(1));
+        second["metadata"]["table-uuid"] = serde_json::json!(uuid::Uuid::from_u128(2));
+        let server = TestServer::start(
+            Script::new()
+                .on(
+                    "GET",
+                    "/v1/config",
+                    Reply::config(
+                        &[],
+                        &[],
+                        Some(&[TABLE_HEAD, super::HEAD_VIEW, super::LOAD_VIEW]),
+                    ),
+                )
+                .on(
+                    "GET",
+                    "/v1/namespaces",
+                    Reply::json(200, &serde_json::json!({"namespaces":[]})),
+                )
+                .on("GET", PLUS, Reply::json(200, &first))
+                .on("GET", SPACE, Reply::json(200, &second))
+                .on("HEAD", PLUS, Reply::status(204))
+                .on("HEAD", VIEW, Reply::status(204))
+                .on(
+                    "GET",
+                    VIEW,
+                    Reply::json(200, &serde_json::json!({"metadata":{}})),
+                ),
+        );
+        let endpoints = generation(&server, &[], None).await;
+        let http = RequestContext::for_read();
+        endpoints
+            .list_inventory_namespaces_page_in(
+                Some(&namespace),
+                &ConnectorListingMode::Complete,
+                256,
+                &http,
+            )
+            .await
+            .unwrap();
+        assert!(endpoints.table_exists(&plus).await.unwrap());
+        assert!(endpoints.view_exists(&view).await.unwrap());
+        endpoints.load_view_document_in(&view, &http).await.unwrap();
+        let (table, _) = endpoints
+            .load_table_with_snapshots(&plus, false, crate::catalog::SnapshotLoading::Refs)
+            .await
+            .unwrap();
+        assert_eq!(table.metadata().uuid(), uuid::Uuid::from_u128(1));
+        let (table, _) = endpoints.load_table(&space, false).await.unwrap();
+        assert_eq!(table.metadata().uuid(), uuid::Uuid::from_u128(2));
+        assert_eq!(
+            server.requests_to("GET", PLUS)[0].query(),
+            Some("snapshots=refs")
+        );
+        assert_eq!(server.requests_to("GET", SPACE)[0].query(), None);
+        assert_eq!(
+            server.requests_to("GET", "/v1/namespaces")[0].query(),
+            Some("parent=Sales%2B+%1FQ%252B")
+        );
+        assert_eq!(server.count("HEAD", PLUS), 1);
+        assert_eq!(server.count("HEAD", VIEW), 1);
+        assert_eq!(server.count("GET", VIEW), 1);
+        let bad = TableIdent::new(namespace, "..".into());
+        assert_eq!(
+            endpoints.table_exists(&bad).await.unwrap_err().kind(),
+            ConnectorErrorKind::Unsupported
+        );
+        assert_eq!(non_session(server.requests()).len(), 6);
     }
 
     #[tokio::test]
@@ -2073,78 +2134,6 @@ mod tests {
         assert_eq!(loads[0].target, loads[1].target);
         assert_eq!(server.count("POST", "/v1/oauth/tokens"), 1);
     }
-    #[tokio::test]
-    async fn conditional_load_preserves_raw_etag_and_304_has_no_document_or_credentials() {
-        let response = load_response(true);
-        let server = TestServer::start(
-            Script::new()
-                .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                .on_sequence(
-                    "GET",
-                    "/v1/namespaces/db/tables/t",
-                    vec![
-                        Reply::json(200, &response).with_header("etag", "W/\"opaque-value\""),
-                        Reply::bytes(304, b"invalid-json-with-credential-canary".to_vec()),
-                        Reply::status(304),
-                    ],
-                ),
-        );
-        let endpoints = generation(&server, &[], None).await;
-        let validator = match endpoints
-            .load_table_conditional(&table("t"), true, None)
-            .await
-            .unwrap()
-        {
-            ConditionalTableLoad::Complete {
-                etag: Some(etag), ..
-            } => etag,
-            _ => panic!("complete load retains the server ETag"),
-        };
-        assert_eq!(validator, "W/\"opaque-value\"");
-        assert!(matches!(
-            endpoints
-                .load_table_conditional(&table("t"), false, Some(&validator))
-                .await
-                .unwrap(),
-            ConditionalTableLoad::NotModified
-        ));
-        let loads = server.requests_to("GET", "/v1/namespaces/db/tables/t");
-        assert_eq!(loads.len(), 2);
-        assert_eq!(loads[0].header("if-none-match"), None);
-        assert_eq!(loads[1].header("if-none-match"), Some("W/\"opaque-value\""));
-        assert_eq!(loads[1].header("x-iceberg-access-delegation"), None);
-        assert_eq!(server.count("GET", "/v1/config"), 1);
-        assert!(
-            endpoints
-                .load_table(&table("t"), false)
-                .await
-                .unwrap_err()
-                .message()
-                .contains("304 without a conditional")
-        );
-    }
-
-    #[tokio::test]
-    async fn complete_load_without_etag_is_usable_and_does_not_invent_a_validator() {
-        let server = TestServer::start(
-            Script::new()
-                .on("GET", "/v1/config", Reply::config(&[], &[], None))
-                .on(
-                    "GET",
-                    "/v1/namespaces/db/tables/t",
-                    Reply::json(200, &load_response(false)),
-                ),
-        );
-        let endpoints = generation(&server, &[], None).await;
-        assert!(matches!(
-            endpoints
-                .load_table_conditional(&table("t"), false, None)
-                .await
-                .unwrap(),
-            ConditionalTableLoad::Complete { etag: None, .. }
-        ));
-    }
-
     #[tokio::test]
     async fn invalid_optional_capability_keeps_reads_available_and_never_sends_a_key() {
         use super::super::configuration::IdempotencyCapability;

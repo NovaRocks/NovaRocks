@@ -3,7 +3,7 @@
 //! Evaluate typed MV properties under the admitted Root before the original MV action.
 
 use super::{
-    CoordinatorQuerySession, QueryCancellationView, QueryServiceError, StatementResult,
+    CoordinatorQuerySession, QueryServiceError, StatementResult,
     compiler::CoordinatorQueryCompiler, governed_cancellation_error, internal_error,
     product_command_error, property_action_tail::PropertyActionTail,
     property_cpu_context::PropertyCpuContext, routed_execution_service_error,
@@ -117,8 +117,8 @@ impl MvPropertyAction {
             .command
             .result_window_alias()
             .ok_or_else(|| internal_error("MV property command has no original result window"))?;
-        if !window.is_for_scope(owner.scope())
-            || !window.is_for_scope(self.command.scope())
+        if !window.belongs_to(owner.scope().results())
+            || !window.belongs_to(self.command.scope().results())
             || !window.shares_capacity_with(&command_window)
         {
             return Err(internal_error(
@@ -248,10 +248,7 @@ impl CoordinatorQuerySession {
         deadline: Option<Instant>,
         statement: GovernedQueryStatementOwner,
     ) -> Result<StatementResult, QueryServiceError> {
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
         let action = MvPropertyAction {
             source,
             pending: Some(pending),

@@ -18,8 +18,11 @@
 use std::future::Future;
 
 use anyhow::anyhow;
-use novarocks_native_adapter::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
+use novarocks_node_management::role_stop::{RoleStop, RoleStopRequest, role_stop_channel};
 use tokio::{runtime::Handle, task::JoinHandle};
+
+mod final_stop;
+pub(crate) use final_stop::{ProcessOwner, RoleEvents};
 
 pub(crate) struct ProcessTermination {
     request: RoleStopRequest,

@@ -36,6 +36,7 @@ use novarocks_scalar_types::ValueTypeStorageLifetime;
 /// positions. This container adds no count, byte, queue or scheduling quota.
 pub(crate) struct KeyBuildWorker {
     retained: Vec<BulkBuildStep>,
+    resume_growth: bool,
     next: usize,
     observed: u64,
     checked_blocked: usize,
@@ -56,6 +57,7 @@ impl KeyBuildWorker {
     pub(crate) fn new(work: &BulkWork<'_>, contract: ContractFailure) -> Self {
         Self {
             retained: Vec::new(),
+            resume_growth: false,
             next: 0,
             observed: 0,
             checked_blocked: 0,
@@ -77,6 +79,7 @@ impl KeyBuildWorker {
     /// Only the enclosing retired projection may use this normal cleanup port.
     pub(crate) fn release_retired(&mut self) {
         self.retained.clear();
+        self.resume_growth = false;
         self.next = 0;
         self.checked_blocked = 0;
     }
@@ -111,7 +114,28 @@ impl KeyBuildWorker {
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
-        self.step_inner(graph, changed, pages, step, work, publication)
+        self.step_with_growth(
+            graph,
+            changed,
+            pages,
+            step,
+            work,
+            publication,
+            &mut crate::exec::pipeline::driver_step::GrowthGate::synchronous(publication),
+        )
+    }
+
+    pub(crate) fn step_with_growth(
+        &mut self,
+        graph: &BulkBuildGraph,
+        changed: &Observable,
+        pages: WorkPages,
+        step: &mut StepWork,
+        work: &BulkWork<'_>,
+        publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
+    ) -> ExecutionResult<KeyWorkerStep> {
+        self.step_inner(graph, changed, pages, step, work, publication, gate)
             .map_err(|cause| {
                 let cause = graph.fail(cause);
                 changed.notify_observers();
@@ -126,6 +150,7 @@ impl KeyBuildWorker {
         step: &mut StepWork,
         work: &BulkWork<'_>,
         publication: PublicationMemory<'_>,
+        gate: &mut crate::exec::pipeline::driver_step::GrowthGate<'_>,
     ) -> ExecutionResult<KeyWorkerStep> {
         work.control.checkpoint(0)?;
         let generation = changed.generation();
@@ -139,7 +164,13 @@ impl KeyBuildWorker {
         }
         // Even when every worker retains a route, K may issue an eager merge
         // using the same actual position. Never gate claim on retained.len().
-        let Some(claim) = graph.claim_with_delivery(work, publication, pages, step)? else {
+        let Some(claim) = (if self.resume_growth {
+            // The original partition still owns its graph position. Resume
+            // before claiming any other work on this driver.
+            Some(BulkClaim::Pending)
+        } else {
+            graph.claim_with_delivery(work, publication, pages, step)?
+        }) else {
             return Ok(KeyWorkerStep::Progressed);
         };
         let pending = match claim {
@@ -171,7 +202,13 @@ impl KeyBuildWorker {
             self.advance_calls = self.advance_calls.saturating_add(1);
             // A blocked task has visited no data. A runnable task owns the
             // rest of this step's page, so do not visit another after it.
-            match self.retained[index].advance(remaining, work)? {
+            let outcome = self.retained[index].advance_with_growth(remaining, work, gate)?;
+            self.resume_growth = gate.waiting();
+            if self.resume_growth {
+                self.checked_blocked = 0;
+                return Ok(KeyWorkerStep::Progressed);
+            }
+            match outcome {
                 StepAdvance::Blocked => {
                     step.take(limit, 1);
                     self.checked_blocked += 1;

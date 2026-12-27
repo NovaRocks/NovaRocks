@@ -739,85 +739,38 @@ struct Table {
     contract: Arc<TableCallContract>,
     counts: Arc<Counts>,
 }
-struct Cursor<'a> {
-    input: SelectedTableInput<'a, 'a>,
-    counts: Arc<Counts>,
-    position: usize,
-}
-impl Drop for Cursor<'_> {
-    fn drop(&mut self) {
-        self.counts.instance_drop.fetch_add(1, Ordering::Relaxed);
-    }
-}
 impl PreparedTableKernel for Table {
     fn contract(&self) -> &Arc<TableCallContract> {
         &self.contract
     }
-    fn cursor_retained_upper_bound(&self, _: usize) -> Result<usize, KernelFailure> {
-        Ok(size_of::<Cursor<'_>>())
-    }
-    fn begin_selected<'a>(
-        self: Arc<Self>,
-        input: SelectedTableInput<'a, 'a>,
+    fn expansion_lengths(
+        &self,
+        arguments: &[ArrayRef],
         control: &dyn KernelEvaluationControl,
-    ) -> Result<Box<dyn TableKernelCursor + 'a>, KernelFailure> {
+    ) -> Result<Vec<usize>, KernelFailure> {
         control.checkpoint(1)?;
         self.counts.begin.fetch_add(1, Ordering::Relaxed);
-        Ok(Box::new(Cursor {
-            input,
-            counts: self.counts.clone(),
-            position: 0,
-        }))
+        Ok(vec![1; arguments[0].len()])
     }
-}
-impl TableKernelCursor for Cursor<'_> {
-    fn next(
-        &mut self,
-        capacity: TableStepCapacity,
+    fn expand(
+        &self,
+        arguments: &[ArrayRef],
+        ranges: &[ExpansionRange],
         control: &dyn KernelEvaluationControl,
-    ) -> Result<TableCursorStep, KernelFailure> {
+    ) -> Result<Box<[ArrayRef]>, KernelFailure> {
         control.checkpoint(1)?;
-        let selection = self.input.selection();
-        if capacity.page.rows == 0 || capacity.page.completions == 0 {
-            return Ok(TableCursorStep::CapacityRequired(
-                TableCapacityRequirements {
-                    row: capacity.page.rows == 0,
-                    completion: capacity.page.completions == 0,
-                    parent_error: false,
-                },
-            ));
-        }
-        let end = selection
-            .len()
-            .min(self.position + capacity.page.rows.min(capacity.page.completions));
-        let output: ArrayRef = Arc::new(Int64Array::from(
-            (self.position..end)
-                .map(|ordinal| {
-                    number(
-                        self.input.arguments()[0],
-                        ordinal,
-                        selection.row(ordinal).unwrap(),
-                    )
-                })
-                .collect::<Vec<_>>(),
-        ));
-        let parents: Box<[usize]> = (self.position..end).collect();
-        self.position = end;
-        Ok(TableCursorStep::Page(OwnedTableOutputPage {
-            columns: vec![output].into(),
-            parent_ordinals: parents.clone(),
-            completed_parents: parents,
-            parent_errors: Box::default(),
-            eof: end == selection.len(),
-        }))
-    }
-    fn finish(&mut self, control: &dyn KernelEvaluationControl) -> Result<(), KernelFailure> {
-        control.checkpoint(1)?;
-        self.counts.finish.fetch_add(1, Ordering::Relaxed);
-        Ok(())
-    }
-    fn retained_bytes(&self) -> usize {
-        size_of::<Self>()
+        let values = ranges
+            .iter()
+            .map(|range| {
+                assert_eq!((range.start, range.len), (0, 1));
+                number(
+                    EvaluatedArgument::Column(&arguments[0]),
+                    range.parent,
+                    range.parent,
+                )
+            })
+            .collect::<Vec<_>>();
+        Ok(Box::new([Arc::new(Int64Array::from(values)) as ArrayRef]))
     }
 }
 
@@ -1151,7 +1104,7 @@ fn pure_window_fresh_and_frozen_prepare_real_partition() {
 }
 
 #[test]
-fn pure_table_fresh_and_frozen_prepare_selected_cursor() {
+fn pure_table_fresh_and_frozen_prepare_expansion() {
     let owner = Arc::new(Owner::new(FunctionKind::Table, &[PureKernelAbi::TableV1]));
     let catalog = seal(
         FunctionDefinition::try_new_pure_table(
@@ -1195,39 +1148,31 @@ fn pure_table_fresh_and_frozen_prepare_selected_cursor() {
             handle.contract().call().selected(),
             call.selected.as_ref()
         ));
-        let contract = handle.contract().clone();
         let array: ArrayRef = Arc::new(Int64Array::from(vec![4, 999, 8]));
-        let arguments = [EvaluatedArgument::Column(&array)];
-        let rows = [0, 2];
-        let input = SelectedTableInput::try_new(
-            &contract,
-            Selection::try_sparse(3, &rows).unwrap(),
-            &arguments,
-            &RUNTIME,
-        )
-        .unwrap();
-        let mut cursor = TableEvaluationCursor::begin(handle, input, &RUNTIME).unwrap();
-        let capacity = TableStepCapacity {
-            page: TablePageCapacity {
-                rows: 2,
-                completions: 2,
-            },
-            parent_errors: 0,
-        };
-        let TableCursorStep::Page(page) = cursor.next(capacity, &RUNTIME).unwrap() else {
-            panic!("actual page expected");
-        };
-        assert_eq!(integers(&page.columns[0]), [4, 8]);
-        assert_eq!(page.parent_ordinals.as_ref(), [0, 1]);
-        assert_eq!(page.completed_parents.as_ref(), [0, 1]);
-        assert!(page.eof && page.parent_errors.is_empty());
-        cursor.finish(&RUNTIME).unwrap();
+        let mut expansion = TableExpansion::begin(handle, 3, vec![array], &RUNTIME).unwrap();
+        assert_eq!(expansion.lengths(), [1, 1, 1]);
+        let columns = expansion
+            .expand(
+                &[
+                    ExpansionRange {
+                        parent: 0,
+                        start: 0,
+                        len: 1,
+                    },
+                    ExpansionRange {
+                        parent: 2,
+                        start: 0,
+                        len: 1,
+                    },
+                ],
+                &RUNTIME,
+            )
+            .unwrap();
+        assert_eq!(integers(&columns[0]), [4, 8]);
     }
     assert_eq!(owner.counts.table.load(Ordering::Relaxed), 2);
     assert_eq!(owner.counts.refine.load(Ordering::Relaxed), 2);
     assert_eq!(owner.counts.begin.load(Ordering::Relaxed), 2);
-    assert_eq!(owner.counts.finish.load(Ordering::Relaxed), 2);
-    assert_eq!(owner.counts.instance_drop.load(Ordering::Relaxed), 2);
 }
 
 #[test]
@@ -1558,154 +1503,6 @@ fn c02_p1_preparation_hook_cannot_replace_exact_aggregate_contract() {
         assert_eq!(owner.counts.window_prepare.load(Ordering::Relaxed), 1);
         assert_eq!(owner.counts.aggregate.load(Ordering::Relaxed), 1);
         assert_eq!(owner.counts.adapter.load(Ordering::Relaxed), 0);
-    }
-}
-
-#[test]
-fn c02_p1_preparation_by_domains_follow_the_same_registered_owner_use_point() {
-    for name in ["max_by", "min_by"] {
-        for frozen in [false, true] {
-            for window_first in [false, true] {
-                let catalog =
-                    crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
-                let arguments = [DataType::LargeUtf8, DataType::Utf8].map(|data_type| {
-                    FunctionArgument::Value {
-                        value_type: FunctionValueType::new(data_type, true),
-                        constant: None,
-                    }
-                });
-                let request = FunctionBindingRequest {
-                    arguments: &arguments,
-                    logical_argument_count: 2,
-                    expected_result_type: None,
-                };
-                let bound = catalog
-                    .resolve_bound_user(name, FunctionKind::Aggregate, request, &COMPILE)
-                    .unwrap();
-                let selected = Arc::new(bound.selected);
-                let declaration = catalog
-                    .definition(name, FunctionKind::Aggregate)
-                    .unwrap()
-                    .binding_declaration()
-                    .unwrap()
-                    .effect_declaration(&selected.overload)
-                    .unwrap();
-                let context = novarocks_scalar_types::RelationEffectContext::call(
-                    novarocks_scalar_types::RelationCallId::new(7),
-                );
-                let parameters = SemanticParameters::default();
-                let uses = [Some(ExpressionUseId::new(8)), Some(ExpressionUseId::new(9))];
-                let input = CallEffectInput {
-                    function_id: &bound.function_id,
-                    kind: FunctionKind::Aggregate,
-                    selected: &selected,
-                    request,
-                    argument_uses: crate::CallArgumentUses::SelectedChannels(&uses),
-                    context: context.into(),
-                    parameters: &parameters,
-                    environment: &[],
-                    decimal_overflow_policy: DecimalOverflowPolicy::ReportError,
-                    proof_scope: CallProofScope::Relation(context.identity),
-                };
-                let effects = CallEffects {
-                    value_stability: declaration.value_stability,
-                    own_row_error: declaration.own_row_error,
-                    failure_behavior: declaration.failure_behavior,
-                    null_behavior: declaration.null_behavior.clone(),
-                    argument_control: declaration.argument_control,
-                    instance_state: declaration.instance_state,
-                    observable_effects: declaration.observable_effects,
-                    environment: Box::default(),
-                    proof_scope: input.proof_scope,
-                };
-                for window in [window_first, !window_first] {
-                    let preparation = if window {
-                        PureCallPreparation::AggregateWindow {
-                            arguments: ScopedRelationalEffects::pure_value(context),
-                            options: AggregateWindowPreparationOptions {
-                                aggregate: aggregate_options(AggregateKernelPhase::Single),
-                                window: window_options(),
-                            },
-                        }
-                    } else {
-                        PureCallPreparation::Aggregate {
-                            arguments: ScopedRelationalEffects::pure_value(context),
-                            options: aggregate_options(AggregateKernelPhase::Single),
-                        }
-                    };
-                    // Exercise the installed public frozen/fresh author at the
-                    // original aggregate or window preparation use point.
-                    let result = prepare_selected(
-                        &catalog,
-                        input,
-                        selected.clone(),
-                        frozen.then_some(&effects),
-                        preparation,
-                        &COMPILE,
-                    );
-                    if window {
-                        let result = result.unwrap();
-                        let PreparedPureKernel::Window(prepared) = result.prepared() else {
-                            panic!("window handle");
-                        };
-                        assert_eq!(
-                            prepared.contract().aggregate().unwrap().phase(),
-                            AggregateKernelPhase::Single
-                        );
-                        assert_eq!(prepared.contract().call().selected(), selected.as_ref());
-                    } else {
-                        let expected = format!(
-                            "{} has no installed max_by/min_by input profile for {}",
-                            bound.function_id.as_str(),
-                            "[Value(FunctionValueType { data_type: LargeUtf8, nullable: true, logical_type: Physical }), Value(FunctionValueType { data_type: Utf8, nullable: true, logical_type: Physical })]"
-                        );
-                        assert!(
-                            matches!(&result, Err(FunctionSpecializationFailure::Kernel(KernelFailure::InvalidProgram(actual))) if actual.message() == expected),
-                            "name={name}, frozen={frozen}, window_first={window_first}, selected={:?}, expected={expected:?}, error={:?}, success={}",
-                            selected.argument_types,
-                            result.as_ref().err(),
-                            result.is_ok(),
-                        );
-                    }
-                }
-            }
-        }
-        let public = crate::builtin::catalogue::build_builtin_engine_function_catalog().unwrap();
-        let arguments = [DataType::Int64, DataType::Int64].map(|ty| FunctionArgument::Value {
-            value_type: value_type(ty),
-            constant: None,
-        });
-        let request = FunctionBindingRequest {
-            arguments: &arguments,
-            logical_argument_count: 2,
-            expected_result_type: None,
-        };
-        let bound = public
-            .resolve_bound_user(name, FunctionKind::Aggregate, request, &COMPILE)
-            .unwrap();
-        let profile = public
-            .pure_overload_declaration_observed(
-                &bound.function_id,
-                FunctionKind::Aggregate,
-                &bound.selected.overload,
-                &COMPILE,
-            )
-            .unwrap();
-        assert_eq!(
-            profile.implementation().abi,
-            PureKernelAbi::AggregateWindowV1
-        );
-        for lifecycle in [
-            PureCallLifecycle::Aggregate,
-            PureCallLifecycle::AggregateWindow {
-                distinct: false,
-                ordered: false,
-            },
-        ] {
-            profile
-                .admit_selected_lifecycle_observed(&bound.selected, 2, lifecycle, &COMPILE)
-                .unwrap();
-        }
     }
 }
 

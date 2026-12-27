@@ -19,7 +19,7 @@ under the License.
 
 # Linux 开发环境
 
-日常开发与验证默认在本机 macOS 上原生进行，见 [AGENTS.md §7.3](../../AGENTS.md#73-local-test-environment-iceberg-rest--minio--spark)。本文只服务于获批 plan 明确列出的 Linux 加测点，操作入口是 workbench 的 [`novarocks-aliyun-ecs-dev`](../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/SKILL.md)。加测时每个子任务独占一台临时阿里云 ECS。SQL 环境默认使用 Ubuntu 24.04 amd64、两个 Iceberg REST catalog、Spark 和同地域 OSS。本机编辑，加测机只验证准确候选提交上列出的测试点。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
+日常开发与验证默认在本机 macOS 上原生进行，见 [AGENTS.md §7.3](../../AGENTS.md#73-local-test-environment-iceberg-rest--minio--spark)。本文只服务于获批 plan 明确列出的 Linux 加测点，操作入口是 workbench 的 [`novarocks-aliyun-ecs-dev`](../../.agents/skills/workbench/skills/novarocks-aliyun-ecs-dev/SKILL.md)。加测时每个子任务独占一台临时阿里云 ECS。独立 ECS 使用 Ubuntu 24.04 amd64、两个 Iceberg REST catalog 和同地域 OSS。默认 CI 仅启动 REST 和 REST-MV。全量回归根据所选场景另外准备 Spark 等依赖。本机编辑，加测机只验证准确候选提交上列出的测试点。同一子任务在实例存续期间可复用编译结果。Rust 全批次已有[按需申请、执行和回收入口](../ci/aliyun_ci/README.md)。SQL 在具备 fixture 的实例上走下文的准备入口。
 
 ## 从基础系统开始
 
@@ -51,7 +51,7 @@ sudo apt-get install -y ca-certificates git
 object_store_config=/absolute/path/object-store.json
 install_user="$(id -un)"
 sudo tools/dev/linux-env.sh prepare --user "$install_user" \
-  --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json --fixture iceberg-rest \
+  --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json --fixture iceberg-rest --default-ci \
   --object-store-config "$object_store_config" --worktree /absolute/path/to/candidate
 ```
 
@@ -80,22 +80,36 @@ cat /proc/swaps
 cat /proc/sys/vm/swappiness
 ```
 
+### 独立 ECS 默认 CI 镜像清单
+
+受管制镜由 [dev-image](../ci/aliyun_ci/README.md) 调用 `--oss-image-inputs --default-ci`。下表列出新增内容，版本取自 [安装输入](linux-env.inputs.json)、[Rust 工具链](../../rust-toolchain.toml) 和 [fixture 版本表](../../docker/fixture-inputs/versions.json)。
+
+| 用途 | 系统盘内容 |
+|---|---|
+| 开发账户与系统工具 | 普通账户、Git、curl、unzip、ca-certificates、ripgrep、locales 和 zh_CN.UTF-8 |
+| 编译 | build-essential、Clang、libclang-dev、CMake、Ninja、pkg-config、protoc、libssl-dev |
+| Rust 与日常检查 | rustup、rustc、Cargo、rustfmt、Clippy、cargo-nextest、cargo-deny、cargo-machete |
+| 服务与对象存储 | Docker、Compose v2、Buildx、Python 3.12、venv、OSS SDK 和 ECS 角色凭证提供程序 |
+| 容器 | Iceberg REST、REST-MV 的 OSS 版本。构建使用 Gradle 和 JDK 17 容器，Docker 会缓存基础层和构建材料。 |
+
+新机从系统盘首次启动时创建 16 GiB swap，默认 Cargo 6 路。工作盘独立保留源码、未提交改动、Cargo registry 和 git 缓存、target 及任务证据。制镜不写入任务配置、凭据、CI runner、MinIO、mc、Spark、HMS、nightly 和 Miri。原生 OSS 与 S3 兼容访问使用相同地域的真实 OSS。
+
 ### 快速启动
 
 制作可复用的 SQL 开发镜像时，在干净的 Ubuntu 24.04 amd64 构建机从源码根目录执行。选择新实例将使用的测试账户。
 
 ```bash
-sudo tools/dev/linux-env.sh prepare --user "$(id -un)" --oss-image-inputs
+sudo tools/dev/linux-env.sh prepare --user "$(id -un)" --oss-image-inputs --default-ci
 ```
 
-制镜时，安装器以测试账户准备三个运行镜像 `iceberg-rest-oss`、`rest-mv-oss`、`iceberg-spark-oss` 和 Python 3.12 的 OSS SDK。准备回执 `~/.cache/novarocks/linux-env/oss-image-inputs.json` 保存实际镜像 ID 和 SDK 路径。捕获镜像时保留 Docker 数据目录、测试账户 home 和 venv 的原绝对路径。此时尚未绑定任务角色与前缀，也未启动 catalog。[fixture 输入说明](../../docker/fixture-inputs/README.md)
+制镜时，安装器以测试账户准备两个运行镜像 `iceberg-rest-oss`、`rest-mv-oss` 和 Python 3.12 的 OSS SDK。准备回执 `~/.cache/novarocks/linux-env/oss-image-inputs.json` 保存实际镜像 ID 和 SDK 路径。捕获镜像时保留 Docker 数据目录、测试账户 home 和 venv 的原绝对路径。此时尚未绑定任务角色与前缀，也未启动 catalog。[fixture 输入说明](../../docker/fixture-inputs/README.md)
 
 制镜只安装持久化 unit 和 sysctl 配置。构建机本次启动的 `/run` 标记会阻止分配 swapfile。制镜入口遇到活动 swap、已有 `/swapfile` 或旧版遗留的具名 swap 临时文件时会拒绝继续。捕获前在同一次启动中执行只读的 `/usr/bin/python3 -I /usr/local/libexec/novarocks-dev-swap check-image`，与准备回执逐项比较。它重新读取交换区、已知 swap 文件、当前 boot ID 的 guard、已启用的 unit、脚本摘要及 sysctl 策略。新实例首次启动时由 systemd 在自己的系统盘分配文件；普通账户激活时会核对容量、权限、当前 swappiness 和开机配置。
 
 从已验收镜像启动实例后，以测试账户从可信准备源码目录执行下列命令。激活直接绑定任务并发布候选 checkout，缺失的 fixture 输入由原供给器补齐。供给日志中的 `NOVA_FIXTURE_INPUT` JSON 行记录实际开始的镜像拉取、镜像构建、构件下载和 venv 创建。
 
 ```bash
-tools/dev/linux-env.sh activate --user "$(id -un)" --fixture iceberg-rest \
+tools/dev/linux-env.sh activate --user "$(id -un)" --fixture iceberg-rest --default-ci \
   --object-store-config /absolute/path/object-store.json --worktree /absolute/path/to/candidate
 ```
 
@@ -111,11 +125,11 @@ sudo tools/dev/linux-env.sh prepare --user "$install_user" --fixture iceberg-res
 
 ## 日常使用与检查
 
-在安装账户的新 Bash 会话中，给 `env` 和手动诊断 `check` 传入与 `prepare` 相同的参数。以下为 ECS 示例。共享 MinIO 机器将数组中的 profile 换成 `tools/dev/profiles/ubuntu24-amd64-minio.json` 并移除 `--object-store-config` 及其值。
+在安装账户的新 Bash 会话中，给 `env` 和手动诊断 `check` 传入与 `prepare` 相同的参数。以下为 ECS 示例。共享 MinIO 机器将数组中的 profile 换成 `tools/dev/profiles/ubuntu24-amd64-minio.json` 并移除 `--default-ci`、`--object-store-config` 及其值。
 
 ```bash
 install_user="$(id -un)"
-fixture_args=(--user "$install_user" --fixture iceberg-rest --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json
+fixture_args=(--user "$install_user" --fixture iceberg-rest --default-ci --profile tools/dev/profiles/aliyun-ubuntu24-amd64.json
               --object-store-config /absolute/path/object-store.json)
 account_env=$(tools/dev/linux-env.sh env "${fixture_args[@]}") && eval "$account_env"
 tools/dev/linux-env.sh check "${fixture_args[@]}"
@@ -142,7 +156,7 @@ bash -n tools/dev/linux-env.sh
 python3 -m unittest discover -s tools/dev/tests -p 'test_*.py' -v
 ```
 
-这些标准库功能测试维护安装、账户与幂等合同；命令适配器不证明冷系统安装。实际部署还应检查 native 编译、nextest、Docker 拉取/构建/Compose 网络、Compose 启动与实际状态 和最小 Spark SQL。专门验证首次创建的独立空白机器应从无旧镜像、运行状态和 target 开始，成功后用相同配置复执行，对比 四个长驻容器 ID。已安装机器复验只证明当前条件。
+这些标准库功能测试维护安装、账户与幂等合同；命令适配器不证明冷系统安装。实际部署还应检查 native 编译、nextest、Docker 拉取/构建/Compose 网络、Compose 启动与实际状态。独立 ECS 默认 CI 验证 OSS 读写和删除，使用 Spark 的环境还需验证最小 Spark SQL。专门验证首次创建的独立空白机器应从无旧镜像、运行状态和 target 开始，成功后用相同配置复执行，对比所选服务的长驻容器 ID。已安装机器复验只证明当前条件。
 
 实际部署保留机器规格、候选源码、非秘密 profile、命令和真实退出到实例外；旧机释放前核对材料可恢复。部署者负责网络与实例生命周期，本工具不申请/释放实例、不注册 GitHub Runner；未来 CI 平台可消费同一准备入口。Linux 扩展测试矩阵和整工作区构建不属于环境准备。
 

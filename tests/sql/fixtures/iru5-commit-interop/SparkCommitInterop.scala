@@ -101,41 +101,6 @@ object Iru5SparkCommitInterop {
     require(rows == expected, "Independent Spark rows differ: " + rows)
   }
 
-  def createUnreferencedHistory(spark: SparkSession, qualified: String): Unit = {
-    import org.apache.iceberg.{BaseTable, TableOperations}
-    import org.apache.iceberg.types.Types
-
-    spark.sql(s"CREATE NAMESPACE IF NOT EXISTS ${qualified.split("\\.").dropRight(1).mkString(".")}")
-    spark.sql(s"CREATE TABLE $qualified (id BIGINT, value INT) USING iceberg " +
-      "TBLPROPERTIES ('format-version'='3')")
-    val t = table(spark, qualified)
-    val ops = t.asInstanceOf[HasTableOperations].operations()
-    val historicalId = 42L
-    // The SDK still authors and commits all artifacts. Fix only the ID of
-    // this first snapshot so the SQL runner can name it independently.
-    val fixed = new TableOperations {
-      override def current(): TableMetadata = ops.current()
-      override def refresh(): TableMetadata = ops.refresh()
-      override def commit(base: TableMetadata, update: TableMetadata): Unit = ops.commit(base, update)
-      override def io() = ops.io()
-      override def encryption() = ops.encryption()
-      override def metadataFileLocation(name: String): String = ops.metadataFileLocation(name)
-      override def locationProvider() = ops.locationProvider()
-      override def newSnapshotId(): Long = historicalId
-      override def requireStrictCleanup(): Boolean = ops.requireStrictCleanup()
-    }
-    new BaseTable(fixed, qualified).newAppend()
-      .appendFile(data(t, "history-before", Seq((1L, 10)))).commit()
-    t.refresh()
-    t.updateSchema().addColumn("added", Types.LongType.get()).commit()
-    spark.catalog.refreshTable(qualified)
-    spark.sql(s"INSERT INTO $qualified VALUES (2, 20, 8)")
-    val current = table(spark, qualified)
-    require(current.snapshot(historicalId) != null &&
-      !current.refs().values().asScala.exists(_.snapshotId() == historicalId))
-    require(current.history().asScala.exists(_.snapshotId() == historicalId))
-  }
-
   def createOptimizeLineage(spark: SparkSession, qualified: String, upgrade: Boolean): Unit = {
     spark.sql(s"CREATE NAMESPACE IF NOT EXISTS ${qualified.split("\\.").dropRight(1).mkString(".")}")
     val format = if (upgrade) 2 else 3
@@ -293,7 +258,7 @@ object Iru5SparkCommitInterop {
     val liveDvs = dvs(t, snapshot)
     if (phase != "append") {
       require(t.properties().get("novarocks.update.mode") == "merge-on-read",
-        "The Nova provider must admit the configured MoR update/merge strategy")
+        "The NovaRocks connector must admit the configured MoR update/merge strategy")
       val addedDvs = spark.sql(s"SELECT data_file.file_path, data_file.content_offset, " +
         s"data_file.content_size_in_bytes, data_file.referenced_data_file FROM $qualified.entries " +
         s"WHERE status=1 AND snapshot_id=${snapshot.snapshotId()} AND data_file.content=1 " +

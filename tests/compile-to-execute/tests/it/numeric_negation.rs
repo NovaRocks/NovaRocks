@@ -15,6 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 mod scalar {
+    use crate::programs::{batch, producer_root, programs_with_catalogue};
     use arrow::{
         array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array},
         datatypes::DataType,
@@ -28,10 +29,7 @@ mod scalar {
     };
     use novarocks_functions::*;
     use novarocks_scalar_types::{CompileControlError, CompilePhase, PureCompileControl};
-    use novarocks_sql_testkit::sql_source;
-    use novarocks_test_compile_to_execute::programs::{
-        batch, producer_root, programs_with_catalogue,
-    };
+    use novarocks_sql_testkit::sql_source_in;
     use std::{
         sync::{Arc, Mutex},
         time::Duration,
@@ -70,7 +68,8 @@ mod scalar {
                 "integer negation overflow: -2147483648",
             ),
         ] {
-            let source = sql_source(
+            let source = sql_source_in(
+                crate::fixtures::product_functions(),
                 "SELECT -k AS original_negated FROM fixture",
                 input.data_type().clone(),
             );
@@ -184,7 +183,7 @@ mod scalar {
             "SELECT -k IS NULL AS observed FROM fixture",
             "SELECT IF(k=CAST(-128 AS TINYINT),CAST(0 AS TINYINT),-k) AS observed FROM fixture",
         ] {
-            let source = sql_source(sql, DataType::Int8);
+            let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int8);
             let programs = programs_with_catalogue(&source, &functions);
             let (program, root) = producer_root(&programs);
             let data = batch(&program, root, Arc::new(Int8Array::from(vec![i8::MIN, 1])));
@@ -240,7 +239,11 @@ mod scalar {
     #[test]
     fn numeric_unary_owned_transaction_actual_int64_inactive_overflow_and_failed_frame_preserve_exact_control()
      {
-        let source = sql_source("SELECT -k AS observed FROM fixture", DataType::Int64);
+        let source = sql_source_in(
+            crate::fixtures::product_functions(),
+            "SELECT -k AS observed FROM fixture",
+            DataType::Int64,
+        );
         let programs =
             programs_with_catalogue(&source, &shared_installed_builtin_owner_catalogue());
         let (program, root) = producer_root(&programs);
@@ -373,17 +376,22 @@ mod scalar {
     }
 }
 mod ordered {
+    use crate::programs::programs_with_catalogue;
     use arrow::datatypes::DataType;
     use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
     use novarocks_physical_plan::{
         FunctionArgumentType, NodeKind, PhysicalCallSite, StaticFunctionArgument,
     };
-    use novarocks_sql_testkit::sql_source_with_semantics;
-    use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
+    use novarocks_sql_testkit::sql_source_with_semantics_in;
 
     fn check(sql: &str) {
         let semantics = novarocks_sql::sql_mode::SqlSemanticSettings::default();
-        let source = sql_source_with_semantics(sql, DataType::Int8, semantics);
+        let source = sql_source_with_semantics_in(
+            crate::fixtures::product_functions(),
+            sql,
+            DataType::Int8,
+            semantics,
+        );
         let mut count = 0usize;
         for fragment in source.plan().fragments().values() {
             for node in fragment.nodes().values() {
@@ -459,3 +467,13 @@ mod ordered {
         );
     }
 }
+
+mod writer;
+
+mod exact_state_union_baseline;
+
+mod own_constant_state;
+
+mod state_author;
+
+mod typed_ordered;

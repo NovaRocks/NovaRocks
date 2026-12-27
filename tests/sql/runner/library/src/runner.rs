@@ -313,18 +313,6 @@ mod tests {
     }
 
     #[test]
-    fn retired_mysql_carriers_do_not_establish_product_error_identity() {
-        for actual in [
-            "ERROR 1105 (HY000): [CommitUnknown] unavailable",
-            "FAIL (0.00s): MySqlError { ERROR 1235 (42000): [UnsupportedCompiledShape] unavailable }",
-            "ERROR 1064 (42000): [sql.parse.unexpected_token] unexpected FROM",
-        ] {
-            assert_eq!(extract_engine_error_code(actual), None);
-            assert_eq!(extract_sql_error_code(actual), None);
-        }
-    }
-
-    #[test]
     fn statement_failure_context_preserves_trino_sql_identity_and_location() {
         let actual = "FAIL (0.02s): statement 2/3 (sha256=373d888744767278a2480d0ec9a6cf1de16a3c52ab3c7501ddbd79bf7c34f40e): TrinoError { name=SYNTAX_ERROR type=USER_ERROR code=1 }: [sql.parse.unexpected_token] at line 7, column 11: unexpected FROM";
         assert_eq!(

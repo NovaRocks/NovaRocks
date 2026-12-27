@@ -17,6 +17,7 @@
 
 //! Closed table-maintenance command capabilities.
 
+use novarocks_query::session_control::ResidualDisposition;
 use std::sync::Arc;
 
 use super::{
@@ -27,7 +28,9 @@ use novarocks_query::api::CommandError;
 use novarocks_table_maintenance::runtime::TerminalError;
 
 mod table_execute;
-pub(crate) use table_execute::{PreparedTableExecute, PreparedTableProcedureMutation};
+pub(crate) use table_execute::{
+    BoundMaintenanceProcedure, PreparedTableExecute, PreparedTableProcedureMutation,
+};
 
 /// Foreground maintenance command capability.  Each invocation creates a
 /// short-lived engine carrying only the Coordinator-composed maintenance ports
@@ -60,11 +63,11 @@ impl MaintenanceCommandExecutor {
         })?;
         // Coordinator fixed Source/header/F inventory is already paid by the
         // original per-root process backing. Do not charge it again here.
-        let provider_bytes = profile.geometry().metadata_bytes().get();
+        let connector_bytes = profile.geometry().metadata_bytes().get();
         let io = super::io_admission::MetadataIoAdmission::new(
             capacity.root_scope().clone(),
             profile,
-            provider_bytes,
+            connector_bytes,
         )
         .map_err(|e| format!("metadata source construction refused: {e:?}"))?;
         let connector =
@@ -152,7 +155,7 @@ impl crate::wake::StatusIntakeWake for MetadataCpuWake {
 }
 
 struct MetadataCpu {
-    port: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+    port: Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
     wake: Arc<MetadataCpuWake>,
     close_failure: Option<novarocks_query::api::StatementBackendHealthFailure>,
 }
@@ -185,14 +188,14 @@ impl MetadataProductPreparation {
     fn bind_metadata_cpu(
         &self,
         io: &super::io_admission::MetadataIoAdmission,
-    ) -> Result<MetadataCpu, novarocks_workload_control::WorkError> {
+    ) -> Result<MetadataCpu, novarocks_query::statement_error::StatementError> {
         let runtime = self.kernel.rewrite_runtime()?;
         let capacity = io.root_capacity()?;
         let wake = Arc::new(MetadataCpuWake::default());
         let port = runtime
             .execution
             .0
-            .provider_creator_cpu()?
+            .connector_creator_cpu()?
             .planning_metadata_cpu_port(
                 capacity.root_scope(),
                 capacity.try_window_alias()?,
@@ -225,6 +228,7 @@ impl MetadataProductPreparation {
             self.execution,
             connector.clone(),
         )
+        .with_mv_step(retained.mv_step)
         .with_metadata_target(retained.target, retained.planning);
         let call =
             crate::connector::metadata_maintenance::MetadataMaintenanceCall::try_new_on_session(
@@ -237,6 +241,7 @@ impl MetadataProductPreparation {
                 connector,
             )
             .map_err(|error| TerminalError::from(format!("{error:?}")))?;
+        engine.trace_mv_operation(call.operation_id());
         original.install_call(call).map_err(TerminalError::from)?;
         original
             .install_engine(engine.clone())
@@ -271,11 +276,34 @@ struct MetadataCleanupResidual {
     call: Option<crate::connector::metadata_maintenance::MetadataMaintenanceCall>,
     io: Option<Arc<super::io_admission::MetadataIoAdmission>>,
 }
+
+#[cfg(test)]
+pub(crate) fn check_cleanup_disposition(
+    call: crate::connector::metadata_maintenance::MetadataMaintenanceCall,
+    retained: bool,
+) {
+    use novarocks_query::session_control::GovernedStatementResidual;
+    let mut residual = MetadataCleanupResidual {
+        call: Some(call),
+        io: None,
+    };
+    let mut cx = std::task::Context::from_waker(std::task::Waker::noop());
+    let std::task::Poll::Ready(Ok(disposition)) = residual.poll_retirement(&mut cx) else {
+        panic!("terminal maintenance must leave scheduling");
+    };
+    assert_eq!(
+        matches!(disposition, ResidualDisposition::Retained),
+        retained
+    );
+    assert_eq!(residual.call.is_some(), retained);
+}
 impl novarocks_query::session_control::GovernedStatementResidual for MetadataCleanupResidual {
     fn poll_retirement(
         &mut self,
         _cx: &mut std::task::Context<'_>,
-    ) -> std::task::Poll<Result<(), novarocks_query::api::StatementBackendHealthFailure>> {
+    ) -> std::task::Poll<
+        Result<ResidualDisposition, novarocks_query::api::StatementBackendHealthFailure>,
+    > {
         use novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility as R;
         if self
             .call
@@ -284,13 +312,13 @@ impl novarocks_query::session_control::GovernedStatementResidual for MetadataCle
         {
             // A recorded cleanup failure is not actual disposal. Keep the same
             // report/lease/charge, without retrying publication or a completed F.
-            return std::task::Poll::Pending;
+            return std::task::Poll::Ready(Ok(ResidualDisposition::Retained));
         }
         // A panic here leaves this original residual Box and its other field
         // in the QA restoration loan. In particular io outlives Call Drop.
         drop(self.call.take());
         drop(self.io.take());
-        std::task::Poll::Ready(Ok(()))
+        std::task::Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 impl MaintenanceCommandCall {
@@ -355,11 +383,11 @@ impl MaintenanceCommandCall {
             })
     }
 
-    /// Only the original registered Source borrows its stable WorkOwner.
+    /// Only the original registered Source borrows its stable StatementContext.
     /// A cancelled UI never owns this sole owner, Product F, or request table.
     pub fn poll_result(
         &mut self,
-        owner: &novarocks_workload_control::WorkOwner,
+        owner: &novarocks_query::cancellation::deadlines::StatementContext,
         cx: &mut std::task::Context<'_>,
     ) -> std::task::Poll<
         Result<MaintenanceStatementResult, novarocks_table_maintenance::runtime::TerminalError>,
@@ -404,7 +432,7 @@ impl MaintenanceCommandCall {
                 });
             match started {
                 Ok(future) => self.future = Some(future),
-                // No Provider call has been polled. The same source still
+                // No Connector call has been polled. The same source still
                 // settles its paid I/O, plus the CPU port if it was bound.
                 Err(error) => self.result = Some(Err(error)),
             }
@@ -629,7 +657,7 @@ mod original_producer_tests {
 }
 
 fn io_terminal_error(
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> novarocks_table_maintenance::runtime::TerminalError {
     use novarocks_failure_types::FailureProjection;
     novarocks_table_maintenance::runtime::TerminalError::from(format!(

@@ -52,7 +52,7 @@ pub(crate) fn aggregate_union_branch_identity(branches: usize) -> Vec<u8> {
 }
 
 /// Physical declarations used to stage the two tables of an aggregate MV.
-/// The application pairs the T columns with provider-authored field IDs and
+/// The application pairs the T columns with connector-authored field IDs and
 /// storage types before constructing a persisted layout.
 #[derive(Clone, Debug, PartialEq)]
 pub struct SqlMvAggregateStateTableLayout {
@@ -239,7 +239,7 @@ pub fn build_sql_mv_aggregate_physical_layout(
             physical_columns.push(physical_column(
                 column.name.clone(),
                 sql_type,
-                column.value_type.nullable(),
+                true,
                 true,
                 false,
             ));
@@ -517,8 +517,6 @@ mod tests {
                 ValueLogicalType::Variant,
                 SqlType::Variant,
             ),
-            (DataType::Binary, ValueLogicalType::Hll, SqlType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap, SqlType::Bitmap),
             (
                 DataType::FixedSizeBinary(16),
                 ValueLogicalType::LargeInt,

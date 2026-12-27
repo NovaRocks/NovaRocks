@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorWriteLayoutRecipeDraft, PureProviderCompileError,
+    ConnectorError, ConnectorErrorKind, ConnectorWriteLayoutRecipeDraft, PureConnectorCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 use std::error::Error;
@@ -28,7 +28,7 @@ pub trait ConnectorWriteLayoutRecipeCompiler: Send + Sync {
         &self,
         draft: &ConnectorWriteLayoutRecipeDraft,
         control: &dyn PureCompileControl,
-    ) -> Result<ConnectorWriteLayoutRecipeDraft, PureProviderCompileError<Self::Error>>;
+    ) -> Result<ConnectorWriteLayoutRecipeDraft, PureConnectorCompileError<Self::Error>>;
 }
 
 #[derive(Clone, Debug)]
@@ -43,16 +43,16 @@ impl ConnectorWriteLayoutRecipe {
         draft: &ConnectorWriteLayoutRecipeDraft,
         compiler: &dyn ConnectorWriteLayoutRecipeCompiler<Error = E>,
         control: &dyn PureCompileControl,
-    ) -> Result<Self, crate::PureProviderProgramError<E>> {
-        use crate::PureProviderProgramError as Failure;
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+    ) -> Result<Self, crate::PureConnectorProgramError<E>> {
+        use crate::PureConnectorProgramError as Failure;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = (|| {
             work.flush()?;
             let canonical = compiler
                 .compile_private(draft, work.control())
                 .map_err(|failure| match failure {
-                    PureProviderCompileError::Provider(error) => Failure::Provider(error),
-                    PureProviderCompileError::Control(error) => Failure::Control(error),
+                    PureConnectorCompileError::Connector(error) => Failure::Connector(error),
+                    PureConnectorCompileError::Control(error) => Failure::Control(error),
                 })?;
             if canonical.binding() != draft.binding()
                 || canonical.payload().header() != draft.payload().header()
@@ -79,6 +79,6 @@ impl ConnectorWriteLayoutRecipe {
 fn public_facts_changed() -> ConnectorError {
     ConnectorError::new(
         ConnectorErrorKind::InvalidRequest,
-        "write layout recipe public facts changed during provider canonicalization",
+        "write layout recipe public facts changed during connector canonicalization",
     )
 }

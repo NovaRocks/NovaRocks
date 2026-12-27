@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral, planning-time static predicate contract.
+//! Connector-neutral, planning-time static predicate contract.
 //!
 //! This module deliberately has no Core expression, runtime-filter, connector,
 //! or file-format types. A predicate disposition describes a guarantee for one
@@ -112,7 +112,7 @@ pub fn validate_static_predicates(
     Ok(())
 }
 
-/// Validate a provider disposition response and normalize it to request order.
+/// Validate a connector disposition response and normalize it to request order.
 // Design: ADR-0018 (docs/adr/ADR-0018-static-connector-predicate-disposition.md)
 pub fn normalize_predicate_dispositions(
     predicates: &[ConnectorStaticPredicate],
@@ -215,53 +215,5 @@ fn validate_predicate_kind(
             }
             Ok(())
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    fn int_predicate(id: u32) -> ConnectorStaticPredicate {
-        ConnectorStaticPredicate {
-            id: ConnectorStaticPredicateId(id),
-            column: ConnectorStaticPredicateColumn {
-                field_ordinal: 0,
-                data_type: ConnectorScalarType::Int32,
-                nullable: false,
-            },
-            kind: ConnectorStaticPredicateKind::Comparison {
-                op: ConnectorStaticComparisonOp::Eq,
-                literal: ConnectorScalarValue::Int32(7),
-            },
-        }
-    }
-
-    #[test]
-    fn dispositions_are_normalized_to_predicate_order() {
-        let predicates = vec![int_predicate(4), int_predicate(9)];
-        let actual = normalize_predicate_dispositions(
-            &predicates,
-            &[
-                ConnectorPredicateDisposition {
-                    predicate_id: ConnectorStaticPredicateId(9),
-                    kind: ConnectorPredicateDispositionKind::Unsupported,
-                },
-                ConnectorPredicateDisposition {
-                    predicate_id: ConnectorStaticPredicateId(4),
-                    kind: ConnectorPredicateDispositionKind::PruningOnly,
-                },
-            ],
-        )
-        .expect("valid response");
-        assert_eq!(actual[0].predicate_id, ConnectorStaticPredicateId(4));
-        assert_eq!(actual[1].predicate_id, ConnectorStaticPredicateId(9));
-    }
-
-    #[test]
-    fn malformed_disposition_response_is_corrupt_data() {
-        let predicates = vec![int_predicate(4)];
-        let error = normalize_predicate_dispositions(&predicates, &[]).expect_err("missing ID");
-        assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
     }
 }

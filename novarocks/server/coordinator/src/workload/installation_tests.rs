@@ -17,7 +17,7 @@
 
 use super::*;
 use crate::query_execution::internal_result_cpu::InternalResultCpuOwner;
-use novarocks_workload_control::WorkloadControl;
+use novarocks_query::cancellation::deadlines::StatementService;
 use std::{num::NonZeroUsize, time::Duration};
 
 #[tokio::test]
@@ -28,16 +28,16 @@ async fn one_worker_installs_original_cpu_factory_without_a_topology_formula() {
     );
     let workload = original_owner_test_workload();
     let profile = original_owner_test_profile(blocking_config);
-    let mut control = WorkloadControl::try_new_counted(workload.clone()).unwrap();
-    let mut cpu = InternalResultCpuOwner::try_new(blocking_config, &mut control.owner).unwrap();
+    let mut control = StatementService::new(workload.clone(), std::task::Waker::wake).unwrap();
+    let mut cpu = InternalResultCpuOwner::try_new(blocking_config, &mut control).unwrap();
     let installation_ok = profile.capture_sources(&workload, &cpu.runtime()).is_ok();
-    control.owner.close_admission();
+    control.admission.close();
     let deadline = std::time::Instant::now() + Duration::from_secs(5);
     let cpu_exit = cpu.shutdown_until(deadline).await;
-    let control_exit = control.owner.shutdown();
+
     assert!(installation_ok);
     assert!(cpu_exit.is_ok());
-    assert!(control_exit.is_ok());
+    control.assert_idle();
 }
 
 #[test]
@@ -51,7 +51,7 @@ fn changed_actual_workload_or_pool_configuration_is_refused() {
     changed.query_concurrency_limit += 1;
     assert!(matches!(
         profile.validate_pool_declarations(&changed, config),
-        Err(WorkError::Conflict)
+        Err(StatementError::Conflict)
     ));
     let other = CoordinatorCpuExecutorConfig::new(
         NonZeroUsize::new(2).unwrap(),

@@ -17,6 +17,7 @@
 
 use super::*;
 use crate::compiler::lambda::LambdaReuseScope;
+use crate::test_catalogue::{Collection, Numeric, Text, Value as ValueBundle, installed};
 use crate::testkit::{
     CountingAllocator, HarnessControl, PassThroughCallHost, constant_policy,
     expression_text::{TextColumn, TextContext, type_expression_text},
@@ -33,7 +34,12 @@ use novarocks_scalar_types::{
 use std::cell::RefCell;
 
 pub(super) enum Event {
+    Collection {
+        ordinal: usize,
+        rows: Vec<usize>,
+    },
     Body {
+        ordinal: usize,
         parents: Vec<usize>,
     },
     ScalarLeaf {
@@ -78,7 +84,10 @@ fn observe<T>(run: impl FnOnce() -> T) -> (T, Vec<Event>) {
     )
 }
 
-fn program(text: &str, columns: &[(&str, ArrayRef, bool)]) -> (Arc<CompiledExprSet>, RecordBatch) {
+pub(super) fn program(
+    text: &str,
+    columns: &[(&str, ArrayRef, bool)],
+) -> (Arc<CompiledExprSet>, RecordBatch) {
     let typed_columns = columns
         .iter()
         .enumerate()
@@ -101,8 +110,12 @@ fn program(text: &str, columns: &[(&str, ArrayRef, bool)]) -> (Arc<CompiledExprS
             .collect(),
     )
     .unwrap();
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[
+        &Numeric,
+        &Collection,
+        &ValueBundle,
+        &novarocks_conversion_functions::ConversionFunctions,
+    ]);
     let parameters = SemanticParameters::default();
     let typed = type_expression_text(
         text,
@@ -210,7 +223,7 @@ fn fallible_body_borrows_wide_guarded_captures_at_each_required_element() {
     let mut capture_copy = 0;
     for event in events {
         match event {
-            Event::Body { parents } => {
+            Event::Body { parents, .. } => {
                 body_rows += parents.len();
                 batches += 1;
                 assert_eq!(parents, [0, 1]);
@@ -298,7 +311,7 @@ fn scalar_call_protocol_borrows_repeated_variable_width_capture() {
     let mut capture_copy = 0;
     for event in events {
         match event {
-            Event::Body { parents } => {
+            Event::Body { parents, .. } => {
                 assert_eq!(parents, [0]);
                 body_rows += parents.len();
             }
@@ -400,6 +413,50 @@ fn array_invocation_frames_reuse_actual_ancestor_rows_across_intermediate_calls(
     drop(output);
     drop(evaluator);
     assert_eq!(allocator.outstanding(), 0);
+
+    // Neither body reads a parameter. The outer one is evaluated once for its
+    // parent row, and the inner one inside that nested evaluation.
+    let (compiled, batch) = program(
+        "any_match(a, x -> any_match(a, y -> bias > INTEGER '7'))",
+        &inputs,
+    );
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        compiled,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(allocator.clone()),
+    )
+    .unwrap();
+    let (output, events) = observe(|| {
+        evaluator
+            .evaluate(
+                EvaluationInput::Batch {
+                    batch: &batch,
+                    source: None,
+                },
+                ScalarInvocationScope::new(selection, selection),
+                novarocks_functions::ScalarInvocationActivation::Activated,
+                &HarnessControl,
+                &mut PassThroughCallHost,
+            )
+            .unwrap()
+    });
+    assert_eq!(
+        output.values().as_ref(),
+        &arrow::array::BooleanArray::from(vec![false, false])
+    );
+    let reused = events
+        .into_iter()
+        .filter_map(|event| match event {
+            Event::Reuse {
+                scope: LambdaReuseScope::TopLevel,
+                use_id,
+                rows,
+            } => Some((use_id, rows)),
+            _ => None,
+        })
+        .collect::<BTreeMap<_, _>>();
+    assert_eq!(reused.into_values().collect::<Vec<_>>(), [[0], [0]]);
 }
 
 #[test]
@@ -488,7 +545,7 @@ fn scalar_call_protocol_keeps_required_match_refusal_after_an_independent_parent
         let parent_batches = events
             .into_iter()
             .filter_map(|event| match event {
-                Event::Body { parents } => Some(parents),
+                Event::Body { parents, .. } => Some(parents),
                 _ => None,
             })
             .collect::<Vec<_>>();
@@ -547,7 +604,7 @@ fn array_invocation_frames_leave_inherited_row_errors_out_of_body_demand() {
     let positions = events
         .into_iter()
         .filter_map(|event| match event {
-            Event::Body { parents } => Some(parents),
+            Event::Body { parents, .. } => Some(parents),
             _ => None,
         })
         .flatten()
@@ -561,7 +618,7 @@ fn array_invocation_frames_leave_inherited_row_errors_out_of_body_demand() {
 #[test]
 fn numeric_rows_replay_equal_addresses_and_broadcast_only_wide_mapped_values() {
     use arrow::array::{Decimal128Array, Int64Array, StringArray, StringViewArray};
-    use novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue;
+
     use novarocks_failure_types::kernel_reason::NUMERIC_OUT_OF_RANGE;
     use novarocks_functions::{
         DataFailureReason, FunctionArgument, PreparedPureKernel, ScalarInvocationActivation,
@@ -569,7 +626,7 @@ fn numeric_rows_replay_equal_addresses_and_broadcast_only_wide_mapped_values() {
     };
     use scalar_invocation::{LeafCallObservation, PreparedCall, observe_calls};
 
-    let catalog = shared_installed_builtin_owner_catalogue();
+    let catalog = installed(&[&Numeric]);
     let wide = format!("{}1536B", "0".repeat(512));
     let bad = "170141183460469231731687303715884105728B";
     let values = [wide.as_str(), bad, "0.9B"];
@@ -739,7 +796,7 @@ fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
         testkit::{CallBinding, CallCase, CompileRecorder},
     };
     use scalar_invocation::{LeafCallObservation, PreparedCall, observe_calls};
-    let catalog = novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let catalog = installed(&[&Text]);
     let wide = format!("{},x", "a".repeat(128));
     let texts = [wide.as_str(), "bad", "a:b"];
     let separators = [",", "", ":"];
@@ -881,4 +938,225 @@ fn split_selected_addresses_and_parent_groups_preserve_child_errors() {
             }
         }
     }
+}
+
+#[test]
+fn zip_with_visits_only_demanded_right_parents_and_keeps_original_error_ordinals() {
+    let inputs = [
+        (
+            "a",
+            lists([
+                None,
+                Some(vec![Some(1)]),
+                None,
+                Some(vec![]),
+                Some(vec![Some(3)]),
+            ]),
+            true,
+        ),
+        (
+            "d",
+            Arc::new(arrow::array::Int32Array::from(vec![0, 1, 0, 0, 2])),
+            false,
+        ),
+    ];
+    // Row four has one array position, but two distinct map keys (3 and 1).
+    for (text, expected_calls) in [
+        ("zip_with(a,repeat(2 / d,1),(x,y)->x+y+d)", 1),
+        (
+            "map_zip_with(map(a,a),map(repeat(1,1),repeat(2/d,1)),(k,x,y)->x+y+d)",
+            2,
+        ),
+    ] {
+        let (compiled, batch) = program(text, &inputs);
+        let allocator = Arc::new(CountingAllocator::new(usize::MAX));
+        let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+            compiled,
+            RootOrdinal::new(0),
+            &HarnessControl,
+            Some(allocator.clone()),
+        )
+        .unwrap();
+        for selected in [&[0, 2][..], &[0, 2, 3, 4][..]] {
+            let selection = Selection::try_sparse(5, selected).unwrap();
+            let (result, events) = observe(|| {
+                evaluator
+                    .evaluate(
+                        EvaluationInput::Batch {
+                            batch: &batch,
+                            source: None,
+                        },
+                        ScalarInvocationScope::new(selection, selection),
+                        novarocks_functions::ScalarInvocationActivation::Activated,
+                        &HarnessControl,
+                        &mut PassThroughCallHost,
+                    )
+                    .unwrap()
+            });
+            let right = events
+                .iter()
+                .filter_map(|event| match event {
+                    Event::Collection { ordinal: 1, rows } => Some(rows.as_slice()),
+                    _ => None,
+                })
+                .flatten()
+                .copied()
+                .collect::<Vec<_>>();
+            let callbacks = events
+                .iter()
+                .map(|event| match event {
+                    Event::Body { parents, .. } => parents.len(),
+                    _ => 0,
+                })
+                .sum::<usize>();
+            if selected.len() == 2 {
+                assert!(right.is_empty() && result.errors().is_empty());
+                assert_eq!(callbacks, 0);
+            } else {
+                assert_eq!(right, [3, 4]);
+                assert_eq!(callbacks, expected_calls, "{text}");
+                assert_eq!(result.errors().len(), 1);
+                assert_eq!(result.errors()[0].selected_ordinal(), 2);
+            }
+        }
+        drop(evaluator);
+        assert_eq!(allocator.outstanding(), 0);
+    }
+}
+
+#[test]
+fn reduce_evaluates_nullable_seeds_only_on_demand_and_tracks_each_body() {
+    let inputs: [(&str, ArrayRef, bool); 2] = [
+        (
+            "a",
+            lists([None, Some(vec![]), Some(vec![Some(2)]), Some(vec![])]),
+            true,
+        ),
+        (
+            "d",
+            Arc::new(arrow::array::Int32Array::from(vec![
+                Some(0),
+                Some(0),
+                Some(1),
+                None,
+            ])),
+            true,
+        ),
+    ];
+    let (compiled, batch) = program("reduce(a,1/d,(s,x)->s+x,s->coalesce(s,7))", &inputs);
+    let allocator = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        compiled,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(allocator.clone()),
+    )
+    .unwrap();
+    for rows in [&[0, 1, 2, 3][..], &[0, 2, 3][..]] {
+        let selection = Selection::try_sparse(4, rows).unwrap();
+        let (output, events) = observe(|| {
+            evaluator
+                .evaluate(
+                    EvaluationInput::Batch {
+                        batch: &batch,
+                        source: None,
+                    },
+                    ScalarInvocationScope::new(selection, selection),
+                    novarocks_functions::ScalarInvocationActivation::Activated,
+                    &HarnessControl,
+                    &mut PassThroughCallHost,
+                )
+                .unwrap()
+        });
+        let visited = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Collection { ordinal: 1, rows } => Some(rows.as_slice()),
+                _ => None,
+            })
+            .flatten()
+            .copied()
+            .collect::<Vec<_>>();
+        assert_eq!(visited, &rows[1..]);
+        let requests = events
+            .iter()
+            .filter_map(|event| match event {
+                Event::Body { ordinal, parents } => Some((*ordinal, parents.clone())),
+                _ => None,
+            })
+            .collect::<Vec<_>>();
+        assert_eq!(requests, [(2, vec![0]), (3, vec![0]), (3, vec![1])]);
+        let expected = [None, None, Some(3), Some(7)];
+        assert_eq!(
+            output
+                .values()
+                .as_any()
+                .downcast_ref::<arrow::array::Int32Array>()
+                .unwrap()
+                .iter()
+                .collect::<Vec<_>>(),
+            rows.iter().map(|&r| expected[r]).collect::<Vec<_>>()
+        );
+        assert_eq!(
+            output
+                .errors()
+                .iter()
+                .map(|e| e.selected_ordinal())
+                .collect::<Vec<_>>(),
+            if rows.len() == 4 { vec![1] } else { vec![] }
+        );
+    }
+    drop(evaluator);
+    assert_eq!(allocator.outstanding(), 0);
+}
+
+#[test]
+fn reduce_keeps_distinct_compiled_roots_and_results_for_equal_return_types() {
+    use arrow::array::Int32Array;
+    let columns: [(&str, ArrayRef, bool); 3] = [
+        ("a", lists([Some(vec![Some(1), Some(2)])]), false),
+        ("k", Arc::new(Int32Array::from(vec![10])), false),
+        ("b", Arc::new(Int32Array::from(vec![3])), false),
+    ];
+    let (compiled, batch) = program("reduce(a,0,(s,x)->s*k+x,s->s+b)", &columns);
+    let call = compiled
+        .effects()
+        .keys()
+        .copied()
+        .find(|&id| compiled.higher_order_body(id, 2).is_some())
+        .unwrap();
+    let update = compiled.higher_order_body(call, 2).unwrap();
+    let finish = compiled.higher_order_body(call, 3).unwrap();
+    assert_ne!(update.lambda_definition, finish.lambda_definition);
+    assert_ne!(update.body_use, finish.body_use);
+    assert_ne!(
+        update.contract.call().body_edge_use(2),
+        finish.contract.call().body_edge_use(3)
+    );
+    let allocator = Arc::new(CountingAllocator::new(usize::MAX));
+    let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
+        compiled,
+        RootOrdinal::new(0),
+        &HarnessControl,
+        Some(allocator.clone()),
+    )
+    .unwrap();
+    let selection = Selection::all(1);
+    let result = evaluator
+        .evaluate(
+            EvaluationInput::Batch {
+                batch: &batch,
+                source: None,
+            },
+            ScalarInvocationScope::new(selection, selection),
+            novarocks_functions::ScalarInvocationActivation::Activated,
+            &HarnessControl,
+            &mut PassThroughCallHost,
+        )
+        .unwrap();
+    assert!(result.errors().is_empty());
+    assert_eq!(result.values().as_ref(), &Int32Array::from(vec![15]));
+    drop(result);
+    drop(evaluator);
+    assert_eq!(allocator.outstanding(), 0);
 }

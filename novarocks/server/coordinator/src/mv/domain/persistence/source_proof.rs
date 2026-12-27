@@ -55,6 +55,7 @@ pub(super) fn bind_field_uses(
         })
         .collect::<Result<_, MvApplicationError>>()?;
     Ok(ViewBindingFacts {
+        policy_applied: false,
         view_uuid: target.view_uuid,
         reset_operation_id: target.reset_operation_id,
         uses,
@@ -72,6 +73,7 @@ struct SourceInterner<'a> {
 }
 
 impl SourceInterner<'_> {
+    #[recursive::recursive]
     fn bind(&mut self, source: &SqlMvFieldSources) -> Result<u32, MvApplicationError> {
         self.context
             .original_operation_control()
@@ -151,9 +153,6 @@ fn use_location(location: SqlMvUseLocation) -> BoundUseLocation {
         Sql::OrderBy(index) => Bound::OrderBy(index),
         Sql::JoinCondition => Bound::JoinCondition,
         Sql::ScalarProbe(index) => Bound::ScalarProbe(index),
-        Sql::RelationMarkProjection(index, projection) => {
-            Bound::RelationMarkProjection(index, projection)
-        }
         Sql::RelationMarkPredicate(index) => Bound::RelationMarkPredicate(index),
         Sql::PredicateProbe(index) => Bound::PredicateProbe(index),
     }

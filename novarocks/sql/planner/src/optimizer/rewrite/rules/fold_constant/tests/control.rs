@@ -230,7 +230,7 @@ fn real_wide_prepared_call_keeps_entry_quantum_tail_and_all_three_original_cause
 
     let ty = FunctionValueType::new(DataType::Int64, false);
     let count = 320;
-    let source = crate::functions::builtin_sql_function_catalog()
+    let source = sql_catalog![Value]
         .resolve_scalar_binding(
             "coalesce",
             &vec![

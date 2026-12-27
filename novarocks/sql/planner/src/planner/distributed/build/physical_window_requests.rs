@@ -23,8 +23,8 @@ use novarocks_functions::{
     AggregateKernelPhase, AggregateOrderKey, AggregatePreparationOptions,
     AggregateWindowPreparationOptions, ConstantValidation, FunctionArgument,
     FunctionBindingRequest, FunctionBindingSelection, FunctionResultType,
-    FunctionSpecializationFailure, KernelFailure, MAX_CALL_EFFECT_ARGUMENTS, PureCallPreparation,
-    ScopedRelationalEffects, WindowCallOptions,
+    FunctionSpecializationFailure, KernelFailure, PureCallPreparation, ScopedRelationalEffects,
+    WindowCallOptions,
 };
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, CompilePhase, DecimalOverflowPolicy, FunctionKind,
@@ -33,8 +33,7 @@ use novarocks_scalar_types::{
 use {
     novarocks_expression_types::{BoundFunction, RootOrdinal},
     novarocks_physical_plan::{
-        AggregatePhase, ConstantPools, ConstantReference, NullOrdering, PhysicalNode,
-        SortDirection, WindowBound, WindowCallSpec, window_offset_observed,
+        AggregatePhase, ConstantPools, NullOrdering, PhysicalNode, SortDirection, WindowCallSpec,
     },
 };
 
@@ -54,8 +53,8 @@ pub(crate) enum PhysicalWindowRequestError {
     Function(ExpressionOccurrenceError),
     InvalidSource(&'static str),
     MissingArgument(RootOrdinal),
-    NonconstantFrameOffset(ConstantReference),
-    TooManyArguments,
+
+    ChannelCountOverflow,
 }
 impl From<CompileControlError> for PhysicalWindowRequestError {
     fn from(error: CompileControlError) -> Self {
@@ -167,7 +166,7 @@ impl AuthoredPhysicalWindowRequest<'_> {
 
 /// Static channels are args then function ORDER BY. Frame offsets remain
 /// independent checked constants, never runtime uses or logical arguments.
-/// Exact offset facts reuse the sole physical constant consumer; None frame
+/// Checked distances are independent node roots. An absent frame
 /// stays None. The caller owns original source/result/lexical admission, entry,
 /// footer and opaque request/selection/options coexistence, not a host grant.
 pub(crate) fn author_physical_window_request_observed<'a>(
@@ -190,9 +189,7 @@ pub(crate) fn author_physical_window_request_observed<'a>(
     } = source;
     let count = args.len().checked_add(function_order_by.len());
     work.step()?;
-    let count = count
-        .filter(|&count| count <= MAX_CALL_EFFECT_ARGUMENTS)
-        .ok_or(PhysicalWindowRequestError::TooManyArguments)?;
+    let count = count.ok_or(PhysicalWindowRequestError::ChannelCountOverflow)?;
     let exact_count = count == function.argument_types.len();
     work.step()?;
     if !exact_count {
@@ -232,7 +229,7 @@ pub(crate) fn author_physical_window_request_observed<'a>(
     }
     let selected =
         author_scalar_result_selection_observed(function, aggregate_binding.as_deref(), work)?;
-    let window = window_options_observed(frame.as_ref(), *ignore_nulls, pools, work)?;
+    let window = window_options_observed(frame.as_ref(), *ignore_nulls, work)?;
     Ok(AuthoredPhysicalWindowRequest {
         source,
         function,
@@ -248,12 +245,10 @@ pub(crate) fn author_physical_window_request_observed<'a>(
 }
 
 /// Borrow the original emitter's operational channels and the same selected
-/// Arc. Only frame offsets consult the original physical constant consumer;
-/// logical arguments are neither projected again nor admitted as literals.
-/// The caller owns immutable source/catalog/pool admission and the footer.
+/// Arc. Boundary projections already have their own expression roots.
+/// The caller owns immutable source and catalog admission and the footer.
 pub(crate) fn author_physical_window_request_from_journal_observed<'source>(
     entry: &CheckedWindowLogicalSourceEntry<'source>,
-    pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<AuthoredPhysicalWindowRequest<'source>, PhysicalWindowRequestError> {
     author_window_request_from_canonical_observed(
@@ -261,7 +256,6 @@ pub(crate) fn author_physical_window_request_from_journal_observed<'source>(
         entry.captured(),
         entry.canonical_operational(),
         || entry.fragment().values().get(&entry.source().output),
-        pools,
         work,
     )
 }
@@ -271,7 +265,6 @@ fn author_window_request_from_canonical_observed<'source>(
     captured: &'source crate::binding::CapturedLogicalCallArguments,
     canonical: &'source Arc<CanonicalCallOperationalRequest>,
     output: impl FnOnce() -> Option<&'source novarocks_physical_plan::ValueDef>,
-    pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<AuthoredPhysicalWindowRequest<'source>, PhysicalWindowRequestError> {
     work.step()?;
@@ -294,9 +287,7 @@ fn author_window_request_from_canonical_observed<'source>(
     } = source;
     let count = args.len().checked_add(function_order_by.len());
     work.step()?;
-    let count = count
-        .filter(|&count| count <= MAX_CALL_EFFECT_ARGUMENTS)
-        .ok_or(PhysicalWindowRequestError::TooManyArguments)?;
+    let count = count.ok_or(PhysicalWindowRequestError::ChannelCountOverflow)?;
     let request = canonical.request();
     let selected = canonical.selected();
     let complete_count = request.logical_argument_count == args.len()
@@ -379,7 +370,7 @@ fn author_window_request_from_canonical_observed<'source>(
         aggregate_binding.as_deref(),
         work,
     )?;
-    let window = window_options_observed(frame.as_ref(), *ignore_nulls, pools, work)?;
+    let window = window_options_observed(frame.as_ref(), *ignore_nulls, work)?;
     work.flush()?;
     let selected = Arc::clone(selected);
     work.step()?;
@@ -413,7 +404,6 @@ fn author_window_request_from_emission_for_test<'source>(
         emission.captured(),
         emission.canonical(),
         || emission.builder().value(emission.source().output),
-        emission.constants(),
         work,
     )
 }
@@ -460,8 +450,7 @@ fn signature_observed(
 }
 
 #[cfg(test)]
-#[path = "physical_window_journal_tests.rs"]
-mod journal_tests;
+mod tests;
 
 fn aggregate_options_observed(
     function: &BoundFunction,
@@ -517,46 +506,11 @@ fn aggregate_options_observed(
 fn window_options_observed(
     frame: Option<&novarocks_physical_plan::WindowFrame>,
     ignore_nulls: bool,
-    pools: &ConstantPools,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<WindowCallOptions, PhysicalWindowRequestError> {
-    let frame = frame
-        .map(|frame| {
-            Ok::<_, PhysicalWindowRequestError>(novarocks_scalar_types::WindowFrame {
-                units: frame.units,
-                start: bound(frame.start, pools, work)?,
-                end: bound(frame.end, pools, work)?,
-                exclusion: frame.exclusion,
-            })
-        })
-        .transpose()?;
+    let frame = frame.map(|frame| frame.shape());
     work.flush()?;
     let window = WindowCallOptions::try_new(frame, ignore_nulls, work.control())?;
     work.flush()?;
     Ok(window)
-}
-
-fn bound(
-    bound: WindowBound,
-    pools: &ConstantPools,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<novarocks_scalar_types::WindowBound<u64>, PhysicalWindowRequestError> {
-    use novarocks_scalar_types::WindowBound as Bound;
-    work.step()?;
-    Ok(match bound {
-        Bound::UnboundedPreceding => Bound::UnboundedPreceding,
-        Bound::CurrentRow => Bound::CurrentRow,
-        Bound::UnboundedFollowing => Bound::UnboundedFollowing,
-        Bound::Preceding(id) | Bound::Following(id) => {
-            let offset =
-                window_offset_observed(pools, id, work).map_err(PhysicalArgumentError::from)?;
-            work.step()?;
-            let offset = offset.ok_or(PhysicalWindowRequestError::NonconstantFrameOffset(id))?;
-            if matches!(bound, Bound::Preceding(_)) {
-                Bound::Preceding(offset)
-            } else {
-                Bound::Following(offset)
-            }
-        }
-    })
 }

@@ -17,6 +17,7 @@
 
 use std::{sync::Arc, time::Duration};
 
+use crate::programs::programs_with_catalogue;
 use arrow::{
     array::{ArrayRef, BooleanArray, Int64Array},
     datatypes::DataType,
@@ -33,8 +34,7 @@ use novarocks_functions::{
 };
 use novarocks_local_program::ProgramNodeKind;
 use novarocks_scalar_types::OperatorFunction;
-use novarocks_sql_testkit::sql_source;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
+use novarocks_sql_testkit::sql_source_in;
 
 struct Control;
 
@@ -53,7 +53,8 @@ fn evaluate_comparison(
     selected: OperatorFunction,
     input: Vec<i64>,
 ) -> (Vec<Option<bool>>, Vec<(usize, String)>) {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         &format!("SELECT {expression} FROM fixture.source"),
         DataType::Int64,
     );

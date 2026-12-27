@@ -33,6 +33,7 @@ novarocks-constant-types.workspace = true
 novarocks-function-types.workspace = true
 novarocks-failure-types.workspace = true
 arrow-schema.workspace = true
+recursive.workspace = true
 
 [dev-dependencies]
 arrow-array.workspace = true

@@ -17,12 +17,11 @@
 
 use super::*;
 use novarocks_cluster_harness::reference_inputs::{
-    ArtifactRef, MysqlClientImageRef, PythonEnvironmentRef, TrinoImageRef,
+    ArtifactRef, PythonEnvironmentRef, TrinoImageRef,
 };
 
 fn reference() -> ResolvedReference {
     ResolvedReference {
-        trino_helm_directories: None,
         trino_image: Some(TrinoImageRef {
             alias: "reference-alias".into(),
             image_id: Some("image-id".into()),
@@ -39,10 +38,7 @@ fn reference() -> ResolvedReference {
             platform: "linux/amd64".into(),
             abi: "test-abi".into(),
         }),
-        mysql_client_image: Some(MysqlClientImageRef {
-            alias: "pinned-alias".into(),
-            image_id: Some("exact-image".into()),
-        }),
+        ..Default::default()
     }
 }
 

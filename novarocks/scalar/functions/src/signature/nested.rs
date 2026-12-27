@@ -98,13 +98,14 @@ impl TypePath {
     }
 }
 
-/// ARRAY relations admit JSON value leaves. MAP operations always use the
-/// installed key domain, including for keys read from an ARRAY constructor input.
+/// Each overload declares the key operations its kernel can actually supply.
+/// A collection index uses typed identity plus hashing, including nominal leaves.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NestedOperation {
     Equal,
     Identical,
     Hash,
+    CollectionIndex,
     MapEqual,
     MapIdentical,
     MapHash,
@@ -122,6 +123,7 @@ pub(crate) enum NestedRule {
     ArrayOfRows,
     MapProjection(TypeStep),
     DirectArray(usize),
+    CollectionLength,
 }
 
 impl Signature {
@@ -177,10 +179,7 @@ impl Signature {
             .collect();
         Self {
             nested_rule: Some(NestedRule::ArrayOfRows),
-            ..Self::new(
-                args,
-                TypeSpec::List(Box::new(TypeSpec::AnonymousRow(fields))),
-            )
+            ..Self::new(args, TypeSpec::List(Box::new(TypeSpec::Row(fields))))
         }
     }
 
@@ -188,6 +187,12 @@ impl Signature {
     /// element declaration. This never changes a shared conversion target.
     pub fn with_direct_array_input(mut self, index: usize) -> Self {
         self.nested_rule = Some(NestedRule::DirectArray(index));
+        self
+    }
+
+    /// Read parent offsets only, without comparing or copying children.
+    pub fn with_collection_length_input(mut self) -> Self {
+        self.nested_rule = Some(NestedRule::CollectionLength);
         self
     }
 
@@ -216,6 +221,17 @@ impl Signature {
                         && !self.exact_inputs
                         && self.json_groups.is_none()
                 }
+                NestedRule::CollectionLength => {
+                    !self.variadic
+                        && self.ret == TypeSpec::Int64
+                        && self.operations.is_empty()
+                        && match self.args.as_slice() {
+                            [TypeSpec::List(item)] => matches!(item.as_ref(), TypeSpec::Any(_)),
+                            [TypeSpec::Map(k, v)] => matches!((k.as_ref(), v.as_ref()),
+                                (TypeSpec::Any(a), TypeSpec::Any(b)) if a != b),
+                            _ => false,
+                        }
+                }
                 NestedRule::DirectArray(index) => {
                     let Some(TypeSpec::List(element)) = self.args.get(index) else {
                         return Err("direct array input requires an array");
@@ -224,7 +240,20 @@ impl Signature {
                     while let TypeSpec::List(child) = leaf {
                         leaf = child;
                     }
-                    matches!(leaf, TypeSpec::Any(_))
+                    let direct = match leaf {
+                        TypeSpec::Any(_) => true,
+                        TypeSpec::Row(fields) => fields.iter().enumerate().all(|(i, field)| {
+                            matches!(field, TypeSpec::Any(_))
+                                && !fields[..i].contains(field)
+                                && self
+                                    .args
+                                    .iter()
+                                    .enumerate()
+                                    .all(|(j, arg)| j == index || !arg.uses_variable(field))
+                        }),
+                        _ => false,
+                    };
+                    direct
                         && !self.variadic
                         && self
                             .args
@@ -243,7 +272,7 @@ impl Signature {
                 }
                 NestedRule::ArrayOfRows => {
                     !self.variadic
-                        && matches!(&self.ret, TypeSpec::List(element) if matches!(element.as_ref(), TypeSpec::AnonymousRow(fields) if fields.len() == self.args.len()))
+                        && matches!(&self.ret, TypeSpec::List(element) if matches!(element.as_ref(), TypeSpec::Row(fields) if fields.len() == self.args.len()))
                 }
             };
             if !valid {
@@ -296,6 +325,7 @@ impl Signature {
 impl TypeSpec {
     fn uses_variable(&self, variable: &Self) -> bool {
         match self {
+            Self::Row(fields) => fields.iter().any(|field| field.uses_variable(variable)),
             Self::List(element) => element.uses_variable(variable),
             Self::Map(key, value) => key.uses_variable(variable) || value.uses_variable(variable),
             _ => self == variable,
@@ -399,16 +429,19 @@ impl NestedOperation {
                     .validate_type_with_json_observed(ty.value_type(), &mut observe)?
                     .is_ok()
             }
-            Self::MapEqual | Self::MapIdentical | Self::MapHash => {
+            Self::CollectionIndex | Self::MapEqual => {
                 let relation = if self == Self::MapEqual {
                     KeyRelation::Equal
                 } else {
                     KeyRelation::Identical
                 };
                 relation
-                    .validate_type_observed(ty.value_type(), &mut observe)?
+                    .validate_collection_key_observed(ty.value_type(), &mut observe)?
                     .is_ok()
             }
+            Self::MapIdentical | Self::MapHash => KeyRelation::Identical
+                .validate_type_observed(ty.value_type(), &mut observe)?
+                .is_ok(),
         };
         if available {
             Ok(())

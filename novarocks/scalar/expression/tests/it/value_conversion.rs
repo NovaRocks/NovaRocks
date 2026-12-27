@@ -136,6 +136,7 @@ fn actual_compiled_value_conversion_signed_four_widths_extend_exact_be16_at_spar
         (DataType::Int64, i64::MIN, i64::MAX),
     ] {
         let program = direct_program(
+            crate::catalogue::conversions(),
             FunctionValueType::new(carrier.clone(), true),
             largeint_type(),
         );
@@ -207,6 +208,7 @@ fn actual_compiled_value_conversion_signed_overflow_is_success_null_consumed_by_
         let target = FunctionValueType::new(carrier.clone(), true);
         for null_test in [false, true] {
             let program = conversion_program(
+                crate::catalogue::conversions(),
                 &if null_test {
                     vec![largeint_type()]
                 } else {
@@ -321,7 +323,11 @@ fn actual_compiled_value_conversion_largeint_float_direct_rounding_avoids_f64_in
     ];
     for carrier in [DataType::Float32, DataType::Float64] {
         let target = FunctionValueType::new(carrier.clone(), true);
-        let program = direct_program(largeint_type(), target.clone());
+        let program = direct_program(
+            crate::catalogue::conversions(),
+            largeint_type(),
+            target.clone(),
+        );
         assert_eq!(result_type(&program), target);
         let input = input_batch(&program, vec![wide(&values)]);
         let rows = [1, 2, 3, 4, 5];
@@ -399,9 +405,9 @@ fn tagged_field(name: &str, carrier: DataType, tag: Option<&str>, field_id: &str
 #[test]
 fn actual_compiled_value_conversion_opaque_root_and_nested_struct_preserve_bytes_nulls_and_nominal_sibling()
  {
-    let source = nominal(DataType::LargeBinary, ValueLogicalType::Bitmap);
+    let source = nominal(DataType::LargeBinary, ValueLogicalType::Percentile);
     let target = FunctionValueType::new(DataType::LargeBinary, true);
-    let program = direct_program(source, target.clone());
+    let program = direct_program(crate::catalogue::conversions(), source, target.clone());
     let original: ArrayRef = Arc::new(LargeBinaryArray::from(vec![
         Some(b"unused".as_slice()),
         Some(b"\0\x80\xff".as_slice()),
@@ -444,10 +450,10 @@ fn actual_compiled_value_conversion_opaque_root_and_nested_struct_preserve_bytes
         ]
     );
 
-    let bitmap = tagged_field("payload", DataType::LargeBinary, Some("bitmap"), "17");
+    let percentile = tagged_field("payload", DataType::LargeBinary, Some("percentile"), "17");
     let binary = tagged_field("payload", DataType::LargeBinary, None, "17");
     let sibling = tagged_field("opaque", DataType::LargeBinary, Some("variant"), "29");
-    let source_fields = vec![bitmap, sibling.clone()];
+    let source_fields = vec![percentile, sibling.clone()];
     let target_fields = vec![binary, sibling];
     let explicit_struct = |fields: &[Arc<Field>], payload: ValueKind| {
         let storage = ValueTypeStorageLifetime::pure();
@@ -476,9 +482,12 @@ fn actual_compiled_value_conversion_opaque_root_and_nested_struct_preserve_bytes
         )
         .unwrap()
     };
-    let source = explicit_struct(&source_fields, ValueKind::Nominal(ValueLogicalType::Bitmap));
+    let source = explicit_struct(
+        &source_fields,
+        ValueKind::Nominal(ValueLogicalType::Percentile),
+    );
     let target = explicit_struct(&target_fields, ValueKind::Binary);
-    let program = direct_program(source, target.clone());
+    let program = direct_program(crate::catalogue::conversions(), source, target.clone());
     let original: ArrayRef = Arc::new(StructArray::new(
         source_fields.into(),
         vec![
@@ -569,7 +578,11 @@ fn actual_compiled_value_conversion_null_lift_preserves_nonencoded_target_type_s
         FunctionValueType::new(DataType::Int32, true),
         FunctionValueType::new(DataType::Struct(vec![struct_field].into()), true),
     ] {
-        let program = direct_program(FunctionValueType::new(DataType::Null, true), target.clone());
+        let program = direct_program(
+            crate::catalogue::conversions(),
+            FunctionValueType::new(DataType::Null, true),
+            target.clone(),
+        );
         assert_eq!(result_type(&program), target);
         let input = input_batch(&program, vec![Arc::new(NullArray::new(6))]);
         let mut evaluator = program.instance(&Control);
@@ -626,6 +639,7 @@ fn actual_compiled_value_conversion_round_child_error_is_terminal_not_success_nu
     let integer = FunctionValueType::new(DataType::Int64, true);
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);
     let program = conversion_program(
+        crate::catalogue::conversions(),
         &[integer.clone(), decimal.clone()],
         |functions, builder, authors, leaves, source_pools| {
             let rounded = round_value(builder, authors, functions, leaves[1], source_pools);
@@ -720,6 +734,7 @@ fn actual_compiled_value_conversion_round_child_error_is_terminal_not_success_nu
 fn actual_compiled_value_conversion_every_selected_callback_preserves_primary_cause_and_failed_latch()
  {
     let program = direct_program(
+        crate::catalogue::conversions(),
         largeint_type(),
         FunctionValueType::new(DataType::Int8, true),
     );
@@ -788,7 +803,11 @@ fn actual_compiled_largeint_decimal_keeps_exact_coefficients_and_frozen_report_e
     use std::str::FromStr;
     let source = wide(&[Some(i128::MAX), None, Some(i128::MIN), Some(42)]);
     let target = FunctionValueType::new(DataType::Decimal256(41, 2), true);
-    let program = direct_program(largeint_type(), target.clone());
+    let program = direct_program(
+        crate::catalogue::conversions(),
+        largeint_type(),
+        target.clone(),
+    );
     assert_eq!(result_type(&program), target);
     let input = input_batch(&program, vec![source.clone()]);
     let rows = [0, 2, 3];
@@ -823,7 +842,7 @@ fn actual_compiled_largeint_decimal_keeps_exact_coefficients_and_frozen_report_e
         ]
     );
     let target = FunctionValueType::new(DataType::Decimal128(38, 0), true);
-    let program = direct_program(largeint_type(), target);
+    let program = direct_program(crate::catalogue::conversions(), largeint_type(), target);
     let input = input_batch(&program, vec![source]);
     let mut evaluator = program.instance(&Control);
     let output = evaluator
@@ -868,7 +887,11 @@ fn actual_compiled_largeint_decimal_keeps_exact_coefficients_and_frozen_report_e
 #[test]
 fn nominal_largeint_text_actual_compiler_matches_v1_sparse_min_max_null_slice_empty() {
     let target = FunctionValueType::new(DataType::Utf8, true);
-    let program = direct_program(largeint_type(), target.clone());
+    let program = direct_program(
+        crate::catalogue::conversions(),
+        largeint_type(),
+        target.clone(),
+    );
     assert_eq!(result_type(&program), target);
     let raw = wide(&[Some(0), Some(i128::MIN), Some(42), None, Some(i128::MAX)]).slice(1, 4);
     let batch = input_batch(&program, vec![raw.clone()]);
@@ -925,6 +948,7 @@ fn nominal_largeint_text_actual_compiler_matches_v1_sparse_min_max_null_slice_em
 fn array_common_round_frame_program(convert: bool) -> Fixture {
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);
     conversion_program(
+        crate::catalogue::conversions(),
         std::slice::from_ref(&decimal),
         |functions, builder, authors, leaves, source_pools| {
             let rounded = round_value(builder, authors, functions, leaves[0], source_pools);

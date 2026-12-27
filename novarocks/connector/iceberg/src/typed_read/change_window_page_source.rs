@@ -19,7 +19,7 @@
 //!
 //! A change window is the **set difference of the visible rows at its two
 //! endpoints**, never a replay of what happened between them. The enumeration
-//! in `split_source` already guarantees that: a row written and deleted inside
+//! in `split_enumerator` already guarantees that: a row written and deleted inside
 //! the window is invisible at both endpoints, so no split names it. This module
 //! must not reintroduce it, which is why nothing here ever reads a data file's
 //! rows without also subtracting what was already invisible at the endpoint the
@@ -28,7 +28,7 @@
 //! Two things separate this reader from the data reader it delegates to:
 //!
 //! * `__change_op` is derived from the split variant and produced here as an
-//!   Arrow `Int32`, matching the provider's signed public schema. SQL authors
+//!   Arrow `Int32`, matching the connector's signed public schema. SQL authors
 //!   an explicit cast when its internal delta algebra requires an Int8 sign;
 //! * the reverse side *selects* the rows a delete removed instead of hiding
 //!   them by comparing both complete endpoint closures. Added and removed
@@ -48,7 +48,7 @@ use super::change_window::{
     change_op_column_handle,
 };
 use super::column_handle::{IcebergColumnHandle, invalid, unsupported};
-use super::delete_manager::{DeleteEvaluationMode, DeleteManager, EndpointDeleteClosure};
+use super::delete_manager::{DeleteEvaluationMode, DeleteManager};
 use super::output::{OutputProjection, OutputSlot as ScanOutputSlot};
 use super::page_source::{
     IcebergDynamicFilter, IcebergPageSourceRequest, IcebergReadRelation, ParquetFooterCache,
@@ -122,7 +122,7 @@ impl ChangeWindowRead {
                     matches!(split, IcebergChangeSplit::DeletedDataFileRows(_)),
                 )?,
             },
-            delete_mode: delete_mode_of(split, request.handle)?,
+            delete_mode: delete_mode_of(split)?,
             output: {
                 let sign: ArrayRef = Arc::new(Int32Array::from(vec![i32::from(split.change_op())]));
                 OutputProjection(
@@ -175,10 +175,7 @@ fn data_request<'a>(
 /// removed. Leaving that out would emit rows that were invisible at both
 /// endpoints, which is exactly the double counting the set-difference contract
 /// exists to prevent.
-fn delete_mode_of(
-    split: &IcebergChangeSplit,
-    handle: &IcebergChangeWindowHandle,
-) -> Result<DeleteEvaluationMode, ConnectorError> {
+fn delete_mode_of(split: &IcebergChangeSplit) -> Result<DeleteEvaluationMode, ConnectorError> {
     match split {
         IcebergChangeSplit::AddedRows(rows) => {
             if !rows.restricted_row_ids().is_empty() {
@@ -197,14 +194,8 @@ fn delete_mode_of(
         }
         IcebergChangeSplit::VisibilityDifference(rows) => {
             Ok(DeleteEvaluationMode::VisibleDifference {
-                from: EndpointDeleteClosure {
-                    read_domain: handle.from_read_domain().clone(),
-                    deletes: rows.from_deletes().to_vec(),
-                },
-                to: EndpointDeleteClosure {
-                    read_domain: handle.to_read_domain().clone(),
-                    deletes: rows.to_deletes().to_vec(),
-                },
+                from: rows.from_deletes().decoded_members()?,
+                to: rows.to_deletes().decoded_members()?,
             })
         }
         IcebergChangeSplit::DeletedDataFileRows(_) => Ok(DeleteEvaluationMode::ExcludeDeleted),

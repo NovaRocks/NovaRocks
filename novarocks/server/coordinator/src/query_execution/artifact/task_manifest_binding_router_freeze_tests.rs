@@ -23,9 +23,9 @@ mod completed_router_placement_fixture {
     use std::sync::Arc;
 
     use novarocks_cluster_types::WorkerProcessId;
+    use novarocks_coordination::WorkerTopologySnapshot;
     use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
-    use novarocks_execution_types::{ExchangeEdgeId, ParticipationRef, TaskIdentity};
-    use novarocks_query::api::WorkerTopologySnapshot;
+    use novarocks_execution_types::{ExchangeEdgeId, NodeExecutionRef, TaskIdentity};
 
     use super::super::{
         FrozenAttemptTopology, PreparedManifestFacts, ProjectedEdge, ProjectedFragment,
@@ -35,11 +35,11 @@ mod completed_router_placement_fixture {
     impl TaskManifestBinding {
         /// Bind explicit finite placements to the actual normal-encoder template.
         /// This exercises manifest custody and role projection, not the
-        /// scheduler policy evaluator, Task activation or provider execution.
+        /// scheduler policy evaluator, Task activation or connector execution.
         pub(crate) fn assert_completed_router_placements_for_test(
             encoded: crate::query_execution::physical_encoding::EncodedCompletedPlan,
             source_fragment: crate::query_execution::artifact::FragmentId,
-            summary: crate::rpc::fragment_encoder::frozen::StaticSinkTarget,
+            summary: novarocks_coordination::graph::StaticSinkTarget,
             writers: &[(
                 crate::query_execution::artifact::FragmentId,
                 novarocks_physical_plan::NodeId,
@@ -57,7 +57,7 @@ mod completed_router_placement_fixture {
             );
             assert_ne!(
                 writers[0].0, writers[1].0,
-                "provider routes have independent writer fragments"
+                "connector routes have independent writer fragments"
             );
             assert!(
                 writers
@@ -66,7 +66,7 @@ mod completed_router_placement_fixture {
             );
             // Source and writer cardinalities deliberately differ in both epochs.
             // Only the structural binding is under test; no arbitrary DOP is
-            // spliced into a LocalProgram or provider writer runtime.
+            // spliced into a LocalProgram or connector writer runtime.
             for widths in [[3_usize, 2, 1], [1_usize, 3, 2]] {
                 let execution = QueryExecutionId::new(
                     QueryId::new(0x61, i64::try_from(widths[0]).unwrap()),
@@ -83,14 +83,14 @@ mod completed_router_placement_fixture {
                 let prepared =
                     PreparedManifestFacts::from_template(&bound_template.template).unwrap();
                 assert!(
-                    prepared.scans.is_empty(),
-                    "literal SQL acquires no provider scans"
+                    prepared.scans.values().all(BTreeMap::is_empty),
+                    "literal SQL acquires no connector scans"
                 );
                 let processes: [WorkerProcessId; 3] =
                     std::array::from_fn(|_| novarocks_cluster_types::testkit::worker_process_id());
                 let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
                 let mut tasks_by_fragment = BTreeMap::new();
-                let mut participations = BTreeMap::new();
+                let mut node_executions = BTreeMap::new();
                 let mut fragments = Vec::new();
                 let mut next_task = 1_u32;
                 for (index, &fragment) in prepared.fragments.iter().enumerate() {
@@ -111,8 +111,8 @@ mod completed_router_placement_fixture {
                     };
                     let mut tasks = Vec::new();
                     for (instance_index, &backend) in processes[..width].iter().enumerate() {
-                        let participation = *participations.entry(backend).or_insert_with(|| {
-                            ParticipationRef::new(execution, coordinator, backend)
+                        let node_execution = *node_executions.entry(backend).or_insert_with(|| {
+                            NodeExecutionRef::new(execution, coordinator, backend)
                         });
                         let identity = TaskIdentity::new(
                             execution,
@@ -123,9 +123,9 @@ mod completed_router_placement_fixture {
                         next_task += 1;
                         tasks.push(ProjectedTask {
                             identity,
-                            participation,
+                            node_execution,
                             instance_index,
-                            scan_work: Vec::new(),
+                            scans: Box::default(),
                         });
                     }
                     tasks_by_fragment.insert(
@@ -184,18 +184,14 @@ mod completed_router_placement_fixture {
                     execution,
                     fragments,
                     edges,
-                    participations: participations.values().copied().collect(),
+                    node_executions: node_executions.values().copied().collect(),
                     root,
                 };
                 let targets = processes
                     .iter()
                     .enumerate()
                     .map(|(index, &process)| {
-                        super::live_target(
-                            index,
-                            process,
-                            u16::try_from(19010 + index).unwrap(),
-                        )
+                        super::live_target(index, process, u16::try_from(19010 + index).unwrap())
                     })
                     .collect();
                 let (revision, backends, eligible) = FrozenAttemptTopology::capture(

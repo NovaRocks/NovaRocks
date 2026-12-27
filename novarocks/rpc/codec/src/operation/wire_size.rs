@@ -19,11 +19,11 @@
 //! borrowed from the same codec-produced facts; no DTO or transport is formed.
 use super::*;
 use crate::creation::size::{
-    CreationSizeOverflow, message as raw_message, packed, participation, task, uint,
+    CreationSizeOverflow, message as raw_message, node_execution, packed, task, uint,
 };
-use crate::domain::{MAX_OPEN_EDGES, stored_credential, stored_message};
+use crate::domain::{stored_credential, stored_message};
 use novarocks_execution_types::task_execution::operation::{
-    CredentialUpdate, ParticipationDomainUpdate, TaskDomainUpdate,
+    CredentialUpdate, NodeExecutionDomainUpdate, TaskDomainUpdate,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -73,8 +73,8 @@ pub fn apply_response_limit_size(limit: NonZeroU64) -> usize {
 }
 
 fn reply_item(result_tag: u32, result_bytes: usize) -> SizeResult {
-    // A receipt always has the original UUID v7 and one result. Its enclosing
-    // response has only the repeated receipts field, so this is additive.
+    // A receipt always has the original UUID v7 and one result. Both
+    // the header and ordered receipts have one-byte outer tags.
     batch_item(add(
         message(1, message(1, 16)?)?,
         message(result_tag, result_bytes)?,
@@ -118,7 +118,7 @@ fn maximum_task_identity() -> SizeResult {
     ])
 }
 
-fn maximum_participation() -> SizeResult {
+fn maximum_node_execution() -> SizeResult {
     sum([
         message(1, maximum_query_execution_id()?)?,
         message(2, message(1, 16)?)?,
@@ -142,6 +142,15 @@ fn failure_fact_bound() -> SizeResult {
     ])
 }
 
+fn task_resource_facts_bound() -> usize {
+    // Peak reservation and cumulative user memory (fixed64) may coexist.
+    max_u32(2) + max_u64(3) + max_u64(5) + 1 + 8
+}
+
+fn task_execution_counters_bound() -> SizeResult {
+    sum((1..=9).map(max_u64))
+}
+
 fn task_status_reply_bound() -> SizeResult {
     use novarocks_execution_types::status::SAFE_DETAIL_MAX_BYTES;
 
@@ -152,9 +161,11 @@ fn task_status_reply_bound() -> SizeResult {
     ])?;
     let termination = message(3, task_failure)?;
     let output = uint(1, 1) + max_u64(2) + max_u64(3);
-    let resources = max_u64(1) + max_u32(2) + max_u64(3) + max_u64(4);
+    let progress = max_u32(1) + sum((2..=6).map(max_u64))? + uint(7, 1);
+    let nodes = message(12, progress)?
+        .checked_mul(novarocks_execution_types::MAX_SPLIT_PROGRESS_NODES)
+        .ok_or(WireSizeError::Overflow)?;
     let writer = max_u64(1) + max_u64(2) + max_u32(3);
-    let counters = sum((1..=8).map(max_u64))?;
     sum([
         message(1, maximum_task_identity()?)?,
         max_u64(2),
@@ -163,66 +174,62 @@ fn task_status_reply_bound() -> SizeResult {
         max_u64(5),
         max_u32(6),
         message(7, output)?,
-        message(8, resources)?,
+        message(8, task_resource_facts_bound())?,
         message(9, writer)?,
         uint(10, 1),
-        message(11, counters)?,
+        message(11, task_execution_counters_bound()?)?,
+        nodes,
     ])
 }
 
-fn update_domain_reply_item_bound(domain: &DecodedTaskDomain) -> SizeResult {
-    let body = match domain {
-        DecodedTaskDomain::SplitAssignment { .. } => {
-            // Each assignment names one plan node. The Worker projects only
-            // that node, including its current watermark and optional depth.
-            let node = max_u64(1) + max_u64(2) + uint(3, 1) + max_u64(4);
-            message(1, message(1, node)?)?
-        }
-        DecodedTaskDomain::DynamicFilter { .. } => message(2, max_u64(1))?,
-        DecodedTaskDomain::OpenExchangeEdges { edges, .. } => open_domain_reply_bound(edges.len())?,
-        DecodedTaskDomain::CloseExchangeDestination { .. } => message(5, max_u64(1))?,
-    };
-    message(2, add(body, max_small_enum(4))?)
+fn exchange_reply_fields(edges: &[ExchangeEdgeId]) -> SizeResult {
+    message(4, packed(1, edge_bytes(edges)?)?)
 }
 
-fn open_domain_reply_bound(edges: usize) -> SizeResult {
-    let bytes_per_edge = prost::encoding::encoded_len_varint(u32::MAX as u64);
-    let packed_bytes = edges
-        .checked_mul(bytes_per_edge)
-        .ok_or(WireSizeError::Overflow)?;
-    message(3, add(packed(1, packed_bytes)?, max_u32(2))?)
+fn split_reply_fields() -> SizeResult {
+    message(3, max_u32(1) + max_u64(2) + uint(3, 1) + uint(5, 1))
+}
+
+fn update_reply(identity: TaskIdentity, fields: usize) -> SizeResult {
+    operation_reply_bound(6, add(message(1, task(identity)?)?, fields)?)
+}
+
+/// Bound both successful and failed replies before admitting an update.
+pub fn update_reply_bound(identity: TaskIdentity, domain: &TaskDomainUpdate) -> SizeResult {
+    let fields = match domain {
+        TaskDomainUpdate::SplitAssignment(_) => split_reply_fields()?,
+        TaskDomainUpdate::TaskDynamicFilter { .. } => filter_reply_fields()?,
+        TaskDomainUpdate::OpenExchangeEdges { edges } => exchange_reply_fields(edges)?,
+        TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+            message(6, withdrawal_fields(destinations, 1)?)?
+        }
+    };
+    update_reply(identity, fields)
+}
+
+pub fn cancel_reply_bound() -> SizeResult {
+    operation_reply_bound(9, task_status_reply_bound()?)
+}
+pub fn split_reply_bound(identity: TaskIdentity) -> SizeResult {
+    update_reply(identity, split_reply_fields()?)
 }
 
 fn create_ack_bound() -> SizeResult {
-    // Create replay returns the original accepted domains even if a different
-    // body is supplied. The largest Worker-produced domain reports up to
-    // MAX_OPEN_EDGES packed edge IDs; split assignments each report one node.
-    let largest_domain = message(
-        2,
-        add(open_domain_reply_bound(MAX_OPEN_EDGES)?, max_small_enum(4))?,
-    )?;
-    let domains = MAX_DOMAIN_UPDATES
-        .checked_mul(largest_domain)
-        .ok_or(WireSizeError::Overflow)?;
-    sum([
+    add(
         message(1, maximum_task_identity()?)?,
-        domains,
         message(3, task_status_reply_bound()?)?,
-    ])
+    )
 }
 
-fn participation_ack_bound(domain_receipts: usize) -> SizeResult {
-    let max_validity_ms = LeaseValidFor::MAX_REPRESENTABLE.as_millis() as u64;
-    let lease = max_u64(1) + uint(2, max_validity_ms) + uint(3, max_validity_ms);
+fn node_execution_ack_bound(domain_receipts: usize) -> SizeResult {
     // A credential receipt has the largest scalar domain payload.
     let domain = message(3, max_u64(1) + max_u64(2))? + max_small_enum(4);
     let domains = domain_receipts
         .checked_mul(message(4, domain)?)
         .ok_or(WireSizeError::Overflow)?;
     sum([
-        message(1, maximum_participation()?)?,
+        message(1, maximum_node_execution()?)?,
         max_small_enum(2),
-        message(3, lease)?,
         domains,
         max_small_enum(5),
     ])
@@ -247,73 +254,29 @@ fn operation_reply_bound(ack_tag: u32, ack_bytes: usize) -> SizeResult {
 }
 
 /// Bounds one Apply item including its enclosing response tag and length.
-/// Release needs the owner's pre-application profile evidence and returns None.
 /// Only Update uses request-specific counts since Create may replay an old body.
-pub fn scalar_operation_reply_bound(
-    operation: &DecodedOperation,
-) -> Result<Option<usize>, WireSizeError> {
+pub fn scalar_operation_reply_bound(operation: &DecodedOperation) -> SizeResult {
     let (tag, body) = match operation {
-        DecodedOperation::AcquireParticipationAdmissionTicket(_) => {
-            let valid_ms = LeaseValidFor::MAX_REPRESENTABLE.as_millis() as u64;
-            (
-                10,
-                sum([
-                    message(1, message(1, 16)?)?,
-                    message(2, maximum_participation()?)?,
-                    uint(3, valid_ms),
-                ])?,
-            )
-        }
         DecodedOperation::CreateTask(_) => (5, create_ack_bound()?),
         DecodedOperation::UpdateTask(update) => {
-            let bytes = update
-                .domains()
-                .iter()
-                .try_fold(message(1, maximum_task_identity()?)?, |bytes, domain| {
-                    add(bytes, update_domain_reply_item_bound(domain)?)
-                })?;
-            (6, bytes)
+            return update_reply_bound(update.identity(), update.domain());
         }
-        DecodedOperation::UpdateParticipation(command) => {
-            let domains = match command {
-                DecodedUpdateParticipation::Establish(_) => 3,
-                DecodedUpdateParticipation::AdvanceDomain { .. } => 1,
-                DecodedUpdateParticipation::RenewLease { .. } => 0,
-            };
-            (7, participation_ack_bound(domains)?)
+        DecodedOperation::UpdateNodeExecution(_) => (7, node_execution_ack_bound(1)?),
+        DecodedOperation::AbortNodeExecution(_) | DecodedOperation::ReleaseNodeExecution(_) => {
+            (7, node_execution_ack_bound(0)?)
         }
-        DecodedOperation::AbortParticipation(_) => (7, participation_ack_bound(0)?),
-        DecodedOperation::CancelTask(_) => (9, task_status_reply_bound()?),
-        DecodedOperation::QuiesceParticipation(_) => (
-            11,
-            sum([
-                message(1, maximum_participation()?)?,
-                max_small_enum(4),
-                max_u64(5),
-                max_u64(6),
-            ])?,
-        ),
-        DecodedOperation::ReleaseParticipation(_) => return Ok(None),
+        DecodedOperation::CancelTask(_) => return cancel_reply_bound(),
     };
-    operation_reply_bound(tag, body).map(Some)
+    operation_reply_bound(tag, body)
 }
 
-/// Quotes a revision Quiesce frame, including the largest live revision.
-/// Before the first source commit it also reserves the largest possible fence.
-pub fn revision_quiesce_fact_size_bound(value: &QuiesceParticipationReceipt) -> Option<usize> {
-    if !closing_quiesce_state(value.state()) {
-        return None;
-    }
-    let body = sum([
-        message(1, participation(value.participation()).ok()?).ok()?,
-        max_small_enum(4),
-        uint(5, value.fence_revision().map_or(u64::MAX, NonZeroU64::get)),
-        uint(6, value.accepted_count()),
-    ])
-    .ok()?;
-    add(message(5, body).ok()?, max_u64(11)).ok()
+/// The header receipt and an item receipt both have a one-byte tag.
+pub fn creation_header_reply_bound() -> SizeResult {
+    operation_reply_bound(7, node_execution_ack_bound(3)?)
 }
-
+pub fn create_reply_bound() -> SizeResult {
+    operation_reply_bound(5, create_ack_bound()?)
+}
 /// Prices the four retained runtime filter sections from the original install.
 pub fn terminal_runtime_filter_reply_bound(
     channels: usize,
@@ -362,21 +325,6 @@ pub fn terminal_runtime_filter_reply_bound(
     Ok(message(1, profile)?.max(message(2, unavailable)?))
 }
 
-pub fn release_ack_body_bound(identity: ParticipationRef, telemetry: Option<usize>) -> SizeResult {
-    sum([
-        message(1, participation(identity)?)?,
-        max_small_enum(2),
-        max_small_enum(3),
-        max_small_enum(4),
-        telemetry.map_or(Ok(0), |bytes| message(5, bytes))?,
-    ])
-}
-
-/// Wraps the Release acknowledgement bound proved by the Participation owner.
-pub fn release_operation_reply_bound(ack_bytes: usize) -> SizeResult {
-    operation_reply_bound(8, ack_bytes)
-}
-
 pub fn credential(value: &CredentialUpdate) -> SizeResult {
     let original =
         stored_credential(value.material().as_ref()).ok_or(WireSizeError::NotCodecProduced)?;
@@ -386,11 +334,11 @@ pub fn credential(value: &CredentialUpdate) -> SizeResult {
     }
     Ok(out)
 }
-pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
+pub fn node_execution_domain(value: &NodeExecutionDomainUpdate) -> SizeResult {
     match value {
-        ParticipationDomainUpdate::CatalogBinding { version, payload } => {
+        NodeExecutionDomainUpdate::CatalogBinding { version, payload } => {
             let assignment =
-                stored_message::<catalog::ParticipationCatalogAssignment>(payload.as_ref())
+                stored_message::<catalog::NodeExecutionCatalogAssignment>(payload.as_ref())
                     .ok_or(WireSizeError::NotCodecProduced)?;
             message(
                 1,
@@ -400,7 +348,7 @@ pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
                 )?,
             )
         }
-        ParticipationDomainUpdate::SharedDynamicFilter { version, payload } => {
+        NodeExecutionDomainUpdate::SharedDynamicFilter { version, payload } => {
             let original = stored_message::<novarocks::RuntimeFilterContribution>(payload.as_ref())
                 .ok_or(WireSizeError::NotCodecProduced)?;
             message(
@@ -408,62 +356,93 @@ pub fn participation_domain(value: &ParticipationDomainUpdate) -> SizeResult {
                 add(uint(1, version.get()), message(2, original.encoded_len())?)?,
             )
         }
-        ParticipationDomainUpdate::Credential(value) => message(3, credential(value)?),
+        NodeExecutionDomainUpdate::Credential(value) => message(3, credential(value)?),
     }
 }
-fn close_destination(value: &TaskDomainUpdate) -> SizeResult {
-    let TaskDomainUpdate::CloseExchangeDestination {
-        version,
-        edge,
-        destination,
-    } = value
-    else {
-        return Err(WireSizeError::NotCodecProduced);
-    };
-    close_exchange_destination(*version, *edge, *destination)
+pub fn close_exchange_destination(edge: ExchangeEdgeId, destination: TaskIdentity) -> SizeResult {
+    add(uint(2, edge.get() as u64), message(3, task(destination)?)?)
 }
-pub fn close_exchange_destination(
-    version: novarocks_execution_types::DomainVersion,
-    edge: novarocks_execution_types::ExchangeEdgeId,
-    destination: TaskIdentity,
-) -> SizeResult {
-    add(
-        uint(1, version.get()) + uint(2, edge.get() as u64),
-        message(3, task(destination)?)?,
-    )
+fn withdrawal_fields(destinations: &[(ExchangeEdgeId, TaskIdentity)], tag: u32) -> SizeResult {
+    destinations.iter().try_fold(0, |len, &(edge, dest)| {
+        add(len, message(tag, close_exchange_destination(edge, dest)?)?)
+    })
 }
-pub fn close_domain(body_bytes: usize) -> SizeResult {
-    message(4, body_bytes)
-}
-pub fn open_exchange_edges(
-    version: novarocks_execution_types::EdgeOpenVersion,
-    edges: &[novarocks_execution_types::ExchangeEdgeId],
-) -> SizeResult {
-    let values = sum(edges
+fn edge_bytes(edges: &[ExchangeEdgeId]) -> SizeResult {
+    sum(edges
         .iter()
-        .map(|edge| prost::encoding::encoded_len_varint(edge.get() as u64)))?;
-    message(3, add(uint(1, version.get() as u64), packed(2, values)?)?)
+        .map(|edge| prost::encoding::encoded_len_varint(edge.get() as u64)))
+}
+pub fn open_exchange_edges(edges: &[ExchangeEdgeId]) -> SizeResult {
+    message(4, packed(2, edge_bytes(edges)?)?)
 }
 pub fn split_assignment(value: &novarocks_execution_types::SplitAssignmentIntent) -> SizeResult {
     let original = stored_message::<novarocks_proto::connector_read::SplitAssignment>(
         value.payload().as_ref(),
     )
     .ok_or(WireSizeError::NotCodecProduced)?;
-    message(1, message(1, original.encoded_len())?)
+    split_domain(original.encoded_len())
 }
-/// Borrowed domains already quoted by this codec author. The result excludes
-/// the outer batch item, just like `update`.
+
+fn split_domain(assignment: usize) -> SizeResult {
+    message(3, assignment)
+}
+
+/// Cumulative length of one assignment, before the optional terminal flag.
+/// Adding a split recomputes only the enclosing protobuf length prefixes.
+#[derive(Clone, Copy)]
+pub(crate) struct SplitPrefix {
+    identity: TaskIdentity,
+    node: novarocks_execution_types::PlanNodeId,
+    assignment: usize,
+}
+
+impl SplitPrefix {
+    pub(crate) fn new(identity: TaskIdentity, node: novarocks_execution_types::PlanNodeId) -> Self {
+        Self {
+            identity,
+            node,
+            assignment: uint(1, node.get() as u64),
+        }
+    }
+
+    /// Adds one scheduled split whose connector message has `split` bytes.
+    pub(crate) fn append(self, sequence: u64, split: usize) -> Result<Self, WireSizeError> {
+        let scheduled = sum([
+            uint(1, sequence),
+            uint(2, self.node.get() as u64),
+            message(3, split)?,
+        ])?;
+        Ok(Self {
+            assignment: add(self.assignment, message(2, scheduled)?)?,
+            ..self
+        })
+    }
+
+    pub(crate) fn price(self, terminal: bool, wait: MaxWait) -> SizeResult {
+        let len = self.assignment_len(terminal)?;
+        let body = update_fields(self.identity, split_domain(len)?)?;
+        pending_update_item(body, false, wait)
+    }
+
+    pub(crate) fn assignment_len(self, terminal: bool) -> SizeResult {
+        add(self.assignment, uint(3, u64::from(terminal)))
+    }
+}
+/// The field bytes include their oneof or repeated field tag.
 pub fn update_parts(
     value: OperationEnvelope,
     identity: TaskIdentity,
-    domains: impl IntoIterator<Item = SizeResult>,
+    fields: usize,
     control: bool,
 ) -> SizeResult {
-    let mut body = message(1, task(identity)?)?;
-    for domain in domains {
-        body = add(body, message(2, domain?)?)?;
-    }
-    operation(value, if control { 7 } else { 3 }, body)
+    operation(
+        value,
+        if control { 8 } else { 3 },
+        update_fields(identity, fields)?,
+    )
+}
+fn update_fields(identity: TaskIdentity, fields: usize) -> SizeResult {
+    add(message(1, task(identity)?)?, fields)
 }
 
 pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
@@ -473,69 +452,99 @@ pub fn task_domain(value: &TaskDomainUpdate) -> SizeResult {
             let original =
                 stored_message::<novarocks_proto::filter::RuntimeFilterEnvelope>(payload.as_ref())
                     .ok_or(WireSizeError::NotCodecProduced)?;
-            message(
-                2,
-                add(uint(1, version.get()), message(2, original.encoded_len())?)?,
-            )
+            filter_fields(*version, original.encoded_len())
         }
-        TaskDomainUpdate::OpenExchangeEdges { version, edges } => {
-            open_exchange_edges(*version, edges)
-        }
-        TaskDomainUpdate::CloseExchangeDestination { .. } => {
-            close_domain(close_destination(value)?)
+        TaskDomainUpdate::OpenExchangeEdges { edges } => open_exchange_edges(edges),
+        TaskDomainUpdate::CloseExchangeDestination { destinations } => {
+            withdrawal_fields(destinations, 2)
         }
     }
 }
-pub fn create(value: OperationEnvelope, fragment_len: usize, metadata_len: usize) -> SizeResult {
+pub fn create(value: OperationEnvelope, fragment_len: usize, deployment_len: usize) -> SizeResult {
     operation(
         value,
         2,
-        add(bytes(4, fragment_len)?, bytes(5, metadata_len)?)?,
+        add(bytes(6, fragment_len)?, bytes(7, deployment_len)?)?,
     )
 }
 /// Exact one-item Create request size before assigning its operation identity.
-/// Creation uses the same default wait and fixed UUID-v7 representation.
-pub fn pending_create(fragment_len: usize, metadata_len: usize) -> SizeResult {
-    let body = add(bytes(4, fragment_len)?, bytes(5, metadata_len)?)?;
-    batch_item(add(
-        message(
-            1,
-            envelope_wait(MaxWait::default_for(OperationKind::CreateTask))?,
-        )?,
-        message(2, body)?,
-    )?)
-}
-fn update_body(identity: TaskIdentity, domains: &[TaskDomainUpdate], control: bool) -> SizeResult {
-    let mut body = message(1, task(identity)?)?;
-    for value in domains {
-        let domain = if control {
-            close_destination(value)?
-        } else {
-            task_domain(value)?
-        };
-        body = add(body, message(2, domain)?)?;
-    }
-    Ok(body)
+/// Quote the exact wait and fixed UUID-v7 representation before assigning the ID.
+pub fn pending_create(wait: MaxWait, fragment_len: usize, deployment_len: usize) -> SizeResult {
+    let body = add(bytes(6, fragment_len)?, bytes(7, deployment_len)?)?;
+    batch_item(add(message(1, envelope_wait(wait)?)?, message(2, body)?)?)
 }
 pub fn update(value: &UpdateTask, control: bool) -> SizeResult {
-    operation(
+    if control
+        != matches!(
+            value.domain(),
+            TaskDomainUpdate::CloseExchangeDestination { .. }
+        )
+    {
+        return Err(WireSizeError::NotCodecProduced);
+    }
+    update_parts(
         value.envelope(),
-        if control { 7 } else { 3 },
-        update_body(value.identity(), value.domains(), control)?,
+        value.identity(),
+        task_domain(value.domain())?,
+        control,
     )
 }
 /// Exact one-item request size before the pending domain enters its queue.
-/// UpdateTask::try_new uses this same default wait and UUID representation;
-/// no request identity or allocation is created for a preview.
-pub fn pending_update(identity: TaskIdentity, domain: &TaskDomainUpdate) -> SizeResult {
+/// Quote an update with its actual wait before assigning the ID.
+pub fn pending_update(
+    wait: MaxWait,
+    identity: TaskIdentity,
+    domain: &TaskDomainUpdate,
+) -> SizeResult {
     let control = matches!(domain, TaskDomainUpdate::CloseExchangeDestination { .. });
-    let body = update_body(identity, std::slice::from_ref(domain), control)?;
+    let body = update_fields(identity, task_domain(domain)?)?;
+    pending_update_item(body, control, wait)
+}
+
+/// Price the complete operation and every possible answer without building
+/// either generated message or opening a split payload.
+pub fn task_update_sizes(
+    wait: MaxWait,
+    identity: TaskIdentity,
+    domain: UpdateFields<'_>,
+) -> Result<(usize, usize), WireSizeError> {
+    let (request, reply, control) = match domain {
+        UpdateFields::Split(bytes) => (split_domain(bytes)?, split_reply_fields()?, false),
+        UpdateFields::Open(edges) => (
+            open_exchange_edges(edges)?,
+            exchange_reply_fields(edges)?,
+            false,
+        ),
+        UpdateFields::Withdraw(destinations) => (
+            withdrawal_fields(destinations, 2)?,
+            message(6, withdrawal_fields(destinations, 1)?)?,
+            true,
+        ),
+        UpdateFields::Filter(version, len) => {
+            (filter_fields(version, len)?, filter_reply_fields()?, false)
+        }
+    };
+    Ok((
+        pending_update_item(update_fields(identity, request)?, control, wait)?,
+        update_reply(identity, reply)?,
+    ))
+}
+pub enum UpdateFields<'a> {
+    Split(usize),
+    Open(&'a [ExchangeEdgeId]),
+    Withdraw(&'a [(ExchangeEdgeId, TaskIdentity)]),
+    Filter(novarocks_execution_types::DomainVersion, usize),
+}
+fn filter_fields(version: novarocks_execution_types::DomainVersion, bytes: usize) -> SizeResult {
+    message(5, add(uint(1, version.get()), message(2, bytes)?)?)
+}
+fn filter_reply_fields() -> SizeResult {
+    message(5, max_u64(1) + max_small_enum(2))
+}
+fn pending_update_item(body: usize, control: bool, wait: MaxWait) -> SizeResult {
     let operation = add(
-        message(
-            1,
-            envelope_wait(MaxWait::default_for(OperationKind::UpdateTask))?,
-        )?,
-        message(if control { 7 } else { 3 }, body)?,
+        message(1, envelope_wait(wait)?)?,
+        message(if control { 8 } else { 3 }, body)?,
     )?;
     batch_item(operation)
 }
@@ -549,68 +558,37 @@ pub fn cancel(value: CancelTask, control: bool) -> SizeResult {
         )?,
     )
 }
-pub fn abort(value: AbortParticipation, control: bool) -> SizeResult {
+pub fn abort(value: AbortNodeExecution, control: bool) -> SizeResult {
     operation(
         value.envelope(),
         if control { 4 } else { 6 },
         add(
-            message(1, participation(value.participation())?)?,
+            message(1, node_execution(value.node_execution())?)?,
             uint(2, encode_abort_cause(value.cause()) as u64),
         )?,
     )
 }
-pub fn release(value: ReleaseParticipation, control: bool) -> SizeResult {
+pub fn release(value: ReleaseNodeExecution, control: bool) -> SizeResult {
     operation(
         value.envelope(),
         if control { 5 } else { 7 },
-        message(1, participation(value.participation())?)?,
+        message(1, node_execution(value.node_execution())?)?,
     )
 }
-pub fn quiesce(value: QuiesceParticipation, control: bool) -> SizeResult {
-    operation(
-        value.envelope(),
-        if control { 6 } else { 9 },
-        message(1, participation(value.participation())?)?,
-    )
-}
-pub fn acquire(value: AcquireParticipationAdmissionTicket) -> SizeResult {
-    operation(
-        value.envelope(),
-        8,
-        sum([
-            message(1, participation(value.participation())?)?,
-            uint(2, value.valid_for().get().as_millis() as u64),
-            message(4, message(1, 16)?)?,
-        ])?,
-    )
-}
-pub fn renew(value: &RenewParticipationLease, control: bool) -> SizeResult {
-    let lease =
-        uint(1, value.sequence().get()) + uint(2, value.valid_for().get().as_millis() as u64);
-    let body = add(
-        message(1, participation(value.participation())?)?,
-        message(2, lease)?,
-    )?;
-    if control {
-        operation(value.envelope(), 2, body)
-    } else {
-        operation(value.envelope(), 4, message(3, body)?)
-    }
-}
-pub fn advance(value: &AdvanceParticipationDomain) -> SizeResult {
+pub fn advance(value: &AdvanceNodeExecutionDomain) -> SizeResult {
     operation(
         value.envelope(),
         4,
         message(
             2,
             add(
-                message(1, participation(value.participation())?)?,
-                message(2, participation_domain(value.domain())?)?,
+                message(1, node_execution(value.node_execution())?)?,
+                message(2, node_execution_domain(value.domain())?)?,
             )?,
         )?,
     )
 }
-/// The complete oneof field in Establish, including its tag and length.
+/// The complete oneof field in the creation header, including its tag and length.
 pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
     match identity {
         OperationIdentity::Background => message(12, 0),
@@ -624,384 +602,54 @@ pub fn operation_identity(identity: &OperationIdentity) -> SizeResult {
     }
 }
 
-pub fn establish(value: &EstablishParticipation) -> SizeResult {
-    let catalog =
-        stored_message::<catalog::ParticipationCatalogAssignment>(value.catalog_binding().as_ref())
-            .ok_or(WireSizeError::NotCodecProduced)?;
-    let filter = stored_message::<novarocks::RuntimeFilterContribution>(
-        value.initial_runtime_filter().as_ref(),
+pub fn creation_header(value: &NodeExecutionCreationHeader) -> SizeResult {
+    pending_creation_header(
+        value.envelope().max_wait(),
+        PendingCreationHeader {
+            node_execution: value.node_execution(),
+            identity: value.identity(),
+            catalog_binding: value.catalog_binding().as_ref(),
+            initial_runtime_filter: value.initial_runtime_filter().as_ref(),
+            query_options: value.query_options().as_ref(),
+            initial_credential: value.initial_credential(),
+            has_query_deadline: value.query_deadline().is_some(),
+        },
     )
-    .ok_or(WireSizeError::NotCodecProduced)?;
-    let options = stored_message::<novarocks::QueryOptions>(value.query_options().as_ref())
+}
+
+/// Borrow the actual installation material before the Core allocates an
+/// operation identity. UUID-v7 length is part of the envelope contract.
+pub struct PendingCreationHeader<'a> {
+    pub node_execution: novarocks_execution_types::NodeExecutionRef,
+    pub identity: &'a OperationIdentity,
+    pub catalog_binding: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub initial_runtime_filter: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub query_options: &'a dyn novarocks_execution_types::CodecOwnedContent,
+    pub initial_credential: &'a CredentialUpdate,
+    pub has_query_deadline: bool,
+}
+pub fn pending_creation_header(wait: MaxWait, value: PendingCreationHeader<'_>) -> SizeResult {
+    let catalog = stored_message::<catalog::NodeExecutionCatalogAssignment>(value.catalog_binding)
         .ok_or(WireSizeError::NotCodecProduced)?;
-    let lease = uint(1, value.initial_lease_sequence().get())
-        + uint(2, value.initial_lease_valid_for().get().as_millis() as u64);
+    let filter =
+        stored_message::<novarocks::RuntimeFilterContribution>(value.initial_runtime_filter)
+            .ok_or(WireSizeError::NotCodecProduced)?;
+    let options = stored_message::<novarocks::QueryOptions>(value.query_options)
+        .ok_or(WireSizeError::NotCodecProduced)?;
     let body = sum([
-        operation_identity(value.identity())?,
-        message(1, participation(value.participation())?)?,
+        operation_identity(value.identity)?,
+        message(1, node_execution(value.node_execution)?)?,
         message(9, catalog.encoded_len())?,
         message(3, filter.encoded_len())?,
-        message(4, credential(value.initial_credential())?)?,
-        message(5, lease)?,
+        message(4, credential(value.initial_credential)?)?,
+        message(13, envelope_wait(wait)?)?,
         message(6, options.encoded_len())?,
-        message(8, message(1, 16)?)?,
         // Presence is fixed before quoting. fixed64 keeps the same space
         // when a later send projects a smaller remaining budget.
-        if value.query_deadline().is_some() {
-            9
-        } else {
-            0
-        },
+        if value.has_query_deadline { 9 } else { 0 },
     ])?;
-    operation(value.envelope(), 4, message(1, body)?)
+    message(3, body)
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    #[test]
-    fn bare_reply_capacity_refusals_match_prost_in_the_batch() {
-        let refused = [
-            encode_reply_capacity_refusal(novarocks_execution_types::testkit::task_operation_id()),
-            encode_reply_capacity_refusal(novarocks_execution_types::testkit::task_operation_id()),
-        ];
-        let reply = novarocks::ApplyTaskOperationsResponse {
-            receipts: refused.to_vec(),
-        };
-        let bytes = reply.encode_to_vec();
-        assert_eq!(
-            bytes.len(),
-            refused.len() * minimum_reply_capacity_refusal().unwrap()
-        );
-        let mut decoded = novarocks::ApplyTaskOperationsResponse::decode(bytes.as_slice()).unwrap();
-        for (receipt, original) in decoded.receipts.iter().zip(&refused) {
-            let receipt = decode_receipt_header(receipt, FieldPath::root("receipt")).unwrap();
-            let original = decode_receipt_header(original, FieldPath::root("receipt")).unwrap();
-            assert_eq!(receipt.operation_id(), original.operation_id());
-            assert!(matches!(
-                receipt.result(),
-                OperationResult::Verdict {
-                    outcome: OperationOutcome::ReplyCapacityExceeded,
-                    detail: None,
-                    acknowledgement: None,
-                }
-            ));
-        }
-
-        let Some(novarocks::task_operation_receipt::Result::Verdict(verdict)) =
-            &mut decoded.receipts[0].result
-        else {
-            panic!("expected a capacity refusal verdict");
-        };
-        verdict.safe_detail = "extra bytes".to_owned();
-        assert!(decode_receipt_header(&decoded.receipts[0], FieldPath::root("receipt")).is_err());
-    }
-
-    #[test]
-    fn both_apply_encoders_include_the_decoding_limit_and_reject_item_33() {
-        use crate::ProtocolErrorKind;
-        use crate::budget::TransportMessageLimits;
-        use std::time::Duration;
-
-        let budget = TransportBudget::new(
-            MAX_APPLY_BATCH_ITEMS,
-            1024,
-            TransportMessageLimits::DEFAULT,
-            64,
-            1024,
-            128,
-            4096,
-            Duration::from_secs(1),
-        )
-        .unwrap();
-        let (participation, _) = super::super::observation_test_identity();
-        let ticket = AcquireParticipationAdmissionTicket::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-            LeaseValidFor::new(std::time::Duration::from_secs(1)).unwrap(),
-            novarocks_execution_types::task_execution::identity::AdmissionEpochCapability::try_from_bytes([42; 16]).unwrap(),
-        );
-        let ordinary = encode_acquire_participation_admission_ticket(ticket);
-        let control = encode_quiesce_participation(QuiesceParticipation::new(
-            novarocks_execution_types::testkit::task_operation_id(),
-            participation,
-        ));
-        let path = FieldPath::root("request");
-        let oversized = novarocks::ApplyTaskOperationsRequest {
-            response_max_bytes: 16_384,
-            operations: vec![novarocks::TaskOperation::default(); 33],
-        };
-        let oversized_control = novarocks::ApplyTaskControlOperationsRequest {
-            response_max_bytes: 16_384,
-            operations: vec![novarocks::TaskControlOperation::default(); 33],
-        };
-        assert_eq!(
-            decode_operation_batch(&oversized, budget, path.clone(), std::time::Instant::now())
-                .expect_err("reject 33 items before inspecting a malformed operation")
-                .kind(),
-            &ProtocolErrorKind::OutOfRange
-        );
-        assert_eq!(
-            decode_control_operation_batch(
-                &oversized_control,
-                budget,
-                path.clone(),
-                std::time::Instant::now()
-            )
-            .expect_err("reject 33 items before inspecting a malformed control operation")
-            .kind(),
-            &ProtocolErrorKind::OutOfRange
-        );
-        assert!(decode_apply_response_limit(0, path.clone()).is_err());
-        assert!(decode_apply_response_limit(u32::MAX as u64 + 1, path.clone()).is_err());
-        for size in [1, 127, 128, 16_384, u32::MAX as u64] {
-            let limit = NonZeroU64::new(size).unwrap();
-            let data = encode_operation_batch_with_response_limit(
-                vec![ordinary.clone(); 32],
-                budget,
-                limit,
-            )
-            .unwrap();
-            let ctl = encode_control_operation_batch_with_response_limit(
-                vec![control.clone(); 32],
-                budget,
-                limit,
-            )
-            .unwrap();
-            let bytes = data.encode_to_vec();
-            let data = novarocks::ApplyTaskOperationsRequest::decode(bytes.as_slice()).unwrap();
-            assert_eq!(
-                decode_apply_response_limit(data.response_max_bytes, path.clone()).unwrap(),
-                limit
-            );
-            assert_eq!(
-                bytes.len(),
-                apply_response_limit_size(limit) + 32 * batch_item(ordinary.encoded_len()).unwrap()
-            );
-            let bytes = ctl.encode_to_vec();
-            let ctl =
-                novarocks::ApplyTaskControlOperationsRequest::decode(bytes.as_slice()).unwrap();
-            assert_eq!(
-                decode_apply_response_limit(ctl.response_max_bytes, path.clone()).unwrap(),
-                limit
-            );
-            assert_eq!(
-                bytes.len(),
-                apply_response_limit_size(limit)
-                    + 32 * batch_item(ctl.operations[0].encoded_len()).unwrap()
-            );
-            assert!(
-                encode_operation_batch_with_response_limit(
-                    vec![ordinary.clone(); 33],
-                    budget,
-                    limit
-                )
-                .is_err()
-            );
-            assert!(
-                encode_control_operation_batch_with_response_limit(
-                    vec![control.clone(); 33],
-                    budget,
-                    limit
-                )
-                .is_err()
-            );
-        }
-    }
-
-    #[test]
-    fn scalar_bound_covers_a_quiesce_with_maximum_fence_and_count() {
-        use novarocks_execution_types::status::{SAFE_DETAIL_MAX_BYTES, SafeDetail};
-        use novarocks_execution_types::{AttemptId, QueryExecutionId, QueryId};
-
-        let execution = QueryExecutionId::new(
-            QueryId::new(i64::MIN, i64::MIN),
-            AttemptId::new(u64::MAX).unwrap(),
-        )
-        .unwrap();
-        let participation = ParticipationRef::new(
-            execution,
-            novarocks_cluster_types::testkit::coordinator_process_id(),
-            novarocks_cluster_types::testkit::worker_process_id(),
-        );
-        let operation_id = novarocks_execution_types::testkit::task_operation_id();
-        let decoded = DecodedOperation::QuiesceParticipation(QuiesceParticipation::new(
-            operation_id,
-            participation,
-        ));
-        let pending = QuiesceParticipationReceipt::new_pending_fence(
-            participation,
-            u64::MAX,
-            ParticipationState::TerminalRetained,
-        );
-        let sealed = pending
-            .clone()
-            .with_fence_revision(NonZeroU64::MAX)
-            .unwrap();
-        let frame = CoveredStatusStreamEvent {
-            fact: CoveredStatusStreamFact::Quiesce(sealed.clone()),
-            source_revision: Some(u64::MAX),
-        };
-        let encoded = encode_revision_status_event(&frame)
-            .unwrap()
-            .encode_to_vec();
-        assert_eq!(
-            Some(encoded.len()),
-            revision_quiesce_fact_size_bound(&pending)
-        );
-        assert_eq!(
-            Some(encoded.len()),
-            revision_quiesce_fact_size_bound(&sealed)
-        );
-        let ack = encode_revision_quiesce_ack(&sealed).unwrap();
-        let receipt = encode_receipt(
-            operation_id,
-            OperationResult::Verdict {
-                outcome: OperationOutcome::Idempotent,
-                detail: Some(SafeDetail::new("q".repeat(SAFE_DETAIL_MAX_BYTES)).unwrap()),
-                acknowledgement: Some(
-                    novarocks::task_operation_verdict::Ack::QuiesceParticipation(ack),
-                ),
-            },
-        );
-        let reply = novarocks::ApplyTaskOperationsResponse {
-            receipts: vec![receipt],
-        };
-        assert!(
-            reply.encode_to_vec().len() <= scalar_operation_reply_bound(&decoded).unwrap().unwrap()
-        );
-    }
-
-    #[test]
-    fn release_profile_bound_matches_prost_for_all_retained_sections() {
-        use novarocks_proto::novarocks as wire;
-        use wire::query_terminal_profile_contribution_telemetry::Telemetry;
-
-        let max = u64::MAX;
-        let small = u32::MAX;
-        let identity = || {
-            Some(novarocks_proto::common::UniqueId {
-                hi: i64::MIN,
-                lo: i64::MIN,
-            })
-        };
-        let telemetry = wire::QueryTerminalProfileContributionTelemetry {
-            telemetry: Some(Telemetry::Available(
-                wire::QueryTerminalProfileContributionV1 {
-                    version: 1,
-                    channels: vec![wire::QueryTerminalRuntimeFilterChannelV1 {
-                        channel_binding_id: small,
-                        channel_id: small,
-                        install_state: 1,
-                        terminal_state: 2,
-                        latest_published_logical_version: Some(max),
-                        published_count: max,
-                        completed_count: max,
-                        unavailable_count: max,
-                        cancelled_count: max,
-                    }],
-                    producer_streams: vec![wire::QueryTerminalRuntimeFilterProducerStreamV1 {
-                        channel_binding_id: small,
-                        channel_id: small,
-                        producer_task_key: identity(),
-                        partition_id: small,
-                        latest_accepted_sequence: Some(max),
-                        accepted_count: max,
-                        duplicate_count: max,
-                        stale_count: max,
-                        conflict_count: max,
-                        resource_limit_count: max,
-                    }],
-                    transport_routes: vec![wire::QueryTerminalRuntimeFilterTransportRouteV1 {
-                        channel_binding_id: small,
-                        channel_id: small,
-                        route_edge_id: max,
-                        sent_count: max,
-                        sent_bytes: max,
-                        retried_count: max,
-                        retried_bytes: max,
-                        acked_count: max,
-                        acked_bytes: max,
-                        fail_open_count: max,
-                        fail_open_bytes: max,
-                    }],
-                    consumers: vec![wire::QueryTerminalRuntimeFilterConsumerV1 {
-                        channel_binding_id: small,
-                        channel_id: small,
-                        consumer_binding_id: small,
-                        task_key: identity(),
-                        latest_delivered_logical_version: Some(max),
-                        latest_applied_logical_version: Some(max),
-                        subscription_terminal: 2,
-                        row_evaluations: max,
-                        input_rows: max,
-                        output_rows: max,
-                    }],
-                },
-            )),
-        };
-        let size = terminal_runtime_filter_reply_bound(1, 1, 1, 1, 32, 32).unwrap();
-        assert_eq!(telemetry.encode_to_vec().len(), size);
-
-        let (participation, _) = super::super::observation_test_identity();
-        let receipt = encode_receipt(
-            novarocks_execution_types::testkit::task_operation_id(),
-            OperationResult::Verdict {
-                outcome: OperationOutcome::Accepted,
-                detail: None,
-                acknowledgement: Some(wire::task_operation_verdict::Ack::ReleaseParticipation(
-                    wire::ReleaseParticipationAck {
-                        participation: Some(encode_participation_ref(participation)),
-                        outcome: wire::ReleaseParticipationOutcome::Released as i32,
-                        state: wire::ParticipationState::TerminalRetained as i32,
-                        termination_cause: Some(wire::ParticipationAbortCause::QueryFailed as i32),
-                        runtime_filter: Some(telemetry),
-                    },
-                )),
-            },
-        );
-        let response = wire::ApplyTaskOperationsResponse {
-            receipts: vec![receipt],
-        };
-        let ack_bound = release_ack_body_bound(participation, Some(size)).unwrap();
-        assert!(
-            response.encode_to_vec().len() <= release_operation_reply_bound(ack_bound).unwrap()
-        );
-
-        let unavailable = wire::QueryTerminalProfileContributionTelemetry {
-            telemetry: Some(Telemetry::Unavailable(wire::TerminalTelemetryUnavailable {
-                stage: "s".repeat(128),
-                code: "c".repeat(128),
-            })),
-        };
-        assert_eq!(
-            unavailable.encode_to_vec().len(),
-            terminal_runtime_filter_reply_bound(0, 0, 0, 0, 128, 128).unwrap()
-        );
-    }
-
-    #[test]
-    fn borrowed_create_uses_the_original_codec_at_length_prefix_boundaries() {
-        let envelope = OperationEnvelope::with_default_wait(
-            novarocks_execution_types::testkit::task_operation_id(),
-            OperationKind::CreateTask,
-        );
-        for (fragment, metadata) in [(0, 0), (1, 1), (127, 128), (16384, 3), (70000, 200000)] {
-            let fragment = FrozenBytes::freeze(bytes::Bytes::from(vec![7; fragment]));
-            let metadata = FrozenBytes::freeze(bytes::Bytes::from(vec![9; metadata]));
-            let actual = encode_create_task(envelope, &fragment, &metadata);
-            assert_eq!(
-                create(envelope, fragment.len(), metadata.len()).unwrap(),
-                actual.encoded_len()
-            );
-            assert_eq!(
-                pending_create(fragment.len(), metadata.len()).unwrap(),
-                batch_item(actual.encoded_len()).unwrap()
-            );
-        }
-        assert_eq!(
-            create(envelope, usize::MAX, 1),
-            Err(WireSizeError::Overflow)
-        );
-    }
-}
+mod tests;

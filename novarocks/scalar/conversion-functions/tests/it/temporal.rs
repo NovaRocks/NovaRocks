@@ -83,7 +83,13 @@ fn date_midnight_overflow_is_numeric_on_short_and_wide_timestamps() {
         Some(i32::MIN),
         None,
     ]));
-    for precision in [P::WHOLE_SECONDS, P::NANOSECONDS] {
+    for precision in [
+        P::WHOLE_SECONDS,
+        P::DEFAULT,
+        P::MICROSECONDS,
+        P::NANOSECONDS,
+        P::PICOSECONDS,
+    ] {
         let temporal = T::Timestamp(precision);
         let target = clock(temporal);
         let expected = temporal_array(
@@ -132,6 +138,13 @@ fn date_midnight_overflow_is_numeric_on_short_and_wide_timestamps() {
             &expected,
             &[Value, SqlNull, SqlNull, Value, SqlNull, SqlNull],
         );
+        let installed = catalog();
+        let binding = |op| {
+            let pair = prepare(op, &source, &target, ReportError);
+            novarocks_functions::testkit::preimage::bind(&installed, pair.bound(), None)
+        };
+        assert!(!binding(Temporal).unwrap().total());
+        assert!(binding(TryTemporal).is_none());
     }
 }
 

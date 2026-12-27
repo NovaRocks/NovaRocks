@@ -1,0 +1,23 @@
+[package]
+name = "novarocks-access-control"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[lib]
+doctest = false
+
+[dependencies]
+async-trait.workspace = true
+novarocks-connector-types.workspace = true
+
+[dev-dependencies]
+novarocks-access-control-testkit.workspace = true
+tokio = { workspace = true, features = ["macros","rt"] }
+
+[package.metadata.novarocks.test]
+runtime-inputs = []
+env-inputs = []

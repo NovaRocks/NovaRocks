@@ -32,15 +32,15 @@ use crate::rpc::{data_runtime::CoordinatorDataRuntime, task_transport::tests::Lo
 use crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_failure_types::{FailureProjection, ResourceDimension, ResourceFacts, ResourceScope};
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     api::{
-        AttemptPreparationFailure, AttemptPreparationFuture, AttemptPreparationPort,
+        AttemptPreparationError, AttemptPreparationFailure, AttemptPreparationPort,
         AttemptPreparationWork, QueryExecutionClient, QueryExecutionError,
         ReservedExecutionIdentity,
     },
     execution_error::{ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason},
 };
-use novarocks_workload_control::{WorkClass, WorkOwner, WorkRequest};
 use std::{
     sync::atomic::{AtomicBool, AtomicUsize, Ordering},
     task::Waker,
@@ -56,23 +56,21 @@ struct Gate {
 #[derive(Debug)]
 struct Preparation(Arc<Gate>);
 impl AttemptPreparationPort for Preparation {
-    fn prepare_in<'a>(
-        &'a mut self,
-        _: &'a mut AttemptPreparationWork,
-    ) -> AttemptPreparationFuture<'a> {
-        Box::pin(async move {
-            self.0.entered.store(true, Ordering::SeqCst);
-            self.0.release.notified().await;
-            self.0.replied.store(true, Ordering::SeqCst);
-            Err(
-                AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
-                    QueryFailureReason::PreparationFailed.failure_fact(),
-                    novarocks_execution_types::SafeDetail::truncating("late preparation failure"),
-                    ExecutionFailureSite::Coordinator,
-                ))
-                .into(),
-            )
-        })
+    fn prepare_in(
+        &mut self,
+        _: &mut AttemptPreparationWork,
+    ) -> Result<(), AttemptPreparationError> {
+        self.0.entered.store(true, Ordering::SeqCst);
+        futures::executor::block_on(self.0.release.notified());
+        self.0.replied.store(true, Ordering::SeqCst);
+        Err(
+            AttemptPreparationFailure::from_input(ExecutionFailureInput::new(
+                QueryFailureReason::PreparationFailed.failure_fact(),
+                novarocks_execution_types::SafeDetail::truncating("late preparation failure"),
+                ExecutionFailureSite::Coordinator,
+            ))
+            .into(),
+        )
     }
 }
 
@@ -96,23 +94,23 @@ impl LogicalExecutionLauncher for Launch {
     fn start_read_in(
         &self,
         _: &mut Option<PreparedLogicalRead>,
-        _: &mut Option<WorkOwner>,
+        _: &mut Option<StatementContext>,
         _: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         _: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         _: &mut OriginalComputationStart,
         _: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         unreachable!()
     }
     fn start_computation_in(
         &self,
         computation: &mut Option<PreparedLogicalComputation>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         _: &Arc<MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
         _: Option<crate::preparation_diagnostics::StatementObservationHandle>,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.starts.fetch_add(1, Ordering::SeqCst);
         let request = computation
             .take()
@@ -149,9 +147,7 @@ fn request() -> StepRequest {
 fn command<S>() -> CommandSteps<S> {
     let context = ConnectorRequestContext::try_new(
         Instant::now() + Duration::from_secs(180),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
@@ -196,9 +192,10 @@ fn waiting_resumes_the_same_preparation_and_completes_once() {
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Shortage {
+    ClusterMemory(novarocks_failure_types::ClusterMemoryFailure),
     Capacity,
     ProcessLimit,
-    ProviderUnavailable,
+    ConnectorUnavailable,
 }
 struct Refresh {
     phase: Option<rpc::MvPhase>,
@@ -220,13 +217,31 @@ impl Refresh {
 
 fn shortage(case: Shortage) -> QueryServiceError {
     match case {
-        Shortage::Capacity => original_error(WorkError::Capacity("original MV phase")),
-        Shortage::ProviderUnavailable => original_error(ConnectorError::new(
+        Shortage::ClusterMemory(reason) => {
+            let state =
+                super::step::published_state_for_test(true).expect("original T was applied");
+            assert_eq!(
+                state,
+                novarocks_query::api::StatementExternalEffectDisposition::KnownCommitted
+            );
+            assert_eq!(super::step::published_state_for_test(false), None);
+            let error = QueryServiceError::from_execution_failure(
+                ExecutionFailureInput::cluster_memory(reason),
+            )
+            .attach_external_effect_disposition(state);
+            assert_eq!(
+                super::classify_refresh_execution_failure(&error),
+                novarocks_mv::refresh_failure::MvRefreshFailureClass::RecoveryUnavailable
+            );
+            error
+        }
+        Shortage::Capacity => original_error(StatementError::Capacity("original MV phase")),
+        Shortage::ConnectorUnavailable => original_error(ConnectorError::new(
             ConnectorErrorKind::Unavailable,
-            "original refresh provider unavailable",
+            "original refresh connector unavailable",
         )),
         Shortage::ProcessLimit => {
-            let fact = WorkError::Capacity("process memory")
+            let fact = StatementError::Capacity("process memory")
                 .failure_fact()
                 .with_resource(ResourceFacts {
                     request_scope: Some(ResourceScope::Query),
@@ -256,15 +271,13 @@ async fn run(case: Shortage) {
     );
     runtime
         .0
-        .install_provider_creator_cpu(cpu.runtime())
+        .install_connector_creator_cpu(cpu.runtime())
         .unwrap();
     let mut peer = Loopback::start().await;
     let mut process = crate::fixtures::recipe::prepare_original_recipe_process_with_budgets(
         &runtime.1,
         peer.descriptor(novarocks_cluster_types::testkit::worker_process_id()),
-        novarocks_control_runtime::history::HistoryCapture::new(65_536),
         Some(&mut cpu),
-        Duration::from_secs(1),
         Duration::from_secs(5),
     );
     let launcher = Arc::new(Launch {
@@ -274,24 +287,22 @@ async fn run(case: Shortage) {
         gate: Arc::default(),
     });
     let deadline = tokio::time::Instant::now() + Duration::from_secs(180);
-    let root = process
-        .workload
-        .try_begin_root(WorkRequest {
-            class: WorkClass::Query,
-            deadline: Some(deadline),
-        })
-        .unwrap();
-    let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
-    let scope = root.owner.scope();
-    let cancellation = scope.cancellation().unwrap();
-    let mut slot = Some(root.owner);
+    let root = process.workload.test_admit(None, Some(deadline)).0;
+    let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
+    let scope = root.statement.clone();
+    let cancellation = scope.cancellation();
+    let mut slot = Some(root.statement);
     let mut cx = Context::from_waker(Waker::noop());
+    let expected = shortage(case);
     let writes = writes::fixture_with_outcome(1, 16, writes::known_committed());
     let mut sequence = command();
-    let expected = shortage(case);
     assert_eq!(
         classify_refresh_execution_failure(&expected),
-        novarocks_mv::refresh_failure::MvRefreshFailureClass::TemporaryShortage
+        if matches!(case, Shortage::ClusterMemory(_)) {
+            novarocks_mv::refresh_failure::MvRefreshFailureClass::RecoveryUnavailable
+        } else {
+            novarocks_mv::refresh_failure::MvRefreshFailureClass::TemporaryShortage
+        }
     );
     let mut created = 0;
     let watchdog = Instant::now() + Duration::from_secs(15);
@@ -309,7 +320,7 @@ async fn run(case: Shortage) {
                     Ok(Refresh::new(request))
                 },
                 |refresh| {
-                    if case != Shortage::ProviderUnavailable {
+                    if case != Shortage::ConnectorUnavailable {
                         let phase = refresh.phase.get_or_insert_with(|| {
                             let initial = InitialComputationReservation::new(
                                 launcher.reserve_identity().unwrap(),
@@ -318,6 +329,7 @@ async fn run(case: Shortage) {
                             rpc::MvPhase::new(
                                 scope.clone(),
                                 initial,
+                                novarocks_query::statement_workers::testkit::statement_workers(1),
                                 launcher.clone(),
                                 original_mv_assembly(writes.session.clone()),
                                 None,
@@ -336,6 +348,15 @@ async fn run(case: Shortage) {
                         assert!(refresh.phase.is_none());
                     }
                     assert!(deadline > tokio::time::Instant::now() + Duration::from_secs(60));
+                    if let Shortage::ClusterMemory(reason) = case {
+                        let error = novarocks_query::session_outcome::governed_cancellation_error(
+                            novarocks_query_admission::CancellationReason::ClusterMemory(reason),
+                        )
+                        .attach_external_effect_disposition(
+                            expected.external_effect_disposition().unwrap(),
+                        );
+                        return Poll::Ready(Err(error.into()));
+                    }
                     Poll::Ready(Err(expected.clone().into()))
                 },
             );
@@ -343,16 +364,9 @@ async fn run(case: Shortage) {
                 break;
             }
         }
-        process
-            .fixture
-            .progress(
-                crate::fixtures::ProgressSelection::All,
-                crate::fixtures::ProgressBudget::default(),
-            )
-            .await;
         tokio::task::yield_now().await;
     }
-    let issued = usize::from(case != Shortage::ProviderUnavailable);
+    let issued = usize::from(case != Shortage::ConnectorUnavailable);
     assert_eq!(
         sequence
             .selected
@@ -377,13 +391,6 @@ async fn run(case: Shortage) {
                 result.unwrap();
                 break;
             }
-            process
-                .fixture
-                .progress(
-                    crate::fixtures::ProgressSelection::All,
-                    crate::fixtures::ProgressBudget::default(),
-                )
-                .await;
             tokio::task::yield_now().await;
         }
         assert!(launcher.gate.replied.load(Ordering::SeqCst));
@@ -452,18 +459,13 @@ async fn run(case: Shortage) {
         .shutdown_until(shutdown_deadline())
         .await
         .unwrap();
-    process
-        .process
-        .close_original_host_registration_for_fixture();
     process.fixture.finish().await;
     drop(cancellation);
-    slot.take().unwrap().complete();
-    root.business.release();
-    tokio::time::timeout(Duration::from_secs(5), scope.wait_released())
-        .await
-        .unwrap();
+    drop(slot.take());
+
+    scope.settle();
     drop(scope);
-    process.workload.close_admission();
+    process.workload.admission.close();
     let shutdown = shutdown_deadline();
     runtime
         .1
@@ -472,14 +474,10 @@ async fn run(case: Shortage) {
         .unwrap();
     runtime.1.drain_rpc_outgoing_until(shutdown).await.unwrap();
     assert!(peer.settle().await);
-    assert!(process.process.original_registries_empty_for_fixture());
+    assert!(process.process.running.remaining().is_empty());
     runtime.0.shutdown_until(shutdown).await.unwrap();
     cpu.shutdown_until(shutdown).await.unwrap();
-    process
-        .workload
-        .shutdown()
-        .map_err(|failure| failure.error())
-        .unwrap();
+    process.workload.assert_idle();
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn capacity_after_launch_does_not_restart_the_step() {
@@ -491,5 +489,76 @@ async fn process_limit_after_launch_does_not_restart_the_step() {
 }
 #[tokio::test(flavor = "current_thread", start_paused = true)]
 async fn unavailable_before_assembly_does_not_restart_the_step() {
-    run(Shortage::ProviderUnavailable).await;
+    run(Shortage::ConnectorUnavailable).await;
+}
+
+#[tokio::test(flavor = "current_thread", start_paused = true)]
+async fn cluster_memory_after_launch_preserves_committed_effect_without_restarting() {
+    use novarocks_failure_types::ClusterMemoryFailure::*;
+    for (index, reason) in [Pressure, UserLimit(123), TotalLimit(34)]
+        .into_iter()
+        .enumerate()
+    {
+        if index != 0 {
+            tokio::time::pause();
+        }
+        run(Shortage::ClusterMemory(reason)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn refresh_checks_the_caller_before_reading_the_view_or_its_owner() {
+    use crate::query::trino_statement::tests::{execute, request};
+    use novarocks_access_control::{AccessError, CatalogAction};
+    use novarocks_access_control_testkit::{Call, TestPolicy, TestUserGroups};
+    use novarocks_query::session::QuerySession;
+    let policy = Arc::new(TestPolicy::default());
+    let groups = Arc::new(TestUserGroups::default());
+    let host = Arc::new(
+        novarocks_catalog::ConnectorControlHost::new()
+            .with_user_groups(groups.clone())
+            .with_system_policies(vec![policy.clone()])
+            .unwrap(),
+    );
+    crate::server::with_statement_service_and_control(
+        novarocks_query_admission::AdmissionConfig {
+            query_concurrency_limit: 1,
+            waiting_limit: 1,
+        },
+        novarocks_execution::runtime::termination::Termination::DEFAULT_TIMEOUT,
+        host.clone(),
+        async |mut service, workload, _| {
+            service.topology = crate::query::tests::ready_statement_topology();
+            for denied in [true, false] {
+                policy.decide(move |_, call| match call {
+                    Call::Catalog(_, CatalogAction::RefreshMaterializedView(_)) if denied => {
+                        Err(AccessError::Denied("refresh denied".into()))
+                    }
+                    _ => Ok(()),
+                });
+                for sql in [
+                    "REFRESH MATERIALIZED VIEW default_catalog.db.mv",
+                    "EXPLAIN REFRESH MATERIALIZED VIEW default_catalog.db.mv",
+                ] {
+                    let session = service
+                        .open_coordinator_statement_session(request(&service, &host))
+                        .unwrap();
+                    let result = execute(&session, sql).await;
+                    session.close();
+                    workload.wait_until_idle().await;
+                    let error = result.unwrap_err();
+                    assert_eq!(workload.admission.snapshot().admitted_queries, 0);
+                    // No catalog is installed, so an admitted caller fails
+                    // only when the statement reaches the view.
+                    assert_eq!(
+                        error.kind() == QueryServiceErrorKind::PermissionDenied,
+                        denied,
+                        "{sql}: {error:?}"
+                    );
+                    assert!(groups.calls.lock().unwrap().is_empty(), "{sql}");
+                }
+            }
+        },
+    )
+    .await;
 }

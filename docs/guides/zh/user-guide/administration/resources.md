@@ -1,0 +1,438 @@
+<!--
+Licensed to the Apache Software Foundation (ASF) under one
+or more contributor license agreements.  See the NOTICE file
+distributed with this work for additional information
+regarding copyright ownership.  The ASF licenses this file
+to you under the Apache License, Version 2.0 (the
+"License"); you may not use this file except in compliance
+with the License.  You may obtain a copy of the License at
+
+  http://www.apache.org/licenses/LICENSE-2.0
+
+Unless required by applicable law or agreed to in writing,
+software distributed under the License is distributed on an
+"AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+KIND, either express or implied.  See the License for the
+specific language governing permissions and limitations
+under the License.
+-->
+
+# 查询队列、内存与通信资源
+
+[资源等待实操](queue.md) · [内存和压力的恢复判断](recovery.md)
+
+[集群运维](README.md) · [安全配置](../security/README.md)
+
+## 默认资源组与语句排队
+
+在 coordinator 的 `config.properties` 设置以下两个可选项。示例使用默认值。
+
+```properties
+query.max-concurrent-queries=1000
+query.max-queued-queries=5000
+```
+
+两项均接受 1 到 2147483647 的整数。未部署 `resource-groups.properties` 时，一个 coordinator
+的所有客户端语句共用 `global` 组，按先到先服务（FIFO）排队。启用[文件资源组](#启用文件资源组)后，
+这两个参数仍须合法，但不再限制任何组，即使文件里的根组也叫 `global`。
+
+两种模式都只为原语句申请一次名额。首次 GET 前不占位，准备、选组、处理会话属性与授权后才申请。
+获准后再查表和规划。等待时间计入原语句期限，超时报 `EXCEEDED_TIME_LIMIT`（131075）。
+[等待 worker 上线](#等待-worker-上线)时已占运行位，缺少 worker 时先核对可用台数及语句要求。
+
+尚有未发布行时，停读会阻止继续拉取。HEAD 和同页重放可以维持联系。
+最后一行发布且根结束与业务结论都已确定时归还名额。客户端继续取到终页，核对最终状态、
+统计和会话效果。大于分页目标的合法单行可以独占一页，物理内存和格式限制仍然生效。
+会话命令、读写和 SQL `CALL system.runtime.kill_query(...)` 都参与准入，满队时也可能被拒。
+沿原 SQL 端点以有权操作该查询的身份调用 `PUT /v1/query/{id}/killed`（正文为原因）
+或 `DELETE /v1/query/{id}` 可以独立申请取消。等待者实际出队才释放等待位。
+取消回执不能证明所有远端工作已退出或已提交的写入已撤回。
+
+## 启用文件资源组
+
+只在 coordinator 部署。下例允许交互查询和批处理各运行一条，合计最多再等两条。
+从安装根执行，假设已有可用的 coordinator 配置目录 `etc`。自定义目录时，把两个文件放在同一
+`--etc-dir` 下。`etc/` 前缀指向该目录，其他相对路径从[数据根](launcher.md#数据目录与日志)解析。
+
+在 `etc/resource-groups.properties` 中指定管理器和文件。
+
+```properties
+resource-groups.configuration-manager=file
+resource-groups.config-file=etc/resource-groups.json
+```
+
+将以下内容保存为 `etc/resource-groups.json`，使用不带 BOM 的 UTF-8。
+
+```json
+{
+  "rootGroups": [{
+    "name": "global",
+    "hardConcurrencyLimit": 2, "maxQueued": 2, "schedulingPolicy": "fair",
+    "subGroups": [
+      {"name": "interactive", "hardConcurrencyLimit": 1, "maxQueued": 2},
+      {"name": "batch", "hardConcurrencyLimit": 1, "maxQueued": 2}
+    ]
+  }],
+  "selectors": [
+    {"source": "jdbc.*", "group": "global.interactive"},
+    {"group": "global.batch"}
+  ]
+}
+```
+
+用与服务相同的身份和环境预览。预览只检查配置，不启动服务。
+
+```bash
+bin/launcher run --etc-dir etc --print-config --format json
+```
+
+确认 `outcome` 为 `prepared`，在 `roles[].plugins` 查找 `id` 为 `resource-groups` 的记录。
+coordinator 启用文件时 `state` 为 `active`，上面两个默认组参数在 `roles[].properties` 中的
+`status` 为 `accepted-no-effect`。未部署 properties 时插件状态为 `absent`，worker 为 `not-applicable`。
+预览或启动失败时按[配置诊断](../configuration/lookup.md#发布静态改动)修正，不会自动改用默认组。
+
+预览通过后[重启 coordinator](launcher.md#管理进程)。运行期间不重新读取配置，修改任何一份都要重启。
+分别以 `X-Trino-Source: jdbc-demo` 和 `X-Trino-Source: batch` 提交 `SELECT 1` 并取完页面。
+按原查询 ID 查看[查询详情](queries.md#查询详情与历史)，`resourceGroupId` 应分别为
+`["global","interactive"]` 和 `["global","batch"]`。撤销时移走 `resource-groups.properties`，
+核对两个默认组参数并预览，确认插件为 `absent` 后再重启。单独保留 JSON 不会启用文件模式。
+进程重启后重新创建运行组。
+
+### 文件可设置的范围
+
+选择器按文件顺序取首个匹配项。`source` 使用[全串正则匹配](../configuration/patterns.md)。
+本例第一条匹配以小写 `jdbc` 开头的来源，第二条匹配其余请求。选组使用原请求正文和准备后的类别，
+发生在顶层会话属性生效前。命中后若变量展开失败，查询直接失败，不会改用后面的规则。
+
+各根独立。叶组及其所有祖先都还有 `hardConcurrencyLimit` 名额时直接启动，即使等待队列已满。
+否则每一级都须有 `maxQueued` 余量，语句只在叶组排一次队。硬并发为 0 时语句不能启动，等待上限省略或为 0 时不能排队。
+只有确实需要且允许排队时才要求 [`query_priority`](../configuration/session-usage.md#query_priority) 为正。
+
+例如交互组和批处理组各运行一条，随后交互请求先排队，批处理请求后排队。父组已有两条等待者，
+此时再来一条交互请求会因父组队满被拒。批处理先取完结果并归还时，交互组仍满，后到的批处理先启动。
+
+| `schedulingPolicy` | 父组选合格子组 | 叶组选等待语句 |
+|---|---|---|
+| `fair` | 按取得资格的顺序轮转 | 先到先服务 |
+| `weighted` | 按权重抽取，子组运行数低于自身软并发时大幅提高被选概率 | 按优先级加权抽取 |
+| `weighted_fair` | 优先选择运行份额相对权重份额最低的组 | 高优先级先，同值按入队顺序 |
+| `query_priority` | 比较直接子组本地最高等待优先级，只有后代在等时按 0 比较 | 高优先级先，同值按入队顺序 |
+
+加权策略下，同级子组的 `schedulingWeight` 应全部填写正整数或全部省略，默认 1。
+`softConcurrencyLimit` 默认取本组硬并发，只影响 `weighted` 的抽取权重。
+省略策略时采用 `fair`，但父组为 `query_priority` 时子组会继承该策略，显式指定其他策略会在首次建组时冲突。
+建议只向叶组分流。运行组按实际名称分段共享首次成功的配置，挂接子组后父组不再接受直接提交，
+即使这次子组配置失败也一样。动态名称越多，进程保留的组越多。
+
+预览和启动都会检查所有组，包括选择器未引用的组。以下可选字段写 `null` 等同省略。
+
+| 字段 | 当前行为 |
+|---|---|
+| `softCpuLimit`、`hardCpuLimit`、`hardPhysicalDataScanLimit` | 配置格式与关联字段校验通过后，仍会因尚不支持限额而被拒，诊断标明 `RG-06`。只写 `cpuQuotaPeriod`、`physicalDataScanQuotaPeriod` 不执行配额 |
+| `softMemoryLimit` | 拒绝固定字节数及 100% 以外的比例。与 Trino 484 不同，省略或填 `"100%"` 都**不执行组内存软线** |
+| `jmxExport` | 拒绝 `true`，省略或填 `false` 不导出组统计 |
+
+例如给样例的根组加上 `"softMemoryLimit": "80%"`，诊断会指向 `rootGroups[0].softMemoryLimit`，
+并标明 `RG-07`，启用统计导出也会提示该标识。按需移除 JSON 中未开放的字段，再次预览。
+保留文件模式时，`resource-groups.properties` 中的两个键都必须保留。
+
+### 按查询 ID 排查拒绝
+
+文件模式的准入错误只描述原因，避免把组名里的 SQL 捕获写入错误和日志。
+通过原查询 ID 在有查看权限的详情或 [`system.runtime.queries`](../sql-statements/system-tables.md#systemruntimequeries)
+中查所选路径。详情字段为 `resourceGroupId`，系统表列为 `resource_group_id`。分段数组中的点号可能属于名称，不能把各段拼起来再拆分。
+
+| 终页错误 | 核对内容 |
+|---|---|
+| `QUERY_REJECTED`（31） | 没有匹配的选择器，无路径。检查规则顺序、来源与请求条件 |
+| `GENERIC_INTERNAL_ERROR`（65536），缺少捕获或展开为空段 | 规则已命中但路径生成失败，无路径。检查可选捕获和组模板 |
+| `GENERIC_INTERNAL_ERROR`（65536），已显示路径 | 检查父组是否仍有本地等待者、子组策略是否冲突，或入队时优先级是否非正 |
+| `INVALID_RESOURCE_GROUP`（65561） | 直接提交到了已经挂接子组的组 |
+| `QUERY_QUEUE_FULL`（131074） | 从所选叶组向上检查每一级等待上限。详情仍显示所选叶组，即使满队的是祖先 |
+
+默认模式队满提示 `Too many queued queries for resource group 'global'`。
+文件模式固定提示 `Too many queued queries for the selected resource group`。
+[语句拒绝指标](metrics-migration.md#语句准入拒绝)按原决定计数，不能用同一个错误码推算增量。
+
+## 等待 worker 上线
+
+需要 worker 计算的语句会在规划之前确认可用台数。台数不够时语句等待，不立即失败。在 coordinator 的 `config.properties` 设置以下两个可选项，示例使用默认值。
+
+```properties
+query-manager.required-workers=1
+query-manager.required-workers-max-wait=5m
+```
+
+单个会话可以用[会话属性](../configuration/session.md) `required_workers_count` 和 `required_workers_max_wait_time` 覆盖它们。不想等待时，把最长等待设为 `0s`。
+
+- **报错。** 等满时长仍不够时返回 `GENERIC_INSUFFICIENT_RESOURCES`（131072），并写明要求台数和当时台数。等到之后 worker 又全部离开时返回 `NO_NODES_AVAILABLE`，重新提交即可。
+- **占用名额。** 等待发生在语句获准之后，会占用叶组及每一级祖先的运行名额，也计入 `query.max-run-time`，但不计入规划时间。
+- **不等待的语句。** 普通 EXPLAIN、DDL、会话命令和只改元数据的语句不需要 worker。只查系统表、`information_schema` 或 Iceberg 元数据表的查询只要求 1 台。
+- **对计划的影响。** 优化器按等到时的台数估算代价。集群重启后先到的语句可能只看到 1 台。想让计划至少按几台估算，就把 `query-manager.required-workers` 设为几。
+
+## 本地终止期限
+
+在 coordinator 和 worker 各自的 `config.properties` 中配置。下面是默认值。
+
+```properties
+task.termination-timeout=1m
+```
+
+采用 Trino 时长语法，支持 `ns`、`us`、`ms`、`s`、`m`、`h`、`d`。最小值是 `1ms`，换算到毫秒之前就会拒绝 `0.9ms`。用 `bin/launcher run --etc-dir DIR --print-config` 和启动日志核对各角色的生效值。旧程序可能拒绝显式设置该键，回退前核对对应版本的支持矩阵。
+
+- coordinator 在失败或取消之后限制本地等待。计时从最早胜出的原因开始，已有更早的清理截止点或排空期限就取早。远端清理的重试窗口由 `query.remote-task.max-error-duration` 给出，增加本地等待时间不能延长已开始的远端清理。到点可以归还原许可，未退出的工作由原任务或回收器继续处理。
+- 已成功结算的语句在残余已交接且进入本地清理后才开始计时。超期的本地 GC 不改写成功结果。正常分页、慢客户端产生的背压和单纯的远端等待不触发这项计时。
+- worker 分别观察停止中的 Task 和节点执行。父项只等待同一个子项时，分离只计子项。到点仍未停止的工作记为已分离，排空不再等待该项。原槽和资源仍可被占用，真实退出前不会据超时生成退休或收敛回执。
+
+`query.max-run-time` 仍决定语句的执行期限，默认 `100d`。`query.client.timeout` 仍限制客户端空闲时间。缩短本地终止期限不会让正常查询更早超时，也不会强制停止线程或撤回已交接的外部操作。出现分离时按[指标与原查询日志](metrics-migration.md#按查询定位)核对实际影响。
+
+## 内部连接与文件描述符
+
+Data 和 Control 使用各自的监听与运行时。连接绑定到准确的进程、端点、方向和通信类别。
+握手和首个认证请求受原期限保护。长订阅与短观察分开拨号，同代并发拨号共享结果。
+每个实际参与的 worker 进程使用独立的状态订阅。coordinator 对每个 worker 进程固定使用
+4 条连接承载长订阅，轮流分配，不限制每条连接上的订阅数。断开其中一条约影响四分之一的订阅，
+它们会自动重连。估算文件描述符及认证开销时，还要计入连接换代时新旧连接的重叠。
+读取最终 Task 信息和参与的运行时过滤器信息走短观察连接。
+
+FE 打开状态流最多等 5 秒。开流后，每次等下一帧最多 5 秒，写者处理上一帧所用的时间不计入静默。
+超时后从已应用的书签续接。状态订阅的连续失败窗口由 `query.remote-task.max-error-duration` 设置。
+读取查询结果时，断连、超时或暂时不可用会重取同一段，用同一个窗口判断何时放弃。读取超时后换一条连接再试。
+建议 BE 的 `task.client.timeout` 明显长于这个窗口，默认是两倍。两端独立计时，放弃顺序取决于各自观察到的进展。
+
+HTTP/2 保活间隔和超时固定为各 20 秒。间隔与超时之和需要小于
+`query.remote-task.max-error-duration`，坏连接才能在 coordinator 放弃查询之前断开并重连。
+把该参数调到 40 秒以下时，连接失联可能来不及恢复，查询会失败。
+BE 检测到断网后才开始计算无订阅时间。
+同一连接的其他查询、连接 PING 和已替换订阅的迟到退出都不能刷新这次参与的活性。
+对通过身份和授权核对的访问，worker 记录到达时间。即使更新随后被拒绝，该次访问仍计入。
+排队本身不延长期限。检查放弃前，worker 先处理本轮已收到的恢复订阅。
+连接、流和实际响应数据各自保留到退出。部署同版角色即可获得 Root 支持，放置仍核对身份、
+版本和目录清单。准备线程数、Root 存储及消息设置由实际使用方管理。
+
+部署者按峰值并发、长期订阅、连接换代、目录和存储文件的实际使用设置进程 `RLIMIT_NOFILE`。
+服务不提高或预留描述符，也不再按角色核对固定启动下限。监听遇到 `EMFILE` 或 `ENFILE` 后
+等待 100 ms 再尝试接受连接，关闭可以打断等待。核对进程和系统的打开文件数以及各连接的
+实际寿命，释放占用后用新连接验证恢复。已失败的发起请求仍按原期限和结果处理。
+
+## 内部通信入口容量与观测
+
+每个抓取目标由 `novarocks_node_info{role="coordinator"}` 或
+`novarocks_node_info{role="worker"}` 提供本地角色，样本值为 1。共同的测量使用同一指标族。
+可按抓取目标的 `job,instance` 关联角色并保留各端的原始样本。
+
+```promql
+novarocks_rpc_lane_streams{direction="outgoing",dimension="used"}
+  * on (job, instance) group_left(role) novarocks_node_info
+```
+
+coordinator 的 `novarocks_worker_registrations` 计全部已登记 Control 地址，
+`novarocks_eligible_workers` 单独报告可放置数。按 [指标迁移表](metrics-migration.md) 更新抓取、告警和仪表盘查询。
+
+在 worker 管理端口读取 `/metrics` 或 `/metrics?type=json`。创建或更新变慢时，按请求经过的阶段排查。
+
+1. 在 **RPC 入口**查看 `novarocks_rpc_lane_streams` 的 `incoming` 方向和
+   `novarocks_rpc_ingress_slots{class,phase,dimension}` 中的 `control`、`exchange_control` 和 `root_result`。
+   对照 `novarocks_rpc_ingress_last_progress_unixtime_seconds`、`novarocks_rpc_ingress_rejections_total`、
+   `novarocks_rpc_async_first_poll_lag_seconds` 与 `novarocks_rpc_blocking_queue_wait_seconds`，
+   区分入口期限、报文超限、首次调度和阻塞作业等待。`novarocks_rpc_response_backings` 分开统计响应体和底层 DATA 引用。
+   `novarocks_rpc_data_jobs` 记录占用位置的数据作业，`novarocks_rpc_data_job_events_total` 的 `full` 只针对
+   [受数据作业限制的方法](../configuration/roles.md#配置-worker)。Task 创建和更新不受这项限制。
+2. 排查**节点执行队列**时，先确认 `novarocks_worker_node_snapshot_available=1`，再查看 `novarocks_worker_node_resources{resource}`。
+   `queued_messages`、`queued_body_bytes` 汇总各节点执行队列内的消息数和正文字节数。
+   `oldest_message_millis` 是最老消息已等待的毫秒数，`oldest_update_millis` 是耗时最长的在途更新已用的毫秒数。
+   对照 `requests`、`node_executions`、`active_tasks`、`preparing_tasks` 和 `preparing_bytes` 判断影响范围。
+   这些读数只供诊断，队列积压不会触发创建或更新回忙。
+3. 排查 **Task 准备**时，先确认 `novarocks_task_preparation_snapshot_available=1`，再查看
+   `novarocks_task_preparation{resource,dimension}`。在 `dimension="used"` 下，
+   `waiting` 和 `queued_positions` 都是排队数，`oldest_wait_millis` 是队首等待的毫秒数。
+   比较 `workers` 的 `used` 和 `limit`，判断[准备线程](../configuration/runtime-keys.md#novarocksruntimetask-preparation-max-workers)是否全部忙碌。
+   `positions`、`bytes` 包含排队、正在准备和准备失败后仍在回滚的工作。取消尚在排队的准备会立即归还位置和字节。
+   `withdrawn` 和 `exited` 使用 `dimension="total"`，分别记录累计撤回数和退出数。
+
+**等待清理时**，按[分离工作](metrics-migration.md#查询停止后仍在运行的工作)核对仍在运行的工作。
+`novarocks_execution_quiescence{resource}` 分列执行活动与节点、Root 记录，
+`novarocks_root_ownership{resource}` 观察通道与实际持有的引用。Task 终态和节点记录数都不能证明作业已退出。
+有 DEBUG 日志时，按同一 Task 核对 `Task drivers stopped`、`Task execution retired` 和
+`Task execution job exited`，分别判断 Driver 组是否停止、资源是否退休和执行作业是否退出。
+节点写者失效时，按节点身份查看 ERROR 日志中的未退出作业数和受影响 Task 的阶段。
+
+`novarocks_protocol_retention{owner,resource}` 按来源显示保留的协议记录。
+
+- `node_execution` 的 `compact_node_executions` 统计已退休资源的节点记录，`decided_task_records` 统计其中的 Task 记录。
+  `failed_custodians` 统计写者失效的节点执行，可能与前者重叠。
+- `control` 的 `directory_records` 与 `coordinator_fences` 分别统计控制目录记录和协调者围栏。
+- `inbound` 统计入站授权与关闭记录。
+
+`metadata_bytes_estimate` 估算上述记录的内联结构大小，未覆盖间接引用、容器节点和分配器开销。
+`indirect_backing_bytes_available=0` 表示间接存储字节数未知。估算溢出时
+`metadata_bytes_estimate_available=0` 并省略对应值。估算值不代表进程驻留量，也不决定准入或提前淘汰。
+按 `novarocks_protocol_retention_snapshot_available{owner}` 检查各来源是否可用。
+各类快照独立采集，缺失时应保留未知状态，避免沿用上次读数或补零。
+
+`novarocks_saturation_source_available` 对尚未接入此读数面的 Exchange slot
+与内存账本报告 unavailable（值为零），不能把它解释成这些资源空闲。
+
+## 内存分配归属与残留诊断
+
+每个 worker 的 management 端口导出本进程的内存读数。Server 全局 allocator 记录不同尺寸的请求。Work 裁决使用原资金和实际交付的承诺，query 和 residual 读数是独立的物理字节采样。普通小对象可能进入进程盲区。
+
+| 指标 | 口径与有界标签 |
+|---|---|
+| `novarocks_process_counted_live_bytes{band}` | small/tagged 的存活请求字节。tagged 含 8 B token，普通混合扩容含 24 B 尾部。 |
+| `novarocks_process_counted_operations_total{band,kind}` | alloc/dealloc/realloc/failure 事件，跨段是一次 realloc |
+| `novarocks_process_counted_requested_bytes_total{band,flow}` | 请求字节流量；含完整块跨段迁移，不是只有 process delta |
+| `novarocks_memory_attributed_bytes{band,class}` | tagged/r1_small × query/residual/service 的 signed 独立事实采样 |
+| `novarocks_memory_unattributed_bytes` | 无有效 owner 的 tagged 请求 |
+| `novarocks_memory_ledger_blind_spot_bytes` | small 进程请求减 R1 small；普通环境小对象无查询来源 |
+| `novarocks_memory_attribution_reconcile_bytes` | tagged 进程请求减全部 tagged lane（含 unattributed） |
+| `novarocks_memory_lane_records{class,production}` | 四类责任 × producing/sealed/stopped 的记录数 |
+| `novarocks_memory_lane_record_capacity`, `_high_water`, `novarocks_memory_lane_records_draining` | 固定记录容量、采样扫描前缀与待回收数 |
+| `novarocks_memory_lane_record_segment_requested_bytes`, `novarocks_memory_observation_metadata_bytes` | segment 请求 backing 与本 authority 观测控制估计；不等于 resident，不加入 S1 的资金 C |
+| `novarocks_memory_batch_threshold_bytes`, `_pinned_slots`, `_slot_balance_estimate_bytes` | Q=1 MiB、独立采样 pins 与 Q×pins，排除在途项 |
+| `novarocks_memory_attribution_faults_total{kind}` | 七类固定故障计数；观测不拒绝 SQL |
+| `novarocks_memory_attribution_sample_unixtime_seconds`, `_sequence_sum` | 采样时间与独立序号的 wrapping sum；不是一致快照或结清收据 |
+
+`band`、`class`、`production`、`kind`、`flow` 均为固定枚举，不增加 query/account/origin 标签。纯 small 路径不读 TLS，≥512 B 请求的尾部保存下标/代次；free 按原来源扣回。R1 allocator-api 零尺寸没有物理事实，tagged 与 R1 small 对同一块只发布一份。
+
+作用域完成后每槽余额 <Q，但在途分配无先验上界，Q×sampled pins 不能证明瞬时物理峰值或已结清。signed 盲区/对账可以暂时为负，不能 clamp 为零；孤立的对账非零也不能判为缺陷。停止 lane 生产仍保留执行中 Query；真正 Work teardown 才转 Residual。U=ΣC_query 不包含来源诊断，root C/N 不因重分类下降，真实释放和闲置授权归还另计。RSS/cgroup/jemalloc 读数保持独立，不能和请求/责任事实相加。
+
+以下 Prometheus 规则是故障提示示例，阈值与路由由部署 owner 决定；先按 instance 看原值、采样进展和退出证据。残留增长只记诊断，不能据此自动 kill 已退出查询。
+
+```yaml
+groups:
+  - name: novarocks-memory-attribution
+    rules:
+      - alert: NovaRocksResidualMemoryGrowth
+        expr: increase(novarocks_memory_attribution_faults_total{kind="residual_growth"}[5m]) > 0
+        for: 1m
+        labels:
+          severity: warning
+        annotations:
+          summary: "Residual allocation growth on {{ $labels.instance }}"
+      - alert: NovaRocksAttributionCoverageFailure
+        expr: increase(novarocks_memory_attribution_faults_total{kind=~"binding_failure|record_exhaustion|generation_exhaustion|scope_refusal"}[5m]) > 0
+        labels:
+          severity: warning
+        annotations:
+          summary: "Allocation attribution coverage degraded on {{ $labels.instance }}"
+      - alert: NovaRocksAttributionLifetimeFault
+        expr: increase(novarocks_memory_attribution_faults_total{kind=~"orphan|reclaim_nonzero"}[5m]) > 0
+        labels:
+          severity: critical
+        annotations:
+          summary: "Allocation attribution lifetime fault on {{ $labels.instance }}"
+```
+
+unsafe 的地址、别名和生命周期要求继续由模型/Miri 与静态复核承担；指标可读、分布式场景通过或 smoke 不代替它们。当前阶段仅维护功能与数据正确性，旧内存测量入口已退出，不作 Linux 性能达标结论。详见 [memory 核心边界](../../developer-guide/development/memory-boundary.md) 与 [memory tests](../../../../../novarocks/resource/memory/tests/README.md)。
+
+[由角色配置复算节点池](../deployment/sizing.md)包含单机共享与四机部署的输入、预检和指标。
+
+## 按拒绝原因复核内存
+
+先留终页原文、查询 ID、节点 UUID 和时间窗。每次只沿一类原因查，避免因同名错误直接提高单条查询预算。
+
+| 看到的证据 | 先查什么 | 如何确认恢复 |
+| --- | --- | --- |
+| 131079，`Query exceeded per-node memory limit` | 单个 BE 上同一查询的 Task 合计。对照部署值、语句覆盖、Allocated、Delta 和 Top Consumers | 撤销低限额，在相同输入上复核结果，观察其他查询是否正常。已[实跑等值 Join](../performance/join-memory.md) |
+| 131079，`Worker process reached its memory limit` | 同机所有负载、进程界限和回收后的驻留量。即便单查询还没触顶也可能被选中 | 先减轻同机压力，复查驻留、回收与保护次数。参见[进程保护场景](../../../../../tests/system-test-runner/src/scenarios/execution_failure/process_memory.rs) |
+| 131073，`EXCEEDED_GLOBAL_MEMORY_LIMIT` | 比较同一查询跨 BE 的用户、总量两条线。核对 FE 部署和语句覆盖，保留错误所指的具体项 | 在原并发和原投影复核两条总量与结果 |
+| 131076，`CLUSTER_OUT_OF_MEMORY` | 查 FE 看到的 Worker 报告时间、满池与有效容量，以及并发查询消耗 | 节点报告齐全、压力解除且原工作负载能推进。与上一行分别见[集群限额与压力场景](../../../../../tests/system-test-runner/src/scenarios/execution_failure/cluster_memory.rs) |
+
+后三类据现有实现和原生场景说明，本轮没有主动触发。错误信息不足时按原 ID 查阶段、任务、进程和同窗监控，暂不确定责任层。
+
+## Worker 内存配置
+
+Worker 用进程内存上界 P 解释 `memory.heap-headroom-per-node` 与
+`query.max-memory-per-node` 的百分比。两项默认各为 P 的 30%，节点池默认容量为
+P 的 70%。两项也支持固定字节数。配置文件缓存后，节点池容量为 P 减去 headroom 和缓存预算。单查询上限须为正且不能超过节点池容量。
+coordinator 保留进程内存观测，并以条数和最小寿命约束查询历史。节点查询限制由 Worker 执行。FE 请省略 `query.max-memory-per-node`，显式填写会被拒绝，见[按角色预检](../configuration/lookup.md#声明角色和允许设置的角色)。
+
+内存监控改用池容量、已计、残留和 Query 汇总指标，旧 Work 与结清指标的对照见
+[指标迁移](metrics-migration.md#worker-池指标迁移)。会话属性 `query_max_memory_per_node` 可降低本条语句在每个 Worker 上的上限。
+同一节点内，属于同一 QueryId 的 Task 共用这个上限。越限返回
+`EXCEEDED_LOCAL_MEMORY_LIMIT`，客户端可从错误的 `Top Consumers` 和查询详情中核对 stage。
+见 [ADR-0318](../../../../adr/ADR-0318-account-worker-memory-by-trino-query-hierarchy.md)。
+
+Worker 为接管 Task、重连后补发状态和处理晚到请求保留控制记录。这些记录及其索引由进程预留的
+headroom 覆盖，不计入单查询上限，也不单列在 `Top Consumers` 中。Task 很多时，即使查询已计内存
+没有明显增长，池外用量也可能压低有效池容量。排查时同时查看下方的进程压力指标。
+执行数据和输出缓冲仍按原归属计入查询。见 [ADR-0373](../../../../adr/ADR-0373-cover-worker-task-control-metadata-with-process-headroom.md)。
+
+在 Worker 的 `config.properties` 中设置 `task.max-local-exchange-buffer-size=128MB` 可使用默认水位。
+每个本地交换实例按排队批次的 Arrow 存储估算和队列项大小统计留存，所有分区共用一份水位。
+Handoff 的多个消费者从同一队列领取整批，UNION ALL 与 Writer 的各条汇聚队列独立计量。
+已获准的批次可完整入队，因此并发生产或单个大批次可能暂时越过水位。
+出队后消费者仍可持有数据，判断查询内存压力时要检查实际分配。
+
+## Worker 压力与进程保护
+
+FE、BE 按配对版本整体切换。上面的池容量是布局预算 B。
+`novarocks_memory_layout_bytes{component="pool"}` 报 B，
+`novarocks_memory_pool_capacity_bytes` 报有效容量 E。每份 Worker 报告按本份的已计与 E 判满。
+E 可降至零。池满时仍在增长且已用完小额保证的 Task 可以停放，已接数据和收尾仍能推进。
+原查询上限不随 E 改写。
+
+Worker 每 100 ms 检查一次。jemalloc 活跃页扣除估算查询实占和预算内缓存标记量后，
+超出 headroom 的部分等量缩池。相邻两次都恢复才扩池。驻留量达到 P 的 90% 时先回收，
+回收成功后新驻留量仍达到 P 时可中止本机估算实占最大的合格查询。连续提交至少相隔 500 ms。
+`EXCEEDED_LOCAL_MEMORY_LIMIT`（131079）也可能来自进程保护，查看
+`Worker process reached its memory limit`、进程上界与回收后驻留量。
+进程保护与 FE 仲裁可能分别选中不同查询。等待、发起、首因获准和真实释放分开计数。
+
+Linux 默认构建让同一 jemalloc 接管可绑定的普通 C 分配。升级前分别保存 FE、BE 的
+`_RJEM_MALLOC_CONF` 和 `MALLOC_CONF` 原值与未设置状态，检查服务管理器、容器及启动脚本是否已设置后者。
+先处理冲突，将原前缀键中需要保留的配置迁移到 `MALLOC_CONF`，逐角色重启并核对
+`process allocator configured` 日志里的实际衰减参数、后台线程及统计。回退时恢复两端原程序和两键原状，
+重新核对日志。macOS 仍用 `_RJEM_MALLOC_CONF`。System 诊断构建不提供 jemalloc 校正、回收或进程保护。
+
+绑定到同一堆的 C 分配进入进程统计，未必有 Rust 查询归属。RSS、cgroup 匿名页另作诊断。
+独立堆、直接映射和采样间突增仍可能引起系统 OOM。参见 [ADR-0345](../../../../adr/ADR-0345-park-growing-tasks-and-protect-the-worker-process.md)。
+
+## 集群查询内存
+
+只在 coordinator 的 `config.properties` 配置以下属性。Worker 保留原有节点上限和头部预留。
+
+| 属性 | 默认值 | 行为 |
+| --- | --- | --- |
+| `query.max-memory` | `20GB` | 整个逻辑查询的用户内存上限 |
+| `query.max-total-memory` | 用户上限的两倍，默认 `40GB` | 部署值不能低于用户上限，目前没有可撤销内存 |
+| `query.low-memory-killer.policy` | `total-reservation-on-blocked-nodes` | 默认按满池节点合计，`total-reservation` 按所有可用节点合计。忽略大小写，拒绝 `none` |
+
+两项上限使用绝对 DataSize。隐藏会话属性 `query_max_memory` 与 `query_max_total_memory` 可以独立降低限制。每项按语句取部署值与会话值中的较小者，RESET 恢复部署基线。越限返回 `EXCEEDED_GLOBAL_MEMORY_LIMIT`（131073），先检查用户上限。新越限请求获准的这一轮跳过压力选择。新报告的满池有可终止的正占用时，协调者才按策略选一个查询，压力失败为 `CLUSTER_OUT_OF_MEMORY`（131076）。
+
+协调者每秒汇总当前活跃及排空中 Worker 的完整池报告，单次 Control 读取从建连到最终状态共用 10 秒。双方的 `novarocks.properties` 使用 `novarocks.runtime.internal-communication-ingress.control-response-max-bytes`，默认 64 MiB。2048 B 仍然合法，但高并发时完整报告可能超出双方上限中的较小值。按峰值并发实测核心报告编码长度，检查两端限制和 `novarocks_cluster_memory_missing_members`。超限会记录实际和允许字节数。进程保护诊断只在本机保留，完整报告超限时整份缺测。
+
+持续缺测会低估全局占用。最近失败的节点不参与越限和排名，最后成功读数仍可用于等待上一压力目标释放。业务压力失败后仍有正占用，超过 60 秒记疑似泄漏。该诊断不会退款，也不会自行触发下一次终止。详见 [ADR-0341](../../../../adr/ADR-0341-arbitrate-cluster-memory-on-the-original-query.md)。
+
+## Worker 文件缓存
+
+在每个需要复用文件范围的 Worker 的 `novarocks.properties` 中填写非负整数字节数。下例为本节点预留 64 MiB。
+
+```properties
+novarocks.runtime.cache.page-cache-capacity=67108864
+```
+
+未配置或填 `0` 时关闭。原有正数直接按字节解释。若 P 为 10 GiB，headroom 为 3 GiB，缓存预算为 1 GiB，则节点池可用 6 GiB。单查询上限为 6 GiB 时可启动，超过 6 GiB 时拒绝。正容量还要求启动时取得独立的分配观察。重启后缓存为空。
+
+仅设置 SQL 属性的部署若要继续缓存，先按上述方式为 Worker 配置正容量。两项会话权限默认开启，只能在已有读取路径允许的范围内生效。下面的设置保留缓存命中并禁止填充新条目。
+
+```sql
+SET SESSION novarocks_enable_populate_datacache = false;
+```
+
+同时设置 `novarocks_enable_scan_datacache = false` 可绕过已有条目。用 `RESET SESSION` 分别恢复默认权限。回退时同步恢复匹配版本的配置。参见 [ADR-0336](../../../../adr/ADR-0336-worker-file-cache-budget-and-ownership.md) 和[文件缓存指标](metrics-migration.md#worker-文件缓存指标)。
+
+## Root 保留与大快照
+
+coordinator 按需投影并保留快照批次，记录实际在用字节和峰值。列举大量名称时同时检查
+计划、报文长度和实际内存。客户端分页只能减慢后续拉取，无法缩小已构造的快照。
+
+每个 worker 上的 Root 和远端交换分别使用 `sink.max-buffer-size` 作为输出水位，默认 32 MiB。
+Root 按未确认段的实际容量累计。达到水位时暂停新输入和下一段，已有输入可交出首段。
+末页发布后，Root Task 即可成功退出，无须等待 FE 确认末页。
+节点继续保管通道，FE 可以读取并确认结果。收到确认后，队列扣除已确认前缀。发送方还持有的引用继续占用实际内存，直到最后一个引用释放。
+节点释放也不等在途响应。响应写完前仍占用原查询的内存，可用 `novarocks_root_ownership{resource="deliveries"}` 观察。
+输入、编码和在建段计入原 Task 的内存。单段正文仍受协议的 1 MiB 限制。
+
+大名称列举和取消演练使用相同的 worker 配置，核对 257 个名称共 16777217 字节的完整结果、取消与实际退出。

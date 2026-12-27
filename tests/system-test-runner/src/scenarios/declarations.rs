@@ -21,8 +21,7 @@
 use crate::scenario::ScenarioEnv;
 use crate::scenario::ScenarioHeavyReason;
 
-pub(super) const PAIMON_SUSPENDED: &str =
-    "Paimon provider is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14";
+pub(super) const PAIMON_SUSPENDED: &str = "Paimon connector is suspended until paimon-rust and its readers support Arrow 60 and zstd 0.14";
 
 pub(super) const PRIVATE_REST: ScenarioHeavyReason = ScenarioHeavyReason {
     reason: "fixture",
@@ -34,14 +33,14 @@ pub(super) const PRIVATE_REST_SPARK: ScenarioHeavyReason = ScenarioHeavyReason {
     detail: "Requires private Docker REST, object store and Spark to generate and verify deterministic data within the invocation.",
 };
 
-pub(super) const PROVIDER_FIXTURE: ScenarioHeavyReason = ScenarioHeavyReason {
+pub(super) const CONNECTOR_FIXTURE: ScenarioHeavyReason = ScenarioHeavyReason {
     reason: "fixture",
-    detail: "Requires an isolated Docker provider fixture or an explicitly supplied external catalog fixture.",
+    detail: "Requires an isolated Docker connector fixture or an explicitly supplied external catalog fixture.",
 };
 
 pub(super) const PREPARED_DATASET: ScenarioHeavyReason = ScenarioHeavyReason {
     reason: "dataset",
-    detail: "Requires an explicitly prepared provider dataset or independently generated oracle receipt.",
+    detail: "Requires an explicitly prepared connector dataset or independently generated oracle receipt.",
 };
 
 pub(super) const EXPLICIT_DISTRIBUTED: ScenarioHeavyReason = ScenarioHeavyReason {

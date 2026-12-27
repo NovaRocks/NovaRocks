@@ -19,47 +19,45 @@
 
 use std::{fmt, sync::Arc};
 
-use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderBindingKey, ConnectorProviderId,
-};
+use novarocks_connector_types::{CatalogName, ConnectorName, LocalConnectorBindingKey};
 use uuid::Uuid;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogCreateCommand {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub display_name: String,
-    /// Exact USING connector. None exists until the legacy CREATE entry retires.
-    pub connector_name: Option<String>,
+    /// Exact connector from USING.
+    pub connector_name: String,
     pub properties: Vec<(String, String)>,
     pub if_not_exists: bool,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogDropCommand {
-    pub instance_id: ConnectorInstanceId,
+    pub catalog_name: CatalogName,
     pub if_exists: bool,
 }
 
 /// The exact identity that query/runtime consumers may admit.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogRuntimeObservation {
-    pub attachment_id: Uuid,
-    pub instance_id: ConnectorInstanceId,
-    pub provider_id: ConnectorProviderId,
+    pub source_entry_id: Uuid,
+    pub catalog_name: CatalogName,
+    pub connector_name: ConnectorName,
     pub generation: u64,
 }
 
 /// One immutable read of a locally admitted runtime and the exact logical
 /// configuration whose successful installation published that generation.
-/// This fact grants no Provider I/O, generation lease or mutation permission.
+/// This fact grants no Connector I/O, generation lease or mutation permission.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogConfigurationObservation {
     pub runtime: CatalogRuntimeObservation,
     pub control_runtime_id: novarocks_connector_types::ConnectorControlRuntimeId,
     pub configuration: Arc<crate::CatalogLogicalConfig>,
     pub session_defaults: Arc<novarocks_connector_api::connector::ConnectorSessionDefaults>,
-    /// The locally installed provider binding verified in this observation.
-    pub binding_key: ConnectorProviderBindingKey,
+    /// The locally installed connector binding verified in this observation.
+    pub binding_key: LocalConnectorBindingKey,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -72,19 +70,19 @@ pub enum CatalogConfigurationAdmission {
 impl CatalogConfigurationAdmission {
     pub fn require_ready(
         self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<CatalogConfigurationObservation, CatalogApplicationError> {
         match self {
             Self::Ready(observation) => Ok(observation),
             Self::Absent => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::NotFound,
-                format!("unknown catalog `{}`", instance_id.as_str()),
+                format!("unknown catalog `{}`", catalog_name.as_str()),
             )),
             Self::Unavailable { reason } => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 format!(
                     "catalog `{}` is unavailable on this coordinator: {reason}",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             )),
         }
@@ -101,19 +99,19 @@ pub enum CatalogAdmission {
 impl CatalogAdmission {
     pub fn require_ready(
         self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<CatalogRuntimeObservation, CatalogApplicationError> {
         match self {
             Self::Ready(observation) => Ok(observation),
             Self::Absent => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::NotFound,
-                format!("unknown catalog `{}`", instance_id.as_str()),
+                format!("unknown catalog `{}`", catalog_name.as_str()),
             )),
             Self::Unavailable { reason } => Err(CatalogApplicationError::new(
                 CatalogApplicationErrorKind::Unavailable,
                 format!(
                     "catalog `{}` is unavailable on this coordinator: {reason}",
-                    instance_id.as_str()
+                    catalog_name.as_str()
                 ),
             )),
         }
@@ -208,313 +206,19 @@ impl novarocks_failure_types::FailureProjection for CatalogApplicationError {
     }
 }
 
-/// Built-in system names never enter external catalog mutation admission.
-/// These pure checks are reused before process admission and by the domain
-/// mutation author, so source mode or malformed properties cannot hide them.
-pub fn validate_catalog_create_name(
-    instance: &novarocks_connector_types::ConnectorInstanceId,
-) -> Result<(), CatalogApplicationError> {
-    if instance
-        .as_str()
-        .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
-    {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::AlreadyExists,
-            "the built-in system catalog already exists",
-        ));
-    }
-    Ok(())
-}
-pub fn validate_catalog_drop_name(
-    instance: &novarocks_connector_types::ConnectorInstanceId,
-) -> Result<(), CatalogApplicationError> {
-    if instance
-        .as_str()
-        .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
-    {
-        return Err(CatalogApplicationError::new(
-            CatalogApplicationErrorKind::UnsupportedOperation,
-            "the built-in system catalog is read-only",
-        ));
-    }
-    Ok(())
+pub(crate) fn builtin(name: &novarocks_connector_types::CatalogName) -> bool {
+    use novarocks_catalog_types::naming::{DEFAULT_CATALOG, SYSTEM_CATALOG};
+    [DEFAULT_CATALOG, SYSTEM_CATALOG]
+        .iter()
+        .any(|builtin| name.as_str().eq_ignore_ascii_case(builtin))
 }
 
-/// Durable local desired-state effects, distinct from external lake publication.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub enum CatalogMutationCommitted {
-    Created(crate::CatalogAttachmentVersioned),
-    Deleted(crate::CatalogAttachmentVersioned),
-}
-/// Stable domain receiving installed in the original Action before its F.
-/// This receipt grants no transaction, execution resource or deletion authority.
-#[derive(Default)]
-pub struct CatalogMutationReceipt {
-    state: std::sync::Mutex<CatalogMutationState>,
-}
-#[derive(Default)]
-struct CatalogMutationState {
-    input: Option<CatalogMutationInput>,
-    durable: Option<novarocks_state_store::CommitReceipt>,
-    confirmed: Option<CatalogMutationCommitted>,
-    observation: Option<novarocks_state_store::CommitObservation>,
-    commit_failure: Option<novarocks_failure_types::SharedFailureCause>,
-    memory_committed: bool,
-}
-#[derive(Eq, PartialEq)]
-enum CatalogMutationInput {
-    Create(crate::CatalogAttachment),
-    Drop(crate::CatalogAttachmentVersioned),
-}
-impl CatalogMutationReceipt {
-    pub fn committed(&self) -> Option<CatalogMutationCommitted> {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .confirmed
-            .clone()
-    }
-    /// Durable receipt precedes the fallible authoritative matching read.
-    pub fn durable_commit_receipt(&self) -> Option<novarocks_state_store::CommitReceipt> {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .durable
-            .clone()
-    }
-    pub fn has_committed_effect(&self) -> bool {
-        let state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        state.memory_committed || state.durable.is_some() || state.confirmed.is_some()
-    }
-
-    pub(crate) fn record_memory_commit(&self) {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .memory_committed = true;
-    }
-    /// The same issued attempt may remain retained after its effect is known.
-    /// Presence is not, by itself, an Unknown business verdict or actual exit.
-    pub fn commit_observation(&self) -> Option<novarocks_state_store::CommitObservation> {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .observation
-            .clone()
-    }
-    pub fn commit_failure(&self) -> Option<novarocks_failure_types::SharedFailureCause> {
-        self.state
-            .lock()
-            .unwrap_or_else(|p| p.into_inner())
-            .commit_failure
-            .clone()
-    }
-    pub fn requested_create(&self) -> Option<crate::CatalogAttachment> {
-        match &self.state.lock().unwrap_or_else(|p| p.into_inner()).input {
-            Some(CatalogMutationInput::Create(input)) => Some(input.clone()),
-            _ => None,
-        }
-    }
-    pub fn requested_drop(&self) -> Option<crate::CatalogAttachmentVersioned> {
-        match &self.state.lock().unwrap_or_else(|p| p.into_inner()).input {
-            Some(CatalogMutationInput::Drop(input)) => Some(input.clone()),
-            _ => None,
-        }
-    }
-    pub(crate) fn begin_create(
-        &self,
-        input: &crate::CatalogAttachment,
-    ) -> Result<(), CatalogApplicationError> {
-        self.bind_input(CatalogMutationInput::Create(input.clone()))
-    }
-    pub(crate) fn begin_drop(
-        &self,
-        input: &crate::CatalogAttachmentVersioned,
-    ) -> Result<(), CatalogApplicationError> {
-        self.bind_input(CatalogMutationInput::Drop(input.clone()))
-    }
-    fn bind_input(&self, input: CatalogMutationInput) -> Result<(), CatalogApplicationError> {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.input.is_some() {
-            return Err(receiving_conflict(
-                "catalog mutation receiving is already bound",
-            ));
-        }
-        state.input = Some(input);
-        Ok(())
-    }
-    pub(crate) fn record_committed(
-        &self,
-        receipt: &novarocks_state_store::CommitReceipt,
-    ) -> Result<(), CatalogApplicationError> {
-        let receipt = receipt.clone();
-        let retired = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.input.is_none()
-                || state.durable.as_ref().is_some_and(|old| old != &receipt)
-                || state
-                    .observation
-                    .as_ref()
-                    .is_some_and(|old| old.id() != receipt.attempt)
-            {
-                return Err(receiving_conflict(
-                    "catalog durable receipt differs from its original input or attempt",
-                ));
-            }
-            if state.durable.is_none() {
-                state.durable = Some(receipt);
-            }
-            // A real terminal verdict releases this receiver's observation,
-            // while the original commit cause remains available diagnostically.
-            state.observation.take()
-        };
-        drop(retired);
-        Ok(())
-    }
-
-    pub(crate) fn record_unknown(
-        &self,
-        observation: &novarocks_state_store::CommitObservation,
-        failure: &novarocks_failure_types::SharedFailureCause,
-    ) -> Result<(), CatalogApplicationError> {
-        let observation = observation.clone();
-        let failure = failure.clone();
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        if state.input.is_none()
-            || state.durable.is_some()
-            || state.confirmed.is_some()
-            || state
-                .observation
-                .as_ref()
-                .is_some_and(|old| old.id() != observation.id())
-        {
-            return Err(receiving_conflict(
-                "catalog uncertain receipt differs from its original attempt",
-            ));
-        }
-        if state.observation.is_none() {
-            state.observation = Some(observation);
-        }
-        if state.commit_failure.is_none() {
-            state.commit_failure = Some(failure);
-        }
-        Ok(())
-    }
-    pub(crate) fn record_not_committed(
-        &self,
-        observation: &novarocks_state_store::CommitObservation,
-    ) -> Result<(), CatalogApplicationError> {
-        if observation.publication_state().map_err(|error| {
-            CatalogApplicationError::from_domain(CatalogApplicationErrorKind::Internal, error)
-        })? != novarocks_state_store::CommitObservationState::Terminal(
-            novarocks_state_store::AttemptOutcome::NotCommitted,
-        ) {
-            return Err(receiving_conflict(
-                "catalog observation has no actual NotCommitted proof",
-            ));
-        }
-        let retired = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.durable.is_some()
-                || state.confirmed.is_some()
-                || !state
-                    .observation
-                    .as_ref()
-                    .is_some_and(|old| old.id() == observation.id())
-            {
-                return Err(receiving_conflict(
-                    "catalog uncommitted verdict differs from its original attempt",
-                ));
-            }
-            state.observation.take()
-        };
-        // Slot destruction may re-enter its original owner. The first commit
-        // cause stays diagnostic across proven-uncommitted replay attempts.
-        drop(retired);
-        Ok(())
-    }
-    pub(crate) fn confirm_created(
-        &self,
-        created: &crate::CatalogAttachmentVersioned,
-    ) -> Result<(), CatalogApplicationError> {
-        self.confirm(CatalogMutationCommitted::Created(created.clone()))
-    }
-    pub(crate) fn confirm_deleted(
-        &self,
-        expected: &crate::CatalogAttachmentVersioned,
-    ) -> Result<(), CatalogApplicationError> {
-        self.confirm(CatalogMutationCommitted::Deleted(expected.clone()))
-    }
-    fn confirm(&self, value: CatalogMutationCommitted) -> Result<(), CatalogApplicationError> {
-        let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-        let matches = match (&state.input, &value) {
-            (
-                Some(CatalogMutationInput::Create(input)),
-                CatalogMutationCommitted::Created(created),
-            ) => input == &created.attachment,
-            (
-                Some(CatalogMutationInput::Drop(input)),
-                CatalogMutationCommitted::Deleted(deleted),
-            ) => input == deleted,
-            _ => false,
-        };
-        if !matches || state.confirmed.as_ref().is_some_and(|old| old != &value) {
-            return Err(receiving_conflict(
-                "catalog confirmed effect differs from its original input",
-            ));
-        }
-        if state.confirmed.is_none() {
-            state.confirmed = Some(value);
-        }
-        Ok(())
-    }
-}
-impl novarocks_state_store_runtime::StateStoreRunReceiving for CatalogMutationReceipt {
-    fn receive_attempt(
-        &self,
-        observation: &novarocks_state_store::CommitObservation,
-    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
-        use novarocks_state_store::{AttemptOutcome, CommitObservationState};
-        let incoming = observation.clone();
-        let retired = {
-            let mut state = self.state.lock().unwrap_or_else(|p| p.into_inner());
-            if state.input.is_none() || state.durable.is_some() || state.confirmed.is_some() {
-                return Err(novarocks_failure_types::SharedFailureCause::new(
-                    receiving_conflict("catalog attempt receiving has no active original input"),
-                ));
-            }
-            if let Some(current) = state.observation.as_ref() {
-                if current.id() == incoming.id() {
-                    return Ok(());
-                }
-                let actual = current
-                    .publication_state()
-                    .map_err(novarocks_failure_types::SharedFailureCause::new)?;
-                if actual != CommitObservationState::Terminal(AttemptOutcome::NotCommitted) {
-                    return Err(novarocks_failure_types::SharedFailureCause::new(
-                        receiving_conflict(
-                            "catalog attempt receiving cannot replace an unsettled or committed attempt",
-                        ),
-                    ));
-                }
-            }
-            state.observation.replace(incoming)
-        };
-        // The old slot can release accounting and re-enter its provider owner.
-        drop(retired);
-        Ok(())
-    }
-    fn retire_not_committed(
-        &self,
-        observation: &novarocks_state_store::CommitObservation,
-    ) -> Result<(), novarocks_state_store::StateStoreExecutionFailure> {
-        self.record_not_committed(observation)
-            .map_err(novarocks_failure_types::SharedFailureCause::new)
-    }
-}
-
-fn receiving_conflict(message: &'static str) -> CatalogApplicationError {
-    CatalogApplicationError::new(CatalogApplicationErrorKind::Conflict, message)
+/// Original statement authority and stop signal for a single development DDL.
+/// The connector request may have its own deadline even for an unlimited statement.
+pub struct DevelopmentMutation {
+    pub request: novarocks_connector_api::connector::ConnectorRequestContext,
+    pub cancelled: futures::future::BoxFuture<'static, ()>,
+    pub deadline: Option<std::time::Instant>,
 }
 
 pub(crate) fn memory_mutation_unsupported() -> CatalogApplicationError {
@@ -526,11 +230,20 @@ pub(crate) fn memory_mutation_unsupported() -> CatalogApplicationError {
 
 /// The Catalog application's command and admission dependency.
 pub trait CatalogApplicationPort: Send + Sync {
-    /// Pure source-mode admission. Presence of a Store is not mutation policy.
+    /// Pure source-mode admission.
     fn require_catalog_mutation_admission(&self) -> Result<(), CatalogApplicationError> {
         Err(CatalogApplicationError::new(
             CatalogApplicationErrorKind::Unavailable,
             "catalog mutation admission is unavailable",
+        ))
+    }
+
+    fn current_catalog_names(
+        &self,
+    ) -> Result<std::collections::BTreeSet<CatalogName>, CatalogApplicationError> {
+        Err(CatalogApplicationError::new(
+            CatalogApplicationErrorKind::Unavailable,
+            "Catalog name enumeration is unavailable",
         ))
     }
 
@@ -548,38 +261,30 @@ pub trait CatalogApplicationPort: Send + Sync {
         ))
     }
 
-    fn create_catalog(
-        &self,
-        command: CatalogCreateCommand,
-    ) -> Result<CatalogRuntimeObservation, CatalogApplicationError>;
-
-    fn drop_catalog(&self, command: CatalogDropCommand) -> Result<(), CatalogApplicationError>;
-
     fn create_catalog_in_memory<'a>(
         &'a self,
         _command: CatalogCreateCommand,
-        _receipt: &'a CatalogMutationReceipt,
-    ) -> futures::future::BoxFuture<'a, Result<CatalogRuntimeObservation, CatalogApplicationError>>
-    {
+        _mutation: DevelopmentMutation,
+    ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }
 
     fn drop_catalog_in_memory<'a>(
         &'a self,
         _command: CatalogDropCommand,
-        _receipt: &'a CatalogMutationReceipt,
+        _mutation: DevelopmentMutation,
     ) -> futures::future::BoxFuture<'a, Result<(), CatalogApplicationError>> {
         Box::pin(async { Err(memory_mutation_unsupported()) })
     }
 
-    fn admit_catalog(&self, instance_id: &ConnectorInstanceId) -> CatalogAdmission;
+    fn admit_catalog(&self, catalog_name: &CatalogName) -> CatalogAdmission;
 
     /// Read-only admission and installed configuration from the same local
     /// generation. Implementations may not synthesize an empty configuration
     /// or combine an admission with a later desired-state/configuration read.
     fn admit_catalog_configuration(
         &self,
-        _instance_id: &ConnectorInstanceId,
+        _catalog_name: &CatalogName,
     ) -> CatalogConfigurationAdmission {
         CatalogConfigurationAdmission::Unavailable {
             reason: "catalog admission configuration observation is unavailable".to_owned(),
@@ -587,35 +292,9 @@ pub trait CatalogApplicationPort: Send + Sync {
     }
 }
 
-/// The local runtime publication sink supplied by the query-owning application.
-///
-/// Catalog owns which runtime observation is valid; a consumer owns how that
-/// observation becomes query-local resolution state.
+/// Best-effort notification after a generation has become admissible.
 pub trait CatalogRuntimePublisherSink: Send + Sync {
-    fn publish_catalog_runtime(
-        &self,
-        observation: CatalogRuntimeObservation,
-    ) -> Result<(), CatalogApplicationError>;
-
-    fn unpublish_catalog_runtime(
-        &self,
-        instance_id: &ConnectorInstanceId,
-        generation: u64,
-    ) -> Result<(), CatalogApplicationError>;
-
-    /// The catalog is now admissible, not merely resolvable.
-    ///
-    /// Publication makes the SQL name resolve; admission is the later moment
-    /// when the catalog answers `admit_catalog` with a ready observation. A
-    /// consumer whose work needs the catalog itself -- rather than just its
-    /// name -- has to wait for this one, and the two are deliberately separate
-    /// because the window between them is where a half-installed generation
-    /// lives.
-    ///
-    /// Admission has already happened when this is called, so it returns
-    /// nothing: a consumer cannot refuse it, and a consumer that fails must
-    /// not be able to unadmit the catalog.
-    fn catalog_runtime_admitted(&self, instance_id: &ConnectorInstanceId) {
-        let _ = instance_id;
+    fn catalog_runtime_admitted(&self, catalog_name: &CatalogName) {
+        let _ = catalog_name;
     }
 }

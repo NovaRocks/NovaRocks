@@ -30,6 +30,7 @@ pub struct SlotCore {
     tagged: i64,
     r1_small: i64,
     count: i64,
+    net: i64,
 }
 impl Default for SlotCore {
     fn default() -> Self {
@@ -44,6 +45,7 @@ impl SlotCore {
             tagged: 0,
             r1_small: 0,
             count: 0,
+            net: 0,
         }
     }
     pub const fn is_empty(&self) -> bool {
@@ -56,7 +58,7 @@ impl SlotCore {
     }
     #[cfg(not(loom))]
     pub(crate) fn signed_bytes(&self) -> i64 {
-        self.tagged + self.r1_small
+        self.net
     }
 
     pub const fn bound(&self) -> RecordRef {
@@ -79,10 +81,22 @@ impl SlotCore {
         buffered: bool,
     ) {
         // SAFETY: forward the caller's live-allocation/owner/slot contract.
-        unsafe { self.add_inner(store, reference, tagged, r1_small, count, buffered, false) };
+        unsafe {
+            self.add_inner(
+                store,
+                reference,
+                tagged,
+                r1_small,
+                count,
+                buffered,
+                tagged + r1_small,
+                false,
+            )
+        };
     }
     /// # Safety
     /// Same contract as add; only for representation transfer without growth.
+    #[cfg(all(test, loom))]
     pub(crate) unsafe fn add_transfer(
         &mut self,
         store: &RecordStore,
@@ -92,9 +106,10 @@ impl SlotCore {
         count: i64,
         buffered: bool,
     ) {
-        unsafe { self.add_inner(store, reference, tagged, r1_small, count, buffered, true) };
+        unsafe { self.add_inner(store, reference, tagged, r1_small, count, buffered, 0, true) };
     }
-    unsafe fn add_inner(
+    /// Same lifetime contract as add. Net excludes storage already accounted.
+    pub(crate) unsafe fn add_inner(
         &mut self,
         store: &RecordStore,
         reference: RecordRef,
@@ -102,6 +117,7 @@ impl SlotCore {
         r1_small: i64,
         count: i64,
         buffered: bool,
+        net: i64,
         transfer: bool,
     ) {
         if !buffered
@@ -116,7 +132,7 @@ impl SlotCore {
         {
             // Pending facts may have pins even if a direct event releases the
             // last already-published allocation. Flush ordering preserves both.
-            unsafe { Self::direct_inner(store, reference, tagged, r1_small, count, transfer) };
+            unsafe { Self::direct_inner(store, reference, tagged, r1_small, count, net, transfer) };
             return;
         }
         if self.bound != reference {
@@ -148,7 +164,10 @@ impl SlotCore {
         self.tagged = self.tagged.wrapping_add(tagged);
         self.r1_small = self.r1_small.wrapping_add(r1_small);
         self.count = self.count.wrapping_add(count);
-        if self.pending_bytes() >= SLOT_QUANTUM_BYTES {
+        self.net = self.net.wrapping_add(net);
+        if self.pending_bytes() >= SLOT_QUANTUM_BYTES
+            || self.net.unsigned_abs() >= SLOT_QUANTUM_BYTES
+        {
             // SAFETY: this slot owns the pin until the combined final update.
             unsafe { self.flush(store) };
         }
@@ -164,6 +183,7 @@ impl SlotCore {
         let tagged = self.tagged;
         let small = self.r1_small;
         let count = self.count;
+        let net = self.net;
         let pointer = self.record;
         *self = Self::new();
         // SAFETY: the slot owns a lifetime pin until its final state update.
@@ -175,7 +195,7 @@ impl SlotCore {
         }
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(small, Ordering::AcqRel);
-        unsafe { record.report_live(tagged + small) };
+        unsafe { record.report_live(net) };
         record.sequence.fetch_add(1, Ordering::Release);
         // LAST record access. The count delta and unpin are one modification;
         // after it a reclaimer may immediately reuse this stable address.
@@ -198,25 +218,25 @@ impl SlotCore {
         r1_small: i64,
         count: i64,
     ) {
-        unsafe { Self::direct_inner(store, reference, tagged, r1_small, count, false) };
+        unsafe {
+            Self::direct_inner(
+                store,
+                reference,
+                tagged,
+                r1_small,
+                count,
+                tagged + r1_small,
+                false,
+            )
+        };
     }
-    /// # Safety
-    /// Same contract as direct; only for representation transfer without growth.
-    pub(crate) unsafe fn direct_transfer(
+    pub(crate) unsafe fn direct_inner(
         store: &RecordStore,
         reference: RecordRef,
         tagged: i64,
         r1_small: i64,
         count: i64,
-    ) {
-        unsafe { Self::direct_inner(store, reference, tagged, r1_small, count, true) };
-    }
-    unsafe fn direct_inner(
-        store: &RecordStore,
-        reference: RecordRef,
-        tagged: i64,
-        r1_small: i64,
-        count: i64,
+        net: i64,
         transfer: bool,
     ) {
         let Some(record) = store.resolve_hook(reference) else {
@@ -227,7 +247,7 @@ impl SlotCore {
             && record.responsibility_class() == ResponsibilityClass::Residual;
         record.tagged.fetch_add(tagged, Ordering::AcqRel);
         record.r1_small.fetch_add(r1_small, Ordering::AcqRel);
-        unsafe { record.report_live(tagged + r1_small) };
+        unsafe { record.report_live(net) };
         record.sequence.fetch_add(1, Ordering::Release);
         // LAST record access, including when count is zero during resize.
         record

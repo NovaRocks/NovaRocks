@@ -780,14 +780,6 @@ fn legacy_time_partition(
 }
 
 fn projection_arithmetic_is_safe(transform: &Transform, leaf: &BoundPredicate) -> bool {
-    checked_projection_arithmetic(transform, leaf, false)
-}
-
-pub(super) fn checked_projection_arithmetic(
-    transform: &Transform,
-    leaf: &BoundPredicate,
-    strict: bool,
-) -> bool {
     if !matches!(
         transform,
         Transform::Truncate(_)
@@ -838,7 +830,11 @@ pub(super) fn checked_projection_arithmetic(
     };
     match leaf {
         BoundPredicate::Binary(expression) => {
-            let adjustment = i128::from(projection_boundary_adjustment(expression.op(), strict));
+            let adjustment = match expression.op() {
+                PredicateOperator::LessThan => -1,
+                PredicateOperator::GreaterThan => 1,
+                _ => 0,
+            };
             safe_datum(expression.literal(), adjustment)
         }
         BoundPredicate::Set(expression) => expression
@@ -849,69 +845,52 @@ pub(super) fn checked_projection_arithmetic(
     }
 }
 
-pub(super) fn projection_boundary_adjustment(operation: PredicateOperator, strict: bool) -> i64 {
-    match (strict, operation) {
-        (false, PredicateOperator::LessThan) | (true, PredicateOperator::GreaterThanOrEq) => -1,
-        (false, PredicateOperator::GreaterThan) | (true, PredicateOperator::LessThanOrEq) => 1,
-        _ => 0,
-    }
-}
-
 fn projected_may_match(predicate: &Predicate, value: Option<&Literal>) -> bool {
-    projected_partition_matches(predicate, value, true, &compare_partition)
-}
-
-pub(super) fn projected_partition_matches(
-    predicate: &Predicate,
-    value: Option<&Literal>,
-    unknown: bool,
-    compare: &impl Fn(&PrimitiveLiteral, &PrimitiveLiteral) -> Option<Ordering>,
-) -> bool {
     match predicate {
         Predicate::AlwaysTrue => true,
         Predicate::AlwaysFalse => false,
         Predicate::And(expression) => expression
             .inputs()
             .iter()
-            .all(|p| projected_partition_matches(p, value, unknown, compare)),
+            .all(|p| projected_may_match(p, value)),
         Predicate::Or(expression) => expression
             .inputs()
             .iter()
-            .any(|p| projected_partition_matches(p, value, unknown, compare)),
+            .any(|p| projected_may_match(p, value)),
         Predicate::Unary(expression) => match expression.op() {
             PredicateOperator::IsNull => value.is_none(),
             PredicateOperator::NotNull => value.is_some(),
             PredicateOperator::IsNan => match value {
                 Some(Literal::Primitive(value)) => value.is_nan(),
                 None => false,
-                _ => unknown,
+                _ => true,
             },
-            _ => unknown,
+            _ => true,
         },
         Predicate::Binary(expression) => {
             let Some(Literal::Primitive(value)) = value else {
-                return value.is_some() && unknown;
+                return value.is_some();
             };
-            compare(value, expression.literal().literal()).map_or(unknown, |order| match expression
-                .op()
-            {
-                PredicateOperator::Eq => order.is_eq(),
-                PredicateOperator::LessThan => order.is_lt(),
-                PredicateOperator::LessThanOrEq => order.is_le(),
-                PredicateOperator::GreaterThan => order.is_gt(),
-                PredicateOperator::GreaterThanOrEq => order.is_ge(),
-                _ => unknown,
+            compare_partition(value, expression.literal().literal()).is_none_or(|order| {
+                match expression.op() {
+                    PredicateOperator::Eq => order.is_eq(),
+                    PredicateOperator::LessThan => order.is_lt(),
+                    PredicateOperator::LessThanOrEq => order.is_le(),
+                    PredicateOperator::GreaterThan => order.is_gt(),
+                    PredicateOperator::GreaterThanOrEq => order.is_ge(),
+                    _ => true,
+                }
             })
         }
         Predicate::Set(expression) if expression.op() == PredicateOperator::In => {
             let Some(Literal::Primitive(value)) = value else {
-                return value.is_some() && unknown;
+                return value.is_some();
             };
             expression.literals().iter().any(|candidate| {
-                compare(value, candidate.literal()).map_or(unknown, Ordering::is_eq)
+                compare_partition(value, candidate.literal()).is_none_or(Ordering::is_eq)
             })
         }
-        _ => unknown,
+        _ => true,
     }
 }
 

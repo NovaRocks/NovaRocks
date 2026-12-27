@@ -205,15 +205,12 @@ fn hash_join_broadcast_inner_preserves_left_distribution() {
     };
     let right_out = PhysicalPropertySet::gather();
     let out = op.derive_output(&[&left_out, &right_out]);
-    assert_eq!(
-        out.distribution,
-        DistributionSpec::shuffle_agg([ColumnId(10), ColumnId(20)])
-    );
+    assert_eq!(out.distribution, left_out.distribution);
     assert_eq!(out.ordering, OrderingSpec::Any);
 }
 
 #[test]
-fn hash_join_broadcast_inner_does_not_advertise_shuffle_join_distribution() {
+fn hash_join_broadcast_inner_inherits_shuffle_join_distribution() {
     let op = broadcast_inner(10, 20);
     let left_out = PhysicalPropertySet {
         distribution: DistributionSpec::shuffle_join([ColumnId(10)]),
@@ -221,8 +218,7 @@ fn hash_join_broadcast_inner_does_not_advertise_shuffle_join_distribution() {
     };
     let right_out = PhysicalPropertySet::gather();
     let out = op.derive_output(&[&left_out, &right_out]);
-    assert_eq!(out.distribution, DistributionSpec::Any);
-    assert_eq!(out.ordering, OrderingSpec::Any);
+    assert_eq!(out, left_out);
 }
 
 #[test]
@@ -287,6 +283,8 @@ fn canonical_json_join_projects_private_shuffle_keys_but_keeps_broadcast_availab
         JoinDistribution::Unknown,
     );
     op.condition.keys_mut()[1].match_relation = novarocks_scalar_types::JoinKeyMatch::JsonCanonical;
+    op.condition.keys_mut()[1].facts.private_left = Some(ColumnId(11));
+    op.condition.keys_mut()[1].facts.private_right = Some(ColumnId(21));
 
     let alternatives = op.derive_required_alternatives(&PhysicalPropertySet::any(), 2);
     assert_eq!(alternatives[0].kind, PropertyAlternativeKind::BroadcastJoin);
@@ -305,6 +303,8 @@ fn canonical_json_join_projects_private_shuffle_keys_but_keeps_broadcast_availab
             &op.scalars,
             &[&partitioned.child_props[0], &partitioned.child_props[1]],
             &partitioned.kind,
+            &[ColumnId(10), ColumnId(20)],
+            &[],
         ),
         PhysicalPropertySet::any(),
     );
@@ -675,41 +675,27 @@ fn required_input_shuffle_join() {
 }
 
 #[test]
-fn shuffle_join_output_and_requirements_use_same_interleaved_key_order() {
+fn shuffle_join_uses_paired_requests_and_preserves_probe_order() {
     let op = join_op(
         JoinKind::Inner,
         vec![eq(col(10), col(20)), eq(col(11), col(21))],
         JoinDistribution::Shuffle,
     );
-    let expected =
-        DistributionSpec::shuffle_join([ColumnId(10), ColumnId(20), ColumnId(11), ColumnId(21)]);
-
-    let out = op.derive_output(&[&PhysicalPropertySet::any(), &PhysicalPropertySet::any()]);
-    match &out.distribution {
-        DistributionSpec::HashPartitioned { cols, source } => {
-            assert_eq!(*source, HashSource::ShuffleJoin);
-            assert_eq!(
-                cols.as_slice(),
-                &[ColumnId(10), ColumnId(20), ColumnId(11), ColumnId(21)]
-            );
-        }
-        other => panic!("expected ShuffleJoin interleaved output key, got {other:?}"),
-    }
-    assert_eq!(out.distribution, expected);
-
-    let reqs = op.derive_required(&PhysicalPropertySet::any(), 2);
-    assert_eq!(reqs.len(), 2);
-    for (req, expected_cols) in [
-        (&reqs[0], &[ColumnId(10), ColumnId(11)][..]),
-        (&reqs[1], &[ColumnId(20), ColumnId(21)][..]),
-    ] {
-        match &req.distribution {
-            DistributionSpec::HashPartitioned { cols, source } => {
-                assert_eq!(*source, HashSource::ShuffleJoin);
-                assert_eq!(cols.as_slice(), expected_cols);
-            }
-            other => panic!("expected ShuffleJoin side-specific required key, got {other:?}"),
-        }
+    for source in [HashSource::ShuffleJoin, HashSource::ShuffleSet] {
+        let parent = PhysicalPropertySet {
+            distribution: DistributionSpec::hash_partitioned([ColumnId(21), ColumnId(20)], source),
+            ordering: OrderingSpec::Any,
+        };
+        let reqs = op.derive_required(&parent, 2);
+        assert_eq!(
+            reqs[0].distribution,
+            DistributionSpec::shuffle_join([ColumnId(11), ColumnId(10)])
+        );
+        assert_eq!(
+            reqs[1].distribution,
+            DistributionSpec::shuffle_join([ColumnId(21), ColumnId(20)])
+        );
+        assert_eq!(op.derive_output(&[&reqs[0], &reqs[1]]), reqs[0]);
     }
 }
 
@@ -785,28 +771,11 @@ fn hash_join_colocate_inner_preserves_left_distribution() {
         ordering: OrderingSpec::Any,
     };
     let out = op.derive_output(&[&left_out, &right_out]);
-    // Like Broadcast preserves-left, Colocate enriches the left's
-    // HashPartitioned with its eq-equivalence partner so a downstream
-    // requirement on either side of the eq pair is satisfied.
-    match &out.distribution {
-        DistributionSpec::HashPartitioned { cols, source } => {
-            assert_eq!(*source, HashSource::ShuffleAgg);
-            let ids: std::collections::HashSet<ColumnId> = cols.iter().copied().collect();
-            assert!(
-                ids.contains(&ColumnId(10)),
-                "expected ColumnId(10), got {ids:?}"
-            );
-            assert!(
-                ids.contains(&ColumnId(20)),
-                "expected ColumnId(20), got {ids:?}"
-            );
-        }
-        other => panic!("expected HashPartitioned([10, 20]), got {other:?}"),
-    }
+    assert_eq!(out, left_out);
 }
 
 #[test]
-fn hash_join_colocate_right_outer_returns_any() {
+fn hash_join_colocate_right_outer_preserves_right() {
     let mut op = colocate_inner(10, 20);
     op.join_type = crate::analysis::JoinKind::RightOuter;
     let left_out = PhysicalPropertySet {
@@ -818,20 +787,8 @@ fn hash_join_colocate_right_outer_returns_any() {
         ordering: OrderingSpec::Any,
     };
     let out = op.derive_output(&[&left_out, &right_out]);
-    assert_eq!(out.distribution, DistributionSpec::Any);
+    assert_eq!(out, right_out);
 }
-
-// ── Broadcast required: never propagates HashPart to left ───────────────
-//
-// A Broadcast join's left-required is now always Any (gather-on-right).
-// Pushing parent's HashPart([X]) into the LEFT child was unsafe: when
-// CBO swapped the children (or when the parent's required col is the
-// RIGHT side of the eq under ambiguous orient_eq_pair), the enforcer
-// ended up over a child whose logical scope did not contain X.
-// derive_output's preserves-left eq-equivalence enrichment lets the
-// join's output satisfy the parent natively; if not, the enforcer is
-// placed on the join's output (where every column the parent named is
-// in scope).
 
 #[test]
 fn hash_join_broadcast_required_never_pushes_hash_to_left() {
@@ -878,11 +835,8 @@ fn hash_join_colocate_required_returns_any_any() {
     assert_eq!(reqs[1].distribution, DistributionSpec::Any);
 }
 
-// ── eq-equivalence enrichment of derive_output ─────────────────────────
-
 #[test]
 fn broadcast_output_left_any_stays_any() {
-    // No HashPartitioned to enrich → output should pass through unchanged.
     let op = broadcast_inner(10, 20);
     let left_out = PhysicalPropertySet::any();
     let right_out = PhysicalPropertySet::gather();
@@ -891,56 +845,27 @@ fn broadcast_output_left_any_stays_any() {
 }
 
 #[test]
-fn broadcast_output_left_hash_preserves_eq_enriched_distribution() {
-    let op = broadcast_inner(10, 20);
-    let left_out = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_agg([ColumnId(10), ColumnId(20)]),
+fn broadcast_keeps_the_existing_probe_layout() {
+    let probe = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(10)]),
         ordering: OrderingSpec::Any,
     };
-    let right_out = PhysicalPropertySet::gather();
-    let out = op.derive_output(&[&left_out, &right_out]);
-    assert_eq!(
-        out.distribution,
-        DistributionSpec::shuffle_agg([ColumnId(10), ColumnId(20)])
-    );
-}
-
-#[test]
-fn broadcast_output_right_eq_hash_preserves_eq_enriched_distribution() {
-    let op = broadcast_inner(10, 20);
-    let left_out = PhysicalPropertySet {
-        distribution: DistributionSpec::shuffle_agg([ColumnId(20)]),
-        ordering: OrderingSpec::Any,
-    };
-    let right_out = PhysicalPropertySet::gather();
-    let out = op.derive_output(&[&left_out, &right_out]);
-    assert_eq!(
-        out.distribution,
-        DistributionSpec::shuffle_agg([ColumnId(20), ColumnId(10)])
-    );
-}
-
-#[test]
-fn shuffle_output_is_symmetric_over_eq_cols() {
-    // Shuffle's output's HashPartitioned vector must contain BOTH sides
-    // of every eq pair — a shuffle partitions both inputs on their
-    // respective eq columns, so the output is hash-equivalent in either.
-    let op = join_op(
+    for kind in [
         JoinKind::Inner,
-        vec![eq(col(10), col(20))],
-        JoinDistribution::Shuffle,
-    );
-    let out = op.derive_output(&[&PhysicalPropertySet::any(), &PhysicalPropertySet::any()]);
-    match &out.distribution {
-        DistributionSpec::HashPartitioned { cols, source } => {
-            assert_eq!(*source, HashSource::ShuffleJoin);
-            let ids: std::collections::HashSet<ColumnId> = cols.iter().copied().collect();
-            assert!(ids.contains(&ColumnId(10)));
-            assert!(ids.contains(&ColumnId(20)));
+        JoinKind::LeftOuter,
+        JoinKind::LeftSemi,
+        JoinKind::LeftAnti,
+    ] {
+        let op = broadcast_with_type(kind);
+        for input in [&probe, &PhysicalPropertySet::gather()] {
+            assert_eq!(
+                op.derive_output(&[input, &PhysicalPropertySet::broadcast()]),
+                *input
+            );
         }
-        other => panic!("expected HashPartitioned([10, 20]), got {other:?}"),
     }
 }
+
 #[test]
 fn outer_and_selection_shuffle_outputs_keep_only_published_partition_keys() {
     for (kind, expected) in [
@@ -1018,7 +943,7 @@ fn null_extended_keys_require_original_downstream_group_and_join_enforcers() {
                 "{kind:?}: NULL extension must not satisfy {required:?}"
             );
             assert!(
-                matches!(needed_enforcers(&required, &out).as_slice(), [EnforcerKind::Distribution(distribution)] if *distribution == required_distribution)
+                matches!(needed_enforcers(&required, &out, None).as_slice(), [EnforcerKind::Distribution(distribution)] if *distribution == required_distribution)
             );
         }
         assert!(out.satisfies(&PhysicalPropertySet {
@@ -1044,7 +969,7 @@ fn null_extended_keys_require_original_downstream_group_and_join_enforcers() {
     };
     assert!(!out.satisfies(&extended));
     assert!(matches!(
-        needed_enforcers(&extended, &out).as_slice(),
+        needed_enforcers(&extended, &out, None).as_slice(),
         [EnforcerKind::Distribution(_)]
     ));
 }
@@ -1071,9 +996,13 @@ fn right_outer_shuffle_output_retains_chosen_parent_aligned_composite_key_order(
     );
     assert_eq!(alternative.child_props[1].distribution, parent.distribution);
     let children = alternative.child_props.iter().collect::<Vec<_>>();
-    let out = op
-        .op
-        .derive_output_for_alternative(&op.scalars, &children, &alternative.kind);
+    let out = op.op.derive_output_for_alternative(
+        &op.scalars,
+        &children,
+        &alternative.kind,
+        &[ColumnId(20), ColumnId(21)],
+        &[],
+    );
     assert_eq!(out.distribution, parent.distribution);
     assert!(out.satisfies(&parent));
     let reordered = PhysicalPropertySet {
@@ -1082,7 +1011,7 @@ fn right_outer_shuffle_output_retains_chosen_parent_aligned_composite_key_order(
     };
     assert!(!out.satisfies(&reordered));
     assert!(matches!(
-        needed_enforcers(&reordered, &out).as_slice(),
+        needed_enforcers(&reordered, &out, None).as_slice(),
         [EnforcerKind::Distribution(_)]
     ));
     // Keep the original chosen hash source, rather than reauthoring it.
@@ -1094,6 +1023,8 @@ fn right_outer_shuffle_output_retains_chosen_parent_aligned_composite_key_order(
         &op.scalars,
         &[&alternative.child_props[0], &chosen],
         &alternative.kind,
+        &[ColumnId(20), ColumnId(21)],
+        &[],
     );
     assert_eq!(out.distribution, chosen.distribution);
 }
@@ -1134,9 +1065,18 @@ fn composite_partition_never_publishes_a_private_operand_or_just_its_visible_pre
                 right.distribution,
                 DistributionSpec::shuffle_join([ColumnId(2), ColumnId(4)])
             );
-            let output =
-                join.op
-                    .derive_output_for_alternative(&join.scalars, &[left, right], &shuffle.kind);
+            let visible = [
+                ColumnId(1),
+                ColumnId(2),
+                ColumnId(if private_left { 4 } else { 3 }),
+            ];
+            let output = join.op.derive_output_for_alternative(
+                &join.scalars,
+                &[left, right],
+                &shuffle.kind,
+                &visible,
+                &[],
+            );
             let expected = match (kind, private_left) {
                 (JoinKind::Inner | JoinKind::LeftOuter, false) => left.clone(),
                 (JoinKind::RightOuter, true) => right.clone(),
@@ -1158,4 +1098,137 @@ fn broadcast_does_not_enrich_a_visible_key_with_a_private_partner() {
     assert_eq!(join.derive_output(&[&left]), left);
     join.condition.keys_mut()[0].facts.private_left = Some(ColumnId(1));
     assert_eq!(join.derive_output(&[&left]), PhysicalPropertySet::any());
+}
+
+#[test]
+fn a_visible_hash_tuple_preserves_the_source_positions_and_probe_direction() {
+    use crate::optimizer::operator::HashJoinBuildSide;
+    let mut join = join_op(
+        JoinKind::Inner,
+        vec![eq(col(1), col(2)), eq(col(3), col(4))],
+        JoinDistribution::Broadcast,
+    );
+    let hash = |keys: [u32; 3]| PhysicalPropertySet {
+        distribution: DistributionSpec::HashPartitioned {
+            cols: keys.map(ColumnId).to_vec(),
+            source: HashSource::ShuffleAgg,
+        },
+        ordering: OrderingSpec::Any,
+    };
+    let output = |join: &TestHashJoinOp, input, visible: &[u32]| {
+        let visible = visible.iter().copied().map(ColumnId).collect::<Vec<_>>();
+        join.op
+            .describe_output(&join.scalars, hash(input), &visible, &[])
+    };
+    assert_eq!(output(&join, [1, 3, 1], &[1, 2, 4]), hash([1, 4, 1]));
+    assert_eq!(output(&join, [1, 3, 1], &[2, 4]), hash([2, 4, 2]));
+    assert_eq!(output(&join, [1, 3, 1], &[2]), PhysicalPropertySet::any());
+    join.build_side = HashJoinBuildSide::Left;
+    assert_eq!(output(&join, [2, 4, 2], &[1, 3]), hash([1, 3, 1]));
+    join.join_type = JoinKind::RightOuter;
+    assert_eq!(
+        output(&join, [2, 4, 2], &[1, 3]),
+        PhysicalPropertySet::any()
+    );
+}
+
+#[test]
+fn replacement_uses_the_first_visible_strict_non_private_comparison_independent_of_filter_eligibility()
+ {
+    let mut join = join_op(
+        JoinKind::Inner,
+        vec![
+            null_safe_eq(col(1), col(2)),
+            eq(col(1), col(3)),
+            eq(col(1), col_with_type(4, DataType::Int32)),
+            eq(col(1), cast_col(5, DataType::Int64)),
+            eq(col(1), col(6)),
+            eq(col(1), col(7)),
+        ],
+        JoinDistribution::Broadcast,
+    );
+    join.condition.keys_mut()[1].facts.private_right = Some(ColumnId(3));
+    join.condition.keys_mut()[4].facts.runtime_filter_eligible = false;
+    let hash = |id| PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(id)]),
+        ordering: OrderingSpec::Any,
+    };
+    let output = |last| {
+        let visible = (2..=last).map(ColumnId).collect::<Vec<_>>();
+        join.op
+            .describe_output(&join.scalars, hash(1), &visible, &[])
+    };
+    assert_eq!(output(7), hash(6));
+    assert_eq!(output(5), PhysicalPropertySet::any());
+}
+
+#[test]
+fn repeated_probe_positions_choose_the_first_strict_partner_in_the_aligned_order() {
+    let join = join_op(
+        JoinKind::Inner,
+        vec![
+            null_safe_eq(col(1), col(4)),
+            eq(col(5), col(2)),
+            eq(col(6), col(3)),
+        ],
+        JoinDistribution::Shuffle,
+    );
+    let parent = PhysicalPropertySet {
+        distribution: DistributionSpec::shuffle_join([ColumnId(4), ColumnId(3), ColumnId(2)]),
+        ordering: OrderingSpec::Any,
+    };
+    let alternative = join.derive_required_alternatives(&parent, 2).remove(0);
+    let requested = &alternative.child_props;
+    let mut delivered = requested.clone();
+    delivered[0].distribution = DistributionSpec::HashPartitioned {
+        cols: vec![ColumnId(1); 3],
+        source: HashSource::ShuffleJoin,
+    };
+    let mut probe = crate::optimizer::memo::LogicalProperties::new(
+        [1, 5, 6]
+            .into_iter()
+            .map(|id| crate::analysis::OutputColumn {
+                column_id: ColumnId(id),
+                name: format!("c{id}"),
+                value_type: col(id).value_type,
+                is_internal: false,
+            })
+            .collect(),
+        10.,
+    );
+    for id in [5, 6] {
+        probe
+            .equivalence_classes
+            .merge_pair(ColumnId(1), ColumnId(id));
+    }
+    assert!(delivered[0].distribution_satisfies_in_group(&requested[0], Some(&probe)));
+    let mut work = CompileCheckpoints::try_new(
+        crate::optimizer::test_optimizer_control(),
+        novarocks_scalar_types::CompilePhase::Validate,
+    )
+    .unwrap();
+    let bindings = partition_key_bindings(
+        &join.scalars,
+        join.condition.keys(),
+        requested,
+        &delivered,
+        &mut work,
+    )
+    .unwrap();
+    work.finish().unwrap();
+    assert_eq!(
+        bindings.iter().map(|b| b.comparison).collect::<Vec<_>>(),
+        [0, 2, 1]
+    );
+    let declared = join.op.derive_output_for_alternative(
+        &join.scalars,
+        &[&delivered[0], &delivered[1]],
+        &alternative.kind,
+        &[ColumnId(2), ColumnId(3), ColumnId(4)],
+        &bindings,
+    );
+    assert_eq!(
+        declared.distribution.hash_cols().unwrap(),
+        &[ColumnId(3); 3]
+    );
 }

@@ -15,8 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
+use super::super::physical_table::{Cell, PhysicalTable, Row, TableReader};
 use super::super::private_aggregate::state_window;
 use super::*;
+use novarocks_iceberg::iceberg::spec::Transform;
+use std::collections::BTreeMap;
 
 const SOURCE: &str = "aggregate_partition_source";
 const ISOLATED: &str = "aggregate_partition_isolated";
@@ -417,109 +420,168 @@ fn actual_plan(before: &str, after: &str, name: &str, result: i64, state: i64) -
     Ok(observed.to_owned())
 }
 
-#[cfg(unix)]
+/// Prove from the stored files that both keys share one bucket and that B
+/// withdrew only west. Returns the source files A read, all of which B avoided.
 fn verify_physical_scope(
     context: &ScenarioContext,
     fixture: &ManagedMvRestFixture,
     point: &PhysicalScope,
 ) -> Result<BTreeSet<String>> {
-    use novarocks_test_support::{ManagedCommand, capture_command_until};
-    use std::os::unix::fs::OpenOptionsExt;
-
     let artifacts = context
         .scenario_root()
         .join("aggregate-same-bucket-manifests");
     fs::create_dir(&artifacts)?;
-    let scala = artifacts.join("partition-isolation.scala");
-    let source = include_str!("partition_isolation.scala")
-        .replace("__STATE__", &point.state)
-        .replace("__STATE_UUID__", &point.state_uuid)
-        .replace("__RESULT_NAME__", &point.storage)
-        .replace("__RESULT_UUID__", &point.result_uuid)
-        .replace("__T5__", &point.original_state.to_string())
-        .replace("__T6__", &point.leading_state.to_string())
-        .replace("__T7__", &point.applied_state.to_string())
-        .replace("__S9__", &point.published_result.to_string())
-        .replace("__W9__", &point.leading_source.to_string())
-        .replace("__W10__", &point.applied_source.to_string())
-        .replace("__COLD_ROWS__", &COLD_ROWS.to_string());
-    fs::write(&scala, source)?;
-    let program =
-        Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docker/iceberg-rest/spark-shell.sh");
-    let rest = fixture.rest_fixture();
-    let environment = rest.runtime_env_file()?;
-    let workspace = rest.workspace_root();
-    let mut command = ManagedCommand::new(&program);
-    command
-        .arg(&scala)
-        .env("NOVA_ENV_REST_ENV_FILE", &environment)
-        .env("NOVAROCKS_WORKSPACE_ROOT", workspace)
-        .observe_group_exit_until(context.deadline());
+    let proof = prove_physical_scope(context, &TableReader::new(fixture), point);
     fs::write(
-        artifacts.join("oracle-command.json"),
+        artifacts.join("physical-proof.json"),
         serde_json::to_vec_pretty(&json!({
-            "program": program, "arguments": [scala], "environment_locators": {
-                "NOVA_ENV_REST_ENV_FILE": environment, "NOVAROCKS_WORKSPACE_ROOT": workspace,
-            }
+            "point": point,
+            "source_files": proof.as_ref().ok().map(|(paths, _)| paths),
+            "scope_proof": proof.as_ref().ok().map(|(_, evidence)| evidence),
+            "failure": proof.as_ref().err().map(|error| format!("{error:#}")),
         }))?,
     )?;
-    let log = |name| {
-        fs::OpenOptions::new()
-            .read(true)
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(artifacts.join(name))
-    };
-    let out = capture_command_until(
-        command,
-        log("oracle.stdout")?,
-        log("oracle.stderr")?,
-        context.deadline(),
-    )?;
-    let stdout = String::from_utf8_lossy(&out.output.stdout);
-    let mut proven = stdout
-        .lines()
-        .map(str::trim)
-        .filter(|line| line.starts_with("MV_PARTITION_SCOPE_PROVED "));
-    let proof = proven.next().filter(|_| proven.next().is_none());
-    let paths = stdout
-        .lines()
-        .map(str::trim)
-        .filter_map(|line| line.strip_prefix("MV_PARTITION_SOURCE_FILE "))
-        .map(|location| {
-            ensure!(
-                location.starts_with("s3://"),
-                "manifest data file has no S3 location: {location}"
-            );
-            Ok(location.to_owned())
-        })
-        .collect::<Result<BTreeSet<_>>>()?;
-    fs::write(
-        artifacts.join("oracle-exit.json"),
-        serde_json::to_vec_pretty(&json!({
-            "exit": out.output.status.code(), "timed_out": out.timed_out, "failures": out.failures,
-            "local_group_exited": out.group_exit_observed(), "scope_proof": proof, "source_files": paths,
-        }))?,
-    )?;
+    let (paths, _) = proof.context("prove the exact T withdrawal and the published S bag")?;
     ensure!(
-        out.output.status.success()
-            && !out.timed_out
-            && out.group_exit_observed()
-            && out.failures.is_empty()
-            && proof.is_some()
-            && paths.len() >= 2,
-        "Spark did not prove both bucket assignments, the exact T withdrawal and the published S bag"
+        paths.len() >= 2 && paths.iter().all(|path| path.starts_with("s3://")),
+        "the source roster is not two or more S3 files: {paths:?}"
     );
-    out.release_diagnostics()?;
     Ok(paths)
 }
 
-#[cfg(not(unix))]
-fn verify_physical_scope(
-    _: &ScenarioContext,
-    _: &ManagedMvRestFixture,
-    _: &PhysicalScope,
-) -> Result<BTreeSet<String>> {
-    bail!("independent Iceberg partition evidence requires the Unix fixture runner")
+fn prove_physical_scope(
+    context: &ScenarioContext,
+    tables: &TableReader,
+    point: &PhysicalScope,
+) -> Result<(BTreeSet<String>, Value)> {
+    let state = tables.open(context, "ns", &point.state)?;
+    let source = tables.open(context, "ns", SOURCE)?;
+    let result = tables.open(context, "ns", &point.storage)?;
+    state.require_uuid(&point.state_uuid)?;
+    state.require_window(point.applied_state, point.leading_state)?;
+    result.require_uuid(&point.result_uuid)?;
+    result.require_head(point.published_result)?;
+    source.require_head(point.applied_source)?;
+
+    let original = state_groups(&state, point.original_state)?;
+    let leading = state_groups(&state, point.leading_state)?;
+    let applied = state_groups(&state, point.applied_state)?;
+    let leading_files = state.files(point.leading_state)?;
+    let applied_files = state.files(point.applied_state)?;
+    let hash_field = state.long_field("_mv_group_hash")?;
+    for (groups, files) in [
+        (&original, &state.files(point.original_state)?),
+        (&leading, &leading_files),
+    ] {
+        ensure!(
+            groups.keys().eq(["east", "west"].iter())
+                && format!("{:016x}", groups["east"].cells[2].as_long()?) == "04ba025a3168cf21"
+                && format!("{:016x}", groups["west"].cells[2].as_long()?) == "a73726308f652047",
+            "the rows do not contain the independent full hashes at their exact T: {groups:?}"
+        );
+        for row in groups.values() {
+            ensure!(
+                files[&row.file].partition(hash_field, Transform::Bucket(16))? == Cell::Int(8),
+                "the manifest data tuples did not place both full keys in bucket 8: {row:?}"
+            );
+        }
+    }
+    let (east, west) = (&leading["east"], &leading["west"]);
+    ensure!(
+        original["east"].cells[3] == Cell::Long(COLD_ROWS)
+            && east.cells[3] == Cell::Long(COLD_ROWS + 1)
+            && original["west"] == *west
+            && west.cells[3] == Cell::Long(1),
+        "A did not move exactly the east state while keeping west"
+    );
+    ensure!(
+        applied.len() == 1 && applied.get("east") == Some(east),
+        "B rewrote the other same-bucket group or retained west: {applied:?}"
+    );
+    ensure!(
+        applied_files
+            .keys()
+            .all(|path| leading_files.contains_key(path))
+            && leading_files
+                .keys()
+                .all(|path| applied_files.contains_key(path) || *path == west.file),
+        "B installed new state data or retired an unrelated file"
+    );
+    let withdrawal = match applied_files.get(&west.file) {
+        None => json!({"retired_file": west.file, "position": west.position}),
+        // The physical reader accepts only a Puffin vector that references
+        // this file and has a blob range.
+        Some(file) => {
+            let previous = state.deleted_positions(&leading_files[&west.file])?;
+            let current = state.deleted_positions(file)?;
+            ensure!(
+                !file.deletes.is_empty()
+                    && !previous.contains(west.position)
+                    && current.contains(west.position)
+                    && current.cardinality() == previous.cardinality() + 1,
+                "B did not add exactly west's actual row position"
+            );
+            json!({
+                "dv_file": file.deletes[0].file.file_path(),
+                "west_file": west.file,
+                "position": west.position,
+            })
+        }
+    };
+
+    let region_field = source.field("region")?.id;
+    let before = source.files(point.leading_source)?;
+    let after = source.files(point.applied_source)?;
+    let mut regions = BTreeMap::<Cell, BTreeSet<&String>>::new();
+    for (path, file) in &before {
+        regions
+            .entry(file.partition(region_field, Transform::Identity)?)
+            .or_default()
+            .insert(path);
+    }
+    ensure!(
+        regions.keys().eq(["east", "west"].map(Cell::text).iter())
+            && after
+                .keys()
+                .eq(regions[&Cell::text("east")].iter().copied()),
+        "the exact west To slice was not empty or its complement changed"
+    );
+
+    let visible = result.bag(point.published_result, &["region", "store", "n", "total"])?;
+    let cold_total = (1..=COLD_ROWS).map(|n| n % 8191).sum::<i64>();
+    ensure!(
+        visible
+            == [vec![
+                Cell::text("east"),
+                Cell::text(STORE),
+                Cell::Long(COLD_ROWS + 1),
+                Cell::Long(cold_total + 7),
+            ]],
+        "externally pinned S did not contain the complete final east-only bag: {visible:?}"
+    );
+    let evidence = json!({"bucket": 8, "east": east, "withdrawal": withdrawal, "visible": visible});
+    Ok((before.into_keys().collect(), evidence))
+}
+
+/// The rows of one exact T snapshot by region.
+fn state_groups(state: &PhysicalTable, snapshot: i64) -> Result<BTreeMap<String, Row>> {
+    const COLUMNS: [&str; 4] = [
+        "_mv_key_0",
+        "_mv_key_1",
+        "_mv_group_hash",
+        "_mv_group_count",
+    ];
+    let mut groups = BTreeMap::new();
+    for row in state.rows(snapshot, &COLUMNS)? {
+        ensure!(
+            row.cells[1] == Cell::text(STORE),
+            "unexpected group key at exact T {snapshot}: {row:?}"
+        );
+        let region = row.cells[0].as_text()?.to_owned();
+        ensure!(
+            groups.insert(region, row).is_none(),
+            "duplicate persisted group at exact T {snapshot}"
+        );
+    }
+    Ok(groups)
 }

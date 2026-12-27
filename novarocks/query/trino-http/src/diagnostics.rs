@@ -29,6 +29,32 @@ pub(crate) struct BoundedMessage {
     pub(crate) truncated: bool,
 }
 
+impl BoundedMessage {
+    /// The full diagnostic ended with this suffix and exceeded the limit.
+    /// Reserving the entire suffix therefore removes even a partial copy of it.
+    pub(crate) fn preserve_truncated_suffix(&mut self, suffix: &str) {
+        let suffix_bytes: usize = suffix.chars().map(escaped_bytes).sum();
+        while self.json_bytes + suffix_bytes > MAX_MESSAGE_JSON_BYTES {
+            let removed = self
+                .message
+                .pop()
+                .expect("effect suffix fits the message bound");
+            self.json_bytes -= escaped_bytes(removed);
+        }
+        self.message.reserve_exact(suffix.len());
+        self.message.push_str(suffix);
+        self.json_bytes += suffix_bytes;
+    }
+}
+
+fn escaped_bytes(character: char) -> usize {
+    match character {
+        '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 2,
+        '\u{00}'..='\u{1f}' => 6,
+        character => character.len_utf8(),
+    }
+}
+
 /// Sources with structured public Display output stream into this same bound.
 /// The formatter stops on the first character that cannot fit, so a large
 /// Session error does not need a temporary unbounded formatted String.
@@ -65,11 +91,7 @@ impl fmt::Write for MessageWriter {
             return Err(fmt::Error);
         }
         for character in value.chars() {
-            let escaped = match character {
-                '"' | '\\' | '\u{08}' | '\t' | '\n' | '\u{0c}' | '\r' => 2,
-                '\u{00}'..='\u{1f}' => 6,
-                character => character.len_utf8(),
-            };
+            let escaped = escaped_bytes(character);
             if self.json_bytes + escaped > MAX_MESSAGE_JSON_BYTES {
                 self.truncated = true;
                 return Err(fmt::Error);

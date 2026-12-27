@@ -78,8 +78,8 @@ pub(crate) enum Event {
         accepted: u64,
         delivered: Option<u64>,
     },
-    ProtocolSealRequested(AttemptRequestToken),
-    ProtocolSealGranted(AttemptRequestToken),
+    ProtocolSealRequested,
+    ProtocolSealGranted,
     EndSlotReserved(LogicalActionId),
     EndSlotReady(LogicalActionId),
     LogicalSuccessPromised,
@@ -118,7 +118,7 @@ impl History {
         let mut receipts = BTreeMap::new();
         let mut settled = BTreeMap::new();
         let mut end_consumed = false;
-        let mut seal_request = None;
+        let mut seal_request = false;
         let mut protocol_seal = false;
         let mut end_slot = None;
         let mut end_slot_ready = false;
@@ -228,11 +228,11 @@ impl History {
                         }
                     }
                 }
-                Event::ProtocolSealRequested(token) => {
-                    assert!(end_consumed && seal_request.replace(token).is_none())
+                Event::ProtocolSealRequested => {
+                    assert!(end_consumed && !std::mem::replace(&mut seal_request, true))
                 }
-                Event::ProtocolSealGranted(token) => {
-                    assert_eq!(seal_request, Some(token));
+                Event::ProtocolSealGranted => {
+                    assert!(seal_request);
                     assert!(!protocol_seal);
                     protocol_seal = true;
                 }
@@ -245,11 +245,12 @@ impl History {
                     end_slot_ready = true;
                 }
                 Event::LogicalSuccessPromised => {
-                    assert!(protocol_seal && end_slot_ready && !logical_success);
+                    assert!(queued_end.is_some() && !logical_success);
                     logical_success = true;
                 }
                 Event::EndQueued { receipt } => {
-                    assert!(logical_success && queued_end.replace(receipt).is_none());
+                    assert!(protocol_seal && end_slot_ready && !logical_success);
+                    assert!(queued_end.replace(receipt).is_none());
                     assert_eq!(receipts.get(&receipt), Some(&ReceiptKind::End));
                 }
                 Event::ClientEndReceived { receipt } => {
@@ -327,7 +328,7 @@ pub(crate) struct ResultPort {
     next_slot: u64,
     pending: Option<PendingPacket>,
     permission: Option<LogicalRequestToken>,
-    relay_failure: Option<novarocks_coordination_types::QueryExecutionError>,
+    relay_failed: bool,
     client_winner: Option<ClientWinner>,
     closed: bool,
     history: History,
@@ -351,7 +352,7 @@ impl ResultPort {
             next_slot: 1,
             pending: None,
             permission: None,
-            relay_failure: None,
+            relay_failed: false,
             client_winner: None,
             closed: false,
             history: History::default(),
@@ -448,14 +449,19 @@ impl ResultPort {
                 f.ack(action, ActionResult::Consumer(result));
             }
         }
-        if failed_body && self.relay_failure.is_none() {
-            let error = result_delivery_failed();
-            self.relay_failure = Some(error.clone());
-            let token = f.relay(RelayRequest::DeliveryFailed(FailureReport {
-                error,
-                original_attempt_failure: None,
-            }));
-            self.reply(f, token, |r| matches!(r, RelayResponse::Applied));
+        if failed_body && !self.relay_failed {
+            self.relay_failed = true;
+            f.result(
+                self.start,
+                ActionResult::Relay(RelayFact::Failed {
+                    activation: self.activation,
+                    failure: FailureReport {
+                        error: result_delivery_failed(),
+                        original_attempt_failure: None,
+                    },
+                    all_deliveries_settled: self.receipts.iter().all(|r| r.settled),
+                }),
+            );
         }
     }
     pub(crate) fn settle_all(&mut self, f: &mut Fixture) {
@@ -554,11 +560,11 @@ impl ResultPort {
             delivered_through: delivered,
         })
     }
-    pub(crate) fn observe_success_seal(&mut self, token: AttemptRequestToken) {
+    pub(crate) fn observe_success_seal(&mut self) {
         // Observation supplied by the world/AP endpoint; the result port does
         // not issue or choose a protocol seal verdict.
-        self.history.0.push(Event::ProtocolSealRequested(token));
-        self.history.0.push(Event::ProtocolSealGranted(token));
+        self.history.0.push(Event::ProtocolSealRequested);
+        self.history.0.push(Event::ProtocolSealGranted);
     }
     pub(crate) fn reserve_end_slot(&mut self, f: &mut Fixture) -> LogicalActionId {
         let effect = f.take(|b| {
@@ -586,9 +592,10 @@ impl ResultPort {
                 LogicalEffectBody::Consumer(ConsumerEffect::EnqueueEnd { .. })
             )
         });
-        self.history.0.push(Event::LogicalSuccessPromised);
         let receipt = self.reserve(ReceiptKind::End, outcome, Some(effect.action));
         self.history.0.push(Event::EndQueued { receipt });
+        f.hand_off_end(effect.action);
+        self.history.0.push(Event::LogicalSuccessPromised);
         self.reply(f, token, |r| matches!(r, RelayResponse::Applied));
     }
     pub(crate) fn cancel(&mut self, f: &mut Fixture) {
@@ -635,21 +642,17 @@ impl ResultPort {
                 all_deliveries_settled: true,
             }),
         );
-        let result = match self.relay_failure.clone() {
-            Some(error) => RelayFact::Failed {
-                activation: self.activation,
-                failure: FailureReport {
-                    error,
-                    original_attempt_failure: None,
-                },
-                all_deliveries_settled: true,
-            },
-            None => RelayFact::Stopped {
-                activation: self.activation,
-                all_deliveries_settled: true,
-            },
-        };
-        f.ack(self.start, ActionResult::Relay(result));
+        if self.relay_failed {
+            f.exit(self.start);
+        } else {
+            f.ack(
+                self.start,
+                ActionResult::Relay(RelayFact::Stopped {
+                    activation: self.activation,
+                    all_deliveries_settled: true,
+                }),
+            );
+        }
     }
     pub(crate) fn history(&self) -> &History {
         &self.history

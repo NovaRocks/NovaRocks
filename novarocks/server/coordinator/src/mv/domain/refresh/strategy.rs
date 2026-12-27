@@ -88,6 +88,34 @@ impl RefreshStrategyFacts<'_> {
             })
     }
 
+    /// Reusing rows computed under read policies requires one proven
+    /// append. Replacement by partition or row lookup would preserve a
+    /// different subset of the previous caller's result.
+    // Design: ADR-0420 (docs/adr/ADR-0420-apply-row-filters-and-column-masks-at-relation-boundaries.md)
+    pub(crate) fn decide_for_policy(&self) -> Result<RefreshStrategyDecision, String> {
+        let strategy = if !self.force_full
+            && self.can_incrementally_refresh
+            && self.append_admitted
+            && matches!(
+                self.windows,
+                [ConnectorChangeWindowFacts::Difference {
+                    negative_weight: ConnectorChangeWindowNegativeWeight::Absent,
+                    ..
+                }]
+            ) {
+            RefreshStrategy::AppendOnly
+        } else if self.complete_to_available {
+            RefreshStrategy::FullReplace
+        } else {
+            return Err("MV has no supported refresh strategy over its exact observations".into());
+        };
+        Ok(RefreshStrategyDecision {
+            strategy,
+            content_rejection: None,
+            costs: Vec::new(),
+        })
+    }
+
     pub(crate) fn decide(
         &self,
         admit_content: impl FnOnce() -> Result<ContentEstimate, String>,
@@ -257,6 +285,22 @@ mod tests {
             facts.decide(|| unreachable!()).unwrap().strategy,
             RefreshStrategy::MetadataOnly
         );
+        assert_eq!(
+            facts.decide_for_policy().unwrap().strategy,
+            RefreshStrategy::FullReplace
+        );
+        let single_window = [&append];
+        facts.windows = &single_window;
+        assert_eq!(
+            facts.decide_for_policy().unwrap().strategy,
+            RefreshStrategy::AppendOnly
+        );
+        facts.can_incrementally_refresh = false;
+        assert_eq!(
+            facts.decide_for_policy().unwrap().strategy,
+            RefreshStrategy::FullReplace
+        );
+        facts.can_incrementally_refresh = true;
         let append_windows = [&net_zero, &append];
         facts.windows = &append_windows;
         assert_eq!(
@@ -265,6 +309,10 @@ mod tests {
         );
         let mixed_windows = [&append, &mixed];
         facts.windows = &mixed_windows;
+        assert_eq!(
+            facts.decide_for_policy().unwrap().strategy,
+            RefreshStrategy::FullReplace
+        );
         let requirement = ContentEstimate::admit(12, 24).unwrap();
         assert_eq!(
             facts.decide(|| Ok(requirement)).unwrap().strategy,

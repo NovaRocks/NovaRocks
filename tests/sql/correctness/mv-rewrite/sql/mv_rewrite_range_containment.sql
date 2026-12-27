@@ -130,21 +130,134 @@ WHERE dt >= '2021-08-10' AND dt < '2021-09-01' GROUP BY region;
 SELECT region, SUM(amount) AS s FROM events
 WHERE dt >= '2021-08-10' AND dt < '2021-09-01' GROUP BY region ORDER BY region;
 
+-- Keep a small annual window inside a much larger base table. The row at
+-- id 4 cannot be converted to a timestamp at midnight.
 -- query 18
+-- @skip_result_check=true
+CREATE TABLE calendar_events (id BIGINT, d DATE, amount BIGINT) WITH (format_version = 3);
+
+-- query 19
+-- @skip_result_check=true
+INSERT INTO calendar_events
+SELECT n,
+       CASE WHEN n = 4 THEN DATE '+5881580-07-11'
+            WHEN n % 100 = 0 THEN DATE '1994-12-31'
+            WHEN n % 100 = 1 THEN DATE '1995-01-01'
+            WHEN n % 100 = 2 THEN DATE '1995-07-01'
+            WHEN n % 100 = 3 THEN DATE '1995-12-31'
+            ELSE DATE '1996-01-01'
+       END,
+       n % 100
+FROM TABLE(sequence(1, 24000)) t(n);
+
+-- query 20
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW calendar_year_mv AS
+SELECT d, amount FROM calendar_events
+WHERE d >= DATE '1995-01-01' AND d < DATE '1996-01-01';
+
+-- query 21
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW calendar_year_mv;
+
+-- query 22
+-- @explain_contains=rewritten with mv: calendar_year_mv
+SELECT d, count(*) AS c, sum(amount) AS s
+FROM calendar_events WHERE year(d) = 1995 GROUP BY d ORDER BY d;
+
+-- query 23
+-- @explain_contains=rewritten with mv: calendar_year_mv
+-- @explain_contains=1995-07-01
+SELECT d, count(*) AS c, sum(amount) AS s
+FROM calendar_events WHERE year(d) = 1995 AND d >= DATE '1995-07-01'
+GROUP BY d ORDER BY d;
+
+-- query 24
+-- Including the first day of the following year exceeds the published window.
+-- @explain_not_contains=rewritten with mv
+SELECT d, count(*) AS c
+FROM calendar_events WHERE year(d) = 1995 OR d = DATE '1996-01-01'
+GROUP BY d ORDER BY d;
+
+-- query 25
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = 'RewriteCalendarPreimage';
+
+-- query 26
+-- Store only the guarded expression. The date itself cannot be recovered
+-- from that column if a later query needs a different comparison.
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW calendar_guard_mv AS
+SELECT id, TRY(CAST(d AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded
+FROM calendar_events WHERE id = 4;
+
+-- query 27
+-- @skip_result_check=true
+REFRESH MATERIALIZED VIEW calendar_guard_mv;
+
+-- query 28
+SELECT id, guarded FROM calendar_guard_mv;
+
+-- query 29
+-- @skip_result_check=true
+SET SESSION novarocks_disable_optimizer_rules = '';
+
+-- Match the two group keys against stored outputs. Both queries use the
+-- same eligible shape so only the protected expression differs.
+-- query 30
+-- @explain_contains=rewritten with mv: calendar_guard_mv
+SELECT id, TRY(CAST(d AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded
+FROM calendar_events WHERE id = 4 GROUP BY id, TRY(CAST(d AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00');
+
+-- query 31
+-- @explain_not_contains=rewritten with mv
+SELECT id, TRY(d >= DATE '1995-01-02') AS compared
+FROM calendar_events WHERE id = 4 GROUP BY id, TRY(d >= DATE '1995-01-02');
+
+-- query 32
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = false;
+
+-- query 33
+-- @explain_not_contains=rewritten with mv
+SELECT id, TRY(CAST(d AS TIMESTAMP(0)) > TIMESTAMP '1995-01-01 12:00:00') AS guarded,
+       TRY(d >= DATE '1995-01-02') AS compared
+FROM calendar_events WHERE id = 4;
+
+-- query 34
+-- @skip_result_check=true
+SET SESSION novarocks_enable_materialized_view_rewrite = true;
+
+-- query 35
+-- @cleanup=true
+-- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS calendar_guard_mv;
+
+-- query 36
+-- @cleanup=true
+-- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS calendar_year_mv;
+
+-- query 37
+-- @cleanup=true
+-- @skip_result_check=true
+DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.calendar_events;
+
+-- query 38
 -- @cleanup=true
 -- @skip_result_check=true
 DROP MATERIALIZED VIEW IF EXISTS aug_mv;
 
--- query 19
+-- query 39
 -- @cleanup=true
 -- @skip_result_check=true
 DROP TABLE IF EXISTS ice_rest.ns_${uuid0}.events ;
 
--- query 20
+-- query 40
 -- @cleanup=true
 -- @skip_result_check=true
 DROP SCHEMA IF EXISTS ice_rest.ns_${uuid0};
 
--- query 21
+-- query 41
 -- @cleanup=true
 -- @skip_result_check=true

@@ -32,7 +32,7 @@ CREATE SCHEMA IF NOT EXISTS ice_rest_mv.${case_db};
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible initialize "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
+  initialize "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 3
 -- @skip_result_check=true
@@ -48,7 +48,7 @@ REFRESH MATERIALIZED VIEW encoded_mv;
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible initial "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
+  initial "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 5
 -- @skip_result_check=true
@@ -56,7 +56,7 @@ workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible mutate "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
+  mutate "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 6
 -- @skip_result_check=true
@@ -70,14 +70,14 @@ REFRESH MATERIALIZED VIEW encoded_mv;
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible incremental "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
+  incremental "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 8
 -- @result_contains=MV_SOURCE_ENDPOINT_ADVANCED
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible advance-source "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
+  advance-source "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 9
 -- @skip_result_check=true
@@ -93,7 +93,7 @@ RESET SESSION "ice_rest_mv".incremental_refresh_enabled;
 shell: set -eu
 workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
 "$workspace/tests/sql/fixtures/mv-visible-content-encodings/run.sh" \
-  visible full "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
+  full "${case_db}" "$workspace/logs/sql-mv-content-interop/${uuid0}" "${iceberg_rest_mv_uri}"
 
 -- query 11
 -- @cleanup=true

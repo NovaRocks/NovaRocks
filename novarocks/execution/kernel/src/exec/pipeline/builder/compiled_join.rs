@@ -33,11 +33,11 @@ use super::*;
 use crate::exec::fragment::error::FragmentBindingErrorKind;
 use crate::exec::operators::compiled_expression::root_value_type;
 use crate::exec::operators::hashjoin::compiled_hash_join::{
-    CompiledHashJoinPlan, CompiledJoinFinalizeSourceFactory, CompiledJoinFrame,
-    CompiledJoinInputSinkFactory, CompiledJoinProbeProcessorFactory, CompiledJoinTailSourceFactory,
+    CompiledHashJoinPlan, CompiledJoinFrame, JoinFinalizeSourceOperatorFactory,
+    JoinInputSinkOperatorFactory, JoinProbeOperatorFactory, JoinTailSourceOperatorFactory,
 };
 use crate::exec::operators::hashjoin::rpc_runtime_filter::WorkerRuntimeFilterProducerFactory;
-use crate::exec::operators::{NoopSinkFactory, hashjoin::JoinParticipants};
+use crate::exec::operators::{NoopSinkOperatorFactory, hashjoin::JoinParticipants};
 use novarocks_local_program::FilterProducerKind;
 use std::num::NonZeroUsize;
 
@@ -132,12 +132,13 @@ fn compiled_join_producers(
 pub(super) fn build_hash_join(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     probe: ProgramNodeId,
     build: ProgramNodeId,
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
+    prompt: bool,
 ) -> ExecutionResult<PipelineBuildResult> {
     // A refused node, or a refused runtime-filter producer, builds no driver.
     let plan = Arc::new(CompiledHashJoinPlan::try_new(program, id)?);
@@ -158,21 +159,31 @@ pub(super) fn build_hash_join(
     let consumers = super::compiled_runtime_filter_consumers(
         "Join", "join", program, id, &bindings, ctx, error,
     )?;
-    let probe_build = build_node(program, probe, ctx, error, ordered)?;
-    let build_build = build_node(program, build, ctx, error, ordered)?;
+    let prompt = prompt
+        && !matches!(
+            program.graph().nodes()[id.index()].kind(),
+            ProgramNodeKind::Join {
+                join_type: novarocks_local_program::JoinType::RightSemi
+                    | novarocks_local_program::JoinType::RightAnti,
+                ..
+            }
+        );
+    let probe_build = build_node(program, probe, ctx, error, ordered, prompt)?;
+    let build_build = build_node(program, build, ctx, error, ordered, false)?;
     let producers = compiled_join_producers(program, id, &plan, ctx, build_build.pipeline.dop)?;
     let mut probe_build = probe_build;
     if let Some(consumers) = consumers {
-        probe_build.pipeline.factories.push(Box::new(
-            crate::exec::operators::runtime_filter::WorkerRuntimeFilterProcessorFactory::new_compiled(node_id, consumers)
+        owner.push(&mut probe_build.pipeline, Box::new(
+            crate::exec::operators::runtime_filter::WorkerRuntimeFilterOperatorFactory::new_compiled(owner.id, consumers)
         ));
     }
     assemble(
         program,
         id,
-        node_id,
+        owner,
         probe_build,
         build_build,
+        prompt,
         ctx,
         error,
         Some(plan),
@@ -183,21 +194,23 @@ pub(super) fn build_hash_join(
 pub(super) fn build_nested_loop_join(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     probe: ProgramNodeId,
     build: ProgramNodeId,
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     ordered: Option<&CompiledOrderedFilterContext>,
+    prompt: bool,
 ) -> ExecutionResult<PipelineBuildResult> {
-    let probe_build = build_node(program, probe, ctx, error, ordered)?;
-    let build_build = build_node(program, build, ctx, error, ordered)?;
+    let probe_build = build_node(program, probe, ctx, error, ordered, prompt)?;
+    let build_build = build_node(program, build, ctx, error, ordered, false)?;
     assemble(
         program,
         id,
-        node_id,
+        owner,
         probe_build,
         build_build,
+        prompt,
         ctx,
         error,
         None,
@@ -224,9 +237,10 @@ fn installed_positions(dop: i32, role: &str) -> ExecutionResult<NonZeroUsize> {
 fn assemble(
     program: &Arc<LocalProgram>,
     id: ProgramNodeId,
-    node_id: i32,
+    owner: FactoryOwner<'_>,
     mut probe: PipelineBuildResult,
     mut input: PipelineBuildResult,
+    prompt: bool,
     ctx: &mut PipelineBuildContext,
     error: &Arc<RuntimeErrorState>,
     hash: Option<Arc<CompiledHashJoinPlan>>,
@@ -257,7 +271,7 @@ fn assemble(
         tails: t,
     };
     let handoff = participants.handoff_producers()?.map(|positions| {
-        LocalExchanger::new_handoff(positions, q.get(), ctx.operator_buffer_chunks)
+        LocalExchange::new_handoff(positions, q.get(), ctx.local_exchange_buffer_bytes)
     });
     let declaration = Arc::new(match hash {
         Some(plan) => CompiledJoinFrame::new(program.clone(), plan, participants, handoff.clone()),
@@ -265,67 +279,70 @@ fn assemble(
             CompiledJoinFrame::new_nested_loop(program.clone(), id, participants, handoff.clone())?
         }
     });
-    input
-        .pipeline
-        .factories
-        .push(Box::new(CompiledJoinInputSinkFactory::new(
+    owner.push(
+        &mut input.pipeline,
+        Box::new(JoinInputSinkOperatorFactory::new(
             declaration.clone(),
             error.clone(),
             producers,
-        )));
+        )),
+    );
     input.pipeline.needs_sink = false;
-    probe
-        .pipeline
-        .factories
-        .push(Box::new(CompiledJoinProbeProcessorFactory::new(
-            declaration.clone(),
-            error.clone(),
-        )));
-    let mut finalize = new_source_pipeline_with_dop(
+    owner.push(
+        &mut probe.pipeline,
+        Box::new(
+            JoinProbeOperatorFactory::new(declaration.clone(), error.clone()).with_prompt(prompt),
+        ),
+    );
+    let mut finalize = owner.source(
         ctx,
-        Box::new(CompiledJoinFinalizeSourceFactory::new(
+        Box::new(JoinFinalizeSourceOperatorFactory::new(
             declaration.clone(),
             error.clone(),
         )),
         i32::try_from(f.get()).expect("F came from installed i32 DOP"),
-    );
-    finalize.factories.push(Box::new(NoopSinkFactory::new()));
+    )?;
+    owner.push(&mut finalize, Box::new(NoopSinkOperatorFactory::new()));
     finalize.needs_sink = false;
-    let mut extra = Vec::new();
-    extra.append(&mut probe.extra_pipelines);
-    extra.append(&mut input.extra_pipelines);
-    extra.push(input.pipeline);
-    extra.push(finalize);
+    let mut extra = probe.extra_pipelines;
+    ctx.append(&mut extra, input.extra_pipelines);
+    ctx.push(&mut extra, input.pipeline);
+    ctx.push(&mut extra, finalize);
     let output_dop = probe.pipeline.dop;
     if let Some(handoff) = handoff {
-        probe
-            .pipeline
-            .factories
-            .push(Box::new(LocalExchangeSinkFactory::new(
-                node_id,
+        owner.push(
+            &mut probe.pipeline,
+            Box::new(LocalExchangeSinkOperatorFactory::new(
+                owner.id,
                 handoff.clone(),
-            )));
+            )),
+        );
         probe.pipeline.needs_sink = false;
-        extra.push(probe.pipeline);
-        let mut tail = new_source_pipeline_with_dop(
+        ctx.push(&mut extra, probe.pipeline);
+        let mut tail = owner.source(
             ctx,
-            Box::new(CompiledJoinTailSourceFactory::new(
+            Box::new(JoinTailSourceOperatorFactory::new(
                 declaration,
                 error.clone(),
             )),
             i32::try_from(t).expect("T came from installed i32 DOP"),
+        )?;
+        owner.push(
+            &mut tail,
+            Box::new(LocalExchangeSinkOperatorFactory::new(
+                owner.id,
+                handoff.clone(),
+            )),
         );
-        tail.factories.push(Box::new(LocalExchangeSinkFactory::new(
-            node_id,
-            handoff.clone(),
-        )));
         tail.needs_sink = false;
-        extra.push(tail);
-        let output = new_source_pipeline_with_dop(
+        ctx.push(&mut extra, tail);
+        let output = owner.source(
             ctx,
-            Box::new(LocalExchangeSourceFactory::new(node_id, 1, handoff)),
+            Box::new(LocalExchangeSourceOperatorFactory::new(
+                owner.id, 1, handoff,
+            )),
             output_dop,
-        );
+        )?;
         Ok(PipelineBuildResult {
             pipeline: output,
             extra_pipelines: extra,

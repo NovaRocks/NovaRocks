@@ -112,3 +112,92 @@ cnt
 -- types	bigint
 cnt
 5
+
+-- query 39
+-- types	bigint
+files
+2
+
+-- query 40
+-- types	bigint
+cnt
+1
+
+-- query 44
+-- types	bigint
+files
+2
+
+-- query 45
+-- types	integer	integer
+id	x
+42	1
+
+-- query 46
+-- types	integer	integer
+id	x
+42	1
+
+-- query 47
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 48
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 50
+-- types	integer	integer
+id	x
+42	1
+
+-- query 51
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 52
+-- types	integer	integer
+id	x
+34	0
+42	1
+
+-- query 57
+-- types	boolean
+several_row_groups
+true
+
+-- query 58
+-- types	integer
+id
+1
+2
+3
+19998
+19999
+20000
+
+-- query 59
+-- types	bigint	bigint	bigint
+cnt	ids	others
+2006	2006	0
+
+-- query 61
+-- types	integer
+id
+1
+2
+3
+19998
+19999
+20000
+
+-- query 62
+-- types	bigint	bigint	bigint
+cnt	ids	others
+2006	2006	0

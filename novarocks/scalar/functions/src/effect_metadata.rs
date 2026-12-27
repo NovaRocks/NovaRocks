@@ -72,27 +72,21 @@ pub(crate) fn digest_effect_declaration(hasher: &mut Sha256, effects: &FunctionE
         ArgumentControl::CandidateGroup => hasher.update([17]),
         ArgumentControl::SimpleCase => hasher.update([5]),
         ArgumentControl::SearchedCase => hasher.update([6]),
-        ArgumentControl::HigherOrder {
-            body_ordinal,
-            body_demand,
-        } => {
+        ArgumentControl::HigherOrder { layout } => {
             hasher.update([7]);
-            hasher.update(body_ordinal.to_be_bytes());
-            hasher.update([match body_demand {
-                EvaluationDemand::Value => 1,
-                EvaluationDemand::TruthOnly => 2,
-            }]);
+            hasher.update(layout.strict_inputs.to_be_bytes());
+            hasher.update(layout.first_body.to_be_bytes());
+            hasher.update([u8::from(layout.second_demand.is_some())]);
+            for (_, demand) in layout.bodies() {
+                hasher.update([match demand {
+                    EvaluationDemand::Value => 1,
+                    EvaluationDemand::TruthOnly => 2,
+                }]);
+            }
         }
         ArgumentControl::Aggregate => hasher.update([8]),
         ArgumentControl::Window => hasher.update([9]),
         ArgumentControl::Table => hasher.update([10]),
-        ArgumentControl::TemporalSource(kind) => hasher.update([
-            11,
-            match kind {
-                novarocks_scalar_types::TemporalSourceKind::TimeToSec => 1,
-                novarocks_scalar_types::TemporalSourceKind::TimeFormat => 2,
-            },
-        ]),
     }
     hasher.update([match instance_state {
         FunctionInstanceState::None => 1,
@@ -121,6 +115,7 @@ pub(crate) fn digest_effect_declaration(hasher: &mut Sha256, effects: &FunctionE
         hasher.update([match key {
             SemanticParameterKey::StatementStartUtc => 1,
             SemanticParameterKey::TimeZone => 2,
+            SemanticParameterKey::Locale => 3,
         }]);
     }
 }

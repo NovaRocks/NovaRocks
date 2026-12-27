@@ -18,7 +18,7 @@
 //! Neutral, immutable connector vocabulary embedded in physical plans.
 //!
 //! This crate owns pure read values, predicates, identities, errors, and
-//! bounded recipes. Provider services and Arrow runtime values remain outside
+//! bounded recipes. Connector services and Arrow runtime values remain outside
 //! this boundary.
 
 mod catalog;
@@ -56,16 +56,14 @@ pub use error::{
     ConnectorError, ConnectorErrorKind, ConnectorTableFormatVersionUnsupported,
     ConnectorTableObjectBindingFailure,
 };
-pub use identity::{
-    ConnectorIdentityError, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-};
+pub use identity::{CatalogConnectorBinding, CatalogName, ConnectorIdentityError, ConnectorName};
 pub use mutation::{
     ConnectorMutationContributionGroupId, ConnectorRowMutationEffect, ConnectorWriteRouteId,
     PositionShardWindow,
 };
 pub use owned_copy::{WriterOwnedCreationFailure, WriterOwnedResourceFacts};
 pub use predicate::{
-    Bound, ConnectorExpression, ConnectorFunctionName, Constraint, Domain,
+    Bound, BoundsJudgement, ConnectorExpression, ConnectorFunctionName, Constraint, Domain,
     MAX_CONNECTOR_EXPRESSION_DEPTH, MAX_CONNECTOR_EXPRESSION_NODES, MAX_CONNECTOR_VALUE_BYTES,
     MAX_TUPLE_DOMAIN_COLUMNS, MAX_VALUE_SET_DISCRETE_VALUES, MAX_VALUE_SET_RANGES, Range,
     TupleDomain, ValueSet,
@@ -82,11 +80,7 @@ pub use read_facts::{
 pub use read_program::FrozenConnectorRead;
 pub use read_public::{ConnectorReadPublicFacts, TypedReadCreationFailure};
 pub use recipe::{
-    ConnectorReadRecipeSplitDraft, ConnectorReadRecipeSplitFacts, ConnectorReadRecipeSplitKind,
-    ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, ConnectorRecipeHostAddress,
-    MAX_CONNECTOR_RECIPE_ADDRESSES, MAX_CONNECTOR_RECIPE_AFFINITY_BYTES,
-    MAX_CONNECTOR_RECIPE_BYTES, MAX_CONNECTOR_RECIPE_PAYLOAD_BYTES,
-    MAX_CONNECTOR_RECIPE_SPLIT_WEIGHT, ReadRecipeOwnedError,
+    ConnectorReadRelationRecipeDraft, ConnectorReadRelationRecipeError, ReadRecipeOwnedError,
 };
 pub use source_schema_facts::{
     ConnectorReadExecutionSchema, ConnectorSourceFieldFacts, ConnectorSourceInitialDefault,
@@ -96,24 +90,25 @@ pub use type_projection::{
     connector_type_accepts_arrow, connector_type_accepts_value_type, connector_type_for_arrow,
     connector_type_for_value_type,
 };
-pub use value::{ConnectorValue, ConnectorValueType, MAX_CONNECTOR_DECIMAL_PRECISION};
-pub use write::{ConnectorWriteFieldToken, MAX_CONNECTOR_WRITE_TARGETS, WriteTargetOrdinal};
+pub use value::{
+    ConnectorValue, ConnectorValueRef, ConnectorValueType, MAX_CONNECTOR_DECIMAL_PRECISION,
+};
+pub use write::{ConnectorWriteFieldToken, WriteTargetOrdinal};
 pub use write_input::{
     ConnectorWriteBinding, ConnectorWriteFieldBinding, ConnectorWriteFieldRef, ConnectorWriteInput,
     ConnectorWriteInputRef, ConnectorWriteInputShape, validate_write_input_projection_observed,
     write_field_matches_execution_type_observed, write_input_projection_identity_observed,
 };
 pub use write_layout::ConnectorWriteLayoutRecipeDraft;
-pub use write_recipe::{ConnectorWriteRecipeDraft, MAX_CONNECTOR_WRITER_HANDLE_BYTES};
+pub use write_recipe::ConnectorWriteRecipeDraft;
 pub use write_schema::*;
 
 pub use scan::{
-    ConnectorScan, FrozenConnectorScan, MAX_STATIC_SCAN_RETAINED_BYTES, ReadScanOwnedError,
-    ScanColumnId, ScanConstructionInput, StaticConnectorScanError, StaticScanAssignment,
-    StaticScanDynamicFilter,
+    ConnectorScan, FrozenConnectorScan, ReadScanOwnedError, ScanColumnId, ScanConstructionInput,
+    ScanPredicate, StaticConnectorScanError, StaticScanAssignment, StaticScanDynamicFilter,
 };
 
-pub use pure_compile::PureProviderCompileError;
+pub use pure_compile::PureConnectorCompileError;
 
 mod catalog_properties;
 pub use catalog_properties::*;
@@ -133,8 +128,8 @@ pub use static_predicate::*;
 mod static_scalar;
 pub use static_scalar::*;
 
-mod provider_binding;
-pub use provider_binding::*;
+mod local_connector_binding;
+pub use local_connector_binding::*;
 
 mod semantic_revision;
 pub use semantic_revision::*;
@@ -179,9 +174,6 @@ pub use source_preparation::{
 
 mod decode;
 pub use decode::*;
-
-#[cfg(test)]
-mod instance_name_tests;
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;

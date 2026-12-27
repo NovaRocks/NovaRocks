@@ -33,7 +33,7 @@ use crate::query_execution::write_session::ConnectorWriteSession;
 /// facts is a contract violation and fails closed instead of being defaulted
 /// into one. And the branch order *is* the write target order, so the branches
 /// are sorted by their sealed ordinal rather than taken in whatever order the
-/// provider happened to hand them over -- the router gives branch `i` the writer
+/// connector happened to hand them over -- the router gives branch `i` the writer
 /// holding ordinal `i`, so a permuted list would silently feed one branch
 /// another branch's rows.
 fn change_stream_routed_targets(
@@ -52,7 +52,7 @@ fn change_stream_routed_targets(
 /// Project the session's sealed branches into the routes SQL compiles against.
 pub(crate) fn incremental_change_stream_routes(
     write_session: &ConnectorWriteSession,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     target_bindings: &QueryTableBindingStore,
     planning_pin: &ConnectorControlPlanningPin,
 ) -> Result<Vec<novarocks_sql::planning::dml::DmlChangeStreamRoute>, String> {
@@ -143,51 +143,44 @@ pub(crate) fn incremental_change_stream_statistics_targets(
 #[cfg(test)]
 mod tests {
     use novarocks_connector_api::connector::write_stack::{
-        ConnectorWriteRouteFacts, ConnectorWriteTargetPlan, ProviderWriteRuntime,
+        ConnectorWriteRouteFacts, ConnectorWriteTargetPlan, TypedConnectorWriteRuntime,
         WriteRuntimeAdapter,
     };
     use novarocks_connector_types::WriteTargetOrdinal;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
-        ConnectorWriteInputShape,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorName, ConnectorWriteFieldBinding,
+        ConnectorWriteFieldToken, ConnectorWriteInputShape,
     };
     use novarocks_connector_types::{ConnectorRowMutationEffect, ConnectorWriteRouteId};
 
     use super::change_stream_routed_targets;
 
-    /// The provider-opaque writer payload. These tests assert branch ordinals,
+    /// The connector-opaque writer payload. These tests assert branch ordinals,
     /// routes, and effects, none of which the payload takes part in.
     #[derive(Clone, Debug)]
     struct Value;
 
-    struct FakeProvider {
-        descriptor: ConnectorInstanceDescriptor,
-        catalog_handle: CatalogHandle,
+    struct FakeConnector {
+        binding: novarocks_connector_types::ConnectorWriteBinding,
     }
 
-    impl ProviderWriteRuntime for FakeProvider {
+    impl TypedConnectorWriteRuntime for FakeConnector {
         type CommitSession = Value;
         type WriterHandle = Value;
         type CommitFragment = Value;
 
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-            &self.descriptor
-        }
-
-        fn catalog_handle(&self) -> &CatalogHandle {
-            &self.catalog_handle
+        fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+            &self.binding
         }
     }
 
-    fn adapter() -> WriteRuntimeAdapter<FakeProvider> {
-        let instance_id = ConnectorInstanceId::parse("imv_routes_unit").expect("instance id");
-        WriteRuntimeAdapter::new(std::sync::Arc::new(FakeProvider {
-            descriptor: ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse("fake").expect("provider id"),
-                instance_id: instance_id.clone(),
-            },
-            catalog_handle: CatalogHandle::new(instance_id, CatalogVersion::from_bytes([5; 32])),
+    fn adapter() -> WriteRuntimeAdapter<FakeConnector> {
+        let catalog_name = CatalogName::parse("imv_routes_unit").expect("catalog name");
+        WriteRuntimeAdapter::new(std::sync::Arc::new(FakeConnector {
+            binding: novarocks_connector_types::ConnectorWriteBinding::new(
+                CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([5; 32])),
+                ConnectorName::parse("fake").expect("connector name"),
+            ),
         }))
     }
 
@@ -239,7 +232,7 @@ mod tests {
     }
 
     fn target(
-        adapter: &WriteRuntimeAdapter<FakeProvider>,
+        adapter: &WriteRuntimeAdapter<FakeConnector>,
         ordinal: u32,
         input: ConnectorWriteInputShape,
     ) -> ConnectorWriteTargetPlan {
@@ -279,7 +272,7 @@ mod tests {
     ///
     /// The order matters, not just the membership: the router gives branch `i`
     /// the writer holding ordinal `i`, so branches taken in whatever order the
-    /// provider handed them over would feed the deletion-vector writer the data
+    /// connector handed them over would feed the deletion-vector writer the data
     /// branch's after-images. They are sorted by ordinal here, and the ordinal
     /// each route carries is its own rather than its position in the list.
     #[test]
@@ -355,7 +348,7 @@ mod tests {
             .expect_err("an unrouted branch cannot be routed to");
 
         assert!(
-            error.contains("carries no provider routing facts"),
+            error.contains("carries no connector routing facts"),
             "unexpected failure: {error}"
         );
     }

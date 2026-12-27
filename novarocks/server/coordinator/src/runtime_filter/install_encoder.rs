@@ -5,12 +5,14 @@ pub(crate) use crate::query_execution::attempt_runtime_filter_facts::Coordinator
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::query_execution::contract::{DistributedQueryError, DistributedQueryErrorKind};
-use crate::query_execution::split_assignment::ScanNodeKey;
 use arrow::datatypes::DataType;
 use novarocks_cluster_types::{UniqueId, WorkerProcessId};
-use novarocks_proto::{filter, novarocks as service};
+use novarocks_coordination::split::ScanNodeKey;
+use novarocks_proto::novarocks as service;
 
-use super::model::{CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant};
+use super::model::{
+    CoordinatorRuntimeFilterDeployment, CoordinatorRuntimeFilterParticipant, transport_options,
+};
 
 fn encoding_error(message: impl Into<String>) -> DistributedQueryError {
     DistributedQueryError::new(DistributedQueryErrorKind::ContractViolation, message)
@@ -65,12 +67,11 @@ pub(crate) struct CoordinatorRuntimeFilterFeedbackChannel {
     pub(crate) channel_id: u32,
     pub(crate) contract_digest: [u8; 32],
     pub(crate) max_encoded_domain_bytes: u64,
-    pub(crate) publishers: Vec<CoordinatorRuntimeFilterFeedbackPublisherSlot>,
+    pub(crate) publisher: CoordinatorRuntimeFilterFeedbackPublisherSlot,
     pub(crate) scan_bindings: Vec<CoordinatorRuntimeFilterFeedbackScanBinding>,
     pub(crate) wait_eligibility: CoordinatorRuntimeFilterFeedbackWaitEligibility,
     pub(crate) content_demand: bool,
     pub(crate) required_scope_scans: BTreeSet<ScanNodeKey>,
-    pub(crate) required_scope_task_key: Option<UniqueId>,
 }
 
 impl CoordinatorRuntimeFilterFeedbackChannel {
@@ -84,10 +85,6 @@ impl CoordinatorRuntimeFilterFeedbackChannel {
 
     pub(crate) const fn max_encoded_domain_bytes(&self) -> u64 {
         self.max_encoded_domain_bytes
-    }
-
-    pub(crate) fn publishers(&self) -> &[CoordinatorRuntimeFilterFeedbackPublisherSlot] {
-        &self.publishers
     }
 
     pub(crate) fn scan_bindings(&self) -> &[CoordinatorRuntimeFilterFeedbackScanBinding] {
@@ -109,6 +106,7 @@ pub(crate) enum CoordinatorRuntimeFilterFeedbackPublisherOwner {
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) struct CoordinatorRuntimeFilterFeedbackPublisherSlot {
+    pub(crate) task_key: UniqueId,
     pub(crate) participant_id: u32,
     pub(crate) worker_process_id: WorkerProcessId,
     pub(crate) owner: CoordinatorRuntimeFilterFeedbackPublisherOwner,
@@ -132,7 +130,7 @@ impl EncodedRuntimeFilterDeployment {
     ) -> impl ExactSizeIterator<Item = (usize, service::RuntimeFilterContribution)> + '_ {
         self.contributions
             .iter()
-            .map(|(backend_idx, contribution)| (*backend_idx, contribution.clone()))
+            .map(|(worker_index, contribution)| (*worker_index, contribution.clone()))
     }
 
     /// The contributions of backends that actually host a task.
@@ -145,8 +143,8 @@ impl EncodedRuntimeFilterDeployment {
     ) -> impl Iterator<Item = (usize, &service::RuntimeFilterContribution)> + '_ {
         self.contributions
             .iter()
-            .filter(|(backend_idx, _)| !self.padded_backends.contains(*backend_idx))
-            .map(|(backend_idx, contribution)| (*backend_idx, contribution))
+            .filter(|(worker_index, _)| !self.padded_backends.contains(*worker_index))
+            .map(|(worker_index, contribution)| (*worker_index, contribution))
     }
 
     /// Adds an explicitly empty contribution for every frozen live backend
@@ -162,22 +160,21 @@ impl EncodedRuntimeFilterDeployment {
     pub(crate) fn pad_to_frozen_live_backends(
         &mut self,
         frozen_live_backend_ids: impl IntoIterator<Item = usize>,
-        lifecycle: filter::RuntimeFilterQueryLifecycleOptions,
     ) -> Result<(), DistributedQueryError> {
         if self.contributions.is_empty() {
             // An empty graph contributes nothing at all, and the attachment
             // accepts that as a whole. Padding it would invent a deployment.
             return Ok(());
         }
-        for backend_idx in frozen_live_backend_ids {
-            if self.contributions.contains_key(&backend_idx) {
+        for worker_index in frozen_live_backend_ids {
+            if self.contributions.contains_key(&worker_index) {
                 continue;
             }
-            let participant = CoordinatorRuntimeFilterParticipant::without_local_role(backend_idx)
+            let participant = CoordinatorRuntimeFilterParticipant::without_local_role(worker_index)
                 .map_err(|error| encoding_error(error.to_string()))?;
             self.contributions
-                .insert(backend_idx, encode_participant(lifecycle, &participant));
-            self.padded_backends.insert(backend_idx);
+                .insert(worker_index, encode_participant(&participant));
+            self.padded_backends.insert(worker_index);
         }
         Ok(())
     }
@@ -200,16 +197,15 @@ pub(crate) fn encode_install_contributions(
     feedback_declaration: CoordinatorRuntimeFilterFeedbackDeclaration,
 ) -> Result<EncodedRuntimeFilterDeployment, DistributedQueryError> {
     let mut contributions = BTreeMap::new();
-    let lifecycle = deployment.lifecycle().to_wire();
     for participant in deployment.participants() {
-        let contribution = encode_participant(lifecycle, participant);
+        let contribution = encode_participant(participant);
         if contributions
-            .insert(participant.backend_idx(), contribution)
+            .insert(participant.worker_index(), contribution)
             .is_some()
         {
             return Err(encoding_error(format!(
                 "runtime filter deployment encoder repeats backend {}",
-                participant.backend_idx()
+                participant.worker_index()
             )));
         }
     }
@@ -221,12 +217,11 @@ pub(crate) fn encode_install_contributions(
 }
 
 fn encode_participant(
-    lifecycle: filter::RuntimeFilterQueryLifecycleOptions,
     participant: &CoordinatorRuntimeFilterParticipant,
 ) -> service::RuntimeFilterContribution {
     service::RuntimeFilterContribution {
         participant_id: participant.participant_id(),
-        lifecycle: Some(lifecycle),
+        lifecycle: Some(transport_options()),
         install: Some(participant.install().clone()),
     }
 }
@@ -240,9 +235,7 @@ mod tests {
 
     use std::collections::{BTreeMap, BTreeSet};
 
-    use crate::runtime_filter::model::{
-        CoordinatorRuntimeFilterLifecycle, CoordinatorRuntimeFilterParticipant,
-    };
+    use crate::runtime_filter::model::CoordinatorRuntimeFilterParticipant;
     use novarocks_proto::filter;
 
     #[test]
@@ -251,13 +244,20 @@ mod tests {
         // constructing a sealed artifact belongs to the schedule-view seam.
         let participant = CoordinatorRuntimeFilterParticipant::without_local_role(3)
             .expect("a participant with no local role is valid");
-        let lifecycle = CoordinatorRuntimeFilterLifecycle::new(10, 20, 30, 2, 40, 50, 60)
-            .expect("lifecycle is valid");
 
-        let contribution = encode_participant(lifecycle.to_wire(), &participant);
+        let contribution = encode_participant(&participant);
 
         assert_eq!(contribution.participant_id, participant.participant_id());
-        assert_eq!(contribution.lifecycle, Some(lifecycle.to_wire()));
+        // Four sends within thirty seconds is what every backend has been
+        // deployed with; changing it is a delivery-policy decision.
+        assert_eq!(
+            contribution.lifecycle,
+            Some(filter::RuntimeFilterQueryLifecycleOptions {
+                transport_retry_interval_ms: 200,
+                transport_max_attempts: 4,
+                transport_deadline_ms: 30_000,
+            })
+        );
         let install = contribution.install.expect("typed install is required");
         assert!(install.core_channels.is_empty());
         assert!(install.routing_channels.is_empty());
@@ -265,8 +265,6 @@ mod tests {
 
     #[test]
     fn padding_addresses_only_backends_the_deployment_left_out() {
-        let lifecycle = CoordinatorRuntimeFilterLifecycle::new(10, 20, 30, 2, 40, 50, 60)
-            .expect("lifecycle is valid");
         let install = filter::RuntimeFilterParticipantInstall {
             core_channels: vec![filter::RuntimeFilterChannelDeployment {
                 channel_id: 1,
@@ -277,16 +275,13 @@ mod tests {
         let participant = CoordinatorRuntimeFilterParticipant::active(1, install)
             .expect("an active participant is valid");
         let mut encoded = EncodedRuntimeFilterDeployment {
-            contributions: BTreeMap::from([(
-                1,
-                encode_participant(lifecycle.to_wire(), &participant),
-            )]),
+            contributions: BTreeMap::from([(1, encode_participant(&participant))]),
             padded_backends: BTreeSet::new(),
             feedback_declaration: CoordinatorRuntimeFilterFeedbackDeclaration::default(),
         };
 
         encoded
-            .pad_to_frozen_live_backends([0, 1, 2], lifecycle.to_wire())
+            .pad_to_frozen_live_backends([0, 1, 2])
             .expect("padding is legal");
 
         // The wire table covers every live backend, because the retiring
@@ -319,8 +314,6 @@ mod tests {
 
     #[test]
     fn an_empty_deployment_is_never_padded_into_existence() {
-        let lifecycle = CoordinatorRuntimeFilterLifecycle::new(10, 20, 30, 2, 40, 50, 60)
-            .expect("lifecycle is valid");
         let mut encoded = EncodedRuntimeFilterDeployment {
             contributions: BTreeMap::new(),
             padded_backends: BTreeSet::new(),
@@ -328,7 +321,7 @@ mod tests {
         };
 
         encoded
-            .pad_to_frozen_live_backends([0, 1, 2], lifecycle.to_wire())
+            .pad_to_frozen_live_backends([0, 1, 2])
             .expect("padding an empty graph is a no-op");
 
         assert!(

@@ -17,7 +17,7 @@
 
 //! The Trino-aligned connector write stack.
 //!
-//! This module owns the transport-neutral vocabulary every provider write uses:
+//! This module owns the transport-neutral vocabulary every connector write uses:
 //! a coordinator-only commit session, immutable logical writer recipes, per-driver
 //! writer execution, independent commit fragments, and coordinator receiving
 //! before publication.
@@ -35,22 +35,20 @@
 //! ```
 //!
 //! The RPC codec validates public write envelopes at the FE/BE boundary.
-//! The selected provider's codec interprets the private payload.
+//! The selected connector's codec interprets the private payload.
 //!
 //! Three identity layers exist and are never fused into one universal writer
 //! id:
 //!
 //! | layer | value | lifetime |
 //! |---|---|---|
-//! | exact provider generation | [`ConnectorWriteBinding`](novarocks_connector_types::ConnectorWriteBinding) | query / commit session |
+//! | exact connector generation | [`ConnectorWriteBinding`](novarocks_connector_types::ConnectorWriteBinding) | query / commit session |
 //! | logical target association | [`WriteTargetOrdinal`](novarocks_connector_types::WriteTargetOrdinal) | one sealed query plan |
 //! | physical execution context | [`ConnectorWriterPhysicalContext`] | one execution attempt |
 // Design: ADR-0133 (docs/adr/ADR-0133-dataflow-connector-writer-and-frontend-commit.md)
 
 pub mod adapter;
-pub mod budget;
 mod failure;
-pub mod limits;
 pub mod prepared;
 pub mod relation;
 pub mod runtime;
@@ -58,36 +56,29 @@ pub mod session;
 pub mod target;
 pub mod writer;
 
-pub use adapter::{ProviderWriteRuntime, WriteRuntimeAdapter};
-pub use budget::{UniqueWriterHandleLedger, validate_writer_handle_bytes};
-pub use limits::MAX_CONNECTOR_UNIQUE_WRITER_HANDLE_BYTES;
+pub use adapter::{TypedConnectorWriteRuntime, WriteRuntimeAdapter};
 pub use prepared::{
     ConnectorWriteProductionProof, ConnectorWriteRowChange, WriteRowCountAccumulator,
     validate_write_fragment_targets,
 };
 pub use relation::{
-    MAX_WRITER_AUXILIARY_CHANNELS, ROOT_WRITE_RESULT_BLOB_TYPE_COLUMN,
-    ROOT_WRITE_RESULT_BLOB_TYPE_INDEX, ROOT_WRITE_RESULT_BODY_COLUMN, ROOT_WRITE_RESULT_BODY_INDEX,
-    ROOT_WRITE_RESULT_COLUMN_COUNT, ROOT_WRITE_RESULT_FIRST_COLUMN_ID,
-    ROOT_WRITE_RESULT_FRAGMENT_COLUMN, ROOT_WRITE_RESULT_FRAGMENT_INDEX,
-    ROOT_WRITE_RESULT_INPUT_FIELDS_COLUMN, ROOT_WRITE_RESULT_INPUT_FIELDS_INDEX,
-    ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_COLUMN,
+    ROOT_WRITE_RESULT_FIRST_COLUMN_ID, ROOT_WRITE_RESULT_FRAGMENT_COLUMN,
+    ROOT_WRITE_RESULT_FRAGMENT_INDEX, ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_COLUMN,
     ROOT_WRITE_RESULT_INSUFFICIENT_FINGERPRINT_INDEX, ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_COLUMN,
     ROOT_WRITE_RESULT_INSUFFICIENT_KEYS_INDEX, ROOT_WRITE_RESULT_KIND_COLUMN,
     ROOT_WRITE_RESULT_KIND_INDEX, ROOT_WRITE_RESULT_MATCHED_COLUMN,
-    ROOT_WRITE_RESULT_MATCHED_INDEX, ROOT_WRITE_RESULT_PROPERTIES_COLUMN,
-    ROOT_WRITE_RESULT_PROPERTIES_INDEX, ROOT_WRITE_RESULT_REQUESTED_COLUMN,
-    ROOT_WRITE_RESULT_REQUESTED_INDEX, ROOT_WRITE_RESULT_ROW_COUNT_COLUMN,
-    ROOT_WRITE_RESULT_ROW_COUNT_INDEX, ROOT_WRITE_RESULT_SCHEMA_VERSION,
-    ROOT_WRITE_RESULT_TARGET_COLUMN, ROOT_WRITE_RESULT_TARGET_INDEX, RootRowKind,
-    RootWriteResultMembershipValidator, RootWriteResultRowShape, RootWriteResultSchema,
-    WRITE_RELATION_COLUMN_COUNT, WRITE_RELATION_FIRST_COLUMN_ID, WRITE_RELATION_FRAGMENT_COLUMN,
-    WRITE_RELATION_FRAGMENT_INDEX, WRITE_RELATION_KIND_COLUMN, WRITE_RELATION_KIND_INDEX,
-    WRITE_RELATION_ROW_COUNT_COLUMN, WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_COLUMN,
-    WRITE_RELATION_TARGET_INDEX, WRITER_MULTIPLEX_SCHEMA_VERSION, WriterAuxiliaryChannel,
-    WriterMultiplexSchema, WriterRowKind, root_output_schema, root_write_result_column_id,
-    root_write_result_schema, row_count_from_wire, row_count_to_wire, target_ordinal_from_wire,
-    target_ordinal_to_wire, validate_artifact_draft_nested_values, validate_root_row,
+    ROOT_WRITE_RESULT_MATCHED_INDEX, ROOT_WRITE_RESULT_PREFIX_COLUMNS,
+    ROOT_WRITE_RESULT_REQUESTED_COLUMN, ROOT_WRITE_RESULT_REQUESTED_INDEX,
+    ROOT_WRITE_RESULT_ROW_COUNT_COLUMN, ROOT_WRITE_RESULT_ROW_COUNT_INDEX,
+    ROOT_WRITE_RESULT_SCHEMA_VERSION, ROOT_WRITE_RESULT_TARGET_COLUMN,
+    ROOT_WRITE_RESULT_TARGET_INDEX, RootRowKind, RootWriteResultMembershipValidator,
+    RootWriteResultRowShape, RootWriteResultSchema, WRITE_RELATION_COLUMN_COUNT,
+    WRITE_RELATION_FIRST_COLUMN_ID, WRITE_RELATION_FRAGMENT_COLUMN, WRITE_RELATION_FRAGMENT_INDEX,
+    WRITE_RELATION_KIND_COLUMN, WRITE_RELATION_KIND_INDEX, WRITE_RELATION_ROW_COUNT_COLUMN,
+    WRITE_RELATION_ROW_COUNT_INDEX, WRITE_RELATION_TARGET_COLUMN, WRITE_RELATION_TARGET_INDEX,
+    WRITER_MULTIPLEX_SCHEMA_VERSION, WriterAuxiliaryChannel, WriterMultiplexSchema, WriterRowKind,
+    root_output_schema, root_write_result_column_id, root_write_result_schema, row_count_from_wire,
+    row_count_to_wire, target_ordinal_from_wire, target_ordinal_to_wire, validate_root_row,
     validate_root_write_result_row, validate_writer_multiplex_row, validate_writer_row,
     write_relation_column_id, writer_output_schema,
 };
@@ -107,6 +98,6 @@ pub use session::{
 pub use target::{validate_dense_target_ordinals, validate_query_target_ordinals};
 pub use writer::{
     ConnectorBatchWriter, ConnectorOpenWriterRequest, ConnectorPositionShardSource,
-    ConnectorPreparedWriterFinish, ConnectorWriteExecution, ConnectorWriteExecutionFactory,
-    ConnectorWriterPhysicalContext,
+    ConnectorPreparedWriter, ConnectorPreparedWriterFinish, ConnectorWriteExecution,
+    ConnectorWriteExecutionFactory, ConnectorWriterPhysicalContext,
 };

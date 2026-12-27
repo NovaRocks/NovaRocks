@@ -38,23 +38,20 @@ use crate::compiler::SqlFunctionCatalog;
 struct StatementScalarCatalog<'a>(&'a dyn SqlFunctionCatalog);
 
 impl ScalarBindingCatalog for StatementScalarCatalog<'_> {
+    fn name_diagnostic(&self, name: &str) -> Option<&novarocks_functions::NameDiagnostic> {
+        self.0.name_diagnostic(name)
+    }
+
     fn begin_higher_order_binding(
         &self,
         name: &str,
-        ordinary_ordinal: usize,
-        ordinary: &FunctionArgument,
+        ordinary: &[FunctionArgument],
         lambda_ordinal: usize,
-        lambda_arity: usize,
+        lambda_arities: &[usize],
         control: &dyn PureCompileControl,
     ) -> Result<HigherOrderBindingCandidate, FunctionBindingError> {
-        self.0.begin_higher_order_binding(
-            name,
-            ordinary_ordinal,
-            ordinary,
-            lambda_ordinal,
-            lambda_arity,
-            control,
-        )
+        self.0
+            .begin_higher_order_binding(name, ordinary, lambda_ordinal, lambda_arities, control)
     }
 
     fn finish_higher_order_binding(
@@ -132,59 +129,73 @@ impl AnalyzerContext<'_> {
     pub(super) fn begin_collection_lambda(
         &self,
         name: &str,
-        collection: TypedExpr,
-        arity: usize,
+        args: &[TypedExpr],
+        arities: &[usize],
         span: Span,
-    ) -> Result<(HigherOrderBindingCandidate, TypedExpr), AnalyzeError> {
-        let args = vec![collection];
+    ) -> Result<HigherOrderBindingCandidate, AnalyzeError> {
+        self.with_typing(span, |context, work| {
+            let children = typed_children(context, args, true, work)?;
+            Ok(typing::begin_collection_lambda(
+                context, name, &children, arities, work,
+            )?)
+        })
+    }
+
+    pub(super) fn finish_collection_lambda(
+        &self,
+        mut candidate: HigherOrderBindingCandidate,
+        args: Vec<TypedExpr>,
+        lambdas: &[&ast::LambdaExpr],
+        scope: &super::AnalyzerScope,
+        span: Span,
+    ) -> Result<BoundScalarCall, AnalyzeError> {
         let ordinals = self.described_arguments(&args);
-        let (candidate, mut converted) = self.with_typing(span, |context, work| {
+        let (mut converted, bodies, binding) = self.with_typing(span, |context, work| {
+            let bodies = typing::bind_collection_bodies(
+                &mut candidate,
+                work,
+                |index, types, _| {
+                    let (params, body) = scope.bind_lambda(lambdas[index], types, self)?;
+                    let ty = body.value_type.clone();
+                    let lambda = TypedExpr {
+                        value_type: ty.clone(),
+                        kind: ExprKind::LambdaFunction {
+                            params,
+                            body: ast::AstBox::new(body),
+                        },
+                    };
+                    Ok((lambda, ty))
+                },
+                SqlTypingError::Typing,
+            )?;
             let children = typed_children(context, &args, true, work)?;
-            let (candidate, conversion) =
-                typing::begin_collection_lambda(context, name, &children[0], arity, work)?;
+            let conversions = typing::collection_conversions(context, &candidate, &children, work)?;
             let converted = apply_conversions(
                 args,
-                vec![conversion],
+                conversions,
                 &self.binding_finalizer(),
                 &[],
                 span,
                 work,
             )?;
-            Ok((candidate, converted))
-        })?;
-        self.observe_argument_types(ordinals, converted.iter().map(|arg| Some(&arg.value_type)))?;
-        Ok((
-            candidate,
-            converted.pop().expect("one converted collection"),
-        ))
-    }
-
-    pub(super) fn finish_collection_lambda(
-        &self,
-        candidate: &HigherOrderBindingCandidate,
-        collection: TypedExpr,
-        lambda: TypedExpr,
-        span: Span,
-    ) -> Result<BoundScalarCall, AnalyzeError> {
-        self.with_typing(span, |context, work| {
-            let mut args = vec![collection];
-            let children = typed_children(context, &args, true, work)?;
-            let binding = typing::finish_collection_lambda(
-                context,
-                candidate,
-                &children[0],
-                &lambda.value_type,
-                work,
-            )?;
+            let children = typed_children(context, &converted, true, work)?;
+            let results = bodies
+                .iter()
+                .map(|body| &body.value_type)
+                .collect::<Vec<_>>();
+            let binding =
+                typing::finish_collection_lambda(context, &candidate, &children, &results, work)?;
             let binding =
                 self.binding_finalizer()
                     .finish(binding, "higher-order function", span)?;
-            args.push(lambda);
-            Ok(BoundScalarCall {
-                args,
-                binding,
-                operand_order: Default::default(),
-            })
+            Ok((converted, bodies, binding))
+        })?;
+        self.observe_argument_types(ordinals, converted.iter().map(|arg| Some(&arg.value_type)))?;
+        converted.extend(bodies);
+        Ok(BoundScalarCall {
+            args: converted,
+            binding,
+            operand_order: Default::default(),
         })
     }
 
@@ -383,19 +394,7 @@ impl AnalyzerContext<'_> {
             novarocks_functions::ConstantError,
         >,
     ) -> Result<TypedExpr, AnalyzeError> {
-        if self.effects.observe_caller_session(span)? {
-            // This declaration can guide scope selection without projecting a
-            // caller value. An adopted attempt is refused before it escapes.
-            let name = "<caller session>";
-            return Ok(TypedExpr {
-                kind: ExprKind::ColumnRef {
-                    column_id: self.alloc_column_id(None, name.into(), value_type.clone()),
-                    qualifier: None,
-                    column: name.into(),
-                },
-                value_type,
-            });
-        }
+        self.effects.observe_caller_session(span)?;
         let session = self.sql_semantics.statement_session().ok_or_else(|| {
             AnalyzeError::unsupported_expression(
                 "Session expressions require an admitted caller session",
@@ -500,8 +499,16 @@ impl AnalyzerContext<'_> {
                     declared_result,
                     conversion,
                 } => {
-                    let mut expression =
-                        cast_expression(literal_expression(input, false), conversion);
+                    let mut expression = apply_conversions(
+                        vec![literal_expression(input, false)],
+                        vec![conversion],
+                        &self.binding_finalizer(),
+                        &[],
+                        literal.span,
+                        work,
+                    )?
+                    .pop()
+                    .expect("one typed string operand");
                     expression.value_type = declared_result;
                     expression
                 }
@@ -716,14 +723,18 @@ pub(super) fn type_scalar_call_with_catalog(
 pub(crate) fn type_optimizer_operator(
     catalog: &dyn SqlFunctionCatalog,
     operator: OperatorFunction,
-    operands: [TypedExpr; 2],
+    operands: impl Into<Vec<TypedExpr>>,
     decimal_overflow_policy: DecimalOverflowPolicy,
     constant_policy: ConstantValidation,
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, AnalyzeError> {
     let call = type_scalar_call_with_catalog(
         catalog,
-        NodeShape::Operator(operator),
+        if operator == OperatorFunction::InList {
+            NodeShape::InList
+        } else {
+            NodeShape::Operator(operator)
+        },
         operands.into(),
         decimal_overflow_policy,
         constant_policy,
@@ -1058,11 +1069,12 @@ fn cast_expression(source: TypedExpr, conversion: CarrierConversion) -> TypedExp
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn negation_for_test(
+    functions: &dyn SqlFunctionCatalog,
     operand: TypedExpr,
     control: &dyn PureCompileControl,
 ) -> Result<TypedExpr, AnalyzeError> {
     let mut call = type_scalar_call_with_catalog(
-        crate::functions::builtin_sql_function_catalog(),
+        functions,
         NodeShape::Operator(OperatorFunction::Negation),
         vec![operand],
         DecimalOverflowPolicy::OutputNull,

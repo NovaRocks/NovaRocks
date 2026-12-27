@@ -15,24 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopView};
-use novarocks_connector_types::{
-    ConnectorError, MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-};
+use novarocks_connector_api::connector::ConnectorRequestContext;
+use novarocks_connector_types::ConnectorError;
+use novarocks_resource_api::stop::StopToken;
 use std::time::{Duration, Instant};
 
-/// One process-local deadline shared by all tasks of the Participation.
+/// One process-local deadline shared by all tasks of the NodeExecution.
 pub use novarocks_connector_api::connector::ConnectorDeadline as InstalledQueryDeadline;
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryOptions {
     pub query_max_run_time_ms: Option<u64>,
     pub query_deadline: Option<InstalledQueryDeadline>,
-    pub query_delivery_timeout: Option<i32>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
-    pub node_query_memory_limit_bytes: Option<i64>,
+    pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
     pub enable_file_pagecache: bool,
@@ -51,11 +49,10 @@ pub struct QueryOptions {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct QueryOptionsParts {
     pub query_max_run_time_ms: Option<u64>,
-    pub query_delivery_timeout: Option<i32>,
     pub enable_profile: bool,
     pub runtime_profile_report_interval: Option<i64>,
     pub pipeline_dop: Option<i32>,
-    pub node_query_memory_limit_bytes: Option<i64>,
+    pub query_memory_limit_per_node_bytes: Option<i64>,
     pub orc_use_column_names: bool,
     pub enable_file_metacache: bool,
     pub enable_file_pagecache: bool,
@@ -72,11 +69,10 @@ impl QueryOptions {
         Self {
             query_max_run_time_ms: parts.query_max_run_time_ms,
             query_deadline: None,
-            query_delivery_timeout: parts.query_delivery_timeout,
             enable_profile: parts.enable_profile,
             runtime_profile_report_interval: parts.runtime_profile_report_interval,
             pipeline_dop: parts.pipeline_dop,
-            node_query_memory_limit_bytes: parts.node_query_memory_limit_bytes,
+            query_memory_limit_per_node_bytes: parts.query_memory_limit_per_node_bytes,
             orc_use_column_names: parts.orc_use_column_names,
             enable_file_metacache: parts.enable_file_metacache,
             enable_file_pagecache: parts.enable_file_pagecache,
@@ -113,22 +109,16 @@ impl QueryOptions {
 
     pub fn connector_request_context(
         &self,
-        stop: ConnectorStopView,
+        stop: StopToken,
         identity: novarocks_connector_types::OperationIdentity,
     ) -> Result<ConnectorRequestContext, ConnectorError> {
         match &self.query_deadline {
-            Some(deadline) => ConnectorRequestContext::try_new_with_query_deadline(
-                deadline,
-                stop,
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-                identity,
-            ),
+            Some(deadline) => {
+                ConnectorRequestContext::try_new_with_query_deadline(deadline, stop, identity)
+            }
             None if self.query_max_run_time_ms.is_none() => ConnectorRequestContext::try_new(
                 Instant::now() + Duration::from_secs(300),
                 stop,
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 identity,
             ),
             None => Err(ConnectorError::new(

@@ -17,19 +17,18 @@
 
 //! The single typed contract for catalog desired state.
 //!
-//! A deployment selects exactly one [`CatalogDesiredStateSourceMode`] before
-//! startup produces any side effect, and every mode answers the same question
-//! in the same type: what is the *complete* set of catalogs this deployment
-//! wants, right now.  That answer is a [`CatalogDesiredStateSnapshot`], and it
-//! is the only input the projection materializes from.
-//!
+//! Static deployments reconcile a complete [`CatalogDesiredStateSnapshot`].
+//! Development SQL prepares a private candidate for one CREATE. The control
+//! host owns the published set for the lifetime of the coordinator.
+//! Design: ADR-0412 (docs/adr/ADR-0412-publish-development-catalogs-after-materialization.md).
+
 use std::collections::BTreeMap;
 use std::collections::btree_map::Entry;
 
 use novarocks_cluster_types::CoordinatorProcessId;
 use novarocks_connector_types::{
-    CatalogCredentialBinding, CatalogHandle, CatalogNonSecretProperty, CatalogProperties,
-    CatalogProperty, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
+    CatalogCredentialBinding, CatalogHandle, CatalogName, CatalogNonSecretProperty,
+    CatalogProperties, CatalogProperty, CatalogVersion, ConnectorName,
     MAX_CATALOG_NON_SECRET_PROPERTIES, canonical_catalog_credential_binding_bytes,
     canonicalize_catalog_credential_bindings,
 };
@@ -39,7 +38,7 @@ use uuid::Uuid;
 use crate::{CatalogApplicationError, CatalogApplicationErrorKind};
 
 mod dev_memory;
-pub use dev_memory::{DevMemoryCatalogEntry, DevMemoryCatalogSource, PreparedDevMemoryCatalog};
+pub use dev_memory::{DevMemoryCatalogSource, PreparedDevMemoryCatalog};
 
 /// Domain separator for the snapshot identity digest.
 const SNAPSHOT_IDENTITY_DOMAIN: &[u8] = b"novarocks/coordinator/catalog/desired-state/snapshot/v3";
@@ -62,7 +61,7 @@ const STATIC_DEPLOYMENT_PUBLIC_FORMAT_VERSION: u8 = 1;
 // Design: ADR-0292 (docs/adr/ADR-0292-install-catalogs-and-credentials-per-native-role.md)
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CatalogDesiredStateSourceMode {
-    /// Development SQL writes a process-local source bound to this FE identity.
+    /// Development SQL prepares candidates bound to this FE identity.
     DevMemory,
     /// Pre-deployment configuration files are the authority.
     StaticFile,
@@ -90,19 +89,14 @@ impl CatalogDesiredStateSourceMode {
 
 /// One catalog's logical configuration, exactly as its source declares it.
 ///
-/// The field set is closed and deliberately narrow.  A resolved secret, the
-/// attachment identity, a CAS version, a runtime generation, a Ready or
-/// Unavailable state, and a background cursor are all absent — not omitted for
-/// brevity, but excluded because each names a fact about *one* deployment's
-/// current process or store rather than what the operator asked for.  That
-/// exclusion is what makes this type the unit a `SemanticRebind` clone carries
-/// across a deployment boundary.
+/// Source identity, runtime generation, readiness and resolved secrets
+/// belong to the source and the local runtime.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogLogicalConfig {
-    instance_id: ConnectorInstanceId,
-    provider_id: ConnectorProviderId,
+    catalog_name: CatalogName,
+    connector_name: ConnectorName,
     display_name: String,
-    durable_properties: Vec<(String, String)>,
+    non_secret_properties: Vec<(String, String)>,
     credential_bindings: Vec<CatalogCredentialBinding>,
     config_format_version: u8,
     deployment_version: Option<CatalogVersion>,
@@ -110,10 +104,10 @@ pub struct CatalogLogicalConfig {
 
 impl CatalogLogicalConfig {
     pub fn try_new(
-        instance_id: ConnectorInstanceId,
-        provider_id: ConnectorProviderId,
+        catalog_name: CatalogName,
+        connector_name: ConnectorName,
         display_name: impl Into<String>,
-        durable_properties: Vec<(String, String)>,
+        non_secret_properties: Vec<(String, String)>,
         credential_bindings: Vec<CatalogCredentialBinding>,
         config_format_version: u8,
     ) -> Result<Self, CatalogApplicationError> {
@@ -122,12 +116,12 @@ impl CatalogLogicalConfig {
                 "config format version must be non-zero",
             ));
         }
-        if durable_properties.len() > MAX_CATALOG_NON_SECRET_PROPERTIES {
+        if non_secret_properties.len() > MAX_CATALOG_NON_SECRET_PROPERTIES {
             return Err(invalid_logical_config(format!(
                 "catalog declares more than {MAX_CATALOG_NON_SECRET_PROPERTIES} non-secret properties"
             )));
         }
-        let mut durable_properties = durable_properties
+        let mut non_secret_properties = non_secret_properties
             .into_iter()
             .map(|(key, value)| {
                 let property = CatalogNonSecretProperty::try_new(&key, &value)
@@ -135,8 +129,8 @@ impl CatalogLogicalConfig {
                 Ok((property.key().to_string(), property.value().to_string()))
             })
             .collect::<Result<Vec<_>, CatalogApplicationError>>()?;
-        durable_properties.sort_by(|left, right| left.0.cmp(&right.0));
-        if durable_properties
+        non_secret_properties.sort_by(|left, right| left.0.cmp(&right.0));
+        if non_secret_properties
             .windows(2)
             .any(|pair| pair[0].0 == pair[1].0)
         {
@@ -149,10 +143,10 @@ impl CatalogLogicalConfig {
                 invalid_logical_config(format!("invalid catalog credential bindings: {error}"))
             })?;
         Ok(Self {
-            instance_id,
-            provider_id,
+            catalog_name,
+            connector_name,
             display_name: display_name.into(),
-            durable_properties,
+            non_secret_properties,
             credential_bindings,
             config_format_version,
             deployment_version: None,
@@ -160,13 +154,13 @@ impl CatalogLogicalConfig {
     }
 
     /// The catalog's SQL name.
-    pub const fn instance_id(&self) -> &ConnectorInstanceId {
-        &self.instance_id
+    pub const fn catalog_name(&self) -> &CatalogName {
+        &self.catalog_name
     }
 
-    /// The connector provider that serves this catalog, i.e. its `type`.
-    pub const fn provider_id(&self) -> &ConnectorProviderId {
-        &self.provider_id
+    /// The connector that serves this catalog, i.e. its `type`.
+    pub const fn connector_name(&self) -> &ConnectorName {
+        &self.connector_name
     }
 
     pub fn display_name(&self) -> &str {
@@ -174,8 +168,8 @@ impl CatalogLogicalConfig {
     }
 
     /// The connector properties the source declares, sorted by key.
-    pub fn durable_properties(&self) -> &[(String, String)] {
-        &self.durable_properties
+    pub fn non_secret_properties(&self) -> &[(String, String)] {
+        &self.non_secret_properties
     }
 
     pub fn credential_bindings(&self) -> &[CatalogCredentialBinding] {
@@ -191,11 +185,11 @@ impl CatalogLogicalConfig {
     /// Framing every variable-length field keeps two different configurations
     /// from hashing to one identity through boundary ambiguity.
     fn update_digest(&self, hasher: &mut Sha256) -> Result<(), CatalogApplicationError> {
-        update_framed(hasher, self.instance_id.as_str().as_bytes());
-        update_framed(hasher, self.provider_id.as_str().as_bytes());
+        update_framed(hasher, self.catalog_name.as_str().as_bytes());
+        update_framed(hasher, self.connector_name.as_str().as_bytes());
         update_framed(hasher, self.display_name.as_bytes());
-        hasher.update((self.durable_properties.len() as u64).to_be_bytes());
-        for (key, value) in &self.durable_properties {
+        hasher.update((self.non_secret_properties.len() as u64).to_be_bytes());
+        for (key, value) in &self.non_secret_properties {
             update_framed(hasher, key.as_bytes());
             update_framed(hasher, value.as_bytes());
         }
@@ -215,11 +209,8 @@ impl CatalogLogicalConfig {
 
 /// The identity the selected source gives one located desired-state entry.
 ///
-/// Carried beside the logical config instead of inside it: under the dynamic
-/// StateStore mode this is the durable attachment id, which names a record in
-/// *this* deployment's store.  A `SemanticRebind` clone re-establishes it
-/// rather than copying it, which is exactly why
-/// [`CatalogLogicalConfig`] must not contain it.
+/// It can outlive a configuration change. Recreating a development catalog
+/// assigns a fresh identity even if the logical configuration is identical.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogSourceEntryIdentity(Uuid);
 
@@ -257,15 +248,15 @@ impl CatalogDesiredStateEntry {
     }
 
     /// Project an already prepared role-local definition into public desired state.
-    /// The Provider resolves its deployment inputs independently by this exact handle.
+    /// The Connector resolves its deployment inputs independently by this exact handle.
     pub fn from_static_deployment(
         handle: CatalogHandle,
-        provider: ConnectorProviderId,
+        connector: ConnectorName,
     ) -> Result<Self, CatalogApplicationError> {
         let name = handle.catalog_name();
         let mut config = CatalogLogicalConfig::try_new(
             name.clone(),
-            provider,
+            connector,
             name.as_str(),
             Vec::new(),
             Vec::new(),
@@ -304,9 +295,9 @@ impl CatalogDesiredStateEntry {
         mode: CatalogDesiredStateSourceMode,
     ) -> Result<CatalogProperties, CatalogApplicationError> {
         let config = self.config();
-        let provider_id = config.provider_id().clone();
+        let connector_name = config.connector_name().clone();
         let mut execution_properties = config
-            .durable_properties()
+            .non_secret_properties()
             .iter()
             .map(|(key, value)| CatalogProperty::new(key, value))
             .collect::<Result<Vec<_>, _>>()
@@ -331,15 +322,15 @@ impl CatalogDesiredStateEntry {
             }
             None => CatalogVersion::from_bytes(self.execution_definition_digest(
                 mode,
-                &provider_id,
+                &connector_name,
                 &execution_properties,
                 &binding_bytes,
             )),
         };
-        let handle = CatalogHandle::new(config.instance_id().clone(), version);
+        let handle = CatalogHandle::new(config.catalog_name().clone(), version);
         CatalogProperties::new(
             handle,
-            provider_id,
+            connector_name,
             u32::from(config.config_format_version()),
             execution_properties,
             config.credential_bindings().to_vec(),
@@ -350,7 +341,7 @@ impl CatalogDesiredStateEntry {
     fn execution_definition_digest(
         &self,
         mode: CatalogDesiredStateSourceMode,
-        provider_id: &ConnectorProviderId,
+        connector_name: &ConnectorName,
         execution_properties: &[CatalogProperty],
         binding_bytes: &[u8],
     ) -> [u8; 32] {
@@ -358,8 +349,8 @@ impl CatalogDesiredStateEntry {
         let mut hasher = Sha256::new();
         hasher.update(CATALOG_VERSION_DOMAIN);
         update_framed(&mut hasher, mode.as_str().as_bytes());
-        update_framed(&mut hasher, config.instance_id().as_str().as_bytes());
-        update_framed(&mut hasher, provider_id.as_str().as_bytes());
+        update_framed(&mut hasher, config.catalog_name().as_str().as_bytes());
+        update_framed(&mut hasher, connector_name.as_str().as_bytes());
         hasher.update(u32::from(config.config_format_version()).to_be_bytes());
         hasher.update((execution_properties.len() as u64).to_be_bytes());
         for property in execution_properties {
@@ -374,11 +365,8 @@ impl CatalogDesiredStateEntry {
 
 /// A content identity for one snapshot, for diagnostics and logical export.
 ///
-/// The digest covers the logical configs and nothing else, so it is stable
-/// across a `SemanticRebind` clone and across a source re-minting entry
-/// identities: two deployments that want the same catalogs report the same
-/// snapshot identity.  It deliberately does not identify the *store* the
-/// snapshot came from — the mode does that.
+/// The digest covers logical configurations independently of entry
+/// identities. The mode records which source supplied the snapshot.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CatalogDesiredStateSnapshotIdentity {
     mode: CatalogDesiredStateSourceMode,
@@ -418,7 +406,7 @@ impl CatalogDesiredStateSnapshotIdentity {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct CatalogDesiredStateSnapshot {
     identity: CatalogDesiredStateSnapshotIdentity,
-    entries: BTreeMap<ConnectorInstanceId, CatalogDesiredStateEntry>,
+    entries: BTreeMap<CatalogName, CatalogDesiredStateEntry>,
 }
 
 impl CatalogDesiredStateSnapshot {
@@ -445,7 +433,7 @@ impl CatalogDesiredStateSnapshot {
             }
             if entry
                 .config()
-                .instance_id()
+                .catalog_name()
                 .as_str()
                 .eq_ignore_ascii_case(novarocks_catalog_types::naming::SYSTEM_CATALOG)
             {
@@ -459,11 +447,11 @@ impl CatalogDesiredStateSnapshot {
                     mode,
                     format!(
                         "catalog `{}` declares no config format version",
-                        entry.config().instance_id().as_str()
+                        entry.config().catalog_name().as_str()
                     ),
                 ));
             }
-            match located.entry(entry.config().instance_id().clone()) {
+            match located.entry(entry.config().catalog_name().clone()) {
                 Entry::Vacant(vacant) => {
                     vacant.insert(entry);
                 }
@@ -515,11 +503,11 @@ impl CatalogDesiredStateSnapshot {
     }
 
     /// Whether the source wants this catalog.
-    pub fn wants(&self, instance_id: &ConnectorInstanceId) -> bool {
-        self.entries.contains_key(instance_id)
+    pub fn wants(&self, catalog_name: &CatalogName) -> bool {
+        self.entries.contains_key(catalog_name)
     }
 
-    /// The logical export: what a `SemanticRebind` clone carries.
+    /// Export the logical definitions independently of source identities.
     pub fn logical_configs(&self) -> impl Iterator<Item = &CatalogLogicalConfig> {
         self.entries.values().map(CatalogDesiredStateEntry::config)
     }
@@ -544,11 +532,8 @@ impl CatalogDesiredStateSnapshot {
 
     /// Returns the entry from this exact snapshot, without consulting a
     /// second authority. StaticFile deliberately has no reload/watch path.
-    pub(crate) fn locate(
-        &self,
-        instance_id: &ConnectorInstanceId,
-    ) -> Option<CatalogDesiredStateEntry> {
-        self.entries.get(instance_id).cloned()
+    pub(crate) fn locate(&self, catalog_name: &CatalogName) -> Option<CatalogDesiredStateEntry> {
+        self.entries.get(catalog_name).cloned()
     }
 }
 
@@ -638,27 +623,19 @@ impl CatalogDesiredStateSource {
     pub fn enumerate(&self) -> Result<CatalogDesiredStateSnapshot, CatalogApplicationError> {
         match &self.authority {
             CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.clone()),
-            CatalogDesiredStateAuthority::DevMemory(source) => {
-                CatalogDesiredStateSnapshot::try_new(
-                    self.mode,
-                    source
-                        .snapshot()?
-                        .into_iter()
-                        .map(|entry| entry.desired().clone()),
-                )
+            CatalogDesiredStateAuthority::DevMemory(_) => {
+                CatalogDesiredStateSnapshot::try_new(self.mode, std::iter::empty())
             }
         }
     }
 
     pub(crate) fn locate(
         &self,
-        instance_id: &ConnectorInstanceId,
+        catalog_name: &CatalogName,
     ) -> Result<Option<CatalogDesiredStateEntry>, CatalogApplicationError> {
         match &self.authority {
-            CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(instance_id)),
-            CatalogDesiredStateAuthority::DevMemory(source) => Ok(source
-                .locate(instance_id)?
-                .map(|entry| entry.desired().clone())),
+            CatalogDesiredStateAuthority::StaticFile(snapshot) => Ok(snapshot.locate(catalog_name)),
+            CatalogDesiredStateAuthority::DevMemory(_) => Ok(None),
         }
     }
 
@@ -715,7 +692,7 @@ fn projection_error(
         CatalogApplicationErrorKind::InvalidRequest,
         format!(
             "catalog `{}` cannot be projected into distributed execution properties: {error}",
-            config.instance_id().as_str()
+            config.catalog_name().as_str()
         ),
     )
 }
@@ -732,13 +709,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_deployed_catalog_projects_only_its_exact_handle_and_provider() {
-        let name = ConnectorInstanceId::parse("warehouse").unwrap();
-        let provider = ConnectorProviderId::parse("iceberg").unwrap();
+    fn a_deployed_catalog_projects_only_its_exact_handle_and_connector() {
+        let name = CatalogName::parse("warehouse").unwrap();
+        let connector = ConnectorName::parse("iceberg").unwrap();
         let handle =
             |byte| CatalogHandle::new(name.clone(), CatalogVersion::from_bytes([byte; 32]));
         let deployed = |byte| {
-            CatalogDesiredStateEntry::from_static_deployment(handle(byte), provider.clone())
+            CatalogDesiredStateEntry::from_static_deployment(handle(byte), connector.clone())
                 .unwrap()
         };
         let mode = CatalogDesiredStateSourceMode::StaticFile;
@@ -749,7 +726,7 @@ mod tests {
         assert_ne!(first.identity(), changed.identity());
         let properties = first.catalog_properties().unwrap();
         assert_eq!(properties[0].handle(), &handle(1));
-        assert_eq!(properties[0].provider_id(), &provider);
+        assert_eq!(properties[0].connector_name(), &connector);
         assert!(properties[0].execution_properties().is_empty());
         assert!(properties[0].credential_bindings().is_empty());
         assert!(
@@ -766,10 +743,10 @@ mod tests {
         let coordinator = novarocks_cluster_types::testkit::coordinator_process_id();
         let source = CatalogDesiredStateSource::development_memory(coordinator);
         let desired = source.development_authority().unwrap();
-        let name = ConnectorInstanceId::parse("warehouse").unwrap();
+        let name = CatalogName::parse("warehouse").unwrap();
         let config = CatalogLogicalConfig::try_new(
             name.clone(),
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             name.as_str(),
             vec![
                 ("iceberg.catalog.type".into(), "rest".into()),
@@ -781,11 +758,14 @@ mod tests {
         .unwrap();
         let prepared = desired.prepare_create(config).unwrap();
         assert!(source.enumerate().unwrap().is_empty());
-        let entry = desired.publish(prepared).unwrap();
-        let enumerated = source.enumerate().unwrap().catalog_properties().unwrap();
-        assert_eq!(enumerated.as_slice(), &[entry.properties().clone()]);
-        let located = source.locate(&name).unwrap().unwrap();
-        assert_eq!(located.identity(), entry.desired().identity());
+        assert!(source.locate(&name).unwrap().is_none());
+        assert_eq!(
+            prepared
+                .desired()
+                .catalog_properties(source.mode())
+                .unwrap(),
+            *prepared.properties()
+        );
 
         let restarted = CatalogDesiredStateSource::development_memory(
             novarocks_cluster_types::testkit::coordinator_process_id(),
@@ -795,8 +775,8 @@ mod tests {
 
     fn config(name: &str, display: &str) -> CatalogLogicalConfig {
         CatalogLogicalConfig::try_new(
-            ConnectorInstanceId::parse(name).expect("instance ID"),
-            ConnectorProviderId::parse("iceberg").expect("provider ID"),
+            CatalogName::parse(name).expect("catalog name"),
+            ConnectorName::parse("iceberg").expect("connector name"),
             display,
             vec![("type".to_string(), "iceberg".to_string())],
             Vec::new(),
@@ -819,8 +799,8 @@ mod tests {
         CatalogDesiredStateEntry::new(
             CatalogSourceEntryIdentity::new(identity),
             CatalogLogicalConfig::try_new(
-                ConnectorInstanceId::parse("catalog.analytics").expect("instance ID"),
-                ConnectorProviderId::parse("iceberg").expect("provider ID"),
+                CatalogName::parse("catalog.analytics").expect("catalog name"),
+                ConnectorName::parse("iceberg").expect("connector name"),
                 "analytics",
                 properties,
                 Vec::new(),
@@ -861,8 +841,7 @@ mod tests {
         )
         .expect("snapshot");
         // Same logical configuration, freshly minted entry identities and the
-        // opposite enumeration order: a `SemanticRebind` clone must report the
-        // same snapshot identity as its source.
+        // opposite enumeration order must yield the same snapshot identity.
         let second = CatalogDesiredStateSnapshot::try_new(
             CatalogDesiredStateSourceMode::StaticFile,
             [

@@ -53,7 +53,6 @@ use crate::exec::pipeline::operator::{
 use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::exec::pipeline::shape::{Transform, TransformKernel};
 use crate::exec::pipeline::step::{NextStep, StepResult};
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 
@@ -241,17 +240,17 @@ fn insert_position(
     Ok(())
 }
 
-pub(crate) struct PositionShardFactory {
+pub(crate) struct PositionShardOperatorFactory {
     output: StaticLayout,
     error: Arc<RuntimeErrorState>,
     dop: i32,
 }
-impl PositionShardFactory {
+impl PositionShardOperatorFactory {
     pub(crate) fn new(output: StaticLayout, error: Arc<RuntimeErrorState>, dop: i32) -> Self {
         Self { output, error, dop }
     }
 }
-impl OperatorFactory for PositionShardFactory {
+impl OperatorFactory for PositionShardOperatorFactory {
     fn name(&self) -> &str {
         "POSITION_SHARD"
     }
@@ -266,7 +265,7 @@ impl OperatorFactory for PositionShardFactory {
     }
 
     fn create(&self, _dop: i32, driver_id: i32) -> Box<dyn Operator> {
-        Box::new(Transform::hydrating(PositionShard {
+        Box::new(Transform::hydrating(PositionShardOperator {
             layout: self.output.clone(),
             driver_ordinal: i64::from(driver_id),
             #[cfg(novarocks_dev_controls)]
@@ -283,7 +282,7 @@ impl OperatorFactory for PositionShardFactory {
     }
 }
 
-struct PositionShard {
+struct PositionShardOperator {
     layout: StaticLayout,
     driver_ordinal: i64,
     #[cfg(novarocks_dev_controls)]
@@ -298,17 +297,11 @@ struct PositionShard {
     current: Option<FileDrain>,
 }
 
-impl PositionShard {
+impl PositionShardOperator {
     fn factory(&self) -> ExecutionResult<&dyn InputConstructionFactory> {
         self.factory
             .as_deref()
             .ok_or(ConstructionFailure::MissingOwner.into())
-    }
-
-    fn clear(&mut self) {
-        self.collecting = None;
-        self.current = None;
-        self.draining = None;
     }
 
     fn collect(&mut self, chunk: Chunk, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -480,7 +473,7 @@ impl PositionShard {
     }
 }
 
-impl OperatorLifecycle for PositionShard {
+impl OperatorLifecycle for PositionShardOperator {
     fn name(&self) -> &str {
         "POSITION_SHARD"
     }
@@ -490,11 +483,12 @@ impl OperatorLifecycle for PositionShard {
     }
 
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
-        self.factory = Some(factory);
-    }
+        #[cfg(test)]
+        if let Some(probe) = factory.layout_probe() {
+            self.control.observe_allocations(probe);
+        }
 
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
+        self.factory = Some(factory);
     }
 
     fn bind_runtime_state(&mut self, state: &RuntimeState) -> ExecutionResult<()> {
@@ -524,30 +518,16 @@ impl OperatorLifecycle for PositionShard {
         );
         Ok(())
     }
-
-    fn cancel(&mut self) {
-        self.clear();
-    }
-    fn on_driver_failure(&mut self) {
-        self.clear();
-    }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
-        self.clear();
-        Ok(())
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.begin_exit()
-    }
 }
 
-impl InputEncodingPolicy for PositionShard {}
-impl TransformKernel for PositionShard {
+impl InputEncodingPolicy for PositionShardOperator {}
+impl TransformKernel for PositionShardOperator {
     fn apply(
         &mut self,
         ctx: &mut DriverStep<'_>,
         input: PreparedInput,
     ) -> ExecutionResult<StepResult> {
-        self.collect(input.into_uncovered_chunk()?, ctx)
+        self.collect(input.into_chunk(), ctx)
     }
 
     fn drive(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -636,8 +616,7 @@ fn copy_partition(
     let mut scratch = creation_scope(temporary.as_ref(), &mut temp_request, &mut temp_opaque);
     let mut result = creation_scope(retained.as_ref(), &mut result_request, &mut result_opaque);
     temporary.request(Layout::new::<u64>())?;
-    selected_copy::preflight_uint64_indices_construction(&mut scratch, &ctx.kernel_control())
-        .map_err(copy_failure)?;
+    ctx.checkpoint()?;
     let indices = UInt64Array::from(vec![row as u64]);
     selected_copy::preflight_take_construction_observed(
         array,

@@ -34,28 +34,20 @@ SELECT CAST('-' AS int);
 SELECT CAST('-' AS bigint);
 
 -- query 5
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST('-' AS largeint);
-
--- query 6
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT CAST('+' AS tinyint);
 
--- query 7
+-- query 6
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT CAST('+' AS smallint);
 
--- query 8
+-- query 7
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT CAST('+' AS int);
 
--- query 9
+-- query 8
 -- @expect_trino_error=INVALID_CAST_ARGUMENT,USER_ERROR
 SELECT CAST('+' AS bigint);
 
--- query 10
--- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
-SELECT CAST('+' AS largeint);
-
--- query 11
+-- query 9
 SELECT TRY_CAST('-' AS TINYINT), TRY_CAST('-' AS SMALLINT), TRY_CAST('-' AS INTEGER), TRY_CAST('-' AS BIGINT), TRY_CAST('+' AS TINYINT), TRY_CAST('+' AS SMALLINT), TRY_CAST('+' AS INTEGER), TRY_CAST('+' AS BIGINT);

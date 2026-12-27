@@ -19,13 +19,15 @@ use super::{
     OperatorPorts, SetOpDeclaration, artifact::Artifact, contract, installed_dop, installed_slot,
     wait,
 };
+use crate::exec::{chunk::output_batch::OutputExtent, operators::output_batch::BatchedOutput};
 use crate::{
     exec::{
         chunk::Chunk,
         pipeline::{
             driver_step::DriverStep,
             operator::{
-                ConstructionFailure, InputConstructionFactory, Operator, OperatorLifecycle,
+                ConstructionFailure, ExitReason, InputConstructionFactory, Operator,
+                OperatorLifecycle,
             },
             operator_factory::OperatorFactory,
             shape::{ControlStep, Source, SourceKernel},
@@ -38,7 +40,6 @@ use crate::{
         },
     },
     runtime::{
-        mem_tracker::MemTracker,
         observable::Observable,
         profile::{CounterRef, OperatorProfiles},
         runtime_state::{RuntimeErrorState, RuntimeState},
@@ -47,13 +48,13 @@ use crate::{
 };
 use std::{num::NonZeroUsize, sync::Arc};
 
-pub(crate) struct SetOpTailFactory {
+pub(crate) struct SetOpTailOperatorFactory {
     name: String,
     declaration: Arc<SetOpDeclaration>,
     error: Arc<RuntimeErrorState>,
 }
 
-impl SetOpTailFactory {
+impl SetOpTailOperatorFactory {
     pub(crate) fn new(declaration: Arc<SetOpDeclaration>, error: Arc<RuntimeErrorState>) -> Self {
         Self {
             name: format!("COMPILED_SET_TAIL (node={})", declaration.node.index()),
@@ -62,7 +63,7 @@ impl SetOpTailFactory {
         }
     }
 }
-impl OperatorFactory for SetOpTailFactory {
+impl OperatorFactory for SetOpTailOperatorFactory {
     fn name(&self) -> &str {
         &self.name
     }
@@ -74,11 +75,12 @@ impl OperatorFactory for SetOpTailFactory {
     }
     fn create(&self, dop: i32, driver_id: i32) -> Box<dyn Operator> {
         let position = installed_slot(dop, driver_id, self.declaration.participants.tails);
-        Box::new(Source::new(TailSource {
+        Box::new(Source::new(SetOpTailOperator {
             name: self.name.clone(),
             prepare_failure: position.err(),
             ports: OperatorPorts::new(self.declaration.clone(), self.error.clone()),
             range: None,
+            output: BatchedOutput::default(),
             position: 0,
             done: false,
             emitted: None,
@@ -86,18 +88,28 @@ impl OperatorFactory for SetOpTailFactory {
     }
 }
 
-struct TailSource {
+struct SetOpTailOperator {
     name: String,
     ports: OperatorPorts,
     prepare_failure: Option<ExecutionFailure>,
     range: Option<TailObligation<Artifact>>,
+    output: BatchedOutput,
     position: usize,
     done: bool,
     emitted: Option<CounterRef>,
 }
 
-impl TailSource {
+impl SetOpTailOperator {
+    fn ready_to_settle(&self) -> bool {
+        self.output.is_empty()
+            && self
+                .range
+                .as_ref()
+                .is_some_and(|range| self.position == range.rows().end)
+    }
+
     fn fail(&mut self, cause: ExecutionFailure) -> ExecutionFailure {
+        self.output.clear();
         let cause = if let Ok(prep) = self.ports.prepared() {
             prep.frame.fail(cause)
         } else {
@@ -114,6 +126,7 @@ impl TailSource {
         cause
     }
     fn withdraw(&mut self) -> ExecutionResult<()> {
+        self.output.clear();
         if let Some(range) = self.range.as_mut() {
             range.withdraw_after_demand_released()?;
         }
@@ -141,16 +154,14 @@ impl TailSource {
     }
 }
 
-impl OperatorLifecycle for TailSource {
+impl OperatorLifecycle for SetOpTailOperator {
     fn name(&self) -> &str {
         &self.name
     }
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.ports.set_tracker(tracker);
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.ports.set_factory(factory);
     }
@@ -170,23 +181,12 @@ impl OperatorLifecycle for TailSource {
     fn activate(&mut self, _: &RuntimeState) -> ExecutionResult<()> {
         self.ports.activate()
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, _: ExitReason) -> ExecutionResult<()> {
         self.exit()
-    }
-    fn close(&mut self) -> ExecutionResult<()> {
-        self.exit()
-    }
-    fn cancel(&mut self) {
-        if let Some(cause) = self.ports.error.error() {
-            self.fail(cause);
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        self.cancel();
     }
 }
 
-impl SourceKernel for TailSource {
+impl SourceKernel for SetOpTailOperator {
     fn control_observable(&self) -> Option<Arc<Observable>> {
         self.ports.observable()
     }
@@ -216,20 +216,13 @@ impl SourceKernel for TailSource {
             self.done = true;
             return Ok(SourceDrain::Finished);
         }
-        Ok(
-            if cancelled
-                || self
-                    .range
-                    .as_ref()
-                    .is_some_and(|range| self.position == range.rows().end)
-            {
-                SourceDrain::Settle
-            } else if self.range.is_some() {
-                SourceDrain::Ready
-            } else {
-                SourceDrain::Intake
-            },
-        )
+        Ok(if cancelled || self.ready_to_settle() {
+            SourceDrain::Settle
+        } else if self.range.is_some() {
+            SourceDrain::Ready
+        } else {
+            SourceDrain::Intake
+        })
     }
 
     fn poll_output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
@@ -238,7 +231,7 @@ impl SourceKernel for TailSource {
     }
 }
 
-impl TailSource {
+impl SetOpTailOperator {
     fn output(&mut self, ctx: &mut DriverStep<'_>) -> ExecutionResult<StepResult> {
         if self.done {
             return Ok(StepResult::new(None, NextStep::Finished, 0));
@@ -251,9 +244,8 @@ impl TailSource {
             self.withdraw()?;
             return Ok(StepResult::new(None, NextStep::Finished, 0));
         }
-        if let Some(range) = self.range.as_mut()
-            && self.position == range.rows().end
-        {
+        if self.ready_to_settle() {
+            let range = self.range.as_mut().expect("settling original range");
             // Re-entry proves the preceding page was accepted by the Handoff.
             range.complete_after_output()?;
             self.range = None;
@@ -293,46 +285,89 @@ impl TailSource {
             .range
             .as_ref()
             .expect("original set operation tail obligation");
+        if self.output.has_pending() {
+            let output = self.output.append(ctx.pages(), &self.ports.control)?;
+            return Ok(self.published(output));
+        }
+        if self.position == range.rows().end {
+            let output = self.output.flush(&self.ports.control)?;
+            return Ok(self.published(output));
+        }
         let data = range.artifact();
         let end = self
             .position
             .saturating_add(remaining)
             .min(range.rows().end);
         let (partition, base, ids) = data.keys.partition_prefix(self.position..end)?;
-        let count = ids.len();
-        ctx.step_work().take(page_rows, count);
-        let columns = data.keys.view.export_partition_range(
-            partition,
-            ids,
-            |id| data.survives(base + id, work.control),
-            data.keys.view.spec().types(),
-            &work,
-        )?;
-        self.position += count;
+        let view = &data.keys.view;
+        let policy = ctx.pages().output_policy();
+        let mut extent = OutputExtent::default();
+        let fixed = view.fixed_key_width()?;
+        let columns = if fixed.is_some_and(|width| {
+            width * ids.len() as u128 <= u128::from(policy.soft_target_new_column_bytes)
+        }) {
+            ctx.step_work().take(page_rows, ids.len());
+            self.position += ids.len();
+            view.export_partition_range(
+                partition,
+                ids,
+                |id| data.survives(base + id, work.control),
+                view.spec().types(),
+                &work,
+            )?
+        } else {
+            let mut keys = funded_vec(owner.as_ref(), ids.len())?;
+            for id in ids {
+                ctx.step_work().take(page_rows, 1);
+                if data.survives(base + id, work.control)? {
+                    let bytes = match fixed {
+                        Some(width) => width,
+                        None => view.partition_key_payload_bytes(partition, id)?,
+                    };
+                    if !extent.try_push(bytes, policy) {
+                        break;
+                    }
+                    keys.push(view.key_at(partition, id)?);
+                }
+                self.position += 1;
+            }
+            if keys.is_empty() {
+                return Ok(StepResult::new(None, NextStep::Runnable, 0));
+            }
+            view.export_keys(
+                &keys,
+                view.spec().types(),
+                owner.as_ref(),
+                work.host.clone(),
+                work.control,
+            )?
+        };
         let rows = columns
             .arrays()
             .first()
             .ok_or_else(|| contract("set operation output has no comparison columns"))?
             .len();
-        if rows == 0 {
-            return Ok(StepResult::new(None, NextStep::Runnable, 0));
+        if rows != 0 {
+            let mut output = funded_vec(owner.as_ref(), columns.arrays().len())?;
+            output.extend_from_slice(columns.arrays());
+            let chunk = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
+                prepared.schema.clone(),
+                output,
+                rows,
+                owner.storage_lifetime(),
+                |step| owner.observe(0, &[], step),
+            )?;
+            self.output.queue(chunk, None);
         }
-        let mut output = funded_vec(owner.as_ref(), columns.arrays().len())?;
-        output.extend_from_slice(columns.arrays());
-        let chunk = Chunk::try_new_typed_with_columns_owned_observed::<ConstructionFailure, _>(
-            prepared.schema.clone(),
-            output,
-            rows,
-            owner.storage_lifetime(),
-            |step| owner.observe(0, &[], step),
-        )?;
+        let output = self.output.append(ctx.pages(), &self.ports.control)?;
+        Ok(self.published(output))
+    }
+
+    fn published(&self, output: Option<Chunk>) -> StepResult {
+        let rows = output.as_ref().map_or(0, Chunk::len);
         if let Some(counter) = &self.emitted {
             counter.add(i64::try_from(rows).unwrap_or(i64::MAX));
         }
-        Ok(StepResult::new(
-            Some(chunk),
-            NextStep::Runnable,
-            rows as u64,
-        ))
+        StepResult::new(output, NextStep::Runnable, rows as u64)
     }
 }

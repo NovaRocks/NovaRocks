@@ -22,9 +22,9 @@
 use crate::{
     AggregateCallContract, AggregateStateFormatIdentity, EngineFunctionCatalog,
     EvaluationCheckpoints, FunctionArgument, FunctionArgumentType, FunctionBindingError,
-    FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind, FunctionOverloadId,
-    FunctionResultType, FunctionValueType, KernelEvaluationControl, KernelFailure,
-    PersistentAggregateContract, ResolvedFunctionBinding, ValueLogicalType,
+    FunctionBindingRequest, FunctionBindingSelection, FunctionId, FunctionKind, FunctionResultType,
+    FunctionValueType, KernelEvaluationControl, KernelFailure, PersistentAggregateContract,
+    ResolvedFunctionBinding, ValueLogicalType,
 };
 use arrow_array::ArrayRef;
 use arrow_schema::DataType;
@@ -36,13 +36,13 @@ mod numeric;
 mod recompute;
 pub use recompute::AggregateRecomputeDelta;
 mod sketch;
-pub(crate) use extrema::signed_extremum_integral_input;
+pub use extrema::signed_extremum_integral_input;
 pub use extrema::{AggregateExtremumDelta, AggregateExtremumState};
 pub use numeric::{
     AggregateNumericDelta, AggregateNumericResult, AggregateNumericState, ExactSumI128V1,
     ExactSumI256V1,
 };
-pub(crate) use numeric::{
+pub use numeric::{
     PersistedSumDelta, apply_boolean_transition, apply_count_transition,
     apply_group_count_transition,
 };
@@ -174,7 +174,6 @@ impl AggregateMaintenanceEncoding {
             (4..=16, "no-contribution-v2") => "no-contribution-v2",
             (4..=16, "boolean-set-v2") => "boolean-set-v2",
             (4..=16, "trino-xxhash64-type-recipe-v2") => "trino-xxhash64-type-recipe-v2",
-            (14, "ndv-murmur64a-carrier-v1") => "ndv-murmur64a-carrier-v1",
             _ => return None,
         };
         Some(Self::Sketch {
@@ -200,8 +199,7 @@ enum Operation {
     DecimalAverage { input_scale: i8, output_scale: i8 },
     Boolean { any: bool },
     Extremum { minimum: bool },
-    ApproximateDistinct,
-    LegacyNdv,
+    ApproximateDistinct(AggregateMaintenanceEncoding),
     Recompute,
 }
 
@@ -210,6 +208,7 @@ pub struct AggregateMaintenanceContract(Arc<MaintenanceDeclaration>);
 
 #[derive(Debug, Eq, PartialEq)]
 struct MaintenanceDeclaration {
+    semantics: AggregateSemantics,
     ordinary: PersistentAggregateContract,
     format: AggregateStateFormatIdentity,
     input: Option<FunctionValueType>,
@@ -223,6 +222,27 @@ struct MaintenanceDeclaration {
 }
 
 impl AggregateMaintenanceContract {
+    /// Use the dependency already selected and admitted for the original witness.
+    pub fn from_dependency(
+        dependency: &crate::authoring::ResolvedDependency<'_>,
+        arguments: &[FunctionArgument],
+        result: &FunctionValueType,
+        overflow: DecimalOverflowPolicy,
+    ) -> Result<Self, AggregateMaintenancePreparationError> {
+        let binding = &dependency.binding;
+        let ordinary = PersistentAggregateContract::from_binding(binding)
+            .ok_or(AggregateMaintenancePreparationError::FrozenCallMismatch)?;
+        if !matches!(
+            dependency.installation.implementation.abi,
+            crate::PureKernelAbi::AggregateV1 | crate::PureKernelAbi::AggregateWindowV1
+        ) || dependency.installation.aggregate_state_format.as_ref()
+            != Some(&ordinary.state_format)
+        {
+            return Err(AggregateMaintenancePreparationError::FrozenCallMismatch);
+        }
+        Self::from_validated_binding(binding, &ordinary, arguments, result, false, overflow)
+    }
+
     pub fn for_binding(
         binding: &ResolvedFunctionBinding,
         distinct: bool,
@@ -233,6 +253,7 @@ impl AggregateMaintenanceContract {
             return Err(AggregateMaintenanceUnsupported::Overload);
         }
         Self::for_selected(
+            binding.aggregate_semantics(),
             &binding.function_id,
             &binding.selected,
             binding.logical_argument_count,
@@ -243,10 +264,29 @@ impl AggregateMaintenanceContract {
     }
 
     pub fn for_call(
+        catalog: &EngineFunctionCatalog,
         call: &AggregateCallContract,
         accuracy: Option<&FunctionArgument>,
     ) -> Result<Self, AggregateMaintenanceUnsupported> {
+        let ordinary = PersistentAggregateContract {
+            function: call.call().function_id().clone(),
+            overload: call.call().selected().overload.clone(),
+            state_format: call
+                .call()
+                .selected()
+                .aggregate
+                .as_ref()
+                .ok_or(AggregateMaintenanceUnsupported::OrderedCall)?
+                .state_format
+                .clone(),
+        };
+        let semantics = catalog
+            .definition_by_id(&ordinary.function)
+            .and_then(crate::FunctionDefinition::binding_declaration)
+            .and_then(|declaration| declaration.aggregate_semantics(&ordinary.overload))
+            .filter(|_| catalog.admits_persistent_aggregate(&ordinary));
         Self::for_selected(
+            semantics,
             call.call().function_id(),
             call.call().selected(),
             call.call().logical_argument_count(),
@@ -282,18 +322,40 @@ impl AggregateMaintenanceContract {
         catalog
             .validate_bound(&binding, request, control)
             .map_err(Error::Binding)?;
+        Self::from_validated_binding(
+            &binding,
+            original,
+            request.arguments,
+            result,
+            distinct,
+            overflow,
+        )
+    }
+
+    /// Verify durable facts after resolving the original aggregate in this catalogue.
+    pub fn from_validated_binding(
+        binding: &ResolvedFunctionBinding,
+        original: &PersistentAggregateContract,
+        arguments: &[FunctionArgument],
+        result: &FunctionValueType,
+        distinct: bool,
+        overflow: DecimalOverflowPolicy,
+    ) -> Result<Self, AggregateMaintenancePreparationError> {
+        use AggregateMaintenancePreparationError as Error;
         let accuracy = (binding.logical_argument_count == 2)
-            .then(|| request.arguments.get(1))
+            .then(|| arguments.get(1))
             .flatten();
-        let contract = Self::for_binding(&binding, distinct, overflow, accuracy)
-            .map_err(Error::Unsupported)?;
+        let contract =
+            Self::for_binding(binding, distinct, overflow, accuracy).map_err(Error::Unsupported)?;
         if contract.ordinary() != original || contract.result() != result {
             return Err(Error::FrozenCallMismatch);
         }
         Ok(contract)
     }
 
+    #[allow(clippy::too_many_arguments)]
     fn for_selected(
+        meaning: Option<AggregateSemantics>,
         function: &FunctionId,
         selected: &FunctionBindingSelection,
         arity: usize,
@@ -326,14 +388,10 @@ impl AggregateMaintenanceContract {
             return Err(Unsupported::Overload);
         }
         let data = input.map(FunctionValueType::data_type);
-        let family =
-            BuiltinAggregate::exact(function, &selected.overload).ok_or(Unsupported::Overload)?;
-        if !family.accepts_ordinary_state(function, &exchange.state_format) {
-            return Err(Unsupported::Overload);
-        }
+        let family = meaning.ok_or(Unsupported::Overload)?;
         let (operation, kind, admission, format) = match family {
-            BuiltinAggregate::Count | BuiltinAggregate::DistinctCount
-                if (distinct || family == BuiltinAggregate::DistinctCount) && arity == 1 =>
+            AggregateSemantics::Count | AggregateSemantics::DistinctCount
+                if (distinct || family == AggregateSemantics::DistinctCount) && arity == 1 =>
             {
                 (
                     Operation::Recompute,
@@ -343,7 +401,7 @@ impl AggregateMaintenanceContract {
                 )
             }
             _ if distinct => return Err(Unsupported::DistinctCall),
-            BuiltinAggregate::Count if arity <= 1 => (
+            AggregateSemantics::Count if arity <= 1 => (
                 Count {
                     all_rows: arity == 0,
                 },
@@ -355,7 +413,7 @@ impl AggregateMaintenanceContract {
                     "count-values-v1"
                 },
             ),
-            BuiltinAggregate::Sum if arity == 1 => {
+            AggregateSemantics::Sum if arity == 1 => {
                 let (operation, format) = match data {
                     Some(DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64) => {
                         (IntegerSum, "sum-int128-v1")
@@ -377,7 +435,7 @@ impl AggregateMaintenanceContract {
                 };
                 (operation, Reversible, Supported, format)
             }
-            BuiltinAggregate::Average if arity == 1 => match (data, result.data_type()) {
+            AggregateSemantics::Average if arity == 1 => match (data, result.data_type()) {
                 (
                     Some(DataType::Int8 | DataType::Int16 | DataType::Int32 | DataType::Int64),
                     DataType::Float64,
@@ -415,26 +473,26 @@ impl AggregateMaintenanceContract {
                 }
                 _ => return Err(Unsupported::StateStorageDomain),
             },
-            BuiltinAggregate::And | BuiltinAggregate::Or
+            AggregateSemantics::And | AggregateSemantics::Or
                 if arity == 1 && data == Some(&DataType::Boolean) =>
             {
                 (
                     Boolean {
-                        any: family == BuiltinAggregate::Or,
+                        any: family == AggregateSemantics::Or,
                     },
                     Reversible,
                     Supported,
-                    if family == BuiltinAggregate::Or {
+                    if family == AggregateSemantics::Or {
                         "bool-or-counts-v1"
                     } else {
                         "bool-and-counts-v1"
                     },
                 )
             }
-            BuiltinAggregate::Min | BuiltinAggregate::Max if arity == 1 => {
+            AggregateSemantics::Min | AggregateSemantics::Max if arity == 1 => {
                 let input = input.expect("the selected unary call has a value argument");
                 let admission = extremum_admission(input)?;
-                let minimum = family == BuiltinAggregate::Min;
+                let minimum = family == AggregateSemantics::Min;
                 (
                     Extremum { minimum },
                     Witness,
@@ -446,19 +504,9 @@ impl AggregateMaintenanceContract {
                     },
                 )
             }
-            BuiltinAggregate::ApproximateDistinct if (1..=2).contains(&arity) => (
-                ApproximateDistinct,
-                Witness,
-                Supported,
-                "approx-distinct-sketch-v1",
-            ),
-            BuiltinAggregate::LegacyNdv if arity == 1 => {
-                (LegacyNdv, Witness, Supported, "ndv-sketch-v1")
-            }
-            _ => return Err(Unsupported::Overload),
-        };
-        let sketch = match operation {
-            ApproximateDistinct => {
+            AggregateSemantics::ApproximateDistinct { explicit, input }
+                if arity == 1 + usize::from(explicit) =>
+            {
                 if arity == 2
                     && !matches!(
                         (selected.argument_types.get(1), accuracy),
@@ -468,42 +516,30 @@ impl AggregateMaintenanceContract {
                 {
                     return Err(Unsupported::ApproximateDistinctAccuracy);
                 }
-                let precision = crate::builtin::approx_distinct_fixed_precision(arity, accuracy)
+                let precision = crate::approx_distinct_fixed_precision(arity, accuracy)
                     .ok()
                     .flatten()
                     .ok_or(Unsupported::ApproximateDistinctAccuracy)?;
-                let hash_identity = match (data, exchange.state_format.as_str()) {
-                    (Some(DataType::Null), "novarocks/approx_distinct/unknown-v2") => {
-                        "no-contribution-v2"
-                    }
-                    (Some(DataType::Boolean), "novarocks/approx_distinct/boolean-set-v2") => {
-                        "boolean-set-v2"
-                    }
-                    (Some(_), "novarocks/approx_distinct/hll-xxhash64-parameterized-v2") => {
-                        "trino-xxhash64-type-recipe-v2"
-                    }
+                let hash_identity = match (data, input) {
+                    (Some(DataType::Null), SketchInput::Unknown) => "no-contribution-v2",
+                    (Some(DataType::Boolean), SketchInput::Boolean) => "boolean-set-v2",
+                    (Some(_), SketchInput::Hll) => "trino-xxhash64-type-recipe-v2",
                     _ => return Err(Unsupported::Overload),
                 };
-                Some(
+                let encoding =
                     AggregateMaintenanceEncoding::restore_sketch(precision, hash_identity)
-                        .ok_or(Unsupported::Overload)?,
+                        .ok_or(Unsupported::Overload)?;
+                (
+                    ApproximateDistinct(encoding),
+                    Witness,
+                    Supported,
+                    "approx-distinct-sketch-v1",
                 )
             }
-            LegacyNdv => {
-                use crate::builtin::aggregate_hll_core::{HllHashCarrier, hll_hash_carrier};
-                if data.is_none_or(|data| {
-                    matches!(hll_hash_carrier(data), HllHashCarrier::Unsupported)
-                }) {
-                    return Err(Unsupported::StateStorageDomain);
-                }
-                AggregateMaintenanceEncoding::restore_sketch(
-                    crate::builtin::aggregate_hll_core::HLL_REGISTERS_COUNT.trailing_zeros() as u8,
-                    "ndv-murmur64a-carrier-v1",
-                )
-            }
-            _ => None,
+            _ => return Err(Unsupported::Overload),
         };
         Ok(Self(Arc::new(MaintenanceDeclaration {
+            semantics: family,
             ordinary: PersistentAggregateContract {
                 function: function.clone(),
                 overload: selected.overload.clone(),
@@ -514,12 +550,16 @@ impl AggregateMaintenanceContract {
             input: input.cloned(),
             arity,
             result: result.clone(),
-            components: components(operation, result, sketch),
+            components: components(operation, result),
             operation,
             kind,
             admission,
             overflow,
         })))
+    }
+
+    pub fn semantics(&self) -> AggregateSemantics {
+        self.0.semantics
     }
 
     pub fn ordinary(&self) -> &PersistentAggregateContract {
@@ -765,7 +805,7 @@ pub const MV_BIGINT_AVERAGE_REPRODUCIBILITY_UNPROVEN: novarocks_failure_types::F
     );
 
 #[derive(Debug)]
-pub(crate) struct BigintAverageReproducibilityUnproven;
+pub struct BigintAverageReproducibilityUnproven;
 
 impl fmt::Display for BigintAverageReproducibilityUnproven {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
@@ -786,11 +826,11 @@ impl novarocks_failure_types::FailureProjection for BigintAverageReproducibility
 
 impl novarocks_failure_types::OuterFailureProjection for BigintAverageReproducibilityUnproven {}
 
-pub(crate) const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN:
-    novarocks_failure_types::FailureReason = novarocks_failure_types::FailureReason::new(
-    novarocks_failure_types::domain::KERNEL,
-    std::num::NonZeroU16::new(613).unwrap(),
-);
+pub const MV_DECIMAL_AVERAGE_REPRODUCIBILITY_UNPROVEN: novarocks_failure_types::FailureReason =
+    novarocks_failure_types::FailureReason::new(
+        novarocks_failure_types::domain::KERNEL,
+        std::num::NonZeroU16::new(613).unwrap(),
+    );
 
 #[derive(Debug)]
 struct DecimalAverageReproducibilityUnproven {
@@ -880,7 +920,6 @@ fn observed<T>(
 fn components(
     operation: Operation,
     result: &FunctionValueType,
-    sketch: Option<AggregateMaintenanceEncoding>,
 ) -> Box<[AggregateMaintenanceComponent]> {
     use AggregateMaintenanceEncoding::{IcebergValueV1, WideSumI128V1, WideSumI256V1};
     use AggregateMaintenanceRole::*;
@@ -919,25 +958,16 @@ fn components(
             count(ExtremumCount),
             count(NonNullCount),
         ]),
-        Operation::ApproximateDistinct | Operation::LegacyNdv => {
-            let carrier = if operation == Operation::ApproximateDistinct {
-                // Match the Iceberg read carrier without changing
-                // the persisted Binary domain or the original sketch bytes.
-                DataType::BinaryView
-            } else {
-                DataType::Binary
-            };
-            Box::new([stored(
-                Sketch,
-                FunctionValueType::new(carrier, false),
-                sketch.expect("approximate distinct maintenance has a frozen sketch recipe"),
-            )])
-        }
+        Operation::ApproximateDistinct(encoding) => Box::new([stored(
+            Sketch,
+            FunctionValueType::new(DataType::BinaryView, false),
+            encoding,
+        )]),
         Operation::Recompute => Box::new([stored(PreviousResult, result.clone(), IcebergValueV1)]),
     }
 }
 
-pub(crate) fn extremum_admission(
+pub fn extremum_admission(
     value: &FunctionValueType,
 ) -> Result<AggregateMaintenanceAdmission, AggregateMaintenanceUnsupported> {
     use AggregateMaintenanceAdmission::*;
@@ -977,7 +1007,7 @@ pub(crate) fn extremum_admission(
 /// The ordinary DECIMAL128 AVG owner accumulates in i128 and scales before
 /// dividing. The group count is BIGINT. Check the worst legal same-sign sum
 /// and its scaled magnitude so no partition or merge order can overflow it.
-pub(crate) fn decimal_average_exact_for_all_counts(
+pub fn decimal_average_exact_for_all_counts(
     precision: u8,
     input_scale: i8,
     output_scale: i8,
@@ -985,7 +1015,7 @@ pub(crate) fn decimal_average_exact_for_all_counts(
     decimal_average_exact_for_count(precision, input_scale, output_scale, i64::MAX)
 }
 
-pub(crate) fn decimal_average_exact_for_count(
+pub fn decimal_average_exact_for_count(
     precision: u8,
     input_scale: i8,
     output_scale: i8,
@@ -1008,8 +1038,10 @@ pub(crate) fn decimal_average_exact_for_count(
         .is_some()
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum BuiltinAggregate {
+/// Optimizer and maintenance meaning of a particular selected overload.
+/// Lifecycle and state-format admission remain independent checks.
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum AggregateSemantics {
     Count,
     DistinctCount,
     Sum,
@@ -1018,63 +1050,73 @@ enum BuiltinAggregate {
     Or,
     Min,
     Max,
-    ApproximateDistinct,
-    LegacyNdv,
+    ApproximateDistinct { input: SketchInput, explicit: bool },
+    CountIf,
+    Array,
+    Map,
+    MinTopN,
+    MaxTopN,
+    JsonGroupRepresentative,
+    DistinctSum,
+    DistinctAverage,
+    VariantDistinctCount,
+    BitwiseAnd,
+    BitwiseOr,
+    BitwiseXor,
+    Checksum,
+    Reduce,
+    Histogram,
+    MapUnion,
+    Multimap,
+    GeometricMean,
+    Skewness,
+    Kurtosis,
+    RegressionSlope,
+    RegressionIntercept,
+    ApproxSet,
+    MergeHyperLogLog,
+    QDigestAgg,
+    MergeQDigest,
+    NumericHistogram,
+    TDigestAgg,
+    MergeTDigest,
+    MakeSetDigest,
+    MergeSetDigest,
 }
 
-impl BuiltinAggregate {
-    fn accepts_ordinary_state(
-        self,
-        function: &FunctionId,
-        format: &AggregateStateFormatIdentity,
-    ) -> bool {
-        if self == Self::ApproximateDistinct {
-            // Its three exact formats are selected against the bound type and
-            // the corresponding overload below.
-            return true;
-        }
-        let function_name = function.as_str().split('/').nth(1);
-        let version = if self == Self::Sum {
-            "state-v2"
-        } else {
-            "state-v1"
-        };
-        function_name
-            .is_some_and(|name| format.as_str().split('/').eq(["novarocks", name, version]))
+// Design: ADR-0364 (docs/adr/ADR-0364-preserve-grouping-before-pruning-aggregate-order.md)
+impl AggregateSemantics {
+    /// Whether the planner can discard validated argument ordering. This
+    /// does not change window ordering, frame direction or DISTINCT keys.
+    pub fn ignores_input_order(self) -> bool {
+        matches!(
+            self,
+            Self::BitwiseAnd
+                | Self::BitwiseOr
+                | Self::BitwiseXor
+                | Self::Checksum
+                | Self::Reduce
+                | Self::Histogram
+                | Self::MapUnion
+                | Self::GeometricMean
+                | Self::Skewness
+                | Self::Kurtosis
+                | Self::RegressionSlope
+                | Self::RegressionIntercept
+                | Self::ApproxSet
+                | Self::MergeHyperLogLog
+                | Self::NumericHistogram
+                | Self::TDigestAgg
+                | Self::MergeTDigest
+                | Self::MakeSetDigest
+                | Self::MergeSetDigest
+        )
     }
+}
 
-    fn exact(function: &FunctionId, overload: &FunctionOverloadId) -> Option<Self> {
-        let (function, version) = function.as_str().rsplit_once('/')?;
-        let (overload, variant) = overload.as_str().rsplit_once('/')?;
-        if function != overload || version != "v1" {
-            return None;
-        }
-        Some(match (function, variant) {
-            ("builtin.aggregate/count", "derived-v1") => Self::Count,
-            ("builtin.aggregate/multi_distinct_count", "derived-v1") => Self::DistinctCount,
-            ("builtin.aggregate/sum", "derived-v1") => Self::Sum,
-            ("builtin.aggregate/avg", "derived-v1") => Self::Average,
-            ("builtin.aggregate/bool_and" | "builtin.aggregate/booland_agg", "derived-v1") => {
-                Self::And
-            }
-            ("builtin.aggregate/bool_or" | "builtin.aggregate/boolor_agg", "derived-v1") => {
-                Self::Or
-            }
-            ("builtin.aggregate/min", "derived-v1") => Self::Min,
-            ("builtin.aggregate/max", "derived-v1") => Self::Max,
-            ("builtin.aggregate/approx_count_distinct" | "builtin.aggregate/ndv", "derived-v1") => {
-                Self::LegacyNdv
-            }
-            (
-                "builtin.aggregate/approx_distinct",
-                "unknown-v1"
-                | "unknown-error-v1"
-                | "boolean-v1"
-                | "boolean-error-v1"
-                | "default-hll-v1"
-                | "explicit-error-hll-v1",
-            ) => Self::ApproximateDistinct,
-            _ => return None,
-        })
-    }
+#[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
+pub enum SketchInput {
+    Unknown,
+    Boolean,
+    Hll,
 }

@@ -16,7 +16,7 @@
 -- under the License.
 
 -- Test Objective:
--- G7 (InnerJoinEquivalencePredicateRule) must NEVER fire for non-INNER joins.
+-- Predicates must NEVER move across the equality of a non-INNER join.
 -- For a LEFT OUTER JOIN, propagating `l.lk = 10` to the right (nullable) side
 -- as `r.rk = 10` would silently drop the null-extended rows that
 -- LEFT JOIN preserves.

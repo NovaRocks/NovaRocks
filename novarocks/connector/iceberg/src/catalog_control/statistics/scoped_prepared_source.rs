@@ -20,19 +20,18 @@
 // Design: ADR-0207 (docs/adr/ADR-0207-single-prepared-change-window-and-frozen-source-endpoints.md)
 use super::*;
 use crate::catalog::SnapshotLoading;
-use crate::change_planning::ChangeWindowPlan;
+use crate::change_planning::{ChangeWindowPlan, SourceSchema};
 use crate::iceberg::spec::SchemaRef;
 use crate::loaded_table::{IcebergAttemptTableAccess, IcebergPhysicalTable};
 use novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest;
-use novarocks_connector_api::connector::read_stack::adapter::ProviderPreparedSourceRead;
+use novarocks_connector_api::connector::read_stack::adapter::TypedConnectorPreparedSourceRead;
 use novarocks_connector_api::connector::{
-    ConnectorChangeWindowFacts, ConnectorOriginalResultScope, ConnectorProcessLocalPayload,
-    ConnectorRequestContext, ConnectorRowMutationCurrent, ConnectorTableMetadata,
-    ProviderMetadataCpuPort,
+    ConnectorChangeWindowFacts, ConnectorMetadataCpuPort, ConnectorOriginalResultScope,
+    ConnectorProcessLocalPayload, ConnectorRequestContext, ConnectorRowMutationCurrent,
+    ConnectorTableMetadata,
 };
 use novarocks_connector_types::{
-    CatalogHandle, ConnectorExactSemanticRevision, ConnectorProviderBindingKey,
-    ConnectorTableObjectId,
+    CatalogHandle, ConnectorExactSemanticRevision, ConnectorTableObjectId, LocalConnectorBindingKey,
 };
 use novarocks_connector_types::{
     ConnectorExactPartitionSliceOutcome, ConnectorReadChangeWindow, ConnectorReadSourceSelection,
@@ -54,10 +53,10 @@ pub(crate) struct IcebergObservedSourceReadFacts {
 impl IcebergObservedSourceReadFacts {
     pub(crate) fn for_row_mutation_current<'a>(
         source: &'a ConnectorRowMutationCurrent,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
     ) -> Result<&'a Self, ConnectorError> {
         let identity = source.identity();
-        if identity.instance_id != owner.instance_id {
+        if identity.catalog_name != owner.catalog_name {
             return Err(invalid(
                 "Iceberg mutation Current read belongs to another table owner",
             ));
@@ -83,7 +82,7 @@ impl IcebergObservedSourceReadFacts {
 
     pub(crate) fn current_all<'a>(
         original: &'a ConnectorProcessLocalPayload,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         namespace: &str,
         table: &str,
     ) -> Result<&'a Self, ConnectorError> {
@@ -100,12 +99,12 @@ impl IcebergObservedSourceReadFacts {
     /// carried by the observed table and its main snapshot.
     pub(crate) fn current<'a>(
         original: &'a ConnectorProcessLocalPayload,
-        owner: &ConnectorProviderBindingKey,
+        owner: &LocalConnectorBindingKey,
         namespace: &str,
         table: &str,
     ) -> Result<&'a Self, ConnectorError> {
         original.validate_owner(owner)?;
-        let observed = original.value::<Self>(owner.instance_id.as_str())?;
+        let observed = original.value::<Self>(owner.catalog_name.as_str())?;
         let ident = observed.access.identifier();
         if !matches!(
             observed.projection,
@@ -130,12 +129,13 @@ pub(crate) struct PreparedRelations {
 /// Immutable FE facts only. No request FileIO, live reader, CPU receipt or
 /// credential response crosses from the original Source into this value.
 pub struct IcebergPreparedSourceRead {
-    pub(crate) owner: ConnectorProviderBindingKey,
+    pub(crate) owner: LocalConnectorBindingKey,
     pub(crate) catalog: CatalogHandle,
     pub(crate) request: ConnectorReadSourcePreparationRequest,
     pub(crate) access: Arc<IcebergAttemptTableAccess>,
     pub(crate) relations: PreparedRelations,
     pub(crate) window_facts: Option<ConnectorChangeWindowFacts>,
+    pub(crate) window: Option<Arc<crate::typed_read::WindowFiles>>,
     pub(crate) to_metadata: Arc<ConnectorTableMetadata>,
 }
 impl std::fmt::Debug for IcebergPreparedSourceRead {
@@ -154,9 +154,8 @@ type ReacquiredSource = (Arc<IcebergAttemptTableAccess>, IcebergPhysicalTable);
 type AccessLoader = Pin<Box<dyn Future<Output = Result<ReacquiredSource, ConnectorError>> + Send>>;
 
 pub(crate) struct Work {
-    descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-    incarnation: novarocks_connector_types::ProviderBindingEpoch,
-    catalog: CatalogHandle,
+    binding: novarocks_connector_types::ConnectorReadBinding,
+    incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
     runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
     request: ConnectorReadSourcePreparationRequest,
     context: ConnectorRequestContext,
@@ -165,14 +164,16 @@ pub(crate) struct Work {
     access: Option<Arc<IcebergAttemptTableAccess>>,
     physical: Option<IcebergPhysicalTable>,
     schema: Option<SchemaRef>,
-    pin_schema_id: Option<i32>,
+    projection: Option<SourceSchema>,
     complete_window_history: bool,
     loader: Option<AccessLoader>,
     loaded: Option<Result<ReacquiredSource, ConnectorError>>,
     loader_foreign: bool,
     loader_exited: bool,
     snapshot: Option<Arc<IcebergMetadataCpuOriginal>>,
-    endpoints: [Option<super::scoped_snapshot::ScopedReadSnapshot>; 2],
+    domains: Option<[Arc<crate::delete_semantics::ReadDomain>; 2]>,
+    endpoint: Option<super::scoped_snapshot::ScopedReadSnapshot>,
+    window: Option<Arc<crate::typed_read::WindowFiles>>,
     result: Option<Result<Arc<IcebergPreparedSourceRead>, ConnectorError>>,
 }
 impl Work {
@@ -189,18 +190,59 @@ impl Work {
             Phase::Finish if self.request.exact_partition_slice().is_some() => self.finish(None),
             Phase::Finish => {
                 let physical = self.physical.as_ref().expect("frozen source physical view");
-                let window_facts = crate::change_planning::finish_change_window(
+                let domains = self
+                    .domains
+                    .as_ref()
+                    .expect("original endpoint interpretations");
+                let mut observation = self.endpoint.take().expect("original window observation");
+                let [from, to] = observation.window.take().expect("original endpoint pair");
+                let partition_types =
+                    crate::typed_boundary::change_window_partition_types(&domains[1])?;
+                let mut files = Vec::new();
+                let window_facts = crate::change_planning::analyze_change_window(
                     physical.table.metadata(),
-                    &self.endpoints[0]
-                        .as_ref()
-                        .expect("original From observation")
-                        .files,
-                    &self.endpoints[1]
-                        .as_ref()
-                        .expect("original To observation")
-                        .files,
+                    &from.files,
+                    &to.files,
+                    |file| &file.read_file,
                     &self.context,
+                    |change| {
+                        files.push(crate::typed_read::WindowFile::project(
+                            change,
+                            &partition_types,
+                        )?);
+                        Ok(())
+                    },
                 )?;
+                // Both complete observations and the immutable-file checks
+                // must succeed before a From-only limitation can select To.
+                if from.historical_equality_key.is_some() {
+                    let ConnectorReadSourceSelection::ChangeWindow(window) =
+                        self.request.selection()
+                    else {
+                        return Err(invalid("historical equality key outside a change window"));
+                    };
+                    return self.finish(Some(ConnectorChangeWindowFacts::NotIncremental(
+                        novarocks_connector_api::connector::ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+                            from_snapshot_id: window.from_snapshot_id(),
+                        },
+                    )));
+                }
+                if !files.is_empty() {
+                    let specs = [
+                        from.specs.as_ref().expect("original From inventory").ids(),
+                        to.specs.as_ref().expect("original To inventory").ids(),
+                    ];
+                    self.window = Some(crate::typed_read::WindowFiles::freeze(
+                        files,
+                        specs,
+                        Some(&self.context),
+                    )?);
+                    #[cfg(test)]
+                    crate::read_snapshot::change_window::record_receipt(
+                        domains,
+                        self.window.as_ref().unwrap(),
+                    );
+                }
                 self.finish(Some(window_facts))
             }
         }
@@ -211,15 +253,15 @@ impl Work {
         }
     }
     fn prepare(&mut self) -> Result<(), ConnectorError> {
-        let owner = ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+        let owner = LocalConnectorBindingKey {
+            catalog_name: self.binding.catalog_handle().catalog_name().clone(),
             incarnation: self.incarnation,
         };
         self.request
             .observed_source_facts()
             .validate_owner(&owner)?;
-        if self.request.observed_table().owner() != &self.descriptor.instance_id {
-            return Err(invalid("source pin belongs to another provider instance"));
+        if self.request.observed_table().owner() != self.binding.catalog_handle().catalog_name() {
+            return Err(invalid("source pin belongs to another connector instance"));
         }
         let payload: crate::metadata::IcebergTablePayload =
             crate::metadata_json::from_slice(self.request.observed_table().payload())
@@ -246,7 +288,9 @@ impl Work {
         let observed = self
             .request
             .observed_source_facts()
-            .value::<IcebergObservedSourceReadFacts>(self.descriptor.instance_id.as_str())?;
+            .value::<IcebergObservedSourceReadFacts>(
+                self.binding.catalog_handle().catalog_name().as_str(),
+            )?;
         let access = Arc::clone(&observed.access);
         if crate::delete_semantics::canonical_metadata_json(&metadata)
             .map_err(|e| invalid(e.to_string()))?
@@ -275,7 +319,20 @@ impl Work {
                 "source observation schema fallback differs from its frozen metadata",
             ));
         }
-        self.pin_schema_id = Some(info.schema_id);
+        let projection = if self.request.uses_current_schema() {
+            if !matches!(
+                observed.projection,
+                crate::metadata::TableMetadataProjection::Current
+            ) {
+                return Err(invalid(
+                    "Current source preparation requires an original Current observation",
+                ));
+            }
+            SourceSchema::Current
+        } else {
+            SourceSchema::Snapshot(info.schema_id)
+        };
+        self.projection = Some(projection);
         let selection = self.request.selection();
         match selection {
             ConnectorReadSourceSelection::Snapshot(_)
@@ -286,7 +343,7 @@ impl Work {
             }
             ConnectorReadSourceSelection::ChangeWindow(window) => {
                 check_revision(
-                    &self.descriptor,
+                    &self.binding.catalog_binding(),
                     &object,
                     window.from_snapshot_id(),
                     self.request
@@ -296,7 +353,12 @@ impl Work {
             }
         }
         let to = selection.to_snapshot_id();
-        check_revision(&self.descriptor, &object, to, self.request.to_revision())?;
+        check_revision(
+            &self.binding.catalog_binding(),
+            &object,
+            to,
+            self.request.to_revision(),
+        )?;
         self.complete_window_history = observed.snapshots != SnapshotLoading::All
             && matches!(
                 selection,
@@ -304,31 +366,15 @@ impl Work {
                     if window.from_snapshot_id() != to || metadata.snapshot_by_id(to).is_none()
             );
         if self.complete_window_history {
-            // Keep the original request and any To schema already available.
+            // An implicit window always retains the original Current schema.
             // Missing Refs entries say nothing about the historical window.
-            if metadata.snapshot_by_id(to).is_some() {
-                self.schema = Some(frozen_snapshot_schema(&metadata, to, info.schema_id)?);
+            if self.request.uses_current_schema() || metadata.snapshot_by_id(to).is_some() {
+                self.schema = Some(projection.resolve(&metadata, to)?);
             }
             self.access = Some(access);
             return Ok(());
         }
-        let schema = if matches!(
-            selection,
-            ConnectorReadSourceSelection::CurrentAtSnapshot(_)
-        ) {
-            if !matches!(
-                observed.projection,
-                crate::metadata::TableMetadataProjection::Current
-            ) {
-                return Err(invalid(
-                    "Current source preparation requires an original Current observation",
-                ));
-            }
-            frozen_current_source_schema(&metadata, to)?
-        } else {
-            // Historical snapshots may fall back only to the original observation's schema ID.
-            frozen_snapshot_schema(&metadata, to, info.schema_id)?
-        };
+        let schema = projection.resolve(&metadata, to)?;
         let physical = access.reacquired_request_scoped(
             self.runtime
                 .resources()
@@ -363,6 +409,23 @@ impl Work {
             .expect("original access result")
             .as_ref()
             .map_err(Clone::clone)?;
+        if self.complete_window_history && self.request.uses_current_schema() {
+            let original = self
+                .access
+                .as_ref()
+                .expect("original source pin")
+                .metadata();
+            for key in [
+                "schema.name-mapping.default",
+                crate::schema_mapping::nominal_declaration::PROPERTY,
+            ] {
+                if original.properties().get(key) != access.metadata().properties().get(key) {
+                    return Err(corrupt(
+                        "completed change-window read declarations differ from the original pin",
+                    ));
+                }
+            }
+        }
         self.access = Some(Arc::clone(access));
         self.physical = Some(physical.clone());
         if !self.complete_window_history {
@@ -372,11 +435,10 @@ impl Work {
         let ConnectorReadSourceSelection::ChangeWindow(window) = self.request.selection() else {
             return Err(invalid("non-window source completed snapshot history"));
         };
-        let schema = frozen_snapshot_schema(
-            physical.table.metadata(),
-            window.to_snapshot_id(),
-            self.pin_schema_id.expect("original schema fallback"),
-        )?;
+        let schema = self
+            .projection
+            .expect("original schema choice")
+            .resolve(physical.table.metadata(), window.to_snapshot_id())?;
         if self
             .schema
             .as_ref()
@@ -391,10 +453,11 @@ impl Work {
     }
     fn prepare_window(&mut self, window: ConnectorReadChangeWindow) -> Result<(), ConnectorError> {
         let physical = self.physical.as_ref().expect("frozen source physical view");
-        match crate::change_planning::prepare_change_window(
+        match crate::change_planning::prepare_change_window_for_schema(
             physical.table.metadata(),
             window.from_snapshot_id(),
             window.to_snapshot_id(),
+            self.projection.expect("original schema choice"),
             &self.context,
         )? {
             ChangeWindowPlan::Resolved(window_facts) => self.finish(Some(window_facts)),
@@ -415,15 +478,16 @@ impl Work {
         let physical = self.physical.as_ref().expect("same frozen source view");
         let selection = self.request.selection();
         let to = selection.to_snapshot_id();
-        let projection = match selection {
-            ConnectorReadSourceSelection::CurrentAtSnapshot(_) => {
+        let source_schema = self.projection.expect("original schema choice");
+        let projection = match source_schema {
+            SourceSchema::Current => {
                 crate::metadata::TableMetadataProjection::CurrentSnapshotTo(to)
             }
-            _ => crate::metadata::TableMetadataProjection::SnapshotTo(to),
+            SourceSchema::Snapshot(_) => crate::metadata::TableMetadataProjection::SnapshotTo(to),
         };
         let request = novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: self.descriptor.instance_id.clone(),
+                catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                 namespace: Arc::from(self.request.name().schema_name()),
                 table: Arc::from(self.request.name().table_name()),
             },
@@ -431,41 +495,45 @@ impl Work {
                 novarocks_connector_api::connector::ConnectorTableResolution::StrictBaseTable,
             context: self.context.clone(),
         };
-        let to_metadata = crate::metadata::with_pure_schema_creation(&self.context, |creation| {
-            crate::metadata::build_table_metadata(
-                crate::metadata::TableMetadataBuildInput {
-                    descriptor: &self.descriptor,
-                    incarnation: self.incarnation,
-                    request,
-                    loaded: physical.clone(),
-                    table_name: self.request.name().table_name().to_string(),
-                    metadata_table_type: None,
-                    snapshots: if self.complete_window_history {
-                        SnapshotLoading::All
-                    } else {
-                        self.request
-                            .observed_source_facts()
-                            .value::<IcebergObservedSourceReadFacts>(
-                                self.descriptor.instance_id.as_str(),
-                            )?
-                            .snapshots
+        let (to_metadata, domains) =
+            crate::metadata::with_pure_schema_creation(&self.context, |creation| {
+                crate::metadata::build_table_metadata_with_domains(
+                    crate::metadata::TableMetadataBuildInput {
+                        descriptor: &self.binding.catalog_binding(),
+                        incarnation: self.incarnation,
+                        request,
+                        loaded: physical.clone(),
+                        table_name: self.request.name().table_name().to_string(),
+                        metadata_table_type: None,
+                        snapshots: if self.complete_window_history {
+                            SnapshotLoading::All
+                        } else {
+                            self.request
+                                .observed_source_facts()
+                                .value::<IcebergObservedSourceReadFacts>(
+                                    self.binding.catalog_handle().catalog_name().as_str(),
+                                )?
+                                .snapshots
+                        },
+                        projection,
                     },
-                    projection,
-                },
-                creation,
-            )
-            .map_err(crate::metadata::metadata_creation_error)
-        })?;
+                    creation,
+                )
+                .map_err(crate::metadata::metadata_creation_error)
+            })?;
         let mut relations = crate::typed_boundary::frozen_prepared_source_relations(
             self.request.name(),
             physical.table.metadata(),
             self.request.selection(),
             self.schema.as_ref().expect("frozen To schema").clone(),
-            self.pin_schema_id.expect("original schema fallback"),
+            source_schema,
             window_facts.as_ref(),
+            self.domains.take(),
+            &domains,
         )?;
         if let Some(predicate) = self.request.exact_partition_slice() {
-            let snapshot = self.endpoints[1]
+            let snapshot = self
+                .endpoint
                 .as_ref()
                 .expect("original sliced To observation");
             match crate::typed_read::exact_source_slice::IcebergExactSourcePartitionSlice::prove(
@@ -480,18 +548,32 @@ impl Work {
             }
         }
         self.result = Some(Ok(Arc::new(IcebergPreparedSourceRead {
-            owner: ConnectorProviderBindingKey {
-                instance_id: self.descriptor.instance_id.clone(),
+            owner: LocalConnectorBindingKey {
+                catalog_name: self.binding.catalog_handle().catalog_name().clone(),
                 incarnation: self.incarnation,
             },
-            catalog: self.catalog.clone(),
+            catalog: self.binding.catalog_handle().clone(),
             request: self.request.clone(),
             access: Arc::clone(self.access.as_ref().expect("original source frame")),
             relations,
             window_facts,
+            window: self.window.take(),
             to_metadata: Arc::new(to_metadata),
         })));
         Ok(())
+    }
+}
+
+impl SourceSchema {
+    pub(crate) fn resolve(
+        self,
+        metadata: &crate::iceberg::spec::TableMetadata,
+        to: i64,
+    ) -> Result<SchemaRef, ConnectorError> {
+        match self {
+            Self::Current => frozen_current_source_schema(metadata, to),
+            Self::Snapshot(fallback) => frozen_snapshot_schema(metadata, to, fallback),
+        }
     }
 }
 
@@ -521,13 +603,13 @@ pub(crate) fn frozen_snapshot_schema(
         .ok_or_else(|| invalid("frozen source schema is absent"))
 }
 fn check_revision(
-    descriptor: &novarocks_connector_types::ConnectorInstanceDescriptor,
+    descriptor: &novarocks_connector_types::CatalogConnectorBinding,
     object: &ConnectorTableObjectId,
     snapshot: i64,
     actual: &ConnectorExactSemanticRevision,
 ) -> Result<(), ConnectorError> {
     let expected = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-        descriptor.provider_id.clone(),
+        descriptor.connector_name.clone(),
         object,
         Some(snapshot),
     )?;
@@ -540,21 +622,19 @@ fn check_revision(
 }
 impl IcebergMetadataCpuOriginal {
     pub(crate) fn prepared_source(
-        descriptor: novarocks_connector_types::ConnectorInstanceDescriptor,
-        incarnation: novarocks_connector_types::ProviderBindingEpoch,
-        catalog: CatalogHandle,
+        binding: novarocks_connector_types::ConnectorReadBinding,
+        incarnation: novarocks_connector_types::LocalConnectorBindingEpoch,
         runtime: Arc<crate::metadata_context::IcebergMetadataContext>,
         request: ConnectorReadSourcePreparationRequest,
         context: ConnectorRequestContext,
         original: ConnectorOriginalResultScope,
     ) -> Arc<Self> {
         Self::new(
-            descriptor.clone(),
+            binding.catalog_binding(),
             incarnation,
             CpuBody::PreparedSource(Box::new(Work {
-                descriptor,
+                binding,
                 incarnation,
-                catalog,
                 runtime,
                 request,
                 context,
@@ -563,14 +643,16 @@ impl IcebergMetadataCpuOriginal {
                 access: None,
                 physical: None,
                 schema: None,
-                pin_schema_id: None,
+                projection: None,
                 complete_window_history: false,
                 loader: None,
                 loaded: None,
                 loader_foreign: false,
                 loader_exited: false,
                 snapshot: None,
-                endpoints: [None, None],
+                domains: None,
+                endpoint: None,
+                window: None,
                 result: None,
             })),
         )
@@ -619,9 +701,9 @@ impl IcebergMetadataCpuOriginal {
     }
     pub(crate) async fn drive_prepared_source(
         self: &Arc<Self>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
+        cpu: &Arc<dyn ConnectorMetadataCpuPort>,
     ) -> Result<(), ConnectorError> {
-        let finished = super::run_provider_metadata(cpu, self).await;
+        let finished = super::run_connector_metadata(cpu, self).await;
         if self.selected_prepared_error_exists() {
             return Ok(());
         }
@@ -680,7 +762,7 @@ impl IcebergMetadataCpuOriginal {
         if self.selected_prepared_error_exists() {
             return Ok(());
         }
-        let finished = super::run_provider_metadata(cpu, self).await;
+        let finished = super::run_connector_metadata(cpu, self).await;
         if self.selected_prepared_error_exists() {
             return Ok(());
         }
@@ -688,14 +770,7 @@ impl IcebergMetadataCpuOriginal {
         if self.prepared_result_exists() {
             return Ok(());
         }
-        let first_endpoint = {
-            let loan = BodyLoan::take(self);
-            let CpuBody::PreparedSource(body) = &loan.body.as_ref().unwrap().body else {
-                return Err(invalid("foreign prepared source"));
-            };
-            usize::from(body.request.exact_partition_slice().is_some())
-        };
-        for index in first_endpoint..2 {
+        {
             let (snapshot, id, sliced) = {
                 let mut loan = BodyLoan::take(self);
                 let CpuBody::PreparedSource(body) = &mut loan.body.as_mut().unwrap().body else {
@@ -722,15 +797,29 @@ impl IcebergMetadataCpuOriginal {
                     else {
                         return Err(invalid("snapshot source entered window discovery"));
                     };
+                    let domain = |id| {
+                        crate::read_snapshot::mint_read_domain(
+                            physical.table.metadata(),
+                            id,
+                            schema,
+                        )
+                        .map_err(corrupt)
+                    };
+                    let domains = [
+                        domain(window.from_snapshot_id())?,
+                        domain(window.to_snapshot_id())?,
+                    ];
+                    body.domains = Some(domains.clone());
                     (
-                        [window.from_snapshot_id(), window.to_snapshot_id()][index],
+                        window.to_snapshot_id(),
                         super::scoped_snapshot::SnapshotReadKind::ChangeWindow {
-                            schema: schema.clone(),
+                            domains,
+                            current_from: body.request.uses_current_schema(),
                         },
                     )
                 };
                 let source = Self::read_snapshot_source_for_generation(
-                    body.descriptor.clone(),
+                    body.binding.catalog_binding(),
                     body.incarnation,
                     physical.table.clone(),
                     id,
@@ -765,7 +854,7 @@ impl IcebergMetadataCpuOriginal {
                     return Err(invalid("foreign prepared source"));
                 };
                 match (taken, received) {
-                    (Ok(()), Some(Ok(endpoint))) => body.endpoints[index] = Some(endpoint),
+                    (Ok(()), Some(Ok(endpoint))) => body.endpoint = Some(endpoint),
                     (Ok(()), Some(Err(error))) => body.result = Some(Err(error)),
                     (Err(error), _) => body.result = Some(Err(error)),
                     _ => {}
@@ -792,31 +881,16 @@ impl IcebergMetadataCpuOriginal {
             body.phase = Phase::Finish;
             original.started = false;
         }
-        let finished = super::run_provider_metadata(cpu, self).await;
+        let finished = super::run_connector_metadata(cpu, self).await;
         if self.selected_prepared_error_exists() {
             return Ok(());
         }
         finished
     }
-    #[cfg(test)]
-    pub(crate) fn prepared_source_endpoint_facts_for_test(
-        &self,
-    ) -> [Vec<crate::read_model::IcebergReadFile>; 2] {
-        let mut loan = BodyLoan::take(self);
-        let CpuBody::PreparedSource(body) = &mut loan.body.as_mut().unwrap().body else {
-            panic!("same original prepared source");
-        };
-        std::array::from_fn(|index| {
-            body.endpoints[index]
-                .as_ref()
-                .expect("actual endpoint returned")
-                .files
-                .clone()
-        })
-    }
     pub(crate) fn take_prepared_source(
         &self,
-    ) -> Result<ProviderPreparedSourceRead<Arc<IcebergPreparedSourceRead>>, ConnectorError> {
+    ) -> Result<TypedConnectorPreparedSourceRead<Arc<IcebergPreparedSourceRead>>, ConnectorError>
+    {
         let mut loan = BodyLoan::take(self);
         let CpuBody::PreparedSource(body) = &mut loan.body.as_mut().unwrap().body else {
             return Err(invalid("foreign prepared source"));
@@ -826,7 +900,7 @@ impl IcebergMetadataCpuOriginal {
             .take()
             .ok_or_else(|| invalid("prepared source is not ready"))??;
         Ok(match source.window_facts.clone() {
-            Some(window_facts) => ProviderPreparedSourceRead::change_window(
+            Some(window_facts) => TypedConnectorPreparedSourceRead::change_window(
                 Arc::clone(&source),
                 window_facts,
                 Arc::clone(&source.to_metadata),
@@ -840,13 +914,13 @@ impl IcebergMetadataCpuOriginal {
                         .map_or(ConnectorExactPartitionSliceOutcome::NotAligned, |slice| {
                             ConnectorExactPartitionSliceOutcome::Proven(slice.volume())
                         });
-                    ProviderPreparedSourceRead::exact_partition_slice(
+                    TypedConnectorPreparedSourceRead::exact_partition_slice(
                         Arc::clone(&source),
                         Arc::clone(&source.to_metadata),
                         outcome,
                     )
                 } else {
-                    ProviderPreparedSourceRead::snapshot(
+                    TypedConnectorPreparedSourceRead::snapshot(
                         Arc::clone(&source),
                         Arc::clone(&source.to_metadata),
                     )
@@ -864,11 +938,11 @@ mod tests {
         SortOrder, Summary, TableMetadataBuilder, Type,
     };
     use novarocks_connector_api::connector::{
-        ConnectorOriginalResultScopeCheck, OriginalResultCheckError, ProviderMetadataCpuInput,
+        ConnectorMetadataCpuInput, ConnectorOriginalResultScopeCheck, OriginalResultCheckError,
     };
     use novarocks_connector_types::{
-        CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, CatalogVersion, ConnectorName,
+        LocalConnectorBindingEpoch,
     };
     use novarocks_fs::{FsAccessResolver, TokioFileIoRuntime, TokioFileIoSpawner};
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -884,14 +958,14 @@ mod tests {
         }
     }
     struct Cpu {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         calls: AtomicUsize,
     }
-    impl ProviderMetadataCpuPort for Cpu {
+    impl ConnectorMetadataCpuPort for Cpu {
         fn submit_metadata_in(
             &self,
-            input: &mut Option<ProviderMetadataCpuInput>,
+            input: &mut Option<ConnectorMetadataCpuInput>,
         ) -> Result<(), ConnectorError> {
             let original = input.as_ref().unwrap();
             assert_eq!(original.descriptor(), &self.descriptor);
@@ -916,37 +990,31 @@ mod tests {
     }
 
     #[test]
-    fn typed_source_revision_checks_the_original_provider_object_and_numeric_endpoint() {
-        use novarocks_connector_types::{
-            ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        };
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("source").unwrap(),
+    fn typed_source_revision_checks_the_original_connector_object_and_numeric_endpoint() {
+        use novarocks_connector_types::{CatalogConnectorBinding, CatalogName, ConnectorName};
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("source").unwrap(),
         };
         let object = ConnectorTableObjectId::try_new(Bytes::from_static(b"object-A")).unwrap();
-        let revision = |provider, object: &ConnectorTableObjectId, snapshot| {
+        let revision = |connector, object: &ConnectorTableObjectId, snapshot| {
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                provider, object, snapshot,
+                connector, object, snapshot,
             )
             .unwrap()
         };
         // This author validates the exact named fact, without requiring From
         // to exist or To to be Current. Actual lineage has its own classifier.
-        let absent_from = revision(descriptor.provider_id.clone(), &object, Some(999));
+        let absent_from = revision(descriptor.connector_name.clone(), &object, Some(999));
         check_revision(&descriptor, &object, 999, &absent_from).unwrap();
-        let to = revision(descriptor.provider_id.clone(), &object, Some(42));
+        let to = revision(descriptor.connector_name.clone(), &object, Some(42));
         check_revision(&descriptor, &object, 42, &to).unwrap();
         let foreign = ConnectorTableObjectId::try_new(Bytes::from_static(b"object-B")).unwrap();
         for mismatch in [
-            revision(
-                ConnectorProviderId::parse("paimon").unwrap(),
-                &object,
-                Some(42),
-            ),
-            revision(descriptor.provider_id.clone(), &foreign, Some(42)),
-            revision(descriptor.provider_id.clone(), &object, Some(41)),
-            revision(descriptor.provider_id.clone(), &object, None),
+            revision(ConnectorName::parse("paimon").unwrap(), &object, Some(42)),
+            revision(descriptor.connector_name.clone(), &foreign, Some(42)),
+            revision(descriptor.connector_name.clone(), &object, Some(41)),
+            revision(descriptor.connector_name.clone(), &object, None),
         ] {
             assert_eq!(
                 check_revision(&descriptor, &object, 42, &mismatch)
@@ -963,19 +1031,17 @@ mod tests {
         let warehouse = crate::testkit::rest_catalog::RestTestCatalog::start();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(30),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            256 * 1024,
-            1024 * 1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
         };
-        let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         let catalog = CatalogHandle::new(
-            descriptor.instance_id.clone(),
+            descriptor.catalog_name.clone(),
             CatalogVersion::from_bytes([1; 32]),
         );
         let binding = crate::access_binding::IcebergReadBinding::new(
@@ -1068,7 +1134,7 @@ mod tests {
                     incarnation,
                     request: novarocks_connector_api::connector::ConnectorTableRequest {
                         table: novarocks_connector_types::ConnectorTableIdentity {
-                            instance_id: descriptor.instance_id.clone(),
+                            catalog_name: descriptor.catalog_name.clone(),
                             namespace: "db".into(),
                             table: "t".into(),
                         },
@@ -1089,7 +1155,7 @@ mod tests {
         .unwrap();
         let revision = |snapshot| {
             ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                descriptor.provider_id.clone(),
+                descriptor.connector_name.clone(),
                 &object,
                 Some(snapshot),
             )
@@ -1101,11 +1167,11 @@ mod tests {
         let original_facts = observed
             .source_read_facts()
             .unwrap()
-            .value::<IcebergObservedSourceReadFacts>(descriptor.instance_id.as_str())
+            .value::<IcebergObservedSourceReadFacts>(descriptor.catalog_name.as_str())
             .unwrap();
         let refs = novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-            ConnectorProviderBindingKey {
-                instance_id: descriptor.instance_id.clone(),
+            LocalConnectorBindingKey {
+                catalog_name: descriptor.catalog_name.clone(),
                 incarnation,
             },
             Arc::new(IcebergObservedSourceReadFacts {
@@ -1145,11 +1211,13 @@ mod tests {
                 incarnation,
                 calls: AtomicUsize::new(0),
             });
-            let cpu: Arc<dyn ProviderMetadataCpuPort> = concrete.clone();
+            let cpu: Arc<dyn ConnectorMetadataCpuPort> = concrete.clone();
             let source = IcebergMetadataCpuOriginal::prepared_source(
-                descriptor.clone(),
+                novarocks_connector_types::ConnectorReadBinding::new(
+                    catalog.clone(),
+                    descriptor.connector_name.clone(),
+                ),
                 incarnation,
-                catalog.clone(),
                 runtime.clone(),
                 request,
                 context.clone(),
@@ -1194,15 +1262,17 @@ mod tests {
             revision(999),
             revision(42),
         );
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = Arc::new(Cpu {
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = Arc::new(Cpu {
             descriptor: descriptor.clone(),
             incarnation,
             calls: AtomicUsize::new(0),
         });
         let source = IcebergMetadataCpuOriginal::prepared_source(
-            descriptor,
+            novarocks_connector_types::ConnectorReadBinding::new(
+                catalog,
+                descriptor.connector_name,
+            ),
             incarnation,
-            catalog,
             runtime,
             request,
             context.clone(),

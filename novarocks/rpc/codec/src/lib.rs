@@ -23,16 +23,17 @@
 //! FE/BE execution conversion remain outside this package.
 // Design: ADR-0106 (docs/adr/ADR-0106-native-wire-layering-and-terminal-content-identity.md)
 pub mod error;
+pub mod runtime_filter;
 pub use error::{FieldPath, FieldPathSegment, ProtocolError, ProtocolErrorKind};
 
 /// Validated catalog identity, materialization, and reachability carriers.
 pub mod catalog;
 pub mod catalog_manifest;
 
-/// Strict public envelope codec for provider-owned connector formats.
+/// Strict public envelope codec for connector-owned connector formats.
 pub mod connector_common;
 
-/// Structural validation and canonical encoding for the typed connector read wire.
+/// Structural validation and canonical encoding for the connector read wire.
 pub mod connector_read;
 
 /// Shared projection of the exact SQL temporal type on the RPC wire.
@@ -47,6 +48,7 @@ pub mod lifecycle;
 
 /// Validated membership and backend process wire values.
 pub mod membership;
+pub mod memory_info;
 
 pub mod rpc;
 
@@ -59,9 +61,7 @@ pub mod domain;
 pub mod exchange_flow_codec;
 pub mod exchange_unit_codec;
 pub mod identity;
-pub mod lease;
 pub mod operation;
-pub mod participation_convergence;
 pub mod resource_preflight;
 pub mod status;
 
@@ -91,5 +91,5 @@ pub(crate) fn duplicate(path: FieldPath, detail: impl Into<String>) -> ProtocolE
     ProtocolError::new(path, ProtocolErrorKind::DuplicateField, detail)
 }
 
-#[cfg(test)]
-mod task_tests;
+pub mod root_statistics_codec;
+pub mod root_write_commit_codec;

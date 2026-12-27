@@ -221,7 +221,9 @@ impl PreparedLogicalRead {
         }
         Ok(())
     }
-    pub(crate) fn row_carrier(&self) -> Result<novarocks_query::api::ResultRowCarrier, String> {
+    pub(crate) fn row_carrier(
+        &self,
+    ) -> Result<novarocks_coordination::delivery::ResultRowCarrier, String> {
         self.description.row_carrier()
     }
 
@@ -254,6 +256,7 @@ struct PreparedProfileFormatter {
 
 enum ProfilePlan {
     Completed {
+        level: novarocks_sql::compiler::ExplainLevel,
         plan: std::sync::Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: std::sync::Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
     },
@@ -261,6 +264,7 @@ enum ProfilePlan {
 
 impl PreparedQueryCompletion {
     pub(crate) fn completed_profile(
+        level: novarocks_sql::compiler::ExplainLevel,
         plan: std::sync::Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: std::sync::Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
         planning_elapsed: std::time::Duration,
@@ -269,7 +273,11 @@ impl PreparedQueryCompletion {
     ) -> Self {
         Self {
             formatter: PreparedQueryFormatter::Profile(PreparedProfileFormatter {
-                plan: ProfilePlan::Completed { plan, annotations },
+                plan: ProfilePlan::Completed {
+                    level,
+                    plan,
+                    annotations,
+                },
                 control,
                 planning_elapsed,
                 execution_started_at,
@@ -329,7 +337,7 @@ fn render_profile_result(
             "ProfileCounters",
         ),
         (CONNECTOR_FILE_COUNTER_NAMES, "ConnectorFileMetrics"),
-        (TYPED_CONNECTOR_COUNTER_NAMES, "TypedConnectorMetrics"),
+        (CONNECTOR_COUNTER_NAMES, "ConnectorMetrics"),
         (
             COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES,
             "CoordinatorSplitAssignmentMetrics",
@@ -356,7 +364,12 @@ fn render_profile_result(
         ),
     );
     lines.extend(match formatter.plan {
-        ProfilePlan::Completed { plan, annotations } => render_completed_profile(
+        ProfilePlan::Completed {
+            level,
+            plan,
+            annotations,
+        } => render_completed_profile(
+            level,
             &plan,
             &annotations,
             &actuals,
@@ -378,7 +391,6 @@ impl PreparedQueryCompletion {
             crate::query_execution::internal_consumer::profile::ProfileSnapshotMissing,
         >,
     ) -> Result<Vec<String>, String> {
-        use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
         let PreparedQueryFormatter::Profile(formatter) = self.formatter;
         let ProfilePlan::Completed { plan, .. } = &formatter.plan;
         let mut profiles = crate::query_execution::profile::ProfileTerminalBuilder::new();
@@ -413,33 +425,14 @@ impl PreparedQueryCompletion {
                     if !plan.fragments().contains_key(&fragment) {
                         return Err("EXPLAIN ANALYZE diagnostic Task names an absent plan fragment".to_string());
                     }
-                    match fact {
-                        ProfileTaskDiagnostic::Available(info) => {
-                            if info.key().identity() != *task {
-                                return Err(
-                                    "EXPLAIN ANALYZE final info has a foreign Task identity"
-                                        .to_string(),
-                                );
-                            }
-                            profiles
-                                .apply_task_operator_statistics(info, fragment)
-                                .map_err(|error| error.to_string())?;
-                        }
-                        ProfileTaskDiagnostic::Missing(reason) => {
-                            profiles.apply_missing_task_information(*task, fragment);
-                            diagnostics.push(format!(
-                                "Diagnostics missing: stage={} task={}; reason={reason:?}",
-                                task.stage_id(), task.task_id()
-                            ));
-                        }
-                    }
+                    apply_profile_task(*task, fragment, fact, &mut profiles, &mut diagnostics)?;
                 }
                 if !snapshot.runtime_filters.is_complete() {
-                    diagnostics.push("RuntimeFilter diagnostics unavailable: context release incomplete".to_string());
+                    diagnostics.push("RuntimeFilter diagnostics unavailable: node execution contributions incomplete".to_string());
                 }
                 for (process, telemetry) in snapshot.runtime_filters.contributions() {
-                    if matches!(telemetry.as_proto().telemetry, Some(novarocks_proto::novarocks::query_terminal_profile_contribution_telemetry::Telemetry::Unavailable(_))) {
-                        diagnostics.push(format!("RuntimeFilter diagnostics unavailable: backend={process}"));
+                    if matches!(telemetry, novarocks_coordination::diagnostics::rollup::RuntimeFilterParticipantTerminalTelemetryValue::Unavailable(_)) {
+                        diagnostics.push(format!("RuntimeFilter diagnostics unavailable: worker={process}"));
                     }
                     profiles.apply_runtime_filter_contribution(ready.ready_token().root().query_execution_id(), *process, telemetry)
                         .map_err(|error| error.to_string())?;
@@ -463,7 +456,44 @@ impl PreparedQueryCompletion {
     }
 }
 
+fn apply_profile_task(
+    task: novarocks_execution_types::TaskIdentity,
+    fragment: novarocks_physical_plan::FragmentId,
+    fact: &crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic,
+    profiles: &mut crate::query_execution::profile::ProfileTerminalBuilder,
+    diagnostics: &mut Vec<String>,
+) -> Result<(), String> {
+    use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
+    match fact {
+        ProfileTaskDiagnostic::Available(info) => {
+            if info.key().identity() != task {
+                return Err("EXPLAIN ANALYZE final info has a foreign Task identity".to_string());
+            }
+            profiles
+                .apply_task_operator_stats(info, fragment)
+                .map_err(|error| error.to_string())?;
+            if info.operator_stats_truncated() {
+                diagnostics.push(format!(
+                    "Operator statistics truncated: stage={} task={}",
+                    task.stage_id(),
+                    task.task_id()
+                ));
+            }
+        }
+        ProfileTaskDiagnostic::Missing(reason) => {
+            profiles.apply_missing_task_information(task, fragment);
+            diagnostics.push(format!(
+                "Diagnostics missing: stage={} task={}; reason={reason:?}",
+                task.stage_id(),
+                task.task_id()
+            ));
+        }
+    }
+    Ok(())
+}
+
 fn render_completed_profile(
+    level: novarocks_sql::compiler::ExplainLevel,
     plan: &novarocks_physical_plan::PhysicalPlan,
     annotations: &[novarocks_sql::compiler::SqlDisplayAnnotation],
     actuals: &std::collections::HashMap<
@@ -560,7 +590,7 @@ fn render_completed_profile(
     novarocks_sql::compiler::render_completed_plan(
         plan,
         annotations,
-        novarocks_sql::compiler::ExplainLevel::Analyze,
+        level,
         Some(&profile),
         novarocks_sql::compiler::ExplainRenderBudget::default(),
         control,
@@ -587,11 +617,11 @@ const CONNECTOR_FILE_COUNTER_NAMES: &[&str] = &[
     "ConnectorFilePageIndexRowsConsidered",
     "ConnectorFilePageIndexRowsPruned",
 ];
-const TYPED_CONNECTOR_COUNTER_NAMES: &[&str] = &[
-    "TypedConnectorPageSourcesOpened",
-    "TypedConnectorSplitsRead",
-];
+const CONNECTOR_COUNTER_NAMES: &[&str] = &["ConnectorPageSourcesOpened", "ConnectorSplitsRead"];
 const COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES: &[&str] = &[
+    "ConnectorManifestsSelected",
+    "ConnectorManifestsPrunedByStaticPredicate",
+    "ConnectorManifestsPrunedByDynamicFilter",
     "ConnectorFilesConsidered",
     "ConnectorWholeFilesPruned",
     "ConnectorFilesExpanded",
@@ -638,6 +668,75 @@ fn format_explain_analyze_duration(duration: std::time::Duration) -> String {
 mod tests {
 
     #[test]
+    fn completed_profile_reports_empty_truncated_task_and_keeps_other_peaks() {
+        use super::{
+            PreparedProfileFormatter, ProfilePlan, apply_profile_task, render_profile_result,
+        };
+        use crate::query_execution::profile::ProfileTerminalBuilder;
+        use crate::task_execution::profile_diagnostics::ProfileTaskDiagnostic;
+        use novarocks_execution_types::{
+            AttemptId, FinalTaskInfo, FinalTaskInfoKey, OperatorStats, QueryExecutionId, QueryId,
+            SafeDetail, StageId, TaskId, TaskIdentity, TaskStopVersion,
+        };
+        use std::sync::Arc;
+
+        let (plan, _session) = crate::query_execution::package_writes::tests::insert_values_plan();
+        let (&fragment, definition) = plan.fragments().iter().next().unwrap();
+        let node = i32::try_from(definition.nodes().keys().next().unwrap().get()).unwrap();
+        let execution =
+            QueryExecutionId::new(QueryId::new(31, 41), AttemptId::new(1).unwrap()).unwrap();
+        let mut profiles = ProfileTerminalBuilder::new();
+        let mut diagnostics = Vec::new();
+        // A clipped counter set is distinct from loss of a whole operator.
+        let measured = OperatorStats::new(node, SafeDetail::truncating("source"))
+            .with_output_rows(2)
+            .with_peak_memory_bytes(32)
+            .with_counters_truncated();
+        for (id, rows, truncated) in [(4, vec![measured], false), (5, vec![], true)] {
+            let task = TaskIdentity::new(
+                execution,
+                StageId::new(7).unwrap(),
+                TaskId::new(id).unwrap(),
+                novarocks_cluster_types::testkit::worker_process_id(),
+            );
+            let key = FinalTaskInfoKey::new(task, TaskStopVersion::FIRST);
+            let info = FinalTaskInfo::try_new(key, rows, truncated).unwrap();
+            apply_profile_task(
+                task,
+                fragment,
+                &ProfileTaskDiagnostic::Available(Arc::new(info)),
+                &mut profiles,
+                &mut diagnostics,
+            )
+            .unwrap();
+        }
+        let formatter = PreparedProfileFormatter {
+            plan: ProfilePlan::Completed {
+                level: novarocks_sql::compiler::ExplainLevel::Analyze { verbose: false },
+                plan: Arc::new(plan),
+                annotations: Arc::from([]),
+            },
+            control: novarocks_sql::compiler::SqlCompileControl::unbounded(),
+            planning_elapsed: std::time::Duration::ZERO,
+            execution_started_at: std::time::Instant::now(),
+        };
+        let text =
+            render_profile_result(formatter, 2, profiles.finish().into_profiles(), diagnostics)
+                .unwrap()
+                .join("\n");
+        assert!(
+            text.contains("Operator statistics truncated: stage=7 task=5"),
+            "{text}"
+        );
+        assert!(
+            !text.contains("Operator statistics truncated: stage=7 task=4"),
+            "{text}"
+        );
+        assert!(!text.contains("Diagnostics missing"), "{text}");
+        assert!(text.contains("peak-mem=32B"), "{text}");
+    }
+
+    #[test]
     fn connector_file_summary_includes_cache_and_page_index_effect_counters() {
         assert_eq!(
             super::CONNECTOR_FILE_COUNTER_NAMES,
@@ -656,13 +755,10 @@ mod tests {
     }
 
     #[test]
-    fn typed_connector_summary_includes_carrier_counters() {
+    fn connector_summary_includes_carrier_counters() {
         assert_eq!(
-            super::TYPED_CONNECTOR_COUNTER_NAMES,
-            [
-                "TypedConnectorPageSourcesOpened",
-                "TypedConnectorSplitsRead"
-            ]
+            super::CONNECTOR_COUNTER_NAMES,
+            ["ConnectorPageSourcesOpened", "ConnectorSplitsRead"]
         );
     }
 
@@ -671,6 +767,9 @@ mod tests {
         assert_eq!(
             super::COORDINATOR_SPLIT_ASSIGNMENT_COUNTER_NAMES,
             [
+                "ConnectorManifestsSelected",
+                "ConnectorManifestsPrunedByStaticPredicate",
+                "ConnectorManifestsPrunedByDynamicFilter",
                 "ConnectorFilesConsidered",
                 "ConnectorWholeFilesPruned",
                 "ConnectorFilesExpanded",

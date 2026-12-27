@@ -19,8 +19,8 @@ use super::codec::*;
 use super::identity::*;
 use bytes::Bytes;
 use novarocks_connector_types::{
-    ConnectorExactSemanticRevision, ConnectorProviderId, ConnectorTableObjectId,
-    IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode, ProviderSourceType,
+    ConnectorExactSemanticRevision, ConnectorName, ConnectorSourceType, ConnectorTableObjectId,
+    IcebergSourcePrimitive, IcebergSourceType, IcebergSourceTypeNode,
 };
 
 macro_rules! identity_fixture {
@@ -42,7 +42,7 @@ identity_fixture!(aggregate_id, AggregateIdentity);
 identity_fixture!(branch_id, BranchIdentity);
 identity_fixture!(apply_key_id, ApplyKeyIdentity);
 
-pub fn fixture_type(signature: &str) -> ProviderSourceType {
+pub fn fixture_type(signature: &str) -> ConnectorSourceType {
     let primitive = match signature {
         "bigint" | "long" => IcebergSourcePrimitive::Long,
         "integer" | "int" => IcebergSourcePrimitive::Int,
@@ -59,7 +59,7 @@ pub fn fixture_type(signature: &str) -> ProviderSourceType {
         },
         _ => panic!("unsupported fixture type {signature}"),
     };
-    ProviderSourceType::Iceberg(
+    ConnectorSourceType::Iceberg(
         IcebergSourceType::try_new(vec![IcebergSourceTypeNode::Primitive(primitive)]).unwrap(),
     )
 }
@@ -79,7 +79,7 @@ fn field(id: u8, name: &str, signature: &str, nullable: bool) -> BoundSourcePath
 }
 
 /// A source object identity as CREATE records it: the canonical exact-fact
-/// envelope around the provider's own object value, not the bare value.
+/// envelope around the connector's own object value, not the bare value.
 pub fn source_object_identity(object_value: u8) -> ObjectIdentity {
     source_object_identity_bytes(
         uuid::Uuid::from_bytes([object_value; 16])
@@ -121,7 +121,7 @@ pub(crate) fn fixture_refresh_state(
 }
 
 /// A persisted source object identity, encoded the way the documents encode
-/// one: the provider's identity inside the application's own fact envelope.
+/// one: the connector's identity inside the application's own fact envelope.
 ///
 /// Fixtures that store the bare identity instead compare equal to a bare probe
 /// and unequal to nothing, which is how a dependency guard that never matched
@@ -131,8 +131,8 @@ pub fn source_object_identity_bytes(object: &[u8]) -> ObjectIdentity {
         .expect("fixture source object");
     let revision =
         novarocks_connector_types::ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            novarocks_connector_types::ConnectorProviderId::parse("iceberg")
-                .expect("fixture provider"),
+            novarocks_connector_types::ConnectorName::parse("iceberg")
+                .expect("fixture connector"),
             &object,
             Some(9),
         )
@@ -146,7 +146,7 @@ pub fn relation(occurrence_id: u32, object_value: u8, qualifier: &str) -> Bindin
     let object_id = source_object_identity(object_value);
     let raw = super::exact_revision::restore_persisted_object(&object_id).unwrap();
     let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         &raw,
         Some(9),
     )
@@ -238,7 +238,7 @@ pub fn fixture_mapping(
                 logical_type_identity: output.logical_type_identity.clone(),
                 storage_type: interpreted.source_type.clone(),
                 storage_nullable: interpreted.nullable,
-                provider_storage_declaration: Bytes::from_static(b"fixture-storage"),
+                connector_storage_declaration: Bytes::from_static(b"fixture-storage"),
                 storage_format_version: 1,
                 encode_identity: Bytes::from_static(b"fixture-encode"),
                 decode_identity: Bytes::from_static(b"fixture-decode"),
@@ -475,8 +475,8 @@ fn sample_configuration() -> ConfigurationDocument {
     ConfigurationDocument {}
 }
 
-/// Pure D/L/C shapes with exact provider object facts; no publication is made.
-/// The target object is a provider identity, separate from D's source facts.
+/// Pure D/L/C shapes with exact connector object facts; no publication is made.
+/// The target object is a connector identity, separate from D's source facts.
 pub struct MvDocumentFixture {
     pub object_id: ConnectorTableObjectId,
     pub definition: DefinitionDocument,
@@ -614,7 +614,7 @@ mod pure_document_fixture_tests {
     use super::super::keyed_documents::definition_revision;
     use super::super::validation::validate_binding_interpretation;
     use super::*;
-    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorName};
 
     #[test]
     fn pure_shapes_keep_full_definition_identity_and_avg_runtime_layout() {
@@ -687,7 +687,7 @@ mod pure_document_fixture_tests {
                 b"0b0b0b0b-0b0b-0b0b-0b0b-0b0b0b0b0b0b",
             );
             let exact = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-                ConnectorProviderId::parse("iceberg").unwrap(),
+                ConnectorName::parse("iceberg").unwrap(),
                 &raw,
                 Some(9),
             )
@@ -759,7 +759,7 @@ pub fn union_all_keyed_projection_fixture(
     outputs: usize,
     literal_bytes: usize,
 ) -> KeyedProjectionFixture {
-    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorProviderId};
+    use novarocks_connector_types::{ConnectorExactSemanticRevision, ConnectorName};
 
     // These assertions describe this fixture's shape, not product capacities.
     assert!(branches >= 2);
@@ -768,7 +768,7 @@ pub fn union_all_keyed_projection_fixture(
         ConnectorTableObjectId::try_new(Bytes::from(uuid::Uuid::from_bytes([91; 16]).to_string()))
             .expect("fixture source object");
     let source = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-        ConnectorProviderId::parse("iceberg").unwrap(),
+        ConnectorName::parse("iceberg").unwrap(),
         &source_object,
         Some(17),
     )

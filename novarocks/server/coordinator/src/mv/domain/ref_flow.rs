@@ -18,7 +18,7 @@
 //! Engine dispatch for `ALTER TABLE … (CREATE|DROP) BRANCH|TAG`.
 //!
 //! Bridges a Query-Application semantic command to connector mutation DTOs.
-//! The provider owns authoritative ref/snapshot validation and the external
+//! The connector owns authoritative ref/snapshot validation and the external
 //! catalog commit.
 
 use std::sync::Arc;
@@ -29,7 +29,7 @@ use novarocks_connector_api::connector::{
     MvStorageObservationPort,
 };
 use novarocks_connector_types::{
-    ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, DdlPropertyValue,
+    CatalogName, ConnectorName, ConnectorTableIdentity, DdlPropertyValue,
 };
 use novarocks_connector_types::{ConnectorRefKind, CreateOrReplacePolicy, DropPolicy};
 use novarocks_query::{
@@ -48,8 +48,7 @@ use novarocks_sql::semantic::command::{
 };
 use novarocks_sql_parser::Span;
 
-use crate::catalog_application::resolver::{TargetBackend, require_external_target};
-use crate::mv::domain::readiness::MvReadinessPort;
+use crate::catalog_application::resolver::{ResolvedTableTarget, require_external_target};
 
 pub(crate) struct RefMutationBinding {
     _planning: ConnectorControlPlanningPin,
@@ -82,29 +81,22 @@ pub(crate) fn project_trino_tag(
 /// The procedure binder and the ref mutation retain the same planning pin.
 pub(crate) fn prepare_resolved_tag(
     storage_observation: &dyn MvStorageObservationPort,
-    readiness: &MvReadinessPort,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     planning: ConnectorControlPlanningPin,
     action: TrinoTagAction,
     connector_context: &ConnectorRequestContext,
 ) -> Result<PreparedRefMutation, CommandError> {
     crate::connector::validate_request_context(connector_context)?;
     require_external_target(&target.catalog, &target.namespace)?;
-    if target.provider_id.as_str() != "iceberg"
-        || planning.binding().descriptor().provider_id != target.provider_id
+    if target.connector_name.as_str() != "iceberg"
+        || planning.binding().descriptor().connector_name != target.connector_name
     {
         return Err(CommandError::new(
             CommandErrorKind::Conflict,
             "Tag procedure target does not match its retained Iceberg generation",
         ));
     }
-    let binding = bind_resolved_target(
-        storage_observation,
-        readiness,
-        target,
-        planning,
-        connector_context,
-    )?;
+    let binding = bind_resolved_target(storage_observation, target, planning, connector_context)?;
     Ok(PreparedRefMutation {
         binding,
         action: action.0,
@@ -116,7 +108,6 @@ pub(crate) fn prepare_resolved_tag(
 pub(crate) fn execute_with_ports(
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     _current_database: &str,
     stmt: &AlterIcebergTableSqlCommand,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
@@ -129,7 +120,6 @@ pub(crate) fn execute_with_ports(
     let binding = prepare_target(
         connector_control,
         storage_observation,
-        readiness,
         &stmt.table,
         connector_context,
     )?;
@@ -139,7 +129,6 @@ pub(crate) fn execute_with_ports(
 pub(crate) fn prepare_target(
     connector_control: &dyn novarocks_connector_api::connector::ConnectorControlResolver,
     storage_observation: &dyn novarocks_connector_api::connector::MvStorageObservationPort,
-    readiness: &crate::mv::domain::readiness::MvReadinessPort,
     table: &ObjectName,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
@@ -148,42 +137,33 @@ pub(crate) fn prepare_target(
     require_external_target(&catalog_name, &namespace)?;
     let exact_lease =
         crate::connector::acquire_metadata_planning_pin(connector_control, &catalog_name)?;
-    let target = TargetBackend {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("static Iceberg provider ID"),
+    let target = ResolvedTableTarget {
+        connector_name: ConnectorName::parse("iceberg").expect("static Iceberg connector name"),
         catalog: catalog_name,
         namespace,
         table: table_name,
     };
-    bind_resolved_target(
-        storage_observation,
-        readiness,
-        &target,
-        exact_lease,
-        connector_context,
-    )
+    bind_resolved_target(storage_observation, &target, exact_lease, connector_context)
 }
 
 fn bind_resolved_target(
     storage_observation: &dyn MvStorageObservationPort,
-    readiness: &MvReadinessPort,
-    target: &TargetBackend,
+    target: &ResolvedTableTarget,
     planning: ConnectorControlPlanningPin,
     connector_context: &ConnectorRequestContext,
 ) -> Result<RefMutationBinding, CommandError> {
     // Retain one exact generation across MV admission and the ref mutation.
-    // The application never decodes the provider-owned table handle.
+    // The application never decodes the connector-owned table handle.
     crate::mv::domain::iceberg_guard::reject_if_iceberg_mv_table_with_planning_pin_and_context(
         storage_observation,
         &planning,
-        readiness,
         target,
         crate::mv::domain::iceberg_guard::IcebergMvUserMutation::AlterTable,
         connector_context.clone(),
     )
     .map_err(|error| format!("guard ALTER TABLE reference: {error}"))?;
-    let instance_id =
-        ConnectorInstanceId::parse(&target.catalog).map_err(|error| error.to_string())?;
-    if planning.binding().descriptor().instance_id != instance_id {
+    let catalog_name = CatalogName::parse(&target.catalog).map_err(|error| error.to_string())?;
+    if planning.binding().descriptor().catalog_name != catalog_name {
         return Err(
             ("connector planning pin identity changed during ALTER TABLE ref".to_string()).into(),
         );
@@ -195,7 +175,7 @@ fn bind_resolved_target(
         _planning: planning,
         mutation,
         table: ConnectorTableIdentity {
-            instance_id,
+            catalog_name,
             namespace: Arc::from(target.namespace.as_str()),
             table: Arc::from(target.table.as_str()),
         },
@@ -411,14 +391,15 @@ mod tests {
     use novarocks_connector_api::connector::{
         ConnectorCatalogMutation, ConnectorCatalogMutationReceipt,
         ConnectorCatalogMutationReconcileRequest, ConnectorCatalogMutationRequest,
-        ConnectorMutationFailure, ConnectorMutationFailureKind as FailureKind, ConnectorStopOwner,
+        ConnectorMutationFailure, ConnectorMutationFailureKind as FailureKind,
         ExternalMutationEffect, ExternalMutationEvidence, ExternalMutationFinalization,
         ExternalMutationOutcome,
     };
     use novarocks_connector_types::{
-        ConnectorError, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+        CatalogConnectorBinding, ConnectorError, LocalConnectorBindingEpoch,
     };
     use novarocks_query::api::StatementExternalEffectDisposition as Disposition;
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Mutex;
     use std::time::{Duration, Instant};
 
@@ -427,17 +408,17 @@ mod tests {
         Box<dyn FnOnce(&ConnectorCatalogMutationRequest) -> MutationOutcome + Send>;
 
     struct RefMutationFixture {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         response: Mutex<Option<MutationResponse>>,
     }
 
     impl ConnectorCatalogMutation for RefMutationFixture {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.descriptor
         }
 
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.incarnation
         }
 
@@ -464,21 +445,21 @@ mod tests {
     fn execute_ref(
         response: impl FnOnce(&ConnectorCatalogMutationRequest) -> MutationOutcome + Send + 'static,
     ) -> Result<StatementResult, CommandError> {
-        let instance = ConnectorInstanceId::parse("ice").unwrap();
+        let selected_catalog_name = CatalogName::parse("ice").unwrap();
         let binding = Arc::new(novarocks_catalog::test_support::test_control_binding_for(
-            instance.clone(),
+            selected_catalog_name.clone(),
             8,
         ));
-        let provider = Arc::new(RefMutationFixture {
+        let connector = Arc::new(RefMutationFixture {
             descriptor: binding.descriptor().clone(),
             incarnation: binding.incarnation(),
             response: Mutex::new(Some(Box::new(response))),
         });
         let session = ConnectorCatalogMutationSession::new(
-            provider.descriptor.clone(),
+            connector.descriptor.clone(),
             binding.control_runtime_id(),
-            provider.incarnation,
-            provider.clone(),
+            connector.incarnation,
+            connector.clone(),
             || {},
         )
         .unwrap();
@@ -487,7 +468,7 @@ mod tests {
                 _planning: ConnectorControlPlanningPin::new(binding, || {}),
                 mutation: session,
                 table: ConnectorTableIdentity {
-                    instance_id: instance,
+                    catalog_name: selected_catalog_name,
                     namespace: "db".into(),
                     table: "orders".into(),
                 },
@@ -500,18 +481,16 @@ mod tests {
                 false,
             ),
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            4096,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
         let result = command.execute(&context);
         assert!(
-            provider.response.lock().unwrap().is_none(),
+            connector.response.lock().unwrap().is_none(),
             "ref call must run"
         );
         result
@@ -550,9 +529,9 @@ mod tests {
 
     #[test]
     fn ref_command_preserves_unknown_evidence_after_one_dispatch() {
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
         };
         let failure = ConnectorMutationFailure::new(FailureKind::Unavailable, "response lost");
         let original_failure = failure.clone();
@@ -595,9 +574,9 @@ mod tests {
             finalization,
             cleanup: ExternalMutationFinalization::Complete,
             receipt: ConnectorCatalogMutationReceipt::try_new(
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: request.target.instance_id.clone(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: request.target.catalog_name.clone(),
                 },
                 request.target.incarnation,
                 request.operation_id,
@@ -754,7 +733,7 @@ mod tests {
         let bound = bind_trino_table_execute(
             source,
             &statement,
-            &ConnectorProviderId::parse("iceberg").unwrap(),
+            &ConnectorName::parse("iceberg").unwrap(),
             &mut LiteralConstants,
             "iceberg",
             &novarocks_sql::compiler::SqlCompileControl::unbounded(),

@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-private REST staged-table preparation.
+//! Connector-private REST staged-table preparation.
 //!
 //! One control generation retains the exact concrete REST client used for
 //! ordinary metadata. Staging therefore neither rebuilds a client nor
@@ -44,8 +44,8 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::ConnectorColumnDefinition;
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ConnectorProviderBindingKey,
-    ConnectorTableIdentity, DdlPropertyValue, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, ConnectorTableIdentity,
+    DdlPropertyValue, LocalConnectorBindingEpoch, LocalConnectorBindingKey,
 };
 
 use crate::catalog::staged_metadata_path::{StagedMetadataPath, WRITE_METADATA_PATH};
@@ -60,8 +60,8 @@ mod existing_layout;
 #[path = "staged_create/publication.rs"]
 mod publication;
 pub(crate) use existing_layout::{
-    layout_requirements, prepare_mv_storage_reset, prepare_state_replacement_layout,
-    validate_mv_storage_properties,
+    enable_state_metadata_cleanup, layout_requirements, prepare_mv_storage_reset,
+    prepare_state_replacement_layout, validate_mv_storage_properties,
 };
 #[path = "staged_create/scoped_publication.rs"]
 mod scoped_publication;
@@ -209,7 +209,13 @@ fn prepare_ctas_definition(
         control,
     )?;
     validate_staged_columns(table, columns)?;
-    bind_typed_staged_table(columns, control, storage, None, None, None, false)
+    let mut table = bind_typed_staged_table(columns, control, storage, None, None, None, false)?;
+    crate::schema_mapping::nominal_declaration::add_column_declarations(
+        &mut table.properties,
+        &table.schema,
+        columns,
+    )?;
+    Ok(table)
 }
 
 fn validate_staged_columns(
@@ -284,7 +290,7 @@ fn prepare_mv_staged_table(
         {
             return Err(ConnectorError::new(
                 ConnectorErrorKind::Internal,
-                "Typed staged MV application properties contain a provider-owned key",
+                "Typed staged MV application properties contain a connector-owned key",
             ));
         }
         if storage_facts.raw_properties.contains_key(key.as_ref()) {
@@ -310,7 +316,10 @@ fn prepare_mv_staged_table(
             .insert(WRITE_METADATA_PATH.to_string(), path.as_str().to_string());
     }
     if private_storage {
-        existing_layout::retain_metadata_history(&mut storage_facts.raw_properties);
+        existing_layout::new_storage_metadata_policy(
+            &mut storage_facts.raw_properties,
+            aggregate_state,
+        );
     }
     let mut visible_sources = HashSet::new();
     for name in storage.visible_partition_sources() {
@@ -515,9 +524,11 @@ fn prepare_rest_staged_table(
     .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
     let entry = stage
         .journal
-        .prepare_catalog(
+        .prepare_catalog_with_receipts(
             stage.evidence.clone(),
-            stage.receipt.clone(),
+            crate::commit::attempt::observation::PublicationReceipts::staged_target(
+                stage.receipt.clone(),
+            ),
             frozen.targets(),
             frozen.request_bytes().to_vec(),
             frozen.attribution().clone(),
@@ -756,9 +767,9 @@ fn prepare_rest_staged_table(
 /// assert-create publication.
 #[derive(Clone)]
 pub struct IcebergStagedCreateAdapter {
-    descriptor: ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
-    provider: Arc<IcebergMetadata>,
+    descriptor: CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
+    connector: Arc<IcebergMetadata>,
     runtime: Arc<IcebergMetadataContext>,
     operations: Arc<Mutex<HashMap<ConnectorStagedCreateOperationId, OperationState>>>,
 }
@@ -841,19 +852,19 @@ struct PublishEvidenceV2 {
 }
 
 impl IcebergStagedCreateAdapter {
-    pub fn try_new(provider: Arc<IcebergMetadata>) -> Result<Self, ConnectorError> {
+    pub fn try_new(connector: Arc<IcebergMetadata>) -> Result<Self, ConnectorError> {
         Ok(Self {
-            descriptor: provider.descriptor().clone(),
-            incarnation: provider.incarnation(),
-            runtime: Arc::clone(provider.runtime()),
-            provider,
+            descriptor: connector.descriptor().clone(),
+            incarnation: connector.incarnation(),
+            runtime: Arc::clone(connector.runtime()),
+            connector,
             operations: Arc::new(Mutex::new(HashMap::new())),
         })
     }
 
-    fn owner(&self) -> ConnectorProviderBindingKey {
-        ConnectorProviderBindingKey {
-            instance_id: self.descriptor.instance_id.clone(),
+    fn owner(&self) -> LocalConnectorBindingKey {
+        LocalConnectorBindingKey {
+            catalog_name: self.descriptor.catalog_name.clone(),
             incarnation: self.incarnation,
         }
     }
@@ -1251,9 +1262,11 @@ async fn prepare_rest_staged_table_async(
     .map_err(|error| RestStagedPrepareFailure::KnownUncommitted(error.to_string()))?;
     let entry = stage
         .journal
-        .prepare_catalog(
+        .prepare_catalog_with_receipts(
             stage.evidence.clone(),
-            stage.receipt.clone(),
+            crate::commit::attempt::observation::PublicationReceipts::staged_target(
+                stage.receipt.clone(),
+            ),
             frozen.targets(),
             frozen.request_bytes().to_vec(),
             frozen.attribution().clone(),
@@ -1483,7 +1496,8 @@ impl IcebergStagedCreateAdapter {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
-        if request.owner != self.owner() || request.table.instance_id != self.descriptor.instance_id
+        if request.owner != self.owner()
+            || request.table.catalog_name != self.descriptor.catalog_name
         {
             return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
         }
@@ -1621,7 +1635,8 @@ impl IcebergStagedCreateAdapter {
                                 &finalization_context,
                             )?,
                             payload.clone(),
-                        )?;
+                        )?
+                        .with_locations(mv_storage_locations(staged.table.metadata()));
                         ConnectorStagedTableHandle::try_new_document_managed(
                             self.owner(),
                             request.operation_id,
@@ -1923,7 +1938,7 @@ impl IcebergStagedCreateAdapter {
         }
         let prepared = unknown.prepared;
         let evidence: PublishEvidenceV2 =
-            serde_json::from_slice(request.evidence.provider_payload()).map_err(|error| {
+            serde_json::from_slice(request.evidence.connector_payload()).map_err(|error| {
                 invalid(format!(
                     "Iceberg staged-create publish evidence is invalid: {error}"
                 ))
@@ -2124,6 +2139,25 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         prepare_ctas_definition(table, columns, storage, control).map(|_| ())
     }
 
+    fn mv_storage_locations(
+        &self,
+        planning: &novarocks_connector_api::connector::ConnectorControlPlanningPin,
+        table: &novarocks_connector_api::connector::ConnectorTableMetadata,
+        context: &ConnectorRequestContext,
+    ) -> Result<novarocks_connector_api::connector::ConnectorMvStorageLocations, ConnectorError>
+    {
+        Ok(mv_storage_locations(
+            &crate::storage_inspector::decoded_table(planning, table, context)?,
+        ))
+    }
+    fn validate_mv_storage_locations(
+        &self,
+        table: &novarocks_connector_api::connector::ConnectorMvStorageLocations,
+        peer: Option<&novarocks_connector_api::connector::ConnectorMvStorageLocations>,
+        view_metadata: Option<&novarocks_connector_types::ConnectorStorageLocation>,
+    ) -> Result<(), ConnectorError> {
+        super::orphan_files::validate_mv_storage_locations(table, peer, view_metadata)
+    }
     fn mv_storage_property_declarations(
         &self,
     ) -> Result<Vec<novarocks_connector_types::DdlPropertyDeclaration>, ConnectorError> {
@@ -2230,11 +2264,11 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         Box::pin(adjudicate_publication_entry(self.clone(), request))
     }
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &CatalogConnectorBinding {
         &self.descriptor
     }
 
-    fn incarnation(&self) -> ProviderBindingEpoch {
+    fn incarnation(&self) -> LocalConnectorBindingEpoch {
         self.incarnation
     }
 
@@ -2242,7 +2276,8 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         &self,
         request: ConnectorStagedCreatePrepareRequest,
     ) -> Result<ConnectorStagedCreatePrepareOutcome, ConnectorError> {
-        if request.owner != self.owner() || request.table.instance_id != self.descriptor.instance_id
+        if request.owner != self.owner()
+            || request.table.catalog_name != self.descriptor.catalog_name
         {
             return Err(invalid("Iceberg staged-create prepare has a foreign owner"));
         }
@@ -2379,7 +2414,8 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
                                 &finalization_context,
                             )?,
                             payload.clone(),
-                        )?;
+                        )?
+                        .with_locations(mv_storage_locations(staged.table.metadata()));
                         ConnectorStagedTableHandle::try_new_document_managed(
                             self.owner(),
                             request.operation_id,
@@ -2544,7 +2580,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             return Ok(existing);
         }
         let result = self
-            .provider
+            .connector
             .staged_write_table_handle(
                 &prepared.staged.table,
                 target_operation_id,
@@ -2597,7 +2633,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
             .as_ref()
             .expect("validated staged planning");
         let owner = self.owner();
-        let seal = crate::metadata::staged_target_metadata(&owner.instance_id, planning.table())
+        let seal = crate::metadata::staged_target_metadata(&owner.catalog_name, planning.table())
             .and_then(|target| {
                 crate::write_codec::open_compact_staged_files(
                     write.receipt(),
@@ -2783,7 +2819,7 @@ impl ConnectorStagedCreate for IcebergStagedCreateAdapter {
         }
         let prepared = unknown.prepared;
         let evidence: PublishEvidenceV2 =
-            serde_json::from_slice(request.evidence.provider_payload()).map_err(|error| {
+            serde_json::from_slice(request.evidence.connector_payload()).map_err(|error| {
                 invalid(format!(
                     "Iceberg staged-create publish evidence is invalid: {error}"
                 ))
@@ -3143,12 +3179,10 @@ pub(crate) fn prepared_document_field_bindings(
     metadata: &crate::iceberg::spec::TableMetadata,
     context: &ConnectorRequestContext,
 ) -> Result<Vec<ConnectorPreparedCreateFieldBinding>, ConnectorError> {
-    let mut type_bytes = 0;
     let nominal =
-        crate::schema_mapping::nominal_declaration::TableNominalDocument::from_metadata_checked(
-            metadata,
-            &|_| context.original_operation_control().check_active(),
-        )?;
+        crate::schema_mapping::nominal_declaration::from_metadata_checked(metadata, &|_| {
+            context.original_operation_control().check_active()
+        })?;
     metadata
         .current_schema()
         .as_struct()
@@ -3158,10 +3192,7 @@ pub(crate) fn prepared_document_field_bindings(
         .map(|(ordinal, field)| {
             let ordinal = u32::try_from(ordinal)
                 .map_err(|_| invalid("Iceberg staged-create field ordinal exceeds u32"))?;
-            let source_type =
-                crate::source_type::project_source_type(&field.field_type, context, |bytes| {
-                    crate::storage_inspector::reserve_bytes(context, &mut type_bytes, bytes)
-                })?;
+            let source_type = crate::source_type::project_source_type(&field.field_type, context)?;
             let declaration = crate::storage_inspector::storage_mapping::declare_column(
                 metadata,
                 field,
@@ -3205,6 +3236,23 @@ pub fn staged_create_async_source_bytes() -> Result<u64, ConnectorError> {
         .and_then(|bytes| bytes.checked_add(frames))
         .ok_or_else(|| internal("staged-create fixed source quote overflow"))?;
     u64::try_from(bytes).map_err(|_| internal("CTAS source quote exceeds u64"))
+}
+
+pub(super) fn mv_storage_locations(
+    metadata: &crate::iceberg::spec::TableMetadata,
+) -> novarocks_connector_api::connector::ConnectorMvStorageLocations {
+    use novarocks_connector_types::ConnectorStorageLocation;
+    let path = |key: &str| {
+        metadata
+            .properties()
+            .get(key)
+            .map(|s| ConnectorStorageLocation(s.as_str().into()))
+    };
+    novarocks_connector_api::connector::ConnectorMvStorageLocations {
+        root: ConnectorStorageLocation(metadata.location().into()),
+        data: path("write.data.path"),
+        metadata: path("write.metadata.path"),
+    }
 }
 
 #[cfg(test)]

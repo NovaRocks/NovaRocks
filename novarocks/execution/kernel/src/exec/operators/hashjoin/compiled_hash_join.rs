@@ -23,7 +23,7 @@
 //! physical rows; independent T sources publish retained build rows after the
 //! original Q completion barrier. Every participant has an exact installed slot.
 //!
-//! Canonical output roles and signed null extension come from LocalCompiler.
+//! Ordered output sources and signed null extension come from LocalCompiler.
 //! SharedBuild is a local layout, independent of the network distribution.
 //! Runtime-filter producers receive each key once from the actual E participants.
 
@@ -61,7 +61,6 @@ use crate::exec::pipeline::{
     shape::{Transform, TransformKernel},
     step::{AdmissionNext, NextStep, StepResult, WaitFact, WaitReason},
 };
-use crate::runtime::mem_tracker::MemTracker;
 use crate::runtime::runtime_state::{RuntimeErrorState, RuntimeState};
 use crate::runtime::task::{ExecutionFailure, ExecutionResult};
 use crate::runtime_filter::RuntimeFilterProducerFailure;
@@ -217,12 +216,12 @@ mod input;
 mod phased_probe;
 mod tail;
 
-pub(crate) use finalize::CompiledJoinFinalizeSourceFactory;
+pub(crate) use finalize::JoinFinalizeSourceOperatorFactory;
 pub(crate) use frame::CompiledJoinFrame;
 #[cfg(test)]
 pub(crate) use frame::{frame_fixture_chunks, frame_fixture_inputs};
-pub(crate) use input::CompiledJoinInputSinkFactory;
-pub(crate) use phased_probe::CompiledJoinProbeProcessorFactory;
+pub(crate) use input::JoinInputSinkOperatorFactory;
+pub(crate) use phased_probe::JoinProbeOperatorFactory;
 
 /// The scope retains the probe then build slots and complete frozen fields.
 pub(crate) fn validate_join_scope(
@@ -268,7 +267,7 @@ pub(crate) fn validate_join_scope(
     }
 }
 
-pub(crate) use tail::CompiledJoinTailSourceFactory;
+pub(crate) use tail::JoinTailSourceOperatorFactory;
 
 #[cfg(test)]
 mod tests;

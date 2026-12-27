@@ -406,8 +406,110 @@ for kind in ("views", "tables"):
 PY
 
 -- query 102
+-- @skip_result_check=true
+USE ice_rest.views_${uuid0};
+CREATE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' AS SELECT 1 AS marker;
+
+-- query 103
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 1 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW security_contract;
+
+-- query 104
+CREATE VIEW IF NOT EXISTS ice_rest.views_${uuid0}.security_contract SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
+
+-- query 105
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 1 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW security_contract;
+
+-- query 106
+CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
+
+-- query 107
+-- @result_contains=COMMENT 'saved' SECURITY INVOKER AS
+-- @result_contains=SELECT 2 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW security_contract;
+
+-- query 108
+CREATE OR REPLACE VIEW ice_rest.views_${uuid0}.security_contract COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
+
+-- query 109
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 3 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW security_contract;
+
+-- query 110
+-- @skip_result_check=true
+ALTER VIEW security_contract SET AUTHORIZATION USER NewOwner;
+
+-- query 111
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 3 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW security_contract;
+
+-- query 112
+SELECT marker FROM ice_rest.views_${uuid0}.security_contract;
+
+-- query 113
+CREATE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' AS SELECT 1 AS marker;
+
+-- query 114
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 1 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 115
+CREATE VIEW IF NOT EXISTS default_catalog.default.trc_local_security_${uuid0} SECURITY INVOKER AS SELECT * FROM ice_rest.views_${uuid0}.missing_source;
+
+-- query 116
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 1 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 117
+CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY INVOKER AS SELECT 2 AS marker;
+
+-- query 118
+-- @result_contains=COMMENT 'saved' SECURITY INVOKER AS
+-- @result_contains=SELECT 2 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 119
+CREATE OR REPLACE VIEW default_catalog.default.trc_local_security_${uuid0} COMMENT 'saved' SECURITY DEFINER AS SELECT 3 AS marker;
+
+-- query 120
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 3 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 121
+-- @skip_result_check=true
+ALTER VIEW default_catalog.default.trc_local_security_${uuid0} SET AUTHORIZATION USER NewOwner;
+
+-- query 122
+-- @result_contains=COMMENT 'saved' SECURITY DEFINER AS
+-- @result_contains=SELECT 3 AS marker
+-- @result_not_contains=NewOwner
+SHOW CREATE VIEW default_catalog.default.trc_local_security_${uuid0};
+
+-- query 123
+SELECT marker FROM default_catalog.default.trc_local_security_${uuid0};
+
+-- query 124
 -- @cleanup=true
 -- @skip_result_check=true
+DROP VIEW IF EXISTS ice_rest.views_${uuid0}.security_contract;
+DROP VIEW IF EXISTS default_catalog.default.trc_local_security_${uuid0};
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_with_recursive_view;
 DROP MATERIALIZED VIEW IF EXISTS ice_rest_mv.views_${uuid0}.mv_with_recursive_cte;
 DROP VIEW IF EXISTS default_catalog.default.trc_local_nested_recursive_${uuid0};
@@ -445,7 +547,7 @@ DROP TABLE IF EXISTS ice_rest.caller_${uuid0}.context_source;
 DROP SCHEMA IF EXISTS ice_rest.saved_${uuid0};
 DROP SCHEMA IF EXISTS ice_rest.caller_${uuid0};
 
--- query 103
+-- query 125
 -- @cleanup=true
 -- @skip_result_check=true
 

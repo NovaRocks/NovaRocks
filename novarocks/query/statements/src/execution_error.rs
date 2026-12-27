@@ -25,8 +25,10 @@ use novarocks_coordination_types::AttemptFailureClass;
 use novarocks_execution_types::{QueryExecutionId, StageId};
 use novarocks_execution_types::{
     TaskFailurePhase,
-    failure::{FailureClass, FailureProjection, memory_reason},
-    local_memory::{LocalMemoryConsumer, LocalMemoryConsumers, LocalMemoryLimitFacts},
+    failure::{FailureClass, FailureProjection, ResourceScope, memory_reason},
+    local_memory::{
+        LocalMemoryConsumer, LocalMemoryConsumers, LocalMemoryLimitFacts, ProcessMemoryLimitFacts,
+    },
 };
 #[cfg(test)]
 use novarocks_execution_types::{
@@ -40,7 +42,7 @@ use novarocks_user_error::{
 use std::num::NonZeroU16;
 
 pub use novarocks_coordination_types::{
-    ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
+    ClusterMemoryFailure, ExecutionFailureInput, ExecutionFailureSite, QueryFailureReason,
     TASK_PROTOCOL_IDENTITY_MISMATCH_REASON,
 };
 
@@ -62,7 +64,7 @@ pub fn has_explicit_connector_detail(error: &crate::session_error::QueryServiceE
         .is_some()
 }
 
-/// Borrow a Provider's opted-in public rendering from the original retained
+/// Borrow a Connector's opted-in public rendering from the original retained
 /// source. The selected failure still owns its class, reason and disposition.
 pub fn prefixed_connector_failure_detail(
     error: &crate::session_error::QueryServiceError,
@@ -88,6 +90,31 @@ pub fn prefixed_connector_failure_detail(
         return None;
     }
     origin.prefixed_public_detail()
+}
+
+/// The complete text of an optimizer that used up its own time limit. Error
+/// conversion shortens it or puts a general text in its place, and keeps the
+/// cause.
+pub fn optimizer_timeout_message(
+    error: &crate::session_error::QueryServiceError,
+) -> Option<String> {
+    use novarocks_scalar_types::CompileControlError;
+
+    let selected = error.execution_failure()?.fact();
+    if selected.reason() != novarocks_failure_types::sql_reason::OPTIMIZER_TIMEOUT {
+        return None;
+    }
+    let compiler = match error.compile_control_error() {
+        Some(CompileControlError::Source(cause)) => Some(cause),
+        _ => None,
+    };
+    let cause = error
+        .failure_cause()
+        .cloned()
+        .into_iter()
+        .chain(compiler)
+        .find(|cause| cause.failure_fact() == selected)?;
+    std::error::Error::source(&cause).map(ToString::to_string)
 }
 
 /// Project the publication verdict from the original terminal for a specific
@@ -119,10 +146,45 @@ pub trait ExecutionFailurePresentation {
     fn row_match_violation_message(&self) -> Option<&'static str>;
 }
 
+/// Only the coordinator's original admission decision identifies the group failure.
+fn admission_kind(input: &ExecutionFailureInput) -> Option<SqlExecutionErrorKind> {
+    use SqlExecutionErrorKind as K;
+    use novarocks_query_admission as admission;
+    let fact = input.fact();
+    if fact.evidence() != novarocks_execution_types::failure::FailureEvidence::Originating
+        || !matches!(input.site(), ExecutionFailureSite::Coordinator)
+    {
+        return None;
+    }
+    Some(match (fact.class(), fact.reason()) {
+        (FailureClass::Data, admission::NO_MATCHING_GROUP) => K::NoMatchingGroup,
+        (FailureClass::Invariant, admission::MISSING_CAPTURE) => K::MissingGroupCapture,
+        (FailureClass::Invariant, admission::EMPTY_SEGMENT) => K::EmptyGroupSegment,
+        (FailureClass::Invariant, admission::PARENT_HAS_WAITERS) => K::GroupParentHasWaiters,
+        (FailureClass::Invariant, admission::POLICY_CONFLICT) => K::GroupPolicyConflict,
+        (FailureClass::Invariant, admission::NON_LEAF) => K::InvalidResourceGroup,
+        (FailureClass::Invariant, admission::INVALID_GROUP_CONTEXT) => K::InvalidGroupContext,
+        (FailureClass::Resource, admission::QUERY_QUEUE_FULL) => K::QueryQueueFull,
+        (FailureClass::Data, admission::NON_POSITIVE_QUERY_PRIORITY) => K::NonPositiveQueryPriority,
+        _ => return None,
+    })
+}
+
+/// Admission renders its public detail before the statement boundary. Group paths
+/// are separate, authorized query observations and never part of this message.
+pub fn admission_detail(input: &ExecutionFailureInput) -> Option<&str> {
+    admission_kind(input).map(|_| input.detail().as_str())
+}
+
 impl ExecutionFailurePresentation for ExecutionFailureInput {
     fn descriptor(&self) -> SqlExecutionErrorDescriptor {
         use SqlExecutionErrorKind as K;
-        let kind = if self.fact().evidence()
+        let kind = if let Some(reason) = self.cluster_memory_failure() {
+            match reason {
+                ClusterMemoryFailure::Pressure => K::ClusterOutOfMemory,
+                ClusterMemoryFailure::UserLimit(_) | ClusterMemoryFailure::TotalLimit(_) => K::ExceededGlobalMemoryLimit,
+            }
+        } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
             && self.fact().class() == QueryFailureReason::Cancelled.failure_fact().class()
@@ -136,11 +198,8 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
             && self.fact().reason() == QueryFailureReason::DeadlineExceeded.failure_fact().reason()
         {
             K::DeadlineExceeded
-        } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == novarocks_workload_control::QUERY_QUEUE_FULL
-            && self.fact().evidence() == novarocks_execution_types::failure::FailureEvidence::Originating
-            && matches!(self.site(), ExecutionFailureSite::Coordinator) {
-            K::QueryQueueFull
+        } else if let Some(kind) = admission_kind(self) {
+            kind
         } else if self.fact().evidence()
             == novarocks_execution_types::failure::FailureEvidence::Originating
             && matches!(self.site(), ExecutionFailureSite::Coordinator)
@@ -181,10 +240,32 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         {
             K::InvalidFunctionArgument
         } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_WINDOW_FRAME
+        {
+            K::InvalidWindowFrame
+        } else if self.fact().class() == FailureClass::Data
+            && self.fact().reason() == novarocks_function_types::kernel_failure::INVALID_ARGUMENTS
+        {
+            K::InvalidArguments
+        } else if self.fact().class() == FailureClass::Data
+            && matches!(
+                self.fact().reason(),
+                novarocks_function_types::kernel_failure::TEMPORAL_INTERNAL
+                    | novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_SETDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE
+                    | novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE)
+        {
+            K::Unexpected
+        } else if self.fact().class() == FailureClass::Data
             && matches!(
                 self.fact().reason(),
                 novarocks_failure_types::kernel_reason::MAP_KEY_INDETERMINATE
                     | novarocks_function_types::kernel_failure::ARRAY_ELEMENT_COMPARISON_INDETERMINATE
+                    | novarocks_function_types::kernel_failure::UNSUPPORTED_TEMPORAL
             )
         {
             K::Unsupported
@@ -203,10 +284,11 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
                 == novarocks_failure_types::execution_reason::RECURSION_DEPTH_EXCEEDED
         {
             K::RecursionDepthExceeded
-        } else if self.fact().class() == FailureClass::Resource
-            && self.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
-        {
-            K::ExceededLocalMemoryLimit
+        } else if is_local_memory_limit_failure(self) {
+            match local_memory_facts(self) {
+                Ok(_) => K::ExceededLocalMemoryLimit,
+                Err(_) => K::Invariant,
+            }
         } else if self.fact().class() == FailureClass::Control
             && self.fact().reason()
                 == novarocks_failure_types::execution_reason::DRIVER_DEADLINE_EXCEEDED
@@ -230,9 +312,20 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
         SqlExecutionErrorDescriptor::for_kind(kind)
     }
     fn user_error(&self) -> UserError {
-        let message = if is_local_memory_limit_failure(self) {
-            // Stage names are attached by the statement's exact observation owner.
-            "Query exceeded per-node memory limit"
+        let memory_message;
+        let message = if let Some(reason) = self.cluster_memory_failure() {
+            memory_message = cluster_memory_message(reason, false);
+            &memory_message
+        } else if is_local_memory_limit_failure(self) {
+            match local_memory_facts(self) {
+                Ok(LocalLimit::Process(facts)) => {
+                    memory_message = process_memory_message(facts);
+                    &memory_message
+                }
+                // Only the statement's observation owner can supply stage numbers.
+                Ok(LocalLimit::Query(_)) => "Query exceeded per-node memory limit",
+                Err(invariant) => invariant,
+            }
         } else {
             self.row_match_violation_message()
                 .unwrap_or(self.detail().as_str())
@@ -269,8 +362,59 @@ impl ExecutionFailurePresentation for ExecutionFailureInput {
     }
 }
 
+pub fn cluster_memory_message(reason: ClusterMemoryFailure, do_not_retry: bool) -> String {
+    match reason {
+        ClusterMemoryFailure::Pressure => {
+            let mut message = String::from("Query killed because the cluster is out of memory.");
+            if !do_not_retry {
+                message.push_str(" Please try again in a few minutes.");
+            }
+            message
+        }
+        ClusterMemoryFailure::UserLimit(bytes) => format!(
+            "Query exceeded distributed user memory limit of {}",
+            SuccinctBytes(bytes)
+        ),
+        ClusterMemoryFailure::TotalLimit(bytes) => format!(
+            "Query exceeded distributed total memory limit of {}",
+            SuccinctBytes(bytes)
+        ),
+    }
+}
+
 pub fn is_local_memory_limit_failure(input: &ExecutionFailureInput) -> bool {
     input.fact().reason() == memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT
+}
+
+enum LocalLimit {
+    Query(LocalMemoryLimitFacts),
+    Process(ProcessMemoryLimitFacts),
+}
+
+fn local_memory_facts(input: &ExecutionFailureInput) -> Result<LocalLimit, &'static str> {
+    let fact = input.fact();
+    let detail = input.detail().as_str();
+    match fact
+        .resource()
+        .and_then(|resource| resource.constraint_scope)
+    {
+        Some(ResourceScope::Query) => {
+            LocalMemoryLimitFacts::from_failure(fact, detail).map(LocalLimit::Query)
+        }
+        Some(ResourceScope::Process) => {
+            ProcessMemoryLimitFacts::from_failure(fact, detail).map(LocalLimit::Process)
+        }
+        _ => None,
+    }
+    .ok_or("Local memory failure has invalid resource facts")
+}
+
+fn process_memory_message(facts: ProcessMemoryLimitFacts) -> String {
+    format!(
+        "Worker process reached its memory limit of {} (jemalloc resident after purge {})",
+        SuccinctBytes(facts.limit_bytes),
+        SuccinctBytes(facts.resident_after_purge_bytes),
+    )
 }
 
 pub fn local_memory_limit_message(
@@ -279,16 +423,18 @@ pub fn local_memory_limit_message(
 ) -> Result<String, &'static str> {
     use std::fmt::Write as _;
 
-    let limit = LocalMemoryLimitFacts::from_failure(input.fact(), input.detail().as_str())
-        .ok_or("Local memory failure has invalid resource facts")?;
+    let limit = match local_memory_facts(input)? {
+        LocalLimit::Query(limit) => limit,
+        LocalLimit::Process(facts) => return Ok(process_memory_message(facts)),
+    };
     let consumers = LocalMemoryConsumers::decode(input.detail().as_str())
         .ok_or("Local memory failure has invalid consumer facts")?;
     let execution = match input.site() {
         ExecutionFailureSite::Task { identity, .. }
         | ExecutionFailureSite::TaskControl { identity }
         | ExecutionFailureSite::RootRead { root: identity } => Some(identity.query_execution_id()),
-        ExecutionFailureSite::Operation { participation, .. } => {
-            Some(participation.query_execution_id())
+        ExecutionFailureSite::Operation { node_execution, .. } => {
+            Some(node_execution.query_execution_id())
         }
         ExecutionFailureSite::Backend { .. } | ExecutionFailureSite::Coordinator => None,
     };
@@ -397,15 +543,27 @@ pub enum SqlExecutionErrorKind {
     UnsupportedCompiledShape,
     Unsupported,
     ResourceExhausted,
+    NoMatchingGroup,
+    MissingGroupCapture,
+    EmptyGroupSegment,
+    GroupParentHasWaiters,
+    GroupPolicyConflict,
+    InvalidResourceGroup,
+    InvalidGroupContext,
     QueryQueueFull,
+    NonPositiveQueryPriority,
+    ExceededGlobalMemoryLimit,
+    ClusterOutOfMemory,
     ExceededLocalMemoryLimit,
     RecursionDepthExceeded,
     NumericOutOfRange,
     DivisionByZero,
     InvalidCastArgument,
     InvalidFunctionArgument,
+    InvalidWindowFrame,
     ExceededFunctionMemoryLimit,
     UnknownEpochTimeZone,
+    InvalidArguments,
     Data,
     MergeTargetRowMultipleMatches,
     UpdateTargetRowMultipleMatches,
@@ -431,7 +589,43 @@ impl SqlExecutionErrorDescriptor {
             UnsupportedCompiledShape => ("UnsupportedCompiledShape", 1105, "HY000"),
             Unsupported => ("query.execution.unsupported", 1105, "HY000"),
             ResourceExhausted => ("query.execution.resource_exhausted", 1041, "HY000"),
+            NoMatchingGroup => ("query.execution.no_matching_resource_group", 1105, "HY000"),
+            MissingGroupCapture => (
+                "query.execution.missing_resource_group_capture",
+                1105,
+                "HY000",
+            ),
+            EmptyGroupSegment => (
+                "query.execution.empty_resource_group_segment",
+                1105,
+                "HY000",
+            ),
+            GroupParentHasWaiters => (
+                "query.execution.resource_group_parent_has_waiters",
+                1105,
+                "HY000",
+            ),
+            GroupPolicyConflict => (
+                "query.execution.resource_group_policy_conflict",
+                1105,
+                "HY000",
+            ),
+            InvalidResourceGroup => ("query.execution.invalid_resource_group", 1105, "HY000"),
+            InvalidGroupContext => (
+                "query.execution.invalid_resource_group_context",
+                1105,
+                "HY000",
+            ),
+            NonPositiveQueryPriority => {
+                ("query.execution.non_positive_query_priority", 1105, "HY000")
+            }
             QueryQueueFull => ("query.execution.query_queue_full", 1041, "HY000"),
+            ExceededGlobalMemoryLimit => (
+                "query.execution.exceeded_global_memory_limit",
+                1041,
+                "HY000",
+            ),
+            ClusterOutOfMemory => ("query.execution.cluster_out_of_memory", 1041, "HY000"),
             ExceededLocalMemoryLimit => {
                 ("query.execution.exceeded_local_memory_limit", 1041, "HY000")
             }
@@ -440,11 +634,13 @@ impl SqlExecutionErrorDescriptor {
             DivisionByZero => ("query.execution.division_by_zero", 1365, "22012"),
             InvalidCastArgument => ("query.execution.invalid_cast_argument", 1105, "HY000"),
             InvalidFunctionArgument => ("query.execution.invalid_function_argument", 1105, "HY000"),
+            InvalidWindowFrame => ("query.execution.invalid_window_frame", 1105, "HY000"),
             ExceededFunctionMemoryLimit => (
                 "query.execution.exceeded_function_memory_limit",
                 1105,
                 "HY000",
             ),
+            InvalidArguments => ("query.execution.invalid_arguments", 1105, "HY000"),
             UnknownEpochTimeZone => ("query.execution.unknown_epoch_time_zone", 1105, "HY000"),
             Data => ("query.execution.invalid_data", 1105, "HY000"),
             MergeTargetRowMultipleMatches => (
@@ -488,7 +684,19 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     UNSUPPORTED_COMPILED_SHAPE_DESCRIPTOR,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Unsupported).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ResourceExhausted).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NoMatchingGroup).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::MissingGroupCapture).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::EmptyGroupSegment).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::GroupParentHasWaiters).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::GroupPolicyConflict).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidResourceGroup).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidGroupContext).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::QueryQueueFull).descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::NonPositiveQueryPriority)
+        .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededGlobalMemoryLimit)
+        .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ClusterOutOfMemory).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededLocalMemoryLimit)
         .descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::RecursionDepthExceeded).descriptor,
@@ -497,6 +705,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidCastArgument).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidFunctionArgument)
         .descriptor,
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidWindowFrame).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::ExceededFunctionMemoryLimit)
         .descriptor,
     ErrorCodeDescriptor {
@@ -504,6 +713,7 @@ pub const EXECUTION_ERROR_CODE_DESCRIPTORS: &[ErrorCodeDescriptor] = &[
         phase: ErrorPhase::Execution,
         status: ErrorCodeStatus::Deprecated,
     },
+    SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::InvalidArguments).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::UnknownEpochTimeZone).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::Data).descriptor,
     SqlExecutionErrorDescriptor::for_kind(SqlExecutionErrorKind::MergeTargetRowMultipleMatches)
@@ -525,15 +735,27 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
         UnsupportedCompiledShape,
         Unsupported,
         ResourceExhausted,
+        NoMatchingGroup,
+        MissingGroupCapture,
+        EmptyGroupSegment,
+        GroupParentHasWaiters,
+        GroupPolicyConflict,
+        InvalidResourceGroup,
+        InvalidGroupContext,
         QueryQueueFull,
+        NonPositiveQueryPriority,
+        ExceededGlobalMemoryLimit,
+        ClusterOutOfMemory,
         ExceededLocalMemoryLimit,
         RecursionDepthExceeded,
         NumericOutOfRange,
         DivisionByZero,
         InvalidCastArgument,
         InvalidFunctionArgument,
+        InvalidWindowFrame,
         ExceededFunctionMemoryLimit,
         UnknownEpochTimeZone,
+        InvalidArguments,
         Data,
         MergeTargetRowMultipleMatches,
         UpdateTargetRowMultipleMatches,
@@ -552,7 +774,7 @@ pub fn execution_descriptor_for_code(code: ErrorCodeId) -> Option<SqlExecutionEr
 }
 
 #[cfg(test)]
-mod boundary_tests {
+pub(crate) mod boundary_tests {
     use super::*;
     use crate::api::QueryExecutionError;
     use novarocks_execution_types::failure::{
@@ -569,6 +791,86 @@ mod boundary_tests {
             novarocks_cluster_types::testkit::worker_process_id(),
         )
     }
+
+    pub(crate) fn selected_process_limit(
+        execution: QueryExecutionId,
+        live: Option<u64>,
+    ) -> ExecutionFailureInput {
+        let fact = FailureFact::new(
+            FailureClass::Resource,
+            memory_reason::EXCEEDED_LOCAL_MEMORY_LIMIT,
+        )
+        .with_resource(ResourceFacts {
+            request_scope: None,
+            constraint_scope: Some(ResourceScope::Process),
+            dimension: ResourceDimension::Bytes,
+            requested: None,
+            required_growth: None,
+            limit: Some(16 << 30),
+            live,
+            committed: None,
+        });
+        let selected = novarocks_coordination_types::SelectedTaskTermination::new(
+            TaskIdentity::new(
+                execution,
+                StageId::new(3).unwrap(),
+                TaskId::new(9).unwrap(),
+                novarocks_cluster_types::testkit::worker_process_id(),
+            ),
+            TerminationDetail::Failed(TaskFailure::new_in_phase(
+                fact,
+                SafeDetail::truncating("diagnostic only"),
+                TaskFailurePhase::Execution,
+            )),
+        );
+        ExecutionFailureInput::from_selected_task(&selected).unwrap()
+    }
+
+    #[test]
+    fn selected_process_limit_requires_no_query_growth_or_stage_lookup() {
+        let origin = task(9);
+        for (live, expected) in [
+            (
+                Some(16 << 30),
+                "Worker process reached its memory limit of 16GB (jemalloc resident after purge 16GB)",
+            ),
+            (
+                Some(17 << 30),
+                "Worker process reached its memory limit of 16GB (jemalloc resident after purge 17GB)",
+            ),
+            (None, "Local memory failure has invalid resource facts"),
+        ] {
+            let input = selected_process_limit(origin.query_execution_id(), live);
+            let user = input.user_error();
+            assert_eq!(user.retry(), RetryClass::Never);
+            assert_eq!(user.message(), expected);
+            let message = local_memory_limit_message(&input, |_, _| panic!("no stage consumer"));
+            if live.is_none() {
+                assert_eq!(user.code().as_str(), "query.execution.invariant");
+                assert_eq!(message.unwrap_err(), expected);
+                continue;
+            }
+            assert_eq!(message.unwrap(), expected);
+            assert_eq!(
+                user.code().as_str(),
+                "query.execution.exceeded_local_memory_limit"
+            );
+            assert_eq!(
+                input.attempt_class(),
+                AttemptFailureClass::ResourceGovernance
+            );
+            let service =
+                crate::session_error::QueryServiceError::from_execution_failure(input.clone());
+            let stream = QueryExecutionError::from_execution(input.clone());
+            assert_eq!(service.execution_failure(), Some(&input));
+            assert_eq!(stream.execution_failure(), Some(&input));
+            assert_eq!(
+                crate::session_error::execution_public_message(&stream),
+                service.message()
+            );
+        }
+    }
+
     #[test]
     fn unsupported_fact_keeps_the_registered_engine_identity_at_both_client_exits() {
         use std::num::NonZeroU16;
@@ -677,7 +979,7 @@ mod boundary_tests {
     }
 
     #[test]
-    fn ordinary_provider_unsupported_keeps_its_source_and_generic_sql_identity() {
+    fn ordinary_connector_unsupported_keeps_its_source_and_generic_sql_identity() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
         let source = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
@@ -685,7 +987,7 @@ mod boundary_tests {
         );
         let cause = novarocks_failure_types::SharedFailureCause::from_static_detail(
             source,
-            "provider capability is unavailable",
+            "connector capability is unavailable",
         );
         let fact = cause.failure_fact();
         let service = crate::session_error::QueryServiceError::from_failure_cause(cause.clone());
@@ -775,12 +1077,12 @@ mod boundary_tests {
     #[test]
     fn preparation_site_and_diagnostic_do_not_upgrade_foreign_unsupported_facts() {
         use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
-        let provider = ConnectorError::new(
+        let connector = ConnectorError::new(
             ConnectorErrorKind::Unsupported,
             "compiled shape unavailable",
         );
         for fact in [
-            provider.failure_fact(),
+            connector.failure_fact(),
             FailureFact::new(
                 FailureClass::Unsupported,
                 FailureReason::new(domain::LOCAL_COMPILER, NonZeroU16::new(65000).unwrap()),
@@ -874,7 +1176,7 @@ mod boundary_tests {
             QueryFailureReason::TransportDeadline,
             QueryFailureReason::TransportRefused,
             QueryFailureReason::ObservationLost,
-            QueryFailureReason::TaskLeaseExpired,
+            QueryFailureReason::TaskAbandoned,
         ] {
             let input = ExecutionFailureInput::new(
                 reason.failure_fact(),
@@ -1031,9 +1333,10 @@ mod boundary_tests {
     }
 
     #[test]
-    fn temporal_value_errors_require_the_original_kernel_data_reason() {
+    fn temporal_and_window_errors_require_the_original_kernel_data_reason() {
         use novarocks_function_types::kernel_failure::{
-            NUMERIC_OUT_OF_RANGE, UNKNOWN_EPOCH_TIME_ZONE,
+            INVALID_ARGUMENTS, NUMERIC_OUT_OF_RANGE, TEMPORAL_INTERNAL, UNKNOWN_EPOCH_TIME_ZONE,
+            UNSUPPORTED_TEMPORAL,
         };
 
         for (reason, kind) in [
@@ -1044,6 +1347,41 @@ mod boundary_tests {
             (
                 UNKNOWN_EPOCH_TIME_ZONE,
                 SqlExecutionErrorKind::UnknownEpochTimeZone,
+            ),
+            (INVALID_ARGUMENTS, SqlExecutionErrorKind::InvalidArguments),
+            (
+                novarocks_function_types::kernel_failure::INVALID_WINDOW_FRAME,
+                SqlExecutionErrorKind::InvalidWindowFrame,
+            ),
+            (UNSUPPORTED_TEMPORAL, SqlExecutionErrorKind::Unsupported),
+            (TEMPORAL_INTERNAL, SqlExecutionErrorKind::Unexpected),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_HYPER_LOG_LOG,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_QDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_QDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_SETDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_QUANTILE,
+                SqlExecutionErrorKind::Unexpected,
+            ),
+            (
+                novarocks_failure_types::kernel_reason::INVALID_TDIGEST_SAMPLE,
+                SqlExecutionErrorKind::Unexpected,
             ),
         ] {
             let expected = SqlExecutionErrorDescriptor::for_kind(kind);

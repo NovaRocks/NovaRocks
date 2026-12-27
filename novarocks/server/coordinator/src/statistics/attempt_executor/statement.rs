@@ -20,11 +20,12 @@ use super::super::application::{
     StatisticsTableTarget, StatisticsTargetCapture, StatisticsTargetResolver,
 };
 use super::*;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     GovernedStatementAction, GovernedStatementResidual, StatementActionValue,
     StatementCommandCompletion,
 };
-use novarocks_workload_control::ResultWindowClass;
+use novarocks_query_results::ResultWindowClass;
 
 use crate::query::analyze_property_computation::{AnalyzeProperties, AnalyzePropertyCpuInput};
 use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
@@ -88,6 +89,7 @@ impl ColumnProperties {
 
     fn poll_close(
         &mut self,
+        owner: Option<&GovernedActionContext<'_>>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         if let Some(future) = self.future.as_mut() {
@@ -100,6 +102,11 @@ impl ColumnProperties {
         if let Some(health) = self.local_health() {
             return Poll::Ready(Err(health));
         }
+        if let Some(owner) = owner
+            && let Some(Err(error)) = &self.result
+        {
+            owner.query_cancellation().fail(error);
+        }
         self.source.poll_closed(cx)
     }
 
@@ -110,9 +117,8 @@ impl ColumnProperties {
     }
 }
 
-type CaptureFuture = Pin<
-    Box<dyn Future<Output = Result<StatisticsTargetCapture, StatisticsApplicationError>> + Send>,
->;
+type CaptureFuture =
+    Pin<Box<dyn Future<Output = Result<StatisticsTargetCapture, QueryServiceError>> + Send>>;
 
 /// Role-local execution capability. It creates one original per-statement
 /// Source; it has no job repository, queue or query permit transfer.
@@ -135,7 +141,7 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
         execution: &QueryExecutionContext,
         context: &ConnectorRequestContext,
     ) -> Result<Box<dyn GovernedStatementAction>, StatisticsApplicationError> {
-        let fail = |e: WorkError| {
+        let fail = |e: StatementError| {
             StatisticsApplicationError::from_connector_error(
                 novarocks_connector_types::ConnectorError::compile_interruption(
                     novarocks_scalar_types::CompileControlError::Source(
@@ -148,7 +154,9 @@ impl StatisticsStatementExecutor for CoordinatorStatisticsAttemptExecutor {
             StatisticsApplicationError::new("ANALYZE has no original statement capacity")
         })?;
         let origin = capacity.try_window_alias().map_err(fail)?;
-        if !origin.is_for_scope(capacity.scope()) || origin.class() != ResultWindowClass::Internal {
+        if !origin.belongs_to(capacity.scope().results())
+            || origin.class() != ResultWindowClass::Internal
+        {
             return Err(StatisticsApplicationError::new(
                 "ANALYZE requires its original Internal window",
             ));
@@ -213,7 +221,7 @@ struct StatementInput {
 }
 // Design: ADR-0232 (docs/adr/ADR-0232-statement-owned-maintenance-statistics-and-state-surfaces.md)
 struct StatementStatisticsAction {
-    origin: novarocks_workload_control::ResultWindowAlias,
+    origin: novarocks_query_results::ResultWindowAlias,
     io: Arc<MetadataIoAdmission>,
     input: Option<Arc<StatementInput>>,
     columns: Option<StatisticsColumnIntent>,
@@ -221,15 +229,15 @@ struct StatementStatisticsAction {
     cpu: Option<Arc<dyn StatisticsCpuPort>>,
     wake: Arc<StatisticsWake>,
     capture: Option<CaptureFuture>,
-    captured: Option<Result<StatisticsTargetCapture, StatisticsApplicationError>>,
+    captured: Option<Result<StatisticsTargetCapture, QueryServiceError>>,
     state: Option<StatisticsState>,
     delivered: bool,
-    io_close_failure: Option<WorkError>,
+    io_close_failure: Option<StatementError>,
 }
 struct StatementResidual {
     original: StatementStatisticsAction,
 }
-fn scope_failure(error: WorkError) -> QueryServiceError {
+fn scope_failure(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_failure_cause(novarocks_failure_types::SharedFailureCause::new(error))
 }
 impl StatementStatisticsAction {
@@ -242,7 +250,7 @@ impl StatementStatisticsAction {
             return Poll::Ready(Ok(()));
         }
         self.wake.0.register(cx.waker());
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(service_error(
                 "ANALYZE changed its original statement Root",
             )));
@@ -267,7 +275,7 @@ impl StatementStatisticsAction {
                 .ports
                 .execution_runtime
                 .0
-                .provider_creator_cpu()
+                .connector_creator_cpu()
                 .map_err(scope_failure)?;
             self.cpu = Some(
                 runtime
@@ -286,7 +294,7 @@ impl StatementStatisticsAction {
             let source = input.clone();
             let cpu = self.cpu.as_ref().unwrap().clone();
             self.capture = Some(Box::pin(async move {
-                source
+                let captured = source
                     .resolver
                     .capture_table_object_async(
                         &source.target,
@@ -295,6 +303,21 @@ impl StatementStatisticsAction {
                         cpu,
                     )
                     .await
+                    .map_err(|error| error.to_query_service_error())?;
+                let access = source
+                    .resolver
+                    .statement_access(&source.context)
+                    .map_err(|error| error.to_query_service_error())?;
+                tokio::select! {
+                    biased;
+                    reason = source.execution.cancellation().cancelled() => {
+                        Err(novarocks_query::session_outcome::cancellation_error(reason))
+                    }
+                    checked = source.target.check_analyze(&access, captured.binding.authorization_columns.clone()) => {
+                        checked?;
+                        Ok(captured)
+                    }
+                }
             }));
         }
         if let Some(capture) = self.capture.as_mut() {
@@ -302,12 +325,12 @@ impl StatementStatisticsAction {
             drop(self.capture.take());
         }
         if let Some(Err(error)) = &self.captured {
-            return Poll::Ready(Err(error.to_query_service_error()));
+            return Poll::Ready(Err(error.clone()));
         }
         owner.scope().check().map_err(scope_failure)?;
         if let Some(properties) = self.properties.as_mut() {
             properties.start(&input.statistics_session);
-            match std::task::ready!(properties.poll_close(cx)) {
+            match std::task::ready!(properties.poll_close(Some(owner), cx)) {
                 Ok(()) => {}
                 Err(health) => {
                     properties.health = Some(health);
@@ -342,11 +365,7 @@ impl StatementStatisticsAction {
             .execution
             .for_statement_retention(capacity)
             .map_err(scope_failure)?;
-        let captured = self
-            .captured
-            .take()
-            .unwrap()
-            .map_err(|e| e.to_query_service_error())?;
+        let captured = self.captured.take().unwrap()?;
         let relation = crate::query_execution::statistics::StatisticsRelationIdentity::try_new(
             &input.target.catalog,
             &input.target.namespace,
@@ -355,7 +374,7 @@ impl StatementStatisticsAction {
         .map_err(service_error)?;
         let request = StatisticsAttemptRequest {
             operation_id: input.publication_id,
-            connector_instance_id: captured.connector_instance_id,
+            connector_catalog_name: captured.connector_catalog_name,
             namespace: captured.namespace,
             table: captured.table,
             object_id: captured.object_id,
@@ -386,15 +405,17 @@ impl StatementStatisticsAction {
             wake: self.wake.clone(),
             session: Arc::new(tokio::sync::Mutex::new(SessionSlot::default())),
             plan: Arc::new(tokio::sync::Mutex::new(PlanSlot::default())),
-            provider: CoordinatorCompletionCustody::new(),
+            connector: CoordinatorCompletionCustody::new(),
             phase: ActionPhase::Begin,
             pending: None,
             close: None,
             close_done: false,
+            io_pending: false,
             cleanup_observed: false,
             computation: StatementComputation::new(
                 owner.scope().clone(),
                 initial,
+                Arc::clone(input.execution.workers()),
                 input.ports.launcher.clone(),
                 #[cfg(novarocks_dev_controls)]
                 observation,
@@ -429,7 +450,7 @@ impl StatementStatisticsAction {
             if let Some(error) = &original.binding_failure {
                 return Poll::Ready(Err(error.to_query_service_error()));
             }
-            if let Some(error) = &original.provider_failure {
+            if let Some(error) = &original.connector_failure {
                 return Poll::Ready(Err(StatisticsApplicationError::from_connector_error(
                     error.clone(),
                 )
@@ -454,7 +475,7 @@ impl StatementStatisticsAction {
     ) -> Poll<Result<(), StatementBackendHealthFailure>> {
         self.wake.0.register(cx.waker());
         if let Some(properties) = self.properties.as_mut() {
-            std::task::ready!(properties.poll_close(cx))?;
+            std::task::ready!(properties.poll_close(None, cx))?;
             drop(self.properties.take());
         }
         if let Some(state) = self.state.as_mut() {
@@ -534,7 +555,7 @@ impl GovernedStatementAction for StatementStatisticsAction {
         if target.is_some() {
             return Err(health(
                 "ANALYZE residual receiver is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         if let Some(state) = self.state.as_mut() {
@@ -559,10 +580,18 @@ impl GovernedStatementAction for StatementStatisticsAction {
     }
 }
 impl GovernedStatementResidual for StatementResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.original
+            .state
+            .as_ref()
+            .is_none_or(|state| !state.close_done || state.io_pending)
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
-        self.original.poll_exit(cx)
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.original
+            .poll_exit(cx)
+            .map_ok(|()| ResidualDisposition::Retired)
     }
 }

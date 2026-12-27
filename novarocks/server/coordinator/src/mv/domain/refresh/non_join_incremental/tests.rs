@@ -132,6 +132,9 @@ fn lineage_and_unsafe_replace_request_typed_full_rebuild() {
         ConnectorChangeWindowNotIncrementalReason::SnapshotAncestryBroken {
             from_snapshot_id: 1,
         },
+        ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable {
+            from_snapshot_id: 101,
+        },
         ConnectorChangeWindowNotIncrementalReason::SchemaChanged { snapshot_id: 2 },
     ] {
         let plan = reduce_non_join_incremental_facts(vec![fact(
@@ -145,6 +148,15 @@ fn lineage_and_unsafe_replace_request_typed_full_rebuild() {
         };
         assert_eq!(reasons.len(), 1);
         assert_eq!(reasons[0].reason, reason);
+        if matches!(
+            reason,
+            ConnectorChangeWindowNotIncrementalReason::FromProjectionUnavailable { .. }
+        ) {
+            assert_eq!(
+                not_incremental_reason_message(reason),
+                "previous snapshot 101 cannot be projected through the current schema"
+            );
+        }
     }
 }
 

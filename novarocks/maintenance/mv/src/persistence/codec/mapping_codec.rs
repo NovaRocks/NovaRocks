@@ -6,7 +6,7 @@
 use std::collections::BTreeSet;
 
 use bytes::Bytes;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 use prost::Message;
 
 use super::{
@@ -26,9 +26,9 @@ pub struct StorageColumnMapping {
     pub output_ordinal: u32,
     pub storage_field_id: FieldIdentity,
     pub logical_type_identity: Bytes,
-    pub storage_type: ProviderSourceType,
+    pub storage_type: ConnectorSourceType,
     pub storage_nullable: bool,
-    pub provider_storage_declaration: Bytes,
+    pub connector_storage_declaration: Bytes,
     pub storage_format_version: u32,
     pub encode_identity: Bytes,
     pub decode_identity: Bytes,
@@ -90,7 +90,7 @@ fn validate_mapping(mapping: &StorageMappingDocument) -> Result<(), PersistenceC
             || column.storage_format_version == 0
             || [
                 &column.logical_type_identity,
-                &column.provider_storage_declaration,
+                &column.connector_storage_declaration,
                 &column.encode_identity,
                 &column.decode_identity,
                 &column.content_contract,
@@ -121,7 +121,7 @@ fn encode_column(column: &StorageColumnMapping) -> proto::StorageColumnMapping {
             MappingPushdownClass::Opaque => 3,
         }),
         storage_nullable: Some(column.storage_nullable),
-        provider_storage_declaration: Some(column.provider_storage_declaration.to_vec()),
+        provider_storage_declaration: Some(column.connector_storage_declaration.to_vec()),
         storage_format_version: Some(column.storage_format_version),
     }
 }
@@ -140,7 +140,7 @@ fn decode_column(
             column.logical_type_identity,
             "mapping.logical_type_identity",
         )?,
-        storage_type: ProviderSourceType::from_canonical_bytes(&required(
+        storage_type: ConnectorSourceType::from_canonical_bytes(&required(
             column.storage_type_identity,
             "mapping.storage_type_identity",
         )?)
@@ -157,7 +157,7 @@ fn decode_column(
             })
         })?,
         storage_nullable: required(column.storage_nullable, "mapping.storage_nullable")?,
-        provider_storage_declaration: bytes(
+        connector_storage_declaration: bytes(
             column.provider_storage_declaration,
             "mapping.provider_storage_declaration",
         )?,

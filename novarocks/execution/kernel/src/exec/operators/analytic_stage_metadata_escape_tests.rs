@@ -36,18 +36,24 @@ fn named_source() -> Chunk {
     Chunk::try_new_with_columns(schema, vec![Arc::new(Int32Array::from(vec![2, 1]))]).unwrap()
 }
 #[test]
-fn by_runtime_memory_ready_original_regroup_schema_and_field_escape_are_independent() {
+fn by_runtime_memory_ready_split_schema_and_field_escape_are_independent() {
     let source = named_source();
     let original_schema = source.schema();
-    let keys = vec![source.record_batch().column(0).clone()];
+    let columns = source.columns().to_vec();
     let control = Control::new(None);
     let drops = Arc::new(AtomicUsize::new(0));
     let mut work = Work::new(&control, drops.clone());
-    let stage = stages::regroup(&source, &keys, None, &mut work).unwrap();
-    let schema = stage.value.schema();
+    let stage = stages::split(
+        source.chunk_schema_ref(),
+        &columns,
+        std::slice::from_ref(&source),
+        &mut work,
+    )
+    .unwrap();
+    let schema = stage.value.front().unwrap().schema();
     assert!(
         !Arc::ptr_eq(&schema, &original_schema),
-        "the original changed-order constructor rebuilt Schema"
+        "the output constructor rebuilt Schema"
     );
     let field = Arc::clone(&schema.fields()[0]);
     let weak_schema = Arc::downgrade(&schema);
@@ -56,7 +62,7 @@ fn by_runtime_memory_ready_original_regroup_schema_and_field_escape_are_independ
     assert_eq!(field.metadata(), original_schema.field(0).metadata());
     drop(stage);
     assert_eq!(drops.load(Ordering::SeqCst), 1);
-    drop(keys);
+    drop(columns);
     drop(source);
     drop(original_schema);
     assert!(

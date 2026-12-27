@@ -58,7 +58,7 @@ pub enum ConnectorSnapshotOperation {
     Replace,
 }
 
-/// The original Provider's visible removal count for an exact target selection.
+/// The original Connector's visible removal count for an exact target selection.
 #[derive(Clone, Debug)]
 pub struct ConnectorMvPartitionRemoval(std::sync::Arc<PartitionRemoval>);
 

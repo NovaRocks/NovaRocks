@@ -15,12 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::super::declarations::PROVIDER_FIXTURE;
 use super::{
     CoordinatorStatementActor, require_completed_sleep, require_three_backends,
     wait_for_active_statement, wait_for_drain_observation,
 };
 use crate::actors::sql::SqlSession;
+use crate::scenario::ScenarioHeavyReason;
 use crate::scenario::{Scenario, ScenarioContext, ScenarioFeatures, ScenarioLaunchConfig};
 use crate::scenario::{ScenarioFixture, ScenarioObservation};
 use crate::scenarios::role_startup::RoleRendezvous;
@@ -46,7 +46,10 @@ use std::path::Path;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
 
-const FE_DRAIN: Duration = Duration::from_secs(4);
+// The admitted two-second query must finish before the write cut. The
+// cut must also precede the process deadline (actual drain + FE_CLEANUP)
+// so a forced exit cannot win the race with the parked write.
+const FE_DRAIN: Duration = Duration::from_secs(3);
 const FE_CLEANUP: Duration = Duration::from_secs(2);
 const BE_DRAIN: Duration = Duration::from_secs(1);
 const EXIT_SLACK: Duration = Duration::from_secs(3);
@@ -74,7 +77,10 @@ impl Scenario for ManagementResponseDrain {
         crate::scenario::ScenarioDeclaration::member(file!())
             .with_workers(super::REQUIRED_BACKENDS)
             .with_fixture(ScenarioFixture::None)
-            .with_heavy(PROVIDER_FIXTURE)
+            .with_heavy(ScenarioHeavyReason {
+                reason: "cost",
+                detail: "Parks 32 MiB management responses through coordinator and worker drain deadlines.",
+            })
             .with_observation(ScenarioObservation::Prelaunch(
                 "coordinator and worker response-drain gates",
             ))
@@ -138,7 +144,7 @@ impl Scenario for ManagementResponseDrain {
             ),
             (
                 &backend,
-                "novarocks-native-adapter",
+                "novarocks-worker-server",
                 &bearers.backend,
                 &bearers.be_gather,
                 Some(&bearers.be_drain),

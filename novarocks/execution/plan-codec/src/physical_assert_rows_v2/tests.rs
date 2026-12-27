@@ -490,7 +490,6 @@ fn original_fragment_constructor_remains_the_semantic_owner_after_receiving() {
                         max: 1,
                         requires_power_of_two: false,
                     },
-                    p::PlanLimits::FROZEN,
                     &control,
                     novarocks_physical_plan::StagePlacementPolicy::Singleton,
                 )
@@ -531,7 +530,6 @@ fn original_fragment_constructor_remains_the_semantic_owner_after_receiving() {
                         max: 1,
                         requires_power_of_two: false
                     },
-                    p::PlanLimits::FROZEN,
                     &control,
                     novarocks_physical_plan::StagePlacementPolicy::Singleton
                 )
@@ -845,8 +843,7 @@ fn wide_ordered_keys_and_utf8_copy_reach_actual_quantum_without_after_refusal() 
     });
 }
 
-#[path = "owned_tests.rs"]
-mod owned_tests;
+mod owned;
 
 #[test]
 fn applicability_is_one_original_reference_without_a_new_buffer() {

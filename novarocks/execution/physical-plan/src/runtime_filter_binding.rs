@@ -20,35 +20,20 @@
 //! Runtime deployment keys every runtime-filter endpoint by its binding
 //! identity: the facts an attempt deploys from, participant installation and
 //! scan-source matching all name an endpoint by it. The numbering spans the
-//! whole plan, so a fragment package carries its own slice of it in its cuts
-//! rather than recomputing one it cannot see.
+//! whole plan. Keep the original endpoint indices for FE deployment, and
+//! copy only the assigned identity to each fragment endpoint.
 
-use std::fmt;
-
-use crate::{
-    FragmentId, NodeId, PhysicalPlan, RuntimeFilterBindingCut, RuntimeFilterBindingRole,
-    RuntimeFilterId,
-};
+use crate::{FragmentId, NodeId, PhysicalPlan, RuntimeFilterBindingRole, RuntimeFilterId};
+use std::{collections::BTreeMap, fmt, num::NonZeroU32, ops::Range};
 
 /// One plan-global runtime-filter binding identity, and the endpoint it names.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct RuntimeFilterBinding {
-    pub binding_id: u32,
+    pub binding_id: NonZeroU32,
     pub filter: RuntimeFilterId,
     pub fragment: FragmentId,
     pub node: NodeId,
     pub role: RuntimeFilterBindingRole,
-}
-
-impl RuntimeFilterBinding {
-    /// This binding as the cuts of its own fragment carry it.
-    pub const fn cut(&self) -> RuntimeFilterBindingCut {
-        RuntimeFilterBindingCut {
-            binding_id: self.binding_id,
-            filter: self.filter,
-            role: self.role,
-        }
-    }
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -80,86 +65,90 @@ impl fmt::Display for RuntimeFilterBindingError {
 
 impl std::error::Error for RuntimeFilterBindingError {}
 
-/// Number every runtime-filter binding of one plan, once.
-///
-/// The numbering is a property of the plan: fragments in id order, each
-/// fragment's attached filters in its own order, producers before consumers,
-/// each role in its endpoint order, starting at 1. Everything that needs a
-/// binding identity -- a wire encoder, the scan sources, the facts an attempt
-/// deploys from, and the cuts of every fragment package -- reads this one
-/// derivation, because two derivations of one numbering disagree the moment
-/// either changes, and the disagreement would surface as a plan that cannot
-/// be deployed rather than as the numbering bug it is.
-///
-/// One fragment's bindings are therefore consecutive identities, which is
-/// what lets a package check its own slice without the rest of the plan.
+pub(crate) fn next_binding(last: &mut u32) -> Result<NonZeroU32, RuntimeFilterBindingError> {
+    let id = last
+        .checked_add(1)
+        .and_then(NonZeroU32::new)
+        .ok_or(RuntimeFilterBindingError::IdentitySpaceExhausted)?;
+    *last = id.get();
+    Ok(id)
+}
+
+/// Number endpoints in fragment, attachment, role and original endpoint order.
 pub fn runtime_filter_bindings(
     plan: &PhysicalPlan,
 ) -> Result<Vec<RuntimeFilterBinding>, RuntimeFilterBindingError> {
-    let mut bindings = Vec::new();
-    visit_runtime_filter_bindings_observed(
-        plan,
-        &mut |binding| {
-            bindings.push(binding);
-            Ok(())
-        },
-        &mut || Ok(()),
-    )?;
-    Ok(bindings)
+    RuntimeFilterBindingIndex::derive(plan, &mut || Ok(())).map(|index| index.bindings)
 }
 
-/// Visit the sole binding-ID derivation without allocating an intermediate
-/// collection. Every actual source traversal belongs to the original control;
-/// the collecting caller admits its own storage before publication.
-pub fn visit_runtime_filter_bindings_observed<E: From<RuntimeFilterBindingError>>(
-    plan: &PhysicalPlan,
-    emit: &mut impl FnMut(RuntimeFilterBinding) -> Result<(), E>,
-    observe: &mut impl FnMut() -> Result<(), E>,
-) -> Result<(), E> {
-    let mut next_binding = 1u32;
-    for fragment in plan.fragments().values() {
-        observe()?;
-        for filter_id in fragment.runtime_filters() {
+type Attachment = (FragmentId, RuntimeFilterId);
+
+#[derive(Default)]
+pub(crate) struct RuntimeFilterBindingIndex {
+    pub bindings: Vec<RuntimeFilterBinding>,
+    ranges: BTreeMap<Attachment, Range<usize>>,
+}
+
+impl RuntimeFilterBindingIndex {
+    pub fn local(&self, fragment: FragmentId, filter: RuntimeFilterId) -> &[RuntimeFilterBinding] {
+        self.ranges
+            .get(&(fragment, filter))
+            .map(|range| &self.bindings[range.clone()])
+            .unwrap_or_default()
+    }
+
+    pub fn derive<E: From<RuntimeFilterBindingError>>(
+        plan: &PhysicalPlan,
+        observe: &mut impl FnMut() -> Result<(), E>,
+    ) -> Result<Self, E> {
+        let mut groups = BTreeMap::<Attachment, Vec<_>>::new();
+        let mut index = Self::default();
+        for filter in plan.runtime_filters().values() {
             observe()?;
-            let filter = plan.runtime_filters().get(filter_id).ok_or(
-                RuntimeFilterBindingError::AbsentRuntimeFilter {
-                    fragment: fragment.id(),
-                    filter: *filter_id,
-                },
-            )?;
-            for (index, producer) in filter.producers.iter().enumerate() {
+            observe()?;
+            let producer = &filter.producer.endpoint;
+            groups
+                .entry((producer.fragment, filter.id))
+                .or_default()
+                .push((producer.node, RuntimeFilterBindingRole::Producer));
+            for (i, consumer) in filter.consumers.iter().enumerate() {
                 observe()?;
-                if producer.endpoint.fragment == fragment.id() {
-                    let binding_id = next_binding;
-                    next_binding = next_binding
-                        .checked_add(1)
-                        .ok_or(RuntimeFilterBindingError::IdentitySpaceExhausted)?;
-                    emit(RuntimeFilterBinding {
-                        binding_id,
-                        filter: filter.id,
-                        fragment: fragment.id(),
-                        node: producer.endpoint.node,
-                        role: RuntimeFilterBindingRole::Producer(index),
-                    })?;
-                }
-            }
-            for (index, consumer) in filter.consumers.iter().enumerate() {
-                observe()?;
-                if consumer.endpoint.fragment == fragment.id() {
-                    let binding_id = next_binding;
-                    next_binding = next_binding
-                        .checked_add(1)
-                        .ok_or(RuntimeFilterBindingError::IdentitySpaceExhausted)?;
-                    emit(RuntimeFilterBinding {
-                        binding_id,
-                        filter: filter.id,
-                        fragment: fragment.id(),
-                        node: consumer.endpoint.node,
-                        role: RuntimeFilterBindingRole::Consumer(index),
-                    })?;
-                }
+                groups
+                    .entry((consumer.endpoint.fragment, filter.id))
+                    .or_default()
+                    .push((
+                        consumer.endpoint.node,
+                        RuntimeFilterBindingRole::Consumer(i),
+                    ));
             }
         }
+        let mut last = 0;
+        for fragment in plan.fragments().values() {
+            observe()?;
+            for &filter in fragment.runtime_filters() {
+                observe()?;
+                if !plan.runtime_filters().contains_key(&filter) {
+                    return Err(RuntimeFilterBindingError::AbsentRuntimeFilter {
+                        fragment: fragment.id(),
+                        filter,
+                    }
+                    .into());
+                }
+                let key = (fragment.id(), filter);
+                let start = index.bindings.len();
+                for &(node, role) in groups.get(&key).into_iter().flatten() {
+                    observe()?;
+                    index.bindings.push(RuntimeFilterBinding {
+                        binding_id: next_binding(&mut last)?,
+                        filter,
+                        fragment: fragment.id(),
+                        node,
+                        role,
+                    });
+                }
+                index.ranges.insert(key, start..index.bindings.len());
+            }
+        }
+        Ok(index)
     }
-    Ok(())
 }

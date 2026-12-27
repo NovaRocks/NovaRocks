@@ -19,9 +19,11 @@ use super::*;
 use crate::query_execution::mv_assembly::refresh_preparation::async_facts::PreparationError as RefreshError;
 use crate::query_execution::mv_assembly::refresh_preparation::io_gate::MvRefreshPreparationIo;
 use novarocks_connector_api::connector::ConnectorOperationControl;
-use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, LocalConnectorBindingKey};
+use novarocks_mv::freshness::MvSourceMappings;
 use novarocks_mv::persistence::rebuild_classification::{
-    DefinitionAnalysisFailure, RebuildEvidence, ReplacementEvidence,
+    BindingRefusal, CurrentBinding, DefinitionAnalysisFailure, RebuildEvidence,
+    ReplacementEvidence, classify_current_binding,
 };
 use novarocks_query::sql::session::registry::SessionPropertyInputs;
 #[path = "private_aggregate_refresh.rs"]
@@ -36,7 +38,8 @@ use private_aggregate_refresh::{
 /// Borrowed facts from the same retained refresh generation.
 pub(crate) struct RefreshPlanningFacts<'a> {
     iceberg_target: &'a IcebergMvTarget,
-    mv_definition: &'a StoredKeyedMvProjection,
+    mv_definition: &'a MvKeyedDocumentProjection,
+    current_binding: &'a BindingDocument,
     base_refs: &'a [TableIdentity],
     target_binding: &'a MvTargetBinding,
     target_observation: &'a MvSchemaValidationObservation,
@@ -54,7 +57,7 @@ pub(crate) struct PlannedRequestedRefresh {
     pub(crate) plan: RefreshPlan,
     /// Original canonical syntax admitted against the retained source views.
     pub(crate) canonical_query: Arc<ast::Query>,
-    pub(crate) target_binding: ConnectorProviderBindingKey,
+    pub(crate) target_binding: LocalConnectorBindingKey,
     pub(crate) storage_target: MvTargetBinding,
     pub(crate) full_overwrite: bool,
     pub(crate) refresh_start_ms: u64,
@@ -65,17 +68,18 @@ pub(crate) struct PlannedRequestedRefresh {
 
     pub(crate) can_incrementally_refresh: bool,
 
-    /// The projection installed from this request's named Current. Private
+    /// The documents derived from this request's named Current. Private
     /// aggregate work retains the same proof in its own result plan.
-    pub(crate) nonaggregate_definition: Option<StoredKeyedMvProjection>,
-    pub(crate) rebuild: Option<RefreshRebuildBinding>,
+    pub(crate) nonaggregate_definition: Option<MvKeyedDocumentProjection>,
+    pub(crate) nonaggregate_candidate: Option<PlannedNonaggregateCandidate>,
     pub(crate) aggregate_state: Option<PlannedPrivateAggregateRefresh>,
 }
 
 pub(crate) struct PlannedPrivateAggregateRefresh {
-    pub(crate) result: StoredKeyedMvProjection,
+    pub(crate) result: MvKeyedDocumentProjection,
     pub(crate) result_target: MvTargetBinding,
     pub(crate) result_schema: novarocks_mv::persistence::runtime_bindings::MvExactTargetSchemaFacts,
+    // The exact observation also belongs to progress-only work without a T write.
     pub(crate) state_target: Option<MvTargetBinding>,
     pub(crate) binding: novarocks_mv::persistence::aggregate_state::AggregateStateBinding,
     pub(crate) observation: novarocks_connector_api::connector::ConnectorAggregateStateObservation,
@@ -131,12 +135,18 @@ impl PlannedPrivateAggregateRefresh {
     }
 }
 
-pub(crate) struct RefreshRebuildBinding {
-    pub(crate) candidate: RefreshBindingCandidate,
+/// Every publication uses the current candidate. Only a rebuild discards From.
+pub(crate) struct PlannedNonaggregateCandidate {
+    pub(crate) current: Arc<RefreshBindingCandidate>,
+    pub(crate) rebuild: bool,
 }
 
 pub(crate) struct RefreshBindingCandidate {
+    pub(crate) previous_policy_current: bool,
+    pub(crate) policy_requires_full: bool,
     query: Arc<ast::Query>,
+    source_mappings: MvSourceMappings,
+    pub(crate) mapping_changed: Option<u32>,
     pub(crate) public_view: novarocks_mv::persistence::keyed_documents::MvPublicViewObservation,
     pub(crate) refresh_start_ms: u64,
     pub(crate) aggregate_sql_layout:
@@ -169,7 +179,9 @@ impl RefreshBindingObservation {
     pub(crate) fn evidence(&self) -> ReplacementEvidence<RefreshError> {
         match self {
             Self::Complete(candidate) => {
-                ReplacementEvidence::Complete(RebuildEvidence::from(&candidate.versions))
+                let mut evidence = RebuildEvidence::from(&candidate.versions);
+                evidence.source_mappings = candidate.source_mappings.clone();
+                ReplacementEvidence::Complete(evidence)
             }
             Self::ChangedOutput(binding) => ReplacementEvidence::ChangedOutput(*binding),
             Self::IncompatibleStorage { binding, cause } => {
@@ -182,39 +194,26 @@ impl RefreshBindingObservation {
     }
 }
 
+fn stored_analysis_failure(error: RefreshError, view: &TableIdentity, sql: &str) -> RefreshError {
+    use crate::mv::domain::refresh::definition::{is_definition_failure, stored_analysis_error};
+    if error.0.compile_control_error().is_none()
+        && error.0.original_failure().is_none()
+        && let Some(cause) = error.0.analyze_error().filter(|e| is_definition_failure(e))
+    {
+        let diagnostic = stored_analysis_error(view, sql, cause.clone()).into_definition_cause();
+        return novarocks_sql::compiler::SqlCompileError::Analyze(diagnostic).into();
+    }
+    error
+}
+
 pub(crate) fn definition_analysis_failure(
     cause: &RefreshError,
 ) -> DefinitionAnalysisFailure<RefreshError> {
-    use novarocks_sql::analyze_error::{AnalyzeError, AnalyzeErrorKind};
-    fn deterministic(error: &AnalyzeError) -> bool {
-        if error.control_error().is_some() || error.source_failure().is_some() {
-            return false;
-        }
-        if let Some(cause) =
-            std::error::Error::source(error).and_then(|error| error.downcast_ref::<AnalyzeError>())
-        {
-            return deterministic(cause);
-        }
-        matches!(
-            error.kind(),
-            AnalyzeErrorKind::UnknownTable
-                | AnalyzeErrorKind::UnknownCatalog
-                | AnalyzeErrorKind::UnknownSchema
-                | AnalyzeErrorKind::UnknownColumn
-                | AnalyzeErrorKind::UnknownFunction
-                | AnalyzeErrorKind::UnknownType
-                | AnalyzeErrorKind::AmbiguousFunctionCall
-                | AnalyzeErrorKind::TypeMismatch
-                | AnalyzeErrorKind::InvalidFunctionArgument
-                | AnalyzeErrorKind::UnsupportedQueryShape
-                | AnalyzeErrorKind::MvDefinitionEffect
-                | AnalyzeErrorKind::InvalidView
-                | AnalyzeErrorKind::ViewIsStale
-                | AnalyzeErrorKind::ViewIsRecursive
-        )
-    }
     if cause.0.compile_control_error().is_none()
-        && cause.0.analyze_error().is_some_and(deterministic)
+        && cause
+            .0
+            .analyze_error()
+            .is_some_and(crate::mv::domain::refresh::definition::is_definition_failure)
     {
         DefinitionAnalysisFailure::Deterministic(cause.clone())
     } else {
@@ -222,25 +221,27 @@ pub(crate) fn definition_analysis_failure(
     }
 }
 
-fn stale_definition_error(diagnostic: String, cause: Option<RefreshError>) -> RefreshError {
-    let stale = novarocks_sql::analyze_error::AnalyzeError::view_is_stale(diagnostic, None);
-    let failure =
-        MvApplicationError::from_compile(novarocks_sql::compiler::SqlCompileError::Analyze(stale));
-    RefreshError(
-        match cause.and_then(|cause| cause.0.original_failure().cloned()) {
-            Some(cause) => failure.with_original_failure(cause),
-            None => failure,
-        },
-    )
+pub(crate) fn refresh_binding_error(refusal: BindingRefusal<RefreshError>) -> RefreshError {
+    match refusal {
+        BindingRefusal::Analysis(cause)
+        | BindingRefusal::IncompatibleStorage(cause)
+        | BindingRefusal::Transient(cause) => cause,
+        BindingRefusal::ChangedOutput => novarocks_sql::compiler::SqlCompileError::Analyze(
+            novarocks_sql::analyze_error::AnalyzeError::view_is_stale(
+                "The analyzed materialized view output declaration changed",
+                None,
+            ),
+        )
+        .into(),
+    }
 }
 
+/// Both REFRESH and EXPLAIN consume the same decision. Only the statement
+/// boundary maps a rejected fixed output to VIEW_IS_STALE.
 pub(crate) fn current_binding(
     current: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
     analyzed: &Result<RefreshBindingObservation, RefreshError>,
-) -> Result<novarocks_mv::persistence::rebuild_classification::CurrentBinding, RefreshError> {
-    use novarocks_mv::persistence::rebuild_classification::{
-        BindingRefusal, classify_current_binding,
-    };
+) -> Result<CurrentBinding, BindingRefusal<RefreshError>> {
     classify_current_binding(
         RebuildEvidence::from(&current.versions),
         analyzed
@@ -248,14 +249,6 @@ pub(crate) fn current_binding(
             .map(RefreshBindingObservation::evidence)
             .map_err(definition_analysis_failure),
     )
-    .map_err(|refusal| match refusal {
-        BindingRefusal::Analysis(cause) => stale_definition_error(cause.to_string(), Some(cause)),
-        BindingRefusal::ChangedOutput => stale_definition_error(
-            "The analyzed materialized view output declaration changed".into(),
-            None,
-        ),
-        BindingRefusal::IncompatibleStorage(error) | BindingRefusal::Transient(error) => error,
-    })
 }
 
 pub(crate) fn fresh_result(
@@ -266,17 +259,18 @@ pub(crate) fn fresh_result(
 ) -> bool {
     ordinary
         && unchanged_binding
+        && candidate.previous_policy_current
         && !refresh_view_version_changed(current, candidate.public_view.version.version_id)
-        && refresh_row_visibility_proven(current, &candidate.observed)
         && refresh_sources_unchanged(current, &candidate.observed)
 }
 
 pub(crate) async fn prepare_refresh_binding_candidate(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    stored: &StoredKeyedMvProjection,
+    stored: &MvKeyedDocumentProjection,
     target: &MvTargetBinding,
     schema: &MvSchemaValidationObservation,
+    repartition: bool,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<RefreshBindingObservation, RefreshError> {
     use crate::mv::domain::persistence::source_bindings::{
@@ -292,9 +286,10 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         storage_mapping::{build_storage_mapping, storage_mapping_requests},
     };
 
-    let definition = stored.facts.definition();
+    let definition = stored.definition();
     let resolution = &definition.query.resolution;
-    let query = read_stored_mv_query(&definition.query.effective_sql, &stored_mv_identity(stored))
+    let identity = stored_mv_identity(stored);
+    let query = read_stored_mv_query(&definition.query.effective_sql, &identity)
         .map_err(novarocks_sql::compiler::SqlCompileError::Analyze)?;
     let query = canonicalize_iceberg_mv_select_query(
         &query,
@@ -302,36 +297,48 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         &resolution.default_namespace,
     );
     let refresh_start_ms = crate::mv::domain::staged_create::now_unix_millis()?;
+    let definition_error =
+        |error| stored_analysis_failure(error, &identity, &definition.query.effective_sql);
     let (analysis, bindings) = capture_visible_refresh_analysis(
         io,
         source,
         Some(&resolution.default_catalog),
         &resolution.default_namespace,
         &query,
-        Some(stored.facts.binding()),
+        Some(stored.binding()),
+        Some(target.require_public_view()?),
         context,
     )
-    .await?;
+    .await
+    .map_err(definition_error)?;
+    if repartition {
+        crate::query_execution::mv_assembly::refresh_preparation::pure_reader::validate_repartition_analysis(
+            &analysis, context,
+        )?;
+    }
     let sql = analysis
         .refresh_input
         .create_persistence_facts()
-        .map_err(novarocks_sql::compiler::SqlCompileError::from)?;
+        .map_err(|error| {
+            definition_error(novarocks_sql::compiler::SqlCompileError::from(error).into())
+        })?;
     let aggregate_partition_isolation = sql.aggregate_partition_isolation().cloned();
-    let aggregate_sql_layout = if stored.facts.binding().aggregate_state.is_some() {
+    let aggregate_sql_layout = if stored.binding().aggregate_state.is_some() {
         let overflow = novarocks_sql::sql_mode::SqlMode::default().decimal_overflow_policy();
         Some(
             analysis
                 .refresh_input
                 .aggregate_state_table_layout(overflow)
-                .map_err(novarocks_sql::compiler::SqlCompileError::from)?
+                .map_err(|error| {
+                    definition_error(novarocks_sql::compiler::SqlCompileError::from(error).into())
+                })?
                 .ok_or_else(|| RefreshError::user("Aggregate state binding lost its SQL layout"))?,
         )
     } else {
         None
     };
-    let public = stored.facts.public_view();
+    let public = stored.public_view();
     let prior_view = stored
-        .facts
         .binding()
         .view
         .as_ref()
@@ -350,17 +357,52 @@ pub(crate) async fn prepare_refresh_binding_candidate(
             },
             nested: &nested,
         },
-    )?;
+    )
+    .map_err(|error| definition_error(error.into()))?;
+    let policies = io.captured_sources().policies();
+    let previous_policy_current = crate::mv::domain::policy_sources::policy_sources_current(
+        stored.publication(),
+        source.connector_control(),
+        context,
+        Some(io),
+    )
+    .await?;
+    let policy_requires_full = !previous_policy_current
+        || policies.as_ref().is_some_and(|p| {
+            !p.simple_scan
+                || p.freshness
+                    != novarocks_mv::persistence::codec::keyed::PolicyFreshness::Comparable
+        });
+    if let Some(view) = observed.document.view.as_mut() {
+        view.policy_applied |= policies.as_ref().is_some_and(|p| p.applied);
+    }
     let binding = observed.document.digests();
-    if binding.outputs != stored.facts.binding().digests().outputs {
+    if binding.outputs != stored.binding().digests().outputs {
         return Ok(RefreshBindingObservation::ChangedOutput(binding));
     }
+    // Do not fetch history for new or already incompatible sources. The
+    // provider's equivalence proof applies only to comparison, never to B.
+    let (source_mappings, mapping_changed) = if let Some(publication) = stored.publication() {
+        let proof = crate::mv::domain::persistence::mapping::compare_source_mappings(
+            source.storage_observation(),
+            stored.binding(),
+            &publication.inputs,
+            &observed,
+            &sql,
+            &bindings,
+            context,
+        )
+        .await?;
+        (proof.mappings, proof.changed)
+    } else {
+        (MvSourceMappings::from_binding(&observed.document), None)
+    };
     let exact = schema.exact_schema();
     let incompatible = |cause| RefreshBindingObservation::IncompatibleStorage {
         binding,
         cause: Box::new(cause),
     };
-    observed.document.aggregate_state = stored.facts.binding().aggregate_state.clone();
+    observed.document.aggregate_state = stored.binding().aggregate_state.clone();
     let interpretation = if observed.document.aggregate_state.is_some() {
         build_mv_refresh_private_aggregate_interpretation(definition, &sql, exact)
     } else {
@@ -417,7 +459,7 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         &interpretation,
         observed.document.clone(),
         mapping,
-        stored.facts.versions().aggregate_layout.clone(),
+        stored.versions().aggregate_layout.clone(),
     )
     .map_err(|error| RefreshError::user(error.to_string()))?;
     io.install_analyzed_refresh_sources(source, &sql, &bindings, &observed, context)?;
@@ -425,7 +467,11 @@ pub(crate) async fn prepare_refresh_binding_candidate(
         .capture_views(bindings.freeze_statement_views().await?)?;
     Ok(RefreshBindingObservation::Complete(Box::new(
         RefreshBindingCandidate {
+            previous_policy_current,
+            policy_requires_full,
             query: Arc::new(query),
+            source_mappings,
+            mapping_changed,
             public_view: public.clone(),
             refresh_start_ms,
             aggregate_sql_layout,
@@ -484,14 +530,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         && !(aggregate_state.is_some() && observed_current.is_before_first_view_publication());
     let current_version = target_binding.require_public_view()?.version.version_id;
     let version_changed = refresh_view_version_changed(&observed_current, current_version);
-    let mv_definition = io
-        .statement_projection(
-            source,
-            &observed_current,
-            &target_binding,
-            connector_context.clone(),
-        )
-        .await
+    let mv_definition = MvKeyedDocumentProjection::try_from_current(observed_current.clone())
+        .map_err(crate::query_execution::mv_assembly::refresh_preparation::io_gate::contract_error)
         .map_err(RefreshError::from)?;
     crate::mv::domain::refresh::target::validate_target_snapshot_observed(
         &iceberg_target,
@@ -501,8 +541,8 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     )
     .map_err(RefreshError::from)?;
     let lease = target_binding.planning_pin();
-    let target_binding_key = ConnectorProviderBindingKey {
-        instance_id: lease.binding().descriptor().instance_id.clone(),
+    let target_binding_key = LocalConnectorBindingKey {
+        catalog_name: lease.binding().descriptor().catalog_name.clone(),
         incarnation: lease.binding().incarnation(),
     };
     let force_source = full_sources
@@ -517,14 +557,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 message,
             ))
         })?;
-    let full_overwrite = force_source || unattributed_full || version_changed;
     let ordinary_refresh = !full_sources && !stmt.is_full();
-    let full_statement = (full_sources || full_overwrite).then(|| {
-        let mut full = stmt.clone();
-        full.mode = crate::mv::domain::application::MvRefreshRequestMode::Full;
-        full
-    });
-    let stmt = full_statement.as_ref().unwrap_or(stmt);
     let refresh_state_baseline = build_refresh_state_baseline(&mv_definition, &target_binding)?;
     let target_schema_observation =
         crate::mv::domain::storage_observation::observe_schema_validation(
@@ -533,32 +566,12 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             target_binding.metadata(),
             connector_context.clone(),
         )?;
-    if let Some(binding) = aggregate_state {
-        return plan_private_aggregate_refresh(
-            io,
-            source,
-            PrivateAggregateRefreshRequest {
-                target,
-                target_binding,
-                target_schema_observation,
-                target_binding_key,
-                mv_definition,
-                observed_current,
-                binding,
-                result_baseline: refresh_state_baseline,
-                force_source,
-                ordinary_refresh,
-            },
-            connector_context,
-        )
-        .await;
-    }
     if observed_current.view.metadata_version
         != target_schema_observation.exact_schema().metadata_version
         || observed_current.versions.binding.identity()
-            != mv_definition.facts.versions().binding.identity()
+            != mv_definition.versions().binding.identity()
         || observed_current.publication_revision
-            != mv_definition.facts.source_revision().publication_revision
+            != mv_definition.source_revision().publication_revision
     {
         return Err(RefreshError(MvApplicationError::new(
             MvApplicationErrorKind::BindingInvalidated,
@@ -571,28 +584,51 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         &mv_definition,
         &target_binding,
         &target_schema_observation,
+        full_sources,
         connector_context,
     )
     .await;
-    let needs_rebuild = current_binding(&observed_current, &analyzed)?
-        == novarocks_mv::persistence::rebuild_classification::CurrentBinding::FullRefresh;
-    let can_incrementally_refresh = !version_changed && !unattributed_full;
+    let needs_rebuild = current_binding(&observed_current, &analyzed)
+        .map_err(refresh_binding_error)?
+        == CurrentBinding::FullRefresh;
     let RefreshBindingObservation::Complete(candidate) = analyzed? else {
         return Err(RefreshError::user(
             "MV refresh classification has no admitted storage layout",
         ));
     };
-    let candidate = *candidate;
-    let visibility_requires_full =
-        !refresh_row_visibility_proven(&observed_current, &candidate.observed);
-    let visibility_full_statement = visibility_requires_full.then(|| {
+    if let Some(binding) = aggregate_state {
+        return plan_private_aggregate_refresh(
+            io,
+            source,
+            PrivateAggregateRefreshRequest {
+                target,
+                target_binding,
+                target_schema_observation,
+                target_binding_key,
+                mv_definition,
+                observed_current,
+                candidate,
+                unchanged: !needs_rebuild,
+                binding,
+                result_baseline: refresh_state_baseline,
+                force_source,
+                ordinary_refresh,
+            },
+            connector_context,
+        )
+        .await;
+    }
+    let candidate: Arc<RefreshBindingCandidate> = Arc::from(candidate);
+
+    let can_incrementally_refresh =
+        !version_changed && !unattributed_full && !candidate.policy_requires_full;
+    let full_overwrite = force_source || !can_incrementally_refresh;
+    let full_statement = full_overwrite.then(|| {
         let mut full = stmt.clone();
         full.mode = crate::mv::domain::application::MvRefreshRequestMode::Full;
         full
     });
-    let stmt = visibility_full_statement.as_ref().unwrap_or(stmt);
-    let full_overwrite = full_overwrite || visibility_requires_full;
-    let can_incrementally_refresh = can_incrementally_refresh && !visibility_requires_full;
+    let stmt = full_statement.as_ref().unwrap_or(stmt);
     let no_change = fresh_result(
         &observed_current,
         &candidate,
@@ -650,7 +686,10 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             can_incrementally_refresh: false,
             nonaggregate_definition: Some(mv_definition),
             aggregate_state: None,
-            rebuild: Some(RefreshRebuildBinding { candidate }),
+            nonaggregate_candidate: Some(PlannedNonaggregateCandidate {
+                current: candidate,
+                rebuild: true,
+            }),
         });
     }
     if !no_change {
@@ -663,8 +702,9 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         )
         .await?;
     }
-    let base_refs = definition_base_refs(&mv_definition)?;
-    let canonical_select_query = candidate.query;
+    let current_binding = &candidate.observed.document;
+    let base_refs = definition_base_refs(current_binding)?;
+    let canonical_select_query = Arc::clone(&candidate.query);
     let finish = |plan| PlannedRequestedRefresh {
         plan,
         canonical_query: Arc::clone(&canonical_select_query),
@@ -675,7 +715,10 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         full_overwrite,
         can_incrementally_refresh,
         nonaggregate_definition: Some(mv_definition.clone()),
-        rebuild: None,
+        nonaggregate_candidate: Some(PlannedNonaggregateCandidate {
+            current: Arc::clone(&candidate),
+            rebuild: false,
+        }),
         aggregate_state: None,
     };
     if no_change {
@@ -710,11 +753,15 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     // observation L was validated against, never from a persisted contract.
     let runtime_bindings = validate_projection_target(&mv_definition, &target_schema_observation)
         .map_err(RefreshError::from)?;
-    validate_published_refresh_aggregate_contracts(&mv_definition, stmt.is_full())?;
+    validate_published_refresh_aggregate_contracts(
+        source.function_catalog(),
+        &mv_definition,
+        stmt.is_full(),
+    )?;
     let caps = RefreshCapabilities::from_canonical_facts(
-        mv_definition.facts.interpretation(),
+        mv_definition.interpretation(),
         &runtime_bindings,
-        mv_definition.facts.binding().occurrences.len(),
+        current_binding.occurrences.len(),
         definition_has_join(&canonical_select_query),
     )
     .map_err(RefreshError::from)?;
@@ -734,6 +781,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 RefreshPlanningFacts {
                     iceberg_target: &iceberg_target,
                     mv_definition: &mv_definition,
+                    current_binding,
                     base_refs: &base_refs,
                     target_binding: &target_binding,
                     target_observation: &target_schema_observation,
@@ -759,6 +807,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 RefreshPlanningFacts {
                     iceberg_target: &iceberg_target,
                     mv_definition: &mv_definition,
+                    current_binding,
                     base_refs: &base_refs,
                     target_binding: &target_binding,
                     target_observation: &target_schema_observation,
@@ -785,10 +834,10 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         // effective SQL. There is no persisted join lineage and no contract
         // version to compare: the canonical documents carry their own revisions
         // and were already verified when the projection was reconstructed.
-        let occurrences = definition_occurrences_for_base_refs(&mv_definition, &base_refs)
+        let occurrences = definition_occurrences_for_base_refs(current_binding, &base_refs)
             .map_err(RefreshError::from)?;
         let base_occurrences =
-            base_relation_occurrences(&mv_definition, &base_refs).map_err(RefreshError::from)?;
+            base_relation_occurrences(current_binding, &base_refs).map_err(RefreshError::from)?;
         let (left_occurrence, right_occurrence) = join_base_refs_for_definition(
             &mv_definition,
             &canonical_select_query,
@@ -829,9 +878,13 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
                 }
             })
             .collect::<Result<Vec<_>, RefreshError>>()?;
-        let renames =
-            validate_join_schema_contract(&mv_definition, &bases, &target_schema_observation)
-                .map_err(RefreshError::from)?;
+        let renames = validate_join_schema_contract(
+            &mv_definition,
+            current_binding,
+            &bases,
+            &target_schema_observation,
+        )
+        .map_err(RefreshError::from)?;
         require_no_occurrence_rebind(&renames).map_err(RefreshError::from)?;
         let left_current = left_refresh.current_snapshot_id();
         let right_current = right_refresh.current_snapshot_id();
@@ -924,7 +977,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         log_planned_iceberg_mv_affected_partitions(&iceberg_target, &affected_partitions);
         return Ok(finish(RefreshPlan {
             contract: RefreshPlanContract {
-                mv_id: Some(mv_definition.mv_id),
+                identity: mv_definition.identity(),
                 target,
                 storage_engine: MvStorageEngine::Iceberg,
                 decision: decision.refresh,
@@ -942,7 +995,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             "iceberg materialized view refresh requires exactly one base table reference",
         ));
     };
-    let occurrences = definition_occurrences_for_base_refs(&mv_definition, &base_refs)
+    let occurrences = definition_occurrences_for_base_refs(current_binding, &base_refs)
         .map_err(RefreshError::from)?;
     let [occurrence] = occurrences.as_slice() else {
         return Err(RefreshError::user(
@@ -950,7 +1003,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
         ));
     };
     let base_occurrences =
-        base_relation_occurrences(&mv_definition, &base_refs).map_err(RefreshError::from)?;
+        base_relation_occurrences(current_binding, &base_refs).map_err(RefreshError::from)?;
     let [base_occurrence] = base_occurrences.as_slice() else {
         return Err(RefreshError::user(
             "iceberg materialized view refresh requires exactly one base relation occurrence",
@@ -993,6 +1046,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     let base_observation = io.schema(source, base_ref, connector_context).await?;
     let renames = validate_schema_contract(
         &mv_definition,
+        current_binding,
         occurrence,
         &base_observation,
         &target_schema_observation,
@@ -1007,7 +1061,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
             log_planned_iceberg_mv_affected_partitions(&iceberg_target, &affected_partitions);
             return Ok(finish(RefreshPlan {
                 contract: RefreshPlanContract {
-                    mv_id: Some(mv_definition.mv_id),
+                    identity: mv_definition.identity(),
                     target,
                     storage_engine: MvStorageEngine::Iceberg,
                     decision: pre_pin_decision.refresh,
@@ -1059,7 +1113,7 @@ pub(crate) async fn plan_iceberg_mv_refresh_with_connector_context(
     log_planned_iceberg_mv_affected_partitions(&iceberg_target, &affected_partitions);
     Ok(finish(RefreshPlan {
         contract: RefreshPlanContract {
-            mv_id: Some(mv_definition.mv_id),
+            identity: mv_definition.identity(),
             target,
             storage_engine: MvStorageEngine::Iceberg,
             decision: decision.refresh,
@@ -1098,42 +1152,6 @@ pub(crate) fn refresh_sources_unchanged(
     })
 }
 
-pub(crate) fn refresh_row_visibility_proven(
-    previous: &novarocks_mv::persistence::keyed_documents::MvKeyedObservedCurrentDocuments,
-    observed: &crate::mv::domain::persistence::source_bindings::MvObservedBinding,
-) -> bool {
-    use novarocks_mv::{
-        freshness::{MvRowVisibility, binding_covers_source_revision, mv_row_visibility},
-        persistence::exact_revision::restore_exact_query_revision,
-    };
-    let Some(publication) = previous.publication.as_ref() else {
-        return true;
-    };
-    let original = &previous.versions.binding_document.occurrences;
-    let current = &observed.document.occurrences;
-    mv_row_visibility(original, current) == Ok(MvRowVisibility::Equivalent)
-        && publication.inputs.len() == original.len()
-        && original
-            .iter()
-            .zip(&publication.inputs)
-            .all(|(occurrence, input)| {
-                input.relation_occurrence_id == occurrence.occurrence_id
-                    && restore_exact_query_revision(&input.object_id, &input.native_data_version)
-                        .ok()
-                        .is_some_and(|revision| {
-                            binding_covers_source_revision(occurrence, &revision) == Ok(true)
-                        })
-            })
-        && current.iter().all(|occurrence| {
-            observed
-                .revisions
-                .get(&occurrence.occurrence_id)
-                .is_some_and(|revision| {
-                    binding_covers_source_revision(occurrence, revision) == Ok(true)
-                })
-        })
-}
-
 pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
@@ -1146,6 +1164,7 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     let RefreshPlanningFacts {
         iceberg_target,
         mv_definition,
+        current_binding,
         base_refs,
         target_binding,
         target_observation,
@@ -1153,10 +1172,10 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     } = facts;
     // The resolved bases ARE D's occurrences, in D's own order; the retired
     // contract base set that used to be compared here no longer exists.
-    let occurrences = definition_occurrences_for_base_refs(mv_definition, base_refs)
+    let occurrences = definition_occurrences_for_base_refs(current_binding, base_refs)
         .map_err(RefreshError::from)?;
     let base_occurrences =
-        base_relation_occurrences(mv_definition, base_refs).map_err(RefreshError::from)?;
+        base_relation_occurrences(current_binding, base_refs).map_err(RefreshError::from)?;
 
     let mut current_snapshots = BTreeMap::new();
     let mut current_table_object_ids = BTreeMap::new();
@@ -1171,6 +1190,7 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
         validate_union_projection_schema_contract_for_base(
             iceberg_target,
             mv_definition,
+            current_binding,
             branch_count,
             occurrence,
             &base_observation,
@@ -1289,7 +1309,7 @@ pub(crate) async fn plan_iceberg_union_projection_mv_refresh(
     log_planned_iceberg_mv_affected_partitions(iceberg_target, &affected_partitions);
     Ok(RefreshPlan {
         contract: RefreshPlanContract {
-            mv_id: Some(mv_definition.mv_id),
+            identity: mv_definition.identity(),
             target,
             storage_engine: MvStorageEngine::Iceberg,
             decision: decision.refresh,
@@ -1316,6 +1336,7 @@ pub(crate) async fn plan_iceberg_all_bases_aggregate_mv_refresh(
     let RefreshPlanningFacts {
         iceberg_target,
         mv_definition,
+        current_binding,
         base_refs,
         target_binding,
         target_observation,
@@ -1328,7 +1349,7 @@ pub(crate) async fn plan_iceberg_all_bases_aggregate_mv_refresh(
     let is_branch_union = matches!(caps.identity, RefreshIdentity::BranchScoped(_));
     let is_composed_join_aggregate =
         !is_branch_union && !from_clause_is_fan_in_union(canonical_select_query);
-    let occurrences = definition_occurrences_for_base_refs(mv_definition, base_refs)
+    let occurrences = definition_occurrences_for_base_refs(current_binding, base_refs)
         .map_err(RefreshError::from)?;
     if is_branch_union {
         let branch_count = union_branch_count(canonical_select_query) as usize;
@@ -1351,7 +1372,7 @@ pub(crate) async fn plan_iceberg_all_bases_aggregate_mv_refresh(
             .map_err(RefreshError::from)?;
     }
     let base_occurrences =
-        base_relation_occurrences(mv_definition, base_refs).map_err(RefreshError::from)?;
+        base_relation_occurrences(current_binding, base_refs).map_err(RefreshError::from)?;
     let mut current_snapshots = BTreeMap::new();
     let mut snapshot_pins = BTreeMap::new();
     for (occurrence, base) in occurrences.iter().copied().zip(&base_occurrences) {
@@ -1482,6 +1503,7 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
     let RefreshPlanningFacts {
         iceberg_target,
         mv_definition,
+        current_binding,
         base_refs,
         target_binding,
         target_observation,
@@ -1508,6 +1530,7 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
                     RefreshPlanningFacts {
                         iceberg_target,
                         mv_definition,
+                        current_binding,
                         base_refs,
                         target_binding,
                         target_observation,
@@ -1528,15 +1551,15 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
                     "iceberg aggregate materialized view refresh requires exactly one base table reference",
                 ));
             };
-            let occurrences = definition_occurrences_for_base_refs(mv_definition, base_refs)
+            let occurrences = definition_occurrences_for_base_refs(current_binding, base_refs)
                 .map_err(RefreshError::from)?;
             let [occurrence] = occurrences.as_slice() else {
                 return Err(RefreshError::user(
                     "iceberg aggregate materialized view refresh requires exactly one D relation occurrence",
                 ));
             };
-            let base_occurrences =
-                base_relation_occurrences(mv_definition, base_refs).map_err(RefreshError::from)?;
+            let base_occurrences = base_relation_occurrences(current_binding, base_refs)
+                .map_err(RefreshError::from)?;
             let [base_occurrence] = base_occurrences.as_slice() else {
                 return Err(RefreshError::user(
                     "iceberg aggregate materialized view refresh requires exactly one base relation occurrence",
@@ -1549,6 +1572,7 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
             let base_observation = io.schema(source, base_ref, connector_context).await?;
             let renames = validate_schema_contract(
                 mv_definition,
+                current_binding,
                 occurrence,
                 &base_observation,
                 target_observation,
@@ -1619,10 +1643,10 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
             // The join-aggregate plan resolves left/right from D's own effective
             // SQL (FROM-side only); the join ON keys are never read by the plan
             // path.
-            let occurrences = definition_occurrences_for_base_refs(mv_definition, base_refs)
+            let occurrences = definition_occurrences_for_base_refs(current_binding, base_refs)
                 .map_err(RefreshError::from)?;
-            let base_occurrences =
-                base_relation_occurrences(mv_definition, base_refs).map_err(RefreshError::from)?;
+            let base_occurrences = base_relation_occurrences(current_binding, base_refs)
+                .map_err(RefreshError::from)?;
             let (left_occurrence, right_occurrence) = join_base_refs_for_definition(
                 mv_definition,
                 canonical_select_query,
@@ -1664,8 +1688,13 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
                     }
                 })
                 .collect::<Result<Vec<_>, RefreshError>>()?;
-            let renames = validate_join_schema_contract(mv_definition, &bases, target_observation)
-                .map_err(RefreshError::from)?;
+            let renames = validate_join_schema_contract(
+                mv_definition,
+                current_binding,
+                &bases,
+                target_observation,
+            )
+            .map_err(RefreshError::from)?;
             require_no_occurrence_rebind(&renames).map_err(RefreshError::from)?;
 
             let mut snapshot_pins = BTreeMap::new();
@@ -1767,12 +1796,14 @@ pub(crate) async fn plan_iceberg_aggregate_mv_refresh(
 /// context have been captured, including decisions that would reuse its data
 /// without executing a new query.
 fn validate_published_refresh_aggregate_contracts(
-    projection: &StoredKeyedMvProjection,
+    functions: &novarocks_functions::EngineFunctionCatalog,
+    projection: &MvKeyedDocumentProjection,
     full: bool,
 ) -> Result<(), RefreshError> {
-    if projection.facts.publication().is_some() && !full {
+    if projection.publication().is_some() && !full {
         novarocks_mv::persistence::aggregate_bindings::validate_published_aggregate_contracts(
-            projection.facts.interpretation(),
+            projection.interpretation(),
+            functions,
         )
         .map_err(RefreshError::user)?;
     }
@@ -1784,16 +1815,17 @@ fn validate_published_refresh_aggregate_contracts(
 pub(crate) async fn captured_refresh_decision_original(
     io: &MvRefreshPreparationIo,
     source: &IcebergMvCorePorts,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
+    current_binding: &BindingDocument,
     bindings: &novarocks_mv::persistence::runtime_bindings::MvRuntimeBindings,
     baseline: &RefreshStateBaseline,
     query: &novarocks_sql_parser::ast::Query,
     full: bool,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<ExecutableRefreshDecision, RefreshError> {
-    validate_published_refresh_aggregate_contracts(projection, full)?;
-    let refs = definition_base_refs(projection)?;
-    let bases = base_relation_occurrences(projection, &refs)?;
+    validate_published_refresh_aggregate_contracts(source.function_catalog(), projection, full)?;
+    let refs = definition_base_refs(current_binding)?;
+    let bases = base_relation_occurrences(current_binding, &refs)?;
     let previous =
         previous_refresh_locators(io, baseline, source.connector_control(), context).await?;
     let mut current = BTreeMap::new();
@@ -1806,9 +1838,9 @@ pub(crate) async fn captured_refresh_decision_original(
         );
     }
     let caps = RefreshCapabilities::from_canonical_facts(
-        projection.facts.interpretation(),
+        projection.interpretation(),
         bindings,
-        projection.facts.binding().occurrences.len(),
+        current_binding.occurrences.len(),
         definition_has_join(query),
     )?;
     let statuses = base_snapshot_statuses_for_plan(&bases, &previous.snapshots, &current);
@@ -1853,7 +1885,7 @@ pub(crate) async fn plan_aggregate_mv_affected_partitions(
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base: &RefreshBaseRelationOccurrence,
     state_baseline: &RefreshStateBaseline,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     target_partition: &mv_schema::MvPartitionContract,
     mode: RefreshMode,
     previous_snapshot_id: Option<i64>,
@@ -1904,7 +1936,7 @@ async fn plan_prepared_base_partitions(
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
     base: &RefreshBaseRelationOccurrence,
     baseline: &RefreshStateBaseline,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     target_partition: &mv_schema::MvPartitionContract,
     previous: i64,
     current: i64,
@@ -1953,7 +1985,7 @@ async fn plan_multi_base_affected_partitions_original(
     source: &IcebergMvCorePorts,
     baseline: &RefreshStateBaseline,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
-    projection: &StoredKeyedMvProjection,
+    projection: &MvKeyedDocumentProjection,
     target_partition: &mv_schema::MvPartitionContract,
     mode: RefreshMode,
     window: OccurrenceSnapshotWindow<'_>,
@@ -2015,7 +2047,7 @@ async fn plan_multi_base_affected_partitions_original(
 pub(crate) async fn validate_target_snapshot_original(
     io: &MvRefreshPreparationIo,
     target: &IcebergMvTarget,
-    definition: &StoredKeyedMvProjection,
+    definition: &MvKeyedDocumentProjection,
     binding: &crate::mv::domain::refresh::target_binding::MvTargetBinding,
     context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<(), RefreshError> {
@@ -2023,7 +2055,7 @@ pub(crate) async fn validate_target_snapshot_original(
     let request = crate::mv::domain::staged_create::keyed_request(
         &documents,
         binding.identity().clone(),
-        definition.facts.source_revision().target_object_id.clone(),
+        definition.source_revision().target_object_id.clone(),
         context.clone(),
     );
     let public = binding
@@ -2050,15 +2082,11 @@ mod partition_planning_tests {
     };
     use crate::wake::StatusIntakeWake;
     use mv_schema::{MvPartitionContract, MvPartitionFieldContract, MvPartitionTransformContract};
-    use novarocks_connector_api::connector::{
-        ConnectorControlResolver, ConnectorRequestContext, ConnectorStopOwner,
-    };
+    use novarocks_connector_api::connector::{ConnectorControlResolver, ConnectorRequestContext};
+    use novarocks_query::cancellation::deadlines::StatementService;
     use novarocks_query::{cancellation::QueryCancellationView, cpu::CoordinatorCpuExecutorConfig};
-    use novarocks_state_store::{
-        StateStoreExecutionContext, StateStoreExecutionFailure, StateStoreExecutionRequests,
-        StateStoreReadExecution,
-    };
-    use novarocks_workload_control::{WorkClass, WorkRequest, WorkloadConfig, WorkloadControl};
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_resource_api::stop::StopSource;
     use std::{
         future::{Future, poll_fn},
         num::NonZeroUsize,
@@ -2066,21 +2094,6 @@ mod partition_planning_tests {
         time::{Duration, Instant},
     };
 
-    struct NoRepositoryIo;
-    impl StateStoreReadExecution for NoRepositoryIo {
-        fn read_transaction_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("unchanged bases must not request repository I/O")
-        }
-    }
-    impl StateStoreExecutionRequests for NoRepositoryIo {
-        fn write_operation_context(
-            &self,
-        ) -> Result<StateStoreExecutionContext, StateStoreExecutionFailure> {
-            panic!("unchanged bases must not request a repository write")
-        }
-    }
     #[derive(Debug)]
     struct Wake;
     impl StatusIntakeWake for Wake {
@@ -2101,7 +2114,7 @@ mod partition_planning_tests {
         }
     }
 
-    /// The MV target's partitioning is the provider's own typed observation,
+    /// The MV target's partitioning is the connector's own typed observation,
     /// carried by the exact target binding. The retired schema contract used to
     /// keep a second copy; it is gone.
     fn identity_partition() -> MvPartitionContract {
@@ -2117,16 +2130,13 @@ mod partition_planning_tests {
         }
     }
 
-    fn projection() -> StoredKeyedMvProjection {
-        StoredKeyedMvProjection {
-            mv_id: 1,
-            facts: ProjectionFixture::new(
-                novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
-                Some(11),
-            )
-            .build()
-            .expect("fixture projection"),
-        }
+    fn projection() -> MvKeyedDocumentProjection {
+        ProjectionFixture::new(
+            novarocks_mv::product::MvTarget::from_parts(Some("ice"), "sales", "mv"),
+            Some(11),
+        )
+        .build()
+        .expect("fixture projection")
     }
 
     #[tokio::test(flavor = "current_thread")]
@@ -2152,12 +2162,14 @@ mod partition_planning_tests {
             (SqlMvRelationOccurrenceId::new(1), Some(22_i64)),
         ]);
 
-        let mut control = WorkloadControl::try_new_counted(WorkloadConfig {
-            query_concurrency_limit: 8,
-            ..WorkloadConfig::default()
-        })
-        .unwrap()
-        .owner;
+        let mut control = StatementService::new(
+            AdmissionConfig {
+                query_concurrency_limit: 8,
+                ..AdmissionConfig::default()
+            },
+            std::task::Waker::wake,
+        )
+        .unwrap();
 
         let mut cpu = InternalResultCpuOwner::try_new(
             CoordinatorCpuExecutorConfig::new(
@@ -2167,15 +2179,12 @@ mod partition_planning_tests {
             &mut control,
         )
         .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .root_admission()
-            .try_begin_root(WorkRequest::new(WorkClass::Management))
-            .unwrap();
-        let scope = root.owner.scope();
-        let io = MetadataIoAdmission::for_original_source(&root.owner, Vec::new()).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let scope = root.statement.clone();
+        let io = MetadataIoAdmission::for_original_source(&root.statement, Vec::new()).unwrap();
         component_watchdog(poll_fn(|cx| {
-            if io.poll_progress(&root.owner, cx).unwrap() {
+            if io.poll_progress(&root.statement, cx).unwrap() {
                 Poll::Ready(())
             } else {
                 Poll::Pending
@@ -2184,31 +2193,30 @@ mod partition_planning_tests {
         .await;
         let capacity = io.root_capacity().unwrap();
         let window = capacity.try_window_alias().unwrap();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            4096,
-            64 * 1024,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
         .with_io_admission(io.clone());
-        let cancellation = QueryCancellationView::governed(scope.cancellation().unwrap(), None);
+        let cancellation = QueryCancellationView::governed(scope.cancellation(), None);
         let gate = Arc::new(MvRefreshPreparationIo::new(
             MvRefreshPreparationServices {
+                workers: novarocks_query::statement_workers::testkit::statement_workers(1),
+                view_owners: Default::default(),
                 cpu: cpu.runtime(),
                 scope: scope.clone(),
                 window: window.clone(),
                 cancellation,
                 runtime: tokio::runtime::Handle::current(),
                 wake: Arc::new(Wake),
-                requests: Arc::new(NoRepositoryIo),
             },
             io.original_result_scope(&context).unwrap(),
         ));
-        let source_revision = projection.facts.source_revision();
-        let instance = source_revision.target.instance_id.clone();
+        let source_revision = projection.source_revision();
+        let instance = source_revision.target.catalog_name.clone();
         let binding =
             novarocks_catalog::test_support::test_control_binding_for(instance.clone(), 8)
                 .with_catalog_properties(crate::mv::domain::test_admission::catalog_properties(
@@ -2216,14 +2224,8 @@ mod partition_planning_tests {
                 ))
                 .unwrap();
         let host = Arc::new(novarocks_catalog::ConnectorControlHost::new());
-        host.register(binding).unwrap();
+        novarocks_catalog::test_support::register_binding(&host, binding).unwrap();
         let planning = host.acquire_current(&instance).unwrap();
-        let (_product, repository) = crate::mv::domain::test_admission::keyed_product().await;
-        let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-            novarocks_mv::readiness::MvKeyedReadinessService::new(repository, Arc::default()),
-            tokio::runtime::Handle::current(),
-            Default::default(),
-        ));
         let ports = {
             let trc_catalog =
                 Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service());
@@ -2232,29 +2234,28 @@ mod partition_planning_tests {
                 novarocks_query::system_tables::SystemTableRegistry::try_new([])
                     .expect("sealed declaration fixture"),
             );
+            let sealed = crate::fixtures::functions::identity_only();
             IcebergMvCorePorts::new(
-                Arc::new(
-                    novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap(),
-                ),
+                Arc::new(sealed.metadata().clone()),
                 trc_catalog.clone(),
                 None,
                 trc_controls.clone(),
                 host.clone(),
-                readiness,
+                Default::default(),
                 Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
                 crate::application::test_constant_policy(),
                 Arc::new(novarocks_query::view::QueryViewService::new()),
                 trc_system_relations,
-                novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                sealed,
             )
         };
         // Equal numeric IDs cannot replace the original exact source/window preparation.
         let baseline = RefreshStateBaseline::SnapshotBacked {
             previous_sources: Vec::new(),
-            target_snapshot_id: projection.facts.publication_snapshot(),
+            target_snapshot_id: projection.publication_snapshot(),
             target_table_uuid: "unchanged-partition-target".to_string(),
             definition_fingerprint: mv_definition_fingerprint(
-                &projection.facts.definition().query.effective_sql,
+                &projection.definition().query.effective_sql,
             ),
         };
         let planned = {
@@ -2293,8 +2294,8 @@ mod partition_planning_tests {
         drop(capacity);
         drop(io);
         drop(scope);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         drop(control);
         cpu.shutdown_until(Instant::now() + Duration::from_secs(5))
             .await

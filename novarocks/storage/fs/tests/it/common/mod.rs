@@ -17,20 +17,25 @@
 
 #![allow(dead_code)]
 
+pub mod receipts;
+pub mod statistics_file;
+
 use std::fs::File;
-use std::num::NonZeroUsize;
+use std::num::{NonZeroU64, NonZeroUsize};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 use arrow::array::{ArrayRef, Int32Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_types::StorageAccessDomainId;
+use novarocks_connector_types::{
+    Bound, ConnectorValue, Domain, Range, StorageAccessDomainId, ValueSet,
+};
 use novarocks_fs::{
-    BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCancellation, FileFormat,
-    FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
-    FileReadContext, FileReadRange, FileReadRequest, FileResult, FileU64Future, FsAccessResolver,
-    PhysicalPruning, ReaderSizing,
+    BoundFile, FileBatch, FileBatchReader, FileBytesFuture, FileCache, FileCacheScope,
+    FileCancellation, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime,
+    FileIoSpawner, FileProjection, FileReadContext, FileReadRange, FileReadRequest, FileResult,
+    FileU64Future, FsAccessResolver, ParquetLeafPredicate, ReaderSizing,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
@@ -77,11 +82,24 @@ impl FileIoRuntime for TestIo {
 impl FileIoSpawner for TestIo {
     #[expect(
         clippy::disallowed_methods,
-        reason = "Integration-test I/O carrier owns its original FileIoJob; see ADR-0218."
+        reason = "Integration-test I/O carrier owns its original FileIoJob; see ADR-0414."
     )]
     fn spawn(&self, task: FileIoFuture) -> FileResult<FileIoJob> {
         Ok(FileIoJob::new(self.runtime.spawn(task)))
     }
+}
+
+pub fn file_cache(capacity: u64) -> Arc<FileCache> {
+    struct InlineScope;
+    impl FileCacheScope for InlineScope {
+        fn run(&self, step: &mut dyn FnMut()) {
+            step();
+        }
+    }
+    FileCache::new(
+        NonZeroU64::new(capacity).expect("positive capacity"),
+        Arc::new(InlineScope),
+    )
 }
 
 pub struct Fixture {
@@ -106,8 +124,16 @@ impl Fixture {
     }
 
     pub(super) fn from_path(directory: TempDir, path: std::path::PathBuf) -> Self {
+        Self::from_path_with_resolver(directory, path, &FsAccessResolver::new())
+    }
+
+    pub(super) fn from_path_with_resolver(
+        directory: TempDir,
+        path: std::path::PathBuf,
+        resolver: &FsAccessResolver,
+    ) -> Self {
         let file_size = std::fs::metadata(&path).expect("file metadata").len();
-        let access = FsAccessResolver::new()
+        let access = resolver
             .resolve_location(
                 StorageAccessDomainId::from_bytes([1; 32]),
                 path.to_string_lossy(),
@@ -145,8 +171,8 @@ impl Fixture {
                 max_read_rows: NonZeroUsize::new(max_rows).expect("positive rows"),
                 max_read_bytes: max_bytes,
             },
-            predicates: Vec::new(),
-            pruning: PhysicalPruning::default(),
+            predicates: Arc::new([]),
+            row_groups: None,
             options: Default::default(),
             cache: None,
             prepared_input: None,
@@ -160,6 +186,43 @@ impl Fixture {
             },
         }
     }
+}
+
+/// The rows of `leaf` between two inclusive ends, NULL excluded.
+pub fn between(
+    leaf: usize,
+    low: Option<ConnectorValue>,
+    high: Option<ConnectorValue>,
+) -> ParquetLeafPredicate {
+    let end = |value: Option<ConnectorValue>| value.map_or(Bound::Unbounded, Bound::Inclusive);
+    segments(leaf, [(end(low), end(high))], false)
+}
+
+/// The rows of `leaf` in any of `ends`, and its NULLs when asked for.
+pub fn segments(
+    leaf: usize,
+    ends: impl IntoIterator<Item = (Bound, Bound)>,
+    null_allowed: bool,
+) -> ParquetLeafPredicate {
+    let ends = ends.into_iter().collect::<Vec<_>>();
+    let value_type = ends
+        .iter()
+        .flat_map(|(low, high)| [low.value(), high.value()])
+        .flatten()
+        .next()
+        .expect("a segment with at least one end")
+        .value_type();
+    let ranges = ends
+        .into_iter()
+        .map(|(low, high)| Range::try_new(value_type, low, high).expect("segment"))
+        .collect();
+    ParquetLeafPredicate::new(
+        leaf,
+        Domain::new(
+            ValueSet::of_ranges(value_type, ranges).expect("segments"),
+            null_allowed,
+        ),
+    )
 }
 
 pub fn collect(reader: &mut dyn FileBatchReader) -> FileResult<Vec<FileBatch>> {

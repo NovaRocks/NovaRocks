@@ -16,14 +16,14 @@
 // under the License.
 
 use super::*;
+use crate::physical_connector_binding_v2::{
+    ConnectorBindingProjectionLimits, decode_connector_bindings, encode_connector_bindings,
+};
 use crate::physical_connector_payload_v2::{
     ConnectorPayloadProjectionLimits, decode_connector_payloads, encode_connector_payloads,
 };
 use crate::physical_node_v2::NodeProjectionLimits;
 use crate::physical_properties_v2::PhysicalPropertyProjectionLimits;
-use crate::physical_provider_binding_v2::{
-    ProviderBindingProjectionLimits, decode_provider_bindings, encode_provider_bindings,
-};
 use crate::physical_public_source_schema_v2::{
     SourceSchemaFactsSource, decode_public_source_schemas_pure_in,
     encode_public_source_schemas_pure_in,
@@ -87,8 +87,8 @@ fn limits() -> ReadScanProjectionLimits {
         max_work: usize::MAX / 4,
     }
 }
-fn provider_limits() -> ProviderBindingProjectionLimits {
-    ProviderBindingProjectionLimits {
+fn connector_limits() -> ConnectorBindingProjectionLimits {
+    ConnectorBindingProjectionLimits {
         max_definitions: 1000,
         max_allocation_requests: 100_000,
         max_allocation_request_bytes: 64 << 20,
@@ -134,13 +134,8 @@ fn schema_limits() -> NodeProjectionLimits {
 fn source_attributes(original: &arrow::datatypes::Metadata) -> (HashMap<String, String>, usize) {
     // The fixture author creates this table in one explicit reserve. Its
     // source work proof includes actual copied String backing, not a floor.
-    let table = novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<
-        String,
-        String,
-    >(original.len())
-    .unwrap();
     let mut output = HashMap::with_capacity(original.len());
-    let mut invoice = table.request_bytes_upper_bound;
+    let mut invoice = original.len() * size_of::<(String, String)>();
     for (key, value) in original {
         let key = key.clone();
         let value = value.clone();
@@ -215,19 +210,16 @@ fn typed_public(
 }
 
 fn read(count: usize, metadata: bool, residual: bool) -> c::FrozenConnectorRead {
-    let provider = c::ConnectorProviderId::parse("iceberg").unwrap();
-    let instance = c::ConnectorInstanceId::try_from_canonical("lake").unwrap();
-    let catalog = c::CatalogHandle::new(instance.clone(), c::CatalogVersion::from_bytes([7; 32]));
-    let binding = c::ConnectorReadBinding::new(
-        c::ConnectorInstanceDescriptor {
-            provider_id: provider.clone(),
-            instance_id: instance,
-        },
-        catalog.clone(),
+    let connector = c::ConnectorName::parse("iceberg").unwrap();
+    let selected_catalog_name = c::CatalogName::try_from_canonical("lake").unwrap();
+    let catalog = c::CatalogHandle::new(
+        selected_catalog_name.clone(),
+        c::CatalogVersion::from_bytes([7; 32]),
     );
+    let binding = c::ConnectorReadBinding::new(catalog.clone(), connector.clone());
     let payload = |category| {
         c::ConnectorEncodedPayload::new(
-            c::ConnectorEnvelopeHeader::new(provider.clone(), catalog.clone(), category),
+            c::ConnectorEnvelopeHeader::new(connector.clone(), catalog.clone(), category),
             vec![9, 8, 7].into(),
         )
     };
@@ -358,7 +350,7 @@ fn with_encoded<T>(
     run: impl FnOnce(ReadScanEncodeContext<'_, '_, '_>) -> T,
 ) -> T {
     let r = read.scan().recipe();
-    let providers = [(u32::MAX, r.binding())];
+    let connectors = [(u32::MAX, r.binding())];
     let mut inputs = vec![(0, r.relation().table()), (u32::MAX, r.relation().view())];
     inputs.extend(
         r.columns()
@@ -367,7 +359,8 @@ fn with_encoded<T>(
             .map(|(i, p)| (i as u32 + 1, p)),
     );
     let bindings =
-        encode_provider_bindings(&providers, NAMESPACE_SOURCE, provider_limits(), control).unwrap();
+        encode_connector_bindings(&connectors, NAMESPACE_SOURCE, connector_limits(), control)
+            .unwrap();
     let payloads =
         encode_connector_payloads(&inputs, NAMESPACE_SOURCE, payload_limits(), control).unwrap();
     let public = read.public_facts();
@@ -448,7 +441,7 @@ fn with_encoded<T>(
 struct Raw {
     scans: Vec<w::FrozenReadScan>,
     expressions: Vec<w::ConnectorExpressionDefinition>,
-    providers: Vec<w::ProviderBindingDefinition>,
+    connectors: Vec<w::ConnectorBindingDefinition>,
     payloads: Vec<w::ConnectorPayloadDefinition>,
     schemas: Vec<w::SchemaDefinition>,
     types: novarocks_proto::physical_type_v2::TypeTable,
@@ -469,6 +462,7 @@ fn raw(read: &c::FrozenConnectorRead) -> Raw {
             &[ReadScanSource {
                 node: NodeId::new(u32::MAX),
                 read,
+                relation: read.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &ids,
@@ -486,7 +480,7 @@ fn raw(read: &c::FrozenConnectorRead) -> Raw {
         Raw {
             scans: s,
             expressions: e,
-            providers: context.bindings.as_wire().to_vec(),
+            connectors: context.bindings.as_wire().to_vec(),
             payloads: context.payloads.as_wire().to_vec(),
             schemas: context.schemas.as_wire().to_vec(),
             types: context.schemas.types().as_wire().clone(),
@@ -512,7 +506,7 @@ type DecodedRead = Result<
 fn encode_run(
     read: &c::FrozenConnectorRead,
     ids: &[u32],
-    l: ReadScanProjectionLimits,
+    l: impl Into<Option<ReadScanProjectionLimits>>,
     stop: Option<(usize, CompileControlError)>,
 ) -> (EncodedRead, Vec<u32>) {
     let c = Control::default();
@@ -524,6 +518,7 @@ fn encode_run(
             &[ReadScanSource {
                 node: NodeId::new(u32::MAX),
                 read,
+                relation: read.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: ids,
@@ -543,15 +538,15 @@ fn encode_run(
 }
 fn decode_run(
     raw: &Raw,
-    l: ReadScanProjectionLimits,
+    l: impl Into<Option<ReadScanProjectionLimits>>,
     stop: Option<(usize, CompileControlError)>,
 ) -> (DecodedRead, Vec<u32>) {
     let c = Control::default();
     let original: &dyn PureCompileControl = &c;
-    let bindings = decode_provider_bindings(
-        &raw.providers,
+    let bindings = decode_connector_bindings(
+        &raw.connectors,
         NAMESPACE_SOURCE,
-        provider_limits(),
+        connector_limits(),
         original,
     )
     .unwrap();
@@ -617,7 +612,7 @@ fn complete_data_and_metadata_scans_have_independent_sparse_wire_oracles() {
         let scan = &raw.scans[0];
         assert_eq!(scan.node_id, Some(u32::MAX));
         let r = scan.recipe.as_ref().unwrap();
-        assert_eq!(r.provider_binding_id, Some(u32::MAX));
+        assert_eq!(r.connector_binding_id, Some(u32::MAX));
         assert_eq!(r.kind, if metadata { 4 } else { 1 });
         assert_eq!(r.table_payload_id, Some(0));
         assert_eq!(r.view_payload_id, Some(u32::MAX));
@@ -638,8 +633,9 @@ fn complete_data_and_metadata_scans_have_independent_sparse_wire_oracles() {
                 .collect::<Vec<_>>(),
             [Some(0), Some(u32::MAX)]
         );
-        let Some(w::scan_tuple_domain::Kind::Columns(columns)) =
-            &f.enforced_predicate.as_ref().unwrap().kind
+        let Some(w::scan_predicate::Kind::Full(w::ScanTupleDomain {
+            kind: Some(w::scan_tuple_domain::Kind::Columns(columns)),
+        })) = &f.enforced.as_ref().unwrap().kind
         else {
             panic!("typed column predicate")
         };
@@ -661,8 +657,10 @@ fn complete_data_and_metadata_scans_have_independent_sparse_wire_oracles() {
             cv::BoundKind::Unbounded as i32
         );
         assert!(matches!(
-            f.unenforced_predicate.as_ref().unwrap().kind,
-            Some(w::scan_tuple_domain::Kind::None(_))
+            f.unenforced.as_ref().unwrap().kind,
+            Some(w::scan_predicate::Kind::Full(w::ScanTupleDomain {
+                kind: Some(w::scan_tuple_domain::Kind::None(_)),
+            }))
         ));
         assert_eq!(
             raw.expressions.iter().map(|d| d.id).collect::<Vec<_>>(),
@@ -755,7 +753,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
     let original = read(1, false, false);
     let recipe = original.scan().recipe().clone();
     let expression = c::ConnectorExpression::Call {
-        function: c::ConnectorFunctionName::try_new("$opaque_provider_test").unwrap(),
+        function: c::ConnectorFunctionName::try_new("$opaque_connector_test").unwrap(),
         value_type: c::ConnectorValueType::Boolean,
         arguments: vec![
             c::ConnectorExpression::FieldDereference {
@@ -833,6 +831,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
             &[ReadScanSource {
                 node: NodeId::new(0),
                 read: &read,
+                relation: read.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &ids,
@@ -850,7 +849,7 @@ fn residual_field_variable_value_and_typed_null_use_the_original_algebra() {
         Raw {
             scans,
             expressions,
-            providers: context.bindings.as_wire().to_vec(),
+            connectors: context.bindings.as_wire().to_vec(),
             payloads: context.payloads.as_wire().to_vec(),
             schemas: context.schemas.as_wire().to_vec(),
             types: context.schemas.types().as_wire().clone(),
@@ -938,14 +937,16 @@ fn mandatory_presence_order_and_original_constructor_laws_fail_closed() {
     x.scans[0].public_facts.as_mut().unwrap().source_schema_id = None;
     cases.push(x);
     let mut x = raw.clone();
-    x.scans[0].recipe.as_mut().unwrap().provider_binding_id = Some(7);
+    x.scans[0].recipe.as_mut().unwrap().connector_binding_id = Some(7);
     cases.push(x);
     let mut x = raw.clone();
-    let Some(w::scan_tuple_domain::Kind::Columns(c)) = &mut x.scans[0]
+    let Some(w::scan_predicate::Kind::Full(w::ScanTupleDomain {
+        kind: Some(w::scan_tuple_domain::Kind::Columns(c)),
+    })) = &mut x.scans[0]
         .facts
         .as_mut()
         .unwrap()
-        .enforced_predicate
+        .enforced
         .as_mut()
         .unwrap()
         .kind
@@ -974,7 +975,7 @@ fn mandatory_presence_order_and_original_constructor_laws_fail_closed() {
         .selection_digest = vec![0; 32];
     assert!(matches!(
         decode_run(&wrong, limits(), None).0,
-        Err(E::Provider(_))
+        Err(E::Connector(_))
     ));
 }
 
@@ -992,6 +993,7 @@ fn exact_source_and_control_loans_are_not_equal_metadata_authority() {
             &[ReadScanSource {
                 node: NodeId::new(0),
                 read: &b,
+                relation: b.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &[0, 1, 2],
@@ -1012,6 +1014,7 @@ fn exact_source_and_control_loans_are_not_equal_metadata_authority() {
             &[ReadScanSource {
                 node: NodeId::new(0),
                 read: &a,
+                relation: a.scan().recipe().relation(),
                 schema_id: u32::MAX,
                 source_schema_id: 17,
                 expression_ids: &[0, 1, 2],
@@ -1098,6 +1101,24 @@ fn all_actual_success_and_ordinary_callbacks_keep_the_first_typed_cause() {
         .clear();
     prefixes(|stop| decode_run(&wrong, limits(), stop), false);
 }
+#[test]
+fn absent_read_scan_limits_preserve_the_wire_and_original_validation() {
+    let source = read(1, false, true);
+    let ids = &[u32::MAX, 0, 17];
+    let encoded = encode_run(&source, ids, None, None).0.unwrap();
+    let explicit = encode_run(&source, ids, limits(), None).0.unwrap();
+    assert_eq!(encoded, explicit);
+    let mut input = raw(&source);
+    assert_eq!(encoded.0, input.scans);
+    assert_eq!(encoded.1, input.expressions);
+    let (scans, facts) = decode_run(&input, None, None).0.unwrap();
+    assert_eq!(scans.len(), 1);
+    assert_eq!(scans[0].0, NodeId::new(u32::MAX));
+    assert_eq!(facts, decode_run(&input, limits(), None).0.unwrap().1);
+    input.scans[0].node_id = None;
+    ordinary(decode_run(&input, None, None).0);
+}
+
 #[test]
 fn actual_seven_axis_invoices_refuse_underbounds_without_publication() {
     let read = read(1, false, true);
@@ -1194,6 +1215,7 @@ fn actual_seven_axis_invoices_refuse_underbounds_without_publication() {
                         &[ReadScanSource {
                             node: NodeId::new(0),
                             read: &read,
+                            relation: read.scan().recipe().relation(),
                             schema_id: u32::MAX,
                             source_schema_id: 17,
                             expression_ids: &[0, 1, 2]
@@ -1341,4 +1363,98 @@ fn read_public_execution_and_source_namespaces_accept_zero_ids_without_changing_
             if metadata { 12288 } else { 3 }
         );
     }
+}
+
+#[test]
+fn compact_scan_predicates_keep_ordinal_type_and_state_independently() {
+    use w::scan_predicate::Kind;
+    let original = read(2, false, true);
+    let mut packet = raw(&original);
+    let column = w::ScanColumnBinding {
+        column_ordinal: 0,
+        value_type: Some(codec::encode_value_type(c::ConnectorValueType::BigInt)),
+    };
+    for kind in [
+        Kind::All(Default::default()),
+        Kind::None(Default::default()),
+        Kind::Columns(w::ScanColumnBindings {
+            entries: vec![column],
+        }),
+    ] {
+        packet.scans[0].facts.as_mut().unwrap().unenforced =
+            Some(w::ScanPredicate { kind: Some(kind) });
+        let (scans, _) = decode_run(&packet, limits(), None).0.unwrap();
+        let scan = scans[0].1.scan();
+        assert!(scan.enforced_predicate().full_domain().is_some());
+        assert!(scan.unenforced_predicate().full_domain().is_none());
+        let encoded = raw(&scans[0].1);
+        assert_eq!(encoded.scans, packet.scans);
+    }
+    for entries in [
+        vec![],
+        vec![
+            w::ScanColumnBinding {
+                column_ordinal: 1,
+                ..column
+            },
+            column,
+        ],
+        vec![column, column],
+        vec![w::ScanColumnBinding {
+            column_ordinal: 2,
+            ..column
+        }],
+        vec![w::ScanColumnBinding {
+            value_type: None,
+            ..column
+        }],
+        vec![w::ScanColumnBinding {
+            value_type: Some(codec::encode_value_type(c::ConnectorValueType::Boolean)),
+            ..column
+        }],
+    ] {
+        packet.scans[0].facts.as_mut().unwrap().enforced = Some(w::ScanPredicate {
+            kind: Some(Kind::Columns(w::ScanColumnBindings { entries })),
+        });
+        ordinary(decode_run(&packet, limits(), None).0);
+    }
+    packet.scans[0].facts.as_mut().unwrap().enforced = Some(w::ScanPredicate::default());
+    ordinary(decode_run(&packet, limits(), None).0);
+    packet.scans[0].facts.as_mut().unwrap().enforced = None;
+    ordinary(decode_run(&packet, limits(), None).0);
+}
+
+#[test]
+fn binding_columns_observe_resource_limits_and_cancellation_on_both_paths() {
+    let mut packet = raw(&read(1, false, true));
+    let facts = packet.scans[0].facts.as_mut().unwrap();
+    facts.unenforced = facts.enforced.take();
+    facts.enforced = Some(w::ScanPredicate {
+        kind: Some(w::scan_predicate::Kind::Columns(w::ScanColumnBindings {
+            entries: vec![w::ScanColumnBinding {
+                column_ordinal: 0,
+                value_type: Some(codec::encode_value_type(c::ConnectorValueType::BigInt)),
+            }],
+        })),
+    });
+    let (scans, decoded) = decode_run(&packet, limits(), None).0.unwrap();
+    let read = &scans[0].1;
+    assert!(read.scan().enforced_predicate().full_domain().is_none());
+    assert!(read.scan().unenforced_predicate().full_domain().is_some());
+    let ids = &[u32::MAX, 0, 17];
+    let (encoded, _, sent) = encode_run(read, ids, limits(), None).0.unwrap();
+    assert_eq!(encoded, packet.scans);
+    let mut limit = limits();
+    limit.max_items = sent.item_count - 1;
+    assert!(matches!(
+        encode_run(read, ids, limit, None).0,
+        Err(E::Control(CompileControlError::ResourceExhausted))
+    ));
+    limit.max_items = decoded.item_count - 1;
+    assert!(matches!(
+        decode_run(&packet, limit, None).0,
+        Err(E::Control(CompileControlError::ResourceExhausted))
+    ));
+    prefixes(|stop| decode_run(&packet, limits(), stop), true);
+    prefixes(|stop| encode_run(read, ids, limits(), stop), true);
 }

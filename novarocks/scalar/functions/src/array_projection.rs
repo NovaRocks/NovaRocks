@@ -43,10 +43,7 @@ pub use failure::{
 };
 
 mod construction;
-pub use construction::{
-    ARROW_BUFFER_OWNER_METADATA_BOUND, ArrayProjectionOpaqueBound,
-    observe_array_normalization_construction,
-};
+pub use construction::{ArrayProjectionOpaqueBound, observe_array_normalization_construction};
 
 mod required_dictionary_nulls;
 mod typed_nulls;

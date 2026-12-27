@@ -160,12 +160,6 @@ impl StarRocksHttpTransport for StarRocksReqwestHttpTransport {
                 "read StarRocks remote control response",
             )
         })?;
-        if bytes.len() > request.context.max_total_payload_bytes() {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "StarRocks remote control response exceeds payload budget",
-            ));
-        }
         Ok(Bytes::from(bytes.to_vec()))
     }
 }
@@ -516,9 +510,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            4096,
-            4096,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")

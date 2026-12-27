@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned commit facts and staged-file metadata.
+//! Connector-owned commit facts and staged-file metadata.
 
 use std::collections::HashMap;
 
@@ -31,7 +31,7 @@ pub enum CommitOpKind {
     Truncate,
 }
 
-/// Physical metadata for one staged Iceberg artifact. This stays provider
+/// Physical metadata for one staged Iceberg artifact. This stays connector
 /// private; Core transports terminal SPI receipts rather than this value.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WrittenFile {

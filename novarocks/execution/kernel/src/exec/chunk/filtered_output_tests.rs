@@ -22,10 +22,10 @@
 use super::*;
 use crate::exec::chunk::typed_fixture;
 use crate::exec::pipeline::operator::{InputConstructionFactory, InputConstructionOwner};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::tracked_state_allocator::expression_allocation_host;
-use crate::runtime::{
-    mem_tracker::MemTracker, runtime_state::RuntimeErrorState, task::ExecutionFailureCause,
-};
+use crate::runtime::{runtime_state::RuntimeErrorState, task::ExecutionFailureCause};
 use arrow::{
     array::{Int64Array, StringArray},
     datatypes::{DataType, Field, Schema},
@@ -67,7 +67,7 @@ impl KernelEvaluationControl for Control {
 
 struct Fixture {
     input: Option<Chunk>,
-    tracker: Arc<MemTracker>,
+    tracker: Arc<LayoutProbe>,
     host: Arc<dyn AggregateStateAllocator>,
     _factory: Arc<dyn InputConstructionFactory>,
     construction: Box<dyn InputConstructionOwner>,
@@ -107,12 +107,12 @@ impl Fixture {
                 FunctionValueType::new(DataType::Int64, true),
             ],
         );
-        let tracker = MemTracker::new_root("ordered-filter-actual-creator");
+        let tracker = LayoutProbe::new("ordered-filter-actual-creator");
         if let Some(limit) = limit {
-            tracker.install_limit_once(limit).unwrap();
+            tracker.reject_above(limit);
         }
         if attach {
-            input.try_transfer_to(&tracker).unwrap();
+            input.attach_test_source(&tracker);
         }
         let source_stock = tracker.current();
         let factory = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -181,9 +181,7 @@ fn ordered_filter_creator_all_true_keeps_original_and_all_false_publishes_nothin
     // The actual source/creator are already admitted. This same host permits
     // the original prefix, but cannot admit a mixed-filter public-work lease.
     let prefix = i64::try_from(source_custody_prefix_facts().requests().bytes()).unwrap();
-    tracker
-        .install_limit_once(before.checked_add(prefix).unwrap())
-        .unwrap();
+    tracker.reject_above(before.checked_add(prefix).unwrap());
     let output = fixture
         .apply(&BooleanArray::from(vec![true; 5]), &Control::running())
         .unwrap()
@@ -205,9 +203,7 @@ fn ordered_filter_creator_all_true_keeps_original_and_all_false_publishes_nothin
     let mut fixture = Fixture::new(true, None);
     let tracker = fixture.tracker.clone();
     let original = Arc::downgrade(&fixture.input.as_ref().unwrap().columns()[0]);
-    tracker
-        .install_limit_once(tracker.current().checked_add(prefix).unwrap())
-        .unwrap();
+    tracker.reject_above(tracker.current().checked_add(prefix).unwrap());
     let mask = BooleanArray::from(vec![Some(false), None, Some(false), None, Some(false)]);
     assert!(fixture.apply(&mask, &Control::running()).unwrap().is_none());
     assert!(original.upgrade().is_none());
@@ -232,7 +228,7 @@ fn ordered_filter_creator_mixed_nulls_and_last_value_or_null_buffer_keep_actual_
         assert_mixed_rows(&output);
         assert!(Arc::ptr_eq(&schema, &output.chunk_schema_ref()));
         assert_eq!(output.source_authority().owner_identity(), authority);
-        assert!(output.memory_lease().is_none());
+
         assert!(output.take_memory_lease().is_none());
         assert_eq!(output.source_authority().owner_identity(), authority);
         let data = output.columns()[0].to_data();
@@ -312,7 +308,7 @@ fn ordered_filter_creator_refuses_a_real_positive_tracker_limit_without_leaking_
     let before = tracker.current();
     assert!(before > 0);
     let limit = before.checked_add(1).unwrap();
-    tracker.install_limit_once(limit).unwrap();
+    tracker.reject_above(limit);
     let error = fixture
         .apply(&mixed_mask(), &Control::running())
         .unwrap_err();
@@ -330,34 +326,34 @@ fn ordered_filter_creator_refuses_a_real_positive_tracker_limit_without_leaking_
 }
 
 #[test]
-fn ordered_filter_creator_provider_token_survives_the_last_cross_thread_buffer() {
-    use crate::exec::pipeline::async_writer::tests::provider_chunk_with_original_token;
+fn ordered_filter_creator_connector_token_survives_the_last_cross_thread_buffer() {
+    use crate::exec::pipeline::async_writer::tests::connector_chunk_with_original_token;
 
     let mut fixture = Fixture::new(false, Some(64 << 20));
     let tracker = fixture.tracker.clone();
-    let provider_tracker = MemTracker::new_root("ordered-filter-original-provider");
-    provider_tracker.install_limit_once(64 << 20).unwrap();
+    let connector_tracker = LayoutProbe::new("ordered-filter-original-connector");
+    connector_tracker.reject_above(64 << 20);
     let original_typed = fixture.input.take().unwrap();
-    let (provider, stock) = provider_chunk_with_original_token(
+    let (connector, stock) = connector_chunk_with_original_token(
         original_typed.record_batch().clone(),
-        &provider_tracker,
+        &connector_tracker,
     );
-    let authority = provider.source_authority().owner_identity();
+    let authority = connector.source_authority().owner_identity();
     assert!(authority.0.is_none() && authority.1.is_some());
-    // The exact provider arrays enter through the real typed constructor under
+    // The exact connector arrays enter through the real typed constructor under
     // these independent explicit declarations. Sharing the original token is
     // separate from schema/type construction; no lease is taken or reminted.
     let mut typed = typed_fixture::chunk(
-        provider.record_batch().clone(),
+        connector.record_batch().clone(),
         &[SlotId::new(3), SlotId::new(8)],
         &[
             FunctionValueType::new(DataType::Utf8, true),
             FunctionValueType::new(DataType::Int64, true),
         ],
     );
-    typed.retain_source_buffer_funding(&provider);
+    typed.retain_source_buffer_funding(&connector);
     assert_eq!(typed.source_authority().owner_identity(), authority);
-    drop(provider);
+    drop(connector);
     drop(original_typed);
     fixture.construction = fixture
         ._factory
@@ -379,11 +375,11 @@ fn ordered_filter_creator_provider_token_survives_the_last_cross_thread_buffer()
     drop(output);
     drop(fixture);
     assert!(original.upgrade().is_some());
-    assert_eq!(provider_tracker.current(), i64::try_from(stock).unwrap());
+    assert_eq!(connector_tracker.current(), i64::try_from(stock).unwrap());
     assert_eq!(
-        provider_tracker.allocated(),
+        connector_tracker.allocated(),
         i64::try_from(stock).unwrap(),
-        "the original provider stock was never charged a second time"
+        "the original connector stock was never charged a second time"
     );
     assert!(
         tracker.current() > 0,
@@ -396,7 +392,7 @@ fn ordered_filter_creator_provider_token_survives_the_last_cross_thread_buffer()
     })
     .join()
     .unwrap();
-    assert_eq!(provider_tracker.current(), 0);
+    assert_eq!(connector_tracker.current(), 0);
     assert_eq!(tracker.current(), 0);
 }
 
@@ -436,7 +432,7 @@ fn ordered_filter_creator_zero_delta_keeps_a_real_cold_extent_for_a_declared_pro
     assert!(output.columns().is_empty());
     assert!(output.chunk_schema().is_typed());
     assert_eq!(output.source_authority().owner_identity(), authority);
-    assert!(output.memory_lease().is_none());
+
     assert!(output.take_memory_lease().is_none());
     assert_eq!(output.source_authority().owner_identity(), authority);
     drop(input);

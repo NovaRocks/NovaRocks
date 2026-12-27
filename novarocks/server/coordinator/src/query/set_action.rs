@@ -19,8 +19,8 @@
 //! the live-state visibility cut. Its stable tail retains the real CPU exit.
 
 use super::{
-    CoordinatorQuerySession, QueryCancellationView, QueryServiceError, SessionSqlState,
-    StatementResult, governed_cancellation_error, internal_error, poisoned_state,
+    CoordinatorQuerySession, QueryServiceError, SessionSqlState, StatementResult,
+    governed_cancellation_error, internal_error, poisoned_state,
 };
 use crate::query::compiler::CoordinatorQueryCompiler;
 use crate::query::session_property_computation::{
@@ -31,13 +31,14 @@ use crate::query_execution::completion_facts::CoordinatorPlanningCpuSource;
 use crate::query_execution::planning::sql_cancellation_observation;
 use crate::query_execution::required_constant_eval::RequiredConstantInterpreter;
 use novarocks_query::api::StatementBackendHealthFailure;
+use novarocks_query::session_control::ResidualDisposition;
 use novarocks_query::session_control::{
     GovernedActionContext, GovernedQueryStatementOwner, GovernedStatementAction,
     GovernedStatementResidual, GovernedStatementVisibilitySealOutcome, StatementActionValue,
 };
 use novarocks_query::sql::session::registry::SessionPropertyRegistry;
+use novarocks_query::statement_error::StatementError;
 use novarocks_sql::compiler::SqlCompileControl;
-use novarocks_workload_control::WorkError;
 use std::{
     future::Future,
     pin::Pin,
@@ -66,13 +67,42 @@ struct SetTail {
     health: Option<StatementBackendHealthFailure>,
 }
 impl SetTail {
+    #[cfg(test)]
     fn start(&mut self, input: SessionPropertyCpuInput) {
+        self.start_checked(
+            input,
+            novarocks_access_control::StatementAccess {
+                subject: novarocks_access_control::AccessSubject::new("test", vec![]).unwrap(),
+                policy: Arc::new(novarocks_access_control_testkit::TestPolicy::default()),
+            },
+            novarocks_query::cancellation::QueryCancellationSource::new().view(),
+        );
+    }
+
+    fn start_checked(
+        &mut self,
+        input: SessionPropertyCpuInput,
+        access: novarocks_access_control::StatementAccess,
+        cancellation: novarocks_query::cancellation::QueryCancellationView,
+    ) {
         assert!(
             self.preparation.is_none() && self.prepared.is_none(),
             "one original SET CPU turn"
         );
         let cpu = Arc::clone(&self.planning_cpu);
-        self.preparation = Some(Box::pin(async move { cpu.session_properties(input).await }));
+        self.preparation = Some(Box::pin(async move {
+            let result = cpu.session_properties(input).await?;
+            if let Ok(prepared) = &result {
+                tokio::select! {
+                    biased;
+                    reason = cancellation.cancelled() => return Ok(Err(novarocks_query::session_outcome::cancellation_error(reason))),
+                    check = prepared.effects.check_access(&access) => if let Err(error) = check {
+                        return Ok(Err(error.into()));
+                    },
+                }
+            }
+            Ok(result)
+        }));
     }
 
     fn local_health_failure(&self) -> Option<StatementBackendHealthFailure> {
@@ -111,10 +141,13 @@ impl SetTail {
     }
 }
 impl GovernedStatementResidual for SetTail {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
@@ -122,11 +155,12 @@ impl GovernedStatementResidual for SetTail {
         if let Some(health) = self.local_health_failure() {
             return Poll::Ready(Err(health));
         }
-        closed.map(|()| Ok(()))
+        closed.map(|()| Ok(ResidualDisposition::Retired))
     }
 }
 
 struct SetStatementAction {
+    access: novarocks_access_control::StatementAccess,
     source: Arc<str>,
     mutation: Option<SessionPropertyMutation>,
     live: Arc<Mutex<SessionSqlState>>,
@@ -183,13 +217,20 @@ impl SetStatementAction {
                             owner.scope().clone(),
                             window,
                         );
-                        tail.start(input);
+                        tail.start_checked(input, self.access.clone(), owner.query_cancellation());
                     }
                 }
             }
         }
         // Ordinary business refusal and cancellation still receive the same
         // CPU turn and prove its original exit before returning any result.
+        if let Some(error) = self
+            .error
+            .as_ref()
+            .or_else(|| tail.prepared.as_ref().and_then(|v| v.as_ref().err()))
+        {
+            owner.query_cancellation().fail(error);
+        }
         if tail.poll_closed(cx).is_pending() {
             return Poll::Pending;
         }
@@ -253,7 +294,7 @@ impl GovernedStatementAction for SetStatementAction {
             if target.is_some() {
                 return Err(StatementBackendHealthFailure::actual_exit_unproven(
                     "SET residual receiver is occupied",
-                    Arc::new(WorkError::Conflict),
+                    Arc::new(StatementError::Conflict),
                 ));
             }
             *target = Some(self.tail.take().expect("the original whole-SET residual"));
@@ -303,12 +344,10 @@ impl CoordinatorQuerySession {
         statement: GovernedQueryStatementOwner,
         statement_time: novarocks_scalar_types::StatementTimeEnvironment,
     ) -> Result<StatementResult, QueryServiceError> {
-        let cancellation = QueryCancellationView::governed(
-            statement.cancellation().clone(),
-            statement.timeout_ms(),
-        );
+        let cancellation = statement.query_cancellation();
         let control = SqlCompileControl::new(deadline, sql_cancellation_observation(cancellation));
         let action = SetStatementAction {
+            access: self.access.clone(),
             source,
             mutation: Some(mutation),
             live: Arc::clone(&self.state),

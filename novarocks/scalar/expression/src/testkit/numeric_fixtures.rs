@@ -26,8 +26,7 @@ use crate::{
 use arrow::datatypes::{DataType, Field, Schema, SchemaRef, i256};
 use novarocks_constant_types::{ConstantPools, ConstantValidation, ConstantValue};
 use novarocks_expression_types::{
-    BoundExprSet, BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope,
-    UnitLimits, ValueId,
+    BoundExprSet, BoundExprSetBuilder, ExprId, ExprKind, ExprPort, RootOrdinal, RootScope, ValueId,
 };
 use novarocks_failure_types::{FailureClass, FailureProjection};
 use novarocks_functions::{CastOperation, FunctionArgument, PureEngineFunctionCatalog};
@@ -39,11 +38,6 @@ use novarocks_scalar_types::{
 };
 use std::{collections::BTreeMap, sync::Arc};
 
-fn catalogue() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
-        .as_ref()
-        .clone()
-}
 pub fn fixture_constant_policy() -> ConstantValidation {
     novarocks_constant_types::ConstantValidation::bounded(
         novarocks_constant_types::ConstantPolicy {
@@ -110,10 +104,7 @@ impl CompiledFixture {
 }
 
 fn unit_draft() -> BoundExprSetBuilder {
-    // Match the original frozen source PlanLimits::FROZEN expression depth.
-    BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 256,
-    })
+    BoundExprSetBuilder::new()
 }
 fn named_single_port(unit: &BoundExprSet, names: &[&str]) -> ScopeLayout {
     let [port] = unit.ports() else {
@@ -321,14 +312,21 @@ fn literal(
         .unwrap()
 }
 fn arithmetic(
+    functions: &PureEngineFunctionCatalog,
     builder: &mut BoundExprSetBuilder,
     pools: &mut ConstantPools,
     op: OperatorFunction,
     left: ExprId,
     right: ExprId,
 ) -> ExprId {
-    crate::testkit::claim_author::add_catalogue_predicate(builder, pools, op, vec![left, right])
-        .unwrap()
+    crate::testkit::claim_author::add_catalogue_predicate(
+        functions,
+        builder,
+        pools,
+        op,
+        vec![left, right],
+    )
+    .unwrap()
 }
 
 #[derive(Clone, Copy)]
@@ -381,6 +379,7 @@ fn result_literal(
 }
 
 pub fn cast_fixture(
+    functions: PureEngineFunctionCatalog,
     source_type: FunctionValueType,
     result_type: FunctionValueType,
     source: Source,
@@ -389,6 +388,7 @@ pub fn cast_fixture(
     allow: bool,
 ) -> Result<PreparedFixture, crate::CallAuthorError> {
     cast_fixture_in_mode(
+        functions,
         source_type,
         result_type,
         source,
@@ -399,6 +399,7 @@ pub fn cast_fixture(
 }
 
 pub fn cast_fixture_in_mode(
+    functions: PureEngineFunctionCatalog,
     source_type: FunctionValueType,
     result_type: FunctionValueType,
     source: Source,
@@ -407,7 +408,6 @@ pub fn cast_fixture_in_mode(
     allow: bool,
 ) -> Result<PreparedFixture, crate::CallAuthorError> {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue();
     let boolean = FunctionValueType::new(DataType::Boolean, true);
     let bound_type = FunctionValueType::new(DataType::Int64, true);
     let columns = [
@@ -581,6 +581,7 @@ pub fn cast_fixture_in_mode(
             &mut source_pools,
         );
         child = arithmetic(
+            &functions,
             &mut builder,
             &mut source_pools,
             OperatorFunction::Add,
@@ -747,6 +748,7 @@ pub fn cast_fixture_in_mode(
     .prepare()
 }
 pub fn compiled(
+    functions: PureEngineFunctionCatalog,
     source: FunctionValueType,
     result: FunctionValueType,
     mode: Source,
@@ -755,6 +757,7 @@ pub fn compiled(
     allow: bool,
 ) -> CompiledFixture {
     compiled_cast(
+        functions,
         source,
         result,
         mode,
@@ -765,6 +768,7 @@ pub fn compiled(
 }
 
 pub fn compiled_cast(
+    functions: PureEngineFunctionCatalog,
     source: FunctionValueType,
     result: FunctionValueType,
     mode: Source,
@@ -772,9 +776,16 @@ pub fn compiled_cast(
     cast_mode: novarocks_scalar_types::TrinoCastMode,
     allow: bool,
 ) -> CompiledFixture {
-    let fixture =
-        cast_fixture_in_mode(source.clone(), result.clone(), mode, wrap, cast_mode, allow)
-            .expect("cast fixture admitted by the call author");
+    let fixture = cast_fixture_in_mode(
+        functions,
+        source.clone(),
+        result.clone(),
+        mode,
+        wrap,
+        cast_mode,
+        allow,
+    )
+    .expect("cast fixture admitted by the call author");
     let source_unit = fixture
         .compile_unit(
             fixture.source_prefix.as_ref().unwrap(),
@@ -804,6 +815,7 @@ pub fn compiled_cast(
     program
 }
 pub fn build_program(
+    functions: PureEngineFunctionCatalog,
     op: OperatorFunction,
     left_carrier: DataType,
     right_carrier: DataType,
@@ -811,7 +823,6 @@ pub fn build_program(
     allow: bool,
 ) -> CompiledFixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue();
     let left_type = FunctionValueType::new(left_carrier, true);
     let right_type = FunctionValueType::new(right_carrier, true);
     let boolean = FunctionValueType::new(DataType::Boolean, true);
@@ -843,6 +854,7 @@ pub fn build_program(
     };
     let mut authors = BTreeMap::new();
     let computed = crate::testkit::claim_author::add_catalogue_infix_with_policy(
+        &functions,
         &mut builder,
         &source_pools,
         &mut authors,
@@ -862,6 +874,7 @@ pub fn build_program(
                 &mut source_pools,
             );
             arithmetic(
+                &functions,
                 &mut builder,
                 &mut source_pools,
                 OperatorFunction::Add,
@@ -991,6 +1004,7 @@ fn scalar_literal(ty: &FunctionValueType, value: i128) -> novarocks_functions::C
     }
 }
 pub fn typed_program(
+    functions: PureEngineFunctionCatalog,
     op: OperatorFunction,
     left_type: FunctionValueType,
     right_type: FunctionValueType,
@@ -1000,7 +1014,6 @@ pub fn typed_program(
     right_literal: Option<novarocks_functions::ConstantValue>,
 ) -> CompiledFixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue();
     let boolean = FunctionValueType::new(DataType::Boolean, true);
     let columns = [
         (ValueId::new(91), left_type.clone()),
@@ -1025,6 +1038,7 @@ pub fn typed_program(
     };
     let mut authors = BTreeMap::new();
     let computed = crate::testkit::claim_author::add_catalogue_infix_with_policy(
+        &functions,
         &mut builder,
         &source_pools,
         &mut authors,
@@ -1139,9 +1153,12 @@ pub fn typed_program(
     .compile(&HarnessControl)
     .unwrap()
 }
-pub fn inherited_round_fixture_with_target(allow: bool, target: DataType) -> CompiledFixture {
+pub fn inherited_round_fixture_with_target(
+    functions: PureEngineFunctionCatalog,
+    allow: bool,
+    target: DataType,
+) -> CompiledFixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue();
     let float = FunctionValueType::new(DataType::Float64, true);
     let decimal = FunctionValueType::new(DataType::Decimal128(38, 0), true);
     let inputs = [
@@ -1247,9 +1264,12 @@ pub enum NullSafeRight {
     Round,
 }
 
-pub fn nullsafe_program(ty: FunctionValueType, right_kind: NullSafeRight) -> CompiledFixture {
+pub fn nullsafe_program(
+    functions: PureEngineFunctionCatalog,
+    ty: FunctionValueType,
+    right_kind: NullSafeRight,
+) -> CompiledFixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = catalogue();
     let ids = [ValueId::new(903), ValueId::new(71)];
     for _ in ids {
         let value = checked_constants::null(&ty, fixture_constant_policy());
@@ -1298,6 +1318,7 @@ pub fn nullsafe_program(ty: FunctionValueType, right_kind: NullSafeRight) -> Com
         }
     };
     let expr = crate::testkit::claim_author::add_catalogue_predicate(
+        &functions,
         &mut builder,
         &mut source_pools,
         OperatorFunction::Identical,

@@ -18,7 +18,7 @@ mod substring {
     //! The actual SQL case with no-op folding retains the original emitted call and request authors.
     //! Prior PASS alone does not establish that a call survived real constant folding.
     use arrow::datatypes::DataType;
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
     use {
         novarocks_expression_types::ExprKind,
         novarocks_physical_plan::{FunctionArgumentType, StaticFunctionArgument},
@@ -37,7 +37,7 @@ mod substring {
             .split_once("-- query 2\n")
             .expect("next query block");
         let query = query.trim().strip_suffix(';').expect("terminated query");
-        let owner = sql_source(query, DataType::Int64);
+        let owner = sql_source_in(installed![Text], query, DataType::Int64);
         let mut count = 0;
         for fragment in owner.plan().fragments().values() {
             for (unit, node) in fragment
@@ -113,11 +113,77 @@ mod substring {
 mod canonical_calls {
     use arrow::datatypes::DataType;
     use novarocks_sql::compiler::{SqlCompileControl, check_pure_call_definitions_observed};
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
+    #[test]
+    fn temporal_template_source_admits_all_three_original_parameters_in_order() {
+        use novarocks_expression_types::ExprKind;
+        use novarocks_scalar_types::{
+            SemanticParameterRef as Ref, SemanticParameterValue as Param, StatementStartUtc,
+            StatementTimeEnvironment, TemporalLocale, TimeZoneKey,
+        };
+        use novarocks_sql::sql_mode::SqlSemanticSettings;
+        use novarocks_sql_testkit::sql_source_with_semantics_in;
+
+        let start = StatementStartUtc::try_new(1_704_067_200, 0).unwrap();
+        let zone = TimeZoneKey::parse("Europe/Paris").unwrap();
+        let locale = TemporalLocale::French;
+        let source = sql_source_with_semantics_in(
+            installed![Temporal, Conversion],
+            "SELECT parse_datetime(k, 'yyyy-MM-dd') FROM fixture",
+            DataType::Utf8,
+            SqlSemanticSettings::default().with_statement_time(StatementTimeEnvironment {
+                start,
+                zone,
+                locale,
+            }),
+        );
+        check_pure_call_definitions_observed(&source, &SqlCompileControl::unbounded()).unwrap();
+        assert_eq!(
+            source
+                .plan()
+                .parameters()
+                .entries()
+                .values()
+                .collect::<Vec<_>>(),
+            [
+                &Param::StatementStartUtc(start),
+                &Param::TimeZone(zone),
+                &Param::Locale(locale)
+            ]
+        );
+        let mut found = false;
+        for fragment in source.plan().fragments().values() {
+            for unit in fragment
+                .nodes()
+                .values()
+                .filter_map(|node| node.expressions.as_deref())
+            {
+                for (root, id) in unit.roots().iter().zip(unit.root_use_ids()) {
+                    let definition = unit.definition(root.definition).unwrap();
+                    if matches!(&definition.kind, ExprKind::FunctionCall { function, .. }
+                        if function.function_id.as_str() == "builtin.scalar/parse_datetime/v1")
+                    {
+                        assert_eq!(
+                            &*unit.claims()[id].effects.environment,
+                            [
+                                Ref::STATEMENT_START,
+                                Ref::STATEMENT_TIME_ZONE,
+                                Ref::STATEMENT_LOCALE
+                            ]
+                        );
+                        found = true;
+                    }
+                }
+            }
+        }
+        assert!(found, "expected a dynamic parse_datetime projection");
+    }
+
     #[test]
     fn e08s1_late_actual_source_same_journal_supported_canonical_calls_and_over_are_accepted() {
         {
-            let source = sql_source(
+            let source = sql_source_in(
+                installed![Text, Aggregate],
                 "SELECT reverse(CAST(k AS VARCHAR)), count(k) OVER () FROM fixture",
                 DataType::Int32,
             );
@@ -130,9 +196,10 @@ mod canonical_calls {
 fn deterministic_aggregate_filter_occurrences_share_the_original_update() {
     use arrow::datatypes::DataType;
     use novarocks_physical_plan::NodeKind;
-    use novarocks_sql_testkit::sql_source;
+    use novarocks_sql_testkit::sql_source_in;
 
-    let authored = sql_source(
+    let authored = sql_source_in(
+        installed![Value, Aggregate],
         "SELECT count(*) FILTER (WHERE k > 0) AS a,
                 count(*) FILTER (WHERE k > 0) AS b FROM fixture.source",
         DataType::Int64,

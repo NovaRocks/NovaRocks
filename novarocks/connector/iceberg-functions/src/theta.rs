@@ -136,7 +136,7 @@ pub(crate) fn theta_type_description(value: &DataType) -> novarocks_failure_type
 impl novarocks_failure_types::FailureProjection for IcebergThetaError {
     fn failure_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
-        // These are the provider's existing outer operational/refusal channels.
+        // These are the connector's existing outer operational/refusal channels.
         // No per-row data is promoted through this internal statistics aggregate.
         let (class, code) = match self {
             Self::UnsupportedInputType(_) => (FailureClass::Invariant, 200),
@@ -368,10 +368,6 @@ impl TypedAggregateFamily for IcebergThetaAggregateFamily {
             // retain the existing storage-byte policy as well.
             ValueLogicalType::Uuid | ValueLogicalType::LargeInt
                 if argument.data_type() == &DataType::FixedSizeBinary(16) => {}
-            // These source-declared opaque domains retain the original raw
-            // serialized-byte statistics policy, without interpreting them.
-            ValueLogicalType::Hll | ValueLogicalType::Bitmap
-                if argument.data_type() == &DataType::Binary => {}
             // Existing Iceberg VARIANT statistics hash the serialized raw
             // bytes. This preserves that source-authored domain without
             // parsing it or deriving identity from a LargeBinary carrier.
@@ -579,20 +575,24 @@ fn metadata_registration()
     )
 }
 
+/// Accepts any compact sketch the library can decode with the standard seed.
+/// Other engines may store one that is unordered or larger than NovaRocks writes.
 pub fn validate_compact_theta(bytes: &[u8]) -> Result<(), IcebergThetaError> {
-    decode_canonical_compact(bytes).map(|_| ())
+    decode_compact(bytes).map(|_| ())
 }
 
 pub fn estimate_compact_theta(bytes: &[u8]) -> Result<f64, IcebergThetaError> {
-    decode_canonical_compact(bytes).map(|sketch| sketch.estimate())
+    decode_compact(bytes).map(|sketch| sketch.estimate())
 }
 
+/// Merges stored sketches. The result is ordered and never exceeds
+/// [`ICEBERG_THETA_MAX_COMPACT_BYTES`], whatever the inputs were.
 pub fn union_compact_theta<'a>(
     bodies: impl IntoIterator<Item = &'a [u8]>,
 ) -> Result<Vec<u8>, IcebergThetaError> {
     let mut union = new_union()?;
     for body in bodies {
-        let compact = decode_canonical_compact(body)?;
+        let compact = decode_compact(body)?;
         union.update(&compact).map_err(|error| {
             IcebergThetaError::Sketch(format!("union Iceberg Theta body: {error}"))
         })?;
@@ -631,6 +631,12 @@ fn new_union() -> Result<ThetaUnion, IcebergThetaError> {
         .map_err(|error| IcebergThetaError::Sketch(format!("create Theta union: {error}")))
 }
 
+fn decode_compact(bytes: &[u8]) -> Result<CompactThetaSketch, IcebergThetaError> {
+    CompactThetaSketch::deserialize(bytes)
+        .map_err(|error| IcebergThetaError::InvalidCompact(error.to_string()))
+}
+
+/// Decodes an aggregate intermediate state, which only NovaRocks writes.
 fn decode_canonical_compact(bytes: &[u8]) -> Result<CompactThetaSketch, IcebergThetaError> {
     if bytes.len() > ICEBERG_THETA_MAX_COMPACT_BYTES {
         return Err(IcebergThetaError::CompactTooLarge {
@@ -638,8 +644,7 @@ fn decode_canonical_compact(bytes: &[u8]) -> Result<CompactThetaSketch, IcebergT
             maximum: ICEBERG_THETA_MAX_COMPACT_BYTES,
         });
     }
-    let sketch = CompactThetaSketch::deserialize(bytes)
-        .map_err(|error| IcebergThetaError::InvalidCompact(error.to_string()))?;
+    let sketch = decode_compact(bytes)?;
     if !sketch.is_ordered() {
         return Err(IcebergThetaError::InvalidCompact(
             "compact body is not ordered".to_string(),
@@ -891,24 +896,6 @@ mod tests {
                     )
                     .unwrap(),
                     "iceberg/theta-stat/fixed/v1",
-                ),
-                (
-                    FunctionValueType::try_with_logical_type(
-                        DataType::Binary,
-                        nullable,
-                        ValueLogicalType::Hll,
-                    )
-                    .unwrap(),
-                    "iceberg/theta-stat/binary/v1",
-                ),
-                (
-                    FunctionValueType::try_with_logical_type(
-                        DataType::Binary,
-                        nullable,
-                        ValueLogicalType::Bitmap,
-                    )
-                    .unwrap(),
-                    "iceberg/theta-stat/binary/v1",
                 ),
             ] {
                 let arguments = [theta_value_argument(value_type.clone())];
@@ -1388,20 +1375,6 @@ mod tests {
         let mixed = union_compact_theta([alpha.as_slice(), right.as_slice()]).unwrap();
         validate_compact_theta(&mixed).unwrap();
         assert!((90_000.0..110_000.0).contains(&estimate_compact_theta(&mixed).unwrap()));
-    }
-
-    #[test]
-    fn validation_rejects_seed_mismatch_unordered_and_oversized() {
-        let custom_seed = include_bytes!(
-            "../../../../tests/datasketches-tck/fixtures/theta/java62_quickselect_n1000_custom_seed_ordered_v3.sk"
-        );
-        let unordered = include_bytes!(
-            "../../../../tests/datasketches-tck/fixtures/theta/java62_quickselect_n1000_unordered_v3.sk"
-        );
-        assert!(validate_compact_theta(custom_seed).is_err());
-        assert!(validate_compact_theta(unordered).is_err());
-
-        assert!(validate_compact_theta(&vec![0; ICEBERG_THETA_MAX_COMPACT_BYTES + 1]).is_err());
     }
 
     #[test]

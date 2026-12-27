@@ -65,7 +65,6 @@ pub fn pending_bytes() -> u64 {
 #[doc(hidden)]
 pub unsafe fn publish_small(reference: RecordRef, bytes: i64, count: i64) {
     unsafe {
-        tls::adjust_funded_bytes(reference, bytes);
         tls::add(reference, 0, bytes, count);
     }
 }
@@ -83,12 +82,7 @@ pub(crate) unsafe fn publish_small_after_tagged_resize(
     bytes: i64,
     count: i64,
 ) {
-    if bytes > 0 {
-        // A tagged-to-small shrink cannot create a residual growth fault.
-        unsafe { tls::add_transfer(reference, 0, bytes, count) };
-    } else {
-        unsafe { tls::add(reference, 0, bytes, count) };
-    }
+    unsafe { tls::add_transfer(reference, 0, bytes, count) };
 }
 
 /// # Safety

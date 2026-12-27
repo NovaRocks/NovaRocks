@@ -23,7 +23,7 @@
 //! (2, 'b')` lowers to without statistics, built through the real physical
 //! builders: `Values -> TableWriter -> Stream` and `ExchangeSource ->
 //! TableFinish -> Result`. The session is a scripted sealing session over a
-//! minimal provider; it is not an installed Iceberg session.
+//! minimal connector; it is not an installed Iceberg session.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -31,12 +31,12 @@ use std::sync::Arc;
 use arrow::array::{Array, Int64Array, StringArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_api::connector::write_stack::{
-    ConnectorWriteTargetPlan, ProviderWriteRuntime, WriteRuntimeAdapter,
+    ConnectorWriteTargetPlan, TypedConnectorWriteRuntime, WriteRuntimeAdapter,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorWriteFieldBinding, ConnectorWriteFieldToken,
+    ConnectorWriteInputShape,
 };
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan as p;
@@ -47,38 +47,32 @@ use novarocks_sql::compiler::SqlCompileControl;
 
 use super::*;
 
-/// A provider that owns nothing but a marker recipe.
-struct MarkerProvider {
-    descriptor: ConnectorInstanceDescriptor,
-    catalog_handle: CatalogHandle,
+/// A connector that owns nothing but a marker recipe.
+struct MarkerConnector {
+    binding: novarocks_connector_types::ConnectorWriteBinding,
 }
 
-impl ProviderWriteRuntime for MarkerProvider {
+impl TypedConnectorWriteRuntime for MarkerConnector {
     type CommitSession = ();
     type WriterHandle = ();
     type CommitFragment = ();
 
-    fn descriptor(&self) -> &ConnectorInstanceDescriptor {
-        &self.descriptor
-    }
-
-    fn catalog_handle(&self) -> &CatalogHandle {
-        &self.catalog_handle
+    fn binding(&self) -> &novarocks_connector_types::ConnectorWriteBinding {
+        &self.binding
     }
 }
 
-fn adapter() -> WriteRuntimeAdapter<MarkerProvider> {
-    let instance = ConnectorInstanceId::parse("lake").expect("instance");
-    WriteRuntimeAdapter::new(Arc::new(MarkerProvider {
-        descriptor: ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("alpha").expect("provider"),
-            instance_id: instance.clone(),
-        },
-        catalog_handle: CatalogHandle::new(instance, CatalogVersion::from_bytes([3; 32])),
+fn adapter() -> WriteRuntimeAdapter<MarkerConnector> {
+    let selected_catalog_name = CatalogName::parse("lake").expect("instance");
+    WriteRuntimeAdapter::new(Arc::new(MarkerConnector {
+        binding: novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([3; 32])),
+            ConnectorName::parse("alpha").expect("connector"),
+        ),
     }))
 }
 
-/// The provider's own input fields: a NOT NULL `c1` and a nullable `c2`.
+/// The connector's own input fields: a NOT NULL `c1` and a nullable `c2`.
 fn input_shape() -> ConnectorWriteInputShape {
     ConnectorWriteInputShape::Data {
         fields: vec![
@@ -87,13 +81,13 @@ fn input_shape() -> ConnectorWriteInputShape {
                 Field::new("c1", DataType::Int64, false),
                 ty(DataType::Int64, false),
             )
-            .expect("provider c1 complete declaration"),
+            .expect("connector c1 complete declaration"),
             ConnectorWriteFieldBinding::try_new_typed(
                 ConnectorWriteFieldToken::from_bytes([2; 32]),
                 Field::new("c2", DataType::Utf8, true),
                 ty(DataType::Utf8, true),
             )
-            .expect("provider c2 complete declaration"),
+            .expect("connector c2 complete declaration"),
         ],
     }
 }
@@ -102,7 +96,7 @@ fn input_shape() -> ConnectorWriteInputShape {
 /// plan's handle payloads come from.
 pub(crate) struct SealedSession {
     targets: Vec<ConnectorWriteTargetPlan>,
-    catalog: CatalogHandle,
+    payloads: Vec<Arc<ConnectorEncodedPayload>>,
 }
 
 impl SealedSession {
@@ -119,7 +113,19 @@ impl SealedSession {
                     )
                 })
                 .collect(),
-            catalog: adapter.binding().catalog_handle().clone(),
+            payloads: ordinals
+                .iter()
+                .map(|_| {
+                    Arc::new(ConnectorEncodedPayload::new(
+                        ConnectorEnvelopeHeader::new(
+                            adapter.binding().connector_name().clone(),
+                            adapter.binding().catalog_handle().clone(),
+                            ConnectorCodecCategory::WriteHandle,
+                        ),
+                        bytes::Bytes::from_static(b"sealed-writer-handle"),
+                    ))
+                })
+                .collect(),
         }
     }
 }
@@ -131,16 +137,9 @@ impl WriteRecipeSession for SealedSession {
 
     fn writer_handle_payload(
         &self,
-        handle: &ConnectorWriterHandle,
-    ) -> Result<ConnectorEncodedPayload, String> {
-        Ok(ConnectorEncodedPayload::new(
-            ConnectorEnvelopeHeader::new(
-                handle.binding().descriptor().provider_id.clone(),
-                self.catalog.clone(),
-                ConnectorCodecCategory::WriteHandle,
-            ),
-            bytes::Bytes::from_static(b"sealed-writer-handle"),
-        ))
+        ordinal: WriteTargetOrdinal,
+    ) -> Result<Arc<ConnectorEncodedPayload>, String> {
+        Ok(self.payloads[ordinal.get() as usize].clone())
     }
 }
 
@@ -179,7 +178,7 @@ fn relation_fields(
     // The relation is the SPI's own schema, field by field; only the planner
     // roles are stated here.
     let schema = if root {
-        root_write_result_schema()
+        root_write_result_schema(0)
     } else {
         writer_output_schema()
     };
@@ -253,7 +252,7 @@ pub(crate) fn insert_values_plan() -> (p::PhysicalPlan, SealedSession) {
 fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan, SealedSession) {
     let session = SealedSession::sealing(sealed);
     let handle = session
-        .writer_handle_payload(&adapter().wrap_writer_handle(()))
+        .writer_handle_payload(WriteTargetOrdinal::try_new(0).unwrap())
         .expect("handle payload");
     let ordinal = WriteTargetOrdinal::try_new(written).expect("ordinal");
     let ints = p::ConstantPoolId::new(1);
@@ -343,7 +342,7 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
                     .add_value(
                         binding
                             .execution_type()
-                            .expect("provider complete target declaration")
+                            .expect("connector complete target declaration")
                             .clone(),
                         novarocks_physical_plan::ValueOrigin::WriterDerived {
                             writer_node: writer,
@@ -356,7 +355,7 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
                 input: *value,
                 ty: binding
                     .execution_type()
-                    .expect("provider complete target declaration")
+                    .expect("connector complete target declaration")
                     .clone(),
                 hidden: false,
             })
@@ -471,7 +470,7 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
                     fields: outputs.clone(),
                 },
                 final_aggregates: Box::default(),
-                grouped_unpivot: None,
+                statistics_targets: Box::default(),
             }),
         })
         .expect("finish");
@@ -557,7 +556,6 @@ fn insert_values_plan_writing(written: u32, sealed: &[u32]) -> (p::PhysicalPlan,
 /// Explicit package extraction bounds for write fixtures.
 fn admission() -> p::FragmentPackageAdmission {
     p::FragmentPackageAdmission {
-        plan_limits: p::PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: p::PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -572,27 +570,15 @@ fn extract(
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
 ) -> Result<BTreeMap<p::FragmentId, p::FragmentPackage>, p::FragmentPackageExtractionError> {
     let control = SqlCompileControl::unbounded();
-    let mut pruning = BTreeMap::new();
     let mut admissions = BTreeMap::new();
     for &id in plan.fragments().keys() {
-        pruning.insert(
-            id,
-            p::FrozenFragmentPruning::try_new(id, vec![], &control).expect("pruning"),
-        );
         admissions.insert(id, admission());
     }
-    p::extract_fragment_packages(
-        plan,
-        &BTreeMap::new(),
-        writes,
-        &pruning,
-        &admissions,
-        &control,
-    )
+    p::extract_fragment_packages(plan, &BTreeMap::new(), writes, &admissions, &control)
 }
 
 /// Real checked writer/finish packages frozen by the production artifact author.
-/// This component fixture installs no provider runtime or application workload.
+/// This component fixture installs no connector runtime or application workload.
 pub(crate) fn frozen_write_fragments() -> (
     p::PhysicalPlan,
     crate::query_execution::static_fragment::FragmentAttachment,
@@ -607,9 +593,7 @@ pub(crate) fn frozen_write_fragments() -> (
             let artifact = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
                 &package,
                 plan.edges(),
-                &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                    novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-                ),
+                &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
                 &control,
             )
             .expect("production frozen writer facts");
@@ -644,7 +628,7 @@ fn writer_target(plan: &p::PhysicalPlan) -> (p::NodeId, &p::WriterTarget) {
 /// carries it byte-identically.
 #[test]
 fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
-    use novarocks_plan_codec::physical_package_v2::test_support::decode_limits;
+    use novarocks_plan_codec::physical_package_v2::testkit::decode_limits;
     use novarocks_plan_codec::physical_package_v2::{
         decode_fragment_package, encode_fragment_package,
     };
@@ -659,7 +643,7 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
     let draft = &writes[&ordinal];
     let (writer, target) = writer_target(&plan);
     assert_eq!(draft.binding(), session.targets[0].handle().binding());
-    assert_eq!(draft.payload(), &target.handle);
+    assert!(Arc::ptr_eq(draft.payload(), &target.handle));
     assert_eq!(draft.input(), session.targets[0].input());
 
     let packages = extract(&plan, &writes).expect("checked packages");
@@ -680,9 +664,7 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
         let frozen = crate::rpc::fragment_encoder::frozen::FragmentArtifact::freeze_package(
             package,
             plan.edges(),
-            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(
-                novarocks_plan_codec::physical_package_v2::PACKAGE_ADMISSION_FIXTURE,
-            ),
+            &crate::query_execution::package_freeze::CompiledPackageCarrier::for_test(),
             &control,
         )
         .expect("freeze the same checked write package");
@@ -696,9 +678,16 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
             assert!(facts.table_writers().is_empty());
         }
 
-        let bytes = encode_fragment_package(package, &control)
-            .unwrap_or_else(|error| panic!("fragment {id:?} encodes: {error}"))
-            .encode_to_vec();
+        let wire = encode_fragment_package(package, &control)
+            .unwrap_or_else(|error| panic!("fragment {id:?} encodes: {error}"));
+        assert_eq!(wire.connector_payloads.len(), usize::from(writes_here));
+        if writes_here {
+            assert_eq!(
+                wire.writes[0].handle_payload_id,
+                Some(wire.connector_payloads[0].id)
+            );
+        }
+        let bytes = wire.encode_to_vec();
         // The recipe travels in the writer fragment's package and the finish
         // fragment carries none; each receiver reads its package back and the
         // sender reproduces the exact bytes.
@@ -709,6 +698,16 @@ fn the_sealing_session_authors_the_written_recipe_the_package_carries() {
             &expected,
             "fragment {id:?} decodes its recipe"
         );
+        if writes_here {
+            let p::NodeKind::TableWriter { target } = &decoded.fragment().nodes()[&writer].kind
+            else {
+                panic!("expected the original table writer");
+            };
+            assert!(Arc::ptr_eq(
+                &target.handle,
+                decoded.writes()[&writer].payload()
+            ));
+        }
         let again = encode_fragment_package(&decoded, &control)
             .expect("re-encode")
             .encode_to_vec();
@@ -738,7 +737,7 @@ fn a_sealed_target_the_plan_does_not_write_is_not_authored() {
 /// is defaulted.
 #[test]
 fn a_written_target_the_session_did_not_seal_is_refused() {
-    let (plan, session) = insert_values_plan_writing(0, &[1]);
+    let (plan, session) = insert_values_plan_writing(1, &[0]);
     match author_frozen_writes(&plan, &session, &SqlCompileControl::unbounded()) {
         Err(PackageFreezeError::Facts(reason)) => {
             assert!(reason.contains("did not seal"), "{reason}");
@@ -758,17 +757,17 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
         }
         fn writer_handle_payload(
             &self,
-            handle: &ConnectorWriterHandle,
-        ) -> Result<ConnectorEncodedPayload, String> {
-            let instance = ConnectorInstanceId::parse("other").expect("instance");
-            Ok(ConnectorEncodedPayload::new(
+            _ordinal: WriteTargetOrdinal,
+        ) -> Result<Arc<ConnectorEncodedPayload>, String> {
+            let selected_catalog_name = CatalogName::parse("other").expect("instance");
+            Ok(Arc::new(ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    handle.binding().descriptor().provider_id.clone(),
-                    CatalogHandle::new(instance, CatalogVersion::from_bytes([5; 32])),
+                    adapter().binding().connector_name().clone(),
+                    CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([5; 32])),
                     ConnectorCodecCategory::WriteHandle,
                 ),
                 bytes::Bytes::from_static(b"foreign"),
-            ))
+            )))
         }
     }
     let (plan, session) = insert_values_plan();
@@ -787,7 +786,8 @@ fn a_handle_payload_foreign_to_its_binding_is_refused_by_the_draft_law() {
 /// A real sealed RAND-only subset; the finish binds no function, but the
 /// compiler refuses an empty pure catalog. This is not the Server catalogue.
 fn sealed_rand_subset() -> novarocks_functions::PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    use crate::fixtures::functions::{Numeric, bundle_metadata, scalar_subset};
+    scalar_subset(&bundle_metadata(&[&Numeric]), &["rand"])
 }
 
 /// The FE commit path is carrier-independent: the Root relation a compiled
@@ -811,18 +811,19 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
     let finish = packages
         .remove(&p::FragmentId::new(2))
         .expect("finish fragment package");
-    let providers = novarocks_connector_api::PureProviderProgramCatalog::<std::io::Error>::try_new(
-        &[],
-        vec![],
-        &control,
-    )
-    .expect("empty provider catalog");
-    let validated = novarocks_local_compiler::validate_fragment_providers(
+    let connectors =
+        novarocks_connector_api::PureConnectorProgramCatalog::<std::io::Error>::try_new(
+            &[],
+            vec![],
+            &control,
+        )
+        .expect("empty connector catalog");
+    let validated = novarocks_local_compiler::validate_fragment_connectors(
         Arc::new(finish),
-        &providers,
+        &connectors,
         &control,
     )
-    .expect("the finish carries no provider recipe");
+    .expect("the finish carries no connector recipe");
     let program = novarocks_local_compiler::compile_fragment(
         validated,
         &sealed_rand_subset(),
@@ -875,18 +876,14 @@ fn a_compiled_root_relation_passes_the_coordinator_exact_schema_decoder() {
     assert_eq!(set.row_count(), 2);
     assert_eq!(set.fragments(), &[(ordinal, b"staged".to_vec())]);
 
-    // The decoder is exact: a list child named `element` is another relation.
+    // The decoder is exact: the verification columns have distinct roles.
     let mut drifted = root_result_layout
         .schema()
         .fields()
         .iter()
         .map(|field| field.as_ref().clone())
         .collect::<Vec<_>>();
-    drifted[4] = Field::new(
-        "input_fields",
-        DataType::List(Arc::new(Field::new("element", DataType::Int32, false))),
-        true,
-    );
+    drifted[4] = Field::new("matched", DataType::Int64, true);
     let drifted = ChunkSchema::try_ref_from_schema_and_slot_ids(
         &arrow::datatypes::Schema::new(drifted),
         root_result_layout.slots(),

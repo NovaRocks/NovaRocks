@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned projection of frozen Iceberg metadata into bounded SPI facts.
+//! Connector-owned projection of frozen Iceberg metadata into bounded SPI facts.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
@@ -23,18 +23,17 @@ use std::sync::Arc;
 use arrow::datatypes::SchemaRef;
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
 use novarocks_connector_types::{
-    CONNECTOR_FIELD_HIDDEN_FROM_SQL, ConnectorColumnDefault, ConnectorError, ConnectorErrorKind,
-    ConnectorInstanceId, ConnectorRetiredReadField, ConnectorTableColumnPlanningFact,
-    ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
-    ConnectorTableForeignKeyConstraint, ConnectorTableIdentity, ConnectorTablePlanningFacts,
-    ConnectorTableUniqueConstraint,
+    CONNECTOR_FIELD_HIDDEN_FROM_SQL, CatalogName, ConnectorColumnDefault, ConnectorError,
+    ConnectorErrorKind, ConnectorTableColumnPlanningFact, ConnectorTableColumnRole,
+    ConnectorTableColumnVisibility, ConnectorTableForeignKeyConstraint, ConnectorTableIdentity,
+    ConnectorTablePlanningFacts, ConnectorTableUniqueConstraint,
 };
 
 use crate::scan_model::{IcebergDataFileInfo, IcebergDeleteFileContent, IcebergTableInfo};
 
 /// Validate the Iceberg-owned delete facts sealed into planned data files.
 ///
-/// This is deliberately a provider-side validation step: generic planning
+/// This is deliberately a connector-side validation step: generic planning
 /// carries the opaque file facts but must neither infer Iceberg equality-delete
 /// identity nor reinterpret table field IDs.  Callers invoke it before a
 /// split is frozen for the execution host.
@@ -42,9 +41,6 @@ pub fn validate_planned_files(
     table: Option<&IcebergTableInfo>,
     files: &[IcebergDataFileInfo],
 ) -> Result<(), ConnectorError> {
-    for file in files {
-        crate::delete_file::validate_delete_apply_cost(file)?;
-    }
     let Some(table) = table else {
         return Ok(());
     };
@@ -153,8 +149,8 @@ fn corrupt<T>(message: String) -> Result<T, ConnectorError> {
 
 /// Derives the planning facts exposed by `ConnectorMetadata::load_table`.
 ///
-/// The provider borrows the already-loaded table metadata. The returned facts
-/// intentionally contain no table UUID, snapshot, file, or provider payload
+/// The connector borrows the already-loaded table metadata. The returned facts
+/// intentionally contain no table UUID, snapshot, file, or connector payload
 /// detail.
 pub struct IcebergTablePlanningFactsInput<'a> {
     pub schema: &'a SchemaRef,
@@ -165,13 +161,11 @@ pub struct IcebergTablePlanningFactsInput<'a> {
     /// behind it, so they pass `None` and expose no write defaults.
     pub iceberg_schema: Option<&'a crate::iceberg::spec::Schema>,
     pub metadata_columns: &'a [String],
-    pub(crate) nominal_declarations:
-        &'a crate::schema_mapping::nominal_declaration::NominalSourceDeclarations,
     /// The already-loaded physical table facts. Retained historical schemas
     /// must not be reparsed through a separate JSON interpretation boundary.
     pub table_metadata: Option<&'a crate::iceberg::spec::TableMetadata>,
     pub namespace: &'a Arc<str>,
-    pub instance_id: &'a ConnectorInstanceId,
+    pub catalog_name: &'a CatalogName,
     pub context: &'a ConnectorRequestContext,
 }
 
@@ -201,6 +195,7 @@ fn table_planning_columns<'a>(
         .iter()
         .enumerate()
         .map(|(ordinal, field)| {
+            control.check_active()?;
             let visibility = if field
                 .metadata()
                 .get(CONNECTOR_FIELD_HIDDEN_FROM_SQL)
@@ -209,37 +204,6 @@ fn table_planning_columns<'a>(
                 ConnectorTableColumnVisibility::Hidden
             } else {
                 ConnectorTableColumnVisibility::Sql
-            };
-            let source = input
-                .iceberg_schema
-                .and_then(|schema| schema.as_struct().fields().get(ordinal));
-            let domain = source.and_then(|source| input.nominal_declarations.get(&source.id));
-            let mut retired_read_fields = Vec::new();
-            if let Some(source) = source
-                && !input.nominal_declarations.is_empty()
-            {
-                crate::schema_mapping::nominal_declaration::visit_retired_read_fields(
-                    source,
-                    input.nominal_declarations,
-                    &mut Vec::new(),
-                    &mut |path, field| {
-                        retired_read_fields.push(ConnectorRetiredReadField {
-                            field_path: path.iter().map(|name| (*name).to_owned()).collect(),
-                            field_id: field.id,
-                            sql_type: "LARGEINT",
-                        });
-                    },
-                    &mut || control.check_active(),
-                )?;
-            }
-            let semantic_kind = match domain {
-                Some(crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap) => {
-                    ConnectorTableColumnSemanticKind::Bitmap
-                }
-                Some(crate::schema_mapping::nominal_declaration::NominalSourceDomain::Hll) => {
-                    ConnectorTableColumnSemanticKind::Hll
-                }
-                _ => ConnectorTableColumnSemanticKind::None,
             };
             let role = if input
                 .metadata_columns
@@ -285,12 +249,10 @@ fn table_planning_columns<'a>(
                     )
                 })?,
                 visibility,
-                semantic_kind,
                 role,
             )
             .with_write_default(write_default)
-            .with_write_input(write_input)
-            .with_retired_read_fields(retired_read_fields))
+            .with_write_input(write_input))
         })
         .collect::<Result<Vec<_>, ConnectorError>>()?;
     let metadata = input.table_metadata;
@@ -301,7 +263,7 @@ fn table_planning_columns<'a>(
                 input.schema,
                 metadata.properties(),
                 input.namespace,
-                input.instance_id,
+                input.catalog_name,
             )
         })
         .unwrap_or_default();
@@ -357,7 +319,6 @@ pub(crate) fn table_planning_facts_with_write_inputs(
         unique_constraints,
         foreign_key_constraints,
         partition_source_column_ordinals,
-        input.context.max_total_payload_bytes(),
     )
 }
 
@@ -373,7 +334,6 @@ pub(crate) fn snapshot_source_planning_facts(
         facts.column_facts,
         facts.unique_constraints,
         facts.foreign_key_constraints,
-        input.context.max_total_payload_bytes(),
     )
 }
 
@@ -465,7 +425,7 @@ fn iceberg_constraint_facts(
     schema: &SchemaRef,
     properties: &HashMap<String, String>,
     namespace: &Arc<str>,
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
 ) -> (
     Vec<ConnectorTableUniqueConstraint>,
     Vec<ConnectorTableForeignKeyConstraint>,
@@ -502,7 +462,7 @@ fn iceberg_constraint_facts(
                 .map(|column| ordinals.get(column).copied())
                 .collect::<Option<Vec<_>>>()?;
             let referenced_table =
-                connector_table_identity(&referenced_table, namespace, instance_id)?;
+                connector_table_identity(&referenced_table, namespace, catalog_name)?;
             Some(ConnectorTableForeignKeyConstraint::new(
                 local_column_ordinals,
                 referenced_table,
@@ -542,33 +502,33 @@ fn parse_foreign_key_constraint(raw: &str) -> Option<(Vec<String>, String, Vec<S
 fn connector_table_identity(
     raw: &str,
     namespace: &Arc<str>,
-    instance_id: &ConnectorInstanceId,
+    catalog_name: &CatalogName,
 ) -> Option<ConnectorTableIdentity> {
     let parts = raw
         .split('.')
         .map(normalize_identifier)
         .filter(|part| !part.is_empty())
         .collect::<Vec<_>>();
-    let (instance_id, namespace, table) = match parts.as_slice() {
+    let (catalog_name, namespace, table) = match parts.as_slice() {
         [table] => (
-            instance_id.clone(),
+            catalog_name.clone(),
             namespace.clone(),
             Arc::from(table.as_str()),
         ),
         [namespace, table] => (
-            instance_id.clone(),
+            catalog_name.clone(),
             Arc::from(namespace.as_str()),
             Arc::from(table.as_str()),
         ),
         [catalog, namespace, table] => (
-            ConnectorInstanceId::parse(catalog).ok()?,
+            CatalogName::parse(catalog).ok()?,
             Arc::from(namespace.as_str()),
             Arc::from(table.as_str()),
         ),
         _ => return None,
     };
     Some(ConnectorTableIdentity {
-        instance_id,
+        catalog_name,
         namespace,
         table,
     })
@@ -589,10 +549,7 @@ mod tests {
 
     use arrow::datatypes::{DataType, Field, Schema};
     use novarocks_connector_api::connector::ConnectorRequestContext;
-    use novarocks_connector_types::{
-        ConnectorTableColumnRole, ConnectorTableColumnSemanticKind, ConnectorTableColumnVisibility,
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+    use novarocks_connector_types::{ConnectorTableColumnRole, ConnectorTableColumnVisibility};
 
     use super::*;
     use crate::scan_model::{
@@ -603,9 +560,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("valid request context")
@@ -632,7 +587,7 @@ mod tests {
     }
 
     #[test]
-    fn maps_frozen_iceberg_columns_without_provider_identity() {
+    fn maps_frozen_iceberg_columns_without_connector_identity() {
         let mut hidden_metadata = std::collections::HashMap::new();
         hidden_metadata.insert(
             CONNECTOR_FIELD_HIDDEN_FROM_SQL.to_string(),
@@ -644,10 +599,6 @@ mod tests {
             Field::new("internal", DataType::Utf8, true).with_metadata(hidden_metadata),
         ]));
         let metadata_columns = vec!["row_id".to_string()];
-        let nominal_declarations = BTreeMap::from([(
-            1,
-            crate::schema_mapping::nominal_declaration::NominalSourceDomain::Bitmap,
-        )]);
         let source_schema = crate::iceberg::spec::Schema::builder()
             .with_fields(vec![Arc::new(crate::iceberg::spec::NestedField::optional(
                 1,
@@ -658,24 +609,19 @@ mod tests {
             .unwrap();
         let metadata = unpartitioned_metadata(&source_schema);
         let namespace = Arc::from("db");
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let context = context();
         let facts = table_planning_facts(IcebergTablePlanningFactsInput {
             schema: &schema,
             iceberg_schema: Some(&source_schema),
             metadata_columns: &metadata_columns,
-            nominal_declarations: &nominal_declarations,
             table_metadata: Some(&metadata),
             namespace: &namespace,
-            instance_id: &instance_id,
+            catalog_name: &catalog_name,
             context: &context,
         })
         .expect("planning facts");
 
-        assert_eq!(
-            facts.column_facts()[0].semantic_kind(),
-            ConnectorTableColumnSemanticKind::Bitmap
-        );
         assert_eq!(
             facts.column_facts()[1].role(),
             ConnectorTableColumnRole::RowLineageSystem
@@ -765,17 +711,16 @@ mod tests {
         arrow_schema: &SchemaRef,
     ) -> Result<ConnectorTablePlanningFacts, ConnectorError> {
         let namespace = Arc::from("db");
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let context = context();
         let metadata = iceberg_schema.map(unpartitioned_metadata);
         table_planning_facts(IcebergTablePlanningFactsInput {
             schema: arrow_schema,
             iceberg_schema,
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: metadata.as_ref(),
             namespace: &namespace,
-            instance_id: &instance_id,
+            catalog_name: &catalog_name,
             context: &context,
         })
     }
@@ -804,7 +749,7 @@ mod tests {
     }
 
     #[test]
-    fn current_temporal_write_input_keeps_the_provider_authored_carrier() {
+    fn current_temporal_write_input_keeps_the_connector_authored_carrier() {
         use crate::iceberg::spec::{NestedField, PrimitiveType, Type};
         use arrow::datatypes::TimeUnit;
         use novarocks_scalar_types::{TemporalPrecision, TemporalType};
@@ -847,9 +792,8 @@ mod tests {
     fn snapshot_sources_do_not_interpret_historical_write_defaults_or_target_types() {
         use crate::iceberg::spec::{Literal, PrimitiveType, Type};
         let namespace = Arc::from("db");
-        let instance_id = ConnectorInstanceId::parse("ice").unwrap();
+        let catalog_name = CatalogName::parse("ice").unwrap();
         let request = context();
-        let nominal = BTreeMap::new();
         for (kind, literal, arrow) in [
             (
                 Type::Primitive(PrimitiveType::String),
@@ -871,10 +815,9 @@ mod tests {
                 schema: &arrow_schema,
                 iceberg_schema: Some(&iceberg_schema),
                 metadata_columns: &[],
-                nominal_declarations: &nominal,
                 table_metadata: None,
                 namespace: &namespace,
-                instance_id: &instance_id,
+                catalog_name: &catalog_name,
                 context: &request,
             });
             let facts = result.unwrap();
@@ -1010,17 +953,15 @@ mod tests {
             Some("71")
         );
         let namespace = Arc::from("db");
-        let instance_id = ConnectorInstanceId::parse("ice").unwrap();
+        let catalog_name = CatalogName::parse("ice").unwrap();
         let context = context();
-        let nominals = BTreeMap::new();
         let input = || IcebergTablePlanningFactsInput {
             schema: &raw,
             iceberg_schema: Some(iceberg),
             metadata_columns: &[],
-            nominal_declarations: &nominals,
             table_metadata: Some(&metadata),
             namespace: &namespace,
-            instance_id: &instance_id,
+            catalog_name: &catalog_name,
             context: &context,
         };
         let current = table_planning_facts(input()).unwrap();
@@ -1149,16 +1090,15 @@ mod tests {
             Field::new("region", DataType::Utf8, true),
         ]));
         let namespace = Arc::from("db");
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let context = context();
         let facts = table_planning_facts(IcebergTablePlanningFactsInput {
             schema: &arrow_schema,
             iceberg_schema: Some(iceberg_schema.as_ref()),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
-            instance_id: &instance_id,
+            catalog_name: &catalog_name,
             context: &context,
         })
         .expect("planning facts");
@@ -1171,15 +1111,14 @@ mod tests {
         let iceberg = write_target_type_schema();
         let arrow = Arc::new(Schema::new(vec![Field::new("n", DataType::Int64, true)]));
         let namespace = Arc::from("db");
-        let instance = ConnectorInstanceId::parse("ice").unwrap();
+        let selected_catalog_name = CatalogName::parse("ice").unwrap();
         let error = table_planning_facts(IcebergTablePlanningFactsInput {
             schema: &arrow,
             iceberg_schema: Some(&iceberg),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: None,
             namespace: &namespace,
-            instance_id: &instance,
+            catalog_name: &selected_catalog_name,
             context: &context(),
         })
         .unwrap_err();
@@ -1259,15 +1198,14 @@ mod tests {
             true,
         )]));
         let namespace = Arc::from("db");
-        let instance = ConnectorInstanceId::parse("ice").unwrap();
+        let selected_catalog_name = CatalogName::parse("ice").unwrap();
         let facts = table_planning_facts(IcebergTablePlanningFactsInput {
             schema: &arrow,
             iceberg_schema: Some(metadata.current_schema()),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
-            instance_id: &instance,
+            catalog_name: &selected_catalog_name,
             context: &context(),
         })
         .unwrap();
@@ -1320,16 +1258,15 @@ mod tests {
             true,
         )]));
         let namespace = Arc::from("db");
-        let instance_id = ConnectorInstanceId::parse("ice").expect("instance ID");
+        let catalog_name = CatalogName::parse("ice").expect("catalog name");
         let context = context();
         let error = table_planning_facts(IcebergTablePlanningFactsInput {
             schema: &arrow_schema,
             iceberg_schema: Some(iceberg_schema.as_ref()),
             metadata_columns: &[],
-            nominal_declarations: &BTreeMap::new(),
             table_metadata: Some(&metadata),
             namespace: &namespace,
-            instance_id: &instance_id,
+            catalog_name: &catalog_name,
             context: &context,
         })
         .expect_err("missing partition source column must fail closed");

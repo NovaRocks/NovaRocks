@@ -17,7 +17,7 @@
 
 #![expect(
     clippy::disallowed_methods,
-    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0218."
+    reason = "Integration tests own and join their threads and runtime tasks; see ADR-0414."
 )]
 
 //! The awaited Parquet reader against the blocking one: the same rows,
@@ -30,26 +30,25 @@ use std::num::NonZeroUsize;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
-use crate::common::{Fixture, collect};
+use crate::common::{Fixture, between, collect};
 use arrow::array::{ArrayRef, Int32Array, StringArray};
 use arrow::datatypes::{DataType, Field, Schema};
 use arrow::record_batch::RecordBatch;
-use novarocks_connector_types::StorageAccessDomainId;
+use novarocks_connector_types::{ConnectorValue, StorageAccessDomainId};
 use novarocks_fs::{
-    AsyncFileBatchReader, BoundFile, FileBatch, FileCancellation, FileErrorKind, FileFormat,
-    FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner, FileProjection,
-    FileRangeScope, FileRangeService, FileReadContext, FileReadRange, FileReadRequest,
-    FileReaderOptions, FileResult, FsAccessResolver, MinMaxPredicateOp, MinMaxPredicateValue,
-    PhysicalPageSelection, PhysicalPruning, ReaderSizing, ScanPredicate, ScanPredicateDomain,
-    ScanPredicateSource, TokioFileIoRuntime, inspect_parquet_metadata,
-    inspect_parquet_metadata_async, open_file_reader, open_file_reader_async,
+    AsyncFileBatchReader, BoundFile, CacheOptions, DataCachePolicy, FileBatch, FileCancellation,
+    FileErrorKind, FileFormat, FileIdentity, FileIoFuture, FileIoJob, FileIoRuntime, FileIoSpawner,
+    FileProjection, FileRangeScope, FileRangeService, FileReadContext, FileReadRange,
+    FileReadRequest, FileReaderOptions, FileResult, FsAccessResolver, ReaderSizing,
+    TokioFileIoRuntime, inspect_parquet_metadata, inspect_parquet_metadata_async, open_file_reader,
+    open_file_reader_async,
 };
 use parquet::arrow::ArrowWriter;
 use parquet::file::properties::WriterProperties;
 use tokio::sync::Notify;
 
 /// Spawns each file task on the runtime but holds it until the test
-/// releases its spawn index, or drops it unrun when told to fail it.
+/// releases its spawn index. A failed task is dropped unrun on release.
 struct OrderedGateSpawner {
     handle: tokio::runtime::Handle,
     started: AtomicUsize,
@@ -90,6 +89,16 @@ impl OrderedGateSpawner {
         self.gate(index).notify_one();
     }
 
+    async fn wait_for_pair(&self) {
+        tokio::time::timeout(std::time::Duration::from_secs(5), async {
+            while self.started() < 2 {
+                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
+            }
+        })
+        .await
+        .expect("both column chunks are in flight together");
+    }
+
     fn fail_unrun(&self, index: usize) {
         self.fail.lock().unwrap().push(index);
     }
@@ -102,12 +111,12 @@ impl FileIoSpawner for OrderedGateSpawner {
         let hold = self.hold && !self.released.lock().unwrap().contains(&index);
         let gate = self.gate(index);
         Ok(FileIoJob::new(self.handle.spawn(async move {
+            if hold {
+                gate.notified().await;
+            }
             if fail {
                 drop(task);
                 return;
-            }
-            if hold {
-                gate.notified().await;
             }
             task.await;
         })))
@@ -192,6 +201,29 @@ fn large_parquet() -> LargeFile {
     }
 }
 
+fn with_range_cache(file: &BoundFile) -> BoundFile {
+    FsAccessResolver::new()
+        .with_file_cache(crate::common::file_cache(1 << 20))
+        .resolve_location(file.access_domain(), file.identity().path(), None)
+        .expect("resolve cached fixture")
+        .bind(0, file.identity().clone())
+        .expect("bind cached fixture")
+}
+
+fn cache_policy(read: bool, populate: bool) -> DataCachePolicy {
+    DataCachePolicy::external(CacheOptions {
+        enable_scan_datacache: read,
+        enable_populate_datacache: populate,
+        enable_datacache_async_populate_mode: false,
+        enable_datacache_io_adaptor: false,
+        enable_cache_select: false,
+        datacache_evict_probability: 100,
+        datacache_priority: 0,
+        datacache_ttl_seconds: 0,
+        datacache_sharing_work_period: None,
+    })
+}
+
 fn request_through(
     file: &BoundFile,
     handle: &tokio::runtime::Handle,
@@ -207,8 +239,8 @@ fn request_through(
             max_read_rows: NonZeroUsize::new(4096).unwrap(),
             max_read_bytes: 64 * 1024 * 1024,
         },
-        predicates: Vec::new(),
-        pruning: PhysicalPruning::default(),
+        predicates: Arc::new([]),
+        row_groups: None,
         options: FileReaderOptions::default(),
         cache: None,
         prepared_input: None,
@@ -236,6 +268,18 @@ fn service(spawner: Arc<dyn FileIoSpawner>, window: usize) -> Arc<FileRangeServi
         NonZeroUsize::new(16).unwrap(),
         spawner,
     )
+}
+
+/// The condition holds for a part of the second row group only, so its page
+/// indexes are worth loading.
+fn select_first_page_of_second_group(request: &mut FileReadRequest) {
+    request.options.enable_parquet_reader_page_index = true;
+    request.predicates = [between(
+        0,
+        Some(ConnectorValue::Integer(20_000)),
+        Some(ConnectorValue::Integer(24_999)),
+    )]
+    .into();
 }
 
 async fn collect_awaited(reader: &mut AsyncFileBatchReader) -> FileResult<Vec<FileBatch>> {
@@ -278,19 +322,9 @@ fn awaited_reader_matches_the_blocking_reader_row_for_row() {
     // Page selection and a predicate over the small fixture.
     let fixture = Fixture::parquet();
     let selective = |request: &mut FileReadRequest| {
-        request.predicates.push(ScanPredicate::new(
-            "id",
-            ScanPredicateDomain::Range {
-                op: MinMaxPredicateOp::Ge,
-                value: MinMaxPredicateValue::Int32(2),
-            },
-            ScanPredicateSource::Static,
-        ));
-        request.pruning.row_groups = Some(vec![0]);
-        request.pruning.pages.push(PhysicalPageSelection {
-            row_group: 0,
-            page_indices: vec![1],
-        });
+        request.predicates = [between(0, Some(ConnectorValue::Integer(2)), None)].into();
+        request.row_groups = Some(vec![0]);
+        request.options.enable_parquet_reader_page_index = true;
     };
     let mut blocking = fixture.request(
         FileFormat::Parquet(novarocks_fs::ParquetInterpretationPolicy::UseArrowHint),
@@ -352,21 +386,18 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
             spawned: AtomicUsize::new(0),
         });
         let as_spawner: Arc<dyn FileIoSpawner> = spawner.clone();
-        let request = request_through(
-            &large.file,
+        let file = with_range_cache(&large.file);
+        let mut request = request_through(
+            &file,
             &handle,
             Arc::clone(&as_spawner),
             Some(service(as_spawner, 2)),
         );
         let context = request.context.clone();
-        let file = large.file.clone();
-        let mut request = request;
+        let cache = Arc::clone(file.file_cache().unwrap());
+        request.cache = Some(cache_policy(true, true));
         if page_indexes {
-            request.pruning.row_groups = Some(vec![1]);
-            request.pruning.pages.push(PhysicalPageSelection {
-                row_group: 1,
-                page_indices: vec![0],
-            });
+            select_first_page_of_second_group(&mut request);
         }
         if awaited {
             handle.block_on(async {
@@ -383,6 +414,9 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
                     let mut reader = open_file_reader_async(request, Some(&inspection))
                         .await
                         .expect("open");
+                    assert_eq!(cache.indexed_bytes(), 0);
+                    let metrics = reader.metrics_snapshot();
+                    assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
                     assert!(reader.next_batch().await.expect("read").is_some());
                 }
                 (footer_reads, spawner.spawned.load(Ordering::SeqCst))
@@ -402,6 +436,9 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
                     Some(&inspection),
                 )
                 .expect("open");
+                assert_eq!(cache.indexed_bytes(), 0);
+                let metrics = reader.metrics_snapshot();
+                assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
                 assert!(reader.next_batch().expect("read").is_some());
             }
             (footer_reads, spawner.spawned.load(Ordering::SeqCst))
@@ -414,6 +451,46 @@ fn awaited_footer_and_page_indexes_read_what_the_blocking_path_reads() {
     let (_, blocking_indexed) = count_reads(false, true);
     let (_, awaited_indexed) = count_reads(true, true);
     assert_eq!(awaited_indexed, blocking_indexed);
+}
+
+#[test]
+fn direct_open_keeps_footer_and_page_indexes_out_of_the_shared_cache() {
+    let large = large_parquet();
+    let file = with_range_cache(&large.file);
+    let handle = large.runtime.handle();
+    let spawner = Arc::new(CountingSpawner {
+        handle: handle.clone(),
+        spawned: AtomicUsize::new(0),
+    });
+    let mut request = request_through(
+        &file,
+        handle,
+        spawner.clone(),
+        Some(service(spawner.clone(), 2)),
+    );
+    request.cache = Some(cache_policy(true, true));
+    select_first_page_of_second_group(&mut request);
+    let mut blocking = open_file_reader(request.clone()).expect("blocking direct open");
+    let cold = blocking.metrics_snapshot();
+    assert_eq!((cold.cache_hits, cold.cache_misses), (0, 0));
+    assert_eq!(file.file_cache().unwrap().indexed_bytes(), 0);
+    let cold_requests = spawner.spawned.load(Ordering::SeqCst);
+    assert!(cold_requests > 2, "footer tail, metadata and page indexes");
+    blocking.close().expect("close blocking reader");
+
+    handle.block_on(async {
+        let mut reader = open_file_reader_async(request, None)
+            .await
+            .expect("awaited direct open");
+        let opened = reader.metrics_snapshot();
+        assert_eq!((opened.cache_hits, opened.cache_misses), (0, 0));
+        assert_eq!(file.file_cache().unwrap().indexed_bytes(), 0);
+        assert_eq!(
+            spawner.spawned.load(Ordering::SeqCst) - cold_requests,
+            cold_requests
+        );
+        reader.close().expect("close awaited reader");
+    });
 }
 
 #[test]
@@ -442,7 +519,7 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
         Arc::clone(&as_spawner),
         Some(Arc::clone(&range_service)),
     );
-    request.pruning.row_groups = Some(vec![2]);
+    request.row_groups = Some(vec![2]);
     request.options.coalesce_reads = false;
 
     let reading = handle.spawn(async move {
@@ -451,15 +528,7 @@ fn a_decoder_request_s_ranges_run_concurrently_and_land_in_order() {
             .expect("open");
         collect_awaited(&mut reader).await
     });
-    handle.block_on(async {
-        tokio::time::timeout(std::time::Duration::from_secs(5), async {
-            while gated.started() < 2 {
-                tokio::time::sleep(std::time::Duration::from_millis(1)).await;
-            }
-        })
-        .await
-        .expect("both column chunks are in flight together");
-    });
+    handle.block_on(gated.wait_for_pair());
     // The later chunk completes first; the decoder still gets each chunk
     // at its own range.
     gated.release(1);
@@ -500,17 +569,23 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
         Arc::clone(&as_spawner),
         Some(Arc::clone(&range_service)),
     );
-    request.pruning.row_groups = Some(vec![0]);
+    request.row_groups = Some(vec![0]);
     request.options.coalesce_reads = false;
 
-    let error = handle.block_on(async {
+    let reading = handle.spawn(async move {
         let mut reader = open_file_reader_async(request, Some(&inspection))
             .await
             .expect("open");
-        collect_awaited(&mut reader)
-            .await
-            .expect_err("a chunk failed")
+        collect_awaited(&mut reader).await
     });
+    // An earlier failure can legitimately prevent the second dispatch.
+    // Fail the first range only once there is a sibling to cancel.
+    handle.block_on(gated.wait_for_pair());
+    gated.release(0);
+    let error = handle
+        .block_on(reading)
+        .expect("reading task")
+        .expect_err("a chunk failed");
     assert_eq!(error.kind(), FileErrorKind::Internal);
     assert_eq!(gated.started(), 2, "the sibling had been dispatched");
     // The held sibling was stopped; once its task runs it exits, and the
@@ -527,43 +602,58 @@ fn a_failed_range_stops_its_sibling_and_the_error_wins() {
 #[test]
 fn concurrent_ranges_of_a_small_file_share_one_whole_file_read() {
     let fixture = Fixture::parquet();
+    let cached = with_range_cache(&fixture.file);
     let handle = fixture.io.handle();
-    let spawner = Arc::new(CountingSpawner {
-        handle: handle.clone(),
-        spawned: AtomicUsize::new(0),
-    });
-    let as_spawner: Arc<dyn FileIoSpawner> = spawner.clone();
-    let mut request = request_through(
-        &fixture.file,
-        &handle,
-        Arc::clone(&as_spawner),
-        Some(service(as_spawner, 4)),
-    );
-    request.options.coalesce_reads = false;
-    let context = request.context.clone();
-    let rows = handle.block_on(async {
-        let inspection = inspect_parquet_metadata_async(
-            fixture.file.clone(),
-            None,
-            context,
-            novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
-        )
-        .await
-        .expect("inspect");
-        let mut reader = open_file_reader_async(request, Some(&inspection))
+    for (file, read, populate) in [
+        (&fixture.file, true, true),
+        (&cached, true, true),
+        (&cached, true, false),
+        (&cached, false, true),
+        (&cached, false, false),
+    ] {
+        let spawner = Arc::new(CountingSpawner {
+            handle: handle.clone(),
+            spawned: AtomicUsize::new(0),
+        });
+        let as_spawner: Arc<dyn FileIoSpawner> = spawner.clone();
+        let mut request = request_through(
+            file,
+            &handle,
+            Arc::clone(&as_spawner),
+            Some(service(as_spawner, 4)),
+        );
+        request.options.coalesce_reads = false;
+        request.cache = Some(cache_policy(read, populate));
+        handle.block_on(async {
+            let inspection = inspect_parquet_metadata_async(
+                file.clone(),
+                None,
+                request.context.clone(),
+                novarocks_fs::ParquetInterpretationPolicy::UseArrowHint,
+            )
             .await
-            .expect("open");
-        collect_awaited(&mut reader).await.expect("read")
-    });
-    assert_eq!(
-        rows.iter()
-            .map(|batch| batch.batch.num_rows())
-            .sum::<usize>(),
-        8
-    );
-    assert_eq!(
-        spawner.spawned.load(Ordering::SeqCst),
-        1,
-        "footer and every column chunk come from one whole-file read"
-    );
+            .expect("inspect");
+            assert_eq!(inspection.storage_bytes_read(), file.identity().file_size());
+            let mut reader = open_file_reader_async(request, Some(&inspection))
+                .await
+                .expect("open");
+            let batches = collect_awaited(&mut reader).await.expect("read");
+            assert_eq!(
+                rows(&batches),
+                (0..8)
+                    .map(|i| (i, format!("name-{i}"), i as u64))
+                    .collect::<Vec<_>>()
+            );
+            let metrics = reader.metrics_snapshot();
+            assert_eq!((metrics.cache_hits, metrics.cache_misses), (0, 0));
+            assert_eq!(metrics.read_requests, 0);
+            reader.close().expect("close small-file reader");
+        });
+        assert_eq!(
+            spawner.spawned.load(Ordering::SeqCst),
+            1,
+            "footer and every column chunk come from one whole-file read"
+        );
+        assert_eq!(cached.file_cache().unwrap().indexed_bytes(), 0);
+    }
 }

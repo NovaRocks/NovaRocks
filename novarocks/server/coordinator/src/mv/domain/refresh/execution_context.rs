@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral limits applied while planning an MV refresh.
+//! Connector-neutral limits applied while planning an MV refresh.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 #[allow(

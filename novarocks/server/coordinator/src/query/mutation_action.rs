@@ -37,6 +37,9 @@ use novarocks_connector_api::connector::{
     ConnectorControlPlanningPin, ConnectorMetadataCleanupResponsibility, ConnectorRequestContext,
 };
 use novarocks_connector_types::ConnectorWriteOperationId;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::session_control::ResidualDisposition;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::QueryExecutionContext,
     api::StatementBackendHealthFailure,
@@ -45,13 +48,12 @@ use novarocks_query::{
         StatementActionValue,
     },
 };
-use novarocks_workload_control::{WorkError, WorkScope};
 use std::task::{Context, Poll};
 
 struct OriginalInput {
     kernel: crate::query_execution::kernels::DmlExecutionKernel,
     statement: OwnedMutationStatement,
-    target: crate::catalog_application::resolver::TargetBackend,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
     reference: String,
     planning_pin: ConnectorControlPlanningPin,
     operation: ConnectorWriteOperationId,
@@ -108,7 +110,7 @@ async fn prepare_phase(
             .map(PhaseValue::Assembly),
     }
 }
-async fn close_provider(
+async fn close_connector(
     custody: Arc<CoordinatorCompletionCustody>,
 ) -> Result<(), StatementBackendHealthFailure> {
     custody.close().await
@@ -152,7 +154,7 @@ type Computation = StatementComputation<PreparedDmlWriteAssembly>;
 enum Phase {
     Admit,
     Preparing,
-    CloseProvider,
+    CloseConnector,
     CloseIo,
     Compute,
     LocalExit,
@@ -204,7 +206,7 @@ struct MutationAction {
     #[cfg(novarocks_dev_controls)]
     finish_observer: Option<crate::preparation_diagnostics::StatementObservationHandle>,
     original: Arc<OriginalInput>,
-    root: WorkScope,
+    root: StatementContext,
     io: Option<Arc<MetadataIoAdmission>>,
     session_receiving: Arc<Mutex<Option<Arc<ConnectorWriteSession>>>>,
     context: ConnectorRequestContext,
@@ -215,7 +217,7 @@ struct MutationAction {
     mor: Option<Arc<PreparedMorMutationWrite>>,
     preparation: PhasePreparation,
     assembly: Option<Box<PreparedDmlWriteAssembly>>,
-    provider: Option<Arc<CoordinatorCompletionCustody>>,
+    connector: Option<Arc<CoordinatorCompletionCustody>>,
     close: Option<CloseFuture>,
     close_result: Option<Result<(), StatementBackendHealthFailure>>,
     failure: Option<DmlExecutionError>,
@@ -244,8 +246,8 @@ impl MutationAction {
         self.phase = Phase::Preparing;
     }
     fn compile(&mut self, request: impl FnOnce(Arc<CoordinatorCompletionCustody>) -> PhaseRequest) {
-        self.provider = Some(CoordinatorCompletionCustody::new());
-        self.start(request(Arc::clone(self.provider.as_ref().unwrap())));
+        self.connector = Some(CoordinatorCompletionCustody::new());
+        self.start(request(Arc::clone(self.connector.as_ref().unwrap())));
     }
     fn poll_tails(&mut self, cx: &mut Context<'_>) {
         if let Some(tail) = self.inline_tail.as_mut() {
@@ -276,13 +278,12 @@ impl MutationAction {
         owner: &mut GovernedActionContext<'_>,
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
-        let cancellation =
-            QueryCancellationView::governed(owner.cancellation().clone(), owner.timeout_ms());
+        let cancellation = owner.query_cancellation();
         let root_owner = owner
             .execution_owner_slot()
             .as_ref()
             .ok_or_else(|| internal_error("mutation lost its original Root owner"))?;
-        if !root_owner.is_for_scope(&self.root) {
+        if !root_owner.same_statement(&self.root) {
             return Poll::Ready(Err(internal_error("mutation has a foreign Root")));
         }
         match self.io.as_ref().unwrap().poll_progress(root_owner, cx) {
@@ -291,7 +292,7 @@ impl MutationAction {
             Err(e) => self.fail(internal_error(e.to_string())),
         }
         self.poll_tails(cx);
-        // A pending original Provider F is polled to its actual result before
+        // A pending original Connector F is polled to its actual result before
         // cancellation can start abort. Its Ready value is stored before Drop.
         if self.preparation.future.is_none()
             && self.close.is_none()
@@ -300,6 +301,9 @@ impl MutationAction {
             && let Some(reason) = cancellation.reason()
         {
             self.fail(cancellation_error(reason));
+        }
+        if let Some(Err(error)) = &self.selected {
+            cancellation.fail(error);
         }
         if self.selected.is_some()
             && self.preparation.future.is_none()
@@ -317,6 +321,9 @@ impl MutationAction {
             self.phase = Phase::Publication;
         }
         loop {
+            if let Some(Err(error)) = &self.selected {
+                cancellation.fail(error);
+            }
             if self.preparation.future.is_none()
                 && self.close.is_none()
                 && matches!(self.phase, Phase::Admit | Phase::CloseIo)
@@ -351,19 +358,23 @@ impl MutationAction {
                     if self.preparation.poll_returned(cx).is_pending() {
                         return Poll::Pending;
                     }
-                    if self.preparation.result.as_ref().is_some_and(Result::is_err) {
-                        self.failure = Some(self.preparation.result.take().unwrap().err().unwrap());
-                        // The exact typed cause remains in this stable source;
-                        // its borrowed client projection is made only at exit.
-                        self.fail(internal_error("mutation phase failed"));
-                        if self.provider.is_some() {
-                            self.phase = Phase::CloseProvider;
-                        } else {
-                            self.phase = Phase::Publication;
+                    let value = match self.preparation.result.take().unwrap() {
+                        Ok(value) => value,
+                        Err(error) => {
+                            // The next turn records the first failure before abort. Project
+                            // it now and keep the original source through residual handoff.
+                            let original = self.failure.insert(error);
+                            let projected = project_failure(original, &self.original.sql);
+                            self.fail(projected);
+                            self.phase = if self.connector.is_some() {
+                                Phase::CloseConnector
+                            } else {
+                                Phase::Publication
+                            };
+                            continue;
                         }
-                        continue;
-                    }
-                    match self.preparation.result.take().unwrap().unwrap() {
+                    };
+                    match value {
                         PhaseValue::Facts(facts) => {
                             self.facts = Some(facts);
                             if self.selected.is_some() || cancellation.reason().is_some() {
@@ -378,20 +389,27 @@ impl MutationAction {
                         }
                         PhaseValue::Mor(prepared) => {
                             self.mor = Some(prepared);
+                            if let Some(reason) = cancellation.reason() {
+                                self.fail(cancellation_error(reason));
+                            }
+                            if self.selected.is_some() {
+                                self.phase = Phase::Publication;
+                                continue;
+                            }
                             let p = Arc::clone(self.mor.as_ref().unwrap());
                             self.compile(|c| PhaseRequest::CompileMor(p, c));
                         }
 
                         PhaseValue::Assembly(assembly) => {
                             self.assembly = Some(assembly);
-                            self.phase = Phase::CloseProvider;
+                            self.phase = Phase::CloseConnector;
                         }
                     }
                 }
-                Phase::CloseProvider => {
+                Phase::CloseConnector => {
                     if self.close.is_none() {
-                        self.close = Some(Box::pin(close_provider(Arc::clone(
-                            self.provider.as_ref().unwrap(),
+                        self.close = Some(Box::pin(close_connector(Arc::clone(
+                            self.connector.as_ref().unwrap(),
                         ))));
                     }
                     match self.close.as_mut().unwrap().as_mut().poll(cx) {
@@ -402,7 +420,7 @@ impl MutationAction {
                         return Poll::Pending;
                     }
                     drop(self.close.take());
-                    drop(self.provider.take());
+                    drop(self.connector.take());
                     drop(self.close_result.take());
                     self.phase = Phase::CloseIo;
                 }
@@ -507,6 +525,12 @@ impl MutationAction {
                         }
                     }
                     let session = self.session();
+                    if let Some(Err(error)) = &self.selected {
+                        cancellation.fail(error);
+                    }
+                    if let Some(decision) = cancellation.decision() {
+                        decision.waiting_for_publication(self.selected.is_some());
+                    }
                     if poll_mutation_publication(
                         self.publication.as_mut().unwrap(),
                         session.as_ref(),
@@ -525,7 +549,7 @@ impl MutationAction {
                     {
                         observer.observe_finish_invocations(session.finish_invocations());
                     }
-                    if self.failure.is_none() && self.selected.is_none() {
+                    if self.selected.is_none() {
                         self.selected = Some(
                             self.publication
                                 .as_ref()
@@ -536,15 +560,11 @@ impl MutationAction {
                     self.phase = Phase::Done;
                 }
                 Phase::Done => {
-                    let result = if let Some(error) = self.failure.as_ref() {
-                        Err(project_failure(error, &self.original.sql))
-                    } else {
-                        self.selected.take().unwrap_or_else(|| {
-                            Err(internal_error(
-                                "mutation has no original business selection",
-                            ))
-                        })
-                    };
+                    let result = self.selected.take().unwrap_or_else(|| {
+                        Err(internal_error(
+                            "mutation has no original business selection",
+                        ))
+                    });
                     return Poll::Ready(
                         super::write_action::selected_command_completion(
                             result,
@@ -625,7 +645,7 @@ impl GovernedStatementAction for MutationAction {
             .or_else(|| self.preparation.busy.then(|| self.health.clone()))
             .or_else(|| self.original.receiving.local_health_failure())
             .or_else(|| {
-                self.provider
+                self.connector
                     .as_ref()
                     .and_then(|p| p.local_health_failure())
             })
@@ -671,11 +691,13 @@ impl GovernedStatementAction for MutationAction {
         // Move original observations and typed causes into a concrete owner.
         // Installation precedes release of any original result/source aliases.
         let mut residual = Box::new(MutationResidual {
+            local_pending: false,
             inline_tail: None,
             session: self.session(),
             publication: None,
             io: None,
             continuation_error: None,
+            cleanup_refusal: None,
             failure: None,
             health: self.health.clone(),
             busy: false,
@@ -701,30 +723,37 @@ impl GovernedStatementAction for MutationAction {
     }
 }
 struct MutationResidual {
+    local_pending: bool,
     inline_tail: Option<StatementTail>,
     session: Option<Arc<ConnectorWriteSession>>,
     publication: Option<StatementPublication>,
     io: Option<Arc<MetadataIoAdmission>>,
-    continuation_error: Option<WorkError>,
+    continuation_error: Option<StatementError>,
+    cleanup_refusal: Option<novarocks_connector_types::ConnectorError>,
     failure: Option<DmlExecutionError>,
     health: StatementBackendHealthFailure,
     busy: bool,
 }
 impl GovernedStatementResidual for MutationResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        self.local_pending
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
+        self.local_pending = false;
         if self.busy {
             return Poll::Ready(Err(self.health.clone()));
         }
         self.busy = true;
         let mut pending = false;
         if let Some(io) = &self.io {
-            if let Err(error) = io.poll_continuing(cx) {
-                self.continuation_error = Some(error);
-                self.busy = false;
-                return Poll::Ready(Err(self.health.clone()));
+            // An ordinary refusal, such as a request stopped by the planning
+            // limit, does not show that the original I/O is still running.
+            // The actual quiescence below decides that.
+            if let Err(error) = io.poll_actual_progress_continuing(cx) {
+                self.continuation_error.get_or_insert(error);
             }
             if let Some(health) = io.health_failure() {
                 self.busy = false;
@@ -732,7 +761,7 @@ impl GovernedStatementResidual for MutationResidual {
             }
         }
         if let Some(publication) = self.publication.as_mut() {
-            pending |= publication.poll_retirement(cx).is_pending();
+            self.local_pending = publication.poll_retirement(cx).is_pending();
             if let Some(health) = publication.local_health_failure() {
                 self.busy = false;
                 return Poll::Ready(Err(health));
@@ -745,30 +774,41 @@ impl GovernedStatementResidual for MutationResidual {
                 return Poll::Ready(Err(health));
             }
         }
-        if pending {
+        if self.local_pending {
             self.busy = false;
             return Poll::Pending;
         }
         if let Some(io) = &self.io {
-            match io.poll_quiescent_continuing(cx) {
+            match io.poll_actual_exit(cx) {
                 Poll::Pending => {
+                    self.local_pending = true;
                     self.busy = false;
                     return Poll::Pending;
                 }
                 Poll::Ready(Err(error)) => {
-                    self.continuation_error = Some(error);
                     self.busy = false;
-                    return Poll::Ready(Err(self.health.clone()));
+                    return Poll::Ready(Err(error));
                 }
-                Poll::Ready(Ok(())) => {}
+                Poll::Ready(Ok(observed)) => {
+                    if self.continuation_error.is_none() {
+                        self.continuation_error = observed.into_ordinary_failure();
+                    }
+                }
             }
         }
-        match self.session.as_ref().map(|s| s.cleanup_responsibility()) {
-            Some(Ok(ConnectorMetadataCleanupResponsibility::Retained)) | Some(Err(_)) => {
-                self.busy = false;
-                return Poll::Pending;
+        if pending {
+            self.busy = false;
+            return Poll::Pending;
+        }
+        if let Some(session) = &self.session {
+            match session.cleanup_responsibility() {
+                Ok(ConnectorMetadataCleanupResponsibility::Disposed) => {}
+                observed => {
+                    self.cleanup_refusal = observed.err();
+                    self.busy = false;
+                    return Poll::Ready(Ok(ResidualDisposition::Retained));
+                }
             }
-            _ => {}
         }
         drop(self.publication.take());
         drop(self.session.take());
@@ -776,7 +816,7 @@ impl GovernedStatementResidual for MutationResidual {
         drop(self.failure.take());
         drop(self.io.take());
         self.busy = false;
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 
@@ -805,7 +845,7 @@ pub(crate) fn prepare(
         &target.catalog,
     )?;
     let stack = kernel
-        .typed_connector_control()
+        .connector_control_host()
         .acquire_exact_write_stack(planning_pin.control_runtime_id())
         .map_err(|e| e.to_string())?;
     let profile = stack.session().io_profile().map_err(|e| e.to_string())?;
@@ -854,6 +894,7 @@ pub(crate) fn prepare(
     let computation = Computation::new(
         root.clone(),
         initial,
+        Arc::clone(input.context.execution().workers()),
         Arc::clone(&input.launcher),
         #[cfg(novarocks_dev_controls)]
         input.observation.clone(),
@@ -885,7 +926,7 @@ pub(crate) fn prepare(
         mor: None,
         preparation: PhasePreparation::default(),
         assembly: None,
-        provider: None,
+        connector: None,
         close: None,
         close_result: None,
         failure: None,
@@ -896,6 +937,25 @@ pub(crate) fn prepare(
         busy: false,
         health: health(),
     }))
+}
+
+#[cfg(test)]
+pub(super) fn cleanup_for_test(
+    session: Arc<ConnectorWriteSession>,
+    publication: StatementPublication,
+) -> Box<dyn GovernedStatementResidual> {
+    Box::new(MutationResidual {
+        local_pending: false,
+        inline_tail: None,
+        session: Some(session),
+        publication: Some(publication),
+        io: None,
+        continuation_error: None,
+        cleanup_refusal: None,
+        failure: None,
+        health: health(),
+        busy: false,
+    })
 }
 
 #[cfg(test)]

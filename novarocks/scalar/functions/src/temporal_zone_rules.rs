@@ -80,7 +80,25 @@ pub fn jdk_local_to_utc(
     local: TemporalMicros,
     gap_policy: JdkGapPolicy,
 ) -> Result<TemporalMicros, ZoneRuleError> {
-    let table = RuleTable::get(zone, TemporalZoneSource::Jdk);
+    resolve_local(zone, local, TemporalZoneSource::Jdk, gap_policy)
+}
+
+/// Joda's parser rejects local times inside gaps and chooses the earlier
+/// instant in overlaps. Calendar arithmetic has different rules below.
+pub fn joda_local_to_utc_strict(
+    zone: TimeZoneKey,
+    local: TemporalMicros,
+) -> Result<TemporalMicros, ZoneRuleError> {
+    resolve_local(zone, local, TemporalZoneSource::Joda, JdkGapPolicy::Reject)
+}
+
+fn resolve_local(
+    zone: TimeZoneKey,
+    local: TemporalMicros,
+    source: TemporalZoneSource,
+    gap_policy: JdkGapPolicy,
+) -> Result<TemporalMicros, ZoneRuleError> {
+    let table = RuleTable::get(zone, source);
     let millis = local.floor_millis();
     let mut start = millis
         .checked_sub(MAX_JDK_OFFSET_MILLIS)

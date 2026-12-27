@@ -17,21 +17,19 @@
 
 //! Exact applied-frontier request, projected onto the existing covered RPC.
 
-use novarocks_execution_types::ParticipationRef;
+use novarocks_execution_types::NodeExecutionRef;
 use std::num::NonZeroU64;
 
 /// Constructed from core-applied bookmarks.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct SubscriptionRequest {
-    pub participation: ParticipationRef,
+    pub node_execution: NodeExecutionRef,
     pub generation: NonZeroU64,
     pub resume: u64,
 }
 
 pub mod opening;
 
-pub mod retry;
-
-pub mod read_state;
+mod retry;
 
 pub mod controller;

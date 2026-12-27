@@ -6,6 +6,7 @@ reference_inputs = ["trino-image"]
 heavy = { reason = "fixture", detail = "Requires the declared Trino reference image and an Iceberg REST fixture." }
 
 [case_conditions.iceberg_table_changes_window]
+spark = true
 rest_isolation = "mv"
 heavy = { reason = "fixture", detail = "Requires the declared Trino reference image, Spark, and an MV-capable Iceberg REST fixture." }
 sequential_reason = { kind = "cluster", detail = "Spark and Trino observe the same table history across the ordered fixture phases." }

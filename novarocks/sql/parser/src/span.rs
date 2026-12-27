@@ -110,17 +110,3 @@ fn line_col_at(source: &str, offset: usize) -> LineCol {
         column: (offset - line_start + 1) as u32,
     }
 }
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn location_uses_one_based_utf8_byte_columns() {
-        let location = Span::new(4, 7).to_user_error_location("aé\nxyz");
-        assert_eq!(location.line(), 2);
-        assert_eq!(location.column(), 1);
-        assert_eq!(location.end_line(), Some(2));
-        assert_eq!(location.end_column(), Some(4));
-    }
-}

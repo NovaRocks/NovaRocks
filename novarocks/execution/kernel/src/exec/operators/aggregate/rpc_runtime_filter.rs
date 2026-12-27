@@ -226,13 +226,10 @@ impl AggregateTopNProducerSessionFactory {
             .map_err(|_| KernelFailure::ResourceExhausted)?;
         for producer in producers {
             control.checkpoint(1)?;
-            if producer.kind() != novarocks_local_program::FilterProducerKind::OrderedBound
-                || producer.reduction()
-                    != novarocks_local_program::FilterReduction::TightenOrderedBound
-            {
+            if producer.kind() != novarocks_local_program::FilterProducerKind::OrderedBound {
                 return Err(execution::RuntimeFilterContractViolation::new(
                     execution::RuntimeFilterContractViolationKind::ContractMismatch,
-                    "compiled aggregate TopN requires an ordered-bound tightening producer",
+                    "compiled aggregate TopN requires an ordered-bound producer",
                 )
                 .into());
             }
@@ -745,7 +742,7 @@ impl AggregateTopNProducerStream {
     }
 }
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use std::collections::VecDeque;
     use std::num::NonZeroU32;
     use std::sync::{Arc, Mutex};
@@ -956,21 +953,6 @@ mod tests {
             Err(execution::RuntimeFilterContractViolation::new(
                 execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
                 "recording producer session has no subscriptions",
-            ))
-        }
-
-        fn open_final_domain_completion(
-            &self,
-            _: execution::RuntimeFilterFinalDomainOpenRequest,
-        ) -> Result<
-            execution::RuntimeFilterBindOutcome<
-                execution::SharedRuntimeFilterFinalDomainCompletion,
-            >,
-            execution::RuntimeFilterContractViolation,
-        > {
-            Err(execution::RuntimeFilterContractViolation::new(
-                execution::RuntimeFilterContractViolationKind::UnauthorizedBinding,
-                "recording producer session has no final-domain completion",
             ))
         }
     }
@@ -1440,22 +1422,47 @@ mod tests {
         };
         FixtureSpec {
             limit: NonZeroU32::new(1).unwrap(),
-            producer: StaticFilterProducer::try_new(
-                binding_id,
-                binding_id + 100,
-                FilterProducerKind::OrderedBound,
-                contract,
-                FilterReduction::TightenOrderedBound,
-            )
-            .unwrap(),
+            producer: StaticFilterProducer::try_new(binding_id, binding_id + 100, contract)
+                .unwrap(),
         }
     }
+    pub(crate) fn recording_topn_factory(
+        host: &execution::OrderedTopNAllocationHost,
+        control: &dyn novarocks_functions::KernelEvaluationControl,
+    ) -> (
+        AggregateTopNProducerSessionFactory,
+        impl Fn() -> (usize, usize) + use<>,
+    ) {
+        let state = Arc::new(RecordingState::with_open_actions([]));
+        let factory = try_from_fixture(
+            &[fixture_spec(31)],
+            recording_session(state.clone()),
+            1,
+            host,
+            control,
+        )
+        .unwrap();
+        (factory, move || {
+            let events = state.events();
+            (
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Submit { .. }))
+                    .count(),
+                events
+                    .iter()
+                    .filter(|e| matches!(e, Event::Close { .. }))
+                    .count(),
+            )
+        })
+    }
+
     fn owned_host() -> (
-        Arc<crate::runtime::mem_tracker::MemTracker>,
+        Arc<crate::runtime::layout_probe::LayoutProbe>,
         execution::OrderedTopNAllocationHost,
     ) {
-        let tracker = crate::runtime::mem_tracker::MemTracker::new_root("compiled-topn-session");
-        tracker.install_limit_once(1024 * 1024).unwrap();
+        let tracker = crate::runtime::layout_probe::LayoutProbe::new("compiled-topn-session");
+        tracker.reject_above(1024 * 1024);
         let host = execution::OrderedTopNAllocationHost::new(tracker.clone());
         (tracker, host)
     }
@@ -1698,10 +1705,10 @@ mod tests {
     fn aggregate_topn_runtime_filter_owned_small_capacity_refuses_before_open() {
         use novarocks_functions::KernelFailure;
         let tracker =
-            crate::runtime::mem_tracker::MemTracker::new_root("compiled-topn-small-capacity");
+            crate::runtime::layout_probe::LayoutProbe::new("compiled-topn-small-capacity");
         // The tracker admits positive limits only; one byte cannot hold the
         // first real binding slot requested by this nonempty factory.
-        tracker.install_limit_once(1).unwrap();
+        tracker.reject_above(1);
         let host = execution::OrderedTopNAllocationHost::new(tracker.clone());
         let control = OwnedControl::pass();
         let state = Arc::new(RecordingState::with_open_actions([]));

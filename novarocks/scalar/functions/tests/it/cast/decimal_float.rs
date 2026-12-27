@@ -16,10 +16,10 @@
 // under the License.
 
 //! Complete decimal Float64 recipe admission, selected origins and original failure controls.
+use super::fixtures::decimal_input as input;
 use arrow_array::Array;
 use arrow_array::ArrayRef;
 use arrow_array::Decimal128Array;
-use arrow_array::Decimal256Array;
 use arrow_array::Int32Array;
 use arrow_buffer::{NullBuffer, i256};
 use arrow_schema::DataType;
@@ -76,26 +76,6 @@ fn dtype(wide: bool, p: u8, s: i8) -> DataType {
         DataType::Decimal256(p, s)
     } else {
         DataType::Decimal128(p, s)
-    }
-}
-fn input(wide: bool, p: u8, s: i8, values: Vec<Option<i128>>) -> ArrayRef {
-    if wide {
-        Arc::new(
-            Decimal256Array::from(
-                values
-                    .into_iter()
-                    .map(|x| x.map(i256::from_i128))
-                    .collect::<Vec<_>>(),
-            )
-            .with_precision_and_scale(p, s)
-            .unwrap(),
-        )
-    } else {
-        Arc::new(
-            Decimal128Array::from(values)
-                .with_precision_and_scale(p, s)
-                .unwrap(),
-        )
     }
 }
 fn recipe(ty: DataType, nullable: bool) -> PreparedCastRecipe {
@@ -580,3 +560,5 @@ fn decimal_float_actual_constant_source_rejects_out_of_precision_payload() {
         );
     }
 }
+
+mod values;

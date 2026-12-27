@@ -75,7 +75,9 @@ fn declaration(need: &CatalogRelationNeed) -> Arc<SystemTableDeclaration> {
 fn start(sql: &str, intent: SqlCompileIntent) -> SqlCompilation {
     incomplete(
         SqlCompiler::start(
-            request(sql, intent).try_into_completion().unwrap(),
+            request(installed![Text, Value, Aggregate], sql, intent)
+                .try_into_completion()
+                .unwrap(),
             &SqlCompileControl::unbounded(),
         )
         .unwrap(),
@@ -103,12 +105,15 @@ fn answer_declarations(compilation: SqlCompilation) -> SqlCompileProgress {
     .unwrap()
 }
 fn snapshot_need(sql: &str) -> SqlCompilation {
-    let mut progress = answer_declarations(start(sql, SqlCompileIntent::Query));
+    snapshot_round(start(sql, SqlCompileIntent::Query))
+}
+fn snapshot_round(declaration: SqlCompilation) -> SqlCompilation {
+    let mut progress = answer_declarations(declaration);
     loop {
         let compilation = incomplete(progress);
         match compilation.needs() {
             SqlNeedBatch::Statistics(_) => progress = answer_statistics(compilation),
-            SqlNeedBatch::ProviderInputs { .. } => return compilation,
+            SqlNeedBatch::ConnectorInputs { .. } => return compilation,
             other => panic!("unexpected round {other:?}"),
         }
     }
@@ -143,16 +148,16 @@ fn fact(need: &SystemTableSnapshotNeed, rows: usize) -> SystemTableSnapshotFact 
     .unwrap()
 }
 fn finish(compilation: SqlCompilation) -> SqlCompletedPlan {
-    let SqlNeedBatch::ProviderInputs {
+    let SqlNeedBatch::ConnectorInputs {
         reads,
         system_tables,
     } = compilation.needs()
     else {
-        panic!("compound provider round required");
+        panic!("compound connector round required");
     };
     let reads = reads
         .iter()
-        .map(|need| ProviderReadFact::negotiated(need, provider_contract(need)).unwrap())
+        .map(|need| ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap())
         .collect::<Vec<_>>();
     let system_tables = system_tables
         .iter()
@@ -160,7 +165,7 @@ fn finish(compilation: SqlCompilation) -> SqlCompletedPlan {
         .collect::<Vec<_>>();
     SqlCompiler::finish(
         compilation,
-        SqlFactBatch::ProviderInputs {
+        SqlFactBatch::ConnectorInputs {
             reads: reads.into(),
             system_tables: system_tables.into(),
         },
@@ -185,18 +190,18 @@ fn declaration_then_zero_column_snapshot_preserves_rows_and_original_storage() {
         needs[0].target(),
         crate::compiler::CatalogLookupTarget::SystemTable
     );
-    let provider = incomplete(answer_declarations(catalog));
-    let SqlNeedBatch::ProviderInputs {
+    let connector = incomplete(answer_declarations(catalog));
+    let SqlNeedBatch::ConnectorInputs {
         reads,
         system_tables,
-    } = provider.needs()
+    } = connector.needs()
     else {
         panic!();
     };
     assert!(reads.is_empty());
     assert_eq!(system_tables.len(), 1);
     assert!(system_tables[0].required_columns().is_empty());
-    let completed = finish(provider);
+    let completed = finish(connector);
     let data = completed
         .plan()
         .fragments()
@@ -261,17 +266,17 @@ fn plain_explain_never_requests_snapshot_but_analyze_does() {
         },
     )));
     assert!(
-        matches!(analyze.needs(), SqlNeedBatch::ProviderInputs { system_tables, .. } if system_tables.len() == 1)
+        matches!(analyze.needs(), SqlNeedBatch::ConnectorInputs { system_tables, .. } if system_tables.len() == 1)
     );
     let _ = finish(analyze);
 }
 
 #[test]
 fn conjunctive_key_constraint_is_exact_and_engine_filter_remains() {
-    let provider = snapshot_need(
+    let connector = snapshot_need(
         "SELECT payload FROM system.metadata.fixture WHERE schema_name IN ('Db', 'other') AND schema_name = 'Db' AND payload = 'unrelated'",
     );
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
         panic!();
     };
     let constraint = system_tables[0].key_constraint();
@@ -279,7 +284,7 @@ fn conjunctive_key_constraint_is_exact_and_engine_filter_remains() {
     assert!(!constraint.allows(0, "db"));
     assert!(!constraint.allows(0, "other"));
     assert_eq!(constraint.columns().len(), 1);
-    let completed = finish(provider);
+    let completed = finish(connector);
     assert!(
         completed
             .plan()
@@ -306,15 +311,61 @@ fn snapshot_keys_prune_in_both_orders_and_preserve_filter() {
         "SELECT payload FROM (SELECT schema_name, payload FROM system.metadata.fixture \
              WHERE schema_name = 'missing') t WHERE CAST(payload AS BIGINT) > 0",
     ] {
-        let provider = snapshot_need(sql);
-        let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+        let connector = snapshot_need(sql);
+        let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
             panic!("expected a system table snapshot need for {sql}");
         };
         let constraint = system_tables[0].key_constraint();
         assert_eq!(constraint.columns().len(), 1, "{sql}");
         assert!(!constraint.allows(0, "Db"), "{sql}");
         assert!(constraint.allows(0, "missing"), "{sql}");
-        let completed = finish(provider);
+        let completed = finish(connector);
+        assert!(
+            completed
+                .plan()
+                .fragments()
+                .values()
+                .flat_map(|fragment| fragment.nodes().values())
+                .any(|node| matches!(node.kind, NodeKind::Filter { .. })),
+            "{sql}"
+        );
+    }
+}
+
+#[test]
+fn folded_nullable_text_constrains_snapshot_keys_only_when_present() {
+    for (endpoint, has_key) in [
+        ("rpad('Db', 2, 'x')", true),
+        ("CAST(NULL AS VARCHAR)", false),
+    ] {
+        // Use a folding-enabled request. The other driver fixtures preserve
+        // expressions for observation by disabling FoldConstant.
+        let sql = format!(
+            "SELECT payload FROM system.metadata.fixture WHERE schema_name IN ('other', {endpoint})"
+        );
+        let request = crate::testkit::completion::display_request(
+            installed![Text, Value, Conversion],
+            &sql,
+            SqlCompileIntent::Query,
+            17,
+            SqlCompileControl::unbounded(),
+        );
+        let declaration = incomplete(
+            SqlCompiler::start(
+                request.try_into_completion().unwrap(),
+                &SqlCompileControl::unbounded(),
+            )
+            .unwrap(),
+        );
+        let connector = snapshot_round(declaration);
+        let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
+            panic!("expected a snapshot for {sql}");
+        };
+        let keys = system_tables[0].key_constraint();
+        assert_eq!(keys.columns().len(), usize::from(has_key), "{sql}");
+        assert!(keys.allows(0, "Db") && keys.allows(0, "other"), "{sql}");
+        assert_eq!(keys.allows(0, "excluded"), !has_key, "{sql}");
+        let completed = finish(connector);
         assert!(
             completed
                 .plan()
@@ -329,20 +380,20 @@ fn snapshot_keys_prune_in_both_orders_and_preserve_filter() {
 
 #[test]
 fn disjunction_offers_discrete_keys_but_nonkeys_and_ranges_do_not() {
-    let provider = snapshot_need(
+    let connector = snapshot_need(
         "SELECT payload FROM system.metadata.fixture WHERE schema_name = 'a' OR schema_name = 'b'",
     );
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
         panic!()
     };
     let keys = system_tables[0].key_constraint();
     assert!(keys.allows(0, "a") && keys.allows(0, "b"));
     assert!(!keys.allows(0, "c"));
     for predicate in ["payload = 'a'", "schema_name > 'a'"] {
-        let provider = snapshot_need(&format!(
+        let connector = snapshot_need(&format!(
             "SELECT payload FROM system.metadata.fixture WHERE {predicate}"
         ));
-        let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+        let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
             panic!();
         };
         assert!(
@@ -367,10 +418,10 @@ fn exact_like_scope_uses_original_unicode_and_escape_semantics() {
         ("schema_name LIKE concat(payload, 'x')", None),
         ("schema_name LIKE 'z' OR payload = '1'", None),
     ] {
-        let provider = snapshot_need(&format!(
+        let connector = snapshot_need(&format!(
             "SELECT payload FROM system.metadata.fixture WHERE {predicate}"
         ));
-        let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+        let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
             panic!("expected a system table for {predicate}");
         };
         let constraint = system_tables[0].key_constraint();
@@ -379,7 +430,7 @@ fn exact_like_scope_uses_original_unicode_and_escape_semantics() {
         });
         assert_eq!(constraint.values_for(0), expected.as_ref(), "{predicate}");
         // The key proof only narrows discovery; SQL still owns the predicate.
-        let completed = finish(provider);
+        let completed = finish(connector);
         assert!(
             completed
                 .plan()
@@ -394,24 +445,24 @@ fn exact_like_scope_uses_original_unicode_and_escape_semantics() {
 
 #[test]
 fn system_table_exact_scope_accepts_a_lossless_bounded_character_widening() {
-    let provider = snapshot_need(
+    let connector = snapshot_need(
         "SELECT payload FROM system.metadata.bounded_fixture WHERE CAST(schema_name AS varchar) LIKE 'caf!_' ESCAPE '!'",
     );
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
         panic!("expected a system table snapshot need");
     };
     let constraint = system_tables[0].key_constraint();
     assert!(constraint.allows(0, "caf_"));
     assert!(!constraint.allows(0, "cafz"));
-    let _ = finish(provider);
+    let _ = finish(connector);
 }
 
 #[test]
 fn every_repeated_reference_has_its_own_occurrence_even_with_empty_projection() {
-    let provider = snapshot_need(
+    let connector = snapshot_need(
         "SELECT count(*) FROM system.metadata.fixture a CROSS JOIN system.metadata.fixture b",
     );
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
         panic!();
     };
     assert_eq!(system_tables.len(), 2);
@@ -422,23 +473,23 @@ fn every_repeated_reference_has_its_own_occurrence_even_with_empty_projection() 
             .iter()
             .all(|need| need.required_columns().is_empty())
     );
-    let _ = finish(provider);
+    let _ = finish(connector);
 }
 
 #[test]
-fn ordinary_scan_and_system_snapshot_share_one_exact_provider_round() {
-    let provider =
+fn ordinary_scan_and_system_snapshot_share_one_exact_connector_round() {
+    let connector =
         snapshot_need("SELECT s.schema_name FROM system.metadata.fixture s CROSS JOIN orders o");
-    let SqlNeedBatch::ProviderInputs {
+    let SqlNeedBatch::ConnectorInputs {
         reads,
         system_tables,
-    } = provider.needs()
+    } = connector.needs()
     else {
         panic!();
     };
     assert_eq!((reads.len(), system_tables.len()), (1, 1));
     assert_ne!(reads[0].id(), system_tables[0].id());
-    let _ = finish(provider);
+    let _ = finish(connector);
 }
 
 #[test]
@@ -518,7 +569,7 @@ fn system_names_follow_the_session_catalog_after_cte_resolution() {
             "system.information_schema.fixture",
         ),
     ] {
-        let mut input = request(sql, SqlCompileIntent::Query);
+        let mut input = request(installed![Identity], sql, SqlCompileIntent::Query);
         input.session.current_catalog = Some(catalog.into());
         input.session.current_database = database.into();
         let catalog = incomplete(
@@ -537,10 +588,11 @@ fn system_names_follow_the_session_catalog_after_cte_resolution() {
             needs[0].target(),
             crate::compiler::CatalogLookupTarget::SystemTable
         );
-        let provider = incomplete(answer_declarations(catalog));
-        let _ = finish(provider);
+        let connector = incomplete(answer_declarations(catalog));
+        let _ = finish(connector);
     }
     let input = request(
+        installed![Identity],
         "WITH fixture AS (SELECT 'local' AS payload) SELECT payload FROM fixture",
         SqlCompileIntent::Query,
     );
@@ -557,10 +609,10 @@ fn system_names_follow_the_session_catalog_after_cte_resolution() {
 
 #[test]
 fn incompatible_key_sets_make_the_snapshot_constraint_empty() {
-    let provider = snapshot_need(
+    let connector = snapshot_need(
         "SELECT payload FROM system.metadata.fixture WHERE schema_name IN ('a', 'b') AND schema_name IN ('c', 'd')",
     );
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
         panic!();
     };
     assert!(system_tables[0].key_constraint().is_none());
@@ -568,6 +620,8 @@ fn incompatible_key_sets_make_the_snapshot_constraint_empty() {
 
 #[test]
 fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
+    let installation = installation![Identity];
+
     use crate::compiler::SqlCapturedCatalogPreparation;
     let body = (*crate::compiler::test_query("SELECT * FROM information_schema.fixture")).clone();
     let source = SqlCapturedCatalogPreparation::try_new_definition(
@@ -590,8 +644,8 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         .continue_catalog(vec![fact].into())
         .unwrap()
         .analyze_view_definition(
-            crate::compiler::builtin_sql_function_catalog(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            installation.metadata(),
+            installation.clone(),
             crate::constant::test_constant_policy(),
             None,
         )
@@ -604,6 +658,7 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         vec!["schema_name", "payload"]
     );
     let view = Arc::new(crate::catalog::SqlViewDefinition {
+        execution_mode: novarocks_connector_types::ViewExecutionMode::Invoker,
         identity: novarocks_catalog_types::naming::TableIdentity::new("ice", "db", "v"),
         origin: crate::catalog::SqlViewOrigin::Session,
         dialect: crate::catalog::SqlViewDialect::Trino,
@@ -642,7 +697,7 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
         &outer,
         catalog.provider(),
         "elsewhere",
-        crate::compiler::builtin_sql_function_catalog(),
+        installation.metadata(),
         crate::constant::test_constant_policy(),
         &SqlCompileControl::unbounded(),
     )
@@ -662,12 +717,12 @@ fn view_definition_needs_only_the_declaration_and_saved_context_is_exact() {
 }
 
 #[test]
-fn historical_system_references_are_refused_before_snapshot_or_provider_read() {
+fn historical_system_references_are_refused_before_snapshot_or_connector_read() {
     for sql in [
         "SELECT * FROM system.metadata.fixture FOR VERSION AS OF 17",
         "SELECT * FROM iceberg.information_schema.fixture FOR TIMESTAMP AS OF '2026-01-01'",
     ] {
-        let error = request(sql, SqlCompileIntent::Query)
+        let error = request(installed![Identity], sql, SqlCompileIntent::Query)
             .try_into_completion()
             .err()
             .expect("historical system reference must fail");
@@ -680,8 +735,8 @@ fn historical_system_references_are_refused_before_snapshot_or_provider_read() {
 #[test]
 fn snapshot_schema_and_empty_rows_keep_the_original_full_declaration() {
     use arrow::array::{ArrayRef, StringArray};
-    let provider = snapshot_need("SELECT schema_name AS renamed FROM system.metadata.fixture");
-    let SqlNeedBatch::ProviderInputs { system_tables, .. } = provider.needs() else {
+    let connector = snapshot_need("SELECT schema_name AS renamed FROM system.metadata.fixture");
+    let SqlNeedBatch::ConnectorInputs { system_tables, .. } = connector.needs() else {
         panic!();
     };
     let need = &system_tables[0];
@@ -708,7 +763,7 @@ fn snapshot_schema_and_empty_rows_keep_the_original_full_declaration() {
             SystemTableSnapshotFact::try_new(need, vec![batch].into(), storage.clone()).is_err()
         );
     }
-    let completed = finish(provider);
+    let completed = finish(connector);
     let annotations = completed.plan().annotations();
     assert!(annotations.iter().any(|annotation| annotation.key.as_ref()
         == "sql.system.required_columns"

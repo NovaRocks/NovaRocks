@@ -24,6 +24,12 @@ use crate::commit::attempt::observation::CatalogSendEvidence;
 use crate::commit::publication_descriptor::RecoveryBinding;
 use async_trait::async_trait;
 use novarocks_connector_api::connector::ExternalMutationFinalization;
+use novarocks_connector_api::connector::{ConnectorPublication, ConnectorRequestContext};
+use novarocks_connector_types::{ConnectorError, LakePublicationDisposition};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 /// Preparation has never entered a mutation interval. Preserve its typed
 /// refusal independently of an SDK error kind or a later transport fact.
@@ -82,12 +88,60 @@ impl CatalogSendCompletion {
     }
 }
 
+/// Shared with the journal for this exact prepared operation. The timestamp
+/// in its recovery descriptor predates the final local admission and is never
+/// used as evidence of transport handoff.
+#[derive(Clone)]
+pub(crate) struct CatalogHandoff {
+    operation: ConnectorPublication,
+    issued: Arc<AtomicBool>,
+    #[cfg(novarocks_dev_controls)]
+    pub(crate) hold: Option<Arc<novarocks_dev_controls::statement_work::StatementWorkHold>>,
+}
+
+impl CatalogHandoff {
+    pub(crate) fn open(
+        context: &ConnectorRequestContext,
+        id: [u8; 16],
+    ) -> Result<Self, ConnectorError> {
+        Ok(Self {
+            operation: context.open_catalog_publication(id)?,
+            issued: Arc::new(AtomicBool::new(false)),
+            // Evidence I/O runs with a fresh connector request scope.
+            #[cfg(novarocks_dev_controls)]
+            hold: context.test_request_scope_extension(),
+        })
+    }
+
+    pub(crate) fn authorize(&self) -> Result<(), ConnectorError> {
+        self.operation.authorize()?;
+        self.issued.store(true, Ordering::Release);
+        Ok(())
+    }
+
+    pub(crate) fn issued(&self) -> bool {
+        self.issued.load(Ordering::Acquire)
+    }
+
+    pub(crate) fn observe(&self, disposition: Option<LakePublicationDisposition>) {
+        self.operation.observe(
+            disposition,
+            false,
+            disposition != Some(LakePublicationDisposition::CommitUnknown),
+        );
+    }
+}
+
 #[async_trait]
 pub(crate) trait PreparedCatalogSend: Send {
     /// Consumes the exact prepared request once. REST session/authentication
     /// and request encoding are complete; the retained filesystem protocol
     /// still loads, validates and encodes its metadata in this interval.
-    async fn send_once(self: Box<Self>, evidence: EvidenceContext) -> CatalogSendCompletion;
+    async fn send_once(
+        self: Box<Self>,
+        evidence: EvidenceContext,
+        handoff: CatalogHandoff,
+    ) -> CatalogSendCompletion;
 }
 
 #[async_trait]
@@ -109,20 +163,16 @@ impl EvidenceContext {
         novarocks_connector_types::ConnectorError,
     > {
         use crate::catalog::publication::EvidencePhase;
-        use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+        use novarocks_connector_api::connector::ConnectorRequestContext;
+        use novarocks_resource_api::stop::StopSource;
         let inherited = original.necessary_finalization_deadline_cap();
-        let deadline = match self.phase() {
-            EvidencePhase::Reclamation => self.deadline(),
-            EvidencePhase::Evidence | EvidencePhase::Finalization => {
-                inherited.map_or(self.deadline(), |cap| cap.min(self.deadline()))
-            }
-        };
-        let stop = if inherited.is_some() && self.phase() != EvidencePhase::Reclamation {
+        let deadline = inherited.map_or(self.deadline(), |cap| cap.min(self.deadline()));
+        let stop = if inherited.is_some() {
             // This is the necessary phase's own control, not the statement's
             // business stop. A nested publication must not replace it.
             original.stop().clone()
         } else {
-            ConnectorStopOwner::new().view()
+            StopSource::new().view()
         };
         let mut request = if original.io_admission().is_some() {
             original
@@ -131,21 +181,16 @@ impl EvidenceContext {
         } else {
             // Keep the original no-MIO capability boundary: do not copy an
             // attempt source, credential collector or request-scope extension.
-            let mut request = ConnectorRequestContext::try_new(
-                deadline,
-                stop,
-                original.max_handle_payload_bytes(),
-                original.max_total_payload_bytes(),
-                original.identity().clone(),
-            )?
-            .after_external_effect();
+            let mut request =
+                ConnectorRequestContext::try_new(deadline, stop, original.identity().clone())?
+                    .with_publication_from(original)?
+                    .after_external_effect();
             if let Some(resolver) = original.storage_resolver() {
                 request = request.with_storage_resolver(std::sync::Arc::clone(resolver));
             }
             request
         };
-        // Cleanup keeps its independent deadline, but cannot erase a parent
-        // restriction and thereby turn a later publication into fresh authority.
+        // Preserve the parent's restriction for any nested publication.
         if let Some(cap) = inherited {
             request = request.with_necessary_finalization_deadline_cap(cap);
         }
@@ -157,14 +202,88 @@ impl EvidenceContext {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod test_authority {
+    use novarocks_connector_api::connector::{
+        ConnectorPublicationAuthority, ConnectorPublicationOperation,
+    };
+    use novarocks_connector_types::LakePublicationDisposition as Effect;
+    use std::sync::{Arc, Mutex};
+
+    /// One original operation, with the cut controlled independently of I/O.
+    #[derive(Default, Clone)]
+    pub(crate) struct Gate(Arc<Mutex<State>>);
+
+    #[derive(Default)]
+    struct State {
+        closed: bool,
+        opened: usize,
+        authorized: usize,
+        disposition: Option<Effect>,
+        confirmed: bool,
+        close_after_confirmation: bool,
+    }
+
+    impl Gate {
+        pub(crate) fn close(&self) {
+            self.0.lock().unwrap().closed = true;
+        }
+        pub(crate) fn close_after_confirmation(&self) {
+            self.0.lock().unwrap().close_after_confirmation = true;
+        }
+        pub(crate) fn counts(&self) -> (usize, usize) {
+            let state = self.0.lock().unwrap();
+            (state.opened, state.authorized)
+        }
+        pub(crate) fn facts(&self) -> (Option<Effect>, bool) {
+            let state = self.0.lock().unwrap();
+            (state.disposition, state.confirmed)
+        }
+    }
+    impl ConnectorPublicationAuthority for Gate {
+        fn operation(&self) -> Option<Arc<dyn ConnectorPublicationOperation>> {
+            let mut state = self.0.lock().unwrap();
+            if state.closed {
+                return None;
+            }
+            state.opened += 1;
+            state.disposition = Some(Effect::KnownUncommitted);
+            Some(Arc::new(self.clone()))
+        }
+    }
+    impl ConnectorPublicationOperation for Gate {
+        fn authorize(&self) -> bool {
+            let mut state = self.0.lock().unwrap();
+            if state.closed {
+                return false;
+            }
+            state.authorized += 1;
+            state.disposition = Some(Effect::CommitUnknown);
+            true
+        }
+        fn observe(&self, disposition: Option<Effect>, confirmed: bool, _: bool) {
+            let mut state = self.0.lock().unwrap();
+            if state.closed {
+                return;
+            }
+            state.disposition = disposition;
+            state.confirmed |= confirmed;
+            if confirmed && state.close_after_confirmation {
+                state.closed = true;
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use novarocks_connector_api::connector::{
         ConnectorIoAdmissionPort, ConnectorIoRequest, ConnectorOperationControl,
-        ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStopOwner,
-        ConnectorStorageResolver, ResolvedVendedS3Access, StorageAccessRequest,
+        ConnectorPayloadRetentionGuard, ConnectorRequestContext, ConnectorStorageResolver,
+        ResolvedVendedS3Access, StorageAccessRequest,
     };
     use novarocks_connector_types::{ConnectorError, ConnectorErrorKind, ConnectorRangeScope};
+    use novarocks_resource_api::stop::StopSource;
     use std::sync::Arc;
     use std::time::{Duration, Instant};
 
@@ -193,7 +312,7 @@ mod tests {
         }
     }
 
-    struct OriginalAdmission;
+    pub(crate) struct OriginalAdmission;
 
     impl ConnectorIoAdmissionPort for OriginalAdmission {
         fn request_owned(
@@ -226,12 +345,10 @@ mod tests {
     }
 
     fn check_phase_projection(admission: Option<Arc<dyn ConnectorIoAdmissionPort>>) {
-        let business_stop = ConnectorStopOwner::new();
+        let business_stop = StopSource::new();
         let original = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
             business_stop.view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -246,6 +363,8 @@ mod tests {
             Some(port) => original.with_io_admission(Arc::clone(port)),
             None => original,
         };
+        let gate = Arc::new(super::test_authority::Gate::default());
+        let original = original.with_statement_publication(Some(gate.clone()));
         let marker = original.request_scope_extension_or_insert_with(|| 42_u64);
         let policy = CatalogEvidencePolicy::default();
         let grant = policy.begin_finalization().unwrap();
@@ -258,12 +377,9 @@ mod tests {
             Some(grant.deadline())
         );
 
-        assert_eq!(necessary.max_handle_payload_bytes(), 64);
-        assert_eq!(necessary.max_total_payload_bytes(), 128);
-
         // The original phase may carry a host-owned stop. Only this stop,
         // never the already-cancelled business stop, survives nesting.
-        let phase_stop = ConnectorStopOwner::new();
+        let phase_stop = StopSource::new();
         let necessary = necessary.with_additional_stop(phase_stop.view());
         let nested = policy.begin_evidence(&necessary).unwrap();
         assert_eq!(nested.deadline(), grant.deadline());
@@ -273,12 +389,7 @@ mod tests {
             .unwrap()
             .for_io(&necessary)
             .unwrap();
-        let cleanup = policy
-            .begin_reclamation()
-            .unwrap()
-            .for_io(&necessary)
-            .unwrap();
-        for context in [&necessary, &nested_io, &final_io, &cleanup] {
+        for context in [&necessary, &nested_io, &final_io] {
             assert_eq!(context.identity(), original.identity());
             assert_eq!(context.initiation(), original.initiation());
             assert!(Arc::ptr_eq(
@@ -306,6 +417,21 @@ mod tests {
                 assert!(context.io_admission().is_none());
             }
         }
+        assert_eq!(
+            gate.counts(),
+            (0, 0),
+            "control projection is not a mutation"
+        );
+        let operations =
+            [&necessary, &nested_io, &final_io].map(|context| context.open_publication().unwrap());
+        gate.close();
+        for operation in operations {
+            assert_eq!(
+                operation.authorize().unwrap_err().kind(),
+                ConnectorErrorKind::Cancelled
+            );
+        }
+        assert_eq!(gate.counts(), (3, 0));
         phase_stop.request_stop();
         for context in [&nested_io, &final_io] {
             assert_eq!(context.deadline(), grant.deadline());
@@ -314,11 +440,5 @@ mod tests {
                 ConnectorErrorKind::Cancelled
             );
         }
-        assert!(cleanup.deadline() > grant.deadline());
-        assert!(cleanup.check_active().is_ok());
-        assert_eq!(
-            cleanup.necessary_finalization_deadline_cap(),
-            Some(grant.deadline())
-        );
     }
 }

@@ -20,9 +20,6 @@
 mod lexer;
 mod parse;
 
-#[cfg(test)]
-mod tests;
-
 use std::borrow::Cow;
 use std::fmt;
 

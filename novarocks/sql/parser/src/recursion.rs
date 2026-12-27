@@ -70,7 +70,3 @@ impl<F: Future + ?Sized> Drop for GuardedFuture<F> {
         drop(self.inner.take());
     }
 }
-
-#[cfg(test)]
-#[path = "recursion_tests.rs"]
-mod tests;

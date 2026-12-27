@@ -24,7 +24,7 @@ use novarocks_connector_api::connector::{
     ConnectorCatalogMutationOperation, ConnectorCatalogMutationRequest, ConnectorTableMetadata,
 };
 use novarocks_connector_types::CreatePolicy;
-use novarocks_connector_types::{ConnectorMutationOperationId, ConnectorProviderBindingKey};
+use novarocks_connector_types::{ConnectorMutationOperationId, LocalConnectorBindingKey};
 use novarocks_query::{
     api::{CatalogTablePropertyBinding, CommandContext},
     session_error::{QueryServiceError, QueryServiceErrorKind},
@@ -135,8 +135,8 @@ fn verify_original_scope(
     let command_window = command
         .result_window_alias()
         .ok_or_else(|| internal("table property CPU has no original command window"))?;
-    if !context.window.is_for_scope(&context.scope)
-        || !context.window.is_for_scope(command.scope())
+    if !context.window.belongs_to(context.scope.results())
+        || !context.window.belongs_to(command.scope().results())
         || !context.window.shares_capacity_with(&command_window)
     {
         return Err(internal(
@@ -182,8 +182,8 @@ fn freeze_mutation(
 ) -> Result<PreparedTableMutationInput, QueryServiceError> {
     let request = ConnectorCatalogMutationRequest {
         operation_id: ConnectorMutationOperationId::from_bytes(uuid::Uuid::now_v7().into_bytes()),
-        target: ConnectorProviderBindingKey {
-            instance_id: binding.mutation().descriptor().instance_id.clone(),
+        target: LocalConnectorBindingKey {
+            catalog_name: binding.mutation().descriptor().catalog_name.clone(),
             incarnation: binding.planning().binding().incarnation(),
         },
         operation,

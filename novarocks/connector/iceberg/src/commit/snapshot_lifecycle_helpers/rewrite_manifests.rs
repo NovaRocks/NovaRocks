@@ -15,9 +15,6 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Rewrite manifest layout in one `operation=replace` snapshot. Explicit
-//! EXECUTE clusters and rolls data manifests. Legacy callers merge
-//! manifests of the same spec and content.
 //!
 //! Spec: docs/design/specs/2026-05-07-iceberg-snapshot-lifecycle-design.md §5.
 //!
@@ -42,7 +39,9 @@ use super::super::manifest_encoding::{
 };
 use super::super::model::ManifestRewriteReuse;
 use super::super::model::{ArtifactWriter, FrozenEntry};
-use super::super::staging::{ManifestEntryWrite, RollingDataManifest, write_sourced_manifest};
+#[cfg(test)]
+use super::super::staging::write_sourced_manifest;
+use super::super::staging::{ManifestEntryWrite, RollingDataManifest};
 use crate::iceberg::spec::{
     DataFile, Literal, ManifestContentType, ManifestFile, Operation, PartitionSpec,
     PrimitiveLiteral, PrimitiveType, Snapshot, Summary, TableMetadata, Type,
@@ -134,32 +133,7 @@ fn keyed_record_error(error: novarocks_connector_types::ConnectorError) -> crate
     )
 }
 
-/// Stable byte encoding for `ManifestContentType` used as `BTreeMap` key.
-/// Data → 0, Deletes → 1. This ensures deterministic iteration order.
-fn content_type_key(c: ManifestContentType) -> u8 {
-    match c {
-        ManifestContentType::Data => 0,
-        ManifestContentType::Deletes => 1,
-    }
-}
-
-/// Spec §5.2 Step 2: group manifest list entries by (partition_spec_id, content_type).
-///
-/// Uses `BTreeMap<(i32, u8), ...>` so iteration order is deterministic across
-/// runs: spec_id ascending, then content_type by encoded byte (Data=0,
-/// Deletes=1). This guarantees that the order of entries in the new manifest
-/// list — and the order of physical-delete calls — is consistent.
-pub(crate) fn group_manifests_by_spec_and_content(
-    manifests: &[ManifestFile],
-) -> BTreeMap<(i32, u8), Vec<ManifestFile>> {
-    let mut groups: BTreeMap<(i32, u8), Vec<ManifestFile>> = BTreeMap::new();
-    for m in manifests {
-        let key = (m.partition_spec_id, content_type_key(m.content));
-        groups.entry(key).or_default().push(m.clone());
-    }
-    groups
-}
-
+#[cfg(test)]
 /// Merge all entries from a group of manifest files into one new manifest.
 /// Drops DELETED entries (spec §5.2 Step 3). Sets remaining entries' status
 /// to EXISTING (round-tripping snapshot_id, sequence_number, file_sequence_number
@@ -737,20 +711,20 @@ pub(crate) fn execute_metrics(
 
 pub(crate) struct RewriteManifestsPreparer {
     request: Option<ConnectorRequestContext>,
-    sql_execute: bool,
+    result_maintenance: bool,
 }
 impl RewriteManifestsPreparer {
-    pub(crate) fn for_request(request: ConnectorRequestContext, sql_execute: bool) -> Self {
+    pub(crate) fn for_request(request: ConnectorRequestContext, result_maintenance: bool) -> Self {
         Self {
             request: Some(request),
-            sql_execute,
+            result_maintenance,
         }
     }
     #[cfg(test)]
     pub(crate) fn new() -> Self {
         Self {
             request: None,
-            sql_execute: false,
+            result_maintenance: false,
         }
     }
 }
@@ -765,9 +739,11 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         use crate::commit::staging::PreparedChange;
         let metadata = view.metadata();
         view.artifacts().check_active()?;
-        let carry = crate::commit::slot_change::carry_records_and_closure(metadata, || {
-            view.artifacts().check_active()
-        })?;
+        let carry = crate::commit::slot_change::carry_for_rewrite(
+            metadata,
+            || view.artifacts().check_active(),
+            self.result_maintenance,
+        )?;
         let parent = metadata.snapshot_for_ref(intent.target_ref());
         let no_op = || PreparedChange {
             requirements: vec![TableRequirement::RefSnapshotIdMatch {
@@ -782,13 +758,7 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         let manifest_list =
             crate::manifest::load_manifest_list(parent, view.artifacts().file_io(), metadata)
                 .await
-                .map_err(|error| {
-                    if self.sql_execute {
-                        rewrite_read_error(error, parent.manifest_list())
-                    } else {
-                        error
-                    }
-                })?;
+                .map_err(|error| rewrite_read_error(error, parent.manifest_list()))?;
         view.artifacts().check_active()?;
         let latest = manifest_list.entries();
         let selected_data = || {
@@ -796,30 +766,23 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
                 .iter()
                 .filter(|manifest| manifest.content == ManifestContentType::Data)
         };
-        let layout = if self.sql_execute {
-            let mut data = selected_data();
-            let Some(first) = data.next() else {
-                return Ok(no_op());
-            };
-            let target = target_size(metadata)?;
-            let Some(groups) = manifest_groups(std::iter::once(first).chain(data), target)? else {
-                return Ok(no_op());
-            };
-            Some((target, groups))
-        } else {
-            None
+        let mut data = selected_data();
+        let Some(first) = data.next() else {
+            return Ok(no_op());
+        };
+        let target = target_size(metadata)?;
+        let Some(groups) = manifest_groups(std::iter::once(first).chain(data), target)? else {
+            return Ok(no_op());
         };
         let mut encoding_basis = encoding_basis(metadata)?;
-        if let Some((target, _)) = layout {
-            encoding_basis.extend_from_slice(&target.to_be_bytes());
-            encoding_basis.extend_from_slice(&metadata.default_partition_spec_id().to_be_bytes());
-        }
+        encoding_basis.extend_from_slice(&target.to_be_bytes());
+        encoding_basis.extend_from_slice(&metadata.default_partition_spec_id().to_be_bytes());
 
         // Preserve the original owner and peak for descriptor, marker and
         // retry-cache backing. The EXECUTE path also counts live lane buffers.
         use novarocks_connector_api::connector::{
+            MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES,
             MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES,
-            MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES,
         };
         let old = view
             .artifacts()
@@ -830,7 +793,7 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
             .and_then(|bytes| bytes.checked_mul(8))
             .and_then(|bytes| {
                 bytes.checked_add(
-                    2 * (MAX_CONNECTOR_METADATA_MAINTENANCE_PROVIDER_PAYLOAD_BYTES
+                    2 * (MAX_CONNECTOR_METADATA_MAINTENANCE_CONNECTOR_PAYLOAD_BYTES
                         + MAX_CONNECTOR_METADATA_MAINTENANCE_MARKER_BYTES)
                         as u64,
                 )
@@ -849,49 +812,18 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
         let (snapshot_id, reusable) = if let Some(cache) = cached {
             (view.stage_snapshot_id()?, cache)
         } else {
-            let (snapshot_id, cache) = if let Some((target, groups)) = layout {
-                let snapshot_id = view.stage_snapshot_id()?;
-                let rewrite = DataManifestRewrite {
-                    artifacts: view.artifacts(),
-                    metadata,
-                    parent,
-                    snapshot_id,
-                    target,
-                    backing,
-                };
-                let cache = rewrite
-                    .write(selected_data().cloned().collect(), groups, encoding_basis)
-                    .await?;
-                (snapshot_id, cache)
-            } else {
-                let groups = group_manifests_by_spec_and_content(latest);
-                if groups.values().all(|group| group.len() <= 1) {
-                    return Ok(no_op());
-                }
-                let snapshot_id = view.stage_snapshot_id()?;
-                let mut sources = Vec::new();
-                let mut outputs = Vec::new();
-                for group in groups.values().filter(|group| group.len() > 1) {
-                    let output = merge_manifest_group(
-                        view.artifacts(),
-                        metadata,
-                        parent,
-                        group,
-                        snapshot_id,
-                    )
-                    .await?;
-                    view.artifacts().check_active()?;
-                    sources.extend(group.iter().cloned());
-                    outputs.push(output);
-                }
-                let cache = ManifestRewriteReuse {
-                    sources,
-                    outputs,
-                    encoding_basis,
-                    processed_entries: 0,
-                };
-                (snapshot_id, cache)
+            let snapshot_id = view.stage_snapshot_id()?;
+            let rewrite = DataManifestRewrite {
+                artifacts: view.artifacts(),
+                metadata,
+                parent,
+                snapshot_id,
+                target,
+                backing,
             };
+            let cache = rewrite
+                .write(selected_data().cloned().collect(), groups, encoding_basis)
+                .await?;
             view.artifacts()
                 .remember_reusable_rewrite(view.stage_key(), cache.clone())?;
             (snapshot_id, cache)
@@ -907,7 +839,7 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
             .filter(|manifest| !selected.contains(manifest.manifest_path.as_str()))
             .cloned()
             .collect::<Vec<_>>();
-        let (manifests, properties) = if self.sql_execute {
+        let (manifests, properties) = {
             let properties = HashMap::from([
                 (
                     MANIFESTS_REPLACED.to_owned(),
@@ -925,20 +857,6 @@ impl crate::commit::staging::Preparer for RewriteManifestsPreparer {
             ]);
             let mut manifests = reusable.outputs;
             manifests.extend(kept);
-            (manifests, properties)
-        } else {
-            let properties = HashMap::from([
-                (
-                    "replaced-manifests-count".to_owned(),
-                    reusable.sources.len().to_string(),
-                ),
-                (
-                    "added-manifests-count".to_owned(),
-                    reusable.outputs.len().to_string(),
-                ),
-            ]);
-            let mut manifests = kept;
-            manifests.extend(reusable.outputs);
             (manifests, properties)
         };
         let mut properties = finalize_snapshot_summary(properties, Some(parent.summary()))?;

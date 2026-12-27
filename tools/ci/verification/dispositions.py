@@ -81,6 +81,9 @@ class Dispositions:
     def match(self, observation):
         if observation.result != "fail" or not observation.failure:
             return None
+        if observation.detail.get("sql_evidence_version") and (observation.applicability != "canonical"
+                                                                 or observation.cleanup != "ok"):
+            return None
         reason = observation.detail.get("reason") or observation.detail.get("raw", {}).get("reason")
         if reason in {"suite_init_failed", "load_failed", "aborted"}:
             return None

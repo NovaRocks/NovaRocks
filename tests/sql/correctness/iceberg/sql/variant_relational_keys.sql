@@ -145,6 +145,13 @@ WITH source AS (
 SELECT count(DISTINCT v) AS scalar_distinct_count FROM source;
 
 -- query 11
+SELECT id, CASE WHEN id <= 2 THEN CAST(id AS VARIANT) IN (
+    SELECT CAST(id AS VARIANT) FROM ${case_db}.t_variant_relational_keys WHERE id = 1
+) ELSE NULL END AS matched
+FROM ${case_db}.t_variant_relational_keys
+ORDER BY id;
+
+-- query 12
 -- @skip_result_check=true
 RESET SESSION novarocks_pipeline_dop;
 DROP TABLE ${case_db}.t_variant_relational_keys;

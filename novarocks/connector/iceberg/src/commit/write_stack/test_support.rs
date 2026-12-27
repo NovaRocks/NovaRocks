@@ -27,10 +27,9 @@ use novarocks_connector_api::connector::{
     ConnectorResourceLedger, ConnectorWriteBaseVersion,
 };
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorError, ConnectorInstanceDescriptor,
-    ConnectorInstanceId, ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
-    ConnectorWriteFieldBinding, ConnectorWriteFieldToken, ConnectorWriteInputShape,
-    ProviderBindingEpoch,
+    CatalogConnectorBinding, CatalogHandle, CatalogName, CatalogVersion, ConnectorError,
+    ConnectorName, ConnectorTableIdentity, ConnectorTableObjectId, ConnectorWriteFieldBinding,
+    ConnectorWriteFieldToken, ConnectorWriteInputShape, LocalConnectorBindingEpoch,
 };
 
 use crate::commit::write_stack::domain::{
@@ -144,7 +143,7 @@ pub(crate) fn seal_staged_files(
     files: Vec<crate::commit::WrittenFile>,
     metadata: &crate::iceberg::spec::TableMetadata,
     session_id: [u8; 16],
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteReceipt, ConnectorError> {
     seal_staged_files_with_statistics(files, Vec::new(), metadata, session_id, owner)
 }
@@ -154,26 +153,22 @@ pub(crate) fn seal_staged_files_with_statistics(
     statistics: Vec<novarocks_connector_api::connector::StatisticsArtifactDraft>,
     metadata: &crate::iceberg::spec::TableMetadata,
     session_id: [u8; 16],
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<novarocks_connector_api::connector::ConnectorWriteReceipt, ConnectorError> {
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogVersion, ConnectorName};
 
     use super::codec::CompactFragmentCodec;
     use super::domain::{IcebergCommitFragment, IcebergDataFileArtifact};
     use super::receiving::{IcebergReceiving, ReceivedCompactFiles, compact::CompactEntry};
 
-    let adapter = super::runtime::build_write_adapter(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: owner.instance_id.clone(),
-        },
-        CatalogHandle::new(
-            owner.instance_id.clone(),
-            CatalogVersion::from_bytes([1; 32]),
-        ),
-    );
+    let adapter =
+        super::runtime::build_write_adapter(novarocks_connector_types::ConnectorWriteBinding::new(
+            CatalogHandle::new(
+                owner.catalog_name.clone(),
+                CatalogVersion::from_bytes([1; 32]),
+            ),
+            ConnectorName::parse("iceberg").unwrap(),
+        ));
     let fragments = files
         .into_iter()
         .map(|file| {
@@ -234,7 +229,7 @@ pub(crate) fn seal_staged_files_with_statistics(
 pub(crate) fn open_staged_files(
     receipt: &novarocks_connector_api::connector::ConnectorWriteReceipt,
     metadata: &crate::iceberg::spec::TableMetadata,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
 ) -> Result<Arc<Vec<crate::commit::WrittenFile>>, ConnectorError> {
     let seal = crate::write_codec::open_compact_staged_files(
         receipt,
@@ -371,11 +366,11 @@ fn document_publication_id() -> novarocks_connector_types::LakePublicationId {
     .expect("publication id")
 }
 
-/// Ask the actual document provider for admission, under the same explicitly
+/// Ask the actual document connector for admission, under the same explicitly
 /// admitted catalog fixture used by document_publication_for_refusal.
 pub(crate) fn admitted_document_publication_declaration(
     runtime: &std::sync::Arc<crate::metadata_context::IcebergMetadataContext>,
-    incarnation: ProviderBindingEpoch,
+    incarnation: LocalConnectorBindingEpoch,
     catalog_handle: novarocks_connector_types::CatalogHandle,
     target: novarocks_connector_types::ConnectorTableIdentity,
     object_id: novarocks_connector_types::ConnectorTableObjectId,
@@ -386,9 +381,9 @@ pub(crate) fn admitted_document_publication_declaration(
     use novarocks_connector_api::connector::*;
     use novarocks_connector_types::{CatalogProperties, ConnectorMutationOperationId};
     use std::sync::Arc;
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-        instance_id: catalog_handle.catalog_name().clone(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").expect("connector"),
+        catalog_name: catalog_handle.catalog_name().clone(),
     };
     let admitted_runtime = Arc::new(
         crate::metadata_context::IcebergMetadataContext::with_catalog_for_test(
@@ -399,7 +394,7 @@ pub(crate) fn admitted_document_publication_declaration(
             )),
         ),
     );
-    let provider = Arc::new(crate::metadata::IcebergMetadata::new(
+    let connector = Arc::new(crate::metadata::IcebergMetadata::new(
         descriptor.clone(),
         incarnation,
         Arc::clone(&admitted_runtime),
@@ -420,19 +415,21 @@ pub(crate) fn admitted_document_publication_declaration(
         descriptor.clone(),
         incarnation,
         novarocks_connector_types::testkit::connector_control_runtime_id(),
-        provider.clone(),
-        provider.clone(),
-        Arc::new(crate::provider_binding::IcebergInstanceDistribution::new(
-            descriptor.clone(),
-            incarnation,
-        )),
-        Some(provider),
+        connector.clone(),
+        connector.clone(),
+        Arc::new(
+            crate::local_connector_binding::IcebergInstanceDistribution::new(
+                descriptor.clone(),
+                incarnation,
+            ),
+        ),
+        Some(connector),
     )
     .and_then(|binding| {
         binding.with_catalog_properties(
             CatalogProperties::new(
                 catalog_handle.clone(),
-                descriptor.provider_id,
+                descriptor.connector_name,
                 1,
                 vec![],
                 vec![],
@@ -459,7 +456,7 @@ pub(crate) fn admitted_document_publication_declaration(
             )
             .expect("admission request"),
         )
-        .expect("actual provider admission");
+        .expect("actual connector admission");
     ConnectorDocumentPublicationDeclaration::try_new(
         publication_id,
         admission,
@@ -490,19 +487,19 @@ pub(crate) fn document_publication_facts_with_shape(
     shape: novarocks_connector_api::connector::write_stack::ConnectorManagedPublicationShape,
 ) -> IcebergDocumentPublicationFacts {
     use novarocks_connector_api::connector::*;
-    // No network request is made by provider admission: the catalog explicitly
+    // No network request is made by connector admission: the catalog explicitly
     // admits it, while ordinary I/O against this REST endpoint still refuses.
     let (_executor, runtime) = super::tests::unreachable_rest_runtime();
     let table = table_facts();
     let declaration = admitted_document_publication_declaration(
         &runtime,
-        ProviderBindingEpoch::from_bytes([7; 16]),
+        LocalConnectorBindingEpoch::from_bytes([7; 16]),
         CatalogHandle::new(
-            ConnectorInstanceId::parse("unit").unwrap(),
+            CatalogName::parse("unit").unwrap(),
             CatalogVersion::from_bytes([1; 32]),
         ),
         ConnectorTableIdentity {
-            instance_id: ConnectorInstanceId::parse("unit").unwrap(),
+            catalog_name: CatalogName::parse("unit").unwrap(),
             namespace: table.namespace().into(),
             table: table.table_name().into(),
         },
@@ -579,18 +576,12 @@ pub(crate) fn merge_on_read_input_shape() -> ConnectorWriteInputShape {
 /// branch structure is what changes.
 pub(crate) fn session_material(input: ConnectorWriteInputShape) -> IcebergSessionMaterial {
     use novarocks_connector_types::ConnectorWriteBinding;
-    use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceDescriptor, ConnectorInstanceId,
-        ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     let data = data_branch_plan();
-    let instance_id = ConnectorInstanceId::parse("unit").unwrap();
+    let catalog_name = CatalogName::parse("unit").unwrap();
     let write_binding = ConnectorWriteBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
-            instance_id: instance_id.clone(),
-        },
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([1; 32])),
+        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([1; 32])),
+        ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
     );
     let table = table_facts();
     IcebergSessionMaterial {

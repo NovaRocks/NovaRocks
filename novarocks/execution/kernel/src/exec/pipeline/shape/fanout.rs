@@ -25,8 +25,8 @@ use super::{
     ReceiverSlot, StepOperator,
 };
 use crate::exec::pipeline::{
-    operator::{ExitObservation, OperatorLifecycle},
-    operator_exit::{ExitAction, ExitObservations, OperatorExitScope, OwnedOperator},
+    operator::{ExitReason, OperatorLifecycle},
+    operator_exit::{OperatorOwner, release},
 };
 use crate::exec::{
     chunk::Chunk,
@@ -38,17 +38,23 @@ use crate::exec::{
             ConstructionFailure, DriverBlockDeadline, InputConstructionFactory,
             InputEncodingPolicy, Operator,
         },
-        step::{AdmissionNext, InputResult, NextStep, StepResult, WaitFact, WaitReason},
+        step::{
+            AdmissionNext, InputResult, NextStep, StepResult, UpstreamPull, WaitFact, WaitReason,
+        },
     },
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use crate::runtime::{
-    mem_tracker::MemTracker,
     observable::{Observable, ObserverSubscription},
     profile::OperatorProfiles,
     runtime_state::{RuntimeErrorState, RuntimeState},
     task::{ExecutionFailure, ExecutionResult, io::TaskEventSink},
 };
-use std::sync::Arc;
+use std::{
+    sync::Arc,
+    task::{Context, Poll},
+};
 
 /// A router owns domain ordering and its continuation. Each accepted parent
 /// input visits a branch at most once. It creates one raw branch value at a
@@ -87,10 +93,9 @@ impl<R: FanoutRouter> InputPreparation<R> for FanoutPreparation {
     fn admission(
         &mut self,
         _: &mut DriverStep<'_>,
-        input: &RawInput,
+        _: &RawInput,
         _: &R,
     ) -> ExecutionResult<Option<AdmissionNext>> {
-        HydrateInput::validate_uncovered(input)?;
         Ok(None)
     }
     fn accept(&mut self, input: RawInput) -> AcceptedInput {
@@ -107,14 +112,11 @@ impl<R: FanoutRouter> InputPreparation<R> for FanoutPreparation {
 }
 struct Branch {
     pending: Option<RawInput>,
-    operator: OwnedOperator,
+    operator: OperatorOwner,
     next: NextStep,
     input_closed: bool,
-    exit_started: bool,
     admission: Option<AdmissionNext>,
     control_event: Option<Arc<Observable>>,
-    exit_scope: OperatorExitScope,
-    close_started: bool,
     wait: Option<(Arc<Observable>, ObserverSubscription)>,
 }
 impl Branch {
@@ -159,118 +161,17 @@ impl Branch {
             || (matches!(self.next, NextStep::NeedInput) && self.pending.is_some())
     }
 
-    fn begin_exit(&mut self, control: &RuntimeErrorState) {
-        if self.exit_started || !self.operator.is_live() {
-            return;
-        }
-        self.exit_started = true;
-        let result = self
-            .exit_scope
-            .run(
-                ExitAction::Begin,
-                control,
-                || fault(FanoutFailure::CleanupPanic("begin-exit")),
-                || self.operator.begin_exit(),
-            )
-            .into_cleanup_result();
-        if let Err(error) = result {
-            control.report_cleanup(&error);
-        }
-    }
-
-    fn withdraw(&mut self, control: &RuntimeErrorState) {
-        self.next = NextStep::Finished;
+    fn discard_input(&mut self, control: &RuntimeErrorState) {
         self.admission = None;
         self.wait = None;
-        let result = self
-            .exit_scope
-            .run(
-                ExitAction::ReleaseInput,
-                control,
-                || fault(FanoutFailure::CleanupPanic("release-branch-input")),
-                || {
-                    drop(self.pending.take());
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(error) = result {
-            control.report_cleanup(&error);
-        }
-        self.begin_exit(control);
+        let pending = self.pending.take();
+        release(control, || drop(pending));
     }
 
-    fn observe_owner(&mut self, failures: &RuntimeErrorState) -> (ExitObservations, bool) {
-        let mut returned = false;
-        let mut waiting = false;
-        let operator = &mut self.operator;
-        let events = self.exit_scope.observe(
-            failures,
-            || fault(FanoutFailure::CleanupPanic("observe-exit")),
-            |collect| {
-                if operator.is_live() {
-                    operator.visit_exits(&mut |event| {
-                        waiting |= !matches!(
-                            &event.progress,
-                            crate::exec::pipeline::operator::ExitProgress::Exited
-                        );
-                        collect(event);
-                    });
-                } else {
-                    collect(ExitObservation::exited());
-                }
-                returned = true;
-            },
-        );
-        (events, returned && !waiting)
-    }
-    fn advance_exit(&mut self, exiting: bool, failures: &RuntimeErrorState) -> ExitObservations {
-        let (mut events, mut owner_exited) = self.observe_owner(failures);
-        if exiting && owner_exited && !self.close_started {
-            self.close_started = true;
-            let operator = &mut self.operator;
-            let result = self
-                .exit_scope
-                .run(
-                    ExitAction::Close,
-                    failures,
-                    || fault(FanoutFailure::CleanupPanic("close")),
-                    || operator.close(),
-                )
-                .into_cleanup_result();
-            if let Err(cause) = result {
-                failures.report_cleanup(&cause);
-            }
-            let (next, done) = self.observe_owner(failures);
-            events.extend(next);
-            owner_exited = done;
-        }
-        if exiting
-            && owner_exited
-            && self.close_started
-            && !self.exit_scope.is_unresolved()
-            && self.operator.is_live()
-        {
-            let operator = &mut self.operator;
-            let result = self
-                .exit_scope
-                .run(
-                    ExitAction::Dispose,
-                    failures,
-                    || fault(FanoutFailure::CleanupPanic("dispose")),
-                    || {
-                        operator.dispose();
-                        Ok(())
-                    },
-                )
-                .into_cleanup_result();
-            if let Err(cause) = result {
-                failures.report_cleanup(&cause);
-            }
-            let (next, _) = self.observe_owner(failures);
-            events.extend(next);
-        }
-        events
+    fn leave(&mut self, reason: ExitReason, control: &RuntimeErrorState) {
+        self.next = NextStep::Finished;
+        self.discard_input(control);
+        self.operator.begin_exit(reason, control);
     }
 }
 #[derive(Debug)]
@@ -281,7 +182,6 @@ enum FanoutFailure {
     BranchOutput,
     RequiredBranchWithdrawn,
     InvalidRoute,
-    CleanupPanic(&'static str),
     MissingFailurePort,
     FailurePortChanged,
 }
@@ -298,7 +198,6 @@ impl std::fmt::Display for FanoutFailure {
             Self::InvalidRoute => {
                 f.write_str("fanout router reused or exceeded its branch input slot")
             }
-            Self::CleanupPanic(hook) => write!(f, "fanout branch {hook} hook panicked"),
             Self::MissingFailurePort => f.write_str("fanout has no bound failure port"),
             Self::FailurePortChanged => f.write_str("fanout failure port identity changed"),
         }
@@ -329,10 +228,6 @@ impl novarocks_failure_types::FailureProjection for FanoutFailure {
             Self::FailurePortChanged => (
                 FailureClass::Invariant,
                 ExecutionReason::FanoutFailurePortChanged,
-            ),
-            Self::CleanupPanic(_) => (
-                FailureClass::Unexpected,
-                ExecutionReason::FanoutCleanupPanicked,
             ),
         };
         FailureFact::new(class, code.reason())
@@ -454,8 +349,6 @@ pub(crate) struct Fanout<R: FanoutRouter> {
     pending_routes: usize,
     routed_child: Option<usize>,
     pending_rows: Option<u64>,
-    receiver_exit: OperatorExitScope,
-    cursor_exit: OperatorExitScope,
 }
 impl<R: FanoutRouter> Fanout<R> {
     pub(crate) fn new(
@@ -479,14 +372,11 @@ impl<R: FanoutRouter> Fanout<R> {
                     let next = operator.initial_step();
                     Branch {
                         pending: None,
-                        operator: OwnedOperator::new(operator),
+                        operator: OperatorOwner::new(operator),
                         next,
                         input_closed: false,
-                        exit_started: false,
                         admission: None,
                         control_event: None,
-                        exit_scope: OperatorExitScope::new(),
-                        close_started: false,
                         wait: None,
                     }
                 })
@@ -516,68 +406,18 @@ impl<R: FanoutRouter> Fanout<R> {
             pending_routes: 0,
             routed_child: None,
             pending_rows: None,
-            receiver_exit: OperatorExitScope::new(),
-            cursor_exit: OperatorExitScope::new(),
         }
     }
     fn fail(&mut self, ctx: &DriverStep<'_>, failure: ExecutionFailure) -> ExecutionFailure {
         ctx.report_failure(failure.clone());
         self.failure.get_or_insert(failure).clone()
     }
-    fn discard_parent(&mut self) {
-        let Some(control) = self.control.clone() else {
-            // The bound outer scope keeps this original owner unresolved.
-            // No foreign cleanup is attempted without its original authority.
-            std::panic::panic_any(FanoutFailure::MissingFailurePort);
-        };
-        let result = self
-            .receiver_exit
-            .run(
-                ExitAction::ReleaseInput,
-                &control,
-                || fault(FanoutFailure::CleanupPanic("release-parent-input")),
-                || {
-                    self.receiver.discard();
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(error) = result {
-            control.report_cleanup(&error);
-        }
-        let result = self
-            .cursor_exit
-            .run(
-                ExitAction::ReleaseInput,
-                &control,
-                || fault(FanoutFailure::CleanupPanic("release-router-cursor")),
-                || {
-                    drop(self.cursor.take());
-                    Ok(())
-                },
-            )
-            .into_cleanup_result();
-        if let Err(error) = result {
-            control.report_cleanup(&error);
-        }
+    fn discard_parent(&mut self, control: &RuntimeErrorState) {
+        release(control, || self.receiver.discard());
+        let cursor = self.cursor.take();
+        release(control, || drop(cursor));
         for branch in &mut self.branches {
-            branch.admission = None;
-            branch.wait = None;
-            let result = branch
-                .exit_scope
-                .run(
-                    ExitAction::ReleaseInput,
-                    &control,
-                    || fault(FanoutFailure::CleanupPanic("release-branch-input")),
-                    || {
-                        drop(branch.pending.take());
-                        Ok(())
-                    },
-                )
-                .into_cleanup_result();
-            if let Err(error) = result {
-                control.report_cleanup(&error);
-            }
+            branch.discard_input(control);
         }
         self.pending_routes = 0;
         self.pending_rows = None;
@@ -711,6 +551,34 @@ impl<R: FanoutRouter> Fanout<R> {
             };
         self.next = next.clone();
         StepResult::new(None, next, rows)
+    }
+
+    // A child reporting NeedInput can share its buffer with another
+    // producer. Only a new parent polls all current destinations. Once
+    // accepted, its cursor keeps routing the same input on each retry.
+    fn parent_admission(&mut self) -> ExecutionResult<Option<AdmissionNext>> {
+        let generation = self.observable.generation();
+        if self.control_scan.is_none() && self.admission_generation == Some(generation) {
+            for (index, branch) in self.branches.iter().enumerate() {
+                if !branch.input_closed
+                    && matches!(branch.next, NextStep::NeedInput)
+                    && self.router.accepts_branch(index)
+                    && let Some(wait) = branch.operator.upstream_wait()?
+                {
+                    // The driver's control cover includes the fanout. Preserve
+                    // the exact child wait as well, including its deadline.
+                    if self.observable.generation() == generation {
+                        return Ok(Some(AdmissionNext::Wait(wait)));
+                    }
+                    break;
+                }
+            }
+            if self.observable.generation() == generation {
+                return Ok(None);
+            }
+        }
+        self.next = NextStep::Runnable;
+        Ok(Some(AdmissionNext::ResumeExisting))
     }
 
     fn idle_result(&mut self, sweep: ChildSweep) -> StepResult {
@@ -932,7 +800,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
             });
             let control = self
                 .control
-                .as_ref()
+                .clone()
                 .ok_or_else(|| fault(FanoutFailure::MissingFailurePort))?;
             while sweep.next_branch < self.branches.len() {
                 if !sweep.nested_pending && !ctx.take_control_visit() {
@@ -967,7 +835,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
                         if branch.pending.is_some() {
                             self.pending_routes -= 1;
                         }
-                        branch.withdraw(control);
+                        branch.leave(ExitReason::DemandEnded, &control);
                         self.outstanding_demand -= 1;
                         sweep.changed = true;
                     }
@@ -983,7 +851,7 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
             self.observed_controls = Some(sweep.generation);
             let changed = sweep.changed || matches!(close, ControlStep::Runnable);
             if !self.finishing && self.outstanding_demand == 0 {
-                self.discard_parent();
+                self.discard_parent(&control);
                 self.next = NextStep::Finished;
                 return Ok(ControlStep::Withdrawn);
             }
@@ -996,6 +864,13 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
             }
         })();
         result.map_err(|failure| self.fail(ctx, failure))
+    }
+    fn reserve_upstream(&mut self, _: &mut DriverStep<'_>) -> ExecutionResult<UpstreamPull> {
+        Ok(match self.parent_admission()? {
+            Some(AdmissionNext::Wait(wait)) => UpstreamPull::Wait(wait),
+            Some(AdmissionNext::ResumeExisting) => UpstreamPull::Busy,
+            None => UpstreamPull::Pull,
+        })
     }
     fn try_push(&mut self, ctx: &mut DriverStep<'_>, input: RawInput) -> InputResult {
         if let Some(failure) = self.failure.clone().or_else(|| ctx.checkpoint().err()) {
@@ -1023,14 +898,15 @@ impl<R: FanoutRouter> StepOperator for Fanout<R> {
                 next: AdmissionNext::ResumeExisting,
             };
         }
-        if self.control_scan.is_some()
-            || self.admission_generation != Some(self.observable.generation())
-        {
-            self.next = NextStep::Runnable;
-            return InputResult::Deferred {
-                input,
-                next: AdmissionNext::ResumeExisting,
-            };
+        match self.parent_admission() {
+            Ok(None) => {}
+            Ok(Some(next)) => return InputResult::Deferred { input, next },
+            Err(failure) => {
+                return InputResult::Rejected {
+                    input,
+                    failure: self.fail(ctx, failure),
+                };
+            }
         }
         let rows = input.rows() as u64;
         let result = self.receiver.try_accept(ctx, input, &self.router);
@@ -1087,15 +963,7 @@ impl<R: FanoutRouter> OperatorLifecycle for Fanout<R> {
     fn creates_typed_storage(&self) -> bool {
         true
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-        self.receiver
-            .preparation_mut()
-            .0
-            .install_tracker(tracker.clone());
-        for branch in &mut self.branches {
-            branch.operator.set_mem_tracker(tracker.clone());
-        }
-    }
+
     fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
         self.receiver
             .preparation_mut()
@@ -1188,7 +1056,7 @@ impl<R: FanoutRouter> OperatorLifecycle for Fanout<R> {
         }
         Ok(())
     }
-    fn begin_exit(&mut self) -> ExecutionResult<()> {
+    fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
         let control = self
             .control
             .clone()
@@ -1196,120 +1064,24 @@ impl<R: FanoutRouter> OperatorLifecycle for Fanout<R> {
         self.next = NextStep::Finished;
         self.finishing = true;
         self.exit_started = true;
-        self.discard_parent();
+        self.discard_parent(&control);
         for branch in &mut self.branches {
-            branch.next = NextStep::Finished;
-            branch.begin_exit(&control);
+            branch.leave(reason, &control);
         }
         Ok(())
     }
-    fn visit_exits(&mut self, visit: &mut dyn FnMut(ExitObservation)) {
+    fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
         let Some(control) = self.control.clone() else {
-            std::panic::panic_any(FanoutFailure::MissingFailurePort);
+            return Poll::Ready(Ok(()));
         };
-        for scope in [&mut self.receiver_exit, &mut self.cursor_exit] {
-            let observations = scope.observe(
-                &control,
-                || fault(FanoutFailure::CleanupPanic("observe-parent-input")),
-                |collect| collect(ExitObservation::exited()),
-            );
-            for observation in observations {
-                visit(observation);
-            }
-        }
+        let mut pending = false;
         for branch in &mut self.branches {
-            for observation in
-                branch.advance_exit(self.exit_started || branch.exit_started, &control)
-            {
-                visit(observation);
-            }
+            pending |= branch.operator.poll_exit(cx, &control).is_pending();
         }
-    }
-
-    fn close(&mut self) -> ExecutionResult<()> {
-        let control = self
-            .control
-            .clone()
-            .ok_or_else(|| fault(FanoutFailure::MissingFailurePort))?;
-        self.discard_parent();
-        for branch in &mut self.branches {
-            if branch.close_started || !branch.operator.is_live() {
-                continue;
-            }
-            branch.close_started = true;
-            let result = branch
-                .exit_scope
-                .run(
-                    ExitAction::Close,
-                    &control,
-                    || fault(FanoutFailure::CleanupPanic("close")),
-                    || branch.operator.close(),
-                )
-                .into_cleanup_result();
-            if let Err(error) = result {
-                control.report_cleanup(&error);
-            }
-        }
-        Ok(())
-    }
-    fn cancel(&mut self) {
-        let Some(control) = self.control.clone() else {
-            std::panic::panic_any(FanoutFailure::MissingFailurePort);
-        };
-        self.next = NextStep::Finished;
-        self.finishing = true;
-        self.exit_started = true;
-        self.discard_parent();
-        for branch in &mut self.branches {
-            branch.next = NextStep::Finished;
-            if !branch.operator.is_live() {
-                continue;
-            }
-            let result = branch
-                .exit_scope
-                .run(
-                    ExitAction::Cancel,
-                    &control,
-                    || fault(FanoutFailure::CleanupPanic("cancel")),
-                    || {
-                        branch.operator.cancel();
-                        Ok(())
-                    },
-                )
-                .into_cleanup_result();
-            if let Err(error) = result {
-                control.report_cleanup(&error);
-            }
-        }
-    }
-    fn on_driver_failure(&mut self) {
-        let Some(control) = self.control.clone() else {
-            std::panic::panic_any(FanoutFailure::MissingFailurePort);
-        };
-        self.next = NextStep::Finished;
-        self.finishing = true;
-        self.exit_started = true;
-        self.discard_parent();
-        for branch in &mut self.branches {
-            branch.next = NextStep::Finished;
-            if !branch.operator.is_live() {
-                continue;
-            }
-            let result = branch
-                .exit_scope
-                .run(
-                    ExitAction::FailureStop,
-                    &control,
-                    || fault(FanoutFailure::CleanupPanic("failure-stop")),
-                    || {
-                        branch.operator.on_driver_failure();
-                        Ok(())
-                    },
-                )
-                .into_cleanup_result();
-            if let Err(error) = result {
-                control.report_cleanup(&error);
-            }
+        if pending {
+            Poll::Pending
+        } else {
+            Poll::Ready(Ok(()))
         }
     }
 }
@@ -1339,7 +1111,7 @@ pub(crate) mod test_support {
             _: &dyn InputConstructionFactory,
             _: &mut DriverStep<'_>,
         ) -> ExecutionResult<Self::Cursor> {
-            Ok((input.into_uncovered_chunk()?, 0))
+            Ok((input.into_chunk(), 0))
         }
         fn advance(
             &mut self,
@@ -1381,7 +1153,7 @@ pub(crate) mod test_support {
         pub(crate) fn with_slot(ready: bool, value_slot: SlotId) -> Arc<Self> {
             Arc::new(Self {
                 ready: AtomicBool::new(ready),
-                event: Arc::new(Observable::try_bounded(1).unwrap()),
+                event: Arc::new(Observable::new()),
                 tries: AtomicUsize::new(0),
                 drives: AtomicUsize::new(0),
                 finishes: AtomicUsize::new(0),
@@ -1415,9 +1187,6 @@ pub(crate) mod test_support {
             "FANOUT_PROBE"
         }
 
-        fn set_mem_tracker(&mut self, tracker: Arc<MemTracker>) {
-            self.receiver.preparation_mut().0.install_tracker(tracker);
-        }
         fn set_construction_factory(&mut self, factory: Arc<dyn InputConstructionFactory>) {
             self.receiver.preparation_mut().0.install_factory(factory);
         }
@@ -1529,17 +1298,17 @@ pub(crate) mod test_support {
             &mut novarocks_value_arrays::decode::ValueConversionContext::default(),
         ))
     }
-    pub(crate) fn prepare<R: FanoutRouter>(fanout: &mut Fanout<R>) -> Arc<MemTracker> {
+    pub(crate) fn prepare<R: FanoutRouter>(fanout: &mut Fanout<R>) -> Arc<LayoutProbe> {
         prepare_on(fanout, &RuntimeState::default())
     }
     pub(crate) fn prepare_on<R: FanoutRouter>(
         fanout: &mut Fanout<R>,
         runtime: &RuntimeState,
-    ) -> Arc<MemTracker> {
-        let tracker = MemTracker::new_root("fanout route fixture");
+    ) -> Arc<LayoutProbe> {
+        let tracker = LayoutProbe::new("fanout route fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),runtime.error_state()).unwrap();
-        fanout.set_mem_tracker(tracker.clone());
+
         fanout.set_construction_factory(factory);
         fanout.bind_runtime_state(runtime).unwrap();
         fanout.prepare().unwrap();
@@ -1656,10 +1425,10 @@ pub(crate) mod test_support {
             .collect();
         let mut fanout = Fanout::new("fanout fixture".into(), branches, CopyRouter(2), None);
         let runtime = RuntimeState::default();
-        let tracker = MemTracker::new_root("fanout fixture");
+        let tracker = LayoutProbe::new("fanout fixture");
         let factory=crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
             crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),tracker.clone(),runtime.error_state()).unwrap();
-        fanout.set_mem_tracker(tracker.clone());
+
         fanout.set_construction_factory(factory);
         fanout.bind_runtime_state(&runtime).unwrap();
         fanout.prepare().unwrap();
@@ -1756,26 +1525,24 @@ pub(crate) mod test_support {
         assert_eq!(first.finishes.load(Ordering::Acquire), 1);
         assert_eq!(second.finishes.load(Ordering::Acquire), 1);
         drop(fanout);
-        assert!(first.event.try_subscribe(Arc::new(|| {})).is_ok());
-        assert!(second.event.try_subscribe(Arc::new(|| {})).is_ok());
+        assert_eq!(first.event.live_registrations(), 0);
+        assert_eq!(second.event.live_registrations(), 0);
         assert_eq!(tracker.current(), 0);
     }
     #[test]
-    fn branch_boxes_retire_independently_after_actual_join_and_unknown_keeps_the_parent_owner() {
+    fn branch_boxes_retire_independently_after_actual_join_and_a_drop_panic_releases_the_parent() {
         use crate::exec::pipeline::{
-            driver::{DriverState, PipelineDriver},
-            operator::FinishWatch,
+            driver::{Driver, DriverState},
+            operator_exit::test_support::poll_driver_exit,
             shape::{Source, SourceKernel, SourceStart},
         };
-        use crate::runtime::mem_tracker::TrackedBytes;
         use std::{
             mem::ManuallyDrop,
-            task::{Context, Poll},
             time::{Duration, Instant},
         };
         struct Data {
             bytes: Vec<u8>,
-            _funding: TrackedBytes,
+            _funding: crate::runtime::layout_probe::LayoutReceipt,
         }
         struct Secondary {
             data: ManuallyDrop<Arc<Data>>,
@@ -1804,15 +1571,6 @@ pub(crate) mod test_support {
                 });
             }
         }
-        struct ExitWake(Arc<Observable>);
-        impl std::task::Wake for ExitWake {
-            fn wake(self: Arc<Self>) {
-                self.0.notify_observers();
-            }
-            fn wake_by_ref(self: &Arc<Self>) {
-                self.0.notify_observers();
-            }
-        }
         struct Kernel {
             data: ManuallyDrop<Arc<Data>>,
             event: Arc<Observable>,
@@ -1820,7 +1578,8 @@ pub(crate) mod test_support {
             gate: Option<tokio::sync::oneshot::Receiver<()>>,
             join: Option<tokio::task::JoinHandle<()>>,
             joined: Arc<AtomicBool>,
-            closed: Arc<AtomicUsize>,
+            begun: Arc<AtomicUsize>,
+            exited: Arc<AtomicUsize>,
             dropped: Arc<AtomicUsize>,
             primary: Arc<AtomicUsize>,
             secondary: Arc<AtomicUsize>,
@@ -1852,7 +1611,8 @@ pub(crate) mod test_support {
                     self.joined.load(Ordering::Acquire),
                     "the real job must be joined before the operator Box is destroyed"
                 );
-                assert_eq!(self.closed.load(Ordering::SeqCst), 1);
+                assert_eq!(self.begun.load(Ordering::SeqCst), 1);
+                assert_eq!(self.exited.load(Ordering::SeqCst), 1);
                 let data = unsafe { ManuallyDrop::take(&mut self.data) };
                 if self.fail_drop {
                     std::panic::panic_any(Primary {
@@ -1885,29 +1645,22 @@ pub(crate) mod test_support {
                 }
                 Ok(())
             }
-            fn close(&mut self) -> ExecutionResult<()> {
-                assert!(self.joined.load(Ordering::Acquire));
-                assert_eq!(self.closed.fetch_add(1, Ordering::SeqCst), 0);
+            fn begin_exit(&mut self, reason: ExitReason) -> ExecutionResult<()> {
+                assert!(!matches!(reason, ExitReason::Canceled | ExitReason::Failed));
+                assert_eq!(self.begun.fetch_add(1, Ordering::SeqCst), 0);
                 Ok(())
             }
-            fn observe_exit(&mut self) -> ExitObservation {
-                use std::future::Future;
-                let Some(join) = self.join.as_mut() else {
-                    return ExitObservation::exited();
-                };
-                let waker = std::task::Waker::from(Arc::new(ExitWake(self.event.clone())));
-                let mut cx = Context::from_waker(&waker);
-                match std::pin::Pin::new(join).poll(&mut cx) {
-                    Poll::Pending => {
-                        ExitObservation::pending(FinishWatch::Notify(self.event.clone()))
-                    }
-                    Poll::Ready(result) => {
-                        result.expect("the real branch job returned");
-                        self.join = None;
-                        self.joined.store(true, Ordering::Release);
-                        ExitObservation::exited()
-                    }
+            fn poll_exit(&mut self, cx: &mut Context<'_>) -> Poll<ExecutionResult<()>> {
+                if let Some(join) = self.join.as_mut() {
+                    let Poll::Ready(result) = std::pin::Pin::new(join).poll(cx) else {
+                        return Poll::Pending;
+                    };
+                    result.expect("the real branch job returned");
+                    self.join = None;
+                    self.joined.store(true, Ordering::Release);
                 }
+                assert_eq!(self.exited.fetch_add(1, Ordering::SeqCst), 0);
+                Poll::Ready(Ok(()))
             }
         }
         impl StepOperator for Kernel {
@@ -1991,11 +1744,12 @@ pub(crate) mod test_support {
                 .unwrap();
             let state = Arc::new(RuntimeState::default());
             let trackers = (0..3)
-                .map(|i| MemTracker::new_root(format!("actual branch {i} owned payload")))
+                .map(|i| LayoutProbe::new(format!("actual branch {i} owned payload")))
                 .collect::<Vec<_>>();
             let mut weak = Vec::new();
             let mut drops = Vec::new();
-            let mut closes = Vec::new();
+            let mut begins = Vec::new();
+            let mut exits = Vec::new();
             let mut primary = Vec::new();
             let mut secondary = Vec::new();
             let mut nested = Vec::new();
@@ -2012,17 +1766,23 @@ pub(crate) mod test_support {
                 let capacity = bytes.capacity();
                 let data = Arc::new(Data {
                     bytes,
-                    _funding: TrackedBytes::try_new(capacity, tracker.clone()).unwrap(),
+                    _funding: crate::runtime::layout_probe::LayoutReceipt::try_new(
+                        capacity,
+                        tracker.clone(),
+                    )
+                    .unwrap(),
                 });
                 weak.push(Arc::downgrade(&data));
                 let d = Arc::new(AtomicUsize::new(0));
-                let c = Arc::new(AtomicUsize::new(0));
+                let b = Arc::new(AtomicUsize::new(0));
+                let e = Arc::new(AtomicUsize::new(0));
                 let p = Arc::new(AtomicUsize::new(0));
                 let s = Arc::new(AtomicUsize::new(0));
                 let n = Arc::new(AtomicBool::new(false));
                 let j = Arc::new(AtomicBool::new(false));
                 drops.push(d.clone());
-                closes.push(c.clone());
+                begins.push(b.clone());
+                exits.push(e.clone());
                 primary.push(p.clone());
                 secondary.push(s.clone());
                 nested.push(n.clone());
@@ -2034,7 +1794,8 @@ pub(crate) mod test_support {
                     gate: if i == 2 { gate.take() } else { None },
                     join: None,
                     joined: j,
-                    closed: c,
+                    begun: b,
+                    exited: e,
                     dropped: d,
                     primary: p,
                     secondary: s,
@@ -2044,12 +1805,16 @@ pub(crate) mod test_support {
                     finishing: false,
                 }) as Box<dyn Operator>);
             }
-            let parent_tracker = MemTracker::new_root("original retained fanout parent");
+            let parent_tracker = LayoutProbe::new("original retained fanout parent");
             let bytes = vec![31, 37];
             let capacity = bytes.capacity();
             let parent = Arc::new(Data {
                 bytes,
-                _funding: TrackedBytes::try_new(capacity, parent_tracker.clone()).unwrap(),
+                _funding: crate::runtime::layout_probe::LayoutReceipt::try_new(
+                    capacity,
+                    parent_tracker.clone(),
+                )
+                .unwrap(),
             });
             let parent_weak = Arc::downgrade(&parent);
             let mut fanout = Fanout::new(
@@ -2064,7 +1829,7 @@ pub(crate) mod test_support {
             prepare_on(&mut fanout, &state);
             let source_queries = Arc::new(AtomicUsize::new(0));
             let source_drops = Arc::new(AtomicUsize::new(0));
-            let mut driver = PipelineDriver::new(
+            let mut driver = Driver::new(
                 1,
                 vec![
                     Box::new(Source::new(EmptySource {
@@ -2079,53 +1844,56 @@ pub(crate) mod test_support {
                 state.clone(),
                 None,
             );
-            let first = driver.process(Duration::from_secs(1));
-            // Revisit the healthy data-finished prefix with its original stable
-            // metadata while the third actual owner is still gated.
-            let second = driver.process(Duration::from_secs(1));
-            let dropped_before = drops
-                .iter()
-                .map(|n| n.load(Ordering::SeqCst))
-                .collect::<Vec<_>>();
-            let closed_before = closes
-                .iter()
-                .map(|n| n.load(Ordering::SeqCst))
-                .collect::<Vec<_>>();
-            let healthy_funding_before = trackers[2].current();
-            let healthy_joined_before = joined[2].load(Ordering::Acquire);
+            let counts = |counters: &[Arc<AtomicUsize>]| {
+                counters
+                    .iter()
+                    .map(|n| n.load(Ordering::SeqCst))
+                    .collect::<Vec<_>>()
+            };
+            let verdict = driver.process(Duration::from_secs(1));
+            // The third branch still runs a gated job. The second poll revisits
+            // the branches that have already left.
+            let first = poll_driver_exit(&mut driver);
+            let second = poll_driver_exit(&mut driver);
+            let (observable, parked) = driver.exit_wait();
+            let dropped_before = counts(&drops);
+            let begun_before = counts(&begins);
+            let exited_before = counts(&exits);
+            let gated_funding_before = trackers[2].current();
+            let gated_joined_before = joined[2].load(Ordering::Acquire);
+            let parent_before = parent_weak.upgrade().is_some();
             let sent = release.send(());
             let deadline = Instant::now() + Duration::from_secs(5);
-            let mut last = driver.process(Duration::from_millis(10));
-            while drops[2].load(Ordering::SeqCst) == 0 && Instant::now() < deadline {
-                std::thread::yield_now();
-                last = driver.process(Duration::from_millis(10));
+            let mut last = second;
+            let mut observed = parked;
+            while last.is_pending() && Instant::now() < deadline {
+                // Only a real wake asks for another poll.
+                if observable.generation() == observed {
+                    std::thread::yield_now();
+                    continue;
+                }
+                last = poll_driver_exit(&mut driver);
+                observed = driver.exit_wait().1;
             }
             // Only after release and the actual JoinHandle is consumed do we
             // assert. No fake completion is issued for any pending branch.
             assert!(sent.is_ok());
             assert!(joined[2].load(Ordering::Acquire));
-            assert!(matches!(first, DriverState::PendingFinish));
-            assert!(matches!(second, DriverState::PendingFinish));
+            assert_eq!(verdict, DriverState::Finished);
+            assert!(first.is_pending() && second.is_pending());
             assert_eq!(dropped_before, [1, 1, 0]);
-            assert_eq!(closed_before, [1, 1, 0]);
-            assert_eq!(healthy_funding_before, 3);
-            assert!(!healthy_joined_before);
+            assert_eq!(begun_before, [1, 1, 1]);
+            assert_eq!(exited_before, [1, 1, 0]);
+            assert_eq!(gated_funding_before, 3);
+            assert!(!gated_joined_before);
+            assert!(parent_before, "the parent outlives its last branch");
+            assert!(last.is_ready());
+            assert_eq!(driver.pending_exits().count(), 0);
             assert_eq!(source_drops.load(Ordering::SeqCst), 1);
             assert_eq!(source_queries.load(Ordering::SeqCst), 1);
-            assert_eq!(
-                drops
-                    .iter()
-                    .map(|n| n.load(Ordering::SeqCst))
-                    .collect::<Vec<_>>(),
-                [1, 1, 1]
-            );
-            assert_eq!(
-                closes
-                    .iter()
-                    .map(|n| n.load(Ordering::SeqCst))
-                    .collect::<Vec<_>>(),
-                [1, 1, 1]
-            );
+            assert_eq!(counts(&drops), [1, 1, 1]);
+            assert_eq!(counts(&begins), [1, 1, 1]);
+            assert_eq!(counts(&exits), [1, 1, 1]);
             assert!(
                 nested.iter().all(|n| !n.load(Ordering::Acquire)),
                 "no sibling destructor runs in another foreign unwind"
@@ -2133,49 +1901,30 @@ pub(crate) mod test_support {
             assert_eq!(trackers[2].current(), 0);
             assert!(weak[2].upgrade().is_none());
             assert!(
+                parent_weak.upgrade().is_none(),
+                "a branch that panics on drop does not keep its parent"
+            );
+            assert_eq!(parent_tracker.current(), 0);
+            assert!(
                 state.error().is_none(),
                 "Box cleanup cannot become an originating Task failure"
             );
-            if fail {
-                assert!(matches!(last, DriverState::PendingFinish));
-                assert!(driver.has_pending_finish());
-                assert!(state.error_state().local_exit_fault().is_some());
-                for i in 0..2 {
-                    assert_eq!(primary[i].load(Ordering::SeqCst), 1);
-                    assert_eq!(secondary[i].load(Ordering::SeqCst), 0);
+            drop(driver);
+            drop(io);
+            for i in 0..2 {
+                assert_eq!(primary[i].load(Ordering::SeqCst), usize::from(fail));
+                assert_eq!(secondary[i].load(Ordering::SeqCst), 0);
+                if fail {
+                    // The second panic payload is leaked with the data it holds.
                     assert_eq!(trackers[i].current(), 3);
                     assert_eq!(
                         weak[i].upgrade().unwrap().bytes,
                         vec![u8::try_from(i + 1).unwrap(); 3]
                     );
-                }
-            } else {
-                assert!(matches!(last, DriverState::Finished));
-                assert!(!driver.has_pending_finish());
-                assert!(state.error_state().local_exit_fault().is_none());
-                for i in 0..2 {
+                } else {
                     assert_eq!(trackers[i].current(), 0);
                     assert!(weak[i].upgrade().is_none());
                 }
-            }
-            let health = state.error_state().local_exit_fault();
-            drop(driver);
-            drop(io);
-            if fail {
-                assert_eq!(
-                    parent_weak.upgrade().unwrap().bytes,
-                    [31, 37],
-                    "the original parent remains addressable in Driver custody, not a lost local ManuallyDrop"
-                );
-                assert_eq!(parent_tracker.current(), 2);
-                assert_eq!(state.error_state().local_exit_fault(), health);
-                for i in 0..2 {
-                    assert_eq!(trackers[i].current(), 3);
-                    assert_eq!(secondary[i].load(Ordering::SeqCst), 0);
-                }
-            } else {
-                assert!(parent_weak.upgrade().is_none());
-                assert_eq!(parent_tracker.current(), 0);
             }
         }
     }
@@ -2235,7 +1984,7 @@ pub(crate) mod test_support {
                 Router(strict),
                 None,
             );
-            fanout.set_mem_tracker(MemTracker::new_root("closed branch fixture"));
+
             fanout.set_construction_factory(
                 crate::exec::operators::logical_change_summary::tests::creator(&state),
             );

@@ -144,7 +144,7 @@ pub(crate) fn route_for_lease(
                     "Iceberg REST load-table route uses the private deployment property `{property}` and cannot be sent to execution nodes"
                 )));
             }
-            binding.table_url(table)
+            binding.table_url(table)?
         }
     };
     let url = parse_route_url(&url)?;
@@ -161,8 +161,7 @@ pub(crate) fn route_for_lease(
 
 /// The address an execution node sends to, as the HTTP client will send it:
 /// http or https with a host, and no user information, query or fragment.
-/// Parsing also percent-encodes what the client would encode (the U+001F
-/// namespace separator, for one), so both roles reach the same target.
+/// Binding has already encoded the resource path. Preserve that encoding.
 pub(crate) fn canonical_route_url(raw: &str) -> Result<String, ConnectorError> {
     parse_route_url(raw).map(|url| url.into())
 }
@@ -270,6 +269,16 @@ mod tests {
         assert_eq!(
             route.url(),
             format!("{}/v1/p1/namespaces/sales%1Feu/tables/orders", server.url())
+        );
+        let special = TableIdent::new(NamespaceIdent::new("Mixed +".into()), "a+b%2B".into());
+        let special_route =
+            route_for_lease(&binding, &admission, RouteTarget::LoadTable(&special)).unwrap();
+        assert_eq!(
+            special_route.url(),
+            format!(
+                "{}/v1/p1/namespaces/Mixed+%2B/tables/a%2Bb%252B",
+                server.url()
+            )
         );
         let headers: Vec<_> = route
             .headers()

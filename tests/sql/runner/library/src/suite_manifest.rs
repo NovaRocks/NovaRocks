@@ -574,6 +574,32 @@ mod tests {
     }
 
     #[test]
+    fn spark_is_inherited_and_can_be_overridden() {
+        let explicit =
+            "explicit_only = true\nheavy = { reason='fixture', detail='Spark reads the table' }";
+        let manifest = validate_member(&format!(
+            "[conditions]\nspark = true\n{explicit}\n[case_conditions.member]\nspark = false"
+        ))
+        .unwrap();
+        let inherited = manifest.requirements(Path::new("suite.toml"), "other");
+        assert_eq!(inherited.conditions.spark, Some(true));
+        let member = manifest.requirements(Path::new("suite.toml"), "member");
+        assert_eq!(member.conditions.spark, Some(false));
+        assert!(validate_member("[conditions]\nspark = 'true'").is_err());
+    }
+
+    #[test]
+    fn default_members_cannot_declare_spark() {
+        for declaration in [
+            "[conditions]\nspark = true",
+            "[case_conditions.member]\nspark = true",
+        ] {
+            let error = validate_member(declaration).unwrap_err();
+            assert!(format!("{error:#}").contains("spark requires explicit_only"));
+        }
+    }
+
+    #[test]
     fn dataset_manifest_fixes_the_golden_scale() {
         let prefix = r#"[conditions]
 explicit_only = true

@@ -22,14 +22,14 @@ use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, DiscoveredRelation, DiscoveryProjection,
     DiscoveryRelationKind,
 };
-use novarocks_mv::freshness::MvSourceObservation;
-use novarocks_mv::persistence::codec::{BindingDocument, BindingOccurrence, PublicationInput};
-use novarocks_mv::readiness::MvListedManageability;
+use novarocks_mv::management::MvListedManageability;
+use novarocks_mv::persistence::codec::BindingDocument;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::system_tables::{SystemTableError, SystemTableSnapshot};
 use novarocks_query::view::LocalViewSnapshot;
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageLifetime};
 use novarocks_sql::system_table::{SystemTableDeclaration, SystemTableKeyConstraint};
-use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias, WorkError};
 use std::sync::Arc;
 
 use super::construction::{array_layout, work_error};
@@ -41,10 +41,13 @@ pub(crate) enum SystemValue {
     Null,
     Utf8(String),
     Int64(i64),
+    Float64(f64),
     Boolean(bool),
     TimestampMillis(i64),
     ZonedTimestamp([u8; 14]),
     Utf8List(Vec<String>),
+    /// The entries of a `map(double, double)`, whose keys are distinct.
+    Float64Map(Vec<(f64, f64)>),
 }
 #[derive(Clone, Copy)]
 pub(crate) enum SystemValueRef<'a> {
@@ -52,10 +55,12 @@ pub(crate) enum SystemValueRef<'a> {
     Utf8(&'a str),
     FormattedText(&'a (dyn std::fmt::Display + Sync)),
     Int64(i64),
+    Float64(f64),
     Boolean(bool),
     TimestampMillis(i64),
     ZonedTimestamp([u8; 14]),
     Utf8List(&'a [String]),
+    Float64Map(&'a [(f64, f64)]),
 }
 impl<'a> From<Option<&'a str>> for SystemValueRef<'a> {
     fn from(value: Option<&'a str>) -> Self {
@@ -71,10 +76,12 @@ impl SystemValue {
             Self::Null => SystemValueRef::Null,
             Self::Utf8(value) => SystemValueRef::Utf8(value),
             Self::Int64(value) => SystemValueRef::Int64(*value),
+            Self::Float64(value) => SystemValueRef::Float64(*value),
             Self::Boolean(value) => SystemValueRef::Boolean(*value),
             Self::TimestampMillis(value) => SystemValueRef::TimestampMillis(*value),
             Self::ZonedTimestamp(value) => SystemValueRef::ZonedTimestamp(*value),
             Self::Utf8List(value) => SystemValueRef::Utf8List(value),
+            Self::Float64Map(entries) => SystemValueRef::Float64Map(entries),
         }
     }
 }
@@ -98,8 +105,6 @@ pub(crate) struct MaterializedViewFacts {
     pub unavailable: bool,
     pub manageability: Option<MvListedManageability>,
     pub qualified_freshness: Option<&'static str>,
-    pub occurrences: Vec<BindingOccurrence>,
-    pub publication: Option<Vec<PublicationInput>>,
     pub state: Option<MaterializedViewStateFacts>,
 }
 #[derive(Clone)]
@@ -135,6 +140,10 @@ pub(crate) struct MetadataNames {
 }
 
 impl MetadataNames {
+    pub(crate) fn retain_visible(&mut self, visible: &novarocks_access_control::Names) {
+        self.names.retain(|name| visible.contains(name));
+    }
+
     /// Keep the FE copies charged while any caller borrows the listing.
     /// The provider still owns the original listing, pagination, and I/O.
     pub(crate) fn copy<'a, I: Iterator<Item = &'a str>>(
@@ -144,7 +153,7 @@ impl MetadataNames {
     ) -> Result<Self, SystemTableError> {
         let control = context.original_operation_control();
         control.check_active()?;
-        let overflow = || work_error(WorkError::ArithmeticOverflow);
+        let overflow = || work_error(StatementError::ArithmeticOverflow);
         let (count, text_bytes) =
             candidates().try_fold((0usize, 0usize), |(count, size), name| {
                 control.check_active()?;
@@ -158,7 +167,9 @@ impl MetadataNames {
             .checked_add(text_bytes)
             .and_then(|size| u64::try_from(size).ok())
             .ok_or_else(overflow)?;
-        let mut retained = window.track_snapshot_bytes(extent).map_err(work_error)?;
+        let mut retained = window
+            .track_snapshot_bytes(extent)
+            .map_err(|e| work_error(e.into()))?;
         let exhausted = || super::control_error(CompileControlError::ResourceExhausted);
         let mut names = Vec::new();
         names.try_reserve_exact(count).map_err(|_| exhausted())?;
@@ -182,7 +193,7 @@ impl MetadataNames {
         });
         retained
             .release_destroyed(u64::try_from(removed_text).map_err(|_| overflow())?)
-            .map_err(work_error)?;
+            .map_err(|e| work_error(e.into()))?;
         Ok(Self {
             names,
             _retained: Some(retained),
@@ -220,14 +231,19 @@ impl<'a> IntoIterator for &'a MetadataNames {
 pub(crate) struct RuntimeMetadataObservation<'a> {
     pub(crate) metadata: &'a super::runtime::CoordinatorRuntimeMetadata,
     pub(crate) capacity: &'a novarocks_query::admitted_query_context::QueryResultCapacityBinding,
-    pub(crate) principal: Option<&'a str>,
 }
 
-/// Implementations retain the original statement pins, I/O owner, CPU sources
-/// and StateStore requests in their stable Source until actual close. Borrowing
+/// Implementations retain the original statement pins, I/O owner and CPU
+/// sources in their stable Source until actual close. Borrowing
 /// or cancelling a provider future does not retire those original resources.
 #[async_trait]
 pub(crate) trait StatementSystemTableSource: Send + Sync {
+    fn access(&self) -> Result<novarocks_access_control::StatementAccess, SystemTableError>;
+
+    fn query_id(&self) -> Option<&str> {
+        None
+    }
+
     fn runtime_metadata(&self) -> Option<RuntimeMetadataObservation<'_>> {
         None
     }
@@ -304,11 +320,6 @@ pub(crate) trait StatementSystemTableSource: Send + Sync {
         binding: &BindingDocument,
         context: &ConnectorRequestContext,
     ) -> Result<Vec<String>, SystemTableError>;
-    async fn current_sources(
-        &self,
-        occurrences: &[BindingOccurrence],
-        context: &ConnectorRequestContext,
-    ) -> Result<Vec<MvSourceObservation>, SystemTableError>;
     /// Begin one snapshot in the original stable CPU body; no payload is copied here.
     fn begin_snapshot(
         &self,

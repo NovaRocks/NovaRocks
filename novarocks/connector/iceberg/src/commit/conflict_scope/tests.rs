@@ -96,10 +96,10 @@ fn text(value: &str) -> ConnectorValue {
 
 pub(crate) fn preparation() -> novarocks_connector_api::connector::ConnectorRowMutationPreparation {
     use arrow::datatypes::{DataType, Field, Schema};
-    use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableHandle};
+    use novarocks_connector_types::{CatalogName, ConnectorTableHandle};
     crate::commit::preparation_for_test_source(
         ConnectorTableHandle::try_new(
-            ConnectorInstanceId::parse("test").unwrap(),
+            CatalogName::parse("test").unwrap(),
             bytes::Bytes::from_static(b"table"),
         )
         .unwrap(),

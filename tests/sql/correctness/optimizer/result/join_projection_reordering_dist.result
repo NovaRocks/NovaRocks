@@ -1,0 +1,94 @@
+-- query 19
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 20
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 21
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 22
+-- types	bigint	bigint
+_col0	_col1
+300	5700
+
+-- query 23
+-- types	bigint	bigint
+_col0	_col1
+300	5700
+
+-- query 24
+-- types	bigint	bigint
+_col0	_col1
+300	5700
+
+-- query 25
+-- types	bigint
+_col0
+400
+
+-- query 26
+-- types	bigint
+_col0
+400
+
+-- query 27
+-- types	bigint
+_col0
+400
+
+-- query 28
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 29
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 30
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 31
+-- types	bigint	bigint
+_col0	_col1
+100	2000
+
+-- query 50
+-- types	bigint	bigint
+_col0	_col1
+200	91100
+
+-- query 51
+-- types	bigint	bigint
+_col0	_col1
+200	91100
+
+-- query 52
+-- types	bigint	bigint
+_col0	_col1
+200	91100
+
+-- query 53
+-- types	bigint	bigint
+_col0	_col1
+40	6100
+
+-- query 54
+-- types	bigint	bigint
+_col0	_col1
+40	6100
+
+-- query 55
+-- types	bigint	bigint
+_col0	_col1
+40	6100

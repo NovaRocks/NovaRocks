@@ -5,7 +5,11 @@ domain: runtime-filter
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0209]
+partially-superseded-by:
+  - ADR-0209
+  - id: ADR-0391
+    scope: "Coverage and progress as planned facts. SQL-owned placement, activation and wait proofs remain active."
+    link: "ADR-0391-derive-runtime-filter-completion-from-join-distribution.md"
 date: 2026-08-02
 provenance:
   - "discussion: 2026-08-02 SQL runtime-filter planning ownership"

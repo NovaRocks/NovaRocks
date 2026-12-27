@@ -23,10 +23,7 @@ use super::super::{
 use crate::mv::domain::{
     application::{MvApplicationError, MvApplicationErrorKind},
     refresh::target_binding::MvTargetBinding,
-    staged_create::{
-        AdmittedMvDataPublication, CurrentProjectionCapture, CurrentProjectionMetadataCpu,
-        CurrentProjectionServices, install_current_projection_async_in,
-    },
+    staged_create::{AdmittedMvDataPublication, CurrentBindingCapture, CurrentBindingMetadataCpu},
 };
 use crate::query_execution::{
     internal_result_cpu::InternalResultCpu,
@@ -65,14 +62,13 @@ use novarocks_mv::{
     product::{MvRefreshAttemptIdentity, MvTarget as ProductMvTarget},
     publication::{MvRefreshPublicationFinalizationFacts, MvRefreshPublicationIntent},
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{StatementBackendHealthFailure, StatementExternalEffectDisposition},
     cancellation::QueryCancellationView,
     session_error::QueryServiceError,
 };
-use novarocks_state_store::StateStoreExecutionRequests;
-use novarocks_workload_control::WorkScope;
 use std::{
     future::{Future, poll_fn},
     pin::Pin,
@@ -99,7 +95,7 @@ enum Phase {
     PrepareAggregateResult(Option<i64>),
     Activate,
     Precommit,
-    Project,
+    VerifyCommitted,
     Close,
 }
 
@@ -115,19 +111,16 @@ pub(super) struct StepSource {
     io: Arc<MvRefreshPreparationIo>,
     begin: Arc<WriteBeginReceiving>,
     state_begin: Arc<WriteBeginReceiving>,
-    precommit_registration: CurrentProjectionCapture,
-    project_registration: CurrentProjectionCapture,
+    precommit_registration: CurrentBindingCapture,
     closed: AtomicBool,
 }
 struct Body {
     input: Arc<CommandInput>,
     context: ConnectorRequestContext,
-    io: Arc<MetadataIoAdmission>,
-    requests: Arc<dyn StateStoreExecutionRequests>,
     attempt: MvRefreshAttemptIdentity,
-    root: WorkScope,
+    root: StatementContext,
     capacity: QueryResultCapacityBinding,
-    window: novarocks_workload_control::ResultWindowAlias,
+    window: novarocks_query_results::ResultWindowAlias,
     execution: QueryExecutionContext,
     cpu: InternalResultCpu,
     cancellation: QueryCancellationView,
@@ -142,6 +135,7 @@ struct Body {
     precommit_result: Option<Result<MvWriteActivationOutput, MvApplicationError>>,
     kind: Option<StepPreparedKind>,
     target: Option<MvTargetBinding>,
+    expiry_state: Option<super::super::expiry::Target>,
     product_target: Option<ProductMvTarget>,
     planning: Option<ConnectorControlPlanningPin>,
     exact_write: Option<ConnectorWrite>,
@@ -167,12 +161,7 @@ struct Body {
     needed: Option<Arc<ConnectorWriteNeededReady>>,
     published: Option<MvRefreshPublicationFinalizationFacts>,
     commit_result: Option<Result<(), MvPhaseFailure>>,
-    project: Option<ProjectInput>,
     terminal_recorded: Option<(EffectDisposition, Result<(), QueryServiceError>)>,
-}
-struct ProjectInput {
-    context: ConnectorRequestContext,
-    requests: Arc<dyn StateStoreExecutionRequests>,
 }
 struct BodyLoan<'a> {
     original: &'a StepSource,
@@ -202,7 +191,6 @@ impl StepSource {
         attempt: MvRefreshAttemptIdentity,
         context: ConnectorRequestContext,
         io: Arc<MetadataIoAdmission>,
-        requests: Arc<dyn StateStoreExecutionRequests>,
         cancellation: QueryCancellationView,
         wake: Arc<MvWake>,
         original: ConnectorOriginalResultScope,
@@ -227,21 +215,23 @@ impl StepSource {
         let cpu = input
             .services
             .blocking
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(original_error)?;
         let runtime = input.services.blocking.runtime().clone();
         let context = context.with_io_admission(io.clone());
         let services = MvRefreshPreparationServices {
+            workers: Arc::clone(execution.workers()),
+            view_owners: execution.view_owners().clone(),
             cpu: cpu.clone(),
             scope: root.clone(),
             window: window.clone(),
             cancellation: cancellation.clone(),
             runtime: runtime.clone(),
             wake: wake.clone(),
-            requests: requests.clone(),
         };
-        let gate =
-            MvRefreshPreparationIo::new(services, original).with_activity(input.activity.clone());
+        let gate = MvRefreshPreparationIo::new(services, original)
+            .with_statement_time(execution.sql_semantics().statement_time())
+            .with_activity(input.activity.clone());
         #[cfg(novarocks_dev_controls)]
         let gate =
             gate.with_source_window_control(input.services.controls.clone(), target.clone())?;
@@ -284,8 +274,6 @@ impl StepSource {
             body: Mutex::new(Some(Box::new(Body {
                 input,
                 context,
-                io,
-                requests,
                 attempt,
                 root,
                 capacity,
@@ -304,6 +292,7 @@ impl StepSource {
                 precommit_result: None,
                 kind: None,
                 target: None,
+                expiry_state: None,
                 product_target: None,
                 planning: None,
                 exact_write: None,
@@ -328,7 +317,6 @@ impl StepSource {
                 needed: None,
                 published: None,
                 commit_result: None,
-                project: None,
                 terminal_recorded: None,
             }))),
             response: Mutex::new(None),
@@ -348,8 +336,7 @@ impl StepSource {
                 Arc::new(Mutex::new(None)),
                 session_properties,
             ),
-            precommit_registration: CurrentProjectionCapture::new(),
-            project_registration: CurrentProjectionCapture::new(),
+            precommit_registration: CurrentBindingCapture::new(),
             closed: AtomicBool::new(false),
         }))
     }
@@ -415,28 +402,8 @@ impl StepSource {
     pub(super) fn close(self: &Arc<Self>) -> PhaseFuture {
         self.phase(Phase::Close)
     }
-    pub(super) fn project(
-        self: &Arc<Self>,
-        needed: Arc<ConnectorWriteNeededReady>,
-        context: ConnectorRequestContext,
-        requests: Arc<dyn StateStoreExecutionRequests>,
-    ) -> PhaseFuture {
-        {
-            let mut loan = self.loan().expect("inactive original MV project input");
-            let body = loan.body.as_mut().unwrap();
-            assert!(
-                body.project.is_none(),
-                "one original MV projection invocation"
-            );
-            assert!(
-                body.needed
-                    .as_ref()
-                    .is_some_and(|original| Arc::ptr_eq(original, &needed)),
-                "MV projection must borrow the same received NeededReady"
-            );
-            body.project = Some(ProjectInput { context, requests });
-        }
-        self.phase(Phase::Project)
+    pub(super) fn verify_committed(self: &Arc<Self>) -> PhaseFuture {
+        self.phase(Phase::VerifyCommitted)
     }
     pub(super) fn take_phase_result_in(
         &self,
@@ -490,7 +457,7 @@ impl StepSource {
             .ok_or_else(|| service("MV activation lost its exact aggregate state target"))?;
         let table = state.identity();
         let target = ProductMvTarget::try_new(
-            Some(table.instance_id.as_str().to_owned()),
+            Some(table.catalog_name.as_str().to_owned()),
             table.namespace.to_string(),
             table.table.to_string(),
         )
@@ -585,6 +552,11 @@ impl StepSource {
             source: self,
             normal: false,
         };
+        // Only this admitted P decides whether the observed T participates.
+        // The admission itself is consumed by record_terminal.
+        if admitted.aggregate_snapshot().is_none() {
+            body.expiry_state = None;
+        }
         let result = admitted.mark_send_possible(id);
         guard.normal = true;
         result.map_err(service)
@@ -628,6 +600,23 @@ impl StepSource {
         })();
         body.commit_result = Some(result.clone());
         result
+    }
+
+    pub(super) fn expiry_targets(
+        &self,
+        published: &MvRefreshPublicationFinalizationFacts,
+    ) -> Result<super::super::expiry::Targets, QueryServiceError> {
+        let mut loan = self.loan()?;
+        let body = loan.body.as_mut().unwrap();
+        let storage = body
+            .target
+            .as_ref()
+            .ok_or_else(|| service("MV publication lost its storage binding"))?;
+        Ok(super::super::expiry::Targets::new(
+            storage,
+            published.intent().target_object_id().clone(),
+            body.expiry_state.take(),
+        ))
     }
 
     pub(super) fn published_facts(
@@ -722,7 +711,6 @@ impl StepSource {
             .or_else(|| self.state_begin.local_health_failure())
             .or_else(|| self.io.local_health_failure())
             .or_else(|| self.precommit_registration.local_health_failure())
-            .or_else(|| self.project_registration.local_health_failure())
     }
     pub(super) fn poll_closed(
         &self,
@@ -740,10 +728,6 @@ impl StepSource {
         let mut pending = false;
         pending |= self
             .precommit_registration
-            .poll_capture_closed(cx)
-            .is_pending();
-        pending |= self
-            .project_registration
             .poll_capture_closed(cx)
             .is_pending();
         match self.io.poll_closed(cx) {
@@ -769,7 +753,7 @@ impl StepSource {
             }
             Phase::Activate => body.activate(self).await,
             Phase::Precommit => body.precommit(self).await,
-            Phase::Project => body.project(self).await,
+            Phase::VerifyCommitted => body.verify_committed().await,
             Phase::Close => body.close(self).await,
         }
     }
@@ -872,8 +856,8 @@ impl Body {
         let planning = target.planning_pin().clone();
         let binding = planning.binding();
         if prepared.prepared.observed_binding
-            != (novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: binding.descriptor().instance_id.clone(),
+            != (novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: binding.descriptor().catalog_name.clone(),
                 incarnation: binding.incarnation(),
             })
         {
@@ -886,6 +870,10 @@ impl Body {
         self.planning = Some(planning);
         self.exact_write = Some(exact);
         self.target = prepared.target_binding.take();
+        self.expiry_state = prepared
+            .state_binding
+            .take()
+            .map(|(target, object)| super::super::expiry::Target::state(&target, object));
         self._rewrite = prepared.rewrite.take();
         if let Some(decision) = prepared.strategy.as_ref() {
             self.requires_content_verification = matches!(
@@ -937,7 +925,7 @@ impl Body {
             .input
             .ports
             .connector_control()
-            .acquire_current(&planning.binding().descriptor().instance_id)
+            .acquire_current(&planning.binding().descriptor().catalog_name)
             .map_err(connector_error)?;
         if !Arc::ptr_eq(current.binding(), planning.binding()) {
             return Err(domain_error(MvApplicationError::new(
@@ -991,7 +979,12 @@ impl Body {
             .state_write
             .as_ref()
             .unwrap()
-            .prepare(private, &session, source.io.captured_sources())
+            .prepare(
+                self.input.ports.function_catalog(),
+                private,
+                &session,
+                source.io.captured_sources(),
+            )
             .map_err(connector_error)?;
         let turn = self.turn(&source.io);
         self.state_write_preparation = Some(self.input.activation.prepare_write_source(
@@ -1001,7 +994,7 @@ impl Body {
                 planning,
                 execution: self.execution.clone(),
                 options: crate::query::mv_write_query_options(
-                    self.execution.node_query_memory_limit_bytes(),
+                    self.execution.query_memory_limit_per_node_bytes(),
                 ),
                 context,
                 session,
@@ -1009,7 +1002,6 @@ impl Body {
                 turn,
                 owners: self.input.services.completion.clone(),
                 capacity: self.capacity.clone(),
-                requests: self.requests.clone(),
             },
         ));
         let preparation = self.state_write_preparation.as_mut().unwrap();
@@ -1158,12 +1150,12 @@ impl Body {
             .input
             .ports
             .connector_control()
-            .acquire_current(&planning.binding().descriptor().instance_id)
+            .acquire_current(&planning.binding().descriptor().catalog_name)
             .map_err(connector_error)?;
         if !Arc::ptr_eq(current.binding(), planning.binding()) {
             return Err(domain_error(MvApplicationError::new(
                 MvApplicationErrorKind::BindingInvalidated,
-                "MV refresh connector generation changed before provider call",
+                "MV refresh connector generation changed before connector call",
             )));
         }
         match self.kind {
@@ -1191,7 +1183,7 @@ impl Body {
                 }
 
                 let query_options = crate::query::mv_write_query_options(
-                    self.execution.node_query_memory_limit_bytes(),
+                    self.execution.query_memory_limit_per_node_bytes(),
                 );
 
                 self.initial = Some(
@@ -1228,24 +1220,6 @@ impl Body {
                     .map_err(connector_error)?;
                 self.session = Some(session);
                 let credentials = self.initial.as_ref().unwrap().credentials();
-                #[cfg(novarocks_dev_controls)]
-                if self.requires_content_verification
-                    && let Some(controls) = &self.input.services.controls
-                {
-                    let target = self
-                        .product_target
-                        .as_ref()
-                        .expect("admitted MV refresh target");
-                    *credentials
-                        .content_target_early_close
-                        .lock()
-                        .expect("original content target grant") = controls
-                        .claim_content_target_enumeration_close(
-                            target.catalog().expect("admitted Iceberg catalog"),
-                            target.namespace(),
-                            target.name(),
-                        );
-                }
                 credentials
                     .bind_write_production_session(self.session.as_ref().unwrap())
                     .map_err(service)?;
@@ -1268,7 +1242,6 @@ impl Body {
                         turn,
                         owners: self.input.services.completion.clone(),
                         capacity: self.capacity.clone(),
-                        requests: self.requests.clone(),
                     },
                 ));
                 self.write
@@ -1331,7 +1304,7 @@ impl Body {
         }
         // Install its original receiver before any dependency recheck can suspend.
         self.precommit = Some(self.turn(&source.io));
-        let factory = CurrentProjectionMetadataCpu::business(
+        let factory = CurrentBindingMetadataCpu::business(
             self.cpu.clone(),
             self.root.clone(),
             self.window.clone(),
@@ -1392,18 +1365,11 @@ impl Body {
             Err(error) => Err(domain_error(error.clone())),
         }
     }
-    async fn project(&mut self, source: &StepSource) -> Result<(), MvPhaseFailure> {
-        let project = self
-            .project
-            .as_ref()
-            .ok_or_else(|| phase_service("MV projection has no original finite context"))?;
-        self.io
-            .check_existing_metadata_obligation_context(&self.root, &project.context)
-            .map_err(original_error)?;
+    async fn verify_committed(&mut self) -> Result<(), MvPhaseFailure> {
         let published = self
             .published
             .as_ref()
-            .ok_or_else(|| phase_service("MV projection has no received committed facts"))?;
+            .ok_or_else(|| phase_service("MV verification has no received committed facts"))?;
         verify_original_publication(
             published,
             self.needed
@@ -1414,8 +1380,7 @@ impl Body {
         #[cfg(novarocks_dev_controls)]
         if let Some(controls) = &self.input.services.controls {
             let target = self.product_target.as_ref().unwrap();
-            // Both barriers still observe the actual interpreted Applied fact,
-            // before any Current capture/registration/projection I/O is started.
+            // Observe only an interpreted and verified Applied publication.
             for phase in ["write-committed", "publication-committed"] {
                 controls
                     .recovery_async(
@@ -1447,67 +1412,11 @@ impl Body {
                     ))
                 })?;
         }
-        let catalog = self
-            .planning
-            .as_ref()
-            .unwrap()
-            .binding()
-            .catalog_handle()
-            .map_err(connector_error)?
-            .clone();
-        let readiness = self
-            .input
-            .ports
-            .readiness()
-            .in_requests(project.requests.clone());
-        let factory = CurrentProjectionMetadataCpu::existing_obligation(
-            self.cpu.clone(),
-            self.root.clone(),
-            self.window.clone(),
-            self.io.clone(),
-            project.context.clone(),
-            self.runtime.clone(),
-            self.wake.clone(),
-        );
-        let target = self
-            .target
-            .as_ref()
-            .ok_or_else(|| phase_service("MV publication lost the original storage binding"))?;
-        let public = target.require_public_view().map_err(connector_error)?;
-        let physical = target.identity();
-        install_current_projection_async_in(
-            CurrentProjectionServices {
-                readiness: &readiness,
-                connector_control: self.input.ports.connector_control(),
-                metadata_cpu: &factory,
-                registration: &source.project_registration,
-            },
-            catalog,
-            ProductMvTarget::from_parts(
-                Some(physical.instance_id.as_str()),
-                &physical.namespace,
-                &physical.table,
-            ),
-            *self.attempt.publication_id.as_uuid(),
-            project.context.clone(),
-            Some(public),
-            published.intent().target_object_id(),
-        )
-        .await
-        .map_err(|error| {
-            let mut domain = MvApplicationError::new(
-                MvApplicationErrorKind::KnownCommittedFinalizeFailed,
-                error.to_string(),
-            );
-            if let Some(cause) = error.original_failure() {
-                domain = domain.with_original_failure(cause.clone());
-            }
-            domain_error(domain)
-        })
+        Ok(())
     }
     async fn close(&mut self, source: &StepSource) -> Result<(), MvPhaseFailure> {
-        // The outer Step waits for and its publication Call first. These
-        // are only this Source's concrete CPU, Provider and registration tails.
+        // The outer Step waits for its publication Call first. These
+        // are only this Source's concrete CPU, Connector and registration tails.
         if let Some(write) = self.write.as_mut() {
             write
                 .close()
@@ -1539,7 +1448,6 @@ impl Body {
         let retired_precommit = self.precommit.take();
         drop(retired_precommit);
         poll_fn(|cx| source.precommit_registration.poll_capture_closed(cx)).await;
-        poll_fn(|cx| source.project_registration.poll_capture_closed(cx)).await;
         poll_fn(|cx| source.io.poll_closed(cx))
             .await
             .map_err(|health| health_error(source, health))?;
@@ -1641,15 +1549,15 @@ fn write_error(source: &StepSource, error: MvWritePreparationFailure) -> MvPhase
     match error {
         MvWritePreparationFailure::Domain(error) => domain_error(error),
         MvWritePreparationFailure::Turn(error) => turn_error(source, error),
-        MvWritePreparationFailure::Provider(error) => match error.into_original_cause() {
+        MvWritePreparationFailure::Connector(error) => match error.into_original_cause() {
             Ok(cause) => QueryServiceError::from_failure_cause(cause).into(),
-            Err(crate::query_execution::provider_read_facts::ProviderReadError::ActualExit(
+            Err(crate::query_execution::connector_read_facts::ConnectorReadError::ActualExit(
                 health,
             )) => health_error(source, health).into(),
-            Err(crate::query_execution::provider_read_facts::ProviderReadError::Contract(
+            Err(crate::query_execution::connector_read_facts::ConnectorReadError::Contract(
                 message,
             )) => phase_service(message),
-            Err(_) => unreachable!("typed Provider source was received above"),
+            Err(_) => unreachable!("typed Connector source was received above"),
         },
         MvWritePreparationFailure::Statistics(error) => connector_error(error.error),
         MvWritePreparationFailure::Health(health) => health_error(source, health).into(),
@@ -1886,8 +1794,8 @@ mod receipt_migration_tests {
     }
     #[test]
     fn actual_applied_receipt_validation_failure_keeps_committed_fact() {
-        // The original two valid generic Provider receipts reach their real
-        // MV-specific refusal cuts: interpretation and later projection gate.
+        // The original two valid generic Connector receipts reach their real
+        // MV-specific refusal cuts: interpretation and later verification.
         for (snapshot, rows) in [(Some(42), None), (None, Some(0))] {
             let receipt = ConnectorWriteReceipt::try_new_with_committed_facts(
                 bytes::Bytes::from_static(b"mv-committed-receipt"),
@@ -1914,10 +1822,10 @@ mod receipt_migration_tests {
             let failure = match publication_facts_from_interpreted(interpreted) {
                 Err(failure) => failure,
                 Ok(facts) => publication_snapshot_id(&facts)
-                    .expect_err("the real projection cut requires the exact snapshot"),
+                    .expect_err("verification requires the exact snapshot"),
             };
             let terminal = super::super::product_failure(
-                super::super::provider_error(failure.service, Some(&publication))
+                super::super::connector_error(failure.service, Some(&publication))
                     .into_product_error(),
             )
             .domain
@@ -1941,8 +1849,8 @@ mod receipt_migration_tests {
         let failure = require_applied_receipt(needed).unwrap_err();
         assert!(failure.domain.is_none());
         assert_eq!(
-            super::super::provider_error(failure.service, Some(&publication)).kind(),
-            novarocks_mv::ports::MvProviderFailureKind::KnownUncommitted
+            super::super::connector_error(failure.service, Some(&publication)).kind(),
+            novarocks_mv::ports::MvConnectorFailureKind::KnownUncommitted
         );
         assert_eq!(
             publication.received_committed_effect(),

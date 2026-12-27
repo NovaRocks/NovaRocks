@@ -2,28 +2,32 @@
 id: ADR-0218
 title: "Work credentials stay with join owners and execution starts through credentialed entries"
 domain: [pipeline-execution, distributed-query-lifecycle, crate-boundary]
-status: active
+status: superseded
 supersedes: []
-superseded-by: null
-partially-superseded-by: [ADR-0320]
+superseded-by: ADR-0414
+partially-superseded-by: [ADR-0378, ADR-0320, ADR-0340, ADR-0370, ADR-0387]
 partially-superseded-by-scope:
+  ADR-0387: "Rules 3 and 6 for operator exit. Work that returned, failed or panicked has exited. Work credentials and start entries remain."
+  ADR-0378: "Replace Worker control work credentials and reserved reporting positions with supervised jobs. Keep launch restrictions, original custody through exit and unrelated work credentials."
+  ADR-0370: "Only the transition to common runtime supervision for FE work in rule 7. Keep Worker credentials, launch restrictions and physical exit requirements."
+  ADR-0340: "Rule 6 permits transfer of join responsibility and isolates lost exit evidence by query. Preserve work credentials and physical retirement."
   ADR-0320: "Connector background file reads as Task exit descendants."
 date: 2026-11-06
 provenance:
   - "discussion: 2026-11-06 accepted work credentials, credentialed execution entries and actual-exit boundaries"
 related:
+  - "ADR-0370-run-each-logical-execution-with-one-writer.md"
   - "ADR-0211-deterministic-control-runtime-and-task-ownership.md"
   - "ADR-0216-execution-vocabulary-participation-task-and-handles.md"
   - "ADR-0194-strict-clippy-ci-baseline.md"
 code-anchors:
-  - "novarocks/control-runtime/src/exit_work.rs (run_future, run_blocking, PanicSink)"
-  - "novarocks/control-runtime/src/exit_custody.rs (ExitCustody, ExitObligation)"
-  - "novarocks/worker/src/control_runtime/participation_host/work_issuer.rs (ParticipationWorkRegistry, ParticipationInstanceGrant, InstanceWorkIssuer)"
-  - "novarocks/worker/src/host.rs (TaskPreparationContext, TaskScanSourceIssuer, PreparationControlLoan)"
-  - "novarocks/execution/src/runtime/query_context.rs (QueryContext, QueryTaskGuard)"
-  - "novarocks/native-adapter/src/backend_task_execution/participation_host.rs (NativeParticipationInstance)"
-  - "novarocks/native-adapter/src/lib.rs (BackendDataRuntime::spawn_with_obligation)"
-  - "novarocks/native-adapter/src/exchange_transmitter.rs (spawn_exchange_call)"
+  - "novarocks/coordination/runtime/src/scope.rs (JobScope, OutstandingJobs)"
+  - "novarocks/worker/src/coordination/execution_job.rs (ExecutionService::accept, Job::run)"
+  - "novarocks/worker/src/coordination/shared.rs (FilterSenders)"
+  - "novarocks/worker/src/host.rs (TaskPreparationView, TaskScanSourceIssuer, PreparationControlLoan)"
+  - "novarocks/resource/memory/src/query_pool.rs (QueryContext)"
+  - "novarocks/execution/worker/src/worker_task_execution/node_execution_host.rs (RpcNodeExecutionInstance)"
+  - "novarocks/rpc/worker/src/exchange_transmitter.rs (spawn_exchange_call)"
   - "clippy.toml (disallowed-methods, disallowed-types)"
 ---
 

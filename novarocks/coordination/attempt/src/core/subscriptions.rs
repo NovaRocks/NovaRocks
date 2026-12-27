@@ -15,12 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Route independent read-state inputs and drive original covered subscriptions.
+//! Route opening and exit inputs and drive original covered subscriptions.
 
 use crate::{
-    capacity::StepContext,
     effect::{AttemptEffect, EffectBody, EffectClass},
-    error::{ParticipantObservationFailure, TaskExecutionError},
+    error::{NodeExecutionObservationFailure, TaskExecutionError},
     execution::QueryTaskExecution,
     ids::IdSeed,
     input::{ExecutorFact, ReceivedObservation},
@@ -28,8 +27,8 @@ use crate::{
         CoveredSubscription, ObservationDisposition, SubscriptionDirective, SubscriptionStatus,
     },
 };
-use novarocks_coordination_types::{AttemptActionId, AttemptRequestToken, MonotonicInstant};
-use novarocks_execution_types::ParticipationRef;
+use novarocks_coordination_types::{AttemptActionId, MonotonicInstant};
+use novarocks_execution_types::NodeExecutionRef;
 use std::collections::{BTreeMap, BTreeSet};
 use std::num::NonZeroU64;
 
@@ -41,14 +40,9 @@ struct Row {
 }
 
 impl Row {
-    fn exhaustion(&self) -> Option<ParticipantObservationFailure> {
+    fn exhaustion(&self) -> Option<NodeExecutionObservationFailure> {
         match self.controller.status() {
-            SubscriptionStatus::BudgetExhausted => {
-                Some(ParticipantObservationFailure::Transport("budget_exhausted"))
-            }
-            SubscriptionStatus::ConnectionLossExhausted => {
-                Some(ParticipantObservationFailure::ConnectionLost)
-            }
+            SubscriptionStatus::Exhausted(reason) => Some(reason),
             _ => None,
         }
     }
@@ -56,15 +50,14 @@ impl Row {
 
 #[derive(Clone, Copy, Debug)]
 pub(super) struct SubscriptionExhaustion {
-    pub(super) participation: ParticipationRef,
-    pub(super) state: ParticipantObservationFailure,
+    pub(super) node_execution: NodeExecutionRef,
+    pub(super) state: NodeExecutionObservationFailure,
 }
 
 #[derive(Debug)]
 pub(super) struct Subscriptions {
-    rows: BTreeMap<ParticipationRef, Row>,
-    due: BTreeSet<(MonotonicInstant, ParticipationRef)>,
-    exhausted: BTreeMap<ParticipationRef, ParticipantObservationFailure>,
+    rows: BTreeMap<NodeExecutionRef, Row>,
+    due: BTreeSet<(MonotonicInstant, NodeExecutionRef)>,
 }
 
 #[derive(Debug)]
@@ -74,99 +67,78 @@ pub(super) struct Subscriptions {
 )]
 pub(crate) enum SubscriptionStep {
     Idle,
-    Yield,
     Effect(AttemptEffect),
 }
 
 impl Subscriptions {
     pub(super) fn new(
-        participations: impl Iterator<Item = ParticipationRef>,
+        node_executions: impl Iterator<Item = NodeExecutionRef>,
         seed: IdSeed,
-        error_budget: u32,
-    ) -> Result<Self, TaskExecutionError> {
-        let rows = participations
-            .map(|participation| {
-                Ok((
-                    participation,
+        window: std::time::Duration,
+    ) -> Self {
+        let rows = node_executions
+            .map(|node_execution| {
+                (
+                    node_execution,
                     Row {
-                        controller: CoveredSubscription::new(participation, seed, error_budget)?,
+                        controller: CoveredSubscription::new(node_execution, seed, window),
                         deadline: None,
                         opened: None,
                     },
-                ))
+                )
             })
-            .collect::<Result<_, TaskExecutionError>>()?;
-        Ok(Self {
+            .collect();
+        Self {
             rows,
             due: BTreeSet::new(),
-            exhausted: BTreeMap::new(),
-        })
+        }
     }
 
     fn update<R>(
         &mut self,
         now: MonotonicInstant,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
         apply: impl FnOnce(&mut Row) -> Result<R, TaskExecutionError>,
     ) -> Result<(R, Option<SubscriptionExhaustion>), TaskExecutionError> {
         let row = self
             .rows
-            .get_mut(&participation)
+            .get_mut(&node_execution)
             .ok_or(TaskExecutionError::UnknownOperation)?;
         let prior_exhaustion = row.exhaustion();
         let result = apply(row);
         let deadline = row.controller.next_deadline(now);
         if row.deadline != deadline {
             if let Some(old) = row.deadline {
-                self.due.remove(&(old, participation));
+                self.due.remove(&(old, node_execution));
             }
             if let Some(next) = deadline {
-                self.due.insert((next, participation));
+                self.due.insert((next, node_execution));
             }
             row.deadline = deadline;
         }
         let exhaustion = row.exhaustion();
-        let mut newly_exhausted = None;
-        if exhaustion != prior_exhaustion {
-            if let Some(state) = exhaustion {
-                self.exhausted.insert(participation, state);
-                newly_exhausted = Some(SubscriptionExhaustion {
-                    participation,
-                    state,
-                });
-            } else {
-                self.exhausted.remove(&participation);
-            }
-        }
+        let newly_exhausted = exhaustion
+            .filter(|_| exhaustion != prior_exhaustion)
+            .map(|state| SubscriptionExhaustion {
+                node_execution,
+                state,
+            });
         result.map(|value| (value, newly_exhausted))
     }
 
-    /// The frozen roster order also selects previously exhausted rows when
-    /// the original root starts waiting for terminal control.
-    pub(super) fn first_exhausted(&self) -> Option<SubscriptionExhaustion> {
-        self.exhausted
-            .first_key_value()
-            .map(|(&participation, &state)| SubscriptionExhaustion {
-                participation,
-                state,
-            })
-    }
-
-    #[cfg(test)]
-    pub(super) fn phase_for_test(
+    pub(super) fn exhaustion(
         &self,
-        participation: ParticipationRef,
-    ) -> (SubscriptionStatus, Option<MonotonicInstant>) {
-        let original = &self.rows[&participation];
-        (original.controller.status(), original.deadline)
+        node_execution: NodeExecutionRef,
+    ) -> Option<NodeExecutionObservationFailure> {
+        self.rows.get(&node_execution)?.exhaustion()
     }
 
     pub(super) fn activate(
         &mut self,
         now: MonotonicInstant,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), TaskExecutionError> {
-        self.update(now, participation, |row| {
+        self.update(now, node_execution, |row| {
             row.controller.activate();
             Ok(())
         })
@@ -176,9 +148,9 @@ impl Subscriptions {
     pub(super) fn stop(
         &mut self,
         now: MonotonicInstant,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), TaskExecutionError> {
-        self.update(now, participation, |row| {
+        self.update(now, node_execution, |row| {
             row.controller.stop();
             Ok(())
         })
@@ -188,9 +160,9 @@ impl Subscriptions {
     pub(super) fn reconcile(
         &mut self,
         now: MonotonicInstant,
-        participation: ParticipationRef,
+        node_execution: NodeExecutionRef,
     ) -> Result<(), TaskExecutionError> {
-        self.update(now, participation, |row| {
+        self.update(now, node_execution, |row| {
             row.controller.reconcile(now);
             Ok(())
         })
@@ -202,7 +174,7 @@ impl Subscriptions {
         now: MonotonicInstant,
         observation: ReceivedObservation,
     ) -> Result<(ObservationDisposition, Option<SubscriptionExhaustion>), TaskExecutionError> {
-        self.update(now, observation.participation, |row| {
+        self.update(now, observation.node_execution, |row| {
             let previous = row.controller.status();
             let disposition = row.controller.observe(observation)?;
             if let SubscriptionStatus::Fatal(failure) = row.controller.status()
@@ -223,23 +195,15 @@ impl Subscriptions {
     ) -> Result<Option<SubscriptionExhaustion>, TaskExecutionError> {
         let ((), exhaustion) = match *fact {
             ExecutorFact::SubscriptionProgress(phase) => {
-                self.update(now, phase.participation, |row| {
+                self.update(now, phase.node_execution, |row| {
                     row.controller.observe_phase(phase)
-                })
-            }
-            ExecutorFact::ReadState(snapshot) => self.update(now, snapshot.participation, |row| {
-                row.controller.observe_read_state(snapshot)
-            }),
-            ExecutorFact::ReadProgress(progress) => {
-                self.update(now, progress.participation, |row| {
-                    row.controller.observe_read_progress(progress)
                 })
             }
             ExecutorFact::SubscriptionExited {
                 effect,
-                participation,
+                node_execution,
                 generation,
-            } => self.update(now, participation, |row| {
+            } => self.update(now, node_execution, |row| {
                 if row.opened == Some((effect, generation)) {
                     row.controller.observe_actual_exit(generation)?;
                     row.opened = None;
@@ -260,43 +224,32 @@ impl Subscriptions {
         execution: &mut QueryTaskExecution,
         now: MonotonicInstant,
         action: AttemptActionId,
-        token: AttemptRequestToken,
-        context: &mut dyn StepContext,
     ) -> Result<SubscriptionStep, TaskExecutionError> {
-        let Some((at, participation)) = self.due.first().copied() else {
+        let Some((at, node_execution)) = self.due.first().copied() else {
             return Ok(SubscriptionStep::Idle);
         };
         if !now.has_reached(at) {
             return Ok(SubscriptionStep::Idle);
         }
-        if !context.charge(1) {
-            return Ok(SubscriptionStep::Yield);
-        }
-        let minimum = execution.next_covered_generation(participation)?;
+        let minimum = execution.next_covered_generation(node_execution)?;
         let directive = self
-            .update(now, participation, |row| {
-                row.controller.drive(now, minimum, Some(token))
+            .update(now, node_execution, |row| {
+                row.controller.drive(now, minimum)
             })?
             .0
             .expect("indexed deadline has a real directive");
         let body = match directive {
             SubscriptionDirective::Open { generation } => {
-                let request = execution.begin_covered_subscription(participation, generation)?;
+                let request = execution.begin_covered_subscription(node_execution, generation)?;
                 self.rows
-                    .get_mut(&participation)
+                    .get_mut(&node_execution)
                     .expect("original subscription")
                     .opened = Some((action, generation));
                 EffectBody::OpenSubscription(std::sync::Arc::new(request))
             }
             SubscriptionDirective::Close { generation } => EffectBody::CloseSubscription {
-                participation,
+                node_execution,
                 generation,
-            },
-            SubscriptionDirective::Confirm(request) => EffectBody::ConfirmReadState {
-                token: request.token,
-                participation: request.participation,
-                generation: request.generation,
-                requested_at: request.requested_at,
             },
         };
         Ok(SubscriptionStep::Effect(AttemptEffect {
@@ -304,5 +257,24 @@ impl Subscriptions {
             class: EffectClass::Settlement,
             body,
         }))
+    }
+}
+
+impl super::Core {
+    /// Only the current unresolved observation needs a transient host record.
+    pub fn subscription_failure(
+        &self,
+        node: NodeExecutionRef,
+    ) -> Option<crate::failure::HostFailureRef> {
+        match self
+            .subscriptions
+            .rows
+            .get(&node)?
+            .controller
+            .last_failure()?
+        {
+            NodeExecutionObservationFailure::Subscription(id, _) => Some(id),
+            _ => None,
+        }
     }
 }

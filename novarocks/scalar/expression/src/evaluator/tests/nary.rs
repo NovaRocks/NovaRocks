@@ -97,7 +97,7 @@ fn assert_all_nary_evaluation_callbacks(
 fn nullable_nary_three_and_320_have_independent_sql_truth_results_on_sparse_original_rows() {
     for op in [Connective::And, Connective::Or] {
         for width in [3, 320] {
-            let program = program(op, Use::Value, width);
+            let program = program(crate::test_catalogue::if_only(), op, Use::Value, width);
             let (input, rows) = sparse_batch(&program);
             let selection = Selection::try_sparse(input.num_rows(), &rows).unwrap();
             let mut evaluator = program.instance(&Control);
@@ -167,7 +167,7 @@ fn nullable_nary_three_and_320_have_independent_sql_truth_results_on_sparse_orig
 fn empty_nary_selection_publishes_exact_boolean_empty_without_creating_instances() {
     for op in [Connective::And, Connective::Or] {
         for mode in [Use::Value, Use::TruthOnly] {
-            let program = program(op, mode, 320);
+            let program = program(crate::test_catalogue::if_only(), op, mode, 320);
             let (input, _) = sparse_batch(&program);
             let rows = [];
             let selection = Selection::try_sparse(input.num_rows(), &rows).unwrap();
@@ -195,7 +195,12 @@ fn empty_nary_selection_publishes_exact_boolean_empty_without_creating_instances
 
 #[test]
 fn every_nary_evaluation_callback_preserves_primary_failure_and_refuses_replay() {
-    let program = program(Connective::Or, Use::Value, 3);
+    let program = program(
+        crate::test_catalogue::if_only(),
+        Connective::Or,
+        Use::Value,
+        3,
+    );
     let input = batch(
         &program.unit,
         [
@@ -209,7 +214,12 @@ fn every_nary_evaluation_callback_preserves_primary_failure_and_refuses_replay()
 
 #[test]
 fn every_nary_later_child_callback_preserves_primary_failure_and_refuses_replay() {
-    let program = program(Connective::Or, Use::Value, 3);
+    let program = program(
+        crate::test_catalogue::if_only(),
+        Connective::Or,
+        Use::Value,
+        3,
+    );
     // The actual ordered children are C,A,B. C=false cannot decide OR;
     // A=NULL still demands B; B=false leaves the result NULL.
     // Thus every row crosses both later-child continuation boundaries.
@@ -226,7 +236,7 @@ fn every_nary_later_child_callback_preserves_primary_failure_and_refuses_replay(
 
 #[test]
 fn same_nary_definition_preserves_value_demand_in_distinct_if_regions() {
-    let program = shared_if_operand_program();
+    let program = shared_if_operand_program(crate::test_catalogue::if_only());
     let unit = &program.unit;
     assert_eq!(unit.calls().len(), 1); // Only the actual IF control token.
     let flow = unit.control_flow();

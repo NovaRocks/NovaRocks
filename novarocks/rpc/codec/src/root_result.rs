@@ -169,7 +169,14 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
             }
         }
         RenderType::Binary => K::Binary,
+        RenderType::HyperLogLog => K::HyperLogLog,
+        RenderType::QDigestBigint => K::QDigestBigint,
+        RenderType::QDigestReal => K::QDigestReal,
+        RenderType::QDigestDouble => K::QDigestDouble,
+        RenderType::TDigest => K::TDigest,
+        RenderType::SetDigest => K::SetDigest,
         RenderType::Uuid => K::Uuid,
+        RenderType::Color => K::Color,
         RenderType::Date => K::Date,
         RenderType::Temporal(temporal) => {
             let temporal = (*temporal)
@@ -191,8 +198,6 @@ fn encode_type(ty: &RenderType, nodes: &mut Vec<wire::RenderField>) -> wire::Ren
         RenderType::Variant => K::Variant,
         RenderType::Opaque(kind) => {
             out.opaque_kind = match kind {
-                OpaqueRenderType::Hll => wire::OpaqueKind::Hll,
-                OpaqueRenderType::Bitmap => wire::OpaqueKind::Bitmap,
                 OpaqueRenderType::Object => wire::OpaqueKind::Object,
                 OpaqueRenderType::Percentile => wire::OpaqueKind::Percentile,
             } as i32;
@@ -517,7 +522,14 @@ fn decode_type(
             RenderType::BoundedCharacter(character)
         }
         K::Binary => RenderType::Binary,
+        K::HyperLogLog => RenderType::HyperLogLog,
+        K::QDigestBigint => RenderType::QDigestBigint,
+        K::QDigestReal => RenderType::QDigestReal,
+        K::QDigestDouble => RenderType::QDigestDouble,
+        K::TDigest => RenderType::TDigest,
+        K::SetDigest => RenderType::SetDigest,
         K::Uuid => RenderType::Uuid,
+        K::Color => RenderType::Color,
         K::Date => RenderType::Date,
         K::Temporal => RenderType::Temporal(
             crate::temporal_type::decode(src.temporal_type.as_ref().expect("validated presence"))
@@ -534,8 +546,6 @@ fn decode_type(
         K::JsonValue => RenderType::Json,
         K::Variant => RenderType::Variant,
         K::Opaque => RenderType::Opaque(match wire::OpaqueKind::try_from(src.opaque_kind) {
-            Ok(wire::OpaqueKind::Hll) => OpaqueRenderType::Hll,
-            Ok(wire::OpaqueKind::Bitmap) => OpaqueRenderType::Bitmap,
             Ok(wire::OpaqueKind::Object) => OpaqueRenderType::Object,
             Ok(wire::OpaqueKind::Percentile) => OpaqueRenderType::Percentile,
             _ => return Err(invalid(path, "unknown opaque render kind")),

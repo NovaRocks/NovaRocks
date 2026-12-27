@@ -51,7 +51,7 @@ struct InvocationDataInner {
 #[derive(Clone, Debug)]
 pub struct InvocationData(HostShared<InvocationDataInner>);
 impl InvocationData {
-    pub(crate) fn prepare_aggregate(
+    pub fn prepare_aggregate(
         allocator: &HostAggregateAllocator,
         contract: Arc<AggregateCallContract>,
         phase: AggregateInvocationPhase,
@@ -71,7 +71,7 @@ impl InvocationData {
             work,
         )
     }
-    pub(crate) fn prepare_aggregate_with_reason(
+    pub fn prepare_aggregate_with_reason(
         allocator: &HostAggregateAllocator,
         contract: Arc<AggregateCallContract>,
         phase: AggregateInvocationPhase,
@@ -137,7 +137,7 @@ impl InvocationData {
             work,
         )?))
     }
-    pub(crate) fn prepare_emission(
+    pub fn prepare_emission(
         allocator: &HostAggregateAllocator,
         context: &crate::AggregateEmissionContext<'_>,
         diagnostic: HostDiagnostic,
@@ -151,7 +151,7 @@ impl InvocationData {
             work,
         )
     }
-    pub(crate) fn prepare_emission_with_reason(
+    pub fn prepare_emission_with_reason(
         allocator: &HostAggregateAllocator,
         context: &crate::AggregateEmissionContext<'_>,
         diagnostic: HostDiagnostic,
@@ -173,11 +173,11 @@ impl InvocationData {
     pub fn original_source(&self) -> Option<&KernelFailure> {
         self.0.source.get()
     }
-    pub(crate) fn with_whole_value_source(self, source: KernelFailure) -> Self {
+    pub fn with_whole_value_source(self, source: KernelFailure) -> Self {
         let _ = self.0.source.set(source);
         self
     }
-    pub(crate) fn projected_fact(&self) -> novarocks_failure_types::FailureFact {
+    pub fn projected_fact(&self) -> novarocks_failure_types::FailureFact {
         use novarocks_failure_types::FailureProjection;
         self.original_source().map_or_else(
             || self.0.reason.failure_fact(),
@@ -285,7 +285,7 @@ impl std::error::Error for EvaluationFailure {
 /// Every originating outer failure ends fallible post-validation. Calling
 /// code must pass a lazy closure; real state/resource cleanup stays with its
 /// original owners and is not an optional lifecycle post-validation.
-pub(crate) fn finish_evaluation_lifecycle<T>(
+pub fn finish_evaluation_lifecycle<T>(
     result: Result<T, EvaluationFailure>,
     post: impl FnOnce() -> Result<(), KernelFailure>,
 ) -> Result<T, EvaluationFailure> {

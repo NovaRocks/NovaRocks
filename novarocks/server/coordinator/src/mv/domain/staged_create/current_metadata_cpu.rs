@@ -16,39 +16,31 @@
 // under the License.
 
 //! Current borrows the selected metadata CPU author and one original capture.
-use crate::query_execution::{
-    internal_result_cpu::InternalResultCpu, maintenance::io_admission::MetadataIoAdmission,
-};
+use crate::query_execution::internal_result_cpu::InternalResultCpu;
 use crate::wake::StatusIntakeWake;
 use novarocks_connector_api::connector::{
-    ConnectorControlPlanningPin, ConnectorRequestContext, ConnectorTableObjectBinding,
-    ConnectorTableObjectCaptureRequest, ProviderMetadataCpuPort,
+    ConnectorControlPlanningPin, ConnectorMetadataCpuPort, ConnectorTableObjectBinding,
+    ConnectorTableObjectCaptureRequest,
 };
 use novarocks_connector_types::ConnectorError;
+use novarocks_query::cancellation::deadlines::StatementContext;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{api::StatementBackendHealthFailure, cancellation::QueryCancellationView};
-use novarocks_workload_control::{ResultWindowAlias, WorkError, WorkScope};
+use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
-pub(crate) struct CurrentProjectionMetadataCpu {
+pub(crate) struct CurrentBindingMetadataCpu {
     cpu: InternalResultCpu,
-    root: WorkScope,
+    root: StatementContext,
     window: ResultWindowAlias,
-    control: Control,
+    cancel: QueryCancellationView,
     runtime: tokio::runtime::Handle,
     wake: Arc<dyn StatusIntakeWake>,
 }
-enum Control {
-    Business(QueryCancellationView),
-    ExistingObligation(Box<ExistingObligation>),
-}
-struct ExistingObligation {
-    io: Arc<MetadataIoAdmission>,
-    context: ConnectorRequestContext,
-}
-impl CurrentProjectionMetadataCpu {
+impl CurrentBindingMetadataCpu {
     pub(crate) fn business(
         cpu: InternalResultCpu,
-        root: WorkScope,
+        root: StatementContext,
         window: ResultWindowAlias,
         cancel: QueryCancellationView,
         runtime: tokio::runtime::Handle,
@@ -58,98 +50,37 @@ impl CurrentProjectionMetadataCpu {
             cpu,
             root,
             window,
-            control: Control::Business(cancel),
+            cancel,
             runtime,
             wake,
-        }
-    }
-    pub(crate) fn existing_obligation(
-        cpu: InternalResultCpu,
-        root: WorkScope,
-        window: ResultWindowAlias,
-        io: Arc<MetadataIoAdmission>,
-        obligation: ConnectorRequestContext,
-        runtime: tokio::runtime::Handle,
-        wake: Arc<dyn StatusIntakeWake>,
-    ) -> Self {
-        Self {
-            cpu,
-            root,
-            window,
-            control: Control::ExistingObligation(Box::new(ExistingObligation {
-                io,
-                context: obligation,
-            })),
-            runtime,
-            wake,
-        }
-    }
-    fn request_context(
-        &self,
-        request: &ConnectorRequestContext,
-    ) -> Result<ConnectorRequestContext, WorkError> {
-        match &self.control {
-            Control::Business(_) => Ok(request.clone()),
-            Control::ExistingObligation(obligation) => {
-                let ExistingObligation { io, context } = obligation.as_ref();
-                io.check_existing_metadata_obligation_context(&self.root, request)?;
-                // Explicitly selected original obligation only. Keep this
-                // request's fresh observation and exact selected capabilities.
-                Ok(request
-                    .for_existing_obligation(context.deadline(), context.stop().clone())
-                    .with_necessary_finalization_deadline_cap(context.deadline()))
-            }
         }
     }
     pub(crate) fn port_for(
         &self,
         lease: &ConnectorControlPlanningPin,
-    ) -> Result<Arc<dyn ProviderMetadataCpuPort>, WorkError> {
-        let window = self.window.try_clone()?;
-        match &self.control {
-            Control::Business(cancel) => self.cpu.planning_metadata_cpu_port(
-                &self.root,
-                window,
-                lease,
-                cancel.clone(),
-                self.runtime.clone(),
-                Arc::clone(&self.wake),
-            ),
-            Control::ExistingObligation(obligation) => {
-                let ExistingObligation { io, context } = obligation.as_ref();
-                self.cpu.planning_metadata_settlement_cpu_port(
-                    &self.root,
-                    window,
-                    lease,
-                    Arc::clone(io),
-                    context.clone(),
-                    self.runtime.clone(),
-                    Arc::clone(&self.wake),
-                )
-            }
-        }
+    ) -> Result<Arc<dyn ConnectorMetadataCpuPort>, StatementError> {
+        let window = self.window.clone();
+        self.cpu.planning_metadata_cpu_port(
+            &self.root,
+            window,
+            lease,
+            self.cancel.clone(),
+            self.runtime.clone(),
+            Arc::clone(&self.wake),
+        )
     }
 }
 
 #[derive(Debug)]
 pub(crate) enum CaptureFailure {
-    Admission(WorkError),
-    Provider(ConnectorError),
+    Admission(StatementError),
+    Connector(ConnectorError),
 }
 impl CaptureFailure {
-    pub(super) fn into_projection(self) -> novarocks_mv::readiness::MvProjectionError {
-        match self {
-            Self::Provider(error) => super::current_projection_connector(error),
-            Self::Admission(error) => {
-                let cause = novarocks_failure_types::SharedFailureCause::new(error);
-                super::current_projection_conflict(cause.detail()).with_original_failure(cause)
-            }
-        }
-    }
     pub(crate) fn into_application(self) -> crate::mv::domain::application::MvApplicationError {
         use crate::mv::domain::application::{MvApplicationError, MvApplicationErrorKind};
         match self {
-            Self::Provider(error) => {
+            Self::Connector(error) => {
                 MvApplicationError::from_connector(MvApplicationErrorKind::Engine, error)
             }
             Self::Admission(error) => {
@@ -186,15 +117,12 @@ impl CurrentMetadataCapture {
     pub(crate) async fn capture(
         self: &Arc<Self>,
         lease: &ConnectorControlPlanningPin,
-        factory: &CurrentProjectionMetadataCpu,
-        mut request: ConnectorTableObjectCaptureRequest,
+        factory: &CurrentBindingMetadataCpu,
+        request: ConnectorTableObjectCaptureRequest,
     ) -> Result<ConnectorTableObjectBinding, CaptureFailure> {
-        request.context = factory
-            .request_context(&request.context)
-            .map_err(CaptureFailure::Admission)?;
         let port = factory.port_for(lease).map_err(CaptureFailure::Admission)?;
         self.capture_with_port(lease, port, request)
             .await
-            .map_err(CaptureFailure::Provider)
+            .map_err(CaptureFailure::Connector)
     }
 }

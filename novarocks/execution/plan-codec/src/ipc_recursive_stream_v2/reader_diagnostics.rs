@@ -47,7 +47,7 @@ fn repeat(
     })
 }
 fn quoted(bytes: usize) -> Result<usize, FlatPoolResourceError> {
-    // Audited Rust 1.98.1 str Debug: an ASCII control can require six bytes (\u{xx});
+    // A quoted ASCII control can require six bytes (\u{xx});
     // non-ASCII scalars require <=6 times their UTF8 byte count. Include quotes.
     add(mul(bytes, 6)?, 2)
 }
@@ -56,7 +56,7 @@ fn vectors<T, W: ResourceWork>(
     work: &mut W,
 ) -> Result<ReaderDiagnosticRequests, W::Error> {
     let mut requests = Requests::default();
-    requests.growing_vec::<T, _>(count, work)?;
+    requests.exact_vec::<T, _>(count, 1, work)?;
     Ok(ReaderDiagnosticRequests {
         request_bytes_upper_bound: requests.bytes,
         allocation_requests_upper_bound: requests.count,

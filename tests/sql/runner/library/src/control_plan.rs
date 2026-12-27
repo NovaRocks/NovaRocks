@@ -16,6 +16,7 @@
 // under the License.
 
 //! Frozen runner intent, derived once from selected parsed metadata.
+mod reconciliation;
 use crate::PreparedSqlInputs;
 use crate::case_schedule::{CaseKey, CaseSchedule};
 use crate::statement_controls::{self, MvDocumentDemand, PlannedSubmission};
@@ -35,12 +36,12 @@ use std::time::{Duration, Instant};
 pub(crate) struct StepControl {
     pub submissions: Vec<PlannedSubmission>,
     pub needs_nomination: bool,
-    #[cfg(test)]
     pub rpc_faults: Vec<(usize, &'static str)>,
 }
 #[derive(Debug)]
 pub(crate) struct SqlControlExecution {
     pub deadline: Instant,
+    pub index_windows: reconciliation::Windows,
     pub has_restarts: bool,
     pub steps: BTreeMap<(String, String, usize), StepControl>,
     pub step_role_launches: BTreeMap<(String, String, usize), Vec<(RoleSlot, RoleLaunchReference)>>,
@@ -88,15 +89,14 @@ fn mul(value: u64, count: usize) -> Result<u64> {
 fn step_restarts_fe(meta: &QueryMeta) -> bool {
     meta.restart_fe_after_step
         || meta.kill_fe_after_step
-        || meta.imv_accelerator_wipe_restart.is_some()
-        || meta.kill_fe_after_mv_known_committed_before_projector_cas
+        || meta.kill_fe_after_mv_known_committed
         || meta.kill_fe_after_be_log_contains.is_some()
         || meta
             .publication_catalog_fault
             .is_some_and(|fault| fault.fault.requires_inflight_coordinator_kill())
 }
 fn step_restarts_be(meta: &QueryMeta) -> Option<usize> {
-    meta.restart_be_after_establish_participation_index
+    meta.restart_be_after_node_execution_creation_header_index
 }
 /// Checked serial upper budget using the already finite query/retry/helper/startup
 /// contracts. Each transport also consumes this same absolute deadline at runtime.
@@ -202,12 +202,6 @@ fn budget(
                         !meta.explain_contains.is_empty() || !meta.explain_not_contains.is_empty(),
                     );
                 sum(&mut total, mul(query, helpers)?)?;
-                if meta.imv_accelerator_wipe_restart.is_some() {
-                    sum(&mut total, 60_000)?;
-                }
-                if meta.mv_resume_management.is_some() {
-                    sum(&mut total, 120_000)?;
-                }
                 if crate::fault_injection::has_fault(meta) {
                     sum(&mut total, 30_000)?;
                 }
@@ -393,21 +387,20 @@ fn ensure_single_submitted_statement(step: &SqlStep) -> Result<()> {
 }
 
 pub(crate) fn requires_meta(meta: &QueryMeta) -> bool {
-    meta.kill_fe_after_mv_known_committed_before_projector_cas
+    meta.kill_fe_after_mv_known_committed
         || meta
-            .restart_be_after_establish_participation_index
+            .restart_be_after_node_execution_creation_header_index
             .is_some()
         || meta.query_lifecycle_fault.is_some()
         || !meta.query_lifecycle_faults.is_empty()
         || meta.query_lifecycle_structured_assertion.is_some()
         || meta.execution_observation_attempts.is_some()
-        || meta.task_update_replay_barrier == Some(true)
+        || meta.hold_task_status_until_replay == Some(true)
         || meta.imv_stateless_rebuild.is_some()
-        || meta.imv_accelerator_wipe_restart.is_some()
-        || meta
-            .tags
-            .iter()
-            .any(|tag| tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG)
+        || meta.tags.iter().any(|tag| {
+            tag == crate::parser::MV_DOCUMENT_OBSERVATION_TAG
+                || tag == crate::parser::MV_INDEX_FIRST_SCAN_HOLD_TAG
+        })
         || !marker_actions(meta).is_ok_and(|actions| actions.is_empty())
 }
 
@@ -484,6 +477,7 @@ pub(crate) fn build(
     }
     let mut execution = SqlControlExecution {
         deadline,
+        index_windows: Default::default(),
         has_restarts: inputs
             .iter()
             .flat_map(|input| &input.cases)
@@ -516,6 +510,7 @@ pub(crate) fn build(
     let mut sequence = 0usize;
     for key in schedule.keys() {
         let (input, case) = by_case[&(key.suite.as_str(), key.stem.as_str())];
+        let initial_fe = generation[&RoleSlot::Coordinator];
         let defaults = input.case_defaults.get(&case.case_id);
         let catalog = defaults.map_or_else(
             || input.suite_catalog_override.clone(),
@@ -576,6 +571,20 @@ pub(crate) fn build(
                 );
             }
             let fe_key = (RoleSlot::Coordinator, generation[&RoleSlot::Coordinator]);
+            if meta
+                .tags
+                .iter()
+                .any(|tag| tag == crate::parser::MV_INDEX_FIRST_SCAN_HOLD_TAG)
+            {
+                execution.index_windows.reserve(
+                    (&input.suite_name, &case.case_id),
+                    fe_key.1,
+                    initial_fe,
+                    step.query_number,
+                    &transport,
+                    refs.get_mut(&fe_key).unwrap(),
+                )?;
+            }
             let mut step_context = context.clone();
             if let Some(db) = &meta.db {
                 match db.split_once('.') {
@@ -618,14 +627,7 @@ pub(crate) fn build(
                     mv_parameters("document-observation", &target),
                 );
             }
-            if meta.imv_accelerator_wipe_restart.is_some() {
-                add(
-                    refs.get_mut(&fe_key).unwrap(),
-                    "mv",
-                    json!({"action":"accelerator-wipe","family":"novarocks/coordinator/mv/accelerator/v4"}),
-                );
-            }
-            if meta.kill_fe_after_mv_known_committed_before_projector_cas {
+            if meta.kill_fe_after_mv_known_committed {
                 let target = step_context.refresh_target(&step.sql)?;
                 add(
                     refs.get_mut(&fe_key).unwrap(),
@@ -633,46 +635,23 @@ pub(crate) fn build(
                     json!({"action":"known-committed-hold","catalog":target.catalog,"namespace":target.namespace,"mv":target.mv,"directory":transport}),
                 );
             }
-            let configured = crate::fault_injection::configured_query_lifecycle_faults(meta);
-            let mut faults = Vec::new();
-            for fault in &configured {
-                if fault.kind
-                    == novarocks_dev_controls::QueryLifecycleFaultKind::MvContentTargetEnumerationClose
-                {
-                    ensure!(
-                        configured.len() == 1,
-                        "the exact FE content-target fault must own the step"
-                    );
-                    ensure_single_submitted_statement(step)?;
-                    let target = step_context.refresh_target(&step.sql)?;
-                    add(
-                        refs.get_mut(&fe_key).unwrap(),
-                        "mv",
-                        json!({
-                            "action":fault.kind.as_str(),
-                            "catalog":target.catalog,
-                            "namespace":target.namespace,
-                            "mv":target.mv,
-                            "token":format!("sql-content-target-close-{sequence}")
-                        }),
-                    );
-                } else {
-                    faults.push((fault.be_index, fault.kind.as_str()));
-                }
-            }
-            if let Some(index) = meta.restart_be_after_establish_participation_index {
-                faults.push((index, "restart-after-establish-participation"));
+            let mut faults = crate::fault_injection::configured_query_lifecycle_faults(meta)
+                .into_iter()
+                .map(|fault| (fault.be_index, fault.kind.as_str()))
+                .collect::<Vec<_>>();
+            if let Some(index) = meta.restart_be_after_node_execution_creation_header_index {
+                faults.push((index, "restart-after-node-execution-creation-header"));
             }
             ensure!(
-                meta.terminal_snapshot_conflict_be_index.is_none(),
-                "retired terminal snapshot fault has no current product owner"
-            );
-            ensure!(
-                meta.task_update_replay_barrier != Some(true)
+                meta.hold_task_status_until_replay != Some(true)
                     || (faults.len() == 1 && faults[0].1 == "task-update-terminal-ack-drop"),
-                "task_update_replay_barrier requires exactly one task-update-terminal-ack-drop fault"
+                "hold_task_status_until_replay requires exactly one task-update-terminal-ack-drop fault"
             );
             let observations = marker_actions(meta)?;
+            let task_facts = crate::native_fault::Expectation::selected(meta)
+                .is_some_and(|expected| expected.needs_task_observation());
+            let task_protocol =
+                novarocks_observation_markers::ObservationAction::TaskProtocol.as_str();
             let observation_attempts = observation_attempt_slots(meta)?;
             ensure!(
                 meta.execution_observation_attempts.is_none() || !observations.is_empty(),
@@ -713,9 +692,8 @@ pub(crate) fn build(
                         *index < cluster_size,
                         "selected BE label exceeds the actual topology"
                     );
-                    let parsed = novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind)
+                    novarocks_dev_controls::QueryLifecycleFaultKind::parse(kind)
                         .context("unsupported selected Fault")?;
-                    ensure!(!matches!(parsed,novarocks_dev_controls::QueryLifecycleFaultKind::TerminalAckDrop|novarocks_dev_controls::QueryLifecycleFaultKind::TerminalSnapshotConflict),"retired Fault has no current owner");
                     let be_key = (
                         RoleSlot::Backend(*index),
                         generation[&RoleSlot::Backend(*index)],
@@ -724,15 +702,21 @@ pub(crate) fn build(
                     let token = &submissions[0].run_token;
                     let mut bind = json!({"action":format!("bind-{kind}"),"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id,"target_process_receipt":target.process_receipt});
                     let mut apply = json!({"action":kind,"root":transport,"backend_index":index,"statement_run_token":token,"target_session_id":target.session_id});
-                    if meta.task_update_replay_barrier == Some(true) {
-                        bind["hold_split_consumption_until_replay"] = json!(true);
-                        apply["hold_split_consumption_until_replay"] = json!(true);
+                    if meta.hold_task_status_until_replay == Some(true) {
+                        bind["hold_terminal_status_until_replay"] = json!(true);
+                        apply["hold_terminal_status_until_replay"] = json!(true);
                     }
                     add(refs.get_mut(&fe_key).unwrap(), "native", bind);
                     add(refs.get_mut(&be_key).unwrap(), "native", apply);
                 }
-                for submission in &submissions {
-                    for action in &observations {
+                for (ordinal, submission) in submissions.iter().enumerate() {
+                    // Fault authority is limited to the original submission.
+                    // Other explicit marker grants keep their own retry slots.
+                    let mut actions = observations.clone();
+                    if ordinal == 0 && task_facts && !actions.contains(&task_protocol) {
+                        actions.push(task_protocol);
+                    }
+                    for action in &actions {
                         for index in 0..cluster_size {
                             let be_key = (
                                 RoleSlot::Backend(index),
@@ -771,7 +755,6 @@ pub(crate) fn build(
                     StepControl {
                         submissions,
                         needs_nomination,
-                        #[cfg(test)]
                         rpc_faults: faults,
                     },
                 );
@@ -825,7 +808,7 @@ pub(crate) fn build(
             owners.push((
                 match role {
                     RoleSlot::Coordinator => "novarocks-coordinator",
-                    RoleSlot::Backend(_) => "novarocks-native-adapter",
+                    RoleSlot::Backend(_) => "novarocks-worker-server",
                 }
                 .into(),
                 "test-controls".into(),
@@ -840,6 +823,8 @@ pub(crate) fn build(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    mod native_fault;
 
     fn build(
         inputs: &[PreparedSqlInputs],
@@ -860,7 +845,7 @@ mod tests {
         )
     }
 
-    fn inputs(steps: Vec<SqlStep>) -> Vec<PreparedSqlInputs> {
+    pub(super) fn inputs(steps: Vec<SqlStep>) -> Vec<PreparedSqlInputs> {
         vec![PreparedSqlInputs {
             suite_name: "selected".into(),
             sql_dir: PathBuf::from("/unused"),
@@ -886,14 +871,16 @@ mod tests {
             suite_cleanup_hook: None,
         }]
     }
-    fn step(number: usize, sql: &str, meta: QueryMeta) -> SqlStep {
+    pub(super) fn step(number: usize, sql: &str, meta: QueryMeta) -> SqlStep {
         SqlStep {
             query_number: number,
             sql: sql.into(),
             meta,
         }
     }
-    fn plan(inputs: &[PreparedSqlInputs]) -> Result<(ClusterTestSessionPlan, SqlControlExecution)> {
+    pub(super) fn plan(
+        inputs: &[PreparedSqlInputs],
+    ) -> Result<(ClusterTestSessionPlan, SqlControlExecution)> {
         build(
             inputs,
             3,
@@ -906,7 +893,7 @@ mod tests {
     }
     use std::path::PathBuf;
     #[test]
-    fn document_tag_never_grants_wipe_and_reserves_distinct_retry_observations() {
+    fn document_tag_reserves_only_distinct_retry_observations() {
         let input = inputs(vec![step(
             1,
             "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
@@ -936,16 +923,13 @@ mod tests {
         );
     }
     #[test]
-    fn whole_family_wipe_has_one_old_fe_claim_and_a_normal_successor() {
+    fn document_observation_does_not_grant_the_successor_any_actions() {
         let input = inputs(vec![step(
             1,
-            "SELECT 1",
+            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
             QueryMeta {
-                imv_accelerator_wipe_restart: Some(ImvStatelessDirective {
-                    mv: "db.mv".into(),
-                    level: ImvStatelessLevel::Package,
-                    catalog: None,
-                }),
+                tags: vec![crate::parser::MV_DOCUMENT_OBSERVATION_TAG.into()],
+                restart_fe_after_step: true,
                 ..Default::default()
             },
         )]);
@@ -961,7 +945,7 @@ mod tests {
         assert_eq!(fes.len(), 2);
         assert_eq!(fes[0]["ordinary"], false);
         assert_eq!(fes[1]["ordinary"], true);
-        assert_eq!(fes[0]["grants"][0]["action"], "accelerator-wipe");
+        assert_eq!(fes[0]["grants"][0]["action"], "document-observation");
         assert_eq!(fes[1]["grants"].as_array().unwrap().len(), 0);
         assert_ne!(fes[0]["session_id"], fes[1]["session_id"]);
     }
@@ -974,7 +958,7 @@ mod tests {
                     kind: novarocks_dev_controls::QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop,
                     be_index: 0,
                 }),
-                task_update_replay_barrier: enabled.then_some(true),
+                hold_task_status_until_replay: enabled.then_some(true),
                 ..Default::default()
             })]);
             let (plan, _) = plan(&input).unwrap();
@@ -996,7 +980,7 @@ mod tests {
             assert_eq!(selected.len(), 2);
             for grant in selected {
                 assert_eq!(
-                    grant.get("hold_split_consumption_until_replay"),
+                    grant.get("hold_terminal_status_until_replay"),
                     enabled.then_some(&serde_json::Value::Bool(true))
                 );
             }
@@ -1005,7 +989,7 @@ mod tests {
             1,
             "SELECT 45",
             QueryMeta {
-                task_update_replay_barrier: Some(true),
+                hold_task_status_until_replay: Some(true),
                 ..Default::default()
             },
         )]);
@@ -1028,10 +1012,6 @@ mod tests {
             },
             QueryMeta {
                 cancel_query_after_be_log_contains: Some("custom-cancel-marker".into()),
-                ..Default::default()
-            },
-            QueryMeta {
-                kill_query_at_lifecycle_phase: QueryLifecyclePhase::parse("running"),
                 ..Default::default()
             },
         ] {
@@ -1159,7 +1139,7 @@ mod tests {
     fn unrelated_sql_text_and_unknown_tags_cannot_implicitly_request_internal_actions() {
         let input = inputs(vec![step(
             1,
-            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'wipe')",
+            "CALL ice.system.novarocks_imv_stateless_rebuild(\"table\" => 'db.mv', level => 'package')",
             Default::default(),
         )]);
         assert!(!required(&input));
@@ -1314,7 +1294,10 @@ mod tests {
                             .insert(submission.run_token.as_str(), backend_generations);
                     }
                 }
-                if let Some(index) = source.meta.restart_be_after_establish_participation_index {
+                if let Some(index) = source
+                    .meta
+                    .restart_be_after_node_execution_creation_header_index
+                {
                     backend_generations[index] += 1;
                 }
             }
@@ -1596,7 +1579,7 @@ mod tests {
                 kill_be_index: Some(1),
                 restart_be_delay_ms: Some(0),
                 restart_fe_after_step: true,
-                restart_be_after_establish_participation_index: Some(1),
+                restart_be_after_node_execution_creation_header_index: Some(1),
                 ..Default::default()
             },
         )]);
@@ -1639,11 +1622,11 @@ mod tests {
 #[cfg(test)]
 mod observation_marker_tests {
     use super::*;
-    use novarocks_observation_markers::{PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED};
+    use novarocks_observation_markers::{NODE_EXECUTION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED};
 
     #[test]
     fn registered_release_and_terminal_markers_enable_task_observation() {
-        for marker in [PARTICIPATION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
+        for marker in [NODE_EXECUTION_RELEASE_APPLIED, TASK_TERMINAL_RETAINED] {
             let meta = QueryMeta {
                 be_log_not_contains: vec![marker.into()],
                 ..QueryMeta::default()

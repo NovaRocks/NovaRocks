@@ -2,3 +2,11 @@
 -- types	bigint
 _col0
 10000
+
+-- query 9
+-- types	integer	boolean	boolean	bigint	bigint	boolean	varchar(4)	array(varchar)
+id	prefix_ok	suffix_ok	mismatches	edits	valid_digits	code	ordered_values
+1	true	false	NULL	4	true	R163	["1","2","2"]
+2	false	false	1	1	NULL	NULL	NULL
+3	false	true	NULL	1	false	NULL	["三","四"]
+4	NULL	NULL	NULL	NULL	NULL	NULL	NULL

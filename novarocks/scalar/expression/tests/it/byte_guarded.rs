@@ -41,7 +41,7 @@ fn causes() -> [KernelFailure; 7] {
 #[test]
 fn four_byte_carriers_nested_if_case_coalesce_keep_sparse_sliced_values_and_success_nulls() {
     for ty in carriers() {
-        let program = byte_program(ty.clone(), false);
+        let program = byte_program(crate::catalogue::guarded(), ty.clone(), false);
         let mut flags = vec![Some(false); 8];
         flags[1] = Some(true);
         flags[3] = None;
@@ -119,7 +119,7 @@ fn four_byte_carriers_nested_if_case_coalesce_keep_sparse_sliced_values_and_succ
 #[test]
 fn four_byte_carriers_required_round_when_error_is_null_placeholder_without_branch_fallback() {
     for ty in carriers() {
-        let program = byte_program(ty.clone(), true);
+        let program = byte_program(crate::catalogue::guarded(), ty.clone(), true);
         let mut decimals = vec![Some(25); 8];
         decimals[1] = None;
         decimals[5] = Some(10_i128.pow(38) - 1);
@@ -185,7 +185,7 @@ fn four_byte_carriers_required_round_when_error_is_null_placeholder_without_bran
 
 #[test]
 fn every_actual_byte_guarded_callback_preserves_seven_causes_and_refuses_replay() {
-    let program = byte_program(DataType::Utf8, true);
+    let program = byte_program(crate::catalogue::guarded(), DataType::Utf8, true);
     let input = byte_batch(
         &program,
         vec![None; 320],

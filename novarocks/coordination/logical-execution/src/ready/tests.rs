@@ -126,7 +126,7 @@ fn proof_requires_original_decoded_receipt_not_just_matching_end_bytes() {
 }
 #[test]
 fn each_common_protocol_gate_blocks_ready_until_its_original_fact_arrives() {
-    for (finished, sealed, establish, pending_failure) in [
+    for (finished, sealed, headers_ready, pending_failure) in [
         (false, true, true, false),
         (true, false, true, false),
         (true, true, false, false),
@@ -140,7 +140,7 @@ fn each_common_protocol_gate_blocks_ready_until_its_original_fact_arrives() {
                     activation(1),
                     finished,
                     sealed,
-                    establish,
+                    headers_ready,
                     Some(end(0, 27)),
                     pending_failure,
                     false
@@ -339,42 +339,37 @@ fn foreign_source_cannot_mutate_or_release_original_consumer() {
     assert!(!state.original_consumer_exited());
 }
 #[test]
-fn diagnostic_and_convergence_publications_are_independent_and_never_delay_ready() {
+fn convergence_publishes_at_its_deadline_and_never_delays_ready() {
     let mut state = pending(false);
     let accepted = accept(&mut state);
-    assert_eq!(accepted.cut.diagnostic_deadline, now(120));
     assert_eq!(accepted.cut.convergence_deadline, now(190));
     let unknown = ConvergenceSnapshot {
-        all_participations_closed: false,
+        all_node_executions_closed: false,
         remote_tracking_ended: false,
         local_resources_exited: false,
     };
-    assert!(!state.begin_diagnostics(now(119), false));
+    assert_eq!(state.pending_observation_deadline(), Some(now(190)));
     assert!(!state.begin_convergence(now(189), unknown));
-    assert!(state.begin_diagnostics(now(120), false));
     assert_eq!(state.convergence(), PublicationState::Waiting);
     assert!(state.begin_convergence(now(190), unknown));
     assert_eq!(state.accepted(), Some(accepted));
     assert_eq!(state.pending_observation_deadline(), None);
-    assert!(state.diagnostics_published());
-    assert!(!state.diagnostics_published());
     assert!(state.convergence_published());
     assert!(!state.convergence_published());
 }
 #[test]
-fn complete_convergence_can_publish_before_diagnostics_without_waiting_its_deadline() {
+fn complete_convergence_publishes_without_waiting_its_deadline() {
     let mut state = pending(false);
     accept(&mut state);
     assert!(state.begin_convergence(
         now(101),
         ConvergenceSnapshot {
-            all_participations_closed: true,
+            all_node_executions_closed: true,
             remote_tracking_ended: false,
             local_resources_exited: true
         }
     ));
-    assert_eq!(state.diagnostics(), PublicationState::Waiting);
-    assert!(state.begin_diagnostics(now(102), true));
+    assert_eq!(state.convergence(), PublicationState::InFlight);
 }
 
 #[test]

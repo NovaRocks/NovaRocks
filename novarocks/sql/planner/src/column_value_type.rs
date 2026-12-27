@@ -219,8 +219,12 @@ mod tests {
                 SqlType::Variant,
                 ValueLogicalType::Variant,
             ),
-            (DataType::Binary, SqlType::Hll, ValueLogicalType::Hll),
-            (DataType::Binary, SqlType::Bitmap, ValueLogicalType::Bitmap),
+            (DataType::Binary, SqlType::Object, ValueLogicalType::Object),
+            (
+                DataType::Binary,
+                SqlType::Percentile,
+                ValueLogicalType::Percentile,
+            ),
             (
                 DataType::FixedSizeBinary(16),
                 SqlType::LargeInt,
@@ -247,8 +251,8 @@ mod tests {
             (DataType::Utf8, ValueLogicalType::Physical),
             (DataType::LargeBinary, ValueLogicalType::Json),
             (DataType::LargeBinary, ValueLogicalType::Variant),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
+            (DataType::Binary, ValueLogicalType::Object),
+            (DataType::Binary, ValueLogicalType::Percentile),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
         ] {
@@ -282,8 +286,8 @@ mod tests {
         assert_eq!(column.declared_value_type().unwrap(), uuid);
     }
     #[test]
-    fn declared_children_separate_semantics_layout_and_provider_facts() {
-        let item = Field::new("provider_element", DataType::LargeBinary, false).with_metadata(
+    fn declared_children_separate_semantics_layout_and_connector_facts() {
+        let item = Field::new("connector_element", DataType::LargeBinary, false).with_metadata(
             std::collections::HashMap::<String, String>::from([(
                 "provider.id".into(),
                 "37".into(),
@@ -307,13 +311,13 @@ mod tests {
         let DataType::LargeList(original) = &source.data_type else {
             panic!("source changed");
         };
-        assert_eq!(original.name(), "provider_element");
+        assert_eq!(original.name(), "connector_element");
         assert_eq!(original.metadata()["provider.id"], "37");
     }
     #[test]
     fn execution_domains_do_not_come_from_nested_annotations() {
         for tag in ["json", "not_a_domain"] {
-            let item = Field::new("provider_item", DataType::Utf8, true).with_metadata(
+            let item = Field::new("connector_item", DataType::Utf8, true).with_metadata(
                 std::collections::HashMap::<String, String>::from([(
                     NR_LOGICAL_TYPE_KEY.into(),
                     tag.into(),

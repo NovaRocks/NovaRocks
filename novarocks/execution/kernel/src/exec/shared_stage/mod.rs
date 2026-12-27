@@ -41,6 +41,35 @@ pub(crate) fn arithmetic() -> ExecutionFailure {
     )
     .into()
 }
+/// Sum the actual global-allocator layouts of the two balanced segment
+/// sizes, including a separate attribution tail on each tagged allocation.
+pub(crate) fn segment_bytes<T>(items: usize, segments: usize) -> ExecutionResult<u64> {
+    use novarocks_memory::attribution::{ATTRIBUTION_THRESHOLD_BYTES, ATTRIBUTION_TOKEN_BYTES};
+    if items == 0 {
+        return Ok(0);
+    }
+    let small = items / segments;
+    let larger = items % segments;
+    let bytes = |size, count| -> ExecutionResult<usize> {
+        let layout = Layout::array::<T>(size).map_err(|_| arithmetic())?;
+        if layout.size() < ATTRIBUTION_THRESHOLD_BYTES {
+            return Ok(0);
+        }
+        layout
+            .size()
+            .checked_add(ATTRIBUTION_TOKEN_BYTES)
+            .and_then(|n| n.checked_mul(count))
+            .ok_or_else(arithmetic)
+    };
+    let mut total = bytes(small, segments - larger)?;
+    if larger != 0 {
+        total = total
+            .checked_add(bytes(small + 1, larger)?)
+            .ok_or_else(arithmetic)?;
+    }
+    u64::try_from(total).map_err(|_| arithmetic())
+}
+
 pub(crate) fn funded_vec<T>(
     owner: &dyn InputConstructionOwner,
     count: usize,
@@ -99,12 +128,14 @@ fn reserve_push_owned<T>(
         })?;
     if let Some(layout) = growth.requested_backing {
         work.owner.request(layout)?;
-        values.try_reserve(1).map_err(|source| {
-            ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
-                requested: layout.size(),
-                source,
-            })
-        })?;
+        values
+            .try_reserve_exact(growth.requested_capacity - values.len())
+            .map_err(|source| {
+                ExecutionFailure::from_domain(novarocks_value_arrays::ValueError::Allocation {
+                    requested: layout.size(),
+                    source,
+                })
+            })?;
         *storage = work.owner.storage_lifetime();
     }
     Ok(())

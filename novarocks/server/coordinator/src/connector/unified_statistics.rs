@@ -23,11 +23,11 @@
 //! planned the scan.  The resulting evidence is immutable and cacheable only
 //! by its explicit evidence revision.
 //!
-//! A mismatched evidence-level data version is still fatal here: the provider
+//! A mismatched evidence-level data version is still fatal here: the connector
 //! answered about a different table state than the one being planned.  Whether
-//! an individual *metric* may be used is not decided at this boundary — that is
-//! per metric, via `StatisticsMetricObservation::describes_queried_rows`, so that one
-//! degraded metric cannot disqualify the rest of the answer.
+//! an individual *metric* may be used is not decided at this boundary — each
+//! consumer decides it per metric, so that one degraded metric cannot
+//! disqualify the rest of the answer.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
@@ -38,7 +38,7 @@ use novarocks_connector_api::connector::{
     StatisticsReadRequest,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorInstanceId, ConnectorTableHandle, ProviderBindingEpoch,
+    CatalogName, ConnectorError, ConnectorTableHandle, LocalConnectorBindingEpoch,
 };
 use novarocks_connector_types::{
     StatisticsDataVersion, StatisticsEvidence, StatisticsEvidenceRevision, StatisticsMetric,
@@ -65,13 +65,13 @@ pub struct ResolvedStatisticsTable {
         Option<novarocks_connector_api::connector::ConnectorRowMutationCurrent>,
     pub observed_source: Option<ConnectorProcessLocalPayload>,
     pub data_version: StatisticsDataVersion,
-    pub incarnation: ProviderBindingEpoch,
+    pub incarnation: LocalConnectorBindingEpoch,
 }
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ResolvedCacheKey {
-    instance_id: ConnectorInstanceId,
-    incarnation: ProviderBindingEpoch,
+    catalog_name: CatalogName,
+    incarnation: LocalConnectorBindingEpoch,
     table_payload: Bytes,
     data_version: StatisticsDataVersion,
     metrics: Vec<StatisticsMetric>,
@@ -79,8 +79,8 @@ struct ResolvedCacheKey {
 
 #[derive(Clone, Debug, Eq, Hash, PartialEq)]
 struct ArtifactCacheKey {
-    instance_id: ConnectorInstanceId,
-    incarnation: ProviderBindingEpoch,
+    catalog_name: CatalogName,
+    incarnation: LocalConnectorBindingEpoch,
     table_payload: Bytes,
     data_version: StatisticsDataVersion,
     evidence_revision: StatisticsEvidenceRevision,
@@ -105,14 +105,14 @@ impl UnifiedStatisticsResolver {
         metrics: StatisticsMetricRequest,
         context: ConnectorRequestContext,
     ) -> Result<Arc<StatisticsEvidence>, StatisticsResolutionFailure> {
-        if statistics.descriptor().instance_id != *table.table.owner() {
+        if statistics.descriptor().catalog_name != *table.table.owner() {
             return Err(StatisticsResolutionFailure::OwnerMismatch);
         }
         if statistics.incarnation() != table.incarnation {
             return Err(StatisticsResolutionFailure::IncarnationMismatch);
         }
         let key = ResolvedCacheKey {
-            instance_id: table.table.owner().clone(),
+            catalog_name: table.table.owner().clone(),
             incarnation: table.incarnation,
             table_payload: table.table.payload().clone(),
             data_version: table.data_version.clone(),
@@ -150,7 +150,7 @@ impl UnifiedStatisticsResolver {
             return Err(StatisticsResolutionFailure::DataVersionMismatch);
         }
         let artifact_key = ArtifactCacheKey {
-            instance_id: key.instance_id.clone(),
+            catalog_name: key.catalog_name.clone(),
             incarnation: key.incarnation,
             table_payload: key.table_payload.clone(),
             data_version: key.data_version.clone(),
@@ -179,9 +179,7 @@ mod tests {
 
     use bytes::Bytes;
     use novarocks_connector_api::connector::StatisticsReader;
-    use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    };
+    use novarocks_connector_types::{CatalogConnectorBinding, CatalogName, ConnectorName};
     use novarocks_connector_types::{
         StatisticsEvidenceRevision, StatisticsMetricState, StatisticsRowCoverage,
     };
@@ -189,7 +187,7 @@ mod tests {
     use super::*;
 
     fn data_version(token: &'static [u8]) -> StatisticsDataVersion {
-        StatisticsDataVersion::try_new(Bytes::from_static(token)).expect("bounded data version")
+        StatisticsDataVersion::new(Bytes::from_static(token))
     }
 
     fn evidence_with(
@@ -197,8 +195,7 @@ mod tests {
     ) -> StatisticsEvidence {
         StatisticsEvidence::try_new(
             data_version(b"data-v1"),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-1"))
-                .expect("bounded evidence revision"),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             metrics,
         )
@@ -210,24 +207,22 @@ mod tests {
     }
 
     struct TestStatistics {
-        descriptor: ConnectorInstanceDescriptor,
-        incarnation: ProviderBindingEpoch,
+        descriptor: CatalogConnectorBinding,
+        incarnation: LocalConnectorBindingEpoch,
         evidence: StatisticsEvidence,
     }
 
-    fn descriptor(instance: &str) -> ConnectorInstanceDescriptor {
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider id"),
-            instance_id: ConnectorInstanceId::parse(instance).expect("instance id"),
+    fn descriptor(instance: &str) -> CatalogConnectorBinding {
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector name"),
+            catalog_name: CatalogName::parse(instance).expect("catalog name"),
         }
     }
 
     fn request_context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(1),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1,
-            1,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("request context")
@@ -239,18 +234,17 @@ mod tests {
 
     fn resolved_table(
         instance: &str,
-        incarnation: ProviderBindingEpoch,
+        incarnation: LocalConnectorBindingEpoch,
     ) -> ResolvedStatisticsTable {
         ResolvedStatisticsTable {
             row_mutation_current: None,
             observed_source: None,
             table: ConnectorTableHandle::try_new(
-                ConnectorInstanceId::parse(instance).expect("instance id"),
+                CatalogName::parse(instance).expect("catalog name"),
                 Bytes::from_static(b"table"),
             )
             .expect("table handle"),
-            data_version: StatisticsDataVersion::try_new(Bytes::from_static(b"data-v1"))
-                .expect("data version"),
+            data_version: StatisticsDataVersion::new(Bytes::from_static(b"data-v1")),
             incarnation,
         }
     }
@@ -263,7 +257,7 @@ mod tests {
             gate: Mutex::new(None),
             calls: std::sync::atomic::AtomicUsize::new(0),
         };
-        let incarnation = ProviderBindingEpoch::from_bytes([1; 16]);
+        let incarnation = LocalConnectorBindingEpoch::from_bytes([1; 16]);
         let table = resolved_table("ice.main", incarnation);
 
         let owner_mismatch = asynchronous(TestStatistics {
@@ -286,7 +280,7 @@ mod tests {
 
         let incarnation_mismatch = asynchronous(TestStatistics {
             descriptor: descriptor("ice.main"),
-            incarnation: ProviderBindingEpoch::from_bytes([2; 16]),
+            incarnation: LocalConnectorBindingEpoch::from_bytes([2; 16]),
             evidence: evidence(),
         });
         assert_eq!(
@@ -309,8 +303,7 @@ mod tests {
 
         let foreign_evidence = StatisticsEvidence::try_new(
             data_version(b"data-v2"),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-1"))
-                .expect("bounded evidence revision"),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-1")),
             StatisticsRowCoverage::AllVisibleRows,
             BTreeMap::new(),
         )
@@ -346,10 +339,10 @@ mod tests {
         calls: std::sync::atomic::AtomicUsize,
     }
     impl StatisticsReader for AsyncOnlyStatistics {
-        fn descriptor(&self) -> &ConnectorInstanceDescriptor {
+        fn descriptor(&self) -> &CatalogConnectorBinding {
             &self.inner.descriptor
         }
-        fn incarnation(&self) -> ProviderBindingEpoch {
+        fn incarnation(&self) -> LocalConnectorBindingEpoch {
             self.inner.incarnation
         }
         fn read_statistics(
@@ -370,7 +363,7 @@ mod tests {
         > {
             Box::pin(async move {
                 self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-                assert_eq!(request.table.owner(), &self.inner.descriptor.instance_id);
+                assert_eq!(request.table.owner(), &self.inner.descriptor.catalog_name);
                 assert_eq!(request.data_version, data_version(b"data-v1"));
                 assert_eq!(request.metrics.metrics(), metric_request().metrics());
                 let gate = self.gate.lock().unwrap().take();
@@ -386,7 +379,7 @@ mod tests {
     #[tokio::test]
     async fn asynchronous_resolution_waits_without_cache_lock_and_reuses_the_same_revision() {
         let resolver = UnifiedStatisticsResolver::default();
-        let epoch = ProviderBindingEpoch::from_bytes([9; 16]);
+        let epoch = LocalConnectorBindingEpoch::from_bytes([9; 16]);
         let (release, gate) = tokio::sync::oneshot::channel();
         let reader = AsyncOnlyStatistics {
             inner: TestStatistics {
@@ -412,17 +405,17 @@ mod tests {
         assert_eq!(
             reader.calls.load(std::sync::atomic::Ordering::SeqCst),
             2,
-            "the provider is observed again; only the exact immutable revision is cached"
+            "the connector is observed again; only the exact immutable revision is cached"
         );
     }
 
     #[tokio::test]
     async fn asynchronous_resolution_preserves_source_fences_and_rejects_foreign_evidence() {
         let resolver = UnifiedStatisticsResolver::default();
-        let epoch = ProviderBindingEpoch::from_bytes([9; 16]);
+        let epoch = LocalConnectorBindingEpoch::from_bytes([9; 16]);
         let wrong_evidence = StatisticsEvidence::try_new(
             data_version(b"foreign-data"),
-            StatisticsEvidenceRevision::try_new(Bytes::from_static(b"rev-foreign")).unwrap(),
+            StatisticsEvidenceRevision::new(Bytes::from_static(b"rev-foreign")),
             StatisticsRowCoverage::AllVisibleRows,
             BTreeMap::new(),
         )

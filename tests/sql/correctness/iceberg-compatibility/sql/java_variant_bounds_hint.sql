@@ -30,8 +30,8 @@ cat "$receipt_dir/run.log" >&2
 grep -E '^IRU9_(BOUNDS_OK|FIXTURE_COMPLETE)' "$receipt_dir/run.log"
 
 -- query 2
--- Variant-history hints remain private provider diagnostics, covered by the
--- provider history/reader regressions. This bounds fixture retains the exact
+-- Variant-history hints remain private connector diagnostics, covered by the
+-- connector history/reader regressions. This bounds fixture retains the exact
 -- existing Unavailable fact; reason 4:8 is not a Variant-specific refusal.
 -- @expect_sql_code=query.execution.dependency
 -- @expect_sql_phase=Execution

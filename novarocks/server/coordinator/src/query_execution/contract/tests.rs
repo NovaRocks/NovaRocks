@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::{ResolvedQueryOptions, completed_plan_dop_domain, reconstruct_runtime_query_options};
+use super::{completed_plan_dop_domain, reconstruct_runtime_query_options};
 use novarocks_proto::novarocks;
 use novarocks_rpc_codec::lifecycle::QueryOptions;
 
@@ -57,7 +57,7 @@ fn typed_task_and_root_fetch_failures_preserve_engine_identity_without_text_infe
         let error = super::DistributedQueryError::from_execution(input.clone());
         assert_eq!(error.clone().into_execution_failure_input(), input);
         let observed =
-            novarocks_query::coordination::RootResultFetchFailure::from_input(input.clone());
+            novarocks_coordination::delivery::RootResultFetchFailure::fatal(input.clone());
         let error = super::DistributedQueryError::from_execution(observed.input().clone());
         assert_eq!(error.into_execution_failure_input(), input);
     }
@@ -156,29 +156,13 @@ fn completed_plan_dop_domain_uses_resolved_driver_width_not_backend_count() {
 }
 
 #[test]
-fn runtime_filter_lifecycle_caps_delivery_at_the_original_remaining_time() {
-    let options = ResolvedQueryOptions::from_upstream(Some(QueryOptions::from_proto(
-        novarocks::QueryOptions {
-            query_max_run_time_ms: Some(60_000),
-            query_delivery_timeout: 30,
-            ..Default::default()
-        },
-    )));
-    let remaining = std::time::Duration::from_millis(40);
-    let lifecycle = options.runtime_filter_lifecycle(remaining);
-    assert_eq!(lifecycle.query_expire(), remaining);
-    assert_eq!(lifecycle.delivery_expire(), remaining);
-}
-
-#[test]
 fn reconstructed_runtime_options_preserve_protocol_scalars() {
     let protocol = QueryOptions::from_proto(novarocks::QueryOptions {
         query_max_run_time_ms: Some(60_000),
-        query_delivery_timeout: 30,
         enable_profile: true,
         runtime_profile_report_interval: 7,
         pipeline_dop: 8,
-        node_query_memory_limit_bytes: Some(1 << 20),
+        query_memory_limit_per_node_bytes: Some(1 << 20),
         runtime_filter_scan_wait_time_ms: Some(250),
         runtime_filter_wait_timeout_ms: Some(5000),
 
@@ -201,11 +185,10 @@ fn reconstructed_runtime_options_preserve_protocol_scalars() {
     let runtime = reconstruct_runtime_query_options(&protocol);
 
     assert_eq!(runtime.query_max_run_time_ms, Some(60_000));
-    assert_eq!(runtime.query_delivery_timeout, Some(30));
     assert!(runtime.enable_profile);
     assert_eq!(runtime.runtime_profile_report_interval, Some(7));
     assert_eq!(runtime.pipeline_dop, Some(8));
-    assert_eq!(runtime.node_query_memory_limit_bytes, Some(1 << 20));
+    assert_eq!(runtime.query_memory_limit_per_node_bytes, Some(1 << 20));
     assert_eq!(runtime.runtime_filter_scan_wait_time_ms, Some(250));
     assert_eq!(runtime.runtime_filter_wait_timeout_ms, Some(5000));
 

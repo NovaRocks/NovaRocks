@@ -29,7 +29,7 @@ use crate::session_control::GovernedStatementFinishOutcome;
 use crate::session_error::{QueryServiceError, QueryServiceErrorKind};
 use crate::sql::session::SessionSqlState;
 use novarocks_execution_types::{SafeDetail, failure::FailureProjection};
-use novarocks_workload_control::CancellationReason as WorkCancellationReason;
+use novarocks_query_admission::CancellationReason as WorkCancellationReason;
 
 pub fn governed_query_deadline(
     state: &SessionSqlState,
@@ -63,6 +63,9 @@ pub fn cancellation_error(reason: QueryCancellationReason) -> QueryServiceError 
 /// service and execution-result exit. This claims no Task acceptance or phase.
 pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionFailureInput {
     let (reason, message) = match reason {
+        QueryCancellationReason::ClusterMemory(reason) => {
+            return ExecutionFailureInput::cluster_memory(reason);
+        }
         QueryCancellationReason::ExecutionCancellationRequested => (
             QueryFailureReason::Cancelled,
             "Query execution cancellation was requested".to_string(),
@@ -74,6 +77,10 @@ pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionF
         QueryCancellationReason::DeadlineExceeded { timeout_ms } => (
             QueryFailureReason::DeadlineExceeded,
             format!("query timed out after {timeout_ms} ms"),
+        ),
+        QueryCancellationReason::PlanningTimeExceeded { limit } => (
+            QueryFailureReason::DeadlineExceeded,
+            planning_time_message(&limit),
         ),
         QueryCancellationReason::CoordinatorDrainDeadlineExceeded { timeout_ms } => (
             QueryFailureReason::DeadlineExceeded,
@@ -106,6 +113,7 @@ pub fn cancellation_failure_input(reason: QueryCancellationReason) -> ExecutionF
     )
 }
 
+use novarocks_coordination::execution::planning_time_message;
 pub fn governed_execution_error(
     error: QueryExecutionError,
     completion: GovernedStatementFinishOutcome,
@@ -145,17 +153,19 @@ pub fn governed_statement_begin_error(
     error: crate::session_control::GovernedQueryStatementBeginError,
 ) -> QueryServiceError {
     use crate::session_control::GovernedQueryStatementBeginError;
-    use novarocks_workload_control::WorkError;
+    use crate::statement_error::StatementError;
 
     match error {
-        GovernedQueryStatementBeginError::Admission(WorkError::Cancelled(reason)) => {
+        GovernedQueryStatementBeginError::Admission(StatementError::Admission(
+            novarocks_query_admission::AdmissionError::Closed,
+        )) => QueryServiceError::coordinator_draining(),
+        GovernedQueryStatementBeginError::Admission(StatementError::Cancelled(reason)) => {
             governed_cancellation_error(reason)
         }
         GovernedQueryStatementBeginError::Admission(
-            error @ (WorkError::QueryQueueFull(_)
-            | WorkError::Capacity(_)
-            | WorkError::CapacityWaitTimeout
-            | WorkError::ArithmeticOverflow),
+            error @ (StatementError::Admission(_)
+            | StatementError::Capacity(_)
+            | StatementError::ArithmeticOverflow),
         ) => QueryServiceError::from_failure_cause(
             novarocks_failure_types::SharedFailureCause::new(error),
         ),
@@ -174,56 +184,7 @@ pub fn governed_cancellation_error(reason: WorkCancellationReason) -> QueryServi
     QueryServiceError::from_execution_failure(governed_cancellation_failure_input(reason))
 }
 
-/// Keep workload-owned cancellation facts on the same neutral result boundary
-/// as statement cancellation, including its original safe diagnostic.
-pub fn governed_cancellation_failure_input(
-    reason: WorkCancellationReason,
-) -> ExecutionFailureInput {
-    let (reason, message) = match reason {
-        WorkCancellationReason::DeadlineExceeded => (
-            QueryFailureReason::DeadlineExceeded,
-            "query deadline exceeded".to_string(),
-        ),
-        WorkCancellationReason::CoordinatorDrainDeadlineExceeded => (
-            QueryFailureReason::DeadlineExceeded,
-            "COORDINATOR_DRAIN_DEADLINE_EXCEEDED: coordinator drain deadline exceeded".to_string(),
-        ),
-        WorkCancellationReason::ExplicitKill { .. } => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted".to_string(),
-        ),
-        WorkCancellationReason::ExplicitKillConnection { .. } => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted because the connection was killed".to_string(),
-        ),
-        WorkCancellationReason::ClientCancelRequested
-        | WorkCancellationReason::ClientDisconnected => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted because the client disconnected".to_string(),
-        ),
-        WorkCancellationReason::ServerShutdown => (
-            QueryFailureReason::Cancelled,
-            "Query execution was interrupted because the server is shutting down".to_string(),
-        ),
-        WorkCancellationReason::Requested => (
-            QueryFailureReason::Cancelled,
-            "Query execution cancellation was requested".to_string(),
-        ),
-        WorkCancellationReason::OwnerDropped => (
-            QueryFailureReason::Cancelled,
-            "Query execution protocol owner was dropped".to_string(),
-        ),
-    };
-    ExecutionFailureInput::new(
-        reason.failure_fact(),
-        SafeDetail::truncating(&message),
-        ExecutionFailureSite::Coordinator,
-    )
-}
-
-pub fn cancellation_requires_statement_fence(reason: &QueryCancellationReason) -> bool {
-    matches!(reason, QueryCancellationReason::ExplicitKill { .. })
-}
+pub use novarocks_coordination::execution::governed_cancellation_failure_input;
 
 fn internal_error(message: impl Into<String>) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, message)
@@ -395,6 +356,25 @@ mod tests {
     }
 
     #[test]
+    fn a_planning_timeout_shows_the_planning_limit_and_not_the_statement_timeout() {
+        let limit =
+            novarocks_query_admission::PlanningTimeLimit::new(Duration::from_mins(10), "10.00m");
+        for error in [
+            cancellation_error(QueryCancellationReason::PlanningTimeExceeded {
+                limit: limit.clone(),
+            }),
+            governed_cancellation_error(WorkCancellationReason::PlanningTimeExceeded { limit }),
+        ] {
+            assert_canonical_cancellation(
+                error,
+                QueryFailureReason::DeadlineExceeded,
+                QueryServiceErrorKind::Timeout,
+                "Query exceeded the maximum planning time limit of 10.00m",
+            );
+        }
+    }
+
+    #[test]
     fn accepted_cancellation_helpers_keep_known_messages_without_requester_information() {
         let request_id = 1188237;
         for (query, work, message) in [
@@ -405,7 +385,7 @@ mod tests {
             ),
             (
                 QueryCancellationReason::ExecutionOwnerDropped,
-                WorkCancellationReason::OwnerDropped,
+                WorkCancellationReason::StatementAbandoned,
                 "Query execution protocol owner was dropped",
             ),
             (
@@ -511,7 +491,7 @@ mod tests {
         }
         for reason in [
             WorkCancellationReason::Requested,
-            WorkCancellationReason::OwnerDropped,
+            WorkCancellationReason::StatementAbandoned,
             WorkCancellationReason::ExplicitKill {
                 requester_session: 1188237,
             },
@@ -597,10 +577,10 @@ mod tests {
     #[test]
     fn admission_deadline_keeps_the_original_typed_cause() {
         use crate::session_control::GovernedQueryStatementBeginError;
-        use novarocks_workload_control::WorkError;
+        use crate::statement_error::StatementError;
 
         let error = governed_statement_begin_error(GovernedQueryStatementBeginError::Admission(
-            WorkError::Cancelled(WorkCancellationReason::DeadlineExceeded),
+            StatementError::Cancelled(WorkCancellationReason::DeadlineExceeded),
         ));
         assert_eq!(
             error,
@@ -612,12 +592,11 @@ mod tests {
     #[test]
     fn admission_capacity_refusals_keep_the_original_resource_fact_and_source() {
         use crate::session_control::GovernedQueryStatementBeginError;
-        use novarocks_workload_control::WorkError;
+        use crate::statement_error::StatementError;
 
         for original in [
-            WorkError::Capacity("complete result window"),
-            WorkError::CapacityWaitTimeout,
-            WorkError::ArithmeticOverflow,
+            StatementError::Capacity("complete result window"),
+            StatementError::ArithmeticOverflow,
         ] {
             let error = governed_statement_begin_error(
                 GovernedQueryStatementBeginError::Admission(original.clone()),
@@ -631,7 +610,10 @@ mod tests {
                 novarocks_execution_types::failure::FailureClass::Resource
             );
             assert_eq!(
-                error.failure_cause().unwrap().downcast_ref::<WorkError>(),
+                error
+                    .failure_cause()
+                    .unwrap()
+                    .downcast_ref::<StatementError>(),
                 Some(&original)
             );
         }
@@ -668,18 +650,5 @@ mod tests {
             protocol.message(),
             "query protocol ownership failed while handling execution error: application start failed",
         );
-    }
-
-    #[test]
-    fn only_kill_query_fences_the_successor_statement() {
-        assert!(cancellation_requires_statement_fence(
-            &QueryCancellationReason::ExplicitKill {
-                requester_session: crate::session_control::ClientSessionKey::new(8)
-                    .expect("nonzero fixture requester")
-            }
-        ));
-        assert!(!cancellation_requires_statement_fence(
-            &QueryCancellationReason::ClientDisconnected
-        ));
     }
 }

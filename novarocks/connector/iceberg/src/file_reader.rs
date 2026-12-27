@@ -26,14 +26,8 @@ use bytes::Bytes;
 use novarocks_connector_types::ConnectorError;
 use novarocks_fs::{
     BoundFile, FileBatch, FileFormat, FileIdentity, FileProjection, FileReadContext, FileReadRange,
-    FileReadRequest, FileResult, FsAccessHandle, MinMaxPredicateOp, MinMaxPredicateValue,
-    PhysicalPruning, ReaderSizing, ScanPredicate, ScanPredicateDomain, ScanPredicateSource,
-    open_file_reader, open_file_reader_async,
-};
-
-use crate::scan_model::{
-    IcebergPhysicalPredicate, IcebergPhysicalPredicateDomain, IcebergPhysicalPredicateOp,
-    IcebergPhysicalPredicateValue,
+    FileReadRequest, FileResult, FsAccessHandle, ReaderSizing, open_file_reader,
+    open_file_reader_async,
 };
 
 #[path = "equality_delete.rs"]
@@ -54,7 +48,7 @@ pub mod variant;
 /// Re-label an Arrow array with an equivalent Iceberg schema type while
 /// preserving every physical buffer. Iceberg schema evolution can change
 /// nested field metadata without changing the underlying Parquet layout; this
-/// belongs to the provider reader, not to the execution engine.
+/// belongs to the connector reader, not to the execution engine.
 pub fn retag_iceberg_array(array: &ArrayRef, target: &DataType) -> Result<ArrayRef, String> {
     retag_iceberg_array_data(array.to_data(), target).map(make_array)
 }
@@ -164,62 +158,7 @@ fn rebuild_iceberg_array_data(
     })
 }
 
-/// Lower provider-owned Iceberg predicates into connector-neutral physical
-/// file predicates.  Field IDs remain authoritative across Iceberg renames.
-pub fn physical_predicates_to_file_predicates(
-    predicates: &[IcebergPhysicalPredicate],
-) -> Vec<ScanPredicate> {
-    predicates
-        .iter()
-        .filter_map(|predicate| {
-            let value = |value: &IcebergPhysicalPredicateValue| match value {
-                IcebergPhysicalPredicateValue::Boolean(value) => {
-                    MinMaxPredicateValue::Boolean(*value)
-                }
-                IcebergPhysicalPredicateValue::Int32(value) => MinMaxPredicateValue::Int32(*value),
-                IcebergPhysicalPredicateValue::Int64(value) => MinMaxPredicateValue::Int64(*value),
-                IcebergPhysicalPredicateValue::Temporal(value) => {
-                    MinMaxPredicateValue::Int64(*value)
-                }
-                // Parquet exposes DATE statistics as INT32 day counts.
-                IcebergPhysicalPredicateValue::Date32(value) => MinMaxPredicateValue::Int32(*value),
-            };
-            let domain = match &predicate.domain {
-                IcebergPhysicalPredicateDomain::Range { op, value: literal } => {
-                    ScanPredicateDomain::Range {
-                        op: match op {
-                            IcebergPhysicalPredicateOp::Eq => MinMaxPredicateOp::Eq,
-                            IcebergPhysicalPredicateOp::Lt => MinMaxPredicateOp::Lt,
-                            IcebergPhysicalPredicateOp::Le => MinMaxPredicateOp::Le,
-                            IcebergPhysicalPredicateOp::Gt => MinMaxPredicateOp::Gt,
-                            IcebergPhysicalPredicateOp::Ge => MinMaxPredicateOp::Ge,
-                        },
-                        value: value(literal),
-                    }
-                }
-                IcebergPhysicalPredicateDomain::DiscreteSet { values } => {
-                    let values = values.iter().map(value).collect::<Vec<_>>();
-                    if values.is_empty() {
-                        return None;
-                    }
-                    let min = values.first()?.clone();
-                    let max = values.last()?.clone();
-                    ScanPredicateDomain::DiscreteSet { values, min, max }
-                }
-            };
-            Some(
-                ScanPredicate::new(
-                    predicate.column.clone(),
-                    domain,
-                    ScanPredicateSource::Static,
-                )
-                .with_physical_field_id(predicate.field_id),
-            )
-        })
-        .collect()
-}
-
-/// Preserve the connector-neutral error taxonomy at the provider's physical
+/// Preserve the connector-neutral error taxonomy at the connector's physical
 /// filesystem boundary.
 pub fn map_file_error(error: novarocks_fs::FileError) -> ConnectorError {
     ConnectorError::from(error)
@@ -298,99 +237,113 @@ pub async fn read_parquet_batches_async(
 }
 
 /// Visit projected batches without retaining the complete delete file.
-pub(crate) fn visit_parquet_batches(
-    access: &FsAccessHandle,
-    path: &str,
-    file_size: Option<u64>,
-    projection: FileProjection,
-    predicates: Vec<ScanPredicate>,
-    context: FileReadContext,
-    mut visit: impl FnMut(FileBatch) -> Result<(), String>,
-) -> Result<(), String> {
-    context.check_active().map_err(|e| e.to_string())?;
-    let size = match known_size(file_size) {
-        Some(size) => size,
-        None => context
-            .runtime
-            .block_on_u64(Box::pin(stat_size(bind(access, path, 0)?, context.clone())))
-            .map_err(|e| e.to_string())?,
-    };
-    let mut request = whole_file_request(bind(access, path, size)?, projection, context);
-    request.predicates = predicates;
-    let mut reader = open_file_reader(request).map_err(|e| e.to_string())?;
-    let outcome = (|| {
-        while let Some(batch) = reader.next_batch().map_err(|e| e.to_string())? {
-            visit(batch)?;
-        }
-        Ok(())
-    })();
-    let closed = reader.close().map_err(|e| e.to_string());
-    outcome.and(closed)
-}
-
 pub(crate) async fn visit_parquet_batches_async(
     access: &FsAccessHandle,
     path: &str,
     file_size: Option<u64>,
     projection: FileProjection,
-    predicates: Vec<ScanPredicate>,
     context: FileReadContext,
     sizing: ReaderSizing,
-    visit: impl FnMut(FileBatch) -> Result<(), ConnectorError>,
+    mut visit: impl FnMut(FileBatch) -> Result<(), ConnectorError>,
 ) -> Result<(), ConnectorError> {
-    visit_parquet_batches_async_with_options(
+    visit_parquet_batches_cooperatively(
         access,
         path,
         file_size,
         projection,
-        predicates,
         context,
-        (sizing, Default::default()),
-        visit,
+        sizing,
+        |batch| std::future::ready(visit(batch)),
     )
     .await
-    .map(|_| ())
 }
 
-pub(crate) async fn visit_parquet_batches_async_with_options(
+pub(crate) async fn visit_parquet_batches_cooperatively<F>(
     access: &FsAccessHandle,
     path: &str,
     file_size: Option<u64>,
     projection: FileProjection,
-    predicates: Vec<ScanPredicate>,
+    context: FileReadContext,
+    sizing: ReaderSizing,
+    visit: impl FnMut(FileBatch) -> F,
+) -> Result<(), ConnectorError>
+where
+    F: std::future::Future<Output = Result<(), ConnectorError>>,
+{
+    let file = bind_sized(access, path, file_size, &context).await?;
+    let mut request = whole_file_request(file, projection, context.clone());
+    request.sizing = sizing;
+    let reader = open_file_reader_async(request, None)
+        .await
+        .map_err(map_file_error)?;
+    drain_batches(reader, &context, visit).await.map(|_| ())
+}
+
+/// Visit the rows of a position-delete file that may name `target`.
+///
+/// Row groups are excluded by the statistics of the very `file_path` column
+/// that is projected, so the footer is read first and then continued into the
+/// data. The caller still compares every path.
+pub(crate) async fn visit_position_deletes_of(
+    access: &FsAccessHandle,
+    path: &str,
+    file_size: Option<u64>,
+    target: &str,
     context: FileReadContext,
     (sizing, options): (ReaderSizing, novarocks_fs::FileReaderOptions),
     mut visit: impl FnMut(FileBatch) -> Result<(), ConnectorError>,
 ) -> Result<novarocks_fs::FileMetricsSnapshot, ConnectorError> {
-    context.check_active().map_err(map_file_error)?;
-    let size = match known_size(file_size) {
-        Some(size) => size,
-        None => stat_size(
-            access
-                .bind_location(path, FileIdentity::new(path, 0, None))
-                .map_err(map_file_error)?,
-            context.clone(),
-        )
-        .await
-        .map_err(map_file_error)?,
-    };
-    let mut request = whole_file_request(
-        access
-            .bind_location(path, FileIdentity::new(path, size, None))
-            .map_err(map_file_error)?,
-        projection,
-        context.clone(),
-    );
-    request.predicates = predicates;
+    use crate::position_delete::{path_predicate, position_delete_projection};
+
+    let file = bind_sized(access, path, file_size, &context).await?;
+    let mut request = whole_file_request(file, position_delete_projection(), context.clone());
     request.sizing = sizing;
     request.options = options;
-    let mut reader = open_file_reader_async(request, None)
+    let footer = novarocks_fs::read_parquet_footer_async(request)
         .await
         .map_err(map_file_error)?;
+    let parquet = footer.metadata().file_metadata().schema_descr();
+    let predicates = path_predicate(parquet, target)?.into_iter().collect();
+    let reader = novarocks_fs::open_footer_read(footer, position_delete_projection(), predicates)
+        .await
+        .map_err(map_file_error)?;
+    drain_batches(reader, &context, |batch| std::future::ready(visit(batch))).await
+}
+
+/// Bind `path` with its size, asking storage for a size the caller lacks.
+async fn bind_sized(
+    access: &FsAccessHandle,
+    path: &str,
+    file_size: Option<u64>,
+    context: &FileReadContext,
+) -> Result<BoundFile, ConnectorError> {
+    context.check_active().map_err(map_file_error)?;
+    let bind = |size| {
+        access
+            .bind_location(path, FileIdentity::new(path, size, None))
+            .map_err(map_file_error)
+    };
+    let size = match known_size(file_size) {
+        Some(size) => size,
+        None => stat_size(bind(0)?, context.clone())
+            .await
+            .map_err(map_file_error)?,
+    };
+    bind(size)
+}
+
+async fn drain_batches<F>(
+    mut reader: novarocks_fs::AsyncFileBatchReader,
+    context: &FileReadContext,
+    mut visit: impl FnMut(FileBatch) -> F,
+) -> Result<novarocks_fs::FileMetricsSnapshot, ConnectorError>
+where
+    F: std::future::Future<Output = Result<(), ConnectorError>>,
+{
     let outcome = async {
         while let Some(batch) = reader.next_batch().await.map_err(map_file_error)? {
             context.check_active().map_err(map_file_error)?;
-            visit(batch)?;
+            visit(batch).await?;
             // Cached input may make next_batch immediately ready. Release the
             // driver after each bounded batch, preserving full artifact validation.
             tokio::task::yield_now().await;
@@ -403,24 +356,7 @@ pub(crate) async fn visit_parquet_batches_async_with_options(
     outcome.and(closed).map(|_| metrics)
 }
 
-pub fn read_bytes(
-    access: &FsAccessHandle,
-    path: &str,
-    file_size: Option<u64>,
-    range: FileReadRange,
-    context: &FileReadContext,
-) -> Result<Bytes, String> {
-    context.check_active().map_err(|error| error.to_string())?;
-    context
-        .runtime
-        .block_on_bytes(Box::pin(
-            read_range(access, path, file_size, range, context)
-                .map_err(|error| error.to_string())?,
-        ))
-        .map_err(|error| error.to_string())
-}
-
-/// Awaited [`read_bytes`].
+/// Read one range of `path`.
 pub async fn read_bytes_async(
     access: &FsAccessHandle,
     path: &str,
@@ -479,8 +415,8 @@ fn whole_file_request(
         range: FileReadRange::WholeFile,
         projection,
         sizing: default_parquet_reader_sizing(),
-        predicates: Vec::new(),
-        pruning: PhysicalPruning::default(),
+        predicates: Arc::new([]),
+        row_groups: None,
         options: Default::default(),
         cache: None,
         prepared_input: None,

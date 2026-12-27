@@ -31,7 +31,7 @@ use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Sel
 
 #[test]
 fn searched_case_rng_instances_visit_only_actual_matches_across_batches() {
-    let program = case_program(CaseKind::Random);
+    let program = case_program(crate::test_catalogue::guarded(), CaseKind::Random);
     let input = case_batch(
         &program,
         vec![
@@ -112,7 +112,7 @@ fn searched_case_rng_instances_visit_only_actual_matches_across_batches() {
 
 #[test]
 fn searched_case_empty_selection_does_not_instantiate_any_then_else_or_when_kernel() {
-    let program = case_program(CaseKind::DeferredRandom);
+    let program = case_program(crate::test_catalogue::guarded(), CaseKind::DeferredRandom);
     let input = case_batch(
         &program,
         vec![Some(false); 4],
@@ -160,7 +160,7 @@ fn searched_case_empty_selection_does_not_instantiate_any_then_else_or_when_kern
 
 #[test]
 fn searched_case_all_rows_match_first_when_still_runs_then_before_empty_remaining_completion() {
-    let program = case_program(CaseKind::Random);
+    let program = case_program(crate::test_catalogue::guarded(), CaseKind::Random);
     let input = case_batch(
         &program,
         vec![Some(true); 12],

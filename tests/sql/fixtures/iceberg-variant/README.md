@@ -29,7 +29,7 @@ tests/sql/fixtures/iceberg-variant/run.sh \
   --mode unshredded --namespace iru9_example --table variants --output "$out"
 ```
 
-Modes `unshredded`, `shredded`, `bounds`, `nested`, `uuid`, and `write-target`
+Modes `unshredded`, `shredded`, `bounds`, `nested`, and `uuid`
 create one new table. A creating mode accepts `--location` when its caller owns
 an explicit S3 table location. `observe` prints sorted IDs through `IcebergGenerics`.
 `unchanged` compares both the current snapshot and the physical object-store
@@ -38,28 +38,8 @@ mode supplies an explicit `VariantShreddingFunction`; its manifest omits Variant
 bounds. The bounds mode retains and asserts real Java writer Variant bounds,
 so the NovaRocks hint test cannot pass accidentally on a bounds-free file.
 
-The three empty modes replace the former NovaRocks Variant CREATE setup, which
-is now unsupported even for format-v3 tables:
-
-| Mode | Exact input schema and properties | Consumers |
-|---|---|---|
-| `empty-int` | optional `id: int`, optional `v: variant`; unpartitioned | `variant_get`, `variant_insert` |
-| `empty-bigint` | optional `id: long`, optional `v: variant`; unpartitioned, `write.row-lineage=true` | `variant_mutations` |
-| `empty-region` | optional `id: long`, optional `region: string`, optional `v: variant`; `identity(region)` partition | `variant_mutations` |
-
-Java creates these tables without any append, including an empty-file append.
-The fixture checks the published schema's field IDs/types/nullability, partition
-fields, explicit properties, format version, empty physical `data/` listing, and
-absence of both a current snapshot and snapshot history. Saving the no-change
-receipt changes only properties and is checked again to preserve no snapshot.
-The fixed shell result markers report the Java fixture assertions. These facts
-preserve the original empty-snapshot DML boundary. `unchanged` understands the
-explicit `absent` snapshot fact.
-
-The migrated cases declare the published REST catalog through
-`fixture_case_catalogs` and create the REST namespace using the runner's
-`${case_db}` identifier before the Java fixture publishes its tables.
-`variant_mutations` uses the suite's Hadoop catalog for its MERGE source.
+Cases that only need an empty Variant table create it through the REST catalog
+with [`iceberg_table.py`](../iceberg_table.py) and do not use this fixture.
 
 The encoding-conformance scenario creates both Java layouts inside its owned
 REST scope. It captures the file and snapshot identity, consumes the complete

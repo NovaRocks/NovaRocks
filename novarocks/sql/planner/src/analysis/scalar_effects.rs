@@ -97,7 +97,7 @@ pub(crate) struct ScalarEffectQuery<'a> {
 
 type Result<T> = std::result::Result<T, SqlCompileError>;
 
-impl ScalarEffectQuery<'_> {
+impl<'catalog> ScalarEffectQuery<'catalog> {
     pub(crate) fn scalar_call(
         &self,
         binding: &SqlFunctionBinding,
@@ -108,10 +108,10 @@ impl ScalarEffectQuery<'_> {
         self.selected_call(binding.resolved())
     }
 
-    pub(crate) fn selected_call(
+    pub(crate) fn selected_declaration(
         &self,
         binding: &ResolvedFunctionBinding,
-    ) -> Result<Option<StaticScalarCallEffects>> {
+    ) -> Result<Option<novarocks_functions::PureOverloadDeclaration<'catalog>>> {
         let Some(functions) = self.functions else {
             return Ok(None);
         };
@@ -132,6 +132,16 @@ impl ScalarEffectQuery<'_> {
                     novarocks_failure_types::SharedFailureCause::new(error),
                 ));
             }
+        };
+        Ok(Some(declaration))
+    }
+
+    pub(crate) fn selected_call(
+        &self,
+        binding: &ResolvedFunctionBinding,
+    ) -> Result<Option<StaticScalarCallEffects>> {
+        let Some(declaration) = self.selected_declaration(binding)? else {
+            return Ok(None);
         };
         match declaration.static_scalar_effects_observed(
             &binding.function_id,
@@ -232,7 +242,7 @@ pub(crate) fn call_effects(
     call: StaticScalarCallEffects,
     function: &novarocks_scalar_types::FunctionId,
 ) -> ScalarEffects {
-    let has_internal_assertion = function.as_str() == crate::functions::ASSERT_TRUE_ID;
+    let has_internal_assertion = crate::functions::is_assertion(function.as_str());
     ScalarEffects {
         expression: call.own_effects,
         has_internal_assertion,
@@ -289,6 +299,7 @@ impl ScalarEffectQuery<'_> {
         self.control.checkpoint(CompilePhase::Validate, 0)?;
         let effects = match &expr.kind {
             ExprKind::ColumnRef { .. }
+            | ExprKind::StaticMark
             | ExprKind::LocalValue(_)
             | ExprKind::LambdaParamRef { .. }
             | ExprKind::Literal(_)
@@ -350,7 +361,32 @@ impl ScalarEffectQuery<'_> {
                     .chain(order_by.iter().map(|key| &key.expr))
                     .chain(filter.as_deref()),
             )?,
-            ExprKind::WindowCall { .. } => ScalarEffects::UNKNOWN,
+            // A window reads its whole partition, so no rewrite may move or
+            // share it. Its function and inputs still decide whether the same
+            // rows give the same value.
+            ExprKind::WindowCall {
+                binding,
+                args,
+                function_order_by,
+                partition_by,
+                order_by,
+                window_frame,
+                ..
+            } => {
+                let own = ScalarEffects::primitive(ExpressionEffects {
+                    value_stability: binding.resolved().semantics.volatility,
+                    may_raise_row_error: true,
+                    may_raise_invocation_data: true,
+                    ..ExpressionEffects::PURE_VALUE
+                });
+                own.join(self.typed_children(super::window_group_inputs(
+                    args,
+                    function_order_by,
+                    partition_by,
+                    order_by,
+                    window_frame.as_deref(),
+                ))?)
+            }
             ExprKind::IsNull { expr: input, .. }
             | ExprKind::Nested(input)
             | ExprKind::LambdaFunction { body: input, .. }

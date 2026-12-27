@@ -20,7 +20,7 @@ use super::*;
 use arrow::array::{Array, ArrayRef, Int64Array, StructArray};
 use arrow::datatypes::{DataType, Field};
 use novarocks_constant_types::{ConstantPool, ConstantPoolId, ConstantPools, ConstantReference};
-use novarocks_expression_types::{BoundExprSetBuilder, RootScope, UnitLimits};
+use novarocks_expression_types::{BoundExprSetBuilder, RootScope};
 
 use novarocks_scalar_types::{EvaluationDemand, FunctionValueType, SemanticParameters};
 use std::{collections::HashMap, sync::Mutex};
@@ -96,7 +96,7 @@ fn integer_pool() -> ConstantPool {
     pool(Arc::new(Int64Array::from(vec![9, 42, -7])))
 }
 fn functions() -> PureEngineFunctionCatalog {
-    novarocks_builtin_functions::testkit::rng_subset()
+    crate::test_catalogue::random()
 }
 
 fn checked_package(pool: &ConstantPool, ordinals: &[u32]) -> (BoundExprSet, ConstantPools) {
@@ -104,9 +104,7 @@ fn checked_package(pool: &ConstantPool, ordinals: &[u32]) -> (BoundExprSet, Cons
     pools
         .insert(ConstantPoolId::new(u32::MAX), pool.clone())
         .unwrap();
-    let mut builder = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: novarocks_scalar_types::MAX_CONTROL_DEPTH,
-    });
+    let mut builder = BoundExprSetBuilder::new();
     for &ordinal in ordinals {
         let definition = builder
             .add(
@@ -296,7 +294,7 @@ fn checked_reference_loops_keep_each_original_control_prefix_and_ordinary_tail()
             .map(|i| {
                 let child = Arc::new(
                     Field::new(format!("child-{i:04}"), DataType::Int64, false).with_metadata(
-                        HashMap::from([(format!("provider.key.{i:04}"), format!("value-{i:04}"))]),
+                        HashMap::from([(format!("connector.key.{i:04}"), format!("value-{i:04}"))]),
                     ),
                 );
                 (

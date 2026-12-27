@@ -132,7 +132,7 @@ impl AggStage {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScalarProjectItem {
     pub expr: ScalarId,
     pub output_name: String,
@@ -140,7 +140,7 @@ pub(crate) struct ScalarProjectItem {
     pub expr_display: Option<ColumnDisplay>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScalarAggregateSpec {
     pub output_column_id: ColumnId,
     pub name: String,
@@ -148,7 +148,7 @@ pub(crate) struct ScalarAggregateSpec {
     pub source: crate::binding::AggregateArgumentSource<ScalarId, SortKey>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AggregateOutputLayout {
     pub group_key_columns: Vec<OutputColumn>,
     pub aggregate_columns: Vec<OutputColumn>,
@@ -198,15 +198,16 @@ impl AggregateOutputLayout {
     pub(crate) fn validate_aggregate_calls(
         &self,
         aggregates: &[ScalarAggregateSpec],
-        is_merge_len: usize,
+        state_inputs_len: usize,
     ) -> Result<(), String> {
-        if self.aggregate_columns.len() != aggregates.len() || is_merge_len != aggregates.len() {
+        if self.aggregate_columns.len() != aggregates.len() || state_inputs_len != aggregates.len()
+        {
             return Err(format!(
-                "AggregateOutputLayout arity mismatch: group_keys={}, aggregate_columns={}, aggregates={}, is_merge={}",
+                "AggregateOutputLayout arity mismatch: group_keys={}, aggregate_columns={}, aggregates={}, state_inputs={}",
                 self.group_key_columns.len(),
                 self.aggregate_columns.len(),
                 aggregates.len(),
-                is_merge_len
+                state_inputs_len
             ));
         }
         let mut seen_specs = HashSet::new();
@@ -253,7 +254,7 @@ impl AggregateOutputLayout {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScalarWindowSpec {
     pub output_column_id: ColumnId,
     pub name: String,
@@ -264,11 +265,11 @@ pub(crate) struct ScalarWindowSpec {
     pub aggregate_binding: Option<crate::binding::SqlFunctionBinding>,
     pub partition_by: Vec<ScalarId>,
     pub order_by: Vec<SortKey>,
-    pub window_frame: Option<WindowFrame>,
+    pub window_frame: Option<WindowFrame<ScalarId>>,
     pub ignore_nulls: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ScanOp {
     pub database: String,
     pub table: TableDef,
@@ -276,7 +277,7 @@ pub(crate) struct ScanOp {
     pub stats_ref: Option<StatsRef>,
     pub columns: Vec<OutputColumn>,
     pub predicates: Vec<ScalarId>,
-    /// Exact ordered provider output occurrences materialized by this scan.
+    /// Exact ordered connector output occurrences materialized by this scan.
     pub required_columns: Option<Vec<ColumnId>>,
     /// When this scan was injected by the MvRewrite rule, the source MV name
     /// (shown in EXPLAIN as `rewritten with mv: <name>`). None for all
@@ -284,25 +285,54 @@ pub(crate) struct ScanOp {
     pub mv_rewritten_from: Option<MvRewriteSelection>,
 }
 
-#[derive(Clone, Debug)]
+impl ScanOp {
+    pub(crate) fn output_columns(&self) -> Result<Vec<OutputColumn>, String> {
+        let Some(required_columns) = &self.required_columns else {
+            return Ok(self.columns.clone());
+        };
+        let mut output = Vec::with_capacity(required_columns.len());
+        for (ordinal, required) in required_columns.iter().enumerate() {
+            let mut matches = self
+                .columns
+                .iter()
+                .filter(|column| column.column_id == *required);
+            let column = matches.next().ok_or_else(|| {
+            format!(
+                "optimizer extraction scan required-column occurrence {ordinal} ColumnId({}) has no exact source occurrence",
+                required.0
+            )
+        })?;
+            if matches.next().is_some() {
+                return Err(format!(
+                    "optimizer extraction scan required-column occurrence {ordinal} ColumnId({}) is ambiguous",
+                    required.0
+                ));
+            }
+            output.push(column.clone());
+        }
+        Ok(output)
+    }
+}
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct FilterOp {
     pub predicate: ScalarId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ProjectOp {
     pub items: Vec<ScalarProjectItem>,
     pub output_qualifier: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LogicalAggregateOp {
     pub stage: AggStage,
     pub group_by: Vec<ScalarId>,
     pub aggregates: Vec<ScalarAggregateSpec>,
     pub output_layout: AggregateOutputLayout,
     pub output_columns: Vec<OutputColumn>,
-    pub is_merge: Vec<bool>,
+    /// Per call, None reads the original rows and Some names the input state column.
+    pub state_inputs: Vec<Option<ColumnId>>,
     pub is_split: bool,
 }
 
@@ -313,9 +343,9 @@ impl LogicalAggregateOp {
         output_layout: AggregateOutputLayout,
         output_columns: Vec<OutputColumn>,
     ) -> Self {
-        let is_merge = vec![false; aggregates.len()];
+        let state_inputs = vec![None; aggregates.len()];
         output_layout
-            .validate_aggregate_calls(&aggregates, is_merge.len())
+            .validate_aggregate_calls(&aggregates, state_inputs.len())
             .expect("LogicalAggregateOp::single aggregate layout contract");
         output_layout
             .validate_visible_outputs(&output_columns)
@@ -326,7 +356,7 @@ impl LogicalAggregateOp {
             aggregates,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             is_split: false,
         }
     }
@@ -337,11 +367,11 @@ impl LogicalAggregateOp {
         aggregates: Vec<ScalarAggregateSpec>,
         output_layout: AggregateOutputLayout,
         output_columns: Vec<OutputColumn>,
-        is_merge: Vec<bool>,
+        state_inputs: Vec<Option<ColumnId>>,
         is_split: bool,
     ) -> Self {
         output_layout
-            .validate_aggregate_calls(&aggregates, is_merge.len())
+            .validate_aggregate_calls(&aggregates, state_inputs.len())
             .expect("LogicalAggregateOp::staged aggregate layout contract");
         output_layout
             .validate_visible_outputs(&output_columns)
@@ -352,7 +382,7 @@ impl LogicalAggregateOp {
             aggregates,
             output_layout,
             output_columns,
-            is_merge,
+            state_inputs,
             is_split,
         }
     }
@@ -378,14 +408,17 @@ impl LogicalAggregateOp {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LogicalJoinOp {
+    /// Ordered legal occurrences after pruning. None inherits the complete
+    /// layout for this join kind. Some([]) still produces one row per match.
+    pub output_columns: Option<std::sync::Arc<[OutputColumn]>>,
     pub naa_author: Option<crate::common::naa::NaaAuthorFacts<ScalarId>>,
     pub join_type: JoinKind,
     pub condition: Option<ScalarId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct SortOp {
     pub items: Vec<SortKey>,
     /// Set by `build_window_and_project` when this Sort was inserted as a
@@ -402,13 +435,13 @@ pub(crate) struct SortOp {
     pub topn_type: Option<SqlTopNType>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct LimitOp {
     pub limit: Option<i64>,
     pub offset: Option<i64>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TopNOp {
     pub items: Vec<SortKey>,
     pub limit: Option<i64>,
@@ -417,38 +450,38 @@ pub(crate) struct TopNOp {
     pub is_split: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct WindowOp {
     pub window_exprs: Vec<ScalarWindowSpec>,
     pub output_columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct UnionOp {
     pub all: bool,
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct IntersectOp {
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ExceptOp {
     pub output_columns: Vec<OutputColumn>,
     pub child_output_columns: Vec<Vec<OutputColumn>>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ValuesOp {
     pub rows: Vec<Vec<ScalarId>>,
     pub columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct GenerateSeriesOp {
     pub start: i64,
     pub end: i64,
@@ -458,7 +491,7 @@ pub(crate) struct GenerateSeriesOp {
     pub output_column_id: crate::column_id::ColumnId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct TableFunctionOp {
     pub function_name: String,
     pub args: Vec<ScalarId>,
@@ -468,7 +501,7 @@ pub(crate) struct TableFunctionOp {
     pub is_left_join: bool,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct RepeatOp {
     pub repeat_column_ref_list: Vec<Vec<String>>,
     pub repeat_column_ref_ids: Vec<Vec<ColumnId>>,
@@ -481,14 +514,14 @@ pub(crate) struct RepeatOp {
     pub grouping_fn_ids: Vec<(String, ColumnId)>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PersistentGroupingHashOp {
     pub(crate) key_columns: Box<[crate::column_id::ColumnId]>,
     pub(crate) output_columns: Vec<OutputColumn>,
     pub(crate) algorithm: novarocks_scalar_types::PartitionHashAlgorithm,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ContentApplyOp {
     pub(crate) verify_only: bool,
     pub(crate) route_keys: Box<[u32]>,
@@ -496,39 +529,39 @@ pub(crate) struct ContentApplyOp {
     pub(crate) output_columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventExpandOp {
     pub(crate) events: Vec<ChangeEventSpec>,
     pub(crate) output_columns: Vec<OutputColumn>,
     pub(crate) effect_column_id: ColumnId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventSpec {
     pub(crate) predicate: Option<ScalarId>,
     pub(crate) effect: crate::common::change_stream::ConnectorRowMutationEffect,
     pub(crate) assignments: Vec<ChangeEventOutputExpr>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ChangeEventOutputExpr {
     pub(crate) write_input: Option<novarocks_scalar_types::WriteInputDeclaration>,
     pub(crate) output_column_id: ColumnId,
     pub(crate) expr: Option<ScalarId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CTEAnchorOp {
     pub cte_id: CteId,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CTEProduceOp {
     pub cte_id: CteId,
     pub output_columns: Vec<OutputColumn>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct CTEConsumeOp {
     pub cte_id: CteId,
     pub alias: String,
@@ -575,7 +608,7 @@ impl CTEConsumeOp {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct AssertOneRowOp(pub PlanAssertOneRowNode);
 
 /// Apply (correlated subquery) operator. Eliminated by the SubqueryRewrite
@@ -583,7 +616,7 @@ pub(crate) struct AssertOneRowOp(pub PlanAssertOneRowNode);
 ///
 /// `TypedExpr` fields from `LogicalApplyNode` are interned as `ScalarId`.
 /// `HashSet<ColumnId>` (non-scalar, pure metadata) is kept as-is.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ApplyOp {
     pub kind: ApplyKind,
     /// Interned scalar for the subquery expression.
@@ -602,7 +635,7 @@ pub(crate) struct ApplyOp {
 
 /// IMV delta marker operator. Eliminated during the IMV rewrite stage;
 /// must not reach derive/cost/codegen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ImvDeltaOp {
     pub is_root: bool,
     pub action_column: Option<ColumnId>,
@@ -611,7 +644,7 @@ pub(crate) struct ImvDeltaOp {
 
 /// IMV version marker operator. Eliminated during the IMV rewrite stage;
 /// must not reach derive/cost/codegen.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct ImvVersionOp {
     pub version_ref: ImvVersionRef,
 }
@@ -620,7 +653,7 @@ pub(crate) struct ImvVersionOp {
 // Physical operator structs
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalHashJoinOp {
     pub join_type: JoinKind,
     pub condition:
@@ -631,7 +664,7 @@ pub(crate) struct PhysicalHashJoinOp {
 
 /// The original comparison authorizes derivation before any private input
 /// projections replace its operands. These facts stay in the planner.
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct HashJoinKeyFacts {
     pub private_left: Option<ColumnId>,
     pub private_right: Option<ColumnId>,
@@ -658,7 +691,7 @@ impl HashJoinKeyFacts {
     }
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalHashJoinEqCondition {
     pub facts: HashJoinKeyFacts,
     pub left: ScalarId,
@@ -667,13 +700,13 @@ pub(crate) struct PhysicalHashJoinEqCondition {
     pub match_relation: novarocks_scalar_types::JoinKeyMatch,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalNestLoopJoinOp {
     pub join_type: JoinKind,
     pub condition: Option<ScalarId>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalHashAggregateOp {
     pub mode: AggMode,
     pub group_by: Vec<ScalarId>,
@@ -684,11 +717,12 @@ pub(crate) struct PhysicalHashAggregateOp {
     /// merge function over an intermediate state slot from the child; `false`
     /// → this phase applies the update function over raw args from the child
     /// scope. Length must equal `aggregates.len()`.
-    pub is_merge: Vec<bool>,
+    /// Per call, None reads the original rows and Some names the input state column.
+    pub state_inputs: Vec<Option<ColumnId>>,
 }
 
 /// Distribution enforcer node.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) struct PhysicalDistributionOp {
     pub spec: super::property::DistributionSpec,
 }
@@ -697,7 +731,12 @@ pub(crate) struct PhysicalDistributionOp {
 // Operator enum
 // ---------------------------------------------------------------------------
 
-#[derive(Clone, Debug)]
+/// Equality is structural and decides whether a memo group already holds an
+/// expression. It compares every field except the per-construction receipts
+/// described on [`AggregateArgumentSource`]; scalars compare by interned id.
+///
+/// [`AggregateArgumentSource`]: crate::binding::AggregateArgumentSource
+#[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Operator {
     // Logical operators
     LogicalScan(ScanOp),
@@ -804,237 +843,4 @@ impl Operator {
 }
 
 #[cfg(test)]
-mod aggregate_stage_tests {
-    use super::*;
-    use crate::analysis::{OutputColumn, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::optimizer::scalar::ScalarArena;
-
-    use crate::planner::optimizer_bridge::scalar::intern_typed;
-
-    #[test]
-    fn hash_join_build_side_is_a_closed_planner_decision() {
-        for kind in [
-            JoinKind::RightOuter,
-            JoinKind::RightSemi,
-            JoinKind::RightAnti,
-        ] {
-            assert_eq!(
-                exact_hash_join_build_side(kind),
-                Some(HashJoinBuildSide::Left)
-            );
-        }
-        for kind in [
-            JoinKind::Inner,
-            JoinKind::LeftOuter,
-            JoinKind::FullOuter,
-            JoinKind::LeftSemi,
-            JoinKind::LeftAnti,
-            JoinKind::NullAwareLeftAnti,
-        ] {
-            assert_eq!(
-                exact_hash_join_build_side(kind),
-                Some(HashJoinBuildSide::Right)
-            );
-        }
-        assert_eq!(exact_hash_join_build_side(JoinKind::Cross), None);
-    }
-
-    fn output_column(id: u32, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: ColumnId::new_for_test(id),
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                false,
-            ),
-
-            is_internal: false,
-        }
-    }
-
-    fn col_ref(id: u32, name: &str) -> TypedExpr {
-        TypedExpr {
-            kind: crate::analysis::ExprKind::ColumnRef {
-                column_id: ColumnId::new_for_test(id),
-                qualifier: Some("t".to_string()),
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(
-                arrow::datatypes::DataType::Int64,
-                false,
-            ),
-        }
-    }
-
-    fn scalar_col_ref(arena: &mut ScalarArena, id: u32, name: &str) -> ScalarId {
-        intern_typed(
-            arena,
-            &col_ref(id, name),
-            crate::optimizer::test_optimizer_control(),
-        )
-        .unwrap()
-    }
-
-    fn count_call(arena: &mut ScalarArena) -> ScalarAggregateSpec {
-        ScalarAggregateSpec {
-            output_column_id: ColumnId::new_for_test(3),
-            name: "count".to_string(),
-            distinct: false,
-            source: crate::binding::AggregateArgumentSource::uncertified(
-                vec![scalar_col_ref(arena, 2, "v")],
-                vec![],
-                crate::functions::test_resolved_aggregate(
-                    "count",
-                    &[arrow::datatypes::DataType::Int64],
-                    false,
-                ),
-            ),
-        }
-    }
-
-    fn aggregate_spec(id: u32, name: &str) -> ScalarAggregateSpec {
-        ScalarAggregateSpec {
-            output_column_id: ColumnId::new_for_test(id),
-            name: name.to_string(),
-            distinct: false,
-            source: crate::binding::AggregateArgumentSource::uncertified(
-                vec![],
-                vec![],
-                crate::functions::test_resolved_aggregate(
-                    name,
-                    if name == "count" {
-                        &[]
-                    } else {
-                        &[arrow::datatypes::DataType::Int64]
-                    },
-                    false,
-                ),
-            ),
-        }
-    }
-
-    #[test]
-    fn single_constructor_sets_unsplit_single_metadata() {
-        let mut arena = ScalarArena::new();
-        let group_by = vec![scalar_col_ref(&mut arena, 1, "k")];
-        let aggregates = vec![count_call(&mut arena)];
-        let output_columns = vec![output_column(1, "k"), output_column(3, "count(v)")];
-        let output_layout = AggregateOutputLayout::new(
-            output_columns
-                .iter()
-                .take(group_by.len())
-                .cloned()
-                .collect(),
-            output_columns
-                .iter()
-                .skip(group_by.len())
-                .cloned()
-                .collect(),
-        );
-        let op = LogicalAggregateOp::single(group_by, aggregates, output_layout, output_columns);
-        assert_eq!(op.stage, AggStage::Single);
-        assert_eq!(op.stage.to_physical_mode(), AggMode::Single);
-        assert_eq!(op.is_merge, vec![false]);
-        assert!(!op.is_split);
-    }
-
-    #[test]
-    fn staged_constructor_preserves_merge_flags_and_split_marker() {
-        assert_eq!(AggStage::Local.to_physical_mode(), AggMode::Local);
-
-        let mut arena = ScalarArena::new();
-        let group_by = vec![scalar_col_ref(&mut arena, 1, "k")];
-        let aggregates = vec![count_call(&mut arena)];
-        let output_columns = vec![output_column(1, "k"), output_column(3, "count(v)")];
-        let output_layout = AggregateOutputLayout::new(
-            output_columns
-                .iter()
-                .take(group_by.len())
-                .cloned()
-                .collect(),
-            output_columns
-                .iter()
-                .skip(group_by.len())
-                .cloned()
-                .collect(),
-        );
-        let op = LogicalAggregateOp::staged(
-            AggStage::Global,
-            group_by,
-            aggregates,
-            output_layout,
-            output_columns,
-            vec![true],
-            true,
-        );
-        assert_eq!(op.stage, AggStage::Global);
-        assert_eq!(op.stage.to_physical_mode(), AggMode::Global);
-        assert_eq!(op.is_merge, vec![true]);
-        assert!(op.is_split);
-    }
-
-    #[test]
-    fn aggregate_output_layout_rejects_duplicate_spec_output_id() {
-        let layout = AggregateOutputLayout::new(
-            vec![],
-            vec![output_column(11, "sum_a"), output_column(12, "count_b")],
-        );
-
-        let err = layout
-            .validate_aggregate_calls(&[aggregate_spec(11, "sum"), aggregate_spec(11, "count")], 2)
-            .unwrap_err();
-
-        assert_eq!(err, "duplicate ScalarAggregateSpec output_column_id 11");
-    }
-
-    #[test]
-    fn aggregate_output_layout_rejects_unset_layout_output_id() {
-        let mut output = output_column(11, "sum_a");
-        output.column_id = ColumnId::UNSET;
-        let layout = AggregateOutputLayout::new(vec![], vec![output]);
-
-        let err = layout
-            .validate_aggregate_calls(&[aggregate_spec(11, "sum")], 1)
-            .unwrap_err();
-
-        assert_eq!(
-            err,
-            "AggregateOutputLayout.aggregate_columns[0] must carry column_id"
-        );
-    }
-
-    #[test]
-    fn aggregate_output_layout_rejects_duplicate_layout_output_id() {
-        let layout = AggregateOutputLayout::new(
-            vec![],
-            vec![
-                output_column(11, "sum_a"),
-                output_column(11, "sum_a_duplicate"),
-            ],
-        );
-
-        let err = layout
-            .validate_aggregate_calls(&[aggregate_spec(11, "sum"), aggregate_spec(12, "count")], 2)
-            .unwrap_err();
-
-        assert_eq!(err, "duplicate aggregate output column id 11");
-    }
-
-    #[test]
-    fn aggregate_output_layout_rejects_positional_mismatch() {
-        let layout = AggregateOutputLayout::new(
-            vec![],
-            vec![output_column(12, "count_b"), output_column(11, "sum_a")],
-        );
-
-        let err = layout
-            .validate_aggregate_calls(&[aggregate_spec(11, "sum"), aggregate_spec(12, "count")], 2)
-            .unwrap_err();
-
-        assert_eq!(
-            err,
-            "aggregate output layout mismatch at index 0: spec id 11 != layout id 12"
-        );
-    }
-}
+mod tests;

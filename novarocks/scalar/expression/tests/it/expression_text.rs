@@ -17,6 +17,7 @@
 
 //! Public text fixtures exercise node typing, compiled input shapes and values.
 
+use crate::catalogue::{Collection, Conversion, Numeric, System, Temporal, Text, Value, installed};
 use arrow::{
     array::{
         Array, ArrayRef, BinaryViewArray, BooleanArray, Date32Array, Decimal128Array,
@@ -49,10 +50,6 @@ const CONSTANT_SHAPE: EvaluationShape = EvaluationShape {
     input_columns: 0,
     input_rows: 1,
 };
-fn fixture() -> Arc<novarocks_functions::PureEngineFunctionCatalog> {
-    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
-}
-
 fn parameters() -> SemanticParameters {
     SemanticParameters::default()
 }
@@ -106,7 +103,7 @@ pub(super) fn evaluate(expr: &TypedText<'_>, batch: &RecordBatch) -> CheckedRows
 fn collection_lambda_types_captures_and_replays_each_original_parent() {
     use arrow::{array::ListArray, datatypes::Int32Type};
 
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let arrays = ListArray::from_iter_primitive::<Int32Type, _, _>([
@@ -173,7 +170,7 @@ fn collection_lambda_types_captures_and_replays_each_original_parent() {
 
 #[test]
 fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
-    let functions = fixture();
+    let functions = installed(&[&Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column(
@@ -209,36 +206,62 @@ fn collection_lambda_rejects_unknown_or_non_boolean_predicate_body() {
 }
 
 #[test]
-fn text_lambda_names_unavailable_overloads_without_typing_the_body() {
-    let functions = fixture();
+fn text_reduce_keeps_separate_body_scopes_and_original_error_spans() {
+    let functions = installed(&[&Collection, &Numeric, &Value, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
-    for (name, sql) in [
-        ("none_match", "none_match(ARRAY[1], x -> unknown_body)"),
-        (
-            "reduce",
-            "reduce(ARRAY[1], 0, (s, x) -> unknown_body, s -> s)",
-        ),
-        (
-            "zip_with",
-            "zip_with(ARRAY[1], ARRAY[2], (x, y) -> unknown_body)",
-        ),
-        (
-            "map_zip_with",
-            "map_zip_with(missing_map, missing_map, (k, x, y) -> unknown_body)",
-        ),
+    let columns = [column(
+        "items",
+        1,
+        DataType::List(Arc::new(arrow::datatypes::Field::new(
+            "item",
+            DataType::Int32,
+            true,
+        ))),
+        true,
+    )];
+    let valid = type_expression_text(
+        "reduce(items,0,(s,x)->s+x,s->s)",
+        &columns,
+        &context,
+        &HarnessControl,
+    )
+    .unwrap();
+    assert_eq!(
+        valid
+            .unit()
+            .definitions()
+            .iter()
+            .filter(|expr| matches!(expr.kind, ExprKind::Lambda { .. }))
+            .count(),
+        2
+    );
+    for sql in [
+        "reduce(items,0,(s,x)->missing,s->s)",
+        "reduce(items,0,(s,x)->s,s->missing)",
     ] {
-        let result = type_expression_text(sql, &[], &context, &HarnessControl);
-        assert!(
-            matches!(result, Err(TextError::Typing {
-                cause: TypingError::Binding(
-                    novarocks_functions::FunctionBindingError::UnavailableImplementation(overload)
-                ),
-                ..
-            }) if overload.as_str() == format!("builtin.scalar/{name}/lambda-v1")),
-            "{name}",
-        );
+        let Err(TextError::UnknownColumn { name, span }) =
+            type_expression_text(sql, &columns, &context, &HarnessControl)
+        else {
+            panic!("expected a missing column in {sql}")
+        };
+        assert_eq!(name, "missing");
+        assert_eq!(&sql[span.start()..span.end()], "missing");
     }
+    assert!(matches!(
+        type_expression_text(
+            "reduce(items,0,(s,x)->s,(s,x)->s)",
+            &columns,
+            &context,
+            &HarnessControl
+        ),
+        Err(TextError::Typing {
+            cause: TypingError::Binding(
+                novarocks_functions::FunctionBindingError::NoMatchingOverload
+            ),
+            ..
+        })
+    ));
 }
 
 fn assert_compared(result: &CheckedRows, columns: usize, rows: usize) {
@@ -271,7 +294,7 @@ fn constant(text: &str, context: &TextContext<'_>) -> CheckedRows {
 
 #[test]
 fn boolean_not_preserves_value_nulls_and_refuses_numeric_operands_at_typing() {
-    let functions = fixture();
+    let functions = installed(&[&Text]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (text, expected) in [
@@ -308,7 +331,7 @@ fn boolean_not_preserves_value_nulls_and_refuses_numeric_operands_at_typing() {
 
 #[test]
 fn shared_call_keeps_port_order_and_repeated_references() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -374,7 +397,7 @@ fn shared_call_keeps_port_order_and_repeated_references() {
 
 #[test]
 fn logical_and_case_structures_preserve_values_and_nulls() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -428,7 +451,7 @@ fn logical_and_case_structures_preserve_values_and_nulls() {
 
 #[test]
 fn dedicated_extract_syntax_uses_its_catalogue_binding() {
-    let functions = fixture();
+    let functions = installed(&[&Temporal]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let source = "EXTRACT(YEAR FROM DATE '2025-09-02')";
@@ -447,7 +470,7 @@ fn dedicated_extract_syntax_uses_its_catalogue_binding() {
 
 #[test]
 fn literal_types_and_cast_parameters_follow_the_checked_unit() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let cases: &[(&str, ArrayRef)] = &[
@@ -537,10 +560,37 @@ fn literal_types_and_cast_parameters_follow_the_checked_unit() {
 }
 
 #[test]
+fn format_diagnostic_requires_the_injected_text_family() {
+    use novarocks_functions::FunctionBindingError;
+    let parameters = parameters();
+    for (functions, registered) in [(installed(&[&Text]), true), (installed(&[&Numeric]), false)] {
+        let Err(TextError::Typing {
+            cause: TypingError::Binding(error),
+            ..
+        }) = type_expression_text(
+            "format('%s', 7)",
+            &[],
+            &context(&functions, &parameters),
+            &HarnessControl,
+        )
+        else {
+            panic!("expected a binding error")
+        };
+        if registered {
+            assert!(
+                matches!(error, FunctionBindingError::UnavailableImplementation(id) if id.as_str()=="builtin.scalar/format/(utf8,any...)->utf8")
+            );
+        } else {
+            assert_eq!(error, FunctionBindingError::UnknownFunction);
+        }
+    }
+}
+
+#[test]
 fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
     use novarocks_functions::{FunctionBindingError, FunctionKind};
 
-    let functions = fixture();
+    let functions = installed(&[&Text]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("x", 22, DataType::Utf8, false)];
@@ -628,7 +678,13 @@ fn unavailable_string_diagnostics_are_distinct_and_never_installed() {
 
 #[test]
 fn parser_column_migration_and_type_errors_keep_their_identity() {
-    let functions = fixture();
+    let functions = installed(&[
+        &Numeric,
+        &Text,
+        &Temporal,
+        &Value,
+        &novarocks_aggregate_functions::AggregateFunctions,
+    ]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("x", 22, DataType::Utf8, false)];
@@ -739,7 +795,7 @@ fn parser_column_migration_and_type_errors_keep_their_identity() {
 
 #[test]
 fn two_argument_if_preserves_the_selected_type_and_null_branch() {
-    let functions = fixture();
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -768,7 +824,7 @@ fn two_argument_if_preserves_the_selected_type_and_null_branch() {
 
 #[test]
 fn uuid_literals_and_explicit_casts_keep_the_exact_nominal_bytes() {
-    let functions = fixture();
+    let functions = installed(&[&Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let literal = "UUID 'F24F9B64-81FA-49D1-B74E-8C09A6E31C56'";
@@ -819,7 +875,7 @@ fn uuid_literals_and_explicit_casts_keep_the_exact_nominal_bytes() {
 
 #[test]
 fn nullif_preserves_left_type_and_demands_only_present_rows() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -889,7 +945,7 @@ fn nullif_evaluates_its_left_once_per_demanded_row() {
         }
     }
 
-    let functions = fixture();
+    let functions = installed(&[&System, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("d", 1, DataType::Int64, true)];
@@ -915,7 +971,7 @@ fn nullif_evaluates_its_left_once_per_demanded_row() {
 fn nullif_nested_unknown_keeps_the_original_array() {
     use arrow::array::{ListArray, types};
 
-    let functions = fixture();
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let left: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int32Type, _, _>([
@@ -936,7 +992,7 @@ fn nullif_nested_unknown_keeps_the_original_array() {
 
 #[test]
 fn extrema_keep_selected_values_with_exact_width_and_nested_null_order() {
-    let functions = fixture();
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let widest = constant(
@@ -1041,7 +1097,7 @@ fn extrema_keep_selected_values_with_exact_width_and_nested_null_order() {
 
 #[test]
 fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Value, &Conversion, &Temporal]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for (sql, expected) in [
@@ -1049,6 +1105,11 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
         ("typeof(INTEGER '7')", "integer"),
         ("typeof(REAL '1.5')", "real"),
         ("typeof('é中')", "varchar(2)"),
+        ("typeof('😀')", "varchar(1)"),
+        ("typeof(CHAR 'a ')", "char(2)"),
+        ("typeof(CHAR '')", "char(0)"),
+        ("typeof(cHaR '😀')", "char(2)"),
+        ("typeof(CAST('abc' AS CHAR))", "char(1)"),
         ("typeof(CAST(NULL AS DECIMAL(5,2)))", "decimal(5,2)"),
         ("typeof(CAST(NULL AS TIMESTAMP(12)))", "timestamp(12)"),
         (
@@ -1093,8 +1154,45 @@ fn typeof_describes_exact_types_and_demands_the_selected_argument_rows() {
 }
 
 #[test]
+fn char_literals_keep_their_width_in_ordered_regexp_arguments() {
+    use arrow::array::ListArray;
+    use novarocks_scalar_types::{CharacterKind, CharacterType, ValueKind};
+
+    let functions = installed(&[&Text, &Conversion]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    for (sql, expected) in [
+        ("regexp_like('ala', CHAR 'ala  ')", false),
+        ("regexp_like('ala  ', CHAR 'ala  ')", true),
+        ("regexp_like('😀', CHAR '😀')", false),
+        ("regexp_like('😀 ', CHAR '😀')", true),
+    ] {
+        assert_eq!(
+            constant(sql, &context).batch.values.to_data(),
+            BooleanArray::from(vec![expected]).to_data(),
+            "{sql}"
+        );
+    }
+
+    let split = constant("regexp_split(CHAR 'a ', ' ')", &context).batch;
+    let ValueKind::List(item) = split.result_type.value_type().kind() else {
+        panic!("expected a split list");
+    };
+    assert_eq!(
+        item.kind(),
+        &ValueKind::BoundedCharacter(CharacterType::new(CharacterKind::Varchar, 2).unwrap())
+    );
+    let fields = split.values.as_any().downcast_ref::<ListArray>().unwrap();
+    assert!(fields.is_valid(0));
+    assert_eq!(
+        fields.value(0).to_data(),
+        StringViewArray::from(vec!["a"]).to_data()
+    );
+}
+
+#[test]
 fn trino_json_literal_validation_precedes_try_conversion() {
-    let functions = fixture();
+    let functions = installed(&[&Value, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     for text in [
@@ -1126,7 +1224,7 @@ fn trino_json_literal_validation_precedes_try_conversion() {
 
 #[test]
 fn negation_compares_nullable_integer_minima_at_the_original_row() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     macro_rules! check {
@@ -1183,7 +1281,7 @@ fn negation_compares_nullable_integer_minima_at_the_original_row() {
 
 #[test]
 fn try_recovers_only_failed_rows_from_its_original_body() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("x", 4, DataType::Int32, false)];
@@ -1211,7 +1309,7 @@ fn try_recovers_only_failed_rows_from_its_original_body() {
 fn try_keeps_successes_and_nulls_around_invalid_array_subscripts() {
     use arrow::{array::ListArray, datatypes::Int32Type};
     use novarocks_failure_types::kernel_reason::INVALID_FUNCTION_ARGUMENT;
-    let functions = fixture();
+    let functions = installed(&[&Collection, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let arrays = ListArray::from_iter_primitive::<Int32Type, _, _>([
@@ -1277,7 +1375,7 @@ fn assert_overflow(result: &CheckedRows, label: &str, minimum: impl std::fmt::Di
 
 #[test]
 fn negation_compares_both_float_widths_and_signed_zero() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     macro_rules! check {
@@ -1326,7 +1424,7 @@ fn negation_compares_both_float_widths_and_signed_zero() {
 
 #[test]
 fn negation_compares_decimal_carriers_and_their_full_types() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let decimal = "146437688233000000000000000000000000000007"
@@ -1377,8 +1475,29 @@ fn negation_compares_decimal_carriers_and_their_full_types() {
 }
 
 #[test]
+fn shuffle_cannot_reuse_selected_input_rows() {
+    use arrow::{array::ListArray, datatypes::Int32Type};
+    let functions = installed(&[&Collection]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let values = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        Some(vec![Some(1), Some(2)]),
+        Some(vec![Some(1), Some(2)]),
+    ]);
+    let columns = [column("a", 0, values.data_type().clone(), false)];
+    let typed = compile("shuffle(a)", &columns, &context);
+    let result = evaluate(&typed, &batch(&columns, vec![Arc::new(values)]));
+    assert!(matches!(
+        result.consistency,
+        Consistency::NotApplicable(Inapplicability::Call { function, reason: CallInapplicability::Volatile })
+        if function.as_str() == "builtin.scalar/shuffle/v1"
+    ));
+    assert!(result.batch.errors.is_empty());
+}
+
+#[test]
 fn compiled_rand_effect_makes_an_input_expression_inapplicable() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [column("b", 4, DataType::Boolean, false)];
@@ -1418,7 +1537,7 @@ fn compiled_rand_effect_makes_an_input_expression_inapplicable() {
 
 #[test]
 fn input_constant_policy_reports_the_original_row_and_column() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let mut context = context(&functions, &parameters);
     context.constant_policy = novarocks_expression::testkit::constant_validation(1);
@@ -1457,7 +1576,7 @@ mod temporal_context;
 #[test]
 fn standard_arithmetic_selects_the_exact_decimal_declarations() {
     use arrow::array::Decimal128Array;
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
 
@@ -1488,7 +1607,7 @@ fn standard_arithmetic_selects_the_exact_decimal_declarations() {
 fn standard_arithmetic_uses_the_original_real_width_and_selected_rows() {
     use arrow::array::Float32Array;
 
-    let functions = fixture();
+    let functions = installed(&[&Numeric]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -1527,7 +1646,7 @@ fn standard_arithmetic_uses_the_original_real_width_and_selected_rows() {
 
 #[test]
 fn standard_mixed_arithmetic_rounds_decimals_directly_to_the_selected_ieee_width() {
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
 
@@ -1588,7 +1707,7 @@ fn standard_mixed_arithmetic_rounds_decimals_directly_to_the_selected_ieee_width
 fn ordinary_and_null_safe_float_comparisons_preserve_distinct_relations() {
     use arrow::array::{BooleanArray, Float64Array};
 
-    let functions = fixture();
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -1651,7 +1770,7 @@ fn ordinary_and_null_safe_float_comparisons_preserve_distinct_relations() {
 fn integer_array_equality_keeps_nested_nulls_and_compares_mixed_width_elements() {
     use arrow::array::{ListArray, types};
 
-    let functions = fixture();
+    let functions = installed(&[&Value, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let left: ArrayRef = Arc::new(ListArray::from_iter_primitive::<types::Int32Type, _, _>([
@@ -1709,7 +1828,7 @@ fn integer_array_equality_keeps_nested_nulls_and_compares_mixed_width_elements()
 fn strict_and_accepting_positions_preserve_the_actual_first_error() {
     use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
 
-    let functions = fixture();
+    let functions = installed(&[&Numeric, &Text, &Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let columns = [
@@ -1768,7 +1887,7 @@ fn strict_and_accepting_positions_preserve_the_actual_first_error() {
 #[test]
 fn map_concat_ordered_null_short_circuits_only_later_conversions() {
     use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
-    let functions = fixture();
+    let functions = installed(&[&Collection, &Conversion]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     use arrow::{
@@ -1842,7 +1961,7 @@ fn nullif_composite_keeps_original_left_values_and_only_demands_present_rows() {
     use arrow::array::{ListArray, ListBuilder, StringBuilder, types::Int32Type};
     use novarocks_failure_types::kernel_reason::INVALID_CAST_ARGUMENT;
 
-    let functions = fixture();
+    let functions = installed(&[&Value]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let left: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([
@@ -1906,7 +2025,7 @@ fn nested_string_dictionary_is_adapted_at_the_demanded_slot_under_lambda_short_c
     use novarocks_functions::{ScalarInvocationActivation, ScalarInvocationScope, Selection};
     use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 
-    let functions = fixture();
+    let functions = installed(&[&Value, &Collection]);
     let parameters = parameters();
     let context = context(&functions, &parameters);
     let item = Arc::new(Field::new("item", DataType::Utf8View, true));
@@ -2083,7 +2202,7 @@ fn array_concat_mixed_character_layouts() {
             Arc::new(StringViewArray::from(vec!["long first element"])),
         ],
     );
-    let functions = fixture();
+    let functions = installed(&[&Collection, &Conversion]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     let left = "long first element";
@@ -2167,7 +2286,7 @@ fn nested_binary_concat_projects_only_the_offset_leaf() {
         column("b", 2, b.data_type().clone(), false),
     ];
     let data = batch(&columns, vec![a, b]);
-    let functions = fixture();
+    let functions = installed(&[&Collection, &Conversion]);
     let parameters = parameters();
     let ctx = context(&functions, &parameters);
     for (sql, expected) in [("concat(a,b)", [x, y]), ("concat(b,a)", [y, x])] {
@@ -2186,6 +2305,72 @@ fn nested_binary_concat_projects_only_the_offset_leaf() {
         assert_eq!(
             inner.values().to_data(),
             BinaryViewArray::from(expected.to_vec()).to_data()
+        );
+    }
+}
+
+#[test]
+fn collection_lambda_zip_skips_null_left_and_remaps_sparse_right_errors() {
+    use arrow::{array::ListArray, datatypes::Int32Type};
+    let functions = installed(&[&Numeric, &Collection, &Conversion]);
+    let parameters = parameters();
+    let context = context(&functions, &parameters);
+    let a = ListArray::from_iter_primitive::<Int32Type, _, _>([
+        None,
+        Some(vec![Some(1)]),
+        None,
+        Some(vec![]),
+        Some(vec![Some(3)]),
+    ]);
+    let columns = [
+        column("a", 1, a.data_type().clone(), true),
+        column("d", 2, DataType::Int32, false),
+    ];
+    let data = batch(
+        &columns,
+        vec![Arc::new(a), Arc::new(Int32Array::from(vec![0, 1, 0, 0, 2]))],
+    );
+    let typed = compile(
+        "zip_with(a, repeat(2 / d, 1), (x,y) -> x + y + d)",
+        &columns,
+        &context,
+    );
+    let outcome = evaluate(&typed, &data);
+    let [error] = outcome.batch.errors.as_ref() else {
+        panic!(
+            "only the empty array demands a zero divisor: {:?}",
+            outcome.batch.errors
+        )
+    };
+    assert_eq!(error.selected_ordinal(), 3);
+    let output = outcome
+        .batch
+        .values
+        .as_any()
+        .downcast_ref::<ListArray>()
+        .unwrap();
+    assert!(output.is_null(0) && output.is_null(2));
+    for (row, expected) in [(1, 4), (4, 6)] {
+        assert_eq!(
+            output
+                .value(row)
+                .as_any()
+                .downcast_ref::<Int32Array>()
+                .unwrap()
+                .value(0),
+            expected
+        );
+    }
+    for sql in [
+        "zip_with(a, a, x -> x)",
+        "zip_with(a,d,(x,y)->x)",
+        "map_zip_with(a,a,(k,l,r)->l)",
+        "none_match(a,x->x)",
+        "array_first(a,x->unknown_body)",
+    ] {
+        assert!(
+            type_expression_text(sql, &columns, &context, &HarnessControl).is_err(),
+            "{sql}"
         );
     }
 }

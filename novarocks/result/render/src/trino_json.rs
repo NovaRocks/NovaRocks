@@ -208,10 +208,28 @@ impl CellCursor {
                     self.literal(b"\"")?;
                 }
             }
-            N::String | N::Binary | N::BoundedCharacter(_) => {
+            N::String
+            | N::Binary
+            | N::HyperLogLog
+            | N::QDigestBigint
+            | N::QDigestReal
+            | N::QDigestDouble
+            | N::TDigest
+            | N::SetDigest
+            | N::BoundedCharacter(_) => {
+                let binary = matches!(
+                    field.render_type,
+                    N::Binary
+                        | N::HyperLogLog
+                        | N::QDigestBigint
+                        | N::QDigestReal
+                        | N::QDigestDouble
+                        | N::TDigest
+                        | N::SetDigest
+                );
                 let mut stream = Stream::new(
                     Source::array(array, row),
-                    if matches!(field.render_type, N::Binary) {
+                    if binary {
                         Mode::Base64
                     } else if key {
                         Mode::RawUtf8
@@ -219,7 +237,7 @@ impl CellCursor {
                         Mode::Json
                     },
                 );
-                if !matches!(field.render_type, N::Binary) {
+                if !binary {
                     stream.utf8 = Some(Utf8::default());
                 }
                 // VARCHAR declarations constrain typed construction and map-key
@@ -350,6 +368,7 @@ impl CellCursor {
                 bits: 128 | 256, ..
             }
             | N::Uuid
+            | N::Color
             | N::Date
             | N::Time { .. }
             | N::Timestamp { .. } => {
@@ -427,6 +446,14 @@ pub(super) fn scalar(
             )?);
         }
         N::SignedInteger(_) => scalar_atom(array, row, field)?,
+        N::Color => {
+            let raw = down::<Int32Array>(array)?.value(row);
+            let color = novarocks_scalar_types::Color::from_raw(raw).ok_or_else(invalid_value)?;
+            return Ok(match color.system_name() {
+                Some(name) => atom!("\"{name}\""),
+                None => atom!("\"#{raw:06x}\""),
+            });
+        }
         N::Uuid => {
             let bytes = down::<FixedSizeBinaryArray>(array)?.value(row);
             return uuid(bytes.try_into().map_err(|_| error(E::UnsupportedCarrier))?);

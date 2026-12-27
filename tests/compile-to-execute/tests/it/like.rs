@@ -17,6 +17,7 @@
 
 //! Actual original LIKE source FVT and permanent Frame success oracles.
 //! Before preparation these are RED at UnsupportedExpression(Like).
+use crate::programs::programs_with_catalogue_and_original_inlist_source as original_source_programs;
 use arrow::array::{Array, ArrayRef, BooleanArray, StringArray, UInt64Array};
 use arrow::datatypes::{DataType, Field};
 use arrow::record_batch::RecordBatch;
@@ -28,8 +29,9 @@ use novarocks_functions::{
     Selection,
 };
 use novarocks_local_program::ProgramNodeKind;
-use novarocks_sql_testkit::{inspect_like_source, sql_source_with_single_field_and_core_residuals};
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue_and_original_inlist_source as original_source_programs;
+use novarocks_sql_testkit::{
+    inspect_like_source, sql_source_with_single_field_and_core_residuals_in,
+};
 use std::{sync::Arc, time::Duration};
 struct Control;
 impl KernelEvaluationControl for Control {
@@ -50,7 +52,11 @@ fn evaluate(
 ) {
     // Same original SQL's legitimate optimizer variant, not a claim that
     // the default producer emitted this exact residual site.
-    let source = sql_source_with_single_field_and_core_residuals(sql, field);
+    let source = sql_source_with_single_field_and_core_residuals_in(
+        crate::fixtures::product_functions(),
+        sql,
+        field,
+    );
     assert!(inspect_like_source(&source) > 0);
     let functions = novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue();
     // This actual package effects author is deliberately RED before LIKE support.
@@ -258,3 +264,7 @@ fn like_actual_compiler_unescaped_backslash_is_literal() {
         false,
     );
 }
+
+mod required;
+
+mod shared;

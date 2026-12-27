@@ -78,6 +78,19 @@ else: sys.exit(13)
     def commands(self, root):
         return [json.loads(line) for line in (root / 'commands').read_text().splitlines()]
 
+    def test_directory_image_is_an_independent_native_input(self):
+        for arch in ("arm64", "amd64"):
+            platform = f"linux/{arch}"
+            recipe = inputs.load_inputs(ROOT / "versions.json", platform=platform, consumer="image:ldap")
+            self.assertEqual(set(recipe["images"]), {"ldap"})
+            self.assertEqual(recipe["images"]["ldap"]["platform"], platform)
+            with tempfile.TemporaryDirectory() as temporary:
+                root = Path(temporary)
+                with self.fake_docker(root, alias=True):
+                    result = self.builder(root, recipe).image("images", "ldap")
+                self.assertEqual(result["image_id"], "sha256:actual")
+                self.assertEqual([cmd[0] for cmd in self.commands(root)], ["image"])
+
     def test_missing_reference_alias_is_checked_before_tagging(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary)
@@ -203,6 +216,37 @@ else: sys.exit(13)
     def test_owned_check_sigint_settles_custody(self):
         self.check_signal_settles_custody(signal.SIGINT)
 
+    def test_without_spark_prepares_and_publishes_every_other_image(self):
+        for consumer, images in provision._COMPOSE_IMAGES.items():
+            spark = images['SPARK_IMAGE']
+            prepared = []
+            builder = provision.InputBuilder.__new__(provision.InputBuilder)
+            builder.inputs, builder.outputs, builder.store = {'platform': 'p'}, {}, Path('store')
+            builder.image = lambda kind, name: prepared.append((kind, name))
+            builder.python = lambda name: prepared.append(('python_environments', name))
+            builder.prepare(consumer, frozenset({spark}))
+            self.assertEqual(prepared, [root for root in provision.CONSUMER_INPUT_ROOTS[consumer] if root != spark])
+            result = {'python_environments': {'oss-sdk': {'path': '/python'}}}
+            for kind, name in images.values():
+                if (kind, name) != spark:
+                    result.setdefault(kind, {})[name] = {'alias': name}
+            with tempfile.TemporaryDirectory() as temporary:
+                path = Path(temporary) / 'compose.env'
+                provision.write_compose_env(path, result, consumer, frozenset({spark}))
+                self.assertNotIn('SPARK_IMAGE', path.read_text())
+                self.assertIn('REST_MV_IMAGE', path.read_text())
+
+    def test_oss_rest_uses_only_the_v2_adapter_while_spark_also_builds_hadoop_s3a(self):
+        selected = inputs.load_inputs(ROOT / 'versions.json', platform='linux/amd64', consumer='iceberg-rest-oss')
+        for name in ('iceberg-rest-oss', 'rest-mv-oss', 'iceberg-spark-oss'):
+            with self.subTest(name=name):
+                recipe = selected['derived_images'][name]
+                spark = name == 'iceberg-spark-oss'
+                self.assertEqual(recipe['build_args']['SERVICE_KIND'], 'spark' if spark else 'rest')
+                jars = recipe['artifacts']
+                self.assertTrue(any(j.startswith('iceberg-aws-bundle-') for j in jars))
+                self.assertEqual(any(j.startswith('aws-java-sdk-bundle-') for j in jars), spark)
+
     def test_result_file_is_complete_despite_cold_pull_diagnostics(self):
         with tempfile.TemporaryDirectory() as temporary:
             root=Path(temporary);recipe=root/'versions.json';recipe.write_text(json.dumps(self.trino_recipe()))
@@ -236,6 +280,19 @@ else: sys.exit(13)
         self.assertLess(order.index('iceberg-spark'), order.index('iceberg-spark-oss'))
         with self.assertRaisesRegex(inputs.FixtureInputError, 'unsupported fixture input platform'):
             inputs.load_inputs(ROOT / 'versions.json', platform='linux/arm64', consumer='iceberg-rest-oss')
+
+    def test_gateway_and_database_are_one_opt_in_consumer(self):
+        definitions = inputs.read_recommendations(ROOT / 'versions.json')
+        services = {'trino-gateway', 'gateway-postgres'}
+        for platform in ('linux/arm64', 'linux/amd64'):
+            selected = inputs.resolve_inputs(definitions, platform, consumer='trino-gateway')
+            self.assertEqual(set(selected['images']), services)
+            self.assertEqual({v['platform'] for v in selected['images'].values()}, {platform})
+            self.assertFalse(selected['derived_images'])
+            self.assertFalse(selected['artifacts'])
+            for name in ('image:trino', 'iceberg-rest'):
+                regular = inputs.resolve_inputs(definitions, platform, consumer=name)
+                self.assertTrue(services.isdisjoint(regular['images']))
 
     def test_helm_directory_closure_is_limited_to_the_locked_chart_and_image(self):
         definitions = inputs.read_recommendations(ROOT / 'versions.json')
@@ -605,56 +662,6 @@ else: sys.exit(13)
                            if flag == '--find-links']
                 expected = ['example', 'vendor'] if multiple else ['example']
                 self.assertEqual(parents, [str(root / 'artifacts' / name) for name in expected])
-
-    def test_mysql_image_resolver_only_expands_service_and_inspects_local_image(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            root = Path(temporary)
-            owner = root / 'mysql-state-store'
-            owner.mkdir()
-            resolver = ROOT.parent / 'mysql-state-store/resolve-image.sh'
-            copied = owner / resolver.name
-            copied.write_bytes(resolver.read_bytes())
-            copied.chmod(0o755)
-            (owner / 'compose.yml').touch()
-            docker = root / 'docker'
-            docker.write_text(r"""#!/usr/bin/env python3
-import json, os, sys
-from pathlib import Path
-root = Path(os.environ['MYSQL_FIXTURE_TEST_ROOT'])
-args = sys.argv[1:]
-with (root / 'commands').open('a') as log:
-    log.write(json.dumps(args) + '\n')
-if args[0] == 'compose':
-    assert args[1:] == ['--env-file', '/dev/null', '-f', str(root/'mysql-state-store/compose.yml'),
-                        'config', '--images', 'mysql']
-    assert os.environ['NOVA_MYSQL_PROVISIONER_PASSWORD'] == 'placeholder'
-    print('mysql:test@sha256:'+'a'*64)
-elif args[0:3] == ['image', 'inspect', '--format']:
-    assert args[3:] == ['{{.Id}}', 'mysql:test@sha256:'+'a'*64]
-    if (root / 'image-missing').exists():
-        sys.exit(1)
-    print('sha256:'+'b'*64)
-else:
-    sys.exit(99)
-""")
-            docker.chmod(0o755)
-            env = {**os.environ, 'PATH': f"{root}{os.pathsep}{os.environ['PATH']}",
-                   'MYSQL_FIXTURE_TEST_ROOT': str(root), 'NOVA_MYSQL_PROVISIONER_PASSWORD': 'from-caller'}
-            result = root / 'result.json'
-            completed = subprocess.run([str(copied), '--result', str(result)], env=env,
-                                       text=True, capture_output=True, check=True)
-            self.assertEqual(completed.stdout, '')
-            self.assertEqual(inputs.read_json(result),
-                             {'alias': 'mysql:test@sha256:'+'a'*64, 'image_id': 'sha256:'+'b'*64})
-            self.assertFalse((owner / 'runtime').exists())
-            self.assertEqual([row[0] for row in self.commands(root)], ['compose', 'image'])
-            (root / 'image-missing').touch()
-            missing = root / 'missing.json'
-            failed = subprocess.run([str(copied), '--result', str(missing)], env=env,
-                                    text=True, capture_output=True)
-            self.assertNotEqual(failed.returncode, 0)
-            self.assertIn('Unavailable local MySQL image', failed.stderr)
-            self.assertFalse(missing.exists())
 
     def test_build_context_keeps_declared_source_and_artifact_layout(self):
         with tempfile.TemporaryDirectory() as temporary:

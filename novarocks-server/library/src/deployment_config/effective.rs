@@ -196,16 +196,12 @@ impl EffectiveRole {
             })
             .collect();
         effective.missing_default_protections = role
-            .report
-            .properties
-            .iter()
-            .filter_map(|row| {
-                let protection = row.protection.as_ref()?;
-                (protection.status == ProtectionStatus::Unavailable).then(|| {
-                    json!({
-                        "key": row.property, "trino_default": protection.trino_default,
-                        "owner": protection.owner, "recovery": protection.recovery,
-                    })
+            .memory_protections()
+            .filter(|(_, protection)| protection.status == ProtectionStatus::Unavailable)
+            .map(|(key, protection)| {
+                json!({
+                    "key": key, "trino_default": protection.trino_default,
+                    "owner": protection.owner, "recovery": protection.recovery,
                 })
             })
             .collect();
@@ -507,7 +503,7 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
                     if !failure.node.is_empty() {
                         document.node = Some(failure.node.clone());
                     }
-                    if needs_key_removal(failure.kind)
+                    if needs_key_removal(failure)
                         && let Some(key) = failure.source.key.as_deref()
                     {
                         let file = role_relative(&document.etc_dir, &failure.source.path);
@@ -533,22 +529,12 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
                     .filter(|role| failure.source.path.starts_with(&role.etc_dir))
                     .max_by_key(|role| role.etc_dir.components().count())
                     .map_or(Path::new(""), |role| &role.etc_dir);
-                let declaration =
-                    registry.public_declaration(failure.source.key.as_deref().unwrap_or_default());
-                json!({
-                    "role": failure.role.map(role_name), "node": failure.role.map(|_| &failure.node),
-                    "file": role_relative(base, &failure.source.path),
-                    "key": failure.source.key, "line": failure.source.line,
-                    "kind": diagnostic_code(failure.kind), "message": format!("{error:#}"),
-                    "owner": declaration.map_or(SERVER.name, |declaration| declaration.owner.name),
-                    "recovery": declaration.and_then(|declaration| declaration.recovery).map(|recovery| recovery.0)
-                        .or(failure.basis),
-                })
+                failure_report(failure, base, registry, format!("{error:#}"))
             } else {
                 json!({
                     "role": null, "node": null, "file": null, "key": null, "line": null,
                     "kind": "preparation-error", "message": format!("{error:#}"),
-                    "owner": SERVER.name, "recovery": null,
+                    "owner": SERVER.name, "recovery": null, "content": null,
                 })
             };
             (Document::rejected(roles, diagnostic), false)
@@ -558,14 +544,64 @@ pub(crate) fn print_config(args: LaunchArgs) -> Result<bool> {
     Ok(success)
 }
 
-fn needs_key_removal(kind: DiagnosticKind) -> bool {
-    matches!(
-        kind,
-        DiagnosticKind::Unsupported(_)
-            | DiagnosticKind::UnfulfilledProtection
-            | DiagnosticKind::DefunctKey
-            | DiagnosticKind::UnsupportedLegacyConversion
-    )
+fn failure_report(
+    failure: &Diagnostic,
+    base: &Path,
+    registry: &DeclarationRegistry,
+    message: String,
+) -> Value {
+    let declaration =
+        registry.public_declaration(failure.source.key.as_deref().unwrap_or_default());
+    let recovery = failure
+        .content
+        .as_ref()
+        .and_then(|content| {
+            let location = content.location();
+            if location.is_empty() {
+                None
+            } else if content.path.is_some()
+                && matches!(
+                    failure.kind,
+                    DiagnosticKind::Unsupported(Impact::ResourceProtection)
+                )
+            {
+                Some(format!("{location}: {}", content.reason))
+            } else {
+                Some(format!("Correct {location}"))
+            }
+        })
+        .or_else(|| {
+            declaration
+                .and_then(|declaration| declaration.recovery)
+                .map(|recovery| recovery.0)
+                .or(failure.basis)
+                .map(str::to_owned)
+        });
+    json!({
+        "role": failure.role.map(role_name), "node": failure.role.map(|_| &failure.node),
+        "file": role_relative(base, &failure.source.path),
+        "key": failure.source.key, "line": failure.source.line,
+        "kind": diagnostic_code(failure.kind), "message": message,
+        "owner": declaration.map_or(SERVER.name, |declaration| declaration.owner.name),
+        "recovery": recovery,
+        "content": failure.content.as_ref().map(|content| json!({
+            "file": content.file.as_deref().map(|file| role_relative(base, file)),
+            "path": content.path, "line": content.line, "column": content.column,
+            "reason": content.reason,
+        })),
+    })
+}
+
+fn needs_key_removal(failure: &Diagnostic) -> bool {
+    // The key only selects the content. Removing it would not correct the error.
+    failure.content.is_none()
+        && matches!(
+            failure.kind,
+            DiagnosticKind::Unsupported(_)
+                | DiagnosticKind::UnfulfilledProtection
+                | DiagnosticKind::DefunctKey
+                | DiagnosticKind::UnsupportedLegacyConversion
+        )
 }
 
 fn diagnostic_code(kind: DiagnosticKind) -> &'static str {
@@ -593,10 +629,10 @@ fn diagnostic_code(kind: DiagnosticKind) -> &'static str {
         AliasConflict => "alias-conflict",
         UnsupportedLegacyConversion => "unsupported-legacy-conversion",
         Unsupported(_) => "unsupported",
-        InvalidValue => "invalid-value",
+        InvalidValue | InvalidTemplateCandidate(_) => "invalid-value",
         MissingValue => "missing-value",
         UnsupportedPlugin(_) => "unsupported-plugin",
-        ProviderConfiguration => "provider-configuration",
+        ConnectorConfiguration => "connector-configuration",
         UnfulfilledProtection => "unfulfilled-protection",
         MissingDefaultProtection => "missing-default-protection",
     }
@@ -610,7 +646,7 @@ fn required_changes(
     use std::collections::BTreeSet;
     use std::fs;
 
-    use super::declarations::{Domain, KeyKind, retired_role_key};
+    use super::declarations::{Domain, KeyKind};
     use super::{DISCOVERY_URI, DefaultPolicy, Policy, properties, roles_include};
 
     let etc_dir = &slot.etc_dir;
@@ -681,12 +717,7 @@ fn required_changes(
                 Policy::Resource(request) => super::resource::default_host_gap(role, request),
                 _ => None,
             });
-            let replacement = (purpose == FilePurpose::Sidecar)
-                .then(|| retired_role_key(canonical))
-                .flatten();
-            let reason = if replacement.is_some() {
-                Some("Retired deployment role property")
-            } else if gap.is_some() {
+            let reason = if gap.is_some() {
                 Some("Requested memory protection is unavailable for this role")
             } else if inventory.is_some_and(|entry| {
                 entry.kind == KeyKind::Defunct || entry.legacy_setter.is_some()
@@ -715,11 +746,11 @@ fn required_changes(
             };
             if let Some(reason) = reason {
                 changes.push(json!({
-                    "action": if replacement.is_some() { "rename-key" } else { "delete-key" },
+                    "action": "delete-key",
                     "file": file, "catalog": null, "key": spelling,
                     "line": raw.line, "reason": reason,
                     "owner": if gap.is_some() { novarocks_memory::protection::COMPONENT } else { declaration.map_or(SERVER.name, |entry| entry.owner.name) },
-                    "recovery": replacement.or(gap).or_else(|| declaration.and_then(|entry| entry.recovery).map(|recovery| recovery.0)),
+                    "recovery": gap.or_else(|| declaration.and_then(|entry| entry.recovery).map(|recovery| recovery.0)),
                 }));
             }
         }
@@ -787,7 +818,7 @@ fn required_changes(
                 changes.push(json!({
                     "action": "skip-catalog", "file": role_relative(etc_dir, &file), "catalog": name,
                     "key": "novarocks.catalog.skip-catalogs", "line": connector.line,
-                    "reason": "No supported provider is registered for this catalog file",
+                    "reason": "No supported connector is registered for this catalog file",
                     "owner": SERVER.name, "recovery": null,
                 }));
             }
@@ -820,6 +851,27 @@ pub(crate) fn render_support_matrix() -> Result<String> {
             Domain::Catalog => "catalog/*.properties",
             Domain::Log => "log.properties",
         };
+        // A direct public alias binds to the same declaration as its canonical
+        // spelling. A legacy setter may require a different conversion.
+        if matches!(entry.domain, Domain::Node | Domain::Server)
+            && entry.kind == KeyKind::Legacy
+            && entry.legacy_setter.is_none()
+            && let Some(key) = entry.canonical.as_deref()
+            && let Some(declaration) = registry.public_declaration(key)
+            && matches!(declaration.policy, Policy::Supported(_))
+        {
+            rows.insert(
+                (file, &entry.spelling, ""),
+                MatrixRow {
+                    roles: matrix_roles(declaration.roles),
+                    status: policy_status(declaration.policy),
+                    impact: "",
+                    owner: declaration.owner.name,
+                    note: declaration.description,
+                },
+            );
+            continue;
+        }
         let policy = if entry.kind == KeyKind::Defunct || entry.legacy_setter.is_some() {
             (
                 Policy::Unsupported(Impact::Unclassified),
@@ -884,22 +936,6 @@ pub(crate) fn render_support_matrix() -> Result<String> {
                 note: declaration
                     .recovery
                     .map_or(declaration.description, |recovery| recovery.0),
-            },
-        );
-    }
-
-    for &(old, replacement) in super::declarations::RETIRED_ROLE_KEYS {
-        let declaration = registry
-            .declaration(FilePurpose::Sidecar, replacement)
-            .expect("a retired deployment property names its declared replacement");
-        rows.insert(
-            ("novarocks.properties", old, ""),
-            MatrixRow {
-                roles: matrix_roles(declaration.roles),
-                status: "retired (rename explicit key)",
-                impact: "",
-                owner: SERVER.name,
-                note: replacement,
             },
         );
     }
@@ -1047,3 +1083,6 @@ fn policy_impact(policy: super::Policy) -> Option<Impact> {
         _ => None,
     }
 }
+
+#[cfg(test)]
+mod tests;

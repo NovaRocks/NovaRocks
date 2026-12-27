@@ -30,7 +30,7 @@ use std::time::Duration;
 
 use crate::task_execution::domain::DomainVersion;
 use crate::task_execution::identity::TaskIdentity;
-use crate::task_execution::task_convergence::FinalTaskInfoKey;
+use crate::task_execution::task_stop::FinalTaskInfoKey;
 
 /// Largest human-readable detail carried by a failure or rejection.
 pub const SAFE_DETAIL_MAX_BYTES: usize = novarocks_failure_types::DIAGNOSTIC_MAX_BYTES;
@@ -41,8 +41,7 @@ pub const SAFE_FIELD_PATH_MAX_BYTES: usize = 256;
 /// Lifecycle state of one task.
 ///
 /// The state family matches what a pipelined engine actually needs to
-/// distinguish, rather than collapsing to a success flag: a task that has
-/// finished executing but still owes output is `FLUSHING`, and normal
+/// distinguish, rather than collapsing to a success flag: normal
 /// cancellation is a different terminal state from failure and from abort.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum TaskState {
@@ -50,11 +49,9 @@ pub enum TaskState {
     /// work has not started execution. `TaskStatus.installed` distinguishes the
     /// two phases without inventing another terminal family.
     Planned,
-    /// The pipeline is consuming input or running operators.
+    /// The pipeline is consuming input, running operators, or still owes
+    /// output that is not yet produced, consumed, or acknowledged.
     Running,
-    /// Execution input is complete, but output is not yet fully produced,
-    /// consumed, or acknowledged.
-    Flushing,
     /// Execution and this task's fixed output responsibility both completed.
     Finished,
     /// This task is no longer needed and is stopping normally.
@@ -99,7 +96,6 @@ impl TaskState {
         match self {
             Self::Planned => "PLANNED",
             Self::Running => "RUNNING",
-            Self::Flushing => "FLUSHING",
             Self::Finished => "FINISHED",
             Self::Canceling => "CANCELING",
             Self::Canceled => "CANCELED",
@@ -188,7 +184,7 @@ impl SafeDetail {
     }
 
     /// Formats directly into the diagnostic bound, without first allocating
-    /// an unbounded rendering of a provider error or panic payload.
+    /// an unbounded rendering of a connector error or panic payload.
     pub fn truncating_display(value: impl fmt::Display) -> Self {
         Self(novarocks_failure_types::BoundedDetail::truncating_display(value).into_string())
     }
@@ -350,7 +346,7 @@ impl fmt::Display for TaskFailure {
 ///
 /// A closed single-reason enum is deliberate: it is what keeps a real failure
 /// from being dressed up as a success-compatible cancellation. Client
-/// cancellation, query failure, and lease expiry all take the abort path
+/// cancellation, query failure, and abandonment all take the abort path
 /// instead and produce `ABORTED`.
 #[derive(Copy, Clone, Debug, Eq, PartialEq, Ord, PartialOrd, Hash)]
 pub enum CancelReason {
@@ -377,8 +373,8 @@ impl fmt::Display for CancelReason {
 pub enum AbortCause {
     /// The client or the query itself failed, including an explicit kill.
     QueryFailed,
-    /// The query execution lease expired on this backend.
-    LeaseExpired,
+    /// The node execution lost contact with its coordinator.
+    Abandoned,
     /// Another task of the same query failed.
     PeerTaskFailed,
 }
@@ -387,7 +383,7 @@ impl AbortCause {
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::QueryFailed => "QUERY_FAILED",
-            Self::LeaseExpired => "LEASE_EXPIRED",
+            Self::Abandoned => "ABANDONED",
             Self::PeerTaskFailed => "PEER_TASK_FAILED",
         }
     }
@@ -512,9 +508,9 @@ impl DynamicFilterAdvertisement {
 
 /// Output facts of one task.
 ///
-/// `responsibility_complete` is the fact that separates `FLUSHING` from
-/// `FINISHED`: an operator returning end-of-stream is not enough, this task's
-/// output must also have been produced, consumed, or acknowledged.
+/// `FINISHED` requires `responsibility_complete`: an operator returning
+/// end-of-stream is not enough, this task's output must also have been
+/// produced, consumed, or acknowledged.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskOutputFacts {
     responsibility_complete: bool,
@@ -558,10 +554,8 @@ impl TaskOutputFacts {
 /// means zero.
 #[derive(Copy, Clone, Debug, Default, Eq, PartialEq)]
 pub struct TaskResourceFacts {
-    queued_splits: Option<u64>,
     running_drivers: Option<u32>,
     memory_reservation_bytes: Option<u64>,
-    cpu_time: Option<Duration>,
     peak_memory_reservation_bytes: Option<u64>,
     cumulative_user_memory_byte_millis: Option<CumulativeUserMemory>,
 }
@@ -586,18 +580,11 @@ impl std::error::Error for InvalidCumulativeUserMemory {}
 impl TaskResourceFacts {
     pub const fn empty() -> Self {
         Self {
-            queued_splits: None,
             running_drivers: None,
             memory_reservation_bytes: None,
-            cpu_time: None,
             peak_memory_reservation_bytes: None,
             cumulative_user_memory_byte_millis: None,
         }
-    }
-
-    pub const fn with_queued_splits(mut self, value: u64) -> Self {
-        self.queued_splits = Some(value);
-        self
     }
 
     pub const fn with_running_drivers(mut self, value: u32) -> Self {
@@ -607,11 +594,6 @@ impl TaskResourceFacts {
 
     pub const fn with_memory_reservation_bytes(mut self, value: u64) -> Self {
         self.memory_reservation_bytes = Some(value);
-        self
-    }
-
-    pub const fn with_cpu_time(mut self, value: Duration) -> Self {
-        self.cpu_time = Some(value);
         self
     }
 
@@ -639,14 +621,8 @@ impl TaskResourceFacts {
     }
 
     pub const fn with_non_memory_report(mut self, sample: Self) -> Self {
-        self.queued_splits = sample.queued_splits;
         self.running_drivers = sample.running_drivers;
-        self.cpu_time = sample.cpu_time;
         self
-    }
-
-    pub const fn queued_splits(self) -> Option<u64> {
-        self.queued_splits
     }
 
     pub const fn running_drivers(self) -> Option<u32> {
@@ -655,10 +631,6 @@ impl TaskResourceFacts {
 
     pub const fn memory_reservation_bytes(self) -> Option<u64> {
         self.memory_reservation_bytes
-    }
-
-    pub const fn cpu_time(self) -> Option<Duration> {
-        self.cpu_time
     }
 
     pub const fn peak_memory_reservation_bytes(self) -> Option<u64> {
@@ -772,6 +744,8 @@ pub struct TaskExecutionCounters {
     pub physical_input_bytes: Option<u64>,
     pub internal_network_input_bytes: Option<u64>,
     pub physical_written_bytes: Option<u64>,
+    /// Cumulative thread CPU consumed by this task's execution.
+    pub cpu_time_nanos: Option<u64>,
 }
 
 impl TaskExecutionCounters {
@@ -786,9 +760,27 @@ impl TaskExecutionCounters {
             physical_input_bytes: Some(0),
             internal_network_input_bytes: Some(0),
             physical_written_bytes: Some(0),
+            cpu_time_nanos: Some(0),
         }
     }
 }
+
+/// The Task status reply reserves one progress entry per installed scan.
+/// Worker preparation checks the actual scan set before opening split queues.
+pub const MAX_SPLIT_PROGRESS_NODES: usize = 4_096;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct SplitProgress {
+    pub plan_node_id: crate::PlanNodeId,
+    pub received_through: Option<u64>,
+    pub dequeued_through: Option<u64>,
+    pub queued_items: u64,
+    pub queued_bytes: u64,
+    pub window_bytes: u64,
+    pub closed: bool,
+}
+
+pub type SplitProgressSnapshot = std::sync::Arc<[SplitProgress]>;
 
 /// One immutable, complete status snapshot.
 ///
@@ -805,6 +797,7 @@ pub struct TaskStatus {
     dynamic_filters: Option<DynamicFilterAdvertisement>,
     output: TaskOutputFacts,
     resources: TaskResourceFacts,
+    split_progress: SplitProgressSnapshot,
     writer: Option<TaskWriterFacts>,
     execution_counters: Option<TaskExecutionCounters>,
 }
@@ -821,6 +814,7 @@ impl TaskStatus {
             dynamic_filters: None,
             output: TaskOutputFacts::default(),
             resources: TaskResourceFacts::empty(),
+            split_progress: Default::default(),
             writer: None,
             execution_counters: None,
         }
@@ -861,12 +855,7 @@ impl TaskStatus {
         {
             return Err(TaskStatusError::InstalledPreparationFailure);
         }
-        if !installed
-            && matches!(
-                state,
-                TaskState::Running | TaskState::Flushing | TaskState::Finished
-            )
-        {
+        if !installed && matches!(state, TaskState::Running | TaskState::Finished) {
             return Err(TaskStatusError::UninstalledExecutionState(state));
         }
         match (state, &termination) {
@@ -887,8 +876,7 @@ impl TaskStatus {
                 | TaskState::Failed,
                 None,
             ) => return Err(TaskStatusError::MissingTerminationDetail(state)),
-            (TaskState::Planned | TaskState::Running | TaskState::Flushing, Some(_))
-            | (TaskState::Finished, Some(_)) => {
+            (TaskState::Planned | TaskState::Running, Some(_)) | (TaskState::Finished, Some(_)) => {
                 return Err(TaskStatusError::UnexpectedTerminationDetail(state));
             }
             (_, Some(detail)) => {
@@ -897,7 +885,7 @@ impl TaskStatus {
                     detail: detail.clone(),
                 });
             }
-            (TaskState::Planned | TaskState::Running | TaskState::Flushing, None) => {}
+            (TaskState::Planned | TaskState::Running, None) => {}
         }
         Ok(Self {
             identity,
@@ -908,6 +896,7 @@ impl TaskStatus {
             dynamic_filters: None,
             output,
             resources: TaskResourceFacts::empty(),
+            split_progress: Default::default(),
             writer: None,
             execution_counters: None,
         })
@@ -921,6 +910,15 @@ impl TaskStatus {
     pub const fn with_installed(mut self) -> Self {
         self.installed = true;
         self
+    }
+
+    pub fn with_split_progress(mut self, progress: SplitProgressSnapshot) -> Self {
+        self.split_progress = progress;
+        self
+    }
+
+    pub fn split_progress(&self) -> &SplitProgressSnapshot {
+        &self.split_progress
     }
 
     pub const fn with_resources(mut self, value: TaskResourceFacts) -> Self {
@@ -1023,7 +1021,7 @@ impl OperatorCounter {
 
 /// Largest number of named counters one operator entry may carry.
 ///
-/// The three projected row and time counters are separate fields and do not
+/// The projected row, time and memory observations are separate fields and do not
 /// count against this. The bound exists because a profile subtree's counter
 /// set is open: an operator that grows a new counter must not be able to grow
 /// this channel without a decision.
@@ -1031,12 +1029,13 @@ pub const OPERATOR_COUNTER_BUDGET: usize = 64;
 
 /// Bounded operator statistics of one final task info entry.
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct OperatorStatistics {
+pub struct OperatorStats {
     plan_node_id: i32,
     operator: SafeDetail,
     input_rows: Option<u64>,
     output_rows: Option<u64>,
     wall_time: Option<Duration>,
+    peak_memory_bytes: Option<u64>,
     /// Every other counter this operator's own profile subtree carried, up to
     /// `OPERATOR_COUNTER_BUDGET`.
     ///
@@ -1054,7 +1053,7 @@ pub struct OperatorStatistics {
     counters_truncated: bool,
 }
 
-impl OperatorStatistics {
+impl OperatorStats {
     pub const fn new(plan_node_id: i32, operator: SafeDetail) -> Self {
         Self {
             plan_node_id,
@@ -1062,6 +1061,7 @@ impl OperatorStatistics {
             input_rows: None,
             output_rows: None,
             wall_time: None,
+            peak_memory_bytes: None,
             counters: Vec::new(),
             counters_truncated: false,
         }
@@ -1128,6 +1128,17 @@ impl OperatorStatistics {
         self.wall_time
     }
 
+    /// Largest reported instance peak for this operator within the Task.
+    /// A measured zero is distinct from a missing sample.
+    pub const fn peak_memory_bytes(&self) -> Option<u64> {
+        self.peak_memory_bytes
+    }
+
+    pub const fn with_peak_memory_bytes(mut self, value: u64) -> Self {
+        self.peak_memory_bytes = Some(value);
+        self
+    }
+
     /// Marks the counter set as cut by the producer's own budget.
     ///
     /// Separate from `with_counters` because the decoder carries the
@@ -1179,26 +1190,26 @@ impl std::error::Error for FinalTaskInfoError {}
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct FinalTaskInfo {
     key: FinalTaskInfoKey,
-    operator_statistics: Vec<OperatorStatistics>,
-    operator_statistics_truncated: bool,
+    operator_stats: Vec<OperatorStats>,
+    operator_stats_truncated: bool,
 }
 
 impl FinalTaskInfo {
     pub fn try_new(
         key: FinalTaskInfoKey,
-        operator_statistics: Vec<OperatorStatistics>,
-        operator_statistics_truncated: bool,
+        operator_stats: Vec<OperatorStats>,
+        operator_stats_truncated: bool,
     ) -> Result<Self, FinalTaskInfoError> {
-        if operator_statistics.len() > FINAL_TASK_INFO_MAX_OPERATORS {
+        if operator_stats.len() > FINAL_TASK_INFO_MAX_OPERATORS {
             return Err(FinalTaskInfoError::OperatorBudgetExceeded {
                 limit: FINAL_TASK_INFO_MAX_OPERATORS,
-                actual: operator_statistics.len(),
+                actual: operator_stats.len(),
             });
         }
         Ok(Self {
             key,
-            operator_statistics,
-            operator_statistics_truncated,
+            operator_stats,
+            operator_stats_truncated,
         })
     }
 
@@ -1206,25 +1217,24 @@ impl FinalTaskInfo {
         self.key
     }
 
-    pub fn operator_statistics(&self) -> &[OperatorStatistics] {
-        &self.operator_statistics
+    pub fn operator_stats(&self) -> &[OperatorStats] {
+        &self.operator_stats
     }
 
     /// Whether operator statistics were dropped to stay inside the bound.
     ///
     /// Truncation is reported explicitly rather than silently, so a missing
     /// operator is never mistaken for an operator that did no work.
-    pub const fn operator_statistics_truncated(&self) -> bool {
-        self.operator_statistics_truncated
+    pub const fn operator_stats_truncated(&self) -> bool {
+        self.operator_stats_truncated
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::{
-        OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStatistics, SAFE_DETAIL_MAX_BYTES,
-        SafeDetail, SafeFieldPath, TaskOutputFacts, TaskState, TaskStatus, TaskStatusError,
-        TaskStatusVersion,
+        OPERATOR_COUNTER_BUDGET, OperatorCounter, OperatorStats, SAFE_DETAIL_MAX_BYTES, SafeDetail,
+        SafeFieldPath, TaskOutputFacts, TaskState, TaskStatus, TaskStatusError, TaskStatusVersion,
     };
     use crate::{AttemptId, QueryExecutionId, QueryId, StageId, TaskId};
     use crate::{
@@ -1247,7 +1257,7 @@ mod tests {
         assert!(TaskState::Failed.is_failure());
         assert!(TaskState::Canceled.is_cancellation());
         assert!(TaskState::Aborted.is_abort());
-        assert!(!TaskState::Flushing.is_terminal());
+        assert!(!TaskState::Running.is_terminal());
     }
 
     #[test]
@@ -1382,8 +1392,10 @@ mod tests {
             );
             assert!(counters.capacity() > OPERATOR_COUNTER_BUDGET);
 
-            let statistics = OperatorStatistics::new(7, SafeDetail::new("scan").unwrap())
+            let statistics = OperatorStats::new(7, SafeDetail::new("scan").unwrap())
+                .with_peak_memory_bytes(u64::MAX)
                 .with_counters(counters);
+            assert_eq!(statistics.peak_memory_bytes(), Some(u64::MAX));
 
             assert_eq!(
                 statistics.counters().len(),

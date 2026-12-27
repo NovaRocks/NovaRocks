@@ -68,7 +68,7 @@ pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         query_max_run_time_ms: src.query_max_run_time_ms,
         enable_profile: src.enable_profile,
         pipeline_dop: src.pipeline_dop.unwrap_or_default(),
-        node_query_memory_limit_bytes: src.node_query_memory_limit_bytes,
+        query_memory_limit_per_node_bytes: src.query_memory_limit_per_node_bytes,
         runtime_filter_scan_wait_time_ms: src.runtime_filter_scan_wait_time_ms,
         runtime_filter_wait_timeout_ms: src.runtime_filter_wait_timeout_ms,
 
@@ -81,7 +81,6 @@ pub(crate) fn encode_query_options(src: &QueryOptions) -> wire::QueryOptions {
         datacache_priority: src.cache.datacache_priority.unwrap_or_default(),
         datacache_ttl_seconds: src.cache.datacache_ttl_seconds.unwrap_or_default(),
         datacache_sharing_work_period: src.cache.datacache_sharing_work_period.unwrap_or_default(),
-        query_delivery_timeout: src.query_delivery_timeout.unwrap_or_default(),
         runtime_profile_report_interval: src.runtime_profile_report_interval.unwrap_or_default(),
         enable_join_runtime_bitset_filter: src.enable_join_runtime_bitset_filter,
         global_runtime_filter_build_max_size: src

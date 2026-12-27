@@ -17,71 +17,71 @@
 
 -- @order_sensitive=true
 -- @sequential=true
--- Spark establishes field IDs and evolves the target schema. The registered
--- copy, old v2 file, and legacy v3 file are read by the same native reader.
+-- NovaRocks writes the original file and the REST catalog evolves the nested schema.
+-- The registered copy and the original file are read by the same native reader.
 
 -- query 1
--- @result_contains=RWM17C_NESTED_SOURCE_READY
-shell: set -eu
-workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-receipt_dir="$workspace/tests/sql/.runtime/iceberg-add-files/${uuid0}"
-mkdir -p "$receipt_dir"
-scala="$receipt_dir/prepareNested.scala"
-cat "$workspace/tests/sql/fixtures/iceberg-add-files/fixture.scala" > "$scala"
-cat >> "$scala" <<'SCALA'
-try {
-  IcebergAddFilesFixture.prepareNested(org.apache.spark.sql.SparkSession.active,
-    "${case_db}", "${uuid0}", "${iceberg_test_warehouse}/rwm17c-nested-${uuid0}")
-} catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
-SCALA
-if ! "$workspace/docker/iceberg-rest/spark-shell.sh" "$scala" > "$receipt_dir/prepareNested.log" 2>&1; then
-  tail -80 "$receipt_dir/prepareNested.log" >&2
-  exit 1
-fi
-if ! tr '\r' '\n' < "$receipt_dir/prepareNested.log" | grep -x 'RWM17C_NESTED_SOURCE_READY'; then
-  tail -80 "$receipt_dir/prepareNested.log" >&2
-  exit 1
-fi
+-- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_old_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0} (id BIGINT, details ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)) WITH (format_version = 2);
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_add_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2);
+INSERT INTO ice_rest_add_files.${case_db}.rwm17c_old_${uuid0} VALUES
+  ROW(1, CAST(ROW(17, 'alpha', 'a') AS ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR))),
+  ROW(2, CAST(ROW(22, 'beta', 'b') AS ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)));
+INSERT INTO ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0} VALUES
+  ROW(1, CAST(ROW(17, 'alpha', 'a') AS ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR))),
+  ROW(2, CAST(ROW(22, 'beta', 'b') AS ROW(flag INTEGER, note VARCHAR, obsolete VARCHAR)));
 
 -- query 2
+-- @result_contains=OBJECTS_READY
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+fixtures="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures"
+root='${iceberg_test_warehouse}/rwm17c-nested-${uuid0}'
+table() { target="rwm17c_$1_${uuid0}"; shift; python3 "$fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' "$target" "$@"; }
+store() { python3 "$fixtures/object_store.py" "$@"; }
+store copy "$(table old location)/data/" "$root/registered.parquet" "$root/required-add.parquet"
+store put --base64 "$fixtures/iceberg-add-files/mixed-field-id.parquet.b64" "$root/mixed-add.parquet"
+for name in old registered; do
+  table "$name" move-first details.note
+  table "$name" drop-column details.obsolete
+  table "$name" add-column details.fresh string
+done
+for name in required_add required_read; do
+  table "$name" add-column details.required_child string!
+done
+
+-- query 3
 SELECT id, details
 FROM ice_rest_add_files.${case_db}.rwm17c_old_${uuid0}
 ORDER BY id;
 
--- query 3
+-- query 4
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/registered.parquet', format => 'PARQUET');
 
--- query 4
+-- query 5
 SELECT id, details
 FROM ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0}
 ORDER BY id;
 
--- query 5
+-- query 6
 -- @expect_trino_error=CONSTRAINT_VIOLATION,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/required-add.parquet', format => 'PARQUET');
 
--- query 6
+-- query 7
 -- @expect_trino_error=GENERIC_USER_ERROR,USER_ERROR
 SELECT details FROM ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0};
 
--- query 7
+-- query 8
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_add_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-nested-${uuid0}/mixed-add.parquet', format => 'PARQUET');
 
--- query 8
--- @expect_trino_error=GENERIC_USER_ERROR,USER_ERROR
-SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_mixed_read_${uuid0};
-
 -- query 9
-SELECT id, details, items, codes
-FROM ice_rest_add_files.${case_db}.rwm17c_v3_default_${uuid0}
-ORDER BY id;
-
--- query 10
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_old_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_registered_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_required_add_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_required_read_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_add_${uuid0};
-DROP TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_read_${uuid0};
-DROP TABLE ice_rest_add_files.${case_db}.rwm17c_v3_default_${uuid0};

@@ -27,11 +27,13 @@ CREATE TABLE ${case_db}.residual_mad_a (k INT, payload INT);
 CREATE TABLE ${case_db}.residual_mad_b (k INT, payload INT);
 CREATE TABLE ${case_db}.residual_mad_c (k INT, payload INT);
 
-SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateJoin,JoinReorder,JoinCommutativity';
+SET SESSION join_reordering_strategy = 'NONE';
+SET SESSION novarocks_disable_optimizer_rules = 'PushDownPredicateJoin,JoinCommutativity';
 
 -- @skip_result_check=true
 -- @result_contains=INNER, eq: [k = b.k]
--- @result_contains=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [k = c.k]
 -- @result_contains=predicates: k = 7 AND k IS NOT NULL
 -- Positive control: a.k=b.k=c.k and a.k=7 imply both derived predicates
 -- while JoinPredicateMoveAround is enabled. The disabled control below
@@ -44,11 +46,12 @@ FROM (SELECT k, payload FROM ${case_db}.residual_mad_a WHERE k = 7) a
 JOIN ${case_db}.residual_mad_b b ON a.k = b.k
 JOIN ${case_db}.residual_mad_c c ON b.k = c.k;
 
-SET SESSION novarocks_disable_optimizer_rules = 'JoinPredicateMoveAround,PushDownPredicateJoin,JoinReorder,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinPredicateMoveAround,PushDownPredicateJoin,JoinCommutativity';
 
 -- @skip_result_check=true
 -- @result_contains=INNER, eq: [k = b.k]
--- @result_contains=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [b.k = c.k]
+-- @result_contains_any=INNER, eq: [k = c.k]
 -- @result_contains=predicates: k = 7 AND k IS NOT NULL
 -- @result_not_contains=CAST(b.k AS Int64) = 7
 -- @result_not_contains=7 = b.k

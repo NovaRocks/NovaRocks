@@ -36,7 +36,7 @@ use novarocks_proto::physical_package_v2 as wire;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase};
 type Error = ChangeEventNodeCodecError;
 
-/// Sole v2 mapping. Effects describe SQL row mutation, not provider routing.
+/// Sole v2 mapping. Effects describe SQL row mutation, not connector routing.
 pub(crate) fn encode_mutation_effect(effect: ConnectorRowMutationEffect) -> i32 {
     match effect {
         ConnectorRowMutationEffect::Delete => wire::RowMutationEffect::Delete as i32,

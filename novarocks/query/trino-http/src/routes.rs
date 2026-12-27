@@ -16,7 +16,9 @@
 // under the License.
 
 use crate::{
-    body, query_detail,
+    body,
+    delivery::{GetError, InterruptResultRequest, ResultRequest},
+    query_detail,
     registry::TrinoQueryRegistry,
     request::{ParsedStatementRequest, QueryTextLimit, StatementBody},
 };
@@ -137,6 +139,7 @@ async fn submit(
     Extension(base): Extension<PublicOrigin>,
     denied: Option<Extension<ImpersonationDenied>>,
     admitted: Option<Extension<RequestIdentity>>,
+    policy: Option<Extension<Arc<dyn novarocks_access_control::SystemAccessControl>>>,
     headers: HeaderMap,
     body: Body,
 ) -> Response {
@@ -149,9 +152,13 @@ async fn submit(
     let Some(Extension(user)) = admitted else {
         return StatusCode::UNAUTHORIZED.into_response();
     };
+    let Some(Extension(policy)) = policy else {
+        return StatusCode::SERVICE_UNAVAILABLE.into_response();
+    };
     let method = match user.method {
         Method::Insecure => AuthenticationMethod::Insecure,
         Method::Password => AuthenticationMethod::Password,
+        Method::Jwt => AuthenticationMethod::Jwt,
         Method::FixedManagement => return StatusCode::FORBIDDEN.into_response(),
     };
     let Ok(effective) = novarocks_connector_types::ConnectorIdentity::new(user.user, user.groups)
@@ -171,16 +178,23 @@ async fn submit(
         Ok(body) => body,
         Err(error) => return error.into_response(),
     };
-    let request =
-        match ParsedStatementRequest::parse_with_identity(&headers, body, identity, state.limit) {
-            Ok(request) => request,
-            Err(error) => return (error.status, error.message).into_response(),
-        };
+    let request = match ParsedStatementRequest::parse_with_identity(
+        &headers,
+        body,
+        Some(Arc::clone(&identity.mapped_user)),
+        identity,
+        policy,
+        state.limit,
+    ) {
+        Ok(request) => request,
+        Err(error) => return (error.status, error.message).into_response(),
+    };
     let page = registry.register(request, base.base);
     body::response(page, Arc::new(Notify::new()))
 }
 async fn next(
     State(registry): State<Arc<TrinoQueryRegistry>>,
+    marker: Option<Extension<ResultRequest>>,
     Path((id, slug, token)): Path<(String, String, String)>,
 ) -> Response {
     let Ok(token) = token.parse::<u64>() else {
@@ -189,33 +203,60 @@ async fn next(
     let Some(entry) = registry.lookup(&id, &slug, token) else {
         return StatusCode::NOT_FOUND.into_response();
     };
-    match registry.get(&entry, token).await {
-        Ok(page) => body::response(page, Arc::clone(&entry.progress)),
-        Err(status) => status.into_response(),
+    match registry
+        .get_response(
+            &entry,
+            token,
+            marker.as_ref().map(|request| &request.0),
+            |page| body::response(page, Arc::clone(&entry.progress)),
+        )
+        .await
+    {
+        Ok(response) => response,
+        Err(GetError::Status(status)) => status.into_response(),
+        Err(GetError::Interrupt) => {
+            let mut response = Response::new(Body::empty());
+            response.extensions_mut().insert(InterruptResultRequest);
+            response
+        }
     }
 }
+
+type AccessPolicy = Arc<dyn novarocks_access_control::SystemAccessControl>;
 
 async fn query(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path(id): Path<String>,
     RawQuery(query): RawQuery,
     Extension(identity): Extension<RequestIdentity>,
+    Extension(policy): Extension<AccessPolicy>,
 ) -> Response {
     let pruned = match query.as_deref() {
         None | Some("" | "pruned=false") => false,
         Some("pruned=true") => true,
         Some(_) => return StatusCode::BAD_REQUEST.into_response(),
     };
-    query_detail::response(registry.control(), &identity.user, &id, pruned)
+    let Ok(subject) = novarocks_access_control::AccessSubject::new(identity.user, identity.groups)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let access = novarocks_access_control::StatementAccess { subject, policy };
+    query_detail::response(registry.control(), &access, &id, pruned).await
 }
 
 async fn manage_query(
     State(registry): State<Arc<TrinoQueryRegistry>>,
     Path(id): Path<String>,
     Extension(identity): Extension<RequestIdentity>,
+    Extension(policy): Extension<AccessPolicy>,
     request: axum::extract::Request,
 ) -> Response {
-    let user = Arc::<str>::from(identity.user);
+    let Ok(subject) = novarocks_access_control::AccessSubject::new(identity.user, identity.groups)
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let user = Arc::clone(subject.user());
+    let access = novarocks_access_control::StatementAccess { subject, policy };
     let delete = request.method() == axum::http::Method::DELETE;
     let action = if delete {
         ManagementCancellationRequest::Cancel { user }
@@ -229,8 +270,13 @@ async fn manage_query(
     };
     match registry
         .control()
-        .request_query_cancellation(&id, action, ClientQueryTime::now())
-    {
+        .authorize_query_cancellation(&access, &id, action, ClientQueryTime::now())
+        .await
+        .and_then(|checked| {
+            registry
+                .control()
+                .cancel_authorized_query(checked, ClientQueryTime::now())
+        }) {
         Ok(_) | Err(KillClientQueryError::NotRunning | KillClientQueryError::NotFound)
             if delete =>
         {
@@ -239,6 +285,7 @@ async fn manage_query(
         Ok(_) => StatusCode::ACCEPTED,
         Err(KillClientQueryError::NotRunning) => StatusCode::CONFLICT,
         Err(KillClientQueryError::NotFound) => StatusCode::GONE,
+        Err(KillClientQueryError::Authorization(_)) => StatusCode::SERVICE_UNAVAILABLE,
         Err(KillClientQueryError::PermissionDenied) => StatusCode::FORBIDDEN,
         Err(KillClientQueryError::InvalidId) => StatusCode::BAD_REQUEST,
         Err(KillClientQueryError::UnknownRequester | KillClientQueryError::Work(_)) => {

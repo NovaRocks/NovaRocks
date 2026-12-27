@@ -404,7 +404,11 @@ fn stitch(
     let (keys, values) = union_output.split_at(count);
     let mut reductions = Vec::new();
     for (index, field) in values.iter().enumerate() {
-        let operation = if index < 2 { "count" } else { "min" };
+        let operation = if index < 2 {
+            MvReduction::Count
+        } else {
+            MvReduction::Min
+        };
         reductions.push(bound_aggregate(author, operation, &[column(field)])?);
     }
     let reduced = reductions

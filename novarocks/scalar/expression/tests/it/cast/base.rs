@@ -36,6 +36,7 @@ fn truthful_nonnullable_widening_and_try_narrowing_have_different_null_contracts
     ];
     for target in [DataType::Int64, DataType::Float32, DataType::Float64] {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(DataType::Int64, false),
             FunctionValueType::new(target.clone(), false),
             Source::Column,
@@ -93,6 +94,7 @@ fn truthful_nonnullable_widening_and_try_narrowing_have_different_null_contracts
     }
     // An out-of-range explicit cast raises an error, while TRY_CAST can return NULL.
     let error = match cast_fixture_in_mode(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, false),
         FunctionValueType::new(DataType::Int8, false),
         Source::Column,
@@ -119,6 +121,7 @@ fn signed_store_assignment_reports_overflow_and_keeps_source_null() {
     use novarocks_functions::DataFailureReason;
 
     let program = compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, true),
         FunctionValueType::new(DataType::Int32, true),
         Source::Column,
@@ -160,6 +163,7 @@ fn cast_joins_real_required_child_errors_and_guarded_control_never_turns_them_in
         Wrap::Or,
     ] {
         let program = compiled_cast(
+            crate::catalogue::numeric(),
             FunctionValueType::new(DataType::Int64, true),
             FunctionValueType::new(DataType::Int8, true),
             Source::Add,
@@ -238,6 +242,7 @@ fn cast_joins_real_required_child_errors_and_guarded_control_never_turns_them_in
 #[test]
 fn cast_runtime_all_original_failure_categories_stop_at_exact_callback_and_latch_without_replay() {
     let program = compiled_cast(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, true),
         FunctionValueType::new(DataType::Int8, true),
         Source::Column,

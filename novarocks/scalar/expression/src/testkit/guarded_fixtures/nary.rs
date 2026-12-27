@@ -29,16 +29,6 @@ use novarocks_functions::{FunctionArgument, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{ControlShape, EvaluationDemand, FunctionValueType};
 use std::{collections::BTreeMap, sync::Arc};
 
-fn functions() -> PureEngineFunctionCatalog {
-    functions_with_if(false)
-}
-fn functions_with_if(include_if: bool) -> PureEngineFunctionCatalog {
-    if include_if {
-        novarocks_builtin_functions::testkit::scalar_subset(&["rand", "if"])
-    } else {
-        novarocks_builtin_functions::testkit::rng_subset()
-    }
-}
 #[derive(Clone, Copy)]
 pub enum Connective {
     And,
@@ -83,7 +73,12 @@ fn source_columns(
     (port, operands)
 }
 
-pub fn program(op: Connective, mode: Use, width: usize) -> Fixture {
+pub fn program(
+    functions: PureEngineFunctionCatalog,
+    op: Connective,
+    mode: Use,
+    width: usize,
+) -> Fixture {
     let mut source_pools = ConstantPools::empty();
     let mut builder = unit_draft();
     let (port, operands) = source_columns(&mut builder, &mut source_pools);
@@ -109,12 +104,15 @@ pub fn program(op: Connective, mode: Use, width: usize) -> Fixture {
             RootScope::Port(0),
         )
         .unwrap();
-    let unit = compile_project_unit(builder, port, &functions(), &BTreeMap::new(), source_pools);
+    let unit = compile_project_unit(builder, port, &functions, &BTreeMap::new(), source_pools);
     assert!(unit.calls().is_empty());
     Fixture { unit, root }
 }
 
-pub fn filter_roots(width: usize) -> (Arc<CompiledExprSet>, Vec<RootOrdinal>) {
+pub fn filter_roots(
+    functions: PureEngineFunctionCatalog,
+    width: usize,
+) -> (Arc<CompiledExprSet>, Vec<RootOrdinal>) {
     let mut source_pools = ConstantPools::empty();
     let mut builder = unit_draft();
     let (port, operands) = source_columns(&mut builder, &mut source_pools);
@@ -130,13 +128,13 @@ pub fn filter_roots(width: usize) -> (Arc<CompiledExprSet>, Vec<RootOrdinal>) {
                 .unwrap()
         })
         .collect();
-    let unit = compile_project_unit(builder, port, &functions(), &BTreeMap::new(), source_pools);
+    let unit = compile_project_unit(builder, port, &functions, &BTreeMap::new(), source_pools);
     (unit, roots)
 }
 
-pub fn shared_if_operand_program() -> Fixture {
+pub fn shared_if_operand_program(functions: PureEngineFunctionCatalog) -> Fixture {
     let mut source_pools = ConstantPools::empty();
-    let functions = functions_with_if(true);
+
     let boolean = FunctionValueType::new(DataType::Boolean, true);
     let arguments = [
         FunctionArgument::Value {

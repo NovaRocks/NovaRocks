@@ -142,3 +142,6 @@ primary = "row-type"
 
 [case_functions.variant_native]
 primary = "variant"
+
+[case_functions.trc11_legacy_json_exchange]
+primary = "json"

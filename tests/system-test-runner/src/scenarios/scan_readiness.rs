@@ -15,9 +15,9 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Acceptance for connector scans their pipeline driver polls.
+//! Acceptance for connector scans their driver polls.
 //!
-//! A typed scan's CPU work runs on the driver that polls its page stream;
+//! A connector scan's CPU work runs on the driver that polls its page stream;
 //! while the stream waits on an object read it returns `Pending`, and the
 //! driver's worker is free for other work (ADR-0159). On a real 1FE+3BE
 //! deployment:
@@ -36,10 +36,9 @@
 //!   scan's close stops and observes its reads instead of waiting for their
 //!   bytes.
 //!
-//! Placement is structural, not incidental: every data scan has one task on
-//! every backend, and a single split goes to the backend that sorts first by
-//! endpoint, so two one-split tables share a backend. The split-assignment
-//! marker names the backend each split actually reached.
+//! Placement is structural, not incidental: only one backend installs the
+//! catalogs, so every data scan runs there. The split-assignment marker names
+//! the backend each split actually reached.
 //!
 //! The scenarios read Iceberg tables they create through this worktree's REST
 //! catalog and object store, and Paimon tables from the READY fixture named by
@@ -163,25 +162,29 @@ fn launch_config(root: &Path, catalogs: &Mutex<Option<Catalogs>>) -> Result<Scen
             .insert(variable.into(), value.clone());
         launch.child_environment.be.insert(variable.into(), value);
     }
-    // With the caches off, the proxy observes every object read even after
+    // With the file cache off, the proxy observes every object read even after
     // another catalog reads the same file.
     for (key, value) in [
         (
             "novarocks.runtime.pipeline-exec-thread-pool-thread-num",
             "1",
         ),
-        ("novarocks.runtime.cache.page-cache-enable", "false"),
-        ("novarocks.runtime.cache.parquet-meta-cache-enable", "false"),
-        ("novarocks.runtime.cache.parquet-page-cache-enable", "false"),
+        ("novarocks.runtime.cache.page-cache-capacity", "0"),
     ] {
         launch
             .config_overlay
             .set(RoleTarget::AllBe, RoleFile::Sidecar, key, value);
     }
-    for (target, role) in [(RoleTarget::Fe, "fe"), (RoleTarget::AllBe, "be")] {
+    // Every scan runs on BE[0], the only worker that installs these catalogs.
+    for (target, role, installed) in [
+        (RoleTarget::Fe, "fe", definitions.as_slice()),
+        (RoleTarget::Be(0), "be-0", definitions.as_slice()),
+        (RoleTarget::Be(1), "be-1", &[]),
+        (RoleTarget::Be(2), "be-2", &[]),
+    ] {
         PreparedRoleCatalogDirectory::prepare(
             &root.join(format!("scan-catalogs-{role}")),
-            &definitions,
+            installed,
         )?
         .apply_to_overlay(&mut launch.config_overlay, target);
     }
@@ -1090,9 +1093,11 @@ fn run_cancel_case(
     let baseline = resource_baseline(context)?;
     let hold = hold.arm(proxy)?;
     let held = RunningQuery::start(context, held_sql, None, query_rows)?;
+    let mut entered = false;
     let operation = (|| -> Result<CancelPhase> {
         hold.wait_until_entered(HOLD_ENTRY_TIMEOUT)
             .with_context(|| format!("{phase}: the held query's object read never arrived"))?;
+        entered = true;
         let held_connection = held_request_connection(proxy);
         ensure!(
             still_running(&held)?,
@@ -1145,8 +1150,18 @@ fn run_cancel_case(
         })
     })();
     hold.release();
-    let report = held.settle(context, operation)?;
-    await_resource_convergence(context, &baseline, &format!("{phase} after release"))?;
+    let report = held.settle(context, operation);
+    let read_exit = if entered {
+        hold.wait_until_cancelled_read_exited(HOLD_ENTRY_TIMEOUT)
+            .map(|_| ())
+    } else {
+        Ok(())
+    };
+    let convergence =
+        await_resource_convergence(context, &baseline, &format!("{phase} after release"));
+    let report = report?;
+    read_exit.with_context(|| format!("{phase}: collect released scan reader"))?;
+    convergence?;
     Ok(report)
 }
 

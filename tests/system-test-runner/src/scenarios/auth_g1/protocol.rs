@@ -270,7 +270,7 @@ pub(super) fn exercise(
     Ok(())
 }
 
-pub(super) fn provider(
+pub(super) fn connector(
     cx: &mut ScenarioContext,
     actor: &TrinoClient,
     dir: &Path,
@@ -288,14 +288,14 @@ pub(super) fn provider(
     };
     replace("analysts")?;
     // Lose only the acknowledgement of the original, already installed
-    // Participation. The statement must finish once, without another POST.
-    let dropped = novarocks_observation_markers::PARTICIPATION_ESTABLISH_ACK_DROPPED;
+    // NodeExecution. The statement must finish once, without another POST.
+    let dropped = novarocks_observation_markers::NODE_EXECUTION_HEADER_ACK_DROPPED;
     let initial = cx.handle().be_log_count(REPLAY_WORKER, dropped)?;
     let baseline = crate::scenarios::connector::resource_baseline(cx)?;
     let insert = actor.submit(&selected.sql)?;
     let cursor = insert
         .next_uri()?
-        .context("missing provider statement cursor")?;
+        .context("missing connector statement cursor")?;
     let query = actor.bind_query_details(&insert)?;
     let observation = match selected.arm_client_query(cx, query.id(), &selected.sql) {
         Ok(observation) => observation,
@@ -329,14 +329,14 @@ pub(super) fn provider(
             .be_log_count(REPLAY_WORKER, dropped)?
             .checked_sub(initial)
             == Some(1),
-        "selected worker did not lose exactly one applied Establish acknowledgement"
+        "selected worker did not lose exactly one applied creation header acknowledgement"
     );
     crate::scenarios::connector::await_resource_convergence(
         cx,
         &baseline,
-        "original provider statement after Establish replay",
+        "original connector statement after creation header replay",
     )?;
-    cx.action(format!("{} completed after one applied Establish acknowledgement was dropped on BE[{REPLAY_WORKER}]", query.id()));
+    cx.action(format!("{} completed after one applied creation header acknowledgement was dropped on BE[{REPLAY_WORKER}]", query.id()));
     let mut rows = vec![];
     for page in actor.execute("SELECT v FROM role_authority.role_identity.data ORDER BY v")? {
         if let Some(data) = page.assert_success()?.get("data").and_then(Value::as_array) {
@@ -428,11 +428,11 @@ pub(super) fn provider(
     }
     ensure!(rows == vec![json!([5050])] || rows == vec![json!(["5050"])]);
     ensure!(roster(cx)? == before);
-    cx.action("Oversized Establish refused without Task creation, then original workers served a new query");
+    cx.action("Oversized creation header refused without Task creation, then original workers served a new query");
     Ok(())
 }
 
-pub(super) fn settings(actor: &TrinoClient, forced: bool) -> Result<()> {
+pub(in crate::scenarios) fn settings(actor: &TrinoClient, forced: bool) -> Result<()> {
     use crate::scenarios::trino_protocol::{assert_raw_query_size, require_session_property};
     for (property, expected) in [
         ("query_max_run_time", "45.00s"),

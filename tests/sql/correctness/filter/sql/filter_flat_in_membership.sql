@@ -16,7 +16,7 @@
 -- under the License.
 
 
--- Test IN and NOT IN over typed scan values and all three Boolean outcomes.
+-- Test IN and NOT IN over connector scan values and all three Boolean outcomes.
 
 -- query 1
 -- @skip_result_check=true

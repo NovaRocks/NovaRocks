@@ -17,7 +17,7 @@
 
 //! One original source preparation, projected by its exact read generation.
 //!
-//! This process-local receipt retains Provider facts, not an access grant or
+//! This process-local receipt retains Connector facts, not an access grant or
 //! executable callback. Attempts still obtain their own access and
 //! perform the observations required by the selected immutable endpoints.
 
@@ -44,6 +44,7 @@ pub struct ConnectorReadSourcePreparationRequest {
     observed_source_facts: ConnectorProcessLocalPayload,
     object_id: ConnectorTableObjectId,
     selection: ConnectorReadSourceSelection,
+    use_current_schema: bool,
     from_revision: Option<ConnectorExactSemanticRevision>,
     to_revision: ConnectorExactSemanticRevision,
     exact_partition_slice: Option<ConnectorExactSourcePartitionSlice>,
@@ -64,12 +65,14 @@ impl ConnectorReadSourcePreparationRequest {
             observed_source_facts,
             object_id,
             selection: ConnectorReadSourceSelection::Snapshot(snapshot_id),
+            use_current_schema: false,
             from_revision: None,
             to_revision: revision,
             exact_partition_slice: None,
         }
     }
 
+    /// A historical change window uses the schema selected by its upper snapshot.
     pub fn change_window(
         name: SchemaTableName,
         observed_table: ConnectorTableHandle,
@@ -85,9 +88,35 @@ impl ConnectorReadSourcePreparationRequest {
             observed_source_facts,
             object_id,
             selection: ConnectorReadSourceSelection::ChangeWindow(window),
+            use_current_schema: false,
             from_revision: Some(from_revision),
             to_revision,
             exact_partition_slice: None,
+        }
+    }
+
+    /// Project both endpoints through the original Current observation, even
+    /// if the upper snapshot predates a metadata-only schema change.
+    pub fn current_change_window(
+        name: SchemaTableName,
+        observed_table: ConnectorTableHandle,
+        observed_source_facts: ConnectorProcessLocalPayload,
+        object_id: ConnectorTableObjectId,
+        window: ConnectorReadChangeWindow,
+        from_revision: ConnectorExactSemanticRevision,
+        to_revision: ConnectorExactSemanticRevision,
+    ) -> Self {
+        Self {
+            use_current_schema: true,
+            ..Self::change_window(
+                name,
+                observed_table,
+                observed_source_facts,
+                object_id,
+                window,
+                from_revision,
+                to_revision,
+            )
         }
     }
 
@@ -101,6 +130,7 @@ impl ConnectorReadSourcePreparationRequest {
     ) -> Self {
         Self {
             selection: ConnectorReadSourceSelection::CurrentAtSnapshot(snapshot_id),
+            use_current_schema: true,
             ..Self::snapshot(
                 name,
                 observed_table,
@@ -147,7 +177,7 @@ impl ConnectorReadSourcePreparationRequest {
         &self.observed_table
     }
 
-    /// Non-secret original observation facts. The Provider validates their
+    /// Non-secret original observation facts. The Connector validates their
     /// exact generation, private type and agreement with observed_table before
     /// using them; these facts never authorize a metadata or storage request.
     pub const fn observed_source_facts(&self) -> &ConnectorProcessLocalPayload {
@@ -160,6 +190,12 @@ impl ConnectorReadSourcePreparationRequest {
 
     pub const fn selection(&self) -> ConnectorReadSourceSelection {
         self.selection
+    }
+
+    /// The schema choice is part of this request, independent of whether
+    /// its To snapshot happens to be the current head.
+    pub const fn uses_current_schema(&self) -> bool {
+        self.use_current_schema
     }
 
     pub const fn from_revision(&self) -> Option<&ConnectorExactSemanticRevision> {
@@ -249,6 +285,7 @@ impl std::fmt::Debug for ConnectorPreparedSourceRead {
         f.debug_struct("ConnectorPreparedSourceRead")
             .field("binding", &self.binding)
             .field("selection", &self.request.selection)
+            .field("use_current_schema", &self.request.use_current_schema)
             .field("window_facts", &self.window_facts)
             .finish_non_exhaustive()
     }
@@ -261,20 +298,20 @@ pub type ConnectorPreparedSourceReadFuture<'a> = futures::future::BoxFuture<
 
 /// Existing execution-time authors borrowed by one real split opening. This
 /// packet grants no new capacity or I/O authority and never crosses the wire.
-/// A Provider requires it for reads carrying prepared-source provenance.
+/// A Connector requires it for reads carrying prepared-source provenance.
 #[derive(Clone)]
 pub struct ConnectorReadSplitPreparation {
-    cpu: Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+    cpu: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
     original: crate::connector::ConnectorOriginalResultScope,
 }
 impl ConnectorReadSplitPreparation {
     pub fn new(
-        cpu: Arc<dyn crate::connector::ProviderMetadataCpuPort>,
+        cpu: Arc<dyn crate::connector::ConnectorMetadataCpuPort>,
         original: crate::connector::ConnectorOriginalResultScope,
     ) -> Self {
         Self { cpu, original }
     }
-    pub fn cpu(&self) -> &Arc<dyn crate::connector::ProviderMetadataCpuPort> {
+    pub fn cpu(&self) -> &Arc<dyn crate::connector::ConnectorMetadataCpuPort> {
         &self.cpu
     }
     pub fn original(&self) -> &crate::connector::ConnectorOriginalResultScope {

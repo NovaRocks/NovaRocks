@@ -23,10 +23,10 @@ use crate::mv::domain::iceberg_guard::inventory::{
     PublicMvViewCursor, RawMvTableCursor, StorageRole, current_binding_references_state,
     qualified_private_role,
 };
-use crate::system_tables::PinnedCatalogListing;
+use crate::system_tables::{ListingAccess, PinnedCatalogListing};
 use novarocks_catalog_types::naming::normalize_identifier;
 use novarocks_query::system_tables::SystemTableError;
-use novarocks_workload_control::{ResultPayloadBytes, ResultWindowAlias};
+use novarocks_query_results::{ResultPayloadBytes, ResultWindowAlias};
 
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorRequestContext, KeyedDocumentReadError,
@@ -112,7 +112,7 @@ fn display_candidate_rows(
             }
         };
         candidates.push(MvStorageOrphanFacts {
-            catalog: observed.identity.instance_id.as_str().into(),
+            catalog: observed.identity.catalog_name.as_str().into(),
             schema: observed.identity.namespace.clone(),
             table: observed.identity.table.clone(),
             storage_kind: kind,
@@ -146,7 +146,20 @@ fn is_unobservable(kind: ConnectorErrorKind) -> bool {
     )
 }
 
+async fn visible_candidates(
+    policy: &ListingAccess<'_>,
+    mut rows: Vec<MvStorageOrphanFacts>,
+) -> Result<Vec<MvStorageOrphanFacts>, SystemTableError> {
+    if let Some(first) = rows.first() {
+        let names = rows.iter().map(|row| row.table.to_string()).collect();
+        let visible = policy.tables(&first.catalog, &first.schema, names).await?;
+        rows.retain(|row| visible.contains(row.table.as_ref()));
+    }
+    Ok(rows)
+}
+
 pub(super) async fn namespace_candidates(
+    policy: &ListingAccess<'_>,
     listing: &PinnedCatalogListing,
     namespace: &str,
     context: &ConnectorRequestContext,
@@ -157,7 +170,10 @@ pub(super) async fn namespace_candidates(
         _retained: Vec::new(),
     };
     let pin = listing.pin();
-    let mut public = PublicMvViewCursor::new(namespace, context);
+    let mut public = PublicMvViewCursor::new(
+        namespace,
+        novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+    );
     let mut targets = HashSet::new();
     let mut target_charges = Vec::new();
     loop {
@@ -186,7 +202,7 @@ pub(super) async fn namespace_candidates(
             target_charges.push(
                 window
                     .track_payload_bytes(bytes as u64)
-                    .map_err(work_error)?,
+                    .map_err(|e| work_error(e.into()))?,
             );
             let name = normalize_identifier(&storage_table.name)
                 .map(Arc::from)
@@ -196,7 +212,11 @@ pub(super) async fn namespace_candidates(
     }
 
     let lease = pin.derive_document_storage_lease()?;
-    let mut tables = RawMvTableCursor::new(pin, namespace, context);
+    let mut tables = RawMvTableCursor::new(
+        pin,
+        namespace,
+        novarocks_connector_api::connector::ConnectorListingMode::Page(None),
+    );
     let mut observations = Vec::new();
     let mut retained = Vec::new();
     let mut observed_all_private = true;
@@ -244,7 +264,7 @@ pub(super) async fn namespace_candidates(
         retained.push(
             window
                 .track_payload_bytes(bytes as u64)
-                .map_err(work_error)?,
+                .map_err(|e| work_error(e.into()))?,
         );
         observations.push(Obs {
             identity: table,
@@ -254,7 +274,7 @@ pub(super) async fn namespace_candidates(
     }
     let rows = display_candidate_rows(&targets, &observations, observed_all_private, context)?;
     Ok(NamespaceCandidates {
-        rows: rows.into_iter(),
+        rows: visible_candidates(policy, rows).await?.into_iter(),
         _retained: retained,
     })
 }
@@ -262,19 +282,20 @@ pub(super) async fn namespace_candidates(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use novarocks_connector_api::connector::{ConnectorStopOwner, DocumentIdentity};
-    use novarocks_connector_types::ConnectorInstanceId;
+    use novarocks_connector_api::connector::DocumentIdentity;
+    use novarocks_connector_types::CatalogName;
     use novarocks_mv::persistence::{
         aggregate_state::{AggregateStateBinding, AggregateStateLayoutReference},
         identity::DocumentRevision,
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
     use uuid::Uuid;
 
     fn observed(name: &str, uuid: Uuid, role: StorageRole) -> Obs {
         Obs {
             identity: ConnectorTableIdentity {
-                instance_id: ConnectorInstanceId::try_from_canonical("ice").unwrap(),
+                catalog_name: CatalogName::try_from_canonical("ice").unwrap(),
                 namespace: "db".into(),
                 table: name.into(),
             },
@@ -287,13 +308,11 @@ mod tests {
         ConnectorTableObjectId::try_new(uuid.to_string().into_bytes().into()).unwrap()
     }
 
-    #[test]
-    fn orphan_candidates_distinguish_local_view_absence_and_a_moved_current_root() {
+    #[tokio::test]
+    async fn orphan_candidates_distinguish_local_view_absence_and_a_moved_current_root() {
         let context = ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(10),
-            ConnectorStopOwner::new().view(),
-            65536,
-            262144,
+            StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap();
@@ -372,6 +391,54 @@ mod tests {
         assert_eq!(
             rows[1].owner_storage_table.as_deref(),
             Some("storage_active")
+        );
+        let policy = Arc::new(novarocks_access_control_testkit::TestPolicy::default());
+        let access = novarocks_access_control::StatementAccess {
+            subject: novarocks_access_control::AccessSubject::new("reader", vec![]).unwrap(),
+            policy: policy.clone(),
+        };
+        let table = |name| novarocks_access_control::TableName::new("db", name);
+        for hidden in [
+            "storage_active",
+            "storage_local_orphan",
+            "state_missing_owner",
+        ] {
+            policy.hide_table("ice", table(hidden));
+        }
+        let visible = visible_candidates(&ListingAccess::new(&access, &context), rows)
+            .await
+            .unwrap();
+        assert_eq!(visible.len(), 2);
+        assert_eq!(visible[0].table.as_ref(), "state_retired");
+        assert_eq!(
+            visible[0].owner_storage_table.as_deref(),
+            Some("storage_active")
+        );
+        assert_eq!(
+            visible[1].owner_storage_table.as_deref(),
+            Some("storage_local_orphan")
+        );
+        assert_eq!(
+            visible[1].owner_storage_uuid,
+            Some(local_orphan_owner.to_string())
+        );
+        // Neither the active result nor its current state ever entered the candidate set.
+        assert_eq!(
+            policy.calls(),
+            [(
+                access.subject,
+                novarocks_access_control_testkit::Call::Tables(
+                    "ice".into(),
+                    [
+                        "storage_local_orphan",
+                        "state_retired",
+                        "state_orphan_owner",
+                        "state_missing_owner"
+                    ]
+                    .map(table)
+                    .into()
+                )
+            )]
         );
         let partial = display_candidate_rows(&referenced, &roles, false, &context).unwrap();
         assert!(

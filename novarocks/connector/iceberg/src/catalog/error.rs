@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Typed results for the provider-private Iceberg catalog owner.
+//! Typed results for the connector-private Iceberg catalog owner.
 //!
 //! Design: ADR-0118 (docs/adr/ADR-0118-iceberg-provider-private-catalog-owner.md)
 //!
@@ -70,7 +70,7 @@ impl std::fmt::Display for CatalogUnsupported {
     }
 }
 
-/// Bounded, provider-owned facts retained when a catalog request may have been
+/// Bounded, connector-owned facts retained when a catalog request may have been
 /// sent but its outcome is not known.
 ///
 /// This deliberately holds only lake-side identity. Connector identity

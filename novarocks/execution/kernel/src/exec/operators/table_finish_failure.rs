@@ -28,7 +28,6 @@ pub(super) enum FinishContractSite {
     Relation,
     Coverage,
     FinalGroups,
-    RootArtifact,
     Binding,
 }
 #[derive(Debug)]
@@ -48,7 +47,6 @@ impl FailureProjection for FinishContractFailure {
             FinishContractSite::Relation => ExecutionReason::FinishRelation,
             FinishContractSite::Coverage => ExecutionReason::FinishCoverage,
             FinishContractSite::FinalGroups => ExecutionReason::FinishFinalGroups,
-            FinishContractSite::RootArtifact => ExecutionReason::FinishRootArtifact,
             FinishContractSite::Binding => ExecutionReason::FinishBinding,
         };
         FailureFact::new(FailureClass::Invariant, reason.reason())
@@ -69,10 +67,6 @@ pub(super) enum FinishArrowOperation {
     DeleteVerification,
     Fragment,
     Filter,
-    #[cfg(test)]
-    Artifact,
-    List,
-    Map,
 }
 #[derive(Debug)]
 struct FinishArrowFailure {

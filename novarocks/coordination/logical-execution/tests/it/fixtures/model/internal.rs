@@ -86,8 +86,8 @@ pub(crate) enum InternalEvent {
         end: RootResultEnd,
     },
     Rejected(LogicalRequestToken),
-    SealRequested(AttemptRequestToken),
-    SealGranted(AttemptRequestToken),
+    SealRequested,
+    SealGranted,
     SourceClosed,
     ExitVerdict {
         failed: bool,
@@ -108,7 +108,7 @@ impl InternalHistory {
         let mut original_end = None;
         let mut proposals = Vec::new();
         let mut rejected = Vec::new();
-        let mut seal_requested = None;
+        let mut seal_requested = false;
         let mut seal = false;
         let mut closed = false;
         let mut exit_failed = None;
@@ -146,11 +146,11 @@ impl InternalHistory {
                     assert!(!rejected.contains(&token));
                     rejected.push(token);
                 }
-                InternalEvent::SealRequested(token) => {
-                    assert!(seal_requested.replace(token).is_none());
+                InternalEvent::SealRequested => {
+                    assert!(!std::mem::replace(&mut seal_requested, true));
                 }
-                InternalEvent::SealGranted(token) => {
-                    assert_eq!(seal_requested, Some(token));
+                InternalEvent::SealGranted => {
+                    assert!(seal_requested);
                     assert!(!seal);
                     seal = true;
                 }
@@ -360,9 +360,9 @@ impl InternalPort {
     pub(crate) fn reject(&mut self, f: &mut Fixture, token: LogicalRequestToken) {
         self.reply(f, token, |r| matches!(r, InternalResponse::Rejected(_)));
     }
-    pub(crate) fn observe_success_seal(&mut self, token: AttemptRequestToken) {
-        self.history.0.push(InternalEvent::SealRequested(token));
-        self.history.0.push(InternalEvent::SealGranted(token));
+    pub(crate) fn observe_success_seal(&mut self) {
+        self.history.0.push(InternalEvent::SealRequested);
+        self.history.0.push(InternalEvent::SealGranted);
     }
     pub(crate) fn accept_ready(&mut self, f: &mut Fixture) -> AcceptedVerification {
         let effect = f.take(|b| {

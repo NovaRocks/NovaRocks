@@ -717,6 +717,81 @@ fn map_decoding_preserves_document_order_and_typed_keys() {
     );
 }
 #[test]
+fn qdigest_decodes_base64_with_exactly_one_supported_type_argument() {
+    let digest = |arguments| TypeSignature {
+        raw_type: "qdigest".into(),
+        arguments,
+    };
+    let domain = |name| TypeArgument::Type(TypeSignature::simple(name));
+    for name in ["bigint", "real", "double"] {
+        let ty = digest(vec![domain(name)]);
+        assert_eq!(ty.type_argument(0).unwrap().raw_type, name);
+        assert_eq!(cell(&ty, r#""AA==""#), TrinoValue::Binary(vec![0]));
+        assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+    }
+    for args in [
+        vec![],
+        vec![TypeArgument::Long(1)],
+        vec![domain("integer")],
+        vec![domain("double"), domain("real")],
+    ] {
+        assert!(digest(args).validate().is_err());
+    }
+}
+
+#[test]
+fn setdigest_preserves_the_argumentless_type_and_decodes_public_bytes() {
+    let ty = sig(r#"{"rawType":"SetDigest","arguments":[]}"#);
+    ty.validate().unwrap();
+    assert_ne!(ty, TypeSignature::simple("varbinary"));
+    assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+    // Trino 484 make_set_digest(7).
+    let bytes = r#""AQgAAAACCwEAgSnhMAAgAAABAAAAso9/JZMp4TABAA==""#;
+    let TrinoValue::Binary(payload) = cell(&ty, bytes) else {
+        panic!("expected SetDigest bytes")
+    };
+    assert_eq!(payload.len(), 31);
+    assert_eq!(&payload[21..29], &3522142095546486706_i64.to_le_bytes());
+    let parameterized = TypeSignature {
+        raw_type: "SetDigest".into(),
+        arguments: vec![TypeArgument::Type(TypeSignature::simple("double"))],
+    };
+    assert!(parameterized.validate().is_err());
+}
+
+#[test]
+fn tdigest_preserves_the_argumentless_type_and_decodes_public_bytes() {
+    let ty = sig(r#"{"rawType":"tdigest","arguments":[]}"#);
+    ty.validate().unwrap();
+    assert_ne!(ty, TypeSignature::simple("varbinary"));
+    assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+    // Trino 484 tdigest_agg(7e0).
+    let bytes = r#""AAAAAAAAABxAAAAAAAAAHEAAAAAAAABZQAAAAAAAAPA/AQAAAAAAAAAAABxAAAAAAAAA8D8=""#;
+    let TrinoValue::Binary(payload) = cell(&ty, bytes) else {
+        panic!("expected TDigest bytes")
+    };
+    assert_eq!(payload.len(), 53);
+    assert_eq!(&payload[37..45], &7.0_f64.to_le_bytes());
+    let parameterized = TypeSignature {
+        raw_type: "tdigest".into(),
+        arguments: vec![TypeArgument::Type(TypeSignature::simple("double"))],
+    };
+    assert!(parameterized.validate().is_err());
+}
+
+#[test]
+fn hyperloglog_keeps_the_public_type_and_decodes_base64_only() {
+    let ty = sig(r#"{"rawType":"HyperLogLog","arguments":[]}"#);
+    assert_ne!(ty, TypeSignature::simple("varbinary"));
+    assert_eq!(
+        cell(&ty, r#""AgwAAA==""#),
+        TrinoValue::Binary(vec![2, 12, 0, 0])
+    );
+    assert_eq!(cell(&ty, r#""/w==""#), TrinoValue::Binary(vec![255]));
+    assert_eq!(cell(&ty, "null"), TrinoValue::Null);
+}
+
+#[test]
 fn arrays_rows_binary_text_and_variant_are_decoded_without_an_untyped_tree() {
     let row = sig(
         r#"{"rawType":"row","arguments":[{"kind":"NAMED_TYPE","value":{"fieldName":{"name":"a"},"typeSignature":{"rawType":"array","arguments":[{"kind":"TYPE","value":{"rawType":"boolean"}}]}}},{"kind":"NAMED_TYPE","value":{"fieldName":null,"typeSignature":{"rawType":"varbinary"}}}]}"#,
@@ -862,6 +937,30 @@ fn unsupported_signatures_are_rejected_even_for_null_cells() {
         assert!(decode_value(&ty, RawValue::from_string("null".into()).unwrap().as_ref()).is_err());
     }
 }
+#[test]
+fn color_preserves_system_names_and_rgb_text_for_values_and_map_keys() {
+    let color = sig(r#"{"rawType":"color"}"#);
+    for text in ["black", "white", "red", "#000000", "#ff0000"] {
+        assert_eq!(
+            cell(&color, &serde_json::to_string(text).unwrap()),
+            TrinoValue::Text(text.into())
+        );
+    }
+    for invalid in [r#""RED""#, r##""#abc""##, r##""#FF0000""##, "-2"] {
+        assert!(decode_value(&color, &RawValue::from_string(invalid.into()).unwrap()).is_err());
+    }
+    let map = sig(
+        r#"{"rawType":"map","arguments":[{"kind":"TYPE","value":{"rawType":"color"}},{"kind":"TYPE","value":{"rawType":"bigint"}}]}"#,
+    );
+    assert_eq!(
+        cell(&map, r##"{"red":2,"#ff0000":1}"##),
+        TrinoValue::Map(vec![
+            (TrinoValue::Text("red".into()), TrinoValue::Integer(2)),
+            (TrinoValue::Text("#ff0000".into()), TrinoValue::Integer(1)),
+        ])
+    );
+}
+
 #[test]
 fn uuid_wire_values_require_the_exact_signature_and_canonical_text() {
     let uuid = sig(r#"{"rawType":"uuid"}"#);

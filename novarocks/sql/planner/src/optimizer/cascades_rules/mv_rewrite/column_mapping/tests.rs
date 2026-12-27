@@ -119,7 +119,14 @@ fn rewrite_typed(
             &crate::compiler::SqlCompileControl::unbounded(),
         )
         .unwrap()?;
-    Some(materialize(&arena, rewritten))
+    Some(
+        materialize(
+            &arena,
+            rewritten,
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap(),
+    )
 }
 
 #[test]
@@ -268,8 +275,8 @@ fn normalize_keeps_selected_scalar_order_and_commutes_total_booleans() {
     let b_eq_5 = bin(col_ref(&b), BinOp::Eq, int_lit(5));
     let division = bin(int_lit(1), BinOp::Div, col_ref(&a));
     let errorful = bin(division, BinOp::Eq, int_lit(1));
-    use crate::common::BooleanOp::{And, ExpandedConjunction, ExpandedNegatedConjunction, Or};
-    for op in [And, Or, ExpandedConjunction, ExpandedNegatedConjunction] {
+    use crate::common::BooleanOp::{And, ExpandedConjunction, Or};
+    for op in [And, Or, ExpandedConjunction] {
         let equivalent_when_swapped = |left: &TypedExpr| {
             normalize(&bin(left.clone(), op, b_eq_5.clone()), &nm).unwrap()
                 == normalize(&bin(b_eq_5.clone(), op, left.clone()), &nm).unwrap()
@@ -594,7 +601,7 @@ fn resolved_scalar_call(
     let args = vec![col_ref(source)];
     let binding = crate::binding::SqlFunctionBinding::resolve_for_plan(
         crate::optimizer::BINDING_AUTHORITY,
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Numeric],
         "abs",
         &args,
         policy,
@@ -625,7 +632,7 @@ fn resolved_ordered_aggregate(
 ) -> TypedExpr {
     let args = vec![col_ref(source)];
     let resolved = crate::functions::resolve_sql_aggregate_binding(
-        crate::functions::builtin_sql_function_catalog(),
+        sql_catalog![Aggregate],
         "array_agg",
         &args,
         &order_by,

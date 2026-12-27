@@ -744,10 +744,10 @@ async fn manifest_roundtrip_preserves_d12_sequences_and_carried_row_ids() {
     assert_eq!(entries[3].snapshot_id, Some(11));
     assert_eq!(entries[3].data_file.first_row_id(), Some(100));
 }
-// Canonical provider-read protection: the expected inheritance is the legacy
+// Canonical connector-read protection: the expected inheritance is the legacy
 // physical-entry contract, independent of the SDK's v3 row-ID assignment.
 #[tokio::test]
-async fn provider_manifest_read_inherits_sequences_without_assigning_v3_row_ids() {
+async fn connector_manifest_read_inherits_sequences_without_assigning_v3_row_ids() {
     let metadata = fixture(FormatVersion::V3);
     let artifacts = TestWriter::new();
     let object = artifacts.allocate(ArtifactKind::Manifest).unwrap();
@@ -969,6 +969,7 @@ async fn frozen_requests_match_stable_rest_goldens() {
             RequestShape::MetadataOnly => ("metadata", include_str!("golden/metadata.json")),
             RequestShape::Create => ("create", include_str!("golden/create.json")),
             RequestShape::DocumentExpiry => unreachable!("expiry has a separate golden"),
+            RequestShape::MvCreateBinding => unreachable!("binding requires an empty main"),
             RequestShape::RefRetention => {
                 ("ref-retention", include_str!("golden/ref-retention.json"))
             }
@@ -1153,13 +1154,11 @@ async fn ref_retention_staging_generates_set_ref_assertion_but_requires_explicit
 }
 
 fn artifactless_context(
-    stop: &novarocks_connector_api::connector::ConnectorStopOwner,
+    stop: &novarocks_resource_api::stop::StopSource,
 ) -> novarocks_connector_api::connector::ConnectorRequestContext {
     novarocks_connector_api::connector::ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(30),
         stop.view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap()
@@ -1168,7 +1167,7 @@ fn artifactless_context(
 #[test]
 fn artifactless_existing_schema_stages_canonical_ids_and_parent_requirements_without_io() {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let attempt = AttemptToken::new(token(), 9);
     let schema = Schema::builder()
         .with_fields(vec![
@@ -1225,7 +1224,7 @@ fn artifactless_existing_schema_stages_canonical_ids_and_parent_requirements_wit
 #[test]
 fn artifactless_ref_retention_requires_exact_remove_assertion_and_rejects_artifact_shapes() {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     let context = artifactless_context(&stop);
     let freeze = |shape, change| {
         freeze_existing_change(
@@ -1269,9 +1268,10 @@ fn artifactless_ref_retention_requires_exact_remove_assertion_and_rejects_artifa
 
 #[test]
 fn artifactless_preparation_stop_preserves_original_typed_reason() {
-    use novarocks_connector_api::connector::{ConnectorMutationFailureKind, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorMutationFailureKind;
+    use novarocks_resource_api::stop::StopSource;
     let base = fixture(FormatVersion::V2);
-    let stop = ConnectorStopOwner::new();
+    let stop = StopSource::new();
     let context = artifactless_context(&stop);
     stop.request_stop();
     let error = freeze_existing_change(
@@ -1295,7 +1295,7 @@ fn freeze_uuid_fixture(
     requirements: Vec<TableRequirement>,
 ) -> crate::iceberg::Result<FrozenRequest> {
     let base = fixture(FormatVersion::V2);
-    let stop = novarocks_connector_api::connector::ConnectorStopOwner::new();
+    let stop = novarocks_resource_api::stop::StopSource::new();
     freeze_existing_change(
         TableIdent::from_strs(["db", "t"]).unwrap(),
         "main",

@@ -72,8 +72,8 @@ enum PrimitiveType {
   VARBINARY = 18;
   BINARY = 19;
   JSON = 20;
-  HLL = 21;
-  BITMAP = 22;
+  reserved 21, 22;
+  reserved "HLL", "BITMAP";
   OBJECT = 23;
   PERCENTILE = 24;
   VARIANT = 25;

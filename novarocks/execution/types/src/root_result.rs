@@ -20,10 +20,6 @@
 
 use crate::identity::TaskIdentity;
 
-/// Physical limits shared by the BE result sink and its preparation host.
-pub const MAX_ROOT_DRIVERS: u64 = 64;
-pub const ROOT_INPUT_BYTES: u64 = 96 * 1024 * 1024;
-pub const ROOT_HYDRATE_BYTES: u64 = 96 * 1024 * 1024;
 use bytes::Bytes;
 use novarocks_result_types::{RootOutputKind, RootProfileId, RootProfileV1};
 use std::fmt;
@@ -209,7 +205,6 @@ impl RootReadBinding {
 pub enum RootReadDeferral {
     Preparing,
     ReadHoldersBusy(crate::failure::ResourceFacts),
-    SendMetadataBusy(crate::failure::ResourceFacts),
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]

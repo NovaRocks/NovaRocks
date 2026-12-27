@@ -31,7 +31,7 @@ use arrow::{
     ipc::reader::read_record_batch,
 };
 use arrow_buffer::Buffer;
-use novarocks_constant_types::{ConstantPolicy, ConstantPool};
+use novarocks_constant_types::{ConstantPolicy, ConstantPool, ConstantValidation};
 use novarocks_scalar_types::{
     CompileCheckpoints, CompilePhase, FunctionValueType, PureCompileControl,
 };
@@ -190,7 +190,7 @@ fn cap(actual: usize, limit: usize, message: &'static str) -> Result<(), FlatPoo
 struct PreparedParts<'v> {
     field: Arc<Field>,
     value_type: Cow<'v, FunctionValueType>,
-    policy: ConstantPolicy,
+    validation: ConstantValidation,
     facts: FlatReaderResourceFacts,
     progress: Option<IpcReaderProgressFacts>,
 }
@@ -463,7 +463,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
         limits: Option<FlatReaderProjectionLimits>,
         mut admission: Option<&mut Admission<'_, '_, E>>,
         work: &mut CompileCheckpoints<'_>,
-    ) -> Result<(FlatReaderResourceFacts, ConstantPolicy), E> {
+    ) -> Result<(FlatReaderResourceFacts, ConstantValidation), E> {
         cap(
             self.input().len(),
             source_retained_bytes,
@@ -505,7 +505,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                 .ok_or_else(|| shape("input-derived reader requires original observation"))?;
             (
                 self.preflight_pool_resources(value_type, policy, work.control())?,
-                policy,
+                policy.into(),
             )
         };
         let structures = if let Some(a) = admission.as_deref_mut() {
@@ -517,9 +517,9 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                     a.requests(2, f.bytes, f.count)
                 },
             };
-            reader_allocations::preflight(self, &pool, &mut observed)?
+            reader_allocations::preflight(self, &mut observed)?
         } else {
-            reader_allocations::preflight(self, &pool, work)?
+            reader_allocations::preflight(self, work)?
         };
         let diagnostics = if let Some(a) = admission.as_deref_mut() {
             let mut observed = CapturedWork {
@@ -873,8 +873,8 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                 header.allocation_requests_upper_bound,
             )?;
             let body_len = self.batch_body().len();
-            let rounded = a.numeric(super::pool_resources::rounded_capacity(body_len))?;
-            a.requests(1, rounded, usize::from(rounded != 0))?;
+            let bytes = a.numeric(super::pool_resources::payload_layout(body_len))?;
+            a.requests(1, bytes, usize::from(bytes != 0))?;
             a.clone_work(crate::physical_type_v2::value_type_clone_preflight_work_upper_bound())?;
             crate::physical_type_v2::preflight_value_type_clone_admitted::<E>(
                 value_type.as_ref(),
@@ -917,7 +917,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
         Ok(PreparedParts {
             field,
             value_type,
-            policy: sealed,
+            validation: sealed,
             facts,
             progress,
         })
@@ -941,7 +941,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
         let PreparedParts {
             field,
             value_type,
-            policy,
+            validation,
             facts,
             progress,
         } = parts;
@@ -1017,7 +1017,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                         field,
                         value_type,
                         data,
-                        policy,
+                        validation,
                         source,
                         &mut |facts| {
                             capture(facts)
@@ -1031,7 +1031,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                     field,
                     value_type,
                     data,
-                    policy,
+                    validation,
                     &mut capture,
                     work,
                 )
@@ -1042,7 +1042,7 @@ impl<'a, 'f> FlatConstantStream<'a, 'f> {
                 field,
                 value_type,
                 data,
-                policy,
+                validation,
                 CompilePhase::Decode,
                 work.control(),
             )

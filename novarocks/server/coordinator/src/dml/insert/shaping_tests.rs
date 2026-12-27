@@ -54,7 +54,9 @@ fn analyze_shaped_query(query: ast::Query) -> Result<(), novarocks_sql::compiler
     };
     let catalog = novarocks_sql::planning::catalog::PlannerMemoryCatalog::default();
     let snapshot = SqlPlannerTableSnapshot::new(&catalog);
-    let functions = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    use crate::fixtures::functions::{Collection, installed};
+    let sealed = installed(&[&Collection]);
+    let functions = sealed.metadata();
     SqlCompiler::analyze(SqlAnalyzeRequest::new(
         SqlStatementInput::parsed_query(Box::new(query)),
         SqlCompileIntent::Query,
@@ -66,8 +68,8 @@ fn analyze_shaped_query(query: ast::Query) -> Result<(), novarocks_sql::compiler
         },
         SqlPlanningEnvironment::Distributed,
         &snapshot,
-        &functions,
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        functions,
+        sealed.clone(),
         None,
         crate::application::test_constant_policy(),
         SqlCompileControl::unbounded(),
@@ -829,7 +831,8 @@ fn column_mapping_reorders_and_fills_only_omitted_columns() {
 #[test]
 fn source_filters_aliases_distinct_and_general_query_controls_are_retained() {
     let columns = [column("d", decimal_type())];
-    let source = parse_query("SELECT DISTINCT 123456789.123456789 AS d WHERE false HAVING d > 0");
+    let source =
+        parse_query("SELECT DISTINCT 123456789.123456789 AS d WHERE false HAVING count(*) > 0");
     let shaped = shape_insert_source(&source, &[], &columns, &columns)
         .unwrap()
         .unwrap();
@@ -867,37 +870,25 @@ fn source_filters_aliases_distinct_and_general_query_controls_are_retained() {
 }
 
 #[test]
-fn literal_target_casts_preserve_the_source_and_reject_retired_sql_types() {
-    use novarocks_scalar_types::{FunctionValueType, ValueLogicalType};
-    for (domain, source, target_name) in [
-        (ValueLogicalType::Bitmap, "CAST(NULL AS BITMAP)", "BITMAP"),
-        (ValueLogicalType::Hll, "CAST(NULL AS HLL)", "HLL"),
-    ] {
-        let declared =
-            FunctionValueType::try_with_logical_type(DataType::Binary, true, domain).unwrap();
-        let target = ColumnDef::from_value_type("v".into(), declared, None).unwrap();
-        let query = shape(&format!("VALUES ROW({source})"), &[target]);
-        let original_call = cast_input(rows(&query)[0][0], target_name);
-        assert!(ast::SyntaxEq::syntax_eq(
-            original_call,
-            &novarocks_sql_parser::parser::parse_expression(source).unwrap(),
-        ));
-        for source in [
-            query,
-            parse_query(&format!("SELECT CAST(X'00' AS {target_name})")),
-        ] {
-            let novarocks_sql::compiler::SqlCompileError::Analyze(error) =
-                analyze_shaped_query(source).expect_err("retired SQL type")
-            else {
-                panic!("expected typed SQL analysis error");
-            };
-            assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
-            assert_eq!(
-                error.message(),
-                format!("Unknown type: {}", target_name.to_ascii_lowercase())
-            );
-        }
-    }
+fn target_cast_preserves_the_original_expression_and_unknown_type_span() {
+    let sql = "VALUES ROW(CAST(NULL AS mystery))";
+    let query = shape(sql, &[column("v", DataType::Int64)]);
+    let original = cast_input(rows(&query)[0][0], "BIGINT");
+    assert!(original.syntax_eq(
+        &novarocks_sql_parser::parser::parse_expression("CAST(NULL AS mystery)").unwrap()
+    ));
+    let novarocks_sql::compiler::SqlCompileError::Analyze(error) =
+        analyze_shaped_query(query).expect_err("unknown cast target")
+    else {
+        panic!("expected typed SQL analysis error");
+    };
+    assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
+    assert_eq!(error.message(), "Unknown type: mystery");
+    let start = sql.find("mystery").unwrap();
+    assert_eq!(
+        error.span(),
+        Some(Span::new(start, start + "mystery".len()))
+    );
 }
 
 #[test]
@@ -1046,4 +1037,29 @@ fn literal_values_shaping_preserves_outer_row_span_and_single_struct_cell() {
         "INSERT literal VALUES source does not support named row fields"
     );
     assert_eq!(named, before);
+}
+
+#[test]
+fn insert_row_filter_input_includes_the_default_and_every_source_row_in_writer_order() {
+    let mut region = column("region_id", DataType::Int32);
+    region.write_default = Some(ColumnDefault::Int32(7));
+    let columns = [region, column("id", DataType::Int32)];
+    let query = shape_insert_source(
+        &parse_query("VALUES (1), (2)"),
+        &["id".into()],
+        &columns,
+        &columns,
+    )
+    .unwrap()
+    .unwrap();
+    let rows = rows(&query);
+    assert_eq!(rows.len(), 2);
+    for (index, row) in rows.iter().enumerate() {
+        assert_eq!(row.len(), 2);
+        assert_eq!(number_text(cast_input(row[0], "INT")), "7");
+        assert_eq!(
+            number_text(cast_input(row[1], "INT")),
+            (index + 1).to_string()
+        );
+    }
 }

@@ -21,7 +21,7 @@ pub mod runtime;
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 
 use crate::persistence::codec::binding_model::BindingDocument;
 use crate::persistence::codec::mapping_codec::StorageMappingDocument;
@@ -616,7 +616,7 @@ fn require_physical_binding(
     fields: &[crate::persistence::codec::PhysicalFieldBinding],
     logical_identity: &PhysicalFieldLogicalIdentity,
     target_field_id: &FieldIdentity,
-    source_type: &ProviderSourceType,
+    source_type: &ConnectorSourceType,
     nullable: bool,
 ) -> Result<(), ValidationError> {
     let Some(binding) = fields

@@ -15,9 +15,8 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! The optional Variant numeric projection. Its bounded token is validated
-//! against the semantic scalar by the same lexer used for JSON value input.
-
+//! Optional presentation of a numeric scalar. Both creation and validation
+//! re-derive the F6 value from the spelling, including NUMBER rounding.
 use super::frame::{PRESENTED_NUMBER, SCALAR};
 
 use super::{
@@ -31,11 +30,33 @@ use crate::{
     cast::array_json::{LexWork, Reader, lex_number},
 };
 
-// A projected Parquet Decimal16 has at most 38 digits. Java IEEE formatting
-// emits at most 17 significant digits. Sign, decimal point and exponent fit
-// beside either form. This limits generated numeric facts, not SQL JSON input.
-const MAX_PROJECTED_TOKEN: usize = 48;
-const MAX_SCALAR_BYTES: usize = 32;
+// The 484 direct element reader counts digits, excluding the sign, decimal
+// point, exponent marker/sign and the leading zero in a fraction. Other
+// operations (including extraction of scalar text) do not use this limit.
+const ELEMENT_DIGITS: usize = 1000;
+const MAX_TOKEN: usize = ELEMENT_DIGITS + 5;
+// Tag, number discriminant, scale, one-byte length, and the F6 coefficient.
+const MAX_SCALAR_BYTES: usize = 7 + super::number::CAPACITY;
+
+pub fn encode_element_number(
+    token: &str,
+    work: &mut impl super::JsonWork,
+) -> Result<Vec<u8>, super::JsonError> {
+    for _ in token.as_bytes().chunks(32) {
+        work.step()?;
+    }
+    let prepared = PreparedNumber::new(token).map_err(|_| super::JsonError::InvalidText(0))?;
+    let size = 1 + prepared.encoded_len();
+    work.reserve_output(size)?;
+    let mut bytes = Vec::new();
+    bytes
+        .try_reserve_exact(size)
+        .map_err(|_| KernelFailure::ResourceExhausted)?;
+    bytes.push(super::VERSION);
+    bytes.resize(size, 0);
+    prepared.write(&mut bytes[1..]);
+    Ok(bytes)
+}
 
 struct BoundedLex;
 impl LexWork for BoundedLex {
@@ -56,7 +77,11 @@ pub(super) struct PreparedNumber<'a> {
 
 impl<'a> PreparedNumber<'a> {
     pub(super) fn new(token: &'a str) -> Result<Self, Error> {
-        if token.len() > MAX_PROJECTED_TOKEN {
+        let unsigned = token.strip_prefix('-').unwrap_or(token);
+        let counted = unsigned.strip_prefix("0.").unwrap_or(unsigned);
+        if token.len() > MAX_TOKEN
+            || counted.bytes().filter(u8::is_ascii_digit).count() > ELEMENT_DIGITS
+        {
             return Err(Error::Scalar);
         }
         let mut lexer = BoundedLex;
@@ -77,13 +102,15 @@ impl<'a> PreparedNumber<'a> {
                 return Err(Error::Scalar.into());
             }
             write_scalar(number, &mut scalar)?;
-            let mut canonical = FixedText::<96>::new();
-            write_scalar_text(&mut canonical, number).map_err(|_| Error::Scalar)?;
+            let mut canonical = FixedText::<MAX_TOKEN>::new();
+            // A finite NUMBER can expand beyond the input in plain notation.
+            // In that case it necessarily needs a presentation override.
+            let fits = write_scalar_text(&mut canonical, number).is_ok();
             Ok(Self {
                 token,
                 scalar,
                 scalar_len: size,
-                preserve: token != canonical.as_str(),
+                preserve: !fits || token != canonical.as_str(),
             })
         })
         .map_err(|_| Error::Scalar)
@@ -120,7 +147,11 @@ impl<'a> PreparedNumber<'a> {
 pub(super) fn read(item: &[u8]) -> Result<(Scalar<'_>, &str), Error> {
     let mut body = ScalarReader(&item[1..]);
     let scalar = body.blob()?;
-    let token = std::str::from_utf8(body.blob()?).map_err(|_| Error::Scalar)?;
+    let raw = body.blob()?;
+    if raw.len() > MAX_TOKEN {
+        return Err(Error::Scalar);
+    }
+    let token = std::str::from_utf8(raw).map_err(|_| Error::Scalar)?;
     let prepared = PreparedNumber::new(token)?;
     if !prepared.preserve || scalar != &prepared.scalar[..prepared.scalar_len] || !body.0.is_empty()
     {
@@ -137,6 +168,35 @@ pub(super) fn read(item: &[u8]) -> Result<(Scalar<'_>, &str), Error> {
 mod tests {
     use super::*;
     use crate::json_value::{Node, Scalar, VERSION};
+
+    #[test]
+    fn legacy_json_long_number_uses_the_computed_coefficient_and_checks_its_spelling() {
+        let token = format!("1{}e+000", "2".repeat(192));
+        let long = "9".repeat(210);
+        for raw in [token.as_str(), long.as_str(), "-0", "1e+0099"] {
+            let prepared = PreparedNumber::new(raw).unwrap();
+            let mut bytes = vec![0; prepared.encoded_len()];
+            prepared.write(&mut bytes);
+            assert_eq!(read(&bytes).unwrap().1, raw);
+            let start = bytes.len() - raw.len();
+            bytes[start] = b'4';
+            assert!(read(&bytes).is_err());
+        }
+        let digits = "7".repeat(200);
+        let prepared = PreparedNumber::new(&digits).unwrap();
+        assert!(prepared.scalar_len > 32);
+        for (prefix, count, suffix, ok) in [
+            ("-", 1000, "", true),
+            ("", 1001, "", false),
+            ("0.", 1000, "", true),
+            ("0.", 1001, "", false),
+            ("", 999, ".0", true),
+            ("", 1000, "e1", false),
+        ] {
+            let raw = format!("{prefix}{}{suffix}", "9".repeat(count));
+            assert_eq!(PreparedNumber::new(&raw).is_ok(), ok);
+        }
+    }
 
     #[test]
     fn variant_projected_number_rejects_a_contradictory_token_or_layout() {

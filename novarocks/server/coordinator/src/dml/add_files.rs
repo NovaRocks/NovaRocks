@@ -41,7 +41,9 @@ use crate::query_execution::dml::add_files::{
     ResolvedAddFiles,
 };
 use novarocks_query::admitted_query_context::RequestContext;
-use novarocks_workload_control::{CancellationReason, ResultWindowAlias, WorkError};
+use novarocks_query::statement_error::StatementError;
+use novarocks_query_admission::CancellationReason;
+use novarocks_query_results::ResultWindowAlias;
 use std::sync::Arc;
 
 struct RegistrationByteAuthor(ResultWindowAlias);
@@ -52,11 +54,11 @@ impl ConnectorPayloadByteBudget for RegistrationByteAuthor {
         bytes: usize,
     ) -> Result<ConnectorPayloadRetentionGuard, ConnectorError> {
         let bytes = u64::try_from(bytes)
-            .map_err(|_| registration_work_error(WorkError::ArithmeticOverflow))?;
+            .map_err(|_| registration_work_error(StatementError::ArithmeticOverflow))?;
         let receipt = self
             .0
             .track_payload_bytes(bytes)
-            .map_err(registration_work_error)?;
+            .map_err(|e| registration_work_error(e.into()))?;
         Ok(ConnectorPayloadRetentionGuard::new(receipt))
     }
 }
@@ -67,16 +69,17 @@ pub(crate) fn registration_byte_author(
     ConnectorPayloadRetentionGuard::from_byte_budget(Arc::new(RegistrationByteAuthor(window)))
 }
 
-fn registration_work_error(error: WorkError) -> ConnectorError {
+fn registration_work_error(error: StatementError) -> ConnectorError {
     let kind = match &error {
-        WorkError::Capacity(_) | WorkError::CapacityWaitTimeout | WorkError::ArithmeticOverflow => {
+        StatementError::Capacity(_) | StatementError::ArithmeticOverflow => {
             ConnectorErrorKind::ResourceExhausted
         }
-        WorkError::Cancelled(
+        StatementError::Cancelled(
             CancellationReason::DeadlineExceeded
+            | CancellationReason::PlanningTimeExceeded { .. }
             | CancellationReason::CoordinatorDrainDeadlineExceeded,
         ) => ConnectorErrorKind::DeadlineExceeded,
-        WorkError::Cancelled(_) | WorkError::Closed | WorkError::Released => {
+        StatementError::Cancelled(_) | StatementError::Closed | StatementError::Released => {
             ConnectorErrorKind::Cancelled
         }
         _ => ConnectorErrorKind::Internal,
@@ -84,9 +87,9 @@ fn registration_work_error(error: WorkError) -> ConnectorError {
     ConnectorError::from_domain(kind, error)
 }
 
-/// A planned ADD FILES operation whose provider call has not begun.
+/// A planned ADD FILES operation whose connector call has not begun.
 ///
-/// It retains the exact provider plan and publication identity, so a caller
+/// It retains the exact connector plan and publication identity, so a caller
 /// may cancel before send without turning a non-effect into a retryable
 /// post-send operation.
 pub(crate) struct PreparedAddFilesAttempt {
@@ -136,7 +139,7 @@ impl DmlService {
         engine: &dyn AddFilesEngine,
         command: AddFilesCommand,
         retained: Option<(
-            crate::catalog_application::resolver::TargetBackend,
+            crate::catalog_application::resolver::ResolvedTableTarget,
             novarocks_connector_api::connector::ConnectorControlPlanningPin,
         )>,
         context: &RequestContext,
@@ -158,7 +161,7 @@ impl DmlService {
         Ok(PreparedAddFilesAttempt { prepared, attempt })
     }
 
-    /// Crosses the one-shot provider call boundary for planned ADD FILES.
+    /// Crosses the one-shot connector call boundary for planned ADD FILES.
     pub(crate) fn execute_prepared_add_files(
         &self,
         engine: &dyn AddFilesEngine,
@@ -205,31 +208,19 @@ fn finish(
 ) -> Result<u32, DmlError> {
     match engine.execute_add_files(prepared.handle.as_ref(), byte_author) {
         AddFilesOutcome::KnownCommitted {
-            receipt,
+            file_count,
             finalization,
             ..
-        } => committed(attempt, receipt.summary.file_count, finalization),
-        AddFilesOutcome::CommitUnknown {
-            failure: _,
-            evidence,
-        } => {
+        } => committed(attempt, file_count, finalization),
+        AddFilesOutcome::CommitUnknown { failure: original } => {
             let capability = attempt.begin_adjudication().map_err(DmlError::executor)?;
-            match engine.adjudicate_add_files(prepared.handle.as_ref(), &evidence) {
+            match engine.adjudicate_add_files(prepared.handle.as_ref()) {
                 AddFilesOutcome::KnownCommitted {
-                    receipt,
+                    file_count,
                     finalization,
                     ..
-                } => committed_after_adjudication(
-                    attempt,
-                    capability,
-                    receipt.summary.file_count,
-                    finalization,
-                ),
-                AddFilesOutcome::CommitUnknown { failure, .. }
-                | AddFilesOutcome::KnownUncommitted { failure }
-                | AddFilesOutcome::ContractFailure { failure, .. } => {
-                    unknown_after_adjudication(attempt, capability, failure)
-                }
+                } => committed_after_adjudication(attempt, capability, file_count, finalization),
+                _ => unknown_after_adjudication(attempt, capability, original),
             }
         }
         AddFilesOutcome::KnownUncommitted { failure }

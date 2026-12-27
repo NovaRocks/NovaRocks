@@ -1039,5 +1039,4 @@ pub(crate) fn prepare_table_function_node_decode_in<
     })
 }
 #[cfg(test)]
-#[path = "physical_table_function_node_v2/tests.rs"]
 mod tests;

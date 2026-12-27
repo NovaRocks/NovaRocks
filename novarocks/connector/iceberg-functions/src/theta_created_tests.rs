@@ -160,8 +160,6 @@ fn theta_created_validation_keeps_original_loan_full_domains_state_law_and_tempo
             (DataType::Int32, ValueLogicalType::Physical),
             (DataType::FixedSizeBinary(16), ValueLogicalType::Uuid),
             (DataType::FixedSizeBinary(16), ValueLogicalType::LargeInt),
-            (DataType::Binary, ValueLogicalType::Hll),
-            (DataType::Binary, ValueLogicalType::Bitmap),
             (DataType::LargeBinary, ValueLogicalType::Variant),
         ] {
             let values =
@@ -389,7 +387,7 @@ fn theta_created_validation_rejects_exact_identity_arity_state_and_same_carrier_
     assert_eq!(facts.held.load(Ordering::SeqCst), 0);
 }
 
-// The same provider bundle authors both the metadata and installed pure owner.
+// The same connector bundle authors both the metadata and installed pure owner.
 // Freeze effects through that real owner; no test-only resolver is installed.
 struct WriterFixture {
     catalog: EngineFunctionCatalog,
@@ -729,10 +727,23 @@ fn theta_created_validation_keeps_original_loan_through_sealed_partial_preparati
     };
 
     let metadata = catalog();
-    let mut expected = EngineFunctionCatalogBuilder::new();
+    let mut foreign = EngineFunctionCatalogBuilder::new();
     crate::IcebergFunctionBundle
-        .contribute(&mut expected)
+        .contribute(&mut foreign)
         .unwrap();
+    assert!(matches!(
+        foreign.seal_checked_pure(metadata.checked_pure_installations()),
+        Err(
+            novarocks_functions::PureCatalogError::CheckedInstallationMismatch {
+                reason: "checked entries do not share the original binding author",
+                ..
+            }
+        )
+    ));
+    let mut expected = EngineFunctionCatalogBuilder::new();
+    for definition in metadata.definitions() {
+        expected.register(definition.clone()).unwrap();
+    }
     let seal = expected
         .seal_checked_pure(metadata.checked_pure_installations())
         .unwrap();

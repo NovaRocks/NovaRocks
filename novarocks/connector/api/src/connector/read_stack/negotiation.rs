@@ -15,10 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Read negotiation: what a provider will take on, before anything is frozen.
+//! Read negotiation: what a connector will take on, before anything is frozen.
 //!
 //! Negotiation and freezing are separate because they answer separate
-//! questions. Negotiation asks what a provider *would* do with a read and is
+//! questions. Negotiation asks what a connector *would* do with a read and is
 //! pure, repeatable and free of commitment; freezing states what it *will* do
 //! and happens once. Collapsing them into one call would make the answer
 //! unavailable to anything that runs before the decision is final - a cost
@@ -28,15 +28,15 @@
 //! operation per call. Order is significant: a limit means something different
 //! above a filter than below it. The list is open by construction, so taking on
 //! a new kind of pushdown later adds a variant rather than a call shape or a
-//! new point in the pipeline where providers are consulted.
+//! new point in the pipeline where connectors are consulted.
 
 use crate::connector::ConnectorError;
 
 use super::runtime::{ConnectorReadAssignment, ConnectorReadConstraint, ConnectorReadTableHandle};
 
-/// One pushdown a caller offers to a provider.
+/// One pushdown a caller offers to a connector.
 ///
-/// Offering is not requiring: a provider may decline any operation, and
+/// Offering is not requiring: a connector may decline any operation, and
 /// declining is a normal answer that leaves the work with the engine.
 #[derive(Clone, Debug)]
 pub enum ReadPushdownOp {
@@ -62,17 +62,17 @@ impl ReadPushdownOp {
     }
 }
 
-/// What a provider took on for one offered operation.
+/// What a connector took on for one offered operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ReadPushdownDisposition {
-    /// The provider guarantees the operation. The engine must not repeat it,
+    /// The connector guarantees the operation. The engine must not repeat it,
     /// and repeating it would be observable for a limit.
     Exact,
-    /// The provider uses the operation to skip work but does not guarantee it.
+    /// The connector uses the operation to skip work but does not guarantee it.
     /// The engine keeps its own evaluation; this is a performance answer, not a
     /// semantic one.
     PruningOnly,
-    /// The provider declined. Responsibility stays entirely with the engine.
+    /// The connector declined. Responsibility stays entirely with the engine.
     /// This is a legitimate answer and never an error.
     Unsupported,
 }
@@ -90,9 +90,9 @@ pub struct ReadPushdownOutcome {
     pub disposition: ReadPushdownDisposition,
     /// What the engine must still evaluate itself.
     ///
-    /// Present whenever the provider answered a filter at all, including when
+    /// Present whenever the connector answered a filter at all, including when
     /// nothing remains: the disposition says whether the engine is relieved,
-    /// and this says exactly of what. `None` means the provider declined, or
+    /// and this says exactly of what. `None` means the connector declined, or
     /// the operation has no residual form - a limit is taken on or it is not.
     pub residual: Option<ConnectorReadConstraint>,
 }
@@ -125,11 +125,11 @@ pub struct ReadNegotiation {
     pub ops: Vec<ReadPushdownOp>,
 }
 
-/// What the provider answered.
+/// What the connector answered.
 ///
 /// `handle` is the read as it now stands. When nothing was taken on it is the
 /// handle that was offered, and `changed` is false - which a bounded
-/// negotiation loop needs in order to stop, and which a provider must report
+/// negotiation loop needs in order to stop, and which a connector must report
 /// honestly rather than by returning a fresh but equivalent handle.
 #[derive(Clone, Debug)]
 pub struct ReadNegotiated {
@@ -168,23 +168,23 @@ impl ReadNegotiated {
 /// What a caller is committing to freeze.
 ///
 /// The handle is the read as negotiation left it. The rest is what the caller
-/// believes it is committing, stated so the provider's answer can be checked
+/// believes it is committing, stated so the connector's answer can be checked
 /// against it rather than taken on trust.
 #[derive(Clone, Debug)]
 pub struct ReadFreezeRequest {
     pub handle: ConnectorReadTableHandle,
     pub relation_kind: novarocks_connector_types::ConnectorReadRelationKind,
     /// The input version the caller expects to have frozen, when it already
-    /// knows one. `None` accepts whichever version the provider reports, which
+    /// knows one. `None` accepts whichever version the connector reports, which
     /// is the only option for a read whose version was never pinned.
     pub expected_input_version: Option<novarocks_connector_types::ConnectorReadInputVersion>,
 }
 
-/// A provider's answer to a freeze, before it has been checked.
+/// A connector's answer to a freeze, before it has been checked.
 ///
 /// The facts are unreachable until the caller proves they are the facts it
 /// asked for. Freezing is the one point where a read stops being negotiable,
-/// so a provider answering about a different relation kind, a different
+/// so a connector answering about a different relation kind, a different
 /// admitted generation or a different input version is not a difference to
 /// reconcile later - it is the wrong read, and the caller must not be able to
 /// walk past that by forgetting to look.

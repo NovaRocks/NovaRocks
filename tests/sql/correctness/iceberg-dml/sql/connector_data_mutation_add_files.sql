@@ -16,84 +16,104 @@
 -- under the License.
 
 -- @order_sensitive=true
--- Spark copies field-ID-bearing data to fixed source keys. ADD FILES owns
+-- Copies of a field-ID-bearing file lie under fixed source keys. ADD FILES owns
 -- its registered paths after commit and the independent targets never share paths.
 
 -- query 1
--- @result_contains=RWM17C_REST_SOURCE_READY
-shell: set -eu
-workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-receipt_dir="$workspace/tests/sql/.runtime/iceberg-add-files/${uuid0}"
-mkdir -p "$receipt_dir"
-scala="$receipt_dir/prepareRest.scala"
-cat "$workspace/tests/sql/fixtures/iceberg-add-files/fixture.scala" > "$scala"
-cat >> "$scala" <<'SCALA'
-try {
-  IcebergAddFilesFixture.prepareRest(org.apache.spark.sql.SparkSession.active, "${case_db}", "${uuid0}", "${iceberg_test_warehouse}/rwm17c-rest-${uuid0}")
-} catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
-SCALA
-if ! "$workspace/docker/iceberg-rest/spark-shell.sh" "$scala" > "$receipt_dir/prepareRest.log" 2>&1; then
-  tail -80 "$receipt_dir/prepareRest.log" >&2
-  exit 1
-fi
-if ! tr '\r' '\n' < "$receipt_dir/prepareRest.log" | grep -x 'RWM17C_REST_SOURCE_READY'; then
-  tail -80 "$receipt_dir/prepareRest.log" >&2
-  exit 1
-fi
+-- @skip_result_check=true
+CREATE SCHEMA IF NOT EXISTS ice_rest_add_files.${case_db};
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_source_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2);
+INSERT INTO ice_rest_add_files.${case_db}.rwm17c_source_${uuid0} VALUES ROW(11, 'alpha'), ROW(22, 'beta');
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_null_source_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2);
+INSERT INTO ice_rest_add_files.${case_db}.rwm17c_null_source_${uuid0} VALUES ROW(NULL, 'null-value');
 
 -- query 2
-CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_write_control_${uuid0} (id BIGINT) WITH (format_version = 2);
+-- @result_contains=OBJECTS_READY
+-- @result_contains=ICEBERG_TABLE_CHANGED
+shell: set -eu
+fixtures="${NOVAROCKS_WORKSPACE_ROOT:-.}/tests/sql/fixtures"
+root='${iceberg_test_warehouse}/rwm17c-rest-${uuid0}'
+table() { python3 "$fixtures/iceberg_table.py" '${iceberg_rest_uri}' '${case_db}' "$@"; }
+store() { python3 "$fixtures/object_store.py" "$@"; }
+store copy "$(table rwm17c_source_${uuid0} location)/data/" \
+  "$root/flat/top.data" "$root/single/_one.parquet" \
+  "$root/include/top.parquet" "$root/include/nested/more.parquet" \
+  "$root/skip/top.parquet" "$root/skip/nested/more.parquet" \
+  "$root/fail/top.parquet" "$root/fail/nested/more.parquet" \
+  "$root/mixed/z/nested.parquet" "$root/v1/top.parquet" \
+  "$root/incompatible/top.parquet" "$root/missing-column/top.parquet"
+store copy "$(table rwm17c_null_source_${uuid0} location)/data/" "$root/nullable/top.parquet"
+invalid="$(mktemp "${TMPDIR:-/tmp}/novarocks-add-files-XXXXXX")"
+trap 'rm -f "$invalid"' EXIT
+printf 'not Parquet' > "$invalid"
+store put "$invalid" \
+  "$root/flat/_SUCCESS" "$root/include/_temporary/hidden.bin" "$root/include/.dot" \
+  "$root/include/nested/_temporary/hidden" "$root/empty/_SUCCESS" \
+  "$root/bad/top.parquet" "$root/mixed/a.bad"
+store put --base64 "$fixtures/iceberg-add-files/no-field-id.parquet.b64" "$root/no-id/part.parquet"
+table rwm17c_main_${uuid0} create id long note string --property format-version=2 \
+  --property 'schema.name-mapping.default=[{"field-id":1,"names":["id","old_id"]},{"field-id":2,"names":["note","old_note"]}]'
 
 -- query 3
+-- @skip_result_check=true
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_source_${uuid0};
+DROP TABLE ice_rest_add_files.${case_db}.rwm17c_null_source_${uuid0};
+
+-- query 4
+CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_write_control_${uuid0} (id BIGINT) WITH (format_version = 2);
+
+-- query 5
 -- @statement_stats=nodes>=1
 -- @statement_stats=physicalWrittenBytes>0
 -- @expect_update_count=1
 INSERT INTO ice_rest_add_files.${case_db}.rwm17c_write_control_${uuid0} VALUES ROW(1);
 
--- query 4
+-- query 6
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_write_control_${uuid0};
 
--- query 5
+-- query 7
 
--- query 6
+
+-- query 8
 -- @expect_trino_error=PERMISSION_DENIED,USER_ERROR
 ALTER TABLE ice_rest.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files();
 
--- query 7
+-- query 9
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
 ALTER TABLE ice_rest.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat/', format => 'TEXTFILE');
 
--- query 8
-
--- query 9
--- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
-ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files();
-
 -- query 10
--- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
-ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/does-not-exist');
+
 
 -- query 11
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
-ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'argl');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files();
 
 -- query 12
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
-ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'TEXTFILE');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/does-not-exist');
 
 -- query 13
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
-ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'PARQUET', recursive_directory => 'invalid');
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'argl');
 
 -- query 14
+-- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'TEXTFILE');
+
+-- query 15
+-- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
+ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'PARQUET', recursive_directory => 'invalid');
+
+-- query 16
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/does-not-exist', format => 'ORC');
 
--- query 15
+-- query 17
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/does-not-exist', format => 'AVRO');
 
--- query 16
+-- query 18
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_partitioned_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2, partitioning = ARRAY['id']);
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_single_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2);
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_include_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 2);
@@ -107,106 +127,105 @@ CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_missing_column_${uuid0} (id BI
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_incompatible_${uuid0} (id VARCHAR, note VARCHAR) WITH (format_version = 2);
 CREATE TABLE ice_rest_add_files.${case_db}.rwm17c_v1_${uuid0} (id BIGINT, note VARCHAR) WITH (format_version = 1);
 
--- query 17
+-- query 19
 -- @expect_trino_error=INVALID_PROCEDURE_ARGUMENT,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_partitioned_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'PARQUET');
 
--- query 18
+-- query 20
 -- @expect_trino_error=NOT_FOUND,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/does-not-exist', format => 'PARQUET');
 
--- query 19
+-- query 21
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/no-id', format => 'PARQUET');
 
--- query 20
+-- query 22
 -- @statement_stats=nodes=0
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat/', format => 'PARQUET');
 
--- query 21
+-- query 23
 SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} ORDER BY id, note;
 
--- query 22
+-- query 24
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/flat', format => 'PARQUET');
 
--- query 23
+-- query 25
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_single_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/single/_one.parquet', format => 'PARQUET');
 
--- query 24
+-- query 26
 SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_single_${uuid0} ORDER BY id, note;
 
--- query 25
+-- query 27
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_include_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/include/', format => 'PARQUET', recursive_directory => 'TRUE');
 
--- query 26
+-- query 28
 SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_include_${uuid0} ORDER BY id, note;
 
--- query 27
+-- query 29
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_skip_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/skip/', format => 'PARQUET', recursive_directory => 'FALSE');
 
--- query 28
+-- query 30
 SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_skip_${uuid0} ORDER BY id, note;
 
--- query 29
+-- query 31
 -- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_fail_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/fail/', format => 'PARQUET', recursive_directory => 'FAIL');
 
--- query 30
+-- query 32
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_mixed_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/mixed/', format => 'PARQUET', recursive_directory => 'FAIL');
 
--- query 31
+-- query 33
 -- @expect_trino_error=ICEBERG_COMMIT_ERROR,EXTERNAL
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_bad_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/bad', format => 'PARQUET');
 
--- query 32
+-- query 34
 -- @expect_trino_error=CONSTRAINT_VIOLATION,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_not_null_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/nullable', format => 'PARQUET');
 
--- query 33
+-- query 35
 -- @expect_trino_error=CONSTRAINT_VIOLATION,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_missing_column_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/missing-column', format => 'PARQUET');
 
--- query 34
+-- query 36
 -- @expect_trino_error=TYPE_MISMATCH,USER_ERROR
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_incompatible_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/incompatible', format => 'PARQUET');
 
--- query 35
+-- query 37
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_empty_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/empty/', format => 'PARQUET');
 
--- query 36
+-- query 38
 ALTER TABLE ice_rest_add_files.${case_db}.rwm17c_v1_${uuid0} EXECUTE add_files(location => '${iceberg_test_warehouse}/rwm17c-rest-${uuid0}/v1', format => 'PARQUET');
 
--- query 37
+-- query 39
 SELECT id, note FROM ice_rest_add_files.${case_db}.rwm17c_v1_${uuid0} ORDER BY id, note;
 
--- query 38
+-- query 40
 SELECT (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_fail_${uuid0}) AS fail_rows, (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_mixed_${uuid0}) AS mixed_rows, (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_bad_${uuid0}) AS bad_rows, (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_not_null_${uuid0}) AS null_rows, (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_missing_column_${uuid0}) AS missing_rows, (SELECT count(*) FROM ice_rest_add_files.${case_db}.rwm17c_incompatible_${uuid0}) AS incompatible_rows;
 
--- query 39
+-- query 41
 -- @result_contains=RWM17C_REST_MAPPING_AND_EMPTY_APPEND_VERIFIED
-shell: set -eu
-workspace="${NOVAROCKS_WORKSPACE_ROOT:-.}"
-receipt_dir="$workspace/tests/sql/.runtime/iceberg-add-files/${uuid0}"
-mkdir -p "$receipt_dir"
-scala="$receipt_dir/observeRest.scala"
-cat "$workspace/tests/sql/fixtures/iceberg-add-files/fixture.scala" > "$scala"
-cat >> "$scala" <<'SCALA'
-try {
-  IcebergAddFilesFixture.observeRest(org.apache.spark.sql.SparkSession.active, "${case_db}", "${uuid0}")
-} catch { case failure: Throwable => failure.printStackTrace(); System.exit(1) }
-SCALA
-if ! "$workspace/docker/iceberg-rest/spark-shell.sh" "$scala" > "$receipt_dir/observeRest.log" 2>&1; then
-  tail -80 "$receipt_dir/observeRest.log" >&2
-  exit 1
-fi
-if ! tr '\r' '\n' < "$receipt_dir/observeRest.log" | grep -x 'RWM17C_REST_MAPPING_AND_EMPTY_APPEND_VERIFIED'; then
-  tail -80 "$receipt_dir/observeRest.log" >&2
-  exit 1
-fi
+shell: python3 - '${iceberg_rest_uri}/v1/namespaces/${case_db}/tables' '${uuid0}' <<'PYTHON'
+import json
+import sys
+from urllib.request import urlopen
 
--- query 40
+
+def metadata(name):
+    with urlopen(f"{sys.argv[1]}/rwm17c_{name}_{sys.argv[2]}", timeout=15) as response:
+        return json.load(response)["metadata"]
+
+
+assert json.loads(metadata("main")["properties"]["schema.name-mapping.default"]) == [
+    {"field-id": 1, "names": ["id", "old_id"]}, {"field-id": 2, "names": ["note", "old_note"]}]
+append, = metadata("empty")["snapshots"]
+assert append["summary"]["operation"] == "append"
+assert append["summary"]["total-data-files"] == append["summary"]["total-records"] == "0"
+print("RWM17C_REST_MAPPING_AND_EMPTY_APPEND_VERIFIED")
+PYTHON
+
+-- query 42
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_main_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_partitioned_${uuid0};
 DROP TABLE ice_rest_add_files.${case_db}.rwm17c_single_${uuid0};

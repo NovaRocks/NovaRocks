@@ -128,7 +128,7 @@ mod tests {
     }
 
     #[test]
-    fn iceberg_ctas_hands_root_and_nested_json_to_provider_schema_admission() {
+    fn iceberg_ctas_hands_root_and_nested_json_to_connector_schema_admission() {
         use novarocks_connector_types::ConnectorDataType;
 
         let sources = [

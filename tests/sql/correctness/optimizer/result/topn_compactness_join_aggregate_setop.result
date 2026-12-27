@@ -1,0 +1,25 @@
+-- query 10
+-- types	integer	integer
+id	score
+100001	199999
+100002	199998
+
+-- query 11
+-- types	integer	integer
+score	id
+98	7
+96	2
+
+-- query 13
+-- types	integer	integer
+score	id
+98	7
+96	2
+
+-- query 15
+-- types	integer	integer
+score	id
+96	5
+95	4
+70	6
+NULL	8

@@ -129,21 +129,26 @@ pub(crate) fn negation_delimiters(
     }
 }
 
-pub(crate) fn render_negation(child: &str, needs_parentheses: bool) -> String {
-    let (prefix, suffix) = negation_delimiters(needs_parentheses, child);
-    format!("{prefix}{child}{suffix}")
+/// How the text of a negated operand meets the prefix '-'.
+#[derive(Clone, Copy)]
+pub(crate) enum NegatedOperand {
+    /// Binds looser than a prefix minus, or is itself a negation.
+    Grouped,
+    /// A name or literal whose first character decides whether to group it.
+    Leaf,
+    /// Any other form opens with its own name or bracket.
+    Prefixed,
 }
 
 /// Inspect the first emitted piece without materializing the child outside the
 /// caller's rendering budget. The child keeps its original writer and errors.
 pub(crate) fn write_negation(
     out: &mut dyn std::fmt::Write,
-    needs_parentheses: bool,
+    operand: NegatedOperand,
     child: impl FnOnce(&mut dyn std::fmt::Write) -> std::fmt::Result,
 ) -> std::fmt::Result {
     struct Operand<'a> {
         out: &'a mut dyn std::fmt::Write,
-        needs_parentheses: bool,
         suffix: Option<&'static str>,
     }
 
@@ -153,7 +158,7 @@ pub(crate) fn write_negation(
                 return Ok(());
             }
             if self.suffix.is_none() {
-                let (prefix, suffix) = negation_delimiters(self.needs_parentheses, piece);
+                let (prefix, suffix) = negation_delimiters(false, piece);
                 self.out.write_str(prefix)?;
                 self.suffix = Some(suffix);
             }
@@ -161,16 +166,25 @@ pub(crate) fn write_negation(
         }
     }
 
-    let mut operand = Operand {
-        out,
-        needs_parentheses,
-        suffix: None,
-    };
+    // Only a leaf is wrapped, so nested negations never stack their writers.
+    match operand {
+        NegatedOperand::Grouped => {
+            out.write_str("-(")?;
+            child(out)?;
+            return out.write_str(")");
+        }
+        NegatedOperand::Prefixed => {
+            out.write_str("-")?;
+            return child(out);
+        }
+        NegatedOperand::Leaf => {}
+    }
+    let mut operand = Operand { out, suffix: None };
     child(&mut operand)?;
     if let Some(suffix) = operand.suffix {
         operand.out.write_str(suffix)
     } else {
-        let (prefix, suffix) = negation_delimiters(needs_parentheses, "");
+        let (prefix, suffix) = negation_delimiters(false, "");
         operand.out.write_str(prefix)?;
         operand.out.write_str(suffix)
     }

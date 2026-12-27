@@ -18,7 +18,7 @@
 use arrow::datatypes::DataType;
 use novarocks_catalog_types::naming::TableIdentity;
 use novarocks_catalog_types::schema::ColumnDef;
-use novarocks_connector_types::{ConnectorProviderBinding, ConnectorProviderId};
+use novarocks_connector_types::{ConnectorName, LocalConnectorBinding};
 use novarocks_scalar_types::FunctionValueType;
 use novarocks_sql::column_value_type::ColumnValueType;
 use novarocks_sql::{
@@ -32,17 +32,17 @@ use novarocks_sql::{
     sql_mode::{SqlSemanticSettings, StatementSessionEnvironment},
 };
 
-pub(super) fn qualifications(provider: &str) -> CatalogQualifications {
-    let provider = ConnectorProviderId::parse(provider).unwrap();
+pub(super) fn qualifications(connector: &str) -> CatalogQualifications {
+    let connector = ConnectorName::parse(connector).unwrap();
     let descriptor =
-        ConnectorProviderBinding::try_new(provider.clone(), "ice", [17; 16], "fixture-selection")
+        LocalConnectorBinding::try_new(connector.clone(), "ice", [17; 16], "fixture-selection")
             .unwrap();
     let binding = descriptor.binding_key().clone();
     let mut qualified = CatalogQualifications::default();
     qualified
         .record(
-            binding.instance_id.clone(),
-            CatalogQualification::Ready { provider, binding },
+            binding.catalog_name.clone(),
+            CatalogQualification::Ready { connector, binding },
         )
         .unwrap();
     qualified
@@ -50,7 +50,7 @@ pub(super) fn qualifications(provider: &str) -> CatalogQualifications {
 
 fn start(
     sql: &str,
-    provider: &str,
+    connector: &str,
     control: &SqlCompileControl,
 ) -> Result<SqlCompileProgress, SqlCompileProgressError> {
     let semantics = SqlSemanticSettings::default().with_statement_session(Some(
@@ -62,8 +62,13 @@ fn start(
     ));
     let mut session = super::fixtures::session(semantics, true);
     session.current_catalog = Some("ice".into());
-    let request = super::fixtures::table_free_request(sql, session, control)
-        .with_catalog_qualifications(qualifications(provider));
+    let request = super::fixtures::table_free_request(
+        crate::fixtures::without_builtins(),
+        sql,
+        session,
+        control,
+    )
+    .with_catalog_qualifications(qualifications(connector));
     SqlCompiler::start(request.try_into_completion()?, control)
 }
 
@@ -81,6 +86,7 @@ fn finish_description(
         );
     };
     assert_eq!(needs.len(), 1, "one original table_changes occurrence");
+    assert!(needs[0].requires_early_authorization());
     let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
     let binding = bindings.allocate().unwrap();
     let column = |name: &str, ty| {
@@ -98,8 +104,32 @@ fn finish_description(
             column("_change_type", DataType::Utf8),
             column("_change_type", DataType::Utf8),
             column("_change_ordinal", DataType::Int32),
+            column("_change_version_id", DataType::Int64),
+            column(
+                "_change_timestamp",
+                DataType::Timestamp(arrow::datatypes::TimeUnit::Millisecond, None),
+            ),
+            column("order_id", DataType::Int64),
         ],
     )?;
+    let access = fact.relation_access();
+    assert_eq!(
+        access.relation().unwrap().relation,
+        TableIdentity::new("ice", "fixture", "events")
+    );
+    assert_eq!(access.span, needs[0].span());
+    assert_eq!(
+        access.relation().unwrap().columns,
+        [
+            "order_id",
+            "_change_type",
+            "_change_ordinal",
+            "_change_version_id",
+            "_change_timestamp"
+        ]
+        .map(String::from)
+        .into()
+    );
     SqlCompiler::finish(
         compilation,
         SqlFactBatch::TableChanges(Box::new([fact])),
@@ -111,12 +141,12 @@ fn finish_description(
 fn table_changes_has_no_statistics_request_and_binds_duplicate_columns_by_occurrence() {
     let control = SqlCompileControl::unbounded();
     let sql = "SELECT ordinal, event_type, business_type FROM
-        TABLE(system.table_changes('fixture', 'events', 1, 2)) AS e(business_type, event_type, ordinal)";
+        TABLE(system.table_changes('fixture', 'events', 1, 2)) AS e(business_type, event_type, ordinal, version_id, change_time, id)";
     let SqlCompileProgress::Incomplete(compilation) = finish_description(sql, &control).unwrap()
     else {
-        panic!("expected provider read request");
+        panic!("expected connector read request");
     };
-    let SqlNeedBatch::ProviderReads(needs) = compilation.needs() else {
+    let SqlNeedBatch::ConnectorReads(needs) = compilation.needs() else {
         panic!(
             "event source must never request ordinary snapshot statistics, received {:?}",
             compilation.needs()
@@ -133,6 +163,23 @@ fn table_changes_has_no_statistics_request_and_binds_duplicate_columns_by_occurr
     positions.sort_unstable();
     assert_eq!(positions, [0, 1, 2]);
     assert!(need.predicates().is_empty());
+}
+
+#[test]
+fn table_changes_authorizes_full_endpoint_before_ordinal_projection() {
+    let control = SqlCompileControl::unbounded();
+    let SqlCompileProgress::Incomplete(compilation) = finish_description(
+        "SELECT _change_ordinal FROM TABLE(ice.system.table_changes('fixture', 'events', 1, 2))",
+        &control,
+    )
+    .unwrap() else {
+        panic!("expected a projected read")
+    };
+    let SqlNeedBatch::ConnectorReads(needs) = compilation.needs() else {
+        panic!("expected a projected read")
+    };
+    assert_eq!(needs[0].columns().len(), 1);
+    assert_eq!(needs[0].columns()[0].relation_column_index(), Some(2));
 }
 
 #[test]
@@ -239,6 +286,7 @@ fn table_changes_types_selectors_from_the_original_execute_bindings() {
         )
         .unwrap();
         let request = super::fixtures::plan_request(
+            crate::fixtures::without_builtins(),
             SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql))
                 .with_prepared_parameters(Arc::new(parameters)),
             SqlCompileIntent::Query,
@@ -262,4 +310,340 @@ fn table_changes_types_selectors_from_the_original_execute_bindings() {
         panic!("a bound VARCHAR must be rejected against the BIGINT argument declaration");
     };
     assert_eq!(error.kind(), AnalyzeErrorKind::TypeMismatch);
+}
+
+/// Each of the fixture's session expressions lowers to a single string
+/// constant. The BIGINT cast is left for the application interpreter.
+pub(super) fn session_string(
+    argument: &novarocks_sql::compiler::PreparedRequiredConstant,
+) -> String {
+    let pools = argument.source().constants().entries();
+    assert_eq!(pools.len(), 1);
+    pools
+        .values()
+        .next()
+        .unwrap()
+        .value(0)
+        .unwrap()
+        .try_utf8()
+        .unwrap()
+        .unwrap()
+        .to_owned()
+}
+
+mod stored {
+    use std::sync::Arc;
+
+    use super::*;
+    use novarocks_connector_types::{ConnectorIdentity, ViewExecutionMode};
+    use novarocks_sql::compiler::{
+        AccessRecord, AccessTarget, CatalogRelationFact, CatalogRelationNeed, CheckContext,
+        CheckSubject, ConnectorReadRelationNeed, SqlLogicalExplainCatalog, SqlPlanningEnvironment,
+        SqlStatementInput, TableChangesNeed,
+    };
+
+    fn owner() -> ConnectorIdentity {
+        ConnectorIdentity::new("2", vec!["writers".into()]).unwrap()
+    }
+
+    fn views(needs: &[CatalogRelationNeed], delayed: bool) -> Box<[CatalogRelationFact]> {
+        needs
+            .iter()
+            .map(|need| {
+                let name = need.relation().table.as_str();
+                let sql = match name {
+                    "owner_read" if delayed => "SELECT x FROM bridge",
+                    "reader_read" | "owner_read" | "bridge" => "SELECT x FROM changes_view",
+                    "changes_view" => concat!(
+                        "SELECT order_id AS x FROM TABLE(system.table_changes(",
+                        "CURRENT_SCHEMA, CURRENT_CATALOG, CAST(CURRENT_USER AS BIGINT), 9))"
+                    ),
+                    _ => panic!("unexpected view {name}"),
+                };
+                let mut definition = novarocks_sql::testkit::completion::view_definition(need, sql);
+                if name == "owner_read" {
+                    Arc::make_mut(&mut definition).execution_mode =
+                        ViewExecutionMode::Definer { owner: "2".into() };
+                }
+                if name == "changes_view" {
+                    Arc::make_mut(&mut definition).default_database = "saved".into();
+                }
+                let mut fact = CatalogRelationFact::view(need, definition).unwrap();
+                if name == "owner_read" {
+                    fact.set_view_owner(owner());
+                } else if name == "changes_view" {
+                    fact = fact
+                        .with_view_qualifications(qualifications("iceberg"))
+                        .unwrap();
+                }
+                fact
+            })
+            .collect()
+    }
+
+    #[test]
+    fn preparation_follows_the_local_view_selected_by_an_implicit_lookup() {
+        let control = SqlCompileControl::unbounded();
+        let sql = "SELECT x FROM v UNION ALL SELECT x FROM ice.fixture.v";
+        let SqlCompileProgress::Incomplete(compilation) = start(sql, "iceberg", &control).unwrap()
+        else {
+            panic!("lookup")
+        };
+        let SqlNeedBatch::CatalogRelations(needs) = compilation.needs() else {
+            panic!("lookups")
+        };
+        assert_eq!(needs.len(), 2);
+        let facts = needs
+            .iter()
+            .map(|need| {
+                let mut definition = novarocks_sql::testkit::completion::view_definition(
+                    need,
+                    "SELECT id AS x FROM TABLE(ice.system.table_changes('s', 't', 1, 3))",
+                );
+                if need.allows_local_view_shadow() {
+                    Arc::make_mut(&mut definition).identity.catalog =
+                        novarocks_catalog_types::naming::DEFAULT_CATALOG.into();
+                }
+                CatalogRelationFact::view(need, definition).unwrap()
+            })
+            .collect();
+        let SqlCompileProgress::Incomplete(prepared) =
+            SqlCompiler::finish(compilation, SqlFactBatch::CatalogRelations(facts), &control)
+                .unwrap()
+        else {
+            panic!("descriptions")
+        };
+        let SqlNeedBatch::TableChanges(needs) = prepared.needs() else {
+            panic!("descriptions")
+        };
+        let catalogs = needs
+            .iter()
+            .map(|need| need.invocation().stored_view().unwrap().catalog.as_str())
+            .collect::<std::collections::BTreeSet<_>>();
+        assert_eq!(
+            catalogs,
+            [novarocks_catalog_types::naming::DEFAULT_CATALOG, "ice"].into()
+        );
+    }
+
+    fn descriptions(needs: &[TableChangesNeed], repeated: bool) -> Box<[TableChangesFact]> {
+        assert_eq!(needs.len(), if repeated { 1 } else { 2 });
+        if !repeated {
+            assert!(needs[0].invocation() != needs[1].invocation());
+        }
+        let mut bindings = SqlTableBindingAllocator::new_unique().unwrap();
+        let mut snapshots = Vec::new();
+        let facts = needs
+            .iter()
+            .map(|need| {
+                assert!(!need.requires_early_authorization());
+                assert_eq!(
+                    need.invocation().stored_view().unwrap().table,
+                    "changes_view"
+                );
+                let [schema, table, start, _] = need.arguments();
+                assert_eq!(session_string(schema), "saved");
+                assert_eq!(session_string(table), "ice");
+                let snapshot = session_string(start).parse::<i64>().unwrap();
+                snapshots.push(snapshot);
+                let columns = [
+                    "order_id",
+                    if snapshot == 1 { "at_one" } else { "at_two" },
+                    "_change_type",
+                    "_change_version_id",
+                    "_change_timestamp",
+                    "_change_ordinal",
+                ]
+                .map(|name| {
+                    ColumnDef::from_value_type(
+                        name.into(),
+                        FunctionValueType::new(DataType::Int64, false),
+                        None,
+                    )
+                    .unwrap()
+                });
+                TableChangesFact::new(
+                    need,
+                    &TableChangesSelectors {
+                        relation: TableIdentity::new("ice", "saved", "ice"),
+                        start_snapshot_id: snapshot,
+                        end_snapshot_id: 9,
+                    },
+                    bindings.allocate().unwrap(),
+                    columns.into(),
+                )
+                .unwrap()
+            })
+            .collect();
+        snapshots.sort_unstable();
+        assert_eq!(snapshots, if repeated { vec![2] } else { vec![1, 2] });
+        facts
+    }
+
+    fn verify_access(records: &[AccessRecord], repeated: bool) {
+        let calls = records
+            .iter()
+            .enumerate()
+            .filter(|(_, record)| matches!(&record.target, AccessTarget::Function { .. }))
+            .collect::<Vec<_>>();
+        assert_eq!(calls.len(), 2);
+        assert_ne!(calls[0].1.span, calls[1].1.span);
+        for (ordinal, (index, call)) in calls.into_iter().enumerate() {
+            let delegated = repeated || ordinal == 1;
+            let context = if delegated {
+                CheckContext {
+                    subject: CheckSubject::Explicit(owner()),
+                    delegated: true,
+                }
+            } else {
+                CheckContext::default()
+            };
+            assert_eq!(
+                call.target,
+                AccessTarget::Function {
+                    catalog: "ice".into(),
+                    schema: "system".into(),
+                    function: "table_changes".into()
+                }
+            );
+            let view = &records[index - 1];
+            let table = &records[index + 1];
+            assert_eq!(view.relation().unwrap().relation.table, "changes_view");
+            assert_eq!(call.context, context);
+            assert_eq!(table.context, context);
+            assert_eq!(view.context, context);
+            assert_eq!(call.span, view.span);
+            assert_eq!(call.span, table.span);
+            let read = table.relation().unwrap();
+            assert_eq!(read.relation, TableIdentity::new("ice", "saved", "ice"));
+            assert_eq!(
+                read.columns,
+                [
+                    "order_id",
+                    if delegated { "at_two" } else { "at_one" },
+                    "_change_type",
+                    "_change_version_id",
+                    "_change_timestamp",
+                    "_change_ordinal"
+                ]
+                .map(str::to_owned)
+                .into()
+            );
+        }
+    }
+
+    fn run(delayed: bool, repeated: bool) {
+        let sql = if repeated {
+            "SELECT x FROM owner_read UNION ALL SELECT x FROM owner_read"
+        } else {
+            "SELECT x FROM reader_read UNION ALL SELECT x FROM owner_read"
+        };
+        let control = SqlCompileControl::unbounded();
+        let semantics = SqlSemanticSettings::default().with_statement_session(Some(
+            StatementSessionEnvironment::new(
+                ConnectorIdentity::new("1", vec![]).unwrap(),
+                Some("caller".into()),
+                Some("caller_schema".into()),
+            ),
+        ));
+        let mut session = crate::fixtures::session(semantics, true);
+        session.current_catalog = Some("ice".into());
+        let authors = installed![Conversion, Value, Numeric];
+        let request =
+            crate::fixtures::table_free_request(authors.clone(), sql, session.clone(), &control);
+        let mut progress =
+            SqlCompiler::start(request.try_into_completion().unwrap(), &control).unwrap();
+        let access = loop {
+            let SqlCompileProgress::Incomplete(compilation) = progress else {
+                panic!("expected authorization")
+            };
+            let facts = match compilation.needs() {
+                SqlNeedBatch::CatalogRelations(needs) => {
+                    SqlFactBatch::CatalogRelations(views(needs, delayed))
+                }
+                SqlNeedBatch::TableChanges(needs) => {
+                    SqlFactBatch::TableChanges(descriptions(needs, repeated))
+                }
+                SqlNeedBatch::RelationAccess { id, relations } => {
+                    verify_access(relations, repeated);
+                    // Its event scans are ordinary table scans.
+                    assert!(compilation.bound_query().unwrap().reads_ordinary_table());
+                    let original = relations.clone();
+                    let allowed = SqlFactBatch::RelationAccess(*id);
+                    let SqlCompileProgress::Incomplete(reads) =
+                        SqlCompiler::finish(compilation, allowed, &control).unwrap()
+                    else {
+                        panic!("event scans")
+                    };
+                    let SqlNeedBatch::ConnectorReads(reads) = reads.needs() else {
+                        panic!("connector scans")
+                    };
+                    let mut snapshots = reads
+                        .iter()
+                        .map(|read| {
+                            let ConnectorReadRelationNeed::TableChanges {
+                                start_snapshot_id, ..
+                            } = read.relation()
+                            else {
+                                panic!("event source")
+                            };
+                            *start_snapshot_id
+                        })
+                        .collect::<Vec<_>>();
+                    snapshots.sort_unstable();
+                    assert_eq!(snapshots, if repeated { vec![2, 2] } else { vec![1, 2] });
+                    break original;
+                }
+                other => panic!("unexpected need {other:?}"),
+            };
+            progress = SqlCompiler::finish(compilation, facts, &control).unwrap();
+        };
+        let mut logical = SqlLogicalExplainCatalog::try_new_for_input(
+            SqlStatementInput::parsed_query(novarocks_sql_testkit::parse_query(sql)),
+            session,
+            control,
+        )
+        .unwrap();
+        while !logical.needs().is_empty() {
+            let facts = views(logical.needs(), delayed);
+            logical = logical.continue_catalog(facts).unwrap();
+        }
+        let policy = novarocks_sql::testkit::test_constant_policy();
+        let calls = logical
+            .prepare_table_changes(
+                Arc::new(authors.metadata().clone()),
+                authors.clone(),
+                policy,
+            )
+            .unwrap();
+        logical
+            .continue_table_changes(&calls, descriptions(&calls, repeated))
+            .unwrap();
+        let mut bound = logical
+            .bind_with_table_arguments(
+                &[],
+                authors.metadata(),
+                authors.clone(),
+                policy,
+                SqlPlanningEnvironment::Distributed,
+                |_| panic!("no sequence arguments"),
+            )
+            .unwrap();
+        assert_eq!(bound.take_relation_access().as_slice(), access.as_ref());
+    }
+
+    #[test]
+    fn one_invoker_reached_under_two_subjects_in_one_round() {
+        run(false, false);
+    }
+
+    #[test]
+    fn one_invoker_reached_under_two_subjects_across_rounds() {
+        run(true, false);
+    }
+
+    #[test]
+    fn one_preparation_for_the_same_subject_still_checks_both_references() {
+        run(false, true);
+    }
 }

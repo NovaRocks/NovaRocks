@@ -24,7 +24,6 @@
 //! - Implements only the execution semantics currently wired by novarocks plan lowering and pipeline builder.
 //! - Unsupported states should be surfaced as explicit runtime errors instead of fallback behavior.
 
-pub mod async_sink;
 pub(crate) mod async_writer;
 pub mod binding;
 pub mod builder;
@@ -42,10 +41,9 @@ mod owned_queue;
 pub mod task_context;
 #[cfg(test)]
 pub(crate) use instance::OperatorInstance;
-mod driver_retirement;
 pub mod driver_step;
 pub mod operator;
-mod operator_exit;
+pub(crate) mod operator_exit;
 pub mod operator_factory;
 #[expect(
     clippy::module_inception,
@@ -57,5 +55,8 @@ pub mod shape;
 pub mod step;
 pub mod writer_failure;
 
+#[cfg(any(test, novarocks_dev_controls))]
+pub mod test_driver;
+
 #[cfg(test)]
-pub(crate) mod test_driver;
+pub(crate) use memory_wait::PressureTask;

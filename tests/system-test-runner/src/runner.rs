@@ -1,6 +1,10 @@
 // Design: ADR-0314 (docs/adr/ADR-0314-dispatch-system-scenarios-from-native-declarations.md)
+mod inputs;
+pub(crate) mod memory_trials;
+
 use crate::cli::Cli;
 use crate::config::RunnerConfig;
+use crate::failures::{self, Source};
 use crate::invocation::{SystemInvocation, artifact_directory, profile_name, scenario_id};
 use crate::scenario::{Scenario, ScenarioContext, ScenarioContextParams, ScenarioEvidenceOutcome};
 use crate::scenario_settlement::ScenarioSettlement;
@@ -14,7 +18,108 @@ use std::fs;
 use std::path::Path;
 use std::time::Instant;
 
+/// The system read-only policy denies even authenticated metrics probes.
+/// Obtain the expected roster from each just-launched role, independent of
+/// the coordinator's own SQL view of active workers.
+pub(crate) fn read_only_topology(
+    fe: &novarocks_cluster_harness::process_resources::ProcessLaunchIdentity,
+    workers: &[novarocks_cluster_harness::process_resources::ProcessLaunchIdentity],
+    deadline: Instant,
+) -> Result<bool> {
+    use crate::actors::sql::{SqlSession, StatementFailure, TrinoValue};
+    let client = reqwest::blocking::Client::builder()
+        .no_proxy()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()?;
+    let mut expected = BTreeMap::new();
+    let mut port = None;
+    for (index, launch) in std::iter::once(fe).chain(workers).enumerate() {
+        let ready = launch.ready.as_ref().context("missing original READY")?;
+        let http = ready.http_port.context("missing public HTTP port")?;
+        let get = |path: &str| {
+            client
+                .get(format!("http://127.0.0.1:{http}{path}"))
+                .timeout(deadline.saturating_duration_since(Instant::now()))
+        };
+        let info: serde_json::Value = get("/v1/info").send()?.error_for_status()?.json()?;
+        if info["starting"] == true {
+            return Ok(false);
+        }
+        anyhow::ensure!(
+            info["starting"] == false
+                && info["state"] == "ACTIVE"
+                && info["nodeId"] == ready.installation_node_id
+                && info["coordinator"] == (index == 0)
+                && info["environment"] == ready.environment,
+            "public node info differs from launch {}",
+            launch.role
+        );
+        let version = info["nodeVersion"]["version"]
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .context("missing public version")?;
+        anyhow::ensure!(
+            expected
+                .insert(
+                    ready.installation_node_id.clone(),
+                    (version.to_owned(), index == 0)
+                )
+                .is_none(),
+            "duplicate READY node"
+        );
+        let denied = |path: &str| -> Result<()> {
+            let status = get(path)
+                .header("X-Trino-User", "novarocks-test")
+                .send()?
+                .status();
+            anyhow::ensure!(
+                status == reqwest::StatusCode::FORBIDDEN,
+                "{} {path} returned {status}",
+                launch.role
+            );
+            Ok(())
+        };
+        denied("/metrics")?;
+        if index == 0 {
+            port = Some(http);
+            denied("/novarocks/v1/workers")?;
+        }
+    }
+    let mut sql = SqlSession::new("novarocks-test", port.context("no coordinator")?, deadline)?;
+    let result = match sql
+        .execute("SELECT node_id, node_version, coordinator, state FROM system.runtime.nodes")
+    {
+        Ok(result) => result,
+        Err(StatementFailure::Trino(error)) if error.error_name == "SERVER_STARTING_UP" => {
+            return Ok(false);
+        }
+        Err(error) => return Err(error.into()),
+    };
+    for row in result.rows {
+        let [
+            TrinoValue::Text(id),
+            TrinoValue::Text(version),
+            TrinoValue::Boolean(coordinator),
+            TrinoValue::Text(state),
+        ] = row.as_slice()
+        else {
+            bail!("unexpected runtime.nodes row");
+        };
+        anyhow::ensure!(
+            expected.remove(id) == Some((version.clone(), *coordinator)),
+            "SQL node {id} disagrees with public node info"
+        );
+        if state != "active" {
+            return Ok(false);
+        }
+    }
+    Ok(expected.is_empty())
+}
+
 pub fn run(cli: Cli, build: crate::build_information::BuildInformation) -> Result<()> {
+    if cli.memory.trial == Some(crate::cli::Trial::Pair) && !cli.check_run_inputs {
+        return memory_trials::run(cli, build);
+    }
     run_dispatch(cli, build)
 }
 
@@ -27,7 +132,8 @@ fn run_dispatch_with_reference_resolver(
     build: crate::build_information::BuildInformation,
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
 ) -> Result<()> {
-    run_with_registry(cli, build, &scenarios::all(), resolver)
+    let registry = scenarios::for_memory(cli.memory);
+    run_with_registry(cli, build, &registry, resolver)
 }
 
 fn run_with_registry(
@@ -35,6 +141,16 @@ fn run_with_registry(
     build: crate::build_information::BuildInformation,
     scenarios: &[Box<dyn Scenario>],
     resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
+) -> Result<()> {
+    run_registry(cli, build, scenarios, resolver, None)
+}
+
+fn run_registry(
+    cli: Cli,
+    build: crate::build_information::BuildInformation,
+    scenarios: &[Box<dyn Scenario>],
+    resolver: impl FnOnce(&Path, &BTreeSet<ReferenceInput>) -> Result<ResolvedReference>,
+    peer: Option<memory_trials::Peer>,
 ) -> Result<()> {
     validate_features(scenarios)?;
     if cli.list || cli.list_default {
@@ -81,37 +197,121 @@ fn run_with_registry(
                 paused.reason,
             );
         }
-        println!("{}", serde_json::json!({ "selection": selection }));
+        if !cli.check_run_inputs {
+            println!("{}", serde_json::json!({ "selection": selection }));
+        }
     }
     if batches.is_empty() {
+        if cli.check_run_inputs {
+            println!(
+                "{}",
+                serde_json::json!({"selection":selection, "bindings":{}})
+            );
+        }
         return Ok(());
     }
 
-    let mut config = RunnerConfig::from_cli(&cli, build)?;
+    let mut memory_inputs = Vec::new();
+    for scenario in batches.iter().flat_map(|b| &b.scenarios) {
+        let roles = scenario.memory_trial_inputs()?;
+        if roles.is_empty() {
+            continue;
+        }
+        let copies = if cli.memory.trial == Some(crate::cli::Trial::Pair) {
+            2
+        } else {
+            1
+        };
+        let host = memory_trials::resources::check(&roles, copies)?;
+        memory_inputs.push(serde_json::json!({"member":scenario.name(),"host":host}));
+    }
     let repository = Path::new(env!("CARGO_MANIFEST_DIR")).join("../..");
-    let needed = validate_run_inputs(&batches, &config, &repository)?;
+    let mut checks = inputs::Checks::default();
+    checks.select(batches[0].scenarios[0], "runner configuration");
     if cli.check_run_inputs {
-        return Ok(());
+        let result = (|| {
+            let config = RunnerConfig::from_cli(&cli, build)?;
+            validate_run_inputs(&batches, &config, &repository, &mut checks)?;
+            checks.preflight(&repository, &batches)
+        })();
+        let mut document = match &result {
+            Ok(bindings) => serde_json::json!({"selection":selection, "bindings":bindings}),
+            Err(error) => serde_json::json!({"selection":selection, "issue":checks.issue(error)}),
+        };
+        if !memory_inputs.is_empty() {
+            document["memory_inputs"] = serde_json::json!(memory_inputs);
+        }
+        println!("{document}");
+        return result.map(drop);
     }
-
+    let mut config = RunnerConfig::from_cli(&cli, build)?;
+    let handoff = std::env::var_os(inputs::BINDINGS);
+    // Direct aggregate calls still reject invalid profiles before opening
+    // their invocation. A manual member already passed that barrier.
+    let needed = handoff
+        .is_none()
+        .then(|| validate_run_inputs(&batches, &config, &repository, &mut checks))
+        .transpose()?;
     let artifact_root = config.artifact_root.clone();
+    if !memory_inputs.is_empty() {
+        fs::create_dir_all(&artifact_root)?;
+        fs::write(
+            artifact_root.join("memory-inputs.json"),
+            serde_json::to_vec_pretty(&memory_inputs)?,
+        )?;
+    }
     let mut invocation = SystemInvocation::begin(
         &artifact_root,
         batches
             .iter()
             .map(|batch| (batch.profile, batch.scenarios.clone())),
     )?;
-    if !needed.is_empty() {
-        config.reference = match resolver(&repository, &needed) {
-            Ok(reference) => reference,
-            Err(error) => return fail_invocation(&mut invocation, "reference-resolution", error),
+    let binding = (|| {
+        let needed = match needed {
+            Some(inputs) => inputs,
+            None => validate_run_inputs(&batches, &config, &repository, &mut checks)?,
         };
+        let mut reference = if needed.is_empty() {
+            ResolvedReference::default()
+        } else {
+            resolver(&repository, &needed)?
+        };
+        let bindings = checks.bind(&repository, &batches, &mut reference)?;
+        if let Some(path) = &handoff {
+            inputs::verify_handoff(Path::new(&path), &bindings)?;
+        }
+        Ok((reference, bindings))
+    })();
+    let (reference, bindings) = match binding {
+        Ok(inputs) => inputs,
+        Err(error) => {
+            if handoff.is_some() {
+                invocation.member_failures(0, vec![Source::Preparation.at("reference-resolution")]);
+            }
+            return fail_invocation(&mut invocation, "reference-resolution", error);
+        }
+    };
+    config.reference = reference;
+    if let Some(peer) = peer {
+        if let Err(error) = peer.bound(config.timeout) {
+            return fail_invocation(&mut invocation, "paired-preflight", error);
+        }
+        config.peer = Some(peer);
     }
     let mut index = 0;
     for batch in batches {
         config.launch_profile = batch.profile;
         for scenario in batch.scenarios {
-            if let Err(error) = run_one(scenario, &config, Some((&mut invocation, index))) {
+            let facts = &bindings[scenario_id(scenario.name())];
+            let result = novarocks_cluster_harness::isolated_iceberg_rest::with_private_images(
+                Some(&facts["private_images"]),
+                || {
+                    invocation.member_started(index)?;
+                    invocation.member_inputs(index, facts.clone())?;
+                    run_one(scenario, &config, Some((&mut invocation, index)))
+                },
+            );
+            if let Err(error) = result {
                 return fail_invocation(&mut invocation, "scenario", error);
             }
             index += 1;
@@ -172,23 +372,30 @@ fn validate_run_inputs(
     batches: &[LaunchBatch<'_>],
     config: &RunnerConfig,
     repository: &Path,
+    checks: &mut inputs::Checks,
 ) -> Result<BTreeSet<ReferenceInput>> {
     let mut checked_references = BTreeSet::new();
     for batch in batches {
         for &scenario in &batch.scenarios {
             let declaration = scenario.declaration();
+            checks.select(scenario, "runner profile");
             scenario
                 .validate_runner_inputs(batch.profile)
                 .with_context(|| format!("validate runner inputs for {}", scenario.name()))?;
             declaration
                 .check_fixed_inputs(config.cluster_size)
-                .and_then(|()| scenario.check_static_run_inputs(config.cluster_size))
+                .inspect_err(|error| checks.input = error.to_string())
+                .with_context(|| format!("check fixed run inputs for {}", scenario.name()))?;
+            scenario
+                .check_static_run_inputs(config.cluster_size)
+                .inspect_err(|error| checks.input = error.to_string())
                 .with_context(|| format!("check static run inputs for {}", scenario.name()))?;
             let needed = declaration
                 .reference_inputs
                 .into_iter()
                 .filter(|input| checked_references.insert(*input))
                 .collect::<BTreeSet<_>>();
+            checks.input = format!("reference recipes {needed:?}");
             reference_inputs::check_static_inputs(repository, &needed)
                 .with_context(|| format!("check reference recipes for {}", scenario.name()))?;
         }
@@ -224,6 +431,10 @@ pub(crate) fn validate_features(scenarios: &[Box<dyn Scenario>]) -> Result<()> {
         anyhow::ensure!(
             artifact_directories.insert(artifact_directory(name)),
             "System scenario {name} uses a shared artifact directory",
+        );
+        anyhow::ensure!(
+            scenario.is_explicit_stage() || !scenario.declaration().fixture.uses_spark(),
+            "default System scenario {name} depends on Spark; assert the stored objects directly or make it explicit",
         );
     }
     Ok(())
@@ -376,9 +587,6 @@ fn run_one(
     if let Some(reason) = paused_reason(scenario) {
         bail!("system scenario {} is disabled: {reason}", scenario.name());
     }
-    if let Some((invocation, index)) = &mut dispatch {
-        invocation.member_started(*index)?;
-    }
     let scenario_root = config
         .artifact_root
         .join(artifact_directory(scenario.name()));
@@ -412,6 +620,11 @@ fn run_one(
             finish_prelaunch_scenario(bounded, result.err(), Err(error), Ok(()))
         }
     };
+    if let Some((invocation, index)) = &mut dispatch
+        && let Err(error) = &result
+    {
+        invocation.member_failures(*index, scenario_failures(error));
+    }
     if let Some((invocation, index)) = dispatch
         && let Err(error) =
             invocation.member_finished(index, result.is_ok(), settlement.published_registrations())
@@ -419,6 +632,41 @@ fn run_one(
         return finish_prelaunch_scenario(false, result.err(), Err(error), Ok(()));
     }
     result
+}
+
+fn scenario_failures(error: &anyhow::Error) -> Vec<failures::Failure> {
+    if let Some(causes) = error.downcast_ref::<failures::Failures>() {
+        return causes.0.clone();
+    }
+    if let Some(observed) = error.downcast_ref::<ObservedScenarioFailure>() {
+        let mut causes = observed
+            .primary
+            .as_ref()
+            .map(scenario_failures)
+            .unwrap_or_default();
+        if observed.cluster.is_some() {
+            causes.push(Source::Cleanup.at("cluster"));
+        }
+        if observed.fixture.is_some() {
+            causes.push(Source::Cleanup.at("fixture"));
+        }
+        return causes;
+    }
+    if let Some(setup) = error.downcast_ref::<PrelaunchScenarioFailure>() {
+        let mut causes = setup
+            .primary
+            .as_ref()
+            .map(scenario_failures)
+            .unwrap_or_default();
+        if setup.settlement.is_some() {
+            causes.push(Source::Observation.at("settlement"));
+        }
+        if setup.fixture.is_some() {
+            causes.push(Source::Cleanup.at("fixture"));
+        }
+        return causes;
+    }
+    failures::causes(error)
 }
 
 fn run_one_inner(
@@ -460,12 +708,13 @@ fn run_one_inner(
             {
                 invocation.member_deadline_reached(*index);
             }
-            return finish_prelaunch_scenario(
-                bounded_binding,
-                Some(error),
-                Ok(()),
-                settlement.teardown(scenario),
-            );
+            let cleanup = settlement.teardown(scenario);
+            let mut causes = vec![Source::Preparation.at("launch-config")];
+            if cleanup.is_err() {
+                causes.push(Source::Cleanup.at("fixture"));
+            }
+            return finish_prelaunch_scenario(bounded_binding, Some(error), Ok(()), cleanup)
+                .map_err(|error| error.context(failures::Failures(causes)));
         }
     };
     settlement.launch_config_succeeded();
@@ -536,6 +785,7 @@ fn run_one_inner(
         }
     };
 
+    let public_readiness = launch_config.config_overlay.read_only_topology.is_some();
     let cluster_options = CrossProcessClusterOptions {
         binary: config.binary.clone(),
         role_template_dir: launch_config
@@ -604,6 +854,7 @@ fn run_one_inner(
                 invocation.member_deadline_reached(*index);
             }
             settlement.cluster_launch_failed(&error);
+            let error = Source::Preparation.at("cluster-launch").attach(error);
             if bounded_original {
                 return finish_observed_scenario(
                     Some(error),
@@ -611,12 +862,12 @@ fn run_one_inner(
                     settlement.teardown(scenario),
                 );
             }
-            return match settlement.teardown(scenario) {
-                Ok(()) => Err(error),
-                Err(teardown) => Err(anyhow::anyhow!(
-                    "{error:#}; fixture teardown failed: {teardown:#}"
-                )),
-            };
+            return finish_prelaunch_scenario(
+                false,
+                Some(error),
+                Ok(()),
+                settlement.teardown(scenario),
+            );
         }
     };
     settlement.cluster_launched();
@@ -634,18 +885,52 @@ fn run_one_inner(
         launch_profile: config.launch_profile,
         build: config.build,
     });
-    context.action("cluster launched and topology barrier passed");
-    let result = scenario
-        .run(&mut context)
-        .and_then(|()| crate::scenario::check_scenario_deadline(original_deadline));
-    if let Err(error) = &result {
+    context.memory_peer = config.peer.clone();
+    context.memory_warm = config.memory_warm;
+    context.action(if public_readiness {
+        "public information and SQL topology verified with management denied"
+    } else {
+        "cluster launched and topology barrier passed"
+    });
+    let name = context.name();
+    let audit = name.starts_with("task-creation/")
+        || name.starts_with("rpc-ingress/")
+        || matches!(
+            name,
+            "task-execution/multicast-normal-close-keeps-sibling"
+                | "task-execution/same-edge-normal-close-keeps-sibling"
+                | "result-delivery/slow-client-progress"
+                | "result-delivery/unread-client-progress"
+                | "result-delivery/concurrent-results-drain"
+                | "result-delivery/held-response-late-ack"
+        );
+    let result = (|| {
+        if audit {
+            context
+                .start_work_audit()
+                .map_err(|e| Source::Observation.at("start-work-audit").attach(e))?;
+        }
+        let run = scenario.run(&mut context);
+        let run = failures::combine(
+            run,
+            context.finish_work_audit(),
+            Source::Observation.at("work-audit"),
+        );
+        failures::combine(
+            run,
+            crate::scenario::check_scenario_deadline(original_deadline),
+            Source::Timeout.at("scenario-deadline"),
+        )
+    })();
+    if result.is_err() {
         if Instant::now() >= original_deadline
             && let Some((invocation, index)) = &mut *dispatch
         {
             invocation.member_deadline_reached(*index);
         }
         context.retain_artifacts();
-        let evidence_path = match context.write_evidence(ScenarioEvidenceOutcome::Failed) {
+        let evidence = context.write_evidence(ScenarioEvidenceOutcome::Failed);
+        let evidence_path = match &evidence {
             Ok(path) => path.display().to_string(),
             Err(_) if bounded_original => {
                 "unavailable (original source evidence write failed)".to_string()
@@ -677,31 +962,25 @@ fn run_one_inner(
         let cluster_cleanup = context.shutdown();
         settlement.cluster_shutdown(&cluster_cleanup);
         let fixture_cleanup = settlement.teardown(scenario);
+        let result = failures::combine(
+            result,
+            evidence.map(drop),
+            Source::Observation.at("failure-evidence"),
+        );
         if bounded_original {
-            return finish_observed_scenario(
-                Some(result.expect_err("failed scenario retains its original error")),
-                cluster_cleanup,
-                fixture_cleanup,
-            );
+            return finish_observed_scenario(result.err(), cluster_cleanup, fixture_cleanup);
         }
-        return match (cluster_cleanup, fixture_cleanup) {
-            (Ok(()), Ok(())) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}",
-                context.name()
-            )),
-            (Err(cluster), Ok(())) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}; cluster cleanup failed: {cluster:#}",
-                context.name()
-            )),
-            (Ok(()), Err(fixture)) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}; fixture teardown failed: {fixture:#}",
-                context.name()
-            )),
-            (Err(cluster), Err(fixture)) => Err(anyhow::anyhow!(
-                "scenario {} failed: {error:#}; cluster cleanup failed: {cluster:#}; fixture teardown failed: {fixture:#}",
-                context.name()
-            )),
-        };
+        let result = failures::combine(
+            result,
+            cluster_cleanup,
+            Source::Cleanup.at("cluster cleanup failed"),
+        );
+        return failures::combine(
+            result,
+            fixture_cleanup,
+            Source::Cleanup.at("fixture teardown failed"),
+        )
+        .with_context(|| format!("scenario {} failed", context.name()));
     }
     context.action("scenario assertions passed");
     let cluster_cleanup = context
@@ -712,24 +991,22 @@ fn run_one_inner(
     if bounded_original {
         finish_observed_scenario(None, cluster_cleanup, fixture_cleanup)?;
     } else {
-        match (cluster_cleanup, fixture_cleanup) {
-            (Ok(()), Ok(())) => {}
-            (Err(cluster), Ok(())) => return Err(cluster),
-            (Ok(()), Err(fixture)) => {
-                return Err(fixture)
-                    .with_context(|| format!("teardown fixture for {}", scenario.name()));
-            }
-            (Err(cluster), Err(fixture)) => {
-                return Err(anyhow::anyhow!(
-                    "{cluster:#}; fixture teardown failed: {fixture:#}"
-                ));
-            }
-        }
+        let result = failures::combine(
+            Ok(()),
+            cluster_cleanup,
+            Source::Cleanup.at("cluster shutdown"),
+        );
+        failures::combine(
+            result,
+            fixture_cleanup,
+            Source::Cleanup.at("fixture teardown"),
+        )?;
     }
     context.action("cluster and fixture cleanup passed");
     let evidence_path = context
         .write_evidence(ScenarioEvidenceOutcome::Passed)
-        .with_context(|| format!("write passing scenario evidence for {}", context.name()))?;
+        .with_context(|| format!("write passing scenario evidence for {}", context.name()))
+        .map_err(|e| Source::Observation.at("passing-evidence").attach(e))?;
     // The original deadline includes all final durable evidence. The outer
     // wrapper writes only on paths that have not already published this record.
     settlement.write()?;
@@ -745,721 +1022,6 @@ fn run_one_inner(
         evidence_path.display()
     );
     Ok(())
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::scenario::ScenarioFeatures;
-
-    fn declarations_for_test(
-        scenarios: &[Box<dyn Scenario>],
-        only: &[String],
-        report: Option<&Selection>,
-        fallback: LaunchProfile,
-    ) -> Result<serde_json::Value> {
-        let explicit = only
-            .iter()
-            .map(|name| scenario_id(name))
-            .collect::<Vec<_>>();
-        let selection = if only.is_empty() {
-            None
-        } else {
-            Some(expand_members(scenarios, &[], &explicit)?)
-        };
-        let report = report.or(selection.as_ref());
-        let selected = ordered_scenarios(scenarios, report);
-        let discovered = if report.is_none() {
-            list_scenarios(scenarios, false)
-        } else {
-            selected.clone()
-        };
-        scenario_declarations(
-            &discovered,
-            report,
-            &launch_batches(&selected, fallback),
-            fallback,
-        )
-    }
-
-    fn runnable_feature_scenarios<'a>(
-        scenarios: &'a [Box<dyn Scenario>],
-        report: &Selection,
-    ) -> Vec<&'a dyn Scenario> {
-        ordered_scenarios(scenarios, Some(report))
-            .into_iter()
-            .filter(|&scenario| paused_reason(scenario).is_none())
-            .collect()
-    }
-
-    fn select<'a>(
-        scenarios: &'a [Box<dyn Scenario>],
-        names: &[String],
-    ) -> Result<Vec<&'a dyn Scenario>> {
-        if names.is_empty() {
-            return Ok(list_scenarios(scenarios, true));
-        }
-        let ids = names
-            .iter()
-            .map(|name| scenario_id(name))
-            .collect::<Vec<_>>();
-        let report = expand_members(scenarios, &[], &ids)?;
-        if let Some(paused) = report.paused.first() {
-            bail!(
-                "system scenario {} is disabled: {}",
-                paused.id,
-                paused.reason
-            );
-        }
-        Ok(ordered_scenarios(scenarios, Some(&report)))
-    }
-
-    struct FeatureFixture {
-        name: &'static str,
-        features: ScenarioFeatures,
-    }
-
-    impl Scenario for FeatureFixture {
-        fn name(&self) -> &'static str {
-            self.name
-        }
-
-        fn features(&self) -> ScenarioFeatures {
-            self.features
-        }
-
-        fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            crate::scenario::ScenarioDeclaration {
-                owned_inputs: vec![novarocks_test_functional_catalog::OwnedInput {
-                    path: "tests/system-test-runner/src/scenarios/test_fixture.rs".into(),
-                    kind: novarocks_test_functional_catalog::InputKind::Container,
-                }],
-                paused_reason: match self.name {
-                    "connector/paimon-read-data" => Some("provider disabled"),
-                    _ => None,
-                },
-                ..Default::default()
-            }
-        }
-
-        fn is_explicit_stage(&self) -> bool {
-            true
-        }
-
-        fn run(&self, _: &mut ScenarioContext) -> Result<()> {
-            panic!("feature listing and selection must not run a scenario")
-        }
-    }
-
-    #[test]
-    fn declarations_cover_registry_flags_and_all_explicit_reasons() {
-        let scenarios = crate::scenarios::all();
-        let document =
-            declarations_for_test(&scenarios, &[], None, LaunchProfile::FaultScenario).unwrap();
-        assert!(document.get("selection").is_none());
-        let entries = document["scenarios"].as_array().unwrap();
-        assert_eq!(entries.len(), scenarios.len());
-        for (entry, scenario) in entries.iter().zip(&scenarios) {
-            assert_eq!(entry["name"], scenario.name());
-            assert_eq!(
-                entry["features"],
-                serde_json::to_value(scenario.features()).unwrap()
-            );
-            assert_eq!(entry["explicit"], scenario.is_explicit_stage());
-            assert_eq!(entry["paused"], paused_reason(scenario.as_ref()).is_some());
-            assert!(
-                !entry["owned_inputs"].as_array().unwrap().is_empty(),
-                "{}",
-                scenario.name()
-            );
-            let reference = serde_json::to_value(&scenario.declaration().reference_inputs).unwrap();
-            if scenario.declaration().reference_inputs.is_empty() {
-                assert!(entry["declaration"].get("reference_inputs").is_none());
-            } else {
-                assert_eq!(entry["declaration"]["reference_inputs"], reference);
-            }
-            if scenario.is_explicit_stage() {
-                assert!(
-                    entry["declaration"]["heavy"]["detail"]
-                        .as_str()
-                        .is_some_and(|detail| !detail.is_empty()),
-                    "{}",
-                    scenario.name()
-                );
-            }
-            if paused_reason(scenario.as_ref()).is_some() {
-                assert!(
-                    entry["paused_reason"]
-                        .as_str()
-                        .is_some_and(|reason| !reason.is_empty())
-                );
-                assert_eq!(entry["default"], false);
-                assert_eq!(
-                    declarations_for_test(
-                        &scenarios,
-                        &[scenario.name().into()],
-                        None,
-                        LaunchProfile::FaultScenario
-                    )
-                    .unwrap()["scenarios"]
-                        .as_array()
-                        .unwrap()
-                        .len(),
-                    1
-                );
-            }
-        }
-        assert!(
-            declarations_for_test(
-                &scenarios,
-                &["missing".into()],
-                None,
-                LaunchProfile::FaultScenario
-            )
-            .is_err()
-        );
-    }
-
-    #[test]
-    fn invalid_features_report_all_members_and_reasons() {
-        let registry: Vec<Box<dyn Scenario>> = vec![
-            Box::new(FeatureFixture {
-                name: "fixture/missing",
-                features: ScenarioFeatures::primary(""),
-            }),
-            Box::new(FeatureFixture {
-                name: "fixture/unknown-and-duplicated",
-                features: ScenarioFeatures {
-                    primary: "unknown-feature",
-                    secondary: &["unknown-feature", "limit", "limit"],
-                },
-            }),
-        ];
-        let error = validate_features(&registry).unwrap_err().to_string();
-        for expected in [
-            "system-scenario:fixture/missing: missing primary feature",
-            "system-scenario:fixture/unknown-and-duplicated: unknown feature \"unknown-feature\"",
-            "system-scenario:fixture/unknown-and-duplicated: duplicate feature \"unknown-feature\"",
-            "system-scenario:fixture/unknown-and-duplicated: duplicate feature \"limit\"",
-        ] {
-            assert!(error.contains(expected), "{error}");
-        }
-    }
-
-    #[test]
-    fn feature_listing_keeps_explicit_and_paused_members_with_match_reasons() {
-        let registry: Vec<Box<dyn Scenario>> = vec![
-            Box::new(FeatureFixture {
-                name: "fixture/both",
-                features: ScenarioFeatures {
-                    primary: "limit",
-                    secondary: &["exchange.gather"],
-                },
-            }),
-            Box::new(FeatureFixture {
-                name: "connector/paimon-read-data",
-                features: ScenarioFeatures::primary("paimon"),
-            }),
-            Box::new(FeatureFixture {
-                name: "fixture/omitted",
-                features: ScenarioFeatures::primary("cte"),
-            }),
-        ];
-        validate_features(&registry).unwrap();
-        let request = [
-            "limit",
-            "exchange.gather",
-            "limit",
-            "paimon",
-            "table-function",
-        ];
-        let selected = expand_members(
-            &registry,
-            &request.map(str::to_owned),
-            &[
-                "system-scenario:fixture/both".into(),
-                "system-scenario:fixture/omitted".into(),
-            ],
-        )
-        .unwrap();
-        let document = declarations_for_test(
-            &registry,
-            &[],
-            Some(&selected),
-            LaunchProfile::FaultScenario,
-        )
-        .unwrap();
-        assert_eq!(document["scenarios"].as_array().unwrap().len(), 3);
-        assert_eq!(document["scenarios"][0]["explicit"], true);
-        assert_eq!(document["scenarios"][1]["paused"], true);
-        assert_eq!(
-            document["selection"]["members"][0],
-            serde_json::json!({
-                "id": "system-scenario:fixture/both",
-                "explicit": true,
-                "reasons": [
-                    { "feature": "limit", "role": "primary" },
-                    { "feature": "exchange.gather", "role": "secondary" },
-                ],
-            }),
-        );
-        assert_eq!(
-            document["selection"]["paused"][0]["id"],
-            "system-scenario:connector/paimon-read-data"
-        );
-        assert_eq!(
-            document["selection"]["empty"],
-            serde_json::json!([
-                { "feature": "paimon", "reason": "all members paused" },
-                { "feature": "table-function", "reason": "no members on this side" },
-            ]),
-        );
-        let runnable = runnable_feature_scenarios(&registry, &selected);
-        assert_eq!(
-            runnable
-                .iter()
-                .map(|scenario| scenario.name())
-                .collect::<Vec<_>>(),
-            ["fixture/both", "fixture/omitted"]
-        );
-        assert_eq!(
-            document["batch_requirements"],
-            serde_json::json!([{
-                "launch_profile": "fault-scenario",
-                "members": ["system-scenario:fixture/both", "system-scenario:fixture/omitted"]
-            }])
-        );
-        assert!(
-            expand_members(&registry, &[], &["system-scenario:fixture/missing".into()]).is_err()
-        );
-    }
-
-    #[test]
-    fn registry_limit_selection_excludes_neighbors() {
-        let scenarios = crate::scenarios::all();
-        let selected =
-            expand_members(&scenarios, &["limit".into(), "exchange.gather".into()], &[]).unwrap();
-        let mut names = runnable_feature_scenarios(&scenarios, &selected)
-            .into_iter()
-            .map(Scenario::name)
-            .collect::<Vec<_>>();
-        names.sort_unstable();
-        assert_eq!(
-            names,
-            [
-                "limit/distributed-stages",
-                "limit/zero-before-sender-create"
-            ]
-        );
-    }
-
-    #[test]
-    fn definitions_preserve_member_and_container_ownership() {
-        let scenarios = crate::scenarios::all();
-        let declarations =
-            declarations_for_test(&scenarios, &[], None, LaunchProfile::FaultScenario).unwrap();
-        let entries = declarations["scenarios"].as_array().unwrap();
-        for (name, module, kind) in [
-            (
-                "limit/distributed-stages",
-                "query_lifecycle/distributed_limit.rs",
-                "member",
-            ),
-            (
-                "limit/zero-before-sender-create",
-                "query_lifecycle/limit_zero.rs",
-                "member",
-            ),
-            (
-                "task-lifecycle/distributed-baseline",
-                "query_lifecycle.rs",
-                "container",
-            ),
-            (
-                "deployment/role-directories-trino-484",
-                "role_directories.rs",
-                "container",
-            ),
-            (
-                "deployment/role-health-trino-484",
-                "role_directories/health.rs",
-                "member",
-            ),
-            (
-                "trino-interop/encoding-conformance",
-                "trino_interop.rs",
-                "container",
-            ),
-        ] {
-            let entry = entries.iter().find(|entry| entry["name"] == name).unwrap();
-            let definition = serde_json::json!({
-                "path": format!("tests/system-test-runner/src/scenarios/{module}"),
-                "kind": kind,
-            });
-            assert_eq!(entry["owned_inputs"][0], definition, "{name}");
-        }
-    }
-
-    #[test]
-    fn union_batches_apply_only_owner_required_profiles() {
-        let scenarios = crate::scenarios::all();
-        let names = [
-            "limit/distributed-stages",
-            "query-output/typed-layout",
-            "limit/zero-before-sender-create",
-        ];
-        let selected = names.map(|name| {
-            scenarios
-                .iter()
-                .find(|scenario| scenario.name() == name)
-                .unwrap()
-                .as_ref()
-        });
-        let batches = launch_batches(&selected, LaunchProfile::Performance);
-        assert_eq!(batches.len(), 2);
-        assert_eq!(batches[0].profile, LaunchProfile::FaultScenario);
-        assert_eq!(batches[0].scenarios[0].name(), names[0]);
-        assert_eq!(batches[0].scenarios[1].name(), names[2]);
-        assert_eq!(batches[1].profile, LaunchProfile::Performance);
-        assert_eq!(batches[1].scenarios[0].name(), names[1]);
-    }
-
-    #[test]
-    fn readonly_preflight_runs_no_program_or_fixture() {
-        let root = tempfile::tempdir().unwrap();
-        let binary = root.path().join("not-an-executable");
-        let template = root.path().join("role-template");
-        let artifacts = root.path().join("artifacts");
-        fs::write(&binary, "fake binary").unwrap();
-        fs::create_dir_all(template.join("fe")).unwrap();
-        fs::create_dir_all(template.join("be")).unwrap();
-        for (cluster_size, valid) in [("2", false), ("3", true)] {
-            let cli = Cli::parse(
-                [
-                    "--check-run-inputs",
-                    "--member",
-                    "system-scenario:limit/distributed-stages",
-                    "--binary",
-                    binary.to_str().unwrap(),
-                    "--role-template-dir",
-                    template.to_str().unwrap(),
-                    "--artifact-root",
-                    artifacts.to_str().unwrap(),
-                    "--cluster-size",
-                    cluster_size,
-                ]
-                .map(str::to_owned),
-            )
-            .unwrap();
-            let result = run_dispatch_with_reference_resolver(
-                cli,
-                crate::build_information::BuildInformation::fixture(),
-                |_, _| panic!("preflight must not run reference resolution"),
-            );
-            if valid {
-                result.unwrap();
-            } else {
-                assert!(format!("{:#}", result.unwrap_err()).contains("requires 3 workers"));
-            }
-            assert!(!artifacts.exists());
-        }
-    }
-
-    #[test]
-    fn registry_listing_preserves_default_selection_and_explicit_opt_in() {
-        let scenarios = crate::scenarios::all();
-        let all = list_scenarios(&scenarios, false);
-        let defaults = list_scenarios(&scenarios, true);
-        let names = |selected: &[&dyn Scenario]| {
-            selected
-                .iter()
-                .map(|scenario| scenario.name())
-                .collect::<Vec<_>>()
-        };
-        assert_eq!(
-            names(&defaults),
-            names(&select(&scenarios, &[]).expect("default selection"))
-        );
-        assert_eq!(
-            names(&all),
-            scenarios
-                .iter()
-                .map(|scenario| scenario.name())
-                .collect::<Vec<_>>()
-        );
-        assert!(!defaults.is_empty());
-        assert!(
-            defaults
-                .iter()
-                .all(|scenario| !scenario.is_explicit_stage())
-        );
-        let explicit = all
-            .iter()
-            .filter(|scenario| scenario.is_explicit_stage())
-            .collect::<Vec<_>>();
-        assert!(!explicit.is_empty());
-        assert_eq!(all.len(), defaults.len() + explicit.len());
-        for scenario in explicit {
-            assert!(!names(&defaults).contains(&scenario.name()));
-            if let Some(reason) = paused_reason(*scenario) {
-                let error = select(&scenarios, &[scenario.name().to_string()])
-                    .err()
-                    .expect("disabled scenario must refuse explicit selection");
-                assert!(error.to_string().contains(reason));
-                continue;
-            }
-            let selected =
-                select(&scenarios, &[scenario.name().to_string()]).expect("explicit opt-in");
-            assert_eq!(names(&selected), vec![scenario.name()]);
-        }
-    }
-
-    #[test]
-    fn empty_registry_rejects_unknown_selector() {
-        assert!(select(&[], &["missing".to_string()]).is_err());
-    }
-
-    #[test]
-    fn default_selection_excludes_external_fixture_scenarios() {
-        let scenarios = crate::scenarios::all();
-        let selected = select(&scenarios, &[]).expect("select default system baseline");
-        assert!(selected.iter().all(|scenario| {
-            scenario.name() != "coordinator-lifecycle/blue-green-session-cutover"
-        }));
-        assert!(
-            select(
-                &scenarios,
-                &["coordinator-lifecycle/blue-green-session-cutover".to_string()]
-            )
-            .expect("select explicit blue/green scenario")
-            .iter()
-            .any(|scenario| scenario.name() == "coordinator-lifecycle/blue-green-session-cutover")
-        );
-    }
-
-    struct DispatchFixture {
-        name: &'static str,
-        workers: usize,
-        profile: Option<LaunchProfile>,
-        references: &'static [ReferenceInput],
-    }
-
-    impl Scenario for DispatchFixture {
-        fn name(&self) -> &'static str {
-            self.name
-        }
-
-        fn features(&self) -> ScenarioFeatures {
-            ScenarioFeatures::primary("limit")
-        }
-
-        fn declaration(&self) -> crate::scenario::ScenarioDeclaration {
-            crate::scenario::ScenarioDeclaration::default()
-                .with_workers(self.workers)
-                .with_references(self.references)
-        }
-
-        fn required_launch_profile(&self) -> Option<LaunchProfile> {
-            self.profile
-        }
-
-        fn configure_launch_profile(&self, _: LaunchProfile) {
-            panic!("dispatch did not reach execution preparation")
-        }
-
-        fn run(&self, _: &mut ScenarioContext) -> Result<()> {
-            panic!("dispatch did not reach scenario execution")
-        }
-    }
-
-    fn dispatch_cli(root: &Path, selection: &[&str]) -> Cli {
-        let binary = root.join("binary");
-        let config = root.join("config");
-        fs::write(&binary, "not an executable").unwrap();
-        fs::create_dir_all(config.join("fe")).unwrap();
-        fs::create_dir_all(config.join("be")).unwrap();
-        Cli::parse(
-            selection
-                .iter()
-                .copied()
-                .chain([
-                    "--binary",
-                    binary.to_str().unwrap(),
-                    "--role-template-dir",
-                    config.to_str().unwrap(),
-                    "--artifact-root",
-                    root.to_str().unwrap(),
-                    "--launch-profile",
-                    "performance",
-                ])
-                .map(str::to_owned),
-        )
-        .unwrap()
-    }
-
-    #[test]
-    fn both_exact_spellings_preflight_later_profiles_before_the_resolver() {
-        let registry: Vec<Box<dyn Scenario>> = vec![
-            Box::new(DispatchFixture {
-                name: "fixture/first",
-                workers: 3,
-                profile: Some(LaunchProfile::FaultScenario),
-                references: &[ReferenceInput::TrinoImage],
-            }),
-            Box::new(DispatchFixture {
-                name: "fixture/second",
-                workers: 2,
-                profile: None,
-                references: &[],
-            }),
-        ];
-        for args in [
-            ["--only", "fixture/first", "--only", "fixture/second"],
-            [
-                "--member",
-                "system-scenario:fixture/first",
-                "--member",
-                "system-scenario:fixture/second",
-            ],
-        ] {
-            for check in [false, true] {
-                let root = tempfile::tempdir().unwrap();
-                let mut cli = dispatch_cli(root.path(), &args);
-                cli.check_run_inputs = check;
-                let error = run_with_registry(
-                    cli,
-                    crate::build_information::BuildInformation::fixture(),
-                    &registry,
-                    |_, _| panic!("every selected profile must pass before reference resolution"),
-                )
-                .unwrap_err();
-                let error = format!("{error:#}");
-                assert!(
-                    error.contains("fixture/second") && error.contains("requires 2 workers"),
-                    "{error}"
-                );
-                assert!(!root.path().join("system-invocation.json").exists());
-                assert!(!root.path().join("fixture-first").exists());
-            }
-        }
-    }
-
-    #[test]
-    fn resolution_failure_preserves_a_single_ordered_journal_before_every_launch() {
-        use ReferenceInput::{TrinoImage, TrinoJdbcDriver};
-        let registry: Vec<Box<dyn Scenario>> = vec![
-            Box::new(DispatchFixture {
-                name: "fixture/ordinary",
-                workers: 3,
-                profile: None,
-                references: &[TrinoImage, TrinoJdbcDriver],
-            }),
-            Box::new(DispatchFixture {
-                name: "fixture/fixed",
-                workers: 3,
-                profile: Some(LaunchProfile::FaultScenario),
-                references: &[TrinoImage],
-            }),
-        ];
-        for args in [
-            [
-                "--only",
-                "fixture/fixed",
-                "--only",
-                "fixture/ordinary",
-                "--only",
-                "fixture/fixed",
-            ],
-            [
-                "--member",
-                "system-scenario:fixture/fixed",
-                "--member",
-                "system-scenario:fixture/ordinary",
-                "--member",
-                "system-scenario:fixture/fixed",
-            ],
-        ] {
-            let root = tempfile::tempdir().unwrap();
-            let mut calls = 0;
-            let error = run_with_registry(
-                dispatch_cli(root.path(), &args),
-                crate::build_information::BuildInformation::fixture(),
-                &registry,
-                |_, needed| {
-                    calls += 1;
-                    assert_eq!(*needed, BTreeSet::from([TrinoImage, TrinoJdbcDriver]));
-                    bail!("original reference resolution failed")
-                },
-            )
-            .unwrap_err();
-            assert_eq!(calls, 1);
-            assert_eq!(error.to_string(), "original reference resolution failed");
-            let journal: serde_json::Value = serde_json::from_slice(
-                &fs::read(root.path().join("system-invocation.json")).unwrap(),
-            )
-            .unwrap();
-            assert_eq!(journal["failure_phase"], "reference-resolution");
-            assert_eq!(
-                journal["batches"],
-                serde_json::json!([
-                    {"launch_profile": "fault-scenario", "members": ["system-scenario:fixture/fixed"]},
-                    {"launch_profile": "performance", "members": ["system-scenario:fixture/ordinary"]},
-                ])
-            );
-            for member in journal["members"].as_array().unwrap() {
-                assert_eq!(member["state"], "not-started");
-            }
-            assert!(!root.path().join("fixture-fixed").exists());
-            assert!(!root.path().join("fixture-ordinary").exists());
-        }
-    }
-
-    #[test]
-    fn listing_options_never_resolve_reference_inputs() {
-        for args in [
-            &["--list"][..],
-            &["--list-default"],
-            &["--list-declarations"],
-            &["--list-declarations", "--feature", "trino.interop"],
-        ] {
-            let cli = Cli::parse(args.iter().map(|arg| (*arg).to_owned())).unwrap();
-            run_dispatch_with_reference_resolver(
-                cli,
-                crate::build_information::BuildInformation::fixture(),
-                |_, _| panic!("listing must not resolve reference inputs"),
-            )
-            .unwrap();
-        }
-    }
-
-    #[test]
-    fn paused_and_unknown_feature_runs_do_not_bind_runtime_inputs() {
-        let cli = Cli::parse(["--feature", "paimon"].map(str::to_owned)).unwrap();
-        run_dispatch_with_reference_resolver(
-            cli,
-            crate::build_information::BuildInformation::fixture(),
-            |_, _| panic!("paused feature selection must not resolve reference inputs"),
-        )
-        .unwrap();
-        let cli = Cli::parse(["--feature", "unknown-feature"].map(str::to_owned)).unwrap();
-        let error = run_dispatch_with_reference_resolver(
-            cli,
-            crate::build_information::BuildInformation::fixture(),
-            |_, _| panic!("unknown feature must not resolve reference inputs"),
-        )
-        .unwrap_err();
-        assert!(error.to_string().contains("unknown requested feature"));
-    }
-
-    #[test]
-    fn default_selection_accepts_the_default_launch_inputs() {
-        let scenarios = crate::scenarios::all();
-        for scenario in select(&scenarios, &[]).expect("select default system baseline") {
-            scenario
-                .validate_runner_inputs(novarocks_cluster_harness::LaunchProfile::FaultScenario)
-                .unwrap_or_else(|error| panic!("default scenario {}: {error:#}", scenario.name()));
-        }
-    }
 }
 
 // Ordinary preparation errors retain every source and show their full diagnostics.
@@ -1569,41 +1131,6 @@ fn finish_observed_scenario(
         .into())
     }
 }
-#[cfg(all(test, unix))]
-mod observed_cleanup_tests {
-    use super::*;
-    #[test]
-    fn cleanup_keeps_owned_primary_and_secondary_error_sources() {
-        let primary = std::fs::File::open("/dev/null/no-original-file").unwrap_err();
-        let error = finish_observed_scenario(
-            Some(primary.into()),
-            Err(std::io::Error::from(std::io::ErrorKind::BrokenPipe).into()),
-            Err(std::io::Error::from(std::io::ErrorKind::PermissionDenied).into()),
-        )
-        .unwrap_err();
-        let owned = error.downcast_ref::<ObservedScenarioFailure>().unwrap();
-        assert!(
-            owned
-                .primary
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<std::io::Error>()
-                .is_some()
-        );
-        assert_eq!(
-            owned
-                .cluster
-                .as_ref()
-                .unwrap()
-                .downcast_ref::<std::io::Error>()
-                .unwrap()
-                .kind(),
-            std::io::ErrorKind::BrokenPipe
-        );
-        assert!(owned.fixture.is_some());
-        assert!(finish_observed_scenario(None, Ok(()), Ok(())).is_ok());
-    }
-}
 
 /// Original source errors can contain raw child output. Preserve them for
 /// typed inspection while terminal presentation uses only the bounded verdict.
@@ -1615,348 +1142,4 @@ pub(crate) fn observed_failure_presentation(error: &anyhow::Error) -> Option<Str
 }
 
 #[cfg(test)]
-mod observed_presentation_tests {
-    use super::*;
-    #[test]
-    fn terminal_presentation_does_not_expand_retained_raw_source_canary() {
-        let canary = "0123456789abcdef0123456789abcdef";
-        let original = std::io::Error::other(format!("actual child tail: {canary}"));
-        let error = finish_observed_scenario(Some(original.into()), Ok(()), Ok(())).unwrap_err();
-        // The original source remains inspectable; the main terminal path uses
-        // this exact bounded formatter instead of anyhow's expanded chain.
-        assert!(format!("{error:#}").contains(canary));
-        let shown =
-            observed_failure_presentation(&error.context("outer scenario context")).unwrap();
-        assert!(shown.contains("primary=true"));
-        assert!(!shown.contains(canary));
-        assert!(observed_failure_presentation(&anyhow::anyhow!("ordinary")).is_none());
-    }
-}
-
-#[cfg(test)]
-mod neutral_root_prelaunch_tests {
-    use super::*;
-    use crate::scenario::ScenarioLaunchConfig;
-    use novarocks_cluster_harness::LaunchProfile;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::sync::{Arc, Mutex};
-    use std::time::{Duration, Instant};
-
-    #[derive(Clone, Copy)]
-    enum Mode {
-        LaunchFailure,
-        ClockFailure,
-        Neutral,
-    }
-    #[derive(Debug)]
-    struct OriginalSource(Arc<u8>);
-    impl std::fmt::Display for OriginalSource {
-        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-            f.write_str("original prelaunch component source")
-        }
-    }
-    impl std::error::Error for OriginalSource {}
-    struct Fixture {
-        mode: Mode,
-        clock: Mutex<Option<Instant>>,
-        primary: Arc<u8>,
-        secondary: Arc<u8>,
-        teardowns: AtomicUsize,
-    }
-    impl Fixture {
-        fn new(mode: Mode) -> Self {
-            Self {
-                mode,
-                clock: Mutex::new(None),
-                primary: Arc::new(7),
-                secondary: Arc::new(9),
-                teardowns: AtomicUsize::new(0),
-            }
-        }
-        fn error(source: &Arc<u8>) -> anyhow::Error {
-            std::io::Error::other(OriginalSource(source.clone())).into()
-        }
-    }
-    impl Scenario for Fixture {
-        fn features(&self) -> crate::scenario::ScenarioFeatures {
-            crate::scenario::ScenarioFeatures::primary("task.lifecycle")
-        }
-
-        fn name(&self) -> &'static str {
-            "component/neutral-prelaunch-refusal"
-        }
-        fn launch_config(&self, _: &std::path::Path) -> Result<ScenarioLaunchConfig> {
-            if matches!(self.mode, Mode::LaunchFailure) {
-                return Err(Self::error(&self.primary).context("prepare original fixture"));
-            }
-            let mut clock = self.clock.lock().unwrap();
-            assert!(clock.is_none());
-            *clock = Some(Instant::now() + Duration::from_secs(20));
-            Ok(ScenarioLaunchConfig::default())
-        }
-        fn root_observation_deadline(&self) -> Result<Option<Instant>> {
-            if matches!(self.mode, Mode::ClockFailure) {
-                return Err(Self::error(&self.primary));
-            }
-            Ok(*self.clock.lock().unwrap())
-        }
-        fn run(&self, _: &mut ScenarioContext) -> Result<()> {
-            panic!("prelaunch refusal must never enter a role-backed scenario");
-        }
-        fn teardown(&self) -> Result<()> {
-            self.teardowns.fetch_add(1, Ordering::SeqCst);
-            if matches!(self.mode, Mode::LaunchFailure | Mode::ClockFailure) {
-                Err(Self::error(&self.secondary).context("release original fixture"))
-            } else {
-                Ok(())
-            }
-        }
-    }
-    fn configuration(root: &std::path::Path) -> RunnerConfig {
-        RunnerConfig {
-            reference: Default::default(),
-            build: crate::build_information::BuildInformation::fixture(),
-            binary: root.join("no-binary"),
-            role_template_dir: root.join("no-config"),
-            role_template_sha256: String::new(),
-            artifact_root: root.into(),
-            cluster_size: 3,
-            timeout: Duration::from_secs(20),
-            launch_profile: LaunchProfile::FaultScenario,
-        }
-    }
-    fn assert_source(error: &anyhow::Error, expected: &Arc<u8>) {
-        let io = error.downcast_ref::<std::io::Error>().unwrap();
-        let source = io
-            .get_ref()
-            .unwrap()
-            .downcast_ref::<OriginalSource>()
-            .unwrap();
-        assert!(Arc::ptr_eq(&source.0, expected));
-    }
-    #[test]
-    fn zero_scenario_timeout_refuses_before_launch_config_side_effect() {
-        let root = tempfile::tempdir().unwrap();
-        let fixture = Fixture::new(Mode::Neutral);
-        let mut config = configuration(root.path());
-        config.timeout = Duration::ZERO;
-        let error = run_one(&fixture, &config, None).unwrap_err();
-        assert!(format!("{error:#}").contains("system scenario deadline expired"));
-        assert!(fixture.clock.lock().unwrap().is_none());
-        assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
-    }
-
-    #[test]
-    fn actual_launch_and_clock_errors_retain_both_original_sources_and_teardown_once() {
-        let root =
-            std::env::temp_dir().join(format!("novarocks-neutral-source-{}", std::process::id()));
-        for mode in [Mode::LaunchFailure, Mode::ClockFailure] {
-            let fixture = Fixture::new(mode);
-            let outcome = run_one(&fixture, &configuration(&root), None);
-            let cleanup = std::fs::remove_dir_all(&root);
-            assert!(cleanup.is_ok());
-            let error = outcome.unwrap_err();
-            let failure = error.downcast_ref::<PrelaunchScenarioFailure>().unwrap();
-            assert_source(failure.primary.as_ref().unwrap(), &fixture.primary);
-            assert_source(failure.fixture.as_ref().unwrap(), &fixture.secondary);
-            assert!(failure.settlement.is_none());
-            assert!(observed_failure_presentation(&error).is_none());
-            let shown = format!("{error:#}");
-            assert!(shown.contains("original prelaunch component source"));
-            if matches!(mode, Mode::LaunchFailure) {
-                assert!(shown.contains(
-                    "primary: prepare original fixture: original prelaunch component source"
-                ));
-            }
-            assert!(shown.contains("fixture teardown failed: release original fixture: original prelaunch component source"));
-            assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
-        }
-    }
-
-    #[test]
-    fn neutral_topology_refusals_keep_one_original_teardown() {
-        let root =
-            std::env::temp_dir().join(format!("novarocks-neutral-topology-{}", std::process::id()));
-        for (profile, count) in [
-            (LaunchProfile::FaultScenario, 2),
-            (LaunchProfile::Performance, 3),
-        ] {
-            let fixture = Fixture::new(Mode::Neutral);
-            let mut config = configuration(&root);
-            config.launch_profile = profile;
-            config.cluster_size = count;
-            let outcome = run_one(&fixture, &config, None);
-            let cleanup = std::fs::remove_dir_all(&root);
-            assert!(cleanup.is_ok());
-            let error = outcome.unwrap_err();
-            let failure = error.downcast_ref::<ObservedScenarioFailure>().unwrap();
-            assert!(
-                failure.primary.is_some() && failure.cluster.is_none() && failure.fixture.is_none()
-            );
-            assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
-        }
-    }
-}
-
-#[cfg(test)]
-mod settlement_integration_tests {
-    use super::*;
-    use crate::scenario::ScenarioLaunchConfig;
-    use novarocks_cluster_harness::resource_registration::{self, Registration};
-    use std::path::Path;
-    use std::sync::atomic::{AtomicUsize, Ordering};
-    use std::time::{Duration, Instant};
-
-    struct Resource {
-        registration: Registration,
-        fail_cleanup: bool,
-    }
-    impl Drop for Resource {
-        fn drop(&mut self) {
-            self.registration
-                .settle(&if self.fail_cleanup {
-                    Err(anyhow::anyhow!("owner Drop cleanup failed"))
-                } else {
-                    Ok(())
-                })
-                .unwrap();
-        }
-    }
-    struct Fixture {
-        mode: &'static str,
-        teardown_fails: bool,
-        teardowns: AtomicUsize,
-    }
-    impl Scenario for Fixture {
-        fn features(&self) -> crate::scenario::ScenarioFeatures {
-            crate::scenario::ScenarioFeatures::primary("task.lifecycle")
-        }
-
-        fn name(&self) -> &'static str {
-            "component/settlement-integration"
-        }
-        fn launch_config(&self, root: &Path) -> Result<ScenarioLaunchConfig> {
-            let resource = Resource {
-                registration: resource_registration::register(
-                    root,
-                    "fake",
-                    "new-resource",
-                    "fake-project",
-                )?,
-                fail_cleanup: self.mode == "drop-fails",
-            };
-            if self.mode == "forgotten" {
-                std::mem::forget(resource);
-            } else {
-                drop(resource);
-            }
-            if matches!(
-                self.mode,
-                "drop-fails" | "forgotten" | "launch-config-fails"
-            ) {
-                bail!("launch preparation failed after resource creation");
-            }
-            Ok(ScenarioLaunchConfig::default())
-        }
-        fn root_observation_deadline(&self) -> Result<Option<Instant>> {
-            anyhow::ensure!(
-                self.mode != "clock-fails",
-                "original deadline capture failed"
-            );
-            Ok(None)
-        }
-        fn run(&self, _: &mut ScenarioContext) -> Result<()> {
-            panic!("test never starts a working cluster")
-        }
-        fn teardown(&self) -> Result<()> {
-            self.teardowns.fetch_add(1, Ordering::SeqCst);
-            anyhow::ensure!(!self.teardown_fails, "fixture teardown failed");
-            Ok(())
-        }
-    }
-    fn config(root: &Path) -> RunnerConfig {
-        RunnerConfig {
-            reference: Default::default(),
-            build: crate::build_information::BuildInformation::fixture(),
-            binary: root.join("deliberately-missing-binary"),
-            role_template_dir: root.join("deliberately-missing-config"),
-            role_template_sha256: String::new(),
-            artifact_root: root.to_owned(),
-            cluster_size: 3,
-            timeout: Duration::from_millis(100),
-            launch_profile: novarocks_cluster_harness::LaunchProfile::FaultScenario,
-        }
-    }
-    #[test]
-    fn actual_early_returns_report_owner_cleanup_without_inferring_from_empty_slots() {
-        for mode in [
-            "drop-fails",
-            "forgotten",
-            "launch-config-fails",
-            "clock-fails",
-            "cluster-fails",
-        ] {
-            for teardown_fails in [true, false] {
-                let root = tempfile::tempdir().unwrap();
-                let scenario_root = root.path().join("component-settlement-integration");
-                let _old = resource_registration::register(
-                    &scenario_root,
-                    "fake",
-                    "old-resource",
-                    "old-project",
-                )
-                .unwrap();
-                let fixture = Fixture {
-                    mode,
-                    teardown_fails,
-                    teardowns: AtomicUsize::new(0),
-                };
-                assert!(run_one(&fixture, &config(root.path()), None).is_err());
-                assert_eq!(fixture.teardowns.load(Ordering::SeqCst), 1);
-                let record: serde_json::Value = serde_json::from_slice(
-                    &fs::read(scenario_root.join("scenario-teardown.json")).unwrap(),
-                )
-                .unwrap();
-                assert_eq!(
-                    record["fixture"]["teardown"]["status"],
-                    if teardown_fails { "failed" } else { "ok" }
-                );
-                let resources = record["fixture"]["resources"].as_array().unwrap();
-                assert_eq!(resources.len(), 1, "old registration excluded");
-                assert_eq!(resources[0]["id"], "new-resource");
-                assert_eq!(
-                    resources[0]["state"],
-                    match mode {
-                        "drop-fails" => "cleanup_failed",
-                        "forgotten" => "unsettled",
-                        _ => "released",
-                    }
-                );
-                assert_eq!(
-                    record["fixture"]["launch_config"],
-                    if matches!(mode, "drop-fails" | "forgotten" | "launch-config-fails") {
-                        "failed"
-                    } else {
-                        "ok"
-                    }
-                );
-                assert_eq!(
-                    record["cluster"]["launch"],
-                    if mode == "cluster-fails" {
-                        "failed"
-                    } else {
-                        "not_attempted"
-                    }
-                );
-                assert_eq!(
-                    record["cluster"]["partial_cleanup"],
-                    if mode == "cluster-fails" {
-                        serde_json::json!("monitor")
-                    } else {
-                        serde_json::Value::Null
-                    }
-                );
-            }
-        }
-    }
-}
+mod tests;

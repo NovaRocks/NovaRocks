@@ -28,9 +28,18 @@ workspace = true
 doctest = false
 
 [dependencies]
+novarocks-scalar-types.workspace = true
+novarocks-value-arrays.workspace = true
+novarocks-function-types.workspace = true
+novarocks-failure-types.workspace = true
+arrow-schema.workspace = true
+arrow-buffer.workspace = true
+arrow-array.workspace = true
+allocator-api2.workspace = true
+novarocks-concat.workspace = true
 novarocks-functions.workspace = true
 
-regex-syntax = "=0.8.8"
+regex-syntax = "=0.8.12"
 icu_normalizer = { version = "=2.1.1", default-features = false, features = ["compiled_data", "utf8_iter"] }
 icu_casemap = "=2.1.1"
 xxhash-rust = { workspace = true, features = ["xxh64"] }
@@ -43,9 +52,6 @@ sha1.workspace = true
 sha2.workspace = true
 
 [dev-dependencies]
-arrow-array.workspace = true
-arrow-schema.workspace = true
-novarocks-scalar-types.workspace = true
 
 [package.metadata.novarocks.test]
 runtime-inputs = []

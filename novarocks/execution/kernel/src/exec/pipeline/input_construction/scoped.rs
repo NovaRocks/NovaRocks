@@ -20,6 +20,8 @@ use super::{
     InputConstructionOwner,
 };
 use crate::exec::chunk::{ArrayNormalizationStep, ArrayPathStep, ChunkSchema};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use novarocks_scalar_types::{CompileControlError, ValueTypeStorageHold, ValueTypeStorageLifetime};
 use std::{
     alloc::Layout,
@@ -40,6 +42,11 @@ pub struct InputConstructionProfile {
 /// mint a capacity grant nor publish allocator facts. Release balances the
 /// successful requests after the actual constructed storage loses its hold.
 pub trait InputConstructionRequestHost: Send + Sync {
+    #[cfg(test)]
+    fn layout_probe(&self) -> Option<Arc<LayoutProbe>> {
+        None
+    }
+
     fn tracks_legacy_requests(&self) -> bool {
         true
     }
@@ -283,6 +290,10 @@ impl ObservedInputConstructionFactory {
     }
 }
 impl InputConstructionFactory for ObservedInputConstructionFactory {
+    #[cfg(test)]
+    fn layout_probe(&self) -> Option<Arc<LayoutProbe>> {
+        self.host.layout_probe()
+    }
     fn retain_decoded_source(
         &self,
         array: arrow::array::ArrayRef,
@@ -394,7 +405,7 @@ mod tests {
     };
     use super::*;
     use crate::exec::chunk::{Chunk, ChunkSchema};
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
 
     fn profile() -> InputConstructionProfile {
         InputConstructionProfile {
@@ -421,7 +432,7 @@ mod tests {
     #[test]
     fn value_work_uses_original_control_without_spending_structural_work_quota() {
         use novarocks_failure_types::FailureProjection;
-        let tracker = MemTracker::new_root("separate value work");
+        let tracker = LayoutProbe::new("separate value work");
         let error = Arc::new(RuntimeErrorState::default());
         let mut limits = profile();
         limits.max_work = 1;
@@ -461,7 +472,7 @@ mod tests {
     }
     #[test]
     fn actual_tracker_requests_survive_scope_and_control_until_final_creation_hold_drop() {
-        let tracker = MemTracker::new_root("input construction");
+        let tracker = LayoutProbe::new("input construction");
         let error = Arc::new(RuntimeErrorState::default());
         let weak_error = Arc::downgrade(&error);
         let factory = ObservedInputConstructionFactory::try_new(
@@ -491,7 +502,7 @@ mod tests {
     }
     #[test]
     fn scratch_replacement_charges_the_live_peak_and_refunds_only_dropped_bytes() {
-        let tracker = MemTracker::new_root("construction scratch");
+        let tracker = LayoutProbe::new("construction scratch");
         let scope_layouts =
             ObservedInputConstructionFactory::schema_scope_allocation_layouts().unwrap();
         let scope_bytes = scope_layouts.iter().map(Layout::size).sum::<usize>();
@@ -534,7 +545,7 @@ mod tests {
     }
     #[test]
     fn explicit_schema_starts_an_independent_scope_without_retaining_the_schema() {
-        let tracker = MemTracker::new_root("schema-origin construction");
+        let tracker = LayoutProbe::new("schema-origin construction");
         let factory = ObservedInputConstructionFactory::try_new(
             profile(),
             Arc::new(TrackedInputConstructionHost::new(tracker.clone())),
@@ -560,7 +571,7 @@ mod tests {
     }
     #[test]
     fn input_origin_delegates_the_same_binding_check_before_any_scope_request() {
-        let tracker = MemTracker::new_root("construction binding check");
+        let tracker = LayoutProbe::new("construction binding check");
         let factory = ObservedInputConstructionFactory::try_new(
             profile(),
             Arc::new(TrackedInputConstructionHost::new(tracker.clone())),
@@ -587,7 +598,7 @@ mod tests {
     }
     #[test]
     fn rejected_actual_host_request_rolls_back_only_that_unconstructed_request() {
-        let tracker = MemTracker::new_root("input construction");
+        let tracker = LayoutProbe::new("input construction");
         let factory = ObservedInputConstructionFactory::try_new(
             profile(),
             Arc::new(TrackedInputConstructionHost::new(tracker.clone())),
@@ -599,7 +610,7 @@ mod tests {
         .unwrap();
         let scope = factory.begin_input_construction(&source()).unwrap();
         let before = tracker.current();
-        tracker.install_limit_once(before + 8).unwrap();
+        tracker.reject_above(before + 8);
         assert!(matches!(
             scope.request(Layout::array::<u8>(16).unwrap()),
             Err(ConstructionFailure::Memory(_))
@@ -611,7 +622,7 @@ mod tests {
     }
     #[test]
     fn opaque_bounds_are_classified_separately_and_held_by_the_same_finite_creator() {
-        let tracker = MemTracker::new_root("input construction");
+        let tracker = LayoutProbe::new("input construction");
         let host: Arc<dyn InputConstructionRequestHost> =
             Arc::new(TrackedInputConstructionHost::new(tracker.clone()));
         let creator = ObservedInputConstructionFactory::creator(profile(), host).unwrap();

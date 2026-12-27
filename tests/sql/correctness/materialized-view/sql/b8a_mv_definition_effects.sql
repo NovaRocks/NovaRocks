@@ -60,8 +60,45 @@ REFRESH MATERIALIZED VIEW b8a_accepted;
 SELECT id, v FROM b8a_accepted ORDER BY id;
 
 -- query 9
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+CREATE MATERIALIZED VIEW b8a_local_month AS
+SELECT id, format_datetime(TIMESTAMP '2024-03-01 00:00:00', 'MMMM') AS month_name FROM b8a_base;
+
+-- query 10
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+CREATE MATERIALIZED VIEW b8a_zoned_month AS
+SELECT id, format_datetime(from_unixtime(id, 'UTC'), 'MMMM') AS month_name FROM b8a_base;
+
+-- query 11
+-- @expect_trino_error=NOT_SUPPORTED,USER_ERROR
+CREATE MATERIALIZED VIEW b8a_parsed AS
+SELECT id, parse_datetime('01 March 2024', 'dd MMMM yyyy') AS stamp FROM b8a_base;
+
+-- query 12
+SELECT count(*) AS rejected_temporal_views
+FROM system.metadata.materialized_views
+WHERE catalog_name = 'ice_rest' AND schema_name = '${case_db}'
+  AND name IN ('b8a_local_month', 'b8a_zoned_month', 'b8a_parsed');
+
+-- query 13
+-- @skip_result_check=true
+CREATE MATERIALIZED VIEW b8a_iso AS
+SELECT id, to_iso8601(from_unixtime(id, 'UTC')) AS stamp FROM b8a_base;
+REFRESH MATERIALIZED VIEW b8a_iso;
+
+-- query 14
+-- Iceberg stores the bounded result as STRING. Check both the stored value
+-- and the original function width on the same row.
+SELECT id, stamp, to_iso8601(from_unixtime(id, 'UTC')) AS direct_stamp
+FROM b8a_iso ORDER BY id;
+
+-- query 15
 -- @cleanup=true
 -- @skip_result_check=true
+DROP MATERIALIZED VIEW IF EXISTS b8a_iso;
+DROP MATERIALIZED VIEW IF EXISTS b8a_local_month;
+DROP MATERIALIZED VIEW IF EXISTS b8a_zoned_month;
+DROP MATERIALIZED VIEW IF EXISTS b8a_parsed;
 DROP MATERIALIZED VIEW IF EXISTS b8a_accepted;
 DROP MATERIALIZED VIEW IF EXISTS b8a_rejected_view;
 DROP MATERIALIZED VIEW IF EXISTS b8a_rejected_direct;

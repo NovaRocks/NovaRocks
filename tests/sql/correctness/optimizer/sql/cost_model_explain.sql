@@ -17,17 +17,11 @@
 
 -- Test Objective:
 -- Lock in dimensional CBO cost output for scan/filter, join, and TopN plans.
--- The EXPLAIN COSTS statements are recorded directly in the golden result;
--- do not use @explain_contains here because that directive reruns EXPLAIN VERBOSE.
--- Golden derivation: stats_input::QueryStatsSnapshot::display_rows and
--- completed_tree::render_completed_plan_tree print one TABLE STATS row for
--- each base scan binding at COSTS level. All three queries have one binding
--- (ref=0); GENERATE_SERIES contributes none. INSERT supplies 1000 rows with
--- no deletes, so manifest row-count evidence is Exact/IcebergManifest and
--- the label is the full ice_rest.case_db.cost_model_explain_t identity.
--- This adds one provenance row per query; preserve the old operators,
--- 990/100/10 output estimates, broadcast sizing, and both TopN phases.
-SET SESSION novarocks_cbo_broadcast_backend_count = 3;
+-- Every column is fixed width and the worker count is pinned, so the golden
+-- result keeps the exact sizes and costs instead of placeholders.
+-- Each base scan reports its manifest row count. Exchanges own transfer cost.
+-- The broadcast join charges the three copies of the build hash table.
+SET SESSION cost_estimation_worker_count = 3;
 DROP TABLE IF EXISTS ${case_db}.cost_model_explain_t;
 CREATE TABLE ${case_db}.cost_model_explain_t (k INT, v INT);
 INSERT INTO ${case_db}.cost_model_explain_t
@@ -35,14 +29,17 @@ INSERT INTO ${case_db}.cost_model_explain_t
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series);
 ANALYZE ${case_db}.cost_model_explain_t;
 
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @exact_explain_estimates=true
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT * FROM ${case_db}.cost_model_explain_t WHERE v > 10;
 
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @exact_explain_estimates=true
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT cost_model_explain_t.k, cost_model_explain_t.v, gs.generate_series AS rk
 FROM ${case_db}.cost_model_explain_t
 JOIN TABLE(sequence(1, 100)) gs(generate_series)
     ON cost_model_explain_t.k = gs.generate_series;
 
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+-- @exact_explain_estimates=true
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 SELECT * FROM ${case_db}.cost_model_explain_t ORDER BY v DESC LIMIT 10;

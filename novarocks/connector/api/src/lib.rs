@@ -19,30 +19,22 @@
     test,
     expect(
         clippy::disallowed_methods,
-        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0218."
+        reason = "Unit tests exercise thread/task mechanics under their original test owners; see ADR-0414."
     )
 )]
 
 pub mod connector;
 
-mod provider_failure;
+mod connector_failure;
 mod pure_catalogue;
 mod read_program;
-mod read_recipe;
 mod write_layout;
 mod write_recipe;
 
 pub use pure_catalogue::{
-    PureProviderCatalogError, PureProviderManifestEntry, PureProviderProgramCatalog,
-    PureProviderProgramDefinition, PureProviderProgramError,
+    PureConnectorCatalogError, PureConnectorManifestEntry, PureConnectorProgramCatalog,
+    PureConnectorProgramDefinition, PureConnectorProgramError,
 };
-pub use read_recipe::{
-    ConnectorReadRecipeSplit, ConnectorReadRelationRecipe, ConnectorReadRelationRecipeCompileError,
-    ConnectorReadRelationRecipeCompiler,
-};
-/// Provider-validated input consumed by a local program.
-pub type StaticConnectorScan =
-    novarocks_connector_types::ConnectorScan<ConnectorReadRelationRecipe>;
 pub use read_program::{
     ConnectorReadProgramCompileError, ConnectorReadProgramCompiler, ConnectorReadProgramRecipe,
 };
@@ -52,7 +44,4 @@ pub use write_recipe::{
 };
 
 #[cfg(test)]
-mod provider_compile_tests;
-
-#[cfg(test)]
-mod compiled_scan_tests;
+mod connector_compile_tests;

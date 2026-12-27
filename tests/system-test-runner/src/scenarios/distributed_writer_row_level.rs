@@ -23,6 +23,7 @@
 //! rows below are calculated from the stated I/U/D inputs, never from writer
 //! artifacts, a profile or a second implementation of event expansion.
 use super::*;
+use crate::scenarios::statement_usage::{self, Check};
 #[path = "distributed_writer_dop_observation.rs"]
 pub(super) mod dop_observation;
 #[path = "distributed_writer_same_file.rs"]
@@ -203,7 +204,7 @@ pub(super) fn run(
     catalog: &str,
     database: &str,
     observations: &SqlIntentOwner,
-    partition_diagnostic: Option<SelectedStatement>,
+    partition_diagnostic: Option<(SelectedStatement, SelectedStatement)>,
     selected_update_diagnostic: Option<SelectedStatement>,
 ) -> Result<()> {
     for (index, dop) in [1, 4].into_iter().enumerate() {
@@ -689,6 +690,10 @@ fn unmatched_inserts(
     Ok(())
 }
 
+pub(super) fn partition_insert_sql(catalog: &str, database: &str, dop: i32) -> String {
+    format!("INSERT INTO {catalog}.{database}.partition_move_{dop} VALUES(1,10,0),(2,20,0)")
+}
+
 pub(super) fn partition_move_update_sql(catalog: &str, database: &str, dop: i32) -> String {
     format!("UPDATE {catalog}.{database}.partition_move_{dop} SET p=1,v=11 WHERE id=1")
 }
@@ -758,13 +763,39 @@ fn partition_movement(
     catalog: &str,
     database: &str,
     dop: i32,
-    diagnostic: Option<&SelectedStatement>,
+    diagnostics: Option<&(SelectedStatement, SelectedStatement)>,
 ) -> Result<()> {
     let table = format!("{catalog}.{database}.partition_move_{dop}");
+    let diagnostic = diagnostics.map(|(_, update)| update);
     control.execute(format!(
         "CREATE TABLE {table} (id BIGINT, v BIGINT, p BIGINT) WITH (format_version = 3, partitioning = ARRAY['p'], extra_properties = MAP(ARRAY['write.row-lineage', 'novarocks.update.mode'], ARRAY['true', 'merge-on-read']))"
     ))?;
-    control.execute(format!("INSERT INTO {table} VALUES(1,10,0),(2,20,0)"))?;
+    let insert = partition_insert_sql(catalog, database, dop);
+    if let Some((selected, _)) = diagnostics {
+        let before = snapshot_count(control, &table)?;
+        let (pending, observation) = arm_diagnostic(
+            context,
+            control,
+            selected,
+            &insert,
+            "partition-insert-selected-submission.json",
+            dop,
+        )?;
+        let primary = mutate_after_snapshot(
+            control,
+            &table,
+            &insert,
+            2,
+            1,
+            "seed two partition rows",
+            before,
+            Some((pending, context.deadline())),
+        )
+        .and_then(|()| statement_usage::verify(context, &selected.token, Check::Insert));
+        settle_diagnostic(context, Some(selected), Some(observation), primary)?;
+    } else {
+        control.execute(insert)?;
+    }
     let original: Vec<(i64, String, i64)> = writer_row_ids(
         &control.execute(format!("SELECT id,_file,_row_id FROM {table} ORDER BY id"))?,
     )?;
@@ -835,6 +866,9 @@ fn partition_movement(
             new_partition == [1] && old_partition == [2],
             "partition-qualified reads returned new={new_partition:?}, old={old_partition:?}"
         );
+        if let Some(selected) = diagnostic {
+            statement_usage::verify(context, &selected.token, Check::Update)?;
+        }
         Ok(())
     })();
     settle_diagnostic(context, diagnostic, observation, primary)

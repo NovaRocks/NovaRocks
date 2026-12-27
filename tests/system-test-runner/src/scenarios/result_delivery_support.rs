@@ -31,25 +31,46 @@ fn required_count(value: &Value, key: &str) -> Result<u64> {
         .with_context(|| format!("missing or invalid owner counter {key}"))
 }
 
-const INGRESS_ACTIVITY: [(&str, &str); 4] = [
-    ("ordinary", "running"),
-    ("ordinary", "waiting"),
-    ("control", "running"),
-    ("root_result", "running"),
-];
+fn data_idle(rows: &[Value]) -> Result<bool> {
+    let mut idle = true;
+    for kind in ["body", "data_backing"] {
+        idle &= metric(
+            rows,
+            "novarocks_rpc_response_backings",
+            &[("class", "ordinary"), ("kind", kind)],
+        )? == 0;
+    }
+    for method in ["exchange_unit", "runtime_filter", "prune_catalogs"] {
+        idle &= metric(rows, "novarocks_rpc_data_jobs", &[("method", method)])? == 0;
+    }
+    // Long-lived observation streams are independent of completed submissions.
+    for lane in ["submission", "runtime_filter"] {
+        idle &= metric(
+            rows,
+            "novarocks_rpc_lane_streams",
+            &[
+                ("lane", lane),
+                ("direction", "incoming"),
+                ("dimension", "used"),
+            ],
+        )? == 0;
+    }
+    Ok(idle)
+}
+
+const INGRESS_ACTIVITY: [(&str, &str); 2] = [("control", "running"), ("root_result", "running")];
 
 fn governance_idle(governance: &Value) -> Result<bool> {
     // Historical endings stay in the diagnostic sample even after all live
     // records are gone. An unknown remote state does not prove a Worker stop.
-    required_count(governance, "obligations_settled_with_evidence")?;
-    required_count(governance, "obligations_tracking_ended_remote_unknown")?;
-    let mut idle = true;
+    let remote = &governance["remote_tracking"];
+    required_count(remote, "settled_with_evidence")?;
+    required_count(remote, "ended_unknown")?;
+    let mut idle = required_count(remote, "active")? == 0;
     for key in [
-        "root_responsibilities",
         "admitted_queries",
-        "preparation",
-        "execution",
-        "obligations",
+        "active_executions",
+        "pending_terminal_deliveries",
         "queued_queries",
     ] {
         idle &= required_count(governance, key)? == 0;
@@ -102,17 +123,17 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             "preparing_tasks",
             "preparing_bytes",
             "requests",
-            "participations_with_execution_custody",
-            "root_producers_running",
+            "node_executions_with_execution_custody",
             "root_data_positions",
             "root_payload_bytes",
             "root_segments",
             "root_deliveries",
-            "root_retained_reservations",
-            "root_metadata_holders",
-            "participation_records",
+            "root_queued_bytes",
+            "root_output_blocked",
+            "root_pool_blocked",
+            "node_execution_records",
             "root_channels",
-            "root_metadata_bytes",
+            "root_watermark_bytes",
         ] {
             let used = metric(
                 rows,
@@ -121,7 +142,7 @@ fn execution_quiescence_observation(rows: &[Value]) -> Result<ExecutionQuiescenc
             )?;
             if !matches!(
                 resource,
-                "participation_records" | "root_channels" | "root_metadata_bytes"
+                "node_execution_records" | "root_channels" | "root_watermark_bytes"
             ) {
                 idle &= used == 0;
             }
@@ -179,7 +200,7 @@ pub(super) fn idle_snapshot(
         && required_count(&workload["active"], "background")? == 0;
     idle &= governance_idle(governance)?;
     ensure!(
-        coordinator["schema_version"] == 7,
+        coordinator["schema_version"] == 8,
         "unexpected cluster management schema"
     );
     let positions: [usize; 4] =
@@ -222,6 +243,7 @@ pub(super) fn idle_snapshot(
         let execution = execution_observation.values;
         idle &= execution_observation.idle;
         let mut ingress = Vec::new();
+        idle &= data_idle(rows)?;
         for (class, phase) in INGRESS_ACTIVITY {
             let used = metric(
                 rows,
@@ -423,6 +445,7 @@ pub(super) async fn original_root_census(
         let mut idle = observed.idle;
         execution[index] =
             serde_json::json!({"available":observed.available,"values":observed.values});
+        idle &= data_idle(rows)?;
         for (class, phase) in INGRESS_ACTIVITY {
             idle &= metric(
                 rows,
@@ -447,6 +470,10 @@ pub(super) async fn await_original_root_idle(
 ) -> Result<()> {
     for sample in 0..ROOT_OBSERVATION_IDLE_SAMPLES {
         let state = http_json(context.fe_http_port(), "/novarocks/v1/cluster", deadline).await?;
+        ensure!(
+            state["schema_version"] == 8,
+            "unsupported coordinator schema"
+        );
         let governance = &state["workload"]["governance"];
         let windows = governance["result_window_positions"]
             .as_array()
@@ -497,13 +524,39 @@ mod original_root_observation_tests {
     use super::*;
     use serde_json::json;
     #[test]
+    fn idle_requires_delivery_execution_and_tracking_counts() {
+        let mut counts = json!({
+            "admitted_queries":0,"queued_queries":0,"pending_terminal_deliveries":0,
+            "active_executions":0, "result_bytes":[0,0,0,17,21],
+            "remote_tracking":{"active":0,"ended_unknown":2,"settled_with_evidence":3}
+        });
+        assert!(governance_idle(&counts).unwrap());
+        for ptr in [
+            "/pending_terminal_deliveries",
+            "/active_executions",
+            "/remote_tracking/active",
+        ] {
+            *counts.pointer_mut(ptr).unwrap() = json!(1);
+            assert!(!governance_idle(&counts).unwrap());
+            *counts.pointer_mut(ptr).unwrap() = Value::Null;
+            assert!(governance_idle(&counts).is_err());
+            *counts.pointer_mut(ptr).unwrap() = json!(0);
+        }
+        counts["remote_tracking"]
+            .as_object_mut()
+            .unwrap()
+            .remove("ended_unknown");
+        assert!(governance_idle(&counts).is_err());
+    }
+
+    #[test]
     fn unavailable_execution_observation_never_becomes_idle_or_accepts_stale_values() {
         let available = json!({"tags":{"metric":"novarocks_execution_quiescence_snapshot_available"},"value":0});
         let observed = execution_quiescence_observation(std::slice::from_ref(&available)).unwrap();
         assert!(!observed.idle && observed.available == 0 && observed.values.is_none());
         assert!(execution_quiescence_observation(&[]).is_err());
         assert!(execution_quiescence_observation(&[available.clone(), available.clone()]).is_err());
-        let stale = json!({"tags":{"metric":"novarocks_execution_quiescence","resource":"root_metadata_holders"},"value":0});
+        let stale = json!({"tags":{"metric":"novarocks_execution_quiescence","resource":"root_queued_bytes"},"value":0});
         assert!(execution_quiescence_observation(&[available, stale]).is_err());
     }
 }

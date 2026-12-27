@@ -17,10 +17,10 @@
 
 //! The connector-neutral table-maintenance product state machine.
 //!
-//! Provider and query adapters retain opaque sessions and execute their
+//! Connector and query adapters retain opaque sessions and execute their
 //! physical effects.  This module owns the business ordering around those
 //! effects: target conflict rights, cleanup execution, rewrite cohort/commit
-//! transitions, and the interpretation of terminal provider facts.
+//! transitions, and the interpretation of terminal connector facts.
 
 #[cfg(test)]
 use std::sync::Arc;
@@ -32,10 +32,10 @@ use crate::activity::{
 use crate::runtime::{MaintenanceJobState, TerminalError};
 use crate::{
     AutomaticMaintenanceOutcome, MaintenanceActionOutcome, MaintenanceActionRequest,
-    MaintenanceEffectId, MaintenanceTarget,
+    MaintenanceTarget,
 };
 
-/// A provider-neutral rewrite intent.  SQL lowering remains outside this crate;
+/// A connector-neutral rewrite intent.  SQL lowering remains outside this crate;
 /// this value is the product's execution decision after lowering.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RewriteIntent {
@@ -49,7 +49,7 @@ pub struct RewritePlanFacts {
     pub input_bytes: u64,
 }
 
-/// Receipt facts proven by the provider. `None` remains unknown, never zero.
+/// Receipt facts proven by the connector. `None` remains unknown, never zero.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
 pub struct RewriteReceiptFacts {
     pub target_snapshot_id: Option<i64>,
@@ -60,7 +60,7 @@ pub struct RewriteReceiptFacts {
     pub output_rows: Option<u64>,
 }
 
-/// Provider commit fact after a rewrite call.
+/// Connector commit fact after a rewrite call.
 /// A local diagnostic or one immutable originating failure, never a reclassification.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct RewriteFailure {
@@ -142,7 +142,7 @@ pub enum RewriteAbort {
 pub type MaintenanceFuture<'a, T> =
     std::pin::Pin<Box<dyn std::future::Future<Output = T> + Send + 'a>>;
 
-/// Opaque provider/session for one product-owned rewrite transition.
+/// Opaque connector/session for one product-owned rewrite transition.
 pub trait DistributedRewriteSession: Send {
     fn plan_facts(&self) -> RewritePlanFacts;
     fn execute_cohort<'a>(
@@ -161,10 +161,9 @@ pub trait DistributedRewriteSession: Send {
     ) -> crate::product::MaintenanceFuture<'a, Result<RewriteAbort, RewriteFailure>>;
 }
 
-/// One owned-ref fact eligible for the GC first-observation safety window.
 /// The only adapter surface needed by the table-maintenance product.
 ///
-/// Implementations may own provider leases, encoders, and query clients,
+/// Implementations may own connector leases, encoders, and query clients,
 /// but return only typed effect facts. The Product owns activity gates, worker
 /// lifecycle, and commit terminal interpretation.
 pub trait TableMaintenanceEffectPort: Sync {
@@ -176,24 +175,6 @@ pub trait TableMaintenanceEffectPort: Sync {
         &'a self,
         request: MaintenanceActionRequest,
     ) -> crate::product::MaintenanceFuture<'a, Result<MaintenanceActionOutcome, TerminalError>>;
-    /// Executes one automatic metadata effect using the caller-frozen identity.
-    /// Adapters must report the provider's actual terminal classification.
-    /// Success is `KnownCommitted` only when the provider proves a commit;
-    /// an effect-free action is `NoOpWithoutCommit`.
-    /// A failure before any effect uses `PreEffectFailed`; a possible
-    /// effect must never be represented by that state.
-    fn execute_metadata_with_id<'a>(
-        &'a self,
-        _request: MaintenanceActionRequest,
-        _effect_id: MaintenanceEffectId,
-    ) -> crate::product::MaintenanceFuture<'a, Result<AutomaticMaintenanceOutcome, TerminalError>>
-    {
-        Box::pin(async move {
-            Err(TerminalError::pre_effect_failed(
-                "automatic maintenance metadata effect identity is unsupported",
-            ))
-        })
-    }
     fn begin_rewrite<'a>(
         &'a self,
         target: &'a MaintenanceTarget,
@@ -202,8 +183,8 @@ pub trait TableMaintenanceEffectPort: Sync {
         'a,
         Result<Box<dyn DistributedRewriteSession + 'a>, String>,
     >;
-    /// Plans one automatic distributed rewrite with the caller-frozen identity.
-    /// Any failure after a possible provider call needs its true terminal
+    /// Run orphan cleanup on the original governed statement.
+    /// Any failure after a possible connector call needs its true terminal
     /// classification, including `CommitUnknown` when commitment is uncertain.
     fn execute_cleanup<'a>(
         &'a self,
@@ -240,17 +221,6 @@ impl TableMaintenanceProduct {
         request: MaintenanceActionRequest,
     ) -> Result<MaintenanceActionOutcome, TerminalError> {
         effects.reject_user_action_on_mv(request.target()).await?;
-        self.execute_action(effects, request).await
-    }
-
-    /// Executes an automatic action through the same target gate and effect
-    /// state machine as SQL.  It deliberately does not apply the SQL-only MV
-    /// mutation guard.
-    pub async fn execute_action<P: TableMaintenanceEffectPort + ?Sized>(
-        &self,
-        effects: &P,
-        request: MaintenanceActionRequest,
-    ) -> Result<MaintenanceActionOutcome, TerminalError> {
         match request {
             MaintenanceActionRequest::RemoveOrphanFiles {
                 target,
@@ -262,29 +232,6 @@ impl TableMaintenanceProduct {
                     .acquire_activity(&target, MaintenanceActivityFamily::Metadata)
                     .map_err(|error| error.to_string())?;
                 effects.execute_metadata(request).await
-            }
-        }
-    }
-
-    /// Runs one automatic action with a caller-frozen identity and an exact
-    /// terminal result. The caller owns MV management admission and must settle
-    /// this action before starting another action on the same target.
-    pub async fn execute_automatic_action<P: TableMaintenanceEffectPort + ?Sized>(
-        &self,
-        effects: &P,
-        request: MaintenanceActionRequest,
-        effect_id: MaintenanceEffectId,
-    ) -> Result<AutomaticMaintenanceOutcome, TerminalError> {
-        match request {
-            MaintenanceActionRequest::RemoveOrphanFiles { .. } => Err(
-                TerminalError::pre_effect_failed("automatic orphan cleanup is unsupported"),
-            ),
-            request => {
-                let target = request.target().clone();
-                let _permit = self
-                    .acquire_activity(&target, MaintenanceActivityFamily::Metadata)
-                    .map_err(|error| TerminalError::pre_effect_failed(error.to_string()))?;
-                effects.execute_metadata_with_id(request, effect_id).await
             }
         }
     }
@@ -310,7 +257,7 @@ impl TableMaintenanceProduct {
         let plan = session.plan_facts();
         if plan.noop {
             // An effect-free plan creates no output files or rows. These
-            // counts are known zeros, unlike absent provider commit facts.
+            // counts are known zeros, unlike absent connector commit facts.
             let receipt = RewriteReceiptFacts {
                 output_data_files: Some(0),
                 output_delete_files: Some(0),
@@ -326,7 +273,7 @@ impl TableMaintenanceProduct {
                 return abort_rewrite_terminal(session.as_mut(), error).await;
             }
         }
-        // A plain error cannot prove that a provider commit request was
+        // A plain error cannot prove that a connector commit request was
         // unapplied. Only a typed KnownUncommitted receipt grants that fact.
         match session
             .commit()
@@ -614,39 +561,13 @@ mod tests {
         }
     }
 
-    struct AutomaticPort {
-        seen: Mutex<Vec<MaintenanceEffectId>>,
-        metadata: Result<AutomaticMaintenanceOutcome, TerminalError>,
-    }
-
-    impl AutomaticPort {
-        fn new() -> Self {
-            Self {
-                seen: Mutex::new(Vec::new()),
-                metadata: Ok(AutomaticMaintenanceOutcome::KnownCommitted(
-                    MaintenanceActionOutcome::RewriteManifests {
-                        rewritten_manifests_count: 1,
-                        added_manifests_count: 1,
-                    },
-                )),
-            }
-        }
-
-        fn seen(&self) -> Vec<MaintenanceEffectId> {
-            self.seen
-                .lock()
-                .expect("test recorder is not poisoned")
-                .clone()
-        }
-    }
-
-    struct AutomaticSession {
+    struct RewriteSessionFixture {
         commit: Result<RewriteCommit, RewriteFailure>,
         finalization: Result<RewriteReceiptFacts, RewriteFailure>,
         noop: bool,
     }
 
-    impl DistributedRewriteSession for AutomaticSession {
+    impl DistributedRewriteSession for RewriteSessionFixture {
         fn plan_facts(&self) -> RewritePlanFacts {
             RewritePlanFacts {
                 noop: self.noop,
@@ -683,125 +604,9 @@ mod tests {
         }
     }
 
-    impl TableMaintenanceEffectPort for AutomaticPort {
-        fn reject_user_action_on_mv<'a>(
-            &'a self,
-            _target: &'a MaintenanceTarget,
-        ) -> crate::product::MaintenanceFuture<'a, Result<(), TerminalError>> {
-            Box::pin(async move { Ok(()) })
-        }
-
-        fn execute_metadata<'a>(
-            &'a self,
-            _request: MaintenanceActionRequest,
-        ) -> crate::product::MaintenanceFuture<'a, Result<MaintenanceActionOutcome, TerminalError>>
-        {
-            Box::pin(
-                async move { unreachable!("automatic action must not use the user metadata port") },
-            )
-        }
-
-        fn execute_metadata_with_id<'a>(
-            &'a self,
-            _request: MaintenanceActionRequest,
-            effect_id: MaintenanceEffectId,
-        ) -> crate::product::MaintenanceFuture<'a, Result<AutomaticMaintenanceOutcome, TerminalError>>
-        {
-            Box::pin(async move {
-                self.seen
-                    .lock()
-                    .expect("test recorder is not poisoned")
-                    .push(effect_id);
-                self.metadata.clone()
-            })
-        }
-
-        fn begin_rewrite<'a>(
-            &'a self,
-            _target: &'a MaintenanceTarget,
-            _intent: RewriteIntent,
-        ) -> crate::product::MaintenanceFuture<
-            'a,
-            Result<Box<dyn DistributedRewriteSession + 'a>, String>,
-        > {
-            Box::pin(
-                async move { unreachable!("automatic action must not use the user rewrite port") },
-            )
-        }
-    }
-
-    #[tokio::test]
-    async fn automatic_metadata_passes_exact_id_and_typed_terminal() {
-        let product = TableMaintenanceProduct::default();
-        let id = MaintenanceEffectId::from_bytes([7; 16]);
-        let request = MaintenanceActionRequest::RewriteManifests {
-            target: target(),
-            use_caching: None,
-            spec_id: None,
-        };
-        let port = AutomaticPort::new();
-        assert_eq!(
-            product
-                .execute_automatic_action(&port, request.clone(), id)
-                .await
-                .expect("metadata committed"),
-            port.metadata.clone().expect("fixed receipt")
-        );
-        assert_eq!(port.seen(), vec![id]);
-        assert_eq!(id.to_bytes(), [7; 16]);
-
-        let port = AutomaticPort {
-            metadata: Err(TerminalError::commit_unknown("provider receipt lost")),
-            ..AutomaticPort::new()
-        };
-        let error = product
-            .execute_automatic_action(&port, request, id)
-            .await
-            .expect_err("provider unknown is terminal");
-        assert_eq!(error.state, MaintenanceJobState::CommitUnknown);
-        assert_eq!(port.seen(), vec![id]);
-    }
-
-    #[tokio::test]
-    async fn automatic_expiration_passes_its_frozen_id() {
-        let product = TableMaintenanceProduct::default();
-        let expire_id = MaintenanceEffectId::from_bytes([12; 16]);
-        let expire = AutomaticPort {
-            metadata: Ok(AutomaticMaintenanceOutcome::KnownCommitted(
-                MaintenanceActionOutcome::ExpireSnapshots {
-                    deleted_data_files_count: Some(0),
-                    deleted_position_delete_files_count: Some(0),
-                    deleted_equality_delete_files_count: Some(0),
-                    deleted_manifest_files_count: Some(0),
-                    deleted_manifest_lists_count: Some(0),
-                    deleted_statistics_files_count: Some(0),
-                },
-            )),
-            ..AutomaticPort::new()
-        };
-        assert!(matches!(
-            product
-                .execute_automatic_action(
-                    &expire,
-                    MaintenanceActionRequest::ExpireSnapshots {
-                        target: target(),
-                        older_than_ms: None,
-                        retain_last: Some(1),
-                    },
-                    expire_id,
-                )
-                .await
-                .expect("expiration committed"),
-            AutomaticMaintenanceOutcome::KnownCommitted(
-                MaintenanceActionOutcome::ExpireSnapshots { .. }
-            )
-        ));
-        assert_eq!(expire.seen(), vec![expire_id]);
-    }
-
     #[tokio::test]
     async fn optimize_noop_reports_known_zero_without_a_commit() {
-        let session = Box::new(AutomaticSession {
+        let session = Box::new(RewriteSessionFixture {
             commit: Err("no-op must not invoke a commit".into()),
             finalization: Err("no-op must not finalize a commit".into()),
             noop: true,
@@ -1019,7 +824,7 @@ mod tests {
         }
     }
 
-    // Transfer the sentinel's sole strong reference into the provider session.
+    // Transfer the sentinel's sole strong reference into the connector session.
     // A retained result or adapter must not keep attempt-owned content alive.
     struct ReleaseRewritePort {
         content: Mutex<Option<Arc<()>>>,
@@ -1159,7 +964,7 @@ mod tests {
                 vec!["plan", "cohort", "commit"],
             ),
             (
-                "provider finalization failure",
+                "connector finalization failure",
                 Some(MaintenanceJobState::KnownCommittedFinalizationFailed),
                 vec!["plan", "cohort", "commit"],
             ),
@@ -1206,9 +1011,9 @@ mod tests {
                 abort_fails: name.ends_with("abort failure"),
                 commit: match name {
                     "commit error" => Err("commit reply lost".into()),
-                    "provider finalization failure" => Ok(RewriteCommit::KnownCommitted {
+                    "connector finalization failure" => Ok(RewriteCommit::KnownCommitted {
                         effect: novarocks_coordination_types::ExecutionEffect::External,
-                        finalization_failed: Some("provider finalize failed".into()),
+                        finalization_failed: Some("connector finalize failed".into()),
                     }),
                     "uncommitted" | "uncommitted abort failure" => {
                         Ok(RewriteCommit::KnownUncommitted {
@@ -1259,82 +1064,6 @@ mod tests {
             );
         }
     }
-
-    struct CleanupPort {
-        calls: std::sync::atomic::AtomicUsize,
-        terminal: Result<MaintenanceActionOutcome, TerminalError>,
-    }
-
-    impl TableMaintenanceEffectPort for CleanupPort {
-        fn reject_user_action_on_mv<'a>(
-            &'a self,
-            _: &'a MaintenanceTarget,
-        ) -> MaintenanceFuture<'a, Result<(), TerminalError>> {
-            Box::pin(async { Ok(()) })
-        }
-
-        fn execute_metadata(
-            &self,
-            _: MaintenanceActionRequest,
-        ) -> MaintenanceFuture<'_, Result<MaintenanceActionOutcome, TerminalError>> {
-            unreachable!("cleanup never executes metadata")
-        }
-
-        fn begin_rewrite<'a>(
-            &'a self,
-            _: &'a MaintenanceTarget,
-            _: RewriteIntent,
-        ) -> MaintenanceFuture<'a, Result<Box<dyn DistributedRewriteSession + 'a>, String>>
-        {
-            unreachable!("cleanup never starts rewrite")
-        }
-
-        fn execute_cleanup<'a>(
-            &'a self,
-            _: &'a MaintenanceTarget,
-            _: i64,
-        ) -> MaintenanceFuture<'a, Result<MaintenanceActionOutcome, TerminalError>> {
-            self.calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
-            Box::pin(async { self.terminal.clone() })
-        }
-    }
-
-    #[tokio::test]
-    async fn cleanup_preserves_the_governed_terminal_and_blocks_automatic_dispatch() {
-        use novarocks_coordination_types::ExecutionEffect;
-        use std::sync::atomic::{AtomicUsize, Ordering};
-
-        let product = TableMaintenanceProduct::default();
-        let terminal = TerminalError::known_uncommitted("original cleanup refusal")
-            .with_effect(ExecutionEffect::External);
-        let effects = CleanupPort {
-            calls: AtomicUsize::new(0),
-            terminal: Err(terminal),
-        };
-        let request = MaintenanceActionRequest::RemoveOrphanFiles {
-            target: target(),
-            older_than_ms: 1,
-        };
-        assert!(
-            product
-                .execute_automatic_action(
-                    &effects,
-                    request.clone(),
-                    MaintenanceEffectId::from_bytes([6; 16])
-                )
-                .await
-                .is_err()
-        );
-        assert_eq!(effects.calls.load(Ordering::SeqCst), 0);
-
-        let error = product
-            .execute_user_action(&effects, request)
-            .await
-            .unwrap_err();
-        assert_eq!(error.message, "original cleanup refusal");
-        assert_eq!(error.effect, Some(ExecutionEffect::External));
-        assert_eq!(effects.calls.load(Ordering::SeqCst), 1);
-    }
 }
 
 #[cfg(test)]
@@ -1363,14 +1092,7 @@ mod async_metadata_tests {
             Box::pin(async move {
                 self.entered.store(true, Ordering::SeqCst);
                 self.release.notified().await;
-                Ok(MaintenanceActionOutcome::ExpireSnapshots {
-                    deleted_data_files_count: None,
-                    deleted_position_delete_files_count: None,
-                    deleted_equality_delete_files_count: None,
-                    deleted_manifest_files_count: None,
-                    deleted_manifest_lists_count: None,
-                    deleted_statistics_files_count: None,
-                })
+                Ok(MaintenanceActionOutcome::Procedure { metrics: None })
             })
         }
         fn begin_rewrite<'a>(
@@ -1396,7 +1118,7 @@ mod async_metadata_tests {
             entered: AtomicBool::new(false),
             release: tokio::sync::Notify::new(),
         });
-        let mut wait = Box::pin(product.execute_action(
+        let mut wait = Box::pin(product.execute_user_action(
             port.as_ref(),
             MaintenanceActionRequest::ExpireSnapshots {
                 target: target.clone(),

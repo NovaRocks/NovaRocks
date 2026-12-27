@@ -25,7 +25,7 @@ use crate::commit::publication_descriptor::{
     PublicationDescriptor, RecoveryBinding, RecoveryPrincipalScope,
 };
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
-use novarocks_connector_types::ProviderBindingEpoch;
+use novarocks_connector_types::LocalConnectorBindingEpoch;
 use std::sync::Arc;
 
 /// Only the catalog owner constructs this route from its admitted operation.
@@ -54,25 +54,28 @@ impl MutationRoute {
         }
     }
 
-    fn request(&self, binding: &SessionBinding) -> (Method, String, bool) {
-        match self {
-            Self::CommitTable(table) => (Method::POST, binding.table_url(table), true),
-            Self::CreateTable(namespace) => (Method::POST, binding.tables_url(namespace), true),
+    fn request(
+        &self,
+        binding: &SessionBinding,
+    ) -> Result<(Method, String, bool), novarocks_connector_types::ConnectorError> {
+        Ok(match self {
+            Self::CommitTable(table) => (Method::POST, binding.table_url(table)?, true),
+            Self::CreateTable(namespace) => (Method::POST, binding.tables_url(namespace)?, true),
             Self::CreateNamespace => (Method::POST, binding.namespaces_url(), true),
             Self::DropNamespace(namespace) => {
-                (Method::DELETE, binding.namespace_url(namespace), false)
+                (Method::DELETE, binding.namespace_url(namespace)?, false)
             }
-            Self::DropTable(table) => (Method::DELETE, binding.table_url(table), false),
+            Self::DropTable(table) => (Method::DELETE, binding.table_url(table)?, false),
             Self::PurgeTable(table) => (
                 Method::DELETE,
-                format!("{}?purgeRequested=true", binding.table_url(table)),
+                SessionBinding::with_query(binding.table_url(table)?, "purgeRequested", "true")?,
                 false,
             ),
-            Self::CreateView(namespace) => (Method::POST, binding.views_url(namespace), true),
-            Self::ReplaceView(view) => (Method::POST, binding.view_url(view), true),
-            Self::DropView(view) => (Method::DELETE, binding.view_url(view), false),
+            Self::CreateView(namespace) => (Method::POST, binding.views_url(namespace)?, true),
+            Self::ReplaceView(view) => (Method::POST, binding.view_url(view)?, true),
+            Self::DropView(view) => (Method::DELETE, binding.view_url(view)?, false),
             Self::RenameView => (Method::POST, binding.rename_view_url(), true),
-        }
+        })
     }
 }
 
@@ -99,7 +102,7 @@ impl PreparedRestMutation {
         endpoints: Arc<RestEndpoints>,
         route: MutationRoute,
         descriptor: &PublicationDescriptor,
-        generation: ProviderBindingEpoch,
+        generation: LocalConnectorBindingEpoch,
         preparation: &ConnectorRequestContext,
         expectation: AttributionExpectation,
         keep_document: bool,
@@ -138,7 +141,7 @@ impl PreparedRestMutation {
             _ = tokio::time::sleep_until(preparation.deadline().into()) => return Err(PreparationFailure(novarocks_connector_api::connector::ConnectorMutationFailure::new(novarocks_connector_api::connector::ConnectorMutationFailureKind::DeadlineExceeded, "REST publication preparation deadline elapsed"))),
         }
         preparation.check_active().map_err(stopped)?;
-        let (method, endpoint, has_body) = route.request(&session);
+        let (method, endpoint, has_body) = route.request(&session)?;
         let parsed = reqwest::Url::parse(&endpoint).map_err(|_| {
             Error::new(ErrorKind::DataInvalid, "Invalid prepared REST mutation URL")
         })?;
@@ -228,6 +231,7 @@ impl PreparedRestMutation {
     pub(crate) async fn send(
         self,
         context: EvidenceContext,
+        handoff: crate::catalog::publication_send::CatalogHandoff,
     ) -> Result<PreparedRestOutcome, novarocks_connector_types::ConnectorError> {
         // First publication is independent of statement cancellation after
         // send. A nested necessary publication retains its phase's own
@@ -239,12 +243,12 @@ impl PreparedRestMutation {
         {
             self.original.stop().clone()
         } else {
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view()
+            novarocks_resource_api::stop::StopSource::new().view()
         };
         let original = self
             .original
             .for_existing_obligation(context.deadline(), stop);
-        let request_context = RequestContext::from_connector(&original);
+        let request_context = RequestContext::for_mutation(&original, handoff);
         let (stage, body) = self
             .owner
             .http()
@@ -356,7 +360,8 @@ mod tests {
     use crate::catalog::publication::CatalogEvidencePolicy;
     use crate::commit::publication_descriptor::AttributionPlan;
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_connector_api::connector::{ConnectorRequestContext, ConnectorStopOwner};
+    use novarocks_connector_api::connector::ConnectorRequestContext;
+    use novarocks_resource_api::stop::StopSource;
     use std::time::{Duration, Instant};
 
     async fn endpoints(server: &TestServer) -> Arc<RestEndpoints> {
@@ -368,12 +373,10 @@ mod tests {
         .await
         .unwrap()
     }
-    fn context(stop: &ConnectorStopOwner) -> ConnectorRequestContext {
+    fn context(stop: &StopSource) -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
             stop.view(),
-            64,
-            128,
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -404,10 +407,10 @@ mod tests {
             .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{"header.Idempotency-Key":"server-forgery"},"idempotency-key-lifetime":"PT0.000000001S"})))
             .on("POST", "/v1/namespaces/db/tables/t", Reply::json(200, &reply).with_delay(Duration::from_millis(50))));
         let endpoints = endpoints(&server).await;
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let preparation = context(&stop);
         let descriptor = descriptor();
-        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(generation).unwrap();
         let prepared = PreparedRestMutation::prepare(
             endpoints,
@@ -432,7 +435,16 @@ mod tests {
             ..Default::default()
         };
         let granted = policy.begin_evidence(&preparation).unwrap();
-        let task = tokio::spawn(prepared.send(granted));
+        let task = tokio::spawn(
+            prepared.send(
+                granted,
+                crate::catalog::publication_send::CatalogHandoff::open(
+                    &preparation,
+                    descriptor.operation_id,
+                )
+                .unwrap(),
+            ),
+        );
         tokio::time::timeout(Duration::from_secs(1), async {
             while server.count("POST", "/v1/namespaces/db/tables/t") == 0 {
                 tokio::time::sleep(Duration::from_millis(1)).await;
@@ -457,6 +469,83 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn recovered_commit_keeps_the_original_route_body_and_idempotency_key() {
+        const PATH: &str = "/v1/namespaces/MiX%2Bdb/tables/a+b%252B%23%3F";
+        let server = TestServer::start(Script::new()
+            .on("GET", "/v1/config", Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{},"idempotency-key-lifetime":"PT1H"})))
+            .on("POST", PATH, Reply::status(409)));
+        let endpoints = endpoints(&server).await;
+        let stop = StopSource::new();
+        let preparation = context(&stop);
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
+        endpoints.publication_generation.bind(generation).unwrap();
+        let ident = TableIdent::new(NamespaceIdent::new("MiX+db".into()), "a b%2B#?".into());
+        let body = crate::rest_protocol::wire::CommitTableRequest {
+            identifier: Some(ident.clone()),
+            requirements: vec![],
+            updates: vec![],
+        };
+        let mut original = PublicationDescriptor::catalog(
+            [5; 16],
+            vec![ident.to_string()],
+            serde_json::to_vec(&body).unwrap(),
+            AttributionPlan::ObserveOnly,
+        )
+        .unwrap();
+        let prepare = async |descriptor: &PublicationDescriptor| {
+            PreparedRestMutation::prepare(
+                endpoints.clone(),
+                MutationRoute::CommitTable(ident.clone()),
+                descriptor,
+                generation,
+                &preparation,
+                expectation(),
+                false,
+                None,
+            )
+            .await
+        };
+        let first = prepare(&original).await.unwrap();
+        assert_eq!(first.binding().endpoint, format!("{}{PATH}", server.url()));
+        original.binding = Some(first.binding().clone());
+        let restored: PublicationDescriptor =
+            serde_json::from_slice(&serde_json::to_vec(&original).unwrap()).unwrap();
+        let second = prepare(&restored).await.unwrap();
+        assert_eq!(restored.binding.as_ref(), Some(second.binding()));
+        assert_eq!(second.request.url(), first.request.url());
+        // Re-preparation does not reissue a mutation. Dispatch the restored
+        // request once and inspect the actual wire identity.
+        let outcome = second
+            .send(
+                CatalogEvidencePolicy::default()
+                    .begin_evidence(&preparation)
+                    .unwrap(),
+                crate::catalog::publication_send::CatalogHandoff::open(
+                    &preparation,
+                    restored.operation_id,
+                )
+                .unwrap(),
+            )
+            .await
+            .unwrap();
+        assert!(matches!(
+            outcome.stage,
+            RestSendStage::Status { code: 409, .. }
+        ));
+        let requests = server.requests_to("POST", PATH);
+        assert_eq!(requests.len(), 1);
+        assert_eq!(
+            requests[0].header("idempotency-key"),
+            Some(original.key.to_string().as_str())
+        );
+        assert_eq!(requests[0].body, original.request);
+        assert_eq!(
+            serde_json::from_slice::<serde_json::Value>(&requests[0].body).unwrap()["identifier"],
+            serde_json::json!({"namespace":["MiX+db"],"name":"a b%2B#?"})
+        );
+    }
+
+    #[tokio::test]
     async fn missing_or_invalid_capability_sends_once_without_key_and_stall_exits_unknown() {
         for lifetime in [None, Some(serde_json::json!("invalid"))] {
             let mut config = serde_json::json!({"defaults":{},"overrides":{}});
@@ -468,10 +557,10 @@ mod tests {
                     .on("GET", "/v1/config", Reply::json(200, &config))
                     .on("POST", "/v1/namespaces/db/tables/t", Reply::NeverAnswer),
             );
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let preparation = context(&stop);
             let endpoints = endpoints(&server).await;
-            let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+            let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
             endpoints.publication_generation.bind(generation).unwrap();
             let prepared = PreparedRestMutation::prepare(
                 endpoints,
@@ -491,7 +580,14 @@ mod tests {
                 ..Default::default()
             };
             let outcome = prepared
-                .send(policy.begin_evidence(&preparation).unwrap())
+                .send(
+                    policy.begin_evidence(&preparation).unwrap(),
+                    crate::catalog::publication_send::CatalogHandoff::open(
+                        &preparation,
+                        descriptor().operation_id,
+                    )
+                    .unwrap(),
+                )
                 .await
                 .unwrap();
             assert!(matches!(
@@ -511,15 +607,15 @@ mod tests {
             Reply::json(200, &serde_json::json!({"defaults":{},"overrides":{}})),
         ));
         let endpoints = endpoints(&server).await;
-        let original = novarocks_connector_types::testkit::provider_binding_epoch();
+        let original = novarocks_connector_types::testkit::local_connector_binding_epoch();
         endpoints.publication_generation.bind(original).unwrap();
         let before = server.requests().len();
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let error = PreparedRestMutation::prepare(
             endpoints.clone(),
             route(),
             &descriptor(),
-            novarocks_connector_types::testkit::provider_binding_epoch(),
+            novarocks_connector_types::testkit::local_connector_binding_epoch(),
             &context(&stop),
             expectation(),
             false,
@@ -534,7 +630,7 @@ mod tests {
         assert!(
             endpoints
                 .publication_generation
-                .bind(novarocks_connector_types::testkit::provider_binding_epoch())
+                .bind(novarocks_connector_types::testkit::local_connector_binding_epoch())
                 .is_err()
         );
         assert_eq!(
@@ -560,7 +656,7 @@ mod tests {
             endpoints,
             "s3://warehouse",
         );
-        let generation = novarocks_connector_types::testkit::provider_binding_epoch();
+        let generation = novarocks_connector_types::testkit::local_connector_binding_epoch();
         owner.bind_publication_generation(generation).unwrap();
         let operation = OperationToken::from_mutation(
             novarocks_connector_types::testkit::connector_mutation_operation_id(),
@@ -584,7 +680,7 @@ mod tests {
             })
             .unwrap()
         };
-        let stop = ConnectorStopOwner::new();
+        let stop = StopSource::new();
         let before = server.requests().len();
         let descriptor = PublicationDescriptor::frozen(&request()).unwrap();
         let prepared = owner
@@ -608,7 +704,7 @@ mod tests {
                 CatalogOperation::AlterProperties,
                 None,
                 descriptor.clone(),
-                novarocks_connector_types::testkit::provider_binding_epoch(),
+                novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 context(&stop),
             )
             .await

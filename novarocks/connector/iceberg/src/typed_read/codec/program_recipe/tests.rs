@@ -24,21 +24,21 @@ use arrow::datatypes::{DataType, FieldRef, Schema as ArrowSchema};
 use novarocks_connector_api::connector::read_stack::{ConnectorTableHandle as _, SchemaTableName};
 use novarocks_connector_api::{ConnectorReadProgramCompileError, ConnectorReadProgramRecipe};
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorErrorKind,
-    ConnectorExpression, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadBinding, ConnectorReadDistribution, ConnectorReadInputVersion,
-    ConnectorReadMetadataKind, ConnectorReadProperties, ConnectorReadPublicFacts,
-    ConnectorReadRelationKind, ConnectorReadRelationPayload, ConnectorReadStaticFacts,
-    ConnectorValue, ConnectorValueType, FrozenConnectorScan, ScanColumnId, StaticScanAssignment,
-    StaticScanDynamicFilter, TupleDomain, connector_type_for_value_type,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorErrorKind,
+    ConnectorExpression, ConnectorName, ConnectorReadBinding, ConnectorReadDistribution,
+    ConnectorReadInputVersion, ConnectorReadMetadataKind, ConnectorReadProperties,
+    ConnectorReadPublicFacts, ConnectorReadRelationKind, ConnectorReadRelationPayload,
+    ConnectorReadStaticFacts, ConnectorValue, ConnectorValueType, FrozenConnectorScan,
+    ScanColumnId, StaticScanAssignment, StaticScanDynamicFilter, TupleDomain,
+    connector_type_for_value_type,
 };
 use novarocks_scalar_types::{CompileControlError, FunctionValueType};
 use parquet::arrow::PARQUET_FIELD_ID_META_KEY;
 
 use super::super::program_fields::test_ingress::source_field as fixture_source_field;
 use super::*;
+use crate::connector_types::IcebergReadView;
 use crate::iceberg::spec::{NestedField, PartitionSpec, PrimitiveType, Schema, Type};
-use crate::provider_types::IcebergReadView;
 use crate::typed_read::read_static_facts::iceberg_final_static_facts;
 use crate::typed_read::schema_binding::IcebergMetadataColumn;
 use crate::typed_read::table_handle::tests::{
@@ -70,7 +70,7 @@ fn source_for(relation: &IcebergRuntimeRelation) -> ConnectorReadStaticFacts<Sca
     let distribution = match actual.properties().distribution() {
         ConnectorReadDistribution::Unconstrained => ConnectorReadDistribution::Unconstrained,
         ConnectorReadDistribution::Singleton => ConnectorReadDistribution::Singleton,
-        _ => panic!("fixture must project the actual declared provider guarantee"),
+        _ => panic!("fixture must project the actual declared connector guarantee"),
     };
     ConnectorReadStaticFacts::try_new(
         actual.input_version().clone(),
@@ -179,7 +179,6 @@ impl Fixture {
                     crate::schema_mapping::typed_value::from_declaration(
                         &ty,
                         field.is_nullable(),
-                        None,
                         self.columns[ordinal].scalar_integer_domain(),
                         creation,
                     )
@@ -269,19 +268,16 @@ impl Fixture {
         kind: Option<ConnectorReadRelationKind>,
         table_bytes: Option<bytes::Bytes>,
     ) -> FrozenConnectorRead {
-        let instance = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+        let selected_catalog_name = CatalogName::try_from_canonical("lake").unwrap();
         let binding = ConnectorReadBinding::new(
-            ConnectorInstanceDescriptor {
-                provider_id: ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap(),
-                instance_id: instance.clone(),
-            },
-            CatalogHandle::new(instance, CatalogVersion::from_bytes([7; 32])),
+            CatalogHandle::new(selected_catalog_name, CatalogVersion::from_bytes([7; 32])),
+            ConnectorName::parse(crate::CONNECTOR_NAME).unwrap(),
         );
         let codecs = IcebergReadTypes::wire_codecs();
         let payload = |category, bytes| {
             ConnectorEncodedPayload::new(
                 ConnectorEnvelopeHeader::new(
-                    binding.descriptor().provider_id.clone(),
+                    binding.connector_name().clone(),
                     binding.catalog_handle().clone(),
                     category,
                 ),
@@ -373,7 +369,7 @@ impl Control {
 }
 impl PureCompileControl for Control {
     fn checkpoint(&self, phase: CompilePhase, units: u32) -> Result<(), CompileControlError> {
-        assert_eq!(phase, CompilePhase::ProviderValidation);
+        assert_eq!(phase, CompilePhase::ConnectorValidation);
         let mut calls = self.calls.lock().unwrap();
         calls.push(units);
         if let Some((at, error)) = self.failure.clone()
@@ -397,7 +393,7 @@ fn causes() -> [CompileControlError; 3] {
     ]
 }
 fn assert_unchanged(frozen: &FrozenConnectorRead) {
-    let result = ConnectorReadProgramRecipe::try_compile_with_provider(
+    let result = ConnectorReadProgramRecipe::try_compile_with_connector(
         frozen,
         &IcebergReadRecipeCompiler,
         &Control::accept(),
@@ -405,43 +401,17 @@ fn assert_unchanged(frozen: &FrozenConnectorRead) {
     .unwrap();
     assert_eq!(result.frozen(), frozen);
 }
-fn assert_provider(frozen: &FrozenConnectorRead, kind: ConnectorCodecErrorKind) {
-    let error = ConnectorReadProgramRecipe::try_compile_with_provider(
+fn assert_connector(frozen: &FrozenConnectorRead, kind: ConnectorCodecErrorKind) {
+    let error = ConnectorReadProgramRecipe::try_compile_with_connector(
         frozen,
         &IcebergReadRecipeCompiler,
         &Control::accept(),
     )
     .unwrap_err();
     assert!(
-        matches!(error, ConnectorReadProgramCompileError::Provider(ref error) if error.kind() == &kind),
+        matches!(error, ConnectorReadProgramCompileError::Connector(ref error) if error.kind() == &kind),
         "unexpected error: {error:?}"
     );
-}
-
-#[test]
-fn previous_dictionary_read_recipe_is_rejected_at_its_retired_private_field() {
-    // Exact table bytes authored by the parent codec at e2e6a4a53b. Its
-    // execution message sets the retired field 4 to true.
-    let parent_table =
-        bytes::Bytes::from_static(include_bytes!("fixtures/retired_dictionary_read_table.pb"));
-    let fixture = Fixture::table();
-    let parent = fixture.build_modified(None, Some(parent_table));
-
-    let error = ConnectorReadProgramRecipe::try_compile_with_provider(
-        &parent,
-        &IcebergReadRecipeCompiler,
-        &Control::accept(),
-    )
-    .unwrap_err();
-    let ConnectorReadProgramCompileError::Provider(error) = error else {
-        panic!("expected an Iceberg private payload error, got {error:?}");
-    };
-    assert_eq!(error.kind(), &ConnectorCodecErrorKind::UnknownField);
-    assert_eq!(
-        error.path().to_string(),
-        "iceberg_read_table.field_1.field_4"
-    );
-    assert_unchanged(&fixture.build());
 }
 
 #[test]
@@ -507,14 +477,14 @@ fn the_frozen_read_recipe_distinguishes_zero_bytes_from_an_absent_target() {
     assert_eq!(settings.max_read_bytes, Some(0));
     settings.max_read_bytes = None;
     let absent = fixture.build_modified(None, Some(payload.encode_to_vec().into()));
-    let error = ConnectorReadProgramRecipe::try_compile_with_provider(
+    let error = ConnectorReadProgramRecipe::try_compile_with_connector(
         &absent,
         &IcebergReadRecipeCompiler,
         &Control::accept(),
     )
     .unwrap_err();
-    let ConnectorReadProgramCompileError::Provider(error) = error else {
-        panic!("expected a provider payload error, got {error:?}");
+    let ConnectorReadProgramCompileError::Connector(error) = error else {
+        panic!("expected a connector payload error, got {error:?}");
     };
     assert_eq!(error.kind(), &ConnectorCodecErrorKind::MissingField);
     assert_eq!(
@@ -629,7 +599,7 @@ fn complete_change_window_retains_exact_required_change_sign_and_endpoint_facts(
     assert_unchanged(&fixture.build());
     let mut wrong = fixture.clone();
     wrong.fields[2] = Arc::new(sign.as_ref().clone().with_nullable(true));
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
 }
 
 #[test]
@@ -699,7 +669,7 @@ fn table_changes_recipe_preserves_roles_projection_and_window_identity() {
     // Names, types and nullability match. The source occurrence still owns
     // the physical field at this assignment.
     swapped.columns[1] = change_type;
-    assert_provider(
+    assert_connector(
         &swapped.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -713,7 +683,7 @@ fn table_changes_recipe_preserves_roles_projection_and_window_identity() {
     ] {
         let mut borrowed = fixture.clone();
         borrowed.source = source_for(&foreign);
-        assert_provider(
+        assert_connector(
             &borrowed.build(),
             ConnectorCodecErrorKind::InconsistentFields,
         );
@@ -797,8 +767,8 @@ fn codec_legal_merge_remains_unsupported_as_a_complete_static_read() {
     use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
     let original = iceberg_final_static_facts(&fixture.relation).unwrap_err();
     assert_eq!(original.kind(), ConnectorErrorKind::Unsupported);
-    let Err(ConnectorReadProgramCompileError::Provider(actual)) =
-        ConnectorReadProgramRecipe::try_compile_with_provider(
+    let Err(ConnectorReadProgramCompileError::Connector(actual)) =
+        ConnectorReadProgramRecipe::try_compile_with_connector(
             &fixture.build(),
             &IcebergReadRecipeCompiler,
             &Control::accept(),
@@ -855,17 +825,17 @@ fn complete_source_version_selection_evidence_distribution_and_coverage_mutation
         None,
         None,
     );
-    assert_provider(
+    assert_connector(
         &changed.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
     changed.source = changed_source(&fixture, None, Some([9; 32]), None, None, None);
-    assert_provider(
+    assert_connector(
         &changed.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
     changed.source = changed_source(&fixture, None, None, Some(vec![8]), None, None);
-    assert_provider(
+    assert_connector(
         &changed.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -877,7 +847,7 @@ fn complete_source_version_selection_evidence_distribution_and_coverage_mutation
         Some(ConnectorReadDistribution::Singleton),
         None,
     );
-    assert_provider(
+    assert_connector(
         &changed.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -889,7 +859,7 @@ fn complete_source_version_selection_evidence_distribution_and_coverage_mutation
         None,
         Some(ConnectorReadArtifactCoverage::exact([3; 32], [4; 32], vec![5]).unwrap()),
     );
-    assert_provider(
+    assert_connector(
         &changed.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -911,7 +881,7 @@ fn complete_source_version_selection_evidence_distribution_and_coverage_mutation
     );
     changed = fixture.clone();
     changed.relation = limited;
-    assert_provider(
+    assert_connector(
         &changed.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -922,13 +892,13 @@ fn complete_metadata_kind_relation_kind_and_private_bytes_refuse() {
     let fixture = system_fixture(IcebergSystemTableType::Snapshots);
     let mut wrong = fixture.clone();
     wrong.metadata = Some(ConnectorReadMetadataKind::try_new("$files").unwrap());
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
     let table = Fixture::table();
-    assert_provider(
+    assert_connector(
         &table.build_modified(Some(ConnectorReadRelationKind::ChangeWindow), None),
         ConnectorCodecErrorKind::InconsistentFields,
     );
-    assert_provider(
+    assert_connector(
         &table.build_modified(None, Some(bytes::Bytes::new())),
         ConnectorCodecErrorKind::MissingField,
     );
@@ -944,10 +914,10 @@ fn complete_public_field_name_null_carrier_field_id_and_nominal_mutations_refuse
             .clone()
             .with_name("alias_is_not_source_name"),
     );
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
     wrong = fixture.clone();
     wrong.fields[1] = Arc::new(wrong.fields[1].as_ref().clone().with_nullable(true));
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
     wrong = fixture.clone();
     wrong.fields[1] = Arc::new(
         wrong.fields[1]
@@ -955,12 +925,12 @@ fn complete_public_field_name_null_carrier_field_id_and_nominal_mutations_refuse
             .clone()
             .with_data_type(DataType::Int32),
     );
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
     wrong = fixture.clone();
     let mut metadata = wrong.fields[1].metadata().clone();
     metadata.insert(PARQUET_FIELD_ID_META_KEY.to_string(), "999".to_string());
     wrong.fields[1] = Arc::new(wrong.fields[1].as_ref().clone().with_metadata(metadata));
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
     wrong = fixture.clone();
     wrong
         .domains
@@ -971,7 +941,7 @@ fn complete_public_field_name_null_carrier_field_id_and_nominal_mutations_refuse
             .clone()
             .with_data_type(DataType::LargeBinary),
     );
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
 }
 
 #[test]
@@ -1051,7 +1021,7 @@ fn complete_narrow_integer_schema_uses_exact_field_domain_and_rejects_other_narr
         .clone()
         .with_scalar_integer_domain(Some(ScalarIntegerDomain::Int16))
         .unwrap();
-    assert_provider(
+    assert_connector(
         &fixture.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -1101,7 +1071,7 @@ fn complete_nested_path_and_source_field_identity_are_exact_not_name_guesses() {
     };
     assert_unchanged(&fixture.build());
     fixture.columns[0] = base.dereference(&[12]).unwrap();
-    assert_provider(
+    assert_connector(
         &fixture.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
@@ -1113,14 +1083,14 @@ fn complete_nested_path_and_source_field_identity_are_exact_not_name_guesses() {
         Type::Primitive(PrimitiveType::Long),
     ))
     .unwrap();
-    assert_provider(
+    assert_connector(
         &fixture.build(),
         ConnectorCodecErrorKind::InconsistentFields,
     );
 }
 
 fn assert_control(frozen: &FrozenConnectorRead, control: &Control, expected: CompileControlError) {
-    let result = ConnectorReadProgramRecipe::try_compile_with_provider(
+    let result = ConnectorReadProgramRecipe::try_compile_with_connector(
         frozen,
         &IcebergReadRecipeCompiler,
         control,
@@ -1202,7 +1172,7 @@ fn complete_read_success_tail_and_ordinary_error_prefix_preserve_three_causes() 
     for frozen in [&success, &failure] {
         let succeeded = std::ptr::eq(frozen, &success);
         let reference = Control::accept();
-        let result = ConnectorReadProgramRecipe::try_compile_with_provider(
+        let result = ConnectorReadProgramRecipe::try_compile_with_connector(
             frozen,
             &IcebergReadRecipeCompiler,
             &reference,
@@ -1211,8 +1181,8 @@ fn complete_read_success_tail_and_ordinary_error_prefix_preserve_three_causes() 
             result.unwrap();
             None
         } else {
-            let Err(ConnectorReadProgramCompileError::Provider(original)) = result else {
-                panic!("wrong original field must reject as provider error");
+            let Err(ConnectorReadProgramCompileError::Connector(original)) = result else {
+                panic!("wrong original field must reject as connector error");
             };
             Some(original)
         };
@@ -1231,14 +1201,14 @@ fn complete_read_success_tail_and_ordinary_error_prefix_preserve_three_causes() 
                 failure: Some((calls.len() + 1, cause)),
                 ..Control::accept()
             };
-            let result = ConnectorReadProgramRecipe::try_compile_with_provider(
+            let result = ConnectorReadProgramRecipe::try_compile_with_connector(
                 frozen,
                 &IcebergReadRecipeCompiler,
                 &control,
             );
             if let Some(original) = &expected {
-                let Err(ConnectorReadProgramCompileError::Provider(actual)) = result else {
-                    panic!("late control replaced the original provider error");
+                let Err(ConnectorReadProgramCompileError::Connector(actual)) = result else {
+                    panic!("late control replaced the original connector error");
                 };
                 assert_eq!(actual.kind(), original.kind());
                 assert_eq!(actual.path(), original.path());
@@ -1252,19 +1222,19 @@ fn complete_read_success_tail_and_ordinary_error_prefix_preserve_three_causes() 
     }
 }
 
-/// The read stage of `validate_fragment_providers`: one installed pure catalog
+/// The read stage of `validate_fragment_connectors`: one installed pure catalog
 /// carrying only the Iceberg read compiler.
-fn iceberg_catalog() -> novarocks_connector_api::PureProviderProgramCatalog<ConnectorCodecError> {
-    use novarocks_connector_api::{PureProviderManifestEntry, PureProviderProgramDefinition};
-    let provider = ConnectorProviderId::parse(crate::PROVIDER_ID).unwrap();
-    novarocks_connector_api::PureProviderProgramCatalog::try_new(
-        &[PureProviderManifestEntry::new(
-            provider.clone(),
+fn iceberg_catalog() -> novarocks_connector_api::PureConnectorProgramCatalog<ConnectorCodecError> {
+    use novarocks_connector_api::{PureConnectorManifestEntry, PureConnectorProgramDefinition};
+    let connector = ConnectorName::parse(crate::CONNECTOR_NAME).unwrap();
+    novarocks_connector_api::PureConnectorProgramCatalog::try_new(
+        &[PureConnectorManifestEntry::new(
+            connector.clone(),
             true,
             false,
         )],
-        vec![PureProviderProgramDefinition::new(
-            provider,
+        vec![PureConnectorProgramDefinition::new(
+            connector,
             Some(Arc::new(IcebergReadRecipeCompiler)),
             None,
         )],
@@ -1300,13 +1270,13 @@ fn fixture_public_read_schema(
         crate::typed_read::codec::public_read_schema(relation, &columns, creation)
     })
     .map_err(|cause| match cause {
-        novarocks_connector_types::PureProviderCompileError::Provider(cause) => cause,
-        novarocks_connector_types::PureProviderCompileError::Control(cause) => {
+        novarocks_connector_types::PureConnectorCompileError::Connector(cause) => cause,
+        novarocks_connector_types::PureConnectorCompileError::Control(cause) => {
             panic!("unexpected fixture control: {cause}")
         }
     })
 }
-/// The fixture with its public fields replaced by the provider's own published
+/// The fixture with its public fields replaced by the connector's own published
 /// schema for the same relation and columns.
 fn published(fixture: &Fixture) -> Fixture {
     let schema = match &fixture.relation {
@@ -1576,26 +1546,24 @@ fn relations_without_a_public_field_author_refuse_explicitly() {
 }
 
 #[test]
-fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_domains() {
-    use crate::iceberg::spec::{
-        FormatVersion, ListType, MapType, SortOrder, StructType, TableMetadataBuilder,
-    };
+fn published_binary_fixed_and_nested_domains_keep_exact_source_facts() {
+    use crate::iceberg::spec::{ListType, MapType, StructType};
     use novarocks_scalar_types::{ValueKind, ValueLogicalType};
     let schema = Schema::builder()
         .with_fields(vec![
             Arc::new(NestedField::optional(
                 1,
-                "hll",
+                "bytes",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(
                 2,
-                "bitmap",
+                "payload",
                 Type::Primitive(PrimitiveType::Binary),
             )),
             Arc::new(NestedField::required(
                 3,
-                "wide_integer",
+                "raw_fixed",
                 Type::Primitive(PrimitiveType::Fixed(16)),
             )),
             Arc::new(NestedField::optional(
@@ -1636,44 +1604,24 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
         ])
         .build()
         .unwrap();
-    let metadata = TableMetadataBuilder::new(
-        schema.clone(),
-        PartitionSpec::unpartition_spec().into_unbound(),
-        SortOrder::unsorted_order(),
-        "file:///nominal-source".into(),
-        FormatVersion::V3,
-        HashMap::from([(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"},{"id":3,"domain":"largeint"}]}"#.into())]),
-    )
-    .unwrap()
-    .build()
-    .unwrap()
-    .metadata;
-    let declarations =
-        crate::schema_mapping::nominal_declaration::from_metadata(&metadata).unwrap();
     let mut params = table_handle_params(&schema, None);
     params.format_version = 3;
-    let table = IcebergTableHandle::try_new(params)
-        .unwrap()
-        .with_nominal_declarations(declarations)
-        .unwrap();
+    let table = IcebergTableHandle::try_new(params).unwrap();
     let relation = IcebergRuntimeRelation::Table(table);
-    let retired = IcebergColumnHandle::base_column_of(&schema, 3).unwrap();
-    let error = fixture_public_read_schema(&relation, &[retired]).unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    assert!(error.message().contains("wide_integer (ID 3)"));
-    let columns = [1, 2, 4]
+    let columns = [1, 2, 4, 3]
         .into_iter()
         .map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap())
         .collect::<Vec<_>>();
     let public = fixture_public_read_schema(&relation, &columns).unwrap();
     let execution = public.execution_schema().unwrap();
+    for index in [0, 1] {
+        let column = execution.binding(index).unwrap();
+        assert_eq!(column.logical_type(), ValueLogicalType::Physical);
+        assert_eq!(column.data_type(), &arrow::datatypes::DataType::BinaryView);
+    }
     assert_eq!(
-        execution.binding(0).unwrap().logical_type(),
-        ValueLogicalType::Hll
-    );
-    assert_eq!(
-        execution.binding(1).unwrap().logical_type(),
-        ValueLogicalType::Bitmap
+        execution.binding(3).unwrap().data_type(),
+        &arrow::datatypes::DataType::BinaryView
     );
     let nested = execution.binding(2).unwrap();
     assert_eq!(
@@ -1718,8 +1666,7 @@ fn frozen_provider_nominal_properties_distinguish_supported_and_retired_read_dom
 }
 
 #[test]
-fn complete_nominal_table_and_window_use_exact_declarations() {
-    use crate::schema_mapping::nominal_declaration::NominalSourceDomain;
+fn repeated_binary_fields_compile_in_published_tables_and_windows() {
     let schema = Schema::builder()
         .with_fields(vec![
             Arc::new(NestedField::optional(
@@ -1740,15 +1687,7 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
         ])
         .build()
         .unwrap();
-    let domains = BTreeMap::from([
-        (1, NominalSourceDomain::LargeInt),
-        (2, NominalSourceDomain::Hll),
-        (3, NominalSourceDomain::Bitmap),
-    ]);
-    let handle = IcebergTableHandle::try_new(table_handle_params(&schema, None))
-        .unwrap()
-        .with_nominal_declarations(domains.clone())
-        .unwrap();
+    let handle = IcebergTableHandle::try_new(table_handle_params(&schema, None)).unwrap();
     let columns = [3, 2, 3]
         .map(|id| IcebergColumnHandle::base_column_of(&schema, id).unwrap())
         .to_vec();
@@ -1767,17 +1706,7 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
     let fixture = published(&fixture);
     assert_unchanged(&fixture.build());
     let invalid = fixture.build_modified(None, Some(bytes::Bytes::from_static(&[0x80])));
-    assert_provider(&invalid, ConnectorCodecErrorKind::InvalidValue);
-    let mut wrong = fixture.clone();
-    let mut wrong_declarations = domains.clone();
-    wrong_declarations.insert(3, NominalSourceDomain::Hll);
-    wrong.relation = IcebergRuntimeRelation::Table(
-        handle
-            .clone()
-            .with_nominal_declarations(wrong_declarations)
-            .unwrap(),
-    );
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
+    assert_connector(&invalid, ConnectorCodecErrorKind::InvalidValue);
 
     let to = handle.read_domain().unwrap().clone();
     let from = crate::delete_semantics::test_read_domain(&schema, &[], 10);
@@ -1792,8 +1721,6 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
         to_read_domain: to,
         partition_spec_jsons: handle.partition_spec_jsons().clone(),
     })
-    .unwrap()
-    .with_nominal_declarations(domains)
     .unwrap();
     let relation = IcebergRuntimeRelation::ChangeWindow(window);
     let window_fixture = Fixture {
@@ -1809,121 +1736,103 @@ fn complete_nominal_table_and_window_use_exact_declarations() {
     assert_unchanged(&published(&window_fixture).build());
 }
 
+// Only the connector can inspect the ordered concrete columns before and
+// after canonicalization and compare them to its own pinned input identity.
 #[test]
-fn recursive_nominal_table_window_and_projected_struct_field_keep_exact_frozen_domains() {
-    use crate::schema_mapping::nominal_declaration::{self, NominalSourceDomain};
-    let metadata = nominal_declaration::recursive_tests::metadata();
-    let schema = metadata.current_schema();
-    let mut declarations = nominal_declaration::from_metadata(&metadata).unwrap();
-    let table = IcebergTableHandle::try_new(table_handle_params(schema, None))
-        .unwrap()
-        .with_nominal_declarations(declarations.clone())
-        .unwrap();
-    let root = IcebergColumnHandle::base_column_of(schema, 1).unwrap();
-    let legacy_relation = IcebergRuntimeRelation::Table(table.clone());
-    let error =
-        fixture_public_read_schema(&legacy_relation, std::slice::from_ref(&root)).unwrap_err();
-    assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
-    assert!(error.message().contains("retired SQL type LARGEINT"));
-    // Use a distinct source declaration without a nominal domain at this
-    // occurrence. Its same-width bytes belong to the plain Fixed projection.
-    declarations.retain(|_, domain| *domain != NominalSourceDomain::LargeInt);
-    let table = table
-        .with_nominal_declarations(declarations.clone())
-        .unwrap();
-    let hll_id = *declarations
-        .iter()
-        .find(|(_, domain)| **domain == NominalSourceDomain::Hll)
-        .unwrap()
-        .0;
-    let columns = vec![root.clone(), root.dereference(&[hll_id]).unwrap(), root];
-    let relation = IcebergRuntimeRelation::Table(table.clone());
-    let public = fixture_public_read_schema(&relation, &columns).unwrap();
-    let bindings = public.execution_schema().unwrap();
-    assert_eq!(
-        bindings.binding(1).unwrap().logical_type(),
-        novarocks_scalar_types::ValueLogicalType::Hll
-    );
-    assert_eq!(
-        bindings
-            .binding(0)
-            .unwrap()
-            .child_at(0)
-            .unwrap()
-            .child_at(0)
-            .unwrap()
-            .value_type()
-            .kind(),
-        &novarocks_scalar_types::ValueKind::Binary
-    );
-    let fixture = Fixture {
-        source: source_for(&relation),
-        domains: BTreeMap::new(),
-        published_source: None,
-        published_bindings: None,
-        fields: public.schema().fields().to_vec(),
-        relation,
-        columns: columns.clone(),
-        metadata: None,
-    };
-    let fixture = published(&fixture);
-    assert_unchanged(&fixture.build());
-    let mut wrong = fixture.clone();
-    let mut drift = declarations.clone();
-    drift.insert(hll_id, NominalSourceDomain::Bitmap);
-    wrong.relation =
-        IcebergRuntimeRelation::Table(table.clone().with_nominal_declarations(drift).unwrap());
-    assert_provider(&wrong.build(), ConnectorCodecErrorKind::InconsistentFields);
-    let mut erased = fixture.clone();
-    erased.relation = IcebergRuntimeRelation::Table(
-        table
-            .clone()
-            .with_nominal_declarations(BTreeMap::new())
-            .unwrap(),
-    );
-    assert_provider(&erased.build(), ConnectorCodecErrorKind::InconsistentFields);
-    let to = table.read_domain().unwrap().clone();
-    let from = crate::delete_semantics::test_read_domain(schema, &[], 10);
-    let window = IcebergChangeWindowHandle::try_new(IcebergChangeWindowHandleParams {
-        schema_table_name: table.schema_table_name().clone(),
-        table_schema_json: table.table_schema_json().into(),
-        // A table read may repeat projections; the canonical change window's
-        // owned column set must contain each exact handle once.
-        columns: columns[..2].to_vec(),
-        name_mapping_json: None,
-        from_snapshot_id_exclusive: 10,
-        to_snapshot_id_inclusive: 11,
-        from_read_domain: from,
-        to_read_domain: to,
-        partition_spec_jsons: table.partition_spec_jsons().clone(),
-    })
-    .unwrap()
-    .with_nominal_declarations(declarations)
+fn large_ordered_read_payloads_preserve_the_frozen_table_and_repeated_fields() {
+    let mut fixture = Fixture::table();
+    let schema = partitioned_schema();
+    let mut params = table_handle_params(&schema, None);
+    params
+        .storage_properties
+        .insert("description".into(), "x".repeat(59 << 20));
+    fixture.relation = IcebergRuntimeRelation::Table(IcebergTableHandle::try_new(params).unwrap());
+    fixture.source = source_for(&fixture.relation);
+    for column in &mut fixture.columns {
+        let mut raw = column.to_proto();
+        raw.comment = Some(
+            if column.base_field_id() == 1 {
+                "a"
+            } else {
+                "b"
+            }
+            .repeat(3 << 20),
+        );
+        *column = IcebergColumnHandle::from_proto(&raw).unwrap();
+    }
+    let frozen = fixture.build();
+    let recipe = frozen.scan().recipe();
+    let table = recipe.relation().table().payload().len();
+    let view = recipe.relation().view().payload().len();
+    let columns = recipe.columns();
+    assert_eq!(columns[0], columns[2]);
+    assert_ne!(columns[0], columns[1]);
+    let distinct = table + view + columns[0].payload().len() + columns[1].payload().len();
+    let ordered = distinct + columns[2].payload().len();
+    eprintln!("Iceberg private read bytes table={table} ordered={ordered} distinct={distinct}");
+    assert!(table > 16 << 20 && ordered > distinct && distinct > 64 << 20);
+    let compiled = ConnectorReadProgramRecipe::try_compile_with_connector(
+        &frozen,
+        &IcebergReadRecipeCompiler,
+        &Control::accept(),
+    )
     .unwrap();
-    let relation = IcebergRuntimeRelation::ChangeWindow(window);
-    let fixture = Fixture {
-        source: source_for(&relation),
-        relation,
-        columns: columns[..2].to_vec(),
-        fields: fixture.fields[..2].to_vec(),
-        ..fixture
-    };
-    let fixture = published(&fixture);
-    let bindings = fixture.published_bindings.as_ref().unwrap();
-    assert_eq!(bindings.len(), 2);
+    let read = compiled.frozen();
+    assert_eq!(read.scan().recipe(), recipe);
+    let codecs = IcebergReadTypes::wire_codecs();
+    let table = recipe.relation().table();
+    let mut ledger = ConnectorDecodeLedger::new(
+        crate::wire::read::decode_limits(table.payload().len()).unwrap(),
+    );
+    let (decoded, execution) = codecs
+        .decode_table(
+            table.payload(),
+            &mut ConnectorDecodeContext::new(table.header(), &mut ledger),
+        )
+        .unwrap();
+    assert!(codecs.encode_table(&decoded, execution).unwrap() == table.payload());
+    let view = recipe.relation().view();
+    let mut ledger =
+        ConnectorDecodeLedger::new(crate::wire::read::decode_limits(view.payload().len()).unwrap());
+    let decoded = codecs
+        .decode_read_view(
+            view.payload(),
+            &mut ConnectorDecodeContext::new(view.header(), &mut ledger),
+        )
+        .unwrap();
+    assert!(codecs.encode_read_view(&decoded).unwrap() == view.payload());
     assert_eq!(
-        bindings[0]
-            .child_at(0)
-            .unwrap()
-            .child_at(0)
-            .unwrap()
-            .value_type()
-            .kind(),
-        &novarocks_scalar_types::ValueKind::Binary
+        read.public_facts().source().input_version(),
+        fixture.source.input_version()
     );
     assert_eq!(
-        bindings[1].logical_type(),
-        novarocks_scalar_types::ValueLogicalType::Hll
+        read.public_facts().source().selection_digest(),
+        fixture.source.selection_digest()
     );
-    assert_unchanged(&fixture.build());
+    for (ordinal, (payload, expected)) in read
+        .scan()
+        .recipe()
+        .columns()
+        .iter()
+        .zip(&fixture.columns)
+        .enumerate()
+    {
+        let mut ledger = ConnectorDecodeLedger::new(
+            crate::wire::read::decode_limits(payload.payload().len()).unwrap(),
+        );
+        let decoded = IcebergReadTypes::wire_codecs()
+            .decode_column(
+                payload.payload(),
+                &mut ConnectorDecodeContext::new(payload.header(), &mut ledger),
+            )
+            .unwrap();
+        assert!(codecs.encode_column(&decoded).unwrap() == payload.payload());
+        assert_eq!(decoded.base_field_id(), expected.base_field_id());
+        assert_eq!(decoded.comment(), expected.comment());
+        assert_eq!(
+            read.public_facts().schema().field(ordinal).name(),
+            fixture.fields[ordinal].name()
+        );
+    }
+    assert_eq!(compiled.frozen(), &frozen);
 }

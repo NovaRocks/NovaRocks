@@ -17,8 +17,8 @@
 
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
-SET SESSION novarocks_cbo_broadcast_backend_count = 1;
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+SET SESSION cost_estimation_worker_count = 1;
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH sp AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000000)) AS generate_series(generate_series)

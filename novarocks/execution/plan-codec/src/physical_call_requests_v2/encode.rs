@@ -964,7 +964,6 @@ impl PreparedCallRequestsEncode<'_, '_> {
 }
 
 #[cfg(test)]
-#[path = "encode_tests.rs"]
 mod tests;
 
 struct RequestFields {

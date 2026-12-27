@@ -35,6 +35,17 @@ pub(crate) struct AnalyzedOutputField {
 }
 
 impl AnalyzedOutputField {
+    pub(crate) fn column_ref(&self) -> TypedExpr {
+        TypedExpr {
+            kind: super::ExprKind::ColumnRef {
+                column_id: self.column_id,
+                qualifier: None,
+                column: self.name.clone(),
+            },
+            value_type: self.value_type.clone(),
+        }
+    }
+
     pub(crate) fn planner_column(&self) -> OutputColumn {
         OutputColumn {
             column_id: self.column_id,
@@ -49,7 +60,6 @@ impl AnalyzedOutputField {
 pub(crate) struct AnalyzedProjectItem {
     pub expr: TypedExpr,
     pub output_name: String,
-    pub field_name: Option<String>,
     pub output_column_id: ColumnId,
 }
 
@@ -144,72 +154,4 @@ pub(crate) fn validate_definition_field_names<'a>(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::analyze_error::AnalyzeErrorKind as K;
-    use novarocks_sql_parser::Span;
-
-    fn field(name: Option<&str>, internal: bool) -> AnalyzedOutputField {
-        AnalyzedOutputField {
-            column_id: ColumnId(1),
-            name: "label".into(),
-            field_name: name.map(str::to_owned),
-            aliased: false,
-            value_type: FunctionValueType::new(arrow::datatypes::DataType::Int32, false),
-            is_internal: internal,
-        }
-    }
-
-    #[test]
-    fn definition_names_validate_first_offending_occurrence() {
-        let span = Span::new(0, 1);
-        for (fields, kind) in [
-            (
-                vec![
-                    field(Some("a"), false),
-                    field(Some("A"), false),
-                    field(None, false),
-                ],
-                K::DuplicateColumnName,
-            ),
-            (
-                vec![
-                    field(None, false),
-                    field(Some("a"), false),
-                    field(Some("a"), false),
-                ],
-                K::MissingColumnName,
-            ),
-        ] {
-            let error = validate_definition_column_names(&fields, span).unwrap_err();
-            assert_eq!(error.kind(), kind);
-            assert_eq!(error.span(), Some(span));
-        }
-    }
-
-    #[test]
-    fn relation_aliases_still_name_visible_fields_without_touching_hidden_fields() {
-        let span = Span::new(0, 1);
-        let fields = vec![
-            field(None, false),
-            field(Some("lineage"), true),
-            field(None, false),
-        ];
-        let aliases = ["a", "B"].map(|value| novarocks_sql_parser::ast::Ident {
-            value: value.into(),
-            quoted: false,
-            span,
-        });
-        assert_eq!(
-            apply_column_aliases(&mut fields.clone(), &aliases[..1], span)
-                .unwrap_err()
-                .kind(),
-            K::MismatchedColumnAliases
-        );
-        let mut renamed = fields;
-        apply_column_aliases(&mut renamed, &aliases, span).unwrap();
-        assert_eq!(renamed[0].field_name.as_deref(), Some("a"));
-        assert_eq!(renamed[1].field_name.as_deref(), Some("lineage"));
-        assert_eq!(renamed[2].field_name.as_deref(), Some("B"));
-    }
-}
+mod tests;

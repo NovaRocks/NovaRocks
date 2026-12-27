@@ -30,6 +30,7 @@ REFRESH MATERIALIZED VIEW a_mv;
 SELECT 1;
 
 -- query 3
+-- @tags=test-capability:mv-index-first-scan-hold
 -- @publication_catalog_fault=namespace-list,incomplete-discovery
 -- @expect_trino_error=REMOTE_TASK_ERROR,INTERNAL_ERROR
 -- @expect_error=[query.execution.dependency] pure compilation failed in its source domain

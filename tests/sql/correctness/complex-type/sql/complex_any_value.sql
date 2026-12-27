@@ -110,5 +110,5 @@ select any_value(distinct v1) from ${case_db}.t0;
 -- query 9
 -- The BIGINT any_value window overload has no installed implementation.
 -- @expect_sql_code=sql.analyze.unavailable_implementation
--- @expect_error=builtin.aggregate/any_value/derived-v1
+-- @expect_error=builtin.aggregate/any_value/(any)->derived
 select v1, v3, any_value(v2) over (partition by v3) from ${case_db}.t0;

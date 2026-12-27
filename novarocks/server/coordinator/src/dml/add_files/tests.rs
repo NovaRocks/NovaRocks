@@ -21,13 +21,10 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use super::*;
-use crate::query_execution::dml::add_files::{
-    AddFilesArguments, AddFilesEvidence, AddFilesPrepared,
-};
+use crate::query_execution::dml::add_files::{AddFilesArguments, AddFilesPrepared};
 use novarocks_cluster_types::ClusterRole;
 use novarocks_connector_types::{ConnectorAddFilesFormat, ConnectorAddFilesRecursion};
 use novarocks_query::admitted_query_context::{RequestAdmission, RequestContext};
-use novarocks_query::api::WorkerTopologySnapshot;
 use novarocks_query::cancellation::QueryCancellationSource;
 
 struct TestPrepared;
@@ -50,7 +47,7 @@ struct RecordingAddFilesEngine {
 impl AddFilesEngine for RecordingAddFilesEngine {
     fn plan_add_files(
         &self,
-        request: PlanAddFilesRequest,
+        _request: PlanAddFilesRequest,
     ) -> Result<PreparedAddFiles, AddFilesPlanError> {
         self.plan_calls.fetch_add(1, Ordering::SeqCst);
         Ok(PreparedAddFiles {
@@ -58,14 +55,6 @@ impl AddFilesEngine for RecordingAddFilesEngine {
                 catalog: "ice".to_string(),
                 namespace: "db".to_string(),
                 table: "orders".to_string(),
-                provider_id: "iceberg".to_string(),
-                instance_id: "ice".to_string(),
-                incarnation: [1; 16],
-                mutation_operation_id: request.mutation_operation_id,
-                request_digest: [2; 32],
-                plan_digest: [3; 32],
-                state_digest: [4; 32],
-                public_plan_wire: vec![6],
             },
             handle: Arc::new(TestPrepared),
         })
@@ -83,11 +72,7 @@ impl AddFilesEngine for RecordingAddFilesEngine {
         self.outcome.clone().expect("test may cross the send edge")
     }
 
-    fn adjudicate_add_files(
-        &self,
-        _prepared: &dyn AddFilesPrepared,
-        _evidence: &AddFilesEvidence,
-    ) -> AddFilesOutcome {
+    fn adjudicate_add_files(&self, _prepared: &dyn AddFilesPrepared) -> AddFilesOutcome {
         self.adjudicate_calls.fetch_add(1, Ordering::SeqCst);
         self.adjudicated.clone().expect("test may adjudicate once")
     }
@@ -99,7 +84,7 @@ fn context() -> RequestContext {
         Some("ice".to_string()),
         "db".to_string(),
         ClusterRole::Coordinator,
-        WorkerTopologySnapshot::empty(1),
+        novarocks_query::statement_workers::testkit::statement_workers(0),
         Some(Instant::now() + Duration::from_secs(30)),
         cancellation.view(),
         Default::default(),
@@ -128,31 +113,18 @@ fn command() -> AddFilesCommand {
 }
 
 fn original_root() -> (
-    novarocks_workload_control::WorkloadControl,
-    novarocks_workload_control::RootWork,
+    novarocks_query::cancellation::deadlines::StatementService,
+    novarocks_query::test_support::AdmittedQuery,
     ResultWindowAlias,
 ) {
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
-    let control = WorkloadControl::try_new(
-        WorkloadConfig::default(),
-        ResourceConfig {
-            total_bytes: 1 << 20,
-            control_bytes: 1024,
-            per_scope_bytes: (1 << 20) - 1024,
-        },
-    )
-    .unwrap();
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
+    let control =
+        StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-    control.mark_ready().unwrap();
-    let (root, window) = control
-        .root_admission()
-        .try_begin_root_with_result(
-            WorkRequest::new(WorkClass::Management),
-            ResultWindowClass::Local,
-        )
-        .unwrap();
+    control.admission.open();
+    let (root, window) = control.test_window(ResultWindowClass::Local);
     (control, root, window.retain_alias())
 }
 
@@ -257,12 +229,7 @@ fn add_files_unknown_adjudication_keeps_one_original_outcome() {
         ConnectorErrorKind::Unavailable,
         "response lost after send",
     ));
-    let evidence = AddFilesEvidence {
-        schema_version: 1,
-        digest: [0; 32],
-        wire_bytes: vec![1],
-    };
-    let unknown = AddFilesOutcome::CommitUnknown { failure, evidence };
+    let unknown = AddFilesOutcome::CommitUnknown { failure };
     let engine = RecordingAddFilesEngine {
         outcome: Some(unknown.clone()),
         adjudicated: Some(unknown),

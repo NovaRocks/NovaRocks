@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Original platform-private aggregate helper backing on the actual host.
+//! Aggregate frames and diagnostic payloads on the original host.
 use crate::opaque_memory::{OpaqueReservation, OpaqueRetainedCharge};
 use crate::{AggregateStateAllocator, KernelFailure};
 use std::{alloc::Layout, sync::Arc};
@@ -40,11 +40,8 @@ pub(crate) fn reserve_frame_backing(
 pub(crate) fn reserve_observation_backing(
     host: Option<&Arc<dyn AggregateStateAllocator>>,
 ) -> Result<OpaqueReservation, KernelFailure> {
-    // Preserve the named rejection for an unsupported platform.
-    let mutex_bytes = private_mutex_backing_bytes()?;
     let bytes = crate::MAX_ROW_ERROR_MESSAGE_BYTES
         .checked_mul(3)
-        .and_then(|bytes| bytes.checked_add(mutex_bytes))
         .ok_or(KernelFailure::ResourceExhausted)?;
     let host = host.ok_or_else(|| {
         crate::kernel_control::invalid(
@@ -54,37 +51,5 @@ pub(crate) fn reserve_observation_backing(
     OpaqueRetainedCharge::try_new(Arc::clone(host))?.reserve_operation(bytes)
 }
 
-/// Pinned std 1.98.1 uses inline futex storage on Linux. On 64-bit macOS,
-/// pthread Mutex owns one Box<pal::Mutex>: vendored libc 0.2.185 defines its
-/// payload as c_long plus 56 opaque bytes, size 64 and alignment 8. This fact
-/// applies only to exclusive initialization before any handle is published;
-/// racing OnceBox initialization can allocate additional losing candidates.
-pub(crate) fn private_mutex_backing_bytes() -> Result<usize, KernelFailure> {
-    #[cfg(target_os = "linux")]
-    {
-        Ok(0)
-    }
-    #[cfg(all(target_os = "macos", target_pointer_width = "64"))]
-    {
-        Ok(64)
-    }
-    #[cfg(not(any(
-        target_os = "linux",
-        all(target_os = "macos", target_pointer_width = "64")
-    )))]
-    {
-        Err(crate::kernel_control::invalid(
-            "aggregate helper memory does not support this target Mutex backing",
-        ))
-    }
-}
-
-/// The caller retains this original reservation until the private backing
-/// has actually been destroyed. Even a zero-byte platform needs the same
-/// actual opaque host capability; it cannot borrow a process fallback.
-pub(crate) fn reserve_mutex_backing(
-    host: Arc<dyn AggregateStateAllocator>,
-) -> Result<OpaqueReservation, KernelFailure> {
-    let bytes = private_mutex_backing_bytes()?;
-    OpaqueRetainedCharge::try_new(host)?.reserve_operation(bytes)
-}
+#[cfg(test)]
+mod tests;

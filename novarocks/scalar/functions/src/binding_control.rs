@@ -34,7 +34,7 @@ pub(crate) fn type_error(error: KernelFailure) -> FunctionBindingError {
     }
 }
 
-pub(crate) fn scope<T>(
+pub fn scope<T>(
     control: &dyn PureCompileControl,
     body: impl FnOnce(&mut CompileCheckpoints<'_>) -> Result<T, FunctionBindingError>,
 ) -> Result<T, FunctionBindingError> {
@@ -72,14 +72,14 @@ pub(crate) fn created_scope<T, H>(
     work.finish()?;
     result
 }
-pub(crate) fn value_type(
+pub fn value_type(
     value: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {
     crate::kernel_input::validate_type_observed(value, work).map_err(type_error)
 }
 
-pub(crate) fn request_types(
+pub fn request_types(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<(), FunctionBindingError> {
@@ -185,7 +185,7 @@ pub(crate) fn scalar_types<'a>(
     })
 }
 
-pub(crate) fn argument_types(
+pub fn argument_types(
     request: FunctionBindingRequest<'_>,
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<novarocks_scalar_types::FunctionArgumentTypes, FunctionBindingError> {
@@ -215,7 +215,7 @@ pub(crate) fn argument_types_with_creation<H>(
     )
 }
 
-pub(crate) fn exact_type(
+pub fn exact_type(
     left: &FunctionValueType,
     right: &FunctionValueType,
     work: &mut CompileCheckpoints<'_>,
@@ -262,7 +262,7 @@ fn exact_argument(
     }
 }
 
-pub(crate) fn same_selection(
+pub fn same_selection(
     left: &FunctionBindingSelection,
     right: &FunctionBindingSelection,
     work: &mut CompileCheckpoints<'_>,

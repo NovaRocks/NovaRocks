@@ -19,8 +19,11 @@
 
 use std::collections::BTreeSet;
 
+use novarocks_connector_api::connector::{
+    ConnectorExecutionResources, ConnectorResourceClass, ConnectorResourceReservation,
+};
 use novarocks_connector_api::connector::{ConnectorOperationControl, ConnectorRequestContext};
-use novarocks_connector_types::ConnectorError;
+use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_fs::FileCancellation;
 use roaring::RoaringTreemap;
 
@@ -43,6 +46,23 @@ impl ScopedOldPositionsOutcome {
     /// Exclusive applicable entries replaced by the staged effect.
     pub(crate) fn merged_references(&self) -> &[EntryIdentity] {
         &self.merged_references
+    }
+}
+
+/// Only Connector capacity pressure permits one retry after eviction.
+/// A Task limit or cancellation must propagate without invoking eviction.
+pub(super) fn reserve_writer_state(
+    resources: ConnectorExecutionResources,
+    bytes: u64,
+    evict: impl FnOnce(),
+) -> Result<ConnectorResourceReservation, ConnectorError> {
+    let reserve = || resources.try_reserve(ConnectorResourceClass::WriterState, bytes);
+    match reserve() {
+        Err(error) if error.kind() == ConnectorErrorKind::ResourceExhausted => {
+            evict();
+            reserve()
+        }
+        result => result,
     }
 }
 
@@ -73,6 +93,17 @@ impl ScopedOldPositions {
         }
     }
 
+    pub(super) fn reserve_cached_index(
+        &mut self,
+        bytes: u64,
+    ) -> Result<Option<ConnectorResourceReservation>, ConnectorError> {
+        match reserve_writer_state(self.resources.clone(), bytes, || self.evict()) {
+            Ok(receipt) => Ok(Some(receipt)),
+            Err(error) if error.kind() == ConnectorErrorKind::ResourceExhausted => Ok(None),
+            Err(error) => Err(error),
+        }
+    }
+
     pub(crate) fn evict(&mut self) {
         self.puffin_lengths.clear();
         self.parquet.clear();
@@ -85,8 +116,7 @@ impl ScopedOldPositions {
         request: &ConnectorRequestContext,
     ) -> Result<ScopedOldPositionsOutcome, ConnectorError> {
         use crate::delete_semantics::{DeleteContentAddress, DeleteFormat, DeleteKind};
-        use novarocks_connector_api::connector::ConnectorResourceClass;
-        use novarocks_connector_types::ConnectorErrorKind;
+
         let target = facts.data.frozen.identity().path();
         let row_count = facts.data.frozen.facts().record_count;
         let context = binding.file_read_context(
@@ -219,29 +249,7 @@ impl ScopedOldPositions {
                         .await?;
                         let decoded = checked_positions(&index)?;
                         let bytes = index.retained_bytes().saturating_add(path.len() as u64);
-                        let receipt = match self
-                            .resources
-                            .try_reserve(ConnectorResourceClass::WriterState, bytes)
-                        {
-                            Ok(receipt) => Some(receipt),
-                            Err(error) if error.kind() == ConnectorErrorKind::ResourceExhausted => {
-                                self.evict();
-                                match self
-                                    .resources
-                                    .try_reserve(ConnectorResourceClass::WriterState, bytes)
-                                {
-                                    Ok(receipt) => Some(receipt),
-                                    Err(error)
-                                        if error.kind()
-                                            == ConnectorErrorKind::ResourceExhausted =>
-                                    {
-                                        None
-                                    }
-                                    Err(error) => return Err(error),
-                                }
-                            }
-                            Err(error) => return Err(error),
-                        };
+                        let receipt = self.reserve_cached_index(bytes)?;
                         if let Some(receipt) = receipt {
                             self.parquet.insert(key, (index, receipt));
                         }

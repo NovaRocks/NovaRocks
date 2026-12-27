@@ -68,10 +68,15 @@ pub(crate) fn declared_test_value(
         nullable,
         match domain {
             D::Plain => L::Physical,
+            D::HyperLogLog => L::HyperLogLog,
+            D::QDigestBigint => L::QDigestBigint,
+            D::QDigestReal => L::QDigestReal,
+            D::QDigestDouble => L::QDigestDouble,
+            D::TDigest => L::TDigest,
+            D::SetDigest => L::SetDigest,
+            D::Color => L::Color,
             D::Json => L::Json,
             D::Variant => L::Variant,
-            D::Hll => L::Hll,
-            D::Bitmap => L::Bitmap,
             D::Object => L::Object,
             D::Percentile => L::Percentile,
         },
@@ -86,7 +91,7 @@ pub(crate) fn declared_test_value(
 /// filter has a channel to deploy, and which write targets its root owns --
 /// none of which requires knowing whether a sealed plan or a completed plan
 /// built it. Projecting once, here, is what lets both answer.
-/// One provider read of this plan, as the attempt that opens it reads it.
+/// One connector read of this plan, as the attempt that opens it reads it.
 ///
 /// Everything here is a plan fact. The capability that performs the read is
 /// not: it belongs to the attempt and is joined to these facts when the split
@@ -94,9 +99,9 @@ pub(crate) fn declared_test_value(
 pub(crate) struct AttemptScanFacts {
     pub(crate) fragment_id: FragmentId,
     pub(crate) plan_node_id: i32,
-    /// The provider columns this scan reads, in the order it produces them.
+    /// The connector columns this scan reads, in the order it produces them.
     pub(crate) assignments: Vec<ConnectorReadAssignment>,
-    /// Which runtime filter constrains which provider column, already
+    /// Which runtime filter constrains which connector column, already
     /// resolved against the assignments.
     pub(crate) dynamic_filters: Vec<(u32, ConnectorReadColumnHandle)>,
     pub(crate) constraint: ConnectorReadConstraint,
@@ -198,7 +203,7 @@ impl AttemptPlanFacts {
         &self.scheduling
     }
 
-    /// Every provider read this plan performs, in plan order.
+    /// Every connector read this plan performs, in plan order.
     pub(crate) const fn scans(&self) -> &[AttemptScanFacts] {
         &self.scans
     }

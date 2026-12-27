@@ -18,6 +18,7 @@
 mod binding;
 mod largeint;
 mod nested;
+mod preimage;
 mod temporal;
 
 use arrow_array::{

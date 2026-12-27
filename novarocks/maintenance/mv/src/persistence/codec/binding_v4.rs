@@ -10,6 +10,7 @@ use crate::persistence::identity::FieldIdentity;
 
 pub(super) fn encode_view(value: &ViewBindingFacts) -> proto::ViewBindingFacts {
     proto::ViewBindingFacts {
+        policy_applied: Some(value.policy_applied),
         view_uuid: value.view_uuid.map(|uuid| uuid.to_vec()),
         reset_operation_id: value.reset_operation_id.map(|operation| operation.to_vec()),
         uses: value.uses.iter().map(encode_use).collect(),
@@ -21,6 +22,7 @@ pub(super) fn decode_view(
     value: proto::ViewBindingFacts,
 ) -> Result<ViewBindingFacts, PersistenceCodecError> {
     Ok(ViewBindingFacts {
+        policy_applied: required(value.policy_applied, "binding.view.policy_applied")?,
         view_uuid: value.view_uuid.map(fixed_bytes).transpose()?,
         reset_operation_id: value.reset_operation_id.map(fixed_bytes).transpose()?,
         uses: value
@@ -342,6 +344,7 @@ mod tests {
             }
         };
         binding.view = Some(ViewBindingFacts {
+            policy_applied: false,
             view_uuid: Some([9; 16]),
             reset_operation_id: Some([11; 16]),
             uses: vec![
@@ -384,6 +387,42 @@ mod tests {
             encoded.revision()
         );
         println!("B4 test fixture {}", hex::encode(encoded.as_bytes()));
+    }
+
+    #[test]
+    fn mark_use_locations_survive_v4_and_require_refresh_when_sources_move() {
+        use crate::freshness::mv_read_binding_matches;
+        use crate::persistence::rebuild_classification::{
+            CurrentBinding, RebuildEvidence, ReplacementEvidence, classify_current_binding,
+        };
+        let mut published = view_binding();
+        published.view.as_mut().unwrap().uses.push(BoundFieldUse {
+            query_path: vec![],
+            location: BoundUseLocation::RelationMarkProjection(0, 1),
+            source_node: 2,
+        });
+        let encoded = encode_binding(&published).unwrap();
+        let decoded = decode_binding(encoded.as_bytes()).unwrap();
+        assert_eq!(decoded, published);
+        assert!(mv_read_binding_matches(&published, &decoded));
+        let mut current = decoded;
+        current.view.as_mut().unwrap().uses[2].location = BoundUseLocation::ScalarProbe(0);
+        let current = decode_binding(encode_binding(&current).unwrap().as_bytes()).unwrap();
+        assert!(!mv_read_binding_matches(&published, &current));
+        let old = RebuildEvidence {
+            binding: published.digests(),
+            source_mappings: crate::freshness::MvSourceMappings::from_binding(&published),
+            interpretation: encoded.revision(),
+            mapping: encoded.revision(),
+        };
+        let new = RebuildEvidence {
+            binding: current.digests(),
+            ..old.clone()
+        };
+        assert_eq!(
+            classify_current_binding::<String>(old, Ok(ReplacementEvidence::Complete(new))),
+            Ok(CurrentBinding::FullRefresh)
+        );
     }
 
     #[test]

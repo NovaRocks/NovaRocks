@@ -38,7 +38,7 @@ use novarocks_connector_api::connector::{
     DocumentIdentity, KeyedDocumentObservationRequest, KeyedMutation, KeyedMutationIntent,
     KeyedMvStorageReset, KeyedSlotChange, MV_RESULT_DOCUMENT_OWNER,
 };
-use novarocks_connector_types::ConnectorProviderBindingKey;
+use novarocks_connector_types::LocalConnectorBindingKey;
 use sha2::{Digest, Sha256};
 
 pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOperation {
@@ -52,11 +52,14 @@ pub(super) fn catalog_operation(documents: &KeyedMutationIntent) -> CatalogOpera
     }
 }
 
-fn validate_version_carry_base(
+fn validate_fixed_metadata_base(
     frozen: &FrozenRequest,
     documents: &KeyedMutationIntent,
 ) -> crate::iceberg::Result<()> {
-    if !matches!(&documents.mutation, KeyedMutation::CarryMvViewVersion(_)) {
+    if !matches!(
+        &documents.mutation,
+        KeyedMutation::CarryMvViewVersion(_) | KeyedMutation::BindMvCreate(_)
+    ) {
         return Ok(());
     }
     let expected_location =
@@ -82,17 +85,52 @@ fn version_carry_base_changed() -> crate::iceberg::Error {
 }
 
 fn prepare_storage_prefix(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     documents: &KeyedMutationIntent,
     metadata: &crate::iceberg::spec::TableMetadata,
     original_prefix: PreparedChange,
 ) -> Result<(PreparedChange, Option<[u8; 32]>), ConnectorError> {
+    if let KeyedMutation::BindMvCreate(binding) = &documents.mutation {
+        let original = keyed::view::parse_properties(metadata.properties())
+            .map_err(observation::keyed_read_error)?;
+        let initial = binding.initial.identity();
+        if metadata.current_snapshot_id().is_some()
+            || original
+                .roots
+                .get(MV_RESULT_DOCUMENT_OWNER)
+                .is_none_or(|root| root.dangling || root.identity != initial)
+            || original.versions.get(&initial) != Some(&binding.initial)
+        {
+            return Err(invalid(
+                "MV creation binding lost its unpublished storage root",
+            ));
+        }
+        let publication = novarocks_connector_api::connector::KeyedPublication {
+            versions: vec![binding.bound.clone()],
+            roots: std::collections::BTreeMap::from([(
+                MV_RESULT_DOCUMENT_OWNER.to_owned(),
+                binding.bound.identity(),
+            )]),
+            records: Vec::new(),
+        };
+        let updates = keyed::write::publication_updates(metadata, &publication)?.updates;
+        return Ok((
+            PreparedChange {
+                updates,
+                requirements: vec![crate::iceberg::TableRequirement::RefSnapshotIdMatch {
+                    r#ref: "main".into(),
+                    snapshot_id: None,
+                }],
+            },
+            None,
+        ));
+    }
     if let KeyedMutation::StorageReset(reset) = &documents.mutation {
         let payload = reset.layout.payload();
         payload.validate_owner(documents.admission.owner())?;
         let change =
-            payload.value::<PreparedChange>(documents.admission.owner().instance_id.as_str())?;
+            payload.value::<PreparedChange>(documents.admission.owner().catalog_name.as_str())?;
         for requirement in &change.requirements {
             requirement.check(Some(metadata)).map_err(|error| {
                 invalid(format!("Iceberg MV storage reset base changed: {error}"))
@@ -105,7 +143,7 @@ fn prepare_storage_prefix(
         return Ok((original_prefix, None));
     };
     let target = documents.admission.target();
-    provider
+    connector
         .runtime()
         .novarocks_catalog()
         .admit(&crate::catalog::admission::CatalogAdmissionRequest::new(
@@ -289,6 +327,11 @@ fn mutation_intent(
                 CommitProtocol::MvAlterProperties { slots },
             )
         }
+        KeyedMutation::BindMvCreate(_) => (
+            RequestShape::MvCreateBinding,
+            vec![Dependency::RefUnchanged],
+            CommitProtocol::Legacy,
+        ),
         KeyedMutation::CarryMvViewVersion(_) => (
             RequestShape::SnapshotProducing,
             Vec::new(),
@@ -337,13 +380,13 @@ fn mutation_intent(
 }
 
 pub(super) fn execute(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     documents: &KeyedMutationIntent,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    let owner = ConnectorProviderBindingKey {
-        instance_id: provider.descriptor().instance_id.clone(),
-        incarnation: provider.incarnation(),
+    let owner = LocalConnectorBindingKey {
+        catalog_name: connector.descriptor().catalog_name.clone(),
+        incarnation: connector.incarnation(),
     };
     documents.validate_for(&owner, request.operation_id)?;
     crate::document_storage::validate_management_admission(&documents.admission)?;
@@ -369,7 +412,7 @@ pub(super) fn execute(
             (metadata, location, change)
         }
         _ => {
-            let physical = provider
+            let physical = connector
                 .runtime()
                 .observe_table_classified_for_request_with_snapshots(
                     &target.namespace,
@@ -405,7 +448,7 @@ pub(super) fn execute(
         return Ok(conflict);
     }
     let (prefix, storage_effect) =
-        match prepare_storage_prefix(provider, request, documents, &metadata, prefix) {
+        match prepare_storage_prefix(connector, request, documents, &metadata, prefix) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -422,9 +465,9 @@ pub(super) fn execute(
     let operation = IcebergCommitOperation::new(
         OperationToken::from_mutation(request.operation_id),
         metadata.location(),
-        provider.runtime().resources().planning_binding().clone(),
+        connector.runtime().resources().planning_binding().clone(),
         request.context.clone(),
-        provider.runtime().resources().catalog_runtime().clone(),
+        connector.runtime().resources().catalog_runtime().clone(),
         OperationLimits::default(),
     )
     .map_err(|error| invalid(error.to_string()))?;
@@ -434,7 +477,7 @@ pub(super) fn execute(
         .map_err(|error| invalid(error.to_string()))?;
     let journal = PublicationJournal::for_keyed_operation(&operation, observation_request.clone());
     let preflight_journal = journal.clone();
-    let preflight_provider = provider.clone();
+    let preflight_connector = connector.clone();
     let preflight_documents = documents.clone();
     let preflight_request = request.clone();
     let preflight = Arc::new(
@@ -465,7 +508,7 @@ pub(super) fn execute(
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
                 KeyedMutation::CarryMvViewVersion(_) => {
-                    validate_version_carry_base(frozen, &preflight_documents)?;
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
                     let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
                         document_error(internal("MV version carry lost its selected snapshot"))
                     })?;
@@ -487,6 +530,14 @@ pub(super) fn execute(
                         expected_uuid: Some(*uuid),
                     }
                 }
+                KeyedMutation::BindMvCreate(_) => {
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
+                    IcebergMutationEvidenceTarget::Unattributable {
+                        namespace: target.namespace.to_string(),
+                        name: target.table.to_string(),
+                        expected_uuid: Some(*uuid),
+                    }
+                }
                 KeyedMutation::Expiry(_) => IcebergMutationEvidenceTarget::KeyedExpiry {
                     namespace: target.namespace.to_string(),
                     table: target.table.to_string(),
@@ -495,14 +546,14 @@ pub(super) fn execute(
                 },
             };
             let evidence = evidence(
-                &preflight_provider,
+                &preflight_connector,
                 preflight_request.operation_id,
                 preflight_request.operation.kind(),
                 target,
             )
             .map_err(document_error)?;
             let receipt = receipt(
-                &preflight_provider,
+                &preflight_connector,
                 preflight_request.operation_id,
                 preflight_request.operation.kind(),
             )
@@ -514,7 +565,7 @@ pub(super) fn execute(
     let owner_publisher: Arc<dyn PublicationPreparer> = Arc::new(CatalogPublisher {
         expected_table_uuid: None,
         catalog_operation: catalog_operation(documents),
-        catalog: Arc::clone(provider.runtime().novarocks_catalog()),
+        catalog: Arc::clone(connector.runtime().novarocks_catalog()),
         ident: intent.target().ident.clone(),
         target_ref: "main".into(),
         operation: operation.token(),
@@ -549,7 +600,7 @@ pub(super) fn execute(
                 carry: carry.as_ref().clone(),
             },
         )),
-        KeyedMutation::Expiry(_) => None,
+        KeyedMutation::BindMvCreate(_) | KeyedMutation::Expiry(_) => None,
     };
     let run_operation = operation.clone();
     let result = operation.runtime().block_on(async move {
@@ -590,7 +641,7 @@ pub(super) fn execute(
         && rejection.kind() == ConnectorMutationFailureKind::InvalidRequest
     {
         let error = keyed::write::refusal_with_retained_bytes(
-            provider.runtime(),
+            connector.runtime(),
             &target.namespace,
             &target.table,
             &request.context,
@@ -599,7 +650,7 @@ pub(super) fn execute(
         *rejection = failure(&error);
     }
     if matches!(outcome, ExternalMutationOutcome::KnownCommitted { .. }) {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&target.namespace, &target.table);
@@ -611,7 +662,7 @@ pub(super) fn execute(
             ..
         } = &mut outcome
     {
-        provider
+        connector
             .runtime()
             .control_state()
             .invalidate_table_cache(&target.namespace, &target.table);
@@ -624,7 +675,7 @@ pub(super) fn execute(
                 let _finalizing = journal
                     .current_entry()
                     .and_then(|entry| journal.finalization_activity(entry));
-                let physical = provider
+                let physical = connector
                     .runtime()
                     .observe_table_classified_for_request_with_snapshots(
                         &target.namespace,
@@ -682,7 +733,7 @@ pub(super) fn execute(
             journal.record_entry_finalization(entry, completion.clone());
         }
         (*receipt, *finalization) = committed_metadata_receipt(
-            provider,
+            connector,
             request.operation_id,
             request.operation.kind(),
             None,
@@ -700,14 +751,14 @@ struct KeyedMutationOriginalOwner {
 }
 
 pub(super) async fn execute_async(
-    provider: &IcebergMetadata,
+    connector: &IcebergMetadata,
     request: &ConnectorCatalogMutationRequest,
     documents: &KeyedMutationIntent,
     receiving: &novarocks_connector_api::connector::ConnectorCatalogMutationReceiving,
 ) -> Result<ExternalMutationOutcome<ConnectorCatalogMutationReceipt>, ConnectorError> {
-    let owner = ConnectorProviderBindingKey {
-        instance_id: provider.descriptor().instance_id.clone(),
-        incarnation: provider.incarnation(),
+    let owner = LocalConnectorBindingKey {
+        catalog_name: connector.descriptor().catalog_name.clone(),
+        incarnation: connector.incarnation(),
     };
     documents.validate_for(&owner, request.operation_id)?;
     crate::document_storage::validate_management_admission(&documents.admission)?;
@@ -733,7 +784,7 @@ pub(super) async fn execute_async(
             (metadata, location, change)
         }
         _ => {
-            let physical = provider
+            let physical = connector
                 .runtime()
                 .observe_table_classified_for_request_with_snapshots_async(
                     &target.namespace,
@@ -770,7 +821,7 @@ pub(super) async fn execute_async(
         return Ok(conflict);
     }
     let (prefix, storage_effect) =
-        match prepare_storage_prefix(provider, request, documents, &metadata, prefix) {
+        match prepare_storage_prefix(connector, request, documents, &metadata, prefix) {
             Ok(prepared) => prepared,
             Err(error) => return Ok(known_uncommitted(error)),
         };
@@ -787,9 +838,9 @@ pub(super) async fn execute_async(
     let operation = IcebergCommitOperation::new(
         OperationToken::from_mutation(request.operation_id),
         metadata.location(),
-        provider.runtime().resources().planning_binding().clone(),
+        connector.runtime().resources().planning_binding().clone(),
         request.context.clone(),
-        provider.runtime().resources().catalog_runtime().clone(),
+        connector.runtime().resources().catalog_runtime().clone(),
         OperationLimits::default(),
     )
     .map_err(|error| invalid(error.to_string()))?;
@@ -799,7 +850,7 @@ pub(super) async fn execute_async(
         .map_err(|error| invalid(error.to_string()))?;
     let journal = PublicationJournal::for_keyed_operation(&operation, observation_request.clone());
     let preflight_journal = journal.clone();
-    let preflight_provider = provider.clone();
+    let preflight_connector = connector.clone();
     let preflight_documents = documents.clone();
     let preflight_request = request.clone();
     let preflight = Arc::new(
@@ -830,7 +881,7 @@ pub(super) async fn execute_async(
                     storage_reset_evidence_target(frozen, reset, *uuid, *parent)?
                 }
                 KeyedMutation::CarryMvViewVersion(_) => {
-                    validate_version_carry_base(frozen, &preflight_documents)?;
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
                     let selected = frozen.ref_snapshot_after("main").ok_or_else(|| {
                         document_error(internal("MV version carry lost its selected snapshot"))
                     })?;
@@ -852,6 +903,14 @@ pub(super) async fn execute_async(
                         expected_uuid: Some(*uuid),
                     }
                 }
+                KeyedMutation::BindMvCreate(_) => {
+                    validate_fixed_metadata_base(frozen, &preflight_documents)?;
+                    IcebergMutationEvidenceTarget::Unattributable {
+                        namespace: target.namespace.to_string(),
+                        name: target.table.to_string(),
+                        expected_uuid: Some(*uuid),
+                    }
+                }
                 KeyedMutation::Expiry(_) => IcebergMutationEvidenceTarget::KeyedExpiry {
                     namespace: target.namespace.to_string(),
                     table: target.table.to_string(),
@@ -860,14 +919,14 @@ pub(super) async fn execute_async(
                 },
             };
             let evidence = evidence(
-                &preflight_provider,
+                &preflight_connector,
                 preflight_request.operation_id,
                 preflight_request.operation.kind(),
                 target,
             )
             .map_err(document_error)?;
             let receipt = receipt(
-                &preflight_provider,
+                &preflight_connector,
                 preflight_request.operation_id,
                 preflight_request.operation.kind(),
             )
@@ -879,7 +938,7 @@ pub(super) async fn execute_async(
     let owner_publisher: Arc<dyn PublicationPreparer> = Arc::new(CatalogPublisher {
         expected_table_uuid: None,
         catalog_operation: catalog_operation(documents),
-        catalog: Arc::clone(provider.runtime().novarocks_catalog()),
+        catalog: Arc::clone(connector.runtime().novarocks_catalog()),
         ident: intent.target().ident.clone(),
         target_ref: "main".into(),
         operation: operation.token(),
@@ -913,7 +972,7 @@ pub(super) async fn execute_async(
                 carry: carry.as_ref().clone(),
             },
         )),
-        KeyedMutation::Expiry(_) => None,
+        KeyedMutation::BindMvCreate(_) | KeyedMutation::Expiry(_) => None,
     };
     let preparers: Vec<&dyn Preparer> = preparer
         .as_ref()
@@ -922,9 +981,9 @@ pub(super) async fn execute_async(
         .collect();
     receiving.retain_original_owner(
         novarocks_connector_api::connector::ConnectorProcessLocalPayload::new(
-            ConnectorProviderBindingKey {
-                instance_id: provider.descriptor().instance_id.clone(),
-                incarnation: provider.incarnation(),
+            LocalConnectorBindingKey {
+                catalog_name: connector.descriptor().catalog_name.clone(),
+                incarnation: connector.incarnation(),
             },
             Arc::new(KeyedMutationOriginalOwner {
                 _journal: journal.clone(),
@@ -959,7 +1018,7 @@ pub(super) async fn execute_async(
                 && rejection.kind() == ConnectorMutationFailureKind::InvalidRequest
             {
                 let error = keyed::write::refusal_with_retained_bytes_async(
-                    provider.runtime(),
+                    connector.runtime(),
                     &target.namespace,
                     &target.table,
                     &request.context,
@@ -990,7 +1049,7 @@ pub(super) async fn execute_async(
         // business control; it does not acquire necessary-effect permission.
         Ok(request.context.clone())
     };
-    provider
+    connector
         .runtime()
         .control_state()
         .invalidate_table_cache(&target.namespace, &target.table);
@@ -1001,7 +1060,7 @@ pub(super) async fn execute_async(
                 .ok_or_else(|| internal("committed keyed publication has no journal entry"))?;
             let context = finalization_context.clone()?;
             let _finalizing = journal.finalization_activity(entry);
-            let physical = provider
+            let physical = connector
                 .runtime()
                 .observe_table_classified_for_request_with_snapshots_async(
                     &target.namespace,
@@ -1053,7 +1112,7 @@ pub(super) async fn execute_async(
             journal.record_entry_finalization(entry, completion.clone());
         }
         (receipt, finalization) = committed_metadata_receipt(
-            provider,
+            connector,
             request.operation_id,
             request.operation.kind(),
             None,

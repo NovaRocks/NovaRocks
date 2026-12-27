@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned Iceberg catalog client construction.
+//! Connector-owned Iceberg catalog client construction.
 //!
 //! The caller supplies execution of the returned futures. This module never
 //! discovers a Tokio runtime, so a future control generation can bind all
@@ -30,7 +30,7 @@ use crate::catalog_config::{
 };
 
 /// One generation's catalog facts. HMS retains its exact SDK read
-/// client; REST retains only the provider-owned endpoints and their session.
+/// client; REST retains only the connector-owned endpoints and their session.
 /// Production has no generic REST SDK facade or second configuration owner.
 pub struct IcebergCatalogClient {
     hms: Option<Arc<crate::iceberg_catalog_hms::HmsCatalog>>,
@@ -65,7 +65,7 @@ impl IcebergCatalogClient {
 pub(crate) const REST_CONNECT_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
 pub(crate) const REST_READ_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(30);
 
-/// One REST generation's provider-owned endpoints and single session.
+/// One REST generation's connector-owned endpoints and single session.
 struct RestGeneration {
     endpoints: Arc<crate::rest_protocol::endpoints::RestEndpoints>,
 }

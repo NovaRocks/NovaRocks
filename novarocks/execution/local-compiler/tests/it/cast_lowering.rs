@@ -246,10 +246,17 @@ fn nullsafe_fixture(
         .add(None, ty, ExprKind::input(ids[1]))
         .unwrap();
     let result_type = FunctionValueType::new(DataType::Boolean, false);
+    let metadata = novarocks_functions::testkit::bundle_metadata(&[
+        &novarocks_value_functions::ValueFunctions,
+    ]);
+    let operator = novarocks_scalar_types::OperatorFunction::Identical;
+    let functions =
+        novarocks_functions::testkit::scalar_subset(&metadata, &[operator.catalog_name()]);
     let expr = novarocks_expression::testkit::add_catalogue_predicate(
+        &functions,
         builder.unit(output).unwrap(),
         &mut source_pools,
-        novarocks_scalar_types::OperatorFunction::Identical,
+        operator,
         vec![left, right],
     )?;
     let output_root = builder
@@ -284,6 +291,7 @@ fn nullsafe_fixture(
     let ports = builder.node_ports(output).unwrap();
     let draft = builder.take_unit_builder(output).unwrap();
     let unit = novarocks_expression::testkit::seal_catalogue_fixture(
+        &functions,
         draft,
         ports,
         &source_pools,
@@ -292,9 +300,7 @@ fn nullsafe_fixture(
     );
     builder.install_unit(output, Arc::new(unit)).unwrap();
     Ok((
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue()
-            .as_ref()
-            .clone(),
+        functions,
         package(
             193,
             builder,

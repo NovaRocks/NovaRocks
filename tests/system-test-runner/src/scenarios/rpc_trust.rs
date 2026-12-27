@@ -57,9 +57,9 @@ use std::time::Instant;
 const REQUIRED_BACKENDS: usize = 3;
 const GRPC_UNAUTHENTICATED: u16 = 16;
 const GRPC_UNIMPLEMENTED: u16 = 12;
-const UNKNOWN_RPC_PATH: &str = "/novarocks.NovaRocksGrpc/Nwt3Unknown";
-const HEARTBEAT_PATH: &str = "/novarocks.NovaRocksGrpc/Heartbeat";
-const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.NovaRocksGrpc/ApplyTaskOperations";
+const UNKNOWN_RPC_PATH: &str = "/novarocks.WorkerService/Nwt3Unknown";
+const HEARTBEAT_PATH: &str = "/novarocks.WorkerService/Heartbeat";
+const APPLY_TASK_OPERATIONS_PATH: &str = "/novarocks.WorkerService/ApplyTaskOperations";
 const AUTOMATIC_ENCODED_IP: &str = "rpc-trust/automatic-encoded-ip";
 const PEM_ENCODED_IP: &str = "rpc-trust/pem-encoded-ip";
 const ENVIRONMENT_BLOCK: &str = "abcdefghijklmnopqrstuvwxyz0123456789_abcdefghijklmnopqrstuvwxyz0";
@@ -127,7 +127,7 @@ struct RpcTrustPositive {
 
 impl Scenario for RpcTrustPositive {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.trust")
+        ScenarioFeatures::primary("rpc.trust")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -217,7 +217,7 @@ impl Scenario for RpcTrustPositive {
                 "rows": rows,
                 "execution_id": snapshot.execution_id,
                 "established_and_released_backends": backends,
-                "worker_participations_converged": snapshot.worker_participations_converged,
+                "worker_node_executions_converged": snapshot.worker_node_executions_converged,
             }));
             participating.extend(backends);
         }
@@ -391,7 +391,7 @@ impl RpcTrustNegative {
 
 impl Scenario for RpcTrustNegative {
     fn features(&self) -> ScenarioFeatures {
-        ScenarioFeatures::primary("native.trust")
+        ScenarioFeatures::primary("rpc.trust")
     }
 
     fn declaration(&self) -> ScenarioDeclaration {
@@ -508,7 +508,7 @@ impl VendedCredentialTransportParity {
 impl Scenario for VendedCredentialTransportParity {
     fn features(&self) -> ScenarioFeatures {
         ScenarioFeatures {
-            primary: "native.trust",
+            primary: "rpc.trust",
             secondary: &["iceberg.rest"],
         }
     }
@@ -518,7 +518,7 @@ impl Scenario for VendedCredentialTransportParity {
             .with_fixture(ScenarioFixture::PrivateRest)
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
-            .with_heavy(crate::scenarios::declarations::PROVIDER_FIXTURE)
+            .with_heavy(crate::scenarios::declarations::CONNECTOR_FIXTURE)
             .with_observation(ScenarioObservation::Prelaunch(
                 "Authorize the vended credential read observations",
             ))
@@ -639,11 +639,11 @@ impl Scenario for VendedCredentialTransportParity {
         require_preconfigured_catalog(&mut connection, VENDED_PARITY_CATALOG, context.deadline())?;
 
         let query = rpc_trust_controls::PARITY_SQL;
-        let establish_before = (0..REQUIRED_BACKENDS)
+        let headers_before = (0..REQUIRED_BACKENDS)
             .map(|index| {
                 context
                     .handle()
-                    .be_log_count(index, task_evidence::PARTICIPATION_ESTABLISH_APPLIED)
+                    .be_log_count(index, task_evidence::NODE_EXECUTION_HEADER_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
         let selected = self.intent.take(0)?;
@@ -668,19 +668,19 @@ impl Scenario for VendedCredentialTransportParity {
         // opposite evidence, and needs it on every profile -- a query answered
         // without reaching a backend would satisfy the row assertion above
         // while proving nothing about the transport.
-        let establish_after = (0..REQUIRED_BACKENDS)
+        let headers_after = (0..REQUIRED_BACKENDS)
             .map(|index| {
                 context
                     .handle()
-                    .be_log_count(index, task_evidence::PARTICIPATION_ESTABLISH_APPLIED)
+                    .be_log_count(index, task_evidence::NODE_EXECUTION_HEADER_APPLIED)
             })
             .collect::<Result<Vec<_>>>()?;
         ensure!(
-            establish_after
+            headers_after
                 .iter()
-                .zip(&establish_before)
+                .zip(&headers_before)
                 .any(|(after, before)| after > before),
-            "vended catalog query established no BE context on {:?}: before={establish_before:?} after={establish_after:?}",
+            "vended catalog query applied no creation header on {:?}: before={headers_before:?} after={headers_after:?}",
             self.fixture.mode()
         );
         context.action(format!(
@@ -780,7 +780,7 @@ fn assert_authentication_order(
     Ok(())
 }
 
-/// Sends a credential-domain establish directly to one real BE listener.
+/// Sends a credential-domain creation header directly to one real BE listener.
 ///
 /// This used to prove a transport gate: on h2c the request was refused because
 /// it carried confidential material, and on TLS the same bytes were admitted
@@ -796,31 +796,15 @@ fn assert_credential_domain_task_ingress(
     context: &mut ScenarioContext,
     mode: RpcTrustFixtureMode,
 ) -> Result<()> {
+    let session = super::task_creation::RawBackendSession::connect(context, 0, None, None)?;
+    let mut header = session
+        .creation_header
+        .context("missing credential-domain header")?;
+    header.envelope = None;
     let request = proto::ApplyTaskOperationsRequest {
         response_max_bytes: super::rpc::RAW_ORDINARY_RESPONSE_MAX_BYTES,
-        operations: vec![proto::TaskOperation {
-            envelope: None,
-            operation: Some(proto::task_operation::Operation::UpdateParticipation(
-                proto::UpdateParticipationRequest {
-                    command: Some(proto::update_participation_request::Command::Establish(
-                        proto::EstablishParticipationRequest {
-                            identity: Some(
-                                proto::establish_participation_request::Identity::Background(
-                                    proto::ParticipationBackgroundIdentity {},
-                                ),
-                            ),
-                            catalog_assignment: None,
-                            initial_credential: Some(proto::ParticipationCredentialDomain {
-                                credential_domain_id: 1,
-                                epoch: 1,
-                                descriptors: Vec::new(),
-                            }),
-                            ..Default::default()
-                        },
-                    )),
-                },
-            )),
-        }],
+        operations: vec![],
+        creation_header: Some(header),
     };
     let mut payload = Vec::new();
     request
@@ -874,6 +858,8 @@ pub(super) struct GrpcProbe {
     pub(super) http_status: u16,
     pub(super) grpc_status: Option<u16>,
     pub(super) grpc_message: Option<String>,
+    /// The decoded binary status details.
+    pub(super) grpc_details: Option<Vec<u8>>,
     // Only the existing bounded mode captures data, after its original cap check.
     // None means unobserved; Some(empty) proves a physically empty response body.
     pub(super) response_body: Option<Vec<u8>>,
@@ -995,6 +981,7 @@ fn raw_grpc_probe_with_deadline(
                 let http_status = response.status().as_u16();
                 let header_status = grpc_status(response.headers());
                 let header_message = grpc_message(response.headers());
+                let header_details = grpc_details(response.headers());
                 let mut body = response.into_body();
                 let mut response_bytes = 0usize;
                 let mut response_body = deadline.map(|_| Vec::new());
@@ -1023,10 +1010,13 @@ fn raw_grpc_probe_with_deadline(
                     header_status.or_else(|| trailer_status.as_ref().and_then(grpc_status));
                 let grpc_message =
                     header_message.or_else(|| trailer_status.as_ref().and_then(grpc_message));
+                let grpc_details =
+                    header_details.or_else(|| trailer_status.as_ref().and_then(grpc_details));
                 Ok(GrpcProbe {
                     http_status,
                     grpc_status,
                     grpc_message,
+                    grpc_details,
                     response_body,
                 })
             };
@@ -1051,6 +1041,11 @@ fn grpc_status(headers: &http::HeaderMap) -> Option<u16> {
         .get("grpc-status")
         .and_then(|value| value.to_str().ok())
         .and_then(|value| value.parse().ok())
+}
+
+fn grpc_details(headers: &http::HeaderMap) -> Option<Vec<u8>> {
+    let details = tonic::Status::from_header_map(headers)?;
+    (!details.details().is_empty()).then(|| details.details().to_vec())
 }
 
 fn grpc_message(headers: &http::HeaderMap) -> Option<String> {

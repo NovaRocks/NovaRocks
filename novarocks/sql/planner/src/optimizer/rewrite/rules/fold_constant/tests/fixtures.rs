@@ -49,11 +49,13 @@ impl SqlFoldDependencyObserver for FoldUnits {
 }
 
 pub(super) fn install_inputs(ctx: &mut RewriteContext<'_>, arena: Rc<RefCell<ScalarArena>>) {
+    let installation = installation![Numeric, Text, Value, System, Mv];
+
     ctx.set_scalar_arena(arena);
-    ctx.set_function_catalog(crate::functions::builtin_sql_function_catalog().snapshot());
-    ctx.set_sealed_functions(
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
-    );
+    ctx.set_function_catalog(crate::compiler::SqlFunctionCatalog::snapshot(
+        installation.metadata(),
+    ));
+    ctx.set_sealed_functions(installation.clone());
 }
 
 pub(super) struct Fixture {
@@ -116,7 +118,7 @@ impl Fixture {
                     constant: None,
                 })
                 .collect::<Vec<_>>();
-            let resolved = crate::functions::builtin_sql_function_catalog()
+            let resolved = sql_catalog![Numeric, Text, System]
                 .resolve_scalar_binding(
                     name,
                     &arguments,

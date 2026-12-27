@@ -158,7 +158,7 @@ fn assert_list_concat_single_output(terminal: &QueryLifecycleStructuredSnapshot)
         "List concatenation extent changed its required size, limit, layout, or prefix: {representation:?}"
     );
     ensure!(
-        terminal.worker_participations_converged,
+        terminal.worker_node_executions_converged,
         "Representation failure lacked actual Worker context convergence"
     );
     Ok(())

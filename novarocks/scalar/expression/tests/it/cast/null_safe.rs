@@ -68,6 +68,7 @@ fn floating_nullsafe_matches_only_two_nans_and_collapses_signed_zero_in_both_ope
     ];
     for ty in [DataType::Float32, DataType::Float64] {
         let program = nullsafe_program(
+            crate::catalogue::numeric(),
             FunctionValueType::new(ty.clone(), true),
             NullSafeRight::Column,
         );
@@ -133,6 +134,7 @@ fn floating_nullsafe_matches_only_two_nans_and_collapses_signed_zero_in_both_ope
 #[test]
 fn nullsafe_controller_preserves_every_primary_refusal_prefix_and_failed_latch() {
     let program = nullsafe_program(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, true),
         NullSafeRight::Column,
     );
@@ -201,6 +203,7 @@ fn nullsafe_controller_preserves_every_primary_refusal_prefix_and_failed_latch()
 #[test]
 fn nullsafe_source_carrier_and_logical_metadata_are_checked_before_selected_null() {
     let program = nullsafe_program(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Int64, true),
         NullSafeRight::Column,
     );
@@ -232,6 +235,7 @@ fn nullsafe_source_carrier_and_logical_metadata_are_checked_before_selected_null
         ))
     ));
     let program = nullsafe_program(
+        crate::catalogue::numeric(),
         FunctionValueType::new(DataType::Utf8, true),
         NullSafeRight::Column,
     );
@@ -276,7 +280,7 @@ fn nullsafe_source_carrier_and_logical_metadata_are_checked_before_selected_null
 #[test]
 fn null_safe_equality_never_turns_successful_null_into_a_row_error() {
     let ty = FunctionValueType::new(DataType::Boolean, true);
-    let program = nullsafe_program(ty, NullSafeRight::Column);
+    let program = nullsafe_program(crate::catalogue::numeric(), ty, NullSafeRight::Column);
     let inputs = RecordBatch::try_new(
         program.input_schema().clone(),
         vec![

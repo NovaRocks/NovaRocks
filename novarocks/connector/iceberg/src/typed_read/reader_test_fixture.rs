@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-owned real file fixture for downstream scan-consumer tests.
+//! Connector-owned real file fixture for downstream scan-consumer tests.
 
 use std::fs::File;
 use std::num::NonZeroUsize;
@@ -175,7 +175,7 @@ pub(super) fn fixture_table_split(
     let table = IcebergTableHandle::try_new(IcebergTableHandleParams {
         schema_table_name: SchemaTableName::try_new("fixture", "dictionary_scan").unwrap(),
         snapshot_id: Some(11),
-        read_domain: Some(domain.clone()),
+        read_domain: Some(domain),
         table_schema_json: serde_json::to_string(schema).unwrap(),
         spec_id: Some(0),
         partition_spec_jsons: [(0, serde_json::to_string(&spec).unwrap())].into(),
@@ -191,7 +191,6 @@ pub(super) fn fixture_table_split(
     })
     .unwrap();
     let split = IcebergSplit::try_new(IcebergSplitParams {
-        read_domain: domain,
         path: path.to_str().unwrap().to_owned(),
         start: 0,
         length: file_size,

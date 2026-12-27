@@ -31,11 +31,9 @@ use std::fmt;
 use std::sync::Arc;
 
 use novarocks_connector_types::ConnectorWriteRecipeDraft;
-#[cfg(test)]
-use novarocks_physical_plan::FragmentPackageAdmission;
 use novarocks_physical_plan::{
-    FragmentId, FragmentPackage, FrozenFragmentPruning, PlanLimits, ProviderReadOccurrenceId,
-    WriteTargetOrdinal, extract_fragment_packages_input_derived,
+    ConnectorReadOccurrenceId, FragmentId, FragmentPackage, WriteTargetOrdinal,
+    map_fragment_packages_input_derived,
 };
 #[cfg(test)]
 use novarocks_plan_codec::physical_package_v2::PackageDecodeLimits;
@@ -51,31 +49,25 @@ use novarocks_query::preparation::CompletedPhysicalPlanCandidate;
 use novarocks_scalar_types::{CompileControlError, PureCompileControl};
 use prost::Message;
 
+use crate::query_execution::connector_read_facts::FrozenReadEncoding;
 use crate::query_execution::package_reads::author_frozen_reads;
-use crate::query_execution::provider_read_facts::FrozenReadEncoding;
 
 /// Host-owned configuration of the compiled package carrier.
 ///
-/// Structural ceilings and the immutable generated receiver model are supplied
+/// The immutable generated receiver model and its wire ceilings are supplied
 /// by the one startup composition.
 #[derive(Clone)]
 pub struct CompiledPackageCarrier {
-    plan_limits: PlanLimits,
-
     receiver_model: Arc<FragmentDecodeResourceModel>,
     receiver_limits: DecodeProjectionLimits,
 }
 
 impl CompiledPackageCarrier {
     pub fn new(
-        plan_limits: PlanLimits,
-
         receiver_model: Arc<FragmentDecodeResourceModel>,
         receiver_limits: DecodeProjectionLimits,
     ) -> Self {
         Self {
-            plan_limits,
-
             receiver_model,
             receiver_limits,
         }
@@ -91,24 +83,18 @@ impl CompiledPackageCarrier {
     }
 
     #[cfg(test)]
-    pub(crate) fn for_test(admission: FragmentPackageAdmission) -> Self {
+    pub(crate) fn for_test() -> Self {
         let control = novarocks_sql::compiler::SqlCompileControl::unbounded();
         Self::new(
-            admission.plan_limits,
             Arc::new(FragmentDecodeResourceModel::try_new(&control).expect("test package model")),
             PackageDecodeLimits::FROZEN.wire,
         )
-    }
-
-    pub const fn plan_limits(&self) -> PlanLimits {
-        self.plan_limits
     }
 }
 
 impl fmt::Debug for CompiledPackageCarrier {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("CompiledPackageCarrier")
-            .field("plan_limits", &self.plan_limits)
             .field("receiver_limits", &self.receiver_limits)
             .finish_non_exhaustive()
     }
@@ -117,13 +103,12 @@ impl fmt::Debug for CompiledPackageCarrier {
 #[derive(Debug)]
 pub(crate) enum PackageFreezeError {
     Control(CompileControlError),
-    Semantics(novarocks_sql::compiler::PackageSemanticsError),
     Extraction(String),
     Encode(PackageEncodeError),
     Receiver(ResourceModelError),
     /// A carrier fact the plan states inconsistently.
     Facts(String),
-    /// A frozen provider read the package cannot carry as frozen.
+    /// A frozen connector read the package cannot carry as frozen.
     Read(String),
     /// A frozen writer recipe the package cannot carry as frozen.
     Write(String),
@@ -132,12 +117,11 @@ impl fmt::Display for PackageFreezeError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Control(cause) => cause.fmt(f),
-            Self::Semantics(error) => error.fmt(f),
             Self::Extraction(detail) => write!(f, "fragment package extraction: {detail}"),
             Self::Encode(error) => error.fmt(f),
             Self::Receiver(error) => error.fmt(f),
             Self::Facts(detail) => write!(f, "package carrier facts: {detail}"),
-            Self::Read(detail) => write!(f, "frozen provider read: {detail}"),
+            Self::Read(detail) => write!(f, "frozen connector read: {detail}"),
             Self::Write(detail) => write!(f, "frozen writer recipe: {detail}"),
         }
     }
@@ -146,7 +130,6 @@ impl std::error::Error for PackageFreezeError {
     fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
         match self {
             Self::Control(cause) => Some(cause),
-            Self::Semantics(source) => Some(source),
             Self::Encode(source) => Some(source),
             Self::Receiver(source) => Some(source),
             _ => None,
@@ -158,7 +141,6 @@ impl novarocks_failure_types::FailureProjection for PackageFreezeError {
         use novarocks_failure_types::{FailureClass, FailureFact, FailureReason, domain};
         let code = match self {
             Self::Control(cause) => return cause.failure_fact(),
-            Self::Semantics(source) => return source.failure_fact(),
             Self::Encode(source) => return source.failure_fact(),
             Self::Receiver(source) => return source.failure_fact(),
             Self::Extraction(_) => 200,
@@ -212,63 +194,75 @@ pub(crate) fn is_receiver_refusal(error: &novarocks_plan_codec::PhysicalEncodeEr
 }
 
 /// Every fragment's v2 package bytes under the original plan limits. `encodings` are
-/// what the freeze of each of the plan's provider reads kept; `writes` is the
+/// what the freeze of each of the plan's connector reads kept; `writes` is the
 /// frozen recipe of exactly each target the plan writes.
 #[cfg(test)]
 pub(crate) fn freeze_fragment_packages(
     candidate: &CompletedPhysicalPlanCandidate,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    admission: &FragmentPackageAdmission,
-
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, Vec<u8>>, PackageFreezeError> {
-    let packages =
-        extract_checked_packages(candidate, encodings, writes, admission.plan_limits, control)?;
     let carrier = CompiledPackageCarrier::new(
-        admission.plan_limits,
         Arc::new(FragmentDecodeResourceModel::try_new(control)?),
         PackageDecodeLimits::FROZEN.wire,
     );
-    let mut output = BTreeMap::new();
-    for (id, package) in packages {
-        output.insert(id, encode_checked_package(&package, &carrier, control)?);
-    }
-    Ok(output)
+    map_checked_packages(candidate, encodings, writes, control, |package| {
+        encode_checked_package(&package, &carrier, control)
+    })
+    .map(|(packages, _)| packages)
 }
 
 /// Every fragment's checked v2 package, before encoding. The extraction law
 /// routes each writer's recipe by its target ordinal and refuses a missing or
 /// unused one.
+#[cfg(test)]
 pub(crate) fn extract_checked_packages(
     candidate: &CompletedPhysicalPlanCandidate,
-    encodings: &BTreeMap<ProviderReadOccurrenceId, FrozenReadEncoding>,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
     writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
-    plan_limits: PlanLimits,
     control: &dyn PureCompileControl,
 ) -> Result<BTreeMap<FragmentId, FragmentPackage>, PackageFreezeError> {
-    let plan = candidate.plan();
-    let scans = author_frozen_reads(plan, encodings, control)?;
-    let mut pruning = BTreeMap::new();
-    // This path has no pruning witness author. Empty tables grant no authority.
-    for &id in plan.fragments().keys() {
-        let table = FrozenFragmentPruning::try_new(id, vec![], control).map_err(|error| {
-            match novarocks_sql::compiler::PackageSemanticsError::from(error) {
-                novarocks_sql::compiler::PackageSemanticsError::Control(cause) => {
+    map_checked_packages(candidate, encodings, writes, control, Ok).map(|(packages, _)| packages)
+}
+
+struct PackageProjectionError<E>(E);
+
+impl<E: From<PackageFreezeError>> From<novarocks_physical_plan::FragmentPackageExtractionError>
+    for PackageProjectionError<E>
+{
+    fn from(error: novarocks_physical_plan::FragmentPackageExtractionError) -> Self {
+        Self(
+            match error {
+                novarocks_physical_plan::FragmentPackageExtractionError::Control(cause) => {
                     PackageFreezeError::Control(cause)
                 }
-                other => PackageFreezeError::Semantics(other),
+                other => PackageFreezeError::Extraction(format!("{other:?}")),
             }
-        })?;
-        pruning.insert(id, table);
+            .into(),
+        )
     }
-    extract_fragment_packages_input_derived(plan, &scans, writes, &pruning, plan_limits, control)
-        .map_err(|error| match error {
-            novarocks_physical_plan::FragmentPackageExtractionError::Control(cause) => {
-                PackageFreezeError::Control(cause)
-            }
-            other => PackageFreezeError::Extraction(format!("{other:?}")),
-        })
+}
+
+pub(crate) fn map_checked_packages<T, E: From<PackageFreezeError>>(
+    candidate: &CompletedPhysicalPlanCandidate,
+    encodings: &BTreeMap<ConnectorReadOccurrenceId, FrozenReadEncoding>,
+    writes: &BTreeMap<WriteTargetOrdinal, ConnectorWriteRecipeDraft>,
+    control: &dyn PureCompileControl,
+    mut project: impl FnMut(FragmentPackage) -> Result<T, E>,
+) -> Result<
+    (
+        BTreeMap<FragmentId, T>,
+        Vec<novarocks_physical_plan::RuntimeFilterBinding>,
+    ),
+    E,
+> {
+    let plan = candidate.plan();
+    let scans = author_frozen_reads(plan, encodings, control)?;
+    map_fragment_packages_input_derived(plan, &scans, writes, control, |package| {
+        project(package).map_err(PackageProjectionError)
+    })
+    .map_err(|error| error.0)
 }
 
 /// The exact wire bytes of one checked package.
@@ -350,7 +344,6 @@ fn reserve_freeze_buffer(len: usize) -> Result<Vec<u8>, PackageFreezeError> {
 mod error_projection_tests {
     use super::*;
     use novarocks_plan_codec::PhysicalEncodeError;
-    use novarocks_sql::compiler::PackageSemanticsError;
 
     #[test]
     fn whole_freeze_buffer_reservation_failure_is_typed_resource() {
@@ -421,29 +414,7 @@ mod error_projection_tests {
     }
 
     #[test]
-    fn package_freeze_preserves_only_typed_semantic_capability_refusals() {
-        use novarocks_failure_types::{FailureClass, FailureProjection};
-        for original in [
-            PackageSemanticsError::UnsupportedCapability("cast List<Int8> to List<Int64>".into()),
-            PackageSemanticsError::Effects("UnsupportedCast diagnostic".into()),
-        ] {
-            let expected = original.failure_fact();
-            let error = PhysicalEncodeError::from(PackageFreezeError::Semantics(original));
-            assert_eq!(error.failure_fact(), expected);
-            let PhysicalEncodeError::Source(source) = error else {
-                panic!("retain the actual freeze author")
-            };
-            let Some(PackageFreezeError::Semantics(original)) =
-                source.downcast_ref::<PackageFreezeError>()
-            else {
-                panic!("retain the nested SQL semantics author")
-            };
-            assert_eq!(original.failure_fact(), expected);
-            assert_eq!(
-                matches!(original, PackageSemanticsError::UnsupportedCapability(_)),
-                expected.class() == FailureClass::Unsupported
-            );
-        }
+    fn package_freeze_preserves_original_control_causes() {
         for cause in [
             CompileControlError::Cancelled,
             CompileControlError::DeadlineExceeded,
@@ -453,58 +424,6 @@ mod error_projection_tests {
                 PhysicalEncodeError::from(PackageFreezeError::Control(cause.clone())),
                 PhysicalEncodeError::Control(cause)
             );
-        }
-    }
-    #[test]
-    fn package_freeze_keeps_comparison_source_identity_fact_and_detail() {
-        use novarocks_failure_types::{FailureClass, FailureProjection, SharedFailureCause};
-        use novarocks_functions::ComparisonPrepareError;
-        use std::error::Error;
-        for (original, class) in [
-            (
-                ComparisonPrepareError::Unsupported,
-                FailureClass::Unsupported,
-            ),
-            (
-                ComparisonPrepareError::TypeMismatch,
-                FailureClass::Invariant,
-            ),
-        ] {
-            let source = SharedFailureCause::new(original.clone());
-            let expected = original.failure_fact();
-            let error = PhysicalEncodeError::from(PackageFreezeError::Semantics(
-                PackageSemanticsError::PrimitiveSource {
-                    source: source.clone(),
-                    cast: None,
-                },
-            ));
-            assert_eq!(error.failure_fact(), expected);
-            let PhysicalEncodeError::Source(outer) = &error else {
-                panic!("freeze must retain its actual author");
-            };
-            let freeze = outer.downcast_ref::<PackageFreezeError>().unwrap();
-            let PackageFreezeError::Semantics(PackageSemanticsError::PrimitiveSource {
-                source: actual,
-                cast: None,
-            }) = freeze
-            else {
-                panic!("comparison source identity was not retained");
-            };
-            assert_eq!(actual, &source);
-            assert_eq!(actual.detail(), source.detail());
-            assert_eq!(
-                actual.downcast_ref::<ComparisonPrepareError>(),
-                Some(&original)
-            );
-            assert_eq!(
-                actual
-                    .source()
-                    .unwrap()
-                    .downcast_ref::<ComparisonPrepareError>(),
-                Some(&original)
-            );
-            assert_eq!(error.to_string(), source.detail());
-            assert_eq!(error.failure_fact().class(), class);
         }
     }
 }

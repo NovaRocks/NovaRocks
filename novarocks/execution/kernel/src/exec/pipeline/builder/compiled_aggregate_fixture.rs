@@ -34,7 +34,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use novarocks_cluster_types::UniqueId;
-use novarocks_connector_api::PureProviderProgramCatalog;
+use novarocks_connector_api::PureConnectorProgramCatalog;
 use novarocks_expression_types::{BoundFunction, ExprKind, PhysicalCallRequest, RootScope};
 use novarocks_functions::{
     AggregateKernelPhase, AggregatePreparationOptions, CallEffectInput,
@@ -43,19 +43,19 @@ use novarocks_functions::{
     PureCallPreparation, PureEngineFunctionCatalog, PureKernelAbi, ScopedRelationalEffects,
 };
 use novarocks_local_compiler::{
-    LocalCompileOptions, compile_fragment, validate_fragment_providers,
+    LocalCompileOptions, compile_fragment, validate_fragment_connectors,
 };
 use novarocks_local_program::{KernelAbiVersion, LocalProgram};
 use novarocks_physical_plan::{
     AggregateBinding, AggregateCall, AggregateCallId, AggregateGrouping, AggregatePhase,
     Distribution, Edge, EdgeDestination, EdgeId, EdgeKind, EdgePartitioning, EdgeSource, Fragment,
     FragmentId, FragmentPackage, FragmentPackageAdmission, FragmentSink, FrozenCallError,
-    FrozenFragmentCalls, FrozenFragmentPruning, FrozenPhysicalCall, FunctionArgumentType,
-    HashDefinition, HashPartitionScheme, NodeId, NodeKind, OutputPort, PartitionCountDomain,
+    FrozenFragmentCalls, FrozenPhysicalCall, FunctionArgumentType, HashDefinition,
+    HashPartitionScheme, NodeId, NodeKind, OutputPort, PartitionCountDomain,
     PartitionCountParameter, PartitionCountParameterId, PartitionSpaceId, PhysicalCallBinding,
     PhysicalCallSite, PhysicalNode, PhysicalPlan, PhysicalProperties, PipelineDopDomain,
-    PlanLimits, PropertyProofProjectionLimits, RowMultiplicity, StaticFunctionArgument, ValueId,
-    ValueOrigin, extract_fragment_packages,
+    PropertyProofProjectionLimits, RowMultiplicity, StaticFunctionArgument, ValueId, ValueOrigin,
+    extract_fragment_packages,
 };
 use novarocks_scalar_types::{
     CallProofScope, CompileCheckpoints, CompilePhase, DecimalOverflowPolicy, EvaluationDemand,
@@ -65,7 +65,6 @@ use novarocks_scalar_types::{
 
 use super::family_fixture::{FixtureControl, constant_policy};
 use crate::exec::chunk::Chunk;
-use crate::exec::fragment::program::FragmentNodeId;
 use crate::exec::operators::{ResultSinkBuffer, ResultSinkFactory};
 use crate::exec::pipeline::binding::{ExchangeBindings, ScanBindings};
 use crate::exec::pipeline::executor::prepare_compiled_program_pipeline_execution_with_profiler;
@@ -73,13 +72,8 @@ use crate::exec::pipeline::operator_factory::OperatorFactory;
 use crate::runtime::endpoint::{RuntimeEndpoint, TaskDestination};
 use crate::runtime::exchange::online_unit;
 use crate::runtime::runtime_state::RuntimeState;
-use crate::runtime::task::exchange::{
-    CompiledExchangeReceivers, materialize_compiled_exchange_receivers,
-};
-use crate::runtime::task::instance::{
-    ExchangeInputAssignment, ExchangeInputAssignments, TaskSinkAssignment,
-};
-use crate::runtime::task::io::{ExchangeFrameTransmitter, ExchangeReceiverPort, NoopTaskEventSink};
+use crate::runtime::task::instance::TaskSinkAssignment;
+use crate::runtime::task::io::{ExchangeFrameTransmitter, NoopTaskEventSink};
 use crate::runtime::task::sink::materialize_compiled_sink;
 
 /// The frozen decimal policy every fixture call authors explicitly.
@@ -88,7 +82,7 @@ pub(crate) const POLICY: DecimalOverflowPolicy = DecimalOverflowPolicy::ReportEr
 /// Direct operator fixtures install the same original tracker/control host as
 /// pipeline preparation; the representation profile has one production owner.
 pub(crate) fn runtime_construction_factory(
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
     error: Arc<crate::runtime::runtime_state::RuntimeErrorState>,
 ) -> Arc<dyn crate::exec::pipeline::operator::InputConstructionFactory> {
     crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
@@ -102,7 +96,7 @@ pub(crate) fn runtime_construction_factory(
 /// A sealed subset of the real builtin catalogue holding exactly the named
 /// aggregate owners with their installed ABIs.
 pub(crate) fn aggregate_catalog(owners: &[(&str, PureKernelAbi)]) -> PureEngineFunctionCatalog {
-    let actual = novarocks_builtin_functions::build_builtin_engine_function_catalog().unwrap();
+    let actual = crate::test_catalogue::metadata(&[&crate::test_catalogue::AggregateFunctions]);
     let mut builder = EngineFunctionCatalogBuilder::new();
     for (name, _) in owners {
         builder
@@ -163,7 +157,6 @@ pub(crate) struct Bound {
     pub function_id: FunctionId,
     pub selected: FunctionBindingSelection,
     pub semantics: novarocks_functions::FunctionSemantics,
-    pub arguments: Vec<FunctionValueType>,
     pub state_interpretation: Option<Arc<novarocks_scalar_types::AggregateStateInterpretation>>,
 }
 
@@ -210,7 +203,7 @@ impl Bound {
         AggregateBinding {
             function,
             phase,
-            logical_argument_count: u32::try_from(self.arguments.len()).unwrap(),
+            logical_argument_count: u32::try_from(self.selected.argument_types.len()).unwrap(),
             merge_state: self.selected.aggregate.as_ref().map(|aggregate| {
                 novarocks_physical_plan::AggregateMergeBinding {
                     state_interpretation: self.state_interpretation.as_deref().cloned(),
@@ -228,13 +221,23 @@ pub(crate) fn bind(
     name: &str,
     arguments: &[FunctionValueType],
 ) -> Bound {
-    let request = arguments
+    let mut request = arguments
         .iter()
         .map(|value_type| FunctionArgument::Value {
             value_type: value_type.clone(),
             constant: None,
         })
         .collect::<Vec<_>>();
+    if name == "reduce_agg" {
+        for _ in 0..2 {
+            request.push(FunctionArgument::Lambda {
+                parameter_types: novarocks_scalar_types::FunctionParameterTypes::from_pure_boxed(
+                    arguments.to_vec().into_boxed_slice(),
+                ),
+                result_type: arguments[0].clone(),
+            });
+        }
+    }
     let request = FunctionBindingRequest {
         arguments: &request,
         logical_argument_count: request.len(),
@@ -242,11 +245,7 @@ pub(crate) fn bind(
     };
     let metadata = catalog.metadata();
     let bound = if name == "multi_distinct_count" {
-        metadata.resolve_distinct_aggregate(
-            novarocks_functions::aggregate_types::DistinctAggregate::Count,
-            request,
-            &FixtureControl,
-        )
+        metadata.resolve_distinct_aggregate("count", request, &FixtureControl)
     } else {
         metadata.resolve_bound_trusted(name, FunctionKind::Aggregate, request, &FixtureControl)
     }
@@ -255,7 +254,6 @@ pub(crate) fn bind(
         function_id: bound.function_id,
         selected: bound.selected,
         semantics: bound.semantics,
-        arguments: arguments.to_vec(),
         state_interpretation: None,
     }
 }
@@ -263,9 +261,9 @@ pub(crate) fn bind(
 pub(crate) fn kernel_phase(phase: AggregatePhase) -> AggregateKernelPhase {
     match phase {
         AggregatePhase::Single => AggregateKernelPhase::Single,
-        AggregatePhase::Partial { .. } => AggregateKernelPhase::Partial,
-        AggregatePhase::Intermediate { .. } => AggregateKernelPhase::Intermediate,
-        AggregatePhase::Final { .. } => AggregateKernelPhase::Final,
+        AggregatePhase::Partial => AggregateKernelPhase::Partial,
+        AggregatePhase::Intermediate => AggregateKernelPhase::Intermediate,
+        AggregatePhase::Final => AggregateKernelPhase::Final,
     }
 }
 
@@ -323,7 +321,7 @@ pub(crate) fn add_aggregate(
     let mut columns = groups.to_vec();
     let mut physical_calls = Vec::new();
     for call in calls {
-        let arguments = call
+        let mut arguments = call
             .arguments
             .iter()
             .map(|value| {
@@ -340,6 +338,47 @@ pub(crate) fn add_aggregate(
                     .unwrap()
             })
             .collect::<Vec<_>>();
+        for (index, argument) in call.bound.selected.argument_types.iter().enumerate() {
+            let FunctionArgumentType::Lambda {
+                parameter_types,
+                result_type,
+            } = argument
+            else {
+                continue;
+            };
+            // The update returns v, the merge keeps a. Both bodies are
+            // evaluated through their own lexical parameter addresses.
+            let unit = builder.unit(node).unwrap();
+            let lambda = unit.reserve().unwrap();
+            let body = unit
+                .add(
+                    Some(lambda),
+                    result_type.clone(),
+                    ExprKind::LambdaParameter {
+                        lambda,
+                        ordinal: u32::from(index == 2),
+                    },
+                )
+                .unwrap();
+            unit.insert(
+                lambda,
+                None,
+                result_type.clone(),
+                ExprKind::Lambda {
+                    parameter_types: parameter_types.to_vec().into_boxed_slice(),
+                    body,
+                },
+            )
+            .unwrap();
+            arguments.push(
+                unit.root(
+                    lambda,
+                    EvaluationDemand::Value,
+                    RootScope::AggregateCallback(index as u32),
+                )
+                .unwrap(),
+            );
+        }
         let origin = if call.phase.produces_final_result() {
             ValueOrigin::AggregateResult { call: call.id }
         } else {
@@ -520,7 +559,6 @@ pub(crate) fn finish(
             root,
             sink,
             dop(max_dop),
-            PlanLimits::FROZEN,
             &FixtureControl,
             novarocks_physical_plan::StagePlacementPolicy::Singleton,
         )
@@ -549,8 +587,14 @@ pub(crate) fn finish(
                         value_type: value_type.clone(),
                         constant: None,
                     },
-                    FunctionArgumentType::Lambda { .. }
-                    | FunctionArgumentType::CandidateGroup { .. } => {
+                    FunctionArgumentType::Lambda {
+                        parameter_types,
+                        result_type,
+                    } => StaticFunctionArgument::Lambda {
+                        parameter_types: parameter_types.clone(),
+                        result_type: result_type.clone(),
+                    },
+                    FunctionArgumentType::CandidateGroup { .. } => {
                         panic!("aggregate value channel")
                     }
                 })
@@ -648,8 +692,14 @@ fn freeze(
                     value_type: value_type.clone(),
                     constant: None,
                 },
-                FunctionArgumentType::Lambda { .. }
-                | FunctionArgumentType::CandidateGroup { .. } => panic!("aggregate value channel"),
+                FunctionArgumentType::Lambda {
+                    parameter_types,
+                    result_type,
+                } => FunctionArgument::Lambda {
+                    parameter_types: parameter_types.clone(),
+                    result_type: result_type.clone(),
+                },
+                FunctionArgumentType::CandidateGroup { .. } => panic!("aggregate value channel"),
             })
             .collect::<Vec<_>>();
         let unit = fragment.unit(node);
@@ -747,7 +797,6 @@ fn freeze(
 // Explicit small-fixture admission; these are test inputs, not defaults.
 fn admission() -> FragmentPackageAdmission {
     FragmentPackageAdmission {
-        plan_limits: PlanLimits::FROZEN,
         source_retained_bytes: 64 * 1024 * 1024,
         property_projection_limits: PropertyProofProjectionLimits {
             max_request_bytes: 16 * 1024 * 1024,
@@ -762,38 +811,21 @@ pub(crate) fn packages(plan: &PhysicalPlan) -> BTreeMap<FragmentId, FragmentPack
     packages_with_reads(plan, &BTreeMap::new())
 }
 
-/// The same aggregate root/call author with explicitly frozen provider reads.
+/// The same aggregate root/call author with explicitly frozen connector reads.
 pub(crate) fn packages_with_reads(
     plan: &PhysicalPlan,
     reads: &BTreeMap<
-        novarocks_physical_plan::ProviderReadOccurrenceId,
+        novarocks_physical_plan::ConnectorReadOccurrenceId,
         novarocks_connector_types::FrozenConnectorRead,
     >,
 ) -> BTreeMap<FragmentId, FragmentPackage> {
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|id| {
-            (
-                *id,
-                FrozenFragmentPruning::try_new(*id, vec![], &FixtureControl).unwrap(),
-            )
-        })
-        .collect::<BTreeMap<_, _>>();
     let admissions = plan
         .fragments()
         .keys()
         .map(|id| (*id, admission()))
         .collect::<BTreeMap<_, _>>();
-    extract_fragment_packages(
-        plan,
-        reads,
-        &BTreeMap::new(),
-        &pruning,
-        &admissions,
-        &FixtureControl,
-    )
-    .unwrap_or_else(|error| panic!("aggregate packages extract: {error:?}"))
+    extract_fragment_packages(plan, reads, &BTreeMap::new(), &admissions, &FixtureControl)
+        .unwrap_or_else(|error| panic!("aggregate packages extract: {error:?}"))
 }
 
 pub(crate) fn try_compile(
@@ -802,20 +834,20 @@ pub(crate) fn try_compile(
     pipeline_dop: usize,
     result: bool,
 ) -> Result<Arc<LocalProgram>, String> {
-    let providers =
-        PureProviderProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
+    let connectors =
+        PureConnectorProgramCatalog::<std::io::Error>::try_new(&[], vec![], &FixtureControl)
             .unwrap();
-    try_compile_with_providers(package, catalog, pipeline_dop, result, &providers)
+    try_compile_with_connectors(package, catalog, pipeline_dop, result, &connectors)
 }
 
-fn try_compile_with_providers<E: std::error::Error + 'static>(
+fn try_compile_with_connectors<E: std::error::Error + 'static>(
     package: FragmentPackage,
     catalog: &PureEngineFunctionCatalog,
     pipeline_dop: usize,
     result: bool,
-    providers: &PureProviderProgramCatalog<E>,
+    connectors: &PureConnectorProgramCatalog<E>,
 ) -> Result<Arc<LocalProgram>, String> {
-    let validated = validate_fragment_providers(Arc::new(package), providers, &FixtureControl)
+    let validated = validate_fragment_connectors(Arc::new(package), connectors, &FixtureControl)
         .map_err(|error| error.to_string())?;
     let options = LocalCompileOptions {
         pipeline_dop: NonZeroUsize::new(pipeline_dop).unwrap(),
@@ -840,15 +872,15 @@ pub(crate) fn compile(
 }
 
 /// Preserve the original compile/options author while admitting the fixture's
-/// actual frozen Scan through its existing pure provider catalogue.
-pub(crate) fn compile_with_providers<E: std::error::Error + 'static>(
+/// actual frozen Scan through its existing pure connector catalogue.
+pub(crate) fn compile_with_connectors<E: std::error::Error + 'static>(
     package: FragmentPackage,
     catalog: &PureEngineFunctionCatalog,
     pipeline_dop: usize,
     result: bool,
-    providers: &PureProviderProgramCatalog<E>,
+    connectors: &PureConnectorProgramCatalog<E>,
 ) -> Arc<LocalProgram> {
-    try_compile_with_providers(package, catalog, pipeline_dop, result, providers)
+    try_compile_with_connectors(package, catalog, pipeline_dop, result, connectors)
         .unwrap_or_else(|error| panic!("aggregate scan fragment compiles: {error}"))
 }
 
@@ -906,11 +938,20 @@ impl PreparedUnitRecording {
     }
 }
 
-/// Delivers every encoded frame to the receiver port and counts the rows sent.
+/// Delivers every encoded frame to the receive endpoint and counts the rows sent.
 pub(crate) struct LoopbackTransmitter {
     unit: Arc<crate::runtime::task::io::exchange::test_support::UnitLoopback>,
-    rows: Mutex<BTreeMap<(UniqueId, UniqueId), usize>>,
-    recordings: Mutex<BTreeMap<(UniqueId, i32), Arc<PreparedUnitRecording>>>,
+    rows: Mutex<
+        BTreeMap<
+            (
+                novarocks_execution_types::TaskIdentity,
+                novarocks_execution_types::TaskIdentity,
+            ),
+            usize,
+        >,
+    >,
+    recordings:
+        Mutex<BTreeMap<(novarocks_execution_types::TaskIdentity, i32), Arc<PreparedUnitRecording>>>,
 }
 
 impl LoopbackTransmitter {
@@ -924,7 +965,11 @@ impl LoopbackTransmitter {
         })
     }
     /// Rows `sender` sent to `destination`.
-    pub(crate) fn rows(&self, sender: UniqueId, destination: UniqueId) -> usize {
+    pub(crate) fn rows(
+        &self,
+        sender: novarocks_execution_types::TaskIdentity,
+        destination: novarocks_execution_types::TaskIdentity,
+    ) -> usize {
         self.rows
             .lock()
             .unwrap()
@@ -952,12 +997,12 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
     fn deliver_unit(
         &self,
         frame: crate::runtime::task::io::exchange_unit::ExchangeUnitFrame,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDeliveryCallback,
     ) {
         let key = (
-            frame.receiver.stream.source().task_key(),
+            frame.receiver.stream.source().task(),
             frame.receiver.stream.destination_node().get(),
         );
         let recording = self
@@ -979,8 +1024,8 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
             .lock()
             .unwrap()
             .entry((
-                frame.receiver.stream.source().task_key(),
-                frame.receiver.stream.destination_task_key(),
+                frame.receiver.stream.source().task(),
+                frame.receiver.stream.destination(),
             ))
             .or_default() += carried;
         self.unit.deliver_unit(frame, stop, activity, done);
@@ -989,7 +1034,7 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
         &self,
         destination: RuntimeEndpoint,
         entries: Vec<crate::runtime::task::io::exchange_unit::ExchangeDemandEntry>,
-        stop: tokio_util::sync::CancellationToken,
+        stop: novarocks_resource_api::stop::StopToken,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
         done: crate::runtime::task::io::exchange_unit::ExchangeDemandCallback,
     ) {
@@ -1001,18 +1046,18 @@ impl ExchangeFrameTransmitter for LoopbackTransmitter {
         destination: RuntimeEndpoint,
         stream: novarocks_execution_types::ExchangeStreamIdentity,
         wake: crate::runtime::task::io::exchange_unit::ExchangeGrantWake,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
+    ) -> Result<
+        crate::runtime::task::io::exchange_unit::ExchangeGrantRegistration,
+        novarocks_failure_types::FailureFact,
+    > {
         self.unit.watch_unit_facts(destination, stream, wake)
-    }
-    fn forget_unit_facts(&self, stream: novarocks_execution_types::ExchangeStreamIdentity) {
-        self.unit.forget_unit_facts(stream)
     }
     fn schedule_unit_retry(
         &self,
         delay: Duration,
         activity: crate::runtime::task::io::exchange_unit::ExchangeCallActivity,
-        task: Box<dyn FnOnce() + Send + 'static>,
-    ) -> Result<(), novarocks_failure_types::FailureFact> {
+        task: crate::runtime::task::io::exchange_unit::ExchangeRetryCallback,
+    ) {
         self.unit.schedule_unit_retry(delay, activity, task)
     }
 }
@@ -1023,10 +1068,6 @@ fn runtime_state() -> Arc<RuntimeState> {
         None,
         None,
         None,
-        None,
-        Some(crate::runtime::mem_tracker::MemTracker::new_root(
-            "compiled aggregate fixture",
-        )),
         Some(crate::runtime::execution_runtime::test_execution_runtime()),
     ))
 }
@@ -1069,27 +1110,25 @@ pub(crate) fn try_run_in_fixture(
     )
 }
 
-/// The same original local execution lane with an explicit declared query
-/// tracker. This is test input wiring, not a new source, control or executor.
+/// Observe the actual construction and release of this instance’s output.
 pub(crate) fn try_run_with_tracker(
     fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     program: &Arc<LocalProgram>,
     sink: Box<dyn OperatorFactory>,
     bindings: ExchangeBindings,
     instance: UniqueId,
-    tracker: Arc<crate::runtime::mem_tracker::MemTracker>,
+    tracker: Arc<crate::runtime::layout_probe::LayoutProbe>,
 ) -> Result<(), String> {
     let original = fixture.state(instance);
-    let state = Arc::new(RuntimeState::new(
+    let mut state = Arc::new(RuntimeState::new(
         None,
         None,
         None,
         Some(instance),
-        None,
-        Some(tracker),
         Some(fixture.runtime.clone()),
         original.error_state().clone(),
     ));
+    Arc::get_mut(&mut state).unwrap().construction_probe = Some(tracker);
     try_run_in(
         program,
         sink,
@@ -1155,57 +1194,24 @@ fn try_run_in(
     Ok(())
 }
 
-/// The single receiver of `program`, registered for `instance` with
-/// `senders` expected senders.
+/// The single receiver of `program` for `instance`, reachable by its senders.
 pub(crate) fn register(
     fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     program: &LocalProgram,
     instance: UniqueId,
     sources: &[UniqueId],
-    port: &Arc<dyn ExchangeReceiverPort>,
 ) -> ExchangeBindings {
-    let (_, input) = program
-        .exchange_inputs()
-        .iter()
-        .next()
-        .expect("one compiled exchange input");
-    let receiver = FragmentNodeId::new(i32::try_from(input.receiver_node).unwrap());
-    let CompiledExchangeReceivers {
-        registrations,
-        bindings,
-    } = materialize_compiled_exchange_receivers(
-        program,
-        instance,
-        &ExchangeInputAssignments::new(BTreeMap::from([(
-            receiver,
-            ExchangeInputAssignment::new(NonZeroUsize::new(sources.len()).unwrap()),
-        )])),
-        Arc::clone(port),
-        Some(&fixture.creation(instance)),
-    )
-    .expect("compiled receivers");
-    for registration in registrations {
-        let key = registration.key;
-        port.register(registration).expect("register receiver");
-        fixture.bind(key, sources);
-    }
-    bindings
+    assert_eq!(program.exchange_inputs().len(), 1);
+    fixture.receivers(program, instance, |_| sources.to_vec())
 }
 
 pub(crate) fn destination(
+    fixture: &crate::runtime::task::io::exchange::test_support::Fixture,
     instance: UniqueId,
-    sender: UniqueId,
     ordinal: u32,
     count: u32,
 ) -> TaskDestination {
-    TaskDestination::new(
-        instance,
-        RuntimeEndpoint::new("127.0.0.1", 9030).expect("endpoint"),
-        sender,
-        ordinal,
-        count,
-    )
-    .expect("destination")
+    fixture.destination(instance, ordinal, count)
 }
 
 pub(crate) fn stream_sink(
@@ -1221,17 +1227,14 @@ pub(crate) fn stream_sink(
             .recordings
             .lock()
             .unwrap()
-            .insert((instance, node), Arc::new(recording))
+            .insert((fixture.task(instance), node), Arc::new(recording))
             .is_none(),
         "each source branch has one original recording declaration"
     );
     fixture
         .sink(
             program,
-            &TaskSinkAssignment::StreamDestinations {
-                destinations,
-                sender_id: None,
-            },
+            &TaskSinkAssignment::StreamDestinations { destinations },
             instance,
             Arc::clone(transmitter) as Arc<dyn ExchangeFrameTransmitter>,
             None,

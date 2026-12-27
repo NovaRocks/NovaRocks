@@ -691,12 +691,7 @@ pub fn theta_output_resource_facts(
         .map_err(|_| KernelFailure::ResourceExhausted)?;
     Layout::array::<u8>(THETA_EMISSION_LIBRARY_REQUEST_BYTES)
         .map_err(|_| KernelFailure::ResourceExhausted)?;
-    // ArcInner has its two counters followed by the concrete Array body.
-    // This is the original Arc allocation request geometry, not an arena grant.
-    let (array_owner, _) = Layout::new::<[usize; 2]>()
-        .extend(Layout::new::<BinaryArray>())
-        .map_err(|_| KernelFailure::ResourceExhausted)?;
-    let array_owner = array_owner.pad_to_align().size();
+    let array_owner = std::mem::size_of::<BinaryArray>();
     let combined = refs
         .checked_add(offset_bytes)
         .and_then(|n| n.checked_add(payload))

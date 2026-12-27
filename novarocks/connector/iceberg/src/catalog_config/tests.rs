@@ -107,6 +107,50 @@ fn catalog_writer_defaults_and_byte_sizes_materialize() {
 }
 
 #[test]
+fn manifest_read_concurrency_accepts_counts_and_core_multiples() {
+    let base = [
+        ("iceberg.catalog.type".to_owned(), "rest".to_owned()),
+        ("uri".to_owned(), "http://rest:8181".to_owned()),
+    ];
+    let cores = available_cores();
+    let defaults = parse_catalog_configuration("reads", &base).unwrap();
+    assert_eq!(defaults.manifest_reads.planning, cores * 2);
+    assert_eq!(defaults.manifest_reads.split_manager, (cores * 2).min(32));
+
+    let parse = |property: &str, value: &str| {
+        let mut properties = base.to_vec();
+        properties.push((property.to_owned(), value.to_owned()));
+        parse_catalog_configuration("reads", &properties).map(|config| config.manifest_reads)
+    };
+    assert_eq!(parse(PLANNING_THREADS, "0").unwrap().planning, 0);
+    assert_eq!(parse(PLANNING_THREADS, "3C").unwrap().planning, cores * 3);
+    let scans = parse(SPLIT_MANAGER_THREADS, "64").unwrap();
+    assert_eq!(scans.split_manager, 64);
+    assert_eq!(scans.planning, cores * 2);
+
+    // Trino trims the multiplier but not a plain count.
+    for (value, expected) in [
+        ("0", Some(0)),
+        ("2147483647", Some(2_147_483_647)),
+        (" 2 C", Some(16)),
+        ("0C", None),
+        ("-1", None),
+        ("-1C", None),
+        ("2c", None),
+        (" 2", None),
+        ("1.5C", None),
+        ("2147483648", None),
+        ("268435456C", None),
+        ("", None),
+    ] {
+        assert_eq!(parse_thread_count_for(value, 8), expected, "{value:?}");
+    }
+    for property in [PLANNING_THREADS, SPLIT_MANAGER_THREADS] {
+        assert!(parse(property, "many").unwrap_err().contains(property));
+    }
+}
+
+#[test]
 fn file_size_follows_table_override_then_catalog_and_validates_metadata() {
     let config = IcebergCatalogWriteConfig {
         max_partitions_per_writer: 17,
@@ -457,9 +501,9 @@ fn server_routing_headers_reject_illegal_names() {
 
 #[test]
 fn rest_definition_properties_are_admissible_catalog_properties() {
-    // The provider rule is the only gate for these names: the SPI admits
+    // The connector rule is the only gate for these names: the SPI admits
     // every one of them as a non-secret durable property, including the
-    // authentication headers the provider must then refuse.
+    // authentication headers the connector must then refuse.
     for key in [
         REST_SERVER_ROUTING_HEADERS_PROPERTY,
         "header.x-tenant",
@@ -689,7 +733,37 @@ fn requires_an_explicit_supported_catalog_type_before_io() {
         }
         let error = parse_catalog_configuration("unsupported", &properties).unwrap_err();
         assert!(error.contains("iceberg.catalog.type=rest or hive"));
-        assert!(error.contains("docs/guides/deployment/catalogs.md"));
+        assert!(error.contains("docs/guides/zh/user-guide/configuration/catalogs.md"));
         assert!(!warehouse.exists());
+    }
+}
+
+#[test]
+fn static_access_control_modes_do_not_expand_dynamic_catalog_admission() {
+    use novarocks_access_control_rules::ConnectorPolicy;
+    use novarocks_connector_api::connector::{
+        DevMemoryCatalogDefinitionError, canonical_dev_memory_catalog_properties,
+    };
+    use novarocks_connector_types::ConnectorName;
+    assert!(matches!(
+        declarations::access_control(|_| None),
+        Ok(ConnectorPolicy::AllowAll)
+    ));
+    assert!(matches!(
+        declarations::access_control(|key| (key == "iceberg.security").then_some("read-only")),
+        Ok(ConnectorPolicy::ReadOnly)
+    ));
+    assert!(declarations::access_control(|_| Some("SYSTEM")).is_err());
+    assert!(
+        declarations::access_control(|key| (key == "iceberg.security").then_some("FILE")).is_err()
+    );
+    let connector = ConnectorName::parse("iceberg").unwrap();
+    for key in
+        std::iter::once("iceberg.security").chain(declarations::FILE_SECURITY_KEYS.iter().copied())
+    {
+        assert_eq!(
+            canonical_dev_memory_catalog_properties(&connector, [(key, "file")]),
+            Err(DevMemoryCatalogDefinitionError::UnadmittedProperty)
+        );
     }
 }

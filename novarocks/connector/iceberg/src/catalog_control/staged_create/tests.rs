@@ -23,17 +23,14 @@ use crate::catalog_control::IcebergCatalogControlState;
 use crate::resources::IcebergMetadataResources;
 use novarocks_connector_types::CreatePolicy;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorMutationOperationId,
-    ConnectorProviderId, ConnectorTableIdentity, ConnectorTableObjectId,
-    MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorMutationOperationId, ConnectorName,
+    ConnectorTableIdentity, ConnectorTableObjectId,
 };
 
 fn context() -> ConnectorRequestContext {
     ConnectorRequestContext::try_new(
         Instant::now() + std::time::Duration::from_secs(60),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .expect("valid request context")
@@ -82,16 +79,16 @@ fn runtime_for_catalog(properties: &[(String, String)]) -> IcebergMetadataContex
 }
 
 fn adapter_for(runtime: Arc<IcebergMetadataContext>) -> IcebergStagedCreateAdapter {
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-        instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").expect("connector"),
+        catalog_name: CatalogName::parse("ice").expect("instance"),
     };
-    let provider = Arc::new(IcebergMetadata::new(
+    let connector = Arc::new(IcebergMetadata::new(
         descriptor.clone(),
-        novarocks_connector_types::testkit::provider_binding_epoch(),
+        novarocks_connector_types::testkit::local_connector_binding_epoch(),
         Arc::clone(&runtime),
     ));
-    IcebergStagedCreateAdapter::try_new(provider).expect("staged-create adapter")
+    IcebergStagedCreateAdapter::try_new(connector).expect("staged-create adapter")
 }
 
 fn unsupported_staged_adapter() -> (
@@ -106,13 +103,13 @@ fn unsupported_staged_adapter() -> (
 pub(super) fn stage_publication_for_test(
     operation_id: ConnectorStagedCreateOperationId,
 ) -> StagePublication {
-    let descriptor = ConnectorInstanceDescriptor {
-        provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-        instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+    let descriptor = CatalogConnectorBinding {
+        connector_name: ConnectorName::parse("iceberg").unwrap(),
+        catalog_name: CatalogName::parse("ice").unwrap(),
     };
-    let incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
-    let owner = ConnectorProviderBindingKey {
-        instance_id: descriptor.instance_id.clone(),
+    let incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
+    let owner = LocalConnectorBindingKey {
+        catalog_name: descriptor.catalog_name.clone(),
         incarnation,
     };
     StagePublication {
@@ -213,7 +210,7 @@ fn document_managed_create_freezes_actual_iceberg_field_ids_in_request_order() {
         prepared_document_field_bindings(prepared.staged.table.metadata(), &context()).unwrap();
     assert_eq!(fields.len(), 1);
     assert_eq!(fields[0].request_ordinal(), 0);
-    assert_eq!(fields[0].provider_field_id().as_ref(), 1_i32.to_be_bytes());
+    assert_eq!(fields[0].connector_field_id().as_ref(), 1_i32.to_be_bytes());
 }
 
 fn publication_table_with_properties(
@@ -325,20 +322,20 @@ fn applied_publication_requires_every_exact_keyed_property_and_configuration_slo
 fn document_managed_target_cannot_publish_without_application_documents() {
     let runtime = rest_runtime();
     let prepared = prepared_operation(&runtime);
-    let owner = ConnectorProviderBindingKey {
-        instance_id: ConnectorInstanceId::parse("ice").unwrap(),
-        incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+    let owner = LocalConnectorBindingKey {
+        catalog_name: CatalogName::parse("ice").unwrap(),
+        incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(),
     };
     let operation_id = novarocks_connector_types::testkit::connector_mutation_operation_id();
     let target = ConnectorPreparedCreateDocumentTarget::try_new(
         owner.clone(),
         CatalogHandle::new(
-            owner.instance_id.clone(),
+            owner.catalog_name.clone(),
             CatalogVersion::from_bytes([3; 32]),
         ),
         operation_id,
         ConnectorTableIdentity {
-            instance_id: owner.instance_id.clone(),
+            catalog_name: owner.catalog_name.clone(),
             namespace: Arc::from("db"),
             table: Arc::from("t"),
         },
@@ -732,7 +729,7 @@ pub(super) fn stage_http_request(
                 .unwrap(),
             operation_id,
             ConnectorTableIdentity {
-                instance_id: adapter.descriptor.instance_id.clone(),
+                catalog_name: adapter.descriptor.catalog_name.clone(),
                 namespace: Arc::from("db"),
                 table: Arc::from("t"),
             },
@@ -932,7 +929,7 @@ fn stage_protocol_rejection_and_unknown_keep_distinct_frontiers_without_replay()
 #[test]
 fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post() {
     use crate::rest_protocol::test_server::{Reply, Script, TestServer};
-    use novarocks_connector_api::connector::ConnectorStopOwner;
+    use novarocks_resource_api::stop::StopSource;
     for blocked in ["config", "namespace"] {
         for cancel in [false, true] {
             let blocked_path = if blocked == "config" {
@@ -949,7 +946,7 @@ fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post()
             };
             let server = Arc::new(TestServer::start(script));
             let (_executor, adapter) = stage_http_adapter(&server);
-            let stop = ConnectorStopOwner::new();
+            let stop = StopSource::new();
             let context = ConnectorRequestContext::try_new(
                 Instant::now()
                     + if cancel {
@@ -958,8 +955,6 @@ fn stage_preparation_waits_obey_the_original_deadline_and_stop_before_any_post()
                         std::time::Duration::from_millis(50)
                     },
                 stop.view(),
-                MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-                MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
                 novarocks_connector_types::testkit::statement_operation_identity(),
             )
             .unwrap();
@@ -1093,17 +1088,19 @@ fn ordinary_ctas_lease(
 
     let descriptor = adapter.descriptor.clone();
     let incarnation = adapter.owner().incarnation;
-    let provider = Arc::clone(&adapter.provider);
-    let distribution = Arc::new(crate::provider_binding::IcebergInstanceDistribution::new(
-        descriptor.clone(),
-        incarnation,
-    ));
+    let connector = Arc::clone(&adapter.connector);
+    let distribution = Arc::new(
+        crate::local_connector_binding::IcebergInstanceDistribution::new(
+            descriptor.clone(),
+            incarnation,
+        ),
+    );
     let control = ConnectorControlBinding::try_new_with_all_capabilities_and_staged_create(
         descriptor,
         incarnation,
         novarocks_connector_types::testkit::connector_control_runtime_id(),
-        provider.clone(),
-        provider,
+        connector.clone(),
+        connector,
         distribution,
         None,
         None,
@@ -1210,6 +1207,11 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
     assert_eq!(prepared.properties["write.format.default"], "parquet");
     assert_eq!(prepared.properties["gc.enabled"], "false");
     assert_eq!(prepared.properties["comment"], "actual CTAS comment");
+    assert!(
+        !prepared
+            .properties
+            .contains_key("write.metadata.delete-after-commit.enabled")
+    );
     assert_eq!(
         prepared.properties["write.metadata.path"],
         "s3://warehouse/custom-metadata"
@@ -1223,11 +1225,52 @@ fn ordinary_typed_ctas_retains_evaluated_values_and_real_output_partition_ids() 
     assert_eq!(field.transform, crate::iceberg::spec::Transform::Bucket(16));
 
     let mut foreign = request.clone();
-    foreign.owner.incarnation = novarocks_connector_types::testkit::provider_binding_epoch();
+    foreign.owner.incarnation = novarocks_connector_types::testkit::local_connector_binding_epoch();
     let error = foreign.ordinary_typed_properties().err().unwrap();
     assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     assert!(error.message().contains("foreign generation"));
 
+    assert!(server.requests().is_empty());
+}
+
+#[test]
+fn ordinary_ctas_binds_narrow_integers_to_target_field_ids() {
+    use crate::rest_protocol::test_server::{Script, TestServer};
+    use crate::scalar_integer_domain::{ScalarIntegerDomain, declarations};
+    use novarocks_connector_types::ConnectorDataType;
+
+    let server = TestServer::start(Script::new());
+    let (_executor, adapter) = stage_http_adapter(&server);
+    let mut request = stage_http_request(&adapter, context());
+    let plain = prepare_typed_staged_table(&request, "s3://warehouse/base").unwrap();
+    assert!(
+        !plain
+            .properties
+            .contains_key(crate::schema_mapping::nominal_declaration::PROPERTY)
+    );
+    for (name, data_type) in [
+        ("small", ConnectorDataType::SmallInt),
+        ("raw", ConnectorDataType::Binary),
+        ("tiny", ConnectorDataType::TinyInt),
+    ] {
+        request.columns.push(ConnectorColumnDefinition {
+            name: name.into(),
+            data_type,
+            nullable: true,
+            default: None,
+        });
+    }
+
+    let table = prepare_typed_staged_table(&request, "s3://warehouse/base").unwrap();
+    let id = |name| table.schema.field_by_name(name).unwrap().id;
+    let properties = table.properties.into_iter().collect();
+    assert_eq!(
+        declarations(&table.schema, &properties).unwrap(),
+        BTreeMap::from([
+            (id("small"), ScalarIntegerDomain::Int16),
+            (id("tiny"), ScalarIntegerDomain::Int8),
+        ])
+    );
     assert!(server.requests().is_empty());
 }
 
@@ -1328,11 +1371,11 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
 
     let server = TestServer::start(Script::new());
     let (executor, adapter) = stage_http_adapter(&server);
-    let provider = Arc::clone(&adapter.provider);
+    let connector = Arc::clone(&adapter.connector);
     let descriptor = adapter.descriptor.clone();
     let owner = adapter.owner();
     let catalog = CatalogHandle::new(
-        owner.instance_id.clone(),
+        owner.catalog_name.clone(),
         CatalogVersion::from_bytes([17; 32]),
     );
     let storage = Arc::new(crate::document_storage::IcebergDocumentStorage::new(
@@ -1347,16 +1390,18 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
         Some(storage),
     )
     .unwrap();
-    let distribution = Arc::new(crate::provider_binding::IcebergInstanceDistribution::new(
-        descriptor.clone(),
-        owner.incarnation,
-    ));
+    let distribution = Arc::new(
+        crate::local_connector_binding::IcebergInstanceDistribution::new(
+            descriptor.clone(),
+            owner.incarnation,
+        ),
+    );
     let control_binding = ConnectorControlBinding::try_new_with_all_capabilities_and_staged_create(
         descriptor.clone(),
         owner.incarnation,
         novarocks_connector_types::testkit::connector_control_runtime_id(),
-        provider.clone(),
-        provider,
+        connector.clone(),
+        connector,
         distribution,
         None,
         None,
@@ -1367,8 +1412,14 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
     )
     .and_then(|binding| {
         binding.with_catalog_properties(
-            CatalogProperties::new(catalog.clone(), descriptor.provider_id, 1, vec![], vec![])
-                .unwrap(),
+            CatalogProperties::new(
+                catalog.clone(),
+                descriptor.connector_name,
+                1,
+                vec![],
+                vec![],
+            )
+            .unwrap(),
         )
     })
     .and_then(|binding| binding.try_with_document_storage(Some(documents)))
@@ -1442,6 +1493,69 @@ fn typed_mv_staged_preflight_binds_visible_partition_and_refuses_hidden_partitio
             )
             .unwrap()
     };
+    let cleanup = "write.metadata.delete-after-commit.enabled";
+    let limit = "write.metadata.previous-versions-max";
+    for (state, explicit) in [(false, false), (false, true), (true, false)] {
+        let mut private = request("id", false);
+        private.table.table = if state {
+            novarocks_connector_api::connector::aggregate_state_table_name(private.operation_id)
+        } else {
+            novarocks_connector_api::connector::mv_storage_table_name(private.operation_id)
+        }
+        .into();
+        if state {
+            let ConnectorStagedCreateMode::ApplicationDocumentManaged { storage, .. } =
+                &mut private.mode
+            else {
+                unreachable!()
+            };
+            let bigint = novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int64,
+                false,
+            );
+            *storage = Arc::new(
+                novarocks_connector_api::connector::ConnectorStagedMvStorageProperties::new(
+                    storage.visible_partition_sources().to_vec(),
+                    Some(vec![bigint.value_type().clone(); private.columns.len()]),
+                    storage.properties().to_vec().into(),
+                    BTreeMap::new(),
+                ),
+            );
+        }
+        if explicit {
+            let ConnectorStagedCreateMode::ApplicationDocumentManaged { storage, .. } =
+                &mut private.mode
+            else {
+                unreachable!()
+            };
+            let mut properties = storage.properties().to_vec();
+            properties.retain(|(key, _)| key.as_ref() != "extra_properties");
+            properties.push((
+                "extra_properties".into(),
+                DdlPropertyValue::MapVarcharVarchar(vec![
+                    (cleanup.into(), Some("false".into())),
+                    (limit.into(), Some("7".into())),
+                ]),
+            ));
+            *storage = Arc::new(
+                novarocks_connector_api::connector::ConnectorStagedMvStorageProperties::new(
+                    storage.visible_partition_sources().to_vec(),
+                    None,
+                    properties.into(),
+                    BTreeMap::new(),
+                ),
+            );
+        }
+        let prepared = prepare_mv_staged_table(&private, "s3://warehouse/base").unwrap();
+        assert_eq!(
+            prepared.properties[cleanup],
+            if explicit { "false" } else { "true" }
+        );
+        assert_eq!(
+            prepared.properties.get(limit).map(String::as_str),
+            explicit.then_some("7")
+        );
+    }
     let path = "s3://warehouse/base/metadata/managed";
     let valid = request("id", true);
     let alias = valid.clone();
@@ -1600,11 +1714,11 @@ fn an_unknown_publication_can_never_be_aborted_or_driven_again() {
         OperationState::PublicationUnknown(PublicationUnknownOperation {
             evidence: ExternalMutationEvidence::try_new(
                 EVIDENCE_VERSION,
-                ConnectorInstanceDescriptor {
-                    provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-                    instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+                CatalogConnectorBinding {
+                    connector_name: ConnectorName::parse("iceberg").unwrap(),
+                    catalog_name: CatalogName::parse("ice").unwrap(),
                 },
-                novarocks_connector_types::testkit::provider_binding_epoch(),
+                novarocks_connector_types::testkit::local_connector_binding_epoch(),
                 operation_id,
                 "staged-create-publish",
                 Bytes::new(),
@@ -1777,11 +1891,11 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
         .unwrap();
         target.handle_digest = handle.digest();
         let planning = adapter
-            .provider
+            .connector
             .staged_write_table_handle(&target.staged.table, operation_id, &context())
             .unwrap();
         let metadata = Arc::new(
-            crate::metadata::staged_target_metadata(&owner.instance_id, &planning)
+            crate::metadata::staged_target_metadata(&owner.catalog_name, &planning)
                 .unwrap()
                 .metadata,
         );
@@ -1835,17 +1949,21 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
         )
         .unwrap();
         let catalog_handle = CatalogHandle::new(
-            owner.instance_id.clone(),
+            owner.catalog_name.clone(),
             CatalogVersion::from_bytes([1; 32]),
         );
         let source_adapter = crate::commit::write_stack::runtime::build_write_adapter(
-            adapter.descriptor.clone(),
-            catalog_handle.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle.clone(),
+                adapter.descriptor.connector_name.clone(),
+            ),
         );
         let control = crate::commit::write_stack::control::IcebergWriteSessionControl::new(
-            adapter.descriptor.clone(),
+            novarocks_connector_types::ConnectorWriteBinding::new(
+                catalog_handle,
+                adapter.descriptor.connector_name.clone(),
+            ),
             owner.incarnation,
-            catalog_handle,
             adapter.runtime.clone(),
         );
         let expected = session.expected_targets();
@@ -1941,9 +2059,10 @@ fn binding_rejects_missing_changed_or_foreign_seal_before_catalog_and_preserves_
                     .unwrap()
             }
             "foreign_generation" => {
-                let foreign = ConnectorProviderBindingKey {
-                    instance_id: owner.instance_id.clone(),
-                    incarnation: novarocks_connector_types::testkit::provider_binding_epoch(),
+                let foreign = LocalConnectorBindingKey {
+                    catalog_name: owner.catalog_name.clone(),
+                    incarnation: novarocks_connector_types::testkit::local_connector_binding_epoch(
+                    ),
                 };
                 crate::write_codec::seal_staged_files(
                     files.to_vec(),

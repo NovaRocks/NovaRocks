@@ -25,8 +25,8 @@ use novarocks_connector_types::{
 };
 
 use crate::{
-    AggregateBinding, AggregateCallId, EdgeId, FragmentId, NodeId, NullOrdering, PlanVersionId,
-    ProviderColumnReference, Relation, RootOrdinal, RuntimeFilterId, SortDirection, SortExpr,
+    AggregateBinding, AggregateCallId, ConnectorColumnReference, EdgeId, FragmentId, NodeId,
+    NullOrdering, PlanVersionId, Relation, RootOrdinal, RuntimeFilterId, SortDirection, SortExpr,
     ValueId, ValueType,
 };
 
@@ -38,13 +38,12 @@ pub enum WriterDerivedKind {
     ChangeEvent,
     RelationAuxiliary,
     WriteTargetOrdinal,
-    GroupingKey,
     /// A writer-private value produced by one checked input projection.
     ProjectedInput,
 }
 
 pub const WRITER_MULTIPLEX_SCHEMA_REVISION: u32 = 1;
-pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 2;
+pub const ROOT_WRITE_RESULT_SCHEMA_REVISION: u32 = 3;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum ValueOrigin {
@@ -56,9 +55,9 @@ pub enum ValueOrigin {
     Summary {
         field: crate::SummaryField,
     },
-    ProviderField {
+    ConnectorField {
         scan_node: NodeId,
-        field: ProviderColumnReference,
+        field: ConnectorColumnReference,
     },
     Expr {
         node: NodeId,
@@ -116,10 +115,15 @@ pub enum ResultValueDomain {
     Plain,
     Json,
     Variant,
-    Hll,
-    Bitmap,
     Object,
     Percentile,
+    HyperLogLog,
+    QDigestBigint,
+    QDigestReal,
+    QDigestDouble,
+    TDigest,
+    SetDigest,
+    Color,
 }
 
 // Design: ADR-0325 (docs/adr/ADR-0325-select-root-formats-by-consumer.md)
@@ -128,9 +132,18 @@ impl ResultValueDomain {
         use arrow_schema::DataType as D;
         match self {
             Self::Plain => true,
+            Self::Color => matches!(data_type, D::Int32),
             Self::Json => matches!(data_type, D::LargeBinary),
             Self::Variant => matches!(data_type, D::LargeBinary),
-            Self::Hll | Self::Bitmap | Self::Object | Self::Percentile => {
+            Self::HyperLogLog
+            | Self::QDigestBigint
+            | Self::QDigestReal
+            | Self::QDigestDouble
+            | Self::TDigest
+            | Self::SetDigest => {
+                matches!(data_type, D::Binary)
+            }
+            Self::Object | Self::Percentile => {
                 matches!(data_type, D::Binary | D::LargeBinary)
             }
         }
@@ -140,13 +153,18 @@ impl ResultValueDomain {
     pub fn from_logical_type(logical: novarocks_scalar_types::ValueLogicalType) -> Self {
         use novarocks_scalar_types::ValueLogicalType as V;
         match logical {
-            V::Physical | V::LargeInt | V::Uuid | V::Number => Self::Plain,
+            V::Physical | V::LargeInt | V::Uuid | V::Number | V::JsonPath => Self::Plain,
             V::Json => Self::Json,
             V::Variant => Self::Variant,
-            V::Hll => Self::Hll,
-            V::Bitmap => Self::Bitmap,
             V::Object => Self::Object,
             V::Percentile => Self::Percentile,
+            V::HyperLogLog => Self::HyperLogLog,
+            V::QDigestBigint => Self::QDigestBigint,
+            V::QDigestReal => Self::QDigestReal,
+            V::QDigestDouble => Self::QDigestDouble,
+            V::TDigest => Self::TDigest,
+            V::SetDigest => Self::SetDigest,
+            V::Color => Self::Color,
         }
     }
 }
@@ -206,7 +224,7 @@ pub struct PartitionCountDomain {
 }
 
 impl PartitionCountDomain {
-    /// Whether one TaskAssignment-time count is a member of this domain.
+    /// Whether one deployed Task count is a member of this domain.
     pub const fn admits(self, actual_count: u32) -> bool {
         actual_count >= self.min
             && actual_count <= self.max
@@ -543,8 +561,8 @@ pub struct AggregateCall {
     pub output: ValueId,
 }
 
-/// One real relational window call. Its scalar parameters belong to this
-/// node's unit; frame offsets retain their original checked constant addresses.
+/// The node's expression unit owns arguments, internal ORDER BY and frame
+/// roots in that order. Only the first two contribute to the call signature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct WindowCallSpec {
     pub binding: novarocks_expression_types::BoundFunction,
@@ -589,8 +607,8 @@ pub enum SetOperationKind {
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriterTarget {
-    /// Provider-private write handle with an exact public binding header.
-    pub handle: ConnectorEncodedPayload,
+    /// Connector-private write handle with an exact public binding header.
+    pub handle: std::sync::Arc<ConnectorEncodedPayload>,
     pub write_target_ordinal: WriteTargetOrdinal,
     pub input: Box<[ValueId]>,
     pub required_distribution: Distribution,
@@ -602,14 +620,14 @@ pub struct WriterTarget {
 #[derive(Clone, Debug, PartialEq)]
 pub struct WriterTargetField {
     pub token: ConnectorWriteFieldToken,
-    /// Exact provider name frozen alongside this token. It is validated
+    /// Exact connector name frozen alongside this token. It is validated
     /// against the same private target before a runtime writer is created.
     pub provider_name: Box<str>,
     pub input: ValueId,
     /// Exact output of this field's writer-private projection.
     pub projected: ValueId,
     pub ty: ValueType,
-    /// Independent Provider storage target; absence permits only exact leaves.
+    /// Independent Connector storage target; absence permits only exact leaves.
     pub storage_type: Option<ValueType>,
     pub hidden: bool,
 }
@@ -644,57 +662,11 @@ pub struct WriterAggregateCall {
     pub output: ValueId,
 }
 
+/// Final aggregate outputs in this target's original manifest order.
 #[derive(Clone, Debug, PartialEq)]
-pub enum UnpivotConstant {
-    Scalar(RootOrdinal),
-    /// Selected rows in the enclosing plan's original checked constant pools.
-    /// These addresses do not authorize a logical domain or reconstruct data.
-    Int32List(crate::ConstantReference),
-    Utf8Map(crate::ConstantReference),
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UnpivotValueMapping {
-    pub input: ValueId,
-    pub constants: Box<[UnpivotConstant]>,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct UnpivotSpec {
-    pub passthrough: Box<[(ValueId, ValueId)]>,
-    pub value_output: ValueId,
-    pub literal_outputs: Box<[ValueId]>,
-    pub mappings: Box<[UnpivotValueMapping]>,
-    pub max_output_rows: u64,
-    pub max_output_bytes: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriterGroupedUnpivotMapping {
-    /// Exact writer target whose final aggregate group selects this mapping.
+pub struct WriterStatisticsTarget {
     pub write_target_ordinal: WriteTargetOrdinal,
-    pub input: ValueId,
-    pub constants: Box<[UnpivotConstant]>,
-}
-
-/// Writer-statistics expansion after target-grouped final aggregation.
-///
-/// This is distinct from an ordinary relational Unpivot: the grouping key
-/// selects a target-local mapping set before expansion. Without that key,
-/// constants belonging to different write targets would be cross-expanded.
-#[derive(Clone, Debug, PartialEq)]
-pub struct WriterGroupedUnpivotSpec {
-    /// Exact subset of write targets that requested statistics expansion.
-    /// Targets absent here still participate in the write and final summary.
-    pub statistics_target_ordinals: Box<[WriteTargetOrdinal]>,
-    pub grouping_input: ValueId,
-    pub grouping_output: ValueId,
-    pub passthrough_output: ValueId,
-    pub value_output: ValueId,
-    pub literal_outputs: Box<[ValueId]>,
-    pub mappings: Box<[WriterGroupedUnpivotMapping]>,
-    pub max_output_rows: u64,
-    pub max_output_bytes: u64,
+    pub final_outputs: Box<[ValueId]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -706,7 +678,7 @@ pub struct WriterFinishSpec {
     pub input_schema: WriterRelationSchema,
     pub output_schema: WriterRelationSchema,
     pub final_aggregates: Box<[WriterAggregateCall]>,
-    pub grouped_unpivot: Option<WriterGroupedUnpivotSpec>,
+    pub statistics_targets: Box<[WriterStatisticsTarget]>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -752,8 +724,8 @@ pub enum AggregateGrouping {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum TopNPhase {
     Single,
-    Partial { sequence: crate::TopNSequenceId },
-    Final { sequence: crate::TopNSequenceId },
+    Partial,
+    Final,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -973,17 +945,15 @@ pub struct ContentApplySpec {
 #[derive(Clone, Debug, PartialEq)]
 pub enum NodeKind {
     Scan {
-        /// Query-local identity of this exact provider-read occurrence.
+        /// Query-local identity of this exact connector-read occurrence.
         ///
-        /// Two scans may intentionally share one frozen provider relation and
+        /// Two scans may intentionally share one frozen connector relation and
         /// input version. The occurrence keeps their runtime-private
-        /// capabilities distinct without changing provider relation identity.
-        occurrence: crate::ProviderReadOccurrenceId,
+        /// capabilities distinct without changing connector relation identity.
+        occurrence: crate::ConnectorReadOccurrenceId,
         relation: Box<Relation>,
-        provider_outputs: Box<[(ProviderColumnReference, ValueId)]>,
-        /// Predicates that the engine must evaluate at the scan. This may also
-        /// contain an `Exact` provider guarantee when deliberate rechecking is
-        /// required, and may contain predicates that were never pushed down.
+        connector_outputs: Box<[(ConnectorColumnReference, ValueId)]>,
+        /// Ordered SQL predicates still evaluated at the scan.
         residuals: Box<[RootOrdinal]>,
     },
     /// Retains rows for which every predicate holds.
@@ -1064,9 +1034,7 @@ pub enum NodeKind {
         grouping_values: Box<[(ValueId, ValueId)]>,
         grouping_outputs: Box<[GroupingOutput]>,
     },
-    Unpivot {
-        spec: UnpivotSpec,
-    },
+
     GenerateSeries {
         start: RootOrdinal,
         stop: RootOrdinal,
@@ -1087,7 +1055,7 @@ pub enum NodeKind {
     PositionShard(PositionShardAggregation),
     /// Apply weighted result content and author the Task's delete verification.
     ContentApply(ContentApplySpec),
-    /// Appends the provider's partition key with the task's layout spread.
+    /// Appends the connector's partition key with the task's layout spread.
     WriteLayoutKey {
         key_inputs: Box<[ValueId]>,
         output_key: ValueId,
@@ -1138,22 +1106,9 @@ impl NodeKind {
         }
     }
     /// Ordered root references stored directly in this node kind.
-    /// Metadata guarantee references do not request another runtime evaluation.
     pub fn root_references(&self, output: &mut Vec<RootOrdinal>) {
         match self {
-            Self::Scan {
-                relation,
-                residuals,
-                ..
-            } => {
-                output.extend(
-                    relation
-                        .predicate_guarantees()
-                        .iter()
-                        .map(|guarantee| guarantee.predicate),
-                );
-                output.extend(residuals.iter().copied());
-            }
+            Self::Scan { residuals, .. } => output.extend(residuals.iter().copied()),
             Self::Filter { predicates } => output.extend(predicates.iter().copied()),
             Self::Project { expressions } => {
                 output.extend(expressions.iter().map(|(expr, _)| *expr));
@@ -1211,6 +1166,9 @@ impl NodeKind {
                 for call in &spec.calls {
                     output.extend(call.arguments.iter().copied());
                     output.extend(call.order_by.iter().map(|item| item.expr));
+                    if let Some(frame) = &call.frame {
+                        output.extend(crate::window_frame_roots(frame));
+                    }
                 }
             }
             Self::Values { rows } => {
@@ -1223,15 +1181,7 @@ impl NodeKind {
                 output.extend(*step);
             }
             Self::TableFunction { arguments, .. } => output.extend(arguments.iter().copied()),
-            Self::Unpivot { spec } => {
-                for mapping in &spec.mappings {
-                    for constant in &mapping.constants {
-                        if let UnpivotConstant::Scalar(expression) = constant {
-                            output.push(*expression);
-                        }
-                    }
-                }
-            }
+
             Self::ChangeEventExpand { events, .. } => {
                 for event in events {
                     output.extend(event.predicate);
@@ -1243,18 +1193,8 @@ impl NodeKind {
                     );
                 }
             }
-            Self::TableFinish(spec) => {
-                if let Some(unpivot) = &spec.grouped_unpivot {
-                    for mapping in &unpivot.mappings {
-                        for constant in &mapping.constants {
-                            if let UnpivotConstant::Scalar(expression) = constant {
-                                output.push(*expression);
-                            }
-                        }
-                    }
-                }
-            }
-            Self::SystemRelation { .. }
+            Self::TableFinish(_)
+            | Self::SystemRelation { .. }
             | Self::Limit { .. }
             | Self::SetOp { .. }
             | Self::Repeat { .. }
@@ -1658,7 +1598,7 @@ impl ExchangeInputOrder {
         match role {
             crate::OutputRole::PositionShards { .. } => Self::OrderedPerStream,
             crate::OutputRole::Relational
-            | crate::OutputRole::ProviderRoute { .. }
+            | crate::OutputRole::ConnectorRoute { .. }
             | crate::OutputRole::WriterResults
             | crate::OutputRole::Summary(_) => Self::Unordered,
         }
@@ -1685,41 +1625,46 @@ pub struct OutboundFragmentCut {
 
 /// Which endpoint of one runtime filter a binding identity names.
 ///
-/// The index is into that filter's own `producers` or `consumers`, so a
-/// binding identity resolves back to the exact endpoint it was minted for
-/// without a second lookup key.
+/// A filter has one producer. The consumer index is into that filter's own
+/// `consumers`, so a binding identity resolves back to the exact endpoint it
+/// was minted for without a second lookup key.
 #[derive(Clone, Copy, Debug, Eq, Hash, Ord, PartialEq, PartialOrd)]
 pub enum RuntimeFilterBindingRole {
-    Producer(usize),
+    Producer,
     Consumer(usize),
-}
-
-/// One local runtime-filter endpoint and the plan-global binding identity
-/// [`crate::runtime_filter_bindings`] numbered it with.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterBindingCut {
-    pub binding_id: u32,
-    pub filter: RuntimeFilterId,
-    pub role: RuntimeFilterBindingRole,
 }
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct FragmentCuts {
     pub inbound: Box<[InboundFragmentCut]>,
     pub outbound: Box<[OutboundFragmentCut]>,
-    /// Complete static runtime-filter contracts with at least one local endpoint.
-    pub runtime_filters: Box<[RuntimeFilter]>,
-    /// Plan-global binding identities of every local runtime-filter endpoint,
-    /// in numbering order. One package cannot recompute them: the numbering
-    /// depends on every other fragment's attachments.
-    pub runtime_filter_bindings: Box<[RuntimeFilterBindingCut]>,
+    /// Runtime filters projected onto their local endpoints.
+    pub runtime_filters: Box<[FragmentRuntimeFilter]>,
 }
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterKind {
-    Bloom,
-    MinMax,
-    InList,
+/// Only endpoints owned by this fragment cross the package boundary.
+// Design: ADR-0371 (docs/adr/ADR-0371-bind-runtime-filters-on-fragment-endpoints.md)
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilter {
+    pub id: RuntimeFilterId,
+    pub domain: RuntimeFilterDomain,
+    /// Absent when the filter is only consumed here.
+    pub producer: Option<FragmentRuntimeFilterProducer>,
+    pub consumers: Box<[FragmentRuntimeFilterConsumer]>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilterProducer {
+    pub binding_id: std::num::NonZeroU32,
+    pub endpoint: RuntimeFilterEndpoint,
+    pub apply_point: RuntimeFilterApplyPoint,
+    pub target: RuntimeFilterProducerTarget,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub struct FragmentRuntimeFilterConsumer {
+    pub binding_id: std::num::NonZeroU32,
+    pub consumer: RuntimeFilterConsumer,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -1748,66 +1693,6 @@ pub enum RuntimeFilterDomain {
     },
 }
 
-#[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeFilterContributionKind {
-    ValueDomainDelta,
-    FinalDomainShard,
-    OrderedBoundUpdate,
-    FinalOrderedHullShard,
-    ProducerClosed,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterLifecycle {
-    CompleteOnce,
-    MonotonicUpdates,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterReduction {
-    SetUnion,
-    TightenOrderedBound,
-    UnionOrderedHull,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterCompletion {
-    ProducerClosed,
-    FencedCommittedDomain,
-}
-
-/// One node in a bounded, non-recursive runtime-filter coverage expression.
-/// Composite children are arena indices in canonical strictly increasing
-/// order and must precede their parent.
-#[derive(Clone, Debug, Eq, Ord, PartialEq, PartialOrd)]
-pub enum RuntimeFilterCoverageNode {
-    Witness(crate::RuntimeFilterWitnessId),
-    AllOf { children: Box<[u32]> },
-    AnyOf { children: Box<[u32]> },
-}
-
-/// Static proof that a runtime-filter completion condition covers its exact
-/// producer set. The flat arena keeps untrusted depth away from Rust call
-/// stacks during clone, comparison, transport and destruction.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterCoverage {
-    pub nodes: Box<[RuntimeFilterCoverageNode]>,
-    pub root: u32,
-}
-
-/// Exact static producer-input progress that closes one producer witness.
-///
-/// `build_edges` names the producer input frontier: the hash-join build input
-/// or the Aggregate TopN input. `non_build_edges` is the remainder of the
-/// producer fragment's inbound frontier and is empty for Aggregate TopN.
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterProducerProgress {
-    /// Complete inbound exchange set under the join build input.
-    pub build_edges: Box<[EdgeId]>,
-    /// Complete inbound exchange set outside the join build input.
-    pub non_build_edges: Box<[EdgeId]>,
-}
-
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterApplyPoint {
     NodeInput { input_ordinal: u32 },
@@ -1820,8 +1705,9 @@ pub enum RuntimeFilterProducerTarget {
     /// Complete right-build existence at the exact singleton LeftSemi join.
     /// The Boolean artifact has no value slot on the build input.
     JoinBuildPresence,
+    /// The build side of one equality key of the producer's own hash join.
     JoinBuildKey {
-        equality: crate::RuntimeFilterEqualityWitnessId,
+        key_ordinal: u32,
     },
     ContentDemand {
         content_ordinal: u32,
@@ -1875,105 +1761,22 @@ pub enum RuntimeFilterConsumerActivation {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum RuntimeFilterConsumerTarget {
     /// Gate an exclusive probe scan on the exact complete build's presence.
-    /// No provider field is named. The FE owns this mandatory activation.
-    RequiredScopeScan {
-        producer: crate::RuntimeFilterWitnessId,
-    },
-    JoinProbeKey {
-        equality: crate::RuntimeFilterEqualityWitnessId,
-    },
-    ScanField {
-        equality: crate::RuntimeFilterEqualityWitnessId,
-        lineage: Box<[RuntimeFilterLineageStep]>,
-    },
-    AggregateTopNScanField {
-        producer: crate::RuntimeFilterWitnessId,
-        lineage: Box<[RuntimeFilterLineageStep]>,
-    },
-    ContentDemandScanField {
-        producer: crate::RuntimeFilterWitnessId,
-        lineage: Box<[RuntimeFilterLineageStep]>,
-    },
-}
-
-/// One checked reverse-lineage transition from a join probe key toward an
-/// earlier scan field. Each variant names only information that the validator
-/// can recompute from the immutable plan.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum RuntimeFilterLineageStep {
-    FilterPassThrough {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-    },
-    SortPassThrough {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-    },
-    ProjectIdentity {
-        fragment: FragmentId,
-        node: NodeId,
-        output_ordinal: u32,
-    },
-    /// Traverse one exact equality key of an inner hash join. `source_side`
-    /// identifies the key currently named by the join output and
-    /// `target_side` identifies the input/key followed by the reverse trace.
-    JoinEquality {
-        fragment: FragmentId,
-        node: NodeId,
-        key_ordinal: u32,
-        source_side: JoinSide,
-        target_side: JoinSide,
-    },
-    /// Follow one input of a join that republishes the value unchanged.
-    ///
-    /// Removing rows from that input can only remove rows from the join's
-    /// output, never add any, and every output row it removes carries the
-    /// value the filter rejected. The exception is an anti join's
-    /// non-preserved side: removing rows there makes more of the other side
-    /// qualify, so the output grows.
-    JoinOutputPassThrough {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-    },
-    AggregateGroupKey {
-        fragment: FragmentId,
-        node: NodeId,
-        group_key_ordinal: u32,
-    },
-    UnionAllBranch {
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: u32,
-        output_ordinal: u32,
-    },
-    ExchangeMapping {
-        edge: EdgeId,
-        mapping_ordinal: u32,
-    },
-}
-
-/// Recomputable proof anchor tying one runtime-filter domain to one exact
-/// hash-join equality key. Consumers may filter only the opposite key.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct RuntimeFilterEqualityWitness {
-    pub id: crate::RuntimeFilterEqualityWitnessId,
-    pub fragment: FragmentId,
-    pub join: NodeId,
-    pub key_ordinal: u32,
-    pub domain_side: JoinSide,
+    /// No connector field is named. The FE owns this mandatory activation.
+    RequiredScopeScan,
+    /// The probe side of the producer's equality key, at the same hash join.
+    JoinProbeKey,
+    /// One scan column that feeds the probe side of the producer's equality key.
+    ScanField,
+    /// Skip scan units by the group key's current ordered bound.
+    AggregateTopNScan,
+    /// Read only target rows whose content the refresh changes.
+    ContentDemandScan,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeFilterProducer {
-    pub witness: crate::RuntimeFilterWitnessId,
     pub endpoint: RuntimeFilterEndpoint,
     pub apply_point: RuntimeFilterApplyPoint,
-    pub contribution_kinds: Box<[RuntimeFilterContributionKind]>,
-    pub completion: RuntimeFilterCompletion,
-    pub progress: RuntimeFilterProducerProgress,
     pub target: RuntimeFilterProducerTarget,
 }
 
@@ -1995,18 +1798,15 @@ pub struct RuntimeFilterConsumer {
 
 impl RuntimeFilterConsumer {
     /// This scan waits for coordinator authorization before opening its split source.
-    /// Its original cut names the scan, with no provider column or task-local
+    /// Its original cut names the scan, with no connector column or task-local
     /// consumer binding.
     pub const fn is_required_scope_scan(&self) -> bool {
-        matches!(
-            self.target,
-            RuntimeFilterConsumerTarget::RequiredScopeScan { .. }
-        )
+        matches!(self.target, RuntimeFilterConsumerTarget::RequiredScopeScan)
     }
 
     /// Exclude source activation gates from the connector's column projection.
     /// The ordinary filter's exact endpoint width is checked by its consumers.
-    pub const fn constrains_provider_scan_value(&self) -> bool {
+    pub const fn constrains_connector_scan_value(&self) -> bool {
         matches!(self.apply_point, RuntimeFilterApplyPoint::ScanSource)
             && !self.is_required_scope_scan()
     }
@@ -2016,26 +1816,17 @@ impl RuntimeFilterConsumer {
 pub struct RuntimeFilterPolicy {
     /// Maximum accepted bytes from one producer contribution.
     pub max_contribution_bytes: u64,
-    /// Maximum materialized artifact bytes. Exceeding either byte limit,
-    /// exhausting retries, reaching the deadline, or losing a producer closes
-    /// an optional filter without an artifact. A RequiredScopeScan instead
+    /// Maximum materialized artifact bytes. Exceeding either byte limit or
+    /// losing a producer closes an optional filter without an artifact. A RequiredScopeScan instead
     /// projects unavailability through its original attempt failure port.
     pub max_artifact_bytes: u64,
-    pub deadline_ms: u64,
-    pub max_retries: u32,
 }
 
 #[derive(Clone, Debug, PartialEq)]
 pub struct RuntimeFilter {
     pub id: RuntimeFilterId,
-    pub kind: RuntimeFilterKind,
     pub domain: RuntimeFilterDomain,
-    pub lifecycle: RuntimeFilterLifecycle,
-    pub reduction: RuntimeFilterReduction,
-    pub availability_coverage: RuntimeFilterCoverage,
-    pub terminal_coverage: RuntimeFilterCoverage,
-    pub equality_witnesses: Box<[RuntimeFilterEqualityWitness]>,
-    pub producers: Box<[RuntimeFilterProducer]>,
+    pub producer: RuntimeFilterProducer,
     pub consumers: Box<[RuntimeFilterConsumer]>,
     pub policy: RuntimeFilterPolicy,
 }
@@ -2201,65 +1992,5 @@ impl From<FragmentParts> for Fragment {
             call_requests: parts.call_requests,
             calls: parts.calls,
         }
-    }
-}
-
-#[cfg(test)]
-mod conditional_partition_contract_tests {
-    use super::*;
-
-    fn distribution() -> Distribution {
-        Distribution::ConditionalKey {
-            applies: ValueId::new(1),
-            keys: Box::new([ValueId::new(2)]),
-            scheme: HashPartitionScheme {
-                space: novarocks_scalar_types::PartitionSpaceId::try_new([1; 32]).unwrap(),
-                count: PartitionCountParameter {
-                    id: novarocks_scalar_types::PartitionCountParameterId::try_new([2; 32])
-                        .unwrap(),
-                    admissible: PartitionCountDomain {
-                        min: 1,
-                        max: 16,
-                        requires_power_of_two: false,
-                    },
-                },
-                definition: HashDefinition {
-                    algorithm: novarocks_scalar_types::PartitionHashAlgorithm::HierarchicalV1,
-                },
-            },
-        }
-    }
-
-    #[test]
-    fn conditional_partition_references_mask_without_claiming_an_all_rows_hash() {
-        let distribution = distribution();
-        assert_eq!(
-            distribution.value_references().collect::<Vec<_>>(),
-            [ValueId::new(1), ValueId::new(2)]
-        );
-        let Distribution::ConditionalKey { keys, scheme, .. } = distribution.clone() else {
-            unreachable!()
-        };
-        assert_ne!(distribution, Distribution::Hash { keys, scheme });
-        let props = PhysicalProperties {
-            distribution,
-            row_multiplicity: RowMultiplicity::SingleCopy,
-            ordering: Box::default(),
-        };
-        assert_eq!(
-            derive_project_output_properties(&props, &[ValueId::new(2)], true).distribution,
-            Distribution::Unconstrained
-        );
-        let remap = BTreeMap::from([
-            (ValueId::new(1), ValueId::new(3)),
-            (ValueId::new(2), ValueId::new(4)),
-        ]);
-        assert_eq!(
-            remap_properties_through_values(&props, &remap)
-                .distribution
-                .value_references()
-                .collect::<Vec<_>>(),
-            [ValueId::new(3), ValueId::new(4)]
-        );
     }
 }

@@ -20,13 +20,15 @@ use crate::exec::expr::fixtures::compile_checked_fragment_with_parameters;
 use crate::exec::operators::compiled_expression::{
     RuntimeKernelControl, assert_original_chunk_input, chunk_evaluation_input,
 };
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use arrow::{
     array::{Array, BooleanArray, Int64Array},
     datatypes::DataType,
 };
 use novarocks_expression::testkit::{
     PassThroughCallHost, checked_constants,
-    guarded_fixtures::{GUARDED_CONTROL as Control, Shape, catalogue, fixture_constant_policy},
+    guarded_fixtures::{GUARDED_CONTROL as Control, fixture_constant_policy},
 };
 use novarocks_expression::{CompiledExpressionInstance, StaticExprKind};
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -44,11 +46,6 @@ use std::{collections::BTreeMap, sync::Arc};
 // This is the original Column/Bare branch: an empty Values node, the
 // typed-NULL input Project, and one bare Cast in the result Project.
 fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
-    let functions = catalogue(Shape::Decimal);
-    let fragment = FragmentId::new(213);
-    let start = NodeId::new(u32::MAX);
-    let input = NodeId::new(41);
-    let output = NodeId::new(0);
     let columns = [
         (ValueId::new(91), ty.clone()),
         (
@@ -60,6 +57,25 @@ fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
             FunctionValueType::new(DataType::Boolean, true),
         ),
     ];
+    cast_program(
+        columns,
+        ty,
+        1,
+        novarocks_scalar_types::TrinoCastMode::Implicit,
+    )
+}
+
+fn cast_program(
+    columns: [(ValueId, FunctionValueType); 3],
+    ty: FunctionValueType,
+    count: usize,
+    mode: novarocks_scalar_types::TrinoCastMode,
+) -> Arc<LocalProgram> {
+    let functions = crate::test_catalogue::random();
+    let fragment = FragmentId::new(213);
+    let start = NodeId::new(u32::MAX);
+    let input = NodeId::new(41);
+    let output = NodeId::new(0);
     let mut constants = ConstantPools::empty();
     let mut builder = FragmentBuilder::new(fragment);
     builder
@@ -96,45 +112,45 @@ fn identity_cast_program(ty: FunctionValueType) -> Arc<LocalProgram> {
             Box::from([columns[0].0, columns[1].0, columns[2].0]),
         )
         .unwrap();
-    let unit = builder.unit(output).unwrap();
-    let child = unit
-        .add(None, ty.clone(), ExprKind::input(columns[0].0))
-        .unwrap();
-    let cast = unit
-        .add(
-            None,
-            ty.clone(),
-            ExprKind::Cast {
-                cast_mode: novarocks_scalar_types::TrinoCastMode::Implicit,
-                expr: child,
-                target: ty.data_type().clone(),
-            },
-        )
-        .unwrap();
-    let root = unit
-        .root(cast, EvaluationDemand::Value, RootScope::Port(0))
-        .unwrap();
-    let value = builder
-        .add_value(ty.clone(), ValueOrigin::Expr { node: output, root })
-        .unwrap();
+    let mut projections = Vec::new();
+    let mut fields = Vec::new();
+    for (index, (id, source)) in columns.into_iter().take(count).enumerate() {
+        let unit = builder.unit(output).unwrap();
+        let child = unit.add(None, source, ExprKind::input(id)).unwrap();
+        let cast = unit
+            .add(
+                None,
+                ty.clone(),
+                ExprKind::Cast {
+                    cast_mode: mode,
+                    expr: child,
+                    target: ty.data_type().clone(),
+                },
+            )
+            .unwrap();
+        let root = unit
+            .root(cast, EvaluationDemand::Value, RootScope::Port(0))
+            .unwrap();
+        let value = builder
+            .add_value(ty.clone(), ValueOrigin::Expr { node: output, root })
+            .unwrap();
+        projections.push((root, value));
+        fields.push(ResultField {
+            domain: crate::test_result_domain::result_value_domain(&ty),
+            name: format!("cast_result_{index}").into(),
+            alias: None,
+            value,
+            ty: ty.clone(),
+        });
+    }
+    let outputs = fields.iter().map(|f| f.value).collect();
     builder
-        .add_project(
-            output,
-            input,
-            Box::from([(root, value)]),
-            Box::from([value]),
-        )
+        .add_project(output, input, projections.into_boxed_slice(), outputs)
         .unwrap();
     let result = ResultPort {
         fragment,
         output: builder.construction_node(output).unwrap().output.clone(),
-        fields: Box::from([ResultField {
-            domain: crate::test_result_domain::result_value_domain(&ty),
-            name: "cast_result".into(),
-            alias: None,
-            value,
-            ty,
-        }]),
+        fields: fields.into_boxed_slice(),
     };
     compile_checked_fragment_with_parameters(
         &functions,
@@ -153,7 +169,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
     use crate::exec::pipeline::operator::input_construction::{
         ConstructionFailure, try_runtime_input_construction_factory,
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeErrorState};
+    use crate::runtime::runtime_state::RuntimeErrorState;
     use arrow::array::{ArrayRef, FixedSizeBinaryArray, StructArray};
     use arrow::buffer::NullBuffer;
     use arrow::datatypes::Field;
@@ -244,7 +260,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
     assert_eq!(schema.slots()[0].typed_binding(), binding);
     let factory = try_runtime_input_construction_factory(
         crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-        MemTracker::new_root("permissive identity Cast source construction"),
+        LayoutProbe::new("permissive identity Cast source construction"),
         Arc::new(RuntimeErrorState::default()),
     )
     .unwrap();
@@ -264,8 +280,8 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
         |step| owner.observe(0, &[], step),
     )
     .unwrap();
-    let source_tracker = MemTracker::new_root("permissive identity Cast source payload");
-    chunk.try_transfer_to(&source_tracker).unwrap();
+    let source_tracker = LayoutProbe::new("permissive identity Cast source payload");
+    chunk.attach_test_source(&source_tracker);
     for selected in [vec![0, 1], vec![1]] {
         let selection = if selected.len() == 2 {
             Selection::all(2)
@@ -273,7 +289,7 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
             Selection::try_sparse(2, &selected).unwrap()
         };
         let host = crate::runtime::tracked_state_allocator::expression_allocation_host(
-            MemTracker::new_root("permissive identity Cast result"),
+            LayoutProbe::new("permissive identity Cast result"),
         );
         let mut evaluator = CompiledExpressionInstance::try_new_with_allocator(
             unit.clone(),
@@ -316,4 +332,68 @@ fn identity_cast_keeps_a_required_child_binding_and_permissive_source_carrier() 
     }
     drop(chunk);
     assert_eq!(source_tracker.current(), 0);
+}
+
+#[test]
+fn project_promotes_the_first_cast_failure_in_root_order() {
+    use crate::exec::operators::compiled_expression::project_chunk_with_source_observer;
+    use crate::runtime::task::execution_failure::ExecutionFailureCause;
+    use arrow::{array::StringArray, record_batch::RecordBatch};
+    let text = FunctionValueType::new(DataType::Utf8, true);
+    let program = cast_program(
+        [
+            (ValueId::new(91), text.clone()),
+            (ValueId::new(7), text),
+            (
+                ValueId::new(333),
+                FunctionValueType::new(DataType::Boolean, true),
+            ),
+        ],
+        FunctionValueType::new(DataType::Int64, true),
+        2,
+        novarocks_scalar_types::TrinoCastMode::Explicit,
+    );
+    let node = program.graph().root();
+    let ProgramNodeKind::Project { exprs, input, .. } =
+        program.graph().nodes()[node.index()].kind()
+    else {
+        panic!("expected the two CAST roots");
+    };
+    let layout = program.graph().nodes()[input.index()].output_layout();
+    let unit = program.unit(exprs[0].unit).unwrap();
+    let run = |a: [Option<&str>; 2], b: [&str; 2]| {
+        let batch = RecordBatch::try_new(
+            layout.schema().clone(),
+            vec![
+                Arc::new(StringArray::from(a.to_vec())),
+                Arc::new(StringArray::from(b.to_vec())),
+                Arc::new(BooleanArray::from(vec![true, false])),
+            ],
+        )
+        .unwrap();
+        let chunk = crate::exec::chunk::typed_fixture::chunk(
+            batch,
+            layout.slots(),
+            unit.scopes()[0].ordinal_types(),
+        );
+        project_chunk_with_source_observer(
+            program.clone(),
+            node,
+            chunk,
+            Arc::new(assert_original_chunk_input),
+        )
+    };
+    let output = run([Some("10"), None], ["8", "10"]).unwrap();
+    assert_eq!(
+        output.columns()[0].as_ref(),
+        &Int64Array::from(vec![Some(10), None])
+    );
+    assert_eq!(output.columns()[1].as_ref(), &Int64Array::from(vec![8, 10]));
+    let failure = run([Some("10"), Some("bad-first")], ["bad-second", "10"])
+        .expect_err("both CASTs have an invalid row");
+    let ExecutionFailureCause::RequiredRow(row) = failure.cause() else {
+        panic!("expected a required row error, got {failure}");
+    };
+    assert_eq!(row.root(), exprs[0].root);
+    assert_eq!((row.batch_row(), row.error().selected_ordinal()), (1, 1));
 }

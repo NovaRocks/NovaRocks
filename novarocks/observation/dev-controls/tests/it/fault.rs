@@ -16,7 +16,7 @@
 // under the License.
 
 use novarocks_dev_controls::*;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 #[test]
 fn create_before_worker_socket_has_a_distinct_validated_token_scope() {
@@ -85,8 +85,8 @@ fn runner_parser_rejects_non_rfo_kinds() {
         Some(QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop)
     );
     assert_eq!(
-        parse_runner_rfo_kind("establish-participation-ack-drop"),
-        Some(QueryLifecycleFaultKind::EstablishParticipationAckDrop)
+        parse_runner_rfo_kind("node-execution-creation-header-ack-drop"),
+        Some(QueryLifecycleFaultKind::NodeExecutionCreationHeaderAckDrop)
     );
     assert_eq!(
         parse_runner_rfo_kind("create-task-ack-drop"),
@@ -96,17 +96,14 @@ fn runner_parser_rejects_non_rfo_kinds() {
         parse_runner_rfo_kind("task-status-subscription-drop"),
         Some(QueryLifecycleFaultKind::TaskStatusSubscriptionDrop)
     );
-    assert_eq!(
-        parse_runner_rfo_kind("lease-renewal-ack-drop"),
-        Some(QueryLifecycleFaultKind::LeaseRenewalAckDrop)
-    );
+    assert_eq!(parse_runner_rfo_kind("lease-renewal-ack-drop"), None);
     assert_eq!(
         parse_runner_rfo_kind("task-execution-failure"),
         Some(QueryLifecycleFaultKind::TaskExecutionFailure)
     );
     assert_eq!(
-        parse_runner_rfo_kind("restart-after-establish-participation"),
-        Some(QueryLifecycleFaultKind::RestartAfterEstablishParticipation)
+        parse_runner_rfo_kind("restart-after-node-execution-creation-header"),
+        Some(QueryLifecycleFaultKind::RestartAfterNodeExecutionCreationHeader)
     );
     assert_eq!(
         parse_runner_rfo_kind("create-task-rejected-after-apply"),
@@ -148,31 +145,7 @@ fn runner_parser_rejects_non_rfo_kinds() {
         parse_runner_rfo_kind("connector-write-append-hold"),
         Some(QueryLifecycleFaultKind::ConnectorWriteAppendHold)
     );
-    // A generic lifecycle hook stays out of reach of a harness.
-    assert_eq!(parse_runner_rfo_kind("terminal-ack-drop"), None);
-}
-
-#[test]
-fn cleanup_directive_and_file_stem_are_explicitly_distinct() {
-    let root = Path::new("fault-root");
-    let kind = parse_cleanup_fault_directive("drop_delete_response").expect("directive");
-    assert_eq!(kind.file_stem(), "drop-delete-response");
-    assert_eq!(
-        cleanup_trigger_path(root, kind),
-        root.join("drop-delete-response.trigger")
-    );
-    assert!(parse_cleanup_fault_directive("drop-delete-response").is_none());
-}
-
-#[test]
-fn cleanup_token_is_claimed_once_at_its_explicit_path() {
-    let root = unique_temp_root("cleanup");
-    std::fs::create_dir_all(&root).expect("create root");
-    let kind = CleanupFaultKind::DropDeleteResponse;
-    std::fs::write(cleanup_trigger_path(&root, kind), "token=test\n").expect("write token");
-    assert!(claim_cleanup_fault(&root, kind).expect("first claim"));
-    assert!(!claim_cleanup_fault(&root, kind).expect("second claim"));
-    std::fs::remove_dir_all(root).expect("remove root");
+    assert_eq!(parse_runner_rfo_kind("unknown-arm"), None);
 }
 
 fn unique_temp_root(label: &str) -> PathBuf {
@@ -194,7 +167,7 @@ fn typed_scope_keeps_the_existing_token_text_and_identity_contract() {
 
     let root = unique_temp_root("scope");
     std::fs::create_dir_all(&root).expect("create root");
-    let kind = QueryLifecycleFaultKind::TerminalAckDrop;
+    let kind = QueryLifecycleFaultKind::TaskUpdateTerminalAckDrop;
     std::fs::write(arm_path(&root, 1, kind), "token=abc-123\nbackend_index=1\n")
         .expect("write arm");
     let execution_id = QueryExecutionId::new(

@@ -62,7 +62,9 @@ impl LogicalRewriteRule for BindIcebergScanRule {
     }
 
     fn matches(&self, expr: &OptExpr, ctx: &RewriteContext) -> bool {
-        let plan = opt_expr_to_plan(expr.clone(), ctx);
+        let Ok(plan) = opt_expr_to_plan(expr.clone(), ctx) else {
+            return true;
+        };
         matches!(
             &plan.kind,
             LogicalPlanKind::ImvDelta(_) | LogicalPlanKind::ImvVersion(_)
@@ -399,7 +401,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr.clone(),
             &arena_ref.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(bound) = &changed.kind else {
             panic!("expected changed scan");
         };
@@ -471,7 +475,9 @@ mod tests {
         let changed = crate::planner::optimizer_bridge::logical::to_logical_plan(
             changed_expr,
             &arena_ref.borrow(),
-        );
+            crate::optimizer::test_optimizer_control(),
+        )
+        .unwrap();
         let LogicalPlanKind::Scan(bound) = &changed.kind else {
             panic!("expected changed scan");
         };

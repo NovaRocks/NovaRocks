@@ -14,6 +14,7 @@
 // KIND, either express or implied.  See the License for the
 // specific language governing permissions and limitations
 // under the License.
+mod engine_error_codes;
 mod fixtures;
 mod frozen_output_contract;
 
@@ -21,6 +22,10 @@ mod prepared_admission;
 mod property_evaluation;
 
 mod kill_query;
+mod logical_admission;
+mod optimizer_rules;
 mod serving_admission;
+mod statement_decision;
 mod statement_environment;
+mod statement_workers;
 mod unsupported_admission;

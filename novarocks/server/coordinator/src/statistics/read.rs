@@ -16,8 +16,12 @@
 // under the License.
 
 //! SHOW STATS runs in the original SQL Source, with its exact metadata binding.
+mod planning;
+use super::show_stats::DisplayStatistics;
 use crate::statistics::application;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
+use novarocks_query::session_control::ResidualDisposition;
+use planning::{PlanningServices, ReadPlanning};
 use std::{
     sync::{Arc, Mutex},
     time::Instant,
@@ -36,6 +40,7 @@ pub(crate) struct StatisticsReadService {
     blocking: crate::task_execution::blocking_io::ConnectorBlockingIoSupervisor,
     runtime: tokio::runtime::Handle,
     views: Arc<dyn novarocks_query::view::ViewService>,
+    planning: Option<Arc<PlanningServices>>,
 }
 impl StatisticsReadService {
     pub(crate) fn new(
@@ -49,20 +54,40 @@ impl StatisticsReadService {
             blocking,
             runtime,
             views,
+            planning: None,
         }
+    }
+
+    pub(crate) fn with_planning(
+        mut self,
+        completion: crate::query_execution::completion_facts::CompletionFactOwners,
+        dispatch: novarocks_query::cpu::DispatchExecutor,
+        functions: Arc<dyn novarocks_sql::compiler::SqlFunctionCatalog>,
+        interpreter: Arc<crate::RequiredConstantInterpreter>,
+        policy: novarocks_functions::ConstantValidation,
+    ) -> Self {
+        self.planning = Some(Arc::new(PlanningServices {
+            completion,
+            dispatch,
+            functions,
+            interpreter,
+            policy,
+        }));
+        self
     }
 }
 
 use crate::query_execution::maintenance::io_admission::MetadataIoAdmission;
+use novarocks_connector_api::connector::StatisticsSummaryReadResult;
 use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorOriginalResultScope,
     ConnectorOriginalResultScopeCheck, ConnectorRequestContext, ConnectorStatisticsSession,
     ConnectorTableRequest, ConnectorTableResolution, OriginalResultCheckClass as Class,
     OriginalResultCheckError as ScopeFailure, StatisticsCpuPort, StatisticsSummaryReadOriginal,
 };
-use novarocks_connector_types::TableStatisticsSummary;
-use novarocks_connector_types::{ConnectorInstanceId, ConnectorTableIdentity};
+use novarocks_connector_types::{CatalogName, ConnectorTableIdentity};
 use novarocks_failure_types::FailureProjection;
+use novarocks_query::statement_error::StatementError;
 use novarocks_query::{
     admitted_query_context::{QueryExecutionContext, QueryResultCapacityBinding},
     api::{LocalResultProducer, StatementBackendHealthFailure},
@@ -72,7 +97,7 @@ use novarocks_query::{
     },
     session_error::{QueryServiceError, QueryServiceErrorKind},
 };
-use novarocks_workload_control::{ResultWindowAlias, WorkError};
+use novarocks_query_results::ResultWindowAlias;
 use std::task::{Context, Poll};
 
 struct ReadOriginalCheck {
@@ -94,10 +119,12 @@ impl ConnectorOriginalResultScopeCheck for ReadOriginalCheck {
     }
 }
 struct StatisticsReadAction {
+    access: novarocks_access_control::StatementAccess,
+    projection: Option<Arc<ReadPlanning>>,
     family: novarocks_result_types::ClientPresentationFamily,
     io: Arc<MetadataIoAdmission>,
     origin: ResultWindowAlias,
-    scope: novarocks_workload_control::WorkScope,
+    scope: novarocks_query::cancellation::deadlines::StatementContext,
     // This exact generation is kept from pure target resolution through close.
     planning: Option<novarocks_connector_api::connector::ConnectorControlPlanningPin>,
     statistics_session: Option<ConnectorStatisticsSession>,
@@ -108,12 +135,12 @@ struct StatisticsReadAction {
     cancellation: novarocks_query::cancellation::QueryCancellationView,
     wake: Arc<StatisticsReadWake>,
     cpu: Option<Arc<dyn StatisticsCpuPort>>,
-    metadata_cpu: Option<Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>>,
+    metadata_cpu: Option<Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>>,
     source: Option<Arc<dyn StatisticsSummaryReadOriginal>>,
     future: Option<novarocks_connector_api::connector::StatisticsSessionFuture<'static, ()>>,
-    outcome: Option<Result<TableStatisticsSummary, novarocks_connector_types::ConnectorError>>,
-    receiver: Arc<Mutex<Option<Result<TableStatisticsSummary, ConnectorError>>>>,
-    io_failure: Option<WorkError>,
+    outcome: Option<Result<DisplayStatistics, QueryServiceError>>,
+    receiver: Arc<Mutex<Option<Result<DisplayStatistics, QueryServiceError>>>>,
+    io_failure: Option<StatementError>,
     health_failure: Option<StatementBackendHealthFailure>,
     started: bool,
     read_finished: bool,
@@ -125,7 +152,7 @@ struct StatisticsReadResidual {
 fn service_error(e: impl ToString) -> QueryServiceError {
     QueryServiceError::new(QueryServiceErrorKind::Internal, e.to_string())
 }
-fn work_error(error: WorkError) -> QueryServiceError {
+fn work_error(error: StatementError) -> QueryServiceError {
     QueryServiceError::from_execution_failure(
         novarocks_query::execution_error::ExecutionFailureInput::new(
             error.failure_fact(),
@@ -144,7 +171,7 @@ fn connector_error(error: novarocks_connector_types::ConnectorError) -> QuerySer
         let mut cause: Option<&(dyn std::error::Error + 'static)> = Some(&error);
         for depth in 0..16 {
             let Some(original) = cause else { break };
-            if let Some(work) = original.downcast_ref::<WorkError>() {
+            if let Some(work) = original.downcast_ref::<StatementError>() {
                 tracing::debug!(depth, fact = ?work.failure_fact(), error = %work, "Statistics original read workload refusal");
             }
             if let Some(check) = original.downcast_ref::<ScopeFailure>() {
@@ -168,7 +195,7 @@ impl StatisticsReadService {
         context: &ConnectorRequestContext,
         family: novarocks_result_types::ClientPresentationFamily,
     ) -> Result<Box<dyn GovernedStatementAction>, application::StatisticsApplicationError> {
-        let fail = |e: WorkError| {
+        let fail = |e: StatementError| {
             application::StatisticsApplicationError::from_connector_error(
                 ConnectorError::compile_interruption(
                     novarocks_scalar_types::CompileControlError::Source(
@@ -204,8 +231,9 @@ impl StatisticsReadService {
             )
         })?;
         let origin = capacity.try_window_alias().map_err(fail)?;
+        let access = self.target_resolver.statement_access(context)?;
         let planning = self.target_resolver.planning_pin(&target)?;
-        if planning.binding().descriptor().provider_id.as_str() != "iceberg" {
+        if planning.binding().descriptor().connector_name.as_str() != "iceberg" {
             return Err(
                 application::StatisticsApplicationError::from_connector_error(
                     unsupported_relation("non-Iceberg tables"),
@@ -225,6 +253,11 @@ impl StatisticsReadService {
             MetadataIoAdmission::new(capacity.scope().clone(), profile, metadata).map_err(fail)?;
         let context = context.clone().with_io_admission(io.clone());
         Ok(Box::new(StatisticsReadAction {
+            access,
+            projection: self
+                .planning
+                .as_ref()
+                .map(|services| ReadPlanning::new(services.clone(), execution)),
             family,
             io,
             origin,
@@ -255,7 +288,7 @@ impl StatisticsReadAction {
     fn start(&mut self) -> Result<(), QueryServiceError> {
         let (cpu, metadata) = self
             .blocking
-            .provider_creator_cpu()
+            .connector_creator_cpu()
             .map_err(work_error)?
             .statistics_read_cpu_ports(
                 self.origin_scope(),
@@ -275,8 +308,7 @@ impl StatisticsReadAction {
         });
         let request = ConnectorTableRequest {
             table: ConnectorTableIdentity {
-                instance_id: ConnectorInstanceId::parse(&self.target.catalog)
-                    .map_err(service_error)?,
+                catalog_name: CatalogName::parse(&self.target.catalog).map_err(service_error)?,
                 namespace: Arc::from(self.target.namespace.as_str()),
                 table: Arc::from(self.target.table.as_str()),
             },
@@ -299,8 +331,33 @@ impl StatisticsReadAction {
         let target = self.target.clone();
         let context = self.context.as_ref().unwrap().clone();
         let receiver = self.receiver.clone();
+        let access = self.access.clone();
+        let projection = self.projection.clone();
+        let cancellation = self.cancellation.clone();
         self.future = Some(Box::pin(async move {
-            let result = read_summary(source, cpu, metadata, planning, target, context).await;
+            let result = async {
+                let fields = source.clone().prepare(metadata.clone()).await
+                    .map_err(|error| target_error(error, &target))?;
+                let mut check_policies = false;
+                if let Some(fields) = fields {
+                    check_policies = tokio::select! {
+                        biased;
+                        reason = cancellation.cancelled() => {
+                            return Err(novarocks_query::session_outcome::cancellation_error(reason));
+                        }
+                        checked = target.check_show_stats(&access, &fields) => checked?,
+                    };
+                    source.clone().read(cpu.clone(), metadata).await
+                        .map_err(|error| target_error(error, &target))?;
+                }
+                let result = read_summary(source, cpu, planning.clone(), target.clone(), context.clone()).await
+                    .map_err(|error| target_error(error, &target))?;
+                if !check_policies {
+                    return Ok(DisplayStatistics::Stored(result.summary));
+                }
+                let projection = projection.ok_or_else(|| service_error("SHOW STATS requires its statement planner"))?;
+                projection.project(&target, &access, result, planning, context).await
+            }.await;
             let mut slot = receiver.lock().unwrap_or_else(|poison| poison.into_inner());
             assert!(slot.is_none(), "one original SHOW STATS result");
             *slot = Some(result);
@@ -308,7 +365,7 @@ impl StatisticsReadAction {
         }));
         Ok(())
     }
-    fn origin_scope(&self) -> &novarocks_workload_control::WorkScope {
+    fn origin_scope(&self) -> &novarocks_query::cancellation::deadlines::StatementContext {
         // Original alias identity is checked by prepare and poll_action. CPU
         // admission still authenticates its bound scope and full D itself.
         &self.scope
@@ -321,7 +378,7 @@ impl StatisticsReadAction {
         if let Some(future) = self.future.as_mut() {
             let value = std::task::ready!(future.as_mut().poll(cx));
             if let Err(error) = value {
-                self.outcome = Some(Err(error));
+                self.outcome = Some(Err(connector_error(error)));
             }
             self.read_finished = true;
             // No result alias is extracted until actual F destruction finishes.
@@ -329,6 +386,10 @@ impl StatisticsReadAction {
         }
         if let Some(cpu) = self.cpu.as_ref() {
             std::task::ready!(cpu.poll_closed(cx)).map_err(connector_error)?;
+        }
+        if let Some(projection) = &self.projection {
+            std::task::ready!(projection.cpu.poll_closed(cx))
+                .map_err(|error| service_error(error.detail()))?;
         }
         if self.outcome.is_none() {
             self.outcome = self
@@ -350,7 +411,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         cx: &mut Context<'_>,
     ) -> Poll<Result<StatementActionValue, QueryServiceError>> {
         self.wake.0.register(cx.waker());
-        if !self.origin.is_for_scope(owner.scope()) {
+        if !self.origin.belongs_to(owner.scope().results()) {
             return Poll::Ready(Err(service_error("statistics read has a foreign owner")));
         }
         let work = owner
@@ -381,8 +442,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         let evidence = self
             .outcome
             .take()
-            .expect("original read evidence receiver")
-            .map_err(|error| target_error(error, &self.target))?;
+            .expect("original read evidence receiver")?;
         if let Some(failure) = self.io_failure.as_ref() {
             return Poll::Ready(Err(work_error(failure.clone())));
         }
@@ -398,6 +458,7 @@ impl GovernedStatementAction for StatisticsReadAction {
         self.health_failure
             .clone()
             .or_else(|| self.io.health_failure())
+            .or_else(|| self.projection.as_ref()?.cpu.local_health_failure())
             .or_else(|| {
                 self.cpu
                     .as_ref()
@@ -417,12 +478,14 @@ impl GovernedStatementAction for StatisticsReadAction {
         if target.is_some() {
             return Err(StatementBackendHealthFailure::actual_exit_unproven(
                 "statistics read residual is occupied",
-                Arc::new(WorkError::Conflict),
+                Arc::new(StatementError::Conflict),
             ));
         }
         // Same stable action state, no worker/task or second original owner.
         *target = Some(Box::new(StatisticsReadResidual {
             original: StatisticsReadAction {
+                access: self.access.clone(),
+                projection: self.projection.take(),
                 family: self.family,
                 io: self.io.clone(),
                 origin: self.origin.clone(),
@@ -479,10 +542,13 @@ impl StatisticsReadAction {
     }
 }
 impl GovernedStatementResidual for StatisticsReadResidual {
+    fn local_cleanup_pending(&self) -> bool {
+        true
+    }
     fn poll_retirement(
         &mut self,
         cx: &mut Context<'_>,
-    ) -> Poll<Result<(), StatementBackendHealthFailure>> {
+    ) -> Poll<Result<ResidualDisposition, StatementBackendHealthFailure>> {
         let original = &mut self.original;
         original.wake.0.register(cx.waker());
         if let Some(failure) = original.health_failure.as_ref() {
@@ -497,7 +563,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
         if let Some(future) = original.future.as_mut() {
             let result = std::task::ready!(future.as_mut().poll(cx));
             if let Err(error) = result {
-                original.outcome = Some(Err(error));
+                original.outcome = Some(Err(connector_error(error)));
             }
             original.read_finished = true;
             drop(original.future.take());
@@ -510,6 +576,9 @@ impl GovernedStatementResidual for StatisticsReadResidual {
                 )
             })?;
         }
+        if let Some(projection) = &original.projection {
+            std::task::ready!(projection.cpu.poll_closed(cx))?;
+        }
         std::task::ready!(poll_read_io_retirement(
             &original.io,
             &mut original.io_failure,
@@ -518,7 +587,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
         ))?;
         original.dispose_inputs()?;
         original.closed = true;
-        Poll::Ready(Ok(()))
+        Poll::Ready(Ok(ResidualDisposition::Retired))
     }
 }
 
@@ -526,7 +595,7 @@ impl GovernedStatementResidual for StatisticsReadResidual {
 /// retirement. Business refusal never substitutes for health or actual exit.
 fn poll_read_io_retirement(
     io: &Arc<MetadataIoAdmission>,
-    ordinary: &mut Option<WorkError>,
+    ordinary: &mut Option<StatementError>,
     closed: &mut bool,
     cx: &mut Context<'_>,
 ) -> Poll<Result<(), StatementBackendHealthFailure>> {
@@ -597,15 +666,10 @@ fn target_error(
 async fn read_summary(
     source: Arc<dyn StatisticsSummaryReadOriginal>,
     cpu: Arc<dyn StatisticsCpuPort>,
-    metadata: Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
     planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     target: application::StatisticsTableTarget,
     context: ConnectorRequestContext,
-) -> Result<TableStatisticsSummary, ConnectorError> {
-    let mut read = source.clone().read(cpu.clone(), metadata);
-    let returned = read.as_mut().await;
-    drop(read);
-    returned?;
+) -> Result<StatisticsSummaryReadResult, ConnectorError> {
     std::future::poll_fn(|cx| cpu.poll_closed(cx)).await?;
     let mut received = None;
     source.take_result_in(&mut received)?;
@@ -617,7 +681,7 @@ async fn read_summary(
             if let Some(views) = planning.binding().view_metadata() {
                 let request = novarocks_connector_api::connector::ConnectorViewRequest {
                     view: novarocks_connector_types::ConnectorViewIdentity {
-                        instance_id: planning.binding().descriptor().instance_id.clone(),
+                        catalog_name: planning.binding().descriptor().catalog_name.clone(),
                         namespace: target.namespace.as_str().into(),
                         view: target.table.as_str().into(),
                     },
@@ -644,7 +708,7 @@ async fn read_summary(
     let request = crate::mv::domain::staged_create::keyed_request(
         &documents,
         result.binding.metadata.identity.clone(),
-        result.binding.object_id,
+        result.binding.object_id.clone(),
         context,
     );
     let view = documents
@@ -661,7 +725,7 @@ async fn read_summary(
     if crate::mv::domain::iceberg_guard::is_materialized_view_documents(&view) {
         return Err(unsupported_relation("materialized views"));
     }
-    Ok(result.summary)
+    Ok(result)
 }
 
 #[cfg(test)]

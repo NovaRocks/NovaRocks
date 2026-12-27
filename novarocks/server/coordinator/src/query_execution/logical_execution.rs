@@ -33,8 +33,8 @@ use novarocks_query::api::{
     InternalComputationConsumer, QueryExecutionError, QueryExecutionFuture,
     ReservedExecutionIdentity,
 };
+use novarocks_query::cancellation::deadlines::StatementContext;
 use novarocks_query::preparation::{ExecutionFinishBoundary, FrozenExecutionDescription};
-use novarocks_workload_control::WorkOwner;
 use std::sync::{Arc, Mutex};
 
 use crate::query_execution::completion::PreparedLogicalRead;
@@ -56,26 +56,26 @@ pub(crate) trait LogicalExecutionLauncher: Send + Sync + 'static {
     fn start_read_in(
         &self,
         read: &mut Option<PreparedLogicalRead>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>;
+    ) -> Result<(), QueryExecutionError>;
 
     fn start_computation_in(
         &self,
         computation: &mut Option<PreparedLogicalComputation>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError>;
+    ) -> Result<(), QueryExecutionError>;
 }
 
 /// Bind a client identity only to diagnostics; the original runtime remains
@@ -120,14 +120,14 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
     fn start_read_in(
         &self,
         read: &mut Option<PreparedLogicalRead>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         io: &Arc<crate::query::read_action::io_source::ReadMetadataIoSource>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.inner.start_read_in(
             read,
             owner,
@@ -142,14 +142,14 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
     fn start_computation_in(
         &self,
         computation: &mut Option<PreparedLogicalComputation>,
-        owner: &mut Option<WorkOwner>,
+        owner: &mut Option<StatementContext>,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
         io: &Arc<crate::query_execution::maintenance::io_admission::MetadataIoAdmission>,
         original: &mut OriginalComputationStart,
         #[cfg(novarocks_dev_controls)] observation: Option<
             crate::preparation_diagnostics::StatementObservationHandle,
         >,
-    ) -> Result<novarocks_query::api::LogicalExecutionStartAttempt, QueryExecutionError> {
+    ) -> Result<(), QueryExecutionError> {
         self.inner.start_computation_in(
             computation,
             owner,
@@ -166,12 +166,14 @@ impl LogicalExecutionLauncher for ClientStatementExecutionTrace {
 /// original QA inputs/results, not another execution identity or task owner.
 #[derive(Default)]
 pub(crate) struct OriginalComputationStart {
+    pub(super) memory_control: Option<novarocks_query::session_control::StatementMemoryControl>,
     pub(crate) reservation: Option<ReservedExecutionIdentity>,
     pub(crate) request: Option<novarocks_query::api::QueryExecutionRequest>,
     pub(crate) input: Option<novarocks_query::api::OriginalLogicalStartInput>,
     pub(crate) ready: Option<QueryExecutionFuture>,
     pub(crate) exit: Option<novarocks_query::api::LogicalExecutionExitObserver>,
     statement_execution: Option<StatementExecutionProjection>,
+    pub(super) decision: Option<Arc<novarocks_query::cancellation::StatementDecision>>,
     pub(super) operation_identity: Option<novarocks_connector_types::OperationIdentity>,
     auxiliary: bool,
 }
@@ -180,14 +182,30 @@ pub(crate) struct OriginalComputationStart {
 pub(crate) struct StatementExecutionProjection {
     pub(crate) writer: novarocks_query::query_control::StatementExecutionWriter,
     pub(crate) output: bool,
-    pub(crate) retention: Option<novarocks_workload_control::ResultWindowAlias>,
+    pub(crate) retention: Option<novarocks_query_results::ResultWindowAlias>,
 }
 
 impl OriginalComputationStart {
+    #[cfg(test)]
+    pub(crate) fn bind_fixture_request(
+        &self,
+        request: novarocks_query::api::QueryExecutionRequest,
+    ) -> novarocks_query::api::QueryExecutionRequest {
+        request
+            .with_statement_decision(self.decision.clone())
+            .with_memory_control(self.memory_control.clone())
+    }
+
     pub(crate) fn bind_statement_execution(
         &mut self,
         owner: &novarocks_query::session_control::GovernedActionContext<'_>,
     ) {
+        if self.memory_control.is_none() {
+            self.memory_control = owner.memory_control();
+        }
+        if self.decision.is_none() {
+            self.decision = owner.decision().cloned();
+        }
         // The optional diagnostic writer does not establish a caller identity.
         if self.operation_identity.is_none() {
             self.operation_identity = owner
@@ -199,7 +217,7 @@ impl OriginalComputationStart {
         {
             let retention = owner
                 .result_window_alias()
-                .filter(|retention| retention.is_for_scope(owner.scope()));
+                .filter(|retention| retention.belongs_to(owner.scope().results()));
             self.statement_execution = Some(StatementExecutionProjection {
                 writer,
                 output: !self.auxiliary,
@@ -211,6 +229,16 @@ impl OriginalComputationStart {
     pub(crate) fn use_as_auxiliary(&mut self) {
         debug_assert!(self.statement_execution.is_none());
         self.auxiliary = true;
+    }
+
+    /// Output and auxiliary computations share the original statement totals,
+    /// including when no client execution details can be retained.
+    pub(crate) fn statement_usage(
+        &self,
+    ) -> Option<novarocks_query::statement_usage::StatementUsageWriter> {
+        self.decision
+            .as_ref()
+            .map(|decision| decision.usage_writer())
     }
 
     pub(super) fn statement_execution(&self) -> Option<StatementExecutionProjection> {
@@ -235,9 +263,6 @@ impl InitialComputationReservation {
                 reservation: Mutex::new(Some(reservation)),
                 terminal,
                 write_production_session: Mutex::new(None),
-                split_coverage: std::sync::OnceLock::new(),
-                #[cfg(novarocks_dev_controls)]
-                content_target_early_close: Mutex::new(None),
             }),
             reserved: Some(reserved),
         })
@@ -307,64 +332,17 @@ impl Drop for InitialComputationReservation {
     }
 }
 
-/// Receives the original attempt's frozen enumeration receipts.
-pub(crate) struct SplitCoverageReceiving {
-    execution: QueryExecutionId,
-    receipts: std::sync::OnceLock<Arc<super::split_assignment::SplitEnumerationReceipts>>,
-}
-
-impl SplitCoverageReceiving {
-    pub(crate) fn install(
-        &self,
-        execution: QueryExecutionId,
-        receipts: Arc<super::split_assignment::SplitEnumerationReceipts>,
-    ) -> Result<(), &'static str> {
-        if execution != self.execution {
-            return Err("split coverage belongs to another Attempt");
-        }
-        self.receipts
-            .set(receipts)
-            .map_err(|_| "split coverage was already installed")
-    }
-
-    pub(crate) fn complete(&self) -> bool {
-        self.receipts
-            .get()
-            .and_then(|receipts| receipts.complete(self.execution))
-            .is_some()
-    }
-}
-
 /// One exact reservation plus the same strong terminal resolver. Holding this
 /// Arc grants neither a second start nor the right to create another collector.
 pub(crate) struct InitialComputationCredentials {
     execution: QueryExecutionId,
     reservation: Mutex<Option<QueryAttemptReservation>>,
     terminal: Arc<AttemptTerminalCredentialResolver>,
-    split_coverage: std::sync::OnceLock<Arc<SplitCoverageReceiving>>,
-    #[cfg(novarocks_dev_controls)]
-    pub(crate) content_target_early_close:
-        Mutex<Option<crate::mv::test_controls::ContentTargetEnumerationClose>>,
     write_production_session:
         Mutex<Option<std::sync::Weak<super::write_session::ConnectorWriteSession>>>,
 }
 
 impl InitialComputationCredentials {
-    pub(crate) fn require_split_coverage(&self) -> Arc<SplitCoverageReceiving> {
-        self.split_coverage
-            .get_or_init(|| {
-                Arc::new(SplitCoverageReceiving {
-                    execution: self.execution,
-                    receipts: std::sync::OnceLock::new(),
-                })
-            })
-            .clone()
-    }
-
-    pub(crate) fn split_coverage(&self) -> Option<&Arc<SplitCoverageReceiving>> {
-        self.split_coverage.get()
-    }
-
     pub(crate) fn bind_write_production_session(
         &self,
         session: &Arc<super::write_session::ConnectorWriteSession>,
@@ -507,15 +485,18 @@ impl PreparedLogicalComputation {
         attempts: impl novarocks_query::api::AttemptPreparationPort,
         capacity: &novarocks_query::admitted_query_context::QueryResultCapacityBinding,
     ) -> Result<novarocks_query::api::QueryExecutionRequest, QueryExecutionError> {
-        novarocks_query::api::QueryExecutionRequest::bind(self.description, attempts)
-            .with_result_capacity(capacity.clone())?
-            .with_internal_consumer(self.consumer)
+        Ok(
+            novarocks_query::api::QueryExecutionRequest::bind(self.description, attempts)
+                .with_result_capacity(capacity.clone())?
+                .with_internal_consumer(self.consumer)?
+                .with_logical_runtime(super::logical_execution_test_profile::uninstalled_runtime()),
+        )
     }
 }
 
 fn validate_prepared_computation(
     description: &FrozenExecutionDescription,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 ) -> Result<(), String> {
     if description.finish_boundary() != ExecutionFinishBoundary::ComputationReady
         || !description.matches_plan_seal(plan)
@@ -540,7 +521,7 @@ pub(crate) struct PreparedLogicalComputationParts {
 impl PreparedLogicalComputationParts {
     pub(crate) fn try_new(
         description: FrozenExecutionDescription,
-        plan: novarocks_query::api::PlanSeal,
+        plan: novarocks_coordination::PlanSeal,
         options: Arc<ResolvedQueryOptions>,
         consumer: Arc<dyn InternalComputationConsumer>,
         handoffs: AttemptHandoffOfferPort,
@@ -628,15 +609,13 @@ impl PreparedLogicalComputation {
 #[cfg(test)]
 mod initial_reservation_tests {
     use super::*;
-    use novarocks_connector_api::connector::ConnectorStopOwner;
-    use novarocks_connector_types::{
-        MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES, MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
-    };
+
     use novarocks_execution_types::{AttemptId, QueryProcessNamespace};
     use novarocks_query::{
         api::{LogicalBackendOpenRequest, LogicalExecutionBackendPort},
         coordination::{LogicalExecutionRowsConfig, LogicalExecutionSupervisorConfig},
     };
+    use novarocks_resource_api::stop::StopSource;
     use std::{
         num::NonZeroUsize,
         time::{Duration, Instant},
@@ -664,8 +643,8 @@ mod initial_reservation_tests {
             QueryProcessNamespace::new(0x9b1),
             novarocks_cluster_types::testkit::coordinator_process_id(),
             LogicalExecutionSupervisorConfig::new(
-                NonZeroUsize::MIN,
-                NonZeroUsize::MIN,
+                std::time::Duration::from_secs(5),
+                novarocks_execution_types::OperationWaitCaps::DEFAULT,
                 LogicalExecutionRowsConfig::new(NonZeroUsize::MIN),
             ),
         )
@@ -674,9 +653,7 @@ mod initial_reservation_tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + Duration::from_secs(5),
-            ConnectorStopOwner::new().view(),
-            MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-            MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+            StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .unwrap()
@@ -944,23 +921,13 @@ mod initial_reservation_tests {
     #[tokio::test]
     async fn original_profile_stays_unreserved_and_refuses_reserved_inputs() {
         use crate::query_execution::internal_consumer::test_fixture::internal_profile_description;
-        use novarocks_workload_control::{
-            ResourceConfig, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-        };
-        let control = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1 << 20,
-                control_bytes: 1 << 10,
-                per_scope_bytes: 1 << 18,
-            },
-        )
-        .unwrap();
-        control.mark_ready().unwrap();
-        let root = control
-            .try_begin_root(WorkRequest::new(WorkClass::Query))
-            .unwrap();
-        let (description, _) = internal_profile_description(&root.owner.scope()).await;
+        use novarocks_query::cancellation::deadlines::StatementService;
+        use novarocks_query_admission::AdmissionConfig;
+        let control =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
+        control.admission.open();
+        let root = control.test_query();
+        let (description, _) = internal_profile_description(&root.statement.clone()).await;
         validate_initial_computation_start(
             &description,
             ComputationDiagnostics::Profile,

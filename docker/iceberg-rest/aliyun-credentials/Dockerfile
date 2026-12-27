@@ -17,12 +17,13 @@
 ARG BUILDER
 ARG SERVICE_BASE
 FROM ${BUILDER} AS build
+ARG SERVICE_KIND
 USER root
 WORKDIR /build
 COPY artifacts/ /build/artifacts/
 COPY src/ /build/source/src/
 COPY runtime-jars.txt build.sh /build/source/
-RUN bash /build/source/build.sh /build/artifacts /build/output --test
+RUN bash /build/source/build.sh /build/artifacts /build/output "$SERVICE_KIND" --test
 
 FROM ${SERVICE_BASE}
 USER root

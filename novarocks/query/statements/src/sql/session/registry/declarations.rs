@@ -19,20 +19,41 @@
 use super::super::SessionExecutionSettings;
 use super::*;
 use novarocks_sql::{
-    compiler::SessionOptimizerSettings,
+    compiler::{JoinDistributionType, JoinReorderingStrategy, SessionOptimizerSettings},
     sql_mode::{SqlMode, SqlSemanticSettings},
 };
+use std::num::NonZeroU32;
 
 #[derive(Clone, Copy)]
 enum Constraint {
     Any,
     NonNegative,
     Positive,
-    PlatformCount,
     ExplainDetail,
+    JoinDistribution,
+    JoinReordering,
+    ReorderedJoins,
+    OptimizerRules,
 }
+
+/// Names listed by a comma-separated rule value. Blank entries carry no name.
+fn listed_rules(value: &str) -> impl Iterator<Item = &str> {
+    value
+        .split(',')
+        .map(str::trim)
+        .filter(|rule| !rule.is_empty())
+}
+
 fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), String> {
     use SessionPropertyValue as V;
+    if let (Constraint::OptimizerRules, V::Varchar(rules)) = (constraint, value) {
+        return match listed_rules(rules)
+            .find(|rule| !novarocks_sql::compiler::is_known_rule_name(rule))
+        {
+            Some(unknown) => Err(format!("Unknown optimizer rule '{unknown}'")),
+            None => Ok(()),
+        };
+    }
     let accepted = match constraint {
         Constraint::Any => true,
         Constraint::NonNegative => match value {
@@ -45,7 +66,18 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
             V::Bigint(v) => *v > 0,
             _ => false,
         },
-        Constraint::PlatformCount => matches!(value, V::Bigint(v) if usize::try_from(*v).is_ok()),
+        Constraint::JoinDistribution => {
+            matches!(value, V::Varchar(v) if v.parse::<JoinDistributionType>().is_ok())
+        }
+        Constraint::JoinReordering => {
+            matches!(value, V::Varchar(v) if v.parse::<JoinReorderingStrategy>().is_ok())
+        }
+        Constraint::ReorderedJoins => {
+            matches!(value, V::Integer(v) if usize::try_from(*v).is_ok_and(|v| {
+                SessionOptimizerSettings::MAX_REORDERED_JOINS_RANGE.contains(&v)
+            }))
+        }
+        Constraint::OptimizerRules => false,
         Constraint::ExplainDetail => {
             matches!(value, V::Varchar(v) if super::super::ExplainDetail::from_sql_value(v).is_some())
         }
@@ -55,27 +87,19 @@ fn check(constraint: Constraint, value: &SessionPropertyValue) -> Result<(), Str
     } else {
         Err(match constraint {
             Constraint::Positive => "Value must be positive",
-            Constraint::ExplainDetail => "Expected NORMAL, VERBOSE, COSTS, CONTRACT, LOGICAL, LOGICAL_VERBOSE, or LOGICAL_COSTS",
-            Constraint::PlatformCount => "Value must be a non-negative platform count",
+            Constraint::JoinDistribution => "Expected BROADCAST, PARTITIONED, or AUTOMATIC",
+            Constraint::JoinReordering => "Expected NONE, ELIMINATE_CROSS_JOINS, or AUTOMATIC",
+            Constraint::ReorderedJoins => "Expected an integer from 2 to 62",
+            Constraint::OptimizerRules => "Expected a comma-separated list of optimizer rules",
+            Constraint::ExplainDetail => {
+                "Expected NORMAL, VERBOSE, CONTRACT, LOGICAL, or LOGICAL_VERBOSE"
+            }
             _ => "Value must be non-negative",
         }
         .into())
     }
 }
 fn bigint_u64(value: Option<u64>) -> Result<Option<SessionPropertyValue>, SessionPropertyError> {
-    value
-        .map(|v| {
-            i64::try_from(v)
-                .map(SessionPropertyValue::Bigint)
-                .map_err(|_| SessionPropertyError::InvalidDeclaration {
-                    detail: "Default exceeds SQL bigint",
-                })
-        })
-        .transpose()
-}
-fn bigint_usize(
-    value: Option<usize>,
-) -> Result<Option<SessionPropertyValue>, SessionPropertyError> {
     value
         .map(|v| {
             i64::try_from(v)
@@ -232,16 +256,11 @@ pub(super) fn system_declarations(
         Varchar,
         Some(V::Varchar(optimizer.disabled_rules.join(","))),
         "Comma-separated optimizer rules to disable",
-        Any,
+        OptimizerRules,
         |state, value| {
-            state.optimizer_settings.set_disabled_rules(
-                value
-                    .split(',')
-                    .map(str::trim)
-                    .filter(|rule| !rule.is_empty())
-                    .map(str::to_owned)
-                    .collect(),
-            );
+            state
+                .optimizer_settings
+                .set_disabled_rules(listed_rules(value).map(str::to_owned).collect());
         }
     );
     declaration!(
@@ -262,26 +281,6 @@ pub(super) fn system_declarations(
         Any,
         |state, value| {
             state.optimizer_settings.set_enable_ukfk_opt(*value);
-        }
-    );
-    declaration!(
-        "novarocks_cbo_broadcast_backend_count",
-        Double,
-        optimizer.cbo_broadcast_backend_count.map(V::Double),
-        "Override broadcast backend count; absent uses the frozen topology",
-        Any,
-        |state, value| {
-            state.optimizer_settings.set_broadcast_backend_count(*value);
-        }
-    );
-    declaration!(
-        "novarocks_cbo_broadcast_node_mem_budget_bytes",
-        Double,
-        optimizer.cbo_broadcast_node_mem_budget_bytes.map(V::Double),
-        "Override per-node broadcast memory; absent uses the original resource profile",
-        Any,
-        |state, value| {
-            state.optimizer_settings.cbo_broadcast_node_mem_budget_bytes = Some(*value);
         }
     );
     declaration!(
@@ -328,54 +327,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_cbo_max_reorder_node_use_exhaustive",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node_use_exhaustive)?,
-        "Maximum join count for exhaustive reordering",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node_use_exhaustive = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "novarocks_cbo_max_reorder_node_use_dp",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node_use_dp)?,
-        "Maximum join count for dynamic programming reordering",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node_use_dp = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "novarocks_cbo_max_reorder_node_use_greedy",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node_use_greedy)?,
-        "Maximum join count for greedy reordering",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node_use_greedy = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
-        "novarocks_cbo_max_reorder_node",
-        Bigint,
-        bigint_usize(optimizer.max_reorder_node)?,
-        "Maximum join count to reorder",
-        PlatformCount,
-        |state, value| {
-            state.optimizer_settings.max_reorder_node = Some(
-                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
-            );
-        }
-    );
-    declaration!(
         "novarocks_enable_query_rewrite_table_prune",
         Boolean,
         Some(V::Boolean(optimizer.enable_query_rewrite_table_prune)),
@@ -416,6 +367,61 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
+        "join_distribution_type",
+        Varchar,
+        Some(V::Varchar(baseline.join_distribution_type.as_str().into())),
+        "Join distribution type. Possible values: [BROADCAST, PARTITIONED, AUTOMATIC]",
+        JoinDistribution,
+        |state, value| {
+            state.optimizer_settings.join_distribution_type = Some(
+                value
+                    .parse()
+                    .map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "join_reordering_strategy",
+        Varchar,
+        Some(V::Varchar(
+            baseline.join_reordering_strategy.as_str().into()
+        )),
+        "Join reordering strategy. Possible values: [NONE, ELIMINATE_CROSS_JOINS, AUTOMATIC]",
+        JoinReordering,
+        |state, value| {
+            state.optimizer_settings.join_reordering_strategy = Some(
+                value
+                    .parse()
+                    .map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "max_reordered_joins",
+        Integer,
+        Some(V::Integer(
+            i32::try_from(baseline.max_reordered_joins)
+                .map_err(|_| SessionPropertyError::ProjectionInvariant)?
+        )),
+        "The maximum number of joins to reorder as one group in cost-based join reordering",
+        ReorderedJoins,
+        |state, value| {
+            state.optimizer_settings.max_reordered_joins = Some(
+                usize::try_from(*value).map_err(|_| SessionPropertyError::ProjectionInvariant)?,
+            );
+        }
+    );
+    declaration!(
+        "cost_estimation_worker_count",
+        Integer,
+        None,
+        "Set the estimate count of workers while planning",
+        Positive,
+        |state, value| {
+            state.optimizer_settings.cost_estimation_worker_count = Some(*value);
+        }
+    );
+    declaration!(
         "enable_dynamic_filtering",
         Boolean,
         Some(V::Boolean(baseline.enable_dynamic_filtering)),
@@ -450,26 +456,6 @@ pub(super) fn system_declarations(
         }
     );
     declaration!(
-        "novarocks_cbo_enable_dp_join_reorder",
-        Boolean,
-        optimizer.enable_dp_join_reorder.map(V::Boolean),
-        "Enable dynamic programming join reordering",
-        Any,
-        |state, value| {
-            state.optimizer_settings.enable_dp_join_reorder = Some(*value);
-        }
-    );
-    declaration!(
-        "novarocks_cbo_enable_greedy_join_reorder",
-        Boolean,
-        optimizer.enable_greedy_join_reorder.map(V::Boolean),
-        "Enable greedy join reordering",
-        Any,
-        |state, value| {
-            state.optimizer_settings.enable_greedy_join_reorder = Some(*value);
-        }
-    );
-    declaration!(
         "novarocks_enable_global_runtime_filter_cross_exchange",
         Boolean,
         optimizer.allow_cross_exchange_rf.map(V::Boolean),
@@ -492,11 +478,46 @@ pub(super) fn system_declarations(
                 .with_recursive_cte_max_depth(*value);
         }
     );
+    declaration!(
+        "required_workers_count",
+        Integer,
+        Some(V::Integer(
+            i32::try_from(baseline.worker_wait.required().get())
+                .map_err(|_| SessionPropertyError::ProjectionInvariant)?
+        )),
+        "Minimum number of active workers that must be available before the query will start",
+        Positive,
+        |state, value| {
+            let required = u32::try_from(*value)
+                .ok()
+                .and_then(NonZeroU32::new)
+                .ok_or(SessionPropertyError::ProjectionInvariant)?;
+            let settings = &mut state.execution_settings;
+            settings.worker_wait = settings.worker_wait.clone().with_required(required);
+        }
+    );
     for property in &mut values {
         match property.name.as_str() {
+            "required_workers_count" => {
+                property.default_visibility = baseline.required_workers_visibility;
+                property.default_source = Source::Deployment("query-manager.required-workers");
+            }
             "max_recursion_depth" => {
                 property.default_visibility = baseline.max_recursion_depth_visibility;
                 property.default_source = Source::Deployment("max-recursion-depth");
+            }
+            "cost_estimation_worker_count" => property.hidden = true,
+            "join_distribution_type" => {
+                property.default_visibility = baseline.join_distribution_type_visibility;
+                property.default_source = Source::Deployment("join-distribution-type");
+            }
+            "join_reordering_strategy" => {
+                property.default_visibility = baseline.join_reordering_strategy_visibility;
+                property.default_source = Source::Deployment("optimizer.join-reordering-strategy");
+            }
+            "max_reordered_joins" => {
+                property.default_visibility = baseline.max_reordered_joins_visibility;
+                property.default_source = Source::Deployment("optimizer.max-reordered-joins");
             }
             "enable_dynamic_filtering" => {
                 property.default_visibility = baseline.enable_dynamic_filtering_visibility;
@@ -505,6 +526,16 @@ pub(super) fn system_declarations(
             _ => {}
         }
     }
+    // Admission reads the signed override directly. Only entering a queue
+    // requires a positive value, and FIFO ordering is independent of it.
+    values.push(PropertyDeclaration::catalog(
+        QUERY_PRIORITY,
+        SessionPropertyType::Integer,
+        Some(V::Integer(QueryPriority::DEFAULT.value)),
+        "Query priority. Must be positive when entering a queue",
+        false,
+        |value| check(Constraint::Any, value),
+    )?);
     let mut run_time = PropertyDeclaration::catalog(
         "query_max_run_time",
         SessionPropertyType::Varchar,
@@ -517,10 +548,73 @@ pub(super) fn system_declarations(
     .with_default_visibility(baseline.query_max_run_time_visibility);
     run_time.decoder = PropertyDecoder::Duration;
     run_time.project = Some(|state, _, decoded| {
-        let PropertyDomainValue::Duration(duration) = decoded else {
+        let PropertyDomainValue::Duration { rounded, .. } = decoded else {
             return Err(SessionPropertyError::ProjectionInvariant);
         };
-        state.execution_settings.set_query_max_run_time(duration);
+        state.execution_settings.set_query_max_run_time(rounded);
+        Ok(())
+    });
+    let mut planning_time = PropertyDeclaration::catalog(
+        "query_max_planning_time",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.query_max_planning_time.to_string())),
+        "Maximum planning time of a query",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment("query.max-planning-time"))
+    .with_default_visibility(baseline.query_max_planning_time_visibility);
+    planning_time.decoder = PropertyDecoder::Duration;
+    planning_time.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::Duration { parsed, rounded } = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state
+            .execution_settings
+            .set_query_max_planning_time(PlanningTimeLimit::new(rounded, parsed.canonical_text()));
+        Ok(())
+    });
+    let mut worker_wait = PropertyDeclaration::catalog(
+        "required_workers_max_wait_time",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.worker_wait.max_wait_text().to_owned())),
+        "Maximum time to wait for minimum number of workers before the query is failed",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment(
+        "query-manager.required-workers-max-wait",
+    ))
+    .with_default_visibility(baseline.required_workers_max_wait_visibility);
+    worker_wait.decoder = PropertyDecoder::Duration;
+    worker_wait.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::Duration { parsed, .. } = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        let settings = &mut state.execution_settings;
+        settings.worker_wait = settings
+            .worker_wait
+            .clone()
+            .with_max_wait(parsed)
+            .map_err(|_| SessionPropertyError::ProjectionInvariant)?;
+        Ok(())
+    });
+    let mut broadcast_size = PropertyDeclaration::catalog(
+        "join_max_broadcast_table_size",
+        SessionPropertyType::Varchar,
+        Some(V::Varchar(baseline.join_max_broadcast_table_size_display.clone())),
+        "Maximum estimated size of a table that can be broadcast when using automatic join type selection",
+        false,
+        |_| Ok(()),
+    )?
+    .with_default_source(Source::Deployment("join-max-broadcast-table-size"))
+    .with_default_visibility(baseline.join_max_broadcast_table_size_visibility);
+    broadcast_size.decoder = PropertyDecoder::DataSize;
+    broadcast_size.project = Some(|state, _, decoded| {
+        let PropertyDomainValue::DataSize(bytes) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        state.optimizer_settings.join_max_broadcast_table_size_bytes = Some(bytes as u64);
         Ok(())
     });
     let mut memory = PropertyDeclaration::catalog(
@@ -543,7 +637,78 @@ pub(super) fn system_declarations(
             .set_query_mem_limit_bytes(bytes)
             .map_err(SessionPropertyError::SettingProjection)
     });
-    values.extend([run_time, memory]);
+    values.extend([run_time, planning_time, worker_wait, broadcast_size, memory]);
+    values.extend(cluster_memory_properties(baseline)?);
     super::trino_484::append_system_properties(&mut values);
     Ok(values)
+}
+
+pub(super) fn cluster_memory_properties(
+    baseline: &SessionPropertyBaseline,
+) -> Result<[PropertyDeclaration; 2], SessionPropertyError> {
+    // Each SET replaces the previous input and is bounded by the original
+    // deployment value, independently of the other effective limit.
+    fn capped(
+        state: &SessionSqlState,
+        decoded: PropertyDomainValue,
+        limit: fn(super::super::ClusterMemoryLimits) -> u64,
+    ) -> Result<u64, SessionPropertyError> {
+        let PropertyDomainValue::DataSize(bytes) = decoded else {
+            return Err(SessionPropertyError::ProjectionInvariant);
+        };
+        let deployment = state
+            .property_baseline
+            .as_ref()
+            .map(|b| b.cluster_memory)
+            .unwrap_or_default();
+        Ok(limit(deployment).min(bytes as u64))
+    }
+
+    let memory = |name: &'static str,
+                  key,
+                  bytes,
+                  visibility,
+                  description: &'static str,
+                  project: Projector| {
+        let mut property = PropertyDeclaration::catalog(
+            name,
+            SessionPropertyType::Varchar,
+            Some(SessionPropertyValue::Varchar(format!("{bytes}B"))),
+            description,
+            true,
+            |_| Ok(()),
+        )?
+        .with_default_source(SessionPropertyDefaultSource::Deployment(key))
+        .with_default_visibility(visibility);
+        property.decoder = PropertyDecoder::DataSize;
+        property.project = Some(project);
+        Ok::<_, SessionPropertyError>(property)
+    };
+
+    Ok([
+        memory(
+            "query_max_memory",
+            "query.max-memory",
+            baseline.cluster_memory.user_bytes,
+            baseline.user_memory_visibility,
+            "Maximum user memory a query may use across execution nodes",
+            |state, _, decoded| {
+                state.execution_settings.cluster_memory.user_bytes =
+                    capped(state, decoded, |limits| limits.user_bytes)?;
+                Ok(())
+            },
+        )?,
+        memory(
+            "query_max_total_memory",
+            "query.max-total-memory",
+            baseline.cluster_memory.total_bytes,
+            baseline.total_memory_visibility,
+            "Maximum total memory a query may use across execution nodes",
+            |state, _, decoded| {
+                state.execution_settings.cluster_memory.total_bytes =
+                    capped(state, decoded, |limits| limits.total_bytes)?;
+                Ok(())
+            },
+        )?,
+    ])
 }

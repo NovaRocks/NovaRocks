@@ -16,11 +16,11 @@
 // under the License.
 //! Driver frontier selection, park races, and exact continuation order.
 
-use super::super::{
-    frontier_tests::{Probe, Role, blocked, driver, sink},
-    *,
-};
+mod reported_steps;
+
+use super::super::*;
 use crate::exec::pipeline::step::StepResult;
+use reported_steps::{Probe, Role, blocked, driver, sink};
 use std::sync::atomic::AtomicUsize;
 
 #[derive(Default)]
@@ -50,7 +50,7 @@ impl StepOperator for ResumableReceiver {
             };
         }
         self.accepts.fetch_add(1, Ordering::AcqRel);
-        drop(input.accept(None));
+        drop(input.accept());
         InputResult::Accepted(Ok(StepResult::new(None, NextStep::NeedInput, 0)))
     }
 
@@ -272,7 +272,7 @@ impl StepOperator for ReservingReceiver {
         Ok(if self.inner.calls.load(Ordering::Acquire) == 0 {
             UpstreamPull::Busy
         } else {
-            UpstreamPull::Uncovered
+            UpstreamPull::Pull
         })
     }
 
@@ -326,3 +326,23 @@ fn busy_upstream_reservation_advances_the_original_receiver_before_pulling() {
 }
 
 mod owned_steps;
+
+// The proxy invalidates the private frontier but cannot identify a refund.
+#[test]
+fn output_and_forwarded_notifications_do_not_report_a_pool_recovery() {
+    for forwarded in [false, true] {
+        let event = Arc::new(Observable::new());
+        let receiver = Probe::new(Role::Gate, event.clone());
+        let source = Probe::new(Role::Source, Arc::new(Observable::new()));
+        let mut driver = driver(vec![Box::new(source), Box::new(receiver), sink()]);
+        blocked(&mut driver, BlockedReason::OutputFull);
+        let (endpoint, before, _) = driver.blocked_observable_snapshot().unwrap();
+        if forwarded {
+            endpoint.notify_observers();
+        } else {
+            event.notify_observers();
+        }
+        assert_ne!(endpoint.generation(), before);
+        assert_eq!(driver.memory_wake_reason(Instant::now()), MemoryWake::Other);
+    }
+}

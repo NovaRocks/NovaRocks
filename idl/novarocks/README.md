@@ -32,14 +32,14 @@ is the NIDL-0 baseline; later NIDL tasks add the staged packages below.
   的唯一 owner 是 `novarocks/rpc/proto`。
 - `novarocks/execution/plan-codec` 拥有 frozen package 的类型化投影；FE 编码与 BE preparation
   消费同一契约。RPC 适配器拥有 RPC/DTO 边界，Worker 拥有 Task 生命周期；
-  wire 消息不授予函数、Provider 或运行能力。
+  wire 消息不授予函数、Connector 或运行能力。
 
 ## Package layout
 
-- `novarocks`（`service.proto`）：gRPC envelope 与 `NovaRocksGrpc`，RPC 路径保持
-  `/novarocks.NovaRocksGrpc/*`；FrozenFragment 只携带 opaque package。
+- `novarocks`（`service.proto`）：gRPC envelope 与 `WorkerService`，RPC 路径为
+  `/novarocks.WorkerService/*`。创建请求的 `fragment_package` 与 `deployment` 分别承载共享物理包和逐 Task 部署。
 - `novarocks.physical_package_v2`（`physical_package_v2.proto`）：唯一静态 package，
-  共享 types、constants、function/aggregate bindings、provider facts 与关系声明。
+  共享 types、constants、function/aggregate bindings、connector facts 与关系声明。
 - `novarocks.physical_type_v2`、`novarocks.physical_control_v2`、
   `novarocks.physical_semantics_v2`：完整类型、表达式控制与冻结语义。
 - `novarocks.call_request`（`call_request.proto`）：原始调用请求、常量策略与 pool 引用。
@@ -73,8 +73,7 @@ codec 边界拒绝退役载荷。FE 的成员版本准入沿 [ADR-0295](../../do
 ## proto3 conventions
 
 - Enum first value MUST be `*_UNSPECIFIED = 0`, so a missing/default-decoded
-  value is never a meaningful state. (service.proto's `FetchResultResponse.Status
-  READY = 0` predates this rule and is fixed in NIDL-1.)
+  value is never a meaningful state.
 - Presence checks for message fields are centralized in the two conversion layers
   (FE encode, BE prepare), at the decode boundary via `ok_or(...)`. Business code
   never re-checks `Option`. Generated wire types remain protocol-boundary

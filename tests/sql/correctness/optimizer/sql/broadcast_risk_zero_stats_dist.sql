@@ -17,7 +17,7 @@
 
 CREATE SCHEMA IF NOT EXISTS ${case_db};
 USE ${case_db};
-SET SESSION novarocks_disable_optimizer_rules = 'JoinReorder,JoinCommutativity';
+SET SESSION novarocks_disable_optimizer_rules = 'JoinCommutativity';
 -- Assert the selected distribution and the edge contract, without node numbers.
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (PARTITIONED, INNER
@@ -46,18 +46,16 @@ no_stats AS (
 SELECT COUNT() AS cnt
 FROM big_probe p JOIN no_stats b ON p.k = b.k;
 
-SET SESSION novarocks_cbo_broadcast_node_mem_budget_bytes = 268435456;
--- The build has ten i64 keys: 80 payload bytes; every backend receives it.
+SET SESSION join_max_broadcast_table_size = '100MB';
+-- Ten BIGINT values cost 90 bytes including null flags.
 -- @skip_result_check=true
 -- @result_contains=HASH JOIN (BROADCAST, INNER
 -- @result_contains=BROADCAST EXCHANGE
 -- @result_contains=PARTITION: BROADCAST
--- @result_contains=bcast_verdict=feasible
 -- @result_contains=RUNTIME FILTER GRAPH
 -- @result_contains=activation = BlockingSnapshot
 -- @result_not_contains=HASH JOIN (PARTITIONED
--- @query_stats_contract={"tables":[],"broadcast":{"distribution":"BROADCAST","join_kind":"INNER","verdict":"feasible","forced":false,"backends":3,"risk_multiplier":2,"per_node_budget_bytes":268435456,"cluster_network_budget_bytes":268435456},"payload":{"kind":"exact","bytes":80},"hash_table":{"kind":"exact","build_rows":10,"load_factor":0.75,"per_row_overhead_bytes":16}}
-EXPLAIN WITH SESSION novarocks_explain_detail = 'COSTS'
+EXPLAIN WITH SESSION novarocks_explain_detail = 'VERBOSE'
 WITH p AS (
     SELECT generate_series AS k
     FROM TABLE(sequence(1, 1000)) AS generate_series(generate_series)

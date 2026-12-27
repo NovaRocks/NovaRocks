@@ -23,6 +23,7 @@
 use std::collections::HashSet;
 
 use crate::column_id::ColumnId;
+use crate::common::OutputColumn;
 use crate::optimizer::operator::{FilterOp, LogicalJoinOp, Operator};
 use crate::optimizer::opt_expr::OptExpr;
 use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
@@ -30,95 +31,6 @@ use crate::optimizer::scalar::{ScalarArena, ScalarId, ScalarNode};
 /// Qualified column reference in the test-only TypedExpr utilities.
 #[cfg(test)]
 pub(crate) type QualifiedRef = (Option<String>, String);
-
-pub(crate) fn collect_scalar_column_id_refs_strict(
-    arena: &ScalarArena,
-    expr: ScalarId,
-) -> Option<HashSet<ColumnId>> {
-    let mut out = HashSet::new();
-    collect_scalar_column_id_refs_strict_inner(arena, expr, &mut out)?;
-    Some(out)
-}
-
-fn collect_scalar_column_id_refs_strict_inner(
-    arena: &ScalarArena,
-    expr: ScalarId,
-    out: &mut HashSet<ColumnId>,
-) -> Option<()> {
-    match arena.node(expr) {
-        ScalarNode::ColumnRef(column_id) => {
-            if *column_id == ColumnId::UNSET {
-                return None;
-            }
-            out.insert(*column_id);
-        }
-        ScalarNode::LocalValue(_)
-        | ScalarNode::LambdaParamRef { .. }
-        | ScalarNode::Literal(_)
-        | ScalarNode::Constant(_) => {}
-        ScalarNode::BooleanConnective { left, right, .. }
-        | ScalarNode::Let {
-            initializer: left,
-            body: right,
-            ..
-        } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *left, out)?;
-            collect_scalar_column_id_refs_strict_inner(arena, *right, out)?;
-        }
-        ScalarNode::Cast { child, .. }
-        | ScalarNode::IsNull { child, .. }
-        | ScalarNode::Nested(child) => {
-            collect_scalar_column_id_refs_strict_inner(arena, *child, out)?;
-        }
-        ScalarNode::FunctionCall { args, .. } | ScalarNode::AggregateCall { args, .. } => {
-            for arg in args {
-                collect_scalar_column_id_refs_strict_inner(arena, *arg, out)?;
-            }
-            if let ScalarNode::AggregateCall { order_by, .. } = arena.node(expr) {
-                for key in order_by {
-                    collect_scalar_column_id_refs_strict_inner(arena, key.expr, out)?;
-                }
-            }
-        }
-        ScalarNode::LambdaFunction { body, .. } | ScalarNode::Lambda { body, .. } => {
-            collect_scalar_column_id_refs_strict_inner(arena, *body, out)?;
-        }
-        ScalarNode::Case {
-            operand,
-            when_then,
-            else_expr,
-            ..
-        } => {
-            if let Some(operand) = operand {
-                collect_scalar_column_id_refs_strict_inner(arena, *operand, out)?;
-            }
-            for (when, then) in when_then {
-                collect_scalar_column_id_refs_strict_inner(arena, *when, out)?;
-                collect_scalar_column_id_refs_strict_inner(arena, *then, out)?;
-            }
-            if let Some(else_expr) = else_expr {
-                collect_scalar_column_id_refs_strict_inner(arena, *else_expr, out)?;
-            }
-        }
-        ScalarNode::WindowCall {
-            args,
-            partition_by,
-            order_by,
-            ..
-        } => {
-            for arg in args {
-                collect_scalar_column_id_refs_strict_inner(arena, *arg, out)?;
-            }
-            for expr in partition_by {
-                collect_scalar_column_id_refs_strict_inner(arena, *expr, out)?;
-            }
-            for key in order_by {
-                collect_scalar_column_id_refs_strict_inner(arena, key.expr, out)?;
-            }
-        }
-    }
-    Some(())
-}
 
 /// ScalarId equi-join key pair for the OptExpr rewrite path.
 ///
@@ -141,10 +53,99 @@ enum JoinSide {
 // OptExpr-based helpers (new rewrite framework)
 // ---------------------------------------------------------------------------
 
+/// The typed occurrences available to the next logical operator.
+pub(crate) fn opt_output_columns(
+    expr: &OptExpr,
+    arena: &ScalarArena,
+) -> Result<Vec<OutputColumn>, String> {
+    match &expr.op {
+        Operator::LogicalSystemTable(table) => Ok(table.columns.clone()),
+        Operator::LogicalScan(scan) => scan.output_columns(),
+        Operator::LogicalProject(project) => Ok(project
+            .items
+            .iter()
+            .map(|item| OutputColumn {
+                column_id: item.output_column_id,
+                name: item.output_name.clone(),
+                value_type: arena.value_type(item.expr).clone(),
+
+                is_internal: false,
+            })
+            .collect()),
+        Operator::LogicalAggregate(aggregate) => Ok(aggregate.output_columns.clone()),
+        Operator::LogicalPersistentGroupingHash(node) => Ok(node.output_columns.clone()),
+        Operator::LogicalContentApply(node) => Ok(node.output_columns.clone()),
+        Operator::LogicalChangeEventExpand(node) => Ok(node.output_columns.clone()),
+        Operator::LogicalRepeat(node) => Ok(crate::optimizer::stats::repeat_output_columns(
+            opt_output_columns(expr.unary_input(), arena)?,
+            node,
+        )),
+        Operator::LogicalWindow(window) => Ok(window.output_columns.clone()),
+        Operator::LogicalUnion(union) => Ok(union.output_columns.clone()),
+        Operator::LogicalIntersect(intersect) => Ok(intersect.output_columns.clone()),
+        Operator::LogicalExcept(except) => Ok(except.output_columns.clone()),
+        Operator::LogicalValues(values) => Ok(values.columns.clone()),
+        Operator::LogicalTableFunction(table_fn) => {
+            let mut out = opt_output_columns(expr.unary_input(), arena)?;
+            out.extend(table_fn.output_columns.clone());
+            Ok(out)
+        }
+        Operator::LogicalGenerateSeries(series) => Ok(vec![OutputColumn {
+            column_id: series.output_column_id,
+            name: series.column_name.clone(),
+            value_type: novarocks_scalar_types::FunctionValueType::new(
+                arrow::datatypes::DataType::Int64,
+                false,
+            ),
+
+            is_internal: false,
+        }]),
+        Operator::LogicalCTEProduce(produce) => Ok(produce.output_columns.clone()),
+        Operator::LogicalCTEConsume(consume) => Ok(consume.output_columns.clone()),
+        Operator::LogicalFilter(_)
+        | Operator::LogicalSort(_)
+        | Operator::LogicalLimit(_)
+        | Operator::LogicalTopN(_)
+        | Operator::LogicalAssertOneRow(_) => opt_output_columns(expr.unary_input(), arena),
+        Operator::LogicalJoin(join) => {
+            if let Some(output) = &join.output_columns {
+                return Ok(output.to_vec());
+            }
+            let left = opt_output_columns(expr.left(), arena)?;
+            let right = opt_output_columns(expr.right(), arena)?;
+            Ok(crate::optimizer::stats::widen_for_join_kind(
+                join.join_type,
+                left,
+                right,
+            ))
+        }
+        Operator::LogicalCTEAnchor(_) => opt_output_columns(expr.child(1), arena),
+        Operator::LogicalApply(apply) => {
+            let mut out = opt_output_columns(expr.left(), arena)?;
+            out.push(apply.output_column.clone());
+            Ok(out)
+        }
+        Operator::LogicalImvDelta(_) | Operator::LogicalImvVersion(_) => {
+            opt_output_columns(expr.unary_input(), arena)
+        }
+        other if other.is_physical() => Err(format!(
+            "logical rewrite received physical operator {:?}",
+            other
+        )),
+        other => Err(format!(
+            "logical rewrite cannot derive output columns for {:?}",
+            other
+        )),
+    }
+}
+
 /// Return the ordered Vec of [`ColumnId`]s in the output schema of an `OptExpr`.
 pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
     match &expr.op {
-        Operator::LogicalScan(s) => s.columns.iter().map(|c| c.column_id).collect(),
+        Operator::LogicalScan(s) => s
+            .required_columns
+            .clone()
+            .unwrap_or_else(|| s.columns.iter().map(|c| c.column_id).collect()),
         Operator::LogicalProject(p) => p
             .items
             .iter()
@@ -171,8 +172,22 @@ pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
         Operator::LogicalFilter(_)
         | Operator::LogicalSort(_)
         | Operator::LogicalLimit(_)
-        | Operator::LogicalRepeat(_)
+        | Operator::LogicalTopN(_)
         | Operator::LogicalImvVersion(_) => collect_output_ids_ordered_opt(expr.unary_input()),
+        Operator::LogicalRepeat(repeat) => {
+            let mut ids = collect_output_ids_ordered_opt(expr.unary_input());
+            ids.extend(repeat.grouping_fn_ids.iter().map(|&(_, id)| id));
+            ids
+        }
+        Operator::LogicalChangeEventExpand(node) => {
+            node.output_columns.iter().map(|c| c.column_id).collect()
+        }
+        Operator::LogicalContentApply(node) => {
+            node.output_columns.iter().map(|c| c.column_id).collect()
+        }
+        Operator::LogicalPersistentGroupingHash(node) => {
+            node.output_columns.iter().map(|c| c.column_id).collect()
+        }
         Operator::LogicalImvDelta(delta) => {
             let mut ids = collect_output_ids_ordered_opt(expr.unary_input());
             if let Some(action_column) = delta.action_column
@@ -188,13 +203,28 @@ pub(crate) fn collect_output_ids_ordered_opt(expr: &OptExpr) -> Vec<ColumnId> {
             ids
         }
         Operator::LogicalJoin(join) => {
-            let mut ids = collect_output_ids_ordered_opt(expr.left());
-            if let crate::common::JoinKind::LeftMark { mark } = join.join_type {
-                ids.push(mark);
-            } else {
-                ids.extend(collect_output_ids_ordered_opt(expr.right()));
+            use crate::common::JoinKind;
+            if let Some(output) = &join.output_columns {
+                return output.iter().map(|c| c.column_id).collect();
             }
-            ids
+            match join.join_type {
+                JoinKind::RightSemi | JoinKind::RightAnti => {
+                    collect_output_ids_ordered_opt(expr.right())
+                }
+                JoinKind::LeftSemi | JoinKind::LeftAnti | JoinKind::NullAwareLeftAnti => {
+                    collect_output_ids_ordered_opt(expr.left())
+                }
+                JoinKind::LeftMark { mark } => {
+                    let mut ids = collect_output_ids_ordered_opt(expr.left());
+                    ids.push(mark);
+                    ids
+                }
+                _ => {
+                    let mut ids = collect_output_ids_ordered_opt(expr.left());
+                    ids.extend(collect_output_ids_ordered_opt(expr.right()));
+                    ids
+                }
+            }
         }
         Operator::LogicalCTEAnchor(_) => collect_output_ids_ordered_opt(expr.child(1)),
         Operator::LogicalAssertOneRow(_) => collect_output_ids_ordered_opt(expr.unary_input()),
@@ -274,7 +304,7 @@ pub(crate) fn join_equi_keys_opt(
 
 fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[ScalarId; 2]> {
     let [left, right] =
-        crate::optimizer::cascades_rules::implement::strict_comparison_operands(arena, predicate)?;
+        crate::optimizer::hash_join_key::strict_comparison_operands(arena, predicate)?;
     use crate::compiler::selected_scalar_call::{comparison_target, comparison_type};
     let left_type = arena.value_type(left);
     let right_type = arena.value_type(right);
@@ -293,12 +323,15 @@ fn null_rejecting_columns(arena: &ScalarArena, predicate: ScalarId) -> Option<[S
     ])
 }
 
-fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> Option<ScalarId> {
+#[recursive::recursive]
+pub(crate) fn nullable_source_column(arena: &ScalarArena, operand: ScalarId) -> Option<ScalarId> {
     match arena.node(operand) {
         ScalarNode::ColumnRef(_) => Some(operand),
         ScalarNode::Nested(inner) => nullable_source_column(arena, *inner),
-        ScalarNode::Cast { child, .. }
-            if crate::optimizer::scalar_expr::lossless_signed_widening(
+        ScalarNode::Cast {
+            child, cast_mode, ..
+        } if *cast_mode != Some(novarocks_scalar_types::TrinoCastMode::Try)
+            && crate::optimizer::scalar_expr::lossless_signed_widening(
                 arena.value_type(*child),
                 arena.value_type(operand),
             ) =>
@@ -322,6 +355,7 @@ mod typed_legacy {
     use arrow::datatypes::DataType;
 
     use super::{JoinSide, QualifiedRef};
+    use crate::analysis::walk::{Visit, walk_expression};
     use crate::analysis::{BinOp, ExprKind, TypedExpr};
     use crate::column_id::ColumnId;
     use crate::planner::logical::*;
@@ -375,81 +409,15 @@ mod typed_legacy {
 
     pub(crate) fn collect_column_id_refs(expr: &TypedExpr) -> HashSet<ColumnId> {
         let mut out = HashSet::new();
-        collect_column_id_refs_inner(expr, &mut out);
+        walk_expression(expr, &mut |expr| {
+            if let ExprKind::ColumnRef { column_id, .. } = &expr.kind
+                && *column_id != ColumnId::UNSET
+            {
+                out.insert(*column_id);
+            }
+            Visit::Continue
+        });
         out
-    }
-
-    fn collect_column_id_refs_inner(expr: &TypedExpr, out: &mut HashSet<ColumnId>) {
-        match &expr.kind {
-            ExprKind::ColumnRef { column_id, .. } => {
-                if *column_id != ColumnId::UNSET {
-                    out.insert(*column_id);
-                }
-            }
-            ExprKind::LocalValue(_)
-            | ExprKind::LambdaParamRef { .. }
-            | ExprKind::Literal(_)
-            | ExprKind::Constant(_) => {}
-            ExprKind::BooleanConnective { left, right, .. }
-            | ExprKind::Let {
-                initializer: left,
-                body: right,
-                ..
-            } => {
-                collect_column_id_refs_inner(left, out);
-                collect_column_id_refs_inner(right, out);
-            }
-            ExprKind::Cast { expr, .. }
-            | ExprKind::IsNull { expr, .. }
-            | ExprKind::Nested(expr) => collect_column_id_refs_inner(expr, out),
-            ExprKind::FunctionCall { args, .. } | ExprKind::AggregateCall { args, .. } => {
-                for arg in args {
-                    collect_column_id_refs_inner(arg, out);
-                }
-                if let ExprKind::AggregateCall { order_by, .. } = &expr.kind {
-                    for item in order_by {
-                        collect_column_id_refs_inner(&item.expr, out);
-                    }
-                }
-            }
-            ExprKind::LambdaFunction { body, .. } | ExprKind::Lambda { body, .. } => {
-                collect_column_id_refs_inner(body, out);
-            }
-            ExprKind::Case {
-                operand,
-                when_then,
-                else_expr,
-                ..
-            } => {
-                if let Some(operand) = operand {
-                    collect_column_id_refs_inner(operand, out);
-                }
-                for (when, then) in when_then {
-                    collect_column_id_refs_inner(when, out);
-                    collect_column_id_refs_inner(then, out);
-                }
-                if let Some(else_expr) = else_expr {
-                    collect_column_id_refs_inner(else_expr, out);
-                }
-            }
-            ExprKind::WindowCall {
-                args,
-                partition_by,
-                order_by,
-                ..
-            } => {
-                for arg in args {
-                    collect_column_id_refs_inner(arg, out);
-                }
-                for expr in partition_by {
-                    collect_column_id_refs_inner(expr, out);
-                }
-                for item in order_by {
-                    collect_column_id_refs_inner(&item.expr, out);
-                }
-            }
-            ExprKind::SubqueryPlaceholder { .. } => {}
-        }
     }
 
     pub(crate) fn collect_output_ids_ordered(plan: &LogicalPlanNode) -> Vec<ColumnId> {
@@ -708,655 +676,4 @@ mod typed_legacy {
 }
 
 #[cfg(test)]
-mod column_id_helper_tests {
-    use super::*;
-    use crate::analysis::{ExprKind, OutputColumn, ProjectItem, TypedExpr};
-    use crate::column_id::ColumnId;
-    use crate::planner::logical::*;
-    use crate::planner::payload::*;
-    use crate::planner::table::TableDef;
-    use arrow::datatypes::DataType;
-    use novarocks_catalog_types::schema::ColumnDef;
-
-    // -----------------------------------------------------------------------
-    // collect_column_id_refs tests
-    // -----------------------------------------------------------------------
-
-    fn col_ref_expr(id: ColumnId) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: id,
-                qualifier: None,
-                column: format!("c{}", id.0),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        }
-    }
-
-    #[test]
-    fn simple_column_ref_collects_its_id() {
-        let id = ColumnId::new_for_test(42);
-        let expr = col_ref_expr(id);
-        let result = collect_column_id_refs(&expr);
-        assert_eq!(result.len(), 1);
-        assert!(result.contains(&id));
-    }
-
-    #[test]
-    fn binary_op_collects_both_ids() {
-        let id_left = ColumnId::new_for_test(1);
-        let id_right = ColumnId::new_for_test(2);
-        let expr = crate::common::binary_operator::test_operator(
-            crate::analysis::BinOp::Eq,
-            col_ref_expr(id_left),
-            col_ref_expr(id_right),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        let result = collect_column_id_refs(&expr);
-        assert_eq!(result.len(), 2);
-        assert!(result.contains(&id_left));
-        assert!(result.contains(&id_right));
-    }
-
-    #[test]
-    fn unset_column_ref_collects_nothing() {
-        let expr = col_ref_expr(ColumnId::UNSET);
-        let result = collect_column_id_refs(&expr);
-        assert!(result.is_empty(), "UNSET must be excluded from the result");
-    }
-
-    #[test]
-    fn scalar_column_ref_strict_collects_its_id() {
-        let id = ColumnId::new_for_test(42);
-        let mut arena = ScalarArena::new();
-        let expr = arena.intern(
-            ScalarNode::ColumnRef(id),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        );
-
-        let result = collect_scalar_column_id_refs_strict(&arena, expr)
-            .expect("resolved scalar column refs should be collected");
-
-        assert_eq!(result.len(), 1);
-        assert!(result.contains(&id));
-    }
-
-    #[test]
-    fn scalar_unset_column_ref_strict_returns_none() {
-        let mut arena = ScalarArena::new();
-        let expr = arena.intern(
-            ScalarNode::ColumnRef(ColumnId::UNSET),
-            novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-        );
-
-        assert!(collect_scalar_column_id_refs_strict(&arena, expr).is_none());
-    }
-
-    // -----------------------------------------------------------------------
-    // collect_output_ids / collect_output_ids_ordered tests
-    // -----------------------------------------------------------------------
-
-    fn make_output_column(id: ColumnId, name: &str) -> OutputColumn {
-        OutputColumn {
-            column_id: id,
-            name: name.to_string(),
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, false),
-
-            is_internal: false,
-        }
-    }
-
-    fn three_col_scan(ids: [ColumnId; 3]) -> LogicalPlanNode {
-        let table = TableDef {
-            name: "t".to_string(),
-            columns: vec![
-                ColumnDef {
-                    name: "a".to_string(),
-                    data_type: DataType::Int32,
-                    nullable: false,
-                    write_default: None,
-                    logical_type: None,
-                },
-                ColumnDef {
-                    name: "b".to_string(),
-                    data_type: DataType::Int32,
-                    nullable: false,
-                    write_default: None,
-                    logical_type: None,
-                },
-                ColumnDef {
-                    name: "c".to_string(),
-                    data_type: DataType::Int32,
-                    nullable: false,
-                    write_default: None,
-                    logical_type: None,
-                },
-            ],
-            iceberg_row_lineage_metadata_columns: vec![],
-            source: crate::compiler::mv_rewrite::test_scan_source(
-                crate::planner::table::SqlScanKind::ConnectorRead,
-            ),
-        };
-        LogicalPlanNode::new(
-            LogicalPlanKind::scan(PlanScanNode {
-                database: "default".to_string(),
-                table,
-                alias: None,
-                columns: vec![
-                    make_output_column(ids[0], "a"),
-                    make_output_column(ids[1], "b"),
-                    make_output_column(ids[2], "c"),
-                ],
-                predicates: vec![],
-                required_columns: None,
-                mv_rewritten_from: None,
-            }),
-            vec![],
-            None,
-        )
-    }
-
-    #[test]
-    fn scan_with_three_output_columns_returns_all_ids() {
-        let ids = [
-            ColumnId::new_for_test(1),
-            ColumnId::new_for_test(2),
-            ColumnId::new_for_test(3),
-        ];
-        let plan = three_col_scan(ids);
-        let result = collect_output_ids(&plan);
-        assert_eq!(result.len(), 3);
-        for id in &ids {
-            assert!(result.contains(id), "expected {:?} in result", id);
-        }
-    }
-
-    #[test]
-    fn scan_output_ids_ordered_preserves_column_order() {
-        let ids = [
-            ColumnId::new_for_test(10),
-            ColumnId::new_for_test(20),
-            ColumnId::new_for_test(30),
-        ];
-        let plan = three_col_scan(ids);
-        let ordered = collect_output_ids_ordered(&plan);
-        assert_eq!(ordered, vec![ids[0], ids[1], ids[2]]);
-    }
-
-    #[test]
-    fn join_output_ids_are_left_then_right() {
-        let left_ids = [
-            ColumnId::new_for_test(1),
-            ColumnId::new_for_test(2),
-            ColumnId::new_for_test(3),
-        ];
-        let right_ids = [
-            ColumnId::new_for_test(4),
-            ColumnId::new_for_test(5),
-            ColumnId::new_for_test(6),
-        ];
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: crate::analysis::JoinKind::Inner,
-                condition: None,
-            }),
-            vec![three_col_scan(left_ids), three_col_scan(right_ids)],
-            None,
-        );
-        let ordered = collect_output_ids_ordered(&plan);
-        let expected: Vec<ColumnId> = left_ids.iter().chain(right_ids.iter()).copied().collect();
-        assert_eq!(ordered, expected);
-    }
-
-    /// A Project with one passthrough ColumnRef item and one computed item
-    /// (whose output_column_id is explicitly set) must return both ids.
-    /// This validates that `collect_output_ids_ordered` now reads
-    /// `output_column_id` instead of peeking at the expr's ColumnRef.
-    #[test]
-    fn project_passthrough_and_computed_both_collected() {
-        use crate::analysis::{BinOp, ProjectItem};
-
-        let pass_id = ColumnId::new_for_test(10);
-        let comp_id = ColumnId::new_for_test(20);
-
-        let scan = three_col_scan([
-            pass_id,
-            ColumnId::new_for_test(11),
-            ColumnId::new_for_test(12),
-        ]);
-
-        // Passthrough item: expr is a ColumnRef with pass_id.
-        let passthrough_item = ProjectItem {
-            expr: col_ref_expr(pass_id),
-            output_name: "a".to_string(),
-            output_column_id: pass_id,
-        };
-
-        // Computed item: expr is a BinaryOp (not a ColumnRef), but output_column_id is set.
-        let computed_item = ProjectItem {
-            expr: crate::common::binary_operator::test_operator(
-                BinOp::Add,
-                col_ref_expr(pass_id),
-                col_ref_expr(ColumnId::new_for_test(11)),
-                novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            ),
-            output_name: "computed".to_string(),
-            output_column_id: comp_id,
-        };
-
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Project(PlanProjectNode {
-                items: vec![passthrough_item, computed_item],
-                output_qualifier: None,
-            }),
-            vec![scan],
-            None,
-        );
-
-        let ordered = collect_output_ids_ordered(&plan);
-        assert_eq!(
-            ordered,
-            vec![pass_id, comp_id],
-            "both passthrough and computed output_column_ids must be returned"
-        );
-    }
-
-    /// A Project item with UNSET output_column_id must be excluded
-    /// (synthetic dict-slot items that are never addressed by pruning).
-    #[test]
-    fn project_unset_output_column_id_excluded() {
-        use crate::analysis::ProjectItem;
-
-        let real_id = ColumnId::new_for_test(5);
-        let scan = three_col_scan([
-            real_id,
-            ColumnId::new_for_test(6),
-            ColumnId::new_for_test(7),
-        ]);
-
-        let real_item = ProjectItem {
-            expr: col_ref_expr(real_id),
-            output_name: "c".to_string(),
-            output_column_id: real_id,
-        };
-        let unset_item = ProjectItem {
-            expr: col_ref_expr(ColumnId::UNSET),
-            output_name: "__synthetic".to_string(),
-            output_column_id: ColumnId::UNSET,
-        };
-
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::Project(PlanProjectNode {
-                items: vec![real_item, unset_item],
-                output_qualifier: None,
-            }),
-            vec![scan],
-            None,
-        );
-
-        let ordered = collect_output_ids_ordered(&plan);
-        assert_eq!(ordered, vec![real_id], "UNSET items must be filtered out");
-    }
-
-    #[test]
-    fn generate_series_output_id_is_collected() {
-        use crate::planner::payload::PlanGenerateSeriesNode;
-
-        let output_id = ColumnId::new_for_test(88);
-        let plan = LogicalPlanNode::new(
-            LogicalPlanKind::GenerateSeries(PlanGenerateSeriesNode {
-                start: 1,
-                end: 3,
-                step: 1,
-                column_name: "x".to_string(),
-                alias: Some("gs".to_string()),
-                output_column_id: output_id,
-            }),
-            vec![],
-            None,
-        );
-
-        let ordered = collect_output_ids_ordered(&plan);
-        assert_eq!(
-            ordered,
-            vec![output_id],
-            "GenerateSeries must expose its output ColumnId to pruning helpers"
-        );
-        let unordered = collect_output_ids(&plan);
-        assert_eq!(unordered.len(), 1);
-        assert!(unordered.contains(&output_id));
-    }
-
-    // ---------------------------------------------------------------------
-    // join_equi_keys tests
-    // ---------------------------------------------------------------------
-
-    fn nullable_scan(alias: &str, table: &str, cols: &[(&str, u32)]) -> LogicalPlanNode {
-        let column_defs = cols
-            .iter()
-            .map(|(name, _)| ColumnDef {
-                name: name.to_string(),
-                data_type: DataType::Int32,
-                nullable: true,
-                write_default: None,
-                logical_type: None,
-            })
-            .collect();
-        let output = cols
-            .iter()
-            .map(|(name, id)| OutputColumn {
-                column_id: ColumnId::new_for_test(*id),
-                name: name.to_string(),
-                value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
-
-                is_internal: false,
-            })
-            .collect();
-        LogicalPlanNode::new(
-            LogicalPlanKind::scan(PlanScanNode {
-                database: "default".to_string(),
-                table: TableDef {
-                    name: table.to_string(),
-                    columns: column_defs,
-                    iceberg_row_lineage_metadata_columns: vec![],
-                    source: crate::compiler::mv_rewrite::test_scan_source(
-                        crate::planner::table::SqlScanKind::ConnectorRead,
-                    ),
-                },
-                alias: Some(alias.to_string()),
-                columns: output,
-                predicates: vec![],
-                required_columns: None,
-                mv_rewritten_from: None,
-            }),
-            vec![],
-            None,
-        )
-    }
-
-    fn qcol(qualifier: &str, name: &str, id: u32) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::ColumnRef {
-                column_id: ColumnId::new_for_test(id),
-                qualifier: Some(qualifier.to_string()),
-                column: name.to_string(),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int32, true),
-        }
-    }
-
-    fn eq_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        crate::common::binary_operator::test_operator(
-            crate::analysis::BinOp::Eq,
-            left,
-            right,
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        )
-    }
-
-    fn and_expr(left: TypedExpr, right: TypedExpr) -> TypedExpr {
-        TypedExpr {
-            kind: ExprKind::BooleanConnective {
-                left: novarocks_sql_parser::ast::AstBox::new(left),
-                op: crate::common::BooleanOp::And,
-                right: novarocks_sql_parser::ast::AstBox::new(right),
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Boolean, true),
-        }
-    }
-
-    fn two_table_join(condition: Option<TypedExpr>) -> LogicalPlanNode {
-        LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: crate::analysis::JoinKind::Inner,
-                condition,
-            }),
-            vec![
-                nullable_scan("l", "tl", &[("a", 1), ("a2", 3)]),
-                nullable_scan("r", "tr", &[("b", 2), ("b2", 4)]),
-            ],
-            None,
-        )
-    }
-
-    fn test_join_equi_keys(join_plan: &LogicalPlanNode) -> Vec<JoinEquiKey> {
-        let LogicalPlanKind::Join(join) = &join_plan.kind else {
-            panic!("expected Join test plan");
-        };
-        join_equi_keys(join, join_plan.left(), join_plan.right())
-    }
-
-    fn test_join_equi_keys_opt(
-        join_plan: &LogicalPlanNode,
-    ) -> (Vec<ScalarJoinEquiKey>, ScalarArena) {
-        let mut arena = ScalarArena::new();
-        let expr =
-            crate::planner::optimizer_bridge::logical::to_optimizer_expr(join_plan, &mut arena);
-        let Operator::LogicalJoin(join) = &expr.op else {
-            panic!("expected LogicalJoin test expression");
-        };
-        (
-            join_equi_keys_opt(join, expr.left(), expr.right(), &arena),
-            arena,
-        )
-    }
-
-    fn scalar_column_qualifier(arena: &ScalarArena, expr: ScalarId) -> Option<String> {
-        let ScalarNode::ColumnRef(column_id) = arena.node(expr) else {
-            panic!("expected ColumnRef scalar");
-        };
-        arena
-            .column_display(*column_id)
-            .and_then(|display| display.qualifier.clone())
-    }
-
-    #[test]
-    fn join_equi_keys_extracts_single_pair_oriented_left_right() {
-        let join = two_table_join(Some(eq_expr(qcol("l", "a", 1), qcol("r", "b", 2))));
-        let keys = test_join_equi_keys(&join);
-        assert_eq!(keys.len(), 1);
-        // left operand belongs to join.left, right operand to join.right.
-        assert!(matches!(&keys[0].left.kind, ExprKind::ColumnRef { column, .. } if column == "a"));
-        assert!(matches!(&keys[0].right.kind, ExprKind::ColumnRef { column, .. } if column == "b"));
-    }
-
-    #[test]
-    fn join_equi_keys_orients_reversed_pair() {
-        // r.b = l.a  -> still left=a, right=b
-        let join = two_table_join(Some(eq_expr(qcol("r", "b", 2), qcol("l", "a", 1))));
-        let keys = test_join_equi_keys(&join);
-        assert_eq!(keys.len(), 1);
-        assert!(matches!(&keys[0].left.kind, ExprKind::ColumnRef { column, .. } if column == "a"));
-        assert!(matches!(&keys[0].right.kind, ExprKind::ColumnRef { column, .. } if column == "b"));
-    }
-
-    #[test]
-    fn join_equi_keys_collects_each_and_conjunct() {
-        let join = two_table_join(Some(and_expr(
-            eq_expr(qcol("l", "a", 1), qcol("r", "b", 2)),
-            eq_expr(qcol("l", "a2", 3), qcol("r", "b2", 4)),
-        )));
-        let keys = test_join_equi_keys(&join);
-        assert_eq!(keys.len(), 2);
-    }
-
-    #[test]
-    fn join_equi_keys_skips_non_equi_and_missing_condition() {
-        assert!(test_join_equi_keys(&two_table_join(None)).is_empty());
-        let gt = crate::common::binary_operator::test_operator(
-            crate::analysis::BinOp::Gt,
-            qcol("l", "a", 1),
-            qcol("r", "b", 2),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        assert!(test_join_equi_keys(&two_table_join(Some(gt))).is_empty());
-    }
-
-    #[test]
-    fn join_equi_keys_peels_cast_wrapper() {
-        let cast_col = TypedExpr {
-            kind: ExprKind::Cast {
-                cast_mode: None,
-                expr: novarocks_sql_parser::ast::AstBox::new(qcol("l", "a", 1)),
-                target: DataType::Int64,
-                decimal_overflow_policy: novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-            },
-            value_type: novarocks_scalar_types::FunctionValueType::new(DataType::Int64, true),
-        };
-        let join = two_table_join(Some(eq_expr(cast_col, qcol("r", "b", 2))));
-        let keys = test_join_equi_keys(&join);
-        assert_eq!(keys.len(), 1);
-        assert!(matches!(&keys[0].left.kind, ExprKind::ColumnRef { column, .. } if column == "a"));
-    }
-
-    #[test]
-    fn join_equi_keys_excludes_null_safe_eq() {
-        let cond = crate::common::binary_operator::test_operator(
-            crate::analysis::BinOp::EqForNull,
-            qcol("l", "a", 1),
-            qcol("r", "b", 2),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        assert!(test_join_equi_keys(&two_table_join(Some(cond))).is_empty());
-    }
-
-    #[test]
-    fn join_equi_keys_opt_excludes_null_safe_eq() {
-        let cond = crate::common::binary_operator::test_operator(
-            crate::analysis::BinOp::EqForNull,
-            qcol("l", "a", 1),
-            qcol("r", "b", 2),
-            novarocks_scalar_types::DecimalOverflowPolicy::OutputNull,
-        );
-        assert!(
-            test_join_equi_keys_opt(&two_table_join(Some(cond)))
-                .0
-                .is_empty()
-        );
-    }
-
-    #[test]
-    fn join_equi_keys_disambiguates_self_join_by_qualifier() {
-        // q22 shape: same column name on both sides, distinct aliases.
-        let join = LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: crate::analysis::JoinKind::LeftSemi,
-                condition: Some(eq_expr(qcol("a", "k", 1), qcol("b", "k", 2))),
-            }),
-            vec![
-                nullable_scan("a", "t", &[("k", 1)]),
-                nullable_scan("b", "t", &[("k", 2)]),
-            ],
-            None,
-        );
-        let keys = test_join_equi_keys(&join);
-        assert_eq!(keys.len(), 1);
-        assert!(
-            matches!(&keys[0].left.kind, ExprKind::ColumnRef { qualifier: Some(q), .. } if q == "a")
-        );
-        assert!(
-            matches!(&keys[0].right.kind, ExprKind::ColumnRef { qualifier: Some(q), .. } if q == "b")
-        );
-    }
-
-    #[test]
-    fn join_equi_keys_opt_disambiguates_self_join_by_qualifier() {
-        let join = LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: crate::analysis::JoinKind::LeftSemi,
-                condition: Some(eq_expr(qcol("a", "k", 1), qcol("b", "k", 2))),
-            }),
-            vec![
-                nullable_scan("a", "t", &[("k", 1)]),
-                nullable_scan("b", "t", &[("k", 2)]),
-            ],
-            None,
-        );
-        let (keys, arena) = test_join_equi_keys_opt(&join);
-        assert_eq!(keys.len(), 1);
-        assert_eq!(
-            scalar_column_qualifier(&arena, keys[0].left).as_deref(),
-            Some("a")
-        );
-        assert_eq!(
-            scalar_column_qualifier(&arena, keys[0].right).as_deref(),
-            Some("b")
-        );
-    }
-
-    fn derived_project_with_output_id(
-        name: &str,
-        source_id: u32,
-        output_id: u32,
-    ) -> LogicalPlanNode {
-        LogicalPlanNode::new(
-            LogicalPlanKind::Project(PlanProjectNode {
-                items: vec![ProjectItem {
-                    expr: TypedExpr {
-                        kind: ExprKind::ColumnRef {
-                            column_id: ColumnId::new_for_test(source_id),
-                            qualifier: None,
-                            column: format!("{name}_source"),
-                        },
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int32,
-                            true,
-                        ),
-                    },
-                    output_name: "k".to_string(),
-                    output_column_id: ColumnId::new_for_test(output_id),
-                }],
-                output_qualifier: None,
-            }),
-            vec![LogicalPlanNode::new(
-                LogicalPlanKind::Values(PlanValuesNode {
-                    rows: vec![],
-                    columns: vec![OutputColumn {
-                        column_id: ColumnId::new_for_test(source_id),
-                        name: format!("{name}_source"),
-                        value_type: novarocks_scalar_types::FunctionValueType::new(
-                            DataType::Int32,
-                            true,
-                        ),
-
-                        is_internal: false,
-                    }],
-                }),
-                vec![],
-                None,
-            )],
-            None,
-        )
-    }
-
-    #[test]
-    fn join_equi_keys_classifies_alias_free_project_outputs_by_column_id() {
-        let join = LogicalPlanNode::new(
-            LogicalPlanKind::Join(LogicalJoinNode {
-                naa_author: None,
-                join_type: crate::analysis::JoinKind::Inner,
-                condition: Some(eq_expr(qcol("a", "k", 101), qcol("b", "k", 202))),
-            }),
-            vec![
-                derived_project_with_output_id("left", 11, 101),
-                derived_project_with_output_id("right", 22, 202),
-            ],
-            None,
-        );
-
-        let keys = test_join_equi_keys(&join);
-        assert_eq!(keys.len(), 1);
-        assert!(
-            matches!(&keys[0].left.kind, ExprKind::ColumnRef { column_id, qualifier: Some(q), column, .. }
-                if *column_id == ColumnId::new_for_test(101) && q == "a" && column == "k")
-        );
-        assert!(
-            matches!(&keys[0].right.kind, ExprKind::ColumnRef { column_id, qualifier: Some(q), column, .. }
-                if *column_id == ColumnId::new_for_test(202) && q == "b" && column == "k")
-        );
-    }
-}
+mod tests;

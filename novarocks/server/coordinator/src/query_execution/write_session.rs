@@ -25,7 +25,7 @@
 //!
 //! Frozen writer/target occurrences pre-register potential output responsibility
 //! before dispatch. They do not enumerate unknown BE-local objects or replace
-//! complete End/domain validation, local sealing, or Provider disposition.
+//! complete End/domain validation, local sealing, or Connector disposition.
 //!
 //! The terminal decision is single-shot. A session that has committed cannot
 //! abort, one that has aborted cannot commit, and the invocation counter makes
@@ -39,7 +39,7 @@ use novarocks_connector_api::connector::write_stack::{
     ConnectorWriteBeginRequest, ConnectorWriteFinishPublication, ConnectorWriteQueryIdentity,
     ConnectorWriteRowChange, ConnectorWriteSessionAbortRequest, ConnectorWriteSessionFlavor,
     ConnectorWriteSessionPlan, ConnectorWriteSessionReconcileRequest, ConnectorWriteTargetPlan,
-    UniqueWriterHandleLedger, WriteRowCountAccumulator,
+    WriteRowCountAccumulator,
 };
 use novarocks_connector_api::connector::{
     ConnectorDocumentPublicationDeclaration, ConnectorRequestContext, ConnectorStorageResolver,
@@ -48,14 +48,15 @@ use novarocks_connector_api::connector::{
 use novarocks_connector_types::WriteTargetOrdinal;
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_proto::connector_write as write_dto;
-use novarocks_rpc_codec::connector_write::{
-    ConnectorWriteFragmentDecoder, ConnectorWriteHandleEncoder,
-};
+use novarocks_rpc_codec::connector_write::ConnectorWriteFragmentDecoder;
 
 #[cfg(test)]
 use crate::query_execution::write_result::DecodedPreparedWriteSet;
 use novarocks_catalog::ConnectorWriteStackPin;
-use novarocks_plan_codec::SealedWriteTargets;
+use novarocks_connector_types::ConnectorEncodedPayload;
+use std::sync::OnceLock;
+
+type WriterPayload = Result<Arc<ConnectorEncodedPayload>, ConnectorError>;
 
 mod computation;
 #[path = "write_production.rs"]
@@ -69,7 +70,7 @@ pub(crate) use publication_call::WritePublicationCall;
 
 #[cfg(test)]
 pub(crate) fn production_work_error_for_test(
-    error: novarocks_workload_control::WorkError,
+    error: novarocks_query::statement_error::StatementError,
 ) -> ConnectorError {
     production::production_work_error(error)
 }
@@ -91,7 +92,7 @@ enum TerminalDecision {
 /// The application-document payload is not knowable when writer recipes are
 /// admitted: it includes the exact read occurrences and the write outcome.
 /// Keep its declaration frozen from begin, then permit one exact late bind
-/// before the provider's terminal call.
+/// before the connector's terminal call.
 enum WritePublicationState {
     Ordinary,
     Pending {
@@ -112,9 +113,10 @@ pub(crate) struct ConnectorWriteSession {
     >,
     write_stack_pin: ConnectorWriteStackPin,
     plan: ConnectorWriteSessionPlan,
+    encoded_handles: Box<[OnceLock<WriterPayload>]>,
     metadata_only_publication: bool,
     mv_command_rows: std::sync::OnceLock<u64>,
-    /// The application-owned publication attached to the provider's single
+    /// The application-owned publication attached to the connector's single
     /// external commit. Its declaration is frozen at begin, while its exact
     /// payload may be bound once after the data plane closes.
     finish_publication: Mutex<WritePublicationState>,
@@ -124,7 +126,7 @@ pub(crate) struct ConnectorWriteSession {
     /// cannot resolve a write runtime on the backend at all.
     catalog_properties: novarocks_connector_types::CatalogProperties,
     accumulated: Mutex<AccumulatedWriteSet>,
-    // One stable packet; borrowed Provider futures never uniquely own its input.
+    // One stable packet; borrowed Connector futures never uniquely own its input.
     publication_input: Mutex<Option<Arc<publication_call::PublicationInput>>>,
     terminal: Mutex<Option<TerminalDecision>>,
     finish_invocations: AtomicUsize,
@@ -175,13 +177,12 @@ struct AccumulatedWriteSet {
         WriteTargetOrdinal,
         novarocks_connector_api::connector::StatisticsArtifactIdentity,
     )>,
-    statistics_property_bytes: usize,
     retention: Option<crate::query_execution::internal_result_cpu::InternalResultRetention>,
 }
 
 impl ConnectorWriteSession {
     /// The statement owns `receiving` before polling this borrowed begin.
-    /// Adopt the actual Provider result before dropping its original child F.
+    /// Adopt the actual Connector result before dropping its original child F.
     pub(crate) async fn begin_async_in(
         write_stack_pin: ConnectorWriteStackPin,
         catalog_properties: novarocks_connector_types::CatalogProperties,
@@ -209,7 +210,7 @@ impl ConnectorWriteSession {
     }
 
     /// Retain the exact pending declaration in the original receiving Source
-    /// before constructing the Provider's borrowed application-document begin.
+    /// before constructing the Connector's borrowed application-document begin.
     pub(crate) async fn begin_pending_application_document_publication_async_in(
         write_stack_pin: ConnectorWriteStackPin,
         catalog_properties: novarocks_connector_types::CatalogProperties,
@@ -241,7 +242,7 @@ impl ConnectorWriteSession {
     }
 
     // Both explicit entrypoints claim and validate their flavor before using
-    // this one original Provider poll/result-before-child-Drop/adoption path.
+    // this one original Connector poll/result-before-child-Drop/adoption path.
     async fn begin_validated_async_in(
         write_stack_pin: ConnectorWriteStackPin,
         catalog_properties: novarocks_connector_types::CatalogProperties,
@@ -290,7 +291,7 @@ impl ConnectorWriteSession {
             Arc<dyn novarocks_connector_api::connector::ConnectorRewriteWriteBeginSource>,
         >,
         cpu: &dyn novarocks_connector_api::connector::RewriteCpuPort,
-        metadata_cpu: &Arc<dyn novarocks_connector_api::connector::ProviderMetadataCpuPort>,
+        metadata_cpu: &Arc<dyn novarocks_connector_api::connector::ConnectorMetadataCpuPort>,
         original: novarocks_connector_api::connector::ConnectorOriginalResultScope,
     ) -> Result<Arc<Self>, ConnectorError> {
         if original_source.is_some()
@@ -334,18 +335,18 @@ impl ConnectorWriteSession {
         novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility,
         ConnectorError,
     > {
-        let provider = self
+        let connector = self
             .write_stack_pin
             .session()
             .cleanup_responsibility(self.plan.commit_session())?;
         if self.has_unreceived_productions()? {
             return Ok(novarocks_connector_api::connector::ConnectorMetadataCleanupResponsibility::Retained);
         }
-        Ok(provider)
+        Ok(connector)
     }
 
     /// An aborted, never-accepted formation owns no decoded payload in this
-    /// session. Unknown production records and original Provider/credential
+    /// session. Unknown production records and original Connector/credential
     /// custody remain intact; this grants neither deletion nor cleanup Complete.
     #[cfg(test)]
     pub(crate) fn has_no_accepted_formation(&self) -> Result<bool, ConnectorError> {
@@ -364,7 +365,6 @@ impl ConnectorWriteSession {
             && !union.has_fragments
             && union.statistics.is_empty()
             && union.statistics_identities.is_empty()
-            && union.statistics_property_bytes == 0
             && union.retention.is_none()
             && union.received.is_none()
             && publication.is_none())
@@ -405,7 +405,7 @@ impl ConnectorWriteSession {
     }
 
     /// Pure observation from the exact session/control that owns publication.
-    /// The provider returns no context until its positive finite source exists.
+    /// The connector returns no context until its positive finite source exists.
     pub(super) fn existing_finalization_context(
         &self,
     ) -> Result<Option<ConnectorRequestContext>, ConnectorError> {
@@ -463,7 +463,7 @@ impl ConnectorWriteSession {
         Ok(())
     }
 
-    /// Freeze the actual accepted union before constructing a borrowed Provider
+    /// Freeze the actual accepted union before constructing a borrowed Connector
     /// future. This is not evidence that publication has started or committed.
     pub(crate) fn prepare_finish_call(
         self: &Arc<Self>,
@@ -535,6 +535,7 @@ impl ConnectorWriteSession {
                     .collect(),
             ),
             write_stack_pin,
+            encoded_handles: plan.targets().iter().map(|_| OnceLock::new()).collect(),
             plan,
             metadata_only_publication,
             mv_command_rows: std::sync::OnceLock::new(),
@@ -619,20 +620,13 @@ impl ConnectorWriteSession {
         self.finish_invocations.load(Ordering::SeqCst)
     }
 
-    /// Encode every logical recipe once and charge the query's unique-handle
-    /// budget.
-    ///
-    /// A recipe is charged per logical target, not per placement: copying the
-    /// same canonical bytes to more backends causes no additional provider
-    /// planning, so charging per copy would refuse writes that cost nothing
-    /// extra to plan.
     /// The catalog this write executes against, as the backend must materialize
-    /// it. It belongs in the query's Init catalog set beside every typed read's.
+    /// it. It belongs in the query's Init catalog set beside every connector read's.
     pub(crate) const fn catalog_properties(&self) -> &novarocks_connector_types::CatalogProperties {
         &self.catalog_properties
     }
 
-    /// Return the provider-selected aggregate requirements for exactly one
+    /// Return the connector-selected aggregate requirements for exactly one
     /// sealed logical target. SQL resolves these names against the same
     /// immutable function catalog snapshot that analyzed the write query.
     pub(crate) fn statistics_requirements(
@@ -640,64 +634,54 @@ impl ConnectorWriteSession {
         target: WriteTargetOrdinal,
     ) -> Result<&[novarocks_connector_api::connector::StatisticsRequiredAggregation], ConnectorError>
     {
-        self.plan
-            .targets()
-            .iter()
-            .find(|candidate| candidate.ordinal() == target)
-            .map(|candidate| candidate.statistics().requirements())
-            .ok_or_else(|| {
-                ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    format!(
-                        "connector write target {} is outside the sealed session",
-                        target.get()
-                    ),
-                )
-            })
+        Ok(self.target(target)?.statistics().requirements())
     }
 
-    /// The plan-carried form of one target's writer handle.
-    ///
-    /// A completed plan states the handle it writes, and the wire encoder
-    /// stamps the same handle in its own form. Both come from this session's
-    /// handle encoder, so the plan cannot name a target the commit does not.
-    pub(crate) fn encode_writer_handle_payload(
-        &self,
-        handle: &novarocks_connector_api::connector::write_stack::ConnectorWriterHandle,
-    ) -> Result<novarocks_connector_types::ConnectorEncodedPayload, ConnectorError> {
-        self.write_stack_pin
-            .handle_encoder()
-            .encode_writer_handle_payload(handle)
-            .map_err(|error| ConnectorError::from_domain(ConnectorErrorKind::Internal, error))
-    }
-
-    pub(crate) fn seal_write_targets(&self) -> Result<SealedWriteTargets, ConnectorError> {
-        let encoder = self.write_stack_pin.handle_encoder();
-        let mut ledger = UniqueWriterHandleLedger::new();
-        let mut handles = std::collections::BTreeMap::new();
-        for target in self.plan.targets() {
-            let encoded = encoder
-                .encode_writer_handle(target.handle())
-                .map_err(|error| {
-                    ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
-                })?;
-            let canonical = encoder
-                .canonical_writer_handle_bytes(target.handle())
-                .map_err(|error| {
-                    ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
-                })?;
-            ledger.charge(target.ordinal(), canonical.len())?;
-            if handles.insert(target.ordinal().get(), encoded).is_some() {
-                return Err(ConnectorError::new(
-                    ConnectorErrorKind::InvalidRequest,
-                    "connector write session sealed one logical target twice",
-                ));
-            }
+    pub(crate) fn sole_target(&self) -> Result<&ConnectorWriteTargetPlan, String> {
+        match self.targets() {
+            [target] => Ok(target),
+            targets => Err(format!(
+                "a single-writer plan requires a write session with exactly one target, but the session sealed {}",
+                targets.len()
+            )),
         }
-        Ok(SealedWriteTargets::new(
-            self.catalog_properties.handle().clone(),
-            handles,
-        ))
+    }
+
+    fn target(
+        &self,
+        ordinal: WriteTargetOrdinal,
+    ) -> Result<&ConnectorWriteTargetPlan, ConnectorError> {
+        self.targets().get(ordinal.get() as usize).ok_or_else(|| {
+            ConnectorError::new(
+                ConnectorErrorKind::InvalidRequest,
+                format!(
+                    "connector write target {} is outside the session",
+                    ordinal.get()
+                ),
+            )
+        })
+    }
+
+    /// Each used target owns one encoding, shared by every plan node and recipe.
+    pub(crate) fn writer_payload(&self, ordinal: WriteTargetOrdinal) -> WriterPayload {
+        let target = self.target(ordinal)?;
+        self.encoded_handles[ordinal.get() as usize]
+            .get_or_init(|| {
+                let payload = self
+                    .write_stack_pin
+                    .handle_encoder()
+                    .encode_writer_handle_payload(target.handle())
+                    .map_err(|error| {
+                        ConnectorError::from_domain(ConnectorErrorKind::Internal, error)
+                    })?;
+                // A small slice returned by a connector may retain a large backing allocation.
+                let (header, body) = payload.into_parts();
+                Ok(Arc::new(ConnectorEncodedPayload::new(
+                    header,
+                    bytes::Bytes::copy_from_slice(&body),
+                )))
+            })
+            .clone()
     }
 
     /// Project the exact already-received union without decoding it again.
@@ -945,13 +929,13 @@ impl ConnectorWriteSession {
 
 pub(super) fn write_query_identity(
     execution: novarocks_execution_types::QueryExecutionId,
-    plan: novarocks_query::api::PlanSeal,
+    plan: novarocks_coordination::PlanSeal,
 ) -> Result<ConnectorWriteQueryIdentity, ConnectorError> {
     let query = execution.query_id();
     let mut query_bytes = [0; 16];
     query_bytes[..8].copy_from_slice(&query.high().to_be_bytes());
     query_bytes[8..].copy_from_slice(&query.low().to_be_bytes());
-    let novarocks_query::api::PlanSeal::Version(plan) = plan;
+    let novarocks_coordination::PlanSeal::Version(plan) = plan;
     ConnectorWriteQueryIdentity::try_new(
         query_bytes,
         execution.attempt_id().get(),
@@ -989,7 +973,7 @@ pub(super) fn context_for_write_begin(
 }
 
 /// Borrow the original asynchronous begin while retaining its exact declaration.
-/// Preparation and Provider refusals keep the original ConnectorError.
+/// Preparation and Connector refusals keep the original ConnectorError.
 pub(crate) async fn begin_connector_application_document_write_session_pending_async_in(
     write_stack_pin: ConnectorWriteStackPin,
     write_lease: &novarocks_connector_api::connector::ConnectorWrite,

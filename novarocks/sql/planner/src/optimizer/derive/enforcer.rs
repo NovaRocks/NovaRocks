@@ -24,16 +24,22 @@ use crate::optimizer::scalar::ScalarArena;
 
 use super::{DeriveOutput, DeriveRequired};
 
+pub(super) fn exchange_output(
+    spec: &crate::optimizer::property::DistributionSpec,
+) -> PhysicalPropertySet {
+    PhysicalPropertySet {
+        distribution: spec.clone(),
+        ordering: OrderingSpec::Any,
+    }
+}
+
 impl DeriveOutput for PhysicalDistributionOp {
     fn derive_output(
         &self,
         _scalars: &ScalarArena,
         _children: &[&PhysicalPropertySet],
     ) -> PhysicalPropertySet {
-        PhysicalPropertySet {
-            distribution: self.spec.clone(),
-            ordering: OrderingSpec::Any,
-        }
+        exchange_output(&self.spec)
     }
 }
 

@@ -15,23 +15,22 @@
 // specific language governing permissions and limitations
 // under the License.
 
+//! Inspect individual wait dependencies, cycle witnesses and graph changes after edge removal.
+
 //! Small physical definitions isolate input-order invariants from SQL costs,
 //! placement and runtime scheduling. Each expected cycle is derived from the
 //! stated producer/input order, not from the graph implementation's output.
 
 use super::*;
 #[cfg(test)]
-use crate::tests::unit_fixture::DefinitionFixture;
+use crate::testkit::unit_fixture::DefinitionFixture;
 use crate::{
     AggregateGrouping, DeliveryRequirement, Distribution, EdgeDestination, EdgeKind,
     EdgePartitioning, EdgeSource, FragmentBuilder, FragmentOutputPort, FragmentSink,
     HashJoinCondition, JoinDistribution, JoinKey, JoinKind, JoinSide, NestLoopJoinDistribution,
     OutputRole, PhysicalProperties, PipelineDopDomain, RequiredInputs, RowMultiplicity,
-    RuntimeFilterArtifactCapability, RuntimeFilterCompletion, RuntimeFilterConsumer,
-    RuntimeFilterContributionKind, RuntimeFilterCoverage, RuntimeFilterCoverageNode,
-    RuntimeFilterDomain, RuntimeFilterEndpoint, RuntimeFilterEqualityWitnessId, RuntimeFilterKind,
-    RuntimeFilterLifecycle, RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducer,
-    RuntimeFilterProducerProgress, RuntimeFilterReduction, RuntimeFilterWitnessId,
+    RuntimeFilterArtifactCapability, RuntimeFilterConsumer, RuntimeFilterDomain,
+    RuntimeFilterEndpoint, RuntimeFilterNullSemantics, RuntimeFilterPolicy, RuntimeFilterProducer,
     StagePlacementPolicy, ValueType,
 };
 use arrow_schema::DataType;
@@ -69,7 +68,7 @@ fn properties() -> PhysicalProperties {
 
 #[derive(Default)]
 struct Fixture {
-    constants: crate::tests::constant_fixture::ConstantFixture,
+    constants: crate::testkit::constant_fixture::ConstantFixture,
     builders: BTreeMap<FragmentId, FragmentBuilder>,
     roots: BTreeMap<FragmentId, NodeId>,
     edges: BTreeMap<EdgeId, Edge>,
@@ -302,40 +301,21 @@ fn operator(fragment: u32, node: u32) -> OperatorRef {
 }
 
 fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> RuntimeFilter {
-    let equality = RuntimeFilterEqualityWitnessId::new(id);
-    let witness = RuntimeFilterWitnessId::new(id);
-    let coverage = RuntimeFilterCoverage {
-        nodes: Box::from([RuntimeFilterCoverageNode::Witness(witness)]),
-        root: 0,
-    };
     RuntimeFilter {
         id: RuntimeFilterId::new(id),
-        kind: RuntimeFilterKind::Bloom,
         domain: RuntimeFilterDomain::Membership {
             ty: ValueType::new(DataType::Int64, false),
             null_semantics: RuntimeFilterNullSemantics::NeverMatches,
         },
-        lifecycle: RuntimeFilterLifecycle::CompleteOnce,
-        reduction: RuntimeFilterReduction::SetUnion,
-        availability_coverage: coverage.clone(),
-        terminal_coverage: coverage,
-        equality_witnesses: Box::default(),
-        producers: Box::from([RuntimeFilterProducer {
-            witness,
+        producer: RuntimeFilterProducer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: producer.fragment,
                 node: producer.node,
                 values: Box::default(),
             },
             apply_point: RuntimeFilterApplyPoint::NodeInput { input_ordinal: 1 },
-            contribution_kinds: Box::from([RuntimeFilterContributionKind::ProducerClosed]),
-            completion: RuntimeFilterCompletion::ProducerClosed,
-            progress: RuntimeFilterProducerProgress {
-                build_edges: Box::default(),
-                non_build_edges: Box::default(),
-            },
-            target: RuntimeFilterProducerTarget::JoinBuildKey { equality },
-        }]),
+            target: RuntimeFilterProducerTarget::JoinBuildKey { key_ordinal: 0 },
+        },
         consumers: Box::from([RuntimeFilterConsumer {
             endpoint: RuntimeFilterEndpoint {
                 fragment: consumer.fragment,
@@ -345,16 +325,11 @@ fn membership_filter(id: u32, producer: OperatorRef, consumer: OperatorRef) -> R
             apply_point: RuntimeFilterApplyPoint::NodeOutput,
             capabilities: Box::from([RuntimeFilterArtifactCapability::Membership]),
             activation: RuntimeFilterConsumerActivation::BlockingSnapshot,
-            target: RuntimeFilterConsumerTarget::ScanField {
-                equality,
-                lineage: Box::default(),
-            },
+            target: RuntimeFilterConsumerTarget::ScanField,
         }]),
         policy: RuntimeFilterPolicy {
             max_contribution_bytes: 4096,
             max_artifact_bytes: 4096,
-            deadline_ms: 1000,
-            max_retries: 0,
         },
     }
 }
@@ -637,7 +612,7 @@ fn nested_nonshared_rf_wait_downgrades_only_its_cyclic_consumer() {
     fixture.values(0, 3);
     fixture.hash_join(0, 4, 2, 3, JoinSide::Left);
     let mut filter = membership_filter(44, operator(0, 4), operator(0, 2));
-    filter.producers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
+    filter.producer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     filter.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     let mut independent_consumer = filter.consumers[0].clone();
     independent_consumer.endpoint.node = NodeId::new(4);
@@ -781,7 +756,7 @@ fn required_rf_wait_is_rejected_when_its_own_cycle_remains() {
 
 #[test]
 fn summary_backpressure_does_not_stop_the_computing_root() {
-    // The provider route drains the computing root. The independent summary
+    // The connector route drains the computing root. The independent summary
     // is read only afterwards. Blocking its delivery must not block that drain.
     let root = operator(0, 0);
     let writer = operator(1, 0);
@@ -885,7 +860,7 @@ fn frozen_wait_inspection_keeps_every_optional_rf_edge_until_planning_resolves_i
     fixture.values(0, 3);
     fixture.hash_join(0, 4, 2, 3, JoinSide::Left);
     let mut filter = membership_filter(44, operator(0, 4), operator(0, 2));
-    filter.producers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
+    filter.producer.apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     filter.consumers[0].apply_point = RuntimeFilterApplyPoint::NodeInput { input_ordinal: 0 };
     let mut graph = fixture.finish(&[filter]);
     let before = graph.dependencies.clone();

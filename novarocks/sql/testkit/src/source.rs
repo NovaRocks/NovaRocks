@@ -22,18 +22,19 @@ use arrow::datatypes::{Field, Schema};
 use novarocks_catalog_types::schema::ColumnDef;
 use novarocks_connector_types::ConnectorReadBinding;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
-    ConnectorEnvelopeHeader, ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-    ConnectorReadRelationPayload, ConnectorReadSelector, ConnectorTablePlanningFacts,
+    CatalogHandle, CatalogName, CatalogVersion, ConnectorCodecCategory, ConnectorEncodedPayload,
+    ConnectorEnvelopeHeader, ConnectorName, ConnectorReadRelationPayload, ConnectorReadSelector,
+    ConnectorTablePlanningFacts,
 };
 use novarocks_physical_plan::{
-    ExactInputVersion, PredicateGuaranteeKind, ProviderColumnReference, ProviderReadReference,
+    ConnectorColumnReference, ConnectorReadReference, ExactInputVersion,
 };
 use novarocks_sql::binding::SqlTableBindingAllocator;
+use novarocks_sql::compiler::ScanFilterDecision;
 use novarocks_sql::compiler::{
-    CatalogRelationFact, ProviderReadColumnFact, ProviderReadFact, ProviderReadLimitFact,
-    ProviderReadNeed, ProviderReadPredicateFact, ProviderReadProperties,
-    ProviderReadRequestBinding, ProviderReadStaticContract, SqlFactBatch, SqlNeedBatch,
+    CatalogRelationFact, ConnectorReadColumnFact, ConnectorReadFact, ConnectorReadLimitFact,
+    ConnectorReadNeed, ConnectorReadPredicateFact, ConnectorReadRequestBinding,
+    ConnectorReadStaticContract, ProjectedReadProperties, SqlFactBatch, SqlNeedBatch,
     StatisticsFact,
 };
 use novarocks_sql::planning::catalog::{
@@ -46,29 +47,43 @@ use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
 use novarocks_sql::compiler::{
     DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileControl, SqlCompileIntent,
     SqlCompileProgress, SqlCompiler, SqlFinalPlanCompileRequest, SqlPlanningEnvironment,
-    SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+    SqlSessionContext, SqlStatementInput,
 };
 
-pub fn sql_source(sql: &str, dtype: DataType) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_semantics(
+pub fn sql_source_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    dtype: DataType,
+) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
+    sql_source_with_semantics_in(
+        functions,
         sql,
         dtype,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
     )
 }
-pub fn sql_source_with_semantics(
+pub fn sql_source_with_semantics_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     dtype: DataType,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_explicit_single_field(sql, Field::new("k", dtype, false), sql_semantics, None)
+    sql_source_with_explicit_single_field(
+        functions,
+        sql,
+        Field::new("k", dtype, false),
+        sql_semantics,
+        None,
+    )
 }
 /// Compile the same fixture with the normal SQL constant-folding rule enabled.
-pub fn sql_source_with_folding(
+pub fn sql_source_with_folding_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     dtype: DataType,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_folding_and_semantics(
+    sql_source_with_folding_and_semantics_in(
+        functions,
         sql,
         dtype,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -76,12 +91,14 @@ pub fn sql_source_with_folding(
 }
 
 /// Enable constant folding with the exact semantics used by the unfolded oracle.
-pub fn sql_source_with_folding_and_semantics(
+pub fn sql_source_with_folding_and_semantics_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     dtype: DataType,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    try_sql_source_with_explicit_fields(
+    compile_fields(
+        functions,
         sql,
         &[Field::new("k", dtype, false)],
         sql_semantics,
@@ -92,11 +109,13 @@ pub fn sql_source_with_folding_and_semantics(
 }
 
 /// A fixture source fact is explicit; it is never inferred from test data.
-pub fn sql_source_with_single_field(
+pub fn sql_source_with_single_field_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     field: Field,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     sql_source_with_explicit_single_field(
+        functions,
         sql,
         field,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -105,11 +124,13 @@ pub fn sql_source_with_single_field(
 }
 /// Same SQL semantics, with a real admitted optimizer setting preserving a
 /// Core ScanResidual. This is not the original default plan/site.
-pub fn sql_source_with_single_field_and_core_residuals(
+pub fn sql_source_with_single_field_and_core_residuals_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     field: Field,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     sql_source_with_explicit_single_field(
+        functions,
         sql,
         field,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -117,20 +138,29 @@ pub fn sql_source_with_single_field_and_core_residuals(
     )
 }
 fn sql_source_with_explicit_single_field(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     field: Field,
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     static_predicate_offer: Option<bool>,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    sql_source_with_explicit_fields(sql, &[field], sql_semantics, static_predicate_offer)
+    sql_source_with_explicit_fields(
+        functions,
+        sql,
+        &[field],
+        sql_semantics,
+        static_predicate_offer,
+    )
 }
 /// Explicit original relation declarations for multi-column SQL fixtures.
-/// This shares the one original fact/resume/provider author, never a second plan.
-pub fn sql_source_with_declared_fields(
+/// This shares the one original fact/resume/connector author, never a second plan.
+pub fn sql_source_with_declared_fields_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     fields: &[Field],
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
     sql_source_with_explicit_fields(
+        functions,
         sql,
         fields,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -138,23 +168,33 @@ pub fn sql_source_with_declared_fields(
     )
 }
 fn sql_source_with_explicit_fields(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     fields: &[Field],
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     static_predicate_offer: Option<bool>,
 ) -> novarocks_sql::compiler::SqlAuthoredPhysicalPlan {
-    try_sql_source_with_explicit_fields(sql, fields, sql_semantics, static_predicate_offer, false)
-        .unwrap()
+    compile_fields(
+        functions,
+        sql,
+        fields,
+        sql_semantics,
+        static_predicate_offer,
+        false,
+    )
+    .unwrap()
 }
 
-pub fn try_sql_source_with_declared_fields(
+pub fn try_sql_source_with_declared_fields_in(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     fields: &[Field],
 ) -> Result<
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     novarocks_sql::compiler::SqlCompileProgressError,
 > {
-    try_sql_source_with_explicit_fields(
+    compile_fields(
+        functions,
         sql,
         fields,
         novarocks_sql::sql_mode::SqlSemanticSettings::default(),
@@ -163,12 +203,43 @@ pub fn try_sql_source_with_declared_fields(
     )
 }
 
-fn try_sql_source_with_explicit_fields(
+fn compile_fields(
+    functions: std::sync::Arc<novarocks_functions::PureEngineFunctionCatalog>,
     sql: &str,
     fields: &[Field],
     sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
     static_predicate_offer: Option<bool>,
     fold_constants: bool,
+) -> Result<
+    novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
+    novarocks_sql::compiler::SqlCompileProgressError,
+> {
+    try_sql_source_with_optimizer_in(
+        functions,
+        sql,
+        fields,
+        sql_semantics,
+        SessionOptimizerSettings {
+            disabled_rules: if fold_constants {
+                Vec::new()
+            } else {
+                vec!["FoldConstant".into()]
+            },
+            enable_materialized_view_rewrite: Some(false),
+            enable_common_subexpr_reuse: Some(false),
+            enable_connector_static_predicate_pushdown: static_predicate_offer,
+            ..SessionOptimizerSettings::default()
+        },
+    )
+}
+
+/// Compile declared fields with explicit session rules and cost settings.
+pub fn try_sql_source_with_optimizer_in(
+    functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
+    sql: &str,
+    fields: &[Field],
+    sql_semantics: novarocks_sql::sql_mode::SqlSemanticSettings,
+    optimizer_settings: SessionOptimizerSettings,
 ) -> Result<
     novarocks_sql::compiler::SqlAuthoredPhysicalPlan,
     novarocks_sql::compiler::SqlCompileProgressError,
@@ -182,21 +253,11 @@ fn try_sql_source_with_explicit_fields(
             sql_semantics,
             current_catalog: None,
             current_database: "fixture".into(),
-            optimizer_settings: SessionOptimizerSettings {
-                disabled_rules: if fold_constants {
-                    Vec::new()
-                } else {
-                    vec!["FoldConstant".into()]
-                },
-                enable_materialized_view_rewrite: Some(false),
-                enable_common_subexpr_reuse: Some(false),
-                enable_connector_static_predicate_pushdown: static_predicate_offer,
-                ..SessionOptimizerSettings::default()
-            },
+            optimizer_settings,
         },
         SqlPlanningEnvironment::Distributed,
-        builtin_sql_function_catalog().snapshot(),
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+        Arc::new(functions.metadata().clone()),
+        functions,
         // Explicit fixture admission; neither capacity grant nor defaults.
         crate::sql_fixture_constant_policy(),
         control.clone(),
@@ -272,11 +333,11 @@ fn try_sql_source_with_explicit_fields(
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
             ),
-            SqlNeedBatch::ProviderReads(needs) => SqlFactBatch::ProviderReads(
+            SqlNeedBatch::ConnectorReads(needs) => SqlFactBatch::ConnectorReads(
                 needs
                     .iter()
                     .map(|need| {
-                        ProviderReadFact::negotiated(need, provider_contract(need)).unwrap()
+                        ConnectorReadFact::negotiated(need, connector_contract(need)).unwrap()
                     })
                     .collect::<Vec<_>>()
                     .into_boxed_slice(),
@@ -288,14 +349,11 @@ fn try_sql_source_with_explicit_fields(
 }
 
 fn connector_binding() -> ConnectorReadBinding {
-    let provider_id = ConnectorProviderId::parse("iceberg").expect("provider id");
-    let instance_id = ConnectorInstanceId::parse("lakehouse").expect("instance id");
+    let connector_name = ConnectorName::parse("iceberg").expect("connector name");
+    let catalog_name = CatalogName::parse("lakehouse").expect("catalog name");
     ConnectorReadBinding::new(
-        ConnectorInstanceDescriptor {
-            provider_id,
-            instance_id: instance_id.clone(),
-        },
-        CatalogHandle::new(instance_id, CatalogVersion::from_bytes([3; 32])),
+        CatalogHandle::new(catalog_name, CatalogVersion::from_bytes([3; 32])),
+        connector_name,
     )
 }
 
@@ -305,7 +363,7 @@ fn encoded(
 ) -> ConnectorEncodedPayload {
     ConnectorEncodedPayload::new(
         ConnectorEnvelopeHeader::new(
-            binding.descriptor().provider_id.clone(),
+            binding.connector_name().clone(),
             binding.catalog_handle().clone(),
             category,
         ),
@@ -313,17 +371,17 @@ fn encoded(
     )
 }
 
-fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
+fn connector_contract(need: &ConnectorReadNeed) -> ConnectorReadStaticContract {
     let guarantee = if need.predicates().iter().all(|p| p.exact_eligible()) {
-        PredicateGuaranteeKind::Exact
+        ScanFilterDecision::Exact
     } else {
-        PredicateGuaranteeKind::PruningOnly
+        ScanFilterDecision::PruningOnly
     };
     let binding = connector_binding();
-    ProviderReadStaticContract {
+    ConnectorReadStaticContract {
         sql_binding: need.binding(),
-        request: ProviderReadRequestBinding::from_need(need),
-        read: ProviderReadReference {
+        request: ConnectorReadRequestBinding::from_need(need),
+        read: ConnectorReadReference {
             binding: binding.clone(),
             input_version: ExactInputVersion::try_new([9]).expect("input version"),
             relation: ConnectorReadRelationPayload::new(
@@ -334,7 +392,7 @@ fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
         },
         metadata_kind: matches!(
             need.relation(),
-            novarocks_sql::compiler::ProviderReadRelationNeed::Metadata { .. }
+            novarocks_sql::compiler::ConnectorReadRelationNeed::Metadata { .. }
         )
         .then(|| {
             novarocks_connector_types::ConnectorReadMetadataKind::try_new("$fixture-metadata")
@@ -345,9 +403,9 @@ fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
             .columns()
             .iter()
             .map(|column| {
-                ProviderReadColumnFact::new(
+                ConnectorReadColumnFact::new(
                     column.ordinal(),
-                    ProviderColumnReference {
+                    ConnectorColumnReference {
                         column_payload: encoded(&binding, ConnectorCodecCategory::ReadColumn),
                     },
                     column.engine_type().clone(),
@@ -358,14 +416,14 @@ fn provider_contract(need: &ProviderReadNeed) -> ProviderReadStaticContract {
         predicates: need
             .predicates()
             .iter()
-            .map(|predicate| ProviderReadPredicateFact::new(predicate.occurrence(), guarantee))
+            .map(|predicate| ConnectorReadPredicateFact::new(predicate.occurrence(), guarantee))
             .collect::<Vec<_>>()
             .into_boxed_slice(),
         limit: need.limit().map_or(
-            ProviderReadLimitFact::NotRequested,
-            ProviderReadLimitFact::Exact,
+            ConnectorReadLimitFact::NotRequested,
+            ConnectorReadLimitFact::Exact,
         ),
-        provided_properties: ProviderReadProperties::unconstrained(),
+        provided_properties: ProjectedReadProperties::unconstrained(),
         coverage_evidence: Box::default(),
     }
 }

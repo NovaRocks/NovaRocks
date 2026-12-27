@@ -26,7 +26,7 @@ def default_scope(unit):
 
 
 def required_scopes(layer, declarations):
-    if layer not in {"dev", "admission", "full"}:
+    if layer not in {"dev", "full"}:
         raise ValueError("unknown verification layer")
     result = []
     seen = set()
@@ -37,9 +37,7 @@ def required_scopes(layer, declarations):
         seen.add(scope.key)
         if scope.suspended:
             continue
-        if layer == "admission" and scope.tier != "regular":
-            continue
-        if layer == "dev" and (not scope.selected or scope.executor == "independent"):
+        if layer == "dev" and (not scope.selected or any(unit.mode != "default" for unit in scope.units)):
             continue
         result.append(scope)
     return sorted(result, key=lambda scope: scope.key)

@@ -83,8 +83,8 @@ pub enum ExecutorJobFailure {
     InvalidResultType(Arc<ExecutorFailurePayload>),
 }
 impl ExecutorJobFailure {
-    /// Known requested layout of the original opaque-payload carrier only.
-    /// This includes its Arc header and the actual Mutex/Box handle fields.
+    /// Public payload layout of the original opaque-payload carrier.
+    /// This includes the actual Mutex and Box handle fields.
     /// It excludes the arbitrary original Box pointee and any platform Mutex
     /// backing outside its public inline layout. No capacity is granted.
     pub fn payload_holder_layout() -> Result<
@@ -195,7 +195,34 @@ impl DispatchExecutorOwner {
     }
 }
 
+pub struct GovernedDispatch<'a> {
+    executor: &'a DispatchExecutor,
+    cancellation: QueryCancellationView,
+}
+
+impl novarocks_coordination::dispatch::Dispatch for GovernedDispatch<'_> {
+    type Error = ExecutorRunError;
+
+    fn submit(
+        &self,
+        job: novarocks_coordination::dispatch::DispatchJob,
+    ) -> novarocks_coordination::dispatch::DispatchResult<'_, Self::Error> {
+        Box::pin(
+            self.executor
+                .0
+                .run_cancellable_job(self.cancellation.clone(), job),
+        )
+    }
+}
+
 impl DispatchExecutor {
+    pub fn governed(&self, cancellation: QueryCancellationView) -> GovernedDispatch<'_> {
+        GovernedDispatch {
+            executor: self,
+            cancellation,
+        }
+    }
+
     pub fn submitter(&self) -> &ElasticExecutor {
         &self.0
     }
@@ -728,7 +755,7 @@ impl InternalCpuFactoryBinding {
 }
 
 /// The process owner for bounded synchronous command edges that have not yet
-/// acquired an asynchronous provider contract.
+/// acquired an asynchronous connector contract.
 pub struct CoordinatorCpuExecutorOwner {
     owner: BoundedWorkerOwner<CpuResult>,
     executor: CoordinatorCpuExecutor,
@@ -813,8 +840,8 @@ impl<F> std::fmt::Debug for CpuQueuePrepareRefusal<F> {
 
 /// A named, concrete blocking source. Its business input/result must already
 /// reside in the caller's stable original custody; this borrowed call is never
-/// the unique owner. Implement on the provider's private purpose type, not a
-/// caller-supplied closure. This trait grants no workload or provider authority.
+/// the unique owner. Implement on the connector's private purpose type, not a
+/// caller-supplied closure. This trait grants no workload or connector authority.
 pub trait ExecutorOriginalJob: Send + Sync + 'static {
     fn run_original(&self);
 }
@@ -890,7 +917,7 @@ fn original_call<O: ExecutorOriginalJob>(original: Arc<O>) -> impl FnOnce() -> C
 #[cfg(test)]
 fn original_call_type<O: ExecutorOriginalJob>() -> std::any::TypeId {
     // Name the same opaque call type without constructing an input or
-    // invoking provider code.
+    // invoking connector code.
     fn returned_type<A, F: 'static>(_: fn(A) -> F) -> std::any::TypeId {
         std::any::TypeId::of::<F>()
     }
@@ -983,7 +1010,7 @@ impl std::fmt::Debug for CpuQueuePreparedJob {
 #[must_use = "Result delivery is distinct from the original physical actual exit"]
 pub struct ExecutorJobReceipt<T> {
     result: Option<oneshot::Receiver<Result<CpuResult, ExecutorJobFailure>>>,
-    exit: Arc<bounded_worker::BoundedWorkerActualExit>,
+    pub(crate) exit: Arc<bounded_worker::BoundedWorkerActualExit>,
     _result: std::marker::PhantomData<fn() -> T>,
 }
 impl<T: Send + 'static> ExecutorJobReceipt<T> {
@@ -1234,7 +1261,7 @@ impl CoordinatorCpuExecutorOwner {
     pub fn bind_internal_result_closed_factory_for_composition<I, C, T, F>(
         &mut self,
         _factory: fn(I, C) -> F,
-    ) -> Result<InternalCpuFactoryBinding, novarocks_workload_control::WorkError>
+    ) -> Result<InternalCpuFactoryBinding, crate::statement_error::StatementError>
     where
         T: Send + 'static,
         F: FnOnce() -> T + Send + 'static,
@@ -1361,7 +1388,7 @@ impl CoordinatorCpuExecutor {
 
     /// Selects a named original on this ordinary executor. This is a typed
     /// call/pool check only; the role/Action must first install its stable
-    /// strong receiver and validate the selected provider/purpose separately.
+    /// strong receiver and validate the selected connector/purpose separately.
     #[cfg(test)]
     pub fn original_executor<O: ExecutorOriginalJob>(
         &self,
@@ -1573,9 +1600,9 @@ mod tests {
     #[tokio::test]
     async fn planning_worker_compiles_branching_recursive_union() {
         use novarocks_sql::compiler::{
-            SessionOptimizerSettings, SqlAnalyzeRequest, SqlCatalogSnapshot, SqlCompileControl,
-            SqlCompileIntent, SqlCompiler, SqlOptimizeRequest, SqlPlanningEnvironment,
-            SqlSessionContext, SqlStatementInput, builtin_sql_function_catalog,
+            OptimizerWorkerCount, SessionOptimizerSettings, SqlAnalyzeRequest, SqlCatalogSnapshot,
+            SqlCompileControl, SqlCompileIntent, SqlCompiler, SqlOptimizeRequest,
+            SqlPlanningEnvironment, SqlSessionContext, SqlStatementInput,
         };
         use novarocks_sql::planning::catalog::{PlannerTableProvider, ResolvedAnalyzerTable};
         use novarocks_sql::planning::dml::DmlStatisticsSnapshot;
@@ -1603,6 +1630,10 @@ mod tests {
             .submitter()
             .run_job(|| {
                 assert!(std::thread::current().name().unwrap().starts_with("dispatcher-query-"));
+                let functions = novarocks_functions::testkit::installed_bundles(&[
+                    &novarocks_numeric_functions::NumericFunctions,
+                    &novarocks_value_functions::ValueFunctions,
+                ]);
                 let request = SqlAnalyzeRequest::new(
                     SqlStatementInput::parsed_query(crate::completed_plan_fixture::parse_query(
                         "WITH RECURSIVE numbers AS (\n                        SELECT CAST(1 AS BIGINT) AS n, CAST(1 AS BIGINT) AS category\n                        UNION SELECT n + 1, 1 FROM numbers WHERE n < 5\n                        UNION SELECT n, 2 FROM numbers\n                    ) SELECT DISTINCT n, category\n                      FROM numbers ORDER BY n, category",
@@ -1618,8 +1649,8 @@ mod tests {
                     },
                     SqlPlanningEnvironment::Distributed,
                     &EmptyCatalog,
-                    builtin_sql_function_catalog(),
-                    novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+                    functions.metadata(),
+                    functions.clone(),
                     None,
                     crate::completed_plan_fixture::test_constant_policy(),
                     SqlCompileControl::unbounded(),
@@ -1631,6 +1662,7 @@ mod tests {
                 SqlCompiler::optimize(SqlOptimizeRequest::new(
                     pending,
                     &DmlStatisticsSnapshot::empty(),
+                    OptimizerWorkerCount::UNKNOWN,
                     SqlCompileControl::unbounded(),
                 ))
                 .expect("optimize recursive UNION on the production planning worker");

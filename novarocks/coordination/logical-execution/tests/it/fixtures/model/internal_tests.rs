@@ -28,7 +28,6 @@ pub(super) fn verification_world(
     payload: VerificationPayload,
 ) -> (Fixture, InternalPort) {
     let mut f = Fixture::with_start(verification_start());
-    f.budget = 3;
     f.begin();
     let status = TaskStatus::try_new(
         root(1),
@@ -55,7 +54,7 @@ pub(super) fn accepted_verification(seed: u64) -> (Fixture, InternalPort, Accept
     assert!(f.core.facts().ready_cut().is_none());
     f.finished_root();
     assert!(f.core.facts().ready_cut().is_none());
-    world_success_seal(&mut f, |token| port.observe_success_seal(token));
+    world_success_seal(&mut f, || port.observe_success_seal());
     let original = port.accept_ready(&mut f);
     assert_eq!(f.core.facts().ready_cut(), Some(original.cut()));
     port.history().check();
@@ -80,16 +79,7 @@ fn seeded_verification_codec_proof_waits_original_end_finished_and_seal_before_r
             f.core.facts().conclusion(),
             Some(LogicalConclusion::ComputationReady)
         );
-        // ComputationReady is accepted before the mechanical read-close reply.
-        let close = f.take(|b| {
-            matches!(
-                b,
-                LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-            )
-        });
-        assert!(!f.effects.iter().any(|e| matches!(&e.body,
-            LogicalEffectBody::AttemptPort(p) if matches!(p.body, LogicalToAttemptBody::BeginConvergence { .. }))));
-        f.ack(close.action, ActionResult::Backend(BackendFact::Applied));
+        assert!(f.began_closing());
         let cut = accepted.cut();
         f.send(LogicalInput::Cancelled(
             novarocks_logical_execution::cancel::LogicalCancellationReason::DeadlineExceeded,
@@ -146,7 +136,7 @@ fn seeded_ready_proposal_keeps_original_plan_receipt_and_end_correlation() {
             // A foreign proposal cannot consume the original complete result.
             port.propose(&mut f);
             f.finished_root();
-            world_success_seal(&mut f, |token| port.observe_success_seal(token));
+            world_success_seal(&mut f, || port.observe_success_seal());
             let accepted = port.accept_ready(&mut f);
             assert_eq!(accepted.cut().end, original_end);
         } else {
@@ -164,7 +154,7 @@ fn seeded_source_drop_waits_supervised_verdict_including_success_without_ready()
         port.propose(&mut f);
         port.close_source(&mut f);
         f.finished_root();
-        world_success_seal(&mut f, |token| port.observe_success_seal(token));
+        world_success_seal(&mut f, || port.observe_success_seal());
         assert!(f.core.facts().ready_cut().is_none());
         assert_eq!(f.core.facts().conclusion(), None);
         let verdict = query_failure(

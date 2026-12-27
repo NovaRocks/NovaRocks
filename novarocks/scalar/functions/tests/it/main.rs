@@ -15,26 +15,28 @@
 // specific language governing permissions and limitations
 // under the License.
 
-mod aggregate_values;
-mod approximate_aggregates;
-mod assert_true;
+mod fixtures;
+
 mod byte_writer;
 mod cast;
-mod collection_functions;
 mod comparison;
+mod hll_interop;
 mod inlist;
 mod kernel_control;
-mod legacy_catalogue;
-mod listagg;
+mod preimage;
 mod registration;
 mod row_adapter;
 mod scalar_rows;
+mod selected_copy;
+mod source_custody;
+mod table_expansion;
 mod time_text_cast;
 
 #[cfg(novarocks_dev_controls)]
-#[cfg(novarocks_dev_controls)]
-#[cfg(novarocks_dev_controls)]
-#[cfg(novarocks_dev_controls)]
 mod operator_functions;
 
+mod float_arithmetic;
+mod public_hll;
+mod public_qdigest;
+mod public_tdigest;
 mod temporal_zone_rules;

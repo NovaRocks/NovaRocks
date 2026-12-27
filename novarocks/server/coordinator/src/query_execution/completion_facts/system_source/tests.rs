@@ -16,8 +16,7 @@
 // under the License.
 
 //! Custody regressions use the real Source receiving and close algorithm.
-//! This layer proves borrower/actual-exit behavior; connector route and keyed
-//! StateStore integration are exercised separately through their real ports.
+//! This layer proves borrower/actual-exit behavior; connector routes are exercised separately through their real ports.
 use super::*;
 use std::sync::atomic::{AtomicBool, Ordering};
 struct Cursor {
@@ -44,13 +43,12 @@ async fn source(
 ) -> Arc<CoordinatorSystemTableFacts> {
     let context = ConnectorRequestContext::try_new(
         std::time::Instant::now() + std::time::Duration::from_secs(10),
-        novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-        novarocks_connector_types::MAX_CONNECTOR_HANDLE_PAYLOAD_BYTES,
-        novarocks_connector_types::MAX_CONNECTOR_TOTAL_PAYLOAD_BYTES,
+        novarocks_resource_api::stop::StopSource::new().view(),
         novarocks_connector_types::testkit::statement_operation_identity(),
     )
     .unwrap();
     let scope = StatementFactScope::binding_only(
+        &Default::default(),
         Arc::new(QueryTableBindingStore::try_new().unwrap()),
         context,
         Some("default_catalog"),
@@ -79,18 +77,16 @@ async fn source_in_registry(
     scope: StatementFactScope,
     registry: Arc<novarocks_query::system_tables::SystemTableRegistry>,
 ) -> Arc<CoordinatorSystemTableFacts> {
-    let (product, _repository) = crate::mv::domain::test_admission::keyed_product().await;
-    let readiness = Arc::new(crate::mv::domain::readiness::MvReadinessPort::from_product(
-        product.keyed_readiness_service().unwrap(),
-        tokio::runtime::Handle::current(),
-        product.activity_gate(),
-    ));
     let owners = CompletionFactOwners::new(
+        crate::query_execution::completion_facts::read_apply_operations_bytes(
+            novarocks_rpc_codec::TransportMessageLimits::DEFAULT,
+        )
+        .unwrap(),
         Arc::new(crate::catalog_application::query_catalog::new_query_catalog_service()),
         None,
         Arc::new(ConnectorControlHost::new()),
         Arc::new(UnifiedStatisticsResolver::default()),
-        readiness.candidate_reader(),
+        Default::default(),
         Arc::new(novarocks_connector_api::connector::UnavailableMvStorageObservationPort),
         dispatcher,
         blocking,
@@ -139,7 +135,7 @@ async fn cancelled_inventory_borrow_and_cancelled_close_keep_the_same_cursor_unt
     executors.shutdown().await;
 }
 #[tokio::test]
-async fn raw_provider_failure_and_cursor_remain_when_independent_health_is_unproven() {
+async fn raw_connector_failure_and_cursor_remain_when_independent_health_is_unproven() {
     let (mut executors, supervisor) = crate::task_execution::blocking_io::tests::original_executors(
         tokio::runtime::Handle::current(),
     );
@@ -185,12 +181,204 @@ async fn raw_provider_failure_and_cursor_remain_when_independent_health_is_unpro
         assert!(!state.joined);
         assert!(state.exited);
         assert!(
-            matches!(state.response, Some(Response::Next(_, Err(SystemTableError::Provider(ref error)))) if *error == original)
+            matches!(state.response, Some(Response::Next(_, Err(SystemTableError::Connector(ref error)))) if *error == original)
         );
     }
     assert!(!dropped.load(Ordering::Acquire));
     drop(source);
     assert!(dropped.load(Ordering::Acquire));
+    drop(supervisor);
+    executors.shutdown().await;
+}
+
+#[tokio::test]
+async fn public_mv_inventory_waits_for_one_name_filter_before_loading_either_projection() {
+    use novarocks_access_control::{AccessSubject, StatementAccess, TableName};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    let policy = Arc::new(TestPolicy::default());
+    let access = StatementAccess {
+        subject: AccessSubject::new("reader", vec![]).unwrap(),
+        policy: policy.clone(),
+    };
+    let stop = novarocks_resource_api::stop::StopSource::new();
+    let context = ConnectorRequestContext::try_new(
+        std::time::Instant::now() + std::time::Duration::from_secs(10),
+        stop.view(),
+        novarocks_connector_types::testkit::statement_operation_identity(),
+    )
+    .unwrap();
+    let listing = ListingAccess::new(&access, &context);
+    let mut views: Vec<_> = ["hidden", "visible", "__novarocks_mv_storage_backing"]
+        .into_iter()
+        .map(|view| ConnectorViewIdentity {
+            catalog_name: CatalogName::try_from_canonical("ice").unwrap(),
+            namespace: "db".into(),
+            view: view.into(),
+        })
+        .collect();
+    let hidden = TableName::new("db", "hidden");
+    let visible = TableName::new("db", "visible");
+    policy.hide_table("ice", hidden.clone());
+    retain_visible_views(&listing, "ice", "db", &mut views)
+        .await
+        .unwrap();
+    assert_eq!(views.len(), 1);
+    assert_eq!(views[0].view.as_ref(), "visible");
+    assert_eq!(
+        policy.calls(),
+        [(
+            access.subject.clone(),
+            Call::Tables("ice".into(), [hidden, visible.clone()].into())
+        )]
+    );
+    let (entered, release) = policy.suspend(Call::Tables("ice".into(), [visible].into()));
+    let (result, ()) = tokio::join!(
+        retain_visible_views(&listing, "ice", "db", &mut views),
+        async {
+            entered.await.unwrap();
+            stop.request_stop();
+        }
+    );
+    assert!(
+        matches!(result,Err(SystemTableError::Connector(error)) if error.kind() == ConnectorErrorKind::Interrupted)
+    );
+    assert!(release.is_closed());
+}
+
+#[tokio::test]
+async fn show_entry_checks_the_admitted_user_before_discovery_and_filters_catalog_rows() {
+    use crate::capabilities::{SessionCatalogPorts, session_catalog_resolver};
+    use crate::query::compiler::CoordinatorQueryCompilerError;
+    use novarocks_access_control::{AccessError, CatalogAction, TableName};
+    use novarocks_access_control_testkit::{Call, TestPolicy};
+    use novarocks_query::sql::{
+        session::registry::{SessionPropertyInputs, SessionPropertyRegistry},
+        trino_admission::{TrinoQueryAction, TrinoStatementAction, admit_trino_statement},
+    };
+    let (mut executors, supervisor) = crate::task_execution::blocking_io::tests::original_executors(
+        tokio::runtime::Handle::current(),
+    );
+    let (_control, _root, capacity, _window) =
+        crate::query_execution::internal_result_cpu::admitted_internal_fixture();
+    let fixture = source(executors.dispatcher(), supervisor.clone(), capacity).await;
+    let properties = Arc::new(SessionPropertyRegistry::new().unwrap());
+    let policy = Arc::new(TestPolicy::default());
+    policy.decide(|_, call| {
+        if matches!(call, Call::Catalog(..)) {
+            Err(AccessError::Denied("Cannot list".into()))
+        } else {
+            Ok(())
+        }
+    });
+    policy.hide_catalog("default_catalog");
+    policy.hide_catalog("external");
+    let mut owners = fixture.owners.clone();
+    owners.connector_control = Arc::new(
+        ConnectorControlHost::new()
+            .with_system_policies(vec![policy.clone()])
+            .unwrap(),
+    );
+    use novarocks_catalog::{
+        CatalogApplicationService, CatalogDesiredStateSource, CatalogDesiredStateSourceInput,
+        test_support,
+    };
+    let source = CatalogDesiredStateSource::from_input(
+        CatalogDesiredStateSourceInput::DevMemory,
+        novarocks_cluster_types::testkit::coordinator_process_id(),
+    )
+    .unwrap();
+    owners.catalog_application = Some(Arc::new(CatalogApplicationService::new(
+        source,
+        owners.connector_control.clone(),
+        crate::catalog_application::CatalogRuntimeProjection::new().publisher(),
+        tokio::runtime::Handle::current(),
+    )));
+    test_support::register_binding(
+        &owners.connector_control,
+        test_support::test_control_binding_for(
+            novarocks_connector_types::CatalogName::parse("external").unwrap(),
+            1,
+        ),
+    )
+    .unwrap();
+    let catalogs = session_catalog_resolver(SessionCatalogPorts::new(
+        owners.catalog_service.clone(),
+        owners.catalog_application.clone(),
+        owners.connector_control.clone(),
+        properties.clone(),
+        owners.system_relations.clone(),
+    ));
+    for (sql, expected) in [
+        ("SHOW SCHEMAS FROM system", Some(CatalogAction::ShowSchemas)),
+        (
+            "SHOW TABLES FROM system.runtime",
+            Some(CatalogAction::ShowTables("runtime".into())),
+        ),
+        (
+            "SHOW COLUMNS FROM system.runtime.queries",
+            Some(CatalogAction::ShowColumns(TableName::new(
+                "runtime", "queries",
+            ))),
+        ),
+        (
+            "DESCRIBE system.runtime.queries",
+            Some(CatalogAction::ShowColumns(TableName::new(
+                "runtime", "queries",
+            ))),
+        ),
+        ("SHOW CATALOGS", None),
+        ("SHOW SESSION", None),
+    ] {
+        let source =
+            CoordinatorSystemTableFacts::new(owners.clone(), fixture.scope.clone()).unwrap();
+        let TrinoStatementAction::Query(TrinoQueryAction::Show(action)) = admit_trino_statement(
+            sql,
+            novarocks_sql_parser::parser::parse_statement(sql).unwrap(),
+        )
+        .unwrap() else {
+            panic!("SHOW action")
+        };
+        let result = source
+            .prepare_show_query(
+                ShowInput {
+                    action,
+                    source: sql.into(),
+                    catalog: None,
+                    schema: None,
+                    properties: properties.clone(),
+                    catalogs: catalogs.clone(),
+                },
+                crate::fixtures::functions::identity_only(),
+                &SessionPropertyInputs::default(),
+            )
+            .await;
+        let (subject, call) = policy.calls().pop().unwrap();
+        assert_eq!(subject, source.access().unwrap().subject);
+        if let Some(action) = expected {
+            assert!(
+                matches!(result,Err(CoordinatorQueryCompilerError::Analyze(error))
+                if error.kind() == novarocks_sql::analyze_error::AnalyzeErrorKind::PermissionDenied)
+            );
+            assert_eq!(call, Call::Catalog("system".into(), action));
+        } else {
+            let (_, declaration) = result.unwrap().private_relation.unwrap();
+            if sql == "SHOW CATALOGS" {
+                let novarocks_scalar_types::ValueKind::BoundedCharacter(width) =
+                    declaration.columns[0].value_type.value_type().kind()
+                else {
+                    panic!("varchar")
+                };
+                assert_eq!(width.length(), "system".len() as u32);
+            }
+            assert!(
+                matches!(call,Call::Catalogs(names) if names.contains("default_catalog") && names.contains("external"))
+            );
+        }
+        source.close().await.unwrap();
+    }
+    fixture.close().await.unwrap();
+    drop(fixture);
+    drop(owners);
     drop(supervisor);
     executors.shutdown().await;
 }

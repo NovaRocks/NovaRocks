@@ -1,0 +1,449 @@
+// Licensed to the Apache Software Foundation (ASF) under one
+// or more contributor license agreements.  See the NOTICE file
+// distributed with this work for additional information
+// regarding copyright ownership.  The ASF licenses this file
+// to you under the Apache License, Version 2.0 (the
+// "License"); you may not use this file except in compliance
+// with the License.  You may obtain a copy of the License at
+//
+//   http://www.apache.org/licenses/LICENSE-2.0
+//
+// Unless required by applicable law or agreed to in writing,
+// software distributed under the License is distributed on an
+// "AS IS" BASIS, WITHOUT WARRANTIES OR CONDITIONS OF ANY
+// KIND, either express or implied.  See the License for the
+// specific language governing permissions and limitations
+// under the License.
+
+//! Original bitwise wrappers and Frames under the sole shipping GLOBAL.
+//! Explicit fixture retirement does not establish production Work teardown.
+
+use super::shift_helpers::*;
+use super::shift_support::*;
+use arrow::{
+    array::{Array, ArrayRef, Int64Array},
+    buffer::Buffer,
+    datatypes::DataType,
+};
+use novarocks_execution::runtime::scalar_memory::test_support::{
+    RuntimeScalarFrameForTest, RuntimeScalarWrapperForTest,
+};
+use novarocks_functions::{ConstantPool, EvaluatedArgument, SelectedValues, Selection};
+use novarocks_scalar_types::{
+    CompileControlError, CompilePhase, FunctionValueType, PureCompileControl,
+};
+
+const BITWISE: [&str; 4] = ["bitwise_and", "bitwise_or", "bitwise_xor", "bitwise_not"];
+fn expected(name: &str) -> i64 {
+    match name {
+        "bitwise_and" => 1,
+        "bitwise_or" => -5,
+        "bitwise_xor" => -6,
+        "bitwise_not" => 6,
+        _ => panic!("exact installed bitwise fixture operation"),
+    }
+}
+fn arity(name: &str) -> usize {
+    if name == "bitwise_not" { 1 } else { 2 }
+}
+fn array(values: Vec<Option<i64>>) -> ArrayRef {
+    std::sync::Arc::new(Int64Array::from(values))
+}
+fn rows(values: &ArrayRef) -> Vec<Option<i64>> {
+    values
+        .as_any()
+        .downcast_ref::<Int64Array>()
+        .unwrap()
+        .iter()
+        .collect()
+}
+fn backings(values: &ArrayRef) -> (Buffer, Option<Buffer>) {
+    let array = values.as_any().downcast_ref::<Int64Array>().unwrap();
+    (
+        array.values().inner().clone(),
+        array.nulls().map(|n| n.buffer().clone()),
+    )
+}
+fn columns(name: &str, n: usize, nullable: bool) -> Vec<ArrayRef> {
+    (0..arity(name))
+        .map(|argument| {
+            array(
+                (0..n)
+                    .map(|row| {
+                        let period = if argument == 0 { 3 } else { 5 };
+                        if nullable && row % period == 0 {
+                            None
+                        } else {
+                            Some(if argument == 0 { -7 } else { 3 })
+                        }
+                    })
+                    .collect(),
+            )
+        })
+        .collect()
+}
+struct ConstantControl;
+impl PureCompileControl for ConstantControl {
+    fn checkpoint(&self, _: CompilePhase, work: u32) -> Result<(), CompileControlError> {
+        assert!(work <= 256);
+        Ok(())
+    }
+}
+fn pool(value: Option<i64>) -> ConstantPool {
+    let ty = FunctionValueType::new(DataType::Int64, true);
+    ConstantPool::try_new(
+        std::sync::Arc::new(ty.try_to_field("original-bitwise-selected-pool").unwrap()),
+        ty.clone(),
+        array(vec![Some(1), value]).to_data(),
+        novarocks_functions::ConstantValidation::bounded(novarocks_functions::ConstantPolicy {
+            max_rows: 8,
+            max_array_nodes: 8,
+            max_logical_elements: 64,
+            max_retained_buffer_bytes: 4096,
+            max_type_depth: 8,
+            max_type_nodes: 64,
+            max_dictionary_depth: 4,
+            max_metadata_bytes: 1024,
+            max_library_validation_work: 4096,
+            max_library_validation_bytes: 8192,
+        }),
+        CompilePhase::Validate,
+        &ConstantControl,
+    )
+    .unwrap()
+}
+fn program(
+    name: &str,
+    binding: &novarocks_execution::runtime::query_memory::QueryMemoryBinding,
+) -> std::sync::Arc<novarocks_local_program::LocalProgram> {
+    program_for_arguments(
+        name,
+        &vec![FunctionValueType::new(DataType::Int64, true); arity(name)],
+        &BITWISE,
+        binding,
+    )
+}
+
+#[test]
+fn original_bitwise_frames_and_nullable_wrappers_keep_each_backing_in_both_drop_orders() {
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    for name in BITWISE {
+        for nullable_wrapper in [false, true] {
+            for reverse in [false, true] {
+                let (memory, binding) = binding();
+                let (runtime, _pump) = pooled_runtime_for_names(memory, &BITWISE);
+                let program = program(name, &binding);
+                let input = batch_for_arguments(&program, columns(name, 4096, nullable_wrapper));
+                let (output, frame, wrapper) = if nullable_wrapper {
+                    let mut wrapper = RuntimeScalarWrapperForTest::try_new(
+                        &program,
+                        site(&program),
+                        runtime.clone(),
+                        task(&binding),
+                        Some(binding.clone()),
+                    )
+                    .unwrap();
+                    let args = input
+                        .columns()
+                        .iter()
+                        .map(EvaluatedArgument::Column)
+                        .collect::<Vec<_>>();
+                    let result =
+                        attributed(&binding, || wrapper.evaluate(Selection::all(4096), &args));
+                    let (_, values, errors) = result.unwrap().into_parts();
+                    assert!(errors.is_empty());
+                    (values, None, Some(wrapper))
+                } else {
+                    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+                        program.clone(),
+                        site(&program),
+                        runtime.clone(),
+                        task(&binding),
+                        Some(binding.clone()),
+                    )
+                    .unwrap();
+                    let values = attributed(&binding, || frame.evaluate(&input).unwrap());
+                    (values, Some(frame), None)
+                };
+                assert_eq!(output.data_type(), &DataType::Int64);
+                assert_eq!(
+                    rows(&output),
+                    (0..4096)
+                        .map(|row| {
+                            if nullable_wrapper
+                                && (row % 3 == 0 || (arity(name) == 2 && row % 5 == 0))
+                            {
+                                None
+                            } else {
+                                Some(expected(name))
+                            }
+                        })
+                        .collect::<Vec<_>>()
+                );
+                let (values, bitmap) = backings(&output);
+                assert_eq!(bitmap.is_some(), nullable_wrapper);
+                if let Some(bitmap) = &bitmap {
+                    assert_ne!(bitmap.data_ptr(), values.data_ptr());
+                    assert_eq!(bitmap.capacity(), 512);
+                }
+                let mut aliases = vec![values];
+                aliases.extend(bitmap);
+                // SAFETY: all live buffers are the original standard output
+                // from the installed owner under this target's sole GLOBAL.
+                let mut tags = aliases
+                    .iter()
+                    .map(|b| unsafe { original_primitive_tag(b) })
+                    .collect::<Vec<_>>();
+                for &tag in &tags {
+                    assert_origin(tag, &binding);
+                }
+                for source in input.columns() {
+                    let (source_values, _) = backings(source);
+                    for alias in &aliases {
+                        assert_ne!(source_values.data_ptr(), alias.data_ptr());
+                    }
+                    // SAFETY: fixture inputs are standard Vec producers under
+                    // the same GLOBAL, created outside any query grant.
+                    let tag = unsafe { original_primitive_tag(&source_values) };
+                    assert_ne!(tag, binding.memory_context().record_ref());
+                }
+                let slice = output.slice(11, 3000);
+                let (slice_values, slice_bitmap) = backings(&slice);
+                let mut sliced = vec![slice_values];
+                sliced.extend(slice_bitmap);
+                for ((alias, slice), tag) in aliases.iter().zip(&sliced).zip(&tags) {
+                    assert_eq!(alias.data_ptr(), slice.data_ptr());
+                    assert_eq!(alias.capacity(), slice.capacity());
+                    // SAFETY: SAME live original allocation and base/capacity.
+                    assert_eq!(unsafe { original_primitive_tag(slice) }, *tag);
+                }
+                drop(frame);
+                drop(wrapper);
+                drop(program);
+                drop(input);
+                drop(output);
+                drop(slice);
+                drop(sliced);
+                for &tag in &tags {
+                    assert_origin(tag, &binding);
+                }
+                runtime.shutdown_driver_execution().unwrap();
+                drop(runtime);
+                if reverse {
+                    aliases.reverse();
+                    tags.reverse();
+                }
+                eprintln!(
+                    "Bitwise original source={name} nullable_wrapper={nullable_wrapper} reverse={reverse} scope={:?}",
+                    binding.memory_context().record_ref()
+                );
+                last_free(binding, aliases, tags);
+            }
+        }
+    }
+}
+#[test]
+fn original_bitwise_small_empty_and_rounding_wrappers_need_no_binding() {
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    for name in BITWISE {
+        for n in [0, 3, 63, 64, 65, 127, 128, 129, 511, 512, 513] {
+            let (memory, binding) = binding();
+            let (runtime, _pump) = pooled_runtime_for_names(memory, &BITWISE);
+            let program = program(name, &binding);
+            let input = batch_for_arguments(&program, columns(name, n, false));
+            let args = input
+                .columns()
+                .iter()
+                .map(EvaluatedArgument::Column)
+                .collect::<Vec<_>>();
+            let mut wrapper = RuntimeScalarWrapperForTest::try_new(
+                &program,
+                site(&program),
+                runtime.clone(),
+                task(&binding),
+                Some(binding.clone()),
+            )
+            .unwrap();
+            let result = attributed(&binding, || wrapper.evaluate(Selection::all(n), &args));
+            let (_, output, errors) = result.unwrap().into_parts();
+            assert!(errors.is_empty());
+            assert_eq!(rows(&output), vec![Some(expected(name)); n]);
+            assert_eq!(output.data_type(), &DataType::Int64);
+            let (values, bitmap) = backings(&output);
+            for backing in std::iter::once(&values).chain(bitmap.as_ref()) {
+                if backing.capacity() >= 512 {
+                    // SAFETY: original standard output, same sole GLOBAL;
+                    // only the sampled size band has a tail premise.
+                    assert_origin(unsafe { original_primitive_tag(backing) }, &binding);
+                }
+            }
+            if n <= 3 {
+                assert!(values.capacity() < 512);
+            }
+            let mut missing = RuntimeScalarWrapperForTest::try_new(
+                &program,
+                site(&program),
+                runtime.clone(),
+                task(&binding),
+                None,
+            )
+            .unwrap();
+            let (_, unbound_values, errors) = missing
+                .evaluate(Selection::all(n), &args)
+                .unwrap()
+                .into_parts();
+            assert!(errors.is_empty());
+            assert_eq!(unbound_values.to_data(), output.to_data());
+            drop(wrapper);
+            drop(missing);
+            drop(output);
+            drop(values);
+            drop(bitmap);
+            drop(input);
+            drop(program);
+            runtime.shutdown_driver_execution().unwrap();
+        }
+    }
+}
+
+#[test]
+fn original_bitwise_sparse_scalar_and_compact_wrappers_keep_actual_arity_and_selection() {
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    let selected_rows = (0..8192).step_by(2).collect::<Vec<_>>();
+    let selection = Selection::try_sparse(8192, &selected_rows).unwrap();
+    for name in BITWISE {
+        for mode in [0, 1, 2, 3, 4] {
+            let (memory, binding) = binding();
+            let (runtime, _pump) = pooled_runtime_for_names(memory, &BITWISE);
+            let program = program(name, &binding);
+            let input = batch_for_arguments(&program, columns(name, 8192, mode != 1));
+            let scalars = columns(name, 1, false);
+            let compact = (0..arity(name))
+                .map(|argument| {
+                    SelectedValues::try_new(
+                        selection,
+                        &DataType::Int64,
+                        array(
+                            selected_rows
+                                .iter()
+                                .map(|row| {
+                                    let period = if argument == 0 { 3 } else { 5 };
+                                    if row % period == 0 {
+                                        None
+                                    } else {
+                                        Some(if argument == 0 { -7 } else { 3 })
+                                    }
+                                })
+                                .collect(),
+                        ),
+                        Box::default(),
+                    )
+                    .unwrap()
+                })
+                .collect::<Vec<_>>();
+            let pools = (0..arity(name))
+                .map(|argument| {
+                    pool(if mode == 4 {
+                        None
+                    } else {
+                        Some(if argument == 0 { -7 } else { 3 })
+                    })
+                })
+                .collect::<Vec<_>>();
+            let constants = pools
+                .iter()
+                .map(|pool| pool.value(1).unwrap())
+                .collect::<Vec<_>>();
+            let args = (0..arity(name))
+                .map(|argument| match mode {
+                    0 => EvaluatedArgument::Column(&input.columns()[argument]),
+                    1 => EvaluatedArgument::Scalar(&scalars[argument]),
+                    2 => EvaluatedArgument::SelectedColumn(&compact[argument]),
+                    3 | 4 => EvaluatedArgument::Constant(&constants[argument]),
+                    _ => unreachable!(),
+                })
+                .collect::<Vec<_>>();
+            let mut wrapper = RuntimeScalarWrapperForTest::try_new(
+                &program,
+                site(&program),
+                runtime.clone(),
+                task(&binding),
+                Some(binding.clone()),
+            )
+            .unwrap();
+            let result = attributed(&binding, || wrapper.evaluate(selection, &args));
+            let (returned, output, errors) = result.unwrap().into_parts();
+            assert_eq!(returned, selection);
+            assert!(errors.is_empty());
+            assert_eq!(output.data_type(), &DataType::Int64);
+            assert_eq!(
+                rows(&output),
+                selected_rows
+                    .iter()
+                    .map(|row| {
+                        if mode == 4
+                            || ((mode == 0 || mode == 2)
+                                && (row % 3 == 0 || (arity(name) == 2 && row % 5 == 0)))
+                        {
+                            None
+                        } else {
+                            Some(expected(name))
+                        }
+                    })
+                    .collect::<Vec<_>>()
+            );
+            let (values, bitmap) = backings(&output);
+            let mut aliases = vec![values];
+            aliases.extend(bitmap);
+            // SAFETY: original complete wrapper standard output, same GLOBAL.
+            let tags = aliases
+                .iter()
+                .map(|b| unsafe { original_primitive_tag(b) })
+                .collect::<Vec<_>>();
+            for &tag in &tags {
+                assert_origin(tag, &binding);
+            }
+            drop(wrapper);
+            drop(output);
+            drop(compact);
+            drop(constants);
+            drop(pools);
+            drop(scalars);
+            drop(input);
+            drop(program);
+            runtime.shutdown_driver_execution().unwrap();
+            drop(runtime);
+            last_free(binding, aliases, tags);
+        }
+    }
+}
+
+#[test]
+fn shared_original_shift_wrappers_keep_their_exact_fixture_contract() {
+    let _ = novarocks_server_application::memory_observation::snapshot();
+    let (memory, binding) = binding();
+    let (runtime, _pump) = runtime(memory);
+    let program = program_typed("bitwise_left_shift", &DataType::Int64, &binding);
+    let input = batch(&program, false, 4096);
+    let mut frame = RuntimeScalarFrameForTest::try_new_with_allocation_host(
+        program.clone(),
+        site(&program),
+        runtime.clone(),
+        task(&binding),
+        Some(binding.clone()),
+    )
+    .unwrap();
+    let output = attributed(&binding, || frame.evaluate(&input).unwrap());
+    assert_eq!(rows(&output), vec![Some(-14); 4096]);
+    let (values, _) = backings(&output);
+    // SAFETY: original standard shift output under the sole shipping GLOBAL.
+    let tag = unsafe { original_shift_tag(&values) };
+    assert_origin(tag, &binding);
+    drop(frame);
+    drop(output);
+    drop(program);
+    drop(input);
+    runtime.shutdown_driver_execution().unwrap();
+    drop(runtime);
+    last_free(binding, vec![values], vec![tag]);
+}

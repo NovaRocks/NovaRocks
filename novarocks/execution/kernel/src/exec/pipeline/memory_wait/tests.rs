@@ -24,3 +24,6 @@ mod gate;
 mod settlement;
 
 mod limit;
+
+#[cfg(test)]
+pub(crate) use parking::PressureTask;

@@ -15,17 +15,12 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Arrow-row 60.0 RowConverter::new STRUCTURES, not encoded row payload or
-//! lexsort's different comparator. No converter, null array or row is made here.
+//! Estimate the public sort fields, type clones and nested row conversion work.
 use super::{CopyConstructionError, CopyError, add, mul};
-use arrow_buffer::ScalarBuffer;
-use arrow_row::{OwnedRow, Row, RowConverter, Rows, SortField};
+use arrow_row::{OwnedRow, RowConverter, Rows, SortField};
 use arrow_schema::DataType;
 use novarocks_scalar_types::{ValueSchemaCreation, owned_resources::layout::arc_layout};
-use std::{
-    alloc::Layout,
-    mem::{align_of, size_of},
-};
+use std::alloc::Layout;
 
 #[derive(Debug)]
 pub enum RowConversionStructureFailure<H> {
@@ -71,20 +66,12 @@ impl<H> Model<'_, '_, '_, '_, H> {
         };
         result.map_err(|h| CopyConstructionError::Creator(h).into())
     }
-    fn opaque(
-        &mut self,
-        bytes: usize,
-        retained: bool,
-    ) -> Result<(), RowConversionStructureFailure<H>> {
+    fn opaque(&mut self, bytes: usize) -> Result<(), RowConversionStructureFailure<H>> {
         if bytes == 0 {
             return Ok(());
         }
         (self.observe)(true).map_err(CopyConstructionError::Creator)?;
-        let result = if retained {
-            self.retained.observe_opaque_upper_bound(bytes)
-        } else {
-            self.temporary.observe_opaque_upper_bound(bytes)
-        };
+        let result = self.temporary.observe_opaque_upper_bound(bytes);
         result.map_err(|h| CopyConstructionError::Creator(h).into())
     }
     fn table<T>(
@@ -164,34 +151,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
             )),
         }
     }
-    fn private_vector(
-        &mut self,
-        len: usize,
-        width: usize,
-        retained: bool,
-    ) -> Result<(), RowConversionStructureFailure<H>> {
-        if len == 0 {
-            return Ok(());
-        }
-        // The pinned Result collection uses GenericShunt's zero lower hint.
-        // Codec/Encoder are >1 and <1024 bytes from their public payload upper;
-        // RawVec's minimum4 and doubling are the actual constructor growth law.
-        let capacity = len
-            .max(4)
-            .checked_next_power_of_two()
-            .ok_or_else(|| CopyError::arithmetic(None))?;
-        let final_bytes = mul(capacity, width)?;
-        // Older prospective buffers are temporary. The final conservative
-        // private block upper belongs to its actual owning converter/encoder.
-        let mut previous = 4;
-        while previous < capacity {
-            self.opaque(mul(previous, width)?, false)?;
-            previous = previous
-                .checked_mul(2)
-                .ok_or_else(|| CopyError::arithmetic(None))?;
-        }
-        self.opaque(final_bytes, retained)
-    }
     fn converter<'s, I>(&mut self, types: I) -> Result<(), RowConversionStructureFailure<H>>
     where
         I: Iterator<Item = &'s DataType> + ExactSizeIterator + Clone,
@@ -204,7 +163,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
         for ty in types.clone() {
             self.clone_type(ty)?;
         }
-        self.private_vector(count, codec_upper()?, true)?;
         for ty in types {
             self.codec(ty)?;
         }
@@ -297,7 +255,7 @@ impl<H> Model<'_, '_, '_, '_, H> {
         })?;
         let bytes = crate::arrow_result_custody::custody_type_metadata_upper_bound(nodes)
             .map_err(CopyError::Control)?;
-        self.opaque(bytes, false)
+        self.opaque(bytes)
     }
     fn null_conversion<'s, I>(
         &mut self,
@@ -307,29 +265,24 @@ impl<H> Model<'_, '_, '_, '_, H> {
     where
         I: Iterator<Item = &'s DataType> + ExactSizeIterator + Clone,
     {
-        let count = types.len();
-        self.null_conversion_borrowed(&mut types.into_iter(), count, rows_bound)
+        self.null_conversion_borrowed(&mut types.into_iter(), rows_bound)
     }
     fn null_conversion_borrowed(
         &mut self,
         types: &mut dyn Iterator<Item = &DataType>,
-        count: usize,
         rows_bound: usize,
     ) -> Result<(), RowConversionStructureFailure<H>> {
-        // Internal null sentinel conversion only. Offset/LengthTracker tables
-        // are conservative bounded original structure, not encoded byte stock.
-        self.opaque(mul(add(rows_bound, 1)?, size_of::<usize>())?, false)?;
-        self.opaque(mul(rows_bound, size_of::<usize>())?, false)?;
-        self.private_vector(count, encoder_upper()?, false)?;
+        // Logical offsets and lengths for the null-sentinel rows.
+        self.opaque(mul(add(rows_bound, 1)?, size_of::<usize>())?)?;
+        self.opaque(mul(rows_bound, size_of::<usize>())?)?;
         for ty in types {
             self.step()?;
             match ty {
                 DataType::Dictionary(_, value) => {
-                    self.null_conversion_borrowed(&mut std::iter::once(value.as_ref()), 1, 0)?
+                    self.null_conversion_borrowed(&mut std::iter::once(value.as_ref()), 0)?
                 }
                 DataType::Struct(fields) => self.null_conversion_borrowed(
                     &mut fields.iter().map(|f| f.data_type()),
-                    fields.len(),
                     rows_bound,
                 )?,
                 DataType::List(field)
@@ -337,11 +290,10 @@ impl<H> Model<'_, '_, '_, '_, H> {
                 | DataType::ListView(field)
                 | DataType::LargeListView(field) => {
                     self.temporary_slice_headers(field.data_type())?;
-                    self.null_conversion_borrowed(&mut std::iter::once(field.data_type()), 1, 0)?
+                    self.null_conversion_borrowed(&mut std::iter::once(field.data_type()), 0)?
                 }
                 DataType::FixedSizeList(field, width) => self.null_conversion_borrowed(
                     &mut std::iter::once(field.data_type()),
-                    1,
                     mul(
                         rows_bound,
                         usize::try_from(*width).map_err(|_| {
@@ -353,7 +305,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
                     self.temporary_slice_headers(value.data_type())?;
                     self.null_conversion_borrowed(
                         &mut std::iter::once(value.data_type()),
-                        1,
                         rows_bound,
                     )?
                 }
@@ -363,7 +314,6 @@ impl<H> Model<'_, '_, '_, '_, H> {
                     for (_, field) in fields.iter() {
                         self.null_conversion_borrowed(
                             &mut std::iter::once(field.data_type()),
-                            1,
                             rows_bound,
                         )?;
                     }
@@ -374,33 +324,10 @@ impl<H> Model<'_, '_, '_, '_, H> {
         Ok(())
     }
 }
-fn codec_upper() -> Result<usize, CopyError> {
-    // Arrow 60 Codec adds Map(RowConverter), dominated by the existing
-    // Struct/Union payloads below. No mirrored enum or fabricated Layout:
-    // largest public payload plus tag/alignment padding remains an upper.
-    let payload = size_of::<(RowConverter, OwnedRow)>().max(size_of::<(
-        Vec<RowConverter>,
-        Vec<i8>,
-        Vec<OwnedRow>,
-    )>());
-    add(payload, mul(2, align_of::<usize>())?)
-}
-fn encoder_upper() -> Result<usize, CopyError> {
-    // Arrow 60 Encoder adds Map(Rows), dominated by the existing Rows/Row
-    // and four public Union payloads. This is temporary opaque geometry only.
-    let payload = size_of::<(Rows, Row<'static>)>().max(size_of::<(
-        Vec<Rows>,
-        Vec<i8>,
-        ScalarBuffer<i8>,
-        Option<ScalarBuffer<i32>>,
-    )>());
-    add(payload, mul(2, align_of::<usize>())?)
-}
 
 /// Inputs are previously validated immutable carrier declarations, borrowed
 /// through a cloneable exact-size iterator. No Arrow metadata supplies semantics.
-/// Observe the actual SortField Vec/type clones, RowConverter fields Arc,
-/// private codec vectors and internal null-sentinel constructor structures.
+/// Observe sort fields, type clones and nested null-sentinel construction.
 /// The caller invokes ONE original RowConverter::new only after success, keeps
 /// temporary through it, and retains the finite marker plus original TYPE hold
 /// in its converter wrapper. Never retain key arrays to represent this hold.
@@ -421,178 +348,4 @@ where
         observe,
     };
     model.converter(types)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use arrow_array::{
-        Array, ArrayRef, DictionaryArray, Int32Array, ListArray, StringArray, StructArray,
-        types::Int32Type,
-    };
-    use arrow_schema::Field;
-    use novarocks_scalar_types::ValueTypeStorageLifetime;
-    use std::{cell::Cell, sync::Arc};
-
-    #[test]
-    fn row_converter_constructor_structure_preserves_original_nested_rows() {
-        let list: ArrayRef = Arc::new(ListArray::from_iter_primitive::<Int32Type, _, _>([
-            Some(vec![Some(3), None]),
-            None,
-            Some(vec![Some(1)]),
-        ]));
-        let structure: ArrayRef = Arc::new(StructArray::from(vec![
-            (
-                Arc::new(Field::new("n", DataType::Int32, true)),
-                Arc::new(Int32Array::from(vec![Some(3), None, Some(1)])) as ArrayRef,
-            ),
-            (
-                Arc::new(Field::new("s", DataType::Utf8, true)),
-                Arc::new(StringArray::from(vec![Some("c"), None, Some("a")])) as ArrayRef,
-            ),
-        ]));
-        let dictionary: ArrayRef = Arc::new(
-            DictionaryArray::<Int32Type>::try_new(
-                Int32Array::from(vec![Some(0), None, Some(1)]),
-                Arc::new(StringArray::from(vec!["c", "a"])),
-            )
-            .unwrap(),
-        );
-        let arrays = [list, structure, dictionary];
-        let temporary_requests = Cell::new(0usize);
-        let retained_requests = Cell::new(0usize);
-        let mut temporary_exact = |_: Layout| {
-            temporary_requests.set(temporary_requests.get() + 1);
-            Ok::<_, &'static str>(())
-        };
-        let mut temporary_opaque = |_: usize| {
-            temporary_requests.set(temporary_requests.get() + 1);
-            Ok::<_, &'static str>(())
-        };
-        let mut retained_exact = |_: Layout| {
-            retained_requests.set(retained_requests.get() + 1);
-            Ok::<_, &'static str>(())
-        };
-        let mut retained_opaque = |_: usize| {
-            retained_requests.set(retained_requests.get() + 1);
-            Ok::<_, &'static str>(())
-        };
-        let mut temporary = ValueSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut temporary_exact,
-            &mut temporary_opaque,
-        );
-        let mut retained = ValueSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut retained_exact,
-            &mut retained_opaque,
-        );
-        preflight_row_converter_structure(
-            arrays.iter().map(|a| a.data_type()),
-            &mut temporary,
-            &mut retained,
-            &mut |_| Ok(()),
-        )
-        .unwrap();
-        assert!(temporary_requests.get() > 0 && retained_requests.get() > 0);
-        // Run the actual pinned constructor and codec, not a mirrored encoder.
-        let converter = RowConverter::new(
-            arrays
-                .iter()
-                .map(|a| SortField::new(a.data_type().clone()))
-                .collect(),
-        )
-        .unwrap();
-        let rows = converter.convert_columns(&arrays).unwrap();
-        assert_eq!(rows.num_rows(), 3);
-        assert_ne!(rows.row(0), rows.row(1));
-        assert_ne!(rows.row(1), rows.row(2));
-        let restored = converter.convert_rows(&rows).unwrap();
-        // Arrow decodes dictionary values into their value carrier. Re-encode
-        // those actual returned declarations instead of reusing encoded fields.
-        assert_eq!(restored[2].data_type(), &DataType::Utf8);
-        let restored_converter = RowConverter::new(
-            restored
-                .iter()
-                .map(|array| SortField::new(array.data_type().clone()))
-                .collect(),
-        )
-        .unwrap();
-        let restored_rows = restored_converter.convert_columns(&restored).unwrap();
-        assert!(rows.iter().zip(restored_rows.iter()).all(|(a, b)| a == b));
-    }
-
-    #[test]
-    fn row_converter_structure_first_host_refusal_has_no_tail_or_retained_request() {
-        let events = Cell::new(0usize);
-        let at_refusal = Cell::new(0usize);
-        let retained_requests = Cell::new(0usize);
-        let mut first = |_: Layout| {
-            at_refusal.set(events.get());
-            Err("first original host")
-        };
-        let mut unexpected = |_: usize| panic!("opaque after first refusal");
-        let mut retained_exact = |_: Layout| {
-            retained_requests.set(retained_requests.get() + 1);
-            Ok(())
-        };
-        let mut retained_opaque = |_: usize| {
-            retained_requests.set(retained_requests.get() + 1);
-            Ok(())
-        };
-        let mut temporary = ValueSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut first,
-            &mut unexpected,
-        );
-        let mut retained = ValueSchemaCreation::new(
-            ValueTypeStorageLifetime::pure(),
-            &mut retained_exact,
-            &mut retained_opaque,
-        );
-        let failure = preflight_row_converter_structure(
-            std::iter::once(&DataType::Int32),
-            &mut temporary,
-            &mut retained,
-            &mut |_| {
-                events.set(events.get() + 1);
-                Ok(())
-            },
-        );
-        assert!(matches!(
-            failure,
-            Err(RowConversionStructureFailure::Construction(
-                CopyConstructionError::Creator("first original host")
-            ))
-        ));
-        assert_eq!(events.get(), at_refusal.get());
-        assert_eq!(retained_requests.get(), 0);
-        // This original unsupported carrier is refused before any constructor
-        // quote; no default codec, metadata inference or capability is added.
-        let map = DataType::Map(
-            Arc::new(Field::new(
-                "entries",
-                DataType::Struct(
-                    vec![
-                        Arc::new(Field::new("key", DataType::Int32, false)),
-                        Arc::new(Field::new("value", DataType::Utf8, true)),
-                    ]
-                    .into(),
-                ),
-                false,
-            )),
-            false,
-        );
-        let unsupported = preflight_row_converter_structure(
-            std::iter::once(&map),
-            &mut temporary,
-            &mut retained,
-            &mut |_| Ok(()),
-        );
-        assert!(matches!(
-            unsupported,
-            Err(RowConversionStructureFailure::Unsupported(_))
-        ));
-        assert_eq!(retained_requests.get(), 0);
-    }
 }

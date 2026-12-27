@@ -21,22 +21,25 @@ use novarocks_connector_api::ConnectorReadProgramCompiler;
 use novarocks_connector_api::connector::ConnectorDecodeContext;
 use novarocks_connector_types::{
     ConnectorCodecCategory, ConnectorCodecError, ConnectorCodecErrorKind, ConnectorDecodeLedger,
-    ConnectorDecodeLimits, ConnectorEncodedPayload, ConnectorFieldPath,
+    ConnectorEncodedPayload, ConnectorFieldPath,
 };
 use novarocks_connector_types::{
     ConnectorReadArtifactCoverage, ConnectorReadDistribution, ConnectorReadRelationRecipeDraft,
-    FrozenConnectorRead, PureProviderCompileError,
+    FrozenConnectorRead, PureConnectorCompileError,
 };
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
 
-use super::{IcebergReadRecipeCompiler, MAX_PRIVATE_READ_BYTES, MAX_PRIVATE_RETAINED_BYTES};
-use crate::provider_types::IcebergReadTypes;
+use crate::connector_types::IcebergReadTypes;
 use crate::typed_read::{
     IcebergRuntimeRelation,
     read_static_facts::{ReadStaticFactsError, iceberg_final_static_facts_for_compile},
 };
 
-type Failure = PureProviderCompileError<ConnectorCodecError>;
+type Failure = PureConnectorCompileError<ConnectorCodecError>;
+
+/// Pure validation of the complete frozen Iceberg read.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct IcebergReadRecipeCompiler;
 
 impl ConnectorReadProgramCompiler for IcebergReadRecipeCompiler {
     type Error = ConnectorCodecError;
@@ -46,7 +49,7 @@ impl ConnectorReadProgramCompiler for IcebergReadRecipeCompiler {
         frozen: &FrozenConnectorRead,
         control: &dyn PureCompileControl,
     ) -> Result<ConnectorReadRelationRecipeDraft, Failure> {
-        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let mut work = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
         let result = compile(frozen, control, &mut work);
         work.finish_result(result, Failure::Control)
     }
@@ -59,10 +62,10 @@ fn compile(
 ) -> Result<ConnectorReadRelationRecipeDraft, Failure> {
     let scan = frozen.scan();
     let draft = scan.recipe();
-    if draft.binding().descriptor().provider_id.as_str() != crate::PROVIDER_ID {
+    if draft.binding().connector_name().as_str() != crate::CONNECTOR_NAME {
         return Err(invalid(
             "binding",
-            "Iceberg read has another provider identity",
+            "Iceberg read has another connector identity",
         ));
     }
     work.step()?;
@@ -98,7 +101,7 @@ fn compile(
             |error| match error {
                 ReadStaticFactsError::Control(error) => Failure::Control(error),
                 ReadStaticFactsError::Source(error) => {
-                    Failure::Provider(ConnectorCodecError::from_domain(
+                    Failure::Connector(ConnectorCodecError::from_domain(
                         ConnectorFieldPath::root("iceberg_read").field("source"),
                         error,
                     ))
@@ -149,7 +152,7 @@ fn compile(
     if !matching_distribution || !matching_ordering {
         return Err(invalid(
             "source",
-            "Iceberg frozen read properties differ from its provider guarantee",
+            "Iceberg frozen read properties differ from its connector guarantee",
         ));
     }
     match &relation {
@@ -192,7 +195,7 @@ fn compile(
             |bytes, context| codecs.decode_column(bytes, context),
         )
         .map_err(|error| match error {
-            Failure::Provider(error) => Failure::Provider(
+            Failure::Connector(error) => Failure::Connector(
                 error.with_path(
                     ConnectorFieldPath::root("iceberg_read")
                         .field("columns")
@@ -230,21 +233,14 @@ fn decode<T>(
     payload
         .header()
         .validate_expected::<ConnectorCodecError>(
-            &binding.descriptor().provider_id,
+            binding.connector_name(),
             binding.catalog_handle(),
             category,
         )
         .map_err(lift)?;
     work.step()?;
     work.flush()?;
-    let limits = ConnectorDecodeLimits::try_new(
-        MAX_PRIVATE_READ_BYTES,
-        MAX_PRIVATE_RETAINED_BYTES,
-        MAX_PRIVATE_READ_BYTES,
-        1_000_000,
-        novarocks_connector_types::MAX_CONNECTOR_CODEC_FIELD_PATH_DEPTH,
-    )
-    .expect("Iceberg recipe decode limits are finite");
+    let limits = crate::wire::read::decode_limits(payload.payload().len()).map_err(lift)?;
     let mut ledger = ConnectorDecodeLedger::new(limits);
     let mut context =
         ConnectorDecodeContext::try_new_for_compile(payload.header(), &mut ledger, control)
@@ -305,11 +301,11 @@ fn bytes_equal(a: &[u8], b: &[u8], work: &mut CompileCheckpoints<'_>) -> Result<
 fn lift(error: ConnectorCodecError) -> Failure {
     match error.compile_control_error() {
         Some(cause) => Failure::Control(cause.clone()),
-        None => Failure::Provider(error),
+        None => Failure::Connector(error),
     }
 }
 fn invalid(path: &'static str, message: impl AsRef<str>) -> Failure {
-    Failure::Provider(ConnectorCodecError::new(
+    Failure::Connector(ConnectorCodecError::new(
         ConnectorFieldPath::root("iceberg_read").field(path),
         ConnectorCodecErrorKind::InconsistentFields,
         message,

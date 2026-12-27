@@ -25,8 +25,14 @@ fn original_error() -> QueryExecutionError {
     )
 }
 fn decoded() -> Fixture {
-    let mut f = Fixture::new(LogicalOutputMode::InternalResultStream);
-    f.begin();
+    decode_with_headers(true)
+}
+fn decode_with_headers(ready: bool) -> Fixture {
+    let mut f = Fixture::with_start(start(LogicalOutputMode::InternalResultStream));
+    f.begin_pending();
+    if ready {
+        f.port(AttemptToLogicalBody::HeadersReady);
+    }
     let status = TaskStatus::try_new(
         root(1),
         TaskStatusVersion::new(3).unwrap(),
@@ -138,7 +144,7 @@ fn accepted_ready_is_not_rewritten_by_late_scope_deadline_or_consumer_exit() {
         Some(LogicalConclusion::ComputationReady)
     );
     assert_eq!(f.core.facts().ready_cut(), Some(cut));
-    assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Stop{..}|LogicalToAttemptBody::Abort{..}))));
+    assert!(!f.effects.iter().any(|e|matches!(&e.body,LogicalEffectBody::AttemptPort(p)if matches!(p.body,LogicalToAttemptBody::Stop{..}))));
 }
 #[test]
 fn pending_ready_is_rejected_with_original_cancellation_without_cut() {
@@ -191,30 +197,6 @@ fn required_ready_custody_failure_preserves_cut_and_requests_supervised_isolatio
     assert!(f.effects.iter().any(
         |e| matches!(&e.body,LogicalEffectBody::SupervisionFailed(original)if *original==error)
     ));
-    assert_eq!(f.core.next_deadline(), None);
-}
-#[test]
-fn diagnostic_publication_failure_cannot_become_a_silent_inflight_wait() {
-    let mut f = accepted();
-    record_cut(&mut f);
-    let diagnostic = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::Consumer(ConsumerEffect::PublishDiagnostics { .. })
-        )
-    });
-    f.result(
-        diagnostic.action,
-        ActionResult::Consumer(ConsumerFact::Failed(original_error())),
-    );
-    assert_eq!(
-        f.core.facts().supervision_failure(),
-        Some(&original_error())
-    );
-    assert_eq!(
-        f.core.facts().conclusion(),
-        Some(LogicalConclusion::ComputationReady)
-    );
     assert_eq!(f.core.next_deadline(), None);
 }
 #[test]
@@ -280,32 +262,8 @@ fn assert_no_ready(f: &Fixture) {
     )));
 }
 
-fn seal_reply_without_driving(f: &mut Fixture) {
+fn await_seal_reply(f: &mut Fixture) {
     f.finished_root();
-    let seal = f.take(|b| {
-        matches!(
-            b,
-            LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
-        )
-    });
-    let LogicalEffectBody::AttemptPort(seal) = seal.body else {
-        unreachable!()
-    };
-    let LogicalToAttemptBody::SealRequest { token } = seal.body else {
-        unreachable!()
-    };
-    f.send_once(
-        LogicalInput::AttemptPort(Box::new(AttemptToLogical {
-            activation: activation(1),
-            action: AttemptActionId::new(std::num::NonZeroU64::new(900).unwrap()),
-            body: AttemptToLogicalBody::SealResult {
-                token,
-                result: Ok(std::sync::Arc::from([])),
-            },
-        })),
-        0,
-    );
     assert_no_ready(f);
 }
 
@@ -317,7 +275,7 @@ fn queued_authoritative_root_failure_prevents_the_ready_cut_and_keeps_exact_task
     use novarocks_execution_types::{TaskFailure, TerminationDetail};
     let mut f = decoded();
     let request = proposal(&mut f);
-    seal_reply_without_driving(&mut f);
+    await_seal_reply(&mut f);
     let original = original_task_failure();
     let selected = SelectedTaskTermination::new(
         match original.input().site() {
@@ -392,10 +350,10 @@ fn original_internal_end_failure_rejects_the_pending_proof_without_losing_task_i
 }
 
 #[test]
-fn registry_close_queued_after_seal_waits_for_original_scope_verdict_without_ready() {
+fn registry_close_before_seal_waits_for_original_scope_verdict_without_ready() {
     let mut f = decoded();
     let request = proposal(&mut f);
-    seal_reply_without_driving(&mut f);
+    await_seal_reply(&mut f);
     f.send(LogicalInput::RegistryClose(RegistryClose::Shutdown));
     assert_no_ready(&f);
     assert_eq!(f.core.facts().conclusion(), None);
@@ -527,10 +485,6 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
     assert_eq!(cut.end, end(0, 27));
     assert_eq!(cut.cut, f.now);
     assert_eq!(
-        cut.diagnostic_deadline,
-        MonotonicInstant::from_origin(std::time::Duration::from_millis(27))
-    );
-    assert_eq!(
         cut.convergence_deadline,
         MonotonicInstant::from_origin(std::time::Duration::from_millis(97))
     );
@@ -544,8 +498,7 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
         LogicalEffectBody::Consumer(ConsumerEffect::PublishReady { cut: original, .. })
             if *original == cut
     )));
-    assert!(!has_begin_convergence(&f));
-    assert!(!has_read_seal(&f));
+    assert!(!f.began_closing());
     let relay=f.take(|body| matches!(body,LogicalEffectBody::Relay(RelayEffect::Start {activation:a}) if *a==activation(1)));
     f.result(
         relay.action,
@@ -555,51 +508,19 @@ fn ready_handoff_retains_the_exact_full_cut_before_observation_or_actual_exit() 
             end: end(0, 27),
         }),
     );
-    let seal = f.take(|body| {
-        matches!(
-            body,
-            LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-        )
-    });
-    let LogicalEffectBody::Backend(BackendEffect::SealRootRead {
-        activation: a,
-        sealed,
-    }) = &seal.body
-    else {
-        unreachable!()
-    };
-    assert_eq!(*a, activation(1));
-    assert_eq!(sealed.task(), root(1));
     assert_eq!(f.core.facts().ready_cut(), Some(cut));
-    assert!(!has_begin_convergence(&f));
-    // Physical action exit is independent from its successful callback result.
-    f.exit(seal.action);
-    assert!(!has_begin_convergence(&f));
-    f.result(seal.action, ActionResult::Backend(BackendFact::Applied));
     assert!(f.effects.iter().any(|e| matches!(
         &e.body,
         LogicalEffectBody::AttemptPort(p)
             if matches!(&p.body, LogicalToAttemptBody::BeginConvergence {
-                computation_ready: Some(original),
                 remote_deadline,
                 ..
-            } if *original == cut && *remote_deadline == cut.convergence_deadline)
+            } if *remote_deadline == cut.convergence_deadline)
     )));
     assert!(!f.core.facts().original_internal_consumer_exited());
     assert!(!f.core.facts().protocol_join_ready());
 }
 
-fn has_begin_convergence(f: &Fixture) -> bool {
-    f.effects.iter().any(|effect|matches!(&effect.body,LogicalEffectBody::AttemptPort(message) if matches!(message.body,LogicalToAttemptBody::BeginConvergence {..})))
-}
-fn has_read_seal(f: &Fixture) -> bool {
-    f.effects.iter().any(|effect| {
-        matches!(
-            &effect.body,
-            LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-        )
-    })
-}
 #[test]
 fn original_stopped_relay_is_not_a_normal_end_or_ack_handoff() {
     let mut f = accepted();
@@ -613,8 +534,7 @@ fn original_stopped_relay_is_not_a_normal_end_or_ack_handoff() {
         }),
     );
     assert_eq!(f.core.facts().ready_cut(), Some(cut));
-    assert!(!has_read_seal(&f));
-    assert!(!has_begin_convergence(&f));
+    assert!(!f.began_closing());
     assert!(!f.core.facts().protocol_join_ready());
 }
 #[test]
@@ -630,51 +550,26 @@ fn original_end_handoff_never_manufactures_missing_root_finished() {
         }),
     );
     assert!(f.core.facts().ready_cut().is_none());
-    assert!(!has_read_seal(&f));
-    assert!(!has_begin_convergence(&f));
+    assert!(!f.began_closing());
     f.finished_root();
-    assert!(!has_read_seal(&f));
+    assert!(!f.began_closing());
     f.seal();
     assert!(f.core.facts().ready_cut().is_some());
-    assert!(has_read_seal(&f));
-    assert!(!has_begin_convergence(&f));
+    assert!(f.began_closing());
 }
 #[test]
-fn original_read_close_refusal_preserves_ready_and_is_not_actual_exit() {
-    let mut f = accepted();
-    let cut = f.core.facts().ready_cut().unwrap();
-    let relay = f.take(|body| matches!(body, LogicalEffectBody::Relay(RelayEffect::Start { .. })));
-    f.ack(
-        relay.action,
-        ActionResult::Relay(RelayFact::EndRelayed {
-            activation: activation(1),
-            root: root(1),
-            end: end(0, 27),
-        }),
-    );
-    let seal = f.take(|body| {
-        matches!(
-            body,
-            LogicalEffectBody::Backend(BackendEffect::SealRootRead { .. })
-        )
-    });
-    let error = original_error();
-    f.result(
-        seal.action,
-        ActionResult::Backend(BackendFact::Failed {
-            execution: activation(1).execution(),
-            failure: FailureReport {
-                error: error.clone(),
-                original_attempt_failure: None,
-            },
-        }),
-    );
-    assert_eq!(f.core.facts().ready_cut(), Some(cut));
+fn internal_ready_needs_headers_but_neither_strict_drain_nor_closure() {
+    let mut f = decode_with_headers(false);
+    proposal(&mut f);
+    f.finished_root();
+    f.seal();
+    assert_no_ready(&f);
+    assert!(f.core.facts().ready_cut().is_none());
+    f.port(AttemptToLogicalBody::HeadersReady);
     assert_eq!(
         f.core.facts().conclusion(),
         Some(LogicalConclusion::ComputationReady)
     );
-    assert!(f.effects.iter().any(|effect|matches!(&effect.body,LogicalEffectBody::SupervisionFailed(original) if *original==error)));
-    assert!(!has_begin_convergence(&f));
-    assert!(!f.core.facts().protocol_join_ready());
+    assert_eq!(f.core.facts().ready_cut().unwrap().end, end(0, 27));
+    assert!(!f.core.facts().attempt().remote_tracking_ended);
 }

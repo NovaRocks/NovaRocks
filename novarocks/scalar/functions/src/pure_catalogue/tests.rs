@@ -103,8 +103,10 @@ impl Owner {
             overloads.push(overload(
                 HIGHER,
                 base(ArgumentControl::HigherOrder {
-                    body_ordinal: 1,
-                    body_demand: EvaluationDemand::Value,
+                    layout: novarocks_scalar_types::HigherOrderLayout::strict_single(
+                        1,
+                        EvaluationDemand::Value,
+                    ),
                 }),
             ));
             implementations.push(PureImplementationDeclaration {
@@ -272,10 +274,11 @@ impl FunctionEffectOwner for Owner {
         Ok(self.frozen(input.selected))
     }
 }
-impl PureScalarImplementation for Owner {
+impl ScalarRegistration for Owner {
     fn prepare_scalar(
         &self,
         input: CallEffectInput<'_>,
+        _: Option<&crate::CheckedCallEffectInput<'_>>,
         contract: Arc<ScalarCallContract>,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedScalarKernel>, KernelFailure> {
@@ -348,7 +351,7 @@ impl PureHigherOrderImplementation for Owner {
         &self,
         input: CallEffectInput<'_>,
         contract: Arc<HigherOrderCallContract>,
-        body: Arc<LambdaBodyContract>,
+        body: LambdaBodyContracts,
         control: &dyn PureCompileControl,
     ) -> Result<Arc<dyn PreparedHigherOrderKernel>, KernelFailure> {
         control
@@ -364,13 +367,13 @@ impl PureHigherOrderImplementation for Owner {
 #[derive(Debug)]
 struct PreparedHigher {
     contract: Arc<HigherOrderCallContract>,
-    body: Arc<LambdaBodyContract>,
+    body: LambdaBodyContracts,
 }
 impl PreparedHigherOrderKernel for PreparedHigher {
     fn contract(&self) -> &Arc<HigherOrderCallContract> {
         &self.contract
     }
-    fn body_contract(&self) -> &Arc<LambdaBodyContract> {
+    fn body_contracts(&self) -> &LambdaBodyContracts {
         &self.body
     }
     fn instance_retained_upper_bound(&self) -> usize {
@@ -444,24 +447,22 @@ fn higher_options() -> PureCallPreparation {
     };
     PureCallPreparation::HigherOrder(HigherOrderPreparationOptions {
         arguments: ScopedExpressionEffects::pure_value(context()),
-        body_context,
-        body_effects: ScopedExpressionEffects::pure_value(body_context),
-        capture_types: Box::new([]),
+        bodies: vec![crate::LambdaBodyPreparation {
+            ordinal: 1,
+            body_context,
+            body_effects: ScopedExpressionEffects::pure_value(body_context),
+        }],
     })
 }
 fn definition(owner: Arc<Owner>, mixed: bool) -> Result<FunctionDefinition, PureCatalogError> {
     if mixed {
-        FunctionDefinition::try_new_pure_scalar_higher_order(
+        FunctionDefinition::attach_scalar_higher_order(
             "catalogue_fixture",
             FunctionVisibility::Public,
             owner,
         )
     } else {
-        FunctionDefinition::try_new_pure_scalar(
-            "catalogue_fixture",
-            FunctionVisibility::Public,
-            owner,
-        )
+        FunctionDefinition::attach_scalar("catalogue_fixture", FunctionVisibility::Public, owner)
     }
 }
 // Independent installation inventory for this test's real CPU owners. It is
@@ -638,24 +639,6 @@ pub(super) fn checked_into_parts(
         _ => panic!("consuming specialization changed the resolved lifecycle"),
     }
     prepared
-}
-
-#[test]
-fn incomplete_legacy_contribution_cannot_be_sealed_on_its_own() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    assert!(matches!(
-        builder.seal_pure(std::iter::empty()),
-        Err(PureCatalogError::MissingOwner(_)
-            | PureCatalogError::Binding(FunctionBindingError::MissingEffectDeclaration(_)))
-    ));
-}
-
-#[test]
-fn retired_dround_does_not_install_a_public_binding() {
-    let mut builder = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut builder).unwrap();
-    assert!(builder.definition("dround", FunctionKind::Scalar).is_none());
 }
 
 #[test]
@@ -957,7 +940,7 @@ fn mixed_scalar_higher_order_owner_chooses_exact_overload_abi_without_cross_life
         panic!("wrong exact ABI")
     };
     assert!(Arc::ptr_eq(
-        prepared.body_contract().call(),
+        prepared.body_contracts()[0].call(),
         prepared.contract()
     ));
     assert!(Arc::ptr_eq(
@@ -1321,9 +1304,29 @@ fn exact_control_intrinsic_coalesce_fresh_frozen_keeps_descriptor_and_skips_ordi
         let PreparedPureKernel::ControlIntrinsic(contract) = specialization.prepared() else {
             panic!("control ABI must return its exact intrinsic descriptor")
         };
-        let unexpected = crate::ordered_regexp::RegexpProfile::F10 {
+        #[derive(Debug)]
+        struct WrongOperation;
+        impl crate::RegexpImplementation for WrongOperation {
+            fn accepts_arity(&self, _: usize) -> bool {
+                unreachable!()
+            }
+            fn accepts_call(&self, _: &crate::FunctionCallContract) -> bool {
+                unreachable!()
+            }
+            fn start<'p>(
+                &self,
+                _: &DataType,
+                _: Option<usize>,
+                _: Arc<dyn crate::AggregateStateAllocator>,
+                _: &dyn crate::KernelEvaluationControl,
+            ) -> Result<Box<dyn crate::RegexpBatchImplementation<'p> + 'p>, KernelFailure>
+            {
+                unreachable!()
+            }
+        }
+        let unexpected = crate::ordered_regexp::RegexpProfile {
             function: contract.function_id().clone(),
-            operation: crate::builtin::regexp_count::f10::RegexpOperation::Count,
+            operation: Arc::new(WrongOperation),
         };
         assert!(
             prepared_control_call(
@@ -1484,64 +1487,4 @@ fn c16_p1_scalar_invocation_data_requires_real_invocation_abi_at_registration() 
             .unwrap()
     );
     assert!(register_owner(Arc::new(owner), &[PureKernelAbi::ScalarInvocationV1]).is_ok());
-}
-
-/// One definition's seal is checked against an independently authored record.
-/// Server tests separately cover the complete production catalogue composition.
-#[test]
-fn actual_builtin_sleep_seals_only_with_its_exact_controlled_wait_record() {
-    let mut catalogue = EngineFunctionCatalogBuilder::new();
-    crate::builtin::catalogue::contribute_builtin_functions(&mut catalogue).unwrap();
-    let definition = catalogue
-        .definition("sleep", FunctionKind::Scalar)
-        .unwrap()
-        .clone();
-    let binding = definition.binding.as_ref().unwrap();
-    let attachment = binding.pure.as_ref().expect("actual SLEEP pure owner");
-    assert_eq!(
-        binding.declaration.function_id().as_str(),
-        "builtin.scalar/sleep/v1"
-    );
-    assert_eq!(binding.declaration.overloads().len(), 1);
-    let declared = &binding.declaration.overloads()[0];
-    let expected = PureImplementationDeclaration {
-        overload: overload_id("builtin.scalar/sleep/(i64)->bool;strict;legacy"),
-        implementation: implementation("builtin.scalar/sleep/selected-v1"),
-        abi: PureKernelAbi::ScalarV1,
-    };
-    assert_eq!(declared.identity, expected.overload);
-    assert_eq!(
-        attachment.implementations.as_ref(),
-        std::slice::from_ref(&expected)
-    );
-    let effects = declared.effects.as_ref().unwrap();
-    assert_eq!(effects.value_stability, FunctionVolatility::Volatile);
-    assert_eq!(effects.null_behavior, FunctionNullBehavior::Strict);
-    assert_eq!(effects.instance_state, FunctionInstanceState::None);
-    assert_eq!(
-        effects.observable_effects,
-        ObservableEffects {
-            rng_sampling: false,
-            warnings: false,
-            controlled_wait: true,
-        }
-    );
-    assert!(effects.environment_dependencies.is_empty());
-    assert!(matches!(
-        builder(definition.clone()).seal_pure([]),
-        Err(PureCatalogError::InstalledManifestMismatch)
-    ));
-    let record = InstalledPureKernel {
-        function: id("builtin.scalar/sleep/v1"),
-        kind: FunctionKind::Scalar,
-        implementation: expected,
-        aggregate_state_format: None,
-    };
-    let sealed = builder(definition).seal_pure([record]).unwrap();
-    assert!(
-        sealed
-            .metadata()
-            .definition_by_id(&id("builtin.scalar/sleep/v1"))
-            .is_some()
-    );
 }

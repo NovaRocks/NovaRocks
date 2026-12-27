@@ -18,640 +18,25 @@
 //! Real catalog callback + Avro discovery + typed split-open component tests.
 //! The explicit inline CPU/MIO fixtures are not a physical QB/WC exit oracle.
 
-use super::prepared_source_phase_support::{IoFixture, OriginalScope, PhasePort, written};
+use super::super::tests::fixtures::*;
+use super::prepared_source_phase_support::{IoFixture, OriginalScope, PhasePort};
 use super::*;
-use crate::catalog::catalog_request::CatalogPublicationRequest;
-use crate::catalog::error::{CatalogOutcome, CatalogUnsupported};
-use crate::catalog::{CatalogNamespaceName, CatalogTableName, NovaRocksCatalog, SnapshotLoading};
-use crate::loaded_table::{IcebergLoadedTable, IcebergPhysicalTable};
-use crate::typed_boundary::IcebergTypedBoundary;
-use crate::typed_read::HiveTransactionHandle;
+use crate::catalog::SnapshotLoading;
 use novarocks_connector_api::connector::read_stack::{
-    ConnectorPreparedSourceRead, ConnectorReadDynamicFilterSnapshot, ConnectorReadRequestControl,
-    ConnectorReadSplitOpenRequest, ConnectorReadSplitPreparation, ConnectorReadSplitSource,
-    ConnectorSession,
+    ConnectorReadDynamicFilterSnapshot, ConnectorReadSplitPreparation, ConnectorSplitOpenRequest,
 };
 use novarocks_connector_api::connector::{
-    ConnectorChangeWindowFacts, ConnectorChangeWindowNetZeroBasis, ConnectorOriginalResultScope,
-    ConnectorProcessLocalPayload, ProviderMetadataCpuInput, ProviderMetadataCpuPort,
-    ProviderMetadataCpuSource,
+    ConnectorMetadataCpuInput, ConnectorMetadataCpuPort, ConnectorMetadataCpuSource,
+    ConnectorOriginalResultScope,
 };
-use novarocks_connector_types::ConnectorReadSourceProjection;
-use novarocks_connector_types::TupleDomain;
 use novarocks_connector_types::{
-    CatalogHandle, CatalogVersion, ConnectorTableObjectBindingFailure,
+    ConnectorReadSourceProjection, ConnectorTableObjectBindingFailure, TupleDomain,
 };
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 
-/// A controllable external catalog response, on the ACTUAL load callback.
-/// Other catalog behavior keeps the original formally admitted fixture owner.
-struct ObservationCatalog {
-    inner: Arc<dyn NovaRocksCatalog>,
-    replacement: Mutex<Option<crate::iceberg::spec::TableMetadataRef>>,
-    reads: Mutex<Vec<SnapshotLoading>>,
-    runtime: crate::iceberg::Runtime,
-}
-impl std::fmt::Debug for ObservationCatalog {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.write_str("PreparedSplitObservationCatalog")
-    }
-}
-#[async_trait::async_trait]
-impl NovaRocksCatalog for ObservationCatalog {
-    fn implementation_name(&self) -> &'static str {
-        "prepared-split-observation"
-    }
-    fn listing_admission(&self) -> Arc<crate::catalog::listing_admission::ListingAdmission> {
-        self.inner.listing_admission()
-    }
-    async fn list_namespaces(
-        &self,
-        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
-    ) -> Result<Vec<String>, ConnectorError> {
-        self.inner.list_namespaces(bound).await
-    }
-    async fn namespace_exists(&self, name: CatalogNamespaceName) -> Result<bool, ConnectorError> {
-        self.inner.namespace_exists(name).await
-    }
-    async fn list_tables(
-        &self,
-        name: CatalogNamespaceName,
-        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
-    ) -> Result<Vec<String>, ConnectorError> {
-        self.inner.list_tables(name, bound).await
-    }
-    async fn table_exists(&self, name: CatalogTableName) -> Result<bool, ConnectorError> {
-        self.inner.table_exists(name).await
-    }
-    async fn load_table(
-        &self,
-        name: CatalogTableName,
-    ) -> Result<IcebergLoadedTable, ConnectorError> {
-        self.inner.load_table(name).await
-    }
-    async fn load_table_for_read_with_snapshots(
-        &self,
-        name: CatalogTableName,
-        binding: IcebergReadBinding,
-        snapshots: SnapshotLoading,
-    ) -> Result<IcebergLoadedTable, ConnectorError> {
-        self.reads.lock().unwrap().push(snapshots);
-        let loaded = self
-            .inner
-            .load_table_for_read_with_snapshots(name, binding, snapshots)
-            .await?;
-        let selected = self.replacement.lock().unwrap().clone();
-        let Some(selected) = selected else {
-            return Ok(loaded);
-        };
-        let (materialization, delegation) = loaded.into_parts();
-        // The fixture uses static REST access and keeps the original materialized FileIO.
-        let original = materialization.into_static_table()?;
-        let mut builder = crate::iceberg::table::Table::builder()
-            .identifier(original.identifier().clone())
-            .runtime(self.runtime.clone())
-            .readonly(original.readonly())
-            .file_io(original.file_io().clone())
-            .metadata(selected);
-        if let Some(location) = original.metadata_location() {
-            builder = builder.metadata_location(location.to_string());
-        }
-        Ok(IcebergLoadedTable::new(
-            builder.build().unwrap(),
-            delegation,
-        ))
-    }
-    async fn view_exists(&self, name: CatalogTableName) -> Result<bool, ConnectorError> {
-        self.inner.view_exists(name).await
-    }
-    async fn list_views(
-        &self,
-        name: CatalogNamespaceName,
-        bound: novarocks_connector_api::connector::ConnectorListingPageSize,
-    ) -> Result<Vec<String>, ConnectorError> {
-        self.inner.list_views(name, bound).await
-    }
-    async fn load_view_document(
-        &self,
-        name: CatalogTableName,
-    ) -> Result<crate::rest_protocol::endpoints::LoadedViewDocument, ConnectorError> {
-        self.inner.load_view_document(name).await
-    }
-    async fn anchor_written_metadata(
-        &self,
-        name: CatalogTableName,
-        location: Arc<str>,
-    ) -> CatalogOutcome<CatalogTableName> {
-        self.inner.anchor_written_metadata(name, location).await
-    }
-    fn admit_operation(
-        &self,
-        operation: &crate::catalog::admission::CatalogOperation,
-        target: &crate::catalog::admission::CatalogAdmissionTarget,
-    ) -> Result<(), CatalogUnsupported> {
-        self.inner.admit_operation(operation, target)
-    }
-}
-
-struct Fixture {
-    provider: IcebergMetadata,
-    catalog: Arc<ObservationCatalog>,
-    io: Arc<IoFixture>,
-    cpu: Arc<dyn ProviderMetadataCpuPort>,
-    cpu_calls: Arc<PhasePort>,
-    original: ConnectorOriginalResultScope,
-    read: ConnectorReadRequestControl,
-    prepared: ConnectorPreparedSourceRead,
-    session: ConnectorSession,
-    physical: IcebergPhysicalTable,
-    setup_io: crate::iceberg::io::FileIO,
-    from: i64,
-    to: i64,
-}
-fn session() -> ConnectorSession {
-    ConnectorSession::try_new("q", "u", "UTC", "en_US", std::time::SystemTime::UNIX_EPOCH).unwrap()
-}
-async fn fixture(original: &IcebergMetadata) -> Fixture {
-    source_fixture(original, false).await
-}
-async fn source_fixture(original: &IcebergMetadata, snapshot_only: bool) -> Fixture {
-    source_fixture_selection(original, snapshot_only, None).await
-}
-#[derive(Clone, Copy)]
-enum EmptyWindow {
-    SameSnapshot,
-    DistinctSnapshots,
-}
-async fn source_fixture_selection(
-    original: &IcebergMetadata,
-    snapshot_only: bool,
-    metadata_only: Option<EmptyWindow>,
-) -> Fixture {
-    source_fixture_with_history(original, snapshot_only, metadata_only, false).await
-}
-
-async fn source_fixture_with_history(
-    original: &IcebergMetadata,
-    snapshot_only: bool,
-    metadata_only: Option<EmptyWindow>,
-    coverage_window: bool,
-) -> Fixture {
-    assert!(!(snapshot_only && metadata_only.is_some()));
-    for request in [
-        CatalogPublicationRequest::CreateNamespace {
-            namespace: CatalogNamespaceName::new("prepared_execution"),
-            properties: HashMap::new(),
-            no_op_if_exists: false,
-        },
-        CatalogPublicationRequest::CreateTable {
-            namespace: CatalogNamespaceName::new("prepared_execution"),
-            creation: crate::iceberg::TableCreation::builder()
-                .name("t".into())
-                .schema(
-                    Schema::builder()
-                        .with_fields(vec![Arc::new(NestedField::required(
-                            1,
-                            "id",
-                            Type::Primitive(PrimitiveType::Long),
-                        ))])
-                        .build()
-                        .unwrap(),
-                )
-                .format_version(FormatVersion::V2)
-                .build(),
-            no_op_if_exists: false,
-        },
-    ] {
-        let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-            original.runtime(),
-            original.incarnation,
-            request,
-        )
-        .await;
-        assert!(
-            matches!(outcome, CatalogOutcome::KnownCommitted { .. }),
-            "{outcome:?}"
-        );
-    }
-    let mut snapshots = Vec::new();
-    for label in ["a", "b"] {
-        original
-            .runtime()
-            .control_state()
-            .invalidate_table_cache("prepared_execution", "t");
-        let loaded = original
-            .runtime()
-            .load_table_for_request_async("prepared_execution", "t", &context())
-            .await
-            .unwrap();
-        let files = if label == "b" && matches!(metadata_only, Some(EmptyWindow::DistinctSnapshots))
-        {
-            // The original staging helper requests a real SnapshotProducing
-            // append. No new files leaves equal endpoint content, not equal IDs.
-            Vec::new()
-        } else {
-            vec![written(&loaded.table, label)]
-        };
-        snapshots.push(
-            crate::commit::run::append_snapshot_for_test(
-                original.clone(),
-                loaded.table,
-                files,
-                "main".into(),
-                std::collections::BTreeMap::new(),
-            )
-            .await
-            .unwrap(),
-        );
-    }
-    // The original fixture's generation FileIO is retained only for test
-    // corruption after preparation. Do not ask the read-only IoFixture to
-    // open a writer stream or weaken its existing stream-refusal assertion.
-    let (materialization, _) = original
-        .runtime
-        .novarocks_catalog()
-        .load_table(CatalogTableName::new("prepared_execution", "t"))
-        .await
-        .unwrap()
-        .into_parts();
-    let table = materialization.into_static_table().unwrap();
-    let setup_io = table.file_io().clone();
-    let replacement = if coverage_window {
-        Some(write_coverage_history(&table, snapshots[0], snapshots[1]).await)
-    } else {
-        None
-    };
-    let catalog = Arc::new(ObservationCatalog {
-        inner: original.runtime.novarocks_catalog().clone(),
-        replacement: Mutex::new(replacement),
-        reads: Mutex::new(Vec::new()),
-        runtime: original
-            .runtime
-            .resources()
-            .catalog_runtime()
-            .iceberg_runtime()
-            .clone(),
-    });
-    let runtime = Arc::new(IcebergMetadataContext::with_catalog_for_test(
-        original.runtime.control_state().clone(),
-        original.runtime.resources().clone(),
-        catalog.clone(),
-    ));
-    let provider = IcebergMetadata::new(original.descriptor.clone(), original.incarnation, runtime);
-    let active = Arc::new(AtomicBool::new(false));
-    let io = Arc::new(IoFixture {
-        in_cpu: active.clone(),
-        owned_reads: AtomicUsize::new(0),
-    });
-    let phase = Arc::new(PhasePort {
-        in_cpu: active,
-        descriptor: provider.descriptor.clone(),
-        incarnation: provider.incarnation,
-        calls: AtomicUsize::new(0),
-    });
-    let cpu: Arc<dyn ProviderMetadataCpuPort> = phase.clone();
-    let context = context().with_io_admission(io.clone());
-    let scope =
-        ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(context.deadline())));
-    let observed =
-        prepared_source_fixture_metadata(&provider, "prepared_execution", &context).await;
-    let request = prepared_source_fixture_window(
-        &provider,
-        &observed,
-        "prepared_execution",
-        snapshots[0],
-        snapshots[1],
-    );
-    let request = if matches!(metadata_only, Some(EmptyWindow::SameSnapshot)) {
-        novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest::change_window(
-            request.name().clone(),
-            request.observed_table().clone(),
-            request.observed_source_facts().clone(),
-            request.object_id().clone(),
-            novarocks_connector_types::ConnectorReadChangeWindow::new(
-                snapshots[1],
-                snapshots[1],
-            ),
-            request.to_revision().clone(),
-            request.to_revision().clone(),
-        )
-    } else if snapshot_only {
-        novarocks_connector_api::connector::read_stack::ConnectorReadSourcePreparationRequest::snapshot(
-            request.name().clone(),
-            request.observed_table().clone(),
-            request.observed_source_facts().clone(),
-            request.object_id().clone(),
-            snapshots[1],
-            request.to_revision().clone(),
-        )
-    } else {
-        request
-    };
-    let facts = request.observed_source_facts().value::<
-        crate::catalog_control::statistics::scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts
-    >(provider.descriptor.instance_id.as_str()).unwrap();
-    let physical = facts
-        .access
-        .reacquired_request_scoped(
-            provider
-                .runtime
-                .resources()
-                .planning_binding()
-                .for_request(context.clone()),
-            provider
-                .runtime
-                .resources()
-                .catalog_runtime()
-                .iceberg_runtime()
-                .clone(),
-        )
-        .unwrap();
-    let read = prepared_source_fixture_control(&provider, &context);
-    let metadata = read.metadata();
-    let session = session();
-    let mut owner = None;
-    let prepared = metadata
-        .prepare_source_read(&session, &request, &cpu, &scope, &mut owner)
-        .await
-        .unwrap();
-    if snapshot_only {
-        assert!(prepared.window_facts().is_none());
-        assert!(prepared.request().from_revision().is_none());
-    } else if let Some(selection) = metadata_only {
-        let basis = match selection {
-            EmptyWindow::SameSnapshot => ConnectorChangeWindowNetZeroBasis::SameSnapshot,
-            EmptyWindow::DistinctSnapshots => ConnectorChangeWindowNetZeroBasis::EqualEndpoints,
-        };
-        assert_eq!(
-            prepared.window_facts(),
-            Some(&ConnectorChangeWindowFacts::NetZero(basis))
-        );
-    } else {
-        assert!(matches!(
-            prepared.window_facts(),
-            Some(ConnectorChangeWindowFacts::Difference { .. })
-        ));
-    }
-    std::future::poll_fn(|cx| cpu.poll_closed(cx))
-        .await
-        .unwrap();
-    drop(owner);
-    catalog.reads.lock().unwrap().clear();
-    Fixture {
-        provider,
-        catalog,
-        io,
-        cpu,
-        cpu_calls: phase,
-        original: scope,
-        read,
-        prepared,
-        session,
-        physical,
-        setup_io,
-        from: if matches!(metadata_only, Some(EmptyWindow::SameSnapshot)) {
-            snapshots[1]
-        } else {
-            snapshots[0]
-        },
-        to: snapshots[1],
-    }
-}
-/// Write two independent endpoint inventories. The upper snapshot adds a file,
-/// retires a whole file and applies an equality delete to the surviving file.
-async fn write_coverage_history(
-    table: &crate::iceberg::table::Table,
-    from: i64,
-    to: i64,
-) -> crate::iceberg::spec::TableMetadataRef {
-    use crate::iceberg::spec::{
-        DataContentType, DataFileBuilder, DataFileFormat, ManifestListWriter,
-        ManifestWriterBuilder, Struct,
-    };
-
-    let metadata = table.metadata();
-    let io = table.file_io();
-    let from_sequence = metadata.snapshot_by_id(from).unwrap().sequence_number();
-    let to_sequence = metadata.snapshot_by_id(to).unwrap().sequence_number();
-    let file = |name, offsets| {
-        DataFileBuilder::default()
-            .content(DataContentType::Data)
-            .file_path(format!("{}/data/{name}.parquet", metadata.location()))
-            .file_format(DataFileFormat::Parquet)
-            .partition(Struct::empty())
-            .record_count(3)
-            .file_size_in_bytes(128)
-            .split_offsets(Some(offsets))
-            .build()
-            .unwrap()
-    };
-    let removed = file("removed", vec![7, 55]);
-    let surviving = file("surviving", vec![8, 48, 96]);
-    let added = file("added", vec![4, 70]);
-    let delete = DataFileBuilder::default()
-        .content(DataContentType::EqualityDeletes)
-        .file_path(format!(
-            "{}/data/coverage-delete.parquet",
-            metadata.location()
-        ))
-        .file_format(DataFileFormat::Parquet)
-        .partition(Struct::empty())
-        .record_count(1)
-        .file_size_in_bytes(64)
-        .equality_ids(Some(vec![1]))
-        .build()
-        .unwrap();
-    let manifest = |name, id| {
-        ManifestWriterBuilder::new(
-            io.new_output(format!(
-                "{}/metadata/coverage-{name}.avro",
-                metadata.location()
-            ))
-            .unwrap(),
-            Some(id),
-            metadata.current_schema().clone(),
-            metadata.default_partition_spec().as_ref().clone(),
-        )
-    };
-    let mut from_data = manifest("from-data", from).build_v2_data();
-    from_data.add_file(removed.clone(), from_sequence).unwrap();
-    from_data
-        .add_file(surviving.clone(), from_sequence)
-        .unwrap();
-    let mut to_data = manifest("to-data", to).build_v2_data();
-    to_data
-        .add_existing_file(surviving, from, from_sequence, Some(from_sequence))
-        .unwrap();
-    to_data
-        .add_delete_file(removed, from_sequence, Some(from_sequence))
-        .unwrap();
-    to_data.add_file(added, to_sequence).unwrap();
-    let mut to_deletes = manifest("to-deletes", to).build_v2_deletes();
-    to_deletes.add_file(delete, to_sequence).unwrap();
-    let mut value = serde_json::to_value(metadata).unwrap();
-    for (id, parent, sequence, manifests) in [
-        (
-            from,
-            None,
-            from_sequence,
-            vec![from_data.write_manifest_file().await.unwrap()],
-        ),
-        (
-            to,
-            Some(from),
-            to_sequence,
-            vec![
-                to_data.write_manifest_file().await.unwrap(),
-                to_deletes.write_manifest_file().await.unwrap(),
-            ],
-        ),
-    ] {
-        let path = format!("{}/metadata/coverage-list-{id}.avro", metadata.location());
-        let writer = io.new_output(&path).unwrap().writer().await.unwrap();
-        let mut list = ManifestListWriter::v2(writer, id, parent, sequence);
-        list.add_manifests(manifests.into_iter()).unwrap();
-        list.close().await.unwrap();
-        snapshot_mut(&mut value, id)["manifest-list"] = serde_json::json!(path);
-    }
-    snapshot_mut(&mut value, to)["summary"]["operation"] = serde_json::json!("overwrite");
-    Arc::new(serde_json::from_value(value).unwrap())
-}
-
-impl Fixture {
-    fn observe(&self, edit: impl FnOnce(&mut serde_json::Value)) {
-        let mut value = serde_json::to_value(self.physical.table.metadata()).unwrap();
-        edit(&mut value);
-        *self.catalog.replacement.lock().unwrap() =
-            Some(Arc::new(serde_json::from_value(value).unwrap()));
-    }
-    fn table(
-        &self,
-        projection: ConnectorReadSourceProjection,
-    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadTableHandle {
-        self.read
-            .metadata()
-            .project_prepared_source_read(&self.session, &self.prepared, projection)
-            .unwrap()
-    }
-    fn opening(
-        &self,
-        projection: ConnectorReadSourceProjection,
-        cpu: Arc<dyn ProviderMetadataCpuPort>,
-        owner: &mut Option<ConnectorProcessLocalPayload>,
-    ) -> novarocks_connector_api::connector::read_stack::ConnectorReadSplitOpenFuture {
-        let table = self.table(projection);
-        self.read.splits().get_splits(
-            ConnectorReadSplitOpenRequest::new(
-                self.session.clone(),
-                table,
-                Vec::new(),
-                std::collections::BTreeSet::new(),
-                novarocks_connector_api::connector::read_stack::ConnectorReadConstraint::of_summary(
-                    TupleDomain::all(),
-                ),
-            )
-            .with_source_preparation(ConnectorReadSplitPreparation::new(
-                cpu,
-                self.original.clone(),
-            )),
-            owner,
-        )
-    }
-    fn assert_actual_all(&self) {
-        assert_eq!(
-            *self.catalog.reads.lock().unwrap(),
-            vec![SnapshotLoading::All],
-            "one actual catalog callback; not static access reconstruction or a cache hit"
-        );
-    }
-    fn adapter(
-        &self,
-    ) -> novarocks_connector_api::connector::read_stack::adapter::ReadRuntimeAdapter<
-        IcebergTypedBoundary,
-    > {
-        Arc::new(IcebergTypedBoundary::new(
-            self.provider.descriptor.clone(),
-            self.provider.incarnation,
-            CatalogHandle::new(
-                self.provider.descriptor.instance_id.clone(),
-                CatalogVersion::from_bytes([0x65; 32]),
-            ),
-            HiveTransactionHandle::new(true, [0x71; 16]),
-            self.provider.runtime.clone(),
-        ))
-        .read_runtime_adapter()
-    }
-    fn paths(&self, source: &mut dyn ConnectorReadSplitSource) -> Vec<String> {
-        let adapter = self.adapter();
-        let mut paths = Vec::new();
-        loop {
-            let batch = source
-                .next_batch(64, &ConnectorReadDynamicFilterSnapshot::all_complete())
-                .unwrap();
-            let finished = batch.no_more_splits();
-            for split in batch.into_splits() {
-                let crate::typed_read::IcebergReadSplit::Data(data) =
-                    adapter.split(&split).unwrap()
-                else {
-                    panic!("To Table must retain its data split kind");
-                };
-                assert_eq!(data.read_domain().endpoint().snapshot_id(), self.to);
-                paths.push(data.path().to_string());
-            }
-            if finished {
-                break;
-            }
-        }
-        paths.sort_unstable();
-        paths
-    }
-    async fn close_source(
-        &self,
-        mut source: Box<dyn ConnectorReadSplitSource>,
-        mut owner: Option<ConnectorProcessLocalPayload>,
-        cpu: &Arc<dyn ProviderMetadataCpuPort>,
-    ) {
-        source.close().unwrap();
-        drop(source);
-        std::future::poll_fn(|cx| cpu.poll_closed(cx))
-            .await
-            .unwrap();
-        drop(owner.take());
-    }
-    async fn corrupt_from_list(&self) {
-        let path = self
-            .physical
-            .table
-            .metadata()
-            .snapshot_by_id(self.from)
-            .unwrap()
-            .manifest_list();
-        let mut output = self
-            .setup_io
-            .new_output(path)
-            .unwrap()
-            .writer()
-            .await
-            .unwrap();
-        output
-            .write(Bytes::from_static(
-                b"invalid original From manifest list avro",
-            ))
-            .await
-            .unwrap();
-        output.close().await.unwrap();
-    }
-}
-fn snapshot_mut(value: &mut serde_json::Value, id: i64) -> &mut serde_json::Value {
-    value["snapshots"]
-        .as_array_mut()
-        .unwrap()
-        .iter_mut()
-        .find(|snapshot| snapshot["snapshot-id"].as_i64() == Some(id))
-        .unwrap()
-}
+mod current_change_window;
 
 #[test]
 fn change_window_entries_emit_every_expected_range_through_the_natural_final_batch() {
@@ -661,9 +46,9 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
     };
     use novarocks_connector_types::ConnectorReadChangeWindow;
 
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = source_fixture_with_history(&provider, false, None, true).await;
+        let fixture = source_fixture_with_history(&connector, false, None, true).await;
         let explicit = ConnectorReadRelationPreparationRequest::new(
             SchemaTableName::try_new("prepared_execution", "t").unwrap(),
             ConnectorReadRelationPreparationKind::Delta {
@@ -672,7 +57,7 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
         );
         // An explicit read owns its own request. The prepared scope already
         // binds this base table to its immutable occurrence inventory.
-        let explicit_read = prepared_source_fixture_control(&fixture.provider, &context());
+        let explicit_read = prepared_source_fixture_control(&fixture.connector, &context());
         let metadata = explicit_read.metadata();
         let explicit = metadata
             .prepare_relation(&fixture.session, &explicit)
@@ -724,11 +109,10 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
                     }
                 };
                 let data = split.data();
-                assert_eq!(data.read_domain(), domain, "{variant} endpoint domain");
                 (
                     variant,
                     data.path().rsplit('/').next().unwrap().to_owned(),
-                    data.read_domain().endpoint().snapshot_id(),
+                    domain.endpoint().snapshot_id(),
                     data.start(),
                     data.length(),
                 )
@@ -754,7 +138,7 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
                     explicit_read
                         .splits()
                         .get_splits(
-                            ConnectorReadSplitOpenRequest::new(
+                            ConnectorSplitOpenRequest::new(
                                 fixture.session.clone(),
                                 table.clone(),
                                 Vec::new(),
@@ -817,9 +201,9 @@ fn change_window_entries_emit_every_expected_range_through_the_natural_final_bat
 #[test]
 fn actual_metadata_only_delta_is_empty_without_observation_but_to_still_reads() {
     for selection in [EmptyWindow::SameSnapshot, EmptyWindow::DistinctSnapshots] {
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, connector) = connector();
         executor.block_on(async {
-            let fixture = source_fixture_selection(&provider, false, Some(selection)).await;
+            let fixture = source_fixture_selection(&connector, false, Some(selection)).await;
             assert_eq!(
                 fixture.from == fixture.to,
                 matches!(selection, EmptyWindow::SameSnapshot)
@@ -933,15 +317,15 @@ impl novarocks_connector_api::connector::ConnectorOriginalResultScopeCheck
 fn actual_metadata_only_delta_preserves_inactive_original_scope_before_empty_success() {
     use novarocks_failure_types::FailureProjection;
     for selection in [EmptyWindow::SameSnapshot, EmptyWindow::DistinctSnapshots] {
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, connector) = connector();
         executor.block_on(async {
-            let mut fixture = source_fixture_selection(&provider, false, Some(selection)).await;
+            let mut fixture = source_fixture_selection(&connector, false, Some(selection)).await;
             let original = Arc::new(InactiveOpeningScope {
                 deadline: fixture.original.original_deadline(),
                 calls: AtomicUsize::new(0),
             });
             fixture.original = ConnectorOriginalResultScope::from_original(original.clone());
-            // Successful projection still checks the actual Provider context.
+            // Successful projection still checks the actual Connector context.
             // Only the independent original Root scope refuses this opening.
             let _ = fixture.table(ConnectorReadSourceProjection::Delta);
             let before_io = fixture.io.owned_reads.load(Ordering::SeqCst);
@@ -981,9 +365,9 @@ fn actual_metadata_only_delta_preserves_inactive_original_scope_before_empty_suc
 
 #[test]
 fn actual_prepared_to_observes_later_append_but_reads_the_original_to_files() {
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = fixture(&provider).await;
+        let fixture = fixture(&connector).await;
         fixture.observe(|value| {
             let next_id = fixture.to.checked_add(1).unwrap();
             let mut schema = value["schemas"][0].clone();
@@ -1038,9 +422,9 @@ fn actual_prepared_to_observes_later_append_but_reads_the_original_to_files() {
 
 #[test]
 fn actual_snapshot_to_without_from_reads_its_frozen_table_after_later_append() {
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = source_fixture(&provider, true).await;
+        let fixture = source_fixture(&connector, true).await;
         assert!(fixture.prepared.request().from_revision().is_none());
         assert!(matches!(
             fixture.prepared.request().selection(),
@@ -1089,9 +473,9 @@ fn actual_snapshot_to_without_from_reads_its_frozen_table_after_later_append() {
 
 #[test]
 fn actual_prepared_split_rejects_replaced_uuid_from_the_fresh_catalog_callback() {
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = fixture(&provider).await;
+        let fixture = fixture(&connector).await;
         fixture.observe(|value| value["table-uuid"] = serde_json::json!(uuid::Uuid::new_v4()));
         let mut owner = None;
         let error = match fixture
@@ -1119,10 +503,100 @@ fn actual_prepared_split_rejects_replaced_uuid_from_the_fresh_catalog_callback()
 }
 
 #[test]
-fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
-    let (executor, _warehouse, provider) = provider();
+fn delta_opens_twice_after_list_loss_but_full_from_still_needs_it() {
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = fixture(&provider).await;
+        let fixture = fixture(&connector).await;
+        let preparation = fixture.io.reads.events();
+        assert_eq!(preparation.iter().filter(|(k, _)| *k == "list").count(), 2);
+        assert!(preparation.iter().any(|(k, _)| *k == "decoded"));
+        fixture.corrupt_from_list().await;
+        let reads = fixture.io.owned_reads.load(Ordering::SeqCst);
+        for _ in 0..2 {
+            let mut owner = None;
+            let mut source = fixture
+                .io
+                .reads
+                .observe(fixture.opening(
+                    ConnectorReadSourceProjection::Delta,
+                    fixture.cpu.clone(),
+                    &mut owner,
+                ))
+                .await
+                .unwrap();
+            let batch = source
+                .next_batch(2, &ConnectorReadDynamicFilterSnapshot::all_complete())
+                .unwrap();
+            assert!(batch.no_more_splits());
+            assert_eq!(batch.into_splits().len(), 1);
+            fixture.assert_actual_all();
+            fixture.catalog.reads.lock().unwrap().clear();
+            fixture.close_source(source, owner, &fixture.cpu).await;
+            assert_eq!(fixture.io.reads.events(), preparation);
+            assert_eq!(fixture.io.owned_reads.load(Ordering::SeqCst), reads);
+        }
+        let mut owner = None;
+        let Err(error) = fixture
+            .opening(
+                ConnectorReadSourceProjection::From,
+                fixture.cpu.clone(),
+                &mut owner,
+            )
+            .await
+        else {
+            panic!("full From must still discover files");
+        };
+        assert_eq!(error.message(), "original snapshot metadata I/O failed");
+        fixture.assert_actual_all();
+        std::future::poll_fn(|cx| fixture.cpu.poll_closed(cx))
+            .await
+            .unwrap();
+        drop(owner);
+    });
+}
+
+#[test]
+fn missing_from_precedes_drift_in_the_to_descriptor() {
+    let (executor, _warehouse, connector) = connector();
+    executor.block_on(async {
+        let fixture = fixture(&connector).await;
+        fixture.observe(|value| {
+            snapshot_mut(value, fixture.to)["manifest-list"] =
+                serde_json::json!("file:///drift.avro");
+            value["snapshots"]
+                .as_array_mut()
+                .unwrap()
+                .retain(|s| s["snapshot-id"] != fixture.from);
+        });
+        let mut owner = None;
+        let Err(error) = fixture
+            .opening(
+                ConnectorReadSourceProjection::Delta,
+                fixture.cpu.clone(),
+                &mut owner,
+            )
+            .await
+        else {
+            panic!("missing From was accepted");
+        };
+        assert_eq!(error.kind(), ConnectorErrorKind::NotFound);
+        assert_eq!(
+            error.message(),
+            "Iceberg prepared endpoint is no longer visible"
+        );
+        fixture.assert_actual_all();
+        std::future::poll_fn(|cx| fixture.cpu.poll_closed(cx))
+            .await
+            .unwrap();
+        drop(owner);
+    });
+}
+
+#[test]
+fn actual_delta_checks_to_descriptor_without_reading_the_original_from_list() {
+    let (executor, _warehouse, connector) = connector();
+    executor.block_on(async {
+        let fixture = fixture(&connector).await;
         fixture.observe(|value| {
             snapshot_mut(value, fixture.to)["manifest-list"] =
                 serde_json::json!("file:///wrong-To-descriptor.avro")
@@ -1153,8 +627,7 @@ fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
             .unwrap();
         drop(proof_owner);
         fixture.catalog.reads.lock().unwrap().clear();
-        // With the same To proof fault still present, the original From Avro
-        // failure must now win; the second open also observes exactly All once.
+        // From metadata remains visible. The failed object is outside this open.
         fixture.corrupt_from_list().await;
         let mut owner = None;
         let error = match fixture
@@ -1171,8 +644,7 @@ fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
         assert_eq!(error.kind(), ConnectorErrorKind::CorruptData);
         assert_eq!(
             error.message(),
-            "original snapshot metadata I/O failed",
-            "To descriptor failure must not hide the real From Avro failure"
+            "Iceberg prepared endpoint descriptor changed"
         );
         fixture.assert_actual_all();
         std::future::poll_fn(|cx| fixture.cpu.poll_closed(cx))
@@ -1183,9 +655,9 @@ fn actual_from_avro_failure_wins_over_to_fresh_descriptor_drift() {
 }
 #[test]
 fn actual_to_only_ignores_historical_from_proof_and_manifest_list() {
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = fixture(&provider).await;
+        let fixture = fixture(&connector).await;
         fixture.corrupt_from_list().await;
         fixture.observe(|value| {
             snapshot_mut(value, fixture.from)["manifest-list"] =
@@ -1209,13 +681,13 @@ fn actual_to_only_ignores_historical_from_proof_and_manifest_list() {
 struct HeldPhasePort {
     inner: PhasePort,
     released: AtomicBool,
-    original: Mutex<Option<Arc<dyn ProviderMetadataCpuSource>>>,
+    original: Mutex<Option<Arc<dyn ConnectorMetadataCpuSource>>>,
     wake: futures::task::AtomicWaker,
 }
-impl ProviderMetadataCpuPort for HeldPhasePort {
+impl ConnectorMetadataCpuPort for HeldPhasePort {
     fn submit_metadata_in(
         &self,
-        input: &mut Option<ProviderMetadataCpuInput>,
+        input: &mut Option<ConnectorMetadataCpuInput>,
     ) -> Result<(), ConnectorError> {
         if self.inner.calls.load(Ordering::SeqCst) == 0 {
             *self.original.lock().unwrap() = Some(input.as_ref().unwrap().0.clone());
@@ -1239,21 +711,21 @@ impl ProviderMetadataCpuPort for HeldPhasePort {
 }
 #[test]
 fn held_prepared_split_cpu_footer_keeps_original_owner_across_borrowed_waiter_drop() {
-    let (executor, _warehouse, provider) = provider();
+    let (executor, _warehouse, connector) = connector();
     executor.block_on(async {
-        let fixture = fixture(&provider).await;
+        let fixture = fixture(&connector).await;
         let held = Arc::new(HeldPhasePort {
             inner: PhasePort {
                 in_cpu: fixture.io.in_cpu.clone(),
-                descriptor: fixture.provider.descriptor.clone(),
-                incarnation: fixture.provider.incarnation,
+                descriptor: fixture.connector.descriptor.clone(),
+                incarnation: fixture.connector.incarnation,
                 calls: AtomicUsize::new(0),
             },
             released: AtomicBool::new(false),
             original: Mutex::new(None),
             wake: futures::task::AtomicWaker::new(),
         });
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = held.clone();
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = held.clone();
         let mut owner = None;
         let mut opening =
             fixture.opening(ConnectorReadSourceProjection::To, cpu.clone(), &mut owner);
@@ -1261,7 +733,7 @@ fn held_prepared_split_cpu_footer_keeps_original_owner_across_borrowed_waiter_dr
             .as_ref()
             .expect("Source is installed synchronously before driver polling")
             .value::<crate::catalog_control::statistics::scoped_cpu::IcebergMetadataCpuOriginal>(
-                fixture.provider.descriptor.instance_id.as_str(),
+                fixture.connector.descriptor.catalog_name.as_str(),
             )
             .unwrap();
         let weak = Arc::downgrade(original);
@@ -1439,12 +911,12 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
         )
         .unwrap(),
     );
-    let provider = IcebergMetadata::new(
-        ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").unwrap(),
-            instance_id: ConnectorInstanceId::parse("ice").unwrap(),
+    let connector = IcebergMetadata::new(
+        CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").unwrap(),
+            catalog_name: CatalogName::parse("ice").unwrap(),
         },
-        ProviderBindingEpoch::from_bytes([7; 16]),
+        LocalConnectorBindingEpoch::from_bytes([7; 16]),
         runtime,
     );
     executor.block_on(async {
@@ -1452,22 +924,24 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
         let io = Arc::new(IoFixture {
             in_cpu: active.clone(),
             owned_reads: AtomicUsize::new(0),
+        retained: Default::default(),
+        reads: Default::default(),
         });
-        let cpu: Arc<dyn ProviderMetadataCpuPort> = Arc::new(PhasePort {
+        let cpu: Arc<dyn ConnectorMetadataCpuPort> = Arc::new(PhasePort {
             in_cpu: active,
-            descriptor: provider.descriptor.clone(),
-            incarnation: provider.incarnation,
+            descriptor: connector.descriptor.clone(),
+            incarnation: connector.incarnation,
             calls: AtomicUsize::new(0),
         });
         let context = context().with_io_admission(io.clone());
         let original = ConnectorOriginalResultScope::from_original(Arc::new(OriginalScope(
             context.deadline(),
         )));
-        let observed = prepared_source_fixture_metadata(&provider, "db", &context).await;
+        let observed = prepared_source_fixture_metadata(&connector, "db", &context).await;
         let facts = observed
             .source_read_facts()
             .unwrap()
-            .value::<IcebergObservedSourceReadFacts>(provider.descriptor.instance_id.as_str())
+            .value::<IcebergObservedSourceReadFacts>(connector.descriptor.catalog_name.as_str())
             .unwrap();
         assert_eq!(facts.snapshots, SnapshotLoading::All);
         assert_eq!(facts.access.metadata().uuid(), original_uuid);
@@ -1478,7 +952,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
         let object =
             ConnectorTableObjectId::try_new(Bytes::from(original_uuid.to_string())).unwrap();
         let revision = ConnectorExactSemanticRevision::try_from_table_object_and_snapshot(
-            provider.descriptor.provider_id.clone(),
+            connector.descriptor.connector_name.clone(),
             &object,
             Some(22),
         )
@@ -1491,7 +965,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
             22,
             revision,
         );
-        let read = prepared_source_fixture_control(&provider, &context);
+        let read = prepared_source_fixture_control(&connector, &context);
         let mut preparation_owner = None;
         let prepared = read
             .metadata()
@@ -1512,7 +986,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
             .to_metadata()
             .source_read_facts()
             .unwrap()
-            .value::<IcebergObservedSourceReadFacts>(provider.descriptor.instance_id.as_str())
+            .value::<IcebergObservedSourceReadFacts>(connector.descriptor.catalog_name.as_str())
             .unwrap();
         assert!(matches!(
             selected.access.renewal(),
@@ -1558,7 +1032,7 @@ fn vended_prepared_source_fresh_refusal(expire_selected_endpoint: bool) {
         let error = match read
             .splits()
             .get_splits(
-                ConnectorReadSplitOpenRequest::new(
+                ConnectorSplitOpenRequest::new(
                     session(),
                     table,
                     Vec::new(),

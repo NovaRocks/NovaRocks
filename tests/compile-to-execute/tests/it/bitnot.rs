@@ -17,6 +17,7 @@
 //! Actual source journal/effects, original package author, LocalCompiler and
 //! Frame. The shared SQL fixture deliberately disables folding; whole
 //! cases and production FE folding remain separate acceptance obligations.
+use crate::programs::{batch, programs_with_catalogue};
 use arrow::array::{Array, ArrayRef, Int8Array, Int16Array, Int32Array, Int64Array};
 use arrow::datatypes::DataType;
 use novarocks_expression::CompiledExpressionInstance;
@@ -28,8 +29,7 @@ use novarocks_functions::{
     KernelFailure, ScalarInvocationActivation, ScalarInvocationScope, Selection,
 };
 use novarocks_local_program::{ProgramNodeKind, ProgramRootRef, ProgramUnitId};
-use novarocks_sql_testkit::sql_source;
-use novarocks_test_compile_to_execute::programs::{batch, programs_with_catalogue};
+use novarocks_sql_testkit::sql_source_in;
 use std::sync::Arc;
 use std::time::Duration;
 struct Control;
@@ -136,7 +136,8 @@ fn bitwise_not_widens_signed_input_widths_to_bigint_in_the_frame() {
         ),
     ];
     for (input, expected) in cases {
-        let source = sql_source(
+        let source = sql_source_in(
+            crate::fixtures::product_functions(),
             "SELECT bitwise_not(k) AS original_inverted FROM fixture.source",
             input.data_type().clone(),
         );
@@ -244,7 +245,7 @@ fn actual_sql_rejects_retired_largeint_casts_at_the_type_declaration() {
     use arrow::datatypes::Field;
     use novarocks_sql::analyze_error::AnalyzeErrorKind;
     use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
-    use novarocks_sql_testkit::try_sql_source_with_declared_fields;
+    use novarocks_sql_testkit::try_sql_source_with_declared_fields_in;
 
     let columns = [Field::new("k", DataType::Int64, false)];
     for sql in [
@@ -256,7 +257,11 @@ fn actual_sql_rejects_retired_largeint_casts_at_the_type_declaration() {
         "SELECT bitwise_not(CAST(k AS LARGEINT)) FROM fixture.source",
     ] {
         let Err(SqlCompileProgressError::Compile(SqlCompileError::Analyze(error))) =
-            try_sql_source_with_declared_fields(sql, &columns)
+            try_sql_source_with_declared_fields_in(
+                crate::fixtures::product_functions(),
+                sql,
+                &columns,
+            )
         else {
             panic!("Expected a SQL analysis error for {sql}");
         };
@@ -269,7 +274,8 @@ fn actual_sql_rejects_retired_largeint_casts_at_the_type_declaration() {
 }
 #[test]
 fn named_bitwise_not_actual_sql_nullable_values_preserve_nulls_and_sparse_results() {
-    let source = sql_source(
+    let source = sql_source_in(
+        crate::fixtures::product_functions(),
         "SELECT bitwise_not(i) AS original_inverted FROM (VALUES (CAST(1 AS BIGINT)),(CAST(NULL AS BIGINT)),(CAST(-2 AS BIGINT))) AS source(i)",
         DataType::Int64,
     );
@@ -333,7 +339,7 @@ fn named_bitwise_not_actual_sql_nullable_values_preserve_nulls_and_sparse_result
     );
 }
 fn constant_outputs(sql: &str) -> Vec<ArrayRef> {
-    let source = sql_source(sql, DataType::Int64);
+    let source = sql_source_in(crate::fixtures::product_functions(), sql, DataType::Int64);
     let plans = programs(&source);
     let mut actual = Vec::new();
     for program in plans.values() {
@@ -427,7 +433,11 @@ fn typed_largeint_conversion_retains_exact_signed_text_and_null_results() {
     let target = largeint_type();
     for (input, overload, expected) in cases {
         let source = FunctionValueType::new(input.data_type().clone(), true);
-        let program = direct_program(source.clone(), target.clone());
+        let program = direct_program(
+            novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue(),
+            source.clone(),
+            target.clone(),
+        );
         let root = program.unit.root(program.root).unwrap();
         let call = program
             .unit

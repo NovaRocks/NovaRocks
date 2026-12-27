@@ -15,10 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use crate::{
-    ConnectorError, ConnectorErrorKind, ConnectorViewColumn, ConnectorViewDefinition,
-    ConnectorViewIdentity,
-};
+use crate::{ConnectorError, ConnectorErrorKind, ConnectorViewDefinition, ConnectorViewIdentity};
 use std::sync::Arc;
 
 /// First registered relation in the namespace's physical table and view lists.
@@ -49,6 +46,16 @@ pub struct ConnectorViewCapabilities {
     pub storage_table: bool,
 }
 
+/// Actual connector location. Paths can contain credentials or signed queries.
+#[derive(Clone, Eq, PartialEq)]
+pub struct ConnectorStorageLocation(pub Arc<str>);
+
+impl std::fmt::Debug for ConnectorStorageLocation {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("ConnectorStorageLocation(<redacted>)")
+    }
+}
+
 /// A load can identify a view even if its SQL definition cannot be consumed
 /// locally. In particular, a foreign dialect never prevents metadata DDL.
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -57,6 +64,10 @@ pub struct ConnectorCurrentView {
     pub version: ConnectorIcebergViewVersion,
     pub version_timestamp_ms: Option<i64>,
     pub kind: ConnectorObjectKind,
+    /// None when the response could only be identified.
+    pub metadata_location: Option<ConnectorStorageLocation>,
+    /// Connector provenance used only to reconcile the original CREATE.
+    pub creation_operation: Option<crate::ConnectorMutationOperationId>,
     pub storage_catalog_present: bool,
     pub metadata: Result<ConnectorViewMetadataValue, ConnectorError>,
 }
@@ -69,7 +80,7 @@ pub struct ConnectorMvInventoryTablePage {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum ConnectorMvStorageReferenceSearch {
     Referenced {
-        /// Exact provider components, including namespaces SQL cannot address.
+        /// Exact connector components, including namespaces SQL cannot address.
         namespace: Arc<[Arc<str>]>,
         view: Arc<str>,
         version: ConnectorIcebergViewVersion,
@@ -105,6 +116,13 @@ pub enum ConnectorObjectKind {
     },
 }
 
+/// A stored view carries the literal owner name, never cached group membership.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum ViewExecutionMode {
+    Definer { owner: Arc<str> },
+    Invoker,
+}
+
 /// The original Iceberg view object and numeric version. Its declaration
 /// version token is retained separately because Iceberg can reuse a version ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -116,9 +134,10 @@ pub struct ConnectorIcebergViewVersion {
 #[derive(Clone, Debug, Eq, PartialEq)]
 // Design: ADR-0218 (docs/adr/ADR-0218-sql-output-declarations-and-stored-view-analysis.md)
 pub struct ConnectorViewMetadataValue {
+    pub execution_mode: ViewExecutionMode,
     pub identity: ConnectorViewIdentity,
     pub definition: ConnectorViewDefinition,
-    /// Immutable provider identity for the same observed definition/schema.
+    /// Immutable connector identity for the same observed definition/schema.
     pub version: Arc<str>,
     pub iceberg_version: Option<ConnectorIcebergViewVersion>,
     pub comment: Option<Arc<str>>,
@@ -127,13 +146,13 @@ pub struct ConnectorViewMetadataValue {
 
 impl ConnectorViewMetadataValue {
     pub fn try_new(
+        execution_mode: ViewExecutionMode,
         identity: ConnectorViewIdentity,
         definition: ConnectorViewDefinition,
         version: Arc<str>,
         iceberg_version: Option<ConnectorIcebergViewVersion>,
         comment: Option<Arc<str>>,
         mut properties: Vec<(Arc<str>, Arc<str>)>,
-        max_total_payload_bytes: usize,
     ) -> Result<Self, ConnectorError> {
         definition
             .validate_output_declaration()
@@ -161,44 +180,8 @@ impl ConnectorViewMetadataValue {
                 "connector view metadata contains duplicate property keys",
             ));
         }
-        let bytes = [
-            identity.namespace.len(),
-            identity.view.len(),
-            version.len(),
-            iceberg_version.as_ref().map_or(0, std::mem::size_of_val),
-            definition.raw_sql.len(),
-            definition
-                .default_catalog
-                .as_ref()
-                .map_or(0, |value| value.len()),
-            definition.default_namespace.len(),
-            definition
-                .columns
-                .len()
-                .saturating_mul(std::mem::size_of::<ConnectorViewColumn>()),
-            definition.columns.iter().fold(0usize, |bytes, column| {
-                bytes.saturating_add(column.name.len())
-            }),
-            comment.as_ref().map_or(0, |value| value.len()),
-            properties.iter().fold(0usize, |bytes, (key, value)| {
-                bytes.saturating_add(key.len()).saturating_add(value.len())
-            }),
-        ]
-        .into_iter()
-        .fold(0usize, usize::saturating_add);
-        let bytes = definition.columns.iter().try_fold(bytes, |bytes, column| {
-            novarocks_scalar_types::owned_resources::type_representation::function_value_type_retained_bytes(
-                &column.value_type,
-            ).and_then(|value| bytes.checked_add(value))
-        }).ok_or_else(|| ConnectorError::new(ConnectorErrorKind::ResourceExhausted,
-            "connector view type representation byte count overflow"))?;
-        if bytes > max_total_payload_bytes {
-            return Err(ConnectorError::new(
-                ConnectorErrorKind::ResourceExhausted,
-                "connector view metadata exceeds request total payload budget",
-            ));
-        }
         Ok(Self {
+            execution_mode,
             identity,
             definition,
             version,

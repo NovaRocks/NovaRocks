@@ -115,21 +115,6 @@ id
 id
 0
 
--- query 30
--- types	bigint
-id
-99
-
--- query 32
--- types	bigint	boolean
-id	included
-99	false
-
--- query 34
--- types	bigint
-id
-0
-
 -- query 35
 -- types	bigint	bigint
 id	n
@@ -143,3 +128,111 @@ id
 -- types	bigint	boolean
 id	included
 99	NULL
+
+-- query 48
+-- types	integer	varchar
+id	result
+1	T
+2	NULL
+3	A,T
+
+-- query 49
+-- types	integer	varchar
+id	result
+6	T
+7	NULL
+8	A,F
+
+-- query 59
+-- types	integer	varchar
+id	result
+1	NULL
+
+-- query 60
+-- types	integer	varchar
+id	result
+1	keep
+
+-- query 61
+-- types	integer	varchar
+id	result
+3	second
+
+-- query 62
+-- types	integer	varchar
+id	result
+4	T
+5	F
+
+-- query 63
+-- types	integer	varchar(4)
+id	result
+6	T
+8	skip
+9	F
+
+-- query 64
+-- types	integer	varchar(4)
+id	result
+1	skip
+2	NULL
+6	T
+9	F
+
+-- query 65
+-- types	integer	varchar(1)
+id	result
+2	F
+
+-- query 66
+-- types	integer	varchar(1)
+id	result
+1	T
+
+-- query 67
+-- types	integer	integer
+id	result
+4	NULL
+6	NULL
+7	NULL
+
+-- query 75
+-- types	integer	varchar
+id	result
+6	1
+7	2
+8	2
+
+-- query 76
+-- types	integer	varchar
+id	result
+6	1
+7	T
+8	F
+
+-- query 77
+-- types	integer	varchar
+id	result
+6	1
+7	1
+8	2
+
+-- query 78
+-- types	integer	boolean
+id	result
+6	true
+
+-- query 79
+-- types	integer	boolean
+id	result
+6	true
+
+-- query 84
+-- types	integer	varchar
+id	result
+6	T
+
+-- query 85
+-- types	integer	varchar
+id	result
+4096	tail

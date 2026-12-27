@@ -198,6 +198,7 @@ impl AggregatePhase {
                         MvPhase::new(
                             execution.root.clone(),
                             initial,
+                            std::sync::Arc::clone(port.input.execution.workers()),
                             port.input.services.launcher.clone(),
                             assembly,
                             #[cfg(novarocks_dev_controls)]
@@ -224,31 +225,9 @@ impl AggregatePhase {
                         Poll::Pending => return Poll::Pending,
                         Poll::Ready(result) => result?,
                     }
-                    let counts = distributed_phase.delete_verification();
-                    #[cfg(novarocks_dev_controls)]
-                    let counts = if self.plan.write == AggregateStateWrite::Incremental
-                        && distributed_phase.verified_coverage()
-                        && counts.is_some()
-                        && let Some(controls) = &port.input.services.controls
-                        && let Some(target) = source.refresh_identity()?.map(|(target, _)| target)
-                        && controls
-                            .omit_aggregate_state_summary(
-                                target
-                                    .catalog()
-                                    .ok_or_else(|| service("Aggregate MV has no catalog"))?,
-                                target.namespace(),
-                                target.name(),
-                            )
-                            .map_err(service)?
-                    {
-                        None
-                    } else {
-                        counts
-                    };
                     verify_state_computation(
                         self.plan.write,
-                        distributed_phase.verified_coverage(),
-                        counts,
+                        distributed_phase.delete_verification(),
                     )?;
                     self.phase = Phase::Freeze;
                 }
@@ -383,14 +362,8 @@ pub(super) fn verify_aggregate_withdrawals(
 
 fn verify_state_computation(
     write: AggregateStateWrite,
-    covered: bool,
     counts: Option<novarocks_result_types::DeleteVerificationCounts>,
 ) -> Result<(), QueryServiceError> {
-    if !covered {
-        return Err(service(
-            "MV state computation has incomplete split coverage",
-        ));
-    }
     if write == AggregateStateWrite::Incremental {
         verify_aggregate_withdrawals("the state table", counts)?;
     }
@@ -399,3 +372,35 @@ fn verify_state_computation(
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+pub(super) fn published_state_for_test(
+    applied: bool,
+) -> Option<StatementExternalEffectDisposition> {
+    published_state_step(applied).effect()
+}
+
+#[cfg(test)]
+fn published_state_step(applied: bool) -> AggregatePhase {
+    use super::publication_migration_tests::{
+        publication_after_actual_call, published_outcome, skipped_publication_outcome,
+    };
+    let outcome = if applied {
+        published_outcome(0)
+    } else {
+        skipped_publication_outcome()
+    };
+    let (fixture, publication) = publication_after_actual_call(outcome, 1, 0, Vec::new());
+    let write = AggregateStateWrite::Incremental;
+    let snapshot =
+        state_publication_snapshot(write, Some(7), publication.committed_effect()).unwrap();
+    assert_eq!(snapshot, applied.then_some(42));
+    let mut state = AggregatePhase::new(AggregatePhasePlan {
+        prior_state_snapshot: Some(7),
+        write,
+    });
+    state.publication = Some(publication);
+    state.phase = Phase::PrepareResult(snapshot);
+    assert_eq!(fixture.recorded.lock().unwrap().finish, 1);
+    state
+}

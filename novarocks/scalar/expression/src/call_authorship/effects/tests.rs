@@ -16,6 +16,7 @@
 // under the License.
 
 use super::*;
+use crate::test_catalogue::{Value, installed};
 use crate::{
     EvaluationEnvironment, author_call_controls,
     testkit::{
@@ -25,14 +26,13 @@ use crate::{
 };
 use arrow::datatypes::DataType;
 use novarocks_constant_types::{ConstantPools, ConstantValue};
-use novarocks_expression_types::{BoundExprSetBuilder, RootScope, UnitLimits};
+use novarocks_expression_types::{BoundExprSetBuilder, RootScope};
 use novarocks_functions::FunctionArgument;
 use novarocks_scalar_types::{DecimalOverflowPolicy, EvaluationDemand, FunctionValueType};
 
 #[test]
 fn missing_or_foreign_guarded_child_summary_is_refused() {
-    let functions =
-        novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue();
+    let functions = installed(&[&Value]);
     let policy = constant_policy();
     let parameters = novarocks_scalar_types::SemanticParameters::default();
     let ty = FunctionValueType::new(DataType::Boolean, false);
@@ -47,9 +47,7 @@ fn missing_or_foreign_guarded_child_summary_is_refused() {
     )
     .unwrap();
     let reference = register_constant(&mut constants, &value);
-    let mut draft = BoundExprSetBuilder::new(UnitLimits {
-        expression_semantic_depth: 64,
-    });
+    let mut draft = BoundExprSetBuilder::new();
     let leaf = draft
         .add(None, ty.clone(), ExprKind::Constant(reference))
         .unwrap();
@@ -117,7 +115,6 @@ fn missing_or_foreign_guarded_child_summary_is_refused() {
             root,
             &requests,
             summaries,
-            &LexicalReferences::default(),
             &mut CompileCheckpoints::try_new(&HarnessControl, CompilePhase::Validate).unwrap(),
             &mut BTreeMap::new(),
         )

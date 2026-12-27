@@ -36,19 +36,7 @@ impl<'emission> NodeScalarOrder<'emission> {
             value: None,
         }
     }
-    fn definition_count(&self) -> usize {
-        if let Some(value) = self.value.as_deref() {
-            return value.definitions;
-        }
-        match self
-            .slot
-            .as_ref()
-            .expect("the actual order slot remains borrowed")
-        {
-            std::collections::btree_map::Entry::Occupied(entry) => entry.get().definitions,
-            std::collections::btree_map::Entry::Vacant(_) => 0,
-        }
-    }
+
     fn get_mut(&mut self) -> &mut NullableConstructionOrder {
         if self.value.is_none() {
             let slot = self
@@ -137,12 +125,7 @@ impl ScalarStorage<'_> {
             Self::Standalone(storage) => Ok(storage.draft),
         }
     }
-    fn fragment_definition_count(&self) -> Option<usize> {
-        match self {
-            Self::Node(storage) => Some(storage.order.definition_count()),
-            Self::Standalone(_) => None,
-        }
-    }
+
     fn reserve_definition_event(&mut self) -> Result<(), ContractLoweringError> {
         match self {
             Self::Node(storage) => storage.order.get_mut().events.try_reserve(1),
@@ -150,11 +133,7 @@ impl ScalarStorage<'_> {
         }
         .map_err(|_| CompileControlError::ResourceExhausted.into())
     }
-    fn charge_definition(&mut self) {
-        if let Self::Node(storage) = self {
-            storage.order.get_mut().definitions += 1;
-        }
-    }
+
     fn record_definition(&mut self, definition: ExprId) {
         match self {
             Self::Node(storage) => {
@@ -167,27 +146,6 @@ impl ScalarStorage<'_> {
             Self::Standalone(storage) => storage.events.push(definition),
         }
     }
-}
-
-struct LoweredControlExpansion {
-    positive: ExprId,
-    conjunction: ExprId,
-    branches: [ExprId; 2],
-}
-
-fn expanded_conjunction(expression: &TypedExpr, includes_not: bool) -> Option<[&TypedExpr; 2]> {
-    let ExprKind::BooleanConnective {
-        left, op, right, ..
-    } = &expression.kind
-    else {
-        return None;
-    };
-    let expected = if includes_not {
-        crate::common::BooleanOp::ExpandedNegatedConjunction
-    } else {
-        crate::common::BooleanOp::ExpandedConjunction
-    };
-    (*op == expected).then_some([left, right])
 }
 
 pub(super) struct ScalarEmission<'emission, 'control> {
@@ -252,76 +210,21 @@ impl ScalarEmission<'_, '_> {
         result
     }
 
-    fn lower_control_expansion(
-        &mut self,
-        expression: &TypedExpr,
-        includes_not: bool,
-        visible: &BTreeMap<ColumnId, ValueId>,
-    ) -> Result<Option<LoweredControlExpansion>, ContractLoweringError> {
-        if let Some(operands) = expanded_conjunction(expression, includes_not) {
-            let (conjunction, branches) = self.lower_expanded_conjunction(operands, visible)?;
-            return Ok(Some(LoweredControlExpansion {
-                positive: conjunction,
-                conjunction,
-                branches,
-            }));
-        }
-        if let ExprKind::Let {
-            binding,
-            initializer,
-            body,
-        } = &expression.kind
-            && let Some(operands) = expanded_conjunction(body, includes_not)
-        {
-            let (positive, (conjunction, branches)) =
-                self.lower_let(*binding, initializer, visible, |emission| {
-                    let (conjunction, branches) =
-                        emission.lower_expanded_conjunction(operands, visible)?;
-                    Ok((conjunction, (conjunction, branches)))
-                })?;
-            return Ok(Some(LoweredControlExpansion {
-                positive,
-                conjunction,
-                branches,
-            }));
-        }
-        Ok(None)
-    }
-
-    fn lower_expanded_conjunction(
-        &mut self,
-        [left, right]: [&TypedExpr; 2],
-        visible: &BTreeMap<ColumnId, ValueId>,
-    ) -> Result<(ExprId, [ExprId; 2]), ContractLoweringError> {
-        let left = self.lower_expression(left, visible)?;
-        let right = self.lower_expression(right, visible)?;
-        let branches = [left, right];
-        let nullable = self.expression_value_type(left)?.nullable()
-            || self.expression_value_type(right)?.nullable();
-        let conjunction = self.add_scoped_expression(
-            ValueType::new(DataType::Boolean, nullable),
-            ContractExprKind::Conjunction {
-                args: Box::new(branches),
-            },
-        )?;
-        Ok((conjunction, branches))
-    }
-
-    fn lower_let<T>(
+    fn lower_let(
         &mut self,
         binding: crate::analysis::LocalBindingId,
         initializer: &TypedExpr,
+        body: &TypedExpr,
         visible: &BTreeMap<ColumnId, ValueId>,
-        lower_body: impl FnOnce(&mut Self) -> Result<(ExprId, T), ContractLoweringError>,
-    ) -> Result<(ExprId, T), ContractLoweringError> {
+    ) -> Result<ExprId, ContractLoweringError> {
         let initializer = self.lower_expression(initializer, visible)?;
         let initializer_type = self.expression_value_type(initializer)?;
         let definition = self.reserve_definition_identity()?;
         self.local_scope
             .push((binding, definition, initializer_type));
-        let body = lower_body(self);
+        let body = self.lower_expression(body, visible);
         self.local_scope.pop();
-        let (body, ancillary) = body?;
+        let body = body?;
         let body_type = self.expression_value_type(body)?;
         let scope = self.lambda_scope.last().map(|scope| scope.lambda);
         self.storage.unit_mut()?.insert(
@@ -334,23 +237,7 @@ impl ScalarEmission<'_, '_> {
             },
         )?;
         self.record_definition_event(definition)?;
-        Ok((definition, ancillary))
-    }
-
-    fn record_control_expansion(
-        &mut self,
-        root: ExprId,
-        expansion: LoweredControlExpansion,
-    ) -> Result<(), ContractLoweringError> {
-        self.work.flush()?;
-        self.storage.unit_mut()?.record_control_expansion(
-            root,
-            expansion.positive,
-            expansion.conjunction,
-            expansion.branches,
-        )?;
-        self.work.step()?;
-        Ok(())
+        Ok(definition)
     }
 
     #[recursive::recursive]
@@ -363,14 +250,8 @@ impl ScalarEmission<'_, '_> {
         if let ExprKind::Literal(literal) = &expression.kind {
             return self.lower_literal_expression(literal, expression);
         }
-        if let Some(expansion) = self.lower_control_expansion(expression, false, visible)? {
-            let result = expansion.positive;
-            self.record_control_expansion(result, expansion)?;
-            return Ok(result);
-        }
         let mut ty = expression_type(expression);
         let mut captured_call = None;
-        let mut control_expansion = None;
         let kind = match &expression.kind {
             ExprKind::ColumnRef { column_id, .. } => {
                 // A reference is the value, so it is typed by the value's own
@@ -387,15 +268,20 @@ impl ScalarEmission<'_, '_> {
             }
             ExprKind::Literal(_) => unreachable!("literal expressions return before dispatch"),
             ExprKind::Constant(value) => return self.lower_constant_expression(value, ty),
-            ExprKind::BooleanConnective {
-                op: op @ (crate::common::BooleanOp::And | crate::common::BooleanOp::Or),
-                ..
-            } => {
+            // Static arguments still need a physical definition. Only after
+            // logical capture can we allocate this unread Boolean slot. Its
+            // original channel remains ValueWithoutConstant.
+            ExprKind::StaticMark => {
+                return self.author_literal_expression(&LiteralValue::Bool(false), ty);
+            }
+            ExprKind::BooleanConnective { op, .. } => {
                 let args = self.lower_boolean_connective(expression, *op, visible)?;
-                if matches!(op, crate::common::BooleanOp::And) {
-                    ContractExprKind::Conjunction { args }
-                } else {
-                    ContractExprKind::Disjunction { args }
+                match op {
+                    crate::common::BooleanOp::Or => ContractExprKind::Disjunction { args },
+                    crate::common::BooleanOp::And
+                    | crate::common::BooleanOp::ExpandedConjunction => {
+                        ContractExprKind::Conjunction { args }
+                    }
                 }
             }
             ExprKind::Cast {
@@ -519,25 +405,9 @@ impl ScalarEmission<'_, '_> {
                     .map_err(|_| CompileControlError::ResourceExhausted)?;
                 self.work.step()?;
                 self.work.flush()?;
-                let mut channels = if grouped {
-                    reserve_ordered_channels(self.work, args.len())?
-                } else {
-                    self.reserve_call_channels(args.len())?
-                };
+                let mut channels = self.reserve_call_channels(args.len())?;
                 for (ordinal, argument) in args.iter().enumerate() {
-                    let outer_not = ordinal == 0
-                        && crate::common::negation::is_boolean_not(&binding.function_id);
-                    let expansion = if outer_not {
-                        self.lower_control_expansion(argument, true, visible)?
-                    } else {
-                        None
-                    };
-                    let lowered = if let Some(expansion) = expansion {
-                        let channel =
-                            self.original_emission_channel(expansion.positive, ordinal, &captured)?;
-                        control_expansion = Some(expansion);
-                        channel
-                    } else if grouped && ordinal > 0 {
+                    let lowered = if grouped && ordinal > 0 {
                         let [
                             _,
                             novarocks_functions::FunctionArgument::CandidateGroup {
@@ -636,14 +506,7 @@ impl ScalarEmission<'_, '_> {
                 binding,
                 initializer,
                 body,
-            } => {
-                let (definition, ()) =
-                    self.lower_let(*binding, initializer, visible, |emission| {
-                        let body = emission.lower_expression(body, visible)?;
-                        Ok((body, ()))
-                    })?;
-                return Ok(definition);
-            }
+            } => return self.lower_let(*binding, initializer, body, visible),
             ExprKind::LocalValue(binding) => {
                 let (_, definition, initializer_type) = self
                     .local_scope
@@ -663,7 +526,7 @@ impl ScalarEmission<'_, '_> {
                 // parameter reference inside names it.
                 let lambda = self.reserve_definition()?;
                 // A parameter's type is the plan's, the same way every other
-                // type it states is: a provider's decoration on a nested
+                // type it states is: a connector's decoration on a nested
                 // field would make the declaration and the references to it
                 // read as two different types.
                 let parameter_types = params
@@ -758,9 +621,6 @@ impl ScalarEmission<'_, '_> {
             }
         }
         let emitted = self.add_scoped_expression(ty, kind)?;
-        if let Some(expansion) = control_expansion {
-            self.record_control_expansion(emitted, expansion)?;
-        }
         if let Some((captured, channels, canonical)) = captured_call {
             self.record_expression_source(
                 emitted,
@@ -1046,33 +906,20 @@ impl ScalarEmission<'_, '_> {
     }
 
     pub(super) fn reserve_definition(&mut self) -> Result<ExprId, ContractLoweringError> {
-        self.check_fragment_definition_limit()?;
         self.work.flush()?;
         self.storage.reserve_definition_event()?;
         self.work.flush()?;
         let id = self.storage.unit_mut()?.reserve()?;
-        self.storage.charge_definition();
+
         self.storage.record_definition(id);
         self.work.step()?;
         Ok(id)
     }
 
-    fn check_fragment_definition_limit(&self) -> Result<(), ContractLoweringError> {
-        let count = self.storage.fragment_definition_count();
-        if count == Some(novarocks_physical_plan::PlanLimits::FROZEN.fragment_expressions) {
-            return Err(novarocks_expression_types::UnitError::Resource(
-                "fragment expression definition limit exceeded",
-            )
-            .into());
-        }
-        Ok(())
-    }
-
     fn reserve_definition_identity(&mut self) -> Result<ExprId, ContractLoweringError> {
-        self.check_fragment_definition_limit()?;
         self.work.flush()?;
         let id = self.storage.unit_mut()?.reserve()?;
-        self.storage.charge_definition();
+
         self.work.step()?;
         Ok(id)
     }
@@ -1607,16 +1454,6 @@ pub(super) fn original_emission_channel(
 }
 
 pub(super) fn reserve_call_channels(
-    work: &mut CompileCheckpoints<'_>,
-    count: usize,
-) -> Result<Vec<LoweredOperationalChannel>, ContractLoweringError> {
-    if count > novarocks_functions::MAX_CALL_EFFECT_ARGUMENTS {
-        return Err(CompileControlError::ResourceExhausted.into());
-    }
-    reserve_ordered_channels(work, count)
-}
-
-fn reserve_ordered_channels(
     work: &mut CompileCheckpoints<'_>,
     count: usize,
 ) -> Result<Vec<LoweredOperationalChannel>, ContractLoweringError> {

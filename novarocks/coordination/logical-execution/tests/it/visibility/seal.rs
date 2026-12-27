@@ -24,7 +24,7 @@ use novarocks_execution_types::{
     CancelReason, SafeDetail, TaskFailure, TerminationDetail, failure::FailureProjection,
 };
 
-fn running_end() -> (Fixture, AttemptRequestToken) {
+fn running_end() -> Fixture {
     let mut f = Fixture::new(LogicalOutputMode::ResultStream);
     f.begin();
     let status = TaskStatus::try_new(
@@ -51,16 +51,16 @@ fn running_end() -> (Fixture, AttemptRequestToken) {
     let effect = f.take(|b| {
         matches!(
             b, LogicalEffectBody::AttemptPort(p)
-                if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
+                if matches!(p.body, LogicalToAttemptBody::SealRequest)
         )
     });
     let LogicalEffectBody::AttemptPort(p) = effect.body else {
         unreachable!()
     };
-    let LogicalToAttemptBody::SealRequest { token } = p.body else {
+    let LogicalToAttemptBody::SealRequest = p.body else {
         unreachable!()
     };
-    (f, token)
+    f
 }
 fn no_success(f: &Fixture) {
     assert!(!matches!(
@@ -87,7 +87,7 @@ fn original_ap_seal_refusal() -> ExecutionFailure {
 
 #[test]
 fn finished_backend_completed_and_local_end_cannot_replace_original_success_seal() {
-    let (mut f, token) = running_end();
+    let mut f = running_end();
     f.finished_root();
     let run = f.run.take().unwrap();
     f.ack(
@@ -104,7 +104,6 @@ fn finished_backend_completed_and_local_end_cannot_replace_original_success_seal
     assert!(!f.core.facts().protocol_join_ready());
     let original = original_ap_seal_refusal();
     f.port(AttemptToLogicalBody::SealResult {
-        token,
         result: Err(original.clone()),
     });
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
@@ -119,7 +118,7 @@ fn finished_backend_completed_and_local_end_cannot_replace_original_success_seal
 #[test]
 fn cancelled_root_and_derived_failure_latch_wait_the_original_seal_refusal() {
     for cancelled in [true, false] {
-        let (mut f, token) = running_end();
+        let mut f = running_end();
         if cancelled {
             for (version, state) in [(4, TaskState::Canceling), (5, TaskState::Canceled)] {
                 let status = TaskStatus::try_new(
@@ -160,7 +159,6 @@ fn cancelled_root_and_derived_failure_latch_wait_the_original_seal_refusal() {
         no_success(&f);
         let original = original_ap_seal_refusal();
         f.port(AttemptToLogicalBody::SealResult {
-            token,
             result: Err(original.clone()),
         });
         assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
@@ -169,7 +167,7 @@ fn cancelled_root_and_derived_failure_latch_wait_the_original_seal_refusal() {
         assert!(
             !f.effects.iter().any(|e| matches!(
                 &e.body, LogicalEffectBody::AttemptPort(p)
-                    if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
+                    if matches!(p.body, LogicalToAttemptBody::SealRequest)
             )),
             "a refused original seal never silently retries"
         );
@@ -178,7 +176,7 @@ fn cancelled_root_and_derived_failure_latch_wait_the_original_seal_refusal() {
 
 #[test]
 fn authoritative_attempt_failure_latched_before_seal_refusal_keeps_original_task_cause() {
-    let (mut f, token) = running_end();
+    let mut f = running_end();
     let producer = TaskIdentity::new(
         activation(1).execution(),
         novarocks_execution_types::StageId::new(2).unwrap(),
@@ -208,7 +206,6 @@ fn authoritative_attempt_failure_latched_before_seal_refusal_keeps_original_task
         },
     )));
     f.port(AttemptToLogicalBody::SealResult {
-        token,
         result: Err(original_ap_seal_refusal()),
     });
     assert_eq!(f.core.facts().conclusion(), Some(LogicalConclusion::Failed));
@@ -271,7 +268,7 @@ fn foreign_root_observation_cannot_advance_the_registered_root_or_request_succes
     )));
     assert!(!f.effects.iter().any(|e| matches!(
         &e.body, LogicalEffectBody::AttemptPort(p)
-            if matches!(p.body, LogicalToAttemptBody::SealRequest { .. })
+            if matches!(p.body, LogicalToAttemptBody::SealRequest)
     )));
     no_success(&f);
 }

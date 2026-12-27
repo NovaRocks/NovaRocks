@@ -19,11 +19,11 @@
 
 use std::collections::BTreeMap;
 
-use super::{FragmentCutDerivation, SemanticTraceWorkBudget, ValidationContext, ValidationError};
+use super::{ValidationContext, ValidationError};
 use crate::{
     DeliveryRequirement, Distribution, EdgeKind, EdgePartitioning, ExchangePayloadContract,
-    Fragment, FragmentCuts, FragmentId, FragmentOutputPort, FragmentSink, LimitPhase,
-    LimitSequenceId, NodeKind, OutputRole, PhysicalNode, PhysicalPlan, RowMultiplicity,
+    Fragment, FragmentCuts, FragmentOutputPort, FragmentSink, LimitPhase, NodeKind, PhysicalNode,
+    RowMultiplicity,
 };
 
 fn is_limit_gather(
@@ -40,104 +40,6 @@ fn is_limit_gather(
         && partitioning.source_multiplicity == RowMultiplicity::SingleCopy
         && partitioning.destination_multiplicity == RowMultiplicity::SingleCopy
         && partitioning.routing_only.is_empty()
-}
-
-type Endpoint<'a> = (FragmentId, &'a PhysicalNode, Option<u64>);
-
-#[derive(Default)]
-struct Pair<'a> {
-    partial: Option<Endpoint<'a>>,
-    final_node: Option<Endpoint<'a>>,
-}
-
-pub(super) fn validate_limit_pairs(
-    plan: &PhysicalPlan,
-    cuts: &FragmentCutDerivation,
-    errors: &mut ValidationContext,
-) {
-    let mut pairs = BTreeMap::<LimitSequenceId, Pair<'_>>::new();
-    let mut work = SemanticTraceWorkBudget::new(errors.limits());
-    for fragment in plan.fragments().values() {
-        for node in fragment.nodes().values() {
-            let NodeKind::Limit {
-                limit,
-                offset,
-                phase,
-            } = node.kind
-            else {
-                continue;
-            };
-            let sequence = match phase {
-                LimitPhase::Single => continue,
-                LimitPhase::Partial { sequence } | LimitPhase::Final { sequence } => sequence,
-            };
-            if !work.charge(1) {
-                errors.push(ValidationError::resource_limit(
-                    "limit_sequences",
-                    "limit pairing exceeds the plan semantic validation budget",
-                ));
-                return;
-            }
-            let pair = pairs.entry(sequence).or_default();
-            let (slot, bound) = match phase {
-                LimitPhase::Partial { .. } => (&mut pair.partial, limit),
-                LimitPhase::Final { .. } => (
-                    &mut pair.final_node,
-                    limit.and_then(|k| k.checked_add(offset)),
-                ),
-                LimitPhase::Single => unreachable!("single limit has no sequence"),
-            };
-            if slot.replace((fragment.id(), node, bound)).is_some() {
-                errors.push(ValidationError::new(
-                    format!("limit_sequences[{}]", sequence.get()),
-                    "limit sequence has a repeated phase",
-                ));
-                if errors.is_saturated() {
-                    return;
-                }
-            }
-        }
-    }
-    for (sequence, pair) in pairs {
-        let path = format!("limit_sequences[{}]", sequence.get());
-        let (Some((producer, partial, bound)), Some((consumer, final_node, final_bound))) =
-            (pair.partial, pair.final_node)
-        else {
-            errors.push(ValidationError::new(
-                path,
-                "limit sequence must have one partial and one final",
-            ));
-            if errors.is_saturated() {
-                return;
-            }
-            continue;
-        };
-        let directly_paired = cuts.outbound.get(&producer).is_some_and(|outbound| {
-            let [edge_id] = outbound.as_slice() else {
-                return false;
-            };
-            let edge = &plan.edges()[edge_id];
-            edge.role == OutputRole::Relational
-                && is_limit_gather(
-                    edge.kind,
-                    edge.source.port,
-                    edge.delivery,
-                    &edge.partitioning,
-                )
-                && plan.fragments()[&producer].root() == partial.id
-                && edge.destination.fragment == consumer
-                && final_node.inputs.as_ref() == [edge.destination.node]
-        });
-        if !directly_paired || bound.is_none() || bound != final_bound {
-            errors.push(ValidationError::new(
-                path,
-                "partial and final limits require one directly paired demand-driven gather and matching bounds",
-            ));
-            if errors.is_saturated() {
-                return;
-            }
-        }
-    }
 }
 
 pub(super) fn validate_limit_cuts(

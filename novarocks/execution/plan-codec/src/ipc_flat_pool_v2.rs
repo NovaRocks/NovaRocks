@@ -20,10 +20,7 @@
 //! Source-preflight scratch is admitted before that phase; the full combined
 //! gate precedes all schema/batch/output construction. No general writer fallback.
 
-use crate::{
-    physical_type_v2::TypeCodecError,
-    resource_source_model::{LOCKED_FAMILY, LOCKED_TOOLCHAIN},
-};
+use crate::physical_type_v2::TypeCodecError;
 use flatbuffers::FlatBufferBuilder;
 use novarocks_constant_types::ConstantPool;
 use novarocks_scalar_types::{
@@ -149,12 +146,8 @@ fn prepare_core<H>(
     if let Some(admission) = admission.as_deref_mut() {
         admission.gate()?;
     }
-    if !(LOCKED_FAMILY
-        && LOCKED_TOOLCHAIN
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little"))
-    {
-        return Err((shape("flat pool writer source or endian model changed")).into());
+    if !cfg!(target_endian = "little") {
+        return Err((shape("flat pool writer requires a little-endian target")).into());
     }
     let retained = usize::try_from(pool.resource_facts().retained_buffer_capacity_bytes)
         .map_err(|_| shape("flat pool source retention is not representable"))?;
@@ -335,12 +328,8 @@ fn prepare_from_input(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<Prepared, TypeCodecError> {
     work.flush()?;
-    if !(LOCKED_FAMILY
-        && LOCKED_TOOLCHAIN
-        && arrow::ARROW_VERSION == crate::resource_source_model::LOCKED_ARROW_VERSION
-        && cfg!(target_endian = "little"))
-    {
-        return Err(shape("flat pool writer source or endian model changed"));
+    if !cfg!(target_endian = "little") {
+        return Err(shape("flat pool writer requires a little-endian target"));
     }
     let geometry = geometry::inspect_pure(pool, work)?;
     let construction = construction_geometry(&geometry)?;
@@ -372,7 +361,7 @@ type HostError<H> = ProjectionFailure<TypeCodecError, H>;
 pub enum ConstantWriteRequest {
     /// The next reserve uses this exact layout.
     Layout(Layout),
-    /// Aggregate internal FlatBuffer builder requests.
+    /// Aggregate requests reported by a package component.
     OpaqueUpperBound(usize),
 }
 pub(crate) type WriteRequest<'a, H> =
@@ -608,7 +597,7 @@ fn emit_record<H>(
 ) -> Result<Vec<u8>, HostError<H>> {
     work.flush()?;
     if let Some(request) = request.as_deref_mut() {
-        request_record_backing_in(&prepared.construction, request, work)?;
+        request_writer_vec_in(prepared.construction.batch_backing, request, work)?;
     }
     let mut batch = reserve(prepared.construction.batch_backing, work)?;
     initialize_to(&mut batch, prepared.construction.batch_backing, work)?;
@@ -641,26 +630,6 @@ fn emit_record<H>(
     Ok(output)
 }
 
-pub(crate) fn request_record_backing_in<H>(
-    construction: &WriterConstruction,
-    request: &mut WriteRequest<'_, H>,
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), HostError<H>> {
-    let requests = allocations::batch_and_stream_requests(
-        construction.batch_backing,
-        construction.stream_backing,
-        work,
-    )?;
-    let primary = add(construction.batch_backing, construction.stream_backing)?;
-    let auxiliary = requests
-        .bytes
-        .checked_sub(primary)
-        .ok_or_else(|| shape("IPC record allocation model omits primary backing"))?;
-    work.flush()?;
-    request(ConstantWriteRequest::OpaqueUpperBound(auxiliary))?;
-    request_writer_vec_in(construction.batch_backing, request, work)
-}
-
 pub(crate) fn request_writer_vec_in<H>(
     capacity: usize,
     request: &mut WriteRequest<'_, H>,
@@ -670,39 +639,6 @@ pub(crate) fn request_writer_vec_in<H>(
         .map_err(|_| shape("IPC backing layout is not representable"))?;
     work.flush()?;
     request(ConstantWriteRequest::Layout(layout))
-}
-
-#[cfg(test)]
-mod envelope_tests {
-    use super::*;
-
-    #[test]
-    fn signed_continuation_limit_is_checked_after_padding_without_allocation() {
-        let maximum = (i32::MAX as usize) & !7;
-        assert_eq!(metadata_capacity(maximum).unwrap(), maximum);
-        assert_eq!(metadata_capacity(maximum - 7).unwrap(), maximum);
-        for length in [maximum + 1, i32::MAX as usize, 1usize << 31, usize::MAX] {
-            assert!(metadata_capacity(length).is_err());
-        }
-    }
-
-    #[test]
-    fn descriptor_backing_arithmetic_refuses_before_builder_vector_multiplication() {
-        let geometry = Geometry {
-            rows: 0,
-            buffers: usize::MAX,
-            variadic: 0,
-            views: false,
-            body_bytes: 0,
-            payload_bytes: 0,
-            values_start: 0,
-            values_bytes: 0,
-            offset_base: 0,
-        };
-        assert!(header::backing(&geometry).is_err());
-        assert!(aligned(usize::MAX).is_err());
-        assert!(geometry::native_offset(&[0; 8], usize::MAX, 8).is_err());
-    }
 }
 
 #[cfg(test)]

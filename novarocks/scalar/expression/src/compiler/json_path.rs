@@ -42,6 +42,9 @@ pub(super) fn prepare(
         })? {
             SemanticParameterValue::StatementStartUtc(value) => start = Some(*value),
             SemanticParameterValue::TimeZone(value) => zone = Some(*value),
+            SemanticParameterValue::Locale(_) => {
+                return Err(JsonPathContractError::Environment.into());
+            }
         }
     }
     PreparedJsonPath::prepare_with_literals(

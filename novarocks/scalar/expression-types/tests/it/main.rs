@@ -22,8 +22,6 @@ mod unit_validation;
 
 mod legacy_scalar_properties;
 
-mod temporal_sources;
-
 mod higher_order_properties;
 
 mod ordered_correspondence;

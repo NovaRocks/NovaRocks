@@ -5,8 +5,10 @@ domain: [distributed-query-lifecycle, runtime-role, sql-language, error-contract
 status: active
 supersedes: []
 superseded-by: null
-partially-superseded-by: [ADR-0308, ADR-0325, ADR-0334, ADR-0335]
+partially-superseded-by: [ADR-0308, ADR-0325, ADR-0334, ADR-0335, ADR-0340, ADR-0343]
 partially-superseded-scope:
+  ADR-0343: "Rule 1 only for the MySQL storage provider, driver and dedicated fixtures."
+  ADR-0340: "Separate settlement and statement retirement from detached execution in rule 6. Preserve typed errors, completion authors and page replay."
   ADR-0335: "Settle after publishing the final complete row and obtaining the original business result. Preserve command counts and effects."
   ADR-0325: "Only the references to retaining Scalar as an internal output in the background and option 5. Trino presentation, counts and typed artifacts remain active."
   ADR-0308: "Once Finished wins, the successful terminal page can wait for convergence statistics within the original deadline. Application outcome authorities remain intact."
@@ -23,6 +25,7 @@ partially-supersedes:
   - id: ADR-0203
     scope: "The dual MySQL/Trino client-family transition, MySQL connection-index references and incomplete command-result projection; explicit Trino facts, root framing, page replay/acknowledgement, settlement, session effects and listener security remain active"
     link: "ADR-0203-client-result-presentation-and-trino-paged-delivery.md"
+related: [ADR-0362]
 date: 2026-11-05
 provenance:
   - "discussion: 2026-11-23 TRC-7 accepted query registration, terminal observations, and targeted cancellation"

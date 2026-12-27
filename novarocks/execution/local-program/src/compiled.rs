@@ -16,14 +16,14 @@
 // under the License.
 
 //! Final pure compilation product. It directly owns one immutable graph and
-//! its compiled unit table. Relation calls, typed channels, provider recipes and
+//! its compiled unit table. Relation calls, typed channels, connector recipes and
 //! provenance are validated against those exact inputs before publication.
 
 use crate::SlotId;
 use crate::{
-    BindingRequirement, CompiledOriginsError, DiagnosticSourceNodeId, LocalOperatorProvenance,
-    LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind, ProgramProvenance,
-    ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels, ProviderLinkError,
+    BindingRequirement, CompiledOriginsError, ConnectorLinkError, DiagnosticSourceNodeId,
+    LocalOperatorProvenance, LocalProgramGraph, ProgramCallSite, ProgramNodeId, ProgramNodeKind,
+    ProgramProvenance, ProgramResolvedCalls, ProgramStateTemplate, ProgramTypedChannels,
 };
 use novarocks_connector_api::ConnectorWriteRecipe;
 use novarocks_scalar_types::{
@@ -34,9 +34,7 @@ use std::{
     fmt,
 };
 
-/// Compiled-only receiver address of one actual `ExchangeSource` node. A
-/// compiled node has no legacy identity, so the program carries the
-/// physical routing facts explicitly instead of deriving them from a node ID.
+/// Physical routing for an `ExchangeSource`, recorded independently of its local ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum CompiledExchangeRouting {
     Unpartitioned,
@@ -75,10 +73,8 @@ pub struct CompiledExchangeInput {
     pub hash_partition_slots: Box<[SlotId]>,
 }
 
-/// Compiled-only physical address of one actual provider `Scan` node. A
-/// compiled node has no legacy identity, so the program names the
-/// physical node that keys every relation's task-local work-unit queue, range scope and
-/// scan assignment instead of deriving it from a node ID.
+/// Physical address of a connector `Scan`. It keys the task-local work-unit
+/// queue, range scope and scan assignment independently of the local ID.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct CompiledScanInput {
     /// Physical NodeId of the scan; runtime splits are addressed to it.
@@ -160,12 +156,11 @@ pub enum LocalProgramCompileError {
     /// A finalizing aggregate declares only a partial grouping guarantee.
     PartialFinalization(ProgramNodeId),
     Origins(CompiledOriginsError),
-    Provider(ProviderLinkError),
+    Connector(ConnectorLinkError),
     Calls(crate::ProgramResolvedCallsError),
     Channels(crate::ProgramChannelTypeError),
     Sink(crate::StaticSinkError),
     InvalidExpression,
-    TooManyDefinitions,
 }
 impl From<crate::StaticSinkError> for LocalProgramCompileError {
     fn from(cause: crate::StaticSinkError) -> Self {
@@ -201,11 +196,11 @@ impl From<CompiledOriginsError> for LocalProgramCompileError {
         }
     }
 }
-impl From<ProviderLinkError> for LocalProgramCompileError {
-    fn from(error: ProviderLinkError) -> Self {
+impl From<ConnectorLinkError> for LocalProgramCompileError {
+    fn from(error: ConnectorLinkError) -> Self {
         match error {
-            ProviderLinkError::Control(cause) => Self::Control(cause),
-            other => Self::Provider(other),
+            ConnectorLinkError::Control(cause) => Self::Control(cause),
+            other => Self::Connector(other),
         }
     }
 }
@@ -214,13 +209,10 @@ impl fmt::Display for LocalProgramCompileError {
         match self {
             Self::Control(error) => error.fmt(f),
             Self::Origins(error) => error.fmt(f),
-            Self::Provider(error) => error.fmt(f),
+            Self::Connector(error) => error.fmt(f),
             Self::Calls(error) => error.fmt(f),
             Self::Channels(error) => error.fmt(f),
             Self::Sink(error) => error.fmt(f),
-            Self::TooManyDefinitions => {
-                f.write_str("compiled unit table exceeds the shared definition limit")
-            }
             Self::InvalidExpression => {
                 f.write_str("local expression root is absent from its program unit")
             }
@@ -260,12 +252,11 @@ impl std::error::Error for LocalProgramCompileError {
         match self {
             Self::Control(error) => Some(error),
             Self::Origins(error) => Some(error),
-            Self::Provider(error) => Some(error),
+            Self::Connector(error) => Some(error),
             Self::Calls(error) => Some(error),
             Self::Channels(error) => Some(error),
             Self::Sink(error) => Some(error),
-            Self::TooManyDefinitions
-            | Self::InvalidExpression
+            Self::InvalidExpression
             | Self::MissingSink
             | Self::ExchangeInputMismatch(_)
             | Self::DuplicateExchangeReceiver(_)
@@ -382,7 +373,6 @@ impl LocalProgram {
         if graph.sink().is_none() {
             return Err(LocalProgramCompileError::MissingSink.into());
         }
-        validate_unit_definitions(&units, &mut work)?;
         for node in graph.nodes() {
             node.kind().try_for_each_expression(|reference, demand| {
                 work.step()?;
@@ -470,8 +460,10 @@ impl LocalProgram {
         let provenance =
             crate::compiled_origins::compile_origins(&graph, operators, allowed_sources, control)
                 .map_err(LocalProgramCompileError::from)?;
-        crate::provider_links::validate_provider_links(&graph, &channels, &writes, control)
-            .map_err(LocalProgramCompileError::from)?;
+        crate::connector_column_links::validate_connector_column_links(
+            &graph, &channels, &writes, control,
+        )
+        .map_err(LocalProgramCompileError::from)?;
         validate_exchange_inputs(&graph, &exchange_inputs, control)?;
         validate_scan_inputs(&graph, &scan_inputs, control)?;
         validate_aggregates(&graph, &aggregates, control)?;
@@ -529,23 +521,6 @@ impl LocalProgram {
     pub fn state_template(&self, site: ProgramCallSite) -> Option<ProgramStateTemplate<'_>> {
         self.calls.calls().get(&site).map(|c| c.state_template())
     }
-}
-
-/// Unit table positions are definitions even when their Arc is shared.
-fn validate_unit_definitions(
-    units: &[std::sync::Arc<novarocks_expression::CompiledExprSet>],
-    work: &mut CompileCheckpoints<'_>,
-) -> Result<(), LocalProgramCompileError> {
-    let mut definitions = 0usize;
-    for unit in units {
-        work.step()?;
-        definitions = definitions
-            .checked_add(unit.definitions().nodes().len())
-            .filter(|count| *count <= novarocks_expression::MAX_STATIC_EXPRESSIONS)
-            .ok_or(LocalProgramCompileError::TooManyDefinitions)?;
-    }
-    work.flush()?;
-    Ok(())
 }
 
 /// One compiled-only source address family: which nodes it addresses, which
@@ -919,7 +894,5 @@ fn validate_addresses_core<A>(
     Ok(())
 }
 
-#[cfg(test)]
-mod kernel_tests;
 #[cfg(test)]
 mod tests;

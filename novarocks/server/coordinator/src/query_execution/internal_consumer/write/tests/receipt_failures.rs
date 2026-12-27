@@ -52,7 +52,7 @@ async fn original_deadline_vetoes_confirmation_after_paid_arrival() {
 }
 
 #[tokio::test(flavor = "current_thread")]
-async fn provider_arrival_refusal_keeps_its_typed_source_and_vetoes_confirmation() {
+async fn connector_arrival_refusal_keeps_its_typed_source_and_vetoes_confirmation() {
     run_arrival_order(
         &[CompletionEvent::ArrivalRefusal],
         true,

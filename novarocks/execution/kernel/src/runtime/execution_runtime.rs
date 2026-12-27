@@ -6,15 +6,14 @@ use std::time::Duration;
 
 pub use crate::exec::pipeline::global_driver_executor::DriverActivitySnapshot;
 use crate::exec::pipeline::global_driver_executor::GlobalDriverExecutor;
-use crate::runtime::exchange::ExecutionExchangeRegistry;
+use crate::runtime::exchange::ExchangeEndpointFactory;
 use crate::runtime::execution_services::ExecutionServices;
 use crate::runtime::function_set::SealedExecutionFunctionSet;
-use crate::runtime::mem_tracker::{MemTracker, process_mem_tracker};
+
 use crate::runtime::node_memory::NodeMemory;
 use crate::runtime::task::io::exchange_retained_payload::ExchangeSendBuffer;
 use crate::runtime::task::io::exchange_stream_sender::ExchangeUnitSendScheduler;
-#[cfg(test)]
-use novarocks_memory::MemoryAuthority;
+
 use novarocks_memory::{LocalMemoryManager, lane::LaneShards};
 
 /// Production driver turn duration, shared by every execution worker.
@@ -35,9 +34,7 @@ pub struct ExecutionRuntimeConfig {
     pub exchange_send_buffer_bytes: usize,
     /// Soft buffer budget apportioned among the destinations of an output.
     pub partitioning_buffer_bytes: usize,
-    pub operator_buffer_chunks: usize,
-    pub local_exchange_buffer_mem_limit_per_driver: usize,
-    pub local_exchange_max_buffered_rows: i64,
+    pub local_exchange_buffer_bytes: usize,
     pub runtime_filter_scan_wait_time_ms_override: Option<i64>,
     pub runtime_filter_wait_timeout_ms_override: Option<i64>,
     pub sink_io_worker_threads: usize,
@@ -53,10 +50,9 @@ impl ExecutionRuntimeConfig {
                 self.exchange_send_buffer_bytes,
             ),
             ("partitioning_buffer_bytes", self.partitioning_buffer_bytes),
-            ("operator_buffer_chunks", self.operator_buffer_chunks),
             (
-                "local_exchange_buffer_mem_limit_per_driver",
-                self.local_exchange_buffer_mem_limit_per_driver,
+                "local_exchange_buffer_bytes",
+                self.local_exchange_buffer_bytes,
             ),
             ("sink_io_worker_threads", self.sink_io_worker_threads),
             (
@@ -67,11 +63,6 @@ impl ExecutionRuntimeConfig {
             if value == 0 {
                 return Err(ExecutionRuntimeConfigError::invalid_field(name));
             }
-        }
-        if self.local_exchange_max_buffered_rows == 0 {
-            return Err(ExecutionRuntimeConfigError::invalid_field(
-                "local_exchange_max_buffered_rows",
-            ));
         }
         Ok(())
     }
@@ -142,54 +133,25 @@ impl Default for ExchangeFlowLimits {
 /// boundary explicit before those implementations move into this crate.
 #[derive(Clone)]
 pub struct ExecutionRuntime {
-    // One health owner follows this application runtime and all of its clones.
-    execution_health: Arc<crate::runtime::execution_health::ExecutionHealth>,
     config: ExecutionRuntimeConfig,
     exchange_flow_limits: ExchangeFlowLimits,
     function_set: Arc<SealedExecutionFunctionSet>,
-    memory: ExecutionMemory,
+    memory: Arc<LocalMemoryManager>,
     node_memory: Arc<NodeMemory>,
+    #[cfg(test)]
+    test_pool_pump: Option<Arc<super::node_memory::PoolNotificationPump>>,
     services: Arc<ExecutionServices>,
-    mem_root: Arc<MemTracker>,
-    exchange_registry: Arc<ExecutionExchangeRegistry>,
+
+    exchange_endpoints: ExchangeEndpointFactory,
     driver_executor: Arc<GlobalDriverExecutor>,
     exchange_unit_scheduler: Arc<ExchangeUnitSendScheduler>,
     exchange_send_buffer_total: Arc<AtomicUsize>,
 }
 
-#[derive(Clone)]
-enum ExecutionMemory {
-    Worker(Arc<LocalMemoryManager>),
-    #[cfg(test)]
-    Fixture(Arc<MemoryAuthority>),
-}
-
-impl ExecutionMemory {
-    fn create_service_observation(&self) -> LaneShards {
-        match self {
-            Self::Worker(manager) => manager.create_service_observation(),
-            #[cfg(test)]
-            Self::Fixture(authority) => authority.root().create_lane_shards(),
-        }
-    }
-}
-
-/// A real, small memory authority for tests that need to build an
-/// [`ExecutionRuntime`].
-///
-/// Tests get the production type rather than a stub: the authority is the
-/// thing under test in W2A, and a stub would let a wiring mistake pass.
-#[cfg(test)]
-pub(crate) fn test_memory_authority() -> Arc<MemoryAuthority> {
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn test_memory_manager() -> Arc<LocalMemoryManager> {
     const BOUND: u64 = 64 * 1024 * 1024;
-    Arc::new(
-        MemoryAuthority::new(novarocks_memory::AuthorityConfig::new(
-            BOUND,
-            BOUND - BOUND / 4,
-            BOUND / 4,
-        ))
-        .expect("the test partition must be valid"),
-    )
+    Arc::new(LocalMemoryManager::for_worker(BOUND, BOUND / 4, BOUND / 2).unwrap())
 }
 
 impl ExecutionRuntime {
@@ -197,12 +159,12 @@ impl ExecutionRuntime {
     pub fn new(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
-        memory_authority: Arc<MemoryAuthority>,
+        memory: Arc<LocalMemoryManager>,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
         Self::new_with_exchange_flow_limits(
             config,
             function_set,
-            memory_authority,
+            memory,
             ExchangeFlowLimits::default(),
         )
     }
@@ -211,35 +173,22 @@ impl ExecutionRuntime {
     pub fn new_with_exchange_flow_limits(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
-        memory_authority: Arc<MemoryAuthority>,
+        memory: Arc<LocalMemoryManager>,
         exchange_flow_limits: ExchangeFlowLimits,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
-        Self::assemble(
-            config,
-            function_set,
-            ExecutionMemory::Fixture(memory_authority),
-            exchange_flow_limits,
-        )
+        let mut runtime = Self::new_worker(config, function_set, memory, exchange_flow_limits)?;
+        let pump = runtime
+            .node_memory
+            .attach_pool(runtime.memory.pool_handle().unwrap())
+            .expect("test memory pool");
+        runtime.test_pool_pump = Some(Arc::new(pump));
+        Ok(runtime)
     }
 
     pub fn new_worker(
         config: ExecutionRuntimeConfig,
         function_set: Arc<SealedExecutionFunctionSet>,
         memory: Arc<LocalMemoryManager>,
-        exchange_flow_limits: ExchangeFlowLimits,
-    ) -> Result<Self, ExecutionRuntimeConfigError> {
-        Self::assemble(
-            config,
-            function_set,
-            ExecutionMemory::Worker(memory),
-            exchange_flow_limits,
-        )
-    }
-
-    fn assemble(
-        config: ExecutionRuntimeConfig,
-        function_set: Arc<SealedExecutionFunctionSet>,
-        memory: ExecutionMemory,
         exchange_flow_limits: ExchangeFlowLimits,
     ) -> Result<Self, ExecutionRuntimeConfigError> {
         config.validate()?;
@@ -257,36 +206,31 @@ impl ExecutionRuntime {
             .run(|| {
                 ExchangeUnitSendScheduler::try_new(
                     peer_calls,
-                    exchange_flow_limits.max_unit_payload_bytes(),
                     Some(exchange_scheduler_observation.clone()),
                 )
             })
             .map_err(|error| ExecutionRuntimeConfigError::runtime(error.to_string()))?;
-        let exchange_directory_observation = memory.create_service_observation();
+        let exchange_observation = memory.create_service_observation();
         Ok(Self {
-            execution_health: Arc::new(crate::runtime::execution_health::ExecutionHealth::default()),
             config,
             exchange_flow_limits,
             function_set,
             node_memory: Arc::new(NodeMemory::new()),
+            #[cfg(test)]
+            test_pool_pump: None,
             memory,
             services: Arc::new(services),
             // The execution runtime owns a named branch of the process
             // hierarchy, never a second root: a disconnected root makes every
             // charge under it invisible to the process memory boundary.
-            mem_root: MemTracker::new_child("execution", &process_mem_tracker()),
-            exchange_registry: Arc::new(ExecutionExchangeRegistry::with_directory_observation(
+            exchange_endpoints: ExchangeEndpointFactory::new(
                 exchange_flow_limits,
-                Some(exchange_directory_observation),
-            )),
+                Some(exchange_observation),
+            ),
             driver_executor,
             exchange_unit_scheduler,
             exchange_send_buffer_total: Arc::new(AtomicUsize::new(0)),
         })
-    }
-
-    pub fn execution_health(&self) -> Arc<crate::runtime::execution_health::ExecutionHealth> {
-        Arc::clone(&self.execution_health)
     }
 
     pub const fn config(&self) -> &ExecutionRuntimeConfig {
@@ -309,24 +253,9 @@ impl ExecutionRuntime {
         &self.services
     }
 
-    pub fn mem_root(&self) -> Arc<MemTracker> {
-        Arc::clone(&self.mem_root)
-    }
-
-    /// Returns the legacy funding authority installed by this fixture.
-    #[cfg(test)]
-    pub fn memory_authority(&self) -> &Arc<MemoryAuthority> {
-        self.fixture_authority()
-            .expect("only fixture runtimes own the legacy funding authority")
-    }
-
-    #[cfg(test)]
-    pub(crate) fn fixture_authority(&self) -> Option<&Arc<MemoryAuthority>> {
-        match &self.memory {
-            #[cfg(test)]
-            ExecutionMemory::Fixture(authority) => Some(authority),
-            ExecutionMemory::Worker(_) => None,
-        }
+    #[cfg(any(test, novarocks_dev_controls))]
+    pub(crate) fn memory_manager(&self) -> &Arc<LocalMemoryManager> {
+        &self.memory
     }
 
     pub fn create_service_observation(&self) -> LaneShards {
@@ -341,15 +270,16 @@ impl ExecutionRuntime {
         &self.node_memory
     }
 
-    pub fn exchange_registry(&self) -> Arc<ExecutionExchangeRegistry> {
-        Arc::clone(&self.exchange_registry)
+    /// Builds this process's receive endpoints. It never keeps one alive.
+    pub fn exchange_endpoint_factory(&self) -> &ExchangeEndpointFactory {
+        &self.exchange_endpoints
     }
 
     pub(crate) fn driver_executor(&self) -> Arc<GlobalDriverExecutor> {
         Arc::clone(&self.driver_executor)
     }
 
-    /// Reconsider the parked drivers that share this exact Participation clock.
+    /// Reconsider the parked drivers that share this exact NodeExecution clock.
     pub fn query_deadline_shortened(
         &self,
         clock: &crate::runtime::query_options::InstalledQueryDeadline,
@@ -377,9 +307,14 @@ impl ExecutionRuntime {
         Arc::clone(&self.exchange_unit_scheduler)
     }
 
+    /// Each exchange or Root output uses this Worker setting independently.
+    pub fn sink_buffer_watermark(&self) -> usize {
+        self.config.exchange_send_buffer_bytes
+    }
+
     pub(crate) fn new_exchange_send_buffer(&self) -> Arc<ExchangeSendBuffer> {
         Arc::new(ExchangeSendBuffer::new(
-            self.config.exchange_send_buffer_bytes,
+            self.sink_buffer_watermark(),
             self.exchange_send_buffer_total.clone(),
         ))
     }
@@ -421,7 +356,7 @@ fn test_runtime_with_functions_and_slice(
         ExecutionRuntime::new(
             test_execution_config(driver_time_slice),
             functions,
-            test_memory_authority(),
+            test_memory_manager(),
         )
         .expect("test execution runtime"),
     )
@@ -435,9 +370,7 @@ fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig 
         exchange_send_buffer_bytes: DEFAULT_EXCHANGE_SEND_BUFFER_BYTES,
         partitioning_buffer_bytes:
             crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-        operator_buffer_chunks: 1,
-        local_exchange_buffer_mem_limit_per_driver: 1024,
-        local_exchange_max_buffered_rows: 1024,
+        local_exchange_buffer_bytes: 1024,
         runtime_filter_scan_wait_time_ms_override: None,
         runtime_filter_wait_timeout_ms_override: None,
         sink_io_worker_threads: 1,
@@ -445,7 +378,7 @@ fn test_execution_config(driver_time_slice: Duration) -> ExecutionRuntimeConfig 
     }
 }
 
-/// Construct the ordinary Worker memory owner for provider-free components.
+/// Construct the ordinary Worker memory owner for connector-free components.
 #[cfg(any(test, novarocks_dev_controls))]
 pub(crate) fn component_worker_runtime(
     functions: Arc<SealedExecutionFunctionSet>,
@@ -459,6 +392,18 @@ pub(crate) fn component_worker_runtime(
         LocalMemoryManager::for_worker(PROCESS_BOUND, PROCESS_BOUND / 4, PROCESS_BOUND / 4)
             .expect("component Worker memory layout"),
     );
+    component_worker_with_memory(functions, memory)
+}
+
+#[cfg(any(test, novarocks_dev_controls))]
+pub(crate) fn component_worker_with_memory(
+    functions: Arc<SealedExecutionFunctionSet>,
+    memory: Arc<LocalMemoryManager>,
+) -> (
+    Arc<ExecutionRuntime>,
+    Arc<LocalMemoryManager>,
+    crate::runtime::node_memory::PoolNotificationPump,
+) {
     let pool = memory.pool_handle().expect("component Worker memory pool");
     let runtime = Arc::new(
         ExecutionRuntime::new_worker(
@@ -550,9 +495,7 @@ mod tests {
             exchange_send_buffer_bytes: 1,
             partitioning_buffer_bytes:
                 crate::runtime::execution_runtime::DEFAULT_PARTITIONING_BUFFER_BYTES,
-            operator_buffer_chunks: 1,
-            local_exchange_buffer_mem_limit_per_driver: 1,
-            local_exchange_max_buffered_rows: 1,
+            local_exchange_buffer_bytes: 1,
             runtime_filter_scan_wait_time_ms_override: None,
             runtime_filter_wait_timeout_ms_override: None,
             sink_io_worker_threads: 1,
@@ -570,15 +513,11 @@ mod tests {
         let runtime = ExecutionRuntime::new_with_exchange_flow_limits(
             config(),
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
             limits,
         )
         .expect("explicit exchange limits construct a runtime");
         assert_eq!(runtime.exchange_flow_limits(), limits);
-        assert_eq!(
-            runtime.exchange_unit_scheduler().max_unit_bytes(),
-            limits.max_unit_payload_bytes()
-        );
     }
 
     #[test]
@@ -604,7 +543,7 @@ mod tests {
         let error = ExecutionRuntime::new(
             config,
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect_err("zero queue must be rejected");
         assert_eq!(
@@ -619,7 +558,7 @@ mod tests {
         let runtime = ExecutionRuntime::new(
             config.clone(),
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("valid runtime config");
         assert_eq!(runtime.config(), &config);
@@ -630,24 +569,12 @@ mod tests {
     }
 
     #[test]
-    fn accepts_negative_one_for_unbounded_local_exchange_rows() {
-        let mut config = config();
-        config.local_exchange_max_buffered_rows = -1;
-        ExecutionRuntime::new(
-            config,
-            test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
-        )
-        .expect("-1 preserves the unlimited local exchange contract");
-    }
-
-    #[test]
     fn runtime_drop_and_rebuild_join_driver_scheduler_threads() {
         for _ in 0..4 {
             let runtime = ExecutionRuntime::new(
                 config(),
                 test_execution_function_set(),
-                crate::runtime::execution_runtime::test_memory_authority(),
+                crate::runtime::execution_runtime::test_memory_manager(),
             )
             .expect("valid runtime config");
             let probes = runtime.driver_executor.exit_probes();
@@ -663,7 +590,7 @@ mod tests {
         let runtime = ExecutionRuntime::new(
             config(),
             test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
+            crate::runtime::execution_runtime::test_memory_manager(),
         )
         .expect("valid runtime config");
         let probes = runtime.driver_executor.exit_probes();
@@ -676,27 +603,5 @@ mod tests {
             .expect("repeated driver shutdown");
 
         assert!(probes.all_exited());
-    }
-
-    /// The execution runtime owns a branch, not a second root. A root here
-    /// would make every byte charged under it invisible to the one process
-    /// memory boundary.
-    #[test]
-    fn execution_mem_root_is_a_child_of_the_process_root() {
-        let runtime = ExecutionRuntime::new(
-            config(),
-            test_execution_function_set(),
-            crate::runtime::execution_runtime::test_memory_authority(),
-        )
-        .expect("valid runtime config");
-        let mem_root = runtime.mem_root();
-        assert_eq!(mem_root.label(), "execution");
-        assert!(
-            crate::runtime::mem_tracker::process_mem_tracker()
-                .children()
-                .iter()
-                .any(|child| std::sync::Arc::ptr_eq(child, &mem_root)),
-            "the execution mem root must hang off the process root"
-        );
     }
 }

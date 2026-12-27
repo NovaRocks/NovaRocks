@@ -20,7 +20,7 @@ use arrow::datatypes::{DataType, TimeUnit};
 
 #[test]
 fn comparison_conversions_keep_each_side_nullability_and_late_output_null_policy() {
-    let functions = crate::functions::builtin_sql_function_catalog();
+    let functions = sql_catalog![Identity];
     let control = crate::compiler::SqlCompileControl::unbounded();
     let timestamp = DataType::Timestamp(TimeUnit::Microsecond, None);
     for (left, right, target) in [
@@ -66,7 +66,7 @@ fn explicit_array_modes_survive_identity_and_reject_foreign_type_boundaries() {
     use novarocks_functions::{CastPrepareError, PreparedCastRecipe};
     use novarocks_scalar_types::TrinoCastMode;
     let control = crate::compiler::SqlCompileControl::unbounded();
-    let catalog = crate::functions::builtin_sql_function_catalog();
+    let catalog = sql_catalog![Identity];
     let ty = FunctionValueType::new(
         DataType::List(Arc::new(Field::new("item", DataType::Int32, true))),
         true,

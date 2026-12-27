@@ -25,16 +25,16 @@
 //! * the writer's projection evaluates the program's `WriterProjection` roots,
 //!   one compiled instance per root and driver, and builds each page under its
 //!   complete execution projection. There is no expression arena, no
-//!   name dispatch and no `arrow::cast`: the provider-link law already proved
-//!   every carrier equal. A nullable value feeding a NOT NULL provider field
-//!   is the writer's row obligation, checked here before any provider I/O;
+//!   name dispatch and no `arrow::cast`: the connector-link law already proved
+//!   every carrier equal. A nullable value feeding a NOT NULL connector field
+//!   is the writer's row obligation, checked here before any connector I/O;
 //! * both relations are the program's positional layouts, carried by its own
 //!   slots rather than by the SPI's reserved relation slot IDs.
 //!
 //! Writer statistics run the program's prepared writer calls: the writer's
-//! partial processor feeds the existing sparse `AGGREGATE_PARTIAL` packer, and
+//! partial operator feeds the existing sparse `AGGREGATE_PARTIAL` packer, and
 //! the finish's compiled statistics owner replaces the plan-tree final
-//! aggregate and grouped Unpivot behind the finish's own coverage checks.
+//! aggregate and target selection behind the finish's own coverage checks.
 
 use crate::exec::fragment::error::{
     FragmentBindingErrorKind as PlanBindingKind, program_binding_failure,
@@ -56,7 +56,7 @@ use crate::exec::operators::compiled_expression::{
     RuntimeKernelControl, evaluate_chunk_all, instances,
 };
 use crate::exec::operators::compiled_writer_statistics::{
-    CompiledFinishStatistics, CompiledWriterPartialFactory,
+    CompiledFinishStatistics, WriterPartialOperatorFactory,
 };
 use crate::exec::operators::table_writer::{WriterPageProjection, WriterProjectionFactory};
 use crate::exec::operators::{TableFinishOperatorFactory, TableWriterOperatorFactory};
@@ -93,8 +93,7 @@ pub(crate) fn compiled_table_writer_factory(
         )));
     };
     let partial_aggregate_factory =
-        CompiledWriterPartialFactory::try_new(program, id, Arc::clone(error))?
-            .map(|factory| Arc::new(factory) as Arc<dyn OperatorFactory>);
+        WriterPartialOperatorFactory::try_new(program, id, Arc::clone(error))?;
     let projection = CompiledWriterProjection::try_new(Arc::clone(program), id, Arc::clone(error))?;
     let relation = WriterMultiplexRelationTemplate::try_new(writer_multiplex_layout)?;
     if relation.slots() != node.output_layout().slots() {
@@ -240,17 +239,17 @@ fn compiled_finish_core(
 }
 
 /// The compiled projection of one writer: one `WriterProjection` root per
-/// provider input field, read over the writer's input port.
+/// connector input field, read over the writer's input port.
 pub(crate) struct CompiledWriterProjection {
     node: ProgramNodeId,
     program: Arc<LocalProgram>,
     sites: Arc<[ProgramRootRef]>,
     value_types: Arc<[WriterProjectionValueTypes]>,
-    /// The complete execution projection. Provider requiredness remains an
+    /// The complete execution projection. Connector requiredness remains an
     /// independent per-row obligation below.
     schema: SchemaRef,
     layout: novarocks_local_program::StaticLayout,
-    /// Ordinals of NOT NULL provider fields: each is a row obligation.
+    /// Ordinals of NOT NULL connector fields: each is a row obligation.
     error: Arc<RuntimeErrorState>,
 }
 
@@ -282,7 +281,7 @@ impl CompiledWriterProjection {
             program_binding_failure(
                 PlanBindingKind::MissingAssignment,
                 format!(
-                    "compiled table writer at local node {} has no provider write recipe",
+                    "compiled table writer at local node {} has no connector write recipe",
                     id.index()
                 ),
             )
@@ -299,7 +298,7 @@ impl CompiledWriterProjection {
             return Err(program_binding_failure(
                 PlanBindingKind::InvalidAssignment,
                 format!(
-                    "compiled table writer at local node {} projects {} values for {} provider fields",
+                    "compiled table writer at local node {} projects {} values for {} connector fields",
                     id.index(),
                     projection.expressions.len(),
                     fields.len()
@@ -322,7 +321,7 @@ impl CompiledWriterProjection {
             })?;
             if storage.as_ref() != required.storage_type() {
                 return Err(failure::contract(
-                    "writer projection storage declaration differs from its original Provider recipe",
+                    "writer projection storage declaration differs from its original Connector recipe",
                 ));
             }
             value_types.push(WriterProjectionValueTypes {
@@ -383,7 +382,7 @@ pub(crate) fn source_loan_test_projector(
 ) -> Box<dyn WriterPageProjection> {
     // Reuse the original checked Slot fixture, through the actual projector's
     // project() method. This fixture tests input borrowing and handoff, not
-    // provider recipe construction or WriterProjection root admission.
+    // connector recipe construction or WriterProjection root admission.
     let node = ProgramNodeId::new(3);
     let ProgramNodeKind::Project { exprs, .. } = program.graph().nodes()[node.index()].kind()
     else {
@@ -405,12 +404,11 @@ pub(crate) fn source_loan_test_projector(
         &[novarocks_local_program::SlotId(100)],
         std::slice::from_ref(&value_type),
     );
-    let tracker =
-        crate::runtime::mem_tracker::MemTracker::new_root("writer source-loan construction");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = crate::runtime::layout_probe::LayoutProbe::new("writer source-loan construction");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut control =
         RuntimeKernelControl::new(Arc::new(RuntimeErrorState::default())).at_expression_node(node);
-    control.bind_mem_tracker(tracker.clone());
+    control.observe_allocations(tracker.clone());
     let mut slots = None;
     instances(&mut slots, &program, &[site], &control).unwrap();
     if let Some(observer) = observer {
@@ -458,9 +456,7 @@ impl WriterPageProjection for CompiledWriterProjector {
         self.control.bind_runtime_memory(state);
         Ok(())
     }
-    fn set_mem_tracker(&mut self, tracker: Arc<crate::runtime::mem_tracker::MemTracker>) {
-        self.control.bind_mem_tracker(tracker);
-    }
+
     fn project(&mut self, chunk: &Chunk) -> ExecutionResult<Chunk> {
         instances(
             &mut self.instances,

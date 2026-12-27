@@ -81,7 +81,14 @@ fn five_signed_operators_keep_selected_widths_and_sparse_addresses() {
             (OperatorFunction::Divide, vec![Some(-2), Some(-2), None]),
             (OperatorFunction::Modulo, vec![Some(1), Some(-1), None]),
         ] {
-            let program = build_program(op, left.clone(), right.clone(), Wrap::Bare, true);
+            let program = build_program(
+                crate::catalogue::numeric(),
+                op,
+                left.clone(),
+                right.clone(),
+                Wrap::Bare,
+                true,
+            );
             let batch = input(
                 &program,
                 &[Some(99), Some(7), Some(-7), None, Some(8)],
@@ -149,7 +156,14 @@ fn signed_overflow_and_modulo_faults_use_selected_row_errors_independent_of_allo
                 vec![2],
             ),
         ] {
-            let program = build_program(op, DataType::Int64, DataType::Int64, Wrap::Bare, allow);
+            let program = build_program(
+                crate::catalogue::numeric(),
+                op,
+                DataType::Int64,
+                DataType::Int64,
+                Wrap::Bare,
+                allow,
+            );
             let batch = input(&program, &left, &right, &[None; 5]);
             let rows = [1, 2, 3, 4];
             let output = instance(&program)
@@ -177,6 +191,7 @@ fn signed_overflow_and_modulo_faults_use_selected_row_errors_independent_of_allo
             );
         }
         let program = build_program(
+            crate::catalogue::numeric(),
             OperatorFunction::Divide,
             DataType::Int64,
             DataType::Int64,
@@ -260,8 +275,14 @@ fn narrow_signed_boundaries_reach_original_selected_error_journal() {
                     novarocks_functions::DataFailureReason::DivisionByZero,
                 ),
             ] {
-                let program =
-                    build_program(op, carrier.clone(), carrier.clone(), Wrap::Bare, allow);
+                let program = build_program(
+                    crate::catalogue::numeric(),
+                    op,
+                    carrier.clone(),
+                    carrier.clone(),
+                    Wrap::Bare,
+                    allow,
+                );
                 let batch = input(
                     &program,
                     &[Some(2), Some(left), None],
@@ -295,6 +316,7 @@ fn narrow_signed_boundaries_reach_original_selected_error_journal() {
 #[test]
 fn literal_broadcast_and_sliced_columns_use_real_compiled_constant_and_original_rows() {
     let program = build_program(
+        crate::catalogue::numeric(),
         OperatorFunction::Add,
         DataType::Int64,
         DataType::Int64,
@@ -342,6 +364,7 @@ fn literal_broadcast_and_sliced_columns_use_real_compiled_constant_and_original_
 fn first_strict_null_skips_right_while_is_null_and_coalesce_keep_demanded_errors() {
     for wrap in [Wrap::NullParent, Wrap::IsNull, Wrap::Coalesce] {
         let program = build_program(
+            crate::catalogue::numeric(),
             OperatorFunction::Add,
             DataType::Int64,
             DataType::Int64,
@@ -395,6 +418,7 @@ fn first_strict_null_skips_right_while_is_null_and_coalesce_keep_demanded_errors
 #[test]
 fn actual_if_and_pure_boolean_domains_control_arithmetic_error_demand() {
     let program = build_program(
+        crate::catalogue::numeric(),
         OperatorFunction::Add,
         DataType::Int64,
         DataType::Int64,
@@ -423,6 +447,7 @@ fn actual_if_and_pure_boolean_domains_control_arithmetic_error_demand() {
     assert_eq!(errors(&output), vec![1]);
     for wrap in [Wrap::And, Wrap::Or] {
         let program = build_program(
+            crate::catalogue::numeric(),
             OperatorFunction::Add,
             DataType::Int64,
             DataType::Int64,
@@ -464,6 +489,7 @@ fn actual_if_and_pure_boolean_domains_control_arithmetic_error_demand() {
 #[test]
 fn actual_arithmetic_rows_preserve_primary_controls_every_quantum_and_failed_instance_latch() {
     let program = build_program(
+        crate::catalogue::numeric(),
         OperatorFunction::Add,
         DataType::Int64,
         DataType::Int64,

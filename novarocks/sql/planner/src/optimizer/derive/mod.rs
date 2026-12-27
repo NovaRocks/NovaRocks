@@ -215,10 +215,12 @@ pub(crate) fn derive_output_for_alternative(
     scalars: &ScalarArena,
     children_outputs: &[&PhysicalPropertySet],
     alt_kind: &PropertyAlternativeKind,
+    visible: &[ColumnId],
+    bindings: &[hash_join::PartitionKeyBinding],
 ) -> PhysicalPropertySet {
     match op {
         Operator::PhysicalHashJoin(o) => {
-            o.derive_output_for_alternative(scalars, children_outputs, alt_kind)
+            o.derive_output_for_alternative(scalars, children_outputs, alt_kind, visible, bindings)
         }
         _ => derive_output(op, scalars, children_outputs),
     }
@@ -317,15 +319,39 @@ pub(crate) fn derive_required_alternatives(
 pub(crate) fn needed_enforcers(
     required: &PhysicalPropertySet,
     provided: &PhysicalPropertySet,
+    group: Option<&super::memo::LogicalProperties>,
 ) -> Vec<EnforcerKind> {
     let mut enforcers = Vec::new();
-    if !provided.distribution.satisfies(&required.distribution) {
+    if provided.satisfies(required) {
+        return enforcers;
+    }
+    if !provided.distribution_satisfies_in_group(required, group) {
         enforcers.push(EnforcerKind::Distribution(required.distribution.clone()));
     }
-    if !provided.ordering.satisfies(&required.ordering) {
+    let exchanged;
+    let input = if let Some(step) = enforcers.first() {
+        exchanged = enforcer_output(step, provided);
+        &exchanged
+    } else {
+        provided
+    };
+    if !input.ordering.satisfies(&required.ordering) {
         enforcers.push(EnforcerKind::Sort(required.ordering.clone()));
     }
     enforcers
+}
+
+pub(crate) fn enforcer_output(
+    kind: &EnforcerKind,
+    input: &PhysicalPropertySet,
+) -> PhysicalPropertySet {
+    match kind {
+        EnforcerKind::Distribution(spec) => enforcer::exchange_output(spec),
+        EnforcerKind::Sort(ordering) => PhysicalPropertySet {
+            distribution: input.distribution.clone(),
+            ordering: ordering.clone(),
+        },
+    }
 }
 
 /// Estimate the dimensional cost of an enforcer given group statistics.
@@ -335,7 +361,9 @@ pub(crate) fn estimate_enforcer_cost_estimate(
     options: &CostOptions,
 ) -> CostEstimate {
     match enforcer {
-        EnforcerKind::Distribution(_) => estimate_distribution_cost_estimate(stats, options),
+        EnforcerKind::Distribution(target) => {
+            estimate_distribution_cost_estimate(target, stats, options)
+        }
         EnforcerKind::Sort(_) => estimate_sort_cost_estimate(stats, options),
     }
 }
@@ -361,144 +389,7 @@ pub(crate) enum EnforcerKind {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::column_id::ColumnId;
-    use crate::optimizer::cost::NETWORK_COST;
-
-    #[test]
-    fn needed_enforcers_distribution_mismatch() {
-        let required = PhysicalPropertySet::gather();
-        let provided = PhysicalPropertySet::any();
-        let enforcers = needed_enforcers(&required, &provided);
-        assert_eq!(enforcers.len(), 1);
-        assert!(matches!(
-            enforcers[0],
-            EnforcerKind::Distribution(DistributionSpec::Gather)
-        ));
-    }
-
-    #[test]
-    fn needed_enforcers_no_mismatch() {
-        let required = PhysicalPropertySet::any();
-        let provided = PhysicalPropertySet::gather();
-        let enforcers = needed_enforcers(&required, &provided);
-        assert!(enforcers.is_empty());
-    }
-
-    #[test]
-    fn default_required_alternative_wraps_legacy_deriver() {
-        let scalars = ScalarArena::new();
-        let op = Operator::PhysicalLimit(LimitOp {
-            limit: Some(10),
-            offset: None,
-        });
-        let parent = PhysicalPropertySet::gather();
-
-        let legacy = derive_required(&op, &scalars, &parent, 1);
-        let alternatives = derive_required_alternatives(&op, &scalars, &parent, 1);
-
-        assert_eq!(alternatives.len(), 1);
-        assert_eq!(alternatives[0].kind, PropertyAlternativeKind::Default);
-        assert_eq!(alternatives[0].child_props, legacy);
-    }
-
-    #[test]
-    fn distribution_enforcer_cost_includes_startup_overhead() {
-        let stats = Statistics {
-            output_row_count: 1.0,
-            column_statistics: Default::default(),
-            ..Default::default()
-        };
-
-        let cost = estimate_enforcer_cost(
-            &EnforcerKind::Distribution(DistributionSpec::Broadcast),
-            &stats,
-        );
-
-        assert!(
-            cost > stats.compute_size() * NETWORK_COST,
-            "distribution enforcers must model startup overhead for tiny exchanges"
-        );
-    }
-
-    #[test]
-    fn distribution_enforcer_cost_estimate_has_network_dimension() {
-        let stats = Statistics {
-            output_row_count: 1000.0,
-            column_statistics: Default::default(),
-            ..Default::default()
-        };
-        let estimate = estimate_enforcer_cost_estimate(
-            &EnforcerKind::Distribution(DistributionSpec::Gather),
-            &stats,
-            &crate::optimizer::cost::CostOptions::default(),
-        );
-
-        assert!(estimate.memory_cost > 0.0);
-        assert!(estimate.network_cost > 0.0);
-    }
-
-    #[test]
-    fn sort_enforcer_cost_estimate_saturates_huge_and_sanitizes_invalid_stats() {
-        let options = crate::optimizer::cost::CostOptions::default();
-        let huge_stats = Statistics {
-            output_row_count: f64::MAX,
-            column_statistics: Default::default(),
-            ..Default::default()
-        };
-        let huge_estimate = estimate_enforcer_cost_estimate(
-            &EnforcerKind::Sort(OrderingSpec::Any),
-            &huge_stats,
-            &options,
-        );
-
-        assert!(huge_estimate.cpu_cost.is_finite());
-        assert!(huge_estimate.cpu_cost > 1.0e299);
-        assert!(huge_estimate.memory_cost.is_finite());
-        assert!(huge_estimate.memory_cost > 1.0e299);
-        assert_eq!(huge_estimate.network_cost, 0.0);
-
-        let invalid_stats = Statistics {
-            output_row_count: f64::NAN,
-            column_statistics: Default::default(),
-            ..Default::default()
-        };
-        let invalid_estimate = estimate_enforcer_cost_estimate(
-            &EnforcerKind::Sort(OrderingSpec::Any),
-            &invalid_stats,
-            &options,
-        );
-
-        assert!(invalid_estimate.cpu_cost.is_finite());
-        assert!(invalid_estimate.cpu_cost >= 0.0);
-        assert!(invalid_estimate.memory_cost.is_finite());
-        assert!(invalid_estimate.memory_cost >= 0.0);
-        assert_eq!(invalid_estimate.network_cost, 0.0);
-    }
-
-    #[test]
-    fn shuffle_join_output_needs_enforcer_for_narrower_shuffle_agg_requirement() {
-        let required = PhysicalPropertySet {
-            distribution: DistributionSpec::shuffle_agg([ColumnId(10)]),
-            ordering: OrderingSpec::Any,
-        };
-        let provided = PhysicalPropertySet {
-            distribution: DistributionSpec::shuffle_join([ColumnId(10), ColumnId(20)]),
-            ordering: OrderingSpec::Any,
-        };
-
-        let enforcers = needed_enforcers(&required, &provided);
-        assert_eq!(enforcers.len(), 1);
-        match &enforcers[0] {
-            EnforcerKind::Distribution(DistributionSpec::HashPartitioned { cols, source }) => {
-                assert_eq!(*source, HashSource::ShuffleAgg);
-                assert_eq!(cols.as_slice(), &[ColumnId(10)]);
-            }
-            other => panic!("expected ShuffleAgg([c10]) distribution enforcer, got {other:?}"),
-        }
-    }
-}
+mod tests;
 
 // ---------------------------------------------------------------------------
 // Sub-modules — populated by Tasks 3–13

@@ -163,6 +163,8 @@ pub(super) fn delete_launch_config(
     cache: bool,
     s3_endpoint: &str,
 ) -> Result<ScenarioLaunchConfig> {
+    let mut config_overlay = CrossProcessConfigOverlay::default();
+    set_page_cache(&mut config_overlay, cache);
     let identity = rest.static_s3_identity();
     let mut child = connector_reader_environment();
     for role in [&mut child.fe, &mut child.be] {
@@ -171,7 +173,7 @@ pub(super) fn delete_launch_config(
     }
     let mut launch = ScenarioLaunchConfig {
         child_environment: child,
-        config_overlay: cache_overlay(cache),
+        config_overlay,
         ..Default::default()
     };
     let endpoints = rest.endpoints();
@@ -192,20 +194,13 @@ pub(super) fn table_name(raw: &str) -> Result<String> {
     ensure!(parts.len() == 3 && parts.iter().all(|p| !p.is_empty() && p.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'_')), "fixture table must contain three exact identifiers");
     Ok(format!("{CATALOG}.{}.{}", parts[1], parts[2]))
 }
-fn cache_overlay(enabled: bool) -> CrossProcessConfigOverlay {
-    let mut overlay = CrossProcessConfigOverlay::default();
-    for key in [
-        "novarocks.runtime.cache.page-cache-enable",
-        "novarocks.runtime.cache.parquet-page-cache-enable",
-    ] {
-        overlay.set(
-            RoleTarget::AllBe,
-            RoleFile::Sidecar,
-            key,
-            enabled.to_string(),
-        );
-    }
-    overlay
+pub(super) fn set_page_cache(overlay: &mut CrossProcessConfigOverlay, enabled: bool) {
+    overlay.set(
+        RoleTarget::AllBe,
+        RoleFile::Sidecar,
+        "novarocks.runtime.cache.page-cache-capacity",
+        if enabled { "67108864" } else { "0" },
+    );
 }
 type ExpectedRow = (Option<i64>, Option<i64>, Option<String>);
 
@@ -218,6 +213,13 @@ fn row_bag(case: &Value) -> Result<Vec<ExpectedRow>> {
 async fn immutable_artifacts(
     rest: &IsolatedIcebergRestFixture,
     input: &PreparedInput,
+) -> Result<novarocks_iceberg::iceberg::io::FileIO> {
+    immutable_input_artifacts(rest, &[&input.corpus, &input.anomaly]).await
+}
+
+pub(super) async fn immutable_input_artifacts(
+    rest: &IsolatedIcebergRestFixture,
+    receipts: &[&GeneratedDeleteReceipt],
 ) -> Result<novarocks_iceberg::iceberg::io::FileIO> {
     use novarocks_connector_types::{StaticCredentialReference, StorageAccessDomainId};
     use novarocks_fs::{
@@ -245,16 +247,15 @@ async fn immutable_artifacts(
     // Fixture access identity is independent of execution fault-domain admission.
     let domain = StorageAccessDomainId::from_bytes(Sha256::digest(endpoint.as_bytes()).into());
     let mut verified = std::collections::BTreeMap::new();
-    for artifact in input.corpus.value["artifacts"]
-        .as_array()
-        .context("corpus inventory absent")?
+    let inventories = receipts
         .iter()
-        .chain(
-            input.anomaly.value["artifacts"]
+        .map(|receipt| {
+            receipt.value["artifacts"]
                 .as_array()
-                .context("anomaly inventory absent")?,
-        )
-    {
+                .context("missing artifact inventory")
+        })
+        .collect::<Result<Vec<_>>>()?;
+    for artifact in inventories.into_iter().flatten() {
         let path = artifact["path"].as_str().context("artifact path absent")?;
         let size = artifact["size"].as_u64().context("artifact size absent")?;
         let hash = artifact["sha256"]
@@ -303,6 +304,7 @@ impl Scenario for IcebergDeleteApplicability {
     fn declaration(&self) -> ScenarioDeclaration {
         let mut declaration = ScenarioDeclaration::container(file!())
             .with_fixture(ScenarioFixture::PrivateRestWithSpark)
+            .with_programs(&["python3"])
             .with_environment(crate::scenarios::declarations::DOCKER_ENVIRONMENT)
             .with_workers(3)
             .with_heavy(crate::scenarios::declarations::PRIVATE_REST_SPARK)
@@ -340,7 +342,7 @@ impl Scenario for IcebergDeleteApplicability {
             .lock()
             .map_err(|_| anyhow::anyhow!("delete fixture lock poisoned"))?;
         ensure!(slot.is_none(), "delete fixture launched more than once");
-        let rest = IsolatedIcebergRestFixture::start_until(root, deadline)?;
+        let rest = IsolatedIcebergRestFixture::start_with_spark_until(root, deadline)?;
         let fixture = slot.insert(Fixture { rest, input: None });
         let rest = &fixture.rest;
         fs::write(

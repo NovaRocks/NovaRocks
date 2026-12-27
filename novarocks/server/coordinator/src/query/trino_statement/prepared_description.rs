@@ -4,14 +4,14 @@
 
 use super::*;
 use crate::query::read_action::{
-    ReadServices, close_provider, io_source::ReadMetadataIoSource,
+    ReadServices, close_connector, io_source::ReadMetadataIoSource,
     local_preparation_profile_with_dependencies,
 };
 use crate::query::session_property_computation::QuerySessionPropertyCpuInput;
 use crate::query::statement_computation::statement_work_error;
 use crate::query_execution::completion_facts::{
-    CoordinatorCompletionCustody, CoordinatorPlanningCpuSource, StatementFactScope,
-    install_coordinator_fact_source,
+    CompletionFactOwners, CoordinatorCompletionCustody, CoordinatorPlanningCpuSource,
+    StatementFactScope, install_coordinator_fact_source,
 };
 use arrow::{
     array::{ArrayRef, BooleanArray, Int32Array, Int64Array, StringArray},
@@ -20,10 +20,11 @@ use arrow::{
     record_batch::RecordBatch,
 };
 use novarocks_connector_api::connector::ConnectorIoAdmissionPort;
+use novarocks_coordination::delivery::ResultField;
 use novarocks_query::{
     api::{
         LocalResultBuffer, LocalResultProducer, LocalUtf8Column, OwnedLocalResult, QueryResult,
-        ResultField, StatementBackendHealthFailure,
+        StatementBackendHealthFailure,
     },
     session_control::{GovernedActionContext, GovernedStatementAction, StatementActionValue},
     sql::trino_admission::{TrinoDescriptionAction, TrinoDescriptionKind, TrinoStatementSource},
@@ -34,8 +35,8 @@ use novarocks_scalar_types::{
     ValueTypeStorageLifetime,
 };
 use novarocks_sql::compiler::{
-    ConstantValidation, SqlCapturedCatalogPreparation, SqlDescribedColumn, SqlFunctionCatalog,
-    SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
+    ConstantValidation, SqlCapturedCatalogPreparation, SqlCompileError, SqlDescribedColumn,
+    SqlFunctionCatalog, SqlPreparedParameters, SqlSessionContext, SqlWriteAssignments,
 };
 use std::{
     alloc::Layout,
@@ -45,6 +46,7 @@ use std::{
 impl CoordinatorQuerySession {
     pub(super) async fn execute_trino_describe(
         &self,
+        group: ResourceGroup,
         source: TrinoStatementSource,
         description: TrinoDescriptionAction,
         parameters: Option<Arc<SqlPreparedParameters>>,
@@ -58,13 +60,16 @@ impl CoordinatorQuerySession {
             TrinoDescriptionKind::Output => StatementKind::DescribeOutput,
         };
         let plan = CommandPlan::local(kind, StatementOutputShape::ResultSet);
+        let (statement, state, deadline) = self.admit_command(source.sql(), &plan, group).await?;
         let result = match self
-            .start_trino_command(
+            .enter_command(
                 source.sql(),
-                plan,
                 statement_started_at,
                 statement_time,
                 None,
+                statement,
+                state,
+                deadline,
             )
             .await?
         {
@@ -107,6 +112,7 @@ impl CoordinatorQuerySession {
         io.configure_read_source(&profile)
             .map_err(connector_error)?;
         let job = DescriptionPreparation {
+            access: self.access.clone(),
             source,
             description,
             parameters,
@@ -128,7 +134,7 @@ impl CoordinatorQuerySession {
             io.clone(),
         ));
         Ok(DescriptionAction {
-            services: ReadServices::new(None, io),
+            services: ReadServices::new(io),
             catalog,
             cpu,
             future: Some(future),
@@ -141,6 +147,7 @@ impl CoordinatorQuerySession {
 }
 
 struct DescriptionPreparation {
+    access: novarocks_access_control::StatementAccess,
     source: TrinoStatementSource,
     description: TrinoDescriptionAction,
     parameters: Arc<SqlPreparedParameters>,
@@ -250,12 +257,42 @@ async fn prepare_description(
     io: Arc<ReadMetadataIoSource>,
 ) -> DescriptionResult {
     let mut health = None;
+    let cancellation = job.input.cancellation.clone();
     let result = run_description(job, &catalog, &cpu, io, &mut health).await;
-    close_provider(catalog, cpu).await?;
+    if let Err(error) = &result {
+        cancellation.fail(error);
+    }
+    close_connector(catalog, cpu).await?;
     match health {
         Some(health) => Err(health),
         None => Ok(result),
     }
+}
+
+/// Install the coordinator's catalog facts for one statement and resolve every
+/// round of relations its preparation needs. The caller closes the custody.
+/// The outer error is a refused installation; the inner one is the original
+/// catalog or analysis failure.
+pub(super) async fn capture_catalog_facts(
+    catalog: &CoordinatorCompletionCustody,
+    owners: CompletionFactOwners,
+    scope: StatementFactScope,
+    session: novarocks_connector_api::connector::read_stack::ConnectorSession,
+    property_inputs: Arc<novarocks_query::sql::session::registry::SessionPropertyInputs>,
+    mut preparation: SqlCapturedCatalogPreparation,
+) -> Result<Result<SqlCapturedCatalogPreparation, SqlCompileError>, String> {
+    install_coordinator_fact_source(catalog, owners, scope, session, property_inputs)?;
+    while !preparation.needs().is_empty() {
+        let continued = match catalog.resolve_catalog_relations(preparation.needs()).await {
+            Ok(facts) => preparation.continue_catalog(facts.into_boxed_slice()),
+            Err(error) => Err(error),
+        };
+        preparation = match continued {
+            Ok(preparation) => preparation,
+            Err(error) => return Ok(Err(error)),
+        };
+    }
+    Ok(Ok(preparation))
 }
 
 async fn run_description(
@@ -284,6 +321,10 @@ async fn run_description(
         .connector_context()
         .clone()
         .with_io_admission(io);
+    if let TrinoStatementAction::Prepare(preparation) = job.description.target.as_ref() {
+        let access = operation_access::CommandAccess::new(&job.access, &job.input);
+        operation_access::while_active(&job.input, access.preparation(source, preparation)).await?;
+    }
     let (mut query, write, overlays) = match *job.description.target {
         TrinoStatementAction::Query(TrinoQueryAction::Read(query)) => (query, None, Vec::new()),
         TrinoStatementAction::Prepare(preparation @ TrinoStatementPreparation::Insert(_)) => {
@@ -512,6 +553,13 @@ async fn run_description(
             ));
         };
         query = *body;
+        tokio::select! {
+            biased;
+            reason = job.input.cancellation.cancelled() => {
+                return Err(novarocks_query::session_outcome::cancellation_error(reason));
+            }
+            check = prepared.state.property_inputs().check_query_properties(&job.access, query.session_properties.iter()) => check?,
+        }
         let (catalog, database, _, optimizer, settings, properties) =
             prepared.state.into_query_attempt_inputs();
         sql_session = SqlSessionContext {
@@ -548,34 +596,42 @@ async fn run_description(
         qualifications,
     )
     .map_err(sql_error)?;
-    install_coordinator_fact_source(
+    if let Some(assignments) = write
+        .as_ref()
+        .and_then(|write| write.assignments.as_deref())
+    {
+        preparation
+            .include_write_policies(assignments)
+            .map_err(sql_error)?;
+    }
+    if sql_session
+        .sql_semantics
+        .has_default_computation_semantics()
+    {
+        preparation = preparation.allow_fresh_mv_storage();
+    }
+    let mut preparation = capture_catalog_facts(
         catalog,
         job.compiler.completion_fact_owners(),
-        StatementFactScope::governed_read_io_in(
+        StatementFactScope::governed_read_io(
+            execution.view_owners(),
             Arc::clone(&bindings),
             connector.clone(),
             sql_session.current_catalog.as_deref(),
             capacity.scope(),
             capacity.clone(),
-            None,
         )
         .map_err(statement_work_error)?
+        .with_statement_time(sql_session.sql_semantics.statement_time())
         .with_snapshot_planning_owned(control.clone(), execution.cancellation().clone())
         .with_query_local_overlays(overlays),
-        crate::query_execution::compiler::typed_connector_session(&connector)
-            .map_err(internal_error)?,
+        crate::query_execution::compiler::connector_session(&connector).map_err(internal_error)?,
         property_inputs,
+        preparation,
     )
-    .map_err(internal_error)?;
-    while !preparation.needs().is_empty() {
-        let facts = catalog
-            .resolve_catalog_relations(preparation.needs())
-            .await
-            .map_err(sql_error)?;
-        preparation = preparation
-            .continue_catalog(facts.into_boxed_slice())
-            .map_err(sql_error)?;
-    }
+    .await
+    .map_err(internal_error)?
+    .map_err(sql_error)?;
     if preparation.has_table_changes() {
         use crate::query_execution::completion_facts::{
             TableChangesPreparationInput, TableChangesPreparationTarget as Target,
@@ -621,23 +677,29 @@ async fn run_description(
         capacity.window_alias().clone(),
         family,
     )?;
-    cpu.describe_prepared(DescriptionCpuInput {
-        source: job.source,
-        kind: job.description.kind,
-        parameters: job.parameters,
-        preparation,
-        session: sql_session,
-        functions: job.compiler.description_functions(),
-        policy: job.compiler.constant_policy(),
-        write,
-        family,
-        producer,
-    })
-    .await
-    .map_err(|failure| {
-        *health = Some(failure);
-        internal_error("Description CPU has no proven exit")
-    })?
+    let (result, relations) = cpu
+        .describe_prepared(DescriptionCpuInput {
+            source: job.source.clone(),
+            kind: job.description.kind,
+            parameters: job.parameters,
+            preparation,
+            session: sql_session,
+            functions: job.compiler.description_functions(),
+            policy: job.compiler.constant_policy(),
+            write,
+            family,
+            producer,
+        })
+        .await
+        .map_err(|failure| {
+            *health = Some(failure);
+            internal_error("Description CPU has no proven exit")
+        })??;
+    catalog
+        .check_relation_access(&relations)
+        .await
+        .map_err(sql_error)?;
+    Ok(result)
 }
 
 fn connector_error(cause: novarocks_connector_types::ConnectorError) -> QueryServiceError {
@@ -663,8 +725,11 @@ struct DescriptionWrite {
     result_field: ResultField,
 }
 
+pub(crate) type DescriptionCpuResult =
+    Result<(OwnedLocalResult, Vec<novarocks_sql::compiler::AccessRecord>), QueryServiceError>;
+
 impl DescriptionCpuInput {
-    pub(crate) fn run(self) -> Result<OwnedLocalResult, QueryServiceError> {
+    pub(crate) fn run(self) -> DescriptionCpuResult {
         let mut write = self.write;
         let ctas = write.as_mut().and_then(|write| write.ctas_target.take());
         let described = match ctas.as_ref() {
@@ -716,7 +781,10 @@ impl DescriptionCpuInput {
             }
             TrinoDescriptionKind::Output => output_result(&self.producer, described.columns, facts),
         }?;
-        self.producer.finish_prepaid(result, backing)
+        Ok((
+            self.producer.finish_prepaid(result, backing)?,
+            described.relation_access,
+        ))
     }
 }
 
@@ -745,7 +813,7 @@ fn append_type(
     output.push(producer, &text)
 }
 
-type PreparedResult = (QueryResult, novarocks_workload_control::ResultPayloadBytes);
+type PreparedResult = (QueryResult, novarocks_query_results::ResultPayloadBytes);
 
 fn input_result(
     producer: &LocalResultProducer,
@@ -770,7 +838,9 @@ fn input_result(
     for (ordinal, parameter) in parameters.iter().enumerate() {
         producer.check()?;
         let position = i32::try_from(ordinal).map_err(|_| {
-            statement_work_error(novarocks_workload_control::WorkError::ArithmeticOverflow)
+            statement_work_error(
+                novarocks_query::statement_error::StatementError::ArithmeticOverflow,
+            )
         })?;
         positions.extend(producer, &[position])?;
         append_type(
@@ -977,45 +1047,32 @@ fn local_result(columns: Vec<ResultField>, arrays: Vec<ArrayRef>) -> Result<Quer
 mod tests {
     use super::*;
     use arrow::array::Array;
-    use novarocks_workload_control::{
-        ResourceConfig, ResultWindowClass, WorkClass, WorkRequest, WorkloadConfig, WorkloadControl,
-    };
+    use novarocks_query::cancellation::deadlines::StatementService;
+    use novarocks_query_admission::AdmissionConfig;
+    use novarocks_query_results::ResultWindowClass;
 
     fn with_producer<T>(run: impl FnOnce(&LocalResultProducer) -> T) -> T {
         with_local_window(|producer, _| run(producer))
     }
 
     fn with_local_window<T>(
-        run: impl FnOnce(&LocalResultProducer, &novarocks_workload_control::ResultWindowAlias) -> T,
+        run: impl FnOnce(&LocalResultProducer, &novarocks_query_results::ResultWindowAlias) -> T,
     ) -> T {
-        let host = WorkloadControl::try_new(
-            WorkloadConfig::default(),
-            ResourceConfig {
-                total_bytes: 1024 * 1024,
-                control_bytes: 1024,
-                per_scope_bytes: 1024 * 1024 - 1024,
-            },
-        )
-        .unwrap();
+        let host =
+            StatementService::new(AdmissionConfig::default(), std::task::Waker::wake).unwrap();
 
-        host.mark_ready().unwrap();
-        let (root, window) = host
-            .root_admission()
-            .try_begin_root_with_result(
-                WorkRequest::new(WorkClass::Management),
-                ResultWindowClass::Local,
-            )
-            .unwrap();
+        host.admission.open();
+        let (root, window) = host.test_window(ResultWindowClass::Local);
         let window = window.retain_alias();
         let producer = LocalResultProducer::try_new(
-            &root.owner.scope(),
+            &root.statement.clone(),
             window.clone(),
             ClientPresentationFamily::TrinoJson(Default::default()),
         )
         .unwrap();
         let output = run(&producer, &window);
-        root.owner.complete();
-        root.business.release();
+        root.statement.settle();
+
         output
     }
 

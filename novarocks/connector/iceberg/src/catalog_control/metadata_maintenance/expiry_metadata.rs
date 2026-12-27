@@ -24,13 +24,13 @@ use novarocks_connector_api::connector::{
     ConnectorOperationControl, ConnectorOperationControlView, ConnectorRequestContext,
 };
 use novarocks_connector_types::{
-    ConnectorError, ConnectorErrorKind, ConnectorInstanceDescriptor, ProviderBindingEpoch,
+    CatalogConnectorBinding, ConnectorError, ConnectorErrorKind, LocalConnectorBindingEpoch,
 };
 
 use super::RetentionPlan;
 use crate::catalog_control::maintenance_error::invalid_metadata;
 use crate::catalog_control::statistics::scoped_cpu::{
-    IcebergMetadataCpuOriginal, run_provider_metadata,
+    IcebergMetadataCpuOriginal, run_connector_metadata,
 };
 use crate::iceberg::{Error, TableUpdate, spec::TableMetadataRef, table::Table};
 
@@ -49,8 +49,8 @@ pub(super) async fn unused_dictionary_updates(
     table: &Table,
     retention: &RetentionPlan,
     context: &ConnectorRequestContext,
-    descriptor: &ConnectorInstanceDescriptor,
-    incarnation: ProviderBindingEpoch,
+    descriptor: &CatalogConnectorBinding,
+    incarnation: LocalConnectorBindingEpoch,
     reserved: NonZeroU64,
 ) -> Result<Vec<TableUpdate>, ConnectorError> {
     let metadata = table.metadata();
@@ -105,7 +105,7 @@ pub(super) async fn unused_dictionary_updates(
                     result: None,
                 },
             );
-            run_provider_metadata(cpu, &source).await?;
+            run_connector_metadata(cpu, &source).await?;
             specs.extend(source.take_retained_partition_specs()?);
         }
     }

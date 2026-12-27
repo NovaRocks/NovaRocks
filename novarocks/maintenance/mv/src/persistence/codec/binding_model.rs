@@ -4,7 +4,7 @@
 // The ASF licenses this file to you under the Apache License, Version 2.0.
 
 use bytes::Bytes;
-use novarocks_connector_types::ProviderSourceType;
+use novarocks_connector_types::ConnectorSourceType;
 use novarocks_scalar_types::CanonicalFactWriter;
 use prost::Message;
 
@@ -28,6 +28,8 @@ pub struct BindingDocument {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ViewBindingFacts {
+    /// Provenance of the bound content, independent of definition identity.
+    pub policy_applied: bool,
     pub view_uuid: Option<[u8; 16]>,
     pub reset_operation_id: Option<[u8; 16]>,
     pub uses: Vec<BoundFieldUse>,
@@ -99,7 +101,7 @@ pub struct BindingOccurrence {
     pub endpoint_visibility: Option<SourceEndpointVisibility>,
 }
 
-/// Exact bytes from SQL (B1) and the provider (A1 through A4).
+/// Exact bytes from SQL (B1) and the connector (A1 through A4).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct SourceBindingFacts {
     pub occurrence: Bytes,
@@ -120,7 +122,7 @@ pub enum ReadSelection {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundSourcePath {
     pub nodes: Vec<BoundSourceNode>,
-    pub leaf_type: ProviderSourceType,
+    pub leaf_type: ConnectorSourceType,
     pub whole_subtree: bool,
     pub read_declaration: Option<Bytes>,
 }
@@ -150,7 +152,7 @@ impl BindingOccurrence {
     }
 }
 
-/// B5's original SQL value identity with the statement's output placement.
+/// The binding's original SQL value identity with the statement's output placement.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct BoundOutput {
     pub ordinal: u32,
@@ -268,6 +270,7 @@ impl BindingDocument {
             // document revision. Changing a source snapshot alone does not
             // change the resolution of expressions.
             let mut sources = super::binding_v4::encode_view(view);
+            sources.policy_applied = None;
             sources.view_uuid = None;
             sources.reset_operation_id = None;
             resolution.bytes(&sources.encode_to_vec());

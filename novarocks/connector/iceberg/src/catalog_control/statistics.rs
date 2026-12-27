@@ -38,11 +38,10 @@ use novarocks_connector_api::connector::{
 };
 use novarocks_connector_types::{ConnectorError, ConnectorErrorKind};
 use novarocks_connector_types::{
-    StatisticsBasisRelation, StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence,
+    StatisticsColumnSelection, StatisticsDataVersion, StatisticsEvidence,
     StatisticsEvidenceRevision, StatisticsMetric, StatisticsMetricObservation,
     StatisticsMetricSource, StatisticsMetricState, StatisticsMetricValue, StatisticsMissing,
-    StatisticsMissingKind, StatisticsNumericNature, StatisticsReceipt, StatisticsRowCoverage,
-    StatisticsScanColumn,
+    StatisticsMissingKind, StatisticsNumericNature, StatisticsRowCoverage, StatisticsScanColumn,
 };
 use novarocks_iceberg_functions::{
     ICEBERG_THETA_AGGREGATE_NAME, estimate_compact_theta, supports_theta_input_type,
@@ -56,8 +55,8 @@ use crate::iceberg::puffin::APACHE_DATASKETCHES_THETA_V1;
 use crate::iceberg::spec::Type;
 use crate::manifest::{DataFileWithStats, extract_data_files_with_requested_average_sizes_at};
 use crate::metadata::{IcebergMetadata, IcebergTablePayload};
+use crate::read_snapshot::ObservationSource;
 use crate::statistics_ancestry::{AncestorNdvObservation, observe_ancestor_ndv_from_metadata};
-use crate::statistics_basis::basis_relation;
 use crate::statistics_codec::{statistics_data_version, statistics_metric_column};
 #[path = "statistics/async_publication.rs"]
 mod async_publication;
@@ -77,11 +76,11 @@ static STATISTICS_TRANSACTION_ADMISSIONS: std::sync::atomic::AtomicU64 =
     std::sync::atomic::AtomicU64::new(0);
 
 impl StatisticsReader for IcebergMetadata {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -136,15 +135,15 @@ impl StatisticsReader for IcebergMetadata {
     ) -> Result<StatisticsDataVersion, ConnectorError> {
         let original = scoped_cpu::scoped_prepared_source::IcebergObservedSourceReadFacts::for_row_mutation_current(
             source,
-            &novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor().instance_id.clone(),
+            &novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor().catalog_name.clone(),
                 incarnation: self.incarnation(),
             },
         )?;
-        statistics_data_version(
+        Ok(statistics_data_version(
             &original.access.metadata().uuid().to_string(),
             source.snapshot_id(),
-        )
+        ))
     }
 
     fn read_statistics_async(
@@ -161,8 +160,8 @@ impl StatisticsReader for IcebergMetadata {
             validate_context(&request.context)?;
             let table = self.table_payload(&request.table)?;
             let table_info = base_table_info(&table, "statistics read")?;
-            let owner = novarocks_connector_types::ConnectorProviderBindingKey {
-                instance_id: self.descriptor().instance_id.clone(),
+            let owner = novarocks_connector_types::LocalConnectorBindingKey {
+                catalog_name: self.descriptor().catalog_name.clone(),
                 incarnation: self.incarnation(),
             };
             let manifest_volume = request
@@ -190,7 +189,7 @@ impl StatisticsReader for IcebergMetadata {
                 .table_uuid
                 .as_deref()
                 .ok_or_else(|| corrupt("Iceberg table payload is missing its table UUID"))?;
-            let expected = statistics_data_version(uuid, snapshot_id)?;
+            let expected = statistics_data_version(uuid, snapshot_id);
             if request.data_version != expected {
                 return Err(invalid(
                     "Iceberg statistics request does not match its resolved table pin",
@@ -213,16 +212,15 @@ impl StatisticsReader for IcebergMetadata {
                                 expected.clone(),
                                 StatisticsMetricSource::CurrentManifest,
                                 StatisticsNumericNature::Exact,
-                                StatisticsBasisRelation::Identical,
                             ));
                         (metric, state)
                     })
                     .collect();
                 return StatisticsEvidence::try_new(
                     expected,
-                    StatisticsEvidenceRevision::try_new(Bytes::from(format!(
+                    StatisticsEvidenceRevision::new(Bytes::from(format!(
                         "iceberg-empty-manifests:{uuid}"
-                    )))?,
+                    ))),
                     StatisticsRowCoverage::AllVisibleRows,
                     metrics,
                 );
@@ -300,7 +298,6 @@ impl StatisticsReader for IcebergMetadata {
             // happened to measure, and letting its absence blank them out was how a
             // table with no Puffin ended up with no statistics at all.
             let table_for_files = physical.table.clone();
-            let control = request.context.clone();
             let average_size_columns = request
                 .metrics
                 .metrics()
@@ -313,7 +310,10 @@ impl StatisticsReader for IcebergMetadata {
             let files_result = extract_data_files_with_requested_average_sizes_at(
                 &table_for_files,
                 snapshot_id,
-                &control,
+                ObservationSource::Request {
+                    context: &request.context,
+                    jobs: self.runtime().planning_manifest_jobs(),
+                },
                 &average_size_columns,
             )
             .await;
@@ -341,7 +341,6 @@ impl StatisticsReader for IcebergMetadata {
                 &wanted_ndv,
                 observed.is_none_or(|source| source.snapshots == SnapshotLoading::All),
             );
-            let mut history = None;
             if !ndv.incomplete.is_empty()
                 && let Some(location) = physical
                     .table
@@ -378,7 +377,6 @@ impl StatisticsReader for IcebergMetadata {
                             &wanted_ndv,
                             true,
                         );
-                        history = Some(table);
                     }
                     Err(error)
                         if matches!(
@@ -394,7 +392,7 @@ impl StatisticsReader for IcebergMetadata {
                 }
             }
             project_statistics_evidence(
-                history.as_ref().map_or(metadata, |table| table.metadata()),
+                metadata,
                 &schema,
                 snapshot_id,
                 &request,
@@ -408,13 +406,13 @@ impl StatisticsReader for IcebergMetadata {
 
 pub(crate) fn original_statistics_pin<'a>(
     source: &'a novarocks_connector_api::connector::ConnectorProcessLocalPayload,
-    owner: &novarocks_connector_types::ConnectorProviderBindingKey,
+    owner: &novarocks_connector_types::LocalConnectorBindingKey,
     table: &IcebergTablePayload,
 ) -> Result<(Option<i64>, &'a IcebergObservedSourceReadFacts), ConnectorError> {
     use crate::metadata::TableMetadataProjection;
 
     source.validate_owner(owner)?;
-    let original = source.value::<IcebergObservedSourceReadFacts>(owner.instance_id.as_str())?;
+    let original = source.value::<IcebergObservedSourceReadFacts>(owner.catalog_name.as_str())?;
     let info = base_table_info(table, "original statistics read")?;
     let access = &original.access;
     let ident = access.identifier();
@@ -488,6 +486,37 @@ impl StatisticsFileFacts for crate::read_model::IcebergReadFile {
         self.partition_values.as_ref()
     }
 }
+
+/// Borrow manifest facts by the Iceberg ID of the measured field. Table-only
+/// requests need no column index, and every column metric shares the same one.
+struct IndexedFile<'a, F> {
+    facts: &'a F,
+    columns: std::cell::OnceCell<HashMap<i32, &'a crate::scan_model::IcebergColumnStats>>,
+}
+
+impl<'a, F: StatisticsFileFacts> IndexedFile<'a, F> {
+    fn new(file: &'a F) -> Self {
+        Self {
+            facts: file,
+            columns: std::cell::OnceCell::new(),
+        }
+    }
+
+    fn column_stats(&self, field_id: i32) -> Option<&'a crate::scan_model::IcebergColumnStats> {
+        self.columns
+            .get_or_init(|| {
+                self.facts
+                    .stats()
+                    .into_iter()
+                    .flat_map(HashMap::values)
+                    .filter_map(|stats| Some((stats.field_id?, stats)))
+                    .collect()
+            })
+            .get(&field_id)
+            .copied()
+    }
+}
+
 fn project_statistics_evidence<F: StatisticsFileFacts>(
     metadata: &crate::iceberg::spec::TableMetadata,
     schema: &crate::iceberg::spec::Schema,
@@ -500,8 +529,13 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     let expected = &request.data_version;
     let table_uuid = metadata.uuid().to_string();
     let arrow_schema = crate::scalar_integer_domain::metadata_sql_schema(metadata, schema)?;
-    for file in files {
-        for field in arrow_schema.fields() {
+    let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
+    for file in &files {
+        for (field, source) in arrow_schema
+            .fields()
+            .iter()
+            .zip(schema.as_struct().fields())
+        {
             let domain = match field.data_type() {
                 DataType::Int8 => Some(crate::scalar_integer_domain::ScalarIntegerDomain::Int8),
                 DataType::Int16 => Some(crate::scalar_integer_domain::ScalarIntegerDomain::Int16),
@@ -510,7 +544,7 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
             let Some(domain) = domain else {
                 continue;
             };
-            if let Some(metric) = column_stats(file, field.name()) {
+            if let Some(metric) = file.column_stats(source.id) {
                 for bytes in [metric.lower_bound.as_deref(), metric.upper_bound.as_deref()]
                     .into_iter()
                     .flatten()
@@ -533,12 +567,12 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     // manifest accounts for every row is a coverage fact; whether delete
     // files make a summed number an over-count is a per-metric numeric
     // fact, and it only bends the metrics it actually affects.
-    let row_coverage = if files.iter().all(|file| file.record_count().is_some()) {
+    let row_coverage = if files.iter().all(|file| file.facts.record_count().is_some()) {
         StatisticsRowCoverage::AllVisibleRows
     } else {
         StatisticsRowCoverage::PartialRows
     };
-    let has_deletes = files.iter().any(|file| file.has_deletes());
+    let has_deletes = files.iter().any(|file| file.facts.has_deletes());
 
     let mut metrics: BTreeMap<StatisticsMetric, StatisticsMetricState> = request
         .metrics
@@ -549,7 +583,7 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
         .map(|metric| {
             let state = manifest_metric(
                 &metric,
-                files,
+                &files,
                 &data_types,
                 field_ids,
                 has_deletes,
@@ -569,15 +603,14 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
         let state = match field.and_then(|field| ndv.resolved.get(field)) {
             Some(resolved) => {
                 let basis_version =
-                    statistics_data_version(&table_uuid, Some(resolved.basis_snapshot_id))?;
+                    statistics_data_version(&table_uuid, Some(resolved.basis_snapshot_id));
                 StatisticsMetricState::Available(StatisticsMetricObservation::new(
                     StatisticsMetricValue::F64(cap_ndv(resolved.ndv, row_count_ceiling)),
                     basis_version,
-                    StatisticsMetricSource::ProviderArtifact,
+                    StatisticsMetricSource::ConnectorArtifact,
                     // A Theta sketch estimates in both directions however
                     // complete its input was.
                     StatisticsNumericNature::TwoSidedApproximate,
-                    basis_relation(metadata, resolved.basis_snapshot_id, snapshot_id),
                 ))
             }
             None if field.is_some_and(|field| ndv.incomplete.contains(field)) => incomplete(
@@ -594,7 +627,7 @@ fn project_statistics_evidence<F: StatisticsFileFacts>(
     // The revision identifies the exact set of artifacts behind this answer.
     // Ancestors matter: a statistics file may be replaced on any snapshot in
     // the chain, and the cache must not keep serving the previous one.
-    let revision = evidence_revision(&table_uuid, snapshot_id, ndv)?;
+    let revision = evidence_revision(&table_uuid, snapshot_id, ndv);
     StatisticsEvidence::try_new(expected.clone(), revision, row_coverage, metrics)
 }
 
@@ -666,7 +699,7 @@ fn evidence_revision(
     table_uuid: &str,
     snapshot_id: i64,
     ndv: &AncestorNdvObservation,
-) -> Result<StatisticsEvidenceRevision, ConnectorError> {
+) -> StatisticsEvidenceRevision {
     let mut bases = ndv
         .resolved
         .iter()
@@ -689,7 +722,7 @@ fn evidence_revision(
     for byte in &digest[..16] {
         rendered.push_str(&format!("{byte:02x}"));
     }
-    StatisticsEvidenceRevision::try_new(Bytes::from(format!(
+    StatisticsEvidenceRevision::new(Bytes::from(format!(
         "iceberg/v2/{table_uuid}/{snapshot_id}/{rendered}"
     )))
 }
@@ -739,11 +772,11 @@ impl StatisticsCollection for IcebergMetadata {
         Box::pin(self.begin_collection_original_async(request, cpu))
     }
 
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
         self.descriptor()
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
         self.incarnation()
     }
 
@@ -852,7 +885,7 @@ impl IcebergMetadata {
             .collect();
         let session = IcebergStatisticsCollectionSession {
             body: Arc::new(StatisticsSessionBody {
-                provider: self.clone(),
+                connector: self.clone(),
                 operation_id: request.operation_id,
                 table_payload: table_payload.clone(),
                 data_version: request.data_version.clone(),
@@ -924,7 +957,7 @@ impl std::ops::Deref for IcebergStatisticsCollectionSession {
     }
 }
 struct StatisticsSessionBody {
-    provider: IcebergMetadata,
+    connector: IcebergMetadata,
     operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     table_payload: IcebergTablePayload,
     data_version: StatisticsDataVersion,
@@ -936,12 +969,12 @@ struct StatisticsSessionBody {
 }
 
 impl StatisticsCollectionSession for IcebergStatisticsCollectionSession {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
-        self.provider.descriptor()
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
+        self.connector.descriptor()
     }
 
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
-        self.provider.incarnation()
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
+        self.connector.incarnation()
     }
 
     fn operation_id(&self) -> novarocks_connector_types::ConnectorMutationOperationId {
@@ -955,22 +988,15 @@ impl StatisticsCollectionSession for IcebergStatisticsCollectionSession {
     fn finish(
         self: Box<Self>,
         artifacts: Vec<StatisticsArtifactDraft>,
-    ) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
+    ) -> Result<ExternalMutationOutcome<()>, ConnectorError> {
         let this = *self;
         validate_context(&this.context)?;
         let artifacts = validate_artifacts(&this.expectations, artifacts)?;
-        let revision =
-            collection_revision(&this.data_version, this.operation_id, &this.expectations)?;
         if artifacts.is_empty() {
-            return statistics_receipt(
-                &this.provider,
-                this.operation_id,
-                this.data_version.clone(),
-                revision,
-                Bytes::new(),
-                ExternalMutationEffect::NoOp,
-            );
+            return Ok(empty_collection_outcome());
         }
+        let revision =
+            collection_revision(&this.data_version, this.operation_id, &this.expectations);
         publication::publish(this, artifacts, revision)
     }
 
@@ -982,11 +1008,11 @@ impl StatisticsCollectionSession for IcebergStatisticsCollectionSession {
 }
 
 impl AsyncStatisticsCollectionSession for IcebergStatisticsCollectionSession {
-    fn descriptor(&self) -> &novarocks_connector_types::ConnectorInstanceDescriptor {
-        self.provider.descriptor()
+    fn descriptor(&self) -> &novarocks_connector_types::CatalogConnectorBinding {
+        self.connector.descriptor()
     }
-    fn incarnation(&self) -> novarocks_connector_types::ProviderBindingEpoch {
-        self.provider.incarnation()
+    fn incarnation(&self) -> novarocks_connector_types::LocalConnectorBindingEpoch {
+        self.connector.incarnation()
     }
     fn operation_id(&self) -> novarocks_connector_types::ConnectorMutationOperationId {
         self.operation_id
@@ -1000,7 +1026,7 @@ impl AsyncStatisticsCollectionSession for IcebergStatisticsCollectionSession {
         novarocks_connector_api::connector::ConnectorMetadataMaintenanceIoProfile,
         ConnectorError,
     > {
-        <IcebergMetadata as StatisticsCollection>::io_profile(&self.provider)
+        <IcebergMetadata as StatisticsCollection>::io_profile(&self.connector)
     }
     fn prepare_publication_async<'a>(
         &'a mut self,
@@ -1067,9 +1093,9 @@ impl IcebergStatisticsCollectionSession {
             .as_mut()
             .ok_or_else(|| invalid("Statistics publication is not prepared"))?;
         match prepared {
-            async_publication::PreparedStatisticsPublication::NoOp(outcome) => {
-                Ok(StatisticsPublicationReady::Settled(outcome.clone()))
-            }
+            async_publication::PreparedStatisticsPublication::Settled(outcome) => Ok(
+                StatisticsPublicationReady::Settled(outcome.as_ref().clone()),
+            ),
             async_publication::PreparedStatisticsPublication::Active(source) => {
                 let ready = source.finish().await?;
                 if matches!(
@@ -1079,7 +1105,7 @@ impl IcebergStatisticsCollectionSession {
                             ExternalMutationOutcome::KnownCommitted { .. }
                         )
                 ) {
-                    self.provider
+                    self.connector
                         .runtime()
                         .control_state()
                         .invalidate_table(&self.table_payload.namespace, &self.table_payload.table);
@@ -1103,8 +1129,10 @@ impl IcebergStatisticsCollectionSession {
             // Begin owns only immutable measurement facts. There is no
             // operation, output allocation, or publication to settle. Install
             // the real closed state before returning, so prepare cannot reopen.
-            self.publication = Some(async_publication::PreparedStatisticsPublication::NoOp(
-                known_uncommitted(invalid("Statistics collection closed before publication")),
+            self.publication = Some(async_publication::PreparedStatisticsPublication::Settled(
+                Box::new(known_uncommitted(invalid(
+                    "Statistics collection closed before publication",
+                ))),
             ));
         }
         let close = match self
@@ -1112,9 +1140,9 @@ impl IcebergStatisticsCollectionSession {
             .as_mut()
             .expect("original closed/prepared slot")
         {
-            async_publication::PreparedStatisticsPublication::NoOp(outcome) => {
+            async_publication::PreparedStatisticsPublication::Settled(outcome) => {
                 StatisticsPublicationClose::Observed {
-                    outcome: outcome.clone(),
+                    outcome: outcome.as_ref().clone(),
                     owned_objects_disposed: true,
                 }
             }
@@ -1129,7 +1157,7 @@ impl IcebergStatisticsCollectionSession {
                 ..
             }
         ) {
-            self.provider
+            self.connector
                 .runtime()
                 .control_state()
                 .invalidate_table(&self.table_payload.namespace, &self.table_payload.table);
@@ -1318,7 +1346,7 @@ fn collection_revision(
     data_version: &StatisticsDataVersion,
     operation_id: novarocks_connector_types::ConnectorMutationOperationId,
     expectations: &[StatisticsArtifactIdentity],
-) -> Result<StatisticsEvidenceRevision, ConnectorError> {
+) -> StatisticsEvidenceRevision {
     let mut digest = Sha256::new();
     digest.update(data_version.as_bytes());
     digest.update(operation_id.to_bytes());
@@ -1328,7 +1356,7 @@ fn collection_revision(
         }
         digest.update(expectation.blob_type().as_bytes());
     }
-    StatisticsEvidenceRevision::try_new(Bytes::copy_from_slice(&digest.finalize()[..16]))
+    StatisticsEvidenceRevision::new(Bytes::copy_from_slice(&digest.finalize()[..16]))
 }
 
 impl ConnectorStatistics for IcebergMetadata {
@@ -1356,38 +1384,37 @@ fn base_table_info<'a>(
 fn pinned_data_version(
     info: &crate::scan_model::IcebergTableInfo,
 ) -> Result<StatisticsDataVersion, ConnectorError> {
-    statistics_data_version(
+    Ok(statistics_data_version(
         info.table_uuid
             .as_deref()
             .ok_or_else(|| corrupt("Iceberg table payload is missing its table UUID"))?,
         info.current_snapshot_id,
-    )
+    ))
 }
 
 fn manifest_metric<F: StatisticsFileFacts>(
     metric: &StatisticsMetric,
-    files: &[F],
+    files: &[IndexedFile<'_, F>],
     data_types: &HashMap<String, DataType>,
     field_ids: &HashMap<String, i32>,
     has_deletes: bool,
     basis_version: &StatisticsDataVersion,
 ) -> StatisticsMetricState {
-    // Every manifest-derived value describes the queried snapshot itself, so
-    // the basis relation is identity; only the numeric direction varies.
+    // Every manifest-derived value is measured on the queried snapshot itself;
+    // only the numeric direction varies.
     let available = |value: StatisticsMetricValue| {
         StatisticsMetricState::Available(StatisticsMetricObservation::new(
             value,
             basis_version.clone(),
             StatisticsMetricSource::CurrentManifest,
             manifest_numeric_nature(metric, has_deletes),
-            StatisticsBasisRelation::Identical,
         ))
     };
     match metric {
         StatisticsMetric::DataFileBytes => files
             .iter()
             .try_fold(0_u64, |total, file| {
-                total.checked_add(u64::try_from(file.file_size()).ok()?)
+                total.checked_add(u64::try_from(file.facts.file_size()).ok()?)
             })
             .map(|value| available(StatisticsMetricValue::U64(value)))
             .unwrap_or_else(|| {
@@ -1396,7 +1423,7 @@ fn manifest_metric<F: StatisticsFileFacts>(
         StatisticsMetric::RowCount => files
             .iter()
             .try_fold(0_u64, |total, file| {
-                total.checked_add(u64::try_from(file.record_count()?).ok()?)
+                total.checked_add(u64::try_from(file.facts.record_count()?).ok()?)
             })
             .map(|value| available(StatisticsMetricValue::U64(value)))
             .unwrap_or_else(|| incomplete("Iceberg manifest does not report every row count")),
@@ -1407,11 +1434,10 @@ fn manifest_metric<F: StatisticsFileFacts>(
             files
                 .iter()
                 .try_fold(0_u64, |total, file| {
-                    let stats = column_stats(file, column)?;
+                    let stats = file.column_stats(field_id)?;
                     let nulls = u64::try_from(stats.null_count?).ok()?;
-                    let rows = u64::try_from(file.record_count()?).ok()?;
-                    if stats.field_id != Some(field_id)
-                        || nulls > rows
+                    let rows = u64::try_from(file.facts.record_count()?).ok()?;
+                    if nulls > rows
                         || (nulls == rows
                             && (stats.lower_bound.is_some() || stats.upper_bound.is_some()))
                     {
@@ -1427,11 +1453,14 @@ fn manifest_metric<F: StatisticsFileFacts>(
                 })
         }
         StatisticsMetric::AverageSize { column } => {
+            let Some(&field_id) = field_ids.get(&column.to_ascii_lowercase()) else {
+                return missing_column(column);
+            };
             let total_rows = files.iter().try_fold(0_u64, |total, file| {
-                total.checked_add(u64::try_from(file.record_count()?).ok()?)
+                total.checked_add(u64::try_from(file.facts.record_count()?).ok()?)
             });
             let total_size = files.iter().try_fold(0_u64, |total, file| {
-                total.checked_add(u64::try_from(column_stats(file, column)?.column_size?).ok()?)
+                total.checked_add(u64::try_from(file.column_stats(field_id)?.column_size?).ok()?)
             });
             match (total_rows, total_size) {
                 (Some(rows), Some(size)) => available(StatisticsMetricValue::F64(if rows == 0 {
@@ -1444,11 +1473,13 @@ fn manifest_metric<F: StatisticsFileFacts>(
         }
         StatisticsMetric::Minimum { column } | StatisticsMetric::Maximum { column } => {
             let lower = matches!(metric, StatisticsMetric::Minimum { .. });
-            let Some(data_type) = data_types.get(&column.to_ascii_lowercase()) else {
+            let name = column.to_ascii_lowercase();
+            let (Some(data_type), Some(&field_id)) = (data_types.get(&name), field_ids.get(&name))
+            else {
                 return missing_column(column);
             };
             let mut values = files.iter().map(|file| {
-                let stats = column_stats(file, column)?;
+                let stats = file.column_stats(field_id)?;
                 let bytes = if lower {
                     stats.lower_bound.as_deref()?
                 } else {
@@ -1472,15 +1503,6 @@ fn manifest_metric<F: StatisticsFileFacts>(
             incomplete("Iceberg NDV is resolved from Puffin, not from the manifest")
         }
     }
-}
-
-fn column_stats<'a, F: StatisticsFileFacts>(
-    file: &'a F,
-    column: &str,
-) -> Option<&'a crate::scan_model::IcebergColumnStats> {
-    file.stats()?
-        .iter()
-        .find_map(|(name, stats)| name.eq_ignore_ascii_case(column).then_some(stats))
 }
 
 fn decode_bound(bytes: &[u8], data_type: &DataType) -> Option<StatisticsMetricValue> {
@@ -1540,30 +1562,16 @@ fn compare_bound(
     }
 }
 
-fn statistics_receipt(
-    provider: &IcebergMetadata,
-    operation_id: novarocks_connector_types::ConnectorMutationOperationId,
-    data_version: StatisticsDataVersion,
-    revision: StatisticsEvidenceRevision,
-    payload: Bytes,
-    effect: ExternalMutationEffect,
-) -> Result<ExternalMutationOutcome<StatisticsReceipt>, ConnectorError> {
-    Ok(ExternalMutationOutcome::KnownCommitted {
-        cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
-        effect,
-        receipt: StatisticsReceipt::try_new(
-            provider.descriptor().clone(),
-            provider.incarnation(),
-            operation_id,
-            data_version,
-            revision,
-            payload,
-        )?,
+fn empty_collection_outcome() -> ExternalMutationOutcome<()> {
+    ExternalMutationOutcome::KnownCommitted {
+        effect: ExternalMutationEffect::NoOp,
+        receipt: (),
         finalization: ExternalMutationFinalization::Complete,
-    })
+        cleanup: ExternalMutationFinalization::Complete,
+    }
 }
 
-fn known_uncommitted(error: ConnectorError) -> ExternalMutationOutcome<StatisticsReceipt> {
+fn known_uncommitted(error: ConnectorError) -> ExternalMutationOutcome<()> {
     ExternalMutationOutcome::KnownUncommitted {
         failure: ConnectorMutationFailure::from_connector(error.clone()),
         cleanup: novarocks_connector_api::connector::ExternalMutationFinalization::Complete,
@@ -1626,13 +1634,15 @@ fn future3_bytes<A, B, C, F: std::future::Future>(_: fn(A, B, C) -> F) -> usize 
 
 #[cfg(test)]
 mod tests {
+    mod integer_statistics;
+
     use super::*;
     use novarocks_connector_api::connector::{
         ConnectorMetadata, ConnectorRequestContext, ConnectorTableRequest, ConnectorTableResolution,
     };
     use novarocks_connector_types::{
-        ConnectorInstanceDescriptor, ConnectorInstanceId, ConnectorProviderId,
-        ConnectorTableIdentity, ProviderBindingEpoch,
+        CatalogConnectorBinding, CatalogName, ConnectorName, ConnectorTableIdentity,
+        LocalConnectorBindingEpoch,
     };
 
     use crate::access_binding::IcebergReadBinding;
@@ -1644,9 +1654,7 @@ mod tests {
     fn context() -> ConnectorRequestContext {
         ConnectorRequestContext::try_new(
             Instant::now() + std::time::Duration::from_secs(5),
-            novarocks_connector_api::connector::ConnectorStopOwner::new().view(),
-            1024 * 1024,
-            1024 * 1024,
+            novarocks_resource_api::stop::StopSource::new().view(),
             novarocks_connector_types::testkit::statement_operation_identity(),
         )
         .expect("context")
@@ -1676,10 +1684,10 @@ mod tests {
             )
             .map_err(crate::metadata::metadata_creation_error)
         })
-        .expect("provider complete type author")
+        .expect("connector complete type author")
     }
 
-    fn provider() -> (
+    fn connector() -> (
         tokio::runtime::Runtime,
         crate::testkit::rest_catalog::RestTestCatalog,
         IcebergMetadata,
@@ -1709,28 +1717,28 @@ mod tests {
             )
             .expect("control runtime"),
         );
-        let descriptor = ConnectorInstanceDescriptor {
-            provider_id: ConnectorProviderId::parse("iceberg").expect("provider"),
-            instance_id: ConnectorInstanceId::parse("ice").expect("instance"),
+        let descriptor = CatalogConnectorBinding {
+            connector_name: ConnectorName::parse("iceberg").expect("connector"),
+            catalog_name: CatalogName::parse("ice").expect("instance"),
         };
-        let provider = IcebergMetadata::new(
+        let connector = IcebergMetadata::new(
             descriptor,
-            ProviderBindingEpoch::from_bytes([4; 16]),
+            LocalConnectorBindingEpoch::from_bytes([4; 16]),
             runtime,
         );
-        (executor, warehouse, provider)
+        (executor, warehouse, connector)
     }
 
     #[test]
     fn empty_collection_requires_no_publication_preparation() {
-        let (executor, _warehouse, provider) = provider();
+        let (executor, _warehouse, connector) = connector();
         executor.block_on(async {
             use crate::catalog::CatalogNamespaceName;
             use crate::catalog::catalog_request::CatalogPublicationRequest;
             use crate::catalog::error::CatalogOutcome;
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                provider.runtime(),
-                provider.incarnation(),
+                connector.runtime(),
+                connector.incarnation(),
                 CatalogPublicationRequest::CreateNamespace {
                     namespace: CatalogNamespaceName::new("empty_stats"),
                     properties: HashMap::new(),
@@ -1751,8 +1759,8 @@ mod tests {
                 .build()
                 .unwrap();
             let outcome = crate::catalog::admission_test_support::publish_catalog_fixture(
-                provider.runtime(),
-                provider.incarnation(),
+                connector.runtime(),
+                connector.incarnation(),
                 CatalogPublicationRequest::CreateTable {
                     namespace: CatalogNamespaceName::new("empty_stats"),
                     creation: crate::iceberg::TableCreation::builder()
@@ -1770,7 +1778,7 @@ mod tests {
             );
         });
         let identity = ConnectorTableIdentity {
-            instance_id: provider.descriptor().instance_id.clone(),
+            catalog_name: connector.descriptor().catalog_name.clone(),
             namespace: Arc::from("empty_stats"),
             table: Arc::from("t"),
         };
@@ -1782,7 +1790,7 @@ mod tests {
                 &mut request,
                 &mut work,
             );
-        let metadata = provider
+        let metadata = connector
             .load_table(
                 ConnectorTableRequest {
                     table: identity,
@@ -1798,7 +1806,7 @@ mod tests {
 
         STATISTICS_TRANSACTION_ADMISSIONS.store(0, std::sync::atomic::Ordering::Relaxed);
         let start = StatisticsCollection::begin_collection(
-            &provider,
+            &connector,
             StatisticsCollectionStartRequest {
                 operation_id: novarocks_connector_types::testkit::connector_mutation_operation_id(),
                 table: metadata.table,
@@ -1965,6 +1973,47 @@ mod tests {
         assert!(!input.nullable());
     }
 
+    // The private requirement builder fixes the manifest order used on both sides of Root.
+    #[test]
+    fn explicit_columns_produce_one_theta_per_field_in_schema_order() {
+        let fields = (1..=1_025)
+            .map(|id| {
+                Arc::new(crate::iceberg::spec::NestedField::required(
+                    id,
+                    format!("c{id}"),
+                    Type::Primitive(PrimitiveType::Int),
+                ))
+            })
+            .collect::<Vec<_>>();
+        let schema = crate::iceberg::spec::Schema::builder()
+            .with_fields(fields)
+            .build()
+            .unwrap();
+        let columns = (1..=1_025)
+            .rev()
+            .map(|id| Arc::from(format!("C{id}")))
+            .collect::<Vec<_>>();
+        let selection = StatisticsColumnSelection::explicit(columns).unwrap();
+        let requirements = collection_requirements(
+            &schema,
+            &execution_fixture(&schema, Default::default()),
+            &selection,
+        )
+        .unwrap();
+        assert_eq!(requirements.len(), schema.as_struct().fields().len());
+        for (ordinal, requirement) in requirements.iter().enumerate() {
+            let id = i32::try_from(ordinal + 1).unwrap();
+            assert_eq!(requirement.input().ordinal(), ordinal);
+            assert_eq!(requirement.input().name(), format!("c{id}"));
+            assert_eq!(requirement.artifact().input_fields(), &[id]);
+            assert_eq!(
+                requirement.artifact().blob_type(),
+                APACHE_DATASKETCHES_THETA_V1
+            );
+            assert_eq!(requirement.function_name(), ICEBERG_THETA_AGGREGATE_NAME);
+        }
+    }
+
     #[test]
     fn explicit_unsupported_field_fails_while_default_omits_it() {
         let schema = crate::iceberg::spec::Schema::builder()
@@ -1976,14 +2025,14 @@ mod tests {
             ))])
             .build()
             .expect("schema");
-        assert!(
-            collection_requirements(
-                &schema,
-                &execution_fixture(&schema, Default::default()),
-                &StatisticsColumnSelection::Explicit(vec![Arc::from("v")]),
-            )
-            .is_err()
-        );
+        let error = collection_requirements(
+            &schema,
+            &execution_fixture(&schema, Default::default()),
+            &StatisticsColumnSelection::Explicit(vec![Arc::from("v")]),
+        )
+        .unwrap_err();
+        assert_eq!(error.kind(), ConnectorErrorKind::Unsupported);
+        assert!(error.message().contains("column `v`"));
         assert!(
             collection_requirements(
                 &schema,
@@ -1992,80 +2041,6 @@ mod tests {
             )
             .expect("default selection")
             .is_empty()
-        );
-    }
-
-    #[test]
-    fn collection_preserves_actual_property_domains_and_plain_carriers() {
-        let schema = crate::iceberg::spec::Schema::builder()
-            .with_fields(vec![
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    1,
-                    "h",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    2,
-                    "b",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    3,
-                    "n",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    4,
-                    "raw",
-                    Type::Primitive(PrimitiveType::Binary),
-                )),
-                Arc::new(crate::iceberg::spec::NestedField::optional(
-                    5,
-                    "fixed",
-                    Type::Primitive(PrimitiveType::Fixed(16)),
-                )),
-            ])
-            .build()
-            .unwrap();
-        let properties = [(crate::schema_mapping::nominal_declaration::PROPERTY.into(),r#"{"version":1,"fields":[{"id":1,"domain":"hll"},{"id":2,"domain":"bitmap"},{"id":3,"domain":"largeint"}]}"#.into())]
-        .into();
-        let execution = execution_fixture(&schema, properties);
-        let requirements =
-            collection_requirements(&schema, &execution, &StatisticsColumnSelection::Default)
-                .unwrap();
-        use novarocks_scalar_types::ValueLogicalType;
-        assert_eq!(
-            requirements
-                .iter()
-                .map(|requirement| requirement.input().value_type().logical_type())
-                .collect::<Vec<_>>(),
-            vec![
-                ValueLogicalType::Hll,
-                ValueLogicalType::Bitmap,
-                ValueLogicalType::LargeInt,
-                ValueLogicalType::Physical,
-                ValueLogicalType::Physical
-            ]
-        );
-        assert_eq!(
-            requirements
-                .iter()
-                .map(|requirement| requirement.input().data_type().clone())
-                .collect::<Vec<_>>(),
-            vec![
-                DataType::Binary,
-                DataType::Binary,
-                DataType::FixedSizeBinary(16),
-                DataType::BinaryView,
-                DataType::BinaryView
-            ]
-        );
-        assert_eq!(
-            requirements
-                .iter()
-                .map(|requirement| requirement.artifact().input_fields().to_vec())
-                .collect::<Vec<_>>(),
-            vec![vec![1], vec![2], vec![3], vec![4], vec![5]]
         );
     }
 
@@ -2147,7 +2122,7 @@ mod tests {
                 .expect("draft"),
             ],
         )
-        .expect_err("provider-private artifact properties must be rejected");
+        .expect_err("connector-private artifact properties must be rejected");
         assert_eq!(error.kind(), ConnectorErrorKind::InvalidRequest);
     }
 
@@ -2241,15 +2216,94 @@ mod tests {
         }
     }
 
+    // Count access to the original manifest map, including across different metrics.
+    #[test]
+    fn manifest_metrics_share_one_field_index_per_file() {
+        struct CountedFile {
+            reads: std::cell::Cell<usize>,
+            facts: DataFileWithStats,
+        }
+        impl StatisticsFileFacts for CountedFile {
+            fn stats(&self) -> Option<&HashMap<String, crate::scan_model::IcebergColumnStats>> {
+                self.reads.set(self.reads.get() + 1);
+                self.facts.stats()
+            }
+            fn record_count(&self) -> Option<i64> {
+                self.facts.record_count()
+            }
+            fn file_size(&self) -> i64 {
+                self.facts.file_size()
+            }
+            fn has_deletes(&self) -> bool {
+                self.facts.has_deletes()
+            }
+            fn partition_spec_id(&self) -> Option<i32> {
+                self.facts.partition_spec_id()
+            }
+            fn partition_values(&self) -> Option<&crate::iceberg::spec::Struct> {
+                self.facts.partition_values()
+            }
+        }
+        let files = [1, 2].map(|n| {
+            let mut facts = manifest_file(Some(4), "k", false);
+            let map = facts.column_stats.as_mut().unwrap();
+            let mut other = map["k"].clone();
+            other.field_id = Some(7);
+            other.null_count = Some(n);
+            other.column_size = Some(48);
+            map.insert("Other".into(), other);
+            CountedFile {
+                facts,
+                reads: std::cell::Cell::new(0),
+            }
+        });
+        let indexed = files.each_ref().map(IndexedFile::new);
+        let types = HashMap::from([("k".to_owned(), DataType::Int32)]);
+        let ids = HashMap::from([("k".to_owned(), 1), ("other".to_owned(), 7)]);
+        let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
+        for (metric, expected) in [
+            (
+                StatisticsMetric::Minimum { column: "K".into() },
+                StatisticsMetricValue::I64(1),
+            ),
+            (
+                StatisticsMetric::Maximum { column: "k".into() },
+                StatisticsMetricValue::I64(9),
+            ),
+            (
+                StatisticsMetric::NullCount {
+                    column: "other".into(),
+                },
+                StatisticsMetricValue::U64(3),
+            ),
+            (
+                StatisticsMetric::AverageSize {
+                    column: "OTHER".into(),
+                },
+                StatisticsMetricValue::F64(12.0),
+            ),
+        ] {
+            let StatisticsMetricState::Available(value) =
+                manifest_metric(&metric, &indexed, &types, &ids, false, &basis)
+            else {
+                panic!("missing manifest metric {metric:?}");
+            };
+            assert_eq!(value.value(), &expected);
+        }
+        for file in files {
+            assert_eq!(file.reads.get(), 1);
+        }
+    }
+
     fn manifest_nature(
         metric: &StatisticsMetric,
         has_deletes: bool,
     ) -> Option<StatisticsNumericNature> {
-        let files = vec![manifest_file(Some(4), "k", has_deletes)];
+        let file = manifest_file(Some(4), "k", has_deletes);
         let data_types = HashMap::from([("k".to_string(), DataType::Int32)]);
-        let basis =
-            StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).expect("data version");
+        let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
         let field_ids = HashMap::from([("k".to_string(), 1)]);
+        let files = [IndexedFile::new(&file)];
         match manifest_metric(metric, &files, &data_types, &field_ids, has_deletes, &basis) {
             StatisticsMetricState::Available(observation) => Some(observation.numeric_nature()),
             _ => None,
@@ -2262,7 +2316,8 @@ mod tests {
             manifest_file(Some(4), "k", true),
             manifest_file(Some(3), "k", false),
         ];
-        let basis = StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).unwrap();
+        let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
+        let files = files.each_ref().map(IndexedFile::new);
         let metric = |metric| match manifest_metric(
             &metric,
             &files,
@@ -2284,9 +2339,9 @@ mod tests {
 
     #[test]
     fn manifest_row_count_requires_every_file() {
-        let files = vec![manifest_file(None, "k", false)];
-        let basis =
-            StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).expect("data version");
+        let file = manifest_file(None, "k", false);
+        let files = [IndexedFile::new(&file)];
+        let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
         assert!(matches!(
             manifest_metric(
                 &StatisticsMetric::RowCount,
@@ -2302,13 +2357,14 @@ mod tests {
 
     #[test]
     fn complete_null_count_rejects_another_field_and_impossible_file_counts() {
-        let basis = StatisticsDataVersion::try_new(Bytes::from_static(b"table-v1")).unwrap();
+        let basis = StatisticsDataVersion::new(Bytes::from_static(b"table-v1"));
         let metric = StatisticsMetric::NullCount {
             column: Arc::from("k"),
         };
         let fields = HashMap::from([("k".to_string(), 1)]);
         let observe = |files: &[DataFileWithStats]| {
-            manifest_metric(&metric, files, &HashMap::new(), &fields, false, &basis)
+            let files = files.iter().map(IndexedFile::new).collect::<Vec<_>>();
+            manifest_metric(&metric, &files, &HashMap::new(), &fields, false, &basis)
         };
         let mut file = manifest_file(Some(4), "k", false);
         let stats = file.column_stats.as_mut().unwrap().get_mut("k").unwrap();

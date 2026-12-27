@@ -18,12 +18,10 @@
 //! Concrete pure planning turns retained by the original statement Source.
 use crate::query::compiler::{CoordinatorQueryCompilerError, CoordinatorQueryPurpose};
 use crate::query_execution::{
-    package_freeze::CompiledPackageCarrier, physical_encoding::PreparedStaticPlan,
-    provider_read_facts::FrozenProviderRead,
+    connector_read_facts::FrozenConnectorReadAccess, package_freeze::CompiledPackageCarrier,
+    physical_encoding::PreparedStaticPlan,
 };
-use crate::task_execution::blocking_io::{
-    ConnectorBlockingIoError, ConnectorOperationJob, ConnectorSourceCloseResult,
-};
+use crate::task_execution::blocking_io::{ConnectorBlockingIoError, ConnectorOperationJob};
 use async_trait::async_trait;
 use novarocks_query::{
     api::StatementBackendHealthFailure,
@@ -35,7 +33,7 @@ use novarocks_query::{
 use novarocks_sql::compiler::{
     CatalogRelationFact, ExplainLevel, ExplainRenderBudget, SqlCompilation, SqlCompileControl,
     SqlCompileError, SqlCompileProgress, SqlCompletedPlan, SqlFactBatch,
-    SqlFinalPlanCompileRequest, SqlFunctionCatalog, SqlLogicalExplainCatalog,
+    SqlFinalPlanCompileRequest, SqlFunctionCatalog, SqlLogicalExplainCatalog, SqlOutputEstimates,
     SqlPlanningEnvironment, SqlSessionContext, TableChangesNeed,
 };
 use std::sync::{
@@ -48,7 +46,8 @@ fn client_render_schema_error(
     error: novarocks_sql::compiler::ClientRenderSchemaError,
 ) -> CoordinatorQueryCompilerError {
     match error {
-        error @ novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedClientType {
+        error @ novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedJsonPath { .. }
+        | error @ novarocks_sql::compiler::ClientRenderSchemaError::UnsupportedClientType {
             ..
         } => CoordinatorQueryCompilerError::Application(
             novarocks_query::session_error::QueryServiceError::from_user_error(
@@ -131,6 +130,7 @@ enum ReadPreparedKind {
         options: Arc<crate::query_execution::contract::ResolvedQueryOptions>,
     },
     Profile {
+        level: ExplainLevel,
         parts: crate::query_execution::internal_consumer::profile::PreparedProfileComputationParts,
         plan: Arc<novarocks_physical_plan::PhysicalPlan>,
         annotations: Arc<[novarocks_sql::compiler::SqlDisplayAnnotation]>,
@@ -152,7 +152,6 @@ pub(crate) struct LogicalFinishInput {
     pub(crate) sealed_functions: Arc<novarocks_functions::PureEngineFunctionCatalog>,
     pub(crate) policy: novarocks_functions::ConstantValidation,
     pub(crate) environment: SqlPlanningEnvironment,
-    pub(crate) level: ExplainLevel,
 }
 struct CatalogQualificationSource {
     bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
@@ -162,7 +161,7 @@ struct CatalogQualificationSource {
 impl CatalogQualificationSource {
     fn observe(
         &self,
-        candidates: &[novarocks_connector_types::ConnectorInstanceId],
+        candidates: &[novarocks_connector_types::CatalogName],
     ) -> Result<novarocks_sql::compiler::CatalogQualifications, SqlCompileError> {
         self.bindings
             .observe_catalog_qualifications(candidates, Some(self.application.as_ref()))
@@ -287,7 +286,13 @@ impl TableChangesArgumentsInput {
     }
 }
 
+pub(super) type WriteEncoding = Result<
+    crate::query_execution::compiler::PreparedDmlWriteAssembly,
+    crate::dml::error::DmlExecutionError,
+>;
+pub(crate) type EncodeWrite = Box<dyn FnOnce() -> WriteEncoding + Send>;
 enum PlanningCpuInput {
+    EncodeWrite(EncodeWrite),
     QueryContexts(Box<crate::query::session_property_computation::QueryContextsCpuInput>),
     PreparedDescription(
         Box<crate::query::trino_statement::prepared_description::DescriptionCpuInput>,
@@ -330,15 +335,18 @@ enum PlanningCpuInput {
         facts: Box<[CatalogRelationFact]>,
     },
     LogicalFinish(Box<LogicalFinishInput>),
+    LogicalRender(Box<novarocks_sql::compiler::SqlBoundQuery>, ExplainLevel),
+    LogicalEstimates {
+        bound: Box<novarocks_sql::compiler::SqlBoundQuery>,
+        binding: novarocks_sql::binding::SqlTableBindingId,
+        summary: novarocks_connector_types::TableStatisticsSummary,
+    },
 }
+
 enum PlanningCpuOutput {
+    Write(Box<WriteEncoding>),
     PreparedDescription(
-        Box<
-            Result<
-                novarocks_query::api::OwnedLocalResult,
-                novarocks_query::session_error::QueryServiceError,
-            >,
-        >,
+        Box<crate::query::trino_statement::prepared_description::DescriptionCpuResult>,
     ),
     TableSequenceArguments(
         Result<Vec<novarocks_sql::compiler::TableSequenceArgumentFact>, SqlCompileError>,
@@ -438,7 +446,9 @@ enum PlanningCpuOutput {
     Encoded(Box<Result<ReadEncodedParts, CoordinatorQueryCompilerError>>),
     Rendered(Result<Vec<String>, FinalPlanCompletionError>),
     LogicalCatalog(Box<Result<SqlLogicalExplainCatalog, SqlCompileError>>),
+    LogicalBound(Box<Result<novarocks_sql::compiler::SqlBoundQuery, SqlCompileError>>),
     LogicalLines(Result<Vec<String>, SqlCompileError>),
+    LogicalEstimates(Result<SqlOutputEstimates, SqlCompileError>),
 }
 struct PlanningCpuBody {
     system_snapshot: Option<crate::system_tables::SystemTableCpuStaging>,
@@ -446,10 +456,10 @@ struct PlanningCpuBody {
     input: Option<PlanningCpuInput>,
     output: Option<PlanningCpuOutput>,
     candidate: Option<CompletedPhysicalPlanCandidate>,
-    access: Option<FinalPlanRuntimeAccess<FrozenProviderRead>>,
+    access: Option<FinalPlanRuntimeAccess<FrozenConnectorReadAccess>>,
     capabilities: Option<
         std::collections::BTreeMap<
-            novarocks_physical_plan::ProviderReadOccurrenceId,
+            novarocks_physical_plan::ConnectorReadOccurrenceId,
             crate::query_execution::preparation::attempt_access::FrozenReadCapability,
         >,
     >,
@@ -498,6 +508,7 @@ impl PlanningCpuOriginal {
         body.started = true;
         let input = body.input.take().expect("original planning input");
         let output = match input {
+            PlanningCpuInput::EncodeWrite(work) => PlanningCpuOutput::Write(Box::new(work())),
             PlanningCpuInput::PreparedDescription(input) => {
                 PlanningCpuOutput::PreparedDescription(Box::new(input.run()))
             }
@@ -625,15 +636,22 @@ impl PlanningCpuOriginal {
             PlanningCpuInput::LogicalContinue { logical, facts } => {
                 PlanningCpuOutput::LogicalCatalog(Box::new(logical.continue_catalog(facts)))
             }
+            PlanningCpuInput::LogicalRender(bound, level) => {
+                PlanningCpuOutput::LogicalLines(bound.explain(level))
+            }
+            PlanningCpuInput::LogicalEstimates {
+                bound,
+                binding,
+                summary,
+            } => PlanningCpuOutput::LogicalEstimates(bound.output_estimates(binding, &summary)),
             PlanningCpuInput::LogicalFinish(input) => {
                 let input = *input;
-                PlanningCpuOutput::LogicalLines(input.logical.finish_with_table_arguments(
+                PlanningCpuOutput::LogicalBound(Box::new(input.logical.bind_with_table_arguments(
                     &[],
                     input.functions.as_ref(),
                     input.sealed_functions,
                     input.policy,
                     input.environment,
-                    input.level,
                     |needs| {
                         TableSequenceArgumentsInput {
                             interpreter: input.required_constants,
@@ -643,7 +661,7 @@ impl PlanningCpuOriginal {
                         .evaluate()
                         .map(Vec::into_boxed_slice)
                     },
-                ))
+                )))
             }
         };
         body.output = Some(output);
@@ -677,7 +695,13 @@ impl PlanningCpuOriginal {
             .freeze_root_output(root_output)
             .map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
         let profile = matches!(input.purpose, ReadEncodingPurpose::Profile(_)).then(|| {
+            let novarocks_sql::compiler::SqlDisplayIntent::Explain { level, .. } =
+                candidate.display_intent()
+            else {
+                unreachable!("a profiled plan was compiled for EXPLAIN ANALYZE")
+            };
             (
+                level,
                 Arc::clone(candidate.plan()),
                 candidate.display_annotations().to_vec().into(),
             )
@@ -761,10 +785,11 @@ impl PlanningCpuOriginal {
             },
             ReadEncodingPurpose::Profile(planning_started_at) => {
                 let parts = crate::query_execution::internal_consumer::profile::prepare_profile_computation_parts(
-                    description, novarocks_query::api::PlanSeal::Version(input.version), options,
+                    description, novarocks_coordination::PlanSeal::Version(input.version), options,
                 ).map_err(|error| CoordinatorQueryCompilerError::Engine(error.to_string()))?;
-                let (plan, annotations) = profile.expect("original Profile snapshot");
+                let (level, plan, annotations) = profile.expect("original Profile snapshot");
                 ReadPreparedKind::Profile {
+                    level,
                     parts,
                     plan,
                     annotations,
@@ -781,6 +806,12 @@ impl PlanningCpuOriginal {
     }
 }
 struct PlanningSubmissionFailure(novarocks_failure_types::SharedFailureCause);
+
+impl From<PlanningSubmissionFailure> for crate::dml::error::DmlExecutionError {
+    fn from(error: PlanningSubmissionFailure) -> Self {
+        Self::Compilation(error.0)
+    }
+}
 
 impl From<PlanningSubmissionFailure> for SqlCompileError {
     fn from(error: PlanningSubmissionFailure) -> Self {
@@ -836,10 +867,7 @@ impl Drop for PlanningDriverLoan<'_> {
         *target = self.body.take();
     }
 }
-fn run_planning_original(
-    original: &mut Arc<PlanningCpuOriginal>,
-    _: &ConnectorSourceCloseResult<'_>,
-) -> Option<()> {
+fn run_planning_original(original: &mut Arc<PlanningCpuOriginal>) -> Option<()> {
     original.run_once();
     Some(())
 }
@@ -937,7 +965,7 @@ impl CoordinatorPlanningCpuSource {
     }
     pub(super) fn install_completed_in(
         &self,
-        source: &mut Option<super::provider_source::CompletionResult>,
+        source: &mut Option<super::connector_source::CompletionResult>,
         input: &mut Option<CompletedReadCpuInput>,
     ) -> Result<(), &'static str> {
         let mut driver_loan = self.driver_loan();
@@ -1099,6 +1127,17 @@ impl CoordinatorPlanningCpuSource {
         self.retire_received();
         Ok(unpack(output))
     }
+    pub(super) async fn encode_write(
+        &self,
+        work: EncodeWrite,
+    ) -> Result<WriteEncoding, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::EncodeWrite(work));
+        self.receive(|output| match output {
+            PlanningCpuOutput::Write(result) => *result,
+            _ => panic!("write encoding returned another phase"),
+        })
+        .await
+    }
     pub(crate) async fn prepare_read_in(
         &self,
     ) -> Result<Result<(), CoordinatorQueryCompilerError>, StatementBackendHealthFailure> {
@@ -1186,6 +1225,7 @@ impl CoordinatorPlanningCpuSource {
             Err(error) => Err(error),
             Ok(parts) => {
                 let ReadPreparedKind::Profile {
+                    level,
                     parts: profile_parts,
                     plan,
                     annotations,
@@ -1215,7 +1255,7 @@ impl CoordinatorPlanningCpuSource {
                     Err(error) => Err(CoordinatorQueryCompilerError::Engine(error.to_string())),
                     Ok(()) => {
                         let (computation, output) = body.profile_received.take().unwrap();
-                        let completion = crate::query_execution::completion::PreparedQueryCompletion::completed_profile(plan, annotations, planning_started_at.elapsed(), std::time::Instant::now(), control);
+                        let completion = crate::query_execution::completion::PreparedQueryCompletion::completed_profile(level, plan, annotations, planning_started_at.elapsed(), std::time::Instant::now(), control);
                         body.ready_profile = Some(Box::new(crate::query::compiler::PreparedAsyncProfile { computation: Some(computation), output, completion }));
                         Ok(())
                     }
@@ -1283,7 +1323,7 @@ impl CoordinatorPlanningCpuSource {
             return Ok(Err(crate::system_tables::control_error(
                 novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(
-                        novarocks_workload_control::WorkError::Conflict,
+                        novarocks_query::statement_error::StatementError::Conflict,
                     ),
                 ),
             )));
@@ -1341,7 +1381,7 @@ impl CoordinatorPlanningCpuSource {
             return Ok(Err(crate::system_tables::control_error(
                 novarocks_scalar_types::CompileControlError::Source(
                     novarocks_failure_types::SharedFailureCause::new(
-                        novarocks_workload_control::WorkError::Conflict,
+                        novarocks_query::statement_error::StatementError::Conflict,
                     ),
                 ),
             )));
@@ -1606,10 +1646,7 @@ impl CoordinatorPlanningCpuSource {
         &self,
         input: crate::query::trino_statement::prepared_description::DescriptionCpuInput,
     ) -> Result<
-        Result<
-            novarocks_query::api::OwnedLocalResult,
-            novarocks_query::session_error::QueryServiceError,
-        >,
+        crate::query::trino_statement::prepared_description::DescriptionCpuResult,
         StatementBackendHealthFailure,
     > {
         self.install(PlanningCpuInput::PreparedDescription(Box::new(input)));
@@ -1711,8 +1748,40 @@ impl CoordinatorPlanningCpuSource {
     pub(crate) async fn logical_finish(
         &self,
         input: LogicalFinishInput,
-    ) -> Result<Result<Vec<String>, SqlCompileError>, StatementBackendHealthFailure> {
+    ) -> Result<
+        Result<novarocks_sql::compiler::SqlBoundQuery, SqlCompileError>,
+        StatementBackendHealthFailure,
+    > {
         self.install(PlanningCpuInput::LogicalFinish(Box::new(input)));
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalBound(result) => *result,
+            _ => panic!("logical analysis returned another phase"),
+        })
+        .await
+    }
+    pub(crate) async fn logical_estimates(
+        &self,
+        bound: novarocks_sql::compiler::SqlBoundQuery,
+        binding: novarocks_sql::binding::SqlTableBindingId,
+        summary: novarocks_connector_types::TableStatisticsSummary,
+    ) -> Result<Result<SqlOutputEstimates, SqlCompileError>, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::LogicalEstimates {
+            bound: Box::new(bound),
+            binding,
+            summary,
+        });
+        self.receive(|output| match output {
+            PlanningCpuOutput::LogicalEstimates(result) => result,
+            _ => panic!("logical estimates returned another phase"),
+        })
+        .await
+    }
+    pub(crate) async fn logical_render(
+        &self,
+        bound: novarocks_sql::compiler::SqlBoundQuery,
+        level: ExplainLevel,
+    ) -> Result<Result<Vec<String>, SqlCompileError>, StatementBackendHealthFailure> {
+        self.install(PlanningCpuInput::LogicalRender(Box::new(bound), level));
         self.receive(|output| match output {
             PlanningCpuOutput::LogicalLines(result) => result,
             _ => panic!("logical finish returned another phase"),
@@ -1742,7 +1811,9 @@ impl SqlCompletionCpuPort for CoordinatorPlanningCpuSource {
         &self,
         request: SqlFinalPlanCompileRequest,
     ) -> SqlCompletionCpuResult<SqlCompileProgress> {
-        self.install(PlanningCpuInput::Start(Box::new(request)));
+        self.install(PlanningCpuInput::Start(Box::new(
+            request.require_relation_access(),
+        )));
         self.receive(|output| match output {
             PlanningCpuOutput::Progress(result) => result,
             _ => panic!("planning start returned another phase"),
@@ -1898,7 +1969,6 @@ mod map64_planning_worker_tests {
     use novarocks_physical_plan::{PipelineDopDomain, PlanVersionId};
     use novarocks_sql::compiler::{
         DEFAULT_COMPLETION_LIMITS, SessionOptimizerSettings, SqlCompileIntent, SqlStatementInput,
-        builtin_sql_function_catalog,
     };
 
     fn request() -> SqlFinalPlanCompileRequest {
@@ -1909,6 +1979,8 @@ mod map64_planning_worker_tests {
             sql = format!("SELECT map_agg(1, m) AS m FROM ({sql}) q{level}");
         }
         let query = novarocks_sql_parser::parser::parse_query(&sql).unwrap();
+        use crate::fixtures::functions::{Aggregate, installed};
+        let sealed = installed(&[&Aggregate]);
         SqlFinalPlanCompileRequest::new(
             PlanVersionId::try_new([43; 16]).unwrap(),
             SqlStatementInput::parsed_query(Box::new(query)),
@@ -1924,8 +1996,8 @@ mod map64_planning_worker_tests {
                 },
             },
             SqlPlanningEnvironment::Distributed,
-            builtin_sql_function_catalog().snapshot(),
-            novarocks_builtin_functions::testkit::shared_installed_builtin_owner_catalogue(),
+            novarocks_sql::compiler::SqlFunctionCatalog::snapshot(sealed.metadata()),
+            sealed,
             crate::application::test_constant_policy(),
             SqlCompileControl::unbounded(),
             PipelineDopDomain {
@@ -1937,10 +2009,7 @@ mod map64_planning_worker_tests {
         )
     }
 
-    fn verify_on_original_cpu(
-        input: &mut Option<SqlCompileProgress>,
-        _: &ConnectorSourceCloseResult<'_>,
-    ) -> Option<()> {
+    fn verify_on_original_cpu(input: &mut Option<SqlCompileProgress>) -> Option<()> {
         assert!(
             std::thread::current()
                 .name()
@@ -2017,6 +2086,18 @@ mod map64_planning_worker_tests {
         // preserving CPU receipt, using the production 16MiB worker factory.
         let progress = planning
             .start(request())
+            .await
+            .expect("original planning worker health")
+            .expect("public SQL completion");
+        let SqlCompileProgress::Incomplete(bound) = progress else {
+            panic!("logical planning must wait for the access step");
+        };
+        let novarocks_sql::compiler::SqlNeedBatch::RelationAccess { id, .. } = bound.needs() else {
+            panic!("source-free derived maps must not request catalog observations");
+        };
+        let access = SqlFactBatch::RelationAccess(*id);
+        let progress = planning
+            .finish(bound, access, SqlCompileControl::unbounded())
             .await
             .expect("original planning worker health")
             .expect("public SQL completion");

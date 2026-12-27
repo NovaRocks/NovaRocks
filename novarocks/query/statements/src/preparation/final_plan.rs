@@ -19,12 +19,13 @@
 //!
 //! SQL publishes immutable typed needs and consumes exact fact batches. This
 //! module owns the asynchronous application loop around that pure protocol,
-//! statement cancellation, the admitted `WorkScope`, and publication of the
+//! statement cancellation, the admitted `StatementContext`, and publication of the
 //! validated immutable plan candidate. Connector handles, DTOs, task
 //! placement, encoders, and runtime objects remain outside this boundary.
 
 use std::{fmt, sync::Arc, time::Instant};
 
+use crate::cancellation::deadlines::{CancellationView, StatementContext};
 use async_trait::async_trait;
 use novarocks_physical_plan::{
     ConstantReferenceError, PhysicalPlan, PlanConstructionError, validate_plan_observed,
@@ -34,7 +35,6 @@ use novarocks_sql::compiler::{
     SqlDisplayAnnotation, SqlDisplayIntent, SqlFactBatch, SqlFinalPlanCompileRequest, SqlNeedBatch,
     render_completed_plan, render_completed_plan_tree_with_display,
 };
-use novarocks_workload_control::{CancellationView, WorkScope};
 
 use super::runtime_access::{
     CompletedPlanWithAccess, FinalPlanAccessError, FrozenReadAccess, ReadAccessSink,
@@ -181,7 +181,7 @@ impl CompletedPhysicalPlanCandidate {
     /// Render this plan as ordinary EXPLAIN.
     ///
     /// The plan is already complete, so rendering asks nothing of anyone: no
-    /// catalog, no provider, and no task. A statement compiled to be executed
+    /// catalog, no connector, and no task. A statement compiled to be executed
     /// has no EXPLAIN text to give, and says so rather than inventing one.
     pub fn render_explain_lines(
         &self,
@@ -241,7 +241,7 @@ fn validate_candidate_plan(
 /// current exact SQL need batch. A fact source cannot retain compiler state,
 /// mint a plan, or substitute a different need batch.
 ///
-/// Answering a need can require freezing a provider read, which yields a
+/// Answering a need can require freezing a connector read, which yields a
 /// runtime capability that must not travel with the facts. The sink is where
 /// such a capability goes the instant it is taken, so the driver accounts for
 /// it whether or not this call goes on to succeed. A source that freezes
@@ -313,6 +313,25 @@ impl SqlCompletionPureSteps {
     }
 }
 
+/// A statement whose names are bound and whose access has been checked. The
+/// next step is its logical planning.
+pub struct AuthorizedCompletion {
+    compilation: novarocks_sql::compiler::SqlCompilation,
+    facts: SqlFactBatch,
+    control: novarocks_sql::compiler::SqlCompileControl,
+}
+
+impl AuthorizedCompletion {
+    /// Whether the statement reads a table that workers scan. System and
+    /// metadata relations alone answer `false`.
+    pub fn reads_ordinary_table(&self) -> bool {
+        self.compilation
+            .bound_query()
+            .expect("an authorized completion holds its bound statement")
+            .reads_ordinary_table()
+    }
+}
+
 /// Drives one query's pure SQL completion protocol under its admitted scope.
 ///
 /// The driver carries no resource authority. It interrupts the pending role
@@ -338,7 +357,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
     pub async fn complete(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
         taken: &ReadAccessSink<A>,
         cpu: &dyn SqlCompletionCpuPort,
     ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
@@ -346,14 +365,101 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
         if let Err(error) = scope.check() {
             return Ok(Err(governance_error(error)));
         }
-        let cancellation = match scope.cancellation() {
-            Ok(cancellation) => cancellation,
-            Err(error) => return Ok(Err(governance_error(error))),
-        };
+        match cpu.start(request).await? {
+            Ok(progress) => self.drive(progress, control, scope, taken, cpu).await,
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    /// Resolve names and check access, and stop before logical planning. The
+    /// request must require the relation access step, which ends this part even
+    /// when the statement reads no relation.
+    pub async fn bind(
+        &self,
+        request: SqlFinalPlanCompileRequest,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<AuthorizedCompletion> {
+        let control = request.control().clone();
+        if let Err(error) = scope.check() {
+            return Ok(Err(governance_error(error)));
+        }
+        let cancellation = scope.cancellation();
         let mut progress = match cpu.start(request).await? {
             Ok(progress) => progress,
             Err(error) => return Ok(Err(error)),
         };
+        loop {
+            if let Err(error) = scope.check() {
+                return Ok(Err(governance_error(error)));
+            }
+            let SqlCompileProgress::Incomplete(compilation) = progress else {
+                return Ok(Err(FinalPlanCompletionError::Compiler {
+                    message: Arc::from("planning completed without a relation access check"),
+                }));
+            };
+            let authorizes = matches!(compilation.needs(), SqlNeedBatch::RelationAccess { .. });
+            let facts = match self
+                .resolve(
+                    &cancellation,
+                    control.deadline(),
+                    compilation.needs(),
+                    taken,
+                )
+                .await
+            {
+                Ok(facts) => facts,
+                Err(error) => return Ok(Err(error)),
+            };
+            if authorizes {
+                return Ok(Ok(AuthorizedCompletion {
+                    compilation,
+                    facts,
+                    control,
+                }));
+            }
+            progress = match cpu.finish(compilation, facts, control.clone()).await? {
+                Ok(progress) => progress,
+                Err(error) => return Ok(Err(error)),
+            };
+        }
+    }
+
+    /// Plan an authorized statement from logical planning to its candidate,
+    /// costed for `workers`.
+    pub async fn plan(
+        &self,
+        authorized: AuthorizedCompletion,
+        workers: novarocks_sql::compiler::OptimizerWorkerCount,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
+        let AuthorizedCompletion {
+            compilation,
+            facts,
+            control,
+        } = authorized;
+        let compilation = match compilation.with_worker_count(workers) {
+            Ok(compilation) => compilation,
+            Err(error) => return Ok(Err(compiler_error(error))),
+        };
+        match cpu.finish(compilation, facts, control.clone()).await? {
+            Ok(progress) => self.drive(progress, control, scope, taken, cpu).await,
+            Err(error) => Ok(Err(error)),
+        }
+    }
+
+    async fn drive(
+        &self,
+        mut progress: SqlCompileProgress,
+        control: novarocks_sql::compiler::SqlCompileControl,
+        scope: &StatementContext,
+        taken: &ReadAccessSink<A>,
+        cpu: &dyn SqlCompletionCpuPort,
+    ) -> SqlCompletionCpuResult<CompletedPhysicalPlanCandidate> {
+        let cancellation = scope.cancellation();
         loop {
             if let Err(error) = scope.check() {
                 return Ok(Err(governance_error(error)));
@@ -464,7 +570,7 @@ impl<A: Send> FinalPlanCompletionDriver<A> {
     pub(crate) async fn complete_for_test(
         &self,
         request: SqlFinalPlanCompileRequest,
-        scope: &WorkScope,
+        scope: &StatementContext,
     ) -> Result<CompletedPlanWithAccess<A>, FinalPlanCompletionFailure<A>> {
         let taken = ReadAccessSink::new();
         let candidate = self
@@ -606,7 +712,7 @@ fn access_error(error: FinalPlanAccessError) -> FinalPlanCompletionError {
     }
 }
 
-fn governance_error(error: novarocks_workload_control::WorkError) -> FinalPlanCompletionError {
+fn governance_error(error: crate::statement_error::StatementError) -> FinalPlanCompletionError {
     FinalPlanCompletionError::Source {
         source: novarocks_execution_types::failure::SharedFailureCause::from_static_detail(
             error,

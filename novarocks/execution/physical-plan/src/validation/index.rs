@@ -15,16 +15,10 @@
 // specific language governing permissions and limitations
 // under the License.
 
-use super::*;
-
-use std::collections::btree_map::Entry;
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 use std::sync::Arc;
 
-use crate::{
-    AggregatePhase, EdgeId, Fragment, FragmentId, NodeId, NodeKind, PhysicalNode, RootOrdinal,
-    ValueId,
-};
+use crate::{Fragment, FragmentId, NodeId, NodeKind, PhysicalNode, ValueId};
 
 use novarocks_scalar_types::{
     CompileCheckpoints, CompileControlError, ControlOwnedResourceFacts, ControlResourceCounter,
@@ -169,7 +163,7 @@ impl FragmentValidationIndexes {
             })?;
             owner.counter.layout(arc, count)?;
             // Two source traversals, including each terminal lookup, use the
-            // sole locked tree work bound. No source B or maximum ID is used.
+            // same ordered lookup work units. No source B or maximum ID is used.
             owner.counter.work(control_resource_mul(
                 control_resource_mul(control_resource_add(count, 1)?, 2)?,
                 ControlResourceCounter::lookup_work(count)?,
@@ -266,13 +260,13 @@ impl FragmentValidationIndexes {
         output_ports: &BTreeMap<NodeId, Arc<ValuePortIndex>>,
         mut admission: Option<&mut IndexAdmission<'_, '_>>,
     ) -> Result<VisibleInputIndex, ControlResourceError> {
-        // A scan reads the provider columns through its own port.
+        // A scan reads the connector columns through its own port.
         let visible = if let NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } = &node.kind
         {
             let values = if let Some(owner) = admission.as_deref_mut() {
-                let count = provider_outputs.len();
+                let count = connector_outputs.len();
                 owner.counter.buffer::<ValueId>(count, 1)?;
                 owner.counter.tree::<ValueId, usize>(count)?;
                 owner.counter.arc::<ValuePortIndex>(1)?;
@@ -280,13 +274,13 @@ impl FragmentValidationIndexes {
                 owner.gate()?;
                 let mut values = Vec::new();
                 owner.reserve(&mut values, count)?;
-                for value in provider_outputs.iter().map(|(_, value)| *value) {
+                for value in connector_outputs.iter().map(|(_, value)| *value) {
                     values.push(value);
                     owner.work.step()?;
                 }
                 values
             } else {
-                provider_outputs
+                connector_outputs
                     .iter()
                     .map(|(_, value)| *value)
                     .collect::<Vec<_>>()
@@ -378,10 +372,6 @@ impl FragmentValidationIndexes {
     }
 }
 
-#[cfg(test)]
-#[path = "index_borrowed_tests.rs"]
-mod index_borrowed_tests;
-
 #[derive(Clone, Debug, Default)]
 pub(crate) struct ValueMappingIndex {
     pub(crate) by_destination: BTreeMap<ValueId, BTreeMap<Option<ValueId>, usize>>,
@@ -414,67 +404,14 @@ impl ValueMappingIndex {
             .get(&destination)
             .is_some_and(|sources| sources.contains_key(&Some(source)))
     }
-
-    pub(crate) fn resolve(
-        &self,
-        destination: ValueId,
-        allow_identical_duplicates: bool,
-    ) -> Option<ValueId> {
-        let sources = self.by_destination.get(&destination)?;
-        if sources.len() != 1 {
-            return None;
-        }
-        let (source, occurrences) = sources.first_key_value()?;
-        if !allow_identical_duplicates && *occurrences != 1 {
-            return None;
-        }
-        *source
-    }
-}
-
-pub(crate) struct SemanticTraceWorkBudget {
-    pub(crate) remaining: usize,
-}
-
-impl SemanticTraceWorkBudget {
-    pub(crate) const fn new(limits: &PlanLimits) -> Self {
-        Self {
-            remaining: limits.plan_semantic_trace_work,
-        }
-    }
-
-    pub(crate) fn charge(&mut self, work: usize) -> bool {
-        let Some(remaining) = self.remaining.checked_sub(work) else {
-            return false;
-        };
-        self.remaining = remaining;
-        true
-    }
 }
 
 #[derive(Default)]
-pub(crate) struct SemanticTraceIndexes {
-    pub(crate) ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
-    pub(crate) edges: BTreeMap<EdgeId, ValueMappingIndex>,
-    pub(crate) projects: BTreeMap<(FragmentId, NodeId), ValueMappingIndex>,
-    pub(crate) unions: BTreeMap<(FragmentId, NodeId, usize), ValueMappingIndex>,
-    pub(crate) aggregate_sequences:
-        BTreeMap<(FragmentId, NodeId), BTreeMap<crate::AggregateSequenceId, Option<usize>>>,
-}
-
-#[derive(Default)]
-pub(crate) struct RuntimeFilterLineageIndexes {
+pub(crate) struct RuntimeFilterIndexes {
     pub(crate) parents: BTreeMap<FragmentId, BTreeMap<NodeId, Option<NodeId>>>,
-    pub(crate) ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
     pub(crate) apply_ports:
         BTreeMap<(FragmentId, NodeId, RuntimeFilterApplyPortKey), Option<ValuePortIndex>>,
-    pub(crate) scan_provider_ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
-    pub(crate) build_frontiers: BTreeMap<(FragmentId, NodeId), RuntimeFilterFrontierIndex>,
-}
-
-pub(crate) struct RuntimeFilterFrontierIndex {
-    pub(crate) build: BTreeSet<EdgeId>,
-    pub(crate) non_build: BTreeSet<EdgeId>,
+    pub(crate) scan_connector_ports: BTreeMap<(FragmentId, NodeId), ValuePortIndex>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, Ord, PartialEq, PartialOrd)]
@@ -496,7 +433,7 @@ impl From<crate::RuntimeFilterApplyPoint> for RuntimeFilterApplyPortKey {
     }
 }
 
-impl RuntimeFilterLineageIndexes {
+impl RuntimeFilterIndexes {
     pub(crate) fn apply_port_contains_all(
         &mut self,
         fragment: &Fragment,
@@ -508,7 +445,7 @@ impl RuntimeFilterLineageIndexes {
             return matches!(node.kind, NodeKind::Scan { .. }).then(|| {
                 values
                     .iter()
-                    .all(|value| self.scan_provider_contains(fragment, node, *value))
+                    .all(|value| self.scan_connector_contains(fragment, node, *value))
             });
         }
         let port = self
@@ -534,23 +471,23 @@ impl RuntimeFilterLineageIndexes {
         Some(values.iter().all(|value| port.contains(value)))
     }
 
-    pub(crate) fn scan_provider_contains(
+    pub(crate) fn scan_connector_contains(
         &mut self,
         fragment: &Fragment,
         node: &PhysicalNode,
         value: ValueId,
     ) -> bool {
         let NodeKind::Scan {
-            provider_outputs, ..
+            connector_outputs, ..
         } = &node.kind
         else {
             return false;
         };
-        self.scan_provider_ports
+        self.scan_connector_ports
             .entry((fragment.id(), node.id))
             .or_insert_with(|| {
                 ValuePortIndex::new(
-                    &provider_outputs
+                    &connector_outputs
                         .iter()
                         .map(|(_, value)| *value)
                         .collect::<Vec<_>>(),
@@ -558,205 +495,7 @@ impl RuntimeFilterLineageIndexes {
             })
             .contains(&value)
     }
-
-    pub(crate) fn build_frontier(
-        &mut self,
-        fragment: &Fragment,
-        root: NodeId,
-        inbound_edges: &BTreeSet<EdgeId>,
-    ) -> &RuntimeFilterFrontierIndex {
-        self.build_frontiers
-            .entry((fragment.id(), root))
-            .or_insert_with(|| {
-                let build = collect_subtree_exchange_edges(fragment, root);
-                let non_build = inbound_edges.difference(&build).copied().collect();
-                RuntimeFilterFrontierIndex { build, non_build }
-            })
-    }
-
-    pub(crate) fn port_contains(
-        &mut self,
-        fragment: &Fragment,
-        node: &PhysicalNode,
-        value: ValueId,
-    ) -> bool {
-        self.ports
-            .entry((fragment.id(), node.id))
-            .or_insert_with(|| ValuePortIndex::new(&node.output.columns))
-            .contains(&value)
-    }
 }
 
-impl SemanticTraceIndexes {
-    pub(crate) fn aggregate_sequence_call<'a>(
-        &mut self,
-        fragment: FragmentId,
-        node: NodeId,
-        calls: &'a [crate::AggregateCall],
-        sequence: crate::AggregateSequenceId,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<&'a crate::AggregateCall> {
-        let key = (fragment, node);
-        if let Entry::Vacant(entry) = self.aggregate_sequences.entry(key) {
-            if !budget.charge(calls.len()) {
-                return None;
-            }
-            let mut by_sequence = BTreeMap::new();
-            for (ordinal, call) in calls.iter().enumerate() {
-                let Some(call_sequence) = call.binding.phase.sequence() else {
-                    continue;
-                };
-                if matches!(call.binding.phase, AggregatePhase::Final { .. }) {
-                    continue;
-                }
-                match by_sequence.entry(call_sequence) {
-                    Entry::Vacant(entry) => {
-                        entry.insert(Some(ordinal));
-                    }
-                    Entry::Occupied(mut entry) => {
-                        entry.insert(None);
-                    }
-                }
-            }
-            entry.insert(by_sequence);
-        }
-        let ordinal = self
-            .aggregate_sequences
-            .get(&key)?
-            .get(&sequence)?
-            .as_ref()?;
-        calls.get(*ordinal)
-    }
-
-    pub(crate) fn ensure_port(
-        &mut self,
-        key: (FragmentId, NodeId),
-        values: &[ValueId],
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> bool {
-        if let Entry::Vacant(entry) = self.ports.entry(key) {
-            if !budget.charge(values.len()) {
-                return false;
-            }
-            entry.insert(ValuePortIndex::new(values));
-        }
-        true
-    }
-
-    pub(crate) fn map_edge_values(
-        &mut self,
-        edge: EdgeId,
-        mapping: &[(ValueId, ValueId)],
-        values: &[ValueId],
-        allow_identical_duplicates: bool,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
-        if let Entry::Vacant(entry) = self.edges.entry(edge) {
-            if !budget.charge(mapping.len()) {
-                return None;
-            }
-            entry.insert(ValueMappingIndex::from_pairs(mapping));
-        }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let index = self.edges.get(&edge)?;
-        values
-            .iter()
-            .map(|value| index.resolve(*value, allow_identical_duplicates))
-            .collect()
-    }
-
-    pub(crate) fn map_union_values(
-        &mut self,
-        fragment: FragmentId,
-        node: NodeId,
-        input_ordinal: usize,
-        outputs: &[ValueId],
-        input: &[ValueId],
-        values: &[ValueId],
-        allow_identical_duplicates: bool,
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
-        if outputs.len() != input.len() {
-            return None;
-        }
-        let key = (fragment, node, input_ordinal);
-        if let Entry::Vacant(entry) = self.unions.entry(key) {
-            if !budget.charge(outputs.len()) {
-                return None;
-            }
-            let mut index = ValueMappingIndex::default();
-            for (destination, source) in outputs.iter().copied().zip(input.iter().copied()) {
-                index.insert(Some(source), destination);
-            }
-            entry.insert(index);
-        }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let index = self.unions.get(&key)?;
-        values
-            .iter()
-            .map(|value| index.resolve(*value, allow_identical_duplicates))
-            .collect()
-    }
-
-    pub(crate) fn map_project_values(
-        &mut self,
-        fragment: &Fragment,
-        node: &PhysicalNode,
-        child: &PhysicalNode,
-        expressions: &[(RootOrdinal, ValueId)],
-        values: &[ValueId],
-        budget: &mut SemanticTraceWorkBudget,
-    ) -> Option<Vec<ValueId>> {
-        let child_key = (fragment.id(), child.id);
-        if !self.ensure_port(child_key, &child.output.columns, budget) {
-            return None;
-        }
-        let project_key = (fragment.id(), node.id);
-        if let Entry::Vacant(entry) = self.projects.entry(project_key) {
-            if !budget.charge(expressions.len()) {
-                return None;
-            }
-            let mut index = ValueMappingIndex::default();
-            for (expression, output) in expressions {
-                index.insert(
-                    crate::expression_value(fragment, node.id, *expression),
-                    *output,
-                );
-            }
-            entry.insert(index);
-        }
-        if !budget.charge(values.len()) {
-            return None;
-        }
-        let child_values = self.ports.get(&child_key)?;
-        let expression_sources = self.projects.get(&project_key)?;
-        values
-            .iter()
-            .map(|expected| {
-                if child_values.contains(expected) {
-                    Some(*expected)
-                } else {
-                    expression_sources.resolve(*expected, false)
-                }
-            })
-            .collect()
-    }
-}
-
-pub(crate) fn bounded_count(
-    errors: &mut ValidationContext,
-    path: &str,
-    actual: usize,
-    maximum: usize,
-) {
-    if actual > maximum {
-        errors.push(ValidationError::resource_limit(
-            path,
-            format!("contains {actual} items, exceeding {maximum}"),
-        ));
-    }
-}
+#[cfg(test)]
+mod tests;

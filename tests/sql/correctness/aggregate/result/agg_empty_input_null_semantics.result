@@ -2,3 +2,28 @@
 -- types	bigint	bigint	bigint	double	integer	integer
 c_all	c_not_null	s_v	avg_v	min_v	max_v
 0	0	NULL	NULL	NULL	NULL
+
+-- query 4
+-- types	bigint	varchar	varchar
+bits	all_null	no_rows
+NULL	87CAEB85B179379E	NULL
+
+-- query 5
+-- types	bigint	bigint	bigint	bigint	varchar	varchar
+band	bor	bxor	dxor	digest	distinct_digest
+2	7	6	5	313C4C944F308FEA	630D18F7E8C62E7D
+
+-- query 6
+-- types	varchar	varchar	varchar	varchar	varchar
+num	variant_hash	nested	doc	compound
+4621DFC984B5FAFB	9F454ED26A46CA97	416E7A77EF867E61	306829F86630DF6C	5376F76287A206BB
+
+-- query 7
+-- types	varchar	varchar
+digest	full_digest
+7D87C16A711DF874	A397FBC28DDDF9AA
+
+-- query 8
+-- types	varchar	bigint
+digest	xor_value
+A64A878367B3399E	9223372036854775807

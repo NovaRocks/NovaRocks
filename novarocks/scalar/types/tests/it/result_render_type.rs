@@ -23,6 +23,92 @@ use novarocks_scalar_types::{
 };
 
 #[test]
+fn hyperloglog_declaration_requires_its_nominal_type_and_binary_storage() {
+    let field = |render_type| RenderField {
+        render_type,
+        nullable: true,
+        presentation: RenderPresentation::TrinoValue,
+    };
+    let sketch = field(RenderType::HyperLogLog);
+    let ty = FunctionValueType::try_with_logical_type(
+        DataType::Binary,
+        true,
+        ValueLogicalType::HyperLogLog,
+    )
+    .unwrap();
+    assert!(render_field_matches_declaration(&sketch, &ty));
+    assert!(!render_field_matches_declaration(
+        &field(RenderType::Binary),
+        &ty
+    ));
+    assert!(!render_field_matches_declaration(
+        &sketch,
+        &FunctionValueType::new(DataType::Binary, true)
+    ));
+    for carrier in [DataType::BinaryView, DataType::LargeBinary] {
+        assert!(!render_field_matches_storage(&sketch, &carrier, true));
+    }
+}
+
+#[test]
+fn qdigest_and_tdigest_preserve_the_domain_on_shared_binary_storage() {
+    use RenderType as R;
+    use ValueLogicalType as L;
+    let declarations = [
+        (R::QDigestBigint, L::QDigestBigint),
+        (R::QDigestReal, L::QDigestReal),
+        (R::QDigestDouble, L::QDigestDouble),
+        (R::TDigest, L::TDigest),
+        (R::SetDigest, L::SetDigest),
+        (R::HyperLogLog, L::HyperLogLog),
+        (R::Binary, L::Physical),
+    ];
+    for (render_type, expected) in &declarations {
+        let render = RenderField {
+            render_type: render_type.clone(),
+            nullable: true,
+            presentation: RenderPresentation::TrinoValue,
+        };
+        for (_, logical) in &declarations {
+            let declared =
+                FunctionValueType::try_with_logical_type(DataType::Binary, true, *logical).unwrap();
+            assert_eq!(
+                render_field_matches_declaration(&render, &declared),
+                logical == expected
+            );
+        }
+    }
+}
+
+#[test]
+fn color_and_integer_require_distinct_declarations_on_int32_storage() {
+    let color =
+        FunctionValueType::try_with_logical_type(DataType::Int32, true, ValueLogicalType::Color)
+            .unwrap();
+    let integer = FunctionValueType::new(DataType::Int32, true);
+    for (render_type, is_color) in [
+        (RenderType::Color, true),
+        (RenderType::SignedInteger(32), false),
+    ] {
+        let field = RenderField {
+            render_type,
+            nullable: true,
+            presentation: RenderPresentation::TrinoValue,
+        };
+        assert_eq!(render_field_matches_declaration(&field, &color), is_color);
+        assert_eq!(
+            render_field_matches_declaration(&field, &integer),
+            !is_color
+        );
+        assert!(!render_field_matches_storage(
+            &field,
+            &DataType::Int64,
+            true
+        ));
+    }
+}
+
+#[test]
 fn uuid_render_declaration_authenticates_the_nominal_type_and_width() {
     let render = RenderField {
         render_type: RenderType::Uuid,

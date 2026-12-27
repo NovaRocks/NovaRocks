@@ -27,6 +27,7 @@ import re
 import subprocess
 
 from .config import DeploymentConfig, fields, positive
+from .instance import dev_registry
 
 
 def read_public_key(path):
@@ -52,9 +53,25 @@ def read_public_key(path):
 
 def validate_development(data):
     data = dict(data)
+    if 'work_disk' in data:
+        disk = data.pop('work_disk')
+        registry = data.pop('cargo_registry', 'aliyun')
+        if registry not in dev_registry.CHOICES:
+            raise ValueError('cargo_registry must be aliyun or crates-io')
+        keys = ('zone_id', 'category', 'performance_level', 'size_gib')
+        fields(disk, keys, 'work_disk')
+        positive(disk['size_gib'], 'work_disk.size_gib')
+        if (not isinstance(disk['zone_id'], str) or not isinstance(data.get('region'), str)
+                or not re.fullmatch(re.escape(data['region']) + r'-[a-z0-9]+', disk['zone_id'])
+                or (disk['category'], disk['performance_level']) != ('cloud_essd', 'PL0')):
+            raise ValueError('work_disk requires a zone in the deployment region and ESSD PL0')
+    else:
+        disk = None
     overrides = data.pop('launch_overrides', {})
-    if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name'}:
+    if not isinstance(overrides, dict) or set(overrides) - {'security_group_id', 'vswitch_id', 'key_pair_name', 'spot_strategy'}:
         raise ValueError('unknown development launch override')
+    if 'spot_strategy' in overrides and (not disk or overrides['spot_strategy'] != 'NoSpot'):
+        raise ValueError('only independent compute may explicitly override spot_strategy with NoSpot')
     if any(not isinstance(v, str) or not re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9_.-]*', v) for v in overrides.values()):
         raise ValueError('invalid development launch override')
     fields(data, ('execution_kind', 'deployment_id', 'repository', 'account_id', 'region',
@@ -69,7 +86,7 @@ def validate_development(data):
         raise ValueError('account_id must be numeric')
     if not re.fullmatch(r'[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+', data['repository']):
         raise ValueError('repository must be owner/name')
-    if not re.fullmatch(r'[a-f0-9]{40}', data['preparation_sha']):
+    if not isinstance(data['preparation_sha'], str) or not re.fullmatch(r'[a-f0-9]{40}', data['preparation_sha']):
         raise ValueError('preparation_sha must be a complete Git commit')
     for section in ('oss', 'data'):
         storage = data[section]
@@ -129,4 +146,7 @@ def validate_development(data):
     if sum(duration.values()) < 30:
         raise ValueError('cloud auto release requires at least 30 minutes')
     data['launch_overrides'] = overrides
+    if disk:
+        data['work_disk'] = disk
+        data['cargo_registry'] = registry
     return DeploymentConfig(json.loads(json.dumps(data)))

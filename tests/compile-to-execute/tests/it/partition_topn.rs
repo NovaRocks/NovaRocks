@@ -16,12 +16,12 @@
 // under the License.
 
 //! Real SQL -> frozen package -> LocalCompiler partition ranking contract.
+use crate::programs::programs_with_catalogue;
 use arrow::datatypes::DataType;
 use novarocks_builtin_functions::testkit::installed_builtin_owner_catalogue;
 use novarocks_expression::StaticExprKind;
 use novarocks_local_program::{LocalSortMode, PartitionRank, ProgramNodeKind};
-use novarocks_sql_testkit::sql_source;
-use novarocks_test_compile_to_execute::programs::programs_with_catalogue;
+use novarocks_sql_testkit::sql_source_in;
 
 #[test]
 fn partition_topn_preserves_actual_sql_rank_limit_and_key_roots() {
@@ -37,7 +37,7 @@ fn partition_topn_preserves_actual_sql_rank_limit_and_key_roots() {
              (PARTITION BY k ORDER BY k DESC NULLS LAST) AS r \
              FROM fixture.source) AS ranked WHERE r <= {keep}"
         );
-        let source = sql_source(&sql, DataType::Int64);
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
         let catalogue = installed_builtin_owner_catalogue();
         let programs = programs_with_catalogue(&source, &catalogue);
         let mut found = 0;
@@ -96,6 +96,93 @@ fn partition_topn_preserves_actual_sql_rank_limit_and_key_roots() {
         assert_eq!(
             found, 1,
             "{function} must lower the original partition limit"
+        );
+    }
+}
+
+#[test]
+fn analytic_sort_and_calls_share_the_original_named_key_projection() {
+    for (windows, expected_keys) in [
+        (
+            "WINDOW w AS (PARTITION BY k ORDER BY random()), w2 AS (w)",
+            1,
+        ),
+        (
+            "WINDOW w AS (PARTITION BY k ORDER BY random()), w2 AS (PARTITION BY k ORDER BY random())",
+            2,
+        ),
+    ] {
+        let sql = format!(
+            "SELECT k, row_number() OVER w AS r, dense_rank() OVER w2 AS d
+             FROM fixture.source {windows}"
+        );
+        let source = sql_source_in(crate::fixtures::product_functions(), &sql, DataType::Int64);
+        let catalogue = installed_builtin_owner_catalogue();
+        let programs = programs_with_catalogue(&source, &catalogue);
+        let mut producers = 0;
+        let mut groups = 0;
+        let mut calls = 0;
+        for program in programs.values() {
+            for node in program.graph().nodes() {
+                match node.kind() {
+                    ProgramNodeKind::Project { exprs, .. } => {
+                        for expr in exprs {
+                            let unit = program.unit(expr.unit).unwrap();
+                            let root = unit.root(expr.root).unwrap();
+                            let definition = unit.definitions().node(root.definition).unwrap();
+                            if !matches!(definition.kind(), StaticExprKind::Input)
+                                && definition.value_type().unwrap().data_type()
+                                    == &DataType::Float64
+                            {
+                                // Only random() produces a DOUBLE in this query.
+                                producers += 1;
+                            }
+                        }
+                    }
+                    ProgramNodeKind::Analytic {
+                        input,
+                        partition_exprs,
+                        order_by_exprs,
+                        functions,
+                        ..
+                    } => {
+                        groups += 1;
+                        calls += functions.len();
+                        assert_eq!(partition_exprs.len(), 1);
+                        assert_eq!(order_by_exprs.len(), 1);
+                        assert!(partition_exprs[0].asc && partition_exprs[0].nulls_first);
+                        assert!(order_by_exprs[0].asc && !order_by_exprs[0].nulls_first);
+                        let layout = program.graph().nodes()[input.index()].output_layout();
+                        for (key, ty) in [
+                            (&partition_exprs[0], DataType::Int64),
+                            (&order_by_exprs[0], DataType::Float64),
+                        ] {
+                            let unit = program.unit(key.expr.unit).unwrap();
+                            let root = unit.root(key.expr.root).unwrap();
+                            let binding = unit
+                                .input(root.use_id)
+                                .expect("window keys are projected inputs");
+                            assert_eq!(
+                                layout.schema().field(binding.ordinal as usize).data_type(),
+                                &ty
+                            );
+                        }
+                    }
+                    ProgramNodeKind::Sort { order_by, .. } => {
+                        for key in order_by {
+                            let unit = program.unit(key.expr.unit).unwrap();
+                            let root = unit.root(key.expr.root).unwrap();
+                            assert!(unit.input(root.use_id).is_some());
+                        }
+                    }
+                    _ => {}
+                }
+            }
+        }
+        assert_eq!(
+            (producers, groups, calls),
+            (expected_keys, expected_keys, 2),
+            "{windows}"
         );
     }
 }

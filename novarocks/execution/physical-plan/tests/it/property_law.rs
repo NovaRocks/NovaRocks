@@ -19,7 +19,8 @@ use arrow_schema::DataType;
 use novarocks_expression_types::{ExprKind, RootScope};
 use novarocks_physical_plan::*;
 use novarocks_scalar_types::{
-    CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, PureCompileControl,
+    CompileCheckpoints, CompileControlError, CompilePhase, EvaluationDemand, JoinKeyMatch,
+    PureCompileControl,
 };
 use std::{collections::BTreeMap, sync::Arc};
 
@@ -54,6 +55,51 @@ fn install_unit(builder: &mut FragmentBuilder, node: NodeId) {
         .unwrap();
     builder.install_unit(node, Arc::new(unit)).unwrap();
     work.finish().unwrap();
+}
+
+#[test]
+fn sort_requires_an_input_value_even_on_a_single_stream_or_partial_topn() {
+    let mut builder = FragmentBuilder::new(FragmentId::new(1));
+    let rows = builder.reserve_node_id().unwrap();
+    let key = value(&mut builder, rows, 0);
+    builder
+        .add_values(rows, Box::default(), Box::new([key]))
+        .unwrap();
+    let sort = builder.reserve_node_id().unwrap();
+    let unit = builder.unit(sort).unwrap();
+    let read = unit
+        .add(
+            None,
+            ValueType::new(DataType::Int64, false),
+            ExprKind::input(key),
+        )
+        .unwrap();
+    let computed = unit
+        .add(
+            None,
+            ValueType::new(DataType::Boolean, false),
+            ExprKind::IsNull {
+                negated: false,
+                expr: read,
+            },
+        )
+        .unwrap();
+    let root = unit
+        .root(computed, EvaluationDemand::Value, RootScope::Port(0))
+        .unwrap();
+    let ordering = Box::new([SortExpr {
+        expr: root,
+        direction: SortDirection::Ascending,
+        null_ordering: NullOrdering::Last,
+    }]);
+    assert!(matches!(
+        builder.add_top_n(sort, rows, ordering.clone(), 1, 0, TopNPhase::Partial),
+        Err(BuildError::OrderingRequiresInput(id, r)) if id == sort && r == root
+    ));
+    let result = builder.add_sort(sort, rows, ordering, SortMode::Global);
+    assert!(
+        matches!(result, Err(BuildError::OrderingRequiresInput(id, r)) if id == sort && r == root)
+    );
 }
 
 fn ordered_input() -> (FragmentBuilder, NodeId, ValueId, ValueId) {
@@ -119,7 +165,6 @@ fn assert_output_order(builder: FragmentBuilder, node: NodeId, expected: &[Order
         .unwrap();
     validate_fragment_output_properties_observed(
         &fragment,
-        PlanLimits::FROZEN,
         1 << 20,
         PropertyProofProjectionLimits {
             max_request_bytes: 1 << 20,
@@ -200,35 +245,38 @@ fn repeat_drops_ordering_of_a_passthrough_key() {
 }
 
 #[test]
-fn unpivot_drops_ordering_of_a_passthrough_key() {
-    let (mut builder, input, key, measure) = ordered_input();
-    let node = builder.reserve_node_id().unwrap();
-    let output = value(&mut builder, node, 1);
-    builder
-        .add_row_rewriting(
-            node,
-            input,
-            Some(&BTreeMap::from([(key, key)])),
-            Box::new([key, output]),
-            NodeKind::Unpivot {
-                spec: UnpivotSpec {
-                    passthrough: Box::new([(key, key)]),
-                    value_output: output,
-                    literal_outputs: Box::default(),
-                    mappings: Box::new([UnpivotValueMapping {
-                        input: measure,
-                        constants: Box::default(),
-                    }]),
-                    max_output_rows: 16,
-                    max_output_bytes: 1024,
-                },
-            },
+fn replacement_requires_strict_equality_in_the_same_hash_representation() {
+    let int = ValueType::new(DataType::Int64, false);
+    let nullable = ValueType::new(DataType::Int64, true);
+    let narrow = ValueType::new(DataType::Int32, false);
+    let float = ValueType::new(DataType::Float64, false);
+    let binary = ValueType::new(DataType::BinaryView, true);
+    let permits = |relation, null_safe, left, right| {
+        join_partition_keys_interchangeable(
+            PartitionHashAlgorithm::ExchangeV1,
+            relation,
+            null_safe,
+            left,
+            right,
         )
-        .unwrap();
-    assert_output_order(builder, node, &[]);
+    };
+    assert!(permits(JoinKeyMatch::Grouping, false, &int, &nullable));
+    assert!(!permits(JoinKeyMatch::Grouping, true, &int, &nullable));
+    assert!(!permits(JoinKeyMatch::Grouping, false, &int, &narrow));
+    assert!(!permits(JoinKeyMatch::IeeeFloat, false, &float, &float));
+    assert!(!permits(
+        JoinKeyMatch::JsonCanonical,
+        false,
+        &binary,
+        &binary
+    ));
 }
 
-fn partitioned_input(builder: &mut FragmentBuilder, edge: EdgeId) -> (NodeId, [ValueId; 2]) {
+fn partitioned_input(
+    builder: &mut FragmentBuilder,
+    edge: EdgeId,
+    peer: FragmentId,
+) -> (NodeId, [ValueId; 2], InboundFragmentCut) {
     let node = builder.reserve_node_id().unwrap();
     let source = [ValueId::new(1), ValueId::new(2)];
     let columns = source.map(|source_value| {
@@ -239,39 +287,85 @@ fn partitioned_input(builder: &mut FragmentBuilder, edge: EdgeId) -> (NodeId, [V
             )
             .unwrap()
     });
+    let hash = |ids: [ValueId; 2]| Distribution::Hash {
+        keys: Box::new(ids),
+        scheme: novarocks_physical_plan::testkit::plan::hash_scheme(1),
+    };
+    let imports = [(source[0], columns[0]), (source[1], columns[1])];
     builder
         .add_exchange_source(
             node,
             edge,
-            Box::new([(source[0], columns[0]), (source[1], columns[1])]),
+            Box::new(imports),
             Box::new(columns),
-            Distribution::Hash {
-                keys: Box::new(columns),
-                scheme: HashPartitionScheme {
-                    space: PartitionSpaceId::try_new([1; 32]).unwrap(),
-                    count: PartitionCountParameter {
-                        id: PartitionCountParameterId::try_new([2; 32]).unwrap(),
-                        admissible: PartitionCountDomain {
-                            min: 1,
-                            max: 64,
-                            requires_power_of_two: true,
-                        },
-                    },
-                    definition: HashDefinition::exchange(),
-                },
-            },
+            hash(columns),
             RowMultiplicity::SingleCopy,
         )
         .unwrap();
-    (node, columns)
+    let cut = InboundFragmentCut {
+        edge,
+        kind: EdgeKind::Stream,
+        source_fragment: peer,
+        destination_node: node,
+        imports: imports
+            .into_iter()
+            .map(|(value, destination)| CutImport {
+                source: CutValue {
+                    value,
+                    ty: ValueType::new(DataType::Int64, false),
+                },
+                destination,
+            })
+            .collect(),
+        partitioning: EdgePartitioning {
+            source: hash(source),
+            source_multiplicity: RowMultiplicity::SingleCopy,
+            destination: hash(columns),
+            destination_multiplicity: RowMultiplicity::SingleCopy,
+            routing_only: Box::default(),
+        },
+        source_port: FragmentOutputPort::Root,
+        payload: ExchangePayloadContract::Relational,
+        delivery: DeliveryRequirement::DemandDriven,
+        order: ExchangeInputOrder::Unordered,
+    };
+    (node, columns, cut)
 }
 
 #[test]
-fn partitioned_join_cannot_publish_a_distribution_that_needs_a_hidden_key() {
-    for claim_hidden in [false, true] {
+fn partitioned_join_checks_declared_positions_and_preserves_the_choice_in_derivation() {
+    use Claim::*;
+    use JoinKind::{Inner, LeftOuter};
+    use JoinSide::{Left, Right};
+    #[derive(Debug, Copy, Clone)]
+    enum Claim {
+        Omit,
+        Replace,
+        Hidden,
+        Short,
+        WrongSpace,
+        WrongPartner,
+        ReplaceVisible,
+    }
+    for (kind, build_side, null_safe, claim, valid) in [
+        (Inner, Right, false, Omit, true),
+        (Inner, Right, false, Replace, true),
+        (Inner, Left, false, Replace, true),
+        (Inner, Right, false, Hidden, false),
+        (Inner, Right, false, Short, false),
+        (Inner, Right, false, WrongPartner, false),
+        (Inner, Right, false, ReplaceVisible, false),
+        (Inner, Right, false, WrongSpace, false),
+        (Inner, Right, true, Omit, true),
+        (Inner, Right, true, Replace, false),
+        (LeftOuter, Right, false, Omit, true),
+        (LeftOuter, Right, false, Replace, false),
+    ] {
         let mut builder = FragmentBuilder::new(FragmentId::new(1));
-        let (left, l) = partitioned_input(&mut builder, EdgeId::new(1));
-        let (right, r) = partitioned_input(&mut builder, EdgeId::new(2));
+        let (left, l, left_cut) =
+            partitioned_input(&mut builder, EdgeId::new(1), FragmentId::new(2));
+        let (right, r, right_cut) =
+            partitioned_input(&mut builder, EdgeId::new(2), FragmentId::new(3));
         let join = builder.reserve_node_id().unwrap();
         let unit = builder.unit(join).unwrap();
         let mut key_root = |id, port| {
@@ -288,32 +382,61 @@ fn partitioned_join_cannot_publish_a_distribution_that_needs_a_hidden_key() {
         let keys = [0, 1].map(|i| JoinKey {
             left: key_root(l[i], 0),
             right: key_root(r[i], 1),
-            null_safe: false,
-            match_relation: novarocks_scalar_types::JoinKeyMatch::Grouping,
+            null_safe: i == 1 && null_safe,
+            match_relation: JoinKeyMatch::Grouping,
         });
         let requirements =
             [left, right].map(|side| builder.node_output_properties(side).unwrap().clone());
-        let declared = if claim_hidden {
-            requirements[0].distribution.clone()
+        let (probe, build) = match build_side {
+            Right => (l, r),
+            Left => (r, l),
+        };
+        let (build, null_extended) = if kind == LeftOuter {
+            let widened = build.map(|of| {
+                builder
+                    .add_value(
+                        ValueType::new(DataType::Int64, true),
+                        ValueOrigin::NullExtended { node: join, of },
+                    )
+                    .unwrap()
+            });
+            (widened, Box::<[ValueId]>::from(widened))
         } else {
-            Distribution::Unconstrained
+            (build, Box::default())
+        };
+        let hash = |keys: &[ValueId], space| {
+            let mut scheme = novarocks_physical_plan::testkit::plan::hash_scheme(1);
+            scheme.space = PartitionSpaceId::try_new([space; 32]).unwrap();
+            Distribution::Hash {
+                keys: Box::from(keys),
+                scheme,
+            }
+        };
+        let declared = match claim {
+            Omit => Distribution::Unconstrained,
+            Replace => hash(&[probe[0], build[1]], 1),
+            Hidden => hash(&probe, 1),
+            Short => hash(&probe[..1], 1),
+            WrongSpace => hash(&[probe[0], build[1]], 3),
+            WrongPartner => hash(&[probe[0], build[0]], 1),
+            ReplaceVisible => hash(&build, 1),
         };
         builder
             .add_join(
                 join,
                 [left, right],
                 Box::new(requirements),
-                Box::new([l[0], r[0], r[1]]),
-                declared,
+                Box::new([probe[0], build[0], build[1]]),
+                declared.clone(),
                 NodeKind::HashJoin {
-                    kind: JoinKind::Inner,
+                    kind,
                     condition: HashJoinCondition::Ordinary {
                         keys: Box::new(keys),
                         residual: None,
                     },
-                    build_side: JoinSide::Right,
+                    build_side,
                     distribution: JoinDistribution::Partitioned,
-                    null_extended: Box::default(),
+                    null_extended,
                 },
             )
             .unwrap();
@@ -331,22 +454,36 @@ fn partitioned_join_cannot_publish_a_distribution_that_needs_a_hidden_key() {
             )
             .map_err(FragmentPropertyError::Structure)
             .and_then(|fragment| {
-                validate_fragment_output_properties_observed(
+                let limits = PropertyProofProjectionLimits {
+                    max_request_bytes: 1 << 20,
+                    max_coexisting_bytes: 8 << 20,
+                    max_projection_work: 1 << 20,
+                };
+                validate_fragment_output_properties_observed(&fragment, 1 << 20, limits, &Control)?;
+                let cuts = FragmentCuts {
+                    inbound: Box::new([left_cut, right_cut]),
+                    ..FragmentCuts::default()
+                };
+                let (derived, _) = derive_fragment_output_properties_observed(
                     &fragment,
-                    PlanLimits::FROZEN,
+                    &cuts,
                     1 << 20,
-                    PropertyProofProjectionLimits {
-                        max_request_bytes: 1 << 20,
-                        max_coexisting_bytes: 8 << 20,
-                        max_projection_work: 1 << 20,
-                    },
+                    limits,
                     &Control,
-                )
+                )?;
+                Ok(derived[&join].distribution.clone())
             });
-        if claim_hidden {
-            assert!(matches!(result, Err(FragmentPropertyError::Structure(_))));
+        if valid {
+            assert_eq!(
+                result.unwrap(),
+                declared,
+                "{kind:?} {build_side:?} {claim:?}"
+            );
         } else {
-            result.unwrap();
+            assert!(
+                matches!(result, Err(FragmentPropertyError::Structure(_))),
+                "{kind:?} {build_side:?} {claim:?} {result:?}"
+            );
         }
     }
 }

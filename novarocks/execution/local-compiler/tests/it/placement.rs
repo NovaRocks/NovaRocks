@@ -254,22 +254,11 @@ fn compile_consumer(
     .unwrap();
     plan.add_fragment(fragment).unwrap();
     let plan = plan.finish_observed(&HarnessControl).unwrap();
-    let pruning = plan
-        .fragments()
-        .keys()
-        .map(|&id| {
-            (
-                id,
-                FrozenFragmentPruning::try_new(id, vec![], &HarnessControl).unwrap(),
-            )
-        })
-        .collect();
     let admissions = plan.fragments().keys().map(|&id| (id, ADMISSION)).collect();
     let mut packages = extract_fragment_packages(
         &plan,
         &BTreeMap::new(),
         &BTreeMap::new(),
-        &pruning,
         &admissions,
         &HarnessControl,
     )

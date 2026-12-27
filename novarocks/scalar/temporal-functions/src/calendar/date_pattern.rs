@@ -69,7 +69,7 @@ impl From<KernelFailure> for Failure {
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-enum Field {
+pub(crate) enum Field {
     Year,
     WeekYear,
     Month,
@@ -399,7 +399,7 @@ impl Field {
         }
     }
 
-    fn rank(self) -> usize {
+    pub(crate) fn rank(self) -> usize {
         match self {
             Self::Year | Self::WeekYear => 0,
             Self::Month => 1,
@@ -417,7 +417,7 @@ impl Field {
     }
 }
 
-struct CalendarMillis {
+pub(crate) struct CalendarMillis {
     date: i64,
     year: i64,
     month: i64,
@@ -426,7 +426,7 @@ struct CalendarMillis {
 }
 
 impl CalendarMillis {
-    fn from_millis(millis: i64) -> Option<Self> {
+    pub(crate) fn from_millis(millis: i64) -> Option<Self> {
         let date = millis.div_euclid(MILLIS_PER_DAY);
         let (year, month, day) = date32_to_gregorian(i32::try_from(date).ok()?);
         Some(Self {
@@ -438,7 +438,7 @@ impl CalendarMillis {
         })
     }
 
-    fn get(&self, field: Field) -> i64 {
+    pub(crate) fn get(&self, field: Field) -> i64 {
         match field {
             Field::Year => self.year,
             Field::WeekYear => iso_week_year(self.date, self.year).0,
@@ -458,7 +458,7 @@ impl CalendarMillis {
         }
     }
 
-    fn apply(self, field: Field, value: i64, clear_smaller: bool) -> Option<i64> {
+    pub(crate) fn apply(self, field: Field, value: i64, clear_smaller: bool) -> Option<i64> {
         let jan1 = |year| gregorian_epoch_day_from_valid_parts(year, 1, 1);
         let week1 = |year| {
             let jan4 = jan1(year) + 3;

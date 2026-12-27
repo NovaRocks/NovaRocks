@@ -18,7 +18,7 @@
 use super::super::statement_computation::statement_work_error;
 use super::super::*;
 use super::{metadata_commit::DeleteCommitInput, prepare_row};
-use crate::catalog_application::resolver::TargetBackend;
+use crate::catalog_application::resolver::ResolvedTableTarget;
 use crate::connector::write_target::ConnectorWriteTargetBinding;
 use crate::dml::attempt::{DmlPublicationAttempt, DmlPublicationPhase};
 use crate::query_execution::completion_facts::CoordinatorCompletionCustody;
@@ -44,15 +44,13 @@ use std::task::{Context, Poll, ready};
 type ChoiceResult = Result<(ConnectorWriteTargetBinding, DeletePath), QueryServiceError>;
 type ChoiceFuture = Pin<Box<dyn Future<Output = ChoiceResult> + Send>>;
 type CloseFuture = Pin<Box<dyn Future<Output = Result<(), StatementBackendHealthFailure>> + Send>>;
-type TopologyFuture =
-    Pin<Box<dyn Future<Output = Result<WorkerTopologySnapshot, QueryServiceError>> + Send>>;
 type Completion = Result<StatementCommandCompletion, QueryServiceError>;
 
 pub(super) struct ChoiceStart {
     pub(super) dispatcher: novarocks_query::cpu::DispatchExecutor,
     pub(super) kernel: DmlExecutionKernel,
     pub(super) input: DeleteStatementInput,
-    pub(super) target: TargetBackend,
+    pub(super) target: ResolvedTableTarget,
     pub(super) reference: String,
     pub(super) planning: ConnectorControlPlanningPin,
     pub(super) io: Arc<MetadataIoAdmission>,
@@ -75,7 +73,6 @@ pub(super) fn prepare(start: ChoiceStart) -> Box<dyn GovernedStatementAction> {
         closing: None,
         facts_closed: false,
         bootstrap_ready: false,
-        topology: None,
         action: None,
         commit_admission: None,
         commit_input: None,
@@ -91,7 +88,7 @@ struct DeleteChoice {
     dispatcher: novarocks_query::cpu::DispatchExecutor,
     kernel: DmlExecutionKernel,
     original: Option<DeleteStatementInput>,
-    target: TargetBackend,
+    target: ResolvedTableTarget,
     reference: String,
     planning: ConnectorControlPlanningPin,
     io: Arc<MetadataIoAdmission>,
@@ -102,7 +99,6 @@ struct DeleteChoice {
     closing: Option<CloseFuture>,
     facts_closed: bool,
     bootstrap_ready: bool,
-    topology: Option<TopologyFuture>,
     action: Option<Box<dyn GovernedStatementAction>>,
     commit_admission: Option<ConnectorBlockingIoAdmission>,
     commit_input: Option<DeleteCommitInput>,
@@ -178,7 +174,14 @@ impl DeleteChoice {
                 .map_err(statement_work_error)?,
         );
         self.attempt = Some(attempt.clone());
+        let branch = match &self.original.as_ref().expect("original DELETE").statement {
+            OwnedDeleteStatement::Predicate(statement) if statement.target.branch_is_explicit() => {
+                Some(self.reference.clone())
+            }
+            _ => None,
+        };
         self.commit_input = Some(DeleteCommitInput {
+            branch,
             kernel: self.kernel.clone(),
             target,
             context: self.context.clone(),
@@ -235,7 +238,7 @@ impl DeleteChoice {
                 let mut completed = None;
                 let _ = job.take_completed_value_in(&mut completed);
                 let closed = if job.actual_exit_observed() {
-                    !job.source_drop_unproven() && !job.input_or_value_retained()
+                    !job.input_or_value_retained()
                 } else {
                     job.withdraw_unpublished()
                 };
@@ -323,7 +326,7 @@ impl GovernedStatementAction for DeleteChoice {
             } else {
                 match owner.execution_owner_slot().as_ref() {
                     Some(original) => self.io.poll_progress(original, cx),
-                    None => Err(novarocks_workload_control::WorkError::Conflict),
+                    None => Err(novarocks_query::statement_error::StatementError::Conflict),
                 }
             };
             match progress {
@@ -336,7 +339,6 @@ impl GovernedStatementAction for DeleteChoice {
                         && self.closing.is_none() =>
                 {
                     self.chosen = None;
-                    self.topology = None;
                     self.answer = Some(Err(statement_work_error(error)));
                 }
                 Err(_) => {}
@@ -368,6 +370,10 @@ impl GovernedStatementAction for DeleteChoice {
                 self.facts_closed = true;
             }
             let choice = self.chosen.take().expect("DELETE prefix produced a choice");
+            let choice = choice.and_then(|decision| match owner.query_cancellation().reason() {
+                Some(reason) => Err(cancellation_error(reason)),
+                None => Ok(decision),
+            });
             match choice {
                 Err(error) => self.answer = Some(Err(error)),
                 Ok((_, DeletePath::Empty)) => {
@@ -380,59 +386,26 @@ impl GovernedStatementAction for DeleteChoice {
                         ready!(self.poll_commit(cx));
                     }
                 }
-                Ok((original, DeletePath::RowLevel)) => {
-                    let input = self.original.as_ref().expect("DELETE original input");
-                    let row = if input.context.execution().topology().targets().is_empty() {
-                        if self.topology.is_none() {
-                            let topology = input.topology.clone();
-                            let cancellation = input.context.execution().cancellation().clone();
-                            let deadline = input.context.execution().deadline();
-                            self.topology = Some(Box::pin(async move {
-                                wait_for_initial_query_topology(&topology, &cancellation, deadline)
-                                    .await
-                            }));
+                Ok((original, DeletePath::RowLevel(policies))) => {
+                    let mut input = self.original.take().expect("one original DELETE input");
+                    match &mut input.statement {
+                        OwnedDeleteStatement::Predicate(statement) => statement.policies = policies,
+                        #[cfg(novarocks_dev_controls)]
+                        OwnedDeleteStatement::TrinoEquality { .. } => {
+                            unreachable!("equality DELETE has a separate action")
                         }
-                        let topology = match self.topology.as_mut().unwrap().as_mut().poll(cx) {
-                            Poll::Pending => {
-                                self.chosen = Some(Ok((original, DeletePath::RowLevel)));
-                                return Poll::Pending;
-                            }
-                            Poll::Ready(result) => result,
-                        };
-                        self.topology = None;
-                        topology
-                            .and_then(|topology| {
-                                let execution = input
-                                    .context
-                                    .execution()
-                                    .clone()
-                                    .with_first_compute_topology(topology)
-                                    .map_err(|error| internal_error(error.to_string()))?;
-                                Ok(RequestContext::new(
-                                    input.context.session().clone(),
-                                    execution,
-                                ))
-                            })
-                            .map(Some)
-                    } else {
-                        Ok(None)
-                    };
-                    match row.and_then(|context| {
-                        let mut input = self.original.take().expect("one original DELETE input");
-                        if let Some(context) = context {
-                            input.context = context;
-                        }
-                        prepare_row(
-                            self.kernel.clone(),
-                            input,
-                            self.target.clone(),
-                            self.reference.clone(),
-                            self.planning.clone(),
-                            Arc::clone(&self.io),
-                            Some(original),
-                        )
-                        .map_err(|error| error.into_service())
-                    }) {
+                    }
+                    let row = prepare_row(
+                        self.kernel.clone(),
+                        input,
+                        self.target.clone(),
+                        self.reference.clone(),
+                        self.planning.clone(),
+                        Arc::clone(&self.io),
+                        Some(original),
+                    )
+                    .map_err(|error| error.into_service());
+                    match row {
                         Ok(action) => {
                             self.action = Some(action);
                             return self.action.as_mut().unwrap().poll_action(owner, cx);
@@ -441,6 +414,9 @@ impl GovernedStatementAction for DeleteChoice {
                     }
                 }
             }
+        }
+        if let Some(Err(error)) = &self.answer {
+            owner.query_cancellation().fail(error);
         }
         let mut exit = None;
         if !self.bootstrap_ready {
@@ -472,8 +448,10 @@ impl GovernedStatementAction for DeleteChoice {
                 return Ok(completion);
             };
             let disposition = self.external_effect_disposition();
-            if matches!(error, novarocks_workload_control::WorkError::Cancelled(_))
-                && disposition == Some(StatementExternalEffectDisposition::KnownCommitted)
+            if matches!(
+                error,
+                novarocks_query::statement_error::StatementError::Cancelled(_)
+            ) && disposition == Some(StatementExternalEffectDisposition::KnownCommitted)
             {
                 return Ok(completion);
             }

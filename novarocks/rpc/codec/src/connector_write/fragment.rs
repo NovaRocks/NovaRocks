@@ -15,7 +15,7 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Validation of the provider-neutral commit-fragment carrier.
+//! Validation of the connector-neutral commit-fragment carrier.
 
 use novarocks_connector_api::connector::ConnectorPayloadRetentionGuard;
 use novarocks_connector_types::{ConnectorCodecCategory, ConnectorEncodedPayload};
@@ -26,11 +26,11 @@ use crate::{FieldPath, ProtocolError};
 
 /// A commit fragment whose public envelope is structurally valid.
 ///
-/// Provider-private artifact semantics are validated only by the exact
-/// provider binding selected by the envelope header.
+/// Connector-private artifact semantics are validated only by the exact
+/// connector binding selected by the envelope header.
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ValidatedCommitFragment {
-    provider_payload: ConnectorEncodedPayload,
+    connector_payload: ConnectorEncodedPayload,
     encoded_len: usize,
 }
 
@@ -40,14 +40,14 @@ impl ValidatedCommitFragment {
         path: FieldPath,
     ) -> Result<Self, ProtocolError> {
         let encoded_len = raw.encoded_len();
-        let provider_payload = crate::connector_common::decode_embedded_owned_connector_payload(
-            raw.provider_payload,
+        let connector_payload = crate::connector_common::decode_embedded_owned_connector_payload(
+            raw.connector_payload,
             ConnectorCodecCategory::CommitFragment,
             encoded_len,
-            path.field("provider_payload"),
+            path.field("connector_payload"),
         )?;
         Ok(Self {
-            provider_payload,
+            connector_payload,
             encoded_len,
         })
     }
@@ -57,22 +57,22 @@ impl ValidatedCommitFragment {
         self.encoded_len
     }
 
-    pub const fn provider_payload(&self) -> &ConnectorEncodedPayload {
-        &self.provider_payload
+    pub const fn connector_payload(&self) -> &ConnectorEncodedPayload {
+        &self.connector_payload
     }
 
-    pub fn into_provider_payload(self) -> ConnectorEncodedPayload {
-        self.provider_payload
+    pub fn into_connector_payload(self) -> ConnectorEncodedPayload {
+        self.connector_payload
     }
 
     /// Keep the exact outer decode buffer receipt with its actual bytes.
-    /// A Provider that borrows/clones these Bytes carries the same receipt
+    /// A Connector that borrows/clones these Bytes carries the same receipt
     /// through its last payload alias; no other collector buffers are pinned.
-    pub fn retain_provider_payload(mut self, receipt: ConnectorPayloadRetentionGuard) -> Self {
-        let (header, payload) = self.provider_payload.into_parts();
-        self.provider_payload = ConnectorEncodedPayload::new(
+    pub fn retain_connector_payload(mut self, receipt: ConnectorPayloadRetentionGuard) -> Self {
+        let (header, payload) = self.connector_payload.into_parts();
+        self.connector_payload = ConnectorEncodedPayload::new(
             header,
-            bytes::Bytes::from_owner(RetainedProviderPayload {
+            bytes::Bytes::from_owner(RetainedConnectorPayload {
                 payload,
                 _receipt: receipt,
             }),
@@ -83,27 +83,27 @@ impl ValidatedCommitFragment {
     /// Rebuild the canonical public protobuf without retaining a second copy.
     pub fn as_proto(&self) -> dto::ConnectorCommitFragment {
         dto::ConnectorCommitFragment {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &self.provider_payload,
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
+                &self.connector_payload,
             )),
         }
     }
 
     pub fn into_proto(self) -> dto::ConnectorCommitFragment {
         dto::ConnectorCommitFragment {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
-                &self.provider_payload,
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
+                &self.connector_payload,
             )),
         }
     }
 }
 
 // Actual payload destruction precedes refunding its original byte receipt.
-struct RetainedProviderPayload {
+struct RetainedConnectorPayload {
     payload: bytes::Bytes,
     _receipt: ConnectorPayloadRetentionGuard,
 }
-impl AsRef<[u8]> for RetainedProviderPayload {
+impl AsRef<[u8]> for RetainedConnectorPayload {
     fn as_ref(&self) -> &[u8] {
         &self.payload
     }
@@ -113,24 +113,23 @@ impl AsRef<[u8]> for RetainedProviderPayload {
 mod tests {
     use bytes::Bytes;
     use novarocks_connector_types::{
-        CatalogHandle, CatalogVersion, ConnectorEnvelopeHeader, ConnectorInstanceId,
-        ConnectorProviderId,
+        CatalogHandle, CatalogName, CatalogVersion, ConnectorEnvelopeHeader, ConnectorName,
     };
 
     use super::*;
 
     fn raw(category: ConnectorCodecCategory) -> dto::ConnectorCommitFragment {
-        let catalog = ConnectorInstanceId::try_from_canonical("lake").unwrap();
+        let catalog = CatalogName::try_from_canonical("lake").unwrap();
         let payload = ConnectorEncodedPayload::new(
             ConnectorEnvelopeHeader::new(
-                ConnectorProviderId::parse("test").unwrap(),
+                ConnectorName::parse("test").unwrap(),
                 CatalogHandle::new(catalog, CatalogVersion::from_bytes([9; 32])),
                 category,
             ),
             Bytes::from_static(b"artifact"),
         );
         dto::ConnectorCommitFragment {
-            provider_payload: Some(crate::connector_common::encode_connector_payload_message(
+            connector_payload: Some(crate::connector_common::encode_connector_payload_message(
                 &payload,
             )),
         }
@@ -139,17 +138,17 @@ mod tests {
     #[test]
     fn owned_parse_moves_payload_backing_and_cached_size_without_a_second_copy() {
         let mut raw = raw(ConnectorCodecCategory::CommitFragment);
-        raw.provider_payload.as_mut().unwrap().payload = vec![7; 8192];
-        let pointer = raw.provider_payload.as_ref().unwrap().payload.as_ptr();
+        raw.connector_payload.as_mut().unwrap().payload = vec![7; 8192];
+        let pointer = raw.connector_payload.as_ref().unwrap().payload.as_ptr();
         let encoded_len = raw.encoded_len();
         let validated = ValidatedCommitFragment::parse(raw, FieldPath::root("fragment")).unwrap();
-        assert_eq!(validated.provider_payload().payload().as_ptr(), pointer);
+        assert_eq!(validated.connector_payload().payload().as_ptr(), pointer);
         assert_eq!(validated.encoded_len(), encoded_len);
         assert_eq!(validated.encoded_len(), validated.as_proto().encoded_len());
     }
 
     #[test]
-    fn exact_payload_receipt_follows_last_provider_bytes_alias() {
+    fn exact_payload_receipt_follows_last_connector_bytes_alias() {
         use std::sync::{
             Arc,
             atomic::{AtomicUsize, Ordering},
@@ -161,17 +160,17 @@ mod tests {
             }
         }
         let raw = raw(ConnectorCodecCategory::CommitFragment);
-        let pointer = raw.provider_payload.as_ref().unwrap().payload.as_ptr();
+        let pointer = raw.connector_payload.as_ref().unwrap().payload.as_ptr();
         let exits = Arc::new(AtomicUsize::new(0));
         let validated = ValidatedCommitFragment::parse(raw, FieldPath::root("fragment"))
             .unwrap()
-            .retain_provider_payload(ConnectorPayloadRetentionGuard::new(OriginalReceipt(
+            .retain_connector_payload(ConnectorPayloadRetentionGuard::new(OriginalReceipt(
                 exits.clone(),
             )));
-        assert_eq!(validated.provider_payload().payload().as_ptr(), pointer);
-        let provider_alias = validated.provider_payload().payload().clone();
-        let last_slice = provider_alias.slice(1..);
-        drop((validated, provider_alias));
+        assert_eq!(validated.connector_payload().payload().as_ptr(), pointer);
+        let connector_alias = validated.connector_payload().payload().clone();
+        let last_slice = connector_alias.slice(1..);
+        drop((validated, connector_alias));
         assert_eq!(exits.load(Ordering::Acquire), 0);
         assert_eq!(last_slice.as_ref(), b"rtifact");
         drop(last_slice);
@@ -179,11 +178,14 @@ mod tests {
     }
 
     #[test]
-    fn retains_only_the_validated_provider_payload() {
+    fn retains_only_the_validated_connector_payload() {
         let raw = raw(ConnectorCodecCategory::CommitFragment);
         let validated =
             ValidatedCommitFragment::parse(raw.clone(), FieldPath::root("fragment")).unwrap();
-        assert_eq!(validated.provider_payload().payload().as_ref(), b"artifact");
+        assert_eq!(
+            validated.connector_payload().payload().as_ref(),
+            b"artifact"
+        );
         assert_eq!(validated.encoded_len(), raw.encoded_len());
         assert_eq!(validated.as_proto(), raw);
     }
@@ -192,12 +194,12 @@ mod tests {
     fn rejects_a_missing_payload() {
         let error = ValidatedCommitFragment::parse(
             dto::ConnectorCommitFragment {
-                provider_payload: None,
+                connector_payload: None,
             },
             FieldPath::root("fragment"),
         )
         .unwrap_err();
-        assert_eq!(error.path().to_string(), "fragment.provider_payload");
+        assert_eq!(error.path().to_string(), "fragment.connector_payload");
     }
 
     #[test]
@@ -207,6 +209,9 @@ mod tests {
             FieldPath::root("fragment"),
         )
         .unwrap_err();
-        assert_eq!(error.path().to_string(), "fragment.provider_payload.header");
+        assert_eq!(
+            error.path().to_string(),
+            "fragment.connector_payload.header"
+        );
     }
 }

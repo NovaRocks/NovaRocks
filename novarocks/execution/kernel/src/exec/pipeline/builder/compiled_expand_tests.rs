@@ -15,14 +15,16 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Compiled row-expanding families: Repeat (grouping sets), Unpivot and
+//! Compiled row-expanding families: Repeat (grouping sets) and
 //! ChangeEventExpand, each compiled by local-compiler and run through the
 //! compiled pipeline. Every oracle is computed from the literal rows.
 
 use crate::exec::pipeline::{step::NextStep, test_driver::TestDriver};
+#[cfg(test)]
+use crate::runtime::layout_probe::LayoutProbe;
 use std::sync::Arc;
 
-use arrow::array::{Array, Int8Array, Int32Array, Int64Array, ListArray, MapArray, StringArray};
+use arrow::array::{Array, Int8Array, Int64Array};
 use arrow::datatypes::{DataType, Field};
 use novarocks_connector_types::ConnectorRowMutationEffect;
 use novarocks_expression_types::{ExprKind, RootScope};
@@ -30,7 +32,7 @@ use novarocks_functions::ConstantPool;
 use novarocks_local_program::{LocalProgram, ProgramNodeId, ProgramNodeKind};
 use novarocks_physical_plan::{
     ChangeEventSpec, ConstantPoolId, ConstantPools, ConstantReference, FragmentId, GroupingOutput,
-    NodeId, NodeKind, UnpivotConstant, UnpivotSpec, UnpivotValueMapping, ValueId, ValueOrigin,
+    NodeId, NodeKind, ValueId, ValueOrigin,
 };
 use novarocks_scalar_types::EvaluationDemand;
 use novarocks_scalar_types::{CompilePhase, FunctionValueType};
@@ -40,9 +42,9 @@ use super::family_fixture::{
     values,
 };
 use crate::exec::chunk::Chunk;
-use crate::exec::operators::compiled_change_events::CompiledChangeEventProcessorFactory;
-use crate::exec::operators::compiled_repeat::CompiledRepeatProcessorFactory;
-use crate::exec::operators::compiled_unpivot::CompiledUnpivotProcessorFactory;
+use crate::exec::operators::compiled_change_events::ChangeEventOperatorFactory;
+use crate::exec::operators::compiled_repeat::RepeatOperatorFactory;
+
 use crate::runtime::runtime_state::RuntimeErrorState;
 
 fn node_output(
@@ -190,13 +192,13 @@ fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_s
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     let program = repeat_program();
-    let factory = CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
+    let factory = RepeatOperatorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
-    let tracker = MemTracker::new_root("repeat cursor steps");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("repeat cursor steps");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
@@ -267,7 +269,7 @@ fn compiled_repeat_steps_drain_one_accepted_input_before_eos_without_replaying_s
 #[test]
 fn compiled_repeat_factory_refuses_a_node_that_is_not_a_repeat() {
     let program = repeat_program();
-    let error = match CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(0)) {
+    let error = match RepeatOperatorFactory::try_new(&program, ProgramNodeId::new(0)) {
         Ok(_) => panic!("a Values node is not a Repeat"),
         Err(error) => error,
     };
@@ -278,17 +280,16 @@ fn compiled_repeat_factory_refuses_a_node_that_is_not_a_repeat() {
 fn compiled_repeat_prepare_requires_actual_creator_and_releases_schema_at_last_reference() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::ExecutionFailureCause;
     let program = repeat_program();
-    let factory = CompiledRepeatProcessorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
+    let factory = RepeatOperatorFactory::try_new(&program, ProgramNodeId::new(1)).unwrap();
     let mut missing = factory.create(1, 0);
     assert!(matches!(
         missing.prepare().unwrap_err().cause(),
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
-    let tracker = MemTracker::new_root("repeat schema creator");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("repeat schema creator");
+    tracker.reject_above(64 * 1024 * 1024);
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -333,374 +334,6 @@ fn compiled_repeat_prepare_requires_actual_creator_and_releases_schema_at_last_r
     assert!(tracker.current() > 0);
     drop(schema);
     assert_eq!(tracker.current(), 0);
-}
-
-// ---------------------------------------------------------------- Unpivot
-
-const UNPIVOT_ROWS: [(i64, Option<i64>, i64); 3] =
-    [(1, Some(10), 11), (2, None, 21), (3, Some(30), 31)];
-
-fn list_type() -> DataType {
-    DataType::List(Arc::new(Field::new("item", DataType::Int32, false)))
-}
-
-fn map_type() -> DataType {
-    DataType::Map(
-        Arc::new(Field::new(
-            "entries",
-            DataType::Struct(
-                vec![
-                    Arc::new(Field::new("key", DataType::Utf8, false)),
-                    Arc::new(Field::new("value", DataType::Utf8, false)),
-                ]
-                .into(),
-            ),
-            false,
-        )),
-        false,
-    )
-}
-
-/// Rows `[[0], [7, 8], [9]]` of a checked non-null Int32 list pool.
-fn list_pool() -> ConstantPool {
-    let DataType::List(item) = list_type() else {
-        unreachable!()
-    };
-    let raw = ListArray::from_iter_primitive::<arrow::datatypes::Int32Type, _, _>([
-        Some(vec![Some(0)]),
-        Some(vec![Some(7), Some(8)]),
-        Some(vec![Some(9)]),
-    ]);
-    let array =
-        ListArray::try_new(item, raw.offsets().clone(), raw.values().clone(), None).unwrap();
-    let ty = FunctionValueType::new(list_type(), false);
-    ConstantPool::try_new(
-        Arc::new(ty.try_to_field("codes-pool").unwrap()),
-        ty,
-        array.to_data(),
-        constant_policy(),
-        CompilePhase::Validate,
-        &FixtureControl,
-    )
-    .unwrap()
-}
-
-/// Rows `[{}, {a: x}, {b: y, c: z}]` of a checked non-null Utf8 map pool.
-fn map_pool() -> ConstantPool {
-    let ty = FunctionValueType::new(map_type(), false);
-    let DataType::Map(entries, _) = &ty.data_type() else {
-        unreachable!()
-    };
-    let DataType::Struct(fields) = entries.data_type() else {
-        unreachable!()
-    };
-    let children = arrow::array::StructArray::try_new(
-        fields.clone(),
-        vec![
-            Arc::new(StringArray::from(vec!["a", "b", "c"])),
-            Arc::new(StringArray::from(vec!["x", "y", "z"])),
-        ],
-        None,
-    )
-    .unwrap();
-    let array = MapArray::try_new(
-        entries.clone(),
-        arrow::buffer::OffsetBuffer::from_lengths([0, 1, 2]),
-        children,
-        None,
-        false,
-    )
-    .unwrap();
-    ConstantPool::try_new(
-        Arc::new(ty.try_to_field("attrs-pool").unwrap()),
-        ty,
-        array.to_data(),
-        constant_policy(),
-        CompilePhase::Validate,
-        &FixtureControl,
-    )
-    .unwrap()
-}
-
-/// `Values(id, v1, v2) -> Unpivot -> Result` with outputs
-/// `(id, value, label, codes, attrs)` and a two-row output budget.
-pub(crate) fn unpivot_program() -> Arc<LocalProgram> {
-    let fixture_sources = crate::exec::operators::family_fixture::constant_sources::Sources::new();
-
-    let mut builder =
-        crate::exec::operators::family_fixture::constant_sources::FragmentBuilder::new(
-            FragmentId::new(62),
-            &fixture_sources,
-        );
-    let source = NodeId::new(0);
-    let unpivot = NodeId::new(1);
-    let rows = UNPIVOT_ROWS
-        .iter()
-        .map(|(id, v1, v2)| vec![cell(Some(*id)), cell(*v1), cell(Some(*v2))])
-        .collect::<Vec<_>>();
-    let columns = values(
-        &mut builder,
-        source,
-        &[int64(false), int64(true), int64(false)],
-        &rows,
-    );
-    let utf8 = FunctionValueType::new(DataType::Utf8, false);
-    let labels = ["first", "second"].map(|label| {
-        let definition = builder.constant(
-            unpivot,
-            utf8.clone(),
-            crate::exec::operators::family_fixture::constant_sources::utf8(label.into()),
-        );
-        builder
-            .unit(unpivot)
-            .unwrap()
-            .root(definition, EvaluationDemand::Value, RootScope::Port(0))
-            .unwrap()
-    });
-    let outputs = [
-        int64(false),
-        int64(true),
-        utf8,
-        FunctionValueType::new(list_type(), false),
-        FunctionValueType::new(map_type(), false),
-    ]
-    .into_iter()
-    .enumerate()
-    .map(|(ordinal, ty)| node_output(&mut builder, unpivot, ordinal as u32, ty))
-    .collect::<Vec<_>>();
-    let (lists, maps) = (ConstantPoolId::new(1), ConstantPoolId::new(2));
-    let reference = |pool, ordinal| ConstantReference { pool, ordinal };
-    let spec = UnpivotSpec {
-        passthrough: Box::from([(columns[0], outputs[0])]),
-        value_output: outputs[1],
-        literal_outputs: Box::from([outputs[2], outputs[3], outputs[4]]),
-        mappings: Box::from([
-            UnpivotValueMapping {
-                input: columns[1],
-                constants: Box::from([
-                    UnpivotConstant::Scalar(labels[0]),
-                    UnpivotConstant::Int32List(reference(lists, 1)),
-                    UnpivotConstant::Utf8Map(reference(maps, 1)),
-                ]),
-            },
-            UnpivotValueMapping {
-                input: columns[2],
-                constants: Box::from([
-                    UnpivotConstant::Scalar(labels[1]),
-                    UnpivotConstant::Int32List(reference(lists, 2)),
-                    UnpivotConstant::Utf8Map(reference(maps, 2)),
-                ]),
-            },
-        ]),
-        max_output_rows: 2,
-        max_output_bytes: 1 << 20,
-    };
-    let passthrough = [(columns[0], outputs[0])].into_iter().collect();
-    builder
-        .add_row_rewriting(
-            unpivot,
-            source,
-            Some(&passthrough),
-            outputs.into_boxed_slice(),
-            NodeKind::Unpivot { spec },
-        )
-        .unwrap();
-    let mut constants = ConstantPools::empty();
-    constants.insert(lists, list_pool()).unwrap();
-    constants.insert(maps, map_pool()).unwrap();
-    compile(package(builder, unpivot, constants, 1), 1)
-}
-
-pub(crate) type UnpivotRow = (i64, Option<i64>, String, Vec<i32>, Vec<(String, String)>);
-
-pub(crate) fn unpivot_rows(chunks: &[Chunk]) -> Vec<UnpivotRow> {
-    let mut rows = Vec::new();
-    for chunk in chunks {
-        let column = |ordinal: usize| chunk.record_batch().column(ordinal).clone();
-        let ids = column(0);
-        let ids = ids.as_any().downcast_ref::<Int64Array>().unwrap();
-        let values = column(1);
-        let values = values.as_any().downcast_ref::<Int64Array>().unwrap();
-        let labels = column(2);
-        let labels = labels.as_any().downcast_ref::<StringArray>().unwrap();
-        let codes = column(3);
-        let codes = codes.as_any().downcast_ref::<ListArray>().unwrap();
-        let attrs = column(4);
-        let attrs = attrs.as_any().downcast_ref::<MapArray>().unwrap();
-        for row in 0..chunk.len() {
-            let list = codes.value(row);
-            let list = list.as_any().downcast_ref::<Int32Array>().unwrap();
-            let entries = attrs.value(row);
-            let keys = entries
-                .column(0)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            let items = entries
-                .column(1)
-                .as_any()
-                .downcast_ref::<StringArray>()
-                .unwrap();
-            rows.push((
-                ids.value(row),
-                (!values.is_null(row)).then(|| values.value(row)),
-                labels.value(row).to_string(),
-                list.values().to_vec(),
-                (0..keys.len())
-                    .map(|entry| {
-                        (
-                            keys.value(entry).to_string(),
-                            items.value(entry).to_string(),
-                        )
-                    })
-                    .collect(),
-            ));
-        }
-    }
-    rows
-}
-
-#[test]
-fn compiled_unpivot_expands_every_mapping_within_the_frozen_row_budget() {
-    let program = unpivot_program();
-    let ProgramNodeKind::Unpivot {
-        value_mappings,
-        max_output_rows,
-        ..
-    } = program.graph().nodes()[1].kind()
-    else {
-        panic!("the compiler emits a local Unpivot");
-    };
-    assert_eq!((value_mappings.len(), *max_output_rows), (2, 2));
-    let chunks = run(&program);
-    assert!(chunks.iter().all(|chunk| chunk.len() <= 2), "row budget");
-    let layout = program.graph().nodes()[1].output_layout();
-    for chunk in &chunks {
-        assert_eq!(chunk.record_batch().schema(), layout.schema().clone());
-    }
-    let mut rows = unpivot_rows(&chunks);
-    let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
-    let mut expected = Vec::new();
-    for (id, v1, v2) in UNPIVOT_ROWS {
-        expected.push((
-            id,
-            v1,
-            "first".to_string(),
-            vec![7, 8],
-            vec![pair("a", "x")],
-        ));
-        expected.push((
-            id,
-            Some(v2),
-            "second".to_string(),
-            vec![9],
-            vec![pair("b", "y"), pair("c", "z")],
-        ));
-    }
-    rows.sort();
-    expected.sort();
-    assert_eq!(rows, expected);
-}
-
-#[test]
-fn compiled_unpivot_factory_refuses_a_node_that_is_not_an_unpivot() {
-    let program = unpivot_program();
-    let error = match CompiledUnpivotProcessorFactory::try_new(
-        Arc::clone(&program),
-        ProgramNodeId::new(0),
-        Arc::new(RuntimeErrorState::default()),
-    ) {
-        Ok(_) => panic!("a Values node is not an Unpivot"),
-        Err(error) => error,
-    };
-    assert!(error.to_string().contains("is not an Unpivot"), "{error}");
-}
-
-#[test]
-fn compiled_unpivot_retains_original_column_metadata_through_actual_input_exit() {
-    use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
-    use crate::runtime::runtime_state::RuntimeState;
-    for drain in [false, true] {
-        let program = unpivot_program();
-        let tracker = MemTracker::new_root("unpivot-input-column-owner");
-        let chunk = super::family_fixture::paid_input(&program, &tracker);
-        let charged = tracker.current();
-        assert!(charged > 0, "the actual input owns tracked column metadata");
-        let state = RuntimeState::default();
-        let factory = CompiledUnpivotProcessorFactory::try_new(
-            Arc::clone(&program),
-            ProgramNodeId::new(1),
-            state.error_state(),
-        )
-        .unwrap();
-        let mut operator = factory.create(1, 0);
-        // Construction has its own owner; the tracker above observes input metadata.
-        let construction_tracker = MemTracker::new_root("unpivot-typed-construction-fixture");
-        let construction = crate::exec::pipeline::operator::input_construction::try_runtime_input_construction_factory(
-            crate::exec::pipeline::pipeline::representation_construction_profile().unwrap(),
-            construction_tracker.clone(),
-            state.error_state(),
-        )
-        .unwrap();
-        operator.set_mem_tracker(construction_tracker);
-        operator.set_construction_factory(construction);
-        operator.prepare().unwrap();
-        operator.bind_runtime_state(&state).unwrap();
-        let mut processor = TestDriver::new(operator.as_mut(), &state);
-        processor.accept_without_output(chunk).unwrap();
-        assert_eq!(tracker.current(), charged);
-        let mut output = Vec::new();
-        if drain {
-            while matches!(processor.next(), NextStep::Runnable) {
-                output.push(
-                    processor
-                        .advance_to_boundary()
-                        .map(|step| step.output)
-                        .unwrap()
-                        .unwrap(),
-                );
-            }
-            assert_eq!(
-                tracker.current(),
-                charged,
-                "nonempty outputs retain the original input's neutral storage hold"
-            );
-            assert_eq!(
-                output.iter().map(Chunk::len).sum::<usize>(),
-                UNPIVOT_ROWS.len() * 2,
-                "every literal input row has both frozen mappings"
-            );
-            let mut actual = unpivot_rows(&output);
-            let pair = |key: &str, value: &str| (key.to_string(), value.to_string());
-            let mut expected = Vec::new();
-            for (id, v1, v2) in UNPIVOT_ROWS {
-                expected.push((id, v1, "first".into(), vec![7, 8], vec![pair("a", "x")]));
-                expected.push((
-                    id,
-                    Some(v2),
-                    "second".into(),
-                    vec![9],
-                    vec![pair("b", "y"), pair("c", "z")],
-                ));
-            }
-            actual.sort();
-            expected.sort();
-            assert_eq!(actual, expected);
-        }
-        drop(processor);
-        drop(operator);
-        assert_eq!(
-            tracker.current(),
-            if drain { charged } else { 0 },
-            "only published outputs can keep the original input charge after processor exit"
-        );
-        let last_output = output.last().cloned();
-        drop(output);
-        assert_eq!(tracker.current(), if drain { charged } else { 0 });
-        drop(last_output);
-        assert_eq!(tracker.current(), 0);
-    }
 }
 
 // ------------------------------------------------------ ChangeEventExpand
@@ -880,21 +513,18 @@ fn compiled_change_event_steps_keep_one_input_until_each_event_is_delivered() {
         operator_factory::OperatorFactory,
         step::{InputResult, NextStep},
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     let program = change_program();
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
-    let tracker = MemTracker::new_root("change event cursor steps");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("change event cursor steps");
+    tracker.reject_above(64 * 1024 * 1024);
     let input = super::family_fixture::paid_input(&program, &tracker);
     let duplicate = input.clone();
     let original = duplicate.columns()[0].clone();
-    let factory = CompiledChangeEventProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(1),
-        control.clone(),
-    )
-    .unwrap();
+    let factory =
+        ChangeEventOperatorFactory::try_new(program, ProgramNodeId::new(1), control.clone())
+            .unwrap();
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -1091,17 +721,14 @@ fn run_nested_change(program: Arc<LocalProgram>) -> crate::runtime::task::Execut
         operator_factory::OperatorFactory,
         step::InputResult,
     };
-    use crate::runtime::{mem_tracker::MemTracker, runtime_state::RuntimeState};
+    use crate::runtime::runtime_state::RuntimeState;
     let runtime = RuntimeState::default();
     let control = runtime.error_state();
-    let tracker = MemTracker::new_root("nested change-event target obligation");
-    tracker.install_limit_once(64 * 1024 * 1024).unwrap();
+    let tracker = LayoutProbe::new("nested change-event target obligation");
+    tracker.reject_above(64 * 1024 * 1024);
     let input = super::family_fixture::paid_input(&program, &tracker);
-    let factory = CompiledChangeEventProcessorFactory::try_new(
-        program,
-        ProgramNodeId::new(1),
-        control.clone(),
-    )?;
+    let factory =
+        ChangeEventOperatorFactory::try_new(program, ProgramNodeId::new(1), control.clone())?;
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker,
@@ -1399,7 +1026,7 @@ fn licensed_change_strict_assignment_root_is_independent_of_nullable_global_outp
 #[test]
 fn compiled_change_event_factory_refuses_a_node_that_is_not_an_expansion() {
     let program = change_program();
-    let error = match CompiledChangeEventProcessorFactory::try_new(
+    let error = match ChangeEventOperatorFactory::try_new(
         Arc::clone(&program),
         ProgramNodeId::new(0),
         Arc::new(RuntimeErrorState::default()),
@@ -1417,10 +1044,9 @@ fn compiled_change_event_factory_refuses_a_node_that_is_not_an_expansion() {
 fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
     use crate::exec::pipeline::operator::ConstructionFailure;
     use crate::exec::pipeline::operator_factory::OperatorFactory;
-    use crate::runtime::mem_tracker::MemTracker;
     use crate::runtime::task::ExecutionFailureCause;
     let program = change_program();
-    let factory = CompiledChangeEventProcessorFactory::try_new(
+    let factory = ChangeEventOperatorFactory::try_new(
         program.clone(),
         program.graph().root(),
         Arc::new(RuntimeErrorState::default()),
@@ -1431,7 +1057,7 @@ fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
         missing.prepare().unwrap_err().cause(),
         ExecutionFailureCause::Construction(ConstructionFailure::MissingOwner)
     ));
-    let tracker = MemTracker::new_root("change actual schema first refusal");
+    let tracker = LayoutProbe::new("change actual schema first refusal");
     let mut operator = factory.create(1, 0);
     operator.set_construction_factory(super::aggregate_fixture::runtime_construction_factory(
         tracker.clone(),
@@ -1439,7 +1065,7 @@ fn compiled_change_prepare_refuses_missing_owner_and_first_real_memory_limit() {
     ));
     let baseline = tracker.current();
     assert!(baseline > 0);
-    tracker.install_limit_once(baseline + 1).unwrap();
+    tracker.reject_above(baseline + 1);
     let first = operator.prepare().unwrap_err();
     assert!(matches!(
         first.cause(),

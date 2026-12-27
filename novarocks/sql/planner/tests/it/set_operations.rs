@@ -21,13 +21,17 @@ use novarocks_physical_plan::{
 use novarocks_sql::analyze_error::AnalyzeErrorKind;
 use novarocks_sql::compiler::{SqlCompileError, SqlCompileProgressError};
 use novarocks_sql_parser::Span;
-use novarocks_sql_testkit::{sql_source_with_declared_fields, try_sql_source_with_declared_fields};
+use novarocks_sql_testkit::{
+    sql_source_with_declared_fields_in, try_sql_source_with_declared_fields_in,
+};
 
 #[test]
 fn all_is_refused_only_for_comparison_set_operations() {
     for operator in ["INTERSECT", "EXCEPT"] {
         let sql = format!("SELECT 1 {operator} ALL SELECT 2");
-        let failure = try_sql_source_with_declared_fields(&sql, &[]).unwrap_err();
+        let failure =
+            try_sql_source_with_declared_fields_in(crate::fixtures::without_builtins(), &sql, &[])
+                .unwrap_err();
         let SqlCompileProgressError::Compile(SqlCompileError::Analyze(error)) = failure else {
             panic!("expected analysis refusal: {failure:?}");
         };
@@ -37,7 +41,11 @@ fn all_is_refused_only_for_comparison_set_operations() {
         assert_eq!(error.message(), format!("{operator} ALL is not supported"));
     }
 
-    let compiled = sql_source_with_declared_fields("SELECT 1 UNION ALL SELECT 1", &[]);
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
+        "SELECT 1 UNION ALL SELECT 1",
+        &[],
+    );
     let plan = compiled.plan();
     assert!(plan.edges().values().all(|edge| {
         edge.partitioning.source == Distribution::Singleton
@@ -59,7 +67,8 @@ fn all_is_refused_only_for_comparison_set_operations() {
 
 #[test]
 fn union_all_under_count_preserves_compiled_branch_declarations() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        installed![Aggregate],
         "SELECT count(*) AS union_rows FROM (SELECT 1 UNION ALL SELECT 1) s",
         &[],
     );
@@ -70,7 +79,8 @@ fn union_all_under_count_preserves_compiled_branch_declarations() {
 
 #[test]
 fn distributed_except_hashes_the_widened_comparison_value_at_the_sender() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
         "SELECT narrow_key FROM t EXCEPT SELECT wide_key FROM t",
         &[
             Field::new("narrow_key", DataType::Int32, false),
@@ -142,7 +152,8 @@ fn distributed_except_hashes_the_widened_comparison_value_at_the_sender() {
 
 #[test]
 fn values_enters_the_scan_union_through_a_single_copy_round_robin_edge() {
-    let compiled = sql_source_with_declared_fields(
+    let compiled = sql_source_with_declared_fields_in(
+        crate::fixtures::without_builtins(),
         "SELECT k FROM t UNION ALL VALUES ROW(7)",
         &[Field::new("k", DataType::Int32, false)],
     );
@@ -189,4 +200,97 @@ fn values_enters_the_scan_union_through_a_single_copy_round_robin_edge() {
             }
         ) && node.inputs.contains(&edge.destination.node)
     }));
+}
+
+#[test]
+fn comparison_set_operations_reuse_both_exact_join_outputs() {
+    use super::join_distribution::{hash_edges, partitioned_query};
+    for op in ["INTERSECT", "EXCEPT"] {
+        let compiled = partitioned_query(
+            &format!(
+                "SELECT a.ak FROM a JOIN b ON a.ak=b.bk {op} SELECT c.ck FROM c JOIN d ON c.ck=d.dk"
+            ),
+            &["ak", "bk", "ck", "dk"],
+        );
+        let plan = compiled.plan();
+        assert_eq!(
+            hash_edges(plan),
+            [vec!["ak"], vec!["bk"], vec!["ck"], vec!["dk"]]
+        );
+        let stage = plan
+            .fragments()
+            .values()
+            .find(|f| {
+                f.nodes()
+                    .values()
+                    .any(|n| matches!(n.kind, NodeKind::SetOp { .. }))
+            })
+            .unwrap();
+        assert_eq!(
+            stage
+                .nodes()
+                .values()
+                .filter(|n| matches!(n.kind, NodeKind::HashJoin { .. }))
+                .count(),
+            2
+        );
+    }
+}
+
+#[test]
+fn intersection_repartitions_above_window_and_ordered_aggregate() {
+    use super::join_distribution::partitioned_query;
+    for (statement, window) in [
+        (
+            "SELECT k,n,row_number() OVER (PARTITION BY k,n ORDER BY k) AS rn FROM g",
+            true,
+        ),
+        (
+            "SELECT k,n,array_agg(k ORDER BY k) AS items FROM g GROUP BY k,n",
+            false,
+        ),
+    ] {
+        let predicate = if window {
+            "rn=1"
+        } else {
+            "cardinality(items)=1"
+        };
+        let sql = format!(
+            "WITH g AS (SELECT k,count(*) AS n FROM a GROUP BY k), w AS ({statement})
+            SELECT k,n FROM w WHERE {predicate} INTERSECT SELECT k,v FROM b"
+        );
+        let compiled = partitioned_query(&sql, &["k", "v"]);
+        let plan = compiled.plan();
+        let stage = plan
+            .fragments()
+            .values()
+            .find(|f| {
+                f.nodes().values().any(|node| match &node.kind {
+                    NodeKind::Window(_) => window,
+                    NodeKind::Aggregate { group_by, .. } => !window && group_by.len() == 2,
+                    _ => false,
+                })
+            })
+            .expect("second grouping or window");
+        assert!(stage.nodes().values().any(
+            |node| matches!(&node.kind,NodeKind::Aggregate{group_by,..} if group_by.len()==1)
+        ));
+        let outgoing = plan
+            .edges()
+            .values()
+            .find(|edge| edge.source.fragment == stage.id())
+            .unwrap();
+        let Distribution::Hash { keys, .. } = &outgoing.partitioning.source else {
+            panic!("comparison requires both keys")
+        };
+        assert_eq!(keys.len(), 2);
+        assert_eq!(keys.as_ref(), outgoing.source.projection.as_ref());
+        let target = &plan.fragments()[&outgoing.destination.fragment];
+        assert!(
+            target
+                .nodes()
+                .values()
+                .any(|node| matches!(node.kind, NodeKind::SetOp { .. }))
+        );
+    }
 }

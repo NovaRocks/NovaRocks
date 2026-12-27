@@ -41,10 +41,9 @@ impl From<crate::ValueTypeError> for MetadataMaterializationError {
     }
 }
 
-/// Borrow ONE actual original allocation request before any host-specific
-/// attribution band or admission. Repetitions name original clone occurrences;
-/// they do not merge several small requests into one tagged allocation.
-/// This callback neither allocates, grants, nor publishes an allocator fact.
+/// Describe one record or payload layout before host admission.
+/// Repetitions count clone occurrences and remain separate for the host.
+/// This callback neither grants storage nor measures allocator overhead.
 pub type MetadataAllocationLoan<'a, E> =
     &'a mut dyn FnMut(std::alloc::Layout, usize) -> Result<(), E>;
 fn allocation<E>(
@@ -228,11 +227,10 @@ fn original_map_backing_observed<E: From<MetadataMaterializationError>>(
     values: &Metadata,
     observe: &mut impl FnMut() -> Result<(), E>,
 ) -> Result<usize, E> {
-    // The original staging map proves this paired immutable owner, but its
-    // buckets no longer describe Arrow 60's attached Arc<BTreeMap> backing.
+    // The staging map proves the origin. Count the retained records and
+    // shared payload separately from the original reservation.
     origin.table_request().map_err(E::from)?;
-    let mut bytes = super::arrow_metadata::hashmap_conversion_requests(values.len())
-        .and_then(|requests| requests.retained_backing_upper_bound())
+    let mut bytes = super::arrow_metadata::retained_backing_upper_bound(values.len())
         .map_err(metadata_model_error)
         .map_err(E::from)?;
     observe()?;
@@ -246,12 +244,12 @@ fn original_map_backing_observed<E: From<MetadataMaterializationError>>(
     Ok(bytes)
 }
 
-// Sort the existing freshly published loan buffer in place. No allocation,
-// map, payload clone, deduplication or metadata receipt conversion occurs.
-// Shared tables are immutable; a previously published sorted table stays so.
+// Every published namespace is ordered by address, so lookups can search it
+// without checking the order again. A fresh loan buffer is sorted in place.
+// A shared table is immutable, so an unsorted one is copied first.
 fn index_original_loans(mut fields: Arc<[MetadataFieldLoan]>) -> Arc<[MetadataFieldLoan]> {
-    if let Some(unique) = Arc::get_mut(&mut fields) {
-        unique.sort_unstable_by_key(MetadataFieldLoan::original_address);
+    if !fields.is_sorted_by_key(MetadataFieldLoan::original_address) {
+        Arc::make_mut(&mut fields).sort_unstable_by_key(MetadataFieldLoan::original_address);
     }
     fields
 }
@@ -605,7 +603,7 @@ mod value_field_author_tests {
 
     #[test]
     fn legacy_value_field_receipt_matches_the_actual_source_author() {
-        for domain in [ValueLogicalType::Json, ValueLogicalType::Hll] {
+        for domain in [ValueLogicalType::Json, ValueLogicalType::Object] {
             let carrier = if domain == ValueLogicalType::Json {
                 DataType::LargeBinary
             } else {
@@ -711,10 +709,7 @@ impl SchemaMetadataMaterializations {
             .then_some(&self.fields)
     }
     pub fn field_namespace(&self) -> MaterializedFieldNamespace {
-        MaterializedFieldNamespace {
-            fields: self.fields.clone(),
-            _storage: crate::ValueTypeStorageLifetime::pure(),
-        }
+        MaterializedFieldNamespace::from_original_loans(self.fields.clone())
     }
     pub fn field_origin(&self, field: &FieldRef) -> Option<MetadataCloneOrigin> {
         self.fields
@@ -1279,8 +1274,7 @@ impl MetadataSidecarRequest {
         // unused foreign-root slots; the full original count bounds that trim.
         // Positive typed/inherited roots occupy their actual owned carrier,
         // not the smaller plain Field representation. Origins are retained
-        // until publication; the separate FieldRef vector cannot reuse this
-        // carrier allocation through in-place iterator specialization.
+        // until publication. Account for the FieldRef sequence independently.
         let input_fields =
             std::alloc::Layout::array::<OriginalFieldMaterialization>(original_roots)
                 .map_err(|_| MetadataMaterializationError::Arithmetic)?;

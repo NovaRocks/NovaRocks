@@ -76,7 +76,7 @@ fn refusals() -> [KernelFailure; 8] {
 }
 
 #[test]
-fn public_provider_work_scope_preserves_quantum_and_every_originating_refusal() {
+fn public_connector_work_scope_preserves_quantum_and_every_originating_refusal() {
     use crate::{EvaluationCheckpoints, KernelControlObservation};
     let success = Control::default();
     let observer = KernelControlObservation::new(&success);

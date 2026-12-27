@@ -24,7 +24,7 @@ use std::path::{Path, PathBuf};
 use crate::{CrossProcessConfigOverlay, RoleTarget};
 use anyhow::{Context, Result};
 use novarocks_cluster_types::ClusterRole;
-use novarocks_connector_types::ConnectorInstanceId;
+use novarocks_connector_types::CatalogName;
 
 use crate::effective_launch_config::sha256_bytes;
 
@@ -290,7 +290,7 @@ impl PreparedRoleCatalogDirectory {
         let mut files = BTreeMap::new();
         let mut used = std::collections::BTreeSet::new();
         for fixture in catalogs {
-            let name = ConnectorInstanceId::try_from_canonical(&fixture.name)?;
+            let name = CatalogName::try_from_canonical(&fixture.name)?;
             let mut parts = Path::new(name.as_str()).components();
             anyhow::ensure!(
                 matches!(parts.next(), Some(std::path::Component::Normal(part)) if part == name.as_str())

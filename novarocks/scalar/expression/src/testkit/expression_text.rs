@@ -26,7 +26,7 @@ use crate::{
 use arrow::{datatypes::Schema, error::ArrowError};
 use novarocks_constant_types::{ConstantError, ConstantPools, ConstantValidation};
 use novarocks_expression_types::{
-    BoundExprSet, BoundExprSetBuilder, ExprId, ExprPort, RootScope, UnitError, UnitLimits, ValueId,
+    BoundExprSet, BoundExprSetBuilder, ExprId, ExprPort, RootScope, UnitError, ValueId,
 };
 use novarocks_functions::{KernelFailure, PureEngineFunctionCatalog};
 use novarocks_scalar_types::{
@@ -216,7 +216,7 @@ fn type_parsed<'a>(
     work: &mut CompileCheckpoints<'_>,
 ) -> Result<TypedText<'a>, TextError> {
     let mut input = typing::TextTyping::new(columns, context, work)?;
-    let root = input.lower(expression, work, 1)?;
+    let root = input.lower(expression, work)?;
     emit_text(root, input.used_ordinals(), columns, context, work)
 }
 
@@ -236,8 +236,8 @@ pub(crate) fn type_binary_call_with_result<'a>(
     let left = left.map_err(TextError::Parse)?;
     let right = right.map_err(TextError::Parse)?;
     let children = vec![
-        input.lower(&left, &mut work, 2)?,
-        input.lower(&right, &mut work, 2)?,
+        input.lower(&left, &mut work)?,
+        input.lower(&right, &mut work)?,
     ];
     let root = input.type_call(
         crate::typing::NodeShape::CatalogCall {
@@ -271,7 +271,7 @@ pub(crate) fn type_with_bigint<'a>(
             .any(|column| column.name.eq_ignore_ascii_case(bigint.0))
     );
     input.bigint = Some(bigint);
-    let root = input.lower(&expression, &mut work, 1)?;
+    let root = input.lower(&expression, &mut work)?;
     let result = emit_text(root, input.used_ordinals(), columns, context, &mut work);
     work.finish_result(result, TextError::Control)
 }
@@ -315,7 +315,7 @@ fn emit_text<'a>(
         )?;
         (vec![ExprPort { values }], Some(layout), RootScope::Port(0))
     };
-    let mut draft = BoundExprSetBuilder::new(unit_limits());
+    let mut draft = BoundExprSetBuilder::new();
     let mut constants = ConstantPools::empty();
     let root = root.emit(&mut draft, &mut constants, context, work)?;
     draft.root(root, EvaluationDemand::Value, scope)?;
@@ -362,12 +362,6 @@ fn emit_text<'a>(
         constant_policy: context.constant_policy,
         decimal_overflow_policy: context.decimal_overflow_policy,
     })
-}
-
-fn unit_limits() -> UnitLimits {
-    UnitLimits {
-        expression_semantic_depth: crate::MAX_STATIC_EXPRESSION_DEPTH,
-    }
 }
 
 fn freeze(

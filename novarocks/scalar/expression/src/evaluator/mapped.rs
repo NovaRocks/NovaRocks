@@ -153,13 +153,13 @@ impl<K: Eq + Hash, V> ScopedMap<K, V> {
                 .checked_mul(2)
                 .and_then(|n| n.checked_add(1))
                 .ok_or(KernelFailure::ResourceExhausted)?;
-            let facts =
-                novarocks_scalar_types::owned_resources::hashmap::fresh_table_layout::<K, V>(
-                    capacity,
-                )
-                .map_err(|cause| internal(&cause.to_string()))?;
+            // Charge the requested inline entries. Extra slots in the returned
+            // table only inform when to request the next growth.
+            let layout =
+                novarocks_scalar_types::owned_resources::hashmap::entry_layout::<K, V>(capacity)
+                    .map_err(|cause| internal(&cause.to_string()))?;
             work.flush()?;
-            let reservation = reserve(allocator, facts.request_bytes_upper_bound)?;
+            let reservation = reserve(allocator, layout.size())?;
             let mut grown = HashMap::new();
             grown
                 .try_reserve(capacity)
@@ -331,6 +331,93 @@ impl MappedValues {
 
     pub(super) fn address(&self, ordinal: usize) -> Option<(usize, usize)> {
         self.rows[ordinal]
+    }
+
+    /// A COALESCE result only needs the addressed sources. In particular,
+    /// an IF can carry its condition column in the source table as well.
+    pub(super) fn select_hits(
+        &self,
+        hits: &[usize],
+        work: &mut Work<'_, '_, impl Sized>,
+    ) -> Result<Self, KernelFailure> {
+        let _scratch = reserve(
+            self.allocator(),
+            bytes::<Option<usize>>(self.sources.len())?,
+        )?;
+        let mut remap = buffer(self.sources.len())?;
+        for _ in &self.sources {
+            remap.push(None);
+            work.step()?;
+        }
+        let mut result = Self::new(
+            &self.ty,
+            self.sources.len().min(hits.len()),
+            hits.len(),
+            self.allocator(),
+        )?;
+        let mut slots = 0usize;
+        for &local in hits {
+            let (source, row) = self
+                .address(local)
+                .ok_or_else(|| internal("COALESCE hit has no mapped address"))?;
+            let slot = match remap[source] {
+                Some(slot) => slot,
+                None => {
+                    let array = &self.sources[source];
+                    slots = slots.saturating_add(array.len());
+                    let slot = result.push_source(Arc::clone(array))?;
+                    remap[source] = Some(slot);
+                    slot
+                }
+            };
+            result.push(Some((slot, row)))?;
+            work.step()?;
+        }
+        // A mapped IF arm can itself be a private scalar result. Compact
+        // oversized backing by the selected addresses, even if the same
+        // array occurs in several slots. Arc counts cannot identify owners.
+        // A collection capture can contain many elements per row. Keep the
+        // addressed backing shared across lambda invocations instead of
+        // copying the entire collection for each element.
+        if !self.ty.is_nested() && slots > hits.len() {
+            let compact = if let [only] = result.sources.as_slice() {
+                let rows = result
+                    .rows
+                    .iter()
+                    .map(|row| row.expect("hit has an address").1);
+                select_hits(only, rows, self.allocator(), work)?
+            } else {
+                use novarocks_functions::control_values::{
+                    AssemblyFailure, AssemblyPlan, assemble_values,
+                };
+                let _sources = reserve(
+                    self.allocator(),
+                    bytes::<Option<&ArrayRef>>(result.sources.len())?,
+                )?;
+                let mut sources = buffer(result.sources.len())?;
+                for source in &result.sources {
+                    sources.push(Some(source));
+                    work.step()?;
+                }
+                work.flush()?;
+                assemble_values(
+                    AssemblyPlan::Indexed {
+                        result_type: &self.ty,
+                        sources: &sources,
+                        choices: &result.rows,
+                    },
+                    work.control,
+                )
+                .map_err(AssemblyFailure::into_kernel)?
+            };
+            result.sources.clear();
+            result.push_source(compact)?;
+            for (row, address) in result.rows.iter_mut().enumerate() {
+                *address = Some((0, row));
+                work.step()?;
+            }
+        }
+        Ok(result)
     }
 
     /// Compact a proven ordered subset of successful rows without copying
@@ -620,11 +707,61 @@ pub(super) fn slice_rows(
     }
 }
 
+pub(super) fn select_hits(
+    array: &ArrayRef,
+    hits: impl ExactSizeIterator<Item = usize>,
+    allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+    work: &mut Work<'_, '_, impl Sized>,
+) -> Result<ArrayRef, KernelFailure> {
+    // Hosted flat take can relinquish the input immediately. For other
+    // carriers use the same checked interleave as final guarded assembly.
+    if allocator.is_some()
+        && !matches!(
+            array.data_type(),
+            DataType::Boolean
+                | DataType::Int32
+                | DataType::Int64
+                | DataType::Float64
+                | DataType::Utf8
+                | DataType::Timestamp(_, _)
+        )
+    {
+        use novarocks_functions::control_values::{AssemblyFailure, AssemblyPlan, assemble_values};
+        let _scratch = reserve(allocator, bytes::<Option<(usize, usize)>>(hits.len())?)?;
+        let mut choices = buffer(hits.len())?;
+        for row in hits {
+            choices.push(Some((0, row)));
+            work.step()?;
+        }
+        work.flush()?;
+        return assemble_values(
+            AssemblyPlan::Indexed {
+                result_type: array.data_type(),
+                sources: &[Some(array)],
+                choices: &choices,
+            },
+            work.control,
+        )
+        .map_err(AssemblyFailure::into_kernel);
+    }
+    take_rows_with(array, hits.map(Some), allocator, work, true)
+}
+
 pub(super) fn take_rows(
     array: &ArrayRef,
     rows: impl ExactSizeIterator<Item = Option<usize>>,
     allocator: Option<&Arc<dyn AggregateStateAllocator>>,
     work: &mut Work<'_, '_, impl Sized>,
+) -> Result<ArrayRef, KernelFailure> {
+    take_rows_with(array, rows, allocator, work, false)
+}
+
+fn take_rows_with(
+    array: &ArrayRef,
+    rows: impl ExactSizeIterator<Item = Option<usize>>,
+    allocator: Option<&Arc<dyn AggregateStateAllocator>>,
+    work: &mut Work<'_, '_, impl Sized>,
+    independent_flat: bool,
 ) -> Result<ArrayRef, KernelFailure> {
     let len = rows.len();
     let projection_charge = reserve(allocator, bytes::<Option<u64>>(len)?)?;
@@ -643,43 +780,15 @@ pub(super) fn take_rows(
         return gather(array, &indices, work);
     };
 
-    // Adopt two explicitly sized buffers. The original one-node author
-    // supplies the Buffer owners and Array Arc geometry for this index.
+    // The index owns its values, optional bitmap and one public array.
     let bitmap_bytes = if has_nulls { len.div_ceil(8) } else { 0 };
-    let structural = std::cell::Cell::new(0usize);
-    let record = |size| {
-        structural.set(
-            structural
-                .get()
-                .checked_add(size)
-                .ok_or(KernelFailure::ResourceExhausted)?,
-        );
-        Ok(())
-    };
-    let mut layout = |layout: Layout| record(layout.size());
-    let mut opaque = record;
-    let mut creation = novarocks_scalar_types::ValueSchemaCreation::new(
-        novarocks_scalar_types::ValueTypeStorageLifetime::pure(),
-        &mut layout,
-        &mut opaque,
-    );
-    use novarocks_functions::selected_copy::{
-        CopyConstructionError, preflight_arrow_node_structure_construction,
-    };
-    preflight_arrow_node_structure_construction(
-        &DataType::UInt64,
-        has_nulls,
-        &mut creation,
-        &mut |boundary| if boundary { work.flush() } else { work.step() },
-    )
-    .map_err(|error| match error {
-        CopyConstructionError::Copy(error) => error.into_kernel(),
-        CopyConstructionError::Creator(error) => error,
-        CopyConstructionError::Resource(error) => KernelFailure::from_domain(error),
-    })?;
+    work.flush()?;
+    let index_layout =
+        novarocks_scalar_types::owned_resources::layout::arc_layout(Layout::new::<UInt64Array>())
+            .map_err(KernelFailure::from_domain)?;
     let index_width = bytes::<u64>(len)?
         .checked_add(bitmap_bytes)
-        .and_then(|size| size.checked_add(structural.get()))
+        .and_then(|size| size.checked_add(index_layout.size()))
         .ok_or(KernelFailure::ResourceExhausted)?;
     let index_charge = reserve(allocator, index_width)?;
     let mut values = buffer(len)?;
@@ -700,7 +809,12 @@ pub(super) fn take_rows(
         ScalarBuffer::from(values),
         nulls,
     )));
-    let copied = take_copy_in(
+    let copy = if independent_flat {
+        novarocks_functions::selected_copy::take_flat_owned_copy_in
+    } else {
+        take_copy_in
+    };
+    let copied = copy(
         Arc::clone(array),
         indices,
         index_charge,
@@ -726,3 +840,6 @@ fn copy_failure(error: CopyOperationError) -> KernelFailure {
         CopyOperationError::OriginalData(error) => internal(error.text()),
     }
 }
+
+#[cfg(test)]
+mod tests;

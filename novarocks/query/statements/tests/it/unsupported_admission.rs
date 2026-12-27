@@ -129,7 +129,6 @@ fn expected_subject(rule: &str, alternative: &str) -> &'static str {
         "29" => "SET AUTHORIZATION",
         "31" => "MATERIALIZED VIEW",
         "32" => "CREATE VIEW",
-        "37" => "ALTER MATERIALIZED VIEW EXECUTE",
         "39" => "ALTER VIEW RENAME",
         "40" => "REFRESH VIEW",
         "42" => "CREATE FUNCTION",
@@ -175,7 +174,7 @@ fn assert_refusal(line: usize, source: &str, owner: Owner, subject: &str) {
             table::validate_trino_ctas(source, &node, &control)
         }
         (Owner::View, Ok(Prepare(Prep::CreateView(node)))) => {
-            ViewCommand::trino_create(source, &node).map(drop)
+            ViewCommand::trino_create(source, &node, "alice".into()).map(drop)
         }
         (Owner::Alter, Ok(Prepare(Prep::RenameTable(node)))) => {
             trino_table_command::lower_trino_rename_table(source, &node).map(drop)
@@ -277,7 +276,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
     for (line, rule, alternative, clause, source) in statement_witnesses() {
         let owner = expected_owner(rule, alternative, clause);
         // These cases are named in a separate test with the exact admitted
-        // AST family. Their actual provider-based refusal remains outstanding.
+        // AST family. Their actual connector-based refusal remains outstanding.
         if owner == Owner::TableExecute {
             continue;
         }
@@ -285,7 +284,7 @@ fn each_pure_parsed_only_statement_witness_has_its_typed_gate() {
         exercised += 1;
     }
     assert_eq!(
-        exercised, 211,
+        exercised, 196,
         "reconcile the statement gate with the grammar ledger"
     );
 }
@@ -362,7 +361,54 @@ fn materialized_view_ddl_admission_preserves_the_supported_grammar_witnesses() {
 }
 
 #[test]
-fn provider_required_witnesses_preserve_the_original_execute_predicate() {
+fn view_ownership_transfer_admission_keeps_the_original_principal() {
+    use TrinoStatementAction::Prepare;
+    use TrinoStatementPreparation as Prep;
+
+    for principal in ["USER Reader", "ROLE Reader"] {
+        let sql = format!("ALTER VIEW a.b SET AUTHORIZATION {principal}");
+        let Ok(Prepare(Prep::SetViewAuthorization(view))) =
+            admit_trino_statement(&sql, parse_statement(&sql).unwrap())
+        else {
+            panic!("{sql}");
+        };
+        let sql = format!("ALTER MATERIALIZED VIEW a.b SET AUTHORIZATION {principal}");
+        let Ok(Prepare(Prep::SetMaterializedViewAuthorization(materialized))) =
+            admit_trino_statement(&sql, parse_statement(&sql).unwrap())
+        else {
+            panic!("{sql}");
+        };
+        assert_eq!(materialized.principal.kind, view.principal.kind);
+        assert_eq!(materialized.principal.name.value, "Reader");
+    }
+}
+
+#[test]
+fn mv_execute_witnesses_preserve_arguments_and_predicate_until_binding() {
+    let mut count = 0;
+    for row in COVERAGE
+        .lines()
+        .filter(|row| row.contains("\tstatement\t37\t"))
+    {
+        let fields: Vec<_> = row.split('\t').collect();
+        assert_eq!(fields[6], "supported");
+        let source = fields[5];
+        let TrinoStatementAction::Prepare(TrinoStatementPreparation::MaterializedViewExecute(node)) =
+            admit_trino_statement(source, parse_statement(source).unwrap()).unwrap()
+        else {
+            panic!("{row}")
+        };
+        assert_eq!(node.procedure_name.value, "p");
+        assert_eq!(node.arguments.len(), 2);
+        let predicate = node.selection.as_ref().unwrap().span();
+        assert_eq!(&source[predicate.start()..predicate.end()], "id > 0");
+        count += 1;
+    }
+    assert_eq!(count, 9);
+}
+
+#[test]
+fn connector_required_witnesses_preserve_the_original_execute_predicate() {
     let mut required = Vec::new();
     for (line, rule, alternative, clause, source) in statement_witnesses() {
         if expected_owner(rule, alternative, clause) != Owner::TableExecute {
@@ -373,7 +419,7 @@ fn provider_required_witnesses_preserve_the_original_execute_predicate() {
         let TrinoStatementAction::Prepare(TrinoStatementPreparation::TableExecute(node)) =
             admit_trino_statement(source, statement).unwrap()
         else {
-            panic!("coverage line {line} must retain the TABLE EXECUTE provider requirement");
+            panic!("coverage line {line} must retain the TABLE EXECUTE connector requirement");
         };
         assert_eq!(node.procedure_name.value, "optimize_manifests");
         let predicate = node.selection.as_ref().unwrap().span();

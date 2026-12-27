@@ -48,10 +48,13 @@ mod evaluator;
 pub use evaluator::{
     CompiledExpressionInstance, CompiledFilterConjunctionInstance, EvaluatedProjection,
     EvaluationBatch, EvaluationInput, ExprEvaluationFailure, InputColumnProjection,
-    InputSourceStorage, InputStorageFailure, RequiredExpressionRowError, ScalarCallFailure,
-    ScalarCallHost, ScalarCallPhase, ScalarCallRequestFacts, ScalarRetentionAllocation,
-    ScalarRetentionAllocator,
+    InputSourceStorage, InputStorageFailure, ProjectBatch, ProjectRoot, ProjectSource,
+    RequiredExpressionRowError, ScalarCallFailure, ScalarCallHost, ScalarCallPhase,
+    ScalarCallRequestFacts, ScalarRetentionAllocation, ScalarRetentionAllocator,
 };
 
 #[cfg(any(test, novarocks_dev_controls))]
 pub mod testkit;
+
+#[cfg(test)]
+mod test_catalogue;

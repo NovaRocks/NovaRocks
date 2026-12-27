@@ -32,8 +32,9 @@ use novarocks_rpc_codec::lifecycle::QueryOptions;
 /// The authored WHERE and target facts retained by the original DELETE action.
 #[derive(Clone, Debug)]
 pub(crate) struct PreparedPredicateDelete {
+    pub(crate) policies: novarocks_sql::compiler::RelationPolicyFacts,
     pub(crate) target: super::mutation::RowMutationTarget,
-    pub(crate) selection: Option<novarocks_sql_parser::ast::Expr>,
+    pub(crate) selection: Option<Arc<novarocks_sql_parser::ast::Expr>>,
 }
 
 /// The admitted statement retained by the supervised write action.
@@ -51,7 +52,7 @@ pub(crate) enum OwnedDeleteStatement {
 #[cfg(novarocks_dev_controls)]
 #[derive(Clone)]
 pub(crate) struct ResolvedEqualityDeleteTarget {
-    pub(crate) target: crate::catalog_application::resolver::TargetBackend,
+    pub(crate) target: crate::catalog_application::resolver::ResolvedTableTarget,
     pub(crate) planning: novarocks_connector_api::connector::ConnectorControlPlanningPin,
 }
 
@@ -72,7 +73,10 @@ pub(crate) fn resolve_target(
     current_catalog: Option<&str>,
     current_database: &str,
 ) -> Result<
-    (crate::catalog_application::resolver::TargetBackend, String),
+    (
+        crate::catalog_application::resolver::ResolvedTableTarget,
+        String,
+    ),
     crate::catalog_application::resolver::TargetResolutionError,
 > {
     match statement {
@@ -93,8 +97,8 @@ pub(crate) fn resolve_target(
 /// authority even when a later phase fails or is cancelled.
 pub(crate) struct PreparedDeleteWrite {
     state: DmlExecutionKernel,
-    target: crate::catalog_application::resolver::TargetBackend,
-    delete_query: novarocks_sql_parser::ast::Query,
+    target: crate::catalog_application::resolver::ResolvedTableTarget,
+    delete_query: Arc<novarocks_sql_parser::ast::Query>,
     write_plan: DeleteWritePlan,
     table_bindings: Arc<crate::catalog_application::query_bindings::QueryTableBindingStore>,
     match_read: Option<crate::catalog_application::query_materializer::QueryLocalTableOverlay>,
@@ -117,7 +121,7 @@ impl PreparedDeleteWrite {
     /// source. This future borrows the already retained session and custody.
     pub(crate) async fn prepare_assembly_for_execution_async(
         &self,
-        provider_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
+        connector_source: &crate::query_execution::completion_facts::CoordinatorCompletionCustody,
         query_options: Option<QueryOptions>,
     ) -> Result<
         crate::query_execution::compiler::PreparedDmlWriteAssembly,
@@ -148,13 +152,13 @@ impl PreparedDeleteWrite {
                             .as_ref()
                             .ok_or("position DELETE lost its signed match read")?,
                         session: &self.write_session,
-                        query: &self.delete_query,
+                        query: Arc::clone(&self.delete_query),
                         kind: standard::delete_change_stream_kind(),
                         assertion: None,
                         routes,
                         statistics_targets,
                     },
-                    provider_source,
+                    connector_source,
                     query_options,
                 )
                 .await;
@@ -164,8 +168,9 @@ impl PreparedDeleteWrite {
             &self.state,
             Some(&self.target.catalog),
             &self.target.namespace,
-            &self.delete_query,
+            Arc::clone(&self.delete_query),
             sql_write_input,
+            None,
             Arc::clone(&self.table_bindings),
             query_options,
             novarocks_sql::compiler::RootDistributionRequirement::Any,
@@ -173,7 +178,7 @@ impl PreparedDeleteWrite {
             &self.connector_context,
             Arc::clone(&self.write_session),
             self.match_read.as_slice(),
-            provider_source,
+            connector_source,
             crate::query_execution::completion_facts::SystemTableSourcePolicy::Mutation,
         )
         .await
@@ -183,7 +188,7 @@ impl PreparedDeleteWrite {
 pub(crate) async fn prepare_delete_write_async(
     state: &DmlExecutionKernel,
     statement: &OwnedDeleteStatement,
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     target_ref: &str,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     retained_target: Option<crate::connector::write_target::ConnectorWriteTargetBinding>,
@@ -229,7 +234,7 @@ pub(crate) async fn prepare_delete_write_async(
 /// or using a synchronous joining metadata wrapper.
 #[cfg(novarocks_dev_controls)]
 async fn load_equality_delete_target_async(
-    target: &crate::catalog_application::resolver::TargetBackend,
+    target: &crate::catalog_application::resolver::ResolvedTableTarget,
     planning_pin: novarocks_connector_api::connector::ConnectorControlPlanningPin,
     connector_context: &novarocks_connector_api::connector::ConnectorRequestContext,
 ) -> Result<crate::connector::write_target::ConnectorWriteTargetBinding, String> {
@@ -239,7 +244,7 @@ async fn load_equality_delete_target_async(
         planning_pin.binding().metadata().as_ref(),
         novarocks_connector_api::connector::ConnectorTableRequest {
             table: novarocks_connector_types::ConnectorTableIdentity {
-                instance_id: planning_pin.binding().descriptor().instance_id.clone(),
+                catalog_name: planning_pin.binding().descriptor().catalog_name.clone(),
                 namespace: Arc::from(target.namespace.as_str()),
                 table: Arc::from(target.table.as_str()),
             },
@@ -265,7 +270,7 @@ async fn begin_delete_write_session_async(
     })?;
     crate::query_execution::write_session::ConnectorWriteSession::begin_async_in(
         crate::connector::write_target::derive_write_stack_lease(
-            state.typed_connector_control(),
+            state.connector_control_host(),
             planning_pin,
         )?,
         catalog_properties,
@@ -282,7 +287,6 @@ pub struct DeleteStatementInput {
     pub(crate) sql: String,
     pub(crate) context: novarocks_query::admitted_query_context::RequestContext,
     pub(crate) query_options: QueryOptions,
-    pub(crate) topology: novarocks_query::api::WorkerTopologyService,
     pub(crate) launcher:
         Arc<dyn crate::query_execution::logical_execution::LogicalExecutionLauncher>,
     #[cfg(novarocks_dev_controls)]
@@ -374,6 +378,7 @@ impl DeleteEngine for DmlExecutionKernel {
         )?;
         let (query, overlay) = standard::describe_predicate_delete(
             self,
+            input.request.execution(),
             statement,
             &target,
             &reference,

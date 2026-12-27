@@ -198,19 +198,19 @@ fn empty_projection_observes_entry_and_has_no_work() {
     let control = Control::default();
     assert_eq!(
         input
-            .project_observed([], CompilePhase::ProviderValidation, &control)
+            .project_observed([], CompilePhase::ConnectorValidation, &control)
             .unwrap(),
         SemanticParameters::default()
     );
     let checkpoints = control.checkpoints.into_inner().unwrap();
     assert_eq!(
         checkpoints.first(),
-        Some(&(CompilePhase::ProviderValidation, 0))
+        Some(&(CompilePhase::ConnectorValidation, 0))
     );
     assert!(
         checkpoints
             .iter()
-            .all(|&(phase, units)| phase == CompilePhase::ProviderValidation && units == 0)
+            .all(|&(phase, units)| phase == CompilePhase::ConnectorValidation && units == 0)
     );
 }
 

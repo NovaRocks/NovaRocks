@@ -63,6 +63,11 @@ fe_alive
 fe_alive
 1
 
+-- query 14
+-- types	integer
+result
+1
+
 -- query 15
 -- types	integer
 fe_alive

@@ -15,11 +15,11 @@
 // specific language governing permissions and limitations
 // under the License.
 
-//! Provider-neutral connector codec contracts.
+//! Connector-neutral connector codec contracts.
 //!
 //! This module deliberately contains no protobuf or application types. A wire
 //! adapter validates the public envelope first, then gives the private payload
-//! and this bounded context to the exact registered provider codec.
+//! and this bounded context to the exact registered connector codec.
 
 use bytes::Bytes;
 use novarocks_scalar_types::{CompileCheckpoints, CompilePhase, PureCompileControl};
@@ -36,7 +36,7 @@ use novarocks_connector_types::{
 };
 
 /// Immutable binding facts plus the caller-owned structural budget available
-/// to one provider-private decoder. It exposes no request, credential, I/O or
+/// to one connector-private decoder. It exposes no request, credential, I/O or
 /// runtime resource capability.
 pub struct ConnectorDecodeContext<'a> {
     expected_header: &'a ConnectorEnvelopeHeader,
@@ -63,7 +63,22 @@ impl<'a> ConnectorDecodeContext<'a> {
         ledger: &'a mut ConnectorDecodeLedger,
         control: &'a dyn PureCompileControl,
     ) -> Result<Self, ConnectorCodecError> {
-        let checkpoints = CompileCheckpoints::try_new(control, CompilePhase::ProviderValidation)?;
+        let checkpoints = CompileCheckpoints::try_new(control, CompilePhase::ConnectorValidation)?;
+        Ok(Self {
+            expected_header,
+            ledger,
+            compile_checkpoints: Some(checkpoints),
+        })
+    }
+
+    /// Runtime decoding borrows the installed Task's checkpoints. Only the
+    /// caller can inspect the live stop, deadline and memory limit.
+    pub fn try_new_for_read(
+        expected_header: &'a ConnectorEnvelopeHeader,
+        ledger: &'a mut ConnectorDecodeLedger,
+        control: &'a dyn PureCompileControl,
+    ) -> Result<Self, ConnectorCodecError> {
+        let checkpoints = CompileCheckpoints::try_new(control, CompilePhase::Decode)?;
         Ok(Self {
             expected_header,
             ledger,
@@ -75,8 +90,7 @@ impl<'a> ConnectorDecodeContext<'a> {
         self.compile_checkpoints.is_some()
     }
 
-    /// Account one completed bounded decoder operation. Legacy runtime decoding
-    /// has no compile scope; pure preparation must use try_new_for_compile.
+    /// Account one bounded operation against the original compile or Task control.
     pub fn observe_compile_step(&mut self) -> Result<(), ConnectorCodecError> {
         if let Some(checkpoints) = &mut self.compile_checkpoints {
             checkpoints.step()?;
@@ -89,6 +103,17 @@ impl<'a> ConnectorDecodeContext<'a> {
     pub fn flush_compile_control(&mut self) -> Result<(), ConnectorCodecError> {
         if let Some(checkpoints) = &mut self.compile_checkpoints {
             checkpoints.flush()?;
+        }
+        Ok(())
+    }
+
+    /// A domain constructor can return its own error type while the
+    /// checkpoints keep the first interruption for the outer codec.
+    pub fn check_read_control(&mut self) -> Result<(), novarocks_connector_types::ConnectorError> {
+        if let Some(checkpoints) = &mut self.compile_checkpoints {
+            checkpoints
+                .flush()
+                .map_err(novarocks_connector_types::ConnectorError::compile_interruption)?;
         }
         Ok(())
     }
@@ -106,19 +131,19 @@ impl<'a> ConnectorDecodeContext<'a> {
         actual: &ConnectorEnvelopeHeader,
     ) -> Result<(), ConnectorCodecError> {
         actual.validate_expected(
-            self.expected_header.provider_id(),
+            self.expected_header.connector_name(),
             self.expected_header.catalog(),
             self.expected_header.category(),
         )
     }
 }
 
-/// A provider-owned pure encoder for one concrete value category.
+/// A connector-owned pure encoder for one concrete value category.
 pub trait ConnectorPrivateEncoder<T>: Send + Sync {
     fn encode_private(&self, value: &T) -> Result<Bytes, ConnectorCodecError>;
 }
 
-/// A provider-owned pure decoder for one concrete value category.
+/// A connector-owned pure decoder for one concrete value category.
 pub trait ConnectorPrivateDecoder<T>: Send + Sync {
     fn decode_private(
         &self,
@@ -127,7 +152,7 @@ pub trait ConnectorPrivateDecoder<T>: Send + Sync {
     ) -> Result<T, ConnectorCodecError>;
 }
 
-/// Public scheduling category paired with one provider-private split payload.
+/// Public scheduling category paired with one connector-private split payload.
 pub trait ConnectorReadWireEncoder: Send + Sync {
     fn owner(&self) -> &str;
 
@@ -152,7 +177,7 @@ pub trait ConnectorReadWireEncoder: Send + Sync {
     ) -> Result<ConnectorReadSplitPayload, ConnectorCodecError>;
 }
 
-/// BE-facing provider codec facet. Public protobuf validation has completed
+/// BE-facing connector codec facet. Public protobuf validation has completed
 /// before these methods receive an SPI payload.
 pub trait ConnectorReadWireDecoder: Send + Sync {
     fn owner(&self) -> &str;
@@ -160,22 +185,26 @@ pub trait ConnectorReadWireDecoder: Send + Sync {
     fn decode_relation_payload(
         &self,
         payload: &ConnectorReadRelationPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadRelation, ConnectorCodecError>;
 
     fn decode_column_payload(
         &self,
         payload: &ConnectorEncodedPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadColumnHandle, ConnectorCodecError>;
 
     fn decode_transaction_payload(
         &self,
         payload: &ConnectorEncodedPayload,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadTransactionHandle, ConnectorCodecError>;
 
     fn decode_split_payload(
         &self,
         payload: &ConnectorReadSplitPayload,
         facts: &ConnectorReadSplitFacts,
+        control: &dyn novarocks_scalar_types::PureCompileControl,
     ) -> Result<ConnectorReadSplit, ConnectorCodecError>;
 }
 
@@ -210,7 +239,7 @@ pub trait ConnectorWriteFragmentWireDecoder: Send + Sync {
     fn owner(&self) -> &str;
 
     /// Retain the original result-window receipt for any newly owned artifact
-    /// backing until the decoded provider value exits.
+    /// backing until the decoded connector value exits.
     fn decode_commit_fragment_payload(
         &self,
         payload: &ConnectorEncodedPayload,
@@ -221,18 +250,16 @@ pub trait ConnectorWriteFragmentWireDecoder: Send + Sync {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::connector::{
-        CatalogHandle, CatalogVersion, ConnectorInstanceId, ConnectorProviderId,
-    };
+    use crate::connector::{CatalogHandle, CatalogName, CatalogVersion, ConnectorName};
     use novarocks_connector_types::*;
     use novarocks_scalar_types::CompileControlError;
     use std::error::Error;
 
     fn header(category: ConnectorCodecCategory) -> ConnectorEnvelopeHeader {
         ConnectorEnvelopeHeader::new(
-            ConnectorProviderId::parse("iceberg").unwrap(),
+            ConnectorName::parse("iceberg").unwrap(),
             CatalogHandle::new(
-                ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+                CatalogName::try_from_canonical("lake").unwrap(),
                 CatalogVersion::from_bytes([7; 32]),
             ),
             category,
@@ -321,24 +348,24 @@ mod tests {
     }
 
     #[test]
-    fn envelope_header_requires_exact_provider_catalog_and_category() {
+    fn envelope_header_requires_exact_connector_catalog_and_category() {
         let expected = header(ConnectorCodecCategory::ReadSplit);
         expected
             .validate_expected::<ConnectorCodecError>(
-                expected.provider_id(),
+                expected.connector_name(),
                 expected.catalog(),
                 ConnectorCodecCategory::ReadSplit,
             )
             .unwrap();
 
         let wrong_catalog = CatalogHandle::new(
-            ConnectorInstanceId::try_from_canonical("lake").unwrap(),
+            CatalogName::try_from_canonical("lake").unwrap(),
             CatalogVersion::from_bytes([8; 32]),
         );
         assert_eq!(
             expected
                 .validate_expected::<ConnectorCodecError>(
-                    expected.provider_id(),
+                    expected.connector_name(),
                     &wrong_catalog,
                     ConnectorCodecCategory::ReadSplit,
                 )
@@ -349,7 +376,7 @@ mod tests {
         assert_eq!(
             expected
                 .validate_expected::<ConnectorCodecError>(
-                    expected.provider_id(),
+                    expected.connector_name(),
                     expected.catalog(),
                     ConnectorCodecCategory::ReadTable,
                 )
@@ -360,14 +387,14 @@ mod tests {
         assert_eq!(
             expected
                 .validate_expected::<ConnectorCodecError>(
-                    &ConnectorProviderId::parse("different").unwrap(),
+                    &ConnectorName::parse("different").unwrap(),
                     expected.catalog(),
                     ConnectorCodecCategory::ReadSplit,
                 )
                 .unwrap_err()
                 .source()
                 .and_then(|source| source.downcast_ref::<ConnectorCodecContractError>()),
-            Some(&ConnectorCodecContractError::ProviderMismatch)
+            Some(&ConnectorCodecContractError::ConnectorMismatch)
         );
     }
 
@@ -424,7 +451,7 @@ mod tests {
     }
 
     #[test]
-    fn codec_projection_preserves_control_contract_and_unknown_provider_quantities() {
+    fn codec_projection_preserves_control_contract_and_unknown_connector_quantities() {
         use novarocks_failure_types::{FailureClass, FailureEvidence, FailureProjection};
         for original in [
             CompileControlError::Cancelled,
@@ -453,7 +480,7 @@ mod tests {
             Some(&original)
         );
         let unknown = ConnectorCodecError::new(
-            ConnectorFieldPath::root("provider"),
+            ConnectorFieldPath::root("connector"),
             ConnectorCodecErrorKind::Capacity,
             "cancelled deadline overflow",
         );
@@ -464,7 +491,7 @@ mod tests {
         );
         assert_eq!(unknown.failure_fact().resource(), None);
         let invalid = ConnectorCodecError::new(
-            ConnectorFieldPath::root("provider"),
+            ConnectorFieldPath::root("connector"),
             ConnectorCodecErrorKind::InvalidValue,
             "out of memory",
         );
@@ -556,7 +583,7 @@ mod tests {
             assert_eq!(ledger.items(), 0);
             assert_eq!(
                 *owner.calls.lock().unwrap(),
-                vec![(CompilePhase::ProviderValidation, 0)]
+                vec![(CompilePhase::ConnectorValidation, 0)]
             );
         }
     }
@@ -580,10 +607,10 @@ mod tests {
         assert_eq!(
             *owner.calls.lock().unwrap(),
             vec![
-                (CompilePhase::ProviderValidation, 0),
-                (CompilePhase::ProviderValidation, 256),
-                (CompilePhase::ProviderValidation, 256),
-                (CompilePhase::ProviderValidation, 7),
+                (CompilePhase::ConnectorValidation, 0),
+                (CompilePhase::ConnectorValidation, 256),
+                (CompilePhase::ConnectorValidation, 256),
+                (CompilePhase::ConnectorValidation, 7),
             ]
         );
     }
@@ -630,8 +657,8 @@ mod tests {
             assert_eq!(
                 *owner.calls.lock().unwrap(),
                 vec![
-                    (CompilePhase::ProviderValidation, 0),
-                    (CompilePhase::ProviderValidation, 256),
+                    (CompilePhase::ConnectorValidation, 0),
+                    (CompilePhase::ConnectorValidation, 256),
                 ]
             );
         }
@@ -656,8 +683,8 @@ mod tests {
         assert_eq!(
             *owner.calls.lock().unwrap(),
             vec![
-                (CompilePhase::ProviderValidation, 0),
-                (CompilePhase::ProviderValidation, 3),
+                (CompilePhase::ConnectorValidation, 0),
+                (CompilePhase::ConnectorValidation, 3),
             ]
         );
     }
